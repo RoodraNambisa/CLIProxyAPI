@@ -4,6 +4,8 @@
 
 **适用范围**为经过服务档位策略的 Codex Responses 请求（HTTP、流式、WebSocket 和 compact）及 OpenAI 兼容渠道的常规对话请求。Codex 原生搜索 `/v1/alpha/search`、原生图片生成和编辑 `/v1/images/generations`、`/v1/images/edits` 及 Live 等专用路径不适用。预览没有协议参数，单凭模型名无法判断实际走哪条路径。即使返回了 `forced`，也不能据此判断这些专用路径的出站档位。
 
+机器可读的参数和响应示例见 [只读管理接口定义](management-inspection.openapi.yaml)。
+
 ## 查找凭证
 
 下文的管理 API 路径均相对于 `/v0/management`。如设置了管理访问前缀，请放在该路径之前。沿用管理端鉴权，请求体使用 `Content-Type: application/json`。

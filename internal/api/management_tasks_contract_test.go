@@ -4,17 +4,68 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"gopkg.in/yaml.v3"
 )
 
 // The published operations are consumed by clients independently of the UI.
 func TestManagementTasksDocumentedRoutes(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "management-tasks.openapi.yaml"))
+	checkManagementRoutes(t, "management-tasks.openapi.yaml", http.StatusAccepted, []string{
+		"startAccountInfoRefresh", "getAccountInfoRefresh", "cancelAccountInfoRefresh",
+		"startProxyPoolCheck", "listProxyPoolChecks", "getProxyPoolCheck",
+		"startUsagePrune", "getUsagePrune", "getUsagePruneHistory",
+	})
+}
+
+func TestManagementInspectionDocumentedRoutes(t *testing.T) {
+	schemas := checkManagementRoutes(t, "management-inspection.openapi.yaml", http.StatusOK, []string{
+		"previewServiceTier", "getAdmissionFeatures", "getInstanceTraffic",
+		"getClientKeyTraffic", "getCredentialTraffic",
+	})
+	for name, example := range map[string]any{
+		"Snapshot":    admission.Snapshot{},
+		"Overview":    admission.Overview{},
+		"TierLayer":   coreauth.ServiceTierLayer{},
+		"TierPreview": coreauth.ServiceTierDecision{},
+	} {
+		schema, ok := schemas[name]
+		if !ok {
+			t.Fatalf("missing schema %s", name)
+		}
+		typ := reflect.TypeOf(example)
+		for i := 0; i < typ.NumField(); i++ {
+			field := typ.Field(i)
+			key, opts, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if key == "" || key == "-" {
+				continue
+			}
+			if _, ok := schema.Properties[key]; !ok {
+				t.Errorf("missing %s.%s", name, key)
+			}
+			if slices.Contains(schema.Required, key) == strings.Contains(opts, "omitempty") {
+				t.Errorf("incorrect required status for %s.%s", name, key)
+			}
+		}
+	}
+}
+
+type documentedSchema struct {
+	Properties map[string]yaml.Node
+	Required   []string
+}
+
+func checkManagementRoutes(t *testing.T, file string, postStatus int, expected []string) map[string]documentedSchema {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", file))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +73,8 @@ func TestManagementTasksDocumentedRoutes(t *testing.T) {
 		Servers []struct {
 			URL string `yaml:"url"`
 		}
-		Paths map[string]map[string]yaml.Node
+		Paths      map[string]map[string]yaml.Node
+		Components struct{ Schemas map[string]documentedSchema }
 	}
 	if err = yaml.Unmarshal(raw, &spec); err != nil {
 		t.Fatal(err)
@@ -60,19 +112,20 @@ func TestManagementTasksDocumentedRoutes(t *testing.T) {
 			}
 			status := "200"
 			if strings.ToUpper(method) == http.MethodPost {
-				status = "202"
+				status = strconv.Itoa(postStatus)
 			}
 			if _, ok := op.Responses[status]; !ok {
 				t.Errorf("%s is missing response %s", key, status)
 			}
 		}
 	}
-	for _, op := range []string{"startAccountInfoRefresh", "getAccountInfoRefresh", "cancelAccountInfoRefresh", "startProxyPoolCheck", "listProxyPoolChecks", "getProxyPoolCheck", "startUsagePrune", "getUsagePrune", "getUsagePruneHistory"} {
+	if len(operations) != len(expected) {
+		t.Errorf("%s declares %d operations, expected %d", file, len(operations), len(expected))
+	}
+	for _, op := range expected {
 		if !operations[op] {
 			t.Errorf("missing operation %s", op)
 		}
 	}
-	if !registered["POST /v0/management/routing/service-tier-preview"] {
-		t.Error("missing service tier preview route")
-	}
+	return spec.Components.Schemas
 }

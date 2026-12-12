@@ -1,0 +1,248 @@
+openapi: 3.0.3
+info:
+  title: CLIProxyAPI management inspection
+  version: 1.0.0
+  description: |
+    Read-only service tier and traffic inspection for one proxy instance.
+    Prepend any configured access prefix to /v0/management.
+    Model preview uses published settings and does not call an upstream service.
+    Configuration changes and task submissions are outside this document.
+servers:
+  - url: /v0/management
+security:
+  - managementBearer: []
+  - managementKey: []
+paths:
+  /routing/service-tier-preview:
+    post:
+      summary: Resolve a saved service tier for a specific credential and upstream model
+      operationId: previewServiceTier
+      description: |
+        Requires service-tier-preview-supported in GET /config. Provide exactly one of name or config_id.
+        Covers conversational Codex and compatible channel requests, excluding native image, search and live flows.
+        No routing, model availability or account health check is performed.
+      requestBody:
+        required: true
+        description: Up to 8192 bytes. Omit service_tier to model a request with no client preference.
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TierRequest' }
+            examples:
+              file:
+                value: { name: demo.json, model: gpt-5, requested_model: assistant, service_tier: priority }
+              configuredKey:
+                value: { config_id: example-child, model: gpt-5 }
+      responses:
+        '200':
+          description: Saved policy, source and expected outbound selection
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TierPreview' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '404':
+          description: The specified credential is unavailable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReadError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /admission/options:
+    get:
+      operationId: getAdmissionFeatures
+      summary: Read server capabilities for limits, queues and live counters
+      responses:
+        '200':
+          description: Feature support is independent of whether a limit is enabled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [features]
+                properties:
+                  features:
+                    type: object
+                    properties:
+                      admission: { type: boolean }
+                      traffic: { type: boolean }
+                      credential_concurrency: { type: boolean }
+                      key_rpm: { type: boolean }
+                      queue: { type: boolean }
+                      management_ui: { type: boolean }
+  /usage/traffic:
+    get:
+      operationId: getInstanceTraffic
+      summary: Inspect current concurrency, queue and aggregated traffic
+      parameters:
+        - name: basis
+          in: query
+          schema: { type: string, enum: [admitted, completed], default: admitted }
+        - name: mode
+          in: query
+          schema: { type: string, enum: [rolling, current_minute], default: rolling }
+        - name: window_minutes
+          in: query
+          description: Use 1 for a rolling 60 seconds. Validated in either mode and applied only in rolling mode.
+          schema: { type: integer, minimum: 1, maximum: 1440, default: 30 }
+      responses:
+        '200':
+          description: In-memory aggregate since instance startup
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Overview' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /api-keys/traffic:
+    post:
+      operationId: getClientKeyTraffic
+      summary: Inspect current limits and traffic for selected client keys
+      description: Use the opaque values from key-ids in GET /api-keys. Never supply API secrets as ids.
+      requestBody: { $ref: '#/components/requestBodies/Batch' }
+      responses:
+        '200': { $ref: '#/components/responses/Snapshots' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /auth-files/traffic:
+    post:
+      operationId: getCredentialTraffic
+      summary: Inspect current limits and traffic for selected credentials
+      description: Use files[].auth_index from GET /auth-files. Shared queue counts should be grouped by queue_scope.
+      requestBody: { $ref: '#/components/requestBodies/Batch' }
+      responses:
+        '200': { $ref: '#/components/responses/Snapshots' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    managementBearer: { type: http, scheme: bearer }
+    managementKey: { type: apiKey, in: header, name: X-Management-Key }
+  requestBodies:
+    Batch:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ids]
+            properties:
+              ids:
+                type: array
+                maxItems: 200
+                items: { type: string, maxLength: 256, description: Opaque ID of at most 256 bytes }
+          example: { ids: [a100000000000005] }
+  responses:
+    Snapshots:
+      description: Match snapshots by id. Missing IDs are omitted.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [as_of, items]
+            properties:
+              as_of: { type: string, format: date-time }
+              items:
+                type: array
+                maxItems: 200
+                items: { $ref: '#/components/schemas/Snapshot' }
+    InvalidRequest:
+      description: Correct the request before trying again
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ReadError' }
+    Unavailable:
+      description: The manager or configuration is unavailable. Back off before retrying a read.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ReadError' }
+  schemas:
+    ReadError:
+      type: object
+      required: [code, message, error, retryable]
+      properties:
+        code: { type: string, description: Stable code prefixed with tier_preview_ or traffic_ }
+        message: { type: string }
+        error: { type: string, description: Original error text for legacy clients }
+        retryable: { type: boolean }
+    TierRequest:
+      type: object
+      additionalProperties: false
+      required: [model]
+      oneOf:
+        - required: [name]
+        - required: [config_id]
+      properties:
+        name: { type: string, minLength: 1, description: Loaded credential file name }
+        config_id: { type: string, minLength: 1, maxLength: 256, description: Exact channel or child key ID of at most 256 bytes }
+        model: { type: string, minLength: 1, description: Exact upstream model ID after alias resolution }
+        requested_model: { type: string, description: Public model name after auto resolution }
+        service_tier: { type: string, nullable: true, description: An explicit null simulates an invalid client choice }
+    TierPolicy:
+      type: string
+      enum: [inherit, allow-client, force-standard, force-fast, default-fast]
+    TierSource:
+      type: string
+      enum: [model, credential, channel-model, channel, priority, global, inherit]
+    TierLayer:
+      type: object
+      required: [source, policy, selected]
+      properties:
+        source: { $ref: '#/components/schemas/TierSource' }
+        policy: { $ref: '#/components/schemas/TierPolicy' }
+        selected: { type: boolean }
+    TierPreview:
+      type: object
+      required: [priority, source, policy, layers, outbound_status, reason]
+      properties:
+        priority: { type: integer }
+        source: { $ref: '#/components/schemas/TierSource' }
+        policy: { $ref: '#/components/schemas/TierPolicy' }
+        layers:
+          type: array
+          items: { $ref: '#/components/schemas/TierLayer' }
+        outbound_status: { type: string, enum: [set, omit, unknown] }
+        outbound_tier: { type: string, description: Present only for outbound_status set }
+        reason:
+          type: string
+          enum: [forced, client, client-filtered, default-fast, client-omitted, legacy-payload, requested-model-required]
+        message: { type: string }
+    Overview:
+      type: object
+      required: [as_of, started_at, active, queued, queued_bytes, requests, rpm, window_seconds, bucket_seconds, items]
+      properties:
+        as_of: { type: string, format: date-time }
+        started_at: { type: string, format: date-time }
+        active: { type: integer, format: int64 }
+        queued: { type: integer }
+        queued_bytes: { type: integer, format: int64 }
+        requests: { type: integer, format: int64 }
+        rpm: { type: number, description: Window average or actual request count this minute }
+        window_seconds: { type: integer }
+        bucket_seconds: { type: integer }
+        items:
+          type: array
+          maxItems: 1200
+          items:
+            type: object
+            required: [from, to, requests, rpm]
+            properties:
+              from: { type: string, format: date-time }
+              to: { type: string, format: date-time }
+              requests: { type: integer, format: int64 }
+              rpm: { type: number }
+    Snapshot:
+      type: object
+      required: [id, active, queued, waiting_credentials, concurrency_limit, rpm_60s, current_minute, completed_rpm_60s, rpm_limit, window_used, window_minutes, as_of]
+      properties:
+        id: { type: string }
+        active: { type: integer }
+        queued: { type: integer }
+        queue_scope: { type: string }
+        waiting_credentials: { type: integer }
+        concurrency_limit: { type: integer, description: Zero means unrestricted }
+        concurrency_source: { type: string }
+        rpm_60s: { type: integer, format: int64 }
+        current_minute: { type: integer, format: int64 }
+        completed_rpm_60s: { type: integer, format: int64 }
+        rpm_limit: { type: integer, description: Request allowance for the entire fixed window. Zero means unrestricted. }
+        window_used: { type: integer }
+        window_minutes: { type: integer }
+        source: { type: string }
+        as_of: { type: string, format: date-time }
