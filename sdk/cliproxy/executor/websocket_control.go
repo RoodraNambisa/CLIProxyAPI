@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 
@@ -16,6 +17,18 @@ type WebsocketBinding struct {
 	AuthID, InstanceID, Model string
 }
 
+// CorrelationIDs contains only client identifiers allowed by the usage policy.
+type CorrelationIDs struct {
+	SessionID       string `json:"session_id,omitempty"`
+	ParentSessionID string `json:"parent_session_id,omitempty"`
+	ClientRequestID string `json:"client_request_id,omitempty"`
+}
+
+type acceptedSteer struct {
+	id  string
+	ids CorrelationIDs
+}
+
 // WebsocketTurn coordinates a single reader and the existing serialized writer.
 // A control is never submitted on a replacement connection, even on write failure.
 type WebsocketTurn struct {
@@ -26,8 +39,8 @@ type WebsocketTurn struct {
 	write                   func([]byte) error
 	active, parent, waiting string
 	ended, interrupted      bool
-	submitted               int
-	accepted                map[string]struct{}
+	submitted               []CorrelationIDs
+	accepted                []acceptedSteer
 }
 
 func WithWebsocketTurn(ctx context.Context, turn *WebsocketTurn) context.Context {
@@ -47,7 +60,8 @@ func (t *WebsocketTurn) Bind(binding WebsocketBinding, write func([]byte) error)
 	defer t.mu.Unlock()
 	t.binding, t.write = binding, write
 	if len(t.InitialSteer) > 0 {
-		t.submitted = 1
+		// Idle steers already have their own reporter from the dispatcher.
+		t.submitted = []CorrelationIDs{{}}
 		t.ended = true
 		t.parent = strings.Clone(gjson.GetBytes(t.InitialSteer, "previous_response_id").Str)
 	}
@@ -58,6 +72,7 @@ func (t *WebsocketTurn) Detach() {
 	defer t.mu.Unlock()
 	t.write = nil
 	t.active = ""
+	t.submitted, t.accepted = nil, nil
 }
 
 func (t *WebsocketTurn) Binding() (WebsocketBinding, string) {
@@ -72,6 +87,11 @@ var ErrControlWrite = errors.New("upstream websocket control write failed")
 // Submit validates and reserves before the write under the same lock that
 // claims terminal events. This prevents late interrupts crossing turn boundaries.
 func (t *WebsocketTurn) Submit(payload []byte, authorize func(WebsocketBinding, bool) error) error {
+	return t.SubmitWithUsage(payload, authorize, CorrelationIDs{})
+}
+
+// SubmitWithUsage queues only policy-filtered IDs after a successful steer write.
+func (t *WebsocketTurn) SubmitWithUsage(payload []byte, authorize func(WebsocketBinding, bool) error, ids CorrelationIDs) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	kind := gjson.GetBytes(payload, "type").Str
@@ -85,7 +105,7 @@ func (t *WebsocketTurn) Submit(payload []byte, authorize func(WebsocketBinding, 
 			return errors.New("response steering is disabled")
 		}
 		key = "previous_response_id"
-		if t.submitted+len(t.accepted) >= 16 {
+		if len(t.submitted)+len(t.accepted) >= 16 {
 			return errors.New("too many outstanding steering requests")
 		}
 	}
@@ -100,7 +120,7 @@ func (t *WebsocketTurn) Submit(payload []byte, authorize func(WebsocketBinding, 
 		return ErrControlWrite
 	}
 	if steer {
-		t.submitted++
+		t.submitted = append(t.submitted, ids)
 	} else {
 		t.interrupted = true
 	}
@@ -110,6 +130,7 @@ func (t *WebsocketTurn) Submit(payload []byte, authorize func(WebsocketBinding, 
 // WebsocketProgress describes lifecycle changes without owning response bytes.
 type WebsocketProgress struct {
 	Control, Successor, Interrupted, Continue, Finished bool
+	CorrelationIDs                                      CorrelationIDs
 }
 
 func (t *WebsocketTurn) Observe(kind string, payload []byte) (result WebsocketProgress) {
@@ -133,7 +154,15 @@ func (t *WebsocketTurn) Observe(kind string, payload []byte) (result WebsocketPr
 		t.active = strings.Clone(id)
 		t.ended, t.interrupted = false, false
 		if result.Successor {
-			clear(t.accepted)
+			// Multiple accepted steers may be folded into one successor.
+			// Use the most recent accepted input, never a failed submission.
+			if n := len(t.accepted); n > 0 {
+				result.CorrelationIDs = t.accepted[n-1].ids
+				t.accepted = nil
+			} else if len(t.submitted) > 0 {
+				result.CorrelationIDs = t.submitted[0]
+				t.submitted = slices.Delete(t.submitted, 0, 1)
+			}
 			t.waiting = ""
 		}
 	case "response.steer.accepted", "response.steer.failed", "response.steer.pending":
@@ -143,19 +172,21 @@ func (t *WebsocketTurn) Observe(kind string, payload []byte) (result WebsocketPr
 		if parent != "" && (t.ended && parent != t.parent || !t.ended && parent != t.active) {
 			return
 		}
-		_, known := t.accepted[id]
-		if !known && t.submitted == 0 {
-			return
-		}
-		if !known {
-			t.submitted--
+		index := slices.IndexFunc(t.accepted, func(entry acceptedSteer) bool { return entry.id == id })
+		var ids CorrelationIDs
+		if index < 0 {
+			if len(t.submitted) == 0 {
+				return
+			}
+			// The server assigns steer IDs on acknowledgement in submission order.
+			ids = t.submitted[0]
+			t.submitted = slices.Delete(t.submitted, 0, 1)
 		}
 		switch kind {
 		case "response.steer.accepted":
-			if t.accepted == nil {
-				t.accepted = make(map[string]struct{})
+			if index < 0 {
+				t.accepted = append(t.accepted, acceptedSteer{id: strings.Clone(id), ids: ids})
 			}
-			t.accepted[strings.Clone(id)] = struct{}{}
 		case "response.steer.pending":
 			t.waiting = strings.Clone(parent)
 			if t.waiting == "" {
@@ -164,15 +195,17 @@ func (t *WebsocketTurn) Observe(kind string, payload []byte) (result WebsocketPr
 					t.waiting = t.parent
 				}
 			}
-			clear(t.accepted)
+			t.accepted = nil
 		case "response.steer.failed":
-			delete(t.accepted, id)
+			if index >= 0 {
+				t.accepted = slices.Delete(t.accepted, index, index+1)
+			}
 		}
-		result.Finished = t.ended && t.submitted == 0 && len(t.accepted) == 0
+		result.Finished = t.ended && len(t.submitted) == 0 && len(t.accepted) == 0
 	default:
 		result.Interrupted = t.interrupted
 		t.parent, t.active, t.ended = t.active, "", true
-		result.Continue = t.Steering && !t.interrupted && (t.submitted != 0 || len(t.accepted) != 0)
+		result.Continue = t.Steering && !t.interrupted && (len(t.submitted) != 0 || len(t.accepted) != 0)
 	}
 	return
 }

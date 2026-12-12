@@ -157,9 +157,13 @@ func (s *responsesSocket) handle(c *gin.Context, h *OpenAIResponsesAPIHandler, w
 	if denied := h.ValidateProviderAccess(ctx, "codex"); denied != nil {
 		return reject(denied.StatusCode, denied.Error)
 	}
-	err = s.turn.Submit(raw, func(binding core.WebsocketBinding, steer bool) error {
+	var ids core.CorrelationIDs
+	if kind == "response.steer" {
+		ids = h.AuthManager.WebsocketSteerUsageIDs(ctx, raw)
+	}
+	err = s.turn.SubmitWithUsage(raw, func(binding core.WebsocketBinding, steer bool) error {
 		return h.AuthManager.AuthorizeWebsocketControl(ctx, binding, steer)
-	})
+	}, ids)
 	if err != nil {
 		if errors.Is(err, core.ErrControlWrite) {
 			return false, err

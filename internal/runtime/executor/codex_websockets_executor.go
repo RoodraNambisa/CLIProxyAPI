@@ -30,6 +30,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 	log "github.com/sirupsen/logrus"
@@ -1250,6 +1251,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		var param any
 		claudeInputTokens := helps.ClaudeInputTokenState{Estimate: preparedIdentity.ClaudeInputTokensEstimate}
 		streamEstablished := false
+		initialSteer := steering && len(turn.InitialSteer) != 0
 		repairOutputIDs := from != sdktranslator.FormatOpenAIResponse || !metadataBool(opts.Metadata, cliproxyexecutor.TrustUpstreamSSEMetadataKey)
 		outputIdentities := make(map[int64][]byte)
 		for {
@@ -1323,8 +1325,13 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				continue
 			}
 			if progress.Successor {
-				if len(turn.InitialSteer) == 0 || streamEstablished {
+				if initialSteer {
+					// The dispatcher already captured the idle steer, even if
+					// connection metadata arrived before response.created.
+					initialSteer = false
+				} else {
 					reportCtx = logging.WithRequestID(ctx, logging.GenerateRequestID())
+					reportCtx = usage.WithCorrelation(reportCtx, progress.CorrelationIDs)
 					reporter = helps.NewUsageReporter(reportCtx, e.Identifier(), baseModel, auth, true)
 					reporter.SetRequestUsageOutcome(nil)
 					reporter.SetRequestServiceTierFromPayload(clientBodyRef.Bytes())
