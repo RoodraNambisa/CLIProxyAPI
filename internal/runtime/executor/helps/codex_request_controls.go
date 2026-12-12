@@ -1,8 +1,6 @@
 package helps
 
 import (
-	"bytes"
-
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/tidwall/gjson"
@@ -23,7 +21,7 @@ func ApplyCodexPayloadConfigForSource(cfg *config.Config, allowClientServiceTier
 		payload = filterCodexClientServiceTier(payload, rules[0])
 		original = filterCodexClientServiceTier(original, rules[0])
 	}
-	if cfg == nil || !bytes.Contains(payload, []byte("configuration_update")) {
+	if cfg == nil || !thinking.MayContainCodexUpdate(payload) {
 		return ApplyPayloadConfigWithRoot(cfg, model, protocol, "", payload, original, requestedModel, fromProtocol)
 	}
 	out, authority := ApplyPayloadConfigWithThinkingAuthority(cfg, model, protocol, "", payload, original, requestedModel, fromProtocol)

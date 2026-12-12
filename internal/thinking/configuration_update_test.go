@@ -37,3 +37,15 @@ func TestCodexConfigurationUpdateGuards(t *testing.T) {
 		t.Fatalf("deadline changed %s", out)
 	}
 }
+
+func TestCodexCompactUpdatesIgnoreNestedTypes(t *testing.T) {
+	for _, body := range []string{
+		`{"input":[{"type":"function_call","arguments":{"type":"configuration_update"}}],"reasoning":{"effort":"custom"}}`,
+		`{"input":[{"type":"message","content":"\u0063onfiguration_update"}],"reasoning":{"effort":"custom"}}`,
+	} {
+		out, err := thinking.ApplyThinking([]byte(body), "gpt-5.4", "openai-response", "openai-response", "codex")
+		if err != nil || string(out) != body {
+			t.Fatalf("unrelated compact input changed: %s, %v", out, err)
+		}
+	}
+}

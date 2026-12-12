@@ -21,8 +21,12 @@ func appendModelCatalogOverrides[T modelEntry](out [][]string, family string, in
 		if declared, ok := any(model).(interface{ GetInputModalities() []string }); ok {
 			modalities = strings.Join(declared.GetInputModalities(), ",")
 		}
-		if label != "" || limit > 0 || thinking != "" || model.GetIsCompat() || modalities != "" {
-			out = append(out, []string{family, strconv.Itoa(index), model.GetName(), model.GetAlias(), label, strconv.Itoa(limit), thinking, strconv.FormatBool(model.GetIsCompat()), modalities})
+		updates := false
+		if declared, ok := any(model).(interface{ GetSupportConfigurationUpdate() bool }); ok {
+			updates = declared.GetSupportConfigurationUpdate()
+		}
+		if label != "" || limit > 0 || thinking != "" || model.GetIsCompat() || modalities != "" || updates {
+			out = append(out, []string{family, strconv.Itoa(index), model.GetName(), model.GetAlias(), label, strconv.Itoa(limit), thinking, strconv.FormatBool(model.GetIsCompat()), modalities, strconv.FormatBool(updates)})
 		}
 	}
 	return out
