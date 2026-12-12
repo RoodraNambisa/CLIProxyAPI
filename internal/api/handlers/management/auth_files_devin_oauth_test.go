@@ -13,11 +13,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/devin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -253,4 +255,44 @@ func TestWaitDevinOAuthCallbackExpiredContext(t *testing.T) {
 	if errWait == nil || errWait.Error() != "Timeout waiting for OAuth callback" {
 		t.Fatalf("error = %v", errWait)
 	}
+}
+
+func TestDevinOAuthSlowSaveSurvivesSessionWatcher(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const state = "devin-slow-save"
+		dir := t.TempDir()
+		h := &Handler{cfg: &config.Config{AuthDir: dir}, tokenStore: sdkAuth.NewFileTokenStore()}
+		RegisterOAuthSession(state, "devin")
+		defer CompleteOAuthSession(state)
+		if _, err := WriteOAuthCallbackFileForPendingSession(dir, "devin", state, "fixture", ""); err != nil {
+			t.Fatal(err)
+		}
+		var exchange context.Context
+		service := &fakeDevinOAuthService{exchange: func(ctx context.Context, _, _ string) (string, error) {
+			exchange = ctx
+			return "eyJ.test.token", nil
+		}}
+		h.postAuthHook = func(ctx context.Context, record *coreauth.Auth) error {
+			if CancelOAuthSession(state) {
+				t.Fatal("cancel accepted after save began")
+			}
+			// Simulate a write delayed beyond a polling interval.
+			time.Sleep(3 * time.Second)
+			synctest.Wait()
+			if exchange.Err() == nil || ctx.Err() != nil || record.ProxyURL != "direct" {
+				t.Fatalf("exchange=%v save=%v proxy=%q", exchange.Err(), ctx.Err(), record.ProxyURL)
+			}
+			return nil
+		}
+		ctx := context.WithValue(t.Context(), loginProxyKey{}, loginProxy{URL: "direct", Save: true})
+		h.completeDevinOAuth(ctx, dir, state, "verifier", service)
+		if _, status, ok := GetOAuthSession(state); ok {
+			t.Fatalf("session did not complete: %s", status)
+		}
+		var saved map[string]any
+		data, err := os.ReadFile(filepath.Join(dir, "devin-test.json"))
+		if err != nil || json.Unmarshal(data, &saved) != nil || saved["proxy_url"] != "direct" || saved["type"] != "devin" {
+			t.Fatalf("missing saved login: %v", err)
+		}
+	})
 }
