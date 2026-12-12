@@ -698,6 +698,7 @@ func (e *GeminiVertexExecutor) executeStreamWithServiceAccount(ctx context.Conte
 		return nil, statusErr{code: httpResp.StatusCode, msg: string(b)}
 	}
 
+	candidates := helps.NewNanoCandidates(baseModel, from, bodyRef.Bytes())
 	helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
 	out := make(chan cliproxyexecutor.StreamChunk)
 	go func() {
@@ -729,7 +730,7 @@ func (e *GeminiVertexExecutor) executeStreamWithServiceAccount(ctx context.Conte
 					protocolErr = helps.JSONStreamProtocolError("vertex", payload)
 				}
 			}
-			terminal := helps.IsGeminiStreamTerminal(payload) ||
+			terminal := candidates.Terminal(payload) ||
 				(isImagenModel(baseModel) && !protocolFailed && gjson.GetBytes(payload, "predictions").IsArray())
 			detail, usagePresent := helps.ParseGeminiStreamUsage(line)
 			if usagePresent || detail.ResponseModel != "" || detail.ResponseServiceTier != "" {
@@ -901,6 +902,7 @@ func (e *GeminiVertexExecutor) executeStreamWithAPIKey(ctx context.Context, auth
 		return nil, statusErr{code: httpResp.StatusCode, msg: string(b)}
 	}
 
+	candidates := helps.NewNanoCandidates(baseModel, from, bodyRef.Bytes())
 	helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
 	out := make(chan cliproxyexecutor.StreamChunk)
 	go func() {
@@ -932,7 +934,7 @@ func (e *GeminiVertexExecutor) executeStreamWithAPIKey(ctx context.Context, auth
 					protocolErr = helps.JSONStreamProtocolError("vertex", payload)
 				}
 			}
-			terminal := helps.IsGeminiStreamTerminal(payload) ||
+			terminal := candidates.Terminal(payload) ||
 				(isImagenModel(baseModel) && !protocolFailed && gjson.GetBytes(payload, "predictions").IsArray())
 			detail, usagePresent := helps.ParseGeminiStreamUsage(line)
 			if usagePresent || detail.ResponseModel != "" || detail.ResponseServiceTier != "" {

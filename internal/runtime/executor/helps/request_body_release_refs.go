@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	geminicommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/common"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -66,6 +67,14 @@ func SlimRequestBodyForTranslation(body []byte) []byte {
 		if result := gjson.GetBytes(body, path); result.Exists() {
 			out, _ = sjson.SetRawBytes(out, path, []byte(result.Raw))
 			copied = true
+		}
+	}
+	// Keep the projected count for the Responses image assembler without
+	// retaining input images, masks or the generation configuration.
+	if geminicommon.IsNanoBanana3(gjson.GetBytes(out, "model").Str) {
+		const path = "generationConfig.candidateCount"
+		if n := gjson.GetBytes(body, path); n.Type == gjson.Number && n.Int() > 1 {
+			out, _ = sjson.SetBytes(out, path, n.Int())
 		}
 	}
 	if tools := slimRequestTools(gjson.GetBytes(body, "tools")); len(tools) > 0 {
