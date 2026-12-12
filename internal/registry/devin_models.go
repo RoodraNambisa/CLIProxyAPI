@@ -129,20 +129,24 @@ func loadDevinModelsFromBytes(data []byte, source string) (bool, error) {
 		return false, fmt.Errorf("%s: %w", source, err)
 	}
 
+	return publishDevinCatalog(data, models), nil
+}
+
+func publishDevinCatalog(data []byte, models []*ModelInfo) bool {
 	models = WithDevinBuiltins(models)
 
 	clonedData := append([]byte(nil), data...)
 	devinCatalogStore.mu.Lock()
 	if bytes.Equal(devinCatalogStore.rawJSON, clonedData) {
 		devinCatalogStore.mu.Unlock()
-		return false, nil
+		return false
 	}
 	devinCatalogStore.models = models
 	devinCatalogStore.rawJSON = clonedData
 	devinCatalogStore.revision++
 	devinCatalogStore.mu.Unlock()
 
-	return true, nil
+	return true
 }
 
 // ValidateDevinModelsJSON parses and validates a Devin model catalog payload.

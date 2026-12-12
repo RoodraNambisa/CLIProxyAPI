@@ -38,7 +38,7 @@ func TestCatalogSourceReadAndStateIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	controller := catalogController{sources: CatalogSources{Codex: path}, local: true}
-	controller.refresh(t.Context(), true, "test")
+	controller.refresh(t.Context(), clientCatalog, "test")
 	first := controller.states[1]
 	if first.Error != "" || first.Source != "file" || first.UpdatedAt == nil || first.Changed {
 		t.Fatal(first)
@@ -46,7 +46,7 @@ func TestCatalogSourceReadAndStateIsolation(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	controller.refresh(t.Context(), true, "test")
+	controller.refresh(t.Context(), clientCatalog, "test")
 	data, current := GetCodexClientModelsSnapshot()
 	if controller.states[1].Error == "" || controller.states[1].UpdatedAt != first.UpdatedAt || !bytes.Equal(data, before) || current != rev {
 		t.Fatal("failed refresh replaced valid state")
@@ -63,7 +63,7 @@ func TestCatalogSourceRejectsLateResult(t *testing.T) {
 	controller := catalogController{sources: CatalogSources{Codex: upstream.URL}}
 	_, rev := GetCodexClientModelsSnapshot()
 	done := make(chan struct{})
-	go func() { controller.refresh(context.Background(), true, "test"); close(done) }()
+	go func() { controller.refresh(context.Background(), clientCatalog, "test"); close(done) }()
 	<-start
 	controller.Lock()
 	controller.epoch++
@@ -72,5 +72,31 @@ func TestCatalogSourceRejectsLateResult(t *testing.T) {
 	<-done
 	if _, v := GetCodexClientModelsSnapshot(); v != rev || controller.states[1].UpdatedAt != nil {
 		t.Fatal("outdated source was published")
+	}
+}
+
+func TestDevinCatalogSourceIsolation(t *testing.T) {
+	old, _ := GetDevinModelsSnapshot()
+	t.Cleanup(func() { _, _ = loadDevinModelsFromBytes(old, "restore") })
+	path := filepath.Join(t.TempDir(), "devin.json")
+	sample := []byte(`{"devin":[{"id":"devin/isolated-example"}]}`)
+	if err := os.WriteFile(path, sample, 0600); err != nil {
+		t.Fatal(err)
+	}
+	c := catalogController{local: true}
+	if sources, kind := c.targets(devinCatalog); len(sources) != 0 || kind != "embedded" {
+		t.Fatal("local mode used remote defaults")
+	}
+	c.sources.Devin = path
+	c.refresh(t.Context(), devinCatalog, "test")
+	if !bytes.Equal(sample, GetDevinModelsJSON()) || !c.states[devinCatalog].Changed || c.states[devinCatalog].Source != "file" {
+		t.Fatal(c.states[devinCatalog])
+	}
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c.refresh(t.Context(), devinCatalog, "test")
+	if c.states[devinCatalog].Error == "" || !bytes.Equal(sample, GetDevinModelsJSON()) {
+		t.Fatal("invalid Devin source replaced the active catalog")
 	}
 }

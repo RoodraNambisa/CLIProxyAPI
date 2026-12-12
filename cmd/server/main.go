@@ -135,7 +135,7 @@ func main() {
 	flag.StringVar(&password, "password", "", "")
 	flag.BoolVar(&tuiMode, "tui", false, "Start with terminal management UI")
 	flag.BoolVar(&standalone, "standalone", false, "In TUI mode, start an embedded local server")
-	flag.BoolVar(&localModel, "local-model", false, "Use embedded model catalog only, skip remote model fetching")
+	flag.BoolVar(&localModel, "local-model", false, "Use embedded model catalogs unless a source is explicitly configured")
 	flag.BoolVar(&sentinelSolverOnly, "sentinel-solver-only", false, "Run only Sentinel computation and lightweight management")
 	flag.BoolVar(&deprecatedGeminiLogin, "login", false, "Deprecated Gemini CLI login flag")
 	flag.StringVar(&deprecatedGeminiProjectID, "project_id", "", "Deprecated Gemini CLI project flag")

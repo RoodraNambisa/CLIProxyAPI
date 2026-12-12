@@ -127,9 +127,11 @@ func runModelCatalogRefreshLoop(ctx context.Context, ticks <-chan time.Time, ord
 }
 
 func tryRefreshCodexClientModels(ctx context.Context, label string) {
-	modelCatalogs.refresh(ctx, true, label)
+	modelCatalogs.refresh(ctx, clientCatalog, label)
 }
-func tryRefreshModels(ctx context.Context, label string) { modelCatalogs.refresh(ctx, false, label) }
+func tryRefreshModels(ctx context.Context, label string) {
+	modelCatalogs.refresh(ctx, ordinaryCatalog, label)
+}
 
 // fetchModelsFromRemote is retained for callers requesting the stock public catalog.
 func fetchModelsFromRemote(ctx context.Context) (*staticModelsJSON, string) {

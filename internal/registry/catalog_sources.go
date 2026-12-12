@@ -20,12 +20,13 @@ import (
 
 // CatalogSources can use HTTPS, HTTP or absolute regular-file paths.
 type CatalogSources struct {
+	Devin   string `json:"devin-catalog,omitempty" yaml:"devin-catalog,omitempty"`
 	Catalog string `json:"catalog,omitempty" yaml:"catalog,omitempty"`
 	Codex   string `json:"codex-catalog,omitempty" yaml:"codex-catalog,omitempty"`
 }
 
 func (s CatalogSources) Validate() error {
-	for _, v := range []string{s.Catalog, s.Codex} {
+	for _, v := range []string{s.Catalog, s.Codex, s.Devin} {
 		v = strings.TrimSpace(v)
 		if v == "" || filepath.IsAbs(v) {
 			continue
@@ -48,6 +49,15 @@ type CatalogStatus struct {
 	Error       string     `json:"error,omitempty"`
 }
 
+const (
+	ordinaryCatalog = iota
+	clientCatalog
+	devinCatalog
+	catalogCount
+)
+
+var catalogNames = [catalogCount]string{"catalog", "codex-catalog", "devin-catalog"}
+
 type catalogController struct {
 	sync.Mutex
 	sources CatalogSources
@@ -55,8 +65,8 @@ type catalogController struct {
 	local   bool
 	epoch   uint64
 	worker  context.Context
-	states  [2]CatalogStatus
-	pending [2]bool
+	states  [catalogCount]CatalogStatus
+	pending [catalogCount]bool
 }
 
 var modelCatalogs catalogController
@@ -78,23 +88,32 @@ func ReloadModelCatalogs(s CatalogSources, proxy string) {
 		m.Unlock()
 		return
 	}
+	oldDevin := m.sources.Devin
 	m.sources = s
 	m.proxy = proxy
 	m.epoch++
 	ctx := m.worker
+	if strings.TrimSpace(s.Devin) != "" {
+		EnableDevinDiscovery()
+	}
 	for i := range m.states {
+		if i == devinCatalog && oldDevin == "" && !devinDiscoveryEnabled() && !m.states[i].Running {
+			continue
+		}
 		if m.states[i].Running {
 			m.pending[i] = true
 			continue
 		}
-		go m.refresh(ctx, i == 1, "source update")
+		go m.refresh(ctx, i, "source update")
 	}
 	m.Unlock()
 }
 
 func (m *catalogController) targets(index int) ([]string, string) {
 	source, defaults := m.sources.Catalog, modelsURLs
-	if index == 1 {
+	if index == devinCatalog {
+		source, defaults = m.sources.Devin, devinModelsURLs
+	} else if index == clientCatalog {
 		source, defaults = m.sources.Codex, codexClientModelsURLs
 	}
 	if source = strings.TrimSpace(source); source != "" {
@@ -113,8 +132,8 @@ func ModelCatalogStatus() map[string]CatalogStatus {
 	m := &modelCatalogs
 	m.Lock()
 	defer m.Unlock()
-	result := make(map[string]CatalogStatus, 2)
-	for i, name := range []string{"catalog", "codex-catalog"} {
+	result := make(map[string]CatalogStatus, catalogCount)
+	for i, name := range catalogNames {
 		state := m.states[i]
 		_, state.Source = m.targets(i)
 		result[name] = state
@@ -124,21 +143,17 @@ func ModelCatalogStatus() map[string]CatalogStatus {
 
 func RefreshModelCatalogs(ctx context.Context, which string) {
 	var wg sync.WaitGroup
-	for i, name := range []string{"catalog", "codex-catalog"} {
+	for i, name := range catalogNames {
 		if which != "" && name != which {
 			continue
 		}
 		wg.Add(1)
-		go func() { defer wg.Done(); modelCatalogs.refresh(ctx, i == 1, "manual refresh") }()
+		go func() { defer wg.Done(); modelCatalogs.refresh(ctx, i, "manual refresh") }()
 	}
 	wg.Wait()
 }
 
-func (m *catalogController) refresh(ctx context.Context, codex bool, label string) {
-	index := 0
-	if codex {
-		index = 1
-	}
+func (m *catalogController) refresh(ctx context.Context, index int, label string) {
 	m.Lock()
 	if m.states[index].Running || ctx.Err() != nil {
 		m.Unlock()
@@ -154,15 +169,23 @@ func (m *catalogController) refresh(ctx context.Context, codex bool, label strin
 		m.Unlock()
 		var parsed *staticModelsJSON
 		var client []byte
+		var devinModels []*ModelInfo
 		var err error
 		for _, src := range sources {
-			parsed, client, err = readCatalog(ctx, src, proxy, codex)
+			if index == devinCatalog {
+				client, devinModels, err = readDevinCatalog(ctx, src, proxy)
+			} else {
+				parsed, client, err = readCatalog(ctx, src, proxy, index == clientCatalog)
+			}
 			if err == nil || ctx.Err() != nil {
 				break
 			}
 		}
 		if len(sources) == 0 {
-			if codex {
+			if index == devinCatalog {
+				client = embeddedDevinModelsJSON
+				devinModels, err = ValidateDevinModelsJSON(client)
+			} else if index == clientCatalog {
 				client, err = prepareCodexClientModels(codexClientModelsJSON)
 			} else {
 				parsed, err = parseOrdinaryCatalog(embeddedModelsJSON)
@@ -192,7 +215,12 @@ func (m *catalogController) refresh(ctx context.Context, codex bool, label strin
 			log.Warnf("%s: %s catalog refresh failed, keeping last valid data: %v", label, kind, err)
 			return
 		}
-		if codex {
+		if index == devinCatalog {
+			status.Changed = publishDevinCatalog(client, devinModels)
+			if status.Changed {
+				status.Providers = []string{"devin"}
+			}
+		} else if index == clientCatalog {
 			status.Changed = codexClientCatalogStore.publish(client)
 		} else {
 			status.Providers = detectChangedProviders(getModels(), parsed)
@@ -223,55 +251,9 @@ func parseOrdinaryCatalog(data []byte) (*staticModelsJSON, error) {
 }
 
 func readCatalog(ctx context.Context, source, proxy string, codex bool) (*staticModelsJSON, []byte, error) {
-	var reader io.ReadCloser
-	if filepath.IsAbs(source) {
-		fi, err := os.Stat(source)
-		if err != nil || !fi.Mode().IsRegular() {
-			return nil, nil, errors.New("catalog file missing or not a regular file")
-		}
-		f, err := os.Open(source)
-		if err != nil {
-			return nil, nil, errors.New("cannot open catalog file")
-		}
-		reader = f
-	} else {
-		reqCtx, cancel := context.WithTimeout(ctx, modelsFetchTimeout)
-		defer cancel()
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, source, nil)
-		if err != nil {
-			return nil, nil, errors.New("invalid catalog URL")
-		}
-		client := &http.Client{}
-		if proxy != "" {
-			tr, _, err := proxyutil.BuildHTTPTransport(proxy)
-			if err != nil {
-				return nil, nil, errors.New("cannot configure catalog proxy")
-			}
-			if tr != nil {
-				client.Transport = tr
-				defer tr.CloseIdleConnections()
-			}
-		}
-		response, err := client.Do(req)
-		if err != nil {
-			if reqCtx.Err() != nil {
-				return nil, nil, reqCtx.Err()
-			}
-			return nil, nil, errors.New("catalog HTTP request failed")
-		}
-		if response.StatusCode != http.StatusOK {
-			_ = response.Body.Close()
-			return nil, nil, fmt.Errorf("catalog HTTP %d", response.StatusCode)
-		}
-		reader = response.Body
-	}
-	defer reader.Close()
-	raw, err := io.ReadAll(io.LimitReader(reader, maxModelsCatalogBytes+1))
+	raw, err := readCatalogBytes(ctx, source, proxy)
 	if err != nil {
-		return nil, nil, errors.New("cannot read catalog")
-	}
-	if len(raw) > maxModelsCatalogBytes {
-		return nil, nil, errors.New("catalog exceeds 8 MiB")
+		return nil, nil, err
 	}
 	if codex {
 		prepared, err := prepareCodexClientModels(raw)
@@ -282,4 +264,70 @@ func readCatalog(ctx context.Context, source, proxy string, codex bool) (*static
 	}
 	parsed, err := parseOrdinaryCatalog(raw)
 	return parsed, nil, err
+}
+
+func readDevinCatalog(ctx context.Context, source, proxy string) ([]byte, []*ModelInfo, error) {
+	raw, err := readCatalogBytes(ctx, source, proxy)
+	if err != nil {
+		return nil, nil, err
+	}
+	items, err := ValidateDevinModelsJSON(raw)
+	if err != nil {
+		return nil, nil, errors.New("invalid Devin catalog")
+	}
+	return raw, items, nil
+}
+
+func readCatalogBytes(ctx context.Context, source, proxy string) ([]byte, error) {
+	var reader io.ReadCloser
+	if filepath.IsAbs(source) {
+		fi, err := os.Stat(source)
+		if err != nil || !fi.Mode().IsRegular() {
+			return nil, errors.New("catalog file missing or not a regular file")
+		}
+		f, err := os.Open(source)
+		if err != nil {
+			return nil, errors.New("cannot open catalog file")
+		}
+		reader = f
+	} else {
+		reqCtx, cancel := context.WithTimeout(ctx, modelsFetchTimeout)
+		defer cancel()
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, source, nil)
+		if err != nil {
+			return nil, errors.New("invalid catalog URL")
+		}
+		client := &http.Client{}
+		if proxy != "" {
+			tr, _, err := proxyutil.BuildHTTPTransport(proxy)
+			if err != nil {
+				return nil, errors.New("cannot configure catalog proxy")
+			}
+			if tr != nil {
+				client.Transport = tr
+				defer tr.CloseIdleConnections()
+			}
+		}
+		response, err := client.Do(req)
+		if err != nil {
+			if reqCtx.Err() != nil {
+				return nil, reqCtx.Err()
+			}
+			return nil, errors.New("catalog HTTP request failed")
+		}
+		if response.StatusCode != http.StatusOK {
+			_ = response.Body.Close()
+			return nil, fmt.Errorf("catalog HTTP %d", response.StatusCode)
+		}
+		reader = response.Body
+	}
+	defer reader.Close()
+	raw, err := io.ReadAll(io.LimitReader(reader, maxModelsCatalogBytes+1))
+	if err != nil {
+		return nil, errors.New("cannot read catalog")
+	}
+	if len(raw) > maxModelsCatalogBytes {
+		return nil, errors.New("catalog exceeds 8 MiB")
+	}
+	return raw, nil
 }

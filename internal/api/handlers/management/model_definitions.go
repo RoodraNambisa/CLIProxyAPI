@@ -41,7 +41,7 @@ func (h *Handler) ModelCatalogStatus(c *gin.Context) {
 }
 func (h *Handler) RefreshModelCatalogs(c *gin.Context) {
 	which := c.Query("catalog")
-	if which != "" && which != "catalog" && which != "codex-catalog" {
+	if which != "" && which != "catalog" && which != "codex-catalog" && which != "devin-catalog" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown catalog"})
 		return
 	}

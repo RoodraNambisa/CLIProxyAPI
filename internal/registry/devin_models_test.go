@@ -273,7 +273,11 @@ func TestFetchDevinModelsFromRemote_ContextNotCanceledBeforeRead_Issue6095(t *te
 
 	devinModelsURLs = []string{ts.URL + "/devin_models.json"}
 
-	body, source := fetchDevinModelsFromRemote(context.Background())
+	source := devinModelsURLs[0]
+	body, _, err := readDevinCatalog(context.Background(), source, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if body == nil || source == "" {
 		t.Fatalf("expected successful fetch of devin models, got nil body (source=%q)", source)
 	}
