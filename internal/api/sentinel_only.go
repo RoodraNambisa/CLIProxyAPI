@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	management "github.com/router-for-me/CLIProxyAPI/v6/internal/api/handlers/management"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/api/middleware"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementasset"
@@ -41,8 +42,10 @@ func NewSentinelOnlyServer(cfg *config.Config, path, password string) (*Server, 
 	handler.SetLocalPassword(password)
 	handler.SetSentinelSolver(node)
 	engine := gin.New()
+	configureTrustedProxies(engine, snapshot.TrustedProxies)
 	engine.Use(logging.GinLogrusRecovery(), corsMiddleware())
 	s := &Server{sentinelOnly: true, sentinelSolver: node, engine: engine, mgmt: handler, cfg: snapshot, configFilePath: path, localPassword: password, envManagementSecret: strings.TrimSpace(os.Getenv("MANAGEMENT_PASSWORD")) != ""}
+	engine.Use(func(c *gin.Context) { middleware.CheckBodyLimit(c, s.currentConfig().MaxRequestBodyBytes) })
 	s.managementRoutesEnabled.Store(s.envManagementSecret || password != "" || cfg.RemoteManagement.SecretKey != "")
 	prefix := config.ManagementAccessPathPrefix(snapshot.RemoteManagement.AccessPath)
 	engine.GET(config.JoinManagementAccessPath(prefix, "/management.html"), s.serveManagementControlPanel)
@@ -65,7 +68,7 @@ func NewSentinelOnlyServer(cfg *config.Config, path, password string) (*Server, 
 		err := s.updateSentinelOnlyClients(candidate)
 		return config.RuntimeApplyResult{Applied: err == nil}, err
 	})
-	s.server = &http.Server{Addr: net.JoinHostPort(snapshot.Host, strconv.Itoa(snapshot.Port)), Handler: node.Handler(engine)}
+	s.server = &http.Server{Addr: net.JoinHostPort(snapshot.Host, strconv.Itoa(snapshot.Port)), Handler: node.Handler(engine, s.limitSolverBody)}
 	managementasset.SetCurrentConfig(snapshot)
 	return s, nil
 }
@@ -75,6 +78,9 @@ func (s *Server) updateSentinelOnlyClients(cfg *config.Config) error {
 	defer s.configUpdateMu.Unlock()
 	snapshot, err := config.Clone(cfg)
 	if err != nil {
+		return err
+	}
+	if err = snapshot.ValidateNetwork(); err != nil {
 		return err
 	}
 	if err = snapshot.ValidateSentinelSolver(); err != nil {

@@ -55,7 +55,7 @@ func (s *Service) Start(address string) error {
 
 // Handler dispatches before proxy middleware so challenge bodies, keys and
 // private access paths never enter normal proxy request logs or authentication.
-func (s *Service) Handler(next http.Handler) http.Handler {
+func (s *Service) Handler(next http.Handler, checks ...func(http.ResponseWriter, *http.Request) bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		prefix, configured, enabled := s.path, s.cfg.Path(), s.started && s.cfg.Enabled && !s.closed
@@ -75,6 +75,11 @@ func (s *Service) Handler(next http.Handler) http.Handler {
 		if !enabled || !matches(r.URL.Path, prefix) || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || path.Clean(r.URL.Path) != r.URL.Path {
 			http.NotFound(w, r)
 			return
+		}
+		for _, check := range checks {
+			if !check(w, r) {
+				return
+			}
 		}
 		forward := r.Clone(r.Context())
 		forward.URL.Path = sentinelconfig.DefaultAccessPath + strings.TrimPrefix(r.URL.Path, prefix)

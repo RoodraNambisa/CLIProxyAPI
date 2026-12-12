@@ -308,6 +308,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 
 	// Create gin engine
 	engine := gin.New()
+	configureTrustedProxies(engine, cfg.TrustedProxies)
 	if optionState.engineConfigurator != nil {
 		optionState.engineConfigurator(engine)
 	}
@@ -320,6 +321,9 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		current := serverRef.currentConfig()
 		if current == nil {
 			current = cfg
+		}
+		if !middleware.CheckBodyLimit(c, current.MaxRequestBodyBytes) {
+			return
 		}
 		middleware.CompressResponse(c, current.ResponseCompression)
 	})
@@ -471,7 +475,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		Handler: engine,
 	}
 	if s.sentinelSolver != nil {
-		s.server.Handler = s.sentinelSolver.Handler(engine)
+		s.server.Handler = s.sentinelSolver.Handler(engine, s.limitSolverBody)
 	}
 
 	return s
@@ -1417,7 +1421,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	}
 	errSolver := <-solverDone
 	// Stateful solver RPCs need the shared listener until the drain completes.
-	errShutdown := s.server.Shutdown(ctx)
+	errShutdown := s.drainHTTP(ctx)
 	errManagement := <-managementDone
 	var shutdownErrors []error
 	if errSolver != nil {

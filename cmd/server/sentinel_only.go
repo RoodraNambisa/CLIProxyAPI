@@ -32,7 +32,11 @@ func runSentinelSolverOnly(path, password string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	defer func() {
-		stopCtx, stopCancel := context.WithTimeout(context.Background(), time.Duration(cfg.SentinelSolver.Limits().DrainTimeoutSeconds+5)*time.Second)
+		budget := time.Duration(cfg.SentinelSolver.Limits().DrainTimeoutSeconds+5) * time.Second
+		if cfg.ShutdownTimeoutSeconds > 0 {
+			budget += cfg.HTTPShutdownTimeout()
+		}
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), budget)
 		defer stopCancel()
 		if errStop := server.Stop(stopCtx); errStop != nil {
 			log.WithError(errStop).Warn("solver shutdown failed")

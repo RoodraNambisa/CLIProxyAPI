@@ -5200,7 +5200,7 @@ func (s *Service) Run(ctx context.Context) error {
 	sdkusage.StartDefault(ctx)
 
 	defer func() {
-		if err := s.shutdownOnRunExit(30 * time.Second); err != nil {
+		if err := s.shutdownOnRunExit(s.runExitTimeout()); err != nil {
 			log.Errorf("service shutdown returned error: %v", err)
 		}
 	}()
@@ -5443,6 +5443,14 @@ func (s *Service) waitForFailedStartup(ctx context.Context, startupErr error) er
 	}
 }
 
+func (s *Service) runExitTimeout() time.Duration {
+	// Keep the existing cleanup budget after an explicitly extended HTTP drain.
+	if cfg := s.currentConfig(); cfg != nil && cfg.ShutdownTimeoutSeconds > 0 {
+		return cfg.HTTPShutdownTimeout() + 30*time.Second
+	}
+	return 30 * time.Second
+}
+
 func (s *Service) shutdownOnRunExit(timeout time.Duration) error {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), timeout)
 	defer shutdownCancel()
@@ -5520,7 +5528,7 @@ func (s *Service) runShutdown() {
 		s.coreManager.TrafficController().Close()
 	}
 	if s.server != nil {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), s.runExitTimeout())
 		errStop := s.server.Stop(shutdownCtx)
 		cancel()
 		if errStop != nil {
