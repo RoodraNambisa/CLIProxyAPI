@@ -1,6 +1,7 @@
 package management
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -23,55 +24,146 @@ type modelProbeUsage struct {
 }
 
 type modelProbeObserver struct {
-	bytes     int
-	finished  bool
-	hasOutput bool
-	text      string
-	model     string
-	id        string
-	reason    string
-	usage     *modelProbeUsage
-	raw       strings.Builder
-	truncated bool
+	bytes       int
+	finished    bool
+	hasOutput   bool
+	text        string
+	model       string
+	id          string
+	reason      string
+	usage       *modelProbeUsage
+	raw         strings.Builder
+	truncated   bool
+	lines       helps.SSELineBuffer
+	frame       []byte
+	lineRecords bool // Native Codex/xAI Responses may omit line endings.
+	tail        probeLineTail
 }
 
+type probeLineTail uint8
+
+const (
+	probeLineComplete probeLineTail = iota
+	probeLineFragment
+	probeNativeRecord
+	probePartialData
+)
+
 func (o *modelProbeObserver) observe(payload []byte, stream bool) error {
-	o.bytes += len(payload)
-	if o.bytes > 2*1024*1024 {
+	// Count actual response bytes before copying diagnostics or buffering a line.
+	if len(payload) > 2*1024*1024-o.bytes {
 		return fmt.Errorf("probe response exceeded the 2 MiB limit")
 	}
-	if left := modelProbeDetailLimit - o.raw.Len(); left > 0 {
-		o.raw.Write(payload[:min(len(payload), left)])
-		if len(payload) > left {
-			o.truncated = true
+	o.bytes += len(payload)
+	// Only infer a missing delimiter between native fields. The newline
+	// itself can arrive separately, and a JSON continuation can start with ':'.
+	field := ""
+	if stream && o.lineRecords {
+		field = probeSSEField(payload)
+	}
+	needsBreak := o.tail == probeNativeRecord && field != "" || o.tail == probePartialData && field == "data:"
+	if needsBreak {
+		if err := o.feedLines(nil, true); err != nil {
+			return err
 		}
-		if stream && o.raw.Len() < modelProbeDetailLimit {
-			o.raw.WriteByte('\n')
-		}
-	} else {
+		o.tail = probeLineComplete
+	}
+	if o.raw.Len() < modelProbeDetailLimit && (needsBreak || stream && o.lineRecords && len(payload) == 0) {
+		o.raw.WriteByte('\n')
+	}
+	left := modelProbeDetailLimit - o.raw.Len()
+	o.raw.Write(payload[:min(len(payload), left)])
+	if len(payload) > left {
 		o.truncated = true
 	}
 	if !stream {
 		return o.observeJSON(payload, false)
 	}
-	if gjson.ValidBytes(payload) {
-		return o.observeJSON(payload, true)
-	}
-	if strings.TrimSpace(string(payload)) == "[DONE]" {
-		o.finished = true
+	if len(payload) == 0 {
+		if o.lineRecords {
+			return o.finishStream()
+		}
 		return nil
 	}
-	for _, event := range helps.ParseOpenAIStreamFrame(payload) {
+	// A JSON-looking chunk following "data: " is part of the SSE line.
+	if o.tail == probeLineComplete && len(o.frame) == 0 {
+		if gjson.ValidBytes(payload) {
+			return o.observeJSON(payload, true)
+		}
+		if bytes.Equal(bytes.TrimSpace(payload), []byte("[DONE]")) {
+			o.finished = true
+			return nil
+		}
+	}
+	switch {
+	case payload[len(payload)-1] == '\n', payload[len(payload)-1] == '\r':
+		o.tail = probeLineComplete
+	case field == "" || bytes.ContainsAny(payload, "\r\n"):
+		o.tail = probeLineFragment
+	case field == "data:" && !probeDataComplete(payload):
+		o.tail = probePartialData
+	default:
+		o.tail = probeNativeRecord
+	}
+	return o.feedLines(payload, false)
+}
+
+func probeSSEField(payload []byte) string {
+	line := bytes.TrimLeft(payload, " \t")
+	for _, prefix := range []string{"event:", "data:", ":", "id:", "retry:"} {
+		if bytes.HasPrefix(line, []byte(prefix)) {
+			return prefix
+		}
+	}
+	return ""
+}
+
+func probeDataComplete(payload []byte) bool {
+	part := bytes.TrimSpace(bytes.TrimLeft(payload, " \t")[len("data:"):])
+	return len(part) == 0 || bytes.Equal(part, []byte("[DONE]")) || gjson.ValidBytes(part)
+}
+
+// Feed complete lines into the current event, keeping the incremental scan
+// position for arbitrarily fragmented frames and split CRLF delimiters.
+func (o *modelProbeObserver) feedLines(chunk []byte, endOfLine bool) error {
+	var err error
+	o.lines.Feed(chunk, endOfLine, func(line []byte) bool {
+		if len(line) == 0 {
+			err = o.flushFrame()
+			return err == nil
+		}
+		o.frame = append(o.frame, line...)
+		o.frame = append(o.frame, '\n')
+		return true
+	})
+	return err
+}
+
+func (o *modelProbeObserver) flushFrame() error {
+	if len(o.frame) == 0 {
+		return nil
+	}
+	events := helps.ParseOpenAIStreamFrame(o.frame)
+	o.frame = o.frame[:0]
+	for _, event := range events {
 		if event.Err != nil {
 			return event.Err
 		}
-		if string(event.Data) == "[DONE]" {
+		if bytes.Equal(event.Data, []byte("[DONE]")) {
 			o.finished = true
 		} else if err := o.observeJSON(event.Data, true); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (o *modelProbeObserver) finishStream() error {
+	if err := o.feedLines(nil, true); err != nil {
+		return err
+	}
+	o.tail = probeLineComplete
+	return o.flushFrame()
 }
 
 func probeContentText(content gjson.Result) string {
@@ -150,10 +242,10 @@ func (o *modelProbeObserver) observeJSON(payload []byte, stream bool) error {
 		}
 		o.finished = true
 	}
-	if errorValue := event.Get("error"); errorValue.Exists() && errorValue.Type != gjson.Null {
-		return fmt.Errorf("upstream error: %s", errorValue.Raw)
+	if helps.IsJSONStreamProtocolError(payload) || status == "failed" || kind == "response.error" {
+		return helps.JSONStreamProtocolError("model-probe", payload)
 	}
-	if status == "failed" || status == "incomplete" || kind == "error" || kind == "response.failed" || kind == "response.incomplete" {
+	if status == "incomplete" || kind == "response.incomplete" {
 		if reason := root.Get("incomplete_details.reason").String(); reason != "" {
 			o.reason = reason
 		}

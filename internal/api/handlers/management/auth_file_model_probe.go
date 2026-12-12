@@ -57,6 +57,7 @@ type modelProbeResult struct {
 	ResponseID          string                             `json:"response_id,omitempty"`
 	FinishReason        string                             `json:"finish_reason,omitempty"`
 	Response            string                             `json:"response,omitempty"`
+	ErrorDetails        *modelProbeErrorDetails            `json:"error_details,omitempty"`
 	Error               string                             `json:"error,omitempty"`
 	Usage               *modelProbeUsage                   `json:"usage,omitempty"`
 	RequestBody         string                             `json:"request_body,omitempty"`
@@ -207,7 +208,7 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 	opts := core.Options{Stream: input.Stream, SourceFormat: format, OriginalRequest: payload, Headers: http.Header{"X-Session-Id": {probeID}},
 		Metadata: map[string]any{core.RequestPathMetadataKey: requestPath, core.ExecutionSessionMetadataKey: probeID, core.StreamTerminalMarkerMetadataKey: true}}
 	result := modelProbeResult{Name: input.Name, Provider: provider, Model: input.Model, RequestPath: requestPath, Stream: input.Stream, RequestBody: string(payload)}
-	observer := modelProbeObserver{}
+	observer := modelProbeObserver{lineRecords: (provider == "codex" || provider == "xai") && format == sdktranslator.FormatOpenAIResponse}
 	trace := modelProbeTrace{}
 	if provider == "codex" {
 		trace.codexState = &modelProbeStateResult{Mode: stateMode, Source: "none"}
@@ -288,7 +289,13 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 					if !ok {
 						break consume
 					}
+					if core.IsBootstrapCommitStreamChunk(chunk) {
+						continue
+					}
 					if core.IsSuccessfulStreamTerminalChunk(chunk) {
+						if errObserve := observer.finishStream(); errObserve != nil {
+							return errObserve
+						}
 						observer.finished = true
 						continue
 					}
@@ -299,6 +306,11 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 						return errObserve
 					}
 				}
+			}
+		}
+		if input.Stream {
+			if errObserve := observer.finishStream(); errObserve != nil {
+				return errObserve
 			}
 		}
 		if !observer.finished || !observer.hasOutput {
@@ -331,13 +343,37 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 	result.LatencyMS = time.Since(started).Milliseconds()
 	result.Success = err == nil
 	if err != nil {
-		var status core.StatusError
-		if result.StatusCode == 0 && errors.As(err, &status) {
-			result.StatusCode = status.StatusCode()
+		result.ErrorDetails = probeErrorDetails(err)
+		if result.StatusCode == 0 {
+			result.StatusCode = result.ErrorDetails.StatusCode
 		}
-		result.Error = probeSafeText(err.Error(), auth, cfg, 4000)
+		result.Error = err.Error()
 		if result.ResponseBody == "" {
 			result.ResponseBody = result.Error
+		}
+	}
+	// Remove state before truncating diagnostic fields so a long error
+	// cannot expose the first part of a state value at the cutoff.
+	fields := []*string{&result.Error, &result.Response, &result.RequestBody, &result.UpstreamRequestBody, &result.ResponseBody}
+	if d := result.ErrorDetails; d != nil {
+		fields = append(fields, &d.Code, &d.Type, &d.Message)
+	}
+	for _, secret := range []string{stateValue, trace.sentState(), trace.returnedState()} {
+		if len(secret) < 4 {
+			continue
+		}
+		encoded, _ := json.Marshal(secret)
+		escaped := string(encoded[1 : len(encoded)-1])
+		for _, field := range fields {
+			*field = strings.ReplaceAll(*field, secret, "[redacted-state]")
+			if escaped != secret {
+				*field = strings.ReplaceAll(*field, escaped, "[redacted-state]")
+			}
+		}
+	}
+	if d := result.ErrorDetails; d != nil {
+		for _, field := range []*string{&result.Error, &d.Code, &d.Type, &d.Message} {
+			*field = probeSafeText(*field, auth, cfg, 4000)
 		}
 	}
 	for _, field := range []*string{&result.Response, &result.RequestBody, &result.UpstreamRequestBody, &result.ResponseBody} {
@@ -347,18 +383,6 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 		*field = probeSafeText(*field, auth, cfg, 256)
 	}
 	result.UpstreamURL = probeSafeText(probeSafeURL(result.UpstreamURL), auth, cfg, 2048)
-	// Full state is exposed only in the dedicated, authenticated diagnostic field.
-	for _, secret := range []string{stateValue, trace.sentState(), trace.returnedState()} {
-		if len(secret) < 4 {
-			continue
-		}
-		for _, field := range []*string{&result.Error, &result.Response, &result.RequestBody, &result.UpstreamRequestBody, &result.ResponseBody} {
-			*field = strings.ReplaceAll(*field, secret, "[redacted-state]")
-			if encoded, errEncode := json.Marshal(secret); errEncode == nil {
-				*field = strings.ReplaceAll(*field, string(encoded[1:len(encoded)-1]), "[redacted-state]")
-			}
-		}
-	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, result)
 }
