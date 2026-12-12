@@ -153,7 +153,7 @@ func yamlConfigMappingContainsDeprecatedGeminiCLI(node *yaml.Node, visited map[*
 		switch key {
 		case "enable-gemini-cli-endpoint":
 			return true
-		case "oauth-model-alias", "oauth-excluded-models":
+		case "oauth-model-alias", "oauth-excluded-models", "oauth-settings":
 			if yamlMappingContainsKey(value, "gemini-cli", make(map[*yaml.Node]bool)) {
 				return true
 			}
@@ -467,6 +467,9 @@ type Config struct {
 
 	// OAuthExcludedModels defines per-provider global model exclusions applied to OAuth/file-backed auth entries.
 	OAuthExcludedModels map[string][]string `yaml:"oauth-excluded-models,omitempty" json:"oauth-excluded-models,omitempty"`
+
+	// OAuthSettings customizes advertised OAuth model context windows per channel.
+	OAuthSettings map[string][]OAuthModelSetting `yaml:"oauth-settings,omitempty" json:"oauth-settings,omitempty"`
 
 	// OAuthModelAlias defines global model name aliases for OAuth/file-backed auth channels.
 	// These aliases affect both model listing and model routing for supported channels:
@@ -2711,6 +2714,7 @@ func parseConfigSource(data []byte, configFile string, optional bool) (*Config, 
 
 	// Normalize global OAuth model name aliases.
 	cfg.SanitizeOAuthModelAlias()
+	cfg.SanitizeOAuthSettings()
 
 	// Validate raw payload rules and drop invalid entries.
 	cfg.SanitizePayloadRules()
@@ -4363,6 +4367,7 @@ func saveConfigPreserveComments(configFile string, cfg *Config, source *[]byte) 
 
 	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-excluded-models")
 	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-model-alias")
+	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-settings")
 	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-request-scoped-errors")
 	if len(persistCfg.OAuthRequestScopedErrors) == 0 {
 		// An explicit empty map must shadow rules inherited from a root merge.
@@ -5206,7 +5211,7 @@ func removeDeprecatedGeminiCLIConfigMapping(node *yaml.Node, visited map[*yaml.N
 		case "enable-gemini-cli-endpoint":
 			node.Content = append(node.Content[:index], node.Content[index+2:]...)
 			continue
-		case "oauth-model-alias", "oauth-excluded-models":
+		case "oauth-model-alias", "oauth-excluded-models", "oauth-settings":
 			removeMapKeyFold(value, "gemini-cli")
 		case "<<":
 			removeDeprecatedGeminiCLIConfigMapping(value, visited)

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
 func appendModelCatalogOverrides[T modelEntry](out [][]string, family string, index int, models []T) [][]string {
@@ -70,12 +71,23 @@ func configuredModelCatalogOverrides(cfg *config.Config) [][]string {
 }
 
 func (s *Service) refreshConfiguredModelCatalog(ctx context.Context, before, after *config.Config) error {
-	if s == nil || s.coreManager == nil || reflect.DeepEqual(configuredModelCatalogOverrides(before), configuredModelCatalogOverrides(after)) {
+	if s == nil || s.coreManager == nil {
 		return nil
 	}
-	for _, summary := range s.coreManager.ListMetadataSummaries("type", "provider_key", "compat_name") {
-		current, exists := s.coreManager.GetByID(summary.ID)
-		if !exists || current == nil || isNativeChatGPTWebAuth(current) {
+	var ids []string
+	onlyOAuth := reflect.DeepEqual(configuredModelCatalogOverrides(before), configuredModelCatalogOverrides(after))
+	if onlyOAuth {
+		channels := changedOAuthSettingChannels(before, after)
+		if len(channels) == 0 {
+			return nil
+		}
+		ids = s.coreManager.AuthIDsForProviders(channels...)
+	} else {
+		ids = s.coreManager.AuthIDs()
+	}
+	for _, id := range ids {
+		current, exists := s.coreManager.GetByID(id)
+		if !exists || current == nil || isNativeChatGPTWebAuth(current) || (onlyOAuth && !coreauth.SupportsOAuthModelAliases(current)) {
 			continue
 		}
 		if err := func() error {

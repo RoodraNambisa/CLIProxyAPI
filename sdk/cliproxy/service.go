@@ -5885,6 +5885,7 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 	}
 	models = filterSelectedAPIModels(a, models)
 	models = applyCredentialModelAliases(s.cfg, a, provider, authKind, models)
+	models = applyOAuthSettings(s.cfg, provider, authKind, models)
 	if len(models) > 0 {
 		key := provider
 		if key == "" {

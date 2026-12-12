@@ -34,6 +34,7 @@ type safeRemoteManagementConfig struct {
 }
 
 type configResponse struct {
+	OAuthSettingsSupported                    bool   `json:"oauth-settings-supported"`
 	CredentialModelAliasesSupported           bool   `json:"oauth-credential-model-aliases-supported"`
 	APIManagementSupported                    bool   `json:"api-credential-management-supported"`
 	AuthModelExclusionsImagePrioritySupported bool   `json:"auth-model-exclusions-image-priority-supported"`
@@ -78,6 +79,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		role = "sentinel-solver"
 	}
 	c.JSON(200, &configResponse{
+		OAuthSettingsSupported:                    true,
 		CredentialModelAliasesSupported:           true,
 		APIManagementSupported:                    true,
 		AuthModelExclusionsImagePrioritySupported: true,

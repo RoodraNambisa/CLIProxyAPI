@@ -1343,6 +1343,10 @@ xai:
 #       - "imagen-3.0-generate-002"
 #       - "imagen-*"
 
+# Per-credential aliases in OAuth JSON files override the same global alias.
+# "model_aliases": [{"name":"gpt-5.5","alias":"coding","fork":true}]
+# The legacy spelling "model-aliases" is also accepted.
+#
 # Global OAuth model name aliases (per channel)
 # These aliases rename model IDs for both model listing and request routing.
 # Supported channels: vertex, aistudio, antigravity, claude, codex, kimi, xai.
@@ -1378,6 +1382,16 @@ xai:
 #   - id: "gpt-5.5-codex"
 #     display-name: "GPT 5.5 Codex"
 #     groups: ["plus", "pro", "team", "business", "go"]
+
+# Advertised OAuth context windows only. An exact alias before the credential
+# prefix takes precedence over the source model default. Zero inherits the catalog.
+# oauth-settings:
+#   codex:
+#     - name: "gpt-5.5"
+#       max-context-length: 131072
+#     - name: "gpt-5.5"
+#       alias: "coding"
+#       max-context-length: 65536
 
 # OAuth provider excluded models
 # oauth-excluded-models:
