@@ -5884,7 +5884,7 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 		}
 	}
 	models = filterSelectedAPIModels(a, models)
-	models = applyOAuthModelAlias(s.cfg, provider, authKind, models)
+	models = applyCredentialModelAliases(s.cfg, a, provider, authKind, models)
 	if len(models) > 0 {
 		key := provider
 		if key == "" {
@@ -6862,7 +6862,10 @@ func applyOAuthModelAlias(cfg *config.Config, provider, authKind string, models 
 	if channel == "" || len(cfg.OAuthModelAlias) == 0 {
 		return models
 	}
-	aliases := cfg.OAuthModelAlias[channel]
+	return applyOAuthAliasEntries(cfg.OAuthModelAlias[channel], models)
+}
+
+func applyOAuthAliasEntries(aliases []config.OAuthModelAlias, models []*ModelInfo) []*ModelInfo {
 	if len(aliases) == 0 {
 		return models
 	}

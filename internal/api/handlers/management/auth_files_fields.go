@@ -22,6 +22,8 @@ import (
 )
 
 type patchAuthFileFieldsRequest struct {
+	ModelAliases         json.RawMessage         `json:"model_aliases"`
+	LegacyModelAliases   json.RawMessage         `json:"model-aliases"`
 	Name                 string                  `json:"name"`
 	Names                []string                `json:"names"`
 	Fields               json.RawMessage         `json:"fields"`
@@ -43,6 +45,7 @@ type patchAuthFileFieldsRequest struct {
 }
 
 type authFileFieldValues struct {
+	modelAliases         *[]config.OAuthModelAlias
 	regionPolicies       map[string]any
 	prefix               *string
 	routingAlias         *string
@@ -131,6 +134,18 @@ func (h *Handler) patchAuthFileFieldsLegacy(c *gin.Context, req *patchAuthFileFi
 		weight:          req.Weight.value,
 		weightSet:       req.Weight.set,
 		errorRules:      req.ErrorRules,
+	}
+	rawAliases := req.ModelAliases
+	if rawAliases == nil {
+		rawAliases = req.LegacyModelAliases
+	}
+	if rawAliases != nil {
+		aliases, err := coreauth.DecodeCredentialModelAliases(rawAliases)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		values.modelAliases = &aliases
 	}
 	if !values.errorRules.set {
 		values.errorRules = req.LegacyErrorRules
@@ -353,6 +368,15 @@ func decodeAuthFileFieldValues(raw json.RawMessage) (authFileFieldValues, error)
 				return authFileFieldValues{}, fmt.Errorf("invalid websockets")
 			}
 			values.websockets = &decoded
+		case "model_aliases", "model-aliases":
+			if name == "model-aliases" && fields["model_aliases"] != nil {
+				continue
+			}
+			aliases, err := coreauth.DecodeCredentialModelAliases(value)
+			if err != nil {
+				return authFileFieldValues{}, err
+			}
+			values.modelAliases = &aliases
 		case "excluded_models":
 			var decoded []string
 			if err := decodeNonNullAuthField(value, &decoded); err != nil || decoded == nil {
@@ -435,17 +459,20 @@ func decodeNonNullAuthField(raw json.RawMessage, target any) error {
 
 func (v authFileFieldValues) hasFields() bool {
 	return len(v.regionPolicies) > 0 || v.proxyBindingSet || v.routingAlias != nil || v.prefix != nil || v.proxyURL != nil || v.baseURL != nil || v.xaiCatalogSources != nil || v.xaiModelRoutes != nil || v.headersSet || v.prioritySet || v.weightSet || v.note != nil ||
-		v.usingAPI != nil || v.websockets != nil || v.excludedSet || v.disableCooling != nil ||
+		v.usingAPI != nil || v.websockets != nil || v.excludedSet || v.modelAliases != nil || v.disableCooling != nil ||
 		v.loginMethod != nil || v.api798URL != nil || v.codexFingerprintMode != nil || v.errorRules.set
 }
 
 func (v authFileFieldValues) hasNonHeaderFields() bool {
 	return len(v.regionPolicies) > 0 || v.proxyBindingSet || v.routingAlias != nil || v.prefix != nil || v.proxyURL != nil || v.baseURL != nil || v.xaiCatalogSources != nil || v.xaiModelRoutes != nil || v.prioritySet || v.weightSet || v.note != nil || v.usingAPI != nil ||
-		v.websockets != nil || v.excludedSet || v.disableCooling != nil || v.loginMethod != nil ||
+		v.websockets != nil || v.excludedSet || v.modelAliases != nil || v.disableCooling != nil || v.loginMethod != nil ||
 		v.api798URL != nil || v.codexFingerprintMode != nil || v.errorRules.set
 }
 
 func validateBatchAuthFileFields(auth *coreauth.Auth, values authFileFieldValues) error {
+	if values.modelAliases != nil && !coreauth.SupportsOAuthModelAliases(auth) {
+		return errors.New("model_aliases requires an OAuth credential with model alias support")
+	}
 	if values.headersSet {
 		if err := validateUserAgentHeader(values.headers); err != nil {
 			return err
@@ -708,6 +735,9 @@ func (h *Handler) applyAuthFileFieldValues(auth *coreauth.Auth, values authFileF
 		} else {
 			auth.Metadata[key] = value
 		}
+	}
+	if values.modelAliases != nil {
+		auth.SetCredentialModelAliases(*values.modelAliases)
 	}
 	if values.excludedSet {
 		models := config.NormalizeExcludedModels(values.excludedModels)

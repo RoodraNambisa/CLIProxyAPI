@@ -118,6 +118,9 @@ func ApplyFileAuthProjection(auth *Auth, opts FileAuthProjectionOptions) error {
 	}
 	ApplyCustomHeadersFromMetadata(auth)
 	ApplyAuthExcludedModelsMeta(auth, opts.Config, fileAuthExcludedModels(metadata), fileAuthKind(auth))
+	if err := PrepareCredentialAliases(auth); err != nil {
+		return err
+	}
 	if provider == "codex" {
 		if planType := internalcodex.EffectivePlanType(metadata); planType != "" {
 			auth.Attributes["plan_type"] = planType

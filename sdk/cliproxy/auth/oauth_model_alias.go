@@ -301,26 +301,22 @@ func resolveUpstreamModelFromAliasTable(m *Manager, auth *Auth, requestedModel, 
 		return OAuthModelAliasResult{}
 	}
 
-	// Extract thinking suffix from requested model using ParseSuffix
-	requestResult := thinking.ParseSuffix(requestedModel)
-	baseModel := requestResult.ModelName
-
-	// Candidate keys to match: base model and raw input (handles suffix-parsing edge cases).
-	candidates := []string{baseModel}
-	if baseModel != requestedModel {
-		candidates = append(candidates, requestedModel)
+	requestResult, candidates := modelAliasLookupCandidates(requestedModel)
+	if local := auth.credentialAliases; local != nil {
+		if result, found := resolveCredentialAlias(local.reverse, candidates, requestResult, requestedModel); found {
+			return result
+		}
 	}
-
-	raw := m.oauthModelAlias.Load()
-	table, _ := raw.(*oauthModelAliasTable)
+	table, _ := m.oauthModelAlias.Load().(*oauthModelAliasTable)
 	if table == nil || table.reverse == nil {
 		return OAuthModelAliasResult{}
 	}
-	rev := table.reverse[channel]
-	if rev == nil {
-		return OAuthModelAliasResult{}
-	}
+	result, _ := resolveCredentialAlias(table.reverse[channel], candidates, requestResult, requestedModel)
+	return result
+}
 
+func resolveCredentialAlias(rev map[string]oauthModelAliasEntry, candidates []string, requestResult thinking.SuffixResult, requestedModel string) (OAuthModelAliasResult, bool) {
+	baseModel := requestResult.ModelName
 	for _, candidate := range candidates {
 		key := strings.ToLower(strings.TrimSpace(candidate))
 		if key == "" {
@@ -336,13 +332,13 @@ func resolveUpstreamModelFromAliasTable(m *Manager, auth *Auth, requestedModel, 
 		}
 		if strings.EqualFold(original, baseModel) {
 			if !entry.forceMapping {
-				return OAuthModelAliasResult{}
+				return OAuthModelAliasResult{}, true
 			}
 			return OAuthModelAliasResult{
 				UpstreamModel: preserveResolvedModelSuffix(original, requestResult),
 				ForceMapping:  true,
 				OriginalAlias: oauthModelAliasForceMappingResponseModel(entry.configAlias),
-			}
+			}, true
 		}
 
 		upstreamModel := original
@@ -357,10 +353,10 @@ func resolveUpstreamModelFromAliasTable(m *Manager, auth *Auth, requestedModel, 
 			UpstreamModel: upstreamModel,
 			ForceMapping:  entry.forceMapping,
 			OriginalAlias: originalAlias,
-		}
+		}, true
 	}
 
-	return OAuthModelAliasResult{}
+	return OAuthModelAliasResult{}, false
 }
 
 // modelAliasChannel extracts the OAuth model alias channel from an Auth object.
