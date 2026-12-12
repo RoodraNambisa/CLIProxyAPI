@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/client/musecode"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
@@ -143,6 +144,9 @@ func (p *metaAttempt) close() {
 }
 
 func (e *MetaExecutor) Execute(ctx context.Context, a *auth.Auth, req x.Request, opts x.Options) (resp x.Response, err error) {
+	if opts.SourceFormat == musecode.Format {
+		return e.executeMuseCode(ctx, a, req, opts)
+	}
 	p, err := e.openMeta(ctx, a, req, opts, false)
 	if err != nil {
 		return resp, err
