@@ -24,6 +24,7 @@ type staticModelsJSON struct {
 	CodexTeam   []*ModelInfo `json:"codex-team"`
 	CodexPlus   []*ModelInfo `json:"codex-plus"`
 	CodexPro    []*ModelInfo `json:"codex-pro"`
+	Copilot     []*ModelInfo `json:"copilot"`
 	Kimi        []*ModelInfo `json:"kimi"`
 	Antigravity []*ModelInfo `json:"antigravity"`
 	XAI         []*ModelInfo `json:"xai"`
@@ -256,6 +257,12 @@ func GetStaticModelDefinitionsByChannel(channel string) []*ModelInfo {
 		return GetAIStudioModels()
 	case "codex":
 		return GetCodexProModels()
+	case "copilot":
+		models := GetCopilotModels()
+		for _, m := range models {
+			m.ID = "copilot/" + m.ID
+		}
+		return models
 	case "kimi":
 		return GetKimiModels()
 	case "antigravity":

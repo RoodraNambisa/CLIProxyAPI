@@ -9387,7 +9387,7 @@ func deferUnauthorizedStreamResult(auth *Auth, err error) bool {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(auth.Provider)) {
-	case "antigravity":
+	case "antigravity", "copilot":
 		return isUnauthorizedError(err) && authHasRefreshCredential(auth)
 	case "chatgpt-web":
 		return isChatGPTWebAuthenticationRecoveryError(err) && isNativeChatGPTWebCredentialAuth(auth) && auth.LifecycleRefreshable()
@@ -11729,7 +11729,7 @@ func (m *Manager) tryRefreshAfterUnauthorized(ctx context.Context, executor Prov
 		return auth, false, nil
 	}
 	switch provider {
-	case "antigravity", "xai":
+	case "antigravity", "xai", "copilot":
 		if provider == "xai" && isAPIKeyAuth(auth) {
 			return auth, false, nil
 		}

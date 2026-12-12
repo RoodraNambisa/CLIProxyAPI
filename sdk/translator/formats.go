@@ -10,10 +10,11 @@ var ErrGeminiCLIFormatNotSupported = errors.New("translator: Gemini CLI format i
 
 // Common format identifiers exposed for SDK users.
 const (
-	FormatOpenAI         Format = "openai"
-	FormatOpenAIResponse Format = "openai-response"
-	FormatClaude         Format = "claude"
-	FormatGemini         Format = "gemini"
+	FormatOpenAI          Format = "openai"
+	FormatOpenAIDecisions Format = "openai-decisions"
+	FormatOpenAIResponse  Format = "openai-response"
+	FormatClaude          Format = "claude"
+	FormatGemini          Format = "gemini"
 	// FormatGeminiCLI is retained for v6 source compatibility. No translator is registered for it.
 	FormatGeminiCLI Format = "gemini-cli"
 	FormatCodex     Format = "codex"

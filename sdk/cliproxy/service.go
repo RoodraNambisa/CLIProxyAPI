@@ -54,6 +54,7 @@ type Service struct {
 	// cfg holds the current application configuration.
 	cfg *config.Config
 
+	copilotCatalogs   *copilotCatalogRefresher
 	xaiVersionCancel  context.CancelFunc
 	xaiVersionWG      sync.WaitGroup
 	codexStateCancel  context.CancelFunc
@@ -407,6 +408,9 @@ func (h authMaintenanceHook) handleAuthChange(ctx context.Context, auth *coreaut
 				codexcookie.Default.Forget(current.ID)
 			}
 		}
+	}
+	if auth.Provider == "copilot" {
+		h.service.wakeCopilotDiscovery(auth)
 	}
 	h.service.markAuthMaintenanceChange(auth.ID)
 	if ctx != nil && ctx.Value(modelSyncHookSuppressedContextKey{}) != nil {
@@ -5410,6 +5414,7 @@ func (s *Service) Run(ctx context.Context) error {
 		log.Infof("core auth auto-refresh started (interval=%s)", interval)
 	}
 	finishRouting(authCount, "")
+	s.startCopilotCatalogRefresh(ctx)
 	s.startXAIVersionUpdater(ctx)
 	s.startCodexState(ctx)
 	s.startupState.MarkReady()
@@ -5497,11 +5502,17 @@ func (s *Service) runShutdown() {
 	var shutdownErr error
 	s.cfgMu.Lock()
 	s.codexStateStopped = true
+	catalogs := s.copilotCatalogs
+	s.copilotCatalogs = nil
 	stopVersion := s.xaiVersionCancel
 	s.xaiVersionCancel = nil
 	stopState := s.codexStateCancel
 	s.codexStateCancel = nil
 	s.cfgMu.Unlock()
+	if catalogs != nil {
+		catalogs.cancel()
+		<-catalogs.done
+	}
 	if stopVersion != nil {
 		stopVersion()
 	}
@@ -5747,6 +5758,8 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 			models = upsertModelInfos(models, codexDynamicImageModelInfos(s.cfg))
 		}
 		models = applyExcludedModels(models, excluded)
+	case "copilot":
+		models = applyExcludedModels(copilotAccountModels(a), excluded)
 	case "kimi":
 		models = registry.GetKimiModels()
 		models = applyExcludedModels(models, excluded)

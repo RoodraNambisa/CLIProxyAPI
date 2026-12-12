@@ -468,6 +468,9 @@ func (h *Handler) GetAuthFileModels(c *gin.Context) {
 		entry := gin.H{
 			"id": m.ID,
 		}
+		if m.SupportsDecisions {
+			entry["supports_decisions"] = true
+		}
 		if m.UpstreamID != "" {
 			entry["upstream_id"] = m.UpstreamID
 		}
