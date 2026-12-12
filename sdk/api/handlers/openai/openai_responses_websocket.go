@@ -38,7 +38,6 @@ const (
 	wsEventTypeDone       = "response.done"
 	wsEventTypeFailed     = "response.failed"
 	wsEventTypeIncomplete = "response.incomplete"
-	wsDoneMarker          = "[DONE]"
 	wsTurnStateHeader     = "x-codex-turn-state"
 	wsTimelineBodyKey     = "WEBSOCKET_TIMELINE_OVERRIDE"
 )
@@ -944,6 +943,7 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 			toolCacheTurn.commit()
 		}
 	}()
+	var streamFrames executorhelps.ResponsesStreamChunks
 	completed := false
 	completedSuccessfully := false
 	keepAliveInterval := time.Duration(0)
@@ -1043,7 +1043,11 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 				return completedOutput, nil, nil
 			}
 
-			payloads := websocketJSONPayloadsFromChunk(chunk)
+			var payloads [][]byte
+			if errFrame := streamFrames.Feed(chunk, func(payload []byte) { payloads = append(payloads, payload) }); errFrame != nil {
+				msg, errWrite := forwardError(&interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: errFrame}, true)
+				return completedOutput, msg, errWrite
+			}
 			for i := range payloads {
 				if completed {
 					continue
@@ -1116,7 +1120,7 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 
 func responsesWebsocketTerminalEvent(eventType string) bool {
 	switch eventType {
-	case wsEventTypeCompleted, wsEventTypeDone, wsEventTypeFailed, wsEventTypeIncomplete, wsEventTypeError:
+	case wsEventTypeCompleted, wsEventTypeDone, wsEventTypeFailed, wsEventTypeIncomplete, wsEventTypeError, "response.cancelled", "response.canceled":
 		return true
 	default:
 		return false
@@ -1414,35 +1418,9 @@ func responseCompletedOutputFromPayloadWithFallback(payload []byte, outputItemsB
 }
 
 func websocketJSONPayloadsFromChunk(chunk []byte) [][]byte {
-	payloads := make([][]byte, 0, 2)
-	lines := bytes.Split(chunk, []byte("\n"))
-	for i := range lines {
-		line := bytes.TrimSpace(lines[i])
-		if len(line) == 0 || bytes.HasPrefix(line, []byte("event:")) {
-			continue
-		}
-		if bytes.HasPrefix(line, []byte("data:")) {
-			line = bytes.TrimSpace(line[len("data:"):])
-		}
-		if len(line) == 0 || bytes.Equal(line, []byte(wsDoneMarker)) {
-			continue
-		}
-		if json.Valid(line) {
-			payloads = append(payloads, bytes.Clone(line))
-		}
-	}
-
-	if len(payloads) > 0 {
-		return payloads
-	}
-
-	trimmed := bytes.TrimSpace(chunk)
-	if bytes.HasPrefix(trimmed, []byte("data:")) {
-		trimmed = bytes.TrimSpace(trimmed[len("data:"):])
-	}
-	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte(wsDoneMarker)) && json.Valid(trimmed) {
-		payloads = append(payloads, bytes.Clone(trimmed))
-	}
+	var frames executorhelps.ResponsesStreamChunks
+	var payloads [][]byte
+	_ = frames.Feed(chunk, func(payload []byte) { payloads = append(payloads, bytes.Clone(payload)) })
 	return payloads
 }
 

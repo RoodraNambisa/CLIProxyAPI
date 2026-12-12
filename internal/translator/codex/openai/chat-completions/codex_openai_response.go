@@ -29,6 +29,7 @@ type ConvertCliToOpenAIParams struct {
 	FunctionCallIndex     int
 	toolCallStates        map[string]*toolCallStreamState
 	terminalEmitted       bool
+	messages              chatMessageText
 	reasoningDone         map[string]bool
 	LastImageHashByItemID map[string][32]byte
 }
@@ -70,18 +71,31 @@ func ConvertCodexResponseToOpenAI(_ context.Context, modelName string, originalR
 
 	typeResult := rootResult.Get("type")
 	dataType := typeResult.String()
+	p := (*param).(*ConvertCliToOpenAIParams)
 	if dataType == "response.created" {
-		(*param).(*ConvertCliToOpenAIParams).ResponseID = rootResult.Get("response.id").String()
-		(*param).(*ConvertCliToOpenAIParams).CreatedAt = rootResult.Get("response.created_at").Int()
-		(*param).(*ConvertCliToOpenAIParams).Model = rootResult.Get("response.model").String()
-		if (*param).(*ConvertCliToOpenAIParams).LastImageHashByItemID == nil {
-			(*param).(*ConvertCliToOpenAIParams).LastImageHashByItemID = make(map[string][32]byte)
+		id := rootResult.Get("response.id").Str
+		if id != p.ResponseID || p.terminalEmitted {
+			*p = ConvertCliToOpenAIParams{FunctionCallIndex: -1, ResponseID: id}
 		}
-		return [][]byte{}
+		p.CreatedAt = rootResult.Get("response.created_at").Int()
+		p.Model = rootResult.Get("response.model").Str
+		return nil
+	}
+	if p.terminalEmitted {
+		return nil
+	}
+	terminal := dataType == "response.completed" || dataType == "response.incomplete" || dataType == "response.done"
+	if terminal {
+		if p.ResponseID == "" {
+			p.ResponseID = rootResult.Get("response.id").Str
+		}
+		if p.CreatedAt == 0 {
+			p.CreatedAt = rootResult.Get("response.created_at").Int()
+		}
 	}
 
 	// Extract and set the model version.
-	cachedModel := (*param).(*ConvertCliToOpenAIParams).Model
+	cachedModel := p.Model
 	if modelResult := gjson.GetBytes(rawJSON, "model"); modelResult.Exists() {
 		template, _ = sjson.SetBytes(template, "model", modelResult.String())
 	} else if cachedModel != "" {
@@ -90,10 +104,10 @@ func ConvertCodexResponseToOpenAI(_ context.Context, modelName string, originalR
 		template, _ = sjson.SetBytes(template, "model", modelName)
 	}
 
-	template, _ = sjson.SetBytes(template, "created", (*param).(*ConvertCliToOpenAIParams).CreatedAt)
+	template, _ = sjson.SetBytes(template, "created", p.CreatedAt)
 
 	// Extract and set the response ID.
-	template, _ = sjson.SetBytes(template, "id", (*param).(*ConvertCliToOpenAIParams).ResponseID)
+	template, _ = sjson.SetBytes(template, "id", p.ResponseID)
 
 	// Extract and set usage metadata (token counts).
 	if usageResult := gjson.GetBytes(rawJSON, "response.usage"); usageResult.Exists() {
@@ -117,9 +131,9 @@ func ConvertCodexResponseToOpenAI(_ context.Context, modelName string, originalR
 		}
 	}
 
-	p := (*param).(*ConvertCliToOpenAIParams)
-	if p.terminalEmitted {
-		return nil
+	messageChunks, handled := p.messages.chunks(dataType, rootResult, template, terminal)
+	if handled {
+		return messageChunks
 	}
 	if chunks, handled := convertCodexToolEvent(p, rootResult, template, originalRequestRawJSON); handled {
 		return chunks
@@ -127,7 +141,7 @@ func ConvertCodexResponseToOpenAI(_ context.Context, modelName string, originalR
 	if dataType == "response.reasoning_summary_text.delta" || dataType == "response.reasoning_text.delta" {
 		if deltaResult := rootResult.Get("delta"); deltaResult.Exists() {
 			template, _ = sjson.SetBytes(template, "choices.0.delta.role", "assistant")
-			template, _ = sjson.SetBytes(template, "choices.0.delta.reasoning_content", deltaResult.String())
+			template, _ = sjson.SetBytes(template, "choices.0.delta.reasoning_content", p.messages.reasoningDelta(deltaResult.String(), false, false))
 		}
 	} else if dataType == "response.reasoning_summary_text.done" || dataType == "response.reasoning_text.done" {
 		key := dataType + "|" + rootResult.Get("item_id").String() + "|" + rootResult.Get("output_index").Raw + "|" + rootResult.Get("content_index").Raw + "|" + rootResult.Get("summary_index").Raw
@@ -140,11 +154,7 @@ func ConvertCodexResponseToOpenAI(_ context.Context, modelName string, originalR
 		p.reasoningDone[key] = true
 		template, _ = sjson.SetBytes(template, "choices.0.delta.role", "assistant")
 		template, _ = sjson.SetBytes(template, "choices.0.delta.reasoning_content", "\n\n")
-	} else if dataType == "response.output_text.delta" {
-		if deltaResult := rootResult.Get("delta"); deltaResult.Exists() {
-			template, _ = sjson.SetBytes(template, "choices.0.delta.role", "assistant")
-			template, _ = sjson.SetBytes(template, "choices.0.delta.content", deltaResult.String())
-		}
+		p.messages.newlines = 2
 	} else if dataType == "response.image_generation_call.partial_image" {
 		itemID := rootResult.Get("item_id").String()
 		b64 := rootResult.Get("partial_image_b64").String()
@@ -178,11 +188,18 @@ func ConvertCodexResponseToOpenAI(_ context.Context, modelName string, originalR
 
 		template, _ = sjson.SetBytes(template, "choices.0.delta.role", "assistant")
 		template, _ = sjson.SetRawBytes(template, "choices.0.delta.images.-1", imagePayload)
-	} else if dataType == "response.completed" || dataType == "response.incomplete" {
+	} else if terminal {
 		p.terminalEmitted = true
 		finishReason, nativeFinishReason := codexOpenAIFinishReason(rootResult, p.FunctionCallIndex != -1)
 		template, _ = sjson.SetBytes(template, "choices.0.finish_reason", finishReason)
 		template, _ = sjson.SetBytes(template, "choices.0.native_finish_reason", nativeFinishReason)
+		// Preserve the single partial terminal chunk when the final snapshot supplied text.
+		if dataType == "response.incomplete" && len(messageChunks) > 0 {
+			last := len(messageChunks) - 1
+			template, _ = sjson.SetRawBytes(template, "choices.0.delta", []byte(gjson.GetBytes(messageChunks[last], "choices.0.delta").Raw))
+			messageChunks = messageChunks[:last]
+		}
+		return append(messageChunks, template)
 	} else if dataType == "response.output_item.done" {
 		itemResult := rootResult.Get("item")
 		if !itemResult.Exists() {
@@ -250,7 +267,7 @@ func ConvertCodexResponseToOpenAINonStream(_ context.Context, _ string, original
 	rootResult := gjson.ParseBytes(rawJSON)
 	// Only terminal response payloads can form a non-stream result.
 	responseType := rootResult.Get("type").String()
-	if responseType != "response.completed" && responseType != "response.incomplete" {
+	if responseType != "response.completed" && responseType != "response.incomplete" && responseType != "response.done" {
 		return []byte{}
 	}
 
@@ -305,8 +322,8 @@ func ConvertCodexResponseToOpenAINonStream(_ context.Context, _ string, original
 	outputResult := responseResult.Get("output")
 	if outputResult.IsArray() {
 		outputArray := outputResult.Array()
-		var contentText string
-		var reasoningText string
+		var contentText, reasoningText strings.Builder
+		var messages chatMessageText
 
 		for _, outputItem := range outputArray {
 			outputType := outputItem.Get("type").String()
@@ -318,23 +335,22 @@ func ConvertCodexResponseToOpenAINonStream(_ context.Context, _ string, original
 					summaryArray := summaryResult.Array()
 					for _, summaryItem := range summaryArray {
 						if summaryItem.Get("type").String() == "summary_text" {
-							reasoningText += summaryItem.Get("text").String()
+							reasoningText.WriteString(messages.reasoningDelta(summaryItem.Get("text").Str, false, false))
 						}
 					}
 				}
 				for _, content := range outputItem.Get("content").Array() {
 					if content.Get("type").String() == "reasoning_text" {
-						reasoningText += content.Get("text").String()
+						reasoningText.WriteString(messages.reasoningDelta(content.Get("text").Str, false, false))
 					}
 				}
 			case "message":
-				// Extract message content
-				if contentResult := outputItem.Get("content"); contentResult.IsArray() {
-					contentArray := contentResult.Array()
-					for _, contentItem := range contentArray {
-						if contentItem.Get("type").String() == "output_text" {
-							contentText += contentItem.Get("text").String()
-						}
+				if value := codexMessageContent(outputItem); value != "" {
+					field, text := messages.delta(translatorcommon.CodexMessageText{Text: value, First: true, Commentary: outputItem.Get("phase").Str == "commentary"})
+					if field == "content" {
+						contentText.WriteString(text)
+					} else {
+						reasoningText.WriteString(text)
 					}
 				}
 			case "function_call", "custom_tool_call":
@@ -356,12 +372,12 @@ func ConvertCodexResponseToOpenAINonStream(_ context.Context, _ string, original
 		}
 
 		// Set content and reasoning content if found
-		if contentText != "" {
-			template, _ = sjson.SetBytes(template, "choices.0.message.content", contentText)
+		if contentText.Len() > 0 {
+			template, _ = sjson.SetBytes(template, "choices.0.message.content", contentText.String())
 		}
 
-		if reasoningText != "" {
-			template, _ = sjson.SetBytes(template, "choices.0.message.reasoning_content", reasoningText)
+		if reasoningText.Len() > 0 {
+			template, _ = sjson.SetBytes(template, "choices.0.message.reasoning_content", reasoningText.String())
 		}
 
 		// Add tool calls if any

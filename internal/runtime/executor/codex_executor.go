@@ -114,6 +114,11 @@ func codexTerminalStreamError(eventData []byte, headers ...http.Header) (result 
 		return codexStreamStatusErr(http.StatusBadGateway, "invalid upstream Codex terminal JSON", "invalid_response", "server_error", nil), true
 	}
 	switch eventType {
+	case "response.cancelled", "response.canceled":
+		if helps.CodexTerminalErrorNode(eventData).Exists() || helps.CodexTerminalHTTPStatus(eventData) != 0 {
+			return codexResponseFailedError(eventData), true
+		}
+		return codexResponseCancelledError(), true
 	case "response.failed":
 		return codexResponseFailedError(eventData), true
 	case "response.incomplete":
@@ -3182,6 +3187,7 @@ func codexTrustedSSEFrameNeedsInspection(frame []byte) bool {
 		[]byte("response.completed"),
 		[]byte("response.done"),
 		[]byte("response.failed"),
+		[]byte("response.cancel"),
 		[]byte("response.incomplete"),
 		[]byte(`"error"`),
 	} {
