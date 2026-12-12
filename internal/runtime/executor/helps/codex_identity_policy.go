@@ -69,7 +69,10 @@ func ApplyCodexSoftwarePolicy(headers http.Header, policy config.CodexIdentityPo
 
 type codexIdentityConnectionKey struct{}
 
-var codexHandshakeScopeHeaders = []string{"Thread-Id", "X-Codex-Window-Id", "X-Codex-Parent-Thread-Id", "X-Codex-Installation-Id", "X-Codex-Exclude", "X-Codex-Exclude-Stream-Fields", "X-Codex-Routing-Hint"}
+var codexHandshakeScopeHeaders = []string{
+	"Conversation_id", "Thread-Id", "X-Codex-Window-Id", "X-Codex-Parent-Thread-Id",
+	"X-Codex-Installation-Id", "X-Codex-Exclude", "X-Codex-Exclude-Stream-Fields", "X-Codex-Routing-Hint",
+}
 
 func CodexHasHandshakeScope(h http.Header) bool {
 	for _, key := range codexHandshakeScopeHeaders {

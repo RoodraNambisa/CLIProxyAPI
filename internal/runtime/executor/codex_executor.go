@@ -2210,11 +2210,12 @@ type codexIdentityReplacement struct {
 }
 
 type codexSessionIdentityState struct {
-	enabled        bool
-	projectSession bool
-	converged      bool
-	identity       helps.CodexSessionIdentity
-	turnMetadata   string
+	enabled             bool
+	projectSession      bool
+	converged           bool
+	credentialRequestID bool
+	identity            helps.CodexSessionIdentity
+	turnMetadata        string
 }
 
 func (e *CodexExecutor) applyCodexHTTPSessionIdentity(
@@ -2242,7 +2243,9 @@ func (e *CodexExecutor) applyCodexHTTPSessionIdentity(
 	if identityConfuse != nil && identityConfuse.transform != nil {
 		identityConfuse.transform.MapHeaders(httpReq.Header)
 	}
-	helps.RestoreCodexParentThreadHeader(httpReq.Header, projected)
+	if isCodexOpenAIImageRequest(opts) {
+		helps.RestoreCodexParentThreadHeader(httpReq.Header, projected)
+	}
 	projected, err = prepared.PromptCacheKey.ApplyFinal(projected, httpReq.Header)
 	if err != nil {
 		closeCodexRequestBody(httpReq)
@@ -2254,6 +2257,7 @@ func (e *CodexExecutor) applyCodexHTTPSessionIdentity(
 		projected = helps.ApplyCodexTimeContext(ctx, e.regions, auth, e.timeContextRoute(auth, httpReq.URL.String()), projected, prepared.TimeContext, opts.Alt == "responses/compact")
 	}
 	if !isCodexOpenAIImageRequest(opts) {
+		syncCodexFrameHeaders(httpReq.Header, projected, auth, false)
 		applyCodexRouteHint(httpReq.Header, auth, projected)
 	}
 	if state.enabled || !bytes.Equal(projected, rawJSON) {
@@ -2289,6 +2293,17 @@ func (e *CodexExecutor) projectCodexSessionIdentity(
 		identityConfuse.turnIDBase = prepared.TurnID
 	}
 	client := codexClientSessionIdentitySource(ctx, opts)
+	if cliproxyexecutor.DownstreamWebsocket(ctx) && prepared.RequestScope.ThreadID != "" {
+		// A socket's initial turn and window belong to its original thread.
+		// Filter them before merging defaults, without touching credential fields.
+		original := client.ThreadID
+		if original == "" {
+			original = gjson.Get(client.TurnMetadata, "thread_id").Str
+		}
+		if original != "" && original != prepared.RequestScope.ThreadID {
+			client.TurnMetadata, client.ThreadID, client.ParentThreadID, client.WindowID = "", "", "", ""
+		}
+	}
 	originalBodySessionID := gjson.GetBytes(rawJSON, "client_metadata.session_id").String()
 	currentPromptCacheKey := gjson.GetBytes(rawJSON, "prompt_cache_key").String()
 	originalPromptCacheKey := currentPromptCacheKey
@@ -2337,6 +2352,8 @@ func (e *CodexExecutor) projectCodexSessionIdentity(
 		ProtectedPromptCacheKey: prepared.PromptCacheKey.Key,
 		InstallationID:          fingerprint.installationID,
 		ProjectSession:          projectSession,
+		ConvergeRequestID:       converged,
+		CredentialRequestID:     codexCustomHeaderValue(auth, "X-Client-Request-Id"),
 	}
 	if prepared.OriginalChatIdentity != nil && (prepared.Policy.ConfuseEffective || prepared.Policy.SpoofSessionIdentity) {
 		projection.FallbackMetadata = prepared.OriginalChatIdentity.Metadata
@@ -2400,7 +2417,8 @@ func (e *CodexExecutor) projectCodexSessionIdentity(
 	}
 	return projected, codexSessionIdentityState{
 		enabled: true, projectSession: projectSession || projection.Transform != nil, converged: converged,
-		identity: identity, turnMetadata: turnMetadata,
+		credentialRequestID: projection.CredentialRequestID != "",
+		identity:            identity, turnMetadata: turnMetadata,
 	}, nil
 }
 
@@ -2539,7 +2557,7 @@ func applyCodexSessionIdentityHeaders(headers http.Header, state codexSessionIde
 	if state.identity.WindowID != "" {
 		setHeaderCasePreserved(headers, "X-Codex-Window-Id", state.identity.WindowID)
 	}
-	if state.converged {
+	if state.converged && !state.credentialRequestID && state.identity.ThreadID != "" {
 		deleteHeaderCaseInsensitive(headers, "X-Client-Request-Id")
 		setHeaderCasePreserved(headers, "X-Client-Request-Id", state.identity.ThreadID)
 	}

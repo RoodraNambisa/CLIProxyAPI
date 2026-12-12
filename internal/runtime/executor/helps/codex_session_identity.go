@@ -40,6 +40,8 @@ type CodexSessionIdentityProjection struct {
 	InstallationID            string
 	ForcedIdentity            CodexSessionIdentity
 	ProjectSession            bool
+	ConvergeRequestID         bool
+	CredentialRequestID       string
 	PromptCacheKeyAlias       string
 	PromptCacheKeyReplacement string
 	ContextWindowScope        string
@@ -156,6 +158,11 @@ func ProjectCodexSessionIdentityWithProjection(
 		overlayCodexRawMap(turnMetadata, bodyTurn)
 		overlayCodexRawMap(turnMetadata, adminTurn)
 		parentThreadID := projectCodexRelatedIdentities(metadata, turnMetadata, admin, client, CodexSessionIdentity{}, projection)
+		thread := ""
+		if projection.Transform != nil {
+			thread = firstCodexIdentityValue(codexTurnString(turnMetadata, "thread_id"), codexTurnString(metadata, "thread_id"), client.ThreadID)
+		}
+		syncCodexProjectedAliases(metadata, turnMetadata, installationID, thread, "", projection)
 		turnMetadataJSON := []byte(nil)
 		if len(turnMetadata) > 0 || len(metadata["x-codex-turn-metadata"]) > 0 {
 			if installationID != "" {
@@ -175,7 +182,7 @@ func ProjectCodexSessionIdentityWithProjection(
 		if projection.Transform == nil {
 			return out, CodexSessionIdentity{InstallationID: installationID, ParentThreadID: parentThreadID}, string(turnMetadataJSON), nil
 		}
-		return out, CodexSessionIdentity{InstallationID: installationID, ParentThreadID: parentThreadID, SessionID: firstCodexIdentityValue(codexTurnString(turnMetadata, "session_id"), codexTurnString(metadata, "session_id"), client.SessionID), ThreadID: firstCodexIdentityValue(codexTurnString(turnMetadata, "thread_id"), codexTurnString(metadata, "thread_id"), client.ThreadID), WindowID: firstCodexIdentityValue(codexTurnString(turnMetadata, "window_id"), codexTurnString(metadata, "x-codex-window-id"), client.WindowID)}, string(turnMetadataJSON), nil
+		return out, CodexSessionIdentity{InstallationID: installationID, ParentThreadID: parentThreadID, SessionID: firstCodexIdentityValue(codexTurnString(turnMetadata, "session_id"), codexTurnString(metadata, "session_id"), client.SessionID), ThreadID: thread, WindowID: firstCodexIdentityValue(codexTurnString(turnMetadata, "window_id"), codexTurnString(metadata, "x-codex-window-id"), client.WindowID)}, string(turnMetadataJSON), nil
 	}
 
 	bodySessionID := codexRawJSONString(metadata["session_id"])
@@ -259,6 +266,7 @@ func ProjectCodexSessionIdentityWithProjection(
 		t.object(turnMetadata)
 	}
 	identity.ParentThreadID = projectCodexRelatedIdentities(metadata, turnMetadata, admin, client, identity, projection)
+	syncCodexProjectedAliases(metadata, turnMetadata, installationID, identity.ThreadID, identity.WindowID, projection)
 	setCodexRawString(turnMetadata, "session_id", identity.SessionID)
 	setCodexRawString(turnMetadata, "thread_id", identity.ThreadID)
 	setCodexRawString(turnMetadata, "turn_id", identity.TurnID)

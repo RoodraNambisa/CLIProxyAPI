@@ -82,6 +82,10 @@ func (states *responsesWebsocketConversations) selectRequest(c *gin.Context, pay
 		}
 	}
 	states.lastScope = scope
+	previous := gjson.GetBytes(payload, "previous_response_id").Str
+	if len(state.lastRequest) > 0 && (gjson.GetBytes(payload, "type").Str == wsRequestTypeAppend || (previous != "" && previous == state.lastResponseID)) {
+		payload = helps.InheritCodexWebsocketRouting(payload, state.lastRequest)
+	}
 	return state, carryResponsesWebsocketScope(payload, headers, scope)
 }
 

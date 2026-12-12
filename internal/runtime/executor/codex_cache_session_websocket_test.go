@@ -19,6 +19,7 @@ import (
 
 type cacheSessionWireFrame struct {
 	connection int32
+	headers    http.Header
 	session    string
 	payload    []byte
 }
@@ -41,7 +42,7 @@ func newCacheSessionWebsocketUpstream(t *testing.T) (*httptest.Server, <-chan ca
 			if errRead != nil {
 				return
 			}
-			frames <- cacheSessionWireFrame{connection: id, session: r.Header.Get("Session_id"), payload: payload}
+			frames <- cacheSessionWireFrame{connection: id, headers: r.Header.Clone(), session: r.Header.Get("Session_id"), payload: payload}
 			if errWrite := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.completed","response":{"id":"cache-session-response","status":"completed","output":[]}}`)); errWrite != nil {
 				return
 			}
@@ -143,5 +144,55 @@ func TestCodexCacheSessionChangeRequiresCompleteWebsocketReplay(t *testing.T) {
 	}
 	if frame := <-frames; frame.connection != 2 || frame.session != "second" {
 		t.Fatal("complete replay did not open the correctly identified connection")
+	}
+}
+
+func TestCodexWebsocketEffectiveHandshakeAcrossCredentials(t *testing.T) {
+	server, frames := newCacheSessionWebsocketUpstream(t)
+	exec := NewCodexWebsocketsExecutor(&config.Config{})
+	defer server.Close()
+	defer exec.CloseExecutionSession(t.Name())
+	opts := core.Options{SourceFormat: translator.FormatOpenAIResponse, Metadata: map[string]any{core.ExecutionSessionMetadataKey: t.Name()},
+		Headers: http.Header{"Thread-Id": {"caller"}, "Session-Id": {"session"}, "X-Codex-Exclude": {"one", "two"}, "X-Codex-Exclude-Stream-Fields": {"a", "b"}},
+	}
+	first := &coreauth.Auth{ID: "channel-1", Provider: "codex", ProxyURL: "direct", Attributes: map[string]string{
+		"base_url": server.URL, "api_key": "one", "header:Thread-Id": "configured",
+		"header:X-Codex-Window-Id": "configured:4", "header:X-Codex-Exclude": "configured", "header:session_id": "admin",
+	}}
+	second := &coreauth.Auth{ID: "channel-2", Provider: "codex", ProxyURL: "direct", Attributes: map[string]string{"base_url": server.URL, "api_key": "two"}}
+	for i, tc := range []struct {
+		credential                *coreauth.Auth
+		exclude, thread, selector string
+		connection                int32
+	}{
+		{first, "configured", "configured", "b", 1},
+		{first, "configured", "configured", "b", 1},
+		{second, "one", "current", "b", 2},
+		{second, "one", "current", "c", 3},
+		{first, "configured", "configured", "c", 4},
+	} {
+		opts.Headers["X-Codex-Exclude-Stream-Fields"][1] = tc.selector
+		opts.Headers.Set("X-Client-Request-Id", fmt.Sprintf("req-%d", i))
+		req := core.Request{Model: "gpt-5.4", Payload: []byte(`{"model":"gpt-5.4","input":"hello","client_metadata":{"thread_id":"current","x-codex-window-id":"current:4"}}`)}
+		if _, err := exec.Execute(t.Context(), tc.credential, req, opts); err != nil {
+			t.Fatal(err)
+		}
+		frame := <-frames
+		h := frame.headers
+		session := "session"
+		if tc.credential == first {
+			session = "admin"
+		}
+		if frame.connection != tc.connection || frame.session != session || h.Get("Session-Id") != session ||
+			h.Get("Thread-Id") != tc.thread || h.Get("X-Codex-Window-Id") != tc.thread+":4" ||
+			h.Get("X-Codex-Exclude") != tc.exclude || h.Get("Authorization") != "Bearer "+tc.credential.Attributes["api_key"] {
+			t.Errorf("turn %d: connection=%d session=%q thread=%q window=%q exclude=%v", i, frame.connection, frame.session, h.Get("Thread-Id"), h.Get("X-Codex-Window-Id"), h.Values("X-Codex-Exclude"))
+		}
+		if values := h.Values("X-Codex-Exclude-Stream-Fields"); len(values) != 2 || values[1] != tc.selector {
+			t.Fatal("lost repeated selector")
+		}
+		if opts.Headers.Get("Thread-Id") != "caller" || len(opts.Headers.Values("X-Codex-Exclude")) != 2 {
+			t.Fatal("caller headers mutated")
+		}
 	}
 }
