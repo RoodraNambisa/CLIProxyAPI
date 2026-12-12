@@ -100,3 +100,62 @@ func TestResponsesToolSearchAtChatUpstream(t *testing.T) {
 		}
 	}
 }
+
+func TestResponsesToolSearchHistoryNamesSurviveRelease(t *testing.T) {
+	const original = `{"model":"fixture","tools":[{"type":"tool_search","execution":"client"}],"input":[
+		{"type":"function_call","call_id":"discard-a","name":"tool_search","arguments":"{}"},
+		{"type":"function_call_output","call_id":"discard-a","output":"discard"},
+		{"type":"custom_tool_call","call_id":"discard-b","name":"tool_search_1","input":"discard"},
+		{"type":"custom_tool_call_output","call_id":"discard-b","output":"discard"},
+		{"type":"function_call","namespace":"external","name":"tool_search_2","call_id":"discard-c","arguments":"{}"},
+		{"type":"function_call_output","call_id":"discard-c","output":"discard"},
+		{"role":"user","content":"discard"}]}`
+	slim := helps.SlimRequestBodyForTranslation([]byte(original))
+	if bytes.Contains(slim, []byte("discard")) || bytes.Contains(slim, []byte("arguments")) {
+		t.Fatalf("retained request content: %s", slim)
+	}
+	for _, stream := range []bool{false, true} {
+		controller := core.NewRequestBodyReleaseController(1, []byte("released"))
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if gjson.GetBytes(body, "tools.0.function.name").Str != "tool_search_2" {
+				t.Errorf("unexpected search name: %s", body)
+			}
+			controller.Release()
+			const calls = `[{"index":0,"id":"b","type":"function","function":{"name":"tool_search_2","arguments":"{\"query\":\"weather\"}"}}]`
+			if stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: "+`{"id":"r","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":`+calls+`},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+			} else {
+				_, _ = io.WriteString(w, `{"id":"r","choices":[{"message":{"tool_calls":`+calls+`},"finish_reason":"tool_calls"}]}`)
+			}
+		}))
+		t.Cleanup(server.Close)
+		exec := NewOpenAICompatExecutor("bridge", &config.Config{})
+		cred := &auth.Auth{ID: t.Name(), Provider: "bridge", ProxyURL: "direct", Attributes: map[string]string{"base_url": server.URL, "api_key": "fixture"}}
+		req := core.Request{Model: "fixture", Payload: []byte(original)}
+		opts := core.Options{SourceFormat: translator.FormatOpenAIResponse, Stream: stream, Metadata: map[string]any{core.BodyReleaseControllerMetadataKey: controller}}
+		var output bytes.Buffer
+		if stream {
+			result, err := exec.ExecuteStream(t.Context(), cred, req, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for chunk := range result.Chunks {
+				if chunk.Err != nil {
+					t.Fatal(chunk.Err)
+				}
+				output.Write(chunk.Payload)
+			}
+		} else {
+			result, err := exec.Execute(t.Context(), cred, req, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			output.Write(result.Payload)
+		}
+		if !controller.Released() || !strings.Contains(output.String(), `"type":"tool_search_call"`) || strings.Contains(output.String(), "function_call_arguments") || !strings.Contains(output.String(), `"query":"weather"`) {
+			t.Errorf("stream=%t lost released search alias: %s", stream, output.String())
+		}
+	}
+}
