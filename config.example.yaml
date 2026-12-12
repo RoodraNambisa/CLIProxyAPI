@@ -1108,6 +1108,10 @@ xai:
 #   # Hot updates affect the next request/WS turn, never its retries. Changed WS identities require reconnect
 #   # and complete replay context; no additional retry budget is introduced.
 #   passthrough-prompt-cache-key: false
+#   # Experimental native response.steer support on Responses WebSockets.
+#   # Binds the downstream connection to one Codex credential and model.
+#   # response.interrupt works independently. Accepted inputs are never replayed.
+#   response-steering: false
 #   # Buffer up to 16 pre-output metadata events / 64 KiB to detect overloads before
 #   # committing the stream. Uses the existing retry budget and requires a replayable request.
 #   stream-bootstrap-buffering: false

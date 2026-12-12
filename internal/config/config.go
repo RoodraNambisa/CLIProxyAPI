@@ -580,6 +580,8 @@ type CodexConfig struct {
 	OptimizeMultiAgentV2 bool `yaml:"optimize-multi-agent-v2" json:"optimize-multi-agent-v2"`
 	// OrphanDelegationCompatibility repairs known orphan app delegation results in subagents.
 	OrphanDelegationCompatibility bool `yaml:"orphan-delegation-compatibility" json:"orphan-delegation-compatibility"`
+	// ResponseSteering permits response.steer on bound native WebSocket sessions.
+	ResponseSteering bool `yaml:"response-steering" json:"response-steering"`
 	// StreamBootstrapBuffering holds bounded pre-output metadata to detect retryable overloads.
 	StreamBootstrapBuffering bool   `yaml:"stream-bootstrap-buffering" json:"stream-bootstrap-buffering"`
 	StreamBootstrapTimeout   string `yaml:"stream-bootstrap-timeout,omitempty" json:"stream-bootstrap-timeout"`
