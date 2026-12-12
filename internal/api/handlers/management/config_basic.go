@@ -38,6 +38,10 @@ type configResponse struct {
 	CodexWorkModesSupported                   bool   `json:"codex-work-modes-supported"`
 	PayloadReplaceSupported                   bool   `json:"payload-replace-supported"`
 	CodexCompatCompactionSupported            bool   `json:"codex-compat-compaction-supported"`
+	OAuthLoginProxySupported                  bool   `json:"oauth-login-proxy-supported"`
+	CredentialRecoverySupported               bool   `json:"credential-recovery-supported"`
+	CooldownPolicySupported                   bool   `json:"cooldown-policy-supported"`
+	SessionAffinityRebindSupported            bool   `json:"session-affinity-rebind-supported"`
 	APIManagementSupported                    bool   `json:"api-credential-management-supported"`
 	AuthModelExclusionsImagePrioritySupported bool   `json:"auth-model-exclusions-image-priority-supported"`
 	FillOrderSupported                        bool   `json:"fill-order-supported"`
@@ -73,9 +77,13 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		ModelCatalogManagementSupported: true, CodexWorkModesSupported: true,
 		PayloadReplaceSupported:                   true,
 		CodexCompatCompactionSupported:            true,
+		OAuthLoginProxySupported:                  true,
+		CredentialRecoverySupported:               true,
+		CooldownPolicySupported:                   true,
+		SessionAffinityRebindSupported:            true,
 		APIManagementSupported:                    true,
 		AuthModelExclusionsImagePrioritySupported: true,
-		RuntimeRole: role, FillOrderSupported: h.authManager != nil && h.authManager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true,
+		RuntimeRole:                               role, FillOrderSupported: h.authManager != nil && h.authManager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true,
 		Config: &snapshot,
 		RemoteManagement: safeRemoteManagementConfig{
 			LiveLogs: cfg.RemoteManagement.LiveLogs,

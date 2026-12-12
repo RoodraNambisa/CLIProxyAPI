@@ -786,6 +786,7 @@ func (m *Manager) snapshotResultStateForPersistence(ctx context.Context, authID 
 	if m == nil || strings.TrimSpace(authID) == "" {
 		return nil
 	}
+	m.syncCooldownStatus(authID)
 	if asynchronous {
 		m.mu.RLock()
 		current := m.auths[authID]

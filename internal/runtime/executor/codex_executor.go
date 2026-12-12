@@ -3058,6 +3058,7 @@ func (e *CodexExecutor) newCodexHTTPClient(ctx context.Context, auth *cliproxyau
 	return helps.StateProbeHTTPClient(ctx, helps.AutoCookieHTTPClient(ctx, cfg, auth, helps.NewProxyAwareHTTPClient(ctx, cfg, auth, 0)))
 }
 
+func (e statusErr) IsModelQuota() bool         { return e.codexLimit == helps.CodexModelQuota }
 func (e statusErr) IsCredentialScoped() bool   { return e.codexLimit == helps.CodexAccountQuota }
 func (e statusErr) IsTransientRateLimit() bool { return e.codexLimit == helps.CodexTransientCapacity }
 

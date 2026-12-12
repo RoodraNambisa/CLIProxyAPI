@@ -278,6 +278,7 @@ type Result struct {
 }
 
 type executionResult struct {
+	observedUnauthorizedRetry time.Time
 	Result
 	authInstanceID          string
 	additionalSuccessModels []string
@@ -292,6 +293,11 @@ func resultForAuth(auth *Auth, provider, model string, success bool) executionRe
 	if auth != nil {
 		result.AuthID = auth.ID
 		result.authInstanceID = auth.instanceID
+		if success && len(auth.ModelStates) > 0 {
+			if state := auth.ModelStates[canonicalModelKey(model)]; state != nil && state.LastError != nil && state.LastError.HTTPStatus == http.StatusUnauthorized {
+				result.observedUnauthorizedRetry = state.NextRetryAfter
+			}
+		}
 	}
 	return result
 }
@@ -373,6 +379,15 @@ func executionResultErrorCode(err error) string {
 			return transientRateLimitErrorCode
 		}
 	}
+	if q, ok := errors.AsType[interface {
+		error
+		IsModelQuota() bool
+	}](err); ok && q.IsModelQuota() {
+		return "usage_limit_reached"
+	}
+	if direct, ok := errors.AsType[*Error](err); ok && direct != nil && direct.HTTPStatus == http.StatusTooManyRequests {
+		return strings.TrimSpace(direct.Code)
+	}
 	if IsModelNotFoundError(err) {
 		return "model_not_found"
 	}
@@ -419,6 +434,7 @@ type hookState struct {
 
 // Manager orchestrates auth lifecycle, selection, execution, and persistence.
 type Manager struct {
+	cooldowns          atomic.Pointer[cooldownFiles]
 	fillOrder          *fillorder.Store
 	fillOrderReady     atomic.Bool
 	fillOrderMutation  sync.Mutex
@@ -1030,6 +1046,7 @@ func (m *Manager) ClearModelCooldownByReason(ctx context.Context, authID, model,
 		return false
 	}
 
+	m.syncCooldownStatus(authID)
 	snapshot, errPersist := m.snapshotCurrentAuthForPersistenceLocked(ctx, persistAuth)
 	if errPersist != nil {
 		logEntryWithRequestID(ctx).WithField("auth_id", authID).Warnf("failed to persist cleared model cooldown: %v", errPersist)
@@ -1326,6 +1343,10 @@ func (m *Manager) SetConfig(cfg *internalconfig.Config) {
 		log.WithError(err).Warn("ignoring invalid admission configuration")
 		return
 	}
+	if err := cfg.ValidateCooldownPolicy(); err != nil {
+		log.WithError(err).Warn("ignoring invalid cooldown policy")
+		return
+	}
 	if err := cfg.ValidateCodexQuotaAutoDisable(); err != nil {
 		log.WithError(err).Warn("ignoring invalid Codex quota auto-disable configuration")
 		return
@@ -1367,6 +1388,10 @@ func (m *Manager) SetConfigAndSelector(cfg *internalconfig.Config, selector Sele
 	}
 	if err := cfg.ValidateAdmission(); err != nil {
 		log.WithError(err).Warn("ignoring invalid admission configuration")
+		return
+	}
+	if err := cfg.ValidateCooldownPolicy(); err != nil {
+		log.WithError(err).Warn("ignoring invalid cooldown policy")
 		return
 	}
 	if err := cfg.ValidateCodexQuotaAutoDisable(); err != nil {
@@ -1424,6 +1449,7 @@ func (m *Manager) setConfigLocked(cfg *internalconfig.Config) {
 	if m.admission != nil {
 		m.admission.Configure(cfg)
 	}
+	m.configureCooldownFiles(cfg)
 	// Both public configuration setters validate before publishing any state.
 	oauthErrorRules, _ := cfg.CompileOAuthRequestScopedErrors()
 	if m.scheduler != nil {
@@ -2848,7 +2874,7 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 			result := resultForAuth(auth, provider, resultModel, false)
 			result.Error = emptyErr
 			result.availabilityNeutral = isResponsesCompactAvailabilityNeutralError(opts, emptyErr)
-			m.markExecutionResult(ctx, result)
+			m.markExecutionResult(ctx, result, replayOpts)
 			observedEmptyErr := recordExecutionAttemptError(attemptCtx, auth, provider, emptyErr, streamResult.Headers)
 			if idx < len(execModels)-1 && requestBodyReplayable(ctx, replayOpts) {
 				lastErr = observedEmptyErr
@@ -3344,6 +3370,9 @@ func (m *Manager) register(ctx context.Context, auth *Auth, requireAbsent bool) 
 		unlockPersist()
 		return nil, errPersist
 	}
+	if existingBeforePersist == nil && !skipStateCarryForward {
+		m.restoreCooldownStatus(auth)
+	}
 	var replaced *Auth
 	m.mu.Lock()
 	if m.shouldPersistAuth(ctx, auth) {
@@ -3385,6 +3414,7 @@ func (m *Manager) register(ctx context.Context, auth *Auth, requireAbsent bool) 
 		m.rebuildAPIKeyModelAliasLocked(m.currentConfig())
 	}
 	m.mu.Unlock()
+	m.syncCooldownStatus(installed.ID)
 	if m.scheduler != nil {
 		m.scheduler.upsertAuth(installed.Clone())
 	}
@@ -3571,6 +3601,9 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
 		unlockPersist()
 		return nil, err
 	}
+	if existingBeforePersist == nil && !skipStateCarryForward {
+		m.restoreCooldownStatus(auth)
+	}
 	var replaced *Auth
 	var drainReplacement bool
 	m.mu.Lock()
@@ -3618,6 +3651,7 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
 		m.rebuildAPIKeyModelAliasLocked(m.currentConfig())
 	}
 	m.mu.Unlock()
+	m.syncCooldownStatus(installed.ID)
 	if m.scheduler != nil {
 		m.scheduler.upsertAuth(installed.Clone())
 	}
@@ -4225,6 +4259,7 @@ func (m *Manager) deleteIf(ctx context.Context, id string, predicate func(*Auth)
 	}
 
 	deleteErr = errors.Join(deleteErr, m.forgetFillOrderAfterDelete(id))
+	m.syncCooldownStatus(id)
 	m.cleanupRemovedAuthRuntimeStateAfterQuarantine(id)
 	unlockPersist()
 	unlockDependency()
@@ -4336,6 +4371,7 @@ func (m *Manager) deleteWithOperation(ctx context.Context, id string, operation 
 				errOperation = errors.Join(errOperation, orderErr)
 				outcome = DeleteOutcomeUncertain
 			}
+			m.syncCooldownStatus(id)
 			m.cleanupRemovedAuthRuntimeStateAfterQuarantine(id)
 		}
 		unlockPersist()
@@ -4369,6 +4405,7 @@ func (m *Manager) deleteWithOperation(ctx context.Context, id string, operation 
 	var orderErr error
 	if removed {
 		orderErr = m.forgetFillOrderAfterDelete(id)
+		m.syncCooldownStatus(id)
 		m.cleanupRemovedAuthRuntimeStateAfterQuarantine(id)
 	}
 	unlockPersist()
@@ -4479,6 +4516,7 @@ func (m *Manager) LoadWithReport(ctx context.Context) (StoreLoadReport, error) {
 		normalizeChatGPTWebDependencyState(loadedAuth)
 		stampChatGPTWebCredentialGeneration(loadedAuth)
 		applyLifecycleRuntimeState(loadedAuth)
+		m.restoreCooldownStatus(loadedAuth)
 		loadedAuth.installationID = uuid.NewString()
 		loadedAuth.requestRefreshFamilyID = uuid.NewString()
 		if existing, ok := previous[auth.ID]; ok && existing.equivalent(loadedAuth) {
@@ -4563,6 +4601,7 @@ func (m *Manager) LoadWithReport(ctx context.Context) (StoreLoadReport, error) {
 
 	m.syncSchedulerFromSnapshot(schedulerAuths)
 	for id := range removed {
+		m.syncCooldownStatus(id)
 		m.cleanupRemovedAuthRuntimeStateAfterQuarantine(id)
 	}
 	unlockBarrier()
@@ -5224,6 +5263,11 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	credentialChanged := preparePreparedRequestCredentialReplacement(current, candidate, time.Now(), refreshAware)
 	if !credentialChanged && !skipRuntimeStateCarryForward {
 		carryForwardPreparedAuthRuntimeState(current, candidate)
+		if stamp, ok := ctx.Value(operatorRefreshTimeKey{}).(time.Time); ok && refreshAware {
+			candidate.LastRefreshedAt = stamp
+			candidate.NextRefreshAfter = time.Time{}
+			candidate.UpdatedAt = stamp
+		}
 	}
 	if applyUpdatedLastError {
 		candidate.LastError = cloneError(updated.LastError)
@@ -5257,6 +5301,11 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	credentialChanged = preparePreparedRequestCredentialReplacement(current, candidate, time.Now(), refreshAware)
 	if !credentialChanged && !skipRuntimeStateCarryForward {
 		carryForwardPreparedAuthRuntimeState(current, candidate)
+		if stamp, ok := ctx.Value(operatorRefreshTimeKey{}).(time.Time); ok && refreshAware {
+			candidate.LastRefreshedAt = stamp
+			candidate.NextRefreshAfter = time.Time{}
+			candidate.UpdatedAt = stamp
+		}
 	}
 	if applyUpdatedLastError {
 		candidate.LastError = cloneError(updated.LastError)
@@ -5280,6 +5329,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	installed := installedAuth.Clone()
 	cleanupPending := m.authSelectionBlockedLocked(id)
 	m.mu.Unlock()
+	m.syncCooldownStatus(id)
 
 	if m.scheduler != nil {
 		m.scheduler.upsertAuth(installed.Clone())
@@ -5566,6 +5616,7 @@ func (m *Manager) mutateRuntimeMetadataIfCurrent(
 	m.mu.Unlock()
 	snapshot := installed.Clone()
 	if len(clearedModels) > 0 || len(clearedFreshImageRateLimits) > 0 {
+		m.syncCooldownStatus(id)
 		if m.scheduler != nil {
 			m.scheduler.upsertAuth(snapshot)
 		}
@@ -5967,6 +6018,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			result.RetryAfter = retryAfterFromError(errPrepare)
 			if !skipAuthResultForError(errPrepare) {
 				m.markExecutionResult(execCtx, result)
+				if guard := requestRebindGuard(opts); guard != nil {
+					guard.observe(result)
+				}
 			}
 			if isChatGPTWebUnauthorizedRequestError(errPrepare) || (provider == "chatgpt-web" && isUnauthorizedError(errPrepare)) {
 				triggerChatGPTWebUnauthorizedRequestRefresh(errPrepare)
@@ -6263,6 +6317,9 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 			result.RetryAfter = retryAfterFromError(errPrepare)
 			if !skipAuthResultForError(errPrepare) {
 				m.markExecutionResult(execCtx, result)
+				if guard := requestRebindGuard(opts); guard != nil {
+					guard.observe(result)
+				}
 			}
 			if isChatGPTWebUnauthorizedRequestError(errPrepare) || (provider == "chatgpt-web" && isUnauthorizedError(errPrepare)) {
 				triggerChatGPTWebUnauthorizedRequestRefresh(errPrepare)
@@ -6551,6 +6608,9 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			result.RetryAfter = retryAfterFromError(errPrepare)
 			if !skipAuthResultForError(errPrepare) {
 				m.markExecutionResult(execCtx, result)
+				if guard := requestRebindGuard(opts); guard != nil {
+					guard.observe(result)
+				}
 			}
 			if isChatGPTWebUnauthorizedRequestError(errPrepare) || (provider == "chatgpt-web" && isUnauthorizedError(errPrepare)) {
 				triggerChatGPTWebUnauthorizedRequestRefresh(errPrepare)
@@ -6686,7 +6746,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 					result.Error.HTTPStatus = statusErr.StatusCode()
 				}
 				result.RetryAfter = retryAfterFromError(errStream)
-				m.markExecutionResult(execCtx, result)
+				m.markExecutionResult(execCtx, result, opts)
 			}
 			triggerChatGPTWebUnauthorizedRequestRefresh(errStream)
 			if cliproxyexecutor.SingleAttempt(ctx) || isResponsesCompactRequestFaultError(opts, errStream) || m.isRequestInvalidError(errStream, ctx) {
@@ -6720,6 +6780,9 @@ func sanitizeDownstreamWebsocketFallbackRequest(ctx context.Context, auth *Auth,
 func (m *Manager) strictSessionAffinityForRequest(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) bool {
 	if m == nil || authenticatedModelTarget(ctx, opts) != "" {
 		return false
+	}
+	if guard := requestRebindGuard(opts); guard != nil && guard.never {
+		return true
 	}
 	if policy := m.selectionPolicy(ctx); policy == nil || !policy.strictAffinity {
 		return false
@@ -6766,6 +6829,10 @@ func (m *Manager) bindSessionAffinity(ctx context.Context, providers []string, r
 	m.mu.RLock()
 	current := m.auths[auth.ID]
 	if current == nil || current.instanceID != auth.instanceID || m.authSelectionBlockedLocked(auth.ID) {
+		m.mu.RUnlock()
+		return
+	}
+	if guard := requestRebindGuard(opts); guard != nil && guard.keepOriginal(auth.ID) {
 		m.mu.RUnlock()
 		return
 	}
@@ -7916,7 +7983,13 @@ func (m *Manager) prepareProviderRequests(
 			opts.Metadata = metadata
 		}
 		if selector.subagents || selector.lcp {
-			opts = withCapturedAffinityIdentity(opts, captureAffinityIdentityWithHistoryPolicy(ctx, req, opts, selector.lcp, !selector.disableHistory))
+			captured := captureAffinityIdentityWithHistoryPolicy(ctx, req, opts, selector.lcp, !selector.disableHistory)
+			if captured.history != nil {
+				selector.manualMu.RLock()
+				captured.manualHistoryVersion = selector.manualHistoryVersion
+				selector.manualMu.RUnlock()
+			}
+			opts = withCapturedAffinityIdentity(opts, captured)
 		} else {
 			opts = selector.withBasicAffinityIdentity(ctx, req, opts)
 		}
@@ -7977,7 +8050,7 @@ func (m *Manager) prepareProviderRequests(
 	if err := budget.Candidates(preparedProviders); err != nil {
 		return nil, opts, err
 	}
-	return preparedProviders, preparedOpts, nil
+	return preparedProviders, m.withRebindPolicy(ctx, preparedProviders, req.Model, preparedOpts), nil
 }
 
 func (m *Manager) ensureExecutionDiagnostics(opts cliproxyexecutor.Options) cliproxyexecutor.Options {
@@ -8326,8 +8399,15 @@ func (m *Manager) markExecutionResult(ctx context.Context, result executionResul
 		result.imageSuccessModels,
 		result.quotaProjectionOnly,
 		result.availabilityNeutral,
+		result.observedUnauthorizedRetry,
 	)
 	if len(requestOptions) > 0 {
+		if guard := requestRebindGuard(requestOptions[0]); guard != nil {
+			guard.observe(result)
+			if guard.never || guard.explicitPin {
+				return
+			}
+		}
 		m.releaseNotFoundSessionBinding(ctx, result, requestOptions[0])
 	}
 }
@@ -8341,6 +8421,7 @@ func (m *Manager) markResult(
 	imageSuccessModels []string,
 	quotaProjectionOnly bool,
 	availabilityNeutral bool,
+	observedUnauthorizedRetry ...time.Time,
 ) {
 	if result.AuthID == "" {
 		return
@@ -8477,6 +8558,9 @@ func (m *Manager) markResult(
 		acceptedResult = true
 		now = time.Now()
 		m.recordAuthErrorLocked(result.AuthID, errorRecord, now)
+		if !auth.InferenceVerifiedAt.IsZero() && !result.Success && !availabilityNeutral && !isCredentialNeutralFailure(result.Error) {
+			auth.InferenceVerifiedAt = time.Time{}
+		}
 		dynamicFixedCooldown, hasDynamicFixedCooldown := m.fixedErrorCooldownForResult(result.Error, ctx)
 		resultStatusCode := statusCodeFromResult(result.Error)
 		if modelNotFound || resultStatusCode == http.StatusNotFound {
@@ -8506,12 +8590,14 @@ func (m *Manager) markResult(
 			beforeDynamicModelResult = auth.Clone()
 		}
 
-		if !result.Success && isInvalidGrantResultError(result.Error) {
-			disableAuthForInvalidGrant(auth, result.Error, now)
-		} else if auth.Disabled || auth.Status == StatusDisabled {
+		if auth.Disabled || auth.Status == StatusDisabled {
 			// Preserve an explicit disabled state against late in-flight results.
+		} else if !result.Success && isInvalidGrantResultError(result.Error) {
+			disableAuthForInvalidGrant(auth, result.Error, now)
 		} else if !result.Success && (availabilityNeutral || isCredentialNeutralFailure(result.Error)) {
 			// Request faults and connection lifecycles do not change credential availability.
+		} else if !result.Success && modelKey != "" && resultStatusCode == http.StatusTooManyRequests && !hasDynamicFixedCooldown && !uploadLimited && !chatGPTWebImageQuotaResult && !chatGPTWebImage429Result && !staleDynamicModelResult && m.requestCooldownRules(ctx).authQuota(auth, result.Error) {
+			applyAuthFailureState(auth, result.Error, result.RetryAfter, now, m.cooldownSkippedForStatus(resultStatusCode, ctx), dynamicFixedCooldown, false, 0)
 		} else if uploadLimited {
 			m.applyChatGPTWebUploadCooldown(ctx, auth, result, now)
 		} else if staleDynamicModelResult {
@@ -8521,7 +8607,7 @@ func (m *Manager) markResult(
 		} else if result.Success {
 			if modelKey != "" {
 				state := ensureModelState(auth, result.Model)
-				if !chatGPTWebImageQuotaOwnedModelStateForModels(auth, result.Model, state, registeredImageModels) {
+				if !preserveInFlightCooldown(state, authInstanceID, now, observedUnauthorizedRetry...) && !chatGPTWebImageQuotaOwnedModelStateForModels(auth, result.Model, state, registeredImageModels) {
 					resetModelState(state, now)
 					shouldResumeModel = true
 					clearModelQuota = true
@@ -8536,7 +8622,7 @@ func (m *Manager) markResult(
 						continue
 					}
 					state := ensureModelState(auth, additionalModel)
-					if !chatGPTWebImageQuotaOwnedModelStateForModels(auth, additionalModel, state, registeredImageModels) {
+					if !preserveInFlightCooldown(state, authInstanceID, now) && !chatGPTWebImageQuotaOwnedModelStateForModels(auth, additionalModel, state, registeredImageModels) {
 						resetModelState(state, now)
 						additionalSuccessModelsApplied = append(additionalSuccessModelsApplied, additionalModel)
 					}
@@ -8550,7 +8636,7 @@ func (m *Manager) markResult(
 					auth.Status = StatusActive
 				}
 				auth.UpdatedAt = now
-			} else {
+			} else if authInstanceID == "" || !hasActiveAuthWideCooldown(auth, now) {
 				clearAuthStateOnSuccess(auth, now)
 			}
 		} else {
@@ -8559,7 +8645,7 @@ func (m *Manager) markResult(
 			}
 			if isLimitResult(result.Error, credentialQuotaErrorCode) && (!hasDynamicFixedCooldown || dynamicFixedCooldown.scope == cooldownScopeAuth) {
 				skip := !hasDynamicFixedCooldown && m.cooldownSkippedForStatus(resultStatusCode, ctx)
-				applyAuthFailureState(auth, result.Error, result.RetryAfter, now, skip, dynamicFixedCooldown, hasDynamicFixedCooldown)
+				applyAuthFailureState(auth, result.Error, result.RetryAfter, now, skip, dynamicFixedCooldown, hasDynamicFixedCooldown, m.requestCooldownRules(ctx).transientSeconds)
 			} else if modelKey != "" {
 				if authWideDynamicCooldown {
 					skipCooling := !hasDynamicFixedCooldown && m.cooldownSkippedForStatus(resultStatusCode, ctx)
@@ -8679,16 +8765,8 @@ func (m *Manager) markResult(
 								shouldSuspendModel = true
 								setModelQuota = true
 							}
-						case 408, 500, 502, 503, 504:
-							if disableCooling {
-								state.NextRetryAfter = time.Time{}
-							} else if hasFixedCooldown {
-								state.NextRetryAfter = cooldownTime(now, time.Minute, fixedCooldown, true, false)
-							} else if result.RetryAfter != nil {
-								state.NextRetryAfter = now.Add(*result.RetryAfter)
-							} else {
-								state.NextRetryAfter = now.Add(time.Minute)
-							}
+						case 408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526:
+							state.NextRetryAfter = transientRetryTime(now, m.requestCooldownRules(ctx).transientSeconds, result.RetryAfter, fixedCooldown, hasFixedCooldown, disableCooling)
 						default:
 							if hasFixedCooldown {
 								state.NextRetryAfter = cooldownTime(now, 0, fixedCooldown, true, disableCooling)
@@ -8713,7 +8791,7 @@ func (m *Manager) markResult(
 			} else {
 				statusCode := statusCodeFromResult(result.Error)
 				fixedCooldown, hasFixedCooldown := m.fixedErrorCooldownForResult(result.Error, ctx)
-				applyAuthFailureState(auth, result.Error, result.RetryAfter, now, !hasFixedCooldown && m.cooldownSkippedForStatus(statusCode, ctx), fixedCooldown, hasFixedCooldown)
+				applyAuthFailureState(auth, result.Error, result.RetryAfter, now, !hasFixedCooldown && m.cooldownSkippedForStatus(statusCode, ctx), fixedCooldown, hasFixedCooldown, m.requestCooldownRules(ctx).transientSeconds)
 			}
 		}
 
@@ -9413,7 +9491,7 @@ func deferUnauthorizedStreamResult(auth *Auth, err error) bool {
 }
 
 func clearUnauthorizedRefreshState(auth *Auth, now time.Time, requestUnauthorized bool) []string {
-	if auth == nil {
+	if auth == nil || auth.Disabled || auth.Status == StatusDisabled {
 		return nil
 	}
 	unauthorized := auth.LastError != nil &&
@@ -9435,7 +9513,7 @@ func clearUnauthorizedRefreshState(auth *Auth, now time.Time, requestUnauthorize
 	}
 	resumed := make([]string, 0)
 	for model, state := range auth.ModelStates {
-		if state == nil || state.LastError == nil {
+		if state == nil || state.Status == StatusDisabled || state.LastError == nil {
 			continue
 		}
 		if state.LastError.StatusCode() != http.StatusUnauthorized && !strings.EqualFold(state.LastError.Code, "unauthorized") {
@@ -9781,7 +9859,7 @@ func applyAuthWideCooldown(auth *Auth, cooldown time.Duration, now time.Time, di
 	auth.NextRetryAfter = cooldownTime(now, 0, fixedErrorCooldownMatch{cooldown: cooldown}, true, disableCooling)
 }
 
-func applyAuthFailureState(auth *Auth, resultErr *Error, retryAfter *time.Duration, now time.Time, skipCooling bool, fixed fixedErrorCooldownMatch, hasFixed bool) {
+func applyAuthFailureState(auth *Auth, resultErr *Error, retryAfter *time.Duration, now time.Time, skipCooling bool, fixed fixedErrorCooldownMatch, hasFixed bool, transientSeconds int) {
 	if auth == nil {
 		return
 	}
@@ -9846,20 +9924,12 @@ func applyAuthFailureState(auth *Auth, resultErr *Error, retryAfter *time.Durati
 		}
 		auth.Quota.NextRecoverAt = next
 		auth.NextRetryAfter = next
-	case 408, 500, 502, 503, 504:
+	case 408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526:
 		auth.StatusMessage = "transient upstream error"
 		auth.Quota.Exceeded = false
 		auth.Quota.Reason = ""
 		auth.Quota.NextRecoverAt = time.Time{}
-		if disableCooling {
-			auth.NextRetryAfter = time.Time{}
-		} else if hasFixed {
-			auth.NextRetryAfter = cooldownTime(now, time.Minute, fixed, true, false)
-		} else if retryAfter != nil {
-			auth.NextRetryAfter = now.Add(*retryAfter)
-		} else {
-			auth.NextRetryAfter = now.Add(time.Minute)
-		}
+		auth.NextRetryAfter = transientRetryTime(now, transientSeconds, retryAfter, fixed, hasFixed, disableCooling)
 	default:
 		auth.Quota.Exceeded = false
 		auth.Quota.Reason = ""
@@ -10126,6 +10196,7 @@ func (m *Manager) routeAwareSelectionRequiredForProviders(providers []string, ro
 func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, error) {
 	selectionRuntime.compatibilityPaths.Add(1)
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
+	trackPin := m.trackWeightedSessionPin(ctx, pinnedAuthID)
 	registryRef := registry.GetGlobalRegistry()
 
 	m.mu.RLock()
@@ -10150,7 +10221,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		if !credentialSupportsExecutionFormat(candidate, opts.SourceFormat) || !clientKeyPriorityAllowed(ctx, candidate) {
 			continue
 		}
-		if pinnedAuthID != "" && candidate.ID != pinnedAuthID {
+		if !trackPin && pinnedAuthID != "" && candidate.ID != pinnedAuthID {
 			continue
 		}
 		candidates = append(candidates, cloneAuthForRequestSelection(candidate, opts))
@@ -10166,6 +10237,14 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		candidates = filtered
 	}
 	candidates = m.weightedEligibleAuths(candidates, ctx)
+	var pinPool []*Auth
+	if trackPin {
+		pinPool = candidates
+		candidates = nil
+		if pinned := authFromListByID(pinPool, pinnedAuthID); pinned != nil {
+			candidates = []*Auth{pinned}
+		}
+	}
 	if len(candidates) == 0 {
 		return nil, nil, &Error{Code: "auth_not_found", Message: "no auth available"}
 	}
@@ -10235,6 +10314,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 				return nil, nil, preferAuthRequestLimitError(errPick, requestBlocked)
 			}
 			selected = bound
+			reservation.chargeAcross(ctx, provider, model, bound, candidates, pickAllowed)
 		} else if picked, handled, _, errPick := m.pickLegacyFillFirstRangeAuthWithDeferredBinding(ctx, provider, model, opts, candidates, pickAllowed); handled {
 			if errPick != nil {
 				return nil, nil, preferAuthRequestLimitError(errPick, requestBlocked)
@@ -10246,7 +10326,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 				return nil, nil, preferAuthRequestLimitError(errAvailable, requestBlocked)
 			}
 			var errPick error
-			selected, errPick = m.pickAvailableAuthWithPriorityPolicy(ctx, provider, selectionArgForSelector(m.selectorForContext(ctx), model), opts, available, reservation.acquire)
+			selected, errPick = reservation.pick(ctx, provider, model, available)
 			if isBuiltInSelector(m.selectorForContext(ctx)) {
 				errPick = restoreModelCooldownErrorModel(errPick, model)
 			}
@@ -10267,6 +10347,9 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		}
 		if selected == nil {
 			return nil, nil, preferAuthRequestLimitError(&Error{Code: "auth_not_found", Message: "selector returned no auth"}, requestBlocked)
+		}
+		if trackPin && len(pinPool) > 1 {
+			reservation.chargeAcross(ctx, provider, model, selected, pinPool, pickAllowed)
 		}
 		if !reservation.acquire(selected) {
 			if reservation.stalePolicy {
@@ -10343,6 +10426,7 @@ func (m *Manager) pickNextImmediate(ctx context.Context, provider, model string,
 func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, pickAllowed func(*Auth) bool) (*Auth, ProviderExecutor, string, error) {
 	selectionRuntime.compatibilityPaths.Add(1)
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
+	trackPin := m.trackWeightedSessionPin(ctx, pinnedAuthID)
 
 	providerSet := make(map[string]struct{}, len(providers))
 	for _, provider := range providers {
@@ -10380,7 +10464,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		if !credentialSupportsExecutionFormat(candidate, opts.SourceFormat) || !clientKeyPriorityAllowed(ctx, candidate) {
 			continue
 		}
-		if pinnedAuthID != "" && candidate.ID != pinnedAuthID {
+		if !trackPin && pinnedAuthID != "" && candidate.ID != pinnedAuthID {
 			continue
 		}
 		providerKey := candidate.ExecutionProvider()
@@ -10406,6 +10490,14 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		candidates = filtered
 	}
 	candidates = m.weightedEligibleAuths(candidates, ctx)
+	var pinPool []*Auth
+	if trackPin {
+		pinPool = candidates
+		candidates = nil
+		if pinned := authFromListByID(pinPool, pinnedAuthID); pinned != nil {
+			candidates = []*Auth{pinned}
+		}
+	}
 	if len(candidates) == 0 {
 		return nil, nil, "", &Error{Code: "auth_not_found", Message: "no auth available"}
 	}
@@ -10485,6 +10577,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 				return nil, nil, "", preferAuthRequestLimitError(errPick, requestBlocked)
 			}
 			selected = bound
+			reservation.chargeAcross(ctx, selectorProvider, model, bound, candidates, pickAllowedForSelection)
 		} else if picked, handled, _, errPick := m.pickLegacyFillFirstRangeAuthWithDeferredBinding(ctx, selectorProvider, model, opts, candidates, pickAllowedForSelection); handled {
 			if errPick != nil {
 				return nil, nil, "", preferAuthRequestLimitError(errPick, requestBlocked)
@@ -10496,7 +10589,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 				return nil, nil, "", preferAuthRequestLimitError(errAvailable, requestBlocked)
 			}
 			var errPick error
-			selected, errPick = m.pickAvailableAuthWithPriorityPolicy(ctx, selectorProvider, selectionArgForSelector(m.selectorForContext(ctx), model), opts, available, reservation.acquire)
+			selected, errPick = reservation.pick(ctx, selectorProvider, model, available)
 			if isBuiltInSelector(m.selectorForContext(ctx)) {
 				errPick = restoreModelCooldownErrorModel(errPick, model)
 			}
@@ -10517,6 +10610,9 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		}
 		if selected == nil {
 			return nil, nil, "", preferAuthRequestLimitError(&Error{Code: "auth_not_found", Message: "selector returned no auth"}, requestBlocked)
+		}
+		if trackPin && len(pinPool) > 1 {
+			reservation.chargeAcross(ctx, selectorProvider, model, selected, pinPool, pickAllowedForSelection)
 		}
 		if !reservation.acquire(selected) {
 			if reservation.stalePolicy {
@@ -13112,6 +13208,13 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if expected != nil && !pendingUntil.IsZero() {
+		defer func() {
+			if ctx.Err() != nil {
+				m.clearRefreshPendingJob(authRefreshJob{authID: id, expected: expected, pendingUntil: pendingUntil})
+			}
+		}()
+	}
 	var (
 		auth                *Auth
 		lockedCtx           context.Context
@@ -13150,7 +13253,7 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 	if expected != nil && auth != expected {
 		clearedPending = clearRefreshPendingMarker(auth, pendingUntil)
 		auth = nil
-	} else if auth != nil && m.authExecutionBlockedLocked(ctx, auth) {
+	} else if auth != nil && (auth.Disabled || auth.Status == StatusDisabled || m.authExecutionBlockedLocked(ctx, auth)) {
 		if expected != nil && auth == expected {
 			clearedPending = clearRefreshPendingMarker(auth, pendingUntil)
 		}
@@ -13665,6 +13768,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	}
 	m.mu.Unlock()
 
+	m.syncCooldownStatus(id)
 	if isAPIKeyAuth(current) || isAPIKeyAuth(updatedClone) {
 		m.rebuildAPIKeyModelAliasFromRuntimeConfig()
 	}
@@ -13700,7 +13804,7 @@ func carryForwardConcurrentRefreshRuntimeState(baseline, current, next *Auth) {
 	if baseline == nil || current == nil || next == nil {
 		return
 	}
-	if baseline.Disabled == current.Disabled && baseline.Status == current.Status &&
+	if !refreshMustKeepAvailability(current, time.Now()) && baseline.Disabled == current.Disabled && baseline.Status == current.Status &&
 		baseline.StatusMessage == current.StatusMessage &&
 		baseline.Unavailable == current.Unavailable &&
 		reflect.DeepEqual(baseline.LastError, current.LastError) &&

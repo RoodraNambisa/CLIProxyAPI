@@ -361,6 +361,12 @@ type Config struct {
 	// DisableCooling disables quota cooldown scheduling when true.
 	DisableCooling bool `yaml:"disable-cooling" json:"disable-cooling"`
 
+	// SaveCooldownStatus stores active cooldowns separately from credential files.
+	SaveCooldownStatus            bool `yaml:"save-cooldown-status" json:"save-cooldown-status"`
+	TransientErrorCooldownSeconds int  `yaml:"transient-error-cooldown-seconds" json:"transient-error-cooldown-seconds"`
+	// An absent provider retains its legacy quota scope.
+	ModelLevelCooling map[string]bool `yaml:"model-level-cooling" json:"model-level-cooling"`
+
 	// NoCooldownStatusCodes lists HTTP status codes that should record failures without scheduling auth/model cooldowns.
 	NoCooldownStatusCodes []int `yaml:"no-cooldown-status-codes" json:"no-cooldown-status-codes"`
 
@@ -1892,6 +1898,10 @@ type RoutingConfig struct {
 	// when the bound credential is unavailable or the request fails. Defaults to true.
 	SessionAffinityFailover *bool `yaml:"session-affinity-failover,omitempty" json:"session-affinity-failover,omitempty"`
 
+	// SessionAffinityRebindOn controls failover of an existing binding.
+	SessionAffinityRebindOn       string   `yaml:"session-affinity-rebind-on,omitempty" json:"session-affinity-rebind-on,omitempty"`
+	SessionAffinityRebindOnModels []string `yaml:"session-affinity-rebind-on-models,omitempty" json:"session-affinity-rebind-on-models,omitempty"`
+
 	// SessionAffinityTTL specifies how long session-to-auth bindings are retained.
 	// Default: 1h. Accepts duration strings like "30m", "1h", "2h30m".
 	SessionAffinityTTL string `yaml:"session-affinity-ttl,omitempty" json:"session-affinity-ttl,omitempty"`
@@ -2459,6 +2469,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 	}
 	if errRules := cfg.ValidateRequestScopedErrorRules(); errRules != nil {
 		return nil, errRules
+	}
+	if errCooldown := cfg.ValidateCooldownPolicy(); errCooldown != nil {
+		return nil, errCooldown
 	}
 	if errAdmission := cfg.ValidateAdmission(); errAdmission != nil {
 		return nil, errAdmission
@@ -3872,6 +3885,17 @@ func routingStrategyForFillFirstControl(strategy string) string {
 
 // NormalizeRoutingConfig validates and canonicalizes routing configuration.
 func NormalizeRoutingConfig(routing RoutingConfig) (RoutingConfig, error) {
+	routing.SessionAffinityRebindOn = strings.ToLower(strings.TrimSpace(routing.SessionAffinityRebindOn))
+	switch routing.SessionAffinityRebindOn {
+	case "", "any", "quota", "never":
+	default:
+		return routing, fmt.Errorf("routing.session-affinity-rebind-on must be any, quota or never")
+	}
+	for _, model := range routing.SessionAffinityRebindOnModels {
+		if strings.TrimSpace(model) == "" {
+			return routing, fmt.Errorf("routing.session-affinity-rebind-on-models contains an empty model")
+		}
+	}
 	routing.FillFirstRange = NormalizeFillFirstRange(routing.FillFirstRange)
 	routing.FillFirstPerAuthRPM = NormalizeFillFirstPerAuthRPM(routing.FillFirstPerAuthRPM)
 	routing.PerAuthRequestLimit = NormalizePerAuthRequestLimit(routing.PerAuthRequestLimit)
@@ -4230,6 +4254,9 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
 	}
+	if errCooldown := cfg.ValidateCooldownPolicy(); errCooldown != nil {
+		return errCooldown
+	}
 	if errAdmission := cfg.ValidateAdmission(); errAdmission != nil {
 		return errAdmission
 	}
@@ -4360,6 +4387,7 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	removeDeprecatedGeminiCLIConfigRoot(original.Content[0])
 	removeDeprecatedGeminiCLIConfigRoot(generated.Content[0])
 
+	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "model-level-cooling")
 	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-excluded-models")
 	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-model-alias")
 	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-request-scoped-errors")
@@ -4682,6 +4710,9 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 		return false
 	}
 	fullPath := strings.Join(path, ".")
+	if strings.HasPrefix(fullPath, "model-level-cooling.") || fullPath == "model-level-cooling" && node != nil && len(node.Content) > 0 {
+		return false
+	}
 	if fullPath == "management-ui" || strings.HasPrefix(fullPath, "management-ui.") {
 		// Explicit false hides a panel; omission keeps it visible.
 		return false

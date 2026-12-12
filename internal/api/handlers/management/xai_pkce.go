@@ -26,7 +26,7 @@ type xaiPKCEPending struct {
 }
 
 func (h *Handler) requestXAIPKCE(c *gin.Context) {
-	cfg := h.currentConfig()
+	cfg := h.oauthLoginConfig(c)
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
@@ -47,7 +47,7 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 	authSvc := xaiauth.NewXAIAuth(cfg)
 	flow, err := authSvc.StartPKCE(c.Request.Context(), "http://"+listener.Addr().String()+"/callback")
 	if err != nil {
-		log.WithError(err).Warn("start Grok PKCE login")
+		log.WithError(loginProxyError(c.Request.Context(), err)).Warn("start Grok PKCE login")
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to start Grok PKCE login"})
 		return
 	}
@@ -107,7 +107,7 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 			}
 			bundle, errExchange := authSvc.ExchangePKCE(ctx, flow, callback.Code)
 			if errExchange != nil {
-				log.WithError(errExchange).Warn("Grok PKCE exchange failed")
+				log.WithError(loginProxyError(ctx, errExchange)).Warn("Grok PKCE exchange failed")
 				SetOAuthSessionError(flow.State, "Grok token exchange failed")
 				return
 			}
@@ -236,6 +236,7 @@ func (h *Handler) saveXAIAuthBundle(ctx context.Context, state string, authSvc *
 		return
 	}
 	if existing != nil {
+		h.applyLoginProxy(ctx, record)
 		if replacesAccount {
 			ctx = coreauth.WithForceRuntimeReplacement(ctx)
 		}
@@ -250,7 +251,7 @@ func (h *Handler) saveXAIAuthBundle(ctx context.Context, state string, authSvc *
 	}
 	savedPath, errSave := h.saveTokenRecord(ctx, record)
 	if errSave != nil {
-		log.Errorf("Failed to save xAI token to file: %v", errSave)
+		log.Errorf("Failed to save xAI token to file: %v", loginProxyError(ctx, errSave))
 		SetOAuthSessionError(state, "Failed to save token to file")
 		return
 	}

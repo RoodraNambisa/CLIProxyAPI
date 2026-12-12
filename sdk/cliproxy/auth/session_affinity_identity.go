@@ -141,11 +141,12 @@ func (s *SessionAffinitySelector) withBasicAffinityIdentity(ctx context.Context,
 }
 
 type affinityRequestIdentity struct {
-	scope          string
-	identity       session.Identity
-	legacyPrimary  string
-	legacyFallback string
-	history        *session.History
+	manualHistoryVersion uint64
+	scope                string
+	identity             session.Identity
+	legacyPrimary        string
+	legacyFallback       string
+	history              *session.History
 }
 
 func captureAffinityIdentity(ctx context.Context, req core.Request, opts core.Options, includeHistory ...bool) affinityRequestIdentity {

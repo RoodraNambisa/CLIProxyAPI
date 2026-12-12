@@ -443,6 +443,21 @@ max-retry-interval: 30
 # When true, disable auth/model cooldown scheduling globally (prevents blackout windows after failure states).
 disable-cooling: false
 
+# Persist active cooldowns in local .cds files under the auth directory.
+# Credentials, manual disables and upstream error messages are excluded.
+save-cooldown-status: false
+
+# 408, 500, 502-504 and 520-526. -1 disables transient cooling, 0 uses 60s.
+# Fixed error rules take precedence. Otherwise a supplied Retry-After wins.
+transient-error-cooldown-seconds: 0
+
+# Override the scope of identified provider quota errors. true: model only,
+# false: whole credential. Omitted providers retain their previous behavior.
+# Normal 429 rate limits and temporary capacity errors do not expand in scope.
+model-level-cooling: {}
+#  codex: true
+#  claude: false
+
 # HTTP status codes that should record the failure without scheduling auth/model cooldowns.
 no-cooldown-status-codes: []
 
@@ -611,6 +626,9 @@ routing:
   # integer range 0..1000000; legacy negative integers act as 0. Zero excludes
   # the credential only in weighted routing. Other strategies ignore weights.
   # Configure weight on each API-key entry or in an OAuth credential JSON file.
+  # With affinity, sticky hits debit the same eligible weighted pool as new
+  # sessions. Uncommitted reservations refund their credit. Compensation is
+  # process-local and capped at 32 pool totals per credential.
   # Strategy choices are fixed per logical request; credential edits apply on
   # the next selection attempt. Capacity and credential retirement stay live.
   # Fill order is persisted under .cli-proxy-api beside this configuration.
@@ -699,6 +717,12 @@ routing:
   # Allow a bound session to move to another credential when the bound credential
   # is unavailable or the request fails. Set false for strict sticky sessions.
   session-affinity-failover: true # default: true
+  # Existing bindings only. "any" keeps legacy failover. "quota" borrows on
+  # transient errors but allows rebinding on quota, auth and model failures.
+  # "never" forbids failover and capacity spillover. Failover=false wins.
+  session-affinity-rebind-on: any
+  # Force "never" on these model names, ignoring case and thinking suffixes.
+  session-affinity-rebind-on-models: []
   # How long session-to-auth bindings are retained. Default: 1h
   # Unrelated updates, request limits and priority overrides retain bindings.
   # Changing the selector or affinity settings starts a new binding cache;

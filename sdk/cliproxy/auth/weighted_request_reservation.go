@@ -9,6 +9,7 @@ import (
 // weightedRequestReservation lets a selector commit credits after reservation.
 // A bound session may bypass the selector, so the caller also checks the result.
 type weightedRequestReservation struct {
+	debit       *weightedDebit
 	manager     *Manager
 	options     core.Options
 	now         time.Time
@@ -27,11 +28,13 @@ func (r *weightedRequestReservation) acquire(auth *Auth) bool {
 	}
 	policy := r.manager.routingAuthRequestLimitPolicyForAuth(auth)
 	policy.requestSlot = r.options.AuthRequestSlot
+	policy.debit = r.debit
 	acquired, block := r.manager.authRequestLimiter().tryAcquireAt(auth.ID, policy, r.now)
 	if acquired {
 		r.acquiredID = auth.ID
 		return true
 	}
+	r.debit.refund()
 	r.stalePolicy = block.stalePolicy
 	*r.blocked = earlierAuthRequestLimitBlock(*r.blocked, block)
 	r.rejected[auth.ID] = struct{}{}

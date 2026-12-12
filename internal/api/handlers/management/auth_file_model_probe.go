@@ -69,6 +69,16 @@ type modelProbeResult struct {
 // ProbeAuthFileModel uses the credential's provider implementation with temporary
 // request options. No account selection, route persistence or replay is involved.
 func (h *Handler) ProbeAuthFileModel(c *gin.Context) {
+	h.runAuthFileProbe(c, false)
+}
+
+// VerifyAuthFileInference always uses the configured production route, a
+// bounded text prompt and an isolated session. A diagnostic probe stays read-only.
+func (h *Handler) VerifyAuthFileInference(c *gin.Context) {
+	h.runAuthFileProbe(c, true)
+}
+
+func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128*1024)
 	var input modelProbeRequest
 	if c.ShouldBindJSON(&input) != nil {
@@ -99,6 +109,13 @@ func (h *Handler) ProbeAuthFileModel(c *gin.Context) {
 	if auth == nil {
 		c.JSON(404, gin.H{"error": "credential not found"})
 		return
+	}
+	if verify {
+		if auth.Disabled || auth.Status == coreauth.StatusDisabled || !auth.LifecycleSelectable() || !manager.AuthSupportsRouteModel(auth, input.Model) {
+			c.JSON(http.StatusConflict, gin.H{"error": "credential or model unavailable"})
+			return
+		}
+		input = modelProbeRequest{Name: input.Name, Model: input.Model, Protocol: "responses", Stream: true, MaxOutputTokens: 64}
 	}
 	provider := auth.ExecutionProvider()
 	if input.CodexResponseGuard != "" && (provider != "codex" || (input.CodexResponseGuard != "off" && input.CodexResponseGuard != "observe" && input.CodexResponseGuard != "enforce")) {
@@ -220,6 +237,15 @@ func (h *Handler) ProbeAuthFileModel(c *gin.Context) {
 		if strings.Contains(strings.ToLower(result.UpstreamModel), "image") || strings.Contains(strings.ToLower(result.UpstreamModel), "video") {
 			return fmt.Errorf("this probe supports text models; image and video generation are not tested")
 		}
+		if verify {
+			slot, errSlot := manager.ReserveVerificationAttempt(execCtx, selected, executor)
+			if errSlot != nil {
+				return errSlot
+			}
+			defer slot.AbandonReservation()
+			options.AuthRequestSlot = slot
+			execCtx = core.WithUpstreamAttemptSlot(execCtx, slot)
+		}
 		execCtx = helps.WithRequestTrace(execCtx, trace.request, trace.response)
 		if provider == "xai" {
 			execCtx = helps.WithXAIDiagnostics(execCtx, false, trace.xaiTransmission)
@@ -280,6 +306,26 @@ func (h *Handler) ProbeAuthFileModel(c *gin.Context) {
 		}
 		return nil
 	})
+	if verify {
+		c.Header("Cache-Control", "no-store")
+		if err != nil && result.StatusCode == 0 {
+			var status core.StatusError
+			if errors.As(err, &status) {
+				result.StatusCode = status.StatusCode()
+			}
+		}
+		if err != nil || ctx.Err() != nil || result.StatusCode < 200 || result.StatusCode >= 300 || strings.TrimSpace(observer.text) == "" || !observer.finished {
+			c.JSON(http.StatusOK, gin.H{"verified": false, "recovered": false, "status_code": result.StatusCode, "error": "inference_incomplete"})
+			return
+		}
+		recovered, errApply := manager.CompleteInferenceVerification(ctx, auth, input.Model, result.UpstreamModel)
+		if errApply != nil {
+			c.JSON(http.StatusConflict, gin.H{"verified": false, "recovered": false, "error": "verification_not_applied"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"verified": true, "recovered": recovered, "model": input.Model})
+		return
+	}
 	observer.fill(&result)
 	trace.fill(&result)
 	result.LatencyMS = time.Since(started).Milliseconds()

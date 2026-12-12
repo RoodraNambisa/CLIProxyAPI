@@ -996,14 +996,17 @@ var sessionPattern = regexp.MustCompile(`_session_([a-f0-9-]+)$`)
 // It extracts session ID from multiple sources and maintains session-to-auth
 // mappings with automatic failover when the bound auth becomes unavailable.
 type SessionAffinitySelector struct {
-	fallback         Selector
-	cache            *SessionCache
-	failover         bool
-	acrossPriorities bool
-	subagents        bool
-	disableHistory   bool
-	lcp              bool
-	historyMatcher   *session.HistoryMatcher
+	bindingPrefix        string
+	manualMu             sync.RWMutex
+	manualHistoryVersion uint64
+	fallback             Selector
+	cache                *SessionCache
+	failover             bool
+	acrossPriorities     bool
+	subagents            bool
+	disableHistory       bool
+	lcp                  bool
+	historyMatcher       *session.HistoryMatcher
 }
 
 // SessionAffinityConfig configures the session affinity selector.
@@ -1047,6 +1050,7 @@ func NewSessionAffinitySelectorWithConfig(cfg SessionAffinityConfig) *SessionAff
 		historyMatcher = session.NewHistoryMatcher(cfg.TTL)
 	}
 	return &SessionAffinitySelector{
+		bindingPrefix:    newBindingPrefix(),
 		fallback:         cfg.Fallback,
 		cache:            NewSessionCache(cfg.TTL),
 		failover:         failover,
@@ -1100,6 +1104,9 @@ func (s *SessionAffinitySelector) cachedAuthID(provider, model string, opts clip
 }
 
 func (s *SessionAffinitySelector) pickWithFallback(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, auths []*Auth, fallback Selector) (*Auth, error) {
+	if weighted, ok := fallback.(*WeightedRoundRobinSelector); ok {
+		return s.pickWeighted(ctx, provider, model, opts, auths, weighted)
+	}
 	auth, bind, err := s.pickWithFallbackDeferredBinding(ctx, provider, model, opts, auths, fallback)
 	if err == nil && bind != nil {
 		bind()
@@ -1302,6 +1309,11 @@ func (s *SessionAffinitySelector) BindSessionWithRollback(ctx context.Context, p
 	primaryID, _ := s.sessionIDs(ctx, opts)
 	if primaryID == "" {
 		if namespace, history, ok := s.historyRequest(ctx, provider, model, opts); ok {
+			s.manualMu.RLock()
+			defer s.manualMu.RUnlock()
+			if capture, ok := opts.Metadata[affinityIdentityMetadataKey].(affinityRequestIdentity); ok && capture.manualHistoryVersion != s.manualHistoryVersion {
+				return nil
+			}
 			return s.historyMatcher.BindWithRollback(namespace, *history, authID)
 		}
 		return nil
