@@ -947,6 +947,10 @@ xai:
 # is-compat: optional boolean, default false (null also disables); other types are rejected.
 # Applies to API-key model mappings for Codex, Claude, Gemini, Interactions and Vertex.
 # OpenAI compatibility already preserves assistant thinking text without this option.
+# On Codex, Claude, Gemini, Interactions and Vertex API models, is-compat also
+# handles a final Responses compaction_trigger locally with one billed summary
+# request. Send full history without previous_response_id. Capsules expire on restart.
+# The separate /responses/compact endpoint retains its provider-specific behavior.
 # Preserves compatibility thinking/signature blocks. Codex agent_message conversion also requires optimize-multi-agent-v2.
 # Thinking and compatibility changes apply to new credential attempts;
 # existing attempts retain their selected model snapshot.

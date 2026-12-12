@@ -18,6 +18,9 @@ func normalizeResponsesWebsocketRequestWithContext(raw, previous, output []byte,
 	replayRequired := func() ([]byte, []byte, *interfaces.ErrorMessage) {
 		return nil, previous, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: executor.NewUpstreamWebsocketReplayRequiredError()}
 	}
+	if strings.HasPrefix(previousID, executor.LocalCompactionResponsePrefix) {
+		return replayRequired()
+	}
 	if previousID != "" && (!incremental || len(previous) == 0) {
 		// Local HTTP history may replace a previous_response_id only when that
 		// history is complete and belongs to exactly the referenced response.
