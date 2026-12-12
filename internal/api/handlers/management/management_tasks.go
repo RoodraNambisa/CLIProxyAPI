@@ -173,7 +173,7 @@ func taskRequestError(code, legacy string) gin.H {
 	// Only advise retry after a definite pre-execution capacity rejection.
 	// A conflict or uncertain execution outcome must never trigger resubmission.
 	retryable := code == "proxy_check_task_capacity" || code == "account_info_task_limit"
-	return gin.H{"error": legacy, "code": code, "message": message, "retryable": retryable}
+	return managementRequestError(code, legacy, message, retryable)
 }
 
 func writeActiveTaskConflict(c *gin.Context, code, legacy string, task any, summary managementTaskSummary) {

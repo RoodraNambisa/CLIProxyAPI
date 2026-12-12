@@ -121,18 +121,25 @@ HTTP 200 的响应节选如下。脚本应检查 `outbound_status` 和 `reason`�
 
 ## 预览错误示例
 
-预览处理器的错误响应包含 `error` 字符串。以下为示例，凭证名称和 ID 均为虚构值。
+预览处理器返回 `code`、`message`、`retryable` 和兼容字段 `error`。调用方根据 `code` 判断原因。仅当配置或凭证管理器暂不可用时，可稍后重试这次只读查询。管理鉴权和启动保护仍使用各自的错误格式。
 
-| HTTP | 示例请求或条件 | 响应示例与处理 |
+```json
+{"code":"tier_preview_key_required","message":"provide the config_id of one key in this channel","error":"provide the config_id of one key in this channel","retryable":false}
+```
+
+下表展示错误码和处理方法。凭证名称和 ID 均为虚构值。
+
+| HTTP | 示例请求或条件 | 错误码与处理 |
 | --- | --- | --- |
-| 400 | `{"name":"demo.json","config_id":"key","model":"gpt-5"}` | `{"error":"provide exactly one of name or config_id"}`，仅保留一种凭证标识 |
-| 400 | `{"config_id":"parent","model":"gpt-5"}`，该渠道包含子 Key | `{"error":"provide the config_id of one key in this channel"}`，改用 `keys[].id` |
-| 400 | `{"config_id":"bad/id","model":"gpt-5"}` | `{"error":"invalid config_id"}`，检查 ID 的长度和字符 |
-| 400 | `{"config_id":"key","model":"gpt-*"}` | `{"error":"provide an exact upstream model ID and, optionally, an exact requested_model"}`，填入具体模型名 |
-| 400 | 请求体超过 8 KiB、含未知字段，或 `model` 重复出现、类型错误 | `{"error":"invalid service tier preview"}`，检查请求体 |
-| 404 | `{"config_id":"missing","model":"gpt-5"}` | `{"error":"API credential not found"}`，重新读取配置凭证 ID，保留原始空格 |
-| 404 | `{"name":"missing.json","model":"gpt-5"}` | `{"error":"file credential not found"}`，检查文件名和加载状态 |
-| 503 | 配置或文件凭证管理器暂不可用 | `{"error":"configuration unavailable"}` 或 `{"error":"credential manager unavailable"}`，检查服务状态 |
+| 400 | `{"name":"demo.json","config_id":"key","model":"gpt-5"}` | `tier_preview_invalid_target`，仅保留一种凭证标识 |
+| 400 | `{"config_id":"parent","model":"gpt-5"}`，该渠道包含子 Key | `tier_preview_key_required`，改用 `keys[].id` |
+| 400 | `{"config_id":"bad/id","model":"gpt-5"}` | `tier_preview_invalid_id`，检查 ID 的长度和字符 |
+| 400 | `{"config_id":"key","model":"gpt-*"}` | `tier_preview_invalid_model`，填入具体模型名 |
+| 400 | 请求体超过 8 KiB、含未知字段，或 `model` 重复出现、类型错误 | `tier_preview_invalid_request`，检查请求体 |
+| 400 | 文件名无效，或凭证类型不支持 | `tier_preview_invalid_name` 或 `tier_preview_unsupported_provider`，核对凭证类型和名称 |
+| 404 | `{"config_id":"missing","model":"gpt-5"}` | `tier_preview_channel_not_found`，重新读取配置凭证 ID，保留原始空格 |
+| 404 | `{"name":"missing.json","model":"gpt-5"}` | `tier_preview_file_not_found`，检查文件名和加载状态 |
+| 503 | 配置或文件凭证管理器暂不可用 | `tier_preview_config_unavailable` 或 `tier_preview_manager_unavailable`，检查服务状态 |
 
 ## 管理端修改策略
 

@@ -68,6 +68,10 @@ func previewTierModelID(model string) string {
 	return base
 }
 
+func previewError(c *gin.Context, status int, code, message string) {
+	c.JSON(status, managementRequestError("tier_preview_"+code, message, message, status == http.StatusServiceUnavailable))
+}
+
 // PreviewServiceTier explains one hypothetical upstream attempt. It never
 // selects a credential, prepares a provider request or mutates runtime state.
 func (h *Handler) PreviewServiceTier(c *gin.Context) {
@@ -75,21 +79,21 @@ func (h *Handler) PreviewServiceTier(c *gin.Context) {
 	raw, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10))
 	var req serviceTierPreviewRequest
 	if err != nil || !req.parse(raw) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid service tier preview"})
+		previewError(c, http.StatusBadRequest, "invalid_request", "invalid service tier preview")
 		return
 	}
 	if (req.name == "") == (req.configID == "") {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "provide exactly one of name or config_id"})
+		previewError(c, http.StatusBadRequest, "invalid_target", "provide exactly one of name or config_id")
 		return
 	}
 	model, requested := previewTierModelID(req.model), previewTierModelID(req.requestedModel)
 	if model == "" || (req.requestedModel != "" && requested == "") {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "provide an exact upstream model ID and, optionally, an exact requested_model"})
+		previewError(c, http.StatusBadRequest, "invalid_model", "provide an exact upstream model ID and, optionally, an exact requested_model")
 		return
 	}
 	cfg := h.currentConfig()
 	if cfg == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
+		previewError(c, http.StatusServiceUnavailable, "config_unavailable", "configuration unavailable")
 		return
 	}
 	var a *coreauth.Auth
@@ -97,36 +101,36 @@ func (h *Handler) PreviewServiceTier(c *gin.Context) {
 	if req.name != "" {
 		name, errName := normalizeManagedAuthFileName(req.name)
 		if errName != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid credential file name"})
+			previewError(c, http.StatusBadRequest, "invalid_name", "invalid credential file name")
 			return
 		}
 		manager := h.coreAuthRuntimeManager()
 		if manager == nil {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "credential manager unavailable"})
+			previewError(c, http.StatusServiceUnavailable, "manager_unavailable", "credential manager unavailable")
 			return
 		}
 		a = h.findManagedAuthWithManager(name, manager)
 		if a == nil || isRuntimeOnlyAuth(a) || a.Attributes["config_id"] != "" {
-			c.JSON(http.StatusNotFound, gin.H{"error": "file credential not found"})
+			previewError(c, http.StatusNotFound, "file_not_found", "file credential not found")
 			return
 		}
 		if !strings.EqualFold(strings.TrimSpace(a.Provider), "codex") {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "service tier preview requires a Codex file credential"})
+			previewError(c, http.StatusBadRequest, "unsupported_provider", "service tier preview requires a Codex file credential")
 			return
 		}
 		rules = cfg.Codex.ServiceTierRules
 	} else {
 		if strings.TrimSpace(req.configID) == "" || len(req.configID) > 256 || strings.ContainsAny(req.configID, "/\\") {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid config_id"})
+			previewError(c, http.StatusBadRequest, "invalid_id", "invalid config_id")
 			return
 		}
 		ref, ok := cfg.APICredentialByID(req.configID)
 		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "API credential not found"})
+			previewError(c, http.StatusNotFound, "channel_not_found", "API credential not found")
 			return
 		}
 		if ref.IsParent() {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "provide the config_id of one key in this channel"})
+			previewError(c, http.StatusBadRequest, "key_required", "provide the config_id of one key in this channel")
 			return
 		}
 		var priority int
@@ -140,7 +144,7 @@ func (h *Handler) PreviewServiceTier(c *gin.Context) {
 				priority = config.EffectiveOpenAIEntry(ref.Parent, &ref.Parent.APIKeyEntries[ref.KeyPosition]).Priority
 			}
 		default:
-			c.JSON(http.StatusBadRequest, gin.H{"error": "service tier preview requires a Codex or OpenAI-compatible channel"})
+			previewError(c, http.StatusBadRequest, "unsupported_provider", "service tier preview requires a Codex or OpenAI-compatible channel")
 			return
 		}
 		// Only the durable ID and effective priority are used by the policy lookup.

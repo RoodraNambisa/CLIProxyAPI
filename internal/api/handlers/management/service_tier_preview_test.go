@@ -32,8 +32,11 @@ func requestTierPreview(t *testing.T, h *Handler, body string, status int) servi
 	}
 	var result serviceTierPreviewResponse
 	if status != http.StatusOK {
-		if gjson.GetBytes(w.Body.Bytes(), "error").String() == "" {
-			t.Fatalf("missing error: %s", w.Body)
+		issue := gjson.ParseBytes(w.Body.Bytes())
+		if issue.Get("error").String() == "" || issue.Get("error").String() != issue.Get("message").String() ||
+			!strings.HasPrefix(issue.Get("code").String(), "tier_preview_") ||
+			!issue.Get("retryable").Exists() || issue.Get("retryable").Bool() != (status == http.StatusServiceUnavailable) {
+			t.Fatalf("unexpected preview error contract: %s", w.Body)
 		}
 		return result
 	}
