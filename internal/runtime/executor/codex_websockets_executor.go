@@ -901,14 +901,18 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		steerHeaders.Set(helps.CodexResponsesLiteHeader, "true")
 	}
 	prepareSteer := func(control []byte) ([]byte, error) {
-		filtered, errPolicy := e.applyDisabledImageGenerationToolPolicy(auth, control, "")
-		if errPolicy != nil {
-			return nil, errPolicy
-		}
-		if errPolicy = e.validateCodexHostedImage(auth, filtered, baseModel, steerHeaders, cliproxyexecutor.Options{}); errPolicy != nil {
-			return nil, errPolicy
-		}
-		return filtered, nil
+		return cliproxyauth.PrepareWebsocketSteer(ctx, auth, e.cfg, func(policy cliproxyauth.CodexImageToolPolicy) ([]byte, error) {
+			filtered, errPolicy := filterCodexChatImageTools(control, "", policy)
+			if errPolicy != nil {
+				return nil, errPolicy
+			}
+			if codexHostedImageOnLite(auth, filtered, baseModel, steerHeaders, "") {
+				if errPolicy = validateCodexLiteImageMode(policy.Mode); errPolicy != nil {
+					return nil, errPolicy
+				}
+			}
+			return filtered, nil
+		})
 	}
 	var initialSteer []byte
 	if steering && len(turn.InitialSteer) > 0 {

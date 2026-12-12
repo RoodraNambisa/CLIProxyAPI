@@ -115,6 +115,22 @@ func CodexImageGenerationPolicy(cfg *config.Config, a *Auth, provider string) co
 	return CodexCredentialImageGeneration(cfg, a)
 }
 
+// CodexImageToolPolicy carries only the settings needed to filter a declaration.
+type CodexImageToolPolicy struct {
+	Mode      config.DisableImageGenerationMode
+	Action    string
+	ToolError config.DisabledImageGenerationToolErrorConfig
+}
+
+func ResolveCodexImageToolPolicy(cfg *config.Config, a *Auth) CodexImageToolPolicy {
+	policy := CodexImageToolPolicy{Mode: CodexImageGenerationPolicy(cfg, a, "codex")}
+	if cfg != nil {
+		policy.Action = cfg.DisabledImageGenerationToolAction
+		policy.ToolError = cfg.DisabledImageGenerationToolError
+	}
+	return policy
+}
+
 func AuthDisablesImageGeneration(cfg *config.Config, a *Auth, provider string) bool {
 	return CodexImageGenerationPolicy(cfg, a, provider) == config.DisableImageGenerationAll
 }
