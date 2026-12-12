@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/client/musecode"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -88,17 +90,18 @@ func isMetaSubscriptionUsageEvent(eventType string, eventData []byte) bool {
 	return false
 }
 
-func wrapMetaUpstreamError(statusCode int, body []byte) error {
-	se := statusErr{code: statusCode, msg: string(body)}
+func wrapMetaUpstreamError(statusCode int, body []byte, headers http.Header) error {
+	now := time.Now()
+	se := statusErr{code: statusCode, msg: string(body), retryAfter: musecode.ParseRetryAfterHeader(headers, now)}
 	if statusCode == http.StatusTooManyRequests {
-		if retryAfter := parseMetaRetryAfter(statusCode, body, time.Now()); retryAfter != nil {
-			se.retryAfter = retryAfter
+		if se.retryAfter == nil {
+			se.retryAfter = parseMetaRetryAfter(statusCode, body, now)
 		}
 		if isMetaSubscriptionQuota(statusCode, body) {
 			return metaRateLimitError{statusErr: se, credentialScoped: true}
 		}
 	}
-	if statusCode == http.StatusNotFound {
+	if statusCode == http.StatusNotFound && se.retryAfter == nil {
 		if retryAfter := parseMetaRetryAfter(statusCode, body, time.Now()); retryAfter != nil {
 			se.retryAfter = retryAfter
 		} else {
@@ -109,16 +112,47 @@ func wrapMetaUpstreamError(statusCode int, body []byte) error {
 	return se
 }
 
-func metaStreamEventError(eventData []byte) error {
-	eventType := gjson.GetBytes(eventData, "type").String()
-	if eventType != "error" && eventType != "response.failed" {
+// A Responses envelope can finish with response.done even on failure.
+// Normalize its error node for the same quota handling as an HTTP error.
+func metaStreamEventError(eventData []byte, eventType string, headers http.Header) error {
+	switch eventType {
+	case "error", "response.failed", "response.cancelled", "response.canceled":
+	case "", "response.done", "response.completed", "response.incomplete":
+		status := gjson.GetBytes(eventData, "response.status").String()
+		if eventType == "" {
+			status = gjson.GetBytes(eventData, "status").String()
+		}
+		switch status {
+		case "failed", "cancelled", "canceled":
+		default:
+			if !helps.CodexTerminalErrorNode(eventData).Exists() {
+				return nil
+			}
+		}
+	default:
 		return nil
 	}
-	statusCode := http.StatusBadGateway
-	if code := int(gjson.GetBytes(eventData, "error.code").Int()); code >= 400 && code <= 599 {
-		statusCode = code
+	code := helps.CodexTerminalHTTPStatus(eventData)
+	node := helps.CodexTerminalErrorNode(eventData)
+	if !node.Exists() {
+		if eventType == "error" {
+			node = gjson.ParseBytes(eventData)
+		} else {
+			node = gjson.Parse(`{"message":"Meta response did not complete"}`)
+		}
 	}
-	return wrapMetaUpstreamError(statusCode, eventData)
+	body, _ := sjson.SetRawBytes([]byte("{}"), "error", []byte(node.Raw))
+	if code == 0 {
+		switch {
+		case node.Get("code").Int() >= 400 && node.Get("code").Int() <= 599:
+			code = int(node.Get("code").Int())
+		case node.Get("code").String() == "rate_limit_exceeded", node.Get("type").String() == "rate_limit_error", isMetaSubscriptionQuota(http.StatusTooManyRequests, body):
+			code = http.StatusTooManyRequests
+		default:
+			code = http.StatusBadGateway
+		}
+	}
+	return wrapMetaUpstreamError(code, body, headers)
 }
 
 func isMetaTerminalResponseEvent(eventType string) bool {

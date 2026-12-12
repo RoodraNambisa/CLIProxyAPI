@@ -129,7 +129,7 @@ func (e *MetaExecutor) openMeta(ctx context.Context, a *auth.Auth, req x.Request
 		if readErr != nil {
 			err = readErr
 		} else {
-			err = wrapMetaUpstreamError(resp.StatusCode, raw)
+			err = wrapMetaUpstreamError(resp.StatusCode, raw, resp.Header)
 		}
 		p.reporter.PublishFailure(ctx, err)
 		return nil, err
@@ -247,7 +247,12 @@ func (e *MetaExecutor) readMeta(ctx context.Context, p *metaAttempt, out chan<- 
 			data, _ = sjson.SetBytes(data, "type", typ)
 		}
 		eventName = ""
-		if err := metaStreamEventError(data); err != nil {
+		if err := metaStreamEventError(data, typ, p.response.Header); err != nil {
+			detail, ok := helps.ParseCodexUsage(data)
+			if !ok {
+				detail = helps.ParseOpenAIUsage(data)
+			}
+			p.reporter.PublishFailureWithUsage(ctx, detail, err)
 			return nil, err
 		}
 		if typ == "" {

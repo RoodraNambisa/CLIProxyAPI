@@ -5,7 +5,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/client/musecode"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
@@ -66,10 +65,7 @@ func (e *MetaExecutor) executeMuseCode(ctx context.Context, a *auth.Auth, req co
 	}
 	helps.AppendAPIResponseChunk(ctx, e.cfg, payload)
 	if musecode.ShouldMarkCredentialFailure(resp.StatusCode) {
-		if delay := musecode.ParseRetryAfterHeader(headers, time.Now()); delay != nil {
-			return core.Response{}, statusErr{code: resp.StatusCode, msg: string(payload), retryAfter: delay}
-		}
-		return core.Response{}, wrapMetaUpstreamError(resp.StatusCode, payload)
+		return core.Response{}, wrapMetaUpstreamError(resp.StatusCode, payload, headers)
 	}
 	return core.Response{Payload: payload, Headers: headers, StatusCode: resp.StatusCode}, nil
 }
