@@ -166,3 +166,18 @@ func TestCooldownSidecar(t *testing.T) {
 	fail(start(), "one")
 	absent()
 }
+
+type executorScopeSignal struct{ error }
+
+func (executorScopeSignal) ExecutionResultErrorCode() string { return "shared_quota_exhausted" }
+
+func TestQuotaExecutorSignalPrecedence(t *testing.T) {
+	direct := &Error{HTTPStatus: 429, Code: "turn_rate_limit_exceeded"}
+	if err := executionResultError(nil, direct); !transientAffinityFailure(err) {
+		t.Fatal("lost capacity signal")
+	}
+	outer := executorScopeSignal{direct}
+	if err := executionResultError(nil, outer); err.Code != "shared_quota_exhausted" {
+		t.Fatal("executor signal must take precedence")
+	}
+}

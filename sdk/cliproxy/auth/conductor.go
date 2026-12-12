@@ -371,6 +371,9 @@ func executionResultErrorCode(err error) string {
 	if errors.As(err, &target) && target != nil {
 		return strings.TrimSpace(target.ExecutionResultErrorCode())
 	}
+	if direct, ok := errors.AsType[*Error](err); ok && direct != nil && direct.HTTPStatus == http.StatusTooManyRequests {
+		return strings.TrimSpace(direct.Code)
+	}
 	if IsModelNotFoundError(err) {
 		return "model_not_found"
 	}
@@ -8541,7 +8544,7 @@ func (m *Manager) markResult(
 		acceptedResult = true
 		now = time.Now()
 		m.recordAuthErrorLocked(result.AuthID, errorRecord, now)
-		if !result.Success && !availabilityNeutral && !isCredentialNeutralFailure(result.Error) {
+		if !auth.InferenceVerifiedAt.IsZero() && !result.Success && !availabilityNeutral && !isCredentialNeutralFailure(result.Error) {
 			auth.InferenceVerifiedAt = time.Time{}
 		}
 		dynamicFixedCooldown, hasDynamicFixedCooldown := m.fixedErrorCooldownForResult(result.Error, ctx)

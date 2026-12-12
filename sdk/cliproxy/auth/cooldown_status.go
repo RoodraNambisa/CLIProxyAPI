@@ -24,12 +24,13 @@ const maxCooldownBytes = 1 << 20
 // Only the recovery data is durable. No credential fields, diagnostic bodies,
 // headers, manual disables or lifecycle decisions belong in the sidecar.
 type savedCooldown struct {
-	Until   time.Time `json:"until"`
-	Status  int       `json:"status,omitempty"`
-	Quota   bool      `json:"quota,omitempty"`
-	Backoff int       `json:"backoff,omitempty"`
-	Strikes int       `json:"strikes,omitempty"`
-	Image   bool      `json:"image,omitempty"`
+	Until             time.Time `json:"until"`
+	Status            int       `json:"status,omitempty"`
+	Quota             bool      `json:"quota,omitempty"`
+	Backoff           int       `json:"backoff,omitempty"`
+	Strikes           int       `json:"strikes,omitempty"`
+	Image             bool      `json:"image,omitempty"`
+	TemporaryCapacity bool      `json:"temporary_capacity,omitempty"`
 }
 type cooldownStatus struct {
 	Version  int                      `json:"version"`
@@ -106,7 +107,7 @@ func snapshotCooldown(a *Auth, now time.Time) cooldownStatus {
 		return record
 	}
 	capture := func(deadline time.Time, err *Error, quota QuotaState) savedCooldown {
-		return savedCooldown{Until: deadline.UTC(), Status: statusCodeFromResult(err), Quota: quota.Exceeded, Backoff: quota.BackoffLevel, Strikes: quota.StrikeCount, Image: quota.Reason == "chatgpt_web_image_quota"}
+		return savedCooldown{Until: deadline.UTC(), Status: statusCodeFromResult(err), Quota: quota.Exceeded, Backoff: quota.BackoffLevel, Strikes: quota.StrikeCount, Image: quota.Reason == "chatgpt_web_image_quota", TemporaryCapacity: err != nil && temporaryCapacityCode(err.Code)}
 	}
 	if hasActiveAuthWideCooldown(a, now) {
 		value := capture(a.NextRetryAfter, a.LastError, a.Quota)
@@ -239,6 +240,7 @@ func (m *Manager) restoreCooldownStatus(a *Auth) {
 	if len(data) <= maxCooldownBytes && json.Unmarshal(data, &record) == nil && record.Version == 1 && record.Identity == cooldownIdentity(a) && !a.Disabled && a.Status != StatusDisabled && !quotaCooldownDisabledForAuth(a) && a.LifecycleSelectable() {
 		m.applySavedCooldown(a, record, time.Now())
 	}
+	files.known.Store(name, sha256.Sum256(data))
 	if errWrite := files.write(name, snapshotCooldown(a, time.Now())); errWrite != nil {
 		log.Warn("could not prune local cooldown")
 	}
@@ -250,6 +252,9 @@ func (m *Manager) applySavedCooldown(a *Auth, record cooldownStatus, now time.Ti
 			return nil
 		}
 		err := &Error{HTTPStatus: saved.Status, Message: "restored cooldown"}
+		if saved.TemporaryCapacity {
+			err.Code = "temporary_capacity"
+		}
 		if m.cooldownSkippedForStatus(saved.Status) {
 			if _, fixed := m.fixedErrorCooldownForResult(err); !fixed {
 				return nil
