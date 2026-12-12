@@ -356,6 +356,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		return resp, err
 	}
 	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
+	body = searchReplay.Restore(body)
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
 	}
@@ -380,7 +381,6 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if err != nil {
 		return resp, err
 	}
-	body = searchReplay.Restore(body)
 	if err = instructionTurn.CheckFinal(body); err != nil {
 		return resp, err
 	}
@@ -810,6 +810,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		return nil, err
 	}
 	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
+	body = searchReplay.Restore(body)
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
 	}
@@ -829,7 +830,6 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if err != nil {
 		return nil, err
 	}
-	body = searchReplay.Restore(body)
 	if err = instructionTurn.CheckFinal(body); err != nil {
 		return nil, err
 	}

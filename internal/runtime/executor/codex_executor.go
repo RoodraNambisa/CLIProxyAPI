@@ -1006,6 +1006,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		return resp, err
 	}
 	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
+	body = searchReplay.Restore(body)
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
 	}
@@ -1030,7 +1031,6 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	if err != nil {
 		return resp, err
 	}
-	body = searchReplay.Restore(body)
 	if err = instructionTurn.CheckFinal(body); err != nil {
 		return resp, err
 	}
@@ -1274,6 +1274,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 		return resp, err
 	}
 	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
+	body = searchReplay.Restore(body)
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
 	}
@@ -1288,7 +1289,6 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	}
 	body = helps.SanitizeCodexInputItemIDs(body)
 	body = helps.SanitizeCodexReasoningEncryptedContent(ctx, "codex executor", body, helps.APIKeyModelIsCompat(req))
-	body = searchReplay.Restore(body)
 	if err = instructionTurn.CheckFinal(body); err != nil {
 		return resp, err
 	}
@@ -1443,6 +1443,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 		return nil, err
 	}
 	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
+	body = searchReplay.Restore(body)
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
 	}
@@ -1467,7 +1468,6 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	if err != nil {
 		return nil, err
 	}
-	body = searchReplay.Restore(body)
 	if err = instructionTurn.CheckFinal(body); err != nil {
 		return nil, err
 	}
