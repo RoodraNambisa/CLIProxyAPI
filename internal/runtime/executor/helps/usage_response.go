@@ -38,6 +38,26 @@ func responseMetadata(data []byte, detail usage.Detail) usage.Detail {
 	return detail
 }
 
+// Only skip absent fields, nulls and identical plain strings. Multiple
+// occurrences, escapes and non-null usage objects need envelope-aware parsing.
+func unchangedStreamField(line, marker []byte, previous string) bool {
+	_, tail, found := bytes.Cut(line, marker)
+	if !found {
+		return true
+	}
+	tail, ok := bytes.CutPrefix(bytes.TrimSpace(tail), []byte(":"))
+	if !ok || bytes.Contains(tail, marker) {
+		return false
+	}
+	value := bytes.TrimSpace(tail)
+	if bytes.HasPrefix(value, []byte("null")) {
+		return true
+	}
+	n := len(previous)
+	return n > 0 && len(value) >= n+2 && value[0] == '"' && value[n+1] == '"' &&
+		string(value[1:n+1]) == previous && !strings.ContainsAny(previous, `"\`)
+}
+
 func preserveResponseMetadata(detail *usage.Detail, previous usage.Detail) {
 	if detail.ResponseModel == "" {
 		detail.ResponseModel = previous.ResponseModel

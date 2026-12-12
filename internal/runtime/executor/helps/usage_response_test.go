@@ -37,3 +37,43 @@ func TestUsageStreamMetadataAndFinalModel(t *testing.T) {
 		t.Fatalf("gemini: %+v", got)
 	}
 }
+
+func TestStreamUsageRepeatedModelKeepsUpdates(t *testing.T) {
+	var buffer StreamUsageBuffer
+	for _, line := range []string{
+		`data: {"model":"chat-a","choices":[]}`,
+		`data: {"model": "chat-a", "choices":[{"delta":{"content":"fragment"}}]}`,
+		`data: {"model":"chat-a","usage":null,"response":{"usage":{"total_tokens":7}}}`,
+		`data: {"model":"chat-a","service_tier":"priority"}`,
+		`data: {"model":"chat-a","response":{"model":"chat-b"}}`,
+	} {
+		buffer.ObserveOpenAIStream([]byte(line))
+	}
+	detail, ok := buffer.Detail()
+	if !ok || detail.ResponseModel != "chat-b" || detail.TotalTokens != 7 || detail.ResponseServiceTier != "priority" {
+		t.Fatalf("lost usage or final metadata: %+v", detail)
+	}
+	buffer.ObserveOpenAIStream([]byte(`data: {"model":"chat-c"}`))
+	if latest, _ := buffer.Detail(); latest.ResponseModel != "chat-c" {
+		t.Fatal("ignored a changed model on a metadata-only chunk")
+	}
+	buffer.ObserveOpenAIStream([]byte(`data: {"model":"chat-c","\u0075sage":{"total_tokens":11}}`))
+	if latest, _ := buffer.Detail(); latest.TotalTokens != 11 {
+		t.Fatal("ignored usage with an escaped key")
+	}
+	buffer.ObserveOpenAIStream([]byte(`data: {"model":"chat-c","service_tier":"default","usage":null}`))
+	buffer.ObserveOpenAIStream([]byte(`data: {"modelVersion":"chat-d"}`))
+	if latest, _ := buffer.Detail(); latest.ResponseModel != "chat-d" || latest.ResponseServiceTier != "default" {
+		t.Fatal("ignored a new model version or service tier")
+	}
+}
+
+func BenchmarkUsageRepeatedChatModel(b *testing.B) {
+	var buffer StreamUsageBuffer
+	line := []byte(`data: {"id":"test","object":"chat.completion.chunk","model":"chat-2026-01-01","choices":[{"delta":{"content":"word"},"index":0}],"usage":null}`)
+	buffer.ObserveOpenAIStream(line)
+	b.ReportAllocs()
+	for b.Loop() {
+		buffer.ObserveOpenAIStream(line)
+	}
+}

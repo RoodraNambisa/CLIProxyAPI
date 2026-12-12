@@ -530,6 +530,7 @@ type StreamUsageBuffer struct {
 }
 
 var (
+	openAIStreamModelMarker       = []byte(`"model"`)
 	openAIStreamUsageMarker       = []byte(`"usage"`)
 	openAIStreamServiceTierMarker = []byte(`"service_tier"`)
 )
@@ -552,9 +553,16 @@ func (b *StreamUsageBuffer) Observe(detail usage.Detail, ok bool) {
 	b.ok = true
 }
 
-// ObserveOpenAIStream avoids JSON parsing for chunks without usage or service tier markers.
+// ObserveOpenAIStream skips repeated metadata on ordinary chat deltas.
 func (b *StreamUsageBuffer) ObserveOpenAIStream(line []byte) {
 	if b == nil {
+		return
+	}
+	if b.detail.ResponseModel != "" && !bytes.Contains(line, []byte(`\u`)) &&
+		!bytes.Contains(line, []byte(`"modelVersion"`)) &&
+		unchangedStreamField(line, openAIStreamModelMarker, b.detail.ResponseModel) &&
+		unchangedStreamField(line, openAIStreamServiceTierMarker, b.detail.ResponseServiceTier) &&
+		unchangedStreamField(line, openAIStreamUsageMarker, "") {
 		return
 	}
 	b.Observe(ParseOpenAIStreamUsage(line))
@@ -670,7 +678,7 @@ func parseOpenAIStyleUsageNode(usageNode gjson.Result) usage.Detail {
 }
 
 func ParseOpenAIStreamUsage(line []byte) (usage.Detail, bool) {
-	if !bytes.Contains(line, openAIStreamUsageMarker) && !bytes.Contains(line, openAIStreamServiceTierMarker) && !bytes.Contains(line, []byte(`"model"`)) && !bytes.Contains(line, []byte(`\u`)) {
+	if !bytes.Contains(line, openAIStreamUsageMarker) && !bytes.Contains(line, openAIStreamServiceTierMarker) && !bytes.Contains(line, []byte(`"model`)) && !bytes.Contains(line, []byte(`\u`)) {
 		return usage.Detail{}, false
 	}
 	payload := jsonPayload(line)
