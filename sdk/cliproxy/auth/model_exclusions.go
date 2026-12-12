@@ -76,8 +76,7 @@ func authMatchesModelExclusionPriorities(auth *Auth, priorities []int) bool {
 	return true
 }
 
-// AuthDisablesImageGeneration reports whether image_generation should be disabled for this Codex auth.
-func AuthDisablesImageGeneration(cfg *internalconfig.Config, auth *Auth, provider string) bool {
+func authImageGenerationExcluded(cfg *internalconfig.Config, auth *Auth, provider string) bool {
 	if cfg == nil || auth == nil || len(cfg.AuthModelExclusions) == 0 {
 		return false
 	}

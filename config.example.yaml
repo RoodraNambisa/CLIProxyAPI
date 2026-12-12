@@ -964,6 +964,11 @@ xai:
 #     # Changes apply to later requests after reload; OAuth search needs no opt-in.
 #     # Managed API credential edits let active requests finish with their original credential.
 #     alpha-search: false
+#     # Omit to inherit. false allows normal handling, true blocks all image generation.
+#     # chat blocks chat tools but keeps /v1/images/generations and /v1/images/edits.
+#     # passthrough forwards client tools as supplied. Existing exclusion rules always win.
+#     # Codex OAuth JSON files accept the same values under "disable-image-generation".
+#     # disable-image-generation: chat
 #     headers:
 #       X-Custom-Header: "custom-value"
 #     proxy-url: "socks5://proxy.example.com:1080" # optional: per-key proxy override

@@ -106,6 +106,15 @@ type APIManagement = internalconfig.APIManagement
 type GeminiKey = internalconfig.GeminiKey
 type GeminiModel = internalconfig.GeminiModel
 type CodexKey = internalconfig.CodexKey
+type DisableImageGenerationMode = internalconfig.DisableImageGenerationMode
+
+const (
+	DisableImageGenerationOff         = internalconfig.DisableImageGenerationOff
+	DisableImageGenerationAll         = internalconfig.DisableImageGenerationAll
+	DisableImageGenerationChat        = internalconfig.DisableImageGenerationChat
+	DisableImageGenerationPassthrough = internalconfig.DisableImageGenerationPassthrough
+)
+
 type XAIKey = internalconfig.XAIKey
 type CodexModel = internalconfig.CodexModel
 type CodexCustomModel = internalconfig.CodexCustomModel
