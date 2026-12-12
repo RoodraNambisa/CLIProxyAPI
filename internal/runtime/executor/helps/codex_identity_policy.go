@@ -69,16 +69,39 @@ func ApplyCodexSoftwarePolicy(headers http.Header, policy config.CodexIdentityPo
 
 type codexIdentityConnectionKey struct{}
 
+var codexHandshakeScopeHeaders = []string{"Thread-Id", "X-Codex-Window-Id", "X-Codex-Parent-Thread-Id", "X-Codex-Installation-Id", "X-Codex-Exclude", "X-Codex-Exclude-Stream-Fields", "X-Codex-Routing-Hint"}
+
+func CodexHasHandshakeScope(h http.Header) bool {
+	for _, key := range codexHandshakeScopeHeaders {
+		if codexRoutingHeader(h, key) != "" {
+			return true
+		}
+	}
+	return false
+}
 func WithCodexIdentityConnection(ctx context.Context, p config.CodexIdentityPolicy, h http.Header) context.Context {
-	if !p.ConfuseEffective && !p.SpoofSessionIdentity && p.FingerprintMode == "off" && !p.EnforceSoftwareIdentity && p.UserAgent == "" && p.TurnStatePolicy == config.CodexTurnStatePolicyGuardCrossAccount {
+	if !p.ConfuseEffective && !p.SpoofSessionIdentity && p.FingerprintMode == "off" && !p.EnforceSoftwareIdentity && p.UserAgent == "" && p.TurnStatePolicy == config.CodexTurnStatePolicyGuardCrossAccount && !CodexHasHandshakeScope(h) {
 		return ctx
 	}
 	raw, _ := json.Marshal(p)
 	sum := sha256.New()
 	_, _ = sum.Write(raw)
-	for _, key := range []string{"User-Agent", "Originator", "Version", "X-Codex-Installation-Id", "Session-Id", "Thread-Id", "X-Codex-Window-Id"} {
+	for _, key := range []string{"User-Agent", "Originator", "Version", "Session-Id"} {
 		_, _ = sum.Write([]byte{0})
-		_, _ = sum.Write([]byte(h.Get(key)))
+		_, _ = sum.Write([]byte(codexRoutingHeader(h, key)))
+	}
+	// Bind connection-scoped declarations only. Turn and request IDs change on every frame.
+	for _, key := range codexHandshakeScopeHeaders {
+		_, _ = sum.Write([]byte{0})
+		values := h.Values(key)
+		if len(values) == 0 {
+			_, _ = sum.Write([]byte(codexRoutingHeader(h, key)))
+			continue
+		}
+		for _, v := range values {
+			_, _ = sum.Write([]byte{1})
+			_, _ = sum.Write([]byte(v))
+		}
 	}
 	var digest [32]byte
 	copy(digest[:], sum.Sum(nil))

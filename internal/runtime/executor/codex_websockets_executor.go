@@ -365,6 +365,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if !codexAuthUsesAPIKey(auth) {
 		helps.ApplyCodexSoftwarePolicy(wsHeaders, preparedIdentity.Policy, thinking.ParseSuffix(req.Model).ModelName)
 	}
+	fillCodexProtocolHeaders(wsHeaders, opts.Headers)
 	applyCodexIdentityConfuseHeaders(wsHeaders, &identityState)
 	upstreamBody, sessionIdentity, err := e.projectCodexSessionIdentity(ctx, auth, req, opts, upstreamBody, &identityState)
 	if err != nil {
@@ -382,7 +383,8 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		return resp, invalid
 	}
 	helps.SyncCodexWebsocketRoutingHeaders(wsHeaders, upstreamBody)
-	if !codexAuthUsesAPIKey(auth) || preparedIdentity.Policy.ConfuseEffective {
+	applyCodexRouteHint(wsHeaders, auth, upstreamBody)
+	if !codexAuthUsesAPIKey(auth) || preparedIdentity.Policy.ConfuseEffective || helps.CodexHasHandshakeScope(wsHeaders) {
 		ctx = helps.WithCodexIdentityConnection(ctx, preparedIdentity.Policy, wsHeaders)
 	}
 	ctx = helps.WithCodexCacheSession(ctx, preparedIdentity.PromptCacheKey)
@@ -772,6 +774,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if !codexAuthUsesAPIKey(auth) {
 		helps.ApplyCodexSoftwarePolicy(wsHeaders, preparedIdentity.Policy, thinking.ParseSuffix(req.Model).ModelName)
 	}
+	fillCodexProtocolHeaders(wsHeaders, opts.Headers)
 	applyCodexIdentityConfuseHeaders(wsHeaders, &identityState)
 	upstreamBody, sessionIdentity, err := e.projectCodexSessionIdentity(ctx, auth, req, opts, upstreamBody, &identityState)
 	if err != nil {
@@ -789,7 +792,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		return nil, invalid
 	}
 	helps.SyncCodexWebsocketRoutingHeaders(wsHeaders, upstreamBody)
-	if !codexAuthUsesAPIKey(auth) || preparedIdentity.Policy.ConfuseEffective {
+	applyCodexRouteHint(wsHeaders, auth, upstreamBody)
+	if !codexAuthUsesAPIKey(auth) || preparedIdentity.Policy.ConfuseEffective || helps.CodexHasHandshakeScope(wsHeaders) {
 		ctx = helps.WithCodexIdentityConnection(ctx, preparedIdentity.Policy, wsHeaders)
 	}
 	ctx = helps.WithCodexCacheSession(ctx, preparedIdentity.PromptCacheKey)
@@ -1626,6 +1630,7 @@ func prepareCodexWebsocketHeadersForURL(ctx context.Context, headers http.Header
 	isAPIKey := codexAuthUsesAPIKey(auth)
 	cfgUserAgent, cfgOriginator, cfgBetaFeatures := codexHeaderDefaults(cfg, auth)
 	ensureHeaderWithPriority(headers, ginHeaders, "x-codex-beta-features", cfgBetaFeatures, "")
+	fillCodexProtocolHeaders(headers, ginHeaders)
 	misc.EnsureHeader(headers, ginHeaders, "x-codex-turn-state", "")
 	misc.EnsureHeader(headers, ginHeaders, "x-codex-turn-metadata", "")
 	misc.EnsureHeader(headers, ginHeaders, "x-client-request-id", "")

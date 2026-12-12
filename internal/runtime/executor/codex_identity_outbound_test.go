@@ -76,6 +76,11 @@ func TestCodexIdentityOutboundProjection(t *testing.T) {
 					gc.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 					gc.Request.Header.Set("X-Codex-Turn-Metadata", string(nested))
 					gc.Request.Header.Set("X-Codex-Parent-Thread-Id", thread)
+					gc.Request.Header.Set("Thread-Id", thread)
+					gc.Request.Header.Set("X-Codex-Window-Id", thread+":7")
+					gc.Request.Header.Add("X-Codex-Exclude", "one")
+					gc.Request.Header.Add("X-Codex-Exclude", "two")
+					gc.Request.Header.Set("X-Codex-Exclude-Stream-Fields", "a,b")
 					ctx := context.WithValue(t.Context(), "gin", gc)
 					req := core.Request{Model: "gpt-5.4", Payload: payload}
 					opts := core.Options{SourceFormat: translator.FormatOpenAIResponse, OriginalRequest: payload, Headers: gc.Request.Header.Clone()}
@@ -89,8 +94,17 @@ func TestCodexIdentityOutboundProjection(t *testing.T) {
 						t.Fatal(err)
 					}
 					got := <-captured
+					if vals := got.headers.Values("X-Codex-Exclude"); len(vals) != 2 || vals[0] != "one" || vals[1] != "two" || got.headers.Get("X-Codex-Exclude-Stream-Fields") != "a,b" {
+						t.Fatal("lost repeatable selectors")
+					}
+					if got.headers.Get("X-Codex-Routing-Hint") != "model=gpt-5.4" {
+						t.Fatal("missing effective model hint")
+					}
 					metadata := gjson.GetBytes(got.body, "client_metadata.x-codex-turn-metadata").String()
 					converged := mode == "session" || mode == "full"
+					if got.headers.Get("Thread-Id") != gjson.Get(metadata, "thread_id").String() || got.headers.Get("X-Codex-Window-Id") != gjson.Get(metadata, "window_id").String() {
+						t.Fatalf("handshake identities differ from turn metadata: thread=%q / %q window=%q / %q", got.headers.Get("Thread-Id"), gjson.Get(metadata, "thread_id").String(), got.headers.Get("X-Codex-Window-Id"), gjson.Get(metadata, "window_id").String())
+					}
 					if converged || confuse {
 						want := helps.MapCodexContextWindow("test-account", window)
 						if confuse {

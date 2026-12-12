@@ -2178,6 +2178,7 @@ func (e *CodexExecutor) applyCodexHTTPSessionIdentity(
 		closeCodexRequestBody(httpReq)
 		return nil, err
 	}
+	fillCodexProtocolHeaders(httpReq.Header, opts.Headers)
 	ensureCodexTurnStateHeader(httpReq.Header, opts.Headers)
 	applyCodexSessionIdentityHeaders(httpReq.Header, state, false)
 	if identityConfuse != nil && identityConfuse.transform != nil {
@@ -2193,6 +2194,9 @@ func (e *CodexExecutor) applyCodexHTTPSessionIdentity(
 	}
 	if !isCodexOpenAIImageRequest(opts) {
 		projected = helps.ApplyCodexTimeContext(ctx, e.regions, auth, e.timeContextRoute(auth, httpReq.URL.String()), projected, prepared.TimeContext, opts.Alt == "responses/compact")
+	}
+	if !isCodexOpenAIImageRequest(opts) {
+		applyCodexRouteHint(httpReq.Header, auth, projected)
 	}
 	if state.enabled || !bytes.Equal(projected, rawJSON) {
 		closeCodexRequestBody(httpReq)
@@ -2786,6 +2790,7 @@ func applyCodexHeadersFromSources(r *http.Request, auth *cliproxyauth.Auth, toke
 	misc.EnsureHeader(r.Header, ginHeaders, "X-Codex-Window-Id", "")
 	misc.EnsureHeader(r.Header, ginHeaders, "Thread-Id", "")
 	misc.EnsureHeader(r.Header, ginHeaders, "X-Codex-Parent-Thread-Id", "")
+	fillCodexSelectionHeaders(r.Header, ginHeaders)
 	ensureCodexHTTPSessionHeader(r.Header, ginHeaders)
 	misc.EnsureHeader(r.Header, ginHeaders, "X-OpenAI-Internal-Codex-Responses-Lite", "")
 	cfgUserAgent, cfgOriginator, _ := codexHeaderDefaults(cfg, auth)
