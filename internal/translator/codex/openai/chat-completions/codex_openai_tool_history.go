@@ -11,26 +11,61 @@ type codexOpenAIPendingToolCall struct {
 	custom, consumed bool
 }
 
-// A batch ends when another conversational message starts. Results cannot bind
-// to stale calls, ambiguous IDs, or an already consumed call from that batch.
+// Missing IDs can only be inferred in the immediate batch. Explicit IDs
+// survive intervening messages until consumed or made ambiguous by reuse.
 type codexOpenAIToolBatch struct {
 	pending  []codexOpenAIPendingToolCall
 	counts   map[string]int
 	reserved map[string]bool
+	delayed  map[string]codexOpenAIPendingToolCall
 }
 
-func (b *codexOpenAIToolBatch) begin(calls []gjson.Result) {
+func (b *codexOpenAIToolBatch) end() {
+	for _, call := range b.pending {
+		if call.consumed || call.sourceID == "" {
+			continue
+		}
+		if b.delayed == nil {
+			b.delayed = make(map[string]codexOpenAIPendingToolCall)
+		}
+		if _, exists := b.delayed[call.sourceID]; exists {
+			// An empty entry prevents future delayed results from guessing.
+			b.delayed[call.sourceID] = codexOpenAIPendingToolCall{}
+		} else {
+			b.delayed[call.sourceID] = call
+		}
+	}
+	b.pending, b.counts = nil, nil
+}
+
+func (b *codexOpenAIToolBatch) begin(calls, messages []gjson.Result) {
 	b.pending = nil
 	b.counts = make(map[string]int, len(calls))
-	b.reserved = make(map[string]bool, len(calls))
+	// Reserve IDs from the entire request only when synthesis is needed.
+	if b.reserved == nil {
+		for _, call := range calls {
+			if call.Get("id").String() == "" {
+				b.reserved = make(map[string]bool)
+				for _, message := range messages {
+					message.Get("tool_calls").ForEach(func(_, tool gjson.Result) bool {
+						b.reserved[tool.Get("id").String()] = true
+						return true
+					})
+				}
+				break
+			}
+		}
+	}
 	for _, call := range calls {
 		id := call.Get("id").String()
 		if id == "" {
 			continue
 		}
-		b.reserved[id] = true
 		if kind := call.Get("type").String(); kind == "function" || kind == "custom" {
 			b.counts[id]++
+			if _, exists := b.delayed[id]; exists {
+				b.delayed[id] = codexOpenAIPendingToolCall{}
+			}
 		}
 	}
 }
@@ -69,6 +104,10 @@ func (b *codexOpenAIToolBatch) consume(sourceID string) (string, bool, bool) {
 		match = index
 	}
 	if match < 0 {
+		if call := b.delayed[sourceID]; call.sourceID != "" {
+			delete(b.delayed, sourceID)
+			return call.callID, call.custom, true
+		}
 		return "", false, false
 	}
 	call := &b.pending[match]

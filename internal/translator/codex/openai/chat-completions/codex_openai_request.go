@@ -112,7 +112,7 @@ func ConvertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 
 			switch role {
 			case "tool":
-				// A result must identify one unconsumed call in the current batch.
+				// Explicit results can refer to an earlier assistant turn.
 				toolCallID, custom, matched := toolBatch.consume(m.Get("tool_call_id").String())
 				if !matched {
 					continue
@@ -129,7 +129,7 @@ func ConvertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 				inputItems = append(inputItems, funcOutput)
 
 			default:
-				toolBatch = codexOpenAIToolBatch{}
+				toolBatch.end()
 				// Handle regular messages
 				msg := []byte(`{}`)
 				msg, _ = sjson.SetBytes(msg, "type", "message")
@@ -211,7 +211,7 @@ func ConvertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 					toolCalls := m.Get("tool_calls")
 					if toolCalls.Exists() && toolCalls.IsArray() {
 						toolCallsArr := toolCalls.Array()
-						toolBatch.begin(toolCallsArr)
+						toolBatch.begin(toolCallsArr, arr)
 						for j := 0; j < len(toolCallsArr); j++ {
 							tc := toolCallsArr[j]
 							name, input, custom, valid := codexOpenAIReplayToolCall(tc, customToolNames)
@@ -230,6 +230,8 @@ func ConvertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 							kind, inputField := "function_call", "arguments"
 							if custom {
 								kind, inputField = "custom_tool_call", "input"
+							} else if strings.TrimSpace(input) == "" {
+								input = "{}"
 							}
 							call := []byte(`{}`)
 							call, _ = sjson.SetBytes(call, "type", kind)

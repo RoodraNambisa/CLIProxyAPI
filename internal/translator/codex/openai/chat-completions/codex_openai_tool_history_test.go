@@ -39,9 +39,29 @@ func TestCodexChatToolHistoryBatchPairing(t *testing.T) {
 			[]string{"custom_tool_call|same", "custom_tool_call_output|same|first", "function_call|same", "function_call_output|same|second"},
 		},
 		{
-			"new-message-ends-batch",
+			"explicit-custom-result-after-user",
 			`{"messages":[{"role":"assistant","tool_calls":[{"id":"old","type":"custom","custom":{"name":"run","input":"work"}}]},{"role":"user","content":"next"},{"role":"tool","tool_call_id":"old","content":"stale"}]}`,
-			[]string{"custom_tool_call|old"},
+			[]string{"custom_tool_call|old", "custom_tool_call_output|old|stale"},
+		},
+		{
+			"two-batches-and-late-duplicate",
+			`{"messages":[{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":"one"}}]},{"role":"user","content":"continue"},{"role":"assistant","tool_calls":[{"id":"b","type":"custom","custom":{"name":"two"}}]},{"role":"system","content":"note"},{"role":"tool","tool_call_id":"b","content":"B"},{"role":"tool","tool_call_id":"a","content":"A"},{"role":"tool","tool_call_id":"b","content":"duplicate"}]}`,
+			[]string{"function_call|a", "custom_tool_call|b", "custom_tool_call_output|b|B", "function_call_output|a|A"},
+		},
+		{
+			"unresolved-reuse-is-ambiguous-after-boundary",
+			`{"messages":[{"role":"assistant","tool_calls":[{"id":"a","type":"function"}]},{"role":"assistant","tool_calls":[{"id":"a","type":"custom"}]},{"role":"user","content":"note"},{"role":"tool","tool_call_id":"a","content":"wrong"}]}`,
+			[]string{"function_call|a", "custom_tool_call|a"},
+		},
+		{
+			"unresolved-reuse-immediate-result-wins-once",
+			`{"messages":[{"role":"assistant","tool_calls":[{"id":"a","type":"function"}]},{"role":"assistant","tool_calls":[{"id":"a","type":"custom"}]},{"role":"tool","tool_call_id":"a","content":"ok"},{"role":"tool","tool_call_id":"a","content":"wrong"}]}`,
+			[]string{"function_call|a", "custom_tool_call|a", "custom_tool_call_output|a|ok"},
+		},
+		{
+			"missing-id-repair-never-crosses-turns",
+			`{"messages":[{"role":"assistant","tool_calls":[{"type":"function"},{"type":"function","id":"real"}]},{"role":"user","content":"note"},{"role":"tool","content":"wrong"},{"role":"tool","tool_call_id":"call_missing_0_0","content":"wrong"},{"role":"assistant","tool_calls":[{"type":"function","id":"call_missing_0_0"}]}]}`,
+			[]string{"function_call|call_missing_0_0_1", "function_call|real", "function_call|call_missing_0_0"},
 		},
 		{
 			"missing-result-id-needs-unique-candidate",
