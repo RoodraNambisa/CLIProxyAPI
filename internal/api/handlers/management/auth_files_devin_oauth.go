@@ -76,9 +76,8 @@ func (h *Handler) RequestDevinToken(c *gin.Context) {
 	c.JSON(http.StatusOK, respPayload)
 }
 
-func (h *Handler) completeDevinOAuth(ctx context.Context, authDir, state, codeVerifier string, authSvc devinOAuthService) {
-
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+func (h *Handler) completeDevinOAuth(saveCtx context.Context, authDir, state, codeVerifier string, authSvc devinOAuthService) {
+	ctx, cancel := context.WithTimeout(saveCtx, 5*time.Minute)
 	defer cancel()
 	go watchOAuthSessionCancel(ctx, cancel, state, "devin")
 
@@ -129,10 +128,17 @@ func (h *Handler) completeDevinOAuth(ctx context.Context, authDir, state, codeVe
 		}
 		return
 	}
+	if ctx.Err() != nil {
+		SetOAuthSessionError(state, "Devin login expired or cancelled")
+		return
+	}
 	if beginOAuthSessionSave(state, "devin") != nil {
 		return
 	}
-	if _, errSave := h.saveChannelOAuthRecord(ctx, record); errSave != nil {
+	// Saving is no longer pending. Stop the watcher before waiting for the
+	// credential lock and keep the original login proxy on the save context.
+	cancel()
+	if _, errSave := h.saveChannelOAuthRecord(saveCtx, record); errSave != nil {
 		SetOAuthSessionError(state, "Failed to save authentication tokens")
 		return
 	}
