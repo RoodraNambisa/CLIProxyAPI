@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
@@ -242,6 +243,14 @@ func (h *Handler) executeAPICall(c *gin.Context, body apiCallRequest, draft *cor
 
 	httpClient := &http.Client{
 		Timeout: defaultAPICallTimeout,
+	}
+	if auth != nil && auth.Provider == "copilot" && tokenResolved {
+		base, _ := auth.Metadata["base_url"].(string)
+		if !copilot.TrustedAPI(base) || parsedURL.User != nil || parsedURL.Scheme+"://"+parsedURL.Host != strings.TrimSuffix(base, "/") || hostOverride != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Copilot requires its own API origin"})
+			return
+		}
+		httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	if catalogTransport != nil {
 		httpClient.Transport = catalogTransport

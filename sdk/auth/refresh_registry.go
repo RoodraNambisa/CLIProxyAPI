@@ -12,6 +12,7 @@ func init() {
 	registerRefreshLead("claude", func() Authenticator { return NewClaudeAuthenticator() })
 	registerRefreshLead("antigravity", func() Authenticator { return NewAntigravityAuthenticator() })
 	registerRefreshLead("kimi", func() Authenticator { return NewKimiAuthenticator() })
+	registerRefreshLead("copilot", func() Authenticator { return CopilotAuthenticator{} })
 	registerRefreshLead("xai", func() Authenticator { return NewXAIAuthenticator() })
 	cliproxyauth.RegisterRefreshLeadProvider(chatgptwebauth.Provider, func() *time.Duration {
 		lead := chatgptwebauth.DefaultRefreshLead

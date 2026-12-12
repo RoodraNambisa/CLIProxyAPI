@@ -795,6 +795,13 @@ func (a *Auth) AccountInfo() (string, string) {
 	if a == nil {
 		return "", ""
 	}
+	if a.Provider == "copilot" {
+		name, _ := a.Metadata["username"].(string)
+		if name == "" {
+			name, _ = a.Metadata["account_id"].(string)
+		}
+		return "oauth", name
+	}
 	// Check metadata for email first (OAuth-style auth)
 	if a.Metadata != nil {
 		if v, ok := a.Metadata["email"].(string); ok {
