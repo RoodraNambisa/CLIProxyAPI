@@ -55,3 +55,43 @@ func TestCodexImageGenerationConfigRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexImageGenerationMergedYAMLReset(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	data := "defaults: &defaults {disable-image-generation: true, alpha-search: true}\ncodex-api-key:\n  - <<: *defaults\n    api-key: fixture\n    base-url: https://example.invalid/v1\n    extension: keep\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil || len(cfg.CodexKey) != 1 || cfg.CodexKey[0].DisableImageGeneration == nil || *cfg.CodexKey[0].DisableImageGeneration != DisableImageGenerationAll {
+		t.Fatalf("merge: %v", err)
+	}
+	for _, mode := range []DisableImageGenerationMode{DisableImageGenerationOff, ""} {
+		if mode == "" {
+			cfg.CodexKey[0].DisableImageGeneration = nil
+		} else {
+			cfg.CodexKey[0].DisableImageGeneration = &mode
+		}
+		if err = SaveConfigPreserveComments(path, cfg); err != nil {
+			t.Fatal(err)
+		}
+		reloaded, err := LoadConfig(path)
+		if err != nil || len(reloaded.CodexKey) != 1 || !reloaded.CodexKey[0].AlphaSearch {
+			t.Fatalf("reload: %v", err)
+		}
+		val := reloaded.CodexKey[0].DisableImageGeneration
+		saved, _ := os.ReadFile(path)
+		if !strings.Contains(string(saved), "extension: keep") || (mode == "" && val != nil) || (mode != "" && (val == nil || *val != mode)) {
+			t.Fatalf("lost reset or extension: %s", saved)
+		}
+	}
+}
+
+func TestCodexImageGenerationDoesNotLeakToSharedKeyType(t *testing.T) {
+	mode := DisableImageGenerationChat
+	cfg := Config{XAIKey: []XAIKey{{APIKey: "synthetic", DisableImageGeneration: &mode}}}
+	cfg.SanitizeXAIKeys()
+	if len(cfg.XAIKey) != 1 || cfg.XAIKey[0].DisableImageGeneration != nil {
+		t.Fatal("Codex option leaked to the shared key type")
+	}
+}

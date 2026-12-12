@@ -77,6 +77,7 @@ func (cfg *Config) SanitizeXAIKeys() {
 			values[i].BaseURL = canonical
 		}
 		values[i].AlphaSearch = false
+		values[i].DisableImageGeneration = nil
 	}
 	temporary := Config{CodexKey: values}
 	temporary.SanitizeCodexKeys()
