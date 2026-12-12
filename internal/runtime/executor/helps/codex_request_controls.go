@@ -12,6 +12,10 @@ import (
 // ApplyCodexPayloadConfig gates client tier selection before administrator rules.
 // A rejected client tier must not suppress an administrator's configured default.
 func ApplyCodexPayloadConfig(cfg *config.Config, allowClientServiceTier bool, model, protocol string, payload, original []byte, requestedModel string, rules ...*config.CodexServiceTierRule) []byte {
+	return ApplyCodexPayloadConfigForSource(cfg, allowClientServiceTier, model, protocol, "", payload, original, requestedModel, rules...)
+}
+
+func ApplyCodexPayloadConfigForSource(cfg *config.Config, allowClientServiceTier bool, model, protocol, fromProtocol string, payload, original []byte, requestedModel string, rules ...*config.CodexServiceTierRule) []byte {
 	if !allowClientServiceTier {
 		payload = stripCodexClientServiceTier(payload)
 		original = stripCodexClientServiceTier(original)
@@ -20,9 +24,9 @@ func ApplyCodexPayloadConfig(cfg *config.Config, allowClientServiceTier bool, mo
 		original = filterCodexClientServiceTier(original, rules[0])
 	}
 	if cfg == nil || !bytes.Contains(payload, []byte("configuration_update")) {
-		return ApplyPayloadConfigWithRoot(cfg, model, protocol, "", payload, original, requestedModel)
+		return ApplyPayloadConfigWithRoot(cfg, model, protocol, "", payload, original, requestedModel, fromProtocol)
 	}
-	out, authority := ApplyPayloadConfigWithThinkingAuthority(cfg, model, protocol, "", payload, original, requestedModel)
+	out, authority := ApplyPayloadConfigWithThinkingAuthority(cfg, model, protocol, "", payload, original, requestedModel, fromProtocol)
 	if authority.Effort {
 		out = thinking.StripOverriddenCodexEffort(out)
 	}

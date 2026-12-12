@@ -16,7 +16,7 @@ import (
 const geminiResponsesThoughtSignature = "skip_thought_signature_validator"
 
 func ConvertOpenAIResponsesRequestToGemini(modelName string, inputRawJSON []byte, stream bool) []byte {
-	rawJSON := inputRawJSON
+	rawJSON := translatorcommon.BridgeResponsesToolSearch(inputRawJSON)
 
 	// Note: stream parameter is part of the fixed method signature
 	useGeminiNativeReasoningLayout := sigcompat.SignatureProviderFromModelName(modelName) == sigcompat.SignatureProviderGemini
@@ -411,7 +411,11 @@ func ConvertOpenAIResponsesRequestToGemini(modelName string, inputRawJSON []byte
 					funcDecl, _ = sjson.SetBytes(funcDecl, "description", desc.String())
 				}
 				if kind == "custom" {
-					funcDecl, _ = sjson.SetRawBytes(funcDecl, "parametersJsonSchema", []byte(`{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}`))
+					description, schema := translatorcommon.CustomToolContract(tool, declaration.Name)
+					if declaration.Name == "apply_patch" {
+						funcDecl, _ = sjson.SetBytes(funcDecl, "description", description)
+					}
+					funcDecl, _ = sjson.SetRawBytes(funcDecl, "parametersJsonSchema", schema)
 				} else if params := tool.Get("parameters"); params.Exists() {
 					funcDecl, _ = sjson.SetRawBytes(funcDecl, "parametersJsonSchema", []byte(params.Raw))
 				}

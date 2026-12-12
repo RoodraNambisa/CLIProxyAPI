@@ -36,6 +36,8 @@ type safeRemoteManagementConfig struct {
 type configResponse struct {
 	ModelCatalogManagementSupported           bool   `json:"model-catalog-management-supported"`
 	CodexWorkModesSupported                   bool   `json:"codex-work-modes-supported"`
+	PayloadReplaceSupported                   bool   `json:"payload-replace-supported"`
+	CodexCompatCompactionSupported            bool   `json:"codex-compat-compaction-supported"`
 	APIManagementSupported                    bool   `json:"api-credential-management-supported"`
 	AuthModelExclusionsImagePrioritySupported bool   `json:"auth-model-exclusions-image-priority-supported"`
 	FillOrderSupported                        bool   `json:"fill-order-supported"`
@@ -69,6 +71,8 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	}
 	c.JSON(200, &configResponse{
 		ModelCatalogManagementSupported: true, CodexWorkModesSupported: true,
+		PayloadReplaceSupported:                   true,
+		CodexCompatCompactionSupported:            true,
 		APIManagementSupported:                    true,
 		AuthModelExclusionsImagePrioritySupported: true,
 		RuntimeRole: role, FillOrderSupported: h.authManager != nil && h.authManager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true,

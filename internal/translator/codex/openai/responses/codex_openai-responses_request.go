@@ -208,7 +208,7 @@ func appendNormalizedOpenAIResponsesInput(dst []byte, input gjson.Result) ([]byt
 				return true
 			}
 			role := item.Get("role")
-			if role.Type == gjson.String && role.String() == "system" {
+			if role.Type == gjson.String && role.String() == "system" || blankFunctionArguments(item) {
 				needsNormalization = true
 				return false
 			}
@@ -252,6 +252,14 @@ func appendNormalizedOpenAIResponsesInput(dst []byte, input gjson.Result) ([]byt
 	}
 }
 
+func blankFunctionArguments(item gjson.Result) bool {
+	if item.Get("type").Str != "function_call" {
+		return false
+	}
+	args := item.Get("arguments")
+	return args.Type == gjson.String && strings.TrimSpace(args.Str) == ""
+}
+
 func appendNormalizedOpenAIResponsesInputItem(dst []byte, item gjson.Result) ([]byte, bool) {
 	if !item.IsObject() {
 		dst = append(dst, item.Raw...)
@@ -262,7 +270,8 @@ func appendNormalizedOpenAIResponsesInputItem(dst []byte, item gjson.Result) ([]
 	isSystemRole := role.Type == gjson.String && role.String() == "system"
 	content := item.Get("content")
 	stripContentCacheBreakpoints := content.IsArray() && strings.Contains(content.Raw, `"prompt_cache_breakpoint"`)
-	if !isSystemRole && !stripContentCacheBreakpoints {
+	blankArgs := blankFunctionArguments(item)
+	if !isSystemRole && !stripContentCacheBreakpoints && !blankArgs {
 		dst = append(dst, item.Raw...)
 		return dst, true
 	}
@@ -272,6 +281,10 @@ func appendNormalizedOpenAIResponsesInputItem(dst []byte, item gjson.Result) ([]
 	item.ForEach(func(key, value gjson.Result) bool {
 		field := key.String()
 		dst = appendJSONObjectFieldName(dst, field, &wroteField)
+		if field == "arguments" && blankArgs {
+			dst = append(dst, `"{}"`...)
+			return true
+		}
 		if field == "role" && isSystemRole {
 			dst = strconv.AppendQuote(dst, "developer")
 			return true

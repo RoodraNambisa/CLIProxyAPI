@@ -953,6 +953,10 @@ xai:
 # is-compat: optional boolean, default false (null also disables); other types are rejected.
 # Applies to API-key model mappings for Codex, Claude, Gemini, Interactions and Vertex.
 # OpenAI compatibility already preserves assistant thinking text without this option.
+# On Codex, Claude, Gemini, Interactions and Vertex API models, is-compat also
+# handles a final Responses compaction_trigger locally with one billed summary
+# request. Send full history without previous_response_id. Capsules expire on restart.
+# The separate /responses/compact endpoint retains its provider-specific behavior.
 # Preserves compatibility thinking/signature blocks. Codex agent_message conversion also requires optimize-multi-agent-v2.
 # Thinking and compatibility changes apply to new credential attempts;
 # existing attempts retain their selected model snapshot.
@@ -1052,6 +1056,19 @@ xai:
 # `passthrough` keeps every state, `guard-cross-account` removes only known cross-account states,
 # `same-account-only` keeps only states known to belong to the selected account, and `strip` removes all.
 # Upstream response states are always recorded and returned to the client. The default is `guard-cross-account`.
+# Optional capabilities for Codex clients. Explicit tools remain usable.
+# client:
+#   codex:
+#     disable-session-instructions: false # Accept explicit client_metadata.cpa_session_instructions start/reuse.
+#     # Requires an authenticated caller and Session-Id, Session_id or X-Session-Id.
+#     # Baselines are scoped to the caller, session, credential and model (24h, 512 entries, 32 KiB each).
+#     enable-apply-patch: false # Advertise freeform editing on supported text routes.
+#     enable-tool-search: false # Advertise client tool search on supported text routes.
+#     web-search-result-cache:
+#       enabled: false # Restore omitted results within a caller, credential and session.
+#       ttl: "24h"
+#       limit: 1024 # Entries across sessions, 1-65536. Also bounded by bytes.
+
 # codex:
 #   upstream-request-compression: "off" # off or zstd; official ChatGPT Codex HTTP endpoints only.
 #   # Allow client service_tier (and translated fast mode) on Codex HTTP, WebSocket and compact requests.
@@ -1433,6 +1450,19 @@ xai:
 #           protocol: "codex" # restricts the rule to a specific protocol, options: openai, gemini, claude, codex, antigravity
 #       params: # JSON path (gjson/sjson syntax) -> raw JSON value (strings are used as-is, must be valid JSON)
 #         "response_format": "{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"answer\",\"schema\":{\"type\":\"object\"}}}"
+#   replace: # Ordered replacements after overrides and before filters.
+#     - models: [{ name: "*", protocol: codex, from-protocol: responses }]
+#       target: { role: user, positions: [1, 2] } # One-based. Use all: true instead for all user messages.
+#       # The final upstream roles are system, developer or user. Top-level instructions count first.
+#       replacements:
+#         - "old phrase": "new phrase"
+#         - pattern: '(?i)ticket-([0-9]+)'
+#           replacement: 'case-$1' # Go RE2. Invalid patterns are skipped individually.
+#     - models: [{ name: "*" }]
+#       target:
+#         paths: ['tools.#(type=="function")#.description', 'metadata.description']
+#       replacements:
+#         - "remove this phrase": "" # Only existing strings; duplicate targets apply once.
 #   filter: # Filter rules remove specified parameters from the payload.
 #     - models:
 #         - name: "gemini-2.5-pro" # Supports wildcards (e.g., "gemini-*")

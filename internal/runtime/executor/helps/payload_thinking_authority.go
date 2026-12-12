@@ -15,7 +15,7 @@ type PayloadThinkingAuthority struct {
 
 // ApplyPayloadConfigWithThinkingAuthority reports which canonical output fields
 // were controlled by rules, including same-value writes and absent-field filters.
-func ApplyPayloadConfigWithThinkingAuthority(cfg *config.Config, model, protocol, root string, payload, original []byte, requestedModel string) ([]byte, PayloadThinkingAuthority) {
+func ApplyPayloadConfigWithThinkingAuthority(cfg *config.Config, model, protocol, root string, payload, original []byte, requestedModel string, source ...string) ([]byte, PayloadThinkingAuthority) {
 	field := ""
 	summaryFields := []string{"reasoning.summary", "reasoning.generate_summary"}
 	switch strings.ToLower(strings.TrimSpace(protocol)) {
@@ -26,7 +26,7 @@ func ApplyPayloadConfigWithThinkingAuthority(cfg *config.Config, model, protocol
 		field = "reasoning.effort"
 	}
 	if field == "" {
-		return ApplyPayloadConfigWithRoot(cfg, model, protocol, root, payload, original, requestedModel), PayloadThinkingAuthority{}
+		return ApplyPayloadConfigWithRoot(cfg, model, protocol, root, payload, original, requestedModel, source...), PayloadThinkingAuthority{}
 	}
 	field = buildPayloadPath(root, field)
 	for i := range summaryFields {
@@ -45,7 +45,7 @@ func ApplyPayloadConfigWithThinkingAuthority(cfg *config.Config, model, protocol
 				}
 			}
 		}
-	})
+	}, source...)
 	return body, controlled
 }
 

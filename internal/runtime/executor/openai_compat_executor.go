@@ -105,7 +105,7 @@ func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.A
 		return resp, err
 	}
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
-	translated, payloadAuthority := helps.ApplyPayloadConfigWithThinkingAuthority(e.cfg, baseModel, to.String(), "", translated, originalTranslated, requestedModel)
+	translated, payloadAuthority := helps.ApplyPayloadConfigWithThinkingAuthority(e.cfg, baseModel, to.String(), "", translated, originalTranslated, requestedModel, opts.SourceFormat.String())
 	textOnly, bound := helps.OpenAIToolResultPolicyFromRequest(req)
 	if !bound {
 		textOnly = helps.ShouldNormalizeOpenAIToolResultsForModel(e.resolveCompatConfig(auth), req.Model, requestedModel)
@@ -237,7 +237,7 @@ func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxy
 		return nil, err
 	}
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
-	translated, payloadAuthority := helps.ApplyPayloadConfigWithThinkingAuthority(e.cfg, baseModel, to.String(), "", translated, originalTranslated, requestedModel)
+	translated, payloadAuthority := helps.ApplyPayloadConfigWithThinkingAuthority(e.cfg, baseModel, to.String(), "", translated, originalTranslated, requestedModel, opts.SourceFormat.String())
 	textOnly, bound := helps.OpenAIToolResultPolicyFromRequest(req)
 	if !bound {
 		textOnly = helps.ShouldNormalizeOpenAIToolResultsForModel(e.resolveCompatConfig(auth), req.Model, requestedModel)
@@ -542,3 +542,6 @@ func (e statusErr) Headers() http.Header {
 	}
 	return http.Header{"Retry-After": []string{fmt.Sprintf("%d", seconds)}}
 }
+
+// SupportsCodexClientTools reports client search and freeform patch support.
+func (*OpenAICompatExecutor) SupportsCodexClientTools() bool { return true }

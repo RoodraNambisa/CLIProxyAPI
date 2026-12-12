@@ -3,6 +3,7 @@ package responses
 import (
 	"strings"
 
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -52,7 +53,7 @@ func responsesToolDeclarations(root gjson.Result) []responsesToolDeclaration {
 	}
 	scan(root.Get("tools"))
 	for _, item := range root.Get("input").Array() {
-		if item.Get("type").String() == "additional_tools" {
+		if kind := item.Get("type").String(); kind == "additional_tools" || kind == "tool_search_output" && (item.Get("execution").Str == "" || item.Get("execution").Str == "client") {
 			scan(item.Get("tools"))
 		}
 	}
@@ -86,7 +87,11 @@ func mergeResponsesRequestChatTools(root gjson.Result) [][]byte {
 			tool, _ = sjson.SetBytes(tool, "function.description", description)
 		}
 		if declaration.custom {
-			tool, _ = sjson.SetRawBytes(tool, "function.parameters", []byte(`{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}`))
+			description, schema := translatorcommon.CustomToolContract(declaration.tool, declaration.name)
+			if declaration.name == "apply_patch" {
+				tool, _ = sjson.SetBytes(tool, "function.description", description)
+			}
+			tool, _ = sjson.SetRawBytes(tool, "function.parameters", schema)
 		} else {
 			for _, path := range []string{"parameters", "parametersJsonSchema", "input_schema", "function.parameters", "function.parametersJsonSchema"} {
 				if parameters := declaration.tool.Get(path); parameters.Exists() {

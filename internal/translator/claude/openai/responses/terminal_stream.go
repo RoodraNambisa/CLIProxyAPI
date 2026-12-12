@@ -37,6 +37,9 @@ func (st *claudeToResponsesState) closeBlock(index int) {
 }
 
 func (st *claudeToResponsesState) outputItem(index int, status string) []byte {
+	if search := st.Searches[index]; search != nil {
+		return search.item(status)
+	}
 	var item []byte
 	if block := st.TextBlocks[index]; block != nil {
 		item = claudeResponsesTextItem(block)
@@ -54,6 +57,9 @@ func (st *claudeToResponsesState) outputItem(index int, status string) []byte {
 }
 
 func (st *claudeToResponsesState) finalizeBlock(idx int, status string, nextSeq func() int) [][]byte {
+	if st.Searches[idx] != nil && !st.ItemDone[idx] {
+		return [][]byte{st.searchEvent(idx, status, nextSeq())}
+	}
 	if st.ItemDone[idx] || (st.TextBlocks[idx] == nil && st.ReasoningBlocks[idx] == nil && st.FuncCallIDs[idx] == "") {
 		return nil
 	}

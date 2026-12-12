@@ -3,6 +3,7 @@ package openai
 import (
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
 )
 
@@ -64,6 +65,16 @@ func dropConsumedWebsocketCompactionTriggers(previous, output gjson.Result) stri
 	compacted := false
 	for _, item := range output.Array() {
 		typ := item.Get("type").String()
+		if executor.IsLocalCompaction(item) {
+			// The local result summarizes the complete preceding transcript.
+			var declarations []string
+			for _, prior := range previous.Array() {
+				if prior.Get("type").Str == "additional_tools" {
+					declarations = append(declarations, prior.Raw)
+				}
+			}
+			return "[" + strings.Join(declarations, ",") + "]"
+		}
 		if typ == "compaction" || typ == "compaction_summary" {
 			compacted = true
 			break

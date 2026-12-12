@@ -14,6 +14,7 @@ import (
 )
 
 type claudeToResponsesState struct {
+	Searches      map[int]*claudeSearch
 	Seq           int
 	ResponseID    string
 	CreatedAt     int64
@@ -96,6 +97,7 @@ func ConvertClaudeResponseToOpenAIResponses(ctx context.Context, modelName strin
 			st.ResponseID = msg.Get("id").String()
 			st.CreatedAt = time.Now().Unix()
 			// Reset per-message aggregation state
+			st.Searches = nil
 			st.TextBlocks = make(map[int]*claudeResponsesTextBlock)
 			st.ReasoningBlocks = make(map[int]*claudeResponsesTextBlock)
 			st.Completed = false
@@ -140,7 +142,9 @@ func ConvertClaudeResponseToOpenAIResponses(ctx context.Context, modelName strin
 		if st.TextBlocks[idx] != nil || st.FuncCallIDs[idx] != "" || st.ReasoningBlocks[idx] != nil {
 			break
 		}
-		if typ == "text" {
+		if typ == "server_tool_use" || typ == "web_search_tool_result" {
+			out = append(out, st.searchBlock(idx, cb, nextSeq)...)
+		} else if typ == "text" {
 			out = append(out, st.noteOutputIndex(idx, nextSeq)...)
 			// open message item + content part
 			block := &claudeResponsesTextBlock{ID: fmt.Sprintf("msg_%s_%d", st.ResponseID, idx)}
@@ -231,6 +235,10 @@ func ConvertClaudeResponseToOpenAIResponses(ctx context.Context, modelName strin
 				block.Text.WriteString(t.String())
 			}
 		} else if dt == "input_json_delta" {
+			if search := st.Searches[idx]; search != nil {
+				search.input.WriteString(d.Get("partial_json").Str)
+				break
+			}
 			if _, exists := st.FuncCallIDs[idx]; !exists || st.FuncDone[idx] {
 				break
 			}
@@ -373,6 +381,9 @@ func ConvertClaudeResponseToOpenAIResponses(ctx context.Context, modelName strin
 		for index, block := range st.TextBlocks {
 			outputItems[index] = claudeResponsesTextItem(block)
 		}
+		for index, search := range st.Searches {
+			outputItems[index] = search.item("completed")
+		}
 		for index := range st.FuncCallIDs {
 			outputItems[index] = st.outputItem(index, "completed")
 		}
@@ -441,7 +452,12 @@ func claudeResponsesOrderedOutput(items map[int][]byte, indexes []int) []byte {
 }
 
 // ConvertClaudeResponseToOpenAIResponsesNonStream aggregates Claude SSE into a single OpenAI Responses JSON.
-func ConvertClaudeResponseToOpenAIResponsesNonStream(_ context.Context, _ string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, _ *any) []byte {
+func ConvertClaudeResponseToOpenAIResponsesNonStream(ctx context.Context, model string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, _ *any) []byte {
+	if bytes.Contains(rawJSON, []byte("server_tool_use")) {
+		if out := aggregateClaudeSearch(ctx, model, originalRequestRawJSON, requestRawJSON, rawJSON); out != nil {
+			return out
+		}
+	}
 	toolIdentities := claudeResponsesToolIdentities(originalRequestRawJSON, requestRawJSON)
 	// Aggregate Claude SSE lines into a single OpenAI Responses JSON (non-stream)
 	// We follow the same aggregation logic as the streaming variant but produce

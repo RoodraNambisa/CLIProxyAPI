@@ -74,11 +74,12 @@ func SlimRequestBodyForTranslation(body []byte) []byte {
 	}
 	var additionalTools []json.RawMessage
 	for _, item := range gjson.GetBytes(body, "input").Array() {
-		if item.Get("type").String() != "additional_tools" {
+		kind := item.Get("type").Str
+		if kind != "additional_tools" && !(kind == "tool_search_output" && (item.Get("execution").Str == "" || item.Get("execution").Str == "client")) {
 			continue
 		}
 		if tools := slimRequestTools(item.Get("tools")); len(tools) > 0 {
-			declaration, _ := sjson.SetRawBytes([]byte(`{"type":"additional_tools"}`), "tools", tools)
+			declaration, _ := sjson.SetRawBytes([]byte(`{"type":"`+kind+`"}`), "tools", tools)
 			additionalTools = append(additionalTools, declaration)
 		}
 	}
@@ -110,6 +111,7 @@ func slimRequestTools(tools gjson.Result) []byte {
 		Name string `json:"name,omitempty"`
 	}
 	type slimTool struct {
+		Execution            string            `json:"execution,omitempty"`
 		Tools                json.RawMessage   `json:"tools,omitempty"`
 		Children             json.RawMessage   `json:"children,omitempty"`
 		Type                 string            `json:"type,omitempty"`
@@ -122,6 +124,9 @@ func slimRequestTools(tools gjson.Result) []byte {
 		item := slimTool{
 			Type: strings.TrimSpace(tool.Get("type").String()),
 			Name: strings.TrimSpace(tool.Get("name").String()),
+		}
+		if item.Type == "tool_search" {
+			item.Execution = tool.Get("execution").Str
 		}
 		if name := strings.TrimSpace(tool.Get("function.name").String()); name != "" {
 			item.Function = &slimFunction{Name: name}

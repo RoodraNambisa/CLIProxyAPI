@@ -513,6 +513,10 @@ func Clone(input *Config) (*Config, error) {
 	// YAML roundtrips collapse that distinction for non-pointer slices.
 	snapshot.Codex.StateOverride = input.Codex.StateOverride.clone()
 	snapshot.legacyMigrationPending = input.legacyMigrationPending
+	if errReplace := snapshot.validatePayloadReplacements(); errReplace != nil {
+		return nil, errReplace
+	}
+	snapshot.compilePayloadReplacements()
 	clonePayloadRawValues(snapshot.Payload.DefaultRaw, input.Payload.DefaultRaw)
 	clonePayloadRawValues(snapshot.Payload.OverrideRaw, input.Payload.OverrideRaw)
 	snapshot.IndexAPICredentials()
@@ -1920,6 +1924,7 @@ type CodexCustomModel struct {
 
 // PayloadConfig defines default and override parameter rules applied to provider payloads.
 type PayloadConfig struct {
+	Replace []PayloadReplaceRule `yaml:"replace" json:"replace"`
 	// Default defines rules that only set parameters when they are missing in the payload.
 	Default []PayloadRule `yaml:"default" json:"default"`
 	// DefaultRaw defines rules that set raw JSON values only when they are missing.
@@ -1951,6 +1956,7 @@ type PayloadRule struct {
 
 // PayloadModelRule ties a model name pattern to a specific translator protocol.
 type PayloadModelRule struct {
+	FromProtocol string `yaml:"from-protocol,omitempty" json:"from-protocol,omitempty"`
 	// Name is the model name or wildcard pattern (e.g., "gpt-*", "*-5", "gemini-*-pro").
 	Name string `yaml:"name" json:"name"`
 	// Protocol restricts the rule to a specific translator format (e.g., "gemini", "responses").
@@ -2460,6 +2466,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 	if _, errBootstrap := cfg.Codex.StreamBootstrapDuration(); errBootstrap != nil {
 		return nil, errBootstrap
 	}
+	if _, _, errCache := cfg.Client.Codex.WebSearchResultCache.Policy(); errCache != nil {
+		return nil, errCache
+	}
 	if errTiers := cfg.ValidateCodexServiceTiers(); errTiers != nil {
 		return nil, errTiers
 	}
@@ -2704,6 +2713,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 	cfg.SanitizeOAuthModelAlias()
 
 	// Validate raw payload rules and drop invalid entries.
+	if errReplace := cfg.validatePayloadReplacements(); errReplace != nil {
+		return nil, errReplace
+	}
 	cfg.SanitizePayloadRules()
 
 	// NOTE: Legacy migration persistence is intentionally disabled together with
@@ -2879,6 +2891,7 @@ func (cfg *Config) SanitizePayloadRules() {
 	if cfg == nil {
 		return
 	}
+	cfg.compilePayloadReplacements()
 	cfg.Payload.DefaultRaw = sanitizePayloadRawRules(cfg.Payload.DefaultRaw, "default-raw")
 	cfg.Payload.OverrideRaw = sanitizePayloadRawRules(cfg.Payload.OverrideRaw, "override-raw")
 }
@@ -4209,6 +4222,11 @@ func hashSecret(secret string) (string, error) {
 // SaveConfigPreserveComments writes the config back to YAML while preserving existing comments
 // and key ordering by loading the original file into a yaml.Node tree and updating values in-place.
 func SaveConfigPreserveComments(configFile string, cfg *Config) error {
+	if cfg != nil {
+		if errReplace := cfg.validatePayloadReplacements(); errReplace != nil {
+			return errReplace
+		}
+	}
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
 	}
@@ -4217,6 +4235,9 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	}
 	if _, errBootstrap := cfg.Codex.StreamBootstrapDuration(); errBootstrap != nil {
 		return errBootstrap
+	}
+	if _, _, errCache := cfg.Client.Codex.WebSearchResultCache.Policy(); errCache != nil {
+		return errCache
 	}
 	if errTiers := cfg.ValidateCodexServiceTiers(); errTiers != nil {
 		return errTiers
@@ -4532,6 +4553,7 @@ func mergeMappingPreserve(dst, src *yaml.Node, path ...[]string) {
 			dst.Content = append(dst.Content, deepCopyNode(sk), candidate)
 		}
 	}
+	pruneReplacementFields(dst, src, currentPath)
 	if strings.Join(currentPath, ".") == "images.chatgpt-web" {
 		pruneMappingToGeneratedKeys(dst, src, "model-output-formats")
 		if findMapKeyIndex(src, "gif-aspect-ratio-max-error-percent") < 0 {
@@ -4653,6 +4675,9 @@ func appendPath(path []string, key string) []string {
 // represents a known default value that should not be written to the config file.
 // This prevents non-zero defaults from polluting the config.
 func isKnownDefaultValue(path []string, node *yaml.Node) bool {
+	if len(path) >= 3 && path[0] == "payload" && path[1] == "replace" && path[2] == "replacements" {
+		return false
+	}
 	if preservesCodexStateRuleYAMLValue(path, node) {
 		return false
 	}
