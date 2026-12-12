@@ -25,6 +25,7 @@ type Record struct {
 	AuthIndex            string
 	Source               string
 	RequestServiceTier   string
+	ServiceTierSource    string
 	EffectiveServiceTier string
 	ReasoningEffort      string
 	WorkMode             string

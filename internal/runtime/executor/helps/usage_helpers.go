@@ -31,6 +31,7 @@ type UsageReporter struct {
 	apiKey               string
 	source               string
 	requestServiceTier   string
+	serviceTierSource    string
 	effectiveServiceTier string
 	effort               string
 	effortUpdate         bool
@@ -141,6 +142,18 @@ func (r *UsageReporter) ObserveHTTPResponse(status int, headers http.Header) {
 func (r *UsageReporter) SetRequestUsageOutcome(outcome *cliproxyexecutor.RequestUsageOutcome) {
 	if r != nil {
 		r.requestUsageOutcome = outcome
+	}
+}
+
+// SetSteerServiceTier records a successor independently of the opening frame.
+func (r *UsageReporter) SetSteerServiceTier(source string, tier *cliproxyexecutor.SteerServiceTier) {
+	if r == nil {
+		return
+	}
+	r.serviceTierSource = source
+	if tier != nil {
+		r.requestServiceTier = tier.Client
+		r.effectiveServiceTier = tier.Effective
 	}
 }
 
@@ -420,6 +433,7 @@ func (r *UsageReporter) buildRecordForModel(model string, detail usage.Detail, f
 		AuthID:               r.authID,
 		AuthIndex:            r.authIndex,
 		RequestServiceTier:   r.requestServiceTier,
+		ServiceTierSource:    r.serviceTierSource,
 		EffectiveServiceTier: r.effectiveServiceTier,
 		ResponseModel:        detail.ResponseModel,
 		Stream:               r.stream,

@@ -24,9 +24,24 @@ type CorrelationIDs struct {
 	ClientRequestID string `json:"client_request_id,omitempty"`
 }
 
+// Only small values travel with queued controls. Never retain the frame.
+type steerUsage struct {
+	ids  CorrelationIDs
+	tier *SteerServiceTier
+}
+type SteerServiceTier struct{ Client, Effective string }
+
+func steerTierValue(payload []byte) string {
+	v := gjson.GetBytes(payload, "service_tier")
+	if v.Type != gjson.String || len(v.Str) > 128 {
+		return ""
+	}
+	return strings.Clone(strings.TrimSpace(v.Str))
+}
+
 type acceptedSteer struct {
-	id  string
-	ids CorrelationIDs
+	id    string
+	usage steerUsage
 }
 
 // WebsocketTurn coordinates a single reader and the existing serialized writer.
@@ -40,7 +55,7 @@ type WebsocketTurn struct {
 	prepareSteer            func([]byte) ([]byte, error)
 	active, parent, waiting string
 	ended, interrupted      bool
-	submitted               []CorrelationIDs
+	submitted               []steerUsage
 	accepted                []acceptedSteer
 }
 
@@ -68,7 +83,7 @@ func (t *WebsocketTurn) BindWithSteerPolicy(binding WebsocketBinding, prepare fu
 	t.binding, t.write, t.prepareSteer = binding, write, prepare
 	if len(t.InitialSteer) > 0 {
 		// Idle steers already have their own reporter from the dispatcher.
-		t.submitted = []CorrelationIDs{{}}
+		t.submitted = []steerUsage{{}}
 		t.ended = true
 		t.parent = strings.Clone(gjson.GetBytes(t.InitialSteer, "previous_response_id").Str)
 	}
@@ -120,12 +135,19 @@ func (t *WebsocketTurn) SubmitWithUsage(payload []byte, authorize func(Websocket
 	if t.write == nil || t.interrupted || t.active == "" || t.active != gjson.GetBytes(payload, key).Str {
 		return ErrNoActiveResponse
 	}
+	submitted := steerUsage{ids: ids}
 	if steer && t.prepareSteer != nil {
+		if gjson.GetBytes(payload, "service_tier").Exists() {
+			submitted.tier = &SteerServiceTier{Client: steerTierValue(payload)}
+		}
 		prepared, err := t.prepareSteer(payload)
 		if err != nil {
 			return err
 		}
 		payload = prepared
+		if submitted.tier != nil {
+			submitted.tier.Effective = steerTierValue(payload)
+		}
 	}
 	if err := authorize(t.binding, steer); err != nil {
 		return err
@@ -135,7 +157,7 @@ func (t *WebsocketTurn) SubmitWithUsage(payload []byte, authorize func(Websocket
 		return ErrControlWrite
 	}
 	if steer {
-		t.submitted = append(t.submitted, ids)
+		t.submitted = append(t.submitted, submitted)
 	} else {
 		t.interrupted = true
 	}
@@ -144,6 +166,7 @@ func (t *WebsocketTurn) SubmitWithUsage(payload []byte, authorize func(Websocket
 
 // WebsocketProgress describes lifecycle changes without owning response bytes.
 type WebsocketProgress struct {
+	SteerTier                                           *SteerServiceTier
 	Control, Successor, Interrupted, Continue, Finished bool
 	CorrelationIDs                                      CorrelationIDs
 }
@@ -172,10 +195,12 @@ func (t *WebsocketTurn) Observe(kind string, payload []byte) (result WebsocketPr
 			// Multiple accepted steers may be folded into one successor.
 			// Use the most recent accepted input, never a failed submission.
 			if n := len(t.accepted); n > 0 {
-				result.CorrelationIDs = t.accepted[n-1].ids
+				s := t.accepted[n-1].usage
+				result.CorrelationIDs, result.SteerTier = s.ids, s.tier
 				t.accepted = nil
 			} else if len(t.submitted) > 0 {
-				result.CorrelationIDs = t.submitted[0]
+				s := t.submitted[0]
+				result.CorrelationIDs, result.SteerTier = s.ids, s.tier
 				t.submitted = slices.Delete(t.submitted, 0, 1)
 			}
 			t.waiting = ""
@@ -188,19 +213,19 @@ func (t *WebsocketTurn) Observe(kind string, payload []byte) (result WebsocketPr
 			return
 		}
 		index := slices.IndexFunc(t.accepted, func(entry acceptedSteer) bool { return entry.id == id })
-		var ids CorrelationIDs
+		var submitted steerUsage
 		if index < 0 {
 			if len(t.submitted) == 0 {
 				return
 			}
 			// The server assigns steer IDs on acknowledgement in submission order.
-			ids = t.submitted[0]
+			submitted = t.submitted[0]
 			t.submitted = slices.Delete(t.submitted, 0, 1)
 		}
 		switch kind {
 		case "response.steer.accepted":
 			if index < 0 {
-				t.accepted = append(t.accepted, acceptedSteer{id: strings.Clone(id), ids: ids})
+				t.accepted = append(t.accepted, acceptedSteer{id: strings.Clone(id), usage: submitted})
 			}
 		case "response.steer.pending":
 			t.waiting = strings.Clone(parent)

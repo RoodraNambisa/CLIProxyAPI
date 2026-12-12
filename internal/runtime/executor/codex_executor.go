@@ -1010,7 +1010,9 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
 	}
-	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
+	preparedTier := e.codexPreparedSessionIdentity(ctx, req, opts)
+	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, preparedTier.ServiceTierRule)
+	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, body, preparedTier.ServiceTierRule, reporter)
 	originalTranslated = nil
 	body, err = helps.RewriteCodexRequestEnvelope(body, helps.CodexRequestRewriteOptions{
 		Model:              baseModel,
@@ -1277,7 +1279,9 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
 	}
-	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
+	preparedTier := e.codexPreparedSessionIdentity(ctx, req, opts)
+	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, preparedTier.ServiceTierRule)
+	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, body, preparedTier.ServiceTierRule, reporter)
 	originalTranslated = nil
 	body, _ = helps.SetStringIfDifferent(body, "model", baseModel)
 	body, _ = sjson.DeleteBytes(body, "stream")
@@ -1445,7 +1449,9 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
 	}
-	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
+	preparedTier := e.codexPreparedSessionIdentity(ctx, req, opts)
+	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, preparedTier.ServiceTierRule)
+	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, body, preparedTier.ServiceTierRule, reporter)
 	originalTranslated = nil
 	body, err = helps.RewriteCodexRequestEnvelope(body, helps.CodexRequestRewriteOptions{
 		Model:              baseModel,

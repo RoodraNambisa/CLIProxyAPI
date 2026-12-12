@@ -190,6 +190,7 @@ type RequestDetail struct {
 	RequestPath             string     `json:"request_path,omitempty"`
 	AuthIndex               string     `json:"auth_index"`
 	RequestServiceTier      string     `json:"request_service_tier,omitempty"`
+	ServiceTierSource       string     `json:"service_tier_source,omitempty"`
 	EffectiveServiceTier    string     `json:"effective_service_tier,omitempty"`
 	ReasoningEffort         string     `json:"reasoning_effort,omitempty"`
 	WorkMode                string     `json:"work_mode,omitempty"`
@@ -335,6 +336,7 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 		RequestPath:             metadata.Path,
 		AuthIndex:               record.AuthIndex,
 		RequestServiceTier:      strings.TrimSpace(record.RequestServiceTier),
+		ServiceTierSource:       strings.TrimSpace(record.ServiceTierSource),
 		EffectiveServiceTier:    strings.TrimSpace(record.EffectiveServiceTier),
 		ReasoningEffort:         record.ReasoningEffort,
 		WorkMode:                record.WorkMode,
@@ -399,6 +401,7 @@ func (s *RequestStatistics) recordPreparedLocked(record preparedUsageRecord, now
 	requestDetail.RequestPath = s.internStringLocked(requestDetail.RequestPath)
 	requestDetail.AuthIndex = s.internStringLocked(requestDetail.AuthIndex)
 	requestDetail.RequestServiceTier = s.internStringLocked(requestDetail.RequestServiceTier)
+	requestDetail.ServiceTierSource = s.internStringLocked(requestDetail.ServiceTierSource)
 	requestDetail.EffectiveServiceTier = s.internStringLocked(requestDetail.EffectiveServiceTier)
 	requestDetail.ResponseModel = s.internStringLocked(requestDetail.ResponseModel)
 	requestDetail.ResponseServiceTier = s.internStringLocked(requestDetail.ResponseServiceTier)
@@ -1455,6 +1458,7 @@ func (s *RequestStatistics) recordImported(apiName, modelName string, stats *api
 	detail.RequestPath = s.internStringLocked(detail.RequestPath)
 	detail.AuthIndex = s.internStringLocked(detail.AuthIndex)
 	detail.RequestServiceTier = s.internStringLocked(detail.RequestServiceTier)
+	detail.ServiceTierSource = s.internStringLocked(detail.ServiceTierSource)
 	detail.EffectiveServiceTier = s.internStringLocked(detail.EffectiveServiceTier)
 	detail.ResponseModel = s.internStringLocked(detail.ResponseModel)
 	detail.ResponseServiceTier = s.internStringLocked(detail.ResponseServiceTier)
@@ -1568,6 +1572,7 @@ func (s *RequestStatistics) rebuildLocked() {
 				detail.RequestPath = s.internStringLocked(detail.RequestPath)
 				detail.AuthIndex = s.internStringLocked(detail.AuthIndex)
 				detail.RequestServiceTier = s.internStringLocked(detail.RequestServiceTier)
+				detail.ServiceTierSource = s.internStringLocked(detail.ServiceTierSource)
 				detail.EffectiveServiceTier = s.internStringLocked(detail.EffectiveServiceTier)
 				detail.ResponseModel = s.internStringLocked(detail.ResponseModel)
 				detail.ResponseServiceTier = s.internStringLocked(detail.ResponseServiceTier)

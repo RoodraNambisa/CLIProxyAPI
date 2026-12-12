@@ -361,7 +361,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
 	}
-	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
+	preparedTier := e.codexPreparedSessionIdentity(ctx, req, opts)
+	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, preparedTier.ServiceTierRule)
+	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, body, preparedTier.ServiceTierRule, reporter)
 	body, err = helps.SetStringIfDifferent(body, "model", baseModel)
 	if err != nil {
 		return resp, fmt.Errorf("codex websockets executor: set base model in request body: %w", err)
@@ -817,7 +819,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
 	}
-	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, payloadConfigSource, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
+	preparedTier := e.codexPreparedSessionIdentity(ctx, req, opts)
+	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, payloadConfigSource, requestedModel, preparedTier.ServiceTierRule)
+	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, userPayload, payloadConfigSource, body, preparedTier.ServiceTierRule, reporter)
 	payloadConfigSource = nil
 	body, err = helps.SetStringIfDifferent(body, "model", baseModel)
 	if err != nil {
@@ -900,6 +904,10 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		steerHeaders = http.Header{}
 		steerHeaders.Set(helps.CodexResponsesLiteHeader, "true")
 	}
+	var tierSource string
+	if steering {
+		_, tierSource = cliproxyauth.ResolveServiceTierPolicy(ctx, e.cfg, auth, baseModel)
+	}
 	prepareSteer := func(control []byte) ([]byte, error) {
 		return cliproxyauth.PrepareWebsocketSteer(ctx, auth, e.cfg, func(policy cliproxyauth.CodexImageToolPolicy) ([]byte, error) {
 			filtered, errPolicy := filterCodexChatImageTools(control, "", policy)
@@ -911,6 +919,11 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					return nil, errPolicy
 				}
 			}
+			// Ordinary controls keep their existing schema. A control explicitly
+			// selecting a tier must respect the bound generation's policy.
+			if tierSource != "" && gjson.GetBytes(control, "service_tier").Exists() {
+				filtered = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, control, nil, filtered, preparedTier.ServiceTierRule, nil)
+			}
 			return filtered, nil
 		})
 	}
@@ -919,6 +932,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		initialSteer, err = prepareSteer(turn.InitialSteer)
 		if err != nil {
 			return nil, err
+		}
+		if tierSource != "" && gjson.GetBytes(turn.InitialSteer, "service_tier").Exists() {
+			reporter.SetSteerServiceTier(tierSource, &cliproxyexecutor.SteerServiceTier{Client: usage.PayloadServiceTier(turn.InitialSteer), Effective: usage.PayloadServiceTier(initialSteer)})
 		}
 	}
 	syncCodexFrameHeaders(wsHeaders, upstreamBody, auth, true)
@@ -1367,6 +1383,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					reporter = helps.NewUsageReporter(reportCtx, e.Identifier(), baseModel, auth, true)
 					reporter.SetRequestUsageOutcome(nil)
 					reporter.SetRequestServiceTierFromPayload(clientBodyRef.Bytes())
+					if tierSource != "" {
+						reporter.SetSteerServiceTier(tierSource, progress.SteerTier)
+					}
 					reporter.StartResponseTTFT()
 				}
 				clear(outputIdentities)
