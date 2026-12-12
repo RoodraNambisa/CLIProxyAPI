@@ -1010,6 +1010,8 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.POST("/auth-files/codex/identity/preview", s.mgmt.PreviewCodexIdentityPolicy)
 		mgmt.GET("/auth-files/errors", s.mgmt.GetAuthFileErrorHistory)
 		mgmt.GET("/model-definitions/:channel", s.mgmt.GetStaticModelDefinitions)
+		mgmt.GET("/model-definitions/status", s.mgmt.ModelCatalogStatus)
+		mgmt.POST("/model-definitions/refresh", s.mgmt.RefreshModelCatalogs)
 		mgmt.GET("/auth-files/download", s.mgmt.DownloadAuthFile)
 		mgmt.POST("/auth-files/archive", s.mgmt.DownloadAuthFilesArchive)
 		mgmt.POST("/auth-files", s.mgmt.UploadAuthFile)

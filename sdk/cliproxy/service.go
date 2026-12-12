@@ -4956,6 +4956,7 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 			}
 		}
 	}
+	registry.ReloadModelCatalogs(runtimeCfg.Models, runtimeCfg.ProxyURL)
 	s.runtimeConfigDigest = digest
 	s.runtimeConfigHashed = true
 	result.Applied = true

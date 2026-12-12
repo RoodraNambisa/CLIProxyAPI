@@ -290,6 +290,8 @@ func mergedConfigContainsDeprecatedAmp(node *yaml.Node, visited map[*yaml.Node]s
 
 // Config represents the application's configuration, loaded from a YAML file.
 type Config struct {
+	// Models overrides the ordinary and Codex client catalog sources independently.
+	Models             registry.CatalogSources `yaml:"models,omitempty" json:"models,omitempty"`
 	apiCredentialIndex map[string]APICredentialRef
 	// ManagementUI stores shared control-panel display preferences.
 	ManagementUI ManagementUIConfig `yaml:"management-ui,omitempty" json:"management-ui"`
@@ -2479,6 +2481,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 	if errModels := cfg.ValidateModelContextLengths(); errModels != nil {
 		return nil, errModels
 	}
+	if err := cfg.Models.Validate(); err != nil {
+		return nil, err
+	}
 	if errThinking := cfg.ValidateModelThinking(); errThinking != nil {
 		return nil, errThinking
 	}
@@ -4261,6 +4266,9 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	}
 	if errModels := cfg.ValidateModelContextLengths(); errModels != nil {
 		return errModels
+	}
+	if err := cfg.Models.Validate(); err != nil {
+		return err
 	}
 	if errThinking := cfg.ValidateModelThinking(); errThinking != nil {
 		return errThinking

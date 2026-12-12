@@ -540,10 +540,11 @@ func main() {
 			cmd.WaitForCloudDeploy()
 			return
 		}
-		if localModel && (!tuiMode || standalone) {
-			log.Info("Local model mode: using embedded model catalog, remote model updates disabled")
-		}
-		if shouldStartModelsUpdater(localModel, tuiMode, standalone) {
+		if !tuiMode || standalone {
+			registry.ConfigureModelCatalogs(cfg.Models, cfg.ProxyURL, localModel)
+			if !shouldStartModelsUpdater(localModel, tuiMode, standalone) {
+				log.Info("Local model mode: only explicitly configured catalog sources will refresh")
+			}
 			registry.StartModelsUpdater(context.Background())
 		}
 		if tuiMode {

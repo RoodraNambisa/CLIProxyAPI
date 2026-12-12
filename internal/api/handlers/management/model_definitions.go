@@ -35,3 +35,16 @@ func (h *Handler) GetStaticModelDefinitions(c *gin.Context) {
 		"models":  models,
 	})
 }
+
+func (h *Handler) ModelCatalogStatus(c *gin.Context) {
+	c.JSON(http.StatusOK, registry.ModelCatalogStatus())
+}
+func (h *Handler) RefreshModelCatalogs(c *gin.Context) {
+	which := c.Query("catalog")
+	if which != "" && which != "catalog" && which != "codex-catalog" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unknown catalog"})
+		return
+	}
+	registry.RefreshModelCatalogs(c.Request.Context(), which)
+	h.ModelCatalogStatus(c)
+}

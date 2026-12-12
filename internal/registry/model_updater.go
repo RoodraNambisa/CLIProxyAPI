@@ -5,8 +5,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +79,9 @@ func init() {
 // Safe to call multiple times; only one updater will run.
 func StartModelsUpdater(ctx context.Context) {
 	updaterOnce.Do(func() {
+		modelCatalogs.Lock()
+		modelCatalogs.worker = ctx
+		modelCatalogs.Unlock()
 		go runModelsUpdater(ctx)
 	})
 }
@@ -126,120 +127,17 @@ func runModelCatalogRefreshLoop(ctx context.Context, ticks <-chan time.Time, ord
 }
 
 func tryRefreshCodexClientModels(ctx context.Context, label string) {
-	client := &http.Client{}
-	for _, url := range codexClientModelsURLs {
-		if ctx.Err() != nil {
-			return
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			continue
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			log.Debugf("Codex client catalog fetch failed: %v", err)
-			continue
-		}
-		if resp.StatusCode != http.StatusOK {
-			if errClose := resp.Body.Close(); errClose != nil {
-				log.Debugf("Codex client catalog response close failed: %v", errClose)
-			}
-			continue
-		}
-		data, errRead := io.ReadAll(io.LimitReader(resp.Body, maxModelsCatalogBytes+1))
-		if errClose := resp.Body.Close(); errClose != nil {
-			log.Debugf("Codex client catalog response close failed: %v", errClose)
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if errRead != nil {
-			continue
-		}
-		changed, errLoad := loadCodexClientModelsFromBytes(data, url)
-		if errLoad != nil {
-			log.Warnf("%s: invalid Codex client catalog: %v", label, errLoad)
-			continue
-		}
-		log.Infof("%s: Codex client catalog refreshed (changed=%t)", label, changed)
-		return
-	}
-	log.Warnf("%s: Codex client catalog fetch failed, keeping current data", label)
+	modelCatalogs.refresh(ctx, true, label)
 }
+func tryRefreshModels(ctx context.Context, label string) { modelCatalogs.refresh(ctx, false, label) }
 
-func tryRefreshModels(ctx context.Context, label string) {
-	oldData := getModels()
-
-	parsed, url := fetchModelsFromRemote(ctx)
-	if parsed == nil {
-		log.Warnf("%s: fetch failed from all URLs, keeping current data", label)
-		return
-	}
-
-	// Detect changes before updating store.
-	changed := detectChangedProviders(oldData, parsed)
-
-	// Update store with new data regardless.
-	modelsCatalogStore.mu.Lock()
-	modelsCatalogStore.data = parsed
-	modelsCatalogStore.mu.Unlock()
-
-	if len(changed) == 0 {
-		log.Infof("%s completed from %s, no changes detected", label, url)
-		return
-	}
-
-	log.Infof("%s completed from %s, changes detected for providers: %v", label, url, changed)
-	notifyModelRefresh(changed)
-}
-
-// fetchModelsFromRemote tries all remote URLs and returns the parsed model catalog
-// along with the URL it was fetched from. Returns (nil, "") if all fetches fail.
+// fetchModelsFromRemote is retained for callers requesting the stock public catalog.
 func fetchModelsFromRemote(ctx context.Context) (*staticModelsJSON, string) {
-	client := &http.Client{Timeout: modelsFetchTimeout}
-	for _, url := range modelsURLs {
-		reqCtx, cancel := context.WithTimeout(ctx, modelsFetchTimeout)
-		req, err := http.NewRequestWithContext(reqCtx, "GET", url, nil)
-		if err != nil {
-			cancel()
-			log.Debugf("models fetch request creation failed for %s: %v", url, err)
-			continue
+	for _, source := range modelsURLs {
+		parsed, _, err := readCatalog(ctx, source, "", false)
+		if err == nil {
+			return parsed, source
 		}
-
-		resp, err := client.Do(req)
-		if err != nil {
-			cancel()
-			log.Debugf("models fetch failed from %s: %v", url, err)
-			continue
-		}
-
-		if resp.StatusCode != 200 {
-			resp.Body.Close()
-			cancel()
-			log.Debugf("models fetch returned %d from %s", resp.StatusCode, url)
-			continue
-		}
-
-		data, err := io.ReadAll(io.LimitReader(resp.Body, maxModelsCatalogBytes+1))
-		resp.Body.Close()
-		cancel()
-
-		if err != nil || len(data) > maxModelsCatalogBytes {
-			log.Debugf("models fetch read error from %s: %v", url, err)
-			continue
-		}
-
-		var parsed staticModelsJSON
-		if err := json.Unmarshal(data, &parsed); err != nil {
-			log.Warnf("models parse failed from %s: %v", url, err)
-			continue
-		}
-		if err := validateModelsCatalog(&parsed); err != nil {
-			log.Warnf("models validate failed from %s: %v", url, err)
-			continue
-		}
-
-		return &parsed, url
 	}
 	return nil, ""
 }
