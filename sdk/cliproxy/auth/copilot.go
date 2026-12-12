@@ -50,14 +50,21 @@ func (a *Auth) inheritCopilotCatalog(old *Auth) {
 // response may never replace refreshed credentials or a newer installation.
 func (m *Manager) PublishCopilotCatalog(expected *Auth, catalog *copilot.Catalog) bool {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	current := m.auths[expected.ID]
 	if current == nil || current.Provider != copilot.Provider || current.Disabled || current.Status == StatusDisabled ||
 		current.installationID != expected.installationID || current.CopilotCatalog != expected.CopilotCatalog ||
 		authAccessToken(current) != authAccessToken(expected) || authMetadataString(current, "base_url") != authMetadataString(expected, "base_url") {
+		m.mu.Unlock()
 		return false
 	}
 	current.CopilotCatalog = catalog
+	m.mu.Unlock()
+
+	// Model changes refresh the scheduler after registry publication. An
+	// identical directory skips publication, but its expiry still advances.
+	if expected.CopilotCatalog != catalog && expected.CopilotCatalog.SameModels(catalog) {
+		m.RefreshSchedulerEntry(expected.ID)
+	}
 	return true
 }
 
