@@ -1387,18 +1387,19 @@ func (h *Handler) PutCodexKeys(c *gin.Context) {
 }
 func (h *Handler) PatchCodexKey(c *gin.Context) {
 	type codexKeyPatch struct {
-		Weight              credentialWeightPatch       `json:"weight"`
-		RequestRetry        credentialRequestRetryPatch `json:"request-retry"`
-		RequestScopedErrors requestScopedErrorsPatch    `json:"request-scoped-errors"`
-		APIKey              *string                     `json:"api-key"`
-		Prefix              *string                     `json:"prefix"`
-		BaseURL             *string                     `json:"base-url"`
-		ProxyRegion         *config.ProxyRegionConfig   `json:"proxy-region"`
-		ProxyURL            *string                     `json:"proxy-url"`
-		Models              *[]config.CodexModel        `json:"models"`
-		AlphaSearch         *bool                       `json:"alpha-search"`
-		Headers             *map[string]string          `json:"headers"`
-		ExcludedModels      *[]string                   `json:"excluded-models"`
+		Weight                 credentialWeightPatch       `json:"weight"`
+		RequestRetry           credentialRequestRetryPatch `json:"request-retry"`
+		RequestScopedErrors    requestScopedErrorsPatch    `json:"request-scoped-errors"`
+		APIKey                 *string                     `json:"api-key"`
+		Prefix                 *string                     `json:"prefix"`
+		BaseURL                *string                     `json:"base-url"`
+		ProxyRegion            *config.ProxyRegionConfig   `json:"proxy-region"`
+		ProxyURL               *string                     `json:"proxy-url"`
+		Models                 *[]config.CodexModel        `json:"models"`
+		DisableImageGeneration codexImageGenerationPatch   `json:"disable-image-generation"`
+		AlphaSearch            *bool                       `json:"alpha-search"`
+		Headers                *map[string]string          `json:"headers"`
+		ExcludedModels         *[]string                   `json:"excluded-models"`
 	}
 	var body struct {
 		Index *int           `json:"index"`
@@ -1481,6 +1482,9 @@ func (h *Handler) PatchCodexKey(c *gin.Context) {
 	}
 	if body.Value.Models != nil {
 		entry.Models = append([]config.CodexModel(nil), (*body.Value.Models)...)
+	}
+	if body.Value.DisableImageGeneration.set {
+		entry.DisableImageGeneration = body.Value.DisableImageGeneration.value
 	}
 	if body.Value.AlphaSearch != nil {
 		entry.AlphaSearch = *body.Value.AlphaSearch

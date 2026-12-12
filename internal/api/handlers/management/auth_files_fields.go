@@ -22,27 +22,29 @@ import (
 )
 
 type patchAuthFileFieldsRequest struct {
-	StreamFunctionCallArguments *bool                   `json:"stream_function_call_arguments"`
-	ModelAliases                json.RawMessage         `json:"model_aliases"`
-	LegacyModelAliases          json.RawMessage         `json:"model-aliases"`
-	Name                        string                  `json:"name"`
-	Names                       []string                `json:"names"`
-	Fields                      json.RawMessage         `json:"fields"`
-	Prefix                      *string                 `json:"prefix"`
-	RoutingAlias                *string                 `json:"routing_alias"`
-	ProxyURL                    *string                 `json:"proxy_url"`
-	BaseURL                     *string                 `json:"base_url"`
-	Headers                     map[string]string       `json:"headers"`
-	Priority                    *int                    `json:"priority"`
-	Weight                      credentialWeightPatch   `json:"weight"`
-	ErrorRules                  authFileErrorRulesPatch `json:"request_scoped_errors"`
-	LegacyErrorRules            authFileErrorRulesPatch `json:"request-scoped-errors"`
-	Note                        *string                 `json:"note"`
-	UsingAPI                    *bool                   `json:"using_api"`
-	Websockets                  *bool                   `json:"websockets"`
-	LoginMethod                 *string                 `json:"login_method"`
-	API798URL                   *string                 `json:"api798_url"`
-	CodexFingerprintMode        *string                 `json:"codex_fingerprint_mode"`
+	StreamFunctionCallArguments *bool                     `json:"stream_function_call_arguments"`
+	ModelAliases                json.RawMessage           `json:"model_aliases"`
+	LegacyModelAliases          json.RawMessage           `json:"model-aliases"`
+	Name                        string                    `json:"name"`
+	Names                       []string                  `json:"names"`
+	Fields                      json.RawMessage           `json:"fields"`
+	Prefix                      *string                   `json:"prefix"`
+	RoutingAlias                *string                   `json:"routing_alias"`
+	ProxyURL                    *string                   `json:"proxy_url"`
+	BaseURL                     *string                   `json:"base_url"`
+	Headers                     map[string]string         `json:"headers"`
+	Priority                    *int                      `json:"priority"`
+	Weight                      credentialWeightPatch     `json:"weight"`
+	ErrorRules                  authFileErrorRulesPatch   `json:"request_scoped_errors"`
+	LegacyErrorRules            authFileErrorRulesPatch   `json:"request-scoped-errors"`
+	Note                        *string                   `json:"note"`
+	UsingAPI                    *bool                     `json:"using_api"`
+	Websockets                  *bool                     `json:"websockets"`
+	LoginMethod                 *string                   `json:"login_method"`
+	API798URL                   *string                   `json:"api798_url"`
+	CodexFingerprintMode        *string                   `json:"codex_fingerprint_mode"`
+	ImageGeneration             codexImageGenerationPatch `json:"disable-image-generation"`
+	LegacyImageGeneration       codexImageGenerationPatch `json:"disable_image_generation"`
 }
 
 type authFileFieldValues struct {
@@ -74,6 +76,7 @@ type authFileFieldValues struct {
 	api798URL                   *string
 	codexFingerprintMode        *codexauth.FingerprintMode
 	legacyHeaderOps             bool
+	imageGeneration             codexImageGenerationPatch
 }
 
 type authFileFieldPatchFailure struct {
@@ -153,6 +156,14 @@ func (h *Handler) patchAuthFileFieldsLegacy(c *gin.Context, req *patchAuthFileFi
 			return
 		}
 		values.modelAliases = &aliases
+	}
+	if req.ImageGeneration.set && req.LegacyImageGeneration.set {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "duplicate disable-image-generation setting"})
+		return
+	}
+	values.imageGeneration = req.ImageGeneration
+	if req.LegacyImageGeneration.set {
+		values.imageGeneration = req.LegacyImageGeneration
 	}
 	if !values.errorRules.set {
 		values.errorRules = req.LegacyErrorRules
@@ -375,6 +386,10 @@ func decodeAuthFileFieldValues(raw json.RawMessage) (authFileFieldValues, error)
 				return authFileFieldValues{}, fmt.Errorf("invalid stream_function_call_arguments")
 			}
 			values.streamFunctionCallArguments = &decoded
+		case coreauth.CodexImageGenerationField, coreauth.CodexImageGenerationAttributeKey:
+			if err := json.Unmarshal(value, &values.imageGeneration); err != nil {
+				return authFileFieldValues{}, err
+			}
 		case "websockets":
 			var decoded bool
 			if err := decodeNonNullAuthField(value, &decoded); err != nil {
@@ -473,13 +488,13 @@ func decodeNonNullAuthField(raw json.RawMessage, target any) error {
 func (v authFileFieldValues) hasFields() bool {
 	return len(v.regionPolicies) > 0 || v.proxyBindingSet || v.routingAlias != nil || v.prefix != nil || v.proxyURL != nil || v.baseURL != nil || v.xaiCatalogSources != nil || v.xaiModelRoutes != nil || v.headersSet || v.prioritySet || v.weightSet || v.note != nil ||
 		v.usingAPI != nil || v.streamFunctionCallArguments != nil || v.websockets != nil || v.excludedSet || v.modelAliases != nil || v.disableCooling != nil ||
-		v.loginMethod != nil || v.api798URL != nil || v.codexFingerprintMode != nil || v.errorRules.set
+		v.loginMethod != nil || v.api798URL != nil || v.codexFingerprintMode != nil || v.errorRules.set || v.imageGeneration.set
 }
 
 func (v authFileFieldValues) hasNonHeaderFields() bool {
 	return len(v.regionPolicies) > 0 || v.proxyBindingSet || v.routingAlias != nil || v.prefix != nil || v.proxyURL != nil || v.baseURL != nil || v.xaiCatalogSources != nil || v.xaiModelRoutes != nil || v.prioritySet || v.weightSet || v.note != nil || v.usingAPI != nil ||
 		v.streamFunctionCallArguments != nil || v.websockets != nil || v.excludedSet || v.modelAliases != nil || v.disableCooling != nil || v.loginMethod != nil ||
-		v.api798URL != nil || v.codexFingerprintMode != nil || v.errorRules.set
+		v.api798URL != nil || v.codexFingerprintMode != nil || v.errorRules.set || v.imageGeneration.set
 }
 
 func validateBatchAuthFileFields(auth *coreauth.Auth, values authFileFieldValues) error {
@@ -497,6 +512,9 @@ func validateBatchAuthFileFields(auth *coreauth.Auth, values authFileFieldValues
 		}
 	}
 	provider := strings.ToLower(strings.TrimSpace(auth.Provider))
+	if values.imageGeneration.set && (provider != "codex" || auth.Attributes["config_id"] != "") {
+		return errors.New("disable-image-generation is only supported for Codex auth files")
+	}
 	if (values.xaiCatalogSources != nil || values.xaiModelRoutes != nil) && provider != "xai" {
 		return errors.New("Grok model sources and routes are only supported for xai auth files")
 	}
@@ -644,6 +662,7 @@ func (h *Handler) applyAuthFileFieldValues(auth *coreauth.Auth, values authFileF
 		auth.Attributes = make(map[string]string)
 	}
 
+	values.imageGeneration.apply(auth)
 	if values.prefix != nil {
 		value := strings.TrimSpace(*values.prefix)
 		auth.Prefix = value

@@ -60,6 +60,9 @@ func (h *Handler) GetProviderCredential(c *gin.Context) {
 		return
 	}
 	result := gin.H{"id": ref.Management.CredentialID, "kind": ref.Kind, "revision": ref.Revision(), "values": providerCredentialValues(ref.Value), "is_parent": ref.IsParent()}
+	if ref.Kind == "codex" {
+		result["capabilities"] = gin.H{"disable_image_generation": true}
+	}
 	if ref.Parent != nil && ref.KeyPosition >= 0 {
 		result["parent"] = providerCredentialValues(ref.Parent)
 		result["parent_id"] = ref.Parent.CredentialID
@@ -81,7 +84,8 @@ func (h *Handler) GetProviderCredential(c *gin.Context) {
 var providerCredentialEditableFields = map[string]bool{
 	"stream-function-call-arguments": true, "connection-pool": true, "channel-name": true, "api-key": true, "base-url": true, "proxy-url": true, "proxy-region": true, "priority": true, "weight": true, "disabled": true,
 	"prefix": true, "headers": true, "models": true, "models-mode": true, "models-endpoint": true, "excluded-models": true, "websockets": true, "alpha-search": true,
-	"request-retry": true, "request-scoped-errors": true, "time-context": true, "cloak": true,
+	"disable-image-generation": true,
+	"request-retry":            true, "request-scoped-errors": true, "time-context": true, "cloak": true,
 	"name": true, "api-key-entries": true, "test-model": true,
 }
 
@@ -97,6 +101,9 @@ func applyProviderCredentialValues(ref config.APICredentialRef, values map[strin
 	for key, value := range values {
 		if key == "stream-function-call-arguments" && ref.Kind != "vertex" {
 			return fmt.Errorf("stream-function-call-arguments requires a Vertex credential")
+		}
+		if key == "disable-image-generation" && ref.Kind != "codex" {
+			return fmt.Errorf("disable-image-generation is only supported for Codex channels")
 		}
 		if !providerCredentialEditableFields[key] {
 			return fmt.Errorf("unsupported field: %s", key)

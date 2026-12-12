@@ -177,7 +177,7 @@ func (s *responsesSocket) localInterrupt(writer *responsesWebsocketWriter, index
 }
 
 // For an idle control the dispatcher must verify the original binding first.
-// The executor sends the untouched control instead of the routing envelope.
+// The executor applies credential tool policy to the control before sending it.
 func (s *responsesSocket) idleRequest(raw []byte) ([]byte, error) {
 	id := gjson.GetBytes(raw, "previous_response_id")
 	if !s.steering || s.bound.AuthID == "" || id.Type != gjson.String || strings.TrimSpace(id.Str) == "" || s.waiting != "" {

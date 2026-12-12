@@ -203,6 +203,9 @@ func (s *ConfigSynthesizer) synthesizeCodexKeys(ctx *SynthesisContext) []*coreau
 		if ck.Websockets {
 			attrs["websockets"] = "true"
 		}
+		if ck.DisableImageGeneration != nil {
+			attrs[coreauth.CodexImageGenerationAttributeKey] = string(*ck.DisableImageGeneration)
+		}
 		if ck.AlphaSearch {
 			attrs[coreauth.CodexAlphaSearchAttributeKey] = "true"
 		}

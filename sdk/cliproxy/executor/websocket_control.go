@@ -24,6 +24,7 @@ type WebsocketTurn struct {
 	mu                      sync.Mutex
 	binding                 WebsocketBinding
 	write                   func([]byte) error
+	prepareSteer            func([]byte) ([]byte, error)
 	active, parent, waiting string
 	ended, interrupted      bool
 	submitted               int
@@ -43,9 +44,15 @@ func WebsocketTurnFromContext(ctx context.Context) *WebsocketTurn {
 }
 
 func (t *WebsocketTurn) Bind(binding WebsocketBinding, write func([]byte) error) {
+	t.BindWithSteerPolicy(binding, nil, write)
+}
+
+// BindWithSteerPolicy applies the selected credential's tool policy before admission.
+// A local rejection does not consume a slot or invalidate the active connection.
+func (t *WebsocketTurn) BindWithSteerPolicy(binding WebsocketBinding, prepare func([]byte) ([]byte, error), write func([]byte) error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.binding, t.write = binding, write
+	t.binding, t.write, t.prepareSteer = binding, write, prepare
 	if len(t.InitialSteer) > 0 {
 		t.submitted = 1
 		t.ended = true
@@ -57,6 +64,7 @@ func (t *WebsocketTurn) Detach() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.write = nil
+	t.prepareSteer = nil
 	t.active = ""
 }
 
@@ -91,6 +99,13 @@ func (t *WebsocketTurn) Submit(payload []byte, authorize func(WebsocketBinding, 
 	}
 	if t.write == nil || t.interrupted || t.active == "" || t.active != gjson.GetBytes(payload, key).Str {
 		return ErrNoActiveResponse
+	}
+	if steer && t.prepareSteer != nil {
+		prepared, err := t.prepareSteer(payload)
+		if err != nil {
+			return err
+		}
+		payload = prepared
 	}
 	if err := authorize(t.binding, steer); err != nil {
 		return err

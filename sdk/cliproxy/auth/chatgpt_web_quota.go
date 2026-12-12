@@ -971,7 +971,7 @@ func (m *Manager) preferChatGPTWebImageQuotaErrorForCandidates(
 			continue
 		}
 		if isCodexProvider(candidate, candidate.Provider) {
-			if !AuthDisablesImageGeneration(cfg, candidate, candidate.Provider) {
+			if !AuthDisablesChatImageGeneration(cfg, candidate, candidate.Provider) {
 				preferOriginal = true
 				continue
 			}

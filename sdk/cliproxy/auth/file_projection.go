@@ -113,6 +113,9 @@ func ApplyFileAuthProjection(auth *Auth, opts FileAuthProjectionOptions) error {
 		auth.Attributes["note"] = note
 	}
 	ApplyFileBackedGeminiAPIKey(auth)
+	if err := ApplyCodexImageGenerationMetadata(auth); err != nil {
+		return err
+	}
 	if errBase := ApplyCodexBaseURLMetadata(auth); errBase != nil {
 		return errBase
 	}

@@ -55,6 +55,7 @@ type configResponse struct {
 	AuthModelExclusionsImagePrioritySupported bool   `json:"auth-model-exclusions-image-priority-supported"`
 	FillOrderSupported                        bool   `json:"fill-order-supported"`
 	SessionAffinityCapacitySpilloverSupported bool   `json:"session-affinity-capacity-spillover-supported"`
+	CodexCredentialImageGenerationSupported   bool   `json:"codex-credential-image-generation-supported"`
 	CodexIdentityPolicySupported              bool   `json:"codex-identity-policy-supported"`
 	AdmissionSupported                        bool   `json:"admission-supported"`
 	TrafficSupported                          bool   `json:"traffic-supported"`
@@ -111,7 +112,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		NetworkSettingsSupported:                  !h.sentinelOnly,
 		APIManagementSupported:                    true,
 		AuthModelExclusionsImagePrioritySupported: true,
-		RuntimeRole:                               role, FillOrderSupported: h.authManager != nil && h.authManager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true,
+		RuntimeRole:                               role, FillOrderSupported: h.authManager != nil && h.authManager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true, CodexCredentialImageGenerationSupported: true,
 		Config: &snapshot,
 		RemoteManagement: safeRemoteManagementConfig{
 			LiveLogs: cfg.RemoteManagement.LiveLogs,

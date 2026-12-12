@@ -371,7 +371,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if !gjson.GetBytes(body, "instructions").Exists() {
 		body, _ = sjson.SetBytes(body, "instructions", "")
 	}
-	body, err = e.applyDisabledImageGenerationToolPolicy(auth, body, opts.Alt)
+	body, err = e.applyCodexImageToolPolicy(auth, body, opts)
 	if err != nil {
 		return resp, err
 	}
@@ -438,6 +438,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		return resp, invalid
 	}
 	reporter.SetRequestServiceTierFromPayload(upstreamBody)
+	if err = e.validateCodexHostedImage(auth, upstreamBody, baseModel, wsHeaders, opts); err != nil {
+		return resp, err
+	}
 	helps.SyncCodexWebsocketRoutingHeaders(wsHeaders, upstreamBody)
 	applyCodexRouteHint(wsHeaders, auth, upstreamBody)
 	if !codexAuthUsesAPIKey(auth) || preparedIdentity.Policy.ConfuseEffective || helps.CodexHasHandshakeScope(wsHeaders) {
@@ -820,7 +823,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if err != nil {
 		return nil, fmt.Errorf("codex websockets executor: set base model in request body: %w", err)
 	}
-	body, err = e.applyDisabledImageGenerationToolPolicy(auth, body, opts.Alt)
+	body, err = e.applyCodexImageToolPolicy(auth, body, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -888,6 +891,26 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		return nil, invalid
 	}
 	reporter.SetRequestServiceTierFromPayload(upstreamBody)
+	if err = e.validateCodexHostedImage(auth, upstreamBody, baseModel, wsHeaders, opts); err != nil {
+		return nil, err
+	}
+	prepareSteer := func(control []byte) ([]byte, error) {
+		filtered, errPolicy := e.applyDisabledImageGenerationToolPolicy(auth, control, "")
+		if errPolicy != nil {
+			return nil, errPolicy
+		}
+		if errPolicy = e.validateCodexHostedImage(auth, filtered, baseModel, wsHeaders, cliproxyexecutor.Options{}); errPolicy != nil {
+			return nil, errPolicy
+		}
+		return filtered, nil
+	}
+	var initialSteer []byte
+	if steering && len(turn.InitialSteer) > 0 {
+		initialSteer, err = prepareSteer(turn.InitialSteer)
+		if err != nil {
+			return nil, err
+		}
+	}
 	helps.SyncCodexWebsocketRoutingHeaders(wsHeaders, upstreamBody)
 	applyCodexRouteHint(wsHeaders, auth, upstreamBody)
 	if !codexAuthUsesAPIKey(auth) || preparedIdentity.Policy.ConfuseEffective || helps.CodexHasHandshakeScope(wsHeaders) {
@@ -1007,8 +1030,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		return nil, err
 	}
 	wsReqBody = helps.ApplyCodexTimeContext(ctx, e.regions, auth, e.websocketTimeRoute(sess, conn, auth, httpURL), wsReqBody, preparedIdentity.TimeContext, false)
-	if steering && len(turn.InitialSteer) > 0 {
-		wsReqBody = turn.InitialSteer
+	if len(initialSteer) > 0 {
+		wsReqBody = initialSteer
 	}
 	wsReqLog.Body = instructionTurn.LogBody(wsReqBody)
 	helps.RecordAPIWebsocketRequest(ctx, e.cfg, wsReqLog)
@@ -1185,7 +1208,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		}
 	}
 	if turn != nil && sess != nil {
-		turn.Bind(cliproxyexecutor.WebsocketBinding{AuthID: auth.ID, InstanceID: auth.RuntimeInstanceID(), Model: baseModel}, func(control []byte) error {
+		turn.BindWithSteerPolicy(cliproxyexecutor.WebsocketBinding{AuthID: auth.ID, InstanceID: auth.RuntimeInstanceID(), Model: baseModel}, prepareSteer, func(control []byte) error {
 			if errCurrent := codexWebsocketExecutionStateError(ctx, auth); errCurrent != nil {
 				return errCurrent
 			}
@@ -2051,7 +2074,9 @@ func newCodexWebsocketHandshakeStatusErr(status int, body []byte, headers http.H
 
 func (e statusErrWithHeaders) Headers() http.Header {
 	headers := e.headers.Clone()
-	if e.retryAfter != nil && headers.Get("Retry-After") == "" {
+	// Public retry timing must agree with a more specific quota reset.
+	quota := e.codexLimit == helps.CodexAccountQuota || e.codexLimit == helps.CodexModelQuota
+	if e.retryAfter != nil && (quota || headers.Get("Retry-After") == "") {
 		if headers == nil {
 			return e.statusErr.Headers()
 		}
@@ -2069,8 +2094,11 @@ func parseCodexWebsocketError(payload []byte) (error, bool) {
 	}
 	status := helps.CodexTerminalHTTPStatus(payload)
 	headers := parseCodexWebsocketErrorHeaders(payload)
-	if status == 0 && len(headers) != 0 {
+	if status == 0 && (len(headers) != 0 || bytes.Contains(payload, []byte(`"headers"`))) {
 		status = helps.CodexBootstrapOverloadStatus(payload)
+		if status == 0 && isCodexWebsocketConnectionLimitError(payload) {
+			status = http.StatusTooManyRequests
+		}
 	}
 	statusError := newCodexWebsocketStatusErr(status, payload, headers)
 	if statusError.code == 0 {

@@ -211,3 +211,33 @@ func TestCodexFailureRotationAndCooldown(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexFailurePublicRetryAfter(t *testing.T) {
+	for _, tc := range []struct {
+		payload string
+		status  int
+		hint    string
+	}{
+		{`{"type":"error","headers":{"Retry-After":2},"error":{"code":"subscription_sharing_usage_limit_exceeded","resets_in_seconds":90}}`, 429, "90"},
+		{`{"type":"error","error":{"type":"service_unavailable_error","code":"server_is_overloaded","headers":{"Retry-After":"23","Authorization":"private"}}}`, 503, "23"},
+		{`{"type":"error","body":{"error":{"type":"rate_limit_error","headers":{"retry-after":7}}}}`, 429, "7"},
+	} {
+		err, ok := parseCodexWebsocketError([]byte(tc.payload))
+		var response interface {
+			StatusCode() int
+			Headers() http.Header
+			RetryAfter() *time.Duration
+		}
+		if !ok || !errors.As(err, &response) || response.StatusCode() != tc.status {
+			t.Fatalf("wrong error: %v", err)
+		}
+		header := response.Headers()
+		if header.Get("Retry-After") != tc.hint || header.Get("Authorization") != "" || response.RetryAfter() == nil || fmt.Sprint(int64(*response.RetryAfter()/time.Second)) != tc.hint {
+			t.Fatalf("status=%d header=%v hint=%v", response.StatusCode(), header, response.RetryAfter())
+		}
+		header.Set("Retry-After", "changed")
+		if response.Headers().Get("Retry-After") != tc.hint {
+			t.Fatal("header returned by reference")
+		}
+	}
+}

@@ -6627,15 +6627,25 @@ func applyExcludedModels(models []*ModelInfo, excluded []string) []*ModelInfo {
 }
 
 func applyAuthModelExclusions(cfg *config.Config, auth *coreauth.Auth, provider string, models []*ModelInfo) []*ModelInfo {
-	if cfg == nil || auth == nil || len(models) == 0 || len(cfg.AuthModelExclusions) == 0 {
+	if auth == nil || len(models) == 0 {
 		return models
 	}
+	disableImages := coreauth.AuthDisablesImageGeneration(cfg, auth, provider)
+	if !disableImages && (cfg == nil || len(cfg.AuthModelExclusions) == 0) {
+		return models
+	}
+	if cfg == nil {
+		cfg = &config.Config{}
+	}
 	blocked := make(map[string]struct{})
-	if coreauth.AuthDisablesImageGeneration(cfg, auth, provider) {
+	var imageIDs map[string]struct{}
+	if disableImages {
+		imageIDs = make(map[string]struct{})
 		for _, modelID := range configuredCodexImageModels(cfg) {
 			modelID = strings.ToLower(strings.TrimSpace(modelID))
 			if modelID != "" {
 				blocked[modelID] = struct{}{}
+				imageIDs[modelID] = struct{}{}
 			}
 		}
 	}
@@ -6670,6 +6680,12 @@ func applyAuthModelExclusions(cfg *config.Config, auth *coreauth.Auth, provider 
 		modelID := strings.ToLower(strings.TrimSpace(model.ID))
 		if allowOnly {
 			if _, keep := allowed[modelID]; !keep {
+				continue
+			}
+		}
+		// OAuth forks retain the original image model ID in Version.
+		if disableImages && model.Version != "" {
+			if _, skip := imageIDs[strings.ToLower(strings.TrimSpace(model.Version))]; skip {
 				continue
 			}
 		}

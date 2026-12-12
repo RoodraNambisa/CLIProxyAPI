@@ -2127,6 +2127,9 @@ type CodexKey struct {
 	// Websockets enables the Responses API websocket transport for this credential.
 	Websockets bool `yaml:"websockets,omitempty" json:"websockets,omitempty"`
 
+	// DisableImageGeneration limits hosted tools and standalone image endpoints for this channel.
+	DisableImageGeneration *DisableImageGenerationMode `yaml:"disable-image-generation,omitempty" json:"disable-image-generation,omitempty"`
+
 	// AlphaSearch explicitly allows this API key to serve the separate search API.
 	// False keeps the credential eligible only for its existing operations.
 	AlphaSearch bool `yaml:"alpha-search,omitempty" json:"alpha-search,omitempty"`
@@ -2446,7 +2449,7 @@ func parseConfigSource(data []byte, configFile string, optional bool) (*Config, 
 	if errModels := validateModelCatalogFieldsYAML(data); errModels != nil {
 		return nil, errModels
 	}
-	if errAlphaSearch := validateCodexAlphaSearchYAML(data); errAlphaSearch != nil {
+	if errAlphaSearch := validateCodexKeyOptionsYAML(data); errAlphaSearch != nil {
 		return nil, errAlphaSearch
 	}
 	if errLive := validateCodexLiveEnabledYAML(data); errLive != nil {

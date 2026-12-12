@@ -5261,6 +5261,9 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	if allowRuntimeMetadataChanges || strings.EqualFold(strings.TrimSpace(current.Provider), "codex") {
 		carryForwardConcurrentRefreshMetadata(expected, current, updated, candidate)
 	}
+	if refreshAware {
+		carryForwardCodexImageGeneration(current, candidate)
+	}
 	if refreshAware || authWeightConfigurationChanged(expected, current) {
 		carryForwardConfiguredAuthWeight(current, candidate)
 	}
@@ -10803,7 +10806,7 @@ func (m *Manager) pickNextMixedWithImageToolFallback(ctx context.Context, provid
 		if !isCodexProvider(auth, auth.Provider) {
 			return false
 		}
-		return !AuthDisablesImageGeneration(cfg, auth, auth.Provider)
+		return !AuthDisablesChatImageGeneration(cfg, auth, auth.Provider)
 	}
 	auth, executor, provider, errPick := m.pickNextMixed(ctx, providers, model, opts, tried, imageCapableAllowed)
 	if errPick == nil {
@@ -13743,6 +13746,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	if !refreshIdentityChanged {
 		carryForwardConcurrentRefreshMetadata(refreshBaseline, current, refreshOutput, updated)
 	}
+	carryForwardCodexImageGeneration(current, updated)
 	carryForwardConfiguredAuthWeight(current, updated)
 	carryForwardConfiguredRequestScopedErrors(current, updated)
 	carryCredentialAliases(current, updated)
@@ -13777,6 +13781,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	if !refreshIdentityChanged {
 		carryForwardConcurrentRefreshMetadata(refreshBaseline, current, refreshOutput, updated)
 	}
+	carryForwardCodexImageGeneration(current, updated)
 	carryForwardConfiguredAuthWeight(current, updated)
 	carryForwardConfiguredRequestScopedErrors(current, updated)
 	carryCredentialAliases(current, updated)

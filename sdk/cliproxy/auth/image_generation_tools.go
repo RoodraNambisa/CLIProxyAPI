@@ -80,6 +80,51 @@ func PayloadExplicitlySelectsImageGenerationTool(payload []byte) bool {
 	return count == 1
 }
 
+// PayloadForcesHostedImageGeneration only considers provider-hosted declarations.
+// A function named image_generation or a namespace member is a client tool.
+func PayloadForcesHostedImageGeneration(payload []byte) bool {
+	if !util.JSONMayContainAnyField(payload, "tool_choice") {
+		return false
+	}
+	choice := gjson.GetBytes(payload, "tool_choice")
+	required := choice.Type == gjson.String && strings.EqualFold(strings.TrimSpace(choice.Str), "required")
+	if !required {
+		switch strings.TrimSpace(choice.Get("type").String()) {
+		case "image_generation":
+		case "allowed_tools":
+			allowed := choice
+			if nested := choice.Get("allowed_tools"); nested.IsObject() {
+				allowed = nested
+			}
+			if !strings.EqualFold(strings.TrimSpace(allowed.Get("mode").String()), "required") {
+				return false
+			}
+			list := allowed.Get("tools")
+			if !list.IsArray() || list.Get("#").Int() == 0 {
+				return false
+			}
+			for _, item := range list.Array() {
+				if strings.TrimSpace(item.Get("type").String()) != "image_generation" {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	hosted := false
+	for _, list := range imageToolDeclarationLists(payload) {
+		for _, item := range list.Array() {
+			if strings.TrimSpace(item.Get("type").String()) == "image_generation" {
+				hosted = true
+			} else if required {
+				return false
+			}
+		}
+	}
+	return hosted
+}
+
 func toolChoiceForcesImageGeneration(payload []byte, choice gjson.Result) bool {
 	if !strings.EqualFold(strings.TrimSpace(choice.Get("type").String()), "namespace") {
 		return ToolChoiceSelectsImageGeneration(choice)
