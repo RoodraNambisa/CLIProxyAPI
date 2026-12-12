@@ -17,7 +17,14 @@ func (m *Manager) AuthorizeWebsocketControl(ctx context.Context, binding core.We
 	if !ok || a == nil || a.Disabled || a.Status == StatusDisabled || a.RuntimeInstanceID() != binding.InstanceID || !m.ClientAPIKeyAllowsCredential(ctx, a) {
 		return &Error{HTTPStatus: http.StatusForbidden, Code: "credential_not_allowed", Message: "websocket credential is no longer available"}
 	}
-	if !steer || access.CredentialTargetAuthID(ctx) != "" && !access.CredentialTargetRespectsRequestLimit(ctx) {
+	if !steer {
+		return nil
+	}
+	// Handler and manager snapshots can change at different points in a reload.
+	if cfg := m.currentConfig(); cfg == nil || !cfg.Codex.ResponseSteering {
+		return &Error{HTTPStatus: http.StatusForbidden, Code: "steering_disabled", Message: "response steering is disabled; reconnect"}
+	}
+	if access.CredentialTargetAuthID(ctx) != "" && !access.CredentialTargetRespectsRequestLimit(ctx) {
 		return nil
 	}
 	now := time.Now()
