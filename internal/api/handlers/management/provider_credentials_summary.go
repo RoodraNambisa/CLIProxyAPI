@@ -10,6 +10,7 @@ import (
 
 func applyProviderCredentialSummary(entry gin.H, a *coreauth.Auth) {
 	if a == nil || a.Attributes["config_id"] == "" {
+		applyCodexImageGenerationSummary(entry, a)
 		entry["entry_kind"] = "file"
 		return
 	}
@@ -35,4 +36,5 @@ func applyProviderCredentialSummary(entry gin.H, a *coreauth.Auth) {
 	}
 	entry["api_key_mask"] = mask
 	entry["capabilities"] = gin.H{"edit": true, "models": true, "download": false, "refresh_token": false}
+	applyCodexImageGenerationSummary(entry, a)
 }

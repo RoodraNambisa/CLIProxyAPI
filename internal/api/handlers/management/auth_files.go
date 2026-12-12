@@ -577,7 +577,9 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, manager *coreauth.Manage
 				}
 			}
 			if strings.EqualFold(strings.TrimSpace(typeValue), "codex") {
-				h.applyCodexUpstreamInfo(fileData, &coreauth.Auth{Provider: "codex", Metadata: dependencyMetadata})
+				diskAuth := &coreauth.Auth{Provider: "codex", Metadata: dependencyMetadata}
+				applyCodexImageGenerationSummary(fileData, diskAuth)
+				h.applyCodexUpstreamInfo(fileData, diskAuth)
 			}
 			if strings.EqualFold(strings.TrimSpace(typeValue), "chatgpt-web") {
 				if dependencyMetadata != nil {
@@ -3184,6 +3186,9 @@ func (h *Handler) buildAuthFromFileData(path string, data []byte) (*coreauth.Aut
 		UpdatedAt:     time.Now(),
 	}
 	coreauth.ApplyFileBackedGeminiAPIKey(auth)
+	if err := coreauth.ApplyCodexImageGenerationMetadata(auth); err != nil {
+		return nil, fmt.Errorf("%w: %v", errInvalidAuthFileData, err)
+	}
 	if errBase := coreauth.ApplyCodexBaseURLMetadata(auth); errBase != nil {
 		return nil, fmt.Errorf("%w: %v", errInvalidAuthFileData, errBase)
 	}
