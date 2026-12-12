@@ -337,6 +337,9 @@ type Config struct {
 	// UsageStatisticsEnabled toggles in-memory usage aggregation; when false, usage data is discarded.
 	UsageStatisticsEnabled bool `yaml:"usage-statistics-enabled" json:"usage-statistics-enabled"`
 
+	// UsageCorrelationIDMode controls how new usage rows store client-supplied IDs.
+	UsageCorrelationIDMode string `yaml:"usage-correlation-id-mode,omitempty" json:"usage-correlation-id-mode"`
+
 	// UsageStatisticsPersistenceEnabled controls automatic snapshot restore and writes when
 	// in-memory collection is enabled. Missing configuration keeps the legacy enabled behavior.
 	UsageStatisticsPersistenceEnabled *bool `yaml:"usage-statistics-persistence-enabled,omitempty" json:"usage-statistics-persistence-enabled,omitempty"`
@@ -2589,6 +2592,13 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 
 	if cfg.ErrorLogsMaxFiles < 0 {
 		cfg.ErrorLogsMaxFiles = 10
+	}
+	switch cfg.UsageCorrelationIDMode = strings.ToLower(strings.TrimSpace(cfg.UsageCorrelationIDMode)); cfg.UsageCorrelationIDMode {
+	case "":
+		cfg.UsageCorrelationIDMode = "masked"
+	case "masked", "raw", "off":
+	default:
+		return nil, fmt.Errorf("usage-correlation-id-mode must be masked, raw or off")
 	}
 	if cfg.UsageStatisticsPersistIntervalSeconds < 0 {
 		cfg.UsageStatisticsPersistIntervalSeconds = 0

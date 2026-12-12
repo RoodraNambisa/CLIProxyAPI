@@ -314,6 +314,10 @@ error-logs-max-files: 10
 # When false, disable in-memory usage statistics aggregation
 usage-statistics-enabled: false
 
+# New usage rows only. "masked" stores stable digests, "raw" stores client IDs
+# in clear text, "off" omits them. Existing CPA log request IDs are unaffected.
+usage-correlation-id-mode: "masked"
+
 # When in-memory usage collection is enabled, independently control snapshot restore and writes.
 # Set to false to ignore existing snapshots and disable all automatic snapshot writes.
 usage-statistics-persistence-enabled: true

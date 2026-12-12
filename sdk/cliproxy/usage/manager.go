@@ -15,6 +15,7 @@ const DefaultServiceTier = "default"
 
 // Record contains the usage statistics captured for a single provider request.
 type Record struct {
+	CorrelationIDs
 	ImageAggregation ImageAggregation
 
 	Provider            string

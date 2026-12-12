@@ -21,6 +21,8 @@ import (
 )
 
 type UsageReporter struct {
+	correlation          usage.CorrelationIDs
+	requestID            string
 	provider             string
 	model                string
 	authID               string
@@ -75,6 +77,8 @@ func NewUsageReporter(ctx context.Context, provider, model string, auth *cliprox
 	}
 	apiKey := APIKeyFromContext(ctx)
 	reporter := &UsageReporter{
+		correlation:          usage.CorrelationFromContext(ctx),
+		requestID:            logging.GetRequestID(ctx),
 		provider:             provider,
 		model:                model,
 		requestedAt:          time.Now(),
@@ -399,6 +403,8 @@ func (r *UsageReporter) buildRecordForModel(model string, detail usage.Detail, f
 	}
 	ttft, firstPacket := r.responseTimings()
 	record := usage.Record{
+		CorrelationIDs:      r.correlation,
+		RequestID:           r.requestID,
 		Provider:            r.provider,
 		Model:               model,
 		Source:              r.source,

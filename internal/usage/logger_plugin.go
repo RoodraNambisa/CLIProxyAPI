@@ -177,6 +177,7 @@ type authModelStats struct {
 
 // RequestDetail stores the timestamp, latency, and token usage for a single request.
 type RequestDetail struct {
+	coreusage.CorrelationIDs
 	ImageAggregation coreusage.ImageAggregation `json:"image_aggregation,omitzero"`
 
 	Timestamp               time.Time  `json:"timestamp"`
@@ -317,6 +318,7 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 	}
 	metadata, _ := coreusage.RequestMetadataFromContext(ctx)
 	requestDetail := RequestDetail{
+		CorrelationIDs:          record.CorrelationIDs,
 		ImageAggregation:        record.ImageAggregation,
 		Timestamp:               timestamp,
 		LatencyMs:               normaliseLatency(record.Latency),
