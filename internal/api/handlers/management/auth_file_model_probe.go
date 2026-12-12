@@ -237,6 +237,15 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 		if strings.Contains(strings.ToLower(result.UpstreamModel), "image") || strings.Contains(strings.ToLower(result.UpstreamModel), "video") {
 			return fmt.Errorf("this probe supports text models; image and video generation are not tested")
 		}
+		if verify {
+			slot, errSlot := manager.ReserveVerificationAttempt(execCtx, selected, executor)
+			if errSlot != nil {
+				return errSlot
+			}
+			defer slot.AbandonReservation()
+			options.AuthRequestSlot = slot
+			execCtx = core.WithUpstreamAttemptSlot(execCtx, slot)
+		}
 		execCtx = helps.WithRequestTrace(execCtx, trace.request, trace.response)
 		if provider == "xai" {
 			execCtx = helps.WithXAIDiagnostics(execCtx, false, trace.xaiTransmission)
@@ -299,6 +308,12 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 	})
 	if verify {
 		c.Header("Cache-Control", "no-store")
+		if err != nil && result.StatusCode == 0 {
+			var status core.StatusError
+			if errors.As(err, &status) {
+				result.StatusCode = status.StatusCode()
+			}
+		}
 		if err != nil || ctx.Err() != nil || result.StatusCode < 200 || result.StatusCode >= 300 || strings.TrimSpace(observer.text) == "" || !observer.finished {
 			c.JSON(http.StatusOK, gin.H{"verified": false, "recovered": false, "status_code": result.StatusCode, "error": "inference_incomplete"})
 			return

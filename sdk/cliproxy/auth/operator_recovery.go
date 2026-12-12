@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
 var (
@@ -93,6 +94,25 @@ func (m *Manager) ForceRefreshOAuth(ctx context.Context, expected *Auth) error {
 	return nil
 }
 
+// ReserveVerificationAttempt applies the live credential window and concurrency
+// limits without routing a verification to another credential.
+func (m *Manager) ReserveVerificationAttempt(ctx context.Context, a *Auth, executor ProviderExecutor) (*core.AuthRequestSlot, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := checkOperatorCredential(a); err != nil {
+		return nil, err
+	}
+	if !m.authInstallationCurrent(a) {
+		return nil, ErrVerificationConflict
+	}
+	slot := newAuthRequestSlot(nil, m.executionMetrics)
+	if err := m.acquireAdditionalAuthRequest(a, executor, slot); err != nil {
+		return nil, err
+	}
+	return slot, nil
+}
+
 // CompleteInferenceVerification is called only after a pinned probe has produced
 // a successful terminal response with output. Never clear a concurrent strike.
 func (m *Manager) CompleteInferenceVerification(ctx context.Context, expected *Auth, route, upstream string) (bool, error) {
@@ -151,7 +171,7 @@ func (m *Manager) CompleteInferenceVerification(ctx context.Context, expected *A
 	m.updateManagementAuthCatalogLocked(a)
 	snapshot := a.Clone()
 	m.mu.Unlock()
-	m.syncCooldownStatus(a.ID)
+	m.syncCooldownStatus(snapshot.ID)
 	reg := registry.GetGlobalRegistry()
 	for _, model := range []string{key, canonicalModelKey(route)} {
 		reg.ClearModelQuotaExceeded(snapshot.ID, model)
