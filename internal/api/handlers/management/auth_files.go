@@ -766,6 +766,9 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 		entry["modtime"] = auth.UpdatedAt
 		entry["updated_at"] = auth.UpdatedAt
 	}
+	if !auth.InferenceVerifiedAt.IsZero() {
+		entry["inference_verified_at"] = auth.InferenceVerifiedAt
+	}
 	if !auth.LastRefreshedAt.IsZero() {
 		entry["last_refresh"] = auth.LastRefreshedAt
 	}

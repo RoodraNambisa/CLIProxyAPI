@@ -5246,6 +5246,11 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	credentialChanged := preparePreparedRequestCredentialReplacement(current, candidate, time.Now(), refreshAware)
 	if !credentialChanged && !skipRuntimeStateCarryForward {
 		carryForwardPreparedAuthRuntimeState(current, candidate)
+		if stamp, ok := ctx.Value(operatorRefreshTimeKey{}).(time.Time); ok && refreshAware {
+			candidate.LastRefreshedAt = stamp
+			candidate.NextRefreshAfter = time.Time{}
+			candidate.UpdatedAt = stamp
+		}
 	}
 	if applyUpdatedLastError {
 		candidate.LastError = cloneError(updated.LastError)
@@ -5279,6 +5284,11 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	credentialChanged = preparePreparedRequestCredentialReplacement(current, candidate, time.Now(), refreshAware)
 	if !credentialChanged && !skipRuntimeStateCarryForward {
 		carryForwardPreparedAuthRuntimeState(current, candidate)
+		if stamp, ok := ctx.Value(operatorRefreshTimeKey{}).(time.Time); ok && refreshAware {
+			candidate.LastRefreshedAt = stamp
+			candidate.NextRefreshAfter = time.Time{}
+			candidate.UpdatedAt = stamp
+		}
 	}
 	if applyUpdatedLastError {
 		candidate.LastError = cloneError(updated.LastError)
@@ -8531,6 +8541,9 @@ func (m *Manager) markResult(
 		acceptedResult = true
 		now = time.Now()
 		m.recordAuthErrorLocked(result.AuthID, errorRecord, now)
+		if !result.Success && !availabilityNeutral && !isCredentialNeutralFailure(result.Error) {
+			auth.InferenceVerifiedAt = time.Time{}
+		}
 		dynamicFixedCooldown, hasDynamicFixedCooldown := m.fixedErrorCooldownForResult(result.Error, ctx)
 		resultStatusCode := statusCodeFromResult(result.Error)
 		if modelNotFound || resultStatusCode == http.StatusNotFound {

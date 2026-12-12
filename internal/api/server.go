@@ -995,6 +995,8 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/auth-files/xai/options", s.mgmt.GetXAIOptions)
 		mgmt.POST("/auth-files/xai/headers/preview", s.mgmt.PreviewXAIHeaders)
 		mgmt.POST("/auth-files/models/probe", s.mgmt.ProbeAuthFileModel)
+		mgmt.POST("/auth-files/verify", s.mgmt.VerifyAuthFileInference)
+		mgmt.POST("/auth-files/refresh", s.mgmt.RefreshAuthFiles)
 		mgmt.POST("/auth-files/proxy/check", s.mgmt.CheckAuthFileProxy)
 		mgmt.POST("/auth-files/codex/state", s.mgmt.CodexStateAction)
 		mgmt.GET("/auth-files/codex/state", s.mgmt.GetCodexState)
