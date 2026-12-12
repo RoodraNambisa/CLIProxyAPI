@@ -87,14 +87,15 @@ func (h *Handler) CheckProxyPool(c *gin.Context) {
 
 // PostProxyPoolCheckTask creates an asynchronous management health check.
 func (h *Handler) PostProxyPoolCheckTask(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	manager := h.proxyPoolRuntimeManager()
 	if manager == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "proxy pool manager unavailable"})
+		c.JSON(http.StatusServiceUnavailable, taskRequestError("proxy_pool_unavailable", "proxy pool manager unavailable"))
 		return
 	}
 	var body checkProxyPoolRequest
 	if errBind := c.ShouldBindJSON(&body); errBind != nil && !errors.Is(errBind, io.EOF) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		c.JSON(http.StatusBadRequest, taskRequestError("proxy_check_invalid_request", "invalid request body"))
 		return
 	}
 	sample := defaultProxyPoolCheckSample
@@ -102,12 +103,12 @@ func (h *Handler) PostProxyPoolCheckTask(c *gin.Context) {
 		sample = *body.Sample
 	}
 	if sample < 1 || sample > 100 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "sample must be between 1 and 100"})
+		c.JSON(http.StatusBadRequest, taskRequestError("proxy_check_invalid_sample", "sample must be between 1 and 100"))
 		return
 	}
 	name := strings.TrimSpace(c.Param("name"))
 	if !proxyPoolExists(manager, name) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "proxy pool not found"})
+		c.JSON(http.StatusNotFound, taskRequestError("proxy_pool_not_found", "proxy pool not found"))
 		return
 	}
 	task, errStart := manager.StartCheckTask(name, sample)
@@ -115,48 +116,52 @@ func (h *Handler) PostProxyPoolCheckTask(c *gin.Context) {
 		var conflict *proxypool.CheckTaskConflictError
 		switch {
 		case errors.As(errStart, &conflict):
-			c.JSON(http.StatusConflict, gin.H{"error": "proxy_check_task_active", "task_id": conflict.TaskID, "task": task})
+			writeActiveTaskConflict(c, "proxy_check_task_active", "proxy_check_task_active", task, proxyCheckTaskSummary(task))
 		case errors.Is(errStart, proxypool.ErrCheckTaskCapacity):
-			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "proxy_check_task_capacity"})
+			c.JSON(http.StatusServiceUnavailable, taskRequestError("proxy_check_task_capacity", "proxy_check_task_capacity"))
 		default:
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create proxy check task"})
+			c.JSON(http.StatusInternalServerError, taskRequestError("proxy_check_create_failed", "failed to create proxy check task"))
 		}
 		return
 	}
-	c.JSON(http.StatusAccepted, gin.H{"task": task})
+	c.JSON(http.StatusAccepted, gin.H{"task": task, "task_summary": proxyCheckTaskSummary(task)})
 }
 
 // GetProxyPoolCheckTasks returns active and recent tasks for one pool.
 func (h *Handler) GetProxyPoolCheckTasks(c *gin.Context) {
 	manager := h.proxyPoolRuntimeManager()
 	if manager == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "proxy pool manager unavailable"})
+		c.JSON(http.StatusServiceUnavailable, taskRequestError("proxy_pool_unavailable", "proxy pool manager unavailable"))
 		return
 	}
 	name := strings.TrimSpace(c.Param("name"))
 	if !proxyPoolExists(manager, name) {
-		c.JSON(http.StatusNotFound, gin.H{"error": "proxy pool not found"})
+		c.JSON(http.StatusNotFound, taskRequestError("proxy_pool_not_found", "proxy pool not found"))
 		return
 	}
 	tasks := manager.CheckTasks(name)
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, gin.H{"tasks": tasks})
+	items := make([]proxyCheckTaskListItem, len(tasks))
+	for i, task := range tasks {
+		items[i] = proxyCheckTaskListItem{task, proxyCheckTaskSummary(task)}
+	}
+	c.JSON(http.StatusOK, gin.H{"tasks": items})
 }
 
 // GetProxyPoolCheckTask returns one task by ID.
 func (h *Handler) GetProxyPoolCheckTask(c *gin.Context) {
 	manager := h.proxyPoolRuntimeManager()
 	if manager == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "proxy pool manager unavailable"})
+		c.JSON(http.StatusServiceUnavailable, taskRequestError("proxy_pool_unavailable", "proxy pool manager unavailable"))
 		return
 	}
 	task, exists := manager.CheckTask(c.Param("name"), c.Param("task_id"))
 	if !exists {
-		c.JSON(http.StatusNotFound, gin.H{"error": "proxy check task not found"})
+		c.JSON(http.StatusNotFound, taskRequestError("proxy_check_task_not_found", "proxy check task not found"))
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, gin.H{"task": task})
+	c.JSON(http.StatusOK, gin.H{"task": task, "task_summary": proxyCheckTaskSummary(task)})
 }
 
 // GetProxyBindings returns management-safe runtime binding details.

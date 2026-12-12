@@ -265,8 +265,9 @@ func (h *Handler) updateChatGPTWebAccountInfo(c *gin.Context, replace bool) {
 
 // StartChatGPTWebAccountInfoRefreshTask queues bounded profile and quota refreshes.
 func (h *Handler) StartChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	if h == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "chatgpt web account info is unavailable"})
+		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
 		return
 	}
 	h.mu.Lock()
@@ -274,64 +275,75 @@ func (h *Handler) StartChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
 	h.mu.Unlock()
 	controller, ok := chatGPTWebAccountInfoControllerForManager(manager)
 	if !ok {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "chatgpt web account info is unavailable"})
+		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
 		return
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, chatGPTWebAccountInfoMaxRequestBytes)
 	request, errRequest := decodeChatGPTWebAccountInfoRefreshRequest(c)
 	if errRequest != nil {
-		c.JSON(chatGPTWebAccountInfoRequestErrorStatus(errRequest), gin.H{"error": errRequest.Error()})
+		status := chatGPTWebAccountInfoRequestErrorStatus(errRequest)
+		code := "account_info_invalid_request"
+		if status == http.StatusRequestEntityTooLarge {
+			code = "account_info_request_too_large"
+		}
+		c.JSON(status, taskRequestError(code, errRequest.Error()))
 		return
 	}
 	targets, errTargets := h.resolveChatGPTWebAccountInfoTargets(request.Names, manager)
 	if errTargets != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errTargets.Error()})
+		c.JSON(http.StatusBadRequest, taskRequestError("account_info_invalid_targets", errTargets.Error()))
 		return
 	}
 	task, errStart := controller.StartAccountInfoRefreshTask(targets, request.Force)
 	if errStart != nil {
 		if errors.Is(errStart, chatgptwebauth.ErrAccountInfoAutoRefreshDisabled) {
-			c.JSON(http.StatusConflict, gin.H{"error": errStart.Error()})
+			c.JSON(http.StatusConflict, taskRequestError("account_info_auto_refresh_disabled", errStart.Error()))
 			return
 		}
 		if errors.Is(errStart, chatgptwebauth.ErrAccountInfoTaskLimitReached) {
-			c.JSON(http.StatusTooManyRequests, gin.H{"error": errStart.Error()})
+			c.JSON(http.StatusTooManyRequests, taskRequestError("account_info_task_limit", errStart.Error()))
 			return
 		}
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errStart.Error()})
+		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", errStart.Error()))
 		return
 	}
-	c.JSON(http.StatusAccepted, task)
+	if task == nil {
+		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
+		return
+	}
+	c.JSON(http.StatusAccepted, accountInfoTaskResponse(task))
 }
 
 // GetChatGPTWebAccountInfoRefreshTask returns one refresh task snapshot.
 func (h *Handler) GetChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	controller, ok := h.chatGPTWebAccountInfoController()
 	if !ok {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "chatgpt web account info is unavailable"})
+		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
 		return
 	}
 	task, found := controller.AccountInfoRefreshTask(c.Param("id"))
-	if !found {
-		c.JSON(http.StatusNotFound, gin.H{"error": "chatgpt web account info refresh task not found"})
+	if !found || task == nil {
+		c.JSON(http.StatusNotFound, taskRequestError("account_info_task_not_found", "chatgpt web account info refresh task not found"))
 		return
 	}
-	c.JSON(http.StatusOK, task)
+	c.JSON(http.StatusOK, accountInfoTaskResponse(task))
 }
 
 // CancelChatGPTWebAccountInfoRefreshTask cancels one pending or running refresh task.
 func (h *Handler) CancelChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	controller, ok := h.chatGPTWebAccountInfoController()
 	if !ok {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "chatgpt web account info is unavailable"})
+		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
 		return
 	}
 	task, found := controller.CancelAccountInfoRefreshTask(c.Param("id"))
-	if !found {
-		c.JSON(http.StatusNotFound, gin.H{"error": "chatgpt web account info refresh task not found"})
+	if !found || task == nil {
+		c.JSON(http.StatusNotFound, taskRequestError("account_info_task_not_found", "chatgpt web account info refresh task not found"))
 		return
 	}
-	c.JSON(http.StatusOK, task)
+	c.JSON(http.StatusOK, accountInfoTaskResponse(task))
 }
 
 func (h *Handler) resolveChatGPTWebAccountInfoTargets(names []string, manager *coreauth.Manager) ([]chatgptwebauth.AccountInfoRefreshTarget, error) {

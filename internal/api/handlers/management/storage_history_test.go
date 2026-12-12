@@ -95,6 +95,7 @@ func TestPruneUsageHistoryRejectsRestoreAndAppliesRetention(t *testing.T) {
 	requestBody := []byte(`{"older_than_days":2,"max_storage_megabytes":0}`)
 	ctx, recorder := newStorageHistoryContext(http.MethodPost, "/v0/management/usage/prune", requestBody)
 	handler.PruneUsageHistory(ctx)
+	checkTaskRequestError(t, recorder, 409, "usage_restore_in_progress", "")
 	if recorder.Code != http.StatusConflict {
 		t.Fatalf("active restore status = %d: %s", recorder.Code, recorder.Body.String())
 	}
@@ -155,6 +156,7 @@ func TestUsagePruneTaskRejectsConcurrentSubmissionAndRemainsQueryable(t *testing
 	if errDecode := json.Unmarshal(recorder.Body.Bytes(), &submitted); errDecode != nil {
 		t.Fatal(errDecode)
 	}
+	checkTaskSummary(t, recorder, "", "usage_prune", submitted.TaskID, "queued")
 	select {
 	case <-started:
 	case <-time.After(time.Second):
@@ -163,6 +165,8 @@ func TestUsagePruneTaskRejectsConcurrentSubmissionAndRemainsQueryable(t *testing
 
 	ctx, recorder = newStorageHistoryContext(http.MethodPost, "/v0/management/usage/prune", body)
 	handler.PruneUsageHistory(ctx)
+	checkTaskRequestError(t, recorder, 409, "usage_prune_in_progress", submitted.TaskID)
+	checkTaskSummary(t, recorder, "", "usage_prune", submitted.TaskID, "running")
 	if recorder.Code != http.StatusConflict || !bytes.Contains(recorder.Body.Bytes(), []byte(submitted.TaskID)) {
 		t.Fatalf("second status = %d: %s", recorder.Code, recorder.Body.String())
 	}
@@ -170,12 +174,16 @@ func TestUsagePruneTaskRejectsConcurrentSubmissionAndRemainsQueryable(t *testing
 	ctx, recorder = newStorageHistoryContext(http.MethodGet, "/v0/management/usage/prune/"+submitted.TaskID, nil)
 	ctx.Params = gin.Params{{Key: "task_id", Value: submitted.TaskID}}
 	handler.GetUsagePruneTask(ctx)
+	if summary := checkTaskSummary(t, recorder, "", "usage_prune", submitted.TaskID, "running"); summary.Get("progress.total").Raw != "null" {
+		t.Fatalf("running total should be unknown: %s", summary.Raw)
+	}
 	if recorder.Code != http.StatusOK || !bytes.Contains(recorder.Body.Bytes(), []byte(`"status":"running"`)) {
 		t.Fatalf("running task = %d: %s", recorder.Code, recorder.Body.String())
 	}
 
 	ctx, recorder = newStorageHistoryContext(http.MethodGet, "/v0/management/storage/history", nil)
 	handler.GetStorageHistory(ctx)
+	checkTaskSummary(t, recorder, "usage.prune_tasks.active.", "usage_prune", submitted.TaskID, "running")
 	if recorder.Code != http.StatusOK || !bytes.Contains(recorder.Body.Bytes(), []byte(submitted.TaskID)) {
 		t.Fatalf("history with active task = %d: %s", recorder.Code, recorder.Body.String())
 	}
@@ -187,6 +195,10 @@ func TestUsagePruneTaskRejectsConcurrentSubmissionAndRemainsQueryable(t *testing
 	}
 	ctx, recorder = newStorageHistoryContext(http.MethodGet, "/v0/management/storage/history", nil)
 	handler.GetStorageHistory(ctx)
+	recent := checkTaskSummary(t, recorder, "usage.prune_tasks.recent.0.", "usage_prune", submitted.TaskID, "completed")
+	if recent.Get("progress.total").Int() != 12 || recent.Get("progress.processed").Int() != 12 {
+		t.Fatalf("cleanup progress = %s", recent.Raw)
+	}
 	if recorder.Code != http.StatusOK || !bytes.Contains(recorder.Body.Bytes(), []byte(submitted.TaskID)) || !bytes.Contains(recorder.Body.Bytes(), []byte(`"recent"`)) {
 		t.Fatalf("history with recent task = %d: %s", recorder.Code, recorder.Body.String())
 	}

@@ -1,0 +1,341 @@
+openapi: 3.0.3
+info:
+  title: CLIProxyAPI management tasks
+  version: 1.0.0
+  description: |
+    Add the configured management access prefix before /v0/management, if any.
+    Read task_summary from single-task responses. Existing task-specific fields remain available.
+    A 409 rejects the submission. Follow a returned active task with GET only.
+servers:
+  - url: /v0/management
+security:
+  - managementBearer: []
+  - managementKey: []
+paths:
+  /chatgpt-web/account-info/refresh-tasks:
+    post:
+      operationId: startAccountInfoRefresh
+      summary: Refresh account information
+      requestBody:
+        required: true
+        description: Maximum request size is 1 MiB. Names are deduplicated before the 500-target limit.
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [names]
+              properties:
+                names:
+                  type: array
+                  minItems: 1
+                  items: { type: string, minLength: 1 }
+                force: { type: boolean, default: false }
+      responses:
+        '202': { $ref: '#/components/responses/AccountTask' }
+        '400': { $ref: '#/components/responses/RequestError' }
+        '409':
+          description: Automatic refresh is disabled. No task was created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TaskRequestError' }
+              example:
+                code: account_info_auto_refresh_disabled
+                error: chatgpt web account info automatic refresh is disabled
+                message: Automatic account refresh is disabled.
+                retryable: false
+        '413': { $ref: '#/components/responses/RequestError' }
+        '429': { $ref: '#/components/responses/RequestError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/ManagementError' }
+  /chatgpt-web/account-info/refresh-tasks/{id}:
+    parameters:
+      - $ref: '#/components/parameters/AccountID'
+    get:
+      operationId: getAccountInfoRefresh
+      responses:
+        '200': { $ref: '#/components/responses/AccountTask' }
+        '404': { $ref: '#/components/responses/RequestError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/ManagementError' }
+    delete:
+      operationId: cancelAccountInfoRefresh
+      summary: Request cancellation and read the current snapshot
+      description: A canceling snapshot is still active. Query until terminal is true.
+      responses:
+        '200': { $ref: '#/components/responses/AccountTask' }
+        '404': { $ref: '#/components/responses/RequestError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/ManagementError' }
+  /proxy-pools/{name}/check-tasks:
+    parameters:
+      - $ref: '#/components/parameters/PoolName'
+    post:
+      operationId: startProxyPoolCheck
+      summary: Check bound nodes and sample unbound nodes
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sample: { type: integer, minimum: 1, maximum: 100, default: 10 }
+      responses:
+        '202': { $ref: '#/components/responses/ProxyTask' }
+        '400': { $ref: '#/components/responses/RequestError' }
+        '404': { $ref: '#/components/responses/RequestError' }
+        '409':
+          description: proxy_check_task_active. Follow the existing task in this pool.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActiveTaskConflict' }
+        '500': { $ref: '#/components/responses/RequestError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/ManagementError' }
+    get:
+      operationId: listProxyPoolChecks
+      responses:
+        '200':
+          description: Active and recent tasks for this pool, newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tasks]
+                properties:
+                  tasks:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/TaskEnvelope'
+                        - $ref: '#/components/schemas/LegacyProxyTask'
+        '404': { $ref: '#/components/responses/RequestError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/ManagementError' }
+  /proxy-pools/{name}/check-tasks/{task_id}:
+    parameters:
+      - $ref: '#/components/parameters/PoolName'
+      - $ref: '#/components/parameters/TaskID'
+    get:
+      operationId: getProxyPoolCheck
+      responses:
+        '200': { $ref: '#/components/responses/ProxyTask' }
+        '404': { $ref: '#/components/responses/RequestError' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/ManagementError' }
+  /usage/prune:
+    post:
+      operationId: startUsagePrune
+      summary: Apply time and size retention to usage records
+      requestBody:
+        description: Omitted values use server settings. At least one effective limit must be positive.
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                older_than_days: { type: integer, minimum: 0 }
+                max_storage_megabytes: { type: integer, format: int64, minimum: 0 }
+      responses:
+        '202': { $ref: '#/components/responses/PruneTask' }
+        '400': { $ref: '#/components/responses/RequestError' }
+        '409':
+          description: Follow usage_prune_in_progress. A restore conflict has no cleanup task to follow.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ActiveTaskConflict'
+                  - allOf:
+                      - $ref: '#/components/schemas/TaskRequestError'
+                      - type: object
+                        properties:
+                          code: { type: string, enum: [usage_restore_in_progress] }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/ManagementError' }
+  /usage/prune/{task_id}:
+    parameters:
+      - $ref: '#/components/parameters/TaskID'
+    get:
+      operationId: getUsagePrune
+      responses:
+        '200': { $ref: '#/components/responses/PruneTask' }
+        '404': { $ref: '#/components/responses/RequestError' }
+        default: { $ref: '#/components/responses/ManagementError' }
+  /storage/history:
+    get:
+      operationId: getUsagePruneHistory
+      summary: Read cleanup history from the storage snapshot
+      responses:
+        '200':
+          description: Only the task-related fields of the storage snapshot are described here.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [usage]
+                properties:
+                  usage:
+                    type: object
+                    required: [prune_tasks]
+                    properties:
+                      prune_tasks:
+                        type: object
+                        required: [recent]
+                        properties:
+                          active: { $ref: '#/components/schemas/PruneTask' }
+                          recent:
+                            type: array
+                            items: { $ref: '#/components/schemas/PruneTask' }
+        default: { $ref: '#/components/responses/ManagementError' }
+components:
+  securitySchemes:
+    managementBearer: { type: http, scheme: bearer }
+    managementKey: { type: apiKey, in: header, name: X-Management-Key }
+  parameters:
+    PoolName:
+      name: name
+      in: path
+      required: true
+      schema: { type: string, minLength: 1 }
+    AccountID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, minLength: 1 }
+    TaskID:
+      name: task_id
+      in: path
+      required: true
+      schema: { type: string, minLength: 1 }
+  responses:
+    AccountTask:
+      description: Current account refresh snapshot, possibly already terminal.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/TaskEnvelope'
+              - type: object
+                required: [id, state]
+                properties:
+                  id: { type: string }
+                  state: { type: string }
+                  results: { type: array, nullable: true, items: { type: object } }
+    ProxyTask:
+      description: Pool check snapshot with the original nested task.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/TaskEnvelope'
+              - type: object
+                required: [task]
+                properties:
+                  task: { $ref: '#/components/schemas/LegacyProxyTask' }
+    PruneTask:
+      description: Usage cleanup snapshot.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/PruneTask' }
+    RequestError:
+      description: The request failed. Check code before taking action.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/TaskRequestError' }
+    Unavailable:
+      description: Task service unavailable or server still starting.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, code]
+            properties:
+              error: { type: string }
+              code: { type: string }
+              message: { type: string }
+    ManagementError:
+      description: An error outside the task handler, such as a management access failure.
+  schemas:
+    TaskEnvelope:
+      type: object
+      required: [task_summary]
+      properties:
+        task_summary: { $ref: '#/components/schemas/TaskSummary' }
+    TaskSummary:
+      type: object
+      required: [kind, id, status, terminal, cancelable, progress, created_at]
+      properties:
+        kind: { type: string, enum: [account_info_refresh, proxy_pool_check, usage_prune] }
+        id: { type: string, minLength: 1 }
+        status:
+          type: string
+          enum: [queued, running, canceling, completed, completed_with_errors, failed, canceled]
+        terminal:
+          type: boolean
+          description: Stop polling when true. Inspect status before reporting success.
+        cancelable:
+          type: boolean
+          description: True only for queued or running account refresh tasks.
+        progress:
+          type: object
+          required: [processed, total]
+          properties:
+            processed: { type: integer, minimum: 0 }
+            total: { type: integer, minimum: 0, nullable: true, description: Null while unknown. }
+            succeeded: { type: integer, minimum: 0 }
+            partial: { type: integer, minimum: 0, description: Included in succeeded. }
+            failed: { type: integer, minimum: 0 }
+            canceled: { type: integer, minimum: 0 }
+        created_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time }
+        error: { $ref: '#/components/schemas/TaskError' }
+    TaskError:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, minLength: 1 }
+        message: { type: string, minLength: 1 }
+    TaskRequestError:
+      allOf:
+        - $ref: '#/components/schemas/TaskError'
+        - type: object
+          required: [error, retryable]
+          properties:
+            error: { type: string, description: Original legacy error string. }
+            retryable:
+              type: boolean
+              description: True only for pre-execution account_info_task_limit and proxy_check_task_capacity. Wait for capacity before a new submission. Never replay a conflict or an uncertain submission.
+    ActiveTaskConflict:
+      allOf:
+        - $ref: '#/components/schemas/TaskRequestError'
+        - $ref: '#/components/schemas/TaskEnvelope'
+        - type: object
+          required: [task_id, task]
+          properties:
+            code: { type: string, enum: [usage_prune_in_progress, proxy_check_task_active] }
+            task_id: { type: string, minLength: 1 }
+            task: { type: object, description: Original task snapshot. }
+    LegacyProxyTask:
+      type: object
+      required: [task_id, pool, status, completed, total]
+      properties:
+        task_id: { type: string }
+        pool: { type: string }
+        status: { type: string }
+        completed: { type: integer }
+        total: { type: integer }
+        error_code: { type: string }
+    PruneTask:
+      allOf:
+        - $ref: '#/components/schemas/TaskEnvelope'
+        - type: object
+          required: [task_id, status, processed, pruned, saved]
+          properties:
+            task_id: { type: string }
+            status: { type: string }
+            processed: { type: integer }
+            pruned: { type: integer }
+            saved: { type: boolean }
+            safe_error_code: { type: string }

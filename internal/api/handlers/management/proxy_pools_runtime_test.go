@@ -217,6 +217,10 @@ func TestProxyPoolCheckTaskReturnsAcceptedAndCanBePolled(t *testing.T) {
 		Task proxypool.CheckTask `json:"task"`
 	}
 	decodeProxyRuntimeResponse(t, created, &createResponse)
+	queued := checkTaskSummary(t, created, "", "proxy_pool_check", createResponse.Task.ID, "queued")
+	if queued.Get("progress.total").Raw != "null" {
+		t.Fatalf("queued total should be unknown: %s", queued.Raw)
+	}
 	if createResponse.Task.ID == "" {
 		t.Fatalf("created task = %+v", createResponse.Task)
 	}
@@ -232,6 +236,10 @@ func TestProxyPoolCheckTaskReturnsAcceptedAndCanBePolled(t *testing.T) {
 		}
 		decodeProxyRuntimeResponse(t, polled, &pollResponse)
 		if pollResponse.Task.Status == proxypool.CheckTaskStatusCompleted {
+			summary := checkTaskSummary(t, polled, "", "proxy_pool_check", createResponse.Task.ID, "completed")
+			if summary.Get("progress.processed").Int() != int64(pollResponse.Task.Completed) || summary.Get("progress.total").Int() != int64(pollResponse.Task.Total) {
+				t.Fatalf("proxy progress: %s", summary.Raw)
+			}
 			if pollResponse.Task.Completed != pollResponse.Task.Total || pollResponse.Task.Succeeded == 0 {
 				t.Fatalf("completed task = %+v", pollResponse.Task)
 			}
@@ -244,6 +252,7 @@ func TestProxyPoolCheckTaskReturnsAcceptedAndCanBePolled(t *testing.T) {
 	}
 
 	listed := performProxyRuntimeRequest(t, router, http.MethodGet, "/proxy-pools/runtime/check-tasks", "")
+	checkTaskSummary(t, listed, "tasks.0.", "proxy_pool_check", createResponse.Task.ID, "completed")
 	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), createResponse.Task.ID) {
 		t.Fatalf("list response = %d/%s", listed.Code, listed.Body.String())
 	}
@@ -278,6 +287,12 @@ func TestProxyPoolCheckTaskReturnsConflictForAnActivePoolTask(t *testing.T) {
 	}
 	close(release)
 	manager.Stop()
+	var submitted struct {
+		Task proxypool.CheckTask `json:"task"`
+	}
+	decodeProxyRuntimeResponse(t, created, &submitted)
+	checkTaskRequestError(t, conflict, 409, "proxy_check_task_active", submitted.Task.ID)
+	checkTaskSummary(t, conflict, "", "proxy_pool_check", submitted.Task.ID, "running")
 }
 
 func performProxyRuntimeRequest(t *testing.T, router http.Handler, method, path, body string) *httptest.ResponseRecorder {
