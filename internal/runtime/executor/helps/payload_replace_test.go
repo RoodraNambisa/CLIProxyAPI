@@ -114,3 +114,27 @@ func BenchmarkPayloadReplaceLarge(b *testing.B) {
 		})
 	}
 }
+
+func TestPayloadReplaceInteractionsInputShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name, role, body string
+		position         int
+	}{
+		{"plain", "user", `{"input":"NEW","system_instruction":"old"}`, 1},
+		{"single content", "user", `{"input":{"type":"text","text":"NEW"}}`, 1},
+		{"flat multimodal", "user", `{"input":[{"type":"image","data":"old"},{"type":"text","text":"NEW"},{"type":"text","text":"NEW"}]}`, 1},
+		{"flat counts once", "user", `{"input":[{"type":"text","text":"old"},{"type":"text","text":"old"}]}`, 2},
+		{"history", "user", `{"input":[{"type":"user_input","content":[{"type":"image","data":"old"}]},{"type":"model_output","content":[{"type":"text","text":"old"}]},{"type":"thought","content":[{"type":"text","text":"old"}]},{"type":"function_result","result":"old"},{"type":"function_call","arguments":{"text":"old"}},{"type":"user_input","content":[{"type":"text","text":"NEW"},{"type":"text","text":"old","thought":true},{"type":"audio","data":"old"}]},{"type":"user_input","content":"old"}]}`, 2},
+		{"system", "system", `{"input":"old","system_instruction":"NEW","previous_interaction_id":"old"}`, 1},
+		{"no developer", "developer", `{"input":"old","system_instruction":"old"}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := replacementFixture(config.PayloadReplaceTarget{Role: tc.role, Positions: []int{tc.position}}, config.PayloadReplacement{"old": "NEW"})
+			raw := []byte(strings.ReplaceAll(tc.body, "NEW", "old"))
+			got := ApplyPayloadConfigWithRoot(cfg, "alias", "interactions", "", raw, nil, "", "responses")
+			if string(got) != tc.body {
+				t.Fatalf("unexpected interaction: %s", got)
+			}
+		})
+	}
+}
