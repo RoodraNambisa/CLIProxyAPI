@@ -313,8 +313,16 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	}
 
 	// Add middleware
+	var serverRef *Server
 	engine.Use(logging.GinLogrusLogger())
 	engine.Use(logging.GinLogrusRecovery())
+	engine.Use(func(c *gin.Context) {
+		current := serverRef.currentConfig()
+		if current == nil {
+			current = cfg
+		}
+		middleware.CompressResponse(c, current.ResponseCompression)
+	})
 	for _, mw := range optionState.extraMiddleware {
 		engine.Use(mw)
 	}
@@ -323,7 +331,6 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	// Resolve logs directory relative to the configuration file directory.
 	var requestLogger logging.RequestLogger
 	var toggle func(bool)
-	var serverRef *Server
 	if !cfg.CommercialMode {
 		if optionState.requestLoggerFactory != nil {
 			requestLogger = optionState.requestLoggerFactory(cfg, configFilePath)
