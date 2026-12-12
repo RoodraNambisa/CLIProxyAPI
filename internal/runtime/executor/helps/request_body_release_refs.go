@@ -3,6 +3,7 @@ package helps
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
@@ -73,8 +74,23 @@ func SlimRequestBodyForTranslation(body []byte) []byte {
 		copied = true
 	}
 	var additionalTools []json.RawMessage
+	var reserved map[string]bool
 	for _, item := range gjson.GetBytes(body, "input").Array() {
 		kind := item.Get("type").Str
+		// Search aliases skip names used by earlier calls, even when those
+		// tools are no longer declared. Keep only distinct candidate names.
+		if kind == "function_call" || kind == "custom_tool_call" {
+			name := item.Get("name").Str
+			if item.Get("namespace").Str != "" || !searchAliasCandidate(name) || reserved[name] {
+				continue
+			}
+			if reserved == nil {
+				reserved = make(map[string]bool)
+			}
+			reserved[name] = true
+			additionalTools = append(additionalTools, json.RawMessage(`{"type":"`+kind+`","name":"`+name+`"}`))
+			continue
+		}
 		if kind != "additional_tools" && !(kind == "tool_search_output" && (item.Get("execution").Str == "" || item.Get("execution").Str == "client")) {
 			continue
 		}
@@ -98,6 +114,18 @@ func SlimRequestBodyForTranslation(body []byte) []byte {
 		return nil
 	}
 	return out
+}
+
+func searchAliasCandidate(name string) bool {
+	if name == "tool_search" {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(name, "tool_search_")
+	if !ok || suffix == "" || suffix[0] < '1' || suffix[0] > '9' {
+		return false
+	}
+	_, err := strconv.Atoi(suffix)
+	return err == nil
 }
 
 func slimRequestTools(tools gjson.Result) []byte {

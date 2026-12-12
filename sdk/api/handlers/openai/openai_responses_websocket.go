@@ -367,9 +367,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				toolCacheTurn.commit()
 			}
 			conversation.model = modelName
-			conversation.lastRequest = updatedLastRequest
-			conversation.lastResponseOutput = completedOutput
-			conversation.lastResponseID = toolCacheTurn.responseID
+			conversation.commitResponse(updatedLastRequest, completedOutput, toolCacheTurn.responseID)
 			conversations.trimHistory(conversation, responsesWebsocketHistoryBytesLimit)
 		}
 	}

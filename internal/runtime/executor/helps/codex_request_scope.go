@@ -18,6 +18,12 @@ type CodexRequestScope struct {
 }
 
 func SnapshotCodexRequestScope(payload []byte, headers ...http.Header) CodexRequestScope {
+	return snapshotCodexRequestScope(payload, true, headers...)
+}
+
+// Routing historically accepts a request ID as a thread fallback. Session
+// baselines must survive a new request ID on each turn.
+func snapshotCodexRequestScope(payload []byte, requestIDFallback bool, headers ...http.Header) CodexRequestScope {
 	metadata := gjson.GetBytes(payload, "client_metadata")
 	turn := codexRoutingTurnObject(metadata.Get("x-codex-turn-metadata"))
 	scope := CodexRequestScope{
@@ -28,7 +34,10 @@ func SnapshotCodexRequestScope(payload []byte, headers ...http.Header) CodexRequ
 	for _, header := range headers {
 		embedded := gjson.Parse(codexRoutingHeader(header, "X-Codex-Turn-Metadata"))
 		if scope.ThreadID == "" {
-			scope.ThreadID = firstCodexIdentityValue(codexRoutingHeader(header, "Thread-Id"), embedded.Get("thread_id").String(), codexRoutingHeader(header, "X-Client-Request-Id"))
+			scope.ThreadID = firstCodexIdentityValue(codexRoutingHeader(header, "Thread-Id"), embedded.Get("thread_id").String())
+			if scope.ThreadID == "" && requestIDFallback {
+				scope.ThreadID = firstCodexIdentityValue(codexRoutingHeader(header, "X-Client-Request-Id"))
+			}
 		}
 		if scope.SessionID == "" {
 			scope.SessionID = firstCodexIdentityValue(embedded.Get("session_id").String(), codexRoutingHeader(header, "Session-Id"), codexRoutingHeader(header, "session_id"))

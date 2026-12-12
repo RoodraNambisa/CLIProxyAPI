@@ -14,24 +14,29 @@ type CodexMessageText struct {
 	First, Commentary bool
 }
 
+// Never wait indefinitely for a phase on legacy streams. The budget is
+// shared across unresolved items and is released as each phase arrives.
+const maxPendingPhaseBytes = 64 << 10
+
 // CodexMessageStream is owned by one translation. Normal deltas stream immediately.
 // Only overlapping messages and deltas that precede their phase carry pending text.
 type CodexMessageStream struct {
-	byID     map[string]*codexMessage
-	byIndex  map[int64]*codexMessage
-	messages []*codexMessage
-	open     map[*codexMessage]struct{}
-	active   *codexMessage
-	queued   []*codexMessage
+	byID              map[string]*codexMessage
+	byIndex           map[int64]*codexMessage
+	messages          []*codexMessage
+	open              map[*codexMessage]struct{}
+	active            *codexMessage
+	queued            []*codexMessage
+	pendingPhaseBytes int
 }
 
 type codexMessage struct {
-	id                                       string
-	index                                    int64
-	known, commentary, started, done, queued bool
-	first                                    codexTextPart
-	extra                                    map[int64]*codexTextPart
-	pending                                  strings.Builder
+	id                                              string
+	index                                           int64
+	added, known, commentary, started, done, queued bool
+	first                                           codexTextPart
+	extra                                           map[int64]*codexTextPart
+	pending                                         strings.Builder
 }
 
 // Keep a fingerprint instead of retaining every token until the final snapshot.
@@ -124,10 +129,33 @@ func (s *CodexMessageStream) message(id string, index int64, added bool) *codexM
 	return m
 }
 
+func (s *CodexMessageStream) resolvePhase(m *codexMessage, phase string) {
+	if !m.known {
+		s.pendingPhaseBytes -= m.pending.Len()
+		m.known = true
+	}
+	if phase != "" && !m.started {
+		m.commentary = phase == "commentary"
+	}
+}
+
 func (s *CodexMessageStream) deliver(m *codexMessage, text string, emit func(CodexMessageText)) {
-	if !m.known || !m.commentary && s.active != nil && s.active != m {
+	if !m.known {
+		if len(text) <= maxPendingPhaseBytes-s.pendingPhaseBytes {
+			if text != "" && s.active == nil {
+				s.active = m
+			}
+			m.pending.WriteString(text)
+			s.pendingPhaseBytes += len(text)
+			return
+		}
+		// No phase was provided within the budget. Continue as ordinary
+		// text without losing the buffered prefix or splitting a delta.
+		s.resolvePhase(m, "")
+	}
+	if !m.commentary && s.active != nil && s.active != m {
 		m.pending.WriteString(text)
-		if m.known && !m.queued && m.pending.Len() > 0 {
+		if !m.queued && m.pending.Len() > 0 {
 			m.queued = true
 			s.queued = append(s.queued, m)
 		}
@@ -149,7 +177,7 @@ func (s *CodexMessageStream) deliver(m *codexMessage, text string, emit func(Cod
 }
 
 func (s *CodexMessageStream) closeMessage(m *codexMessage, emit func(CodexMessageText)) {
-	m.known = true
+	s.resolvePhase(m, "")
 	s.deliver(m, "", emit)
 	m.done = true
 	delete(s.open, m)
@@ -182,10 +210,7 @@ func (s *CodexMessageStream) text(m *codexMessage, index int64, value string, sn
 }
 
 func (s *CodexMessageStream) snapshot(m *codexMessage, item gjson.Result, emit func(CodexMessageText)) {
-	if phase := item.Get("phase").Str; phase != "" && !m.started {
-		m.commentary = phase == "commentary"
-	}
-	m.known = true
+	s.resolvePhase(m, item.Get("phase").Str)
 	content := item.Get("content")
 	if content.Type == gjson.String {
 		s.text(m, 0, content.Str, true, gjson.Result{}, emit)
@@ -267,12 +292,11 @@ func (s *CodexMessageStream) Observe(kind string, event gjson.Result, emit func(
 	if phase == "" {
 		phase = event.Get("phase").Str
 	}
-	if phase != "" && !m.started {
-		m.commentary = phase == "commentary"
-		m.known = true
-	}
-	if added || id == "" && index < 0 && m.id == "" && m.index < 0 {
-		m.known = true
+	// An added event establishes identity only. The provider can first
+	// disclose commentary on output_item.done or the terminal snapshot.
+	m.added = m.added || added
+	if phase != "" || !m.added && m.id == "" && m.index < 0 {
+		s.resolvePhase(m, phase)
 	}
 	if added {
 		s.deliver(m, "", emit)

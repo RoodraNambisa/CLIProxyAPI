@@ -91,7 +91,7 @@ func replacePayloadText(body []byte, protocol, root string, rule config.PayloadR
 
 func visitRoleText(source gjson.Result, protocol string, target config.PayloadReplaceTarget, visit func(gjson.Result)) {
 	var messages, system string
-	var responses, gemini bool
+	var responses, gemini, interactions bool
 	switch normalizeSourceProtocol(protocol) {
 	case "openai":
 		messages = "messages"
@@ -99,6 +99,8 @@ func visitRoleText(source gjson.Result, protocol string, target config.PayloadRe
 		messages, system = "messages", "system"
 	case "codex", "responses":
 		messages, system, responses = "input", "instructions", true
+	case "interactions":
+		messages, system, interactions = "input", "system_instruction", true
 	case "gemini", "antigravity":
 		messages, system, gemini = "contents", "systemInstruction", true
 		if !source.Get(system).Exists() {
@@ -151,7 +153,37 @@ func visitRoleText(source gjson.Result, protocol string, target config.PayloadRe
 		return
 	}
 	array := source.Get(messages)
-	if responses && array.Type == gjson.String && target.Role == "user" && selected() {
+	if interactions {
+		// A string, a Content object or a flat Content array is one user
+		// turn. In a Step array, only user_input advances the position.
+		if target.Role != "user" {
+			return
+		}
+		if array.IsObject() {
+			if array.Get("type").Str == "text" && !array.Get("thought").Bool() && selected() {
+				visit(array.Get("text"))
+			}
+			return
+		}
+		if array.IsArray() {
+			array.ForEach(func(_, item gjson.Result) bool {
+				switch item.Get("type").Str {
+				case "text":
+					if selected() {
+						collect(array)
+					}
+					return false
+				case "user_input":
+					if selected() {
+						collect(item.Get("content"))
+					}
+				}
+				return target.All || position < last
+			})
+			return
+		}
+	}
+	if (responses || interactions) && array.Type == gjson.String && target.Role == "user" && selected() {
 		visit(array)
 	}
 	if !array.IsArray() {

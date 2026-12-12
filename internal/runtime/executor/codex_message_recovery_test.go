@@ -10,12 +10,23 @@ import (
 )
 
 func TestCodexMessagePhasesAcrossTranslations(t *testing.T) {
+	t.Run("early", func(t *testing.T) { checkCodexMessagePhases(t, false) })
+	t.Run("late", func(t *testing.T) { checkCodexMessagePhases(t, true) })
+}
+
+func checkCodexMessagePhases(t *testing.T, late bool) {
+	t.Helper()
 	events := []string{
 		`{"type":"response.output_item.added","output_index":0,"item":{"type":"message","phase":"commentary","id":"a"}}`,
 		`{"type":"response.output_text.delta","item_id":"a","delta":"checking"}`,
 		`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"a","content":[{"type":"output_text","text":"checking"}]}}`,
 		`{"type":"response.output_item.done","output_index":1,"item":{"type":"message","phase":"final_answer","id":"b","content":[{"type":"output_text","text":"answer"}]}}`,
 		`{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"a","phase":"commentary","content":[{"type":"output_text","text":"checking"}]},{"type":"message","id":"b","content":[{"type":"output_text","text":"answer"}]},{"type":"message","id":"c","content":[{"type":"output_text","text":"end"}]}]}}`,
+	}
+	if late {
+		events[0] = `{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"a"}}`
+		events[1] = `{"type":"response.output_text.delta","item_id":"a","delta":"check"}`
+		events[2] = `{"type":"response.output_item.done","output_index":0,"item":{"type":"message","phase":"commentary","id":"a","content":[{"type":"output_text","text":"checking"}]}}`
 	}
 	var claudeState, geminiState any
 	var c, g strings.Builder

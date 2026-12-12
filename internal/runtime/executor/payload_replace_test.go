@@ -64,3 +64,30 @@ func TestPayloadReplaceBeforeCodexIdentitySync(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPayloadReplaceGeminiInteractionsWire(t *testing.T) {
+	models := []config.PayloadModelRule{{Name: "*", Protocol: "interactions"}}
+	cfg := &config.Config{}
+	cfg.Payload.Replace = []config.PayloadReplaceRule{
+		{Models: models, Target: config.PayloadReplaceTarget{Role: "system", All: true}, Replacements: []config.PayloadReplacement{{"before": "system"}}},
+		{Models: models, Target: config.PayloadReplaceTarget{Role: "user", All: true}, Replacements: []config.PayloadReplacement{{"before": "user"}}},
+		{Models: []config.PayloadModelRule{{Name: "*", Protocol: "interactions", FromProtocol: "responses"}}, Target: config.PayloadReplaceTarget{Role: "user", All: true}, Replacements: []config.PayloadReplacement{{"user": "translated"}}},
+	}
+	cfg.SanitizePayloadRules()
+	exec := NewGeminiInteractionsExecutor(cfg)
+	for _, tc := range []struct {
+		source          translator.Format
+		raw, path, want string
+	}{
+		{translator.FormatOpenAIResponse, `{"instructions":"before","input":"before"}`, "input.0.content.0.text", "translated"},
+		{translator.FormatInteractions, `{"system_instruction":"before","input":"before"}`, "input", "user"},
+	} {
+		for _, stream := range []bool{false, true} {
+			req := core.Request{Model: "fixture", Payload: []byte(tc.raw)}
+			out, err := exec.buildInteractionsBody(t.Context(), req, core.Options{SourceFormat: tc.source}, stream)
+			if err != nil || gjson.GetBytes(out, tc.path).Str != tc.want || gjson.GetBytes(out, "system_instruction").Str != "system" || string(req.Payload) != tc.raw {
+				t.Errorf("source=%s stream=%v got %s err=%v", tc.source, stream, out, err)
+			}
+		}
+	}
+}

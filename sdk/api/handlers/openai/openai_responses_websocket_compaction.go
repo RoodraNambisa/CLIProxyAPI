@@ -2,9 +2,11 @@ package openai
 
 import (
 	"strings"
+	"unsafe"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 const codexLocalCompactionSummaryPrefix = "Another language model started to solve this problem and produced a summary of its thinking process. You also have access to the state of the tools that were used by that language model. Use this to build on the work that has already been done and avoid duplicating work. Here is the summary produced by the other language model, use the information in this summary to assist with your own analysis:"
@@ -66,14 +68,7 @@ func dropConsumedWebsocketCompactionTriggers(previous, output gjson.Result) stri
 	for _, item := range output.Array() {
 		typ := item.Get("type").String()
 		if executor.IsLocalCompaction(item) {
-			// The local result summarizes the complete preceding transcript.
-			var declarations []string
-			for _, prior := range previous.Array() {
-				if prior.Get("type").Str == "additional_tools" {
-					declarations = append(declarations, prior.Raw)
-				}
-			}
-			return "[" + strings.Join(declarations, ",") + "]"
+			return localCompactionDeclarations(previous)
 		}
 		if typ == "compaction" || typ == "compaction_summary" {
 			compacted = true
@@ -100,4 +95,35 @@ func dropConsumedWebsocketCompactionTriggers(previous, output gjson.Result) stri
 	}
 	retained.WriteByte(']')
 	return retained.String()
+}
+
+func localCompactionDeclarations(input gjson.Result) string {
+	var declarations []string
+	input.ForEach(func(_, item gjson.Result) bool {
+		if item.Get("type").Str == "additional_tools" {
+			declarations = append(declarations, item.Raw)
+		}
+		return true
+	})
+	return "[" + strings.Join(declarations, ",") + "]"
+}
+
+// Commit only successful responses. Detach the compact history before the
+// socket's byte budget is evaluated, even if the next turn never arrives.
+func (state *responsesWebsocketConversation) commitResponse(request, output []byte, responseID string) {
+	if strings.HasPrefix(responseID, executor.LocalCompactionResponsePrefix) && executor.IsLocalCompaction(gjson.GetBytes(output, "0")) {
+		// Borrow the transcript for this scan only. Building a new envelope
+		// avoids keeping a large backing array after removing the old input.
+		root := gjson.Parse(unsafe.String(unsafe.SliceData(request), len(request)))
+		kept := []byte(`{}`)
+		for _, path := range []string{"model", "instructions", "client_metadata.cpa_session_instructions"} {
+			if value := root.Get(path); value.Exists() {
+				kept, _ = sjson.SetRawBytes(kept, path, []byte(value.Raw))
+			}
+		}
+		request, _ = sjson.SetRawBytes(kept, "input", []byte(localCompactionDeclarations(root.Get("input"))))
+	}
+	state.lastRequest = request
+	state.lastResponseOutput = output
+	state.lastResponseID = responseID
 }

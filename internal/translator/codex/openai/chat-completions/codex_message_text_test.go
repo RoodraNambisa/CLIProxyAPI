@@ -24,6 +24,16 @@ func TestCodexChatMessageRecovery(t *testing.T) {
 	}{
 		{"overlap and duplicate", []string{a, b, da, db, da, fb, fa, fa, done, done}, "A中文\n\nB!", ""},
 		{"late phase", []string{`{"type":"response.output_text.delta","item_id":"c","delta":"ch"}`, comment, comment, final}, "B!", "check"},
+		{"phase on done after added", []string{
+			`{"type":"response.output_item.added","output_index":0,"item":{"id":"c","type":"message","content":[]}}`,
+			`{"type":"response.output_text.delta","item_id":"c","delta":"ch"}`,
+			`{"type":"response.output_text.done","item_id":"c","text":"check"}`,
+			comment, final,
+		}, "B!", "check"},
+		{"phase on terminal", []string{
+			`{"type":"response.output_item.added","output_index":0,"item":{"id":"c","type":"message"}}`,
+			`{"type":"response.output_text.delta","item_id":"c","delta":"ch"}`, final,
+		}, "B!", "check"},
 		{"completion only", []string{final}, "B!", "check"},
 		{"mixed keys", []string{a, `{"type":"response.output_text.delta","delta":"A"}`, fa, b, db, fb, done}, "A中文\n\nB!", ""},
 		{"part fallback", []string{a, da, `{"type":"response.output_text.done","item_id":"a","text":"A中"}`, fa, done}, "A中文", ""},
