@@ -40,6 +40,9 @@ func TestModelSuffixStateWritesAndRecovery(t *testing.T) {
 	if registry.GetGlobalRegistry().GetModelCount("suffix-state-model") != 0 {
 		t.Fatal("suffix quota did not suspend the registered base model")
 	}
+	if !preserveInFlightCooldown(state, current.RuntimeInstanceID(), time.Now()) {
+		t.Fatal("an in-flight completion would clear a fixed cooldown")
+	}
 	manager.MarkResult(t.Context(), Result{AuthID: auth.ID, Provider: "codex", Model: "suffix-state-model(max)", Success: true})
 	current, _ = manager.GetByID(auth.ID)
 	if !modelStateIsClean(current.ModelStates["suffix-state-model"]) || current.Unavailable {

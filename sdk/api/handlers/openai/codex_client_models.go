@@ -128,6 +128,11 @@ func buildCodexClientModels(models []map[string]any, providersForModel codexClie
 		// A public alias may itself be another model's built-in slug. Select
 		// capabilities by the upstream name but keep the public routing key.
 		native := codexClientNativeRoute(id, providersForModel)
+		// The exported catalog helper has no provider callback. An explicitly
+		// compatible route must still not inherit native Codex capabilities.
+		if info != nil && info.Type == "openai-compatibility" {
+			native = false
+		}
 		templateID := id
 		if info != nil && info.UpstreamID != "" {
 			templateID = thinking.ParseSuffix(info.UpstreamID).ModelName
