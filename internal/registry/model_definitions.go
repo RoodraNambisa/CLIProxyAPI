@@ -16,6 +16,7 @@ const (
 
 // staticModelsJSON mirrors the top-level structure of models.json.
 type staticModelsJSON struct {
+	GoogleUltra []*ModelInfo `json:"google-ultra"`
 	Claude      []*ModelInfo `json:"claude"`
 	Gemini      []*ModelInfo `json:"gemini"`
 	Vertex      []*ModelInfo `json:"vertex"`
@@ -248,6 +249,8 @@ func GetStaticModelDefinitionsByChannel(channel string) []*ModelInfo {
 	switch key {
 	case "claude":
 		return GetClaudeModels()
+	case "google-ultra":
+		return GetGoogleUltraModels()
 	case "gemini", "gemini-interactions":
 		return GetGeminiModels()
 	case "vertex":
@@ -284,6 +287,7 @@ func LookupStaticModelInfo(modelID string) *ModelInfo {
 		data.Kimi,
 		data.Antigravity,
 		data.XAI,
+		data.ultraModels(),
 	}
 	for _, models := range allModels {
 		for _, m := range models {

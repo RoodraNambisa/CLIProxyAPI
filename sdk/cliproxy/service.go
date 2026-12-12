@@ -26,6 +26,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	internalcodex "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/googleultra"
 	xaiauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/xai"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexcookie"
@@ -4688,6 +4689,8 @@ func (s *Service) ensureExecutorsForAuthWithMode(a *coreauth.Auth, forceReplace 
 	switch strings.ToLower(a.Provider) {
 	case "gemini":
 		s.coreManager.RegisterExecutor(executor.NewGeminiExecutor(cfg))
+	case "google-ultra":
+		s.coreManager.RegisterExecutor(executor.NewGoogleUltraExecutor(cfg))
 	case "gemini-interactions":
 		s.coreManager.RegisterExecutor(executor.NewGeminiInteractionsExecutor(cfg))
 	case "vertex":
@@ -5681,6 +5684,12 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 			}
 		}
 		models = applyExcludedModels(models, excluded)
+	case "google-ultra":
+		if !googleultra.IsConfigured(s.currentConfig()) {
+			GlobalModelRegistry().UnregisterClient(a.ID)
+			return
+		}
+		models = applyExcludedModels(registry.GetGoogleUltraModels(), excluded)
 	case "gemini-interactions":
 		models = registry.GetGeminiModels()
 		if entry := s.resolveConfigInteractionsKey(a); entry != nil {

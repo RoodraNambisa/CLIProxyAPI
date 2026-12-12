@@ -220,7 +220,7 @@ func mergeObservedUsageDetail(current, next usage.Detail, reasoningSeparate bool
 
 func reportsReasoningSeparately(provider string) bool {
 	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "aistudio", "antigravity", "gemini", "gemini-interactions", "vertex":
+	case "aistudio", "antigravity", "gemini", "gemini-interactions", "google-ultra", "vertex":
 		return true
 	default:
 		return false

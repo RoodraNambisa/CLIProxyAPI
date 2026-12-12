@@ -260,6 +260,7 @@ func detectChangedProviders(oldData, newData *staticModelsJSON) []string {
 
 	sections := []section{
 		{"claude", oldData.Claude, newData.Claude},
+		{"google-ultra", oldData.ultraModels(), newData.ultraModels()},
 		{"gemini", oldData.Gemini, newData.Gemini},
 		{"gemini-interactions", oldData.Gemini, newData.Gemini},
 		{"vertex", oldData.Vertex, newData.Vertex},
@@ -393,6 +394,11 @@ func validateModelsCatalog(data *staticModelsJSON) error {
 		{name: "xai", models: data.XAI},
 	}
 
+	if len(data.GoogleUltra) > 0 {
+		if err := validateModelSection("google-ultra", data.GoogleUltra); err != nil {
+			return err
+		}
+	}
 	for _, section := range requiredSections {
 		if err := validateModelSection(section.name, section.models); err != nil {
 			return err

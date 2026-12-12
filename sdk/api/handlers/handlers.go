@@ -230,7 +230,7 @@ func adjustExecutionProvidersForEntryProtocol(entryProtocol string, providers []
 	case constant.OpenAI, constant.OpenaiResponse, constant.Claude, constant.Gemini:
 		return providers
 	default:
-		return excludeExecutionProvider(providers, constant.GeminiInteractions)
+		return excludeExecutionProvider(excludeExecutionProvider(providers, constant.GoogleUltra), constant.GeminiInteractions)
 	}
 }
 
