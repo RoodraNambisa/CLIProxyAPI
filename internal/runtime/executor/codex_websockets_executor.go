@@ -64,6 +64,7 @@ var globalCodexWebsocketSessionStore = &codexWebsocketSessionStore{
 }
 
 type codexWebsocketSession struct {
+	instructionChain helps.CodexInstructionChain
 	timeContextRoute proxyregion.Route
 	sessionID        string
 
@@ -308,6 +309,10 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	}
 
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	body, instructionTurn, err := helps.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, true)
+	if err != nil {
+		return resp, err
+	}
 	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
@@ -334,6 +339,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		return resp, err
 	}
 	body = searchReplay.Restore(body)
+	if err = instructionTurn.CheckFinal(body); err != nil {
+		return resp, err
+	}
 	body = helps.FilterCodexInclude(body, baseURL)
 	body = helps.NormalizeCodexToolArguments(body)
 	body = helps.NormalizeCodexToolSelection(body)
@@ -436,7 +444,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		URL:       wsURL,
 		Method:    "WEBSOCKET",
 		Headers:   wsHeaders.Clone(),
-		Body:      wsReqBody,
+		Body:      instructionTurn.LogBody(wsReqBody),
 		Provider:  e.Identifier(),
 		AuthID:    authID,
 		AuthLabel: authLabel,
@@ -467,8 +475,19 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		helps.RecordAPIWebsocketError(ctx, e.cfg, "dial", errDial)
 		return resp, errDial
 	}
+	var instructionChain *helps.CodexInstructionChain
+	if sess != nil {
+		instructionChain = &sess.instructionChain
+	}
+	if err = instructionTurn.Bind(instructionChain, conn); err != nil {
+		if sess == nil {
+			_ = conn.Close()
+		}
+
+		return resp, err
+	}
 	wsReqBody = helps.ApplyCodexTimeContext(ctx, e.regions, auth, e.websocketTimeRoute(sess, conn, auth, httpURL), wsReqBody, preparedIdentity.TimeContext, false)
-	wsReqLog.Body = wsReqBody
+	wsReqLog.Body = instructionTurn.LogBody(wsReqBody)
 	helps.RecordAPIWebsocketRequest(ctx, e.cfg, wsReqLog)
 	recordAPIWebsocketHandshake(ctx, e.cfg, respHS)
 	var upstreamHeaders http.Header
@@ -532,7 +551,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 					URL:       wsURL,
 					Method:    "WEBSOCKET",
 					Headers:   wsHeaders.Clone(),
-					Body:      wsReqBodyRetry,
+					Body:      instructionTurn.LogBody(wsReqBodyRetry),
 					Provider:  e.Identifier(),
 					AuthID:    authID,
 					AuthLabel: authLabel,
@@ -648,6 +667,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		payload = normalizedPayload
 
 		eventType := gjson.GetBytes(payload, "type").String()
+		if eventType == "response.created" {
+			instructionTurn.Observe(instructionChain, conn, payload)
+		}
 		if !streamEstablished && eventType != "" && eventType != "error" {
 			if !guard.Enforces() {
 				helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
@@ -671,6 +693,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 				out = helps.EnsureResponsesUsageDetails(out)
 			}
 			if ctx.Err() == nil && isCodexSuccessfulCompletion(payload) {
+				instructionTurn.Observe(instructionChain, conn, payload)
 				sess.commitMultiAgentResponseForConn(conn, multiAgentResponse)
 				searchReplay.Observe(ctx, payload)
 				helps.CacheCodexReasoningReplayFromCompleted(replayScope, payload, ctx)
@@ -726,6 +749,10 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	payloadConfigSource := body
 	body = helps.DefaultCodexParallelToolCalls(body)
+	body, instructionTurn, err := helps.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, true)
+	if err != nil {
+		return nil, err
+	}
 	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
@@ -747,6 +774,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		return nil, err
 	}
 	body = searchReplay.Restore(body)
+	if err = instructionTurn.CheckFinal(body); err != nil {
+		return nil, err
+	}
 	body = helps.FilterCodexInclude(body, baseURL)
 	body = helps.NormalizeCodexToolArguments(body)
 	body = helps.NormalizeCodexToolSelection(body)
@@ -864,7 +894,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		URL:       wsURL,
 		Method:    "WEBSOCKET",
 		Headers:   wsHeaders.Clone(),
-		Body:      wsReqBody,
+		Body:      instructionTurn.LogBody(wsReqBody),
 		Provider:  e.Identifier(),
 		AuthID:    authID,
 		AuthLabel: authLabel,
@@ -904,8 +934,22 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		cleanupBodies()
 		return nil, errDial
 	}
+	var instructionChain *helps.CodexInstructionChain
+	if sess != nil {
+		instructionChain = &sess.instructionChain
+	}
+	if err = instructionTurn.Bind(instructionChain, conn); err != nil {
+		if sess == nil {
+			_ = conn.Close()
+		}
+		if sess != nil {
+			sess.reqMu.Unlock()
+		}
+		cleanupBodies()
+		return nil, err
+	}
 	wsReqBody = helps.ApplyCodexTimeContext(ctx, e.regions, auth, e.websocketTimeRoute(sess, conn, auth, httpURL), wsReqBody, preparedIdentity.TimeContext, false)
-	wsReqLog.Body = wsReqBody
+	wsReqLog.Body = instructionTurn.LogBody(wsReqBody)
 	helps.RecordAPIWebsocketRequest(ctx, e.cfg, wsReqLog)
 	recordAPIWebsocketHandshake(ctx, e.cfg, respHS)
 	if respHS != nil {
@@ -971,7 +1015,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				URL:       wsURL,
 				Method:    "WEBSOCKET",
 				Headers:   wsHeaders.Clone(),
-				Body:      wsReqBodyRetry,
+				Body:      instructionTurn.LogBody(wsReqBodyRetry),
 				Provider:  e.Identifier(),
 				AuthID:    authID,
 				AuthLabel: authLabel,
@@ -1233,10 +1277,14 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			}
 			helps.AppendAPIWebsocketResponse(ctx, e.cfg, payload)
 			payload = normalizedPayload
+
 			searchReplay.Observe(ctx, payload)
 			replayOutput.Observe(payload)
 
 			eventType := gjson.GetBytes(payload, "type").String()
+			if eventType == "response.created" {
+				instructionTurn.Observe(instructionChain, conn, payload)
+			}
 			if !streamEstablished && eventType != "" && eventType != "error" {
 				helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
 				streamEstablished = true
@@ -1269,6 +1317,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			}
 			if isCodexSuccessfulCompletion(payload) || helps.IsCodexPartialResponse(payload) {
 				if ctx.Err() == nil && isCodexSuccessfulCompletion(payload) {
+					instructionTurn.Observe(instructionChain, conn, payload)
 					sess.commitMultiAgentResponseForConn(conn, multiAgentResponse)
 				}
 				reporter.EnsurePublished(ctx)

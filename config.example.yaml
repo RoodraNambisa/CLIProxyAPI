@@ -1049,6 +1049,9 @@ xai:
 # Optional capabilities for Codex clients. Explicit tools remain usable.
 # client:
 #   codex:
+#     disable-session-instructions: false # Accept explicit client_metadata.cpa_session_instructions start/reuse.
+#     # Requires an authenticated caller and Session-Id, Session_id or X-Session-Id.
+#     # Baselines are scoped to the caller, session, credential and model (24h, 512 entries, 32 KiB each).
 #     enable-apply-patch: false # Advertise freeform editing on supported text routes.
 #     enable-tool-search: false # Advertise client tool search on supported text routes.
 #     web-search-result-cache:

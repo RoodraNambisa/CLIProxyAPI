@@ -992,6 +992,10 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	}
 
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	body, instructionTurn, err := helps.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, false)
+	if err != nil {
+		return resp, err
+	}
 	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
@@ -1018,6 +1022,9 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		return resp, err
 	}
 	body = searchReplay.Restore(body)
+	if err = instructionTurn.CheckFinal(body); err != nil {
+		return resp, err
+	}
 	body = helps.FilterCodexInclude(body, baseURL)
 	body = helps.NormalizeCodexToolArguments(body)
 	body = helps.NormalizeCodexToolSelection(body)
@@ -1064,7 +1071,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		URL:       url,
 		Method:    http.MethodPost,
 		Headers:   httpReq.Header.Clone(),
-		Body:      upstreamBody,
+		Body:      instructionTurn.LogBody(upstreamBody),
 		Provider:  e.Identifier(),
 		AuthID:    authID,
 		AuthLabel: authLabel,
@@ -1250,6 +1257,10 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	}
 
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	body, instructionTurn, err := helps.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, false)
+	if err != nil {
+		return resp, err
+	}
 	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
@@ -1266,6 +1277,9 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	body = helps.SanitizeCodexInputItemIDs(body)
 	body = helps.SanitizeCodexReasoningEncryptedContent(ctx, "codex executor", body, helps.APIKeyModelIsCompat(req))
 	body = searchReplay.Restore(body)
+	if err = instructionTurn.CheckFinal(body); err != nil {
+		return resp, err
+	}
 	body = helps.FilterCodexInclude(body, baseURL)
 	body = helps.NormalizeCodexToolArguments(body)
 	body = helps.NormalizeCodexToolSelection(body)
@@ -1306,7 +1320,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 		URL:       url,
 		Method:    http.MethodPost,
 		Headers:   httpReq.Header.Clone(),
-		Body:      upstreamBody,
+		Body:      instructionTurn.LogBody(upstreamBody),
 		Provider:  e.Identifier(),
 		AuthID:    authID,
 		AuthLabel: authLabel,
@@ -1411,6 +1425,10 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	}
 
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	body, instructionTurn, err := helps.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, false)
+	if err != nil {
+		return nil, err
+	}
 	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
 	if opts.Alt != "responses/compact" {
 		body = searchReplay.RequestResults(body)
@@ -1437,6 +1455,9 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 		return nil, err
 	}
 	body = searchReplay.Restore(body)
+	if err = instructionTurn.CheckFinal(body); err != nil {
+		return nil, err
+	}
 	body = helps.FilterCodexInclude(body, baseURL)
 	body = helps.NormalizeCodexToolArguments(body)
 	body = helps.NormalizeCodexToolSelection(body)
@@ -1487,7 +1508,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 		URL:       url,
 		Method:    http.MethodPost,
 		Headers:   httpReq.Header.Clone(),
-		Body:      upstreamBody,
+		Body:      instructionTurn.LogBody(upstreamBody),
 		Provider:  e.Identifier(),
 		AuthID:    authID,
 		AuthLabel: authLabel,

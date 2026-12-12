@@ -10,9 +10,10 @@ type ClientConfig struct {
 }
 
 type CodexClientConfig struct {
-	EnableApplyPatch     bool                       `yaml:"enable-apply-patch" json:"enable-apply-patch"`
-	EnableToolSearch     bool                       `yaml:"enable-tool-search" json:"enable-tool-search"`
-	WebSearchResultCache WebSearchResultCacheConfig `yaml:"web-search-result-cache" json:"web-search-result-cache"`
+	DisableSessionInstructions bool                       `yaml:"disable-session-instructions" json:"disable-session-instructions"`
+	EnableApplyPatch           bool                       `yaml:"enable-apply-patch" json:"enable-apply-patch"`
+	EnableToolSearch           bool                       `yaml:"enable-tool-search" json:"enable-tool-search"`
+	WebSearchResultCache       WebSearchResultCacheConfig `yaml:"web-search-result-cache" json:"web-search-result-cache"`
 }
 
 type WebSearchResultCacheConfig struct {
