@@ -1,0 +1,237 @@
+package openai
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+)
+
+// One handler goroutine owns the queue, routing binding and downstream writes.
+// Ordinary creates still use the full request dispatcher, one admission per turn.
+type responsesSocket struct {
+	input                           <-chan responsesWebsocketRequestMessage
+	pending                         []responsesWebsocketRequestMessage
+	pendingBytes                    int
+	steering                        bool
+	access                          *access.Manager
+	turn                            *core.WebsocketTurn
+	bound                           core.WebsocketBinding
+	scope, model, activeID, waiting string
+}
+
+func (s *responsesSocket) next(ctx context.Context) (message responsesWebsocketRequestMessage) {
+	if len(s.pending) > 0 {
+		message = s.pending[0]
+		s.pending[0] = responsesWebsocketRequestMessage{}
+		s.pending = s.pending[1:]
+		s.pendingBytes -= len(message.payload)
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case message = <-s.input:
+	}
+	return
+}
+
+func (s *responsesSocket) authorize(c *gin.Context) error {
+	if s.access == nil {
+		return nil
+	}
+	request := c.Request.Clone(c.Request.Context())
+	result, err := s.access.Authenticate(request.Context(), request)
+	if err != nil {
+		return errors.New("websocket authentication failed")
+	}
+	if result == nil && c.GetString("apiKey") == "" {
+		return nil
+	}
+	metadata, _ := c.Get("accessMetadata")
+	original, _ := metadata.(map[string]string)
+	if result == nil || result.Principal != c.GetString("apiKey") || result.Provider != c.GetString("accessProvider") || !maps.Equal(original, result.Metadata) {
+		return errors.New("websocket authentication changed; reconnect")
+	}
+	return nil
+}
+
+func (s *responsesSocket) validateBinding(c *gin.Context, h *OpenAIResponsesAPIHandler, model, scope string) error {
+	if s.bound.AuthID == "" {
+		return nil
+	}
+	if s.scope != scope || model != "" && thinking.ParseSuffix(model).ModelName != thinking.ParseSuffix(s.model).ModelName {
+		return errors.New("a steering websocket cannot change model or conversation")
+	}
+	if cfg := h.ConfigSnapshot(); cfg == nil || !cfg.CodexResponseSteering {
+		return errors.New("response steering is disabled; reconnect")
+	}
+	ctx := context.WithValue(c.Request.Context(), "gin", c)
+	if err := h.AuthManager.AuthorizeWebsocketControl(ctx, s.bound, false); err != nil {
+		return err
+	}
+	a, ok := h.AuthManager.GetByID(s.bound.AuthID)
+	if !ok || !websocketUpstreamSupportsIncrementalInput(a.Attributes, a.Metadata) || !h.AuthManager.AuthSupportsRouteModel(a, s.model) {
+		return core.NewUpstreamWebsocketReplayRequiredError()
+	}
+	return nil
+}
+
+func (s *responsesSocket) finish(scope, model string) {
+	binding, waiting := s.turn.Binding()
+	if s.turn.Steering && binding.AuthID != "" {
+		s.bound, s.scope, s.model, s.waiting = binding, scope, model, waiting
+	}
+	s.activeID = ""
+	s.turn = nil
+}
+
+func websocketControlError(writer *responsesWebsocketWriter, payload []byte, status int, err error) error {
+	if coded, ok := err.(interface{ StatusCode() int }); ok && coded.StatusCode() >= 400 {
+		status = coded.StatusCode()
+	}
+	raw, buildErr := buildResponsesWebsocketErrorPayload(&interfaces.ErrorMessage{StatusCode: status, Error: err})
+	if buildErr != nil {
+		return buildErr
+	}
+	if event := gjson.GetBytes(payload, "event_id"); event.Type == gjson.String && len(event.Str) <= 1024 {
+		raw, _ = sjson.SetBytes(raw, "event_id", event.Str)
+	}
+	// A rejected control does not end the response currently being generated.
+	return writeResponsesWebsocketPayload(writer, nil, raw, time.Now())
+}
+
+// While the response is active, bounded pipelining leaves control frames
+// reachable even if the peer has already queued the next explicit create.
+func (s *responsesSocket) handle(c *gin.Context, h *OpenAIResponsesAPIHandler, writer *responsesWebsocketWriter, message responsesWebsocketRequestMessage, completed bool) (localInterrupt bool, err error) {
+	raw := message.payload
+	reject := func(status int, err error) (bool, error) {
+		return false, websocketControlError(writer, raw, status, err)
+	}
+	if !gjson.ValidBytes(raw) {
+		return reject(400, errors.New("invalid websocket request JSON"))
+	}
+	kind := gjson.GetBytes(raw, "type").Str
+	switch {
+	case kind == wsRequestTypeCreate || kind == wsRequestTypeAppend || completed && kind == "response.steer" && s.steering:
+		if len(s.pending) >= 16 || len(raw) > responsesWebsocketHistoryBytesLimit-s.pendingBytes {
+			return reject(429, errors.New("too many queued websocket requests"))
+		}
+		s.pending = append(s.pending, message)
+		s.pendingBytes += len(raw)
+		return false, nil
+	case kind == "response.steer" || kind == "response.interrupt":
+	default:
+		return reject(400, errors.New("unsupported websocket control"))
+	}
+	if err = s.authorize(c); err != nil {
+		return reject(401, err)
+	}
+	if model := gjson.GetBytes(raw, "model").Str; model != "" && thinking.ParseSuffix(model).ModelName != thinking.ParseSuffix(s.model).ModelName {
+		return reject(400, errors.New("control cannot change model"))
+	}
+	key := "response_id"
+	if kind == "response.steer" {
+		key = "previous_response_id"
+	}
+	if id := gjson.GetBytes(raw, key); id.Type != gjson.String || id.Str == "" || id.Str != s.activeID {
+		return reject(400, core.ErrNoActiveResponse)
+	}
+	binding, _ := s.turn.Binding()
+	if binding.AuthID == "" {
+		if kind == "response.interrupt" {
+			return true, nil
+		}
+		return reject(400, errors.New("steering requires an active Codex websocket"))
+	}
+	ctx := context.WithValue(c.Request.Context(), "gin", c)
+	if denied := h.ValidateProviderAccess(ctx, "codex"); denied != nil {
+		return reject(denied.StatusCode, denied.Error)
+	}
+	err = s.turn.Submit(raw, func(binding core.WebsocketBinding, steer bool) error {
+		return h.AuthManager.AuthorizeWebsocketControl(ctx, binding, steer)
+	})
+	if err != nil {
+		if errors.Is(err, core.ErrControlWrite) {
+			return false, err
+		}
+		return reject(400, err)
+	}
+	return false, nil
+}
+
+func (s *responsesSocket) localInterrupt(writer *responsesWebsocketWriter, indexed map[int64][]byte, fallback [][]byte) error {
+	raw := []byte(`{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"interrupted"}}}`)
+	raw, _ = sjson.SetBytes(raw, "response.id", s.activeID)
+	raw, _ = sjson.SetRawBytes(raw, "response.output", responseCompletedOutputFromPayloadWithFallback(nil, indexed, fallback))
+	return writeResponsesWebsocketTerminalPayload(writer, nil, raw, time.Now())
+}
+
+// For an idle control the dispatcher must verify the original binding first.
+// The executor sends the untouched control instead of the routing envelope.
+func (s *responsesSocket) idleRequest(raw []byte) ([]byte, error) {
+	id := gjson.GetBytes(raw, "previous_response_id")
+	if !s.steering || s.bound.AuthID == "" || id.Type != gjson.String || strings.TrimSpace(id.Str) == "" || s.waiting != "" {
+		return nil, errors.New("response.steer requires an established Codex websocket and previous_response_id")
+	}
+	request := []byte(`{"type":"response.create","input":[]}`)
+	request, _ = sjson.SetBytes(request, "model", s.model)
+	request, _ = sjson.SetBytes(request, "previous_response_id", id.Str)
+	return request, nil
+}
+
+// prepare validates connection ownership before selecting or mutating any
+// conversation history. Idle controls only use a create envelope for routing.
+func (s *responsesSocket) prepare(c *gin.Context, h *OpenAIResponsesAPIHandler, conversations *responsesWebsocketConversations, payload []byte) (request, initialSteer []byte, err error) {
+	if !gjson.ValidBytes(payload) {
+		return nil, nil, errors.New("invalid websocket request JSON")
+	}
+	kind := gjson.GetBytes(payload, "type").Str
+	if kind == "response.interrupt" {
+		return nil, nil, core.ErrNoActiveResponse
+	}
+	if s.bound.AuthID != "" {
+		scope := conversations.requestScope(payload, c.Request.Header)
+		if err = s.validateBinding(c, h, gjson.GetBytes(payload, "model").Str, scope.Key()); err != nil {
+			return nil, nil, err
+		}
+		if s.waiting != "" && gjson.GetBytes(payload, "previous_response_id").Str != s.waiting {
+			return nil, nil, errors.New("continue the response waiting for required input")
+		}
+	}
+	if kind == "response.steer" {
+		request, err = s.idleRequest(payload)
+		return request, payload, err
+	}
+	return payload, nil, nil
+}
+
+func (s *responsesSocket) normalize(payload []byte, conversation *responsesWebsocketConversation, incremental bool) ([]byte, []byte, *interfaces.ErrorMessage) {
+	if s.bound.AuthID != "" {
+		if !incremental {
+			return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: core.NewUpstreamWebsocketReplayRequiredError()}
+		}
+		if gjson.GetBytes(payload, "previous_response_id").Str == "" {
+			switch gjson.GetBytes(payload, "type").Str {
+			case wsRequestTypeCreate:
+				// A standalone create must never replay a steered transcript.
+				return normalizeResponseCreateRequest(payload)
+			case wsRequestTypeAppend:
+				if conversation.lastResponseID == "" {
+					return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: core.NewUpstreamWebsocketReplayRequiredError()}
+				}
+				payload, _ = sjson.SetBytes(payload, "previous_response_id", conversation.lastResponseID)
+			}
+		}
+	}
+	return normalizeResponsesWebsocketRequestWithContext(payload, conversation.lastRequest, conversation.lastResponseOutput, conversation.lastResponseID, incremental)
+}

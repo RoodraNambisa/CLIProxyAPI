@@ -38,7 +38,6 @@ const (
 	wsEventTypeDone       = "response.done"
 	wsEventTypeFailed     = "response.failed"
 	wsEventTypeIncomplete = "response.incomplete"
-	wsDoneMarker          = "[DONE]"
 	wsTurnStateHeader     = "x-codex-turn-state"
 	wsTimelineBodyKey     = "WEBSOCKET_TIMELINE_OVERRIDE"
 )
@@ -62,10 +61,14 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	writer := newResponsesWebsocketWriter(conn)
 	readCtx, stopReading := context.WithCancelCause(c.Request.Context())
 	c.Request = c.Request.WithContext(readCtx)
-	stopCloseOnCancel := context.AfterFunc(readCtx, func() { _ = writer.Close() })
+	stopCloseOnCancel := context.AfterFunc(readCtx, func() { _ = writer.abort() })
 	defer stopCloseOnCancel()
 	incoming, readerDone := readResponsesWebsocketRequests(readCtx, stopReading, conn)
 	defer func() { stopReading(context.Canceled); _ = writer.Close(); <-readerDone }()
+	socket := &responsesSocket{input: incoming, access: h.WebsocketAccess}
+	if cfg := h.ConfigSnapshot(); cfg != nil {
+		socket.steering = cfg.CodexResponseSteering
+	}
 	passthroughSessionID := uuid.NewString()
 	var conversations responsesWebsocketConversations
 	defer conversations.close()
@@ -73,6 +76,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	log.Infof("responses websocket: client connected id=%s remote=%s", executorhelps.CodexWebsocketSessionLogID(passthroughSessionID), clientIP)
 
 	wsDone := make(chan struct{})
+	var forwarding atomic.Pointer[chan struct{}]
 	var disconnectHandler atomic.Pointer[handlers.BaseAPIHandler]
 	disconnectHandler.Store(handlers.NewBaseAPIHandlers(h.ConfigSnapshot(), h.AuthManager))
 	disconnectCause := make(chan error, 1)
@@ -100,6 +104,17 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 							return
 						case disconnectErr := <-disconnectCh:
 							disconnectCause <- disconnectErr
+							// The native upstream reader may observe EOF immediately after
+							// queueing a terminal frame. Drain this turn before closing the writer.
+							if done := forwarding.Load(); done != nil {
+								select {
+								case <-*done:
+								case <-readCtx.Done():
+									return
+								case <-wsDone:
+									return
+								}
+							}
 							writer.closeForUpstreamDisconnect(disconnectErr, func(err error) ([]byte, error) {
 								base := disconnectHandler.Load()
 								projected := base.RewriteExecutionErrorResponseForGin(c, handlers.ExecutionErrorMessage(err))
@@ -140,11 +155,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	}()
 
 	for {
-		var message responsesWebsocketRequestMessage
-		select {
-		case <-readCtx.Done():
-		case message = <-incoming:
-		}
+		message := socket.next(readCtx)
 		if errReadMessage := context.Cause(readCtx); errReadMessage != nil {
 			wsTerminateErr = errReadMessage
 			if websocket.IsCloseError(errReadMessage, websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseNoStatusReceived) {
@@ -158,6 +169,18 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		if msgType != websocket.TextMessage && msgType != websocket.BinaryMessage {
 			continue
 		}
+		if errAuth := socket.authorize(c); errAuth != nil {
+			_ = websocketControlError(writer, payload, http.StatusUnauthorized, errAuth)
+			return
+		}
+		request, initialSteer, errControl := socket.prepare(c, h, &conversations, payload)
+		if errControl != nil {
+			if websocketControlError(writer, payload, http.StatusBadRequest, errControl) != nil {
+				return
+			}
+			continue
+		}
+		payload = request
 		conversation, scopedPayload := conversations.selectRequest(c, payload)
 		payload = scopedPayload
 		// Freeze handler policy once for this logical turn, including a potentially
@@ -178,6 +201,9 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 
 		allowIncrementalInputWithPreviousResponseID := false
 		requestPinnedAuthID := conversation.pinnedAuthID
+		if socket.bound.AuthID != "" {
+			requestPinnedAuthID = socket.bound.AuthID
+		}
 		fixedTargetID := c.GetString(sdkaccess.CredentialTargetAuthIDContextKey)
 		if fixedTargetID != "" {
 			requestPinnedAuthID = fixedTargetID
@@ -197,23 +223,14 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			}
 		}
 
-		if conversation.modelChanged(payload) || (conversations.upstreamScope != "" && conversations.upstreamScope != conversation.scope.Key()) {
+		if (socket.bound.AuthID == "" && conversation.modelChanged(payload)) || (conversations.upstreamScope != "" && conversations.upstreamScope != conversation.scope.Key()) {
 			allowIncrementalInputWithPreviousResponseID = false
 		}
 		if owner := conversations.responseOwner(gjson.GetBytes(payload, "previous_response_id").Str); owner != nil && owner != conversation {
 			allowIncrementalInputWithPreviousResponseID = false
 		}
 
-		var requestJSON []byte
-		var updatedLastRequest []byte
-		var errMsg *interfaces.ErrorMessage
-		requestJSON, updatedLastRequest, errMsg = normalizeResponsesWebsocketRequestWithContext(
-			payload,
-			conversation.lastRequest,
-			conversation.lastResponseOutput,
-			conversation.lastResponseID,
-			allowIncrementalInputWithPreviousResponseID,
-		)
+		requestJSON, updatedLastRequest, errMsg := socket.normalize(payload, conversation, allowIncrementalInputWithPreviousResponseID)
 		if errMsg != nil {
 			h.LoggingAPIResponseError(context.WithValue(context.Background(), "gin", c), errMsg)
 			markAPIResponseTimestamp(c)
@@ -281,6 +298,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		})
 		requestJSON = h.prepareCodexMultiAgentV2(c, requestJSON)
 		toolCacheTurn := newResponsesWebsocketToolCacheTurn(conversation.tools)
+		toolCacheTurn.socket = socket
 		requestJSON = toolCacheTurn.repairRequest(requestJSON)
 		requestJSON = dedupeResponsesWebsocketInputItemsByID(requestJSON)
 		h.PinChatGPTWebImageErrorSanitization(c, !cliproxyexecutor.IsResponsesCompaction(requestJSON, "") && coreauth.PayloadHasImageGenerationTool(requestJSON))
@@ -288,8 +306,11 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 
 		modelName := gjson.GetBytes(requestJSON, "model").String()
 		cliCtx, cliCancel := h.GetImageContextWithCancel(h, c, context.Background(), requestJSON)
+		socket.model = modelName
+		socket.turn = &cliproxyexecutor.WebsocketTurn{Steering: socket.steering, InitialSteer: initialSteer}
+		cliCtx = cliproxyexecutor.WithWebsocketTurn(cliCtx, socket.turn)
 		cliCtx = cliproxyexecutor.WithDownstreamWebsocket(cliCtx)
-		if strings.TrimSpace(gjson.GetBytes(requestJSON, "previous_response_id").String()) != "" {
+		if socket.bound.AuthID != "" || strings.TrimSpace(gjson.GetBytes(requestJSON, "previous_response_id").String()) != "" {
 			cliCtx = cliproxyexecutor.WithRequiredUpstreamWebsocket(cliCtx)
 		}
 		cliCtx = handlers.WithExecutionSessionID(cliCtx, passthroughSessionID)
@@ -314,17 +335,27 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			})
 		}
 		conversations.upstreamScope = conversation.scope.Key()
+		if socket.steering {
+			delivered := make(chan struct{})
+			forwarding.Store(&delivered)
+		}
 		dataChan, errChan, streamDone := h.startResponsesWebsocketStream(cliCtx, modelName, requestJSON)
 
 		completedOutput, forwardErrMsg, errForward := h.forwardResponsesWebsocket(c, writer, cliCancel, dataChan, errChan, &wsTimelineLog, passthroughSessionID, conversation.tools, toolCacheTurn)
+		if done := forwarding.Swap(nil); done != nil {
+			close(*done)
+		}
 		cliCancel(nil)
 		<-streamDone
+		socket.finish(conversation.scope.Key(), modelName)
 		if errForward != nil {
 			wsTerminateErr = errForward
 			log.Warnf("responses websocket: forward failed id=%s error=%v", executorhelps.CodexWebsocketSessionLogID(passthroughSessionID), executorhelps.CodexWebsocketLogError(errForward, util.PromptCacheLogForGin(c)))
 			return
 		}
-		if shouldClearResponsesWebsocketPinnedAuth(conversation.pinnedAuthID, conversation.lastAttemptedAuthID, forwardErrMsg) {
+		if socket.bound.AuthID != "" {
+			conversation.pinnedAuthID = socket.bound.AuthID
+		} else if shouldClearResponsesWebsocketPinnedAuth(conversation.pinnedAuthID, conversation.lastAttemptedAuthID, forwardErrMsg) {
 			conversation.pinnedAuthID = ""
 		}
 		if forwardErrMsg == nil && toolCacheTurn.succeeded {
@@ -944,6 +975,12 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 			toolCacheTurn.commit()
 		}
 	}()
+	socket := toolCacheTurn.socket
+	var incoming <-chan responsesWebsocketRequestMessage
+	if socket != nil {
+		incoming = socket.input
+	}
+	var streamFrames executorhelps.ResponsesStreamChunks
 	completed := false
 	completedSuccessfully := false
 	keepAliveInterval := time.Duration(0)
@@ -1003,6 +1040,16 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 		case <-c.Request.Context().Done():
 			cancel(c.Request.Context().Err())
 			return completedOutput, nil, c.Request.Context().Err()
+		case input := <-incoming:
+			interrupted, errControl := socket.handle(c, h, writer, input, completed)
+			if errControl != nil {
+				cancel(errControl)
+				return completedOutput, nil, errControl
+			}
+			if interrupted {
+				cancel(context.Canceled)
+				return completedOutput, nil, socket.localInterrupt(writer, outputItemsByIndex, outputItemsFallback)
+			}
 		case <-keepAliveC:
 			// All application data and proactive Ping frames use this writer loop.
 			// A zero deadline preserves the existing no-network-timeout contract.
@@ -1016,7 +1063,7 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 				errs = nil
 				continue
 			}
-			if completed {
+			if completed && (socket == nil || !socket.steering) {
 				// A completed response remains authoritative over late transport errors.
 				toolCacheTurn.succeeded = completedSuccessfully && c.Request.Context().Err() == nil
 				cancel(nil)
@@ -1043,13 +1090,42 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 				return completedOutput, nil, nil
 			}
 
-			payloads := websocketJSONPayloadsFromChunk(chunk)
+			var payloads [][]byte
+			if errFrame := streamFrames.Feed(chunk, func(payload []byte) { payloads = append(payloads, payload) }); errFrame != nil {
+				msg, errWrite := forwardError(&interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: errFrame}, true)
+				return completedOutput, msg, errWrite
+			}
 			for i := range payloads {
+				eventType := gjson.GetBytes(payloads[i], "type").String()
+				if socket != nil {
+					if socket.steering && strings.HasPrefix(eventType, "response.steer.") {
+						if errWrite := writeResponsesWebsocketPayload(conn, wsTimelineLog, payloads[i], time.Now(), util.PromptCacheLogForGin(c)); errWrite != nil {
+							cancel(errWrite)
+							return completedOutput, nil, errWrite
+						}
+						if socket.turn.InitialSteer != nil && socket.activeID == "" && (eventType == "response.steer.failed" || eventType == "response.steer.pending") {
+							completed = true
+						}
+						continue
+					}
+					if eventType == "response.created" && (!completed || socket.steering) {
+						socket.activeID = strings.Clone(gjson.GetBytes(payloads[i], "response.id").Str)
+						if completed {
+							writer.beginTurn()
+							clear(outputItemsByIndex)
+							outputItemsFallback = nil
+							completedOutput = []byte("[]")
+							completed, completedSuccessfully = false, false
+						}
+					}
+					if responsesWebsocketTerminalEvent(eventType) {
+						socket.activeID = ""
+					}
+				}
 				if completed {
 					continue
 				}
 				collectResponsesWebsocketOutputItem(payloads[i], outputItemsByIndex, &outputItemsFallback)
-				eventType := gjson.GetBytes(payloads[i], "type").String()
 				if responsesWebsocketCompletionEvent(eventType) {
 					payloads[i] = restoreResponsesWebsocketCompletionOutput(payloads[i], outputItemsByIndex, outputItemsFallback)
 				}
@@ -1116,7 +1192,7 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 
 func responsesWebsocketTerminalEvent(eventType string) bool {
 	switch eventType {
-	case wsEventTypeCompleted, wsEventTypeDone, wsEventTypeFailed, wsEventTypeIncomplete, wsEventTypeError:
+	case wsEventTypeCompleted, wsEventTypeDone, wsEventTypeFailed, wsEventTypeIncomplete, wsEventTypeError, "response.cancelled", "response.canceled":
 		return true
 	default:
 		return false
@@ -1414,35 +1490,9 @@ func responseCompletedOutputFromPayloadWithFallback(payload []byte, outputItemsB
 }
 
 func websocketJSONPayloadsFromChunk(chunk []byte) [][]byte {
-	payloads := make([][]byte, 0, 2)
-	lines := bytes.Split(chunk, []byte("\n"))
-	for i := range lines {
-		line := bytes.TrimSpace(lines[i])
-		if len(line) == 0 || bytes.HasPrefix(line, []byte("event:")) {
-			continue
-		}
-		if bytes.HasPrefix(line, []byte("data:")) {
-			line = bytes.TrimSpace(line[len("data:"):])
-		}
-		if len(line) == 0 || bytes.Equal(line, []byte(wsDoneMarker)) {
-			continue
-		}
-		if json.Valid(line) {
-			payloads = append(payloads, bytes.Clone(line))
-		}
-	}
-
-	if len(payloads) > 0 {
-		return payloads
-	}
-
-	trimmed := bytes.TrimSpace(chunk)
-	if bytes.HasPrefix(trimmed, []byte("data:")) {
-		trimmed = bytes.TrimSpace(trimmed[len("data:"):])
-	}
-	if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte(wsDoneMarker)) && json.Valid(trimmed) {
-		payloads = append(payloads, bytes.Clone(trimmed))
-	}
+	var frames executorhelps.ResponsesStreamChunks
+	var payloads [][]byte
+	_ = frames.Feed(chunk, func(payload []byte) { payloads = append(payloads, bytes.Clone(payload)) })
 	return payloads
 }
 

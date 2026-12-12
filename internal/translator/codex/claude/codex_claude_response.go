@@ -28,7 +28,7 @@ type ConvertCodexResponseToClaudeParams struct {
 	TerminalEmitted        bool
 	HasToolCall            bool
 	BlockIndex             int
-	HasTextDelta           bool
+	messages               translatorcommon.CodexMessageStream
 	TextBlockOpen          bool
 	ThinkingBlockOpen      bool
 	ThinkingSignature      string
@@ -88,6 +88,16 @@ func ConvertCodexResponseToClaude(_ context.Context, _ string, originalRequestRa
 		params.DeferredContentEvents = append(params.DeferredContentEvents, append([]byte("data: "), rawJSON...))
 		return nil
 	}
+	emitText := func(part translatorcommon.CodexMessageText) {
+		output = appendCodexMessageText(output, params, part)
+	}
+	if params.messages.Observe(typeStr, rootResult, emitText) {
+		if typeStr == "response.output_item.done" || typeStr == "response.content_part.done" {
+			output = append(output, stopCodexTextBlock(params)...)
+			output = append(output, finalizeCodexThinkingBlock(params)...)
+		}
+		return [][]byte{output}
+	}
 	var template []byte
 
 	if typeStr == "response.created" {
@@ -112,33 +122,16 @@ func ConvertCodexResponseToClaude(_ context.Context, _ string, originalRequestRa
 		output = appendCodexThinkingDelta(output, params, rootResult.Get("delta").String())
 	} else if typeStr == "response.reasoning_summary_part.done" {
 		// Wait for output_item.done to obtain the final encrypted_content.
-	} else if typeStr == "response.content_part.added" {
-		output = append(output, finalizeCodexThinkingBlock(params)...)
-		if rootResult.Get("part.type").String() == "output_text" {
-			output = append(output, startCodexTextBlock(params)...)
-		}
-	} else if typeStr == "response.output_text.delta" {
-		output = append(output, finalizeCodexThinkingBlock(params)...)
-		output = append(output, startCodexTextBlock(params)...)
-		params.HasTextDelta = true
-		template = []byte(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}}`)
-		template, _ = sjson.SetBytes(template, "index", params.BlockIndex)
-		template, _ = sjson.SetBytes(template, "delta.text", rootResult.Get("delta").String())
-
-		output = translatorcommon.AppendSSEEventBytes(output, "content_block_delta", template, 2)
-	} else if typeStr == "response.content_part.done" {
-		if rootResult.Get("part.type").String() == "output_text" {
-			output = append(output, stopCodexTextBlock(params)...)
-		}
 	} else if typeStr == "response.web_search_call.searching" || typeStr == "response.web_search_call.completed" || typeStr == "response.web_search_call.in_progress" {
 		// Wait for output_item.done, which carries the populated search action.
-	} else if typeStr == "response.completed" || typeStr == "response.incomplete" {
+	} else if typeStr == "response.completed" || typeStr == "response.incomplete" || typeStr == "response.done" {
 		output = append(output, finalizeCodexThinkingBlock(params)...)
 		output = append(output, stopCodexTextBlock(params)...)
 		template = []byte(`{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"input_tokens":0,"output_tokens":0}}`)
 		responseData := rootResult.Get("response")
 		output = finishCodexClaudeFunctionCalls(output, params, originalRequestRawJSON, responseData)
 		output = appendDeferredCodexContent(output, originalRequestRawJSON, param)
+		params.messages.Finish(responseData, emitText)
 		output = append(output, finalizeCodexThinkingBlock(params)...)
 		output = append(output, stopCodexTextBlock(params)...)
 		params.TerminalEmitted = true
@@ -170,41 +163,7 @@ func ConvertCodexResponseToClaude(_ context.Context, _ string, originalRequestRa
 	} else if typeStr == "response.output_item.done" {
 		itemResult := rootResult.Get("item")
 		itemType := itemResult.Get("type").String()
-		if itemType == "message" {
-			if params.HasTextDelta {
-				output = append(output, stopCodexTextBlock(params)...)
-				return [][]byte{output}
-			}
-			contentResult := itemResult.Get("content")
-			if !contentResult.Exists() || !contentResult.IsArray() {
-				return [][]byte{output}
-			}
-			var textBuilder strings.Builder
-			contentResult.ForEach(func(_, part gjson.Result) bool {
-				if part.Get("type").String() != "output_text" {
-					return true
-				}
-				if txt := part.Get("text").String(); txt != "" {
-					textBuilder.WriteString(txt)
-				}
-				return true
-			})
-			text := textBuilder.String()
-			if text == "" {
-				return [][]byte{output}
-			}
-
-			output = append(output, finalizeCodexThinkingBlock(params)...)
-			output = append(output, startCodexTextBlock(params)...)
-
-			template = []byte(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}}`)
-			template, _ = sjson.SetBytes(template, "index", params.BlockIndex)
-			template, _ = sjson.SetBytes(template, "delta.text", text)
-			output = translatorcommon.AppendSSEEventBytes(output, "content_block_delta", template, 2)
-
-			output = append(output, stopCodexTextBlock(params)...)
-			params.HasTextDelta = true
-		} else if itemType == "reasoning" {
+		if itemType == "reasoning" {
 			output = finishCodexReasoningItem(output, params, rootResult, itemResult)
 		} else if itemType == "web_search_call" {
 			output = appendCodexWebSearchToolResult(output, params, rootResult, itemResult)
@@ -297,27 +256,27 @@ func ConvertCodexResponseToClaudeNonStream(_ context.Context, _ string, original
 					contentBlocks = append(contentBlocks, block)
 				}
 			case "message":
-				if content := item.Get("content"); content.Exists() {
-					if content.IsArray() {
-						content.ForEach(func(_, part gjson.Result) bool {
-							if part.Get("type").String() == "output_text" {
-								text := part.Get("text").String()
-								if text != "" {
-									block := []byte(`{"type":"text","text":""}`)
-									block, _ = sjson.SetBytes(block, "text", text)
-									contentBlocks = append(contentBlocks, block)
-								}
-							}
-							return true
-						})
-					} else {
-						text := content.String()
-						if text != "" {
-							block := []byte(`{"type":"text","text":""}`)
-							block, _ = sjson.SetBytes(block, "text", text)
-							contentBlocks = append(contentBlocks, block)
-						}
+				appendText := func(text string) {
+					if text == "" {
+						return
 					}
+					block := []byte(`{"type":"text"}`)
+					field := "text"
+					if item.Get("phase").Str == "commentary" {
+						block = []byte(`{"type":"thinking"}`)
+						field = "thinking"
+					}
+					block, _ = sjson.SetBytes(block, field, text)
+					contentBlocks = append(contentBlocks, block)
+				}
+				content := item.Get("content")
+				if content.Type == gjson.String {
+					appendText(content.Str)
+				} else {
+					content.ForEach(func(_, part gjson.Result) bool {
+						appendText(translatorcommon.CodexPartText(part))
+						return true
+					})
 				}
 			case "web_search_call":
 				contentBlocks = appendCodexWebSearchNonStreamBlocks(contentBlocks, item, webSearchSeen)
@@ -492,4 +451,22 @@ func finalizeCodexThinkingBlock(params *ConvertCodexResponseToClaudeParams) []by
 	params.ThinkingSignature = ""
 
 	return output
+}
+
+func appendCodexMessageText(output []byte, params *ConvertCodexResponseToClaudeParams, part translatorcommon.CodexMessageText) []byte {
+	if part.First || !part.Commentary {
+		output = append(output, finalizeCodexThinkingBlock(params)...)
+	}
+	if part.First || part.Commentary {
+		output = append(output, stopCodexTextBlock(params)...)
+	}
+	if part.Commentary {
+		output = append(output, startCodexThinkingBlock(params)...)
+		return appendCodexThinkingDelta(output, params, part.Text)
+	}
+	output = append(output, startCodexTextBlock(params)...)
+	chunk := []byte(`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}}`)
+	chunk, _ = sjson.SetBytes(chunk, "index", params.BlockIndex)
+	chunk, _ = sjson.SetBytes(chunk, "delta.text", part.Text)
+	return translatorcommon.AppendSSEEventBytes(output, "content_block_delta", chunk, 2)
 }

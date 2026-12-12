@@ -339,7 +339,7 @@ func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxy
 		var param any
 		var streamUsage helps.StreamUsageBuffer
 		markerRequested := metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey)
-		translatedTerminalSeen := false
+		var translatedTerminal helps.ResponsesTerminalTracker
 		sendChunk := func(chunk cliproxyexecutor.StreamChunk) bool {
 			if ctx.Err() != nil {
 				return false
@@ -373,14 +373,17 @@ func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxy
 				streamUsage.ObserveOpenAIStream(line)
 				chunks := multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), translatedRef.Bytes(), line, &param)
 				for i := range chunks {
-					if from == sdktranslator.FormatOpenAIResponse && !translatedTerminalSeen {
-						translatedTerminalSeen = helps.HasResponsesStreamTerminal(chunks[i])
+					if from == sdktranslator.FormatOpenAIResponse && !translatedTerminal.Seen {
+						if errFrame := translatedTerminal.Observe(chunks[i]); errFrame != nil {
+							failStream(errFrame)
+							return
+						}
 					}
 					if !sendChunk(cliproxyexecutor.StreamChunk{Payload: chunks[i]}) {
 						return
 					}
 				}
-				if terminal && from == sdktranslator.FormatOpenAIResponse && !translatedTerminalSeen {
+				if terminal && from == sdktranslator.FormatOpenAIResponse && !translatedTerminal.Seen {
 					failStream(helps.IncompleteStreamError("openai-compatible"))
 					return
 				}
@@ -498,6 +501,7 @@ func (e *OpenAICompatExecutor) overrideModel(payload []byte, model string) []byt
 }
 
 type statusErr struct {
+	codexLimit     helps.CodexLimit
 	code           int
 	msg            string
 	responseBody   string

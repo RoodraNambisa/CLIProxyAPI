@@ -219,7 +219,7 @@ func isCodexDeferredContentEvent(kind string, root gjson.Result) bool {
 	switch kind {
 	case "response.output_item.added", "response.output_item.done":
 		return root.Get("item.type").String() != "function_call"
-	case "response.content_part.added", "response.content_part.done", "response.output_text.delta",
+	case "response.content_part.added", "response.content_part.done", "response.output_text.delta", "response.output_text.done", "response.refusal.delta", "response.refusal.done",
 		"response.reasoning_summary_part.added", "response.reasoning_summary_part.done", "response.reasoning_summary_text.delta":
 		return true
 	}

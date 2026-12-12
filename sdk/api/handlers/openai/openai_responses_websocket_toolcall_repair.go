@@ -385,6 +385,7 @@ func repairResponsesToolCallsArrayWithRecording(state *websocketToolPairState, r
 }
 
 type responsesWebsocketToolCacheTurn struct {
+	socket     *responsesSocket
 	target     *websocketToolPairState
 	pending    *websocketToolPairState
 	succeeded  bool

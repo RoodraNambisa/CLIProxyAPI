@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tidwall/gjson"
 )
@@ -20,11 +21,30 @@ const (
 // CodexBootstrapProbe accepts only known pre-output metadata. Unknown events
 // commit the stream, even if they happen to contain no visible text.
 type CodexBootstrapProbe struct {
-	events int
+	events   int
+	deadline time.Time
+	timedOut bool
+}
+
+func NewCodexBootstrapProbe(timeout time.Duration) CodexBootstrapProbe {
+	var p CodexBootstrapProbe
+	if timeout > 0 {
+		p.deadline = time.Now().Add(timeout)
+	}
+	return p
+}
+
+func (p *CodexBootstrapProbe) TimedOut() bool { return p.timedOut }
+
+func (p *CodexBootstrapProbe) expired() bool {
+	if !p.deadline.IsZero() && !time.Now().Before(p.deadline) {
+		p.timedOut = true
+	}
+	return p.timedOut
 }
 
 func (p *CodexBootstrapProbe) Observe(payload []byte) (hold bool, overloadStatus int) {
-	if !gjson.ValidBytes(payload) {
+	if p.expired() || !gjson.ValidBytes(payload) {
 		return false, 0
 	}
 	if status := CodexBootstrapOverloadStatus(payload); status != 0 {
@@ -32,7 +52,7 @@ func (p *CodexBootstrapProbe) Observe(payload []byte) (hold bool, overloadStatus
 	}
 	switch gjson.GetBytes(payload, "type").String() {
 	// Prompt-moderation metadata can precede an overload; it is not generated output.
-	case "response.created", "response.in_progress", "codex.rate_limits", "codex.response.metadata", "response.metadata":
+	case "response.created", "response.in_progress", "codex.rate_limits", "codex.response.metadata", "response.metadata", "keepalive":
 		p.events++
 		return p.events < CodexBootstrapMaxEvents, 0
 	default:
@@ -40,7 +60,7 @@ func (p *CodexBootstrapProbe) Observe(payload []byte) (hold bool, overloadStatus
 	}
 }
 
-// CodexBootstrapOverloadStatus never infers retry eligibility from message text.
+// CodexBootstrapOverloadStatus only accepts known quota and overload rejections.
 // Explicit request, policy and authentication failures take precedence over a
 // generic capacity type; an actual rate limit retains its 429 classification.
 func CodexBootstrapOverloadStatus(payload []byte) int {
@@ -50,29 +70,32 @@ func CodexBootstrapOverloadStatus(payload []byte) int {
 	default:
 		return 0
 	}
-	failure := root.Get("response.error")
-	if !failure.IsObject() {
-		failure = root.Get("error")
-	}
+	failure := codexFailureNode(root)
 	if !failure.IsObject() {
 		return 0
+	}
+	limit := classifyCodexLimit(failure)
+	if limit == CodexAccountQuota || limit == CodexModelQuota {
+		return http.StatusTooManyRequests
 	}
 	code := strings.ToLower(strings.TrimSpace(failure.Get("code").String()))
 	kind := strings.ToLower(strings.TrimSpace(failure.Get("type").String()))
-	switch code {
-	case "", "server_is_overloaded", "rate_limit_exceeded":
-	default:
-		return 0
-	}
-	if kind != "service_unavailable_error" && kind != "rate_limit_error" && code != "server_is_overloaded" && code != "rate_limit_exceeded" {
-		return 0
-	}
 	switch kind {
 	case "authentication_error", "permission_error", "invalid_request_error", "misalignment_policy_violation", "cyber_policy", "content_policy_violation":
 		return 0
 	}
+	if limit != CodexTransientCapacity {
+		switch code {
+		case "", "server_is_overloaded", "rate_limit_exceeded":
+		default:
+			return 0
+		}
+		if kind != "service_unavailable_error" && kind != "rate_limit_error" && code != "server_is_overloaded" && code != "rate_limit_exceeded" {
+			return 0
+		}
+	}
 	status := 0
-	for _, field := range []gjson.Result{root.Get("status"), root.Get("status_code"), failure.Get("status"), failure.Get("status_code")} {
+	for _, field := range []gjson.Result{root.Get("status"), root.Get("status_code"), root.Get("body.status"), root.Get("body.status_code"), root.Get("response.status_code"), failure.Get("status"), failure.Get("status_code")} {
 		if !field.Exists() {
 			continue
 		}
@@ -86,7 +109,7 @@ func CodexBootstrapOverloadStatus(payload []byte) int {
 			}
 		}
 	}
-	if status == http.StatusTooManyRequests || code == "rate_limit_exceeded" || kind == "rate_limit_error" {
+	if limit == CodexTransientCapacity || status == http.StatusTooManyRequests || code == "rate_limit_exceeded" || kind == "rate_limit_error" {
 		return http.StatusTooManyRequests
 	}
 	return http.StatusServiceUnavailable
@@ -163,13 +186,17 @@ func (g *CodexBootstrapDisconnectGate) Finish(discard bool) {
 // replayable overload is found. It neither translates nor logs/records usage.
 // The caller owns closing body on failure and closing the returned body otherwise.
 func ProbeCodexSSEBootstrap(ctx context.Context, body io.ReadCloser, replayable func() bool, guards ...*CodexResponseGuard) (io.ReadCloser, *CodexBootstrapFailure, error) {
+	var probe CodexBootstrapProbe
+	return probe.ProbeSSE(ctx, body, replayable, guards...)
+}
+
+func (probe *CodexBootstrapProbe) ProbeSSE(ctx context.Context, body io.ReadCloser, replayable func() bool, guards ...*CodexResponseGuard) (io.ReadCloser, *CodexBootstrapFailure, error) {
 	var guard *CodexResponseGuard
 	if len(guards) > 0 {
 		guard = guards[0]
 	}
 	reader := bufio.NewReader(body)
 	prefix := make([]byte, 0, 4096)
-	var probe CodexBootstrapProbe
 	var frameData []byte
 	stopCancel := func() bool { return true }
 	if ctx != nil {
@@ -248,6 +275,12 @@ func ProbeCodexSSEBootstrap(ctx context.Context, body io.ReadCloser, replayable 
 				return replay(readErr), nil, nil
 			}
 		} else if !bytes.HasPrefix(line, []byte(":")) && !bytes.HasPrefix(line, []byte("event:")) && !bytes.HasPrefix(line, []byte("id:")) && !bytes.HasPrefix(line, []byte("retry:")) {
+			if errGuard := guard.Observe(nil, true); errGuard != nil {
+				return nil, nil, errGuard
+			}
+			return replay(readErr), nil, nil
+		}
+		if len(prefix) > start && probe.expired() {
 			if errGuard := guard.Observe(nil, true); errGuard != nil {
 				return nil, nil, errGuard
 			}

@@ -365,6 +365,14 @@ func executionResultErrorCode(err error) string {
 	if errors.As(err, &target) && target != nil {
 		return strings.TrimSpace(target.ExecutionResultErrorCode())
 	}
+	if limit, ok := errors.AsType[upstreamLimitError](err); ok {
+		if limit.IsCredentialScoped() {
+			return credentialQuotaErrorCode
+		}
+		if limit.IsTransientRateLimit() {
+			return transientRateLimitErrorCode
+		}
+	}
 	if IsModelNotFoundError(err) {
 		return "model_not_found"
 	}
@@ -8549,7 +8557,10 @@ func (m *Manager) markResult(
 			if chatGPTWebImageQuotaResult {
 				imageQuotaSuspendModels = projectChatGPTWebImageQuotaExhausted(auth, registeredImageModels, now)
 			}
-			if modelKey != "" {
+			if isLimitResult(result.Error, credentialQuotaErrorCode) && (!hasDynamicFixedCooldown || dynamicFixedCooldown.scope == cooldownScopeAuth) {
+				skip := !hasDynamicFixedCooldown && m.cooldownSkippedForStatus(resultStatusCode, ctx)
+				applyAuthFailureState(auth, result.Error, result.RetryAfter, now, skip, dynamicFixedCooldown, hasDynamicFixedCooldown)
+			} else if modelKey != "" {
 				if authWideDynamicCooldown {
 					skipCooling := !hasDynamicFixedCooldown && m.cooldownSkippedForStatus(resultStatusCode, ctx)
 					auth.Status = StatusError
@@ -8630,6 +8641,11 @@ func (m *Manager) markResult(
 								shouldSuspendModel = true
 							}
 						case 429:
+							if isLimitResult(result.Error, transientRateLimitErrorCode) {
+								state.NextRetryAfter = capacityRetryTime(now, result.RetryAfter, state.Quota, disableCooling, fixedCooldown, hasFixedCooldown)
+								state.Unavailable = state.NextRetryAfter.After(now)
+								break
+							}
 							var next time.Time
 							backoffLevel := state.Quota.BackoffLevel
 							strikeCount := state.Quota.StrikeCount + 1
@@ -9805,6 +9821,11 @@ func applyAuthFailureState(auth *Auth, resultErr *Error, retryAfter *time.Durati
 			auth.NextRetryAfter = cooldownTime(now, 30*time.Minute, fixed, hasFixed, disableCooling)
 		}
 	case 429:
+		if isLimitResult(resultErr, transientRateLimitErrorCode) {
+			auth.NextRetryAfter = capacityRetryTime(now, retryAfter, auth.Quota, disableCooling, fixed, hasFixed)
+			auth.Unavailable = auth.NextRetryAfter.After(now)
+			break
+		}
 		auth.StatusMessage = "quota exhausted"
 		auth.Quota.Exceeded = true
 		auth.Quota.Reason = "quota"

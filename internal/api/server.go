@@ -511,6 +511,7 @@ func (s *Server) setupRoutes() {
 	geminiHandlers := gemini.NewGeminiAPIHandler(s.handlers)
 	claudeCodeHandlers := claude.NewClaudeCodeAPIHandler(s.handlers)
 	openaiResponsesHandlers := openai.NewOpenAIResponsesAPIHandler(s.handlers)
+	openaiResponsesHandlers.WebsocketAccess = s.accessManager
 	openaiImagesHandlers := openai.NewOpenAIImagesAPIHandler(s.handlers)
 	codexSearchHandlers := handlers.NewCodexAlphaSearchAPIHandler(s.handlers)
 
@@ -1507,6 +1508,9 @@ func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool) error {
 	}
 	if errAdmission := runtimeCfg.ValidateAdmission(); errAdmission != nil {
 		return errAdmission
+	}
+	if _, errTimeout := runtimeCfg.Codex.StreamBootstrapDuration(); errTimeout != nil {
+		return errTimeout
 	}
 	if errTiers := runtimeCfg.ValidateCodexServiceTiers(); errTiers != nil {
 		return errTiers

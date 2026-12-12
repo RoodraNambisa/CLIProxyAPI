@@ -22,6 +22,7 @@ type responsesWebsocketOutput interface {
 type responsesWebsocketWriter struct {
 	conn            responsesWebsocketOutput
 	writeMu         sync.Mutex
+	terminalMu      sync.Mutex
 	closing         atomic.Bool
 	terminalWritten bool
 }
@@ -46,6 +47,10 @@ func (w *responsesWebsocketWriter) beginTurn() {
 func (w *responsesWebsocketWriter) writeMessage(kind int, payload []byte, terminal bool) error {
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
+	if terminal {
+		w.terminalMu.Lock()
+		defer w.terminalMu.Unlock()
+	}
 	if w.closing.Load() {
 		return websocket.ErrCloseSent
 	}
@@ -65,8 +70,21 @@ func (w *responsesWebsocketWriter) WriteControl(kind int, payload []byte, deadli
 	return w.conn.WriteControl(kind, payload, deadline)
 }
 
-// Close never waits for a blocked data or Ping write.
+// Graceful disconnect waits only for an in-flight terminal frame. A blocked
+// data or Ping write must still be interrupted immediately.
 func (w *responsesWebsocketWriter) Close() error {
+	w.closing.Store(true)
+	return w.closeAfterTerminal()
+}
+
+func (w *responsesWebsocketWriter) closeAfterTerminal() error {
+	w.terminalMu.Lock()
+	defer w.terminalMu.Unlock()
+	return w.conn.Close()
+}
+
+// A downstream cancellation must unblock even a stalled terminal write.
+func (w *responsesWebsocketWriter) abort() error {
 	w.closing.Store(true)
 	return w.conn.Close()
 }
@@ -112,9 +130,11 @@ func (w *responsesWebsocketWriter) closeWithPayload(payload []byte) error {
 		return nil
 	}
 	if !w.writeMu.TryLock() {
-		return w.conn.Close()
+		return w.closeAfterTerminal()
 	}
 	defer w.writeMu.Unlock()
+	w.terminalMu.Lock()
+	defer w.terminalMu.Unlock()
 	var errWrite error
 	if !w.terminalWritten {
 		errWrite = w.conn.WriteMessage(websocket.TextMessage, payload)

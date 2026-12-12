@@ -22,12 +22,12 @@ var (
 
 // ConvertCodexResponseToGeminiParams holds parameters for response conversion.
 type ConvertCodexResponseToGeminiParams struct {
-	Model              string
-	CreatedAt          int64
-	ResponseID         string
-	TerminalEmitted    bool
-	HasOutputTextDelta bool
-	LastImageHashByID  map[string][32]byte
+	Model             string
+	CreatedAt         int64
+	ResponseID        string
+	TerminalEmitted   bool
+	messages          translatorcommon.CodexMessageStream
+	LastImageHashByID map[string][32]byte
 }
 
 // ConvertCodexResponseToGemini converts Codex streaming response format to Gemini format.
@@ -46,11 +46,10 @@ type ConvertCodexResponseToGeminiParams struct {
 func ConvertCodexResponseToGemini(_ context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
 	if *param == nil {
 		*param = &ConvertCodexResponseToGeminiParams{
-			Model:              modelName,
-			CreatedAt:          0,
-			ResponseID:         "",
-			HasOutputTextDelta: false,
-			LastImageHashByID:  make(map[string][32]byte),
+			Model:             modelName,
+			CreatedAt:         0,
+			ResponseID:        "",
+			LastImageHashByID: make(map[string][32]byte),
 		}
 	}
 
@@ -164,6 +163,16 @@ func ConvertCodexResponseToGemini(_ context.Context, modelName string, originalR
 		}
 	}
 
+	var messageParts [][]byte
+	emitText := func(part translatorcommon.CodexMessageText) {
+		messageParts = append(messageParts, codexGeminiText(part.Text, part.Commentary))
+	}
+	if params.messages.Observe(typeStr, rootResult, emitText) {
+		if len(messageParts) == 0 {
+			return nil
+		}
+		return [][]byte{translatorcommon.SetRawArrayItems(template, "candidates.0.content.parts", messageParts)}
+	}
 	if typeStr == "response.created" { // Handle response creation - set model and response ID
 		template, _ = sjson.SetBytes(template, "modelVersion", rootResult.Get("response.model").String())
 		template, _ = sjson.SetBytes(template, "responseId", rootResult.Get("response.id").String())
@@ -172,41 +181,11 @@ func ConvertCodexResponseToGemini(_ context.Context, modelName string, originalR
 		part := []byte(`{"thought":true,"text":""}`)
 		part, _ = sjson.SetBytes(part, "text", rootResult.Get("delta").String())
 		template = translatorcommon.SetRawArrayItems(template, "candidates.0.content.parts", [][]byte{part})
-	} else if typeStr == "response.output_text.delta" { // Handle regular text content delta
-		params.HasOutputTextDelta = true
-		part := []byte(`{"text":""}`)
-		part, _ = sjson.SetBytes(part, "text", rootResult.Get("delta").String())
-		template = translatorcommon.SetRawArrayItems(template, "candidates.0.content.parts", [][]byte{part})
-	} else if typeStr == "response.output_item.done" { // Fallback: emit final message text when no delta chunks were received
-		itemResult := rootResult.Get("item")
-		if itemResult.Get("type").String() != "message" || params.HasOutputTextDelta {
-			return [][]byte{}
+	} else if typeStr == "response.completed" || typeStr == "response.incomplete" || typeStr == "response.done" {
+		params.messages.Finish(rootResult.Get("response"), emitText)
+		if len(messageParts) != 0 {
+			template = translatorcommon.SetRawArrayItems(template, "candidates.0.content.parts", messageParts)
 		}
-		contentResult := itemResult.Get("content")
-		if !contentResult.Exists() || !contentResult.IsArray() {
-			return [][]byte{}
-		}
-		var parts [][]byte
-		contentResult.ForEach(func(_, partResult gjson.Result) bool {
-			if partResult.Get("type").String() != "output_text" {
-				return true
-			}
-			text := partResult.Get("text").String()
-			if text == "" {
-				return true
-			}
-			part := []byte(`{"text":""}`)
-			part, _ = sjson.SetBytes(part, "text", text)
-			parts = append(parts, part)
-			return true
-		})
-		if len(parts) > 0 {
-			template = translatorcommon.SetRawArrayItems(template, "candidates.0.content.parts", parts)
-			params.HasOutputTextDelta = true
-			return [][]byte{template}
-		}
-		return [][]byte{}
-	} else if typeStr == "response.completed" || typeStr == "response.incomplete" { // Handle terminal usage and the final stop reason.
 		params.TerminalEmitted = true
 		template, _ = sjson.SetBytes(template, "candidates.0.finishReason", codexGeminiFinishReason(rootResult))
 		template, _ = sjson.SetBytes(template, "usageMetadata.promptTokenCount", rootResult.Get("response.usage.input_tokens").Int())
@@ -302,19 +281,13 @@ func ConvertCodexResponseToGeminiNonStream(_ context.Context, modelName string, 
 					// Flush any pending function calls before adding non-function content
 					flushPendingFunctionCalls()
 
-					// Add regular text content
-					if content := value.Get("content"); content.Exists() && content.IsArray() {
-						content.ForEach(func(_, contentItem gjson.Result) bool {
-							if contentItem.Get("type").String() == "output_text" {
-								if text := contentItem.Get("text"); text.Exists() {
-									part := []byte(`{"text":""}`)
-									part, _ = sjson.SetBytes(part, "text", text.String())
-									parts = append(parts, part)
-								}
-							}
-							return true
-						})
-					}
+					commentary := value.Get("phase").Str == "commentary"
+					value.Get("content").ForEach(func(_, part gjson.Result) bool {
+						if text := part.Get("text"); part.Get("type").Str == "output_text" && text.Exists() {
+							parts = append(parts, codexGeminiText(text.Str, commentary))
+						}
+						return true
+					})
 
 				case "image_generation_call":
 					flushPendingFunctionCalls()
@@ -433,4 +406,13 @@ func mimeTypeFromCodexOutputFormat(outputFormat string) string {
 	default:
 		return "image/png"
 	}
+}
+
+func codexGeminiText(text string, commentary bool) []byte {
+	part := []byte(`{"text":""}`)
+	if commentary {
+		part = []byte(`{"thought":true,"text":""}`)
+	}
+	part, _ = sjson.SetBytes(part, "text", text)
+	return part
 }

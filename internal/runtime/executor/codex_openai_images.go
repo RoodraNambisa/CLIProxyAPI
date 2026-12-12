@@ -155,7 +155,7 @@ func (e *CodexExecutor) executeOpenAIImage(ctx context.Context, auth *cliproxyau
 		helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamData)
 		helps.DebugCodexResponseError(ctx, httpResp.StatusCode, httpResp.Header.Get("Content-Type"), upstreamData)
 		clientBody := applyCodexIdentityExposeResponsePayload(upstreamData, identityState)
-		err = newCodexStatusErr(httpResp.StatusCode, clientBody)
+		err = newCodexStatusErr(httpResp.StatusCode, clientBody, httpResp.Header)
 		return resp, err
 	}
 	helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamData)
@@ -208,6 +208,8 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 	upstreamBody = nil
 
 	httpResp, err := helps.DoUpstreamHTTPRequest(reporter.TrackHTTPClient(e.newCodexHTTPClient(ctx, auth, true)), httpReq)
+	bootstrapPolicy := e.codexPreparedSessionIdentity(ctx, req, opts)
+	probe := helps.NewCodexBootstrapProbe(bootstrapPolicy.StreamBootstrapTimeout)
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return nil, err
@@ -227,12 +229,12 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 		helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamBody)
 		helps.DebugCodexResponseError(ctx, httpResp.StatusCode, httpResp.Header.Get("Content-Type"), upstreamBody)
 		clientBody := applyCodexIdentityExposeResponsePayload(upstreamBody, identityState)
-		err = newCodexStatusErr(httpResp.StatusCode, clientBody)
+		err = newCodexStatusErr(httpResp.StatusCode, clientBody, httpResp.Header)
 		return nil, err
 	}
 
-	if e.codexPreparedSessionIdentity(ctx, req, opts).StreamBootstrapBuffering && helps.RequestBodyReplayable(ctx, opts) {
-		bodyReplay, failure, errProbe := helps.ProbeCodexSSEBootstrap(ctx, httpResp.Body, func() bool {
+	if bootstrapPolicy.StreamBootstrapBuffering && helps.RequestBodyReplayable(ctx, opts) {
+		bodyReplay, failure, errProbe := probe.ProbeSSE(ctx, httpResp.Body, func() bool {
 			return helps.RequestBodyReplayable(ctx, opts)
 		})
 		if errProbe != nil || failure != nil {
@@ -246,12 +248,15 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 			upstreamError := codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), failure.Payload)
 			helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamError)
 			clientError := applyCodexIdentityExposeResponsePayload(upstreamError, identityState)
-			return nil, statusErrWithHeaders{statusErr: newCodexStatusErr(failure.Status, helps.CodexBootstrapErrorBody(clientError)), headers: httpResp.Header.Clone()}
+			return nil, newCodexBootstrapStatusErr(failure.Status, clientError, httpResp.Header)
 		}
 		httpResp.Body = bodyReplay
 	}
 	helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
 	out := make(chan cliproxyexecutor.StreamChunk, cliproxyexecutor.StreamBufferSize)
+	if probe.TimedOut() {
+		out <- cliproxyexecutor.BootstrapCommitStreamChunk()
+	}
 	go func() {
 		defer close(out)
 		defer func() {
@@ -273,7 +278,7 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 						payload = source.ResponseBody()
 					}
 				}
-				if terminalErr, ok := codexTerminalStreamError(payload); ok {
+				if terminalErr, ok := codexTerminalStreamError(payload, httpResp.Header); ok {
 					return terminalErr
 				}
 				if event.Err != nil {

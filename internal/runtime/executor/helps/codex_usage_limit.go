@@ -8,41 +8,23 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// IsCodexUsageLimitError requires an explicit quota identifier on the active
-// error object. Message text and arbitrary nested request data are not evidence.
+// IsCodexUsageLimitError requires an explicit quota identifier on the active error.
 func IsCodexUsageLimitError(body []byte) bool {
-	return codexUsageLimitNode(body).Exists()
-}
-
-func codexUsageLimitNode(body []byte) gjson.Result {
-	if !gjson.ValidBytes(body) {
-		return gjson.Result{}
-	}
-	root := gjson.ParseBytes(body)
-	node := root
-	for _, path := range []string{"response.error", "body.error", "error"} {
-		if candidate := root.Get(path); candidate.Exists() && candidate.Type != gjson.Null {
-			node = candidate
-			break
-		}
-	}
-	for _, field := range []string{"type", "code"} {
-		value := node.Get(field)
-		if value.Type == gjson.String && strings.EqualFold(strings.TrimSpace(value.String()), "usage_limit_reached") {
-			return node
-		}
-	}
-	return gjson.Result{}
+	kind := ClassifyCodexLimit(body)
+	return kind == CodexModelQuota || kind == CodexAccountQuota
 }
 
 // CodexUsageLimitRetryAfter accepts the error envelopes used by HTTP, SSE and
 // WebSocket. Absolute recovery time wins; invalid or elapsed time may fall back
 // to positive relative seconds. Invalid hints leave the existing backoff intact.
 func CodexUsageLimitRetryAfter(body []byte, now time.Time) *time.Duration {
-	node := codexUsageLimitNode(body)
-	if !node.Exists() {
+	if !IsCodexUsageLimitError(body) {
 		return nil
 	}
+	return codexQuotaReset(codexFailureNode(gjson.ParseBytes(body)), now)
+}
+
+func codexQuotaReset(node gjson.Result, now time.Time) *time.Duration {
 	const maxDuration = time.Duration(1<<63 - 1)
 	if seconds, ok := codexQuotaResetSeconds(node.Get("resets_at")); ok {
 		delay := time.Unix(seconds, 0).Sub(now)

@@ -13,5 +13,6 @@ func sdkHandlerConfig(cfg *config.Config) *config.SDKConfig {
 	snapshot.CodexServiceTierRules = config.CloneCodexServiceTierRules(cfg.Codex.ServiceTierRules)
 	snapshot.CodexOptimizeMultiAgentV2 = cfg.Codex.OptimizeMultiAgentV2
 	snapshot.CodexOrphanDelegationCompatibility = cfg.Codex.OrphanDelegationCompatibility
+	snapshot.CodexResponseSteering = cfg.Codex.ResponseSteering
 	return &snapshot
 }
