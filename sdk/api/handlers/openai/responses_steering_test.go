@@ -34,13 +34,13 @@ func (a *turnAccess) Authenticate(context.Context, *http.Request) (*access.Resul
 
 type socketUsage struct {
 	id     string
-	events chan int64
+	events chan usage.Record
 }
 
 func (s *socketUsage) HandleUsage(_ context.Context, r usage.Record) {
 	if r.AuthID == s.id {
 		select {
-		case s.events <- r.Detail.TotalTokens:
+		case s.events <- r:
 		default:
 		}
 	}
@@ -61,6 +61,14 @@ func newSteeringFixture(t *testing.T, enabled bool, limit int) *steeringFixture 
 }
 
 func newSteeringFixtureForImagePolicy(t *testing.T, enabled bool, limit int, mode string) *steeringFixture {
+	return newSteeringCombinedFixture(t, enabled, limit, mode, "", `{"type":"response.create","model":"gpt-5.4","input":[]}`)
+}
+
+func newSteeringUsageFixture(t *testing.T, enabled bool, limit int, mode, initial string) *steeringFixture {
+	return newSteeringCombinedFixture(t, enabled, limit, "", mode, initial)
+}
+
+func newSteeringCombinedFixture(t *testing.T, enabled bool, limit int, imagePolicy, mode, initial string) *steeringFixture {
 	f := &steeringFixture{t: t, access: &turnAccess{}}
 	peers := make(chan *websocket.Conn, 4)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +83,8 @@ func newSteeringFixtureForImagePolicy(t *testing.T, enabled bool, limit int, mod
 	}))
 	t.Cleanup(upstream.Close)
 	cfg := &config.Config{Codex: config.CodexConfig{ResponseSteering: enabled, StreamBootstrapBuffering: enabled}}
+	cfg.UsageStatisticsEnabled = mode != ""
+	cfg.UsageCorrelationIDMode = mode
 	cfg.Routing.PerAuthConcurrency = 1
 	cfg.Routing.PerAuthRequestLimit = limit
 	cfg.Routing.PerAuthRequestWindowMinutes = 60
@@ -84,8 +94,8 @@ func newSteeringFixtureForImagePolicy(t *testing.T, enabled bool, limit int, mod
 	f.manager.RegisterExecutor(executor.NewCodexAutoExecutor(cfg))
 	id := fmt.Sprintf("steering-%p", f)
 	attrs := map[string]string{"api_key": "fixture", "base_url": upstream.URL, "websockets": "true"}
-	if mode != "" {
-		attrs[auth.CodexImageGenerationAttributeKey] = mode
+	if imagePolicy != "" {
+		attrs[auth.CodexImageGenerationAttributeKey] = imagePolicy
 	}
 	a, err := f.manager.Register(t.Context(), &auth.Auth{ID: id, Provider: "codex", Status: auth.StatusActive, ProxyURL: "direct", Attributes: attrs})
 	if err != nil {
@@ -94,7 +104,7 @@ func newSteeringFixtureForImagePolicy(t *testing.T, enabled bool, limit int, mod
 	f.index = a.EnsureIndex()
 	registry.GetGlobalRegistry().RegisterClient(id, "codex", []*registry.ModelInfo{{ID: "gpt-5.4"}, {ID: "gpt-5.5"}})
 	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
-	f.stats = &socketUsage{id: id, events: make(chan int64, 10)}
+	f.stats = &socketUsage{id: id, events: make(chan usage.Record, 10)}
 	usage.RegisterPlugin(f.stats)
 	handler := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&cfg.SDKConfig, f.manager))
 	handler.WebsocketAccess = access.NewManager()
@@ -112,7 +122,7 @@ func newSteeringFixtureForImagePolicy(t *testing.T, enabled bool, limit int, mod
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = f.client.Close() })
-	f.send(f.client, `{"type":"response.create","model":"gpt-5.4","input":[]}`)
+	f.send(f.client, initial)
 	select {
 	case f.upstream = <-peers:
 	case <-time.After(4 * time.Second):
@@ -197,12 +207,88 @@ func TestCodexSteeringEndToEnd(t *testing.T) {
 	for _, want := range []int64{3, 7, 5} {
 		select {
 		case got := <-f.stats.events:
-			if got != want {
-				t.Fatalf("usage=%d want %d", got, want)
+			if got.Detail.TotalTokens != want {
+				t.Fatalf("usage=%d want %d", got.Detail.TotalTokens, want)
 			}
 		case <-time.After(3 * time.Second):
 			t.Fatalf("missing usage %d", want)
 		}
+	}
+}
+
+func TestCodexSteeringUsageIdentity(t *testing.T) {
+	for _, scenario := range []string{"active", "idle", "off", "masked", "absent", "rejected"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newSteeringUsageFixture(t, true, 6, "raw", `{"type":"response.create","model":"gpt-5.4","input":[],"client_metadata":{"client_request_id":"first"}}`)
+			if scenario == "idle" {
+				f.forward(`{"type":"response.completed","response":{"id":"r1","status":"completed","output":[],"usage":{"total_tokens":3}}}`)
+				f.checkTraffic(0, 1)
+			}
+			if scenario == "off" || scenario == "masked" {
+				cfg := &config.Config{UsageStatisticsEnabled: true, UsageCorrelationIDMode: scenario, Codex: config.CodexConfig{ResponseSteering: true, StreamBootstrapBuffering: true}}
+				cfg.SDKConfig.CodexResponseSteering = true
+				cfg.Routing.PerAuthConcurrency = 1
+				cfg.Routing.PerAuthRequestLimit = 6
+				cfg.Routing.PerAuthRequestWindowMinutes = 60
+				f.manager.SetConfig(cfg)
+			}
+			if scenario == "rejected" {
+				f.control(`{"type":"response.steer","previous_response_id":"r1","input":"stop","client_metadata":{"client_request_id":"rejected"}}`)
+			}
+			frame := `{"type":"response.steer","previous_response_id":"r1","input":"go","client_metadata":{"client_request_id":"second"}}`
+			if scenario == "active" || scenario == "off" || scenario == "masked" {
+				frame = `{"type":"response.steer","previous_response_id":"r1","input":"go","client_metadata":{"client_request_id":"second","thread_id":"child","parent_thread_id":"root"}}`
+			}
+			if scenario == "absent" {
+				frame = `{"type":"response.steer","previous_response_id":"r1","input":"go"}`
+			}
+			f.control(frame)
+			if scenario == "rejected" {
+				f.forward(`{"type":"response.steer.failed","steer":{"id":"rejected","previous_response_id":"r1"}}`)
+			}
+			f.forward(`{"type":"response.steer.accepted","steer":{"id":"s","previous_response_id":"r1"}}`)
+			if scenario == "idle" {
+				f.forward(`{"type":"rate_limits.updated","rate_limits":[]}`)
+			}
+			if scenario != "idle" {
+				f.forward(`{"type":"response.incomplete","response":{"id":"r1","status":"incomplete","incomplete_details":{"reason":"steered"},"usage":{"total_tokens":3}}}`)
+			}
+			f.forward(`{"type":"response.created","response":{"id":"r2"}}`)
+			f.forward(`{"type":"response.completed","response":{"id":"r2","status":"completed","output":[],"usage":{"total_tokens":7}}}`)
+			used := 2
+			if scenario == "rejected" {
+				used++
+			}
+			f.checkTraffic(0, used)
+			if err := usage.DefaultManager().Barrier(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if len(f.stats.events) != 2 {
+				t.Fatalf("got %d usage records", len(f.stats.events))
+			}
+			first, next := <-f.stats.events, <-f.stats.events
+			if first.ClientRequestID != "first" || first.Detail.TotalTokens != 3 || next.Detail.TotalTokens != 7 {
+				t.Fatal("wrong turn accounting")
+			}
+			switch scenario {
+			case "active":
+				if next.CorrelationIDs != (usage.CorrelationIDs{SessionID: "child", ParentSessionID: "root", ClientRequestID: "second"}) {
+					t.Fatal("wrong steer lineage")
+				}
+			case "masked":
+				if !strings.HasPrefix(next.ClientRequestID, "sha256:") || !strings.HasPrefix(next.SessionID, "sha256:") || !strings.HasPrefix(next.ParentSessionID, "sha256:") {
+					t.Fatal("steer ignored masking after reload")
+				}
+			case "off", "absent":
+				if next.CorrelationIDs != (usage.CorrelationIDs{}) {
+					t.Fatal("steer inherited a previous client identifier")
+				}
+			default:
+				if next.ClientRequestID != "second" {
+					t.Fatalf("wrong successor ID %q", next.ClientRequestID)
+				}
+			}
+		})
 	}
 }
 

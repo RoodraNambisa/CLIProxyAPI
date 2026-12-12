@@ -1,14 +1,14 @@
 package usage
 
-import "context"
+import (
+	"context"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+)
 
 // CorrelationIDs contains only the values permitted by the collection policy.
 // ClientRequestID is independent of the local CPA log ID and upstream failure ID.
-type CorrelationIDs struct {
-	SessionID       string `json:"session_id,omitempty"`
-	ParentSessionID string `json:"parent_session_id,omitempty"`
-	ClientRequestID string `json:"client_request_id,omitempty"`
-}
+type CorrelationIDs = executor.CorrelationIDs
 
 type correlationKey struct{}
 

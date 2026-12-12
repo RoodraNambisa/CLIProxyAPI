@@ -19,8 +19,15 @@ const configWriteVersionKey = "management_config_write_version"
 // The version covers raw on-disk bytes, including comments, aliases and keys
 // that are not represented by the runtime Config. Empty means no file.
 func configETag(data []byte) string {
-	digest := sha256.Sum256(data)
-	return `"` + hex.EncodeToString(digest[:]) + `"`
+	return config.SourceETag(data)
+}
+
+// Embedders can construct a config without loading a file. Bind that initial
+// copy at publication time. A loaded config already owns its source version.
+func (h *Handler) bindConfigSource(snapshot *config.Config) {
+	if snapshot != nil && snapshot.SourceETag == "" && h.configFilePath != "" {
+		snapshot.SourceETag, _ = h.diskConfigETag()
+	}
 }
 
 func (h *Handler) diskConfigETag() (string, error) {
@@ -148,6 +155,9 @@ func (h *Handler) resetConfigDraftLocked() {
 }
 
 func (h *Handler) saveConfigDraftLocked(c *gin.Context, candidate *config.Config, source []byte) bool {
+	if published := h.configSnapshot.Load(); published != nil && candidate.SourceETag == "" {
+		candidate.SourceETag = published.SourceETag
+	}
 	err := config.SaveConfigPreserveCommentsFromSnapshot(h.configFilePath, candidate, source)
 	if errors.Is(err, config.ErrConfigSourceChanged) {
 		h.resetConfigDraftLocked()

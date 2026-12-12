@@ -30,6 +30,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 	log "github.com/sirupsen/logrus"
@@ -1280,6 +1281,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		var param any
 		claudeInputTokens := helps.ClaudeInputTokenState{Estimate: preparedIdentity.ClaudeInputTokensEstimate}
 		streamEstablished := false
+		initialSteer := steering && len(turn.InitialSteer) != 0
 		repairOutputIDs := from != sdktranslator.FormatOpenAIResponse || !metadataBool(opts.Metadata, cliproxyexecutor.TrustUpstreamSSEMetadataKey)
 		outputIdentities := make(map[int64][]byte)
 		for {
@@ -1353,8 +1355,13 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				continue
 			}
 			if progress.Successor {
-				if len(turn.InitialSteer) == 0 || streamEstablished {
+				if initialSteer {
+					// The dispatcher already captured the idle steer, even if
+					// connection metadata arrived before response.created.
+					initialSteer = false
+				} else {
 					reportCtx = logging.WithRequestID(ctx, logging.GenerateRequestID())
+					reportCtx = usage.WithCorrelation(reportCtx, progress.CorrelationIDs)
 					reporter = helps.NewUsageReporter(reportCtx, e.Identifier(), baseModel, auth, true)
 					reporter.SetRequestUsageOutcome(nil)
 					reporter.SetRequestServiceTierFromPayload(clientBodyRef.Bytes())
@@ -1390,7 +1397,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				terminateReason = "upstream_error"
 				terminateErr = wsErr
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", wsErr)
-				reporter.PublishFailure(reportCtx, wsErr)
+				helps.PublishCodexTerminalFailure(reportCtx, reporter, payload, progress, wsErr)
 				if sess != nil {
 					e.invalidateUpstreamConn(sess, conn, "upstream_error", wsErr)
 				}
@@ -1414,7 +1421,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				terminateReason = "upstream_response_error"
 				terminateErr = terminalErr
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_response_error", terminalErr)
-				reporter.PublishFailure(reportCtx, terminalErr)
+				helps.PublishCodexTerminalFailure(reportCtx, reporter, payload, progress, terminalErr)
 				_ = send(cliproxyexecutor.StreamChunk{Err: terminalErr})
 				return
 			}
@@ -1441,6 +1448,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 						reporter.Observe(detail)
 					}
 					observeCodexImageToolUsage(reporter, clientBodyRef.Bytes(), payload)
+					// The upstream has settled this turn even if downstream delivery blocks.
+					reporter.EnsurePublished(reportCtx)
 				} else {
 					publishCodexStreamUsage(reporter, clientBodyRef.Bytes(), payload)
 				}
@@ -1470,7 +1479,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					instructionTurn.Observe(instructionChain, conn, payload)
 					sess.commitMultiAgentResponseForConn(conn, multiAgentResponse)
 				}
-				reporter.EnsurePublished(reportCtx)
+				if !controlEnd {
+					reporter.EnsurePublished(reportCtx)
+				}
 				if progress.Continue {
 					continue
 				}

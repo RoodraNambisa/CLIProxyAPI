@@ -13,6 +13,10 @@ import (
 )
 
 func (m *Manager) withUsageMetadata(ctx context.Context, req core.Request, opts core.Options) context.Context {
+	if turn := core.WebsocketTurnFromContext(ctx); turn != nil && len(turn.InitialSteer) > 0 {
+		// The idle routing envelope has no client identifiers of its own.
+		opts.OriginalRequest = turn.InitialSteer
+	}
 	payload := opts.OriginalRequest
 	if len(payload) == 0 {
 		payload = req.Payload
@@ -26,9 +30,23 @@ func (m *Manager) withUsageMetadata(ctx context.Context, req core.Request, opts 
 // Capture once before selection, translation, identity projection or body release.
 // A retry or auxiliary model must keep the same client-side identity.
 func (m *Manager) withUsageIdentity(ctx context.Context, req core.Request, opts core.Options) context.Context {
+	payload := opts.OriginalRequest
+	if len(payload) == 0 {
+		payload = req.Payload
+	}
+	return usage.WithCorrelation(ctx, m.usageIDs(ctx, payload, opts))
+}
+
+// WebsocketSteerUsageIDs evaluates the current policy for an active control
+// that bypasses the normal request dispatcher.
+func (m *Manager) WebsocketSteerUsageIDs(ctx context.Context, payload []byte) usage.CorrelationIDs {
+	return m.usageIDs(ctx, payload, core.Options{})
+}
+
+func (m *Manager) usageIDs(ctx context.Context, payload []byte, opts core.Options) usage.CorrelationIDs {
 	cfg := m.currentConfig()
 	if cfg != nil && (!cfg.UsageStatisticsEnabled || cfg.UsageCorrelationIDMode == "off") {
-		return usage.WithCorrelation(ctx, usage.CorrelationIDs{})
+		return usage.CorrelationIDs{}
 	}
 	headers := opts.Headers
 	if headers == nil {
@@ -36,14 +54,10 @@ func (m *Manager) withUsageIdentity(ctx context.Context, req core.Request, opts 
 			headers = c.Request.Header
 		}
 	}
-	payload := opts.OriginalRequest
-	if len(payload) == 0 {
-		payload = req.Payload
-	}
 	identity, request := session.ExtractUsageIdentity(headers, payload)
 	ids := usage.CorrelationIDs{SessionID: identity.SessionID, ParentSessionID: identity.ParentSessionID, ClientRequestID: request}
 	if ids == (usage.CorrelationIDs{}) {
-		return usage.WithCorrelation(ctx, ids)
+		return ids
 	}
 	if cfg == nil || cfg.UsageCorrelationIDMode != "raw" {
 		scope := util.AuthenticatedSessionScope(ctx)
@@ -61,5 +75,5 @@ func (m *Manager) withUsageIdentity(ctx context.Context, req core.Request, opts 
 		ids.ParentSessionID = mask("session", ids.ParentSessionID)
 		ids.ClientRequestID = mask("request", ids.ClientRequestID)
 	}
-	return usage.WithCorrelation(ctx, ids)
+	return ids
 }
