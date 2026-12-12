@@ -132,7 +132,7 @@ func (h *Handler) completeDevinOAuth(ctx context.Context, authDir, state, codeVe
 	if beginOAuthSessionSave(state, "devin") != nil {
 		return
 	}
-	if _, errSave := h.saveTokenRecord(ctx, record); errSave != nil {
+	if _, errSave := h.saveChannelOAuthRecord(ctx, record); errSave != nil {
 		SetOAuthSessionError(state, "Failed to save authentication tokens")
 		return
 	}

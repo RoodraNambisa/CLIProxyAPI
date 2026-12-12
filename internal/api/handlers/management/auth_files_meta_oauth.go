@@ -78,7 +78,7 @@ func (h *Handler) RequestMetaToken(c *gin.Context) {
 		if beginOAuthSessionSave(state, "meta") != nil {
 			return
 		}
-		if _, errSave := h.saveTokenRecord(ctx, record); errSave != nil {
+		if _, errSave := h.saveChannelOAuthRecord(ctx, record); errSave != nil {
 			SetOAuthSessionError(state, "Failed to save authentication tokens")
 			return
 		}
