@@ -10462,8 +10462,13 @@ func (m *Manager) pickNextImmediate(ctx context.Context, provider, model string,
 }
 
 func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, pickAllowed func(*Auth) bool) (*Auth, ProviderExecutor, string, error) {
+	return m.pickMixedWithPin(ctx, providers, model, opts, tried, pickAllowed, pinnedAuthIDFromMetadata(opts.Metadata))
+}
+
+// A queue pin is local to selection. It must not become a caller-supplied
+// credential target or change the metadata used by later attempts.
+func (m *Manager) pickMixedWithPin(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, pickAllowed func(*Auth) bool, pinnedAuthID string) (*Auth, ProviderExecutor, string, error) {
 	selectionRuntime.compatibilityPaths.Add(1)
-	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
 	trackPin := m.trackWeightedSessionPin(ctx, pinnedAuthID)
 
 	providerSet := make(map[string]struct{}, len(providers))

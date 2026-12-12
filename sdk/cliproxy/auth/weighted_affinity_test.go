@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"testing"
@@ -127,5 +128,109 @@ func TestWeightedAffinityDirectSelector(t *testing.T) {
 	pool[0].CooldownScope = cooldownScopeAuth
 	if a, err := s.Pick(t.Context(), "test", "model", opts, pool); err != nil || a.ID != "b" {
 		t.Fatal(a, err)
+	}
+}
+
+func TestWeightedAffinityQueueSettlement(t *testing.T) {
+	for _, mode := range []string{"serial", "queued", "abandon", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			s := NewSessionAffinitySelector(&WeightedRoundRobinSelector{})
+			t.Cleanup(s.Stop)
+			m := NewManager(nil, s, nil)
+			t.Cleanup(m.admission.Close)
+			m.RegisterExecutor(schedulerTestExecutor{})
+			m.SetConfig(&config.Config{Routing: config.RoutingConfig{
+				Strategy: "weighted-round-robin", SessionAffinity: true, SessionAffinityCapacitySpillover: true,
+				PerAuthConcurrency: 1, PerAuthRequestLimit: 10, PerAuthRequestWindowMinutes: 60,
+				Queue: config.AdmissionQueue{Enabled: true, MaxWaiting: 2, WaitTimeoutSeconds: 5},
+			}})
+			for _, id := range []string{"a", "b"} {
+				a := weightedTestAuth(id, 1)
+				a.Provider = "test"
+				if _, err := m.Register(t.Context(), a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now := time.Now()
+			limiter := m.authRequestLimiter()
+			limiter.now = func() time.Time { return now }
+			ctx := m.WithRoutingPolicySnapshot(t.Context())
+			providers := []string{"test"}
+			hot := core.Options{Headers: http.Header{"Session-Id": {"hot"}}}
+			s.BindSession(ctx, "test", "", hot, "a")
+			pick := func(ctx context.Context, opts core.Options) (string, error) {
+				opts = m.withSessionAffinityResultSnapshot(ctx, providers, "", opts)
+				a, _, _, err := m.pickNextMixed(ctx, providers, "", opts, nil)
+				if err != nil {
+					return "", err
+				}
+				return a.ID, nil
+			}
+			held := &core.AuthRequestSlot{}
+			defer held.AbandonReservation()
+			hot.AuthRequestSlot = held
+			if id, err := pick(ctx, hot); err != nil || id != "a" || !held.Commit() {
+				t.Fatalf("first id=%s err=%v", id, err)
+			}
+			if mode == "serial" {
+				held.AbandonReservation()
+			}
+			next := &core.AuthRequestSlot{}
+			hot.AuthRequestSlot = next
+			waitCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				id, err := pick(waitCtx, hot)
+				if err == nil && id != "a" {
+					err = fmt.Errorf("queue moved binding to %s", id)
+				}
+				done <- err
+			}()
+			if mode != "serial" {
+				awaitAdmission(t, func() bool { n, _ := m.admission.Queue.Counts(""); return n == 1 })
+				if mode == "cancel" {
+					cancel()
+				} else {
+					held.AbandonReservation()
+				}
+			}
+			err := <-done
+			if mode == "cancel" {
+				held.AbandonReservation()
+				if err != context.Canceled || next.Bound() {
+					t.Fatalf("cancelled err=%v bound=%t", err, next.Bound())
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			want, used := "ba", 1
+			if mode == "serial" || mode == "queued" {
+				if !next.Commit() {
+					t.Fatal("missing reservation")
+				}
+				want, used = "bb", 2
+			}
+			next.AbandonReservation()
+			next.AbandonReservation()
+			a, _ := m.GetByID("a")
+			usage := limiter.usageAt(a.ID, m.routingAuthRequestLimitPolicyForAuth(a), now)
+			if usage.limit-usage.remaining != used {
+				t.Fatalf("window usage=%d want=%d", usage.limit-usage.remaining, used)
+			}
+			got := ""
+			for range 2 {
+				slot := &core.AuthRequestSlot{}
+				id, err := pick(ctx, core.Options{AuthRequestSlot: slot})
+				if err != nil || !slot.Commit() {
+					t.Fatalf("cold err=%v", err)
+				}
+				slot.AbandonReservation()
+				got += id
+			}
+			if got != want || s.cachedAuthID("test", "", hot, ctx) != "a" {
+				t.Fatalf("cold picks=%s want=%s binding=%s", got, want, s.cachedAuthID("test", "", hot, ctx))
+			}
+		})
 	}
 }

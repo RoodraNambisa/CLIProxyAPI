@@ -129,6 +129,31 @@ func (m *Manager) pickStickyCapacitySpillover(ctx context.Context, providers []s
 			return errSpilloverBindingChanged
 		}
 		policy := m.routingAuthRequestLimitPolicyForAuth(current)
+		if m.routingStrategyForPriority(authPriority(current), ctx) == schedulerStrategyWeightedRoundRobin {
+			// Avoid scanning the pool on busy wakeups. Once ready, reserve and
+			// charge through the normal pin path so an abandoned slot refunds both.
+			if ready, block := limiter.availableAt(id, policy, limiter.nowTime()); !ready {
+				if block.concurrency == 0 {
+					return errSpilloverBindingChanged
+				}
+				return &admission.Busy{Kind: "concurrency", Reason: initial.Error()}
+			}
+			filter := func(a *Auth) bool {
+				return (a.ID != id || a.instanceID == bound.instanceID) && (allowed == nil || allowed(a))
+			}
+			picked, exec, _, err := m.pickMixedWithPin(ctx, providers, model, opts, tried, filter, id)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if block := queueCapacityBlock(err); block != nil && block.concurrency > 0 {
+					return &admission.Busy{Kind: "concurrency", Reason: initial.Error()}
+				}
+				return errSpilloverBindingChanged
+			}
+			selected, executor = picked, exec
+			return nil
+		}
 		policy.requestSlot = opts.AuthRequestSlot
 		if acquired, b := limiter.tryAcquireAt(id, policy, limiter.nowTime()); !acquired {
 			if b.concurrency == 0 {
