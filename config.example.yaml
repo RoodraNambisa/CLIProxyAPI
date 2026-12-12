@@ -970,6 +970,10 @@ xai:
 #     # proxy-url: "direct" # optional: explicit direct connect for this credential
 #     models:
 #       - name: "gpt-5-codex"   # upstream model name
+#         support-configuration-update: false # Keep ordered Responses effort updates when supported by this upstream.
+#         thinking:
+#           levels: ["low", "medium", "high", "xhigh", "max"]
+#           modes: ["ultra", "persistent"] # Picker modes are independent of ordinary effort levels.
 #         alias: "codex-latest" # client alias mapped to the upstream model
 #     excluded-models:
 #       - "gpt-5.1"         # exclude specific models (exact match)

@@ -17,6 +17,9 @@ func applyCodexClientWorkModes(entry map[string]any, id string, info *registry.M
 		entry["use_responses_lite"] = false
 		entry["supports_reasoning_effort_updates"] = false
 	}
+	if native && info != nil && (info.UserDefined || info.UpstreamID != "" || info.SupportConfigurationUpdate) {
+		entry["supports_reasoning_effort_updates"] = info.SupportConfigurationUpdate
+	}
 	if named && (info == nil || info.Thinking == nil && !info.UserDefined) {
 		info = registry.LookupStaticModelInfo(id)
 	}

@@ -84,7 +84,7 @@ func SummarizeCodexModels(models []config.CodexModel) CodexModelsSummary {
 			if name == "" && alias == "" {
 				continue
 			}
-			out(strings.ToLower(name) + "|" + strings.ToLower(alias) + "|" + strconv.Quote(strings.TrimSpace(model.DisplayName)) + "|" + strconv.Itoa(model.MaxContextLength) + "|" + config.ModelThinkingSignature(model.Thinking) + "|" + strconv.FormatBool(model.IsCompat))
+			out(strings.ToLower(name) + "|" + strings.ToLower(alias) + "|" + strconv.Quote(strings.TrimSpace(model.DisplayName)) + "|" + strconv.Itoa(model.MaxContextLength) + "|" + config.ModelThinkingSignature(model.Thinking) + "|" + strconv.FormatBool(model.IsCompat) + "|" + strconv.FormatBool(model.SupportConfigurationUpdate))
 		}
 	})
 	return CodexModelsSummary{

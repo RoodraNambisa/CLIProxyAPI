@@ -26,6 +26,8 @@ type ModelInfo struct {
 	UpstreamID string `json:"-"`
 	// IsCompat is a local API-key model policy, never a public catalog capability.
 	IsCompat bool `json:"-"`
+	// SupportConfigurationUpdate preserves ordered reasoning changes on capable routes.
+	SupportConfigurationUpdate bool `json:"support_configuration_update,omitempty"`
 	// Object type for the model (typically "model")
 	Object string `json:"object"`
 	// Created timestamp when the model was created

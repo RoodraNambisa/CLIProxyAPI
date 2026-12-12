@@ -206,6 +206,9 @@ func compileConfiguredModelCapabilities[T interface {
 			continue
 		}
 		info := &registry.ModelInfo{ID: name, UpstreamID: name, Type: modelType, UserDefined: true, IsCompat: model.GetIsCompat()}
+		if declared, ok := any(model).(interface{ GetSupportConfigurationUpdate() bool }); ok {
+			info.SupportConfigurationUpdate = declared.GetSupportConfigurationUpdate()
+		}
 		if upstream := registry.LookupStaticModelInfo(thinking.ParseSuffix(name).ModelName); upstream != nil {
 			info.Thinking = config.NormalizeModelThinkingSupport(upstream.Thinking)
 		}

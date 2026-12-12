@@ -112,7 +112,7 @@ func ApplyThinkingWithModelInfoAndSummary(body, sourceBody []byte, model, fromFo
 
 func applyThinking(body, sourceBody []byte, model, fromFormat, toFormat, providerKey string, resolvedModelInfo *registry.ModelInfo, resolved bool, summary SummaryConfig) ([]byte, error) {
 	providerFormat := strings.ToLower(strings.TrimSpace(toFormat))
-	if resolved && providerFormat == "openai-response" {
+	if (resolved || providerKey == "codex" && hasConfigurationUpdates(body)) && providerFormat == "openai-response" {
 		providerFormat = "codex"
 	}
 	providerKey = strings.ToLower(strings.TrimSpace(providerKey))
@@ -147,6 +147,17 @@ func applyThinking(body, sourceBody []byte, model, fromFormat, toFormat, provide
 		modelInfo = registry.LookupModelInfo(baseModel, providerKey)
 	}
 
+	if providerFormat == "codex" && (fromFormat == "openai-response" || fromFormat == "codex") && hasConfigurationUpdates(body) {
+		override := suffixResult.HasSuffix && hasThinkingConfig(parseSuffixToConfig(suffixResult.RawSuffix, providerFormat, model))
+		updated, changed, err := normalizeCodexUpdates(body, modelInfo, override)
+		if err != nil {
+			return body, err
+		}
+		body = updated
+		if changed {
+			sourceBody = nil
+		}
+	}
 	// 3. Model capability check
 	// Unknown models are treated as user-defined so thinking config can still be applied.
 	// The upstream service is responsible for validating the configuration.

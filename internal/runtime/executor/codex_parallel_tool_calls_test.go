@@ -102,7 +102,7 @@ func testCodexParallelToolCallsWire(t *testing.T, source translator.Format, tran
 	}
 }
 
-func testCodexRequestControlsWire(t *testing.T, source translator.Format, transport string, payload []byte, lite bool, cfg *config.Config) []byte {
+func testCodexRequestControlsWire(t *testing.T, source translator.Format, transport string, payload []byte, lite bool, cfg *config.Config, prepare ...func(*coreauth.Auth, *core.Request, *core.Options)) []byte {
 	t.Helper()
 	if cfg == nil {
 		cfg = &config.Config{}
@@ -162,6 +162,9 @@ func testCodexRequestControlsWire(t *testing.T, source translator.Format, transp
 	opts.OriginalRequest = payload
 	request := core.Request{Model: "gpt-6-astra", Payload: payload}
 	credential := &coreauth.Auth{ID: t.Name(), Provider: "codex", ProxyURL: "direct", Attributes: map[string]string{"api_key": "fixture", "base_url": server.URL}}
+	for _, fn := range prepare {
+		fn(credential, &request, &opts)
+	}
 	var executor coreauth.ProviderExecutor = NewCodexExecutor(cfg)
 	if strings.HasPrefix(transport, "websocket") {
 		executor = NewCodexWebsocketsExecutor(cfg)

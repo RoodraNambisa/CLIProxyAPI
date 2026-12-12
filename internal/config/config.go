@@ -2104,6 +2104,8 @@ func (k CodexKey) GetBaseURL() string { return k.BaseURL }
 
 // CodexModel describes a mapping between an alias and the actual upstream model name.
 type CodexModel struct {
+	// SupportConfigurationUpdate opts a compatible Responses model into ordered effort updates.
+	SupportConfigurationUpdate bool `yaml:"support-configuration-update,omitempty" json:"support-configuration-update,omitempty"`
 	// ImageCapabilities is used by Grok keys after the upstream model is selected.
 	ImageCapabilities *XAIImageCapabilities `yaml:"image-capabilities,omitempty" json:"image-capabilities,omitempty"`
 	// IsCompat preserves compatibility-only thinking blocks; false keeps native validation.
@@ -2125,6 +2127,7 @@ type CodexModel struct {
 }
 
 func (m CodexModel) GetName() string                                { return m.Name }
+func (m CodexModel) GetSupportConfigurationUpdate() bool            { return m.SupportConfigurationUpdate }
 func (m CodexModel) GetIsCompat() bool                              { return m.IsCompat }
 func (m CodexModel) GetDisplayName() string                         { return m.DisplayName }
 func (m CodexModel) GetMaxContextLength() int                       { return m.MaxContextLength }

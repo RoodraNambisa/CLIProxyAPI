@@ -11,6 +11,9 @@ func applyConfiguredModelCatalogMetadata(info *ModelInfo, model modelEntry) {
 		return
 	}
 	info.IsCompat = model.GetIsCompat()
+	if declared, ok := any(model).(interface{ GetSupportConfigurationUpdate() bool }); ok {
+		info.SupportConfigurationUpdate = declared.GetSupportConfigurationUpdate()
+	}
 	// Inherit the actual upstream model's catalog, never another alias/client.
 	if upstream := registry.LookupStaticModelInfo(thinking.ParseSuffix(info.UpstreamID).ModelName); upstream != nil {
 		info.ContextLength = upstream.ContextLength
