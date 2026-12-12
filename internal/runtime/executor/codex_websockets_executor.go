@@ -179,6 +179,9 @@ func (s *codexWebsocketSession) setActiveForConn(ch chan codexWebsocketRead, con
 		s.activeCancel = activeCancel
 	}
 	s.activeMu.Unlock()
+	if ch != nil {
+		extendCodexWebsocketReadDeadline(conn)
+	}
 }
 
 func (s *codexWebsocketSession) replaceActiveForConn(ch chan codexWebsocketRead, oldConn, newConn *websocket.Conn) chan codexWebsocketRead {
@@ -238,17 +241,31 @@ func (s *codexWebsocketSession) writeMessage(conn *websocket.Conn, msgType int, 
 	return conn.WriteMessage(msgType, payload)
 }
 
+// Only touch net.Conn deadlines from the writer. Gorilla has a single reader.
+func extendCodexWebsocketReadDeadline(conn *websocket.Conn) {
+	if conn != nil && conn.UnderlyingConn() != nil {
+		_ = conn.UnderlyingConn().SetReadDeadline(time.Now().Add(codexResponsesWebsocketIdleTimeout))
+	}
+}
+
 func (s *codexWebsocketSession) configureConn(conn *websocket.Conn) {
-	if s == nil || conn == nil {
+	if conn == nil {
 		return
 	}
-	s.upstreamCloseState.Configure(conn)
+	if s != nil {
+		s.upstreamCloseState.Configure(conn)
+	}
+	renew := func() {
+		if ch, _ := s.activeForConn(conn); s == nil || ch != nil {
+			extendCodexWebsocketReadDeadline(conn)
+		}
+	}
 	conn.SetPingHandler(func(appData string) error {
-		s.writeMu.Lock()
-		defer s.writeMu.Unlock()
-		// Reply pongs from the same write lock to avoid concurrent writes.
+		renew()
+		// Gorilla permits control writes concurrently with the application writer.
 		return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(10*time.Second))
 	})
+	conn.SetPongHandler(func(string) error { renew(); return nil })
 }
 
 func (s *codexWebsocketSession) notifyUpstreamDisconnect(err error) {
@@ -997,6 +1014,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	bootstrapEnabled := preparedIdentity.StreamBootstrapBuffering && !cliproxyexecutor.RequiredUpstreamWebsocket(ctx)
 	if bootstrapEnabled && helps.RequestBodyReplayable(ctx, opts) || guard.Enforces() {
 		var probe helps.CodexBootstrapProbe
+		if bootstrapEnabled {
+			probe = helps.NewCodexBootstrapProbe(preparedIdentity.StreamBootstrapTimeout)
+		}
 		bufferedBytes := 0
 		for guard.Enforces() || helps.RequestBodyReplayable(ctx, opts) {
 			msgType, payload, errRead := readCodexWebsocketMessage(ctx, sess, conn, readCh)
@@ -1051,6 +1071,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				}
 				cleanupBodies()
 				return nil, errGuard
+			}
+			if probe.TimedOut() {
+				out <- cliproxyexecutor.BootstrapCommitStreamChunk()
 			}
 			if boundary || !helps.RequestBodyReplayable(ctx, opts) {
 				break
@@ -1415,7 +1438,7 @@ func readCodexWebsocketMessage(ctx context.Context, sess *codexWebsocketSession,
 			})
 		}
 		defer stopCancelClose()
-		_ = conn.SetReadDeadline(time.Now().Add(codexResponsesWebsocketIdleTimeout))
+		extendCodexWebsocketReadDeadline(conn)
 		msgType, payload, errRead := conn.ReadMessage()
 		if errRead != nil && ctx != nil && ctx.Err() != nil {
 			if cause := context.Cause(ctx); cause != nil {
@@ -2112,6 +2135,7 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *
 			return nil, resp, errDial
 		}
 		if errCurrent := codexWebsocketExecutionStateError(ctx, auth); errCurrent == nil {
+			sess.configureConn(conn)
 			return conn, resp, nil
 		} else {
 			if conn != nil {
@@ -2379,7 +2403,7 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 		return
 	}
 	for {
-		_ = conn.SetReadDeadline(time.Now().Add(codexResponsesWebsocketIdleTimeout))
+		extendCodexWebsocketReadDeadline(conn)
 		msgType, payload, errRead := conn.ReadMessage()
 		if errRead != nil {
 			invalidate := func() { e.invalidateUpstreamConn(sess, conn, "upstream_disconnected", errRead) }

@@ -61,7 +61,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	writer := newResponsesWebsocketWriter(conn)
 	readCtx, stopReading := context.WithCancelCause(c.Request.Context())
 	c.Request = c.Request.WithContext(readCtx)
-	stopCloseOnCancel := context.AfterFunc(readCtx, func() { _ = writer.Close() })
+	stopCloseOnCancel := context.AfterFunc(readCtx, func() { _ = writer.abort() })
 	defer stopCloseOnCancel()
 	incoming, readerDone := readResponsesWebsocketRequests(readCtx, stopReading, conn)
 	defer func() { stopReading(context.Canceled); _ = writer.Close(); <-readerDone }()

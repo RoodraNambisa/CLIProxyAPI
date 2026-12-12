@@ -355,6 +355,9 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if oldCfg.Codex.PassthroughPromptCacheKey != newCfg.Codex.PassthroughPromptCacheKey {
 		changes = append(changes, fmt.Sprintf("codex.passthrough-prompt-cache-key: %t -> %t", oldCfg.Codex.PassthroughPromptCacheKey, newCfg.Codex.PassthroughPromptCacheKey))
 	}
+	if oldCfg.Codex.StreamBootstrapTimeout != newCfg.Codex.StreamBootstrapTimeout {
+		changes = append(changes, fmt.Sprintf("codex.stream-bootstrap-timeout: %q -> %q", oldCfg.Codex.StreamBootstrapTimeout, newCfg.Codex.StreamBootstrapTimeout))
+	}
 	if oldCfg.Codex.StreamBootstrapBuffering != newCfg.Codex.StreamBootstrapBuffering {
 		changes = append(changes, fmt.Sprintf("codex.stream-bootstrap-buffering: %t -> %t", oldCfg.Codex.StreamBootstrapBuffering, newCfg.Codex.StreamBootstrapBuffering))
 	}

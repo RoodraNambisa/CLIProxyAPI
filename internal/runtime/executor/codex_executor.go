@@ -394,6 +394,7 @@ type codexPreparedSessionIdentity struct {
 	IdentityPolicyFrozen          bool
 	MultiAgentV2                  helps.CodexMultiAgentPolicy
 	StreamBootstrapBuffering      bool
+	StreamBootstrapTimeout        time.Duration
 	AllowClientServiceTier        bool
 	ServiceTierRule               *config.CodexServiceTierRule
 	ClaudeInputTokensEstimate     int64
@@ -496,6 +497,9 @@ func (e *CodexExecutor) PrepareProviderRequest(ctx context.Context, req cliproxy
 		AffinityDigest:                affinityDigest,
 		TenantDigest:                  tenantDigest,
 		ClientThreadID:                clientThreadID,
+	}
+	if prepared.StreamBootstrapBuffering {
+		prepared.StreamBootstrapTimeout, _ = e.cfg.Codex.StreamBootstrapDuration()
 	}
 	if opts.SourceFormat == sdktranslator.FormatOpenAI && policies.NeedsIdentitySource() {
 		metadata := helps.SnapshotCodexProtocolMetadata(payload)
@@ -1485,6 +1489,8 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 
 	httpClient := helps.CodexCompressedHTTPClient(reporter.TrackHTTPClient(e.newCodexHTTPClient(ctx, auth, imageRequest)), compressed)
 	httpResp, err := helps.DoUpstreamHTTPRequest(httpClient, httpReq)
+	bootstrapPolicy := e.codexPreparedSessionIdentity(ctx, req, opts)
+	probe := helps.NewCodexBootstrapProbe(bootstrapPolicy.StreamBootstrapTimeout)
 	if err != nil {
 		cleanupBodies()
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
@@ -1522,9 +1528,9 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	if state, ok := opts.Metadata[cliproxyexecutor.ImageGenerationStreamPassthroughStateMetadataKey].(*cliproxyexecutor.ImageGenerationStreamPassthroughState); ok {
 		state.SetEnabled(imageStreamPassthrough)
 	}
-	bootstrapEnabled := e.codexPreparedSessionIdentity(ctx, req, opts).StreamBootstrapBuffering
+	bootstrapEnabled := bootstrapPolicy.StreamBootstrapBuffering
 	if bootstrapEnabled && helps.RequestBodyReplayable(ctx, opts) || guard.Enforces() {
-		bodyReplay, failure, errProbe := helps.ProbeCodexSSEBootstrap(ctx, httpResp.Body, func() bool {
+		bodyReplay, failure, errProbe := probe.ProbeSSE(ctx, httpResp.Body, func() bool {
 			return bootstrapEnabled && helps.RequestBodyReplayable(ctx, opts)
 		}, guard)
 		if errProbe != nil || failure != nil {
@@ -1547,6 +1553,9 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	}
 	helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
 	out := make(chan cliproxyexecutor.StreamChunk, cliproxyexecutor.StreamBufferSize)
+	if probe.TimedOut() {
+		out <- cliproxyexecutor.BootstrapCommitStreamChunk()
+	}
 	go func() {
 		defer close(out)
 		defer func() { guard.Finish(ctx.Err()) }()

@@ -208,6 +208,8 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 	upstreamBody = nil
 
 	httpResp, err := helps.DoUpstreamHTTPRequest(reporter.TrackHTTPClient(e.newCodexHTTPClient(ctx, auth, true)), httpReq)
+	bootstrapPolicy := e.codexPreparedSessionIdentity(ctx, req, opts)
+	probe := helps.NewCodexBootstrapProbe(bootstrapPolicy.StreamBootstrapTimeout)
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return nil, err
@@ -231,8 +233,8 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 		return nil, err
 	}
 
-	if e.codexPreparedSessionIdentity(ctx, req, opts).StreamBootstrapBuffering && helps.RequestBodyReplayable(ctx, opts) {
-		bodyReplay, failure, errProbe := helps.ProbeCodexSSEBootstrap(ctx, httpResp.Body, func() bool {
+	if bootstrapPolicy.StreamBootstrapBuffering && helps.RequestBodyReplayable(ctx, opts) {
+		bodyReplay, failure, errProbe := probe.ProbeSSE(ctx, httpResp.Body, func() bool {
 			return helps.RequestBodyReplayable(ctx, opts)
 		})
 		if errProbe != nil || failure != nil {
@@ -252,6 +254,9 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 	}
 	helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
 	out := make(chan cliproxyexecutor.StreamChunk, cliproxyexecutor.StreamBufferSize)
+	if probe.TimedOut() {
+		out <- cliproxyexecutor.BootstrapCommitStreamChunk()
+	}
 	go func() {
 		defer close(out)
 		defer func() {

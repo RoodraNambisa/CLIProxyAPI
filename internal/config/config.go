@@ -581,7 +581,8 @@ type CodexConfig struct {
 	// OrphanDelegationCompatibility repairs known orphan app delegation results in subagents.
 	OrphanDelegationCompatibility bool `yaml:"orphan-delegation-compatibility" json:"orphan-delegation-compatibility"`
 	// StreamBootstrapBuffering holds bounded pre-output metadata to detect retryable overloads.
-	StreamBootstrapBuffering bool `yaml:"stream-bootstrap-buffering" json:"stream-bootstrap-buffering"`
+	StreamBootstrapBuffering bool   `yaml:"stream-bootstrap-buffering" json:"stream-bootstrap-buffering"`
+	StreamBootstrapTimeout   string `yaml:"stream-bootstrap-timeout,omitempty" json:"stream-bootstrap-timeout"`
 	// EstimateClaudeInputTokens fills empty Claude message_start input usage with a local estimate.
 	EstimateClaudeInputTokens bool `yaml:"estimate-claude-input-tokens" json:"estimate-claude-input-tokens"`
 	// ObserveQuota records passive Codex quota signals. Actions require QuotaAutoDisable.
@@ -2449,6 +2450,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 	if errAdmission := cfg.ValidateAdmission(); errAdmission != nil {
 		return nil, errAdmission
 	}
+	if _, errBootstrap := cfg.Codex.StreamBootstrapDuration(); errBootstrap != nil {
+		return nil, errBootstrap
+	}
 	if errTiers := cfg.ValidateCodexServiceTiers(); errTiers != nil {
 		return nil, errTiers
 	}
@@ -4200,6 +4204,9 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	}
 	if errAdmission := cfg.ValidateAdmission(); errAdmission != nil {
 		return errAdmission
+	}
+	if _, errBootstrap := cfg.Codex.StreamBootstrapDuration(); errBootstrap != nil {
+		return errBootstrap
 	}
 	if errTiers := cfg.ValidateCodexServiceTiers(); errTiers != nil {
 		return errTiers
