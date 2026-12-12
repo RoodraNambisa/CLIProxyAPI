@@ -25,6 +25,14 @@ func copyAPIKeyModelRoutingConfig(source *config.Config) *config.Config {
 		}
 		next.CodexKey = append(next.CodexKey, entry)
 	}
+	for _, key := range source.MetaKey {
+		entry := config.MetaKey{APIManagement: key.APIManagement, APIKey: key.APIKey, BaseURL: key.BaseURL, Models: append([]config.CodexModel(nil), key.Models...)}
+		for i := range entry.Models {
+			entry.Models[i].Thinking = config.NormalizeModelThinkingSupport(entry.Models[i].Thinking)
+			entry.Models[i].ImageCapabilities = entry.Models[i].ImageCapabilities.Clone()
+		}
+		next.MetaKey = append(next.MetaKey, entry)
+	}
 	for _, key := range source.XAIKey {
 		entry := config.XAIKey{APIManagement: key.APIManagement, APIKey: key.APIKey, BaseURL: key.BaseURL, Models: append([]config.CodexModel(nil), key.Models...)}
 		for i := range entry.Models {

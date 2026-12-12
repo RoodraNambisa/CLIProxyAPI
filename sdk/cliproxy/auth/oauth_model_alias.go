@@ -415,6 +415,11 @@ func OAuthModelAliasChannel(provider, authKind string) string {
 			return ""
 		}
 		return "xai"
+	case "meta":
+		if authKind == "apikey" {
+			return ""
+		}
+		return provider
 	case "devin":
 		return provider
 	case "aistudio", "antigravity", "kimi":

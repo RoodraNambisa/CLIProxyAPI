@@ -749,6 +749,10 @@ func proxyURLFromAPIKeyConfig(cfg *config.Config, auth *coreauth.Auth) string {
 		if entry := resolveAPIKeyConfig(cfg.ClaudeKey, auth); entry != nil {
 			return strings.TrimSpace(entry.ProxyURL)
 		}
+	case "meta":
+		if entry := resolveAPIKeyConfigExact(cfg.MetaKey, auth); entry != nil {
+			return entry.ProxyURL
+		}
 	case "xai":
 		if entry := resolveAPIKeyConfigExact(cfg.XAIKey, auth); entry != nil {
 			return strings.TrimSpace(entry.ProxyURL)

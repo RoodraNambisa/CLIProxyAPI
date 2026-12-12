@@ -65,6 +65,11 @@ func (h *Handler) DiscoverProviderCredentialModels(c *gin.Context) {
 				base += "/v1"
 			}
 			endpoint = base + "/models"
+		case "meta":
+			if base == "" {
+				base = config.MetaDefaultBaseURL
+			}
+			endpoint = base + "/models"
 		case "xai":
 			if base == "" {
 				base = "https://api.x.ai/v1"
@@ -161,7 +166,7 @@ func providerCatalogDraft(ref config.APICredentialRef, values map[string]json.Ra
 		provider = synthesizer.OpenAICompatRuntimeProviderName(name)
 	case "interactions":
 		provider = constant.GeminiInteractions
-	case "codex", "claude", "gemini", "xai", "vertex":
+	case "codex", "claude", "gemini", "xai", "meta", "vertex":
 	default:
 		return fields, nil, errors.New("unsupported API credential type")
 	}

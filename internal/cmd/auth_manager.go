@@ -17,6 +17,7 @@ func newAuthManager() *sdkAuth.Manager {
 		sdkAuth.NewClaudeAuthenticator(),
 		sdkAuth.NewAntigravityAuthenticator(),
 		sdkAuth.NewKimiAuthenticator(),
+		sdkAuth.NewMetaAuthenticator(),
 		sdkAuth.NewDevinAuthenticator(),
 		sdkAuth.NewXAIAuthenticator(),
 	)

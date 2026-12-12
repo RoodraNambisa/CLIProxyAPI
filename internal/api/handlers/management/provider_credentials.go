@@ -239,6 +239,8 @@ func removeProviderCredential(cfg *config.Config, r config.APICredentialRef) {
 		cfg.ClaudeKey = append(cfg.ClaudeKey[:i], cfg.ClaudeKey[i+1:]...)
 	case "codex":
 		cfg.CodexKey = append(cfg.CodexKey[:i], cfg.CodexKey[i+1:]...)
+	case "meta":
+		cfg.MetaKey = append(cfg.MetaKey[:i], cfg.MetaKey[i+1:]...)
 	case "xai":
 		cfg.XAIKey = append(cfg.XAIKey[:i], cfg.XAIKey[i+1:]...)
 	case "vertex":
@@ -286,6 +288,8 @@ func (h *Handler) CreateProviderCredential(c *gin.Context) {
 		candidate.ClaudeKey = append(candidate.ClaudeKey, config.ClaudeKey{APIManagement: m})
 	case "codex":
 		candidate.CodexKey = append(candidate.CodexKey, config.CodexKey{APIManagement: m})
+	case "meta":
+		candidate.MetaKey = append(candidate.MetaKey, config.MetaKey{APIManagement: m, BaseURL: config.MetaDefaultBaseURL})
 	case "xai":
 		candidate.XAIKey = append(candidate.XAIKey, config.XAIKey{APIManagement: m})
 	case "vertex":

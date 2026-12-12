@@ -106,6 +106,8 @@ type APIManagement = internalconfig.APIManagement
 type GeminiKey = internalconfig.GeminiKey
 type GeminiModel = internalconfig.GeminiModel
 type CodexKey = internalconfig.CodexKey
+type MetaKey = internalconfig.MetaKey
+
 type XAIKey = internalconfig.XAIKey
 type CodexModel = internalconfig.CodexModel
 type CodexCustomModel = internalconfig.CodexCustomModel

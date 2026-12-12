@@ -795,6 +795,12 @@ func (a *Auth) AccountInfo() (string, string) {
 	if a == nil {
 		return "", ""
 	}
+	if a.Provider == "meta" {
+		if a.Metadata["auth_kind"] == "oauth" || a.Metadata["dca_token"] != nil || strings.HasPrefix(authMetadataString(a, "access_token"), "dca:") {
+			return "oauth", authMetadataString(a, "email")
+		}
+		return "api_key", ""
+	}
 	if a.Provider == "devin" {
 		for _, k := range []string{"email", "user_name", "user_id"} {
 			if v, ok := a.Metadata[k].(string); ok && v != "" {
