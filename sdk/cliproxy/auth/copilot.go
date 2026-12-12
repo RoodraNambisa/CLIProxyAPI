@@ -2,12 +2,15 @@ package auth
 
 import (
 	"context"
-	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
 
 func (a *Auth) CopilotTokenValid(now time.Time) bool {
@@ -99,4 +102,76 @@ func (m *Manager) copilotRequestOptions(ctx context.Context, providers []string,
 		}
 	}
 	return opts, nil
+}
+
+func copilotSource(a *Auth, model string) (string, bool) {
+	reg := registry.GetGlobalRegistry()
+	base := canonicalModelKey(model)
+	source, decisions := reg.ClientRoute(a.ID, base)
+	if source == "" && a.Prefix != "" {
+		source, decisions = reg.ClientRoute(a.ID, a.Prefix+"/"+base)
+	}
+	return source, decisions
+}
+
+// A public alias can mean different protocols for two credentials. The
+// credential's own published source wins over global alias table ordering.
+func credentialSupportsModelFormat(a *Auth, format translator.Format, model string) bool {
+	if a == nil || a.Provider != copilot.Provider {
+		return format != translator.FormatOpenAIDecisions && credentialSupportsExecutionFormat(a, format)
+	}
+	if !credentialSupportsExecutionFormat(a, format) {
+		return false
+	}
+	source, decisions := copilotSource(a, model)
+	if decisions != (format == translator.FormatOpenAIDecisions) {
+		return false
+	}
+	if !decisions {
+		return !copilot.IsDecisionsModel(strings.TrimPrefix(source, copilot.ModelPrefix))
+	}
+	return a.ActiveCopilotCatalog(time.Now()).AdvertisesDecisions(strings.TrimPrefix(source, copilot.ModelPrefix))
+}
+
+// DecisionsModels limits the capability lookup to this caller's account set.
+// Cooldown and request slots are evaluated during scheduling, not discovery.
+func (m *Manager) DecisionsModels(ctx context.Context, target string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	clients, scoped := m.ClientAPIKeyCatalogClients(ctx)
+	var allowed map[string]bool
+	if scoped {
+		allowed = make(map[string]bool, len(clients))
+		for _, id := range clients {
+			allowed[id] = true
+		}
+	}
+	now := time.Now()
+	m.mu.RLock()
+	var out map[string]string
+	for id := range m.providerAuthIDs[copilot.Provider] {
+		if target != "" && id != target || scoped && !allowed[id] {
+			continue
+		}
+		a := m.auths[id]
+		if a == nil || a.CopilotCatalog == nil {
+			continue
+		}
+		catalog := a.ActiveCopilotCatalog(now)
+		if catalog == nil {
+			continue
+		}
+		for name, source := range registry.GetGlobalRegistry().ClientDecisionsRoutes(id) {
+			if !catalog.AdvertisesDecisions(strings.TrimPrefix(source, copilot.ModelPrefix)) {
+				continue
+			}
+			if out == nil {
+				out = make(map[string]string)
+			}
+			out[strings.ToLower(name)] = name
+		}
+	}
+	m.mu.RUnlock()
+	return out
 }

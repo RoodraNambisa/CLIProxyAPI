@@ -1797,6 +1797,9 @@ func (h *BaseAPIHandler) getRequestDetails(ctx context.Context, modelName string
 	return providers, resolvedModelName, nil
 }
 
+// IsImageOnlyModel exposes the server's configured image-only model check.
+func (h *BaseAPIHandler) IsImageOnlyModel(model string) bool { return h.isConfiguredImageModel(model) }
+
 func (h *BaseAPIHandler) isConfiguredImageModel(model string) bool {
 	var cfg config.ImagesConfig
 	if h != nil && h.Cfg != nil {

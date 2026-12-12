@@ -522,6 +522,7 @@ func (s *Server) setupRoutes() {
 	v1.Use(s.requestBodyAuditMiddleware())
 	{
 		v1.GET("/models", s.unifiedModelsHandler(openaiHandlers, claudeCodeHandlers))
+		v1.POST("/decisions", openaiHandlers.Decisions)
 		v1.POST("/chat/completions", openaiHandlers.ChatCompletions)
 		v1.POST("/completions", openaiHandlers.Completions)
 		v1.POST("/messages", claudeCodeHandlers.ClaudeMessages)

@@ -10138,7 +10138,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		if candidate.ExecutionProvider() != provider || candidate.Disabled || m.authSelectionBlockedLocked(candidate.ID) {
 			continue
 		}
-		if !credentialSupportsExecutionFormat(candidate, opts.SourceFormat) || !clientKeyPriorityAllowed(ctx, candidate) {
+		if !credentialSupportsModelFormat(candidate, opts.SourceFormat, model) || !clientKeyPriorityAllowed(ctx, candidate) {
 			continue
 		}
 		if pinnedAuthID != "" && candidate.ID != pinnedAuthID {
@@ -10368,7 +10368,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		if candidate == nil || candidate.Disabled || m.authSelectionBlockedLocked(candidate.ID) {
 			continue
 		}
-		if !credentialSupportsExecutionFormat(candidate, opts.SourceFormat) || !clientKeyPriorityAllowed(ctx, candidate) {
+		if !credentialSupportsModelFormat(candidate, opts.SourceFormat, model) || !clientKeyPriorityAllowed(ctx, candidate) {
 			continue
 		}
 		if pinnedAuthID != "" && candidate.ID != pinnedAuthID {
