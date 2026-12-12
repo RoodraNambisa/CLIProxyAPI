@@ -34,6 +34,7 @@ type safeRemoteManagementConfig struct {
 }
 
 type configResponse struct {
+	OAuthLoginProxySupported                  bool   `json:"oauth-login-proxy-supported"`
 	CredentialRecoverySupported               bool   `json:"credential-recovery-supported"`
 	CooldownPolicySupported                   bool   `json:"cooldown-policy-supported"`
 	SessionAffinityRebindSupported            bool   `json:"session-affinity-rebind-supported"`
@@ -69,12 +70,13 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		role = "sentinel-solver"
 	}
 	c.JSON(200, &configResponse{
+		OAuthLoginProxySupported:                  true,
 		CredentialRecoverySupported:               true,
 		CooldownPolicySupported:                   true,
 		SessionAffinityRebindSupported:            true,
 		APIManagementSupported:                    true,
 		AuthModelExclusionsImagePrioritySupported: true,
-		RuntimeRole: role, FillOrderSupported: h.authManager != nil && h.authManager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true,
+		RuntimeRole:                               role, FillOrderSupported: h.authManager != nil && h.authManager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true,
 		Config: &snapshot,
 		RemoteManagement: safeRemoteManagementConfig{
 			LiveLogs: cfg.RemoteManagement.LiveLogs,

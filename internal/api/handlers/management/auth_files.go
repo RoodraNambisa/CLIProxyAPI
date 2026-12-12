@@ -3442,6 +3442,7 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 	if record == nil {
 		return "", fmt.Errorf("token record is nil")
 	}
+	h.applyLoginProxy(ctx, record)
 	if hook := h.postAuthHookSnapshot(); hook != nil {
 		if err := hook(ctx, record); err != nil {
 			return "", fmt.Errorf("post-auth hook failed: %w", err)
@@ -3457,7 +3458,7 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 }
 
 func (h *Handler) RequestAnthropicToken(c *gin.Context) {
-	cfg := h.currentConfig()
+	cfg := h.oauthLoginConfig(c)
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
@@ -3573,7 +3574,7 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 		bundle, errExchange := anthropicAuth.ExchangeCodeForTokens(ctx, code, state, pkceCodes)
 		if errExchange != nil {
 			authErr := claude.NewAuthenticationError(claude.ErrCodeExchangeFailed, errExchange)
-			log.Errorf("Failed to exchange authorization code for tokens: %v", authErr)
+			log.Errorf("Failed to exchange authorization code for tokens: %v", loginProxyError(ctx, authErr))
 			SetOAuthSessionError(state, "Failed to exchange authorization code for tokens")
 			return
 		}
@@ -3592,7 +3593,7 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 		}
 		savedPath, errSave := h.saveTokenRecord(ctx, record)
 		if errSave != nil {
-			log.Errorf("Failed to save authentication tokens: %v", errSave)
+			log.Errorf("Failed to save authentication tokens: %v", loginProxyError(ctx, errSave))
 			SetOAuthSessionError(state, "Failed to save authentication tokens")
 			return
 		}
@@ -3609,7 +3610,7 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 }
 
 func (h *Handler) RequestCodexToken(c *gin.Context) {
-	cfg := h.currentConfig()
+	cfg := h.oauthLoginConfig(c)
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
@@ -3712,7 +3713,7 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 		if errExchange != nil {
 			authErr := codex.NewAuthenticationError(codex.ErrCodeExchangeFailed, errExchange)
 			SetOAuthSessionError(state, "Failed to exchange authorization code for tokens")
-			log.Errorf("Failed to exchange authorization code for tokens: %v", authErr)
+			log.Errorf("Failed to exchange authorization code for tokens: %v", loginProxyError(ctx, authErr))
 			return
 		}
 
@@ -3747,7 +3748,7 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 		savedPath, errSave := h.saveTokenRecord(ctx, record)
 		if errSave != nil {
 			SetOAuthSessionError(state, "Failed to save authentication tokens")
-			log.Errorf("Failed to save authentication tokens: %v", errSave)
+			log.Errorf("Failed to save authentication tokens: %v", loginProxyError(ctx, errSave))
 			return
 		}
 		fmt.Printf("Authentication successful! Token saved to %s\n", savedPath)
@@ -3762,7 +3763,7 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 }
 
 func (h *Handler) RequestAntigravityToken(c *gin.Context) {
-	cfg := h.currentConfig()
+	cfg := h.oauthLoginConfig(c)
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
@@ -3847,7 +3848,7 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 
 		tokenResp, errToken := authSvc.ExchangeCodeForTokens(ctx, authCode, redirectURI)
 		if errToken != nil {
-			log.Errorf("Failed to exchange token: %v", errToken)
+			log.Errorf("Failed to exchange token: %v", loginProxyError(ctx, errToken))
 			SetOAuthSessionError(state, "Failed to exchange token")
 			return
 		}
@@ -3861,7 +3862,7 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 
 		email, errInfo := authSvc.FetchUserInfo(ctx, accessToken)
 		if errInfo != nil {
-			log.Errorf("Failed to fetch user info: %v", errInfo)
+			log.Errorf("Failed to fetch user info: %v", loginProxyError(ctx, errInfo))
 			SetOAuthSessionError(state, "Failed to fetch user info")
 			return
 		}
@@ -3876,7 +3877,7 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 		if accessToken != "" {
 			fetchedProjectID, errProject := authSvc.FetchProjectID(ctx, accessToken)
 			if errProject != nil {
-				log.Errorf("antigravity: failed to fetch project ID: %v", errProject)
+				log.Errorf("antigravity: failed to fetch project ID: %v", loginProxyError(ctx, errProject))
 				SetOAuthSessionError(state, "Failed to fetch project ID")
 				return
 			} else {
@@ -3924,7 +3925,7 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 		}
 		savedPath, errSave := h.saveTokenRecord(ctx, record)
 		if errSave != nil {
-			log.Errorf("Failed to save token to file: %v", errSave)
+			log.Errorf("Failed to save token to file: %v", loginProxyError(ctx, errSave))
 			SetOAuthSessionError(state, "Failed to save token to file")
 			return
 		}
@@ -3951,7 +3952,7 @@ func (h *Handler) RequestXAIToken(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "flow must be device or pkce"})
 		return
 	}
-	cfg := h.currentConfig()
+	cfg := h.oauthLoginConfig(c)
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
@@ -3964,7 +3965,7 @@ func (h *Handler) RequestXAIToken(c *gin.Context) {
 	authSvc := xaiauth.NewXAIAuth(cfg)
 	deviceFlow, errStartDeviceFlow := authSvc.StartDeviceFlow(ctx)
 	if errStartDeviceFlow != nil {
-		log.Errorf("Failed to start xAI device flow: %v", errStartDeviceFlow)
+		log.Errorf("Failed to start xAI device flow: %v", loginProxyError(ctx, errStartDeviceFlow))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start device authorization flow"})
 		return
 	}
@@ -3986,8 +3987,8 @@ func (h *Handler) RequestXAIToken(c *gin.Context) {
 			if !IsOAuthSessionPending(state, "xai") {
 				return
 			}
-			log.Errorf("xAI authentication failed: %v", errWaitForAuthorization)
-			SetOAuthSessionError(state, oauthSessionErrorWithCause("Authentication failed", errWaitForAuthorization))
+			log.Errorf("xAI authentication failed: %v", loginProxyError(ctx, errWaitForAuthorization))
+			SetOAuthSessionError(state, oauthSessionErrorWithCause("Authentication failed", loginProxyError(ctx, errWaitForAuthorization)))
 			return
 		}
 		if !IsOAuthSessionPending(state, "xai") {
@@ -4010,7 +4011,7 @@ func (h *Handler) RequestXAIToken(c *gin.Context) {
 }
 
 func (h *Handler) RequestKimiToken(c *gin.Context) {
-	cfg := h.currentConfig()
+	cfg := h.oauthLoginConfig(c)
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
@@ -4027,7 +4028,7 @@ func (h *Handler) RequestKimiToken(c *gin.Context) {
 	// Generate authorization URL
 	deviceFlow, errStartDeviceFlow := kimiAuth.StartDeviceFlow(ctx)
 	if errStartDeviceFlow != nil {
-		log.Errorf("Failed to generate authorization URL: %v", errStartDeviceFlow)
+		log.Errorf("Failed to generate authorization URL: %v", loginProxyError(ctx, errStartDeviceFlow))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate authorization url"})
 		return
 	}
@@ -4040,10 +4041,16 @@ func (h *Handler) RequestKimiToken(c *gin.Context) {
 
 	go func() {
 		fmt.Println("Waiting for authentication...")
-		authBundle, errWaitForAuthorization := kimiAuth.WaitForAuthorization(ctx, deviceFlow)
+		pollCtx, cancelPoll := context.WithCancel(ctx)
+		defer cancelPoll()
+		go watchOAuthSessionCancel(pollCtx, cancelPoll, state, "kimi")
+		authBundle, errWaitForAuthorization := kimiAuth.WaitForAuthorization(pollCtx, deviceFlow)
+		if !IsOAuthSessionPending(state, "kimi") {
+			return
+		}
 		if errWaitForAuthorization != nil {
 			SetOAuthSessionError(state, "Authentication failed")
-			fmt.Printf("Authentication failed: %v\n", errWaitForAuthorization)
+			fmt.Printf("Authentication failed: %v\n", loginProxyError(ctx, errWaitForAuthorization))
 			return
 		}
 
@@ -4080,7 +4087,7 @@ func (h *Handler) RequestKimiToken(c *gin.Context) {
 		}
 		savedPath, errSave := h.saveTokenRecord(ctx, record)
 		if errSave != nil {
-			log.Errorf("Failed to save authentication tokens: %v", errSave)
+			log.Errorf("Failed to save authentication tokens: %v", loginProxyError(ctx, errSave))
 			SetOAuthSessionError(state, "Failed to save authentication tokens")
 			return
 		}
@@ -4151,6 +4158,9 @@ func (h *Handler) GetAuthStatus(c *gin.Context) {
 
 // PopulateAuthContext extracts request info and adds it to the context
 func PopulateAuthContext(ctx context.Context, c *gin.Context) context.Context {
+	if proxy, ok := c.Request.Context().Value(loginProxyKey{}).(loginProxy); ok {
+		ctx = context.WithValue(ctx, loginProxyKey{}, proxy)
+	}
 	info := &coreauth.RequestInfo{
 		Query:   c.Request.URL.Query(),
 		Headers: c.Request.Header.Clone(),
