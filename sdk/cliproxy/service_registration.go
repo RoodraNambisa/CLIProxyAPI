@@ -1,0 +1,385 @@
+package cliproxy
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/googleultra"
+	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
+)
+
+// registerModelsForAuth (re)binds provider models in the global registry using the core auth ID as client identifier.
+func (s *Service) registerModelsForAuth(a *coreauth.Auth) {
+	s.registerModelsForAuthWithState(a, false)
+}
+
+func (s *Service) registerModelsForAuthPreservingState(a *coreauth.Auth) {
+	s.registerModelsForAuthWithState(a, true)
+}
+
+func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTransientState bool) {
+	if a == nil || a.ID == "" {
+		return
+	}
+	if a.Disabled {
+		GlobalModelRegistry().UnregisterClient(a.ID)
+		return
+	}
+	authKind := strings.ToLower(strings.TrimSpace(a.Attributes["auth_kind"]))
+	if authKind == "" {
+		if kind, _ := a.AccountInfo(); strings.EqualFold(kind, "api_key") {
+			authKind = "apikey"
+		}
+	}
+	// Unregister legacy client ID (if present) to avoid double counting
+	if a.Runtime != nil {
+		if idGetter, ok := a.Runtime.(interface{ GetClientID() string }); ok {
+			if rid := idGetter.GetClientID(); rid != "" && rid != a.ID {
+				GlobalModelRegistry().UnregisterClient(rid)
+			}
+		}
+	}
+	provider := strings.ToLower(strings.TrimSpace(a.Provider))
+	compatProviderKey, compatDisplayName, compatDetected := openAICompatInfoFromAuth(a)
+	if compatDetected {
+		provider = "openai-compatibility"
+	}
+	excluded := s.oauthExcludedModels(provider, authKind)
+	// The synthesizer pre-merges per-account and global exclusions into the "excluded_models" attribute.
+	// If this attribute is present, it represents the complete list of exclusions and overrides the global config.
+	if a.Attributes != nil {
+		if val, ok := a.Attributes["excluded_models"]; ok && strings.TrimSpace(val) != "" {
+			excluded = strings.Split(val, ",")
+		}
+	}
+	var models []*ModelInfo
+	switch provider {
+	case "gemini":
+		models = registry.GetGeminiModels()
+		if entry := s.resolveConfigGeminiKey(a); entry != nil {
+			if len(entry.Models) > 0 {
+				models = buildGeminiConfigModels(entry)
+			}
+			if authKind == "apikey" {
+				excluded = entry.ExcludedModels
+			}
+		}
+		models = applyExcludedModels(models, excluded)
+	case "google-ultra":
+		if !googleultra.IsConfigured(s.currentConfig()) {
+			GlobalModelRegistry().UnregisterClient(a.ID)
+			return
+		}
+		models = applyExcludedModels(registry.GetGoogleUltraModels(), excluded)
+	case "gemini-interactions":
+		models = registry.GetGeminiModels()
+		if entry := s.resolveConfigInteractionsKey(a); entry != nil {
+			if len(entry.Models) > 0 {
+				models = buildGeminiConfigModels(entry)
+			}
+			if authKind == "apikey" {
+				excluded = entry.ExcludedModels
+			}
+		}
+		models = applyExcludedModels(models, excluded)
+	case "vertex":
+		// Vertex AI Gemini supports the same model identifiers as Gemini.
+		models = registry.GetGeminiVertexModels()
+		if entry := s.resolveConfigVertexCompatKey(a); entry != nil {
+			if len(entry.Models) > 0 {
+				models = buildVertexCompatConfigModels(entry)
+			}
+			if authKind == "apikey" {
+				excluded = entry.ExcludedModels
+			}
+		}
+		models = applyExcludedModels(models, excluded)
+	case "aistudio":
+		models = registry.GetAIStudioModels()
+		models = applyExcludedModels(models, excluded)
+	case "antigravity":
+		models = registry.GetAntigravityModels()
+		hints := antigravityModelCapabilityHints{}
+		if cached, ok := s.antigravityModelCapabilities.Load(a.ID); ok {
+			if entry, okEntry := cached.(*antigravityModelCapabilityCacheEntry); okEntry && entry != nil &&
+				entry.RuntimeInstanceID == a.RuntimeInstanceID() {
+				hints = entry.Hints
+			} else if okEntry && entry != nil {
+				s.antigravityModelCapabilities.CompareAndDelete(a.ID, entry)
+			}
+		}
+		models = applyAntigravityFetchedModelCapabilities(models, hints)
+		models = applyExcludedModels(models, excluded)
+	case "claude":
+		models = registry.GetClaudeModels()
+		if entry := s.resolveConfigClaudeKey(a); entry != nil {
+			if len(entry.Models) > 0 {
+				models = buildClaudeConfigModels(entry)
+			}
+			if authKind == "apikey" {
+				excluded = entry.ExcludedModels
+			}
+		}
+		models = applyExcludedModels(models, excluded)
+	case "codex":
+		codexPlanType := codexPlanTypeForRegistration(a)
+		models = codexModelsForPlan(codexPlanType)
+		if entry := s.resolveConfigCodexKey(a); entry != nil {
+			if len(entry.Models) > 0 {
+				models = buildCodexConfigModels(entry)
+			}
+			if authKind == "apikey" {
+				excluded = entry.ExcludedModels
+			}
+		}
+		if authKind != "apikey" {
+			if codexLiveEnabled(s.cfg) && coreauth.SupportsCodexLive(a) {
+				models = upsertModelInfos(models, registry.GetCodexRealtimeModels())
+			}
+			models = removeCodexCustomModelOverrides(models, s.cfg)
+			models = upsertModelInfos(models, codexCustomModelInfosForPlan(s.cfg, codexPlanType))
+		}
+		allowImageModel := codexPlanAllowsImageModel(codexPlanType)
+		if strings.EqualFold(codexPlanType, "free") && freePlanImageModelEnabled(s.cfg) {
+			allowImageModel = true
+		}
+		if allowImageModel {
+			models = upsertModelInfos(models, codexDynamicImageModelInfos(s.cfg))
+		}
+		models = applyExcludedModels(models, excluded)
+	case "copilot":
+		models = applyExcludedModels(copilotAccountModels(a), excluded)
+	case "devin":
+		models = applyExcludedModels(registry.DevinPublicModels(), excluded)
+	case "kimi":
+		models = registry.GetKimiModels()
+		models = applyExcludedModels(models, excluded)
+	case "meta":
+		models = registry.GetMetaModels()
+		if authKind == "apikey" && s.cfg != nil {
+			entry := managedAPIConfig[config.MetaKey](s.cfg, a)
+			if entry == nil {
+				for i := range s.cfg.MetaKey {
+					k := &s.cfg.MetaKey[i]
+					if k.APIKey == a.Attributes["api_key"] && (k.BaseURL == a.Attributes["base_url"] || k.BaseURL == "") {
+						entry = k
+						break
+					}
+				}
+			}
+			if entry != nil {
+				if len(entry.Models) > 0 {
+					models = buildConfigModels(entry.Models, "meta", "meta")
+				}
+				excluded = entry.ExcludedModels
+			}
+		}
+		models = applyExcludedModels(models, excluded)
+	case "xai":
+		models = executorhelps.XAIMergedModelsForAuth(a, s.cfg)
+		if entry := s.resolveConfigXAIKey(a); entry != nil {
+			if len(entry.Models) > 0 {
+				models = buildConfigModels(entry.Models, "xai", "xai")
+			}
+			if authKind == "apikey" {
+				excluded = entry.ExcludedModels
+			}
+		}
+		models = applyExcludedModels(models, excluded)
+	case "chatgpt-web":
+		if !a.LifecycleSelectable() {
+			models = nil
+			break
+		}
+		models = s.chatGPTWebModelsForAuth(a)
+		models = applyExcludedModels(models, excluded)
+	default:
+		// Handle OpenAI-compatibility providers by name using config
+		if s.cfg != nil {
+			providerKey := provider
+			compatName := strings.TrimSpace(a.Provider)
+			isCompatAuth := false
+			if compatDetected {
+				if compatProviderKey != "" {
+					providerKey = compatProviderKey
+				}
+				if compatDisplayName != "" {
+					compatName = compatDisplayName
+				}
+				isCompatAuth = true
+			}
+			if strings.EqualFold(providerKey, "openai-compatibility") {
+				isCompatAuth = true
+				if a.Attributes != nil {
+					if v := strings.TrimSpace(a.Attributes["compat_name"]); v != "" {
+						compatName = v
+					}
+					if v := strings.TrimSpace(a.Attributes["provider_key"]); v != "" {
+						providerKey = strings.ToLower(v)
+						isCompatAuth = true
+					}
+				}
+				if providerKey == "openai-compatibility" && compatName != "" {
+					providerKey = strings.ToLower(compatName)
+				}
+			} else if a.Attributes != nil {
+				if v := strings.TrimSpace(a.Attributes["compat_name"]); v != "" {
+					compatName = v
+					isCompatAuth = true
+				}
+				if v := strings.TrimSpace(a.Attributes["provider_key"]); v != "" {
+					providerKey = strings.ToLower(v)
+					isCompatAuth = true
+				}
+			}
+			candidates := s.cfg.OpenAICompatibility
+			managedCandidate := false
+			if ref, ok := s.cfg.APICredentialByID(a.Attributes["config_id"]); ok && ref.Parent != nil {
+				effective := ref.Parent
+				if key, ok := ref.Value.(*internalconfig.OpenAICompatibilityAPIKey); ok {
+					effective = internalconfig.EffectiveOpenAIEntry(ref.Parent, key)
+				}
+				candidates = []config.OpenAICompatibility{*effective}
+				managedCandidate = true
+			}
+			for i := range candidates {
+				compat := &candidates[i]
+				if !managedCandidate {
+					compat = internalconfig.EffectiveOpenAIKey(compat, a.Attributes["config_id"], a.Attributes["api_key"])
+				}
+				if compat.Disabled {
+					continue
+				}
+				if strings.EqualFold(compat.Name, compatName) {
+					isCompatAuth = true
+					// Convert compatibility models to registry models
+					ms := make([]*ModelInfo, 0, len(compat.Models))
+					for j := range compat.Models {
+						m := compat.Models[j]
+						// Use alias as model ID, fallback to name if alias is empty
+						modelID := m.Alias
+						if modelID == "" {
+							modelID = m.Name
+						}
+						displayName := strings.TrimSpace(m.DisplayName)
+						if displayName == "" {
+							displayName = modelID
+						}
+						thinking := m.Thinking
+						if thinking == nil {
+							thinking = &registry.ThinkingSupport{Levels: []string{"low", "medium", "high"}}
+						}
+						info := &ModelInfo{
+							ID:          modelID,
+							UpstreamID:  strings.TrimSpace(m.Name),
+							Object:      "model",
+							Created:     time.Now().Unix(),
+							OwnedBy:     compat.Name,
+							Type:        "openai-compatibility",
+							DisplayName: displayName,
+							UserDefined: false,
+							Thinking:    thinking,
+						}
+						applyConfiguredModelCatalogMetadata(info, m)
+						ms = append(ms, info)
+					}
+					// Register and return
+					if len(ms) > 0 {
+						if providerKey == "" {
+							providerKey = "openai-compatibility"
+						}
+						ms = applyAuthModelExclusions(s.cfg, a, providerKey, ms)
+						resolved := applyModelPrefixes(ms, a.Prefix, s.cfg.ForceModelPrefix)
+						if preserveTransientState {
+							s.registerResolvedModelsForAuthPreservingState(a, providerKey, resolved)
+						} else {
+							s.registerResolvedModelsForAuth(a, providerKey, resolved)
+						}
+					} else {
+						// Ensure stale registrations are cleared when model list becomes empty.
+						GlobalModelRegistry().UnregisterClient(a.ID)
+					}
+					return
+				}
+			}
+			if isCompatAuth {
+				// No matching provider found or models removed entirely; drop any prior registration.
+				GlobalModelRegistry().UnregisterClient(a.ID)
+				return
+			}
+		}
+	}
+	models = filterSelectedAPIModels(a, models)
+	models = applyCredentialModelAliases(s.cfg, a, provider, authKind, models)
+	models = applyOAuthSettings(s.cfg, provider, authKind, models)
+	if len(models) > 0 {
+		key := provider
+		if key == "" {
+			key = strings.ToLower(strings.TrimSpace(a.Provider))
+		}
+		models = applyAuthModelExclusions(s.cfg, a, key, models)
+		resolved := applyModelPrefixes(models, a.Prefix, s.cfg != nil && s.cfg.ForceModelPrefix)
+		if preserveTransientState {
+			s.registerResolvedModelsForAuthPreservingState(a, key, resolved)
+		} else {
+			s.registerResolvedModelsForAuth(a, key, resolved)
+		}
+		return
+	}
+
+	GlobalModelRegistry().UnregisterClient(a.ID)
+}
+
+// refreshModelRegistrationForAuth re-applies the latest model registration for
+// one auth and reconciles any concurrent auth changes that race with the
+// refresh. Callers are expected to pre-filter provider membership.
+//
+// Re-registration is deliberate: registry cooldown/suspension state is treated
+// as part of the previous registration snapshot and is cleared when the auth is
+// rebound to the refreshed model catalog.
+func (s *Service) refreshModelRegistrationForAuth(current *coreauth.Auth) bool {
+	if s == nil || s.coreManager == nil || current == nil || current.ID == "" {
+		return false
+	}
+
+	if !current.Disabled {
+		s.ensureExecutorsForAuth(current)
+	}
+	s.registerModelsForAuth(current)
+	s.coreManager.ReconcileRegistryModelStates(context.Background(), current.ID)
+
+	latest, ok := s.latestAuthForModelRegistration(current.ID)
+	if !ok || latest.Disabled {
+		GlobalModelRegistry().UnregisterClient(current.ID)
+		s.coreManager.RefreshSchedulerEntry(current.ID)
+		return false
+	}
+
+	// Re-apply the latest auth snapshot so concurrent auth updates cannot leave
+	// stale model registrations behind. This may duplicate registration work when
+	// no auth fields changed, but keeps the refresh path simple and correct.
+	s.ensureExecutorsForAuth(latest)
+	s.registerModelsForAuth(latest)
+	s.coreManager.ReconcileRegistryModelStates(context.Background(), latest.ID)
+	s.coreManager.RefreshSchedulerEntry(current.ID)
+	return true
+}
+
+// latestAuthForModelRegistration returns the latest auth snapshot regardless of
+// provider membership. Callers use this after a registration attempt to restore
+// whichever state currently owns the client ID in the global registry.
+func (s *Service) latestAuthForModelRegistration(authID string) (*coreauth.Auth, bool) {
+	if s == nil || s.coreManager == nil || authID == "" {
+		return nil, false
+	}
+	auth, ok := s.coreManager.GetByID(authID)
+	if !ok || auth == nil || auth.ID == "" {
+		return nil, false
+	}
+	return auth, true
+}
