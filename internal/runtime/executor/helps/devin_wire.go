@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -979,6 +980,36 @@ func ParseDevinResponseDimensionGroups(groups ...[]byte) (promptTokens, completi
 	return promptTokens, completionTokens, cachedTokens, found
 }
 
+// DevinStreamFrame keeps a valid upstream rejection separate from a corrupt
+// transport. Only the latter needs the caller's partial-output replay policy.
+type DevinStreamFrame struct {
+	Data          DevinFrameResult
+	End           bool
+	TrailerStatus int
+	TrailerError  error
+}
+
+var errInvalidDevinTrailer = errors.New("devin: invalid Connect end-stream trailer")
+
+func ReadDevinStreamFrame(r io.Reader) (DevinStreamFrame, error) {
+	flag, body, err := ReadConnectFrame(r)
+	if err != nil {
+		return DevinStreamFrame{}, err
+	}
+	if flag&ConnectFlagEndStream != 0 {
+		status, errTrailer := ParseDevinTrailerError(body)
+		if errTrailer == errInvalidDevinTrailer {
+			return DevinStreamFrame{}, errTrailer
+		}
+		return DevinStreamFrame{End: true, TrailerStatus: status, TrailerError: errTrailer}, nil
+	}
+	data, errDecode := ParseDevinFrame(body)
+	if errDecode != nil {
+		return DevinStreamFrame{}, fmt.Errorf("devin: invalid Connect data frame: %w", errDecode)
+	}
+	return DevinStreamFrame{Data: data}, nil
+}
+
 // ParseDevinTrailerError inspects Connect-RPC EOS trailer frames and maps error status codes.
 func ParseDevinTrailerError(payload []byte) (statusCode int, err error) {
 	trimmed := bytes.TrimSpace(payload)
@@ -991,7 +1022,10 @@ func ParseDevinTrailerError(payload []byte) (statusCode int, err error) {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if errUnmarshal := json.Unmarshal(trimmed, &trailer); errUnmarshal != nil || trailer.Error == nil {
+	if trimmed[0] != '{' || json.Unmarshal(trimmed, &trailer) != nil {
+		return http.StatusBadGateway, errInvalidDevinTrailer
+	}
+	if trailer.Error == nil {
 		return 0, nil
 	}
 

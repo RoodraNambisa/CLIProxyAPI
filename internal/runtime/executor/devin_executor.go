@@ -961,7 +961,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 
 	// 2. Consume streaming Connect-proto frames
 	for {
-		flag, payload, errRead := helps.ReadConnectFrame(body)
+		frame, errRead := helps.ReadDevinStreamFrame(body)
 		if errRead != nil {
 			if errors.Is(errRead, io.EOF) || errors.Is(errRead, net.ErrClosed) || ctx.Err() != nil {
 				break
@@ -973,8 +973,8 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 		streamFrameCount++
 
 		// EOS Trailer
-		if flag&helps.ConnectFlagEndStream != 0 {
-			code, errTrailer := helps.ParseDevinTrailerError(payload)
+		if frame.End {
+			code, errTrailer := frame.TrailerStatus, frame.TrailerError
 			if errTrailer != nil {
 
 				if !closeOpenSteps() {
@@ -1000,11 +1000,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 			break
 		}
 
-		frameRes, errParse := helps.ParseDevinFrame(payload)
-		if errParse != nil {
-			log.Debugf("devin executor: parse frame error: %v", errParse)
-			continue
-		}
+		frameRes := &frame.Data
 		if frameRes.StopReason != 0 {
 			lastStopReason = frameRes.StopReason
 		}
@@ -1422,7 +1418,7 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 	sawEOS := false
 
 	for {
-		flag, payload, errRead := helps.ReadConnectFrame(body)
+		frame, errRead := helps.ReadDevinStreamFrame(body)
 		if errRead != nil {
 			if errors.Is(errRead, io.EOF) {
 				break
@@ -1451,8 +1447,8 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 		}
 		framesCount++
 
-		if flag&helps.ConnectFlagEndStream != 0 {
-			code, errTrailer := helps.ParseDevinTrailerError(payload)
+		if frame.End {
+			code, errTrailer := frame.TrailerStatus, frame.TrailerError
 			if errTrailer != nil {
 				respLog := &helps.DevinUpstreamResponseLog{
 					Status:                fmt.Sprintf("trailer_error(%d): %s", code, errTrailer.Error()),
@@ -1472,10 +1468,7 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 			break
 		}
 
-		frameRes, errParse := helps.ParseDevinFrame(payload)
-		if errParse != nil {
-			continue
-		}
+		frameRes := &frame.Data
 		if frameRes.StopReason != 0 {
 			lastStopReason = frameRes.StopReason
 		}
