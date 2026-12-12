@@ -167,6 +167,7 @@ func detectChangedProviders(oldData, newData *staticModelsJSON) []string {
 		{"codex", oldData.CodexTeam, newData.CodexTeam},
 		{"codex", oldData.CodexPlus, newData.CodexPlus},
 		{"codex", oldData.CodexPro, newData.CodexPro},
+		{"copilot", oldData.Copilot, newData.Copilot},
 		{"kimi", oldData.Kimi, newData.Kimi},
 		{"antigravity", oldData.Antigravity, newData.Antigravity},
 		{"xai", oldData.XAI, newData.XAI},
@@ -294,6 +295,11 @@ func validateModelsCatalog(data *staticModelsJSON) error {
 
 	if len(data.GoogleUltra) > 0 {
 		if err := validateModelSection("google-ultra", data.GoogleUltra); err != nil {
+			return err
+		}
+	}
+	if len(data.Copilot) > 0 {
+		if err := validateModelSection("copilot", data.Copilot); err != nil {
 			return err
 		}
 	}

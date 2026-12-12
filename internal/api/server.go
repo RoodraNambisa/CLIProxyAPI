@@ -535,6 +535,7 @@ func (s *Server) setupRoutes() {
 	{
 		v1.GET("/models", s.unifiedModelsHandler(openaiHandlers, claudeCodeHandlers))
 		v1.GET("/models/*model", s.unifiedModelsHandler(openaiHandlers, claudeCodeHandlers))
+		v1.POST("/decisions", openaiHandlers.Decisions)
 		v1.POST("/chat/completions", openaiHandlers.ChatCompletions)
 		v1.POST("/completions", openaiHandlers.Completions)
 		v1.POST("/messages", claudeCodeHandlers.ClaudeMessages)
@@ -1119,6 +1120,8 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.POST("/antigravity-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestAntigravityToken))
 		mgmt.GET("/kimi-auth-url", s.mgmt.RequestKimiToken)
 		mgmt.POST("/kimi-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestKimiToken))
+		mgmt.GET("/copilot-auth-url", s.mgmt.RequestCopilotToken)
+		mgmt.POST("/copilot-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestCopilotToken))
 		mgmt.GET("/xai-auth-url", s.mgmt.RequestXAIToken)
 		mgmt.POST("/xai-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestXAIToken))
 		mgmt.POST("/oauth-callback", s.mgmt.PostOAuthCallback)

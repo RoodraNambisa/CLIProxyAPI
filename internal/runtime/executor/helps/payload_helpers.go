@@ -31,6 +31,10 @@ func ApplyPayloadConfigWithRoot(cfg *config.Config, model, protocol, root string
 // including writes of the same value and explicit filters of absent fields.
 // Observers receive read-only buffer views and must not retain them.
 func ApplyPayloadConfigWithFieldObserver(cfg *config.Config, model, protocol, root string, payload, original []byte, requestedModel string, onFieldApplied func(string, []byte, []byte), sourceProtocols ...string) []byte {
+	return applyPayloadConfigWithSources(cfg, model, protocol, root, payload, original, requestedModel, onFieldApplied, sourceProtocols)
+}
+
+func applyPayloadConfigWithSources(cfg *config.Config, model, protocol, root string, payload, original []byte, requestedModel string, onFieldApplied func(string, []byte, []byte), sourceProtocols []string, sources ...string) []byte {
 	if cfg == nil || len(payload) == 0 {
 		return payload
 	}
@@ -43,7 +47,7 @@ func ApplyPayloadConfigWithFieldObserver(cfg *config.Config, model, protocol, ro
 	if model == "" && requestedModel == "" {
 		return payload
 	}
-	candidates := payloadModelCandidates(model, requestedModel)
+	candidates := payloadModelCandidates(model, requestedModel, sources...)
 	out := payload
 	source := original
 	if len(source) == 0 {
@@ -217,7 +221,7 @@ func payloadModelRulesMatch(rules []config.PayloadModelRule, protocol string, mo
 	return false
 }
 
-func payloadModelCandidates(model, requestedModel string) []string {
+func payloadModelCandidates(model, requestedModel string, sources ...string) []string {
 	model = strings.TrimSpace(model)
 	requestedModel = strings.TrimSpace(requestedModel)
 	if model == "" && requestedModel == "" {
@@ -249,6 +253,9 @@ func payloadModelCandidates(model, requestedModel string) []string {
 		if parsed.HasSuffix {
 			addCandidate(requestedModel)
 		}
+	}
+	for _, src := range sources {
+		addCandidate(src)
 	}
 	return candidates
 }

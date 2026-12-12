@@ -643,6 +643,9 @@ func (m *Manager) installAuthLocked(id string, auth *Auth) {
 			auth.fillOrderRecord = &record
 		}
 	}
+	if auth.Provider == "copilot" {
+		auth.inheritCopilotCatalog(m.auths[id])
+	}
 	m.removeAuthIndexesLocked(id)
 	// Carry observations only across installations of the same live credential.
 	// Incoming snapshots may be stale, and replacements must not inherit them.

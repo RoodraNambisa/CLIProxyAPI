@@ -71,7 +71,7 @@ func (m *Manager) pickStickyCapacitySpillover(ctx context.Context, providers []s
 	names := append([]string(nil), providers...)
 	sort.Strings(names)
 	eligible := func(a *Auth) bool {
-		if a == nil || a.Disabled || a.instanceID != bound.instanceID || !slices.Contains(names, a.ExecutionProvider()) || !clientKeyPriorityAllowed(ctx, a) || !credentialSupportsExecutionFormat(a, opts.SourceFormat) {
+		if a == nil || a.Disabled || a.instanceID != bound.instanceID || !slices.Contains(names, a.ExecutionProvider()) || !clientKeyPriorityAllowed(ctx, a) || !credentialSupportsModelFormat(a, opts.SourceFormat, model) {
 			return false
 		}
 		if allowed != nil && !allowed(a) {
@@ -231,7 +231,7 @@ func (m *Manager) spilloverHigherPriorityReady(ctx context.Context, providers []
 				}
 				predicate := func(e *scheduledAuth) bool {
 					_, used := tried[e.auth.ID]
-					return !used && clientKeyPriorityAllowed(ctx, e.auth) && credentialSupportsExecutionFormat(e.auth, opts.SourceFormat) && (allowed == nil || allowed(e.auth)) && registry.GetGlobalRegistry().ClientModelAvailable(e.auth.ID, canonicalModelKey(model))
+					return !used && clientKeyPriorityAllowed(ctx, e.auth) && credentialSupportsModelFormat(e.auth, opts.SourceFormat, model) && (allowed == nil || allowed(e.auth)) && registry.GetGlobalRegistry().ClientModelAvailable(e.auth.ID, canonicalModelKey(model))
 				}
 				candidate, _ := bucket.fill.firstFillAvailable(s.requestLimitPolicyForAuthLocked, s.requestLimiter, predicate)
 				if candidate != nil {

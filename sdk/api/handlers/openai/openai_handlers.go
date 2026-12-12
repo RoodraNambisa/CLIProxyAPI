@@ -83,6 +83,7 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
 	optimizeMultiAgentV2 := cfg != nil && cfg.CodexOptimizeMultiAgentV2
 	if _, ok := c.Request.URL.Query()["client_version"]; ok {
 		catalog := codexClientModelsForRequest(c, h.BaseAPIHandler, c.Query("client_version"), optimizeMultiAgentV2, cfg)
+		h.applyDecisionsCapabilities(c, catalog)
 		if handlers.WriteRequestedModel(c, catalog["models"].([]map[string]any), func(m map[string]any) string { return stringModelValue(m, "slug") }) {
 			return
 		}

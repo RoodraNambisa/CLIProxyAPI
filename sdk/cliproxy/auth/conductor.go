@@ -4747,6 +4747,10 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 		return cliproxyexecutor.Response{}, retiredGeminiCLIAuthError()
 	}
 	normalized := m.normalizeProviders(providers)
+	opts, err = m.copilotRequestOptions(ctx, normalized, req, opts)
+	if err != nil {
+		return cliproxyexecutor.Response{}, err
+	}
 	if len(normalized) == 0 {
 		return cliproxyexecutor.Response{}, &Error{Code: "provider_not_found", Message: "no provider supplied"}
 	}
@@ -4852,6 +4856,10 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 		return cliproxyexecutor.Response{}, retiredGeminiCLIAuthError()
 	}
 	normalized := m.normalizeProviders(providers)
+	opts, err = m.copilotRequestOptions(ctx, normalized, req, opts)
+	if err != nil {
+		return cliproxyexecutor.Response{}, err
+	}
 	if len(normalized) == 0 {
 		return cliproxyexecutor.Response{}, &Error{Code: "provider_not_found", Message: "no provider supplied"}
 	}
@@ -4962,6 +4970,10 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 		return nil, retiredGeminiCLIAuthError()
 	}
 	normalized := m.normalizeProviders(providers)
+	opts, err = m.copilotRequestOptions(ctx, normalized, req, opts)
+	if err != nil {
+		return nil, err
+	}
 	if len(normalized) == 0 {
 		return nil, &Error{Code: "provider_not_found", Message: "no provider supplied"}
 	}
@@ -9487,7 +9499,7 @@ func deferUnauthorizedStreamResult(auth *Auth, err error) bool {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(auth.Provider)) {
-	case "antigravity":
+	case "antigravity", "copilot":
 		return isUnauthorizedError(err) && authHasRefreshCredential(auth)
 	case "chatgpt-web":
 		return isChatGPTWebAuthenticationRecoveryError(err) && isNativeChatGPTWebCredentialAuth(auth) && auth.LifecycleRefreshable()
@@ -10232,7 +10244,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		if candidate.ExecutionProvider() != provider || candidate.Disabled || m.authSelectionBlockedLocked(candidate.ID) {
 			continue
 		}
-		if !credentialSupportsExecutionFormat(candidate, opts.SourceFormat) || !clientKeyPriorityAllowed(ctx, candidate) {
+		if !credentialSupportsModelFormat(candidate, opts.SourceFormat, model) || !clientKeyPriorityAllowed(ctx, candidate) {
 			continue
 		}
 		if !trackPin && pinnedAuthID != "" && candidate.ID != pinnedAuthID {
@@ -10475,7 +10487,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		if candidate == nil || candidate.Disabled || m.authSelectionBlockedLocked(candidate.ID) {
 			continue
 		}
-		if !credentialSupportsExecutionFormat(candidate, opts.SourceFormat) || !clientKeyPriorityAllowed(ctx, candidate) {
+		if !credentialSupportsModelFormat(candidate, opts.SourceFormat, model) || !clientKeyPriorityAllowed(ctx, candidate) {
 			continue
 		}
 		if !trackPin && pinnedAuthID != "" && candidate.ID != pinnedAuthID {
@@ -11860,7 +11872,7 @@ func (m *Manager) tryRefreshAfterUnauthorized(ctx context.Context, executor Prov
 		return auth, false, nil
 	}
 	switch provider {
-	case "antigravity", "xai":
+	case "antigravity", "xai", "copilot":
 		if provider == "xai" && isAPIKeyAuth(auth) {
 			return auth, false, nil
 		}

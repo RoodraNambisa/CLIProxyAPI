@@ -402,3 +402,8 @@ func logClamp(provider, model string, original, clampedTo, min, max int) {
 		"clamped_to":     clampedTo,
 	}).Debug("thinking: budget clamped |")
 }
+
+// ClampLevel maps an explicit upstream plan step to the selected model's capabilities.
+func ClampLevel(level ThinkingLevel, modelInfo *registry.ModelInfo, provider string) ThinkingLevel {
+	return clampLevel(level, modelInfo, provider)
+}

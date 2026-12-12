@@ -290,7 +290,13 @@ func (m *Manager) applyOAuthModelAliasWithResult(auth *Auth, requestedModel stri
 }
 
 func (m *Manager) resolveOAuthModelAliasWithResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
-	return resolveUpstreamModelFromAliasTable(m, auth, requestedModel, modelAliasChannel(auth))
+	result := resolveUpstreamModelFromAliasTable(m, auth, requestedModel, modelAliasChannel(auth))
+	if auth != nil && auth.Provider == "copilot" {
+		if src, _ := copilotSource(auth, requestedModel); src != "" {
+			result.UpstreamModel = preserveRequestedModelSuffix(requestedModel, src)
+		}
+	}
+	return result
 }
 
 func resolveUpstreamModelFromAliasTable(m *Manager, auth *Auth, requestedModel, channel string) OAuthModelAliasResult {
@@ -411,7 +417,7 @@ func OAuthModelAliasChannel(provider, authKind string) string {
 			return ""
 		}
 		return "xai"
-	case "aistudio", "antigravity", "kimi", "google-ultra":
+	case "aistudio", "antigravity", "kimi", "google-ultra", "copilot":
 		return provider
 	default:
 		return ""

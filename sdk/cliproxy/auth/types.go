@@ -15,6 +15,7 @@ import (
 	"time"
 
 	baseauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/fillorder"
 )
 
@@ -207,6 +208,8 @@ type Auth struct {
 	Attributes map[string]string `json:"attributes,omitempty"`
 	// Metadata stores runtime mutable provider state (e.g. tokens, cookies).
 	Metadata map[string]any `json:"metadata,omitempty"`
+	// CopilotCatalog is immutable and never written to the credential file.
+	CopilotCatalog *copilot.Catalog `json:"-"`
 	// Quota captures recent quota information for load balancers.
 	Quota QuotaState `json:"quota"`
 	// LastError stores the last failure encountered while executing or refreshing.
@@ -799,6 +802,13 @@ func parseIntAny(val any) (int, bool) {
 func (a *Auth) AccountInfo() (string, string) {
 	if a == nil {
 		return "", ""
+	}
+	if a.Provider == "copilot" {
+		name, _ := a.Metadata["username"].(string)
+		if name == "" {
+			name, _ = a.Metadata["account_id"].(string)
+		}
+		return "oauth", name
 	}
 	// Check metadata for email first (OAuth-style auth)
 	if a.Metadata != nil {
