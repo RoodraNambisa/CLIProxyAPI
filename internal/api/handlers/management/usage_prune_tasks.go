@@ -322,9 +322,9 @@ func (h *Handler) GetUsagePruneTask(c *gin.Context) {
 	manager := h.usagePruneTaskManagerSnapshot()
 	snapshot, ok := manager.get(c.Param("task_id"))
 	if !ok {
-		c.JSON(http.StatusNotFound, gin.H{"error": "usage prune task not found", "code": "usage_prune_task_not_found"})
+		c.JSON(http.StatusNotFound, taskRequestError("usage_prune_task_not_found", "usage prune task not found"))
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, snapshot)
+	c.JSON(http.StatusOK, snapshot.response())
 }

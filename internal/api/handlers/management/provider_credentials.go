@@ -125,6 +125,12 @@ func applyProviderCredentialValues(ref config.APICredentialRef, values map[strin
 			for _, entry := range ref.Parent.APIKeyEntries {
 				existing[entry.CredentialID] = entry
 			}
+			// Older channel editors omit connection-pool when patching unrelated
+			// fields. Distinguish that omission from an explicit null reset. Only
+			// inspect field presence when a matched child already has a pool.
+			var supplied []struct {
+				Pool json.RawMessage `json:"connection-pool"`
+			}
 			for i := range entries {
 				entry := &entries[i]
 				if entry.CredentialID != "" {
@@ -135,6 +141,16 @@ func applyProviderCredentialValues(ref config.APICredentialRef, values map[strin
 					entry.RuntimeID, entry.CredentialIndex, entry.FillOrderScope = old.RuntimeID, old.CredentialIndex, old.FillOrderScope
 					if strings.TrimSpace(entry.APIKey) == "" {
 						entry.APIKey = old.APIKey
+					}
+					if old.ConnectionPool != nil && entry.ConnectionPool == nil {
+						if supplied == nil {
+							if err := json.Unmarshal(value, &supplied); err != nil {
+								return fmt.Errorf("invalid channel keys: %w", err)
+							}
+						}
+						if len(supplied[i].Pool) == 0 {
+							entry.ConnectionPool = old.ConnectionPool
+						}
 					}
 					proxy, err := applyProxyURLPatch(old.ProxyURL, &entry.ProxyURL, false)
 					if err != nil {

@@ -13,11 +13,9 @@
 - 增加了账号自动处理能力：
   - 支持把明显失效的账号自动停用并排队删除
   - 支持对反复撞额度的账号自动禁用，或者达到阈值后自动清理
-- 增加了使用统计持久化：
-  - 使用统计会落盘到日志目录
-  - 启动时自动恢复
-  - 删除账号时同步删除对应统计
-  - 定期对账修正统计和账号不同步的问题
+- 使用统计和历史快照分开管理
+  - `usage-statistics-enabled` 控制使用统计，`usage-statistics-persistence-enabled` 控制历史恢复与写入
+  - 并发、排队和实时 RPM 使用当前进程的内存，重启后重新计数
 - 增加了新路由策略：
   - `routing.strategy=random`
   - 同优先级内随机选择账号
@@ -148,7 +146,12 @@ CLIProxyAPI 用户手册：[https://help.router-for.me/cn/](https://help.router-
 
 ## 管理 API 文档
 
-请参见 [MANAGEMENT_API_CN.md](https://help.router-for.me/cn/management/api)
+本分支的管理接口使用 `/v0/management`。可从[管理操作与源码索引](docs/management-console_CN.md)查找接口、参数和测试。
+
+- [服务档位预览](docs/service-tier_CN.md)和[限流与并发](docs/management-limits_CN.md)提供只读查询。脚本可导入[查询接口 OpenAPI](docs/management-inspection.openapi.yaml)。
+- [后台任务](docs/management-tasks_CN.md)说明任务提交、进度、取消和失败处理。需要发起任务的工具可单独导入[任务接口 OpenAPI](docs/management-tasks.openapi.yaml)。
+
+上游通用功能可参考[管理 API 手册](https://help.router-for.me/cn/management/api)。接入前请先核对实例返回的能力标记。
 
 ### 管理端访问路径隐藏
 

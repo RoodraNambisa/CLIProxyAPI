@@ -99,3 +99,48 @@ func TestPatchKeyAdmissionRetainsUnrelatedAccessFields(t *testing.T) {
 		t.Fatal("invalid config mutated active limits")
 	}
 }
+
+func TestTrafficReadErrorContract(t *testing.T) {
+	manager := coreauth.NewManager(nil, nil, nil)
+	defer manager.TrafficController().Close()
+	for _, tc := range []struct {
+		name, query, body, code, legacy string
+		unavailable                     bool
+	}{
+		{"window", "window_minutes=0", "", "traffic_invalid_window", "window_minutes must be 1–1440", false},
+		{"basis", "basis=other", "", "traffic_invalid_query", "invalid traffic query", false},
+		{"invalid body", "", "{", "traffic_invalid_batch", "provide at most 200 ids", false},
+		{"long ID", "", `{"ids":["` + strings.Repeat("界", 86) + `"]}`, "traffic_invalid_id", "invalid traffic id", false},
+		{"overview unavailable", "", "", "traffic_unavailable", "auth manager unavailable", true},
+		{"batch unavailable", "", `{"ids":[]}`, "traffic_unavailable", "auth manager unavailable", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &Handler{authManager: manager}
+			want := http.StatusBadRequest
+			if tc.unavailable {
+				h.authManager = nil
+				want = http.StatusServiceUnavailable
+			}
+			method := http.MethodGet
+			if tc.body != "" {
+				method = http.MethodPost
+			}
+			c, w := newUsagePricingRequest(method, tc.body)
+			if method == http.MethodGet {
+				c.Request.URL.RawQuery = tc.query
+				h.GetTraffic(c)
+			} else {
+				h.GetKeyTraffic(c)
+			}
+			var result map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != want || w.Header().Get("Cache-Control") != "no-store" ||
+				result["error"] != tc.legacy || result["message"] != tc.legacy ||
+				result["code"] != tc.code || result["retryable"] != tc.unavailable {
+				t.Fatalf("got %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}

@@ -119,7 +119,7 @@ func (h *Handler) GetStorageHistory(c *gin.Context) {
 			"meta":                     usageMeta,
 			"storage":                  usageStorage,
 			"restore":                  h.usageRestoreStatusSnapshot(),
-			"prune_tasks":              h.usagePruneTaskManagerSnapshot().history(),
+			"prune_tasks":              h.usagePruneTaskManagerSnapshot().history().response(),
 		},
 		"logs": gin.H{
 			"file_logging_enabled": cfg.LoggingToFile,
@@ -132,19 +132,21 @@ func (h *Handler) GetStorageHistory(c *gin.Context) {
 
 // PruneUsageHistory creates one asynchronous time and size retention task.
 func (h *Handler) PruneUsageHistory(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	cfg := h.currentConfig()
 	stats := h.usageStatisticsSnapshot()
 	if cfg == nil || stats == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "usage statistics unavailable"})
+		c.JSON(http.StatusServiceUnavailable, taskRequestError("usage_statistics_unavailable", "usage statistics unavailable"))
 		return
 	}
 	restore := h.usageRestoreStatusSnapshot()
 	if restore.Active {
-		c.JSON(http.StatusConflict, gin.H{"error": "usage statistics restore is still running", "code": "usage_restore_in_progress"})
+		c.JSON(http.StatusConflict, taskRequestError("usage_restore_in_progress", "usage statistics restore is still running"))
 		return
 	}
-	request, ok := bindHistoryCleanupRequest(c, cfg.UsageStatisticsDetailRetentionDays, int64(cfg.UsageStatisticsMaxStorageMB))
-	if !ok {
+	request, message := bindHistoryCleanupRequest(c, cfg.UsageStatisticsDetailRetentionDays, int64(cfg.UsageStatisticsMaxStorageMB))
+	if message != "" {
+		c.JSON(http.StatusBadRequest, taskRequestError("usage_prune_invalid_request", message))
 		return
 	}
 	manager := h.usagePruneTaskManagerSnapshot()
@@ -153,20 +155,14 @@ func (h *Handler) PruneUsageHistory(c *gin.Context) {
 		MaxStorageMegabytes: *request.MaxStorageMegabytes,
 	}, h.usagePruneRunnerSnapshot())
 	if active {
-		c.JSON(http.StatusConflict, gin.H{
-			"error":   "usage prune task is already running",
-			"code":    "usage_prune_in_progress",
-			"task_id": task.TaskID,
-			"task":    task,
-		})
+		writeActiveTaskConflict(c, "usage_prune_in_progress", "usage prune task is already running", task, task.response().Summary)
 		return
 	}
 	if errSubmit != nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "usage prune tasks unavailable", "code": "usage_prune_tasks_unavailable"})
+		c.JSON(http.StatusServiceUnavailable, taskRequestError("usage_prune_tasks_unavailable", "usage prune tasks unavailable"))
 		return
 	}
-	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusAccepted, task)
+	c.JSON(http.StatusAccepted, task.response())
 }
 
 // PruneLogHistory applies an explicit time and size retention pass.
@@ -176,8 +172,9 @@ func (h *Handler) PruneLogHistory(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	request, ok := bindHistoryCleanupRequest(c, cfg.LogsRetentionDays, int64(cfg.LogsMaxTotalSizeMB))
-	if !ok {
+	request, message := bindHistoryCleanupRequest(c, cfg.LogsRetentionDays, int64(cfg.LogsMaxTotalSizeMB))
+	if message != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": message})
 		return
 	}
 	logDir := h.logDirectory()
@@ -193,12 +190,11 @@ func (h *Handler) PruneLogHistory(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
-func bindHistoryCleanupRequest(c *gin.Context, defaultDays int, defaultMegabytes int64) (historyCleanupRequest, bool) {
+func bindHistoryCleanupRequest(c *gin.Context, defaultDays int, defaultMegabytes int64) (historyCleanupRequest, string) {
 	var request historyCleanupRequest
 	if c.Request.ContentLength != 0 {
 		if errBind := c.ShouldBindJSON(&request); errBind != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
-			return request, false
+			return request, "invalid body"
 		}
 	}
 	if request.OlderThanDays == nil {
@@ -210,14 +206,12 @@ func bindHistoryCleanupRequest(c *gin.Context, defaultDays int, defaultMegabytes
 		request.MaxStorageMegabytes = &value
 	}
 	if *request.OlderThanDays < 0 || *request.MaxStorageMegabytes < 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "retention values must not be negative"})
-		return request, false
+		return request, "retention values must not be negative"
 	}
 	if *request.OlderThanDays == 0 && *request.MaxStorageMegabytes == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "at least one retention policy is required"})
-		return request, false
+		return request, "at least one retention policy is required"
 	}
-	return request, true
+	return request, ""
 }
 
 func historyMegabytesToBytes(megabytes int64) int64 {
