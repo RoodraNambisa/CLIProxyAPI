@@ -37,7 +37,7 @@ func ConvertOpenAIResponsesRequestToClaudeWithCompat(modelName string, inputRawJ
 }
 
 func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte, stream, isCompat bool) []byte {
-	rawJSON := inputRawJSON
+	rawJSON := common.BridgeResponsesToolSearch(inputRawJSON)
 
 	userID := claudeTranslationIdentity()
 

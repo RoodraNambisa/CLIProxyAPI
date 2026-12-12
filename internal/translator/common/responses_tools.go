@@ -71,7 +71,7 @@ func ResponsesToolDeclarations(root gjson.Result) []ResponsesToolDeclaration {
 	}
 	visit(root.Get("tools"), "")
 	for _, item := range root.Get("input").Array() {
-		if item.Get("type").String() == "additional_tools" {
+		if kind := item.Get("type").String(); kind == "additional_tools" || kind == "tool_search_output" && clientSearchItem(item) {
 			visit(item.Get("tools"), "")
 		}
 	}

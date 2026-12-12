@@ -52,7 +52,7 @@ func responsesToolDeclarations(root gjson.Result) []responsesToolDeclaration {
 	}
 	scan(root.Get("tools"))
 	for _, item := range root.Get("input").Array() {
-		if item.Get("type").String() == "additional_tools" {
+		if kind := item.Get("type").String(); kind == "additional_tools" || kind == "tool_search_output" && (item.Get("execution").Str == "" || item.Get("execution").Str == "client") {
 			scan(item.Get("tools"))
 		}
 	}
