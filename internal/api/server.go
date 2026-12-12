@@ -810,6 +810,8 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/system/metrics", s.mgmt.GetSystemMetrics)
 		mgmt.GET("/storage/history", s.mgmt.GetStorageHistory)
 		mgmt.GET("/routing/diagnostics", s.mgmt.GetRoutingDiagnostics)
+		mgmt.GET("/routing/session-bindings", s.mgmt.GetRoutingSessionBindings)
+		mgmt.POST("/routing/session-bindings/unbind", s.mgmt.UnbindRoutingSession)
 
 		mgmt.GET("/logging-to-file", s.mgmt.GetLoggingToFile)
 		mgmt.PUT("/logging-to-file", s.mgmt.PutLoggingToFile)

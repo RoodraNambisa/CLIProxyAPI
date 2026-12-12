@@ -693,6 +693,12 @@ routing:
   # Allow a bound session to move to another credential when the bound credential
   # is unavailable or the request fails. Set false for strict sticky sessions.
   session-affinity-failover: true # default: true
+  # Existing bindings only. "any" keeps legacy failover. "quota" borrows on
+  # transient errors but allows rebinding on quota, auth and model failures.
+  # "never" forbids failover and capacity spillover. Failover=false wins.
+  session-affinity-rebind-on: any
+  # Force "never" on these model names, ignoring case and thinking suffixes.
+  session-affinity-rebind-on-models: []
   # How long session-to-auth bindings are retained. Default: 1h
   # Unrelated updates, request limits and priority overrides retain bindings.
   # Changing the selector or affinity settings starts a new binding cache;

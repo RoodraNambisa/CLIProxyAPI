@@ -1883,6 +1883,10 @@ type RoutingConfig struct {
 	// when the bound credential is unavailable or the request fails. Defaults to true.
 	SessionAffinityFailover *bool `yaml:"session-affinity-failover,omitempty" json:"session-affinity-failover,omitempty"`
 
+	// SessionAffinityRebindOn controls failover of an existing binding.
+	SessionAffinityRebindOn       string   `yaml:"session-affinity-rebind-on,omitempty" json:"session-affinity-rebind-on,omitempty"`
+	SessionAffinityRebindOnModels []string `yaml:"session-affinity-rebind-on-models,omitempty" json:"session-affinity-rebind-on-models,omitempty"`
+
 	// SessionAffinityTTL specifies how long session-to-auth bindings are retained.
 	// Default: 1h. Accepts duration strings like "30m", "1h", "2h30m".
 	SessionAffinityTTL string `yaml:"session-affinity-ttl,omitempty" json:"session-affinity-ttl,omitempty"`
@@ -3845,6 +3849,17 @@ func routingStrategyForFillFirstControl(strategy string) string {
 
 // NormalizeRoutingConfig validates and canonicalizes routing configuration.
 func NormalizeRoutingConfig(routing RoutingConfig) (RoutingConfig, error) {
+	routing.SessionAffinityRebindOn = strings.ToLower(strings.TrimSpace(routing.SessionAffinityRebindOn))
+	switch routing.SessionAffinityRebindOn {
+	case "", "any", "quota", "never":
+	default:
+		return routing, fmt.Errorf("routing.session-affinity-rebind-on must be any, quota or never")
+	}
+	for _, model := range routing.SessionAffinityRebindOnModels {
+		if strings.TrimSpace(model) == "" {
+			return routing, fmt.Errorf("routing.session-affinity-rebind-on-models contains an empty model")
+		}
+	}
 	routing.FillFirstRange = NormalizeFillFirstRange(routing.FillFirstRange)
 	routing.FillFirstPerAuthRPM = NormalizeFillFirstPerAuthRPM(routing.FillFirstPerAuthRPM)
 	routing.PerAuthRequestLimit = NormalizePerAuthRequestLimit(routing.PerAuthRequestLimit)

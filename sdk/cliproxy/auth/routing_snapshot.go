@@ -28,6 +28,8 @@ type routingRequestPolicy struct {
 	priorityRPM           map[int]int
 	priorityMaxRetries    map[int]int
 	strictAffinity        bool
+	rebindOn              string
+	neverRebindModels     map[string]struct{}
 	observeCodexQuota     bool
 	codexQuotaAutoDisable config.CodexQuotaAutoDisableConfig
 	oauthErrorRules       map[string]*config.CompiledRequestScopedErrors
@@ -88,6 +90,17 @@ func newRoutingRequestPolicy(m *Manager, selector Selector, routing config.Routi
 		fillRPM:        normalizeFillFirstPerAuthRPMValue(routing.FillFirstPerAuthRPM),
 		priorityRange:  make(map[int]int), priorityRPM: make(map[int]int),
 		priorityMaxRetries: make(map[int]int),
+	}
+	if !p.strictAffinity && (routing.SessionAffinity || routing.ClaudeCodeSessionAffinity) {
+		p.rebindOn = strings.ToLower(strings.TrimSpace(routing.SessionAffinityRebindOn))
+		if len(routing.SessionAffinityRebindOnModels) > 0 {
+			p.neverRebindModels = make(map[string]struct{}, len(routing.SessionAffinityRebindOnModels))
+			for _, model := range routing.SessionAffinityRebindOnModels {
+				if key := canonicalModelKey(model); key != "" {
+					p.neverRebindModels[strings.ToLower(key)] = struct{}{}
+				}
+			}
+		}
 	}
 	for _, rule := range routing.PriorityOverrides {
 		if rule.SessionAffinityCapacitySpillover != nil {

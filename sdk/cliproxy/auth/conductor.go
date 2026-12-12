@@ -2840,7 +2840,7 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 			result := resultForAuth(auth, provider, resultModel, false)
 			result.Error = emptyErr
 			result.availabilityNeutral = isResponsesCompactAvailabilityNeutralError(opts, emptyErr)
-			m.markExecutionResult(ctx, result)
+			m.markExecutionResult(ctx, result, replayOpts)
 			observedEmptyErr := recordExecutionAttemptError(attemptCtx, auth, provider, emptyErr, streamResult.Headers)
 			if idx < len(execModels)-1 && requestBodyReplayable(ctx, replayOpts) {
 				lastErr = observedEmptyErr
@@ -5959,6 +5959,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			result.RetryAfter = retryAfterFromError(errPrepare)
 			if !skipAuthResultForError(errPrepare) {
 				m.markExecutionResult(execCtx, result)
+				if guard := requestRebindGuard(opts); guard != nil {
+					guard.observe(result)
+				}
 			}
 			if isChatGPTWebUnauthorizedRequestError(errPrepare) || (provider == "chatgpt-web" && isUnauthorizedError(errPrepare)) {
 				triggerChatGPTWebUnauthorizedRequestRefresh(errPrepare)
@@ -6255,6 +6258,9 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 			result.RetryAfter = retryAfterFromError(errPrepare)
 			if !skipAuthResultForError(errPrepare) {
 				m.markExecutionResult(execCtx, result)
+				if guard := requestRebindGuard(opts); guard != nil {
+					guard.observe(result)
+				}
 			}
 			if isChatGPTWebUnauthorizedRequestError(errPrepare) || (provider == "chatgpt-web" && isUnauthorizedError(errPrepare)) {
 				triggerChatGPTWebUnauthorizedRequestRefresh(errPrepare)
@@ -6543,6 +6549,9 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			result.RetryAfter = retryAfterFromError(errPrepare)
 			if !skipAuthResultForError(errPrepare) {
 				m.markExecutionResult(execCtx, result)
+				if guard := requestRebindGuard(opts); guard != nil {
+					guard.observe(result)
+				}
 			}
 			if isChatGPTWebUnauthorizedRequestError(errPrepare) || (provider == "chatgpt-web" && isUnauthorizedError(errPrepare)) {
 				triggerChatGPTWebUnauthorizedRequestRefresh(errPrepare)
@@ -6678,7 +6687,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 					result.Error.HTTPStatus = statusErr.StatusCode()
 				}
 				result.RetryAfter = retryAfterFromError(errStream)
-				m.markExecutionResult(execCtx, result)
+				m.markExecutionResult(execCtx, result, opts)
 			}
 			triggerChatGPTWebUnauthorizedRequestRefresh(errStream)
 			if cliproxyexecutor.SingleAttempt(ctx) || isResponsesCompactRequestFaultError(opts, errStream) || m.isRequestInvalidError(errStream, ctx) {
@@ -6712,6 +6721,9 @@ func sanitizeDownstreamWebsocketFallbackRequest(ctx context.Context, auth *Auth,
 func (m *Manager) strictSessionAffinityForRequest(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) bool {
 	if m == nil || authenticatedModelTarget(ctx, opts) != "" {
 		return false
+	}
+	if guard := requestRebindGuard(opts); guard != nil && guard.never {
+		return true
 	}
 	if policy := m.selectionPolicy(ctx); policy == nil || !policy.strictAffinity {
 		return false
@@ -6758,6 +6770,10 @@ func (m *Manager) bindSessionAffinity(ctx context.Context, providers []string, r
 	m.mu.RLock()
 	current := m.auths[auth.ID]
 	if current == nil || current.instanceID != auth.instanceID || m.authSelectionBlockedLocked(auth.ID) {
+		m.mu.RUnlock()
+		return
+	}
+	if guard := requestRebindGuard(opts); guard != nil && guard.keepOriginal(auth.ID) {
 		m.mu.RUnlock()
 		return
 	}
@@ -7908,7 +7924,13 @@ func (m *Manager) prepareProviderRequests(
 			opts.Metadata = metadata
 		}
 		if selector.subagents || selector.lcp {
-			opts = withCapturedAffinityIdentity(opts, captureAffinityIdentityWithHistoryPolicy(ctx, req, opts, selector.lcp, !selector.disableHistory))
+			captured := captureAffinityIdentityWithHistoryPolicy(ctx, req, opts, selector.lcp, !selector.disableHistory)
+			if captured.history != nil {
+				selector.manualMu.RLock()
+				captured.manualHistoryVersion = selector.manualHistoryVersion
+				selector.manualMu.RUnlock()
+			}
+			opts = withCapturedAffinityIdentity(opts, captured)
 		} else {
 			opts = selector.withBasicAffinityIdentity(ctx, req, opts)
 		}
@@ -7969,7 +7991,7 @@ func (m *Manager) prepareProviderRequests(
 	if err := budget.Candidates(preparedProviders); err != nil {
 		return nil, opts, err
 	}
-	return preparedProviders, preparedOpts, nil
+	return preparedProviders, m.withRebindPolicy(ctx, preparedProviders, req.Model, preparedOpts), nil
 }
 
 func (m *Manager) ensureExecutionDiagnostics(opts cliproxyexecutor.Options) cliproxyexecutor.Options {
@@ -8320,6 +8342,12 @@ func (m *Manager) markExecutionResult(ctx context.Context, result executionResul
 		result.availabilityNeutral,
 	)
 	if len(requestOptions) > 0 {
+		if guard := requestRebindGuard(requestOptions[0]); guard != nil {
+			guard.observe(result)
+			if guard.never || guard.explicitPin {
+				return
+			}
+		}
 		m.releaseNotFoundSessionBinding(ctx, result, requestOptions[0])
 	}
 }
