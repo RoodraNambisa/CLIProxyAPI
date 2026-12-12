@@ -9,6 +9,7 @@ func sdkHandlerConfig(cfg *config.Config) *config.SDKConfig {
 		return nil
 	}
 	snapshot := cfg.SDKConfig
+	snapshot.CodexWebsocketCompression = cfg.Codex.WebsocketCompression != nil && *cfg.Codex.WebsocketCompression
 	snapshot.CodexAllowClientServiceTier = cfg.Codex.AllowClientServiceTier
 	snapshot.CodexServiceTierRules = config.CloneCodexServiceTierRules(cfg.Codex.ServiceTierRules)
 	snapshot.CodexOptimizeMultiAgentV2 = cfg.Codex.OptimizeMultiAgentV2

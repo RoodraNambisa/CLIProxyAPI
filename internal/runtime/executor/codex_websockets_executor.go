@@ -1288,7 +1288,11 @@ func (e *CodexWebsocketsExecutor) dialCodexWebsocket(ctx context.Context, auth *
 	}
 	dialer := newProxyAwareWebsocketDialer(ctx, e.cfg, auth)
 	dialer.HandshakeTimeout = codexResponsesWebsocketHandshakeTO
-	dialer.EnableCompression = true
+	writeCompression := false
+	if e.cfg != nil && e.cfg.Codex.WebsocketCompression != nil {
+		writeCompression = *e.cfg.Codex.WebsocketCompression
+		dialer.EnableCompression = writeCompression
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1303,9 +1307,8 @@ func (e *CodexWebsocketsExecutor) dialCodexWebsocket(ctx context.Context, auth *
 	}
 	helps.ObserveUpstreamWebsocketDial(ctx, resp, err)
 	if conn != nil {
-		// Avoid gorilla/websocket flate tail validation issues on some upstreams/Go versions.
-		// Negotiating permessage-deflate is fine; we just don't compress outbound messages.
-		conn.EnableWriteCompression(false)
+		// Gorilla writes compressed frames only after successful negotiation.
+		conn.EnableWriteCompression(writeCompression)
 	}
 	return conn, resp, err
 }

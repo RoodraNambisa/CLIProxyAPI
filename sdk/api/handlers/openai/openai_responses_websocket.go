@@ -55,7 +55,11 @@ var responsesWebsocketUpgrader = websocket.Upgrader{
 // It accepts `response.create` and `response.append` requests and streams
 // response events back as JSON websocket text messages.
 func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
-	conn, err := responsesWebsocketUpgrader.Upgrade(c.Writer, c.Request, websocketUpgradeHeaders(c.Request))
+	upgrader := responsesWebsocketUpgrader
+	if snapshot := h.ConfigSnapshot(); snapshot != nil {
+		upgrader.EnableCompression = snapshot.CodexWebsocketCompression
+	}
+	conn, err := upgrader.Upgrade(c.Writer, c.Request, websocketUpgradeHeaders(c.Request))
 	if err != nil {
 		return
 	}

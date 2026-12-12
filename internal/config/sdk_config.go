@@ -13,7 +13,9 @@ import (
 
 // SDKConfig represents the application's configuration, loaded from a YAML file.
 type SDKConfig struct {
-	Admission AdmissionConfig `yaml:"admission" json:"admission"`
+	// Derived per-server policy for newly upgraded Responses sockets.
+	CodexWebsocketCompression bool            `yaml:"-" json:"-"`
+	Admission                 AdmissionConfig `yaml:"admission" json:"admission"`
 	// Codex tier controls are derived handler policies, never saved SDK fields.
 	CodexAllowClientServiceTier bool                   `yaml:"-" json:"-"`
 	CodexServiceTierRules       []CodexServiceTierRule `yaml:"-" json:"-"`
