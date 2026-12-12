@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/client/grokbuild"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 )
 
 // grokBuildModels preserves the request API key's provider visibility before
@@ -38,5 +39,9 @@ func (h *OpenAIAPIHandler) grokBuildModels(c *gin.Context) {
 		}
 		entries = append(entries, entry)
 	}
-	c.JSON(http.StatusOK, grokbuild.BuildResponse(entries))
+	out := grokbuild.BuildResponse(entries)
+	if handlers.WriteRequestedModel(c, out.Data, func(m grokbuild.ModelEntry) string { return m.ID }) {
+		return
+	}
+	c.JSON(http.StatusOK, out)
 }

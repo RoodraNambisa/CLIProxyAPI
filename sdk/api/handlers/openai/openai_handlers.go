@@ -81,7 +81,11 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
 	cfg := h.ConfigSnapshot()
 	optimizeMultiAgentV2 := cfg != nil && cfg.CodexOptimizeMultiAgentV2
 	if _, ok := c.Request.URL.Query()["client_version"]; ok {
-		c.JSON(http.StatusOK, codexClientModelsForRequest(c, h.BaseAPIHandler, c.Query("client_version"), optimizeMultiAgentV2, cfg))
+		catalog := codexClientModelsForRequest(c, h.BaseAPIHandler, c.Query("client_version"), optimizeMultiAgentV2, cfg)
+		if handlers.WriteRequestedModel(c, catalog["models"].([]map[string]any), func(m map[string]any) string { return stringModelValue(m, "slug") }) {
+			return
+		}
+		c.JSON(http.StatusOK, catalog)
 		return
 	}
 	allModels := h.ModelsForProviderAccess(c, "openai")
@@ -107,6 +111,9 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
 		filteredModels[i] = filteredModel
 	}
 
+	if handlers.WriteRequestedModel(c, filteredModels, handlers.CatalogModelID) {
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"object": "list",
 		"data":   filteredModels,

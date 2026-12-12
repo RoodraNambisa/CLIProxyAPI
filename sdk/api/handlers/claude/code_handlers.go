@@ -130,6 +130,9 @@ func (h *ClaudeCodeAPIHandler) ClaudeCountTokens(c *gin.Context) {
 //   - c: The Gin context for the request.
 func (h *ClaudeCodeAPIHandler) ClaudeModels(c *gin.Context) {
 	models := h.ModelsForProviderAccess(c, "claude")
+	if handlers.WriteRequestedModel(c, models, handlers.CatalogModelID) {
+		return
+	}
 	firstID := ""
 	lastID := ""
 	if len(models) > 0 {

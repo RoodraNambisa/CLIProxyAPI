@@ -165,7 +165,7 @@ func shouldAuditRequestBody(req *http.Request) bool {
 	path := req.URL.Path
 	return strings.HasPrefix(path, "/v1/") ||
 		strings.HasPrefix(path, "/v1beta/") ||
-		path == "/backend-api/codex/alpha/search"
+		path == "/backend-api/codex/alpha/search" || path == "/backend-api/codex/responses" || path == "/backend-api/codex/responses/compact"
 }
 
 func readAuditRequestBody(req *http.Request, maxBodyBytes int64) ([]byte, bool, error) {

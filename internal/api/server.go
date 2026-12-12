@@ -522,6 +522,7 @@ func (s *Server) setupRoutes() {
 	v1.Use(s.requestBodyAuditMiddleware())
 	{
 		v1.GET("/models", s.unifiedModelsHandler(openaiHandlers, claudeCodeHandlers))
+		v1.GET("/models/*model", s.unifiedModelsHandler(openaiHandlers, claudeCodeHandlers))
 		v1.POST("/chat/completions", openaiHandlers.ChatCompletions)
 		v1.POST("/completions", openaiHandlers.Completions)
 		v1.POST("/messages", claudeCodeHandlers.ClaudeMessages)
@@ -562,7 +563,11 @@ func (s *Server) setupRoutes() {
 	liveV1.POST("/realtime/calls", s.codexLive.HandleCall)
 
 	// Codex CLI search alias uses the same authentication and request policies.
-	s.engine.POST("/backend-api/codex/alpha/search", AuthMiddleware(s.accessManager, s.handlers.AuthManager), middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes), s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware(), codexSearchHandlers.Search)
+	codexDirect := s.engine.Group("/backend-api/codex", AuthMiddleware(s.accessManager, s.handlers.AuthManager), middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes), s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware())
+	codexDirect.POST("/alpha/search", codexSearchHandlers.Search)
+	codexDirect.POST("/responses", openaiResponsesHandlers.Responses)
+	codexDirect.GET("/responses", openaiResponsesHandlers.ResponsesWebsocket)
+	codexDirect.POST("/responses/compact", openaiResponsesHandlers.Compact)
 
 	// Gemini compatible API routes
 	v1beta := s.engine.Group("/v1beta")
