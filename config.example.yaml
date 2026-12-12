@@ -1360,6 +1360,9 @@ xai:
 #         alias: "claude-opus-4.66"
 
 # Vertex API keys (Vertex-compatible endpoints, base-url is optional)
+# Set stream-function-call-arguments: true on an individual Vertex key to
+# receive tool argument deltas for Responses or native Gemini streaming calls.
+# Service account JSON uses "stream_function_call_arguments": true.
 # vertex-api-key:
 #   - api-key: "vk-123..."                        # x-goog-api-key header
 #     prefix: "test"                              # optional: require calls like "test/vertex-pro" to target this credential

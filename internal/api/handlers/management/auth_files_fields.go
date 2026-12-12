@@ -22,53 +22,55 @@ import (
 )
 
 type patchAuthFileFieldsRequest struct {
-	Name                 string                  `json:"name"`
-	Names                []string                `json:"names"`
-	Fields               json.RawMessage         `json:"fields"`
-	Prefix               *string                 `json:"prefix"`
-	RoutingAlias         *string                 `json:"routing_alias"`
-	ProxyURL             *string                 `json:"proxy_url"`
-	BaseURL              *string                 `json:"base_url"`
-	Headers              map[string]string       `json:"headers"`
-	Priority             *int                    `json:"priority"`
-	Weight               credentialWeightPatch   `json:"weight"`
-	ErrorRules           authFileErrorRulesPatch `json:"request_scoped_errors"`
-	LegacyErrorRules     authFileErrorRulesPatch `json:"request-scoped-errors"`
-	Note                 *string                 `json:"note"`
-	UsingAPI             *bool                   `json:"using_api"`
-	Websockets           *bool                   `json:"websockets"`
-	LoginMethod          *string                 `json:"login_method"`
-	API798URL            *string                 `json:"api798_url"`
-	CodexFingerprintMode *string                 `json:"codex_fingerprint_mode"`
+	StreamFunctionCallArguments *bool                   `json:"stream_function_call_arguments"`
+	Name                        string                  `json:"name"`
+	Names                       []string                `json:"names"`
+	Fields                      json.RawMessage         `json:"fields"`
+	Prefix                      *string                 `json:"prefix"`
+	RoutingAlias                *string                 `json:"routing_alias"`
+	ProxyURL                    *string                 `json:"proxy_url"`
+	BaseURL                     *string                 `json:"base_url"`
+	Headers                     map[string]string       `json:"headers"`
+	Priority                    *int                    `json:"priority"`
+	Weight                      credentialWeightPatch   `json:"weight"`
+	ErrorRules                  authFileErrorRulesPatch `json:"request_scoped_errors"`
+	LegacyErrorRules            authFileErrorRulesPatch `json:"request-scoped-errors"`
+	Note                        *string                 `json:"note"`
+	UsingAPI                    *bool                   `json:"using_api"`
+	Websockets                  *bool                   `json:"websockets"`
+	LoginMethod                 *string                 `json:"login_method"`
+	API798URL                   *string                 `json:"api798_url"`
+	CodexFingerprintMode        *string                 `json:"codex_fingerprint_mode"`
 }
 
 type authFileFieldValues struct {
-	regionPolicies       map[string]any
-	prefix               *string
-	routingAlias         *string
-	proxyURL             *string
-	proxyBinding         map[string]any
-	proxyBindingSet      bool
-	baseURL              *string
-	xaiCatalogSources    *[]string
-	xaiModelRoutes       *[]config.XAIModelRoute
-	headers              map[string]string
-	headersSet           bool
-	priority             *int
-	prioritySet          bool
-	weight               *int
-	weightSet            bool
-	errorRules           authFileErrorRulesPatch
-	note                 *string
-	usingAPI             *bool
-	websockets           *bool
-	excludedModels       []string
-	excludedSet          bool
-	disableCooling       *bool
-	loginMethod          *chatgptwebauth.LoginMethod
-	api798URL            *string
-	codexFingerprintMode *codexauth.FingerprintMode
-	legacyHeaderOps      bool
+	streamFunctionCallArguments *bool
+	regionPolicies              map[string]any
+	prefix                      *string
+	routingAlias                *string
+	proxyURL                    *string
+	proxyBinding                map[string]any
+	proxyBindingSet             bool
+	baseURL                     *string
+	xaiCatalogSources           *[]string
+	xaiModelRoutes              *[]config.XAIModelRoute
+	headers                     map[string]string
+	headersSet                  bool
+	priority                    *int
+	prioritySet                 bool
+	weight                      *int
+	weightSet                   bool
+	errorRules                  authFileErrorRulesPatch
+	note                        *string
+	usingAPI                    *bool
+	websockets                  *bool
+	excludedModels              []string
+	excludedSet                 bool
+	disableCooling              *bool
+	loginMethod                 *chatgptwebauth.LoginMethod
+	api798URL                   *string
+	codexFingerprintMode        *codexauth.FingerprintMode
+	legacyHeaderOps             bool
 }
 
 type authFileFieldPatchFailure struct {
@@ -113,24 +115,29 @@ func (h *Handler) patchAuthFileFieldsLegacy(c *gin.Context, req *patchAuthFileFi
 		c.JSON(status, gin.H{"error": message})
 		return
 	}
+	if req.StreamFunctionCallArguments != nil && !strings.EqualFold(targetAuth.Provider, "vertex") {
+		c.JSON(400, gin.H{"error": "stream_function_call_arguments requires Vertex"})
+		return
+	}
 	if (req.UsingAPI != nil || req.Websockets != nil) && !strings.EqualFold(strings.TrimSpace(targetAuth.Provider), "xai") {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "using_api and websockets are only supported for xai auth files"})
 		return
 	}
 
 	values := authFileFieldValues{
-		prefix:          req.Prefix,
-		routingAlias:    req.RoutingAlias,
-		proxyURL:        req.ProxyURL,
-		baseURL:         req.BaseURL,
-		note:            req.Note,
-		usingAPI:        req.UsingAPI,
-		websockets:      req.Websockets,
-		api798URL:       req.API798URL,
-		legacyHeaderOps: true,
-		weight:          req.Weight.value,
-		weightSet:       req.Weight.set,
-		errorRules:      req.ErrorRules,
+		prefix:                      req.Prefix,
+		routingAlias:                req.RoutingAlias,
+		proxyURL:                    req.ProxyURL,
+		baseURL:                     req.BaseURL,
+		note:                        req.Note,
+		usingAPI:                    req.UsingAPI,
+		websockets:                  req.Websockets,
+		streamFunctionCallArguments: req.StreamFunctionCallArguments,
+		api798URL:                   req.API798URL,
+		legacyHeaderOps:             true,
+		weight:                      req.Weight.value,
+		weightSet:                   req.Weight.set,
+		errorRules:                  req.ErrorRules,
 	}
 	if !values.errorRules.set {
 		values.errorRules = req.LegacyErrorRules
@@ -347,6 +354,12 @@ func decodeAuthFileFieldValues(raw json.RawMessage) (authFileFieldValues, error)
 				return authFileFieldValues{}, err
 			}
 			values.xaiModelRoutes = &normalized
+		case "stream_function_call_arguments":
+			var decoded bool
+			if err := decodeNonNullAuthField(value, &decoded); err != nil {
+				return authFileFieldValues{}, fmt.Errorf("invalid stream_function_call_arguments")
+			}
+			values.streamFunctionCallArguments = &decoded
 		case "websockets":
 			var decoded bool
 			if err := decodeNonNullAuthField(value, &decoded); err != nil {
@@ -435,13 +448,13 @@ func decodeNonNullAuthField(raw json.RawMessage, target any) error {
 
 func (v authFileFieldValues) hasFields() bool {
 	return len(v.regionPolicies) > 0 || v.proxyBindingSet || v.routingAlias != nil || v.prefix != nil || v.proxyURL != nil || v.baseURL != nil || v.xaiCatalogSources != nil || v.xaiModelRoutes != nil || v.headersSet || v.prioritySet || v.weightSet || v.note != nil ||
-		v.usingAPI != nil || v.websockets != nil || v.excludedSet || v.disableCooling != nil ||
+		v.usingAPI != nil || v.streamFunctionCallArguments != nil || v.websockets != nil || v.excludedSet || v.disableCooling != nil ||
 		v.loginMethod != nil || v.api798URL != nil || v.codexFingerprintMode != nil || v.errorRules.set
 }
 
 func (v authFileFieldValues) hasNonHeaderFields() bool {
 	return len(v.regionPolicies) > 0 || v.proxyBindingSet || v.routingAlias != nil || v.prefix != nil || v.proxyURL != nil || v.baseURL != nil || v.xaiCatalogSources != nil || v.xaiModelRoutes != nil || v.prioritySet || v.weightSet || v.note != nil || v.usingAPI != nil ||
-		v.websockets != nil || v.excludedSet || v.disableCooling != nil || v.loginMethod != nil ||
+		v.streamFunctionCallArguments != nil || v.websockets != nil || v.excludedSet || v.disableCooling != nil || v.loginMethod != nil ||
 		v.api798URL != nil || v.codexFingerprintMode != nil || v.errorRules.set
 }
 
@@ -470,6 +483,9 @@ func validateBatchAuthFileFields(auth *coreauth.Auth, values authFileFieldValues
 	}
 	if values.usingAPI != nil && provider != "xai" {
 		return errors.New("using_api is only supported for xai auth files")
+	}
+	if values.streamFunctionCallArguments != nil && provider != "vertex" {
+		return errors.New("stream_function_call_arguments is only supported for vertex auth files")
 	}
 	if values.websockets != nil && provider != "xai" && provider != "codex" {
 		return errors.New("websockets is only supported for codex and xai auth files")
@@ -692,6 +708,10 @@ func (h *Handler) applyAuthFileFieldValues(auth *coreauth.Auth, values authFileF
 		if values.errorRules.value != nil {
 			auth.Metadata["request_scoped_errors"] = values.errorRules.value
 		}
+	}
+	if values.streamFunctionCallArguments != nil {
+		auth.Metadata["stream_function_call_arguments"] = *values.streamFunctionCallArguments
+		auth.Attributes["stream_function_call_arguments"] = strconv.FormatBool(*values.streamFunctionCallArguments)
 	}
 	if values.websockets != nil {
 		auth.Metadata["websockets"] = *values.websockets

@@ -35,6 +35,7 @@ type safeRemoteManagementConfig struct {
 }
 
 type configResponse struct {
+	VertexStreamingSupported                  bool   `json:"vertex-stream-function-call-arguments-supported"`
 	NanoBananaSupported                       bool   `json:"gemini-nano-banana-3-supported"`
 	GoogleUltraSupported                      bool   `json:"google-ultra-supported"`
 	GoogleUltraConfigured                     bool   `json:"google-ultra-configured"`
@@ -71,6 +72,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		role = "sentinel-solver"
 	}
 	c.JSON(200, &configResponse{
+		VertexStreamingSupported:                  !h.sentinelOnly,
 		NanoBananaSupported:                       !h.sentinelOnly,
 		GoogleUltraSupported:                      !h.sentinelOnly,
 		GoogleUltraConfigured:                     !h.sentinelOnly && googleultra.IsConfigured(cfg),

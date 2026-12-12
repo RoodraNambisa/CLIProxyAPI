@@ -79,7 +79,7 @@ func (h *Handler) GetProviderCredential(c *gin.Context) {
 }
 
 var providerCredentialEditableFields = map[string]bool{
-	"connection-pool": true, "channel-name": true, "api-key": true, "base-url": true, "proxy-url": true, "proxy-region": true, "priority": true, "weight": true, "disabled": true,
+	"stream-function-call-arguments": true, "connection-pool": true, "channel-name": true, "api-key": true, "base-url": true, "proxy-url": true, "proxy-region": true, "priority": true, "weight": true, "disabled": true,
 	"prefix": true, "headers": true, "models": true, "models-mode": true, "models-endpoint": true, "excluded-models": true, "websockets": true, "alpha-search": true,
 	"request-retry": true, "request-scoped-errors": true, "time-context": true, "cloak": true,
 	"name": true, "api-key-entries": true, "test-model": true,
@@ -95,6 +95,9 @@ func applyProviderCredentialValues(ref config.APICredentialRef, values map[strin
 		return err
 	}
 	for key, value := range values {
+		if key == "stream-function-call-arguments" && ref.Kind != "vertex" {
+			return fmt.Errorf("stream-function-call-arguments requires a Vertex credential")
+		}
 		if !providerCredentialEditableFields[key] {
 			return fmt.Errorf("unsupported field: %s", key)
 		}

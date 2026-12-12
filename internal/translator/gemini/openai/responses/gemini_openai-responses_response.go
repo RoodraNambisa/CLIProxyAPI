@@ -15,6 +15,7 @@ import (
 )
 
 type geminiToResponsesState struct {
+	vertex     *vertexCalls
 	images     *nanoImageStream
 	Seq        int
 	ResponseID string
@@ -327,11 +328,19 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 			}
 
 			// Function call
-			if fc := part.Get("functionCall"); fc.Exists() {
+			fc := part.Get("functionCall")
+			if !fc.Exists() {
+				fc = part.Get("function_call")
+			}
+			if fc.Exists() {
 				// Before emitting function-call outputs, finalize reasoning and the message (if open).
 				// Responses streaming requires message done events before the next output_item.added.
 				finalizeReasoning()
 				finalizeMessage()
+				if translatorcommon.IsVertexStreamingFunctionCall(fc) || st.vertex != nil && len(st.vertex.active) > 0 && !fc.Get("args").Exists() {
+					out = append(out, st.vertexArguments(fc, nextSeq)...)
+					return st.VertexStreamError() == nil
+				}
 				name := fc.Get("name").String()
 				idx := st.NextIndex
 				st.NextIndex++
@@ -396,6 +405,16 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 
 			return true
 		})
+	}
+
+	if st.vertex != nil {
+		if finish && len(st.vertex.active) != 0 && st.vertex.err == nil {
+			st.vertex.err = fmt.Errorf("incomplete Vertex function call")
+		}
+		if st.vertex.err != nil {
+			st.Completed = true
+			return nil
+		}
 	}
 
 	// Finalization on finishReason

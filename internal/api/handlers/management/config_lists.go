@@ -948,16 +948,17 @@ func (h *Handler) PutVertexCompatKeys(c *gin.Context) {
 }
 func (h *Handler) PatchVertexCompatKey(c *gin.Context) {
 	type vertexCompatPatch struct {
-		Weight              credentialWeightPatch       `json:"weight"`
-		RequestRetry        credentialRequestRetryPatch `json:"request-retry"`
-		RequestScopedErrors requestScopedErrorsPatch    `json:"request-scoped-errors"`
-		APIKey              *string                     `json:"api-key"`
-		Prefix              *string                     `json:"prefix"`
-		BaseURL             *string                     `json:"base-url"`
-		ProxyURL            *string                     `json:"proxy-url"`
-		Headers             *map[string]string          `json:"headers"`
-		Models              *[]config.VertexCompatModel `json:"models"`
-		ExcludedModels      *[]string                   `json:"excluded-models"`
+		StreamFunctionCallArguments *bool                       `json:"stream-function-call-arguments"`
+		Weight                      credentialWeightPatch       `json:"weight"`
+		RequestRetry                credentialRequestRetryPatch `json:"request-retry"`
+		RequestScopedErrors         requestScopedErrorsPatch    `json:"request-scoped-errors"`
+		APIKey                      *string                     `json:"api-key"`
+		Prefix                      *string                     `json:"prefix"`
+		BaseURL                     *string                     `json:"base-url"`
+		ProxyURL                    *string                     `json:"proxy-url"`
+		Headers                     *map[string]string          `json:"headers"`
+		Models                      *[]config.VertexCompatModel `json:"models"`
+		ExcludedModels              *[]string                   `json:"excluded-models"`
 	}
 	var body struct {
 		Index *int               `json:"index"`
@@ -1006,6 +1007,9 @@ func (h *Handler) PatchVertexCompatKey(c *gin.Context) {
 	}
 	if body.Value.RequestScopedErrors.set {
 		entry.RequestScopedErrors = body.Value.RequestScopedErrors.value
+	}
+	if body.Value.StreamFunctionCallArguments != nil {
+		entry.StreamFunctionCallArguments = *body.Value.StreamFunctionCallArguments
 	}
 	if body.Value.APIKey != nil {
 		trimmed := strings.TrimSpace(*body.Value.APIKey)
