@@ -1360,7 +1360,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				terminateReason = "upstream_error"
 				terminateErr = wsErr
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", wsErr)
-				reporter.PublishFailure(reportCtx, wsErr)
+				helps.PublishCodexTerminalFailure(reportCtx, reporter, payload, progress, wsErr)
 				if sess != nil {
 					e.invalidateUpstreamConn(sess, conn, "upstream_error", wsErr)
 				}
@@ -1384,7 +1384,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				terminateReason = "upstream_response_error"
 				terminateErr = terminalErr
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_response_error", terminalErr)
-				reporter.PublishFailure(reportCtx, terminalErr)
+				helps.PublishCodexTerminalFailure(reportCtx, reporter, payload, progress, terminalErr)
 				_ = send(cliproxyexecutor.StreamChunk{Err: terminalErr})
 				return
 			}
@@ -1411,6 +1411,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 						reporter.Observe(detail)
 					}
 					observeCodexImageToolUsage(reporter, clientBodyRef.Bytes(), payload)
+					// The upstream has settled this turn even if downstream delivery blocks.
+					reporter.EnsurePublished(reportCtx)
 				} else {
 					publishCodexStreamUsage(reporter, clientBodyRef.Bytes(), payload)
 				}
@@ -1440,7 +1442,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					instructionTurn.Observe(instructionChain, conn, payload)
 					sess.commitMultiAgentResponseForConn(conn, multiAgentResponse)
 				}
-				reporter.EnsurePublished(reportCtx)
+				if !controlEnd {
+					reporter.EnsurePublished(reportCtx)
+				}
 				if progress.Continue {
 					continue
 				}
