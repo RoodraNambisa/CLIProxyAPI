@@ -12,6 +12,18 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
 
+func TestUsageOriginalTier(t *testing.T) {
+	manager := NewManager(nil, nil, nil)
+	opts := core.Options{OriginalRequest: []byte(`{"service_tier":"priority"}`)}
+	ctx := manager.withUsageMetadata(t.Context(), core.Request{Payload: []byte(`{"service_tier":"flex"}`)}, opts)
+	if usage.ClientServiceTier(ctx) != "priority" {
+		t.Fatal("provider payload changed the original selection")
+	}
+	if usage.ClientServiceTier(manager.withUsageMetadata(t.Context(), core.Request{}, core.Options{})) != "" {
+		t.Fatal("invented a missing tier")
+	}
+}
+
 func TestUsageIdentityPolicy(t *testing.T) {
 	headers := http.Header{"Session-Id": {"original"}, "X-Client-Request-Id": {"client-request"}}
 	read := func(mode, scope, payload string) usage.CorrelationIDs {

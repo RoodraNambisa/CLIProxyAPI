@@ -360,6 +360,7 @@ func (e *GeminiVertexExecutor) executeWithServiceAccount(ctx context.Context, au
 	}
 	body, _ = sjson.DeleteBytes(body, "session_id")
 
+	reporter.SetRequestServiceTierFromPayload(body)
 	bodyReader := cliproxyexecutor.NewReleasableReadCloser(body, nil)
 	httpReq, errNewReq := http.NewRequestWithContext(ctx, http.MethodPost, url, bodyReader)
 	if errNewReq != nil {
@@ -500,6 +501,7 @@ func (e *GeminiVertexExecutor) executeWithAPIKey(ctx context.Context, auth *clip
 	}
 	body, _ = sjson.DeleteBytes(body, "session_id")
 
+	reporter.SetRequestServiceTierFromPayload(body)
 	bodyReader := cliproxyexecutor.NewReleasableReadCloser(body, nil)
 	httpReq, errNewReq := http.NewRequestWithContext(ctx, http.MethodPost, url, bodyReader)
 	if errNewReq != nil {
@@ -625,6 +627,7 @@ func (e *GeminiVertexExecutor) executeStreamWithServiceAccount(ctx context.Conte
 	}
 	body, _ = sjson.DeleteBytes(body, "session_id")
 
+	reporter.SetRequestServiceTierFromPayload(body)
 	bodyReader := cliproxyexecutor.NewReleasableReadCloser(body, nil)
 	httpReq, errNewReq := http.NewRequestWithContext(ctx, http.MethodPost, url, bodyReader)
 	if errNewReq != nil {
@@ -728,7 +731,7 @@ func (e *GeminiVertexExecutor) executeStreamWithServiceAccount(ctx context.Conte
 			terminal := helps.IsGeminiStreamTerminal(payload) ||
 				(isImagenModel(baseModel) && !protocolFailed && gjson.GetBytes(payload, "predictions").IsArray())
 			detail, usagePresent := helps.ParseGeminiStreamUsage(line)
-			if usagePresent {
+			if usagePresent || detail.ResponseModel != "" || detail.ResponseServiceTier != "" {
 				reporter.Observe(detail)
 			}
 			lines := multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), bytes.Clone(line), &param)
@@ -824,6 +827,7 @@ func (e *GeminiVertexExecutor) executeStreamWithAPIKey(ctx context.Context, auth
 	}
 	body, _ = sjson.DeleteBytes(body, "session_id")
 
+	reporter.SetRequestServiceTierFromPayload(body)
 	bodyReader := cliproxyexecutor.NewReleasableReadCloser(body, nil)
 	httpReq, errNewReq := http.NewRequestWithContext(ctx, http.MethodPost, url, bodyReader)
 	if errNewReq != nil {
@@ -924,7 +928,7 @@ func (e *GeminiVertexExecutor) executeStreamWithAPIKey(ctx context.Context, auth
 			terminal := helps.IsGeminiStreamTerminal(payload) ||
 				(isImagenModel(baseModel) && !protocolFailed && gjson.GetBytes(payload, "predictions").IsArray())
 			detail, usagePresent := helps.ParseGeminiStreamUsage(line)
-			if usagePresent {
+			if usagePresent || detail.ResponseModel != "" || detail.ResponseServiceTier != "" {
 				reporter.Observe(detail)
 			}
 			lines := multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), bytes.Clone(line), &param)

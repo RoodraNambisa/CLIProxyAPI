@@ -342,7 +342,6 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()) != "" {
 		ctx = cliproxyexecutor.WithRequiredUpstreamWebsocket(ctx)
 	}
-	reporter.SetRequestServiceTierFromPayload(body)
 
 	httpURL := strings.TrimSuffix(baseURL, "/") + "/responses"
 	wsURL, err := buildCodexResponsesWebsocketURL(httpURL)
@@ -380,6 +379,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		invalid.skipAuthResult = true
 		return resp, invalid
 	}
+	reporter.SetRequestServiceTierFromPayload(upstreamBody)
 	helps.SyncCodexWebsocketRoutingHeaders(wsHeaders, upstreamBody)
 	if !codexAuthUsesAPIKey(auth) || preparedIdentity.Policy.ConfuseEffective {
 		ctx = helps.WithCodexIdentityConnection(ctx, preparedIdentity.Policy, wsHeaders)
@@ -590,6 +590,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		if len(payload) == 0 {
 			continue
 		}
+		reporter.ObserveResponseMetadata(payload)
 		if errGuard := guard.Observe(payload, false); errGuard != nil {
 			if sess != nil {
 				e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "response_guard", errGuard)
@@ -748,7 +749,6 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String()) != "" {
 		ctx = cliproxyexecutor.WithRequiredUpstreamWebsocket(ctx)
 	}
-	reporter.SetRequestServiceTierFromPayload(body)
 
 	httpURL := strings.TrimSuffix(baseURL, "/") + "/responses"
 	wsURL, err := buildCodexResponsesWebsocketURL(httpURL)
@@ -786,6 +786,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		invalid.skipAuthResult = true
 		return nil, invalid
 	}
+	reporter.SetRequestServiceTierFromPayload(upstreamBody)
 	helps.SyncCodexWebsocketRoutingHeaders(wsHeaders, upstreamBody)
 	if !codexAuthUsesAPIKey(auth) || preparedIdentity.Policy.ConfuseEffective {
 		ctx = helps.WithCodexIdentityConnection(ctx, preparedIdentity.Policy, wsHeaders)
@@ -1164,6 +1165,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			if len(payload) == 0 {
 				continue
 			}
+			reporter.ObserveResponseMetadata(payload)
 			if errGuard := guard.Observe(payload, false); errGuard != nil {
 				terminateReason, terminateErr = "response_guard", errGuard
 				if sess != nil {

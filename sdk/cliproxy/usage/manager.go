@@ -18,16 +18,18 @@ type Record struct {
 	CorrelationIDs
 	ImageAggregation ImageAggregation
 
-	Provider            string
-	Model               string
-	APIKey              string
-	AuthID              string
-	AuthIndex           string
-	Source              string
-	RequestServiceTier  string
-	ResponseServiceTier string
-	RequestedAt         time.Time
-	Latency             time.Duration
+	Provider             string
+	Model                string
+	APIKey               string
+	AuthID               string
+	AuthIndex            string
+	Source               string
+	RequestServiceTier   string
+	EffectiveServiceTier string
+	ResponseModel        string
+	ResponseServiceTier  string
+	RequestedAt          time.Time
+	Latency              time.Duration
 	// TTFT measures actual model content; FirstPacketLatency is recorded separately.
 	TTFT               time.Duration
 	FirstPacketLatency time.Duration
@@ -65,6 +67,7 @@ type Detail struct {
 	CacheCreationTokens int64
 	TotalTokens         int64
 	ResponseServiceTier string
+	ResponseModel       string
 }
 
 type serviceTierContextKey struct{}

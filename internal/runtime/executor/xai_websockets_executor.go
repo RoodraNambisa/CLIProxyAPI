@@ -872,6 +872,7 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 			}
 
 			for _, payload := range xaiNormalizeReasoningSummaryDataEvents(payload) {
+				reporter.ObserveResponseMetadata(payload)
 				payload = xaiNormalizeResponseDone(payload)
 				eventType := gjson.GetBytes(payload, "type").String()
 				if terminalErr, ok := xaiTerminalStreamError(payload); ok {

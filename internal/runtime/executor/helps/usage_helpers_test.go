@@ -481,7 +481,7 @@ func TestUsageReporterObserveMergesSplitStreamUsage(t *testing.T) {
 	}
 }
 
-func TestSetRequestServiceTierFromPayloadPreservesContextTierWhenAbsent(t *testing.T) {
+func TestSetRequestServiceTierFromPayloadSeparatesOriginalAndEffective(t *testing.T) {
 	ctx := usage.WithServiceTier(context.Background(), "priority")
 	reporter := NewUsageReporter(ctx, "codex", "gpt-5.4", nil)
 
@@ -490,7 +490,7 @@ func TestSetRequestServiceTierFromPayloadPreservesContextTierWhenAbsent(t *testi
 		t.Fatalf("request service tier = %q, want priority", reporter.requestServiceTier)
 	}
 	reporter.SetRequestServiceTierFromPayload([]byte(`{"service_tier":"flex"}`))
-	if reporter.requestServiceTier != "flex" {
-		t.Fatalf("request service tier = %q, want flex", reporter.requestServiceTier)
+	if reporter.requestServiceTier != "priority" || reporter.effectiveServiceTier != "flex" {
+		t.Fatal("outbound tier replaced the client selection")
 	}
 }

@@ -454,6 +454,7 @@ func (e *XAIExecutor) executeWithPolicy(ctx context.Context, auth *cliproxyauth.
 			continue
 		}
 		eventData := xaiNormalizeResponseDone(xaiNormalizeReasoningSummaryData(bytes.TrimSpace(line[len(xaiDataTag):])))
+		reporter.ObserveResponseMetadata(eventData)
 		if terminalErr, ok := xaiTerminalStreamError(eventData); ok {
 			clearXAIReasoningReplayOnInvalidSignature(ctx, prepared.replayScope, terminalErr.code, eventData)
 			return resp, terminalErr
@@ -1041,6 +1042,7 @@ func (e *XAIExecutor) executeStreamWithPolicy(ctx context.Context, auth *cliprox
 				for i, eventData := range eventDataList {
 					normalizedEventName := gjson.GetBytes(eventData, "type").String()
 					successfulTerminal := normalizedEventName == "response.completed" || normalizedEventName == "response.done"
+					reporter.ObserveResponseMetadata(eventData)
 					if terminalErr, ok := xaiTerminalStreamError(eventData); ok {
 						clearXAIReasoningReplayOnInvalidSignature(ctx, prepared.replayScope, terminalErr.code, eventData)
 						reporter.PublishFailure(ctx, terminalErr)

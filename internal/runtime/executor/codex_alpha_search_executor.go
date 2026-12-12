@@ -94,6 +94,7 @@ func (e *CodexExecutor) executeAlphaSearch(ctx context.Context, auth *cliproxyau
 	}
 	applyCodexSoftwareIdentity(httpReq.Header, auth, e.cfg, req.Model)
 	authType, authValue := auth.AccountInfo()
+	reporter.SetRequestServiceTierFromPayload(body)
 	helps.RecordAPIRequest(ctx, e.cfg, helps.UpstreamRequestLog{URL: endpoint, Method: http.MethodPost, Headers: httpReq.Header.Clone(), Body: body, Provider: e.Identifier(), AuthID: auth.ID, AuthLabel: auth.Label, AuthType: authType, AuthValue: authValue})
 	dropCodexRawRequestCopies(&req, &opts)
 	body = nil
@@ -130,6 +131,7 @@ func (e *CodexExecutor) executeAlphaSearch(ctx context.Context, auth *cliproxyau
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return resp, err
 	}
+	reporter.ObserveResponseMetadata(data)
 	helps.AppendAPIResponseChunk(ctx, e.cfg, data)
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		upstreamErr := statusErr{code: httpResp.StatusCode, msg: string(data), skipAuthResult: isCodexContextTooLargeRequestError(httpResp.StatusCode, data)}

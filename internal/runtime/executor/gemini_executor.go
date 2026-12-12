@@ -163,6 +163,7 @@ func (e *GeminiExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 
 	body, _ = sjson.DeleteBytes(body, "session_id")
 
+	reporter.SetRequestServiceTierFromPayload(body)
 	bodyReader := cliproxyexecutor.NewReleasableReadCloser(body, nil)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bodyReader)
 	if err != nil {
@@ -286,6 +287,7 @@ func (e *GeminiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 
 	body, _ = sjson.DeleteBytes(body, "session_id")
 
+	reporter.SetRequestServiceTierFromPayload(body)
 	bodyReader := cliproxyexecutor.NewReleasableReadCloser(body, nil)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bodyReader)
 	if err != nil {
@@ -380,7 +382,7 @@ func (e *GeminiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 			}
 			terminal := helps.IsGeminiStreamTerminal(rawPayload)
 			detail, usagePresent := helps.ParseGeminiStreamUsage(rawPayload)
-			if usagePresent {
+			if usagePresent || detail.ResponseModel != "" || detail.ResponseServiceTier != "" {
 				reporter.Observe(detail)
 			}
 			var lines [][]byte

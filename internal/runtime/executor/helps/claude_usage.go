@@ -48,8 +48,13 @@ func (r *UsageReporter) ObserveClaudeStreamUsage(line []byte) {
 		r.claudeUsage = translatorcommon.ClaudeUsage{}
 		r.observedDetail, r.observed = usage.Detail{}, false
 	}
-	if r.claudeUsage.Merge(node) {
-		r.observedDetail = claudeUsageDetail(r.claudeUsage)
-		r.observed = true
+	if kind == "message_start" || node.Exists() {
+		if r.claudeUsage.Merge(node) {
+			totals := claudeUsageDetail(r.claudeUsage)
+			preserveResponseMetadata(&totals, r.observedDetail)
+			r.observedDetail, r.observed = totals, true
+		}
+		r.observedDetail = responseMetadata(jsonPayload(line), r.observedDetail)
+		r.observed = r.observed || r.observedDetail.ResponseModel != "" || r.observedDetail.ResponseServiceTier != ""
 	}
 }

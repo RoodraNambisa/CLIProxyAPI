@@ -12,6 +12,17 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
 
+func (m *Manager) withUsageMetadata(ctx context.Context, req core.Request, opts core.Options) context.Context {
+	payload := opts.OriginalRequest
+	if len(payload) == 0 {
+		payload = req.Payload
+	}
+	if tier := usage.PayloadServiceTier(payload); tier != "" && usage.ClientServiceTier(ctx) == "" {
+		ctx = usage.WithServiceTier(ctx, tier)
+	}
+	return m.withUsageIdentity(ctx, req, opts)
+}
+
 // Capture once before selection, translation, identity projection or body release.
 // A retry or auxiliary model must keep the same client-side identity.
 func (m *Manager) withUsageIdentity(ctx context.Context, req core.Request, opts core.Options) context.Context {

@@ -1022,7 +1022,6 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	}
 	replayNamespace := helps.ReasoningReplayNamespace(ctx, e.Identifier(), replayAuthID, auth.RuntimeInstanceID())
 	body, replayScope := helps.ApplyCodexReasoningReplay(ctx, from.String(), replayNamespace, baseModel, originalPayload, body, req.Metadata, opts.Metadata, opts.Headers)
-	reporter.SetRequestServiceTierFromPayload(body)
 	imageRequest := cliproxyauth.PayloadHasImageGenerationTool(body)
 
 	url := strings.TrimSuffix(baseURL, "/") + "/responses"
@@ -1038,6 +1037,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	if err != nil {
 		return resp, err
 	}
+	reporter.SetRequestServiceTierFromPayload(upstreamBody)
 	releasedOriginalPayload := slimCodexOriginalPayloadForTranslation(from, originalPayload)
 	releasedBody := slimCodexBodyForStreamUsage(body)
 	originalRef, bodyRef, unregisterBodies := codexStreamBodyRefs(ctx, opts, originalPayload, body, releasedOriginalPayload, releasedBody)
@@ -1128,6 +1128,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		if guardErr = guard.Observe(eventData, false); guardErr != nil {
 			return false
 		}
+		reporter.ObserveResponseMetadata(eventData)
 		helps.ObserveResponsesTokenEvent(reporter, eventData)
 		eventType := gjson.GetBytes(eventData, "type").String()
 		if eventType == "response.output_item.done" {
@@ -1190,6 +1191,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		if detail, ok := helps.ParseCodexUsage(completedEvent); ok {
 			reporter.Publish(ctx, detail)
 		}
+		reporter.EnsurePublished(ctx)
 		publishCodexImageToolUsage(ctx, reporter, bodyRef.Bytes(), completedEvent)
 
 		completedData := patchCodexCompletedOutput(completedEvent, outputItemsByIndex, outputItemsFallback)
@@ -1256,7 +1258,6 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	body = helps.NormalizeCodexToolSelection(body)
 	body = e.codexPreparedSessionIdentity(ctx, req, opts).ResponsesLite.ApplyBody(body, false)
 	body, multiAgentResponse := helps.OptimizeCodexMultiAgentV2Request(body, e.codexPreparedSessionIdentity(ctx, req, opts).MultiAgentV2, helps.APIKeyModelIsCompat(req))
-	reporter.SetRequestServiceTierFromPayload(body)
 	imageRequest := cliproxyauth.PayloadHasImageGenerationTool(body)
 
 	url := strings.TrimSuffix(baseURL, "/") + "/responses/compact"
@@ -1272,6 +1273,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	if err != nil {
 		return resp, err
 	}
+	reporter.SetRequestServiceTierFromPayload(upstreamBody)
 	releasedOriginalPayload := slimCodexOriginalPayloadForTranslation(from, originalPayload)
 	releasedBody := slimCodexBodyForStreamUsage(body)
 	originalRef, bodyRef, unregisterBodies := codexStreamBodyRefs(ctx, opts, originalPayload, body, releasedOriginalPayload, releasedBody)
@@ -1426,7 +1428,6 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	}
 	replayNamespace := helps.ReasoningReplayNamespace(ctx, e.Identifier(), replayAuthID, auth.RuntimeInstanceID())
 	body, replayScope := helps.ApplyCodexReasoningReplay(ctx, from.String(), replayNamespace, baseModel, originalPayload, body, req.Metadata, opts.Metadata, opts.Headers)
-	reporter.SetRequestServiceTierFromPayload(body)
 	imageRequest := cliproxyauth.PayloadHasImageGenerationTool(body)
 	imageStreamPassthrough := metadataBool(opts.Metadata, cliproxyexecutor.ImageGenerationStreamPassthroughMetadataKey) && from == sdktranslator.FormatOpenAIResponse && imageRequest
 	trustUpstreamSSE := metadataBool(opts.Metadata, cliproxyexecutor.TrustUpstreamSSEMetadataKey) && from == sdktranslator.FormatOpenAIResponse
@@ -1444,6 +1445,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	if err != nil {
 		return nil, err
 	}
+	reporter.SetRequestServiceTierFromPayload(upstreamBody)
 	releasedOriginalPayload := slimCodexOriginalPayloadForTranslation(from, originalPayload)
 	releasedBody := slimCodexBodyForStreamUsage(body)
 	streamOriginalPayload, streamBody, unregisterStreamBodies := codexStreamBodyRefs(ctx, opts, originalPayload, body, releasedOriginalPayload, releasedBody)
@@ -1602,6 +1604,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 			frame := trustedFrame
 			trustedFrame = nil
 			if data, ok := codexSSEFrameDataPayload(frame); ok {
+				reporter.ObserveResponseMetadata(data)
 				if errGuard := guard.Observe(data, false); errGuard != nil {
 					reporter.PublishFailure(ctx, errGuard)
 					_ = emit(cliproxyexecutor.StreamChunk{Err: errGuard})
@@ -1641,6 +1644,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 			line := scanner.Bytes()
 			if !trustUpstreamSSE {
 				if bytes.HasPrefix(line, dataTag) {
+					reporter.ObserveResponseMetadata(bytes.TrimSpace(line[len(dataTag):]))
 					if errGuard := guard.Observe(bytes.TrimSpace(line[len(dataTag):]), false); errGuard != nil {
 						reporter.PublishFailure(ctx, errGuard)
 						_ = emit(cliproxyexecutor.StreamChunk{Err: errGuard})
