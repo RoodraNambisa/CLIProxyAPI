@@ -402,7 +402,6 @@ func (e *XAIExecutor) executeWithPolicy(ctx context.Context, auth *cliproxyauth.
 
 	reporter := helps.NewExecutorUsageReporter(ctx, e, prepared.baseModel, auth)
 	defer reporter.TrackFailure(ctx, &err)
-	reporter.SetTranslatedReasoningEffort(prepared.body, e.Identifier())
 	reporter.SetRequestServiceTierFromPayload(prepared.body)
 
 	url := strings.TrimSuffix(baseURL, "/") + "/responses"
@@ -524,7 +523,6 @@ func (e *XAIExecutor) executeCompactRequest(ctx context.Context, auth *cliproxya
 
 	reporter := helps.NewExecutorUsageReporter(ctx, e, prepared.baseModel, auth)
 	defer reporter.TrackFailure(ctx, &err)
-	reporter.SetTranslatedReasoningEffort(prepared.body, e.Identifier())
 	reporter.SetRequestServiceTierFromPayload(prepared.body)
 
 	requestURL := strings.TrimSuffix(baseURL, "/") + "/responses/compact"
@@ -951,7 +949,6 @@ func (e *XAIExecutor) executeStreamWithPolicy(ctx context.Context, auth *cliprox
 
 	reporter := helps.NewExecutorUsageReporter(ctx, e, prepared.baseModel, auth)
 	defer reporter.TrackFailure(ctx, &err)
-	reporter.SetTranslatedReasoningEffort(prepared.body, e.Identifier())
 	reporter.SetRequestServiceTierFromPayload(prepared.body)
 
 	url := strings.TrimSuffix(baseURL, "/") + "/responses"

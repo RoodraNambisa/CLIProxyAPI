@@ -90,6 +90,7 @@ type codexWebsocketSession struct {
 	// multiAgentResponse describes only the tools committed on the current conn.
 	// It is guarded by connMu and contains no request bodies or connection pointer.
 	multiAgentResponse helps.CodexMultiAgentResponsePolicy
+	usageTurns         helps.CodexUsageTurns
 	// pendingAuthID and dialGeneration identify an in-flight Codex dial before a
 	// connection has been installed on the session.
 	pendingAuthID         string
@@ -154,6 +155,28 @@ func (s *codexWebsocketSession) commitMultiAgentResponseForConn(conn *websocket.
 	defer s.connMu.Unlock()
 	if !s.terminated && s.conn == conn {
 		s.multiAgentResponse = policy
+	}
+}
+
+func (s *codexWebsocketSession) inheritUsageEffort(conn *websocket.Conn, r *helps.UsageReporter, body []byte) {
+	if s == nil {
+		return
+	}
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if !s.terminated && s.conn == conn {
+		s.usageTurns.Inherit(r, body)
+	}
+}
+
+func (s *codexWebsocketSession) rememberUsageEffort(conn *websocket.Conn, r *helps.UsageReporter, payload []byte) {
+	if s == nil {
+		return
+	}
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	if !s.terminated && s.conn == conn {
+		s.usageTurns.Remember(r, payload)
 	}
 }
 
@@ -495,6 +518,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if !multiAgentDeclaresTools {
 		multiAgentResponse = sess.multiAgentResponseForConn(conn)
 	}
+	sess.inheritUsageEffort(conn, reporter, wsReqBody)
 	reporter.StartResponseTTFT()
 	if errSend := writeCurrentCodexWebsocketMessage(ctx, auth, sess, conn, wsReqBody); errSend != nil {
 		if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
@@ -664,6 +688,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 			out := sdktranslator.TranslateNonStream(ctx, to, from, req.Model, originalRef.Bytes(), clientBodyRef.Bytes(), clientPayload, &param)
 			if from == sdktranslator.FormatOpenAIResponse {
 				out = helps.EnsureResponsesUsageDetails(out)
+			}
+			if ctx.Err() == nil {
+				sess.rememberUsageEffort(conn, reporter, payload)
 			}
 			if ctx.Err() == nil && isCodexSuccessfulCompletion(payload) {
 				sess.commitMultiAgentResponseForConn(conn, multiAgentResponse)
@@ -915,6 +942,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if !multiAgentDeclaresTools {
 		multiAgentResponse = sess.multiAgentResponseForConn(conn)
 	}
+	sess.inheritUsageEffort(conn, reporter, wsReqBody)
 	reporter.StartResponseTTFT()
 	if errSend := writeCurrentCodexWebsocketMessage(ctx, auth, sess, conn, wsReqBody); errSend != nil {
 		if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
@@ -1253,6 +1281,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				}
 			}
 			if isCodexSuccessfulCompletion(payload) || helps.IsCodexPartialResponse(payload) {
+				if ctx.Err() == nil {
+					sess.rememberUsageEffort(conn, reporter, payload)
+				}
 				if ctx.Err() == nil && isCodexSuccessfulCompletion(payload) {
 					sess.commitMultiAgentResponseForConn(conn, multiAgentResponse)
 				}
@@ -2292,6 +2323,7 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *
 	}
 	sess.conn = conn
 	sess.multiAgentResponse = helps.CodexMultiAgentResponsePolicy{}
+	sess.usageTurns = helps.CodexUsageTurns{}
 	sess.wsURL = wsURL
 	sess.authID = authID
 	sess.authInstanceID = auth.RuntimeInstanceID()
@@ -2452,6 +2484,7 @@ func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWe
 	}
 	sess.conn = nil
 	sess.multiAgentResponse = helps.CodexMultiAgentResponsePolicy{}
+	sess.usageTurns = helps.CodexUsageTurns{}
 	sess.softwareIdentity = codexauth.SoftwareIdentity{}
 	sess.managedStateUse = helps.CodexManagedStateUse{}
 	sess.responseGuardHandshake = config.CodexResponseEvidence{}
@@ -2569,6 +2602,7 @@ func closeCodexWebsocketSession(sess *codexWebsocketSession, reason string) {
 	wsURL := sess.wsURL
 	sess.conn = nil
 	sess.multiAgentResponse = helps.CodexMultiAgentResponsePolicy{}
+	sess.usageTurns = helps.CodexUsageTurns{}
 	sess.softwareIdentity = codexauth.SoftwareIdentity{}
 	if !sess.terminated {
 		sess.terminated = true

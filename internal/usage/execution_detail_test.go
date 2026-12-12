@@ -13,7 +13,7 @@ func TestUsageExecutionDetailRoundTrip(t *testing.T) {
 	stats := NewRequestStatistics()
 	stats.Record(t.Context(), core.Record{
 		APIKey: "fixture", Model: "alias", CorrelationIDs: ids, RequestID: "log",
-		RequestServiceTier: "priority", EffectiveServiceTier: "flex", ResponseServiceTier: "default", ResponseModel: "actual",
+		WorkMode: "persistent", RequestServiceTier: "priority", EffectiveServiceTier: "flex", ResponseServiceTier: "default", ResponseModel: "actual",
 		Detail: core.Detail{ModalityTokens: core.ModalityTokens{ImageInputTokens: new(int64(0)), AudioOutputTokens: new(int64(2))}, InputTokens: 8, OutputTokens: 2, TotalTokens: 10},
 	})
 	for _, mode := range []string{"snapshot", "stream"} {
@@ -35,7 +35,7 @@ func TestUsageExecutionDetailRoundTrip(t *testing.T) {
 				t.Fatalf("restored %d details", len(page.Items))
 			}
 			row := page.Items[0]
-			if row.RequestServiceTier != "priority" || row.EffectiveServiceTier != "flex" || row.ResponseServiceTier != "default" || row.ResponseModel != "actual" {
+			if row.WorkMode != "persistent" || row.RequestServiceTier != "priority" || row.EffectiveServiceTier != "flex" || row.ResponseServiceTier != "default" || row.ResponseModel != "actual" {
 				t.Fatalf("lost response metadata: %+v", row)
 			}
 			if row.Tokens.ModalityTokens == nil || row.Tokens.ImageInputTokens == nil || *row.Tokens.ImageInputTokens != 0 || row.Tokens.AudioOutputTokens == nil || *row.Tokens.AudioOutputTokens != 2 || row.Tokens.CachedImageTokens != nil {

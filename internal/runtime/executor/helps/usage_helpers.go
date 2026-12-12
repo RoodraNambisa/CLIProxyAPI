@@ -32,6 +32,8 @@ type UsageReporter struct {
 	source               string
 	requestServiceTier   string
 	effectiveServiceTier string
+	effort               string
+	effortUpdate         bool
 	stream               bool
 	generate             bool
 	requestedAt          time.Time
@@ -143,12 +145,13 @@ func (r *UsageReporter) SetRequestUsageOutcome(outcome *cliproxyexecutor.Request
 	}
 }
 
-// SetRequestServiceTierFromPayload records the translated upstream service tier.
+// SetRequestServiceTierFromPayload snapshots the final outbound tier and reasoning setting.
 func (r *UsageReporter) SetRequestServiceTierFromPayload(payload []byte) {
 	if r == nil {
 		return
 	}
 	r.effectiveServiceTier = usage.PayloadServiceTier(payload)
+	r.SetTranslatedReasoningEffort(payload, r.provider)
 }
 
 func (r *UsageReporter) Publish(ctx context.Context, detail usage.Detail) {
@@ -233,10 +236,6 @@ func reportsReasoningSeparately(provider string) bool {
 		return false
 	}
 }
-
-// SetTranslatedReasoningEffort is retained for executor compatibility. The v6
-// usage record does not persist reasoning-effort metadata.
-func (r *UsageReporter) SetTranslatedReasoningEffort(_ []byte, _ string) {}
 
 func (r *UsageReporter) PublishAdditionalModel(ctx context.Context, model string, detail usage.Detail) {
 	record, ok := r.buildAdditionalModelRecord(model, detail)
@@ -434,6 +433,7 @@ func (r *UsageReporter) buildRecordForModel(model string, detail usage.Detail, f
 		Failed:               failed,
 		Detail:               detail,
 	}
+	record.ReasoningEffort, record.WorkMode = r.usageReasoning()
 	if r.executionDiagnostics != nil {
 		diagnostics := r.executionDiagnostics.Snapshot()
 		record.FailureStage = diagnostics.FailureStage

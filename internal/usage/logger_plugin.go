@@ -191,6 +191,8 @@ type RequestDetail struct {
 	AuthIndex               string     `json:"auth_index"`
 	RequestServiceTier      string     `json:"request_service_tier,omitempty"`
 	EffectiveServiceTier    string     `json:"effective_service_tier,omitempty"`
+	ReasoningEffort         string     `json:"reasoning_effort,omitempty"`
+	WorkMode                string     `json:"work_mode,omitempty"`
 	ResponseModel           string     `json:"response_model,omitempty"`
 	ResponseServiceTier     string     `json:"response_service_tier,omitempty"`
 	Tokens                  TokenStats `json:"tokens"`
@@ -334,6 +336,8 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 		AuthIndex:               record.AuthIndex,
 		RequestServiceTier:      strings.TrimSpace(record.RequestServiceTier),
 		EffectiveServiceTier:    strings.TrimSpace(record.EffectiveServiceTier),
+		ReasoningEffort:         record.ReasoningEffort,
+		WorkMode:                record.WorkMode,
 		ResponseModel:           strings.TrimSpace(record.ResponseModel),
 		ResponseServiceTier:     strings.TrimSpace(record.ResponseServiceTier),
 		Tokens:                  detail,

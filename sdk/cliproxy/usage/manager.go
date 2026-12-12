@@ -26,6 +26,8 @@ type Record struct {
 	Source               string
 	RequestServiceTier   string
 	EffectiveServiceTier string
+	ReasoningEffort      string
+	WorkMode             string
 	ResponseModel        string
 	ResponseServiceTier  string
 	RequestedAt          time.Time
