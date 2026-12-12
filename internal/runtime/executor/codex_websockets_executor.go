@@ -1533,6 +1533,7 @@ func enableCodexWebsocketUTLS(dialer *websocket.Dialer, ctx context.Context, cfg
 		if host, _, errSplit := net.SplitHostPort(addr); errSplit == nil && strings.TrimSpace(host) != "" {
 			serverName = host
 		}
+		ctx = helps.WithTLSHandshakeTimeout(ctx, cfg.TLSHandshakeTimeout())
 		conn, err := helps.DialCodexNativeTLSContext(ctx, network, addr, serverName, proxyURL)
 		if err != nil {
 			return nil, err
