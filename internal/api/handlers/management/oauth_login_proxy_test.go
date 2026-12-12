@@ -6,12 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/claude"
@@ -97,6 +100,7 @@ func TestOAuthLoginProxyValidationAndCancel(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest("POST", "/codex-auth-url", strings.NewReader(`{"proxy_url":"http://test:secret@127.0.0.1:3000","save_proxy":true}`))
 	WithOAuthLoginProxy(h.RequestCodexToken)(c)
+	defer h.cleanupWG.Wait()
 	var result struct{ State string }
 	if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.State == "" || strings.Contains(w.Body.String(), "secret") {
 		t.Fatal("authorization URL leaked proxy data")
@@ -105,4 +109,97 @@ func TestOAuthLoginProxyValidationAndCancel(t *testing.T) {
 		t.Fatal("canceled session permitted save")
 	}
 	CompleteOAuthSession(result.State)
+}
+
+func TestOAuthLoginProxyCancelDuringExchange(t *testing.T) {
+	for _, provider := range []string{"codex", "anthropic", "antigravity"} {
+		t.Run(provider, func(t *testing.T) {
+			dir := t.TempDir()
+			h := &Handler{cfg: &config.Config{AuthDir: dir}}
+			start := map[string]gin.HandlerFunc{"codex": h.RequestCodexToken, "anthropic": h.RequestAnthropicToken, "antigravity": h.RequestAntigravityToken}[provider]
+			accepted := make(chan net.Conn, 1)
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodConnect {
+					t.Errorf("method=%s", r.Method)
+					return
+				}
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				accepted <- conn
+			}))
+			defer proxy.Close()
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest("POST", "/"+provider+"-auth-url", strings.NewReader(fmt.Sprintf(`{"proxy_url":%q,"save_proxy":true}`, proxy.URL)))
+			WithOAuthLoginProxy(start)(c)
+			var res struct{ State string }
+			if json.Unmarshal(w.Body.Bytes(), &res) != nil || res.State == "" {
+				t.Fatal("missing state")
+			}
+			defer CompleteOAuthSession(res.State)
+			body, err := json.Marshal(oauthCallbackFilePayload{Code: "fixture", State: res.State})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tmp := filepath.Join(dir, "callback.tmp")
+			if err := os.WriteFile(tmp, body, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(tmp, filepath.Join(dir, ".oauth-"+provider+"-"+res.State+".oauth")); err != nil {
+				t.Fatal(err)
+			}
+			var conn net.Conn
+			select {
+			case conn = <-accepted:
+			case <-time.After(4 * time.Second):
+				t.Fatal("no proxy CONNECT")
+			}
+			defer func() { _ = conn.Close() }()
+			out := httptest.NewRecorder()
+			cc, _ := gin.CreateTestContext(out)
+			cc.Request = httptest.NewRequest("DELETE", "/oauth-session?state="+res.State, nil)
+			h.CancelAuthSession(cc)
+			if !strings.Contains(out.Body.String(), `"cancelled":true`) {
+				t.Fatal(out.Body.String())
+			}
+			if err := conn.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.Copy(io.Discard, conn); err != nil && os.IsTimeout(err) {
+				t.Fatal("proxy CONNECT survived cancellation")
+			}
+			h.cleanupWG.Wait()
+			if _, status, _ := GetOAuthSession(res.State); status != oauthSessionCancelledStatus || beginOAuthSessionSave(res.State, provider) == nil {
+				t.Fatal("cancelled login allowed save")
+			}
+		})
+	}
+}
+
+func TestOAuthCodeLoginShutdownAndSaveBoundary(t *testing.T) {
+	h := &Handler{}
+	start := func(state string) context.Context {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("GET", "/codex-auth-url", nil)
+		started := make(chan context.Context, 1)
+		if !h.startOAuthCodeLogin(c, "codex", state, 0, nil, func(ctx context.Context) { started <- ctx; <-ctx.Done() }) {
+			t.Fatal("login failed")
+		}
+		t.Cleanup(func() { CompleteOAuthSession(state) })
+		return <-started
+	}
+	saving := start("login-saving")
+	pending := start("login-pending")
+	if beginOAuthSessionSave("login-saving", "codex") != nil || CancelOAuthSession("login-saving") || saving.Err() != nil {
+		t.Fatal("save boundary did not exclude cancellation")
+	}
+	if err := h.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if pending.Err() == nil || IsOAuthSessionPending("login-pending", "codex") {
+		t.Fatal("shutdown did not retire pending login")
+	}
 }

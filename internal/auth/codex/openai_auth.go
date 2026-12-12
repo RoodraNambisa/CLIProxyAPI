@@ -354,3 +354,11 @@ func (o *CodexAuth) UpdateTokenStorage(storage *CodexTokenStorage, tokenData *Co
 	storage.Email = tokenData.Email
 	storage.Expire = tokenData.Expire
 }
+
+// CloseIdleConnections drains the login client's private transport, including
+// connection attempts detached by net/http. Leave the default transport alone.
+func (o *CodexAuth) CloseIdleConnections() {
+	if o.httpClient.Transport != nil {
+		o.httpClient.CloseIdleConnections()
+	}
+}

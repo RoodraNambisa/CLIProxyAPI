@@ -51,7 +51,7 @@ func transientAffinityFailure(err *Error) bool {
 
 func temporaryCapacityCode(code string) bool {
 	switch strings.ToLower(strings.TrimSpace(code)) {
-	case "turn_rate_limit_exceeded", "temporary_capacity", "capacity_exceeded", "server_overloaded":
+	case transientRateLimitErrorCode, "turn_rate_limit_exceeded", "temporary_capacity", "capacity_exceeded", "server_overloaded":
 		return true
 	}
 	return false

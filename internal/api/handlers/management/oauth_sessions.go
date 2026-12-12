@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +36,14 @@ type oauthSession struct {
 	Phase     int
 	CreatedAt time.Time
 	ExpiresAt time.Time
+	cancel    context.CancelFunc
+}
+
+func (s *oauthSession) stopLogin() {
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
 }
 
 type oauthSessionStore struct {
@@ -56,12 +65,17 @@ func newOAuthSessionStore(ttl time.Duration) *oauthSessionStore {
 func (s *oauthSessionStore) purgeExpiredLocked(now time.Time) {
 	for state, session := range s.sessions {
 		if !session.ExpiresAt.IsZero() && now.After(session.ExpiresAt) {
+			session.stopLogin()
 			delete(s.sessions, state)
 		}
 	}
 }
 
 func (s *oauthSessionStore) Register(state, provider string) {
+	s.register(state, provider, nil)
+}
+
+func (s *oauthSessionStore) register(state, provider string, cancel context.CancelFunc) {
 	state = strings.TrimSpace(state)
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if state == "" || provider == "" {
@@ -73,7 +87,11 @@ func (s *oauthSessionStore) Register(state, provider string) {
 	defer s.mu.Unlock()
 
 	s.purgeExpiredLocked(now)
+	if old, ok := s.sessions[state]; ok {
+		old.stopLogin()
+	}
 	s.sessions[state] = oauthSession{
+		cancel:    cancel,
 		Provider:  provider,
 		Status:    "",
 		Phase:     oauthSessionPhasePending,
@@ -104,6 +122,7 @@ func (s *oauthSessionStore) SetError(state, message string) {
 	if session.Status != "" {
 		return
 	}
+	session.stopLogin()
 	session.Status = message
 	session.ExpiresAt = now.Add(s.ttl)
 	s.sessions[state] = session
@@ -120,6 +139,8 @@ func (s *oauthSessionStore) Complete(state string) {
 	defer s.mu.Unlock()
 
 	s.purgeExpiredLocked(now)
+	session := s.sessions[state]
+	session.stopLogin()
 	delete(s.sessions, state)
 }
 
@@ -173,6 +194,7 @@ func (s *oauthSessionStore) BeginSave(state, provider string) bool {
 	if !ok || session.Status != "" || session.Phase != oauthSessionPhasePending || !strings.EqualFold(session.Provider, provider) {
 		return false
 	}
+	session.cancel = nil
 	session.Phase = oauthSessionPhaseSaving
 	s.sessions[state] = session
 	return true
@@ -194,6 +216,7 @@ func (s *oauthSessionStore) Cancel(state string) bool {
 	if !ok || session.Status != "" || session.Phase != oauthSessionPhasePending {
 		return false
 	}
+	session.stopLogin()
 	session.Status = oauthSessionCancelledStatus
 	session.ExpiresAt = now.Add(s.ttl)
 	s.sessions[state] = session

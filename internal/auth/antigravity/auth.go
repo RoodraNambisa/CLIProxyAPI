@@ -479,3 +479,11 @@ func (o *AntigravityAuth) OnboardUser(ctx context.Context, accessToken, tierID s
 
 	return "", fmt.Errorf("onboard user did not complete after %d attempts", maxAttempts)
 }
+
+// CloseIdleConnections drains the login client's private transport, including
+// connection attempts detached by net/http. Leave the default transport alone.
+func (o *AntigravityAuth) CloseIdleConnections() {
+	if o.httpClient.Transport != nil {
+		o.httpClient.CloseIdleConnections()
+	}
+}

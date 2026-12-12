@@ -19,6 +19,9 @@ func TestQuotaProviderScope(t *testing.T) {
 		scope map[string]bool
 		wide  bool
 	}{
+		{credentialQuotaErrorCode, nil, true},
+		{credentialQuotaErrorCode, map[string]bool{"codex": true}, false},
+		{credentialQuotaErrorCode, map[string]bool{"codex": false}, true},
 		{"shared_quota_exhausted", nil, true},
 		{"shared_quota_exhausted", map[string]bool{"codex": true}, false},
 		{"usage_limit_reached", nil, false},
@@ -47,6 +50,29 @@ func TestQuotaProviderScope(t *testing.T) {
 		})
 	}
 }
+
+func TestCredentialQuotaFixedScopeWins(t *testing.T) {
+	for _, scope := range []string{"auth", "model"} {
+		t.Run(scope, func(t *testing.T) {
+			m := NewManager(nil, nil, nil)
+			m.SetConfig(&config.Config{
+				ModelLevelCooling:     map[string]bool{"codex": scope == "auth"},
+				NoCooldownStatusCodes: []int{429},
+				FixedErrorCooldowns:   []config.FixedErrorCooldownRule{{StatusCode: 429, Scope: scope, CooldownSeconds: 90}},
+			})
+			if _, err := m.Register(t.Context(), &Auth{ID: "a", Provider: "codex"}); err != nil {
+				t.Fatal(err)
+			}
+			m.MarkResult(t.Context(), Result{AuthID: "a", Model: "one", Error: &Error{HTTPStatus: 429, Code: credentialQuotaErrorCode}})
+			a, _ := m.GetByID("a")
+			blocked, _, _ := isAuthBlockedForModel(a, "other", time.Now())
+			if blocked != (scope == "auth") || !a.Quota.Exceeded || a.NextRetryAfter.Sub(a.UpdatedAt) != 90*time.Second {
+				t.Fatalf("scope=%s blocked=%t quota=%+v deadline=%v", a.CooldownScope, blocked, a.Quota, a.NextRetryAfter)
+			}
+		})
+	}
+}
+
 func TestTransientCooldownPolicy(t *testing.T) {
 	retry := time.Second * 42
 	for _, model := range []string{"", "example"} {
