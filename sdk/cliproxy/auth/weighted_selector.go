@@ -13,9 +13,11 @@ import (
 // WeightedRoundRobinSelector distributes eligible attempts using smooth weights.
 // Existing selectors ignore weights, including an explicitly configured zero.
 type WeightedRoundRobinSelector struct {
-	mu      sync.Mutex
-	states  map[string]*smoothWeightedState
-	maxKeys int
+	mu              sync.Mutex
+	states          map[string]*smoothWeightedState
+	affinityPools   map[[32]byte]*weightedAffinityPool
+	affinityEntries int
+	maxKeys         int
 }
 
 type smoothWeightedState struct {

@@ -1104,6 +1104,9 @@ func (s *SessionAffinitySelector) cachedAuthID(provider, model string, opts clip
 }
 
 func (s *SessionAffinitySelector) pickWithFallback(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, auths []*Auth, fallback Selector) (*Auth, error) {
+	if weighted, ok := fallback.(*WeightedRoundRobinSelector); ok {
+		return s.pickWeighted(ctx, provider, model, opts, auths, weighted)
+	}
 	auth, bind, err := s.pickWithFallbackDeferredBinding(ctx, provider, model, opts, auths, fallback)
 	if err == nil && bind != nil {
 		bind()

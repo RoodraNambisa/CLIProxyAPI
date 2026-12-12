@@ -620,6 +620,9 @@ routing:
   # integer range 0..1000000; legacy negative integers act as 0. Zero excludes
   # the credential only in weighted routing. Other strategies ignore weights.
   # Configure weight on each API-key entry or in an OAuth credential JSON file.
+  # With affinity, sticky hits debit the same eligible weighted pool as new
+  # sessions. Uncommitted reservations refund their credit. Compensation is
+  # process-local and capped at 32 pool totals per credential.
   # Strategy choices are fixed per logical request; credential edits apply on
   # the next selection attempt. Capacity and credential retirement stay live.
   # Fill order is persisted under .cli-proxy-api beside this configuration.

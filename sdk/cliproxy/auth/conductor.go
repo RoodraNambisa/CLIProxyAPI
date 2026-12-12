@@ -10145,6 +10145,7 @@ func (m *Manager) routeAwareSelectionRequiredForProviders(providers []string, ro
 func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, error) {
 	selectionRuntime.compatibilityPaths.Add(1)
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
+	trackPin := m.trackWeightedSessionPin(ctx, pinnedAuthID)
 	registryRef := registry.GetGlobalRegistry()
 
 	m.mu.RLock()
@@ -10169,7 +10170,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		if !credentialSupportsExecutionFormat(candidate, opts.SourceFormat) || !clientKeyPriorityAllowed(ctx, candidate) {
 			continue
 		}
-		if pinnedAuthID != "" && candidate.ID != pinnedAuthID {
+		if !trackPin && pinnedAuthID != "" && candidate.ID != pinnedAuthID {
 			continue
 		}
 		candidates = append(candidates, cloneAuthForRequestSelection(candidate, opts))
@@ -10185,6 +10186,14 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		candidates = filtered
 	}
 	candidates = m.weightedEligibleAuths(candidates, ctx)
+	var pinPool []*Auth
+	if trackPin {
+		pinPool = candidates
+		candidates = nil
+		if pinned := authFromListByID(pinPool, pinnedAuthID); pinned != nil {
+			candidates = []*Auth{pinned}
+		}
+	}
 	if len(candidates) == 0 {
 		return nil, nil, &Error{Code: "auth_not_found", Message: "no auth available"}
 	}
@@ -10254,6 +10263,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 				return nil, nil, preferAuthRequestLimitError(errPick, requestBlocked)
 			}
 			selected = bound
+			reservation.chargeAcross(ctx, provider, model, bound, candidates, pickAllowed)
 		} else if picked, handled, _, errPick := m.pickLegacyFillFirstRangeAuthWithDeferredBinding(ctx, provider, model, opts, candidates, pickAllowed); handled {
 			if errPick != nil {
 				return nil, nil, preferAuthRequestLimitError(errPick, requestBlocked)
@@ -10265,7 +10275,7 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 				return nil, nil, preferAuthRequestLimitError(errAvailable, requestBlocked)
 			}
 			var errPick error
-			selected, errPick = m.pickAvailableAuthWithPriorityPolicy(ctx, provider, selectionArgForSelector(m.selectorForContext(ctx), model), opts, available, reservation.acquire)
+			selected, errPick = reservation.pick(ctx, provider, model, available)
 			if isBuiltInSelector(m.selectorForContext(ctx)) {
 				errPick = restoreModelCooldownErrorModel(errPick, model)
 			}
@@ -10286,6 +10296,9 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		}
 		if selected == nil {
 			return nil, nil, preferAuthRequestLimitError(&Error{Code: "auth_not_found", Message: "selector returned no auth"}, requestBlocked)
+		}
+		if trackPin && len(pinPool) > 1 {
+			reservation.chargeAcross(ctx, provider, model, selected, pinPool, pickAllowed)
 		}
 		if !reservation.acquire(selected) {
 			if reservation.stalePolicy {
@@ -10362,6 +10375,7 @@ func (m *Manager) pickNextImmediate(ctx context.Context, provider, model string,
 func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, pickAllowed func(*Auth) bool) (*Auth, ProviderExecutor, string, error) {
 	selectionRuntime.compatibilityPaths.Add(1)
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
+	trackPin := m.trackWeightedSessionPin(ctx, pinnedAuthID)
 
 	providerSet := make(map[string]struct{}, len(providers))
 	for _, provider := range providers {
@@ -10399,7 +10413,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		if !credentialSupportsExecutionFormat(candidate, opts.SourceFormat) || !clientKeyPriorityAllowed(ctx, candidate) {
 			continue
 		}
-		if pinnedAuthID != "" && candidate.ID != pinnedAuthID {
+		if !trackPin && pinnedAuthID != "" && candidate.ID != pinnedAuthID {
 			continue
 		}
 		providerKey := candidate.ExecutionProvider()
@@ -10425,6 +10439,14 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		candidates = filtered
 	}
 	candidates = m.weightedEligibleAuths(candidates, ctx)
+	var pinPool []*Auth
+	if trackPin {
+		pinPool = candidates
+		candidates = nil
+		if pinned := authFromListByID(pinPool, pinnedAuthID); pinned != nil {
+			candidates = []*Auth{pinned}
+		}
+	}
 	if len(candidates) == 0 {
 		return nil, nil, "", &Error{Code: "auth_not_found", Message: "no auth available"}
 	}
@@ -10504,6 +10526,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 				return nil, nil, "", preferAuthRequestLimitError(errPick, requestBlocked)
 			}
 			selected = bound
+			reservation.chargeAcross(ctx, selectorProvider, model, bound, candidates, pickAllowedForSelection)
 		} else if picked, handled, _, errPick := m.pickLegacyFillFirstRangeAuthWithDeferredBinding(ctx, selectorProvider, model, opts, candidates, pickAllowedForSelection); handled {
 			if errPick != nil {
 				return nil, nil, "", preferAuthRequestLimitError(errPick, requestBlocked)
@@ -10515,7 +10538,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 				return nil, nil, "", preferAuthRequestLimitError(errAvailable, requestBlocked)
 			}
 			var errPick error
-			selected, errPick = m.pickAvailableAuthWithPriorityPolicy(ctx, selectorProvider, selectionArgForSelector(m.selectorForContext(ctx), model), opts, available, reservation.acquire)
+			selected, errPick = reservation.pick(ctx, selectorProvider, model, available)
 			if isBuiltInSelector(m.selectorForContext(ctx)) {
 				errPick = restoreModelCooldownErrorModel(errPick, model)
 			}
@@ -10536,6 +10559,9 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 		}
 		if selected == nil {
 			return nil, nil, "", preferAuthRequestLimitError(&Error{Code: "auth_not_found", Message: "selector returned no auth"}, requestBlocked)
+		}
+		if trackPin && len(pinPool) > 1 {
+			reservation.chargeAcross(ctx, selectorProvider, model, selected, pinPool, pickAllowedForSelection)
 		}
 		if !reservation.acquire(selected) {
 			if reservation.stalePolicy {

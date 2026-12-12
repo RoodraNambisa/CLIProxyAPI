@@ -17,6 +17,7 @@ import (
 )
 
 type authRequestLimitPolicy struct {
+	debit         *weightedDebit
 	concurrency   int
 	priority      int
 	limit         int
@@ -194,6 +195,7 @@ const (
 )
 
 type authRequestReservation struct {
+	debit          *weightedDebit
 	streamOwned    atomic.Bool
 	entity         *admission.Entity
 	priority       int
@@ -225,6 +227,7 @@ func (r *authRequestReservation) Release() bool {
 		return false
 	}
 	defer r.Finish()
+	r.debit.refund()
 	if r.noOp || r.limiter == nil || r.authID == "" {
 		return true
 	}
@@ -399,6 +402,7 @@ func (l *authRequestWindowLimiter) tryAcquireIndexedAt(authID string, policy aut
 		return false, block, time.Time{}
 	}
 	if policy.requestSlot != nil {
+		reservation.debit = policy.debit
 		policy.requestSlot.Bind(reservation)
 		return true, authRequestLimitBlock{}, reservation.exhaustedUntil
 	}
