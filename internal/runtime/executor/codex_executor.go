@@ -1091,10 +1091,9 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	if guardModel == "" {
 		guardModel = baseModel
 	}
-	compressed := helps.PrepareCodexRequestCompression(httpReq, upstreamBody, auth, e.cfg)
+	httpClient := reporter.TrackHTTPClient(e.newCodexHTTPClient(ctx, auth, imageRequest))
+	httpResp, err := helps.DoCodexHTTPRequest(httpClient, httpReq, upstreamBody, auth, e.cfg)
 	upstreamBody = nil
-	httpClient := helps.CodexCompressedHTTPClient(reporter.TrackHTTPClient(e.newCodexHTTPClient(ctx, auth, imageRequest)), compressed)
-	httpResp, err := helps.DoUpstreamHTTPRequest(httpClient, httpReq)
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return resp, err
@@ -1339,10 +1338,9 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 		AuthType:  authType,
 		AuthValue: authValue,
 	})
-	compressed := helps.PrepareCodexRequestCompression(httpReq, upstreamBody, auth, e.cfg)
+	httpClient := reporter.TrackHTTPClient(e.newCodexHTTPClient(ctx, auth, imageRequest))
+	httpResp, err := helps.DoCodexHTTPRequest(httpClient, httpReq, upstreamBody, auth, e.cfg)
 	upstreamBody = nil
-	httpClient := helps.CodexCompressedHTTPClient(reporter.TrackHTTPClient(e.newCodexHTTPClient(ctx, auth, imageRequest)), compressed)
-	httpResp, err := helps.DoUpstreamHTTPRequest(httpClient, httpReq)
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return resp, err
@@ -1532,11 +1530,9 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	if guardModel == "" {
 		guardModel = baseModel
 	}
-	compressed := helps.PrepareCodexRequestCompression(httpReq, upstreamBody, auth, e.cfg)
+	httpClient := reporter.TrackHTTPClient(e.newCodexHTTPClient(ctx, auth, imageRequest))
+	httpResp, err := helps.DoCodexHTTPRequest(httpClient, httpReq, upstreamBody, auth, e.cfg)
 	upstreamBody = nil
-
-	httpClient := helps.CodexCompressedHTTPClient(reporter.TrackHTTPClient(e.newCodexHTTPClient(ctx, auth, imageRequest)), compressed)
-	httpResp, err := helps.DoUpstreamHTTPRequest(httpClient, httpReq)
 	bootstrapPolicy := e.codexPreparedSessionIdentity(ctx, req, opts)
 	probe := helps.NewCodexBootstrapProbe(bootstrapPolicy.StreamBootstrapTimeout)
 	if err != nil {

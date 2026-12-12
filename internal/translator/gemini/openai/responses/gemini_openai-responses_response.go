@@ -9,11 +9,14 @@ import (
 	"time"
 
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
+	geminicommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/common"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
 type geminiToResponsesState struct {
+	vertex     *vertexCalls
+	images     *nanoImageStream
 	Seq        int
 	ResponseID string
 	CreatedAt  int64
@@ -124,7 +127,8 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 	if len(rawJSON) == 0 || st.Completed {
 		return [][]byte{}
 	}
-	if bytes.Equal(rawJSON, []byte("[DONE]")) {
+	endOfStream := bytes.Equal(rawJSON, []byte("[DONE]"))
+	if endOfStream {
 		if !st.Started {
 			return [][]byte{}
 		}
@@ -237,9 +241,20 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 		st.NextIndex = 0
 	}
 
+	finish := root.Get("candidates.0.finishReason").String() != ""
+	if st.images != nil || geminicommon.IsNanoBanana3(modelName) || geminicommon.IsNanoBanana3(root.Get("modelVersion").String()) {
+		if st.images == nil {
+			st.images = newNanoImageStream(requestRawJSON, originalRequestRawJSON)
+		}
+		out = append(out, st.images.collect(root, st, nextSeq)...)
+		finish = endOfStream || len(st.images.finished) >= st.images.expected
+	}
 	// Handle parts (text/thought/functionCall)
 	if parts := root.Get("candidates.0.content.parts"); parts.Exists() && parts.IsArray() {
 		parts.ForEach(func(_, part gjson.Result) bool {
+			if st.images != nil && (part.Get("inlineData").Exists() || part.Get("inline_data").Exists()) {
+				return true
+			}
 			// Reasoning text
 			if part.Get("thought").Bool() {
 				if st.ReasoningClosed {
@@ -313,11 +328,19 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 			}
 
 			// Function call
-			if fc := part.Get("functionCall"); fc.Exists() {
+			fc := part.Get("functionCall")
+			if !fc.Exists() {
+				fc = part.Get("function_call")
+			}
+			if fc.Exists() {
 				// Before emitting function-call outputs, finalize reasoning and the message (if open).
 				// Responses streaming requires message done events before the next output_item.added.
 				finalizeReasoning()
 				finalizeMessage()
+				if translatorcommon.IsVertexStreamingFunctionCall(fc) || st.vertex != nil && len(st.vertex.active) > 0 && !fc.Get("args").Exists() {
+					out = append(out, st.vertexArguments(fc, nextSeq)...)
+					return st.VertexStreamError() == nil
+				}
 				name := fc.Get("name").String()
 				idx := st.NextIndex
 				st.NextIndex++
@@ -384,8 +407,18 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 		})
 	}
 
+	if st.vertex != nil {
+		if finish && len(st.vertex.active) != 0 && st.vertex.err == nil {
+			st.vertex.err = fmt.Errorf("incomplete Vertex function call")
+		}
+		if st.vertex.err != nil {
+			st.Completed = true
+			return nil
+		}
+	}
+
 	// Finalization on finishReason
-	if fr := root.Get("candidates.0.finishReason"); fr.Exists() && fr.String() != "" {
+	if finish {
 		// Finalize reasoning first to keep ordering tight with last delta
 		finalizeReasoning()
 		finalizeMessage()
@@ -506,6 +539,10 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 		// Compose outputs in output_index order.
 		outputsWrapper := []byte(`{"arr":[]}`)
 		for idx := 0; idx < st.NextIndex; idx++ {
+			if st.images != nil && st.images.items[idx] != nil {
+				outputsWrapper, _ = sjson.SetRawBytes(outputsWrapper, "arr.-1", st.images.items[idx])
+				continue
+			}
 			if st.ReasoningOpened && idx == st.ReasoningIndex {
 				item := []byte(`{"id":"","type":"reasoning","encrypted_content":"","summary":[{"type":"summary_text","text":""}]}`)
 				item, _ = sjson.SetBytes(item, "id", st.ReasoningItemID)
@@ -563,7 +600,7 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 }
 
 // ConvertGeminiResponseToOpenAIResponsesNonStream aggregates Gemini response JSON into a single OpenAI Responses JSON object.
-func ConvertGeminiResponseToOpenAIResponsesNonStream(_ context.Context, _ string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, _ *any) []byte {
+func ConvertGeminiResponseToOpenAIResponsesNonStream(_ context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, _ *any) []byte {
 	root := gjson.ParseBytes(rawJSON)
 	root = unwrapGeminiResponseRoot(root)
 	toolIdentities := geminiResponsesToolIdentities(originalRequestRawJSON, requestRawJSON)
@@ -711,6 +748,15 @@ func ConvertGeminiResponseToOpenAIResponsesNonStream(_ context.Context, _ string
 		})
 	}
 
+	if geminicommon.IsNanoBanana3(modelName) || geminicommon.IsNanoBanana3(root.Get("modelVersion").String()) {
+		for _, candidate := range root.Get("candidates").Array() {
+			for _, part := range candidate.Get("content.parts").Array() {
+				if item := nanoOutputItem(part, id, int(gjson.GetBytes(resp, "output.#").Int())); item != nil {
+					appendOutput(item)
+				}
+			}
+		}
+	}
 	// Reasoning output item
 	if reasoningText.Len() > 0 || reasoningEncrypted != "" {
 		rid := strings.TrimPrefix(id, "resp_")

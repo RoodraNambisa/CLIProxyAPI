@@ -282,6 +282,8 @@ func NormalizeOAuthProvider(provider string) (string, error) {
 		return "codex", nil
 	case "gemini", "google", "gemini-cli":
 		return "", errRetiredGeminiCLIOAuth
+	case "google-ultra":
+		return "google-ultra", nil
 	case "antigravity", "anti-gravity":
 		return "antigravity", nil
 	case "xai", "x-ai", "x.ai", "grok":

@@ -21,7 +21,11 @@ func RequestBodyDecodingMiddleware(limit int64) gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		body, err := util.ReadDecodedRequestBody(c.Request, limit)
+		effectiveLimit := limit
+		if maxBytes := c.GetInt64(bodyLimitKey); maxBytes > 0 {
+			effectiveLimit = min(maxBytes, limit)
+		}
+		body, err := util.ReadDecodedRequestBody(c.Request, effectiveLimit)
 		if c.Request.Body != nil {
 			if errClose := c.Request.Body.Close(); errClose != nil {
 				log.WithError(errClose).Debug("close encoded request body")

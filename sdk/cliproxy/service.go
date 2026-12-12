@@ -26,6 +26,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	internalcodex "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/googleultra"
 	xaiauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/xai"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexcookie"
@@ -4688,6 +4689,8 @@ func (s *Service) ensureExecutorsForAuthWithMode(a *coreauth.Auth, forceReplace 
 	switch strings.ToLower(a.Provider) {
 	case "gemini":
 		s.coreManager.RegisterExecutor(executor.NewGeminiExecutor(cfg))
+	case "google-ultra":
+		s.coreManager.RegisterExecutor(executor.NewGoogleUltraExecutor(cfg))
 	case "gemini-interactions":
 		s.coreManager.RegisterExecutor(executor.NewGeminiInteractionsExecutor(cfg))
 	case "vertex":
@@ -4866,6 +4869,9 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 	requestedSnapshot, errClone := config.Clone(requested)
 	if errClone != nil {
 		return result, errClone
+	}
+	if errNetwork := requestedSnapshot.ValidateNetwork(); errNetwork != nil {
+		return result, errNetwork
 	}
 	if errWeight := requestedSnapshot.ValidateCredentialWeights(); errWeight != nil {
 		return result, errWeight
@@ -5198,7 +5204,7 @@ func (s *Service) Run(ctx context.Context) error {
 	sdkusage.StartDefault(ctx)
 
 	defer func() {
-		if err := s.shutdownOnRunExit(30 * time.Second); err != nil {
+		if err := s.shutdownOnRunExit(s.runExitTimeout()); err != nil {
 			log.Errorf("service shutdown returned error: %v", err)
 		}
 	}()
@@ -5441,6 +5447,14 @@ func (s *Service) waitForFailedStartup(ctx context.Context, startupErr error) er
 	}
 }
 
+func (s *Service) runExitTimeout() time.Duration {
+	// Keep the existing cleanup budget after an explicitly extended HTTP drain.
+	if cfg := s.currentConfig(); cfg != nil && cfg.ShutdownTimeoutSeconds > 0 {
+		return cfg.HTTPShutdownTimeout() + 30*time.Second
+	}
+	return 30 * time.Second
+}
+
 func (s *Service) shutdownOnRunExit(timeout time.Duration) error {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), timeout)
 	defer shutdownCancel()
@@ -5518,7 +5532,7 @@ func (s *Service) runShutdown() {
 		s.coreManager.TrafficController().Close()
 	}
 	if s.server != nil {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), s.runExitTimeout())
 		errStop := s.server.Stop(shutdownCtx)
 		cancel()
 		if errStop != nil {
@@ -5671,6 +5685,12 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 			}
 		}
 		models = applyExcludedModels(models, excluded)
+	case "google-ultra":
+		if !googleultra.IsConfigured(s.currentConfig()) {
+			GlobalModelRegistry().UnregisterClient(a.ID)
+			return
+		}
+		models = applyExcludedModels(registry.GetGoogleUltraModels(), excluded)
 	case "gemini-interactions":
 		models = registry.GetGeminiModels()
 		if entry := s.resolveConfigInteractionsKey(a); entry != nil {

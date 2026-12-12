@@ -308,13 +308,25 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 
 	// Create gin engine
 	engine := gin.New()
+	configureTrustedProxies(engine, cfg.TrustedProxies)
 	if optionState.engineConfigurator != nil {
 		optionState.engineConfigurator(engine)
 	}
 
 	// Add middleware
+	var serverRef *Server
 	engine.Use(logging.GinLogrusLogger())
 	engine.Use(logging.GinLogrusRecovery())
+	engine.Use(func(c *gin.Context) {
+		current := serverRef.currentConfig()
+		if current == nil {
+			current = cfg
+		}
+		if !middleware.CheckBodyLimit(c, current.MaxRequestBodyBytes) {
+			return
+		}
+		middleware.CompressResponse(c, current.ResponseCompression)
+	})
 	for _, mw := range optionState.extraMiddleware {
 		engine.Use(mw)
 	}
@@ -323,7 +335,6 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	// Resolve logs directory relative to the configuration file directory.
 	var requestLogger logging.RequestLogger
 	var toggle func(bool)
-	var serverRef *Server
 	if !cfg.CommercialMode {
 		if optionState.requestLoggerFactory != nil {
 			requestLogger = optionState.requestLoggerFactory(cfg, configFilePath)
@@ -464,7 +475,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		Handler: engine,
 	}
 	if s.sentinelSolver != nil {
-		s.server.Handler = s.sentinelSolver.Handler(engine)
+		s.server.Handler = s.sentinelSolver.Handler(engine, s.limitSolverBody)
 	}
 
 	return s
@@ -553,6 +564,15 @@ func (s *Server) setupRoutes() {
 		v1.POST("/videos/extensions", openaiHandlers.XAIVideosExtensions)
 		v1.GET("/videos/:request_id", openaiHandlers.XAIVideosRetrieve)
 	}
+
+	// The OpenAI-compatible video surface shares the native xAI handler and
+	// credential bindings, including the same access and admission policies.
+	videos := s.engine.Group("/openai/v1", AuthMiddleware(s.accessManager, s.handlers.AuthManager),
+		middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes),
+		s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware())
+	videos.POST("/videos", openaiHandlers.VideosCreate)
+	videos.GET("/videos/:video_id", openaiHandlers.VideosRetrieve)
+	videos.GET("/videos/:video_id/content", openaiHandlers.VideosContent)
 
 	// Local temporary credentials are accepted only by native connection routes.
 	liveV1 := s.engine.Group("/v1", s.codexLiveAuthMiddleware(), middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes), s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware())
@@ -702,6 +722,7 @@ func (s *Server) registerManagementSurfaceRoutes() {
 		{config.JoinManagementAccessPath(prefix, "/management.html"), s.serveManagementControlPanel},
 		{config.JoinManagementAccessPath(prefix, "/anthropic/callback"), s.oauthCallbackHandler("anthropic")},
 		{config.JoinManagementAccessPath(prefix, "/codex/callback"), s.oauthCallbackHandler("codex")},
+		{config.JoinManagementAccessPath(prefix, "/google-ultra/callback"), s.oauthCallbackHandler("google-ultra")},
 		{config.JoinManagementAccessPath(prefix, "/antigravity/callback"), s.oauthCallbackHandler("antigravity")},
 	}
 
@@ -1091,6 +1112,9 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/gemini-cli-auth-url", s.mgmt.RequestGeminiCLIToken)
 		mgmt.GET("/codex-auth-url", s.mgmt.RequestCodexToken)
 		mgmt.POST("/codex-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestCodexToken))
+		mgmt.PATCH("/google-ultra", s.mgmt.PatchGoogleUltra)
+		mgmt.GET("/google-ultra-auth-url", s.mgmt.RequestGoogleUltraToken)
+		mgmt.POST("/google-ultra-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestGoogleUltraToken))
 		mgmt.GET("/antigravity-auth-url", s.mgmt.RequestAntigravityToken)
 		mgmt.POST("/antigravity-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestAntigravityToken))
 		mgmt.GET("/kimi-auth-url", s.mgmt.RequestKimiToken)
@@ -1427,7 +1451,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	}
 	errSolver := <-solverDone
 	// Stateful solver RPCs need the shared listener until the drain completes.
-	errShutdown := s.server.Shutdown(ctx)
+	errShutdown := s.drainHTTP(ctx)
 	errManagement := <-managementDone
 	var shutdownErrors []error
 	if errSolver != nil {
@@ -1505,6 +1529,9 @@ func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool) error {
 	}
 	if errSolverPath := runtimeCfg.ValidateSentinelSolver(); errSolverPath != nil {
 		return errSolverPath
+	}
+	if errNetwork := runtimeCfg.ValidateNetwork(); errNetwork != nil {
+		return errNetwork
 	}
 	if errWeight := runtimeCfg.ValidateCredentialWeights(); errWeight != nil {
 		return errWeight

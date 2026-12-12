@@ -288,10 +288,18 @@ func mergedConfigContainsDeprecatedAmp(node *yaml.Node, visited map[*yaml.Node]s
 	return mappingContainsDeprecatedAmpConfig(node, visited)
 }
 
+// GoogleUltraConfig holds a user-provided loopback OAuth client.
+type GoogleUltraConfig struct {
+	ClientID      string `yaml:"client-id" json:"client-id"`
+	ClientSecret  string `yaml:"client-secret" json:"-"`
+	ClientVersion string `yaml:"client-version" json:"client-version"`
+}
+
 // Config represents the application's configuration, loaded from a YAML file.
 type Config struct {
 	// Models overrides the ordinary and Codex client catalog sources independently.
 	Models             registry.CatalogSources `yaml:"models,omitempty" json:"models,omitempty"`
+	GoogleUltra        GoogleUltraConfig       `yaml:"google-ultra,omitempty" json:"google-ultra"`
 	apiCredentialIndex map[string]APICredentialRef
 	// ManagementUI stores shared control-panel display preferences.
 	ManagementUI ManagementUIConfig `yaml:"management-ui,omitempty" json:"management-ui"`
@@ -302,6 +310,12 @@ type Config struct {
 	Host string `yaml:"host" json:"-"`
 	// Port is the network port on which the API server will listen.
 	Port int `yaml:"port" json:"-"`
+
+	ResponseCompression        ResponseCompressionConfig `yaml:"response-compression" json:"response-compression"`
+	MaxRequestBodyBytes        int64                     `yaml:"max-request-body-bytes" json:"max-request-body-bytes"`
+	TrustedProxies             []string                  `yaml:"trusted-proxies" json:"trusted-proxies"`
+	ShutdownTimeoutSeconds     int                       `yaml:"shutdown-timeout" json:"shutdown-timeout"`
+	TLSHandshakeTimeoutSeconds int                       `yaml:"tls-handshake-timeout-seconds" json:"tls-handshake-timeout-seconds"`
 
 	// TLS config controls HTTPS server settings.
 	TLS TLSConfig `yaml:"tls" json:"tls"`
@@ -583,7 +597,10 @@ type CodexConfig struct {
 	// ServiceTierRules declares available client tiers and defaults by model.
 	ServiceTierRules []CodexServiceTierRule `yaml:"service-tier-rules" json:"service-tier-rules"`
 	// UpstreamRequestCompression opts official Codex HTTP requests into zstd.
-	UpstreamRequestCompression string `yaml:"upstream-request-compression,omitempty" json:"upstream-request-compression"`
+	UpstreamRequestCompression         string `yaml:"upstream-request-compression,omitempty" json:"upstream-request-compression"`
+	UpstreamRequestCompressionMinBytes *int   `yaml:"upstream-request-compression-min-bytes,omitempty" json:"upstream-request-compression-min-bytes,omitempty"`
+	// Nil keeps the legacy upstream-only negotiation with uncompressed writes.
+	WebsocketCompression *bool `yaml:"websocket-compression,omitempty" json:"websocket-compression,omitempty"`
 	// BaseURL overrides the default Codex OAuth model endpoint, not OAuth or quota endpoints.
 	BaseURL string `yaml:"base-url" json:"base-url"`
 	// AutoCookie passively stores allowlisted upstream cookies per credential.
@@ -2478,6 +2495,9 @@ func parseConfigSource(data []byte, configFile string, optional bool) (*Config, 
 	// 	}
 	// }
 
+	if errNetwork := cfg.ValidateNetwork(); errNetwork != nil {
+		return nil, errNetwork
+	}
 	if errWeight := cfg.ValidateCredentialWeights(); errWeight != nil {
 		return nil, errWeight
 	}
@@ -4631,6 +4651,23 @@ func mergeMappingPreserve(dst, src *yaml.Node, path ...[]string) {
 		}
 	}
 	pruneReplacementFields(dst, src, currentPath)
+	if isCredentialPoolPath(currentPath) {
+		for _, key := range []string{"enabled", "idle-conn-timeout", "max-idle-conns-per-host"} {
+			if findMapKeyIndex(src, key) < 0 {
+				removeMapKey(dst, key)
+			}
+		}
+	}
+	if len(currentPath) == 1 && currentPath[0] == "response-compression" && findMapKeyIndex(src, "min-bytes") < 0 {
+		removeMapKey(dst, "min-bytes")
+	}
+	if len(currentPath) == 1 && currentPath[0] == "codex" {
+		for _, key := range []string{"websocket-compression", "upstream-request-compression-min-bytes"} {
+			if findMapKeyIndex(src, key) < 0 {
+				removeMapKey(dst, key)
+			}
+		}
+	}
 	if strings.Join(currentPath, ".") == "images.chatgpt-web" {
 		pruneMappingToGeneratedKeys(dst, src, "model-output-formats")
 		if findMapKeyIndex(src, "gif-aspect-ratio-max-error-percent") < 0 {
@@ -4755,11 +4792,19 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 	if len(path) >= 3 && path[0] == "payload" && path[1] == "replace" && path[2] == "replacements" {
 		return false
 	}
+	if isCredentialPoolPath(path) || len(path) > 1 && isCredentialPoolPath(path[:len(path)-1]) {
+		return false
+	}
 	if preservesCodexStateRuleYAMLValue(path, node) {
 		return false
 	}
 	fullPath := strings.Join(path, ".")
 	if strings.HasPrefix(fullPath, "model-level-cooling.") || fullPath == "model-level-cooling" && node != nil && len(node.Content) > 0 {
+		return false
+	}
+	if fullPath == "response-compression.min-bytes" || fullPath == "codex.websocket-compression" || fullPath == "codex.upstream-request-compression-min-bytes" ||
+		fullPath == "response-compression" && findMapKeyIndex(node, "min-bytes") >= 0 ||
+		fullPath == "codex" && (findMapKeyIndex(node, "websocket-compression") >= 0 || findMapKeyIndex(node, "upstream-request-compression-min-bytes") >= 0) {
 		return false
 	}
 	if fullPath == "management-ui" || strings.HasPrefix(fullPath, "management-ui.") {
@@ -4993,7 +5038,7 @@ func pruneKnownDefaultsInNewNode(path []string, node *yaml.Node) {
 
 			pruneKnownDefaultsInNewNode(childPath, valueNode)
 			if (valueNode.Kind == yaml.MappingNode || valueNode.Kind == yaml.SequenceNode) &&
-				len(valueNode.Content) == 0 && !preservesCodexStateRuleYAMLValue(childPath, valueNode) {
+				len(valueNode.Content) == 0 && !isCredentialPoolPath(childPath) && !preservesCodexStateRuleYAMLValue(childPath, valueNode) {
 				continue
 			}
 

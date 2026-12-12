@@ -668,17 +668,18 @@ var anthropicHosts = map[string]struct{}{
 // fallbackRoundTripper uses uTLS for selected HTTPS requests and falls back to
 // the standard transport for all other requests.
 type fallbackRoundTripper struct {
-	utls     http.RoundTripper
-	fallback http.RoundTripper
-	allHTTPS bool
+	handshakeTimeout time.Duration
+	utls             http.RoundTripper
+	fallback         http.RoundTripper
+	allHTTPS         bool
 }
 
 func (f *fallbackRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.URL.Scheme == "https" {
-		if f.allHTTPS {
-			return f.utls.RoundTrip(req)
-		}
-		if _, ok := anthropicHosts[strings.ToLower(req.URL.Hostname())]; ok {
+		if _, ok := anthropicHosts[strings.ToLower(req.URL.Hostname())]; f.allHTTPS || ok {
+			if f.handshakeTimeout > 0 {
+				req = req.WithContext(WithTLSHandshakeTimeout(req.Context(), f.handshakeTimeout))
+			}
 			return f.utls.RoundTrip(req)
 		}
 	}
@@ -690,13 +691,17 @@ func (f *fallbackRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 // Falls back to standard transport for non-HTTPS requests.
 func NewUtlsHTTPClient(cfg *config.Config, auth *cliproxyauth.Auth, timeout time.Duration) *http.Client {
 	proxyURL := explicitProxyURL(cfg, auth)
-	utlsRT := newUtlsRoundTripper(proxyURL, "", proxyURL == "" && environmentProxyConfigured())
+	utlsRT := apiTransport(auth, proxyURL, claudeHTTP2)
+	if utlsRT == nil {
+		utlsRT = newUtlsRoundTripper(proxyURL, "", proxyURL == "" && environmentProxyConfigured())
+	}
 	standardTransport := proxyAwareFallbackTransport(nil, cfg, auth)
 
 	client := &http.Client{
 		Transport: &fallbackRoundTripper{
-			utls:     utlsRT,
-			fallback: standardTransport,
+			handshakeTimeout: cfg.TLSHandshakeTimeout(),
+			utls:             utlsRT,
+			fallback:         standardTransport,
 		},
 	}
 	if timeout > 0 {
@@ -717,9 +722,10 @@ func NewChromeUtlsHTTPClient(ctx context.Context, cfg *config.Config, auth *clip
 	}
 	client := &http.Client{
 		Transport: &fallbackRoundTripper{
-			utls:     newUtlsRoundTripper(proxyURL, profile, proxyURL == "" && environmentProxyConfigured()),
-			fallback: proxyAwareFallbackTransport(ctx, cfg, auth),
-			allHTTPS: true,
+			handshakeTimeout: cfg.TLSHandshakeTimeout(),
+			utls:             newUtlsRoundTripper(proxyURL, profile, proxyURL == "" && environmentProxyConfigured()),
+			fallback:         proxyAwareFallbackTransport(ctx, cfg, auth),
+			allHTTPS:         true,
 		},
 	}
 	if timeout > 0 {
@@ -739,9 +745,10 @@ func NewChromeUtlsHTTP1Client(ctx context.Context, cfg *config.Config, auth *cli
 	}
 	client := &http.Client{
 		Transport: &fallbackRoundTripper{
-			utls:     newUtlsHTTP1RoundTripper(proxyURL, profile, proxyURL == "" && environmentProxyConfigured()),
-			fallback: proxyAwareFallbackTransport(ctx, cfg, auth),
-			allHTTPS: true,
+			handshakeTimeout: cfg.TLSHandshakeTimeout(),
+			utls:             newUtlsHTTP1RoundTripper(proxyURL, profile, proxyURL == "" && environmentProxyConfigured()),
+			fallback:         proxyAwareFallbackTransport(ctx, cfg, auth),
+			allHTTPS:         true,
 		},
 	}
 	if timeout > 0 {
@@ -761,9 +768,10 @@ func NewCodexNativeTLSHTTP1Client(ctx context.Context, cfg *config.Config, auth 
 	}
 	client := &http.Client{
 		Transport: &fallbackRoundTripper{
-			utls:     newCodexNativeTLSHTTP1RoundTripper(proxyURL, proxyURL == "" && environmentProxyConfigured()),
-			fallback: proxyAwareFallbackTransport(ctx, cfg, auth),
-			allHTTPS: true,
+			handshakeTimeout: cfg.TLSHandshakeTimeout(),
+			utls:             newCodexNativeTLSHTTP1RoundTripper(proxyURL, proxyURL == "" && environmentProxyConfigured()),
+			fallback:         proxyAwareFallbackTransport(ctx, cfg, auth),
+			allHTTPS:         true,
 		},
 	}
 	if timeout > 0 {
@@ -978,6 +986,26 @@ func (d directContextDialer) DialContext(ctx context.Context, network, addr stri
 	return d.dialer.DialContext(ctx, network, addr)
 }
 
+type handshakeTimeoutKey struct{}
+
+// WithTLSHandshakeTimeout carries the duration through proxy dialing without
+// imposing a deadline on the dial, the request or its response stream.
+func WithTLSHandshakeTimeout(ctx context.Context, timeout time.Duration) context.Context {
+	if timeout <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, handshakeTimeoutKey{}, timeout)
+}
+
+func completeTLSHandshake(ctx context.Context, conn *tls.UConn) error {
+	if budget, _ := ctx.Value(handshakeTimeoutKey{}).(time.Duration); budget > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
+	return conn.HandshakeContext(ctx)
+}
+
 func dialChromeUTLSWithDialer(ctx context.Context, dialer utlsContextDialer, network, addr, serverName string, helloID tls.ClientHelloID) (net.Conn, error) {
 	return dialChromeUTLSWithDialerNextProtos(ctx, dialer, network, addr, serverName, helloID, nil)
 }
@@ -1001,7 +1029,7 @@ func dialCodexNativeTLSWithDialer(ctx context.Context, dialer utlsContextDialer,
 		return nil, errApply
 	}
 	tlsConn.SetSNI(serverName)
-	if errHandshake := tlsConn.HandshakeContext(ctx); errHandshake != nil {
+	if errHandshake := completeTLSHandshake(ctx, tlsConn); errHandshake != nil {
 		conn.Close()
 		return nil, errHandshake
 	}
@@ -1038,7 +1066,7 @@ func dialChromeUTLSWithDialerNextProtos(ctx context.Context, dialer utlsContextD
 			return nil, errApply
 		}
 	}
-	if errHandshake := tlsConn.HandshakeContext(ctx); errHandshake != nil {
+	if errHandshake := completeTLSHandshake(ctx, tlsConn); errHandshake != nil {
 		conn.Close()
 		return nil, errHandshake
 	}

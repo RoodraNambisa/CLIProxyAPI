@@ -13,13 +13,14 @@ import (
 // APIManagement gives a configured upstream credential a durable management identity.
 // Existing runtime identifiers are frozen during migration to retain usage and order.
 type APIManagement struct {
-	RuntimeID       string `yaml:"credential-runtime-id,omitempty" json:"credential-runtime-id,omitempty"`
-	CredentialID    string `yaml:"credential-id,omitempty" json:"credential-id,omitempty"`
-	CredentialIndex string `yaml:"credential-index,omitempty" json:"credential-index,omitempty"`
-	FillOrderScope  string `yaml:"fill-order-scope,omitempty" json:"fill-order-scope,omitempty"`
-	ChannelName     string `yaml:"channel-name,omitempty" json:"channel-name,omitempty"`
-	ModelsMode      string `yaml:"models-mode,omitempty" json:"models-mode,omitempty"`
-	ModelsEndpoint  string `yaml:"models-endpoint,omitempty" json:"models-endpoint,omitempty"`
+	ConnectionPool  *APIConnectionPool `yaml:"connection-pool,omitempty" json:"connection-pool,omitempty"`
+	RuntimeID       string             `yaml:"credential-runtime-id,omitempty" json:"credential-runtime-id,omitempty"`
+	CredentialID    string             `yaml:"credential-id,omitempty" json:"credential-id,omitempty"`
+	CredentialIndex string             `yaml:"credential-index,omitempty" json:"credential-index,omitempty"`
+	FillOrderScope  string             `yaml:"fill-order-scope,omitempty" json:"fill-order-scope,omitempty"`
+	ChannelName     string             `yaml:"channel-name,omitempty" json:"channel-name,omitempty"`
+	ModelsMode      string             `yaml:"models-mode,omitempty" json:"models-mode,omitempty"`
+	ModelsEndpoint  string             `yaml:"models-endpoint,omitempty" json:"models-endpoint,omitempty"`
 }
 
 // APICredentialRef is used only while loading or editing configuration.
@@ -94,6 +95,11 @@ func (c *Config) ValidateAPICredentials() error {
 	indexes := make(map[string]bool)
 	for _, r := range c.APICredentialRefs() {
 		m := r.Management
+		if m.ConnectionPool != nil {
+			if _, _, err := m.ConnectionPool.Settings(); err != nil {
+				return fmt.Errorf("%s[%d]: %w", r.Kind, r.Position, err)
+			}
+		}
 		if m.CredentialID != "" {
 			if len(m.CredentialID) > 256 || strings.ContainsAny(m.CredentialID, "/\\\x00\r\n") || ids[m.CredentialID] {
 				return fmt.Errorf("invalid or duplicate credential-id")
@@ -238,6 +244,9 @@ func RetainAPIManagement(next, previous *Config) {
 			}
 			if m.ModelsMode == "" {
 				m.ModelsMode = matches[0].ModelsMode
+			}
+			if m.ConnectionPool == nil {
+				m.ConnectionPool = matches[0].ConnectionPool
 			}
 			if m.ModelsEndpoint == "" {
 				m.ModelsEndpoint = matches[0].ModelsEndpoint

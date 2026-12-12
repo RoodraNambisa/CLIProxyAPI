@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/googleultra"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher/synthesizer"
@@ -44,6 +45,12 @@ type configResponse struct {
 	SessionAffinityRebindSupported            bool   `json:"session-affinity-rebind-supported"`
 	OAuthSettingsSupported                    bool   `json:"oauth-settings-supported"`
 	CredentialModelAliasesSupported           bool   `json:"oauth-credential-model-aliases-supported"`
+	OpenAIVideosSupported                     bool   `json:"openai-videos-supported"`
+	VertexStreamingSupported                  bool   `json:"vertex-stream-function-call-arguments-supported"`
+	NanoBananaSupported                       bool   `json:"gemini-nano-banana-3-supported"`
+	GoogleUltraSupported                      bool   `json:"google-ultra-supported"`
+	GoogleUltraConfigured                     bool   `json:"google-ultra-configured"`
+	NetworkSettingsSupported                  bool   `json:"network-settings-supported"`
 	APIManagementSupported                    bool   `json:"api-credential-management-supported"`
 	AuthModelExclusionsImagePrioritySupported bool   `json:"auth-model-exclusions-image-priority-supported"`
 	FillOrderSupported                        bool   `json:"fill-order-supported"`
@@ -96,6 +103,12 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		SessionAffinityRebindSupported:            true,
 		OAuthSettingsSupported:                    true,
 		CredentialModelAliasesSupported:           true,
+		OpenAIVideosSupported:                     !h.sentinelOnly,
+		VertexStreamingSupported:                  !h.sentinelOnly,
+		NanoBananaSupported:                       !h.sentinelOnly,
+		GoogleUltraSupported:                      !h.sentinelOnly,
+		GoogleUltraConfigured:                     !h.sentinelOnly && googleultra.IsConfigured(cfg),
+		NetworkSettingsSupported:                  !h.sentinelOnly,
 		APIManagementSupported:                    true,
 		AuthModelExclusionsImagePrioritySupported: true,
 		RuntimeRole:                               role, FillOrderSupported: h.authManager != nil && h.authManager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true,

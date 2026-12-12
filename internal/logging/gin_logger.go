@@ -23,6 +23,7 @@ var aiAPIPrefixes = []string{
 	"/v1/completions",
 	"/v1/messages",
 	"/v1/responses",
+	"/openai/v1/videos",
 	"/v1/images/generations",
 	"/v1/images/edits",
 	"/v1/alpha/search",

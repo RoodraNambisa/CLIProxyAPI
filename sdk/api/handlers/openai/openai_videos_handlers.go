@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -32,6 +31,8 @@ const (
 	xaiVideosExtensionsAPI   = "/v1/videos/extensions"
 	defaultOpenAIVideosModel = "sora-2"
 	defaultXAIVideosModel    = "grok-imagine-video"
+	xaiVideos15Model         = "grok-imagine-video-1.5"
+	xaiVideos15LiteModel     = "grok-imagine-video-1.5-lite"
 	xaiVideos15PreviewModel  = "grok-imagine-video-1.5-preview"
 	xaiVideosHandlerType     = "openai-video"
 	defaultVideosSeconds     = "4"
@@ -42,8 +43,6 @@ const (
 
 const defaultVideoAuthBindingTTL = 3 * time.Hour
 
-var videoAuthBindings = newVideoAuthBindingStore()
-
 type xaiVideoCreateMetadata struct {
 	Model         string
 	UpstreamModel string
@@ -51,92 +50,6 @@ type xaiVideoCreateMetadata struct {
 	Seconds       string
 	Size          string
 	CreatedAt     int64
-}
-
-type videoAuthBinding struct {
-	authID    string
-	model     string
-	expiresAt time.Time
-}
-
-type videoAuthBindingStore struct {
-	mu      sync.RWMutex
-	entries map[string]videoAuthBinding
-}
-
-func newVideoAuthBindingStore() *videoAuthBindingStore {
-	return &videoAuthBindingStore{
-		entries: make(map[string]videoAuthBinding),
-	}
-}
-
-func (s *videoAuthBindingStore) set(videoID string, authID string, ttl time.Duration) {
-	s.setWithModel(videoID, authID, "", ttl)
-}
-
-func (s *videoAuthBindingStore) setWithModel(videoID string, authID string, model string, ttl time.Duration) {
-	if s == nil {
-		return
-	}
-	videoID = strings.TrimSpace(videoID)
-	authID = strings.TrimSpace(authID)
-	if videoID == "" || authID == "" {
-		return
-	}
-	if ttl <= 0 {
-		ttl = defaultVideoAuthBindingTTL
-	}
-	now := time.Now()
-	s.mu.Lock()
-	s.cleanupExpiredLocked(now)
-	s.entries[videoID] = videoAuthBinding{
-		authID:    authID,
-		model:     strings.TrimSpace(model),
-		expiresAt: now.Add(ttl),
-	}
-	s.mu.Unlock()
-}
-
-func (s *videoAuthBindingStore) get(videoID string) (string, bool) {
-	binding, ok := s.getBinding(videoID)
-	if !ok {
-		return "", false
-	}
-	return binding.authID, true
-}
-
-func (s *videoAuthBindingStore) getBinding(videoID string) (videoAuthBinding, bool) {
-	if s == nil {
-		return videoAuthBinding{}, false
-	}
-	videoID = strings.TrimSpace(videoID)
-	if videoID == "" {
-		return videoAuthBinding{}, false
-	}
-	now := time.Now()
-	s.mu.RLock()
-	entry, ok := s.entries[videoID]
-	s.mu.RUnlock()
-	if !ok {
-		return videoAuthBinding{}, false
-	}
-	if now.After(entry.expiresAt) {
-		s.mu.Lock()
-		if current, exists := s.entries[videoID]; exists && now.After(current.expiresAt) {
-			delete(s.entries, videoID)
-		}
-		s.mu.Unlock()
-		return videoAuthBinding{}, false
-	}
-	return entry, true
-}
-
-func (s *videoAuthBindingStore) cleanupExpiredLocked(now time.Time) {
-	for videoID, entry := range s.entries {
-		if now.After(entry.expiresAt) {
-			delete(s.entries, videoID)
-		}
-	}
 }
 
 func videosModelBase(model string) string {
@@ -147,7 +60,7 @@ func videosModelBase(model string) string {
 func isXAIVideosModel(model string) bool {
 	_, baseModel := imagesModelParts(model)
 	baseModel = strings.ToLower(strings.TrimSpace(baseModel))
-	return baseModel == defaultXAIVideosModel || baseModel == xaiVideos15PreviewModel
+	return baseModel == defaultXAIVideosModel || baseModel == xaiVideos15PreviewModel || baseModel == xaiVideos15Model || baseModel == xaiVideos15LiteModel
 }
 
 func isSoraVideosModel(model string) bool {
@@ -194,8 +107,8 @@ func canonicalXAIVideosModel(model string) string {
 	switch videosModelBase(model) {
 	case defaultXAIVideosModel:
 		return defaultXAIVideosModel
-	case xaiVideos15PreviewModel:
-		return xaiVideos15PreviewModel
+	case xaiVideos15PreviewModel, xaiVideos15Model, xaiVideos15LiteModel:
+		return videosModelBase(model)
 	}
 	return defaultXAIVideosModel
 }
@@ -242,6 +155,13 @@ func readXAIVideosNativeRequest(c *gin.Context) ([]byte, error) {
 }
 
 func videosCreateRequestFromForm(c *gin.Context) ([]byte, error) {
+	if c.ContentType() == "multipart/form-data" {
+		if _, err := c.MultipartForm(); err != nil {
+			return nil, err
+		}
+	} else if err := c.Request.ParseForm(); err != nil {
+		return nil, err
+	}
 	rawJSON := []byte(`{}`)
 	for _, field := range []string{"model", "prompt", "seconds", "size", "aspect_ratio", "resolution"} {
 		if value := strings.TrimSpace(c.PostForm(field)); value != "" {
@@ -254,9 +174,9 @@ func videosCreateRequestFromForm(c *gin.Context) ([]byte, error) {
 	if value := strings.TrimSpace(firstPostForm(c, "input_reference[file_id]", "input_reference.file_id", "file_id")); value != "" {
 		rawJSON, _ = sjson.SetBytes(rawJSON, "input_reference.file_id", value)
 	}
-	if refs := strings.TrimSpace(c.PostForm("reference_image_urls")); refs != "" {
-		for _, ref := range strings.Split(refs, ",") {
-			if ref = strings.TrimSpace(ref); ref != "" {
+	for _, key := range []string{"reference_image_urls", "reference_image_urls[]"} {
+		for _, refs := range c.PostFormArray(key) {
+			for _, ref := range parseReferenceImageURLFormValue(refs) {
 				rawJSON, _ = sjson.SetBytes(rawJSON, "reference_image_urls.-1", ref)
 			}
 		}
@@ -274,6 +194,13 @@ func firstPostForm(c *gin.Context, keys ...string) string {
 }
 
 func (h *OpenAIAPIHandler) videoAuthBindingTTL() time.Duration {
+	if h != nil && h.BaseAPIHandler != nil {
+		if cfg := h.ConfigSnapshot(); cfg != nil {
+			if ttl, err := time.ParseDuration(strings.TrimSpace(cfg.VideoResultAuthCacheTTL)); err == nil && ttl > 0 {
+				return ttl
+			}
+		}
+	}
 	return defaultVideoAuthBindingTTL
 }
 
@@ -283,34 +210,6 @@ func videoIDFromPayload(payload []byte) string {
 		videoID = strings.TrimSpace(gjson.GetBytes(payload, "id").String())
 	}
 	return videoID
-}
-
-func (h *OpenAIAPIHandler) bindVideoAuthIDAndModelFromPayload(payload []byte, authID string, model string) {
-	videoID := videoIDFromPayload(payload)
-	if videoID == "" {
-		return
-	}
-	videoAuthBindings.setWithModel(videoID, authID, xaiVideosRouteModel(model), h.videoAuthBindingTTL())
-}
-
-func (h *OpenAIAPIHandler) bindVideoAuthID(videoID string, authID string, model string) {
-	videoAuthBindings.setWithModel(videoID, authID, xaiVideosRouteModel(model), h.videoAuthBindingTTL())
-}
-
-func (h *OpenAIAPIHandler) contextWithVideoAuthBinding(ctx context.Context, videoID string) context.Context {
-	if authID, ok := videoAuthBindings.get(videoID); ok {
-		return handlers.WithPinnedAuthID(ctx, authID)
-	}
-	return ctx
-}
-
-func (h *OpenAIAPIHandler) modelWithVideoAuthBinding(videoID string, fallbackModel string) string {
-	if binding, ok := videoAuthBindings.getBinding(videoID); ok {
-		if model := strings.TrimSpace(binding.model); model != "" {
-			return model
-		}
-	}
-	return fallbackModel
 }
 
 func buildXAIVideosCreateRequest(rawJSON []byte, model string) ([]byte, xaiVideoCreateMetadata, error) {
@@ -367,7 +266,7 @@ func buildXAIVideosCreateRequest(rawJSON []byte, model string) ([]byte, xaiVideo
 
 	meta := xaiVideoCreateMetadata{
 		Model:         responseVideosModel(model),
-		UpstreamModel: strings.TrimSpace(model),
+		UpstreamModel: xaiVideosRouteModel(model),
 		Prompt:        prompt,
 		Seconds:       seconds,
 		Size:          size,
@@ -434,8 +333,8 @@ func xaiVideosResolution(raw string, fallback string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "480p":
 		return "480p"
-	case "720p":
-		return "720p"
+	case "720p", "1080p":
+		return strings.ToLower(strings.TrimSpace(raw))
 	default:
 		return fallback
 	}
@@ -527,7 +426,7 @@ func buildVideosCreateAPIResponseFromXAI(payload []byte, meta xaiVideoCreateMeta
 	if progress := gjson.GetBytes(payload, "progress"); progress.Exists() {
 		out, _ = sjson.SetRawBytes(out, "progress", []byte(progress.Raw))
 	}
-	return out, nil
+	return setOpenAIVideoErrorFromXAI(out, payload), nil
 }
 
 func buildVideosFailedAPIResponse(model string, code string, message string) []byte {
@@ -593,7 +492,7 @@ func buildVideosRetrieveAPIResponseFromXAI(videoID string, payload []byte, fallb
 }
 
 func setOpenAIVideoErrorFromXAI(out []byte, payload []byte) []byte {
-	if errPayload := gjson.GetBytes(payload, "error"); errPayload.Exists() {
+	if errPayload := gjson.GetBytes(payload, "error"); errPayload.Exists() && errPayload.Type != gjson.Null {
 		out = markOpenAIVideoFailed(out)
 		if errPayload.Type == gjson.JSON && json.Valid([]byte(errPayload.Raw)) {
 			message := strings.TrimSpace(errPayload.Get("message").String())
@@ -632,7 +531,7 @@ func setOpenAIVideoErrorFromXAI(out []byte, payload []byte) []byte {
 }
 
 func markOpenAIVideoFailed(out []byte) []byte {
-	if !gjson.GetBytes(out, "status").Exists() {
+	if gjson.GetBytes(out, "status").String() != "failed" {
 		out, _ = sjson.SetBytes(out, "status", "failed")
 	}
 	if !gjson.GetBytes(out, "progress").Exists() {
@@ -647,7 +546,7 @@ func xaiVideoContentURLFromPayload(payload []byte) (string, error) {
 		return "", fmt.Errorf("xAI video response did not include video.url")
 	}
 	parsed, err := url.Parse(rawURL)
-	if err != nil || parsed == nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+	if err != nil || !validVideoLocation(parsed) {
 		return "", fmt.Errorf("xAI video response included invalid video.url")
 	}
 	return rawURL, nil
@@ -732,7 +631,7 @@ func (h *OpenAIAPIHandler) XAIVideosRetrieve(c *gin.Context) {
 	if requestID == "" {
 		requestID = strings.TrimSpace(c.Param("video_id"))
 	}
-	if requestID == "" {
+	if !validVideoID(requestID) {
 		c.JSON(http.StatusBadRequest, handlers.ErrorResponse{
 			Error: handlers.ErrorDetail{
 				Message: "Invalid request: request_id is required",
@@ -749,7 +648,7 @@ func (h *OpenAIAPIHandler) XAIVideosRetrieve(c *gin.Context) {
 
 func (h *OpenAIAPIHandler) VideosRetrieve(c *gin.Context) {
 	videoID := strings.TrimSpace(c.Param("video_id"))
-	if videoID == "" {
+	if !validVideoID(videoID) {
 		c.JSON(http.StatusBadRequest, handlers.ErrorResponse{
 			Error: handlers.ErrorDetail{
 				Message: "Invalid request: video_id is required",
@@ -765,8 +664,7 @@ func (h *OpenAIAPIHandler) VideosRetrieve(c *gin.Context) {
 	c.Header("Content-Type", "application/json")
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
 	selectedAuthID := ""
-	cliCtx = h.contextWithVideoAuthBinding(cliCtx, videoID)
-	executionModel := h.modelWithVideoAuthBinding(videoID, defaultXAIVideosModel)
+	cliCtx, executionModel := h.videoRoute(c, cliCtx, videoID, defaultXAIVideosModel)
 	cliCtx = handlers.WithSelectedAuthIDCallback(cliCtx, func(authID string) {
 		selectedAuthID = authID
 	})
@@ -783,7 +681,7 @@ func (h *OpenAIAPIHandler) VideosRetrieve(c *gin.Context) {
 		return
 	}
 
-	out, err := buildVideosRetrieveAPIResponseFromXAI(videoID, resp, defaultOpenAIVideosModel)
+	out, err := buildVideosRetrieveAPIResponseFromXAI(videoID, resp, executionModel)
 	if err != nil {
 		errMsg := &interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: err}
 		h.WriteErrorResponse(c, errMsg)
@@ -791,7 +689,7 @@ func (h *OpenAIAPIHandler) VideosRetrieve(c *gin.Context) {
 		return
 	}
 
-	h.bindVideoAuthID(videoID, selectedAuthID, executionModel)
+	h.bindVideoAuthID(c, videoID, selectedAuthID, executionModel)
 	handlers.WriteUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
 	_, _ = c.Writer.Write(out)
 	cliCancel(nil)
@@ -799,7 +697,7 @@ func (h *OpenAIAPIHandler) VideosRetrieve(c *gin.Context) {
 
 func (h *OpenAIAPIHandler) VideosContent(c *gin.Context) {
 	videoID := strings.TrimSpace(c.Param("video_id"))
-	if videoID == "" {
+	if !validVideoID(videoID) {
 		c.JSON(http.StatusBadRequest, handlers.ErrorResponse{
 			Error: handlers.ErrorDetail{
 				Message: "Invalid request: video_id is required",
@@ -828,14 +726,13 @@ func (h *OpenAIAPIHandler) VideosContent(c *gin.Context) {
 
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
 	selectedAuthID := ""
-	cliCtx = h.contextWithVideoAuthBinding(cliCtx, videoID)
-	executionModel := h.modelWithVideoAuthBinding(videoID, defaultXAIVideosModel)
+	cliCtx, executionModel := h.videoRoute(c, cliCtx, videoID, defaultXAIVideosModel)
 	cliCtx = handlers.WithSelectedAuthIDCallback(cliCtx, func(authID string) {
 		selectedAuthID = authID
 	})
-	stopKeepAlive := h.StartNonStreamingKeepAlive(c, cliCtx)
+	// A non-stream keepalive would corrupt the binary response.
 	resp, _, errMsg := h.ExecuteWithProviders(cliCtx, []string{xaiProvider}, xaiVideosHandlerType, executionModel, payload, "")
-	stopKeepAlive()
+
 	if errMsg != nil {
 		h.WriteErrorResponse(c, errMsg)
 		if errMsg.Error != nil {
@@ -846,7 +743,7 @@ func (h *OpenAIAPIHandler) VideosContent(c *gin.Context) {
 		return
 	}
 
-	h.bindVideoAuthID(videoID, selectedAuthID, executionModel)
+	h.bindVideoAuthID(c, videoID, selectedAuthID, executionModel)
 	contentURL, err := xaiVideoContentURLFromPayload(resp)
 	if err != nil {
 		errMsg := &interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: err}
@@ -870,9 +767,14 @@ func (h *OpenAIAPIHandler) writeVideoContentFromURL(c *gin.Context, contentURL s
 		return err
 	}
 
+	if value := c.GetHeader("Range"); value != "" {
+		req.Header.Set("Range", value)
+	}
 	httpClient := h.videoContentHTTPClient(c)
+	httpClient.CheckRedirect = checkVideoRedirect
 	resp, err := httpClient.Do(req)
 	if err != nil {
+		err = fmt.Errorf("video content download failed")
 		errMsg := &interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: err}
 		h.WriteErrorResponse(c, errMsg)
 		return err
@@ -884,7 +786,7 @@ func (h *OpenAIAPIHandler) writeVideoContentFromURL(c *gin.Context, contentURL s
 	}()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		errDownloadStatus := fmt.Errorf("video content download failed: %s", strings.TrimSpace(string(body)))
 		if strings.TrimSpace(string(body)) == "" {
 			errDownloadStatus = fmt.Errorf("video content download failed: %s", resp.Status)
@@ -909,8 +811,10 @@ func (h *OpenAIAPIHandler) videoContentHTTPClient(c *gin.Context) *http.Client {
 		ctx = c.Request.Context()
 	}
 	var cfg *config.Config
-	if h != nil && h.BaseAPIHandler != nil && h.Cfg != nil {
-		cfg = &config.Config{SDKConfig: *h.Cfg}
+	if h != nil && h.BaseAPIHandler != nil {
+		if snapshot := h.ConfigSnapshot(); snapshot != nil {
+			cfg = &config.Config{SDKConfig: *snapshot}
+		}
 	}
 	return helps.NewProxyAwareHTTPClient(ctx, cfg, h.videoContentDownloadAuth(c), 0)
 }
@@ -923,11 +827,11 @@ func (h *OpenAIAPIHandler) videoContentDownloadAuth(c *gin.Context) *coreauth.Au
 	if videoID == "" {
 		return nil
 	}
-	authID, ok := videoAuthBindings.get(videoID)
+	binding, ok := h.videoBindings.getBinding(videoKey(c, videoID))
 	if !ok {
 		return nil
 	}
-	auth, ok := h.AuthManager.GetByID(authID)
+	auth, ok := h.AuthManager.GetByID(binding.authID)
 	if !ok {
 		return nil
 	}
@@ -935,7 +839,7 @@ func (h *OpenAIAPIHandler) videoContentDownloadAuth(c *gin.Context) *coreauth.Au
 }
 
 func copyVideoContentHeaders(dst http.Header, src http.Header) {
-	for _, key := range []string{"Content-Type", "Content-Length", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified"} {
+	for _, key := range []string{"Accept-Ranges", "Content-Range", "Content-Type", "Content-Length", "Content-Disposition", "Cache-Control", "ETag", "Last-Modified"} {
 		if value := src.Get(key); value != "" {
 			dst.Set(key, value)
 		}
@@ -950,8 +854,7 @@ func (h *OpenAIAPIHandler) collectXAIVideosNative(c *gin.Context, rawJSON []byte
 	videoID := videoIDFromPayload(rawJSON)
 	executionModel := model
 	if !bindCreatedVideoAuth {
-		cliCtx = h.contextWithVideoAuthBinding(cliCtx, videoID)
-		executionModel = h.modelWithVideoAuthBinding(videoID, model)
+		cliCtx, executionModel = h.videoRoute(c, cliCtx, videoID, model)
 	}
 	cliCtx = handlers.WithSelectedAuthIDCallback(cliCtx, func(authID string) {
 		selectedAuthID = authID
@@ -970,9 +873,9 @@ func (h *OpenAIAPIHandler) collectXAIVideosNative(c *gin.Context, rawJSON []byte
 	}
 
 	if bindCreatedVideoAuth {
-		h.bindVideoAuthIDAndModelFromPayload(resp, selectedAuthID, executionModel)
+		h.bindVideoAuthID(c, videoIDFromPayload(resp), selectedAuthID, executionModel)
 	} else {
-		h.bindVideoAuthID(videoID, selectedAuthID, executionModel)
+		h.bindVideoAuthID(c, videoID, selectedAuthID, executionModel)
 	}
 	handlers.WriteUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
 	_, _ = c.Writer.Write(resp)
@@ -1012,7 +915,7 @@ func (h *OpenAIAPIHandler) collectXAIVideosCreate(c *gin.Context, xaiReq []byte,
 		return
 	}
 
-	h.bindVideoAuthIDAndModelFromPayload(out, selectedAuthID, upstreamModel)
+	h.bindVideoAuthID(c, videoIDFromPayload(out), selectedAuthID, upstreamModel)
 	handlers.WriteUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
 	_, _ = c.Writer.Write(out)
 	cliCancel(nil)

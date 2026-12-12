@@ -250,6 +250,41 @@
   ],
   "gemini": [
     {
+      "id": "gemini-nano-banana-3",
+      "object": "model",
+      "created": 1796688000,
+      "owned_by": "google",
+      "type": "gemini",
+      "display_name": "Gemini Nano Banana 3",
+      "name": "models/gemini-nano-banana-3",
+      "version": "3.0",
+      "description": "Gemini Nano Banana 3",
+      "inputTokenLimit": 131072,
+      "outputTokenLimit": 65536,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens",
+        "createCachedContent",
+        "batchGenerateContent"
+      ],
+      "thinking": {
+        "levels": [
+          "minimal",
+          "medium",
+          "high"
+        ]
+      },
+      "supportedInputModalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "supportedOutputModalities": [
+        "text",
+        "image"
+      ]
+    },
+    {
       "id": "gemini-2.5-pro",
       "object": "model",
       "created": 1750118400,
@@ -573,6 +608,41 @@
     }
   ],
   "vertex": [
+    {
+      "id": "gemini-nano-banana-3",
+      "object": "model",
+      "created": 1796688000,
+      "owned_by": "google",
+      "type": "gemini",
+      "display_name": "Gemini Nano Banana 3",
+      "name": "models/gemini-nano-banana-3",
+      "version": "3.0",
+      "description": "Gemini Nano Banana 3",
+      "inputTokenLimit": 131072,
+      "outputTokenLimit": 65536,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens",
+        "createCachedContent",
+        "batchGenerateContent"
+      ],
+      "thinking": {
+        "levels": [
+          "minimal",
+          "medium",
+          "high"
+        ]
+      },
+      "supportedInputModalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "supportedOutputModalities": [
+        "text",
+        "image"
+      ]
+    },
     {
       "id": "gemini-2.5-pro",
       "object": "model",
@@ -956,6 +1026,41 @@
     }
   ],
   "aistudio": [
+    {
+      "id": "gemini-nano-banana-3",
+      "object": "model",
+      "created": 1796688000,
+      "owned_by": "google",
+      "type": "gemini",
+      "display_name": "Gemini Nano Banana 3",
+      "name": "models/gemini-nano-banana-3",
+      "version": "3.0",
+      "description": "Gemini Nano Banana 3",
+      "inputTokenLimit": 131072,
+      "outputTokenLimit": 65536,
+      "supportedGenerationMethods": [
+        "generateContent",
+        "countTokens",
+        "createCachedContent",
+        "batchGenerateContent"
+      ],
+      "thinking": {
+        "levels": [
+          "minimal",
+          "medium",
+          "high"
+        ]
+      },
+      "supportedInputModalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "supportedOutputModalities": [
+        "text",
+        "image"
+      ]
+    },
     {
       "id": "gemini-2.5-pro",
       "object": "model",

@@ -145,7 +145,11 @@ func (e *GeminiExecutor) buildInteractionsBody(ctx context.Context, req cliproxy
 		helps.PayloadRequestPath(opts),
 		opts.Headers,
 	)
-	if stream {
+	if e.identifier == "google-ultra" {
+		body, _ = sjson.DeleteBytes(body, "service_tier")
+		body, _ = sjson.SetBytes(body, "store", false)
+		body, _ = sjson.SetBytes(body, "stream", stream)
+	} else if stream {
 		body, _ = sjson.SetBytes(body, "stream", true)
 	}
 	return body, nil
@@ -267,6 +271,9 @@ func (e *GeminiExecutor) executeInteractions(ctx context.Context, auth *cliproxy
 
 	version := geminiInteractionsAPIVersion(opts)
 	url := fmt.Sprintf("%s/%s/interactions", resolveGeminiBaseURL(auth), version)
+	if e.identifier == "google-ultra" {
+		url = googleUltraURL(auth)
+	}
 	bodyReader := cliproxyexecutor.NewReleasableReadCloser(body, nil)
 	httpReq, errRequest := http.NewRequestWithContext(ctx, http.MethodPost, url, bodyReader)
 	if errRequest != nil {
@@ -291,6 +298,9 @@ func (e *GeminiExecutor) executeInteractions(ctx context.Context, auth *cliproxy
 		httpReq.Header.Set("x-goog-api-key", apiKey)
 	}
 	applyGeminiInteractionsHeaders(httpReq, auth, opts, version)
+	if e.identifier == "google-ultra" {
+		applyGoogleUltraHeaders(httpReq, auth, e.cfg.GoogleUltra.ClientVersion, false)
+	}
 	authID, authLabel, authType, authValue := geminiAuthLogFields(auth)
 	helps.RecordAPIRequest(ctx, e.cfg, helps.UpstreamRequestLog{
 		URL:       url,
@@ -305,6 +315,9 @@ func (e *GeminiExecutor) executeInteractions(ctx context.Context, auth *cliproxy
 	})
 
 	httpClient := reporter.TrackHTTPClient(helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0))
+	if e.identifier == "google-ultra" {
+		httpClient.CheckRedirect = rejectUltraRedirect
+	}
 	httpResp, errDo := helps.DoUpstreamHTTPRequest(httpClient, httpReq)
 	if errDo != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, errDo)
@@ -328,7 +341,7 @@ func (e *GeminiExecutor) executeInteractions(ctx context.Context, auth *cliproxy
 		if message == "" && errRead != nil {
 			message = errRead.Error()
 		}
-		err = statusErr{code: httpResp.StatusCode, msg: message}
+		err = e.interactionsError(httpResp, message)
 		return resp, err
 	}
 	data, errRead := io.ReadAll(httpResp.Body)
@@ -338,6 +351,12 @@ func (e *GeminiExecutor) executeInteractions(ctx context.Context, auth *cliproxy
 	}
 	helps.AppendAPIResponseChunk(ctx, e.cfg, data)
 
+	if e.identifier == "google-ultra" {
+		data, err = googleUltraInteractionResponse(data, httpResp.Header)
+		if err != nil {
+			return resp, err
+		}
+	}
 	reporter.Publish(ctx, helps.ParseInteractionsUsage(data))
 	var param any
 	out := multiAgentResponse.TranslateNonStream(ctx, sdktranslator.FormatInteractions, cliproxyexecutor.ResponseFormatOrSource(opts), req.Model, originalRef.Bytes(), bodyRef.Bytes(), data, &param)
@@ -359,6 +378,9 @@ func (e *GeminiExecutor) executeInteractionsStream(ctx context.Context, auth *cl
 
 	version := geminiInteractionsAPIVersion(opts)
 	url := fmt.Sprintf("%s/%s/interactions", resolveGeminiBaseURL(auth), version)
+	if e.identifier == "google-ultra" {
+		url = googleUltraURL(auth)
+	}
 	bodyReader := cliproxyexecutor.NewReleasableReadCloser(body, nil)
 	httpReq, errRequest := http.NewRequestWithContext(ctx, http.MethodPost, url, bodyReader)
 	if errRequest != nil {
@@ -385,6 +407,9 @@ func (e *GeminiExecutor) executeInteractionsStream(ctx context.Context, auth *cl
 		httpReq.Header.Set("x-goog-api-key", apiKey)
 	}
 	applyGeminiInteractionsHeaders(httpReq, auth, opts, version)
+	if e.identifier == "google-ultra" {
+		applyGoogleUltraHeaders(httpReq, auth, e.cfg.GoogleUltra.ClientVersion, true)
+	}
 	authID, authLabel, authType, authValue := geminiAuthLogFields(auth)
 	helps.RecordAPIRequest(ctx, e.cfg, helps.UpstreamRequestLog{
 		URL:       url,
@@ -399,6 +424,9 @@ func (e *GeminiExecutor) executeInteractionsStream(ctx context.Context, auth *cl
 	})
 
 	httpClient := reporter.TrackHTTPClient(helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0))
+	if e.identifier == "google-ultra" {
+		httpClient.CheckRedirect = rejectUltraRedirect
+	}
 	httpResp, errDo := helps.DoUpstreamHTTPRequest(httpClient, httpReq)
 	if errDo != nil {
 		cleanupBodies()
@@ -422,7 +450,7 @@ func (e *GeminiExecutor) executeInteractionsStream(ctx context.Context, auth *cl
 		if message == "" && errRead != nil {
 			message = errRead.Error()
 		}
-		return nil, statusErr{code: httpResp.StatusCode, msg: message}
+		return nil, e.interactionsError(httpResp, message)
 	}
 
 	helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
@@ -478,6 +506,12 @@ func (e *GeminiExecutor) consumeInteractionsStream(
 		payload := geminiInteractionsSSEPayload(rawFrame)
 		if len(payload) == 0 && geminiInteractionsSSEDone(rawFrame) {
 			payload = []byte("[DONE]")
+		}
+		if e.identifier == "google-ultra" {
+			if protocolErr = checkGoogleUltraInteractionsStreamError(payload); protocolErr != nil {
+				return false
+			}
+			payload = normalizeUltraEvent(payload)
 		}
 		if protocolErr = geminiInteractionsStreamProtocolError(payload); protocolErr != nil {
 			return false

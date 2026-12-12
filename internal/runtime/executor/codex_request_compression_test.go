@@ -17,21 +17,23 @@ import (
 )
 
 func TestCodexCompressionUsesFinalHTTPPayload(t *testing.T) {
-	for _, mode := range []string{"", "zstd"} {
+	for _, mode := range []string{"", "zstd", "fallback"} {
 		for _, transport := range []string{"http", "stream", "compact"} {
 			t.Run(mode+"/"+transport, func(t *testing.T) {
 				var calls atomic.Int64
+				var projected string
 				ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", autoCookieExecutorTransport(func(req *http.Request) (*http.Response, error) {
-					calls.Add(1)
+					call := calls.Add(1)
 					wire, err := io.ReadAll(req.Body)
 					if err != nil {
 						return nil, err
 					}
 					_ = req.Body.Close()
-					if (req.Header.Get("Content-Encoding") == "zstd") != (mode == "zstd") {
+					compressed := mode != "" && call == 1
+					if (req.Header.Get("Content-Encoding") == "zstd") != compressed {
 						t.Error("unexpected request encoding")
 					}
-					if mode == "zstd" {
+					if compressed {
 						decoder, err := zstd.NewReader(nil)
 						if err != nil {
 							return nil, err
@@ -45,6 +47,15 @@ func TestCodexCompressionUsesFinalHTTPPayload(t *testing.T) {
 					if gjson.GetBytes(wire, "instructions").String() != "final projected instructions" || gjson.GetBytes(wire, "model").String() != "gpt-6-astra" {
 						t.Error("compression preceded final projection")
 					}
+					if mode == "fallback" {
+						if call == 1 {
+							projected = string(wire)
+							return &http.Response{StatusCode: 415, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":{"code":"unsupported_content_encoding"}}`)), Request: req}, nil
+						}
+						if projected != string(wire) || req.ContentLength != int64(len(wire)) || req.GetBody != nil {
+							t.Fatal("plain retry changed final projection or replay ownership")
+						}
+					}
 					body := "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"fixture\",\"output\":[]}}\n\n"
 					contentType := "text/event-stream"
 					if transport == "compact" {
@@ -53,7 +64,12 @@ func TestCodexCompressionUsesFinalHTTPPayload(t *testing.T) {
 					}
 					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {contentType}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 				}))
-				cfg := &config.Config{Codex: config.CodexConfig{UpstreamRequestCompression: mode}}
+				setting, want := mode, int64(1)
+				if mode == "fallback" {
+					setting = "zstd"
+					want = 2
+				}
+				cfg := &config.Config{Codex: config.CodexConfig{UpstreamRequestCompression: setting}}
 				cfg.Payload.Override = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*", Protocol: "codex"}, {Name: "*", Protocol: "openai-response"}}, Params: map[string]any{"instructions": "final projected instructions"}}}
 				credential := &auth.Auth{ID: "compression", Provider: "codex", Metadata: map[string]any{"access_token": "fixture"}}
 				executor := NewCodexExecutor(cfg)
@@ -79,7 +95,7 @@ func TestCodexCompressionUsesFinalHTTPPayload(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if calls.Load() != 1 {
+				if calls.Load() != want {
 					t.Fatalf("unexpected upstream replay: %d", calls.Load())
 				}
 			})

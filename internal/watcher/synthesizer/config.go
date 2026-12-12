@@ -391,6 +391,9 @@ func (s *ConfigSynthesizer) synthesizeVertexCompat(ctx *SynthesisContext) []*cor
 			CreatedAt:  now,
 			UpdatedAt:  now,
 		}
+		if compat.StreamFunctionCallArguments {
+			a.Attributes["stream_function_call_arguments"] = "true"
+		}
 		applyManagedCredential(a, &compat.APIManagement, compat.Disabled, "vertex", i, -1, nil)
 		ApplyAuthExcludedModelsMeta(a, cfg, compat.ExcludedModels, "apikey")
 		applyConfigCredentialRequestRetry(a, compat.RequestRetry)

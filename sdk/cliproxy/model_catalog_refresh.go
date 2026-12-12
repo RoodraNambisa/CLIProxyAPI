@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/googleultra"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
@@ -34,6 +35,9 @@ func configuredModelCatalogOverrides(cfg *config.Config) [][]string {
 		return nil
 	}
 	var out [][]string
+	if googleultra.IsConfigured(cfg) {
+		out = append(out, []string{"google-ultra"})
+	}
 	for i, entry := range cfg.GeminiKey {
 		out = appendModelCatalogOverrides(out, "gemini", i, entry.Models)
 	}

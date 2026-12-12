@@ -16,6 +16,7 @@ const (
 
 // staticModelsJSON mirrors the top-level structure of models.json.
 type staticModelsJSON struct {
+	GoogleUltra []*ModelInfo `json:"google-ultra"`
 	Claude      []*ModelInfo `json:"claude"`
 	Gemini      []*ModelInfo `json:"gemini"`
 	Vertex      []*ModelInfo `json:"vertex"`
@@ -87,7 +88,9 @@ func GetXAIModels() []*ModelInfo {
 // WithXAIBuiltins injects hard-coded xAI image/video model definitions that should
 // not depend on remote models.json updates.
 func WithXAIBuiltins(models []*ModelInfo) []*ModelInfo {
-	return upsertModelInfos(models, xaiBuiltinImageModelInfo(), xaiBuiltinImageQualityModelInfo(), xaiBuiltinVideoModelInfo(), xaiBuiltinVideo15PreviewModelInfo(), xaiExtraModel("grok-imagine-image-2.0", "Grok Imagine Image 2.0", "image"), xaiExtraModel("grok-tts", "Grok TTS", "audio"), xaiExtraModel("grok-voice-tts-1.0", "Grok Voice TTS 1.0", "audio"))
+	return upsertModelInfos(models, xaiBuiltinImageModelInfo(), xaiBuiltinImageQualityModelInfo(), xaiBuiltinVideoModelInfo(), xaiBuiltinVideo15PreviewModelInfo(),
+		xaiExtraModel("grok-imagine-video-1.5", "Grok Imagine Video 1.5", "video"),
+		xaiExtraModel("grok-imagine-video-1.5-lite", "Grok Imagine Video 1.5 Lite", "video"), xaiExtraModel("grok-imagine-image-2.0", "Grok Imagine Image 2.0", "image"), xaiExtraModel("grok-tts", "Grok TTS", "audio"), xaiExtraModel("grok-voice-tts-1.0", "Grok Voice TTS 1.0", "audio"))
 }
 
 func xaiBuiltinImageModelInfo() *ModelInfo {
@@ -248,6 +251,8 @@ func GetStaticModelDefinitionsByChannel(channel string) []*ModelInfo {
 	switch key {
 	case "claude":
 		return GetClaudeModels()
+	case "google-ultra":
+		return GetGoogleUltraModels()
 	case "gemini", "gemini-interactions":
 		return GetGeminiModels()
 	case "vertex":
@@ -284,6 +289,7 @@ func LookupStaticModelInfo(modelID string) *ModelInfo {
 		data.Kimi,
 		data.Antigravity,
 		data.XAI,
+		data.ultraModels(),
 	}
 	for _, models := range allModels {
 		for _, m := range models {

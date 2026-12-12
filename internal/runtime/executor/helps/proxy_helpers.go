@@ -103,6 +103,11 @@ func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *clip
 		proxyURL = strings.TrimSpace(cfg.ProxyURL)
 	}
 
+	if proxyURL != "" || contextTransport == nil {
+		if tr := apiTransport(auth, proxyURL, standardHTTP); tr != nil {
+			return newProxyHTTPClient(tr, timeout)
+		}
+	}
 	if proxyURL != "" {
 		if transport := proxyHTTPTransportCache.transportFor(auth, proxyURL, buildProxyTransport); transport != nil {
 			return newProxyHTTPClient(transport, timeout)
@@ -135,6 +140,11 @@ func NewProxyAwareHTTP1Client(ctx context.Context, cfg *config.Config, auth *cli
 		proxyURL = strings.TrimSpace(cfg.ProxyURL)
 	}
 
+	if proxyURL != "" || contextTransport == nil {
+		if tr := apiTransport(auth, proxyURL, forceHTTP1); tr != nil {
+			return newProxyHTTPClient(tr, timeout)
+		}
+	}
 	if proxyURL != "" {
 		if transport := proxyHTTP1TransportCache.transportFor(auth, proxyURL, func(raw string) *http.Transport {
 			if transport := buildProxyTransport(raw); transport != nil {
@@ -238,6 +248,7 @@ func CloseProxyTransportCachesForAuth(authID string) {
 	if authID == "" {
 		return
 	}
+	closeCredentialPools(authID)
 	key := "auth:" + authID
 	match := func(candidate string) bool { return candidate == key }
 	proxyHTTPTransportCache.closeMatching(match)
@@ -246,6 +257,7 @@ func CloseProxyTransportCachesForAuth(authID string) {
 
 // CloseUnscopedProxyTransportCaches releases transports keyed only by proxy configuration.
 func CloseUnscopedProxyTransportCaches() {
+	closeCredentialPools("")
 	match := func(candidate string) bool { return strings.HasPrefix(candidate, "proxy:") }
 	proxyHTTPTransportCache.closeMatching(match)
 	proxyHTTP1TransportCache.closeMatching(match)
@@ -255,6 +267,7 @@ func CloseUnscopedProxyTransportCaches() {
 
 // CloseAllProxyTransportCaches releases all shared idle proxy transports.
 func CloseAllProxyTransportCaches() {
+	closeCredentialPools("")
 	match := func(string) bool { return true }
 	proxyHTTPTransportCache.closeMatching(match)
 	proxyHTTP1TransportCache.closeMatching(match)
