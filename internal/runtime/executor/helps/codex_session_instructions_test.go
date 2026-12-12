@@ -121,3 +121,51 @@ func TestSessionInstructionsConcurrentFirstWriter(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionInstructionsIsolateFrameScope(t *testing.T) {
+	cred := &auth.Auth{ID: uuid.NewString()}
+	opts := core.Options{
+		SourceFormat: translator.FormatOpenAIResponse,
+		Headers:      http.Header{"Session-Id": {"handshake"}},
+		Metadata:     map[string]any{core.CallerScopeMetadataKey: "caller"},
+	}
+	prepare := func(meta, mode, text string) (string, error) {
+		raw := []byte(fmt.Sprintf(`{"client_metadata":{"cpa_session_instructions":%q,%s},"instructions":%q,"input":[]}`, mode, meta, text))
+		out, _, err := PrepareCodexSessionInstructions(t.Context(), nil, cred, core.Request{Model: "m", Payload: raw}, opts, raw, true)
+		return gjson.GetBytes(out, "input.0.content.0.text").Str, err
+	}
+	const main = `"session_id":"A","thread_id":"main"`
+	opts.Headers.Set("X-Client-Request-Id", "one")
+	if got, err := prepare(main, "start", "baseline-A"); err != nil || got != "baseline-A" {
+		t.Fatalf("start: %q %v", got, err)
+	}
+	opts.Headers.Set("X-Client-Request-Id", "two")
+	for _, other := range []string{
+		`"session_id":"B","thread_id":"main"`,
+		`"session_id":"A","thread_id":"sub"`,
+		`"x-codex-turn-metadata":{"session_id":"A","thread_id":"main","request_kind":"memory"}`,
+	} {
+		var status core.StatusError
+		if got, err := prepare(other, "reuse", ""); !errors.As(err, &status) || status.StatusCode() != http.StatusConflict || got != "" {
+			t.Fatalf("foreign reuse: %q %v", got, err)
+		}
+		if got, err := prepare(other, "start", "baseline-B"); err != nil || got != "baseline-B" {
+			t.Fatalf("independent start: %q %v", got, err)
+		}
+	}
+	if got, err := prepare(main, "reuse", ""); err != nil || got != "baseline-A" {
+		t.Fatalf("original scope: %q %v", got, err)
+	}
+	opts.Headers.Set("Thread-Id", "header")
+	if got, err := prepare(`"session_id":"A"`, "reuse", ""); err == nil || got != "" {
+		t.Fatalf("header thread inherited another baseline: %q", got)
+	}
+	opts.Headers.Del("Thread-Id")
+	if got, err := prepare(`"session_id":"C"`, "start", "stable"); err != nil || got != "stable" {
+		t.Fatalf("session-only start: %q %v", got, err)
+	}
+	opts.Headers.Set("X-Client-Request-Id", "three")
+	if got, err := prepare(`"session_id":"C"`, "reuse", ""); err != nil || got != "stable" {
+		t.Fatalf("per-request ID broke reuse: %q %v", got, err)
+	}
+}

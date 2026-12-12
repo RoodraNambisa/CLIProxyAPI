@@ -46,7 +46,8 @@ func instructionKey(ctx context.Context, credential *auth.Auth, req core.Request
 		return [32]byte{}
 	}
 	var session string
-	for _, headers := range []http.Header{opts.Headers, originalHeaders(ctx)} {
+	incoming := originalHeaders(ctx)
+	for _, headers := range []http.Header{opts.Headers, incoming} {
 		for k, values := range headers {
 			switch strings.ToLower(k) {
 			case "session-id", "session_id", "x-session-id":
@@ -63,7 +64,13 @@ func instructionKey(ctx context.Context, credential *auth.Auth, req core.Request
 	if session == "" {
 		return [32]byte{}
 	}
-	key, _ := json.Marshal([]string{caller, session, credential.ID, credential.RuntimeInstanceID(), req.Model})
+	// One handshake can carry several independent sessions and threads.
+	raw := opts.OriginalRequest
+	if len(raw) == 0 {
+		raw = req.Payload
+	}
+	scope := snapshotCodexRequestScope(raw, false, opts.Headers, incoming)
+	key, _ := json.Marshal([]string{caller, session, scope.SessionID, scope.ThreadID, scope.Kind, credential.ID, credential.RuntimeInstanceID(), req.Model})
 	return sha256.Sum256(key)
 }
 
