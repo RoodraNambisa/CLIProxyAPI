@@ -8,15 +8,22 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func cleanUsageString(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	if len(value) > limit || strings.ContainsAny(value, "\r\n\x00") {
+		return ""
+	}
+	return strings.Clone(value)
+}
+
 func usageString(data []byte, limit int, paths ...string) string {
 	for _, path := range paths {
 		node := gjson.GetBytes(data, path)
 		if node.Type != gjson.String {
 			continue
 		}
-		value := strings.TrimSpace(node.Str)
-		if value != "" && len(value) <= limit && !strings.ContainsAny(value, "\r\n\x00") {
-			return strings.Clone(value)
+		if value := cleanUsageString(node.Str, limit); value != "" {
+			return value
 		}
 	}
 	return ""
