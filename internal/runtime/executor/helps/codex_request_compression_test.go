@@ -2,6 +2,7 @@ package helps
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -116,5 +117,77 @@ func TestCodexCompressionReleasesNativeBodyAfterUpload(t *testing.T) {
 	}
 	if request.Body.(*coreexecutor.ReleasableReadCloser).Len() != 0 {
 		t.Fatal("uploaded compressed body is still retained")
+	}
+}
+
+func TestCodexCompressionRejectOnlyOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		message string
+		want    int
+	}{
+		{"ordinary error", 400, `{"error":{"message":"invalid model","param":"content-encoding"}}`, 1},
+		{"media type", 415, "unsupported media type", 1},
+		{"empty", 415, "", 1},
+		{"busy", 429, "Unsupported Content-Encoding", 1},
+		{"output", 200, "unsupported content encoding", 1},
+		{"server error", 500, "unsupported content encoding", 1},
+		{"oversized", 400, "unsupported content encoding" + strings.Repeat(" ", 16384), 1},
+		{"rejected", 400, `{"error":{"message":"Content-Encoding zstd is not supported"}}`, 2},
+		{"identity", 415, "", 2},
+		{"canceled", 415, "unsupported content encoding", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			body := strings.Repeat("data", 256)
+			req, _ := http.NewRequestWithContext(ctx, "POST", config.DefaultCodexBaseURL+"/responses", strings.NewReader(body))
+			req.Header.Set("Session-Id", "fixture")
+			var calls int
+			client := &http.Client{Transport: autoCookieRoundTrip(func(r *http.Request) (*http.Response, error) {
+				calls++
+				data, _ := io.ReadAll(r.Body)
+				_ = r.Body.Close()
+				if calls == 1 && r.Header.Get("Content-Encoding") != "zstd" {
+					t.Error("missing compression")
+				}
+				if calls == 2 && (string(data) != body || r.Header.Get("Content-Encoding") != "" || r.Header.Get("Session-Id") != "fixture") {
+					t.Error("bad replay")
+				}
+				h := make(http.Header)
+				if tc.name == "identity" {
+					h.Set("Accept-Encoding", "identity")
+				}
+				if tc.name == "canceled" {
+					cancel()
+				}
+				return &http.Response{Body: io.NopCloser(strings.NewReader(tc.message)), Header: h, Request: r, StatusCode: tc.status}, nil
+			})}
+			resp, err := DoCodexHTTPRequest(client, req, []byte(body), &coreauth.Auth{Provider: "codex"}, &config.Config{Codex: config.CodexConfig{UpstreamRequestCompression: "zstd"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			message, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if calls != tc.want || string(message) != tc.message || err != nil || resp.StatusCode != tc.status {
+				t.Fatalf("calls %d, status %d, body %d, err %v", calls, resp.StatusCode, len(message), err)
+			}
+		})
+	}
+}
+
+func TestCodexCompressionCustomThreshold(t *testing.T) {
+	raw := strings.Repeat("word", 128)
+	for _, size := range []int{0, len(raw), len(raw) + 1} {
+		cfg := &config.Config{Codex: config.CodexConfig{UpstreamRequestCompression: "zstd", UpstreamRequestCompressionMinBytes: &size}}
+		for _, a := range []*coreauth.Auth{{Provider: "codex"}, {Provider: "codex", Metadata: map[string]any{"auth_mode": "agentIdentity"}}, {Provider: "codex", Attributes: map[string]string{"base_url": "https://example.invalid"}}} {
+			req, _ := http.NewRequest("POST", config.DefaultCodexBaseURL+"/responses", strings.NewReader(raw))
+			want := size <= len(raw) && a.Metadata == nil && a.Attributes == nil
+			if PrepareCodexRequestCompression(req, []byte(raw), a, cfg) != want {
+				t.Fatalf("unexpected threshold decision %d", size)
+			}
+			_ = req.Body.Close()
+		}
 	}
 }

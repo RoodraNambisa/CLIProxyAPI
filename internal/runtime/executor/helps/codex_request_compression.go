@@ -1,6 +1,7 @@
 package helps
 
 import (
+	"bufio"
 	"bytes"
 	"io"
 	"net/http"
@@ -8,10 +9,12 @@ import (
 	"sync"
 
 	"github.com/klauspost/compress/zstd"
+	codexauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
+	"github.com/tidwall/gjson"
 )
 
 var codexRequestZstd struct {
@@ -23,10 +26,16 @@ var codexRequestZstd struct {
 // PrepareCodexRequestCompression runs after all body/header projection and logging.
 // It never replays a request or changes a WebSocket frame.
 func PrepareCodexRequestCompression(req *http.Request, body []byte, auth *coreauth.Auth, cfg *config.Config) bool {
+	return prepareCodexRequest(req, body, auth, cfg) != nil
+}
+
+func prepareCodexRequest(req *http.Request, body []byte, auth *coreauth.Auth, cfg *config.Config) []byte {
 	if cfg == nil || !strings.EqualFold(strings.TrimSpace(cfg.Codex.UpstreamRequestCompression), "zstd") ||
-		auth == nil || codexUsesAPIKeyAuth(auth) || !codexCompressionTarget(req) || len(body) < 1024 ||
+		auth == nil || codexUsesAPIKeyAuth(auth) || codexauth.IsAgentIdentityMetadata(auth.Metadata) ||
+		!codexCompressionTarget(req) || len(body) < cfg.Codex.RequestCompressionThreshold() ||
+		ResolveCodexUpstream(auth, cfg).Source != "official" ||
 		(req.Header.Get("Content-Encoding") != "" && !strings.EqualFold(req.Header.Get("Content-Encoding"), "identity")) {
-		return false
+		return nil
 	}
 	codexRequestZstd.once.Do(func() {
 		codexRequestZstd.encoder, codexRequestZstd.err = zstd.NewWriter(nil,
@@ -34,11 +43,11 @@ func PrepareCodexRequestCompression(req *http.Request, body []byte, auth *coreau
 	})
 	if codexRequestZstd.err != nil {
 		log.WithError(codexRequestZstd.err).Warn("Codex request compression unavailable")
-		return false
+		return nil
 	}
 	encoded := codexRequestZstd.encoder.EncodeAll(body, nil)
 	if len(encoded) >= len(body) {
-		return false
+		return nil
 	}
 	if req.Body != nil {
 		if errClose := req.Body.Close(); errClose != nil {
@@ -59,7 +68,7 @@ func PrepareCodexRequestCompression(req *http.Request, body []byte, auth *coreau
 	req.Header.Del("Content-MD5")
 	req.Header.Set("Content-Encoding", "zstd")
 	log.WithFields(log.Fields{"original_bytes": len(body), "compressed_bytes": len(encoded)}).Debug("Codex HTTP request compressed")
-	return true
+	return encoded
 }
 
 func codexCompressionTarget(req *http.Request) bool {
@@ -102,4 +111,90 @@ func CodexCompressedHTTPClient(client *http.Client, compressed bool) *http.Clien
 		return nil
 	}
 	return &owned
+}
+
+// DoCodexHTTPRequest keeps only the encoded representation until the response
+// headers arrive. A rejection may be retried once, before exposing any output.
+func DoCodexHTTPRequest(client *http.Client, req *http.Request, body []byte, auth *coreauth.Auth, cfg *config.Config) (*http.Response, error) {
+	plainSize := len(body)
+	encoded := prepareCodexRequest(req, body, auth, cfg)
+	if encoded == nil {
+		return DoUpstreamHTTPRequest(client, req)
+	}
+	client = CodexCompressedHTTPClient(client, true)
+	resp, err := DoUpstreamHTTPRequest(client, req)
+	if err != nil || resp == nil || req.Context().Err() != nil || auth.RuntimeInstanceRetired() ||
+		(resp.Request != nil && (resp.Request.Response != nil || !codexCompressionTarget(resp.Request) || resp.Request.URL.String() != req.URL.String())) ||
+		!codexCompressionRejected(resp) {
+		return resp, err
+	}
+	decoder, errDecoder := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecodeAllCapLimit(true))
+	if errDecoder != nil {
+		return resp, nil
+	}
+	plain, errDecode := decoder.DecodeAll(encoded, make([]byte, 0, plainSize))
+	decoder.Close()
+	if errDecode != nil || len(plain) != plainSize || req.Context().Err() != nil || auth.RuntimeInstanceRetired() {
+		return resp, nil
+	}
+	if errClose := resp.Body.Close(); errClose != nil {
+		log.WithError(errClose).Debug("close rejected Codex request")
+	}
+	retry := req.Clone(req.Context())
+	retry.Header.Del("Content-Encoding")
+	retry.Header.Del("Content-Length")
+	retry.ContentLength = int64(len(plain))
+	retry.Body = coreexecutor.NewReleasableReadCloser(plain, nil)
+	retry.GetBody = nil
+	return DoUpstreamHTTPRequest(client, retry)
+}
+
+func codexCompressionRejected(resp *http.Response) bool {
+	if resp.Body == nil || (resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnsupportedMediaType) {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		return false
+	}
+	if resp.StatusCode == http.StatusUnsupportedMediaType && strings.EqualFold(strings.TrimSpace(resp.Header.Get("Accept-Encoding")), "identity") {
+		return true
+	}
+	const limit = 16 << 10
+	if resp.ContentLength > limit {
+		return false
+	}
+	// Peek leaves the original error body and read errors available to the
+	// existing quota, error reporting, and response guard logic.
+	r := bufio.NewReaderSize(resp.Body, limit+1)
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{r, resp.Body}
+	data, err := r.Peek(limit + 1)
+	if err != io.EOF || len(data) == 0 {
+		return false
+	}
+	msg := string(data)
+	if gjson.ValidBytes(data) {
+		parsed := gjson.ParseBytes(data)
+		if e := parsed.Get("error"); e.Exists() {
+			parsed = e
+		}
+		for _, key := range []string{"code", "type"} {
+			switch strings.ToLower(parsed.Get(key).String()) {
+			case "unsupported_content_encoding", "invalid_content_encoding", "unsupported_compression", "unsupported_request_encoding":
+				return true
+			}
+		}
+		if parsed.Type == gjson.String {
+			msg = parsed.String()
+		} else {
+			msg = parsed.Get("message").String()
+		}
+	}
+	msg = strings.ToLower(strings.TrimSpace(msg))
+	return strings.Contains(msg, "unsupported content-encoding") || strings.Contains(msg, "unsupported content encoding") ||
+		strings.Contains(msg, "unsupported compression: zstd") || strings.Contains(msg, "unsupported request compression") ||
+		((strings.Contains(msg, "content-encoding") || strings.Contains(msg, "content encoding") || strings.Contains(msg, "zstd compression") || strings.Contains(msg, "zstd encoding")) &&
+			(strings.Contains(msg, "not supported") || strings.Contains(msg, "unsupported") || strings.Contains(msg, "not allowed")))
 }
