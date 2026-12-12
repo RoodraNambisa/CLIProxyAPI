@@ -48,3 +48,23 @@ func TestCodexToolArgumentScope(t *testing.T) {
 		t.Fatal("unchanged arguments copied")
 	}
 }
+
+func BenchmarkCodexToolArgumentsPlainHistory(b *testing.B) {
+	payload := append([]byte(`{"input":[{"role":"user","content":"`), bytes.Repeat([]byte("x"), 1<<20)...)
+	payload = append(payload, `"}]}`...)
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if &helps.NormalizeCodexToolArguments(payload)[0] != &payload[0] {
+			b.Fatal("unchanged history copied")
+		}
+	}
+}
+
+func TestCodexToolArgumentEscapedKeys(t *testing.T) {
+	src := []byte(`{"input":[{"type":"function_call","argu\u006dents":""}],"tools":[{"type":"function","parameters":{"type":"array","uniqu\u0065Items":true}}]}`)
+	out := helps.NormalizeCodexToolArguments(src)
+	if gjson.GetBytes(out, "input.0.arguments").Str != "{}" || gjson.GetBytes(out, "tools.0.parameters.uniqueItems").Exists() {
+		t.Fatal(string(out))
+	}
+}

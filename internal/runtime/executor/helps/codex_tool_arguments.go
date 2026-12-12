@@ -7,16 +7,16 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 )
 
 // NormalizeCodexToolArguments also handles native, compact and pretranslated
 // frames. Only changed arguments and schemas are copied, in wire order.
 func NormalizeCodexToolArguments(body []byte) []byte {
-	schemas := bytes.Contains(body, []byte("uniqueItems")) || bytes.Contains(body, []byte("imum\"")) ||
-		bytes.Contains(body, []byte(`\p{`)) || bytes.Contains(body, []byte(`\P{`)) ||
-		bytes.Contains(body, []byte(`\\0`)) || bytes.Contains(body, []byte(`\u`))
-	if !schemas && !bytes.Contains(body, []byte(`"arguments"`)) {
+	// Scan keys once. Long text, image data and escaped JSON inside text
+	// do not require one pass per unsupported keyword.
+	if !util.JSONMayContainAnyField(body, "arguments", "uniqueItems", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "pattern", "patternProperties") {
 		return body
 	}
 	// The read-only view is never returned or retained.
@@ -33,7 +33,7 @@ func NormalizeCodexToolArguments(body []byte) []byte {
 	}
 	var tools func(gjson.Result)
 	tools = func(list gjson.Result) {
-		if !schemas || !list.IsArray() {
+		if !list.IsArray() {
 			return
 		}
 		list.ForEach(func(_, tool gjson.Result) bool {
