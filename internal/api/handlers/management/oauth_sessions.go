@@ -284,6 +284,8 @@ func NormalizeOAuthProvider(provider string) (string, error) {
 		return "", errRetiredGeminiCLIOAuth
 	case "antigravity", "anti-gravity":
 		return "antigravity", nil
+	case "devin", "cognition":
+		return "devin", nil
 	case "xai", "x-ai", "x.ai", "grok":
 		return "xai", nil
 	default:

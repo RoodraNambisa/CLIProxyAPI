@@ -795,6 +795,14 @@ func (a *Auth) AccountInfo() (string, string) {
 	if a == nil {
 		return "", ""
 	}
+	if a.Provider == "devin" {
+		for _, k := range []string{"email", "user_name", "user_id"} {
+			if v, ok := a.Metadata[k].(string); ok && v != "" {
+				return "oauth", v
+			}
+		}
+		return "oauth", ""
+	}
 	// Check metadata for email first (OAuth-style auth)
 	if a.Metadata != nil {
 		if v, ok := a.Metadata["email"].(string); ok {

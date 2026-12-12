@@ -415,6 +415,8 @@ func OAuthModelAliasChannel(provider, authKind string) string {
 			return ""
 		}
 		return "xai"
+	case "devin":
+		return provider
 	case "aistudio", "antigravity", "kimi":
 		return provider
 	default:

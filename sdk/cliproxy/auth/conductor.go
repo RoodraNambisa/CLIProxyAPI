@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/devinquota"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/fillorder"
@@ -8586,6 +8587,14 @@ func (m *Manager) markResult(
 					}
 					skipCooling := !hasFixedCooldown && m.cooldownSkippedForStatus(statusCode, ctx)
 					disableCooling := quotaCooldownDisabledForAuth(auth)
+					if auth.Provider == "devin" && statusCode == 429 && !hasFixedCooldown && !skipCooling && devinquota.DevinUsageQuotaExhaustionPeriod(result.Error.Message) != devinquota.DevinQuotaPeriodNone {
+						fixedCooldown.scope = cooldownScopeAuth
+						fixedCooldown.cooldown, _ = nextQuotaCooldown(state.Quota.BackoffLevel, disableCooling)
+						if result.RetryAfter != nil {
+							fixedCooldown.cooldown = *result.RetryAfter
+						}
+						hasFixedCooldown = true
+					}
 					if hasFixedCooldown && fixedCooldown.scope == cooldownScopeAuth && !skipCooling {
 						applyAuthWideCooldown(auth, fixedCooldown.cooldown, now, disableCooling)
 					} else if !skipCooling {

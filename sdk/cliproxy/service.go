@@ -310,6 +310,7 @@ func newDefaultAuthManager() *sdkAuth.Manager {
 		sdkAuth.GetTokenStore(),
 		sdkAuth.NewCodexAuthenticator(),
 		sdkAuth.NewClaudeAuthenticator(),
+		sdkAuth.NewDevinAuthenticator(),
 		sdkAuth.NewXAIAuthenticator(),
 	)
 }
@@ -4701,6 +4702,9 @@ func (s *Service) ensureExecutorsForAuthWithMode(a *coreauth.Auth, forceReplace 
 		s.coreManager.RegisterExecutor(executor.NewAntigravityExecutor(cfg))
 	case "claude":
 		s.coreManager.RegisterExecutor(executor.NewClaudeExecutor(cfg))
+	case "devin":
+		registry.EnableDevinDiscovery()
+		s.coreManager.RegisterExecutor(executor.NewDevinExecutor(cfg))
 	case "kimi":
 		s.coreManager.RegisterExecutor(executor.NewKimiExecutor(cfg))
 	case "xai":
@@ -5746,6 +5750,8 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 			models = upsertModelInfos(models, codexDynamicImageModelInfos(s.cfg))
 		}
 		models = applyExcludedModels(models, excluded)
+	case "devin":
+		models = applyExcludedModels(registry.DevinPublicModels(), excluded)
 	case "kimi":
 		models = registry.GetKimiModels()
 		models = applyExcludedModels(models, excluded)

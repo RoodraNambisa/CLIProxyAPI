@@ -256,6 +256,8 @@ func GetStaticModelDefinitionsByChannel(channel string) []*ModelInfo {
 		return GetAIStudioModels()
 	case "codex":
 		return GetCodexProModels()
+	case "devin":
+		return DevinPublicModels()
 	case "kimi":
 		return GetKimiModels()
 	case "antigravity":

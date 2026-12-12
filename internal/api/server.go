@@ -515,6 +515,9 @@ func (s *Server) setupRoutes() {
 	codexSearchHandlers := handlers.NewCodexAlphaSearchAPIHandler(s.handlers)
 
 	// OpenAI compatible API routes
+	s.engine.GET("/callback", s.oauthCallbackHandler("devin"))
+	s.engine.GET("/devin/callback", s.oauthCallbackHandler("devin"))
+
 	v1 := s.engine.Group("/v1")
 	v1.Use(AuthMiddleware(s.accessManager, s.handlers.AuthManager))
 	v1.Use(middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes))
@@ -1078,6 +1081,7 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/gemini-cli-auth-url", s.mgmt.RequestGeminiCLIToken)
 		mgmt.GET("/codex-auth-url", s.mgmt.RequestCodexToken)
 		mgmt.GET("/antigravity-auth-url", s.mgmt.RequestAntigravityToken)
+		mgmt.GET("/devin-auth-url", s.mgmt.RequestDevinToken)
 		mgmt.GET("/kimi-auth-url", s.mgmt.RequestKimiToken)
 		mgmt.GET("/xai-auth-url", s.mgmt.RequestXAIToken)
 		mgmt.POST("/oauth-callback", s.mgmt.PostOAuthCallback)

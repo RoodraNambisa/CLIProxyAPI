@@ -99,6 +99,7 @@ func main() {
 	var noBrowser bool
 	var oauthCallbackPort int
 	var antigravityLogin bool
+	var devinLogin bool
 	var kimiLogin bool
 	var xaiLogin bool
 	var vertexImport string
@@ -119,6 +120,7 @@ func main() {
 	flag.BoolVar(&noBrowser, "no-browser", false, "Don't open browser automatically for OAuth")
 	flag.IntVar(&oauthCallbackPort, "oauth-callback-port", 0, "Override OAuth callback port (defaults to provider-specific port)")
 	flag.BoolVar(&antigravityLogin, "antigravity-login", false, "Login to Antigravity using OAuth")
+	flag.BoolVar(&devinLogin, "devin-login", false, "Login to Devin using OAuth")
 	flag.BoolVar(&kimiLogin, "kimi-login", false, "Login to Kimi using OAuth")
 	flag.BoolVar(&xaiLogin, "xai-login", false, "Login to xAI using OAuth")
 	flag.StringVar(&configPath, "config", DefaultConfigPath, "Configure File Path")
@@ -529,6 +531,8 @@ func main() {
 	} else if claudeLogin {
 		// Handle Claude login
 		cmd.DoClaudeLogin(cfg, options)
+	} else if devinLogin {
+		cmd.DoDevinLogin(cfg, options)
 	} else if kimiLogin {
 		cmd.DoKimiLogin(cfg, options)
 	} else if xaiLogin {
@@ -545,6 +549,7 @@ func main() {
 		}
 		if shouldStartModelsUpdater(localModel, tuiMode, standalone) {
 			registry.StartModelsUpdater(context.Background())
+			registry.StartDevinModelsUpdater(context.Background())
 		}
 		if tuiMode {
 			if standalone {
