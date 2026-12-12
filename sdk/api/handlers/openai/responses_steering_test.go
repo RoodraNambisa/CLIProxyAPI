@@ -78,7 +78,7 @@ func steeringConfig(enabled bool, limit int) *config.Config {
 	return cfg
 }
 
-func newSteeringCombinedFixture(t *testing.T, enabled bool, limit int, imagePolicy, mode, initial string) *steeringFixture {
+func newSteeringCombinedFixture(t *testing.T, enabled bool, limit int, imagePolicy, mode, initial string, configure ...func(*auth.Auth)) *steeringFixture {
 	f := &steeringFixture{t: t, access: &turnAccess{}}
 	peers := make(chan *websocket.Conn, 4)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +103,11 @@ func newSteeringCombinedFixture(t *testing.T, enabled bool, limit int, imagePoli
 	if imagePolicy != "" {
 		attrs[auth.CodexImageGenerationAttributeKey] = imagePolicy
 	}
-	a, err := f.manager.Register(t.Context(), &auth.Auth{ID: id, Provider: "codex", Status: auth.StatusActive, ProxyURL: "direct", Attributes: attrs})
+	credential := &auth.Auth{ID: id, Provider: "codex", Status: auth.StatusActive, ProxyURL: "direct", Attributes: attrs}
+	for _, apply := range configure {
+		apply(credential)
+	}
+	a, err := f.manager.Register(t.Context(), credential)
 	if err != nil {
 		t.Fatal(err)
 	}
