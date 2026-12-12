@@ -403,3 +403,14 @@ func BenchmarkServiceTierPreviewUnresolved(b *testing.B) {
 		}
 	}
 }
+
+func TestServiceTierPreviewUnavailableInSolverMode(t *testing.T) {
+	h := &Handler{cfg: &config.Config{}, sentinelOnly: true}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/v0/management/config", nil)
+	h.GetConfig(c)
+	if w.Code != 200 || gjson.GetBytes(w.Body.Bytes(), "service-tier-preview-supported").Bool() {
+		t.Fatal("solver role must not advertise the proxy preview endpoint")
+	}
+}

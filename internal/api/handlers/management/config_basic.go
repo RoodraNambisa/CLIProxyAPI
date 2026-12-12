@@ -114,7 +114,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		AuthModelExclusionsImagePrioritySupported: true,
 		RuntimeRole:                               role, FillOrderSupported: h.authManager != nil && h.authManager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true, CodexCredentialImageGenerationSupported: true,
 		ServiceTierPolicySupported:  true,
-		ServiceTierPreviewSupported: true,
+		ServiceTierPreviewSupported: !h.sentinelOnly,
 		Config:                      &snapshot,
 		RemoteManagement: safeRemoteManagementConfig{
 			LiveLogs: cfg.RemoteManagement.LiveLogs,
