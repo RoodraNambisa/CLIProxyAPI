@@ -361,6 +361,16 @@ usage-pricing:
 # Per-entry proxy-url also supports "direct" or "none" to bypass both the global proxy-url and environment proxies explicitly.
 proxy-url: ""
 
+# Optional HTTP connection-pool block on each upstream API key (including
+# openai-compatibility channels and their api-key-entries). A key block replaces
+# the entire parent setting. Omit to retain existing reuse. {} opts in with
+# defaults. False or either zero disables idle reuse. No effect on OAuth,
+# injected transports or one-shot browser profiles.
+# connection-pool:
+#   enabled: true
+#   idle-conn-timeout: "300s"    # up to 1h
+#   max-idle-conns-per-host: 2   # up to 100
+
 # Optional structured proxy pools. Port ranges stay compact and are selected when a credential is bound.
 # A {N} placeholder in proxy credentials is expanded once per binding with N URL-safe random characters.
 # proxy-pools:

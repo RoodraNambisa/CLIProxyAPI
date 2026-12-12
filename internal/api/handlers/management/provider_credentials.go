@@ -79,7 +79,7 @@ func (h *Handler) GetProviderCredential(c *gin.Context) {
 }
 
 var providerCredentialEditableFields = map[string]bool{
-	"channel-name": true, "api-key": true, "base-url": true, "proxy-url": true, "proxy-region": true, "priority": true, "weight": true, "disabled": true,
+	"connection-pool": true, "channel-name": true, "api-key": true, "base-url": true, "proxy-url": true, "proxy-region": true, "priority": true, "weight": true, "disabled": true,
 	"prefix": true, "headers": true, "models": true, "models-mode": true, "models-endpoint": true, "excluded-models": true, "websockets": true, "alpha-search": true,
 	"request-retry": true, "request-scoped-errors": true, "time-context": true, "cloak": true,
 	"name": true, "api-key-entries": true, "test-model": true,
@@ -140,7 +140,7 @@ func applyProviderCredentialValues(ref config.APICredentialRef, values map[strin
 		}
 		if ref.Parent != nil && ref.KeyPosition >= 0 {
 			switch key {
-			case "channel-name", "api-key", "proxy-url", "priority", "weight", "disabled", "models", "models-mode", "models-endpoint":
+			case "connection-pool", "channel-name", "api-key", "proxy-url", "priority", "weight", "disabled", "models", "models-mode", "models-endpoint":
 			default:
 				return fmt.Errorf("field %s belongs to the parent channel", key)
 			}

@@ -691,7 +691,10 @@ func (f *fallbackRoundTripper) RoundTrip(req *http.Request) (*http.Response, err
 // Falls back to standard transport for non-HTTPS requests.
 func NewUtlsHTTPClient(cfg *config.Config, auth *cliproxyauth.Auth, timeout time.Duration) *http.Client {
 	proxyURL := explicitProxyURL(cfg, auth)
-	utlsRT := newUtlsRoundTripper(proxyURL, "", proxyURL == "" && environmentProxyConfigured())
+	utlsRT := apiTransport(auth, proxyURL, claudeHTTP2)
+	if utlsRT == nil {
+		utlsRT = newUtlsRoundTripper(proxyURL, "", proxyURL == "" && environmentProxyConfigured())
+	}
 	standardTransport := proxyAwareFallbackTransport(nil, cfg, auth)
 
 	client := &http.Client{

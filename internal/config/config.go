@@ -4524,6 +4524,13 @@ func mergeMappingPreserve(dst, src *yaml.Node, path ...[]string) {
 			dst.Content = append(dst.Content, deepCopyNode(sk), candidate)
 		}
 	}
+	if isCredentialPoolPath(currentPath) {
+		for _, key := range []string{"enabled", "idle-conn-timeout", "max-idle-conns-per-host"} {
+			if findMapKeyIndex(src, key) < 0 {
+				removeMapKey(dst, key)
+			}
+		}
+	}
 	if len(currentPath) == 1 && currentPath[0] == "response-compression" && findMapKeyIndex(src, "min-bytes") < 0 {
 		removeMapKey(dst, "min-bytes")
 	}
@@ -4655,6 +4662,9 @@ func appendPath(path []string, key string) []string {
 // represents a known default value that should not be written to the config file.
 // This prevents non-zero defaults from polluting the config.
 func isKnownDefaultValue(path []string, node *yaml.Node) bool {
+	if isCredentialPoolPath(path) || len(path) > 1 && isCredentialPoolPath(path[:len(path)-1]) {
+		return false
+	}
 	if preservesCodexStateRuleYAMLValue(path, node) {
 		return false
 	}
@@ -4895,7 +4905,7 @@ func pruneKnownDefaultsInNewNode(path []string, node *yaml.Node) {
 
 			pruneKnownDefaultsInNewNode(childPath, valueNode)
 			if (valueNode.Kind == yaml.MappingNode || valueNode.Kind == yaml.SequenceNode) &&
-				len(valueNode.Content) == 0 && !preservesCodexStateRuleYAMLValue(childPath, valueNode) {
+				len(valueNode.Content) == 0 && !isCredentialPoolPath(childPath) && !preservesCodexStateRuleYAMLValue(childPath, valueNode) {
 				continue
 			}
 

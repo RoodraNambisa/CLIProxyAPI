@@ -30,6 +30,16 @@ func applyManagedCredential(a *coreauth.Auth, m *config.APIManagement, disabled 
 		a.Attributes["config_id"] = a.ID
 	}
 	a.Attributes["config_kind"] = kind
+	pool := m.ConnectionPool
+	if pool == nil && parent != nil {
+		pool = parent.ConnectionPool
+	}
+	if pool != nil {
+		idle, count, err := pool.Settings()
+		if err == nil {
+			a.Attributes[config.APIConnectionPoolAttribute] = strconv.Itoa(count) + ":" + strconv.FormatInt(int64(idle), 10)
+		}
+	}
 	a.Attributes["config_slot"] = fmt.Sprintf("%s:%d:%d", kind, position, keyPosition)
 	if m.CredentialIndex != "" {
 		a.Attributes["config_usage_index"] = m.CredentialIndex

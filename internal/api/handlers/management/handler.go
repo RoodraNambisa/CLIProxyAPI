@@ -758,6 +758,10 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errKeys.Error()})
 		return false
 	}
+	if errNetwork := h.cfg.ValidateNetwork(); errNetwork != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errNetwork.Error()})
+		return false
+	}
 	if errWeight := h.cfg.ValidateCredentialWeights(); errWeight != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errWeight.Error()})
 		return false
