@@ -752,14 +752,14 @@ func (h *OpenAIAPIHandler) VideosContent(c *gin.Context) {
 		return
 	}
 
-	if errDownload := h.writeVideoContentFromURL(c, contentURL); errDownload != nil {
+	if errDownload := h.writeVideoContentFromURL(c, contentURL, selectedAuthID); errDownload != nil {
 		cliCancel(errDownload)
 		return
 	}
 	cliCancel(nil)
 }
 
-func (h *OpenAIAPIHandler) writeVideoContentFromURL(c *gin.Context, contentURL string) error {
+func (h *OpenAIAPIHandler) writeVideoContentFromURL(c *gin.Context, contentURL, selectedAuthID string) error {
 	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, contentURL, nil)
 	if err != nil {
 		errMsg := &interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: err}
@@ -770,10 +770,31 @@ func (h *OpenAIAPIHandler) writeVideoContentFromURL(c *gin.Context, contentURL s
 	if value := c.GetHeader("Range"); value != "" {
 		req.Header.Set("Range", value)
 	}
-	httpClient := h.videoContentHTTPClient(c)
+	// Resolve the selected credential again for this independent HTTP request.
+	// A stored auth omits runtime proxy bindings, and the cache can expire or
+	// change while a concurrent status request completes.
+	selected, ok := h.AuthManager.GetByID(selectedAuthID)
+	if !ok || selected == nil || selected.Disabled || selected.Status == coreauth.StatusDisabled || selected.ExecutionProvider() != xaiProvider {
+		err = fmt.Errorf("video download credential unavailable")
+		h.WriteErrorResponse(c, &interfaces.ErrorMessage{StatusCode: http.StatusServiceUnavailable, Error: err})
+		return err
+	}
+	resolved, errResolve := h.AuthManager.ResolveProxyAuth(req.Context(), selected)
+	if errResolve != nil || resolved == nil {
+		err = fmt.Errorf("video download proxy unavailable")
+		h.WriteErrorResponse(c, &interfaces.ErrorMessage{StatusCode: http.StatusServiceUnavailable, Error: err})
+		return err
+	}
+	var cfg *config.Config
+	if snapshot := h.ConfigSnapshot(); snapshot != nil {
+		cfg = &config.Config{SDKConfig: *snapshot}
+	}
+	ctx := h.AuthManager.WithAuthTransport(req.Context(), resolved)
+	httpClient := helps.NewProxyAwareHTTPClient(ctx, cfg, resolved, 0)
 	httpClient.CheckRedirect = checkVideoRedirect
 	resp, err := httpClient.Do(req)
 	if err != nil {
+		_ = h.AuthManager.ReportProxyFailure(ctx, resolved, err)
 		err = fmt.Errorf("video content download failed")
 		errMsg := &interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: err}
 		h.WriteErrorResponse(c, errMsg)
@@ -803,39 +824,6 @@ func (h *OpenAIAPIHandler) writeVideoContentFromURL(c *gin.Context, contentURL s
 	c.Status(resp.StatusCode)
 	_, err = io.Copy(c.Writer, resp.Body)
 	return err
-}
-
-func (h *OpenAIAPIHandler) videoContentHTTPClient(c *gin.Context) *http.Client {
-	ctx := context.Background()
-	if c != nil && c.Request != nil {
-		ctx = c.Request.Context()
-	}
-	var cfg *config.Config
-	if h != nil && h.BaseAPIHandler != nil {
-		if snapshot := h.ConfigSnapshot(); snapshot != nil {
-			cfg = &config.Config{SDKConfig: *snapshot}
-		}
-	}
-	return helps.NewProxyAwareHTTPClient(ctx, cfg, h.videoContentDownloadAuth(c), 0)
-}
-
-func (h *OpenAIAPIHandler) videoContentDownloadAuth(c *gin.Context) *coreauth.Auth {
-	if h == nil || h.BaseAPIHandler == nil || h.AuthManager == nil || c == nil {
-		return nil
-	}
-	videoID := strings.TrimSpace(c.Param("video_id"))
-	if videoID == "" {
-		return nil
-	}
-	binding, ok := h.videoBindings.getBinding(videoKey(c, videoID))
-	if !ok {
-		return nil
-	}
-	auth, ok := h.AuthManager.GetByID(binding.authID)
-	if !ok {
-		return nil
-	}
-	return auth
 }
 
 func copyVideoContentHeaders(dst http.Header, src http.Header) {

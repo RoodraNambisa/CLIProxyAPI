@@ -348,6 +348,7 @@ func (e *GeminiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 		err = statusErr{code: httpResp.StatusCode, msg: string(b)}
 		return nil, err
 	}
+	candidates := helps.NewNanoCandidates(baseModel, from, bodyRef.Bytes())
 	helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
 	out := make(chan cliproxyexecutor.StreamChunk)
 	go func() {
@@ -380,7 +381,7 @@ func (e *GeminiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 					protocolErr = helps.JSONStreamProtocolError("gemini", rawPayload)
 				}
 			}
-			terminal := helps.IsGeminiStreamTerminal(rawPayload)
+			terminal := candidates.Terminal(rawPayload)
 			detail, usagePresent := helps.ParseGeminiStreamUsage(rawPayload)
 			if usagePresent || detail.ResponseModel != "" || detail.ResponseServiceTier != "" {
 				reporter.Observe(detail)
