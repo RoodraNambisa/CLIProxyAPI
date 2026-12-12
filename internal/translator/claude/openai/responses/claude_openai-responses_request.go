@@ -271,6 +271,8 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 					messages.appendParts(role, claudeResponsesTextPart(textAggregate.String()))
 				}
 
+			case "web_search_call":
+				messages.appendParts("assistant", claudeSearchHistory(item)...)
 			case "reasoning":
 				messages.appendReasoning(claudeResponsesReplayReasoning(item, isCompat))
 
@@ -335,6 +337,13 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 		toolsJSON := []byte("[]")
 		for _, declaration := range tools {
 			tool := declaration.Tool
+			switch tool.Get("type").Str {
+			case "web_search", "web_search_preview", "web_search_preview_2025_03_11":
+				toolsJSON, _ = sjson.SetRawBytes(toolsJSON, "-1", []byte(`{"type":"web_search_20250305","name":"web_search"}`))
+				continue
+			case "tool_search":
+				continue
+			}
 			tJSON := []byte(`{"name":"","description":"","input_schema":{}}`)
 			if n := tool.Get("name"); n.Exists() {
 				tJSON, _ = sjson.SetBytes(tJSON, "name", n.String())

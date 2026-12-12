@@ -308,6 +308,10 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	}
 
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
+	if opts.Alt != "responses/compact" {
+		body = searchReplay.RequestResults(body)
+	}
 	body = helps.ApplyCodexPayloadConfig(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), body, originalTranslated, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
 	body, err = helps.SetStringIfDifferent(body, "model", baseModel)
 	if err != nil {
@@ -329,6 +333,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if err != nil {
 		return resp, err
 	}
+	body = searchReplay.Restore(body)
 	body = helps.FilterCodexInclude(body, baseURL)
 	body = helps.NormalizeCodexToolArguments(body)
 	body = helps.NormalizeCodexToolSelection(body)
@@ -667,6 +672,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 			}
 			if ctx.Err() == nil && isCodexSuccessfulCompletion(payload) {
 				sess.commitMultiAgentResponseForConn(conn, multiAgentResponse)
+				searchReplay.Observe(ctx, payload)
 				helps.CacheCodexReasoningReplayFromCompleted(replayScope, payload, ctx)
 			}
 			identityState.transform.ObserveReturned(out)
@@ -720,6 +726,10 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	payloadConfigSource := body
 	body = helps.DefaultCodexParallelToolCalls(body)
+	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
+	if opts.Alt != "responses/compact" {
+		body = searchReplay.RequestResults(body)
+	}
 	body = helps.ApplyCodexPayloadConfig(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), body, payloadConfigSource, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
 	payloadConfigSource = nil
 	body, err = helps.SetStringIfDifferent(body, "model", baseModel)
@@ -736,6 +746,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if err != nil {
 		return nil, err
 	}
+	body = searchReplay.Restore(body)
 	body = helps.FilterCodexInclude(body, baseURL)
 	body = helps.NormalizeCodexToolArguments(body)
 	body = helps.NormalizeCodexToolSelection(body)
@@ -1222,6 +1233,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			}
 			helps.AppendAPIWebsocketResponse(ctx, e.cfg, payload)
 			payload = normalizedPayload
+			searchReplay.Observe(ctx, payload)
 			replayOutput.Observe(payload)
 
 			eventType := gjson.GetBytes(payload, "type").String()

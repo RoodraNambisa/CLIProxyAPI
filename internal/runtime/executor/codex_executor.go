@@ -992,6 +992,10 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	}
 
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
+	if opts.Alt != "responses/compact" {
+		body = searchReplay.RequestResults(body)
+	}
 	body = helps.ApplyCodexPayloadConfig(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), body, originalTranslated, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
 	originalTranslated = nil
 	body, err = helps.RewriteCodexRequestEnvelope(body, helps.CodexRequestRewriteOptions{
@@ -1013,6 +1017,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	if err != nil {
 		return resp, err
 	}
+	body = searchReplay.Restore(body)
 	body = helps.FilterCodexInclude(body, baseURL)
 	body = helps.NormalizeCodexToolArguments(body)
 	body = helps.NormalizeCodexToolSelection(body)
@@ -1208,6 +1213,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		}
 		if isCodexSuccessfulCompletion(completedData) {
 			helps.ObserveManagedStateCompletion(ctx, auth, baseModel, httpReq.Header)
+			searchReplay.Observe(ctx, completedData)
 			helps.CacheCodexReasoningReplayFromCompleted(replayScope, completedData, ctx)
 		}
 		identityState.transform.ObserveReturned(out)
@@ -1244,6 +1250,10 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	}
 
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
+	if opts.Alt != "responses/compact" {
+		body = searchReplay.RequestResults(body)
+	}
 	body = helps.ApplyCodexPayloadConfig(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), body, originalTranslated, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
 	originalTranslated = nil
 	body, _ = helps.SetStringIfDifferent(body, "model", baseModel)
@@ -1255,6 +1265,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	}
 	body = helps.SanitizeCodexInputItemIDs(body)
 	body = helps.SanitizeCodexReasoningEncryptedContent(ctx, "codex executor", body, helps.APIKeyModelIsCompat(req))
+	body = searchReplay.Restore(body)
 	body = helps.FilterCodexInclude(body, baseURL)
 	body = helps.NormalizeCodexToolArguments(body)
 	body = helps.NormalizeCodexToolSelection(body)
@@ -1400,6 +1411,10 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	}
 
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
+	if opts.Alt != "responses/compact" {
+		body = searchReplay.RequestResults(body)
+	}
 	body = helps.ApplyCodexPayloadConfig(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), body, originalTranslated, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
 	originalTranslated = nil
 	body, err = helps.RewriteCodexRequestEnvelope(body, helps.CodexRequestRewriteOptions{
@@ -1421,6 +1436,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	if err != nil {
 		return nil, err
 	}
+	body = searchReplay.Restore(body)
 	body = helps.FilterCodexInclude(body, baseURL)
 	body = helps.NormalizeCodexToolArguments(body)
 	body = helps.NormalizeCodexToolSelection(body)
@@ -1608,6 +1624,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 			frame := trustedFrame
 			trustedFrame = nil
 			if data, ok := codexSSEFrameDataPayload(frame); ok {
+				searchReplay.Observe(ctx, data)
 				if errGuard := guard.Observe(data, false); errGuard != nil {
 					reporter.PublishFailure(ctx, errGuard)
 					_ = emit(cliproxyexecutor.StreamChunk{Err: errGuard})
@@ -1647,6 +1664,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 			line := scanner.Bytes()
 			if !trustUpstreamSSE {
 				if bytes.HasPrefix(line, dataTag) {
+					searchReplay.Observe(ctx, bytes.TrimSpace(line[len(dataTag):]))
 					if errGuard := guard.Observe(bytes.TrimSpace(line[len(dataTag):]), false); errGuard != nil {
 						reporter.PublishFailure(ctx, errGuard)
 						_ = emit(cliproxyexecutor.StreamChunk{Err: errGuard})
