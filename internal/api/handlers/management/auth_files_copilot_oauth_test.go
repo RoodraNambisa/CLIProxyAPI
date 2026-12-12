@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -23,11 +24,11 @@ func (f copilotLoginTransport) RoundTrip(r *http.Request) (*http.Response, error
 
 type copilotLoginStore struct {
 	coreauth.Store
-	saved *coreauth.Auth
+	saved atomic.Pointer[coreauth.Auth]
 }
 
 func (s *copilotLoginStore) Save(_ context.Context, a *coreauth.Auth) (string, error) {
-	s.saved = a
+	s.saved.Store(a)
 	return a.ID, nil
 }
 
@@ -102,19 +103,19 @@ func TestCopilotDeviceLogin(t *testing.T) {
 				}
 				time.Sleep(7 * time.Second)
 				synctest.Wait()
-				if store.saved != nil {
+				if store.saved.Load() != nil {
 					t.Fatal("slow_down ignored")
 				}
 				time.Sleep(3 * time.Second)
 				synctest.Wait()
 				_, status, ok := GetOAuthSession(state)
 				if scenario != "success" {
-					if store.saved != nil || !ok || status == "" || strings.Contains(status, "fixture") {
+					if store.saved.Load() != nil || !ok || status == "" || strings.Contains(status, "fixture") {
 						t.Fatalf("failure status %q", status)
 					}
 					return
 				}
-				a := store.saved
+				a := store.saved.Load()
 				if ok || a == nil || a.ID != "copilot-73.json" || a.Metadata["access_token"] != "fixture-inference" || a.Metadata["refresh_token"] != "fixture-github" || a.Metadata["username"] != "octo" || a.Metadata["base_url"] != "https://api.business.githubcopilot.com" {
 					t.Fatal("incorrect saved auth")
 				}
