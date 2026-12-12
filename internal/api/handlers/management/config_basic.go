@@ -75,9 +75,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	}
 	cfg := h.currentConfig()
 	if cfg != nil && h.configFilePath != "" {
-		if tag, err := h.diskConfigETag(); err == nil {
-			setConfigETag(c, tag)
-		}
+		setConfigETag(c, cfg.SourceETag)
 	}
 	unlock()
 	if cfg == nil {
@@ -331,7 +329,7 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "snapshot_failed", "message": errPublishedCfg.Error()})
 		return
 	}
-	savedTag, _ := h.diskConfigETag()
+	savedTag := newCfg.SourceETag
 	h.cfg = newCfg
 	h.mu.Unlock()
 	result, errApply := h.applyRuntimeConfig(c.Request.Context(), newCfg)

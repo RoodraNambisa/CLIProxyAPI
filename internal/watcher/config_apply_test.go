@@ -85,6 +85,9 @@ func TestReloadAPIIdentitiesPersistAndRollbackWithFailedApply(t *testing.T) {
 	if saved.CodexKey[0].CredentialID == "" || saved.CodexKey[0].CredentialIndex == "" {
 		t.Fatal("reload did not persist management identity")
 	}
+	if saved.SourceETag == config.SourceETag(body) || w.config.SourceETag != saved.SourceETag {
+		t.Fatal("credential migration did not publish the rewritten source version")
+	}
 	originalID := saved.CodexKey[0].CredentialID
 	if err := os.WriteFile(path, body, 0600); err != nil {
 		t.Fatal(err)

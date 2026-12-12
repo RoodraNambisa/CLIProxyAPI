@@ -192,3 +192,88 @@ func (r *versionEditReader) Read(p []byte) (int, error) {
 	}
 	return r.Reader.Read(p)
 }
+
+func TestConfigETagExternalEditBeforeRefresh(t *testing.T) {
+	h, router := versionRouter(t)
+	previousTag := configETag([]byte(initialYAML))
+	edited := []byte("debug: true\n" + initialYAML)
+	if err := os.WriteFile(h.configFilePath, edited, 0600); err != nil {
+		t.Fatal(err)
+	}
+	disk := versionRequest(router, "GET", "/config.yaml", "")
+	diskTag := disk.Header().Get("ETag")
+	if diskTag != configETag(edited) || !bytes.Equal(disk.Body.Bytes(), edited) {
+		t.Fatal("YAML does not reflect the external edit")
+	}
+	snapshot := versionRequest(router, "GET", "/config", "")
+	if snapshot.Header().Get("ETag") != previousTag || !strings.Contains(snapshot.Body.String(), `"debug":false`) {
+		t.Error("published JSON was not paired with its own version")
+	}
+	for _, tags := range [][]string{{previousTag}, {diskTag}, {"*"}, nil} {
+		w := versionRequest(router, "PATCH", "/request-retry", `{"value":4}`, tags...)
+		want := http.StatusPreconditionFailed
+		if len(tags) == 0 {
+			want = http.StatusConflict
+		}
+		if w.Code != want || w.Header().Get("ETag") != diskTag {
+			t.Fatalf("stale draft write returned %d, want %d", w.Code, want)
+		}
+		if h.cfg.RequestRetry != 1 || h.currentConfig().RequestRetry != 1 {
+			t.Fatal("rejected update leaked into editable or published state")
+		}
+	}
+	if current, err := os.ReadFile(h.configFilePath); err != nil || !bytes.Equal(edited, current) {
+		t.Fatal("field update overwrote an external edit")
+	}
+	reloaded, err := config.LoadConfig(h.configFilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.SetConfig(reloaded); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{"value":4}`, `{"value":5}`} {
+		w := versionRequest(router, "PATCH", "/request-retry", body, diskTag)
+		if w.Code != 200 {
+			t.Fatalf("current draft failed: %d %s", w.Code, w.Body)
+		}
+		diskTag = versionRequest(router, "GET", "/config.yaml", "").Header().Get("ETag")
+		if w.Header().Get("ETag") != diskTag || versionRequest(router, "GET", "/config", "").Header().Get("ETag") != diskTag {
+			t.Fatal("field save did not advance the published version")
+		}
+	}
+	saved, err := config.LoadConfig(h.configFilePath)
+	if err != nil || !saved.Debug || saved.RequestRetry != 5 {
+		t.Fatal("field updates after reload did not preserve the external edit")
+	}
+}
+
+func TestConfigETagDelayedReloadSnapshot(t *testing.T) {
+	h, router := versionRouter(t)
+	intermediate := []byte("debug: true\n" + initialYAML)
+	if err := os.WriteFile(h.configFilePath, intermediate, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := config.LoadConfig(h.configFilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := []byte("# newer\nrequest-retry: 9\n")
+	if err = os.WriteFile(h.configFilePath, newer, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.SetConfig(stale); err != nil {
+		t.Fatal(err)
+	}
+	if got := versionRequest(router, "GET", "/config", "").Header().Get("ETag"); got != configETag(intermediate) {
+		t.Error("late hot reload adopted the next editor's version")
+	}
+	if w := versionRequest(router, "PATCH", "/request-retry", `{"value":7}`, configETag(newer)); w.Code != 412 {
+		t.Fatalf("stale reload accepted field write: %d", w.Code)
+	}
+	// A complete replacement is based on the disk snapshot, not the stale draft.
+	w := versionRequest(router, "PUT", "/config.yaml", "request-retry: 4\n", configETag(newer))
+	if w.Code != 200 || h.currentConfig().RequestRetry != 4 || versionRequest(router, "GET", "/config", "").Header().Get("ETag") != w.Header().Get("ETag") {
+		t.Fatalf("could not replace latest YAML: %d", w.Code)
+	}
+}

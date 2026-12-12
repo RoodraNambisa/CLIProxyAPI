@@ -6,6 +6,7 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -504,6 +505,10 @@ type Config struct {
 	// Payload defines default and override rules for provider payload parameters.
 	Payload PayloadConfig `yaml:"payload" json:"payload"`
 
+	// SourceETag follows the exact YAML bytes behind an editable or published
+	// snapshot. It is not part of the configuration or the runtime digest.
+	SourceETag string `yaml:"-" json:"-"`
+
 	legacyMigrationPending bool `yaml:"-" json:"-"`
 }
 
@@ -538,6 +543,7 @@ func Clone(input *Config) (*Config, error) {
 	// State lengths use nil for inheritance and an empty list for no limit.
 	// YAML roundtrips collapse that distinction for non-pointer slices.
 	snapshot.Codex.StateOverride = input.Codex.StateOverride.clone()
+	snapshot.SourceETag = input.SourceETag
 	snapshot.legacyMigrationPending = input.legacyMigrationPending
 	if errReplace := snapshot.validatePayloadReplacements(); errReplace != nil {
 		return nil, errReplace
@@ -2374,15 +2380,24 @@ func ParseConfigSnapshot(data []byte) (*Config, error) {
 	return parseConfigSource(data, "", true)
 }
 
+// SourceETag includes comments, aliases and fields absent from Config.
+func SourceETag(data []byte) string {
+	return fmt.Sprintf(`"%x"`, sha256.Sum256(data))
+}
+
 func parseConfigSource(data []byte, configFile string, optional bool) (*Config, error) {
 	var err error
 	// In cloud deploy mode (optional=true), if file is empty or contains only whitespace, return empty config.
 	if optional && len(data) == 0 {
-		return &Config{}, nil
+		if data == nil {
+			return &Config{}, nil
+		}
+		return &Config{SourceETag: SourceETag(data)}, nil
 	}
 
 	// Unmarshal the YAML data into the Config struct.
 	var cfg Config
+	cfg.SourceETag = SourceETag(data)
 	// Set defaults before unmarshal so that absent keys keep defaults.
 	cfg.Host = "" // Default empty: binds to all interfaces (IPv4 + IPv6)
 	cfg.LoggingToFile = false
@@ -2567,7 +2582,7 @@ func parseConfigSource(data []byte, configFile string, optional bool) (*Config, 
 		// Persist the hashed value back to the config file to avoid re-hashing on next startup.
 		// Preserve YAML comments and ordering; update only the nested key.
 		if configFile != "" {
-			_ = SaveConfigPreserveCommentsUpdateNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed)
+			_ = saveConfigNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed, &cfg.SourceETag)
 		}
 	}
 
@@ -4299,9 +4314,12 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 // ErrConfigSourceChanged means the source changed while preparing a write.
 var ErrConfigSourceChanged = errors.New("configuration source changed")
 
-// SaveConfigPreserveCommentsFromSnapshot merges into the exact bytes that were
-// checked by the management transaction and verifies them again before writing.
+// SaveConfigPreserveCommentsFromSnapshot checks the private draft's source
+// and advances its version only after writing the exact serialized bytes.
 func SaveConfigPreserveCommentsFromSnapshot(configFile string, cfg *Config, source []byte) error {
+	if cfg != nil && cfg.SourceETag != "" && cfg.SourceETag != SourceETag(source) {
+		return ErrConfigSourceChanged
+	}
 	return saveConfigPreserveComments(configFile, cfg, &source)
 }
 
@@ -4516,15 +4534,28 @@ func saveConfigPreserveComments(configFile string, cfg *Config, source *[]byte) 
 			return errRead
 		}
 	}
-	return os.WriteFile(configFile, data, 0666)
+	if err = os.WriteFile(configFile, data, 0666); err != nil {
+		return err
+	}
+	if source != nil {
+		cfg.SourceETag = SourceETag(data)
+	}
+	return nil
 }
 
 // SaveConfigPreserveCommentsUpdateNestedScalar updates a nested scalar key path like ["a","b"]
 // while preserving comments and positions.
 func SaveConfigPreserveCommentsUpdateNestedScalar(configFile string, path []string, value string) error {
+	return saveConfigNestedScalar(configFile, path, value, nil)
+}
+
+func saveConfigNestedScalar(configFile string, path []string, value string, sourceTag *string) error {
 	data, err := os.ReadFile(configFile)
 	if err != nil {
 		return err
+	}
+	if sourceTag != nil && *sourceTag != SourceETag(data) {
+		return ErrConfigSourceChanged
 	}
 	var root yaml.Node
 	if err = yaml.Unmarshal(data, &root); err != nil {
@@ -4551,11 +4582,6 @@ func SaveConfigPreserveCommentsUpdateNestedScalar(configFile string, path []stri
 			node = next
 		}
 	}
-	f, err := os.Create(configFile)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
@@ -4567,8 +4593,13 @@ func SaveConfigPreserveCommentsUpdateNestedScalar(configFile string, path []stri
 		return err
 	}
 	data = NormalizeCommentIndentation(buf.Bytes())
-	_, err = f.Write(data)
-	return err
+	if err = os.WriteFile(configFile, data, 0666); err != nil {
+		return err
+	}
+	if sourceTag != nil {
+		*sourceTag = SourceETag(data)
+	}
+	return nil
 }
 
 // NormalizeCommentIndentation removes indentation from standalone YAML comment lines to keep them left aligned.

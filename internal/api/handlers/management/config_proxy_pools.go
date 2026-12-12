@@ -223,7 +223,8 @@ func (h *Handler) persistProxyPoolRenameLocked(c *gin.Context, oldName, newName 
 	if !h.saveConfigDraftLocked(c, candidate, previousBody) {
 		return false
 	}
-	savedTag, _ := h.diskConfigETag()
+	savedTag := candidate.SourceETag
+	publishedCandidate.SourceETag = savedTag
 	manager := h.proxyPoolManager
 	h.mu.Unlock()
 	errRename := manager.UpdateConfigWithPoolRename(candidate, oldName, newName)
@@ -256,6 +257,7 @@ func (h *Handler) persistProxyPoolRenameLocked(c *gin.Context, oldName, newName 
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to migrate proxy pool bindings"})
 		return false
 	}
+	h.cfg.SourceETag = savedTag
 	h.configSnapshot.Store(publishedCandidate)
 	setConfigETag(c, savedTag)
 	response := gin.H{"status": "ok", "applied": result.Applied}

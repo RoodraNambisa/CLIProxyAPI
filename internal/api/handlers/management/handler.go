@@ -231,6 +231,7 @@ func (h *Handler) currentConfig() *config.Config {
 		log.WithError(errClone).Error("failed to create management configuration snapshot")
 		return nil
 	}
+	h.bindConfigSource(snapshot)
 	h.configSnapshot.Store(snapshot)
 	return snapshot
 }
@@ -245,6 +246,7 @@ func (h *Handler) publishConfigSnapshot(cfg *config.Config) error {
 	if errClone != nil {
 		return errClone
 	}
+	h.bindConfigSource(snapshot)
 	h.configSnapshot.Store(snapshot)
 	return nil
 }
@@ -372,6 +374,7 @@ func (h *Handler) SetConfig(cfg *config.Config) error {
 	if errClone != nil {
 		return errClone
 	}
+	h.bindConfigSource(snapshot)
 	published, errPublished := config.Clone(snapshot)
 	if errPublished != nil {
 		return errPublished
@@ -825,7 +828,9 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 	if !h.saveConfigDraftLocked(c, candidate, previousBody) {
 		return false
 	}
-	savedTag, _ := h.diskConfigETag()
+	savedTag := candidate.SourceETag
+	publishedCandidate.SourceETag = savedTag
+	localCandidate.SourceETag = savedTag
 
 	// Runtime application can rebuild executors, logging and background workers.
 	// Release the handler lock before invoking it to preserve the global lock order.

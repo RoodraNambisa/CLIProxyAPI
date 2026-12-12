@@ -3,7 +3,6 @@
 package watcher
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -172,16 +171,13 @@ func (w *Watcher) prepareReloadedAPIIdentities(next, previous *config.Config) (f
 	if err != nil {
 		return nil, err
 	}
-	if err := config.SaveConfigPreserveComments(w.configPath, next); err != nil {
+	if err := config.SaveConfigPreserveCommentsFromSnapshot(w.configPath, next, original); err != nil {
 		return nil, fmt.Errorf("persist API credential identities: %w", err)
 	}
-	prepared, err := os.ReadFile(w.configPath)
-	if err != nil {
-		return nil, err
-	}
+	preparedTag := next.SourceETag
 	return func() {
 		current, errRead := os.ReadFile(w.configPath)
-		if errRead == nil && bytes.Equal(current, prepared) {
+		if errRead == nil && config.SourceETag(current) == preparedTag {
 			if errRestore := os.WriteFile(w.configPath, original, 0600); errRestore != nil {
 				log.WithError(errRestore).Error("failed to restore config after API credential migration")
 			}
