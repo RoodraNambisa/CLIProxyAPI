@@ -26,6 +26,7 @@ type staticModelsJSON struct {
 	CodexPlus   []*ModelInfo `json:"codex-plus"`
 	CodexPro    []*ModelInfo `json:"codex-pro"`
 	Copilot     []*ModelInfo `json:"copilot"`
+	Meta        []*ModelInfo `json:"meta"`
 	Kimi        []*ModelInfo `json:"kimi"`
 	Antigravity []*ModelInfo `json:"antigravity"`
 	XAI         []*ModelInfo `json:"xai"`
@@ -268,10 +269,14 @@ func GetStaticModelDefinitionsByChannel(channel string) []*ModelInfo {
 			m.ID = "copilot/" + m.ID
 		}
 		return models
+	case "devin":
+		return DevinPublicModels()
 	case "kimi":
 		return GetKimiModels()
 	case "antigravity":
 		return GetAntigravityModels()
+	case "meta":
+		return GetMetaModels()
 	case "xai", "x-ai", "grok":
 		return GetXAIModels()
 	default:

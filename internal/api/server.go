@@ -527,6 +527,9 @@ func (s *Server) setupRoutes() {
 	codexSearchHandlers := handlers.NewCodexAlphaSearchAPIHandler(s.handlers)
 
 	// OpenAI compatible API routes
+	s.engine.GET("/callback", s.oauthCallbackHandler("devin"))
+	s.engine.GET("/devin/callback", s.oauthCallbackHandler("devin"))
+
 	v1 := s.engine.Group("/v1")
 	v1.Use(AuthMiddleware(s.accessManager, s.handlers.AuthManager))
 	v1.Use(middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes))
@@ -1118,6 +1121,10 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.POST("/google-ultra-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestGoogleUltraToken))
 		mgmt.GET("/antigravity-auth-url", s.mgmt.RequestAntigravityToken)
 		mgmt.POST("/antigravity-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestAntigravityToken))
+		mgmt.GET("/meta-auth-url", s.mgmt.RequestMetaToken)
+		mgmt.POST("/meta-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestMetaToken))
+		mgmt.GET("/devin-auth-url", s.mgmt.RequestDevinToken)
+		mgmt.POST("/devin-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestDevinToken))
 		mgmt.GET("/kimi-auth-url", s.mgmt.RequestKimiToken)
 		mgmt.POST("/kimi-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestKimiToken))
 		mgmt.GET("/copilot-auth-url", s.mgmt.RequestCopilotToken)

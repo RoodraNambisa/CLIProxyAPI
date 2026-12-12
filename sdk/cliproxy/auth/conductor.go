@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/devinquota"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/fillorder"
@@ -5075,7 +5076,7 @@ func (m *Manager) prepareRequestAuth(ctx context.Context, executor ProviderExecu
 		return auth, nil
 	}
 	provider := strings.ToLower(strings.TrimSpace(auth.Provider))
-	if provider != "chatgpt-web" && provider != "codex" || strings.TrimSpace(auth.ID) == "" {
+	if provider != "chatgpt-web" && provider != "codex" && provider != "meta" || strings.TrimSpace(auth.ID) == "" {
 		return m.prepareRequestAuthSynchronized(ctx, executor, preparer, auth)
 	}
 	if ctx == nil {
@@ -5157,7 +5158,7 @@ func (m *Manager) prepareRequestAuthSynchronized(ctx context.Context, executor P
 	m.mu.RLock()
 	current := m.auths[id]
 	if !requestPreparationMatchesCurrent(current, auth) {
-		if agentIdentityTaskAlreadyAdvanced(current, auth) {
+		if agentIdentityTaskAlreadyAdvanced(current, auth) || metaMintAlreadyInstalled(current, auth) {
 			target := current.Clone()
 			m.mu.RUnlock()
 			carryRuntimeProxy(auth, target)
@@ -7623,6 +7624,10 @@ func (m *Manager) applyAPIKeyModelAlias(auth *Auth, requestedModel string, snaps
 		upstreamModel = resolveUpstreamModelForInteractionsAPIKey(cfg, auth, requestedModel)
 	case "claude":
 		upstreamModel = resolveUpstreamModelForClaudeAPIKey(cfg, auth, requestedModel)
+	case "meta":
+		if entry := resolveMetaAPIKeyConfig(cfg, auth); entry != nil {
+			upstreamModel = resolveModelAliasFromConfigModels(requestedModel, asModelAliasEntries(entry.Models))
+		}
 	case "xai":
 		if entry := resolveXAIAPIKeyConfig(cfg, auth); entry != nil {
 			upstreamModel = resolveModelAliasFromConfigModels(requestedModel, asModelAliasEntries(entry.Models))
@@ -7667,6 +7672,10 @@ func (m *Manager) resolveAPIKeyModelAliasWithResult(auth *Auth, requestedModel s
 		}
 	case "claude":
 		if entry := resolveClaudeAPIKeyConfig(cfg, auth); entry != nil {
+			models = asModelAliasEntries(entry.Models)
+		}
+	case "meta":
+		if entry := resolveMetaAPIKeyConfig(cfg, auth); entry != nil {
 			models = asModelAliasEntries(entry.Models)
 		}
 	case "xai":
@@ -8701,6 +8710,18 @@ func (m *Manager) markResult(
 					}
 					skipCooling := !hasFixedCooldown && m.cooldownSkippedForStatus(statusCode, ctx)
 					disableCooling := quotaCooldownDisabledForAuth(auth)
+					if auth.Provider == "meta" && statusCode == 404 && !hasFixedCooldown && !skipCooling && result.RetryAfter != nil && *result.RetryAfter > 0 {
+						hasFixedCooldown = true
+						fixedCooldown = fixedErrorCooldownMatch{scope: cooldownScopeModel, cooldown: *result.RetryAfter}
+					}
+					if statusCode == 429 && !hasFixedCooldown && !skipCooling && (auth.Provider == "meta" && metaSubscriptionLimited(result.Error.Message) || auth.Provider == "devin" && devinquota.DevinUsageQuotaExhaustionPeriod(result.Error.Message) != devinquota.DevinQuotaPeriodNone) {
+						fixedCooldown.scope = cooldownScopeAuth
+						fixedCooldown.cooldown, _ = nextQuotaCooldown(state.Quota.BackoffLevel, disableCooling)
+						if result.RetryAfter != nil {
+							fixedCooldown.cooldown = *result.RetryAfter
+						}
+						hasFixedCooldown = true
+					}
 					if hasFixedCooldown && fixedCooldown.scope == cooldownScopeAuth && !skipCooling {
 						applyAuthWideCooldown(auth, fixedCooldown.cooldown, now, disableCooling)
 					} else if !skipCooling {
@@ -9488,6 +9509,9 @@ func authMetadataString(auth *Auth, key string) string {
 }
 
 func authHasRefreshCredential(auth *Auth) bool {
+	if auth != nil && auth.Provider == "meta" {
+		return authMetadataString(auth, "dca_token") != "" || strings.HasPrefix(authAccessToken(auth), "dca:")
+	}
 	return authMetadataString(auth, "refresh_token") != "" || authMetadataString(auth, "refreshToken") != ""
 }
 
@@ -9499,7 +9523,7 @@ func deferUnauthorizedStreamResult(auth *Auth, err error) bool {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(auth.Provider)) {
-	case "antigravity", "copilot":
+	case "antigravity", "copilot", "meta":
 		return isUnauthorizedError(err) && authHasRefreshCredential(auth)
 	case "chatgpt-web":
 		return isChatGPTWebAuthenticationRecoveryError(err) && isNativeChatGPTWebCredentialAuth(auth) && auth.LifecycleRefreshable()
@@ -11872,7 +11896,7 @@ func (m *Manager) tryRefreshAfterUnauthorized(ctx context.Context, executor Prov
 		return auth, false, nil
 	}
 	switch provider {
-	case "antigravity", "xai", "copilot":
+	case "antigravity", "xai", "copilot", "meta":
 		if provider == "xai" && isAPIKeyAuth(auth) {
 			return auth, false, nil
 		}

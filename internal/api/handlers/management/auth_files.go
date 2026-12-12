@@ -712,6 +712,20 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 		"size":           int64(0),
 	}
 	applyProviderCredentialSummary(entry, auth)
+	if auth.Provider == "meta" {
+		for _, k := range []string{"subs_tier_name", "subs_tier_id", "is_subs_active", "dca_expired"} {
+			if v, ok := auth.Metadata[k]; ok {
+				entry[k] = v
+			}
+		}
+	}
+	if auth.Provider == "devin" {
+		for _, k := range []string{"user_name", "plan", "quota_signals"} {
+			if v, ok := auth.Metadata[k]; ok {
+				entry[k] = v
+			}
+		}
+	}
 	applyAuthCooldownStatus(entry, summarizeAuthCooldown(auth, now))
 	entry["proxy_route"] = h.authFileProxyRoute(auth, runtimeSummary)
 	if auth.ExecutionProvider() == "codex" {

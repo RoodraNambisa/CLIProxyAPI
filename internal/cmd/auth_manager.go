@@ -18,6 +18,8 @@ func newAuthManager() *sdkAuth.Manager {
 		sdkAuth.NewAntigravityAuthenticator(),
 		sdkAuth.NewGoogleUltraAuthenticator(),
 		sdkAuth.NewKimiAuthenticator(),
+		sdkAuth.NewMetaAuthenticator(),
+		sdkAuth.NewDevinAuthenticator(),
 		sdkAuth.NewXAIAuthenticator(),
 		sdkAuth.CopilotAuthenticator{},
 	)

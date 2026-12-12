@@ -544,6 +544,9 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 		changes = append(changes, fmt.Sprintf("images.chatgpt-web.poll-stall-seconds: %d -> %d", oldImageRuntime.PollStallSeconds, newImageRuntime.PollStallSeconds))
 	}
 
+	if !reflect.DeepEqual(oldCfg.MetaKey, newCfg.MetaKey) {
+		changes = append(changes, "meta-api-key: updated")
+	}
 	if !reflect.DeepEqual(oldCfg.XAIKey, newCfg.XAIKey) {
 		changes = append(changes, "xai-api-key: updated")
 	}

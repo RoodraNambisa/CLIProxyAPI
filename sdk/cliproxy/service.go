@@ -312,6 +312,8 @@ func newDefaultAuthManager() *sdkAuth.Manager {
 		sdkAuth.GetTokenStore(),
 		sdkAuth.NewCodexAuthenticator(),
 		sdkAuth.NewClaudeAuthenticator(),
+		sdkAuth.NewMetaAuthenticator(),
+		sdkAuth.NewDevinAuthenticator(),
 		sdkAuth.NewXAIAuthenticator(),
 		sdkAuth.CopilotAuthenticator{},
 	)
@@ -4719,8 +4721,13 @@ func (s *Service) ensureExecutorsForAuthWithMode(a *coreauth.Auth, forceReplace 
 			}
 		}
 		s.coreManager.RegisterExecutorIfTypeChanged(executor.NewCopilotExecutor(cfg))
+	case "devin":
+		registry.EnableDevinDiscovery()
+		s.coreManager.RegisterExecutor(executor.NewDevinExecutor(cfg))
 	case "kimi":
 		s.coreManager.RegisterExecutor(executor.NewKimiExecutor(cfg))
+	case "meta":
+		s.coreManager.RegisterExecutor(executor.NewMetaExecutor(cfg))
 	case "xai":
 		s.coreManager.RegisterExecutor(executor.NewXAIAutoExecutor(cfg))
 	default:
@@ -5791,8 +5798,31 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 		models = applyExcludedModels(models, excluded)
 	case "copilot":
 		models = applyExcludedModels(copilotAccountModels(a), excluded)
+	case "devin":
+		models = applyExcludedModels(registry.DevinPublicModels(), excluded)
 	case "kimi":
 		models = registry.GetKimiModels()
+		models = applyExcludedModels(models, excluded)
+	case "meta":
+		models = registry.GetMetaModels()
+		if authKind == "apikey" && s.cfg != nil {
+			entry := managedAPIConfig[config.MetaKey](s.cfg, a)
+			if entry == nil {
+				for i := range s.cfg.MetaKey {
+					k := &s.cfg.MetaKey[i]
+					if k.APIKey == a.Attributes["api_key"] && (k.BaseURL == a.Attributes["base_url"] || k.BaseURL == "") {
+						entry = k
+						break
+					}
+				}
+			}
+			if entry != nil {
+				if len(entry.Models) > 0 {
+					models = buildConfigModels(entry.Models, "meta", "meta")
+				}
+				excluded = entry.ExcludedModels
+			}
+		}
 		models = applyExcludedModels(models, excluded)
 	case "xai":
 		models = executorhelps.XAIMergedModelsForAuth(a, s.cfg)

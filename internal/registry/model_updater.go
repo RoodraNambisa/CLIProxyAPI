@@ -170,6 +170,7 @@ func detectChangedProviders(oldData, newData *staticModelsJSON) []string {
 		{"copilot", oldData.Copilot, newData.Copilot},
 		{"kimi", oldData.Kimi, newData.Kimi},
 		{"antigravity", oldData.Antigravity, newData.Antigravity},
+		{"meta", oldData.Meta, newData.Meta},
 		{"xai", oldData.XAI, newData.XAI},
 	}
 
@@ -300,6 +301,11 @@ func validateModelsCatalog(data *staticModelsJSON) error {
 	}
 	if len(data.Copilot) > 0 {
 		if err := validateModelSection("copilot", data.Copilot); err != nil {
+			return err
+		}
+	}
+	if len(data.Meta) > 0 {
+		if err := validateModelSection("meta", data.Meta); err != nil {
 			return err
 		}
 	}

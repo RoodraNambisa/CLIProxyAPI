@@ -55,6 +55,10 @@ func (c *Config) APICredentialRefs() []APICredentialRef {
 		v := &c.CodexKey[i]
 		out = append(out, APICredentialRef{"codex", i, -1, &v.APIManagement, v, nil, &v.Disabled})
 	}
+	for i := range c.MetaKey {
+		v := &c.MetaKey[i]
+		out = append(out, APICredentialRef{"meta", i, -1, &v.APIManagement, v, nil, &v.Disabled})
+	}
 	for i := range c.XAIKey {
 		v := &c.XAIKey[i]
 		out = append(out, APICredentialRef{"xai", i, -1, &v.APIManagement, v, nil, &v.Disabled})

@@ -755,6 +755,10 @@ func (h *Handler) persist(c *gin.Context) bool {
 // persistLocked saves the current in-memory config to disk.
 // It expects the caller to hold h.mu.
 func (h *Handler) persistLocked(c *gin.Context) bool {
+	if errMeta := h.cfg.ValidateMetaKeys(); errMeta != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errMeta.Error()})
+		return false
+	}
 	if errKeys := h.cfg.ValidateXAIKeys(); errKeys != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errKeys.Error()})
 		return false

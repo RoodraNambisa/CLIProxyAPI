@@ -102,6 +102,8 @@ func main() {
 	var googleUltraLogin bool
 	var kimiLogin bool
 	var copilotLogin bool
+	var devinLogin bool
+	var metaLogin bool
 	var xaiLogin bool
 	var vertexImport string
 	var vertexImportPrefix string
@@ -124,6 +126,8 @@ func main() {
 	flag.BoolVar(&googleUltraLogin, "google-ultra-login", false, "Login to Google AI Ultra using OAuth")
 	flag.BoolVar(&kimiLogin, "kimi-login", false, "Login to Kimi using OAuth")
 	flag.BoolVar(&copilotLogin, "copilot-login", false, "Login to GitHub Copilot using device OAuth")
+	flag.BoolVar(&devinLogin, "devin-login", false, "Login to Devin using OAuth")
+	flag.BoolVar(&metaLogin, "meta-login", false, "Login to Meta Muse using device OAuth")
 	flag.BoolVar(&xaiLogin, "xai-login", false, "Login to xAI using OAuth")
 	flag.StringVar(&configPath, "config", DefaultConfigPath, "Configure File Path")
 	flag.StringVar(&vertexImport, "vertex-import", "", "Import Vertex service account key JSON file")
@@ -539,6 +543,10 @@ func main() {
 		cmd.DoKimiLogin(cfg, options)
 	} else if copilotLogin {
 		cmd.DoCopilotLogin(cfg, options)
+	} else if devinLogin {
+		cmd.DoDevinLogin(cfg, options)
+	} else if metaLogin {
+		cmd.DoMetaLogin(cfg, options)
 	} else if xaiLogin {
 		cmd.DoXAILogin(cfg, options)
 	} else {
@@ -554,6 +562,7 @@ func main() {
 				log.Info("Local model mode: only explicitly configured catalog sources will refresh")
 			}
 			registry.StartModelsUpdater(context.Background())
+			registry.StartDevinModelsUpdater(context.Background())
 		}
 		if tuiMode {
 			if standalone {

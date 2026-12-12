@@ -17,6 +17,7 @@ var credentialYAMLTypes = map[string]reflect.Type{
 	"gemini-api-key":              reflect.TypeFor[GeminiKey](),
 	"interactions-api-key":        reflect.TypeFor[GeminiKey](),
 	"claude-api-key":              reflect.TypeFor[ClaudeKey](),
+	"meta-api-key":                reflect.TypeFor[MetaKey](),
 	"xai-api-key":                 reflect.TypeFor[XAIKey](),
 	"codex-api-key":               reflect.TypeFor[CodexKey](),
 	"vertex-api-key":              reflect.TypeFor[VertexCompatKey](),

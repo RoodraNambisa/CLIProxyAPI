@@ -12,6 +12,8 @@ func init() {
 	registerRefreshLead("claude", func() Authenticator { return NewClaudeAuthenticator() })
 	registerRefreshLead("antigravity", func() Authenticator { return NewAntigravityAuthenticator() })
 	registerRefreshLead("google-ultra", NewGoogleUltraAuthenticator)
+	// Devin sessions are permanent. Refresh profile and quota observations only.
+	cliproxyauth.RegisterRefreshLeadProvider("devin", func() *time.Duration { lead := time.Hour; return &lead })
 	registerRefreshLead("kimi", func() Authenticator { return NewKimiAuthenticator() })
 	registerRefreshLead("copilot", func() Authenticator { return CopilotAuthenticator{} })
 	registerRefreshLead("xai", func() Authenticator { return NewXAIAuthenticator() })
