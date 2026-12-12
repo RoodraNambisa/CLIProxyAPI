@@ -504,14 +504,21 @@ func (e *GeminiExecutor) consumeInteractionsStream(
 			return true
 		}
 		payload := geminiInteractionsSSEPayload(rawFrame)
-		if len(payload) == 0 && geminiInteractionsSSEDone(rawFrame) {
+		done := geminiInteractionsSSEDone(rawFrame)
+		if len(payload) == 0 && done {
 			payload = []byte("[DONE]")
 		}
-		if e.identifier == "google-ultra" {
+		ultra := e.identifier == "google-ultra"
+		var ultraEvent string
+		if ultra {
 			if protocolErr = checkGoogleUltraInteractionsStreamError(payload); protocolErr != nil {
 				return false
 			}
-			payload = normalizeUltraEvent(payload)
+			ultraEvent = googleUltraInteractionsEventType(payload)
+			if ultraEvent == "interaction.complete" || ultraEvent == "interaction.completed" {
+				terminalSeen = true
+				payload = normalizeUltraTerminal(payload)
+			}
 		}
 		if protocolErr = geminiInteractionsStreamProtocolError(payload); protocolErr != nil {
 			return false
@@ -519,8 +526,21 @@ func (e *GeminiExecutor) consumeInteractionsStream(
 		if detail, ok := helps.ParseInteractionsStreamUsage(payload); ok {
 			reporter.Observe(detail)
 		}
-		terminalSeen = terminalSeen || geminiInteractionsStreamTerminal(rawFrame, payload)
-		doneSeen = doneSeen || geminiInteractionsSSEDone(rawFrame)
+		if ultra {
+			// A transport sentinel cannot complete an Ultra interaction.
+			// Reject it before a translator can emit a successful response.
+			done = done || ultraEvent == "done"
+			if done && !terminalSeen {
+				protocolErr = helps.IncompleteStreamError(e.identifier)
+				return false
+			}
+			if ultraEvent == "finish" {
+				return true
+			}
+		} else {
+			terminalSeen = terminalSeen || geminiInteractionsStreamTerminal(rawFrame, payload)
+		}
+		doneSeen = doneSeen || done
 
 		if responseFormat == sdktranslator.FormatInteractions {
 			visibleFrame := append(bytes.TrimRight(rawFrame, "\r\n"), '\n', '\n')
@@ -583,7 +603,7 @@ func (e *GeminiExecutor) consumeInteractionsStream(
 		return
 	}
 	if !terminalSeen {
-		streamErr := helps.IncompleteStreamError("gemini-interactions")
+		streamErr := helps.IncompleteStreamError(e.Identifier())
 		helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
 		reporter.PublishFailure(ctx, streamErr)
 		_ = send(cliproxyexecutor.StreamChunk{Err: streamErr})

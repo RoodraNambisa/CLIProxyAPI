@@ -265,17 +265,18 @@ func googleUltraInteractionsEventType(payload []byte) string {
 	return eventType
 }
 
-func normalizeUltraEvent(payload []byte) []byte {
-	if googleUltraInteractionsEventType(payload) != "interaction.complete" {
-		return payload
+// Ultra uses two terminal spellings and may put the discriminator in type.
+// Shared protocol translators read event_type. The native frame stays intact.
+func normalizeUltraTerminal(payload []byte) []byte {
+	if gjson.GetBytes(payload, "type").String() == "interaction.complete" {
+		payload, _ = sjson.SetBytes(payload, "type", "interaction.completed")
 	}
-	for _, key := range []string{"type", "event_type"} {
-		if gjson.GetBytes(payload, key).String() == "interaction.complete" {
-			payload, _ = sjson.SetBytes(payload, key, "interaction.completed")
-		}
+	if gjson.GetBytes(payload, "event_type").String() != "interaction.completed" {
+		payload, _ = sjson.SetBytes(payload, "event_type", "interaction.completed")
 	}
 	return payload
 }
+
 func googleUltraStreamErrorHTTPStatus(code string) int {
 	switch strings.ToUpper(strings.TrimSpace(code)) {
 	case "UNAVAILABLE":

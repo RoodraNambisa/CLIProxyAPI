@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/googleultra"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 	"github.com/tidwall/gjson"
 )
@@ -100,5 +102,70 @@ func TestGoogleUltraNonstreamSSE(t *testing.T) {
 	}
 	if _, err := googleUltraInteractionResponse([]byte(`{"status":"failed"}`), nil); err == nil {
 		t.Fatal("accepted failed interaction")
+	}
+}
+
+func TestGoogleUltraRequiresInteractionTerminal(t *testing.T) {
+	const partial = "data: {\"event_type\":\"step.delta\",\"delta\":{\"type\":\"text\",\"text\":\"partial\"}}\n\n"
+	const done = "event: done\ndata: [DONE]\n\n"
+	const complete = "data: {\"event_type\":\"interaction.complete\",\"interaction\":{\"id\":\"result\",\"status\":\"completed\",\"usage\":{\"total_input_tokens\":5,\"total_output_tokens\":7,\"total_tokens\":12}}}\n\n"
+	for _, tc := range []struct {
+		name, tail string
+		valid      bool
+	}{
+		{"missing interaction", done, false},
+		{"generic finish", "data: {\"event_type\":\"finish\"}\n\n" + done, false},
+		{"json done", "data: {\"event_type\":\"done\"}\n\n", false},
+		{"failed interaction", strings.Replace(complete, "completed", "failed", 1) + done, false},
+		{"short terminal", complete + done, true},
+		{"finish before interaction", "data: {\"event_type\":\"finish\"}\n\n" + complete + done, true},
+		{"long terminal without done", strings.Replace(complete, "interaction.complete", "interaction.completed", 1), true},
+		{"type terminal", strings.Replace(complete, "event_type", "type", 1) + done, true},
+	} {
+		for _, format := range []translator.Format{translator.FormatInteractions, translator.FormatOpenAIResponse} {
+			t.Run(tc.name+"/"+format.String(), func(t *testing.T) {
+				cfg := &config.Config{GoogleUltra: config.GoogleUltraConfig{ClientID: "client", ClientSecret: "fixture", ClientVersion: "test/1"}}
+				e := NewGoogleUltraExecutor(cfg)
+				a := &auth.Auth{Provider: "google-ultra", ID: t.Name(), Metadata: map[string]any{"access_token": "fixture"}}
+				records := make(chan usage.Record, 2)
+				usage.RegisterPlugin(&streamTerminalUsagePlugin{authID: a.ID, records: records})
+				ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", autoCookieExecutorTransport(func(r *http.Request) (*http.Response, error) {
+					_ = r.Body.Close()
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(partial + tc.tail)), Request: r}, nil
+				}))
+				result, err := e.ExecuteStream(ctx, a, core.Request{Model: "gemini-4-neon", Payload: []byte("{\"model\":\"gemini-4-neon\",\"input\":\"sample\"}")}, core.Options{
+					SourceFormat: translator.FormatInteractions, ResponseFormat: format, Stream: true, Metadata: map[string]any{core.StreamTerminalMarkerMetadataKey: true},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var visible strings.Builder
+				markers := 0
+				for chunk := range result.Chunks {
+					if chunk.Err != nil {
+						err = chunk.Err
+					}
+					if core.IsSuccessfulStreamTerminalChunk(chunk) {
+						markers++
+					}
+					visible.Write(chunk.Payload)
+				}
+				if tc.valid {
+					if err != nil || markers != 1 || format == translator.FormatOpenAIResponse && !strings.Contains(visible.String(), "response.completed") {
+						t.Errorf("valid terminal lost: %v, markers %d: %s", err, markers, visible.String())
+					}
+				} else if err == nil || markers != 0 || strings.Contains(visible.String(), "[DONE]") || strings.Contains(visible.String(), "response.completed") || strings.Contains(visible.String(), "\"event_type\":\"done\"") {
+					t.Errorf("truncated stream signalled completion: %v, markers %d", err, markers)
+				}
+				select {
+				case record := <-records:
+					if record.Provider != "google-ultra" || record.Failed == tc.valid || tc.valid && record.Detail.TotalTokens != 12 {
+						t.Errorf("usage: provider %q, failed %t, total %d", record.Provider, record.Failed, record.Detail.TotalTokens)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("missing usage")
+				}
+			})
+		}
 	}
 }
