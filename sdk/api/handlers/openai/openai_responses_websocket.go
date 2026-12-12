@@ -69,7 +69,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	defer stopCloseOnCancel()
 	incoming, readerDone := readResponsesWebsocketRequests(readCtx, stopReading, conn)
 	defer func() { stopReading(context.Canceled); _ = writer.Close(); <-readerDone }()
-	socket := &responsesSocket{input: incoming, access: h.WebsocketAccess}
+	socket := &responsesSocket{input: incoming, access: h.WebsocketAccess, live: h.BaseAPIHandler}
 	if cfg := h.ConfigSnapshot(); cfg != nil {
 		socket.steering = cfg.CodexResponseSteering
 	}

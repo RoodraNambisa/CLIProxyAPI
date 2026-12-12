@@ -12,6 +12,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -25,6 +26,7 @@ type responsesSocket struct {
 	pendingBytes                    int
 	steering                        bool
 	access                          *access.Manager
+	live                            *handlers.BaseAPIHandler
 	turn                            *core.WebsocketTurn
 	bound                           core.WebsocketBinding
 	scope, model, activeID, waiting string
@@ -159,6 +161,11 @@ func (s *responsesSocket) handle(c *gin.Context, h *OpenAIResponsesAPIHandler, w
 	}
 	var ids core.CorrelationIDs
 	if kind == "response.steer" {
+		// The forwarding handler is frozen for the current response. A new
+		// control must also be allowed by the current server configuration.
+		if cfg := s.live.ConfigSnapshot(); cfg == nil || !cfg.CodexResponseSteering {
+			return reject(http.StatusForbidden, errors.New("response steering is disabled; reconnect"))
+		}
 		ids = h.AuthManager.WebsocketSteerUsageIDs(ctx, raw)
 	}
 	err = s.turn.SubmitWithUsage(raw, func(binding core.WebsocketBinding, steer bool) error {

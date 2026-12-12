@@ -50,6 +50,7 @@ type steeringFixture struct {
 	t                *testing.T
 	client, upstream *websocket.Conn
 	manager          *auth.Manager
+	handler          *OpenAIResponsesAPIHandler
 	index            string
 	access           *turnAccess
 	connections      atomic.Int32
@@ -68,6 +69,15 @@ func newSteeringUsageFixture(t *testing.T, enabled bool, limit int, mode, initia
 	return newSteeringCombinedFixture(t, enabled, limit, "", mode, initial)
 }
 
+func steeringConfig(enabled bool, limit int) *config.Config {
+	cfg := &config.Config{Codex: config.CodexConfig{ResponseSteering: enabled, StreamBootstrapBuffering: enabled}}
+	cfg.Routing.PerAuthConcurrency = 1
+	cfg.Routing.PerAuthRequestLimit = limit
+	cfg.Routing.PerAuthRequestWindowMinutes = 60
+	cfg.SDKConfig.CodexResponseSteering = enabled
+	return cfg
+}
+
 func newSteeringCombinedFixture(t *testing.T, enabled bool, limit int, imagePolicy, mode, initial string) *steeringFixture {
 	f := &steeringFixture{t: t, access: &turnAccess{}}
 	peers := make(chan *websocket.Conn, 4)
@@ -82,13 +92,9 @@ func newSteeringCombinedFixture(t *testing.T, enabled bool, limit int, imagePoli
 		peers <- conn
 	}))
 	t.Cleanup(upstream.Close)
-	cfg := &config.Config{Codex: config.CodexConfig{ResponseSteering: enabled, StreamBootstrapBuffering: enabled}}
+	cfg := steeringConfig(enabled, limit)
 	cfg.UsageStatisticsEnabled = mode != ""
 	cfg.UsageCorrelationIDMode = mode
-	cfg.Routing.PerAuthConcurrency = 1
-	cfg.Routing.PerAuthRequestLimit = limit
-	cfg.Routing.PerAuthRequestWindowMinutes = 60
-	cfg.SDKConfig.CodexResponseSteering = enabled
 	f.manager = auth.NewManager(nil, &auth.FillFirstSelector{}, nil)
 	f.manager.SetConfig(cfg)
 	f.manager.RegisterExecutor(executor.NewCodexAutoExecutor(cfg))
@@ -107,6 +113,7 @@ func newSteeringCombinedFixture(t *testing.T, enabled bool, limit int, imagePoli
 	f.stats = &socketUsage{id: id, events: make(chan usage.Record, 10)}
 	usage.RegisterPlugin(f.stats)
 	handler := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&cfg.SDKConfig, f.manager))
+	f.handler = handler
 	handler.WebsocketAccess = access.NewManager()
 	handler.WebsocketAccess.SetProviders([]access.Provider{f.access})
 	router := gin.New()
@@ -449,6 +456,34 @@ func TestCodexSteeringRetiredCredentialCannotReceiveControl(t *testing.T) {
 	}
 	_ = f.client.Close()
 	f.checkTraffic(0, 1)
+}
+
+func TestCodexSteeringDisabledDuringActiveResponse(t *testing.T) {
+	for _, stage := range []string{"handler", "manager", "both"} {
+		t.Run(stage, func(t *testing.T) {
+			f := newSteeringFixture(t, true, 4)
+			cfg := steeringConfig(false, 4)
+			if stage != "manager" {
+				f.handler.UpdateClients(&cfg.SDKConfig)
+			}
+			if stage != "handler" {
+				f.manager.SetConfig(cfg)
+				f.manager.RegisterExecutor(executor.NewCodexAutoExecutor(cfg))
+			}
+			f.send(f.client, `{"type":"response.steer","event_id":"blocked","previous_response_id":"r1","input":"more"}`)
+			// Interrupt is a barrier on the same socket and must still work.
+			f.control(`{"type":"response.interrupt","response_id":"r1"}`)
+			if msg := f.read(f.client, "error"); gjson.Get(msg, "event_id").Str != "blocked" || gjson.Get(msg, "status").Int() != 403 {
+				t.Fatal(msg)
+			}
+			f.checkTraffic(1, 1)
+			f.forward(`{"type":"response.cancelled","response":{"id":"r1","status":"cancelled"}}`)
+			f.checkTraffic(0, 1)
+			if f.connections.Load() != 1 {
+				t.Fatal("rejected steer opened another upstream socket")
+			}
+		})
+	}
 }
 
 func TestCodexSteeringCredentialImagePolicy(t *testing.T) {
