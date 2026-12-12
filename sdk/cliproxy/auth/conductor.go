@@ -278,6 +278,7 @@ type Result struct {
 }
 
 type executionResult struct {
+	observedUnauthorizedRetry time.Time
 	Result
 	authInstanceID          string
 	additionalSuccessModels []string
@@ -292,6 +293,11 @@ func resultForAuth(auth *Auth, provider, model string, success bool) executionRe
 	if auth != nil {
 		result.AuthID = auth.ID
 		result.authInstanceID = auth.instanceID
+		if success && len(auth.ModelStates) > 0 {
+			if state := auth.ModelStates[canonicalModelKey(model)]; state != nil && state.LastError != nil && state.LastError.HTTPStatus == http.StatusUnauthorized {
+				result.observedUnauthorizedRetry = state.NextRetryAfter
+			}
+		}
 	}
 	return result
 }
@@ -8366,6 +8372,7 @@ func (m *Manager) markExecutionResult(ctx context.Context, result executionResul
 		result.imageSuccessModels,
 		result.quotaProjectionOnly,
 		result.availabilityNeutral,
+		result.observedUnauthorizedRetry,
 	)
 	if len(requestOptions) > 0 {
 		if guard := requestRebindGuard(requestOptions[0]); guard != nil {
@@ -8387,6 +8394,7 @@ func (m *Manager) markResult(
 	imageSuccessModels []string,
 	quotaProjectionOnly bool,
 	availabilityNeutral bool,
+	observedUnauthorizedRetry ...time.Time,
 ) {
 	if result.AuthID == "" {
 		return
@@ -8552,10 +8560,10 @@ func (m *Manager) markResult(
 			beforeDynamicModelResult = auth.Clone()
 		}
 
-		if !result.Success && isInvalidGrantResultError(result.Error) {
-			disableAuthForInvalidGrant(auth, result.Error, now)
-		} else if auth.Disabled || auth.Status == StatusDisabled {
+		if auth.Disabled || auth.Status == StatusDisabled {
 			// Preserve an explicit disabled state against late in-flight results.
+		} else if !result.Success && isInvalidGrantResultError(result.Error) {
+			disableAuthForInvalidGrant(auth, result.Error, now)
 		} else if !result.Success && (availabilityNeutral || isCredentialNeutralFailure(result.Error)) {
 			// Request faults and connection lifecycles do not change credential availability.
 		} else if !result.Success && modelKey != "" && resultStatusCode == http.StatusTooManyRequests && !hasDynamicFixedCooldown && !uploadLimited && !chatGPTWebImageQuotaResult && !chatGPTWebImage429Result && !staleDynamicModelResult && m.requestCooldownRules(ctx).authQuota(auth, result.Error) {
@@ -8569,7 +8577,7 @@ func (m *Manager) markResult(
 		} else if result.Success {
 			if modelKey != "" {
 				state := ensureModelState(auth, result.Model)
-				if !chatGPTWebImageQuotaOwnedModelStateForModels(auth, result.Model, state, registeredImageModels) {
+				if !preserveInFlightCooldown(state, authInstanceID, now, observedUnauthorizedRetry...) && !chatGPTWebImageQuotaOwnedModelStateForModels(auth, result.Model, state, registeredImageModels) {
 					resetModelState(state, now)
 					shouldResumeModel = true
 					clearModelQuota = true
@@ -8584,7 +8592,7 @@ func (m *Manager) markResult(
 						continue
 					}
 					state := ensureModelState(auth, additionalModel)
-					if !chatGPTWebImageQuotaOwnedModelStateForModels(auth, additionalModel, state, registeredImageModels) {
+					if !preserveInFlightCooldown(state, authInstanceID, now) && !chatGPTWebImageQuotaOwnedModelStateForModels(auth, additionalModel, state, registeredImageModels) {
 						resetModelState(state, now)
 						additionalSuccessModelsApplied = append(additionalSuccessModelsApplied, additionalModel)
 					}
@@ -8598,7 +8606,7 @@ func (m *Manager) markResult(
 					auth.Status = StatusActive
 				}
 				auth.UpdatedAt = now
-			} else {
+			} else if authInstanceID == "" || !hasActiveAuthWideCooldown(auth, now) {
 				clearAuthStateOnSuccess(auth, now)
 			}
 		} else {
@@ -9445,7 +9453,7 @@ func deferUnauthorizedStreamResult(auth *Auth, err error) bool {
 }
 
 func clearUnauthorizedRefreshState(auth *Auth, now time.Time, requestUnauthorized bool) []string {
-	if auth == nil {
+	if auth == nil || auth.Disabled || auth.Status == StatusDisabled {
 		return nil
 	}
 	unauthorized := auth.LastError != nil &&
@@ -9467,7 +9475,7 @@ func clearUnauthorizedRefreshState(auth *Auth, now time.Time, requestUnauthorize
 	}
 	resumed := make([]string, 0)
 	for model, state := range auth.ModelStates {
-		if state == nil || state.LastError == nil {
+		if state == nil || state.Status == StatusDisabled || state.LastError == nil {
 			continue
 		}
 		if state.LastError.StatusCode() != http.StatusUnauthorized && !strings.EqualFold(state.LastError.Code, "unauthorized") {
@@ -13157,6 +13165,13 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if expected != nil && !pendingUntil.IsZero() {
+		defer func() {
+			if ctx.Err() != nil {
+				m.clearRefreshPendingJob(authRefreshJob{authID: id, expected: expected, pendingUntil: pendingUntil})
+			}
+		}()
+	}
 	var (
 		auth                *Auth
 		lockedCtx           context.Context
@@ -13195,7 +13210,7 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 	if expected != nil && auth != expected {
 		clearedPending = clearRefreshPendingMarker(auth, pendingUntil)
 		auth = nil
-	} else if auth != nil && m.authExecutionBlockedLocked(ctx, auth) {
+	} else if auth != nil && (auth.Disabled || auth.Status == StatusDisabled || m.authExecutionBlockedLocked(ctx, auth)) {
 		if expected != nil && auth == expected {
 			clearedPending = clearRefreshPendingMarker(auth, pendingUntil)
 		}
@@ -13710,6 +13725,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	}
 	m.mu.Unlock()
 
+	m.syncCooldownStatus(id)
 	if isAPIKeyAuth(current) || isAPIKeyAuth(updatedClone) {
 		m.rebuildAPIKeyModelAliasFromRuntimeConfig()
 	}
@@ -13745,7 +13761,7 @@ func carryForwardConcurrentRefreshRuntimeState(baseline, current, next *Auth) {
 	if baseline == nil || current == nil || next == nil {
 		return
 	}
-	if baseline.Disabled == current.Disabled && baseline.Status == current.Status &&
+	if !refreshMustKeepAvailability(current, time.Now()) && baseline.Disabled == current.Disabled && baseline.Status == current.Status &&
 		baseline.StatusMessage == current.StatusMessage &&
 		baseline.Unavailable == current.Unavailable &&
 		reflect.DeepEqual(baseline.LastError, current.LastError) &&
