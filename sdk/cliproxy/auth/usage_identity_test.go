@@ -62,3 +62,20 @@ func BenchmarkUsageIdentityDisabled(b *testing.B) {
 		manager.withUsageIdentity(b.Context(), req, core.Options{})
 	}
 }
+
+func TestUsageIdentityDoesNotLeakFromReusedContext(t *testing.T) {
+	manager := NewManager(nil, nil, nil)
+	previous := usage.CorrelationIDs{SessionID: "child", ParentSessionID: "root", ClientRequestID: "client"}
+	ctx := usage.WithCorrelation(t.Context(), previous)
+	for _, mode := range []string{"off", "masked", "raw"} {
+		manager.SetConfig(&config.Config{UsageStatisticsEnabled: true, UsageCorrelationIDMode: mode})
+		req := core.Request{}
+		if mode == "off" {
+			req.Payload = []byte(`{"session_id":"ignored"}`)
+		}
+		current := manager.withUsageIdentity(ctx, req, core.Options{})
+		if usage.CorrelationFromContext(current) != (usage.CorrelationIDs{}) || usage.CorrelationFromContext(ctx) != previous {
+			t.Fatalf("invalid correlation isolation for %s", mode)
+		}
+	}
+}

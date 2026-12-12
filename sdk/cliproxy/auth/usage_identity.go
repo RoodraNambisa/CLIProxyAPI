@@ -28,7 +28,7 @@ func (m *Manager) withUsageMetadata(ctx context.Context, req core.Request, opts 
 func (m *Manager) withUsageIdentity(ctx context.Context, req core.Request, opts core.Options) context.Context {
 	cfg := m.currentConfig()
 	if cfg != nil && (!cfg.UsageStatisticsEnabled || cfg.UsageCorrelationIDMode == "off") {
-		return ctx
+		return usage.WithCorrelation(ctx, usage.CorrelationIDs{})
 	}
 	headers := opts.Headers
 	if headers == nil {
@@ -43,7 +43,7 @@ func (m *Manager) withUsageIdentity(ctx context.Context, req core.Request, opts 
 	identity, request := session.ExtractUsageIdentity(headers, payload)
 	ids := usage.CorrelationIDs{SessionID: identity.SessionID, ParentSessionID: identity.ParentSessionID, ClientRequestID: request}
 	if ids == (usage.CorrelationIDs{}) {
-		return ctx
+		return usage.WithCorrelation(ctx, ids)
 	}
 	if cfg == nil || cfg.UsageCorrelationIDMode != "raw" {
 		scope := util.AuthenticatedSessionScope(ctx)

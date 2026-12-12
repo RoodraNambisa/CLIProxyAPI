@@ -13,6 +13,11 @@ type CorrelationIDs struct {
 type correlationKey struct{}
 
 func WithCorrelation(ctx context.Context, ids CorrelationIDs) context.Context {
+	// A new request may reuse its caller's context. Hide any previous IDs even
+	// when collection is off, without allocating for an already empty context.
+	if ids == (CorrelationIDs{}) && CorrelationFromContext(ctx) == ids {
+		return ctx
+	}
 	return context.WithValue(ctx, correlationKey{}, ids)
 }
 

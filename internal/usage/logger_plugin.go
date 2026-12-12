@@ -1668,6 +1668,9 @@ func dedupKey(apiName, modelName string, detail RequestDetail) string {
 		tokens.CacheCreationTokens,
 		tokens.TotalTokens,
 	)
+	if detail.CorrelationIDs != (coreusage.CorrelationIDs{}) {
+		key += fmt.Sprintf("|client|%q|%q|%q", detail.SessionID, detail.ParentSessionID, detail.ClientRequestID)
+	}
 	if detail.ImageAggregation.Role != "" {
 		key += fmt.Sprintf("|%s|%s|%d|%d", detail.ImageAggregation.Role, detail.ImageAggregation.BatchID, detail.ImageAggregation.ImageIndex, detail.ImageAggregation.AttemptIndex)
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"testing"
+	"time"
 
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
@@ -56,5 +57,28 @@ func TestUsageExecutionDetailRoundTrip(t *testing.T) {
 	}
 	if legacy.CorrelationIDs != (core.CorrelationIDs{}) || legacy.RequestID != "legacy" {
 		t.Fatal("legacy log ID was reinterpreted")
+	}
+}
+
+func TestUsageImportDistinguishesConcurrentClientRequests(t *testing.T) {
+	stats := NewRequestStatistics()
+	now := time.Now().UTC()
+	ids := []core.CorrelationIDs{
+		{},
+		{SessionID: "s", ParentSessionID: "p", ClientRequestID: "r"},
+		{SessionID: "s", ParentSessionID: "p", ClientRequestID: "r2"},
+		{SessionID: "s", ParentSessionID: "p2", ClientRequestID: "r"},
+		{SessionID: "s2", ParentSessionID: "p", ClientRequestID: "r"},
+	}
+	for _, id := range ids {
+		stats.Record(t.Context(), core.Record{APIKey: "fixture", Model: "alias", RequestedAt: now, CorrelationIDs: id, Detail: core.Detail{TotalTokens: 1}})
+	}
+	snapshot := stats.Snapshot()
+	restored := NewRequestStatistics()
+	if got := restored.MergeSnapshot(snapshot); got.Added != int64(len(ids)) || got.Skipped != 0 {
+		t.Fatalf("independent requests merged: %+v", got)
+	}
+	if got := restored.MergeSnapshot(snapshot); got.Added != 0 || got.Skipped != int64(len(ids)) {
+		t.Fatalf("repeated import double-counted requests: %+v", got)
 	}
 }
