@@ -2,6 +2,7 @@ package cliproxy
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -66,5 +67,74 @@ func TestOAuthCredentialAliasPatchHotReload(t *testing.T) {
 	data, err = os.ReadFile(filepath.Join(dir, id))
 	if err != nil || gjson.GetBytes(data, "model_aliases").Exists() {
 		t.Fatalf("clear failed: %v", err)
+	}
+}
+
+func TestOAuthChannelCredentialAliasAndWindow(t *testing.T) {
+	for _, provider := range []string{"devin", "meta", "copilot", "google-ultra"} {
+		t.Run(provider, func(t *testing.T) {
+			id := provider + "-alias-test.json"
+			cfg := &config.Config{AuthDir: t.TempDir()}
+			if provider == "google-ultra" {
+				cfg.GoogleUltra = config.GoogleUltraConfig{ClientID: "id", ClientSecret: "fixture", ClientVersion: "fixture/1"}
+			}
+			store := sdkauth.NewFileTokenStore()
+			store.SetBaseDir(cfg.AuthDir)
+			m := coreauth.NewManager(store, nil, nil)
+			m.SetConfig(cfg)
+			s := &Service{cfg: cfg, coreManager: m}
+			m.AddHook(authMaintenanceHook{service: s})
+			cleanupRegisteredModels(t, id)
+			a := &coreauth.Auth{ID: id, FileName: id, Provider: provider, Status: coreauth.StatusActive, Attributes: map[string]string{}, Metadata: map[string]any{"type": provider, "access_token": "fixture"}}
+			switch provider {
+			case "devin", "meta":
+				a.Attributes["auth_kind"], a.Attributes["api_key"] = "oauth", "fixture"
+				a.Metadata["auth_kind"], a.Metadata["api_key"] = "oauth", "fixture"
+				if provider == "devin" {
+					a.Metadata["session_token"] = "fixture"
+				} else {
+					a.Metadata["dca_token"] = "fixture"
+				}
+			case "copilot":
+				a.Metadata["base_url"] = "https://api.githubcopilot.com"
+			}
+			installed, err := m.Register(t.Context(), a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.registerModelsForAuth(installed)
+			models := registry.GetGlobalRegistry().GetModelsForClient(id)
+			if len(models) == 0 {
+				t.Fatal("no local catalog")
+			}
+			source := models[0].ID
+			h := management.NewHandlerWithoutConfigFilePath(cfg, m)
+			defer func() { _ = h.Shutdown(context.Background()) }()
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest("PATCH", "/v0/management/auth-files/fields", strings.NewReader(fmt.Sprintf(`{"names":[%q],"fields":{"model_aliases":[{"name":%q,"alias":"review-public","fork":true}]}}`, id, source)))
+			h.PatchAuthFileFields(c)
+			if w.Code != 200 || gjson.GetBytes(w.Body.Bytes(), "updated").Int() != 1 {
+				t.Fatalf("PATCH %d %s", w.Code, w.Body)
+			}
+			if requireRegisteredModel(t, id, "review-public").UpstreamID != source {
+				t.Fatal("wrong alias source")
+			}
+			next, err := config.Clone(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next.OAuthSettings = map[string][]config.OAuthModelSetting{provider: {{Name: source, Alias: "review-public", MaxContextLength: 32768}}}
+			if _, err = s.ApplyRuntimeConfig(t.Context(), next); err != nil {
+				t.Fatal(err)
+			}
+			if requireRegisteredModel(t, id, "review-public").MaxContextLength != 32768 {
+				t.Fatal("window not refreshed")
+			}
+			data, err := os.ReadFile(filepath.Join(cfg.AuthDir, id))
+			if err != nil || gjson.GetBytes(data, "model_aliases.0.name").Str != source {
+				t.Fatal("mapping not saved")
+			}
+		})
 	}
 }
