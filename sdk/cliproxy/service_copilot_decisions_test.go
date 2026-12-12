@@ -59,6 +59,7 @@ func TestCopilotDecisionsHTTP(t *testing.T) {
 	}
 	calls := make(map[string]int)
 	chatCalls := 0
+	embeddedLimit := false
 	limited := false
 	failNext := false
 	m.SetRoundTripperProvider(copilotAccountTransport(func(a *coreauth.Auth) http.RoundTripper {
@@ -85,6 +86,9 @@ func TestCopilotDecisionsHTTP(t *testing.T) {
 			}
 			if in := wire.Get("input"); in.String() != "urgent ticket" && in.Get("0.content").String() != "urgent ticket" {
 				t.Fatalf("lost input: %s", raw)
+			}
+			if embeddedLimit {
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Retry-After": {"71"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"code":"rate_limit_exceeded","message":"private-limit"}}`)), Request: req}, nil
 			}
 			status, body := http.StatusOK, response
 			if failNext {
@@ -222,6 +226,19 @@ func TestCopilotDecisionsHTTP(t *testing.T) {
 			if got := request(alias, `"urgent ticket"`); got.Code != 200 || calls[id] != before {
 				t.Fatalf("after A revocation: %d %v", got.Code, calls)
 			}
+			// Only B can serve this alias now. A protocol error inside HTTP
+			// 200 must set the client hint and cool down the correct account.
+			eligibleCalls := calls["B"]
+			embeddedLimit = true
+			got := request(alias, `"urgent ticket"`)
+			embeddedLimit = false
+			if got.Code != 429 || got.Header().Get("Retry-After") != "71" || strings.Contains(got.Body.String(), "private-limit") {
+				t.Fatalf("embedded Decisions rate limit: %d %v %s", got.Code, got.Header(), got.Body)
+			}
+			if retry := request(alias, `"urgent ticket"`); retry.Code != 429 || calls["B"] != eligibleCalls+1 || calls["A"] != before {
+				t.Fatalf("expected scoped cooldown: %d %v", retry.Code, calls)
+			}
+			m.MarkResult(t.Context(), coreauth.Result{AuthID: "B", Provider: "copilot", Model: "copilot/" + native, Success: true})
 			limited = true
 			for range 2 {
 				if got := request(alias, `"urgent ticket"`); got.Code != 429 {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot/jsondoc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 	"github.com/tidwall/gjson"
 )
 
@@ -29,6 +30,16 @@ func copilotDiagnostic(text string) string {
 	}
 	chars := []rune(text)
 	return string(chars[:min(len(chars), 300)])
+}
+
+// ObserveCopilotFailure retains earlier usage if the error event has no counters.
+func (b *StreamUsageBuffer) ObserveCopilotFailure(format translator.Format, data []byte) {
+	if format == translator.FormatClaude {
+		b.ObserveCopilotClaude(data)
+		return
+	}
+	// The same parser accepts bare JSON and nested response.usage.
+	b.Observe(ParseOpenAIStreamUsage(data))
 }
 
 func (b *StreamUsageBuffer) ObserveCopilotClaude(line []byte) {

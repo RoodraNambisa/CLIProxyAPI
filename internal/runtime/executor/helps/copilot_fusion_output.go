@@ -108,6 +108,7 @@ func ReadFusionOutput(ctx context.Context, body io.Reader, format translator.For
 			return result, fmt.Errorf("copilot: invalid Fusion phase event")
 		}
 		if err := check(data); err != nil {
+			result.Usage.ObserveCopilotFailure(format, data)
 			return result, err
 		}
 		root := gjson.ParseBytes(data)

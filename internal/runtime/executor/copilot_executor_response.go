@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot/jsondoc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
@@ -12,6 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	coreusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 	"github.com/tidwall/gjson"
 )
@@ -63,7 +65,8 @@ func (e *CopilotExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, 
 		helps.RecordAPIResponseError(ctx, e.cfg, errInvalid)
 		return cliproxyexecutor.Response{}, errInvalid
 	}
-	if failure := copilotResponseError(body); failure != nil {
+	if failure := copilotResponseError(body, resp.Header); failure != nil {
+		publishCopilotPhase(ctx, prepared.route.Format, false, helps.FusionOutput{Body: body}, reporter, failure)
 		helps.RecordAPIResponseError(ctx, e.cfg, failure)
 		return cliproxyexecutor.Response{}, failure
 	}
@@ -138,6 +141,7 @@ func (e *CopilotExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, 
 }
 
 func (e *CopilotExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
+	ctx = coreusage.WithStreamDefault(ctx, true)
 	prepared, err := e.prepare(ctx, auth, req, opts, true, false)
 	if err != nil {
 		return nil, err
@@ -160,7 +164,7 @@ func (e *CopilotExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.
 	}
 	defer reporter.TrackFailure(ctx, &err)
 	out := make(chan cliproxyexecutor.StreamChunk)
-	go e.copilotStream(ctx, req, opts, prepared, resp.Body, reporter, out)
+	go e.copilotStream(ctx, req, opts, prepared, resp, reporter, out)
 	if finish != nil {
 		// Tool continuations already buffer the selected upstream phase. Finish
 		// capturing its public frames before the first client can disconnect.
@@ -195,10 +199,10 @@ func (e *CopilotExecutor) copilotUsageReporter(ctx context.Context, auth *clipro
 	return helps.NewExecutorUsageReporter(ctx, e, model, auth)
 }
 
-func (e *CopilotExecutor) copilotStream(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, prepared copilotPreparedRequest, body io.ReadCloser, reporter *helps.UsageReporter, out chan<- cliproxyexecutor.StreamChunk) {
+func (e *CopilotExecutor) copilotStream(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, prepared copilotPreparedRequest, resp *http.Response, reporter *helps.UsageReporter, out chan<- cliproxyexecutor.StreamChunk) {
 	defer close(out)
-	defer closeCopilotResponse(body)
-	scanner := helps.NewCopilotScanner(body, 16<<20)
+	defer closeCopilotResponse(resp.Body)
+	scanner := helps.NewCopilotScanner(resp.Body, 16<<20)
 	from, to := prepared.route.Format, cliproxyexecutor.ResponseFormatOrSource(opts)
 	nativeSSE := from == to && from != sdktranslator.FormatOpenAI
 	var customTools helps.CopilotChatCustomTools
@@ -225,8 +229,8 @@ func (e *CopilotExecutor) copilotStream(ctx context.Context, req cliproxyexecuto
 	}
 	fail := func(err error) {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
-		usage.Publish(ctx, reporter)
-		reporter.PublishFailure(ctx, err)
+		detail, _ := usage.Detail()
+		reporter.PublishFailureWithUsage(ctx, detail, err)
 		forward(cliproxyexecutor.StreamChunk{Err: err})
 	}
 	emit := func(chunk cliproxyexecutor.StreamChunk) bool {
@@ -270,8 +274,8 @@ func (e *CopilotExecutor) copilotStream(ctx context.Context, req cliproxyexecuto
 	var terminal, terminalDelivered, chatFinished bool
 	defer func() {
 		if errCtx := ctx.Err(); errCtx != nil && !terminalDelivered {
-			usage.Publish(ctx, reporter)
-			reporter.PublishFailure(ctx, errCtx)
+			detail, _ := usage.Detail()
+			reporter.PublishFailureWithUsage(ctx, detail, errCtx)
 		}
 	}()
 	for scanner.Scan() {
@@ -291,7 +295,8 @@ func (e *CopilotExecutor) copilotStream(ctx context.Context, req cliproxyexecuto
 			return
 		}
 		if !done {
-			if errEvent := copilotResponseError(data); errEvent != nil {
+			if errEvent := copilotResponseError(data, resp.Header); errEvent != nil {
+				usage.ObserveCopilotFailure(from, data)
 				fail(errEvent)
 				return
 			}
@@ -428,23 +433,34 @@ func (e *CopilotExecutor) copilotStream(ctx context.Context, req cliproxyexecuto
 	reporter.EnsurePublished(ctx)
 }
 
-func copilotResponseError(body []byte) error {
+func copilotResponseError(body []byte, headers http.Header) error {
 	root := gjson.ParseBytes(body)
-	var code string
 	failure := root.Get("error")
 	if !failure.Exists() || failure.Type == gjson.Null {
 		failure = root.Get("response.error")
 	}
 	typ := root.Get("type").String()
-	if (!failure.Exists() || failure.Type == gjson.Null) && typ != "error" && typ != "response.failed" && root.Get("status").String() != "failed" {
+	if (!failure.Exists() || failure.Type == gjson.Null) && typ != "error" && typ != "response.failed" && root.Get("status").String() != "failed" && root.Get("response.status").String() != "failed" {
 		return nil
 	}
-	code = failure.Get("code").String()
+	// Both Decisions and inference can report a failed request inside HTTP 200.
+	// Keep the status and retry hint, without echoing the private upstream payload.
+	status := helps.CodexTerminalHTTPStatus(body)
+	code := failure.Get("code").String()
 	if code == "" {
 		code = root.Get("code").String()
 	}
-	if code == "rate_limit_exceeded" || failure.Get("type").String() == "rate_limit_error" {
-		return statusErr{code: http.StatusTooManyRequests, msg: "copilot: upstream rate limit"}
+	if status == 0 {
+		switch {
+		case code == "rate_limit_exceeded", code == "insufficient_quota", code == "usage_limit_reached", failure.Get("type").String() == "rate_limit_error":
+			status = http.StatusTooManyRequests
+		default:
+			status = http.StatusBadGateway
+		}
 	}
-	return statusErr{code: http.StatusBadGateway, msg: "copilot: upstream reported a generation error"}
+	message := "copilot: upstream reported a generation error"
+	if status == http.StatusTooManyRequests {
+		message = "copilot: upstream rate limit"
+	}
+	return statusErr{code: status, msg: message, retryAfter: helps.CodexRetryAfter(status, helps.ClassifyCodexLimit(body), body, time.Now(), headers)}
 }

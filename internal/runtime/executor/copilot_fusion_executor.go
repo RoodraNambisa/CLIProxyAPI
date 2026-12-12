@@ -60,7 +60,7 @@ func (e *CopilotExecutor) sendFusionPhase(ctx context.Context, auth *cliproxyaut
 		if continuation && prepared.auto.RepeatsAnsweredTool(prepared.route.Format, gjson.ParseBytes(data)) {
 			return errCopilotRepeatedTool
 		}
-		return copilotResponseError(data)
+		return copilotResponseError(data, resp.Header)
 	}
 	output, err := helps.ReadFusionOutput(ctx, resp.Body, prepared.route.Format, stream, check)
 	if err != nil {
@@ -232,7 +232,7 @@ func (e *CopilotExecutor) reviewFusion(ctx context.Context, auth *cliproxyauth.A
 		return "", err
 	}
 	defer closeCopilotResponse(res.Body)
-	output, err := helps.ReadFusionOutput(ctx, res.Body, prepared.route.Format, false, copilotResponseError)
+	output, err := helps.ReadFusionOutput(ctx, res.Body, prepared.route.Format, false, func(data []byte) error { return copilotResponseError(data, res.Header) })
 	publishCopilotPhase(ctx, prepared.route.Format, false, output, reporter, err)
 	if err != nil {
 		return "", err
@@ -245,21 +245,24 @@ func (e *CopilotExecutor) reviewFusion(ctx context.Context, auth *cliproxyauth.A
 
 func publishCopilotPhase(ctx context.Context, format translator.Format, stream bool, output helps.FusionOutput, reporter *helps.UsageReporter, err error) {
 	if stream {
-		output.Usage.Publish(ctx, reporter)
 		if err != nil {
-			reporter.PublishFailure(ctx, err)
+			detail, _ := output.Usage.Detail()
+			reporter.PublishFailureWithUsage(ctx, detail, err)
 		} else {
+			output.Usage.Publish(ctx, reporter)
 			reporter.EnsurePublished(ctx)
 		}
 		return
 	}
-	detail := helps.ParseOpenAIUsage(output.Body)
-	if format == translator.FormatClaude {
-		detail = helps.ParseClaudeUsage(output.Body)
-	}
 	if err != nil {
+		output.Usage.ObserveCopilotFailure(format, output.Body)
+		detail, _ := output.Usage.Detail()
 		reporter.PublishFailureWithUsage(ctx, detail, err)
+		return
+	}
+	if format == translator.FormatClaude {
+		reporter.Publish(ctx, helps.ParseClaudeUsage(output.Body))
 	} else {
-		reporter.Publish(ctx, detail)
+		reporter.Publish(ctx, helps.ParseOpenAIUsage(output.Body))
 	}
 }
