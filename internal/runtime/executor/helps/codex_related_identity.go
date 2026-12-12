@@ -25,6 +25,35 @@ func MapCodexContextWindow(scope, value string) string {
 	return mapped.String()
 }
 
+// Synchronize only aliases already present in protocol metadata. The
+// converged request header uses the final thread, never the caller's raw ID.
+func syncCodexProjectedAliases(metadata, turn map[string]json.RawMessage, installation, thread, window string, projection CodexSessionIdentityProjection) {
+	requestID := projection.Transform.Map("x-client-request-id", projection.CredentialRequestID)
+	if requestID == "" && projection.ConvergeRequestID {
+		requestID = thread
+	}
+	for _, object := range []map[string]json.RawMessage{metadata, turn} {
+		setExisting := func(key, value string) {
+			if _, ok := object[key]; ok && value != "" {
+				setCodexRawString(object, key, value)
+			}
+		}
+		setExisting("installation_id", installation)
+		setExisting("installation-id", installation)
+		setExisting("x-codex-installation-id", installation)
+		setExisting("window_id", window)
+		setExisting("window-id", window)
+		setExisting("x-codex-window-id", window)
+		setExisting("thread-id", thread)
+		if requestID != "" {
+			if request := codexTurnString(object, "x-client-request-id"); request != "" {
+				projection.Transform.Converge("x-client-request-id", request, requestID)
+				setCodexRawString(object, "x-client-request-id", requestID)
+			}
+		}
+	}
+}
+
 func projectCodexRelatedIdentities(metadata, turn map[string]json.RawMessage, admin, client CodexSessionIdentityHeaderSource, identity CodexSessionIdentity, projection CodexSessionIdentityProjection) string {
 	parent := firstCodexIdentityValue(admin.ParentThreadID, codexTurnString(turn, "parent_thread_id"), codexTurnString(metadata, "x-codex-parent-thread-id"), codexTurnString(metadata, "parent_thread_id"), client.ParentThreadID)
 	replacements := append([]CodexResponseIdentityReplacement(nil), projection.KnownReplacements...)

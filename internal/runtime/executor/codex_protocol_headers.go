@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/tidwall/gjson"
 	"golang.org/x/net/http/httpguts"
@@ -39,6 +40,15 @@ func fillCodexSelectionHeaders(target, source http.Header) {
 	}
 }
 
+func syncCodexFrameHeaders(headers http.Header, payload []byte, auth *coreauth.Auth, ws bool) {
+	helps.SyncCodexFrameHeaders(headers, payload, ws, func(name string) bool {
+		if auth != nil && (name == "Session-Id" || name == "session_id") {
+			return codexCustomHTTPSessionHeader(auth.Attributes) != ""
+		}
+		return codexCustomHeaderValue(auth, name) != ""
+	})
+}
+
 // Capture aliases before policy projection. After this point the original
 // client headers must never be copied back onto the upstream request.
 func fillCodexProtocolHeaders(target, source http.Header) {
@@ -46,6 +56,15 @@ func fillCodexProtocolHeaders(target, source http.Header) {
 		return
 	}
 	fillCodexSelectionHeaders(target, source)
+	if headerValueCaseInsensitive(target, "Session-Id") == "" {
+		value := firstCodexHeaderValue("Session-Id", source)
+		if value == "" {
+			value = firstCodexHeaderValue("Session_id", source)
+		}
+		if value != "" && httpguts.ValidHeaderFieldValue(value) {
+			target.Set("Session-Id", value)
+		}
+	}
 	for _, key := range []string{"X-Codex-Window-Id", "Thread-Id", "X-Codex-Parent-Thread-Id", "X-Codex-Installation-Id", "X-Client-Request-Id", "X-Codex-Turn-Metadata"} {
 		if value := firstCodexHeaderValue(key, source); value != "" && httpguts.ValidHeaderFieldValue(value) && headerValueCaseInsensitive(target, key) == "" {
 			target.Set(key, value)

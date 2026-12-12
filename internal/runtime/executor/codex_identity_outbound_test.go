@@ -31,8 +31,18 @@ func TestCodexIdentityOutboundProjection(t *testing.T) {
 				}
 				t.Run(name, func(t *testing.T) {
 					thread, turn, window := uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String(), uuid.Must(uuid.NewV7()).String()
-					nested, _ := json.Marshal(map[string]any{"session_id": thread, "thread_id": thread, "turn_id": turn, "root_turn_id": turn, "root_thread_id": thread, "parent_thread_id": thread, "window_id": thread + ":7", "window_number": 7, "context_window_id": window})
-					payload, _ := json.Marshal(map[string]any{"model": "gpt-5.4", "input": "hello", "prompt_cache_key": thread, "client_metadata": map[string]any{"session_id": thread, "thread_id": thread, "turn_id": turn, "root_turn_id": turn, "context_window_id": window, "x-codex-turn-metadata": string(nested)}})
+					device, request := uuid.NewString(), uuid.NewString()
+					nested, _ := json.Marshal(map[string]any{
+						"session_id": thread, "thread_id": thread, "turn_id": turn, "root_turn_id": turn,
+						"root_thread_id": thread, "parent_thread_id": thread, "window_id": thread + ":7",
+						"window_number": 7, "context_window_id": window, "installation_id": device,
+						"x-codex-installation-id": device, "x-client-request-id": request,
+					})
+					payload, _ := json.Marshal(map[string]any{"model": "gpt-5.4", "input": "hello", "prompt_cache_key": thread, "client_metadata": map[string]any{
+						"session_id": thread, "thread_id": thread, "turn_id": turn, "root_turn_id": turn,
+						"context_window_id": window, "x-codex-turn-metadata": string(nested),
+						"installation_id": device, "x-codex-installation-id": device, "x-client-request-id": request,
+					}})
 					type capture struct {
 						body    []byte
 						headers http.Header
@@ -72,11 +82,17 @@ func TestCodexIdentityOutboundProjection(t *testing.T) {
 					cfg := &config.Config{SDKConfig: sdkconfig.SDKConfig{ProxyURL: "direct"}, Routing: config.RoutingConfig{Strategy: "fill-first", SessionAffinity: true}, Codex: config.CodexConfig{IdentityConfuse: confuse}, CodexFingerprint: config.CodexFingerprintConfig{SessionIdentityPoolSize: 4}}
 					exec := NewCodexExecutor(cfg)
 					auth := prepareCodexFingerprintAuthForTest(t, exec, &coreauth.Auth{ID: "identity-test", Provider: "codex", Metadata: map[string]any{"access_token": "test-token", "account_id": "test-account", codexauth.FingerprintModeMetadataKey: mode}, Attributes: map[string]string{"base_url": server.URL}})
+					fixedRequest := mode == "session" && !confuse
+					if fixedRequest {
+						auth.Attributes["header:X-Client-Request-Id"] = "credential-request"
+					}
 					gc, _ := gin.CreateTestContext(httptest.NewRecorder())
 					gc.Request = httptest.NewRequest("POST", "/v1/responses", nil)
 					gc.Request.Header.Set("X-Codex-Turn-Metadata", string(nested))
 					gc.Request.Header.Set("X-Codex-Parent-Thread-Id", thread)
 					gc.Request.Header.Set("Thread-Id", thread)
+					gc.Request.Header.Set("X-Codex-Installation-Id", device)
+					gc.Request.Header.Set("X-Client-Request-Id", request)
 					gc.Request.Header.Set("X-Codex-Window-Id", thread+":7")
 					gc.Request.Header.Add("X-Codex-Exclude", "one")
 					gc.Request.Header.Add("X-Codex-Exclude", "two")
@@ -102,6 +118,18 @@ func TestCodexIdentityOutboundProjection(t *testing.T) {
 					}
 					metadata := gjson.GetBytes(got.body, "client_metadata.x-codex-turn-metadata").String()
 					converged := mode == "session" || mode == "full"
+					for field, key := range map[string]string{"installation_id": "X-Codex-Installation-Id", "x-codex-installation-id": "X-Codex-Installation-Id", "x-client-request-id": "X-Client-Request-Id"} {
+						value := got.headers.Get(key)
+						if value == "" || value != gjson.Get(metadata, field).Str || value != gjson.GetBytes(got.body, "client_metadata."+field).Str {
+							t.Errorf("outbound %s differs across header and metadata aliases", field)
+						}
+					}
+					if fixedRequest && got.headers.Get("X-Client-Request-Id") != "credential-request" {
+						t.Error("credential request header lost priority")
+					}
+					if converged && !fixedRequest && got.headers.Get("X-Client-Request-Id") != got.headers.Get("Thread-Id") {
+						t.Error("converged request ID was overwritten by the original request")
+					}
 					if got.headers.Get("Thread-Id") != gjson.Get(metadata, "thread_id").String() || got.headers.Get("X-Codex-Window-Id") != gjson.Get(metadata, "window_id").String() {
 						t.Fatalf("handshake identities differ from turn metadata: thread=%q / %q window=%q / %q", got.headers.Get("Thread-Id"), gjson.Get(metadata, "thread_id").String(), got.headers.Get("X-Codex-Window-Id"), gjson.Get(metadata, "window_id").String())
 					}

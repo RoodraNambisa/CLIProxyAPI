@@ -430,7 +430,6 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if identityState.transform != nil {
 		identityState.transform.MapHeaders(wsHeaders)
 	}
-	helps.RestoreCodexParentThreadHeader(wsHeaders, upstreamBody)
 	upstreamBody, err = preparedIdentity.PromptCacheKey.ApplyFinal(upstreamBody, wsHeaders)
 	if err != nil {
 		invalid := codexStreamStatusErr(http.StatusInternalServerError, err.Error(), "invalid_prompt_cache_key", "invalid_request_error", nil)
@@ -441,7 +440,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if err = e.validateCodexHostedImage(auth, upstreamBody, baseModel, wsHeaders, opts); err != nil {
 		return resp, err
 	}
-	helps.SyncCodexWebsocketRoutingHeaders(wsHeaders, upstreamBody)
+	syncCodexFrameHeaders(wsHeaders, upstreamBody, auth, true)
 	applyCodexRouteHint(wsHeaders, auth, upstreamBody)
 	if !codexAuthUsesAPIKey(auth) || preparedIdentity.Policy.ConfuseEffective || helps.CodexHasHandshakeScope(wsHeaders) {
 		ctx = helps.WithCodexIdentityConnection(ctx, preparedIdentity.Policy, wsHeaders)
@@ -883,7 +882,6 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if identityState.transform != nil {
 		identityState.transform.MapHeaders(wsHeaders)
 	}
-	helps.RestoreCodexParentThreadHeader(wsHeaders, upstreamBody)
 	upstreamBody, err = preparedIdentity.PromptCacheKey.ApplyFinal(upstreamBody, wsHeaders)
 	if err != nil {
 		invalid := codexStreamStatusErr(http.StatusInternalServerError, err.Error(), "invalid_prompt_cache_key", "invalid_request_error", nil)
@@ -918,7 +916,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			return nil, err
 		}
 	}
-	helps.SyncCodexWebsocketRoutingHeaders(wsHeaders, upstreamBody)
+	syncCodexFrameHeaders(wsHeaders, upstreamBody, auth, true)
 	applyCodexRouteHint(wsHeaders, auth, upstreamBody)
 	if !codexAuthUsesAPIKey(auth) || preparedIdentity.Policy.ConfuseEffective || helps.CodexHasHandshakeScope(wsHeaders) {
 		ctx = helps.WithCodexIdentityConnection(ctx, preparedIdentity.Policy, wsHeaders)
@@ -1903,6 +1901,10 @@ func prepareCodexWebsocketHeadersForURL(ctx context.Context, headers http.Header
 	}
 	deleteHeaderCaseInsensitive(headers, "Authorization")
 	util.ApplyCustomHeadersFromAttrs(&http.Request{Header: headers}, attrs)
+	if session := codexCustomHTTPSessionHeader(attrs); session != "" {
+		normalizeCodexHTTPSessionHeader(headers, session)
+		setHeaderCasePreserved(headers, "session_id", session)
+	}
 	if len(policies) > 0 {
 		helps.ApplyCodexSoftwarePolicy(headers, policies[0], "")
 	} else {
