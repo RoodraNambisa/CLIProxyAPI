@@ -48,6 +48,34 @@ func clientTierSelection(input []byte, rule *config.CodexServiceTierRule) (strin
 	return value, seen
 }
 
+// SelectServiceTier returns the outbound value and its reason for an explicit
+// policy. An empty value means the field is omitted. Inheritance is handled
+// by the caller because the legacy pipeline can still rewrite the payload.
+func SelectServiceTier(policy string, original, translated []byte, rule *config.CodexServiceTierRule) (string, string) {
+	switch policy {
+	case config.TierForceFast:
+		return "priority", "forced"
+	case config.TierForceStandard:
+		return "default", "forced"
+	}
+	tier, present := clientTierSelection(original, rule)
+	// A source protocol can express the same preference with another
+	// field (for example Claude speed). Never consult the admin payload.
+	if !present && len(translated) > 0 && (len(original) == 0 || &original[0] != &translated[0]) {
+		tier, present = clientTierSelection(translated, rule)
+	}
+	switch {
+	case tier != "":
+		return tier, "client"
+	case present:
+		return "", "client-filtered"
+	case policy == config.TierDefaultFast:
+		return "priority", "default-fast"
+	default:
+		return "", "client-omitted"
+	}
+}
+
 // ApplyServiceTierPolicy owns only the final outbound tier. An inherited
 // policy returns the legacy payload untouched, including admin overrides.
 func ApplyServiceTierPolicy(ctx context.Context, cfg *config.Config, a *auth.Auth, model string, original, translated, body []byte, rule *config.CodexServiceTierRule, reporter *UsageReporter) []byte {
@@ -55,24 +83,7 @@ func ApplyServiceTierPolicy(ctx context.Context, cfg *config.Config, a *auth.Aut
 	if policy == "" {
 		return body
 	}
-	tier := ""
-	switch policy {
-	case config.TierForceFast:
-		tier = "priority"
-	case config.TierForceStandard:
-		tier = "default"
-	default:
-		var present bool
-		tier, present = clientTierSelection(original, rule)
-		// A source protocol can express the same preference with another
-		// field (for example Claude speed). Never consult the admin payload.
-		if !present && len(translated) > 0 && (len(original) == 0 || &original[0] != &translated[0]) {
-			tier, present = clientTierSelection(translated, rule)
-		}
-		if !present && policy == config.TierDefaultFast {
-			tier = "priority"
-		}
-	}
+	tier, _ := SelectServiceTier(policy, original, translated, rule)
 	if reporter != nil {
 		reporter.serviceTierSource = source
 	}

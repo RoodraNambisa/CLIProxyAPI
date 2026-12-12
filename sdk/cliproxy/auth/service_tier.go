@@ -121,14 +121,7 @@ func ResolveServiceTierPolicy(ctx context.Context, cfg *config.Config, a *Auth, 
 				return value, src
 			}
 		} else if a.Metadata != nil && (a.Metadata[TierPolicyField] != nil || a.Metadata[TierModelsField] != nil) && isCodexProvider(a, "") {
-			var value string
-			switch models := a.Metadata[TierModelsField].(type) {
-			case map[string]any:
-				value, _ = models[model].(string)
-			case map[string]string:
-				value = models[model]
-			}
-			if config.ExplicitServiceTierPolicy(value) {
+			if value := fileServiceTierModel(a, model); config.ExplicitServiceTierPolicy(value) {
 				return value, "model"
 			}
 			if v, _ := a.Metadata[TierPolicyField].(string); config.ExplicitServiceTierPolicy(v) {
@@ -147,16 +140,86 @@ func ResolveServiceTierPolicy(ctx context.Context, cfg *config.Config, a *Auth, 
 		}
 	} else if cfg != nil {
 		// Direct SDK execution without a routing manager.
-		priority := authPriority(a)
-		for i := range cfg.Routing.PriorityOverrides {
-			rule := &cfg.Routing.PriorityOverrides[i]
-			if rule.Priority == priority && config.ExplicitServiceTierPolicy(rule.ServiceTierPolicy) {
-				return rule.ServiceTierPolicy, "priority"
-			}
+		if v := configuredPriorityTier(cfg, authPriority(a)); v != "" {
+			return v, "priority"
 		}
 		if v := cfg.Routing.ServiceTierPolicy; config.ExplicitServiceTierPolicy(v) {
 			return v, "global"
 		}
 	}
 	return "", ""
+}
+
+func fileServiceTierModel(a *Auth, model string) string {
+	switch models := a.Metadata[TierModelsField].(type) {
+	case map[string]any:
+		value, _ := models[model].(string)
+		return value
+	case map[string]string:
+		return models[model]
+	}
+	return ""
+}
+
+func configuredPriorityTier(cfg *config.Config, priority int) string {
+	for i := range cfg.Routing.PriorityOverrides {
+		rule := &cfg.Routing.PriorityOverrides[i]
+		if rule.Priority == priority && config.ExplicitServiceTierPolicy(rule.ServiceTierPolicy) {
+			return rule.ServiceTierPolicy
+		}
+	}
+	return ""
+}
+
+// ServiceTierLayer exposes only the policy for the requested model at one scope.
+type ServiceTierLayer struct {
+	Source   string `json:"source"`
+	Policy   string `json:"policy"`
+	Selected bool   `json:"selected"`
+}
+
+// ServiceTierDecision describes the first explicit policy and all applicable scopes.
+type ServiceTierDecision struct {
+	Priority int                `json:"priority"`
+	Layers   []ServiceTierLayer `json:"layers"`
+	Source   string             `json:"source"`
+	Policy   string             `json:"policy"`
+}
+
+// ExplainServiceTierPolicy evaluates a managed credential against one published
+// config. Only previews collect lower-priority settings after the first match.
+func ExplainServiceTierPolicy(cfg *config.Config, a *Auth, model string) ServiceTierDecision {
+	policy, source := ResolveServiceTierPolicy(context.Background(), cfg, a, model)
+	if policy == "" {
+		policy, source = "inherit", "inherit"
+	}
+	d := ServiceTierDecision{Priority: authPriority(a), Source: source, Policy: policy, Layers: make([]ServiceTierLayer, 0, 6)}
+	add := func(scope, value string) {
+		if !config.ExplicitServiceTierPolicy(value) {
+			value = "inherit"
+		}
+		d.Layers = append(d.Layers, ServiceTierLayer{Source: scope, Policy: value, Selected: scope == source})
+	}
+	if a != nil {
+		if id := a.Attributes["config_id"]; id != "" {
+			if ref, ok := cfg.APICredentialByID(id); ok {
+				own := ref.TierSettings()
+				add("model", own.ServiceTierModels[model])
+				add("credential", own.ServiceTierPolicy)
+				if ref.Parent != nil && ref.KeyPosition >= 0 {
+					add("channel-model", ref.Parent.ServiceTierModels[model])
+					add("channel", ref.Parent.ServiceTierPolicy)
+				}
+			}
+		} else if isCodexProvider(a, "") {
+			add("model", fileServiceTierModel(a, model))
+			own, _ := a.Metadata[TierPolicyField].(string)
+			add("credential", own)
+		}
+	}
+	if cfg != nil {
+		add("priority", configuredPriorityTier(cfg, d.Priority))
+		add("global", cfg.Routing.ServiceTierPolicy)
+	}
+	return d
 }
