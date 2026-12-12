@@ -27,6 +27,15 @@ func TestGoogleUltraAccountRelogin(t *testing.T) {
 	})
 }
 
+func TestCopilotAccountRelogin(t *testing.T) {
+	runAccountRelogin(t, func() *auth.Auth {
+		return &auth.Auth{Provider: "copilot", ID: "copilot-73.json", FileName: "copilot-73.json", Metadata: map[string]any{
+			"type": "copilot", "account_id": "73", "username": "octo", "access_token": "new", "refresh_token": "rotated",
+			"base_url": "https://api.business.githubcopilot.com",
+		}}
+	})
+}
+
 func runAccountRelogin(t *testing.T, login func() *auth.Auth) {
 	for _, source := range []string{"runtime", "unversioned", "disk"} {
 		for _, mode := range []string{"default", "temporary", "save", "conflict", "changed"} {

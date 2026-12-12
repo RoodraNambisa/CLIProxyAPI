@@ -65,17 +65,8 @@ func TestChannelOAuthReloginPreservesPolicy(t *testing.T) {
 						t.Fatal(err)
 					}
 					h.completeDevinOAuth(ctx, dir, state, "verifier", &fakeDevinOAuthService{create: func(context.Context, string) (*auth.Auth, error) { return incoming, nil }})
-				} else {
-					if provider == "copilot" && !h.preserveCopilotSettings(incoming) {
-						t.Fatal("unexpected account conflict")
-					}
-					save := h.saveChannelOAuthRecord
-					if provider == "copilot" {
-						save = h.saveTokenRecord
-					}
-					if _, err := save(ctx, incoming); err != nil {
-						t.Fatal(err)
-					}
+				} else if _, err := h.saveChannelOAuthRecord(ctx, incoming); err != nil {
+					t.Fatal(err)
 				}
 				data, err := os.ReadFile(file)
 				if err != nil {

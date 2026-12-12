@@ -10,13 +10,19 @@ import (
 	auth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
+var errChannelLoginIdentity = errors.New("conflicting channel login identity")
+
+func channelUsesAccountID(provider string) bool {
+	return provider == "google-ultra" || provider == "copilot"
+}
+
 // These providers reuse account filenames. Keep the operator's controls, but
 // never copy old grants, minted keys, subscription state or quota snapshots.
 func (h *Handler) saveChannelOAuthRecord(ctx context.Context, record *auth.Auth) (string, error) {
 	if record == nil || record.ID == "" || record.Metadata == nil {
 		return "", errors.New("invalid channel login record")
 	}
-	stableAccount := record.Provider == "google-ultra"
+	stableAccount := channelUsesAccountID(record.Provider)
 	if !stableAccount && record.Provider != "devin" && record.Provider != "meta" {
 		return "", errors.New("invalid channel login record")
 	}
@@ -64,7 +70,7 @@ func (h *Handler) saveChannelOAuthRecord(ctx context.Context, record *auth.Auth)
 	}
 	if previous != nil {
 		if previous.Provider != record.Provider || previous.Attributes["config_id"] != "" || !sameChannelAccount(previous, record) {
-			return "", errors.New("conflicting channel login identity")
+			return "", errChannelLoginIdentity
 		}
 		for _, key := range []string{
 			"prefix", "priority", "weight", "note", "excluded_models", "disable_cooling", "headers",
@@ -93,7 +99,7 @@ func (h *Handler) saveChannelOAuthRecord(ctx context.Context, record *auth.Auth)
 }
 
 func sameChannelAccount(old, next *auth.Auth) bool {
-	if next.Provider == "google-ultra" {
+	if channelUsesAccountID(next.Provider) {
 		a, _ := old.Metadata["account_id"].(string)
 		b, _ := next.Metadata["account_id"].(string)
 		return strings.TrimSpace(a) != "" && a == b
