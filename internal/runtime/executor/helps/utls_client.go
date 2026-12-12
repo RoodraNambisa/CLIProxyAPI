@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -601,8 +602,11 @@ func (c *connBoundReadCloser) Close() error {
 	var err error
 	c.once.Do(func() {
 		close(c.done)
-		err = c.body.Close()
-		if errClose := c.conn.Close(); err == nil {
+		// These HTTP/1 connections are never reused. Interrupt the socket
+		// before closing the parsed response, whose Close may otherwise
+		// drain an unfinished body even after the caller stops reading.
+		c.cancel.Do(func() { err = c.conn.Close() })
+		if errClose := c.body.Close(); err == nil && !errors.Is(errClose, net.ErrClosed) && !errors.Is(errClose, io.ErrClosedPipe) {
 			err = errClose
 		}
 	})

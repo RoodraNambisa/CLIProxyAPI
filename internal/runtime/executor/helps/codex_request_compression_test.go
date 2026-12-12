@@ -1,13 +1,16 @@
 package helps
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -189,5 +192,66 @@ func TestCodexCompressionCustomThreshold(t *testing.T) {
 			}
 			_ = req.Body.Close()
 		}
+	}
+}
+
+// A one-shot HTTP/1 peer can reject the encoding before sending its error
+// body. A fallback must not wait for those bytes or leave the socket open.
+func TestCodexCompressionFallbackClosesUnfinishedNativeResponse(t *testing.T) {
+	local, peer := net.Pipe()
+	defer func() { _ = local.Close(); _ = peer.Close() }()
+	body := strings.Repeat("prompt ", 512)
+	req, err := http.NewRequestWithContext(t.Context(), "POST", config.DefaultCodexBaseURL+"/responses", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	client := &http.Client{Transport: autoCookieRoundTrip(func(r *http.Request) (*http.Response, error) {
+		calls++
+		sent, errRead := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if errRead != nil {
+			return nil, errRead
+		}
+		if calls == 1 {
+			if r.Header.Get("Content-Encoding") != "zstd" {
+				t.Error("first upload was not compressed")
+			}
+			headers := "HTTP/1.1 415 Unsupported Media Type\r\nAccept-Encoding: identity\r\nContent-Length: 1000\r\n\r\n"
+			resp, errParse := http.ReadResponse(bufio.NewReader(io.MultiReader(strings.NewReader(headers), local)), r)
+			if errParse != nil {
+				return nil, errParse
+			}
+			resp.Body = newConnBoundReadCloser(r.Context(), resp.Body, local)
+			return resp, nil
+		}
+		if string(sent) != body || r.Header.Get("Content-Encoding") != "" {
+			t.Error("invalid uncompressed retry")
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: http.NoBody, Request: r}, nil
+	})}
+	cfg := &config.Config{Codex: config.CodexConfig{UpstreamRequestCompression: "zstd"}}
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		resp, errDo := DoCodexHTTPRequest(client, req, []byte(body), &coreauth.Auth{Provider: "codex"}, cfg)
+		if errDo != nil {
+			t.Error(errDo)
+			return
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != 200 || calls != 2 {
+			t.Errorf("status %d, attempts %d", resp.StatusCode, calls)
+		}
+		if _, errWrite := peer.Write([]byte("unused")); errWrite == nil {
+			t.Error("rejected connection still open")
+		}
+	}()
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		_ = peer.Close()
+		<-finished
+		t.Fatal("retry waited for the rejected response body")
 	}
 }
