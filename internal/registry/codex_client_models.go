@@ -24,9 +24,10 @@ type codexClientModelsPayload struct {
 }
 
 type codexClientModelsStore struct {
-	mu       sync.RWMutex
-	data     []byte
-	revision uint64
+	mu         sync.RWMutex
+	data       []byte
+	liteModels map[string]bool
+	revision   uint64
 }
 
 var codexClientCatalogStore codexClientModelsStore
@@ -65,9 +66,38 @@ func (s *codexClientModelsStore) publish(data []byte) bool {
 	if bytes.Equal(data, s.data) {
 		return false
 	}
+	s.liteModels = codexLiteModelIndex(data)
 	s.data = bytes.Clone(data)
 	s.revision++
 	return true
+}
+
+// Build the protocol index once per published catalog, never on the request path.
+func codexLiteModelIndex(data []byte) map[string]bool {
+	var catalog struct {
+		Models []struct {
+			Slug string
+			Lite bool `json:"use_responses_lite"`
+		}
+	}
+	if err := json.Unmarshal(data, &catalog); err != nil {
+		return nil
+	}
+	index := make(map[string]bool)
+	for _, m := range catalog.Models {
+		if m.Lite {
+			index[strings.ToLower(m.Slug)] = true
+		}
+	}
+	return index
+}
+
+// CodexClientModelUsesResponsesLite checks the actual model template, including remote updates.
+func CodexClientModelUsesResponsesLite(slug string) bool {
+	slug = strings.ToLower(strings.TrimSpace(slug))
+	codexClientCatalogStore.mu.RLock()
+	defer codexClientCatalogStore.mu.RUnlock()
+	return codexClientCatalogStore.liteModels[slug]
 }
 
 // ValidateCodexClientModelsJSON checks a remote catalog without publishing it.

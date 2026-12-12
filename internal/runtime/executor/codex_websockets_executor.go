@@ -337,7 +337,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if !gjson.GetBytes(body, "instructions").Exists() {
 		body, _ = sjson.SetBytes(body, "instructions", "")
 	}
-	body, err = e.applyDisabledImageGenerationToolPolicy(auth, body, opts.Alt)
+	body, err = e.applyCodexImageToolPolicy(auth, body, opts)
 	if err != nil {
 		return resp, err
 	}
@@ -397,6 +397,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		invalid := codexStreamStatusErr(http.StatusInternalServerError, err.Error(), "invalid_prompt_cache_key", "invalid_request_error", nil)
 		invalid.skipAuthResult = true
 		return resp, invalid
+	}
+	if err = e.validateCodexHostedImage(auth, upstreamBody, baseModel, wsHeaders, opts); err != nil {
+		return resp, err
 	}
 	helps.SyncCodexWebsocketRoutingHeaders(wsHeaders, upstreamBody)
 	if !codexAuthUsesAPIKey(auth) || preparedIdentity.Policy.ConfuseEffective {
@@ -747,7 +750,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if err != nil {
 		return nil, fmt.Errorf("codex websockets executor: set base model in request body: %w", err)
 	}
-	body, err = e.applyDisabledImageGenerationToolPolicy(auth, body, opts.Alt)
+	body, err = e.applyCodexImageToolPolicy(auth, body, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -808,6 +811,26 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		invalid := codexStreamStatusErr(http.StatusInternalServerError, err.Error(), "invalid_prompt_cache_key", "invalid_request_error", nil)
 		invalid.skipAuthResult = true
 		return nil, invalid
+	}
+	if err = e.validateCodexHostedImage(auth, upstreamBody, baseModel, wsHeaders, opts); err != nil {
+		return nil, err
+	}
+	prepareSteer := func(control []byte) ([]byte, error) {
+		filtered, errPolicy := e.applyDisabledImageGenerationToolPolicy(auth, control, "")
+		if errPolicy != nil {
+			return nil, errPolicy
+		}
+		if errPolicy = e.validateCodexHostedImage(auth, filtered, baseModel, wsHeaders, cliproxyexecutor.Options{}); errPolicy != nil {
+			return nil, errPolicy
+		}
+		return filtered, nil
+	}
+	var initialSteer []byte
+	if steering && len(turn.InitialSteer) > 0 {
+		initialSteer, err = prepareSteer(turn.InitialSteer)
+		if err != nil {
+			return nil, err
+		}
 	}
 	helps.SyncCodexWebsocketRoutingHeaders(wsHeaders, upstreamBody)
 	if !codexAuthUsesAPIKey(auth) || preparedIdentity.Policy.ConfuseEffective {
@@ -913,8 +936,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		return nil, errDial
 	}
 	wsReqBody = helps.ApplyCodexTimeContext(ctx, e.regions, auth, e.websocketTimeRoute(sess, conn, auth, httpURL), wsReqBody, preparedIdentity.TimeContext, false)
-	if steering && len(turn.InitialSteer) > 0 {
-		wsReqBody = turn.InitialSteer
+	if len(initialSteer) > 0 {
+		wsReqBody = initialSteer
 	}
 	wsReqLog.Body = wsReqBody
 	helps.RecordAPIWebsocketRequest(ctx, e.cfg, wsReqLog)
@@ -1090,7 +1113,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		}
 	}
 	if turn != nil && sess != nil {
-		turn.Bind(cliproxyexecutor.WebsocketBinding{AuthID: auth.ID, InstanceID: auth.RuntimeInstanceID(), Model: baseModel}, func(control []byte) error {
+		turn.BindWithSteerPolicy(cliproxyexecutor.WebsocketBinding{AuthID: auth.ID, InstanceID: auth.RuntimeInstanceID(), Model: baseModel}, prepareSteer, func(control []byte) error {
 			if errCurrent := codexWebsocketExecutionStateError(ctx, auth); errCurrent != nil {
 				return errCurrent
 			}

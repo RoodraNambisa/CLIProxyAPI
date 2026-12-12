@@ -1011,7 +1011,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	if err != nil {
 		return resp, err
 	}
-	body, err = e.applyDisabledImageGenerationToolPolicy(auth, body, opts.Alt)
+	body, err = e.applyCodexImageToolPolicy(auth, body, opts)
 	if err != nil {
 		return resp, err
 	}
@@ -1255,7 +1255,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	body, _ = helps.SetStringIfDifferent(body, "model", baseModel)
 	body, _ = sjson.DeleteBytes(body, "stream")
 	body = normalizeCodexInstructions(body)
-	body, err = e.applyDisabledImageGenerationToolPolicy(auth, body, opts.Alt)
+	body, err = e.applyCodexImageToolPolicy(auth, body, opts)
 	if err != nil {
 		return resp, err
 	}
@@ -1415,7 +1415,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	if err != nil {
 		return nil, err
 	}
-	body, err = e.applyDisabledImageGenerationToolPolicy(auth, body, opts.Alt)
+	body, err = e.applyCodexImageToolPolicy(auth, body, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -2211,6 +2211,10 @@ func (e *CodexExecutor) applyCodexHTTPSessionIdentity(
 	guardCodexTurnStatePolicy(prepared.Policy.TurnStatePolicy, auth, httpReq.Header)
 	if errState := helps.ApplyManagedState(ctx, e.cfg, auth, req.Model, httpReq.Header, httpReq.URL.String()); errState != nil {
 		return nil, errState
+	}
+	if err := e.validateCodexHostedImage(auth, projected, req.Model, httpReq.Header, opts); err != nil {
+		closeCodexRequestBody(httpReq)
+		return nil, err
 	}
 	return projected, nil
 }
@@ -3230,11 +3234,22 @@ func metadataBool(meta map[string]any, key string) bool {
 }
 
 func (e *CodexExecutor) applyDisabledImageGenerationToolPolicy(auth *cliproxyauth.Auth, body []byte, alt string) ([]byte, error) {
-	if !cliproxyauth.AuthDisablesImageGeneration(e.cfg, auth, e.Identifier()) || !cliproxyauth.PayloadHasImageGenerationTool(body) {
+	return e.applyCodexImageToolPolicy(auth, body, cliproxyexecutor.Options{Alt: alt})
+}
+
+func (e *CodexExecutor) applyCodexImageToolPolicy(auth *cliproxyauth.Auth, body []byte, opts cliproxyexecutor.Options) ([]byte, error) {
+	mode := cliproxyauth.CodexImageGenerationPolicy(e.cfg, auth, e.Identifier())
+	if helps.IsCodexStandaloneImage(opts) {
+		if mode == config.DisableImageGenerationAll {
+			return nil, disabledImageGenerationToolError(e.cfg)
+		}
+		return body, nil
+	}
+	if (mode != config.DisableImageGenerationAll && mode != config.DisableImageGenerationChat) || !cliproxyauth.PayloadHasImageGenerationTool(body) {
 		return body, nil
 	}
 	// Compaction replays declarations; disabling generation must not block it.
-	if cliproxyexecutor.IsResponsesCompaction(body, alt) {
+	if cliproxyexecutor.IsResponsesCompaction(body, opts.Alt) {
 		return removeCodexImageGenerationTool(body), nil
 	}
 	action, ok := config.NormalizeDisabledImageGenerationToolAction(disabledImageGenerationToolAction(e.cfg))
@@ -3242,6 +3257,20 @@ func (e *CodexExecutor) applyDisabledImageGenerationToolPolicy(auth *cliproxyaut
 		return removeCodexImageGenerationTool(body), nil
 	}
 	return nil, disabledImageGenerationToolError(e.cfg)
+}
+
+// Validate only the actual native hosted route, after payload and header overrides.
+func (e *CodexExecutor) validateCodexHostedImage(auth *cliproxyauth.Auth, body []byte, model string, headers http.Header, opts cliproxyexecutor.Options) error {
+	if helps.IsCodexStandaloneImage(opts) || codexAuthUsesAPIKey(auth) || codexauth.IsAgentIdentityMetadata(authMetadata(auth)) || !helps.ForcesHostedImageOnLite(body, model, headers, opts.Alt) {
+		return nil
+	}
+	if cliproxyauth.CodexImageGenerationPolicy(e.cfg, auth, e.Identifier()) == config.DisableImageGenerationPassthrough {
+		return nil
+	}
+	invalid := codexStreamStatusErr(http.StatusBadRequest, "Hosted image_generation cannot be forced on Codex Responses Lite. Use /v1/images/generations or /v1/images/edits.", "unsupported_hosted_image_generation", "invalid_request_error", nil)
+	invalid.skipAuthResult = true
+	invalid.localPolicy = "unsupported_hosted_image_generation"
+	return invalid
 }
 
 func disabledImageGenerationToolAction(cfg *config.Config) string {

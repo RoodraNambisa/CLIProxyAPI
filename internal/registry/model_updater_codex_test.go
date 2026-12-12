@@ -20,6 +20,7 @@ func TestCodexClientCatalogFailedRefreshKeepsCurrentSnapshot(t *testing.T) {
 		codexClientModelsURLs = originalURLs
 		codexClientCatalogStore.mu.Lock()
 		codexClientCatalogStore.data, codexClientCatalogStore.revision = original, revision
+		codexClientCatalogStore.liteModels = codexLiteModelIndex(original)
 		codexClientCatalogStore.mu.Unlock()
 	})
 	var status atomic.Int64
@@ -61,6 +62,7 @@ func TestModelCatalogDownloadsEnforceBodyLimitAndSkipErrorBody(t *testing.T) {
 		codexClientModelsURLs, modelsURLs = clientURLs, ordinaryURLs
 		codexClientCatalogStore.mu.Lock()
 		codexClientCatalogStore.data, codexClientCatalogStore.revision = before, revision
+		codexClientCatalogStore.liteModels = codexLiteModelIndex(before)
 		codexClientCatalogStore.mu.Unlock()
 	})
 	oversized := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
