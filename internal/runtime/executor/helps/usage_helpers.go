@@ -42,8 +42,7 @@ type UsageReporter struct {
 	published            bool
 	observedDetail       usage.Detail
 	observed             bool
-	claudeUsage          translatorcommon.ClaudeUsage
-	claudeUsageDone      bool
+	claudeUsage          claudeStreamUsage
 	observedAdditional   []observedModelUsage
 	executionDiagnostics *cliproxyexecutor.RequestExecutionDiagnostics
 	requestUsageOutcome  *cliproxyexecutor.RequestUsageOutcome
@@ -525,6 +524,7 @@ func resolveUsageSource(auth *cliproxyauth.Auth, ctxAPIKey string) string {
 // StreamUsageBuffer keeps the final token usage while retaining a service tier
 // reported on an earlier stream event.
 type StreamUsageBuffer struct {
+	claude *claudeStreamUsage
 	detail usage.Detail
 	ok     bool
 }

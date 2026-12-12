@@ -256,12 +256,14 @@ func (e *DevinExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		helps.AppendAPIResponseChunk(ctx, e.cfg, logRespBody)
 	}
 	var patchDiagnostics *helps.DevinApplyPatchDiagnostics
+	var upstreamUsage *helps.DevinUsage
 	if respLog != nil {
+		upstreamUsage = respLog.Usage
 		patchDiagnostics = respLog.ApplyPatchDiagnostics
 	}
 	if errConsume != nil {
-		if respLog != nil && respLog.Usage != nil {
-			publishDevinUsageFailure(ctx, reporter, respLog.Usage, errConsume)
+		if upstreamUsage != nil {
+			publishDevinUsageFailure(ctx, reporter, upstreamUsage, errConsume)
 		}
 		if ctx.Err() == nil {
 			helps.RecordAPIResponseError(ctx, e.cfg, errConsume)
@@ -274,15 +276,15 @@ func (e *DevinExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	out := sdktranslator.TranslateNonStream(ctx, sdktranslator.FormatInteractions, targetFormat, req.Model, devinOriginal(req, opts), req.Payload, interactionsJSON, &param)
 	if len(out) == 0 {
 		patchErr := devinApplyPatchStatusError(patchDiagnostics.Render(param, ""))
-		if respLog != nil && respLog.Usage != nil {
-			publishDevinUsageFailure(ctx, reporter, respLog.Usage, patchErr)
+		if upstreamUsage != nil {
+			publishDevinUsageFailure(ctx, reporter, upstreamUsage, patchErr)
 		}
 		if ctx.Err() == nil {
 			helps.RecordAPIResponseError(ctx, e.cfg, patchErr)
 		}
 		return cliproxyexecutor.Response{}, patchErr
 	}
-	reporter.Publish(ctx, helps.ParseInteractionsUsage(interactionsJSON))
+	reporter.Publish(ctx, upstreamUsage.UsageDetail())
 	if targetFormat == sdktranslator.FormatOpenAIResponse {
 		out = helps.EnsureResponsesUsageDetails(out)
 	}
@@ -1298,7 +1300,7 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 		_ = completedDoc.Set("interaction.finish_reason", completionFinishReason)
 	}
 	if finalUsage != nil {
-		totalInput := devinTotalInputTokens(finalUsage)
+		totalInput := finalUsage.TotalInputTokens()
 		totalOutput := finalUsage.CompletionTokens
 		totalTokens := totalInput + totalOutput
 
@@ -1315,8 +1317,8 @@ func (e *DevinExecutor) streamDevinFramesForAuth(
 		return
 	}
 	completedPublished = true
-	if detail, okUsage := helps.ParseInteractionsStreamUsage(completedEvent); okUsage && reporter != nil {
-		reporter.Publish(ctx, detail)
+	if reporter != nil {
+		reporter.Publish(ctx, finalUsage.UsageDetail())
 	}
 
 	if finalUsage != nil || len(accumulatedSignature) > 0 {
@@ -1752,7 +1754,7 @@ func consumeDevinFramesToInteractionsForAuth(body io.Reader, model, chatModelUID
 	}
 
 	if finalUsage != nil {
-		totalInput := devinTotalInputTokens(finalUsage)
+		totalInput := finalUsage.TotalInputTokens()
 		totalOutput := finalUsage.CompletionTokens
 		totalTokens := totalInput + totalOutput
 
@@ -2919,22 +2921,7 @@ func publishDevinUsageFailure(ctx context.Context, reporter *helps.UsageReporter
 	if reporter == nil || err == nil {
 		return
 	}
-	if u == nil {
-		reporter.PublishFailure(ctx, err)
-		return
-	}
-
-	usageDoc := jsondoc.NewDoc([]byte(`{"usage":{"total_input_tokens":0,"total_output_tokens":0,"total_cached_tokens":0,"total_tokens":0}}`))
-	totalInput := devinTotalInputTokens(u)
-	totalOutput := u.CompletionTokens
-	_ = usageDoc.Set("usage.total_input_tokens", totalInput)
-	_ = usageDoc.Set("usage.total_output_tokens", totalOutput)
-	_ = usageDoc.Set("usage.total_cached_tokens", u.CachedTokens)
-	if u.CacheWriteTokens > 0 {
-		_ = usageDoc.Set("usage.cache_write_tokens", u.CacheWriteTokens)
-	}
-	_ = usageDoc.Set("usage.total_tokens", totalInput+totalOutput)
-	reporter.PublishFailureWithUsage(ctx, helps.ParseInteractionsUsage(usageDoc.Bytes()), err)
+	reporter.PublishFailureWithUsage(ctx, u.UsageDetail(), err)
 }
 
 // devinTrailerStatusError builds the scheduling view of a Connect trailer
@@ -3060,17 +3047,6 @@ func resolveDevinSessionAndCascadeIDs(ctx context.Context, sessionID, cascadeID 
 		cascadeID = normalizeDevinUUID(cascadeID)
 	}
 	return sessionID, cascadeID
-}
-
-// devinTotalInputTokens returns the full prompt size. Devin reports the prompt in
-// three disjoint parts: uncached (field 2), cache write (field 4) and cache read
-// (field 5). A cache miss on the GPT route is almost all cache write, so leaving
-// it out reported a few tokens for a full prompt.
-func devinTotalInputTokens(u *helps.DevinUsage) int64 {
-	if u == nil {
-		return 0
-	}
-	return u.PromptTokens + u.CachedTokens + u.CacheWriteTokens
 }
 
 func normalizeDevinUUID(raw string) string {

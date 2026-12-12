@@ -63,3 +63,34 @@ func TestClaudeUsageParsersReadStartAndReasoningWithoutDoubleCounting(t *testing
 		}
 	}
 }
+
+func TestCopilotClaudeUsageMatchesNativePartialSnapshots(t *testing.T) {
+	var buffer StreamUsageBuffer
+	native := NewUsageReporter(t.Context(), "claude", "alias", nil)
+	observe := func(line string) usage.Detail {
+		t.Helper()
+		native.ObserveClaudeStreamUsage([]byte(line))
+		buffer.ObserveCopilotClaude([]byte(line))
+		got, ok := buffer.Detail()
+		if ok != native.observed || got != native.observedDetail {
+			t.Errorf("Copilot %+v, native %+v", got, native.observedDetail)
+		}
+		return got
+	}
+	observe(`data: {"type":"message_start","message":{"model":"served","usage":{"input_tokens":10,"cache_read_input_tokens":90,"output_tokens":1,"service_tier":"standard"}}}`)
+	got := observe(`data: {"type":"message_delta","usage":{"input_tokens":10,"output_tokens":5}}`)
+	if got.InputTokens != 100 || got.CachedTokens != 90 || got.TotalTokens != 105 || got.ResponseModel != "served" || got.ResponseServiceTier != "standard" {
+		t.Fatalf("lost cached input or metadata: %+v", got)
+	}
+	observe(`data: {"type":"message_delta","usage":{"cache_creation_input_tokens":4,"thinking_tokens":2}}`)
+	got = observe(`data: {"type":"message_delta","usage":{"cache_read_input_tokens":0,"thinking_tokens":0,"output_tokens":2}}`)
+	if got.TotalTokens != 16 || got.InputTokens != 14 || got.CachedTokens != 0 || got.ReasoningTokens != 0 {
+		t.Fatal("ignored zero correction or retained a stale total")
+	}
+	observe(`data: {"type":"message_stop"}`)
+	observe(`data: {"usage":{"output_tokens":999}}`)
+	reporter := NewUsageReporter(t.Context(), "copilot", "alias", nil)
+	if !buffer.Publish(t.Context(), reporter) || reporter.observedDetail != got {
+		t.Fatal("buffered result changed on publication")
+	}
+}

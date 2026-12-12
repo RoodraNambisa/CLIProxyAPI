@@ -28,33 +28,45 @@ func claudeStreamUsageNode(line []byte) (gjson.Result, string) {
 	return root.Get("usage"), kind
 }
 
-// ObserveClaudeStreamUsage merges raw partial counters before deriving the
-// inclusive v6 snapshot, including explicit zero corrections from the server.
+// Merge partial Messages counters before computing inclusive totals. A missing
+// field keeps its previous value, while an explicit zero replaces that value.
+type claudeStreamUsage struct {
+	counters translatorcommon.ClaudeUsage
+	done     bool
+}
+
+func (s *claudeStreamUsage) observe(line []byte, detail *usage.Detail, observed *bool) {
+	if s.done {
+		return
+	}
+	node, kind := claudeStreamUsageNode(line)
+	if kind == "message_stop" {
+		s.done = true
+		return
+	}
+	if kind == "message_start" {
+		s.counters = translatorcommon.ClaudeUsage{}
+		*detail, *observed = usage.Detail{}, false
+	} else if !node.Exists() {
+		return
+	}
+	if s.counters.Merge(node) {
+		totals := claudeUsageDetail(s.counters)
+		preserveResponseMetadata(&totals, *detail)
+		*detail, *observed = totals, true
+	}
+	*detail = responseMetadata(jsonPayload(line), *detail)
+	*observed = *observed || detail.ResponseModel != "" || detail.ResponseServiceTier != ""
+}
+
+// ObserveClaudeStreamUsage records a partial Messages snapshot until message_stop.
 func (r *UsageReporter) ObserveClaudeStreamUsage(line []byte) {
 	if r == nil {
 		return
 	}
-	node, kind := claudeStreamUsageNode(line)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.published || r.claudeUsageDone {
-		return
-	}
-	if kind == "message_stop" {
-		r.claudeUsageDone = true
-		return
-	}
-	if kind == "message_start" {
-		r.claudeUsage = translatorcommon.ClaudeUsage{}
-		r.observedDetail, r.observed = usage.Detail{}, false
-	}
-	if kind == "message_start" || node.Exists() {
-		if r.claudeUsage.Merge(node) {
-			totals := claudeUsageDetail(r.claudeUsage)
-			preserveResponseMetadata(&totals, r.observedDetail)
-			r.observedDetail, r.observed = totals, true
-		}
-		r.observedDetail = responseMetadata(jsonPayload(line), r.observedDetail)
-		r.observed = r.observed || r.observedDetail.ResponseModel != "" || r.observedDetail.ResponseServiceTier != ""
+	if !r.published {
+		r.claudeUsage.observe(line, &r.observedDetail, &r.observed)
 	}
 }
