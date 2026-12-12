@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	geminicommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/common"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
 
@@ -15,7 +16,11 @@ func TranslateRequestWithCodexMultiAgentV2(ctx context.Context, headers http.Hea
 	if errNormalize != nil {
 		return nil, errNormalize
 	}
-	return TranslateRequestWithAPIKeyModelCompatibility(from, to, model, payload, stream, len(isCompat) > 0 && isCompat[0]), nil
+	body := TranslateRequestWithAPIKeyModelCompatibility(from, to, model, payload, stream, len(isCompat) > 0 && isCompat[0])
+	if len(body) == 0 && to == sdktranslator.FormatGemini && geminicommon.IsNanoBanana3(model) {
+		return nil, geminicommon.InvalidNanoMask{}
+	}
+	return body, nil
 }
 
 // NormalizeCodexMultiAgentRequest keeps source and target semantics separate

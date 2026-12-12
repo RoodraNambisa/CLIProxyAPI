@@ -737,7 +737,7 @@ func (e *GeminiVertexExecutor) executeStreamWithServiceAccount(ctx context.Conte
 			}
 			terminalSeen = terminalSeen || terminal
 			terminalReady := terminal && (isImagenModel(baseModel) || !helps.GeminiTerminalAwaitsUsage(payload)) || terminalSeen && usagePresent
-			if markerRequested && terminalReady && !protocolFailed {
+			if markerRequested && terminalReady && !protocolFailed && !helps.AwaitingImageCandidates(param) {
 				reporter.EnsurePublished(ctx)
 				lines = multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
 				for i := range lines {
@@ -751,7 +751,7 @@ func (e *GeminiVertexExecutor) executeStreamWithServiceAccount(ctx context.Conte
 			helps.RecordAPIResponseError(ctx, e.cfg, errScan)
 			reporter.PublishFailure(ctx, errScan)
 			out <- cliproxyexecutor.StreamChunk{Err: errScan}
-		} else if terminalSeen && !protocolFailed {
+		} else if terminalSeen && !protocolFailed && !helps.AwaitingImageCandidates(param) {
 			lines := multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
 			for i := range lines {
 				out <- cliproxyexecutor.StreamChunk{Payload: lines[i]}
@@ -933,7 +933,7 @@ func (e *GeminiVertexExecutor) executeStreamWithAPIKey(ctx context.Context, auth
 			}
 			terminalSeen = terminalSeen || terminal
 			terminalReady := terminal && (isImagenModel(baseModel) || !helps.GeminiTerminalAwaitsUsage(payload)) || terminalSeen && usagePresent
-			if markerRequested && terminalReady && !protocolFailed {
+			if markerRequested && terminalReady && !protocolFailed && !helps.AwaitingImageCandidates(param) {
 				reporter.EnsurePublished(ctx)
 				lines = multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
 				for i := range lines {
@@ -947,7 +947,7 @@ func (e *GeminiVertexExecutor) executeStreamWithAPIKey(ctx context.Context, auth
 			helps.RecordAPIResponseError(ctx, e.cfg, errScan)
 			reporter.PublishFailure(ctx, errScan)
 			out <- cliproxyexecutor.StreamChunk{Err: errScan}
-		} else if terminalSeen && !protocolFailed {
+		} else if terminalSeen && !protocolFailed && !helps.AwaitingImageCandidates(param) {
 			lines := multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
 			for i := range lines {
 				out <- cliproxyexecutor.StreamChunk{Payload: lines[i]}

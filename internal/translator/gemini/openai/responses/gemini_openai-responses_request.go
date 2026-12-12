@@ -210,6 +210,10 @@ func ConvertOpenAIResponsesRequestToGemini(modelName string, inputRawJSON []byte
 								partJSON, _ = sjson.SetBytes(partJSON, "text", text.String())
 							}
 						case "input_image":
+							if common.IsNanoBanana3(modelName) {
+								partJSON = common.NanoImagePart(contentItem)
+								break
+							}
 							imageURL := contentItem.Get("image_url").String()
 							if imageURL == "" {
 								imageURL = contentItem.Get("url").String()
@@ -501,6 +505,12 @@ func ConvertOpenAIResponsesRequestToGemini(modelName string, inputRawJSON []byte
 		}
 	}
 
+	if common.IsNanoBanana3(modelName) {
+		out = common.NanoImageRequest(root, out)
+		if len(out) == 0 {
+			return nil
+		}
+	}
 	result := out
 	result = common.AttachDefaultSafetySettings(result, "safetySettings")
 	return result

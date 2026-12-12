@@ -173,3 +173,8 @@ func hasNonNullJSONValue(payload []byte, path string) bool {
 	value := gjson.GetBytes(payload, path)
 	return value.Exists() && !bytes.Equal(bytes.TrimSpace([]byte(value.Raw)), []byte("null"))
 }
+
+func AwaitingImageCandidates(param any) bool {
+	images, ok := param.(interface{ AwaitingImageCandidates() bool })
+	return ok && images.AwaitingImageCandidates()
+}

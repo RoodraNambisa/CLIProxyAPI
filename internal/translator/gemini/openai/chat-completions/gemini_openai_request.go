@@ -405,6 +405,12 @@ func ConvertOpenAIRequestToGemini(modelName string, inputRawJSON []byte, _ bool)
 		}
 	}
 
+	if common.IsNanoBanana3(modelName) {
+		out = common.NanoImageRequest(gjson.ParseBytes(rawJSON), out)
+		if len(out) == 0 {
+			return nil
+		}
+	}
 	out = common.AttachDefaultSafetySettings(out, "safetySettings")
 
 	return out

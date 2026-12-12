@@ -35,6 +35,7 @@ type safeRemoteManagementConfig struct {
 }
 
 type configResponse struct {
+	NanoBananaSupported                       bool   `json:"gemini-nano-banana-3-supported"`
 	GoogleUltraSupported                      bool   `json:"google-ultra-supported"`
 	GoogleUltraConfigured                     bool   `json:"google-ultra-configured"`
 	NetworkSettingsSupported                  bool   `json:"network-settings-supported"`
@@ -70,6 +71,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		role = "sentinel-solver"
 	}
 	c.JSON(200, &configResponse{
+		NanoBananaSupported:                       !h.sentinelOnly,
 		GoogleUltraSupported:                      !h.sentinelOnly,
 		GoogleUltraConfigured:                     !h.sentinelOnly && googleultra.IsConfigured(cfg),
 		NetworkSettingsSupported:                  !h.sentinelOnly,
