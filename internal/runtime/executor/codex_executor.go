@@ -992,6 +992,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	}
 
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	body = normalizeCodexOutputLimit(body, auth)
 	body = helps.ApplyCodexPayloadConfig(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), body, originalTranslated, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
 	originalTranslated = nil
 	body, err = helps.RewriteCodexRequestEnvelope(body, helps.CodexRequestRewriteOptions{
@@ -1242,6 +1243,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	}
 
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	body = normalizeCodexOutputLimit(body, auth)
 	body = helps.ApplyCodexPayloadConfig(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), body, originalTranslated, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
 	originalTranslated = nil
 	body, _ = helps.SetStringIfDifferent(body, "model", baseModel)
@@ -1396,6 +1398,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	}
 
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	body = normalizeCodexOutputLimit(body, auth)
 	body = helps.ApplyCodexPayloadConfig(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), body, originalTranslated, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
 	originalTranslated = nil
 	body, err = helps.RewriteCodexRequestEnvelope(body, helps.CodexRequestRewriteOptions{

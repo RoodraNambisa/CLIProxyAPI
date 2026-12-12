@@ -47,6 +47,8 @@ func convertOpenAIResponsesRequestToCodexFastPath(inputRawJSON []byte) ([]byte, 
 	hasStore := false
 	hasParallelToolCalls := false
 	hasInclude := false
+	var limit gjson.Result
+	limitRank := 0
 	var firstInput gjson.Result
 	hasInput := false
 	var additionalInputs []gjson.Result
@@ -54,7 +56,19 @@ func convertOpenAIResponsesRequestToCodexFastPath(inputRawJSON []byte) ([]byte, 
 	root.ForEach(func(key, value gjson.Result) bool {
 		field := key.String()
 		switch field {
-		case "max_output_tokens", "max_completion_tokens", "temperature", "top_p", "truncation", "context_management", "prompt_cache_options", "user":
+		case "max_output_tokens", "max_completion_tokens", "max_tokens":
+			rank := 1
+			if field == "max_output_tokens" {
+				rank = 3
+			} else if field == "max_completion_tokens" {
+				rank = 2
+			}
+			if rank > limitRank && (value.Type == gjson.Number || rank == 3 && value.Type != gjson.Null) {
+				limit = value
+				limitRank = rank
+			}
+			return true
+		case "temperature", "top_p", "truncation", "context_management", "prompt_cache_options", "user":
 			return true
 		case "input":
 			// Emit request controls before large history so later protocol
@@ -100,6 +114,10 @@ func convertOpenAIResponsesRequestToCodexFastPath(inputRawJSON []byte) ([]byte, 
 		}
 	})
 
+	if limitRank != 0 {
+		output = appendJSONObjectFieldName(output, "max_output_tokens", &wroteField)
+		output = append(output, limit.Raw...)
+	}
 	if !hasStream {
 		output = appendJSONObjectFieldName(output, "stream", &wroteField)
 		output = append(output, "true"...)
@@ -426,9 +444,20 @@ func convertOpenAIResponsesRequestToCodexFallback(inputRawJSON []byte) []byte {
 		return inputRawJSON
 	}
 
+	if value := gjson.GetBytes(output, "max_output_tokens"); value.Type == gjson.Null {
+		for _, key := range []string{"max_completion_tokens", "max_tokens"} {
+			if alias := gjson.GetBytes(output, key); alias.Type == gjson.Number {
+				output, err = sjson.SetRawBytes(output, "max_output_tokens", []byte(alias.Raw))
+				if err != nil {
+					return inputRawJSON
+				}
+				break
+			}
+		}
+	}
 	// Codex Responses rejects these OpenAI Responses fields.
 	for _, path := range []string{
-		"max_output_tokens",
+		"max_tokens",
 		"max_completion_tokens",
 		"temperature",
 		"top_p",

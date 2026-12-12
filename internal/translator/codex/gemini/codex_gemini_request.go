@@ -39,6 +39,12 @@ func ConvertGeminiRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 	out := []byte(`{"model":"","instructions":"","input":[]}`)
 
 	root := gjson.ParseBytes(rawJSON)
+	for _, key := range []string{"generationConfig.maxOutputTokens", "generation_config.max_output_tokens", "generationConfig.max_output_tokens", "maxOutputTokens", "max_output_tokens", "max_tokens"} {
+		if v := root.Get(key); v.Type == gjson.Number {
+			out, _ = sjson.SetRawBytes(out, "max_output_tokens", []byte(v.Raw))
+			break
+		}
+	}
 
 	// Pre-compute tool name shortening map from declared functionDeclarations
 	shortMap := map[string]string{}

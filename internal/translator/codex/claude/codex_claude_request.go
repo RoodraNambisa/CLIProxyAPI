@@ -51,6 +51,12 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool, 
 	template := []byte(`{"model":"","instructions":"","input":[]}`)
 
 	rootResult := gjson.ParseBytes(rawJSON)
+	for _, key := range []string{"max_tokens", "max_output_tokens"} {
+		if v := rootResult.Get(key); v.Type == gjson.Number {
+			template, _ = sjson.SetRawBytes(template, "max_output_tokens", []byte(v.Raw))
+			break
+		}
+	}
 	template, _ = sjson.SetBytes(template, "model", modelName)
 	inputItems := make([][]byte, 0, 16)
 

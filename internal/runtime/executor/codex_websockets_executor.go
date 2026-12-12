@@ -308,6 +308,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	}
 
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	body = normalizeCodexOutputLimit(body, auth)
 	body = helps.ApplyCodexPayloadConfig(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), body, originalTranslated, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
 	body, err = helps.SetStringIfDifferent(body, "model", baseModel)
 	if err != nil {
@@ -718,6 +719,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	payloadConfigSource := body
 	body = helps.DefaultCodexParallelToolCalls(body)
+	body = normalizeCodexOutputLimit(body, auth)
 	body = helps.ApplyCodexPayloadConfig(e.cfg, e.codexPreparedSessionIdentity(ctx, req, opts).AllowClientServiceTier, baseModel, to.String(), body, payloadConfigSource, requestedModel, e.codexPreparedSessionIdentity(ctx, req, opts).ServiceTierRule)
 	payloadConfigSource = nil
 	body, err = helps.SetStringIfDifferent(body, "model", baseModel)

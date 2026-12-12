@@ -85,10 +85,13 @@ func copyInteractionsGenerationConfigToCodex(out []byte, root gjson.Result) []by
 	} else if summary != "" {
 		out, _ = sjson.SetBytes(out, "reasoning.summary", summary)
 	}
+	for _, key := range []string{"max_output_tokens", "maxOutputTokens", "max_tokens"} {
+		if v := cfg.Get(key); v.Type == gjson.Number {
+			out, _ = sjson.SetRawBytes(out, "max_output_tokens", []byte(v.Raw))
+			break
+		}
+	}
 	copyRawPaths := map[string]string{
-		"max_output_tokens":   "max_output_tokens",
-		"maxOutputTokens":     "max_output_tokens",
-		"max_tokens":          "max_output_tokens",
 		"temperature":         "temperature",
 		"top_p":               "top_p",
 		"topP":                "top_p",
