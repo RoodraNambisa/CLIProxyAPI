@@ -113,7 +113,7 @@ func (h *Handler) RequestGoogleUltraToken(c *gin.Context) {
 			if beginOAuthSessionSave(state, provider) != nil {
 				return
 			}
-			if _, errSave := h.saveTokenRecord(ctx, sdkAuth.BuildGoogleUltraLoginAuth(tokens, key, identity)); errSave != nil {
+			if _, errSave := h.saveChannelOAuthRecord(context.WithoutCancel(ctx), sdkAuth.BuildGoogleUltraLoginAuth(tokens, key, identity)); errSave != nil {
 				SetOAuthSessionError(state, "Failed to save Google AI Ultra credential")
 				return
 			}
