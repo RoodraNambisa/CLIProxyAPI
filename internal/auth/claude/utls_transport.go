@@ -196,3 +196,19 @@ func NewAnthropicHttpClient(cfg *config.SDKConfig) *http.Client {
 		Transport: newUtlsRoundTripper(cfg),
 	}
 }
+
+// CloseLoginConnections releases the HTTP/2 cache of a finished, single-use
+// login client. Other clients have their own round tripper.
+func (o *ClaudeAuth) CloseLoginConnections() {
+	tr, ok := o.httpClient.Transport.(*utlsRoundTripper)
+	if !ok {
+		return
+	}
+	tr.mu.Lock()
+	connections := tr.connections
+	tr.connections = make(map[string]*http2.ClientConn)
+	tr.mu.Unlock()
+	for _, conn := range connections {
+		closeClaudeHTTP2ClientConn(conn)
+	}
+}

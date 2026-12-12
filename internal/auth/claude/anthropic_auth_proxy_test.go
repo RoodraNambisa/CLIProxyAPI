@@ -182,3 +182,16 @@ func TestClaudeUTLSRoundTripperClosesEvictedAndFailedConnections(t *testing.T) {
 		waitForClaudeObservedClose(t, closed)
 	})
 }
+
+func TestClaudeLoginCloseReleasesPrivateConnections(t *testing.T) {
+	client := NewClaudeAuth(nil)
+	tr := client.httpClient.Transport.(*utlsRoundTripper)
+	conn, closed := newClaudeTestHTTP2ClientConn(t)
+	tr.connections["login.invalid:443"] = conn
+	client.CloseLoginConnections()
+	client.CloseLoginConnections()
+	waitForClaudeObservedClose(t, closed)
+	if len(tr.connections) != 0 {
+		t.Fatal("login retained the HTTP/2 connection")
+	}
+}
