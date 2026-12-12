@@ -13,6 +13,7 @@ import (
 
 // SDKConfig represents the application's configuration, loaded from a YAML file.
 type SDKConfig struct {
+	Client    ClientConfig    `yaml:"client" json:"client"`
 	Admission AdmissionConfig `yaml:"admission" json:"admission"`
 	// Codex tier controls are derived handler policies, never saved SDK fields.
 	CodexAllowClientServiceTier bool                   `yaml:"-" json:"-"`

@@ -635,3 +635,6 @@ func fixGeminiImageAspectRatio(modelName string, rawJSON []byte) []byte {
 	}
 	return rawJSON
 }
+
+// SupportsCodexClientTools reports client search and freeform patch support.
+func (*GeminiExecutor) SupportsCodexClientTools() bool { return true }

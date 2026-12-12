@@ -230,6 +230,9 @@ func ConvertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 							kind, inputField := "function_call", "arguments"
 							if custom {
 								kind, inputField = "custom_tool_call", "input"
+								if name == "apply_patch" && tc.Get("type").Str == "function" {
+									input = translatorcommon.UnwrapApplyPatchHistory(input)
+								}
 							} else if strings.TrimSpace(input) == "" {
 								input = "{}"
 							}

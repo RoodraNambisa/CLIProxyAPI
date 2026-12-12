@@ -2893,3 +2893,6 @@ func (e *CodexWebsocketsExecutor) websocketTimeRoute(sess *codexWebsocketSession
 	}
 	return e.timeContextRoute(auth, target)
 }
+
+// SupportsCodexClientTools reports client search and freeform patch support.
+func (*CodexAutoExecutor) SupportsCodexClientTools() bool { return true }

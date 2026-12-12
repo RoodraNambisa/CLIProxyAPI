@@ -2421,3 +2421,6 @@ func ensureModelMaxTokens(body []byte, modelID string) []byte {
 
 	return body
 }
+
+// SupportsCodexClientTools reports client search and freeform patch support.
+func (*ClaudeExecutor) SupportsCodexClientTools() bool { return true }

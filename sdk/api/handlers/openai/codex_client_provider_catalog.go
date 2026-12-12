@@ -17,12 +17,13 @@ func codexClientModelsForRequest(c *gin.Context, base *handlers.BaseAPIHandler, 
 	response := codexClientModelsResponseForClient(catalog.Models, version,
 		func(id string) []string { return catalog.Providers[id] }, optimizeMultiAgentV2,
 		func(id string) *registry.ModelInfo { return catalog.Metadata[id] })
-	var tierConfig *config.SDKConfig
+	tierConfig := base.ConfigSnapshot()
 	if len(tierConfigs) > 0 {
 		tierConfig = tierConfigs[0]
 	}
 	for _, entry := range response["models"].([]map[string]any) {
 		providers := catalog.Providers[stringModelValue(entry, "slug")]
+		applyCodexClientToolCapabilities(entry, providers, base, tierConfig)
 		if slices.Contains(providers, "codex") {
 			if len(providers) == 1 {
 				applyCodexClientServiceTiers(entry, tierConfig)

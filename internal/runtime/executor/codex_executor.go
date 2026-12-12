@@ -3518,3 +3518,6 @@ func (p codexPreparedSessionIdentity) RequestAuthPreparationScope() string {
 	}
 	return p.Policies.Version
 }
+
+// SupportsCodexClientTools reports client search and freeform patch support.
+func (*CodexExecutor) SupportsCodexClientTools() bool { return true }

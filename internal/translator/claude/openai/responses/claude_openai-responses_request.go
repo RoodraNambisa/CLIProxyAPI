@@ -344,7 +344,11 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 			}
 
 			if tool.Get("type").String() == "custom" {
-				tJSON, _ = sjson.SetRawBytes(tJSON, "input_schema", []byte(`{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}`))
+				description, schema := common.CustomToolContract(tool, declaration.Name)
+				if declaration.Name == "apply_patch" {
+					tJSON, _ = sjson.SetBytes(tJSON, "description", description)
+				}
+				tJSON, _ = sjson.SetRawBytes(tJSON, "input_schema", schema)
 			} else if params := tool.Get("parameters"); params.Exists() {
 				tJSON, _ = sjson.SetRawBytes(tJSON, "input_schema", []byte(params.Raw))
 			} else if params = tool.Get("parametersJsonSchema"); params.Exists() {

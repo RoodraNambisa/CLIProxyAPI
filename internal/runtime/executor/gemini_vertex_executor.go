@@ -1285,3 +1285,6 @@ func (e *GeminiVertexExecutor) resolveVertexConfig(auth *cliproxyauth.Auth) *con
 	}
 	return nil
 }
+
+// SupportsCodexClientTools reports client search and freeform patch support.
+func (*GeminiVertexExecutor) SupportsCodexClientTools() bool { return true }

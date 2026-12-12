@@ -2449,6 +2449,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 	if errAdmission := cfg.ValidateAdmission(); errAdmission != nil {
 		return nil, errAdmission
 	}
+	if _, _, errCache := cfg.Client.Codex.WebSearchResultCache.Policy(); errCache != nil {
+		return nil, errCache
+	}
 	if errTiers := cfg.ValidateCodexServiceTiers(); errTiers != nil {
 		return nil, errTiers
 	}
@@ -4200,6 +4203,9 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	}
 	if errAdmission := cfg.ValidateAdmission(); errAdmission != nil {
 		return errAdmission
+	}
+	if _, _, errCache := cfg.Client.Codex.WebSearchResultCache.Policy(); errCache != nil {
+		return errCache
 	}
 	if errTiers := cfg.ValidateCodexServiceTiers(); errTiers != nil {
 		return errTiers

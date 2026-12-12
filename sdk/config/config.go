@@ -14,6 +14,9 @@ type ThinkingSupport = registry.ThinkingSupport
 const MaxModelThinkingBudget = internalconfig.MaxModelThinkingBudget
 
 type SDKConfig = internalconfig.SDKConfig
+type ClientConfig = internalconfig.ClientConfig
+type CodexClientConfig = internalconfig.CodexClientConfig
+type WebSearchResultCacheConfig = internalconfig.WebSearchResultCacheConfig
 type XAIConfig = internalconfig.XAIConfig
 type XAIModelRoute = internalconfig.XAIModelRoute
 type XAIHeaderDefaults = internalconfig.XAIHeaderDefaults

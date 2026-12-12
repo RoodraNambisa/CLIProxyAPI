@@ -538,3 +538,6 @@ func (e statusErr) Headers() http.Header {
 	}
 	return http.Header{"Retry-After": []string{fmt.Sprintf("%d", seconds)}}
 }
+
+// SupportsCodexClientTools reports client search and freeform patch support.
+func (*OpenAICompatExecutor) SupportsCodexClientTools() bool { return true }

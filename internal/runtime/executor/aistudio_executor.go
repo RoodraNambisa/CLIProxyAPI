@@ -674,3 +674,6 @@ func ensureColonSpacedJSON(payload []byte) []byte {
 
 	return compacted
 }
+
+// SupportsCodexClientTools reports client search and freeform patch support.
+func (*AIStudioExecutor) SupportsCodexClientTools() bool { return true }
