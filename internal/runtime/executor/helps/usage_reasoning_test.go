@@ -41,3 +41,10 @@ func TestUsageTurnsBoundedAndNoBaselineInheritance(t *testing.T) {
 		t.Fatal("inherited a baseline")
 	}
 }
+
+func TestUsageEscapedConfigurationUpdate(t *testing.T) {
+	body := []byte(`{"reasoning":{"effort":"low"},"input":[{"type":"\u0063onfiguration_update","reasoning":{"effort":"high"}}]}`)
+	if effort, update := translatedUsageEffort(body, "codex"); effort != "high" || !update {
+		t.Fatalf("translated effort=%q update=%v", effort, update)
+	}
+}

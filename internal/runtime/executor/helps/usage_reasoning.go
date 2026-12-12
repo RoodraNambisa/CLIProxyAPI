@@ -14,7 +14,7 @@ func translatedUsageEffort(payload []byte, format string) (string, bool) {
 	if format == "codex" && bytes.Contains(payload, []byte("persistent")) && gjson.GetBytes(payload, "reasoning.experimental.persistent.deadline").Exists() {
 		return "persistent", false
 	}
-	if bytes.Contains(payload, []byte("configuration_update")) && gjson.ValidBytes(payload) {
+	if thinking.MayContainCodexUpdate(payload) && gjson.ValidBytes(payload) {
 		var last string
 		if input := gjson.GetBytes(payload, "input"); input.IsArray() {
 			input.ForEach(func(_, item gjson.Result) bool {

@@ -58,3 +58,34 @@ func TestCodexWorkModesAtTransport(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexEscapedConfigurationUpdateAtTransport(t *testing.T) {
+	const payload = `{"input":[{"role":"user","content":"hi"},{"type":"configuration\u005fupdate","reasoning":{"effort":"high"}},{"role":"user","content":"after"}],"reasoning":{"effort":"low"}}`
+	for _, transport := range []string{"http", "stream", "websocket", "websocket-stream", "websocket-http-fallback", "compact"} {
+		for _, tc := range []struct {
+			name, model, effort, update string
+		}{
+			{"native", "gpt-6.2-astra", "low", "high"},
+			{"fold", "gpt-5.4", "high", ""},
+			{"override", "gpt-6.2-astra", "medium", ""},
+			{"suffix", "gpt-6.2-astra(medium)", "medium", ""},
+		} {
+			t.Run(transport+"/"+tc.name, func(t *testing.T) {
+				cfg := &config.Config{}
+				if tc.name == "override" {
+					cfg.Payload.Override = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: map[string]any{"reasoning.effort": "medium"}}}
+				}
+				body := testCodexRequestControlsWire(t, translator.FormatOpenAIResponse, transport, []byte(payload), false, cfg, func(a *coreauth.Auth, r *core.Request, _ *core.Options) {
+					r.Model = tc.model
+					delete(a.Attributes, "api_key")
+					a.Metadata = map[string]any{"access_token": "mock-oauth", "type": "codex"}
+				})
+				effort := gjson.GetBytes(body, "reasoning.effort").Str
+				update := gjson.GetBytes(body, "input.1.reasoning.effort").Str
+				if effort != tc.effort || update != tc.update {
+					t.Fatalf("outbound effort=%q update=%q, want %q and %q", effort, update, tc.effort, tc.update)
+				}
+			})
+		}
+	}
+}

@@ -10,8 +10,26 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+// MayContainCodexUpdate is a fast negative check. Any ASCII byte in the type
+// string may use a JSON Unicode escape. Callers still check decoded input items.
+func MayContainCodexUpdate(body []byte) bool {
+	return bytes.Contains(body, []byte("configuration_update")) || bytes.Contains(body, []byte(`\u00`))
+}
+
+// Legacy compact requests switch effort appliers only for actual updates.
 func hasConfigurationUpdates(body []byte) bool {
-	return bytes.Contains(body, []byte("configuration_update"))
+	if !MayContainCodexUpdate(body) {
+		return false
+	}
+	input := gjson.Get(unsafe.String(unsafe.SliceData(body), len(body)), "input")
+	found := false
+	if input.IsArray() {
+		input.ForEach(func(_, item gjson.Result) bool {
+			found = item.Get("type").Str == "configuration_update"
+			return !found
+		})
+	}
+	return found
 }
 
 // Normalize a timeline after route selection. Only top-level input items belong
@@ -100,7 +118,7 @@ func normalizeCodexUpdates(body []byte, info *registry.ModelInfo, override bool)
 
 // Strip overridden timeline effort without disturbing other update types.
 func StripOverriddenCodexEffort(body []byte) []byte {
-	if !hasConfigurationUpdates(body) {
+	if !MayContainCodexUpdate(body) {
 		return body
 	}
 	if out, _, err := normalizeCodexUpdates(body, nil, true); err == nil {

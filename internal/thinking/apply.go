@@ -112,7 +112,7 @@ func ApplyThinkingWithModelInfoAndSummary(body, sourceBody []byte, model, fromFo
 
 func applyThinking(body, sourceBody []byte, model, fromFormat, toFormat, providerKey string, resolvedModelInfo *registry.ModelInfo, resolved bool, summary SummaryConfig) ([]byte, error) {
 	providerFormat := strings.ToLower(strings.TrimSpace(toFormat))
-	if (resolved || providerKey == "codex" && hasConfigurationUpdates(body)) && providerFormat == "openai-response" {
+	if providerFormat == "openai-response" && (resolved || providerKey == "codex" && hasConfigurationUpdates(body)) {
 		providerFormat = "codex"
 	}
 	providerKey = strings.ToLower(strings.TrimSpace(providerKey))
@@ -147,7 +147,7 @@ func applyThinking(body, sourceBody []byte, model, fromFormat, toFormat, provide
 		modelInfo = registry.LookupModelInfo(baseModel, providerKey)
 	}
 
-	if providerFormat == "codex" && (fromFormat == "openai-response" || fromFormat == "codex") && hasConfigurationUpdates(body) {
+	if providerFormat == "codex" && (fromFormat == "openai-response" || fromFormat == "codex") && MayContainCodexUpdate(body) {
 		override := suffixResult.HasSuffix && hasThinkingConfig(parseSuffixToConfig(suffixResult.RawSuffix, providerFormat, model))
 		updated, changed, err := normalizeCodexUpdates(body, modelInfo, override)
 		if err != nil {
