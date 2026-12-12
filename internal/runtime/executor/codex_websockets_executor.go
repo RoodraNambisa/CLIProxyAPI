@@ -658,6 +658,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 				reporter.Publish(ctx, detail)
 			}
 			reporter.EnsurePublished(ctx)
+			publishCodexImageToolUsage(ctx, reporter, clientBodyRef.Bytes(), payload)
 			var param any
 			clientPayload = multiAgentResponse.Rewrite(clientPayload)
 			out := sdktranslator.TranslateNonStream(ctx, to, from, req.Model, originalRef.Bytes(), clientBodyRef.Bytes(), clientPayload, &param)
@@ -1232,9 +1233,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					payload = helps.HydrateCodexOutputItemIDs(payload, outputIdentities)
 					clientPayload = applyCodexIdentityExposeResponsePayload(payload, identityState)
 				}
-				if detail, ok := helps.ParseCodexUsage(payload); ok {
-					reporter.Observe(detail)
-				}
+				publishCodexStreamUsage(reporter, clientBodyRef.Bytes(), payload)
 			} else if repairOutputIDs && eventType == "response.output_item.done" {
 				helps.CollectCodexOutputIdentity(payload, outputIdentities)
 			}

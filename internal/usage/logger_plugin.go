@@ -215,6 +215,7 @@ type RequestDetail struct {
 
 // TokenStats captures the token usage breakdown for a request.
 type TokenStats struct {
+	*coreusage.ModalityTokens
 	InputTokens         int64 `json:"input_tokens"`
 	OutputTokens        int64 `json:"output_tokens"`
 	ReasoningTokens     int64 `json:"reasoning_tokens"`
@@ -602,6 +603,7 @@ func (s *RequestStatistics) snapshotLocked() StatisticsSnapshot {
 func publicRequestDetail(detail RequestDetail) RequestDetail {
 	detail.internalID = 0
 	detail.Generate = cloneGenerateFlag(detail.Generate)
+	detail.Tokens.ModalityTokens = detail.Tokens.ModalityTokens.Clone()
 	return detail
 }
 
@@ -1440,6 +1442,7 @@ func subtractUsageAggregate(totalRequests, successCount, failureCount, totalToke
 
 func (s *RequestStatistics) recordImported(apiName, modelName string, stats *apiStats, detail RequestDetail, now time.Time) {
 	detail.Generate = cloneGenerateFlag(detail.Generate)
+	detail.Tokens.ModalityTokens = detail.Tokens.ModalityTokens.Clone()
 	apiName = s.internStringLocked(apiName)
 	modelName = s.internStringLocked(modelName)
 	detail.Source = s.internStringLocked(detail.Source)
@@ -1739,6 +1742,7 @@ const httpStatusBadRequest = 400
 
 func normaliseDetail(detail coreusage.Detail) TokenStats {
 	tokens := TokenStats{
+		ModalityTokens:      detail.ModalityTokens.Clone(),
 		InputTokens:         detail.InputTokens,
 		OutputTokens:        detail.OutputTokens,
 		ReasoningTokens:     detail.ReasoningTokens,

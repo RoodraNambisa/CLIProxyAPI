@@ -14,7 +14,7 @@ func TestUsageExecutionDetailRoundTrip(t *testing.T) {
 	stats.Record(t.Context(), core.Record{
 		APIKey: "fixture", Model: "alias", CorrelationIDs: ids, RequestID: "log",
 		RequestServiceTier: "priority", EffectiveServiceTier: "flex", ResponseServiceTier: "default", ResponseModel: "actual",
-		Detail: core.Detail{InputTokens: 8, OutputTokens: 2, TotalTokens: 10},
+		Detail: core.Detail{ModalityTokens: core.ModalityTokens{ImageInputTokens: new(int64(0)), AudioOutputTokens: new(int64(2))}, InputTokens: 8, OutputTokens: 2, TotalTokens: 10},
 	})
 	for _, mode := range []string{"snapshot", "stream"} {
 		t.Run(mode, func(t *testing.T) {
@@ -37,6 +37,13 @@ func TestUsageExecutionDetailRoundTrip(t *testing.T) {
 			row := page.Items[0]
 			if row.RequestServiceTier != "priority" || row.EffectiveServiceTier != "flex" || row.ResponseServiceTier != "default" || row.ResponseModel != "actual" {
 				t.Fatalf("lost response metadata: %+v", row)
+			}
+			if row.Tokens.ModalityTokens == nil || row.Tokens.ImageInputTokens == nil || *row.Tokens.ImageInputTokens != 0 || row.Tokens.AudioOutputTokens == nil || *row.Tokens.AudioOutputTokens != 2 || row.Tokens.CachedImageTokens != nil {
+				t.Fatal("lost modality counters")
+			}
+			*row.Tokens.AudioOutputTokens = 9
+			if *restored.Details(DetailQuery{}).Items[0].Tokens.AudioOutputTokens != 2 {
+				t.Fatal("shared mutable token counts")
 			}
 			if row.Model != "alias" || row.CorrelationIDs != ids || row.RequestID != "log" || row.Tokens.TotalTokens != 10 {
 				t.Fatalf("lost metadata: %+v", row)

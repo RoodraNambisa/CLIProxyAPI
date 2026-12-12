@@ -172,6 +172,7 @@ func (r *UsageReporter) Observe(detail usage.Detail) {
 
 func mergeObservedUsageDetail(current, next usage.Detail, reasoningSeparate bool) usage.Detail {
 	merged := current
+	merged.ModalityTokens.Overlay(next.ModalityTokens)
 	if next.InputTokens != 0 {
 		merged.InputTokens = next.InputTokens
 	}
@@ -314,6 +315,11 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 		detail = r.observedDetail
 	} else if r.observed {
 		preserveResponseMetadata(&detail, r.observedDetail)
+		if !failed {
+			media := r.observedDetail.ModalityTokens
+			media.Overlay(detail.ModalityTokens)
+			detail.ModalityTokens = media
+		}
 	}
 	additional := r.observedAdditional
 	r.observedAdditional = nil
@@ -533,13 +539,16 @@ func (b *StreamUsageBuffer) Observe(detail usage.Detail, ok bool) {
 	if b == nil || (!ok && detail.ResponseModel == "" && detail.ResponseServiceTier == "") {
 		return
 	}
-	if (detail.ResponseServiceTier != "" || detail.ResponseModel != "") && !hasNonZeroTokenUsage(detail) {
+	media := b.detail.ModalityTokens
+	media.Overlay(detail.ModalityTokens)
+	if (detail.ResponseServiceTier != "" || detail.ResponseModel != "" || detail.ModalityTokens != (usage.ModalityTokens{})) && !hasNonZeroTokenUsage(detail) {
 		preserveResponseMetadata(&detail, b.detail)
 		b.detail.ResponseServiceTier, b.detail.ResponseModel = detail.ResponseServiceTier, detail.ResponseModel
 	} else {
 		preserveResponseMetadata(&detail, b.detail)
 		b.detail = detail
 	}
+	b.detail.ModalityTokens = media
 	b.ok = true
 }
 
@@ -588,7 +597,9 @@ func ParseCodexImageToolUsage(data []byte) (usage.Detail, bool) {
 	if !hasOpenAIStyleUsageTokenFields(usageNode) {
 		return usage.Detail{}, false
 	}
-	return parseOpenAIStyleUsageNode(usageNode), true
+	detail := parseOpenAIStyleUsageNode(usageNode)
+	detail.ResponseModel = usageString([]byte(usageNode.Raw), 512, "model")
+	return detail, true
 }
 
 func ParseOpenAIUsage(data []byte) usage.Detail {
@@ -616,7 +627,7 @@ func hasOpenAIStyleUsageTokenFields(usageNode gjson.Result) bool {
 		openAIUsageCacheCreationNode(usageNode).Exists() ||
 		usageNode.Get("input_tokens_details.cached_tokens").Exists() ||
 		usageNode.Get("completion_tokens_details.reasoning_tokens").Exists() ||
-		usageNode.Get("output_tokens_details.reasoning_tokens").Exists()
+		usageNode.Get("output_tokens_details.reasoning_tokens").Exists() || usageNode.Get("reasoning_tokens").Exists() || openAIModalities(usageNode) != (usage.ModalityTokens{})
 }
 
 func parseOpenAIStyleUsageNode(usageNode gjson.Result) usage.Detail {
@@ -629,9 +640,10 @@ func parseOpenAIStyleUsageNode(usageNode gjson.Result) usage.Detail {
 		outputNode = usageNode.Get("output_tokens")
 	}
 	detail := usage.Detail{
-		InputTokens:  inputNode.Int(),
-		OutputTokens: outputNode.Int(),
-		TotalTokens:  usageNode.Get("total_tokens").Int(),
+		ModalityTokens: openAIModalities(usageNode),
+		InputTokens:    inputNode.Int(),
+		OutputTokens:   outputNode.Int(),
+		TotalTokens:    usageNode.Get("total_tokens").Int(),
 	}
 	cached := usageNode.Get("prompt_tokens_details.cached_tokens")
 	if !cached.Exists() {
@@ -647,6 +659,9 @@ func parseOpenAIStyleUsageNode(usageNode gjson.Result) usage.Detail {
 	reasoning := usageNode.Get("completion_tokens_details.reasoning_tokens")
 	if !reasoning.Exists() {
 		reasoning = usageNode.Get("output_tokens_details.reasoning_tokens")
+	}
+	if !reasoning.Exists() {
+		reasoning = usageNode.Get("reasoning_tokens")
 	}
 	if reasoning.Exists() {
 		detail.ReasoningTokens = reasoning.Int()
@@ -708,6 +723,7 @@ func ParseClaudeStreamUsage(line []byte) (usage.Detail, bool) {
 func parseGeminiFamilyUsageDetail(node gjson.Result) usage.Detail {
 	reasoningTokens := node.Get("thoughtsTokenCount").Int()
 	detail := usage.Detail{
+		ModalityTokens:  geminiModalities(node),
 		InputTokens:     translatorcommon.GeminiInputTokens(node),
 		OutputTokens:    sumUsageTokens(node.Get("candidatesTokenCount").Int(), reasoningTokens),
 		ReasoningTokens: reasoningTokens,
@@ -729,6 +745,7 @@ func parseInteractionsUsageDetail(node gjson.Result) usage.Detail {
 	}
 	reasoningTokens := firstInteractionsUsageNode(node, "reasoning_tokens", "thoughtsTokenCount", "total_thought_tokens").Int()
 	detail := usage.Detail{
+		ModalityTokens: openAIModalities(node),
 		InputTokens: sumUsageTokens(
 			firstInteractionsUsageNode(node, "input_tokens", "prompt_tokens", "total_input_tokens").Int(),
 			firstInteractionsUsageNode(node, "tool_use_tokens", "total_tool_use_tokens", "toolUseTokens", "totalToolUseTokens").Int(),

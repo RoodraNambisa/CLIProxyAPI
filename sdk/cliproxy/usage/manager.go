@@ -58,6 +58,7 @@ type Record struct {
 
 // Detail holds the token usage breakdown.
 type Detail struct {
+	ModalityTokens
 	// InputTokens and OutputTokens are inclusive billing totals. The cache and
 	// reasoning fields below are subsets retained for usage breakdowns.
 	InputTokens         int64
@@ -190,6 +191,9 @@ func (m *Manager) Publish(ctx context.Context, record Record) {
 	}
 	// Own the optional field before handing the record to the asynchronous queue.
 	record.Generate = GenerateFlag(GenerateEnabled(record.Generate))
+	if media := record.Detail.ModalityTokens.Clone(); media != nil {
+		record.Detail.ModalityTokens = *media
+	}
 	// ensure worker is running even if Start was not called explicitly
 	m.Start(context.Background())
 	m.mu.Lock()
