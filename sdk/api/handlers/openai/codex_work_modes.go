@@ -7,25 +7,29 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
-func applyCodexClientWorkModes(entry map[string]any, id string, info *registry.ModelInfo, providers codexClientModelProvidersFunc, named bool) {
-	native := true
-	if providers != nil {
-		ps := providers(id)
-		native = len(ps) == 1 && strings.EqualFold(ps[0], "codex")
+func codexClientNativeRoute(id string, providers codexClientModelProvidersFunc) bool {
+	if providers == nil {
+		return true
 	}
+	ps := providers(id)
+	return len(ps) == 1 && strings.EqualFold(strings.TrimSpace(ps[0]), "codex")
+}
+
+func applyCodexClientWorkModes(entry map[string]any, info *registry.ModelInfo, native, named bool) {
 	if !native {
 		entry["use_responses_lite"] = false
-		entry["supports_reasoning_effort_updates"] = false
 	}
-	if native && info != nil && (info.UserDefined || info.UpstreamID != "" || info.SupportConfigurationUpdate) {
-		entry["supports_reasoning_effort_updates"] = info.SupportConfigurationUpdate
+	entry["supports_reasoning_effort_updates"] = native && info != nil && info.SupportConfigurationUpdate
+	if named && info != nil {
+		applyCodexTemplateDeclarations(entry, info)
 	}
-	if named && (info == nil || info.Thinking == nil && !info.UserDefined) {
-		info = registry.LookupStaticModelInfo(id)
+	if !named || !native {
+		filterCodexLegacyTools(entry)
+		filterCodexAudio(entry)
 	}
 	var ultra, persistent bool
 	if info != nil && info.Thinking != nil {
-		ultra = slices.Contains(info.Thinking.Modes, "ultra") || slices.Contains(info.Thinking.Levels, "ultra")
+		ultra = (native && slices.Contains(info.Thinking.Modes, "ultra")) || slices.Contains(info.Thinking.Levels, "ultra")
 		persistent = native && slices.Contains(info.Thinking.Modes, "persistent")
 	}
 	messages, _ := entry["model_messages"].(map[string]any)
@@ -65,9 +69,37 @@ func applyCodexClientWorkModes(entry map[string]any, id string, info *registry.M
 	if !persistent {
 		removePersistentInstructions(entry)
 	}
-	if !named || !native {
-		filterCodexLegacyTools(entry)
-		filterCodexAudio(entry)
+}
+
+// Keep the template's descriptions and default when they agree with the
+// registered route. Explicit discrete levels override template suggestions.
+func applyCodexTemplateDeclarations(entry map[string]any, info *registry.ModelInfo) {
+	if inputs, ok := entry["input_modalities"].([]any); ok && len(info.SupportedInputModalities) > 0 {
+		entry["input_modalities"] = slices.DeleteFunc(inputs, func(value any) bool {
+			modality, _ := value.(string)
+			return !slices.Contains(info.SupportedInputModalities, modality)
+		})
+		if !slices.Contains(info.SupportedInputModalities, "image") {
+			delete(entry, "supports_image_detail_original")
+		}
+	}
+	if info.Thinking == nil || len(info.Thinking.Levels) == 0 {
+		return
+	}
+	raw, _ := entry["supported_reasoning_levels"].([]any)
+	levels := make([]string, 0, len(raw))
+	for _, value := range raw {
+		item, _ := value.(map[string]any)
+		if level := stringModelValue(item, "effort"); level != "persistent" && level != "ultra" {
+			levels = append(levels, level)
+		}
+	}
+	if !slices.Equal(levels, info.Thinking.Levels) {
+		previous := stringModelValue(entry, "default_reasoning_level")
+		applyCodexClientThinkingMetadata(entry, info.Thinking)
+		if slices.Contains(info.Thinking.Levels, previous) {
+			entry["default_reasoning_level"] = previous
+		}
 	}
 }
 

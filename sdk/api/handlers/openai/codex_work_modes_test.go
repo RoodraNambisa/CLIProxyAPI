@@ -2,8 +2,10 @@ package openai
 
 import (
 	"encoding/json"
-	"github.com/tidwall/gjson"
 	"testing"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	"github.com/tidwall/gjson"
 )
 
 func TestCodexWorkModesVersionAndScope(t *testing.T) {
@@ -30,6 +32,37 @@ func TestCodexWorkModesVersionAndScope(t *testing.T) {
 			}
 		} else if entry.Get("model_messages.persistent_turn_budget").Exists() {
 			t.Errorf("unexpected budget for %+v", tt)
+		}
+	}
+}
+
+func TestCodexCatalogUsesEffectiveModelCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		id, upstream, version, effort string
+		updates, audio                bool
+	}{
+		{"gpt-6.3-astra", "gpt-6.3-astra", "0.177.1", "medium", false, true},
+		{"team/astra", "gpt-6.3-astra", "0.177.1", "medium", false, true},
+		{"team/astra", "gpt-6.3-astra", "0.176.0", "medium", false, false},
+		{"gpt-6.2-astra", "gpt-6.2-astra", "0.177.1", "low", true, false},
+		{"gpt-5.5", "gpt-5.5", "0.177.1", "medium", false, false},
+	} {
+		info := registry.LookupStaticModelInfo(tc.upstream)
+		if info == nil {
+			t.Fatalf("missing model %s", tc.upstream)
+		}
+		if tc.id != tc.upstream {
+			info.UpstreamID, info.ID = tc.upstream, tc.id
+		}
+		resp := codexClientModelsResponseForClient([]map[string]any{{"id": tc.id}}, tc.version,
+			func(string) []string { return []string{"codex"} }, false, func(string) *registry.ModelInfo { return info })
+		raw, _ := json.Marshal(resp)
+		entry := gjson.GetBytes(raw, "models.0")
+		if entry.Get("slug").Str != tc.id || entry.Get("default_reasoning_level").Str != tc.effort || entry.Get("supports_reasoning_effort_updates").Bool() != tc.updates || entry.Get(`input_modalities.#(=="audio")`).Exists() != tc.audio {
+			t.Errorf("%s %s: default=%s updates=%s inputs=%s", tc.id, tc.version, entry.Get("default_reasoning_level"), entry.Get("supports_reasoning_effort_updates"), entry.Get("input_modalities"))
+		}
+		if tc.audio && (!entry.Get(`experimental_supported_tools.#(=="clock")`).Exists() || entry.Get("context_window").Int() != 272000 || entry.Get("max_context_window").Int() != 872000 || entry.Get("model_messages.persistent_turn_budget.budget_seconds").Int() != 86400) {
+			t.Errorf("incomplete Astra template for %s", tc.id)
 		}
 	}
 }

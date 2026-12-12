@@ -11,6 +11,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 )
 
 type codexClientModelProvidersFunc func(string) []string
@@ -124,13 +125,28 @@ func buildCodexClientModels(models []map[string]any, providersForModel codexClie
 			continue
 		}
 
-		if template, ok := templates[id]; ok {
+		// A public alias may itself be another model's built-in slug. Select
+		// capabilities by the upstream name but keep the public routing key.
+		native := codexClientNativeRoute(id, providersForModel)
+		templateID := id
+		if info != nil && info.UpstreamID != "" {
+			templateID = thinking.ParseSuffix(info.UpstreamID).ModelName
+		}
+		imageOnly := info != nil && info.Type == registry.OpenAIImageModelType
+		if template, ok := templates[templateID]; ok && !imageOnly && (native || templateID == id) {
 			entry := cloneCodexClientModelMap(template)
+			entry["slug"] = id
+			if templateID != id {
+				entry["display_name"] = id
+				if info.DisplayName != "" {
+					entry["display_name"] = info.DisplayName
+				}
+			}
 			applyCodexClientDisplayName(entry, model)
 			applyCodexClientContextOverride(entry, model)
 			applyCodexClientMaxTokens(entry, model)
 			applyCodexClientSearchToolSupport(entry, id, true, providersForModel)
-			applyCodexClientWorkModes(entry, id, info, providersForModel, true)
+			applyCodexClientWorkModes(entry, info, native, true)
 			sanitizeCodexClientReasoningMetadata(entry)
 			applyCodexClientVisibilityOverride(entry, id)
 			result = append(result, entry)
@@ -142,7 +158,7 @@ func buildCodexClientModels(models []map[string]any, providersForModel codexClie
 		applyCodexClientContextOverride(entry, model)
 		applyCodexClientMaxTokens(entry, model)
 		applyCodexClientSearchToolSupport(entry, id, false, providersForModel)
-		applyCodexClientWorkModes(entry, id, info, providersForModel, false)
+		applyCodexClientWorkModes(entry, info, native, false)
 		sanitizeCodexClientReasoningMetadata(entry)
 		applyCodexClientVisibilityOverride(entry, id)
 		result = append(result, entry)

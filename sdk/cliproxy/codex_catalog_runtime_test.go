@@ -114,3 +114,32 @@ func TestCodexCatalogUpdateFlagHotReload(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexCatalogDefaultReachesAliasedModel(t *testing.T) {
+	for _, tc := range []struct {
+		name, upstream, alias string
+	}{
+		{"named-collision", "gpt-5.4", "gpt-6.3-astra"},
+		{"unknown-collision", "private-endpoint", "gpt-6.3-astra"},
+		{"explicit-native-level", "gpt-5.4", "gpt-5.4"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newCodexCatalogFixture(t, config.CodexModel{
+				Name: tc.upstream, Alias: tc.alias, DisplayName: "Local label",
+				Thinking: &registry.ThinkingSupport{Levels: []string{"low"}},
+			})
+			entry := f.entry(t, tc.alias)
+			level := entry.Get("default_reasoning_level").Str
+			wire := f.send(t, fmt.Sprintf(`{"model":%q,"reasoning":{"effort":%q},"input":[{"role":"user","content":"hi"}]}`, tc.alias, level))
+			if level != "low" || entry.Get("supported_reasoning_levels.#.effort").Raw != `["low"]` || entry.Get("display_name").Str != "Local label" {
+				t.Fatalf("unexpected catalog label or effort: %s, %s", entry.Get("display_name"), entry.Get("supported_reasoning_levels.#.effort"))
+			}
+			if entry.Get(`input_modalities.#(=="audio")`).Exists() || entry.Get(`experimental_supported_tools.#(=="clock")`).Exists() || entry.Get("use_responses_lite").Bool() || entry.Get("model_messages.persistent_turn_budget").Exists() {
+				t.Fatal("public slug inherited unrelated capabilities")
+			}
+			if wire.Get("model").Str != tc.upstream || wire.Get("reasoning.effort").Str != level {
+				t.Fatal("outbound request disagrees with catalog")
+			}
+		})
+	}
+}
