@@ -359,6 +359,12 @@ type Config struct {
 	// DisableCooling disables quota cooldown scheduling when true.
 	DisableCooling bool `yaml:"disable-cooling" json:"disable-cooling"`
 
+	// SaveCooldownStatus stores active cooldowns separately from credential files.
+	SaveCooldownStatus            bool `yaml:"save-cooldown-status" json:"save-cooldown-status"`
+	TransientErrorCooldownSeconds int  `yaml:"transient-error-cooldown-seconds" json:"transient-error-cooldown-seconds"`
+	// An absent provider retains its legacy quota scope.
+	ModelLevelCooling map[string]bool `yaml:"model-level-cooling" json:"model-level-cooling"`
+
 	// NoCooldownStatusCodes lists HTTP status codes that should record failures without scheduling auth/model cooldowns.
 	NoCooldownStatusCodes []int `yaml:"no-cooldown-status-codes" json:"no-cooldown-status-codes"`
 
@@ -2450,6 +2456,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 	if errRules := cfg.ValidateRequestScopedErrorRules(); errRules != nil {
 		return nil, errRules
 	}
+	if errCooldown := cfg.ValidateCooldownPolicy(); errCooldown != nil {
+		return nil, errCooldown
+	}
 	if errAdmission := cfg.ValidateAdmission(); errAdmission != nil {
 		return nil, errAdmission
 	}
@@ -4213,6 +4222,9 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
 	}
+	if errCooldown := cfg.ValidateCooldownPolicy(); errCooldown != nil {
+		return errCooldown
+	}
 	if errAdmission := cfg.ValidateAdmission(); errAdmission != nil {
 		return errAdmission
 	}
@@ -4334,6 +4346,7 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	removeDeprecatedGeminiCLIConfigRoot(original.Content[0])
 	removeDeprecatedGeminiCLIConfigRoot(generated.Content[0])
 
+	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "model-level-cooling")
 	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-excluded-models")
 	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-model-alias")
 	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-request-scoped-errors")
@@ -4652,6 +4665,9 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 		return false
 	}
 	fullPath := strings.Join(path, ".")
+	if strings.HasPrefix(fullPath, "model-level-cooling.") || fullPath == "model-level-cooling" && node != nil && len(node.Content) > 0 {
+		return false
+	}
 	if fullPath == "management-ui" || strings.HasPrefix(fullPath, "management-ui.") {
 		// Explicit false hides a panel; omission keeps it visible.
 		return false

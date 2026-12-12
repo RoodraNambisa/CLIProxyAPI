@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -16,6 +17,8 @@ type retrySettingsSnapshot struct {
 
 type retrySettingsContextKey struct{}
 type cooldownRulesSnapshot struct {
+	transientSeconds      int
+	modelLevel            map[string]bool
 	noCooldownStatusCodes []int
 	fixedErrorCooldowns   []internalconfig.FixedErrorCooldownRule
 }
@@ -34,6 +37,7 @@ func (m *Manager) withRetrySettingsSnapshot(ctx context.Context) context.Context
 	}
 	cfg := m.currentConfig()
 	cooldownRules := cooldownRulesForConfig(cfg)
+	cooldownRules.modelLevel = maps.Clone(cooldownRules.modelLevel)
 	cooldownRules.noCooldownStatusCodes = slices.Clone(cooldownRules.noCooldownStatusCodes)
 	cooldownRules.fixedErrorCooldowns = slices.Clone(cooldownRules.fixedErrorCooldowns)
 	return context.WithValue(ctx, retrySettingsContextKey{}, &requestRetrySettings{
@@ -72,7 +76,7 @@ func cooldownRulesForConfig(cfg *internalconfig.Config) cooldownRulesSnapshot {
 	if cfg == nil {
 		return cooldownRulesSnapshot{}
 	}
-	return cooldownRulesSnapshot{noCooldownStatusCodes: cfg.NoCooldownStatusCodes, fixedErrorCooldowns: cfg.FixedErrorCooldowns}
+	return cooldownRulesSnapshot{transientSeconds: cfg.TransientErrorCooldownSeconds, modelLevel: cfg.ModelLevelCooling, noCooldownStatusCodes: cfg.NoCooldownStatusCodes, fixedErrorCooldowns: cfg.FixedErrorCooldowns}
 }
 
 func (m *Manager) requestCooldownRules(contexts ...context.Context) cooldownRulesSnapshot {

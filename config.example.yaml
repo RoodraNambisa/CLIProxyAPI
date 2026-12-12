@@ -437,6 +437,21 @@ max-retry-interval: 30
 # When true, disable auth/model cooldown scheduling globally (prevents blackout windows after failure states).
 disable-cooling: false
 
+# Persist active cooldowns in local .cds files under the auth directory.
+# Credentials, manual disables and upstream error messages are excluded.
+save-cooldown-status: false
+
+# 408, 500, 502-504 and 520-526. -1 disables transient cooling, 0 uses 60s.
+# Fixed error rules take precedence. Otherwise a supplied Retry-After wins.
+transient-error-cooldown-seconds: 0
+
+# Override the scope of identified provider quota errors. true: model only,
+# false: whole credential. Omitted providers retain their previous behavior.
+# Normal 429 rate limits and temporary capacity errors do not expand in scope.
+model-level-cooling: {}
+#  codex: true
+#  claude: false
+
 # HTTP status codes that should record the failure without scheduling auth/model cooldowns.
 no-cooldown-status-codes: []
 

@@ -34,6 +34,7 @@ type safeRemoteManagementConfig struct {
 }
 
 type configResponse struct {
+	CooldownPolicySupported                   bool   `json:"cooldown-policy-supported"`
 	SessionAffinityRebindSupported            bool   `json:"session-affinity-rebind-supported"`
 	APIManagementSupported                    bool   `json:"api-credential-management-supported"`
 	AuthModelExclusionsImagePrioritySupported bool   `json:"auth-model-exclusions-image-priority-supported"`
@@ -67,6 +68,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		role = "sentinel-solver"
 	}
 	c.JSON(200, &configResponse{
+		CooldownPolicySupported:                   true,
 		SessionAffinityRebindSupported:            true,
 		APIManagementSupported:                    true,
 		AuthModelExclusionsImagePrioritySupported: true,
