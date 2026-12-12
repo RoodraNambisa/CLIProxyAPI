@@ -49,6 +49,15 @@ type RuntimeApplyResult = internalconfig.RuntimeApplyResult
 
 type StreamingConfig = internalconfig.StreamingConfig
 type CodexServiceTierRule = internalconfig.CodexServiceTierRule
+type ServiceTierSettings = internalconfig.ServiceTierSettings
+
+const (
+	TierAllowClient   = internalconfig.TierAllowClient
+	TierForceStandard = internalconfig.TierForceStandard
+	TierForceFast     = internalconfig.TierForceFast
+	TierDefaultFast   = internalconfig.TierDefaultFast
+)
+
 type CodexFingerprintConfig = internalconfig.CodexFingerprintConfig
 type CodexStateOverrideConfig = internalconfig.CodexStateOverrideConfig
 type CodexResponseGuardConfig = internalconfig.CodexResponseGuardConfig

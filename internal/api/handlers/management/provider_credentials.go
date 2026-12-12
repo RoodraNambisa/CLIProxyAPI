@@ -60,8 +60,8 @@ func (h *Handler) GetProviderCredential(c *gin.Context) {
 		return
 	}
 	result := gin.H{"id": ref.Management.CredentialID, "kind": ref.Kind, "revision": ref.Revision(), "values": providerCredentialValues(ref.Value), "is_parent": ref.IsParent()}
-	if ref.Kind == "codex" {
-		result["capabilities"] = gin.H{"disable_image_generation": true}
+	if ref.Kind == "codex" || ref.Kind == "openai" {
+		result["capabilities"] = gin.H{"disable_image_generation": ref.Kind == "codex", "service_tier_policy": true}
 	}
 	if ref.Parent != nil && ref.KeyPosition >= 0 {
 		result["parent"] = providerCredentialValues(ref.Parent)
@@ -84,8 +84,8 @@ func (h *Handler) GetProviderCredential(c *gin.Context) {
 var providerCredentialEditableFields = map[string]bool{
 	"stream-function-call-arguments": true, "connection-pool": true, "channel-name": true, "api-key": true, "base-url": true, "proxy-url": true, "proxy-region": true, "priority": true, "weight": true, "disabled": true,
 	"prefix": true, "headers": true, "models": true, "models-mode": true, "models-endpoint": true, "excluded-models": true, "websockets": true, "alpha-search": true,
-	"disable-image-generation": true,
-	"request-retry":            true, "request-scoped-errors": true, "time-context": true, "cloak": true,
+	"disable-image-generation": true, "service-tier-policy": true, "service-tier-models": true,
+	"request-retry": true, "request-scoped-errors": true, "time-context": true, "cloak": true,
 	"name": true, "api-key-entries": true, "test-model": true,
 }
 
@@ -101,6 +101,9 @@ func applyProviderCredentialValues(ref config.APICredentialRef, values map[strin
 	for key, value := range values {
 		if key == "stream-function-call-arguments" && ref.Kind != "vertex" {
 			return fmt.Errorf("stream-function-call-arguments requires a Vertex credential")
+		}
+		if (key == "service-tier-policy" || key == "service-tier-models") && ref.Kind != "codex" && ref.Kind != "openai" {
+			return fmt.Errorf("service tier policies require Codex or OpenAI-compatible channels")
 		}
 		if key == "disable-image-generation" && ref.Kind != "codex" {
 			return fmt.Errorf("disable-image-generation is only supported for Codex channels")
@@ -150,7 +153,7 @@ func applyProviderCredentialValues(ref config.APICredentialRef, values map[strin
 		}
 		if ref.Parent != nil && ref.KeyPosition >= 0 {
 			switch key {
-			case "connection-pool", "channel-name", "api-key", "proxy-url", "priority", "weight", "disabled", "models", "models-mode", "models-endpoint":
+			case "service-tier-policy", "service-tier-models", "connection-pool", "channel-name", "api-key", "proxy-url", "priority", "weight", "disabled", "models", "models-mode", "models-endpoint":
 			default:
 				return fmt.Errorf("field %s belongs to the parent channel", key)
 			}
@@ -186,6 +189,11 @@ func applyProviderCredentialValues(ref config.APICredentialRef, values map[strin
 	replacement := reflect.New(reflect.TypeOf(ref.Value).Elem())
 	if errDecode := json.Unmarshal(b, replacement.Interface()); errDecode != nil {
 		return errDecode
+	}
+	check := ref
+	check.Value = replacement.Interface()
+	if err := check.TierSettings().Validate(); err != nil {
+		return err
 	}
 	reflect.ValueOf(ref.Value).Elem().Set(replacement.Elem())
 	return nil

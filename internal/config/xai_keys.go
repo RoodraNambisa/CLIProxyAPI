@@ -78,6 +78,7 @@ func (cfg *Config) SanitizeXAIKeys() {
 		}
 		values[i].AlphaSearch = false
 		values[i].DisableImageGeneration = nil
+		values[i].ServiceTierSettings = ServiceTierSettings{}
 	}
 	temporary := Config{CodexKey: values}
 	temporary.SanitizeCodexKeys()

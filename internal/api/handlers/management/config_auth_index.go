@@ -46,6 +46,7 @@ type openAICompatibilityAPIKeyWithAuthIndex struct {
 }
 
 type openAICompatibilityWithAuthIndex struct {
+	config.ServiceTierSettings
 	Revision string `json:"revision"`
 	config.APIManagement
 	RequestScopedErrors []config.RequestScopedErrorRule          `json:"request-scoped-errors,omitempty"`
@@ -257,6 +258,7 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
 		idKind := fmt.Sprintf("openai-compatibility:%s", providerName)
 
 		response := openAICompatibilityWithAuthIndex{
+			ServiceTierSettings: entry.ServiceTierSettings,
 			Revision:            config.APICredentialRef{Value: &cfg.OpenAICompatibility[i]}.Revision(),
 			APIManagement:       entry.APIManagement,
 			RequestRetry:        entry.RequestRetry,

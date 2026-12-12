@@ -38,6 +38,7 @@ func (c *Config) SanitizeMetaKeys() {
 		}
 		k.AlphaSearch, k.Websockets = false, false
 		k.TimeContext = nil
+		k.ServiceTierSettings = ServiceTierSettings{}
 	}
 	tmp := Config{CodexKey: c.MetaKey}
 	tmp.SanitizeCodexKeys()

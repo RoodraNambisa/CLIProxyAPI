@@ -12,6 +12,9 @@ import (
 // routingRequestPolicy freezes selection choices, not credential availability or
 // limiter generations. Retired instances and current capacity remain authoritative.
 type routingRequestPolicy struct {
+	serviceTier           string
+	priorityTiers         map[int]string
+	channelTiers          map[string]channelTierPolicy
 	capacitySpillover     bool
 	spilloverPossible     bool
 	prioritySpillover     map[int]bool
@@ -82,7 +85,8 @@ func stopReplacedSessionCacheMaintenance(previous, next Selector) {
 
 func newRoutingRequestPolicy(m *Manager, selector Selector, routing config.RoutingConfig) *routingRequestPolicy {
 	p := &routingRequestPolicy{
-		manager: m, selector: selector, strategy: selectorStrategy(selector),
+		serviceTier: routing.ServiceTierPolicy,
+		manager:     m, selector: selector, strategy: selectorStrategy(selector),
 		spilloverPossible: routing.SessionAffinityCapacitySpillover, capacitySpillover: routing.SessionAffinityCapacitySpillover, prioritySpillover: make(map[int]bool), queue: routing.Queue, priorityQueues: make(map[int]config.AdmissionQueue),
 		strictAffinity: (routing.SessionAffinity || routing.ClaudeCodeSessionAffinity) && routing.SessionAffinityFailover != nil && !*routing.SessionAffinityFailover,
 		strategies:     make(map[int]schedulerStrategy),
@@ -103,6 +107,12 @@ func newRoutingRequestPolicy(m *Manager, selector Selector, routing config.Routi
 		}
 	}
 	for _, rule := range routing.PriorityOverrides {
+		if config.ExplicitServiceTierPolicy(rule.ServiceTierPolicy) {
+			if p.priorityTiers == nil {
+				p.priorityTiers = make(map[int]string)
+			}
+			p.priorityTiers[rule.Priority] = rule.ServiceTierPolicy
+		}
 		if rule.SessionAffinityCapacitySpillover != nil {
 			p.prioritySpillover[rule.Priority] = *rule.SessionAffinityCapacitySpillover
 			p.spilloverPossible = p.spilloverPossible || *rule.SessionAffinityCapacitySpillover

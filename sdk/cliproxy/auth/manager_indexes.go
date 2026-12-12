@@ -16,7 +16,7 @@ import (
 
 var managementCatalogAttributeKeys = [...]string{
 	CodexImageGenerationAttributeKey,
-	"config_id", "config_kind", "config_revision", "config_parent_id", "config_parent_name",
+	"config_tier_policy", "config_tier_models_count", "config_id", "config_kind", "config_revision", "config_parent_id", "config_parent_name",
 
 	"auth_kind",
 	"credential_uid",
@@ -31,7 +31,7 @@ var managementCatalogAttributeKeys = [...]string{
 }
 
 var managementCatalogMetadataKeys = [...]string{
-	CodexImageGenerationField, CodexImageGenerationAttributeKey,
+	CodexImageGenerationField, CodexImageGenerationAttributeKey, TierPolicyField, TierModelsField,
 	"auth_kind",
 	"credential_uid",
 	"deletion_state",

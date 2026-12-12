@@ -55,6 +55,7 @@ type configResponse struct {
 	AuthModelExclusionsImagePrioritySupported bool   `json:"auth-model-exclusions-image-priority-supported"`
 	FillOrderSupported                        bool   `json:"fill-order-supported"`
 	SessionAffinityCapacitySpilloverSupported bool   `json:"session-affinity-capacity-spillover-supported"`
+	ServiceTierPolicySupported                bool   `json:"service-tier-policy-supported"`
 	CodexCredentialImageGenerationSupported   bool   `json:"codex-credential-image-generation-supported"`
 	CodexIdentityPolicySupported              bool   `json:"codex-identity-policy-supported"`
 	AdmissionSupported                        bool   `json:"admission-supported"`
@@ -111,7 +112,8 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		APIManagementSupported:                    true,
 		AuthModelExclusionsImagePrioritySupported: true,
 		RuntimeRole:                               role, FillOrderSupported: h.authManager != nil && h.authManager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true, CodexCredentialImageGenerationSupported: true,
-		Config: &snapshot,
+		ServiceTierPolicySupported: true,
+		Config:                     &snapshot,
 		RemoteManagement: safeRemoteManagementConfig{
 			LiveLogs: cfg.RemoteManagement.LiveLogs,
 			Diagnostics: config.ManagementDiagnosticsConfig{
@@ -852,7 +854,7 @@ func (h *Handler) GetRoutingPriorityOverrides(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	c.JSON(200, gin.H{"priority-overrides": cfg.Routing.PriorityOverrides, "features": gin.H{"credential_request_limits": true, "codex_identity_policy": true, "session_affinity_capacity_spillover": true}})
+	c.JSON(200, gin.H{"priority-overrides": cfg.Routing.PriorityOverrides, "features": gin.H{"credential_request_limits": true, "codex_identity_policy": true, "session_affinity_capacity_spillover": true, "service_tier_policy": true}})
 }
 
 func (h *Handler) PutRoutingPriorityOverrides(c *gin.Context) {

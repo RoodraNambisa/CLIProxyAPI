@@ -98,6 +98,9 @@ func (c *Config) ValidateAPICredentials() error {
 	runtimeIDs := make(map[string]bool)
 	indexes := make(map[string]bool)
 	for _, r := range c.APICredentialRefs() {
+		if err := r.TierSettings().Validate(); err != nil {
+			return fmt.Errorf("%s[%d]: %w", r.Kind, r.Position, err)
+		}
 		m := r.Management
 		if m.ConnectionPool != nil {
 			if _, _, err := m.ConnectionPool.Settings(); err != nil {

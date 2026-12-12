@@ -148,6 +148,9 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if oldCfg.Routing.Strategy != newCfg.Routing.Strategy {
 		changes = append(changes, fmt.Sprintf("routing.strategy: %s -> %s", oldCfg.Routing.Strategy, newCfg.Routing.Strategy))
 	}
+	if oldCfg.Routing.ServiceTierPolicy != newCfg.Routing.ServiceTierPolicy {
+		changes = append(changes, "routing.service-tier-policy changed")
+	}
 	if !reflect.DeepEqual(oldCfg.Routing.PriorityOverrides, newCfg.Routing.PriorityOverrides) {
 		changes = append(changes, "routing.priority-overrides: updated")
 	}

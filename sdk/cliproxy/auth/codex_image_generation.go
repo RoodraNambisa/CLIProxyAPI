@@ -45,11 +45,11 @@ func ApplyCodexImageGenerationMetadata(a *Auth) error {
 }
 
 // Refresh results must not change the administrator's choice, including an explicit reset.
-func carryForwardCodexImageGeneration(current, next *Auth) {
+func carryForwardCodexAdminSettings(current, next *Auth) {
 	if current == nil || next == nil || !isCodexProvider(current, "") || current.Attributes["config_kind"] != "" {
 		return
 	}
-	for _, key := range []string{CodexImageGenerationField, CodexImageGenerationAttributeKey} {
+	for _, key := range []string{CodexImageGenerationField, CodexImageGenerationAttributeKey, TierPolicyField, TierModelsField} {
 		v, ok := current.Metadata[key]
 		setAuthMetadataEntry(next, key, v, ok)
 	}

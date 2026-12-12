@@ -755,6 +755,7 @@ func (h *Handler) PutOpenAICompat(c *gin.Context) {
 }
 func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 	type openAICompatPatch struct {
+		tierPatch
 		RequestRetry        credentialRequestRetryPatch         `json:"request-retry"`
 		RequestScopedErrors requestScopedErrorsPatch            `json:"request-scoped-errors"`
 		Name                *string                             `json:"name"`
@@ -802,6 +803,10 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 
 	previous := cloneOpenAICompatibilityEntries(h.cfg.OpenAICompatibility)
 	entry := h.cfg.OpenAICompatibility[targetIndex]
+	if err := body.Value.tierPatch.merge(&entry.ServiceTierSettings); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	if body.Value.RequestRetry.set {
 		entry.RequestRetry = body.Value.RequestRetry.value
 	}
@@ -1387,6 +1392,7 @@ func (h *Handler) PutCodexKeys(c *gin.Context) {
 }
 func (h *Handler) PatchCodexKey(c *gin.Context) {
 	type codexKeyPatch struct {
+		tierPatch
 		Weight                 credentialWeightPatch       `json:"weight"`
 		RequestRetry           credentialRequestRetryPatch `json:"request-retry"`
 		RequestScopedErrors    requestScopedErrorsPatch    `json:"request-scoped-errors"`
@@ -1438,6 +1444,10 @@ func (h *Handler) PatchCodexKey(c *gin.Context) {
 
 	previous := append([]config.CodexKey(nil), h.cfg.CodexKey...)
 	entry := h.cfg.CodexKey[targetIndex]
+	if err := body.Value.tierPatch.merge(&entry.ServiceTierSettings); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 	if body.Value.Weight.set {
 		entry.Weight = body.Value.Weight.value
 	}

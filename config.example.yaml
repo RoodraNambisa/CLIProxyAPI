@@ -658,6 +658,13 @@ admission:
   max-queued-bytes: 268435456 # 256 MiB of retained request bodies, shared by Key and routing queues.
 
 routing:
+  # Applies to Codex and OpenAI-compatible channels. Inherit preserves the
+  # original client controls and payload rules. Other choices: allow-client,
+  # force-standard (default), force-fast (priority), default-fast (if absent).
+  # service-tier-policy: inherit
+  # Also available on priority-overrides, credentials, channels and their keys.
+  # On credentials, channels and keys, use exact upstream IDs for exceptions:
+  # service-tier-models: { "upstream-model-id": "force-standard" }
   per-auth-concurrency: 0 # Independent of per-auth-request-limit. 0: unlimited.
   queue:
     enabled: false

@@ -29,6 +29,30 @@ func (cfg *Config) ValidateCodexServiceTiers() error {
 	if cfg == nil {
 		return nil
 	}
+	if !ValidServiceTierPolicy(cfg.Routing.ServiceTierPolicy) {
+		return fmt.Errorf("invalid routing.service-tier-policy")
+	}
+	for _, r := range cfg.Routing.PriorityOverrides {
+		if !ValidServiceTierPolicy(r.ServiceTierPolicy) {
+			return fmt.Errorf("priority %d: invalid service-tier-policy", r.Priority)
+		}
+	}
+	for i := range cfg.CodexKey {
+		if err := cfg.CodexKey[i].ServiceTierSettings.Validate(); err != nil {
+			return fmt.Errorf("codex-api-key[%d]: %w", i, err)
+		}
+	}
+	for i := range cfg.OpenAICompatibility {
+		p := &cfg.OpenAICompatibility[i]
+		if err := p.ServiceTierSettings.Validate(); err != nil {
+			return fmt.Errorf("openai-compatibility[%d]: %w", i, err)
+		}
+		for j := range p.APIKeyEntries {
+			if err := p.APIKeyEntries[j].ServiceTierSettings.Validate(); err != nil {
+				return fmt.Errorf("openai-compatibility[%d].api-key-entries[%d]: %w", i, j, err)
+			}
+		}
+	}
 	if len(cfg.Codex.ServiceTierRules) > 64 {
 		return fmt.Errorf("codex.service-tier-rules supports at most 64 rules")
 	}

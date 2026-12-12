@@ -1226,6 +1226,7 @@ func (m *Manager) SetSelector(selector Selector) {
 		policy.clientKeyPriorities = previous.clientKeyPriorities
 		policy.responseModelRewrite = previous.responseModelRewrite
 		policy.codexIdentityPolicies = previous.codexIdentityPolicies
+		policy.channelTiers = previous.channelTiers
 		policy.codexResponseGuard = previous.codexResponseGuard
 		policy.codexQuotaAutoDisable = previous.codexQuotaAutoDisable
 	}
@@ -1453,6 +1454,7 @@ func (m *Manager) setConfigLocked(cfg *internalconfig.Config) {
 	m.configureCooldownFiles(cfg)
 	// Both public configuration setters validate before publishing any state.
 	oauthErrorRules, _ := cfg.CompileOAuthRequestScopedErrors()
+	channelTiers := compileChannelTiers(cfg)
 	if m.scheduler != nil {
 		m.scheduler.setRoutingConfig(cfg.Routing)
 	}
@@ -1466,6 +1468,7 @@ func (m *Manager) setConfigLocked(cfg *internalconfig.Config) {
 	policy.clientKeyPriorities = compileClientKeyPriorities(cfg)
 	policy.responseModelRewrite = cloneResponseModelRewrite(cfg.ResponseModelRewrite)
 	policy.codexIdentityPolicies = internalconfig.CompileCodexIdentityPolicies(cfg)
+	policy.channelTiers = channelTiers
 	policy.codexResponseGuard = cfg.Codex.ResponseGuard.Clone()
 	m.routingPolicy.Store(policy)
 	if m.backingPathAuthDir != strings.TrimSpace(cfg.AuthDir) {
@@ -5263,7 +5266,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 		carryForwardConcurrentRefreshMetadata(expected, current, updated, candidate)
 	}
 	if refreshAware {
-		carryForwardCodexImageGeneration(current, candidate)
+		carryForwardCodexAdminSettings(current, candidate)
 	}
 	if refreshAware || authWeightConfigurationChanged(expected, current) {
 		carryForwardConfiguredAuthWeight(current, candidate)
@@ -13764,7 +13767,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	if !refreshIdentityChanged {
 		carryForwardConcurrentRefreshMetadata(refreshBaseline, current, refreshOutput, updated)
 	}
-	carryForwardCodexImageGeneration(current, updated)
+	carryForwardCodexAdminSettings(current, updated)
 	carryForwardConfiguredAuthWeight(current, updated)
 	carryForwardConfiguredRequestScopedErrors(current, updated)
 	carryCredentialAliases(current, updated)
@@ -13799,7 +13802,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	if !refreshIdentityChanged {
 		carryForwardConcurrentRefreshMetadata(refreshBaseline, current, refreshOutput, updated)
 	}
-	carryForwardCodexImageGeneration(current, updated)
+	carryForwardCodexAdminSettings(current, updated)
 	carryForwardConfiguredAuthWeight(current, updated)
 	carryForwardConfiguredRequestScopedErrors(current, updated)
 	carryCredentialAliases(current, updated)

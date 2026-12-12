@@ -9,6 +9,7 @@ import (
 )
 
 func applyProviderCredentialSummary(entry gin.H, a *coreauth.Auth) {
+	applyServiceTierSummary(entry, a)
 	if a == nil || a.Attributes["config_id"] == "" {
 		applyCodexImageGenerationSummary(entry, a)
 		entry["entry_kind"] = "file"

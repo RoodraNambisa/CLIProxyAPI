@@ -1842,6 +1842,7 @@ type RoutingSubscriptionOverride struct {
 
 // RoutingPriorityOverride overrides routing behavior for one credential priority.
 type RoutingPriorityOverride struct {
+	ServiceTierPolicy                string                 `yaml:"service-tier-policy,omitempty" json:"service-tier-policy,omitempty"`
 	SessionAffinityCapacitySpillover *bool                  `yaml:"session-affinity-capacity-spillover,omitempty" json:"session-affinity-capacity-spillover,omitempty"`
 	Codex                            *CodexIdentityOverride `yaml:"codex,omitempty" json:"codex,omitempty"`
 	PerAuthConcurrency               *int                   `yaml:"per-auth-concurrency,omitempty" json:"per-auth-concurrency,omitempty"`
@@ -1869,6 +1870,7 @@ type RoutingPriorityOverride struct {
 
 // RoutingConfig configures how credentials are selected for requests.
 type RoutingConfig struct {
+	ServiceTierPolicy                string         `yaml:"service-tier-policy,omitempty" json:"service-tier-policy,omitempty"`
 	SessionAffinityCapacitySpillover bool           `yaml:"session-affinity-capacity-spillover,omitempty" json:"session-affinity-capacity-spillover,omitempty"`
 	PerAuthConcurrency               int            `yaml:"per-auth-concurrency" json:"per-auth-concurrency"`
 	Queue                            AdmissionQueue `yaml:"queue" json:"queue"`
@@ -2106,6 +2108,7 @@ func (m ClaudeModel) GetThinking() *registry.ThinkingSupport { return m.Thinking
 // CodexKey represents the configuration for a Codex API key,
 // including the API key itself and an optional base URL for the API endpoint.
 type CodexKey struct {
+	ServiceTierSettings `yaml:",inline"`
 	APIManagement       `yaml:",inline"`
 	Disabled            bool                     `yaml:"disabled,omitempty" json:"disabled,omitempty"`
 	ProxyRegion         ProxyRegionConfig        `yaml:"proxy-region,omitempty" json:"proxy-region,omitempty"`
@@ -2261,6 +2264,7 @@ func (m GeminiModel) GetThinking() *registry.ThinkingSupport { return m.Thinking
 // OpenAICompatibility represents the configuration for OpenAI API compatibility
 // with external providers, allowing model aliases to be routed through OpenAI API format.
 type OpenAICompatibility struct {
+	ServiceTierSettings `yaml:",inline"`
 	APIManagement       `yaml:",inline"`
 	RequestScopedErrors []RequestScopedErrorRule `yaml:"request-scoped-errors,omitempty" json:"request-scoped-errors,omitempty"`
 	// RequestRetry applies to credentials of this provider. Nil inherits;
@@ -2294,10 +2298,11 @@ type OpenAICompatibility struct {
 
 // OpenAICompatibilityAPIKey represents an API key configuration with optional proxy setting.
 type OpenAICompatibilityAPIKey struct {
-	APIManagement `yaml:",inline"`
-	Disabled      bool                        `yaml:"disabled,omitempty" json:"disabled,omitempty"`
-	Priority      *int                        `yaml:"priority,omitempty" json:"priority,omitempty"`
-	Models        *[]OpenAICompatibilityModel `yaml:"models,omitempty" json:"models,omitempty"`
+	ServiceTierSettings `yaml:",inline"`
+	APIManagement       `yaml:",inline"`
+	Disabled            bool                        `yaml:"disabled,omitempty" json:"disabled,omitempty"`
+	Priority            *int                        `yaml:"priority,omitempty" json:"priority,omitempty"`
+	Models              *[]OpenAICompatibilityModel `yaml:"models,omitempty" json:"models,omitempty"`
 	// Weight applies to this credential, independently of the provider priority.
 	Weight *int `yaml:"weight,omitempty" json:"weight,omitempty"`
 	// APIKey is the authentication key for accessing the external API services.
@@ -2478,6 +2483,9 @@ func parseConfigSource(data []byte, configFile string, optional bool) (*Config, 
 	}
 	if err = yaml.Unmarshal(data, &cfg); err != nil {
 		if optional {
+			if bytes.Contains(data, []byte("service-tier-policy")) || bytes.Contains(data, []byte("service-tier-models")) {
+				return nil, fmt.Errorf("failed to parse config with service tier policies: %w", err)
+			}
 			if accountInfoErr := validateChatGPTWebAccountInfoYAML(data); accountInfoErr != nil {
 				return nil, fmt.Errorf("failed to parse config file: %w", accountInfoErr)
 			}
@@ -3928,7 +3936,11 @@ func NormalizeRoutingPriorityOverrides(overrides []RoutingPriorityOverride) ([]R
 			return nil, errSubscriptionOverrides
 		}
 
+		if !ValidServiceTierPolicy(override.ServiceTierPolicy) {
+			return nil, fmt.Errorf("priority %d: invalid service-tier-policy", override.Priority)
+		}
 		out = append(out, RoutingPriorityOverride{
+			ServiceTierPolicy:                override.ServiceTierPolicy,
 			SessionAffinityCapacitySpillover: override.SessionAffinityCapacitySpillover,
 			Codex:                            override.Codex,
 			PerAuthConcurrency:               override.PerAuthConcurrency, Queue: override.Queue,
@@ -3955,6 +3967,9 @@ func routingStrategyForFillFirstControl(strategy string) string {
 
 // NormalizeRoutingConfig validates and canonicalizes routing configuration.
 func NormalizeRoutingConfig(routing RoutingConfig) (RoutingConfig, error) {
+	if !ValidServiceTierPolicy(routing.ServiceTierPolicy) {
+		return routing, fmt.Errorf("invalid routing.service-tier-policy")
+	}
 	routing.SessionAffinityRebindOn = strings.ToLower(strings.TrimSpace(routing.SessionAffinityRebindOn))
 	switch routing.SessionAffinityRebindOn {
 	case "", "any", "quota", "never":
@@ -4693,6 +4708,13 @@ func mergeMappingPreserve(dst, src *yaml.Node, path ...[]string) {
 		}
 	}
 	pruneReplacementFields(dst, src, currentPath)
+	if len(currentPath) == 1 && currentPath[0] == "routing" && findMapKeyIndex(src, "service-tier-policy") < 0 {
+		removeMapKey(dst, "service-tier-policy")
+	}
+	if (len(currentPath) == 1 && (currentPath[0] == "codex-api-key" || currentPath[0] == "openai-compatibility")) ||
+		(len(currentPath) == 2 && currentPath[0] == "openai-compatibility" && currentPath[1] == "api-key-entries") {
+		pruneMappingToGeneratedKeys(dst, src, "service-tier-models")
+	}
 	if isCredentialPoolPath(currentPath) {
 		for _, key := range []string{"enabled", "idle-conn-timeout", "max-idle-conns-per-host"} {
 			if findMapKeyIndex(src, key) < 0 {

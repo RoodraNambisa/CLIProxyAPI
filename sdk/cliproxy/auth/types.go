@@ -168,6 +168,8 @@ func GetRequestInfo(ctx context.Context) *RequestInfo {
 
 // Auth encapsulates the runtime state and metadata associated with a single credential.
 type Auth struct {
+	// Immutable fallback for synthesized SDK keys without a management ID.
+	unmanagedTiers  *channelTierPolicy
 	fillOrderRecord *fillorder.Record
 	// ID uniquely identifies the auth record across restarts.
 	ID string `json:"id"`

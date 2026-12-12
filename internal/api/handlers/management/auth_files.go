@@ -581,6 +581,7 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, manager *coreauth.Manage
 			}
 			if strings.EqualFold(strings.TrimSpace(typeValue), "codex") {
 				diskAuth := &coreauth.Auth{Provider: "codex", Metadata: dependencyMetadata}
+				applyServiceTierSummary(fileData, diskAuth)
 				applyCodexImageGenerationSummary(fileData, diskAuth)
 				h.applyCodexUpstreamInfo(fileData, diskAuth)
 			}
@@ -3206,6 +3207,9 @@ func (h *Handler) buildAuthFromFileData(path string, data []byte) (*coreauth.Aut
 		UpdatedAt:     time.Now(),
 	}
 	coreauth.ApplyFileBackedGeminiAPIKey(auth)
+	if err := coreauth.ValidateFileServiceTiers(auth); err != nil {
+		return nil, fmt.Errorf("%w: %v", errInvalidAuthFileData, err)
+	}
 	if err := coreauth.ApplyCodexImageGenerationMetadata(auth); err != nil {
 		return nil, fmt.Errorf("%w: %v", errInvalidAuthFileData, err)
 	}

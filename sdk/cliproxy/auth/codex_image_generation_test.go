@@ -15,7 +15,7 @@ func TestCodexImageGenerationProjectionAndRefresh(t *testing.T) {
 				t.Fatal(err)
 			}
 			next := &Auth{Provider: "codex", Metadata: map[string]any{CodexImageGenerationField: true, "access_token": "synthetic"}}
-			carryForwardCodexImageGeneration(a, next)
+			carryForwardCodexAdminSettings(a, next)
 			if AuthDisablesImageGeneration(nil, next, "codex") != (value == true) || AuthDisablesChatImageGeneration(nil, next, "codex") != (value == true || value == "chat") || next.Metadata[key] != value || next.Metadata["access_token"] != "synthetic" {
 				t.Fatalf("refresh lost setting %v", value)
 			}

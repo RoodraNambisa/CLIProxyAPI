@@ -144,6 +144,17 @@ func finalizeManagedCredentials(cfg *config.Config, auths []*coreauth.Auth) {
 			continue
 		}
 		a.Attributes["config_revision"] = r.Revision()
+		s := r.TierSettings()
+		if config.ExplicitServiceTierPolicy(s.ServiceTierPolicy) {
+			a.Attributes["config_tier_policy"] = s.ServiceTierPolicy
+		}
+		if len(s.ServiceTierModels) > 0 {
+			a.Attributes["config_tier_models_count"] = strconv.Itoa(len(s.ServiceTierModels))
+		}
+		// Unmanaged SDK configurations may not have durable IDs yet.
+		if r.Management.CredentialID == "" {
+			a.SetUnmanagedServiceTiers(r)
+		}
 		value := r.Value
 		if r.Parent != nil && r.KeyPosition >= 0 {
 			value = config.EffectiveOpenAIEntry(r.Parent, &r.Parent.APIKeyEntries[r.KeyPosition])

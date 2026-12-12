@@ -45,6 +45,7 @@ type patchAuthFileFieldsRequest struct {
 	CodexFingerprintMode        *string                   `json:"codex_fingerprint_mode"`
 	ImageGeneration             codexImageGenerationPatch `json:"disable-image-generation"`
 	LegacyImageGeneration       codexImageGenerationPatch `json:"disable_image_generation"`
+	tierPatch
 }
 
 type authFileFieldValues struct {
@@ -76,6 +77,7 @@ type authFileFieldValues struct {
 	api798URL                   *string
 	codexFingerprintMode        *codexauth.FingerprintMode
 	legacyHeaderOps             bool
+	tiers                       tierPatch
 	imageGeneration             codexImageGenerationPatch
 }
 
@@ -161,6 +163,7 @@ func (h *Handler) patchAuthFileFieldsLegacy(c *gin.Context, req *patchAuthFileFi
 		c.JSON(http.StatusBadRequest, gin.H{"error": "duplicate disable-image-generation setting"})
 		return
 	}
+	values.tiers = req.tierPatch
 	values.imageGeneration = req.ImageGeneration
 	if req.LegacyImageGeneration.set {
 		values.imageGeneration = req.LegacyImageGeneration
@@ -386,6 +389,10 @@ func decodeAuthFileFieldValues(raw json.RawMessage) (authFileFieldValues, error)
 				return authFileFieldValues{}, fmt.Errorf("invalid stream_function_call_arguments")
 			}
 			values.streamFunctionCallArguments = &decoded
+		case coreauth.TierPolicyField:
+			values.tiers.Policy = value
+		case coreauth.TierModelsField:
+			values.tiers.Models = value
 		case coreauth.CodexImageGenerationField, coreauth.CodexImageGenerationAttributeKey:
 			if err := json.Unmarshal(value, &values.imageGeneration); err != nil {
 				return authFileFieldValues{}, err
@@ -488,13 +495,13 @@ func decodeNonNullAuthField(raw json.RawMessage, target any) error {
 func (v authFileFieldValues) hasFields() bool {
 	return len(v.regionPolicies) > 0 || v.proxyBindingSet || v.routingAlias != nil || v.prefix != nil || v.proxyURL != nil || v.baseURL != nil || v.xaiCatalogSources != nil || v.xaiModelRoutes != nil || v.headersSet || v.prioritySet || v.weightSet || v.note != nil ||
 		v.usingAPI != nil || v.streamFunctionCallArguments != nil || v.websockets != nil || v.excludedSet || v.modelAliases != nil || v.disableCooling != nil ||
-		v.loginMethod != nil || v.api798URL != nil || v.codexFingerprintMode != nil || v.errorRules.set || v.imageGeneration.set
+		v.loginMethod != nil || v.api798URL != nil || v.codexFingerprintMode != nil || v.errorRules.set || v.imageGeneration.set || v.tiers.set()
 }
 
 func (v authFileFieldValues) hasNonHeaderFields() bool {
 	return len(v.regionPolicies) > 0 || v.proxyBindingSet || v.routingAlias != nil || v.prefix != nil || v.proxyURL != nil || v.baseURL != nil || v.xaiCatalogSources != nil || v.xaiModelRoutes != nil || v.prioritySet || v.weightSet || v.note != nil || v.usingAPI != nil ||
 		v.streamFunctionCallArguments != nil || v.websockets != nil || v.excludedSet || v.modelAliases != nil || v.disableCooling != nil || v.loginMethod != nil ||
-		v.api798URL != nil || v.codexFingerprintMode != nil || v.errorRules.set || v.imageGeneration.set
+		v.api798URL != nil || v.codexFingerprintMode != nil || v.errorRules.set || v.imageGeneration.set || v.tiers.set()
 }
 
 func validateBatchAuthFileFields(auth *coreauth.Auth, values authFileFieldValues) error {
@@ -512,6 +519,14 @@ func validateBatchAuthFileFields(auth *coreauth.Auth, values authFileFieldValues
 		}
 	}
 	provider := strings.ToLower(strings.TrimSpace(auth.Provider))
+	if values.tiers.set() {
+		if provider != "codex" || auth.Attributes["config_id"] != "" {
+			return errors.New("service tier policies require Codex auth files")
+		}
+		if err := values.tiers.merge(&config.ServiceTierSettings{}); err != nil {
+			return err
+		}
+	}
 	if values.imageGeneration.set && (provider != "codex" || auth.Attributes["config_id"] != "") {
 		return errors.New("disable-image-generation is only supported for Codex auth files")
 	}
@@ -662,6 +677,7 @@ func (h *Handler) applyAuthFileFieldValues(auth *coreauth.Auth, values authFileF
 		auth.Attributes = make(map[string]string)
 	}
 
+	values.tiers.apply(auth)
 	values.imageGeneration.apply(auth)
 	if values.prefix != nil {
 		value := strings.TrimSpace(*values.prefix)
