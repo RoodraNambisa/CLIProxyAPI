@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"net/url"
@@ -69,4 +70,31 @@ func TestGoogleUltraLoginAndCancellation(t *testing.T) {
 		t.Fatal("denied callback did not fail")
 	}
 	CompleteOAuthSession(state)
+}
+
+func TestGoogleUltraSettingsSecret(t *testing.T) {
+	path := writeTestConfigFile(t)
+	h := &Handler{cfg: &config.Config{}, configFilePath: path}
+	h.SetRuntimeConfigApplier(func(context.Context, *config.Config) (config.RuntimeApplyResult, error) {
+		return config.RuntimeApplyResult{Applied: true}, nil
+	})
+	patch := func(raw string) int {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("PATCH", "/google-ultra", strings.NewReader(raw))
+		h.PatchGoogleUltra(c)
+		if strings.Contains(w.Body.String(), "test-secret") {
+			t.Fatal("secret echoed")
+		}
+		return w.Code
+	}
+	if patch(`{"client-id":"one","client-version":"test","client-secret":"test-secret"}`) != 200 ||
+		patch(`{"client-id":"two","client-version":"changed"}`) != 400 ||
+		patch(`{"client-id":"one","client-version":"changed"}`) != 200 {
+		t.Fatal("unexpected patch status")
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil || cfg.GoogleUltra.ClientSecret != "test-secret" || cfg.GoogleUltra.ClientVersion != "changed" {
+		t.Fatal("secret lost")
+	}
 }

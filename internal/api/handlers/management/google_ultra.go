@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/googleultra"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 )
@@ -122,4 +123,40 @@ func (h *Handler) RequestGoogleUltraToken(c *gin.Context) {
 		}
 	}()
 	c.JSON(200, gin.H{"status": "ok", "url": target, "state": state, "expires_in": int(googleultra.SignInTimeout.Seconds())})
+}
+
+// PatchGoogleUltra accepts a write-only secret. Reusing it is allowed only
+// when the OAuth client ID is unchanged.
+func (h *Handler) PatchGoogleUltra(c *gin.Context) {
+	var patch struct {
+		ClientID     string `json:"client-id"`
+		ClientSecret string `json:"client-secret"`
+		Version      string `json:"client-version"`
+	}
+	if c.ShouldBindJSON(&patch) != nil {
+		c.JSON(400, gin.H{"error": "invalid Google AI Ultra settings"})
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	candidate, err := config.Clone(h.cfg)
+	if err != nil || candidate == nil {
+		c.JSON(500, gin.H{"error": "configuration unavailable"})
+		return
+	}
+	current := candidate.GoogleUltra
+	next := config.GoogleUltraConfig{ClientID: strings.TrimSpace(patch.ClientID), ClientSecret: strings.TrimSpace(patch.ClientSecret), ClientVersion: strings.TrimSpace(patch.Version)}
+	if next.ClientID == current.ClientID && next.ClientSecret == "" {
+		next.ClientSecret = current.ClientSecret
+	}
+	candidate.GoogleUltra = next
+	if _, err := googleultra.ResolveClientSettings(candidate); err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
+		return
+	}
+	previous := h.cfg
+	h.cfg = candidate
+	if !h.persistLocked(c) {
+		h.cfg = previous
+	}
 }
