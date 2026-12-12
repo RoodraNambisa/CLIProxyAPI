@@ -43,11 +43,15 @@ func (b *StreamUsageBuffer) ObserveCopilotFailure(format translator.Format, data
 }
 
 func (b *StreamUsageBuffer) ObserveCopilotClaude(line []byte) {
-	if detail, ok := ParseClaudeStreamUsage(line); ok {
-		b.detail = mergeObservedUsageDetail(b.detail, detail, false)
-		b.ok = true
+	if b == nil {
+		return
 	}
+	if b.claude == nil {
+		b.claude = &claudeStreamUsage{}
+	}
+	b.claude.observe(line, &b.detail, &b.ok)
 }
+
 func (b *StreamUsageBuffer) ObserveCopilotResponses(data []byte) {
 	b.Observe(ParseCodexUsage(data))
 }
