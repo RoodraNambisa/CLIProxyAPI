@@ -128,9 +128,8 @@ func (h *Handler) ConfigMutationMiddleware() gin.HandlerFunc {
 			c.Next()
 			return
 		}
-		unlock, errLock := h.configMutationMu.lock(c.Request.Context())
-		if errLock != nil {
-			c.AbortWithStatusJSON(http.StatusRequestTimeout, gin.H{"error": "configuration update canceled"})
+		unlock, ok := h.beginConfigWrite(c)
+		if !ok {
 			return
 		}
 		defer unlock()
@@ -146,7 +145,7 @@ func isManagementConfigMutation(method, fullPath string) bool {
 	switch method {
 	case http.MethodPut, http.MethodPatch:
 		switch fullPath {
-		case "/auth-files/codex/plan-type-refresh", "/auth-files/status", "/auth-files/fields":
+		case "/auth-files/codex/plan-type-refresh", "/auth-files/status", "/auth-files/fields", "/auth-files/content":
 			return false
 		default:
 			return true
@@ -161,7 +160,7 @@ func isManagementConfigMutation(method, fullPath string) bool {
 		case "/proxy-url", "/api-keys", "/api-key-groups", "/gemini-api-key",
 			"/interactions-api-key", "/claude-api-key", "/codex-api-key",
 			"/openai-compatibility", "/vertex-api-key", "/oauth-excluded-models",
-			"/oauth-model-alias":
+			"/oauth-model-alias", "/oauth-request-scoped-errors", "/xai-api-key":
 			return true
 		}
 		return strings.HasPrefix(fullPath, "/proxy-pools/") || strings.HasPrefix(fullPath, "/provider-credentials/")
@@ -787,7 +786,11 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read current config"})
 		return false
 	}
-	previousCfg, errPreviousConfig := config.LoadConfigOptional(h.configFilePath, true)
+	if !configSourceUnchanged(c, previousBody, previousExisted) {
+		h.resetConfigDraftLocked()
+		return false
+	}
+	previousCfg, errPreviousConfig := config.ParseConfigSnapshot(previousBody)
 	if errPreviousConfig != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load current config"})
 		return false
@@ -813,10 +816,10 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 		return false
 	}
 	// Preserve comments when writing.
-	if err := config.SaveConfigPreserveComments(h.configFilePath, candidate); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to save config: %v", err)})
+	if !h.saveConfigDraftLocked(c, candidate, previousBody) {
 		return false
 	}
+	savedTag, _ := h.diskConfigETag()
 
 	// Runtime application can rebuild executors, logging and background workers.
 	// Release the handler lock before invoking it to preserve the global lock order.
@@ -824,7 +827,7 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 	result, errApply := h.applyRuntimeConfig(c.Request.Context(), candidate)
 	h.mu.Lock()
 	if errApply != nil {
-		errRollbackFile := h.restorePersistedConfigLocked(previousBody, previousExisted, previousCfg)
+		errRollbackFile := h.restorePersistedConfigLocked(previousBody, previousExisted, previousCfg, savedTag)
 		h.mu.Unlock()
 		var errRollbackRuntime error
 		if previousCfg != nil {
@@ -841,6 +844,7 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 	}
 	*h.cfg = *localCandidate
 	h.configSnapshot.Store(publishedCandidate)
+	setConfigETag(c, savedTag)
 	response := gin.H{"status": "ok", "applied": result.Applied}
 	if rawFields, exists := c.Get(managementResponseFieldsKey); exists {
 		if fields, ok := rawFields.(gin.H); ok {
@@ -884,7 +888,7 @@ func (h *Handler) applyRuntimeConfig(ctx context.Context, candidate *config.Conf
 	return config.RuntimeApplyResult{Applied: true}, nil
 }
 
-func (h *Handler) restorePersistedConfigLocked(previousBody []byte, previousExisted bool, previousCfg *config.Config) error {
+func (h *Handler) restorePersistedConfigLocked(previousBody []byte, previousExisted bool, previousCfg *config.Config, savedTag string) error {
 	if h == nil {
 		return nil
 	}
@@ -892,6 +896,14 @@ func (h *Handler) restorePersistedConfigLocked(previousBody []byte, previousExis
 		*h.cfg = *previousCfg
 	} else {
 		h.cfg = previousCfg
+	}
+	// A failed runtime apply must never roll back an external editor's newer file.
+	current, err := h.diskConfigETag()
+	if err != nil {
+		return err
+	}
+	if savedTag == "" || current != savedTag {
+		return config.ErrConfigSourceChanged
 	}
 	return h.restorePersistedConfigFileLocked(previousBody, previousExisted)
 }
@@ -915,7 +927,7 @@ func (h *Handler) restorePersistedConfigFileLocked(previousBody []byte, previous
 		return nil
 	}
 	if previousExisted {
-		return WriteConfig(h.configFilePath, previousBody)
+		return writeConfigBytes(h.configFilePath, previousBody)
 	}
 	if errRemove := os.Remove(h.configFilePath); errRemove != nil && !errors.Is(errRemove, os.ErrNotExist) {
 		return errRemove

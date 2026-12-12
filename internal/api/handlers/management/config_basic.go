@@ -51,7 +51,18 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		c.JSON(200, gin.H{})
 		return
 	}
+	// Read the published snapshot and version in the same transaction.
+	unlock, ok := h.lockConfigRead(c)
+	if !ok {
+		return
+	}
 	cfg := h.currentConfig()
+	if cfg != nil && h.configFilePath != "" {
+		if tag, err := h.diskConfigETag(); err == nil {
+			setConfigETag(c, tag)
+		}
+	}
+	unlock()
 	if cfg == nil {
 		c.JSON(200, gin.H{})
 		return
@@ -140,7 +151,10 @@ func (h *Handler) GetLatestVersion(c *gin.Context) {
 }
 
 func WriteConfig(path string, data []byte) error {
-	data = config.NormalizeCommentIndentation(data)
+	return writeConfigBytes(path, config.NormalizeCommentIndentation(data))
+}
+
+func writeConfigBytes(path string, data []byte) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
 	if err != nil {
 		return err
@@ -157,6 +171,11 @@ func WriteConfig(path string, data []byte) error {
 }
 
 func (h *Handler) PutConfigYAML(c *gin.Context) {
+	unlock, ok := h.beginConfigWrite(c)
+	if !ok {
+		return
+	}
+	defer unlock()
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_yaml", "message": "cannot read request body"})
@@ -212,7 +231,11 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "read_failed", "message": "failed to read current config"})
 		return
 	}
-	previousCfg, errPreviousConfig := config.LoadConfigOptional(h.configFilePath, true)
+	if !configSourceUnchanged(c, previousBody, previousExisted) {
+		h.mu.Unlock()
+		return
+	}
+	previousCfg, errPreviousConfig := config.ParseConfigSnapshot(previousBody)
 	if errPreviousConfig != nil {
 		h.mu.Unlock()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "read_failed", "message": "failed to load current config"})
@@ -235,6 +258,16 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "read_failed", "message": errRead.Error()})
 			return
 		}
+	}
+	current, exists, errRead := h.readPersistedConfigBodyLocked()
+	if errRead != nil {
+		h.mu.Unlock()
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "read_failed"})
+		return
+	}
+	if !configSourceUnchanged(c, current, exists) {
+		h.mu.Unlock()
+		return
 	}
 	if WriteConfig(h.configFilePath, body) != nil {
 		h.mu.Unlock()
@@ -266,12 +299,13 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "snapshot_failed", "message": errPublishedCfg.Error()})
 		return
 	}
+	savedTag, _ := h.diskConfigETag()
 	h.cfg = newCfg
 	h.mu.Unlock()
 	result, errApply := h.applyRuntimeConfig(c.Request.Context(), newCfg)
 	if errApply != nil {
 		h.mu.Lock()
-		errRollbackFile := h.rollbackConfigYAMLLocked(previousBody, previousExisted, previousCfg)
+		errRollbackFile := h.restorePersistedConfigLocked(previousBody, previousExisted, previousCfg, savedTag)
 		h.mu.Unlock()
 		var errRollbackRuntime error
 		if previousCfg != nil {
@@ -286,6 +320,7 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 		return
 	}
 	h.configSnapshot.Store(publishedCfg)
+	setConfigETag(c, savedTag)
 	response := gin.H{"ok": true, "changed": []string{"config"}, "applied": result.Applied}
 	if result.RestartRequired {
 		response["restart_required"] = true
@@ -296,19 +331,18 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 
 func (h *Handler) rollbackConfigYAMLLocked(previousBody []byte, previousExisted bool, previousCfg *config.Config) error {
 	h.cfg = previousCfg
-	if previousExisted {
-		return WriteConfig(h.configFilePath, previousBody)
-	}
-	if errRemove := os.Remove(h.configFilePath); errRemove != nil && !errors.Is(errRemove, os.ErrNotExist) {
-		return errRemove
-	}
-	return nil
+	return h.restorePersistedConfigFileLocked(previousBody, previousExisted)
 }
 
 // GetConfigYAML returns the raw config.yaml file bytes without re-encoding.
 // It preserves comments and original formatting/styles.
 func (h *Handler) GetConfigYAML(c *gin.Context) {
+	unlock, ok := h.lockConfigRead(c)
+	if !ok {
+		return
+	}
 	data, err := os.ReadFile(h.configFilePath)
+	unlock()
 	if err != nil {
 		if os.IsNotExist(err) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "not_found", "message": "config file not found"})
@@ -317,6 +351,7 @@ func (h *Handler) GetConfigYAML(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "read_failed", "message": err.Error()})
 		return
 	}
+	setConfigETag(c, configETag(data))
 	c.Header("Content-Type", "application/yaml; charset=utf-8")
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Content-Type-Options", "nosniff")

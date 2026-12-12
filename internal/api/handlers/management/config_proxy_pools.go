@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 
@@ -202,7 +201,11 @@ func (h *Handler) persistProxyPoolRenameLocked(c *gin.Context, oldName, newName 
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read current config"})
 		return false
 	}
-	previousCfg, errPreviousConfig := config.LoadConfigOptional(h.configFilePath, true)
+	if !configSourceUnchanged(c, previousBody, previousExisted) {
+		h.resetConfigDraftLocked()
+		return false
+	}
+	previousCfg, errPreviousConfig := config.ParseConfigSnapshot(previousBody)
 	if errPreviousConfig != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load current config"})
 		return false
@@ -217,10 +220,10 @@ func (h *Handler) persistProxyPoolRenameLocked(c *gin.Context, oldName, newName 
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to snapshot published configuration"})
 		return false
 	}
-	if errSave := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); errSave != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to save config: %v", errSave)})
+	if !h.saveConfigDraftLocked(c, candidate, previousBody) {
 		return false
 	}
+	savedTag, _ := h.diskConfigETag()
 	manager := h.proxyPoolManager
 	h.mu.Unlock()
 	errRename := manager.UpdateConfigWithPoolRename(candidate, oldName, newName)
@@ -234,7 +237,7 @@ func (h *Handler) persistProxyPoolRenameLocked(c *gin.Context, oldName, newName 
 	h.mu.Lock()
 	if errRename != nil || errApply != nil {
 		errPrimary := errors.Join(errRename, errApply)
-		errRollbackFile := h.restorePersistedConfigLocked(previousBody, previousExisted, previousCfg)
+		errRollbackFile := h.restorePersistedConfigLocked(previousBody, previousExisted, previousCfg, savedTag)
 		h.mu.Unlock()
 		var errRollbackRename error
 		if errRename == nil {
@@ -254,6 +257,7 @@ func (h *Handler) persistProxyPoolRenameLocked(c *gin.Context, oldName, newName 
 		return false
 	}
 	h.configSnapshot.Store(publishedCandidate)
+	setConfigETag(c, savedTag)
 	response := gin.H{"status": "ok", "applied": result.Applied}
 	if result.RestartRequired {
 		response["restart_required"] = true

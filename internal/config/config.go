@@ -2321,6 +2321,17 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
+	return parseConfigSource(data, configFile, optional)
+}
+
+// ParseConfigSnapshot reads a previous on-disk version without writing a
+// hashed management key back to a file that is about to be compared.
+func ParseConfigSnapshot(data []byte) (*Config, error) {
+	return parseConfigSource(data, "", true)
+}
+
+func parseConfigSource(data []byte, configFile string, optional bool) (*Config, error) {
+	var err error
 	// In cloud deploy mode (optional=true), if file is empty or contains only whitespace, return empty config.
 	if optional && len(data) == 0 {
 		return &Config{}, nil
@@ -2496,7 +2507,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 
 		// Persist the hashed value back to the config file to avoid re-hashing on next startup.
 		// Preserve YAML comments and ordering; update only the nested key.
-		_ = SaveConfigPreserveCommentsUpdateNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed)
+		if configFile != "" {
+			_ = SaveConfigPreserveCommentsUpdateNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed)
+		}
 	}
 
 	cfg.RemoteManagement.PanelGitHubRepository = strings.TrimSpace(cfg.RemoteManagement.PanelGitHubRepository)
@@ -4205,6 +4218,19 @@ func hashSecret(secret string) (string, error) {
 // SaveConfigPreserveComments writes the config back to YAML while preserving existing comments
 // and key ordering by loading the original file into a yaml.Node tree and updating values in-place.
 func SaveConfigPreserveComments(configFile string, cfg *Config) error {
+	return saveConfigPreserveComments(configFile, cfg, nil)
+}
+
+// ErrConfigSourceChanged means the source changed while preparing a write.
+var ErrConfigSourceChanged = errors.New("configuration source changed")
+
+// SaveConfigPreserveCommentsFromSnapshot merges into the exact bytes that were
+// checked by the management transaction and verifies them again before writing.
+func SaveConfigPreserveCommentsFromSnapshot(configFile string, cfg *Config, source []byte) error {
+	return saveConfigPreserveComments(configFile, cfg, &source)
+}
+
+func saveConfigPreserveComments(configFile string, cfg *Config, source *[]byte) error {
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
 	}
@@ -4287,9 +4313,15 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	}
 	persistCfg.APIKeyGroups = groups
 	// Load original YAML as a node tree to preserve comments and ordering.
-	data, err := os.ReadFile(configFile)
-	if err != nil {
-		return err
+	var data []byte
+	var err error
+	if source != nil {
+		data = *source
+	} else {
+		data, err = os.ReadFile(configFile)
+		if err != nil {
+			return err
+		}
 	}
 
 	var original yaml.Node
@@ -4370,12 +4402,6 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	}
 	normalizeCollectionNodeStyles(original.Content[0])
 
-	// Write back.
-	f, err := os.Create(configFile)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
@@ -4387,8 +4413,16 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 		return err
 	}
 	data = NormalizeCommentIndentation(buf.Bytes())
-	_, err = f.Write(data)
-	return err
+	if source != nil {
+		current, errRead := os.ReadFile(configFile)
+		if errors.Is(errRead, os.ErrNotExist) || (errRead == nil && !bytes.Equal(current, *source)) {
+			return ErrConfigSourceChanged
+		}
+		if errRead != nil {
+			return errRead
+		}
+	}
+	return os.WriteFile(configFile, data, 0666)
 }
 
 // SaveConfigPreserveCommentsUpdateNestedScalar updates a nested scalar key path like ["a","b"]
