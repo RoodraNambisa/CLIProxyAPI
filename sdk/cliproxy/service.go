@@ -4867,6 +4867,9 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 	if errClone != nil {
 		return result, errClone
 	}
+	if errNetwork := requestedSnapshot.ValidateNetwork(); errNetwork != nil {
+		return result, errNetwork
+	}
 	if errWeight := requestedSnapshot.ValidateCredentialWeights(); errWeight != nil {
 		return result, errWeight
 	}

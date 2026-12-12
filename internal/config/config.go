@@ -301,6 +301,12 @@ type Config struct {
 	// Port is the network port on which the API server will listen.
 	Port int `yaml:"port" json:"-"`
 
+	ResponseCompression        ResponseCompressionConfig `yaml:"response-compression" json:"response-compression"`
+	MaxRequestBodyBytes        int64                     `yaml:"max-request-body-bytes" json:"max-request-body-bytes"`
+	TrustedProxies             []string                  `yaml:"trusted-proxies" json:"trusted-proxies"`
+	ShutdownTimeoutSeconds     int                       `yaml:"shutdown-timeout" json:"shutdown-timeout"`
+	TLSHandshakeTimeoutSeconds int                       `yaml:"tls-handshake-timeout-seconds" json:"tls-handshake-timeout-seconds"`
+
 	// TLS config controls HTTPS server settings.
 	TLS TLSConfig `yaml:"tls" json:"tls"`
 
@@ -565,7 +571,10 @@ type CodexConfig struct {
 	// ServiceTierRules declares available client tiers and defaults by model.
 	ServiceTierRules []CodexServiceTierRule `yaml:"service-tier-rules" json:"service-tier-rules"`
 	// UpstreamRequestCompression opts official Codex HTTP requests into zstd.
-	UpstreamRequestCompression string `yaml:"upstream-request-compression,omitempty" json:"upstream-request-compression"`
+	UpstreamRequestCompression         string `yaml:"upstream-request-compression,omitempty" json:"upstream-request-compression"`
+	UpstreamRequestCompressionMinBytes *int   `yaml:"upstream-request-compression-min-bytes,omitempty" json:"upstream-request-compression-min-bytes,omitempty"`
+	// Nil keeps the legacy upstream-only negotiation with uncompressed writes.
+	WebsocketCompression *bool `yaml:"websocket-compression,omitempty" json:"websocket-compression,omitempty"`
 	// BaseURL overrides the default Codex OAuth model endpoint, not OAuth or quota endpoints.
 	BaseURL string `yaml:"base-url" json:"base-url"`
 	// AutoCookie passively stores allowlisted upstream cookies per credential.
@@ -2437,6 +2446,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 	// 	}
 	// }
 
+	if errNetwork := cfg.ValidateNetwork(); errNetwork != nil {
+		return nil, errNetwork
+	}
 	if errWeight := cfg.ValidateCredentialWeights(); errWeight != nil {
 		return nil, errWeight
 	}
@@ -4512,6 +4524,16 @@ func mergeMappingPreserve(dst, src *yaml.Node, path ...[]string) {
 			dst.Content = append(dst.Content, deepCopyNode(sk), candidate)
 		}
 	}
+	if len(currentPath) == 1 && currentPath[0] == "response-compression" && findMapKeyIndex(src, "min-bytes") < 0 {
+		removeMapKey(dst, "min-bytes")
+	}
+	if len(currentPath) == 1 && currentPath[0] == "codex" {
+		for _, key := range []string{"websocket-compression", "upstream-request-compression-min-bytes"} {
+			if findMapKeyIndex(src, key) < 0 {
+				removeMapKey(dst, key)
+			}
+		}
+	}
 	if strings.Join(currentPath, ".") == "images.chatgpt-web" {
 		pruneMappingToGeneratedKeys(dst, src, "model-output-formats")
 		if findMapKeyIndex(src, "gif-aspect-ratio-max-error-percent") < 0 {
@@ -4637,6 +4659,11 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 		return false
 	}
 	fullPath := strings.Join(path, ".")
+	if fullPath == "response-compression.min-bytes" || fullPath == "codex.websocket-compression" || fullPath == "codex.upstream-request-compression-min-bytes" ||
+		fullPath == "response-compression" && findMapKeyIndex(node, "min-bytes") >= 0 ||
+		fullPath == "codex" && (findMapKeyIndex(node, "websocket-compression") >= 0 || findMapKeyIndex(node, "upstream-request-compression-min-bytes") >= 0) {
+		return false
+	}
 	if fullPath == "management-ui" || strings.HasPrefix(fullPath, "management-ui.") {
 		// Explicit false hides a panel; omission keeps it visible.
 		return false

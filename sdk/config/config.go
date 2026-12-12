@@ -65,6 +65,7 @@ type ChatGPTWebImageConfig = internalconfig.ChatGPTWebImageConfig
 type ResolvedChatGPTWebImageConfig = internalconfig.ResolvedChatGPTWebImageConfig
 type NativeImagesConfig = internalconfig.NativeImagesConfig
 type NativeImageEndpointConfig = internalconfig.NativeImageEndpointConfig
+type ResponseCompressionConfig = internalconfig.ResponseCompressionConfig
 type TLSConfig = internalconfig.TLSConfig
 type RemoteManagement = internalconfig.RemoteManagement
 type AuthMaintenanceConfig = internalconfig.AuthMaintenanceConfig

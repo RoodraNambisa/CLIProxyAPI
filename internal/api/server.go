@@ -1489,6 +1489,9 @@ func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool) error {
 	if errSolverPath := runtimeCfg.ValidateSentinelSolver(); errSolverPath != nil {
 		return errSolverPath
 	}
+	if errNetwork := runtimeCfg.ValidateNetwork(); errNetwork != nil {
+		return errNetwork
+	}
 	if errWeight := runtimeCfg.ValidateCredentialWeights(); errWeight != nil {
 		return errWeight
 	}

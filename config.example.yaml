@@ -5,6 +5,24 @@ host: ""
 # Server port
 port: 8317
 
+# Optional downstream HTTP compression. SSE flushes immediately, regardless of min-bytes.
+# Active encoders are bounded. When busy the server sends uncompressed responses.
+response-compression:
+  enabled: false
+  min-bytes: 1024 # 0 to 1048576
+
+# Limit incoming HTTP bodies (also after decoding on inference routes). 0 keeps existing limits.
+max-request-body-bytes: 0
+
+# Trust forwarded client IPs only from these peer IP addresses or CIDRs. Restart after editing.
+trusted-proxies: []
+
+# Seconds to drain HTTP requests before closing remaining connections. 0 keeps the 30s default.
+shutdown-timeout: 0
+
+# Built-in upstream uTLS handshake only, after dialing. 0 disables this additional limit.
+tls-handshake-timeout-seconds: 0
+
 # TLS settings for HTTPS. When enabled, the server listens with the provided certificate and key.
 tls:
   enable: false
@@ -1044,6 +1062,9 @@ xai:
 # Upstream response states are always recorded and returned to the client. The default is `guard-cross-account`.
 # codex:
 #   upstream-request-compression: "off" # off or zstd; official ChatGPT Codex HTTP endpoints only.
+#   upstream-request-compression-min-bytes: 1024 # 0 removes the threshold. Retry plain once on explicit encoding rejection.
+#   websocket-compression: true # Negotiate both directions on new Responses sockets. False disables it.
+#   # Omit to keep legacy upstream negotiation with uncompressed writes and no downstream negotiation.
 #   # Allow client service_tier (and translated fast mode) on Codex HTTP, WebSocket and compact requests.
 #   # Default false: ignore the client's tier, including priority. True preserves the supplied value;
 #   # upstream validates model/account support. Administrator payload default/override/filter rules still apply.
