@@ -40,6 +40,7 @@ const (
 	ProxyHealthCheckModeHTTPStatus      = internalconfig.ProxyHealthCheckModeHTTPStatus
 )
 
+type GoogleUltraConfig = internalconfig.GoogleUltraConfig
 type Config = internalconfig.Config
 type RuntimeApplyResult = internalconfig.RuntimeApplyResult
 

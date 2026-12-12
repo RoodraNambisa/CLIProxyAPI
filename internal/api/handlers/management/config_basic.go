@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/googleultra"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher/synthesizer"
@@ -34,6 +35,8 @@ type safeRemoteManagementConfig struct {
 }
 
 type configResponse struct {
+	GoogleUltraSupported                      bool   `json:"google-ultra-supported"`
+	GoogleUltraConfigured                     bool   `json:"google-ultra-configured"`
 	NetworkSettingsSupported                  bool   `json:"network-settings-supported"`
 	APIManagementSupported                    bool   `json:"api-credential-management-supported"`
 	AuthModelExclusionsImagePrioritySupported bool   `json:"auth-model-exclusions-image-priority-supported"`
@@ -67,10 +70,12 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		role = "sentinel-solver"
 	}
 	c.JSON(200, &configResponse{
+		GoogleUltraSupported:                      !h.sentinelOnly,
+		GoogleUltraConfigured:                     !h.sentinelOnly && googleultra.IsConfigured(cfg),
 		NetworkSettingsSupported:                  !h.sentinelOnly,
 		APIManagementSupported:                    true,
 		AuthModelExclusionsImagePrioritySupported: true,
-		RuntimeRole: role, FillOrderSupported: h.authManager != nil && h.authManager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true,
+		RuntimeRole:                               role, FillOrderSupported: h.authManager != nil && h.authManager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true,
 		Config: &snapshot,
 		RemoteManagement: safeRemoteManagementConfig{
 			LiveLogs: cfg.RemoteManagement.LiveLogs,

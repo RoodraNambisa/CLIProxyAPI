@@ -2,6 +2,13 @@
 # Use "127.0.0.1" or "localhost" to restrict access to local machine only.
 host: ""
 
+# Optional Google AI Ultra per-user quota OAuth client. All three fields are
+# required. Configure a loopback client and use -google-ultra-login or the panel.
+# google-ultra:
+#   client-id: ""
+#   client-secret: ""
+#   client-version: ""
+
 # Server port
 port: 8317
 

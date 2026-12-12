@@ -111,6 +111,7 @@ type Handler struct {
 	agentIdentityBaseURL    string
 	configMutationMu        managementContextMutex
 	chatGPTWebDependencyMu  managementContextMutex
+	cleanupCtx              context.Context
 	cleanupCancel           context.CancelFunc
 	cleanupWG               sync.WaitGroup
 	cleanupStopOnce         sync.Once
@@ -203,6 +204,7 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 		log.WithError(errSnapshot).Error("failed to initialize management configuration snapshot")
 	}
 	cleanupCtx, cleanupCancel := context.WithCancel(context.Background())
+	h.cleanupCtx = cleanupCtx
 	h.cleanupCancel = cleanupCancel
 	h.startAttemptCleanup(cleanupCtx)
 	return h

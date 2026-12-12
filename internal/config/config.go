@@ -288,8 +288,16 @@ func mergedConfigContainsDeprecatedAmp(node *yaml.Node, visited map[*yaml.Node]s
 	return mappingContainsDeprecatedAmpConfig(node, visited)
 }
 
+// GoogleUltraConfig holds a user-provided loopback OAuth client.
+type GoogleUltraConfig struct {
+	ClientID      string `yaml:"client-id" json:"client-id"`
+	ClientSecret  string `yaml:"client-secret" json:"-"`
+	ClientVersion string `yaml:"client-version" json:"client-version"`
+}
+
 // Config represents the application's configuration, loaded from a YAML file.
 type Config struct {
+	GoogleUltra        GoogleUltraConfig `yaml:"google-ultra,omitempty" json:"google-ultra"`
 	apiCredentialIndex map[string]APICredentialRef
 	// ManagementUI stores shared control-panel display preferences.
 	ManagementUI ManagementUIConfig `yaml:"management-ui,omitempty" json:"management-ui"`

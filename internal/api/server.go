@@ -707,6 +707,7 @@ func (s *Server) registerManagementSurfaceRoutes() {
 		{config.JoinManagementAccessPath(prefix, "/management.html"), s.serveManagementControlPanel},
 		{config.JoinManagementAccessPath(prefix, "/anthropic/callback"), s.oauthCallbackHandler("anthropic")},
 		{config.JoinManagementAccessPath(prefix, "/codex/callback"), s.oauthCallbackHandler("codex")},
+		{config.JoinManagementAccessPath(prefix, "/google-ultra/callback"), s.oauthCallbackHandler("google-ultra")},
 		{config.JoinManagementAccessPath(prefix, "/antigravity/callback"), s.oauthCallbackHandler("antigravity")},
 	}
 
@@ -1088,6 +1089,7 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/anthropic-auth-url", s.mgmt.RequestAnthropicToken)
 		mgmt.GET("/gemini-cli-auth-url", s.mgmt.RequestGeminiCLIToken)
 		mgmt.GET("/codex-auth-url", s.mgmt.RequestCodexToken)
+		mgmt.GET("/google-ultra-auth-url", s.mgmt.RequestGoogleUltraToken)
 		mgmt.GET("/antigravity-auth-url", s.mgmt.RequestAntigravityToken)
 		mgmt.GET("/kimi-auth-url", s.mgmt.RequestKimiToken)
 		mgmt.GET("/xai-auth-url", s.mgmt.RequestXAIToken)
