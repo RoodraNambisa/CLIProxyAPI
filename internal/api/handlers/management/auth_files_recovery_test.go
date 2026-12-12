@@ -71,10 +71,13 @@ func TestRefreshAuthFilesOperator(t *testing.T) {
 }
 
 func TestVerifiedInferenceRecovery(t *testing.T) {
-	for _, mode := range []string{"completed", "empty", "disabled", "concurrent", "shared"} {
+	for _, mode := range []string{"completed", "empty", "disabled", "concurrent", "shared", "fixed-401", "fixed-429"} {
 		t.Run(mode, func(t *testing.T) {
 			m := auth.NewManager(nil, nil, nil)
 			cfg := &config.Config{AuthDir: t.TempDir(), SaveCooldownStatus: true}
+			if strings.HasPrefix(mode, "fixed-") {
+				cfg.FixedErrorCooldowns = []config.FixedErrorCooldownRule{{MessageContains: "manual", Scope: "auth", CooldownSeconds: 1800}}
+			}
 			m.SetConfig(cfg)
 			const id = "operator-fixture.json"
 			const model = "grok-4.6"
@@ -107,11 +110,19 @@ func TestVerifiedInferenceRecovery(t *testing.T) {
 			reg.RegisterClient(id, "xai", []*registry.ModelInfo{{ID: model}, {ID: "sibling"}})
 			t.Cleanup(func() { reg.UnregisterClient(id) })
 			fail("sibling")
-			if mode == "shared" {
+			switch mode {
+			case "shared":
 				fail("")
-			} else {
+			case "fixed-401", "fixed-429":
+				failure := &auth.Error{HTTPStatus: 401, Message: "manual"}
+				if mode == "fixed-429" {
+					failure.HTTPStatus, failure.Code = 429, "credential_quota"
+				}
+				m.MarkResult(t.Context(), auth.Result{AuthID: id, Model: model, Error: failure})
+			default:
 				fail(model)
 			}
+			before, _ := m.GetByID(id)
 			h := &Handler{authManager: m, cfg: cfg}
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
@@ -130,6 +141,12 @@ func TestVerifiedInferenceRecovery(t *testing.T) {
 			}
 			if !a.ModelStates["sibling"].Quota.Exceeded || calls.Load() != 1 {
 				t.Fatal("changed unrelated state or retried")
+			}
+			if strings.HasPrefix(mode, "fixed-") {
+				if w.Code != http.StatusConflict || a.CooldownScope != "auth" || !a.NextRetryAfter.After(time.Now()) || !a.NextRetryAfter.Equal(before.NextRetryAfter) {
+					t.Fatalf("fixed cooldown changed: status=%d before=%v after=%v", w.Code, before.NextRetryAfter, a.NextRetryAfter)
+				}
+				return
 			}
 			if mode == "shared" && a.CooldownScope == "auth" || mode != "shared" && a.ModelStates[model].Quota.Exceeded == want {
 				t.Fatal("wrong recovery scope")

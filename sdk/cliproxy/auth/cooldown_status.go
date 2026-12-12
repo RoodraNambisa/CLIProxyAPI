@@ -30,6 +30,7 @@ type savedCooldown struct {
 	Backoff           int       `json:"backoff,omitempty"`
 	Strikes           int       `json:"strikes,omitempty"`
 	Image             bool      `json:"image,omitempty"`
+	Fixed             bool      `json:"fixed,omitempty"`
 	TemporaryCapacity bool      `json:"temporary_capacity,omitempty"`
 }
 type cooldownStatus struct {
@@ -106,11 +107,16 @@ func snapshotCooldown(a *Auth, now time.Time) cooldownStatus {
 	if a == nil || a.Disabled || a.Status == StatusDisabled || quotaCooldownDisabledForAuth(a) {
 		return record
 	}
-	capture := func(deadline time.Time, err *Error, quota QuotaState) savedCooldown {
-		return savedCooldown{Until: deadline.UTC(), Status: statusCodeFromResult(err), Quota: quota.Exceeded, Backoff: quota.BackoffLevel, Strikes: quota.StrikeCount, Image: quota.Reason == "chatgpt_web_image_quota", TemporaryCapacity: err != nil && temporaryCapacityCode(err.Code)}
+	capture := func(deadline time.Time, err *Error, quota QuotaState, fixed bool) savedCooldown {
+		return savedCooldown{
+			Until: deadline.UTC(), Fixed: fixed, Status: statusCodeFromResult(err),
+			Quota: quota.Exceeded, Backoff: quota.BackoffLevel, Strikes: quota.StrikeCount,
+			Image:             quota.Reason == "chatgpt_web_image_quota",
+			TemporaryCapacity: err != nil && temporaryCapacityCode(err.Code),
+		}
 	}
 	if hasActiveAuthWideCooldown(a, now) {
-		value := capture(a.NextRetryAfter, a.LastError, a.Quota)
+		value := capture(a.NextRetryAfter, a.LastError, a.Quota, a.fixedCooldown)
 		record.Auth = &value
 	}
 	for model, state := range a.ModelStates {
@@ -120,7 +126,7 @@ func snapshotCooldown(a *Auth, now time.Time) cooldownStatus {
 		if record.Models == nil {
 			record.Models = make(map[string]savedCooldown)
 		}
-		record.Models[model] = capture(state.NextRetryAfter, state.LastError, state.Quota)
+		record.Models[model] = capture(state.NextRetryAfter, state.LastError, state.Quota, state.fixedCooldown)
 	}
 	if record.Auth != nil || len(record.Models) > 0 {
 		record.Version = 1
@@ -255,12 +261,12 @@ func (m *Manager) applySavedCooldown(a *Auth, record cooldownStatus, now time.Ti
 		if saved.TemporaryCapacity {
 			err.Code = transientRateLimitErrorCode
 		}
-		if m.cooldownSkippedForStatus(saved.Status) {
+		if !saved.Fixed && m.cooldownSkippedForStatus(saved.Status) {
 			if _, fixed := m.fixedErrorCooldownForResult(err); !fixed {
 				return nil
 			}
 		}
-		state := &ModelState{Unavailable: true, Status: StatusError, LastError: err, NextRetryAfter: saved.Until, UpdatedAt: now}
+		state := &ModelState{Unavailable: true, Status: StatusError, LastError: err, NextRetryAfter: saved.Until, fixedCooldown: saved.Fixed, UpdatedAt: now}
 		if saved.Quota {
 			state.Quota = QuotaState{Exceeded: true, Reason: "quota", NextRecoverAt: saved.Until, BackoffLevel: saved.Backoff, StrikeCount: saved.Strikes}
 			if saved.Image {
@@ -287,6 +293,7 @@ func (m *Manager) applySavedCooldown(a *Auth, record cooldownStatus, now time.Ti
 		if state := restore(*record.Auth); state != nil {
 			a.Unavailable = true
 			a.CooldownScope = cooldownScopeAuth
+			a.fixedCooldown = state.fixedCooldown
 			a.LastError = state.LastError
 			a.NextRetryAfter = state.NextRetryAfter
 			a.Quota = state.Quota

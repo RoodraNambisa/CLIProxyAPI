@@ -63,6 +63,7 @@ func mergeModelStates(target, source *ModelState, now time.Time) *ModelState {
 	if targetBlocked || sourceBlocked {
 		merged.Unavailable = availability.Unavailable
 		merged.NextRetryAfter = availability.NextRetryAfter
+		merged.fixedCooldown = availability.fixedCooldown
 		merged.Quota = availability.Quota
 		merged.Status = StatusError
 		if targetBlocked && targetReason == blockReasonOther || sourceBlocked && sourceReason == blockReasonOther {

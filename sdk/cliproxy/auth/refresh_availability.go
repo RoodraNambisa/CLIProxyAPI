@@ -5,6 +5,9 @@ import "time"
 // Only a guarded inference verification or explicit reset may recover an
 // active cooldown. A request admitted before a later failure is not proof.
 func preserveInFlightCooldown(state *ModelState, instance string, now time.Time, observed ...time.Time) bool {
+	if state != nil && state.fixedCooldown && state.NextRetryAfter.After(now) {
+		return true
+	}
 	// A replay after token renewal can prove recovery from its own 401.
 	if state != nil && state.Status != StatusDisabled && len(observed) > 0 && state.LastError != nil && state.LastError.HTTPStatus == 401 && state.NextRetryAfter.Equal(observed[0]) {
 		return false

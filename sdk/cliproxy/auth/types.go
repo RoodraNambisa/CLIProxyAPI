@@ -191,6 +191,8 @@ type Auth struct {
 	Disabled bool `json:"disabled"`
 	// Unavailable flags transient provider unavailability (e.g. quota exceeded).
 	Unavailable bool `json:"unavailable"`
+	// fixedCooldown belongs to the auth-wide deadline, independent of later model errors.
+	fixedCooldown bool
 	// ProxyURL overrides the global proxy setting for this auth if provided.
 	ProxyURL string `json:"proxy_url,omitempty"`
 	// RuntimeProxyURL is a resolved proxy-pool URL used only for the current
@@ -471,7 +473,8 @@ type ModelState struct {
 	// StatusMessage provides an optional short description of the status.
 	StatusMessage string `json:"status_message,omitempty"`
 	// Unavailable mirrors whether the model is temporarily blocked for retries.
-	Unavailable bool `json:"unavailable"`
+	Unavailable   bool `json:"unavailable"`
+	fixedCooldown bool
 	// NextRetryAfter defines the per-model retry time.
 	NextRetryAfter time.Time `json:"next_retry_after"`
 	// LastError records the latest error observed for this model.

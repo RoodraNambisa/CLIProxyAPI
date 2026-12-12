@@ -2,10 +2,12 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
 func TestOperatorVerificationLimits(t *testing.T) {
@@ -82,5 +84,46 @@ func TestOperatorRefreshRejectedAfterReplacement(t *testing.T) {
 	after, _ := m.GetByID(a.ID)
 	if !after.Disabled || authAccessToken(after) != "replacement" {
 		t.Fatal("replacement overwritten")
+	}
+}
+
+func TestVerificationPreservesRestoredFixedCooldown(t *testing.T) {
+	for _, scope := range []string{"auth", "model"} {
+		t.Run(scope, func(t *testing.T) {
+			const id = "fixed.json"
+			cfg := &config.Config{
+				AuthDir: t.TempDir(), SaveCooldownStatus: true, NoCooldownStatusCodes: []int{401},
+				FixedErrorCooldowns: []config.FixedErrorCooldownRule{{StatusCode: 401, MessageContains: "restricted", Scope: scope, CooldownSeconds: 1800}},
+			}
+			start := func() *Manager {
+				m := NewManager(&lifecycleLoadStore{auths: []*Auth{{ID: id, FileName: id, Provider: "test"}}}, nil, nil)
+				m.SetConfig(cfg)
+				if err := m.Load(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				return m
+			}
+			reg := registry.GetGlobalRegistry()
+			reg.RegisterClient(id, "test", []*registry.ModelInfo{{ID: "one"}})
+			t.Cleanup(func() { reg.UnregisterClient(id) })
+			m := start()
+			m.MarkResult(t.Context(), Result{AuthID: id, Model: "one", Error: &Error{HTTPStatus: 401, Message: "restricted"}})
+			m = start()
+			a, _ := m.GetByID(id)
+			if !a.NextRetryAfter.After(time.Now()) || a.CooldownScope != scope {
+				t.Fatalf("not restored: %v %s", a.NextRetryAfter, a.CooldownScope)
+			}
+			refreshed := a.Clone()
+			if resumed := clearUnauthorizedRefreshState(refreshed, time.Now(), true); len(resumed) != 0 || !refreshed.NextRetryAfter.Equal(a.NextRetryAfter) {
+				t.Fatal("refresh cleared fixed 401")
+			}
+			if state := a.ModelStates["one"]; state != nil && !preserveInFlightCooldown(state, "retry", time.Now(), state.NextRetryAfter) {
+				t.Fatal("replay cleared fixed 401")
+			}
+			changed, err := m.CompleteInferenceVerification(t.Context(), a, "one", "one")
+			if changed || !errors.Is(err, ErrVerificationConflict) {
+				t.Fatalf("verification changed=%t err=%v", changed, err)
+			}
+		})
 	}
 }

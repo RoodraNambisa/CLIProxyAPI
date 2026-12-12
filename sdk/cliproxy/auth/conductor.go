@@ -3942,6 +3942,7 @@ func carryForwardAuthRuntimeState(existing *Auth, next *Auth) {
 	}
 	if next.NextRetryAfter.IsZero() && !existing.NextRetryAfter.IsZero() {
 		next.NextRetryAfter = existing.NextRetryAfter
+		next.fixedCooldown = existing.fixedCooldown
 	}
 	if next.CooldownScope == "" && existing.CooldownScope != "" && !next.NextRetryAfter.IsZero() {
 		next.CooldownScope = existing.CooldownScope
@@ -5923,6 +5924,7 @@ func carryForwardPreparedAuthRuntimeState(current, next *Auth) {
 	next.NextRefreshAfter = current.NextRefreshAfter
 	next.NextRetryAfter = current.NextRetryAfter
 	next.CooldownScope = current.CooldownScope
+	next.fixedCooldown = current.fixedCooldown
 	next.ModelStates = cloneAuthModelStates(current.ModelStates)
 	next.Runtime = current.Runtime
 	applyLifecycleRuntimeState(next)
@@ -8678,7 +8680,7 @@ func (m *Manager) markResult(
 						if hasDynamicFixedCooldown {
 							cooldown = dynamicFixedCooldown.cooldown
 						}
-						applyAuthWideCooldown(auth, cooldown, now, quotaCooldownDisabledForAuth(auth))
+						applyAuthWideCooldown(auth, cooldown, now, quotaCooldownDisabledForAuth(auth), hasDynamicFixedCooldown)
 					}
 				} else if !isRequestScopedNotFoundResultError(result.Error) {
 					state := ensureModelState(auth, result.Model)
@@ -8702,9 +8704,10 @@ func (m *Manager) markResult(
 					skipCooling := !hasFixedCooldown && m.cooldownSkippedForStatus(statusCode, ctx)
 					disableCooling := quotaCooldownDisabledForAuth(auth)
 					if hasFixedCooldown && fixedCooldown.scope == cooldownScopeAuth && !skipCooling {
-						applyAuthWideCooldown(auth, fixedCooldown.cooldown, now, disableCooling)
+						applyAuthWideCooldown(auth, fixedCooldown.cooldown, now, disableCooling, true)
 					} else if !skipCooling {
 						state.Unavailable = true
+						state.fixedCooldown = hasFixedCooldown
 					}
 					if modelNotFound && !skipCooling {
 						state.NextRetryAfter = cooldownTime(now, notFoundCooldown, fixedCooldown, hasFixedCooldown, disableCooling)
@@ -8947,6 +8950,7 @@ func resetModelState(state *ModelState, now time.Time) {
 		return
 	}
 	state.Unavailable = false
+	state.fixedCooldown = false
 	state.Status = StatusActive
 	state.StatusMessage = ""
 	state.NextRetryAfter = time.Time{}
@@ -9066,6 +9070,7 @@ func updateAggregatedAvailability(auth *Auth, now time.Time) {
 		auth.Quota = authWideQuota
 		return
 	}
+	auth.fixedCooldown = false
 	auth.Unavailable = allUnavailable
 	if allUnavailable {
 		auth.NextRetryAfter = earliestRetry
@@ -9098,6 +9103,7 @@ func clearAggregatedAvailability(auth *Auth) {
 		return
 	}
 	auth.Unavailable = false
+	auth.fixedCooldown = false
 	auth.NextRetryAfter = time.Time{}
 	auth.CooldownScope = ""
 	auth.Quota = QuotaState{}
@@ -9128,6 +9134,7 @@ func clearAuthStateOnSuccess(auth *Auth, now time.Time) {
 		return
 	}
 	auth.Unavailable = false
+	auth.fixedCooldown = false
 	auth.Status = StatusActive
 	auth.StatusMessage = ""
 	auth.Quota.Exceeded = false
@@ -9517,7 +9524,7 @@ func clearUnauthorizedRefreshState(auth *Auth, now time.Time, requestUnauthorize
 	if !unauthorized && requestUnauthorized && auth.LastError == nil && auth.CooldownScope == cooldownScopeAuth {
 		unauthorized = true
 	}
-	if unauthorized {
+	if unauthorized && !(auth.fixedCooldown && hasActiveAuthWideCooldown(auth, now)) {
 		auth.LastError = nil
 		auth.StatusMessage = ""
 		if auth.Status == StatusError {
@@ -9535,6 +9542,9 @@ func clearUnauthorizedRefreshState(auth *Auth, now time.Time, requestUnauthorize
 			continue
 		}
 		if state.LastError.StatusCode() != http.StatusUnauthorized && !strings.EqualFold(state.LastError.Code, "unauthorized") {
+			continue
+		}
+		if state.fixedCooldown && state.NextRetryAfter.After(now) {
 			continue
 		}
 		resetModelState(state, now)
@@ -9868,12 +9878,13 @@ func cooldownTime(now time.Time, defaultCooldown time.Duration, fixed fixedError
 	return now.Add(cooldown)
 }
 
-func applyAuthWideCooldown(auth *Auth, cooldown time.Duration, now time.Time, disableCooling bool) {
+func applyAuthWideCooldown(auth *Auth, cooldown time.Duration, now time.Time, disableCooling, fixed bool) {
 	if auth == nil {
 		return
 	}
 	auth.Unavailable = true
 	auth.CooldownScope = cooldownScopeAuth
+	auth.fixedCooldown = fixed
 	auth.NextRetryAfter = cooldownTime(now, 0, fixedErrorCooldownMatch{cooldown: cooldown}, true, disableCooling)
 }
 
@@ -9900,6 +9911,7 @@ func applyAuthFailureState(auth *Auth, resultErr *Error, retryAfter *time.Durati
 	disableCooling := quotaCooldownDisabledForAuth(auth)
 	auth.Unavailable = true
 	auth.CooldownScope = cooldownScopeAuth
+	auth.fixedCooldown = hasFixed
 	statusCode := statusCodeFromResult(resultErr)
 	switch statusCode {
 	case 401:
@@ -12229,6 +12241,7 @@ func (m *Manager) markChatGPTWebUnauthorizedRefreshBackpressure(expected *Auth, 
 		current.LastError = failure
 		current.Unavailable = true
 		current.CooldownScope = cooldownScopeAuth
+		current.fixedCooldown = false
 		current.NextRetryAfter = retryAt
 		current.NextRefreshAfter = retryAt
 		current.UpdatedAt = now
@@ -13851,6 +13864,7 @@ func carryForwardConcurrentRefreshRuntimeState(baseline, current, next *Auth) {
 	next.LastError = cloneError(current.LastError)
 	next.NextRetryAfter = current.NextRetryAfter
 	next.CooldownScope = current.CooldownScope
+	next.fixedCooldown = current.fixedCooldown
 	next.Quota = current.Quota
 	next.UpdatedAt = current.UpdatedAt
 	next.ModelStates = cloneAuthModelStates(current.ModelStates)

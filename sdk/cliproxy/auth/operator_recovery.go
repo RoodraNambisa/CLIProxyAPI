@@ -147,8 +147,16 @@ func (m *Manager) CompleteInferenceVerification(ctx context.Context, expected *A
 		m.mu.Unlock()
 		return false, ErrVerificationConflict
 	}
+	// A later model failure can replace LastError. Preserve the rule that set the
+	// deadline, and still recognize older records without the fixed marker.
+	if wide {
+		if rule, fixed := m.fixedErrorCooldownForResult(a.LastError, ctx); a.fixedCooldown || fixed && rule.scope == cooldownScopeAuth {
+			m.mu.Unlock()
+			return false, ErrVerificationConflict
+		}
+	}
 	if state != nil && state.NextRetryAfter.After(now) {
-		if _, fixed := m.fixedErrorCooldownForResult(state.LastError, ctx); fixed {
+		if _, fixed := m.fixedErrorCooldownForResult(state.LastError, ctx); state.fixedCooldown || fixed {
 			m.mu.Unlock()
 			return false, ErrVerificationConflict
 		}
