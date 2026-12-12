@@ -40,7 +40,7 @@ func (p *CodexBootstrapProbe) Observe(payload []byte) (hold bool, overloadStatus
 	}
 }
 
-// CodexBootstrapOverloadStatus never infers retry eligibility from message text.
+// CodexBootstrapOverloadStatus only accepts known quota and overload rejections.
 // Explicit request, policy and authentication failures take precedence over a
 // generic capacity type; an actual rate limit retains its 429 classification.
 func CodexBootstrapOverloadStatus(payload []byte) int {
@@ -50,29 +50,32 @@ func CodexBootstrapOverloadStatus(payload []byte) int {
 	default:
 		return 0
 	}
-	failure := root.Get("response.error")
-	if !failure.IsObject() {
-		failure = root.Get("error")
-	}
+	failure := codexFailureNode(root)
 	if !failure.IsObject() {
 		return 0
+	}
+	limit := classifyCodexLimit(failure)
+	if limit == CodexAccountQuota || limit == CodexModelQuota {
+		return http.StatusTooManyRequests
 	}
 	code := strings.ToLower(strings.TrimSpace(failure.Get("code").String()))
 	kind := strings.ToLower(strings.TrimSpace(failure.Get("type").String()))
-	switch code {
-	case "", "server_is_overloaded", "rate_limit_exceeded":
-	default:
-		return 0
-	}
-	if kind != "service_unavailable_error" && kind != "rate_limit_error" && code != "server_is_overloaded" && code != "rate_limit_exceeded" {
-		return 0
-	}
 	switch kind {
 	case "authentication_error", "permission_error", "invalid_request_error", "misalignment_policy_violation", "cyber_policy", "content_policy_violation":
 		return 0
 	}
+	if limit != CodexTransientCapacity {
+		switch code {
+		case "", "server_is_overloaded", "rate_limit_exceeded":
+		default:
+			return 0
+		}
+		if kind != "service_unavailable_error" && kind != "rate_limit_error" && code != "server_is_overloaded" && code != "rate_limit_exceeded" {
+			return 0
+		}
+	}
 	status := 0
-	for _, field := range []gjson.Result{root.Get("status"), root.Get("status_code"), failure.Get("status"), failure.Get("status_code")} {
+	for _, field := range []gjson.Result{root.Get("status"), root.Get("status_code"), root.Get("body.status"), root.Get("body.status_code"), root.Get("response.status_code"), failure.Get("status"), failure.Get("status_code")} {
 		if !field.Exists() {
 			continue
 		}
@@ -86,7 +89,7 @@ func CodexBootstrapOverloadStatus(payload []byte) int {
 			}
 		}
 	}
-	if status == http.StatusTooManyRequests || code == "rate_limit_exceeded" || kind == "rate_limit_error" {
+	if limit == CodexTransientCapacity || status == http.StatusTooManyRequests || code == "rate_limit_exceeded" || kind == "rate_limit_error" {
 		return http.StatusTooManyRequests
 	}
 	return http.StatusServiceUnavailable

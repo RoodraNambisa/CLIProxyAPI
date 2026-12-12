@@ -133,12 +133,9 @@ func (e *CodexExecutor) executeAlphaSearch(ctx context.Context, auth *cliproxyau
 	helps.AppendAPIResponseChunk(ctx, e.cfg, data)
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		upstreamErr := statusErr{code: httpResp.StatusCode, msg: string(data), skipAuthResult: isCodexContextTooLargeRequestError(httpResp.StatusCode, data)}
+		upstreamErr.applyCodexFailure(data, httpResp.Header)
 		if gjson.GetBytes(data, "usage").IsObject() {
 			reporter.PublishFailureWithUsage(ctx, helps.ParseOpenAIUsage(data), upstreamErr)
-		}
-		upstreamErr.retryAfter = parseCodexRetryAfter(httpResp.StatusCode, data, time.Now())
-		if upstreamErr.retryAfter == nil {
-			upstreamErr.retryAfter = parseXAIRetryAfterHeader(httpResp.Header.Get("Retry-After"), time.Now())
 		}
 		return resp, statusErrWithHeaders{statusErr: upstreamErr, headers: httpResp.Header.Clone()}
 	}

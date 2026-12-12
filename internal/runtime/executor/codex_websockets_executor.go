@@ -445,7 +445,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		if respHS != nil {
 			helps.RecordAPIWebsocketUpgradeRejection(ctx, e.cfg, websocketUpgradeRequestLog(wsReqLog), respHS.StatusCode, respHS.Header.Clone(), bodyErr)
 		}
-		if !cliproxyexecutor.SingleAttempt(ctx) && respHS != nil && respHS.StatusCode == http.StatusUpgradeRequired && !helps.IsCodexUsageLimitError(bodyErr) {
+		if !cliproxyexecutor.SingleAttempt(ctx) && respHS != nil && respHS.StatusCode == http.StatusUpgradeRequired && helps.ClassifyCodexLimit(bodyErr) == helps.CodexNoLimit {
 			fallbackReq, fallbackOpts := req, opts
 			fallbackReq.Payload = fallbackPayloadRef.Bytes()
 			fallbackOpts.OriginalRequest = fallbackOriginalRef.Bytes()
@@ -869,7 +869,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		if respHS != nil {
 			helps.RecordAPIWebsocketUpgradeRejection(ctx, e.cfg, websocketUpgradeRequestLog(wsReqLog), respHS.StatusCode, respHS.Header.Clone(), bodyErr)
 		}
-		if !cliproxyexecutor.SingleAttempt(ctx) && respHS != nil && respHS.StatusCode == http.StatusUpgradeRequired && !helps.IsCodexUsageLimitError(bodyErr) {
+		if !cliproxyexecutor.SingleAttempt(ctx) && respHS != nil && respHS.StatusCode == http.StatusUpgradeRequired && helps.ClassifyCodexLimit(bodyErr) == helps.CodexNoLimit {
 			fallbackReq, fallbackOpts := req, opts
 			fallbackReq.Payload = fallbackPayloadRef.Bytes()
 			fallbackOpts.OriginalRequest = fallbackOriginalRef.Bytes()
@@ -1021,7 +1021,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				upstreamError := codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), payload)
 				helps.AppendAPIWebsocketResponse(ctx, e.cfg, upstreamError)
 				clientError := applyCodexIdentityExposeResponsePayload(upstreamError, identityState)
-				bootstrapErr := statusErrWithHeaders{statusErr: newCodexStatusErr(overloadStatus, helps.CodexBootstrapErrorBody(clientError)), headers: parseCodexWebsocketErrorHeaders(payload)}
+				bootstrapErr := newCodexBootstrapStatusErr(overloadStatus, clientError, parseCodexWebsocketErrorHeaders(payload))
 				if bootstrapDisconnect != nil {
 					bootstrapDisconnect.Finish(true)
 				}
@@ -1846,30 +1846,25 @@ func codexWebsocketErrorWithSanitizedMessage(original error, payload []byte) err
 	}
 }
 
-func newCodexWebsocketStatusErr(status int, body []byte) statusErr {
-	if helps.IsCodexUsageLimitError(body) {
-		return statusErr{code: http.StatusTooManyRequests, msg: string(body), retryAfter: parseCodexRetryAfter(http.StatusTooManyRequests, body, time.Now())}
-	}
-	return statusErr{
-		code:           status,
-		msg:            string(body),
-		skipAuthResult: isCodexContextTooLargeRequestError(status, body),
-	}
+func newCodexWebsocketStatusErr(status int, body []byte, headers ...http.Header) statusErr {
+	err := statusErr{code: status, msg: string(body), skipAuthResult: isCodexContextTooLargeRequestError(status, body)}
+	err.applyCodexFailure(body, headers...)
+	return err
 }
 
 func newCodexWebsocketHandshakeStatusErr(status int, body []byte, headers http.Header) statusErrWithHeaders {
-	statusError := newCodexWebsocketStatusErr(status, body)
-	if statusError.retryAfter == nil && statusError.code == http.StatusTooManyRequests {
-		statusError.retryAfter = parseXAIRetryAfterHeader(headers.Get("Retry-After"), time.Now())
-	}
-	return statusErrWithHeaders{statusErr: statusError, headers: headers.Clone()}
+	return statusErrWithHeaders{statusErr: newCodexWebsocketStatusErr(status, body, headers), headers: headers.Clone()}
 }
 
 func (e statusErrWithHeaders) Headers() http.Header {
-	if e.headers == nil {
-		return nil
+	headers := e.headers.Clone()
+	if e.retryAfter != nil && headers.Get("Retry-After") == "" {
+		if headers == nil {
+			return e.statusErr.Headers()
+		}
+		headers.Set("Retry-After", e.statusErr.Headers().Get("Retry-After"))
 	}
-	return e.headers.Clone()
+	return headers
 }
 
 func parseCodexWebsocketError(payload []byte) (error, bool) {
@@ -1880,20 +1875,17 @@ func parseCodexWebsocketError(payload []byte) (error, bool) {
 		return nil, false
 	}
 	status := helps.CodexTerminalHTTPStatus(payload)
-	if helps.IsCodexUsageLimitError(payload) {
-		status = http.StatusTooManyRequests
+	headers := parseCodexWebsocketErrorHeaders(payload)
+	if status == 0 && len(headers) != 0 {
+		status = helps.CodexBootstrapOverloadStatus(payload)
 	}
-	if status == 0 {
+	statusError := newCodexWebsocketStatusErr(status, payload, headers)
+	if statusError.code == 0 {
 		return nil, false
 	}
-
-	out := buildCodexWebsocketErrorPayload(payload, status)
-	headers := parseCodexWebsocketErrorHeaders(payload)
-	statusError := newCodexWebsocketStatusErr(status, out)
+	statusError.msg = string(buildCodexWebsocketErrorPayload(payload, statusError.code))
 	statusError.responseBody = string(payload)
-	if retryAfter := parseCodexRetryAfter(status, payload, time.Now()); retryAfter != nil {
-		statusError.retryAfter = retryAfter
-	} else if isCodexWebsocketConnectionLimitError(payload) {
+	if isCodexWebsocketConnectionLimitError(payload) && parseCodexRetryAfter(statusError.code, payload, time.Now()) == nil {
 		retryAfter := time.Duration(0)
 		statusError.retryAfter = &retryAfter
 	}
@@ -1919,8 +1911,17 @@ func buildCodexWebsocketErrorPayload(payload []byte, status int) []byte {
 		out, _ = sjson.SetRawBytes(out, "error", []byte(errNode.Raw))
 		return out
 	}
-	if helps.IsCodexUsageLimitError(payload) {
-		out, _ = sjson.SetBytes(out, "error.type", "usage_limit_reached")
+	if node := gjson.GetBytes(payload, "response.error"); node.IsObject() {
+		out, _ = sjson.SetRawBytes(out, "error", []byte(node.Raw))
+		return out
+	}
+	if helps.ClassifyCodexLimit(payload) != helps.CodexNoLimit {
+		out, _ = sjson.SetBytes(out, "error.code", gjson.GetBytes(payload, "code").String())
+		kind := "rate_limit_error"
+		if helps.IsCodexUsageLimitError(payload) {
+			kind = "usage_limit_reached"
+		}
+		out, _ = sjson.SetBytes(out, "error.type", kind)
 		out, _ = sjson.SetBytes(out, "error.message", gjson.GetBytes(payload, "message").String())
 		return out
 	}

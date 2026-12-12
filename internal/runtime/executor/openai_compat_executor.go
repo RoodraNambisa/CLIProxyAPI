@@ -498,6 +498,7 @@ func (e *OpenAICompatExecutor) overrideModel(payload []byte, model string) []byt
 }
 
 type statusErr struct {
+	codexLimit     helps.CodexLimit
 	code           int
 	msg            string
 	responseBody   string

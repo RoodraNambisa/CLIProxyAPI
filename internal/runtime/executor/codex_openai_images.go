@@ -155,7 +155,7 @@ func (e *CodexExecutor) executeOpenAIImage(ctx context.Context, auth *cliproxyau
 		helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamData)
 		helps.DebugCodexResponseError(ctx, httpResp.StatusCode, httpResp.Header.Get("Content-Type"), upstreamData)
 		clientBody := applyCodexIdentityExposeResponsePayload(upstreamData, identityState)
-		err = newCodexStatusErr(httpResp.StatusCode, clientBody)
+		err = newCodexStatusErr(httpResp.StatusCode, clientBody, httpResp.Header)
 		return resp, err
 	}
 	helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamData)
@@ -227,7 +227,7 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 		helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamBody)
 		helps.DebugCodexResponseError(ctx, httpResp.StatusCode, httpResp.Header.Get("Content-Type"), upstreamBody)
 		clientBody := applyCodexIdentityExposeResponsePayload(upstreamBody, identityState)
-		err = newCodexStatusErr(httpResp.StatusCode, clientBody)
+		err = newCodexStatusErr(httpResp.StatusCode, clientBody, httpResp.Header)
 		return nil, err
 	}
 
@@ -246,7 +246,7 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 			upstreamError := codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), failure.Payload)
 			helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamError)
 			clientError := applyCodexIdentityExposeResponsePayload(upstreamError, identityState)
-			return nil, statusErrWithHeaders{statusErr: newCodexStatusErr(failure.Status, helps.CodexBootstrapErrorBody(clientError)), headers: httpResp.Header.Clone()}
+			return nil, newCodexBootstrapStatusErr(failure.Status, clientError, httpResp.Header)
 		}
 		httpResp.Body = bodyReplay
 	}
@@ -273,7 +273,7 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 						payload = source.ResponseBody()
 					}
 				}
-				if terminalErr, ok := codexTerminalStreamError(payload); ok {
+				if terminalErr, ok := codexTerminalStreamError(payload, httpResp.Header); ok {
 					return terminalErr
 				}
 				if event.Err != nil {
