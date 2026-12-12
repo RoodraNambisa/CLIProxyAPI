@@ -2449,8 +2449,8 @@ func parseConfigSource(data []byte, configFile string, optional bool) (*Config, 
 	if errModels := validateModelCatalogFieldsYAML(data); errModels != nil {
 		return nil, errModels
 	}
-	if errAlphaSearch := validateCodexKeyOptionsYAML(data); errAlphaSearch != nil {
-		return nil, errAlphaSearch
+	if errOptions := validateCodexKeyOptionsYAML(data); errOptions != nil {
+		return nil, errOptions
 	}
 	if errLive := validateCodexLiveEnabledYAML(data); errLive != nil {
 		return nil, errLive

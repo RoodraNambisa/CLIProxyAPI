@@ -57,6 +57,10 @@ type steeringFixture struct {
 }
 
 func newSteeringFixture(t *testing.T, enabled bool, limit int) *steeringFixture {
+	return newSteeringFixtureForImagePolicy(t, enabled, limit, "")
+}
+
+func newSteeringFixtureForImagePolicy(t *testing.T, enabled bool, limit int, mode string) *steeringFixture {
 	f := &steeringFixture{t: t, access: &turnAccess{}}
 	peers := make(chan *websocket.Conn, 4)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -79,7 +83,11 @@ func newSteeringFixture(t *testing.T, enabled bool, limit int) *steeringFixture 
 	f.manager.SetConfig(cfg)
 	f.manager.RegisterExecutor(executor.NewCodexAutoExecutor(cfg))
 	id := fmt.Sprintf("steering-%p", f)
-	a, err := f.manager.Register(t.Context(), &auth.Auth{ID: id, Provider: "codex", Status: auth.StatusActive, ProxyURL: "direct", Attributes: map[string]string{"api_key": "fixture", "base_url": upstream.URL, "websockets": "true"}})
+	attrs := map[string]string{"api_key": "fixture", "base_url": upstream.URL, "websockets": "true"}
+	if mode != "" {
+		attrs[auth.CodexImageGenerationAttributeKey] = mode
+	}
+	a, err := f.manager.Register(t.Context(), &auth.Auth{ID: id, Provider: "codex", Status: auth.StatusActive, ProxyURL: "direct", Attributes: attrs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,4 +363,31 @@ func TestCodexSteeringRetiredCredentialCannotReceiveControl(t *testing.T) {
 	}
 	_ = f.client.Close()
 	f.checkTraffic(0, 1)
+}
+
+func TestCodexSteeringCredentialImagePolicy(t *testing.T) {
+	for _, idle := range []bool{false, true} {
+		t.Run(fmt.Sprintf("idle=%t", idle), func(t *testing.T) {
+			f := newSteeringFixtureForImagePolicy(t, true, 3, "chat")
+			if idle {
+				f.forward(`{"type":"response.completed","response":{"id":"r1","status":"completed","output":[]}}`)
+			}
+			f.send(f.client, `{"type":"response.steer","previous_response_id":"r1","input":[{"type":"additional_tools","tools":[{"type":"image_generation"},{"type":"function","name":"inspect"}]}],"tools":[{"type":"image_generation"}],"tool_choice":{"type":"image_generation"},"extension":42}`)
+			got := f.read(f.upstream, "response.steer")
+			if strings.Contains(got, "image_generation") || gjson.Get(got, "input.0.tools.0.name").Str != "inspect" || gjson.Get(got, "extension").Int() != 42 || gjson.Get(got, "previous_response_id").Str != "r1" {
+				t.Fatal(got)
+			}
+			f.checkTraffic(1, 2)
+			f.forward(`{"type":"response.steer.accepted","steer":{"id":"s","previous_response_id":"r1"}}`)
+			if !idle {
+				f.forward(`{"type":"response.incomplete","response":{"id":"r1","status":"incomplete","incomplete_details":{"reason":"steered"}}}`)
+			}
+			f.forward(`{"type":"response.created","response":{"id":"r2"}}`)
+			f.forward(`{"type":"response.completed","response":{"id":"r2","status":"completed","output":[]}}`)
+			f.checkTraffic(0, 2)
+			if f.connections.Load() != 1 {
+				t.Fatal("credential filtering changed upstream connection")
+			}
+		})
+	}
 }

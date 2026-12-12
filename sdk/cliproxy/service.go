@@ -6683,9 +6683,9 @@ func applyAuthModelExclusions(cfg *config.Config, auth *coreauth.Auth, provider 
 				continue
 			}
 		}
-		// OAuth forks retain the original image model ID in Version.
-		if disableImages && model.Version != "" {
-			if _, skip := imageIDs[strings.ToLower(strings.TrimSpace(model.Version))]; skip {
+		// Both API aliases and OAuth forks retain the original model ID.
+		if disableImages && model.UpstreamID != "" {
+			if _, skip := imageIDs[strings.ToLower(strings.TrimSpace(model.UpstreamID))]; skip {
 				continue
 			}
 		}

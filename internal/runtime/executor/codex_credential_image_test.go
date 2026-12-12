@@ -9,9 +9,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	auth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
@@ -168,6 +170,53 @@ func TestCodexCredentialImageNativeEndpoints(t *testing.T) {
 			_, err := e.Execute(t.Context(), a, core.Request{Model: "gpt-image-2", Payload: []byte(`{"prompt":"draw","images":[{"file_id":"fixture"}]}`)}, core.Options{SourceFormat: translator.FromString(codexOpenAIImageSourceFormat), Alt: alt})
 			if (err != nil) != (mode == "true") || (before == calls.Load()) != (mode == "true") {
 				t.Fatalf("mode %s endpoint %s: %v", mode, alt, err)
+			}
+		}
+	}
+}
+
+func TestCodexCredentialImageLiteLocalRejectionDoesNotRotate(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	defer server.Close()
+	cfg := &config.Config{SDKConfig: config.SDKConfig{ProxyURL: "direct"}}
+	manager := auth.NewManager(nil, nil, nil)
+	manager.SetConfig(cfg)
+	manager.SetRetryConfig(2, time.Second, 2)
+	const model = "gpt-6-astra"
+	reg := registry.GetGlobalRegistry()
+	for _, suffix := range []string{"a", "b"} {
+		id := t.Name() + suffix
+		a := &auth.Auth{ID: id, Provider: "codex", Status: auth.StatusActive, Attributes: map[string]string{"base_url": server.URL, "plan_type": "plus"}, Metadata: map[string]any{"access_token": "synthetic"}}
+		if _, err := manager.Register(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+		reg.RegisterClient(id, "codex", []*registry.ModelInfo{{ID: model, Type: "codex", Object: "model", OwnedBy: "openai"}})
+		t.Cleanup(func() { reg.UnregisterClient(id) })
+	}
+	for _, exec := range []auth.ProviderExecutor{NewCodexExecutor(cfg), NewCodexWebsocketsExecutor(cfg)} {
+		manager.RegisterExecutor(exec)
+		for _, stream := range []bool{false, true} {
+			var selected atomic.Int32
+			req := core.Request{Model: model, Payload: []byte(forcedHostedImage)}
+			opts := core.Options{Stream: stream, SourceFormat: translator.FormatCodex, Metadata: map[string]any{core.SelectedAuthCallbackMetadataKey: func(string) { selected.Add(1) }}}
+			var err error
+			if stream {
+				_, err = manager.ExecuteStream(t.Context(), []string{"codex"}, req, opts)
+			} else {
+				_, err = manager.Execute(t.Context(), []string{"codex"}, req, opts)
+			}
+			var local statusErr
+			if !errors.As(err, &local) || local.StatusCode() != 400 || selected.Load() != 1 || calls.Load() != 0 {
+				t.Fatalf("%T stream=%t selections=%d requests=%d err=%v", exec, stream, selected.Load(), calls.Load(), err)
+			}
+			for _, a := range manager.List() {
+				if a.Unavailable || !a.NextRetryAfter.IsZero() || len(a.ModelStates) > 0 || len(reg.GetModelsForClient(a.ID)) != 1 {
+					t.Fatal("local rejection changed credential availability")
+				}
 			}
 		}
 	}

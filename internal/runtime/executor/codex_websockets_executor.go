@@ -894,12 +894,19 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if err = e.validateCodexHostedImage(auth, upstreamBody, baseModel, wsHeaders, opts); err != nil {
 		return nil, err
 	}
+	// Control frames share the active turn's negotiated route, including a
+	// Lite hint originally supplied only in client_metadata.
+	steerHeaders := wsHeaders
+	if steering && preparedIdentity.ResponsesLite.Enabled {
+		steerHeaders = http.Header{}
+		steerHeaders.Set(helps.CodexResponsesLiteHeader, "true")
+	}
 	prepareSteer := func(control []byte) ([]byte, error) {
 		filtered, errPolicy := e.applyDisabledImageGenerationToolPolicy(auth, control, "")
 		if errPolicy != nil {
 			return nil, errPolicy
 		}
-		if errPolicy = e.validateCodexHostedImage(auth, filtered, baseModel, wsHeaders, cliproxyexecutor.Options{}); errPolicy != nil {
+		if errPolicy = e.validateCodexHostedImage(auth, filtered, baseModel, steerHeaders, cliproxyexecutor.Options{}); errPolicy != nil {
 			return nil, errPolicy
 		}
 		return filtered, nil

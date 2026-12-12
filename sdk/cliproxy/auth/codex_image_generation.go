@@ -51,9 +51,7 @@ func carryForwardCodexImageGeneration(current, next *Auth) {
 	}
 	for _, key := range []string{CodexImageGenerationField, CodexImageGenerationAttributeKey} {
 		v, ok := current.Metadata[key]
-		if ok || next.Metadata[key] != nil {
-			setAuthMetadataEntry(next, key, v, ok)
-		}
+		setAuthMetadataEntry(next, key, v, ok)
 	}
 	_ = ApplyCodexImageGenerationMetadata(next)
 }
@@ -78,7 +76,7 @@ func CodexCredentialImageGeneration(cfg *config.Config, a *Auth) config.DisableI
 		return ""
 	}
 	if id := a.Attributes["config_id"]; id != "" {
-		if ref, ok := cfg.APICredentialByID(id); ok {
+		if ref, ok := cfg.APICredentialByID(id); ok && ref.Kind == "codex" {
 			if key, ok := ref.Value.(*config.CodexKey); ok && key.DisableImageGeneration != nil {
 				return *key.DisableImageGeneration
 			}
