@@ -140,6 +140,7 @@ func (e *AIStudioExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth,
 		return resp, err
 	}
 	payload := body.payload
+	reporter.SetRequestServiceTierFromPayload(payload)
 	original := opts.OriginalRequest
 	if len(original) == 0 {
 		original = req.Payload
@@ -220,6 +221,7 @@ func (e *AIStudioExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth
 		return nil, err
 	}
 	payload := body.payload
+	reporter.SetRequestServiceTierFromPayload(payload)
 	original := opts.OriginalRequest
 	if len(original) == 0 {
 		original = req.Payload

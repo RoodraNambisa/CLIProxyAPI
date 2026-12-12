@@ -590,7 +590,6 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 	}
 	reporter := helps.NewExecutorUsageReporter(ctx, e, prepared.baseModel, auth)
 	defer reporter.TrackFailure(ctx, &err)
-	reporter.SetTranslatedReasoningEffort(prepared.body, e.Identifier())
 	reporter.SetRequestServiceTierFromPayload(prepared.body)
 
 	httpURL := strings.TrimSuffix(baseURL, "/") + "/responses"
@@ -872,6 +871,7 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 			}
 
 			for _, payload := range xaiNormalizeReasoningSummaryDataEvents(payload) {
+				reporter.ObserveResponseMetadata(payload)
 				payload = xaiNormalizeResponseDone(payload)
 				eventType := gjson.GetBytes(payload, "type").String()
 				if terminalErr, ok := xaiTerminalStreamError(payload); ok {

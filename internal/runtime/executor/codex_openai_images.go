@@ -125,6 +125,7 @@ func (e *CodexExecutor) executeOpenAIImage(ctx context.Context, auth *cliproxyau
 	body = nil
 	originalPayload = nil
 	dropCodexRawRequestCopies(&req, &opts)
+	reporter.SetRequestServiceTierFromPayload(upstreamBody)
 	recordCodexOpenAIImageRequest(ctx, e, auth, url, httpReq.Header.Clone(), upstreamBody)
 	upstreamBody = nil
 
@@ -204,6 +205,7 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 	body = nil
 	originalPayload = nil
 	dropCodexRawRequestCopies(&req, &opts)
+	reporter.SetRequestServiceTierFromPayload(upstreamBody)
 	recordCodexOpenAIImageRequest(ctx, e, auth, url, httpReq.Header.Clone(), upstreamBody)
 	upstreamBody = nil
 

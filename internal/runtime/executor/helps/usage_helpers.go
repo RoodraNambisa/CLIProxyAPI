@@ -21,6 +21,8 @@ import (
 )
 
 type UsageReporter struct {
+	correlation          usage.CorrelationIDs
+	requestID            string
 	provider             string
 	model                string
 	authID               string
@@ -29,6 +31,9 @@ type UsageReporter struct {
 	apiKey               string
 	source               string
 	requestServiceTier   string
+	effectiveServiceTier string
+	effort               string
+	effortUpdate         bool
 	stream               bool
 	generate             bool
 	requestedAt          time.Time
@@ -75,12 +80,14 @@ func NewUsageReporter(ctx context.Context, provider, model string, auth *cliprox
 	}
 	apiKey := APIKeyFromContext(ctx)
 	reporter := &UsageReporter{
+		correlation:          usage.CorrelationFromContext(ctx),
+		requestID:            logging.GetRequestID(ctx),
 		provider:             provider,
 		model:                model,
 		requestedAt:          time.Now(),
 		apiKey:               apiKey,
 		source:               resolveUsageSource(auth, apiKey),
-		requestServiceTier:   usage.ServiceTierFromContext(ctx),
+		requestServiceTier:   usage.ClientServiceTier(ctx),
 		stream:               usage.StreamFromContext(ctx),
 		generate:             usage.GenerateFromContext(ctx),
 		requestUsageOutcome:  cliproxyexecutor.RequestUsageOutcomeFromContext(ctx),
@@ -138,14 +145,13 @@ func (r *UsageReporter) SetRequestUsageOutcome(outcome *cliproxyexecutor.Request
 	}
 }
 
-// SetRequestServiceTierFromPayload records the translated upstream service tier.
+// SetRequestServiceTierFromPayload snapshots the final outbound tier and reasoning setting.
 func (r *UsageReporter) SetRequestServiceTierFromPayload(payload []byte) {
 	if r == nil {
 		return
 	}
-	if serviceTier, ok := extractServiceTierFromPayload(payload); ok {
-		r.requestServiceTier = serviceTier
-	}
+	r.effectiveServiceTier = usage.PayloadServiceTier(payload)
+	r.SetTranslatedReasoningEffort(payload, r.provider)
 }
 
 func (r *UsageReporter) Publish(ctx context.Context, detail usage.Detail) {
@@ -169,6 +175,7 @@ func (r *UsageReporter) Observe(detail usage.Detail) {
 
 func mergeObservedUsageDetail(current, next usage.Detail, reasoningSeparate bool) usage.Detail {
 	merged := current
+	merged.ModalityTokens.Overlay(next.ModalityTokens)
 	if next.InputTokens != 0 {
 		merged.InputTokens = next.InputTokens
 	}
@@ -204,6 +211,9 @@ func mergeObservedUsageDetail(current, next usage.Detail, reasoningSeparate bool
 	if next.CacheCreationTokens != 0 {
 		merged.CacheCreationTokens = next.CacheCreationTokens
 	}
+	if next.ResponseModel != "" {
+		merged.ResponseModel = next.ResponseModel
+	}
 	if tier := strings.TrimSpace(next.ResponseServiceTier); tier != "" {
 		merged.ResponseServiceTier = tier
 	}
@@ -226,10 +236,6 @@ func reportsReasoningSeparately(provider string) bool {
 		return false
 	}
 }
-
-// SetTranslatedReasoningEffort is retained for executor compatibility. The v6
-// usage record does not persist reasoning-effort metadata.
-func (r *UsageReporter) SetTranslatedReasoningEffort(_ []byte, _ string) {}
 
 func (r *UsageReporter) PublishAdditionalModel(ctx context.Context, model string, detail usage.Detail) {
 	record, ok := r.buildAdditionalModelRecord(model, detail)
@@ -306,6 +312,13 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 	r.published = true
 	if !failed && !explicitDetail && r.observed {
 		detail = r.observedDetail
+	} else if r.observed {
+		preserveResponseMetadata(&detail, r.observedDetail)
+		if !failed {
+			media := r.observedDetail.ModalityTokens
+			media.Overlay(detail.ModalityTokens)
+			detail.ModalityTokens = media
+		}
 	}
 	additional := r.observedAdditional
 	r.observedAdditional = nil
@@ -399,23 +412,28 @@ func (r *UsageReporter) buildRecordForModel(model string, detail usage.Detail, f
 	}
 	ttft, firstPacket := r.responseTimings()
 	record := usage.Record{
-		Provider:            r.provider,
-		Model:               model,
-		Source:              r.source,
-		APIKey:              r.apiKey,
-		AuthID:              r.authID,
-		AuthIndex:           r.authIndex,
-		RequestServiceTier:  r.requestServiceTier,
-		Stream:              r.stream,
-		Generate:            usage.GenerateFlag(r.generate),
-		ResponseServiceTier: strings.TrimSpace(detail.ResponseServiceTier),
-		RequestedAt:         r.requestedAt,
-		Latency:             r.latency(),
-		TTFT:                ttft,
-		FirstPacketLatency:  firstPacket,
-		Failed:              failed,
-		Detail:              detail,
+		CorrelationIDs:       r.correlation,
+		RequestID:            r.requestID,
+		Provider:             r.provider,
+		Model:                model,
+		Source:               r.source,
+		APIKey:               r.apiKey,
+		AuthID:               r.authID,
+		AuthIndex:            r.authIndex,
+		RequestServiceTier:   r.requestServiceTier,
+		EffectiveServiceTier: r.effectiveServiceTier,
+		ResponseModel:        detail.ResponseModel,
+		Stream:               r.stream,
+		Generate:             usage.GenerateFlag(r.generate),
+		ResponseServiceTier:  strings.TrimSpace(detail.ResponseServiceTier),
+		RequestedAt:          r.requestedAt,
+		Latency:              r.latency(),
+		TTFT:                 ttft,
+		FirstPacketLatency:   firstPacket,
+		Failed:               failed,
+		Detail:               detail,
 	}
+	record.ReasoningEffort, record.WorkMode = r.usageReasoning()
 	if r.executionDiagnostics != nil {
 		diagnostics := r.executionDiagnostics.Snapshot()
 		record.FailureStage = diagnostics.FailureStage
@@ -431,15 +449,6 @@ func (r *UsageReporter) buildRecordForModel(model string, detail usage.Detail, f
 		r.mu.Unlock()
 	}
 	return record
-}
-
-func extractServiceTierFromPayload(payload []byte) (string, bool) {
-	for _, path := range []string{"service_tier", "request.service_tier"} {
-		if tier := strings.TrimSpace(gjson.GetBytes(payload, path).String()); tier != "" {
-			return tier, true
-		}
-	}
-	return "", false
 }
 
 func (r *UsageReporter) latency() time.Duration {
@@ -527,19 +536,19 @@ var (
 
 // Observe records a candidate usage detail.
 func (b *StreamUsageBuffer) Observe(detail usage.Detail, ok bool) {
-	if b == nil || !ok {
+	if b == nil || (!ok && detail.ResponseModel == "" && detail.ResponseServiceTier == "") {
 		return
 	}
-	responseServiceTier := strings.TrimSpace(detail.ResponseServiceTier)
-	if responseServiceTier == "" || hasNonZeroTokenUsage(detail) {
-		preservedTier := b.detail.ResponseServiceTier
-		b.detail = detail
-		if b.detail.ResponseServiceTier == "" {
-			b.detail.ResponseServiceTier = preservedTier
-		}
+	media := b.detail.ModalityTokens
+	media.Overlay(detail.ModalityTokens)
+	if (detail.ResponseServiceTier != "" || detail.ResponseModel != "" || detail.ModalityTokens != (usage.ModalityTokens{})) && !hasNonZeroTokenUsage(detail) {
+		preserveResponseMetadata(&detail, b.detail)
+		b.detail.ResponseServiceTier, b.detail.ResponseModel = detail.ResponseServiceTier, detail.ResponseModel
 	} else {
-		b.detail.ResponseServiceTier = responseServiceTier
+		preserveResponseMetadata(&detail, b.detail)
+		b.detail = detail
 	}
+	b.detail.ModalityTokens = media
 	b.ok = true
 }
 
@@ -570,33 +579,17 @@ func (b *StreamUsageBuffer) Detail() (usage.Detail, bool) {
 }
 
 func ParseCodexUsage(data []byte) (usage.Detail, bool) {
-	responseServiceTier := extractResponseServiceTier(data)
-	usageNode := gjson.ParseBytes(data).Get("response.usage")
-	if !hasOpenAIStyleUsageTokenFields(usageNode) {
-		if responseServiceTier == "" {
-			return usage.Detail{}, false
-		}
-		return usage.Detail{ResponseServiceTier: responseServiceTier}, true
+	if !gjson.ValidBytes(data) {
+		return usage.Detail{}, false
 	}
-	detail := parseOpenAIStyleUsageNode(usageNode)
-	detail.ResponseServiceTier = responseServiceTier
-	return detail, true
-}
-
-func extractResponseServiceTier(payload []byte) string {
-	if len(payload) == 0 || !gjson.ValidBytes(payload) {
-		return ""
+	node := gjson.GetBytes(data, "response.usage")
+	hasTokens := hasOpenAIStyleUsageTokenFields(node)
+	var detail usage.Detail
+	if hasTokens {
+		detail = parseOpenAIStyleUsageNode(node)
 	}
-	return extractResponseServiceTierFromValidJSON(payload)
-}
-
-func extractResponseServiceTierFromValidJSON(payload []byte) string {
-	for _, path := range []string{"response.service_tier", "service_tier", "interaction.service_tier"} {
-		if tier := strings.TrimSpace(gjson.GetBytes(payload, path).String()); tier != "" {
-			return tier
-		}
-	}
-	return ""
+	detail = responseMetadata(data, detail)
+	return detail, hasTokens || detail.ResponseModel != "" || detail.ResponseServiceTier != ""
 }
 
 func ParseCodexImageToolUsage(data []byte) (usage.Detail, bool) {
@@ -604,18 +597,21 @@ func ParseCodexImageToolUsage(data []byte) (usage.Detail, bool) {
 	if !hasOpenAIStyleUsageTokenFields(usageNode) {
 		return usage.Detail{}, false
 	}
-	return parseOpenAIStyleUsageNode(usageNode), true
+	detail := parseOpenAIStyleUsageNode(usageNode)
+	detail.ResponseModel = usageString([]byte(usageNode.Raw), 512, "model")
+	return detail, true
 }
 
 func ParseOpenAIUsage(data []byte) usage.Detail {
-	responseServiceTier := extractResponseServiceTier(data)
-	usageNode := gjson.ParseBytes(data).Get("usage")
-	if !hasOpenAIStyleUsageTokenFields(usageNode) {
-		return usage.Detail{ResponseServiceTier: responseServiceTier}
+	if !gjson.ValidBytes(data) {
+		return usage.Detail{}
 	}
-	detail := parseOpenAIStyleUsageNode(usageNode)
-	detail.ResponseServiceTier = responseServiceTier
-	return detail
+	node := gjson.GetBytes(data, "usage")
+	var detail usage.Detail
+	if hasOpenAIStyleUsageTokenFields(node) {
+		detail = parseOpenAIStyleUsageNode(node)
+	}
+	return responseMetadata(data, detail)
 }
 
 func hasOpenAIStyleUsageTokenFields(usageNode gjson.Result) bool {
@@ -631,7 +627,7 @@ func hasOpenAIStyleUsageTokenFields(usageNode gjson.Result) bool {
 		openAIUsageCacheCreationNode(usageNode).Exists() ||
 		usageNode.Get("input_tokens_details.cached_tokens").Exists() ||
 		usageNode.Get("completion_tokens_details.reasoning_tokens").Exists() ||
-		usageNode.Get("output_tokens_details.reasoning_tokens").Exists()
+		usageNode.Get("output_tokens_details.reasoning_tokens").Exists() || usageNode.Get("reasoning_tokens").Exists() || openAIModalities(usageNode) != (usage.ModalityTokens{})
 }
 
 func parseOpenAIStyleUsageNode(usageNode gjson.Result) usage.Detail {
@@ -644,9 +640,10 @@ func parseOpenAIStyleUsageNode(usageNode gjson.Result) usage.Detail {
 		outputNode = usageNode.Get("output_tokens")
 	}
 	detail := usage.Detail{
-		InputTokens:  inputNode.Int(),
-		OutputTokens: outputNode.Int(),
-		TotalTokens:  usageNode.Get("total_tokens").Int(),
+		ModalityTokens: openAIModalities(usageNode),
+		InputTokens:    inputNode.Int(),
+		OutputTokens:   outputNode.Int(),
+		TotalTokens:    usageNode.Get("total_tokens").Int(),
 	}
 	cached := usageNode.Get("prompt_tokens_details.cached_tokens")
 	if !cached.Exists() {
@@ -663,6 +660,9 @@ func parseOpenAIStyleUsageNode(usageNode gjson.Result) usage.Detail {
 	if !reasoning.Exists() {
 		reasoning = usageNode.Get("output_tokens_details.reasoning_tokens")
 	}
+	if !reasoning.Exists() {
+		reasoning = usageNode.Get("reasoning_tokens")
+	}
 	if reasoning.Exists() {
 		detail.ReasoningTokens = reasoning.Int()
 	}
@@ -670,29 +670,25 @@ func parseOpenAIStyleUsageNode(usageNode gjson.Result) usage.Detail {
 }
 
 func ParseOpenAIStreamUsage(line []byte) (usage.Detail, bool) {
-	if !bytes.Contains(line, openAIStreamUsageMarker) && !bytes.Contains(line, openAIStreamServiceTierMarker) && !bytes.Contains(line, []byte(`\u`)) {
+	if !bytes.Contains(line, openAIStreamUsageMarker) && !bytes.Contains(line, openAIStreamServiceTierMarker) && !bytes.Contains(line, []byte(`"model"`)) && !bytes.Contains(line, []byte(`\u`)) {
 		return usage.Detail{}, false
 	}
 	payload := jsonPayload(line)
 	if len(payload) == 0 || !gjson.ValidBytes(payload) {
 		return usage.Detail{}, false
 	}
-	responseServiceTier := extractResponseServiceTierFromValidJSON(payload)
 	usageNode := gjson.GetBytes(payload, "usage")
 	hasTokens := hasOpenAIStyleUsageTokenFields(usageNode)
 	if !hasTokens {
 		usageNode = gjson.GetBytes(payload, "response.usage")
 		hasTokens = hasOpenAIStyleUsageTokenFields(usageNode)
 	}
-	if !hasTokens {
-		if responseServiceTier == "" {
-			return usage.Detail{}, false
-		}
-		return usage.Detail{ResponseServiceTier: responseServiceTier}, true
+	var detail usage.Detail
+	if hasTokens {
+		detail = parseOpenAIStyleUsageNode(usageNode)
 	}
-	detail := parseOpenAIStyleUsageNode(usageNode)
-	detail.ResponseServiceTier = responseServiceTier
-	return detail, true
+	detail = responseMetadata(payload, detail)
+	return detail, hasTokens || detail.ResponseModel != "" || detail.ResponseServiceTier != ""
 }
 
 func openAIUsageCacheCreationNode(node gjson.Result) gjson.Result {
@@ -714,7 +710,7 @@ func openAIUsageCacheCreationNode(node gjson.Result) gjson.Result {
 func ParseClaudeUsage(data []byte) usage.Detail {
 	var value translatorcommon.ClaudeUsage
 	value.Merge(gjson.ParseBytes(data).Get("usage"))
-	return claudeUsageDetail(value)
+	return responseMetadata(data, claudeUsageDetail(value))
 }
 
 func ParseClaudeStreamUsage(line []byte) (usage.Detail, bool) {
@@ -727,6 +723,7 @@ func ParseClaudeStreamUsage(line []byte) (usage.Detail, bool) {
 func parseGeminiFamilyUsageDetail(node gjson.Result) usage.Detail {
 	reasoningTokens := node.Get("thoughtsTokenCount").Int()
 	detail := usage.Detail{
+		ModalityTokens:  geminiModalities(node),
 		InputTokens:     translatorcommon.GeminiInputTokens(node),
 		OutputTokens:    sumUsageTokens(node.Get("candidatesTokenCount").Int(), reasoningTokens),
 		ReasoningTokens: reasoningTokens,
@@ -736,6 +733,7 @@ func parseGeminiFamilyUsageDetail(node gjson.Result) usage.Detail {
 	if detail.TotalTokens == 0 {
 		detail.TotalTokens = sumUsageTokens(detail.InputTokens, detail.OutputTokens)
 	}
+	detail.ResponseServiceTier = usageString([]byte(node.Raw), 128, "serviceTier", "service_tier", "trafficType")
 	return detail
 }
 
@@ -747,6 +745,7 @@ func parseInteractionsUsageDetail(node gjson.Result) usage.Detail {
 	}
 	reasoningTokens := firstInteractionsUsageNode(node, "reasoning_tokens", "thoughtsTokenCount", "total_thought_tokens").Int()
 	detail := usage.Detail{
+		ModalityTokens: openAIModalities(node),
 		InputTokens: sumUsageTokens(
 			firstInteractionsUsageNode(node, "input_tokens", "prompt_tokens", "total_input_tokens").Int(),
 			firstInteractionsUsageNode(node, "tool_use_tokens", "total_tool_use_tokens", "toolUseTokens", "totalToolUseTokens").Int(),
@@ -805,16 +804,14 @@ func ParseInteractionsUsage(data []byte) usage.Detail {
 	root := gjson.ParseBytes(data)
 	node := firstInteractionsUsageNode(root, "usage", "total_usage", "metadata.total_usage", "metadata.usage", "usageMetadata", "usage_metadata", "interaction.usage", "interaction.total_usage", "interaction.metadata.total_usage", "interaction.metadata.usage")
 	if !node.Exists() {
-		return usage.Detail{}
+		return responseMetadata(data, usage.Detail{})
 	}
 	if node.Get("promptTokenCount").Exists() || node.Get("candidatesTokenCount").Exists() {
 		detail := parseGeminiFamilyUsageDetail(node)
-		detail.ResponseServiceTier = extractResponseServiceTier(data)
-		return detail
+		return responseMetadata(data, detail)
 	}
 	detail := parseInteractionsUsageDetail(node)
-	detail.ResponseServiceTier = extractResponseServiceTier(data)
-	return detail
+	return responseMetadata(data, detail)
 }
 
 // ParseInteractionsStreamUsage extracts usage from a native Interactions stream event.
@@ -827,7 +824,7 @@ func ParseInteractionsStreamUsage(line []byte) (usage.Detail, bool) {
 		return usage.Detail{}, false
 	}
 	detail := ParseInteractionsUsage(payload)
-	if !hasUsageDetail(detail) {
+	if !hasUsageDetail(detail) && detail.ResponseModel == "" && detail.ResponseServiceTier == "" {
 		return usage.Detail{}, false
 	}
 	return detail, true
@@ -840,9 +837,9 @@ func ParseGeminiUsage(data []byte) usage.Detail {
 		node = usageNode.Get("usage_metadata")
 	}
 	if !node.Exists() {
-		return usage.Detail{}
+		return responseMetadata(data, usage.Detail{})
 	}
-	return parseGeminiFamilyUsageDetail(node)
+	return responseMetadata(data, parseGeminiFamilyUsageDetail(node))
 }
 
 func ParseGeminiStreamUsage(line []byte) (usage.Detail, bool) {
@@ -855,9 +852,9 @@ func ParseGeminiStreamUsage(line []byte) (usage.Detail, bool) {
 		node = gjson.GetBytes(payload, "usage_metadata")
 	}
 	if !node.Exists() {
-		return usage.Detail{}, false
+		return responseMetadata(payload, usage.Detail{}), false
 	}
-	return parseGeminiFamilyUsageDetail(node), true
+	return responseMetadata(payload, parseGeminiFamilyUsageDetail(node)), true
 }
 
 func ParseAntigravityUsage(data []byte) usage.Detail {
@@ -873,9 +870,9 @@ func ParseAntigravityUsage(data []byte) usage.Detail {
 		node = usageNode.Get("usage_metadata")
 	}
 	if !node.Exists() {
-		return usage.Detail{}
+		return responseMetadata(data, usage.Detail{})
 	}
-	return parseGeminiFamilyUsageDetail(node)
+	return responseMetadata(data, parseGeminiFamilyUsageDetail(node))
 }
 
 func ParseAntigravityStreamUsage(line []byte) (usage.Detail, bool) {
@@ -894,9 +891,9 @@ func ParseAntigravityStreamUsage(line []byte) (usage.Detail, bool) {
 		node = gjson.GetBytes(payload, "usage_metadata")
 	}
 	if !node.Exists() {
-		return usage.Detail{}, false
+		return responseMetadata(payload, usage.Detail{}), false
 	}
-	return parseGeminiFamilyUsageDetail(node), true
+	return responseMetadata(payload, parseGeminiFamilyUsageDetail(node)), true
 }
 
 var stopChunkWithoutUsage sync.Map

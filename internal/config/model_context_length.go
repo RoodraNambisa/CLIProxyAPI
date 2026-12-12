@@ -28,6 +28,11 @@ func (cfg *Config) ValidateModelContextLengths() error {
 	if cfg == nil {
 		return nil
 	}
+	for provider, entries := range cfg.OAuthSettings {
+		if err := validateModelContextEntries("oauth-settings."+provider, entries); err != nil {
+			return err
+		}
+	}
 	for index, entry := range cfg.GeminiKey {
 		if err := validateModelContextEntries(fmt.Sprintf("gemini-api-key[%d]", index), entry.Models); err != nil {
 			return err

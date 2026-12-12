@@ -3273,7 +3273,7 @@ func (m *Manager) register(ctx context.Context, auth *Auth, requireAbsent bool) 
 	if errWeight := ValidateAuthWeight(auth); errWeight != nil {
 		return nil, errWeight
 	}
-	if errRules := prepareAuthRequestScopedErrors(auth); errRules != nil {
+	if errRules := prepareAuthSettings(auth); errRules != nil {
 		return nil, errRules
 	}
 	auth.requestRefreshFamilyID = ""
@@ -3541,7 +3541,7 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
 		return nil, errWeight
 	}
 	auth = auth.Clone()
-	if errRules := prepareAuthRequestScopedErrors(auth); errRules != nil {
+	if errRules := prepareAuthSettings(auth); errRules != nil {
 		return nil, errRules
 	}
 	auth.ID = strings.TrimSpace(auth.ID)
@@ -4490,8 +4490,8 @@ func (m *Manager) LoadWithReport(ctx context.Context) (StoreLoadReport, error) {
 		auth.EnsureIndex()
 		loadedAuth := auth.Clone()
 		normalizeModelStates(loadedAuth)
-		if errRules := prepareAuthRequestScopedErrors(loadedAuth); errRules != nil {
-			log.WithError(errRules).Warn("auth: skipping credential with invalid request-scoped error rules")
+		if errRules := prepareAuthSettings(loadedAuth); errRules != nil {
+			log.WithError(errRules).Warn("auth: skipping credential with invalid local settings")
 			continue
 		}
 		projectionPath := ""
@@ -4714,6 +4714,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 	defer releaseAdmission()
 	ctx = cliproxyexecutor.WithCodexStateSnapshot(coreusage.WithStreamDefault(ctx, false))
 	ctx = contextWithGenerateMetadata(ctx, opts)
+	ctx = m.withUsageMetadata(ctx, req, opts)
 	ctx = cliproxyexecutor.WithResponseGuardRequest(m.WithRoutingPolicySnapshot(ctx))
 	ctx = m.withCodexQuotaObservation(ctx)
 	ctx, upstreamErrors := withUpstreamErrorHistory(ctx)
@@ -4821,6 +4822,7 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 	defer releaseAdmission()
 	ctx = cliproxyexecutor.WithCodexStateSnapshot(coreusage.WithStreamDefault(ctx, false))
 	ctx = contextWithGenerateMetadata(ctx, opts)
+	ctx = m.withUsageMetadata(ctx, req, opts)
 	ctx = cliproxyexecutor.WithResponseGuardRequest(m.WithRoutingPolicySnapshot(ctx))
 	ctx = cliproxyexecutor.WithCodexQuotaObserver(ctx, nil)
 	ctx, upstreamErrors := withUpstreamErrorHistory(ctx)
@@ -4922,6 +4924,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 	}()
 	ctx = cliproxyexecutor.WithCodexStateSnapshot(coreusage.WithStreamDefault(ctx, true))
 	ctx = contextWithGenerateMetadata(ctx, opts)
+	ctx = m.withUsageMetadata(ctx, req, opts)
 	ctx = cliproxyexecutor.WithResponseGuardRequest(m.WithRoutingPolicySnapshot(ctx))
 	ctx = m.withCodexQuotaObservation(ctx)
 	ctx, upstreamErrors := withUpstreamErrorHistory(ctx)
@@ -5250,6 +5253,9 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	}
 	if refreshAware || requestScopedErrorConfigurationChanged(expected, current) {
 		carryForwardConfiguredRequestScopedErrors(current, candidate)
+	}
+	if refreshAware || expected.Attributes[credentialAliasesKey] != current.Attributes[credentialAliasesKey] {
+		carryCredentialAliases(current, candidate)
 	}
 	clearRuntimeProxy(candidate)
 	if chatGPTWebEmailChanged(current, candidate) && m.shouldPersistAuth(ctx, candidate) {
@@ -10177,6 +10183,14 @@ func (m *Manager) routeAwareSelectionRequiredForProviders(providers []string, ro
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for provider := range providerSet {
+		if index := m.providerRetryAggregates[provider]; index != nil && len(index.aliases) > 0 {
+			_, candidates := modelAliasLookupCandidates(routeModel)
+			for _, key := range candidates {
+				if index.aliases[strings.ToLower(strings.TrimSpace(key))] > 0 {
+					return true
+				}
+			}
+		}
 		for id := range m.providerPrefixedAuthIDs[provider] {
 			candidate := m.auths[id]
 			if candidate == nil || candidate.Disabled || m.authSelectionBlockedLocked(id) {
@@ -10848,7 +10862,7 @@ func authIsRuntimeOnly(auth *Auth) bool {
 }
 
 func (m *Manager) persistAuthWithoutLock(ctx context.Context, auth *Auth, syncCurrentHash bool) error {
-	if errRules := prepareAuthRequestScopedErrors(auth); errRules != nil {
+	if errRules := prepareAuthSettings(auth); errRules != nil {
 		return errRules
 	}
 	if errWeight := ValidateAuthWeight(auth); errWeight != nil {
@@ -10877,7 +10891,7 @@ func (m *Manager) persistAuthWithoutLock(ctx context.Context, auth *Auth, syncCu
 }
 
 func (m *Manager) persistNewAuthWithoutLock(ctx context.Context, auth *Auth) error {
-	if errRules := prepareAuthRequestScopedErrors(auth); errRules != nil {
+	if errRules := prepareAuthSettings(auth); errRules != nil {
 		return errRules
 	}
 	if errWeight := ValidateAuthWeight(auth); errWeight != nil {
@@ -13695,6 +13709,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	}
 	carryForwardConfiguredAuthWeight(current, updated)
 	carryForwardConfiguredRequestScopedErrors(current, updated)
+	carryCredentialAliases(current, updated)
 	credentialChanged := prepareRefreshedChatGPTWebCredentialReplacement(current, updated, time.Now())
 	if !credentialChanged {
 		carryForwardConcurrentRefreshRuntimeState(refreshBaseline, current, updated)
@@ -13728,6 +13743,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	}
 	carryForwardConfiguredAuthWeight(current, updated)
 	carryForwardConfiguredRequestScopedErrors(current, updated)
+	carryCredentialAliases(current, updated)
 	credentialChanged = prepareRefreshedChatGPTWebCredentialReplacement(current, updated, time.Now())
 	if !credentialChanged {
 		carryForwardConcurrentRefreshRuntimeState(refreshBaseline, current, updated)

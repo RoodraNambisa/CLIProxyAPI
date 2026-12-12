@@ -45,12 +45,14 @@ var managementCatalogMetadataKeys = [...]string{
 }
 
 type providerRequestRetryEntry struct {
+	aliases     *credentialAliasTable
 	provider    string
 	override    int
 	hasOverride bool
 }
 
 type providerRequestRetryAggregate struct {
+	aliases        map[string]int
 	authCount      int
 	defaultCount   int
 	overrideCounts map[int]int
@@ -71,6 +73,14 @@ func (m *Manager) removeProviderSchedulingIndexesLocked(id string) {
 		aggregate := m.providerRetryAggregates[entry.provider]
 		if aggregate != nil {
 			aggregate.authCount--
+			if entry.aliases != nil {
+				for key := range entry.aliases.reverse {
+					aggregate.aliases[key]--
+					if aggregate.aliases[key] <= 0 {
+						delete(aggregate.aliases, key)
+					}
+				}
+			}
 			if entry.hasOverride {
 				if count := aggregate.overrideCounts[entry.override]; count <= 1 {
 					delete(aggregate.overrideCounts, entry.override)
@@ -117,6 +127,7 @@ func (m *Manager) addProviderSchedulingIndexesLocked(auth *Auth) {
 		override = 0
 	}
 	m.providerRetryByAuthID[id] = providerRequestRetryEntry{
+		aliases:     auth.credentialAliases,
 		provider:    provider,
 		override:    override,
 		hasOverride: hasOverride,
@@ -127,6 +138,14 @@ func (m *Manager) addProviderSchedulingIndexesLocked(auth *Auth) {
 		m.providerRetryAggregates[provider] = aggregate
 	}
 	aggregate.authCount++
+	if auth.credentialAliases != nil {
+		if aggregate.aliases == nil {
+			aggregate.aliases = make(map[string]int)
+		}
+		for key := range auth.credentialAliases.reverse {
+			aggregate.aliases[key]++
+		}
+	}
 	if hasOverride {
 		aggregate.overrideCounts[override]++
 		if override > aggregate.maxOverride {

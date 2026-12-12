@@ -39,6 +39,9 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if oldCfg.LoggingToFile != newCfg.LoggingToFile {
 		changes = append(changes, fmt.Sprintf("logging-to-file: %t -> %t", oldCfg.LoggingToFile, newCfg.LoggingToFile))
 	}
+	if oldCfg.UsageCorrelationIDMode != newCfg.UsageCorrelationIDMode {
+		changes = append(changes, fmt.Sprintf("usage-correlation-id-mode: %s -> %s", oldCfg.UsageCorrelationIDMode, newCfg.UsageCorrelationIDMode))
+	}
 	if oldCfg.UsageStatisticsEnabled != newCfg.UsageStatisticsEnabled {
 		changes = append(changes, fmt.Sprintf("usage-statistics-enabled: %t -> %t", oldCfg.UsageStatisticsEnabled, newCfg.UsageStatisticsEnabled))
 	}
@@ -596,6 +599,9 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 
 	if entries, _ := DiffOAuthExcludedModelChanges(oldCfg.OAuthExcludedModels, newCfg.OAuthExcludedModels); len(entries) > 0 {
 		changes = append(changes, entries...)
+	}
+	if !reflect.DeepEqual(oldCfg.OAuthSettings, newCfg.OAuthSettings) {
+		changes = append(changes, "oauth-settings: updated")
 	}
 	if entries, _ := DiffOAuthModelAliasChanges(oldCfg.OAuthModelAlias, newCfg.OAuthModelAlias); len(entries) > 0 {
 		changes = append(changes, entries...)

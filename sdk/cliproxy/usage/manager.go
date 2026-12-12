@@ -15,18 +15,23 @@ const DefaultServiceTier = "default"
 
 // Record contains the usage statistics captured for a single provider request.
 type Record struct {
+	CorrelationIDs
 	ImageAggregation ImageAggregation
 
-	Provider            string
-	Model               string
-	APIKey              string
-	AuthID              string
-	AuthIndex           string
-	Source              string
-	RequestServiceTier  string
-	ResponseServiceTier string
-	RequestedAt         time.Time
-	Latency             time.Duration
+	Provider             string
+	Model                string
+	APIKey               string
+	AuthID               string
+	AuthIndex            string
+	Source               string
+	RequestServiceTier   string
+	EffectiveServiceTier string
+	ReasoningEffort      string
+	WorkMode             string
+	ResponseModel        string
+	ResponseServiceTier  string
+	RequestedAt          time.Time
+	Latency              time.Duration
 	// TTFT measures actual model content; FirstPacketLatency is recorded separately.
 	TTFT               time.Duration
 	FirstPacketLatency time.Duration
@@ -55,6 +60,7 @@ type Record struct {
 
 // Detail holds the token usage breakdown.
 type Detail struct {
+	ModalityTokens
 	// InputTokens and OutputTokens are inclusive billing totals. The cache and
 	// reasoning fields below are subsets retained for usage breakdowns.
 	InputTokens         int64
@@ -64,6 +70,7 @@ type Detail struct {
 	CacheCreationTokens int64
 	TotalTokens         int64
 	ResponseServiceTier string
+	ResponseModel       string
 }
 
 type serviceTierContextKey struct{}
@@ -186,6 +193,9 @@ func (m *Manager) Publish(ctx context.Context, record Record) {
 	}
 	// Own the optional field before handing the record to the asynchronous queue.
 	record.Generate = GenerateFlag(GenerateEnabled(record.Generate))
+	if media := record.Detail.ModalityTokens.Clone(); media != nil {
+		record.Detail.ModalityTokens = *media
+	}
 	// ensure worker is running even if Start was not called explicitly
 	m.Start(context.Background())
 	m.mu.Lock()

@@ -124,6 +124,7 @@ func (e *KimiExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req
 	}
 
 	url := kimiauth.KimiAPIBaseURL + "/v1/chat/completions"
+	reporter.SetRequestServiceTierFromPayload(body)
 	bodyReader := cliproxyexecutor.NewReleasableReadCloser(body, nil)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bodyReader)
 	if err != nil {
@@ -252,6 +253,7 @@ func (e *KimiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Aut
 	}
 
 	url := kimiauth.KimiAPIBaseURL + "/v1/chat/completions"
+	reporter.SetRequestServiceTierFromPayload(body)
 	bodyReader := cliproxyexecutor.NewReleasableReadCloser(body, nil)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bodyReader)
 	if err != nil {

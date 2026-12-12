@@ -3199,6 +3199,9 @@ func (h *Handler) buildAuthFromFileData(path string, data []byte) (*coreauth.Aut
 	if err := coreauth.SetCanonicalSourceHashAttribute(auth); err != nil {
 		return nil, fmt.Errorf("failed to canonicalize auth metadata: %w", err)
 	}
+	if errAliases := coreauth.PrepareCredentialAliases(auth); errAliases != nil {
+		return nil, fmt.Errorf("%w: %v", errInvalidAuthFileData, errAliases)
+	}
 	if h != nil && h.authManager != nil {
 		if existing, ok := h.authManager.GetByID(authID); ok {
 			auth.CreatedAt = existing.CreatedAt

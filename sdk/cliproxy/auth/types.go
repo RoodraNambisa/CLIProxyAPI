@@ -238,6 +238,7 @@ type Auth struct {
 
 	chatGPTWebCredentialGeneration string
 	requestRefreshFamilyID         string
+	credentialAliases              *credentialAliasTable
 	requestScopedErrorRules        *authRequestScopedErrorSnapshot
 	codexQuotaObservation          *CodexQuotaObservation
 	selectionUploadRequired        bool
@@ -495,7 +496,9 @@ func (a *Auth) Clone() *Auth {
 	if len(a.Metadata) > 0 {
 		copyAuth.Metadata = make(map[string]any, len(a.Metadata))
 		for key, value := range a.Metadata {
-			if key == "request_scoped_errors" || key == "request-scoped-errors" {
+			if key == credentialAliasesKey || key == legacyCredentialAliasesKey {
+				copyAuth.Metadata[key] = cloneCredentialAliases(value)
+			} else if key == "request_scoped_errors" || key == "request-scoped-errors" {
 				copyAuth.Metadata[key] = cloneRequestScopedRuleMetadata(value)
 			} else {
 				copyAuth.Metadata[key] = value

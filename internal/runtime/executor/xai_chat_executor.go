@@ -142,7 +142,6 @@ func (e *XAIExecutor) executeChat(ctx context.Context, auth *coreauth.Auth, req 
 	}
 	reporter := helps.NewExecutorUsageReporter(ctx, e, prepared.baseModel, auth)
 	defer reporter.TrackFailure(ctx, &err)
-	reporter.SetTranslatedReasoningEffort(prepared.body, "openai")
 	reporter.SetRequestServiceTierFromPayload(prepared.body)
 	resp, err := e.sendChatRequest(ctx, auth, req, opts, prepared, reporter, false)
 	if err != nil {
@@ -174,7 +173,6 @@ func (e *XAIExecutor) executeChatStream(ctx context.Context, auth *coreauth.Auth
 	}
 	reporter := helps.NewExecutorUsageReporter(ctx, e, prepared.baseModel, auth)
 	defer reporter.TrackFailure(ctx, &err)
-	reporter.SetTranslatedReasoningEffort(prepared.body, "openai")
 	reporter.SetRequestServiceTierFromPayload(prepared.body)
 	resp, err := e.sendChatRequest(ctx, auth, req, opts, prepared, reporter, true)
 	if err != nil {

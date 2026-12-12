@@ -107,6 +107,21 @@ func validateModelCatalogFieldsYAML(data []byte) error {
 			}
 		}
 	}
+	settings, err := credentialYAMLField(document.Content[0], "oauth-settings", make(map[*yaml.Node]bool))
+	if err != nil {
+		return err
+	}
+	if node := resolve(settings); node != nil && node.Kind == yaml.MappingNode {
+		var channels map[string]yaml.Node
+		if err := node.Decode(&channels); err != nil {
+			return fmt.Errorf("oauth-settings: %w", err)
+		}
+		for channel, entries := range channels {
+			if err := validate(&entries, true, false, false); err != nil {
+				return fmt.Errorf("oauth-settings.%s: %w", channel, err)
+			}
+		}
+	}
 	aliases, err := credentialYAMLField(document.Content[0], "oauth-model-alias", make(map[*yaml.Node]bool))
 	if err != nil {
 		return err

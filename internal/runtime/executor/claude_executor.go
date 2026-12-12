@@ -222,6 +222,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	}
 
 	url := fmt.Sprintf("%s/v1/messages?beta=true", baseURL)
+	reporter.SetRequestServiceTierFromPayload(bodyForUpstream)
 	bodyReader := cliproxyexecutor.NewReleasableReadCloser(bodyForUpstream, nil)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bodyReader)
 	if err != nil {
@@ -430,6 +431,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	}
 
 	url := fmt.Sprintf("%s/v1/messages?beta=true", baseURL)
+	reporter.SetRequestServiceTierFromPayload(bodyForUpstream)
 	bodyReader := cliproxyexecutor.NewReleasableReadCloser(bodyForUpstream, nil)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bodyReader)
 	if err != nil {

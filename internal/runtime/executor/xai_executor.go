@@ -402,7 +402,6 @@ func (e *XAIExecutor) executeWithPolicy(ctx context.Context, auth *cliproxyauth.
 
 	reporter := helps.NewExecutorUsageReporter(ctx, e, prepared.baseModel, auth)
 	defer reporter.TrackFailure(ctx, &err)
-	reporter.SetTranslatedReasoningEffort(prepared.body, e.Identifier())
 	reporter.SetRequestServiceTierFromPayload(prepared.body)
 
 	url := strings.TrimSuffix(baseURL, "/") + "/responses"
@@ -454,6 +453,7 @@ func (e *XAIExecutor) executeWithPolicy(ctx context.Context, auth *cliproxyauth.
 			continue
 		}
 		eventData := xaiNormalizeResponseDone(xaiNormalizeReasoningSummaryData(bytes.TrimSpace(line[len(xaiDataTag):])))
+		reporter.ObserveResponseMetadata(eventData)
 		if terminalErr, ok := xaiTerminalStreamError(eventData); ok {
 			clearXAIReasoningReplayOnInvalidSignature(ctx, prepared.replayScope, terminalErr.code, eventData)
 			return resp, terminalErr
@@ -523,7 +523,6 @@ func (e *XAIExecutor) executeCompactRequest(ctx context.Context, auth *cliproxya
 
 	reporter := helps.NewExecutorUsageReporter(ctx, e, prepared.baseModel, auth)
 	defer reporter.TrackFailure(ctx, &err)
-	reporter.SetTranslatedReasoningEffort(prepared.body, e.Identifier())
 	reporter.SetRequestServiceTierFromPayload(prepared.body)
 
 	requestURL := strings.TrimSuffix(baseURL, "/") + "/responses/compact"
@@ -950,7 +949,6 @@ func (e *XAIExecutor) executeStreamWithPolicy(ctx context.Context, auth *cliprox
 
 	reporter := helps.NewExecutorUsageReporter(ctx, e, prepared.baseModel, auth)
 	defer reporter.TrackFailure(ctx, &err)
-	reporter.SetTranslatedReasoningEffort(prepared.body, e.Identifier())
 	reporter.SetRequestServiceTierFromPayload(prepared.body)
 
 	url := strings.TrimSuffix(baseURL, "/") + "/responses"
@@ -1041,6 +1039,7 @@ func (e *XAIExecutor) executeStreamWithPolicy(ctx context.Context, auth *cliprox
 				for i, eventData := range eventDataList {
 					normalizedEventName := gjson.GetBytes(eventData, "type").String()
 					successfulTerminal := normalizedEventName == "response.completed" || normalizedEventName == "response.done"
+					reporter.ObserveResponseMetadata(eventData)
 					if terminalErr, ok := xaiTerminalStreamError(eventData); ok {
 						clearXAIReasoningReplayOnInvalidSignature(ctx, prepared.replayScope, terminalErr.code, eventData)
 						reporter.PublishFailure(ctx, terminalErr)

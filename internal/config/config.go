@@ -153,7 +153,7 @@ func yamlConfigMappingContainsDeprecatedGeminiCLI(node *yaml.Node, visited map[*
 		switch key {
 		case "enable-gemini-cli-endpoint":
 			return true
-		case "oauth-model-alias", "oauth-excluded-models":
+		case "oauth-model-alias", "oauth-excluded-models", "oauth-settings":
 			if yamlMappingContainsKey(value, "gemini-cli", make(map[*yaml.Node]bool)) {
 				return true
 			}
@@ -339,6 +339,9 @@ type Config struct {
 	// UsageStatisticsEnabled toggles in-memory usage aggregation; when false, usage data is discarded.
 	UsageStatisticsEnabled bool `yaml:"usage-statistics-enabled" json:"usage-statistics-enabled"`
 
+	// UsageCorrelationIDMode controls how new usage rows store client-supplied IDs.
+	UsageCorrelationIDMode string `yaml:"usage-correlation-id-mode,omitempty" json:"usage-correlation-id-mode"`
+
 	// UsageStatisticsPersistenceEnabled controls automatic snapshot restore and writes when
 	// in-memory collection is enabled. Missing configuration keeps the legacy enabled behavior.
 	UsageStatisticsPersistenceEnabled *bool `yaml:"usage-statistics-persistence-enabled,omitempty" json:"usage-statistics-persistence-enabled,omitempty"`
@@ -472,6 +475,9 @@ type Config struct {
 
 	// OAuthExcludedModels defines per-provider global model exclusions applied to OAuth/file-backed auth entries.
 	OAuthExcludedModels map[string][]string `yaml:"oauth-excluded-models,omitempty" json:"oauth-excluded-models,omitempty"`
+
+	// OAuthSettings customizes advertised OAuth model context windows per channel.
+	OAuthSettings map[string][]OAuthModelSetting `yaml:"oauth-settings,omitempty" json:"oauth-settings,omitempty"`
 
 	// OAuthModelAlias defines global model name aliases for OAuth/file-backed auth channels.
 	// These aliases affect both model listing and model routing for supported channels:
@@ -2342,6 +2348,17 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
+	return parseConfigSource(data, configFile, optional)
+}
+
+// ParseConfigSnapshot reads a previous on-disk version without writing a
+// hashed management key back to a file that is about to be compared.
+func ParseConfigSnapshot(data []byte) (*Config, error) {
+	return parseConfigSource(data, "", true)
+}
+
+func parseConfigSource(data []byte, configFile string, optional bool) (*Config, error) {
+	var err error
 	// In cloud deploy mode (optional=true), if file is empty or contains only whitespace, return empty config.
 	if optional && len(data) == 0 {
 		return &Config{}, nil
@@ -2529,7 +2546,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 
 		// Persist the hashed value back to the config file to avoid re-hashing on next startup.
 		// Preserve YAML comments and ordering; update only the nested key.
-		_ = SaveConfigPreserveCommentsUpdateNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed)
+		if configFile != "" {
+			_ = SaveConfigPreserveCommentsUpdateNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed)
+		}
 	}
 
 	cfg.RemoteManagement.PanelGitHubRepository = strings.TrimSpace(cfg.RemoteManagement.PanelGitHubRepository)
@@ -2625,6 +2644,13 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 
 	if cfg.ErrorLogsMaxFiles < 0 {
 		cfg.ErrorLogsMaxFiles = 10
+	}
+	switch cfg.UsageCorrelationIDMode = strings.ToLower(strings.TrimSpace(cfg.UsageCorrelationIDMode)); cfg.UsageCorrelationIDMode {
+	case "":
+		cfg.UsageCorrelationIDMode = "masked"
+	case "masked", "raw", "off":
+	default:
+		return nil, fmt.Errorf("usage-correlation-id-mode must be masked, raw or off")
 	}
 	if cfg.UsageStatisticsPersistIntervalSeconds < 0 {
 		cfg.UsageStatisticsPersistIntervalSeconds = 0
@@ -2724,6 +2750,7 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 
 	// Normalize global OAuth model name aliases.
 	cfg.SanitizeOAuthModelAlias()
+	cfg.SanitizeOAuthSettings()
 
 	// Validate raw payload rules and drop invalid entries.
 	if errReplace := cfg.validatePayloadReplacements(); errReplace != nil {
@@ -4246,6 +4273,19 @@ func hashSecret(secret string) (string, error) {
 // SaveConfigPreserveComments writes the config back to YAML while preserving existing comments
 // and key ordering by loading the original file into a yaml.Node tree and updating values in-place.
 func SaveConfigPreserveComments(configFile string, cfg *Config) error {
+	return saveConfigPreserveComments(configFile, cfg, nil)
+}
+
+// ErrConfigSourceChanged means the source changed while preparing a write.
+var ErrConfigSourceChanged = errors.New("configuration source changed")
+
+// SaveConfigPreserveCommentsFromSnapshot merges into the exact bytes that were
+// checked by the management transaction and verifies them again before writing.
+func SaveConfigPreserveCommentsFromSnapshot(configFile string, cfg *Config, source []byte) error {
+	return saveConfigPreserveComments(configFile, cfg, &source)
+}
+
+func saveConfigPreserveComments(configFile string, cfg *Config, source *[]byte) error {
 	if cfg != nil {
 		if errReplace := cfg.validatePayloadReplacements(); errReplace != nil {
 			return errReplace
@@ -4345,9 +4385,15 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	}
 	persistCfg.APIKeyGroups = groups
 	// Load original YAML as a node tree to preserve comments and ordering.
-	data, err := os.ReadFile(configFile)
-	if err != nil {
-		return err
+	var data []byte
+	var err error
+	if source != nil {
+		data = *source
+	} else {
+		data, err = os.ReadFile(configFile)
+		if err != nil {
+			return err
+		}
 	}
 
 	var original yaml.Node
@@ -4390,6 +4436,7 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "model-level-cooling")
 	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-excluded-models")
 	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-model-alias")
+	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-settings")
 	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-request-scoped-errors")
 	if len(persistCfg.OAuthRequestScopedErrors) == 0 {
 		// An explicit empty map must shadow rules inherited from a root merge.
@@ -4429,12 +4476,6 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 	}
 	normalizeCollectionNodeStyles(original.Content[0])
 
-	// Write back.
-	f, err := os.Create(configFile)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
@@ -4446,8 +4487,16 @@ func SaveConfigPreserveComments(configFile string, cfg *Config) error {
 		return err
 	}
 	data = NormalizeCommentIndentation(buf.Bytes())
-	_, err = f.Write(data)
-	return err
+	if source != nil {
+		current, errRead := os.ReadFile(configFile)
+		if errors.Is(errRead, os.ErrNotExist) || (errRead == nil && !bytes.Equal(current, *source)) {
+			return ErrConfigSourceChanged
+		}
+		if errRead != nil {
+			return errRead
+		}
+	}
+	return os.WriteFile(configFile, data, 0666)
 }
 
 // SaveConfigPreserveCommentsUpdateNestedScalar updates a nested scalar key path like ["a","b"]
@@ -5238,7 +5287,7 @@ func removeDeprecatedGeminiCLIConfigMapping(node *yaml.Node, visited map[*yaml.N
 		case "enable-gemini-cli-endpoint":
 			node.Content = append(node.Content[:index], node.Content[index+2:]...)
 			continue
-		case "oauth-model-alias", "oauth-excluded-models":
+		case "oauth-model-alias", "oauth-excluded-models", "oauth-settings":
 			removeMapKeyFold(value, "gemini-cli")
 		case "<<":
 			removeDeprecatedGeminiCLIConfigMapping(value, visited)

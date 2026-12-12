@@ -79,6 +79,7 @@ type DisabledImageGenerationToolErrorConfig = internalconfig.DisabledImageGenera
 type NonRetryableErrorRule = internalconfig.NonRetryableErrorRule
 type AuthModelExclusionRule = internalconfig.AuthModelExclusionRule
 type OAuthModelAlias = internalconfig.OAuthModelAlias
+type OAuthModelSetting = internalconfig.OAuthModelSetting
 type PayloadConfig = internalconfig.PayloadConfig
 type PayloadReplaceRule = internalconfig.PayloadReplaceRule
 type PayloadReplaceTarget = internalconfig.PayloadReplaceTarget

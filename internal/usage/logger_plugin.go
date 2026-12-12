@@ -177,6 +177,7 @@ type authModelStats struct {
 
 // RequestDetail stores the timestamp, latency, and token usage for a single request.
 type RequestDetail struct {
+	coreusage.CorrelationIDs
 	ImageAggregation coreusage.ImageAggregation `json:"image_aggregation,omitzero"`
 
 	Timestamp               time.Time  `json:"timestamp"`
@@ -189,6 +190,10 @@ type RequestDetail struct {
 	RequestPath             string     `json:"request_path,omitempty"`
 	AuthIndex               string     `json:"auth_index"`
 	RequestServiceTier      string     `json:"request_service_tier,omitempty"`
+	EffectiveServiceTier    string     `json:"effective_service_tier,omitempty"`
+	ReasoningEffort         string     `json:"reasoning_effort,omitempty"`
+	WorkMode                string     `json:"work_mode,omitempty"`
+	ResponseModel           string     `json:"response_model,omitempty"`
 	ResponseServiceTier     string     `json:"response_service_tier,omitempty"`
 	Tokens                  TokenStats `json:"tokens"`
 	Failed                  bool       `json:"failed"`
@@ -212,6 +217,7 @@ type RequestDetail struct {
 
 // TokenStats captures the token usage breakdown for a request.
 type TokenStats struct {
+	*coreusage.ModalityTokens
 	InputTokens         int64 `json:"input_tokens"`
 	OutputTokens        int64 `json:"output_tokens"`
 	ReasoningTokens     int64 `json:"reasoning_tokens"`
@@ -317,6 +323,7 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 	}
 	metadata, _ := coreusage.RequestMetadataFromContext(ctx)
 	requestDetail := RequestDetail{
+		CorrelationIDs:          record.CorrelationIDs,
 		ImageAggregation:        record.ImageAggregation,
 		Timestamp:               timestamp,
 		LatencyMs:               normaliseLatency(record.Latency),
@@ -328,6 +335,10 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 		RequestPath:             metadata.Path,
 		AuthIndex:               record.AuthIndex,
 		RequestServiceTier:      strings.TrimSpace(record.RequestServiceTier),
+		EffectiveServiceTier:    strings.TrimSpace(record.EffectiveServiceTier),
+		ReasoningEffort:         record.ReasoningEffort,
+		WorkMode:                record.WorkMode,
+		ResponseModel:           strings.TrimSpace(record.ResponseModel),
 		ResponseServiceTier:     strings.TrimSpace(record.ResponseServiceTier),
 		Tokens:                  detail,
 		Failed:                  failed,
@@ -346,6 +357,9 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 		CredentialSelected:      record.CredentialSelected,
 		UpstreamCommitted:       record.UpstreamCommitted,
 		AuthRequestSlotConsumed: record.AuthRequestSlotConsumed,
+	}
+	if requestDetail.ResponseModel == "" {
+		requestDetail.ResponseModel = strings.TrimSpace(record.Detail.ResponseModel)
 	}
 	if requestDetail.ResponseServiceTier == "" {
 		requestDetail.ResponseServiceTier = strings.TrimSpace(record.Detail.ResponseServiceTier)
@@ -385,6 +399,8 @@ func (s *RequestStatistics) recordPreparedLocked(record preparedUsageRecord, now
 	requestDetail.RequestPath = s.internStringLocked(requestDetail.RequestPath)
 	requestDetail.AuthIndex = s.internStringLocked(requestDetail.AuthIndex)
 	requestDetail.RequestServiceTier = s.internStringLocked(requestDetail.RequestServiceTier)
+	requestDetail.EffectiveServiceTier = s.internStringLocked(requestDetail.EffectiveServiceTier)
+	requestDetail.ResponseModel = s.internStringLocked(requestDetail.ResponseModel)
 	requestDetail.ResponseServiceTier = s.internStringLocked(requestDetail.ResponseServiceTier)
 	totalTokens := nonNegativeInt64(requestDetail.Tokens.TotalTokens)
 	if requestDetail.countsAsRequest() {
@@ -591,6 +607,7 @@ func (s *RequestStatistics) snapshotLocked() StatisticsSnapshot {
 func publicRequestDetail(detail RequestDetail) RequestDetail {
 	detail.internalID = 0
 	detail.Generate = cloneGenerateFlag(detail.Generate)
+	detail.Tokens.ModalityTokens = detail.Tokens.ModalityTokens.Clone()
 	return detail
 }
 
@@ -1429,6 +1446,7 @@ func subtractUsageAggregate(totalRequests, successCount, failureCount, totalToke
 
 func (s *RequestStatistics) recordImported(apiName, modelName string, stats *apiStats, detail RequestDetail, now time.Time) {
 	detail.Generate = cloneGenerateFlag(detail.Generate)
+	detail.Tokens.ModalityTokens = detail.Tokens.ModalityTokens.Clone()
 	apiName = s.internStringLocked(apiName)
 	modelName = s.internStringLocked(modelName)
 	detail.Source = s.internStringLocked(detail.Source)
@@ -1437,6 +1455,8 @@ func (s *RequestStatistics) recordImported(apiName, modelName string, stats *api
 	detail.RequestPath = s.internStringLocked(detail.RequestPath)
 	detail.AuthIndex = s.internStringLocked(detail.AuthIndex)
 	detail.RequestServiceTier = s.internStringLocked(detail.RequestServiceTier)
+	detail.EffectiveServiceTier = s.internStringLocked(detail.EffectiveServiceTier)
+	detail.ResponseModel = s.internStringLocked(detail.ResponseModel)
 	detail.ResponseServiceTier = s.internStringLocked(detail.ResponseServiceTier)
 	totalTokens := detail.Tokens.TotalTokens
 	if totalTokens < 0 {
@@ -1548,6 +1568,8 @@ func (s *RequestStatistics) rebuildLocked() {
 				detail.RequestPath = s.internStringLocked(detail.RequestPath)
 				detail.AuthIndex = s.internStringLocked(detail.AuthIndex)
 				detail.RequestServiceTier = s.internStringLocked(detail.RequestServiceTier)
+				detail.EffectiveServiceTier = s.internStringLocked(detail.EffectiveServiceTier)
+				detail.ResponseModel = s.internStringLocked(detail.ResponseModel)
 				detail.ResponseServiceTier = s.internStringLocked(detail.ResponseServiceTier)
 				detail.Tokens = normaliseTokenStats(detail.Tokens)
 				if detail.LatencyMs < 0 {
@@ -1646,6 +1668,9 @@ func dedupKey(apiName, modelName string, detail RequestDetail) string {
 		tokens.CacheCreationTokens,
 		tokens.TotalTokens,
 	)
+	if detail.CorrelationIDs != (coreusage.CorrelationIDs{}) {
+		key += fmt.Sprintf("|client|%q|%q|%q", detail.SessionID, detail.ParentSessionID, detail.ClientRequestID)
+	}
 	if detail.ImageAggregation.Role != "" {
 		key += fmt.Sprintf("|%s|%s|%d|%d", detail.ImageAggregation.Role, detail.ImageAggregation.BatchID, detail.ImageAggregation.ImageIndex, detail.ImageAggregation.AttemptIndex)
 	}
@@ -1724,6 +1749,7 @@ const httpStatusBadRequest = 400
 
 func normaliseDetail(detail coreusage.Detail) TokenStats {
 	tokens := TokenStats{
+		ModalityTokens:      detail.ModalityTokens.Clone(),
 		InputTokens:         detail.InputTokens,
 		OutputTokens:        detail.OutputTokens,
 		ReasoningTokens:     detail.ReasoningTokens,
