@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"strconv"
+	"strings"
 	"unsafe"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
@@ -103,7 +104,7 @@ func (s *searchBridgeState) restore(chunk []byte) []byte {
 		if call == nil {
 			return chunk
 		}
-		s.items[item.Get("id").Str] = true
+		s.items[strings.Clone(item.Get("id").Str)] = true
 		data, _ = sjson.SetRawBytes(data, "item", call)
 	case "response.function_call_arguments.delta", "response.function_call_arguments.done":
 		if s.items[root.Get("item_id").Str] {
