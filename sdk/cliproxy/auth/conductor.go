@@ -4699,6 +4699,10 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 		return cliproxyexecutor.Response{}, retiredGeminiCLIAuthError()
 	}
 	normalized := m.normalizeProviders(providers)
+	opts, err = m.copilotRequestOptions(ctx, normalized, req, opts)
+	if err != nil {
+		return cliproxyexecutor.Response{}, err
+	}
 	if len(normalized) == 0 {
 		return cliproxyexecutor.Response{}, &Error{Code: "provider_not_found", Message: "no provider supplied"}
 	}
@@ -4803,6 +4807,10 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 		return cliproxyexecutor.Response{}, retiredGeminiCLIAuthError()
 	}
 	normalized := m.normalizeProviders(providers)
+	opts, err = m.copilotRequestOptions(ctx, normalized, req, opts)
+	if err != nil {
+		return cliproxyexecutor.Response{}, err
+	}
 	if len(normalized) == 0 {
 		return cliproxyexecutor.Response{}, &Error{Code: "provider_not_found", Message: "no provider supplied"}
 	}
@@ -4912,6 +4920,10 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 		return nil, retiredGeminiCLIAuthError()
 	}
 	normalized := m.normalizeProviders(providers)
+	opts, err = m.copilotRequestOptions(ctx, normalized, req, opts)
+	if err != nil {
+		return nil, err
+	}
 	if len(normalized) == 0 {
 		return nil, &Error{Code: "provider_not_found", Message: "no provider supplied"}
 	}

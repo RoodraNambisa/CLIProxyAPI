@@ -2,6 +2,9 @@ package auth
 
 import (
 	"context"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot"
@@ -61,4 +64,39 @@ func (m *Manager) WithAuthTransport(ctx context.Context, a *Auth) context.Contex
 		return context.WithValue(ctx, "cliproxy.roundtripper", rt)
 	}
 	return ctx
+}
+
+// Bind a Fusion continuation before selection so retries cannot move private
+// tool state across accounts. Explicit client and credential pins keep priority.
+func (m *Manager) copilotRequestOptions(ctx context.Context, providers []string, req core.Request, opts core.Options) (core.Options, error) {
+	if !slices.Contains(providers, copilot.Provider) {
+		return opts, nil
+	}
+	identity := captureAffinityIdentityWithHistoryPolicy(ctx, req, opts, false, false)
+	opts.Metadata = maps.Clone(opts.Metadata)
+	if opts.Metadata == nil {
+		opts.Metadata = make(map[string]any)
+	}
+	if identity.scope != "" {
+		opts.Metadata[core.CallerScopeMetadataKey] = identity.scope
+	}
+	if identity.identity.SessionID != "" {
+		opts.Metadata["canonical_session_id"] = identity.identity.SessionID
+	}
+	if authenticatedModelTarget(ctx, opts) != "" || pinnedAuthIDFromMetadata(opts.Metadata) != "" {
+		return opts, nil
+	}
+	exec, _ := m.Executor(copilot.Provider)
+	if resolver, ok := exec.(interface {
+		ContinuationAuth(context.Context, core.Request, core.Options) (string, error)
+	}); ok {
+		owner, err := resolver.ContinuationAuth(ctx, req, opts)
+		if err != nil {
+			return opts, err
+		}
+		if owner != "" {
+			opts.Metadata[core.PinnedAuthMetadataKey] = owner
+		}
+	}
+	return opts, nil
 }

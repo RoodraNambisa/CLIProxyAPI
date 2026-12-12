@@ -4706,6 +4706,16 @@ func (s *Service) ensureExecutorsForAuthWithMode(a *coreauth.Auth, forceReplace 
 		s.coreManager.RegisterExecutor(executor.NewAntigravityExecutor(cfg))
 	case "claude":
 		s.coreManager.RegisterExecutor(executor.NewClaudeExecutor(cfg))
+	case "copilot":
+		if existing, ok := s.coreManager.Executor("copilot"); ok {
+			if prior, ok := existing.(*executor.CopilotExecutor); ok {
+				if forceReplace {
+					s.coreManager.RegisterExecutor(prior.WithConfig(cfg))
+				}
+				return
+			}
+		}
+		s.coreManager.RegisterExecutorIfTypeChanged(executor.NewCopilotExecutor(cfg))
 	case "kimi":
 		s.coreManager.RegisterExecutor(executor.NewKimiExecutor(cfg))
 	case "xai":
