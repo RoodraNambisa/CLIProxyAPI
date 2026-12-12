@@ -185,7 +185,7 @@ func validateCodexClientModel(model map[string]any) error {
 			return fmt.Errorf("%s must be a boolean", key)
 		}
 	}
-	for _, key := range []string{"prefer_websockets", "support_verbosity", "supports_image_detail_original", "supports_parallel_tool_calls", "use_responses_lite", "node_repl_auto_review_required", "node_repl_disabled", "requires_sandboxed_review", "supported_in_api", "supports_search_tool", "supports_reasoning_summary_parameter", "supports_reasoning_summaries"} {
+	for _, key := range []string{"prefer_websockets", "supports_reasoning_effort_updates", "support_verbosity", "supports_image_detail_original", "supports_parallel_tool_calls", "use_responses_lite", "node_repl_auto_review_required", "node_repl_disabled", "requires_sandboxed_review", "supported_in_api", "supports_search_tool", "supports_reasoning_summary_parameter", "supports_reasoning_summaries"} {
 		if value, exists := model[key]; exists {
 			if _, ok := value.(bool); !ok {
 				return fmt.Errorf("%s must be a boolean", key)
@@ -213,6 +213,22 @@ func validateCodexClientModel(model map[string]any) error {
 		if !ok {
 			return fmt.Errorf("model_messages must be an object or null")
 		}
+		if raw := messages["persistent_turn_budget"]; raw != nil {
+			budget, ok := raw.(map[string]any)
+			if !ok {
+				return fmt.Errorf("persistent_turn_budget must be an object")
+			}
+			for _, k := range []string{"budget_seconds", "refresh_interval_seconds"} {
+				if budget[k] == nil && k != "budget_seconds" {
+					continue
+				}
+				n, ok := budget[k].(json.Number)
+				i, err := n.Int64()
+				if !ok || err != nil || i <= 0 || i > math.MaxInt32 {
+					return fmt.Errorf("invalid persistent_turn_budget.%s", k)
+				}
+			}
+		}
 		for _, key := range []string{"instructions_template", "persistent_instructions"} {
 			if value := messages[key]; value != nil {
 				if _, ok := value.(string); !ok {
@@ -236,7 +252,7 @@ func validateCodexClientModel(model map[string]any) error {
 			return fmt.Errorf("reasoning effort description must be a string")
 		}
 		switch effort {
-		case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+		case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent":
 		default:
 			return fmt.Errorf("unsupported reasoning effort")
 		}

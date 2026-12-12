@@ -45,6 +45,15 @@ func NormalizeModelThinkingSupport(raw *registry.ThinkingSupport) *registry.Thin
 			normalized.DynamicAllowed = true
 		}
 	}
+	normalized.Modes = nil
+	clear(seen)
+	for _, value := range raw.Modes {
+		mode := strings.ToLower(strings.TrimSpace(value))
+		if (mode == "persistent" || mode == "ultra") && !seen[mode] {
+			seen[mode] = true
+			normalized.Modes = append(normalized.Modes, mode)
+		}
+	}
 	return &normalized
 }
 
@@ -56,6 +65,13 @@ func ValidateModelThinkingSupport(support *registry.ThinkingSupport) error {
 	}
 	if support.Min < 0 || support.Max < 0 || support.Min > MaxModelThinkingBudget || support.Max > MaxModelThinkingBudget || support.Min > support.Max {
 		return fmt.Errorf("thinking budgets must satisfy 0 <= min <= max <= %d", MaxModelThinkingBudget)
+	}
+	for _, mode := range support.Modes {
+		switch strings.ToLower(strings.TrimSpace(mode)) {
+		case "ultra", "persistent":
+		default:
+			return fmt.Errorf("thinking.modes contains an unsupported work mode")
+		}
 	}
 	for _, level := range support.Levels {
 		switch strings.ToLower(strings.TrimSpace(level)) {
@@ -150,7 +166,7 @@ func validateModelThinkingYAML(node *yaml.Node) error {
 	if node.Kind != yaml.MappingNode {
 		return fmt.Errorf("thinking must be an object")
 	}
-	for _, field := range []string{"min", "max", "zero-allowed", "dynamic-allowed", "levels"} {
+	for _, field := range []string{"min", "max", "zero-allowed", "dynamic-allowed", "levels", "modes"} {
 		value, err := credentialYAMLField(node, field, make(map[*yaml.Node]bool))
 		if err != nil {
 			return err
@@ -171,9 +187,9 @@ func validateModelThinkingYAML(node *yaml.Node) error {
 			if value.Kind != yaml.ScalarNode || value.Tag != "!!bool" {
 				return fmt.Errorf("thinking.%s must be a boolean", field)
 			}
-		case "levels":
+		case "levels", "modes":
 			if value.Kind != yaml.SequenceNode {
-				return fmt.Errorf("thinking.levels must be a list")
+				return fmt.Errorf("thinking.%s must be a list", field)
 			}
 			for _, level := range value.Content {
 				level, err = resolve(level)
@@ -181,7 +197,7 @@ func validateModelThinkingYAML(node *yaml.Node) error {
 					return err
 				}
 				if level == nil || level.Kind != yaml.ScalarNode || level.Tag != "!!str" {
-					return fmt.Errorf("thinking.levels must contain strings")
+					return fmt.Errorf("thinking.%s must contain strings", field)
 				}
 			}
 		}

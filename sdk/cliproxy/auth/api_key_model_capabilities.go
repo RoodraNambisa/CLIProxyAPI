@@ -74,6 +74,7 @@ func ResolvedAPIKeyModelInfo(req cliproxyexecutor.Request) (*registry.ModelInfo,
 	info.SupportedInputModalities = append([]string(nil), info.SupportedInputModalities...)
 	if info.Thinking != nil {
 		support := *info.Thinking
+		support.Modes = append([]string(nil), support.Modes...)
 		support.Levels = append([]string(nil), support.Levels...)
 		info.Thinking = &support
 	}

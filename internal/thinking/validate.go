@@ -113,6 +113,11 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 		config.Level = ""
 	}
 
+	// Native Responses sends Persistent as a distinct wire effort.
+	if !fromSuffix && (fromFormat == "openai-response" || fromFormat == "codex") && toFormat == "codex" && config.Mode == ModeLevel && strings.EqualFold(string(config.Level), "disabled") && HasLevel(support.Modes, "persistent") {
+		config.Level = "disabled"
+		return &config, nil
+	}
 	if len(support.Levels) > 0 && config.Mode == ModeLevel {
 		if !isLevelSupported(string(config.Level), support.Levels) {
 			if allowClampUnsupported {

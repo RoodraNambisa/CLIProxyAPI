@@ -270,6 +270,7 @@ func cloneChatGPTWebModelInfos(models []*registry.ModelInfo) []*registry.ModelIn
 		clone.SupportedOutputModalities = append([]string(nil), model.SupportedOutputModalities...)
 		if model.Thinking != nil {
 			thinking := *model.Thinking
+			thinking.Modes = append([]string(nil), thinking.Modes...)
 			thinking.Levels = append([]string(nil), model.Thinking.Levels...)
 			clone.Thinking = &thinking
 		}

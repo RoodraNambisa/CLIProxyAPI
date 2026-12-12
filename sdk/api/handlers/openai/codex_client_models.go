@@ -30,14 +30,15 @@ var (
 )
 
 var codexClientAllowedReasoningLevels = map[string]struct{}{
-	"none":    {},
-	"minimal": {},
-	"low":     {},
-	"medium":  {},
-	"high":    {},
-	"xhigh":   {},
-	"max":     {},
-	"ultra":   {},
+	"none":       {},
+	"minimal":    {},
+	"low":        {},
+	"medium":     {},
+	"high":       {},
+	"xhigh":      {},
+	"max":        {},
+	"ultra":      {},
+	"persistent": {},
 }
 
 func CodexClientModelsResponse(models []map[string]any) map[string]any {
@@ -63,32 +64,19 @@ func codexClientModelsResponseForClient(models []map[string]any, clientVersion s
 			model["multi_agent_version"] = "v2"
 		}
 	}
-	if supportsExtendedCodexClientReasoning(clientVersion) {
-		return response
-	}
-	for _, model := range response["models"].([]map[string]any) {
-		levels, ok := model["supported_reasoning_levels"].([]any)
-		if !ok {
-			continue
-		}
-		retained := make([]any, 0, len(levels))
-		for _, raw := range levels {
-			entry, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			level := stringModelValue(entry, "effort")
-			if level != "max" && level != "ultra" {
-				retained = append(retained, entry)
-			}
-		}
-		model["supported_reasoning_levels"] = retained
-		sanitizeCodexClientReasoningMetadata(model)
+	extended := supportsExtendedCodexClientReasoning(clientVersion)
+	modern := codexClientVersionAtLeast(clientVersion, 177, false)
+	for _, entry := range response["models"].([]map[string]any) {
+		filterCodexPickerCapabilities(entry, extended, modern)
 	}
 	return response
 }
 
 func supportsExtendedCodexClientReasoning(version string) bool {
+	return codexClientVersionAtLeast(version, 144, true)
+}
+
+func codexClientVersionAtLeast(version string, minMinor int, unknown bool) bool {
 	core := strings.TrimSpace(version)
 	if strings.HasPrefix(core, "v") || strings.HasPrefix(core, "V") {
 		core = core[1:]
@@ -98,20 +86,20 @@ func supportsExtendedCodexClientReasoning(version string) bool {
 	}
 	parts := strings.Split(core, ".")
 	if len(parts) < 2 || len(parts) > 3 {
-		return true
+		return unknown
 	}
 	major, errMajor := strconv.Atoi(parts[0])
 	minor, errMinor := strconv.Atoi(parts[1])
 	if errMajor != nil || errMinor != nil || major < 0 || minor < 0 {
-		return true
+		return unknown
 	}
 	if len(parts) == 3 {
 		patch, errPatch := strconv.Atoi(parts[2])
 		if errPatch != nil || patch < 0 {
-			return true
+			return unknown
 		}
 	}
-	return major > 0 || minor >= 144
+	return major > 0 || minor >= minMinor
 }
 
 func buildCodexClientModels(models []map[string]any, providersForModel codexClientModelProvidersFunc, infoForModel ...codexClientModelInfoFunc) []map[string]any {
@@ -142,6 +130,7 @@ func buildCodexClientModels(models []map[string]any, providersForModel codexClie
 			applyCodexClientContextOverride(entry, model)
 			applyCodexClientMaxTokens(entry, model)
 			applyCodexClientSearchToolSupport(entry, id, true, providersForModel)
+			applyCodexClientWorkModes(entry, id, info, providersForModel, true)
 			sanitizeCodexClientReasoningMetadata(entry)
 			applyCodexClientVisibilityOverride(entry, id)
 			result = append(result, entry)
@@ -153,6 +142,7 @@ func buildCodexClientModels(models []map[string]any, providersForModel codexClie
 		applyCodexClientContextOverride(entry, model)
 		applyCodexClientMaxTokens(entry, model)
 		applyCodexClientSearchToolSupport(entry, id, false, providersForModel)
+		applyCodexClientWorkModes(entry, id, info, providersForModel, false)
 		sanitizeCodexClientReasoningMetadata(entry)
 		applyCodexClientVisibilityOverride(entry, id)
 		result = append(result, entry)
@@ -249,6 +239,15 @@ func loadCodexClientModelTemplatesSnapshot(raw []byte, revision uint64) (map[str
 			if slug == "gpt-5.5" {
 				defaultTemplate = cloneCodexClientModelMap(model)
 			}
+		}
+		if defaultTemplate != nil {
+			defaultTemplate["supported_in_api"] = true
+			defaultTemplate["visibility"] = "list"
+			defaultTemplate["minimal_client_version"] = "0.124.0"
+			defaultTemplate["input_modalities"] = []any{"text", "image"}
+			defaultTemplate["use_responses_lite"] = false
+			defaultTemplate["supports_reasoning_effort_updates"] = false
+			delete(defaultTemplate, "multi_agent_reasoning_effort")
 		}
 		codexClientModelTemplates = templates
 		codexClientDefaultTemplate = defaultTemplate
@@ -450,7 +449,9 @@ func sanitizeCodexClientReasoningMetadata(entry map[string]any) {
 		clonedEntry := cloneCodexClientModelMap(levelEntry)
 		clonedEntry["effort"] = level
 		levels = append(levels, clonedEntry)
-		allowedDefaults[level] = struct{}{}
+		if level != "persistent" && level != "ultra" {
+			allowedDefaults[level] = struct{}{}
+		}
 	}
 
 	if len(levels) == 0 {
@@ -461,7 +462,19 @@ func sanitizeCodexClientReasoningMetadata(entry map[string]any) {
 
 	defaultLevel := normalizeCodexClientReasoningLevel(stringModelValue(entry, "default_reasoning_level"))
 	if _, ok := allowedDefaults[defaultLevel]; !ok {
-		defaultLevel = stringModelValue(levels[0].(map[string]any), "effort")
+		defaultLevel = ""
+		for _, item := range levels {
+			level := stringModelValue(item.(map[string]any), "effort")
+			if _, valid := allowedDefaults[level]; valid {
+				defaultLevel = level
+				break
+			}
+		}
+		if defaultLevel == "" {
+			delete(entry, "default_reasoning_level")
+			entry["supported_reasoning_levels"] = []any{}
+			return
+		}
 	}
 
 	entry["supported_reasoning_levels"] = levels
@@ -492,6 +505,10 @@ func codexClientReasoningDescription(level string) string {
 		return "Extra high reasoning depth for complex problems"
 	case "max":
 		return "Maximum available reasoning depth for complex problems"
+	case "ultra":
+		return "Maximum reasoning with automatic task delegation"
+	case "persistent":
+		return "Keep working on long-running tasks"
 	default:
 		return level
 	}
