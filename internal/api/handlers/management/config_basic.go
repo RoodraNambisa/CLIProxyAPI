@@ -34,6 +34,7 @@ type safeRemoteManagementConfig struct {
 }
 
 type configResponse struct {
+	PayloadReplaceSupported                   bool   `json:"payload-replace-supported"`
 	CodexCompatCompactionSupported            bool   `json:"codex-compat-compaction-supported"`
 	APIManagementSupported                    bool   `json:"api-credential-management-supported"`
 	AuthModelExclusionsImagePrioritySupported bool   `json:"auth-model-exclusions-image-priority-supported"`
@@ -67,6 +68,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		role = "sentinel-solver"
 	}
 	c.JSON(200, &configResponse{
+		PayloadReplaceSupported:                   true,
 		CodexCompatCompactionSupported:            true,
 		APIManagementSupported:                    true,
 		AuthModelExclusionsImagePrioritySupported: true,

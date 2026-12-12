@@ -1433,6 +1433,19 @@ xai:
 #           protocol: "codex" # restricts the rule to a specific protocol, options: openai, gemini, claude, codex, antigravity
 #       params: # JSON path (gjson/sjson syntax) -> raw JSON value (strings are used as-is, must be valid JSON)
 #         "response_format": "{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"answer\",\"schema\":{\"type\":\"object\"}}}"
+#   replace: # Ordered replacements after overrides and before filters.
+#     - models: [{ name: "*", protocol: codex, from-protocol: responses }]
+#       target: { role: user, positions: [1, 2] } # One-based. Use all: true instead for all user messages.
+#       # The final upstream roles are system, developer or user. Top-level instructions count first.
+#       replacements:
+#         - "old phrase": "new phrase"
+#         - pattern: '(?i)ticket-([0-9]+)'
+#           replacement: 'case-$1' # Go RE2. Invalid patterns are skipped individually.
+#     - models: [{ name: "*" }]
+#       target:
+#         paths: ['tools.#(type=="function")#.description', 'metadata.description']
+#       replacements:
+#         - "remove this phrase": "" # Only existing strings; duplicate targets apply once.
 #   filter: # Filter rules remove specified parameters from the payload.
 #     - models:
 #         - name: "gemini-2.5-pro" # Supports wildcards (e.g., "gemini-*")

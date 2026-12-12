@@ -13,11 +13,9 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-// ApplyPayloadConfigWithRequest applies payload rules while preserving the
-// request-aware call shape used by provider executors. The v6 payload rule
-// schema does not yet expose source-protocol, path, or header predicates.
-func ApplyPayloadConfigWithRequest(cfg *config.Config, model, protocol, _ string, root string, payload, original []byte, requestedModel, _ string, _ http.Header) []byte {
-	return ApplyPayloadConfigWithRoot(cfg, model, protocol, root, payload, original, requestedModel)
+// ApplyPayloadConfigWithRequest matches source and destination independently.
+func ApplyPayloadConfigWithRequest(cfg *config.Config, model, protocol, fromProtocol, root string, payload, original []byte, requestedModel, _ string, _ http.Header) []byte {
+	return ApplyPayloadConfigWithRoot(cfg, model, protocol, root, payload, original, requestedModel, fromProtocol)
 }
 
 // ApplyPayloadConfigWithRoot behaves like applyPayloadConfig but treats all parameter
@@ -25,19 +23,19 @@ func ApplyPayloadConfigWithRequest(cfg *config.Config, model, protocol, _ string
 // protocol when supplied. Defaults are checked
 // against the original payload when provided. requestedModel carries the client-visible
 // model name before alias resolution so payload rules can target aliases precisely.
-func ApplyPayloadConfigWithRoot(cfg *config.Config, model, protocol, root string, payload, original []byte, requestedModel string) []byte {
-	return ApplyPayloadConfigWithFieldObserver(cfg, model, protocol, root, payload, original, requestedModel, nil)
+func ApplyPayloadConfigWithRoot(cfg *config.Config, model, protocol, root string, payload, original []byte, requestedModel string, source ...string) []byte {
+	return ApplyPayloadConfigWithFieldObserver(cfg, model, protocol, root, payload, original, requestedModel, nil, source...)
 }
 
 // ApplyPayloadConfigWithFieldObserver reports each successfully applied field,
 // including writes of the same value and explicit filters of absent fields.
 // Observers receive read-only buffer views and must not retain them.
-func ApplyPayloadConfigWithFieldObserver(cfg *config.Config, model, protocol, root string, payload, original []byte, requestedModel string, onFieldApplied func(string, []byte, []byte)) []byte {
+func ApplyPayloadConfigWithFieldObserver(cfg *config.Config, model, protocol, root string, payload, original []byte, requestedModel string, onFieldApplied func(string, []byte, []byte), sourceProtocols ...string) []byte {
 	if cfg == nil || len(payload) == 0 {
 		return payload
 	}
 	rules := cfg.Payload
-	if len(rules.Default) == 0 && len(rules.DefaultRaw) == 0 && len(rules.Override) == 0 && len(rules.OverrideRaw) == 0 && len(rules.Filter) == 0 {
+	if len(rules.Default) == 0 && len(rules.DefaultRaw) == 0 && len(rules.Override) == 0 && len(rules.OverrideRaw) == 0 && len(rules.Replace) == 0 && len(rules.Filter) == 0 {
 		return payload
 	}
 	model = strings.TrimSpace(model)
@@ -55,7 +53,7 @@ func ApplyPayloadConfigWithFieldObserver(cfg *config.Config, model, protocol, ro
 	// Apply default rules: first write wins per field across all matching rules.
 	for i := range rules.Default {
 		rule := &rules.Default[i]
-		if !payloadModelRulesMatch(rule.Models, protocol, candidates) {
+		if !payloadModelRulesMatch(rule.Models, protocol, candidates, sourceProtocols...) {
 			continue
 		}
 		for path, value := range rule.Params {
@@ -83,7 +81,7 @@ func ApplyPayloadConfigWithFieldObserver(cfg *config.Config, model, protocol, ro
 	// Apply default raw rules: first write wins per field across all matching rules.
 	for i := range rules.DefaultRaw {
 		rule := &rules.DefaultRaw[i]
-		if !payloadModelRulesMatch(rule.Models, protocol, candidates) {
+		if !payloadModelRulesMatch(rule.Models, protocol, candidates, sourceProtocols...) {
 			continue
 		}
 		for path, value := range rule.Params {
@@ -115,7 +113,7 @@ func ApplyPayloadConfigWithFieldObserver(cfg *config.Config, model, protocol, ro
 	// Apply override rules: last write wins per field across all matching rules.
 	for i := range rules.Override {
 		rule := &rules.Override[i]
-		if !payloadModelRulesMatch(rule.Models, protocol, candidates) {
+		if !payloadModelRulesMatch(rule.Models, protocol, candidates, sourceProtocols...) {
 			continue
 		}
 		for path, value := range rule.Params {
@@ -136,7 +134,7 @@ func ApplyPayloadConfigWithFieldObserver(cfg *config.Config, model, protocol, ro
 	// Apply override raw rules: last write wins per field across all matching rules.
 	for i := range rules.OverrideRaw {
 		rule := &rules.OverrideRaw[i]
-		if !payloadModelRulesMatch(rule.Models, protocol, candidates) {
+		if !payloadModelRulesMatch(rule.Models, protocol, candidates, sourceProtocols...) {
 			continue
 		}
 		for path, value := range rule.Params {
@@ -158,10 +156,23 @@ func ApplyPayloadConfigWithFieldObserver(cfg *config.Config, model, protocol, ro
 			out = updated
 		}
 	}
+	// Replacements see the final overrides. Filters still have the last word.
+	for _, rule := range rules.Replace {
+		if !payloadModelRulesMatch(rule.Models, protocol, candidates, sourceProtocols...) {
+			continue
+		}
+		updated := replacePayloadText(out, protocol, root, rule)
+		if onFieldApplied != nil && len(updated) > 0 && &updated[0] != &out[0] {
+			// A batch can affect multiple paths. Compare the canonical thinking
+			// fields once against the two complete snapshots.
+			onFieldApplied("@this", out, updated)
+		}
+		out = updated
+	}
 	// Apply filter rules: remove matching paths from payload.
 	for i := range rules.Filter {
 		rule := &rules.Filter[i]
-		if !payloadModelRulesMatch(rule.Models, protocol, candidates) {
+		if !payloadModelRulesMatch(rule.Models, protocol, candidates, sourceProtocols...) {
 			continue
 		}
 		for _, path := range rule.Params {
@@ -182,7 +193,7 @@ func ApplyPayloadConfigWithFieldObserver(cfg *config.Config, model, protocol, ro
 	return out
 }
 
-func payloadModelRulesMatch(rules []config.PayloadModelRule, protocol string, models []string) bool {
+func payloadModelRulesMatch(rules []config.PayloadModelRule, protocol string, models []string, source ...string) bool {
 	if len(rules) == 0 || len(models) == 0 {
 		return false
 	}
@@ -193,6 +204,9 @@ func payloadModelRulesMatch(rules []config.PayloadModelRule, protocol string, mo
 				continue
 			}
 			if ep := strings.TrimSpace(entry.Protocol); ep != "" && protocol != "" && !strings.EqualFold(ep, protocol) {
+				continue
+			}
+			if expected := strings.TrimSpace(entry.FromProtocol); expected != "" && (len(source) == 0 || normalizeSourceProtocol(expected) != normalizeSourceProtocol(source[0])) {
 				continue
 			}
 			if matchModelPattern(name, model) {

@@ -9,6 +9,10 @@ import (
 // ApplyCodexPayloadConfig gates client tier selection before administrator rules.
 // A rejected client tier must not suppress an administrator's configured default.
 func ApplyCodexPayloadConfig(cfg *config.Config, allowClientServiceTier bool, model, protocol string, payload, original []byte, requestedModel string, rules ...*config.CodexServiceTierRule) []byte {
+	return ApplyCodexPayloadConfigForSource(cfg, allowClientServiceTier, model, protocol, "", payload, original, requestedModel, rules...)
+}
+
+func ApplyCodexPayloadConfigForSource(cfg *config.Config, allowClientServiceTier bool, model, protocol, fromProtocol string, payload, original []byte, requestedModel string, rules ...*config.CodexServiceTierRule) []byte {
 	if !allowClientServiceTier {
 		payload = stripCodexClientServiceTier(payload)
 		original = stripCodexClientServiceTier(original)
@@ -16,7 +20,7 @@ func ApplyCodexPayloadConfig(cfg *config.Config, allowClientServiceTier bool, mo
 		payload = filterCodexClientServiceTier(payload, rules[0])
 		original = filterCodexClientServiceTier(original, rules[0])
 	}
-	return ApplyPayloadConfigWithRoot(cfg, model, protocol, "", payload, original, requestedModel)
+	return ApplyPayloadConfigWithRoot(cfg, model, protocol, "", payload, original, requestedModel, fromProtocol)
 }
 
 func stripCodexClientServiceTier(payload []byte) []byte {
