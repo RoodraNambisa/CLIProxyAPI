@@ -99,6 +99,7 @@ func TestCodexFailureRotationAndCooldown(t *testing.T) {
 			committed  bool
 		}{
 			{"account", "subscription_sharing_usage_limit_exceeded", false},
+			{"model-only", "insufficient_quota", false},
 			{"capacity", "turn_rate_limit_exceeded", false},
 			{"ordinary", "rate_limit_exceeded", false},
 			{"overload", "server_is_overloaded", false},
@@ -154,6 +155,10 @@ func TestCodexFailureRotationAndCooldown(t *testing.T) {
 				manager := auth.NewManager(nil, &auth.FillFirstSelector{}, nil)
 				manager.SetRetryConfig(0, 0, 2)
 				cfg := &config.Config{Codex: config.CodexConfig{StreamBootstrapBuffering: true}}
+				if tc.name == "model-only" {
+					cfg.ModelLevelCooling = map[string]bool{"codex": true}
+					manager.SetConfig(cfg)
+				}
 				var exec auth.ProviderExecutor = NewCodexExecutor(cfg)
 				if transport == "ws" {
 					exec = NewCodexWebsocketsExecutor(cfg)
@@ -199,10 +204,21 @@ func TestCodexFailureRotationAndCooldown(t *testing.T) {
 					}
 				} else {
 					state := a.ModelStates[req.Model]
-					if state == nil || a.CooldownScope == "auth" || state.Quota.Exceeded != (tc.name == "ordinary") || tc.name != "ordinary" && state.Quota.StrikeCount != 0 {
+					quota := tc.name == "ordinary" || tc.name == "model-only"
+					if tc.name == "model-only" {
+						want = 79 * time.Second
+					}
+					if state == nil || a.CooldownScope == "auth" || state.Quota.Exceeded != quota || !quota && state.Quota.StrikeCount != 0 {
 						t.Fatalf("model state: scope=%s, state=%+v error=%#v last=%+v", a.CooldownScope, state, err, a.LastError)
 					}
 					until = state.NextRetryAfter
+				}
+				if tc.name == "model-only" && transport == "http" {
+					opts.Metadata = map[string]any{core.PinnedAuthMetadataKey: a.ID}
+					sibling := core.Request{Model: "gpt-5.5", Payload: []byte(`{"model":"gpt-5.5","input":[]}`)}
+					if _, err := manager.Execute(t.Context(), []string{"codex"}, sibling, opts); err != nil || calls.Load() != 3 {
+						t.Fatalf("sibling blocked on original credential: calls=%d err=%v", calls.Load(), err)
+					}
 				}
 				if remaining := time.Until(until); remaining > want || remaining < want-4*time.Second {
 					t.Fatalf("cooldown=%s want %s", remaining, want)

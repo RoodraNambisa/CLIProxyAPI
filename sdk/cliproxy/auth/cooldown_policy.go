@@ -13,7 +13,7 @@ func (rules cooldownRulesSnapshot) authQuota(a *Auth, err *Error) bool {
 	}
 	var shared bool
 	switch strings.ToLower(strings.TrimSpace(err.Code)) {
-	case "shared_quota_exhausted", "shared_quota", "subscription_quota_exhausted":
+	case credentialQuotaErrorCode, "shared_quota_exhausted", "shared_quota", "subscription_quota_exhausted":
 		shared = true
 	case "usage_limit_reached", "quota_exhausted", "insufficient_quota":
 	default:

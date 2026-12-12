@@ -8661,9 +8661,9 @@ func (m *Manager) markResult(
 			if chatGPTWebImageQuotaResult {
 				imageQuotaSuspendModels = projectChatGPTWebImageQuotaExhausted(auth, registeredImageModels, now)
 			}
-			if isLimitResult(result.Error, credentialQuotaErrorCode) && (!hasDynamicFixedCooldown || dynamicFixedCooldown.scope == cooldownScopeAuth) {
-				skip := !hasDynamicFixedCooldown && m.cooldownSkippedForStatus(resultStatusCode, ctx)
-				applyAuthFailureState(auth, result.Error, result.RetryAfter, now, skip, dynamicFixedCooldown, hasDynamicFixedCooldown, m.requestCooldownRules(ctx).transientSeconds)
+			// Non-fixed quota scope was resolved by the request policy above.
+			if hasDynamicFixedCooldown && dynamicFixedCooldown.scope == cooldownScopeAuth && isLimitResult(result.Error, credentialQuotaErrorCode) {
+				applyAuthFailureState(auth, result.Error, result.RetryAfter, now, false, dynamicFixedCooldown, true, 0)
 			} else if modelKey != "" {
 				if authWideDynamicCooldown {
 					skipCooling := !hasDynamicFixedCooldown && m.cooldownSkippedForStatus(resultStatusCode, ctx)
