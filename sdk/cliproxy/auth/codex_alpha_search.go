@@ -15,6 +15,8 @@ func credentialSupportsExecutionFormat(auth *Auth, format translator.Format) boo
 		return auth != nil && auth.Provider == "xai"
 	}
 	switch format {
+	case "muse-code":
+		return supportsMuseCode(auth)
 	case translator.FormatCodexAlphaSearch:
 		return SupportsCodexAlphaSearch(auth)
 	case translator.FormatCodexLive:

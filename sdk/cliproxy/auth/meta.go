@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/tidwall/gjson"
 )
 
@@ -35,4 +36,14 @@ func resolveMetaAPIKeyConfig(cfg *internalconfig.Config, auth *Auth) *internalco
 		}
 	}
 	return resolveAPIKeyConfigExact(cfg.MetaKey, auth)
+}
+
+// Muse Code's auxiliary calls do not name a model. Preserve account-wide
+// exclusions by requiring at least one registered model on the credential.
+func supportsMuseCode(a *Auth) bool {
+	if a == nil || a.Provider != "meta" {
+		return false
+	}
+	count, _ := registry.GetGlobalRegistry().ClientModelCount(a.ID)
+	return count > 0
 }

@@ -25,6 +25,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api/middleware"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	codexlive "github.com/router-for-me/CLIProxyAPI/v6/internal/client/codex/live"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/client/musecode"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementasset"
@@ -526,10 +527,11 @@ func (s *Server) setupRoutes() {
 	openaiImagesHandlers := openai.NewOpenAIImagesAPIHandler(s.handlers)
 	codexSearchHandlers := handlers.NewCodexAlphaSearchAPIHandler(s.handlers)
 
-	// OpenAI compatible API routes
+	// Devin loopback and named callbacks share pending-session validation.
 	s.engine.GET("/callback", s.oauthCallbackHandler("devin"))
 	s.engine.GET("/devin/callback", s.oauthCallbackHandler("devin"))
 
+	// OpenAI compatible API routes
 	v1 := s.engine.Group("/v1")
 	v1.Use(AuthMiddleware(s.accessManager, s.handlers.AuthManager))
 	v1.Use(middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes))
@@ -593,6 +595,15 @@ func (s *Server) setupRoutes() {
 	codexDirect.POST("/responses", openaiResponsesHandlers.Responses)
 	codexDirect.GET("/responses", openaiResponsesHandlers.ResponsesWebsocket)
 	codexDirect.POST("/responses/compact", openaiResponsesHandlers.Compact)
+
+	// Muse Code uses the same client key, admission and body policies as /v1.
+	muse := &handlers.MuseCodeHandler{BaseAPIHandler: s.handlers}
+	museRoutes := s.engine.Group("/muse-code", AuthMiddleware(s.accessManager, s.handlers.AuthManager),
+		middleware.RequestBodyDecodingMiddleware(musecode.MaxBodySize), s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware())
+	museRoutes.GET("/models", muse.Catalog)
+	museRoutes.GET("/config", muse.Relay)
+	museRoutes.POST("/search", muse.Relay)
+	museRoutes.POST("/browser_open", muse.Relay)
 
 	// Gemini compatible API routes
 	v1beta := s.engine.Group("/v1beta")
