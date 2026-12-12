@@ -2,7 +2,7 @@ package management
 
 import (
 	"context"
-	"maps"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -12,7 +12,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
 func (h *Handler) RequestCopilotToken(c *gin.Context) {
@@ -66,32 +65,15 @@ func (h *Handler) startCopilotDeviceLogin(c *gin.Context, client *http.Client) {
 		if err := beginOAuthSessionSave(state, copilot.Provider); err != nil {
 			return
 		}
-		if !h.preserveCopilotSettings(record) {
-			SetOAuthSessionError(state, "Conflicting credential file")
-			return
-		}
-		if _, errSave := h.saveTokenRecord(ctx, record); errSave != nil {
-			SetOAuthSessionError(state, "Failed to save authentication tokens")
+		if _, errSave := h.saveChannelOAuthRecord(ctx, record); errSave != nil {
+			if errors.Is(errSave, errChannelLoginIdentity) {
+				SetOAuthSessionError(state, "Conflicting credential file")
+			} else {
+				SetOAuthSessionError(state, "Failed to save authentication tokens")
+			}
 			return
 		}
 		CompleteOAuthSession(state)
 	}()
 	c.JSON(http.StatusOK, response)
-}
-
-// The stable account filename must retain the operator's settings on re-login.
-func (h *Handler) preserveCopilotSettings(record *coreauth.Auth) bool {
-	if m := h.coreAuthRuntimeManager(); m != nil {
-		if old, ok := m.GetByID(record.ID); ok {
-			if old.Provider != copilot.Provider || old.Metadata["account_id"] != record.Metadata["account_id"] {
-				return false
-			}
-			maps.Copy(old.Metadata, record.Metadata)
-			record.Metadata = old.Metadata
-			record.Disabled = old.Disabled
-			record.ProxyURL = old.ProxyURL
-			record.Prefix = old.Prefix
-		}
-	}
-	return true
 }

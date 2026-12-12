@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/tidwall/gjson"
 )
@@ -33,11 +36,24 @@ func (s *copilotLoginStore) Save(_ context.Context, a *coreauth.Auth) (string, e
 }
 
 func TestCopilotDeviceLogin(t *testing.T) {
-	for _, scenario := range []string{"success", "cancel", "denied", "untrusted", "redirect"} {
+	for _, scenario := range []string{"success", "disk", "cancel", "denied", "untrusted", "redirect"} {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				store := &copilotLoginStore{}
 				h := &Handler{cfg: &config.Config{}, tokenStore: store}
+				const id = "copilot-73.json"
+				if scenario == "disk" {
+					dir := t.TempDir()
+					h.cfg.AuthDir = dir
+					fileStore := sdkAuth.NewFileTokenStore()
+					fileStore.SetBaseDir(dir)
+					h.tokenStore = fileStore
+					h.authManager = coreauth.NewManager(fileStore, nil, nil)
+					data := []byte(`{"type":"copilot","account_id":"73","disabled":true,"proxy_url":"direct","prefix":"ops","access_token":"old","base_url":"https://api.individual.githubcopilot.com"}`)
+					if err := os.WriteFile(filepath.Join(dir, id), data, 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
 				polls := 0
 				client := &http.Client{Transport: copilotLoginTransport(func(r *http.Request) (*http.Response, error) {
 					var body string
@@ -109,6 +125,17 @@ func TestCopilotDeviceLogin(t *testing.T) {
 				time.Sleep(3 * time.Second)
 				synctest.Wait()
 				_, status, ok := GetOAuthSession(state)
+				if scenario == "disk" {
+					raw, err := os.ReadFile(filepath.Join(h.cfg.AuthDir, id))
+					if ok || err != nil || !gjson.GetBytes(raw, "disabled").Bool() || gjson.GetBytes(raw, "prefix").Str != "ops" || gjson.GetBytes(raw, "proxy_url").Str != "direct" {
+						t.Fatalf("device re-login lost disk settings: %s %v", status, err)
+					}
+					current, found := h.authManager.GetByID(id)
+					if !found || !current.Disabled || current.ProxyURL != "direct" || current.Metadata["access_token"] != "fixture-inference" || current.Metadata["refresh_token"] != "fixture-github" || current.Metadata["base_url"] != "https://api.business.githubcopilot.com" {
+						t.Fatal("runtime login was not refreshed")
+					}
+					return
+				}
 				if scenario != "success" {
 					if store.saved.Load() != nil || !ok || status == "" || strings.Contains(status, "fixture") {
 						t.Fatalf("failure status %q", status)

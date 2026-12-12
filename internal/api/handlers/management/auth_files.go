@@ -3463,15 +3463,22 @@ func (h *Handler) withTokenStore(operation func(coreauth.Store) error) error {
 	return operation(store)
 }
 
-func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (string, error) {
+func (h *Handler) prepareTokenRecord(ctx context.Context, record *coreauth.Auth) error {
 	if record == nil {
-		return "", fmt.Errorf("token record is nil")
+		return fmt.Errorf("token record is nil")
 	}
 	h.applyLoginProxy(ctx, record)
 	if hook := h.postAuthHookSnapshot(); hook != nil {
 		if err := hook(ctx, record); err != nil {
-			return "", fmt.Errorf("post-auth hook failed: %w", err)
+			return fmt.Errorf("post-auth hook failed: %w", err)
 		}
+	}
+	return nil
+}
+
+func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (string, error) {
+	if err := h.prepareTokenRecord(ctx, record); err != nil {
+		return "", err
 	}
 	var savedPath string
 	errSave := h.withTokenStoreBaseDir(h.configuredAuthDirSnapshot(), func(store coreauth.Store) error {
