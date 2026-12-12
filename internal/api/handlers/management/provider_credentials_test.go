@@ -176,3 +176,36 @@ func TestProviderCredentialYAMLUploadPreparesStableCards(t *testing.T) {
 		t.Fatal("YAML roundtrip changed identity")
 	}
 }
+
+func TestChannelPatchConnectionPoolsFollowKeyIdentity(t *testing.T) {
+	child := func(id, timeout string) config.OpenAICompatibilityAPIKey {
+		return config.OpenAICompatibilityAPIKey{APIKey: "fixture-" + id, APIManagement: config.APIManagement{CredentialID: id, ConnectionPool: &config.APIConnectionPool{IdleConnTimeout: timeout}}}
+	}
+	cfg := &config.Config{OpenAICompatibility: []config.OpenAICompatibility{{
+		Name: "example", APIKeyEntries: []config.OpenAICompatibilityAPIKey{
+			child("a", "2s"), child("b", "3s"), child("c", "4s"), child("d", "5s"),
+		},
+	}}}
+	parent := cfg.APICredentialRefs()[0]
+	raw := json.RawMessage(`[
+  {"credential-id":"b","priority":0},
+  {"credential-id":"a","connection-pool":null},
+  {"credential-id":"d","connection-pool":{"enabled":false,"max-idle-conns-per-host":0}},
+  {"credential-id":"c","connection-pool":{}},
+  {"api-key":"fixture-new"}
+ ]`)
+	if err := applyProviderCredentialValues(parent, map[string]json.RawMessage{"api-key-entries": raw}); err != nil {
+		t.Fatal(err)
+	}
+	got := parent.Parent.APIKeyEntries
+	if len(got) != 5 || got[0].ConnectionPool == nil || got[0].ConnectionPool.IdleConnTimeout != "3s" || got[1].ConnectionPool != nil || got[4].ConnectionPool != nil {
+		t.Fatal("pool was lost, restored after reset, or copied to the wrong entry")
+	}
+	explicit := got[2].ConnectionPool
+	if explicit == nil || explicit.Enabled == nil || *explicit.Enabled || explicit.MaxIdleConnsPerHost == nil || *explicit.MaxIdleConnsPerHost != 0 {
+		t.Fatal("explicit pool options lost")
+	}
+	if got[3].ConnectionPool == nil || got[3].ConnectionPool.IdleConnTimeout != "" {
+		t.Fatal("explicit empty object must not restore the old pool")
+	}
+}
