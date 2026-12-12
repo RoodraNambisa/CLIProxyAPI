@@ -4,8 +4,10 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -156,5 +158,41 @@ func TestManualUnbindStaleAndHistory(t *testing.T) {
 	s.BindSession(ctx, "test", "model", history, a.ID)
 	if remaining, _ := m.SessionBindings(""); len(remaining) != 0 {
 		t.Fatal("late history restored")
+	}
+}
+
+func TestRebindDuringRestoredCapacityCooldown(t *testing.T) {
+	cfg := &config.Config{AuthDir: t.TempDir(), SaveCooldownStatus: true, Routing: config.RoutingConfig{SessionAffinity: true, SessionAffinityRebindOn: "quota"}}
+	start := func() (*Manager, *SessionAffinitySelector) {
+		s := NewSessionAffinitySelector(&RoundRobinSelector{})
+		t.Cleanup(s.Stop)
+		m := NewManager(&lifecycleLoadStore{auths: []*Auth{
+			{ID: "a.json", FileName: "a.json", Provider: "codex"},
+			{ID: "b.json", FileName: "b.json", Provider: "codex"},
+		}}, s, nil)
+		m.SetConfig(cfg)
+		m.RegisterExecutor(&authFallbackExecutor{id: "codex"})
+		if err := m.Load(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return m, s
+	}
+	for _, id := range []string{"a.json", "b.json"} {
+		registry.GetGlobalRegistry().RegisterClient(id, "codex", []*registry.ModelInfo{{ID: "capacity"}})
+		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
+	}
+	m, s := start()
+	delay := time.Hour
+	m.MarkResult(t.Context(), Result{AuthID: "a.json", Model: "capacity", Error: &Error{HTTPStatus: 429, Code: transientRateLimitErrorCode}, RetryAfter: &delay})
+	for _, restored := range []bool{false, true} {
+		if restored {
+			m, s = start()
+		}
+		opts := core.Options{Headers: http.Header{"X-Session-Id": {"established"}}}
+		s.BindSession(t.Context(), "codex", "capacity", opts, "a.json")
+		resp, err := m.Execute(t.Context(), []string{"codex"}, core.Request{Model: "capacity"}, opts)
+		if err != nil || string(resp.Payload) != "b.json" || s.cachedAuthID("codex", "capacity", opts) != "a.json" {
+			t.Errorf("restored=%t response=%q err=%v binding=%q", restored, resp.Payload, err, s.cachedAuthID("codex", "capacity", opts))
+		}
 	}
 }

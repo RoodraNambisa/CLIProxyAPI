@@ -253,7 +253,7 @@ func (m *Manager) applySavedCooldown(a *Auth, record cooldownStatus, now time.Ti
 		}
 		err := &Error{HTTPStatus: saved.Status, Message: "restored cooldown"}
 		if saved.TemporaryCapacity {
-			err.Code = "temporary_capacity"
+			err.Code = transientRateLimitErrorCode
 		}
 		if m.cooldownSkippedForStatus(saved.Status) {
 			if _, fixed := m.fixedErrorCooldownForResult(err); !fixed {
