@@ -1936,7 +1936,9 @@ func newCodexWebsocketHandshakeStatusErr(status int, body []byte, headers http.H
 
 func (e statusErrWithHeaders) Headers() http.Header {
 	headers := e.headers.Clone()
-	if e.retryAfter != nil && headers.Get("Retry-After") == "" {
+	// Public retry timing must agree with a more specific quota reset.
+	quota := e.codexLimit == helps.CodexAccountQuota || e.codexLimit == helps.CodexModelQuota
+	if e.retryAfter != nil && (quota || headers.Get("Retry-After") == "") {
 		if headers == nil {
 			return e.statusErr.Headers()
 		}
@@ -1954,8 +1956,11 @@ func parseCodexWebsocketError(payload []byte) (error, bool) {
 	}
 	status := helps.CodexTerminalHTTPStatus(payload)
 	headers := parseCodexWebsocketErrorHeaders(payload)
-	if status == 0 && len(headers) != 0 {
+	if status == 0 && (len(headers) != 0 || bytes.Contains(payload, []byte(`"headers"`))) {
 		status = helps.CodexBootstrapOverloadStatus(payload)
+		if status == 0 && isCodexWebsocketConnectionLimitError(payload) {
+			status = http.StatusTooManyRequests
+		}
 	}
 	statusError := newCodexWebsocketStatusErr(status, payload, headers)
 	if statusError.code == 0 {
