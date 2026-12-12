@@ -28,14 +28,20 @@ func prepareAuthSettings(a *Auth) error {
 }
 
 func SupportsOAuthModelAliases(a *Auth) bool {
-	if a == nil || a.Attributes["config_id"] != "" || a.Attributes["api_key"] != "" {
+	if a == nil || a.Attributes["config_id"] != "" {
 		return false
 	}
 	kind := strings.ToLower(strings.TrimSpace(a.Attributes["auth_kind"]))
 	if kind == "" {
 		kind = strings.ToLower(strings.TrimSpace(metadataStringValue(a.Metadata, "auth_kind")))
 	}
-	return kind != "apikey" && kind != "api_key" && OAuthModelAliasChannel(a.Provider, kind) != ""
+	channel := OAuthModelAliasChannel(a.Provider, kind)
+	if channel == "" || kind == "apikey" || kind == "api_key" {
+		return false
+	}
+	// Devin stores its session token as api_key. Meta OAuth also keeps a
+	// minted API key alongside the OAuth token for upstream requests.
+	return a.Attributes["api_key"] == "" || kind == "oauth" && (channel == "devin" || channel == "meta")
 }
 
 func DecodeCredentialModelAliases(data []byte) ([]config.OAuthModelAlias, error) {

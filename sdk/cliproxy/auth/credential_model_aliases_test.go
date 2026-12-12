@@ -62,3 +62,18 @@ func TestOAuthCredentialAliasesPreserveRefreshAndClear(t *testing.T) {
 		t.Fatal("null did not clear both spellings")
 	}
 }
+
+func TestOAuthCredentialAliasTransportKeys(t *testing.T) {
+	for _, provider := range []string{"devin", "meta"} {
+		for _, kind := range []string{"apikey", "api_key", "", "oauth"} {
+			a := &Auth{Provider: provider, Attributes: map[string]string{"api_key": "fixture", "auth_kind": kind}}
+			if SupportsOAuthModelAliases(a) != (kind == "oauth") {
+				t.Fatalf("unexpected eligibility for %q %q", provider, kind)
+			}
+			a.Attributes["config_id"] = "managed"
+			if SupportsOAuthModelAliases(a) {
+				t.Fatal("managed API key accepted")
+			}
+		}
+	}
+}
