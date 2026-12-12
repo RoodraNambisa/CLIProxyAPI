@@ -13,6 +13,7 @@ import (
 
 // SDKConfig represents the application's configuration, loaded from a YAML file.
 type SDKConfig struct {
+	VideoResultAuthCacheTTL string `yaml:"video-result-auth-cache-ttl" json:"video-result-auth-cache-ttl"`
 	// Derived per-server policy for newly upgraded Responses sockets.
 	CodexWebsocketCompression bool            `yaml:"-" json:"-"`
 	Admission                 AdmissionConfig `yaml:"admission" json:"admission"`

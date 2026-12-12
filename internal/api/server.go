@@ -563,6 +563,15 @@ func (s *Server) setupRoutes() {
 		v1.GET("/videos/:request_id", openaiHandlers.XAIVideosRetrieve)
 	}
 
+	// The OpenAI-compatible video surface shares the native xAI handler and
+	// credential bindings, including the same access and admission policies.
+	videos := s.engine.Group("/openai/v1", AuthMiddleware(s.accessManager, s.handlers.AuthManager),
+		middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes),
+		s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware())
+	videos.POST("/videos", openaiHandlers.VideosCreate)
+	videos.GET("/videos/:video_id", openaiHandlers.VideosRetrieve)
+	videos.GET("/videos/:video_id/content", openaiHandlers.VideosContent)
+
 	// Local temporary credentials are accepted only by native connection routes.
 	liveV1 := s.engine.Group("/v1", s.codexLiveAuthMiddleware(), middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes), s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware())
 	liveV1.GET("/realtime", s.codexLive.HandleRealtimeWebsocket)

@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"strings"
 	"time"
 )
 
@@ -40,6 +41,11 @@ func (c *Config) HTTPShutdownTimeout() time.Duration {
 }
 
 func (c *Config) ValidateNetwork() error {
+	if raw := strings.TrimSpace(c.VideoResultAuthCacheTTL); raw != "" {
+		if ttl, err := time.ParseDuration(raw); err != nil || ttl <= 0 {
+			return fmt.Errorf("video-result-auth-cache-ttl must be a positive duration")
+		}
+	}
 	if c.MaxRequestBodyBytes < 0 {
 		return fmt.Errorf("max-request-body-bytes must be non-negative")
 	}

@@ -35,6 +35,7 @@ type safeRemoteManagementConfig struct {
 }
 
 type configResponse struct {
+	OpenAIVideosSupported                     bool   `json:"openai-videos-supported"`
 	VertexStreamingSupported                  bool   `json:"vertex-stream-function-call-arguments-supported"`
 	NanoBananaSupported                       bool   `json:"gemini-nano-banana-3-supported"`
 	GoogleUltraSupported                      bool   `json:"google-ultra-supported"`
@@ -72,6 +73,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		role = "sentinel-solver"
 	}
 	c.JSON(200, &configResponse{
+		OpenAIVideosSupported:                     !h.sentinelOnly,
 		VertexStreamingSupported:                  !h.sentinelOnly,
 		NanoBananaSupported:                       !h.sentinelOnly,
 		GoogleUltraSupported:                      !h.sentinelOnly,

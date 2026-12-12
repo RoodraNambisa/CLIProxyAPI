@@ -395,10 +395,6 @@ func TestXAIImagesMultipartEditRequiresPrompt(t *testing.T) {
 
 func TestXAIVideoCreateAndRetrieveStayBoundToSelectedAuth(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	previousBindings := videoAuthBindings
-	videoAuthBindings = newVideoAuthBindingStore()
-	t.Cleanup(func() { videoAuthBindings = previousBindings })
-
 	routeModel := "team-a/" + defaultXAIVideosModel
 	capture := &xaiMediaCaptureExecutor{}
 	_, openAI := newXAIMediaTestHandlers(t, capture, routeModel)

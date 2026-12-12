@@ -12,6 +12,10 @@ host: ""
 # Server port
 port: 8317
 
+# How long a video result stays associated with its xAI credential and routed
+# model after creation or a successful lookup, across both video API styles.
+video-result-auth-cache-ttl: "3h"
+
 # Optional downstream HTTP compression. SSE flushes immediately, regardless of min-bytes.
 # Active encoders are bounded. When busy the server sends uncompressed responses.
 response-compression:

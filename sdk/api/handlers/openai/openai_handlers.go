@@ -27,6 +27,7 @@ import (
 // OpenAIAPIHandler contains the handlers for OpenAI API endpoints.
 // It holds a pool of clients to interact with the backend service.
 type OpenAIAPIHandler struct {
+	videoBindings videoAuthBindingStore
 	*handlers.BaseAPIHandler
 }
 
