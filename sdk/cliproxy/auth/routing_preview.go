@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
@@ -121,6 +122,8 @@ type RoutingRow struct {
 	FillPosition      uint64 `json:"fill_position,omitempty"`
 	Websocket         bool   `json:"websocket"`
 	Candidate         bool   `json:"candidate"`
+	legacyRPM         bool
+	filteredMember    bool
 	Reason            string `json:"reason,omitempty"`
 	RetryAt           int64  `json:"retry_at_ms,omitempty"`
 	Active            int    `json:"active"`
@@ -137,18 +140,20 @@ type RoutingRow struct {
 
 type previewScope struct {
 	*RoutingPreview
-	manager  *Manager
-	cfg      *config.Config
-	policy   *routingRequestPolicy
-	ctx      context.Context
-	query    RoutingPreviewQuery
-	layers   map[int]*RoutingLayer
-	groups   map[string]struct{}
-	key      *config.APIKeyGroup
-	bindings map[string]int
-	images   map[string]bool
-	rules    []previewExclusion
-	selector *SessionAffinitySelector
+	manager         *Manager
+	cfg             *config.Config
+	policy          *routingRequestPolicy
+	ctx             context.Context
+	query           RoutingPreviewQuery
+	layers          map[int]*RoutingLayer
+	groups          map[string]struct{}
+	key             *config.APIKeyGroup
+	bindings        map[string]int
+	images          map[string]bool
+	rules           []previewExclusion
+	selector        *SessionAffinitySelector
+	pools           map[previewPoolKey][]string
+	bindingProvider string
 }
 
 func strategyLabel(strategy schedulerStrategy) string {
@@ -205,6 +210,14 @@ func (p *previewScope) layer(priority int) *RoutingLayer {
 	return l
 }
 
+// BeginRoutingPublication brackets a multi-component hot reload. A model or
+// policy update may be visible to the scheduler before the matching catalog
+// and management settings are available. Normal selection stays lock-free.
+func (m *Manager) BeginRoutingPublication() func() {
+	m.routingPublications.Add(1)
+	return sync.OnceFunc(func() { m.routingPublications.Add(-1) })
+}
+
 // PreviewRouting projects the immutable scheduler inputs and live limit counters.
 // It never calls Pick, creates a model shard, advances a cursor or reserves capacity.
 func (m *Manager) PreviewRouting(ctx context.Context, q RoutingPreviewQuery, now time.Time) (*RoutingPreview, error) {
@@ -222,7 +235,7 @@ func (m *Manager) PreviewRouting(ctx context.Context, q RoutingPreviewQuery, now
 	// Configuration publishes multiple indexes before swapping the policy.
 	// Decline a mixed view without taking the hot reload mutex during a scan.
 	epoch := m.routingEpoch.Load()
-	if epoch&1 != 0 {
+	if epoch&1 != 0 || m.routingPublications.Load() != 0 {
 		return nil, ErrRoutingChanged
 	}
 	m.mu.RLock()
@@ -261,7 +274,7 @@ func (m *Manager) PreviewRouting(ctx context.Context, q RoutingPreviewQuery, now
 	if err = p.finish(); err != nil {
 		return nil, err
 	}
-	if m.routingPolicy.Load() != policy || epoch != m.routingEpoch.Load() {
+	if m.routingPolicy.Load() != policy || m.routingPublications.Load() != 0 || epoch != m.routingEpoch.Load() {
 		return nil, ErrRoutingChanged
 	}
 	return p.RoutingPreview, ctx.Err()

@@ -13,6 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
 
 type routingPreviewExecutor struct {
@@ -362,4 +363,237 @@ func TestCodexUnauthorizedKeepsExistingSelectionFailover(t *testing.T) {
 	if e != nil || string(r.Payload) != "ok" || len(x.sequence) != 2 || x.sequence[0] != a.ID || x.sequence[1] != b.ID || x.refreshes != 0 || !blocked {
 		t.Fatal("unexpected failover", e)
 	}
+}
+
+func TestRoutingPreviewSelectionFillState(t *testing.T) {
+	const model = "board-state-boundary"
+	m := NewManager(nil, &FillFirstSelector{Range: 2}, nil)
+	defer m.TrafficController().Close()
+	m.RegisterExecutor(&routingPreviewExecutor{})
+	m.SetConfig(&config.Config{Routing: config.RoutingConfig{Strategy: "fill-first", FillFirstRange: 2}})
+	auths := make([]*Auth, 3)
+	for i := range auths {
+		auths[i] = registerPreviewAuth(t, m, previewCredential(fmt.Sprintf("sample-%d", i), 6), model)
+	}
+	reg := registry.GetGlobalRegistry()
+	gate := registry.ClientModelAvailability{auths[0].ID: {model: time.Time{}}}
+	reg.SetClientModelAvailability(func() registry.ClientModelAvailability { return gate })
+	defer reg.SetClientModelAvailability(nil)
+	view := previewTestView(t, m, RoutingPreviewQuery{Model: model, Provider: "codex"}, time.Now())
+	picked := make(map[string]int)
+	for range 32 {
+		actual, _, _, err := m.pickNextMixed(t.Context(), []string{"codex"}, model, core.Options{SourceFormat: translator.FormatOpenAI}, nil)
+		if err != nil || actual == nil {
+			t.Fatal("pick", err)
+		}
+		picked[actual.ID]++
+	}
+	if view.Candidates != 1 || !view.Priorities[0].Rows[1].Candidate || picked[auths[1].ID] != 32 {
+		t.Error("the State gate changed the fill-first grouping only in preview")
+	}
+}
+
+func BenchmarkRoutingPreviewCompatCatalog(b *testing.B) {
+	for _, n := range []int{1, 50, 200} {
+		b.Run(fmt.Sprintf("10000-keys-%d-models", n), func(b *testing.B) {
+			m := NewManager(nil, &RoundRobinSelector{}, nil)
+			defer m.TrafficController().Close()
+			models := make([]config.OpenAICompatibilityModel, n)
+			for i := range models {
+				models[i] = config.OpenAICompatibilityModel{Name: fmt.Sprintf("up-%05d", i), Alias: fmt.Sprintf("alias-%05d", i)}
+			}
+			const count = 10000
+			keys := make([]config.OpenAICompatibilityAPIKey, count)
+			for i := range keys {
+				keys[i].APIKey = fmt.Sprintf("fake-key-%05d", i)
+				keys[i].CredentialID = fmt.Sprintf("fixture-%05d", i)
+			}
+			cfg := &config.Config{OpenAICompatibility: []config.OpenAICompatibility{{Name: "compat", BaseURL: "https://example.invalid", Models: models, APIKeyEntries: keys}}}
+			cfg.IndexAPICredentials()
+			if err := cfg.ValidateAPICredentials(); err != nil {
+				b.Fatal(err)
+			}
+			m.SetConfig(cfg)
+			provider := m.scheduler.ensureProviderLocked("compat")
+			support := map[string]struct{}{"alias-00000": {}}
+			for i := range keys {
+				a := &Auth{ID: keys[i].CredentialID, Provider: "compat", Index: fmt.Sprintf("%016x", i+1), Status: StatusActive,
+					Attributes: map[string]string{"api_key": keys[i].APIKey, "compat_name": "compat", "provider_key": "compat", "config_kind": "openai", "config_id": keys[i].CredentialID, "config_revision": "fixture"}}
+				m.managementAuthCatalog[a.ID] = managementAuthCatalogSummary(a, "")
+				m.authIDsByIndex[a.Index] = map[string]struct{}{a.ID: {}}
+				m.scheduler.authProviders[a.ID] = "compat"
+				provider.auths[a.ID] = buildScheduledAuthMetaWithSupportedModels(a, support)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				view, err := m.PreviewRouting(b.Context(), RoutingPreviewQuery{Model: "alias-00000", Provider: "compat"}, time.Now())
+				if err != nil || view.Candidates != count || view.Priorities[0].Rows[0].ReadyModels != 1 {
+					b.Fatalf("unexpected preview err=%v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestRoutingPreviewSelectionMixedWithPriorityScope(t *testing.T) {
+	const model = "priority-filtered-ws"
+	m := NewManager(nil, &RoundRobinSelector{}, nil)
+	defer m.TrafficController().Close()
+	m.RegisterExecutor(&routingPreviewExecutor{})
+	m.RegisterExecutor(&routingPreviewExecutor{provider: "claude"})
+	cfg := clientPriorityConfig([]int{8, 2}, nil)
+	if err := cfg.ValidateAPIKeyPriorities(); err != nil {
+		t.Fatal(err)
+	}
+	m.SetConfig(cfg)
+	registerPreviewAuth(t, m, previewCredential("high-http", 8), model)
+	ws := previewCredential("low-ws", 2)
+	ws.Attributes["websockets"] = "true"
+	registerPreviewAuth(t, m, ws, model)
+	other := previewCredential("middle", 4)
+	other.Provider = "claude"
+	registerPreviewAuth(t, m, other, model)
+	providers := registry.GetGlobalRegistry().GetRoutingModelProviders(model)
+	if len(providers) != 2 {
+		t.Fatal("two providers required")
+	}
+	key := cfg.APIKeys[0]
+	v := previewTestView(t, m, RoutingPreviewQuery{KeyID: admission.KeyID(key), Websocket: true, Model: model}, time.Now())
+	ctx := core.WithDownstreamWebsocket(clientPriorityContext(t, key))
+	a, _, _, err := m.pickNextMixed(ctx, providers, model, core.Options{SourceFormat: translator.FormatOpenAI}, nil)
+	if err != nil || a == nil || v.First == nil {
+		t.Fatal("incomplete fixture", err)
+	}
+
+	if *v.First != authPriority(a) || v.WebsocketPreferred || v.Priorities[1].Reasons["priority_scope"] != 1 {
+		t.Error("a client priority restriction incorrectly reduced the mixed route to a single provider in preview")
+	}
+}
+
+func TestRoutingPreviewSelectionMixedNamespaceAfterRemoval(t *testing.T) {
+	const model = "fixture-mixed-removal"
+	sel := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{Fallback: &RoundRobinSelector{}, TTL: time.Hour, Failover: new(true), AcrossPriorities: true})
+	defer sel.Stop()
+	m := NewManager(nil, sel, nil)
+	defer m.TrafficController().Close()
+	for _, name := range []string{"claude", "codex"} {
+		m.RegisterExecutor(&routingPreviewExecutor{provider: name})
+	}
+	m.SetConfig(&config.Config{Routing: config.RoutingConfig{SessionAffinity: true, SessionAffinityAcrossPriorities: true, SessionAffinityFailover: new(true)}})
+	low := registerPreviewAuth(t, m, previewCredential("mixed-low", 3), model)
+	high := registerPreviewAuth(t, m, previewCredential("mixed-high", 8), model)
+	another := previewCredential("mixed-other", 1)
+	another.Provider = "claude"
+	other := registerPreviewAuth(t, m, another, model)
+	reg := registry.GetGlobalRegistry()
+	if len(reg.GetRoutingModelProviders(model)) != 2 {
+		t.Fatal("expected a mixed route")
+	}
+	o := core.Options{Headers: http.Header{"X-Session-Id": {"ns-fixture"}}, SourceFormat: translator.FormatOpenAI}
+	sel.BindSession(t.Context(), "mixed", model, o, low.ID)
+	bindings, _ := m.SessionBindings("")
+	if len(bindings) != 1 {
+		t.Fatal("no binding")
+	}
+	reg.UnregisterClient(other.ID)
+	m.RefreshSchedulerEntry(other.ID)
+	providers := reg.GetRoutingModelProviders(model)
+	if len(providers) != 1 || providers[0] != "codex" {
+		t.Fatal(providers)
+	}
+	q := RoutingPreviewQuery{Model: model, Binding: bindings[0].SessionID}
+	v, e := m.PreviewRouting(t.Context(), q, time.Now())
+	actual, _, _, err := m.pickNextMixed(t.Context(), providers, model, o, nil)
+	if err != nil || actual == nil {
+		t.Fatal("pick", err)
+	}
+	if authPriority(actual) != 8 || actual.ID != high.ID || v != nil || !errors.Is(e, ErrRoutingBinding) {
+		t.Fatalf("stale mixed namespace used on single-provider route: %v", e)
+	}
+}
+
+func TestRoutingPreviewSelectionBindingWithFillRPM(t *testing.T) {
+	for _, mode := range []string{"legacy", "subscription", "across"} {
+		t.Run(mode, func(t *testing.T) {
+			const model = "board-legacy-rpm-affinity"
+			across := mode == "across"
+			sel := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{Fallback: &FillFirstSelector{}, TTL: time.Hour, Failover: new(true), AcrossPriorities: across})
+			defer sel.Stop()
+			m := NewManager(nil, sel, nil)
+			defer m.TrafficController().Close()
+			m.RegisterExecutor(&routingPreviewExecutor{})
+			routing := config.RoutingConfig{Strategy: "fill-first", FillFirstPerAuthRPM: 3, SessionAffinity: true, SessionAffinityAcrossPriorities: across, SessionAffinityFailover: new(true)}
+			if mode == "subscription" {
+				routing.PriorityOverrides = []config.RoutingPriorityOverride{{Priority: 4, SubscriptionOverrides: []config.RoutingSubscriptionOverride{{PlanTypes: []string{"plus"}, PerAuthRequestLimit: new(3)}}}}
+			}
+			cfg := &config.Config{Routing: routing}
+			if err := cfg.NormalizeRouting(); err != nil {
+				t.Fatal(err)
+			}
+			m.SetConfig(cfg)
+			registerPreviewAuth(t, m, previewCredential("legacy-a", 4), model)
+			second := previewCredential("legacy-b", 4)
+			second.Attributes["plan_type"] = "plus"
+			b := registerPreviewAuth(t, m, second, model)
+			o := core.Options{Headers: http.Header{"X-Session-Id": {"legacy-session"}}, SourceFormat: translator.FormatOpenAI}
+			sel.BindSession(t.Context(), "codex", model, o, b.ID)
+			bindings, _ := m.SessionBindings("")
+			if len(bindings) != 1 {
+				t.Fatal("no binding")
+			}
+			v := previewTestView(t, m, RoutingPreviewQuery{Provider: "codex", Model: model, Binding: bindings[0].SessionID}, time.Now())
+			var predicted string
+			for _, r := range v.Priorities[0].Rows {
+				if r.Candidate {
+					predicted = r.Index
+				}
+			}
+			actual, _, _, err := m.pickNextMixed(t.Context(), []string{"codex"}, model, o, nil)
+			if err != nil || actual == nil {
+				t.Fatal(err)
+			}
+
+			if predicted != actual.Index || (v.BindingState == "fill_rpm") != (mode == "legacy") {
+				t.Error("same-priority binding predicted on fill-first legacy RPM path")
+			}
+		})
+	}
+}
+
+func TestRoutingPreviewSharedPoolAndOverrides(t *testing.T) {
+	channel := config.OpenAICompatibility{
+		Name:          "catalog",
+		Models:        []config.OpenAICompatibilityModel{{Name: "a", Alias: "test"}, {Name: "b", Alias: "test"}},
+		APIKeyEntries: make([]config.OpenAICompatibilityAPIKey, 4),
+	}
+	keys := channel.APIKeyEntries
+	keys[0].CredentialID, keys[1].CredentialID, keys[2].CredentialID, keys[3].CredentialID = "one", "two", "custom", "empty"
+	custom := []config.OpenAICompatibilityModel{{Name: "only", Alias: "test"}}
+	keys[2].Models = &custom
+	keys[3].Models = &[]config.OpenAICompatibilityModel{}
+	cfg := &config.Config{OpenAICompatibility: []config.OpenAICompatibility{channel}}
+	cfg.IndexAPICredentials()
+	scope := &previewScope{cfg: cfg}
+	for _, tc := range []struct{ id, want string }{{"one", "a,b"}, {"two", "a,b"}, {"custom", "only"}, {"empty", ""}} {
+		row := &Auth{Provider: "catalog", Attributes: map[string]string{"api_key": "synthetic", "compat_name": "catalog", "config_id": tc.id}}
+		if got := strings.Join(scope.modelPool(row, "test"), ","); got != tc.want {
+			t.Fatalf("credential %s: got %s", tc.id, got)
+		}
+	}
+	if len(scope.pools) != 2 {
+		t.Fatalf("want two distinct model tables, got %d", len(scope.pools))
+	}
+}
+
+func TestRoutingPreviewDuringPublication(t *testing.T) {
+	m := NewManager(nil, &RoundRobinSelector{}, nil)
+	defer m.TrafficController().Close()
+	end1, end2 := m.BeginRoutingPublication(), m.BeginRoutingPublication()
+	end1()
+	end1()
+	if _, err := m.PreviewRouting(t.Context(), RoutingPreviewQuery{}, time.Now()); !errors.Is(err, ErrRoutingChanged) {
+		t.Errorf("expected incomplete publication, got %v", err)
+	}
+	end2()
+	previewTestView(t, m, RoutingPreviewQuery{}, time.Now())
 }

@@ -292,10 +292,11 @@ type Manager struct {
 
 	// runtimeConfig stores the latest application config for request-time decisions.
 	// It is initialized in NewManager; never Load() before first Store().
-	runtimeConfig   atomic.Value
-	routingPolicy   atomic.Pointer[routingRequestPolicy]
-	routingUpdateMu sync.Mutex
-	routingEpoch    atomic.Uint64
+	runtimeConfig       atomic.Value
+	routingPolicy       atomic.Pointer[routingRequestPolicy]
+	routingUpdateMu     sync.Mutex
+	routingEpoch        atomic.Uint64
+	routingPublications atomic.Int32
 
 	// Optional HTTP RoundTripper provider injected by host.
 	rtProviderMu     sync.RWMutex

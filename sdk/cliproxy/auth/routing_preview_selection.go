@@ -2,6 +2,7 @@ package auth
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,6 +69,7 @@ func (p *previewScope) findBinding() (string, bool) {
 	if !ok || sep < 0 || p.query.Provider != "" && provider != p.query.Provider && provider != "mixed" {
 		return "", false
 	}
+	p.bindingProvider = provider
 	model := canonicalModelKey(rest[sep+2:])
 	if model != "" && p.query.Model != "" && model != p.query.Model {
 		return "", false
@@ -117,8 +119,13 @@ func (p *previewScope) finish() error {
 			}
 		}
 	}
-	if p.BoundIndex != "" && bound == nil {
-		return ErrRoutingBinding
+	if p.BoundIndex != "" {
+		// A binding is scoped by both the model and the selector namespace.
+		// Removing a provider can turn "mixed" into a single-provider route.
+		if bound == nil || p.bindingProvider != "mixed" && p.bindingProvider != bound.Provider ||
+			len(p.groups) > 0 && (p.bindingProvider == "mixed") != (len(p.groups) > 1) {
+			return ErrRoutingBinding
+		}
 	}
 	if p.KeyBlock != "" {
 		return nil
@@ -128,8 +135,13 @@ func (p *previewScope) finish() error {
 		p.WebsocketPreferred = true
 	}
 	if bound != nil {
-		preferBinding := p.Across || first == boundLayer || p.query.Model != "" && registry.GetGlobalRegistry().ModelHasAvailabilityGate(p.query.Model)
+		preferAcross := p.Across || p.query.Model != "" && registry.GetGlobalRegistry().ModelHasAvailabilityGate(p.query.Model)
+		preferBinding := preferAcross || first == boundLayer
 		switch {
+		case bound.Reason == "" && !preferAcross && first == boundLayer && bound.legacyRPM && !p.Strict:
+			// pickFillFirst uses the ordered fallback for the legacy minute
+			// counter; generic request windows still use the sticky selector.
+			p.BindingState = "fill_rpm"
 		case bound.Reason == "" && preferBinding && (!p.WebsocketPreferred || bound.Websocket):
 			p.BindingState = "bound"
 			p.First = &boundLayer.Priority
@@ -159,6 +171,7 @@ func (p *previewScope) finish() error {
 	// Fill groups are based on membership including temporarily cooling entries,
 	// not a compacted list of only currently available entries.
 	ordinal, group := 0, -1
+	var fixedGroups *bool
 	for i := range first.Rows {
 		r := first.Rows[i]
 		if p.WebsocketPreferred && !r.Websocket {
@@ -167,6 +180,17 @@ func (p *previewScope) finish() error {
 		if first.Strategy == "fill-first" {
 			switch r.Reason {
 			case "", "rpm", "concurrency":
+			case "state", "format":
+				if !r.filteredMember {
+					continue
+				}
+				if fixedGroups == nil {
+					fast := p.manager.useSchedulerFastPath(p.ctx) && !p.manager.routeAwareSelectionRequiredForProviders(slices.Collect(maps.Keys(p.groups)), p.query.Model, nil)
+					fixedGroups = &fast
+				}
+				if !*fixedGroups {
+					continue
+				}
 			case "cooldown", "quota", "unavailable":
 				if r.RetryAt == 0 {
 					continue

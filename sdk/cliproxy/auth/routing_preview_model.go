@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
@@ -53,13 +54,41 @@ func (p *previewScope) acceptsModel(a *Auth, meta *scheduledAuthMeta, r *Routing
 	return false
 }
 
+// Keys sharing one immutable model slice resolve the same alias once per
+// preview. Include its length for subslices; never share availability state.
+type previewPoolKey struct {
+	first *config.OpenAICompatibilityModel
+	count int
+	model string
+}
+
+func (p *previewScope) modelPool(a *Auth, requested string) []string {
+	if requested == "" || !isOpenAICompatAPIKeyAuth(a) {
+		return nil
+	}
+	models := openAICompatModels(p.cfg, a)
+	if len(models) == 0 {
+		return nil
+	}
+	key := previewPoolKey{&models[0], len(models), requested}
+	if pool, ok := p.pools[key]; ok {
+		return pool
+	}
+	if p.pools == nil {
+		p.pools = make(map[previewPoolKey][]string)
+	}
+	pool := resolveModelAliasPoolFromConfigModels(requested, models)
+	p.pools[key] = pool
+	return pool
+}
+
 // A compatibility alias may represent several upstream models. Inspect the pool
 // in configured order without advancing the executor's rotation offset.
 func (p *previewScope) poolAvailable(a *Auth, meta *scheduledAuthMeta, r *RoutingRow, model, selected string) bool {
 	if a.Attributes["compat_name"] == "" && !strings.EqualFold(a.Provider, "openai-compatibility") {
 		return true
 	}
-	pool := p.manager.resolveOpenAICompatUpstreamModelPool(a, selected)
+	pool := p.modelPool(a, selected)
 	if len(pool) == 0 {
 		return true
 	}

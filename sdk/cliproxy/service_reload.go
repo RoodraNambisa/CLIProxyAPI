@@ -160,6 +160,10 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 		return result, nil
 	}
 
+	if s.coreManager != nil {
+		finishPublication := s.coreManager.BeginRoutingPublication()
+		defer finishPublication()
+	}
 	if errApply := s.applyRuntimeConfigState(ctx, previous, runtimeCfg); errApply != nil {
 		var errRollback error
 		if previous != nil {

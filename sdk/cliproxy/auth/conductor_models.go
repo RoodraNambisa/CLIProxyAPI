@@ -102,9 +102,12 @@ func (m *Manager) resolveOpenAICompatUpstreamModelPool(auth *Auth, requestedMode
 	if requestedModel == "" {
 		return nil
 	}
-	cfg := m.modelRoutingForAttempt(snapshots).config
+	return resolveModelAliasPoolFromConfigModels(requestedModel, openAICompatModels(m.modelRoutingForAttempt(snapshots).config, auth))
+}
+
+func openAICompatModels(cfg *internalconfig.Config, auth *Auth) []internalconfig.OpenAICompatibilityModel {
 	if cfg == nil {
-		cfg = &internalconfig.Config{}
+		return nil
 	}
 	providerKey := ""
 	compatName := ""
@@ -116,7 +119,7 @@ func (m *Manager) resolveOpenAICompatUpstreamModelPool(auth *Auth, requestedMode
 	if entry == nil {
 		return nil
 	}
-	return resolveModelAliasPoolFromConfigModels(requestedModel, asModelAliasEntries(entry.Models))
+	return entry.Models
 }
 
 func preserveRequestedModelSuffix(requestedModel, resolved string) string {

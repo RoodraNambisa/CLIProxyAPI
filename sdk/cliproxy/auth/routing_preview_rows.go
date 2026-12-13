@@ -25,6 +25,11 @@ func RoutingRevision(a *Auth) string {
 	if a.FileName == "" && a.Attributes["path"] == "" || a.Attributes["runtime_only"] == "true" || ChatGPTWebAuthRetainedForDependents(a) || IsRetiredGeminiCLIAuth(a) {
 		return ""
 	}
+	// The file editor operates on top-level credential names only. Linked
+	// subdirectories may be loaded for inference but are not writable here.
+	if name := strings.TrimSpace(a.FileName); name != "" && !filepath.IsAbs(name) && filepath.Base(name) != name {
+		return ""
+	}
 	// A fill-order record may survive a same-name replacement. A renewal family
 	// is preserved only across a verified refresh of the same live record.
 	identity := a.requestRefreshFamilyID
@@ -156,6 +161,9 @@ func (p *previewScope) loadRows(changes map[string]RoutingChange) error {
 				if !unique || RoutingRevision(target) != change.Revision {
 					return ErrRoutingChanged
 				}
+				if change.Weight != nil && !RoutingWeightEditable(target) {
+					return ErrRoutingDraft
+				}
 				delete(changes, summary.Index)
 			}
 			continue
@@ -197,7 +205,7 @@ func (p *previewScope) loadRows(changes map[string]RoutingChange) error {
 		if ref.ambiguous {
 			revision = ""
 		}
-		canWeight := RoutingWeightEditable(a)
+		canWeight := revision != "" && RoutingWeightEditable(a)
 		moved := false
 		if change, ok := changes[summary.Index]; ok {
 			if change.Weight != nil && !canWeight {
@@ -320,7 +328,7 @@ func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *s
 		r.Used = use.limit - use.remaining
 		reset = use.resetAt
 	} else if l.FillRPM > 0 {
-		r.Limit, r.Minutes = l.FillRPM, 1
+		r.Limit, r.Minutes, r.legacyRPM = l.FillRPM, 1, true
 		limiter := p.manager.fillFirstLimiter()
 		limiter.mu.Lock()
 		if limiter.window == fillFirstMinuteWindow(p.AsOf) {
@@ -329,34 +337,38 @@ func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *s
 		limiter.mu.Unlock()
 		reset = p.AsOf.Truncate(time.Minute).Add(time.Minute)
 	}
-	switch {
-	case !p.providerAllowed(r.Provider):
+	// The request provider set is computed before client priority, State,
+	// transport and local capacity filtering. Only a provider restriction
+	// or a missing model may reduce a mixed route to a single provider.
+	if !p.providerAllowed(r.Provider) {
 		r.Reason = "provider_scope"
-	case !clientKeyPriorityAllowed(p.ctx, a):
-		r.Reason = "priority_scope"
+		return
+	}
+	switch {
 	case missing != "":
 		r.Reason = missing
 	case a.Disabled || a.Status == StatusDisabled:
 		r.Reason = "disabled"
-	case model != "" && !p.acceptsModel(a, meta, r, model, selected, moved):
-		return
-	default:
-		// The set of request providers is established before weight, State and
-		// local availability filtering. Mixed requests do not prefer WS.
+	case model == "" || p.acceptsModel(a, meta, r, model, selected, moved):
 		p.groups[r.Provider] = struct{}{}
+	}
+	if !clientKeyPriorityAllowed(p.ctx, a) {
+		r.Reason, r.Rule = "priority_scope", 0
 	}
 	if r.Reason != "" {
 		return
 	}
-	switch {
-	case l.Strategy == "weighted-round-robin" && r.Weight <= 0:
+	if l.Strategy == "weighted-round-robin" && r.Weight <= 0 {
 		r.Reason = "weight_zero"
+		return
+	}
+	blocked, reason, next := isAuthBlockedForModelWithExpiry(a, selected, p.AsOf, meta.accessTokenExpiresAt, meta.hasAccessTokenExpiry)
+	switch {
 	case model != "" && !credentialSupportsModelFormat(a, translator.FormatOpenAI, model):
 		r.Reason = "format"
 	case model != "" && !registry.GetGlobalRegistry().ClientModelAvailable(a.ID, selected):
 		r.Reason = "state"
 	default:
-		blocked, reason, next := isAuthBlockedForModelWithExpiry(a, selected, p.AsOf, meta.accessTokenExpiresAt, meta.hasAccessTokenExpiry)
 		switch {
 		case reason == blockReasonDisabled:
 			r.Reason = "disabled"
@@ -380,5 +392,11 @@ func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *s
 		if !next.IsZero() {
 			r.RetryAt = next.UnixMilli()
 		}
+	}
+
+	// The fast scheduler forms fixed fill groups before applying request
+	// filters. The compatibility selector filters these rows first.
+	if l.Strategy == "fill-first" && (r.Reason == "format" || r.Reason == "state") {
+		r.filteredMember = !blocked || reason != blockReasonDisabled && !next.IsZero()
 	}
 }

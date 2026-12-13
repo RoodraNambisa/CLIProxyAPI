@@ -158,7 +158,7 @@ func oauthModelAliasForceMappingResponseModel(configAlias string) string {
 	return strings.TrimSpace(configAlias)
 }
 
-func resolveModelAliasPoolFromConfigModels(requestedModel string, models []modelAliasEntry) []string {
+func resolveModelAliasPoolFromConfigModels[T modelAliasEntry](requestedModel string, models []T) []string {
 	requestedModel = strings.TrimSpace(requestedModel)
 	if requestedModel == "" {
 		return nil

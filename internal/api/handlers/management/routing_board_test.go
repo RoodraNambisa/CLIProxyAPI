@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -376,5 +377,123 @@ keep: 'unchanged'
 keep: 'unchanged'
 `)) {
 		t.Fatalf("unrelated content lost: %v", err)
+	}
+}
+
+func TestRoutingBoardSkipsUncommittedPolicy(t *testing.T) {
+	path := writeTestConfigFile(t)
+	if err := os.WriteFile(path, []byte("routing:\n  per-auth-request-limit: 3\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := coreauth.NewManager(nil, &coreauth.RoundRobinSelector{}, nil)
+	defer m.TrafficController().Close()
+	m.SetConfig(cfg)
+	if _, err = m.Register(coreauth.WithSkipPersist(t.Context()), &coreauth.Auth{ID: "offline.json", FileName: "offline.json", Provider: "claude", Status: coreauth.StatusActive}); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{configFilePath: path, authManager: m}
+	if err = h.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	defer h.routingBoard.close()
+	r := newBoardRouter(h)
+	r.PUT("/routing/per-auth-request-limit", h.PutRoutingPerAuthRequestLimit)
+	prior := readBoard(t, r, gin.H{"priority": 0})
+	if prior.ConfigETag == "" || prior.Page.Items[0].Limit != 3 {
+		t.Fatal("fixture")
+	}
+	ready := make(chan struct{})
+	release := make(chan struct{})
+	h.SetRuntimeConfigApplier(func(ctx context.Context, c *config.Config) (config.RuntimeApplyResult, error) {
+		m.SetConfig(c)
+		if c.Routing.PerAuthRequestLimit == 9 {
+			close(ready)
+			<-release
+			return config.RuntimeApplyResult{}, errors.New("simulated runtime failure after manager update")
+		}
+		return config.RuntimeApplyResult{Applied: true}, nil
+	})
+	done := make(chan *httptest.ResponseRecorder, 1)
+	req := httptest.NewRequest("PUT", "/routing/per-auth-request-limit", strings.NewReader("{\"value\":9}"))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", prior.ConfigETag)
+	go func() { w := httptest.NewRecorder(); r.ServeHTTP(w, req); done <- w }()
+	select {
+	case <-ready:
+	case w := <-done:
+		t.Fatal("write failed early", w.Code, w.Body)
+	case <-time.After(2 * time.Second):
+		close(release)
+		t.Fatal("runtime callback not reached")
+	}
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() { result <- boardCall(r, "POST", gin.H{"priority": 0}) }()
+	var mixed *httptest.ResponseRecorder
+	select {
+	case mixed = <-result:
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(release)
+	failed := <-done
+	if failed.Code != 500 {
+		t.Fatal("no rollback")
+	}
+	if mixed == nil {
+		mixed = <-result
+	}
+	after := readBoard(t, r, gin.H{"priority": 0})
+	if mixed.Code != 409 || after.Page.Items[0].Limit != 3 {
+		t.Fatalf("read during write: HTTP %d, after rollback: %d", mixed.Code, after.Page.Items[0].Limit)
+	}
+}
+func TestRoutingBoardNestedFiles(t *testing.T) {
+	h, m, dir := routingStorageFixture(t)
+	defer m.TrafficController().Close()
+	if err := os.MkdirAll(filepath.Join(dir, "team"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{"top.json", "team/member.json"}
+	original := []byte(`{"type":"claude","access_token":"offline-demo","priority":3}`)
+	for _, file := range paths {
+		if err := os.WriteFile(filepath.Join(dir, file), original, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r := newBoardRouter(h)
+	page := readBoard(t, r, gin.H{"priority": 3}).Page
+	if len(page.Items) != 2 {
+		t.Fatalf("loaded rows=%d", len(page.Items))
+	}
+
+	for _, row := range page.Items {
+		writable := row.Name == "top.json"
+		if writable != (row.Revision != "") || writable != row.WeightEditable {
+			t.Errorf("unexpected edit capability: %+v", row)
+		}
+	}
+}
+func TestRoutingBoardFilteredDraft(t *testing.T) {
+	cfg := &config.Config{OpenAICompatibility: []config.OpenAICompatibility{{Name: "keyless-demo", BaseURL: "https://example.invalid", Priority: 7, Models: []config.OpenAICompatibilityModel{{Name: "fixture"}}}}, CodexKey: []config.CodexKey{{APIKey: "fake-demo-token", Priority: 4, BaseURL: "https://example.invalid"}}}
+	_, r, path := boardWithAPIKeys(t, cfg)
+	old := readBoard(t, r, gin.H{"priority": 7}).Page.Items[0]
+	fresh := readBoard(t, r, gin.H{"priority": 4}).Page.Items[0]
+	if old.WeightEditable || !fresh.WeightEditable {
+		t.Fatal("invalid test fixture")
+	}
+	changes := []coreauth.RoutingChange{{Index: old.Index, Revision: old.Revision, Weight: new(1)}, {Index: fresh.Index, Revision: fresh.Revision, Priority: new(8)}}
+	before, _ := os.ReadFile(path)
+	d := boardCall(r, "POST", gin.H{"provider": "codex", "priority": 8, "draft": changes})
+	w := boardCall(r, "PATCH", routingBatch{"api", changes})
+	after, _ := os.ReadFile(path)
+
+	if d.Code != 400 || w.Code != 400 || !bytes.Equal(before, after) {
+		t.Error("hidden unsupported draft bypasses validation")
 	}
 }

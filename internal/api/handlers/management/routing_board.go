@@ -257,10 +257,11 @@ func (h *Handler) PreviewRouting(c *gin.Context) {
 	case <-ctx.Done():
 		return
 	}
+	epoch := h.configWriteEpoch()
 	configBefore := h.currentConfig()
 	view, err := func() (*coreauth.RoutingPreview, error) {
 		defer func() { <-cache.build }()
-		if cache.generation.Load() != owner.generation {
+		if epoch&1 != 0 || cache.generation.Load() != owner.generation {
 			return nil, coreauth.ErrRoutingChanged
 		}
 		return owner.manager.PreviewRouting(ctx, q.RoutingPreviewQuery, time.Now())
@@ -270,7 +271,7 @@ func (h *Handler) PreviewRouting(c *gin.Context) {
 		return
 	case errors.Is(err, coreauth.ErrRoutingBinding):
 		routingBoardError(c, 409, "binding_changed", "The binding has expired or does not match this model and provider.")
-	case errors.Is(err, coreauth.ErrRoutingChanged):
+	case errors.Is(err, coreauth.ErrRoutingChanged) || h.configWriteEpoch() != epoch:
 		routingBoardError(c, 409, "changed", "Routing changed. Refresh and review the changes.")
 	case errors.Is(err, coreauth.ErrRoutingKey):
 		routingBoardError(c, 400, "unknown_key", "Select an existing client key.")
