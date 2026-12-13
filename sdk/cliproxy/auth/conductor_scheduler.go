@@ -172,9 +172,11 @@ func (m *Manager) RefreshSchedulerEntry(authID string) {
 		m.mu.RUnlock()
 		return
 	}
-	snapshot := auth.Clone()
+	// Keep the same manager-to-scheduler lock order as result settlement.
+	// A metadata update can invalidate a credential without replacing its
+	// installation. Publishing a snapshot after unlocking could revive it.
+	m.scheduler.upsertAuth(auth.Clone())
 	m.mu.RUnlock()
-	m.scheduler.upsertAuth(snapshot)
 }
 
 // ClearModelCooldownByReason resets one model state only when it was created
@@ -215,7 +217,7 @@ func (m *Manager) ClearModelCooldownByReason(ctx context.Context, authID, model,
 		logEntryWithRequestID(ctx).WithField("auth_id", authID).Warnf("failed to persist cleared model cooldown: %v", errPersist)
 	}
 	if m.scheduler != nil && snapshot != nil {
-		m.scheduler.upsertAuth(snapshot)
+		m.RefreshSchedulerEntry(snapshot.ID)
 	}
 	registry.GetGlobalRegistry().ClearModelQuotaExceeded(authID, model)
 	registry.GetGlobalRegistry().ResumeClientModel(authID, model)
@@ -358,7 +360,7 @@ func (m *Manager) reconcileRegistryModelStates(ctx context.Context, authID strin
 	}
 
 	if m.scheduler != nil && snapshot != nil {
-		m.scheduler.upsertAuth(snapshot)
+		m.RefreshSchedulerEntry(snapshot.ID)
 	}
 	return true
 }

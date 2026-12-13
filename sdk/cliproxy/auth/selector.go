@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	identitycache "github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"math"
 	"math/rand/v2"
 	"net/http"
@@ -16,14 +15,14 @@ import (
 	"sync"
 	"time"
 
-	log "github.com/sirupsen/logrus"
-	"github.com/tidwall/gjson"
-
+	identitycache "github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/session"
+	log "github.com/sirupsen/logrus"
+	"github.com/tidwall/gjson"
 )
 
 // RoundRobinSelector provides a simple provider scoped round-robin selection strategy.
@@ -579,7 +578,14 @@ func (s *RoundRobinSelector) Pick(ctx context.Context, provider, model string, o
 	if err != nil {
 		return nil, err
 	}
-	key := provider + ":" + canonicalModelKey(model)
+	selected := s.pickWithCursor(provider+":"+canonicalModelKey(model), func(last string) *Auth {
+		return available[authSuccessorIndex(available, last)]
+	})
+	return selected, nil
+}
+
+// Both indexed and compatibility selection advance the same per-model cursor.
+func (s *RoundRobinSelector) pickWithCursor(key string, choose func(string) *Auth) *Auth {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.cursors == nil {
@@ -590,11 +596,12 @@ func (s *RoundRobinSelector) Pick(ctx context.Context, provider, model string, o
 		limit = 4096
 	}
 
-	s.ensureCursorKey(key, limit)
-	index := authSuccessorIndex(available, s.cursors[key])
-	picked := available[index]
-	s.cursors[key] = picked.ID
-	return picked, nil
+	picked := choose(s.cursors[key])
+	if picked != nil {
+		s.ensureCursorKey(key, limit)
+		s.cursors[key] = picked.ID
+	}
+	return picked
 }
 
 // Selection candidates are sorted by ID. Retaining the last identity instead of
@@ -1129,13 +1136,14 @@ func (s *SessionAffinitySelector) pickWithFallbackDeferredBinding(ctx context.Co
 	if _, weighted := fallback.(*WeightedRoundRobinSelector); weighted {
 		auths = positiveWeightAuths(auths)
 	}
-	entry := selectorLogEntry(ctx)
 	primaryID, fallbackID := s.sessionIDs(ctx, opts)
 	if primaryID == "" {
 		if auth, handled, err := s.pickHistoryPreference(ctx, provider, model, opts, auths, false); handled {
 			return auth, nil, err
 		}
-		entry.Debugf("session-affinity: no session ID extracted, falling back to default selector | provider=%s model=%s", provider, model)
+		if log.IsLevelEnabled(log.DebugLevel) {
+			selectorLogEntry(ctx).Debugf("session-affinity: no session ID extracted, falling back to default selector | provider=%s model=%s", provider, model)
+		}
 		auth, err := fallback.Pick(ctx, provider, model, opts, auths)
 		return auth, nil, err
 	}
@@ -1157,7 +1165,7 @@ func (s *SessionAffinitySelector) pickWithFallbackDeferredBinding(ctx context.Co
 	if cachedAuthID, ok := s.cache.GetAndRefresh(cacheKey); ok {
 		for _, auth := range available {
 			if auth.ID == cachedAuthID {
-				entry.Infof("session-affinity: cache hit | session=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), auth.ID, provider, model)
+				logAffinitySelection(ctx, true, primaryID, auth.ID, provider, model)
 				return auth, nil, nil
 			}
 		}
@@ -1168,7 +1176,7 @@ func (s *SessionAffinitySelector) pickWithFallbackDeferredBinding(ctx context.Co
 				Message:    fmt.Sprintf("session is bound to unavailable auth %s", cachedAuthID),
 				HTTPStatus: http.StatusServiceUnavailable,
 			}
-			entry.Infof("session-affinity: cache hit but auth unavailable, strict failover disabled | session=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), cachedAuthID, provider, model)
+			selectorLogEntry(ctx).Infof("session-affinity: cache hit but auth unavailable, strict failover disabled | session=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), cachedAuthID, provider, model)
 			return nil, nil, err
 		}
 		auth, err := fallback.Pick(ctx, provider, model, opts, available)
@@ -1176,7 +1184,7 @@ func (s *SessionAffinitySelector) pickWithFallbackDeferredBinding(ctx context.Co
 			return nil, nil, err
 		}
 		bind := s.deferSelectionBinding(cacheKey, auth.ID, opts)
-		entry.Infof("session-affinity: cache hit but auth unavailable, selected fallback | session=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), auth.ID, provider, model)
+		selectorLogEntry(ctx).Infof("session-affinity: cache hit but auth unavailable, selected fallback | session=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), auth.ID, provider, model)
 		return auth, bind, nil
 	}
 
@@ -1186,7 +1194,7 @@ func (s *SessionAffinitySelector) pickWithFallbackDeferredBinding(ctx context.Co
 			for _, auth := range available {
 				if auth.ID == cachedAuthID {
 					bind := s.deferSelectionBinding(cacheKey, auth.ID, opts)
-					entry.Infof("session-affinity: fallback cache hit | session=%s fallback=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), truncateSessionID(fallbackID), auth.ID, provider, model)
+					selectorLogEntry(ctx).Infof("session-affinity: fallback cache hit | session=%s fallback=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), truncateSessionID(fallbackID), auth.ID, provider, model)
 					return auth, bind, nil
 				}
 			}
@@ -1198,7 +1206,7 @@ func (s *SessionAffinitySelector) pickWithFallbackDeferredBinding(ctx context.Co
 		return nil, nil, err
 	}
 	bind := s.deferSelectionBinding(cacheKey, auth.ID, opts)
-	entry.Infof("session-affinity: cache miss, selected auth | session=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), auth.ID, provider, model)
+	logAffinitySelection(ctx, false, primaryID, auth.ID, provider, model)
 	return auth, bind, nil
 }
 
@@ -1219,13 +1227,14 @@ func (s *SessionAffinitySelector) pickWithPreparedFallbackDeferredBinding(ctx co
 	if pickFallback == nil {
 		return nil, nil, &Error{Code: "auth_not_found", Message: "no auth available"}
 	}
-	entry := selectorLogEntry(ctx)
 	primaryID, fallbackID := s.sessionIDs(ctx, opts)
 	if primaryID == "" {
 		if auth, handled, err := s.pickHistoryPreference(ctx, provider, model, opts, available, true); handled {
 			return auth, nil, err
 		}
-		entry.Debugf("session-affinity: no session ID extracted, falling back to default selector | provider=%s model=%s", provider, model)
+		if log.IsLevelEnabled(log.DebugLevel) {
+			selectorLogEntry(ctx).Debugf("session-affinity: no session ID extracted, falling back to default selector | provider=%s model=%s", provider, model)
+		}
 		auth, err := pickFallback()
 		return auth, nil, err
 	}
@@ -1234,7 +1243,7 @@ func (s *SessionAffinitySelector) pickWithPreparedFallbackDeferredBinding(ctx co
 	if cachedAuthID, ok := s.cache.GetAndRefresh(cacheKey); ok {
 		for _, auth := range available {
 			if auth.ID == cachedAuthID {
-				entry.Infof("session-affinity: cache hit | session=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), auth.ID, provider, model)
+				logAffinitySelection(ctx, true, primaryID, auth.ID, provider, model)
 				return auth, nil, nil
 			}
 		}
@@ -1244,7 +1253,7 @@ func (s *SessionAffinitySelector) pickWithPreparedFallbackDeferredBinding(ctx co
 				Message:    fmt.Sprintf("session is bound to unavailable auth %s", cachedAuthID),
 				HTTPStatus: http.StatusServiceUnavailable,
 			}
-			entry.Infof("session-affinity: cache hit but auth unavailable, strict failover disabled | session=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), cachedAuthID, provider, model)
+			selectorLogEntry(ctx).Infof("session-affinity: cache hit but auth unavailable, strict failover disabled | session=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), cachedAuthID, provider, model)
 			return nil, nil, err
 		}
 		auth, err := pickFallback()
@@ -1252,7 +1261,7 @@ func (s *SessionAffinitySelector) pickWithPreparedFallbackDeferredBinding(ctx co
 			return nil, nil, err
 		}
 		bind := s.deferSelectionBinding(cacheKey, auth.ID, opts)
-		entry.Infof("session-affinity: cache hit but auth unavailable, selected fallback | session=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), auth.ID, provider, model)
+		selectorLogEntry(ctx).Infof("session-affinity: cache hit but auth unavailable, selected fallback | session=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), auth.ID, provider, model)
 		return auth, bind, nil
 	}
 
@@ -1262,7 +1271,7 @@ func (s *SessionAffinitySelector) pickWithPreparedFallbackDeferredBinding(ctx co
 			for _, auth := range available {
 				if auth.ID == cachedAuthID {
 					bind := s.deferSelectionBinding(cacheKey, auth.ID, opts)
-					entry.Infof("session-affinity: fallback cache hit | session=%s fallback=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), truncateSessionID(fallbackID), auth.ID, provider, model)
+					selectorLogEntry(ctx).Infof("session-affinity: fallback cache hit | session=%s fallback=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), truncateSessionID(fallbackID), auth.ID, provider, model)
 					return auth, bind, nil
 				}
 			}
@@ -1274,7 +1283,7 @@ func (s *SessionAffinitySelector) pickWithPreparedFallbackDeferredBinding(ctx co
 		return nil, nil, err
 	}
 	bind := s.deferSelectionBinding(cacheKey, auth.ID, opts)
-	entry.Infof("session-affinity: cache miss, selected auth | session=%s auth=%s provider=%s model=%s", truncateSessionID(primaryID), auth.ID, provider, model)
+	logAffinitySelection(ctx, false, primaryID, auth.ID, provider, model)
 	return auth, bind, nil
 }
 
@@ -1328,6 +1337,22 @@ func (s *SessionAffinitySelector) BindSessionWithRollback(ctx context.Context, p
 
 func (s *SessionAffinitySelector) bindSessionWithRollback(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, authID string) func() {
 	return s.BindSessionWithRollback(ctx, provider, model, opts, authID)
+}
+
+// Successful lookup traces can dominate console I/O at high request rates.
+// Keep them under debug in commercial mode. Failovers remain at info.
+func logAffinitySelection(ctx context.Context, hit bool, session, authID, provider, model string) {
+	level := log.InfoLevel
+	if policy := routingPolicyFromContext(ctx); policy != nil && policy.commercialMode {
+		level = log.DebugLevel
+	}
+	if log.IsLevelEnabled(level) {
+		event := "cache hit"
+		if !hit {
+			event = "cache miss, selected auth"
+		}
+		selectorLogEntry(ctx).Logf(level, "session-affinity: %s | session=%s auth=%s provider=%s model=%s", event, truncateSessionID(session), authID, provider, model)
+	}
 }
 
 func selectorLogEntry(ctx context.Context) *log.Entry {

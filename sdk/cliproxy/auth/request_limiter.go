@@ -17,13 +17,14 @@ import (
 )
 
 type authRequestLimitPolicy struct {
-	debit         *weightedDebit
-	concurrency   int
-	priority      int
-	limit         int
-	windowMinutes int
-	generation    uint64
-	requestSlot   *cliproxyexecutor.AuthRequestSlot
+	checkBusyFirst bool
+	debit          *weightedDebit
+	concurrency    int
+	priority       int
+	limit          int
+	windowMinutes  int
+	generation     uint64
+	requestSlot    *cliproxyexecutor.AuthRequestSlot
 }
 
 func normalizeAuthRequestLimitPolicy(policy authRequestLimitPolicy) authRequestLimitPolicy {
@@ -457,7 +458,7 @@ func (l *authRequestWindowLimiter) reserveAt(authID string, policy authRequestLi
 	}
 	entry.limit = policy.limit
 	if entry.count >= policy.limit {
-		return nil, false, newAuthRequestLimitBlock(policy, resetAt.Sub(now))
+		return nil, false, l.requestBlock(authID, policy, resetAt.Sub(now))
 	}
 	var entity *admission.Entity
 	if l.traffic != nil && policy.requestSlot != nil {
@@ -528,6 +529,16 @@ type authRequestLimitBlock struct {
 	windowMinutes int
 	resetIn       time.Duration
 	stalePolicy   bool
+}
+
+// The session selector checks concurrency before the fixed window. Preserve
+// that ordering even for an exclusion cached on the last window reservation.
+// Releasing the slot restores the index and reveals any remaining RPM block.
+func (l *authRequestWindowLimiter) requestBlock(id string, p authRequestLimitPolicy, resetIn time.Duration) authRequestLimitBlock {
+	if p.checkBusyFirst && p.concurrency > 0 && l.traffic != nil && l.traffic.Traffic.Lookup("credential", id).Busy(p.concurrency) {
+		return authRequestLimitBlock{concurrency: p.concurrency, priority: p.priority, resetIn: 24 * time.Hour}
+	}
+	return newAuthRequestLimitBlock(p, resetIn)
 }
 
 func newAuthRequestLimitBlock(policy authRequestLimitPolicy, resetIn time.Duration) authRequestLimitBlock {

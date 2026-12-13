@@ -138,6 +138,7 @@ func (m *Manager) setConfigLocked(cfg *internalconfig.Config) {
 	m.runtimeConfig.Store(cfg)
 	m.rebuildAPIKeyModelAliasLocked(cfg)
 	policy := newRoutingRequestPolicy(m, m.selector, cfg.Routing)
+	policy.commercialMode = cfg.CommercialMode
 	policy.observeCodexQuota = cfg.Codex.ObserveQuota
 	policy.codexQuotaAutoDisable = cloneCodexQuotaAutoDisable(cfg.Codex.QuotaAutoDisable)
 	policy.oauthErrorRules = oauthErrorRules

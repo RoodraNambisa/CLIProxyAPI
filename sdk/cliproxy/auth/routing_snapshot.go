@@ -12,6 +12,7 @@ import (
 // routingRequestPolicy freezes selection choices, not credential availability or
 // limiter generations. Retired instances and current capacity remain authoritative.
 type routingRequestPolicy struct {
+	commercialMode        bool
 	serviceTier           string
 	priorityTiers         map[int]string
 	channelTiers          map[string]channelTierPolicy

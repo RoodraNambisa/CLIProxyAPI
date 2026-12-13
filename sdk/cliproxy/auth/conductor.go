@@ -250,6 +250,7 @@ type Manager struct {
 	persistedAuthsByID         map[string]*Auth
 	chatGPTWebIdentityComplete bool
 	authIndexRevision          uint64
+	publishingSelections       atomic.Int64
 	// persistedAuthRevision changes only when the authoritative store view is
 	// mutated or invalidated. Runtime-only status updates must not force an
 	// expensive full-store refresh of the ChatGPT Web identity index.
@@ -455,6 +456,7 @@ func (m *Manager) SetSelector(selector Selector) {
 	}
 	routing.FillFirstRange = fillFirstRangeFromSelector(selector)
 	policy := newRoutingRequestPolicy(m, selector, routing)
+	policy.commercialMode = cfg != nil && cfg.CommercialMode
 	policy.observeCodexQuota = cfg != nil && cfg.Codex.ObserveQuota
 	if previous := m.routingPolicy.Load(); previous != nil {
 		policy.oauthErrorRules = previous.oauthErrorRules

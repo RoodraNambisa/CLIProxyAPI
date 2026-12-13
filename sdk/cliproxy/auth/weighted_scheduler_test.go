@@ -94,3 +94,23 @@ func TestWeightedReadyViewKeepsCreditsAcrossRebuildAndFiltering(t *testing.T) {
 		t.Fatal("filtered requests reset another credential's credit")
 	}
 }
+
+func TestMixedWeightedKeepsExhaustionAcrossIndexedPicks(t *testing.T) {
+	a, b := weightedTestAuth(schedulerTestID(t, "a"), 1), weightedTestAuth(schedulerTestID(t, "b"), 1)
+	b.Provider = "openai"
+	for _, entry := range []*Auth{a, b} {
+		registerSchedulerModels(t, entry.Provider, "weighted-limits", entry.ID)
+	}
+	scheduler := newSchedulerForTest(&WeightedRoundRobinSelector{}, a, b)
+	scheduler.setRoutingConfig(config.RoutingConfig{Strategy: "weighted-round-robin", PerAuthRequestLimit: 1, PerAuthRequestWindowMinutes: 60})
+	for i := range 6 {
+		selected, _, err := scheduler.pickMixed(t.Context(), []string{"codex", "openai"}, "weighted-limits", core.Options{}, nil)
+		if i < 2 {
+			if err != nil || selected == nil {
+				t.Fatalf("unexpected rejection %d: %v", i, err)
+			}
+		} else if !isAuthRequestLimitedError(err) || selected != nil {
+			t.Fatalf("expected rate limit on pick %d, got %v", i, err)
+		}
+	}
+}

@@ -244,6 +244,8 @@ type Auth struct {
 	installationID string `json:"-"`
 	instanceID     string `json:"-"`
 	instanceState  *authInstanceState
+	// Same-installation edits can change route eligibility and plan limits.
+	routingMetadataVersion uint64
 
 	chatGPTWebCredentialGeneration string
 	requestRefreshFamilyID         string
@@ -533,6 +535,7 @@ func (a *Auth) CloneWithoutRuntimeInstance() *Auth {
 		return nil
 	}
 	clone.installationID = ""
+	clone.routingMetadataVersion = 0
 	clone.instanceID = ""
 	clone.instanceState = nil
 	clone.RuntimeProxyURL = ""

@@ -78,6 +78,11 @@ func (c *SessionCache) Get(sessionID string) (string, bool) {
 // GetAndRefresh retrieves the auth ID bound to a session and refreshes TTL on hit.
 // This extends the binding lifetime for active sessions.
 func (c *SessionCache) GetAndRefresh(sessionID string) (string, bool) {
+	return c.refreshMatching(sessionID, "")
+}
+
+// A delayed selection must not extend another credential's binding.
+func (c *SessionCache) refreshMatching(sessionID, expected string) (string, bool) {
 	if sessionID == "" {
 		return "", false
 	}
@@ -90,6 +95,10 @@ func (c *SessionCache) GetAndRefresh(sessionID string) (string, bool) {
 	}
 	if now.After(entry.expiresAt) || entry.authGeneration != c.authGenerations[entry.authID].generation {
 		delete(c.entries, sessionID)
+		c.mu.Unlock()
+		return "", false
+	}
+	if expected != "" && entry.authID != expected {
 		c.mu.Unlock()
 		return "", false
 	}

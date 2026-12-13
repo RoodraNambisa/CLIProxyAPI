@@ -673,6 +673,11 @@ func (m *Manager) installAuthLocked(id string, auth *Auth) {
 	m.auths[id] = auth
 	m.addAuthIndexesLocked(auth, m.currentConfig())
 	m.authIndexRevision++
+	// Register and Update publish new installations separately. Keep an
+	// in-place tier change visible to the same scheduler before unlocking.
+	if previous != nil && previous.installationID == auth.installationID && authPriority(previous) != authPriority(auth) && m.scheduler != nil {
+		m.scheduler.upsertAuthState(auth.Clone())
+	}
 }
 
 // removeAuthLocked atomically removes an auth and its Manager index entries.

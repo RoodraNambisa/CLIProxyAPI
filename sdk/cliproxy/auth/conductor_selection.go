@@ -3,6 +3,8 @@ package auth
 import (
 	"context"
 	"errors"
+	"iter"
+	"maps"
 	"strings"
 	"time"
 
@@ -18,7 +20,7 @@ func (m *Manager) useSchedulerFastPath(contexts ...context.Context) bool {
 	if m == nil || m.scheduler == nil {
 		return false
 	}
-	return isBuiltInSelector(m.selectorForContext(contexts...))
+	return isBuiltInSelector(m.selectorForContext(contexts...)) && m.publishingSelections.Load() == 0
 }
 
 func shouldRetrySchedulerPick(err error) bool {
@@ -88,6 +90,20 @@ func (m *Manager) routeAwareSelectionRequiredForProviders(providers []string, ro
 	return false
 }
 
+// A pin normally has exactly one possible record, even in a large pool.
+// Weighted sticky compensation needs the full eligible set to compute debt.
+// Caller holds m.mu for reading.
+func (m *Manager) candidatesForPinLocked(pin string, trackWeight bool) (iter.Seq[*Auth], int) {
+	if pin == "" || trackWeight {
+		return maps.Values(m.auths), len(m.auths)
+	}
+	return func(yield func(*Auth) bool) {
+		if a := m.auths[pin]; a != nil && a.ID == pin {
+			yield(a)
+		}
+	}, 1
+}
+
 func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, error) {
 	selectionRuntime.compatibilityPaths.Add(1)
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
@@ -100,7 +116,8 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		m.mu.RUnlock()
 		return nil, nil, &Error{Code: "executor_not_found", Message: "executor not registered"}
 	}
-	candidates := make([]*Auth, 0, len(m.auths))
+	pool, capacity := m.candidatesForPinLocked(pinnedAuthID, trackPin)
+	candidates := make([]*Auth, 0, capacity)
 	modelKey := strings.TrimSpace(model)
 	// Always use base model name (without thinking suffix) for auth matching.
 	if modelKey != "" {
@@ -109,14 +126,11 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 			modelKey = strings.TrimSpace(parsed.ModelName)
 		}
 	}
-	for _, candidate := range m.auths {
+	for candidate := range pool {
 		if candidate.ExecutionProvider() != provider || candidate.Disabled || m.authSelectionBlockedLocked(candidate.ID) {
 			continue
 		}
 		if !credentialSupportsModelFormat(candidate, opts.SourceFormat, model) || !clientKeyPriorityAllowed(ctx, candidate) {
-			continue
-		}
-		if !trackPin && pinnedAuthID != "" && candidate.ID != pinnedAuthID {
 			continue
 		}
 		candidates = append(candidates, cloneAuthForRequestSelection(candidate, opts))
@@ -297,7 +311,11 @@ func (m *Manager) pickNextImmediate(ctx context.Context, provider, model string,
 	selectionRuntime.fastPaths.Add(1)
 	selected, errPick := m.scheduler.pickSingle(ctx, provider, model, opts, tried)
 	if errPick != nil && model != "" && shouldRetrySchedulerPick(errPick) {
-		m.refreshSchedulerRoute([]string{provider}, model)
+		if id := pinnedAuthIDFromMetadata(opts.Metadata); id != "" {
+			m.RefreshSchedulerEntry(id)
+		} else {
+			m.refreshSchedulerRoute([]string{provider}, model)
+		}
 		selected, errPick = m.scheduler.pickSingle(ctx, provider, model, opts, tried)
 	}
 	if errPick != nil {
@@ -305,6 +323,9 @@ func (m *Manager) pickNextImmediate(ctx context.Context, provider, model string,
 	}
 	if selected == nil {
 		return nil, nil, &Error{Code: "auth_not_found", Message: "selector returned no auth"}
+	}
+	if !m.schedulerSelectionCurrent(selected, opts) {
+		return m.pickNextLegacy(ctx, provider, model, opts, tried)
 	}
 	authCopy := cloneSelectedAuth(selected)
 	if !selected.indexAssigned {
@@ -342,7 +363,8 @@ func (m *Manager) pickMixedWithPin(ctx context.Context, providers []string, mode
 	registryRef := registry.GetGlobalRegistry()
 
 	m.mu.RLock()
-	candidates := make([]*Auth, 0, len(m.auths))
+	pool, capacity := m.candidatesForPinLocked(pinnedAuthID, trackPin)
+	candidates := make([]*Auth, 0, capacity)
 	executors := make(map[string]ProviderExecutor, len(providerSet))
 	for providerKey := range providerSet {
 		if executor := m.executors[providerKey]; executor != nil {
@@ -357,14 +379,11 @@ func (m *Manager) pickMixedWithPin(ctx context.Context, providers []string, mode
 			modelKey = strings.TrimSpace(parsed.ModelName)
 		}
 	}
-	for _, candidate := range m.auths {
+	for candidate := range pool {
 		if candidate == nil || candidate.Disabled || m.authSelectionBlockedLocked(candidate.ID) {
 			continue
 		}
 		if !credentialSupportsModelFormat(candidate, opts.SourceFormat, model) || !clientKeyPriorityAllowed(ctx, candidate) {
-			continue
-		}
-		if !trackPin && pinnedAuthID != "" && candidate.ID != pinnedAuthID {
 			continue
 		}
 		providerKey := candidate.ExecutionProvider()
@@ -559,6 +578,9 @@ func (m *Manager) pickNextMixedImmediate(ctx context.Context, providers []string
 	allowed = clientKeyPriorityFilter(ctx, allowed)
 	m.triggerDueChatGPTWebImageQuotaRefreshes(providers, model, opts, tried, allowed, false)
 	if authenticatedModelTarget(ctx, opts) != "" || !m.useSchedulerFastPath(ctx) {
+		if auth, executor, provider, errPick, handled := m.tryIndexedSession(ctx, providers, model, opts, tried, allowed); handled {
+			return auth, executor, provider, errPick
+		}
 		auth, executor, provider, errPick := m.pickNextMixedLegacy(ctx, providers, model, opts, tried, allowed)
 		if errPick != nil {
 			errPick = m.preferChatGPTWebImageQuotaError(errPick, providers, model, opts, tried, allowed)
@@ -596,7 +618,11 @@ func (m *Manager) pickNextMixedImmediate(ctx context.Context, providers []string
 	selectionRuntime.fastPaths.Add(1)
 	selected, providerKey, errPick := m.scheduler.pickMixed(ctx, eligibleProviders, model, opts, tried, allowed)
 	if errPick != nil && model != "" && shouldRetrySchedulerPick(errPick) {
-		m.refreshSchedulerRoute(eligibleProviders, model)
+		if id := pinnedAuthIDFromMetadata(opts.Metadata); id != "" {
+			m.RefreshSchedulerEntry(id)
+		} else {
+			m.refreshSchedulerRoute(eligibleProviders, model)
+		}
 		selected, providerKey, errPick = m.scheduler.pickMixed(ctx, eligibleProviders, model, opts, tried, allowed)
 	}
 	if errPick != nil {
@@ -608,6 +634,9 @@ func (m *Manager) pickNextMixedImmediate(ctx context.Context, providers []string
 	executor, okExecutor := m.Executor(providerKey)
 	if !okExecutor {
 		return nil, nil, "", &Error{Code: "executor_not_found", Message: "executor not registered"}
+	}
+	if !m.schedulerSelectionCurrent(selected, opts) {
+		return m.pickNextMixedLegacy(ctx, providers, model, opts, tried, allowed)
 	}
 	authCopy := cloneSelectedAuth(selected)
 	if !selected.indexAssigned {
@@ -687,10 +716,7 @@ func requestHasImageGenerationToolForFallback(req cliproxyexecutor.Request, opts
 	if len(payload) == 0 {
 		payload = opts.OriginalRequest
 	}
-	if cliproxyexecutor.IsResponsesCompaction(payload, opts.Alt) {
-		return false
-	}
-	return PayloadMaySelectImageGenerationTool(payload)
+	return PayloadMaySelectImageGenerationTool(payload) && !cliproxyexecutor.IsResponsesCompaction(payload, opts.Alt)
 }
 
 func requestExplicitlySelectsImageGenerationTool(req cliproxyexecutor.Request, opts cliproxyexecutor.Options) bool {

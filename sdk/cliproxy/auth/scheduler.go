@@ -56,6 +56,7 @@ type authScheduler struct {
 	requestLimitGeneration    uint64
 	providers                 map[string]*providerScheduler
 	authProviders             map[string]string
+	remappedProviders         map[string]int
 	blockedAuths              map[string]struct{}
 	// requestRefreshBlocks keeps credentials out of routing while a request-triggered
 	// credential refresh is in flight, independently of configured cooldown policy.
@@ -137,6 +138,7 @@ type modelScheduler struct {
 	fillMembers             map[int][]*scheduledAuth
 	fillMembersWS           map[int][]*scheduledAuth
 	modelKey                string
+	sessionCatalogVersion   uint64
 	requiresUpload          bool
 	uploadBlockedByPriority map[int][]*scheduledAuth
 	entries                 map[string]*scheduledAuth
@@ -693,6 +695,7 @@ func (s *authScheduler) rebuild(auths []*Auth) {
 	defer s.mu.Unlock()
 	s.providers = make(map[string]*providerScheduler)
 	s.authProviders = make(map[string]string)
+	s.remappedProviders = nil
 	s.mixedCursorMu.Lock()
 	s.mixedCursors = make(map[string]int)
 	s.mixedWeightedStates = make(map[string]*smoothWeightedState)
@@ -826,6 +829,10 @@ func schedulerContextError(ctx context.Context) error {
 
 // pickSingle returns the next auth for a single provider/model request using scheduler state.
 func (s *authScheduler) pickSingle(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, authAllowed ...func(*Auth) bool) (*Auth, error) {
+	return s.pickSingleWithSession(ctx, provider, model, opts, tried, nil, authAllowed...)
+}
+
+func (s *authScheduler) pickSingleWithSession(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, session *indexedSession, authAllowed ...func(*Auth) bool) (*Auth, error) {
 	if err := schedulerContextError(ctx); err != nil {
 		return nil, err
 	}
@@ -856,6 +863,7 @@ func (s *authScheduler) pickSingle(ctx context.Context, provider, model string, 
 	baseRequestLimitForAuth := s.requestLimitPolicyForAuthLocked
 	requestLimitForAuth := func(auth *Auth) authRequestLimitPolicy {
 		policy := baseRequestLimitForAuth(auth)
+		policy.checkBusyFirst = session != nil
 		policy.requestSlot = opts.AuthRequestSlot
 		return policy
 	}
@@ -904,6 +912,17 @@ func (s *authScheduler) pickSingle(ctx context.Context, provider, model string, 
 			return false
 		}
 		return true
+	}
+	if pinnedAuthID != "" {
+		if selected, err, ok := shard.tryPinnedLocked(pinnedAuthID, priorityPredicate, pickPredicate, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, requestLimitForAuth, requestLimiter); ok {
+			return selected, err
+		}
+	}
+	if session != nil {
+		if s.remappedProviders[providerKey] > 0 || !providerState.sessionCatalogMatches(shard) {
+			return nil, nil
+		}
+		return session.pickLocked(ctx, shard, preferWebsocket, pickPredicate, requestLimitForAuth, requestLimiter)
 	}
 	if picked, errPick := shard.pickReadyLocked(preferWebsocket, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, fillFirstLimiter, requestLimitForAuth, requestLimiter, selectionAttempt, priorityPredicate, pickPredicate, provider, model); errPick != nil {
 		return nil, errPick
@@ -1001,6 +1020,12 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 			}
 			return len(authAllowed) == 0 || authAllowed[0] == nil || authAllowed[0](entry.auth)
 		}
+		if selected, err, ok := shard.tryPinnedLocked(pinnedAuthID, priorityPredicate, pickPredicate, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, requestLimitForAuth, requestLimiter); ok {
+			if err != nil {
+				return nil, "", err
+			}
+			return selected, providerKey, nil
+		}
 		if picked, errPick := shard.pickReadyLocked(false, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, fillFirstLimiter, requestLimitForAuth, requestLimiter, selectionAttempt, priorityPredicate, pickPredicate, "mixed", model); errPick != nil {
 			return nil, "", errPick
 		} else if picked != nil {
@@ -1075,7 +1100,9 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 				if shard == nil {
 					continue
 				}
-				for _, entry := range shard.readyEntriesAtPriorityLocked(false, targetPriority, pickPredicate) {
+				ready, blocked := shard.readyEntriesAtPriorityLocked(false, targetPriority, pickPredicate)
+				requestLimited = earlierAuthRequestLimitBlock(requestLimited, blocked)
+				for _, entry := range ready {
 					if entry != nil && entry.auth != nil && authWeight(entry.auth) > 0 {
 						candidates = append(candidates, entry.auth)
 						owners[entry.auth.ID] = providerKey
@@ -1423,6 +1450,7 @@ func (s *authScheduler) upsertAuthLocked(auth *Auth, now time.Time, refreshSuppo
 		if previousState := s.providers[previousProvider]; previousState != nil {
 			previousState.mu.Lock()
 			if existing := previousState.auths[authID]; existing != nil {
+				s.recordProviderMapping(existing.auth, -1)
 				preservedModelSet = existing.supportedModelSet
 				preservedSupportedModels = true
 			}
@@ -1432,6 +1460,7 @@ func (s *authScheduler) upsertAuthLocked(auth *Auth, now time.Time, refreshSuppo
 			previousState.mu.Unlock()
 		}
 	}
+	s.recordProviderMapping(auth, 1)
 	s.authProviders[authID] = providerKey
 	providerState := s.ensureProviderLocked(providerKey)
 	providerState.mu.Lock()
@@ -1458,6 +1487,9 @@ func (s *authScheduler) removeAuthLocked(authID string) {
 	if providerKey := s.authProviders[authID]; providerKey != "" {
 		if providerState := s.providers[providerKey]; providerState != nil {
 			providerState.mu.Lock()
+			if previous := providerState.auths[authID]; previous != nil {
+				s.recordProviderMapping(previous.auth, -1)
+			}
 			providerState.removeAuthLocked(authID)
 			providerState.mu.Unlock()
 		}
@@ -1556,12 +1588,16 @@ func (p *providerScheduler) upsertAuthLocked(meta *scheduledAuthMeta, now time.T
 	if p == nil || meta == nil || meta.auth == nil {
 		return
 	}
+	added := p.auths[meta.auth.ID] == nil
 	p.auths[meta.auth.ID] = meta
 	for _, shard := range p.modelShards {
 		if shard == nil {
 			continue
 		}
 		if !meta.supportsModel(shard.modelKey) {
+			if (added || shard.entries[meta.auth.ID] != nil) && shard.sessionCatalogVersion != 0 && registry.GetGlobalRegistry().ClientSupportsModel(meta.auth.ID, shard.modelKey) {
+				shard.sessionCatalogVersion = 0
+			}
 			shard.removeEntryLocked(meta.auth.ID)
 			continue
 		}
@@ -2060,21 +2096,25 @@ func (m *modelScheduler) readyCountAtPriorityLocked(preferWebsocket bool, priori
 	return count
 }
 
-func (m *modelScheduler) readyEntriesAtPriorityLocked(preferWebsocket bool, priority int, predicate func(*scheduledAuth) bool) []*scheduledAuth {
+func (m *modelScheduler) readyEntriesAtPriorityLocked(preferWebsocket bool, priority int, predicate func(*scheduledAuth) bool) ([]*scheduledAuth, authRequestLimitBlock) {
 	if m == nil {
-		return nil
+		return nil, authRequestLimitBlock{}
 	}
 	bucket := m.readyByPriority[priority]
 	if bucket == nil {
-		return nil
+		return nil, authRequestLimitBlock{}
 	}
 	view := &bucket.all
 	if preferWebsocket {
 		view = &bucket.ws
 	}
 	eligible := view.flat
+	var blocked authRequestLimitBlock
 	if view.limited != nil {
-		eligible = view.requestLimitIndex(view.limited.limiter, view.limited.limiter.nowTime()).available
+		now := view.limited.limiter.nowTime()
+		index := view.requestLimitIndex(view.limited.limiter, now)
+		eligible = index.available
+		blocked = index.earliestBlock(predicate, now)
 	}
 	out := make([]*scheduledAuth, 0, len(eligible))
 	for _, entry := range eligible {
@@ -2083,7 +2123,7 @@ func (m *modelScheduler) readyEntriesAtPriorityLocked(preferWebsocket bool, prio
 		}
 		out = append(out, entry)
 	}
-	return out
+	return out, blocked
 }
 
 // unavailableErrorLocked returns the correct unavailable or cooldown error for the shard.
@@ -2398,7 +2438,7 @@ func (v *readyView) pickWithRequestLimit(strategy schedulerStrategy, predicate f
 			if index == nil {
 				index = v.requestLimitIndex(limiter, now)
 			}
-			index.exclude(entry, newAuthRequestLimitBlock(policy, exhaustedUntil.Sub(now)), now)
+			index.exclude(entry, limiter.requestBlock(entry.auth.ID, policy, exhaustedUntil.Sub(now)), now)
 		}
 		return acquired
 	}

@@ -193,14 +193,18 @@ func (m *Manager) mutateRuntimeMetadataIfCurrent(
 		}
 		installed.Attributes[SourceHashAttributeKey] = persistedHash
 	}
+	installed.routingMetadataVersion++
 	m.installAuthLocked(id, installed)
-	m.mu.Unlock()
+	// Metadata can change eligibility, expiry, websocket support or plan
+	// limits without changing the installation ID. Publish the new state
+	// before unlocking and keep the caller's copy independent of the index.
 	snapshot := installed.Clone()
+	if m.scheduler != nil {
+		m.scheduler.upsertAuthState(installed.Clone())
+	}
+	m.mu.Unlock()
 	if len(clearedModels) > 0 || len(clearedFreshImageRateLimits) > 0 {
 		m.syncCooldownStatus(id)
-		if m.scheduler != nil {
-			m.scheduler.upsertAuth(snapshot)
-		}
 	}
 	for _, model := range clearedModels {
 		registry.GetGlobalRegistry().ClearModelQuotaExceeded(id, model)
