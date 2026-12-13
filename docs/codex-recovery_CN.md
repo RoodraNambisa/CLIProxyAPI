@@ -24,6 +24,14 @@
 4. 用 `GET /get-auth-status?state=<state>` 轮询同一实例。可用 `DELETE /oauth-session?state=<state>` 取消等待或令牌交换。进入保存阶段后取消返回 `cancelled: false`。登录获取阶段限时 5 分钟，终态保留 30 分钟。服务重启或超过保留期后，旧的定向会话返回 `oauth_session_expired`，需重新检查文件。
 5. 成功保存后，可随时使用现有 `POST /auth-files/verify` 单独验证，提交 `name` 和 `model`。不需要为了确认登录而立即强制刷新。
 
+## 登录与刷新时间
+
+普通登录和定向登录都检查授权码交换结果。HTTP 200 仍可能携带 OAuth 错误。缺少可用的 Bearer 访问令牌、有效期无效或可解析的 JWT 已过期时，登录失败。定向登录还要求用户与工作区匹配，并取得新的访问令牌和刷新授权。校验失败会保留原文件。
+
+普通登录可保存尚未过期、仅含访问令牌的凭证。已有的这类凭证在有效期内仍可使用。没有刷新授权时，内置 Codex 执行器不会安排自动刷新，手动 OAuth 刷新返回 `unsupported`。访问令牌到期后需重新登录。使用独立凭证来源的 SDK 自定义执行器仍可按原有计划刷新。
+
+定向登录成功后，文件与运行时的 `last_refresh` 都从本次登录开始计算，旧授权的刷新退避时间随之清除。停用、配额和请求冷却状态继续生效。例如设置 300 秒刷新间隔且距离到期还有一天时，下次检查安排在本次登录的 5 分钟后。
+
 ## 分辨结果
 
 启动时的 `ok` 只表示已生成授权地址。轮询中的 `wait` 表示尚未结束。可选推理进行中也会返回 `wait`，并显示已完成的保存和加载。以下为未要求推理时的一种终态。
@@ -53,7 +61,7 @@
 | --- | --- |
 | `codex_reauthorize_supported` | 是否可尝试定向授权。启动和提交时都会重新检查真实文件。 |
 | `access_token_expires_at` | 可确定时返回 RFC3339 时间。访问令牌的过期声明优先于旧元数据，时间尚未到期不能证明令牌仍有效。 |
-| `next_refresh_after` | 可继续自动刷新并有未来调度时间时返回。 |
+| `next_refresh_after` | 下一次可确定的未来检查时间，优先显示当前的等待或退避期限，再按刷新间隔、到期时间和提供商提前量计算。已到检查时间、停用、缺少刷新授权或只有动态判断时省略。 |
 | `renewal_verified_at` | 此实例已确认续期的安装时间，使用 RFC3339 UTC，可含小数秒。只有 `renewal_verified: true` 时返回。 |
 | `requires_sign_in`、`next_action` | 需要恢复授权时提示 `sign_in`。结果不明时也可先从成功完成刷新的实例恢复最新凭证。 |
 | `refresh_error` | 最近一次已知刷新失败，包含本地生成的 `code`、`message`、`http_status`、`stage`。没有可信 HTTP 状态时为 0。 |
@@ -61,6 +69,8 @@
 | `recovery_stage` | 优先展示 `refresh_outcome_unknown`、`sign_in_required`、`quota_blocked`，否则展示 `renewal_verified`、`inference_verified` 或 `loaded`。仅有磁盘记录时不声称已加载。 |
 
 `refresh_outcome_unknown` 表示上一次提交可能已消耗刷新授权。不要重放相同授权或删除刷新日志。访问令牌尚可用时，单独的刷新失败不会主动停用凭证。更换访问令牌不会解除同一刷新授权的拒绝状态。重新登录需要获得新授权。配额冷却、固定冷却和管理员停用状态单独管理。
+
+手动刷新返回的 `ok` 表示是否取得并安装了新的可用访问令牌。仅修改备注、延长原令牌的到期字段或只换刷新授权时，该项返回 `ok: false` 和 `code: "refresh_failed"`。可在凭证列表查看 `refresh_error.code`。出现 `refresh_no_new_access` 时，旧访问令牌及其到期时间和 `last_refresh` 保持不变。若有通过身份校验的新刷新授权，系统会先保存它，下一次刷新使用新授权。请勿用旧文件覆盖刚保存的授权。
 
 ### 多进程刷新和恢复
 

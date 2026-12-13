@@ -84,8 +84,40 @@ func (m *Manager) queueRefreshReschedule(authID string) {
 	loop.queueReschedule(authID)
 }
 
+// A running queue may have omitted credentials that the new executor can
+// refresh. Only revisit records whose local grant requirement changed.
+func (m *Manager) rescheduleCodexRefreshes(previous, next ProviderExecutor) {
+	_, oldLocal := previous.(codexLocalRefresh)
+	_, newLocal := next.(codexLocalRefresh)
+	if previous != nil && next != nil && oldLocal == newLocal {
+		return
+	}
+	m.mu.RLock()
+	loop := m.refreshLoop
+	var changed []string
+	if loop != nil {
+		for id, item := range m.auths {
+			if item != nil && item.Provider == "codex" && item.codexGrantMissing(previous) != item.codexGrantMissing(next) {
+				changed = append(changed, id)
+			}
+		}
+	}
+	m.mu.RUnlock()
+	for _, id := range changed {
+		loop.queueReschedule(id)
+	}
+}
+
 func (m *Manager) shouldRefresh(a *Auth, now time.Time) bool {
-	if a == nil || a.Disabled || !a.LifecycleRefreshable() {
+	var executor ProviderExecutor
+	if a != nil && strings.EqualFold(a.Provider, "codex") {
+		executor, _ = m.Executor(a.Provider)
+	}
+	return shouldRefreshForExecutor(a, now, executor)
+}
+
+func shouldRefreshForExecutor(a *Auth, now time.Time, executor ProviderExecutor) bool {
+	if a == nil || a.Disabled || a.codexGrantMissing(executor) || !a.LifecycleRefreshable() {
 		return false
 	}
 	if !a.NextRefreshAfter.IsZero() && now.Before(a.NextRefreshAfter) {
@@ -292,7 +324,7 @@ func lookupMetadataTime(meta map[string]any, keys ...string) (time.Time, bool) {
 func (m *Manager) markRefreshPending(id string, now time.Time) (authRefreshJob, bool) {
 	m.mu.Lock()
 	auth, ok := m.auths[id]
-	if !ok || auth == nil || auth.Disabled || auth.codexRefreshBlocked() || m.authSelectionBlockedLocked(id) {
+	if !ok || auth == nil || auth.Disabled || auth.codexRefreshBlocked() || auth.codexGrantMissing(m.executors[auth.Provider]) || m.authSelectionBlockedLocked(id) {
 		m.mu.Unlock()
 		return authRefreshJob{}, false
 	}
@@ -419,7 +451,7 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 	if expected != nil && auth != expected {
 		clearedPending = clearRefreshPendingMarker(auth, pendingUntil)
 		auth = nil
-	} else if auth != nil && (auth.Disabled || auth.Status == StatusDisabled || auth.codexRefreshBlocked() || m.authExecutionBlockedLocked(ctx, auth)) {
+	} else if auth != nil && (auth.Disabled || auth.Status == StatusDisabled || auth.codexRefreshBlocked() || auth.codexGrantMissing(m.executors[auth.Provider]) || m.authExecutionBlockedLocked(ctx, auth)) {
 		if expected != nil && auth == expected {
 			clearedPending = clearRefreshPendingMarker(auth, pendingUntil)
 		}
@@ -542,6 +574,10 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 		if shouldReschedule {
 			m.queueRefreshReschedule(id)
 		}
+		return
+	}
+	if errResult := m.checkCodexRefreshResult(ctx, refreshBaseline, updated); errResult != nil {
+		m.clearRefreshPendingJob(authRefreshJob{authID: id, expected: auth, pendingUntil: pendingUntil})
 		return
 	}
 	if updated == nil {

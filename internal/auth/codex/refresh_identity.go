@@ -153,11 +153,17 @@ func (identity OAuthIdentity) MatchesLogin(other OAuthIdentity) bool {
 // Grant binding permits opaque access tokens and omitted optional ID tokens.
 // No comparable workspace, user or subject may disagree, even if email matches.
 func RefreshIdentityMatches(before map[string]any, storage *CodexTokenStorage, after map[string]any) bool {
+	return RefreshStorageIdentityMatches(before, storage, after, nil)
+}
+
+// RefreshStorageIdentityMatches also checks SDK credentials whose identity
+// fields are provided by token storage instead of the metadata map.
+func RefreshStorageIdentityMatches(before map[string]any, storage *CodexTokenStorage, after map[string]any, updated *CodexTokenStorage) bool {
 	old, ok := refreshIdentity(before, storage)
 	if !ok {
 		return false
 	}
-	next, ok := refreshIdentity(after, nil)
+	next, ok := refreshIdentity(after, updated)
 	if !ok || !consistentIdentityValue(&old.Account, next.Account) {
 		return false
 	}

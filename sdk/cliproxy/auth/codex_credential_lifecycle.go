@@ -135,6 +135,25 @@ func (a *Auth) codexRefreshBlocked() bool {
 	return a != nil && a.codexRenewal != nil && a.codexRenewal.blocked
 }
 
+// A marker avoids calling executor code while the manager lock is held.
+// SDK executors may use a separate source without a local OAuth grant.
+type codexLocalRefresh interface {
+	RequiresCodexRefreshGrant()
+}
+
+func (a *Auth) codexGrantMissing(executor ProviderExecutor) bool {
+	if a == nil || !strings.EqualFold(strings.TrimSpace(a.Provider), "codex") || a.CodexRefreshGrant() != "" {
+		return false
+	}
+	if executor == nil {
+		// Standalone diagnostics can identify access-only credentials, but
+		// a provider name by itself says nothing about refresh capability.
+		return authAccessToken(a) != ""
+	}
+	_, required := executor.(codexLocalRefresh)
+	return required
+}
+
 // CodexRefreshGrant accepts both import aliases and SDK login storage.
 func (a *Auth) CodexRefreshGrant() string {
 	if token := authMetadataString(a, "refresh_token"); token != "" {
@@ -233,6 +252,10 @@ func confirmCodexRenewal(ctx context.Context, before, installed *Auth) {
 
 func codexRefreshFailure(err error) *codexRenewalEvidence {
 	f := CodexRefreshFailure{Code: "refresh_failed", Message: "Credential renewal failed.", Stage: codex.RefreshFailureStage(err)}
+	if errors.Is(err, errCodexNoNewAccess) {
+		f.Code, f.Stage, f.Message = "refresh_no_new_access", "refresh", "Renewal did not provide a new usable access token."
+		return &codexRenewalEvidence{failure: f}
+	}
 	if errors.Is(err, errCodexRefreshPersistence) {
 		f.Code, f.Stage, f.Message = "refresh_persist_failed", "save", "Refreshed credential could not be saved."
 		return &codexRenewalEvidence{failure: f}
@@ -374,8 +397,21 @@ func (a *Auth) CodexLifecycleAt(now time.Time) CodexCredentialLifecycle {
 	result.Adopted = a.installationID != "" && !a.RuntimeInstanceRetired()
 	result.AccessTokenExpiresAt, _ = a.AccessTokenExpirationTime()
 	result.RenewalState = "awaiting_first_renewal"
-	if a.NextRefreshAfter.After(now) && a.LifecycleRefreshable() && !a.Disabled && a.Status != StatusDisabled {
-		result.NextRefreshAfter = a.NextRefreshAfter
+	if result.Adopted && !a.Disabled && a.Status != StatusDisabled && a.CodexRefreshGrant() != "" && a.LifecycleRefreshable() {
+		// Dynamic evaluators depend on the running loop's cadence. Do not
+		// invent a sliding deadline or invoke ShouldRefresh from a list read.
+		if a.NextRefreshAfter.After(now) {
+			result.NextRefreshAfter = a.NextRefreshAfter
+		} else if _, dynamic := a.Runtime.(RefreshEvaluator); !dynamic {
+			expiry := result.AccessTokenExpiresAt
+			if authAccessToken(a) == "" {
+				// A grant-only record can still carry a scheduler deadline.
+				expiry, _ = expirationFromMap(a.Metadata)
+			}
+			if next, scheduled := nextRefreshForExpiration(now, a, expiry); scheduled && next.After(now) {
+				result.NextRefreshAfter = next
+			}
+		}
 	}
 	if result.Adopted {
 		result.InferenceVerified = !a.InferenceVerifiedAt.IsZero()

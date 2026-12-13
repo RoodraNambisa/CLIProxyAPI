@@ -3,8 +3,6 @@ package auth
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -258,20 +256,8 @@ func (a *CodexAuthenticator) buildAuthRecord(authSvc *codex.CodexAuth, authBundl
 		return nil, fmt.Errorf("codex token storage missing account information")
 	}
 
-	planType := ""
-	hashAccountID := ""
-	if tokenStorage.IDToken != "" {
-		if claims, errParse := codex.ParseJWTToken(tokenStorage.IDToken); errParse == nil && claims != nil {
-			planType = strings.TrimSpace(claims.CodexAuthInfo.ChatgptPlanType)
-			accountID := strings.TrimSpace(claims.CodexAuthInfo.ChatgptAccountID)
-			if accountID != "" {
-				digest := sha256.Sum256([]byte(accountID))
-				hashAccountID = hex.EncodeToString(digest[:])[:8]
-			}
-		}
-	}
-
-	fileName := codex.CredentialFileName(tokenStorage.Email, planType, hashAccountID, true)
+	fileName, planType := tokenStorage.LoginFileName()
+	lastRefresh, _ := time.Parse(time.RFC3339, tokenStorage.LastRefresh)
 	metadata := map[string]any{
 		"email": tokenStorage.Email,
 	}
@@ -282,11 +268,12 @@ func (a *CodexAuthenticator) buildAuthRecord(authSvc *codex.CodexAuth, authBundl
 	}
 
 	return &coreauth.Auth{
-		ID:       fileName,
-		Provider: a.Provider(),
-		FileName: fileName,
-		Storage:  tokenStorage,
-		Metadata: metadata,
+		ID:              fileName,
+		Provider:        a.Provider(),
+		FileName:        fileName,
+		Storage:         tokenStorage,
+		LastRefreshedAt: lastRefresh,
+		Metadata:        metadata,
 		Attributes: map[string]string{
 			"plan_type": planType,
 		},

@@ -8,22 +8,32 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
+// A post-auth hook can add metadata. Check the final values that the file
+// store and the runtime will see before creating either record.
+func validCodexLoginRecord(record *coreauth.Auth) bool {
+	storage, _ := record.Storage.(*codex.CodexTokenStorage)
+	if storage == nil || record.Metadata["access_token"] != storage.AccessToken || record.Metadata["refresh_token"] != storage.RefreshToken ||
+		record.Metadata["id_token"] != storage.IDToken || record.Metadata["expired"] != storage.Expire {
+		return false
+	}
+	for alias, key := range map[string]string{"accessToken": "access_token", "refreshToken": "refresh_token", "idToken": "id_token"} {
+		if value, exists := record.Metadata[alias]; exists && value != record.Metadata[key] {
+			return false
+		}
+	}
+	_, valid := codex.LoginExpiry(storage.AccessToken, storage.RefreshToken, storage.IDToken, storage.Expire, time.Now())
+	return valid
+}
+
 // Replace only provider-owned token fields. Leave custom fields, disabled state,
 // links, routing metadata, per-model restrictions and proxy bindings intact.
 func codexReauthorizedAuth(target *coreauth.Auth, token *codex.CodexTokenStorage, now time.Time) (*coreauth.Auth, bool) {
 	if token == nil || !coreauth.IsCodexOAuthCredential(target) {
 		return nil, false
 	}
-	for _, value := range []string{token.AccessToken, token.RefreshToken, token.IDToken} {
-		if strings.TrimSpace(value) == "" || strings.TrimSpace(value) != value || strings.ContainsAny(value, "\r\n\x00") {
-			return nil, false
-		}
-	}
-	if token.RefreshToken == codexRefreshTokenFromMetadata(target.Metadata) || token.AccessToken == codexAccessTokenFromMetadata(target.Metadata) {
-		return nil, false
-	}
-	expiry, err := time.Parse(time.RFC3339, token.Expire)
-	if err != nil || !expiry.After(now) {
+	expiry, valid := codex.LoginExpiry(token.AccessToken, token.RefreshToken, token.IDToken, token.Expire, now)
+	if !valid || token.RefreshToken == "" || token.IDToken == "" ||
+		token.RefreshToken == codexRefreshTokenFromMetadata(target.Metadata) || token.AccessToken == codexAccessTokenFromMetadata(target.Metadata) {
 		return nil, false
 	}
 	before, ok := codex.RecoveryIdentityFromMetadata(target.Metadata)
@@ -32,7 +42,7 @@ func codexReauthorizedAuth(target *coreauth.Auth, token *codex.CodexTokenStorage
 	}
 	fields := map[string]any{
 		"access_token": token.AccessToken, "refresh_token": token.RefreshToken, "id_token": token.IDToken,
-		"account_id": token.AccountID, "email": token.Email, "expired": token.Expire, "last_refresh": now.UTC().Format(time.RFC3339),
+		"account_id": token.AccountID, "email": token.Email, "expired": expiry.Format(time.RFC3339Nano), "last_refresh": now.UTC().Format(time.RFC3339),
 	}
 	after, ok := codex.RecoveryIdentityFromMetadata(fields)
 	if !ok || !before.MatchesLogin(after) {
@@ -47,6 +57,8 @@ func codexReauthorizedAuth(target *coreauth.Auth, token *codex.CodexTokenStorage
 	}
 	candidate := target.Clone()
 	candidate.Storage = nil
+	candidate.LastRefreshedAt = now.UTC().Truncate(time.Second)
+	candidate.NextRefreshAfter = time.Time{}
 	if candidate.Attributes == nil {
 		candidate.Attributes = make(map[string]string)
 	}

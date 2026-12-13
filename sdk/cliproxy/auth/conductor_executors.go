@@ -85,6 +85,9 @@ func (m *Manager) registerExecutor(executor ProviderExecutor, preserveType bool)
 	}
 	m.executors[provider] = executor
 	m.mu.Unlock()
+	if provider == "codex" {
+		m.rescheduleCodexRefreshes(replaced, executor)
+	}
 
 	if replaced == nil || sameProviderExecutor(replaced, executor) {
 		m.executorLifecycleMu.Unlock()
@@ -147,6 +150,9 @@ func (m *Manager) UnregisterExecutor(provider string) {
 	replaced := m.executors[provider]
 	delete(m.executors, provider)
 	m.mu.Unlock()
+	if provider == "codex" && replaced != nil {
+		m.rescheduleCodexRefreshes(replaced, nil)
+	}
 	if m.executorsClosed {
 		m.executorLifecycleMu.Unlock()
 		return

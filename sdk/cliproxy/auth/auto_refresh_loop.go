@@ -144,7 +144,7 @@ func (l *authAutoRefreshLoop) rebuild(now time.Time) {
 
 	l.manager.mu.RLock()
 	for id, auth := range l.manager.auths {
-		next, ok := nextRefreshCheckAt(now, auth, l.interval)
+		next, ok := l.nextRefreshCheckLocked(now, auth)
 		if !ok {
 			continue
 		}
@@ -276,9 +276,9 @@ func (l *authAutoRefreshLoop) handleDueAuth(ctx context.Context, now time.Time, 
 		manager.mu.RUnlock()
 		return
 	}
-	next, shouldSchedule := nextRefreshCheckAt(now, auth, l.interval)
-	shouldRefresh := manager.shouldRefresh(auth, now)
+	next, shouldSchedule := l.nextRefreshCheckLocked(now, auth)
 	exec := manager.executors[auth.Provider]
+	shouldRefresh := shouldSchedule && shouldRefreshForExecutor(auth, now, exec)
 	manager.mu.RUnlock()
 	if cleanupPending {
 		l.remove(authID)
@@ -305,7 +305,7 @@ func (l *authAutoRefreshLoop) handleDueAuth(ctx context.Context, now time.Time, 
 		manager.mu.RLock()
 		auth = manager.auths[authID]
 		cleanupPending = manager.sessionCleanupPendingLocked(authID)
-		next, shouldSchedule = nextRefreshCheckAt(now, auth, l.interval)
+		next, shouldSchedule = l.nextRefreshCheckLocked(now, auth)
 		manager.mu.RUnlock()
 		if cleanupPending {
 			l.remove(authID)
@@ -350,7 +350,7 @@ func (l *authAutoRefreshLoop) applyDirty(now time.Time) {
 	for _, authID := range dirty {
 		l.manager.mu.RLock()
 		auth := l.manager.auths[authID]
-		next, ok := nextRefreshCheckAt(now, auth, l.interval)
+		next, ok := l.nextRefreshCheckLocked(now, auth)
 		l.manager.mu.RUnlock()
 
 		if !ok {
@@ -405,8 +405,20 @@ func (l *authAutoRefreshLoop) remove(authID string) {
 	delete(l.index, authID)
 }
 
+// The caller holds manager.mu, so the schedule uses the active executor.
+func (l *authAutoRefreshLoop) nextRefreshCheckLocked(now time.Time, auth *Auth) (time.Time, bool) {
+	if auth == nil {
+		return time.Time{}, false
+	}
+	return nextRefreshCheckForExecutor(now, auth, l.interval, l.manager.executors[auth.Provider])
+}
+
 func nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Duration) (time.Time, bool) {
-	if auth == nil || auth.Disabled || !auth.LifecycleRefreshable() {
+	return nextRefreshCheckForExecutor(now, auth, interval, nil)
+}
+
+func nextRefreshCheckForExecutor(now time.Time, auth *Auth, interval time.Duration, executor ProviderExecutor) (time.Time, bool) {
+	if auth == nil || auth.Disabled || auth.codexGrantMissing(executor) || !auth.LifecycleRefreshable() {
 		return time.Time{}, false
 	}
 
@@ -426,6 +438,13 @@ func nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Duration) (time
 		return now.Add(interval), true
 	}
 
+	expiry, _ := auth.ExpirationTime()
+	return nextRefreshForExpiration(now, auth, expiry)
+}
+
+// Share the deterministic part of the scheduler with lifecycle reporting.
+// The caller can reuse access-token expiry already parsed for the same row.
+func nextRefreshForExpiration(now time.Time, auth *Auth, expiry time.Time) (time.Time, bool) {
 	lastRefresh := auth.LastRefreshedAt
 	if lastRefresh.IsZero() {
 		if ts, ok := authLastRefreshTimestamp(auth); ok {
@@ -433,11 +452,9 @@ func nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Duration) (time
 		}
 	}
 
-	expiry, hasExpiry := auth.ExpirationTime()
-
 	if pref := authPreferredInterval(auth); pref > 0 {
 		candidates := make([]time.Time, 0, 2)
-		if hasExpiry && !expiry.IsZero() {
+		if !expiry.IsZero() {
 			if !expiry.After(now) || expiry.Sub(now) <= pref {
 				return now, true
 			}
@@ -464,7 +481,7 @@ func nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Duration) (time
 	if lead == nil {
 		return time.Time{}, false
 	}
-	if hasExpiry && !expiry.IsZero() {
+	if !expiry.IsZero() {
 		dueAt := expiry.Add(-*lead)
 		if !dueAt.After(now) {
 			return now, true

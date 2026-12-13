@@ -251,14 +251,26 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	if candidate.requestRefreshFamilyID == "" {
 		candidate.requestRefreshFamilyID = uuid.NewString()
 	}
-	credentialChanged := preparePreparedRequestCredentialReplacement(current, candidate, time.Now(), refreshAware)
-	if !credentialChanged && !skipRuntimeStateCarryForward {
-		carryForwardPreparedAuthRuntimeState(current, candidate)
-		if stamp, ok := ctx.Value(operatorRefreshTimeKey{}).(time.Time); ok && refreshAware {
+	// Carry concurrent quota and cooldown changes across both commit checks.
+	// A new Codex login starts its own refresh clock, without attesting renewal.
+	var stamp time.Time
+	if refreshAware {
+		stamp, _ = ctx.Value(operatorRefreshTimeKey{}).(time.Time)
+	} else if forceRuntimeReplacement && IsCodexOAuthCredential(updated) &&
+		updated.CodexRefreshGrant() != "" && updated.CodexRefreshGrant() != expected.CodexRefreshGrant() {
+		stamp = updated.LastRefreshedAt
+	}
+	carryRuntimeState := func(latest *Auth) {
+		carryForwardPreparedAuthRuntimeState(latest, candidate)
+		if !stamp.IsZero() {
 			candidate.LastRefreshedAt = stamp
 			candidate.NextRefreshAfter = time.Time{}
 			candidate.UpdatedAt = stamp
 		}
+	}
+	credentialChanged := preparePreparedRequestCredentialReplacement(current, candidate, time.Now(), refreshAware)
+	if !credentialChanged && !skipRuntimeStateCarryForward {
+		carryRuntimeState(current)
 	}
 	if applyUpdatedLastError {
 		candidate.LastError = cloneError(updated.LastError)
@@ -291,12 +303,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	}
 	credentialChanged = preparePreparedRequestCredentialReplacement(current, candidate, time.Now(), refreshAware)
 	if !credentialChanged && !skipRuntimeStateCarryForward {
-		carryForwardPreparedAuthRuntimeState(current, candidate)
-		if stamp, ok := ctx.Value(operatorRefreshTimeKey{}).(time.Time); ok && refreshAware {
-			candidate.LastRefreshedAt = stamp
-			candidate.NextRefreshAfter = time.Time{}
-			candidate.UpdatedAt = stamp
-		}
+		carryRuntimeState(current)
 	}
 	if applyUpdatedLastError {
 		candidate.LastError = cloneError(updated.LastError)

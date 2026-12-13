@@ -11,6 +11,7 @@ import (
 	"time"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
 )
@@ -248,6 +249,17 @@ func (m *Manager) beginRequestRefreshFlight() (func(), error) {
 }
 
 func refreshExecutorCredential(ctx context.Context, executor ProviderExecutor, auth, baseline *Auth) (*Auth, error) {
+	if isCodexRefreshSource(baseline) {
+		// Clone leaves empty maps and nested SDK extensions shared.
+		if len(auth.Metadata) == 0 {
+			auth.Metadata = make(map[string]any)
+		} else {
+			for key, value := range auth.Metadata {
+				auth.Metadata[key] = cloneCodexMetadataValue(value)
+			}
+		}
+		detachCodexRefreshStorage(auth)
+	}
 	var updated *Auth
 	var err error
 	if durable, ok := executor.(DurableRefreshExecutor); ok {
@@ -255,15 +267,9 @@ func refreshExecutorCredential(ctx context.Context, executor ProviderExecutor, a
 	} else {
 		updated, err = executor.Refresh(ctx, auth)
 	}
-	if isCodexRefreshSource(baseline) && baseline.CodexRefreshGrant() != "" {
-		// An executor may mutate its input even if it returns no result or
-		// fails. Never run the generic in-place success fallback for Codex.
-		if err != nil {
-			return nil, err
-		}
-		if errRotation := validateCodexRotation(baseline, updated); errRotation != nil {
-			return nil, errRotation
-		}
+	if err != nil && isCodexRefreshSource(baseline) {
+		// Failed plugins may have mutated the input before returning an error.
+		return nil, err
 	}
 	return updated, err
 }
@@ -803,13 +809,20 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 		}
 		return nil, errRefresh
 	}
-	if updated == nil {
+	// Check the linked source before saving even a grant-only rotation.
+	if updated == nil && !isCodexRefreshSource(baseline) {
 		updated = refreshInput
 	}
-	if validate != nil {
+	if validate != nil && updated != nil {
 		if errValidate := validate(updated); errValidate != nil {
+			if isCodexRefreshSource(baseline) && baseline.CodexRefreshGrant() != "" {
+				m.recordCodexRefreshFailure(ctx, baseline, &codex.RefreshOutcomeUnknownError{Stage: "identity"})
+			}
 			return nil, errValidate
 		}
+	}
+	if errResult := m.checkCodexRefreshResult(ctx, baseline, updated); errResult != nil {
+		return nil, errResult
 	}
 	carryRuntimeProxy(refreshInput, updated)
 	if updated.Runtime == nil {

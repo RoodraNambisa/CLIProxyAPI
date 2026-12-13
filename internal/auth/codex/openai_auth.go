@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
@@ -108,14 +107,14 @@ func (o *CodexAuth) ExchangeCodeForTokens(ctx context.Context, code string, pkce
 // a caller-provided redirect URI. This supports alternate auth flows such as device
 // login while preserving the existing token parsing and storage behavior.
 func (o *CodexAuth) ExchangeCodeForTokensWithRedirect(ctx context.Context, code, redirectURI string, pkceCodes *PKCECodes) (*CodexAuthBundle, error) {
-	if pkceCodes == nil {
-		return nil, fmt.Errorf("PKCE codes are required for token exchange")
+	if pkceCodes == nil || strings.TrimSpace(pkceCodes.CodeVerifier) == "" || strings.TrimSpace(code) == "" {
+		return nil, errors.New("authorization code and PKCE verifier are required for token exchange")
 	}
 	if strings.TrimSpace(redirectURI) == "" {
 		return nil, fmt.Errorf("redirect URI is required for token exchange")
 	}
 
-	if o.invalidProxy {
+	if o == nil || o.httpClient == nil || o.invalidProxy {
 		return nil, errors.New("invalid Codex OAuth proxy configuration")
 	}
 
@@ -137,66 +136,43 @@ func (o *CodexAuth) ExchangeCodeForTokensWithRedirect(ctx context.Context, code,
 	req.Header.Set("Accept", "application/json")
 	o.applySoftwareIdentityHeaders(req)
 
-	resp, err := o.httpClient.Do(req)
+	// Never forward the single-use code to a redirect destination or include
+	// response bodies, redirect URLs or transport diagnostics in login errors.
+	req.GetBody = nil
+	client := *o.httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("token exchange request failed: %w", err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("token exchange request failed")
 	}
 	defer func() {
-		_ = resp.Body.Close()
+		if errClose := resp.Body.Close(); errClose != nil {
+			log.Debug("failed to close Codex login response")
+		}
 	}()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read token response: %w", err)
-	}
-	// log.Debugf("Token response: %s", string(body))
-
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("token exchange failed with status %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("token exchange failed with status %d", resp.StatusCode)
 	}
-
-	// Parse token response
-	var tokenResp struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		IDToken      string `json:"id_token"`
-		TokenType    string `json:"token_type"`
-		ExpiresIn    int    `json:"expires_in"`
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRefreshResponseBytes+1))
+	if err != nil || len(body) > maxRefreshResponseBytes {
+		return nil, errors.New("failed to read token response")
 	}
-
-	if err = json.Unmarshal(body, &tokenResp); err != nil {
-		return nil, fmt.Errorf("failed to parse token response: %w", err)
+	now := time.Now().UTC()
+	tokens, valid := decodeOAuthTokenResponse(body, now)
+	if !valid {
+		return nil, errors.New("invalid token exchange response")
 	}
-
-	// Extract account ID from ID token
-	claims, err := ParseJWTToken(tokenResp.IDToken)
-	if err != nil {
-		log.Warnf("Failed to parse ID token: %v", err)
+	idExpiry, valid := oauthJWTExpiry(tokens.IDToken)
+	if !valid || !idExpiry.IsZero() && !idExpiry.After(now) {
+		return nil, errors.New("invalid token exchange response")
 	}
-
-	accountID := ""
-	email := ""
-	if claims != nil {
-		accountID = claims.GetAccountID()
-		email = claims.GetUserEmail()
+	if expiry, errParse := time.Parse(time.RFC3339, tokens.Expire); errParse != nil || !expiry.After(now) {
+		return nil, errors.New("invalid token exchange response")
 	}
-
-	// Create token data
-	tokenData := CodexTokenData{
-		IDToken:      tokenResp.IDToken,
-		AccessToken:  tokenResp.AccessToken,
-		RefreshToken: tokenResp.RefreshToken,
-		AccountID:    accountID,
-		Email:        email,
-		Expire:       time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
-	}
-
-	// Create auth bundle
-	bundle := &CodexAuthBundle{
-		TokenData:   tokenData,
-		LastRefresh: time.Now().Format(time.RFC3339),
-	}
-
+	bundle := &CodexAuthBundle{TokenData: *tokens, LastRefresh: tokens.LastRefresh}
 	return bundle, nil
 }
 
@@ -249,36 +225,12 @@ func (o *CodexAuth) exchangeRefreshGrant(ctx context.Context, grant string) (*Co
 		return nil, &RefreshOutcomeUnknownError{Stage: "response-status"}
 	}
 
-	var response struct {
-		AccessToken  string          `json:"access_token"`
-		RefreshToken string          `json:"refresh_token"`
-		IDToken      string          `json:"id_token"`
-		ExpiresIn    int64           `json:"expires_in"`
-		Error        json.RawMessage `json:"error"`
-	}
-	if !utf8.Valid(body) || json.Unmarshal(body, &response) != nil || len(response.Error) != 0 ||
-		!validRefreshTokenField(response.AccessToken) || !validRefreshTokenField(response.RefreshToken) ||
-		response.ExpiresIn <= 0 || response.ExpiresIn > int64((1<<63-1)/time.Second) {
+	result, valid := decodeOAuthTokenResponse(body, time.Now().UTC())
+	if !valid || result.RefreshToken == "" {
 		return nil, &RefreshOutcomeUnknownError{Stage: "response-decode"}
 	}
-	now := time.Now().UTC()
-	expiry := now.Add(time.Duration(response.ExpiresIn) * time.Second)
-	if access, errParse := ParseJWTToken(response.AccessToken); errParse == nil && access.Exp > 0 {
-		if tokenExpiry := time.Unix(int64(access.Exp), 0).UTC(); tokenExpiry.Before(expiry) {
-			expiry = tokenExpiry
-		}
-	}
-	result := &CodexTokenData{
-		AccessToken:  response.AccessToken,
-		RefreshToken: response.RefreshToken,
-		IDToken:      response.IDToken,
-		Expire:       expiry.Format(time.RFC3339),
-		LastRefresh:  now.Format(time.RFC3339),
-	}
-	if claims, errParseJWT := ParseJWTToken(response.IDToken); errParseJWT == nil {
-		result.AccountID = claims.GetAccountID()
-		result.Email = claims.GetUserEmail()
-	}
+	// Seal a complete rotation even when the access deadline has passed.
+	// Receipt validation prohibits adoption until a usable successor exists.
 	return result, nil
 }
 

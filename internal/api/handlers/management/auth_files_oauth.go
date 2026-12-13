@@ -2,8 +2,6 @@ package management
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 	"strings"
@@ -234,26 +232,24 @@ func (h *Handler) startCodexOAuth(c *gin.Context, target *codexRecoveryTarget, p
 			return
 		}
 
-		// Extract additional info for filename generation
-		claims, _ := codex.ParseJWTToken(bundle.TokenData.IDToken)
-		planType := ""
-		hashAccountID := ""
-		if claims != nil {
-			planType = strings.TrimSpace(claims.CodexAuthInfo.ChatgptPlanType)
-			if accountID := claims.GetAccountID(); accountID != "" {
-				digest := sha256.Sum256([]byte(accountID))
-				hashAccountID = hex.EncodeToString(digest[:])[:8]
-			}
-		}
-
-		// Create token storage and persist
+		// Also validate injected exchanges before entering the save phase.
+		now := time.Now().UTC()
 		tokenStorage := openaiAuth.CreateTokenStorage(bundle)
-		fileName := codex.CredentialFileName(tokenStorage.Email, planType, hashAccountID, true)
+		expiry, valid := codex.LoginExpiry(tokenStorage.AccessToken, tokenStorage.RefreshToken, tokenStorage.IDToken, tokenStorage.Expire, now)
+		if !valid {
+			SetOAuthSessionError(state, "Invalid authorization token response")
+			return
+		}
+		tokenStorage.Expire = expiry.Format(time.RFC3339Nano)
+		tokenStorage.LastRefresh = now.Format(time.RFC3339)
+
+		fileName, _ := tokenStorage.LoginFileName()
 		record := &coreauth.Auth{
-			ID:       fileName,
-			Provider: "codex",
-			FileName: fileName,
-			Storage:  tokenStorage,
+			ID:              fileName,
+			Provider:        "codex",
+			FileName:        fileName,
+			Storage:         tokenStorage,
+			LastRefreshedAt: now.Truncate(time.Second),
 			Metadata: map[string]any{
 				"type": "codex", "email": tokenStorage.Email, "account_id": tokenStorage.AccountID,
 				"access_token": tokenStorage.AccessToken, "refresh_token": tokenStorage.RefreshToken,

@@ -134,7 +134,13 @@ func (m *Manager) refreshOAuthIfCurrent(ctx context.Context, expected *Auth, con
 			return nil, m.reportProxyFailure(refreshCtx, input, err)
 		}
 	}
-	if release() || updated == nil || authAccessToken(updated) == "" || updated.Provider != baseline.Provider || updated.ID != baseline.ID {
+	if release() {
+		return nil, ErrVerificationConflict
+	}
+	if errResult := m.checkCodexRefreshResult(ctx, baseline, updated); errResult != nil {
+		return nil, errResult
+	}
+	if updated == nil || authAccessToken(updated) == "" || updated.Provider != baseline.Provider || updated.ID != baseline.ID {
 		return nil, ErrVerificationConflict
 	}
 	if authAccessToken(updated) == authAccessToken(baseline) && reflect.DeepEqual(updated.Metadata, baseline.Metadata) {

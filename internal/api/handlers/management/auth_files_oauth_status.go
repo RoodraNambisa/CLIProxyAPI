@@ -57,7 +57,7 @@ func (h *Handler) GetAuthStatus(c *gin.Context) {
 	}
 
 	session, ok := oauthSessions.Get(state)
-	if isCodexRecoveryState(state) || ok && session.recovery != nil {
+	if isCodexRecoveryState(state) || ok && (session.recovery != nil || session.Provider == "codex") {
 		switch {
 		case !ok:
 			c.JSON(http.StatusOK, errCodexRecoveryExpired.response())

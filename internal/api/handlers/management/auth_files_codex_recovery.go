@@ -275,11 +275,14 @@ func (h *Handler) saveCodexRecovery(ctx context.Context, state string, target *c
 // can create a new record, but it cannot replace one that another login,
 // watcher or refresh has installed while the browser was open.
 func (h *Handler) createCodexLogin(ctx context.Context, manager *coreauth.Manager, revision uint64, dir string, record *coreauth.Auth) *codexRecoveryFailure {
-	if record == nil || record.ID == "" || record.FileName != record.ID || filepath.Base(record.ID) != record.ID ||
-		strings.ContainsAny(record.ID, "\\\r\n\x00") || !coreauth.IsCodexOAuthCredential(record) {
+	validTarget := func() bool {
+		return record != nil && record.ID != "" && record.FileName == record.ID && filepath.Base(record.ID) == record.ID &&
+			!strings.ContainsAny(record.ID, "\\\r\n\x00") && coreauth.IsCodexOAuthCredential(record)
+	}
+	if !validTarget() {
 		return errCodexRecoverySave
 	}
-	if err := h.prepareTokenRecord(ctx, record); err != nil {
+	if err := h.prepareTokenRecord(ctx, record); err != nil || !validTarget() || !validCodexLoginRecord(record) {
 		return errCodexRecoverySave
 	}
 	locked, unlock, err := manager.LockAuthMutation(ctx, record)
