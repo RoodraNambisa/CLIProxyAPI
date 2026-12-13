@@ -6,6 +6,10 @@
 
 | 问题 | 控制台 | 接口 |
 | --- | --- | --- |
+| 哪些凭证能接到下一次请求 | 路由编排 → 选择模型和请求条件 → 查看候选 | [路由预览与凭证调整](routing-preview_CN.md) |
+| Codex 续期为什么受阻 | 凭证列表 → 展开 Codex OAuth 续期记录 | [刷新与恢复](codex-refresh_CN.md) |
+| 如何为原凭证重新登录 | 凭证列表 → 重新授权 → 核对保存与验证结果 | [Codex 凭证恢复](codex-recovery_CN.md) |
+| 如何单独修改全局选择策略 | 路由编排 → 全局选择策略，或由客户端按字段修改 | [按字段管理配置](config-fields_CN.md) |
 | 下次对话会以哪个档位发出 | 搜索「服务档位」查看全局与优先级规则，进入凭证编辑器预览已保存配置 | [POST /routing/service-tier-preview](service-tier_CN.md) |
 | 某个客户端或凭证为什么在等待 | 搜索「并发上限」，或在凭证详情展开实时数字 | [GET /admission/options 和批量快照](management-limits_CN.md) |
 | 实例当前处理多少逻辑请求 | 使用统计 → 实时流量 | `GET /usage/traffic?basis=admitted&mode=rolling&window_minutes=1` |
@@ -29,6 +33,7 @@
 ### 接入脚本或智能体
 
 - 查看状态可单独导入[只读查询定义](management-inspection.openapi.yaml)。其中三个 POST 只查询数据。
+- [路由接口定义](routing-preview.openapi.yaml)包含只读诊断、会话绑定查询和凭证写入。只查询时可仅启用 GET 和 `POST /routing/diagnostics`。
 - [任务定义](management-tasks.openapi.yaml)还包含发起操作和取消操作。历史清理会修改已存记录。调用方应区分查询与启动任务的权限。
 - 按 HTTP 状态与 `code` 分支。新版错误保留 `error`，使用 `message` 展示原因。`retryable` 表示请求是否适合稍后再试。任务已经受理时，继续查询已有 ID，避免重复提交。
 - `task_summary.terminal` 为 `true` 时停止轮询。`completed_with_errors` 需要再看失败项。`progress.total` 为 `null` 时只展示已处理数量。
