@@ -57,6 +57,7 @@ func NewSentinelOnlyServer(cfg *config.Config, path, password string) (*Server, 
 	mgmt.GET("/sentinel-solver", handler.GetSentinelSolver)
 	mgmt.PATCH("/sentinel-solver", handler.PatchSentinelSolver)
 	mgmt.POST("/sentinel-solver/test-node", handler.TestSentinelNode)
+	mgmt.GET("/server/server-id", handler.GetServerID)
 	mgmt.GET("/config", handler.GetConfig)
 	mgmt.PATCH("/config", handler.ConfigField)
 	mgmt.GET("/config/*path", handler.ConfigField)

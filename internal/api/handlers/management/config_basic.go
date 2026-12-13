@@ -32,6 +32,7 @@ type safeRemoteManagementConfig struct {
 type configResponse struct {
 	ConfigFieldsSupported                     bool   `json:"config-fields-supported"`
 	MultiDocumentSupported                    bool   `json:"yaml-multi-document-supported"`
+	ServerIDSupported                         bool   `json:"server-id-supported"`
 	ModelCatalogManagementSupported           bool   `json:"model-catalog-management-supported"`
 	CodexWorkModesSupported                   bool   `json:"codex-work-modes-supported"`
 	PayloadReplaceSupported                   bool   `json:"payload-replace-supported"`
@@ -97,6 +98,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	c.JSON(200, &configResponse{
 		ConfigFieldsSupported:           true,
 		MultiDocumentSupported:          true,
+		ServerIDSupported:               true,
 		ModelCatalogManagementSupported: true, CodexWorkModesSupported: true,
 		PayloadReplaceSupported:                   true,
 		CodexCompatCompactionSupported:            true,

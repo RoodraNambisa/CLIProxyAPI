@@ -72,6 +72,8 @@ const managementResponseFieldsKey = "management_response_fields"
 
 // Handler aggregates config reference, persistence path and helpers.
 type Handler struct {
+	serverIdentityOnce      sync.Once
+	serverIdentity          serverIdentity
 	sentinelSolver          *sentinelservice.Service
 	sentinelOnly            bool
 	cfg                     *config.Config
@@ -708,7 +710,7 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 		if localClient {
 			if lp := localPassword; lp != "" {
 				if subtle.ConstantTimeCompare([]byte(provided), []byte(lp)) == 1 {
-					c.Next()
+					h.serveAuthenticatedManagement(c)
 					return
 				}
 			}
@@ -723,7 +725,7 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 				}
 				h.attemptsMu.Unlock()
 			}
-			c.Next()
+			h.serveAuthenticatedManagement(c)
 			return
 		}
 
@@ -744,7 +746,7 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 			h.attemptsMu.Unlock()
 		}
 
-		c.Next()
+		h.serveAuthenticatedManagement(c)
 	}
 }
 

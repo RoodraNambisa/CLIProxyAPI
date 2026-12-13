@@ -102,6 +102,7 @@ func (s *Server) registerManagementRoutes() {
 	mgmt := s.engine.Group(apiPrefix)
 	mgmt.Use(s.activeManagementPrefixMiddleware(prefix), s.managementAvailabilityMiddleware(), s.mgmt.Middleware(), s.startupManagementMiddleware(), s.mgmt.ConfigMutationMiddleware())
 	{
+		mgmt.GET("/server/server-id", s.mgmt.GetServerID)
 		mgmt.GET("/startup/status", s.getStartupStatus)
 		mgmt.GET("/usage", s.mgmt.GetUsageStatistics)
 		mgmt.DELETE("/usage", s.mgmt.ClearUsageStatistics)
@@ -513,6 +514,7 @@ func startupManagementPathAvailable(path string) bool {
 	}
 	for _, suffix := range []string{
 		"/startup/status",
+		"/server/server-id",
 		"/proxy-ip",
 		"/proxy-ip/status",
 		"/proxy-ip/credentials",
