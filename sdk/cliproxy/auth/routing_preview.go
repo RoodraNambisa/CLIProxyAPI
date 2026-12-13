@@ -70,6 +70,7 @@ type RoutingKeyOption struct {
 }
 
 type RoutingLayer struct {
+	TierApplicable    int                   `json:"tier_applicable"`
 	TierCounts        map[string]int        `json:"tier_counts,omitempty"`
 	TierExceptions    int                   `json:"tier_exceptions,omitempty"`
 	Priority          int                   `json:"priority"`

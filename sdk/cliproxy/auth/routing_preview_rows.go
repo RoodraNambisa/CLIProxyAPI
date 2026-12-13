@@ -269,7 +269,9 @@ func (p *previewScope) loadRows(changes map[string]RoutingChange) error {
 					layer.TierCounts = make(map[string]int, 2)
 				}
 				tier := r.Tier
-				if tier == "" {
+				if r.TierSource == "pool" {
+					tier = "pool"
+				} else if tier == "" {
 					tier = "payload"
 				}
 				layer.TierCounts[tier]++
@@ -305,7 +307,8 @@ func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *s
 	if model != "" {
 		selected = p.manager.selectionModelKeyForAuth(a, model)
 	}
-	if isCodexProvider(a, "") || a.Attributes["config_kind"] == "openai" {
+	if isCodexProvider(a, "") || a.Attributes["config_kind"] == "openai" || a.Attributes["compat_name"] != "" || a.Provider == "openai-compatibility" {
+		l.TierApplicable++
 		upstream := selected
 		if alias := p.manager.lookupAPIKeyUpstreamModel(a.ID, selected); alias != "" {
 			upstream = canonicalModelKey(alias)

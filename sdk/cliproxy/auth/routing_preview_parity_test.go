@@ -597,3 +597,33 @@ func TestRoutingPreviewDuringPublication(t *testing.T) {
 	end2()
 	previewTestView(t, m, RoutingPreviewQuery{}, time.Now())
 }
+
+func TestRoutingPreviewPooledTiersStayDistinctFromPayload(t *testing.T) {
+	const alias = "pool-preview-tier"
+	models := []config.OpenAICompatibilityModel{{Name: "model-a", Alias: alias}, {Name: "model-b", Alias: alias}}
+	m := newOpenAICompatPoolTestManager(t, alias, models, nil)
+	defer m.TrafficController().Close()
+	cfg := &config.Config{OpenAICompatibility: []config.OpenAICompatibility{{
+		Name: "pool", Models: models, APIManagement: config.APIManagement{CredentialID: "channel"},
+		ServiceTierSettings: config.ServiceTierSettings{ServiceTierModels: map[string]string{"model-a": "force-fast", "model-b": "force-standard"}},
+	}}}
+	cfg.IndexAPICredentials()
+	m.SetConfig(cfg)
+	a, _ := m.GetByID("pool-auth-" + t.Name())
+	a.Attributes["config_id"] = "channel"
+	if _, err := m.Update(WithSkipPersist(t.Context()), a); err != nil {
+		t.Fatal(err)
+	}
+	m.RefreshSchedulerEntry(a.ID)
+	other := previewCredential("other-provider", -1)
+	other.Provider = "claude"
+	registerPreviewAuth(t, m, other, alias)
+	v := previewTestView(t, m, RoutingPreviewQuery{Model: alias}, time.Now())
+	if len(v.Priorities) != 2 || v.Priorities[1].TierApplicable != 0 {
+		t.Fatalf("unrelated provider has service tier: %+v", v.Priorities)
+	}
+	first := v.Priorities[0]
+	if first.TierApplicable != 1 || first.Rows[0].TierSource != "pool" || first.TierCounts["pool"] != 1 || first.TierCounts["payload"] != 0 {
+		t.Fatalf("layer %+v, row %+v", first, first.Rows[0])
+	}
+}
