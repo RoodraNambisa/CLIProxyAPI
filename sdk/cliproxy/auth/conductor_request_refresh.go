@@ -247,11 +247,25 @@ func (m *Manager) beginRequestRefreshFlight() (func(), error) {
 	return m.refreshFlightWG.Done, nil
 }
 
-func refreshExecutorCredential(ctx context.Context, executor ProviderExecutor, auth *Auth) (*Auth, error) {
+func refreshExecutorCredential(ctx context.Context, executor ProviderExecutor, auth, baseline *Auth) (*Auth, error) {
+	var updated *Auth
+	var err error
 	if durable, ok := executor.(DurableRefreshExecutor); ok {
-		return durable.RefreshToCompletion(ctx, auth)
+		updated, err = durable.RefreshToCompletion(ctx, auth)
+	} else {
+		updated, err = executor.Refresh(ctx, auth)
 	}
-	return executor.Refresh(ctx, auth)
+	if isCodexRefreshSource(baseline) && baseline.CodexRefreshGrant() != "" {
+		// An executor may mutate its input even if it returns no result or
+		// fails. Never run the generic in-place success fallback for Codex.
+		if err != nil {
+			return nil, err
+		}
+		if errRotation := validateCodexRotation(baseline, updated); errRotation != nil {
+			return nil, errRotation
+		}
+	}
+	return updated, err
 }
 
 func (m *Manager) refreshProviderForRequest(ctx context.Context, id, failedAccessToken, provider string, expected *Auth) (*Auth, error) {
@@ -677,6 +691,10 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 			return current, nil
 		}
 	}
+	if auth.codexRefreshBlocked() {
+		m.mu.Unlock()
+		return nil, ErrOperatorCredentialDisabled
+	}
 	if provider == "chatgpt-web" && expected != nil {
 		if sharedFailure, ok := lock.failure(provider, expected); ok {
 			m.mu.Unlock()
@@ -685,6 +703,7 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 	}
 	baseline := auth.Clone()
 	refreshInput := auth.Clone()
+	ctx = m.codexRefreshContextLocked(ctx, auth)
 	refreshCtx, releaseRefresh, active := m.beginRefreshExecutionLocked(
 		ctx,
 		auth,
@@ -708,7 +727,7 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 			return nil, errProxy
 		}
 		refreshInput = resolvedRefreshInput
-		updated, errRefresh = refreshExecutorCredential(refreshCtx, exec, refreshInput)
+		updated, errRefresh = refreshExecutorCredential(refreshCtx, exec, refreshInput, baseline)
 	}
 	if errRefresh == nil && provider == "chatgpt-web" {
 		if requestUnauthorized {
@@ -725,6 +744,7 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 		}
 	}
 	if errRefresh != nil {
+		m.recordCodexRefreshFailure(ctx, baseline, errRefresh)
 		errRefresh = m.reportProxyFailure(refreshCtx, refreshInput, errRefresh)
 	}
 	retiredDuringRefresh := releaseRefresh()
@@ -806,6 +826,7 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 
 	saved, errUpdate := m.applyRefreshedAuthDurably(ctx, provider, auth, baseline, updated, time.Time{})
 	if errUpdate != nil {
+		m.recordCodexRefreshFailure(ctx, baseline, errCodexRefreshPersistence)
 		return nil, errUpdate
 	}
 	if saved == nil {

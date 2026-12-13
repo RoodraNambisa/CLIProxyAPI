@@ -224,6 +224,8 @@ type Auth struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	// InferenceVerifiedAt records a completed operator probe for this installation.
 	InferenceVerifiedAt time.Time `json:"-"`
+	// codexRenewal is immutable runtime evidence, never credential metadata.
+	codexRenewal *codexRenewalEvidence
 	// LastRefreshedAt records the last successful refresh time in UTC.
 	LastRefreshedAt time.Time `json:"last_refreshed_at"`
 	// NextRefreshAfter is the earliest time a refresh should retrigger.
@@ -540,6 +542,10 @@ func (a *Auth) CloneWithoutRuntimeInstance() *Auth {
 	clone.chatGPTWebCredentialGeneration = ""
 	clone.requestRefreshFamilyID = ""
 	clone.codexQuotaObservation = nil
+	clone.codexRenewal = nil
+	if strings.EqualFold(clone.Provider, "codex") {
+		clone.InferenceVerifiedAt = time.Time{}
+	}
 	return clone
 }
 

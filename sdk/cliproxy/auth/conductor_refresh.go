@@ -292,7 +292,7 @@ func lookupMetadataTime(meta map[string]any, keys ...string) (time.Time, bool) {
 func (m *Manager) markRefreshPending(id string, now time.Time) (authRefreshJob, bool) {
 	m.mu.Lock()
 	auth, ok := m.auths[id]
-	if !ok || auth == nil || auth.Disabled || m.authSelectionBlockedLocked(id) {
+	if !ok || auth == nil || auth.Disabled || auth.codexRefreshBlocked() || m.authSelectionBlockedLocked(id) {
 		m.mu.Unlock()
 		return authRefreshJob{}, false
 	}
@@ -419,7 +419,7 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 	if expected != nil && auth != expected {
 		clearedPending = clearRefreshPendingMarker(auth, pendingUntil)
 		auth = nil
-	} else if auth != nil && (auth.Disabled || auth.Status == StatusDisabled || m.authExecutionBlockedLocked(ctx, auth)) {
+	} else if auth != nil && (auth.Disabled || auth.Status == StatusDisabled || auth.codexRefreshBlocked() || m.authExecutionBlockedLocked(ctx, auth)) {
 		if expected != nil && auth == expected {
 			clearedPending = clearRefreshPendingMarker(auth, pendingUntil)
 		}
@@ -434,6 +434,7 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 			refreshBaseline = auth.Clone()
 			refreshInput = auth.Clone()
 			var active bool
+			ctx = m.codexRefreshContextLocked(ctx, auth)
 			refreshCtx, releaseRefresh, active = m.beginRefreshExecutionLocked(
 				ctx,
 				auth,
@@ -481,7 +482,8 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 		return
 	}
 	refreshInput = resolvedRefreshInput
-	updated, err := refreshExecutorCredential(refreshCtx, exec, refreshInput)
+	updated, err := refreshExecutorCredential(refreshCtx, exec, refreshInput, refreshBaseline)
+	refreshErr := err
 	if err != nil {
 		err = m.reportProxyFailure(refreshCtx, refreshInput, err)
 	}
@@ -489,6 +491,12 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 	if retiredDuringRefresh || runtimeAuthInstanceRetiredContext(refreshCtx) {
 		m.clearRefreshPendingJob(authRefreshJob{authID: id, expected: auth, pendingUntil: pendingUntil})
 		log.Debugf("discarded stale refresh for %s, %s", auth.Provider, auth.ID)
+		return
+	}
+	if refreshErr != nil && IsCodexOAuthCredential(refreshBaseline) {
+		if !m.recordCodexRefreshFailure(ctx, refreshBaseline, refreshErr) {
+			m.clearRefreshPendingJob(authRefreshJob{authID: id, expected: auth, pendingUntil: pendingUntil})
+		}
 		return
 	}
 	if err != nil && errors.Is(err, context.Canceled) {
@@ -555,6 +563,11 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 		m.refreshApplyObserved(auth.ID)
 	}
 	if _, errUpdate := m.applyRefreshedAuthDurably(ctx, auth.Provider, auth, refreshBaseline, updated, pendingUntil); errUpdate != nil {
-		logEntryWithRequestID(ctx).WithField("auth_id", updated.ID).Warnf("failed to persist refreshed auth state: %v", errUpdate)
+		if IsCodexOAuthCredential(refreshBaseline) {
+			m.recordCodexRefreshFailure(ctx, refreshBaseline, errCodexRefreshPersistence)
+			logEntryWithRequestID(ctx).WithField("auth_id", updated.ID).Warn("failed to persist refreshed Codex credential")
+		} else {
+			logEntryWithRequestID(ctx).WithField("auth_id", updated.ID).Warnf("failed to persist refreshed auth state: %v", errUpdate)
+		}
 	}
 }

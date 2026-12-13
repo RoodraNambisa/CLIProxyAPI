@@ -30,68 +30,130 @@ func checkOperatorCredential(a *Auth) error {
 // checks and executor lifetime as regular traffic. Token renewal alone does
 // not prove that inference is available.
 func (m *Manager) ForceRefreshOAuth(ctx context.Context, expected *Auth) error {
-	if err := checkOperatorCredential(expected); err != nil {
-		return err
+	_, err := m.RefreshOAuthIfCurrent(ctx, expected)
+	return err
+}
+
+// RefreshOAuthIfCurrent returns the installed result of one synchronized
+// refresh. Follow-up work must not resolve a replacement by ID alone.
+func (m *Manager) RefreshOAuthIfCurrent(ctx context.Context, expected *Auth) (*Auth, error) {
+	return m.refreshOAuthIfCurrent(ctx, expected, false)
+}
+
+// RefreshCodexConversionSource is restricted to explicitly selected,
+// generation-bound Codex files, including retained OAuth material during
+// conversion back from Agent Identity. It does not enable the credential.
+func (m *Manager) RefreshCodexConversionSource(ctx context.Context, expected *Auth) (*Auth, error) {
+	return m.refreshOAuthIfCurrent(ctx, expected, true)
+}
+
+func checkRefreshSource(a *Auth, conversion bool) error {
+	if conversion {
+		if !isCodexRefreshSource(a) || authSourceHash(a) == "" || !a.LifecycleSelectable() || a.RuntimeInstanceRetired() {
+			return ErrVerificationConflict
+		}
+	} else {
+		if err := checkOperatorCredential(a); err != nil {
+			return err
+		}
+		if strings.EqualFold(a.Provider, "codex") && !IsCodexOAuthCredential(a) ||
+			!a.LifecycleRefreshable() && !a.codexReceiptPending() ||
+			strings.EqualFold(a.Provider, "chatgpt-web") || IsRetiredGeminiCLIAuth(a) {
+			return ErrOAuthRefreshUnsupported
+		}
 	}
-	if !authHasRefreshCredential(expected) || isAPIKeyAuth(expected) || authIsRuntimeOnly(expected) || !expected.LifecycleRefreshable() || strings.EqualFold(expected.Provider, "chatgpt-web") || IsRetiredGeminiCLIAuth(expected) {
+	if !authHasRefreshCredential(a) || isAPIKeyAuth(a) || authIsRuntimeOnly(a) {
 		return ErrOAuthRefreshUnsupported
+	}
+	return nil
+}
+
+func (m *Manager) refreshOAuthIfCurrent(ctx context.Context, expected *Auth, conversion bool) (*Auth, error) {
+	if err := checkRefreshSource(expected, conversion); err != nil {
+		return nil, err
 	}
 	ctx, unlock, err := m.lockCredentialRefreshesContext(ctx, authRequestRefreshLockIDs(expected, expected.ID))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer unlock()
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return nil, ctx.Err()
 	}
 	m.mu.Lock()
 	current := m.auths[expected.ID]
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) || m.authExecutionBlockedLocked(ctx, current) {
 		m.mu.Unlock()
-		return ErrVerificationConflict
+		return nil, ErrVerificationConflict
 	}
-	if err := checkOperatorCredential(current); err != nil {
+	if err := checkRefreshSource(current, conversion); err != nil {
 		m.mu.Unlock()
-		return err
+		return nil, err
+	}
+	if isCodexRefreshSource(expected) && (!requestPreparationMatchesCurrent(current, expected) ||
+		current.CodexRefreshGrant() != expected.CodexRefreshGrant() || authAccessToken(current) != authAccessToken(expected) ||
+		!sameCodexIdentityFields(current, expected)) {
+		m.mu.Unlock()
+		return nil, ErrVerificationConflict
+	}
+	receiptOnly := current.codexReceiptPending()
+	if current.codexRefreshBlocked() && !receiptOnly {
+		m.mu.Unlock()
+		return nil, ErrOperatorCredentialDisabled
 	}
 	executor := m.executors[executorKeyFromAuth(current)]
 	if executor == nil {
 		m.mu.Unlock()
-		return ErrOAuthRefreshUnsupported
+		return nil, ErrOAuthRefreshUnsupported
 	}
 	current.bindExecutorOwner(executor)
 	baseline := current.Clone()
+	ctx = m.codexRefreshContextLocked(ctx, current)
 	refreshCtx, release, active := m.beginRefreshExecutionLocked(ctx, current)
 	m.mu.Unlock()
 	if !active {
-		return ErrVerificationConflict
+		return nil, ErrVerificationConflict
 	}
 	defer release()
-	input, err := m.ResolveProxyAuth(refreshCtx, baseline.Clone())
-	if err != nil {
-		return err
-	}
-	updated, err := refreshExecutorCredential(refreshCtx, executor, input)
-	if err != nil {
-		return m.reportProxyFailure(refreshCtx, input, err)
+	var updated *Auth
+	if receiptOnly {
+		// Never delegate a blocked grant to an executor, even a custom one.
+		updated, err = readPendingCodexRefresh(refreshCtx, baseline)
+		if err != nil {
+			m.recordCodexRefreshFailure(ctx, baseline, err)
+			return nil, err
+		}
+	} else {
+		input, errProxy := m.ResolveProxyAuth(refreshCtx, baseline.Clone())
+		if errProxy != nil {
+			return nil, errProxy
+		}
+		updated, err = refreshExecutorCredential(refreshCtx, executor, input, baseline)
+		if err != nil {
+			m.recordCodexRefreshFailure(ctx, baseline, err)
+			return nil, m.reportProxyFailure(refreshCtx, input, err)
+		}
 	}
 	if release() || updated == nil || authAccessToken(updated) == "" || updated.Provider != baseline.Provider || updated.ID != baseline.ID {
-		return ErrVerificationConflict
+		return nil, ErrVerificationConflict
 	}
 	if authAccessToken(updated) == authAccessToken(baseline) && reflect.DeepEqual(updated.Metadata, baseline.Metadata) {
-		return ErrOAuthRefreshUnsupported
+		return nil, ErrOAuthRefreshUnsupported
 	}
 	// Finish persisting rotated refresh tokens even if the HTTP caller disconnects.
 	commitCtx := context.WithValue(context.WithoutCancel(ctx), operatorRefreshTimeKey{}, time.Now())
 	updated.ProxyURL = baseline.ProxyURL
-	_, applied, err := m.UpdateRefreshedIfCurrent(commitCtx, baseline, updated)
+	installed, applied, err := m.UpdateRefreshedIfCurrent(commitCtx, baseline, updated)
 	if err != nil {
-		return err
+		if !receiptOnly {
+			m.recordCodexRefreshFailure(ctx, baseline, errCodexRefreshPersistence)
+		}
+		return nil, err
 	}
 	if !applied {
-		return ErrVerificationConflict
+		return nil, ErrVerificationConflict
 	}
-	return nil
+	return installed, nil
 }
 
 // ReserveVerificationAttempt applies the live credential window and concurrency
@@ -137,6 +199,7 @@ func (m *Manager) CompleteInferenceVerification(ctx context.Context, expected *A
 	m.mu.Lock()
 	a := m.auths[expected.ID]
 	if ctx.Err() != nil || !runtimeMetadataMutationMatchesCurrent(a, expected) || checkOperatorCredential(a) != nil || m.authSelectionBlockedLocked(expected.ID) ||
+		IsCodexOAuthCredential(expected) && !requestPreparationMatchesCurrent(a, expected) ||
 		!a.NextRetryAfter.Equal(expected.NextRetryAfter) || a.CooldownScope != expected.CooldownScope || a.Quota != expected.Quota || !reflect.DeepEqual(a.ModelStates[key], expected.ModelStates[key]) {
 		m.mu.Unlock()
 		return false, ErrVerificationConflict

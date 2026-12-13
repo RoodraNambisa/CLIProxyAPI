@@ -295,7 +295,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 
 	m.mu.Lock()
 	current := m.auths[id]
-	if !runtimeMetadataMutationMatchesCurrent(current, expected) {
+	if !runtimeMetadataMutationMatchesCurrent(current, expected) || !m.codexRefreshCurrentLocked(ctx, current, refreshBaseline) {
 		clearedPending := clearRefreshPendingMarker(current, pendingUntil)
 		m.mu.Unlock()
 		unlockPersist()
@@ -335,7 +335,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 
 	m.mu.Lock()
 	current = m.auths[id]
-	if !runtimeMetadataMutationMatchesCurrent(current, expected) {
+	if !runtimeMetadataMutationMatchesCurrent(current, expected) || !m.codexRefreshCurrentLocked(ctx, current, refreshBaseline) {
 		clearedPending := clearRefreshPendingMarker(current, pendingUntil)
 		m.mu.Unlock()
 		unlockPersist()
@@ -382,6 +382,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 		}
 	}
 	m.installAuthLocked(id, updatedClone)
+	confirmCodexRenewal(ctx, refreshBaseline, updatedClone)
 	if strings.EqualFold(strings.TrimSpace(updatedClone.Provider), "chatgpt-web") {
 		if lockValue, ok := m.requestRefreshLocks.Load(id); ok {
 			if requestLock, _ := lockValue.(*authRequestRefreshLock); requestLock != nil {

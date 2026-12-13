@@ -25,6 +25,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
+	sdkauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
@@ -2157,16 +2158,24 @@ func (e *CodexExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*
 	if auth == nil {
 		return nil, statusErr{code: 500, msg: "codex executor: auth is nil"}
 	}
-	var refreshToken string
-	if auth.Metadata != nil {
-		if v, ok := auth.Metadata["refresh_token"].(string); ok && v != "" {
-			refreshToken = v
-		}
+	if codexAuthUsesAPIKey(auth) {
+		return auth, nil
 	}
+	refreshToken := helps.CodexRefreshGrant(auth)
 	if refreshToken == "" {
 		return auth, nil
 	}
+	var dir string
+	if e.cfg != nil {
+		dir = e.cfg.AuthDir
+	}
+	journal, errJournal := sdkauth.CodexRefreshJournalFor(ctx, auth, dir)
+	if errJournal != nil {
+		return nil, errJournal
+	}
 	svc := codexauth.NewCodexAuthWithProxyURL(e.cfg, auth.EffectiveProxyURL())
+	defer svc.CloseIdleConnections()
+	svc.SetRefreshJournal(journal)
 	if codexEnforceSoftwareIdentity(e.cfg) {
 		if userAgent := codexCustomHeaderValue(auth, "User-Agent"); userAgent != "" {
 			svc.SetSoftwareIdentityUserAgent(userAgent)
@@ -2176,24 +2185,7 @@ func (e *CodexExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*
 	if err != nil {
 		return nil, err
 	}
-	if auth.Metadata == nil {
-		auth.Metadata = make(map[string]any)
-	}
-	auth.Metadata["id_token"] = td.IDToken
-	auth.Metadata["access_token"] = td.AccessToken
-	if td.RefreshToken != "" {
-		auth.Metadata["refresh_token"] = td.RefreshToken
-	}
-	if td.AccountID != "" {
-		auth.Metadata["account_id"] = td.AccountID
-	}
-	auth.Metadata["email"] = td.Email
-	// Use unified key in files
-	auth.Metadata["expired"] = td.Expire
-	auth.Metadata["type"] = "codex"
-	now := time.Now().Format(time.RFC3339)
-	auth.Metadata["last_refresh"] = now
-	return auth, nil
+	return helps.ApplyCodexRefresh(auth, td)
 }
 
 type codexIdentityConfuseState struct {

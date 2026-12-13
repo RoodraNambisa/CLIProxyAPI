@@ -86,7 +86,14 @@ func (m *Manager) LoadWithReport(ctx context.Context) (StoreLoadReport, error) {
 			continue
 		}
 		auth.EnsureIndex()
-		loadedAuth := auth.Clone()
+		// SDK stores can return a clone from a different manager. Reconcile
+		// Codex observations only with this manager's live instance below.
+		var loadedAuth *Auth
+		if strings.EqualFold(auth.Provider, "codex") {
+			loadedAuth = auth.CloneWithoutRuntimeInstance()
+		} else {
+			loadedAuth = auth.Clone()
+		}
 		normalizeModelStates(loadedAuth)
 		if errRules := prepareAuthSettings(loadedAuth); errRules != nil {
 			log.WithError(errRules).Warn("auth: skipping credential with invalid local settings")
@@ -173,6 +180,7 @@ func (m *Manager) LoadWithReport(ctx context.Context) (StoreLoadReport, error) {
 		replaced = make(map[string]*Auth)
 		for id, auth := range m.auths {
 			loadedAuth, ok := loaded[id]
+			carryCodexEvidence(auth, loadedAuth)
 			if (!ok || loadedAuth == nil) && auth != nil {
 				removed[id] = auth.Clone()
 			} else if auth != nil && loadedAuth.instanceID != auth.instanceID {

@@ -18,6 +18,11 @@ func (a *Auth) AccessTokenExpirationTime() (time.Time, bool) {
 	if expires, ok := parseJWTExpiration(authAccessToken(a)); ok {
 		return expires, true
 	}
+	if storage := codexStorageFallback(a, "access_token", "accessToken"); storage != nil {
+		if expiry, err := time.Parse(time.RFC3339, storage.Expire); err == nil {
+			return expiry, true
+		}
+	}
 	if expires, ok := expirationFromMap(a.Metadata); ok {
 		return expires, true
 	}

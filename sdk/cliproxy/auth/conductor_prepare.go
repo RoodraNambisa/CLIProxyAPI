@@ -175,8 +175,10 @@ func (m *Manager) prepareRequestAuthSynchronized(ctx context.Context, executor P
 }
 
 func (m *Manager) installPreparedRequestAuthDurably(ctx context.Context, expected, updated *Auth, refreshAware bool) (*Auth, error) {
-	if !refreshAware {
-		return m.installPreparedRequestAuth(ctx, expected, updated, false)
+	// Codex has its own grant journal. A local write failure must not apply
+	// the ChatGPT Web re-login policy to a still-usable Codex access token.
+	if !refreshAware || expected != nil && strings.EqualFold(expected.Provider, "codex") {
+		return m.installPreparedRequestAuth(ctx, expected, updated, refreshAware)
 	}
 	return m.commitChatGPTWebRefreshDurably(ctx, expected, updated, time.Time{}, func(commitCtx context.Context) (*Auth, error) {
 		return m.installPreparedRequestAuth(commitCtx, expected, updated, true)
@@ -220,7 +222,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 
 	m.mu.Lock()
 	current := m.auths[id]
-	if !preparedRequestAuthMatchesCurrent(current, expected, allowRuntimeMetadataChanges) {
+	if !preparedRequestAuthMatchesCurrent(current, expected, allowRuntimeMetadataChanges) || !m.codexRefreshCurrentLocked(ctx, current, expected) {
 		m.mu.Unlock()
 		return nil, runtimeAuthInstanceRetiredError()
 	}
@@ -283,7 +285,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 
 	m.mu.Lock()
 	current = m.auths[id]
-	if !preparedRequestAuthMatchesCurrent(current, expected, allowRuntimeMetadataChanges) {
+	if !preparedRequestAuthMatchesCurrent(current, expected, allowRuntimeMetadataChanges) || !m.codexRefreshCurrentLocked(ctx, current, expected) {
 		m.mu.Unlock()
 		return nil, runtimeAuthInstanceRetiredError()
 	}
@@ -315,6 +317,9 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	}
 	installedAuth := candidate.Clone()
 	m.installAuthLocked(id, installedAuth)
+	if _, completed := ctx.Value(operatorRefreshTimeKey{}).(time.Time); refreshAware && completed {
+		confirmCodexRenewal(ctx, current, installedAuth)
+	}
 	installed := installedAuth.Clone()
 	cleanupPending := m.authSelectionBlockedLocked(id)
 	m.mu.Unlock()
