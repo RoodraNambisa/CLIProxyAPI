@@ -1,12 +1,14 @@
 package logging
 
 import (
+	"bytes"
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementdiag"
-
 	log "github.com/sirupsen/logrus"
 )
 
@@ -80,6 +82,69 @@ func TestLogFormatterKeepsLocalPolicyOrigin(t *testing.T) {
 	for _, want := range []string{"stage=local_policy", "error_origin=local", "policy=disabled_image_generation_tool"} {
 		if !strings.Contains(string(formatted), want) {
 			t.Fatalf("formatted log missing %q", want)
+		}
+	}
+}
+
+type logFieldFixture int
+
+func (v logFieldFixture) Format(state fmt.State, verb rune) {
+	_, _ = fmt.Fprintf(state, "custom-%c-%d", verb, int(v))
+}
+
+func TestLogFormatterPreservesBufferAndCustomFields(t *testing.T) {
+	const consumed, prefix = "skip:", "keep:"
+	const want = prefix + `[2026-01-02 00:04:05] [ab12] [warn ] [log.go:17] example request_id="ab12" provider=<nil> auth_name="custom-v-1" model=[10 20] status=429 error=custom-v-2` + "\n"
+	backing := make([]byte, 0, len(consumed)+len(want))
+	buf := bytes.NewBuffer(append(backing, consumed+prefix...))
+	buf.Next(len(consumed))
+	// A field can reference the unused space of a caller-owned buffer.
+	field := append(buf.AvailableBuffer(), byte(10), byte(20))
+	entry := &log.Entry{
+		Time:  time.Date(2026, 1, 2, 0, 4, 5, 0, time.FixedZone("fixture", 5*3600+45*60)),
+		Level: log.WarnLevel, Caller: &runtime.Frame{File: "/fixture/log.go", Line: 17},
+		Message: "example\r\n", Buffer: buf,
+		Data: log.Fields{
+			"request_id": "ab12", "provider": nil, "auth_name": logFieldFixture(1),
+			"model": field, "status": 429, "upstream_request_id": "--------",
+			"error": logFieldFixture(2), "ignored": "hidden",
+		},
+	}
+	got, err := (&LogFormatter{}).Format(entry)
+	if err != nil || string(got) != want || buf.String() != want {
+		t.Fatalf("formatted=%q buffer=%q err=%v", got, buf.String(), err)
+	}
+	if buf.Cap() != cap(backing) {
+		t.Fatal("grew a caller buffer that held the exact output")
+	}
+}
+
+func TestLogFormatterLongLinesWithAndWithoutBuffer(t *testing.T) {
+	message := strings.Repeat("long line ", 8192)
+	name := strings.Repeat("quoted \"name\"\n", 256)
+	entry := &log.Entry{Level: log.InfoLevel, Message: message + "\r\n", Data: log.Fields{"auth_name": name}}
+	want := fmt.Sprintf("[0001-01-01 00:00:00] [--------] [info ] %s auth_name=%q\n", message, name)
+	for _, buf := range []*bytes.Buffer{nil, bytes.NewBuffer(make([]byte, 0, 8))} {
+		entry.Buffer = buf
+		got, err := (&LogFormatter{}).Format(entry)
+		if err != nil || string(got) != want || entry.Buffer != buf {
+			t.Fatalf("buffer=%T length=%d want=%d err=%v", buf, len(got), len(want), err)
+		}
+	}
+}
+
+func BenchmarkLogFormatterAccess(b *testing.B) {
+	formatter := &LogFormatter{}
+	entry := &log.Entry{
+		Time: time.Now(), Level: log.InfoLevel, Caller: &runtime.Frame{File: "/fixture/gin_logger.go", Line: 167},
+		Message: `200 |         123ms |       192.0.2.1 | POST    "/v1/responses"`, Buffer: &bytes.Buffer{},
+		Data: log.Fields{"request_id": "ab12cd34", "provider": "codex", "auth_name": "fixture.json", "auth_index": "fixture", "status": 200, "method": "POST", "path": "/v1/responses"},
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		entry.Buffer.Reset()
+		if _, err := formatter.Format(entry); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

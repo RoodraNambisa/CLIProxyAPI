@@ -2,8 +2,6 @@ package management
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 	"strings"
@@ -140,9 +138,14 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 }
 
 func (h *Handler) RequestCodexToken(c *gin.Context) {
+	h.startCodexOAuth(c, nil, "", nil)
+}
+
+func (h *Handler) startCodexOAuth(c *gin.Context, target *codexRecoveryTarget, proxyURL string, exchange codexOAuthExchange) {
+	c.Header("Cache-Control", "no-store")
 	cfg := h.oauthLoginConfig(c)
 	if cfg == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
+		writeOAuthFailure(c, http.StatusServiceUnavailable, "oauth_unavailable", "configuration unavailable", true)
 		return
 	}
 
@@ -152,7 +155,7 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 	pkceCodes, err := codex.GeneratePKCECodes()
 	if err != nil {
 		log.Errorf("Failed to generate PKCE codes: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate PKCE codes"})
+		writeOAuthFailure(c, http.StatusInternalServerError, "oauth_pkce_failed", "failed to generate PKCE codes", true)
 		return
 	}
 
@@ -160,18 +163,26 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 	state, err := misc.GenerateRandomState()
 	if err != nil {
 		log.Errorf("Failed to generate state parameter: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate state parameter"})
+		writeOAuthFailure(c, http.StatusInternalServerError, "oauth_state_failed", "failed to generate state parameter", true)
 		return
 	}
 
-	// Initialize Codex auth service
-	openaiAuth := codex.NewCodexAuth(cfg)
+	if target != nil {
+		state = codexRecoveryStatePrefix + state
+	}
+	loginManager := h.coreAuthRuntimeManager()
+	loginStoreRevision, _ := loginManager.CodexLoginStoreVersion()
+	loginDir := cfg.AuthDir
+	openaiAuth := codex.NewCodexAuthWithProxyURL(cfg, proxyURL)
+	if exchange == nil {
+		exchange = openaiAuth.ExchangeCodeForTokens
+	}
 
 	// Generate authorization URL
 	authURL, err := openaiAuth.GenerateAuthURL(state, pkceCodes)
 	if err != nil {
 		log.Errorf("Failed to generate authorization URL: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate authorization url"})
+		writeOAuthFailure(c, http.StatusInternalServerError, "oauth_url_failed", "failed to generate authorization url", true)
 		return
 	}
 
@@ -181,86 +192,77 @@ func (h *Handler) RequestCodexToken(c *gin.Context) {
 		targetURL, errTarget := h.managementCallbackURL("/codex/callback")
 		if errTarget != nil {
 			log.WithError(errTarget).Error("failed to compute codex callback target")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
+			writeOAuthFailure(c, http.StatusInternalServerError, "oauth_callback_unavailable", "callback server unavailable", true)
 			return
 		}
 		var errStart error
 		if forwarder, errStart = startCallbackForwarder(codexCallbackPort, "codex", targetURL); errStart != nil {
 			log.WithError(errStart).Error("failed to start codex callback forwarder")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start callback server"})
+			writeOAuthFailure(c, http.StatusInternalServerError, "oauth_callback_unavailable", "failed to start callback server", true)
 			return
 		}
 	}
 
 	if !h.startOAuthCodeLogin(c, "codex", state, codexCallbackPort, forwarder, func(ctx context.Context) {
 		defer openaiAuth.CloseIdleConnections()
-		m, ok := waitOAuthCodeCallback(ctx, cfg.AuthDir, "codex", state)
+		m, ok := waitOAuthCodeCallback(ctx, loginDir, "codex", state)
 		if !ok {
 			return
 		}
-		if errStr := m["error"]; errStr != "" {
-			oauthErr := codex.NewOAuthError(errStr, "", http.StatusBadRequest)
-			log.Error(codex.GetUserFriendlyMessage(oauthErr))
-			SetOAuthSessionError(state, "Bad Request")
+		if m["error"] != "" || m["code"] == "" || m["state"] != state {
+			SetOAuthSessionError(state, "Invalid or denied authorization callback")
 			return
 		}
-		if m["state"] != state {
-			authErr := codex.NewAuthenticationError(codex.ErrInvalidState, fmt.Errorf("expected %s, got %s", state, m["state"]))
-			SetOAuthSessionError(state, "State code error")
-			log.Error(codex.GetUserFriendlyMessage(authErr))
+		if ctx.Err() != nil || !IsOAuthSessionPending(state, "codex") {
 			return
 		}
-		code := m["code"]
-
-		log.Debug("Authorization code received, exchanging for tokens...")
-		// Exchange code for tokens using internal auth service
-		bundle, errExchange := openaiAuth.ExchangeCodeForTokens(ctx, code, pkceCodes)
-		if errExchange != nil {
-			authErr := codex.NewAuthenticationError(codex.ErrCodeExchangeFailed, errExchange)
-			SetOAuthSessionError(state, "Failed to exchange authorization code for tokens")
-			log.Errorf("Failed to exchange authorization code for tokens: %v", loginProxyError(ctx, authErr))
-			return
-		}
-
-		// Extract additional info for filename generation
-		claims, _ := codex.ParseJWTToken(bundle.TokenData.IDToken)
-		planType := ""
-		hashAccountID := ""
-		if claims != nil {
-			planType = strings.TrimSpace(claims.CodexAuthInfo.ChatgptPlanType)
-			if accountID := claims.GetAccountID(); accountID != "" {
-				digest := sha256.Sum256([]byte(accountID))
-				hashAccountID = hex.EncodeToString(digest[:])[:8]
+		if target != nil {
+			if _, current := h.currentCodexRecoveryAuth(target); !current {
+				oauthSessions.publishCodexRecovery(state, codexRecoveryResult{failure: errCodexRecoveryChanged})
+				return
 			}
 		}
+		bundle, errExchange := exchange(ctx, m["code"], pkceCodes)
+		if errExchange != nil || bundle == nil {
+			SetOAuthSessionError(state, "Failed to exchange authorization code for tokens")
+			return
+		}
+		if target != nil {
+			h.completeCodexRecovery(ctx, state, target, openaiAuth.CreateTokenStorage(bundle))
+			return
+		}
 
-		// Create token storage and persist
+		// Also validate injected exchanges before entering the save phase.
+		now := time.Now().UTC()
 		tokenStorage := openaiAuth.CreateTokenStorage(bundle)
-		fileName := codex.CredentialFileName(tokenStorage.Email, planType, hashAccountID, true)
+		expiry, valid := codex.LoginExpiry(tokenStorage.AccessToken, tokenStorage.RefreshToken, tokenStorage.IDToken, tokenStorage.Expire, now)
+		if !valid {
+			SetOAuthSessionError(state, "Invalid authorization token response")
+			return
+		}
+		tokenStorage.Expire = expiry.Format(time.RFC3339Nano)
+		tokenStorage.LastRefresh = now.Format(time.RFC3339)
+
+		fileName, _ := tokenStorage.LoginFileName()
 		record := &coreauth.Auth{
-			ID:       fileName,
-			Provider: "codex",
-			FileName: fileName,
-			Storage:  tokenStorage,
+			ID:              fileName,
+			Provider:        "codex",
+			FileName:        fileName,
+			Storage:         tokenStorage,
+			LastRefreshedAt: now.Truncate(time.Second),
 			Metadata: map[string]any{
-				"email":      tokenStorage.Email,
-				"account_id": tokenStorage.AccountID,
+				"type": "codex", "email": tokenStorage.Email, "account_id": tokenStorage.AccountID,
+				"access_token": tokenStorage.AccessToken, "refresh_token": tokenStorage.RefreshToken,
+				"id_token": tokenStorage.IDToken, "expired": tokenStorage.Expire, "last_refresh": tokenStorage.LastRefresh,
 			},
 		}
 		if ctx.Err() != nil || beginOAuthSessionSave(state, "codex") != nil {
 			return
 		}
-		savedPath, errSave := h.saveTokenRecord(context.WithoutCancel(ctx), record)
-		if errSave != nil {
-			SetOAuthSessionError(state, "Failed to save authentication tokens")
-			log.Errorf("Failed to save authentication tokens: %v", loginProxyError(ctx, errSave))
+		if failure := h.createCodexLogin(context.WithoutCancel(ctx), loginManager, loginStoreRevision, loginDir, record); failure != nil {
+			oauthSessions.publishCodexRecovery(state, codexRecoveryResult{failure: failure})
 			return
 		}
-		fmt.Printf("Authentication successful! Token saved to %s\n", savedPath)
-		if bundle.APIKey != "" {
-			fmt.Println("API key obtained and saved")
-		}
-		fmt.Println("You can now use Codex services through this CLI")
 		CompleteOAuthSession(state)
 	}) {
 		return

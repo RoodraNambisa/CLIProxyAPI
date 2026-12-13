@@ -11,6 +11,7 @@ import (
 	"time"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
 )
@@ -247,11 +248,30 @@ func (m *Manager) beginRequestRefreshFlight() (func(), error) {
 	return m.refreshFlightWG.Done, nil
 }
 
-func refreshExecutorCredential(ctx context.Context, executor ProviderExecutor, auth *Auth) (*Auth, error) {
-	if durable, ok := executor.(DurableRefreshExecutor); ok {
-		return durable.RefreshToCompletion(ctx, auth)
+func refreshExecutorCredential(ctx context.Context, executor ProviderExecutor, auth, baseline *Auth) (*Auth, error) {
+	if isCodexRefreshSource(baseline) {
+		// Clone leaves empty maps and nested SDK extensions shared.
+		if len(auth.Metadata) == 0 {
+			auth.Metadata = make(map[string]any)
+		} else {
+			for key, value := range auth.Metadata {
+				auth.Metadata[key] = cloneCodexMetadataValue(value)
+			}
+		}
+		detachCodexRefreshStorage(auth)
 	}
-	return executor.Refresh(ctx, auth)
+	var updated *Auth
+	var err error
+	if durable, ok := executor.(DurableRefreshExecutor); ok {
+		updated, err = durable.RefreshToCompletion(ctx, auth)
+	} else {
+		updated, err = executor.Refresh(ctx, auth)
+	}
+	if err != nil && isCodexRefreshSource(baseline) {
+		// Failed plugins may have mutated the input before returning an error.
+		return nil, err
+	}
+	return updated, err
 }
 
 func (m *Manager) refreshProviderForRequest(ctx context.Context, id, failedAccessToken, provider string, expected *Auth) (*Auth, error) {
@@ -677,6 +697,10 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 			return current, nil
 		}
 	}
+	if auth.codexRefreshBlocked() {
+		m.mu.Unlock()
+		return nil, ErrOperatorCredentialDisabled
+	}
 	if provider == "chatgpt-web" && expected != nil {
 		if sharedFailure, ok := lock.failure(provider, expected); ok {
 			m.mu.Unlock()
@@ -685,6 +709,7 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 	}
 	baseline := auth.Clone()
 	refreshInput := auth.Clone()
+	ctx = m.codexRefreshContextLocked(ctx, auth)
 	refreshCtx, releaseRefresh, active := m.beginRefreshExecutionLocked(
 		ctx,
 		auth,
@@ -708,7 +733,7 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 			return nil, errProxy
 		}
 		refreshInput = resolvedRefreshInput
-		updated, errRefresh = refreshExecutorCredential(refreshCtx, exec, refreshInput)
+		updated, errRefresh = refreshExecutorCredential(refreshCtx, exec, refreshInput, baseline)
 	}
 	if errRefresh == nil && provider == "chatgpt-web" {
 		if requestUnauthorized {
@@ -725,6 +750,7 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 		}
 	}
 	if errRefresh != nil {
+		m.recordCodexRefreshFailure(ctx, baseline, errRefresh)
 		errRefresh = m.reportProxyFailure(refreshCtx, refreshInput, errRefresh)
 	}
 	retiredDuringRefresh := releaseRefresh()
@@ -783,13 +809,20 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 		}
 		return nil, errRefresh
 	}
-	if updated == nil {
+	// Check the linked source before saving even a grant-only rotation.
+	if updated == nil && !isCodexRefreshSource(baseline) {
 		updated = refreshInput
 	}
-	if validate != nil {
+	if validate != nil && updated != nil {
 		if errValidate := validate(updated); errValidate != nil {
+			if isCodexRefreshSource(baseline) && baseline.CodexRefreshGrant() != "" {
+				m.recordCodexRefreshFailure(ctx, baseline, &codex.RefreshOutcomeUnknownError{Stage: "identity"})
+			}
 			return nil, errValidate
 		}
+	}
+	if errResult := m.checkCodexRefreshResult(ctx, baseline, updated); errResult != nil {
+		return nil, errResult
 	}
 	carryRuntimeProxy(refreshInput, updated)
 	if updated.Runtime == nil {
@@ -806,6 +839,7 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 
 	saved, errUpdate := m.applyRefreshedAuthDurably(ctx, provider, auth, baseline, updated, time.Time{})
 	if errUpdate != nil {
+		m.recordCodexRefreshFailure(ctx, baseline, errCodexRefreshPersistence)
 		return nil, errUpdate
 	}
 	if saved == nil {

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"golang.org/x/net/http/httpguts"
@@ -76,7 +77,10 @@ func SyncCodexFrameHeaders(headers http.Header, payload []byte, websocket bool, 
 	if websocket && codexRoutingHeader(headers, "Conversation_id") != "" {
 		syncHeader("Conversation_id", gjson.GetBytes(payload, "prompt_cache_key").Str, true)
 	}
-	metadata := gjson.GetBytes(payload, "client_metadata")
+	var metadata gjson.Result
+	if len(payload) < 16<<10 || util.JSONMayContainAnyField(payload, "client_metadata") {
+		metadata = gjson.GetBytes(payload, "client_metadata")
+	}
 	raw := metadata.Get("x-codex-turn-metadata")
 	turn := codexRoutingTurnObject(raw)
 	thread := firstExplicitCodexRoutingString(turn.Get("thread_id"), metadata.Get("thread_id"))

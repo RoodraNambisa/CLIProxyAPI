@@ -23,8 +23,10 @@ type CodexResponsesLiteSnapshot struct {
 // SnapshotCodexResponsesLite gives an explicit frame value priority. A downstream
 // websocket turn without metadata is ordinary Responses, independent of earlier turns.
 func SnapshotCodexResponsesLite(body []byte, headers http.Header, downstreamWebsocket bool) CodexResponsesLiteSnapshot {
-	if value := gjson.GetBytes(body, CodexResponsesLiteMetadata); value.Exists() {
-		return CodexResponsesLiteSnapshot{Specified: true, Enabled: value.Type == gjson.True || value.Type == gjson.String && strings.EqualFold(strings.TrimSpace(value.Str), "true")}
+	if len(body) < 16<<10 || util.JSONMayContainAnyField(body, "client_metadata") {
+		if value := gjson.GetBytes(body, CodexResponsesLiteMetadata); value.Exists() {
+			return CodexResponsesLiteSnapshot{Specified: true, Enabled: value.Type == gjson.True || value.Type == gjson.String && strings.EqualFold(strings.TrimSpace(value.Str), "true")}
+		}
 	}
 	if downstreamWebsocket {
 		return CodexResponsesLiteSnapshot{Specified: true}
@@ -77,13 +79,31 @@ func HasCodexToolDeclarations(body []byte) bool {
 	// The read-only view and all parsed results stay within this call. Only the
 	// boolean escapes, so releasing the caller's body cannot retain an alias.
 	bodyJSON := unsafe.String(unsafe.SliceData(body), len(body))
-	if tools := gjson.Get(bodyJSON, "tools"); tools.IsArray() && len(tools.Array()) > 0 {
+	if nonEmptyToolArray(gjson.Get(bodyJSON, "tools")) {
 		return true
 	}
-	for _, item := range gjson.Get(bodyJSON, "input").Array() {
-		if item.Get("type").String() == "additional_tools" && item.Get("tools").IsArray() && len(item.Get("tools").Array()) > 0 {
-			return true
-		}
+	// An escaped letter in the protocol type uses a Unicode escape. A plain
+	// history with an empty tools list needs neither an array nor an item map.
+	if !util.ContainsRequestToken(body, `"additional_tools"`) && !util.ContainsRequestToken(body, `\u`) {
+		return false
 	}
-	return false
+	items := gjson.Get(bodyJSON, "input")
+	if !items.IsArray() {
+		return false
+	}
+	found := false
+	items.ForEach(func(_, item gjson.Result) bool {
+		found = item.Get("type").String() == "additional_tools" && nonEmptyToolArray(item.Get("tools"))
+		return !found
+	})
+	return found
+}
+
+func nonEmptyToolArray(list gjson.Result) bool {
+	if !list.IsArray() {
+		return false
+	}
+	found := false
+	list.ForEach(func(_, _ gjson.Result) bool { found = true; return false })
+	return found
 }

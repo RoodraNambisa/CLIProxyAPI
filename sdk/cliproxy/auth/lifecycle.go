@@ -85,7 +85,7 @@ func (a *Auth) LifecycleSelectable() bool {
 
 // LifecycleRefreshable reports whether the automatic token refresh loop may schedule the credential.
 func (a *Auth) LifecycleRefreshable() bool {
-	if isCodexAgentIdentityAuth(a) {
+	if isCodexAgentIdentityAuth(a) || a.codexRefreshBlocked() {
 		return false
 	}
 	state := a.LifecycleState()

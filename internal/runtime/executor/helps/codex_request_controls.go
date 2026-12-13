@@ -3,6 +3,7 @@ package helps
 import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -14,12 +15,26 @@ func ApplyCodexPayloadConfig(cfg *config.Config, allowClientServiceTier bool, mo
 }
 
 func ApplyCodexPayloadConfigForSource(cfg *config.Config, allowClientServiceTier bool, model, protocol, fromProtocol string, payload, original []byte, requestedModel string, rules ...*config.CodexServiceTierRule) []byte {
-	if !allowClientServiceTier {
-		payload = stripCodexClientServiceTier(payload)
-		original = stripCodexClientServiceTier(original)
-	} else if len(rules) > 0 && rules[0] != nil {
-		payload = filterCodexClientServiceTier(payload, rules[0])
-		original = filterCodexClientServiceTier(original, rules[0])
+	// Most clients send a single translated body. Resolve the tier once if
+	// both views refer to exactly the same bytes; payload rules may still
+	// require a distinct original when the caller has already edited it.
+	if !allowClientServiceTier || len(rules) > 0 && rules[0] != nil {
+		apply := func(raw []byte) []byte {
+			if len(raw) >= 16<<10 && !util.JSONMayContainAnyField(raw, "service_tier") {
+				return raw
+			}
+			if !allowClientServiceTier {
+				return stripCodexClientServiceTier(raw)
+			}
+			return filterCodexClientServiceTier(raw, rules[0])
+		}
+		same := len(payload) > 0 && len(payload) == len(original) && &payload[0] == &original[0]
+		payload = apply(payload)
+		if same {
+			original = payload
+		} else {
+			original = apply(original)
+		}
 	}
 	if cfg == nil || !thinking.MayContainCodexUpdate(payload) {
 		return ApplyPayloadConfigWithRoot(cfg, model, protocol, "", payload, original, requestedModel, fromProtocol)

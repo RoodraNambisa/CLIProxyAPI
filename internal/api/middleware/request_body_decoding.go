@@ -1,9 +1,7 @@
 package middleware
 
 import (
-	"bytes"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 
@@ -44,7 +42,7 @@ func RequestBodyDecodingMiddleware(limit int64) gin.HandlerFunc {
 			}})
 			return
 		}
-		c.Request.Body = io.NopCloser(bytes.NewReader(body))
+		c.Request.Body = util.NewBufferedRequestBody(body)
 		c.Next()
 	}
 }

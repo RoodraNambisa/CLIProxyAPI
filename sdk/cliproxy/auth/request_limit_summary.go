@@ -14,14 +14,19 @@ type RequestLimitSummary struct {
 }
 
 func (m *Manager) AuthRequestLimitSummary(auth *Auth) RequestLimitSummary {
+	result, _ := m.authRequestLimits(auth)
+	return result
+}
+
+func (m *Manager) authRequestLimits(auth *Auth) (RequestLimitSummary, authRequestLimitPolicy) {
 	result := RequestLimitSummary{WindowMinutes: 1, Source: "global", ConcurrencySource: "global", Priority: authPriority(auth)}
 	if m == nil || m.scheduler == nil {
-		return result
+		return result, authRequestLimitPolicy{windowMinutes: 1}
 	}
 	s := m.scheduler
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	policy := s.requestLimitPolicyForAuthLocked(auth)
+	policy, matches := s.resolveRequestLimitsLocked(auth, result.Priority)
 	result.Limit, result.WindowMinutes = policy.limit, policy.windowMinutes
 	result.ConcurrencyLimit = policy.concurrency
 	if _, concurrencyOverride := s.priorityConcurrency[result.Priority]; concurrencyOverride {
@@ -32,9 +37,9 @@ func (m *Manager) AuthRequestLimitSummary(auth *Auth) RequestLimitSummary {
 	if limitOverride || windowOverride {
 		result.Source = "priority"
 	}
-	for layer, index := range routingSubscriptionMatchIndexes(s.prioritySubscriptionRules[result.Priority], auth) {
+	for layer, index := range matches {
 		if index >= 0 {
-			rule := s.prioritySubscriptionRules[result.Priority][index]
+			rule := &s.prioritySubscriptionRules[result.Priority].rules[index]
 			source := "subscription"
 			if layer == 1 {
 				source = "credential"
@@ -48,10 +53,15 @@ func (m *Manager) AuthRequestLimitSummary(auth *Auth) RequestLimitSummary {
 		}
 	}
 
-	if result.Limit == 0 && s.strategyForPriorityLocked(result.Priority) == schedulerStrategyFillFirst {
-		if rpm := s.fillFirstPerAuthRPMForPriorityLocked(result.Priority); rpm > 0 {
-			result.Limit, result.WindowMinutes, result.Source, result.Rule = rpm, 1, "fill_first", 0
-		}
+	if rpm := s.fallbackFillFirstRPMLocked(policy); rpm > 0 {
+		result.Limit, result.WindowMinutes, result.Source, result.Rule = rpm, 1, "fill_first", 0
 	}
-	return result
+	return result, policy
+}
+
+func (s *authScheduler) fallbackFillFirstRPMLocked(policy authRequestLimitPolicy) int {
+	if policy.limit != 0 || s.strategyForPriorityLocked(policy.priority) != schedulerStrategyFillFirst {
+		return 0
+	}
+	return s.fillFirstPerAuthRPMForPriorityLocked(policy.priority)
 }

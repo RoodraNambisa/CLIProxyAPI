@@ -13,12 +13,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialweight"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -46,6 +46,7 @@ type PostgresStore struct {
 	cfg              PostgresStoreConfig
 	spoolRoot        string
 	configPath       string
+	configMirror     configMirror
 	authDir          string
 	mu               sync.Mutex
 	lockRootMutation func(context.Context, *os.Root) (func() error, error)
@@ -1053,61 +1054,61 @@ func (s *PostgresStore) persistAuthFileSnapshot(ctx context.Context, root *os.Ro
 	return nil
 }
 
-// PersistConfig mirrors the local configuration file to PostgreSQL.
+// PersistConfig uploads one validated configuration snapshot.
 func (s *PostgresStore) PersistConfig(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	data, err := os.ReadFile(s.configPath)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return s.deleteConfigRecord(ctx)
-		}
-		return fmt.Errorf("postgres store: read config file: %w", err)
-	}
-	return s.persistConfig(ctx, data)
-}
-
-// syncConfigFromDatabase writes the database-stored config to disk or seeds the database from template.
-func (s *PostgresStore) syncConfigFromDatabase(ctx context.Context, exampleConfigPath string) error {
-	query := fmt.Sprintf("SELECT content FROM %s WHERE id = $1", s.fullTableName(s.cfg.ConfigTable))
-	var content string
-	err := s.db.QueryRowContext(ctx, query, defaultConfigKey).Scan(&content)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		if _, errStat := os.Stat(s.configPath); errors.Is(errStat, fs.ErrNotExist) {
-			if exampleConfigPath != "" {
-				if errCopy := misc.CopyConfigTemplate(exampleConfigPath, s.configPath); errCopy != nil {
-					return fmt.Errorf("postgres store: copy example config: %w", errCopy)
-				}
-			} else {
-				if errCreate := os.MkdirAll(filepath.Dir(s.configPath), 0o700); errCreate != nil {
-					return fmt.Errorf("postgres store: prepare config directory: %w", errCreate)
-				}
-				if errWrite := os.WriteFile(s.configPath, []byte{}, 0o600); errWrite != nil {
-					return fmt.Errorf("postgres store: create empty config: %w", errWrite)
-				}
-			}
-		}
-		data, errRead := os.ReadFile(s.configPath)
-		if errRead != nil {
-			return fmt.Errorf("postgres store: read local config: %w", errRead)
-		}
-		if errPersist := s.persistConfig(ctx, data); errPersist != nil {
-			return errPersist
-		}
-	case err != nil:
-		return fmt.Errorf("postgres store: load config from database: %w", err)
-	default:
-		if err = os.MkdirAll(filepath.Dir(s.configPath), 0o700); err != nil {
-			return fmt.Errorf("postgres store: prepare config directory: %w", err)
-		}
-		normalized := normalizeLineEndings(content)
-		if err = os.WriteFile(s.configPath, []byte(normalized), 0o600); err != nil {
-			return fmt.Errorf("postgres store: write config to spool: %w", err)
-		}
+	if err := s.configMirror.persist(ctx, s.configPath, s); err != nil {
+		return fmt.Errorf("postgres store: persist configuration: %w", err)
 	}
 	return nil
+}
+
+func (s *PostgresStore) syncConfigFromDatabase(ctx context.Context, exampleConfigPath string) error {
+	if err := s.configMirror.sync(ctx, s.configPath, exampleConfigPath, s); err != nil {
+		return fmt.Errorf("postgres store: synchronize configuration: %w", err)
+	}
+	return nil
+}
+
+func (s *PostgresStore) readConfigVersion(ctx context.Context) (*remoteConfigVersion, error) {
+	query := fmt.Sprintf("SELECT content FROM %s WHERE id = $1", s.fullTableName(s.cfg.ConfigTable))
+	var content []byte
+	err := s.db.QueryRowContext(ctx, query, defaultConfigKey).Scan(&content)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, errors.Join(errors.New("cannot read configuration row"), ctx.Err())
+	}
+	return &remoteConfigVersion{data: content}, nil
+}
+
+// The existing TEXT column preserves all UTF-8 line endings. A bytewise
+// comparison also detects comment-only and trailing-document-only changes.
+func (s *PostgresStore) writeConfigVersion(ctx context.Context, previous *remoteConfigVersion, data []byte) (*remoteConfigVersion, error) {
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return nil, fmt.Errorf("%w: PostgreSQL TEXT requires UTF-8 configuration without NUL bytes", errConfigUploadRejected)
+	}
+	table := s.fullTableName(s.cfg.ConfigTable)
+	var result sql.Result
+	var err error
+	if previous == nil {
+		query := fmt.Sprintf("INSERT INTO %s (id,content,created_at,updated_at) VALUES ($1,$2,NOW(),NOW()) ON CONFLICT (id) DO NOTHING", table)
+		result, err = s.db.ExecContext(ctx, query, defaultConfigKey, string(data))
+	} else {
+		query := fmt.Sprintf("UPDATE %s SET content = $2, updated_at = NOW() WHERE id = $1 AND content COLLATE \"C\" = $3", table)
+		result, err = s.db.ExecContext(ctx, query, defaultConfigKey, string(data), string(previous.data))
+	}
+	if err != nil {
+		return nil, errors.Join(errors.New("cannot write configuration row"), ctx.Err())
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return nil, errors.New("configuration write outcome unknown")
+	}
+	if n != 1 {
+		return nil, errRemoteConfigChanged
+	}
+	return &remoteConfigVersion{data: data}, nil
 }
 
 // syncAuthFromDatabase populates the local auth directory from PostgreSQL data.
@@ -1415,28 +1416,6 @@ func (s *PostgresStore) markRetiredAuthRecordIfCurrent(ctx context.Context, relI
 	return true, nil
 }
 
-func (s *PostgresStore) persistConfig(ctx context.Context, data []byte) error {
-	query := fmt.Sprintf(`
-		INSERT INTO %s (id, content, created_at, updated_at)
-		VALUES ($1, $2, NOW(), NOW())
-		ON CONFLICT (id)
-		DO UPDATE SET content = EXCLUDED.content, updated_at = NOW()
-	`, s.fullTableName(s.cfg.ConfigTable))
-	normalized := normalizeLineEndings(string(data))
-	if _, err := s.db.ExecContext(ctx, query, defaultConfigKey, normalized); err != nil {
-		return fmt.Errorf("postgres store: upsert config: %w", err)
-	}
-	return nil
-}
-
-func (s *PostgresStore) deleteConfigRecord(ctx context.Context) error {
-	query := fmt.Sprintf("DELETE FROM %s WHERE id = $1", s.fullTableName(s.cfg.ConfigTable))
-	if _, err := s.db.ExecContext(ctx, query, defaultConfigKey); err != nil {
-		return fmt.Errorf("postgres store: delete config: %w", err)
-	}
-	return nil
-}
-
 func (s *PostgresStore) resolveAuthPath(auth *cliproxyauth.Auth) (string, error) {
 	if auth == nil {
 		return "", fmt.Errorf("postgres store: auth is nil")
@@ -1553,13 +1532,4 @@ func labelFor(metadata map[string]any) string {
 
 func normalizeAuthID(id string) string {
 	return filepath.ToSlash(filepath.Clean(id))
-}
-
-func normalizeLineEndings(s string) string {
-	if s == "" {
-		return s
-	}
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = strings.ReplaceAll(s, "\r", "\n")
-	return s
 }

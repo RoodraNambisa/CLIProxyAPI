@@ -1,9 +1,9 @@
 package executor
 
 import (
-	"bytes"
 	"strconv"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -12,12 +12,12 @@ import (
 // The native subscription endpoint accepts positive budgets starting at 16.
 // Read the translated value before applying any operator payload overrides.
 func normalizeCodexOutputLimit(body []byte, auth *coreauth.Auth) []byte {
-	if !bytes.Contains(body, []byte("max_")) {
+	if !util.JSONMayContainAnyField(body, "max_output_tokens", "max_completion_tokens", "max_tokens") {
 		return body
 	}
 	// Native streaming WebSocket frames can arrive without traversing the Chat
 	// or Responses request translator. Resolve aliases with the same precedence.
-	if bytes.Contains(body, []byte("max_tokens")) || bytes.Contains(body, []byte("max_completion_tokens")) {
+	if util.JSONMayContainAnyField(body, "max_tokens", "max_completion_tokens") {
 		limit := gjson.GetBytes(body, "max_output_tokens")
 		for _, key := range []string{"max_completion_tokens", "max_tokens"} {
 			alias := gjson.GetBytes(body, key)

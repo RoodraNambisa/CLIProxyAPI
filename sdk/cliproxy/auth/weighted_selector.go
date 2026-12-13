@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"container/heap"
 	"context"
 	"math"
 	"strings"
@@ -86,9 +87,17 @@ func (s *WeightedRoundRobinSelector) pickAccepted(ctx context.Context, provider,
 
 // The candidate slice is local to a pick and may be compacted after rejection.
 func (s *smoothWeightedState) pickAccepted(available []*Auth, accept func(*Auth) bool) *Auth {
-	s.prepare(authWeightVector(available))
-	for len(available) > 0 {
-		picked := s.preview(available)
+	weights := authWeightVector(available)
+	s.prepare(weights)
+	// Equality also guarantees every entry is non-nil with positive weight.
+	distinct := len(weights) == len(available)
+
+	// Keep the first pick and a single retry allocation-free after prepare.
+	for attempt := 0; len(available) > 0; attempt++ {
+		if attempt == 2 && len(available) > 1 {
+			return s.pickRanked(available, accept, distinct)
+		}
+		picked, ordered := s.preview(available)
 		if picked == nil {
 			return nil
 		}
@@ -96,14 +105,104 @@ func (s *smoothWeightedState) pickAccepted(available []*Auth, accept func(*Auth)
 			s.commit(available, picked.ID)
 			return picked
 		}
+		// In descending score order each rejection just drops the head.
+		// Only the remaining suffix earns credit on success.
+		if distinct && ordered {
+			for i := 1; i < len(available); i++ {
+				if accept(available[i]) {
+					s.commit(available[i:], available[i].ID)
+					return available[i]
+				}
+			}
+			return nil
+		}
 		for index, candidate := range available {
-			if candidate.ID == picked.ID {
+			if candidate != nil && candidate.ID == picked.ID {
 				available = append(available[:index], available[index+1:]...)
 				break
 			}
 		}
 	}
 	return nil
+}
+
+// Rejections do not change credits. Rank the remaining candidates once,
+// breaking ties by input position just as repeated previews would.
+func (s *smoothWeightedState) pickRanked(available []*Auth, accept func(*Auth) bool, distinct bool) *Auth {
+	ranks := make(weightedRankHeap, 0, len(available))
+	for i, candidate := range available {
+		if candidate == nil {
+			continue
+		}
+		if weight := authWeight(candidate); weight > 0 {
+			score := saturatingAddInt64(s.current[candidate.ID], weight)
+			ranks = append(ranks, weightedRank{score: score, index: i})
+		}
+	}
+	heap.Init(&ranks)
+
+	// A rejection removes the first remaining occurrence of the ID, which
+	// can precede the winning occurrence if callers supply duplicate IDs.
+	var first map[string]int
+	var next []int
+	if !distinct {
+		first = make(map[string]int, len(available))
+		next = make([]int, len(available))
+		for i := len(available) - 1; i >= 0; i-- {
+			if candidate := available[i]; candidate != nil {
+				next[i] = first[candidate.ID]
+				first[candidate.ID] = i
+			}
+		}
+	}
+
+	// Mark removed positions in the pick-local slice. Commit still iterates
+	// survivors in input order and skips entries that lost a reservation.
+	for len(ranks) > 0 {
+		r := heap.Pop(&ranks).(*weightedRank)
+		for available[r.index] != nil {
+			picked := available[r.index]
+			if accept(picked) {
+				s.commit(available, picked.ID)
+				return picked
+			}
+			remove := r.index
+			if !distinct {
+				remove = first[picked.ID]
+				first[picked.ID] = next[remove]
+			}
+			available[remove] = nil
+		}
+	}
+	return nil
+}
+
+type weightedRank struct {
+	score int64
+	index int
+}
+
+type weightedRankHeap []weightedRank
+
+func (h weightedRankHeap) Len() int      { return len(h) }
+func (h weightedRankHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+
+func (h weightedRankHeap) Less(i, j int) bool {
+	if h[i].score != h[j].score {
+		return h[i].score > h[j].score
+	}
+	return h[i].index < h[j].index
+}
+
+func (h *weightedRankHeap) Push(x any) { *h = append(*h, *x.(*weightedRank)) }
+
+func (h *weightedRankHeap) Pop() any {
+	// The heap only shrinks after Init. Return a pointer into the removed
+	// tail to avoid boxing a rank on every rejection.
+	last := len(*h) - 1
+	rank := &(*h)[last]
+	*h = (*h)[:last]
+	return rank
 }
 
 func authWeightVector(auths []*Auth) map[string]int64 {
@@ -153,7 +252,10 @@ func weightsConfigChanged(previous, current map[string]int64) bool {
 	return false
 }
 
-func (s *smoothWeightedState) preview(auths []*Auth) *Auth {
+// preview also reports whether eligible scores are already non-increasing.
+func (s *smoothWeightedState) preview(auths []*Auth) (*Auth, bool) {
+	ordered := true
+	previous := int64(math.MaxInt64)
 	var picked *Auth
 	var best int64
 	for _, candidate := range auths {
@@ -165,11 +267,15 @@ func (s *smoothWeightedState) preview(auths []*Auth) *Auth {
 			continue
 		}
 		credit := saturatingAddInt64(s.current[candidate.ID], weight)
+		if credit > previous {
+			ordered = false
+		}
+		previous = credit
 		if picked == nil || credit > best {
 			picked, best = candidate, credit
 		}
 	}
-	return picked
+	return picked, ordered
 }
 
 func (s *smoothWeightedState) commit(auths []*Auth, pickedID string) {

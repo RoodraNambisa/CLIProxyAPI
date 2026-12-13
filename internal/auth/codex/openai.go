@@ -25,6 +25,8 @@ type CodexTokenData struct {
 	Email string `json:"email"`
 	// Expire is the timestamp of the token expire
 	Expire string `json:"expired"`
+	// LastRefresh is the original exchange time, including when a receipt is reused.
+	LastRefresh string `json:"last_refresh,omitempty"`
 }
 
 // CodexAuthBundle aggregates all authentication-related data after the OAuth flow is complete.

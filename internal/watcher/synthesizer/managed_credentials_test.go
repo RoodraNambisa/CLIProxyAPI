@@ -93,3 +93,27 @@ func TestManagedOpenAILegacyPathIdentityAndSiblingRemoval(t *testing.T) {
 		t.Fatal("empty disabled channel synthesized a phantom credential")
 	}
 }
+
+func TestManagedChannelModelProjection(t *testing.T) {
+	custom := []config.OpenAICompatibilityModel{{Name: "custom", Alias: "shown"}}
+	parent := config.OpenAICompatibility{Models: []config.OpenAICompatibilityModel{{Name: "a", Alias: "shared"}, {Name: "b"}},
+		APIKeyEntries: []config.OpenAICompatibilityAPIKey{{}, {}, {Models: &custom}, {Models: &[]config.OpenAICompatibilityModel{}}},
+	}
+	cfg := &config.Config{OpenAICompatibility: []config.OpenAICompatibility{parent}}
+	lists := map[*config.OpenAICompatibility]managedModelList{}
+	for _, ref := range cfg.APICredentialRefs() {
+		want := managedModelList{`["shared","b"]`, "2"}
+		switch ref.KeyPosition {
+		case 2:
+			want = managedModelList{`["shown"]`, "1"}
+		case 3:
+			want = managedModelList{"[]", "0"}
+		}
+		if got := projectModels(ref, lists); got != want {
+			t.Fatalf("key %d: got %+v want %+v", ref.KeyPosition, got, want)
+		}
+	}
+	if len(lists) != 1 {
+		t.Fatal("expected a single shared model list")
+	}
+}

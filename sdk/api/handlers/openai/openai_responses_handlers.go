@@ -598,7 +598,7 @@ func (h *OpenAIResponsesAPIHandler) Responses(c *gin.Context) {
 		writeResponsesRequestReadError(c, err)
 		return
 	}
-	h.BeginChatGPTWebImageErrorSanitization(c, !coreexecutor.IsResponsesCompaction(rawJSON, "") && cliproxyauth.PayloadHasImageGenerationTool(rawJSON))
+	h.BeginChatGPTWebImageErrorSanitization(c, cliproxyauth.PayloadHasImageGenerationTool(rawJSON) && !coreexecutor.IsResponsesCompaction(rawJSON, ""))
 	rawJSON = h.prepareOrphanDelegation(c, rawJSON)
 	rawJSON = h.prepareCodexMultiAgentV2(c, rawJSON)
 
@@ -717,7 +717,7 @@ func (h *OpenAIResponsesAPIHandler) handleStreamingResponse(c *gin.Context, rawJ
 	// New core execution path
 	modelName := gjson.GetBytes(rawJSON, "model").String()
 	cliCtx, cliCancel := h.GetImageContextWithCancel(h, c, context.Background(), rawJSON)
-	requestedImageStreamPassthrough := !coreexecutor.IsResponsesCompaction(rawJSON, "") && cliproxyauth.PayloadHasImageGenerationTool(rawJSON)
+	requestedImageStreamPassthrough := cliproxyauth.PayloadHasImageGenerationTool(rawJSON) && !coreexecutor.IsResponsesCompaction(rawJSON, "")
 	var imageStreamPassthroughState *coreexecutor.ImageGenerationStreamPassthroughState
 	if requestedImageStreamPassthrough {
 		imageStreamPassthroughState = &coreexecutor.ImageGenerationStreamPassthroughState{}

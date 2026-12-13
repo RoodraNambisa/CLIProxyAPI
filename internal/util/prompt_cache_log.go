@@ -29,6 +29,12 @@ type PromptCacheLogRedactor struct {
 	hide       bool
 }
 
+// MayContainPromptCacheKey also accepts Unicode escapes. Logging can see a
+// partial or malformed body before request validation.
+func MayContainPromptCacheKey(body []byte) bool {
+	return ContainsRequestToken(body, "prompt_cache_key") || ContainsRequestToken(body, `\u`)
+}
+
 func PromptCacheLogRedactorForRequest(payload []byte) *PromptCacheLogRedactor {
 	key := gjson.GetBytes(payload, "prompt_cache_key")
 	if key.Type != gjson.String || key.Str == "" {

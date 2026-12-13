@@ -22,7 +22,6 @@ import (
 	internalcodex "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialweight"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -49,13 +48,14 @@ type ObjectStoreConfig struct {
 // ObjectTokenStore persists configuration and authentication metadata using an S3-compatible object storage backend.
 // Files are mirrored to a local workspace so existing file-based flows continue to operate.
 type ObjectTokenStore struct {
-	client     *minio.Client
-	httpClient *http.Client
-	cfg        ObjectStoreConfig
-	spoolRoot  string
-	configPath string
-	authDir    string
-	mu         sync.Mutex
+	client       *minio.Client
+	httpClient   *http.Client
+	cfg          ObjectStoreConfig
+	spoolRoot    string
+	configPath   string
+	configMirror configMirror
+	authDir      string
+	mu           sync.Mutex
 }
 
 type objectAuthWritePrecondition struct {
@@ -824,22 +824,12 @@ func stableObjectDeleteIdentity(state objectAuthWritePrecondition) bool {
 	return !state.exists || stableObjectVersionID(state.versionID)
 }
 
-// PersistConfig uploads the local configuration file to the object storage backend.
+// PersistConfig uploads one validated configuration snapshot.
 func (s *ObjectTokenStore) PersistConfig(ctx context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	data, err := os.ReadFile(s.configPath)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return s.deleteObject(ctx, objectStoreConfigKey)
-		}
-		return fmt.Errorf("object store: read config file: %w", err)
+	if err := s.configMirror.persist(ctx, s.configPath, s); err != nil {
+		return fmt.Errorf("object store: persist configuration: %w", err)
 	}
-	if len(data) == 0 {
-		return s.deleteObject(ctx, objectStoreConfigKey)
-	}
-	return s.putObject(ctx, objectStoreConfigKey, data, "application/x-yaml")
+	return nil
 }
 
 func (s *ObjectTokenStore) ensureBucket(ctx context.Context) error {
@@ -857,48 +847,8 @@ func (s *ObjectTokenStore) ensureBucket(ctx context.Context) error {
 }
 
 func (s *ObjectTokenStore) syncConfigFromBucket(ctx context.Context, example string) error {
-	key := s.prefixedKey(objectStoreConfigKey)
-	_, err := s.client.StatObject(ctx, s.cfg.Bucket, key, minio.StatObjectOptions{})
-	switch {
-	case err == nil:
-		object, errGet := s.client.GetObject(ctx, s.cfg.Bucket, key, minio.GetObjectOptions{})
-		if errGet != nil {
-			return fmt.Errorf("object store: fetch config: %w", errGet)
-		}
-		defer object.Close()
-		data, errRead := io.ReadAll(object)
-		if errRead != nil {
-			return fmt.Errorf("object store: read config: %w", errRead)
-		}
-		if errWrite := os.WriteFile(s.configPath, normalizeLineEndingsBytes(data), 0o600); errWrite != nil {
-			return fmt.Errorf("object store: write config: %w", errWrite)
-		}
-	case isObjectNotFound(err):
-		if _, statErr := os.Stat(s.configPath); errors.Is(statErr, fs.ErrNotExist) {
-			if example != "" {
-				if errCopy := misc.CopyConfigTemplate(example, s.configPath); errCopy != nil {
-					return fmt.Errorf("object store: copy example config: %w", errCopy)
-				}
-			} else {
-				if errCreate := os.MkdirAll(filepath.Dir(s.configPath), 0o700); errCreate != nil {
-					return fmt.Errorf("object store: prepare config directory: %w", errCreate)
-				}
-				if errWrite := os.WriteFile(s.configPath, []byte{}, 0o600); errWrite != nil {
-					return fmt.Errorf("object store: create empty config: %w", errWrite)
-				}
-			}
-		}
-		data, errRead := os.ReadFile(s.configPath)
-		if errRead != nil {
-			return fmt.Errorf("object store: read local config: %w", errRead)
-		}
-		if len(data) > 0 {
-			if errPut := s.putObject(ctx, objectStoreConfigKey, data, "application/x-yaml"); errPut != nil {
-				return errPut
-			}
-		}
-	default:
-		return fmt.Errorf("object store: stat config: %w", err)
+	if err := s.configMirror.sync(ctx, s.configPath, example, s); err != nil {
+		return fmt.Errorf("object store: synchronize configuration: %w", err)
 	}
 	return nil
 }
@@ -1623,11 +1573,6 @@ func (s *ObjectTokenStore) readAuthFile(path, baseDir string) (*cliproxyauth.Aut
 	}
 	cliproxyauth.ApplyCustomHeadersFromMetadata(auth)
 	return auth, nil
-}
-
-func normalizeLineEndingsBytes(data []byte) []byte {
-	replaced := bytes.ReplaceAll(data, []byte{'\r', '\n'}, []byte{'\n'})
-	return bytes.ReplaceAll(replaced, []byte{'\r'}, []byte{'\n'})
 }
 
 func isObjectNotFound(err error) bool {

@@ -6,6 +6,7 @@ package registry
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -191,6 +192,10 @@ type ModelRegistryHook interface {
 
 // ModelRegistry manages the global registry of available models
 type ModelRegistry struct {
+	routes membershipChanges
+	// This private projection contains names removed by credential rules only.
+	// It never participates in discovery, authorization, or live selection.
+	filteredRoutes map[string][]FilteredRoute
 	// models maps model ID to registration information
 	models map[string]*ModelRegistration
 	// clientModels maps client ID to the models it provides
@@ -312,20 +317,28 @@ func (r *ModelRegistry) triggerModelsUnregistered(provider, clientID string) {
 //   - clientProvider: Provider name (e.g., "gemini", "claude", "openai")
 //   - models: List of models that this client can provide
 func (r *ModelRegistry) RegisterClient(clientID, clientProvider string, models []*ModelInfo) {
-	r.registerClient(clientID, clientProvider, models, true)
+	r.registerClient(clientID, clientProvider, models, true, nil)
 }
 
 // RegisterClientPreservingState updates a client's model catalog while retaining
 // cooldown and suspension state for model IDs that remain registered.
 func (r *ModelRegistry) RegisterClientPreservingState(clientID, clientProvider string, models []*ModelInfo) {
-	r.registerClient(clientID, clientProvider, models, false)
+	r.registerClient(clientID, clientProvider, models, false, nil)
 }
 
-func (r *ModelRegistry) registerClient(clientID, clientProvider string, models []*ModelInfo, resetTransientState bool) {
+func (r *ModelRegistry) registerClient(clientID, clientProvider string, models []*ModelInfo, resetTransientState bool, hidden []FilteredRoute) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.ensureAvailableModelsCacheLocked()
 
+	if len(hidden) > 0 {
+		if r.filteredRoutes == nil {
+			r.filteredRoutes = make(map[string][]FilteredRoute)
+		}
+		r.filteredRoutes[clientID] = hidden
+	} else {
+		delete(r.filteredRoutes, clientID)
+	}
 	provider := strings.ToLower(clientProvider)
 	uniqueModelIDs := make([]string, 0, len(models))
 	newModels := make(map[string]*ModelInfo, len(models))
@@ -358,6 +371,9 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 	oldModels, hadExisting := r.clientModels[clientID]
 	oldProvider := r.clientProviders[clientID]
 	providerChanged := oldProvider != provider
+	if providerChanged || !slices.Equal(oldModels, uniqueModelIDs) {
+		r.routes.add(clientID)
+	}
 	if !hadExisting {
 		// Pure addition path.
 		for _, modelID := range uniqueModelIDs {
@@ -698,6 +714,7 @@ func cloneModelInfosUnique(models []*ModelInfo) []*ModelInfo {
 //   - clientID: Unique identifier for the client to remove
 func (r *ModelRegistry) UnregisterClient(clientID string) {
 	r.mutex.Lock()
+	delete(r.filteredRoutes, clientID)
 	defer r.mutex.Unlock()
 	r.unregisterClientInternal(clientID)
 	r.invalidateAvailableModelsCacheLocked()
@@ -714,6 +731,7 @@ func (r *ModelRegistry) unregisterClientInternal(clientID string) {
 		return
 	}
 
+	r.routes.add(clientID)
 	affectedModels := make(map[string]struct{}, len(models))
 	now := time.Now()
 	for _, modelID := range models {
@@ -939,6 +957,11 @@ func (r *ModelRegistry) ClientSupportsModel(clientID, modelID string) bool {
 		return false
 	}
 
+	// Use the existing exact index before falling back to case-insensitive
+	// legacy IDs. Clients may advertise hundreds of model aliases.
+	if _, ok := r.clientModelInfos[clientID][modelID]; ok {
+		return true
+	}
 	for _, id := range models {
 		if strings.EqualFold(strings.TrimSpace(id), modelID) {
 			return true

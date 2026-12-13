@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 )
 
@@ -24,6 +25,9 @@ func SnapshotCodexRequestScope(payload []byte, headers ...http.Header) CodexRequ
 // Routing historically accepts a request ID as a thread fallback. Session
 // baselines must survive a new request ID on each turn.
 func snapshotCodexRequestScope(payload []byte, requestIDFallback bool, headers ...http.Header) CodexRequestScope {
+	if len(payload) >= 16<<10 && !util.JSONMayContainAnyField(payload, "client_metadata", "generate") {
+		payload = nil
+	}
 	metadata := gjson.GetBytes(payload, "client_metadata")
 	turn := codexRoutingTurnObject(metadata.Get("x-codex-turn-metadata"))
 	scope := CodexRequestScope{

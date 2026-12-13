@@ -22,7 +22,7 @@ func (h *Handler) startOAuthCodeLogin(c *gin.Context, provider, state string, po
 	if h.cleanupCancel == nil {
 		h.mu.Unlock()
 		stopCallbackForwarderInstance(port, forwarder)
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "login service unavailable"})
+		writeOAuthFailure(c, http.StatusServiceUnavailable, "oauth_unavailable", "login service unavailable", true)
 		return false
 	}
 	parent := h.cleanupCtx
@@ -45,6 +45,9 @@ func (h *Handler) startOAuthCodeLogin(c *gin.Context, provider, state string, po
 }
 
 func waitOAuthCodeCallback(ctx context.Context, dir, provider, state string) (map[string]string, bool) {
+	if provider == "codex" && isCodexRecoveryState(state) {
+		return waitCodexRecoveryCallback(ctx, state)
+	}
 	path := filepath.Join(dir, fmt.Sprintf(".oauth-%s-%s.oauth", provider, state))
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()

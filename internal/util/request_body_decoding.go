@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"strings"
@@ -24,7 +23,7 @@ func ReadDecodedRequestBody(req *http.Request, limit int64) ([]byte, error) {
 	if req.Body == nil {
 		return nil, nil
 	}
-	raw, err := readBoundedRequestBody(req.Body, limit)
+	raw, err := readRequestBytes(req.Body, req.ContentLength, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -32,7 +31,7 @@ func ReadDecodedRequestBody(req *http.Request, limit int64) ([]byte, error) {
 	if encoding == "" || strings.EqualFold(strings.TrimSpace(encoding), "identity") {
 		return raw, nil
 	}
-	encodings := strings.Split(encoding, ",")
+	encodings := strings.SplitN(encoding, ",", 5)
 	if len(encodings) > 4 {
 		return nil, errors.New("too many request content encodings")
 	}
@@ -51,7 +50,13 @@ func ReadDecodedRequestBody(req *http.Request, limit int64) ([]byte, error) {
 			if errDecode != nil {
 				return nil, fmt.Errorf("invalid zstd request body: %w", errDecode)
 			}
-			body, errDecode = readBoundedRequestBody(decoder, limit)
+			// The first frame may omit its size or have more frames after it.
+			var header zstd.Header
+			var hint int64
+			if header.Decode(body) == nil && header.HasFCS && header.FrameContentSize <= uint64(limit) {
+				hint = int64(header.FrameContentSize)
+			}
+			body, errDecode = readRequestBytes(decoder, hint, limit)
 			decoder.Close()
 			if errDecode != nil {
 				if errors.Is(errDecode, zstd.ErrDecoderSizeExceeded) || errors.Is(errDecode, zstd.ErrWindowSizeExceeded) {
@@ -68,16 +73,5 @@ func ReadDecodedRequestBody(req *http.Request, limit int64) ([]byte, error) {
 	req.Header.Del("Content-MD5")
 	req.GetBody = nil
 	req.ContentLength = int64(len(body))
-	return body, nil
-}
-
-func readBoundedRequestBody(reader io.Reader, limit int64) ([]byte, error) {
-	body, err := io.ReadAll(io.LimitReader(reader, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(body)) > limit {
-		return nil, &http.MaxBytesError{Limit: limit}
-	}
 	return body, nil
 }

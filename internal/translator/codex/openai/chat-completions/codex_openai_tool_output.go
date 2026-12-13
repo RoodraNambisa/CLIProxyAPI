@@ -1,12 +1,8 @@
 package chat_completions
 
-import (
-	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
-	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
-)
+import "github.com/tidwall/gjson"
 
-func setCodexOpenAIToolOutput(result []byte, content gjson.Result) []byte {
+func (dst *chatInputWriter) writeToolOutput(content gjson.Result) {
 	if content.Type == gjson.String {
 		text := content.String()
 		// Decode only complete image-content arrays, never arbitrary business JSON.
@@ -14,7 +10,7 @@ func setCodexOpenAIToolOutput(result []byte, content gjson.Result) []byte {
 			structured := gjson.Parse(text)
 			if structured.IsArray() {
 				for _, item := range structured.Array() {
-					if codexOpenAIToolImagePart(item) != nil {
+					if url, fileID, _ := codexOpenAIToolImageFields(item); url != "" || fileID != "" {
 						content = structured
 						break
 					}
@@ -23,67 +19,53 @@ func setCodexOpenAIToolOutput(result []byte, content gjson.Result) []byte {
 		}
 	}
 	if !content.IsArray() {
-		result, _ = sjson.SetBytes(result, "output", content.String())
-		return result
+		dst.quoted(content.String())
+		return
 	}
-	items := content.Array()
-	parts := make([][]byte, 0, len(items))
-	for _, item := range items {
-		parts = append(parts, codexOpenAIToolOutputPart(item))
+	dst.WriteByte('[')
+	for _, item := range content.Array() {
+		dst.writeToolOutputPart(item)
 	}
-	result, _ = sjson.SetRawBytes(result, "output", translatorcommon.JoinRawArray(parts))
-	return result
+	dst.WriteByte(']')
 }
 
-func codexOpenAIToolImagePart(item gjson.Result) []byte {
-	prefix := ""
+// Only non-empty string URLs and file IDs identify an image part.
+func codexOpenAIToolImageFields(item gjson.Result) (url, fileID, detail string) {
 	switch item.Get("type").String() {
 	case "image_url":
-		prefix = "image_url."
+		// Resolve the full paths independently, including duplicate parent keys.
+		return item.Get("image_url.url").Str, item.Get("image_url.file_id").Str, item.Get("image_url.detail").Str
 	case "input_image":
-	default:
-		return nil
+		return item.Get("image_url").Str, item.Get("file_id").Str, item.Get("detail").Str
 	}
-	urlPath := "image_url"
-	if prefix != "" {
-		urlPath = prefix + "url"
-	}
-	url, fileID := item.Get(urlPath), item.Get(prefix+"file_id")
-	if (url.Type != gjson.String || url.String() == "") && (fileID.Type != gjson.String || fileID.String() == "") {
-		return nil
-	}
-	part := []byte(`{"type":"input_image"}`)
-	for _, field := range []struct {
-		key   string
-		value gjson.Result
-	}{{"image_url", url}, {"file_id", fileID}, {"detail", item.Get(prefix + "detail")}} {
-		if field.value.Type == gjson.String && field.value.String() != "" {
-			part, _ = sjson.SetBytes(part, field.key, field.value.String())
-		}
-	}
-	return part
+	return "", "", ""
 }
 
-func codexOpenAIToolOutputPart(item gjson.Result) []byte {
-	if image := codexOpenAIToolImagePart(item); image != nil {
-		return image
+func (dst *chatInputWriter) writeToolOutputPart(item gjson.Result) {
+	if url, fileID, detail := codexOpenAIToolImageFields(item); url != "" || fileID != "" {
+		dst.separator()
+		dst.WriteString(`{"type":"input_image"`)
+		dst.optionalString("image_url", url)
+		dst.optionalString("file_id", fileID)
+		dst.optionalString("detail", detail)
+		dst.WriteByte('}')
+		return
 	}
 	switch item.Get("type").String() {
 	case "text", "input_text", "output_text":
-		part, _ := sjson.SetBytes([]byte(`{"type":"input_text"}`), "text", item.Get("text").String())
-		return part
+		dst.writeText("tool", item.Get("text").String())
+		return
 	case "file":
-		part := []byte(`{"type":"input_file"}`)
-		found := false
-		for _, key := range []string{"file_id", "file_data", "file_url", "filename"} {
-			value := item.Get("file." + key)
-			if value.Type == gjson.String && value.String() != "" {
-				part, _ = sjson.SetBytes(part, key, value.String())
-				found = found || key != "filename"
-			}
-		}
-		if found {
-			return part
+		fileID, data, url := item.Get("file.file_id").Str, item.Get("file.file_data").Str, item.Get("file.file_url").Str
+		if fileID != "" || data != "" || url != "" {
+			dst.separator()
+			dst.WriteString(`{"type":"input_file"`)
+			dst.optionalString("file_id", fileID)
+			dst.optionalString("file_data", data)
+			dst.optionalString("file_url", url)
+			dst.optionalString("filename", item.Get("file.filename").Str)
+			dst.WriteByte('}')
+			return
 		}
 	}
 	// Keep unknown parts losslessly as text instead of discarding tool output.
@@ -91,6 +73,5 @@ func codexOpenAIToolOutputPart(item gjson.Result) []byte {
 	if text == "" {
 		text = item.String()
 	}
-	part, _ := sjson.SetBytes([]byte(`{"type":"input_text"}`), "text", text)
-	return part
+	dst.writeText("tool", text)
 }

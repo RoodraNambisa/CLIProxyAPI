@@ -182,6 +182,7 @@ func (m *Manager) register(ctx context.Context, auth *Auth, requireAbsent bool) 
 	authClone.requestRefreshFamilyID = uuid.NewString()
 	authClone.instanceID = instanceID
 	authClone.instanceState = instanceState
+	m.publishingSelections.Add(1)
 	m.installAuthLocked(auth.ID, authClone)
 	cleanupPending := m.authSelectionBlockedLocked(auth.ID)
 	installed := authClone.Clone()
@@ -189,10 +190,11 @@ func (m *Manager) register(ctx context.Context, auth *Auth, requireAbsent bool) 
 		m.rebuildAPIKeyModelAliasLocked(m.currentConfig())
 	}
 	m.mu.Unlock()
-	m.syncCooldownStatus(installed.ID)
 	if m.scheduler != nil {
 		m.scheduler.upsertAuth(installed.Clone())
 	}
+	m.publishingSelections.Add(-1)
+	m.syncCooldownStatus(installed.ID)
 	if !cleanupPending {
 		m.queueRefreshReschedule(auth.ID)
 	}
@@ -419,6 +421,7 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
 	authClone.requestRefreshFamilyID = uuid.NewString()
 	authClone.instanceID = instanceID
 	authClone.instanceState = instanceState
+	m.publishingSelections.Add(1)
 	m.installAuthLocked(auth.ID, authClone)
 	cleanupPending := m.authSelectionBlockedLocked(auth.ID)
 	installed := authClone.Clone()
@@ -426,10 +429,11 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
 		m.rebuildAPIKeyModelAliasLocked(m.currentConfig())
 	}
 	m.mu.Unlock()
-	m.syncCooldownStatus(installed.ID)
 	if m.scheduler != nil {
 		m.scheduler.upsertAuth(installed.Clone())
 	}
+	m.publishingSelections.Add(-1)
+	m.syncCooldownStatus(installed.ID)
 	if !cleanupPending {
 		m.queueRefreshReschedule(auth.ID)
 	}

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -233,6 +234,7 @@ type Manager struct {
 	chatGPTWebQuotaGeneration  uint64
 	authIndexesByID            map[string]string
 	authIDsByIndex             map[string]map[string]struct{}
+	credentialTargets          credentialTargetIndex
 	managedFileAuthIDs         map[string]map[string]struct{}
 	managedFileKeysByAuthID    map[string][]string
 	managementAuthCatalog      map[string]*Auth
@@ -248,6 +250,7 @@ type Manager struct {
 	persistedAuthsByID         map[string]*Auth
 	chatGPTWebIdentityComplete bool
 	authIndexRevision          uint64
+	publishingSelections       atomic.Int64
 	// persistedAuthRevision changes only when the authoritative store view is
 	// mutated or invalidated. Runtime-only status updates must not force an
 	// expensive full-store refresh of the ChatGPT Web identity index.
@@ -291,9 +294,11 @@ type Manager struct {
 
 	// runtimeConfig stores the latest application config for request-time decisions.
 	// It is initialized in NewManager; never Load() before first Store().
-	runtimeConfig   atomic.Value
-	routingPolicy   atomic.Pointer[routingRequestPolicy]
-	routingUpdateMu sync.Mutex
+	runtimeConfig       atomic.Value
+	routingPolicy       atomic.Pointer[routingRequestPolicy]
+	routingUpdateMu     sync.Mutex
+	routingEpoch        atomic.Uint64
+	routingPublications atomic.Int32
 
 	// Optional HTTP RoundTripper provider injected by host.
 	rtProviderMu     sync.RWMutex
@@ -436,6 +441,8 @@ func (m *Manager) SetSelector(selector Selector) {
 	}
 	m.routingUpdateMu.Lock()
 	defer m.routingUpdateMu.Unlock()
+	m.routingEpoch.Add(1)
+	defer m.routingEpoch.Add(1)
 	if selector == nil {
 		selector = &RoundRobinSelector{}
 	}
@@ -449,6 +456,7 @@ func (m *Manager) SetSelector(selector Selector) {
 	}
 	routing.FillFirstRange = fillFirstRangeFromSelector(selector)
 	policy := newRoutingRequestPolicy(m, selector, routing)
+	policy.commercialMode = cfg != nil && cfg.CommercialMode
 	policy.observeCodexQuota = cfg != nil && cfg.Codex.ObserveQuota
 	if previous := m.routingPolicy.Load(); previous != nil {
 		policy.oauthErrorRules = previous.oauthErrorRules
@@ -549,6 +557,16 @@ func (m *Manager) SetStore(store Store) {
 	m.store = store
 	previousCoordinator := m.refreshPersistence.Swap(newRefreshPersistenceCoordinator(store))
 	m.storeRevision++
+	// Switching the credential store invalidates positive observations, even
+	// if the next store loads a byte-for-byte copy. Never unblock a spent grant.
+	for _, auth := range m.auths {
+		if auth != nil && strings.EqualFold(auth.Provider, "codex") {
+			if !auth.codexRefreshBlocked() {
+				auth.codexRenewal = nil
+			}
+			auth.InferenceVerifiedAt = time.Time{}
+		}
+	}
 	m.rebuildAuthIndexesLocked(nil, false)
 	m.mu.Unlock()
 	previousCoordinator.close()

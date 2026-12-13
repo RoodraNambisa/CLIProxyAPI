@@ -176,7 +176,13 @@ func authAccessToken(auth *Auth) string {
 	if token := authMetadataString(auth, "access_token"); token != "" {
 		return token
 	}
-	return authMetadataString(auth, "accessToken")
+	if token := authMetadataString(auth, "accessToken"); token != "" {
+		return token
+	}
+	if storage := codexStorageFallback(auth, "access_token", "accessToken"); storage != nil {
+		return strings.TrimSpace(storage.AccessToken)
+	}
+	return ""
 }
 
 func authMetadataString(auth *Auth, key string) string {
@@ -188,6 +194,9 @@ func authMetadataString(auth *Auth, key string) string {
 }
 
 func authHasRefreshCredential(auth *Auth) bool {
+	if auth != nil && strings.EqualFold(auth.Provider, "codex") {
+		return auth.CodexRefreshGrant() != ""
+	}
 	if auth != nil && auth.Provider == "meta" {
 		return authMetadataString(auth, "dca_token") != "" || strings.HasPrefix(authAccessToken(auth), "dca:")
 	}

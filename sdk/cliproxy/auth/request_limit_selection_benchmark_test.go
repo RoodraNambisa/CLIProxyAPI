@@ -9,6 +9,10 @@ import (
 	"time"
 )
 
+// These views bypass the scheduler's sort. Keep ID order identical to
+// insertion order so binary search visits the full eligible set.
+func limitedCandidateID(i int) string { return fmt.Sprintf("candidate-%06d", i) }
+
 func benchmarkLimitedReadyView(n, availablePercent int) (*readyView, *authRequestWindowLimiter, func(*Auth) authRequestLimitPolicy) {
 	view := &readyView{}
 	limiter := newAuthRequestWindowLimiter()
@@ -17,7 +21,7 @@ func benchmarkLimitedReadyView(n, availablePercent int) (*readyView, *authReques
 	window, _ := authRequestWindowAt(now, 1)
 	blocked := make(map[string]bool)
 	for i := 0; i < n; i++ {
-		id := fmt.Sprint("candidate-", i)
+		id := limitedCandidateID(i)
 		view.flat = append(view.flat, &scheduledAuth{auth: &Auth{ID: id}})
 		if i >= n*availablePercent/100 {
 			blocked[id] = true

@@ -315,7 +315,10 @@ type Config struct {
 	// snapshot. It is not part of the configuration or the runtime digest.
 	SourceETag string `yaml:"-" json:"-"`
 
-	legacyMigrationPending bool `yaml:"-" json:"-"`
+	// A startup rewrite needs a version-bound notification after the
+	// watcher starts. A later edit cannot inherit this notification.
+	migrationSourceETag    string `yaml:"-" json:"-"`
+	legacyMigrationPending bool   `yaml:"-" json:"-"`
 }
 
 // RuntimeApplyResult describes whether a persisted configuration was fully
@@ -338,7 +341,10 @@ func Clone(input *Config) (*Config, error) {
 	// Use YAML rather than JSON because startup and management-only fields such
 	// as host, port, auth-dir and remote-management are intentionally excluded
 	// from JSON responses but still belong to a complete runtime snapshot.
-	data, errMarshal := yaml.Marshal(input)
+	// Child keys can outnumber all other configuration objects by orders
+	// of magnitude. Copy their typed fields once instead of building a large
+	// intermediate YAML tree for each immutable snapshot.
+	data, errMarshal := yaml.Marshal(withoutChannelKeys(input))
 	if errMarshal != nil {
 		return nil, fmt.Errorf("clone config: marshal: %w", errMarshal)
 	}
@@ -346,10 +352,14 @@ func Clone(input *Config) (*Config, error) {
 	if errDecode := yaml.Unmarshal(data, &snapshot); errDecode != nil {
 		return nil, fmt.Errorf("clone config: decode: %w", errDecode)
 	}
+	for i := range snapshot.OpenAICompatibility {
+		snapshot.OpenAICompatibility[i].APIKeyEntries = cloneChannelKeys(input.OpenAICompatibility[i].APIKeyEntries)
+	}
 	// State lengths use nil for inheritance and an empty list for no limit.
 	// YAML roundtrips collapse that distinction for non-pointer slices.
 	snapshot.Codex.StateOverride = input.Codex.StateOverride.clone()
 	snapshot.SourceETag = input.SourceETag
+	snapshot.migrationSourceETag = input.migrationSourceETag
 	snapshot.legacyMigrationPending = input.legacyMigrationPending
 	if errReplace := snapshot.validatePayloadReplacements(); errReplace != nil {
 		return nil, errReplace

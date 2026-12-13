@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 )
@@ -392,27 +393,33 @@ func normalizeUserDefinedConfig(config ThinkingConfig, fromFormat, toFormat stri
 
 // extractThinkingConfig extracts provider-specific thinking config from request body.
 func extractThinkingConfig(body []byte, provider string) ThinkingConfig {
-	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return ThinkingConfig{}
-	}
-
+	// A Responses request can be checked as both source and target.
+	// Avoid validating large histories when the provider has no input.
+	var extract func([]byte) ThinkingConfig
 	switch provider {
 	case "claude":
-		return extractClaudeConfig(body)
+		extract = extractClaudeConfig
 	case "gemini", "antigravity":
-		return extractGeminiConfig(body, provider)
+		extract = func(raw []byte) ThinkingConfig { return extractGeminiConfig(raw, provider) }
 	case "interactions":
-		return extractInteractionsConfig(body)
-	case "openai":
-		return extractOpenAIConfig(body)
+		extract = extractInteractionsConfig
+	case "openai", "kimi":
+		if len(body) >= 16<<10 && !util.JSONMayContainAnyField(body, "reasoning_effort") {
+			return ThinkingConfig{}
+		}
+		extract = extractOpenAIConfig
 	case "codex", "xai":
-		return extractCodexConfig(body)
-	case "kimi":
-		// Kimi uses OpenAI-compatible reasoning_effort format
-		return extractOpenAIConfig(body)
+		if len(body) >= 16<<10 && !util.JSONMayContainAnyField(body, "reasoning") {
+			return ThinkingConfig{}
+		}
+		extract = extractCodexConfig
 	default:
 		return ThinkingConfig{}
 	}
+	if len(body) == 0 || !gjson.ValidBytes(body) {
+		return ThinkingConfig{}
+	}
+	return extract(body)
 }
 
 func hasThinkingConfig(config ThinkingConfig) bool {

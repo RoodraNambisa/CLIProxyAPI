@@ -43,9 +43,10 @@ type Service struct {
 
 	// runtimeConfigApplyMu serializes complete runtime configuration updates
 	// from management writes and file watcher reloads.
-	runtimeConfigApplyMu sync.Mutex
-	runtimeConfigDigest  [sha256.Size]byte
-	runtimeConfigHashed  bool
+	runtimeConfigApplyMu    sync.Mutex
+	runtimeConfigDigest     [sha256.Size]byte
+	runtimeConfigHashed     bool
+	runtimeReconcilePending bool
 
 	// configPath is the path to the configuration file.
 	configPath string

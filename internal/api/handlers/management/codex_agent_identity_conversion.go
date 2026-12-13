@@ -664,34 +664,11 @@ func (h *Handler) refreshCodexAgentIdentitySource(ctx context.Context, manager *
 	if strings.TrimSpace(stringValue(expected.Metadata, "refresh_token")) == "" {
 		return nil, errors.New("source credential has no refresh token")
 	}
-	executor, ok := manager.Executor("codex")
-	if !ok || executor == nil {
-		return nil, errors.New("Codex executor is unavailable")
-	}
-	release, errLock := manager.LockCredentialRefresh(ctx, expected.ID)
-	if errLock != nil {
-		return nil, errLock
-	}
-	defer release()
-	current, exists := manager.GetByID(expected.ID)
-	if !exists || !agentIdentitySourceMatches(expected, current) {
+	installed, err := manager.RefreshCodexConversionSource(ctx, expected)
+	if errors.Is(err, coreauth.ErrVerificationConflict) {
 		return nil, errAgentIdentitySourceChanged
 	}
-	refreshed, errRefresh := executor.Refresh(ctx, current.Clone())
-	if errRefresh != nil {
-		return nil, errRefresh
-	}
-	if refreshed == nil || strings.TrimSpace(stringValue(refreshed.Metadata, "access_token")) == "" {
-		return nil, errors.New("Codex refresh returned no access token")
-	}
-	installed, updated, errUpdate := manager.UpdateRefreshedIfCurrent(ctx, current, refreshed)
-	if errUpdate != nil {
-		return nil, errUpdate
-	}
-	if !updated || installed == nil {
-		return nil, errAgentIdentitySourceChanged
-	}
-	return installed, nil
+	return installed, err
 }
 
 func registerCodexAgentIdentityWithRetry(ctx context.Context, client *http.Client, baseURL, accessToken string, fedramp bool, keyMaterial codexauth.AgentIdentityKeyMaterial) (string, error) {

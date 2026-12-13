@@ -175,8 +175,10 @@ func (m *Manager) prepareRequestAuthSynchronized(ctx context.Context, executor P
 }
 
 func (m *Manager) installPreparedRequestAuthDurably(ctx context.Context, expected, updated *Auth, refreshAware bool) (*Auth, error) {
-	if !refreshAware {
-		return m.installPreparedRequestAuth(ctx, expected, updated, false)
+	// Codex has its own grant journal. A local write failure must not apply
+	// the ChatGPT Web re-login policy to a still-usable Codex access token.
+	if !refreshAware || expected != nil && strings.EqualFold(expected.Provider, "codex") {
+		return m.installPreparedRequestAuth(ctx, expected, updated, refreshAware)
 	}
 	return m.commitChatGPTWebRefreshDurably(ctx, expected, updated, time.Time{}, func(commitCtx context.Context) (*Auth, error) {
 		return m.installPreparedRequestAuth(commitCtx, expected, updated, true)
@@ -220,7 +222,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 
 	m.mu.Lock()
 	current := m.auths[id]
-	if !preparedRequestAuthMatchesCurrent(current, expected, allowRuntimeMetadataChanges) {
+	if !preparedRequestAuthMatchesCurrent(current, expected, allowRuntimeMetadataChanges) || !m.codexRefreshCurrentLocked(ctx, current, expected) {
 		m.mu.Unlock()
 		return nil, runtimeAuthInstanceRetiredError()
 	}
@@ -249,14 +251,26 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	if candidate.requestRefreshFamilyID == "" {
 		candidate.requestRefreshFamilyID = uuid.NewString()
 	}
-	credentialChanged := preparePreparedRequestCredentialReplacement(current, candidate, time.Now(), refreshAware)
-	if !credentialChanged && !skipRuntimeStateCarryForward {
-		carryForwardPreparedAuthRuntimeState(current, candidate)
-		if stamp, ok := ctx.Value(operatorRefreshTimeKey{}).(time.Time); ok && refreshAware {
+	// Carry concurrent quota and cooldown changes across both commit checks.
+	// A new Codex login starts its own refresh clock, without attesting renewal.
+	var stamp time.Time
+	if refreshAware {
+		stamp, _ = ctx.Value(operatorRefreshTimeKey{}).(time.Time)
+	} else if forceRuntimeReplacement && IsCodexOAuthCredential(updated) &&
+		updated.CodexRefreshGrant() != "" && updated.CodexRefreshGrant() != expected.CodexRefreshGrant() {
+		stamp = updated.LastRefreshedAt
+	}
+	carryRuntimeState := func(latest *Auth) {
+		carryForwardPreparedAuthRuntimeState(latest, candidate)
+		if !stamp.IsZero() {
 			candidate.LastRefreshedAt = stamp
 			candidate.NextRefreshAfter = time.Time{}
 			candidate.UpdatedAt = stamp
 		}
+	}
+	credentialChanged := preparePreparedRequestCredentialReplacement(current, candidate, time.Now(), refreshAware)
+	if !credentialChanged && !skipRuntimeStateCarryForward {
+		carryRuntimeState(current)
 	}
 	if applyUpdatedLastError {
 		candidate.LastError = cloneError(updated.LastError)
@@ -283,18 +297,13 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 
 	m.mu.Lock()
 	current = m.auths[id]
-	if !preparedRequestAuthMatchesCurrent(current, expected, allowRuntimeMetadataChanges) {
+	if !preparedRequestAuthMatchesCurrent(current, expected, allowRuntimeMetadataChanges) || !m.codexRefreshCurrentLocked(ctx, current, expected) {
 		m.mu.Unlock()
 		return nil, runtimeAuthInstanceRetiredError()
 	}
 	credentialChanged = preparePreparedRequestCredentialReplacement(current, candidate, time.Now(), refreshAware)
 	if !credentialChanged && !skipRuntimeStateCarryForward {
-		carryForwardPreparedAuthRuntimeState(current, candidate)
-		if stamp, ok := ctx.Value(operatorRefreshTimeKey{}).(time.Time); ok && refreshAware {
-			candidate.LastRefreshedAt = stamp
-			candidate.NextRefreshAfter = time.Time{}
-			candidate.UpdatedAt = stamp
-		}
+		carryRuntimeState(current)
 	}
 	if applyUpdatedLastError {
 		candidate.LastError = cloneError(updated.LastError)
@@ -315,6 +324,9 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	}
 	installedAuth := candidate.Clone()
 	m.installAuthLocked(id, installedAuth)
+	if _, completed := ctx.Value(operatorRefreshTimeKey{}).(time.Time); refreshAware && completed {
+		confirmCodexRenewal(ctx, current, installedAuth)
+	}
 	installed := installedAuth.Clone()
 	cleanupPending := m.authSelectionBlockedLocked(id)
 	m.mu.Unlock()

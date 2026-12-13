@@ -7,6 +7,7 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,7 +16,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -34,6 +35,8 @@ const (
 type CodexAuth struct {
 	httpClient       *http.Client
 	softwareIdentity *SoftwareIdentity
+	refreshJournal   RefreshJournal
+	invalidProxy     bool
 }
 
 // NewCodexAuth creates a new CodexAuth service instance.
@@ -46,15 +49,17 @@ func NewCodexAuth(cfg *config.Config) *CodexAuth {
 // proxyURL takes precedence over cfg.ProxyURL when non-empty.
 func NewCodexAuthWithProxyURL(cfg *config.Config, proxyURL string) *CodexAuth {
 	effectiveProxyURL := strings.TrimSpace(proxyURL)
-	var sdkCfg config.SDKConfig
-	if cfg != nil {
-		sdkCfg = cfg.SDKConfig
-		if effectiveProxyURL == "" {
-			effectiveProxyURL = strings.TrimSpace(cfg.ProxyURL)
-		}
+	if effectiveProxyURL == "" && cfg != nil {
+		effectiveProxyURL = strings.TrimSpace(cfg.ProxyURL)
 	}
-	sdkCfg.ProxyURL = effectiveProxyURL
-	auth := &CodexAuth{httpClient: util.SetProxy(&sdkCfg, &http.Client{})}
+	transport, _, errProxy := proxyutil.BuildHTTPTransport(effectiveProxyURL)
+	auth := &CodexAuth{httpClient: &http.Client{}, invalidProxy: errProxy != nil}
+	if transport != nil {
+		auth.httpClient.Transport = transport
+	}
+	if cfg != nil && strings.TrimSpace(cfg.AuthDir) != "" {
+		auth.refreshJournal = &FileRefreshJournal{Dir: strings.TrimSpace(cfg.AuthDir)}
+	}
 	if cfg == nil || cfg.Codex.ResolvedEnforceSoftwareIdentity() {
 		userAgent := ""
 		if cfg != nil {
@@ -102,11 +107,15 @@ func (o *CodexAuth) ExchangeCodeForTokens(ctx context.Context, code string, pkce
 // a caller-provided redirect URI. This supports alternate auth flows such as device
 // login while preserving the existing token parsing and storage behavior.
 func (o *CodexAuth) ExchangeCodeForTokensWithRedirect(ctx context.Context, code, redirectURI string, pkceCodes *PKCECodes) (*CodexAuthBundle, error) {
-	if pkceCodes == nil {
-		return nil, fmt.Errorf("PKCE codes are required for token exchange")
+	if pkceCodes == nil || strings.TrimSpace(pkceCodes.CodeVerifier) == "" || strings.TrimSpace(code) == "" {
+		return nil, errors.New("authorization code and PKCE verifier are required for token exchange")
 	}
 	if strings.TrimSpace(redirectURI) == "" {
 		return nil, fmt.Errorf("redirect URI is required for token exchange")
+	}
+
+	if o == nil || o.httpClient == nil || o.invalidProxy {
+		return nil, errors.New("invalid Codex OAuth proxy configuration")
 	}
 
 	// Prepare token exchange request
@@ -127,145 +136,140 @@ func (o *CodexAuth) ExchangeCodeForTokensWithRedirect(ctx context.Context, code,
 	req.Header.Set("Accept", "application/json")
 	o.applySoftwareIdentityHeaders(req)
 
-	resp, err := o.httpClient.Do(req)
+	// Never forward the single-use code to a redirect destination or include
+	// response bodies, redirect URLs or transport diagnostics in login errors.
+	req.GetBody = nil
+	client := *o.httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("token exchange request failed: %w", err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("token exchange request failed")
 	}
 	defer func() {
-		_ = resp.Body.Close()
+		if errClose := resp.Body.Close(); errClose != nil {
+			log.Debug("failed to close Codex login response")
+		}
 	}()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read token response: %w", err)
-	}
-	// log.Debugf("Token response: %s", string(body))
-
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("token exchange failed with status %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("token exchange failed with status %d", resp.StatusCode)
 	}
-
-	// Parse token response
-	var tokenResp struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		IDToken      string `json:"id_token"`
-		TokenType    string `json:"token_type"`
-		ExpiresIn    int    `json:"expires_in"`
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRefreshResponseBytes+1))
+	if err != nil || len(body) > maxRefreshResponseBytes {
+		return nil, errors.New("failed to read token response")
 	}
-
-	if err = json.Unmarshal(body, &tokenResp); err != nil {
-		return nil, fmt.Errorf("failed to parse token response: %w", err)
+	now := time.Now().UTC()
+	tokens, valid := decodeOAuthTokenResponse(body, now)
+	if !valid {
+		return nil, errors.New("invalid token exchange response")
 	}
-
-	// Extract account ID from ID token
-	claims, err := ParseJWTToken(tokenResp.IDToken)
-	if err != nil {
-		log.Warnf("Failed to parse ID token: %v", err)
+	idExpiry, valid := oauthJWTExpiry(tokens.IDToken)
+	if !valid || !idExpiry.IsZero() && !idExpiry.After(now) {
+		return nil, errors.New("invalid token exchange response")
 	}
-
-	accountID := ""
-	email := ""
-	if claims != nil {
-		accountID = claims.GetAccountID()
-		email = claims.GetUserEmail()
+	if expiry, errParse := time.Parse(time.RFC3339, tokens.Expire); errParse != nil || !expiry.After(now) {
+		return nil, errors.New("invalid token exchange response")
 	}
-
-	// Create token data
-	tokenData := CodexTokenData{
-		IDToken:      tokenResp.IDToken,
-		AccessToken:  tokenResp.AccessToken,
-		RefreshToken: tokenResp.RefreshToken,
-		AccountID:    accountID,
-		Email:        email,
-		Expire:       time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
-	}
-
-	// Create auth bundle
-	bundle := &CodexAuthBundle{
-		TokenData:   tokenData,
-		LastRefresh: time.Now().Format(time.RFC3339),
-	}
-
+	bundle := &CodexAuthBundle{TokenData: *tokens, LastRefresh: tokens.LastRefresh}
 	return bundle, nil
 }
 
-// RefreshTokens refreshes an access token using a refresh token.
-// This method is called when an access token has expired. It makes a request to the
-// token endpoint to obtain a new set of tokens.
+// RefreshTokens exchanges one grant or adopts the latest saved rotation.
+// An owner finishes the exchange even if its initiating caller disconnects.
 func (o *CodexAuth) RefreshTokens(ctx context.Context, refreshToken string) (*CodexTokenData, error) {
+	refreshToken = strings.TrimSpace(refreshToken)
 	if refreshToken == "" {
-		return nil, fmt.Errorf("refresh token is required")
+		return nil, errors.New("refresh token is required")
 	}
-	refreshCtx, cancelRefresh := context.WithTimeout(context.WithoutCancel(ctx), codexRefreshTimeout)
-	defer cancelRefresh()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return o.refreshOnce(ctx, refreshToken)
+}
 
+const maxRefreshResponseBytes = 1 << 20
+
+func (o *CodexAuth) exchangeRefreshGrant(ctx context.Context, grant string) (*CodexTokenData, error) {
+	if o.httpClient == nil || o.invalidProxy {
+		return nil, &RefreshPreSendError{Stage: "request-create"}
+	}
 	data := url.Values{
 		"client_id":     {ClientID},
 		"grant_type":    {"refresh_token"},
-		"refresh_token": {refreshToken},
+		"refresh_token": {grant},
 		"scope":         {"openid profile email"},
 	}
-
-	req, err := http.NewRequestWithContext(refreshCtx, "POST", TokenURL, strings.NewReader(data.Encode()))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create refresh request: %w", err)
+	req, errReq := http.NewRequestWithContext(ctx, http.MethodPost, TokenURL, strings.NewReader(data.Encode()))
+	if errReq != nil {
+		return nil, &RefreshPreSendError{Stage: "request-create"}
 	}
-
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	o.applySoftwareIdentityHeaders(req)
-
-	resp, err := o.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("token refresh request failed: %w", err)
+	resp, errDo := o.doRefreshRequest(req)
+	if errDo != nil {
+		return nil, errDo
 	}
-	defer func() {
-		_ = resp.Body.Close()
-	}()
+	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read refresh response: %w", err)
+	body, errRead := io.ReadAll(io.LimitReader(resp.Body, maxRefreshResponseBytes+1))
+	if errRead != nil || len(body) > maxRefreshResponseBytes {
+		return nil, &RefreshOutcomeUnknownError{Stage: "response-read"}
 	}
-
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("token refresh failed with status %d: %s", resp.StatusCode, string(body))
+		if code := rejectedRefreshResponse(resp.StatusCode, body); code != "" {
+			return nil, &RefreshRejectedError{Code: code, HTTPStatus: resp.StatusCode}
+		}
+		return nil, &RefreshOutcomeUnknownError{Stage: "response-status"}
 	}
 
-	var tokenResp struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		IDToken      string `json:"id_token"`
-		TokenType    string `json:"token_type"`
-		ExpiresIn    int    `json:"expires_in"`
+	result, valid := decodeOAuthTokenResponse(body, time.Now().UTC())
+	if !valid || result.RefreshToken == "" {
+		return nil, &RefreshOutcomeUnknownError{Stage: "response-decode"}
 	}
+	// Seal a complete rotation even when the access deadline has passed.
+	// Receipt validation prohibits adoption until a usable successor exists.
+	return result, nil
+}
 
-	if err = json.Unmarshal(body, &tokenResp); err != nil {
-		return nil, fmt.Errorf("failed to parse refresh response: %w", err)
+func validRefreshTokenField(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if value[i] <= 0x20 || value[i] >= 0x7f {
+			return false
+		}
 	}
+	return value != ""
+}
 
-	// Extract account ID from ID token
-	claims, err := ParseJWTToken(tokenResp.IDToken)
-	if err != nil {
-		log.Warnf("Failed to parse refreshed ID token: %v", err)
+// A status alone, a free-form error description, or a proxy page is not a
+// qualified rejection. Never propagate text supplied by the token endpoint.
+func rejectedRefreshResponse(status int, body []byte) string {
+	if status != http.StatusBadRequest && status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return ""
 	}
-
-	accountID := ""
-	email := ""
-	if claims != nil {
-		accountID = claims.GetAccountID()
-		email = claims.Email
+	var response struct {
+		Code  string          `json:"code"`
+		Error json.RawMessage `json:"error"`
 	}
-
-	return &CodexTokenData{
-		IDToken:      tokenResp.IDToken,
-		AccessToken:  tokenResp.AccessToken,
-		RefreshToken: tokenResp.RefreshToken,
-		AccountID:    accountID,
-		Email:        email,
-		Expire:       time.Now().Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
-	}, nil
+	if json.Unmarshal(body, &response) != nil {
+		return ""
+	}
+	if code := refreshRejectionCode(response.Code); code != "" {
+		return code
+	}
+	var code string
+	if json.Unmarshal(response.Error, &code) == nil {
+		return refreshRejectionCode(code)
+	}
+	var detail struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(response.Error, &detail) == nil {
+		return refreshRejectionCode(detail.Code)
+	}
+	return ""
 }
 
 func (o *CodexAuth) applySoftwareIdentityHeaders(req *http.Request) {
@@ -303,56 +307,69 @@ func (o *CodexAuth) CreateTokenStorage(bundle *CodexAuthBundle) *CodexTokenStora
 	return storage
 }
 
-// RefreshTokensWithRetry refreshes tokens with a built-in retry mechanism.
-// It attempts to refresh the tokens up to a specified maximum number of retries,
-// with an exponential backoff strategy to handle transient network errors.
+// RefreshTokensWithRetry retries only proven pre-send failures.
 func (o *CodexAuth) RefreshTokensWithRetry(ctx context.Context, refreshToken string, maxRetries int) (*CodexTokenData, error) {
-	var lastErr error
-
-	for attempt := 0; attempt < maxRetries; attempt++ {
-		if attempt > 0 {
-			// Wait before retry
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(time.Duration(attempt) * time.Second):
-			}
-		}
-
-		tokenData, err := o.RefreshTokens(ctx, refreshToken)
-		if err == nil {
-			return tokenData, nil
-		}
-		if isNonRetryableRefreshErr(err) {
-			log.Warnf("Token refresh attempt %d failed with non-retryable error: %v", attempt+1, err)
-			return nil, err
-		}
-
-		lastErr = err
-		log.Warnf("Token refresh attempt %d failed: %v", attempt+1, err)
+	if ctx == nil {
+		ctx = context.Background()
 	}
-
-	return nil, fmt.Errorf("token refresh failed after %d attempts: %w", maxRetries, lastErr)
-}
-
-func isNonRetryableRefreshErr(err error) bool {
-	if err == nil {
-		return false
+	for attempt := 1; ; attempt++ {
+		if errContext := ctx.Err(); errContext != nil {
+			return nil, errContext
+		}
+		data, errRefresh := o.RefreshTokens(ctx, refreshToken)
+		if !IsRefreshPreSendError(errRefresh) || attempt >= maxRetries {
+			return data, errRefresh
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(attempt) * time.Second):
+		}
 	}
-	raw := strings.ToLower(err.Error())
-	return strings.Contains(raw, "refresh_token_reused")
 }
 
 // UpdateTokenStorage updates an existing CodexTokenStorage with new token data.
 // This is typically called after a successful token refresh to persist the new credentials.
 func (o *CodexAuth) UpdateTokenStorage(storage *CodexTokenStorage, tokenData *CodexTokenData) {
-	storage.IDToken = tokenData.IDToken
-	storage.AccessToken = tokenData.AccessToken
-	storage.RefreshToken = tokenData.RefreshToken
-	storage.AccountID = tokenData.AccountID
-	storage.LastRefresh = time.Now().Format(time.RFC3339)
-	storage.Email = tokenData.Email
-	storage.Expire = tokenData.Expire
+	tokenData.ApplyRefresh(storage)
+}
+
+// ApplyRefresh retains optional identity fields when omitted and updates
+// injected metadata that would otherwise override rotated storage fields.
+func (data *CodexTokenData) ApplyRefresh(storage *CodexTokenStorage) {
+	if data == nil || storage == nil {
+		return
+	}
+	storage.AccessToken = data.AccessToken
+	storage.RefreshToken = data.RefreshToken
+	storage.LastRefresh = data.LastRefresh
+	if storage.LastRefresh == "" {
+		storage.LastRefresh = time.Now().UTC().Format(time.RFC3339)
+	}
+	storage.Expire = data.Expire
+	if data.IDToken != "" {
+		storage.IDToken = data.IDToken
+	}
+	if data.AccountID != "" {
+		storage.AccountID = data.AccountID
+	}
+	if data.Email != "" {
+		storage.Email = data.Email
+	}
+	if len(storage.Metadata) != 0 {
+		storage.Metadata = storage.MetadataSnapshot()
+		for key, value := range map[string]string{
+			"access_token": storage.AccessToken, "accessToken": storage.AccessToken,
+			"refresh_token": storage.RefreshToken, "refreshToken": storage.RefreshToken,
+			"id_token": storage.IDToken, "idToken": storage.IDToken,
+			"account_id": storage.AccountID, "accountId": storage.AccountID,
+			"email": storage.Email, "expired": storage.Expire, "last_refresh": storage.LastRefresh,
+		} {
+			if _, ok := storage.Metadata[key]; ok && value != "" {
+				storage.Metadata[key] = value
+			}
+		}
+	}
 }
 
 // CloseIdleConnections drains the login client's private transport, including

@@ -1,14 +1,12 @@
 package management
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,12 +14,9 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/googleultra"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher/synthesizer"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
 	log "github.com/sirupsen/logrus"
-	"golang.org/x/net/http/httpguts"
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -35,6 +30,11 @@ type safeRemoteManagementConfig struct {
 }
 
 type configResponse struct {
+	ConfigFieldsSupported                     bool   `json:"config-fields-supported"`
+	MultiDocumentSupported                    bool   `json:"yaml-multi-document-supported"`
+	ServerIDSupported                         bool   `json:"server-id-supported"`
+	RoutingBoardSupported                     bool   `json:"routing-board-supported"`
+	CodexReauthorizeSupported                 bool   `json:"codex-reauthorize-supported"`
 	ModelCatalogManagementSupported           bool   `json:"model-catalog-management-supported"`
 	CodexWorkModesSupported                   bool   `json:"codex-work-modes-supported"`
 	PayloadReplaceSupported                   bool   `json:"payload-replace-supported"`
@@ -94,7 +94,13 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	if h.sentinelOnly {
 		role = "sentinel-solver"
 	}
+	manager := h.routingSnapshot().manager
 	c.JSON(200, &configResponse{
+		ConfigFieldsSupported:           true,
+		MultiDocumentSupported:          true,
+		ServerIDSupported:               true,
+		RoutingBoardSupported:           !h.sentinelOnly && manager != nil,
+		CodexReauthorizeSupported:       !h.sentinelOnly && manager != nil,
 		ModelCatalogManagementSupported: true, CodexWorkModesSupported: true,
 		PayloadReplaceSupported:                   true,
 		CodexCompatCompactionSupported:            true,
@@ -112,7 +118,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		NetworkSettingsSupported:                  !h.sentinelOnly,
 		APIManagementSupported:                    true,
 		AuthModelExclusionsImagePrioritySupported: true,
-		RuntimeRole:                               role, FillOrderSupported: h.authManager != nil && h.authManager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true, CodexCredentialImageGenerationSupported: true,
+		RuntimeRole:                               role, FillOrderSupported: manager != nil && manager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true, CodexCredentialImageGenerationSupported: true,
 		ServiceTierPolicySupported:  true,
 		ServiceTierPreviewSupported: !h.sentinelOnly,
 		Config:                      &snapshot,
@@ -185,24 +191,21 @@ func (h *Handler) GetLatestVersion(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"latest-version": version})
 }
 
+// WriteConfig accepts a complete YAML stream. The supplied document bytes,
+// including block scalar indentation and later documents, are significant.
 func WriteConfig(path string, data []byte) error {
-	return writeConfigBytes(path, config.NormalizeCommentIndentation(data))
+	if _, err := config.DecodeFirstConfigDocument(data); err != nil {
+		return err
+	}
+	return writeConfigBytes(path, data)
 }
 
 func writeConfigBytes(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
-	if err != nil {
+	before, err := config.ReadConfigFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if _, errWrite := f.Write(data); errWrite != nil {
-		_ = f.Close()
-		return errWrite
-	}
-	if errSync := f.Sync(); errSync != nil {
-		_ = f.Close()
-		return errSync
-	}
-	return f.Close()
+	return config.WriteConfigFileFromSnapshot(path, before, data)
 }
 
 func (h *Handler) PutConfigYAML(c *gin.Context) {
@@ -211,162 +214,21 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 		return
 	}
 	defer unlock()
-	body, err := io.ReadAll(c.Request.Body)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_yaml", "message": "cannot read request body"})
+	body, ok := readConfigBody(c)
+	if !ok {
 		return
 	}
-	var cfg config.Config
-	if err = yaml.Unmarshal(body, &cfg); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_yaml", "message": err.Error()})
+	previous, ok := h.configWriteSource(c, true)
+	if !ok {
 		return
 	}
-	if !httpguts.ValidHeaderFieldValue(cfg.CodexHeaderDefaults.UserAgent) {
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "invalid_config", "message": "codex-header-defaults.user-agent contains invalid HTTP header characters"})
-		return
-	}
-	for _, entry := range cfg.CodexKey {
-		if errValidate := validateUserAgentHeader(entry.Headers); errValidate != nil {
-			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "invalid_config", "message": errValidate.Error()})
-			return
-		}
-	}
-	// Validate config using LoadConfigOptional with optional=false to enforce parsing
-	tmpDir := filepath.Dir(h.configFilePath)
-	tmpFile, err := os.CreateTemp(tmpDir, "config-validate-*.yaml")
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "write_failed", "message": err.Error()})
-		return
-	}
-	tempFile := tmpFile.Name()
-	if _, errWrite := tmpFile.Write(body); errWrite != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tempFile)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "write_failed", "message": errWrite.Error()})
-		return
-	}
-	if errClose := tmpFile.Close(); errClose != nil {
-		_ = os.Remove(tempFile)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "write_failed", "message": errClose.Error()})
-		return
-	}
-	defer func() {
-		_ = os.Remove(tempFile)
-	}()
-	validatedCfg, err := config.LoadConfigOptional(tempFile, false)
-	if err != nil {
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "invalid_config", "message": err.Error()})
-		return
-	}
-	h.mu.Lock()
-	previousBody, errPrevious := os.ReadFile(h.configFilePath)
-	previousExisted := errPrevious == nil
-	if errPrevious != nil && !errors.Is(errPrevious, os.ErrNotExist) {
-		h.mu.Unlock()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "read_failed", "message": "failed to read current config"})
-		return
-	}
-	if !configSourceUnchanged(c, previousBody, previousExisted) {
-		h.mu.Unlock()
-		return
-	}
-	previousCfg, errPreviousConfig := config.ParseConfigSnapshot(previousBody)
-	if errPreviousConfig != nil {
-		h.mu.Unlock()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "read_failed", "message": "failed to load current config"})
-		return
-	}
-	if changed, errPrepare := synthesizer.PrepareManagedCredentialsWithPrevious(validatedCfg, previousCfg); errPrepare != nil {
-		h.mu.Unlock()
-		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "invalid_config", "message": errPrepare.Error()})
-		return
-	} else if changed {
-		if errSave := config.SaveConfigPreserveComments(tempFile, validatedCfg); errSave != nil {
-			h.mu.Unlock()
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "write_failed", "message": errSave.Error()})
-			return
-		}
-		var errRead error
-		body, errRead = os.ReadFile(tempFile)
-		if errRead != nil {
-			h.mu.Unlock()
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "read_failed", "message": errRead.Error()})
-			return
-		}
-	}
-	current, exists, errRead := h.readPersistedConfigBodyLocked()
-	if errRead != nil {
-		h.mu.Unlock()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "read_failed"})
-		return
-	}
-	if !configSourceUnchanged(c, current, exists) {
-		h.mu.Unlock()
-		return
-	}
-	if WriteConfig(h.configFilePath, body) != nil {
-		h.mu.Unlock()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "write_failed", "message": "failed to write config"})
-		return
-	}
-	// Reload into handler to keep memory in sync
-	newCfg, err := config.LoadConfig(h.configFilePath)
-	if err != nil {
-		errRollback := h.rollbackConfigYAMLLocked(previousBody, previousExisted, previousCfg)
-		h.mu.Unlock()
-		if errRollback != nil {
-			log.WithError(errors.Join(err, errRollback)).Error("config upload reload failed and rollback was incomplete")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "rollback_failed", "message": "config reload failed and rollback was incomplete"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "reload_failed", "message": err.Error()})
-		return
-	}
-	publishedCfg, errPublishedCfg := config.Clone(newCfg)
-	if errPublishedCfg != nil {
-		errRollback := h.rollbackConfigYAMLLocked(previousBody, previousExisted, previousCfg)
-		h.mu.Unlock()
-		if errRollback != nil {
-			log.WithError(errors.Join(errPublishedCfg, errRollback)).Error("config upload snapshot failed and rollback was incomplete")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "rollback_failed", "message": "config snapshot failed and rollback was incomplete"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "snapshot_failed", "message": errPublishedCfg.Error()})
-		return
-	}
-	savedTag := newCfg.SourceETag
-	h.cfg = newCfg
-	h.mu.Unlock()
-	result, errApply := h.applyRuntimeConfig(c.Request.Context(), newCfg)
-	if errApply != nil {
-		h.mu.Lock()
-		errRollbackFile := h.restorePersistedConfigLocked(previousBody, previousExisted, previousCfg, savedTag)
-		h.mu.Unlock()
-		var errRollbackRuntime error
-		if previousCfg != nil {
-			_, errRollbackRuntime = h.applyRuntimeConfig(context.WithoutCancel(c.Request.Context()), previousCfg)
-		}
-		if errRollbackFile != nil || errRollbackRuntime != nil {
-			log.WithError(errors.Join(errApply, errRollbackFile, errRollbackRuntime)).Error("config upload runtime update failed and rollback was incomplete")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "rollback_failed", "message": "runtime update failed and rollback was incomplete"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "runtime_update_failed", "message": errApply.Error()})
-		return
-	}
-	h.configSnapshot.Store(publishedCfg)
-	setConfigETag(c, savedTag)
-	response := gin.H{"ok": true, "changed": []string{"config"}, "applied": result.Applied}
-	if result.RestartRequired {
-		response["restart_required"] = true
-		response["restart_fields"] = result.RestartFields
-	}
-	c.JSON(http.StatusOK, response)
+	h.commitConfigDocument(c, previous, body, true)
 }
 
 func (h *Handler) rollbackConfigYAMLLocked(previousBody []byte, previousExisted bool, previousCfg *config.Config) error {
+	err := h.restorePersistedConfigFileLocked(previousBody, previousExisted)
 	h.cfg = previousCfg
-	return h.restorePersistedConfigFileLocked(previousBody, previousExisted)
+	return err
 }
 
 // GetConfigYAML returns the raw config.yaml file bytes without re-encoding.
@@ -376,18 +238,22 @@ func (h *Handler) GetConfigYAML(c *gin.Context) {
 	if !ok {
 		return
 	}
-	data, err := os.ReadFile(h.configFilePath)
+	data, err := config.ReadConfigFile(h.configFilePath)
 	unlock()
 	if err != nil {
 		if os.IsNotExist(err) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "not_found", "message": "config file not found"})
+			configFailure(c, http.StatusNotFound, "not_found", "Configuration file not found.")
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "read_failed", "message": err.Error()})
+		configReadFailure(c, err)
 		return
 	}
 	setConfigETag(c, configETag(data))
-	c.Header("Content-Type", "application/yaml; charset=utf-8")
+	charset := "utf-8"
+	if len(data) >= 2 && (string(data[:2]) == "\xff\xfe" || string(data[:2]) == "\xfe\xff") {
+		charset = "utf-16"
+	}
+	c.Header("Content-Type", "application/yaml; charset="+charset)
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Content-Type-Options", "nosniff")
 	// Write raw bytes as-is

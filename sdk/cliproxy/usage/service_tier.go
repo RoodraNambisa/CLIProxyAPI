@@ -1,17 +1,17 @@
 package usage
 
 import (
-	"bytes"
 	"context"
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 )
 
 // PayloadServiceTier is shared by the original client and final upstream snapshots.
 // An omitted tier is not evidence that the provider applied a particular default.
 func PayloadServiceTier(payload []byte) string {
-	if !bytes.Contains(payload, []byte("service_tier")) && !bytes.Contains(payload, []byte(`\u`)) {
+	if !util.JSONMayContainAnyField(payload, "service_tier") {
 		return ""
 	}
 	for _, path := range []string{"service_tier", "request.service_tier", "interaction.service_tier"} {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -302,5 +303,81 @@ func TestLiveLogBrokerDoesNotBlockSlowSubscriber(t *testing.T) {
 	frame := <-subscription.Frames
 	if frame.Gap == nil || frame.Gap.Count == 0 {
 		t.Fatalf("frame = %#v, want delivery gap", frame)
+	}
+}
+
+func TestLiveLogSearchIsPerEventAndMatchesReplay(t *testing.T) {
+	broker := newLiveLogBroker()
+	broker.SetConfiguration(true, managementdiag.DetailLevelSafe)
+	cases := []struct {
+		filter LiveLogFilter
+		want   []uint64
+	}{
+		{LiveLogFilter{Contains: "FIRST A1"}, []uint64{1}},
+		{LiveLogFilter{Contains: "second"}, []uint64{2}},
+		{LiveLogFilter{Contains: "visible", Status: 502}, []uint64{2}},
+		{LiveLogFilter{Contains: "visible", Levels: map[string]struct{}{"info": {}}}, nil},
+		{LiveLogFilter{Contains: "private-fixture"}, nil},
+		{LiveLogFilter{}, []uint64{1, 2}},
+	}
+	subscribe := func(filter LiveLogFilter) *LiveLogSubscription {
+		sub, err := broker.Subscribe(filter, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sub
+	}
+	cursors := func(sub *LiveLogSubscription) []uint64 {
+		sub.Close()
+		var got []uint64
+		for frame := range sub.Frames {
+			if frame.Event == nil || frame.Gap != nil {
+				t.Fatal("unexpected delivery gap")
+			}
+			got = append(got, frame.Event.Cursor)
+		}
+		return got
+	}
+	live := make([]*LiveLogSubscription, len(cases))
+	for i, tc := range cases {
+		live[i] = subscribe(tc.filter)
+	}
+	for i, message := range []string{"first", "SECOND"} {
+		entry := &log.Entry{Level: log.ErrorLevel, Message: message, Data: log.Fields{
+			"request_id": "a1", "status": 501 + i,
+			"response_body": managementdiag.NewManagementOnlyValue(`{"message":"visible","token":"private-fixture"}`),
+		}}
+		if err := broker.Fire(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, tc := range cases {
+		got := cursors(live[i])
+		replay := cursors(subscribe(tc.filter))
+		if !slices.Equal(got, tc.want) || !slices.Equal(replay, tc.want) {
+			t.Fatalf("filter=%+v live=%v replay=%v want=%v", tc.filter, got, replay, tc.want)
+		}
+	}
+}
+
+func BenchmarkLiveLogPublishContains(b *testing.B) {
+	for _, n := range []int{0, 1, liveLogMaxSubscribers} {
+		b.Run(fmt.Sprintf("filters=%d", n), func(b *testing.B) {
+			broker := newLiveLogBroker()
+			broker.SetEnabled(true)
+			for i := range n {
+				sub, err := broker.Subscribe(LiveLogFilter{Contains: fmt.Sprintf("absent-%d", i)}, 0)
+				if err != nil {
+					b.Fatal(err)
+				}
+				b.Cleanup(sub.Close)
+			}
+			// Nonmatches exercise the filters without filling subscriber queues.
+			event := LiveLogEvent{Level: "info", Message: "200 | 1ms | POST /v1/responses", RequestID: "ab12cd34", Provider: "codex", AuthName: "fixture.json", Method: "POST", Path: "/v1/responses"}
+			b.ReportAllocs()
+			for b.Loop() {
+				broker.publish(event)
+			}
+		})
 	}
 }

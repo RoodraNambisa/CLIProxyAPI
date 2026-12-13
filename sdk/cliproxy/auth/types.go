@@ -224,6 +224,8 @@ type Auth struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	// InferenceVerifiedAt records a completed operator probe for this installation.
 	InferenceVerifiedAt time.Time `json:"-"`
+	// codexRenewal is immutable runtime evidence, never credential metadata.
+	codexRenewal *codexRenewalEvidence
 	// LastRefreshedAt records the last successful refresh time in UTC.
 	LastRefreshedAt time.Time `json:"last_refreshed_at"`
 	// NextRefreshAfter is the earliest time a refresh should retrigger.
@@ -242,6 +244,8 @@ type Auth struct {
 	installationID string `json:"-"`
 	instanceID     string `json:"-"`
 	instanceState  *authInstanceState
+	// Same-installation edits can change route eligibility and plan limits.
+	routingMetadataVersion uint64
 
 	chatGPTWebCredentialGeneration string
 	requestRefreshFamilyID         string
@@ -495,13 +499,13 @@ func (a *Auth) Clone() *Auth {
 	copyAuth := *a
 	copyAuth.LastError = cloneError(a.LastError)
 	copyAuth.codexQuotaObservation = a.codexQuotaObservation.Clone()
-	if len(a.Attributes) > 0 {
+	if a.Attributes != nil {
 		copyAuth.Attributes = make(map[string]string, len(a.Attributes))
 		for key, value := range a.Attributes {
 			copyAuth.Attributes[key] = value
 		}
 	}
-	if len(a.Metadata) > 0 {
+	if a.Metadata != nil {
 		copyAuth.Metadata = make(map[string]any, len(a.Metadata))
 		for key, value := range a.Metadata {
 			if key == credentialAliasesKey || key == legacyCredentialAliasesKey {
@@ -513,7 +517,7 @@ func (a *Auth) Clone() *Auth {
 			}
 		}
 	}
-	if len(a.ModelStates) > 0 {
+	if a.ModelStates != nil {
 		copyAuth.ModelStates = make(map[string]*ModelState, len(a.ModelStates))
 		for key, state := range a.ModelStates {
 			copyAuth.ModelStates[key] = state.Clone()
@@ -531,6 +535,7 @@ func (a *Auth) CloneWithoutRuntimeInstance() *Auth {
 		return nil
 	}
 	clone.installationID = ""
+	clone.routingMetadataVersion = 0
 	clone.instanceID = ""
 	clone.instanceState = nil
 	clone.RuntimeProxyURL = ""
@@ -540,6 +545,10 @@ func (a *Auth) CloneWithoutRuntimeInstance() *Auth {
 	clone.chatGPTWebCredentialGeneration = ""
 	clone.requestRefreshFamilyID = ""
 	clone.codexQuotaObservation = nil
+	clone.codexRenewal = nil
+	if strings.EqualFold(clone.Provider, "codex") {
+		clone.InferenceVerifiedAt = time.Time{}
+	}
 	return clone
 }
 

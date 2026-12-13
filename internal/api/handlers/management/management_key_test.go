@@ -1,0 +1,142 @@
+package management
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"golang.org/x/crypto/bcrypt"
+)
+
+func managementProofConfig(t testing.TB, secret string) *config.Config {
+	t.Helper()
+	hash, err := bcrypt.GenerateFromPassword([]byte(secret), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &config.Config{RemoteManagement: config.RemoteManagement{AllowRemote: true, SecretKey: string(hash)}}
+}
+
+func TestManagementProofScopeAndExpiration(t *testing.T) {
+	const key = "unit-fixture"
+	first := managementProofConfig(t, key)
+	h := &Handler{cfg: first}
+	cfg := h.currentConfig()
+	if h.matchesManagementKey(cfg, "different") || h.keyProof.Load() != nil {
+		t.Fatal("failed verification was retained")
+	}
+	before := time.Now()
+	if !h.matchesManagementKey(cfg, key) {
+		t.Fatal("initial comparison")
+	}
+	proof := h.keyProof.Load()
+	if proof == nil || proof.expires.Before(before.Add(managementProofLifetime)) || proof.expires.After(time.Now().Add(managementProofLifetime)) {
+		t.Fatal("missing or unbounded lifetime")
+	}
+	if h.matchesManagementKey(cfg, " "+key) || h.matchesManagementKey(cfg, "") || !h.matchesManagementKey(cfg, key) || h.keyProof.Load() != proof {
+		t.Fatal("a miss or hit replaced the proof")
+	}
+	expired := *proof
+	expired.expires = time.Now().Add(-time.Second)
+	h.keyProof.Store(&expired)
+	if !h.matchesManagementKey(cfg, key) || h.keyProof.Load() == &expired {
+		t.Fatal("expired comparison was reused")
+	}
+	current := h.keyProof.Load()
+	// A new salted hash for the same password requires its own check.
+	if err := h.SetConfig(managementProofConfig(t, key)); err != nil {
+		t.Fatal(err)
+	}
+	if !h.matchesManagementKey(h.currentConfig(), key) || h.keyProof.Load() == current {
+		t.Fatal("changed hash reused its predecessor")
+	}
+	if err := h.SetConfig(managementProofConfig(t, "replacement")); err != nil {
+		t.Fatal(err)
+	}
+	next := h.currentConfig()
+	if h.matchesManagementKey(next, key) || !h.matchesManagementKey(next, "replacement") {
+		t.Fatal("rotation not applied")
+	}
+	fresh := h.keyProof.Load()
+	if !h.matchesManagementKey(cfg, key) || h.keyProof.Load() != fresh {
+		t.Fatal("an older request displaced current proof")
+	}
+	if h.matchesManagementKey(&config.Config{}, "replacement") {
+		t.Fatal("missing configuration allowed a cached success")
+	}
+	other := &Handler{cfg: next}
+	if other.keyProof.Load() != nil || !other.matchesManagementKey(other.currentConfig(), "replacement") || other.keyProof.Load() == fresh {
+		t.Fatal("handler proof not isolated")
+	}
+}
+
+func TestManagementProofRetainsAccessChecks(t *testing.T) {
+	const remote = "192.0.2.1"
+	const key = "fixture-access"
+	cfg := managementProofConfig(t, key)
+	h := &Handler{cfg: cfg, configFilePath: filepath.Join(t.TempDir(), "config.yaml"), failedAttempts: map[string]*attemptInfo{}, localPassword: "fixture-local", envSecret: "fixture-env"}
+	router := gin.New()
+	calls := 0
+	router.PATCH("/debug", h.Middleware(), func(c *gin.Context) { calls++; c.Status(http.StatusNoContent) })
+	send := func(host, header, value, expected string, status int) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPatch, "/debug", nil)
+		req.RemoteAddr = host + ":9123"
+		req.Header.Set(header, value)
+		if expected != "" {
+			req.Header.Set(ExpectedServerIDHeader, expected)
+		}
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		if out.Code != status {
+			t.Fatalf("received %d, expected %d", out.Code, status)
+		}
+	}
+	send("127.0.0.1", "Authorization", "Bearer fixture-local", "", 204)
+	send(remote, "X-Management-Key", "fixture-env", "", 204)
+	if h.keyProof.Load() != nil {
+		t.Fatal("local and environment comparisons must remain independent")
+	}
+	send(remote, "Authorization", "Bearer "+key, "", 204)
+	proof := h.keyProof.Load()
+	if proof == nil {
+		t.Fatal("no proof")
+	}
+	send(remote, "X-Management-Key", key, "another-instance", 409)
+	send(remote, "Authorization", "fixture-local", "", 401)
+	send(remote, "X-Management-Key", key, "", 204)
+	if a := h.failedAttempts[remote]; a == nil || a.count != 0 {
+		t.Fatal("successful verification failed to clear the counter")
+	}
+	for range 5 {
+		send(remote, "Authorization", "", "", 401)
+	}
+	send(remote, "Authorization", "Bearer "+key, "", 403)
+	cfg.RemoteManagement.AllowRemote = false
+	if err := h.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	send("192.0.2.2", "Authorization", key, "", 403)
+	send("127.0.0.1", "Authorization", key, "", 204)
+	if calls != 5 || h.keyProof.Load() != proof {
+		t.Fatalf("unexpected mutation count %d or proof change", calls)
+	}
+}
+
+func BenchmarkManagementVerifiedRequest(b *testing.B) {
+	h := &Handler{cfg: managementProofConfig(b, "benchmark")}
+	cfg := h.currentConfig()
+	if !h.matchesManagementKey(cfg, "benchmark") {
+		b.Fatal("initial comparison failed")
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if !h.matchesManagementKey(cfg, "benchmark") {
+			b.Fatal("comparison failed")
+		}
+	}
+}

@@ -51,6 +51,8 @@ func (m *Manager) SetConfig(cfg *internalconfig.Config) {
 	}
 	m.routingUpdateMu.Lock()
 	defer m.routingUpdateMu.Unlock()
+	m.routingEpoch.Add(1)
+	defer m.routingEpoch.Add(1)
 	m.setConfigLocked(cfg)
 }
 
@@ -98,6 +100,8 @@ func (m *Manager) SetConfigAndSelector(cfg *internalconfig.Config, selector Sele
 	}
 	m.routingUpdateMu.Lock()
 	defer m.routingUpdateMu.Unlock()
+	m.routingEpoch.Add(1)
+	defer m.routingEpoch.Add(1)
 	if selector == nil {
 		selector = &RoundRobinSelector{}
 	}
@@ -134,6 +138,7 @@ func (m *Manager) setConfigLocked(cfg *internalconfig.Config) {
 	m.runtimeConfig.Store(cfg)
 	m.rebuildAPIKeyModelAliasLocked(cfg)
 	policy := newRoutingRequestPolicy(m, m.selector, cfg.Routing)
+	policy.commercialMode = cfg.CommercialMode
 	policy.observeCodexQuota = cfg.Codex.ObserveQuota
 	policy.codexQuotaAutoDisable = cloneCodexQuotaAutoDisable(cfg.Codex.QuotaAutoDisable)
 	policy.oauthErrorRules = oauthErrorRules

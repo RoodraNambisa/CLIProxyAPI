@@ -102,6 +102,7 @@ func (s *Server) registerManagementRoutes() {
 	mgmt := s.engine.Group(apiPrefix)
 	mgmt.Use(s.activeManagementPrefixMiddleware(prefix), s.managementAvailabilityMiddleware(), s.mgmt.Middleware(), s.startupManagementMiddleware(), s.mgmt.ConfigMutationMiddleware())
 	{
+		mgmt.GET("/server/server-id", s.mgmt.GetServerID)
 		mgmt.GET("/startup/status", s.getStartupStatus)
 		mgmt.GET("/usage", s.mgmt.GetUsageStatistics)
 		mgmt.DELETE("/usage", s.mgmt.ClearUsageStatistics)
@@ -143,6 +144,11 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.PUT("/usage/storage-config", s.mgmt.PutUsageStorageConfig)
 		mgmt.PATCH("/usage/storage-config", s.mgmt.PutUsageStorageConfig)
 		mgmt.GET("/config", s.mgmt.GetConfig)
+		mgmt.PATCH("/config", s.mgmt.ConfigField)
+		mgmt.GET("/config/*path", s.mgmt.ConfigField)
+		mgmt.PUT("/config/*path", s.mgmt.ConfigField)
+		mgmt.PATCH("/config/*path", s.mgmt.ConfigField)
+		mgmt.DELETE("/config/*path", s.mgmt.ConfigField)
 		mgmt.GET("/config.yaml", s.mgmt.GetConfigYAML)
 		mgmt.PUT("/config.yaml", s.mgmt.PutConfigYAML)
 		mgmt.GET("/request-body-audit", s.mgmt.GetRequestBodyAudit)
@@ -166,6 +172,8 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/system/metrics", s.mgmt.GetSystemMetrics)
 		mgmt.GET("/storage/history", s.mgmt.GetStorageHistory)
 		mgmt.GET("/routing/diagnostics", s.mgmt.GetRoutingDiagnostics)
+		mgmt.POST("/routing/diagnostics", s.mgmt.PreviewRouting)
+		mgmt.PATCH("/routing/credentials", s.mgmt.ChangeRoutingCredentials)
 		mgmt.POST("/routing/service-tier-preview", s.mgmt.PreviewServiceTier)
 		mgmt.GET("/routing/session-bindings", s.mgmt.GetRoutingSessionBindings)
 		mgmt.POST("/routing/session-bindings/unbind", s.mgmt.UnbindRoutingSession)
@@ -354,6 +362,7 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.POST("/auth-files/models/probe", s.mgmt.ProbeAuthFileModel)
 		mgmt.POST("/auth-files/verify", s.mgmt.VerifyAuthFileInference)
 		mgmt.POST("/auth-files/refresh", s.mgmt.RefreshAuthFiles)
+		mgmt.POST("/auth-files/codex/reauthorize", s.mgmt.ReauthorizeCodexCredential)
 		mgmt.POST("/auth-files/proxy/check", s.mgmt.CheckAuthFileProxy)
 		mgmt.POST("/auth-files/codex/state", s.mgmt.CodexStateAction)
 		mgmt.GET("/auth-files/codex/state", s.mgmt.GetCodexState)
@@ -508,6 +517,7 @@ func startupManagementPathAvailable(path string) bool {
 	}
 	for _, suffix := range []string{
 		"/startup/status",
+		"/server/server-id",
 		"/proxy-ip",
 		"/proxy-ip/status",
 		"/proxy-ip/credentials",

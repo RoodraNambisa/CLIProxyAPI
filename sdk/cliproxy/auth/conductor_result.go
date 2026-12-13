@@ -174,6 +174,23 @@ func (m *Manager) markExecutionResult(ctx context.Context, result executionResul
 	}
 }
 
+func resultWebModels(authID string) (map[string]struct{}, []string) {
+	registeredModels := registry.GetGlobalRegistry().GetModelsForClient(authID)
+	registeredExecutionModels := make(map[string]struct{}, len(registeredModels)*2)
+	for _, registeredModel := range registeredModels {
+		if registeredModel == nil {
+			continue
+		}
+		if modelKey := canonicalModelKey(registeredModel.ID); modelKey != "" {
+			registeredExecutionModels[modelKey] = struct{}{}
+		}
+		if modelKey := canonicalModelKey(registeredModel.UpstreamID); modelKey != "" {
+			registeredExecutionModels[modelKey] = struct{}{}
+		}
+	}
+	return registeredExecutionModels, chatGPTWebImageModelIDs(registeredModels)
+}
+
 func (m *Manager) markResult(
 	ctx context.Context,
 	result Result,
@@ -197,7 +214,8 @@ func (m *Manager) markResult(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	asyncResultPersistence := m.canPersistResultAsynchronously(result)
+	webResult := strings.EqualFold(strings.TrimSpace(result.Provider), chatgptwebauth.Provider)
+	asyncResultPersistence := webResult && m.canPersistResultAsynchronously(result)
 	var unlockMutation func()
 	if asyncResultPersistence {
 		unlockMutation = m.lockResultMutation(result.AuthID)
@@ -218,24 +236,17 @@ func (m *Manager) markResult(
 	}
 	defer unlockResultMutation()
 
-	registeredModels := registry.GetGlobalRegistry().GetModelsForClient(result.AuthID)
-	registeredExecutionModels := make(map[string]struct{}, len(registeredModels)*2)
-	for _, registeredModel := range registeredModels {
-		if registeredModel == nil {
-			continue
-		}
-		if modelKey := canonicalModelKey(registeredModel.ID); modelKey != "" {
-			registeredExecutionModels[modelKey] = struct{}{}
-		}
-		if modelKey := canonicalModelKey(registeredModel.UpstreamID); modelKey != "" {
-			registeredExecutionModels[modelKey] = struct{}{}
-		}
+	// Only ChatGPT Web uses the registered model set for dynamic results
+	// and image quota projection. The projection-only path already has IDs.
+	var registeredExecutionModels map[string]struct{}
+	var registeredImageModels []string
+	if webResult && !quotaProjectionOnly {
+		registeredExecutionModels, registeredImageModels = resultWebModels(result.AuthID)
 	}
 	supportsExecutionModel := func(model string) bool {
 		_, supported := registeredExecutionModels[canonicalModelKey(model)]
 		return supported
 	}
-	registeredImageModels := chatGPTWebImageModelIDs(registeredModels)
 
 	shouldResumeModel := false
 	shouldSuspendModel := false
@@ -316,7 +327,16 @@ func (m *Manager) markResult(
 	}
 
 	m.mu.Lock()
-	if auth, ok := m.auths[result.AuthID]; ok && auth != nil && (authInstanceID == "" || authInstanceID == auth.instanceID) {
+	// Provider is advisory on public results. If the installed credential
+	// needs a catalog, read it outside the lock and recheck the instance.
+	auth := m.auths[result.AuthID]
+	if !webResult && auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
+		m.mu.Unlock()
+		registeredExecutionModels, registeredImageModels = resultWebModels(result.AuthID)
+		m.mu.Lock()
+		auth = m.auths[result.AuthID]
+	}
+	if auth != nil && (authInstanceID == "" || authInstanceID == auth.instanceID) {
 		acceptedResult = true
 		now = time.Now()
 		m.recordAuthErrorLocked(result.AuthID, errorRecord, now)
@@ -581,7 +601,7 @@ func (m *Manager) markResult(
 		} else {
 			finalizeAcceptedResultLocked(auth)
 		}
-		m.updateManagementAuthCatalogLocked(auth)
+		m.updateResultCatalogLocked(auth, result.Success)
 	}
 	m.mu.Unlock()
 	if pendingDynamicFinalize {
@@ -600,7 +620,7 @@ func (m *Manager) markResult(
 				staleDynamicModelResult = true
 			}
 			finalizeAcceptedResultLocked(auth)
-			m.updateManagementAuthCatalogLocked(auth)
+			m.updateResultCatalogLocked(auth, result.Success)
 		}
 		m.mu.Unlock()
 	}
@@ -664,4 +684,63 @@ func (m *Manager) markResult(
 		}
 		m.Hook().OnResult(ctx, result)
 	}
+}
+
+func (m *Manager) updateResultCatalogLocked(auth *Auth, success bool) {
+	if success && m.resultCatalogCurrentLocked(auth) {
+		// The quota timers depend on time and per-model state even if
+		// neither of the two list projections changed.
+		m.refreshChatGPTWebImageQuotaCheckLocked(auth, time.Now())
+		return
+	}
+	m.updateManagementAuthCatalogLocked(auth)
+}
+
+// resultCatalogCurrentLocked avoids allocating another Auth and two maps
+// for a successful request that only advances execution timestamps. Check the
+// actual projections under m.mu, including edits made since request selection.
+// Let the full catalog writer handle diagnostics and every uncertain case.
+func (m *Manager) resultCatalogCurrentLocked(auth *Auth) bool {
+	if auth.Status != StatusActive || auth.LastError != nil || auth.StatusMessage != "" || auth.Disabled || auth.Unavailable {
+		return false
+	}
+	id := strings.TrimSpace(auth.ID)
+	prev := m.managementAuthCatalog[id]
+	if prev == nil || prev.Status != StatusActive || prev.LastError != nil || prev.StatusMessage != "" ||
+		prev.Disabled || prev.Unavailable || prev.fillOrderRecord != auth.fillOrderRecord ||
+		prev.ID != id || prev.Index != strings.TrimSpace(auth.Index) || prev.Provider != strings.TrimSpace(auth.Provider) ||
+		prev.FileName != strings.TrimSpace(auth.FileName) || prev.Label != strings.TrimSpace(auth.Label) ||
+		m.usageAuthCatalog[id] != usageAuthInfoLocked(auth, auth.Index) {
+		return false
+	}
+	// Count the selected keys as well as comparing values to catch deletions.
+	count := 0
+	for _, key := range managementCatalogAttributeKeys {
+		if value := strings.TrimSpace(auth.Attributes[key]); value != "" {
+			if prev.Attributes[key] != value {
+				return false
+			}
+			count++
+		}
+	}
+	if count != len(prev.Attributes) {
+		return false
+	}
+	count = 0
+	for _, key := range managementCatalogMetadataKeys {
+		value, ok := managementCatalogScalar(auth.Metadata[key])
+		if !ok && key == "plan_type" {
+			if plan := strings.TrimSpace(m.authPlanTypesByID[id]); plan != "" {
+				value, ok = plan, true
+			}
+		}
+		if ok {
+			// managementCatalogScalar returns only comparable scalar values.
+			if prev.Metadata[key] != value {
+				return false
+			}
+			count++
+		}
+	}
+	return count == len(prev.Metadata)
 }

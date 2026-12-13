@@ -17,19 +17,16 @@ const codexResponsesInputTextPrefix = `[{"type":"message","role":"user","content
 const codexResponsesInputTextSuffix = `}]}]`
 
 func ConvertOpenAIResponsesRequestToCodex(_ string, inputRawJSON []byte, _ bool) []byte {
-	if len(inputRawJSON) == 0 {
-		return inputRawJSON
-	}
 	if !gjson.ValidBytes(inputRawJSON) {
-		// Preserve passthrough behavior for malformed payloads.
-		return inputRawJSON
+		// Keep malformed payloads unchanged in an independent buffer.
+		return bytes.Clone(inputRawJSON)
 	}
 
 	if output, ok := convertOpenAIResponsesRequestToCodexFastPath(inputRawJSON); ok {
 		return output
 	}
 
-	return normalizeCodexBuiltinTools(convertOpenAIResponsesRequestToCodexFallback(inputRawJSON))
+	return normalizeCodexBuiltinTools(convertOpenAIResponsesRequestToCodexFallback(bytes.Clone(inputRawJSON)))
 }
 
 func convertOpenAIResponsesRequestToCodexFastPath(inputRawJSON []byte) ([]byte, bool) {
@@ -189,6 +186,34 @@ func appendJSONObjectFieldName(dst []byte, field string, wroteField *bool) []byt
 	return dst
 }
 
+// Reject only items that cannot need a rewrite. Unicode escapes can hide
+// ASCII tokens, so leave them and all matches to the original field lookups.
+func mayNormalizeResponsesInputItem(raw string) bool {
+	if strings.Contains(raw, `\u`) {
+		return true
+	}
+	// Short messages and quoted tool output often have densely packed quotes.
+	if len(raw) < 256 || strings.Contains(raw, `\"`) {
+		return strings.Contains(raw, "system") ||
+			strings.Contains(raw, "function_call") ||
+			strings.Contains(raw, "prompt_cache_breakpoint")
+	}
+
+	// Skip long text and image data once by looking for opening quotes.
+	for {
+		i := strings.IndexByte(raw, '"')
+		if i < 0 {
+			return false
+		}
+		raw = raw[i+1:]
+		if strings.HasPrefix(raw, `system"`) ||
+			strings.HasPrefix(raw, `function_call"`) ||
+			strings.HasPrefix(raw, `prompt_cache_breakpoint"`) {
+			return true
+		}
+	}
+}
+
 func appendNormalizedOpenAIResponsesInput(dst []byte, input gjson.Result) ([]byte, bool) {
 	switch input.Type {
 	case gjson.String:
@@ -204,7 +229,7 @@ func appendNormalizedOpenAIResponsesInput(dst []byte, input gjson.Result) ([]byt
 
 		needsNormalization := false
 		input.ForEach(func(_, item gjson.Result) bool {
-			if !item.IsObject() {
+			if !item.IsObject() || !mayNormalizeResponsesInputItem(item.Raw) {
 				return true
 			}
 			role := item.Get("role")
@@ -261,7 +286,7 @@ func blankFunctionArguments(item gjson.Result) bool {
 }
 
 func appendNormalizedOpenAIResponsesInputItem(dst []byte, item gjson.Result) ([]byte, bool) {
-	if !item.IsObject() {
+	if !item.IsObject() || !mayNormalizeResponsesInputItem(item.Raw) {
 		dst = append(dst, item.Raw...)
 		return dst, true
 	}

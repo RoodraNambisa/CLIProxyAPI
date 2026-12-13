@@ -6,8 +6,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -35,74 +37,109 @@ var logFieldOrder = []string{"request_id", "provider", "auth_name", "auth_index"
 
 // Format renders a single log entry with custom formatting.
 func (m *LogFormatter) Format(entry *log.Entry) ([]byte, error) {
-	var buffer *bytes.Buffer
-	if entry.Buffer != nil {
-		buffer = entry.Buffer
-	} else {
+	buffer := entry.Buffer
+	if buffer == nil {
 		buffer = &bytes.Buffer{}
 	}
-
-	timestamp := entry.Time.Format("2006-01-02 15:04:05")
+	timestamp := entry.Time
 	message := strings.TrimRight(entry.Message, "\r\n")
-
-	reqID := "--------"
-	if id, ok := entry.Data["request_id"].(string); ok && id != "" {
-		reqID = id
+	reqID, _ := entry.Data["request_id"].(string)
+	if reqID == "" {
+		reqID = "--------"
+	}
+	// Keep the short level labels padded to five columns.
+	var level string
+	switch entry.Level {
+	case log.InfoLevel:
+		level = "info "
+	case log.WarnLevel:
+		level = "warn "
+	default:
+		level = entry.Level.String()
 	}
 
-	level := entry.Level.String()
-	if level == "warning" {
-		level = "warn"
+	// Custom fields may reference the output buffer, so finish formatting
+	// before changing it. Longer fields and headers grow beyond the scratch space.
+	var fieldBuf [192]byte
+	fields := appendLogFields(fieldBuf[:0], entry)
+	var headerBuf [96]byte
+	header := append(headerBuf[:0], '[')
+	header = timestamp.AppendFormat(header, time.DateTime)
+	header = append(header, "] ["...)
+	header = append(header, reqID...)
+	header = append(header, "] ["...)
+	header = append(header, level...)
+	header = append(header, "] "...)
+	if entry.Caller != nil {
+		header = append(header, '[')
+		header = append(header, filepath.Base(entry.Caller.File)...)
+		header = append(header, ':')
+		header = strconv.AppendInt(header, int64(entry.Caller.Line), 10)
+		header = append(header, "] "...)
 	}
-	levelStr := fmt.Sprintf("%-5s", level)
+	// Reserve only the final line length. Keep any unread caller prefix.
+	if size := len(header) + len(message) + len(fields) + 1; size > buffer.Available() {
+		buffer.Grow(size)
+	}
+	buffer.Write(header)
+	buffer.WriteString(message)
+	buffer.Write(fields)
+	buffer.WriteByte('\n')
+	return buffer.Bytes(), nil
+}
 
-	// Build fields string (only print fields in logFieldOrder)
-	var fieldsStr string
-	if len(entry.Data) > 0 {
-		var fields []string
-		for _, k := range logFieldOrder {
-			if v, ok := entry.Data[k]; ok {
-				if k == "response_body" || k == "response_text" {
-					// Only explicit safe fallbacks may enter file/console logs.
-					value, safe := v.(managementdiag.ManagementOnlyValue)
-					if !safe || value.String() == "<management-only-diagnostic>" {
-						continue
-					}
-					preview, truncated := managementdiag.ProcessResponseBody(value.String(), managementdiag.DetailLevelFull, 2048)
-					fields = append(fields, fmt.Sprintf("%s=%q", k, preview))
-					if truncated {
-						fields = append(fields, "log_preview_truncated=true")
-					}
-					continue
-				}
-				if k == "target_path" || k == "target_host" || k == "content_type" || k == "cf_ray" {
-					value, _ := managementdiag.ProcessText(fmt.Sprint(v), managementdiag.DetailLevelSafe, 256)
-					fields = append(fields, fmt.Sprintf("%s=%q", k, value))
-					continue
-				}
-				if k == "auth_name" || k == "request_id" || k == "upstream_request_id" {
-					if value := fmt.Sprint(v); value != "" && value != "--------" {
-						fields = append(fields, fmt.Sprintf("%s=%q", k, value))
-					}
-					continue
-				}
-				fields = append(fields, fmt.Sprintf("%s=%v", k, v))
+func appendLogFieldName(dst []byte, key string) []byte {
+	dst = append(dst, ' ')
+	dst = append(dst, key...)
+	return append(dst, '=')
+}
+
+// appendLogFields emits only allowlisted fields in their configured order.
+func appendLogFields(dst []byte, entry *log.Entry) []byte {
+	if len(entry.Data) == 0 {
+		return dst
+	}
+	for _, key := range logFieldOrder {
+		v, ok := entry.Data[key]
+		if !ok {
+			continue
+		}
+		switch key {
+		case "response_body", "response_text":
+			// Only explicit safe fallbacks may enter file/console logs.
+			value, safe := v.(managementdiag.ManagementOnlyValue)
+			if !safe || value.String() == "<management-only-diagnostic>" {
+				continue
+			}
+			preview, truncated := managementdiag.ProcessResponseBody(value.String(), managementdiag.DetailLevelFull, 2048)
+			dst = strconv.AppendQuote(appendLogFieldName(dst, key), preview)
+			if truncated {
+				dst = append(dst, " log_preview_truncated=true"...)
+			}
+		case "target_path", "target_host", "content_type", "cf_ray":
+			value, _ := managementdiag.ProcessText(fmt.Sprint(v), managementdiag.DetailLevelSafe, 256)
+			dst = strconv.AppendQuote(appendLogFieldName(dst, key), value)
+		case "auth_name", "request_id", "upstream_request_id":
+			value, isString := v.(string)
+			if !isString {
+				value = fmt.Sprint(v)
+			}
+			if value != "" && value != "--------" {
+				dst = strconv.AppendQuote(appendLogFieldName(dst, key), value)
+			}
+		default:
+			dst = appendLogFieldName(dst, key)
+			switch value := v.(type) {
+			case string:
+				dst = append(dst, value...)
+			case int:
+				dst = strconv.AppendInt(dst, int64(value), 10)
+			default:
+				dst = fmt.Appendf(dst, "%v", value)
 			}
 		}
-		if len(fields) > 0 {
-			fieldsStr = " " + strings.Join(fields, " ")
-		}
 	}
-
-	var formatted string
-	if entry.Caller != nil {
-		formatted = fmt.Sprintf("[%s] [%s] [%s] [%s:%d] %s%s\n", timestamp, reqID, levelStr, filepath.Base(entry.Caller.File), entry.Caller.Line, message, fieldsStr)
-	} else {
-		formatted = fmt.Sprintf("[%s] [%s] [%s] %s%s\n", timestamp, reqID, levelStr, message, fieldsStr)
-	}
-	buffer.WriteString(formatted)
-
-	return buffer.Bytes(), nil
+	return dst
 }
 
 // SetupBaseLogger configures the shared logrus instance and Gin writers.

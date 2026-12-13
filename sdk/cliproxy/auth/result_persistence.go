@@ -846,6 +846,7 @@ func (m *Manager) upsertCurrentResultAuthState(snapshot *Auth) {
 	m.mu.RLock()
 	current := m.auths[snapshot.ID]
 	currentSnapshot := current != nil &&
+		current.installationID == snapshot.installationID && current.routingMetadataVersion == snapshot.routingMetadataVersion &&
 		current.instanceID == snapshot.instanceID &&
 		current.instanceState == snapshot.instanceState &&
 		!current.UpdatedAt.After(snapshot.UpdatedAt)

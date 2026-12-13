@@ -506,6 +506,11 @@ func chatGPTWebImageQuotaOwnedModelStateForModels(auth *Auth, model string, stat
 }
 
 func chatGPTWebImageQuotaBlocksModel(auth *Auth, model string, now time.Time) (bool, time.Time) {
+	// Other providers have no Web image capability. Avoid copying every
+	// registered model before performing the same provider check in projection.
+	if auth == nil || !strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
+		return false, time.Time{}
+	}
 	imageModels := ChatGPTWebImageModelIDs(auth)
 	if !chatGPTWebImageModelProjectionForModels(auth, model, imageModels) {
 		return false, time.Time{}

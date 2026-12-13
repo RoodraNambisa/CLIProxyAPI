@@ -211,8 +211,13 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 		// Explicit false hides a panel; omission keeps it visible.
 		return false
 	}
-	if fullPath == "routing.priority-overrides.codex" || strings.HasPrefix(fullPath, "routing.priority-overrides.codex.") {
-		return false
+	// Overrides are sparse in the typed representation. A present scalar
+	// (including false or zero) overrides the parent. Preserve the queue
+	// object as well: its zero value explicitly turns off inherited waiting.
+	if len(path) > 2 && path[0] == "routing" && path[1] == "priority-overrides" {
+		if path[2] == "codex" || path[2] == "queue" || node != nil && node.Kind == yaml.ScalarNode {
+			return false
+		}
 	}
 	if fullPath == "codex.identity-confuse-require-session-affinity" || fullPath == "codex.identity-confuse-restore-response" {
 		return false
@@ -240,10 +245,12 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 		}
 	}
 	if fullPath == "routing" && node != nil && node.Kind == yaml.MappingNode {
-		if index := findMapKeyIndex(node, "session-affinity-use-history"); index >= 0 {
-			value := node.Content[index+1]
-			if value != nil && value.Tag == "!!bool" && value.Value == "false" {
-				return false
+		for _, key := range []string{"session-affinity-use-history", "session-affinity-failover"} {
+			if index := findMapKeyIndex(node, key); index >= 0 {
+				value := node.Content[index+1]
+				if value != nil && value.Tag == "!!bool" && value.Value == "false" {
+					return false
+				}
 			}
 		}
 		if index := findMapKeyIndex(node, "priority-overrides"); index >= 0 {
@@ -253,14 +260,14 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 			}
 		}
 	}
-	if fullPath == "routing.session-affinity-use-history" && node != nil && node.Tag == "!!bool" {
-		// The omitted value enables history, so explicit false must survive saves.
+	if (fullPath == "routing.session-affinity-use-history" || fullPath == "routing.session-affinity-failover") && node != nil && node.Tag == "!!bool" {
+		// Both settings are enabled when omitted.
 		return node.Value == "true"
 	}
 	if node != nil && node.Kind == yaml.ScalarNode && node.Tag == "!!int" {
 		switch fullPath {
-		case "routing.priority-overrides.priority":
-			// Priority zero is an identity, not an omitted default.
+		case "openai-compatibility.api-key-entries.priority":
+			// A nil priority follows the channel. Zero selects priority zero.
 			return false
 		case "gemini-api-key.weight", "interactions-api-key.weight", "claude-api-key.weight",
 			"codex-api-key.weight", "meta-api-key.weight", "xai-api-key.weight", "vertex-api-key.weight", "openai-compatibility.api-key-entries.weight":
@@ -269,12 +276,6 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 		case "gemini-api-key.request-retry", "interactions-api-key.request-retry", "claude-api-key.request-retry",
 			"codex-api-key.request-retry", "meta-api-key.request-retry", "xai-api-key.request-retry", "vertex-api-key.request-retry", "openai-compatibility.request-retry":
 			// An explicit zero disables extra rounds instead of inheriting the global limit.
-			return false
-		case "routing.priority-overrides.per-auth-request-limit":
-			// This pointer field uses an explicit zero to disable an inherited limit.
-			return false
-		case "routing.priority-overrides.subscription-overrides.per-auth-request-limit":
-			// Subscription rules also use an explicit zero to disable the inherited limit.
 			return false
 		}
 	}

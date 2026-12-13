@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"os"
 
 	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v3"
@@ -23,22 +22,45 @@ func hashSecret(secret string) (string, error) {
 // SaveConfigPreserveComments writes the config back to YAML while preserving existing comments
 // and key ordering by loading the original file into a yaml.Node tree and updating values in-place.
 func SaveConfigPreserveComments(configFile string, cfg *Config) error {
-	return saveConfigPreserveComments(configFile, cfg, nil)
+	return saveConfigPreserveComments(configFile, cfg, nil, nil, nil)
 }
 
 // ErrConfigSourceChanged means the source changed while preparing a write.
 var ErrConfigSourceChanged = errors.New("configuration source changed")
 
+// ErrRuntimeRollbackIncomplete marks a failed runtime compensation. Service
+// appliers can join this with the cause even when they have already published
+// the previous configuration but have not restored all dependent state.
+var ErrRuntimeRollbackIncomplete = errors.New("runtime configuration rollback incomplete")
+
+// ErrInvalidRenderedConfig indicates the rendered first document failed
+// runtime validation. Do not expose decoder errors containing submitted data.
+var ErrInvalidRenderedConfig = errors.New("rendered configuration failed validation")
+
 // SaveConfigPreserveCommentsFromSnapshot checks the private draft's source
 // and advances its version only after writing the exact serialized bytes.
 func SaveConfigPreserveCommentsFromSnapshot(configFile string, cfg *Config, source []byte) error {
-	if cfg != nil && cfg.SourceETag != "" && cfg.SourceETag != SourceETag(source) {
-		return ErrConfigSourceChanged
-	}
-	return saveConfigPreserveComments(configFile, cfg, &source)
+	return SaveConfigChangesFromSnapshot(configFile, cfg, nil, source)
 }
 
-func saveConfigPreserveComments(configFile string, cfg *Config, source *[]byte) error {
+// SaveConfigChangesFromSnapshot restricts a management save to the fields
+// changed relative to its published snapshot. A nil baseline requests the
+// existing complete typed save used by embedders and credential migration.
+func SaveConfigChangesFromSnapshot(configFile string, cfg, previous *Config, source []byte) error {
+	return SavePreparedConfigChangesFromSnapshot(configFile, cfg, previous, nil, source)
+}
+
+// SavePreparedConfigChangesFromSnapshot also takes the draft as it was before
+// credential synthesis. This distinguishes user edits from generated metadata.
+func SavePreparedConfigChangesFromSnapshot(configFile string, cfg, previous, draft *Config, source []byte) error {
+	tag := SourceETag(source)
+	if cfg != nil && cfg.SourceETag != "" && cfg.SourceETag != tag || previous != nil && previous.SourceETag != tag {
+		return ErrConfigSourceChanged
+	}
+	return saveConfigPreserveComments(configFile, cfg, previous, draft, &source)
+}
+
+func saveConfigPreserveComments(configFile string, cfg, previous, draft *Config, source *[]byte) error {
 	if cfg != nil {
 		if errReplace := cfg.validatePayloadReplacements(); errReplace != nil {
 			return errReplace
@@ -46,6 +68,9 @@ func saveConfigPreserveComments(configFile string, cfg *Config, source *[]byte) 
 	}
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
+	}
+	if errNetwork := cfg.ValidateNetwork(); errNetwork != nil {
+		return errNetwork
 	}
 	if errCooldown := cfg.ValidateCooldownPolicy(); errCooldown != nil {
 		return errCooldown
@@ -146,25 +171,45 @@ func saveConfigPreserveComments(configFile string, cfg *Config, source *[]byte) 
 	if source != nil {
 		data = *source
 	} else {
-		data, err = os.ReadFile(configFile)
+		data, err = ReadConfigFile(configFile)
 		if err != nil {
 			return err
 		}
 	}
 
-	var original yaml.Node
-	if err = yaml.Unmarshal(data, &original); err != nil {
+	docs, err := decodeConfigStream(data)
+	if err != nil {
 		return err
 	}
-	if original.Kind != yaml.DocumentNode || len(original.Content) == 0 {
-		return fmt.Errorf("invalid yaml document structure")
-	}
-	if original.Content[0] == nil || original.Content[0].Kind != yaml.MappingNode {
+	if docs.count == 0 || docs.first.Content[0].Kind != yaml.MappingNode {
 		return fmt.Errorf("expected root mapping node")
 	}
+	original := docs.first
 
+	root := original.Content[0]
+	if previous != nil {
+		if err = mergeChangedConfig(root, previous, cfg, &persistCfg, draft); err != nil {
+			return err
+		}
+	} else if err = mergeTypedConfig(root, &persistCfg, nil); err != nil {
+		return err
+	}
+	rendered, err := renderConfigDocument(original, data, docs, true)
+	if err != nil {
+		return err
+	}
+	if err = WriteConfigFileFromSnapshot(configFile, data, rendered); err != nil {
+		return err
+	}
+	if source != nil {
+		cfg.SourceETag = SourceETag(rendered)
+	}
+	return nil
+}
+
+func mergeTypedConfig(root *yaml.Node, persistCfg *Config, sections map[string]bool) error {
 	// Marshal the current cfg to YAML, then unmarshal to a yaml.Node we can merge from.
-	rendered, err := yaml.Marshal(&persistCfg)
+	rendered, err := yaml.Marshal(persistCfg)
 	if err != nil {
 		return err
 	}
@@ -179,44 +224,47 @@ func saveConfigPreserveComments(configFile string, cfg *Config, source *[]byte) 
 		return fmt.Errorf("expected generated root mapping node")
 	}
 
-	if err := prepareCredentialYAMLForSave(original.Content[0]); err != nil {
+	if sections != nil {
+		filterConfigSections(generated.Content[0], sections)
+	}
+	if err := prepareCredentialYAMLForSave(root); err != nil {
 		return err
 	}
 	// Remove deprecated sections before merging back the sanitized config.
-	removeLegacyAuthBlock(original.Content[0])
-	removeLegacyOpenAICompatAPIKeys(original.Content[0])
-	removeLegacyGenerativeLanguageKeys(original.Content[0])
-	removeDeprecatedGeminiCLIConfigRoot(original.Content[0])
+	removeLegacyAuthBlock(root)
+	removeLegacyOpenAICompatAPIKeys(root)
+	removeLegacyGenerativeLanguageKeys(root)
+	removeDeprecatedGeminiCLIConfigRoot(root)
 	removeDeprecatedGeminiCLIConfigRoot(generated.Content[0])
 
-	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "model-level-cooling")
-	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-excluded-models")
-	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-model-alias")
-	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-settings")
-	pruneMappingToGeneratedKeys(original.Content[0], generated.Content[0], "oauth-request-scoped-errors")
+	pruneMappingToGeneratedKeys(root, generated.Content[0], "model-level-cooling")
+	pruneMappingToGeneratedKeys(root, generated.Content[0], "oauth-excluded-models")
+	pruneMappingToGeneratedKeys(root, generated.Content[0], "oauth-model-alias")
+	pruneMappingToGeneratedKeys(root, generated.Content[0], "oauth-settings")
+	pruneMappingToGeneratedKeys(root, generated.Content[0], "oauth-request-scoped-errors")
 	if len(persistCfg.OAuthRequestScopedErrors) == 0 {
 		// An explicit empty map must shadow rules inherited from a root merge.
-		inherited, errRulesYAML := credentialYAMLField(original.Content[0], "oauth-request-scoped-errors", make(map[*yaml.Node]bool))
+		inherited, errRulesYAML := credentialYAMLField(root, "oauth-request-scoped-errors", make(map[*yaml.Node]bool))
 		if errRulesYAML != nil {
 			return errRulesYAML
 		}
 		if inherited != nil {
-			copyNodeShallow(getOrCreateMapValue(original.Content[0], "oauth-request-scoped-errors"), &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"})
+			copyNodeShallow(getOrCreateMapValue(root, "oauth-request-scoped-errors"), &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"})
 		}
 	}
 	if findMapKeyIndex(generated.Content[0], "error-response-rewrites") < 0 {
-		removeMapKey(original.Content[0], "error-response-rewrites")
+		removeMapKey(root, "error-response-rewrites")
 	}
-	normalizeUsagePricingModelKeys(original.Content[0])
-	pruneNestedMappingToGeneratedKeys(original.Content[0], generated.Content[0], "usage-pricing", "models")
+	normalizeUsagePricingModelKeys(root)
+	pruneNestedMappingToGeneratedKeys(root, generated.Content[0], "usage-pricing", "models")
 
 	// Merge generated into original in-place, preserving comments/order of existing nodes.
-	mergeMappingPreserve(original.Content[0], generated.Content[0])
+	mergeMappingPreserve(root, generated.Content[0])
 	if persistCfg.ProxyIP != nil {
-		idx := findMapKeyIndex(original.Content[0], "chatgpt-web")
+		idx := findMapKeyIndex(root, "chatgpt-web")
 		var web *yaml.Node
 		if idx >= 0 {
-			web = original.Content[0].Content[idx+1]
+			web = root.Content[idx+1]
 		}
 		if web != nil && web.Kind == yaml.MappingNode {
 			i := findMapKeyIndex(web, "browser-region")
@@ -230,34 +278,8 @@ func saveConfigPreserveComments(configFile string, cfg *Config, source *[]byte) 
 			}
 		}
 	}
-	normalizeCollectionNodeStyles(original.Content[0])
+	normalizeCollectionNodeStyles(root)
 
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err = enc.Encode(&original); err != nil {
-		_ = enc.Close()
-		return err
-	}
-	if err = enc.Close(); err != nil {
-		return err
-	}
-	data = NormalizeCommentIndentation(buf.Bytes())
-	if source != nil {
-		current, errRead := os.ReadFile(configFile)
-		if errors.Is(errRead, os.ErrNotExist) || (errRead == nil && !bytes.Equal(current, *source)) {
-			return ErrConfigSourceChanged
-		}
-		if errRead != nil {
-			return errRead
-		}
-	}
-	if err = os.WriteFile(configFile, data, 0666); err != nil {
-		return err
-	}
-	if source != nil {
-		cfg.SourceETag = SourceETag(data)
-	}
 	return nil
 }
 
@@ -268,61 +290,38 @@ func SaveConfigPreserveCommentsUpdateNestedScalar(configFile string, path []stri
 }
 
 func saveConfigNestedScalar(configFile string, path []string, value string, sourceTag *string) error {
-	data, err := os.ReadFile(configFile)
+	data, err := ReadConfigFile(configFile)
 	if err != nil {
 		return err
 	}
 	if sourceTag != nil && *sourceTag != SourceETag(data) {
 		return ErrConfigSourceChanged
 	}
-	var root yaml.Node
-	if err = yaml.Unmarshal(data, &root); err != nil {
+	updated, err := UpdateConfigYAML(data, path, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}, false)
+	if err != nil {
 		return err
 	}
-	if root.Kind != yaml.DocumentNode || len(root.Content) == 0 {
-		return fmt.Errorf("invalid yaml document structure")
-	}
-	node := root.Content[0]
-	// descend mapping nodes following path
-	for i, key := range path {
-		if i == len(path)-1 {
-			// set final scalar
-			v := getOrCreateMapValue(node, key)
-			v.Kind = yaml.ScalarNode
-			v.Tag = "!!str"
-			v.Value = value
-		} else {
-			next := getOrCreateMapValue(node, key)
-			if next.Kind != yaml.MappingNode {
-				next.Kind = yaml.MappingNode
-				next.Tag = "!!map"
-			}
-			node = next
-		}
-	}
-	var buf bytes.Buffer
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err = enc.Encode(&root); err != nil {
-		_ = enc.Close()
-		return err
-	}
-	if err = enc.Close(); err != nil {
-		return err
-	}
-	data = NormalizeCommentIndentation(buf.Bytes())
-	if err = os.WriteFile(configFile, data, 0666); err != nil {
+	if err = WriteConfigFileFromSnapshot(configFile, data, updated); err != nil {
 		return err
 	}
 	if sourceTag != nil {
-		*sourceTag = SourceETag(data)
+		*sourceTag = SourceETag(updated)
 	}
 	return nil
 }
 
-// NormalizeCommentIndentation removes indentation from standalone YAML comment lines to keep them left aligned.
+// NormalizeCommentIndentation left-aligns standalone UTF-8 comments in the
+// first document only. Skip normalization if it would alter a scalar.
 func NormalizeCommentIndentation(data []byte) []byte {
-	lines := bytes.Split(data, []byte("\n"))
+	if configUTF16Encoding(data) != nil || !bytes.Contains(data, []byte("#")) {
+		return data
+	}
+	docs, err := decodeConfigStream(data)
+	if err != nil {
+		return data
+	}
+	first, tail := docs.head, docs.tail
+	lines := bytes.Split(first, []byte("\n"))
 	changed := false
 	for i, line := range lines {
 		trimmed := bytes.TrimLeft(line, " \t")
@@ -338,7 +337,14 @@ func NormalizeCommentIndentation(data []byte) []byte {
 	if !changed {
 		return data
 	}
-	return bytes.Join(lines, []byte("\n"))
+	normalized := bytes.Join(lines, []byte("\n"))
+	if docs.count > 0 {
+		var check yaml.Node
+		if err = yaml.Unmarshal(normalized, &check); err != nil || len(check.Content) != 1 || !nodesStructurallyEqual(docs.first.Content[0], check.Content[0]) {
+			return data
+		}
+	}
+	return append(normalized, tail...)
 }
 
 // getOrCreateMapValue finds the value node for a given key in a mapping node.

@@ -20,6 +20,9 @@ func CredentialRoutingAlias(auth *Auth) string {
 		return ""
 	}
 	raw, _ := auth.Metadata[RoutingAliasMetadataKey].(string)
+	if raw == "" {
+		return ""
+	}
 	alias, _ := sdkaccess.NormalizeCredentialTarget(raw)
 	return alias
 }
@@ -36,15 +39,9 @@ func (m *Manager) ResolveCredentialTarget(selector string) (*Auth, error) {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	var selected *Auth
-	for _, auth := range m.auths {
-		if auth == nil || auth.Index != selector && CredentialRoutingAlias(auth) != selector {
-			continue
-		}
-		if selected != nil && selected.ID != auth.ID {
-			return nil, &Error{Code: "credential_target_ambiguous", Message: "Credential alias is ambiguous; use its credential ID", HTTPStatus: http.StatusConflict}
-		}
-		selected = auth
+	selected, ambiguous := m.credentialTargetLocked(selector)
+	if ambiguous {
+		return nil, &Error{Code: "credential_target_ambiguous", Message: "Credential alias is ambiguous; use its credential ID", HTTPStatus: http.StatusConflict}
 	}
 	if selected == nil {
 		return nil, &Error{Code: "credential_target_not_found", Message: "Selected credential was not found", HTTPStatus: http.StatusNotFound}

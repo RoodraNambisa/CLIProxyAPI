@@ -5,7 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
-	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -53,10 +53,11 @@ type authScheduler struct {
 	priorityFillFirstRPMs     map[int]int
 	priorityRequestLimits     map[int]int
 	priorityRequestWindows    map[int]int
-	prioritySubscriptionRules map[int][]internalconfig.RoutingSubscriptionOverride
+	prioritySubscriptionRules map[int]*subscriptionIndex
 	requestLimitGeneration    uint64
 	providers                 map[string]*providerScheduler
 	authProviders             map[string]string
+	remappedProviders         map[string]int
 	blockedAuths              map[string]struct{}
 	// requestRefreshBlocks keeps credentials out of routing while a request-triggered
 	// credential refresh is in flight, independently of configured cooldown policy.
@@ -82,11 +83,14 @@ type RoutingPriorityDiagnostics struct {
 	QuotaExhausted              int                               `json:"quota_exhausted"`
 	Cooldown                    int                               `json:"cooldown"`
 	Unavailable                 int                               `json:"unavailable"`
+	ConcurrencyLimited          int                               `json:"concurrency_limited,omitempty"`
 	ReadyBeforeRequestLimit     int                               `json:"ready_before_request_limit"`
 	RequestLimited              int                               `json:"request_limited"`
 	EligibleNow                 int                               `json:"eligible_now"`
 	EarliestRequestLimitResetAt *time.Time                        `json:"earliest_request_limit_reset_at"`
 	RequestCapacity             RoutingRequestCapacityDiagnostics `json:"request_capacity"`
+	// Primary reasons are disjoint. The overlap is a subset of RequestLimited.
+	RequestAndConcurrencyLimited int `json:"request_and_concurrency_limited,omitempty"`
 }
 
 // RoutingRequestCapacityDiagnostics describes the configured fixed-window
@@ -135,6 +139,7 @@ type modelScheduler struct {
 	fillMembers             map[int][]*scheduledAuth
 	fillMembersWS           map[int][]*scheduledAuth
 	modelKey                string
+	sessionCatalogVersion   uint64
 	requiresUpload          bool
 	uploadBlockedByPriority map[int][]*scheduledAuth
 	entries                 map[string]*scheduledAuth
@@ -163,11 +168,12 @@ type readyBucket struct {
 
 // readyView holds the selection order for selection traversal.
 type readyView struct {
-	fillRPM    *fillRPMIndex
-	flat       []*scheduledAuth
-	lastPicked string
-	weighted   smoothWeightedState
-	limited    *requestLimitReadyIndex
+	fillRPM      *fillRPMIndex
+	flat         []*scheduledAuth
+	lastPicked   string
+	lastPosition int
+	weighted     smoothWeightedState
+	limited      *requestLimitReadyIndex
 }
 
 // cooldownQueue is the blocked auth collection ordered by next retry time during rebuilds.
@@ -206,7 +212,6 @@ func newAuthScheduler(selector Selector) *authScheduler {
 		priorityFillFirstRPMs:     make(map[int]int),
 		priorityRequestLimits:     make(map[int]int),
 		priorityRequestWindows:    make(map[int]int),
-		prioritySubscriptionRules: make(map[int][]internalconfig.RoutingSubscriptionOverride),
 		requestLimitGeneration:    1,
 		providers:                 make(map[string]*providerScheduler),
 		authProviders:             make(map[string]string),
@@ -286,10 +291,13 @@ func (s *authScheduler) setRoutingConfig(routing internalconfig.RoutingConfig) {
 	rpms := make(map[int]int, len(routing.PriorityOverrides))
 	requestLimits := make(map[int]int, len(routing.PriorityOverrides))
 	requestWindows := make(map[int]int, len(routing.PriorityOverrides))
-	subscriptionRules := make(map[int][]internalconfig.RoutingSubscriptionOverride, len(routing.PriorityOverrides))
+	s.mu.RLock()
+	previousSubscriptions := s.prioritySubscriptionRules
+	s.mu.RUnlock()
+	subscriptionRules := make(map[int]*subscriptionIndex, len(routing.PriorityOverrides))
 	for _, override := range routing.PriorityOverrides {
 		if len(override.SubscriptionOverrides) > 0 {
-			subscriptionRules[override.Priority] = cloneRoutingSubscriptionOverrides(override.SubscriptionOverrides)
+			subscriptionRules[override.Priority] = previousSubscriptions[override.Priority].withRules(override.SubscriptionOverrides)
 		}
 		if strings.TrimSpace(override.Strategy) == "" {
 			if override.FillFirstRange != nil {
@@ -329,7 +337,7 @@ func (s *authScheduler) setRoutingConfig(routing internalconfig.RoutingConfig) {
 		s.globalRequestWindow != globalRequestWindow ||
 		!equalIntMap(s.priorityRequestLimits, requestLimits) ||
 		!equalIntMap(s.priorityRequestWindows, requestWindows) ||
-		!reflect.DeepEqual(s.prioritySubscriptionRules, subscriptionRules)
+		!equalSubscriptionIndexes(s.prioritySubscriptionRules, subscriptionRules, previousSubscriptions)
 	s.globalFillFirstRange = normalizeFillFirstRangeValue(routing.FillFirstRange)
 	s.globalFillFirstPerAuthRPM = normalizeFillFirstPerAuthRPMValue(routing.FillFirstPerAuthRPM)
 	s.globalConcurrency = routing.PerAuthConcurrency
@@ -350,33 +358,6 @@ func (s *authScheduler) setRoutingConfig(routing internalconfig.RoutingConfig) {
 		s.requestLimiter.reset(s.requestLimitGeneration)
 	}
 	s.mu.Unlock()
-}
-
-func cloneRoutingSubscriptionOverrides(overrides []internalconfig.RoutingSubscriptionOverride) []internalconfig.RoutingSubscriptionOverride {
-	if len(overrides) == 0 {
-		return nil
-	}
-	out := make([]internalconfig.RoutingSubscriptionOverride, 0, len(overrides))
-	for _, override := range overrides {
-		cloned := override
-		if override.PerAuthConcurrency != nil {
-			v := *override.PerAuthConcurrency
-			cloned.PerAuthConcurrency = &v
-		}
-		cloned.Providers = append([]string(nil), override.Providers...)
-		cloned.PlanTypes = append([]string(nil), override.PlanTypes...)
-		cloned.Credentials = append([]string(nil), override.Credentials...)
-		if override.PerAuthRequestLimit != nil {
-			value := *override.PerAuthRequestLimit
-			cloned.PerAuthRequestLimit = &value
-		}
-		if override.PerAuthRequestWindowMinutes != nil {
-			value := *override.PerAuthRequestWindowMinutes
-			cloned.PerAuthRequestWindowMinutes = &value
-		}
-		out = append(out, cloned)
-	}
-	return out
 }
 
 func equalIntMap(left, right map[int]int) bool {
@@ -453,9 +434,19 @@ func (s *authScheduler) requestLimitPolicyForPriority(priority int) authRequestL
 }
 
 func (s *authScheduler) requestLimitPolicyForAuthLocked(auth *Auth) authRequestLimitPolicy {
-	priority := authPriority(auth)
+	policy, _ := s.resolveRequestLimitsLocked(auth, authPriority(auth))
+	return policy
+}
+
+// resolveRequestLimitsLocked resolves policy and source positions from one snapshot.
+func (s *authScheduler) resolveRequestLimitsLocked(auth *Auth, priority int) (authRequestLimitPolicy, [2]int) {
 	policy := s.requestLimitPolicyForPriorityLocked(priority)
-	return applyRoutingSubscriptionRequestLimitPolicy(policy, auth, s.prioritySubscriptionRules[priority])
+	index := s.prioritySubscriptionRules[priority]
+	if index == nil {
+		return policy, [2]int{-1, -1}
+	}
+	matches := index.match(auth)
+	return applyRoutingSubscriptionRequestLimitPolicy(policy, index.rules, matches), matches
 }
 
 func (s *authScheduler) requestLimitPolicyForAuth(auth *Auth) authRequestLimitPolicy {
@@ -466,6 +457,58 @@ func (s *authScheduler) requestLimitPolicyForAuth(auth *Auth) authRequestLimitPo
 	policy := s.requestLimitPolicyForAuthLocked(auth)
 	s.mu.RUnlock()
 	return policy
+}
+
+// Read the same fixed window or legacy fill-first minute used in the preview.
+// Never rotate the window or reserve a slot while observing capacity.
+func (s *authScheduler) requestUsageForDiagnosticsLocked(id string, policy authRequestLimitPolicy, now time.Time) authRequestLimitUsage {
+	rpm := s.fallbackFillFirstRPMLocked(policy)
+	if rpm == 0 {
+		return s.requestLimiter.usageAt(id, policy, now)
+	}
+	used := 0
+	if limiter := s.fillFirstLimiter; limiter != nil {
+		limiter.mu.Lock()
+		if limiter.window == fillFirstMinuteWindow(now) {
+			used = limiter.counts[id]
+		}
+		limiter.mu.Unlock()
+	}
+	return authRequestLimitUsage{
+		configured: true, limit: rpm, remaining: max(0, rpm-used), windowMinutes: 1,
+		resetAt: now.Truncate(time.Minute).Add(time.Minute),
+	}
+}
+
+func (a *routingPriorityDiagnosticsAccumulator) recordReady(usage authRequestLimitUsage, busy bool) {
+	a.diagnostics.ReadyBeforeRequestLimit++
+	if usage.configured {
+		a.diagnostics.RequestCapacity.LimitedCredentials++
+		a.configuredSlots += int64(usage.limit)
+		a.remainingSlots += int64(usage.remaining)
+		a.configuredRPM += float64(usage.limit) / float64(usage.windowMinutes)
+		if usage.remaining < usage.limit && (a.earliestConsumedResetAt.IsZero() || usage.resetAt.Before(a.earliestConsumedResetAt)) {
+			a.earliestConsumedResetAt = usage.resetAt
+		}
+	} else {
+		a.diagnostics.RequestCapacity.UnlimitedCredentials++
+	}
+	// reserveAt checks the request window before acquiring concurrency.
+	// Keep both observations without counting a blocked credential twice.
+	switch {
+	case usage.configured && usage.remaining == 0:
+		a.diagnostics.RequestLimited++
+		if busy {
+			a.diagnostics.RequestAndConcurrencyLimited++
+		}
+		if a.earliestRequestLimitResetAt.IsZero() || usage.resetAt.Before(a.earliestRequestLimitResetAt) {
+			a.earliestRequestLimitResetAt = usage.resetAt
+		}
+	case busy:
+		a.diagnostics.ConcurrencyLimited++
+	default:
+		a.diagnostics.EligibleNow++
+	}
 }
 
 // RoutingDiagnostics returns a read-only availability snapshot for one provider/model shard.
@@ -534,30 +577,13 @@ func (s *authScheduler) RoutingDiagnostics(provider, model string, now time.Time
 
 		switch entry.state {
 		case scheduledStateReady:
-			accumulator.diagnostics.ReadyBeforeRequestLimit++
 			policy := s.requestLimitPolicyForAuthLocked(entry.auth)
-			usage := s.requestLimiter.usageAt(entry.auth.ID, policy, now)
-			if !usage.configured {
-				accumulator.diagnostics.RequestCapacity.UnlimitedCredentials++
-				accumulator.diagnostics.EligibleNow++
-				continue
+			usage := s.requestUsageForDiagnosticsLocked(entry.auth.ID, policy, now)
+			busy := false
+			if policy.concurrency > 0 && s.requestLimiter != nil && s.requestLimiter.traffic != nil {
+				busy = s.requestLimiter.traffic.Traffic.Lookup("credential", entry.auth.ID).Snapshot(now).Active >= policy.concurrency
 			}
-			accumulator.diagnostics.RequestCapacity.LimitedCredentials++
-			accumulator.configuredSlots += int64(usage.limit)
-			accumulator.remainingSlots += int64(usage.remaining)
-			accumulator.configuredRPM += float64(usage.limit) / float64(usage.windowMinutes)
-			if usage.remaining < usage.limit && (accumulator.earliestConsumedResetAt.IsZero() || usage.resetAt.Before(accumulator.earliestConsumedResetAt)) {
-				accumulator.earliestConsumedResetAt = usage.resetAt
-			}
-			if usage.remaining > 0 {
-				accumulator.diagnostics.EligibleNow++
-				continue
-			}
-			accumulator.diagnostics.RequestLimited++
-			resetAt := usage.resetAt
-			if accumulator.earliestRequestLimitResetAt.IsZero() || resetAt.Before(accumulator.earliestRequestLimitResetAt) {
-				accumulator.earliestRequestLimitResetAt = resetAt
-			}
+			accumulator.recordReady(usage, busy)
 		case scheduledStateCooldown:
 			accumulator.diagnostics.Cooldown++
 		case scheduledStateBlocked, scheduledStateDisabled:
@@ -671,6 +697,7 @@ func (s *authScheduler) rebuild(auths []*Auth) {
 	defer s.mu.Unlock()
 	s.providers = make(map[string]*providerScheduler)
 	s.authProviders = make(map[string]string)
+	s.remappedProviders = nil
 	s.mixedCursorMu.Lock()
 	s.mixedCursors = make(map[string]int)
 	s.mixedWeightedStates = make(map[string]*smoothWeightedState)
@@ -804,6 +831,10 @@ func schedulerContextError(ctx context.Context) error {
 
 // pickSingle returns the next auth for a single provider/model request using scheduler state.
 func (s *authScheduler) pickSingle(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, authAllowed ...func(*Auth) bool) (*Auth, error) {
+	return s.pickSingleWithSession(ctx, provider, model, opts, tried, nil, authAllowed...)
+}
+
+func (s *authScheduler) pickSingleWithSession(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, session *indexedSession, authAllowed ...func(*Auth) bool) (*Auth, error) {
 	if err := schedulerContextError(ctx); err != nil {
 		return nil, err
 	}
@@ -834,6 +865,7 @@ func (s *authScheduler) pickSingle(ctx context.Context, provider, model string, 
 	baseRequestLimitForAuth := s.requestLimitPolicyForAuthLocked
 	requestLimitForAuth := func(auth *Auth) authRequestLimitPolicy {
 		policy := baseRequestLimitForAuth(auth)
+		policy.checkBusyFirst = session != nil
 		policy.requestSlot = opts.AuthRequestSlot
 		return policy
 	}
@@ -882,6 +914,17 @@ func (s *authScheduler) pickSingle(ctx context.Context, provider, model string, 
 			return false
 		}
 		return true
+	}
+	if pinnedAuthID != "" {
+		if selected, err, ok := shard.tryPinnedLocked(pinnedAuthID, priorityPredicate, pickPredicate, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, requestLimitForAuth, requestLimiter); ok {
+			return selected, err
+		}
+	}
+	if session != nil {
+		if s.remappedProviders[providerKey] > 0 || !providerState.sessionCatalogMatches(shard) {
+			return nil, nil
+		}
+		return session.pickLocked(ctx, shard, preferWebsocket, pickPredicate, requestLimitForAuth, requestLimiter)
 	}
 	if picked, errPick := shard.pickReadyLocked(preferWebsocket, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, fillFirstLimiter, requestLimitForAuth, requestLimiter, selectionAttempt, priorityPredicate, pickPredicate, provider, model); errPick != nil {
 		return nil, errPick
@@ -979,6 +1022,12 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 			}
 			return len(authAllowed) == 0 || authAllowed[0] == nil || authAllowed[0](entry.auth)
 		}
+		if selected, err, ok := shard.tryPinnedLocked(pinnedAuthID, priorityPredicate, pickPredicate, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, requestLimitForAuth, requestLimiter); ok {
+			if err != nil {
+				return nil, "", err
+			}
+			return selected, providerKey, nil
+		}
 		if picked, errPick := shard.pickReadyLocked(false, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, fillFirstLimiter, requestLimitForAuth, requestLimiter, selectionAttempt, priorityPredicate, pickPredicate, "mixed", model); errPick != nil {
 			return nil, "", errPick
 		} else if picked != nil {
@@ -1053,14 +1102,16 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 				if shard == nil {
 					continue
 				}
-				for _, entry := range shard.readyEntriesAtPriorityLocked(false, targetPriority, pickPredicate) {
+				ready, blocked := shard.readyEntriesAtPriorityLocked(false, targetPriority, pickPredicate)
+				requestLimited = earlierAuthRequestLimitBlock(requestLimited, blocked)
+				for _, entry := range ready {
 					if entry != nil && entry.auth != nil && authWeight(entry.auth) > 0 {
 						candidates = append(candidates, entry.auth)
 						owners[entry.auth.ID] = providerKey
 					}
 				}
 			}
-			sort.Slice(candidates, func(i, j int) bool { return candidates[i].ID < candidates[j].ID })
+			orderWeightedCandidates(candidates)
 			s.mixedCursorMu.Lock()
 			if err := schedulerContextError(ctx); err != nil {
 				s.mixedCursorMu.Unlock()
@@ -1401,6 +1452,7 @@ func (s *authScheduler) upsertAuthLocked(auth *Auth, now time.Time, refreshSuppo
 		if previousState := s.providers[previousProvider]; previousState != nil {
 			previousState.mu.Lock()
 			if existing := previousState.auths[authID]; existing != nil {
+				s.recordProviderMapping(existing.auth, -1)
 				preservedModelSet = existing.supportedModelSet
 				preservedSupportedModels = true
 			}
@@ -1410,6 +1462,7 @@ func (s *authScheduler) upsertAuthLocked(auth *Auth, now time.Time, refreshSuppo
 			previousState.mu.Unlock()
 		}
 	}
+	s.recordProviderMapping(auth, 1)
 	s.authProviders[authID] = providerKey
 	providerState := s.ensureProviderLocked(providerKey)
 	providerState.mu.Lock()
@@ -1436,6 +1489,9 @@ func (s *authScheduler) removeAuthLocked(authID string) {
 	if providerKey := s.authProviders[authID]; providerKey != "" {
 		if providerState := s.providers[providerKey]; providerState != nil {
 			providerState.mu.Lock()
+			if previous := providerState.auths[authID]; previous != nil {
+				s.recordProviderMapping(previous.auth, -1)
+			}
 			providerState.removeAuthLocked(authID)
 			providerState.mu.Unlock()
 		}
@@ -1534,12 +1590,16 @@ func (p *providerScheduler) upsertAuthLocked(meta *scheduledAuthMeta, now time.T
 	if p == nil || meta == nil || meta.auth == nil {
 		return
 	}
+	added := p.auths[meta.auth.ID] == nil
 	p.auths[meta.auth.ID] = meta
 	for _, shard := range p.modelShards {
 		if shard == nil {
 			continue
 		}
 		if !meta.supportsModel(shard.modelKey) {
+			if (added || shard.entries[meta.auth.ID] != nil) && shard.sessionCatalogVersion != 0 && registry.GetGlobalRegistry().ClientSupportsModel(meta.auth.ID, shard.modelKey) {
+				shard.sessionCatalogVersion = 0
+			}
 			shard.removeEntryLocked(meta.auth.ID)
 			continue
 		}
@@ -1619,6 +1679,7 @@ func (m *modelScheduler) upsertEntryLocked(meta *scheduledAuthMeta, now time.Tim
 		entry = &scheduledAuth{}
 		m.entries[meta.auth.ID] = entry
 	}
+	previous := *entry
 	previousState := entry.state
 	previousNextRetryAt := entry.nextRetryAt
 	previousPriority := 0
@@ -1634,7 +1695,8 @@ func (m *modelScheduler) upsertEntryLocked(meta *scheduledAuthMeta, now time.Tim
 
 	entry.applyMeta(meta, m.modelKey, now, m.requiresUpload)
 
-	if ok && previousState == entry.state && previousNextRetryAt.Equal(entry.nextRetryAt) && previousPriority == meta.priority && previousWebsocketEnabled == meta.websocketEnabled {
+	stableOrder := ok && previousPriority == meta.priority && previousWebsocketEnabled == meta.websocketEnabled && sameFillRank(previous.auth, entry.auth)
+	if stableOrder && previousState == entry.state && previousNextRetryAt.Equal(entry.nextRetryAt) {
 		if bucket := m.readyByPriority[meta.priority]; bucket != nil {
 			bucket.all.invalidateRequestLimit(meta.auth.ID)
 			bucket.ws.invalidateRequestLimit(meta.auth.ID)
@@ -1644,6 +1706,9 @@ func (m *modelScheduler) upsertEntryLocked(meta *scheduledAuthMeta, now time.Tim
 		if previousHasExpiry != meta.hasAccessTokenExpiry || !previousExpiry.Equal(meta.accessTokenExpiresAt) {
 			m.updateTokenExpiryLocked(entry)
 		}
+		return
+	}
+	if stableOrder && m.updateTimedBlockLocked(previous, entry) {
 		return
 	}
 	m.rebuildIndexesLocked()
@@ -1707,6 +1772,18 @@ func (m *modelScheduler) promoteExpiredLocked(now time.Time) {
 		entry.state = scheduledStateBlocked
 		entry.nextRetryAt = time.Time{}
 		changed = true
+	}
+	// One timer firing is the common case. Keep batch expiry on one
+	// rebuild rather than repeatedly shifting an entire tier.
+	if !changed && len(m.blocked) > 0 && blockDue(m.blocked[0], now) &&
+		(len(m.blocked) == 1 || !blockDue(m.blocked[1], now)) {
+		entry := m.blocked[0]
+		previous := *entry
+		entry.applyMeta(entry.meta, m.modelKey, now, m.requiresUpload)
+		if !m.updateTimedBlockLocked(previous, entry) {
+			m.rebuildIndexesLocked()
+		}
+		return
 	}
 	for _, entry := range m.blocked {
 		if entry == nil || entry.auth == nil {
@@ -2038,21 +2115,25 @@ func (m *modelScheduler) readyCountAtPriorityLocked(preferWebsocket bool, priori
 	return count
 }
 
-func (m *modelScheduler) readyEntriesAtPriorityLocked(preferWebsocket bool, priority int, predicate func(*scheduledAuth) bool) []*scheduledAuth {
+func (m *modelScheduler) readyEntriesAtPriorityLocked(preferWebsocket bool, priority int, predicate func(*scheduledAuth) bool) ([]*scheduledAuth, authRequestLimitBlock) {
 	if m == nil {
-		return nil
+		return nil, authRequestLimitBlock{}
 	}
 	bucket := m.readyByPriority[priority]
 	if bucket == nil {
-		return nil
+		return nil, authRequestLimitBlock{}
 	}
 	view := &bucket.all
 	if preferWebsocket {
 		view = &bucket.ws
 	}
 	eligible := view.flat
+	var blocked authRequestLimitBlock
 	if view.limited != nil {
-		eligible = view.requestLimitIndex(view.limited.limiter, view.limited.limiter.nowTime()).available
+		now := view.limited.limiter.nowTime()
+		index := view.requestLimitIndex(view.limited.limiter, now)
+		eligible = index.available
+		blocked = index.earliestBlock(predicate, now)
 	}
 	out := make([]*scheduledAuth, 0, len(eligible))
 	for _, entry := range eligible {
@@ -2061,7 +2142,7 @@ func (m *modelScheduler) readyEntriesAtPriorityLocked(preferWebsocket bool, prio
 		}
 		out = append(out, entry)
 	}
-	return out
+	return out, blocked
 }
 
 // unavailableErrorLocked returns the correct unavailable or cooldown error for the shard.
@@ -2232,23 +2313,7 @@ func (m *modelScheduler) rebuildIndexesLocked() {
 	sort.Slice(m.priorityOrder, func(i, j int) bool {
 		return m.priorityOrder[i] > m.priorityOrder[j]
 	})
-	sort.Slice(m.blocked, func(i, j int) bool {
-		left := m.blocked[i]
-		right := m.blocked[j]
-		if left == nil || right == nil {
-			return left != nil
-		}
-		if left.nextRetryAt.Equal(right.nextRetryAt) {
-			return left.auth.ID < right.auth.ID
-		}
-		if left.nextRetryAt.IsZero() {
-			return false
-		}
-		if right.nextRetryAt.IsZero() {
-			return true
-		}
-		return left.nextRetryAt.Before(right.nextRetryAt)
-	})
+	sort.Slice(m.blocked, func(i, j int) bool { return cooldownBefore(m.blocked[i], m.blocked[j]) })
 	if m.requiresUpload {
 		m.uploadBlockedByPriority = make(map[int][]*scheduledAuth)
 		for _, entry := range m.blocked {
@@ -2301,17 +2366,26 @@ func (v *readyView) pickRoundRobin(predicate func(*scheduledAuth) bool) *schedul
 	if len(v.flat) == 0 {
 		return nil
 	}
-	start := scheduledSuccessorIndex(v.flat, v.lastPicked)
+	start := v.successorIndex()
 	for offset := 0; offset < len(v.flat); offset++ {
 		index := (start + offset) % len(v.flat)
 		entry := v.flat[index]
 		if predicate != nil && !predicate(entry) {
 			continue
 		}
-		v.lastPicked = entry.auth.ID
+		v.lastPicked, v.lastPosition = entry.auth.ID, index
 		return entry
 	}
 	return nil
+}
+
+// Positions are only a hint. After a rebuild, a cooldown edit or an explicit
+// selection the previous ID still determines the correct successor.
+func (v *readyView) successorIndex() int {
+	if v.lastPicked != "" && v.lastPosition >= 0 && v.lastPosition < len(v.flat) && v.flat[v.lastPosition].auth.ID == v.lastPicked {
+		return (v.lastPosition + 1) % len(v.flat)
+	}
+	return scheduledSuccessorIndex(v.flat, v.lastPicked)
 }
 
 func scheduledSuccessorIndex(entries []*scheduledAuth, lastID string) int {
@@ -2346,13 +2420,19 @@ func (v *readyView) pickWithRequestLimit(strategy schedulerStrategy, predicate f
 	if v == nil || len(v.flat) == 0 {
 		return nil, authRequestLimitBlock{}
 	}
-	now := limiter.nowTime()
 	started := time.Now()
+	now := started
+	if limiter != nil && limiter.now != nil {
+		now = limiter.now()
+	}
 	defer observeSelectionTime(&selectionRuntime.candidateNanos, started)
 	requestLimited := authRequestLimitBlock{}
 	var index *requestLimitReadyIndex
 	if v.limited != nil {
 		index = v.requestLimitIndex(limiter, now)
+	}
+	if index != nil && len(index.available) == 0 {
+		return nil, index.earliestBlock(predicate, now)
 	}
 	tryEntry := func(entry *scheduledAuth) bool {
 		selectionRuntime.candidates.Add(1)
@@ -2376,29 +2456,14 @@ func (v *readyView) pickWithRequestLimit(strategy schedulerStrategy, predicate f
 			if index == nil {
 				index = v.requestLimitIndex(limiter, now)
 			}
-			index.exclude(entry, newAuthRequestLimitBlock(policy, exhaustedUntil.Sub(now)), now)
+			index.exclude(entry, limiter.requestBlock(entry.auth.ID, policy, exhaustedUntil.Sub(now)), now)
 		}
 		return acquired
 	}
-	if index != nil && len(index.available) == 0 {
-		return nil, index.earliestBlock(predicate, now)
-	}
 	switch strategy {
 	case schedulerStrategyWeightedRoundRobin:
-		eligible := v.flat
-		if index != nil {
-			eligible = index.available
-		}
-		candidates := make([]*Auth, 0, len(eligible))
-		entries := make(map[string]*scheduledAuth, len(eligible))
-		for _, entry := range eligible {
-			if entry != nil && entry.auth != nil && authWeight(entry.auth) > 0 && (predicate == nil || predicate(entry)) {
-				candidates = append(candidates, entry.auth)
-				entries[entry.auth.ID] = entry
-			}
-		}
-		if picked := v.weighted.pickAccepted(candidates, func(candidate *Auth) bool { return tryEntry(entries[candidate.ID]) }); picked != nil {
-			return entries[picked.ID], authRequestLimitBlock{}
+		if picked := v.pickWeightedCandidate(index, predicate, tryEntry); picked != nil {
+			return picked, authRequestLimitBlock{}
 		}
 	case schedulerStrategyFillFirst:
 		for position := 0; position < len(v.flat); {
@@ -2456,7 +2521,7 @@ func (v *readyView) pickWithRequestLimit(strategy schedulerStrategy, predicate f
 		}
 		requestLimited = earlierAuthRequestLimitBlock(requestLimited, index.earliestBlock(predicate, now))
 	default:
-		start := scheduledSuccessorIndex(v.flat, v.lastPicked)
+		start := v.successorIndex()
 		count := len(v.flat)
 		if index != nil {
 			count = len(index.available)
@@ -2469,12 +2534,44 @@ func (v *readyView) pickWithRequestLimit(strategy schedulerStrategy, predicate f
 				}
 			}
 			entry := v.flat[position]
-			position = (position + 1) % len(v.flat)
 			if tryEntry(entry) {
-				v.lastPicked = entry.auth.ID
+				v.lastPicked, v.lastPosition = entry.auth.ID, position
 				return entry, authRequestLimitBlock{}
 			}
+			position = (position + 1) % len(v.flat)
 		}
 	}
 	return nil, earlierAuthRequestLimitBlock(requestLimited, index.earliestBlock(predicate, now))
+}
+
+// Equal scores use ID order even when capacity changes have swapped available
+// entries. Only sort the private candidate slice, preserving index positions.
+func orderWeightedCandidates(candidates []*Auth) {
+	byID := func(a, b *Auth) int { return strings.Compare(a.ID, b.ID) }
+	if !slices.IsSortedFunc(candidates, byID) {
+		slices.SortFunc(candidates, byID)
+	}
+}
+
+// Keep weighted candidate construction off the stack of the common selectors.
+func (v *readyView) pickWeightedCandidate(index *requestLimitReadyIndex, predicate func(*scheduledAuth) bool, tryEntry func(*scheduledAuth) bool) *scheduledAuth {
+	eligible := v.flat
+	if index != nil {
+		eligible = index.available
+	}
+	candidates := make([]*Auth, 0, len(eligible))
+	entries := make(map[string]*scheduledAuth, len(eligible))
+	for _, entry := range eligible {
+		if entry != nil && entry.auth != nil && authWeight(entry.auth) > 0 && (predicate == nil || predicate(entry)) {
+			candidates = append(candidates, entry.auth)
+			entries[entry.auth.ID] = entry
+		}
+	}
+	if index != nil {
+		orderWeightedCandidates(candidates)
+	}
+	if picked := v.weighted.pickAccepted(candidates, func(candidate *Auth) bool { return tryEntry(entries[candidate.ID]) }); picked != nil {
+		return entries[picked.ID]
+	}
+	return nil
 }

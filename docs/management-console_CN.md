@@ -2,10 +2,16 @@
 
 本分支管理路径为 `/v0/management`。下文省略这一段。如果实例设置了 `remote-management.access-path`，管理页面和管理接口共用相同路径前缀。客户端需要使用管理密钥。凭证列表、配置正文和管理响应可能含敏感数据，日志只记录排查需要的非敏感字段。
 
+连续管理请求使用相同配置密钥时，每个管理处理器最多保留一次成功校验的进程内摘要，有效期 20 秒。摘要绑定当前配置哈希，命中不会延长有效期。切换密钥或重新生成其哈希后，下次请求重新验证。每次请求都执行来源、远程权限、封禁、实例与适用的写入条件检查。环境密钥和仅限本地使用的密码沿用各自的校验。
+
 ## 按问题找入口
 
 | 问题 | 控制台 | 接口 |
 | --- | --- | --- |
+| 哪些凭证能接到下一次请求 | 路由编排 → 选择模型和请求条件 → 查看候选 | [路由预览与凭证调整](routing-preview_CN.md) |
+| Codex 续期为什么受阻 | 凭证列表 → 展开 Codex OAuth 续期记录 | [刷新与恢复](codex-refresh_CN.md) |
+| 如何为原凭证重新登录 | 凭证列表 → 重新授权 → 核对保存与验证结果 | [Codex 凭证恢复](codex-recovery_CN.md) |
+| 如何单独修改全局选择策略 | 路由编排 → 全局选择策略，或由客户端按字段修改 | [按字段管理配置](config-fields_CN.md) |
 | 下次对话会以哪个档位发出 | 搜索「服务档位」查看全局与优先级规则，进入凭证编辑器预览已保存配置 | [POST /routing/service-tier-preview](service-tier_CN.md) |
 | 某个客户端或凭证为什么在等待 | 搜索「并发上限」，或在凭证详情展开实时数字 | [GET /admission/options 和批量快照](management-limits_CN.md) |
 | 实例当前处理多少逻辑请求 | 使用统计 → 实时流量 | `GET /usage/traffic?basis=admitted&mode=rolling&window_minutes=1` |
@@ -29,6 +35,7 @@
 ### 接入脚本或智能体
 
 - 查看状态可单独导入[只读查询定义](management-inspection.openapi.yaml)。其中三个 POST 只查询数据。
+- [路由接口定义](routing-preview.openapi.yaml)包含只读诊断、会话绑定查询和凭证写入。只查询时可仅启用 GET 和 `POST /routing/diagnostics`。
 - [任务定义](management-tasks.openapi.yaml)还包含发起操作和取消操作。历史清理会修改已存记录。调用方应区分查询与启动任务的权限。
 - 按 HTTP 状态与 `code` 分支。新版错误保留 `error`，使用 `message` 展示原因。`retryable` 表示请求是否适合稍后再试。任务已经受理时，继续查询已有 ID，避免重复提交。
 - `task_summary.terminal` 为 `true` 时停止轮询。`completed_with_errors` 需要再看失败项。`progress.total` 为 `null` 时只展示已处理数量。

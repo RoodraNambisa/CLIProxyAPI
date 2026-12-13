@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 )
 
 // RequestBodyAuditConfigProvider returns the current request body audit configuration.
@@ -75,11 +77,19 @@ func RequestBodyAuditMiddleware(provider RequestBodyAuditConfigProvider) gin.Han
 			return
 		}
 		if tooLarge && cfg.RejectOversize {
+			// Outer middleware observes the unread tail after a rejected probe.
+			if int64(len(body)) > cfg.MaxBodyBytes+1 {
+				c.Request.Body = util.NewBufferedRequestBody(body[cfg.MaxBodyBytes+1:])
+			}
 			writeRequestBodyAuditError(c, cfg.Error)
 			return
 		}
 
 		restoreAuditRequestBody(c.Request, body, tooLarge)
+		if tooLarge {
+			// Keep the existing one-byte oversize probe in the audited prefix.
+			body = body[:cfg.MaxBodyBytes+1]
+		}
 		startedAt := time.Now()
 		matched := policy.matcher.match(body)
 		requestBodyAuditCounters.scannedBytes.Add(uint64(len(body)))
@@ -172,26 +182,27 @@ func readAuditRequestBody(req *http.Request, maxBodyBytes int64) ([]byte, bool, 
 	if req == nil || req.Body == nil {
 		return nil, false, nil
 	}
-	if maxBodyBytes <= 0 {
-		body, err := io.ReadAll(req.Body)
-		return body, false, err
+	// A complete buffered body can be handed through intact even when only
+	// its prefix is audited. Live readers must stop after the oversize probe.
+	var reader io.Reader = req.Body
+	hint := req.ContentLength
+	if _, buffered := req.Body.(*util.BufferedRequestBody); !buffered && maxBodyBytes > 0 && maxBodyBytes < math.MaxInt64 {
+		reader = io.LimitReader(reader, maxBodyBytes+1)
+		hint = min(hint, maxBodyBytes+1)
 	}
-	body, err := io.ReadAll(io.LimitReader(req.Body, maxBodyBytes+1))
-	if err != nil {
-		return nil, false, err
-	}
-	return body, int64(len(body)) > maxBodyBytes, nil
+	body, err := util.ReadRequestBody(reader, hint)
+	return body, maxBodyBytes > 0 && int64(len(body)) > maxBodyBytes, err
 }
 
 func restoreAuditRequestBody(req *http.Request, body []byte, hasRemainder bool) {
 	if req == nil {
 		return
 	}
-	if hasRemainder && req.Body != nil {
+	if _, buffered := req.Body.(*util.BufferedRequestBody); !buffered && hasRemainder && req.Body != nil {
 		req.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), req.Body))
 		return
 	}
-	req.Body = io.NopCloser(bytes.NewReader(body))
+	req.Body = util.NewBufferedRequestBody(body)
 }
 
 func requestBodyAuditMatched(body []byte, keywords [][]byte, caseSensitive bool) bool {

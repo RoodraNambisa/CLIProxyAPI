@@ -25,6 +25,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
+	sdkauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
@@ -1192,8 +1193,8 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		return true
 	}
 	scanner := bufio.NewScanner(httpResp.Body)
-	scanner.Buffer(make([]byte, 64*1024), codexSSEMaxFrameBytes)
-	scanner.Split(helps.SplitSSEDataEvents)
+	scanner.Buffer(nil, codexSSEMaxFrameBytes)
+	scanner.Split(helps.NewCodexSSESplitter(false))
 	for scanner.Scan() {
 		if !processEvent(scanner.Bytes()) {
 			break
@@ -1283,9 +1284,14 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, preparedTier.ServiceTierRule)
 	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, body, preparedTier.ServiceTierRule, reporter)
 	originalTranslated = nil
-	body, _ = helps.SetStringIfDifferent(body, "model", baseModel)
-	body, _ = sjson.DeleteBytes(body, "stream")
-	body = normalizeCodexInstructions(body)
+	// Compact requests keep their response state. Coalesce the model,
+	// stream and instruction changes into one copy of the transcript.
+	body, err = helps.RewriteCodexRequestEnvelope(body, helps.CodexRequestRewriteOptions{
+		Model: baseModel, Stream: helps.CodexStreamRemove, EnsureInstructions: true,
+	})
+	if err != nil {
+		return resp, err
+	}
 	body, err = e.applyCodexImageToolPolicy(auth, body, opts)
 	if err != nil {
 		return resp, err
@@ -1616,12 +1622,8 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 			}
 		}()
 		scanner := bufio.NewScanner(httpResp.Body)
-		scanner.Buffer(make([]byte, 64*1024), codexSSEMaxFrameBytes)
-		if trustUpstreamSSE {
-			scanner.Split(splitCodexSSELinesPreserveEndings)
-		} else {
-			scanner.Split(helps.SplitSSEDataEvents)
-		}
+		scanner.Buffer(nil, codexSSEMaxFrameBytes)
+		scanner.Split(helps.NewCodexSSESplitter(trustUpstreamSSE))
 		claudeInputTokens := helps.ClaudeInputTokenState{Estimate: e.codexPreparedSessionIdentity(ctx, req, opts).ClaudeInputTokensEstimate}
 		var param any
 		outputItemsByIndex := make(map[int64][]byte)
@@ -1936,25 +1938,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 }
 
 func splitCodexSSELinesPreserveEndings(data []byte, atEOF bool) (advance int, token []byte, err error) {
-	for index, value := range data {
-		switch value {
-		case '\n':
-			return index + 1, data[:index+1], nil
-		case '\r':
-			if index+1 == len(data) && !atEOF {
-				return 0, nil, nil
-			}
-			lineEnd := index + 1
-			if lineEnd < len(data) && data[lineEnd] == '\n' {
-				lineEnd++
-			}
-			return lineEnd, data[:lineEnd], nil
-		}
-	}
-	if atEOF && len(data) > 0 {
-		return len(data), data, nil
-	}
-	return 0, nil, nil
+	return helps.NewCodexSSESplitter(true)(data, atEOF)
 }
 
 func appendBoundedCodexTrustedSSEFrame(frame, line []byte, maxBytes int) ([]byte, error) {
@@ -2157,16 +2141,24 @@ func (e *CodexExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*
 	if auth == nil {
 		return nil, statusErr{code: 500, msg: "codex executor: auth is nil"}
 	}
-	var refreshToken string
-	if auth.Metadata != nil {
-		if v, ok := auth.Metadata["refresh_token"].(string); ok && v != "" {
-			refreshToken = v
-		}
+	if codexAuthUsesAPIKey(auth) {
+		return auth, nil
 	}
+	refreshToken := helps.CodexRefreshGrant(auth)
 	if refreshToken == "" {
 		return auth, nil
 	}
+	var dir string
+	if e.cfg != nil {
+		dir = e.cfg.AuthDir
+	}
+	journal, errJournal := sdkauth.CodexRefreshJournalFor(ctx, auth, dir)
+	if errJournal != nil {
+		return nil, errJournal
+	}
 	svc := codexauth.NewCodexAuthWithProxyURL(e.cfg, auth.EffectiveProxyURL())
+	defer svc.CloseIdleConnections()
+	svc.SetRefreshJournal(journal)
 	if codexEnforceSoftwareIdentity(e.cfg) {
 		if userAgent := codexCustomHeaderValue(auth, "User-Agent"); userAgent != "" {
 			svc.SetSoftwareIdentityUserAgent(userAgent)
@@ -2176,24 +2168,7 @@ func (e *CodexExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*
 	if err != nil {
 		return nil, err
 	}
-	if auth.Metadata == nil {
-		auth.Metadata = make(map[string]any)
-	}
-	auth.Metadata["id_token"] = td.IDToken
-	auth.Metadata["access_token"] = td.AccessToken
-	if td.RefreshToken != "" {
-		auth.Metadata["refresh_token"] = td.RefreshToken
-	}
-	if td.AccountID != "" {
-		auth.Metadata["account_id"] = td.AccountID
-	}
-	auth.Metadata["email"] = td.Email
-	// Use unified key in files
-	auth.Metadata["expired"] = td.Expire
-	auth.Metadata["type"] = "codex"
-	now := time.Now().Format(time.RFC3339)
-	auth.Metadata["last_refresh"] = now
-	return auth, nil
+	return helps.ApplyCodexRefresh(auth, td)
 }
 
 type codexIdentityConfuseState struct {

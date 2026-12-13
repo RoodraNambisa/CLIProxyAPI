@@ -2,16 +2,13 @@ package management
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
-	log "github.com/sirupsen/logrus"
 )
 
 // GetProxyPools returns complete structured proxy pools to authenticated management clients.
@@ -192,81 +189,17 @@ func (h *Handler) PatchProxyPool(c *gin.Context) {
 	h.mu.Unlock()
 }
 
-// persistProxyPoolRenameLocked preserves stable bindings while applying the
-// same full runtime configuration transaction used by other management writes.
-// The caller must hold h.mu; this method returns with h.mu held.
+// Keep the same manager and binding names for both sides of a transaction.
+type configPoolRename struct {
+	update   func(*config.Config, string, string) error
+	from, to string
+}
+
 func (h *Handler) persistProxyPoolRenameLocked(c *gin.Context, oldName, newName string) bool {
-	previousBody, previousExisted, errPreviousBody := h.readPersistedConfigBodyLocked()
-	if errPreviousBody != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read current config"})
-		return false
-	}
-	if !configSourceUnchanged(c, previousBody, previousExisted) {
-		h.resetConfigDraftLocked()
-		return false
-	}
-	previousCfg, errPreviousConfig := config.ParseConfigSnapshot(previousBody)
-	if errPreviousConfig != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load current config"})
-		return false
-	}
-	candidate, errCandidate := config.Clone(h.cfg)
-	if errCandidate != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to snapshot runtime configuration"})
-		return false
-	}
-	publishedCandidate, errPublishedCandidate := config.Clone(candidate)
-	if errPublishedCandidate != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to snapshot published configuration"})
-		return false
-	}
-	if !h.saveConfigDraftLocked(c, candidate, previousBody) {
-		return false
-	}
-	savedTag := candidate.SourceETag
-	publishedCandidate.SourceETag = savedTag
-	manager := h.proxyPoolManager
-	h.mu.Unlock()
-	errRename := manager.UpdateConfigWithPoolRename(candidate, oldName, newName)
-	var (
-		result   config.RuntimeApplyResult
-		errApply error
-	)
-	if errRename == nil {
-		result, errApply = h.applyRuntimeConfig(c.Request.Context(), candidate)
-	}
-	h.mu.Lock()
-	if errRename != nil || errApply != nil {
-		errPrimary := errors.Join(errRename, errApply)
-		errRollbackFile := h.restorePersistedConfigLocked(previousBody, previousExisted, previousCfg, savedTag)
-		h.mu.Unlock()
-		var errRollbackRename error
-		if errRename == nil {
-			errRollbackRename = manager.UpdateConfigWithPoolRename(previousCfg, newName, oldName)
-		}
-		var errRollbackRuntime error
-		if previousCfg != nil {
-			_, errRollbackRuntime = h.applyRuntimeConfig(context.WithoutCancel(c.Request.Context()), previousCfg)
-		}
-		h.mu.Lock()
-		if errRollbackFile != nil || errRollbackRename != nil || errRollbackRuntime != nil {
-			log.WithError(errors.Join(errPrimary, errRollbackFile, errRollbackRename, errRollbackRuntime)).Error("proxy pool rename failed and rollback was incomplete")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "proxy pool binding migration failed and rollback was incomplete"})
-			return false
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to migrate proxy pool bindings"})
-		return false
-	}
-	h.cfg.SourceETag = savedTag
-	h.configSnapshot.Store(publishedCandidate)
-	setConfigETag(c, savedTag)
-	response := gin.H{"status": "ok", "applied": result.Applied}
-	if result.RestartRequired {
-		response["restart_required"] = true
-		response["restart_fields"] = result.RestartFields
-	}
-	c.JSON(http.StatusOK, response)
-	return true
+	return h.persistConfigDraftLocked(c, &configPoolRename{
+		update: h.proxyPoolManager.UpdateConfigWithPoolRename,
+		from:   oldName, to: newName,
+	})
 }
 
 // DeleteProxyPool removes an unreferenced structured proxy pool.

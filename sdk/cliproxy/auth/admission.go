@@ -190,13 +190,12 @@ func (m *Manager) CredentialTraffic(indexes []string, now time.Time) []admission
 		}
 		v := m.admission.Traffic.Lookup("credential", a.ID).Snapshot(now)
 		v.ID = index
-		p := m.routingAuthRequestLimitPolicyForAuth(a)
+		summary, p := m.authRequestLimits(a)
 		v.Limit = p.concurrency
 		v.RPMLimit = p.limit
 		v.WindowMinutes = p.windowMinutes
 		u := m.authRequestLimiter().usageAt(a.ID, p, now)
 		v.WindowUsed = u.limit - u.remaining
-		summary := m.AuthRequestLimitSummary(a)
 		v.Source = summary.Source
 		if p.limit == 0 {
 			v.WindowUsed, v.WindowMinutes = int(v.CurrentMinute), 1

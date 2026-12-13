@@ -10,6 +10,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexstate"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementdiag"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
@@ -41,7 +42,8 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 		return nil
 	}
 	name := strings.TrimSpace(auth.FileName)
-	if managedName, ok := h.managedAuthFileName(path); ok {
+	managedName, managedPath := h.managedAuthFileName(path)
+	if managedPath {
 		name = managedName
 	}
 	if name == "" {
@@ -124,7 +126,7 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 		if accountType != "" {
 			entry["account_type"] = accountType
 		}
-		if account != "" {
+		if account != "" && accountType != "api_key" {
 			entry["account"] = account
 		}
 	}
@@ -155,10 +157,12 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 	if !auth.NextRetryAfter.IsZero() {
 		entry["next_retry_after"] = auth.NextRetryAfter
 	}
+	regularFile := false
 	if path != "" {
 		entry["path"] = path
 		entry["source"] = "file"
 		if info, err := os.Stat(path); err == nil {
+			regularFile = info.Mode().IsRegular()
 			entry["size"] = info.Size()
 			entry["modtime"] = info.ModTime()
 		} else if os.IsNotExist(err) {
@@ -170,6 +174,9 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 		} else {
 			log.WithError(err).Warnf("failed to stat auth file %s", path)
 		}
+	}
+	if strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
+		applyCodexCredentialLifecycle(entry, auth, now, managedPath && regularFile, h.coreAuthRuntimeManager())
 	}
 	if claims := extractCodexIDTokenClaims(auth); claims != nil {
 		entry["id_token"] = claims
@@ -278,14 +285,16 @@ func codexAuthUsesAPIKeyCredential(auth *coreauth.Auth) bool {
 	if auth == nil {
 		return false
 	}
-	if strings.TrimSpace(authAttribute(auth, "api_key")) != "" {
-		return true
+	for _, key := range []string{"api_key", "apiKey", "api-key", "OPENAI_API_KEY"} {
+		if strings.TrimSpace(authAttribute(auth, key)) != "" || stringValue(auth.Metadata, key) != "" {
+			return true
+		}
 	}
 	authKind := strings.TrimSpace(authAttribute(auth, "auth_kind"))
 	if authKind == "" {
 		authKind = strings.TrimSpace(stringValue(auth.Metadata, "auth_kind"))
 	}
-	return strings.EqualFold(authKind, "apikey") || strings.EqualFold(authKind, "api_key")
+	return strings.EqualFold(authKind, "apikey") || strings.EqualFold(authKind, "api_key") || strings.EqualFold(authKind, "api-key")
 }
 
 func authEmail(auth *coreauth.Auth) string {
@@ -398,4 +407,54 @@ func isRuntimeOnlyAuth(auth *coreauth.Auth) bool {
 		return false
 	}
 	return strings.EqualFold(strings.TrimSpace(auth.Attributes["runtime_only"]), "true")
+}
+
+// Use the already loaded snapshot for list reads. The start and save paths
+// independently validate the actual file generation under the managed root.
+func applyCodexCredentialLifecycle(entry gin.H, auth *coreauth.Auth, now time.Time, managed bool, manager *coreauth.Manager) {
+	entry["codex_reauthorize_supported"] = false
+	// Legacy runtime errors can contain complete responses or credential URLs.
+	// Keep their public status and use only scrubbed text in the file list.
+	safe := func(raw string) string {
+		clean, _ := managementdiag.ProcessResponseBody(probeSafeText(raw, auth, nil, 4096), managementdiag.DetailLevelSafe, 4096)
+		return clean
+	}
+	if auth.StatusMessage != "" {
+		entry["status_message"] = safe(auth.StatusMessage)
+	}
+	if last := auth.LastError; last != nil {
+		entry["last_error"] = &coreauth.Error{Code: safe(last.Code), Message: safe(last.Message), HTTPStatus: last.HTTPStatus, Retryable: last.Retryable}
+	}
+	if !coreauth.IsCodexOAuthCredential(auth) {
+		return
+	}
+	status := auth.CodexLifecycleAt(now)
+	if managed && status.Adopted {
+		if _, local := codexRecoverySource(manager, auth); local {
+			_, entry["codex_reauthorize_supported"] = codex.RecoveryIdentityFromMetadata(auth.Metadata)
+		}
+	}
+	entry["adopted"] = status.Adopted
+	entry["requires_sign_in"] = status.RequiresSignIn
+	entry["inference_verified"] = status.InferenceVerified
+	entry["renewal_verified"] = status.RenewalVerified
+	if t, valid := jsonSafeTimestamp(status.RenewalVerifiedAt); status.RenewalVerified && valid && !t.IsZero() {
+		entry["renewal_verified_at"] = t
+	}
+	entry["renewal_state"] = status.RenewalState
+	if status.RecoveryStage != "" {
+		entry["recovery_stage"] = status.RecoveryStage
+	}
+	if t, valid := jsonSafeTimestamp(status.AccessTokenExpiresAt); valid && !t.IsZero() {
+		entry["access_token_expires_at"] = t
+	}
+	if t, valid := jsonSafeTimestamp(status.NextRefreshAfter); valid && !t.IsZero() {
+		entry["next_refresh_after"] = t
+	}
+	if status.RefreshError != nil {
+		entry["refresh_error"] = status.RefreshError
+	}
+	if status.NextAction != "" {
+		entry["next_action"] = status.NextAction
+	}
 }

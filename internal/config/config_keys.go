@@ -27,7 +27,7 @@ func normalizeAPIKeyGroups(groups []APIKeyGroup, apiKeys []string, pruneUnknown 
 	}
 	seenKeys := make(map[string]struct{}, len(groups))
 	normalized := make([]APIKeyGroup, 0, len(groups))
-	for _, group := range groups {
+	for index, group := range groups {
 		key := strings.TrimSpace(group.APIKey)
 		if key == "" {
 			return nil, fmt.Errorf("api-key-groups contains an empty api-key")
@@ -36,10 +36,10 @@ func normalizeAPIKeyGroups(groups []APIKeyGroup, apiKeys []string, pruneUnknown 
 			if pruneUnknown {
 				continue
 			}
-			return nil, fmt.Errorf("api-key-groups references unknown api-key %q", key)
+			return nil, fmt.Errorf("api-key-groups[%d] references unknown api-key", index)
 		}
 		if _, exists := seenKeys[key]; exists {
-			return nil, fmt.Errorf("api-key-groups contains duplicate api-key %q", key)
+			return nil, fmt.Errorf("api-key-groups[%d] contains duplicate api-key", index)
 		}
 		seenKeys[key] = struct{}{}
 		if errAdmission := (&Config{SDKConfig: SDKConfig{APIKeyGroups: []APIKeyGroup{group}}}).ValidateAdmission(); errAdmission != nil {

@@ -30,9 +30,17 @@ func readOpenAIJSONRequestBodyWithLimit(c *gin.Context, limit int64) ([]byte, er
 		releaseOpenAIRequestBody(c)
 		return nil, &http.MaxBytesError{Limit: limit}
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+	if c.Request.Body == nil {
+		releaseOpenAIRequestBody(c)
+		return nil, errors.New("cannot read nil body")
+	}
+	// Preserve the server's overflow handling for live readers. Already
+	// buffered bodies are checked against the same limit when consumed.
+	if _, buffered := c.Request.Body.(*util.BufferedRequestBody); !buffered {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+	}
 	body, err := util.ReadDecodedRequestBody(c.Request, limit)
-	util.RegisterPromptCacheLogPolicy(c, body)
+	util.RegisterRequestBodyLogPolicy(c, body)
 	releaseOpenAIRequestBody(c)
 	return body, err
 }

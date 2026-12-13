@@ -176,11 +176,11 @@ func (s *Service) Run(ctx context.Context) error {
 		return fmt.Errorf("prepare API credentials: %w", errManaged)
 	}
 	if changedManaged && s.configPath != "" {
-		source, errRead := os.ReadFile(s.configPath)
+		source, errRead := internalconfig.ReadConfigFile(s.configPath)
 		if errRead != nil {
 			return fmt.Errorf("read API credential configuration: %w", errRead)
 		}
-		if errSave := internalconfig.SaveConfigPreserveCommentsFromSnapshot(s.configPath, prepared, source); errSave != nil {
+		if _, errSave := internalconfig.SaveManagedCredentialsFromSnapshot(s.configPath, prepared, source); errSave != nil {
 			return fmt.Errorf("persist API credential identities: %w", errSave)
 		}
 	}

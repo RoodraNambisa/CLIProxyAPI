@@ -2,11 +2,10 @@ package middleware
 
 import (
 	"errors"
-	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 )
 
 const bodyLimitKey = "cliproxy.max-request-body-bytes"
@@ -43,7 +42,7 @@ func LimitWireBody(w http.ResponseWriter, r *http.Request, limit int64) int {
 	if r.ContentLength > 0 && len(r.TransferEncoding) == 0 {
 		return 0
 	}
-	data, err := io.ReadAll(r.Body)
+	data, err := util.ReadRequestBody(r.Body, r.ContentLength)
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
@@ -54,7 +53,7 @@ func LimitWireBody(w http.ResponseWriter, r *http.Request, limit int64) int {
 	if errClose := r.Body.Close(); errClose != nil {
 		return http.StatusBadRequest
 	}
-	r.Body = executor.NewReleasableReadCloser(data, nil)
+	r.Body = util.NewBufferedRequestBody(data)
 	r.GetBody = nil
 	r.ContentLength = int64(len(data))
 	r.TransferEncoding = nil

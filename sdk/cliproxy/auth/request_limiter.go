@@ -2,7 +2,6 @@ package auth
 
 import (
 	"encoding/json"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
 	"math"
 	"net/http"
 	"slices"
@@ -12,18 +11,20 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
 type authRequestLimitPolicy struct {
-	debit         *weightedDebit
-	concurrency   int
-	priority      int
-	limit         int
-	windowMinutes int
-	generation    uint64
-	requestSlot   *cliproxyexecutor.AuthRequestSlot
+	checkBusyFirst bool
+	debit          *weightedDebit
+	concurrency    int
+	priority       int
+	limit          int
+	windowMinutes  int
+	generation     uint64
+	requestSlot    *cliproxyexecutor.AuthRequestSlot
 }
 
 func normalizeAuthRequestLimitPolicy(policy authRequestLimitPolicy) authRequestLimitPolicy {
@@ -57,17 +58,21 @@ func authRequestLimitPolicyForRouting(routing internalconfig.RoutingConfig, prio
 }
 
 func routingAuthPlanType(auth *Auth) string {
+	return routingAuthPlanUsing(auth, internalconfig.NormalizeRoutingPlanType)
+}
+
+func routingAuthPlanUsing(auth *Auth, normalize func(string) string) string {
 	if auth == nil {
 		return ""
 	}
 	if auth.Attributes != nil {
-		if planType := internalconfig.NormalizeRoutingPlanType(auth.Attributes["plan_type"]); planType != "" {
+		if planType := normalize(auth.Attributes["plan_type"]); planType != "" {
 			return planType
 		}
 	}
 	for _, key := range []string{"plan_type", "planType", "account_type", "accountType", "chatgpt_plan_type"} {
 		if value, ok := auth.Metadata[key].(string); ok {
-			if planType := internalconfig.NormalizeRoutingPlanType(value); planType != "" {
+			if planType := normalize(value); planType != "" {
 				return planType
 			}
 		}
@@ -98,17 +103,17 @@ func routingSubscriptionOverrideMatches(override internalconfig.RoutingSubscript
 	if len(override.Providers) == 0 {
 		return true
 	}
-	provider := strings.ToLower(strings.TrimSpace(auth.Provider))
+	provider := subscriptionProvider(auth.Provider)
 	for _, candidate := range override.Providers {
-		if strings.ToLower(strings.TrimSpace(candidate)) == provider {
+		if subscriptionProvider(candidate) == provider {
 			return true
 		}
 	}
 	return false
 }
 
-// Select one rule per layer. Specific credentials override generic provider/plan
-// limits regardless of list order; omitted fields keep the inherited value.
+// routingSubscriptionMatchIndexes handles raw configurations without a scheduler.
+// Published configurations use the immutable index for the same two layers.
 func routingSubscriptionMatchIndexes(overrides []internalconfig.RoutingSubscriptionOverride, auth *Auth) [2]int {
 	indexes := [2]int{-1, -1}
 	if len(overrides) == 0 || auth == nil {
@@ -130,8 +135,10 @@ func routingSubscriptionMatchIndexes(overrides []internalconfig.RoutingSubscript
 	return indexes
 }
 
-func applyRoutingSubscriptionRequestLimitPolicy(policy authRequestLimitPolicy, auth *Auth, overrides []internalconfig.RoutingSubscriptionOverride) authRequestLimitPolicy {
-	for _, index := range routingSubscriptionMatchIndexes(overrides, auth) {
+// Apply the generic rule before the credential rule, regardless of their
+// original positions. An omitted field inherits the preceding layer's value.
+func applyRoutingSubscriptionRequestLimitPolicy(policy authRequestLimitPolicy, overrides []internalconfig.RoutingSubscriptionOverride, matches [2]int) authRequestLimitPolicy {
+	for _, index := range matches {
 		if index < 0 {
 			continue
 		}
@@ -154,7 +161,8 @@ func authRequestLimitPolicyForRoutingAuth(routing internalconfig.RoutingConfig, 
 	policy := authRequestLimitPolicyForRouting(routing, priority)
 	for _, override := range routing.PriorityOverrides {
 		if override.Priority == priority {
-			return applyRoutingSubscriptionRequestLimitPolicy(policy, auth, override.SubscriptionOverrides)
+			matches := routingSubscriptionMatchIndexes(override.SubscriptionOverrides, auth)
+			return applyRoutingSubscriptionRequestLimitPolicy(policy, override.SubscriptionOverrides, matches)
 		}
 	}
 	return policy
@@ -176,7 +184,7 @@ type authRequestWindowLimiter struct {
 	generationAtomic atomic.Uint64
 	nextVersion      uint64
 	counts           map[string]authRequestWindowCount
-	changeSequence   uint64
+	changeSequence   atomic.Uint64
 	changes          [requestLimitChangeHistory]requestLimitChange
 }
 
@@ -348,41 +356,41 @@ func (l *authRequestWindowLimiter) availableAt(authID string, policy authRequest
 	return false, newAuthRequestLimitBlock(policy, resetAt.Sub(now))
 }
 
-func (l *authRequestWindowLimiter) usageAt(authID string, policy authRequestLimitPolicy, now time.Time) authRequestLimitUsage {
-	policy = normalizeAuthRequestLimitPolicy(policy)
-	usage := authRequestLimitUsage{
-		configured:    policy.limit > 0,
-		limit:         policy.limit,
-		remaining:     policy.limit,
-		windowMinutes: policy.windowMinutes,
+type requestWindowSample struct {
+	generation uint64
+	entry      authRequestWindowCount
+}
+
+func (l *authRequestWindowLimiter) sample(id string) requestWindowSample {
+	if l == nil || id == "" {
+		return requestWindowSample{}
 	}
+	l.mu.Lock()
+	snapshot := requestWindowSample{generation: l.generation, entry: l.counts[id]}
+	l.mu.Unlock()
+	return snapshot
+}
+
+func (s requestWindowSample) usageAt(policy authRequestLimitPolicy, now time.Time) authRequestLimitUsage {
+	policy = normalizeAuthRequestLimitPolicy(policy)
+	usage := authRequestLimitUsage{configured: policy.limit > 0, limit: policy.limit, remaining: policy.limit, windowMinutes: policy.windowMinutes}
 	if policy.limit == 0 {
 		return usage
 	}
-	_, resetAt := authRequestWindowAt(now, policy.windowMinutes)
+	window, resetAt := authRequestWindowAt(now, policy.windowMinutes)
 	usage.resetAt = resetAt
-	if l == nil || authID == "" {
-		return usage
+	if (policy.generation == 0 || policy.generation == s.generation) && s.entry.window == window && s.entry.windowMinutes == policy.windowMinutes {
+		usage.remaining -= max(0, min(s.entry.count, policy.limit))
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if policy.generation != 0 && policy.generation != l.generation {
-		return usage
-	}
-	window, _ := authRequestWindowAt(now, policy.windowMinutes)
-	entry := l.counts[authID]
-	if entry.window != window || entry.windowMinutes != policy.windowMinutes {
-		return usage
-	}
-	consumed := entry.count
-	if consumed < 0 {
-		consumed = 0
-	}
-	if consumed > policy.limit {
-		consumed = policy.limit
-	}
-	usage.remaining = policy.limit - consumed
 	return usage
+}
+
+func (l *authRequestWindowLimiter) usageAt(authID string, policy authRequestLimitPolicy, now time.Time) authRequestLimitUsage {
+	var snapshot requestWindowSample
+	if policy.limit > 0 {
+		snapshot = l.sample(authID)
+	}
+	return snapshot.usageAt(policy, now)
 }
 
 func (l *authRequestWindowLimiter) tryAcquireAt(authID string, policy authRequestLimitPolicy, now time.Time) (bool, authRequestLimitBlock) {
@@ -450,7 +458,7 @@ func (l *authRequestWindowLimiter) reserveAt(authID string, policy authRequestLi
 	}
 	entry.limit = policy.limit
 	if entry.count >= policy.limit {
-		return nil, false, newAuthRequestLimitBlock(policy, resetAt.Sub(now))
+		return nil, false, l.requestBlock(authID, policy, resetAt.Sub(now))
 	}
 	var entity *admission.Entity
 	if l.traffic != nil && policy.requestSlot != nil {
@@ -521,6 +529,16 @@ type authRequestLimitBlock struct {
 	windowMinutes int
 	resetIn       time.Duration
 	stalePolicy   bool
+}
+
+// The session selector checks concurrency before the fixed window. Preserve
+// that ordering even for an exclusion cached on the last window reservation.
+// Releasing the slot restores the index and reveals any remaining RPM block.
+func (l *authRequestWindowLimiter) requestBlock(id string, p authRequestLimitPolicy, resetIn time.Duration) authRequestLimitBlock {
+	if p.checkBusyFirst && p.concurrency > 0 && l.traffic != nil && l.traffic.Traffic.Lookup("credential", id).Busy(p.concurrency) {
+		return authRequestLimitBlock{concurrency: p.concurrency, priority: p.priority, resetIn: 24 * time.Hour}
+	}
+	return newAuthRequestLimitBlock(p, resetIn)
 }
 
 func newAuthRequestLimitBlock(policy authRequestLimitPolicy, resetIn time.Duration) authRequestLimitBlock {

@@ -293,13 +293,7 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 						if providerKey == "" {
 							providerKey = "openai-compatibility"
 						}
-						ms = applyAuthModelExclusions(s.cfg, a, providerKey, ms)
-						resolved := applyModelPrefixes(ms, a.Prefix, s.cfg.ForceModelPrefix)
-						if preserveTransientState {
-							s.registerResolvedModelsForAuthPreservingState(a, providerKey, resolved)
-						} else {
-							s.registerResolvedModelsForAuth(a, providerKey, resolved)
-						}
+						s.registerRoutingCatalog(a, providerKey, ms, preserveTransientState)
 					} else {
 						// Ensure stale registrations are cleared when model list becomes empty.
 						GlobalModelRegistry().UnregisterClient(a.ID)
@@ -322,17 +316,35 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 		if key == "" {
 			key = strings.ToLower(strings.TrimSpace(a.Provider))
 		}
-		models = applyAuthModelExclusions(s.cfg, a, key, models)
-		resolved := applyModelPrefixes(models, a.Prefix, s.cfg != nil && s.cfg.ForceModelPrefix)
-		if preserveTransientState {
-			s.registerResolvedModelsForAuthPreservingState(a, key, resolved)
-		} else {
-			s.registerResolvedModelsForAuth(a, key, resolved)
-		}
+		s.registerRoutingCatalog(a, key, models, preserveTransientState)
 		return
 	}
 
 	GlobalModelRegistry().UnregisterClient(a.ID)
+}
+
+// Preserve just the IDs excluded in the last credential-specific step. Earlier
+// provider and channel filters remain authoritative after a priority change.
+func (s *Service) registerRoutingCatalog(a *coreauth.Auth, provider string, models []*ModelInfo, preserve bool) {
+	allowed := applyAuthModelExclusions(s.cfg, a, provider, models)
+	force := s.cfg != nil && s.cfg.ForceModelPrefix
+	visible := applyModelPrefixes(allowed, a.Prefix, force)
+	if len(allowed) == len(models) {
+		s.registerResolvedModelsForAuthWithState(a, provider, visible, preserve)
+		return
+	}
+	// applyAuthModelExclusions preserves pointer order; no per-model index is needed.
+	hidden := make([]*ModelInfo, 0, len(models)-len(allowed))
+	for _, model := range models {
+		if len(allowed) > 0 && allowed[0] == model {
+			allowed = allowed[1:]
+			continue
+		}
+		if model != nil {
+			hidden = append(hidden, model)
+		}
+	}
+	registry.GetGlobalRegistry().RegisterFilteredClient(a.ID, provider, visible, applyModelPrefixes(hidden, a.Prefix, force), preserve)
 }
 
 // refreshModelRegistrationForAuth re-applies the latest model registration for

@@ -25,7 +25,9 @@ func BenchmarkAdmissionConcurrency(b *testing.B) {
 						defer limiter.traffic.Close()
 						now := time.Now()
 						for i := 0; i < size; i++ {
-							id := fmt.Sprint("admission-", i)
+							// The scheduler supplies lexicographically sorted IDs.
+							// Preserve that order across decimal digit boundaries.
+							id := fmt.Sprintf("admission-%06d", i)
 							entry := &scheduledAuth{auth: &Auth{ID: id}}
 							view.flat = append(view.flat, entry)
 							entity, _ := limiter.traffic.Traffic.Acquire("credential", id, 1)

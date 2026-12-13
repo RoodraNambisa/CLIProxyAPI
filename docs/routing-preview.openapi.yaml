@@ -1,0 +1,903 @@
+openapi: 3.1.0
+info:
+  title: CLIProxyAPI management routing
+  version: 1.0.0
+  description: |
+    Prepend any configured management access prefix to /v0/management.
+    Use the management key and pin X-CPA-SERVER-ID from an authenticated response.
+    Check for routing-board-supported equal to true in GET /config before using
+    the board POST or PATCH. The existing GET diagnostics has its own response.
+    Only PATCH writes. Require an explicit decision on the current comparison
+    before submitting changes. Keep credentials and server responses out of logs.
+servers:
+  - url: /v0/management
+security:
+  - managementBearer: []
+  - managementKey: []
+paths:
+  /routing/diagnostics:
+    parameters:
+      - $ref: '#/components/parameters/ExpectedServer'
+    get:
+      operationId: getRoutingDiagnostics
+      summary: Read availability and capacity for one provider and model
+      description: |
+        Both query values must be nonempty after trimming. A missing provider
+        or model in the registry can produce an empty priorities array.
+        Execution and selection counters are cumulative beyond this query.
+      parameters:
+        - name: provider
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, pattern: '\S' }
+          example: codex
+        - name: model
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, pattern: '\S' }
+          example: example-mini
+      responses:
+        '200':
+          description: Scheduler diagnostics for the selected provider and model
+          headers:
+            X-CPA-SERVER-ID: { $ref: '#/components/headers/ServerID' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Diagnostics' }
+        '400': { $ref: '#/components/responses/BadQuery' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/WrongServer' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/OtherError' }
+    post:
+      operationId: previewRouting
+      summary: Preview a new request, read a cached page or compare a draft
+      description: |
+        Read-only. No upstream execution, slot reservation or selector cursor advance.
+        Use {} for inventory. A fresh scan returns totals and optionally one page.
+        Reuse a nonempty snapshot only for paging. A comparison computes both
+        sides together and never supplies a paging handle. Do not reuse an old
+        after-view. New scans are serialized per handler and live counters can change.
+      requestBody:
+        required: true
+        description: One JSON object up to 131072 bytes. String limits are UTF-8 byte limits.
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PreviewRequest' }
+            examples:
+              inventory:
+                value: {}
+              firstPage:
+                value: { provider: codex, model: example-mini, priority: 3, page: 1, page_size: 25 }
+              nextPage:
+                value: { snapshot: SAMPLEPAGEHANDLE, priority: 3, page: 2, page_size: 25, state: candidate }
+              boundRequest:
+                value:
+                  provider: codex
+                  model: example-mini
+                  key_id: '00112233445566778899aabbccddeeff'
+                  binding: SAMPLEHANDLE.session.1
+                  websocket: true
+              draftPage:
+                value:
+                  priority: 6
+                  draft:
+                    - { auth_index: '0123456789abcdef', revision: '11111111111111111111111111111111', priority: 6 }
+              compare:
+                value:
+                  provider: codex
+                  model: example-mini
+                  compare: true
+                  draft:
+                    - { auth_index: '0123456789abcdef', revision: '11111111111111111111111111111111', priority: 6 }
+      responses:
+        '200':
+          description: |
+            Complete preview, comparison with before, or a cached page only.
+            The configuration validator is in config_etag on full views.
+          headers:
+            X-CPA-SERVER-ID: { $ref: '#/components/headers/ServerID' }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/Preview'
+                  - $ref: '#/components/schemas/Comparison'
+                  - $ref: '#/components/schemas/SnapshotPage'
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/PreviewConflict' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/OtherError' }
+  /routing/session-bindings:
+    get:
+      operationId: getRoutingSessionBindings
+      summary: List current binding handles for preview
+      description: |
+        Only kind session can supply binding. Use the returned provider and model.
+        Omit provider for mixed bindings. Reading a binding does not extend its TTL.
+        Pages are live and may change between calls.
+      parameters:
+        - $ref: '#/components/parameters/ExpectedServer'
+        - name: auth_index
+          in: query
+          description: Optional exact credential index. Omit to list all bindings.
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000000, default: 1 }
+        - name: page_size
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        '200':
+          description: Direct session bindings and history matches
+          headers:
+            X-CPA-SERVER-ID: { $ref: '#/components/headers/ServerID' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BindingPage' }
+        '400': { $ref: '#/components/responses/BadQuery' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/WrongServer' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/OtherError' }
+  /routing/credentials:
+    patch:
+      operationId: changeRoutingCredentials
+      summary: Apply one reviewed batch of channel or file changes
+      description: |
+        All targets are checked before writes. Split mixed drafts by kind.
+        Save api first, then pass the new config_etag as If-Match for file.
+        The two requests commit separately. A file batch writes in order.
+        Refresh without snapshot after writing, on interruption or on conflict.
+        Never replay an uncertain write or advance a stale draft to a new version automatically.
+      parameters:
+        - $ref: '#/components/parameters/ExpectedServer'
+        - name: If-Match
+          in: header
+          required: false
+          description: |
+            Send the quoted config_etag from the confirmed comparison for either kind.
+            Protects the entire configuration file in addition to each row revision.
+            The server also accepts a list of tags or * for an existing file.
+            Weak validators cannot match. Stop automated writes if a strong tag is unavailable.
+          schema: { type: string }
+          example: '"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"'
+      requestBody:
+        required: true
+        description: One JSON object up to 131072 bytes. Use values returned by the selected instance.
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Batch' }
+            examples:
+              file:
+                value:
+                  kind: file
+                  changes:
+                    - { auth_index: '0123456789abcdef', revision: '11111111111111111111111111111111', priority: 6 }
+              api:
+                value:
+                  kind: api
+                  changes:
+                    - { auth_index: 'abcdef0123456789', revision: '22222222222222222222222222222222', priority: 0, weight: 2 }
+      responses:
+        '200':
+          description: One configuration save for api or all items succeeded for file
+          headers:
+            X-CPA-SERVER-ID: { $ref: '#/components/headers/ServerID' }
+            ETag: { $ref: '#/components/headers/ConfigETag' }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ChannelSave'
+                  - $ref: '#/components/schemas/FileSave'
+              examples:
+                api:
+                  value: { status: ok, applied: true, config_etag: '"abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"' }
+                file:
+                  value:
+                    items:
+                      - { auth_index: '0123456789abcdef', status: 200 }
+        '207':
+          description: At least one file write failed. Correlate every item by auth_index and retain only unconfirmed changes.
+          headers:
+            X-CPA-SERVER-ID: { $ref: '#/components/headers/ServerID' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FileMultiStatus' }
+              example:
+                items:
+                  - { auth_index: '0123456789abcdef', status: 200 }
+                  - { auth_index: 'fedcba9876543210', status: 409, code: routing_changed }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '408': { $ref: '#/components/responses/Canceled' }
+        '409': { $ref: '#/components/responses/WriteConflict' }
+        '412':
+          description: precondition_failed. Read the current configuration and compare again.
+          headers:
+            ETag: { $ref: '#/components/headers/ConfigETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '500': { $ref: '#/components/responses/SaveFailed' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/OtherError' }
+components:
+  securitySchemes:
+    managementBearer:
+      type: http
+      scheme: bearer
+    managementKey:
+      type: apiKey
+      in: header
+      name: X-Management-Key
+  parameters:
+    ExpectedServer:
+      name: X-CPA-Expected-Server-ID
+      in: header
+      required: false
+      description: |
+        Pin the authenticated instance for the login session. Send one ID.
+        Empty, repeated or mismatched values fail before the route handler.
+        On server_id_mismatch stop and verify the target before reconnecting.
+      schema: { type: string, format: uuid }
+      example: 11111111-2222-4333-8444-555555555555
+  headers:
+    ServerID:
+      description: Authenticated server identity. GET /server/server-id also reports persistence.
+      schema: { type: string, format: uuid }
+    ConfigETag:
+      description: Strong configuration version when available on api saves or configuration conflicts.
+      schema: { $ref: '#/components/schemas/ConfigTag' }
+  responses:
+    BadQuery:
+      description: Missing provider or model, or invalid binding pagination
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    InvalidRequest:
+      description: |
+        routing_invalid_request for decode errors, unknown properties or a body over 128 KiB.
+        routing_invalid_query for invalid query combinations. Refresh keys for routing_unknown_key.
+        Correct the batch for routing_invalid_changes or routing_unsupported_change.
+        Configuration validation can return invalid_config or only error.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Missing or invalid management key
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Management access denied
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Canceled:
+      description: The configuration write was canceled while acquiring the lock
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    WrongServer:
+      description: Check error for server_id_mismatch. Stop and verify the instance before reconnecting.
+      headers:
+        X-CPA-SERVER-ID: { $ref: '#/components/headers/ServerID' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/InstanceError' }
+          example: { error: server_id_mismatch, message: Server instance changed. Reconnect before retrying. }
+    PreviewConflict:
+      description: |
+        Stop on server_id_mismatch. For routing_snapshot_expired repeat the full
+        preview with the original conditions. For routing_binding_changed reselect
+        or omit the binding. For routing_changed refresh and verify the affected rows.
+      headers:
+        X-CPA-SERVER-ID: { $ref: '#/components/headers/ServerID' }
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/InstanceError'
+              - allOf:
+                  - $ref: '#/components/schemas/Error'
+                  - required: [code, message, retryable]
+                    properties:
+                      code: { enum: [routing_snapshot_expired, routing_binding_changed, routing_changed] }
+          example: { code: routing_snapshot_expired, error: Refresh the routing overview to continue., message: Refresh the routing overview to continue., retryable: true }
+    WriteConflict:
+      description: |
+        Stop on server_id_mismatch. Remove routing_read_only targets.
+        For routing_changed or config_changed reread the affected state and review the draft.
+      headers:
+        X-CPA-SERVER-ID: { $ref: '#/components/headers/ServerID' }
+        ETag: { $ref: '#/components/headers/ConfigETag' }
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/InstanceError'
+              - allOf:
+                  - $ref: '#/components/schemas/Error'
+                  - required: [code, message, retryable]
+                    properties:
+                      code: { enum: [routing_read_only, routing_changed, config_changed] }
+    TooLarge:
+      description: An outer request size limit rejected the body
+    SaveFailed:
+      description: |
+        Possible codes include routing_config, read_failed, invalid_rendered_config,
+        write_failed, runtime_update_failed and rollback_failed. Confirm the disk
+        and runtime state before taking further action.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unavailable:
+      description: |
+        The manager is unavailable, configuration is busy, or startup is incomplete.
+        Codes can include routing_unavailable, config_busy, service_initializing
+        and service_startup_failed. Back off reads during initialization.
+      headers:
+        Retry-After:
+          description: Delay in seconds if returned by startup handling
+          schema: { type: integer, minimum: 0 }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Check the management prefix, feature availability and instance role. The response may have an empty body.
+    OtherError:
+      description: The configured management path, instance role or an intermediary may return other errors.
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string, description: Legacy text or a machine-readable identifier such as server_id_mismatch }
+        code: { type: string, description: Prefer this identifier when present }
+        message: { type: string }
+        retryable: { type: boolean, description: A recovery hint. Check the outcome before resubmitting a write. }
+        startup_phase: { type: string }
+    InstanceError:
+      type: object
+      required: [error, message]
+      properties:
+        error: { type: string, const: server_id_mismatch }
+        message: { type: string }
+    ConfigTag:
+      type: string
+      pattern: '^"[a-f0-9]{64}"$'
+      description: Quoted SHA-256 of the complete configuration file including comments and later YAML documents
+    Count:
+      type: integer
+      minimum: 0
+    TimeOrNull:
+      type: [string, 'null']
+      format: date-time
+    Strategy:
+      type: string
+      enum: [round-robin, fill-first, random, weighted-round-robin, custom]
+    Tier:
+      type: string
+      enum: ['', allow-client, force-standard, force-fast, default-fast]
+      description: Policy for applicable channels. The empty string defers to payload handling.
+    Reason:
+      type: string
+      enum: [pool, image, excluded, allowlist, channel_models, model, format, rpm, concurrency, cooldown, disabled, quota, unavailable, state, weight_zero, provider_scope, priority_scope, refreshing]
+      description: |
+        Primary row exclusion. rpm includes exhaustion of a configured request
+        window or the legacy fill-first minute limit. state covers current model
+        availability. Scope reasons reflect the selected client key.
+    Change:
+      type: object
+      additionalProperties: false
+      required: [auth_index, revision]
+      properties:
+        auth_index:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: Opaque credential index from a page row, up to 256 bytes
+        revision:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Copy the unmodified row revision, up to 128 bytes. Rows without it are read-only.
+        priority: { type: integer, minimum: -2147483648, maximum: 2147483647 }
+        weight:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+          description: Only if weight_editable is true. Zero excludes this row under weighted-round-robin.
+      anyOf:
+        - required: [priority]
+        - required: [weight]
+    Changes:
+      type: array
+      maxItems: 200
+      uniqueItems: true
+      description: One change per distinct auth_index. Omit unchanged fields. Explicit zero is a change.
+      items: { $ref: '#/components/schemas/Change' }
+    PreviewRequest:
+      type: object
+      additionalProperties: false
+      description: |
+        Omit unused inputs. Page selectors apply only with priority and do not
+        change the overview. Limits on text are in UTF-8 bytes. Send integer
+        fields as JSON integers. All draft entries are checked, including rows
+        hidden by a provider filter.
+      properties:
+        provider:
+          type: string
+          maxLength: 256
+          pattern: '^[^\r\n\x00]*$'
+          description: Up to 256 bytes. Trimmed and lowercased. Empty selects all providers.
+        model:
+          type: string
+          maxLength: 512
+          pattern: '^[^\r\n\x00]*$'
+          description: Public model ID up to 512 bytes. Empty uses inventory mode unless supplied by a binding.
+        websocket: { type: boolean, default: false, description: Simulate a downstream WebSocket request }
+        key_id:
+          type: string
+          maxLength: 64
+          description: Copy keys[].id from a full view. Never send the client secret.
+        binding:
+          type: string
+          maxLength: 256
+          description: session_id of a current direct binding matching the model and provider scope
+        draft: { $ref: '#/components/schemas/Changes' }
+        compare: { type: boolean, default: false }
+        priority:
+          type: integer
+          description: Include a page for this exact priority. Zero selects layer zero.
+        page:
+          type: integer
+          minimum: 0
+          maximum: 10000000
+          default: 1
+          description: One-based. Zero selects the default.
+        page_size:
+          type: integer
+          minimum: 0
+          maximum: 100
+          default: 25
+          description: Zero selects the default.
+        search:
+          type: string
+          maxLength: 256
+          description: Substring of row name, index or provider. Up to 256 bytes after trimming and lowercasing.
+        state:
+          description: Use available for rows without a reason, blocked for rows with one, or candidate for the selection set.
+          oneOf:
+            - { type: string, enum: ['', available, blocked, candidate] }
+            - $ref: '#/components/schemas/Reason'
+        snapshot:
+          type: string
+          maxLength: 128
+          description: Nonempty handle from a fresh view, valid only on its originating management instance
+      oneOf:
+        - title: New preview with optional page and draft
+          properties:
+            compare: { const: false }
+            snapshot: { const: '' }
+        - title: Read a cached page
+          required: [snapshot, priority]
+          properties:
+            snapshot: { minLength: 1 }
+            compare: { const: false }
+            provider: { const: '' }
+            model: { const: '' }
+            websocket: { const: false }
+            key_id: { const: '' }
+            binding: { const: '' }
+            draft: { maxItems: 0 }
+        - title: Compare a nonempty draft with the current state
+          required: [compare, draft]
+          not: { required: [priority] }
+          properties:
+            compare: { const: true }
+            snapshot: { const: '' }
+            draft: { minItems: 1 }
+    Batch:
+      type: object
+      additionalProperties: false
+      required: [kind, changes]
+      properties:
+        kind:
+          type: string
+          enum: [api, file]
+          description: Must match every selected row. Only managed top-level files can be edited as file.
+        changes:
+          allOf:
+            - $ref: '#/components/schemas/Changes'
+            - { minItems: 1 }
+    Preview:
+      description: Fresh overview with page present exactly when priority was specified
+      allOf:
+        - $ref: '#/components/schemas/Summary'
+        - type: object
+          not: { required: [before] }
+          properties:
+            page: { $ref: '#/components/schemas/CredentialPage' }
+    Comparison:
+      description: |
+        The top level is the new result. Verify both as_of and config_etag
+        match before using the result for a write. The client, binding and
+        observation inputs are shared. The candidate sets may differ.
+      allOf:
+        - $ref: '#/components/schemas/Summary'
+        - type: object
+          required: [before]
+          not: { required: [page] }
+          properties:
+            snapshot: { const: '' }
+            before:
+              allOf:
+                - $ref: '#/components/schemas/Summary'
+                - type: object
+                  not:
+                    anyOf:
+                      - required: [page]
+                      - required: [before]
+                  properties:
+                    snapshot: { const: '' }
+                    keys: { maxItems: 0 }
+                    providers: { maxItems: 0 }
+                    models: { maxItems: 0 }
+    SnapshotPage:
+      type: object
+      required: [snapshot, page]
+      additionalProperties: false
+      description: The original overview and its version remain with the client. Paging does not refresh the snapshot.
+      properties:
+        snapshot: { type: string, minLength: 1, maxLength: 128 }
+        page: { $ref: '#/components/schemas/CredentialPage' }
+    Summary:
+      type: object
+      required: [snapshot, as_of, model, models, providers, keys, client_tier, strategy, affinity, strict, across_priorities, websocket_preferred, first_priority, candidates, total, available, priorities]
+      properties:
+        snapshot:
+          type: string
+          maxLength: 128
+          description: |
+            Empty for comparisons or when caching is unavailable. Up to 90 seconds,
+            four entries and 160000 total rows per handler. Eviction can occur sooner.
+        config_etag: { $ref: '#/components/schemas/ConfigTag' }
+        as_of: { type: string, format: date-time, description: UTC reference time for the preview. Live counters may change during the scan. }
+        model: { type: string, description: Effective model after normalization and any binding default }
+        models:
+          type: array
+          maxItems: 512
+          items: { type: string }
+          description: Sorted suggestions from the registry. Includes temporarily unavailable models.
+        providers: { type: array, items: { type: string } }
+        keys:
+          type: array
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: { type: string, description: Opaque reference for key_id }
+              name: { type: string }
+        key: { $ref: '#/components/schemas/KeySnapshot' }
+        key_queue: { type: boolean, description: Present when queueing is enabled for the selected client key }
+        key_block:
+          type: string
+          enum: [key_rpm, key_concurrency, key_queue]
+          description: Client minute limit, concurrency saturation or earlier queued requests can block all candidates.
+        strategy: { $ref: '#/components/schemas/Strategy' }
+        client_tier: { type: boolean, description: Global Codex client service tier setting }
+        affinity: { type: boolean, description: Session affinity selector is active }
+        strict: { type: boolean, description: Affinity failover is disabled }
+        across_priorities: { type: boolean, description: Configured cross-priority affinity preference }
+        bound_index: { type: string, description: Credential index resolved from binding }
+        binding_state:
+          type: string
+          enum: [bound, strict_blocked, higher_priority, spillover, wait_then_spillover, failover, fill_rpm]
+          description: Selection effect of the binding. May be absent when client admission blocks selection.
+        websocket_preferred: { type: boolean, description: WebSocket preference applies to the candidate set }
+        first_priority:
+          type: [integer, 'null']
+          description: First candidate layer after selection constraints, or null when no candidate remains
+        candidates: { $ref: '#/components/schemas/Count' }
+        total: { $ref: '#/components/schemas/Count' }
+        available: { $ref: '#/components/schemas/Count' }
+        priorities:
+          type: array
+          items: { $ref: '#/components/schemas/Layer' }
+          description: Descending priority. Configured override layers can be empty.
+    Layer:
+      type: object
+      required:
+        - priority
+        - strategy
+        - strategy_source
+        - override
+        - service_tier
+        - tier_source
+        - tier_applicable
+        - sessions
+        - concurrency_slots
+        - unlimited_concurrency
+        - requests_remaining
+        - unlimited_requests
+        - rpm_60s
+        - max_retry_credentials
+        - request_limit
+        - window_minutes
+        - concurrency_limit
+        - spillover
+        - queue
+        - queued
+        - active
+        - total
+        - available
+        - candidates
+        - reasons
+      properties:
+        priority: { type: integer }
+        strategy: { $ref: '#/components/schemas/Strategy' }
+        strategy_source: { type: string, enum: [global, priority] }
+        override: { type: boolean, description: A priority override exists for any setting on this layer }
+        service_tier: { $ref: '#/components/schemas/Tier' }
+        tier_source: { type: string, enum: [global, priority, payload] }
+        tier_applicable: { type: integer, minimum: 0, description: Rows covered by tier resolution including blocked rows }
+        tier_counts:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/Count' }
+          description: Available applicable rows grouped by effective policy, payload or pool
+        tier_exceptions: { type: integer, minimum: 0, description: Available rows resolved by a more specific source or a mixed pool }
+        sessions: { type: integer, minimum: 0, description: Direct session bindings summed over rows }
+        concurrency_slots: { type: integer, minimum: 0, description: Sum of finite concurrency limits across all rows }
+        unlimited_concurrency: { $ref: '#/components/schemas/Count' }
+        requests_remaining: { type: integer, minimum: 0, description: Sum of remaining finite request allowances across all rows }
+        unlimited_requests: { $ref: '#/components/schemas/Count' }
+        rpm_60s: { type: integer, minimum: 0, description: Credential starts in the rolling 60-second window }
+        max_retry_credentials: { type: integer }
+        request_limit: { type: integer, minimum: 0, description: Default general request limit per credential. Zero disables this limit. }
+        window_minutes: { type: integer, minimum: 1 }
+        concurrency_limit: { type: integer, minimum: 0, description: Default per-credential concurrency limit. Zero is unlimited. }
+        limit_overrides:
+          type: integer
+          minimum: 1
+          description: |
+            Rows with a different effective concurrency, request limit or active
+            window from the layer default including the fill_rpm fallback. Omitted at zero.
+        fill_range: { type: integer, minimum: 1, description: Fill-first group size }
+        fill_rpm: { type: integer, minimum: 1, description: Legacy one-minute limit when the general limit is disabled }
+        spillover: { type: boolean }
+        queue:
+          type: object
+          required: [enabled, max-waiting, wait-timeout-seconds]
+          properties:
+            enabled: { type: boolean }
+            max-waiting: { $ref: '#/components/schemas/Count' }
+            wait-timeout-seconds: { $ref: '#/components/schemas/Count' }
+        queued: { type: integer, minimum: 0, description: Observed waiting count for the priority queue }
+        active: { $ref: '#/components/schemas/Count' }
+        total: { $ref: '#/components/schemas/Count' }
+        available: { type: integer, minimum: 0, description: Rows with no row-level exclusion }
+        candidates: { type: integer, minimum: 0, description: Available rows retained for selection after all preview conditions }
+        reasons:
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/Count' }
+          description: Counts by primary row reason
+        earliest_retry_ms: { type: integer, format: int64, description: Earliest known future retry time in Unix milliseconds }
+    CredentialPage:
+      type: object
+      required: [priority, page, page_size, total, items]
+      properties:
+        priority: { type: integer }
+        page: { type: integer, minimum: 1, maximum: 10000000 }
+        page_size: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer, minimum: 0, description: Matching rows at this priority before pagination }
+        items:
+          type: array
+          maxItems: 100
+          items: { $ref: '#/components/schemas/Credential' }
+    Credential:
+      type: object
+      required: [auth_index, name, provider, kind, priority, weight, weight_editable, websocket, candidate, active, rpm_60s, sessions, concurrency_limit, concurrency_source, request_limit, request_source, window_used, window_minutes]
+      properties:
+        auth_index: { type: string, description: Use the index and revision together. Display names can repeat. }
+        name: { type: string }
+        provider: { type: string }
+        kind: { type: string, enum: [api, file] }
+        revision: { type: string, description: Opaque revision of the original row even when a draft is applied. Omitted on read-only or ambiguous rows. }
+        priority: { type: integer }
+        weight: { type: integer, minimum: 0 }
+        weight_editable: { type: boolean }
+        fill_position: { type: integer, minimum: 1 }
+        websocket: { type: boolean, description: Credential supports WebSocket selection }
+        candidate: { type: boolean }
+        reason: { $ref: '#/components/schemas/Reason' }
+        exclusion_rule: { type: integer, minimum: 1, description: One-based rule index when known }
+        retry_at_ms: { type: integer, format: int64, description: Unix milliseconds }
+        active: { $ref: '#/components/schemas/Count' }
+        rpm_60s: { $ref: '#/components/schemas/Count' }
+        sessions: { $ref: '#/components/schemas/Count' }
+        concurrency_limit: { $ref: '#/components/schemas/Count' }
+        concurrency_source: { type: string, enum: [global, priority, subscription, credential] }
+        request_limit: { $ref: '#/components/schemas/Count' }
+        request_source: { type: string, enum: [global, priority, subscription, credential, fill_first] }
+        window_used: { $ref: '#/components/schemas/Count' }
+        window_minutes: { type: integer, minimum: 1 }
+        pool_size: { type: integer, minimum: 1, description: Number of upstream models in a compatibility alias pool }
+        pool_ready: { type: integer, minimum: 1, description: Available pool members. Omitted at zero. }
+        service_tier: { $ref: '#/components/schemas/Tier' }
+        tier_source: { type: string, enum: [global, priority, payload, model, credential, channel-model, channel, pool] }
+    KeySnapshot:
+      type: object
+      description: Client admission counters when a matching runtime snapshot exists
+      required: [id, active, concurrency_limit, rpm_60s, current_minute, completed_rpm_60s, queued, waiting_credentials, rpm_limit, window_used, window_minutes, as_of]
+      properties:
+        id: { type: string }
+        active: { $ref: '#/components/schemas/Count' }
+        concurrency_limit: { $ref: '#/components/schemas/Count' }
+        concurrency_source: { type: string }
+        queue_scope: { type: string }
+        rpm_60s: { $ref: '#/components/schemas/Count' }
+        current_minute: { $ref: '#/components/schemas/Count' }
+        completed_rpm_60s: { $ref: '#/components/schemas/Count' }
+        queued: { $ref: '#/components/schemas/Count' }
+        waiting_credentials: { $ref: '#/components/schemas/Count' }
+        rpm_limit: { $ref: '#/components/schemas/Count' }
+        window_used: { type: integer, minimum: 0, description: Usage in the current client minute }
+        window_minutes: { type: integer, const: 1 }
+        source: { type: string }
+        as_of: { type: string, format: date-time }
+    BindingPage:
+      type: object
+      required: [enabled, items, total, page, page_size]
+      properties:
+        enabled: { type: boolean }
+        page: { type: integer, minimum: 1, maximum: 1000000 }
+        page_size: { type: integer, minimum: 1, maximum: 200 }
+        total: { $ref: '#/components/schemas/Count' }
+        items:
+          type: array
+          maxItems: 200
+          items:
+            type: object
+            required: [session_id, auth_index, provider, model, kind, expires_at]
+            properties:
+              session_id: { type: string, description: Opaque selector-local management handle }
+              auth_index: { type: string }
+              provider: { type: string, description: Can be mixed or empty for history }
+              model: { type: string, description: May be empty }
+              kind: { type: string, enum: [session, history] }
+              expires_at: { type: string, format: date-time }
+    ChannelSave:
+      type: object
+      required: [status, applied]
+      properties:
+        status: { type: string, const: ok }
+        applied: { type: boolean, description: Runtime application result }
+        config_etag: { $ref: '#/components/schemas/ConfigTag' }
+        restart_required: { type: boolean }
+        restart_fields:
+          type: [array, 'null']
+          items: { type: string }
+    FileSuccess:
+      type: object
+      required: [auth_index, status]
+      properties:
+        auth_index: { type: string }
+        status: { type: integer, const: 200 }
+    FileFailure:
+      type: object
+      required: [auth_index, status, code]
+      properties:
+        auth_index: { type: string }
+        status: { type: integer }
+        code: { type: string }
+      oneOf:
+        - properties:
+            status: { enum: [404, 409] }
+            code: { const: routing_changed }
+        - properties:
+            status: { enum: [400, 408, 410, 500] }
+            code: { const: routing_write_failed }
+    FileSave:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 200
+          items: { $ref: '#/components/schemas/FileSuccess' }
+    FileMultiStatus:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 200
+          contains: { $ref: '#/components/schemas/FileFailure' }
+          items:
+            oneOf:
+              - $ref: '#/components/schemas/FileSuccess'
+              - $ref: '#/components/schemas/FileFailure'
+    Diagnostics:
+      type: object
+      required: [routing, request_execution_metrics, selection_metrics]
+      properties:
+        routing:
+          type: object
+          required: [provider, model, priorities]
+          properties:
+            provider: { type: string }
+            model: { type: string }
+            priorities:
+              type: array
+              items: { $ref: '#/components/schemas/DiagnosticLayer' }
+        request_execution_metrics:
+          type: object
+          required: [preflight_rejected, auth_slot_reserved, auth_slot_released, upstream_committed, auth_request_limited, selected_but_not_committed]
+          properties:
+            preflight_rejected: { $ref: '#/components/schemas/Count' }
+            auth_slot_reserved: { $ref: '#/components/schemas/Count' }
+            auth_slot_released: { $ref: '#/components/schemas/Count' }
+            upstream_committed: { $ref: '#/components/schemas/Count' }
+            auth_request_limited: { $ref: '#/components/schemas/Count' }
+            selected_but_not_committed: { $ref: '#/components/schemas/Count' }
+        selection_metrics:
+          type: object
+          description: Process-wide cumulative costs. Candidate check time includes reservation time.
+          required: [scheduler_lock_wait_nanos, provider_lock_wait_nanos, candidate_check_nanos, reservation_nanos, clone_nanos, fast_paths, compatibility_paths, candidate_checks, reservations, clones, request_limit_exclusions, request_limit_index_rebuilds]
+          properties:
+            scheduler_lock_wait_nanos: { $ref: '#/components/schemas/Count' }
+            provider_lock_wait_nanos: { $ref: '#/components/schemas/Count' }
+            candidate_check_nanos: { $ref: '#/components/schemas/Count' }
+            reservation_nanos: { $ref: '#/components/schemas/Count' }
+            clone_nanos: { $ref: '#/components/schemas/Count' }
+            fast_paths: { $ref: '#/components/schemas/Count' }
+            compatibility_paths: { $ref: '#/components/schemas/Count' }
+            candidate_checks: { $ref: '#/components/schemas/Count' }
+            reservations: { $ref: '#/components/schemas/Count' }
+            clones: { $ref: '#/components/schemas/Count' }
+            request_limit_exclusions: { $ref: '#/components/schemas/Count' }
+            request_limit_index_rebuilds: { $ref: '#/components/schemas/Count' }
+    DiagnosticLayer:
+      type: object
+      required: [priority, total, quota_exhausted, cooldown, unavailable, ready_before_request_limit, request_limited, eligible_now, earliest_request_limit_reset_at, request_capacity]
+      properties:
+        priority: { type: integer }
+        total: { $ref: '#/components/schemas/Count' }
+        quota_exhausted: { $ref: '#/components/schemas/Count' }
+        cooldown: { $ref: '#/components/schemas/Count' }
+        unavailable: { $ref: '#/components/schemas/Count' }
+        ready_before_request_limit: { $ref: '#/components/schemas/Count' }
+        request_limited: { $ref: '#/components/schemas/Count' }
+        concurrency_limited: { type: integer, minimum: 1, description: Blocked by concurrency only. Omitted at zero. }
+        request_and_concurrency_limited: { type: integer, minimum: 1, description: Already included in request_limited. Omitted at zero. }
+        eligible_now: { $ref: '#/components/schemas/Count' }
+        earliest_request_limit_reset_at: { $ref: '#/components/schemas/TimeOrNull' }
+        request_capacity:
+          type: object
+          description: Fixed-window capacity of ready rows. Finite totals are null if no row has a general request limit.
+          required: [mode, limited_credentials, unlimited_credentials, configured_slots, remaining_slots, configured_rpm, earliest_consumed_reset_at]
+          properties:
+            mode: { type: string, enum: [none, unlimited, limited, mixed] }
+            limited_credentials: { $ref: '#/components/schemas/Count' }
+            unlimited_credentials: { $ref: '#/components/schemas/Count' }
+            configured_slots: { type: [integer, 'null'], minimum: 0 }
+            remaining_slots: { type: [integer, 'null'], minimum: 0 }
+            configured_rpm: { type: [number, 'null'], minimum: 0, description: Sum of finite window limits divided by their respective window lengths in minutes }
+            earliest_consumed_reset_at: { $ref: '#/components/schemas/TimeOrNull' }
