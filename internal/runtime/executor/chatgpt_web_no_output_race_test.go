@@ -148,3 +148,40 @@ func testChatGPTWebImageEmptyTerminalWaitsForTaskEvidence(t *testing.T, stream b
 		t.Fatalf("lost task output: %v", acc.FileIDs)
 	}
 }
+
+func TestChatGPTWebCancelWhileCheckingEmptyConversation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var snapshots atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/backend-api/tasks":
+			// Keep the task inconclusive until several terminal conversation
+			// snapshots have arrived. The caller can still cancel at this point.
+			if snapshots.Load() >= 2 {
+				cancel()
+			}
+			http.NotFound(w, r)
+		case "/backend-api/conversation/cancel-empty":
+			snapshots.Add(1)
+			_, _ = io.WriteString(w, `{"mapping":{"done":{"message":{"author":{"role":"tool"},"status":"finished_successfully","metadata":{"async_task_type":"image_gen","is_complete":true},"content":{"parts":[]}}}}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	e := NewChatGPTWebExecutor(nil, nil)
+	e.runtimeBaseURL = server.URL
+	disableChatGPTWebImagePollWaits(e)
+	e.imagePollInterval = 5 * time.Millisecond
+	e.imageMaxPolls = 20
+	client, credential, err := e.newRuntimeClient(chatGPTWebRuntimeAuth())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.CloseIdleConnections()
+	err = e.pollChatGPTWebImageConversation(ctx, client, credential, &helps.ChatGPTWebImageAccumulator{ConversationID: "cancel-empty"}, nil, false)
+	if !errors.Is(err, context.Canceled) || snapshots.Load() < 2 {
+		t.Fatalf("lost cancellation, snapshots=%d, err=%v", snapshots.Load(), err)
+	}
+}

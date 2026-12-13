@@ -3170,6 +3170,9 @@ func (e *ChatGPTWebExecutor) watchChatGPTWebImageTasks(ctx context.Context, clie
 	}
 
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		now := time.Now()
 		if !taskFallbackAt.IsZero() && !now.Before(taskFallbackAt) {
 			if streamSettleAt := streamProgressSettleAt(); !streamSettleAt.IsZero() && now.Before(streamSettleAt) {
@@ -3279,6 +3282,10 @@ func (e *ChatGPTWebExecutor) watchChatGPTWebImageTasks(ctx context.Context, clie
 		}
 		if timerFired {
 			continue
+		}
+		// A poll result or timer can win the select simultaneously with cancellation.
+		if ctx.Err() != nil {
+			return
 		}
 		if taskReady && conversationPoll != nil {
 			select {
@@ -3565,6 +3572,9 @@ func (e *ChatGPTWebExecutor) pollChatGPTWebImageConversation(ctx context.Context
 	}
 
 	for {
+		if errCtx := ctx.Err(); errCtx != nil {
+			return errCtx
+		}
 		now := time.Now()
 		if !taskFallbackAt.IsZero() && !now.Before(taskFallbackAt) {
 			canRefreshConversation := !taskFallbackConversationRefreshed && conversationEnabled && conversationPoll == nil && conversationPolls < maxPolls
@@ -3663,6 +3673,10 @@ func (e *ChatGPTWebExecutor) pollChatGPTWebImageConversation(ctx context.Context
 		}
 		if timer != nil {
 			timer.Stop()
+		}
+		// A poll result or timer can win the select simultaneously with cancellation.
+		if errCtx := ctx.Err(); errCtx != nil {
+			return errCtx
 		}
 		if taskReady && conversationPoll != nil {
 			select {
@@ -3870,6 +3884,11 @@ func (e *ChatGPTWebExecutor) pollChatGPTWebImageConversation(ctx context.Context
 		// Do not cancel an in-flight task lookup on the strength of one snapshot.
 		if conversationTerminal && emptyTerminalSnapshots >= 2 && chatGPTWebImageOutputCount(accumulator) == 0 &&
 			(taskPoll == nil && (!tasksEnabled || (taskStateKnown && !taskState.HasPending()))) {
+			// Cancellation can also disable the task source while processing an
+			// error. It must not count as evidence of a successful empty turn.
+			if errCtx := ctx.Err(); errCtx != nil {
+				return errCtx
+			}
 			if lastTaskFailure != "" {
 				return chatGPTWebImageFailureError(lastTaskFailure)
 			}
