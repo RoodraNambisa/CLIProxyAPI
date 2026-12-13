@@ -209,3 +209,27 @@ func TestChannelPatchConnectionPoolsFollowKeyIdentity(t *testing.T) {
 		t.Fatal("explicit empty object must not restore the old pool")
 	}
 }
+
+func TestOpenAIKeySummaryIdentifiesParentDisablement(t *testing.T) {
+	for _, parentDisabled := range []bool{false, true} {
+		cfg := &config.Config{OpenAICompatibility: []config.OpenAICompatibility{{
+			Name: "demo", BaseURL: "https://example.invalid", Disabled: parentDisabled,
+			APIKeyEntries: []config.OpenAICompatibilityAPIKey{{APIKey: "example-one"}, {APIKey: "example-two", Disabled: true}},
+		}}}
+		if _, err := synthesizer.PrepareManagedCredentials(cfg); err != nil {
+			t.Fatal(err)
+		}
+		auths, err := synthesizer.NewConfigSynthesizer().Synthesize(&synthesizer.SynthesisContext{Config: cfg, Now: time.Now(), IDGenerator: synthesizer.NewStableIDGenerator()})
+		if err != nil || len(auths) != 2 {
+			t.Fatalf("expected two child credentials, got %d, %v", len(auths), err)
+		}
+		for i, a := range auths {
+			entry := gin.H{}
+			applyProviderCredentialSummary(entry, a)
+			ref := entry["config_ref"].(gin.H)
+			if ref["parent_disabled"] != parentDisabled || a.Disabled != (parentDisabled || i == 1) {
+				t.Fatalf("parent disabled %v, child %d reported parent=%v, effective=%v", parentDisabled, i, ref["parent_disabled"], a.Disabled)
+			}
+		}
+	}
+}

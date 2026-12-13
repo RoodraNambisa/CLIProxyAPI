@@ -21,7 +21,11 @@ func applyProviderCredentialSummary(entry gin.H, a *coreauth.Auth) {
 	entry["runtime_only"] = false
 	entry["base_url"] = a.Attributes["base_url"]
 	entry["auth_mode"] = "api-key"
-	entry["config_ref"] = gin.H{"id": a.Attributes["config_id"], "kind": a.Attributes["config_kind"], "parent_id": a.Attributes["config_parent_id"], "parent_name": a.Attributes["config_parent_name"], "revision": a.Attributes["config_revision"]}
+	ref := gin.H{"id": a.Attributes["config_id"], "kind": a.Attributes["config_kind"], "parent_id": a.Attributes["config_parent_id"], "parent_name": a.Attributes["config_parent_name"], "revision": a.Attributes["config_revision"]}
+	if disabled, err := strconv.ParseBool(a.Attributes["config_parent_disabled"]); err == nil {
+		ref["parent_disabled"] = disabled
+	}
+	entry["config_ref"] = ref
 	count, _ := strconv.Atoi(a.Attributes["config_models_count"])
 	if registered, ok := registry.GetGlobalRegistry().ClientModelCount(a.ID); ok {
 		count = registered
