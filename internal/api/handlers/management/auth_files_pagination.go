@@ -627,7 +627,7 @@ func authFileRecordForAuth(auth *coreauth.Auth, name string, runtimeOnly bool) *
 		priority = 0
 	}
 	note := authFileNote(auth)
-	searchValues := []string{auth.Label, auth.Attributes["base_url"], auth.Attributes["config_parent_name"], name, provider, plan, string(auth.Status), note, statusMessage, authEmail(auth)}
+	searchValues := []string{auth.Index, auth.Label, auth.Attributes["base_url"], auth.Attributes["config_parent_name"], name, provider, plan, string(auth.Status), note, statusMessage, authEmail(auth)}
 	if auth.LastError != nil {
 		searchValues = append(searchValues, auth.LastError.Code, auth.LastError.Message)
 	}

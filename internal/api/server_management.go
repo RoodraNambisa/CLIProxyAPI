@@ -172,6 +172,8 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/system/metrics", s.mgmt.GetSystemMetrics)
 		mgmt.GET("/storage/history", s.mgmt.GetStorageHistory)
 		mgmt.GET("/routing/diagnostics", s.mgmt.GetRoutingDiagnostics)
+		mgmt.POST("/routing/diagnostics", s.mgmt.PreviewRouting)
+		mgmt.PATCH("/routing/credentials", s.mgmt.ChangeRoutingCredentials)
 		mgmt.POST("/routing/service-tier-preview", s.mgmt.PreviewServiceTier)
 		mgmt.GET("/routing/session-bindings", s.mgmt.GetRoutingSessionBindings)
 		mgmt.POST("/routing/session-bindings/unbind", s.mgmt.UnbindRoutingSession)

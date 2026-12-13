@@ -74,6 +74,7 @@ const managementResponseFieldsKey = "management_response_fields"
 type Handler struct {
 	serverIdentityOnce      sync.Once
 	serverIdentity          serverIdentity
+	routingBoard            routingBoardCache
 	sentinelSolver          *sentinelservice.Service
 	sentinelOnly            bool
 	cfg                     *config.Config
@@ -296,6 +297,7 @@ func (h *Handler) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	h.cleanupStopOnce.Do(func() {
+		h.routingBoard.close()
 		h.mu.Lock()
 		cancel := h.cleanupCancel
 		h.cleanupCancel = nil
@@ -424,6 +426,7 @@ func (h *Handler) SetAuthManager(manager *coreauth.Manager) {
 	if h.authManager != manager {
 		h.libraryCleanupTasks = nil
 		h.authManager = manager
+		h.routingBoard.reset()
 	}
 	h.mu.Unlock()
 }
@@ -863,6 +866,9 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 	h.configSnapshot.Store(publishedCandidate)
 	setConfigETag(c, savedTag)
 	response := gin.H{"status": "ok", "applied": result.Applied}
+	if savedTag != "" && strings.HasSuffix(c.FullPath(), "/routing/credentials") {
+		response["config_etag"] = savedTag
+	}
 	if rawFields, exists := c.Get(managementResponseFieldsKey); exists {
 		if fields, ok := rawFields.(gin.H); ok {
 			for key, value := range fields {

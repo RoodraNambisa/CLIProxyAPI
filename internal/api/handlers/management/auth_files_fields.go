@@ -49,6 +49,8 @@ type patchAuthFileFieldsRequest struct {
 }
 
 type authFileFieldValues struct {
+	routingOwner                routingOwner
+	routingRevision             string
 	streamFunctionCallArguments *bool
 	modelAliases                *[]config.OAuthModelAlias
 	regionPolicies              map[string]any
@@ -601,19 +603,27 @@ func validateBatchAuthFileFields(auth *coreauth.Auth, values authFileFieldValues
 }
 
 func (h *Handler) updateAuthFileFields(ctx context.Context, auth *coreauth.Auth, values authFileFieldValues) (*coreauth.Auth, int, string) {
+	owner := h.routingSnapshot()
+	if owner.manager == nil || values.routingOwner.manager != nil && owner != values.routingOwner {
+		return nil, 409, "credential manager changed"
+	}
 	unlockDependency, errDependencyLock := h.chatGPTWebDependencyMu.lock(ctx)
 	if errDependencyLock != nil {
 		return nil, http.StatusRequestTimeout, fmt.Sprintf("failed to lock credential dependencies: %v", errDependencyLock)
 	}
 	defer unlockDependency()
-	lockedCtx, unlockAuth, errLock := h.authManager.LockAuthMutation(ctx, auth)
+	lockedCtx, unlockAuth, errLock := owner.manager.LockAuthMutation(ctx, auth)
 	if errLock != nil {
 		return nil, http.StatusInternalServerError, fmt.Sprintf("failed to lock auth: %v", errLock)
 	}
-	current, exists := h.authManager.GetByID(auth.ID)
+	current, exists := owner.manager.GetByID(auth.ID)
 	if !exists || current == nil {
 		unlockAuth()
 		return nil, http.StatusNotFound, "auth file not found"
+	}
+	if values.routingRevision != "" && (owner.generation != h.routingBoard.generation.Load() || coreauth.RoutingRevision(current) != values.routingRevision || current.Index != auth.Index || current.Attributes["config_id"] != "") {
+		unlockAuth()
+		return nil, http.StatusConflict, "credential routing changed"
 	}
 	if errValidate := validateBatchAuthFileFields(current, values); errValidate != nil {
 		unlockAuth()
@@ -626,7 +636,7 @@ func (h *Handler) updateAuthFileFields(ctx context.Context, auth *coreauth.Auth,
 	if values.routingAlias != nil {
 		alias, _ := coreauth.NormalizeCredentialRoutingAlias(*values.routingAlias)
 		if alias != "" && alias != coreauth.CredentialRoutingAlias(current) {
-			found, errTarget := h.authManager.ResolveCredentialTarget(alias)
+			found, errTarget := owner.manager.ResolveCredentialTarget(alias)
 			var targetError *coreauth.Error
 			missing := errors.As(errTarget, &targetError) && targetError.Code == "credential_target_not_found"
 			if !missing && (found == nil || found.ID != current.ID) {
@@ -644,10 +654,14 @@ func (h *Handler) updateAuthFileFields(ctx context.Context, auth *coreauth.Auth,
 		currentMatch bool
 		errUpdate    error
 	)
-	if strings.TrimSpace(current.Attributes[coreauth.SourceHashAttributeKey]) != "" && h.authManager.SupportsSourceConditionalSave() {
-		updated, currentMatch, errUpdate = h.authManager.UpdateIfCurrentSourceHash(lockedCtx, current, updatedCandidate)
+	if owner.generation != h.routingBoard.generation.Load() {
+		unlockAuth()
+		return nil, 409, "credential manager changed"
+	}
+	if strings.TrimSpace(current.Attributes[coreauth.SourceHashAttributeKey]) != "" && owner.manager.SupportsSourceConditionalSave() {
+		updated, currentMatch, errUpdate = owner.manager.UpdateIfCurrentSourceHash(lockedCtx, current, updatedCandidate)
 	} else {
-		updated, currentMatch, errUpdate = h.authManager.UpdateIfCurrent(lockedCtx, current, updatedCandidate)
+		updated, currentMatch, errUpdate = owner.manager.UpdateIfCurrent(lockedCtx, current, updatedCandidate)
 	}
 	unlockAuth()
 	unlockDependency()

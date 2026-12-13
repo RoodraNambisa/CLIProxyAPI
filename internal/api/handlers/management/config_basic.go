@@ -33,6 +33,7 @@ type configResponse struct {
 	ConfigFieldsSupported                     bool   `json:"config-fields-supported"`
 	MultiDocumentSupported                    bool   `json:"yaml-multi-document-supported"`
 	ServerIDSupported                         bool   `json:"server-id-supported"`
+	RoutingBoardSupported                     bool   `json:"routing-board-supported"`
 	CodexReauthorizeSupported                 bool   `json:"codex-reauthorize-supported"`
 	ModelCatalogManagementSupported           bool   `json:"model-catalog-management-supported"`
 	CodexWorkModesSupported                   bool   `json:"codex-work-modes-supported"`
@@ -93,13 +94,12 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	if h.sentinelOnly {
 		role = "sentinel-solver"
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.routingSnapshot().manager
 	c.JSON(200, &configResponse{
 		ConfigFieldsSupported:           true,
 		MultiDocumentSupported:          true,
 		ServerIDSupported:               true,
+		RoutingBoardSupported:           !h.sentinelOnly && manager != nil,
 		CodexReauthorizeSupported:       !h.sentinelOnly && manager != nil,
 		ModelCatalogManagementSupported: true, CodexWorkModesSupported: true,
 		PayloadReplaceSupported:                   true,
