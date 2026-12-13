@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
-	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -53,7 +52,7 @@ type authScheduler struct {
 	priorityFillFirstRPMs     map[int]int
 	priorityRequestLimits     map[int]int
 	priorityRequestWindows    map[int]int
-	prioritySubscriptionRules map[int][]internalconfig.RoutingSubscriptionOverride
+	prioritySubscriptionRules map[int]*subscriptionIndex
 	requestLimitGeneration    uint64
 	providers                 map[string]*providerScheduler
 	authProviders             map[string]string
@@ -82,11 +81,14 @@ type RoutingPriorityDiagnostics struct {
 	QuotaExhausted              int                               `json:"quota_exhausted"`
 	Cooldown                    int                               `json:"cooldown"`
 	Unavailable                 int                               `json:"unavailable"`
+	ConcurrencyLimited          int                               `json:"concurrency_limited,omitempty"`
 	ReadyBeforeRequestLimit     int                               `json:"ready_before_request_limit"`
 	RequestLimited              int                               `json:"request_limited"`
 	EligibleNow                 int                               `json:"eligible_now"`
 	EarliestRequestLimitResetAt *time.Time                        `json:"earliest_request_limit_reset_at"`
 	RequestCapacity             RoutingRequestCapacityDiagnostics `json:"request_capacity"`
+	// Primary reasons are disjoint. The overlap is a subset of RequestLimited.
+	RequestAndConcurrencyLimited int `json:"request_and_concurrency_limited,omitempty"`
 }
 
 // RoutingRequestCapacityDiagnostics describes the configured fixed-window
@@ -206,7 +208,6 @@ func newAuthScheduler(selector Selector) *authScheduler {
 		priorityFillFirstRPMs:     make(map[int]int),
 		priorityRequestLimits:     make(map[int]int),
 		priorityRequestWindows:    make(map[int]int),
-		prioritySubscriptionRules: make(map[int][]internalconfig.RoutingSubscriptionOverride),
 		requestLimitGeneration:    1,
 		providers:                 make(map[string]*providerScheduler),
 		authProviders:             make(map[string]string),
@@ -286,10 +287,13 @@ func (s *authScheduler) setRoutingConfig(routing internalconfig.RoutingConfig) {
 	rpms := make(map[int]int, len(routing.PriorityOverrides))
 	requestLimits := make(map[int]int, len(routing.PriorityOverrides))
 	requestWindows := make(map[int]int, len(routing.PriorityOverrides))
-	subscriptionRules := make(map[int][]internalconfig.RoutingSubscriptionOverride, len(routing.PriorityOverrides))
+	s.mu.RLock()
+	previousSubscriptions := s.prioritySubscriptionRules
+	s.mu.RUnlock()
+	subscriptionRules := make(map[int]*subscriptionIndex, len(routing.PriorityOverrides))
 	for _, override := range routing.PriorityOverrides {
 		if len(override.SubscriptionOverrides) > 0 {
-			subscriptionRules[override.Priority] = cloneRoutingSubscriptionOverrides(override.SubscriptionOverrides)
+			subscriptionRules[override.Priority] = previousSubscriptions[override.Priority].withRules(override.SubscriptionOverrides)
 		}
 		if strings.TrimSpace(override.Strategy) == "" {
 			if override.FillFirstRange != nil {
@@ -329,7 +333,7 @@ func (s *authScheduler) setRoutingConfig(routing internalconfig.RoutingConfig) {
 		s.globalRequestWindow != globalRequestWindow ||
 		!equalIntMap(s.priorityRequestLimits, requestLimits) ||
 		!equalIntMap(s.priorityRequestWindows, requestWindows) ||
-		!reflect.DeepEqual(s.prioritySubscriptionRules, subscriptionRules)
+		!equalSubscriptionIndexes(s.prioritySubscriptionRules, subscriptionRules, previousSubscriptions)
 	s.globalFillFirstRange = normalizeFillFirstRangeValue(routing.FillFirstRange)
 	s.globalFillFirstPerAuthRPM = normalizeFillFirstPerAuthRPMValue(routing.FillFirstPerAuthRPM)
 	s.globalConcurrency = routing.PerAuthConcurrency
@@ -350,33 +354,6 @@ func (s *authScheduler) setRoutingConfig(routing internalconfig.RoutingConfig) {
 		s.requestLimiter.reset(s.requestLimitGeneration)
 	}
 	s.mu.Unlock()
-}
-
-func cloneRoutingSubscriptionOverrides(overrides []internalconfig.RoutingSubscriptionOverride) []internalconfig.RoutingSubscriptionOverride {
-	if len(overrides) == 0 {
-		return nil
-	}
-	out := make([]internalconfig.RoutingSubscriptionOverride, 0, len(overrides))
-	for _, override := range overrides {
-		cloned := override
-		if override.PerAuthConcurrency != nil {
-			v := *override.PerAuthConcurrency
-			cloned.PerAuthConcurrency = &v
-		}
-		cloned.Providers = append([]string(nil), override.Providers...)
-		cloned.PlanTypes = append([]string(nil), override.PlanTypes...)
-		cloned.Credentials = append([]string(nil), override.Credentials...)
-		if override.PerAuthRequestLimit != nil {
-			value := *override.PerAuthRequestLimit
-			cloned.PerAuthRequestLimit = &value
-		}
-		if override.PerAuthRequestWindowMinutes != nil {
-			value := *override.PerAuthRequestWindowMinutes
-			cloned.PerAuthRequestWindowMinutes = &value
-		}
-		out = append(out, cloned)
-	}
-	return out
 }
 
 func equalIntMap(left, right map[int]int) bool {
@@ -453,9 +430,19 @@ func (s *authScheduler) requestLimitPolicyForPriority(priority int) authRequestL
 }
 
 func (s *authScheduler) requestLimitPolicyForAuthLocked(auth *Auth) authRequestLimitPolicy {
-	priority := authPriority(auth)
+	policy, _ := s.resolveRequestLimitsLocked(auth, authPriority(auth))
+	return policy
+}
+
+// resolveRequestLimitsLocked resolves policy and source positions from one snapshot.
+func (s *authScheduler) resolveRequestLimitsLocked(auth *Auth, priority int) (authRequestLimitPolicy, [2]int) {
 	policy := s.requestLimitPolicyForPriorityLocked(priority)
-	return applyRoutingSubscriptionRequestLimitPolicy(policy, auth, s.prioritySubscriptionRules[priority])
+	index := s.prioritySubscriptionRules[priority]
+	if index == nil {
+		return policy, [2]int{-1, -1}
+	}
+	matches := index.match(auth)
+	return applyRoutingSubscriptionRequestLimitPolicy(policy, index.rules, matches), matches
 }
 
 func (s *authScheduler) requestLimitPolicyForAuth(auth *Auth) authRequestLimitPolicy {
@@ -466,6 +453,58 @@ func (s *authScheduler) requestLimitPolicyForAuth(auth *Auth) authRequestLimitPo
 	policy := s.requestLimitPolicyForAuthLocked(auth)
 	s.mu.RUnlock()
 	return policy
+}
+
+// Read the same fixed window or legacy fill-first minute used in the preview.
+// Never rotate the window or reserve a slot while observing capacity.
+func (s *authScheduler) requestUsageForDiagnosticsLocked(id string, policy authRequestLimitPolicy, now time.Time) authRequestLimitUsage {
+	rpm := s.fallbackFillFirstRPMLocked(policy)
+	if rpm == 0 {
+		return s.requestLimiter.usageAt(id, policy, now)
+	}
+	used := 0
+	if limiter := s.fillFirstLimiter; limiter != nil {
+		limiter.mu.Lock()
+		if limiter.window == fillFirstMinuteWindow(now) {
+			used = limiter.counts[id]
+		}
+		limiter.mu.Unlock()
+	}
+	return authRequestLimitUsage{
+		configured: true, limit: rpm, remaining: max(0, rpm-used), windowMinutes: 1,
+		resetAt: now.Truncate(time.Minute).Add(time.Minute),
+	}
+}
+
+func (a *routingPriorityDiagnosticsAccumulator) recordReady(usage authRequestLimitUsage, busy bool) {
+	a.diagnostics.ReadyBeforeRequestLimit++
+	if usage.configured {
+		a.diagnostics.RequestCapacity.LimitedCredentials++
+		a.configuredSlots += int64(usage.limit)
+		a.remainingSlots += int64(usage.remaining)
+		a.configuredRPM += float64(usage.limit) / float64(usage.windowMinutes)
+		if usage.remaining < usage.limit && (a.earliestConsumedResetAt.IsZero() || usage.resetAt.Before(a.earliestConsumedResetAt)) {
+			a.earliestConsumedResetAt = usage.resetAt
+		}
+	} else {
+		a.diagnostics.RequestCapacity.UnlimitedCredentials++
+	}
+	// reserveAt checks the request window before acquiring concurrency.
+	// Keep both observations without counting a blocked credential twice.
+	switch {
+	case usage.configured && usage.remaining == 0:
+		a.diagnostics.RequestLimited++
+		if busy {
+			a.diagnostics.RequestAndConcurrencyLimited++
+		}
+		if a.earliestRequestLimitResetAt.IsZero() || usage.resetAt.Before(a.earliestRequestLimitResetAt) {
+			a.earliestRequestLimitResetAt = usage.resetAt
+		}
+	case busy:
+		a.diagnostics.ConcurrencyLimited++
+	default:
+		a.diagnostics.EligibleNow++
+	}
 }
 
 // RoutingDiagnostics returns a read-only availability snapshot for one provider/model shard.
@@ -534,30 +573,13 @@ func (s *authScheduler) RoutingDiagnostics(provider, model string, now time.Time
 
 		switch entry.state {
 		case scheduledStateReady:
-			accumulator.diagnostics.ReadyBeforeRequestLimit++
 			policy := s.requestLimitPolicyForAuthLocked(entry.auth)
-			usage := s.requestLimiter.usageAt(entry.auth.ID, policy, now)
-			if !usage.configured {
-				accumulator.diagnostics.RequestCapacity.UnlimitedCredentials++
-				accumulator.diagnostics.EligibleNow++
-				continue
+			usage := s.requestUsageForDiagnosticsLocked(entry.auth.ID, policy, now)
+			busy := false
+			if policy.concurrency > 0 && s.requestLimiter != nil && s.requestLimiter.traffic != nil {
+				busy = s.requestLimiter.traffic.Traffic.Lookup("credential", entry.auth.ID).Snapshot(now).Active >= policy.concurrency
 			}
-			accumulator.diagnostics.RequestCapacity.LimitedCredentials++
-			accumulator.configuredSlots += int64(usage.limit)
-			accumulator.remainingSlots += int64(usage.remaining)
-			accumulator.configuredRPM += float64(usage.limit) / float64(usage.windowMinutes)
-			if usage.remaining < usage.limit && (accumulator.earliestConsumedResetAt.IsZero() || usage.resetAt.Before(accumulator.earliestConsumedResetAt)) {
-				accumulator.earliestConsumedResetAt = usage.resetAt
-			}
-			if usage.remaining > 0 {
-				accumulator.diagnostics.EligibleNow++
-				continue
-			}
-			accumulator.diagnostics.RequestLimited++
-			resetAt := usage.resetAt
-			if accumulator.earliestRequestLimitResetAt.IsZero() || resetAt.Before(accumulator.earliestRequestLimitResetAt) {
-				accumulator.earliestRequestLimitResetAt = resetAt
-			}
+			accumulator.recordReady(usage, busy)
 		case scheduledStateCooldown:
 			accumulator.diagnostics.Cooldown++
 		case scheduledStateBlocked, scheduledStateDisabled:

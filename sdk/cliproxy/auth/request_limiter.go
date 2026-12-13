@@ -2,7 +2,6 @@ package auth
 
 import (
 	"encoding/json"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
 	"math"
 	"net/http"
 	"slices"
@@ -12,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
@@ -57,17 +57,21 @@ func authRequestLimitPolicyForRouting(routing internalconfig.RoutingConfig, prio
 }
 
 func routingAuthPlanType(auth *Auth) string {
+	return routingAuthPlanUsing(auth, internalconfig.NormalizeRoutingPlanType)
+}
+
+func routingAuthPlanUsing(auth *Auth, normalize func(string) string) string {
 	if auth == nil {
 		return ""
 	}
 	if auth.Attributes != nil {
-		if planType := internalconfig.NormalizeRoutingPlanType(auth.Attributes["plan_type"]); planType != "" {
+		if planType := normalize(auth.Attributes["plan_type"]); planType != "" {
 			return planType
 		}
 	}
 	for _, key := range []string{"plan_type", "planType", "account_type", "accountType", "chatgpt_plan_type"} {
 		if value, ok := auth.Metadata[key].(string); ok {
-			if planType := internalconfig.NormalizeRoutingPlanType(value); planType != "" {
+			if planType := normalize(value); planType != "" {
 				return planType
 			}
 		}
@@ -98,17 +102,17 @@ func routingSubscriptionOverrideMatches(override internalconfig.RoutingSubscript
 	if len(override.Providers) == 0 {
 		return true
 	}
-	provider := strings.ToLower(strings.TrimSpace(auth.Provider))
+	provider := subscriptionProvider(auth.Provider)
 	for _, candidate := range override.Providers {
-		if strings.ToLower(strings.TrimSpace(candidate)) == provider {
+		if subscriptionProvider(candidate) == provider {
 			return true
 		}
 	}
 	return false
 }
 
-// Select one rule per layer. Specific credentials override generic provider/plan
-// limits regardless of list order; omitted fields keep the inherited value.
+// routingSubscriptionMatchIndexes handles raw configurations without a scheduler.
+// Published configurations use the immutable index for the same two layers.
 func routingSubscriptionMatchIndexes(overrides []internalconfig.RoutingSubscriptionOverride, auth *Auth) [2]int {
 	indexes := [2]int{-1, -1}
 	if len(overrides) == 0 || auth == nil {
@@ -130,8 +134,10 @@ func routingSubscriptionMatchIndexes(overrides []internalconfig.RoutingSubscript
 	return indexes
 }
 
-func applyRoutingSubscriptionRequestLimitPolicy(policy authRequestLimitPolicy, auth *Auth, overrides []internalconfig.RoutingSubscriptionOverride) authRequestLimitPolicy {
-	for _, index := range routingSubscriptionMatchIndexes(overrides, auth) {
+// Apply the generic rule before the credential rule, regardless of their
+// original positions. An omitted field inherits the preceding layer's value.
+func applyRoutingSubscriptionRequestLimitPolicy(policy authRequestLimitPolicy, overrides []internalconfig.RoutingSubscriptionOverride, matches [2]int) authRequestLimitPolicy {
+	for _, index := range matches {
 		if index < 0 {
 			continue
 		}
@@ -154,7 +160,8 @@ func authRequestLimitPolicyForRoutingAuth(routing internalconfig.RoutingConfig, 
 	policy := authRequestLimitPolicyForRouting(routing, priority)
 	for _, override := range routing.PriorityOverrides {
 		if override.Priority == priority {
-			return applyRoutingSubscriptionRequestLimitPolicy(policy, auth, override.SubscriptionOverrides)
+			matches := routingSubscriptionMatchIndexes(override.SubscriptionOverrides, auth)
+			return applyRoutingSubscriptionRequestLimitPolicy(policy, override.SubscriptionOverrides, matches)
 		}
 	}
 	return policy
