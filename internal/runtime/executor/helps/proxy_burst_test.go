@@ -13,9 +13,26 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
+func enableTestServerPools(t *testing.T) {
+	t.Helper()
+	previous := serverTransport.Load()
+	EnableServerTransportPools()
+	t.Cleanup(func() { serverTransport.Store(previous) })
+}
+
+func TestEmbeddedClientPreservesHostTransport(t *testing.T) {
+	setEnvironmentProxy(t, "")
+	previous := serverTransport.Swap(nil)
+	t.Cleanup(func() { serverTransport.Store(previous) })
+	if client := NewProxyAwareHTTPClient(t.Context(), nil, nil, 0); client.Transport != nil {
+		t.Fatal("embedded SDK bypassed host protocols")
+	}
+}
+
 // Two synchronized waves exercise the same host with more than the
 // net/http default of two idle sockets. No external services are involved.
 func TestSharedUpstreamBurstReuse(t *testing.T) {
+	enableTestServerPools(t)
 	for _, env := range []bool{false, true} {
 		name := "direct"
 		if env {
@@ -84,10 +101,11 @@ func TestSharedUpstreamBurstReuse(t *testing.T) {
 }
 
 func TestSharedUpstreamPoolOnlyTunesDefaults(t *testing.T) {
+	enableTestServerPools(t)
 	setEnvironmentProxy(t, "")
 	CloseAllProxyTransportCaches()
 	t.Cleanup(CloseAllProxyTransportCaches)
-	std := standardTransport
+	std := serverTransport.Load()
 	if std == nil {
 		t.Skip("custom process transport")
 	}
@@ -114,5 +132,31 @@ func TestSharedUpstreamPoolOnlyTunesDefaults(t *testing.T) {
 	CloseUnscopedProxyTransportCaches()
 	if NewProxyAwareHTTPClient(t.Context(), nil, nil, 0).Transport == tr {
 		t.Fatal("stale pool retained")
+	}
+}
+
+func TestStandaloneClearedProxyHasNoStaleEnvironmentFallback(t *testing.T) {
+	enableTestServerPools(t)
+	CloseAllProxyTransportCaches()
+	t.Cleanup(CloseAllProxyTransportCaches)
+	setEnvironmentProxy(t, "http://fixture.invalid:9999")
+	req, err := http.NewRequest("GET", "https://fixture.invalid/models", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := NewProxyAwareHTTPClient(t.Context(), nil, nil, 0)
+	tr := client.Transport.(*http.Transport)
+	if target, err := tr.Proxy(req); err != nil || target == nil {
+		t.Fatal("environment was not selected")
+	}
+	setEnvironmentProxy(t, "")
+	for _, direct := range []*http.Transport{
+		NewProxyAwareHTTPClient(t.Context(), nil, nil, 0).Transport.(*http.Transport),
+		NewProxyAwareHTTP1Client(t.Context(), nil, nil, 0).Transport.(*http.Transport),
+		NewDirectHTTP1Transport(),
+	} {
+		if direct.Proxy != nil {
+			t.Fatal("stale process proxy can reappear on a direct request")
+		}
 	}
 }

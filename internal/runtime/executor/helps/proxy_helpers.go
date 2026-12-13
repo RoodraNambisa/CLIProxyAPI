@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -27,8 +28,16 @@ var (
 	environmentProxyHTTP1Cache     = newEnvironmentTransportCache()
 	sharedDirectHTTP               = newEnvironmentTransportCache()
 	sharedDirectHTTP1              = newEnvironmentTransportCache()
-	standardTransport, _           = http.DefaultTransport.(*http.Transport)
+	serverTransport                atomic.Pointer[http.Transport]
 )
+
+// EnableServerTransportPools opts the standalone binary into larger idle
+// pools. An embedding application may use RegisterProtocol on its default
+// transport; cloning it would silently discard those protocol handlers.
+func EnableServerTransportPools() {
+	base, _ := http.DefaultTransport.(*http.Transport)
+	serverTransport.Store(base)
+}
 
 type proxyTransportCache struct {
 	mu         sync.Mutex
@@ -127,9 +136,13 @@ func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *clip
 
 	// A host application can supply its own default RoundTripper. Keep
 	// that contract, including tracing and authentication wrappers.
-	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil && base == standardTransport {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil && base == serverTransport.Load() {
 		return newProxyHTTPClient(sharedDirectHTTP.transportFor("", func() *http.Transport {
-			return sharedUpstreamTransport(base, base.Clone())
+			direct := base.Clone()
+			// The live environment was checked above. ProxyFromEnvironment
+			// can otherwise retain a previous proxy after it was cleared.
+			direct.Proxy = nil
+			return sharedUpstreamTransport(base, direct)
 		}), timeout)
 	}
 	return newProxyHTTPClient(nil, timeout)
@@ -412,7 +425,7 @@ func newEnvironmentProxyHTTP1Transport() *http.Transport {
 // shared pools; per-credential settings, active concurrency and deadlines
 // stay independent. No connection is opened until an actual request.
 func sharedUpstreamTransport(base, cloned *http.Transport) *http.Transport {
-	if base == standardTransport && cloned != nil && cloned.MaxIdleConnsPerHost == 0 && cloned.MaxIdleConns == 100 && !cloned.DisableKeepAlives {
+	if base == serverTransport.Load() && cloned != nil && cloned.MaxIdleConnsPerHost == 0 && cloned.MaxIdleConns == 100 && !cloned.DisableKeepAlives {
 		cloned.MaxIdleConns = 512
 		cloned.MaxIdleConnsPerHost = 256
 	}
@@ -420,13 +433,21 @@ func sharedUpstreamTransport(base, cloned *http.Transport) *http.Transport {
 }
 
 func newDefaultHTTP1Transport() *http.Transport {
-	return sharedDirectHTTP1.transportFor("", func() *http.Transport {
-		base, ok := http.DefaultTransport.(*http.Transport)
-		if !ok || base == nil {
-			base = &http.Transport{}
-		}
-		return sharedUpstreamTransport(base, cloneTransportWithHTTP1(base))
-	})
+	return sharedDirectHTTP1.transportFor("", NewDirectHTTP1Transport)
+}
+
+// NewDirectHTTP1Transport constructs a provider-owned HTTP/1.1 fallback.
+// Configured proxies and environment proxies are selected before this path.
+func NewDirectHTTP1Transport() *http.Transport {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok || base == nil {
+		base = &http.Transport{}
+	}
+	direct := cloneTransportWithHTTP1(base)
+	if base == serverTransport.Load() {
+		direct.Proxy = nil
+	}
+	return sharedUpstreamTransport(base, direct)
 }
 
 func cloneTransportWithHTTP1(base *http.Transport) *http.Transport {
