@@ -435,3 +435,25 @@ func TestAntigravityRefreshPreservesRetryAfterHeader(t *testing.T) {
 		t.Fatalf("Refresh() error = %#v, want Retry-After 7s", errRefresh)
 	}
 }
+
+func TestAntigravityHTTP1ReusesDirectAndProxyTransports(t *testing.T) {
+	for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+		t.Setenv(key, "")
+	}
+	ctx := t.Context()
+	direct := newAntigravityHTTPClient(ctx, nil, nil, 0)
+	if direct.Transport != antigravityTransport || direct.Transport != newAntigravityHTTPClient(ctx, nil, nil, 0).Transport {
+		t.Fatal("missing shared provider HTTP/1.1 transport")
+	}
+	auth := &cliproxyauth.Auth{ID: "antigravity-pool", ProxyURL: "http://127.0.0.1:10234"}
+	proxied := newAntigravityHTTPClient(ctx, nil, auth, 0)
+	if proxied.Transport == direct.Transport || proxied.Transport != newAntigravityHTTPClient(ctx, nil, auth, 0).Transport {
+		t.Fatal("proxy pool was bypassed or cloned per request")
+	}
+	for _, client := range []*http.Client{direct, proxied} {
+		tr, ok := client.Transport.(*http.Transport)
+		if !ok || tr.ForceAttemptHTTP2 || tr.TLSClientConfig == nil || strings.Join(tr.TLSClientConfig.NextProtos, ",") != "http/1.1" {
+			t.Fatal("provider ALPN policy was lost")
+		}
+	}
+}

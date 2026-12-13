@@ -138,6 +138,13 @@ func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *clip
 // NewProxyAwareHTTP1Client creates an HTTP client with the same proxy priority
 // as NewProxyAwareHTTPClient, but disables HTTP/2 on transports it controls.
 func NewProxyAwareHTTP1Client(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, timeout time.Duration) *http.Client {
+	return NewProxyAwareHTTP1ClientWithDefault(ctx, cfg, auth, timeout, nil)
+}
+
+// NewProxyAwareHTTP1ClientWithDefault preserves a provider's direct HTTP/1.1
+// transport while sharing the normal credential, proxy and environment pools.
+func NewProxyAwareHTTP1ClientWithDefault(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, timeout time.Duration, direct *http.Transport) *http.Client {
+
 	contextTransport := roundTripperFromContext(ctx)
 
 	var proxyURL string
@@ -167,13 +174,18 @@ func NewProxyAwareHTTP1Client(ctx context.Context, cfg *config.Config, auth *cli
 	}
 
 	if contextTransport != nil {
+		if tr, ok := contextTransport.(*http.Transport); direct != nil && ok && tr != nil {
+			return newProxyHTTPClient(cloneTransportWithHTTP1(tr), timeout)
+		}
 		return newProxyHTTPClient(contextTransport, timeout)
 	}
 
 	if environmentProxyConfigured() {
 		return newProxyHTTPClient(newEnvironmentProxyHTTP1Transport(), timeout)
 	}
-
+	if direct != nil {
+		return newProxyHTTPClient(direct, timeout)
+	}
 	return newProxyHTTPClient(newDefaultHTTP1Transport(), timeout)
 }
 
