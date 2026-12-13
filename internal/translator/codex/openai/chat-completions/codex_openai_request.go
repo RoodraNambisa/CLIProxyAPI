@@ -7,6 +7,8 @@
 package chat_completions
 
 import (
+	"bytes"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"unsafe"
@@ -23,18 +25,16 @@ import (
 //
 // Parameters:
 //   - modelName: The name of the model to use for the request
-//   - rawJSON: The raw JSON request data from the OpenAI Chat Completions API
+//   - inputRawJSON: The raw JSON request data from the OpenAI Chat Completions API
 //   - stream: A boolean indicating if the request is for a streaming response
 //
 // Returns:
 //   - []byte: The transformed request data in OpenAI Responses API format
 func ConvertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream bool) []byte {
-	rawJSON := inputRawJSON
-	rawView := unsafe.String(unsafe.SliceData(rawJSON), len(rawJSON))
-	// Start with empty JSON object
-	out := []byte(`{"instructions":""}`)
+	messages, controls := splitChatHistory(inputRawJSON)
+	rawView := unsafe.String(unsafe.SliceData(controls), len(controls))
 
-	// Stream must be set to true
+	out := []byte(`{"instructions":""}`)
 	out, _ = sjson.SetBytes(out, "stream", stream)
 
 	for _, key := range []string{"max_completion_tokens", "max_tokens", "max_output_tokens"} {
@@ -44,7 +44,7 @@ func ConvertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 		}
 	}
 	// Map reasoning effort
-	if v := gjson.GetBytes(rawJSON, "reasoning_effort"); v.Exists() {
+	if v := gjson.Get(rawView, "reasoning_effort"); v.Exists() {
 		out, _ = sjson.SetBytes(out, "reasoning.effort", v.Value())
 	} else {
 		out, _ = sjson.SetBytes(out, "reasoning.effort", "medium")
@@ -64,192 +64,23 @@ func ConvertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 		out, _ = sjson.SetRawBytes(out, "service_tier", []byte(tier.Raw))
 	}
 
-	originalToolNameMap, customToolNames := codexOpenAIToolNames(rawJSON)
-	var toolBatch codexOpenAIToolBatch
+	originalToolNameMap, customToolNames := codexOpenAIToolNames(controls)
 
-	// Extract system instructions from first system message (string or text object)
-	// Borrow history only while building independently owned output items.
-	// GetBytes would copy the complete message array before conversion.
-	messages := gjson.Get(rawView, "messages")
-	// if messages.IsArray() {
-	// 	arr := messages.Array()
-	// 	for i := 0; i < len(arr); i++ {
-	// 		m := arr[i]
-	// 		if m.Get("role").String() == "system" {
-	// 			c := m.Get("content")
-	// 			if c.Type == gjson.String {
-	// 				out, _ = sjson.SetBytes(out, "instructions", c.String())
-	// 			} else if c.IsObject() && c.Get("type").String() == "text" {
-	// 				out, _ = sjson.SetBytes(out, "instructions", c.Get("text").String())
-	// 			}
-	// 			break
-	// 		}
-	// 	}
-	// }
-
-	// Build input from messages, handling all message types including tool calls
+	// Keep the input array in its original position in the envelope.
 	out, _ = sjson.SetRawBytes(out, "input", []byte(`[]`))
-	var inputItems [][]byte
-	if messages.IsArray() {
-		arr := messages.Array()
-		inputItems = make([][]byte, 0, len(arr))
-		for i := 0; i < len(arr); i++ {
-			m := arr[i]
-			role := m.Get("role").String()
 
-			switch role {
-			case "tool":
-				// Explicit results can refer to an earlier assistant turn.
-				toolCallID, custom, matched := toolBatch.consume(m.Get("tool_call_id").String())
-				if !matched {
-					continue
-				}
-				// Preserve the result type recorded for its paired tool call.
-				funcOutput := []byte(`{}`)
-				outputType := "function_call_output"
-				if custom {
-					outputType = "custom_tool_call_output"
-				}
-				funcOutput, _ = sjson.SetBytes(funcOutput, "type", outputType)
-				funcOutput, _ = sjson.SetBytes(funcOutput, "call_id", toolCallID)
-				funcOutput = setCodexOpenAIToolOutput(funcOutput, m.Get("content"))
-				inputItems = append(inputItems, funcOutput)
-
-			default:
-				toolBatch.end()
-				// Handle regular messages
-				msg := []byte(`{}`)
-				msg, _ = sjson.SetBytes(msg, "type", "message")
-				if role == "system" {
-					msg, _ = sjson.SetBytes(msg, "role", "developer")
-				} else {
-					msg, _ = sjson.SetBytes(msg, "role", role)
-				}
-
-				msg, _ = sjson.SetRawBytes(msg, "content", []byte(`[]`))
-
-				// Handle regular content
-				c := m.Get("content")
-				if c.Exists() && c.Type == gjson.String && c.String() != "" {
-					// Single string content
-					partType := "input_text"
-					if role == "assistant" {
-						partType = "output_text"
-					}
-					part := []byte(`{}`)
-					part, _ = sjson.SetBytes(part, "type", partType)
-					part, _ = sjson.SetBytes(part, "text", c.String())
-					msg, _ = sjson.SetRawBytes(msg, "content.-1", part)
-				} else if c.Exists() && c.IsArray() {
-					items := c.Array()
-					for j := 0; j < len(items); j++ {
-						it := items[j]
-						t := it.Get("type").String()
-						switch t {
-						case "text":
-							partType := "input_text"
-							if role == "assistant" {
-								partType = "output_text"
-							}
-							part := []byte(`{}`)
-							part, _ = sjson.SetBytes(part, "type", partType)
-							part, _ = sjson.SetBytes(part, "text", it.Get("text").String())
-							msg, _ = sjson.SetRawBytes(msg, "content.-1", part)
-						case "image_url":
-							// Map image inputs to input_image for Responses API
-							if role == "user" {
-								part := []byte(`{}`)
-								part, _ = sjson.SetBytes(part, "type", "input_image")
-								if u := it.Get("image_url.url"); u.Exists() {
-									part, _ = sjson.SetBytes(part, "image_url", u.String())
-								}
-								if detail := it.Get("image_url.detail"); detail.Exists() {
-									part, _ = sjson.SetRawBytes(part, "detail", []byte(detail.Raw))
-								}
-								msg, _ = sjson.SetRawBytes(msg, "content.-1", part)
-							}
-						case "file":
-							if role == "user" {
-								fileData := it.Get("file.file_data").String()
-								filename := it.Get("file.filename").String()
-								if fileData != "" {
-									part := []byte(`{}`)
-									part, _ = sjson.SetBytes(part, "type", "input_file")
-									part, _ = sjson.SetBytes(part, "file_data", fileData)
-									if filename != "" {
-										part, _ = sjson.SetBytes(part, "filename", filename)
-									}
-									msg, _ = sjson.SetRawBytes(msg, "content.-1", part)
-								}
-							}
-						}
-					}
-				}
-
-				// Don't emit empty assistant messages when only tool_calls
-				// are present — Responses API needs function_call items
-				// directly, otherwise call_id matching fails (#2132).
-				if role != "assistant" || len(gjson.GetBytes(msg, "content").Array()) > 0 {
-					inputItems = append(inputItems, msg)
-				}
-
-				// Handle tool calls for assistant messages as separate top-level objects
-				if role == "assistant" {
-					toolCalls := m.Get("tool_calls")
-					if toolCalls.Exists() && toolCalls.IsArray() {
-						toolCallsArr := toolCalls.Array()
-						toolBatch.begin(toolCallsArr, arr)
-						for j := 0; j < len(toolCallsArr); j++ {
-							tc := toolCallsArr[j]
-							name, input, custom, valid := codexOpenAIReplayToolCall(tc, customToolNames)
-							if !valid {
-								continue
-							}
-							callID, accepted := toolBatch.add(tc.Get("id").String(), custom, i, j)
-							if !accepted {
-								continue
-							}
-							if short, ok := originalToolNameMap[name]; ok {
-								name = short
-							} else {
-								name = shortenNameIfNeeded(name)
-							}
-							kind, inputField := "function_call", "arguments"
-							if custom {
-								kind, inputField = "custom_tool_call", "input"
-								if name == "apply_patch" && tc.Get("type").Str == "function" {
-									input = translatorcommon.UnwrapApplyPatchHistory(input)
-								}
-							} else if strings.TrimSpace(input) == "" {
-								input = "{}"
-							}
-							call := []byte(`{}`)
-							call, _ = sjson.SetBytes(call, "type", kind)
-							call, _ = sjson.SetBytes(call, "call_id", callID)
-							call, _ = sjson.SetBytes(call, "name", name)
-							call, _ = sjson.SetBytes(call, inputField, input)
-							inputItems = append(inputItems, call)
-						}
-					}
-				}
-			}
-		}
-	}
-
-	// Keep borrowed control views inside this conversion, just like history.
 	rf := gjson.Get(rawView, "response_format")
 	text := gjson.Get(rawView, "text")
 	tools := gjson.Get(rawView, "tools")
 	tc := gjson.Get(rawView, "tool_choice")
-	inputBytes := 0
-	for _, item := range inputItems {
-		inputBytes += len(item)
-	}
-	// Filling tiny history last would copy a large schema unnecessarily.
-	// Defer history only when it is larger than the controls being edited.
-	if inputBytes <= len(rf.Raw)+len(text.Raw)+len(tools.Raw)+len(tc.Raw) {
-		out = translatorcommon.SetRawArrayItems(out, "input", inputItems)
-		inputItems = nil
+
+	// Preserve the original edit order, including when a control fails to
+	// encode. Fill short histories early to avoid copying a large schema.
+	controlBytes := len(rf.Raw) + len(text.Raw) + len(tools.Raw) + len(tc.Raw)
+	envelope := out
+	history, itemBytes := buildChatHistory(envelope, messages, controlBytes, originalToolNameMap, customToolNames)
+	if itemBytes <= controlBytes {
+		out, history = history, nil
 	}
 
 	// Map response_format and text settings to Responses API text.format
@@ -278,7 +109,6 @@ func ConvertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 				}
 			}
 		}
-
 	}
 	// Chat's top-level verbosity takes precedence over the legacy nested form.
 	verbosity := gjson.Get(rawView, "verbosity")
@@ -290,11 +120,9 @@ func ConvertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 	}
 
 	// Map tools (flatten function fields)
-	if tools.IsArray() && len(tools.Array()) > 0 {
+	if arr := tools.Array(); tools.IsArray() && len(arr) > 0 {
 		out, _ = sjson.SetRawBytes(out, "tools", []byte(`[]`))
-		arr := tools.Array()
-		for i := 0; i < len(arr); i++ {
-			t := arr[i]
+		for _, t := range arr {
 			toolType := t.Get("type").String()
 			if toolType == "custom" {
 				definition := codexOpenAICustomToolDefinition(t)
@@ -385,8 +213,249 @@ func ConvertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 	}
 
 	out, _ = sjson.SetBytes(out, "store", false)
-	// Fill any deferred history once after all control edits.
-	return translatorcommon.SetRawArrayItems(out, "input", inputItems)
+	if history == nil {
+		return out
+	}
+	// The envelope ends in "input":[]}. Control edits append fields before
+	// its closing brace. Append only those fields to the populated envelope.
+	prefix := envelope[:len(envelope)-1]
+	if bytes.HasPrefix(out, prefix) {
+		return append(history[:len(history)-1], out[len(prefix):]...)
+	}
+	// An unencodable control can reset the document. Preserve the legacy
+	// deferred array insertion even when the original slot no longer exists.
+	input := history[len(envelope)-len(`[]}`) : len(history)-1]
+	out, _ = sjson.SetRawBytes(out, "input", input)
+	return out
+}
+
+// splitChatHistory borrows the original messages for this call only.
+// Keep the array brackets and all other fields in order so repeated control
+// lookups skip large histories without changing duplicate-key resolution.
+func splitChatHistory(raw []byte) (gjson.Result, []byte) {
+	messages := gjson.Get(unsafe.String(unsafe.SliceData(raw), len(raw)), "messages")
+	if !messages.IsArray() || len(messages.Raw) < 1024 ||
+		len(messages.Raw) <= len(raw)/2 || !strings.HasSuffix(messages.Raw, "]") {
+		return messages, raw
+	}
+	start, end := messages.Index+1, messages.Index+len(messages.Raw)-1
+	controls := make([]byte, 0, len(raw)-(end-start))
+	controls = append(controls, raw[:start]...)
+	return messages, append(controls, raw[end:]...)
+}
+
+// buildChatHistory writes directly into an independent envelope and returns
+// the sum of the encoded item lengths, excluding array separators.
+func buildChatHistory(controls []byte, messages gjson.Result, controlBytes int, originalToolNameMap map[string]string, customToolNames map[string]bool) ([]byte, int) {
+	if !messages.IsArray() || !bytes.HasSuffix(controls, []byte(`"input":[]}`)) {
+		return controls, 0
+	}
+	arr := messages.Array()
+	if len(arr) == 0 {
+		return controls, 0
+	}
+	// Allow room for a message wrapper and text part per turn. Defer
+	// large reservations until we actually emit some content.
+	dst := chatInputWriter{hint: len(controls) + len(messages.Raw) + 64*len(arr) + min(controlBytes, len(messages.Raw))}
+	dst.Grow(min(dst.hint, 512))
+	dst.Write(controls[:len(controls)-len(`]}`)])
+	var toolBatch codexOpenAIToolBatch
+	for i, m := range arr {
+		role := m.Get("role").String()
+		if role == "tool" {
+			// Explicit results can refer to an earlier assistant turn.
+			toolCallID, custom, matched := toolBatch.consume(m.Get("tool_call_id").String())
+			if !matched {
+				continue
+			}
+			dst.items++
+			dst.separator()
+			if custom {
+				dst.WriteString(`{"type":"custom_tool_call_output","call_id":`)
+			} else {
+				dst.WriteString(`{"type":"function_call_output","call_id":`)
+			}
+			dst.quoted(toolCallID)
+			dst.WriteString(`,"output":`)
+			dst.writeToolOutput(m.Get("content"))
+			dst.WriteByte('}')
+			continue
+		}
+
+		toolBatch.end()
+		dst.writeMessage(role, m.Get("content"))
+		if role != "assistant" {
+			continue
+		}
+		calls := m.Get("tool_calls")
+		if !calls.IsArray() {
+			continue
+		}
+		toolCalls := calls.Array()
+		toolBatch.begin(toolCalls, arr)
+		for j, tc := range toolCalls {
+			name, input, custom, valid := codexOpenAIReplayToolCall(tc, customToolNames)
+			if !valid {
+				continue
+			}
+			callID, accepted := toolBatch.add(tc.Get("id").String(), custom, i, j)
+			if !accepted {
+				continue
+			}
+			if short, ok := originalToolNameMap[name]; ok {
+				name = short
+			} else {
+				name = shortenNameIfNeeded(name)
+			}
+			if custom && name == "apply_patch" && tc.Get("type").Str == "function" {
+				input = translatorcommon.UnwrapApplyPatchHistory(input)
+			} else if !custom && strings.TrimSpace(input) == "" {
+				input = "{}"
+			}
+			dst.writeCall(callID, name, input, custom)
+		}
+	}
+	if dst.items == 0 {
+		return controls, 0
+	}
+	dst.WriteString("]}")
+	itemBytes := dst.Len() - len(controls) - (dst.items - 1)
+	// Filtered attachments can dwarf the retained history.
+	if dst.Cap() > 64<<10 && dst.Len() < dst.Cap()/2 {
+		return bytes.Clone(dst.Bytes()), itemBytes
+	}
+	return dst.Bytes(), itemBytes
+}
+
+type chatInputWriter struct {
+	bytes.Buffer
+	hint  int
+	items int
+}
+
+// Match sjson's string encoding, including its treatment of ASCII HTML
+// characters. Encoding directly into the buffer avoids a marshaled copy.
+func (dst *chatInputWriter) quoted(value string) {
+	// Histories can include large ignored fields. Wait until emitted data
+	// accounts for a fraction of the estimate before reserving it all.
+	if dst.hint > dst.Cap() && dst.Len()+len(value) >= dst.hint/32 {
+		dst.Grow(dst.hint - dst.Len())
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c < ' ' || c > 0x7f || c == '"' || c == '\\' {
+			_ = json.NewEncoder(&dst.Buffer).Encode(value)
+			dst.Truncate(dst.Len() - 1) // Remove the encoder's trailing newline.
+			return
+		}
+	}
+	dst.WriteByte('"')
+	dst.WriteString(value)
+	dst.WriteByte('"')
+}
+
+func (dst *chatInputWriter) optionalString(key, value string) {
+	if value != "" {
+		dst.WriteByte(',')
+		dst.quoted(key)
+		dst.WriteByte(':')
+		dst.quoted(value)
+	}
+}
+
+func (dst *chatInputWriter) writeCall(callID, name, input string, custom bool) {
+	dst.items++
+	dst.separator()
+	if custom {
+		dst.WriteString(`{"type":"custom_tool_call","call_id":`)
+	} else {
+		dst.WriteString(`{"type":"function_call","call_id":`)
+	}
+	dst.quoted(callID)
+	dst.WriteString(`,"name":`)
+	dst.quoted(name)
+	if custom {
+		dst.WriteString(`,"input":`)
+	} else {
+		dst.WriteString(`,"arguments":`)
+	}
+	dst.quoted(input)
+	dst.WriteByte('}')
+}
+
+func (dst *chatInputWriter) writeMessage(role string, content gjson.Result) {
+	start := dst.Len()
+	dst.separator()
+	dst.WriteString(`{"type":"message","role":`)
+	if role == "system" {
+		role = "developer"
+	}
+	dst.quoted(role)
+	dst.WriteString(`,"content":[`)
+	parts := dst.Len()
+	if content.Type == gjson.String && content.Str != "" {
+		dst.writeText(role, content.Str)
+	} else if content.IsArray() {
+		for _, part := range content.Array() {
+			switch part.Get("type").String() {
+			case "text":
+				dst.writeText(role, part.Get("text").String())
+			case "image_url":
+				if role != "user" {
+					continue
+				}
+				dst.separator()
+				dst.WriteString(`{"type":"input_image"`)
+				if u := part.Get("image_url.url"); u.Exists() {
+					dst.WriteString(`,"image_url":`)
+					dst.quoted(u.String())
+				}
+				if detail := part.Get("image_url.detail"); detail.Exists() {
+					dst.WriteString(`,"detail":`)
+					dst.WriteString(detail.Raw)
+				}
+				dst.WriteByte('}')
+			case "file":
+				if role != "user" {
+					continue
+				}
+				data := part.Get("file.file_data").String()
+				if data == "" {
+					continue
+				}
+				dst.separator()
+				dst.WriteString(`{"type":"input_file","file_data":`)
+				dst.quoted(data)
+				dst.optionalString("filename", part.Get("file.filename").String())
+				dst.WriteByte('}')
+			}
+		}
+	}
+	// Tool-only assistant turns must not emit an empty message.
+	if role == "assistant" && dst.Len() == parts {
+		dst.Truncate(start)
+		return
+	}
+	dst.items++
+	dst.WriteString("]}")
+}
+
+func (dst *chatInputWriter) writeText(role, text string) {
+	dst.separator()
+	if role == "assistant" {
+		dst.WriteString(`{"type":"output_text","text":`)
+	} else {
+		dst.WriteString(`{"type":"input_text","text":`)
+	}
+	dst.quoted(text)
+	dst.WriteByte('}')
+}
+
+// Items in both input and content are always objects.
+func (dst *chatInputWriter) separator() {
+	if dst.Len() > 0 && dst.Bytes()[dst.Len()-1] != '[' {
+		dst.WriteByte(',')
+	}
 }
 
 // shortenNameIfNeeded applies the simple shortening rule for a single name.
