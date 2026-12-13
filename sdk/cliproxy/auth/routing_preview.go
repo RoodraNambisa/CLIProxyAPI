@@ -18,6 +18,7 @@ import (
 
 // Preview conditions are evaluated against a new request, never an in-progress retry.
 type RoutingPreviewQuery struct {
+	Compare   bool            `json:"compare,omitempty"`
 	Provider  string          `json:"provider"`
 	Model     string          `json:"model"`
 	Websocket bool            `json:"websocket"`
@@ -41,6 +42,7 @@ var (
 )
 
 type RoutingPreview struct {
+	Before             *RoutingPreview     `json:"-"`
 	Model              string              `json:"model"`
 	Models             []string            `json:"models"`
 	ClientTier         bool                `json:"client_tier"`
@@ -70,6 +72,7 @@ type RoutingKeyOption struct {
 }
 
 type RoutingLayer struct {
+	LimitOverrides    int                   `json:"limit_overrides,omitempty"`
 	TierApplicable    int                   `json:"tier_applicable"`
 	TierCounts        map[string]int        `json:"tier_counts,omitempty"`
 	TierExceptions    int                   `json:"tier_exceptions,omitempty"`
@@ -125,6 +128,7 @@ type RoutingRow struct {
 	Candidate         bool   `json:"candidate"`
 	legacyRPM         bool
 	filteredMember    bool
+	providerMember    bool
 	Reason            string `json:"reason,omitempty"`
 	RetryAt           int64  `json:"retry_at_ms,omitempty"`
 	Active            int    `json:"active"`
@@ -140,6 +144,8 @@ type RoutingRow struct {
 }
 
 type previewScope struct {
+	availability registry.ClientModelAvailability
+	sharedQueues map[int]int
 	*RoutingPreview
 	manager         *Manager
 	cfg             *config.Config
@@ -204,7 +210,14 @@ func (p *previewScope) layer(priority int) *RoutingLayer {
 		l.FillRPM = r.rpmForPriority(priority)
 	}
 	if c := p.manager.admission; c != nil && c.Queue != nil {
-		l.Queued, _ = c.Queue.Counts(admissionRouteGroup(priority))
+		if queued, ok := p.sharedQueues[priority]; ok {
+			l.Queued = queued
+		} else {
+			l.Queued, _ = c.Queue.Counts(admissionRouteGroup(priority))
+			if p.sharedQueues != nil {
+				p.sharedQueues[priority] = l.Queued
+			}
+		}
 	}
 	p.layers[priority] = l
 	p.Priorities = append(p.Priorities, l)
@@ -249,6 +262,7 @@ func (m *Manager) PreviewRouting(ctx context.Context, q RoutingPreviewQuery, now
 	if err := p.loadConditions(); err != nil {
 		return nil, err
 	}
+	p.availability = registry.GetGlobalRegistry().RoutingAvailability()
 	p.Model = p.query.Model
 	p.Models = registry.GetGlobalRegistry().RoutingModelIDs(q.Provider, 512)
 	p.ClientTier = cfg.Codex.AllowClientServiceTier
@@ -262,23 +276,59 @@ func (m *Manager) PreviewRouting(ctx context.Context, q RoutingPreviewQuery, now
 			p.rules = append(p.rules, previewExclusion{rule: rule, index: i + 1, only: only, blocked: blocked, allowed: allowed})
 		}
 	}
-	for _, rule := range cfg.Routing.PriorityOverrides {
-		p.layer(rule.Priority).Override = true
-	}
 	draft, err := ValidateRoutingChanges(q.Draft)
 	if err != nil {
 		return nil, err
 	}
-	if err = p.loadRows(draft); err != nil {
+	var baseline *previewScope
+	if q.Compare {
+		if len(draft) == 0 {
+			return nil, ErrRoutingDraft
+		}
+		baseline = p.comparisonBaseline()
+	}
+	for _, rule := range cfg.Routing.PriorityOverrides {
+		p.layer(rule.Priority).Override = true
+		if baseline != nil {
+			baseline.layer(rule.Priority).Override = true
+		}
+	}
+	if err = p.loadRows(draft, baseline); err != nil {
 		return nil, err
 	}
-	if err = p.finish(); err != nil {
+	if baseline != nil {
+		if err = baseline.finish(false); err != nil {
+			return nil, err
+		}
+		for _, layer := range baseline.Priorities {
+			layer.Rows = nil
+		}
+		p.Before = baseline.RoutingPreview
+	}
+	if err = p.finish(true); err != nil {
 		return nil, err
 	}
 	if m.routingPolicy.Load() != policy || m.routingPublications.Load() != 0 || epoch != m.routingEpoch.Load() {
 		return nil, ErrRoutingChanged
 	}
 	return p.RoutingPreview, ctx.Err()
+}
+
+// Comparison shares the input catalog, key admission, binding counts,
+// model gates and queue observations. Only edited rows need a second evaluation.
+func (p *previewScope) comparisonBaseline() *previewScope {
+	p.sharedQueues = make(map[int]int)
+	p.pools = make(map[previewPoolKey][]string)
+	snapshot := *p.RoutingPreview
+	snapshot.Keys = []RoutingKeyOption{}
+	snapshot.Models = []string{}
+	snapshot.Providers = []string{}
+	snapshot.Priorities = []*RoutingLayer{}
+	base := *p
+	base.RoutingPreview = &snapshot
+	base.layers = make(map[int]*RoutingLayer)
+	base.groups = make(map[string]struct{})
+	return &base
 }
 
 func ValidateRoutingChanges(changes []RoutingChange) (map[string]RoutingChange, error) {

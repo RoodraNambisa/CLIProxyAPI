@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
 // Count direct bindings in one pass. Avoid repeated per-credential scans or
@@ -91,7 +89,7 @@ func routingRowOrder(a, b *RoutingRow) int {
 	return cmp.Compare(a.sortKey, b.sortKey)
 }
 
-func (p *previewScope) finish() error {
+func (p *previewScope) finish(identifyRows bool) error {
 	slices.SortFunc(p.Priorities, func(a, b *RoutingLayer) int { return cmp.Compare(b.Priority, a.Priority) })
 	var websocket *RoutingLayer
 	var first, boundLayer *RoutingLayer
@@ -110,7 +108,9 @@ func (p *previewScope) finish() error {
 		}
 		for i := range l.Rows {
 			r := l.Rows[i]
-			r.sortKey = ""
+			if identifyRows {
+				r.sortKey = ""
+			}
 			if p.BoundIndex != "" && p.BoundIndex == r.Index {
 				bound, boundLayer = r, l
 			}
@@ -135,7 +135,7 @@ func (p *previewScope) finish() error {
 		p.WebsocketPreferred = true
 	}
 	if bound != nil {
-		preferAcross := p.Across || p.query.Model != "" && registry.GetGlobalRegistry().ModelHasAvailabilityGate(p.query.Model)
+		preferAcross := p.Across || p.query.Model != "" && p.availability.HasGate(p.query.Model)
 		preferBinding := preferAcross || first == boundLayer
 		switch {
 		case bound.Reason == "" && !preferAcross && first == boundLayer && bound.legacyRPM && !p.Strict:
@@ -145,7 +145,9 @@ func (p *previewScope) finish() error {
 		case bound.Reason == "" && preferBinding && (!p.WebsocketPreferred || bound.Websocket):
 			p.BindingState = "bound"
 			p.First = &boundLayer.Priority
-			bound.Candidate = true
+			if identifyRows {
+				bound.Candidate = true
+			}
 			boundLayer.Candidates = 1
 			p.Candidates = 1
 			p.WebsocketPreferred = false
@@ -213,7 +215,9 @@ func (p *previewScope) finish() error {
 		if r.Reason != "" {
 			continue
 		}
-		r.Candidate = true
+		if identifyRows {
+			r.Candidate = true
+		}
 		p.Candidates++
 		first.Candidates++
 	}

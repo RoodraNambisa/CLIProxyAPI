@@ -497,3 +497,25 @@ func TestRoutingBoardFilteredDraft(t *testing.T) {
 		t.Error("hidden unsupported draft bypasses validation")
 	}
 }
+
+func TestRoutingBoardCompareSharesGenerationAndSkipsCache(t *testing.T) {
+	h, m, dir := newAuthFilesPaginationTestHandler(t, true)
+	registerAuthFilesPaginationTestAuth(t, m, dir, "one.json", "codex", false, "", 3, true, "plus")
+	r := newBoardRouter(h)
+	initial := readBoard(t, r, gin.H{"priority": 3})
+	row := initial.Page.Items[0]
+	changes := []coreauth.RoutingChange{{Index: row.Index, Revision: row.Revision, Priority: new(6)}}
+	next := readBoard(t, r, gin.H{"compare": true, "draft": changes})
+	prev := next.Before
+	if prev == nil || prev.First == nil || *prev.First != 3 || next.First == nil || *next.First != 6 || next.Snapshot != "" || prev.Snapshot != "" || prev.ConfigETag != next.ConfigETag || !next.AsOf.Equal(prev.AsOf) || prev.Keys == nil || prev.Providers == nil || prev.Models == nil {
+		t.Fatalf("incomplete comparison: %+v and %+v", prev, next)
+	}
+	if h.routingBoard.lookup(initial.Snapshot) == nil {
+		t.Fatal("review displaced draft snapshot")
+	}
+	for _, raw := range []gin.H{{"compare": true}, {"compare": true, "priority": 3, "draft": changes}, {"compare": true, "snapshot": initial.Snapshot, "priority": 3}} {
+		if w := boardCall(r, "POST", raw); w.Code != 400 {
+			t.Errorf("accepted invalid comparison: %d", w.Code)
+		}
+	}
+}

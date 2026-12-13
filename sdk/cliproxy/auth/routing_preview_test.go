@@ -260,3 +260,56 @@ func BenchmarkRoutingPreview(b *testing.B) {
 		})
 	}
 }
+
+func TestRoutingPreviewCompareUsesCurrentSlotsForBothSides(t *testing.T) {
+	m := NewManager(nil, &RoundRobinSelector{}, nil)
+	defer m.TrafficController().Close()
+	const model = "compare-round-robin"
+	m.SetConfig(&config.Config{Routing: config.RoutingConfig{
+		PerAuthConcurrency: 8, PerAuthRequestLimit: 60, PerAuthRequestWindowMinutes: 5,
+		PriorityOverrides: []config.RoutingPriorityOverride{{
+			Priority: 10, SubscriptionOverrides: []config.RoutingSubscriptionOverride{{Providers: []string{"codex"}, PerAuthConcurrency: new(1), PerAuthRequestLimit: new(2)}},
+		}},
+	}})
+	high := registerPreviewAuth(t, m, previewCredential("busy", 10), model)
+	registerPreviewAuth(t, m, previewCredential("standby", -1), model)
+	now := time.Now()
+	q := RoutingPreviewQuery{Model: model, Compare: true, Draft: []RoutingChange{{Index: high.Index, Revision: RoutingRevision(high), Weight: new(5)}}}
+	prev := previewTestView(t, m, q, now)
+	if prev.First == nil || *prev.First != 10 || prev.Before == nil || prev.Before.First == nil || *prev.Before.First != 10 {
+		t.Fatal("expected primary before traffic")
+	}
+	lease, ok := m.admission.Traffic.Acquire("credential", high.ID, 1)
+	if !ok {
+		t.Fatal("preview reserved capacity")
+	}
+	defer lease.Release()
+	view := previewTestView(t, m, q, now)
+	if view.Before == nil || view.AsOf != view.Before.AsOf {
+		t.Fatal("different observations")
+	}
+	for _, v := range []*RoutingPreview{view, view.Before} {
+		if v.First == nil || *v.First != -1 || v.Available != 1 || v.Priorities[0].Active != 1 || v.Priorities[0].LimitOverrides != 1 || v.Priorities[1].LimitOverrides != 0 {
+			t.Fatalf("routing changed when only weight changed: %+v", v)
+		}
+	}
+	if view.Priorities[0].Rows[0].Candidate || !view.Priorities[1].Rows[0].Candidate || len(view.Before.Priorities[1].Rows) != 0 {
+		t.Fatal("comparisons must not mark or retain baseline credential rows")
+	}
+	q.Draft[0].Priority = new(12)
+	changed := previewTestView(t, m, q, now)
+	if changed.Before.First == nil || *changed.Before.First != -1 || changed.First == nil || *changed.First != 12 || changed.Priorities[0].Active != 1 {
+		t.Fatal("moving to an available priority must use the same observed active count")
+	}
+}
+
+func TestRoutingPreviewCompareLeavesUneditedCandidateMarksIndependent(t *testing.T) {
+	m := NewManager(nil, &RoundRobinSelector{}, nil)
+	defer m.TrafficController().Close()
+	a := registerPreviewAuth(t, m, previewCredential("high", 7), "")
+	b := registerPreviewAuth(t, m, previewCredential("low", 3), "")
+	view := previewTestView(t, m, RoutingPreviewQuery{Compare: true, Draft: []RoutingChange{{Index: b.Index, Revision: RoutingRevision(b), Priority: new(9)}}}, time.Now())
+	if *view.Before.First != 7 || *view.First != 9 || view.Priorities[1].Rows[0].Index != a.Index || view.Priorities[1].Rows[0].Candidate {
+		t.Fatal("baseline candidate leaked into draft")
+	}
+}

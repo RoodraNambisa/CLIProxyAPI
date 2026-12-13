@@ -355,41 +355,41 @@ func (l *authRequestWindowLimiter) availableAt(authID string, policy authRequest
 	return false, newAuthRequestLimitBlock(policy, resetAt.Sub(now))
 }
 
-func (l *authRequestWindowLimiter) usageAt(authID string, policy authRequestLimitPolicy, now time.Time) authRequestLimitUsage {
-	policy = normalizeAuthRequestLimitPolicy(policy)
-	usage := authRequestLimitUsage{
-		configured:    policy.limit > 0,
-		limit:         policy.limit,
-		remaining:     policy.limit,
-		windowMinutes: policy.windowMinutes,
+type requestWindowSample struct {
+	generation uint64
+	entry      authRequestWindowCount
+}
+
+func (l *authRequestWindowLimiter) sample(id string) requestWindowSample {
+	if l == nil || id == "" {
+		return requestWindowSample{}
 	}
+	l.mu.Lock()
+	snapshot := requestWindowSample{generation: l.generation, entry: l.counts[id]}
+	l.mu.Unlock()
+	return snapshot
+}
+
+func (s requestWindowSample) usageAt(policy authRequestLimitPolicy, now time.Time) authRequestLimitUsage {
+	policy = normalizeAuthRequestLimitPolicy(policy)
+	usage := authRequestLimitUsage{configured: policy.limit > 0, limit: policy.limit, remaining: policy.limit, windowMinutes: policy.windowMinutes}
 	if policy.limit == 0 {
 		return usage
 	}
-	_, resetAt := authRequestWindowAt(now, policy.windowMinutes)
+	window, resetAt := authRequestWindowAt(now, policy.windowMinutes)
 	usage.resetAt = resetAt
-	if l == nil || authID == "" {
-		return usage
+	if (policy.generation == 0 || policy.generation == s.generation) && s.entry.window == window && s.entry.windowMinutes == policy.windowMinutes {
+		usage.remaining -= max(0, min(s.entry.count, policy.limit))
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if policy.generation != 0 && policy.generation != l.generation {
-		return usage
-	}
-	window, _ := authRequestWindowAt(now, policy.windowMinutes)
-	entry := l.counts[authID]
-	if entry.window != window || entry.windowMinutes != policy.windowMinutes {
-		return usage
-	}
-	consumed := entry.count
-	if consumed < 0 {
-		consumed = 0
-	}
-	if consumed > policy.limit {
-		consumed = policy.limit
-	}
-	usage.remaining = policy.limit - consumed
 	return usage
+}
+
+func (l *authRequestWindowLimiter) usageAt(authID string, policy authRequestLimitPolicy, now time.Time) authRequestLimitUsage {
+	var snapshot requestWindowSample
+	if policy.limit > 0 {
+		snapshot = l.sample(authID)
+	}
+	return snapshot.usageAt(policy, now)
 }
 
 func (l *authRequestWindowLimiter) tryAcquireAt(authID string, policy authRequestLimitPolicy, now time.Time) (bool, authRequestLimitBlock) {

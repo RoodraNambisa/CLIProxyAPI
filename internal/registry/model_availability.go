@@ -37,10 +37,20 @@ func (r *ModelRegistry) ClientModelAvailable(clientID, modelID string) bool {
 	return r.availabilityLocked().Available(clientID, modelID, time.Now())
 }
 
-func (r *ModelRegistry) ModelHasAvailabilityGate(modelID string) bool {
+// RoutingAvailability returns the immutable published gate snapshot. Callers
+// can evaluate an entire preview against one instant without holding the lock.
+func (r *ModelRegistry) RoutingAvailability() ClientModelAvailability {
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
-	for _, routes := range r.availabilityLocked() {
+	return r.availabilityLocked()
+}
+
+func (r *ModelRegistry) ModelHasAvailabilityGate(modelID string) bool {
+	return r.RoutingAvailability().HasGate(modelID)
+}
+
+func (a ClientModelAvailability) HasGate(modelID string) bool {
+	for _, routes := range a {
 		if _, gated := routes[modelID]; gated {
 			return true
 		}

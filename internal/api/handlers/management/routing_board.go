@@ -33,7 +33,8 @@ type routingBoardPage struct {
 	Items    []*coreauth.RoutingRow `json:"items"`
 }
 type routingBoardResponse struct {
-	ConfigETag string `json:"config_etag,omitempty"`
+	Before     *routingBoardResponse `json:"before,omitempty"`
+	ConfigETag string                `json:"config_etag,omitempty"`
 	*coreauth.RoutingPreview
 	Snapshot string            `json:"snapshot"`
 	Page     *routingBoardPage `json:"page,omitempty"`
@@ -63,6 +64,9 @@ func (q *routingBoardRequest) validate() bool {
 	}
 	q.Search = strings.ToLower(strings.TrimSpace(q.Search))
 	if q.Page < 1 || q.Page > 10000000 || q.Size < 1 || q.Size > 100 || len(q.Search) > 256 || len(q.Model) > 512 || len(q.Provider) > 256 || len(q.Binding) > 256 || len(q.KeyID) > 64 || len(q.Snapshot) > 128 || strings.ContainsAny(q.Model+q.Provider, "\r\n\x00") {
+		return false
+	}
+	if q.Compare && (len(q.Draft) == 0 || q.Snapshot != "" || q.Priority != nil) {
 		return false
 	}
 	if q.Snapshot != "" && (q.Priority == nil || q.Model != "" || q.Provider != "" || q.Websocket || q.KeyID != "" || q.Binding != "" || len(q.Draft) > 0) {
@@ -288,11 +292,16 @@ func (h *Handler) PreviewRouting(c *gin.Context) {
 				return
 			}
 		}
-		snapshot := cache.remember(view, owner.generation)
+		response := routingBoardResponse{RoutingPreview: view, ConfigETag: tag, Page: q.page(view)}
+		if q.Compare {
+			response.Before = &routingBoardResponse{RoutingPreview: view.Before, ConfigETag: tag}
+		} else {
+			response.Snapshot = cache.remember(view, owner.generation)
+		}
 		if cache.generation.Load() != owner.generation {
 			routingBoardError(c, 409, "changed", "The credential manager changed. Refresh routing.")
 			return
 		}
-		c.JSON(200, routingBoardResponse{RoutingPreview: view, ConfigETag: tag, Snapshot: snapshot, Page: q.page(view)})
+		c.JSON(200, response)
 	}
 }

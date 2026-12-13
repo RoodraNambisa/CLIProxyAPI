@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
 
@@ -125,7 +124,7 @@ func (s *authScheduler) previewMeta(id string) (scheduledAuthMeta, string) {
 	return scheduledAuthMeta{}, "unavailable"
 }
 
-func (p *previewScope) loadRows(changes map[string]RoutingChange) error {
+func (p *previewScope) loadRows(changes map[string]RoutingChange, baseline *previewScope) error {
 	refs := p.manager.previewRefs()
 	// Use a single row arena and sort light pointers. Growing per-layer struct
 	// slices repeatedly copies the entire board on large installations.
@@ -206,6 +205,7 @@ func (p *previewScope) loadRows(changes map[string]RoutingChange) error {
 			revision = ""
 		}
 		canWeight := revision != "" && RoutingWeightEditable(a)
+		prior, priorWeight := a, weight
 		moved := false
 		if change, ok := changes[summary.Index]; ok {
 			if change.Weight != nil && !canWeight {
@@ -245,50 +245,25 @@ func (p *previewScope) loadRows(changes map[string]RoutingChange) error {
 			r.Name = strings.ToValidUTF8(r.Name[:509], "") + "…"
 		}
 		r.Sessions = p.bindings[a.ID]
-		p.evaluate(r, layer, a, &meta, missing, moved)
-		layer.Sessions += r.Sessions
-		layer.RPM += r.RPM
-		if r.Concurrency > 0 {
-			layer.Slots += int64(r.Concurrency)
-		} else {
-			layer.Unlimited++
+		if c := p.manager.admission; c != nil {
+			stats := c.Traffic.Lookup("credential", a.ID).Snapshot(p.AsOf)
+			r.Active, r.RPM = stats.Active, stats.RPM60
 		}
-		if r.Limit > 0 {
-			layer.Remaining += int64(max(0, r.Limit-r.Used))
-		} else {
-			layer.UnlimitedRequests++
+		var usage previewUsage
+		if baseline != nil && prior != a {
+			original := *r
+			original.Priority, original.Weight = authPriority(prior), priorWeight
+			prevLayer := baseline.layer(original.Priority)
+			prevMeta := meta
+			prevMeta.auth = prior
+			baseline.evaluate(&original, prevLayer, prior, &prevMeta, missing, false, &usage)
+			baseline.addRow(prevLayer, &original)
 		}
-		layer.Total++
-		p.Total++
-		layer.Active += r.Active
-		if r.Reason == "" {
-			// Show effective policies for eligible credentials, including model
-			// and channel overrides hidden behind the same priority.
-			if r.TierSource != "" {
-				if layer.TierCounts == nil {
-					layer.TierCounts = make(map[string]int, 2)
-				}
-				tier := r.Tier
-				if r.TierSource == "pool" {
-					tier = "pool"
-				} else if tier == "" {
-					tier = "payload"
-				}
-				layer.TierCounts[tier]++
-				if r.TierSource != "global" && r.TierSource != "priority" && r.TierSource != "payload" {
-					layer.TierExceptions++
-				}
-			}
-			layer.Available++
-			p.Available++
-		} else {
-			layer.Reasons[r.Reason]++
-			if r.RetryAt > p.AsOf.UnixMilli() && (layer.Earliest == 0 || r.RetryAt < layer.Earliest) {
-				layer.Earliest = r.RetryAt
-			}
-
+		p.evaluate(r, layer, a, &meta, missing, moved, &usage)
+		p.addRow(layer, r)
+		if baseline != nil && prior == a {
+			baseline.addRow(baseline.layer(priority), r)
 		}
-		layer.Rows = append(layer.Rows, r)
 	}
 	if len(changes) > 0 {
 		return ErrRoutingChanged
@@ -301,14 +276,79 @@ func (p *previewScope) loadRows(changes map[string]RoutingChange) error {
 	return nil
 }
 
-func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *scheduledAuthMeta, missing string, moved bool) {
+type previewUsage struct {
+	window      requestWindowSample
+	seenWindow  bool
+	legacyCount int
+	seenLegacy  bool
+}
+
+func (p *previewScope) addRow(layer *RoutingLayer, r *RoutingRow) {
+	if r.TierSource != "" {
+		layer.TierApplicable++
+	}
+	if r.providerMember {
+		p.groups[r.Provider] = struct{}{}
+	}
+	defaultLimit, minutes := layer.RequestLimit, layer.WindowMinutes
+	if defaultLimit == 0 && layer.FillRPM > 0 {
+		defaultLimit, minutes = layer.FillRPM, 1
+	}
+	if r.Concurrency != layer.Concurrency || r.Limit != defaultLimit || r.Limit > 0 && r.Minutes != minutes {
+		layer.LimitOverrides++
+	}
+	layer.Sessions += r.Sessions
+	layer.RPM += r.RPM
+	if r.Concurrency > 0 {
+		layer.Slots += int64(r.Concurrency)
+	} else {
+		layer.Unlimited++
+	}
+	if r.Limit > 0 {
+		layer.Remaining += int64(max(0, r.Limit-r.Used))
+	} else {
+		layer.UnlimitedRequests++
+	}
+	layer.Total++
+	p.Total++
+	layer.Active += r.Active
+	if r.Reason == "" {
+		// Show effective policies for eligible credentials, including model
+		// and channel overrides hidden behind the same priority.
+		if r.TierSource != "" {
+			if layer.TierCounts == nil {
+				layer.TierCounts = make(map[string]int, 2)
+			}
+			tier := r.Tier
+			if r.TierSource == "pool" {
+				tier = "pool"
+			} else if tier == "" {
+				tier = "payload"
+			}
+			layer.TierCounts[tier]++
+			if r.TierSource != "global" && r.TierSource != "priority" && r.TierSource != "payload" {
+				layer.TierExceptions++
+			}
+		}
+		layer.Available++
+		p.Available++
+	} else {
+		layer.Reasons[r.Reason]++
+		if r.RetryAt > p.AsOf.UnixMilli() && (layer.Earliest == 0 || r.RetryAt < layer.Earliest) {
+			layer.Earliest = r.RetryAt
+		}
+
+	}
+	layer.Rows = append(layer.Rows, r)
+}
+
+func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *scheduledAuthMeta, missing string, moved bool, usage *previewUsage) {
 	model := p.query.Model
 	selected := model
 	if model != "" {
 		selected = p.manager.selectionModelKeyForAuth(a, model)
 	}
 	if isCodexProvider(a, "") || a.Attributes["config_kind"] == "openai" || a.Attributes["compat_name"] != "" || a.Provider == "openai-compatibility" {
-		l.TierApplicable++
 		upstream := selected
 		if alias := p.manager.lookupAPIKeyUpstreamModel(a.ID, selected); alias != "" {
 			upstream = canonicalModelKey(alias)
@@ -318,26 +358,30 @@ func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *s
 			r.TierSource = "payload"
 		}
 	}
-	if c := p.manager.admission; c != nil {
-		stats := c.Traffic.Lookup("credential", a.ID).Snapshot(p.AsOf)
-		r.Active, r.RPM = stats.Active, stats.RPM60
-	}
 	summary, policy := p.manager.authRequestLimits(a)
 	r.RequestSource, r.ConcurrencySource = summary.Source, summary.ConcurrencySource
 	r.Concurrency, r.Limit, r.Minutes = policy.concurrency, policy.limit, policy.windowMinutes
 	var reset time.Time
 	if r.Limit > 0 {
-		use := p.manager.authRequestLimiter().usageAt(a.ID, policy, p.AsOf)
+		if !usage.seenWindow {
+			usage.window = p.manager.authRequestLimiter().sample(a.ID)
+			usage.seenWindow = true
+		}
+		use := usage.window.usageAt(policy, p.AsOf)
 		r.Used = use.limit - use.remaining
 		reset = use.resetAt
 	} else if l.FillRPM > 0 {
 		r.Limit, r.Minutes, r.legacyRPM = l.FillRPM, 1, true
-		limiter := p.manager.fillFirstLimiter()
-		limiter.mu.Lock()
-		if limiter.window == fillFirstMinuteWindow(p.AsOf) {
-			r.Used = limiter.counts[a.ID]
+		if !usage.seenLegacy {
+			limiter := p.manager.fillFirstLimiter()
+			limiter.mu.Lock()
+			if limiter.window == fillFirstMinuteWindow(p.AsOf) {
+				usage.legacyCount = limiter.counts[a.ID]
+			}
+			limiter.mu.Unlock()
+			usage.seenLegacy = true
 		}
-		limiter.mu.Unlock()
+		r.Used = usage.legacyCount
 		reset = p.AsOf.Truncate(time.Minute).Add(time.Minute)
 	}
 	// The request provider set is computed before client priority, State,
@@ -353,7 +397,7 @@ func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *s
 	case a.Disabled || a.Status == StatusDisabled:
 		r.Reason = "disabled"
 	case model == "" || p.acceptsModel(a, meta, r, model, selected, moved):
-		p.groups[r.Provider] = struct{}{}
+		r.providerMember = true
 	}
 	if !clientKeyPriorityAllowed(p.ctx, a) {
 		r.Reason, r.Rule = "priority_scope", 0
@@ -369,7 +413,7 @@ func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *s
 	switch {
 	case model != "" && !credentialSupportsModelFormat(a, translator.FormatOpenAI, model):
 		r.Reason = "format"
-	case model != "" && !registry.GetGlobalRegistry().ClientModelAvailable(a.ID, selected):
+	case model != "" && !p.availability.Available(a.ID, selected, p.AsOf):
 		r.Reason = "state"
 	default:
 		switch {
