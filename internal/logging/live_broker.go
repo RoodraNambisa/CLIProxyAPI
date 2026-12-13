@@ -329,8 +329,11 @@ func (broker *LiveLogBroker) publishLocked(event LiveLogEvent) {
 	broker.nextCursor++
 	event.Cursor = broker.nextCursor
 	broker.appendLocked(event)
+	// Share only this redacted event's search text during live delivery.
+	// The ring and subscriber queues retain no extra copies.
+	var searchText string
 	for _, subscriber := range broker.subscribers {
-		if !subscriber.filter.matches(event) {
+		if !subscriber.filter.matchesWithSearchText(&event, &searchText) {
 			continue
 		}
 		broker.deliverLocked(subscriber, event)
@@ -411,14 +414,25 @@ func normalizeLiveLogFilter(filter LiveLogFilter) LiveLogFilter {
 }
 
 func (filter LiveLogFilter) matches(event LiveLogEvent) bool {
+	var searchText string
+	return filter.matchesWithSearchText(&event, &searchText)
+}
+
+func (filter LiveLogFilter) matchesWithSearchText(event *LiveLogEvent, searchText *string) bool {
 	if len(filter.Levels) > 0 {
 		if _, exists := filter.Levels[strings.ToLower(event.Level)]; !exists {
 			return false
 		}
 	}
 	if filter.Contains != "" {
-		haystack := strings.ToLower(strings.Join([]string{event.Message, event.RequestID, event.UpstreamRequestID, event.Provider, event.AuthIndex, event.AuthName, event.Stage, event.Code, event.Method, event.Path, event.ResponseBody}, " "))
-		if !strings.Contains(haystack, filter.Contains) {
+		if *searchText == "" {
+			*searchText = strings.ToLower(strings.Join([]string{
+				event.Message, event.RequestID, event.UpstreamRequestID, event.Provider,
+				event.AuthIndex, event.AuthName, event.Stage, event.Code, event.Method,
+				event.Path, event.ResponseBody,
+			}, " "))
+		}
+		if !strings.Contains(*searchText, filter.Contains) {
 			return false
 		}
 	}
