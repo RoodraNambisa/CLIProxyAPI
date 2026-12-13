@@ -50,7 +50,7 @@ func TestCodexWorkModesAtTransport(t *testing.T) {
 						t.Fatalf("operator setting lost: %s", b)
 					}
 				default:
-					if value != "disabled" || update != "" {
+					if value != "medium" || update != "disabled" || gjson.GetBytes(b, "tools.0.type").Str != "clock" {
 						t.Fatalf("wrong effective mode: %s", b)
 					}
 				}
@@ -66,6 +66,7 @@ func TestCodexEscapedConfigurationUpdateAtTransport(t *testing.T) {
 			name, model, effort, update string
 		}{
 			{"native", "gpt-6.2-astra", "low", "high"},
+			{"native-astra", "gpt-6.3-astra", "low", "high"},
 			{"fold", "gpt-5.4", "high", ""},
 			{"override", "gpt-6.2-astra", "medium", ""},
 			{"suffix", "gpt-6.2-astra(medium)", "medium", ""},

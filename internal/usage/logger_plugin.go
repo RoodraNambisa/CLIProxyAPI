@@ -6,6 +6,7 @@ package usage
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -268,6 +269,8 @@ func NewRequestStatistics() *RequestStatistics {
 
 func newRequestStatistics(async bool) *RequestStatistics {
 	statistics := &RequestStatistics{
+		// Page boundaries belong to this store, including across process restarts.
+		queryGeneration:   rand.Uint64(),
 		apis:              make(map[string]*apiStats),
 		auths:             make(map[string]*authStats),
 		models:            make(map[string]*aggregateStats),

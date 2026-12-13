@@ -55,6 +55,7 @@ func applyManagedCredential(a *coreauth.Auth, m *config.APIManagement, disabled 
 	}
 	if parent != nil {
 		a.Attributes["config_parent_id"] = parent.CredentialID
+		a.Attributes["config_parent_disabled"] = strconv.FormatBool(parent.Disabled)
 		a.Attributes["config_parent_name"] = parent.ChannelName
 		if parent.ChannelName == "" {
 			a.Attributes["config_parent_name"] = parent.Name

@@ -116,7 +116,9 @@ func buildCodexClientModels(models []map[string]any, providersForModel codexClie
 			continue
 		}
 		var info *registry.ModelInfo
-		if len(infoForModel) == 0 {
+		if len(infoForModel) == 0 && providersForModel == nil {
+			info = registry.GetGlobalRegistry().CodexClientModelInfo(id)
+		} else if len(infoForModel) == 0 {
 			info = registry.LookupModelInfo(id)
 		} else if infoForModel[0] != nil {
 			info = infoForModel[0](id)

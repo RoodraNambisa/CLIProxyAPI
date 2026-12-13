@@ -52,6 +52,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			}
 			return cliproxyexecutor.Response{}, errPick
 		}
+		selectedCatalog := captureCodexCatalog(auth)
 		commitImmediateAuthRequestReservation(executor, opts.AuthRequestSlot)
 		roundState.tried[auth.ID] = struct{}{}
 		resolvedAuth, errProxy := m.ResolveProxyAuth(ctx, auth)
@@ -120,6 +121,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 		opts = withSelectedAuthInstanceMetadata(opts, auth)
 
 		models, pooled, aliasResult, routing := m.preparedExecutionModelsWithAlias(auth, routeModel, opts)
+		routing = routing.withCodexCatalog(selectedCatalog)
 		if len(models) == 0 {
 			if strictSessionAffinity {
 				return cliproxyexecutor.Response{}, withAuthErrorResponseSource(newStrictSessionAffinityError("session bound auth has no executable models"), auth, provider)
@@ -351,6 +353,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 			}
 			return cliproxyexecutor.Response{}, errPick
 		}
+		selectedCatalog := captureCodexCatalog(auth)
 		commitImmediateAuthRequestReservation(executor, opts.AuthRequestSlot)
 		roundState.tried[auth.ID] = struct{}{}
 		resolvedAuth, errProxy := m.ResolveProxyAuth(ctx, auth)
@@ -419,6 +422,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 		opts = withSelectedAuthInstanceMetadata(opts, auth)
 
 		models, pooled, _, routing := m.preparedExecutionModelsWithAlias(auth, routeModel, opts)
+		routing = routing.withCodexCatalog(selectedCatalog)
 		if len(models) == 0 {
 			if strictSessionAffinity {
 				return cliproxyexecutor.Response{}, withAuthErrorResponseSource(newStrictSessionAffinityError("session bound auth has no executable models"), auth, provider)

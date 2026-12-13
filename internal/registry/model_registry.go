@@ -171,6 +171,8 @@ type ModelRegistration struct {
 	// departing client can hand it back to another active registration.
 	infoClientID         string
 	infoClientByProvider map[string]string
+	// Maintained on registration changes so public catalogs need no client scan.
+	codexUpdateClients int
 	// Count is the number of active clients that can provide this model
 	Count int
 	// LastUpdated tracks when this registration was last modified
@@ -381,12 +383,7 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 			r.addModelRegistration(clientID, modelID, provider, model, now)
 		}
 		r.clientModels[clientID] = append([]string(nil), uniqueModelIDs...)
-		// Store client's own model infos
-		clientInfos := make(map[string]*ModelInfo, len(newModels))
-		for id, m := range newModels {
-			clientInfos[id] = cloneModelInfo(m)
-		}
-		r.clientModelInfos[clientID] = clientInfos
+		r.replaceClientModelInfosLocked(clientID, provider, newModels)
 		if provider != "" {
 			r.clientProviders[clientID] = provider
 		} else {
@@ -539,12 +536,7 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 	} else {
 		delete(r.clientModels, clientID)
 	}
-	// Update client's own model infos
-	clientInfos := make(map[string]*ModelInfo, len(newModels))
-	for id, m := range newModels {
-		clientInfos[id] = cloneModelInfo(m)
-	}
-	r.clientModelInfos[clientID] = clientInfos
+	r.replaceClientModelInfosLocked(clientID, provider, newModels)
 	if provider != "" {
 		r.clientProviders[clientID] = provider
 	} else {
@@ -570,6 +562,30 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 
 	log.Debugf("Reconciled client %s (provider %s) models: +%d, -%d", clientID, provider, len(added), len(removed))
 	misc.LogCredentialSeparator()
+}
+
+// replaceClientModelInfosLocked updates ownership before clientProviders changes.
+// The old and new sets are both deduplicated by public model ID.
+func (r *ModelRegistry) replaceClientModelInfosLocked(clientID, provider string, models map[string]*ModelInfo) {
+	if r.clientProviders[clientID] == "codex" {
+		for id, old := range r.clientModelInfos[clientID] {
+			if reg := r.models[id]; reg != nil && old.SupportConfigurationUpdate {
+				reg.codexUpdateClients--
+			}
+		}
+	}
+	if len(models) == 0 {
+		delete(r.clientModelInfos, clientID)
+		return
+	}
+	infos := make(map[string]*ModelInfo, len(models))
+	for id, model := range models {
+		infos[id] = cloneModelInfo(model)
+		if provider == "codex" && model.SupportConfigurationUpdate {
+			r.models[id].codexUpdateClients++
+		}
+	}
+	r.clientModelInfos[clientID] = infos
 }
 
 func (r *ModelRegistry) addModelRegistration(clientID, modelID, provider string, model *ModelInfo, now time.Time) {
@@ -773,7 +789,7 @@ func (r *ModelRegistry) unregisterClientInternal(clientID string) {
 	}
 
 	delete(r.clientModels, clientID)
-	delete(r.clientModelInfos, clientID)
+	r.replaceClientModelInfosLocked(clientID, "", nil)
 	if hasProvider {
 		delete(r.clientProviders, clientID)
 	}
@@ -1119,74 +1135,26 @@ func (r *ModelRegistry) GetAvailableModelsByProvider(provider string) []*ModelIn
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
 
-	type providerModel struct {
-		count int
-		info  *ModelInfo
-	}
-
-	providerModels := make(map[string]*providerModel)
-
-	for clientID, clientProvider := range r.clientProviders {
-		if clientProvider != provider {
+	// Registration already indexes providers by model. Reading clientModels
+	// here would scan the whole pool and select metadata in random map order.
+	now, availability := time.Now(), r.availabilityLocked()
+	var result []*ModelInfo
+	for id, reg := range r.models {
+		if reg == nil || reg.Providers[provider] == 0 {
 			continue
 		}
-		modelIDs := r.clientModels[clientID]
-		if len(modelIDs) == 0 {
+		// Keep a known but unavailable provider distinct from an unknown one.
+		if result == nil {
+			result = []*ModelInfo{}
+		}
+		reg = r.availableRegistrationLocked(id, reg, availability, now)
+		if !providerHasCatalogAvailability(reg, provider, reg.Providers[provider], r.clientProviders, now) {
 			continue
 		}
-		clientInfos := r.clientModelInfos[clientID]
-		for _, modelID := range modelIDs {
-			modelID = strings.TrimSpace(modelID)
-			if modelID == "" {
-				continue
-			}
-			entry := providerModels[modelID]
-			if entry == nil {
-				entry = &providerModel{}
-				providerModels[modelID] = entry
-			}
-			entry.count++
-			if entry.info == nil {
-				if clientInfos != nil {
-					if info := clientInfos[modelID]; info != nil {
-						entry.info = info
-					}
-				}
-				if entry.info == nil {
-					if reg, ok := r.models[modelID]; ok && reg != nil && reg.Info != nil {
-						entry.info = reg.Info
-					}
-				}
-			}
+		if info := reg.InfoByProvider[provider]; info != nil {
+			result = append(result, r.catalogModelLocked(reg, info, []string{provider}))
 		}
 	}
-
-	if len(providerModels) == 0 {
-		return nil
-	}
-
-	now := time.Now()
-	result := make([]*ModelInfo, 0, len(providerModels))
-
-	for modelID, entry := range providerModels {
-		if entry == nil || entry.count <= 0 {
-			continue
-		}
-		registration, ok := r.models[modelID]
-		if registration != nil {
-			registration = r.availableRegistrationLocked(modelID, registration, r.availabilityLocked(), now)
-		}
-		if registration != nil && providerHasCatalogAvailability(registration, provider, registration.Providers[provider], r.clientProviders, now) {
-			if entry.info != nil {
-				result = append(result, cloneModelInfo(entry.info))
-				continue
-			}
-			if ok && registration != nil && registration.Info != nil {
-				result = append(result, cloneModelInfo(registration.Info))
-			}
-		}
-	}
-
 	return result
 }
 
@@ -1245,8 +1213,10 @@ func (r *ModelRegistry) modelProvidersWithAvailabilityLocked(modelID string, now
 	if !exists || registration == nil || len(registration.Providers) == 0 {
 		return nil
 	}
-	registration = r.availableRegistrationLocked(modelID, registration, availability, now)
+	return r.providersForRegistrationLocked(r.availableRegistrationLocked(modelID, registration, availability, now), now)
+}
 
+func (r *ModelRegistry) providersForRegistrationLocked(registration *ModelRegistration, now time.Time) []string {
 	type providerCount struct {
 		name  string
 		count int

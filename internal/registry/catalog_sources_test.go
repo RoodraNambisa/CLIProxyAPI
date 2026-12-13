@@ -3,12 +3,15 @@ package registry
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+
+	"github.com/tidwall/gjson"
 )
 
 func TestCatalogSourceValidationAndProxy(t *testing.T) {
@@ -26,7 +29,7 @@ func TestCatalogSourceValidationAndProxy(t *testing.T) {
 		_, _ = w.Write(embeddedModelsJSON)
 	}))
 	defer proxy.Close()
-	m, _, err := readCatalog(t.Context(), "http://catalog.test/models.json", proxy.URL, false)
+	m, _, err := readCatalog(t.Context(), "http://catalog.test/models.json", proxy.URL, ordinaryCatalog, "url")
 	if err != nil || count.Load() != 1 || len(m.CodexPro) == 0 {
 		t.Fatalf("proxy refresh: %v", err)
 	}
@@ -98,5 +101,79 @@ func TestDevinCatalogSourceIsolation(t *testing.T) {
 	c.refresh(t.Context(), devinCatalog, "test")
 	if c.states[devinCatalog].Error == "" || !bytes.Equal(sample, GetDevinModelsJSON()) {
 		t.Fatal("invalid Devin source replaced the active catalog")
+	}
+}
+
+func TestAstraEffortUpdatesInEmbeddedAndRefreshedCatalogs(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	if !gjson.GetBytes(codexClientModelsJSON, `models.#(slug=="gpt-6.3-astra").supports_reasoning_effort_updates`).Bool() {
+		t.Fatal("missing client declaration")
+	}
+	var tiers map[string][]map[string]any
+	if err := json.Unmarshal(embeddedModelsJSON, &tiers); err != nil {
+		t.Fatal(err)
+	}
+	for _, tier := range []string{"codex-team", "codex-plus", "codex-pro"} {
+		found := false
+		for i, m := range tiers[tier] {
+			if m["id"] != model {
+				continue
+			}
+			found = true
+			if m["support_configuration_update"] != true {
+				t.Errorf("missing %s declaration", tier)
+			}
+			switch tier {
+			case "codex-team":
+				delete(m, "support_configuration_update")
+				// The model is not guaranteed to be the first entry.
+				items := tiers[tier]
+				items[i], items[len(items)-1] = items[len(items)-1], items[i]
+			case "codex-plus":
+				m["support_configuration_update"] = false
+			case "codex-pro":
+				delete(m, "support_configuration_update")
+				m["SUPPORT_CONFIGURATION_UPDATE"] = false
+			}
+			break
+		}
+		if !found {
+			t.Fatalf("missing %s model", tier)
+		}
+	}
+	data, err := json.Marshal(tiers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(data)
+	}))
+	defer server.Close()
+	path := filepath.Join(t.TempDir(), "models.json")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		source, kind string
+		infer        bool
+	}{
+		{server.URL, "default", true},
+		{server.URL, "url", false},
+		{path, "file", false},
+	} {
+		parsed, _, err := readCatalog(t.Context(), tc.source, "", ordinaryCatalog, tc.kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tier := range []struct {
+			models []*ModelInfo
+			want   bool
+		}{{parsed.CodexTeam, tc.infer}, {parsed.CodexPlus, false}, {parsed.CodexPro, false}} {
+			for _, m := range tier.models {
+				if m.ID == model && m.SupportConfigurationUpdate != tier.want {
+					t.Errorf("%s: effort updates=%v, want %v", tc.kind, m.SupportConfigurationUpdate, tier.want)
+				}
+			}
+		}
 	}
 }

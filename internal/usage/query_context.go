@@ -1,9 +1,12 @@
 package usage
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -185,7 +188,10 @@ func compareUsageCandidates(a, b usageQueryCandidate, by, order string) int {
 		n = a.at.Compare(b.at)
 	}
 	if n == 0 {
-		n = strings.Compare(a.api+"\x00"+a.model+"\x00"+a.auth, b.api+"\x00"+b.model+"\x00"+b.auth)
+		// Top-K heaps for different offsets must agree on the order of tied rows.
+		// Compare fields in place to avoid building composite strings on every tie.
+		n = cmp.Or(strings.Compare(a.api, b.api), strings.Compare(a.model, b.model),
+			strings.Compare(a.auth, b.auth), cmp.Compare(a.id, b.id))
 	}
 	if order == SortOrderDesc {
 		return -n
@@ -231,6 +237,34 @@ func retainQueryCandidate(values []usageQueryCandidate, candidate usageQueryCand
 	return values
 }
 
+// A detail snapshot is a stateless insertion boundary, not a copy of history.
+// Older requests may finish after page one despite matching its time window.
+var (
+	ErrDetailSnapshotInvalid = errors.New("invalid usage detail snapshot")
+	ErrDetailSnapshotExpired = errors.New("usage detail snapshot expired")
+)
+
+func (s *RequestStatistics) detailBoundaryLocked(snapshot string) (uint64, error) {
+	if snapshot == "" || snapshot == "new" {
+		return s.nextDetailID, nil
+	}
+	if len(snapshot) > 62 {
+		return 0, ErrDetailSnapshotInvalid
+	}
+	gen, rest, _ := strings.Cut(snapshot, ".")
+	hist, last, _ := strings.Cut(rest, ".")
+	generation, e1 := strconv.ParseUint(gen, 10, 64)
+	history, e2 := strconv.ParseUint(hist, 10, 64)
+	high, e3 := strconv.ParseUint(last, 10, 64)
+	if e1 != nil || e2 != nil || e3 != nil {
+		return 0, ErrDetailSnapshotInvalid
+	}
+	if generation != s.queryGeneration || history != s.historyGeneration || high > s.nextDetailID {
+		return 0, ErrDetailSnapshotExpired
+	}
+	return high, nil
+}
+
 // DetailsContext returns an exact page without copying every matching detail.
 func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuery) (DetailPage, error) {
 	ctx = usageQueryContext(ctx)
@@ -246,6 +280,10 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 		return empty, err
 	}
 	defer s.mu.RUnlock()
+	high, err := s.detailBoundaryLocked(query.Snapshot)
+	if err != nil {
+		return empty, err
+	}
 	start, end := s.queryIndexBoundsLocked(query.TimeRange)
 	maxInt := int(^uint(0) >> 1)
 	k := min(query.Offset, maxInt-query.Limit) + query.Limit
@@ -253,12 +291,25 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 	selected := make([]usageQueryCandidate, 0, min(k, query.Limit))
 	compare := func(a, b usageQueryCandidate) int { return compareUsageCandidates(a, b, query.SortBy, query.SortOrder) }
 	unfiltered := (query.ImageAggregationRole == "" || query.ImageAggregationRole == "all") && query.ImageAggregationBatch == "" && query.ImageAggregationIndex == nil && query.API == "" && query.Model == "" && query.AuthIndex == "" && query.Source == "" && query.ClientIP == "" && query.RequestPath == "" && query.Failed == nil
-	knownCount := unfiltered && s.detailIndexTombstones == 0
+	// A few late completions should not force a scan of the entire history.
+	// Count the smaller set if the index has no holes.
+	knownCount := unfiltered && s.detailIndexTombstones == 0 && s.nextDetailID-high <= uint64(end-start)
 	total := 0
 	if knownCount {
 		total = end - start
+		for id := s.nextDetailID; id > high; id-- {
+			if id%usageQueryBatchSize == 0 && ctx.Err() != nil {
+				return empty, ctx.Err()
+			}
+			if detail, _, ok := s.detailForIDLocked(id); ok && query.TimeRange.contains(detail.Timestamp) {
+				total--
+			}
+		}
 	}
 	visit := func(id uint64) bool {
+		if id > high {
+			return false
+		}
 		detail, location, ok := s.detailForIDLocked(id)
 		if !ok || query.API != "" && query.API != location.API || query.Model != "" && query.Model != location.Model || !detailMatchesQuery(detail, query) {
 			return false
@@ -276,13 +327,18 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 		return false
 	}
 	if query.AuthIndex != "" {
-		for i, id := range s.authDetailIDs[query.AuthIndex] {
+		ids := s.authDetailIDs[query.AuthIndex]
+		for i := range ids {
 			if i%usageQueryBatchSize == 0 {
 				if err := ctx.Err(); err != nil {
 					return empty, err
 				}
 			}
-			visit(id)
+			index := i
+			if query.SortBy == SortByCreatedAt && query.SortOrder == SortOrderDesc {
+				index = len(ids) - 1 - i
+			}
+			visit(ids[index])
 		}
 	} else {
 		for i := 0; i < end-start; i++ {
@@ -310,7 +366,11 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 			rows = append(rows, DetailEntry{API: location.API, Model: location.Model, RequestDetail: publicRequestDetail(detail)})
 		}
 	}
-	return newDetailPage(rows, total, query.Offset, query.Limit), ctx.Err()
+	page := newDetailPage(rows, total, query.Offset, query.Limit)
+	if page.HasMore && query.Snapshot != "" {
+		page.Snapshot = strconv.FormatUint(s.queryGeneration, 10) + "." + strconv.FormatUint(s.historyGeneration, 10) + "." + strconv.FormatUint(high, 10)
+	}
+	return page, ctx.Err()
 }
 
 func (s *RequestStatistics) queryIndexBoundsLocked(r TimeRange) (int, int) {

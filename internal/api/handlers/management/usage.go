@@ -172,10 +172,26 @@ func (h *Handler) GetUsageDetails(c *gin.Context) {
 	if !ok {
 		return
 	}
+	query.Snapshot = "new"
+	if values, supplied := c.GetQueryArray("snapshot"); supplied {
+		if len(values) != 1 || values[0] == "" || values[0] == "new" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid snapshot"})
+			return
+		}
+		query.Snapshot = values[0]
+	}
 	var page usage.DetailPage
 	if stats := h.usageStatisticsSnapshot(); stats != nil {
 		var err error
 		page, err = stats.DetailsContext(c.Request.Context(), query)
+		if errors.Is(err, usage.ErrDetailSnapshotInvalid) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid snapshot"})
+			return
+		}
+		if errors.Is(err, usage.ErrDetailSnapshotExpired) {
+			c.JSON(http.StatusConflict, gin.H{"error": "usage_detail_snapshot_expired"})
+			return
+		}
 		if err != nil {
 			c.Status(http.StatusRequestTimeout)
 			return

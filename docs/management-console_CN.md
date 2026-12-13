@@ -15,7 +15,16 @@
 | 下次对话会以哪个档位发出 | 搜索「服务档位」查看全局与优先级规则，进入凭证编辑器预览已保存配置 | [POST /routing/service-tier-preview](service-tier_CN.md) |
 | 某个客户端或凭证为什么在等待 | 搜索「并发上限」，或在凭证详情展开实时数字 | [GET /admission/options 和批量快照](management-limits_CN.md) |
 | 实例当前处理多少逻辑请求 | 使用统计 → 实时流量 | `GET /usage/traffic?basis=admitted&mode=rolling&window_minutes=1` |
+| 请求明细如何刷新和继续翻页 | 使用统计 → 请求明细 | [GET /usage/details](#请求明细) |
 | 一个维护任务是否真正结束 | 回到发起任务的页面查看状态及失败明细 | [任务查询与取消](management-tasks_CN.md) |
+
+### 请求明细
+
+首次查询 `GET /usage/details` 时用 `from` 和 `to` 限定请求开始时间，含起点、排除终点。点「刷新」会保留筛选条件，以当前时间重新计算窗口并回到首页。
+
+有下一页时，服务端返回 `next_offset` 和字符串 `snapshot`。继续查询时保持时间范围、排序和筛选条件不变，将这两个值分别原样传入 `offset` 和 `snapshot`。这样，早已发起但在翻页期间才完成的请求会留到下一次刷新展示。服务端只校验统计实例和记录序号，客户端无需解析该字符串。
+
+重启、清空、导入或清理历史后，旧的分页标记可能失效。收到 `409 usage_detail_snapshot_expired` 时，丢弃已加载的页面和标记，从首页重新查询。格式无效时返回 `400`。旧版客户端省略 `snapshot` 仍可按当前位置翻页。
 
 ### 查询档位
 

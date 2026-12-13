@@ -136,7 +136,7 @@ func tryRefreshModels(ctx context.Context, label string) {
 // fetchModelsFromRemote is retained for callers requesting the stock public catalog.
 func fetchModelsFromRemote(ctx context.Context) (*staticModelsJSON, string) {
 	for _, source := range modelsURLs {
-		parsed, _, err := readCatalog(ctx, source, "", false)
+		parsed, _, err := readCatalog(ctx, source, "", ordinaryCatalog, "default")
 		if err == nil {
 			return parsed, source
 		}

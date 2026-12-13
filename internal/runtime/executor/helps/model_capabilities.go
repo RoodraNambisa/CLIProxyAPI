@@ -36,5 +36,10 @@ func ApplyRequestThinking(body []byte, req core.Request, opts core.Options, from
 		}
 		return thinking.ApplyThinkingWithModelInfoAndSummary(body, source, req.Model, fromFormat, toFormat, provider, info, summary)
 	}
+	if provider == "codex" {
+		if info := cliproxyauth.ResolvedCodexCatalogModel(req); info != nil {
+			return thinking.ApplyCodexCatalogThinking(body, req.Model, fromFormat, toFormat, info, summary)
+		}
+	}
 	return thinking.ApplyThinkingWithSummary(body, req.Model, fromFormat, toFormat, provider, summary)
 }

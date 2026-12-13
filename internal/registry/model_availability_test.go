@@ -47,3 +47,88 @@ func TestTemporaryModelAvailabilityPreservesAcquisitionCatalog(t *testing.T) {
 		t.Fatal("policy removal retained gating")
 	}
 }
+
+func TestCodexUpdatesAcrossCatalogScopes(t *testing.T) {
+	r := newTestModelRegistry()
+	const id = "shared"
+	register := func(client, provider string, enabled bool) {
+		m := &ModelInfo{ID: id, UpstreamID: "upstream", SupportConfigurationUpdate: enabled}
+		r.RegisterClient(client, provider, []*ModelInfo{m, m})
+	}
+	check := func(want bool, clients ...string) {
+		t.Helper()
+		for _, info := range r.GetAvailableModelsByProvider("codex") {
+			if info.ID == id && info.SupportConfigurationUpdate != want {
+				t.Errorf("provider SDK: updates=%v, want %v", info.SupportConfigurationUpdate, want)
+			}
+		}
+		for name, catalog := range map[string]ModelCatalogSnapshot{
+			"shared":   r.GetOpenAIModelCatalog(),
+			"provider": r.GetModelCatalogForProviders("openai", []string{"codex"}),
+			"clients":  r.GetModelCatalogForClients("openai", clients, []string{"codex"}),
+		} {
+			if m := catalog.Metadata[id]; m == nil || m.SupportConfigurationUpdate != want {
+				t.Errorf("%s: updates want %v, model=%+v", name, want, m)
+			}
+		}
+	}
+	register("a", "codex", true)
+	register("b", "codex", false)
+	check(false, "a", "b")
+	if !r.GetModelCatalogForClient("openai", "a").Metadata[id].SupportConfigurationUpdate ||
+		!r.GetModelCatalogForClients("openai", []string{"a"}, nil).Metadata[id].SupportConfigurationUpdate {
+		t.Fatal("restricted catalog lost selected client's update capability")
+	}
+	if model := r.CodexCatalogForAttempt("a").Model(id, "upstream"); model == nil || !model.SupportConfigurationUpdate {
+		t.Fatal("missing selected client's model alias")
+	}
+	if r.CodexCatalogForAttempt("a").Model(id, "unrelated") != nil {
+		t.Fatal("unrelated target matched a public alias")
+	}
+	register("a", "codex", true)
+	check(false, "b", "a", "a")
+	r.SetClientModelAvailability(func() ClientModelAvailability { return ClientModelAvailability{"b": {id: {}}} })
+	check(true, "a", "b")
+	r.SetClientModelAvailability(func() ClientModelAvailability { return ClientModelAvailability{"a": {id: {}}} })
+	check(false, "a", "b")
+	r.SetClientModelAvailability(nil)
+	if model := r.CodexCatalogForAttempt("a").Model(id, "UPSTREAM"); model == nil || !model.SupportConfigurationUpdate {
+		t.Fatal("case variation lost the alias target")
+	}
+	r.SuspendClientModel("b", id, "manual")
+	check(true, "a", "b")
+	r.ResumeClientModel("b", id)
+	check(false, "a", "b")
+	register("b", "codex", true)
+	check(true, "a", "b")
+	register("b", "codex", false)
+	check(false, "a", "b")
+	register("b", "other", false)
+	if m := r.GetModelCatalogForProviders("openai", []string{"codex"}).Metadata[id]; m == nil || !m.SupportConfigurationUpdate {
+		t.Fatal("provider change leaked into Codex's catalog")
+	}
+	register("b", "codex", false)
+	r.UnregisterClient("b")
+	check(true, "a")
+	register("c", "codex", false)
+	r.RegisterClient("a", "codex", []*ModelInfo{{ID: "other"}})
+	check(false, "c")
+	r.UnregisterClient("a")
+	register("c", "codex", true)
+	check(true, "c")
+}
+
+func TestGetAvailableModelsByProviderKeepsRegisteredEmptySlice(t *testing.T) {
+	for _, provider := range []string{"codex", "xai"} {
+		r := newTestModelRegistry()
+		r.RegisterClient("a", provider, []*ModelInfo{{ID: "shared"}})
+		r.SuspendClientModel("a", "shared", "manual")
+		if got := r.GetAvailableModelsByProvider(provider); got == nil || len(got) != 0 {
+			t.Errorf("expected empty list for suspended %s, got %#v", provider, got)
+		}
+		r.UnregisterClient("a")
+		if got := r.GetAvailableModelsByProvider(provider); got != nil {
+			t.Errorf("expected nil after unregistering %s, got %#v", provider, got)
+		}
+	}
+}
