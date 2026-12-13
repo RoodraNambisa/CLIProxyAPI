@@ -202,15 +202,15 @@ func TestConfigMirrorGitSnapshotPublication(t *testing.T) {
 	base := gitConfigBase{repo: filepath.Dir(filepath.Dir(path)), tag: gitConfigTag([]byte("old"))}
 	noSend := func(authFileSnapshot) error { t.Fatal("stale snapshot was sent"); return nil }
 	ctx := config.WithConfigSourceETag(t.Context(), config.SourceETag(source))
-	if err := base.publish(ctx, source, source, []byte("old\n---\npeer: true\n"), noSend); !errors.Is(err, errRemoteConfigChanged) {
+	if err := base.publish(ctx, source, source, []byte("old\n---\npeer: true\n"), false, noSend); !errors.Is(err, errRemoteConfigChanged) {
 		t.Fatal("remote tail was overwritten")
 	}
 	rejected := errors.New("rejected")
-	if err := base.publish(ctx, source, source, []byte("old"), func(authFileSnapshot) error { return rejected }); !errors.Is(err, rejected) || base.tag != gitConfigTag([]byte("old")) {
+	if err := base.publish(ctx, source, source, []byte("old"), false, func(authFileSnapshot) error { return rejected }); !errors.Is(err, rejected) || base.tag != gitConfigTag([]byte("old")) {
 		t.Fatal("failed upload advanced the baseline")
 	}
 	other := []byte("request-retry: 9\n---\nchanged: true\n")
-	if err := base.publish(ctx, source, source, []byte("old"), func(file authFileSnapshot) error {
+	if err := base.publish(ctx, source, source, []byte("old"), false, func(file authFileSnapshot) error {
 		if err := os.WriteFile(path, other, 0600); err != nil {
 			return err
 		}
@@ -222,7 +222,7 @@ func TestConfigMirrorGitSnapshotPublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireMirrorBytes(t, path, other)
-	if err := base.publish(ctx, source, other, source, noSend); !errors.Is(err, config.ErrConfigSourceChanged) {
+	if err := base.publish(ctx, source, other, source, false, noSend); !errors.Is(err, config.ErrConfigSourceChanged) {
 		t.Fatal("a delayed watcher uploaded another generation")
 	}
 }

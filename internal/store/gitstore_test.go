@@ -507,6 +507,9 @@ func TestGitTokenStoreRefreshBatchPostPushProbeHasIndependentDeadline(t *testing
 		if errConfig != nil {
 			return errConfig
 		}
+		// Bind the synthetic probe endpoint on both sides. A mismatched
+		// origin must fail before transport and would not test the deadline.
+		store.remote = probeServer.URL
 		cfg.Remotes["origin"].URLs = []string{probeServer.URL}
 		if errSet := repo.SetConfig(cfg); errSet != nil {
 			return errSet
@@ -2683,17 +2686,10 @@ func TestGitTokenStoreDeleteFailsClosedWhenPushResultIsUnknown(t *testing.T) {
 		t.Fatalf("read saved auth: %v", errRead)
 	}
 
-	repo, errOpen := git.PlainOpen(filepath.Join(root, "workspace"))
-	if errOpen != nil {
-		t.Fatalf("open workspace repo: %v", errOpen)
-	}
-	cfg, errConfig := repo.Config()
-	if errConfig != nil {
-		t.Fatalf("read workspace config: %v", errConfig)
-	}
-	cfg.Remotes["origin"].URLs = []string{remoteDir, filepath.Join(root, "missing-push-remote")}
-	if errSet := repo.SetConfig(cfg); errSet != nil {
-		t.Fatalf("set failing push URL: %v", errSet)
+	// Fail during the actual push, after the precondition and local edit.
+	store.pushRepoContext = func(ctx context.Context, repo *git.Repository, opts *git.PushOptions) error {
+		opts.RemoteURL = filepath.Join(root, "missing-push-remote")
+		return repo.PushContext(ctx, opts)
 	}
 
 	errDelete := store.Delete(t.Context(), auth.ID)
@@ -2771,13 +2767,10 @@ func TestGitTokenStoreSaveRestoresWorkspaceWhenPushFails(t *testing.T) {
 	if errOpen != nil {
 		t.Fatalf("open workspace repo: %v", errOpen)
 	}
-	cfg, errConfig := repo.Config()
-	if errConfig != nil {
-		t.Fatalf("read workspace config: %v", errConfig)
-	}
-	cfg.Remotes["origin"].URLs = []string{remoteDir, filepath.Join(root, "missing-push-remote")}
-	if errSet := repo.SetConfig(cfg); errSet != nil {
-		t.Fatalf("set failing push URL: %v", errSet)
+	// Fail during the actual push, after the precondition and local edit.
+	store.pushRepoContext = func(ctx context.Context, repo *git.Repository, opts *git.PushOptions) error {
+		opts.RemoteURL = filepath.Join(root, "missing-push-remote")
+		return repo.PushContext(ctx, opts)
 	}
 	auth.Metadata["access_token"] = "new"
 	if _, errSave = store.Save(t.Context(), auth); errSave == nil {
@@ -3083,7 +3076,8 @@ func TestGitTokenStoreSaveRollsBackWhenPushVerificationFails(t *testing.T) {
 		if errConfig != nil {
 			t.Fatalf("read repository config: %v", errConfig)
 		}
-		cfg.Remotes["origin"].URLs = []string{filepath.Join(root, "unreachable")}
+		store.remote = filepath.Join(root, "unreachable")
+		cfg.Remotes["origin"].URLs = []string{store.remote}
 		if errSet := repo.SetConfig(cfg); errSet != nil {
 			t.Fatalf("set unreachable remote: %v", errSet)
 		}

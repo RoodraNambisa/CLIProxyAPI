@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -12,7 +11,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 
+	"github.com/go-git/go-billy/v6"
 	"github.com/go-git/go-billy/v6/osfs"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/client"
@@ -84,20 +85,16 @@ func (j *gitRefreshJournal) runGitRefresh(ctx context.Context, key string, op *g
 		root, err = os.OpenRoot(filepath.Join(base, ".git"))
 		// Use the complete endpoint identity. Repositories with the same
 		// basename or different paths on one server must never share tips.
-		identity := *ep
-		if ep.User != nil {
-			identity.User = url.User(ep.User.Username())
-		}
 		s.client = client.New(j.options...)
 		defer func() { result = errors.Join(result, s.client.Close()) }()
-		digest := sha256.Sum256([]byte(identity.String()))
+		digest := gitRemoteDigest(ep)
 		dir = filepath.Join(dir, hex.EncodeToString(digest[:]))
 	}
 	if err != nil {
 		return err
 	}
 	defer func() { result = errors.Join(result, root.Close()) }()
-	s.private, err = openGitLocalDirectory(root, dir)
+	s.private, err = openGitLocalDirectory(root, dir, 0o700)
 	if err != nil {
 		return err
 	}
@@ -107,7 +104,17 @@ func (j *gitRefreshJournal) runGitRefresh(ctx context.Context, key string, op *g
 		return err
 	}
 	defer func() { result = errors.Join(result, unlock()) }()
-	if s.local == nil {
+	if s.local != nil && runtime.GOOS == "windows" {
+		// go-git marks the final object read-only. Flush its writable
+		// temporary handle before the rename instead of reopening for write.
+		rooted, errRoot := osfs.FromRoot(s.local)
+		if errRoot != nil {
+			return errRoot
+		}
+		db := filesystem.NewStorage(gitRefreshSyncFS{rooted}, nil)
+		defer func() { result = errors.Join(result, db.Close()) }()
+		s.objects = db
+	} else if s.local == nil {
 		if err = s.private.MkdirAll(filepath.Join("objects", "pack"), 0o700); err != nil {
 			return err
 		}
@@ -115,7 +122,7 @@ func (j *gitRefreshJournal) runGitRefresh(ctx context.Context, key string, op *g
 		defer func() { result = errors.Join(result, db.Close()) }()
 		s.objects = gitRefreshCache{db}
 	}
-	s.last, err = readGitLocalHash(s.private, "tip-"+s.shard)
+	s.last, err = readGitLocalHash(s.private, "tip-"+s.shard, false)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return errGitRefreshHistory
 	}
@@ -141,7 +148,7 @@ func (s *gitRefreshSession) remember(tip plumbing.Hash) error {
 	if tip == s.last {
 		return nil
 	}
-	if err := writeGitLocalHash(s.private, "tip-"+s.shard, "tmp-"+rand.Text(), tip, nil); err != nil {
+	if err := writeGitLocalFile(s.private, "tip-"+s.shard, "tmp-"+rand.Text(), []byte(tip.String()+"\n"), nil); err != nil {
 		return err
 	}
 	s.last = tip
@@ -162,7 +169,11 @@ func (s *gitRefreshSession) publish(ctx context.Context, old plumbing.Hash, chan
 		if err != nil {
 			return err
 		}
-		if err = errors.Join(verifyGitRefreshFile(f, id), f.Sync(), f.Close(), syncAuthSnapshotDirectoryAt(s.local, dir)); err != nil {
+		err = verifyGitRefreshFile(f, id)
+		if err == nil && runtime.GOOS != "windows" {
+			err = f.Sync()
+		}
+		if err = errors.Join(err, f.Close(), syncAuthSnapshotDirectoryAt(s.local, dir)); err != nil {
 			return err
 		}
 	}
@@ -170,6 +181,32 @@ func (s *gitRefreshSession) publish(ctx context.Context, old plumbing.Hash, chan
 		return err
 	}
 	return compareAndSwapGitLocalRef(ctx, s.local, s.objects, s.name, old, change.tip())
+}
+
+type gitRefreshSyncFS struct{ *osfs.RootOS }
+
+func (fs gitRefreshSyncFS) TempFile(dir, prefix string) (billy.File, error) {
+	f, err := fs.RootOS.TempFile(dir, prefix)
+	if err != nil {
+		return nil, err
+	}
+	return &gitRefreshSyncFile{File: f, fs: fs.RootOS}, nil
+}
+
+type gitRefreshSyncFile struct {
+	billy.File
+	fs *osfs.RootOS
+}
+
+func (f *gitRefreshSyncFile) Close() error {
+	err := errGitRefreshWrite
+	if syncer, ok := f.File.(billy.Syncer); ok {
+		err = syncer.Sync()
+	}
+	if err = errors.Join(err, f.File.Close()); err != nil {
+		return errors.Join(err, f.fs.Remove(f.Name()))
+	}
+	return nil
 }
 
 func verifyGitRefreshFile(f *os.File, id plumbing.Hash) (result error) {

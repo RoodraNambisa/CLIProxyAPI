@@ -60,7 +60,7 @@ func gitHeadConfig(repo string) ([]byte, error) {
 
 // Called under the repository lock only during explicit bootstrap. A deleted
 // tracked file must never cause startup to seed over the remote config.
-func (s *GitTokenStore) bootstrapGitConfig(ctx context.Context, repo string, before, oldHead []byte) error {
+func (s *GitTokenStore) bootstrapGitConfig(ctx context.Context, repo string, before, oldHead []byte, diverged bool) error {
 	head, err := gitHeadConfig(repo)
 	if err != nil {
 		return err
@@ -72,8 +72,7 @@ func (s *GitTokenStore) bootstrapGitConfig(ctx context.Context, repo string, bef
 	if err = checkGitConfigCheckout(filepath.Join(repo, gitConfigPath), before, oldHead, current, head); err != nil {
 		return err
 	}
-	s.configBase = gitConfigBase{repo: repo, tag: gitConfigTag(head)}
-	return nil
+	return s.reconcileGitConfig(ctx, repo, head, diverged)
 }
 
 func checkGitConfigCheckout(path string, before, oldHead, current, head []byte) error {
@@ -147,32 +146,11 @@ func (s *GitTokenStore) PersistConfig(ctx context.Context) (err error) {
 	if err != nil || len(bytes.TrimSpace(source)) == 0 {
 		return err
 	}
-	prepared, err := config.PrepareConfigUpload(source)
-	if err != nil {
-		return err
-	}
-	if s.configBase.repo != repo {
-		head, errHead := gitHeadConfig(repo)
-		if errHead != nil {
-			return errHead
-		}
-		s.configBase = gitConfigBase{repo: repo, tag: gitConfigTag(head)}
-	}
-	remoteState, err := s.remoteBranchPreconditionLocked(ctx)
-	if err != nil {
-		return err
-	}
-	remote, err := gitConfigBlob(repo, remoteState)
-	if err != nil {
-		return err
-	}
-	return s.configBase.publish(ctx, source, prepared, remote, func(snapshot authFileSnapshot) error {
-		return s.commitAndPushAgainstRemoteWithSnapshotsLocked(ctx, "Update config", remoteState, map[string]authFileSnapshot{gitConfigPath: snapshot}, gitConfigPath)
-	})
+	return s.publishGitConfig(ctx, repo, source)
 }
 
-func (base *gitConfigBase) publish(ctx context.Context, source, prepared, remote []byte, send func(authFileSnapshot) error) error {
-	if !bytes.Equal(remote, prepared) {
+func (base *gitConfigBase) publish(ctx context.Context, source, prepared, remote []byte, fence bool, send func(authFileSnapshot) error) error {
+	if fence || !bytes.Equal(remote, prepared) {
 		if base.tag != gitConfigTag(remote) {
 			return errRemoteConfigChanged
 		}

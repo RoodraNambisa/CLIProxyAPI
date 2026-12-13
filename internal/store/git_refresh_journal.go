@@ -37,7 +37,7 @@ type gitRefreshJournal struct {
 }
 
 func (s *GitTokenStore) RefreshJournalFor(*cliproxyauth.Auth) (codex.RefreshJournal, error) {
-	if s == nil || strings.TrimSpace(s.remote) == "" {
+	if s == nil || strings.TrimSpace(s.remote) == "" || !s.gitJournalOriginMatches() {
 		return nil, &codex.RefreshPreSendError{Stage: "claim"}
 	}
 	return &gitRefreshJournal{store: s, options: s.gitClientOptions()}, nil

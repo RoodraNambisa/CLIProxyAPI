@@ -1086,7 +1086,7 @@ func (s *PostgresStore) readConfigVersion(ctx context.Context) (*remoteConfigVer
 // comparison also detects comment-only and trailing-document-only changes.
 func (s *PostgresStore) writeConfigVersion(ctx context.Context, previous *remoteConfigVersion, data []byte) (*remoteConfigVersion, error) {
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-		return nil, errors.New("PostgreSQL TEXT requires UTF-8 configuration without NUL bytes")
+		return nil, fmt.Errorf("%w: PostgreSQL TEXT requires UTF-8 configuration without NUL bytes", errConfigUploadRejected)
 	}
 	table := s.fullTableName(s.cfg.ConfigTable)
 	var result sql.Result

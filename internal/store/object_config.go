@@ -55,18 +55,18 @@ func (s *ObjectTokenStore) writeConfigVersion(ctx context.Context, previous *rem
 	} else {
 		tag, err := configObjectETag(previous.etag)
 		if err != nil {
-			return nil, err
+			return nil, errors.Join(errConfigUploadRejected, err)
 		}
 		headers.Set("If-Match", tag)
 	}
 	headers.Set("Content-Type", "application/x-yaml")
 	url, err := s.client.PresignHeader(ctx, http.MethodPut, s.cfg.Bucket, s.prefixedKey(objectStoreConfigKey), time.Minute, nil, headers)
 	if err != nil {
-		return nil, errors.Join(errors.New("cannot sign configuration upload"), ctx.Err())
+		return nil, errors.Join(errConfigUploadRejected, errors.New("cannot sign configuration upload"), ctx.Err())
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPut, url.String(), bytes.NewReader(data))
 	if err != nil {
-		return nil, errors.New("cannot prepare configuration upload")
+		return nil, fmt.Errorf("%w: cannot prepare configuration upload", errConfigUploadRejected)
 	}
 	request.Header = headers
 	client := *s.conditionalHTTPClient()
@@ -81,6 +81,9 @@ func (s *ObjectTokenStore) writeConfigVersion(ctx context.Context, previous *rem
 	case http.StatusConflict, http.StatusPreconditionFailed:
 		return nil, errRemoteConfigChanged
 	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+		http.StatusMethodNotAllowed, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return nil, fmt.Errorf("%w: HTTP %d", errConfigUploadRejected, response.StatusCode)
 	default:
 		return nil, fmt.Errorf("conditional configuration upload returned HTTP %d", response.StatusCode)
 	}
