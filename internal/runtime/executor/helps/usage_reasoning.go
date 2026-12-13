@@ -3,20 +3,27 @@ package helps
 import (
 	"bytes"
 	"strings"
+	"unsafe"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 )
 
 // Only the final outbound payload is evidence of a provider's reasoning setting.
 // A configuration update persists on continuations. A baseline is per turn.
 func translatedUsageEffort(payload []byte, format string) (string, bool) {
+	// Every effort path below has at least one of these keys. Scan for
+	// protocol fields once before searching the whole transcript per format.
+	if len(payload) >= 16<<10 && !util.JSONMayContainAnyField(payload, "reasoning", "reasoning_effort", "thinking", "output_config", "generationConfig", "generation_config") {
+		return "", false
+	}
 	if format == "codex" && bytes.Contains(payload, []byte("persistent")) && gjson.GetBytes(payload, "reasoning.experimental.persistent.deadline").Exists() {
 		return "persistent", false
 	}
 	if thinking.MayContainCodexUpdate(payload) && gjson.ValidBytes(payload) {
 		var last string
-		if input := gjson.GetBytes(payload, "input"); input.IsArray() {
+		if input := gjson.Get(unsafe.String(unsafe.SliceData(payload), len(payload)), "input"); input.IsArray() {
 			input.ForEach(func(_, item gjson.Result) bool {
 				if item.Get("type").Str == "configuration_update" {
 					value := item.Get("reasoning.effort")

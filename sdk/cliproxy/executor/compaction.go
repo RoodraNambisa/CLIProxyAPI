@@ -3,6 +3,7 @@ package executor
 import (
 	"bytes"
 	"strings"
+	"unsafe"
 
 	"github.com/tidwall/gjson"
 )
@@ -13,13 +14,15 @@ func IsResponsesCompaction(payload []byte, alt string) bool {
 	if strings.EqualFold(strings.Trim(strings.TrimSpace(alt), "/"), "responses/compact") {
 		return true
 	}
-	if !bytes.Contains(payload, []byte("compaction_trigger")) && !bytes.Contains(payload, []byte(`\u`)) {
+	if !bytes.Contains(payload, []byte(`"compaction_trigger"`)) && !bytes.Contains(payload, []byte(`\u`)) {
 		return false
 	}
-	input := gjson.GetBytes(payload, "input")
+	// A read-only view keeps historical content out of a second buffer.
+	input := gjson.Get(unsafe.String(unsafe.SliceData(payload), len(payload)), "input")
 	if !input.IsArray() || !gjson.ValidBytes(payload) {
 		return false
 	}
-	items := input.Array()
-	return len(items) > 0 && items[len(items)-1].Get("type").String() == "compaction_trigger"
+	var last gjson.Result
+	input.ForEach(func(_, item gjson.Result) bool { last = item; return true })
+	return last.Get("type").String() == "compaction_trigger"
 }

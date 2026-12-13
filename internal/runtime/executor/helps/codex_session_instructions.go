@@ -135,7 +135,7 @@ func (t CodexInstructionTurn) LogBody(body []byte) []byte {
 }
 
 func mayHaveInstructions(body []byte) bool {
-	return bytes.Contains(body, []byte(sessionInstructionMarker)) || bytes.Contains(body, []byte(`\u`))
+	return bytes.Contains(body, []byte(`"`+sessionInstructionMarker+`"`)) || bytes.Contains(body, []byte(`\u`))
 }
 
 func PrepareCodexSessionInstructions(ctx context.Context, cfg *config.Config, credential *auth.Auth, req core.Request, opts core.Options, body []byte, ws bool) ([]byte, CodexInstructionTurn, error) {

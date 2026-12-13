@@ -1,9 +1,11 @@
 package session
 
 import (
-	"bytes"
 	"net/http"
+	"slices"
+	"unsafe"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 )
 
@@ -18,33 +20,48 @@ func ExtractUsageIdentity(headers http.Header, payload []byte) (Identity, string
 		}
 		return ""
 	}
-	// Avoid copying the entire input transcript or embedded image data.
-	field := func(path string) gjson.Result {
-		if !bytes.Contains(payload, []byte(`"`+path+`"`)) {
-			return gjson.Result{}
+	// Only inspect the envelope. Parsed values borrow the caller's buffer
+	// during this call. explicitID clones every identifier that escapes.
+	keys := []string{
+		"client_metadata", "metadata", "conversation", "client_request_id", "request_id",
+		"session_id", "sessionId", "conversation_id", "conversationId", "thread_id", "threadId",
+		"parent_thread_id", "parent_session_id", "parent_conversation_id", "parentThreadId",
+		"parentSessionId", "forked_from_thread_id",
+	}
+	fields := make(map[string]gjson.Result)
+	if util.JSONMayContainAnyField(payload, keys...) {
+		root := gjson.Parse(unsafe.String(unsafe.SliceData(payload), len(payload)))
+		if root.IsObject() {
+			root.ForEach(func(key, value gjson.Result) bool {
+				if slices.Contains(keys, key.Str) {
+					if _, present := fields[key.Str]; !present {
+						fields[key.Str] = value
+					}
+				}
+				return true
+			})
 		}
-		return gjson.GetBytes(payload, path)
 	}
 	bodyID := func(paths ...string) string {
 		for _, path := range paths {
-			if id := stringID(field(path)); id != "" {
+			if id := stringID(fields[path]); id != "" {
 				return id
 			}
 		}
 		return ""
 	}
-	frame := field("client_metadata")
+	frame := fields["client_metadata"]
 	turn := frame.Get("x-codex-turn-metadata")
 	if turn.Type == gjson.String && len(turn.Str) <= 64<<10 && gjson.Valid(turn.Str) {
 		turn = gjson.Parse(turn.Str)
 	}
-	roots := []gjson.Result{frame, turn, field("metadata")}
+	roots := []gjson.Result{frame, turn, fields["metadata"]}
 	sid := rootID(roots, "session_id", "session-id", "sessionId", "conversation_id")
 	tid := rootID(roots, "thread_id", "thread-id", "threadId")
 	parent := rootID(roots, "x-codex-parent-thread-id", "parent_thread_id", "parent_session_id", "forked_from_thread_id")
 	request := rootID(roots, "x-client-request-id", "client_request_id", "request_id")
 
-	if bytes.Contains(payload, []byte(`_id"`)) || bytes.Contains(payload, []byte(`Id"`)) {
+	if len(fields) > 0 {
 		if request == "" {
 			request = bodyID("client_request_id", "request_id")
 		}
@@ -59,7 +76,9 @@ func ExtractUsageIdentity(headers http.Header, payload []byte) (Identity, string
 	if request == "" {
 		request = header("X-Client-Request-Id", "X-Request-Id")
 	}
-	if sid == "" && tid == "" && bytes.Contains(payload, []byte(`"conversation"`)) {
+	if sid == "" && tid == "" && fields["conversation"].Exists() {
+		// gjson resolves the first matching nested path, even when a
+		// preceding occurrence of the outer key contains no id.
 		sid = stringID(gjson.GetBytes(payload, "conversation.id"))
 	}
 

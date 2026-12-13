@@ -305,7 +305,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		toolCacheTurn.socket = socket
 		requestJSON = toolCacheTurn.repairRequest(requestJSON)
 		requestJSON = dedupeResponsesWebsocketInputItemsByID(requestJSON)
-		h.PinChatGPTWebImageErrorSanitization(c, !cliproxyexecutor.IsResponsesCompaction(requestJSON, "") && coreauth.PayloadHasImageGenerationTool(requestJSON))
+		h.PinChatGPTWebImageErrorSanitization(c, coreauth.PayloadHasImageGenerationTool(requestJSON) && !cliproxyexecutor.IsResponsesCompaction(requestJSON, ""))
 		updatedLastRequest = bytes.Clone(requestJSON)
 
 		modelName := gjson.GetBytes(requestJSON, "model").String()

@@ -30,6 +30,7 @@ type CodexRequestRewriteOptions struct {
 // RewriteCodexRequestEnvelope applies common Codex top-level mutations in one
 // scan, avoiding a full payload copy for every individual field update. Its
 // callers provide translator-produced or previously validated JSON objects.
+// Treat the result as immutable: a matching envelope can reuse the input.
 func RewriteCodexRequestEnvelope(payload []byte, opts CodexRequestRewriteOptions) ([]byte, error) {
 	trimmed := bytes.TrimSpace(payload)
 	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
@@ -37,6 +38,12 @@ func RewriteCodexRequestEnvelope(payload []byte, opts CodexRequestRewriteOptions
 	}
 
 	model := strings.TrimSpace(opts.Model)
+	// The Responses translator already emits most controls. Leave large
+	// histories in place when no HTTP-specific field needs changing.
+	if len(trimmed) >= 16<<10 && codexEnvelopeReady(trimmed, model, opts) {
+		// Later cache/identity visitors expect the object at byte zero.
+		return trimmed, nil
+	}
 	out := make([]byte, 0, len(payload)+64)
 	out = append(out, '{')
 	fields := 0
@@ -86,6 +93,37 @@ func RewriteCodexRequestEnvelope(payload []byte, opts CodexRequestRewriteOptions
 	}
 	out = append(out, '}')
 	return out, nil
+}
+
+// Fall back to the canonical rewrite for ambiguous controls, escaped keys,
+// state fields and stream options. The visitor still scans the entire envelope
+// before returning true; a late duplicate must never undo the requested policy.
+func codexEnvelopeReady(body []byte, model string, opts CodexRequestRewriteOptions) bool {
+	var hasModel, hasStream, hasInstructions bool
+	ready := true
+	err := visitCodexTopLevelFieldsUntil(body, func(key, value []byte) bool {
+		switch codexRequestField(key) {
+		case codexRequestFieldModel:
+			if model != "" {
+				ready = !hasModel && string(key) == `"model"` && len(value) == len(model)+2 && value[0] == '"' && value[len(value)-1] == '"' && string(value[1:len(value)-1]) == model && bytes.IndexByte(value, '\\') < 0
+				hasModel = true
+			}
+		case codexRequestFieldStream:
+			if opts.Stream != CodexStreamPreserve {
+				ready = opts.Stream == CodexStreamForceEnabled && !hasStream && string(key) == `"stream"` && string(value) == "true"
+				hasStream = true
+			}
+		case codexRequestFieldResponseState, codexRequestFieldStreamOptions:
+			ready = !opts.StripResponseState
+		case codexRequestFieldInstructions:
+			if opts.EnsureInstructions {
+				ready = !hasInstructions && string(value) != "null"
+				hasInstructions = true
+			}
+		}
+		return ready
+	})
+	return err == nil && ready && (model == "" || hasModel) && (opts.Stream != CodexStreamForceEnabled || hasStream) && (!opts.EnsureInstructions || hasInstructions)
 }
 
 type codexRequestFieldKind uint8

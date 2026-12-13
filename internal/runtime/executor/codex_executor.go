@@ -1284,9 +1284,14 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, preparedTier.ServiceTierRule)
 	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, body, preparedTier.ServiceTierRule, reporter)
 	originalTranslated = nil
-	body, _ = helps.SetStringIfDifferent(body, "model", baseModel)
-	body, _ = sjson.DeleteBytes(body, "stream")
-	body = normalizeCodexInstructions(body)
+	// Compact requests keep their response state. Coalesce the model,
+	// stream and instruction changes into one copy of the transcript.
+	body, err = helps.RewriteCodexRequestEnvelope(body, helps.CodexRequestRewriteOptions{
+		Model: baseModel, Stream: helps.CodexStreamRemove, EnsureInstructions: true,
+	})
+	if err != nil {
+		return resp, err
+	}
 	body, err = e.applyCodexImageToolPolicy(auth, body, opts)
 	if err != nil {
 		return resp, err

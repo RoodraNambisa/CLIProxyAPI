@@ -1,6 +1,9 @@
 package executor
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestResponsesCompactionBoundaries(t *testing.T) {
 	for _, tc := range []struct {
@@ -18,5 +21,13 @@ func TestResponsesCompactionBoundaries(t *testing.T) {
 		if got := IsResponsesCompaction([]byte(tc.payload), tc.alt); got != tc.want {
 			t.Errorf("compaction=%t, want %t for %s/%s", got, tc.want, tc.alt, tc.payload)
 		}
+	}
+}
+
+func TestLateEscapedCompactionTrigger(t *testing.T) {
+	prefix := `{"input":[{"role":"user","content":"` + strings.Repeat("not a trigger ", 4096) + `"},`
+	tail := `{"type":"comp\u0061ction_trigger"}]}`
+	if !IsResponsesCompaction([]byte(prefix+tail), "") || IsResponsesCompaction([]byte(prefix+tail+`{}`), "") {
+		t.Fatal("compaction requires a valid envelope and a terminal trigger")
 	}
 }

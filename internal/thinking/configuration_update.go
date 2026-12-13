@@ -13,7 +13,7 @@ import (
 // MayContainCodexUpdate is a fast negative check. Any ASCII byte in the type
 // string may use a JSON Unicode escape. Callers still check decoded input items.
 func MayContainCodexUpdate(body []byte) bool {
-	return bytes.Contains(body, []byte("configuration_update")) || bytes.Contains(body, []byte(`\u00`))
+	return bytes.Contains(body, []byte(`"configuration_update"`)) || bytes.Contains(body, []byte(`\u00`))
 }
 
 // Legacy compact requests switch effort appliers only for actual updates.
