@@ -1193,8 +1193,8 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		return true
 	}
 	scanner := bufio.NewScanner(httpResp.Body)
-	scanner.Buffer(make([]byte, 64*1024), codexSSEMaxFrameBytes)
-	scanner.Split(helps.SplitSSEDataEvents)
+	scanner.Buffer(nil, codexSSEMaxFrameBytes)
+	scanner.Split(helps.NewCodexSSESplitter(false))
 	for scanner.Scan() {
 		if !processEvent(scanner.Bytes()) {
 			break
@@ -1622,12 +1622,8 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 			}
 		}()
 		scanner := bufio.NewScanner(httpResp.Body)
-		scanner.Buffer(make([]byte, 64*1024), codexSSEMaxFrameBytes)
-		if trustUpstreamSSE {
-			scanner.Split(splitCodexSSELinesPreserveEndings)
-		} else {
-			scanner.Split(helps.SplitSSEDataEvents)
-		}
+		scanner.Buffer(nil, codexSSEMaxFrameBytes)
+		scanner.Split(helps.NewCodexSSESplitter(trustUpstreamSSE))
 		claudeInputTokens := helps.ClaudeInputTokenState{Estimate: e.codexPreparedSessionIdentity(ctx, req, opts).ClaudeInputTokensEstimate}
 		var param any
 		outputItemsByIndex := make(map[int64][]byte)
@@ -1942,25 +1938,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 }
 
 func splitCodexSSELinesPreserveEndings(data []byte, atEOF bool) (advance int, token []byte, err error) {
-	for index, value := range data {
-		switch value {
-		case '\n':
-			return index + 1, data[:index+1], nil
-		case '\r':
-			if index+1 == len(data) && !atEOF {
-				return 0, nil, nil
-			}
-			lineEnd := index + 1
-			if lineEnd < len(data) && data[lineEnd] == '\n' {
-				lineEnd++
-			}
-			return lineEnd, data[:lineEnd], nil
-		}
-	}
-	if atEOF && len(data) > 0 {
-		return len(data), data, nil
-	}
-	return 0, nil, nil
+	return helps.NewCodexSSESplitter(true)(data, atEOF)
 }
 
 func appendBoundedCodexTrustedSSEFrame(frame, line []byte, maxBytes int) ([]byte, error) {
