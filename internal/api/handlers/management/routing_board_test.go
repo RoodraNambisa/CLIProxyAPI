@@ -185,31 +185,12 @@ func TestRoutingBoardChannelBatchOneConfigWrite(t *testing.T) {
 	for i := range 3 {
 		cfg.CodexKey = append(cfg.CodexKey, config.CodexKey{APIKey: "secret-marker-" + strconv.Itoa(i), BaseURL: "https://example.invalid/v1", Priority: 4, APIManagement: config.APIManagement{ChannelName: "Channel " + strconv.Itoa(i)}})
 	}
-	if _, err := synthesizer.PrepareManagedCredentials(cfg); err != nil {
-		t.Fatal(err)
-	}
-	path := writeTestConfigFile(t)
-	if err := config.SaveConfigPreserveComments(path, cfg); err != nil {
-		t.Fatal(err)
-	}
-	creds, err := synthesizer.NewConfigSynthesizer().Synthesize(&synthesizer.SynthesisContext{Config: cfg, Now: time.Now(), IDGenerator: synthesizer.NewStableIDGenerator()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := coreauth.NewManager(nil, &coreauth.RoundRobinSelector{}, nil)
-	m.SetConfig(cfg)
-	for _, a := range creds {
-		if _, err = m.Register(coreauth.WithSkipPersist(t.Context()), a); err != nil {
-			t.Fatal(err)
-		}
-	}
+	h, r, path := boardWithAPIKeys(t, cfg)
 	apply := 0
-	h := &Handler{cfg: cfg, authManager: m, configFilePath: path}
 	h.SetRuntimeConfigApplier(func(context.Context, *config.Config) (config.RuntimeApplyResult, error) {
 		apply++
 		return config.RuntimeApplyResult{Applied: true}, nil
 	})
-	r := newBoardRouter(h)
 	page := readBoard(t, r, gin.H{"priority": 4}).Page
 	if len(page.Items) != 3 {
 		t.Fatalf("channels %+v", page)
@@ -261,5 +242,139 @@ func BenchmarkRoutingBoardPage(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func boardWithAPIKeys(t *testing.T, cfg *config.Config) (*Handler, *gin.Engine, string) {
+	t.Helper()
+	if _, err := synthesizer.PrepareManagedCredentials(cfg); err != nil {
+		t.Fatal(err)
+	}
+	path := writeTestConfigFile(t)
+	if err := config.SaveConfigPreserveComments(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	creds, err := synthesizer.NewConfigSynthesizer().Synthesize(&synthesizer.SynthesisContext{Config: cfg, Now: time.Now(), IDGenerator: synthesizer.NewStableIDGenerator()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := coreauth.NewManager(nil, &coreauth.RoundRobinSelector{}, nil)
+	t.Cleanup(m.TrafficController().Close)
+	m.SetConfig(cfg)
+	for _, a := range creds {
+		if _, err = m.Register(coreauth.WithSkipPersist(t.Context()), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	h := &Handler{cfg: cfg, authManager: m, configFilePath: path}
+	t.Cleanup(h.routingBoard.close)
+	return h, newBoardRouter(h), path
+}
+
+func TestRoutingBoardChildExplicitZero(t *testing.T) {
+	cfg := &config.Config{OpenAICompatibility: []config.OpenAICompatibility{{
+		Name: "compatible", BaseURL: "https://example.invalid", Priority: 7,
+		Models:        []config.OpenAICompatibilityModel{{Name: "fixture"}},
+		APIKeyEntries: []config.OpenAICompatibilityAPIKey{{APIKey: "sample-1"}, {APIKey: "sample-2"}},
+	}}}
+	h, r, path := boardWithAPIKeys(t, cfg)
+	initial, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.SetConfig(initial); err != nil {
+		t.Fatal(err)
+	}
+	h.SetRuntimeConfigApplier(func(_ context.Context, c *config.Config) (config.RuntimeApplyResult, error) {
+		if v := c.OpenAICompatibility[0].APIKeyEntries[0].Priority; v == nil || *v != 0 {
+			t.Fatal("missing priority at runtime")
+		}
+		return config.RuntimeApplyResult{Applied: true}, nil
+	})
+	view := readBoard(t, r, gin.H{"priority": 7})
+	first := cfg.OpenAICompatibility[0].APIKeyEntries[0].CredentialIndex
+	var edits []coreauth.RoutingChange
+	for _, row := range view.Page.Items {
+		if row.Index == first {
+			edits = append(edits, coreauth.RoutingChange{Index: row.Index, Revision: row.Revision, Priority: new(0)})
+		}
+	}
+	if len(edits) != 1 || readBoard(t, r, gin.H{"priority": 0, "draft": edits}).Page.Total != 1 {
+		t.Fatal("unexpected draft at priority zero")
+	}
+	w := boardCall(r, "PATCH", routingBatch{"api", edits})
+	if w.Code != 200 {
+		t.Fatalf("PATCH %d %s", w.Code, w.Body)
+	}
+	saved, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := &saved.OpenAICompatibility[0]
+	keys := parent.APIKeyEntries
+	if saved.SourceETag == view.ConfigETag || parent.Priority != 7 || len(keys) != 2 || keys[0].Priority == nil || *keys[0].Priority != 0 || keys[1].Priority != nil {
+		t.Fatal("child override lost or sibling changed on reload")
+	}
+	for i := range keys {
+		if keys[i].CredentialID != cfg.OpenAICompatibility[0].APIKeyEntries[i].CredentialID {
+			t.Fatal("credential identity changed")
+		}
+	}
+}
+
+func TestRoutingOverrideRoundTripExplicitOff(t *testing.T) {
+	path := writeTestConfigFile(t)
+	const source = `routing:
+  session-affinity: true
+  per-auth-concurrency: 8
+  session-affinity-capacity-spillover: true
+  priority-overrides:
+    - priority: 5
+      strategy: random
+      extension: keep # marker
+---
+keep: 'unchanged'
+`
+	if err := os.WriteFile(path, []byte(source), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{configFilePath: path}
+	if err = h.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	h.SetRuntimeConfigApplier(func(context.Context, *config.Config) (config.RuntimeApplyResult, error) {
+		return config.RuntimeApplyResult{Applied: true}, nil
+	})
+	r := gin.New()
+	r.Use(h.ConfigMutationMiddleware())
+	r.PUT("/routing/priority-overrides", h.PutRoutingPriorityOverrides)
+	raw := `{"value":[{"priority":5,"strategy":"random","per-auth-concurrency":0,"max-retry-credentials":0,"session-affinity-capacity-spillover":false,"queue":{"enabled":false},"subscription-overrides":[{"providers":["codex"],"per-auth-concurrency":0}]}]}`
+	req := httptest.NewRequest("PUT", "/routing/priority-overrides", strings.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("If-Match", cfg.SourceETag)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatalf("PUT %d %s", w.Code, w.Body)
+	}
+	saved, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := saved.Routing.PriorityOverrides[0]
+	sub := rule.SubscriptionOverrides[0]
+	if rule.PerAuthConcurrency == nil || *rule.PerAuthConcurrency != 0 || rule.SessionAffinityCapacitySpillover == nil || *rule.SessionAffinityCapacitySpillover || rule.Queue == nil || rule.Queue.Enabled || rule.MaxRetryCredentials == nil || *rule.MaxRetryCredentials != 0 || sub.PerAuthConcurrency == nil || *sub.PerAuthConcurrency != 0 {
+		t.Fatal("lost explicit zero or false")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(after, []byte("extension: keep # marker")) || !bytes.HasSuffix(after, []byte(`---
+keep: 'unchanged'
+`)) {
+		t.Fatalf("unrelated content lost: %v", err)
 	}
 }
