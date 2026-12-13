@@ -234,6 +234,7 @@ type Manager struct {
 	chatGPTWebQuotaGeneration  uint64
 	authIndexesByID            map[string]string
 	authIDsByIndex             map[string]map[string]struct{}
+	credentialTargets          credentialTargetIndex
 	managedFileAuthIDs         map[string]map[string]struct{}
 	managedFileKeysByAuthID    map[string][]string
 	managementAuthCatalog      map[string]*Auth

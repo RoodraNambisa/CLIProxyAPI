@@ -280,6 +280,12 @@ func (m *Manager) updateManagementAuthCatalogLocked(auth *Auth) {
 		m.managementAuthCatalog = make(map[string]*Auth)
 	}
 	id := strings.TrimSpace(auth.ID)
+	// A routing alias can change without affecting either catalog projection.
+	m.credentialTargets.update(id, auth)
+	if index := strings.TrimSpace(auth.Index); index != m.authIndexesByID[id] {
+		// A live catalog refresh need not be a full index installation.
+		m.credentialTargets.watch(id, "", index)
+	}
 	next := managementAuthCatalogSummary(auth, m.authPlanTypesByID[id])
 	nextUsage := usageAuthInfoLocked(auth, strings.TrimSpace(auth.Index))
 	if reflect.DeepEqual(m.managementAuthCatalog[id], next) && m.usageAuthCatalog[id] == nextUsage {
@@ -586,6 +592,10 @@ func (m *Manager) addAuthIndexesLocked(auth *Auth, cfg *internalconfig.Config) {
 		return
 	}
 	id := strings.TrimSpace(auth.ID)
+	if m.auths[id] != auth {
+		// A non-canonical runtime key cannot be retrieved by the trimmed ID.
+		m.credentialTargets.incomplete = true
+	}
 	if index := strings.TrimSpace(auth.Index); index != "" {
 		m.authIndexesByID[id] = index
 		addIDToDependencySet(m.authIDsByIndex, index, id)
@@ -648,6 +658,8 @@ func (m *Manager) installAuthLocked(id string, auth *Auth) {
 	if auth.Provider == "copilot" {
 		auth.inheritCopilotCatalog(m.auths[id])
 	}
+	previous := m.auths[id]
+	m.credentialTargets.prepareReplacement(id, previous, auth)
 	m.removeAuthIndexesLocked(id)
 	carryCodexEvidence(m.auths[id], auth)
 	// Carry observations only across installations of the same live credential.
@@ -680,6 +692,7 @@ func (m *Manager) removeAuthLocked(id string) {
 	delete(m.responseModelStats.auths, id)
 	m.responseModelStats.mu.Unlock()
 	m.removeAuthIndexesLocked(id)
+	m.credentialTargets.remove(id)
 	m.removeManagementAuthCatalogLocked(id)
 	m.removeAPIKeyModelAliasForAuthLocked(removed)
 	m.authIndexRevision++
@@ -750,6 +763,7 @@ type managerAuthIndexState struct {
 	chatGPTWebQuotaGeneration  uint64
 	authIndexesByID            map[string]string
 	authIDsByIndex             map[string]map[string]struct{}
+	credentialTargets          credentialTargetIndex
 	managedFileAuthIDs         map[string]map[string]struct{}
 	managedFileKeysByAuthID    map[string][]string
 	managementAuthCatalog      map[string]*Auth
@@ -837,6 +851,7 @@ func buildManagerAuthIndexState(auths map[string]*Auth, persisted []*Auth, compl
 		chatGPTWebQuotaGeneration:  builder.chatGPTWebQuotaGeneration,
 		authIndexesByID:            builder.authIndexesByID,
 		authIDsByIndex:             builder.authIDsByIndex,
+		credentialTargets:          builder.credentialTargets,
 		managedFileAuthIDs:         builder.managedFileAuthIDs,
 		managedFileKeysByAuthID:    builder.managedFileKeysByAuthID,
 		managementAuthCatalog:      builder.managementAuthCatalog,
@@ -868,6 +883,8 @@ func (m *Manager) applyManagerAuthIndexStateLocked(state managerAuthIndexState) 
 	m.chatGPTWebQuotaGeneration = state.chatGPTWebQuotaGeneration
 	m.authIndexesByID = state.authIndexesByID
 	m.authIDsByIndex = state.authIDsByIndex
+	state.credentialTargets.keepPendingRechecks(m.credentialTargets, m.auths)
+	m.credentialTargets = state.credentialTargets
 	m.managedFileAuthIDs = state.managedFileAuthIDs
 	m.managedFileKeysByAuthID = state.managedFileKeysByAuthID
 	if !reflect.DeepEqual(m.managementAuthCatalog, state.managementAuthCatalog) || !reflect.DeepEqual(m.usageAuthCatalog, state.usageAuthCatalog) {
