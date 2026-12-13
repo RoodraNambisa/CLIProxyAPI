@@ -52,6 +52,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			}
 			return nil, errPick
 		}
+		selectedCatalog := captureCodexCatalog(auth)
 		commitImmediateAuthRequestReservation(executor, opts.AuthRequestSlot)
 		roundState.tried[auth.ID] = struct{}{}
 		resolvedAuth, errProxy := m.ResolveProxyAuth(ctx, auth)
@@ -119,6 +120,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 		publishErrorResponseSourceMetadata(opts.Metadata, errorResponseSourceForAuth(auth, provider))
 		opts = withSelectedAuthInstanceMetadata(opts, auth)
 		models, pooled, aliasResult, routing := m.preparedExecutionModelsWithAlias(auth, routeModel, opts)
+		routing = routing.withCodexCatalog(selectedCatalog)
 		if len(models) == 0 {
 			if strictSessionAffinity {
 				return nil, withAuthErrorResponseSource(newStrictSessionAffinityError("session bound auth has no executable models"), auth, provider)

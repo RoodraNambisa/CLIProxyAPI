@@ -175,7 +175,7 @@ func (m *catalogController) refresh(ctx context.Context, index int, label string
 			if index == devinCatalog {
 				client, devinModels, err = readDevinCatalog(ctx, src, proxy)
 			} else {
-				parsed, client, err = readCatalog(ctx, src, proxy, index == clientCatalog)
+				parsed, client, err = readCatalog(ctx, src, proxy, index, kind)
 			}
 			if err == nil || ctx.Err() != nil {
 				break
@@ -250,12 +250,12 @@ func parseOrdinaryCatalog(data []byte) (*staticModelsJSON, error) {
 	return &parsed, nil
 }
 
-func readCatalog(ctx context.Context, source, proxy string, codex bool) (*staticModelsJSON, []byte, error) {
+func readCatalog(ctx context.Context, source, proxy string, index int, kind string) (*staticModelsJSON, []byte, error) {
 	raw, err := readCatalogBytes(ctx, source, proxy)
 	if err != nil {
 		return nil, nil, err
 	}
-	if codex {
+	if index == clientCatalog {
 		prepared, err := prepareCodexClientModels(raw)
 		if err != nil {
 			return nil, nil, fmt.Errorf("Codex catalog validation failed: %w", err)
@@ -263,7 +263,47 @@ func readCatalog(ctx context.Context, source, proxy string, codex bool) (*static
 		return nil, prepared, nil
 	}
 	parsed, err := parseOrdinaryCatalog(raw)
+	if err == nil && kind == "default" {
+		fillDefaultCodexCapabilities(parsed, raw)
+	}
 	return parsed, nil, err
+}
+
+// The public catalog may lag the bundled Codex client template. Fill only
+// missing declarations on stock tiers, never an explicit false or a custom source.
+func fillDefaultCodexCapabilities(catalog *staticModelsJSON, raw []byte) {
+	// Decode presence with the same field matching rules as the model catalog.
+	type declaration struct {
+		Update json.RawMessage `json:"support_configuration_update"`
+	}
+	var fields struct {
+		Team []declaration `json:"codex-team"`
+		Plus []declaration `json:"codex-plus"`
+		Pro  []declaration `json:"codex-pro"`
+	}
+	loaded := false
+	for _, tier := range []struct {
+		models       []*ModelInfo
+		declarations *[]declaration
+	}{
+		{catalog.CodexTeam, &fields.Team},
+		{catalog.CodexPlus, &fields.Plus},
+		{catalog.CodexPro, &fields.Pro},
+	} {
+		for i, model := range tier.models {
+			if model.ID != "gpt-6.3-astra" || model.SupportConfigurationUpdate {
+				continue
+			}
+			if !loaded {
+				if err := json.Unmarshal(raw, &fields); err != nil {
+					return
+				}
+				loaded = true
+			}
+			declarations := *tier.declarations
+			model.SupportConfigurationUpdate = i < len(declarations) && len(declarations[i].Update) == 0
+		}
+	}
 }
 
 func readDevinCatalog(ctx context.Context, source, proxy string) ([]byte, []*ModelInfo, error) {

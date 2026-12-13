@@ -95,6 +95,11 @@ func ApplyThinkingWithSummary(body []byte, model, fromFormat, toFormat, provider
 	return applyThinking(body, nil, model, fromFormat, toFormat, providerKey, nil, false, summary)
 }
 
+// ApplyCodexCatalogThinking preserves legacy compact behavior for implicit models.
+func ApplyCodexCatalogThinking(body []byte, model, fromFormat, toFormat string, info *registry.ModelInfo, summary SummaryConfig) ([]byte, error) {
+	return applyThinking(body, nil, model, fromFormat, toFormat, "codex", info, false, summary)
+}
+
 // ApplyThinkingWithModelInfo uses the capability snapshot selected for this
 // execution attempt, while keeping the canonical validation and provider path.
 func ApplyThinkingWithModelInfo(body, sourceBody []byte, model, fromFormat, toFormat, providerKey string, modelInfo *registry.ModelInfo) ([]byte, error) {
@@ -144,7 +149,7 @@ func applyThinking(body, sourceBody []byte, model, fromFormat, toFormat, provide
 	baseModel := suffixResult.ModelName
 	// Use provider-specific lookup to handle capability differences across providers.
 	modelInfo := resolvedModelInfo
-	if !resolved {
+	if !resolved && modelInfo == nil {
 		modelInfo = registry.LookupModelInfo(baseModel, providerKey)
 	}
 

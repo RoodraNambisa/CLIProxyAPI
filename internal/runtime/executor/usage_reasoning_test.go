@@ -19,8 +19,10 @@ func TestUsageReasoningWebsocketContinuations(t *testing.T) {
 	// Exercise an endpoint that accepts a timeline. Other routes collapse
 	// adjustments into a single request-level effort before reaching the wire.
 	info := registry.LookupModelInfo("gpt-6.3-astra", "codex")
+	if info == nil || !info.SupportConfigurationUpdate {
+		t.Fatal("Astra must accept configuration updates")
+	}
 	info.ID = "timeline-model"
-	info.SupportConfigurationUpdate = true
 	reg := registry.GetGlobalRegistry()
 	reg.RegisterClient(t.Name(), "codex", []*registry.ModelInfo{info})
 	t.Cleanup(func() { reg.UnregisterClient(t.Name()) })

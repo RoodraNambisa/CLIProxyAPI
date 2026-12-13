@@ -38,6 +38,7 @@ func (m *Manager) ProbeCredential(ctx context.Context, expected *Auth, executor 
 	if !m.authInstallationCurrent(expected) || expected.RuntimeInstanceRetired() {
 		return runtimeAuthInstanceRetiredError()
 	}
+	selectedCatalog := captureCodexCatalog(expected)
 	opts = ensureRequestedModelMetadata(opts, req.Model)
 	if preparer, ok := executor.(ProviderRequestPreparer); ok {
 		operation := core.RequestOperationExecute
@@ -70,7 +71,7 @@ func (m *Manager) ProbeCredential(ctx context.Context, expected *Auth, executor 
 	if err != nil {
 		return err
 	}
-	routing := m.loadAPIKeyModelRouting()
+	routing := m.loadAPIKeyModelRouting().withCodexCatalog(selectedCatalog)
 	models := m.executionModelCandidates(auth, req.Model, routing)
 	if len(models) == 0 {
 		return fmt.Errorf("credential has no upstream model mapping")
@@ -79,6 +80,9 @@ func (m *Manager) ProbeCredential(ctx context.Context, expected *Auth, executor 
 	req.Model = models[0]
 	req = attachResolvedAPIKeyModelInfo(routing, req, auth, requested, req.Model)
 	opts = withSelectedAuthInstanceMetadata(opts, auth)
+	if opts.Metadata != nil {
+		opts.Metadata[core.SelectedAuthMetadataKey] = auth.ID
+	}
 	ctx, release, active := m.beginCurrentAuthExecution(ctx, auth, executor)
 	if !active {
 		return runtimeAuthInstanceRetiredError()

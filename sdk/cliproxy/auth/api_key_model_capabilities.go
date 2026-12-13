@@ -25,6 +25,24 @@ type apiKeyModelRoutingSnapshot struct {
 	config       *config.Config
 	aliases      apiKeyModelAliasTable
 	capabilities apiKeyModelCapabilityTable
+	codexCatalog *registry.CodexAttemptCatalog
+}
+
+func captureCodexCatalog(a *Auth) *registry.CodexAttemptCatalog {
+	if a == nil || !strings.EqualFold(a.Provider, "codex") {
+		return nil
+	}
+	return registry.GetGlobalRegistry().CodexCatalogForAttempt(a.ID)
+}
+
+// Only the attempt owns this copy. Never mutate the manager's published routing.
+func (s *apiKeyModelRoutingSnapshot) withCodexCatalog(catalog *registry.CodexAttemptCatalog) *apiKeyModelRoutingSnapshot {
+	if catalog == nil {
+		return s
+	}
+	attempt := *s
+	attempt.codexCatalog = catalog
+	return &attempt
 }
 
 type resolvedAPIKeyModelInfo struct {
@@ -95,17 +113,39 @@ func ResolvedModelInputModalities(req cliproxyexecutor.Request) ([]string, bool)
 	return append([]string(nil), bound.info.SupportedInputModalities...), true
 }
 
+// Keep an implicit catalog declaration separate from an explicit API model.
+type codexCatalogBinding struct{ info *registry.ModelInfo }
+
+// ResolvedCodexCatalogModel returns the attempt's read-only catalog snapshot.
+func ResolvedCodexCatalogModel(req cliproxyexecutor.Request) *registry.ModelInfo {
+	bound, _ := req.Metadata[resolvedAPIKeyModelInfoMetadataKey].(codexCatalogBinding)
+	return bound.info
+}
+
 func attachResolvedAPIKeyModelInfo(routing *apiKeyModelRoutingSnapshot, req cliproxyexecutor.Request, auth *Auth, routeModel, upstreamModel string) cliproxyexecutor.Request {
 	info, ok := lookupAPIKeyModelCapability(routing, auth, routeModel, upstreamModel)
 	_, previouslyBound := req.Metadata[resolvedAPIKeyModelInfoMetadataKey]
 	compatAttempt := isOpenAICompatAPIKeyAuth(auth)
-	if !ok && !previouslyBound && !compatAttempt {
+	var catalog *registry.ModelInfo
+	if !ok && !compatAttempt && auth != nil && strings.EqualFold(auth.Provider, "codex") {
+		var snapshot *registry.CodexAttemptCatalog
+		if routing != nil {
+			snapshot = routing.codexCatalog
+		}
+		if snapshot == nil {
+			snapshot = captureCodexCatalog(auth)
+		}
+		catalog = snapshot.Model(thinking.ParseSuffix(routeModel).ModelName, thinking.ParseSuffix(upstreamModel).ModelName)
+	}
+	if !ok && !previouslyBound && !compatAttempt && catalog == nil {
 		return req
 	}
 	metadata := make(map[string]any, len(req.Metadata)+1)
 	maps.Copy(metadata, req.Metadata)
 	delete(metadata, resolvedAPIKeyModelInfoMetadataKey)
-	if ok || compatAttempt {
+	if catalog != nil {
+		metadata[resolvedAPIKeyModelInfoMetadataKey] = codexCatalogBinding{info: catalog}
+	} else if ok || compatAttempt {
 		var images *config.XAIImageCapabilities
 		if auth != nil && auth.Provider == "xai" && routing != nil && info != nil {
 			for _, routes := range routing.capabilities[auth.ID] {

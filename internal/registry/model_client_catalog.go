@@ -47,6 +47,8 @@ func (r *ModelRegistry) GetModelCatalogForClients(handlerType string, clientIDs,
 				counts[id] = make(map[string]int)
 			}
 			counts[id][provider]++
+			previous := catalog.Metadata[id]
+			updates := info.SupportConfigurationUpdate && (previous == nil || previous.SupportConfigurationUpdate)
 			if catalog.Metadata[id] == nil || client == registration.infoClientID {
 				catalog.Metadata[id], owners[id] = cloneModelInfo(info), client
 			} else if owners[id] != registration.infoClientID {
@@ -54,6 +56,9 @@ func (r *ModelRegistry) GetModelCatalogForClients(handlerType string, clientIDs,
 				if counts[id][provider] > counts[id][selected] || counts[id][provider] == counts[id][selected] && provider < selected {
 					catalog.Metadata[id], owners[id] = cloneModelInfo(info), client
 				}
+			}
+			if provider == "codex" {
+				catalog.Metadata[id].SupportConfigurationUpdate = updates
 			}
 		}
 	}
