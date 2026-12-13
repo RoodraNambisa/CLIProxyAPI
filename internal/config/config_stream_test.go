@@ -222,3 +222,23 @@ func TestConfigStreamCommentHelperPreservesBlockScalarsAndTail(t *testing.T) {
 		t.Fatalf("unexpected comment normalization: %s", got)
 	}
 }
+
+// Keep this contract in sync with the visual editor's mapping fixtures.
+func TestConfigStreamLiteralMergeAndNumericKeyForms(t *testing.T) {
+	for _, prefix := range []string{"port: 8317\n", "port: 8317\n---\n"} {
+		for _, tt := range []struct {
+			entry   string
+			wantErr bool
+		}{
+			{`opaque: {"<<": ignored}`, false},
+			{`opaque: {<<: ignored}`, true},
+			{`data: {1: a, 1.0: b}`, false},
+			{`data: {1: a, "1": b}`, true},
+		} {
+			_, err := DecodeFirstConfigDocument([]byte(prefix + tt.entry + "\n"))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("%q: error = %v, want error %t", prefix+tt.entry, err, tt.wantErr)
+			}
+		}
+	}
+}
