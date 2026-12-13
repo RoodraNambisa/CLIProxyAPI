@@ -133,7 +133,58 @@ func PrepareManagedCredentials(cfg *config.Config) (bool, error) {
 	return changed, cfg.ValidateAPICredentials()
 }
 
+// The model list is public presentation data. Project only these fields;
+// serializing an effective channel here also serializes all sibling keys.
+type managedModelList struct {
+	names string
+	count string
+}
+
+func managedModels[T interface {
+	GetAlias() string
+	GetName() string
+}](models []T) managedModelList {
+	names := make([]string, len(models))
+	for i := range models {
+		name := models[i].GetAlias()
+		if name == "" {
+			name = models[i].GetName()
+		}
+		names[i] = name
+	}
+	data, _ := json.Marshal(names)
+	return managedModelList{names: string(data), count: strconv.Itoa(len(names))}
+}
+
+func projectModels(ref config.APICredentialRef, inherited map[*config.OpenAICompatibility]managedModelList) managedModelList {
+	switch v := ref.Value.(type) {
+	case *config.ClaudeKey:
+		return managedModels(v.Models)
+	case *config.GeminiKey:
+		return managedModels(v.Models)
+	case *config.CodexKey:
+		return managedModels(v.Models)
+	case *config.VertexCompatKey:
+		return managedModels(v.Models)
+	case *config.OpenAICompatibilityAPIKey:
+		if v.Models != nil {
+			return managedModels(*v.Models)
+		}
+	}
+	if parent := ref.Parent; parent != nil {
+		if list, ok := inherited[parent]; ok {
+			return list
+		}
+		list := managedModels(parent.Models)
+		inherited[parent] = list
+		return list
+	}
+	return managedModelList{names: "[]", count: "0"}
+}
+
 func finalizeManagedCredentials(cfg *config.Config, auths []*coreauth.Auth) {
+	var revisions config.APIRevisionBatch
+	inherited := make(map[*config.OpenAICompatibility]managedModelList)
 	refs := make(map[string]config.APICredentialRef)
 	for _, r := range cfg.APICredentialRefs() {
 		refs[fmt.Sprintf("%s:%d:%d", r.Kind, r.Position, r.KeyPosition)] = r
@@ -143,7 +194,7 @@ func finalizeManagedCredentials(cfg *config.Config, auths []*coreauth.Auth) {
 		if !ok {
 			continue
 		}
-		a.Attributes["config_revision"] = r.Revision()
+		a.Attributes["config_revision"] = revisions.Revision(r)
 		s := r.TierSettings()
 		if config.ExplicitServiceTierPolicy(s.ServiceTierPolicy) {
 			a.Attributes["config_tier_policy"] = s.ServiceTierPolicy
@@ -155,29 +206,9 @@ func finalizeManagedCredentials(cfg *config.Config, auths []*coreauth.Auth) {
 		if r.Management.CredentialID == "" {
 			a.SetUnmanagedServiceTiers(r)
 		}
-		value := r.Value
-		if r.Parent != nil && r.KeyPosition >= 0 {
-			value = config.EffectiveOpenAIEntry(r.Parent, &r.Parent.APIKeyEntries[r.KeyPosition])
-		}
-		raw, _ := json.Marshal(value)
-		var fields struct {
-			Models []struct {
-				Name  string `json:"name"`
-				Alias string `json:"alias"`
-			} `json:"models"`
-		}
-		_ = json.Unmarshal(raw, &fields)
-		names := make([]string, 0, len(fields.Models))
-		for _, model := range fields.Models {
-			name := model.Alias
-			if name == "" {
-				name = model.Name
-			}
-			names = append(names, name)
-		}
-		encoded, _ := json.Marshal(names)
-		a.Attributes["config_models"] = string(encoded)
-		a.Attributes["config_models_count"] = strconv.Itoa(len(names))
+		list := projectModels(r, inherited)
+		a.Attributes["config_models"] = list.names
+		a.Attributes["config_models_count"] = list.count
 	}
 }
 

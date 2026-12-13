@@ -82,15 +82,38 @@ func (r APICredentialRef) IsParent() bool {
 	return r.Parent != nil && r.KeyPosition < 0 && len(r.Parent.APIKeyEntries) > 0
 }
 func (r APICredentialRef) Revision() string {
+	return (*APIRevisionBatch)(nil).Revision(r)
+}
+
+// APIRevisionBatch shares the parent representation across child revisions
+// during a single configuration build. It must not outlive that build.
+type APIRevisionBatch struct {
+	parents map[*OpenAICompatibility][]byte
+}
+
+func (batch *APIRevisionBatch) Revision(r APICredentialRef) string {
 	b, _ := yaml.Marshal(r.Value)
+	h := sha256.New()
+	h.Write(b)
 	if r.Parent != nil && r.KeyPosition >= 0 {
-		parent := *r.Parent
-		parent.APIKeyEntries = nil
-		p, _ := yaml.Marshal(parent)
-		b = append(b, p...)
+		var p []byte
+		if batch != nil {
+			p = batch.parents[r.Parent]
+		}
+		if p == nil {
+			parent := *r.Parent
+			parent.APIKeyEntries = nil
+			p, _ = yaml.Marshal(parent)
+			if batch != nil {
+				if batch.parents == nil {
+					batch.parents = make(map[*OpenAICompatibility][]byte)
+				}
+				batch.parents[r.Parent] = p
+			}
+		}
+		h.Write(p)
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:16])
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 func (c *Config) ValidateAPICredentials() error {
