@@ -184,7 +184,7 @@ type authRequestWindowLimiter struct {
 	generationAtomic atomic.Uint64
 	nextVersion      uint64
 	counts           map[string]authRequestWindowCount
-	changeSequence   uint64
+	changeSequence   atomic.Uint64
 	changes          [requestLimitChangeHistory]requestLimitChange
 }
 

@@ -13,7 +13,7 @@ import (
 func newCooldownTestShard(n int, now time.Time) *modelScheduler {
 	m := &modelScheduler{entries: make(map[string]*scheduledAuth, n)}
 	for i := range n {
-		id := fmt.Sprintf("candidate-%d", i)
+		id := limitedCandidateID(i)
 		a := &Auth{ID: id, Provider: "test", fillOrderRecord: &fillorder.Record{Rank: uint64(n - i)}}
 		meta := buildScheduledAuthMetaWithSupportedModels(a, nil)
 		meta.websocketEnabled = i%2 == 0
@@ -51,7 +51,7 @@ func TestCooldownUpdatePreservesSaturatedIndex(t *testing.T) {
 	}
 	pick()
 	before := SelectionMetricsSnapshot()
-	e := m.entries["candidate-615"]
+	e := m.entries[limitedCandidateID(615)]
 	m.upsertEntryLocked(cooldownTestMeta(e, now.Add(time.Second)), now)
 	pick()
 	if checks := SelectionMetricsSnapshot().CandidateChecks - before.CandidateChecks; checks != 0 {
@@ -88,7 +88,7 @@ func TestCooldownUpdatesMatchFullProjection(t *testing.T) {
 		return ids
 	}
 	for step := range 650 {
-		e := m.entries[fmt.Sprintf("candidate-%d", random.Intn(count))]
+		e := m.entries[limitedCandidateID(random.Intn(count))]
 		var until time.Time
 		if random.Intn(3) != 0 {
 			until = now.Add((1 + time.Duration(random.Intn(6))) * time.Second)

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -225,10 +226,11 @@ func TestRequestLimitIndexDoesNotCacheRequestPredicates(t *testing.T) {
 	if entry, _ := view.pickWithRequestLimit(schedulerStrategyRandom, deny, policy, limiter); entry != nil {
 		t.Fatal("predicate ignored")
 	}
-	allowed := func(e *scheduledAuth) bool { return e.auth.ID == "candidate-3" }
+	selectedID := limitedCandidateID(3)
+	allowed := func(e *scheduledAuth) bool { return e.auth.ID == selectedID }
 	for range 5 {
 		entry, _ := view.pickWithRequestLimit(schedulerStrategyRandom, allowed, policy, limiter)
-		if entry == nil || entry.auth.ID != "candidate-3" {
+		if entry == nil || entry.auth.ID != selectedID {
 			t.Fatal("request-local exclusion leaked")
 		}
 	}
@@ -291,9 +293,9 @@ func TestOrderedRequestLimitIndexPreservesSuccessorAndSkipsSaturation(t *testing
 			if SelectionMetricsSnapshot().CandidateChecks != before {
 				t.Fatal("saturated ordered view rescanned credentials")
 			}
-			limiter.remove("candidate-42")
+			limiter.remove(limitedCandidateID(42))
 			picked, _ := view.pickWithRequestLimit(strategy, nil, policy, limiter)
-			if picked == nil || picked.auth.ID != "candidate-42" {
+			if picked == nil || picked.auth.ID != limitedCandidateID(42) {
 				t.Fatal("release did not restore indexed position")
 			}
 		})
@@ -338,4 +340,125 @@ func TestOrderedAvailabilityRanksMatchStableCredentialOrder(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestSuccessorHintTracksTheCredentialAcrossEdits(t *testing.T) {
+	e := func(id string) *scheduledAuth { return &scheduledAuth{auth: &Auth{ID: id}} }
+	a, b, c, d := e("a"), e("b"), e("c"), e("d")
+	for _, limited := range []bool{false, true} {
+		view := buildReadyView([]*scheduledAuth{a, b, d})
+		limiter := newAuthRequestWindowLimiter()
+		pick := func(want string) {
+			t.Helper()
+			var got *scheduledAuth
+			if limited {
+				view.requestLimitIndex(limiter, time.Now())
+				got, _ = view.pickWithRequestLimit(schedulerStrategyRoundRobin, nil, nil, limiter)
+			} else {
+				got = view.pickRoundRobin(nil)
+			}
+			if got == nil || got.auth.ID != want {
+				t.Fatalf("indexed=%t, expected next ID %q, got %v", limited, want, got)
+			}
+		}
+		pick("a")
+		pick("b")
+		// Simulate a rebuilt view where B advanced, then a pinned choice, then
+		// a removed cursor and a wrap. The ID remains authoritative throughout.
+		view.flat = []*scheduledAuth{b, c, d}
+		view.limited = nil
+		pick("c")
+		view.lastPicked = "b"
+		pick("c")
+		view.flat = []*scheduledAuth{a, b, d}
+		view.limited = nil
+		pick("d")
+		pick("a")
+	}
+}
+
+func TestRequestLimitChangeBufferBoundaries(t *testing.T) {
+	l := newAuthRequestWindowLimiter()
+	for _, n := range []int{0, 1, 4, 5, requestLimitChangeHistory, requestLimitChangeHistory + 1} {
+		start := l.changeSequence.Load()
+		for i := range n {
+			l.changedLocked(fmt.Sprint(i))
+		}
+		var buf [4]requestLimitChange
+		seq, changes, reset := l.changesAfter(start, buf[:])
+		if seq != start+uint64(n) || reset != (n > requestLimitChangeHistory) {
+			t.Fatalf("unexpected changes n=%d, seq=%d reset=%t", n, seq, reset)
+		}
+		if reset {
+			continue
+		}
+		if len(changes) != n {
+			t.Fatalf("got %d changes, want %d", len(changes), n)
+		}
+		for i, c := range changes {
+			if c.authID != fmt.Sprint(i) {
+				t.Fatalf("lost change %d", i)
+			}
+		}
+	}
+}
+
+func TestIndexedRoundRobinCoversEveryAvailableCredential(t *testing.T) {
+	view, limiter, policy := benchmarkLimitedReadyView(1000, 10)
+	for pos := range 300 {
+		picked, _ := view.pickWithRequestLimit(schedulerStrategyRoundRobin, nil, policy, limiter)
+		if picked == nil || picked.auth.ID != limitedCandidateID(pos%100) {
+			t.Fatalf("round-robin skipped a credential at pick %d", pos)
+		}
+	}
+}
+
+func TestRequestLimitChangesPublishAfterWrite(t *testing.T) {
+	l := newAuthRequestWindowLimiter()
+	const total = 2 * requestLimitChangeHistory
+	const initial = 4
+	// Require every reader to observe at least one non-empty batch before
+	// allowing a fast writer to wrap the ring and force a full reset.
+	for n := 1; n <= initial; n++ {
+		l.changedLocked(fmt.Sprint(n))
+	}
+	var readers, observed sync.WaitGroup
+	for range 4 {
+		observed.Add(1)
+		readers.Go(func() {
+			var cursor uint64
+			var small [4]requestLimitChange
+			for cursor < total {
+				seq, updates, reset := l.changesAfter(cursor, small[:])
+				if cursor == 0 {
+					observed.Done()
+					if reset || seq != initial || len(updates) != initial {
+						t.Errorf("missing initial changes: seq=%d, changes=%d, reset=%t", seq, len(updates), reset)
+						return
+					}
+				}
+				if seq < cursor || (!reset && len(updates) != int(seq-cursor)) || (reset && seq-cursor <= requestLimitChangeHistory) {
+					t.Errorf("invalid cursor transition %d to %d (reset=%t)", cursor, seq, reset)
+					return
+				}
+				for i, ch := range updates {
+					if ch.authID != fmt.Sprint(cursor+uint64(i)+1) {
+						t.Errorf("out-of-order update at %d", cursor+uint64(i)+1)
+						return
+					}
+				}
+				if cursor == seq {
+					runtime.Gosched()
+				}
+				cursor = seq
+			}
+		})
+	}
+	observed.Wait()
+	for n := initial + 1; n <= total; n++ {
+		l.mu.Lock()
+		l.changedLocked(fmt.Sprint(n))
+		l.mu.Unlock()
+	}
+	readers.Wait()
 }

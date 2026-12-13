@@ -14,24 +14,31 @@ const requestLimitChangeHistory = 4096
 type requestLimitChange struct{ authID string }
 
 func (l *authRequestWindowLimiter) changedLocked(authID string) {
-	l.changeSequence++
-	l.changes[l.changeSequence%requestLimitChangeHistory] = requestLimitChange{authID: authID}
+	// Writers hold mu. Publish only after installing the journal entry.
+	next := l.changeSequence.Load() + 1
+	l.changes[next%requestLimitChangeHistory] = requestLimitChange{authID: authID}
+	l.changeSequence.Store(next)
 }
 
-func (l *authRequestWindowLimiter) changesAfter(sequence uint64) (uint64, []requestLimitChange, bool) {
+func (l *authRequestWindowLimiter) changesAfter(sequence uint64, buf []requestLimitChange) (uint64, []requestLimitChange, bool) {
 	if l == nil {
 		return 0, nil, false
 	}
+	// A saturated pool can receive many readers before a single release.
+	// Only a changed cursor needs a consistent copy of the shared journal.
+	if l.changeSequence.Load() == sequence {
+		return sequence, nil, false
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	current := l.changeSequence
-	if current == sequence {
-		return current, nil, false
-	}
+	current := l.changeSequence.Load()
 	if sequence > current || current-sequence > requestLimitChangeHistory {
 		return current, nil, true
 	}
-	changes := make([]requestLimitChange, 0, current-sequence)
+	changes := buf[:0]
+	if current-sequence > uint64(cap(buf)) {
+		changes = make([]requestLimitChange, 0, current-sequence)
+	}
 	for next := sequence + 1; next <= current; next++ {
 		change := l.changes[next%requestLimitChangeHistory]
 		if change.authID == "" {
@@ -93,15 +100,15 @@ func (v *readyView) requestLimitIndex(limiter *authRequestWindowLimiter, now tim
 		// A fresh index has no cached denials to restore. Observe the
 		// journal position before building it instead of rebuilding twice.
 		if limiter != nil {
-			limiter.mu.Lock()
-			index.sequence = limiter.changeSequence
-			limiter.mu.Unlock()
+			index.sequence = limiter.changeSequence.Load()
 		}
 		v.limited = index
 		index.reset(v.flat)
 		return index
 	}
-	sequence, changes, reset := limiter.changesAfter(index.sequence)
+	// Most views see a single completed lease since the previous pick.
+	var small [4]requestLimitChange
+	sequence, changes, reset := limiter.changesAfter(index.sequence, small[:])
 	index.sequence = sequence
 	if reset {
 		index.reset(v.flat)
@@ -334,6 +341,9 @@ func (index *requestLimitReadyIndex) updateOrder(position, delta int) {
 func (index *requestLimitReadyIndex) nextOrdered(position int, wrap bool) int {
 	if len(index.available) == 0 {
 		return -1
+	}
+	if len(index.available) == len(index.original) && position >= 0 && position < len(index.original) {
+		return position
 	}
 	before := 0
 	for i := min(position, len(index.original)); i > 0; i -= i & -i {

@@ -168,11 +168,12 @@ type readyBucket struct {
 
 // readyView holds the selection order for selection traversal.
 type readyView struct {
-	fillRPM    *fillRPMIndex
-	flat       []*scheduledAuth
-	lastPicked string
-	weighted   smoothWeightedState
-	limited    *requestLimitReadyIndex
+	fillRPM      *fillRPMIndex
+	flat         []*scheduledAuth
+	lastPicked   string
+	lastPosition int
+	weighted     smoothWeightedState
+	limited      *requestLimitReadyIndex
 }
 
 // cooldownQueue is the blocked auth collection ordered by next retry time during rebuilds.
@@ -2365,17 +2366,26 @@ func (v *readyView) pickRoundRobin(predicate func(*scheduledAuth) bool) *schedul
 	if len(v.flat) == 0 {
 		return nil
 	}
-	start := scheduledSuccessorIndex(v.flat, v.lastPicked)
+	start := v.successorIndex()
 	for offset := 0; offset < len(v.flat); offset++ {
 		index := (start + offset) % len(v.flat)
 		entry := v.flat[index]
 		if predicate != nil && !predicate(entry) {
 			continue
 		}
-		v.lastPicked = entry.auth.ID
+		v.lastPicked, v.lastPosition = entry.auth.ID, index
 		return entry
 	}
 	return nil
+}
+
+// Positions are only a hint. After a rebuild, a cooldown edit or an explicit
+// selection the previous ID still determines the correct successor.
+func (v *readyView) successorIndex() int {
+	if v.lastPicked != "" && v.lastPosition >= 0 && v.lastPosition < len(v.flat) && v.flat[v.lastPosition].auth.ID == v.lastPicked {
+		return (v.lastPosition + 1) % len(v.flat)
+	}
+	return scheduledSuccessorIndex(v.flat, v.lastPicked)
 }
 
 func scheduledSuccessorIndex(entries []*scheduledAuth, lastID string) int {
@@ -2410,13 +2420,19 @@ func (v *readyView) pickWithRequestLimit(strategy schedulerStrategy, predicate f
 	if v == nil || len(v.flat) == 0 {
 		return nil, authRequestLimitBlock{}
 	}
-	now := limiter.nowTime()
 	started := time.Now()
+	now := started
+	if limiter != nil && limiter.now != nil {
+		now = limiter.now()
+	}
 	defer observeSelectionTime(&selectionRuntime.candidateNanos, started)
 	requestLimited := authRequestLimitBlock{}
 	var index *requestLimitReadyIndex
 	if v.limited != nil {
 		index = v.requestLimitIndex(limiter, now)
+	}
+	if index != nil && len(index.available) == 0 {
+		return nil, index.earliestBlock(predicate, now)
 	}
 	tryEntry := func(entry *scheduledAuth) bool {
 		selectionRuntime.candidates.Add(1)
@@ -2444,28 +2460,10 @@ func (v *readyView) pickWithRequestLimit(strategy schedulerStrategy, predicate f
 		}
 		return acquired
 	}
-	if index != nil && len(index.available) == 0 {
-		return nil, index.earliestBlock(predicate, now)
-	}
 	switch strategy {
 	case schedulerStrategyWeightedRoundRobin:
-		eligible := v.flat
-		if index != nil {
-			eligible = index.available
-		}
-		candidates := make([]*Auth, 0, len(eligible))
-		entries := make(map[string]*scheduledAuth, len(eligible))
-		for _, entry := range eligible {
-			if entry != nil && entry.auth != nil && authWeight(entry.auth) > 0 && (predicate == nil || predicate(entry)) {
-				candidates = append(candidates, entry.auth)
-				entries[entry.auth.ID] = entry
-			}
-		}
-		if index != nil {
-			orderWeightedCandidates(candidates)
-		}
-		if picked := v.weighted.pickAccepted(candidates, func(candidate *Auth) bool { return tryEntry(entries[candidate.ID]) }); picked != nil {
-			return entries[picked.ID], authRequestLimitBlock{}
+		if picked := v.pickWeightedCandidate(index, predicate, tryEntry); picked != nil {
+			return picked, authRequestLimitBlock{}
 		}
 	case schedulerStrategyFillFirst:
 		for position := 0; position < len(v.flat); {
@@ -2523,7 +2521,7 @@ func (v *readyView) pickWithRequestLimit(strategy schedulerStrategy, predicate f
 		}
 		requestLimited = earlierAuthRequestLimitBlock(requestLimited, index.earliestBlock(predicate, now))
 	default:
-		start := scheduledSuccessorIndex(v.flat, v.lastPicked)
+		start := v.successorIndex()
 		count := len(v.flat)
 		if index != nil {
 			count = len(index.available)
@@ -2536,11 +2534,11 @@ func (v *readyView) pickWithRequestLimit(strategy schedulerStrategy, predicate f
 				}
 			}
 			entry := v.flat[position]
-			position = (position + 1) % len(v.flat)
 			if tryEntry(entry) {
-				v.lastPicked = entry.auth.ID
+				v.lastPicked, v.lastPosition = entry.auth.ID, position
 				return entry, authRequestLimitBlock{}
 			}
+			position = (position + 1) % len(v.flat)
 		}
 	}
 	return nil, earlierAuthRequestLimitBlock(requestLimited, index.earliestBlock(predicate, now))
@@ -2553,4 +2551,27 @@ func orderWeightedCandidates(candidates []*Auth) {
 	if !slices.IsSortedFunc(candidates, byID) {
 		slices.SortFunc(candidates, byID)
 	}
+}
+
+// Keep weighted candidate construction off the stack of the common selectors.
+func (v *readyView) pickWeightedCandidate(index *requestLimitReadyIndex, predicate func(*scheduledAuth) bool, tryEntry func(*scheduledAuth) bool) *scheduledAuth {
+	eligible := v.flat
+	if index != nil {
+		eligible = index.available
+	}
+	candidates := make([]*Auth, 0, len(eligible))
+	entries := make(map[string]*scheduledAuth, len(eligible))
+	for _, entry := range eligible {
+		if entry != nil && entry.auth != nil && authWeight(entry.auth) > 0 && (predicate == nil || predicate(entry)) {
+			candidates = append(candidates, entry.auth)
+			entries[entry.auth.ID] = entry
+		}
+	}
+	if index != nil {
+		orderWeightedCandidates(candidates)
+	}
+	if picked := v.weighted.pickAccepted(candidates, func(candidate *Auth) bool { return tryEntry(entries[candidate.ID]) }); picked != nil {
+		return entries[picked.ID]
+	}
+	return nil
 }
