@@ -147,6 +147,8 @@ type SourceFacet struct {
 
 // DetailQuery filters usage request details.
 type DetailQuery struct {
+	// Snapshot requests a new paging boundary or resumes one from an earlier page.
+	Snapshot              string
 	ImageAggregationRole  string
 	ImageAggregationBatch string
 	ImageAggregationIndex *int
@@ -211,6 +213,7 @@ type DetailEntry struct {
 
 // DetailPage is a filtered and paginated detail response.
 type DetailPage struct {
+	Snapshot             string        `json:"snapshot,omitempty"`
 	RequestPathSupported bool          `json:"request_path_supported"`
 	Items                []DetailEntry `json:"items"`
 	Details              []DetailEntry `json:"details"`
