@@ -1554,13 +1554,16 @@ func BuildAPIKeyClients(cfg *config.Config) (int, int, int, int, int) {
 	return geminiAPIKeyCount, vertexCompatAPIKeyCount, claudeAPIKeyCount, codexAPIKeyCount, openAICompatCount
 }
 
-func (w *Watcher) persistConfigAsync() {
+func (w *Watcher) persistConfigAsync(appliedTag ...string) {
 	if w == nil || w.storePersister == nil {
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		if len(appliedTag) > 0 {
+			ctx = config.WithConfigSourceETag(ctx, appliedTag[0])
+		}
 		if err := w.storePersister.PersistConfig(ctx); err != nil {
 			log.Errorf("failed to persist config change: %v", err)
 		}

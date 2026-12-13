@@ -1,39 +1,38 @@
 package misc
 
 import (
-	"io"
+	"errors"
 	"os"
 	"path/filepath"
-
-	log "github.com/sirupsen/logrus"
 )
 
-func CopyConfigTemplate(src, dst string) error {
-	in, err := os.Open(src)
+// CopyConfigTemplate seeds a missing configuration. Another bootstrap or editor
+// may have published the user's configuration after the original absence check.
+func CopyConfigTemplate(src, dst string) (err error) {
+	data, err := os.ReadFile(src)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if errClose := in.Close(); errClose != nil {
-			log.WithError(errClose).Warn("failed to close source config file")
-		}
-	}()
-
-	if err = os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+	if err = os.MkdirAll(filepath.Dir(dst), 0700); err != nil {
 		return err
 	}
-
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
+	created, err := out.Stat()
 	defer func() {
-		if errClose := out.Close(); errClose != nil {
-			log.WithError(errClose).Warn("failed to close destination config file")
+		err = errors.Join(err, out.Close())
+		if err != nil && created != nil {
+			if now, errStat := os.Lstat(dst); errStat == nil && os.SameFile(created, now) {
+				err = errors.Join(err, os.Remove(dst))
+			}
 		}
 	}()
-
-	if _, err = io.Copy(out, in); err != nil {
+	if err != nil {
+		return err
+	}
+	if _, err = out.Write(data); err != nil {
 		return err
 	}
 	return out.Sync()

@@ -33,7 +33,7 @@ func LoadConfig(configFile string) (*Config, error) {
 // If optional is true and the file is empty or invalid, it returns an empty Config.
 func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 	// Read the entire configuration file into memory.
-	data, err := os.ReadFile(configFile)
+	data, err := ReadConfigFile(configFile)
 	if err != nil {
 		if optional {
 			if os.IsNotExist(err) || errors.Is(err, syscall.EISDIR) {
@@ -53,13 +53,18 @@ func ParseConfigSnapshot(data []byte) (*Config, error) {
 	return parseConfigSource(data, "", true)
 }
 
+// ParseConfigBytes applies the same defaults and validation as LoadConfig
+// without writing a hashed secret or applying optional cloud fallbacks.
+func ParseConfigBytes(data []byte) (*Config, error) {
+	return parseConfigSource(data, "", false)
+}
+
 // SourceETag includes comments, aliases and fields absent from Config.
 func SourceETag(data []byte) string {
 	return fmt.Sprintf(`"%x"`, sha256.Sum256(data))
 }
 
 func parseConfigSource(data []byte, configFile string, optional bool) (*Config, error) {
-	var err error
 	// In cloud deploy mode (optional=true), if file is empty or contains only whitespace, return empty config.
 	if optional && len(data) == 0 {
 		if data == nil {
@@ -68,9 +73,18 @@ func parseConfigSource(data []byte, configFile string, optional bool) (*Config, 
 		return &Config{SourceETag: SourceETag(data)}, nil
 	}
 
-	// Unmarshal the YAML data into the Config struct.
+	docs, streamErr := decodeConfigStream(data)
+	return parseDecodedConfig(docs, streamErr, SourceETag(data), configFile, optional)
+}
+
+func parseDecodedConfig(docs configStream, streamErr error, tag, configFile string, optional bool) (*Config, error) {
+	if streamErr != nil && docs.count > 0 {
+		return nil, streamErr
+	}
+	data := docs.head
+	var err error
 	var cfg Config
-	cfg.SourceETag = SourceETag(data)
+	cfg.SourceETag = tag
 	// Set defaults before unmarshal so that absent keys keep defaults.
 	cfg.Host = "" // Default empty: binds to all interfaces (IPv4 + IPv6)
 	cfg.LoggingToFile = false
@@ -145,7 +159,14 @@ func parseConfigSource(data []byte, configFile string, optional bool) (*Config, 
 	if errMedia := validateCodexLiveMediaYAML(data); errMedia != nil {
 		return nil, errMedia
 	}
-	if err = yaml.Unmarshal(data, &cfg); err != nil {
+	if docs.count != 0 {
+		err = docs.first.Decode(&cfg)
+	} else {
+		// Preserve existing field-specific errors and optional startup behavior
+		// for a malformed first document.
+		err = yaml.Unmarshal(data, &cfg)
+	}
+	if err != nil {
 		if optional {
 			if bytes.Contains(data, []byte("service-tier-policy")) || bytes.Contains(data, []byte("service-tier-models")) {
 				return nil, fmt.Errorf("failed to parse config with service tier policies: %w", err)
@@ -169,6 +190,9 @@ func parseConfigSource(data []byte, configFile string, optional bool) (*Config, 
 			return &Config{}, nil
 		}
 		return nil, fmt.Errorf("failed to parse config file: %w", err)
+	}
+	if streamErr != nil {
+		return nil, streamErr
 	}
 	warnDeprecatedAmpConfig(data)
 	warnDeprecatedGeminiCLIConfig(data)
@@ -246,22 +270,6 @@ func parseConfigSource(data []byte, configFile string, optional bool) (*Config, 
 	if errModalities := cfg.ValidateModelInputModalities(); errModalities != nil {
 		return nil, errModalities
 	}
-	// Hash remote management key if plaintext is detected (nested)
-	// We consider a value to be already hashed if it looks like a bcrypt hash ($2a$, $2b$, or $2y$ prefix).
-	if cfg.RemoteManagement.SecretKey != "" && !looksLikeBcrypt(cfg.RemoteManagement.SecretKey) {
-		hashed, errHash := hashSecret(cfg.RemoteManagement.SecretKey)
-		if errHash != nil {
-			return nil, fmt.Errorf("failed to hash remote management key: %w", errHash)
-		}
-		cfg.RemoteManagement.SecretKey = hashed
-
-		// Persist the hashed value back to the config file to avoid re-hashing on next startup.
-		// Preserve YAML comments and ordering; update only the nested key.
-		if configFile != "" {
-			_ = saveConfigNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed, &cfg.SourceETag)
-		}
-	}
-
 	cfg.RemoteManagement.PanelGitHubRepository = strings.TrimSpace(cfg.RemoteManagement.PanelGitHubRepository)
 	if cfg.RemoteManagement.PanelGitHubRepository == "" {
 		cfg.RemoteManagement.PanelGitHubRepository = DefaultPanelGitHubRepository
@@ -492,6 +500,22 @@ func parseConfigSource(data []byte, configFile string, optional bool) (*Config, 
 	if errManaged := cfg.ValidateAPICredentials(); errManaged != nil {
 		return nil, errManaged
 	}
+	// Hash remote management key if plaintext is detected (nested)
+	// We consider a value to be already hashed if it looks like a bcrypt hash ($2a$, $2b$, or $2y$ prefix).
+	if cfg.RemoteManagement.SecretKey != "" && !looksLikeBcrypt(cfg.RemoteManagement.SecretKey) {
+		hashed, errHash := hashSecret(cfg.RemoteManagement.SecretKey)
+		if errHash != nil {
+			return nil, fmt.Errorf("failed to hash remote management key: %w", errHash)
+		}
+		cfg.RemoteManagement.SecretKey = hashed
+
+		// Persist the hashed value back to the config file to avoid re-hashing on next startup.
+		// Preserve YAML comments and ordering; update only the nested key.
+		if configFile != "" {
+			_ = saveConfigNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed, &cfg.SourceETag)
+		}
+	}
+
 	cfg.IndexAPICredentials()
 	return &cfg, nil
 }

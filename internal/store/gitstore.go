@@ -52,6 +52,7 @@ type GitTokenStore struct {
 	baseDir         string
 	repoDir         string
 	configDir       string
+	configBase      gitConfigBase
 	remote          string
 	branch          string
 	username        string
@@ -295,14 +296,18 @@ func (s *GitTokenStore) ConfigPath() string {
 func (s *GitTokenStore) EnsureRepository() error {
 	s.bindingMu.RLock()
 	defer s.bindingMu.RUnlock()
-	return s.ensureRepositoryLocked(context.Background())
+	return s.prepareRepositoryLocked(context.Background(), true, true)
 }
 
 func (s *GitTokenStore) ensureRepositoryLocked(ctx context.Context) (resultErr error) {
 	return s.ensureRepositoryLockedWithRemoteSync(ctx, true)
 }
 
-func (s *GitTokenStore) ensureRepositoryLockedWithRemoteSync(ctx context.Context, syncRemote bool) (resultErr error) {
+func (s *GitTokenStore) ensureRepositoryLockedWithRemoteSync(ctx context.Context, syncRemote bool) error {
+	return s.prepareRepositoryLocked(ctx, syncRemote, false)
+}
+
+func (s *GitTokenStore) prepareRepositoryLocked(ctx context.Context, syncRemote, bootstrapConfig bool) (resultErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -349,6 +354,15 @@ func (s *GitTokenStore) ensureRepositoryLockedWithRemoteSync(ctx context.Context
 	authDir := filepath.Join(repoDir, "auths")
 	configDir := filepath.Join(repoDir, "config")
 	gitDir := filepath.Join(repoDir, ".git")
+	var before, oldHead []byte
+	if bootstrapConfig {
+		var errRead error
+		before, errRead = readGitConfigFile(ctx, repoDir)
+		if errRead != nil {
+			s.dirLock.Unlock()
+			return errRead
+		}
+	}
 	authMethod := s.gitAuth()
 	var initPaths []string
 	if gitInfo, err := os.Lstat(gitDir); errors.Is(err, fs.ErrNotExist) {
@@ -416,6 +430,14 @@ func (s *GitTokenStore) ensureRepositoryLockedWithRemoteSync(ctx context.Context
 		s.dirLock.Unlock()
 		return fmt.Errorf("%w: git metadata path is not a stable directory", errUnsafeGitAuthPath)
 	} else if syncRemote {
+		if bootstrapConfig && before != nil {
+			var errRead error
+			oldHead, errRead = gitHeadConfig(repoDir)
+			if errRead != nil {
+				s.dirLock.Unlock()
+				return errRead
+			}
+		}
 		repo, errOpen := git.PlainOpen(repoDir)
 		if errOpen != nil {
 			s.dirLock.Unlock()
@@ -477,6 +499,12 @@ func (s *GitTokenStore) ensureRepositoryLockedWithRemoteSync(ctx context.Context
 		s.dirLock.Unlock()
 		return err
 	}
+	if bootstrapConfig {
+		if err := validateGitAuthFilesystemPath(repoDir, filepath.Join(s.configDir, "config.yaml"), true, false); err != nil {
+			s.dirLock.Unlock()
+			return err
+		}
+	}
 	if err := os.MkdirAll(s.configDir, 0o700); err != nil {
 		s.dirLock.Unlock()
 		return fmt.Errorf("git token store: create config dir: %w", err)
@@ -490,6 +518,11 @@ func (s *GitTokenStore) ensureRepositoryLockedWithRemoteSync(ctx context.Context
 		return errTrackedLocks
 	}
 	s.dirLock.Unlock()
+	if bootstrapConfig {
+		if errConfig := s.bootstrapGitConfig(ctx, repoDir, before, oldHead); errConfig != nil {
+			return errConfig
+		}
+	}
 	if len(initPaths) > 0 {
 		err := s.commitAndPushLocked(ctx, "Initialize git token store", initPaths...)
 		if err != nil {
@@ -3395,50 +3428,6 @@ func (s *GitTokenStore) maybeRunGC(repo *git.Repository) {
 		return
 	}
 	_ = repo.RepackObjects(&git.RepackConfig{})
-}
-
-// PersistConfig commits and pushes configuration changes to git.
-func (s *GitTokenStore) PersistConfig(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if errContext := ctx.Err(); errContext != nil {
-		return errContext
-	}
-	s.bindingMu.RLock()
-	defer s.bindingMu.RUnlock()
-	if err := s.ensureRepositoryLocked(ctx); err != nil {
-		return err
-	}
-	configPath := s.ConfigPath()
-	if configPath == "" {
-		return fmt.Errorf("git token store: config path not configured")
-	}
-	if _, err := os.Stat(configPath); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("git token store: stat config: %w", err)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if errContext := ctx.Err(); errContext != nil {
-		return errContext
-	}
-	unlockRepository, errRepositoryLock := lockGitRepository(s.repoDirSnapshot())
-	if errRepositoryLock != nil {
-		return errRepositoryLock
-	}
-	defer func() {
-		if errUnlock := unlockRepository(); errUnlock != nil {
-			log.WithError(errUnlock).Error("git token store: unlock repository after config persistence")
-		}
-	}()
-	rel, err := s.relativeToRepo(configPath)
-	if err != nil {
-		return err
-	}
-	return s.commitAndPushLocked(ctx, "Update config", rel)
 }
 
 func ensureEmptyFile(path string) error {

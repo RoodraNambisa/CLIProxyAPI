@@ -6,8 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"os"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -42,7 +42,7 @@ func (w *Watcher) scheduleConfigReload() {
 }
 
 func (w *Watcher) reloadConfigIfChanged() {
-	data, err := os.ReadFile(w.configPath)
+	data, err := config.ReadConfigFile(w.configPath)
 	if err != nil {
 		log.Errorf("failed to read config file for hash check: %v", err)
 		return
@@ -63,29 +63,28 @@ func (w *Watcher) reloadConfigIfChanged() {
 		return
 	}
 	log.Infof("config file changed, reloading: %s", w.configPath)
-	if w.reloadConfig() {
-		finalHash := newHash
-		if updatedData, errRead := os.ReadFile(w.configPath); errRead == nil && len(updatedData) > 0 {
-			sumUpdated := sha256.Sum256(updatedData)
-			finalHash = hex.EncodeToString(sumUpdated[:])
-		} else if errRead != nil {
-			log.WithError(errRead).Debug("failed to compute updated config hash after reload")
-		}
+	if tag := w.reloadConfigVersion(); tag != "" {
+		// A newer edit may already be on disk. Publish only the version that
+		// was applied, leaving the next event eligible for a separate reload.
 		w.clientsMutex.Lock()
-		w.lastConfigHash = finalHash
+		w.lastConfigHash = strings.Trim(tag, "\"")
 		w.clientsMutex.Unlock()
-		w.persistConfigAsync()
+		w.persistConfigAsync(tag)
 	}
 }
 
 func (w *Watcher) reloadConfig() bool {
+	return w.reloadConfigVersion() != ""
+}
+
+func (w *Watcher) reloadConfigVersion() string {
 	log.Debug("=========================== CONFIG RELOAD ============================")
 	log.Debugf("starting config reload from: %s", w.configPath)
 
 	newConfig, errLoadConfig := config.LoadConfig(w.configPath)
 	if errLoadConfig != nil {
 		log.Errorf("failed to reload config: %v", errLoadConfig)
-		return false
+		return ""
 	}
 
 	if w.mirroredAuthDir != "" {
@@ -108,8 +107,9 @@ func (w *Watcher) reloadConfig() bool {
 	rollbackIdentities, errIdentities := w.prepareReloadedAPIIdentities(newConfig, oldRuntimeConfig)
 	if errIdentities != nil {
 		log.WithError(errIdentities).Error("failed to prepare API credentials; previous runtime retained")
-		return false
+		return ""
 	}
+	appliedTag := newConfig.SourceETag
 	appliedConfig := newConfig
 	if configApply != nil {
 		var errApply error
@@ -117,12 +117,12 @@ func (w *Watcher) reloadConfig() bool {
 		if errApply != nil {
 			rollbackIdentities()
 			log.WithError(errApply).Error("failed to apply reloaded config; previous runtime retained")
-			return false
+			return ""
 		}
 		if appliedConfig == nil {
 			rollbackIdentities()
 			log.Error("config apply returned no runtime snapshot; previous runtime retained")
-			return false
+			return ""
 		}
 	}
 
@@ -159,7 +159,7 @@ func (w *Watcher) reloadConfig() bool {
 
 	log.Infof("config successfully reloaded, triggering client reload")
 	w.reloadClientsWithOptions(authDirChanged, affectedOAuthProviders, forceAuthRefresh, false, configApply == nil)
-	return true
+	return appliedTag
 }
 
 func (w *Watcher) prepareReloadedAPIIdentities(next, previous *config.Config) (func(), error) {
@@ -167,20 +167,17 @@ func (w *Watcher) prepareReloadedAPIIdentities(next, previous *config.Config) (f
 	if err != nil || !changed {
 		return func() {}, err
 	}
-	original, err := os.ReadFile(w.configPath)
+	original, err := config.ReadConfigFile(w.configPath)
 	if err != nil {
 		return nil, err
 	}
-	if err := config.SaveConfigPreserveCommentsFromSnapshot(w.configPath, next, original); err != nil {
-		return nil, fmt.Errorf("persist API credential identities: %w", err)
+	saved, errSave := config.SaveManagedCredentialsFromSnapshot(w.configPath, next, original)
+	if errSave != nil {
+		return nil, fmt.Errorf("persist API credential identities: %w", errSave)
 	}
-	preparedTag := next.SourceETag
 	return func() {
-		current, errRead := os.ReadFile(w.configPath)
-		if errRead == nil && config.SourceETag(current) == preparedTag {
-			if errRestore := os.WriteFile(w.configPath, original, 0600); errRestore != nil {
-				log.WithError(errRestore).Error("failed to restore config after API credential migration")
-			}
+		if errRestore := config.WriteConfigFileFromSnapshot(w.configPath, saved, original); errRestore != nil {
+			log.WithError(errRestore).Error("failed to restore config after API credential migration")
 		}
 	}, nil
 }
