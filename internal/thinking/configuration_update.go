@@ -1,11 +1,11 @@
 package thinking
 
 import (
-	"bytes"
 	"strings"
 	"unsafe"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -13,7 +13,7 @@ import (
 // MayContainCodexUpdate is a fast negative check. Any ASCII byte in the type
 // string may use a JSON Unicode escape. Callers still check decoded input items.
 func MayContainCodexUpdate(body []byte) bool {
-	return bytes.Contains(body, []byte(`"configuration_update"`)) || bytes.Contains(body, []byte(`\u00`))
+	return util.ContainsRequestToken(body, `"configuration_update"`) || util.ContainsRequestToken(body, `\u00`)
 }
 
 // Legacy compact requests switch effort appliers only for actual updates.

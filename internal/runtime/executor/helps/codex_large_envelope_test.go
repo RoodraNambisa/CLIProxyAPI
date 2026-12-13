@@ -3,6 +3,7 @@ package helps
 import (
 	"bytes"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -97,5 +98,36 @@ func TestLargeToolAndEffortHistoryControls(t *testing.T) {
 	item := `{"type":"configuration_upda\u0074e","reasoning":{"effort":"high"}}`
 	if got, changed := translatedUsageEffort([]byte(prefix+item+`]}`), "codex"); got != "high" || !changed {
 		t.Fatalf("update: %s / %v", got, changed)
+	}
+}
+
+func TestLargeLateControlsAndLogRedaction(t *testing.T) {
+	for _, pad := range []string{strings.Repeat("a", 64<<10), strings.Repeat("str_ing:", 4096)} {
+		start := `{"input":"` + pad + `",`
+		for _, tail := range []string{
+			`"client_metadata":{"ws_request_header_x_openai_internal_codex_responses_lite":false,"thread_id":"demo","cpa_session_instructions":"start"},"prompt_cache_key":"fixture-cache"`,
+			`"client_met\u0061data":{"ws_request_header_x_openai_internal_codex_responses_lite":false,"thread_id":"demo","cpa_session_\u0069nstructions":"start"},"prompt_cach\u0065_key":"fixture-cache"`,
+		} {
+			body := []byte(start + tail + "}")
+			headers := http.Header{CodexResponsesLiteHeader: {"true"}}
+			if s := SnapshotCodexResponsesLite(body, headers, false); !s.Specified || s.Enabled {
+				t.Fatal("explicit frame flag did not take precedence")
+			}
+			SyncCodexFrameHeaders(headers, body, true, nil)
+			if got := codexRoutingHeader(headers, "Thread-Id"); got != "demo" {
+				t.Fatalf("thread header = %q", got)
+			}
+			if err := (&CodexInstructionTurn{}).CheckFinal(body); err == nil {
+				t.Fatal("reserved marker went undetected")
+			}
+			for _, packet := range [][]byte{body, body[:len(body)-1]} {
+				if !SnapshotCodexPromptCacheLog(t.Context(), packet).ProtectsKey("fixture-cache") {
+					t.Fatal("missing log policy")
+				}
+			}
+		}
+		if s := SnapshotCodexResponsesLite([]byte(start+`"other":1}`), http.Header{CodexResponsesLiteHeader: {"true"}}, false); !s.Enabled {
+			t.Fatal("header not applied")
+		}
 	}
 }

@@ -15,6 +15,9 @@ type codexPromptCacheLogKey struct{}
 // SnapshotCodexPromptCacheLog protects explicit keys independently of the wire
 // passthrough flag and never retains the source request buffer.
 func SnapshotCodexPromptCacheLog(ctx context.Context, payload []byte) *util.PromptCacheLogRedactor {
+	if len(payload) >= 16<<10 && !util.MayContainPromptCacheKey(payload) {
+		return nil
+	}
 	key := gjson.GetBytes(payload, "prompt_cache_key")
 	if key.Type != gjson.String || key.Str == "" {
 		return nil

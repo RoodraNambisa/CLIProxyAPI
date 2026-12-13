@@ -188,3 +188,53 @@ func BenchmarkJSONFieldHintLookup(b *testing.B) {
 		})
 	}
 }
+
+func TestContainsRequestTokenBoundaries(t *testing.T) {
+	for _, token := range []string{"", "_", `\u`, `\u00`, `"additional_tools"`, "abc_", "_abc", "x_xy_", "prompt_cache_key", "client_metadata", "test\x00piece"} {
+		for _, size := range []int{1, 16383, 16384, 16385, 32768} {
+			for _, count := range []int{0, 1, 127, 128, 129, 257} {
+				prefix := strings.Repeat("p_", count) + strings.Repeat("x", size)
+				for _, suffix := range []string{"", token, token[:len(token)/2], "_x" + token + "more"} {
+					input := []byte(prefix + suffix)
+					if ContainsRequestToken(input, token) != bytes.Contains(input, []byte(token)) {
+						t.Fatalf("literal %q size %d count %d", token, size, count)
+					}
+				}
+			}
+		}
+	}
+}
+
+func FuzzContainsRequestToken(f *testing.F) {
+	f.Add([]byte(`{"prompt_cache_key":"x_"}`), "prompt_cache_key")
+	f.Add([]byte("abc___"), "___")
+	f.Add([]byte{0, '_', 0}, "_\x00")
+	f.Fuzz(func(t *testing.T, src []byte, token string) {
+		if len(src) > 64<<10 || len(token) > 1024 {
+			return
+		}
+		padded := append(make([]byte, 16<<10), src...)
+		if ContainsRequestToken(padded, token) != bytes.Contains(padded, []byte(token)) {
+			t.Fatal("literal mismatch")
+		}
+	})
+}
+
+func BenchmarkRequestTokenSearch(b *testing.B) {
+	for _, tc := range []struct{ name, text string }{
+		{"longText", strings.Repeat("User request. ", 75000)},
+		{"history", strings.Repeat(`{"role":"user","content":[{"type":"input_text","text":"`+strings.Repeat("history ", 24)+`"}]},`, 4200)},
+		{"escaped", strings.Repeat(`{\"example_code\":\"file_name\"}`, 32000)},
+	} {
+		body := []byte(`{"input":[` + tc.text + `{}]}`)
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			b.SetBytes(int64(len(body)))
+			for b.Loop() {
+				if ContainsRequestToken(body, `"cpa_session_instructions"`) {
+					b.Fatal("unexpected match")
+				}
+			}
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math/bits"
+	"strings"
 )
 
 // JSONMayContainAnyField is a conservative hint for unescaped ASCII identifiers
@@ -150,4 +151,29 @@ func jsonHintContentPrefix(key, b []byte) int {
 		return len(assistant)
 	}
 	return 0
+}
+
+// ContainsRequestToken is a literal search, including on incomplete JSON.
+// The first underscore in protocol identifiers is usually rare in large text
+// and image data. Skip spans without it, then compare the entire token. Fall
+// back to the standard search for dense content or heavily escaped strings.
+func ContainsRequestToken(body []byte, token string) bool {
+	if len(body) >= 16<<10 && len(token) > 1 && len(token) <= 128 {
+		anchor := max(0, strings.IndexByte(token, '_'))
+		// Reserve at most one full candidate comparison per 128 bytes.
+		for range len(body) / 128 {
+			if len(body) < len(token) {
+				return false
+			}
+			start := bytes.IndexByte(body[anchor:], token[anchor])
+			if start < 0 {
+				return false
+			}
+			if bytes.HasPrefix(body[start:], []byte(token)) {
+				return true
+			}
+			body = body[start+1:]
+		}
+	}
+	return bytes.Contains(body, []byte(token))
 }

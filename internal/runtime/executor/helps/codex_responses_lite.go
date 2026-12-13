@@ -23,8 +23,10 @@ type CodexResponsesLiteSnapshot struct {
 // SnapshotCodexResponsesLite gives an explicit frame value priority. A downstream
 // websocket turn without metadata is ordinary Responses, independent of earlier turns.
 func SnapshotCodexResponsesLite(body []byte, headers http.Header, downstreamWebsocket bool) CodexResponsesLiteSnapshot {
-	if value := gjson.GetBytes(body, CodexResponsesLiteMetadata); value.Exists() {
-		return CodexResponsesLiteSnapshot{Specified: true, Enabled: value.Type == gjson.True || value.Type == gjson.String && strings.EqualFold(strings.TrimSpace(value.Str), "true")}
+	if len(body) < 16<<10 || util.JSONMayContainAnyField(body, "client_metadata") {
+		if value := gjson.GetBytes(body, CodexResponsesLiteMetadata); value.Exists() {
+			return CodexResponsesLiteSnapshot{Specified: true, Enabled: value.Type == gjson.True || value.Type == gjson.String && strings.EqualFold(strings.TrimSpace(value.Str), "true")}
+		}
 	}
 	if downstreamWebsocket {
 		return CodexResponsesLiteSnapshot{Specified: true}
@@ -82,7 +84,7 @@ func HasCodexToolDeclarations(body []byte) bool {
 	}
 	// An escaped letter in the protocol type uses a Unicode escape. A plain
 	// history with an empty tools list needs neither an array nor an item map.
-	if !strings.Contains(bodyJSON, `"additional_tools"`) && !strings.Contains(bodyJSON, `\u`) {
+	if !util.ContainsRequestToken(body, `"additional_tools"`) && !util.ContainsRequestToken(body, `\u`) {
 		return false
 	}
 	items := gjson.Get(bodyJSON, "input")

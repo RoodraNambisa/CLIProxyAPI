@@ -1,7 +1,6 @@
 package helps
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	auth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
@@ -135,7 +135,7 @@ func (t CodexInstructionTurn) LogBody(body []byte) []byte {
 }
 
 func mayHaveInstructions(body []byte) bool {
-	return bytes.Contains(body, []byte(`"`+sessionInstructionMarker+`"`)) || bytes.Contains(body, []byte(`\u`))
+	return util.ContainsRequestToken(body, `"`+sessionInstructionMarker+`"`) || util.ContainsRequestToken(body, `\u`)
 }
 
 func PrepareCodexSessionInstructions(ctx context.Context, cfg *config.Config, credential *auth.Auth, req core.Request, opts core.Options, body []byte, ws bool) ([]byte, CodexInstructionTurn, error) {
@@ -145,7 +145,7 @@ func PrepareCodexSessionInstructions(ctx context.Context, cfg *config.Config, cr
 	}
 	raw := req.Payload
 	hasMarker := mayHaveInstructions(raw)
-	if !hasMarker && (!ws || !bytes.Contains(raw, []byte("previous_response_id"))) {
+	if !hasMarker && (!ws || !util.ContainsRequestToken(raw, "previous_response_id")) {
 		return body, turn, nil
 	}
 	root := gjson.Parse(unsafe.String(unsafe.SliceData(raw), len(raw)))

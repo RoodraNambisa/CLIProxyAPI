@@ -15,7 +15,7 @@ import (
 // is either literal or uses Unicode escapes. Even an absent key must clear any
 // previous policy on this context.
 func RegisterRequestBodyLogPolicy(c *gin.Context, body []byte) *PromptCacheLogRedactor {
-	if len(body) >= 1024 && !bytes.Contains(body, []byte("prompt_cache_key")) && !bytes.Contains(body, []byte(`\u`)) {
+	if len(body) >= 1024 && !MayContainPromptCacheKey(body) {
 		body = nil
 	}
 	return RegisterPromptCacheLogPolicy(c, body)
