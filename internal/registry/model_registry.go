@@ -6,6 +6,7 @@ package registry
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -191,6 +192,7 @@ type ModelRegistryHook interface {
 
 // ModelRegistry manages the global registry of available models
 type ModelRegistry struct {
+	routes membershipChanges
 	// This private projection contains names removed by credential rules only.
 	// It never participates in discovery, authorization, or live selection.
 	filteredRoutes map[string][]FilteredRoute
@@ -369,6 +371,9 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 	oldModels, hadExisting := r.clientModels[clientID]
 	oldProvider := r.clientProviders[clientID]
 	providerChanged := oldProvider != provider
+	if providerChanged || !slices.Equal(oldModels, uniqueModelIDs) {
+		r.routes.add(clientID)
+	}
 	if !hadExisting {
 		// Pure addition path.
 		for _, modelID := range uniqueModelIDs {
@@ -726,6 +731,7 @@ func (r *ModelRegistry) unregisterClientInternal(clientID string) {
 		return
 	}
 
+	r.routes.add(clientID)
 	affectedModels := make(map[string]struct{}, len(models))
 	now := time.Now()
 	for _, modelID := range models {
@@ -951,6 +957,11 @@ func (r *ModelRegistry) ClientSupportsModel(clientID, modelID string) bool {
 		return false
 	}
 
+	// Use the existing exact index before falling back to case-insensitive
+	// legacy IDs. Clients may advertise hundreds of model aliases.
+	if _, ok := r.clientModelInfos[clientID][modelID]; ok {
+		return true
+	}
 	for _, id := range models {
 		if strings.EqualFold(strings.TrimSpace(id), modelID) {
 			return true
