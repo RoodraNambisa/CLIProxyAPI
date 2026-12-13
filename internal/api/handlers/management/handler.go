@@ -25,7 +25,6 @@ import (
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
-	"golang.org/x/crypto/bcrypt"
 )
 
 type attemptInfo struct {
@@ -86,6 +85,7 @@ type Handler struct {
 	setConfigMu             sync.Mutex
 	codexPlanRefreshMu      sync.Mutex
 	codexPlanRefresh        codexPlanTypeRefreshTask
+	keyProof                atomic.Pointer[managementKeyProof]
 	attemptsMu              sync.Mutex
 	failedAttempts          map[string]*attemptInfo // keyed by client IP
 	authManager             *coreauth.Manager
@@ -733,7 +733,7 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		if secretHash == "" || bcrypt.CompareHashAndPassword([]byte(secretHash), []byte(provided)) != nil {
+		if secretHash == "" || !h.matchesManagementKey(cfg, provided) {
 			if !localClient {
 				fail()
 			}
