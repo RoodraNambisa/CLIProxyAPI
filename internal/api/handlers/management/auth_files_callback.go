@@ -15,14 +15,15 @@ import (
 
 func startCallbackForwarder(port int, provider, targetBase string) (*callbackForwarder, error) {
 	callbackForwardersMu.Lock()
-	prev := callbackForwarders[port]
-	if prev != nil {
-		delete(callbackForwarders, port)
-	}
-	callbackForwardersMu.Unlock()
-
-	if prev != nil {
-		stopForwarderInstance(port, prev)
+	defer callbackForwardersMu.Unlock()
+	// A second login on the same redirect port must not steal a sibling's
+	// callback or leave it without a listener when the second login ends.
+	if current := callbackForwarders[port]; current != nil {
+		if current.provider != provider || current.target != targetBase {
+			return nil, errors.New("callback port already serves another target")
+		}
+		current.refs++
+		return current, nil
 	}
 
 	addr := fmt.Sprintf("0.0.0.0:%d", port)
@@ -60,13 +61,13 @@ func startCallbackForwarder(port int, provider, targetBase string) (*callbackFor
 
 	forwarder := &callbackForwarder{
 		provider: provider,
+		target:   targetBase,
+		refs:     1,
 		server:   srv,
 		done:     done,
 	}
 
-	callbackForwardersMu.Lock()
 	callbackForwarders[port] = forwarder
-	callbackForwardersMu.Unlock()
 
 	log.Infof("callback forwarder for %s listening on %s", provider, addr)
 
@@ -78,12 +79,15 @@ func stopCallbackForwarderInstance(port int, forwarder *callbackForwarder) {
 		return
 	}
 	callbackForwardersMu.Lock()
-	if current := callbackForwarders[port]; current == forwarder {
-		delete(callbackForwarders, port)
+	defer callbackForwardersMu.Unlock()
+	if callbackForwarders[port] != forwarder {
+		return
 	}
-	callbackForwardersMu.Unlock()
-
-	stopForwarderInstance(port, forwarder)
+	forwarder.refs--
+	if forwarder.refs == 0 {
+		delete(callbackForwarders, port)
+		stopForwarderInstance(port, forwarder)
+	}
 }
 
 func stopForwarderInstance(port int, forwarder *callbackForwarder) {

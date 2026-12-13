@@ -31,6 +31,8 @@ const (
 )
 
 type callbackForwarder struct {
+	target   string
+	refs     int
 	provider string
 	server   *http.Server
 	done     chan struct{}
@@ -336,6 +338,7 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, manager *coreauth.Manage
 			}
 			if strings.EqualFold(strings.TrimSpace(typeValue), "codex") {
 				diskAuth := &coreauth.Auth{Provider: "codex", Metadata: dependencyMetadata}
+				applyCodexCredentialLifecycle(fileData, diskAuth, now, false, nil)
 				applyServiceTierSummary(fileData, diskAuth)
 				applyCodexImageGenerationSummary(fileData, diskAuth)
 				h.applyCodexUpstreamInfo(fileData, diskAuth)

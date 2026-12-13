@@ -31,30 +31,48 @@ func watchOAuthSessionCancel(pollCtx context.Context, cancel context.CancelFunc,
 
 // CancelAuthSession cancels a pending OAuth session identified by state.
 func (h *Handler) CancelAuthSession(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	state := strings.TrimSpace(c.Query("state"))
 	if state == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "missing state"})
+		writeOAuthFailure(c, http.StatusBadRequest, "invalid_oauth_state", "missing state", false)
 		return
 	}
 	if err := ValidateOAuthState(state); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "invalid state"})
+		writeOAuthFailure(c, http.StatusBadRequest, "invalid_oauth_state", "invalid state", false)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "cancelled": CancelOAuthSession(state)})
 }
 
 func (h *Handler) GetAuthStatus(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	state := strings.TrimSpace(c.Query("state"))
 	if state == "" {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 		return
 	}
 	if err := ValidateOAuthState(state); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "error": "invalid state"})
+		writeOAuthFailure(c, http.StatusBadRequest, "invalid_oauth_state", "invalid state", false)
 		return
 	}
 
-	_, status, ok := GetOAuthSession(state)
+	session, ok := oauthSessions.Get(state)
+	if isCodexRecoveryState(state) || ok && session.recovery != nil {
+		switch {
+		case !ok:
+			c.JSON(http.StatusOK, errCodexRecoveryExpired.response())
+		case session.recovery != nil:
+			c.JSON(http.StatusOK, session.recovery.response())
+		case session.Status == oauthSessionCancelledStatus:
+			writeOAuthFailure(c, http.StatusOK, "oauth_cancelled", oauthSessionCancelledStatus, true)
+		case session.Status != "":
+			writeOAuthFailure(c, http.StatusOK, "oauth_failed", session.Status, true)
+		default:
+			c.JSON(http.StatusOK, gin.H{"status": "wait"})
+		}
+		return
+	}
+	status := session.Status
 	if !ok {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 		return

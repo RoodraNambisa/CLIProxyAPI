@@ -19,6 +19,7 @@ const (
 
 	oauthSessionPhasePending = iota
 	oauthSessionPhaseSaving
+	oauthSessionPhaseComplete
 )
 
 const oauthSessionCancelledStatus = "Authentication cancelled"
@@ -31,15 +32,19 @@ var (
 )
 
 type oauthSession struct {
-	Provider  string
-	Status    string
-	Phase     int
-	CreatedAt time.Time
-	ExpiresAt time.Time
-	cancel    context.CancelFunc
+	Provider          string
+	Status            string
+	Phase             int
+	CreatedAt         time.Time
+	ExpiresAt         time.Time
+	cancel            context.CancelFunc
+	callback          chan oauthCallbackFilePayload
+	callbackSubmitted bool
+	recovery          *codexRecoveryResult
 }
 
 func (s *oauthSession) stopLogin() {
+	s.callback = nil
 	if s.cancel != nil {
 		s.cancel()
 		s.cancel = nil
@@ -90,7 +95,7 @@ func (s *oauthSessionStore) register(state, provider string, cancel context.Canc
 	if old, ok := s.sessions[state]; ok {
 		old.stopLogin()
 	}
-	s.sessions[state] = oauthSession{
+	session := oauthSession{
 		cancel:    cancel,
 		Provider:  provider,
 		Status:    "",
@@ -98,6 +103,10 @@ func (s *oauthSessionStore) register(state, provider string, cancel context.Canc
 		CreatedAt: now,
 		ExpiresAt: now.Add(s.ttl),
 	}
+	if provider == "codex" && isCodexRecoveryState(state) {
+		session.callback = make(chan oauthCallbackFilePayload, 1)
+	}
+	s.sessions[state] = session
 }
 
 func (s *oauthSessionStore) SetError(state, message string) {
@@ -119,7 +128,7 @@ func (s *oauthSessionStore) SetError(state, message string) {
 	if !ok {
 		return
 	}
-	if session.Status != "" {
+	if session.Status != "" || session.Phase == oauthSessionPhaseComplete {
 		return
 	}
 	session.stopLogin()
@@ -195,6 +204,7 @@ func (s *oauthSessionStore) BeginSave(state, provider string) bool {
 		return false
 	}
 	session.cancel = nil
+	session.callback = nil
 	session.Phase = oauthSessionPhaseSaving
 	s.sessions[state] = session
 	return true
@@ -336,6 +346,10 @@ func WriteOAuthCallbackFile(authDir, provider, state, code, errorMessage string)
 		return "", err
 	}
 
+	state = strings.TrimSpace(state)
+	if isCodexRecoveryState(state) {
+		return "", oauthSessions.submitCodexRecoveryCallback(state, canonicalProvider, code, errorMessage)
+	}
 	fileName := fmt.Sprintf(".oauth-%s-%s.oauth", canonicalProvider, state)
 	filePath := filepath.Join(authDir, fileName)
 	payload := oauthCallbackFilePayload{

@@ -598,28 +598,20 @@ func (h *Handler) refreshSingleCodexPlanType(manager *coreauth.Manager, auth *co
 
 	accessToken := codexAccessTokenFromMetadata(auth.Metadata)
 	refreshToken := codexRefreshTokenFromMetadata(auth.Metadata)
-	forcePersist := false
 
 	if !isAgentIdentity && accessToken == "" && refreshToken != "" {
 		var refreshErr error
 		auth, refreshErr = refreshCodexPlanTypeAuth(manager, auth)
 		if refreshErr != nil {
 			result.Status = codexPlanTypeRefreshStatusSkipped
-			result.Error = fmt.Sprintf("access token refresh failed: %v", refreshErr)
+			result.Error = "access token refresh failed"
 			return result
 		}
-		forcePersist = true
+		expected = auth.Clone()
 		accountID = firstNonEmptyValue(internalcodex.EffectiveRequestAccountID(auth.Metadata), accountID)
 		accessToken = codexAccessTokenFromMetadata(auth.Metadata)
 	}
 	if accessToken == "" && !isAgentIdentity {
-		if forcePersist {
-			if err := h.persistCodexPlanTypeRefreshAuth(context.Background(), manager, expected, auth, "", accountID, true); err != nil {
-				result.Status = codexPlanTypeRefreshStatusFailed
-				result.Error = fmt.Sprintf("persist refreshed auth: %v", err)
-				return result
-			}
-		}
 		result.Status = codexPlanTypeRefreshStatusSkipped
 		result.Error = "access_token not found"
 		return result
@@ -641,45 +633,17 @@ func (h *Handler) refreshSingleCodexPlanType(manager *coreauth.Manager, auth *co
 	if !isAgentIdentity && (statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden) && refreshToken != "" {
 		auth, err = refreshCodexPlanTypeAuth(manager, auth)
 		if err != nil {
-			if forcePersist {
-				if errPersist := h.persistCodexPlanTypeRefreshAuth(context.Background(), manager, expected, auth, "", accountID, true); errPersist != nil {
-					result.Status = codexPlanTypeRefreshStatusFailed
-					result.HTTPStatus = statusCode
-					result.Error = fmt.Sprintf("persist refreshed auth: %v", errPersist)
-					return result
-				}
-			}
 			result.Status = codexPlanTypeRefreshStatusFailed
 			result.HTTPStatus = statusCode
-			result.Error = fmt.Sprintf("usage request unauthorized and refresh failed: %v", err)
+			result.Error = "usage request unauthorized and refresh failed"
 			return result
 		}
-		forcePersist = true
+		expected = auth.Clone()
 		accountID = firstNonEmptyValue(internalcodex.EffectiveRequestAccountID(auth.Metadata), accountID)
 		accessToken = codexAccessTokenFromMetadata(auth.Metadata)
-		if accessToken == "" {
-			if errPersist := h.persistCodexPlanTypeRefreshAuth(context.Background(), manager, expected, auth, "", accountID, true); errPersist != nil {
-				result.Status = codexPlanTypeRefreshStatusFailed
-				result.HTTPStatus = statusCode
-				result.Error = fmt.Sprintf("persist refreshed auth: %v", errPersist)
-				return result
-			}
-			result.Status = codexPlanTypeRefreshStatusSkipped
-			result.HTTPStatus = statusCode
-			result.Error = "access_token not found after refresh"
-			return result
-		}
 		planType, statusCode, err = h.fetchCodexUsagePlanType(context.Background(), auth, accessToken, accountID)
 	}
 	if err != nil {
-		if forcePersist {
-			if errPersist := h.persistCodexPlanTypeRefreshAuth(context.Background(), manager, expected, auth, "", accountID, true); errPersist != nil {
-				result.Status = codexPlanTypeRefreshStatusFailed
-				result.HTTPStatus = statusCode
-				result.Error = fmt.Sprintf("persist refreshed auth: %v", errPersist)
-				return result
-			}
-		}
 		result.Status = codexPlanTypeRefreshStatusFailed
 		result.HTTPStatus = statusCode
 		result.Error = err.Error()
@@ -688,7 +652,7 @@ func (h *Handler) refreshSingleCodexPlanType(manager *coreauth.Manager, auth *co
 
 	result.HTTPStatus = statusCode
 	result.PlanTypeAfter = planType
-	if err = h.persistCodexPlanTypeRefreshAuth(context.Background(), manager, expected, auth, planType, accountID, forcePersist); err != nil {
+	if err = h.persistCodexPlanTypeRefreshAuth(context.Background(), manager, expected, auth, planType, accountID, false); err != nil {
 		result.Status = codexPlanTypeRefreshStatusFailed
 		result.Error = fmt.Sprintf("persist auth: %v", err)
 		return result
@@ -706,29 +670,15 @@ func refreshCodexPlanTypeAuth(manager *coreauth.Manager, auth *coreauth.Auth) (*
 	if manager == nil {
 		return auth, fmt.Errorf("core auth manager unavailable")
 	}
-	executor, ok := manager.Executor("codex")
-	if !ok || executor == nil {
-		return auth, fmt.Errorf("codex refresh executor unavailable")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), defaultAPICallTimeout)
 	defer cancel()
-	resolvedAuth, errProxy := manager.ResolveProxyAuth(ctx, auth)
-	if errProxy != nil {
-		return auth, errProxy
-	}
-	auth = resolvedAuth
-	refreshed, err := executor.Refresh(ctx, auth)
-	if refreshed != nil {
-		if strings.TrimSpace(refreshed.ProxyURL) == "" {
-			refreshed.RuntimeProxyURL = auth.RuntimeProxyURL
-			refreshed.RuntimeProxyBindingID = auth.RuntimeProxyBindingID
-		}
-		auth = refreshed
-	}
+	// Commit any rotation before fetching usage. A failed usage request must
+	// neither discard the new grant nor race another credential refresh.
+	installed, err := manager.RefreshOAuthIfCurrent(ctx, auth)
 	if err != nil {
-		return auth, manager.ReportProxyFailure(ctx, auth, err)
+		return nil, err
 	}
-	return auth, nil
+	return manager.ResolveProxyAuth(ctx, installed)
 }
 
 func (h *Handler) prepareCodexAgentIdentityForPlanRefresh(manager *coreauth.Manager, auth *coreauth.Auth, unauthorized error) (*coreauth.Auth, error) {
@@ -837,6 +787,10 @@ func (h *Handler) persistCodexPlanTypeRefreshAuth(ctx context.Context, manager *
 	}()
 	current, ok := manager.GetByID(expected.ID)
 	if !ok || current == nil || !strings.EqualFold(strings.TrimSpace(current.Provider), "codex") || coreauth.ChatGPTWebAuthRetainedForDependents(current) {
+		return errCodexPlanTypeRefreshCredentialChanged
+	}
+	if !forcePersist && (codexRefreshTokenFromMetadata(current.Metadata) != codexRefreshTokenFromMetadata(expected.Metadata) ||
+		codexAccessTokenFromMetadata(current.Metadata) != codexAccessTokenFromMetadata(expected.Metadata)) {
 		return errCodexPlanTypeRefreshCredentialChanged
 	}
 	if expectedUID := coreauth.ChatGPTWebCredentialUID(expected); expectedUID != "" && coreauth.ChatGPTWebCredentialUID(current) != expectedUID {
