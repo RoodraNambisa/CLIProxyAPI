@@ -25,8 +25,9 @@ var (
 	environmentNoProxyKeys         = []string{"NO_PROXY", "no_proxy"}
 	environmentProxyTransportCache = newEnvironmentTransportCache()
 	environmentProxyHTTP1Cache     = newEnvironmentTransportCache()
-	defaultHTTP1TransportOnce      sync.Once
-	defaultHTTP1Transport          *http.Transport
+	sharedDirectHTTP               = newEnvironmentTransportCache()
+	sharedDirectHTTP1              = newEnvironmentTransportCache()
+	standardTransport, _           = http.DefaultTransport.(*http.Transport)
 )
 
 type proxyTransportCache struct {
@@ -124,6 +125,13 @@ func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *clip
 		return newProxyHTTPClient(newEnvironmentProxyTransport(), timeout)
 	}
 
+	// A host application can supply its own default RoundTripper. Keep
+	// that contract, including tracing and authentication wrappers.
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil && base == standardTransport {
+		return newProxyHTTPClient(sharedDirectHTTP.transportFor("", func() *http.Transport {
+			return sharedUpstreamTransport(base, base.Clone())
+		}), timeout)
+	}
 	return newProxyHTTPClient(nil, timeout)
 }
 
@@ -263,6 +271,8 @@ func CloseUnscopedProxyTransportCaches() {
 	proxyHTTP1TransportCache.closeMatching(match)
 	environmentProxyTransportCache.close()
 	environmentProxyHTTP1Cache.close()
+	sharedDirectHTTP.close()
+	sharedDirectHTTP1.close()
 }
 
 // CloseAllProxyTransportCaches releases all shared idle proxy transports.
@@ -273,6 +283,8 @@ func CloseAllProxyTransportCaches() {
 	proxyHTTP1TransportCache.closeMatching(match)
 	environmentProxyTransportCache.close()
 	environmentProxyHTTP1Cache.close()
+	sharedDirectHTTP.close()
+	sharedDirectHTTP1.close()
 }
 
 func (c *environmentTransportCache) close() {
@@ -370,7 +382,7 @@ func newEnvironmentProxyTransport() *http.Transport {
 		if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
 			clone := base.Clone()
 			clone.Proxy = proxyFunc
-			return clone
+			return sharedUpstreamTransport(base, clone)
 		}
 		return &http.Transport{Proxy: proxyFunc}
 	})
@@ -383,17 +395,26 @@ func newEnvironmentProxyHTTP1Transport() *http.Transport {
 	})
 }
 
+// Go's default of two idle HTTP/1 connections per host forces repeated
+// dials during bursts of short generations. Raise the ceiling only on the
+// shared pools; per-credential settings, active concurrency and deadlines
+// stay independent. No connection is opened until an actual request.
+func sharedUpstreamTransport(base, cloned *http.Transport) *http.Transport {
+	if base == standardTransport && cloned != nil && cloned.MaxIdleConnsPerHost == 0 && cloned.MaxIdleConns == 100 && !cloned.DisableKeepAlives {
+		cloned.MaxIdleConns = 512
+		cloned.MaxIdleConnsPerHost = 256
+	}
+	return cloned
+}
+
 func newDefaultHTTP1Transport() *http.Transport {
-	defaultHTTP1TransportOnce.Do(func() {
-		var base *http.Transport
-		if transport, ok := http.DefaultTransport.(*http.Transport); ok && transport != nil {
-			base = transport
-		} else {
+	return sharedDirectHTTP1.transportFor("", func() *http.Transport {
+		base, ok := http.DefaultTransport.(*http.Transport)
+		if !ok || base == nil {
 			base = &http.Transport{}
 		}
-		defaultHTTP1Transport = cloneTransportWithHTTP1(base)
+		return sharedUpstreamTransport(base, cloneTransportWithHTTP1(base))
 	})
-	return defaultHTTP1Transport
 }
 
 func cloneTransportWithHTTP1(base *http.Transport) *http.Transport {
