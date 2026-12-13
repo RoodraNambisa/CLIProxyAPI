@@ -86,6 +86,7 @@ func TestRefreshTokensUsesIndependentTimeout(t *testing.T) {
 
 	var requestDeadline time.Time
 	auth := &CodexAuth{
+		refreshJournal: &memoryRefreshJournal{},
 		httpClient: &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				var ok bool
@@ -120,6 +121,7 @@ func TestRefreshTokensUsesIndependentTimeout(t *testing.T) {
 func TestRefreshTokensWithRetry_NonRetryableOnlyAttemptsOnce(t *testing.T) {
 	var calls int32
 	auth := &CodexAuth{
+		refreshJournal: &memoryRefreshJournal{},
 		httpClient: &http.Client{
 			Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				atomic.AddInt32(&calls, 1)
