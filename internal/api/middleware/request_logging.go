@@ -5,7 +5,6 @@ package middleware
 
 import (
 	"bytes"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -143,19 +142,19 @@ func captureRequestInfo(c *gin.Context, captureBody bool, releaseCfg config.Requ
 	var body []byte
 	if captureBody && c.Request.Body != nil {
 		// Read the body
-		bodyBytes, err := io.ReadAll(c.Request.Body)
+		bodyBytes, err := util.ReadRequestBody(c.Request.Body, c.Request.ContentLength)
 		if err != nil {
 			return nil, err
 		}
 
-		// Restore the body for the actual request processing, then drop this
-		// restored copy as soon as the handler consumes it.
+		// The log owns this snapshot. Downstream readers must receive a copy
+		// so mutations cannot change the wire log or race its release.
 		c.Request.Body = cliproxyexecutor.NewReleasableReadCloser(bodyBytes, nil)
 		body = bodyBytes
 	}
 
 	requestInfo := &RequestInfo{
-		cacheLogRedactor: util.RegisterPromptCacheLogPolicy(c, body),
+		cacheLogRedactor: util.RegisterRequestBodyLogPolicy(c, body),
 		URL:              url,
 		Method:           method,
 		Headers:          headers,
