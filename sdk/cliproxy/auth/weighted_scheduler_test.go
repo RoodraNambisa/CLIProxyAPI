@@ -114,3 +114,51 @@ func TestMixedWeightedKeepsExhaustionAcrossIndexedPicks(t *testing.T) {
 		}
 	}
 }
+
+func TestWeightedCooldownPreservesEqualCreditOrder(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		recover bool
+		want    []string
+	}{
+		{"cooling", false, []string{"b", "c", "b", "c", "b", "c"}},
+		{"recovered", true, []string{"a", "b", "c", "a", "b", "c"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := weightedTestAuth("a", 1)
+			s := newSchedulerForTest(&WeightedRoundRobinSelector{}, a, weightedTestAuth("b", 1), weightedTestAuth("c", 1), weightedTestAuth("d", 1))
+			capacity := 1
+			s.setRoutingConfig(config.RoutingConfig{
+				Strategy: "weighted-round-robin",
+				PriorityOverrides: []config.RoutingPriorityOverride{{
+					Priority: 0, SubscriptionOverrides: []config.RoutingSubscriptionOverride{{
+						Credentials: []string{"d"}, PerAuthRequestLimit: &capacity,
+					}},
+				}},
+			})
+			// Exhaust D only. A, B and C have equal credit, even after a swap removal.
+			d, err := s.pickSingle(t.Context(), "codex", "", core.Options{}, nil, func(item *Auth) bool { return item.ID == "d" })
+			if err != nil || d == nil || d.ID != "d" {
+				t.Fatalf("could not reserve D: %v", err)
+			}
+			cooling := a.Clone()
+			cooling.CooldownScope = cooldownScopeAuth
+			cooling.Unavailable = true
+			cooling.NextRetryAfter = time.Now().Add(time.Minute)
+			cooling.Quota.Exceeded = true
+			s.upsertAuthState(cooling)
+			if tt.recover {
+				s.upsertAuthState(a.Clone())
+			}
+			for i, want := range tt.want {
+				picked, err := s.pickSingle(t.Context(), "codex", "", core.Options{}, nil)
+				if err != nil || picked == nil {
+					t.Fatalf("pick %d: %v", i, err)
+				}
+				if picked.ID != want {
+					t.Fatalf("pick %d: got %q, want %q", i, picked.ID, want)
+				}
+			}
+		})
+	}
+}

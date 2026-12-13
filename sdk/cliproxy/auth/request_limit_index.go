@@ -90,8 +90,16 @@ func (v *readyView) requestLimitIndex(limiter *authRequestWindowLimiter, now tim
 	index := v.limited
 	if index == nil || index.limiter != limiter {
 		index = &requestLimitReadyIndex{limiter: limiter}
+		// A fresh index has no cached denials to restore. Observe the
+		// journal position before building it instead of rebuilding twice.
+		if limiter != nil {
+			limiter.mu.Lock()
+			index.sequence = limiter.changeSequence
+			limiter.mu.Unlock()
+		}
 		v.limited = index
 		index.reset(v.flat)
+		return index
 	}
 	sequence, changes, reset := limiter.changesAfter(index.sequence)
 	index.sequence = sequence

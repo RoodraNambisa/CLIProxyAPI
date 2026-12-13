@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1109,7 +1110,7 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 					}
 				}
 			}
-			sort.Slice(candidates, func(i, j int) bool { return candidates[i].ID < candidates[j].ID })
+			orderWeightedCandidates(candidates)
 			s.mixedCursorMu.Lock()
 			if err := schedulerContextError(ctx); err != nil {
 				s.mixedCursorMu.Unlock()
@@ -1677,6 +1678,7 @@ func (m *modelScheduler) upsertEntryLocked(meta *scheduledAuthMeta, now time.Tim
 		entry = &scheduledAuth{}
 		m.entries[meta.auth.ID] = entry
 	}
+	previous := *entry
 	previousState := entry.state
 	previousNextRetryAt := entry.nextRetryAt
 	previousPriority := 0
@@ -1692,7 +1694,8 @@ func (m *modelScheduler) upsertEntryLocked(meta *scheduledAuthMeta, now time.Tim
 
 	entry.applyMeta(meta, m.modelKey, now, m.requiresUpload)
 
-	if ok && previousState == entry.state && previousNextRetryAt.Equal(entry.nextRetryAt) && previousPriority == meta.priority && previousWebsocketEnabled == meta.websocketEnabled {
+	stableOrder := ok && previousPriority == meta.priority && previousWebsocketEnabled == meta.websocketEnabled && sameFillRank(previous.auth, entry.auth)
+	if stableOrder && previousState == entry.state && previousNextRetryAt.Equal(entry.nextRetryAt) {
 		if bucket := m.readyByPriority[meta.priority]; bucket != nil {
 			bucket.all.invalidateRequestLimit(meta.auth.ID)
 			bucket.ws.invalidateRequestLimit(meta.auth.ID)
@@ -1702,6 +1705,9 @@ func (m *modelScheduler) upsertEntryLocked(meta *scheduledAuthMeta, now time.Tim
 		if previousHasExpiry != meta.hasAccessTokenExpiry || !previousExpiry.Equal(meta.accessTokenExpiresAt) {
 			m.updateTokenExpiryLocked(entry)
 		}
+		return
+	}
+	if stableOrder && m.updateTimedBlockLocked(previous, entry) {
 		return
 	}
 	m.rebuildIndexesLocked()
@@ -1765,6 +1771,18 @@ func (m *modelScheduler) promoteExpiredLocked(now time.Time) {
 		entry.state = scheduledStateBlocked
 		entry.nextRetryAt = time.Time{}
 		changed = true
+	}
+	// One timer firing is the common case. Keep batch expiry on one
+	// rebuild rather than repeatedly shifting an entire tier.
+	if !changed && len(m.blocked) > 0 && blockDue(m.blocked[0], now) &&
+		(len(m.blocked) == 1 || !blockDue(m.blocked[1], now)) {
+		entry := m.blocked[0]
+		previous := *entry
+		entry.applyMeta(entry.meta, m.modelKey, now, m.requiresUpload)
+		if !m.updateTimedBlockLocked(previous, entry) {
+			m.rebuildIndexesLocked()
+		}
+		return
 	}
 	for _, entry := range m.blocked {
 		if entry == nil || entry.auth == nil {
@@ -2294,23 +2312,7 @@ func (m *modelScheduler) rebuildIndexesLocked() {
 	sort.Slice(m.priorityOrder, func(i, j int) bool {
 		return m.priorityOrder[i] > m.priorityOrder[j]
 	})
-	sort.Slice(m.blocked, func(i, j int) bool {
-		left := m.blocked[i]
-		right := m.blocked[j]
-		if left == nil || right == nil {
-			return left != nil
-		}
-		if left.nextRetryAt.Equal(right.nextRetryAt) {
-			return left.auth.ID < right.auth.ID
-		}
-		if left.nextRetryAt.IsZero() {
-			return false
-		}
-		if right.nextRetryAt.IsZero() {
-			return true
-		}
-		return left.nextRetryAt.Before(right.nextRetryAt)
-	})
+	sort.Slice(m.blocked, func(i, j int) bool { return cooldownBefore(m.blocked[i], m.blocked[j]) })
 	if m.requiresUpload {
 		m.uploadBlockedByPriority = make(map[int][]*scheduledAuth)
 		for _, entry := range m.blocked {
@@ -2459,6 +2461,9 @@ func (v *readyView) pickWithRequestLimit(strategy schedulerStrategy, predicate f
 				entries[entry.auth.ID] = entry
 			}
 		}
+		if index != nil {
+			orderWeightedCandidates(candidates)
+		}
 		if picked := v.weighted.pickAccepted(candidates, func(candidate *Auth) bool { return tryEntry(entries[candidate.ID]) }); picked != nil {
 			return entries[picked.ID], authRequestLimitBlock{}
 		}
@@ -2539,4 +2544,13 @@ func (v *readyView) pickWithRequestLimit(strategy schedulerStrategy, predicate f
 		}
 	}
 	return nil, earlierAuthRequestLimitBlock(requestLimited, index.earliestBlock(predicate, now))
+}
+
+// Equal scores use ID order even when capacity changes have swapped available
+// entries. Only sort the private candidate slice, preserving index positions.
+func orderWeightedCandidates(candidates []*Auth) {
+	byID := func(a, b *Auth) int { return strings.Compare(a.ID, b.ID) }
+	if !slices.IsSortedFunc(candidates, byID) {
+		slices.SortFunc(candidates, byID)
+	}
 }
