@@ -315,7 +315,10 @@ type Config struct {
 	// snapshot. It is not part of the configuration or the runtime digest.
 	SourceETag string `yaml:"-" json:"-"`
 
-	legacyMigrationPending bool `yaml:"-" json:"-"`
+	// A startup rewrite needs a version-bound notification after the
+	// watcher starts. A later edit cannot inherit this notification.
+	migrationSourceETag    string `yaml:"-" json:"-"`
+	legacyMigrationPending bool   `yaml:"-" json:"-"`
 }
 
 // RuntimeApplyResult describes whether a persisted configuration was fully
@@ -356,6 +359,7 @@ func Clone(input *Config) (*Config, error) {
 	// YAML roundtrips collapse that distinction for non-pointer slices.
 	snapshot.Codex.StateOverride = input.Codex.StateOverride.clone()
 	snapshot.SourceETag = input.SourceETag
+	snapshot.migrationSourceETag = input.migrationSourceETag
 	snapshot.legacyMigrationPending = input.legacyMigrationPending
 	if errReplace := snapshot.validatePayloadReplacements(); errReplace != nil {
 		return nil, errReplace

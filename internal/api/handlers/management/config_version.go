@@ -120,6 +120,21 @@ func configIfMatch(values []string, current string) bool {
 	}
 }
 
+func configReadFailure(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, config.ErrConfigFileBusy):
+		configBusy(c)
+	case errors.Is(err, config.ErrConfigSourceChanged):
+		configWriteConflict(c, "")
+	default:
+		configFailure(c, http.StatusInternalServerError, "read_failed", "Cannot read configuration.")
+	}
+}
+
+func configBusy(c *gin.Context) {
+	configFailure(c, http.StatusServiceUnavailable, "config_busy", "Configuration is busy. Read it again before retrying.")
+}
+
 func configWriteConflict(c *gin.Context, current string) {
 	setConfigETag(c, current)
 	if len(c.Request.Header.Values("If-Match")) != 0 {
@@ -127,6 +142,20 @@ func configWriteConflict(c *gin.Context, current string) {
 		return
 	}
 	configFailure(c, http.StatusConflict, "config_changed", "Configuration changed during the update. Read it again.")
+}
+
+// configWriteEpoch is odd from draft editing through publication or rollback.
+// Readers that cannot hold the mutation lock must check the same even epoch
+// before and after constructing their result, including cache hits.
+func (h *Handler) configWriteEpoch() uint64 {
+	if h == nil {
+		return 0
+	}
+	return h.configMutationEpoch.Load()
+}
+
+func (h *Handler) configWriteInProgress() bool {
+	return h.configWriteEpoch()&1 != 0
 }
 
 // Check before any handler mutates its editable copy. Keep the existing
@@ -144,7 +173,7 @@ func (h *Handler) beginConfigWrite(c *gin.Context) (func(), bool) {
 	tag, err := h.diskConfigETag()
 	if err != nil {
 		unlock()
-		configFailure(c, http.StatusInternalServerError, "read_failed", "Cannot read configuration.")
+		configReadFailure(c, err)
 		return nil, false
 	}
 	if !configIfMatch(c.Request.Header.Values("If-Match"), tag) {
@@ -152,9 +181,11 @@ func (h *Handler) beginConfigWrite(c *gin.Context) (func(), bool) {
 		configWriteConflict(c, tag)
 		return nil, false
 	}
+	h.configMutationEpoch.Add(1)
 	c.Set(configWriteVersionKey, &configWriteToken{handler: h, request: c, tag: tag})
 	return func() {
 		defer unlock()
+		defer h.configMutationEpoch.Add(1)
 		defer c.Set(configWriteVersionKey, nil)
 		// Legacy handlers edit the private draft before persistLocked reads
 		// and parses the source. Discard failed edits even when that read
@@ -167,12 +198,15 @@ func (h *Handler) beginConfigWrite(c *gin.Context) (func(), bool) {
 	}, true
 }
 
-func configSourceUnchanged(c *gin.Context, body []byte, exists bool) bool {
+func configSourceUnchanged(c *gin.Context, body []byte, exists bool, baseline *config.Config) bool {
 	tag := ""
 	if exists {
 		tag = configETag(body)
 	}
-	if owner := configWriteOwner(c); (owner != nil && owner.tag != tag) || !configIfMatch(c.Request.Header.Values("If-Match"), tag) {
+	// A typed draft is based on the published snapshot. Raw edits are
+	// instead based directly on the bytes read from disk.
+	stale := baseline != nil && baseline.SourceETag != "" && baseline.SourceETag != tag
+	if owner := configWriteOwner(c); stale || (owner != nil && owner.tag != tag) || !configIfMatch(c.Request.Header.Values("If-Match"), tag) {
 		configWriteConflict(c, tag)
 		return false
 	}
@@ -201,7 +235,7 @@ func (h *Handler) saveConfigDraftLocked(c *gin.Context, candidate *config.Config
 	if published != nil && published.SourceETag == "" {
 		published = nil
 	}
-	err := config.SaveConfigChangesFromSnapshot(h.configFilePath, candidate, published, source)
+	err := config.SavePreparedConfigChangesFromSnapshot(h.configFilePath, candidate, published, h.cfg, source)
 	if errors.Is(err, config.ErrConfigSourceChanged) {
 		h.resetConfigDraftLocked()
 		current, _ := h.diskConfigETag()
@@ -210,7 +244,16 @@ func (h *Handler) saveConfigDraftLocked(c *gin.Context, candidate *config.Config
 	}
 	if err != nil {
 		h.resetConfigDraftLocked()
-		configFailure(c, http.StatusInternalServerError, "write_failed", "Cannot save configuration.")
+		switch {
+		case errors.Is(err, config.ErrInvalidRenderedConfig):
+			// An accepted typed edit produced an invalid serialization.
+			// Keep the legacy server-error contract without writing it.
+			configFailure(c, http.StatusInternalServerError, "invalid_rendered_config", "Cannot save the rendered configuration.")
+		case errors.Is(err, config.ErrConfigFileBusy):
+			configBusy(c)
+		default:
+			configFailure(c, http.StatusInternalServerError, "write_failed", "Cannot save configuration.")
+		}
 		return false
 	}
 	return true

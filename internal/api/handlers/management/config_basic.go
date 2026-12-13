@@ -226,8 +226,9 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 }
 
 func (h *Handler) rollbackConfigYAMLLocked(previousBody []byte, previousExisted bool, previousCfg *config.Config) error {
+	err := h.restorePersistedConfigFileLocked(previousBody, previousExisted)
 	h.cfg = previousCfg
-	return h.restorePersistedConfigFileLocked(previousBody, previousExisted)
+	return err
 }
 
 // GetConfigYAML returns the raw config.yaml file bytes without re-encoding.
@@ -244,7 +245,7 @@ func (h *Handler) GetConfigYAML(c *gin.Context) {
 			configFailure(c, http.StatusNotFound, "not_found", "Configuration file not found.")
 			return
 		}
-		configFailure(c, http.StatusInternalServerError, "read_failed", "Cannot read configuration.")
+		configReadFailure(c, err)
 		return
 	}
 	setConfigETag(c, configETag(data))

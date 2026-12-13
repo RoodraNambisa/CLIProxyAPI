@@ -125,6 +125,9 @@ func (h *Handler) UpdateConfigField(c *gin.Context, path []string, body json.Raw
 	}
 	updated, err := config.UpdateConfigYAML(source, path, update, merge)
 	if err != nil {
+		if errors.Is(err, config.ErrConfigFieldNotFound) {
+			setConfigETag(c, configETag(source))
+		}
 		configFieldError(c, err)
 		return
 	}
@@ -179,7 +182,7 @@ func (h *Handler) getConfigField(c *gin.Context, path []string, field configFiel
 		return
 	}
 	if err != nil {
-		configFailure(c, http.StatusInternalServerError, "read_failed", "Cannot read configuration.")
+		configReadFailure(c, err)
 		return
 	}
 	setConfigETag(c, configETag(data))

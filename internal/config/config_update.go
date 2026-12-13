@@ -23,7 +23,15 @@ func ConfigYAMLValue(doc *yaml.Node, path []string) (*yaml.Node, error) {
 	}
 	current := doc.Content[0]
 	for _, key := range path {
-		if key == "" || current.Kind != yaml.MappingNode {
+		if key == "" {
+			return nil, ErrConfigFieldPath
+		}
+		// An empty parent can be materialized by PUT. An explicit null at
+		// the requested leaf itself is still a present, readable value.
+		if current.Kind == yaml.ScalarNode && current.ShortTag() == "!!null" {
+			return nil, ErrConfigFieldNotFound
+		}
+		if current.Kind != yaml.MappingNode {
 			return nil, ErrConfigFieldPath
 		}
 		current = effectiveConfigValue(current, key)
@@ -209,11 +217,21 @@ func RenderManagedCredentialsYAML(source []byte, cfg *Config) ([]byte, error) {
 	if docs.count == 0 || docs.first.Content[0].Kind != yaml.MappingNode || cfg == nil {
 		return nil, ErrConfigFieldPath
 	}
-	root := docs.first.Content[0]
-	for _, section := range []struct {
-		name    string
-		entries any
-	}{
+	for _, section := range managedCredentialSections(cfg) {
+		if err = section.mergeMetadata(docs.first.Content[0]); err != nil {
+			return nil, err
+		}
+	}
+	return encodeConfigDocument(docs.first, source, docs)
+}
+
+type managedCredentialSection struct {
+	name    string
+	entries any
+}
+
+func managedCredentialSections(cfg *Config) []managedCredentialSection {
+	return []managedCredentialSection{
 		{"gemini-api-key", cfg.GeminiKey},
 		{"interactions-api-key", cfg.InteractionsKey},
 		{"claude-api-key", cfg.ClaudeKey},
@@ -222,35 +240,34 @@ func RenderManagedCredentialsYAML(source []byte, cfg *Config) ([]byte, error) {
 		{"xai-api-key", cfg.XAIKey},
 		{"vertex-api-key", cfg.VertexCompatAPIKey},
 		{"openai-compatibility", cfg.OpenAICompatibility},
-	} {
-		current := effectiveConfigValue(root, section.name)
-		if current == nil || current.Kind != yaml.SequenceNode || len(current.Content) == 0 {
-			continue
-		}
-		var generated yaml.Node
-		if err = generated.Encode(section.entries); err != nil {
-			return nil, err
-		}
-		if len(generated.Content) == 0 {
-			continue
-		}
-		path := []string{section.name}
-		index := directConfigKey(root, section.name)
-		if index < 0 {
-			current = detachedConfigNode(current)
-			root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: section.name}, current)
-		} else {
-			current = root.Content[index+1]
-			protectConfigAliases(root, current, true)
-		}
-		if err = materializeCredentialYAML(current, path); err != nil {
-			return nil, err
-		}
-		if err = mergeCredentialMetadata(root, current, &generated, path); err != nil {
-			return nil, err
-		}
 	}
-	return encodeConfigDocument(docs.first, source, docs)
+}
+
+func (section managedCredentialSection) mergeMetadata(root *yaml.Node) error {
+	current := effectiveConfigValue(root, section.name)
+	if current == nil || current.Kind != yaml.SequenceNode || len(current.Content) == 0 {
+		return nil
+	}
+	var generated yaml.Node
+	if err := generated.Encode(section.entries); err != nil {
+		return err
+	}
+	if len(generated.Content) == 0 {
+		return nil
+	}
+	path := []string{section.name}
+	index := directConfigKey(root, section.name)
+	if index < 0 {
+		current = detachedConfigNode(current)
+		root.Content = append(root.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: section.name}, current)
+	} else {
+		current = root.Content[index+1]
+		protectConfigAliases(root, current, true)
+	}
+	if err := materializeCredentialYAML(current, path); err != nil {
+		return err
+	}
+	return mergeCredentialMetadata(root, current, &generated, path)
 }
 
 // Sanitization may omit inactive entries or normalize URLs and headers.

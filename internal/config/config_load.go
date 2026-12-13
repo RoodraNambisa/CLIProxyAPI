@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelconfig"
+	log "github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
 )
 
@@ -512,7 +513,16 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 		// Persist the hashed value back to the config file to avoid re-hashing on next startup.
 		// Preserve YAML comments and ordering; update only the nested key.
 		if configFile != "" {
-			_ = saveConfigNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed, &cfg.SourceETag)
+			errSave := saveConfigNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed, &cfg.SourceETag)
+			switch {
+			case errSave == nil:
+				cfg.migrationSourceETag = cfg.SourceETag
+			case errors.Is(errSave, os.ErrPermission), errors.Is(errSave, syscall.EROFS):
+				// Read-only deployments may still use the in-memory hash.
+				log.Warn("cannot persist the management key hash on a read-only configuration; pre-hash remote-management.secret-key")
+			default:
+				return nil, fmt.Errorf("failed to persist hashed management key: %w", errSave)
+			}
 		}
 	}
 

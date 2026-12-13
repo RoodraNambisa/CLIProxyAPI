@@ -3,8 +3,7 @@
 package watcher
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -28,47 +27,99 @@ func (w *Watcher) stopConfigReloadTimer() {
 }
 
 func (w *Watcher) scheduleConfigReload() {
+	w.scheduleConfigCheck(false)
+}
+
+// Allow a slow peer to finish syncing its file without tying up the event
+// loop. New events reset the retry budget and take precedence over retries.
+func (w *Watcher) scheduleConfigCheck(retry bool) {
 	w.configReloadMu.Lock()
 	defer w.configReloadMu.Unlock()
-	if w.configReloadTimer != nil {
-		w.configReloadTimer.Stop()
+	if w.stopped.Load() {
+		return
 	}
-	w.configReloadTimer = time.AfterFunc(configReloadDebounce, func() {
+	delay := configReloadDebounce
+	if retry {
+		if w.configReloadTimer != nil {
+			return
+		}
+		if w.configReloadRetries >= 5 {
+			log.Warn("configuration file is still changing or locked; waiting for the next file event")
+			return
+		}
+		delay <<= w.configReloadRetries
+		w.configReloadRetries++
+	} else {
+		w.configReloadRetries = 0
+		if w.configReloadTimer != nil {
+			w.configReloadTimer.Stop()
+		}
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
 		w.configReloadMu.Lock()
+		if w.configReloadTimer != timer {
+			w.configReloadMu.Unlock()
+			return
+		}
 		w.configReloadTimer = nil
 		w.configReloadMu.Unlock()
 		w.reloadConfigIfChanged()
 	})
+	w.configReloadTimer = timer
 }
 
+// Events may arrive while a runtime callback is blocked. Always perform a
+// fresh disk check after it completes, even for an undo to the previous hash.
+// Never hold a watcher lock across callbacks or wait for an active pass.
 func (w *Watcher) reloadConfigIfChanged() {
-	data, err := config.ReadConfigFile(w.configPath)
-	if err != nil {
-		log.Errorf("failed to read config file for hash check: %v", err)
+	w.configReloadMu.Lock()
+	if w.stopped.Load() {
+		w.configReloadMu.Unlock()
 		return
 	}
-	if len(data) == 0 {
-		log.Debugf("ignoring empty config file write event")
+	if w.configReloadRunning {
+		w.configReloadPending = true
+		w.configReloadMu.Unlock()
 		return
 	}
-	sum := sha256.Sum256(data)
-	newHash := hex.EncodeToString(sum[:])
+	w.configReloadRunning = true
+	for {
+		w.configReloadPending = false
+		w.configReloadMu.Unlock()
+		w.reloadConfigPass()
+		w.configReloadMu.Lock()
+		if !w.configReloadPending || w.stopped.Load() {
+			w.configReloadRunning = false
+			w.configReloadMu.Unlock()
+			return
+		}
+	}
+}
 
+func (w *Watcher) reloadConfigPass() {
+	diskTag, err := config.FileSourceETag(w.configPath)
+	if err != nil {
+		if errors.Is(err, config.ErrConfigFileBusy) || errors.Is(err, config.ErrConfigSourceChanged) {
+			w.scheduleConfigCheck(true)
+		} else {
+			log.Errorf("failed to read config file for hash check: %v", err)
+		}
+		return
+	}
+	if diskTag == config.SourceETag(nil) {
+		log.Debug("ignoring empty config file write event")
+		return
+	}
 	w.clientsMutex.RLock()
 	currentHash := w.lastConfigHash
 	w.clientsMutex.RUnlock()
-
-	if currentHash != "" && currentHash == newHash {
-		log.Debugf("config file content unchanged (hash match), skipping reload")
+	if currentHash != "" && currentHash == strings.Trim(diskTag, "\"") {
+		w.queueConfigPersistence(diskTag, true)
 		return
 	}
 	log.Infof("config file changed, reloading: %s", w.configPath)
 	if tag := w.reloadConfigVersion(); tag != "" {
-		// A newer edit may already be on disk. Publish only the version that
-		// was applied, leaving the next event eligible for a separate reload.
-		w.clientsMutex.Lock()
-		w.lastConfigHash = strings.Trim(tag, "\"")
-		w.clientsMutex.Unlock()
 		w.persistConfigAsync(tag)
 	}
 }
@@ -81,9 +132,17 @@ func (w *Watcher) reloadConfigVersion() string {
 	log.Debug("=========================== CONFIG RELOAD ============================")
 	log.Debugf("starting config reload from: %s", w.configPath)
 
+	w.clientsMutex.RLock()
+	initial := w.config
+	w.clientsMutex.RUnlock()
 	newConfig, errLoadConfig := config.LoadConfig(w.configPath)
 	if errLoadConfig != nil {
-		log.Errorf("failed to reload config: %v", errLoadConfig)
+		if errors.Is(errLoadConfig, config.ErrConfigFileBusy) || errors.Is(errLoadConfig, config.ErrConfigSourceChanged) {
+			w.scheduleConfigCheck(true)
+		} else {
+			// Decoder diagnostics can contain submitted key material.
+			log.Error("failed to reload config; check the YAML stream and configuration settings")
+		}
 		return ""
 	}
 
@@ -99,6 +158,10 @@ func (w *Watcher) reloadConfigVersion() string {
 
 	w.clientsMutex.RLock()
 	oldRuntimeConfig := w.config
+	if initial != oldRuntimeConfig && (oldRuntimeConfig == nil || oldRuntimeConfig.SourceETag != newConfig.SourceETag) {
+		w.clientsMutex.RUnlock()
+		return ""
+	}
 	configApply := w.configApply
 	var oldConfig *config.Config
 	_ = yaml.Unmarshal(w.oldConfigYaml, &oldConfig)
@@ -106,17 +169,31 @@ func (w *Watcher) reloadConfigVersion() string {
 
 	rollbackIdentities, errIdentities := w.prepareReloadedAPIIdentities(newConfig, oldRuntimeConfig)
 	if errIdentities != nil {
-		log.WithError(errIdentities).Error("failed to prepare API credentials; previous runtime retained")
+		if errors.Is(errIdentities, config.ErrConfigFileBusy) || errors.Is(errIdentities, config.ErrConfigSourceChanged) {
+			w.scheduleConfigCheck(true)
+		} else {
+			log.Error("failed to prepare API credentials; previous runtime retained")
+		}
 		return ""
 	}
 	appliedTag := newConfig.SourceETag
+	w.clientsMutex.RLock()
+	current := w.config
+	w.clientsMutex.RUnlock()
+	if w.stopped.Load() || current != oldRuntimeConfig && (current == nil || current.SourceETag != appliedTag) {
+		return ""
+	}
 	appliedConfig := newConfig
 	if configApply != nil {
 		var errApply error
 		appliedConfig, errApply = configApply(newConfig)
 		if errApply != nil {
 			rollbackIdentities()
-			log.WithError(errApply).Error("failed to apply reloaded config; previous runtime retained")
+			if errors.Is(errApply, config.ErrRuntimeRollbackIncomplete) {
+				log.Error("configuration reload failed and runtime rollback was incomplete")
+			} else {
+				log.Error("failed to apply reloaded configuration")
+			}
 			return ""
 		}
 		if appliedConfig == nil {
@@ -126,9 +203,27 @@ func (w *Watcher) reloadConfigVersion() string {
 		}
 	}
 
+	// Management may call SetConfig from inside the callback. Keep a newer
+	// publication, but allow the callback's own version. A deduplicated
+	// runtime may still refer to an older stream with identical settings.
+	if appliedConfig.SourceETag != appliedTag {
+		snapshot, err := config.Clone(appliedConfig)
+		if err != nil {
+			log.Error("failed to snapshot reloaded configuration")
+			return ""
+		}
+		snapshot.SourceETag = appliedTag
+		appliedConfig = snapshot
+	}
+	nextYAML, _ := yaml.Marshal(newConfig)
 	w.clientsMutex.Lock()
-	w.oldConfigYaml, _ = yaml.Marshal(newConfig)
+	if w.config != oldRuntimeConfig && (w.config == nil || w.config.SourceETag != appliedTag) {
+		w.clientsMutex.Unlock()
+		return ""
+	}
+	w.oldConfigYaml = nextYAML
 	w.config = appliedConfig
+	w.lastConfigHash = strings.Trim(appliedTag, "\"")
 	w.clientsMutex.Unlock()
 
 	var affectedOAuthProviders []string

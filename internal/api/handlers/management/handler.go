@@ -113,6 +113,7 @@ type Handler struct {
 	agentIdentityTasks      *codexAgentIdentityTaskManager
 	agentIdentityBaseURL    string
 	configMutationMu        managementContextMutex
+	configMutationEpoch     atomic.Uint64
 	chatGPTWebDependencyMu  managementContextMutex
 	cleanupCtx              context.Context
 	cleanupCancel           context.CancelFunc
@@ -799,18 +800,21 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errModalities.Error()})
 		return false
 	}
+	return h.persistConfigDraftLocked(c, nil)
+}
+
+// A false return allows legacy callers to undo the field they edited. Once
+// another snapshot owns the draft, the HTTP error is final and callers must
+// not write any of their previous field values into that newer snapshot.
+func (h *Handler) persistConfigDraftLocked(c *gin.Context, rename *configPoolRename) bool {
+	before := h.configSnapshot.Load()
 	previousBody, previousExisted, errPreviousBody := h.readPersistedConfigBodyLocked()
 	if errPreviousBody != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read current config"})
+		configReadFailure(c, errPreviousBody)
 		return false
 	}
-	if !configSourceUnchanged(c, previousBody, previousExisted) {
+	if !configSourceUnchanged(c, previousBody, previousExisted, before) {
 		h.resetConfigDraftLocked()
-		return false
-	}
-	previousCfg, errPreviousConfig := config.ParseConfigSnapshot(previousBody)
-	if errPreviousConfig != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to load current config"})
 		return false
 	}
 	candidate, errCandidate := config.Clone(h.cfg)
@@ -818,9 +822,30 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to snapshot runtime configuration"})
 		return false
 	}
-	config.RetainAPIManagement(candidate, previousCfg)
+	// The checked snapshot is already a rollback baseline. Parse the old
+	// stream separately only for unbound embedders or legacy inputs that
+	// need to borrow management metadata, keeping those pointers private.
+	previousCfg := before
+	needsMetadata := false
+	for _, ref := range candidate.APICredentialRefs() {
+		if ref.Management.CredentialID == "" {
+			needsMetadata = true
+			break
+		}
+	}
+	if previousCfg == nil || previousCfg.SourceETag == "" || needsMetadata {
+		var errPreviousConfig error
+		previousCfg, errPreviousConfig = config.ParseConfigSnapshot(previousBody)
+		if errPreviousConfig != nil {
+			configFailure(c, http.StatusInternalServerError, "read_failed", "Cannot load the current configuration.")
+			return false
+		}
+		if needsMetadata {
+			config.RetainAPIManagement(candidate, previousCfg)
+		}
+	}
 	if _, errPrepare := synthesizer.PrepareManagedCredentials(candidate); errPrepare != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errPrepare.Error()})
+		configFailure(c, http.StatusBadRequest, "invalid_config", "Cannot prepare configuration credentials.")
 		return false
 	}
 	publishedCandidate, errPublishedCandidate := config.Clone(candidate)
@@ -841,30 +866,18 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 	publishedCandidate.SourceETag = savedTag
 	localCandidate.SourceETag = savedTag
 
-	// Runtime application can rebuild executors, logging and background workers.
-	// Release the handler lock before invoking it to preserve the global lock order.
-	h.mu.Unlock()
-	result, errApply := h.applyRuntimeConfig(c.Request.Context(), candidate)
-	h.mu.Lock()
-	if errApply != nil {
-		errRollbackFile := h.restorePersistedConfigLocked(previousBody, previousExisted, previousCfg, savedTag)
-		h.mu.Unlock()
-		var errRollbackRuntime error
-		if previousCfg != nil {
-			_, errRollbackRuntime = h.applyRuntimeConfig(context.WithoutCancel(c.Request.Context()), previousCfg)
-		}
-		h.mu.Lock()
-		if errRollbackFile != nil || errRollbackRuntime != nil {
-			log.Errorf("runtime configuration rollback incomplete (file=%t, runtime=%t)", errRollbackFile != nil, errRollbackRuntime != nil)
-			configFailure(c, 500, "rollback_incomplete", "Runtime update failed. Check the configuration before retrying.")
-			return false
-		}
-		c.JSON(500, managementRequestError("runtime_update_failed", "runtime_update_failed", "The runtime rejected the configuration. The previous configuration has been restored.", false))
-		return false
+	// Release the handler lock before any runtime callback, including
+	// proxy binding migration and compensation.
+	save := configPublication{
+		before: before, fallback: previousCfg, source: previousBody,
+		published: publishedCandidate, editable: localCandidate, rename: rename,
 	}
-	*h.cfg = *localCandidate
-	h.configSnapshot.Store(publishedCandidate)
-	setConfigETag(c, savedTag)
+	h.mu.Unlock()
+	result, ok := h.applyConfigSave(c, candidate, save)
+	h.mu.Lock()
+	if !ok {
+		return h.configSnapshot.Load() != before
+	}
 	response := gin.H{"status": "ok", "applied": result.Applied}
 	if savedTag != "" && strings.HasSuffix(c.FullPath(), "/routing/credentials") {
 		response["config_etag"] = savedTag
@@ -911,31 +924,11 @@ func (h *Handler) applyRuntimeConfig(ctx context.Context, candidate *config.Conf
 	return config.RuntimeApplyResult{Applied: true}, nil
 }
 
-func (h *Handler) restorePersistedConfigLocked(previousBody []byte, previousExisted bool, previousCfg *config.Config, savedTag string) error {
-	if h == nil {
-		return nil
-	}
-	if h.cfg != nil && previousCfg != nil {
-		*h.cfg = *previousCfg
-	} else {
-		h.cfg = previousCfg
-	}
-	// A failed runtime apply must never roll back an external editor's newer file.
-	current, err := h.diskConfigETag()
-	if err != nil {
-		return err
-	}
-	if savedTag == "" || current != savedTag {
-		return config.ErrConfigSourceChanged
-	}
-	return h.restorePersistedConfigFileLocked(previousBody, previousExisted)
-}
-
 func (h *Handler) readPersistedConfigBodyLocked() ([]byte, bool, error) {
 	if h == nil {
 		return nil, false, nil
 	}
-	body, errRead := os.ReadFile(h.configFilePath)
+	body, errRead := config.ReadConfigFile(h.configFilePath)
 	if errRead == nil {
 		return body, true, nil
 	}
@@ -949,13 +942,15 @@ func (h *Handler) restorePersistedConfigFileLocked(previousBody []byte, previous
 	if h == nil {
 		return nil
 	}
-	if previousExisted {
-		return writeConfigBytes(h.configFilePath, previousBody)
+	// Legacy rollback callers must still own an identified draft. Never
+	// turn the latest bytes on disk into an unconditional undo operation.
+	if h.cfg == nil || h.cfg.SourceETag == "" {
+		return config.ErrConfigSourceChanged
 	}
-	if errRemove := os.Remove(h.configFilePath); errRemove != nil && !errors.Is(errRemove, os.ErrNotExist) {
-		return errRemove
+	if !previousExisted {
+		previousBody = nil
 	}
-	return nil
+	return h.restoreConfigSource(configPublication{source: previousBody, published: h.cfg})
 }
 
 // Helper methods for simple types

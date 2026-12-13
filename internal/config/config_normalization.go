@@ -313,7 +313,9 @@ func (cfg *Config) SanitizeClaudeKeys() {
 }
 
 func sanitizeGeminiKeyEntries(entries []GeminiKey) []GeminiKey {
-	seen := make(map[string]struct{}, len(entries))
+	type legacyIdentity struct{ key, baseURL string }
+	seen := make(map[legacyIdentity]struct{}, len(entries))
+	ids := make(map[string]struct{})
 	out := entries[:0]
 	for i := range entries {
 		entry := entries[i]
@@ -326,14 +328,19 @@ func sanitizeGeminiKeyEntries(entries []GeminiKey) []GeminiKey {
 		entry.ProxyURL = strings.TrimSpace(entry.ProxyURL)
 		entry.Headers = NormalizeHeaders(entry.Headers)
 		entry.ExcludedModels = NormalizeExcludedModels(entry.ExcludedModels)
-		uniqueKey := entry.APIKey + "|" + entry.BaseURL
-		if entry.CredentialID != "" {
-			uniqueKey = "id:" + entry.CredentialID
-		}
-		if _, exists := seen[uniqueKey]; exists {
+		// Stable IDs distinguish deliberately separate accounts. A later
+		// anonymous duplicate must remain inactive after the first entry
+		// receives a generated ID during startup or management saves.
+		identity := legacyIdentity{entry.APIKey, entry.BaseURL}
+		if id := entry.CredentialID; id != "" {
+			if _, exists := ids[id]; exists {
+				continue
+			}
+			ids[id] = struct{}{}
+		} else if _, exists := seen[identity]; exists {
 			continue
 		}
-		seen[uniqueKey] = struct{}{}
+		seen[identity] = struct{}{}
 		out = append(out, entry)
 	}
 	return out

@@ -46,6 +46,10 @@ type Watcher struct {
 	clientsMutex         sync.RWMutex
 	configReloadMu       sync.Mutex
 	configReloadTimer    *time.Timer
+	configReloadRunning  bool
+	configReloadPending  bool
+	configReloadRetries  uint8
+	configPersistence    configPersistenceQueue
 	serverUpdateMu       sync.Mutex
 	serverUpdateTimer    *time.Timer
 	serverUpdateLast     time.Time
@@ -198,6 +202,16 @@ func (w *Watcher) Stop() error {
 func (w *Watcher) SetConfig(cfg *config.Config) {
 	w.clientsMutex.Lock()
 	defer w.clientsMutex.Unlock()
+	// A management application can supersede the watcher's last pass.
+	// Returning to that pass's bytes must then trigger a real reload.
+	if cfg == nil || strings.Trim(cfg.SourceETag, `"`) != w.lastConfigHash {
+		w.lastConfigHash = ""
+	} else if w.lastConfigHash != "" {
+		// Saving identical bytes is a no-op on disk and emits no event.
+		// This version has already been applied, so a failed sync is safe
+		// to retry when management republishes it.
+		w.queueConfigPersistence(cfg.SourceETag, true)
+	}
 	w.config = cfg
 	w.oldConfigYaml, _ = yaml.Marshal(cfg)
 }

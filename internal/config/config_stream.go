@@ -231,6 +231,10 @@ func yamlDocumentMarker(data []byte, marker string) bool {
 }
 
 func encodeConfigDocument(doc *yaml.Node, original []byte, docs configStream) ([]byte, error) {
+	return renderConfigDocument(doc, original, docs, false)
+}
+
+func renderConfigDocument(doc *yaml.Node, original []byte, docs configStream, validate bool) ([]byte, error) {
 	if doc == nil || doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("expected root mapping node")
 	}
@@ -262,6 +266,14 @@ func encodeConfigDocument(doc *yaml.Node, original []byte, docs configStream) ([
 	}
 	if closed.count != 1 || len(closed.tail) != 0 || docs.count == 0 {
 		return nil, fmt.Errorf("configuration document count changed")
+	}
+	if validate {
+		// Typed saves merge into user-owned nodes and may inherit values
+		// absent from the draft. Check the actual output with no file path,
+		// so validation cannot rewrite a secret or publish a partial save.
+		if _, err = parseDecodedConfig(closed, nil, "", "", false); err != nil {
+			return nil, ErrInvalidRenderedConfig
+		}
 	}
 	return append(first, docs.tail...), nil
 }

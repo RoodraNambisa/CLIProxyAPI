@@ -75,10 +75,25 @@ func (e *configEdits) collect(before, after reflect.Value, path []string) error 
 	return nil
 }
 
-func mergeChangedConfig(root *yaml.Node, previous, next, persist *Config) error {
+func mergeChangedConfig(root *yaml.Node, previous, next, persist, draft *Config) error {
 	edits := configEdits{sections: make(map[string]bool)}
 	if err := edits.collect(reflect.ValueOf(previous).Elem(), reflect.ValueOf(next).Elem(), nil); err != nil {
 		return err
+	}
+	// Preparing a previously unmanaged list must not turn a simple setting
+	// change into a list replacement. Inactive entries and their extensions
+	// are absent from both typed versions but still belong to the user.
+	if draft != nil && len(edits.sections) != 0 {
+		original, requested := managedCredentialSections(previous), managedCredentialSections(draft)
+		for i, section := range managedCredentialSections(next) {
+			if !edits.sections[section.name] || !reflect.DeepEqual(original[i].entries, requested[i].entries) {
+				continue
+			}
+			if err := section.mergeMetadata(root); err != nil {
+				return err
+			}
+			delete(edits.sections, section.name)
+		}
 	}
 	// Some dedicated cleanup requests remove legacy fields already absent
 	// from both typed snapshots. Keep their historical cleanup semantics.

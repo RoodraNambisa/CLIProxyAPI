@@ -7,6 +7,15 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// MigratedSourceETag identifies a successful local startup migration that
+// predates file watching. It is not an invitation to upload arbitrary files.
+func (cfg *Config) MigratedSourceETag() string {
+	if cfg != nil && cfg.SourceETag == cfg.migrationSourceETag {
+		return cfg.SourceETag
+	}
+	return ""
+}
+
 type configSourceContextKey struct{}
 
 // WithConfigSourceETag binds delayed persistence to the exact stream accepted
@@ -75,9 +84,22 @@ func encodeManagementKeyHash(data []byte, docs configStream, hashed string) ([]b
 		return data, nil
 	}
 	root := docs.first.Content[0]
+	// A YAML scalar decoded into a string may have a numeric, boolean or
+	// timestamp tag. Check the actual source and its aliases before editing
+	// can detach them, without treating unrelated numbers as secrets.
+	unsafeKey := errors.New("cannot safely replace shared plaintext remote-management.secret-key")
+	sectionIndex := directConfigKey(root, path[0])
+	if sectionIndex < 0 {
+		return nil, unsafeKey
+	}
+	section := root.Content[sectionIndex+1]
+	keyIndex := directConfigKey(section, path[1])
+	if keyIndex < 0 || section.Content[keyIndex+1] != key || sharedManagementKey(root, section, key, original) {
+		return nil, unsafeKey
+	}
 	hash := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: hashed}
-	if err = editConfigMapping(root, root, path, hash, false); err != nil || containsManagementKey(root, original) {
-		return nil, errors.New("cannot safely prepare the management key for upload")
+	if err = editConfigMapping(root, root, path, hash, false); err != nil {
+		return nil, unsafeKey
 	}
 	next, err := encodeConfigDocument(docs.first, data, docs)
 	if err != nil {
@@ -86,17 +108,20 @@ func encodeManagementKeyHash(data []byte, docs configStream, hashed string) ([]b
 	return next, nil
 }
 
-// A shared alias or an inherited secret can leave a plaintext copy behind.
-// Inspect decoded values rather than matching substrings inside bcrypt hashes.
-func containsManagementKey(n *yaml.Node, secret string) bool {
+// Follow the physical tree once. Alias targets are compared by identity,
+// including aliases to the enclosing section and aliases used as keys.
+func sharedManagementKey(n, section, key *yaml.Node, secret string) bool {
+	if n.Kind == yaml.AliasNode {
+		return n.Alias == key || n.Alias == section
+	}
 	if n.Kind == yaml.ScalarNode {
-		return (n.ShortTag() == "!!str" || n.ShortTag() == "!!binary") && configScalarString(n) == secret
+		return n != key && (n.ShortTag() == "!!str" || n.ShortTag() == "!!binary") && configScalarString(n) == secret
 	}
 	for i, child := range n.Content {
-		if n.Kind == yaml.MappingNode && i%2 == 0 {
+		if n.Kind == yaml.MappingNode && i%2 == 0 && child.Kind != yaml.AliasNode {
 			continue
 		}
-		if containsManagementKey(child, secret) {
+		if sharedManagementKey(child, section, key, secret) {
 			return true
 		}
 	}
@@ -107,7 +132,8 @@ func containsManagementKey(n *yaml.Node, secret string) bool {
 // In particular it never serializes a resolved auth directory or other
 // process-local defaults into a configuration managed by a backing store.
 func SaveManagedCredentialsFromSnapshot(path string, cfg *Config, source []byte) ([]byte, error) {
-	if cfg == nil || cfg.SourceETag != "" && cfg.SourceETag != SourceETag(source) {
+	tag := SourceETag(source)
+	if cfg == nil || cfg.SourceETag != "" && cfg.SourceETag != tag {
 		return nil, ErrConfigSourceChanged
 	}
 	data, err := RenderManagedCredentialsYAML(source, cfg)
@@ -120,6 +146,9 @@ func SaveManagedCredentialsFromSnapshot(path string, cfg *Config, source []byte)
 	}
 	if err = WriteConfigFileFromSnapshot(path, source, data); err != nil {
 		return nil, err
+	}
+	if checked.SourceETag != tag {
+		cfg.migrationSourceETag = checked.SourceETag
 	}
 	cfg.SourceETag = checked.SourceETag
 	return data, nil

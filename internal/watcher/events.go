@@ -101,6 +101,7 @@ func (w *Watcher) start(ctx context.Context) (err error) {
 	if errContext := ctx.Err(); errContext != nil {
 		return errContext
 	}
+	w.persistInitialConfigMigration()
 	log.WithFields(log.Fields{
 		"scanned":            reloadStats.scan.scanned,
 		"readable":           reloadStats.scan.readable,
