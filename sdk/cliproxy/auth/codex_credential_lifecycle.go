@@ -203,7 +203,7 @@ func carryCodexEvidence(previous, next *Auth) {
 	if previous.instanceState == nil || previous.instanceState != next.instanceState ||
 		previous.instanceID != next.instanceID || previous.RuntimeInstanceRetired() ||
 		!sameGrant || authAccessToken(previous) != authAccessToken(next) ||
-		!sameCodexIdentityFields(previous, next) {
+		!sameCodexIdentityFields(previous, next) || !sameCodexEvidenceStorage(previous, next) {
 		if !sameGrant && next.NextRefreshAfter.Equal(previous.NextRefreshAfter) {
 			next.NextRefreshAfter = time.Time{}
 		}
@@ -214,6 +214,30 @@ func carryCodexEvidence(previous, next *Auth) {
 		next.NextRefreshAfter = previous.NextRefreshAfter
 	}
 	next.InferenceVerifiedAt = previous.InferenceVerifiedAt
+}
+
+// An SDK credential may keep its owner exclusively in token storage. Compare
+// only identity fields that are not already supplied by the metadata map.
+func sameCodexEvidenceStorage(previous, next *Auth) bool {
+	left, _ := previous.Storage.(*codex.CodexTokenStorage)
+	right, _ := next.Storage.(*codex.CodexTokenStorage)
+	if left == right {
+		return true
+	}
+	var empty codex.CodexTokenStorage
+	if left == nil {
+		left = &empty
+	}
+	if right == nil {
+		right = &empty
+	}
+	if left.AccountID != right.AccountID && authMetadataString(previous, "account_id") == "" && authMetadataString(previous, "accountId") == "" {
+		return false
+	}
+	if left.IDToken != right.IDToken && authMetadataString(previous, "id_token") == "" && authMetadataString(previous, "idToken") == "" {
+		return false
+	}
+	return left.Email == right.Email || authMetadataString(previous, "email") != ""
 }
 
 func sameCodexIdentityFields(previous, next *Auth) bool {
@@ -354,18 +378,24 @@ func (m *Manager) recordCodexRefreshFailure(ctx context.Context, expected *Auth,
 	now := time.Now()
 	m.mu.Lock()
 	current := m.auths[expected.ID]
-	if !runtimeMetadataMutationMatchesCurrent(current, expected) || !m.codexRefreshCurrentLocked(ctx, current, expected) {
+	if !runtimeMetadataMutationMatchesCurrent(current, expected) || !m.codexRefreshCurrentLocked(ctx, current, expected) ||
+		!sameCodexEvidenceStorage(current, expected) {
 		m.mu.Unlock()
 		return false
 	}
-	current.codexRenewal = evidence
 	current.NextRefreshAfter = time.Time{}
 	if !evidence.blocked {
+		// A retry changes the latest attempt, not the last confirmed installation.
+		// Copy from the live grant only; previously issued snapshots are immutable.
+		if prior := current.codexRenewal; prior != nil && !prior.blocked {
+			evidence.verifiedAt = prior.verifiedAt
+		}
 		current.NextRefreshAfter = now.Add(refreshFailureBackoff)
 		if expiry, ok := current.AccessTokenExpirationTime(); ok && expiry.After(now) && expiry.Before(current.NextRefreshAfter) {
 			current.NextRefreshAfter = expiry
 		}
 	}
+	current.codexRenewal = evidence
 	m.updateManagementAuthCatalogLocked(current)
 	m.mu.Unlock()
 	m.queueRefreshReschedule(expected.ID)
@@ -397,10 +427,12 @@ func (a *Auth) CodexLifecycleAt(now time.Time) CodexCredentialLifecycle {
 	result.Adopted = a.installationID != "" && !a.RuntimeInstanceRetired()
 	result.AccessTokenExpiresAt, _ = a.AccessTokenExpirationTime()
 	result.RenewalState = "awaiting_first_renewal"
+	retryPending := false
 	if result.Adopted && !a.Disabled && a.Status != StatusDisabled && a.CodexRefreshGrant() != "" && a.LifecycleRefreshable() {
 		// Dynamic evaluators depend on the running loop's cadence. Do not
 		// invent a sliding deadline or invoke ShouldRefresh from a list read.
 		if a.NextRefreshAfter.After(now) {
+			retryPending = true
 			result.NextRefreshAfter = a.NextRefreshAfter
 		} else if _, dynamic := a.Runtime.(RefreshEvaluator); !dynamic {
 			expiry := result.AccessTokenExpiresAt
@@ -436,7 +468,8 @@ func (a *Auth) CodexLifecycleAt(now time.Time) CodexCredentialLifecycle {
 			result.RenewalState = "expired_sign_in_required"
 		}
 	default:
-		if result.RefreshError != nil && !result.NextRefreshAfter.IsZero() {
+		// A normal future refresh check is not a continuation of a past backoff.
+		if result.RefreshError != nil && retryPending {
 			result.RenewalState = "retry_scheduled"
 		} else if result.RenewalVerified {
 			result.RenewalState = "renewal_verified"

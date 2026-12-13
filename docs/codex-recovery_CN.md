@@ -53,7 +53,8 @@
 - `adopted` 表示凭证已加载到运行时，停用状态仍然生效。若保存后被其他更新替代，轮询可返回 `saved: true`、`adopted: false` 和 `credential_not_adopted`。
 - `verification_status` 的取值为 `not_requested`、`verifying`、`verified`、`disabled`、`unavailable` 或 `failed`。验证使用独立会话、固定短提示和当前路由的请求限制。只有当前凭证收到完整且有文本输出的响应并通过并发检查，才会记录 `inference_verified`。失败或跳过会保留已保存的授权，需单独检查此字段。
 - `renewal_verified` 表示当前实例通过自动、手动或关联刷新安装了新的可用访问令牌。成功采用其他进程已经完成的加密刷新回执也会记为一次安装。只有持久化与当前版本检查都成功、访问令牌发生变化且能确认尚未过期时，才返回 `renewal_verified_at`。时间取本实例安装完成时的 UTC 时间。登录交换、推理成功、普通过期、文件的 `last_refresh`、元数据变更和空刷新结果均不能证明已续期。
-- 验证记录只保存在运行时。切换存储、替换运行时实例、换授权或重启后，需重新取得证据。上传文件中的同名标记不能生成成功记录。后续刷新失败时，查看 `refresh_error` 和 `renewal_state`。
+- 验证记录只保存在运行时。切换存储、替换运行时实例、更换账号或授权、重启后，需重新取得证据。上传文件中的同名标记不能生成成功记录。
+- 已确认续期后，如果后续尝试暂时失败，且账号、刷新授权和当前安装都未改变，`renewal_verified` 仍为 `true`，`renewal_verified_at` 保留最近一次确认安装的时间。当前尝试的结果见 `refresh_error`。退避期间 `renewal_state` 优先显示 `retry_scheduled`。退避到期后，如果仍有成功记录，状态恢复为 `renewal_verified`。正常的下一次检查时间不会延长重试状态。授权被拒绝或结果不明时，仍优先提示恢复授权。
 
 ## 凭证列表字段
 
