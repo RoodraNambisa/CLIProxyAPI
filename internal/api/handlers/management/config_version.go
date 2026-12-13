@@ -2,10 +2,7 @@ package management
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -15,6 +12,23 @@ import (
 )
 
 const configWriteVersionKey = "management_config_write_version"
+
+// The marker is scoped to the owning handler and live Gin request. A context
+// copy or a later operation must never inherit a released write lock.
+type configWriteToken struct {
+	handler *Handler
+	request *gin.Context
+	tag     string
+}
+
+func configWriteOwner(c *gin.Context) *configWriteToken {
+	marker, _ := c.Get(configWriteVersionKey)
+	token, _ := marker.(*configWriteToken)
+	if token == nil || token.request != c {
+		return nil
+	}
+	return token
+}
 
 // The version covers raw on-disk bytes, including comments, aliases and keys
 // that are not represented by the runtime Config. Empty means no file.
@@ -31,29 +45,27 @@ func (h *Handler) bindConfigSource(snapshot *config.Config) {
 }
 
 func (h *Handler) diskConfigETag() (string, error) {
-	file, err := os.Open(h.configFilePath)
+	tag, err := config.FileSourceETag(h.configFilePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = file.Close() }()
-	hash := sha256.New()
-	if _, err = io.Copy(hash, file); err != nil {
-		return "", err
-	}
-	return `"` + hex.EncodeToString(hash.Sum(nil)) + `"`, nil
+	return tag, nil
 }
 
 func (h *Handler) lockConfigRead(c *gin.Context) (func(), bool) {
+	if owner := configWriteOwner(c); owner != nil && owner.handler == h {
+		return func() {}, true
+	}
 	ctx := context.Background()
 	if c.Request != nil {
 		ctx = c.Request.Context()
 	}
 	unlock, err := h.configMutationMu.lock(ctx)
 	if err != nil {
-		c.AbortWithStatusJSON(http.StatusRequestTimeout, gin.H{"error": "configuration read canceled"})
+		configFailure(c, http.StatusRequestTimeout, "read_canceled", "Configuration read canceled.")
 		return nil, false
 	}
 	return unlock, true
@@ -79,48 +91,60 @@ func configIfMatch(values []string, current string) bool {
 	if field == "*" {
 		return true
 	}
-	quoted, start := false, 0
-	for i := 0; i < len(field); i++ {
-		switch field[i] {
-		case '"':
-			quoted = !quoted
-		case ',':
-			if !quoted {
-				if strings.TrimSpace(field[start:i]) == current {
-					return true
-				}
-				start = i + 1
+	matched := false
+	for {
+		tag := field
+		field = strings.TrimPrefix(field, "W/")
+		if len(field) == 0 || field[0] != '"' {
+			return false
+		}
+		end := strings.IndexByte(field[1:], '"')
+		if end < 0 {
+			return false
+		}
+		end += 2
+		for i := 1; i < end-1; i++ {
+			if field[i] < 0x21 || field[i] == 0x7f {
+				return false
 			}
 		}
+		matched = matched || tag[0] == '"' && field[:end] == current
+		field = strings.TrimLeft(field[end:], " \t")
+		if field == "" {
+			return matched
+		}
+		if field[0] != ',' {
+			return false
+		}
+		field = strings.TrimLeft(field[1:], " \t")
 	}
-	return strings.TrimSpace(field[start:]) == current
 }
 
 func configWriteConflict(c *gin.Context, current string) {
 	setConfigETag(c, current)
 	if len(c.Request.Header.Values("If-Match")) != 0 {
-		c.AbortWithStatusJSON(http.StatusPreconditionFailed, gin.H{"error": "precondition_failed"})
+		configFailure(c, http.StatusPreconditionFailed, "precondition_failed", "Read the current configuration before retrying.")
 		return
 	}
-	c.AbortWithStatusJSON(http.StatusConflict, gin.H{"error": "config_changed"})
+	configFailure(c, http.StatusConflict, "config_changed", "Configuration changed during the update. Read it again.")
 }
 
 // Check before any handler mutates its editable copy. Keep the existing
 // transaction lock through runtime application and any rollback. Direct YAML
 // users also enter this path when not mounted behind the middleware.
 func (h *Handler) beginConfigWrite(c *gin.Context) (func(), bool) {
-	if _, locked := c.Get(configWriteVersionKey); locked {
+	if owner := configWriteOwner(c); owner != nil && owner.handler == h {
 		return func() {}, true
 	}
 	unlock, err := h.configMutationMu.lock(c.Request.Context())
 	if err != nil {
-		c.AbortWithStatusJSON(http.StatusRequestTimeout, gin.H{"error": "configuration update canceled"})
+		configFailure(c, http.StatusRequestTimeout, "update_canceled", "Configuration update canceled.")
 		return nil, false
 	}
 	tag, err := h.diskConfigETag()
 	if err != nil {
 		unlock()
-		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "read_failed"})
+		configFailure(c, http.StatusInternalServerError, "read_failed", "Cannot read configuration.")
 		return nil, false
 	}
 	if !configIfMatch(c.Request.Header.Values("If-Match"), tag) {
@@ -128,8 +152,19 @@ func (h *Handler) beginConfigWrite(c *gin.Context) (func(), bool) {
 		configWriteConflict(c, tag)
 		return nil, false
 	}
-	c.Set(configWriteVersionKey, tag)
-	return unlock, true
+	c.Set(configWriteVersionKey, &configWriteToken{handler: h, request: c, tag: tag})
+	return func() {
+		defer unlock()
+		defer c.Set(configWriteVersionKey, nil)
+		// Legacy handlers edit the private draft before persistLocked reads
+		// and parses the source. Discard failed edits even when that read
+		// fails before reaching saveConfigDraftLocked.
+		if c.Writer.Status() >= http.StatusBadRequest {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.resetConfigDraftLocked()
+		}
+	}, true
 }
 
 func configSourceUnchanged(c *gin.Context, body []byte, exists bool) bool {
@@ -137,7 +172,7 @@ func configSourceUnchanged(c *gin.Context, body []byte, exists bool) bool {
 	if exists {
 		tag = configETag(body)
 	}
-	if original, ok := c.Get(configWriteVersionKey); (ok && original != tag) || !configIfMatch(c.Request.Header.Values("If-Match"), tag) {
+	if owner := configWriteOwner(c); (owner != nil && owner.tag != tag) || !configIfMatch(c.Request.Header.Values("If-Match"), tag) {
 		configWriteConflict(c, tag)
 		return false
 	}
@@ -149,16 +184,24 @@ func configSourceUnchanged(c *gin.Context, body []byte, exists bool) bool {
 func (h *Handler) resetConfigDraftLocked() {
 	if previous := h.configSnapshot.Load(); previous != nil {
 		if editable, err := config.Clone(previous); err == nil {
-			*h.cfg = *editable
+			if h.cfg == nil {
+				h.cfg = editable
+			} else {
+				*h.cfg = *editable
+			}
 		}
 	}
 }
 
 func (h *Handler) saveConfigDraftLocked(c *gin.Context, candidate *config.Config, source []byte) bool {
-	if published := h.configSnapshot.Load(); published != nil && candidate.SourceETag == "" {
+	published := h.configSnapshot.Load()
+	if published != nil && candidate.SourceETag == "" {
 		candidate.SourceETag = published.SourceETag
 	}
-	err := config.SaveConfigPreserveCommentsFromSnapshot(h.configFilePath, candidate, source)
+	if published != nil && published.SourceETag == "" {
+		published = nil
+	}
+	err := config.SaveConfigChangesFromSnapshot(h.configFilePath, candidate, published, source)
 	if errors.Is(err, config.ErrConfigSourceChanged) {
 		h.resetConfigDraftLocked()
 		current, _ := h.diskConfigETag()
@@ -166,7 +209,8 @@ func (h *Handler) saveConfigDraftLocked(c *gin.Context, candidate *config.Config
 		return false
 	}
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save config: " + err.Error()})
+		h.resetConfigDraftLocked()
+		configFailure(c, http.StatusInternalServerError, "write_failed", "Cannot save configuration.")
 		return false
 	}
 	return true

@@ -421,8 +421,8 @@ func (h *Handler) SetAuthManager(manager *coreauth.Manager) {
 	h.mu.Lock()
 	if h.authManager != manager {
 		h.libraryCleanupTasks = nil
+		h.authManager = manager
 	}
-	h.authManager = manager
 	h.mu.Unlock()
 }
 
@@ -850,11 +850,11 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 		}
 		h.mu.Lock()
 		if errRollbackFile != nil || errRollbackRuntime != nil {
-			log.WithError(errors.Join(errApply, errRollbackFile, errRollbackRuntime)).Error("runtime configuration update failed and rollback was incomplete")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "runtime configuration update failed and rollback was incomplete"})
+			log.Errorf("runtime configuration rollback incomplete (file=%t, runtime=%t)", errRollbackFile != nil, errRollbackRuntime != nil)
+			configFailure(c, 500, "rollback_incomplete", "Runtime update failed. Check the configuration before retrying.")
 			return false
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "runtime_update_failed", "message": errApply.Error()})
+		c.JSON(500, managementRequestError("runtime_update_failed", "runtime_update_failed", "The runtime rejected the configuration. The previous configuration has been restored.", false))
 		return false
 	}
 	*h.cfg = *localCandidate

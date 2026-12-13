@@ -1,0 +1,245 @@
+openapi: 3.0.3
+info:
+  title: CLIProxyAPI v0 management configuration
+  version: 1.0.0
+  description: |
+    Prepend the configured management access prefix when one is enabled.
+    Use the existing v0 management credentials and remote access policy.
+    Field names follow the flat YAML schema. Only the first document is active.
+    Field operations retain later documents byte for byte. Every document must
+    be valid YAML. Raw YAML may contain sensitive data.
+servers:
+  - url: /v0/management
+security:
+  - managementBearer: []
+  - managementKey: []
+paths:
+  /config:
+    get:
+      operationId: getPublishedConfig
+      summary: Read the existing management snapshot and capability flags
+      responses:
+        '200':
+          description: Published configuration with its own source version
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchConfig
+      summary: Merge a JSON object into the first YAML document
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: true
+            example:
+              request-retry: 0
+              routing: { strategy: fill-first, fill-first-range: 1 }
+      responses:
+        '200': { $ref: '#/components/responses/Saved' }
+        '409': { $ref: '#/components/responses/Changed' }
+        '412': { $ref: '#/components/responses/Changed' }
+        default: { $ref: '#/components/responses/Error' }
+  /config/{path}:
+    description: |
+      The path parameter represents one or more slash-separated mapping keys.
+      Keep literal separators when constructing a URL. Generated clients that
+      encode the entire path as a single segment must override URL construction.
+      No array indexing, dot traversal, empty segments or encoded separators.
+      Use dedicated endpoints for keys, credentials and proxy pool changes.
+      Management access, server identity and runtime fields are protected.
+      Solver-only instances restrict field access to sentinel-solver settings.
+    parameters:
+      - name: path
+        in: path
+        required: true
+        description: Case-sensitive YAML keys, up to 64 segments of 512 bytes each
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 4095
+        example: routing/strategy
+    get:
+      operationId: getConfigField
+      summary: Read an explicitly configured value without adding runtime defaults
+      responses:
+        '200':
+          description: Stored path and value with sensitive fields omitted or masked
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [path, value]
+                properties:
+                  path: { type: string }
+                  value: {}
+              example: { path: routing/strategy, value: round-robin }
+        '404': { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      operationId: putConfigField
+      summary: Replace the complete value at the specified path
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody: { $ref: '#/components/requestBodies/FieldValue' }
+      responses:
+        '200': { $ref: '#/components/responses/Saved' }
+        '409': { $ref: '#/components/responses/Changed' }
+        '412': { $ref: '#/components/responses/Changed' }
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: patchConfigField
+      summary: Recursively merge objects and replace arrays or scalars
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody: { $ref: '#/components/requestBodies/FieldValue' }
+      responses:
+        '200': { $ref: '#/components/responses/Saved' }
+        '409': { $ref: '#/components/responses/Changed' }
+        '412': { $ref: '#/components/responses/Changed' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      operationId: deleteConfigField
+      summary: Remove an existing key and restore its configured default behavior
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '200': { $ref: '#/components/responses/Saved' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Changed' }
+        '412': { $ref: '#/components/responses/Changed' }
+        default: { $ref: '#/components/responses/Error' }
+  /config.yaml:
+    get:
+      operationId: getConfigYAML
+      summary: Read the complete stored YAML stream
+      responses:
+        '200':
+          description: Original file including comments and later documents
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/yaml:
+              schema: { type: string, format: binary }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      operationId: putConfigYAML
+      summary: Validate and replace the complete YAML stream
+      description: |
+        The first document must be a mapping. Management key hashing and
+        credential identity preparation can reformat the first document.
+        Later documents are copied byte for byte from this upload.
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/yaml:
+            schema: { type: string, format: binary }
+      responses:
+        '200': { $ref: '#/components/responses/Saved' }
+        '409': { $ref: '#/components/responses/Changed' }
+        '412': { $ref: '#/components/responses/Changed' }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    managementBearer:
+      type: http
+      scheme: bearer
+    managementKey:
+      type: apiKey
+      in: header
+      name: X-Management-Key
+  headers:
+    ETag:
+      description: Strong quoted SHA-256 of all stored bytes, including later documents
+      schema: { type: string }
+  parameters:
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: Quoted strong ETag, a list of entity tags or a single wildcard for an existing file
+      schema: { type: string }
+  requestBodies:
+    FieldValue:
+      required: true
+      description: |
+        A single bare JSON value of the field's declared type, up to 16 MiB.
+        A smaller server request limit takes precedence. Duplicate keys are
+        invalid. A nullable override can use null to select inheritance.
+      content:
+        application/json:
+          schema: {}
+          examples:
+            retryCount: { value: 0 }
+            flag: { value: false }
+            strategy: { value: round-robin }
+            routing: { value: { strategy: random, session-affinity: true } }
+            overrides: { value: [{ priority: 0, per-auth-request-limit: 0 }] }
+  responses:
+    Saved:
+      description: Saved configuration and runtime application status
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [status, applied]
+            properties:
+              status: { type: string, enum: [ok] }
+              applied: { type: boolean }
+              restart_required: { type: boolean }
+              restart_fields:
+                type: array
+                items: { type: string }
+              ok: { type: boolean, description: Legacy YAML upload field }
+              changed:
+                type: array
+                description: Legacy YAML upload field
+                items: { type: string }
+    Changed:
+      description: |
+        The snapshot changed during an unconditional write (409), or a
+        conditional write failed (412). Read the current version before retrying.
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ConfigError' }
+    Error:
+      description: |
+        Invalid path or body (400), denied field (403), missing field (404),
+        cancellation (408), size limit (413), invalid configuration (422),
+        persistence or application failure (500), or unavailable configuration
+        (503). Authentication and startup middleware can return legacy errors.
+      content:
+        application/json:
+          schema:
+            anyOf:
+              - $ref: '#/components/schemas/ConfigError'
+              - type: object
+                required: [error]
+                properties:
+                  error: {}
+  schemas:
+    ConfigError:
+      type: object
+      required: [code, message, error, retryable]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        error: { type: string }
+        retryable: { type: boolean }
