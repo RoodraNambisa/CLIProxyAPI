@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -294,6 +295,7 @@ type Manager struct {
 	runtimeConfig   atomic.Value
 	routingPolicy   atomic.Pointer[routingRequestPolicy]
 	routingUpdateMu sync.Mutex
+	routingEpoch    atomic.Uint64
 
 	// Optional HTTP RoundTripper provider injected by host.
 	rtProviderMu     sync.RWMutex
@@ -436,6 +438,8 @@ func (m *Manager) SetSelector(selector Selector) {
 	}
 	m.routingUpdateMu.Lock()
 	defer m.routingUpdateMu.Unlock()
+	m.routingEpoch.Add(1)
+	defer m.routingEpoch.Add(1)
 	if selector == nil {
 		selector = &RoundRobinSelector{}
 	}
@@ -549,6 +553,16 @@ func (m *Manager) SetStore(store Store) {
 	m.store = store
 	previousCoordinator := m.refreshPersistence.Swap(newRefreshPersistenceCoordinator(store))
 	m.storeRevision++
+	// Switching the credential store invalidates positive observations, even
+	// if the next store loads a byte-for-byte copy. Never unblock a spent grant.
+	for _, auth := range m.auths {
+		if auth != nil && strings.EqualFold(auth.Provider, "codex") {
+			if !auth.codexRefreshBlocked() {
+				auth.codexRenewal = nil
+			}
+			auth.InferenceVerifiedAt = time.Time{}
+		}
+	}
 	m.rebuildAuthIndexesLocked(nil, false)
 	m.mu.Unlock()
 	previousCoordinator.close()

@@ -191,6 +191,9 @@ type ModelRegistryHook interface {
 
 // ModelRegistry manages the global registry of available models
 type ModelRegistry struct {
+	// This private projection contains names removed by credential rules only.
+	// It never participates in discovery, authorization, or live selection.
+	filteredRoutes map[string][]FilteredRoute
 	// models maps model ID to registration information
 	models map[string]*ModelRegistration
 	// clientModels maps client ID to the models it provides
@@ -312,20 +315,28 @@ func (r *ModelRegistry) triggerModelsUnregistered(provider, clientID string) {
 //   - clientProvider: Provider name (e.g., "gemini", "claude", "openai")
 //   - models: List of models that this client can provide
 func (r *ModelRegistry) RegisterClient(clientID, clientProvider string, models []*ModelInfo) {
-	r.registerClient(clientID, clientProvider, models, true)
+	r.registerClient(clientID, clientProvider, models, true, nil)
 }
 
 // RegisterClientPreservingState updates a client's model catalog while retaining
 // cooldown and suspension state for model IDs that remain registered.
 func (r *ModelRegistry) RegisterClientPreservingState(clientID, clientProvider string, models []*ModelInfo) {
-	r.registerClient(clientID, clientProvider, models, false)
+	r.registerClient(clientID, clientProvider, models, false, nil)
 }
 
-func (r *ModelRegistry) registerClient(clientID, clientProvider string, models []*ModelInfo, resetTransientState bool) {
+func (r *ModelRegistry) registerClient(clientID, clientProvider string, models []*ModelInfo, resetTransientState bool, hidden []FilteredRoute) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 	r.ensureAvailableModelsCacheLocked()
 
+	if len(hidden) > 0 {
+		if r.filteredRoutes == nil {
+			r.filteredRoutes = make(map[string][]FilteredRoute)
+		}
+		r.filteredRoutes[clientID] = hidden
+	} else {
+		delete(r.filteredRoutes, clientID)
+	}
 	provider := strings.ToLower(clientProvider)
 	uniqueModelIDs := make([]string, 0, len(models))
 	newModels := make(map[string]*ModelInfo, len(models))
@@ -698,6 +709,7 @@ func cloneModelInfosUnique(models []*ModelInfo) []*ModelInfo {
 //   - clientID: Unique identifier for the client to remove
 func (r *ModelRegistry) UnregisterClient(clientID string) {
 	r.mutex.Lock()
+	delete(r.filteredRoutes, clientID)
 	defer r.mutex.Unlock()
 	r.unregisterClientInternal(clientID)
 	r.invalidateAvailableModelsCacheLocked()

@@ -51,6 +51,8 @@ func (m *Manager) SetConfig(cfg *internalconfig.Config) {
 	}
 	m.routingUpdateMu.Lock()
 	defer m.routingUpdateMu.Unlock()
+	m.routingEpoch.Add(1)
+	defer m.routingEpoch.Add(1)
 	m.setConfigLocked(cfg)
 }
 
@@ -98,6 +100,8 @@ func (m *Manager) SetConfigAndSelector(cfg *internalconfig.Config, selector Sele
 	}
 	m.routingUpdateMu.Lock()
 	defer m.routingUpdateMu.Unlock()
+	m.routingEpoch.Add(1)
+	defer m.routingEpoch.Add(1)
 	if selector == nil {
 		selector = &RoundRobinSelector{}
 	}
