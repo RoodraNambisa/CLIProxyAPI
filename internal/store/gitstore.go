@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -18,7 +19,9 @@ import (
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/client"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
+	"github.com/go-git/go-git/v6/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v6/plumbing/format/index"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/plumbing/protocol/packp"
@@ -363,10 +366,10 @@ func (s *GitTokenStore) prepareRepositoryLocked(ctx context.Context, syncRemote,
 			return errRead
 		}
 	}
-	authMethod := s.gitAuth()
+	clientOptions := s.gitClientOptions()
 	var initPaths []string
 	if gitInfo, err := os.Lstat(gitDir); errors.Is(err, fs.ErrNotExist) {
-		cloneOpts := &git.CloneOptions{Auth: authMethod, URL: s.remote}
+		cloneOpts := &git.CloneOptions{ClientOptions: clientOptions, URL: s.remote}
 		if s.branch != "" {
 			cloneOpts.ReferenceName = plumbing.NewBranchReferenceName(s.branch)
 		}
@@ -449,20 +452,20 @@ func (s *GitTokenStore) prepareRepositoryLocked(ctx context.Context, syncRemote,
 			return fmt.Errorf("git token store: worktree: %w", errWorktree)
 		}
 		if s.branch != "" {
-			if errCheckout := s.checkoutConfiguredBranch(ctx, repo, worktree, authMethod); errCheckout != nil {
+			if errCheckout := s.checkoutConfiguredBranch(ctx, repo, worktree, clientOptions); errCheckout != nil {
 				s.dirLock.Unlock()
 				return errCheckout
 			}
 		} else {
 			// When branch is unset, ensure the working tree follows the remote default branch
-			if err := checkoutRemoteDefaultBranch(ctx, repo, worktree, authMethod); err != nil {
+			if err := checkoutRemoteDefaultBranch(ctx, repo, worktree, clientOptions); err != nil {
 				if !shouldFallbackToCurrentBranch(repo, err) {
 					s.dirLock.Unlock()
 					return fmt.Errorf("git token store: checkout remote default: %w", err)
 				}
 			}
 		}
-		pullOpts := &git.PullOptions{Auth: authMethod, RemoteName: "origin"}
+		pullOpts := &git.PullOptions{ClientOptions: clientOptions, RemoteName: "origin"}
 		if s.branch != "" {
 			pullOpts.ReferenceName = plumbing.NewBranchReferenceName(s.branch)
 		}
@@ -564,8 +567,21 @@ func prepareGitRepositoryDirectory(repoDir string) error {
 	return nil
 }
 
+var gitLocalAuthLockPatterns = [...]string{".auth-lock-*", ".auth-root-lock"}
+
+// go-git protects .git from worktree reads, including .git/info/exclude.
+// Apply the same lock patterns to status without modifying the caller's worktree.
+func gitStoreWorktreeStatus(worktree *git.Worktree) (git.Status, error) {
+	view := *worktree
+	view.Excludes = slices.Clone(worktree.Excludes)
+	for _, pattern := range gitLocalAuthLockPatterns {
+		view.Excludes = append(view.Excludes, gitignore.ParsePattern(pattern, nil))
+	}
+	return view.Status()
+}
+
 func ensureGitLocalAuthLockExclusion(repoDir string) (err error) {
-	patterns := []string{".auth-lock-*", ".auth-root-lock"}
+	patterns := gitLocalAuthLockPatterns[:]
 	root, errRoot := os.OpenRoot(repoDir)
 	if errRoot != nil {
 		return fmt.Errorf("git token store: open repository root for local excludes: %w", errRoot)
@@ -2766,15 +2782,16 @@ func (s *GitTokenStore) repoDirSnapshot() string {
 	return s.repoDir
 }
 
-func (s *GitTokenStore) gitAuth() transport.AuthMethod {
+func (s *GitTokenStore) gitClientOptions() []client.Option {
+	options := []client.Option{client.WithLoader(gitStoreFileLoader{})}
 	if s.username == "" && s.password == "" {
-		return nil
+		return options
 	}
 	user := s.username
 	if user == "" {
 		user = "git"
 	}
-	return &http.BasicAuth{Username: user, Password: s.password}
+	return append(options, client.WithHTTPAuth(&http.BasicAuth{Username: user, Password: s.password}))
 }
 
 func (s *GitTokenStore) relativeToRepo(path string) (string, error) {
@@ -2800,7 +2817,7 @@ func (s *GitTokenStore) relativeToRepo(path string) (string, error) {
 	return rel, nil
 }
 
-func (s *GitTokenStore) checkoutConfiguredBranch(ctx context.Context, repo *git.Repository, worktree *git.Worktree, authMethod transport.AuthMethod) error {
+func (s *GitTokenStore) checkoutConfiguredBranch(ctx context.Context, repo *git.Repository, worktree *git.Worktree, clientOptions []client.Option) error {
 	branchRefName := plumbing.NewBranchReferenceName(s.branch)
 	headRef, errHead := repo.Head()
 	switch {
@@ -2816,18 +2833,18 @@ func (s *GitTokenStore) checkoutConfiguredBranch(ctx context.Context, repo *git.
 		return fmt.Errorf("git token store: checkout branch %s: %w", s.branch, err)
 	} else if !errors.Is(errRef, plumbing.ErrReferenceNotFound) {
 		return fmt.Errorf("git token store: inspect branch %s: %w", s.branch, errRef)
-	} else if err := s.checkoutConfiguredRemoteTrackingBranch(ctx, repo, worktree, branchRefName, authMethod); err != nil {
+	} else if err := s.checkoutConfiguredRemoteTrackingBranch(ctx, repo, worktree, branchRefName, clientOptions); err != nil {
 		return fmt.Errorf("git token store: checkout branch %s: %w", s.branch, err)
 	}
 
 	return nil
 }
 
-func (s *GitTokenStore) checkoutConfiguredRemoteTrackingBranch(ctx context.Context, repo *git.Repository, worktree *git.Worktree, branchRefName plumbing.ReferenceName, authMethod transport.AuthMethod) error {
+func (s *GitTokenStore) checkoutConfiguredRemoteTrackingBranch(ctx context.Context, repo *git.Repository, worktree *git.Worktree, branchRefName plumbing.ReferenceName, clientOptions []client.Option) error {
 	remoteRefName := plumbing.ReferenceName("refs/remotes/origin/" + s.branch)
 	remoteRef, err := repo.Reference(remoteRefName, true)
 	if errors.Is(err, plumbing.ErrReferenceNotFound) {
-		if errSync := syncRemoteReferences(ctx, repo, authMethod); errSync != nil {
+		if errSync := syncRemoteReferences(ctx, repo, clientOptions); errSync != nil {
 			return fmt.Errorf("sync remote refs: %w", errSync)
 		}
 		remoteRef, err = repo.Reference(remoteRefName, true)
@@ -2854,8 +2871,8 @@ func (s *GitTokenStore) checkoutConfiguredRemoteTrackingBranch(ctx context.Conte
 	return nil
 }
 
-func syncRemoteReferences(ctx context.Context, repo *git.Repository, authMethod transport.AuthMethod) error {
-	if err := repo.FetchContext(ctx, &git.FetchOptions{Auth: authMethod, RemoteName: "origin"}); err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+func syncRemoteReferences(ctx context.Context, repo *git.Repository, clientOptions []client.Option) error {
+	if err := repo.FetchContext(ctx, &git.FetchOptions{ClientOptions: clientOptions, RemoteName: "origin"}); err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return err
 	}
 	return nil
@@ -2863,15 +2880,15 @@ func syncRemoteReferences(ctx context.Context, repo *git.Repository, authMethod 
 
 // resolveRemoteDefaultBranch queries the origin remote to determine the remote's default branch
 // (the target of HEAD) and returns the corresponding local branch reference name (e.g. refs/heads/master).
-func resolveRemoteDefaultBranch(ctx context.Context, repo *git.Repository, authMethod transport.AuthMethod) (resolvedRemoteBranch, error) {
-	if err := syncRemoteReferences(ctx, repo, authMethod); err != nil {
+func resolveRemoteDefaultBranch(ctx context.Context, repo *git.Repository, clientOptions []client.Option) (resolvedRemoteBranch, error) {
+	if err := syncRemoteReferences(ctx, repo, clientOptions); err != nil {
 		return resolvedRemoteBranch{}, fmt.Errorf("resolve remote default: sync remote refs: %w", err)
 	}
 	remote, err := repo.Remote("origin")
 	if err != nil {
 		return resolvedRemoteBranch{}, fmt.Errorf("resolve remote default: get remote: %w", err)
 	}
-	refs, err := remote.ListContext(ctx, &git.ListOptions{Auth: authMethod})
+	refs, err := remote.ListContext(ctx, &git.ListOptions{ClientOptions: clientOptions})
 	if err != nil {
 		if resolved, ok := resolveRemoteDefaultBranchFromLocal(repo); ok {
 			return resolved, nil
@@ -2938,8 +2955,8 @@ func shouldFallbackToCurrentBranch(repo *git.Repository, err error) bool {
 // checkoutRemoteDefaultBranch ensures the working tree is checked out to the remote's default branch
 // (the branch target of origin/HEAD). If the local branch does not exist it will be created to track
 // the remote branch.
-func checkoutRemoteDefaultBranch(ctx context.Context, repo *git.Repository, worktree *git.Worktree, authMethod transport.AuthMethod) error {
-	resolved, err := resolveRemoteDefaultBranch(ctx, repo, authMethod)
+func checkoutRemoteDefaultBranch(ctx context.Context, repo *git.Repository, worktree *git.Worktree, clientOptions []client.Option) error {
+	resolved, err := resolveRemoteDefaultBranch(ctx, repo, clientOptions)
 	if err != nil {
 		return err
 	}
@@ -3023,7 +3040,7 @@ func (s *GitTokenStore) remoteBranchPreconditionLocked(ctx context.Context) (git
 	if errRemote != nil {
 		return gitRemotePrecondition{}, fmt.Errorf("git token store: open origin for remote check: %w", errRemote)
 	}
-	refs, errList := remote.ListContext(ctx, &git.ListOptions{Auth: s.gitAuth()})
+	refs, errList := remote.ListContext(ctx, &git.ListOptions{ClientOptions: s.gitClientOptions()})
 	if errList != nil {
 		if errors.Is(errList, transport.ErrEmptyRemoteRepository) {
 			return state, nil
@@ -3044,11 +3061,11 @@ func (s *GitTokenStore) remoteBranchPreconditionLocked(ctx context.Context) (git
 	remoteRef := plumbing.ReferenceName("refs/remotes/origin/" + strings.TrimPrefix(branch.String(), "refs/heads/"))
 	refSpec := config.RefSpec("+" + branch.String() + ":" + remoteRef.String())
 	errFetch := repo.FetchContext(ctx, &git.FetchOptions{
-		Auth:       s.gitAuth(),
-		RemoteName: "origin",
-		RefSpecs:   []config.RefSpec{refSpec},
-		Force:      true,
-		Tags:       plumbing.NoTags,
+		ClientOptions: s.gitClientOptions(),
+		RemoteName:    "origin",
+		RefSpecs:      []config.RefSpec{refSpec},
+		Force:         true,
+		Tags:          plumbing.NoTags,
 	})
 	if errFetch != nil && !errors.Is(errFetch, git.NoErrAlreadyUpToDate) {
 		return gitRemotePrecondition{}, fmt.Errorf("git token store: fetch target branch %s: %w", branch, errFetch)
@@ -3238,7 +3255,10 @@ func (s *GitTokenStore) commitAndPushAgainstRemoteWithSnapshotsLocked(ctx contex
 			}
 			entry, errEntry := idx.Entry(rel)
 			if errors.Is(errEntry, index.ErrEntryNotFound) {
-				entry = idx.Add(rel)
+				entry, errEntry = idx.Add(rel)
+				if errEntry != nil {
+					return fmt.Errorf("git token store: add auth snapshot %s to index: %w", rel, errEntry)
+				}
 			} else if errEntry != nil {
 				return fmt.Errorf("git token store: find auth snapshot %s in index: %w", rel, errEntry)
 			}
@@ -3275,7 +3295,7 @@ func (s *GitTokenStore) commitAndPushAgainstRemoteWithSnapshotsLocked(ctx contex
 	}
 	publishExistingHead := !remoteState.exists && (snapshots == nil || hasExistingSnapshot)
 	if snapshots == nil {
-		status, errStatus := worktree.Status()
+		status, errStatus := gitStoreWorktreeStatus(worktree)
 		if errStatus != nil {
 			return fmt.Errorf("git token store: status: %w", errStatus)
 		}
@@ -3329,8 +3349,8 @@ func (s *GitTokenStore) commitAndPushAgainstRemoteWithSnapshotsLocked(ctx contex
 		return fmt.Errorf("git token store: candidate branch %s does not match target branch %s", pushHead.Name(), remoteState.branch)
 	}
 	pushOpts := &git.PushOptions{
-		Auth:     s.gitAuth(),
-		RefSpecs: []config.RefSpec{config.RefSpec(remoteState.branch.String() + ":" + remoteState.branch.String())},
+		ClientOptions: append(s.gitClientOptions(), client.WithLoader(gitStoreFileLoader{ctx: ctx, expected: remoteState})),
+		RefSpecs:      []config.RefSpec{config.RefSpec(remoteState.branch.String() + ":" + remoteState.branch.String())},
 	}
 	if remoteState.exists {
 		pushOpts.ForceWithLease = &git.ForceWithLease{

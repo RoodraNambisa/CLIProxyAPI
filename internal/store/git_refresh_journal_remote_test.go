@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/client"
 	"github.com/go-git/go-git/v6/plumbing/transport"
 	"github.com/go-git/go-git/v6/storage"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
@@ -23,7 +24,7 @@ import (
 // Exercise the wire protocol against real upload-pack and receive-pack over
 // local pipes. The only allowed destinations are the synthetic bare repos.
 type gitRefreshFixtureTransport struct {
-	transport.Transport
+	legacy      bool
 	repos       map[string]string
 	beforePush  func(context.Context, *transport.PushRequest) error
 	afterPush   func() error
@@ -43,25 +44,24 @@ func newGitRefreshTransport(t testing.TB, dirs ...string) *gitRefreshFixtureTran
 	for i, dir := range dirs {
 		f.repos[fmt.Sprintf("/%d/fixture.git", i)] = dir
 	}
-	f.Transport = transport.NewPackTransport(f)
-	transport.Register(gitRefreshFixtureScheme, f)
-	t.Cleanup(func() { transport.Unregister(gitRefreshFixtureScheme) })
 	return f
 }
 
-func newWireJournal(t testing.TB, mirror string, repo int) *gitRefreshJournal {
+func (f *gitRefreshFixtureTransport) newWireJournal(t testing.TB, mirror string, repo int) *gitRefreshJournal {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(mirror, ".git"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	j := newRefreshFixture(t, fmt.Sprintf("%s://fixture.invalid/%d/fixture.git", gitRefreshFixtureScheme, repo))
+	j.options = []client.Option{client.WithTransport(gitRefreshFixtureScheme, f)}
 	j.store.SetBaseDir(filepath.Join(mirror, "auths"))
 	return j
 }
 
 type gitRefreshTestCommand struct {
 	*exec.Cmd
-	input io.WriteCloser
+	input  io.WriteCloser
+	output io.ReadCloser
 }
 
 func isolatedGitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
@@ -71,21 +71,41 @@ func isolatedGitCommand(ctx context.Context, dir string, args ...string) *exec.C
 	return cmd
 }
 
-func (f *gitRefreshFixtureTransport) Command(ctx context.Context, name string, ep *transport.Endpoint, _ transport.AuthMethod, _ ...string) (transport.Command, error) {
-	dir, ok := f.repos[ep.Path]
-	if !ok || ep.Host != "fixture.invalid" || (name != "git-upload-pack" && name != "git-receive-pack") {
+func (f *gitRefreshFixtureTransport) Handshake(ctx context.Context, req *transport.Request) (transport.Session, error) {
+	if f.offline.Load() {
+		return nil, errors.New("synthetic-sensitive-remote-url")
+	}
+	dir, ok := f.repos[req.URL.Path]
+	if !ok || req.URL.Host != "fixture.invalid" || (req.Command != transport.UploadPackService && req.Command != transport.ReceivePackService) {
 		return nil, errors.New("unexpected Git endpoint")
 	}
-	cmd := isolatedGitCommand(ctx, dir, strings.TrimPrefix(name, "git-"), ".")
-	return &gitRefreshTestCommand{Cmd: cmd}, nil
+	cmd := isolatedGitCommand(ctx, dir, transport.ServiceName(req.Command), ".")
+	if !f.legacy && req.Command == transport.UploadPackService {
+		cmd.Env = append(cmd.Env, "GIT_PROTOCOL="+transport.GitProtocolEnv(req.Protocol))
+	}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = in.Close()
+		return nil, err
+	}
+	if err = cmd.Start(); err != nil {
+		_ = in.Close()
+		_ = out.Close()
+		return nil, err
+	}
+	conn := &gitRefreshTestCommand{Cmd: cmd, input: in, output: out}
+	session, err := transport.NewStreamSession(conn, req.Command)
+	if err != nil {
+		return nil, err
+	}
+	return &gitRefreshFixtureSession{session, f}, nil
 }
-func (c *gitRefreshTestCommand) StdoutPipe() (io.Reader, error) { return c.Cmd.StdoutPipe() }
-func (c *gitRefreshTestCommand) StderrPipe() (io.Reader, error) { return nil, nil }
-func (c *gitRefreshTestCommand) StdinPipe() (io.WriteCloser, error) {
-	in, err := c.Cmd.StdinPipe()
-	c.input = in
-	return in, err
-}
+func (c *gitRefreshTestCommand) Reader() io.Reader      { return c.output }
+func (c *gitRefreshTestCommand) Writer() io.WriteCloser { return c.input }
 func (c *gitRefreshTestCommand) Close() error {
 	// Finish an advertisement-only connection without sending a request.
 	_, _ = io.WriteString(c.input, "0000")
@@ -97,26 +117,8 @@ type gitRefreshFixtureSession struct {
 	transport.Session
 	fixture *gitRefreshFixtureTransport
 }
-type gitRefreshFixtureConnection struct {
-	transport.Connection
-	fixture *gitRefreshFixtureTransport
-}
 
-func (f *gitRefreshFixtureTransport) NewSession(db storage.Storer, ep *transport.Endpoint, auth transport.AuthMethod) (transport.Session, error) {
-	if f.offline.Load() {
-		return nil, errors.New("synthetic-sensitive-remote-url")
-	}
-	session, err := f.Transport.NewSession(db, ep, auth)
-	return &gitRefreshFixtureSession{session, f}, err
-}
-func (s *gitRefreshFixtureSession) Handshake(ctx context.Context, service transport.Service, params ...string) (transport.Connection, error) {
-	conn, err := s.Session.Handshake(ctx, service, params...)
-	if err != nil {
-		return nil, err
-	}
-	return &gitRefreshFixtureConnection{conn, s.fixture}, nil
-}
-func (c *gitRefreshFixtureConnection) Push(ctx context.Context, r *transport.PushRequest) error {
+func (c *gitRefreshFixtureSession) Push(ctx context.Context, db storage.Storer, r *transport.PushRequest) error {
 	if len(r.Commands) != 1 || r.Commands[0].New.IsZero() || !strings.HasPrefix(r.Commands[0].Name.String(), gitRefreshNamespace) {
 		return errors.New("unexpected ref mutation")
 	}
@@ -128,7 +130,7 @@ func (c *gitRefreshFixtureConnection) Push(ctx context.Context, r *transport.Pus
 	if c.fixture.dropPush {
 		return nil
 	}
-	if err := c.Connection.Push(ctx, r); err != nil {
+	if err := c.Session.Push(ctx, db, r); err != nil {
 		return err
 	}
 	if h := c.fixture.afterPush; h != nil {
@@ -136,11 +138,11 @@ func (c *gitRefreshFixtureConnection) Push(ctx context.Context, r *transport.Pus
 	}
 	return nil
 }
-func (c *gitRefreshFixtureConnection) Fetch(ctx context.Context, r *transport.FetchRequest) error {
+func (c *gitRefreshFixtureSession) Fetch(ctx context.Context, db storage.Storer, r *transport.FetchRequest) error {
 	if h := c.fixture.beforeFetch; h != nil {
 		h(r)
 	}
-	return c.Connection.Fetch(ctx, r)
+	return c.Session.Fetch(ctx, db, r)
 }
 
 func TestGitRefreshJournalWireIncremental(t *testing.T) {
@@ -148,15 +150,15 @@ func TestGitRefreshJournalWireIncremental(t *testing.T) {
 	b, _ := newRefreshBare(t)
 	f := newGitRefreshTransport(t, a, b)
 	mirror := t.TempDir()
-	j := newWireJournal(t, mirror, 0)
-	other := newWireJournal(t, mirror, 1)
+	j := f.newWireJournal(t, mirror, 0)
+	other := f.newWireJournal(t, mirror, 1)
 	key := strings.Repeat("a", 64)
 	requireRefreshClaim(t, j, key)
 	requireGitRefreshValue(t, other, key, "")
 	requireRefreshClaim(t, other, key)
 	requireGitRefreshValue(t, j, key, codex.PendingRefreshReceipt)
 	peerDir := t.TempDir()
-	peer := newWireJournal(t, peerDir, 0)
+	peer := f.newWireJournal(t, peerDir, 0)
 	cold, warm := 0, 0
 	f.beforeFetch = func(r *transport.FetchRequest) {
 		if len(r.Wants) != 1 || r.IncludeTags {
@@ -174,7 +176,7 @@ func TestGitRefreshJournalWireIncremental(t *testing.T) {
 	if err := j.RefreshComplete(t.Context(), key, []byte(gitRefreshTestReceipt)); err != nil {
 		t.Fatal(err)
 	}
-	requireGitRefreshValue(t, newWireJournal(t, peerDir, 0), key, gitRefreshTestReceipt)
+	requireGitRefreshValue(t, f.newWireJournal(t, peerDir, 0), key, gitRefreshTestReceipt)
 	requireGitRefreshValue(t, peer, key, gitRefreshTestReceipt)
 	if cold != 1 || warm != 1 {
 		t.Fatalf("cold=%d warm=%d", cold, warm)
@@ -216,7 +218,7 @@ func TestGitRefreshJournalWireCAS(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for i := range writers {
-		j := newWireJournal(t, t.TempDir(), 0)
+		j := f.newWireJournal(t, t.TempDir(), 0)
 		wg.Go(func() {
 			key := fmt.Sprintf("aabb%060x", i)
 			claimed, err := j.RefreshClaim(ctx, key)
@@ -230,7 +232,7 @@ func TestGitRefreshJournalWireCAS(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	peer := newWireJournal(t, t.TempDir(), 0)
+	peer := f.newWireJournal(t, t.TempDir(), 0)
 	for i := range writers {
 		requireGitRefreshValue(t, peer, fmt.Sprintf("aabb%060x", i), gitRefreshTestReceipt)
 	}
@@ -241,7 +243,7 @@ func TestGitRefreshJournalWireCAS(t *testing.T) {
 	var wins atomic.Int32
 	key := strings.Repeat("b", 64)
 	for range writers {
-		j := newWireJournal(t, t.TempDir(), 0)
+		j := f.newWireJournal(t, t.TempDir(), 0)
 		wg.Go(func() {
 			ok, err := j.RefreshClaim(ctx, key)
 			if err != nil {
@@ -263,8 +265,9 @@ func TestGitRefreshJournalWireFailureRecovery(t *testing.T) {
 	dir, repo := newRefreshBare(t)
 	f := newGitRefreshTransport(t, dir)
 	mirror := t.TempDir()
-	j := newWireJournal(t, mirror, 0)
+	j := f.newWireJournal(t, mirror, 0)
 	key := strings.Repeat("c", 64)
+	f.legacy = true
 	f.dropPush = true
 	if ok, err := j.RefreshClaim(t.Context(), key); ok || err == nil {
 		t.Fatal("unpublished claim was accepted")
@@ -277,7 +280,7 @@ func TestGitRefreshJournalWireFailureRecovery(t *testing.T) {
 	if err := j.RefreshRelease(t.Context(), key); err == nil {
 		t.Fatal("uncertain owner released")
 	}
-	peer := newWireJournal(t, t.TempDir(), 0)
+	peer := f.newWireJournal(t, t.TempDir(), 0)
 	requireGitRefreshValue(t, peer, key, codex.PendingRefreshReceipt)
 	f.afterPush = nil
 	second := key[:63] + "b"
@@ -301,7 +304,7 @@ func TestGitRefreshJournalWireFailureRecovery(t *testing.T) {
 	if err = repo.Storer.SetReference(pending); err != nil {
 		t.Fatal(err)
 	}
-	if ok, errClaim := newWireJournal(t, mirror, 0).RefreshClaim(t.Context(), key[:63]+"e"); errClaim == nil || ok {
+	if ok, errClaim := f.newWireJournal(t, mirror, 0).RefreshClaim(t.Context(), key[:63]+"e"); errClaim == nil || ok {
 		t.Fatal("remote rewind accepted")
 	}
 	if err = repo.Storer.RemoveReference(ref); err != nil {
@@ -316,7 +319,7 @@ func TestGitRefreshJournalWireRepairsOnlyVerifiedCache(t *testing.T) {
 	dir, repo := newRefreshBare(t)
 	f := newGitRefreshTransport(t, dir)
 	mirror := t.TempDir()
-	j := newWireJournal(t, mirror, 0)
+	j := f.newWireJournal(t, mirror, 0)
 	key := strings.Repeat("a", 64)
 	requireRefreshClaim(t, j, key)
 	if err := j.RefreshComplete(t.Context(), key, []byte(gitRefreshTestReceipt)); err != nil {
@@ -350,7 +353,7 @@ func TestGitRefreshJournalWireRepairsOnlyVerifiedCache(t *testing.T) {
 		t.Error("repair tried to write")
 		return errors.New("unexpected push")
 	}
-	requireGitRefreshValue(t, newWireJournal(t, mirror, 0), key, gitRefreshTestReceipt)
+	requireGitRefreshValue(t, f.newWireJournal(t, mirror, 0), key, gitRefreshTestReceipt)
 	if claimed, err := j.RefreshClaim(t.Context(), key); err != nil || claimed || fetches != 1 {
 		t.Fatalf("repair failed: %v, fetches=%d", err, fetches)
 	}

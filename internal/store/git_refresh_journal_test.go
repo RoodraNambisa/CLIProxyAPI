@@ -509,3 +509,38 @@ func TestGitRefreshJournalOutcomes(t *testing.T) {
 		})
 	}
 }
+
+// A loose object with the right name may have been left damaged on disk.
+// Reusing it must never publish an unreadable receipt over a valid claim.
+func TestGitRefreshJournalExistingCorruptObject(t *testing.T) {
+	dir, repo := newRefreshBare(t)
+	key := strings.Repeat("a", 64)
+	j := newRefreshFixture(t, dir)
+	requireRefreshClaim(t, j, key)
+	ref := plumbing.ReferenceName(gitRefreshNamespace + "aa")
+	before, err := repo.Reference(ref, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := &plumbing.MemoryObject{}
+	raw.SetType(plumbing.BlobObject)
+	if _, err = raw.Write([]byte(gitRefreshTestReceipt)); err != nil {
+		t.Fatal(err)
+	}
+	hash := raw.Hash().String()
+	path := filepath.Join(dir, "objects", hash[:2], hash[2:])
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte("invalid loose object"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = j.RefreshComplete(t.Context(), key, []byte(gitRefreshTestReceipt)); err == nil {
+		t.Fatal("confirmed damaged receipt")
+	}
+	after, err := repo.Reference(ref, false)
+	if err != nil || after.Hash() != before.Hash() {
+		t.Fatalf("pending claim replaced: %v, %v", after, err)
+	}
+	requireGitRefreshValue(t, newRefreshFixture(t, dir), key, codex.PendingRefreshReceipt)
+}

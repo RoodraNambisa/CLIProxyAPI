@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/client"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
@@ -20,6 +21,7 @@ const (
 	gitRefreshNamespace = "refs/notes/cliproxy-refresh-v1/"
 	// Bound contention even if another mirror continually advances a shard.
 	gitRefreshMaxUpdates = 32
+	gitRefreshTreeBytes  = 8 << 20
 )
 
 var (
@@ -29,15 +31,16 @@ var (
 )
 
 type gitRefreshJournal struct {
-	store  *GitTokenStore
-	owners sync.Map // key -> opaque pending blob, only after an acknowledged CAS
+	store   *GitTokenStore
+	options []client.Option
+	owners  sync.Map // key -> opaque pending blob, only after an acknowledged CAS
 }
 
 func (s *GitTokenStore) RefreshJournalFor(*cliproxyauth.Auth) (codex.RefreshJournal, error) {
 	if s == nil || strings.TrimSpace(s.remote) == "" {
 		return nil, &codex.RefreshPreSendError{Stage: "claim"}
 	}
-	return &gitRefreshJournal{store: s}, nil
+	return &gitRefreshJournal{store: s, options: s.gitClientOptions()}, nil
 }
 
 func (j *gitRefreshJournal) RefreshJournalScope() any { return j.store }
@@ -47,7 +50,7 @@ func (j *gitRefreshJournal) RefreshClaim(ctx context.Context, key string) (bool,
 	owner := make([]byte, 33)
 	rand.Read(owner[1:])
 	op := gitRefreshOperation{next: owner}
-	if err := j.store.runGitRefresh(ctx, key, &op); err != nil {
+	if err := j.runGitRefresh(ctx, key, &op); err != nil {
 		if !op.attempted && !errors.Is(err, errGitRefreshHistory) {
 			return false, &codex.RefreshPreSendError{Stage: "claim"}
 		}
@@ -61,7 +64,7 @@ func (j *gitRefreshJournal) RefreshClaim(ctx context.Context, key string) (bool,
 
 func (j *gitRefreshJournal) RefreshRead(ctx context.Context, key string) ([]byte, error) {
 	var op gitRefreshOperation
-	if err := j.store.runGitRefresh(ctx, key, &op); err != nil {
+	if err := j.runGitRefresh(ctx, key, &op); err != nil {
 		return nil, errors.New("git refresh read failed")
 	}
 	if gitRefreshPending(op.current) {
@@ -89,7 +92,7 @@ func (j *gitRefreshJournal) finish(ctx context.Context, key string, data []byte)
 		return errGitRefreshOwner
 	}
 	op := gitRefreshOperation{expected: owner.([]byte), next: data}
-	if err := j.store.runGitRefresh(ctx, key, &op); err != nil || !op.applied {
+	if err := j.runGitRefresh(ctx, key, &op); err != nil || !op.applied {
 		return errGitRefreshWrite
 	}
 	return nil

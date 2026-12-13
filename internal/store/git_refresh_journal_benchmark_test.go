@@ -83,8 +83,8 @@ func BenchmarkGitRefreshJournal(b *testing.B) {
 				dir, _ := newRefreshBare(b)
 				j := newRefreshFixture(b, dir)
 				if mode == "wire" {
-					newGitRefreshTransport(b, dir)
-					j = newWireJournal(b, filepath.Join(b.TempDir(), "mirror"), 0)
+					f := newGitRefreshTransport(b, dir)
+					j = f.newWireJournal(b, filepath.Join(b.TempDir(), "mirror"), 0)
 				}
 				return j
 			}

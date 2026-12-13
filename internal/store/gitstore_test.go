@@ -2076,7 +2076,7 @@ func TestGitTokenStoreSaveIfAbsentHandlesServerCASRejectionOnEmptyRemote(t *test
 	if errWorktree != nil {
 		t.Fatal(errWorktree)
 	}
-	status, errStatus := worktree.Status()
+	status, errStatus := gitStoreWorktreeStatus(worktree)
 	if errStatus != nil {
 		t.Fatal(errStatus)
 	}
@@ -2791,7 +2791,7 @@ func TestGitTokenStoreSaveRestoresWorkspaceWhenPushFails(t *testing.T) {
 	if errStatus != nil {
 		t.Fatalf("open workspace worktree: %v", errStatus)
 	}
-	workspaceStatus, errStatus := status.Status()
+	workspaceStatus, errStatus := gitStoreWorktreeStatus(status)
 	if errStatus != nil {
 		t.Fatalf("read workspace status: %v", errStatus)
 	}
@@ -3013,7 +3013,7 @@ func TestGitTokenStoreSaveRejectsRemoteDescendantThatReplacesAuthAfterLostAcknow
 	if errWorktree != nil {
 		t.Fatal(errWorktree)
 	}
-	status, errStatus := worktree.Status()
+	status, errStatus := gitStoreWorktreeStatus(worktree)
 	if errStatus != nil || !status.IsClean() {
 		t.Fatalf("workspace status after rollback = %s, %v; want clean", status, errStatus)
 	}

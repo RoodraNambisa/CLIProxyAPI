@@ -83,7 +83,7 @@ type gitRefreshEntry struct {
 }
 
 func readGitRefreshTree(db storer.EncodedObjectStorer, id plumbing.Hash, prefix string, tree *object.Tree) error {
-	raw, err := gitRefreshObject(db, id, plumbing.TreeObject, 8<<20)
+	raw, err := gitRefreshObject(db, id, plumbing.TreeObject, gitRefreshTreeBytes)
 	if err != nil {
 		return err
 	}
