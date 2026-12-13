@@ -1,6 +1,8 @@
 package cliproxy
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -59,5 +61,53 @@ func TestApplyRuntimeConfigPreservesStartupFieldsAndDeduplicates(t *testing.T) {
 	}
 	if !service.currentConfig().RemoteManagement.AllowRemote {
 		t.Fatal("remote-management update was not applied")
+	}
+}
+
+func TestApplyRuntimeConfigRestoresFailedCredentialSync(t *testing.T) {
+	for _, failRollback := range []bool{false, true} {
+		name := "rollback"
+		if failRollback {
+			name = "retry after interrupted rollback"
+		}
+		t.Run(name, func(t *testing.T) {
+			before := &config.Config{RequestRetry: 1}
+			before.APIKeys = []string{"original"}
+			next := &config.Config{RequestRetry: 9, CodexKey: []config.CodexKey{{APIKey: "sample", BaseURL: "https://example.invalid"}}}
+			next.APIKeys = []string{"next"}
+			var observed *config.Config
+			calls := 0
+			unavailable := errors.New("dispatch unavailable")
+			service := &Service{cfg: before, watcher: &WatcherWrapper{
+				setConfig: func(c *config.Config) { observed = c },
+				refreshConfiguredAuths: func(ctx context.Context) error {
+					calls++
+					if calls == 1 || calls == 2 && failRollback {
+						return unavailable
+					}
+					if len(observed.CodexKey) > 0 {
+						return errors.New("uncommitted provider retained")
+					}
+					return ctx.Err()
+				},
+			}}
+			result, err := service.ApplyRuntimeConfig(t.Context(), next)
+			if !errors.Is(err, unavailable) || result.Applied || calls != 2 {
+				t.Fatalf("apply %+v: %v, calls=%d", result, err, calls)
+			}
+			for _, got := range []*config.Config{service.currentConfig(), observed} {
+				if got == nil || got.RequestRetry != 1 || !slices.Equal(got.APIKeys, before.APIKeys) || len(got.CodexKey) != 0 {
+					t.Fatal("service and watcher must both return to the previous config")
+				}
+			}
+			result, err = service.ApplyRuntimeConfig(t.Context(), before)
+			want := 2
+			if failRollback {
+				want++
+			}
+			if err != nil || !result.Applied || result.Deduplicated == failRollback || calls != want {
+				t.Fatalf("retry %+v: %v, sync count %d want %d", result, err, calls, want)
+			}
+		})
 	}
 }

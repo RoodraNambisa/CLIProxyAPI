@@ -31,6 +31,10 @@ type configBackend interface {
 type configMirror struct {
 	mu   sync.Mutex
 	base *remoteConfigVersion
+	// A dropped acknowledgement does not authorize another unconditional
+	// write. Reconcile the candidate against the next complete remote read.
+	pending      string
+	pendingLocal string
 }
 
 func (m *configMirror) persist(ctx context.Context, path string, backend configBackend) error {
@@ -45,6 +49,28 @@ func (m *configMirror) persist(ctx context.Context, path string, backend configB
 	if err != nil {
 		return err
 	}
+	if m.pending != "" {
+		current, errRead := backend.readConfigVersion(ctx)
+		if errRead != nil {
+			return errRead
+		}
+		switch {
+		case current != nil && config.SourceETag(current.data) == m.pending:
+			// The bytes we attempted to publish have been independently
+			// confirmed, including any inactive YAML documents.
+			m.base = current
+			sameSource := config.SourceETag(source) == m.pendingLocal
+			m.pending, m.pendingLocal = "", ""
+			if sameSource && !bytes.Equal(current.data, source) {
+				return installConfigMirror(path, source, current.data)
+			}
+		case m.base == nil && current == nil, m.base != nil && current != nil && m.base.etag == current.etag && bytes.Equal(m.base.data, current.data):
+			// The last upload did not take effect. Reuse the original condition.
+			m.pending, m.pendingLocal = "", ""
+		default:
+			return errRemoteConfigChanged
+		}
+	}
 	if m.base != nil && bytes.Equal(m.base.data, source) {
 		return nil
 	}
@@ -57,6 +83,10 @@ func (m *configMirror) persist(ctx context.Context, path string, backend configB
 	}
 	written, err := backend.writeConfigVersion(ctx, m.base, data)
 	if err != nil {
+		if !errors.Is(err, errRemoteConfigChanged) {
+			m.pending = config.SourceETag(data)
+			m.pendingLocal = config.SourceETag(source)
+		}
 		return err
 	}
 	m.base = written
@@ -121,6 +151,7 @@ func (m *configMirror) sync(ctx context.Context, path, example string, backend c
 			return err
 		}
 		m.base = remote
+		m.pending, m.pendingLocal = "", ""
 		return nil
 	}
 	return errRemoteConfigChanged

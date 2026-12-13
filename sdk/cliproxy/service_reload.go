@@ -146,7 +146,7 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 			s.runtimeConfigHashed = true
 		}
 	}
-	if s.runtimeConfigHashed && digest == s.runtimeConfigDigest {
+	if s.runtimeConfigHashed && !s.runtimeReconcilePending && digest == s.runtimeConfigDigest {
 		if s.server != nil {
 			if errManagement := s.server.SetManagementConfig(requestedSnapshot); errManagement != nil {
 				return result, errManagement
@@ -164,39 +164,47 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 		finishPublication := s.coreManager.BeginRoutingPublication()
 		defer finishPublication()
 	}
-	if errApply := s.applyRuntimeConfigState(ctx, previous, runtimeCfg); errApply != nil {
-		var errRollback error
-		if previous != nil {
-			errRollback = s.applyRuntimeConfigState(context.WithoutCancel(ctx), runtimeCfg, previous)
-			if s.watcher != nil {
-				s.watcher.SetConfig(previous)
+	// Publishing the credentials is part of this transaction. Rolling back
+	// via ApplyRuntimeConfig would consult the previous digest and incorrectly
+	// report an unchanged configuration even after the runtime was modified.
+	reconcile := s.runtimeReconcilePending || apiCredentialDefinitionsChanged(previous, runtimeCfg)
+	rollback := func(cause error, dispatched bool) error {
+		if previous == nil {
+			s.runtimeReconcilePending = true
+			return cause
+		}
+		restoreCtx := context.WithoutCancel(ctx)
+		errRestore := s.applyRuntimeConfigState(restoreCtx, runtimeCfg, previous)
+		if s.watcher != nil {
+			s.watcher.SetConfig(previous)
+			if dispatched {
+				errRestore = errors.Join(errRestore, s.watcher.RefreshConfiguredAuths(restoreCtx))
 			}
 		}
-		if errRollback != nil {
-			return result, errors.Join(errApply, fmt.Errorf("rollback runtime configuration: %w", errRollback))
+		if errRestore != nil {
+			// Even a retry of the old digest must cross the publication barrier.
+			s.runtimeReconcilePending = true
+			return errors.Join(cause, fmt.Errorf("rollback runtime configuration: %w", errRestore))
 		}
-		return result, errApply
+		return cause
 	}
-	if s.server != nil {
-		if errManagement := s.server.SetManagementConfig(requestedSnapshot); errManagement != nil {
-			errRollback := s.applyRuntimeConfigState(context.WithoutCancel(ctx), runtimeCfg, previous)
-			if previous != nil && s.watcher != nil {
-				s.watcher.SetConfig(previous)
-			}
-			if errRollback != nil {
-				return result, errors.Join(errManagement, fmt.Errorf("rollback runtime configuration: %w", errRollback))
-			}
-			return result, errManagement
-		}
+	if errApply := s.applyRuntimeConfigState(ctx, previous, runtimeCfg); errApply != nil {
+		return result, rollback(errApply, false)
 	}
 	if s.watcher != nil {
 		s.watcher.SetConfig(runtimeCfg)
-		if apiCredentialDefinitionsChanged(previous, runtimeCfg) {
+		if reconcile {
 			if errSync := s.watcher.RefreshConfiguredAuths(ctx); errSync != nil {
-				return result, fmt.Errorf("synchronize API credentials: %w", errSync)
+				return result, rollback(fmt.Errorf("synchronize API credentials: %w", errSync), true)
 			}
 		}
 	}
+	if s.server != nil {
+		if errManagement := s.server.SetManagementConfig(requestedSnapshot); errManagement != nil {
+			return result, rollback(errManagement, reconcile)
+		}
+	}
+	s.runtimeReconcilePending = false
 	registry.ReloadModelCatalogs(runtimeCfg.Models, runtimeCfg.ProxyURL)
 	s.runtimeConfigDigest = digest
 	s.runtimeConfigHashed = true

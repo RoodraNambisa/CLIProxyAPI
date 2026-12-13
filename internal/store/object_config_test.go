@@ -249,3 +249,66 @@ func TestConfigMirrorObjectRejectedAndUncertainUpload(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigMirrorReconcileAfterLostAck(t *testing.T) {
+	for _, tc := range []string{"same", "newer", "revert", "conflict", "retry-read"} {
+		t.Run(tc, func(t *testing.T) {
+			original := []byte("request-retry: 1\n---\narchive: original\n")
+			second := []byte("request-retry: 2\n---\narchive: second\n")
+			newer := []byte("request-retry: 3\n---\narchive: newer\n")
+			peer := []byte("request-retry: 2\n---\narchive: peer\n")
+			f := &mirrorObjectFixture{data: original, etag: `"v1"`}
+			s := f.store(t)
+			if err := s.syncConfigFromBucket(t.Context(), ""); err != nil {
+				t.Fatal(err)
+			}
+			save := func(body []byte) error {
+				if err := os.WriteFile(s.configPath, body, 0600); err != nil {
+					t.Fatal(err)
+				}
+				return s.PersistConfig(t.Context())
+			}
+			f.mu.Lock()
+			f.noTag = true
+			f.mu.Unlock()
+			if save(second) == nil {
+				t.Fatal("claimed success on lost acknowledgement")
+			}
+			f.check(t, second, 1, 1, `"v1"`)
+			if tc == "retry-read" && save(newer) == nil {
+				t.Fatal("accepted unversioned read")
+			}
+			f.mu.Lock()
+			f.noTag = false
+			if tc == "conflict" {
+				f.data = peer
+				f.etag = `"v3"`
+			}
+			f.mu.Unlock()
+			switch tc {
+			case "conflict":
+				if err := save(newer); !errors.Is(err, errRemoteConfigChanged) {
+					t.Fatal(err)
+				}
+				f.check(t, peer, 2, 1, `"v1"`)
+			case "same":
+				if err := save(second); err != nil {
+					t.Fatal(err)
+				}
+				f.check(t, second, 2, 1, `"v1"`)
+			default:
+				reads := 2
+				if tc == "retry-read" {
+					reads++
+				}
+				if tc == "revert" {
+					newer = original
+				}
+				if err := save(newer); err != nil {
+					t.Fatal(err)
+				}
+				f.check(t, newer, reads, 2, `"v1"`, `"object-1"`)
+			}
+		})
+	}
+}
