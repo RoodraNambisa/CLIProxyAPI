@@ -40,7 +40,9 @@
 }
 ```
 
-`PUT /config/routing/priority-overrides` 接收数组，例如 `[{"priority":0,"per-auth-request-limit":0}]`。路径 `routing/priority-overrides/0` 无效。`null` 仅供允许继承的可空字段使用，删除配置键请使用 DELETE。删除后再按路径读取该字段可能得到 404，查看生效值可用 `GET /config` 或相应的专项接口。
+`PUT /config/routing/priority-overrides` 接收数组，例如 `[{"priority":0,"per-auth-request-limit":0}]`。路径 `routing/priority-overrides/0` 无效。允许继承的可空字段可以写入 `null`。`routing/strategy` 也接受显式 `null`，运行时使用默认轮询策略。删除配置键请使用 DELETE。删除后再按路径读取该字段可能得到 404，查看生效值可用 `GET /config` 或相应的专项接口。
+
+若原文是 `routing: {strategy: null}` 或 `strategy:` 留空，读取策略会返回 200 和 `value: null`。撤销修改时，用保存后返回的强 `ETag` 作为 `If-Match`，调用 `PUT /config/routing/strategy`，请求体为裸 JSON `null`。再次读取仍得到 200 和 `value: null`。字符串 `"null"` 会被拒绝。数组中各优先级的 `strategy` 和其他非可空字段仍按原类型校验。
 
 对于 `routing:`、`routing: null`、`routing: {}` 和省略 `routing` 的文件，读取 `/config/routing/strategy` 都会返回 404 和当前文件的强 `ETag`。可用这个版本创建子字段。直接读取已声明为空的父字段，仍能得到 200 和 `value: null`。文件本身不存在时没有可用于创建子字段的版本。字段不存在与路径不受支持需要分别判断，先确认实例声明了 `config-fields-supported`，并只对已知可写字段执行创建。
 

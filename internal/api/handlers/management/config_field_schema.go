@@ -152,6 +152,11 @@ func (f configFieldSpec) validate(doc, n *yaml.Node, merge bool) error {
 	}
 	t := f.base()
 	if n.ShortTag() == "!!null" {
+		// A strategy snapshot can contain an explicit YAML null. Restore
+		// that value without deleting the key or relaxing other strings.
+		if f.path == "routing/strategy" && t.Kind() == reflect.String {
+			return nil
+		}
 		if f.typ.Kind() != reflect.Pointer && t.Kind() != reflect.Interface {
 			return errFieldValue
 		}

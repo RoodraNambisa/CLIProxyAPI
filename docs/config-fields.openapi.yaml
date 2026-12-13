@@ -179,6 +179,9 @@ components:
         A single bare JSON value of the field's declared type, up to 16 MiB.
         A smaller server request limit takes precedence. Duplicate keys are
         invalid. A nullable override can use null to select inheritance.
+        The global routing/strategy field also accepts a bare JSON null.
+        It keeps the key present and selects the default round-robin strategy.
+        GET returns 200 with a null value. Use DELETE to remove the key.
       content:
         application/json:
           schema: {}
