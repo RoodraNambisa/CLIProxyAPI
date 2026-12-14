@@ -411,6 +411,276 @@ func TestManagerConcurrentPublishPreservesPerProducerOrder(t *testing.T) {
 	}
 }
 
+func TestManagerStopAndDrainJoinsAfterCancellationAndStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager(1)
+		release := make(chan struct{})
+		var delivered []string
+		m.Register(managerPluginFunc(func(_ context.Context, r Record) {
+			<-release
+			delivered = append(delivered, r.Model)
+		}))
+		m.Publish(nil, Record{Model: "active"})
+		synctest.Wait()
+		m.Publish(nil, Record{Model: "queued"})
+		blocked := make(chan struct{})
+		go func() {
+			m.Publish(nil, Record{Model: "waiting"})
+			close(blocked)
+		}()
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := m.StopAndDrain(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled drain = %v", err)
+		}
+		<-blocked
+		if m.TryPublish(nil, Record{}) {
+			t.Fatal("drain left admission open")
+		}
+		m.Stop()
+		done := make(chan error, 2)
+		for range cap(done) {
+			go func() { done <- m.StopAndDrain(nil) }()
+		}
+		synctest.Wait()
+		if len(done) != 0 {
+			t.Fatal("drain returned before the callback completed")
+		}
+		close(release)
+		for range cap(done) {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !slices.Equal(delivered, []string{"active", "queued"}) || m.queue != nil || m.plugins != nil {
+			t.Fatalf("unexpected drain result: %v", delivered)
+		}
+		if err := NewManager(1).StopAndDrain(nil); err != nil {
+			t.Fatalf("unused manager drain = %v", err)
+		}
+	})
+}
+
+func TestManagerFullQueuePluginFeedbackAndDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager(1)
+		publish, stop, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		var got []string
+		m.Register(managerPluginFunc(func(ctx context.Context, r Record) {
+			got = append(got, r.Model)
+			switch r.Model {
+			case "active":
+				<-publish
+				if m.TryPublish(ctx, Record{Model: "try"}) {
+					t.Error("TryPublish bypassed a full ring")
+				}
+				// A plugin may replace the incoming context or pass nil.
+				m.Publish(context.Background(), Record{Model: "feedback"})
+				m.Publish(nil, Record{Model: "excess"})
+				if err := m.Barrier(nil); !errors.Is(err, ErrPluginWouldBlock) {
+					t.Errorf("callback barrier = %v", err)
+				}
+				<-stop
+				if err := m.StopAndDrain(nil); !errors.Is(err, ErrPluginWouldBlock) {
+					t.Errorf("callback drain = %v", err)
+				}
+			case "feedback":
+				<-release
+			}
+		}))
+		m.Publish(t.Context(), Record{Model: "active"})
+		synctest.Wait()
+		m.Publish(t.Context(), Record{Model: "queued"})
+		close(publish)
+		synctest.Wait()
+		if m.size != 1 || m.feedback == nil || m.waiting != 0 {
+			t.Fatalf("feedback blocked or exceeded its slot: size=%d waiting=%d", m.size, m.waiting)
+		}
+		done := make(chan error, 2)
+		go func() { done <- m.Barrier(nil) }()
+		synctest.Wait()
+		close(stop)
+		synctest.Wait()
+		go func() { done <- m.StopAndDrain(nil) }()
+		synctest.Wait()
+		if len(done) != 0 || !slices.Equal(got, []string{"active", "queued", "feedback"}) {
+			t.Fatalf("feedback did not remain inside the barrier: %v", got)
+		}
+		close(release)
+		for range cap(done) {
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if m.feedback != nil || m.queue != nil {
+			t.Fatal("drained manager retained feedback")
+		}
+	})
+}
+
+func TestManagerPluginFeedbackRespectsWaitingPublisher(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager(1)
+		release := make(chan struct{})
+		var got []string
+		m.Register(managerPluginFunc(func(ctx context.Context, r Record) {
+			if r.Model == "active" {
+				<-release
+				m.Publish(ctx, Record{Model: "feedback"})
+			}
+			got = append(got, r.Model)
+		}))
+		m.Publish(t.Context(), Record{Model: "active"})
+		synctest.Wait()
+		m.Publish(t.Context(), Record{Model: "queued"})
+		go m.Publish(t.Context(), Record{Model: "waiting"})
+		synctest.Wait()
+		close(release)
+		synctest.Wait()
+		if err := m.StopAndDrain(nil); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, []string{"active", "queued", "waiting"}) {
+			t.Fatalf("waiting publisher lost its reserved slot: %v", got)
+		}
+	})
+}
+
+func TestManagerContextFilterOnlyForSolePlugin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager(2)
+		original := WithServiceTier(t.Context(), "original")
+		snapshot := WithServiceTier(context.Background(), "snapshot")
+		release := make(chan struct{})
+		var filtered int
+		var first, second []string
+		m.register(managerPluginFunc(func(ctx context.Context, r Record) {
+			<-release
+			first = append(first, r.Model+"-"+ServiceTierFromContext(ctx))
+		}), func(ctx context.Context) context.Context {
+			if ctx != original {
+				t.Error("unexpected filter input")
+			}
+			filtered++
+			return snapshot
+		})
+		m.Publish(original, Record{Model: "active"})
+		synctest.Wait()
+		m.Publish(original, Record{Model: "queued"})
+		m.Register(managerPluginFunc(func(ctx context.Context, r Record) {
+			if ctx != original {
+				t.Error("external plugin lost the original context")
+			}
+			second = append(second, r.Model)
+		}))
+		if !m.TryPublish(original, Record{Model: "shared"}) {
+			t.Fatal("shared publish failed")
+		}
+		close(release)
+		if err := m.StopAndDrain(nil); err != nil {
+			t.Fatal(err)
+		}
+		if filtered != 2 || !slices.Equal(first, []string{"active-snapshot", "queued-snapshot", "shared-original"}) ||
+			!slices.Equal(second, []string{"shared"}) {
+			t.Fatalf("filter calls=%d first=%v second=%v", filtered, first, second)
+		}
+	})
+}
+
+func TestManagerFilteredWaiterReleasesRequestBeforeAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		type requestKey struct{}
+		type payload [64 << 10]byte
+		m := NewManager(1)
+		release := make(chan struct{})
+		var delivered, external []string
+		m.register(managerPluginFunc(func(ctx context.Context, r Record) {
+			<-release
+			delivered = append(delivered, r.Model)
+			if r.Model == "waiting" {
+				meta, ok := RequestMetadataFromContext(ctx)
+				if !ok || meta.Path != "/synthetic" || ctx.Value(requestKey{}) != nil {
+					t.Error("waiting publisher lost its snapshot or kept the request")
+				}
+			}
+		}), func(ctx context.Context) context.Context {
+			meta, _ := RequestMetadataFromContext(ctx)
+			return WithRequestMetadata(context.Background(), meta)
+		})
+		m.Publish(t.Context(), Record{Model: "active"})
+		synctest.Wait()
+		m.Publish(t.Context(), Record{Model: "queued"})
+		var ref weak.Pointer[payload]
+		go func() {
+			body := new(payload)
+			ref = weak.Make(body)
+			ctx := context.WithValue(t.Context(), requestKey{}, body)
+			ctx = WithRequestMetadata(ctx, RequestMetadata{Path: "/synthetic"})
+			m.Publish(ctx, Record{Model: "waiting"})
+		}()
+		synctest.Wait()
+		if m.waiting != 1 || m.externalActive {
+			t.Errorf("waiting=%d external callback=%t", m.waiting, m.externalActive)
+		}
+		for range 5 {
+			runtime.GC()
+		}
+		if ref.Value() != nil {
+			t.Error("publisher retained the request while waiting for a queue slot")
+		}
+		// A new subscriber cannot retroactively require the original context.
+		m.Register(managerPluginFunc(func(ctx context.Context, r Record) {
+			external = append(external, r.Model)
+			if ctx != t.Context() {
+				t.Error("new subscriber did not receive the original context")
+			}
+		}))
+		close(release)
+		synctest.Wait()
+		m.Publish(t.Context(), Record{Model: "shared"})
+		if err := m.StopAndDrain(nil); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(delivered, []string{"active", "queued", "waiting", "shared"}) ||
+			!slices.Equal(external, []string{"shared"}) {
+			t.Fatalf("delivered=%v external=%v", delivered, external)
+		}
+	})
+}
+
+func TestManagerContextFilterRechecksRegistration(t *testing.T) {
+	m := NewManager(1)
+	original := WithServiceTier(t.Context(), "original")
+	var calls int
+	plugin := managerPluginFunc(func(ctx context.Context, _ Record) {
+		calls++
+		if ctx != original {
+			t.Error("admission used a stale filter")
+		}
+	})
+	m.register(plugin, func(context.Context) context.Context {
+		m.Register(plugin)
+		return context.Background()
+	})
+	m.Publish(original, Record{})
+	if err := m.StopAndDrain(nil); err != nil || calls != 2 {
+		t.Fatalf("drain error=%v callbacks=%d", err, calls)
+	}
+}
+
+func TestManagerContextFilterPanicPreservesRequest(t *testing.T) {
+	m := NewManager(1)
+	original := WithServiceTier(t.Context(), "original")
+	var got context.Context
+	m.register(managerPluginFunc(func(ctx context.Context, _ Record) { got = ctx }),
+		func(context.Context) context.Context { panic("synthetic filter failure") })
+	m.Publish(original, Record{})
+	if err := m.StopAndDrain(nil); err != nil || got != original {
+		t.Fatalf("filter fallback did not preserve the request, drain error=%v", err)
+	}
+}
+
 type discardBenchmarkPlugin struct{}
 
 func (discardBenchmarkPlugin) HandleUsage(context.Context, Record) {}
