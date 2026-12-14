@@ -152,6 +152,9 @@ type DetailQuery struct {
 	ImageAggregationRole  string
 	ImageAggregationBatch string
 	ImageAggregationIndex *int
+	ExecutionFilter       string
+	// SessionID matches only the value stored under the collection policy.
+	SessionID string `json:"-"`
 
 	API       string
 	Model     string
@@ -213,16 +216,22 @@ type DetailEntry struct {
 
 // DetailPage is a filtered and paginated detail response.
 type DetailPage struct {
-	Snapshot             string        `json:"snapshot,omitempty"`
-	RequestPathSupported bool          `json:"request_path_supported"`
-	Items                []DetailEntry `json:"items"`
-	Details              []DetailEntry `json:"details"`
-	Total                int           `json:"total"`
-	Offset               int           `json:"offset"`
-	Limit                int           `json:"limit"`
-	NextOffset           int           `json:"next_offset,omitempty"`
-	HasMore              bool          `json:"has_more"`
-	TotalMatched         int           `json:"total_matched"`
+	Snapshot                  string `json:"snapshot,omitempty"`
+	RequestPathSupported      bool   `json:"request_path_supported"`
+	ExecutionFiltersSupported bool   `json:"execution_filters_supported"`
+	// Resolved by management after releasing the statistics lock. Runtime
+	// names never enter the retained request history or its snapshots.
+	AttemptAuthLabels map[string]string `json:"attempt_auth_labels,omitempty"`
+	// The management writer can omit both aliases to encode metadata alone.
+	// newDetailPage always uses non-nil slices, including for an empty page.
+	Items        []DetailEntry `json:"items,omitzero"`
+	Details      []DetailEntry `json:"details,omitzero"`
+	Total        int           `json:"total"`
+	Offset       int           `json:"offset"`
+	Limit        int           `json:"limit"`
+	NextOffset   int           `json:"next_offset,omitempty"`
+	HasMore      bool          `json:"has_more"`
+	TotalMatched int           `json:"total_matched"`
 }
 
 // SeriesQuery filters and groups time-series usage data.
@@ -734,7 +743,13 @@ func authUsageSnapshot(authIndex string, stats *authStats) AuthUsageSnapshot {
 	}
 }
 
-func detailMatchesQuery(detail RequestDetail, query DetailQuery) bool {
+func detailMatchesQuery(detail *RequestDetail, query *DetailQuery) bool {
+	if query.SessionID != "" && detail.SessionID != query.SessionID {
+		return false
+	}
+	if query.ExecutionFilter != "" && !detail.matchesExecutionFilter(query.ExecutionFilter) {
+		return false
+	}
 	if query.ImageAggregationRole == "attempt" {
 		if detail.ImageAggregation.Role != "attempt" {
 			return false
@@ -972,6 +987,9 @@ func normalizeDetailQuery(query DetailQuery) DetailQuery {
 	query.Source = strings.TrimSpace(query.Source)
 	query.ClientIP = strings.TrimSpace(query.ClientIP)
 	query.RequestPath = strings.TrimSpace(query.RequestPath)
+	if query.ExecutionFilter == "all" {
+		query.ExecutionFilter = ""
+	}
 	query.SortBy = normalizeDetailsSortBy(query.SortBy)
 	query.SortOrder = normalizeDetailsSortOrder(query.SortOrder)
 	return query
@@ -1069,15 +1087,16 @@ func newDetailPage(items []DetailEntry, total, offset, limit int) DetailPage {
 		nextOffset = end
 	}
 	return DetailPage{
-		RequestPathSupported: true,
-		Items:                items,
-		Details:              items,
-		Total:                total,
-		Offset:               offset,
-		Limit:                limit,
-		NextOffset:           nextOffset,
-		HasMore:              hasMore,
-		TotalMatched:         total,
+		RequestPathSupported:      true,
+		ExecutionFiltersSupported: true,
+		Items:                     items,
+		Details:                   items,
+		Total:                     total,
+		Offset:                    offset,
+		Limit:                     limit,
+		NextOffset:                nextOffset,
+		HasMore:                   hasMore,
+		TotalMatched:              total,
 	}
 }
 

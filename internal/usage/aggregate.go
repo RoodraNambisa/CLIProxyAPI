@@ -411,7 +411,7 @@ func (s *RequestStatistics) pruneExpiredBuckets(now time.Time) {
 	s.mu.Unlock()
 }
 
-func (s *RequestStatistics) insertDetailRefLocked(ref usageDetailRef) {
+func (s *RequestStatistics) insertDetailRefLocked(ref usageDetailRef, imageAttempt bool) {
 	if !s.detailIndexDirty {
 		s.detailIndexSorted = len(s.detailIndex)
 		if len(s.detailIndex) > 0 && detailRefCompare(ref, s.detailIndex[len(s.detailIndex)-1]) < 0 {
@@ -421,13 +421,22 @@ func (s *RequestStatistics) insertDetailRefLocked(ref usageDetailRef) {
 		}
 	}
 	s.detailIndex = append(s.detailIndex, ref)
+	if imageAttempt {
+		s.imageAttempts = append(s.imageAttempts, ref)
+		if !s.detailIndexDirty {
+			s.imageAttemptsSorted = len(s.imageAttempts)
+		}
+	}
 }
 
 func (s *RequestStatistics) rebuildDetailIndexLocked() {
 	s.detailIndexSorted = 0
 	s.detailIndex = make([]usageDetailRef, 0)
+	s.imageAttempts = nil
+	s.imageAttemptsSorted = 0
 	s.detailLocations = make(map[uint64]usageDetailLocation)
 	s.detailIndexTombstones = 0
+	s.removedDeliveries = nil
 	s.authDetailIDs = make(map[string][]uint64)
 	clearAggregateBucketDetailRefs(s.minuteBuckets)
 	clearAggregateBucketDetailRefs(s.hourBuckets)
@@ -458,6 +467,9 @@ func (s *RequestStatistics) rebuildDetailIndexLocked() {
 					ID:        detail.internalID,
 				}
 				s.detailIndex = append(s.detailIndex, ref)
+				if detail.ImageAggregation.Role == "attempt" {
+					s.imageAttempts = append(s.imageAttempts, ref)
+				}
 				appendAggregateBucketDetailID(s.minuteBuckets, time.Minute, ref.Timestamp, ref.ID)
 				appendAggregateBucketDetailID(s.hourBuckets, time.Hour, ref.Timestamp, ref.ID)
 				appendAggregateBucketDetailID(s.dayBuckets, 24*time.Hour, ref.Timestamp, ref.ID)
@@ -483,24 +495,33 @@ func appendAggregateBucketDetailID(buckets map[int64]*usageAggregateBucket, step
 	}
 }
 
+const usageDetailCompactionThreshold = 4096
+
 func (s *RequestStatistics) compactDetailIndexLocked() {
 	if s.detailIndexTombstones == 0 {
 		return
 	}
-	if s.detailIndexTombstones < 4096 && s.detailIndexTombstones*2 < len(s.detailIndex) {
+	if s.detailIndexTombstones < usageDetailCompactionThreshold && s.detailIndexTombstones*2 < len(s.detailIndex) {
 		return
 	}
-	kept := s.detailIndex[:0]
-	for _, ref := range s.detailIndex {
+	s.detailIndex = s.compactRefsLocked(s.detailIndex)
+	s.imageAttempts = s.compactRefsLocked(s.imageAttempts)
+	s.imageAttemptsSorted = 0
+	s.detailIndexTombstones = 0
+	s.removedDeliveries = nil
+	s.detailIndexSorted = 0
+	s.detailIndexDirty = true
+}
+
+func (s *RequestStatistics) compactRefsLocked(index []usageDetailRef) []usageDetailRef {
+	kept := index[:0]
+	for _, ref := range index {
 		if _, ok := s.detailLocations[ref.ID]; ok {
 			kept = append(kept, ref)
 		}
 	}
-	clear(s.detailIndex[len(kept):])
-	s.detailIndex = kept
-	s.detailIndexTombstones = 0
-	s.detailIndexSorted = 0
-	s.detailIndexDirty = true
+	clear(index[len(kept):])
+	return kept
 }
 
 func (s *RequestStatistics) sortDetailIndexLocked() {
@@ -791,23 +812,33 @@ func (s *RequestStatistics) forEachIndexedDetailLocked(timeRange TimeRange, visi
 }
 
 func (s *RequestStatistics) detailForIDLocked(detailID uint64) (RequestDetail, usageDetailLocation, bool) {
+	detail, location := s.lookupDetailLocked(detailID)
+	if detail == nil {
+		return RequestDetail{}, usageDetailLocation{}, false
+	}
+	return *detail, location, true
+}
+
+// lookupDetailLocked borrows a row for filtering without copying the complete
+// detail for every candidate. The pointer must not outlive the statistics lock.
+func (s *RequestStatistics) lookupDetailLocked(detailID uint64) (*RequestDetail, usageDetailLocation) {
 	location, ok := s.detailLocations[detailID]
 	if !ok {
-		return RequestDetail{}, usageDetailLocation{}, false
+		return nil, usageDetailLocation{}
 	}
 	stats := s.apis[location.API]
 	if stats == nil {
-		return RequestDetail{}, usageDetailLocation{}, false
+		return nil, usageDetailLocation{}
 	}
 	modelStatsValue := stats.Models[location.Model]
 	if modelStatsValue == nil || location.Offset < 0 || location.Offset >= len(modelStatsValue.Details) {
-		return RequestDetail{}, usageDetailLocation{}, false
+		return nil, usageDetailLocation{}
 	}
-	detail := modelStatsValue.Details[location.Offset]
+	detail := &modelStatsValue.Details[location.Offset]
 	if detail.internalID != detailID {
-		return RequestDetail{}, usageDetailLocation{}, false
+		return nil, usageDetailLocation{}
 	}
-	return detail, location, true
+	return detail, location
 }
 
 func (s *RequestStatistics) allTimeAggregateLocked() *usageAggregateBucket {

@@ -2,13 +2,17 @@ package management
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
@@ -50,6 +54,8 @@ type usageAuthCatalogCache struct {
 const (
 	maxUsageHealthFilterValues = 200
 	maxUsageHealthFilterBytes  = 16 * 1024
+	usageSessionHeader         = "X-CPA-Usage-Session"
+	maxUsageSessionBytes       = 256 // Matches session.explicitID at collection time.
 )
 
 // GetUsageStatistics returns the in-memory request statistics snapshot.
@@ -168,6 +174,15 @@ func (h *Handler) GetUsageSummary(c *gin.Context) {
 
 // GetUsageDetails returns filtered request usage details with offset pagination.
 func (h *Handler) GetUsageDetails(c *gin.Context) {
+	// The same URL may address different sessions. Never cache these pages.
+	c.Header("Cache-Control", "no-store")
+	// URL.Query silently discards malformed pairs, which could widen the result.
+	if raw := c.Request.URL.RawQuery; strings.ContainsAny(raw, "%;") {
+		if _, err := url.ParseQuery(raw); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid detail query"})
+			return
+		}
+	}
 	query, ok := parseUsageDetailQuery(c)
 	if !ok {
 		return
@@ -180,26 +195,98 @@ func (h *Handler) GetUsageDetails(c *gin.Context) {
 		}
 		query.Snapshot = values[0]
 	}
-	var page usage.DetailPage
-	if stats := h.usageStatisticsSnapshot(); stats != nil {
-		var err error
-		page, err = stats.DetailsContext(c.Request.Context(), query)
-		if errors.Is(err, usage.ErrDetailSnapshotInvalid) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid snapshot"})
-			return
-		}
-		if errors.Is(err, usage.ErrDetailSnapshotExpired) {
-			c.JSON(http.StatusConflict, gin.H{"error": "usage_detail_snapshot_expired"})
-			return
-		}
-		if err != nil {
-			c.Status(http.StatusRequestTimeout)
-			return
-		}
-	} else {
-		page = usage.DetailPage{RequestPathSupported: true, Items: []usage.DetailEntry{}, Details: []usage.DetailEntry{}, Limit: query.Limit}
+	page, err := h.usageStatisticsSnapshot().DetailsContext(c.Request.Context(), query)
+	if errors.Is(err, usage.ErrDetailSnapshotInvalid) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid snapshot"})
+		return
 	}
-	c.JSON(http.StatusOK, page)
+	if errors.Is(err, usage.ErrDetailSnapshotExpired) {
+		c.JSON(http.StatusConflict, gin.H{"error": "usage_detail_snapshot_expired"})
+		return
+	}
+	if err != nil {
+		c.Status(http.StatusRequestTimeout)
+		return
+	}
+	page.AttemptAuthLabels = h.attemptAuthLabels(page.Items)
+	writeUsageDetailPage(c, page)
+}
+
+// Resolve each safe index at most once on this page. The upstream model call
+// does not fetch labels or carry names into retained history. A removed
+// credential is still identifiable by its recorded index.
+func (h *Handler) attemptAuthLabels(rows []usage.DetailEntry) map[string]string {
+	if h == nil || h.authManager == nil {
+		return nil
+	}
+	var labels map[string]string
+	for i := range rows {
+		history := rows[i].AttemptDetails
+		for j := 0; j < history.Len(); j++ {
+			id := history.At(j).AuthIndex
+			if id == "" {
+				continue
+			}
+			if _, seen := labels[id]; seen {
+				continue
+			}
+			if labels == nil {
+				labels = make(map[string]string)
+			}
+			label := ""
+			if item, ok := h.usageAuthInfoByAuthIndex(id); ok {
+				label = strings.TrimSpace(item.Label)
+				if label == "" && strings.HasSuffix(item.Name, ".json") && !strings.ContainsAny(item.Name, "/\\") {
+					label = item.Name
+				}
+			}
+			if len(label) > 256 {
+				label = ""
+			}
+			labels[id] = label
+		}
+	}
+	for key, value := range labels {
+		if value == "" {
+			delete(labels, key)
+		}
+	}
+	return labels
+}
+
+func writeUsageDetailPage(c *gin.Context, page usage.DetailPage) {
+	if len(page.Items) == 0 {
+		c.JSON(http.StatusOK, page)
+		return
+	}
+	// Both names expose the same page. Marshal the rows (including textual
+	// enums) once and reuse the bytes without building a second large buffer.
+	rows, err := json.Marshal(page.Items)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encode usage details"})
+		return
+	}
+	page.Items, page.Details = nil, nil
+	metadata, err := json.Marshal(page)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encode usage details"})
+		return
+	}
+	if c.Request.Context().Err() != nil {
+		c.Status(http.StatusRequestTimeout)
+		return
+	}
+	// Only the two fixed field names are appended to the encoded object.
+	prefix := append(metadata[:len(metadata)-1], `,"items":`...)
+	c.Header("Content-Type", "application/json; charset=utf-8")
+	c.Status(http.StatusOK)
+	for _, part := range [][]byte{prefix, rows, []byte(`,"details":`), rows, []byte("}")} {
+		if _, errWrite := c.Writer.Write(part); errWrite != nil {
+			_ = c.Error(errWrite)
+			c.Abort()
+			return
+		}
+	}
 }
 
 // GetUsageFailureSummary returns safe failure aggregates without raw error bodies.
@@ -516,6 +603,30 @@ func (h *Handler) ImportUsageStatistics(c *gin.Context) {
 	})
 }
 
+// Only compare the already displayed ID. Never derive a raw ID or search
+// parent sessions, request IDs or other fields when collection is disabled.
+func parseUsageSession(values []string) (string, bool) {
+	if len(values) == 0 {
+		return "", true
+	}
+	if len(values) != 1 || len(values[0]) == 0 || len(values[0]) > base64.RawURLEncoding.EncodedLen(maxUsageSessionBytes) {
+		return "", false
+	}
+	// Strict decoding checks padding bits but still ignores CR and LF.
+	if strings.ContainsAny(values[0], "\r\n") {
+		return "", false
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(values[0])
+	if err != nil || !utf8.Valid(raw) {
+		return "", false
+	}
+	id := string(raw)
+	if strings.TrimSpace(id) != id || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+		return "", false
+	}
+	return id, true
+}
+
 func parseUsageDetailQuery(c *gin.Context) (usage.DetailQuery, bool) {
 	timeRange, ok := parseUsageTimeRange(c)
 	if !ok {
@@ -538,6 +649,18 @@ func parseUsageDetailQuery(c *gin.Context) (usage.DetailQuery, bool) {
 		SortBy:                sortBy,
 		SortOrder:             sortOrder,
 		Limit:                 usage.DefaultDetailsLimit,
+	}
+	if values, supplied := c.GetQueryArray("execution_filter"); supplied {
+		if len(values) != 1 || !usage.ValidExecutionFilter(values[0]) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid execution_filter"})
+			return usage.DetailQuery{}, false
+		}
+		query.ExecutionFilter = values[0]
+	}
+	query.SessionID, ok = parseUsageSession(c.Request.Header.Values(usageSessionHeader))
+	if _, inURL := c.GetQueryArray("session_id"); inURL || !ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid usage session filter"})
+		return usage.DetailQuery{}, false
 	}
 	if query.ImageAggregationRole != "" && query.ImageAggregationRole != "all" && query.ImageAggregationRole != "attempt" && query.ImageAggregationRole != "delivery" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid image_aggregation_role"})

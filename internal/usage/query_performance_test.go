@@ -23,7 +23,7 @@ func legacyQueryDetails(s *RequestStatistics, query DetailQuery) DetailPage {
 				continue
 			}
 			for _, detail := range values.Details {
-				if detailMatchesQuery(detail, query) {
+				if detailMatchesQuery(&detail, &query) {
 					matches = append(matches, DetailEntry{API: api, Model: model, RequestDetail: publicRequestDetail(detail)})
 				}
 			}

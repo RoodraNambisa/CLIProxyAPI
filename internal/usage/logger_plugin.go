@@ -93,12 +93,16 @@ type RequestStatistics struct {
 	tokenRowsByDay  map[string]int64
 	tokenRowsByHour map[int]int64
 
-	minuteBuckets         map[int64]*usageAggregateBucket
-	hourBuckets           map[int64]*usageAggregateBucket
-	dayBuckets            map[int64]*usageAggregateBucket
-	detailIndex           []usageDetailRef
-	detailIndexDirty      bool
-	detailIndexSorted     int
+	minuteBuckets     map[int64]*usageAggregateBucket
+	hourBuckets       map[int64]*usageAggregateBucket
+	dayBuckets        map[int64]*usageAggregateBucket
+	detailIndex       []usageDetailRef
+	detailIndexDirty  bool
+	detailIndexSorted int
+	// Sparse companion to detailIndex for the management UI's default
+	// delivery view. No extra storage for ordinary requests.
+	imageAttempts         []usageDetailRef
+	imageAttemptsSorted   int
 	queryGeneration       uint64
 	failureQueries        failureQueryCache
 	detailLocations       map[uint64]usageDetailLocation
@@ -109,6 +113,9 @@ type RequestStatistics struct {
 	stringPool            map[string]string
 	lastPrunedMinute      int64
 	legacyHourBuckets     map[legacyHourKey]*legacyHourStats
+	// The sparse attempt index already excludes deleted attempts from
+	// delivery counts. Keep the other deletion times only until compaction.
+	removedDeliveries []time.Time
 }
 
 type legacyHourKey struct {
@@ -180,41 +187,49 @@ type authModelStats struct {
 type RequestDetail struct {
 	coreusage.CorrelationIDs
 	ImageAggregation coreusage.ImageAggregation `json:"image_aggregation,omitzero"`
+	Execution        coreusage.ExecutionInfo    `json:"execution,omitzero"`
+	AttemptDetails   *coreusage.AttemptHistory  `json:"attempt_details,omitempty"`
 
-	Timestamp               time.Time  `json:"timestamp"`
-	LatencyMs               int64      `json:"latency_ms"`
-	TTFTMs                  int64      `json:"ttft_ms,omitempty"`
-	FirstPacketMs           int64      `json:"first_packet_ms,omitempty"`
-	Source                  string     `json:"source"`
-	ClientIP                string     `json:"client_ip"`
-	RequestMethod           string     `json:"request_method,omitempty"`
-	RequestPath             string     `json:"request_path,omitempty"`
-	AuthIndex               string     `json:"auth_index"`
-	RequestServiceTier      string     `json:"request_service_tier,omitempty"`
-	ServiceTierSource       string     `json:"service_tier_source,omitempty"`
-	EffectiveServiceTier    string     `json:"effective_service_tier,omitempty"`
-	ReasoningEffort         string     `json:"reasoning_effort,omitempty"`
-	WorkMode                string     `json:"work_mode,omitempty"`
-	ResponseModel           string     `json:"response_model,omitempty"`
-	ResponseServiceTier     string     `json:"response_service_tier,omitempty"`
-	Tokens                  TokenStats `json:"tokens"`
-	Failed                  bool       `json:"failed"`
-	Stream                  bool       `json:"stream,omitempty"`
-	Generate                *bool      `json:"generate,omitempty"`
-	Auxiliary               bool       `json:"auxiliary,omitempty"`
-	FailureStage            string     `json:"failure_stage,omitempty"`
-	ErrorCode               string     `json:"error_code,omitempty"`
-	StatusCode              int        `json:"status_code,omitempty"`
-	UpstreamStatusCode      int        `json:"upstream_status_code,omitempty"`
-	ErrorType               string     `json:"error_type,omitempty"`
-	ErrorMessage            string     `json:"error_message,omitempty"`
-	ErrorResponse           string     `json:"error_response,omitempty"`
-	RequestID               string     `json:"request_id,omitempty"`
-	UpstreamRequestID       string     `json:"upstream_request_id,omitempty"`
-	CredentialSelected      bool       `json:"credential_selected"`
-	UpstreamCommitted       bool       `json:"upstream_committed"`
-	AuthRequestSlotConsumed bool       `json:"auth_request_slot_consumed"`
-	internalID              uint64
+	Timestamp            time.Time  `json:"timestamp"`
+	LatencyMs            int64      `json:"latency_ms"`
+	TTFTMs               int64      `json:"ttft_ms,omitempty"`
+	FirstPacketMs        int64      `json:"first_packet_ms,omitempty"`
+	Source               string     `json:"source"`
+	ClientIP             string     `json:"client_ip"`
+	RequestMethod        string     `json:"request_method,omitempty"`
+	RequestPath          string     `json:"request_path,omitempty"`
+	AuthIndex            string     `json:"auth_index"`
+	RequestServiceTier   string     `json:"request_service_tier,omitempty"`
+	ServiceTierSource    string     `json:"service_tier_source,omitempty"`
+	EffectiveServiceTier string     `json:"effective_service_tier,omitempty"`
+	ReasoningEffort      string     `json:"reasoning_effort,omitempty"`
+	WorkMode             string     `json:"work_mode,omitempty"`
+	ResponseModel        string     `json:"response_model,omitempty"`
+	ResponseServiceTier  string     `json:"response_service_tier,omitempty"`
+	Tokens               TokenStats `json:"tokens"`
+
+	// Keep the flags together so retry evidence uses the existing padding.
+	Failed bool `json:"failed"`
+	// The client response mode is independent of the upstream transport.
+	Stream                  bool                `json:"stream,omitempty"`
+	UpstreamTransport       coreusage.Transport `json:"upstream_transport,omitempty"`
+	PreviousEffort          coreusage.Effort    `json:"previous_effort,omitempty"`
+	Auxiliary               bool                `json:"auxiliary,omitempty"`
+	CredentialSelected      bool                `json:"credential_selected"`
+	UpstreamCommitted       bool                `json:"upstream_committed"`
+	AuthRequestSlotConsumed bool                `json:"auth_request_slot_consumed"`
+
+	Generate           *bool  `json:"generate,omitempty"`
+	FailureStage       string `json:"failure_stage,omitempty"`
+	ErrorCode          string `json:"error_code,omitempty"`
+	StatusCode         int    `json:"status_code,omitempty"`
+	UpstreamStatusCode int    `json:"upstream_status_code,omitempty"`
+	ErrorType          string `json:"error_type,omitempty"`
+	ErrorMessage       string `json:"error_message,omitempty"`
+	ErrorResponse      string `json:"error_response,omitempty"`
+	RequestID          string `json:"request_id,omitempty"`
+	UpstreamRequestID  string `json:"upstream_request_id,omitempty"`
+	internalID         uint64
 }
 
 // TokenStats captures the token usage breakdown for a request.
@@ -329,6 +344,8 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 	requestDetail := RequestDetail{
 		CorrelationIDs:          record.CorrelationIDs,
 		ImageAggregation:        record.ImageAggregation,
+		Execution:               record.Execution,
+		AttemptDetails:          record.AttemptDetails,
 		Timestamp:               timestamp,
 		LatencyMs:               normaliseLatency(record.Latency),
 		TTFTMs:                  normaliseLatency(record.TTFT),
@@ -348,6 +365,8 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 		Tokens:                  detail,
 		Failed:                  failed,
 		Stream:                  record.Stream,
+		UpstreamTransport:       record.UpstreamTransport,
+		PreviousEffort:          record.PreviousEffort,
 		Generate:                cloneGenerateFlag(record.Generate),
 		Auxiliary:               record.Auxiliary,
 		FailureStage:            strings.TrimSpace(record.FailureStage),
@@ -431,10 +450,7 @@ func (s *RequestStatistics) recordPreparedLocked(record preparedUsageRecord, now
 	s.indexAuthSeriesLocked(statsKey, modelName, requestDetail.AuthIndex)
 	s.indexAuthDetailLocked(requestDetail.AuthIndex, detailID)
 	s.detailLocations[detailID] = usageDetailLocation{API: statsKey, Model: modelName, Offset: detailOffset}
-	s.insertDetailRefLocked(usageDetailRef{
-		Timestamp: requestDetail.Timestamp,
-		ID:        detailID,
-	})
+	s.insertDetailRefLocked(usageDetailRef{Timestamp: requestDetail.Timestamp, ID: detailID}, requestDetail.ImageAggregation.Role == "attempt")
 	dayKey := requestDetail.Timestamp.Format("2006-01-02")
 	hourKey := requestDetail.Timestamp.Hour()
 	if requestDetail.countsAsRequest() {
@@ -820,8 +836,11 @@ func (s *RequestStatistics) adoptPreparedLocked(prepared *RequestStatistics) {
 	s.detailIndex = prepared.detailIndex
 	s.detailIndexDirty = prepared.detailIndexDirty
 	s.detailIndexSorted = prepared.detailIndexSorted
+	s.imageAttempts = prepared.imageAttempts
+	s.imageAttemptsSorted = prepared.imageAttemptsSorted
 	s.detailLocations = prepared.detailLocations
 	s.detailIndexTombstones = prepared.detailIndexTombstones
+	s.removedDeliveries = prepared.removedDeliveries
 	s.nextDetailID = prepared.nextDetailID
 	s.authSeries = prepared.authSeries
 	s.authDetailIDs = prepared.authDetailIDs
@@ -943,10 +962,13 @@ func (s *RequestStatistics) resetLocked() {
 	s.dayBuckets = make(map[int64]*usageAggregateBucket)
 	s.legacyHourBuckets = make(map[legacyHourKey]*legacyHourStats)
 	s.detailIndex = nil
+	s.imageAttempts = nil
+	s.imageAttemptsSorted = 0
 	s.detailIndexDirty = false
 	s.detailIndexSorted = 0
 	s.detailLocations = make(map[uint64]usageDetailLocation)
 	s.detailIndexTombstones = 0
+	s.removedDeliveries = nil
 	s.nextDetailID = 0
 	s.authSeries = make(map[string]map[usageSeriesKey]struct{})
 	s.authDetailIDs = make(map[string][]uint64)
@@ -1071,6 +1093,12 @@ func (s *RequestStatistics) removeAuthIndexesLocked(indexSet map[string]struct{}
 func (s *RequestStatistics) removeDetailAtLocked(modelStatsValue *modelStats, location usageDetailLocation, detailID uint64) {
 	if modelStatsValue == nil || location.Offset < 0 || location.Offset >= len(modelStatsValue.Details) {
 		return
+	}
+	// A large batch is compacted before releasing the write lock.
+	if s.detailIndexTombstones < usageDetailCompactionThreshold {
+		if row := &modelStatsValue.Details[location.Offset]; row.ImageAggregation.Role != "attempt" {
+			s.removedDeliveries = append(s.removedDeliveries, row.Timestamp)
+		}
 	}
 	lastOffset := len(modelStatsValue.Details) - 1
 	if location.Offset != lastOffset {
@@ -1451,6 +1479,7 @@ func subtractUsageAggregate(totalRequests, successCount, failureCount, totalToke
 }
 
 func (s *RequestStatistics) recordImported(apiName, modelName string, stats *apiStats, detail RequestDetail, now time.Time) {
+	detail.normalizeImportedEvidence()
 	detail.Generate = cloneGenerateFlag(detail.Generate)
 	detail.Tokens.ModalityTokens = detail.Tokens.ModalityTokens.Clone()
 	apiName = s.internStringLocked(apiName)
@@ -1487,10 +1516,7 @@ func (s *RequestStatistics) recordImported(apiName, modelName string, stats *api
 	s.indexAuthSeriesLocked(apiName, modelName, detail.AuthIndex)
 	s.indexAuthDetailLocked(detail.AuthIndex, detailID)
 	s.detailLocations[detailID] = usageDetailLocation{API: apiName, Model: modelName, Offset: detailOffset}
-	s.insertDetailRefLocked(usageDetailRef{
-		Timestamp: detail.Timestamp,
-		ID:        detailID,
-	})
+	s.insertDetailRefLocked(usageDetailRef{Timestamp: detail.Timestamp, ID: detailID}, detail.ImageAggregation.Role == "attempt")
 
 	dayKey := detail.Timestamp.Format("2006-01-02")
 	hourKey := detail.Timestamp.Hour()
@@ -1532,10 +1558,13 @@ func (s *RequestStatistics) rebuildLocked() {
 	s.dayBuckets = make(map[int64]*usageAggregateBucket)
 	s.legacyHourBuckets = make(map[legacyHourKey]*legacyHourStats)
 	s.detailIndex = nil
+	s.imageAttempts = nil
+	s.imageAttemptsSorted = 0
 	s.detailIndexDirty = false
 	s.detailIndexSorted = 0
 	s.detailLocations = make(map[uint64]usageDetailLocation)
 	s.detailIndexTombstones = 0
+	s.removedDeliveries = nil
 	s.nextDetailID = 0
 	s.authSeries = make(map[string]map[usageSeriesKey]struct{})
 	s.authDetailIDs = make(map[string][]uint64)
@@ -1569,6 +1598,7 @@ func (s *RequestStatistics) rebuildLocked() {
 			modelStatsValue.Tokens = TokenStats{}
 			modelStatsValue.LastUsedAt = time.Time{}
 			for idx, detail := range modelStatsValue.Details {
+				detail.normalizeImportedEvidence()
 				detail.Source = s.internStringLocked(detail.Source)
 				detail.ClientIP = s.internStringLocked(detail.ClientIP)
 				detail.RequestMethod = s.internStringLocked(detail.RequestMethod)
