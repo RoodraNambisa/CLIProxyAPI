@@ -12,6 +12,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/client/musecode"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
@@ -115,7 +116,7 @@ func (e *MetaExecutor) openMeta(ctx context.Context, a *auth.Auth, req x.Request
 	headers.Del("Authorization")
 	helps.RecordAPIRequest(ctx, e.cfg, helps.UpstreamRequestLog{URL: target, Method: http.MethodPost, Headers: headers, Body: p.body, Provider: e.Identifier(), AuthID: account.ID, AuthLabel: account.Label})
 	client := p.reporter.TrackHTTPClient(helps.MetaClient(ctx, e.cfg, account))
-	p.response, err = client.Do(wire)
+	p.response, err = requestcapture.TrackHTTP(client, wire, nil).Do(wire)
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		p.reporter.PublishFailure(ctx, err)

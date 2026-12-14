@@ -57,6 +57,12 @@ func (s *Server) setupRoutes() {
 	claudeCodeHandlers := claude.NewClaudeCodeAPIHandler(s.handlers)
 	openaiResponsesHandlers := openai.NewOpenAIResponsesAPIHandler(s.handlers)
 	openaiResponsesHandlers.WebsocketAccess = s.accessManager
+	if s.mgmt != nil {
+		openaiResponsesHandlers.CaptureStore = s.mgmt.CaptureStore()
+		if s.codexLive != nil {
+			s.codexLive.CaptureStore = s.mgmt.CaptureStore()
+		}
+	}
 	openaiImagesHandlers := openai.NewOpenAIImagesAPIHandler(s.handlers)
 	codexSearchHandlers := handlers.NewCodexAlphaSearchAPIHandler(s.handlers)
 
@@ -67,7 +73,7 @@ func (s *Server) setupRoutes() {
 	// OpenAI compatible API routes
 	v1 := s.engine.Group("/v1")
 	v1.Use(AuthMiddleware(s.accessManager, s.handlers.AuthManager))
-	v1.Use(middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes))
+	v1.Use(s.captureMiddleware(), middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes))
 	v1.Use(s.proxyReadinessMiddleware())
 	v1.Use(s.requestBodyAuditMiddleware())
 	{
@@ -107,7 +113,7 @@ func (s *Server) setupRoutes() {
 	// The OpenAI-compatible video surface shares the native xAI handler and
 	// credential bindings, including the same access and admission policies.
 	videos := s.engine.Group("/openai/v1", AuthMiddleware(s.accessManager, s.handlers.AuthManager),
-		middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes),
+		s.captureMiddleware(), middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes),
 		s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware())
 	videos.POST("/videos", openaiHandlers.VideosCreate)
 	videos.GET("/videos/:video_id", openaiHandlers.VideosRetrieve)
@@ -123,7 +129,7 @@ func (s *Server) setupRoutes() {
 	liveV1.POST("/realtime/calls", s.codexLive.HandleCall)
 
 	// Codex CLI search alias uses the same authentication and request policies.
-	codexDirect := s.engine.Group("/backend-api/codex", AuthMiddleware(s.accessManager, s.handlers.AuthManager), middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes), s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware())
+	codexDirect := s.engine.Group("/backend-api/codex", AuthMiddleware(s.accessManager, s.handlers.AuthManager), s.captureMiddleware(), middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes), s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware())
 	codexDirect.POST("/alpha/search", codexSearchHandlers.Search)
 	codexDirect.POST("/responses", openaiResponsesHandlers.Responses)
 	codexDirect.GET("/responses", openaiResponsesHandlers.ResponsesWebsocket)
@@ -132,7 +138,7 @@ func (s *Server) setupRoutes() {
 	// Muse Code uses the same client key, admission and body policies as /v1.
 	muse := &handlers.MuseCodeHandler{BaseAPIHandler: s.handlers}
 	museRoutes := s.engine.Group("/muse-code", AuthMiddleware(s.accessManager, s.handlers.AuthManager),
-		middleware.RequestBodyDecodingMiddleware(musecode.MaxBodySize), s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware())
+		s.captureMiddleware(), middleware.RequestBodyDecodingMiddleware(musecode.MaxBodySize), s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware())
 	museRoutes.GET("/models", muse.Catalog)
 	museRoutes.GET("/config", muse.Relay)
 	museRoutes.POST("/search", muse.Relay)
@@ -141,7 +147,7 @@ func (s *Server) setupRoutes() {
 	// Gemini compatible API routes
 	v1beta := s.engine.Group("/v1beta")
 	v1beta.Use(AuthMiddleware(s.accessManager, s.handlers.AuthManager))
-	v1beta.Use(middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes))
+	v1beta.Use(s.captureMiddleware(), middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes))
 	v1beta.Use(s.proxyReadinessMiddleware())
 	v1beta.Use(s.requestBodyAuditMiddleware())
 	{

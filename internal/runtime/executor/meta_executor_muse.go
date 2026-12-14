@@ -7,6 +7,7 @@ import (
 	"net/url"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/client/musecode"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	auth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
@@ -45,7 +46,7 @@ func (e *MetaExecutor) executeMuseCode(ctx context.Context, a *auth.Auth, req co
 		URL: target.String(), Method: method, Headers: musecode.RequestHeaders(wire.Header), Body: req.Payload,
 		Provider: e.Identifier(), AuthID: account.ID, AuthLabel: account.Label,
 	})
-	resp, err := helps.MetaClient(ctx, e.cfg, account).Do(wire)
+	resp, err := requestcapture.TrackHTTP(helps.MetaClient(ctx, e.cfg, account), wire, nil).Do(wire)
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return core.Response{}, err

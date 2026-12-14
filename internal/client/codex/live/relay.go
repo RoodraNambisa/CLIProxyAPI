@@ -17,7 +17,7 @@ import (
 // between fragments without blocking a reader behind the opposite data stream.
 // Cancellation closes the transport directly instead of waiting for a peer's
 // close handshake; no post-connect network deadline is installed.
-func relayWebsockets(ctx context.Context, downstream, upstream *websocket.Conn, keepalive time.Duration) error {
+func relayWebsockets(ctx context.Context, downstream, upstream *websocket.Conn, keepalive time.Duration, captures ...*realtimeCapture) error {
 	if downstream == nil || upstream == nil {
 		return errors.New("realtime relay requires both connections")
 	}
@@ -49,9 +49,13 @@ func relayWebsockets(ctx context.Context, downstream, upstream *websocket.Conn, 
 	if keepalive > 0 {
 		activity = make(chan struct{}, 1)
 	}
+	var capture *realtimeCapture
+	if len(captures) > 0 {
+		capture = captures[0]
+	}
 	var workers sync.WaitGroup
-	workers.Go(func() { cancel(copyWebsocket(upstream, downstream, nil, cancel)) })
-	workers.Go(func() { cancel(copyWebsocket(downstream, upstream, activity, cancel)) })
+	workers.Go(func() { cancel(copyWebsocket(upstream, downstream, nil, cancel, capture, true)) })
+	workers.Go(func() { cancel(copyWebsocket(downstream, upstream, activity, cancel, capture, false)) })
 	if keepalive > 0 {
 		workers.Go(func() {
 			timer := time.NewTimer(keepalive)
@@ -79,30 +83,48 @@ func relayWebsockets(ctx context.Context, downstream, upstream *websocket.Conn, 
 		})
 	}
 	workers.Wait()
+	capture.close(context.Cause(ctx))
 	return context.Cause(ctx)
 }
 
-func copyWebsocket(destination, source *websocket.Conn, activity chan<- struct{}, cancel context.CancelCauseFunc) error {
+func copyWebsocket(destination, source *websocket.Conn, activity chan<- struct{}, cancel context.CancelCauseFunc, capture *realtimeCapture, toUpstream bool) error {
 	for {
 		kind, reader, errRead := source.NextReader()
 		if errRead != nil {
 			return errRead
 		}
+		seg := capture.acquire()
 		writer, errWriter := destination.NextWriter(kind)
 		if errWriter != nil {
+			if seg != nil {
+				if !toUpstream {
+					seg.record.ClientShortWrite()
+				}
+				capture.release(seg, 0, errWriter)
+			}
 			return errWriter
 		}
 		var output io.Writer = writer
 		if activity != nil {
 			output = websocketActivityWriter{Writer: writer, activity: activity}
 		}
+		var frame *realtimeFrame
+		if seg != nil {
+			frame = seg.observe(reader, kind, toUpstream)
+			reader = frame
+		}
 		_, errCopy := io.Copy(output, reader)
 		if errCopy != nil {
 			cancel(errCopy)
 		}
 		errClose := writer.Close()
-		if errCopy != nil || errClose != nil {
-			return errors.Join(errCopy, errClose)
+		err := errors.Join(errCopy, errClose)
+		if frame != nil {
+			frame.complete(seg, toUpstream, errCopy, errClose)
+			capture.release(seg, frame.size, err)
+		}
+		if err != nil {
+			return err
 		}
 	}
 }

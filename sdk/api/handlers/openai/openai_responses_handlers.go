@@ -21,6 +21,7 @@ import (
 	. "github.com/router-for-me/CLIProxyAPI/v6/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -71,6 +72,7 @@ func writeResponsesSSEChunk(w io.Writer, chunk []byte) {
 }
 
 type responsesSSEFramer struct {
+	capture              *requestcapture.Record
 	pending              []byte
 	outputItems          map[int][]byte
 	outputOrder          []int
@@ -544,6 +546,7 @@ func responsesSSENeedsLineBreak(pending, chunk []byte) bool {
 // OpenAIResponsesAPIHandler contains the handlers for OpenAIResponses API endpoints.
 // It holds a pool of clients to interact with the backend service.
 type OpenAIResponsesAPIHandler struct {
+	CaptureStore    *requestcapture.Store
 	WebsocketAccess *access.Manager
 	*handlers.BaseAPIHandler
 }
@@ -650,6 +653,14 @@ func (h *OpenAIResponsesAPIHandler) Compact(c *gin.Context) {
 		cliCancel(errMsg.Error)
 		return
 	}
+	if observed := requestcapture.From(cliCtx); observed != nil {
+		switch gjson.GetBytes(resp, "status").Str {
+		case "incomplete":
+			observed.Terminal("incomplete")
+		case "failed":
+			observed.Terminal("failed")
+		}
+	}
 	handlers.WriteUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
 	_, _ = c.Writer.Write(resp)
 	cliCancel()
@@ -688,6 +699,14 @@ func (h *OpenAIResponsesAPIHandler) handleNonStreamingResponse(c *gin.Context, r
 		h.WriteErrorResponse(c, errMsg)
 		cliCancel(errMsg.Error)
 		return
+	}
+	if observed := requestcapture.From(cliCtx); observed != nil {
+		switch gjson.GetBytes(resp, "status").Str {
+		case "incomplete":
+			observed.Terminal("incomplete")
+		case "failed":
+			observed.Terminal("failed")
+		}
 	}
 	handlers.WriteUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
 	_, _ = c.Writer.Write(resp)
@@ -733,7 +752,7 @@ func (h *OpenAIResponsesAPIHandler) handleStreamingResponse(c *gin.Context, rawJ
 		c.Header("Access-Control-Allow-Origin", "*")
 	}
 	trustUpstreamSSE := handlers.StreamingTrustUpstreamSSE(h.Cfg)
-	framer := &responsesSSEFramer{passthrough: trustUpstreamSSE, codexClient: isCodexResponsesClientRequest(c)}
+	framer := &responsesSSEFramer{capture: requestcapture.From(cliCtx), passthrough: trustUpstreamSSE, codexClient: isCodexResponsesClientRequest(c)}
 	if (h.Cfg != nil && len(h.Cfg.ErrorResponseRewrites) > 0) || handlers.ChatGPTWebImageErrorSanitizationEnabled(c) {
 		framer.rewriteTerminalError = func(frame []byte) ([]byte, *interfaces.ErrorMessage, bool) {
 			return h.rewriteResponsesSSETerminalErrorFrameForContext(c, frame)

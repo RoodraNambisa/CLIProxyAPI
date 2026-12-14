@@ -192,3 +192,26 @@ func TestConfiguredLogOnlyBodyReleasePropagatesExistingController(t *testing.T) 
 		}
 	}
 }
+
+func TestBodyReleaseBelowThresholdClearsOnlyWebsocketBinding(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	writer := &requestBodyReleaseBindingWriter{ResponseWriter: c.Writer}
+	c.Writer = writer
+	h := &BaseAPIHandler{Cfg: &config.SDKConfig{RequestBodyRelease: config.RequestBodyReleaseConfig{
+		Enable: true, MinBodyBytes: 8,
+	}}}
+	ctx := context.WithValue(t.Context(), "gin", c)
+	_, first := h.attachRequestBodyRelease(ctx, []byte(`{"model":"a"}`), nil, false)
+	if first == nil || writer.controller != first {
+		t.Fatal("missing initial controller")
+	}
+	_, small := h.attachRequestBodyRelease(ctx, []byte("{}"), nil, false)
+	if small != nil || requestBodyReleaseControllerFromContext(ctx) != first || writer.controller != first {
+		t.Fatal("a smaller HTTP projection lost the request's binding")
+	}
+	_, small = h.attachRequestBodyRelease(coreexecutor.WithDownstreamWebsocket(ctx), []byte("{}"), nil, false)
+	first.Release()
+	if small != nil || requestBodyReleaseControllerFromContext(ctx) != nil || writer.controller != nil {
+		t.Fatal("below-threshold WebSocket turn inherited the previous release binding")
+	}
+}

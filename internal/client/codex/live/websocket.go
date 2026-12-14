@@ -12,7 +12,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
 )
@@ -73,7 +75,12 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 		r.fail(c, errActive, nil, http.StatusServiceUnavailable, "Realtime setup is unavailable", "server_error", "realtime_setup_unavailable", nil, nil)
 		return
 	}
-	upstream, response, errDial := lease.DialWebsocket(h.directRealtimeURL(lease.Model()), headers, websocket.Subprotocols(c.Request))
+	routedModel := directRealtimeModel(lease.Model())
+	r.capture.setup(h.CaptureStore, requestcapture.SocketSeed(logging.GetGinRequestID(c), c.FullPath(), c.GetString("apiKey")), model, selected.Index, selected.Provider, routedModel, c.Request.Header, headers)
+	if r.capture.current != nil {
+		defer r.capture.setupFailed(c.Writer)
+	}
+	upstream, response, errDial := lease.DialWebsocket(h.directRealtimeURL(routedModel), headers, websocket.Subprotocols(c.Request))
 	if errDial != nil {
 		status := realtimeErrorStatus(errDial, http.StatusBadGateway)
 		var body []byte
@@ -92,6 +99,7 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 				}
 			}
 		}
+		r.capture.handshake(response, body, errDial)
 		closeRealtimeResponse(response)
 		message, kind, code := "Codex Realtime WebSocket upstream unavailable", "api_error", "realtime_upstream_unavailable"
 		if status == http.StatusNotFound || status == http.StatusNotImplemented {
@@ -100,6 +108,7 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 		r.fail(c, errDial, lease, status, message, kind, code, body, responseHeaders)
 		return
 	}
+	r.capture.handshake(response, nil, nil)
 	closeRealtimeResponse(response)
 	defer closeRealtimeSocket(upstream)
 	stopUpstream := context.AfterFunc(lease.Context(), func() { closeRealtimeSocket(upstream) })
@@ -118,7 +127,11 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 			r.fail(c, errUpdate, nil, http.StatusInternalServerError, "Failed to prepare realtime session", "server_error", "realtime_session_failed", nil, nil)
 			return
 		}
-		if errWrite := upstream.WriteMessage(websocket.TextMessage, update); errWrite != nil {
+		errWrite := upstream.WriteMessage(websocket.TextMessage, update)
+		if seg := r.capture.current; seg != nil {
+			seg.initialUpdate(update, errWrite)
+		}
+		if errWrite != nil {
 			r.fail(c, errWrite, lease, http.StatusBadGateway, "Failed to initialize realtime session", "api_error", "realtime_upstream_unavailable", nil, nil)
 			return
 		}
@@ -137,13 +150,18 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 	if errUpgrade != nil {
 		return
 	}
-	_ = relayWebsockets(lease.Context(), downstream, upstream, r.keepalive)
+	r.capture.upgraded(upgradeHeaders)
+	_ = relayWebsockets(lease.Context(), downstream, upstream, r.keepalive, &r.capture)
+}
+
+func directRealtimeModel(model string) string {
+	if model == registry.CodexLiveModelID {
+		return registry.CodexRealtimeModelID
+	}
+	return model
 }
 
 func (h *Handler) directRealtimeURL(model string) string {
-	if model == registry.CodexLiveModelID {
-		model = registry.CodexRealtimeModelID
-	}
 	query := url.Values{"model": {model}}
 	return strings.TrimRight(h.websocketBaseURL, "/") + "/realtime?" + query.Encode()
 }

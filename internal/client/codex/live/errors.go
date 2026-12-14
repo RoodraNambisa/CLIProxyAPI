@@ -23,6 +23,11 @@ func (e *realtimePublicError) StatusCode() int { return e.status }
 func (e *realtimePublicError) Unwrap() error   { return e.cause }
 
 func (r *liveRequest) fail(c *gin.Context, cause error, lease *auth.CodexLiveLease, status int, message, kind, code string, body []byte, headers http.Header) {
+	if seg := r.capture.current; seg != nil {
+		original := c.Writer
+		c.Writer = &realtimeSetupWriter{ResponseWriter: original, segment: seg}
+		defer func() { c.Writer = original }()
+	}
 	if errActive := r.active(); errActive != nil {
 		cause = errActive
 	}

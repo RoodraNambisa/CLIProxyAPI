@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -13,15 +14,21 @@ func executeProviderRequest(ctx context.Context, provider ProviderExecutor, auth
 	if err := executor.ImageRequestBudgetFromOptions(opts).Select(auth.Provider); err != nil {
 		return executor.Response{}, err
 	}
+	ctx, captureAttempt := requestcapture.WithAttempt(ctx, auth.Index, auth.Provider, req.Model)
 	summarize, err := prepareResponsesCompaction(ctx, &req, &opts)
 	if err != nil {
+		captureAttempt.End(err)
 		return executor.Response{}, err
 	}
 	if summarize {
-		return runResponsesSummary(ctx, provider, auth, req, opts)
+		response, errSummary := runResponsesSummary(ctx, provider, auth, req, opts)
+		captureAttempt.End(errSummary)
+		return response, errSummary
 	}
 	response, err := provider.Execute(ctx, auth, req, opts)
-	return response, executor.ImageRequestContextError(ctx, err)
+	err = executor.ImageRequestContextError(ctx, err)
+	captureAttempt.End(err)
+	return response, err
 }
 
 func executeProviderStream(ctx context.Context, provider ProviderExecutor, auth *Auth, req executor.Request, opts executor.Options) (*executor.StreamResult, error) {

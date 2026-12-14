@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
@@ -29,6 +30,7 @@ type handlerRuntime struct {
 // Handler owns native realtime admission and process lifetime independently
 // from the Responses executor's connection and conversation caches.
 type Handler struct {
+	CaptureStore     *requestcapture.Store
 	manager          *auth.Manager
 	gate             admissionGate
 	runtime          atomic.Pointer[handlerRuntime]
@@ -96,6 +98,7 @@ func (h *Handler) Close() {
 
 type liveRequest struct {
 	*handlerRuntime
+	capture   realtimeCapture
 	ctx       context.Context
 	admission *liveAdmission
 	stopSetup func() bool

@@ -10,6 +10,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 )
 
 func (h *Handler) HandleRealtimeWebsocket(c *gin.Context) {
@@ -60,7 +62,8 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 		return
 	}
 	defer h.calls.release(call)
-	if !h.manager.ClientAPIKeyAllowsCredential(r.ctx, call.lease.CloneAuth()) {
+	selected := call.lease.CloneAuth()
+	if !h.manager.ClientAPIKeyAllowsCredential(r.ctx, selected) {
 		r.fail(c, nil, nil, http.StatusServiceUnavailable, "Realtime call credential does not match this API key's priority restrictions", "server_error", "auth_not_available", nil, nil)
 		return
 	}
@@ -70,7 +73,12 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 	if errLease := context.Cause(call.lease.Context()); errLease != nil {
 		cancelRelay(errLease)
 	}
-	upstream, response, errDial := call.lease.DialSessionWebsocket(relayCtx, h.sidebandURL(c, id), realtimeCallHeaders(c.Request.Header, call.lease), websocket.Subprotocols(c.Request))
+	requestHeaders := realtimeCallHeaders(c.Request.Header, call.lease)
+	r.capture.setup(h.CaptureStore, requestcapture.SocketSeed(logging.GetGinRequestID(c), c.FullPath(), c.GetString("apiKey")), call.lease.Model(), selected.Index, selected.Provider, call.lease.Model(), c.Request.Header, requestHeaders)
+	if r.capture.current != nil {
+		defer r.capture.setupFailed(c.Writer)
+	}
+	upstream, response, errDial := call.lease.DialSessionWebsocket(relayCtx, h.sidebandURL(c, id), requestHeaders, websocket.Subprotocols(c.Request))
 	if errDial != nil {
 		status := realtimeErrorStatus(errDial, http.StatusBadGateway)
 		var body []byte
@@ -89,10 +97,12 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 				}
 			}
 		}
+		r.capture.handshake(response, body, errDial)
 		closeRealtimeResponse(response)
 		r.fail(c, errDial, call.lease, status, "Realtime sideband upstream is unavailable", "api_error", "realtime_sideband_unavailable", body, headers)
 		return
 	}
+	r.capture.handshake(response, nil, nil)
 	closeRealtimeResponse(response)
 	defer closeRealtimeSocket(upstream)
 	if errCommit := r.commitWith(func() error { return context.Cause(call.lease.Context()) }); errCommit != nil {
@@ -108,7 +118,8 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 	if errUpgrade != nil {
 		return
 	}
-	_ = relayWebsockets(relayCtx, downstream, upstream, r.keepalive)
+	r.capture.upgraded(headers)
+	_ = relayWebsockets(relayCtx, downstream, upstream, r.keepalive, &r.capture)
 }
 
 func (h *Handler) sidebandURL(c *gin.Context, id string) string {

@@ -14,6 +14,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot/jsondoc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
@@ -226,9 +227,9 @@ func (e *CopilotExecutor) doHTTPRequest(ctx context.Context, auth *cliproxyauth.
 	client := *helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	if reporter != nil {
-		return reporter.TrackHTTPClient(&client).Do(req)
+		return requestcapture.TrackHTTP(reporter.TrackHTTPClient(&client), req, nil).Do(req)
 	}
-	return client.Do(req)
+	return requestcapture.TrackHTTP(&client, req, nil).Do(req)
 }
 
 type copilotPreparedRequest struct {

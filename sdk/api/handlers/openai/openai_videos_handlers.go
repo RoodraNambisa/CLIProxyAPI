@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -133,6 +135,7 @@ func readVideosCreateRequest(c *gin.Context) ([]byte, error) {
 		return videosCreateRequestFromForm(c)
 	default:
 		rawJSON, err := c.GetRawData()
+		requestcapture.ObserveInput(c.Writer, rawJSON)
 		if err != nil {
 			return nil, err
 		}
@@ -145,6 +148,7 @@ func readVideosCreateRequest(c *gin.Context) ([]byte, error) {
 
 func readXAIVideosNativeRequest(c *gin.Context) ([]byte, error) {
 	rawJSON, err := c.GetRawData()
+	requestcapture.ObserveInput(c.Writer, rawJSON)
 	if err != nil {
 		return nil, err
 	}
@@ -162,6 +166,7 @@ func videosCreateRequestFromForm(c *gin.Context) ([]byte, error) {
 	} else if err := c.Request.ParseForm(); err != nil {
 		return nil, err
 	}
+	observeVideosCreateForm(c)
 	rawJSON := []byte(`{}`)
 	for _, field := range []string{"model", "prompt", "seconds", "size", "aspect_ratio", "resolution"} {
 		if value := strings.TrimSpace(c.PostForm(field)); value != "" {
@@ -182,6 +187,33 @@ func videosCreateRequestFromForm(c *gin.Context) ([]byte, error) {
 		}
 	}
 	return rawJSON, nil
+}
+
+func videosCreateModel(value string) string {
+	if model := strings.TrimSpace(value); model != "" {
+		return model
+	}
+	return defaultXAIVideosModel
+}
+
+func observeVideosCreateForm(c *gin.Context) {
+	if _, ok := c.Writer.(interface{ CaptureInput([]byte) }); !ok {
+		return
+	}
+	req := c.Request
+	rawModel := req.PostForm.Get("model")
+	if model := videosCreateModel(rawModel); req.MultipartForm == nil || model != rawModel {
+		// CaptureInput looks for parsed fields in MultipartForm. Supply the
+		// URL-encoded or normalized model only for this synchronous observation.
+		c.Request = req.WithContext(req.Context())
+		c.Request.MultipartForm = &multipart.Form{Value: url.Values{"model": {model}}}
+		defer func() { c.Request.MultipartForm = req.MultipartForm }()
+	}
+	requestcapture.ObserveInput(c.Writer, nil)
+	if r := requestcapture.From(c.Request.Context()); r != nil {
+		// The original form bytes are unavailable after parsing.
+		r.ClientRequestGap(0, "not_observed")
+	}
 }
 
 func firstPostForm(c *gin.Context, keys ...string) string {
@@ -574,10 +606,7 @@ func (h *OpenAIAPIHandler) VideosCreate(c *gin.Context) {
 		return
 	}
 
-	videoModel := strings.TrimSpace(gjson.GetBytes(rawJSON, "model").String())
-	if videoModel == "" {
-		videoModel = defaultXAIVideosModel
-	}
+	videoModel := videosCreateModel(gjson.GetBytes(rawJSON, "model").String())
 	if rejectUnsupportedVideosModel(c, videoModel) {
 		return
 	}

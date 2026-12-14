@@ -15,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 )
 
@@ -95,6 +96,9 @@ func RequestBodyAuditMiddleware(provider RequestBodyAuditConfigProvider) gin.Han
 		requestBodyAuditCounters.scannedBytes.Add(uint64(len(body)))
 		requestBodyAuditCounters.matchNanos.Add(uint64(time.Since(startedAt)))
 		if matched {
+			if !tooLarge {
+				requestcapture.ObserveInput(c.Writer, body)
+			}
 			requestBodyAuditCounters.matchedBodies.Add(1)
 			writeRequestBodyAuditError(c, cfg.Error)
 			return
