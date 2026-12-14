@@ -268,6 +268,7 @@ func (s *RequestStatistics) TokensForQuery(query TokenQuery) TokenResult {
 	}
 	timeRange = clampUsageRangeToBounds(timeRange, s.oldestAt, s.newestAt)
 	step := usageBucketDuration(query.Bucket)
+	lifetime := s.coversHistoryLocked(timeRange)
 	timeRange, result.Truncated = limitUsageRangeBuckets(timeRange, step, MaxUsageAnalyticsBuckets)
 	result.From = usageTimePointer(timeRange.From)
 	result.To = usageTimePointer(timeRange.To)
@@ -276,7 +277,11 @@ func (s *RequestStatistics) TokensForQuery(query TokenQuery) TokenResult {
 		return result
 	}
 
-	overall := s.aggregateRangeLocked(timeRange)
+	totalsRange := timeRange
+	if lifetime {
+		totalsRange = TimeRange{}
+	}
+	overall := s.aggregateRangeLocked(totalsRange)
 	result.Tokens = overall.Total.Tokens
 	result.TotalTokens = result.Tokens.TotalTokens
 	for bucketStart := truncateAggregateTime(timeRange.From, step); bucketStart.Before(timeRange.To); bucketStart = bucketStart.Add(step) {
@@ -304,6 +309,16 @@ func (s *RequestStatistics) filteredAggregateLocked(timeRange TimeRange, authSet
 		return aggregate
 	}
 	result := newUsageAggregateBucket()
+	// Older usage does not carry source identifiers. An auth-only filter can
+	// still use the complete auth projection without needing a source.
+	if len(sourceSet) == 0 {
+		for id := range authSet {
+			if v := aggregate.Auths[id]; v != nil {
+				result.Total.merge(*v)
+				result.Auths[id] = v
+			}
+		}
+	}
 	for authIndex, sources := range aggregate.AuthSources {
 		if len(authSet) > 0 {
 			if _, ok := authSet[authIndex]; !ok {
@@ -319,8 +334,10 @@ func (s *RequestStatistics) filteredAggregateLocked(timeRange TimeRange, authSet
 					continue
 				}
 			}
-			result.Total.merge(*stats)
-			ensureAggregate(result.Auths, authIndex).merge(*stats)
+			if len(sourceSet) > 0 {
+				result.Total.merge(*stats)
+				ensureAggregate(result.Auths, authIndex).merge(*stats)
+			}
 			ensureAggregate(result.Sources, source).merge(*stats)
 			ensureNestedAggregate(result.AuthSources, authIndex, source).merge(*stats)
 		}

@@ -98,7 +98,7 @@ func TestVersion2SnapshotUsesRecordStreamAndRequiresFooter(t *testing.T) {
 	}
 }
 
-func TestVersion2RestoreFiltersExpiredRecordsBeforeInsertion(t *testing.T) {
+func TestRestoreAggregatesExpiredRecordsBeforeInsertion(t *testing.T) {
 	path := filepath.Join(t.TempDir(), StatisticsFileName)
 	source := NewRequestStatistics()
 	now := time.Now().UTC()
@@ -115,7 +115,7 @@ func TestVersion2RestoreFiltersExpiredRecordsBeforeInsertion(t *testing.T) {
 	if result.Added != 1 || result.Skipped != 1 {
 		t.Fatalf("restore result = %+v", result)
 	}
-	if meta := preparation.Statistics.Meta(); meta.TotalRequests != 1 || meta.TotalTokens != 2 {
+	if meta := preparation.Statistics.Meta(); meta.TotalRequests != 2 || meta.TotalTokens != 3 || preparation.Statistics.DetailCount() != 1 {
 		t.Fatalf("retained meta = %+v", meta)
 	}
 }
@@ -328,7 +328,7 @@ func TestUsageRetentionPrunesTimeAndExactSnapshotSize(t *testing.T) {
 	if removed := stats.PruneBefore(now.Add(-24 * time.Hour)); removed != 1 {
 		t.Fatalf("PruneBefore() = %d, want 1", removed)
 	}
-	if meta := stats.Meta(); meta.TotalRequests != 1 || meta.TotalTokens != 2 {
+	if meta := stats.Meta(); meta.TotalRequests != 2 || meta.TotalTokens != 3 || stats.DetailCount() != 1 {
 		t.Fatalf("retained meta = %+v", meta)
 	}
 

@@ -1,7 +1,6 @@
 package usage
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,7 +17,8 @@ import (
 )
 
 const (
-	StatisticsFileVersion    = 2
+	StatisticsFileVersion    = 3
+	previousStreamVersion    = 2
 	legacyStatisticsVersion  = 1
 	StatisticsFileName       = "usage-statistics.snapshot"
 	legacyStatisticsFileName = "usage-statistics.json"
@@ -38,17 +38,23 @@ type StatisticsFilePayload struct {
 const statisticsStreamBatchSize = 512
 
 type statisticsStreamEnvelope struct {
-	Kind          string         `json:"kind"`
-	Version       int            `json:"version,omitempty"`
-	ExportedAt    time.Time      `json:"exported_at,omitempty"`
-	TotalRequests int64          `json:"total_requests,omitempty"`
-	SuccessCount  int64          `json:"success_count,omitempty"`
-	FailureCount  int64          `json:"failure_count,omitempty"`
-	TotalTokens   int64          `json:"total_tokens,omitempty"`
-	API           string         `json:"api,omitempty"`
-	Model         string         `json:"model,omitempty"`
-	Detail        *RequestDetail `json:"detail,omitempty"`
-	Records       int64          `json:"records,omitempty"`
+	PendingSource   string         `json:"pending_source,omitempty"`
+	PendingMore     bool           `json:"pending_more,omitempty"`
+	ConsumedPending string         `json:"consumed_pending,omitempty"`
+	Kind            string         `json:"kind"`
+	Version         int            `json:"version,omitempty"`
+	ExportedAt      time.Time      `json:"exported_at,omitempty"`
+	TotalRequests   int64          `json:"total_requests,omitempty"`
+	SuccessCount    int64          `json:"success_count,omitempty"`
+	FailureCount    int64          `json:"failure_count,omitempty"`
+	TotalTokens     int64          `json:"total_tokens,omitempty"`
+	API             string         `json:"api,omitempty"`
+	Model           string         `json:"model,omitempty"`
+	Detail          *RequestDetail `json:"detail,omitempty"`
+	Records         int64          `json:"records,omitempty"`
+	Rollup          *archiveRow    `json:"rollup,omitempty"`
+	Rollups         int64          `json:"rollups,omitempty"`
+	Overflow        bool           `json:"archive_overflow,omitempty"`
 }
 
 type persistedUsageRecord struct {
@@ -69,6 +75,8 @@ type PreparedStatisticsRestore struct {
 // PersistencePolicy controls destructive retention applied immediately before
 // an automatic snapshot write.
 type PersistencePolicy struct {
+	MemoryMaxDetails    int
+	MemoryRetentionDays int
 	DetailRetentionDays int
 	MaxBytes            int64
 }
@@ -172,7 +180,7 @@ func InspectStatisticsStorage(path string) (StatisticsStorageSnapshot, error) {
 
 // SaveSnapshotFile writes a complete statistics snapshot to disk atomically.
 func SaveSnapshotFile(path string, snapshot StatisticsSnapshot) error {
-	if snapshotDetailCount(snapshot) == 0 && (snapshot.TotalRequests != 0 || snapshot.SuccessCount != 0 || snapshot.FailureCount != 0 || snapshot.TotalTokens != 0) {
+	if snapshot.Archive == nil && snapshotDetailCount(snapshot) == 0 && (snapshot.TotalRequests != 0 || snapshot.SuccessCount != 0 || snapshot.FailureCount != 0 || snapshot.TotalTokens != 0) {
 		header, errHeader := marshalStatisticsStreamLine(statisticsStreamEnvelope{
 			Kind:          "header",
 			Version:       StatisticsFileVersion,
@@ -205,7 +213,7 @@ func LoadSnapshotFile(path string) (StatisticsSnapshot, error) {
 }
 
 // LoadSnapshotFileContext loads one snapshot for compatibility callers and
-// observes cancellation between reads. Automatic version 2 restore uses the
+// observes cancellation between reads. Automatic streaming restore uses the
 // record-level path below instead of constructing this exported snapshot.
 func LoadSnapshotFileContext(ctx context.Context, path string) (StatisticsSnapshot, error) {
 	if ctx == nil {
@@ -226,16 +234,17 @@ func LoadSnapshotFileContext(ctx context.Context, path string) (StatisticsSnapsh
 		return StatisticsSnapshot{}, fmt.Errorf("usage: decode snapshot: %w", errFirst)
 	}
 	var probe struct {
-		Kind    string `json:"kind"`
-		Version int    `json:"version"`
+		ConsumedPending string `json:"consumed_pending"`
+		Kind            string `json:"kind"`
+		Version         int    `json:"version"`
 	}
 	if errProbe := json.Unmarshal(first, &probe); errProbe != nil {
 		return StatisticsSnapshot{}, fmt.Errorf("usage: decode snapshot header: %w", errProbe)
 	}
-	if probe.Kind == "header" && probe.Version != StatisticsFileVersion {
+	if probe.Kind == "header" && probe.Version != StatisticsFileVersion && probe.Version != previousStreamVersion {
 		return StatisticsSnapshot{}, fmt.Errorf("usage: unsupported snapshot version %d", probe.Version)
 	}
-	if probe.Version != StatisticsFileVersion || probe.Kind != "header" {
+	if probe.Kind != "header" {
 		decoded := statisticsFileDecode{}
 		if errDecode := json.Unmarshal(first, &decoded); errDecode != nil {
 			return StatisticsSnapshot{}, fmt.Errorf("usage: decode legacy snapshot: %w", errDecode)
@@ -295,6 +304,7 @@ func snapshotDetailCount(snapshot StatisticsSnapshot) int {
 }
 
 type statisticsFileDecode struct {
+	Archive        *UsageArchiveSnapshot  `json:"archive,omitempty"`
 	Version        int                    `json:"version"`
 	Usage          *StatisticsSnapshot    `json:"usage"`
 	TotalRequests  int64                  `json:"total_requests"`
@@ -315,6 +325,7 @@ func (decoded statisticsFileDecode) legacySnapshot() StatisticsSnapshot {
 		FailureCount:   decoded.FailureCount,
 		TotalTokens:    decoded.TotalTokens,
 		APIs:           decoded.APIs,
+		Archive:        decoded.Archive,
 		RequestsByDay:  decoded.RequestsByDay,
 		RequestsByHour: decoded.RequestsByHour,
 		TokensByDay:    decoded.TokensByDay,
@@ -340,7 +351,11 @@ func loadStatisticsFileInto(ctx context.Context, path string, stats *RequestStat
 		return 0, result, errOpen
 	}
 	defer func() { _ = file.Close() }()
+	return decodeStatisticsFile(ctx, file, stats, cutoff, markPersisted, nil)
+}
 
+func decodeStatisticsFile(ctx context.Context, file *os.File, stats *RequestStatistics, cutoff time.Time, markPersisted bool, index *pendingIndex) (int, MergeResult, error) {
+	var result MergeResult
 	decoder := json.NewDecoder(&contextReader{ctx: ctx, reader: file})
 	var first json.RawMessage
 	if errDecode := decoder.Decode(&first); errDecode != nil {
@@ -350,18 +365,41 @@ func loadStatisticsFileInto(ctx context.Context, path string, stats *RequestStat
 		return 0, result, fmt.Errorf("usage: decode snapshot: %w", errDecode)
 	}
 	var probe struct {
-		Kind    string `json:"kind"`
-		Version int    `json:"version"`
+		ConsumedPending string `json:"consumed_pending"`
+		Kind            string `json:"kind"`
+		Version         int    `json:"version"`
 	}
 	if errProbe := json.Unmarshal(first, &probe); errProbe != nil {
 		return 0, result, fmt.Errorf("usage: decode snapshot header: %w", errProbe)
 	}
-	if probe.Kind == "header" && probe.Version != StatisticsFileVersion {
+	if probe.Kind == "header" && probe.Version != StatisticsFileVersion && probe.Version != previousStreamVersion {
 		return probe.Version, result, fmt.Errorf("usage: unsupported snapshot version %d", probe.Version)
 	}
-	if probe.Version == StatisticsFileVersion && probe.Kind == "header" {
-		streamResult, errStream := decodeStatisticsStream(ctx, decoder, stats, cutoff, markPersisted)
-		return StatisticsFileVersion, streamResult, errStream
+	if probe.Kind == "header" {
+		if markPersisted && len(probe.ConsumedPending) == 64 {
+			stats.consumedPending = probe.ConsumedPending
+		}
+		var header statisticsStreamEnvelope
+		if err := json.Unmarshal(first, &header); err != nil {
+			return probe.Version, result, err
+		}
+		if header.PendingSource != "" || header.PendingMore {
+			if markPersisted || !strings.HasSuffix(file.Name(), pendingStatisticsSuffix) {
+				return probe.Version, result, fmt.Errorf("usage: unexpected pending stream header")
+			}
+			result, err := decodePendingStreams(ctx, decoder, stats, cutoff, header, index)
+			return probe.Version, result, err
+		}
+		streamResult, errStream := decodeStatisticsStream(ctx, decoder, stats, cutoff, markPersisted, probe.Version)
+		if errStream == nil && streamResult.Added == 0 && streamResult.Skipped == 0 && (header.TotalRequests > 0 || header.TotalTokens > 0) {
+			legacy := StatisticsSnapshot{TotalRequests: header.TotalRequests, SuccessCount: header.SuccessCount, FailureCount: header.FailureCount, TotalTokens: header.TotalTokens}
+			legacy.restoreLegacyTotals()
+			stats.mergeArchiveLocked(legacy.Archive, time.Now().UTC())
+			if markPersisted {
+				stats.MarkAllPersisted()
+			}
+		}
+		return probe.Version, streamResult, errStream
 	}
 
 	decoded := statisticsFileDecode{}
@@ -389,11 +427,36 @@ func loadStatisticsFileInto(ctx context.Context, path string, stats *RequestStat
 	return legacyStatisticsVersion, legacyResult, errMerge
 }
 
-func decodeStatisticsStream(ctx context.Context, decoder *json.Decoder, stats *RequestStatistics, cutoff time.Time, markPersisted bool) (MergeResult, error) {
+func decodeStatisticsStream(ctx context.Context, decoder *json.Decoder, stats *RequestStatistics, cutoff time.Time, markPersisted bool, version int) (MergeResult, error) {
+	result, err := decodeStatisticsSection(ctx, decoder, stats, cutoff, version)
+	if err == nil {
+		err = checkStatisticsStreamEnd(decoder)
+	}
+	if err == nil && markPersisted {
+		stats.MarkAllPersisted()
+	}
+	return result, err
+}
+
+func checkStatisticsStreamEnd(decoder *json.Decoder) error {
+	var trailing json.RawMessage
+	err := decoder.Decode(&trailing)
+	if err == io.EOF {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("usage: decode trailing stream data: %w", err)
+	}
+	return fmt.Errorf("usage: stream snapshot contains data after footer")
+}
+
+// A nil target validates an already-owned pending stream for byte-range copying.
+func decodeStatisticsSection(ctx context.Context, decoder *json.Decoder, stats *RequestStatistics, cutoff time.Time, version int) (MergeResult, error) {
 	result := MergeResult{}
 	batch := make([]persistedUsageRecord, 0, statisticsStreamBatchSize)
-	var seen int64
-	footerSeen := false
+	var seen, rollups int64
+	seenCells := make(map[archiveCellID]struct{})
+	now := time.Now().UTC()
 	flush := func() error {
 		if len(batch) == 0 {
 			return nil
@@ -407,30 +470,22 @@ func decodeStatisticsStream(ctx context.Context, decoder *json.Decoder, stats *R
 		var envelope statisticsStreamEnvelope
 		errDecode := decoder.Decode(&envelope)
 		if errDecode == io.EOF {
-			if !footerSeen {
-				return result, fmt.Errorf("usage: truncated version 2 snapshot")
-			}
-			if errFlush := flush(); errFlush != nil {
-				return result, errFlush
-			}
-			if markPersisted {
-				stats.MarkAllPersisted()
-			}
-			return result, nil
+			return result, fmt.Errorf("usage: truncated stream snapshot")
 		}
 		if errDecode != nil {
-			return result, fmt.Errorf("usage: decode version 2 snapshot: %w", errDecode)
-		}
-		if footerSeen {
-			return result, fmt.Errorf("usage: version 2 snapshot contains data after footer")
+			return result, fmt.Errorf("usage: decode stream snapshot: %w", errDecode)
 		}
 		switch envelope.Kind {
 		case "request":
-			if envelope.Detail == nil {
-				return result, fmt.Errorf("usage: version 2 request record is missing detail")
+			if envelope.Detail == nil || rollups != 0 {
+				return result, fmt.Errorf("usage: stream request record is missing detail")
 			}
 			seen++
+			if stats == nil {
+				continue
+			}
 			if !cutoff.IsZero() && !envelope.Detail.Timestamp.IsZero() && envelope.Detail.Timestamp.Before(cutoff) {
+				stats.retirePersistedRecord(envelope.API, envelope.Model, *envelope.Detail, now)
 				result.Skipped++
 				continue
 			}
@@ -440,18 +495,45 @@ func decodeStatisticsStream(ctx context.Context, decoder *json.Decoder, stats *R
 					return result, errFlush
 				}
 			}
-		case "footer":
-			if envelope.Records != seen {
-				return result, fmt.Errorf("usage: version 2 snapshot record count mismatch")
+		case "archive":
+			if version < StatisticsFileVersion || !envelope.Rollup.valid() || rollups >= archiveSeriesLimit+archiveModelOverflowLimit+1+archiveHourCells {
+				return result, fmt.Errorf("usage: invalid archive record")
 			}
-			footerSeen = true
+			key := envelope.Rollup.identity()
+			if _, exists := seenCells[key]; exists {
+				return result, fmt.Errorf("usage: repeated archive row %d", rollups)
+			}
+			seenCells[key] = struct{}{}
+			if errFlush := flush(); errFlush != nil {
+				return result, errFlush
+			}
+			if stats != nil {
+				stats.mergePersistedArchive(envelope.Rollup, now)
+			}
+			rollups++
+		case "footer":
+			if envelope.Overflow && stats != nil && stats.archive != nil {
+				stats.archive.overflow = true
+			}
+			if envelope.Records != seen || rollups != envelope.Rollups {
+				return result, fmt.Errorf("usage: stream snapshot record count mismatch")
+			}
+			if errFlush := flush(); errFlush != nil {
+				return result, errFlush
+			}
+			return result, nil
 		default:
-			return result, fmt.Errorf("usage: unsupported version 2 record kind %q", envelope.Kind)
+			return result, fmt.Errorf("usage: unsupported stream record kind %q", envelope.Kind)
 		}
 	}
 }
 
 func mergePersistedSnapshotRecords(ctx context.Context, stats *RequestStatistics, snapshot StatisticsSnapshot, cutoff time.Time) (MergeResult, error) {
+	snapshot.restoreLegacyTotals()
+	if err := snapshot.Archive.validate(); err != nil {
+		return MergeResult{}, err
+	}
+	stats.mergeArchiveLocked(snapshot.Archive, time.Now().UTC())
 	result := MergeResult{}
 	batch := make([]persistedUsageRecord, 0, statisticsStreamBatchSize)
 	flush := func() error {
@@ -467,6 +549,7 @@ func mergePersistedSnapshotRecords(ctx context.Context, stats *RequestStatistics
 		for modelName, modelSnapshot := range apiSnapshot.Models {
 			for _, detail := range modelSnapshot.Details {
 				if !cutoff.IsZero() && !detail.Timestamp.IsZero() && detail.Timestamp.Before(cutoff) {
+					stats.retirePersistedRecord(apiName, modelName, detail, time.Now().UTC())
 					result.Skipped++
 					continue
 				}
@@ -531,6 +614,7 @@ func insertPersistedUsageBatch(ctx context.Context, stats *RequestStatistics, re
 		stats.recordImported(apiName, modelName, apiValue, detail, now)
 		added++
 	}
+	stats.retainDetailsLocked(now)
 	return added, nil
 }
 
@@ -565,8 +649,8 @@ func RestoreRequestStatistics(path string, stats *RequestStatistics) (loaded boo
 			return false, result, errLoad
 		}
 	}
-	result = stats.mergePersistedSnapshot(snapshot)
-	return true, result, nil
+	result, err = stats.mergeSnapshot(snapshot, true, false)
+	return err == nil, result, err
 }
 
 // PrepareRequestStatistics builds persisted indexes in an isolated store so
@@ -579,13 +663,14 @@ func PrepareRequestStatistics(ctx context.Context, path string) (loaded bool, pr
 }
 
 // PrepareRequestStatisticsWithPolicy restores automatic snapshots directly
-// into an isolated store. Version 2 records are decoded and inserted in fixed
+// into an isolated store. Stream records are decoded and inserted in fixed
 // batches; legacy version 1 remains a one-time full-object compatibility path.
 func PrepareRequestStatisticsWithPolicy(ctx context.Context, path string, policy PersistencePolicy) (loaded bool, preparation PreparedStatisticsRestore, result MergeResult, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	prepared := NewRequestStatistics()
+	prepared.SetMemoryRetention(policy.MemoryMaxDetails, policy.MemoryRetentionDays)
 	preparation.Statistics = prepared
 	cutoff := time.Time{}
 	if policy.DetailRetentionDays > 0 {
@@ -610,23 +695,32 @@ func PrepareRequestStatisticsWithPolicy(ctx context.Context, path string, policy
 	}
 	if errLoad == nil {
 		result = mainResult
-		preparation.NeedsMigration = version < StatisticsFileVersion
+		preparation.NeedsMigration = version < previousStreamVersion || result.Skipped > 0
 	}
 
 	pendingPath := PendingStatisticsFilePath(path)
 	if pendingPath == "" {
 		return loaded, preparation, result, nil
 	}
-	pendingVersion, pendingResult, errPending := loadStatisticsFileInto(ctx, pendingPath, prepared, cutoff, false)
-	if errPending != nil {
-		if os.IsNotExist(errPending) {
+	pending, digest, errDigest := openPendingFile(ctx, pendingPath)
+	if errDigest != nil {
+		if os.IsNotExist(errDigest) {
 			return loaded, preparation, result, nil
 		}
+		return false, PreparedStatisticsRestore{}, result, errDigest
+	}
+	defer func() { _ = pending.Close() }()
+	if prepared.consumedPending == digest {
+		return loaded, preparation, result, nil
+	}
+	pendingVersion, pendingResult, errPending := decodeStatisticsFile(ctx, pending, prepared, cutoff, false, nil)
+	if errPending != nil {
 		return false, PreparedStatisticsRestore{}, result, errPending
 	}
+	prepared.consumedPending = digest
 	result.Added += pendingResult.Added
 	result.Skipped += pendingResult.Skipped
-	if pendingVersion < StatisticsFileVersion {
+	if pendingVersion < previousStreamVersion {
 		preparation.NeedsMigration = true
 	}
 	return true, preparation, result, nil
@@ -661,7 +755,7 @@ func PruneAndPersistRequestStatistics(path string, stats *RequestStatistics, pol
 	return persistRequestStatisticsWithPolicyLocked(path, stats, policy, true)
 }
 
-// RewriteRequestStatisticsWithPolicy forces a version 2 rewrite. It is used
+// RewriteRequestStatisticsWithPolicy forces a stream rewrite. It is used
 // after a generation-fenced legacy restore has been applied successfully.
 func RewriteRequestStatisticsWithPolicy(path string, stats *RequestStatistics, policy PersistencePolicy) (PersistenceResult, error) {
 	if stats == nil {
@@ -683,59 +777,67 @@ func rewriteRequestStatisticsWithPolicyLocked(path string, stats *RequestStatist
 func writeRequestStatisticsWithPolicyLocked(path string, stats *RequestStatistics, policy PersistencePolicy, inspectPersisted, force bool) (PersistenceResult, error) {
 	result := PersistenceResult{SnapshotPath: path}
 
+	manual := inspectPersisted && !force
+	var cutoff time.Time
 	if policy.DetailRetentionDays > 0 {
-		cutoff := time.Now().UTC().AddDate(0, 0, -policy.DetailRetentionDays)
-		result.Pruned += stats.PruneBefore(cutoff)
+		cutoff = time.Now().UTC().AddDate(0, 0, -policy.DetailRetentionDays)
 	}
-
-	for {
-		spool, errSpool := spoolRequestStatistics(path, stats)
-		if errSpool != nil {
-			return result, errSpool
-		}
-		version := spool.version
-		persistedVersion := spool.persistedVersion
-		if version == persistedVersion && !inspectPersisted {
-			spool.closeAndRemove()
-			return result, nil
-		}
-		trim, errTrim := calculateStatisticsStreamTrim(spool, policy.MaxBytes)
-		if errTrim != nil {
-			spool.closeAndRemove()
-			return result, errTrim
-		}
-		if trim.removeRecords == 0 {
-			result.SizeBytes = trim.finalBytes
-			result.DetailCount = trim.keepRecords
-			if version == persistedVersion && !force {
-				spool.closeAndRemove()
+	stats.flushPending()
+	if !inspectPersisted {
+		stats.mu.RLock()
+		disk, version, persisted := stats.disk, stats.changeCount, stats.persistedCount
+		stats.mu.RUnlock()
+		if version == persisted {
+			if disk.path != "" && disk.version == version {
+				if disk.matches(path, policy) && !disk.expired(cutoff) {
+					return result, nil
+				}
+				// A changed policy can restore live rows previously left off disk.
+				force = true
+			} else if cutoff.IsZero() && policy.MaxBytes <= 0 {
 				return result, nil
 			}
-			if errWrite := installStatisticsStream(path, spool, trim); errWrite != nil {
-				spool.closeAndRemove()
-				return result, errWrite
-			}
-			spool.closeAndRemove()
-			result.Saved = true
-			if errPending := removeOrClearPendingStatisticsFile(path); errPending != nil {
-				return result, errPending
-			}
-			// Keep the state dirty until the pending sidecar is removed or safely
-			// replaced with an empty snapshot.
-			stats.MarkPersisted(version)
-			return result, nil
 		}
-
-		spool.closeAndRemove()
-		removed := stats.PruneOldest(trim.removeRecords)
-		if removed == 0 {
-			return result, fmt.Errorf("usage: unable to prune snapshot below maximum size %d", policy.MaxBytes)
-		}
-		result.Pruned += removed
 	}
+	spool, err := spoolRequestStatisticsWindow(path, stats, nil, cutoff)
+	if err != nil {
+		return result, err
+	}
+	defer spool.closeAndRemove()
+	trim, err := calculateStatisticsStreamTrim(spool, policy.MaxBytes)
+	if err != nil {
+		return result, err
+	}
+	result.Pruned = spool.pruned + trim.removeRecords
+	result.SizeBytes = trim.finalBytes
+	result.DetailCount = trim.keepRecords
+	disk, err := spool.diskWindow(path, policy, trim)
+	if err != nil {
+		return result, err
+	}
+	if spool.version == spool.persistedVersion && !force && result.Pruned == 0 {
+		stats.rememberDiskWindow(disk)
+		return result, nil
+	}
+	if err = installStatisticsStream(path, spool, trim); err != nil {
+		return result, err
+	}
+	result.Saved = true
+	if err = removeOrClearPendingStatisticsFile(path); err != nil {
+		return result, err
+	}
+	if manual && result.Pruned > 0 {
+		stats.PruneOldest(result.Pruned)
+	}
+	stats.MarkPersisted(spool.version)
+	stats.rememberDiskWindow(disk)
+	return result, nil
 }
 
 type statisticsRecordSpool struct {
+	archive          *UsageArchiveSnapshot
+	pruned           int
+	archiveBytes     int64
 	file             *os.File
 	path             string
 	header           []byte
@@ -777,6 +879,10 @@ func spoolRequestStatistics(path string, stats *RequestStatistics) (*statisticsR
 }
 
 func spoolRequestStatisticsWithCapture(path string, stats *RequestStatistics, afterCapture func()) (*statisticsRecordSpool, error) {
+	return spoolRequestStatisticsWindow(path, stats, afterCapture, time.Time{})
+}
+
+func spoolRequestStatisticsWindow(path string, stats *RequestStatistics, afterCapture func(), cutoff time.Time) (*statisticsRecordSpool, error) {
 	target := strings.TrimSpace(path)
 	if target == "" {
 		return nil, fmt.Errorf("usage: empty snapshot path")
@@ -796,53 +902,69 @@ func spoolRequestStatisticsWithCapture(path string, stats *RequestStatistics, af
 		return nil, err
 	}
 
+	epoch, err := beginStatisticsCapture(stats)
+	if err != nil {
+		return fail(err)
+	}
+	defer epoch.end()
 	header, errHeader := marshalStatisticsStreamLine(statisticsStreamEnvelope{
-		Kind:       "header",
-		Version:    StatisticsFileVersion,
-		ExportedAt: time.Now().UTC(),
+		ConsumedPending: epoch.consumedPending,
+		Kind:            "header",
+		Version:         StatisticsFileVersion,
+		ExportedAt:      time.Now().UTC(),
 	})
 	if errHeader != nil {
 		return fail(errHeader)
 	}
 	spool.header = header
-
-	stats.flushPending()
-	stats.mu.Lock()
-	stats.sortDetailIndexLocked()
-	highWaterID := stats.nextDetailID
-	spool.version = stats.changeCount
-	spool.persistedVersion = stats.persistedCount
-	stats.mu.Unlock()
+	spool.version, spool.persistedVersion = epoch.version, epoch.persistedVersion
+	spool.archive = epoch.archive
 	if afterCapture != nil {
 		afterCapture()
 	}
 
 	encoder := json.NewEncoder(raw)
-	cursor := statisticsPersistenceCursor{}
-	for {
-		records, nextCursor, done := persistenceRecordBatchAfter(stats, cursor, highWaterID, statisticsStreamBatchSize)
+	var expired *usageArchive
+	now := time.Now().UTC()
+	err = epoch.batches(context.Background(), func(records []persistedUsageRecord) error {
 		for index := range records {
 			detail := records[index].Detail
+			if !cutoff.IsZero() && detail.Timestamp.Before(cutoff) {
+				if expired == nil {
+					expired = newUsageArchive()
+				}
+				expired.add(records[index].API, records[index].Model, detail, now)
+				spool.pruned++
+				continue
+			}
 			if errEncode := encoder.Encode(statisticsStreamEnvelope{
 				Kind:   "request",
 				API:    records[index].API,
 				Model:  records[index].Model,
 				Detail: &detail,
 			}); errEncode != nil {
-				return fail(fmt.Errorf("usage: encode version 2 request record: %w", errEncode))
+				return fmt.Errorf("usage: encode stream request record: %w", errEncode)
 			}
 			spool.records++
 		}
-		cursor = nextCursor
-		if done {
-			break
-		}
+		return nil
+	})
+	if err != nil {
+		return fail(err)
 	}
 	position, errPosition := raw.Seek(0, io.SeekCurrent)
 	if errPosition != nil {
 		return fail(fmt.Errorf("usage: inspect record spool: %w", errPosition))
 	}
 	spool.recordBytes = position
+	if epoch.retired != nil || expired != nil {
+		if expired == nil {
+			expired = newUsageArchive()
+		}
+		expired.mergeSnapshot(spool.archive, now)
+		expired.mergeSnapshot(epoch.retired.snapshot(), now)
+		spool.archive = expired.snapshot()
+	}
 	return spool, nil
 }
 
@@ -898,51 +1020,19 @@ func persistenceRecordBatchAfter(stats *RequestStatistics, cursor statisticsPers
 			break
 		}
 	}
+	if stats.spooling != nil && stats.spooling.high == highWaterID {
+		stats.spooling.cursor = nextCursor
+	}
 	return records, nextCursor, index >= len(stats.detailIndex)
 }
 
-func calculateStatisticsStreamTrim(spool *statisticsRecordSpool, maxBytes int64) (statisticsStreamTrim, error) {
-	trim := statisticsStreamTrim{remaining: spool.recordBytes, keepRecords: spool.records}
-	footer, errFooter := marshalStatisticsStreamLine(statisticsStreamEnvelope{Kind: "footer", Records: int64(trim.keepRecords)})
-	if errFooter != nil {
-		return trim, errFooter
-	}
-	trim.footer = footer
-	trim.finalBytes = int64(len(spool.header)) + trim.remaining + int64(len(trim.footer))
-	if maxBytes <= 0 || trim.finalBytes <= maxBytes {
-		return trim, nil
-	}
-	emptyFooter, errEmptyFooter := marshalStatisticsStreamLine(statisticsStreamEnvelope{Kind: "footer"})
-	if errEmptyFooter != nil {
-		return trim, errEmptyFooter
-	}
-	if int64(len(spool.header)+len(emptyFooter)) > maxBytes {
-		return trim, fmt.Errorf("usage: snapshot metadata exceeds maximum size %d", maxBytes)
-	}
-	if _, errSeek := spool.file.Seek(0, io.SeekStart); errSeek != nil {
-		return trim, fmt.Errorf("usage: rewind record spool: %w", errSeek)
-	}
-	reader := bufio.NewReader(spool.file)
-	for trim.keepRecords > 0 && trim.finalBytes > maxBytes {
-		line, errRead := reader.ReadBytes('\n')
-		if errRead != nil {
-			return trim, fmt.Errorf("usage: scan record spool: %w", errRead)
-		}
-		lineBytes := int64(len(line))
-		trim.offset += lineBytes
-		trim.remaining -= lineBytes
-		trim.removeRecords++
-		trim.keepRecords--
-		trim.footer, errFooter = marshalStatisticsStreamLine(statisticsStreamEnvelope{Kind: "footer", Records: int64(trim.keepRecords)})
-		if errFooter != nil {
-			return trim, errFooter
-		}
-		trim.finalBytes = int64(len(spool.header)) + trim.remaining + int64(len(trim.footer))
-	}
-	return trim, nil
+func installStatisticsStream(path string, spool *statisticsRecordSpool, trim statisticsStreamTrim) error {
+	return installStatisticsFile(path, func(dst *os.File) error {
+		return spool.writeStream(dst, trim)
+	})
 }
 
-func installStatisticsStream(path string, spool *statisticsRecordSpool, trim statisticsStreamTrim) error {
+func installStatisticsFile(path string, write func(*os.File) error) error {
 	target := filepath.Clean(strings.TrimSpace(path))
 	dir := filepath.Dir(target)
 	temporary, errCreate := os.CreateTemp(dir, "usage-statistics-*.tmp")
@@ -957,17 +1047,8 @@ func installStatisticsStream(path string, spool *statisticsRecordSpool, trim sta
 			_ = os.Remove(temporaryPath)
 		}
 	}()
-	if _, errWrite := temporary.Write(spool.header); errWrite != nil {
-		return fmt.Errorf("usage: write version 2 header: %w", errWrite)
-	}
-	if _, errSeek := spool.file.Seek(trim.offset, io.SeekStart); errSeek != nil {
-		return fmt.Errorf("usage: seek retained record window: %w", errSeek)
-	}
-	if _, errCopy := io.CopyN(temporary, spool.file, trim.remaining); errCopy != nil {
-		return fmt.Errorf("usage: copy retained record window: %w", errCopy)
-	}
-	if _, errWrite := temporary.Write(trim.footer); errWrite != nil {
-		return fmt.Errorf("usage: write version 2 footer: %w", errWrite)
+	if err := write(temporary); err != nil {
+		return err
 	}
 	if errSync := temporary.Sync(); errSync != nil {
 		return fmt.Errorf("usage: sync temp snapshot file: %w", errSync)
@@ -986,10 +1067,26 @@ func installStatisticsStream(path string, spool *statisticsRecordSpool, trim sta
 	return nil
 }
 
+func (spool *statisticsRecordSpool) writeStream(temporary *os.File, trim statisticsStreamTrim) error {
+	if _, errWrite := temporary.Write(spool.header); errWrite != nil {
+		return fmt.Errorf("usage: write stream header: %w", errWrite)
+	}
+	if _, errSeek := spool.file.Seek(trim.offset, io.SeekStart); errSeek != nil {
+		return fmt.Errorf("usage: seek retained record window: %w", errSeek)
+	}
+	if _, errCopy := io.CopyN(temporary, spool.file, trim.remaining+spool.archiveBytes); errCopy != nil {
+		return fmt.Errorf("usage: copy retained record window: %w", errCopy)
+	}
+	if _, errWrite := temporary.Write(trim.footer); errWrite != nil {
+		return fmt.Errorf("usage: write stream footer: %w", errWrite)
+	}
+	return nil
+}
+
 func marshalStatisticsStreamLine(envelope statisticsStreamEnvelope) ([]byte, error) {
 	data, errMarshal := json.Marshal(envelope)
 	if errMarshal != nil {
-		return nil, fmt.Errorf("usage: marshal version 2 snapshot record: %w", errMarshal)
+		return nil, fmt.Errorf("usage: marshal stream snapshot record: %w", errMarshal)
 	}
 	return append(data, '\n'), nil
 }
@@ -1105,72 +1202,7 @@ func PersistPendingRequestStatistics(path string, stats *RequestStatistics) erro
 	if pendingPath == "" {
 		return nil
 	}
-	statisticsPersistenceMu.Lock()
-	defer statisticsPersistenceMu.Unlock()
-
-	combined := NewRequestStatistics()
-	if _, _, errLoad := loadStatisticsFileInto(context.Background(), pendingPath, combined, time.Time{}, false); errLoad == nil {
-	} else if !os.IsNotExist(errLoad) {
-		return errLoad
-	}
-	if errCopy := copyRequestStatisticsRecords(context.Background(), stats, combined); errCopy != nil {
-		return errCopy
-	}
-	_, errWrite := rewriteRequestStatisticsWithPolicyLocked(pendingPath, combined, PersistencePolicy{})
-	return errWrite
-}
-
-func copyRequestStatisticsRecords(ctx context.Context, source, target *RequestStatistics) error {
-	if source == nil || target == nil {
-		return nil
-	}
-	source.flushPending()
-	source.mu.Lock()
-	source.sortDetailIndexLocked()
-	highWaterID := source.nextDetailID
-	source.mu.Unlock()
-	seen := make(map[string]struct{})
-	target.mu.RLock()
-	for apiName, apiValue := range target.apis {
-		if apiValue == nil {
-			continue
-		}
-		for modelName, modelValue := range apiValue.Models {
-			if modelValue == nil {
-				continue
-			}
-			for _, detail := range modelValue.Details {
-				seen[dedupKey(apiName, modelName, detail)] = struct{}{}
-			}
-		}
-	}
-	target.mu.RUnlock()
-	cursor := statisticsPersistenceCursor{}
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-		}
-		records, nextCursor, done := persistenceRecordBatchAfter(source, cursor, highWaterID, statisticsStreamBatchSize)
-		kept := records[:0]
-		for _, record := range records {
-			key := dedupKey(record.API, record.Model, record.Detail)
-			if _, exists := seen[key]; exists {
-				continue
-			}
-			seen[key] = struct{}{}
-			kept = append(kept, record)
-		}
-		if _, errInsert := insertPersistedUsageBatch(ctx, target, kept); errInsert != nil {
-			return errInsert
-		}
-		cursor = nextCursor
-		if done {
-			break
-		}
-	}
-	return nil
+	return savePendingStatistics(path, pendingPath, stats, nil)
 }
 
 func writeFileAtomic(path string, data []byte) error {

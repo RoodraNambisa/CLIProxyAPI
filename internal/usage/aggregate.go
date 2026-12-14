@@ -15,18 +15,18 @@ const (
 )
 
 type aggregateStats struct {
-	DetailCount        int64
-	TotalRequests      int64
-	SuccessCount       int64
-	FailureCount       int64
-	TotalTokens        int64
-	CalculableRequests int64
-	CalculableTokens   int64
-	NonCachedInput     int64
-	Tokens             TokenStats
-	SuccessTokens      TokenStats
-	FailureTokens      TokenStats
-	LastUsedAt         time.Time
+	DetailCount        int64      `json:"detail_count"`
+	TotalRequests      int64      `json:"total_requests"`
+	SuccessCount       int64      `json:"success_count"`
+	FailureCount       int64      `json:"failure_count"`
+	TotalTokens        int64      `json:"total_tokens"`
+	CalculableRequests int64      `json:"calculable_requests"`
+	CalculableTokens   int64      `json:"calculable_tokens"`
+	NonCachedInput     int64      `json:"non_cached_input"`
+	Tokens             TokenStats `json:"tokens"`
+	SuccessTokens      TokenStats `json:"success_tokens"`
+	FailureTokens      TokenStats `json:"failure_tokens"`
+	LastUsedAt         time.Time  `json:"last_used_at"`
 }
 
 type usageAggregateBucket struct {
@@ -43,8 +43,9 @@ type usageAggregateBucket struct {
 }
 
 type usageAggregateProjection struct {
-	add   func(*usageAggregateBucket, string, string, RequestDetail)
-	merge func(*usageAggregateBucket, *usageAggregateBucket)
+	archive func(*usageAggregateBucket, archiveSeries, *archiveValue)
+	add     func(*usageAggregateBucket, string, string, RequestDetail)
+	merge   func(*usageAggregateBucket, *usageAggregateBucket)
 }
 
 type usageDetailRef struct {
@@ -53,9 +54,10 @@ type usageDetailRef struct {
 }
 
 type usageDetailLocation struct {
-	API    string
-	Model  string
-	Offset int
+	API       string
+	Model     string
+	Offset    int
+	positions [4]uint32
 }
 
 func newUsageAggregateBucket() *usageAggregateBucket {
@@ -147,9 +149,9 @@ func (a *aggregateStats) removeDetail(detail RequestDetail) {
 		a.CalculableTokens = subtractNonNegativeInt64(a.CalculableTokens, normalizedTokens.TotalTokens)
 		a.NonCachedInput = subtractNonNegativeInt64(a.NonCachedInput, nonCachedInputTokens(normalizedTokens))
 	}
-	if a.LastUsedAt.Equal(detail.Timestamp) {
-		a.LastUsedAt = time.Time{}
-	}
+	// Evictions remove the oldest row, so a surviving value keeps its
+	// latest timestamp even on ties. Explicit deletions restore affected
+	// bucket times in a single pass after removing all selected credentials.
 }
 
 func addTokenStats(target *TokenStats, value TokenStats) {
@@ -412,6 +414,9 @@ func (s *RequestStatistics) pruneExpiredBuckets(now time.Time) {
 }
 
 func (s *RequestStatistics) insertDetailRefLocked(ref usageDetailRef, imageAttempt bool) {
+	if s.memory.age > 0 && !s.memory.nextExpiry.IsZero() && ref.Timestamp.Add(s.memory.age).Before(s.memory.nextExpiry) {
+		s.memory.nextExpiry = ref.Timestamp.Add(s.memory.age)
+	}
 	if !s.detailIndexDirty {
 		s.detailIndexSorted = len(s.detailIndex)
 		if len(s.detailIndex) > 0 && detailRefCompare(ref, s.detailIndex[len(s.detailIndex)-1]) < 0 {
@@ -419,6 +424,9 @@ func (s *RequestStatistics) insertDetailRefLocked(ref usageDetailRef, imageAttem
 		} else {
 			s.detailIndexSorted++
 		}
+	}
+	if s.detailIndexDirty && (s.memory.tailMin.ID == 0 || detailRefCompare(ref, s.memory.tailMin) < 0) {
+		s.memory.tailMin = ref
 	}
 	s.detailIndex = append(s.detailIndex, ref)
 	if imageAttempt {
@@ -460,8 +468,6 @@ func (s *RequestStatistics) rebuildDetailIndexLocked() {
 				}
 				seen[detail.internalID] = struct{}{}
 				modelStatsValue.Details[offset] = detail
-				s.detailLocations[detail.internalID] = usageDetailLocation{API: apiName, Model: modelName, Offset: offset}
-				s.indexAuthDetailLocked(detail.AuthIndex, detail.internalID)
 				ref := usageDetailRef{
 					Timestamp: detail.Timestamp,
 					ID:        detail.internalID,
@@ -473,6 +479,7 @@ func (s *RequestStatistics) rebuildDetailIndexLocked() {
 				appendAggregateBucketDetailID(s.minuteBuckets, time.Minute, ref.Timestamp, ref.ID)
 				appendAggregateBucketDetailID(s.hourBuckets, time.Hour, ref.Timestamp, ref.ID)
 				appendAggregateBucketDetailID(s.dayBuckets, 24*time.Hour, ref.Timestamp, ref.ID)
+				s.indexLocationLocked(apiName, modelName, offset, ref.ID)
 			}
 		}
 	}
@@ -528,11 +535,19 @@ func (s *RequestStatistics) sortDetailIndexLocked() {
 	_ = s.sortDetailIndexContextLocked(context.Background())
 }
 
+func (s *RequestStatistics) coversHistoryLocked(r TimeRange) bool {
+	return r.IsZero() || !s.oldestAt.IsZero() && r.contains(s.oldestAt) && r.contains(s.newestAt)
+}
+
 func (s *RequestStatistics) aggregateRangeLocked(timeRange TimeRange) *usageAggregateBucket {
-	result := newUsageAggregateBucket()
-	if timeRange.IsZero() {
-		return s.allTimeAggregateLocked()
+	var result *usageAggregateBucket
+	if s.coversHistoryLocked(timeRange) {
+		result = s.allTimeAggregateLocked()
+		s.archive.visit(timeRange, result.addArchive)
+		return result
 	}
+	result = newUsageAggregateBucket()
+	s.archive.visit(timeRange, result.addArchive)
 	if s.oldestAt.IsZero() || s.newestAt.IsZero() {
 		return result
 	}
@@ -581,7 +596,10 @@ func (s *RequestStatistics) aggregateProjectedRangeLocked(timeRange TimeRange, p
 	if projection.add == nil || projection.merge == nil {
 		return result
 	}
-	if timeRange.IsZero() {
+	if s.archive != nil && projection.archive != nil {
+		s.archive.visit(timeRange, func(k archiveSeries, v *archiveValue) { projection.archive(result, k, v) })
+	}
+	if s.coversHistoryLocked(timeRange) {
 		for _, bucket := range s.dayBuckets {
 			projection.merge(result, bucket)
 		}
@@ -650,6 +668,12 @@ func (s *RequestStatistics) addIndexedDetailsProjectedLocked(target *usageAggreg
 
 func summaryAggregateProjection(includeSources bool) usageAggregateProjection {
 	return usageAggregateProjection{
+		archive: func(target *usageAggregateBucket, k archiveSeries, v *archiveValue) {
+			target.Total.merge(v.aggregateStats)
+			ensureAggregate(target.APIs, k.API).merge(v.aggregateStats)
+			ensureAggregate(target.Models, k.Model).merge(v.aggregateStats)
+			ensureNestedAggregate(target.APIModels, k.API, k.Model).merge(v.aggregateStats)
+		},
 		add: func(target *usageAggregateBucket, apiName, modelName string, detail RequestDetail) {
 			target.Total.addDetail(detail)
 			ensureAggregate(target.APIs, apiName).addDetail(detail)
@@ -680,6 +704,13 @@ func summaryAggregateProjection(includeSources bool) usageAggregateProjection {
 
 func authAggregateProjection() usageAggregateProjection {
 	return usageAggregateProjection{
+		archive: func(target *usageAggregateBucket, k archiveSeries, v *archiveValue) {
+			if k.Auth == "" {
+				return
+			}
+			ensureAggregate(target.Auths, k.Auth).merge(v.aggregateStats)
+			ensureNestedAggregate(target.AuthModels, k.Auth, k.Model).merge(v.aggregateStats)
+		},
 		add: func(target *usageAggregateBucket, _ string, modelName string, detail RequestDetail) {
 			authIndex := strings.TrimSpace(detail.AuthIndex)
 			if authIndex == "" {
@@ -849,37 +880,24 @@ func (s *RequestStatistics) allTimeAggregateLocked() *usageAggregateBucket {
 	return result
 }
 
+func localHourKey(t time.Time) legacyHourKey {
+	start := t.Unix() - int64(t.Minute()*60+t.Second())
+	return legacyHourKey{StartUnix: start, Day: t.Format("2006-01-02"), Hour: t.Hour()}
+}
+
+// Keep only counters. Partial local hours reuse the ordered detail index.
 func (s *RequestStatistics) updateLegacyHourBucketLocked(detail RequestDetail) {
-	if s == nil {
-		return
-	}
-	timestamp := detail.Timestamp
-	start := timestamp.Add(-time.Duration(timestamp.Minute()) * time.Minute).
-		Add(-time.Duration(timestamp.Second()) * time.Second).
-		Add(-time.Duration(timestamp.Nanosecond()))
-	key := legacyHourKey{
-		StartUnix: start.Unix(),
-		Day:       timestamp.Format("2006-01-02"),
-		Hour:      timestamp.Hour(),
-	}
+	key := localHourKey(detail.Timestamp)
 	stats := s.legacyHourBuckets[key]
 	if stats == nil {
 		stats = &legacyHourStats{}
 		s.legacyHourBuckets[key] = stats
 	}
-	requests := int64(0)
+	stats.Rows++
 	if detail.countsAsRequest() {
-		requests = 1
-		stats.Requests = saturatingAddInt64(stats.Requests, requests)
+		stats.Requests = saturatingAddInt64(stats.Requests, 1)
 	}
-	totalTokens := normaliseTokenStats(detail.Tokens).TotalTokens
-	stats.Tokens = saturatingAddInt64(stats.Tokens, nonNegativeInt64(totalTokens))
-	stats.Entries = append(stats.Entries, legacyUsageEntry{
-		Timestamp: timestamp,
-		Tokens:    totalTokens,
-		Requests:  requests,
-		AuthIndex: strings.TrimSpace(detail.AuthIndex),
-	})
+	stats.Tokens = saturatingAddInt64(stats.Tokens, nonNegativeInt64(detail.Tokens.TotalTokens))
 }
 
 func truncateAggregateTime(timestamp time.Time, step time.Duration) time.Time {

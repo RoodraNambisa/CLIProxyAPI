@@ -269,18 +269,7 @@ func (s *RequestStatistics) Meta() MetaSnapshot {
 	s.flushPending()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return MetaSnapshot{
-		Version:       s.changeCount,
-		Enabled:       StatisticsEnabled(),
-		Available:     true,
-		AsOf:          now,
-		OldestAt:      usageTimePointer(s.oldestAt),
-		NewestAt:      usageTimePointer(s.newestAt),
-		TotalRequests: s.totalRequests,
-		SuccessCount:  s.successCount,
-		FailureCount:  s.failureCount,
-		TotalTokens:   s.totalTokens,
-	}
+	return s.metaLocked(now)
 }
 
 // Summary returns aggregated usage statistics without request details.
@@ -304,11 +293,16 @@ func (s *RequestStatistics) summary(includeSources bool) SummarySnapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	result = s.summaryAllTimeLocked(includeSources)
+	if s.archive == nil {
+		result = s.summaryAllTimeLocked(includeSources)
+	} else {
+		result = summarySnapshotFromAggregate(s.changeCount, s.aggregateProjectedRangeLocked(TimeRange{}, summaryAggregateProjection(includeSources)), includeSources)
+	}
 	result.RequestsByDay = cloneStringIntMap(s.requestsByDay)
 	result.RequestsByHour = cloneHourIntMap(s.requestsByHour)
 	result.TokensByDay = cloneStringIntMap(s.tokensByDay)
 	result.TokensByHour = cloneHourIntMap(s.tokensByHour)
+	s.addArchiveCalendarLocked(&result, TimeRange{})
 	return result
 }
 
@@ -337,6 +331,7 @@ func (s *RequestStatistics) summaryForRange(timeRange TimeRange, includeSources 
 	s.mu.RLock()
 	result = summarySnapshotFromAggregate(s.changeCount, s.aggregateProjectedRangeLocked(timeRange, summaryAggregateProjection(includeSources)), includeSources)
 	s.fillLegacyRangeMapsLocked(&result, timeRange)
+	s.addArchiveCalendarLocked(&result, timeRange)
 	s.mu.RUnlock()
 	return result
 }
@@ -401,6 +396,7 @@ func (s *RequestStatistics) fillLegacyRangeMapsLocked(result *SummarySnapshot, t
 	if effective.From.IsZero() || effective.To.IsZero() || !effective.From.Before(effective.To) {
 		return
 	}
+	var partial bool
 	for key, stats := range s.legacyHourBuckets {
 		if stats == nil {
 			continue
@@ -414,12 +410,33 @@ func (s *RequestStatistics) fillLegacyRangeMapsLocked(result *SummarySnapshot, t
 		if !bucketStart.Before(effective.To) || !bucketEnd.After(effective.From) {
 			continue
 		}
-		for _, entry := range stats.Entries {
-			if effective.contains(entry.Timestamp) {
-				addLegacyRangeStats(result, key.Day, key.Hour, entry.Requests, entry.Tokens)
-			}
-		}
+		partial = true
 	}
+	if !partial {
+		return
+	}
+	// The first and last partial hours can overlap for a short range.
+	edge := func(r TimeRange) {
+		s.forEachIndexedDetailLocked(r, func(_, _ string, d RequestDetail) {
+			start := time.Unix(d.Timestamp.Unix()-int64(d.Timestamp.Minute()*60+d.Timestamp.Second()), 0)
+			if !start.Before(effective.From) && !start.Add(time.Hour).After(effective.To) {
+				return
+			}
+			requests := int64(0)
+			if d.countsAsRequest() {
+				requests = 1
+			}
+			addLegacyRangeStats(result, d.Timestamp.Format("2006-01-02"), d.Timestamp.Hour(), requests, d.Tokens.TotalTokens)
+		})
+	}
+	end := effective.From.Add(time.Hour)
+	start := effective.To.Add(-time.Hour)
+	if !end.Before(start) {
+		edge(effective)
+		return
+	}
+	edge(TimeRange{From: effective.From, To: end})
+	edge(TimeRange{From: start, To: effective.To})
 }
 
 func addLegacyRangeStats(result *SummarySnapshot, day string, hour int, requests, tokens int64) {
@@ -454,17 +471,9 @@ func (s *RequestStatistics) AuthSummaries() []AuthUsageSnapshot {
 	}
 	s.flushPending()
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	out := make([]AuthUsageSnapshot, 0, len(s.auths))
-	for authIndex, stats := range s.auths {
-		if stats == nil {
-			continue
-		}
-		out = append(out, authUsageSnapshot(authIndex, stats))
-	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].AuthIndex < out[j].AuthIndex
-	})
+	out := s.authSummariesLocked(nil)
+	s.mu.RUnlock()
+	sortAuthSummaries(out)
 	return out
 }
 
@@ -478,19 +487,14 @@ func (s *RequestStatistics) AuthSummariesForQuery(query AuthUsageQuery) []AuthUs
 		return s.AuthSummaries()
 	}
 	s.flushPending()
-	if query.TimeRange.IsZero() {
-		s.mu.RLock()
-		out := make([]AuthUsageSnapshot, 0, len(authSet))
-		for authIndex := range authSet {
-			if stats := s.auths[authIndex]; stats != nil {
-				out = append(out, authUsageSnapshot(authIndex, stats))
-			}
-		}
+	s.mu.RLock()
+	if s.coversHistoryLocked(query.TimeRange) {
+		out := s.authSummariesLocked(authSet)
 		s.mu.RUnlock()
-		sort.Slice(out, func(i, j int) bool { return out[i].AuthIndex < out[j].AuthIndex })
+		sortAuthSummaries(out)
 		return out
 	}
-
+	s.mu.RUnlock()
 	s.pruneExpiredBuckets(time.Now().UTC())
 	s.mu.RLock()
 	aggregates := s.aggregateProjectedRangeLocked(query.TimeRange, authAggregateProjection())
@@ -522,8 +526,8 @@ func (s *RequestStatistics) AuthSummary(authIndex string) (AuthUsageSnapshot, bo
 	s.flushPending()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	stats, ok := s.auths[authIndex]
-	if !ok || stats == nil {
+	stats := s.combineAuthLocked(authIndex)
+	if stats == nil {
 		return AuthUsageSnapshot{}, false
 	}
 	return authUsageSnapshot(authIndex, stats), true
@@ -538,8 +542,8 @@ func (s *RequestStatistics) AuthModelSummaries(authIndex string) ([]AuthModelUsa
 	s.flushPending()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	stats, ok := s.auths[authIndex]
-	if !ok || stats == nil {
+	stats := s.combineAuthLocked(authIndex)
+	if stats == nil {
 		return nil, false
 	}
 	out := make([]AuthModelUsageSnapshot, 0, len(stats.Models))
@@ -944,6 +948,7 @@ func updateAuthStatsMap(auths map[string]*authStats, model string, detail Reques
 		authStatsValue = &authStats{Models: make(map[string]*authModelStats)}
 		auths[authIndex] = authStatsValue
 	}
+	authStatsValue.Rows++
 	updateUsageAggregate(
 		&authStatsValue.TotalRequests,
 		&authStatsValue.SuccessCount,
@@ -965,14 +970,8 @@ func updateAuthStatsMap(auths map[string]*authStats, model string, detail Reques
 		modelStatsValue = &authModelStats{}
 		authStatsValue.Models[model] = modelStatsValue
 	}
-	updateUsageAggregate(
-		&modelStatsValue.TotalRequests,
-		&modelStatsValue.SuccessCount,
-		&modelStatsValue.FailureCount,
-		&modelStatsValue.TotalTokens,
-		&modelStatsValue.Tokens,
-		detail,
-	)
+	modelStatsValue.Rows++
+	modelStatsValue.addDetail(detail)
 	if modelStatsValue.LastUsedAt.IsZero() || detail.Timestamp.After(modelStatsValue.LastUsedAt) {
 		modelStatsValue.LastUsedAt = detail.Timestamp
 	}

@@ -5,6 +5,7 @@ package usage
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"math/rand/v2"
 	"strings"
@@ -21,7 +22,38 @@ var statisticsEnabled atomic.Bool
 
 func init() {
 	statisticsEnabled.Store(true)
-	coreusage.RegisterPlugin(NewLoggerPlugin())
+	coreusage.RegisterDefaultPluginWithContextFilter(NewLoggerPlugin(), compactUsageContext)
+}
+
+// The dispatcher can outlive a request. Keep only the small metadata needed by
+// this plugin, never a Gin writer, request body, cancellation tree or headers.
+// SDK subscribers still receive the original context if they are registered.
+type failedPublicationKey struct{}
+
+func compactUsageContext(ctx context.Context) context.Context {
+	base := context.Background()
+	if ctx == nil {
+		return base
+	}
+	if meta, ok := coreusage.RequestMetadataFromContext(ctx); ok {
+		// Metadata values can be short substrings of a much larger request.
+		meta.APIIdentifier = strings.Clone(meta.APIIdentifier)
+		meta.ClientIP = strings.Clone(meta.ClientIP)
+		meta.Method = strings.Clone(meta.Method)
+		meta.Path = strings.Clone(meta.Path)
+		return coreusage.WithRequestMetadata(base, meta)
+	}
+	if ginCtx, ok := ctx.Value("gin").(*gin.Context); ok && ginCtx != nil {
+		id := resolveAPIIdentifier(ctx, coreusage.Record{})
+		if id == "unknown" {
+			id = ""
+		}
+		if ginCtx.Writer != nil && !resolveSuccess(ctx) {
+			base = context.WithValue(base, failedPublicationKey{}, true)
+		}
+		return coreusage.WithRequestMetadata(base, coreusage.RequestMetadata{APIIdentifier: strings.Clone(id), ClientIP: strings.Clone(resolveClientIP(ctx))})
+	}
+	return base
 }
 
 // LoggerPlugin collects in-memory request statistics for usage analysis.
@@ -49,6 +81,9 @@ func (p *LoggerPlugin) HandleUsage(ctx context.Context, record coreusage.Record)
 	if p == nil || p.stats == nil {
 		return
 	}
+	if ctx != nil && ctx.Value(failedPublicationKey{}) == true {
+		record.Failed = true
+	}
 	p.stats.Record(ctx, record)
 }
 
@@ -60,9 +95,13 @@ func StatisticsEnabled() bool { return statisticsEnabled.Load() }
 
 // RequestStatistics maintains aggregated request metrics in memory.
 type RequestStatistics struct {
-	mu sync.RWMutex
+	retentionMu sync.Mutex
+	mu          sync.RWMutex
 
-	batch *usageBatcher
+	batch    *usageBatcher
+	memory   memoryRetention
+	archive  *usageArchive
+	spooling *archiveCapture
 
 	totalRequests  int64
 	successCount   int64
@@ -74,6 +113,9 @@ type RequestStatistics struct {
 	// historyGeneration advances on destructive history mutations so a
 	// background restore cannot resurrect data cleared or pruned after it began.
 	historyGeneration uint64
+	consumedPending   string
+	disk              diskWindowState
+	restoreRemovals   map[string]struct{}
 
 	apis map[string]*apiStats
 
@@ -108,9 +150,8 @@ type RequestStatistics struct {
 	detailLocations       map[uint64]usageDetailLocation
 	detailIndexTombstones int
 	nextDetailID          uint64
-	authSeries            map[string]map[usageSeriesKey]struct{}
 	authDetailIDs         map[string][]uint64
-	stringPool            map[string]string
+	stringPool            map[string]internEntry
 	lastPrunedMinute      int64
 	legacyHourBuckets     map[legacyHourKey]*legacyHourStats
 	// The sparse attempt index already excludes deleted attempts from
@@ -127,14 +168,7 @@ type legacyHourKey struct {
 type legacyHourStats struct {
 	Requests int64
 	Tokens   int64
-	Entries  []legacyUsageEntry
-}
-
-type legacyUsageEntry struct {
-	Timestamp time.Time
-	Tokens    int64
-	Requests  int64
-	AuthIndex string
+	Rows     int
 }
 
 type usageSeriesKey struct {
@@ -165,6 +199,7 @@ type modelStats struct {
 }
 
 type authStats struct {
+	Rows          int
 	TotalRequests int64
 	SuccessCount  int64
 	FailureCount  int64
@@ -175,12 +210,9 @@ type authStats struct {
 }
 
 type authModelStats struct {
-	TotalRequests int64
-	SuccessCount  int64
-	FailureCount  int64
-	TotalTokens   int64
-	Tokens        TokenStats
-	LastUsedAt    time.Time
+	costAggregateStats
+	Rows       int
+	LastUsedAt time.Time
 }
 
 // RequestDetail stores the timestamp, latency, and token usage for a single request.
@@ -250,7 +282,8 @@ type StatisticsSnapshot struct {
 	FailureCount  int64 `json:"failure_count"`
 	TotalTokens   int64 `json:"total_tokens"`
 
-	APIs map[string]APISnapshot `json:"apis"`
+	APIs    map[string]APISnapshot `json:"apis"`
+	Archive *UsageArchiveSnapshot  `json:"archive,omitempty"`
 
 	RequestsByDay  map[string]int64 `json:"requests_by_day"`
 	RequestsByHour map[string]int64 `json:"requests_by_hour"`
@@ -284,6 +317,7 @@ func NewRequestStatistics() *RequestStatistics {
 
 func newRequestStatistics(async bool) *RequestStatistics {
 	statistics := &RequestStatistics{
+		memory: defaultMemoryRetention(),
 		// Page boundaries belong to this store, including across process restarts.
 		queryGeneration:   rand.Uint64(),
 		apis:              make(map[string]*apiStats),
@@ -300,10 +334,9 @@ func newRequestStatistics(async bool) *RequestStatistics {
 		hourBuckets:       make(map[int64]*usageAggregateBucket),
 		dayBuckets:        make(map[int64]*usageAggregateBucket),
 		legacyHourBuckets: make(map[legacyHourKey]*legacyHourStats),
-		authSeries:        make(map[string]map[usageSeriesKey]struct{}),
 		authDetailIDs:     make(map[string][]uint64),
 		detailLocations:   make(map[uint64]usageDetailLocation),
-		stringPool:        make(map[string]string),
+		stringPool:        make(map[string]internEntry),
 	}
 	if async {
 		statistics.batch = newUsageBatcher(statistics)
@@ -411,6 +444,7 @@ func (s *RequestStatistics) recordPreparedBatch(records []preparedUsageRecord) {
 		s.recordPreparedLocked(records[index], now)
 	}
 	s.pruneTimeBucketsLocked(now)
+	s.retainDetailsLocked(now)
 }
 
 func (s *RequestStatistics) recordPreparedLocked(record preparedUsageRecord, now time.Time) {
@@ -447,9 +481,7 @@ func (s *RequestStatistics) recordPreparedLocked(record preparedUsageRecord, now
 	requestDetail = stats.Models[modelName].Details[detailOffset]
 	s.updateAuthStats(modelName, requestDetail)
 	s.updateRealtimeAggregatesLocked(statsKey, modelName, requestDetail, now)
-	s.indexAuthSeriesLocked(statsKey, modelName, requestDetail.AuthIndex)
-	s.indexAuthDetailLocked(requestDetail.AuthIndex, detailID)
-	s.detailLocations[detailID] = usageDetailLocation{API: statsKey, Model: modelName, Offset: detailOffset}
+	s.indexLocationLocked(statsKey, modelName, detailOffset, detailID)
 	s.insertDetailRefLocked(usageDetailRef{Timestamp: requestDetail.Timestamp, ID: detailID}, requestDetail.ImageAggregation.Role == "attempt")
 	dayKey := requestDetail.Timestamp.Format("2006-01-02")
 	hourKey := requestDetail.Timestamp.Hour()
@@ -463,17 +495,6 @@ func (s *RequestStatistics) recordPreparedLocked(record preparedUsageRecord, now
 	s.tokenRowsByHour[hourKey] = saturatingAddInt64(s.tokenRowsByHour[hourKey], 1)
 	s.updateLegacyHourBucketLocked(requestDetail)
 	s.markChangedLocked()
-}
-
-func (s *RequestStatistics) internStringLocked(value string) string {
-	if value == "" {
-		return ""
-	}
-	if existing, ok := s.stringPool[value]; ok {
-		return existing
-	}
-	s.stringPool[value] = value
-	return value
 }
 
 func (s *RequestStatistics) updateAPIStats(stats *apiStats, model string, detail RequestDetail) (int, uint64) {
@@ -567,10 +588,11 @@ func (s *RequestStatistics) SnapshotWithState() (StatisticsSnapshot, uint64, uin
 	s.flushPending()
 
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-
 	result = s.snapshotLocked()
-	return result, s.changeCount, s.persistedCount
+	version, persisted := s.changeCount, s.persistedCount
+	s.mu.RUnlock()
+	result.Archive.sort()
+	return result, version, persisted
 }
 
 func (s *RequestStatistics) snapshotLocked() StatisticsSnapshot {
@@ -623,6 +645,7 @@ func (s *RequestStatistics) snapshotLocked() StatisticsSnapshot {
 		result.TokensByHour[key] = v
 	}
 
+	s.finishSnapshotLocked(&result)
 	return result
 }
 
@@ -648,11 +671,13 @@ type MergeResult struct {
 // MergeSnapshot merges an exported statistics snapshot into the current store.
 // Existing data is preserved and duplicate request details are skipped.
 func (s *RequestStatistics) MergeSnapshot(snapshot StatisticsSnapshot) MergeResult {
-	return s.mergeSnapshot(snapshot, false, true)
+	result, _ := s.ImportSnapshot(snapshot)
+	return result
 }
 
 func (s *RequestStatistics) mergePersistedSnapshot(snapshot StatisticsSnapshot) MergeResult {
-	return s.mergeSnapshot(snapshot, true, false)
+	result, _ := s.mergeSnapshot(snapshot, true, false)
+	return result
 }
 
 func (s *RequestStatistics) mergeSnapshotContext(ctx context.Context, snapshot StatisticsSnapshot, markPersistedIfClean, deduplicate bool) (MergeResult, error) {
@@ -670,24 +695,27 @@ func (s *RequestStatistics) mergeSnapshotContext(ctx context.Context, snapshot S
 	return result, errMerge
 }
 
-func (s *RequestStatistics) mergeSnapshot(snapshot StatisticsSnapshot, markPersistedIfClean, advanceHistory bool) MergeResult {
+func (s *RequestStatistics) mergeSnapshot(snapshot StatisticsSnapshot, markPersistedIfClean, advanceHistory bool) (MergeResult, error) {
 	result := MergeResult{}
 	if s == nil {
-		return result
+		return result, nil
 	}
 	s.flushPending()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cleanBeforeMerge := s.changeCount == s.persistedCount
-	result, _ = s.mergeSnapshotLocked(context.Background(), snapshot, true)
+	result, err := s.mergeSnapshotLocked(context.Background(), snapshot, true)
+	if err != nil {
+		return result, err
+	}
 	if advanceHistory && result.Added > 0 {
 		s.historyGeneration++
 	}
 	if markPersistedIfClean && cleanBeforeMerge {
 		s.persistedCount = s.changeCount
 	}
-	return result
+	return result, nil
 }
 
 func (s *RequestStatistics) mergeSnapshotLocked(ctx context.Context, snapshot StatisticsSnapshot, deduplicate bool) (MergeResult, error) {
@@ -698,9 +726,22 @@ func (s *RequestStatistics) mergeSnapshotLocked(ctx context.Context, snapshot St
 	default:
 	}
 	now := time.Now().UTC()
-	var seen map[string]struct{}
+	snapshot.restoreLegacyTotals()
+	if err := snapshot.Archive.validate(); err != nil {
+		return result, err
+	}
+	snap := snapshot.Archive
 	if deduplicate {
-		seen = make(map[string]struct{})
+		var err error
+		snap, result, err = s.planArchiveImportLocked(snapshot, now)
+		if err != nil {
+			return MergeResult{}, err
+		}
+	}
+	s.mergeArchiveLocked(snap, now)
+	var seen map[[32]byte]struct{}
+	if deduplicate {
+		seen = make(map[[32]byte]struct{}, len(s.detailLocations))
 		for apiName, stats := range s.apis {
 			if stats == nil {
 				continue
@@ -710,7 +751,7 @@ func (s *RequestStatistics) mergeSnapshotLocked(ctx context.Context, snapshot St
 					continue
 				}
 				for _, detail := range modelStatsValue.Details {
-					seen[dedupKey(apiName, modelName, detail)] = struct{}{}
+					seen[sha256.Sum256([]byte(dedupKey(apiName, modelName, detail)))] = struct{}{}
 				}
 			}
 		}
@@ -720,13 +761,6 @@ func (s *RequestStatistics) mergeSnapshotLocked(ctx context.Context, snapshot St
 		apiName = strings.TrimSpace(apiName)
 		if apiName == "" {
 			continue
-		}
-		stats, ok := s.apis[apiName]
-		if !ok || stats == nil {
-			stats = &apiStats{Models: make(map[string]*modelStats)}
-			s.apis[apiName] = stats
-		} else if stats.Models == nil {
-			stats.Models = make(map[string]*modelStats)
 		}
 		for modelName, modelSnapshot := range apiSnapshot.Models {
 			modelName = strings.TrimSpace(modelName)
@@ -750,21 +784,30 @@ func (s *RequestStatistics) mergeSnapshotLocked(ctx context.Context, snapshot St
 					detail.Timestamp = time.Now()
 				}
 				if deduplicate {
-					key := dedupKey(apiName, modelName, detail)
+					key := sha256.Sum256([]byte(dedupKey(apiName, modelName, detail)))
 					if _, exists := seen[key]; exists {
 						result.Skipped++
 						continue
 					}
 					seen[key] = struct{}{}
 				}
+				stats := s.apis[apiName]
+				if stats == nil {
+					stats = &apiStats{Models: make(map[string]*modelStats)}
+					s.apis[apiName] = stats
+				}
 				s.recordImported(apiName, modelName, stats, detail, now)
 				result.Added++
+				if result.Added%statisticsStreamBatchSize == 0 {
+					s.retainDetailsLocked(now)
+				}
 			}
 		}
 	}
 	if result.Added > 0 {
 		s.sortDetailIndexLocked()
 		s.pruneTimeBucketsLocked(now)
+		s.retainDetailsLocked(now)
 	}
 	select {
 	case <-ctx.Done():
@@ -792,7 +835,15 @@ func (s *RequestStatistics) ApplyPreparedRestore(prepared *RequestStatistics, ex
 		return MergeResult{}, false
 	}
 
-	liveSnapshot := s.snapshotLocked()
+	if len(s.restoreRemovals) > 0 {
+		if prepared.removeAuthIndexesLocked(s.restoreRemovals) > 0 {
+			prepared.markChangedLocked()
+		}
+	}
+	// Preserve (timestamp, insertion ID) order independently of per-model
+	// slice swaps. Borrow the detached live store instead of copying its payloads.
+	s.sortDetailIndexLocked()
+	live := RequestStatistics{apis: s.apis, detailLocations: s.detailLocations, detailIndex: s.detailIndex, archive: s.archive}
 	liveChangeCount := s.changeCount
 	historyGeneration := s.historyGeneration
 	s.adoptPreparedLocked(prepared)
@@ -803,7 +854,27 @@ func (s *RequestStatistics) ApplyPreparedRestore(prepared *RequestStatistics, ex
 		s.persistedCount = s.changeCount
 	}
 	s.historyGeneration = historyGeneration
-	result, _ := s.mergeSnapshotLocked(context.Background(), liveSnapshot, false)
+	now := time.Now().UTC()
+	s.mergeArchiveLocked(live.archive.snapshot(), now)
+	result := MergeResult{}
+	for _, ref := range live.detailIndex {
+		d, loc := live.lookupDetailLocked(ref.ID)
+		if d == nil {
+			continue
+		}
+		stats := s.apis[loc.API]
+		if stats == nil {
+			stats = &apiStats{Models: make(map[string]*modelStats)}
+			s.apis[loc.API] = stats
+		}
+		s.recordImported(loc.API, loc.Model, stats, *d, now)
+		result.Added++
+		if result.Added%statisticsStreamBatchSize == 0 {
+			s.retainDetailsLocked(now)
+		}
+	}
+	s.retainDetailsLocked(now)
+	s.pruneTimeBucketsLocked(now)
 	return result, true
 }
 
@@ -842,11 +913,16 @@ func (s *RequestStatistics) adoptPreparedLocked(prepared *RequestStatistics) {
 	s.detailIndexTombstones = prepared.detailIndexTombstones
 	s.removedDeliveries = prepared.removedDeliveries
 	s.nextDetailID = prepared.nextDetailID
-	s.authSeries = prepared.authSeries
 	s.authDetailIDs = prepared.authDetailIDs
 	s.stringPool = prepared.stringPool
 	s.lastPrunedMinute = prepared.lastPrunedMinute
 	s.legacyHourBuckets = prepared.legacyHourBuckets
+	s.archive = prepared.archive
+	s.consumedPending = prepared.consumedPending
+	s.disk = diskWindowState{}
+	s.invalidateFailuresLocked()
+	s.memory.resetWindow()
+	s.memory.tailMin = prepared.memory.tailMin
 }
 
 // HasPendingPersistence reports whether there are in-memory changes that have
@@ -918,18 +994,7 @@ func (s *RequestStatistics) clearMetaWithState() (MetaSnapshot, uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
-	previous := MetaSnapshot{
-		Version:       s.changeCount,
-		Enabled:       StatisticsEnabled(),
-		Available:     true,
-		AsOf:          now,
-		OldestAt:      usageTimePointer(s.oldestAt),
-		NewestAt:      usageTimePointer(s.newestAt),
-		TotalRequests: s.totalRequests,
-		SuccessCount:  s.successCount,
-		FailureCount:  s.failureCount,
-		TotalTokens:   s.totalTokens,
-	}
+	previous := s.metaLocked(now)
 	s.resetLocked()
 	s.historyGeneration++
 	s.markChangedLocked()
@@ -937,6 +1002,11 @@ func (s *RequestStatistics) clearMetaWithState() (MetaSnapshot, uint64) {
 }
 
 func (s *RequestStatistics) resetLocked() {
+	s.archive = nil
+	s.consumedPending = ""
+	s.disk = diskWindowState{}
+	s.memory.resetWindow()
+	s.invalidateFailuresLocked()
 	s.queryGeneration++
 	s.totalRequests = 0
 	s.successCount = 0
@@ -970,9 +1040,8 @@ func (s *RequestStatistics) resetLocked() {
 	s.detailIndexTombstones = 0
 	s.removedDeliveries = nil
 	s.nextDetailID = 0
-	s.authSeries = make(map[string]map[usageSeriesKey]struct{})
 	s.authDetailIDs = make(map[string][]uint64)
-	s.stringPool = make(map[string]string)
+	s.stringPool = make(map[string]internEntry)
 	s.lastPrunedMinute = 0
 }
 
@@ -997,10 +1066,16 @@ func (s *RequestStatistics) RemoveAuthIndexes(indexes []string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	removed := s.removeAuthIndexesLocked(indexSet)
+	if s.restoreRemovals != nil {
+		for id := range indexSet {
+			s.restoreRemovals[id] = struct{}{}
+		}
+	} else {
+		s.historyGeneration++
+	}
 	if removed == 0 {
 		return 0
 	}
-	s.historyGeneration++
 	s.markChangedLocked()
 	return removed
 }
@@ -1016,9 +1091,16 @@ func (s *RequestStatistics) PruneAuthIndexes(valid map[string]struct{}) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stale := make(map[string]struct{})
-	for authIndex := range s.authSeries {
+	for authIndex := range s.authDetailIDs {
 		if _, ok := valid[authIndex]; !ok {
 			stale[authIndex] = struct{}{}
+		}
+	}
+	if s.archive != nil {
+		for index := range s.archive.byAuth {
+			if _, ok := valid[index]; !ok {
+				stale[index] = struct{}{}
+			}
 		}
 	}
 	removed := s.removeAuthIndexesLocked(stale)
@@ -1038,9 +1120,9 @@ func (s *RequestStatistics) removeAuthIndexesLocked(indexSet map[string]struct{}
 	affectedMinuteBuckets := make(map[int64]struct{})
 	affectedHourBuckets := make(map[int64]struct{})
 	affectedDayBuckets := make(map[int64]struct{})
-	extremeRemoved := false
-	futureExtremeRemoved := false
-	removed := 0
+	removed := s.removeArchivedAuthsLocked(indexSet)
+	extremeRemoved := removed > 0
+	futureExtremeRemoved := removed > 0
 	for authIndex := range indexSet {
 		for _, detailID := range s.authDetailIDs[authIndex] {
 			detail, location, ok := s.detailForIDLocked(detailID)
@@ -1063,7 +1145,8 @@ func (s *RequestStatistics) removeAuthIndexesLocked(indexSet map[string]struct{}
 			if detail.Timestamp.Equal(s.dayOnlyFutureOldest) || detail.Timestamp.Equal(s.dayOnlyFutureNewest) {
 				futureExtremeRemoved = true
 			}
-			s.removeDetailAggregatesLocked(location.API, location.Model, stats, modelStatsValue, detail)
+			s.unlinkTimeIDsLocked(&detail, location)
+			s.removeDetailAggregatesLocked(location.API, location.Model, stats, modelStatsValue, detail, false)
 			s.removeDetailAtLocked(modelStatsValue, location, detailID)
 			if len(modelStatsValue.Details) == 0 {
 				delete(stats.Models, location.Model)
@@ -1078,7 +1161,6 @@ func (s *RequestStatistics) removeAuthIndexesLocked(indexSet map[string]struct{}
 		return 0
 	}
 	for authIndex := range indexSet {
-		delete(s.authSeries, authIndex)
 		delete(s.authDetailIDs, authIndex)
 		delete(s.auths, authIndex)
 	}
@@ -1087,6 +1169,9 @@ func (s *RequestStatistics) removeAuthIndexesLocked(indexSet map[string]struct{}
 		s.restoreDetailRangeTimesLocked(extremeRemoved, futureExtremeRemoved)
 	}
 	s.compactDetailIndexLocked()
+	s.maybeReleaseHistoryCapacityLocked()
+	s.restoreArchiveBoundsLocked()
+	s.invalidateFailuresLocked()
 	return removed
 }
 
@@ -1100,6 +1185,12 @@ func (s *RequestStatistics) removeDetailAtLocked(modelStatsValue *modelStats, lo
 			s.removedDeliveries = append(s.removedDeliveries, row.Timestamp)
 		}
 	}
+	s.dropRowLocked(modelStatsValue, location, detailID)
+	s.detailIndexTombstones++
+}
+
+func (s *RequestStatistics) dropRowLocked(modelStatsValue *modelStats, location usageDetailLocation, detailID uint64) {
+	s.releaseStringsLocked(location.API, location.Model, &modelStatsValue.Details[location.Offset])
 	lastOffset := len(modelStatsValue.Details) - 1
 	if location.Offset != lastOffset {
 		moved := modelStatsValue.Details[lastOffset]
@@ -1112,21 +1203,24 @@ func (s *RequestStatistics) removeDetailAtLocked(modelStatsValue *modelStats, lo
 	modelStatsValue.Details[lastOffset] = RequestDetail{}
 	modelStatsValue.Details = modelStatsValue.Details[:lastOffset]
 	delete(s.detailLocations, detailID)
-	s.detailIndexTombstones++
+	modelStatsValue.Details = shrinkHistorySlice(modelStatsValue.Details)
 }
 
-func (s *RequestStatistics) removeDetailAggregatesLocked(apiName, modelName string, stats *apiStats, modelStatsValue *modelStats, detail RequestDetail) {
+func (s *RequestStatistics) removeDetailAggregatesLocked(apiName, modelName string, stats *apiStats, modelStatsValue *modelStats, detail RequestDetail, oldest bool) {
 	subtractUsageAggregate(&s.totalRequests, &s.successCount, &s.failureCount, &s.totalTokens, &s.tokens, detail)
 	subtractUsageAggregate(&stats.TotalRequests, &stats.SuccessCount, &stats.FailureCount, &stats.TotalTokens, &stats.Tokens, detail)
 	subtractUsageAggregate(&modelStatsValue.TotalRequests, &modelStatsValue.SuccessCount, &modelStatsValue.FailureCount, &modelStatsValue.TotalTokens, &modelStatsValue.Tokens, detail)
-	if stats.LastUsedAt.Equal(detail.Timestamp) {
+	if !oldest && stats.LastUsedAt.Equal(detail.Timestamp) {
 		stats.LastUsedAt = time.Time{}
 	}
-	if modelStatsValue.LastUsedAt.Equal(detail.Timestamp) {
+	if !oldest && modelStatsValue.LastUsedAt.Equal(detail.Timestamp) {
 		modelStatsValue.LastUsedAt = time.Time{}
 	}
 	if aggregate := s.models[modelName]; aggregate != nil {
 		aggregate.removeDetail(detail)
+		if !oldest && aggregate.LastUsedAt.Equal(detail.Timestamp) {
+			aggregate.LastUsedAt = time.Time{}
+		}
 		if aggregate.empty() {
 			delete(s.models, modelName)
 		}
@@ -1137,6 +1231,9 @@ func (s *RequestStatistics) removeDetailAggregatesLocked(apiName, modelName stri
 	}
 	if aggregate := s.sources[source]; aggregate != nil {
 		aggregate.removeDetail(detail)
+		if !oldest && aggregate.LastUsedAt.Equal(detail.Timestamp) {
+			aggregate.LastUsedAt = time.Time{}
+		}
 		if aggregate.empty() {
 			delete(s.sources, source)
 		}
@@ -1424,33 +1521,20 @@ func touchNestedAggregateMapTime(values map[string]map[string]*aggregateStats, f
 }
 
 func (s *RequestStatistics) removeLegacyHourEntryLocked(detail RequestDetail) {
-	timestamp := detail.Timestamp
-	start := timestamp.Add(-time.Duration(timestamp.Minute()) * time.Minute).
-		Add(-time.Duration(timestamp.Second()) * time.Second).
-		Add(-time.Duration(timestamp.Nanosecond()))
-	key := legacyHourKey{StartUnix: start.Unix(), Day: timestamp.Format("2006-01-02"), Hour: timestamp.Hour()}
+	key := localHourKey(detail.Timestamp)
 	stats := s.legacyHourBuckets[key]
 	if stats == nil {
 		return
 	}
-	wantedAuth := strings.TrimSpace(detail.AuthIndex)
-	wantedTokens := normaliseTokenStats(detail.Tokens).TotalTokens
-	wantedRequests := int64(1)
-	if !detail.countsAsRequest() {
-		wantedRequests = 0
-	}
-	for index, entry := range stats.Entries {
-		if !entry.Timestamp.Equal(timestamp) || entry.Tokens != wantedTokens || entry.Requests != wantedRequests || strings.TrimSpace(entry.AuthIndex) != wantedAuth {
-			continue
-		}
-		stats.Entries = append(stats.Entries[:index], stats.Entries[index+1:]...)
-		stats.Requests = subtractNonNegativeInt64(stats.Requests, wantedRequests)
-		stats.Tokens = subtractNonNegativeInt64(stats.Tokens, wantedTokens)
-		if len(stats.Entries) == 0 {
-			delete(s.legacyHourBuckets, key)
-		}
+	stats.Rows--
+	if stats.Rows <= 0 {
+		delete(s.legacyHourBuckets, key)
 		return
 	}
+	if detail.countsAsRequest() {
+		stats.Requests = subtractNonNegativeInt64(stats.Requests, 1)
+	}
+	stats.Tokens = subtractNonNegativeInt64(stats.Tokens, detail.Tokens.TotalTokens)
 }
 
 func (s *RequestStatistics) removeFromTimeBucketLocked(buckets map[int64]*usageAggregateBucket, step time.Duration, apiName, modelName string, detail RequestDetail) {
@@ -1513,9 +1597,7 @@ func (s *RequestStatistics) recordImported(apiName, modelName string, stats *api
 	detail = stats.Models[modelName].Details[detailOffset]
 	s.updateAuthStats(modelName, detail)
 	s.updateRealtimeAggregatesLocked(apiName, modelName, detail, now)
-	s.indexAuthSeriesLocked(apiName, modelName, detail.AuthIndex)
-	s.indexAuthDetailLocked(detail.AuthIndex, detailID)
-	s.detailLocations[detailID] = usageDetailLocation{API: apiName, Model: modelName, Offset: detailOffset}
+	s.indexLocationLocked(apiName, modelName, detailOffset, detailID)
 	s.insertDetailRefLocked(usageDetailRef{Timestamp: detail.Timestamp, ID: detailID}, detail.ImageAggregation.Role == "attempt")
 
 	dayKey := detail.Timestamp.Format("2006-01-02")
@@ -1534,6 +1616,8 @@ func (s *RequestStatistics) recordImported(apiName, modelName string, stats *api
 }
 
 func (s *RequestStatistics) rebuildLocked() {
+	s.memory.resetWindow()
+	s.invalidateFailuresLocked()
 	s.queryGeneration++
 	s.totalRequests = 0
 	s.successCount = 0
@@ -1566,9 +1650,8 @@ func (s *RequestStatistics) rebuildLocked() {
 	s.detailIndexTombstones = 0
 	s.removedDeliveries = nil
 	s.nextDetailID = 0
-	s.authSeries = make(map[string]map[usageSeriesKey]struct{})
 	s.authDetailIDs = make(map[string][]uint64)
-	s.stringPool = make(map[string]string)
+	s.stringPool = make(map[string]internEntry)
 	s.lastPrunedMinute = 0
 	now := time.Now().UTC()
 
@@ -1633,8 +1716,8 @@ func (s *RequestStatistics) rebuildLocked() {
 				updateAPIAggregates(stats, modelStatsValue, detail)
 				s.updateAuthStats(modelName, detail)
 				s.updateRealtimeAggregatesLocked(apiName, modelName, detail, now)
-				s.indexAuthSeriesLocked(apiName, modelName, detail.AuthIndex)
-				s.indexAuthDetailLocked(detail.AuthIndex, detail.internalID)
+				s.internStringLocked(apiName)
+				s.internStringLocked(modelName)
 
 				dayKey := detail.Timestamp.Format("2006-01-02")
 				hourKey := detail.Timestamp.Hour()
@@ -1654,28 +1737,8 @@ func (s *RequestStatistics) rebuildLocked() {
 		}
 	}
 	s.rebuildDetailIndexLocked()
+	s.restoreArchiveBoundsLocked()
 	s.pruneTimeBucketsLocked(now)
-}
-
-func (s *RequestStatistics) indexAuthSeriesLocked(apiName, modelName, authIndex string) {
-	authIndex = strings.TrimSpace(authIndex)
-	if authIndex == "" {
-		return
-	}
-	series := s.authSeries[authIndex]
-	if series == nil {
-		series = make(map[usageSeriesKey]struct{})
-		s.authSeries[authIndex] = series
-	}
-	series[usageSeriesKey{API: apiName, Model: modelName}] = struct{}{}
-}
-
-func (s *RequestStatistics) indexAuthDetailLocked(authIndex string, detailID uint64) {
-	authIndex = strings.TrimSpace(authIndex)
-	if authIndex == "" || detailID == 0 {
-		return
-	}
-	s.authDetailIDs[authIndex] = append(s.authDetailIDs[authIndex], detailID)
 }
 
 func (s *RequestStatistics) markChangedLocked() {
@@ -1706,6 +1769,9 @@ func dedupKey(apiName, modelName string, detail RequestDetail) string {
 		tokens.CacheCreationTokens,
 		tokens.TotalTokens,
 	)
+	if detail.RequestID != "" {
+		key += fmt.Sprintf("|request|%q", detail.RequestID)
+	}
 	if detail.CorrelationIDs != (coreusage.CorrelationIDs{}) {
 		key += fmt.Sprintf("|client|%q|%q|%q", detail.SessionID, detail.ParentSessionID, detail.ClientRequestID)
 	}

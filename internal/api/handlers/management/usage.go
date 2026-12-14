@@ -562,8 +562,12 @@ func (h *Handler) ExportUsageStatistics(c *gin.Context) {
 	if stats := h.usageStatisticsSnapshot(); stats != nil {
 		snapshot = stats.Snapshot()
 	}
+	version := 1
+	if snapshot.Archive != nil {
+		version = 2
+	}
 	c.JSON(http.StatusOK, usageExportPayload{
-		Version:    1,
+		Version:    version,
 		ExportedAt: time.Now().UTC(),
 		Usage:      snapshot,
 	})
@@ -588,13 +592,21 @@ func (h *Handler) ImportUsageStatistics(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid json"})
 		return
 	}
-	if payload.Version != 0 && payload.Version != 1 {
+	if payload.Version != 0 && payload.Version != 1 && payload.Version != 2 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported version"})
 		return
 	}
 
-	result := stats.MergeSnapshot(payload.Usage)
-	snapshot := stats.Snapshot()
+	result, err := stats.ImportSnapshot(payload.Usage)
+	if errors.Is(err, usage.ErrUsageArchiveOverlap) {
+		c.JSON(http.StatusConflict, gin.H{"error": "usage_archive_overlap"})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid usage archive"})
+		return
+	}
+	snapshot := stats.Meta()
 	c.JSON(http.StatusOK, gin.H{
 		"added":           result.Added,
 		"skipped":         result.Skipped,

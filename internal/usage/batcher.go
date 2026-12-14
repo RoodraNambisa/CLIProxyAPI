@@ -101,8 +101,16 @@ func (b *usageBatcher) snapshot() UsageBatchRuntimeSnapshot {
 
 func (b *usageBatcher) run() {
 	batch := make([]preparedUsageRecord, 0, usageBatchMaxRecords)
+	sweep := time.NewTicker(time.Minute)
+	defer sweep.Stop()
 	for {
-		item := <-b.queue
+		var item usageBatchItem
+		select {
+		case item = <-b.queue:
+		case now := <-sweep.C:
+			b.owner.sweepMemory(now.UTC())
+			continue
+		}
 		if item.barrier != nil {
 			close(item.barrier)
 			continue
@@ -123,6 +131,7 @@ func (b *usageBatcher) run() {
 			}
 		}
 		b.owner.recordPreparedBatch(batch)
+		clear(batch)
 		b.queuedRecords.Add(-int64(len(batch)))
 		b.processed.Add(uint64(len(batch)))
 		b.batches.Add(1)
