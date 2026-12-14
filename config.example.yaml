@@ -383,14 +383,15 @@ usage-statistics-detail-retention-days: 0
 # Set to 0 to disable the snapshot size limit.
 usage-statistics-max-storage-megabytes: 0
 
-# Shared USD prices per one million tokens for server-side usage cost reports.
-# Model names are matched exactly after trimming and converting to lowercase.
+# Custom USD rates per million tokens override the built-in standard rates.
+# Omit a model to use its catalog price. Explicit zero is a valid custom price.
+# Model names match exactly after trimming and converting to lowercase.
 usage-pricing:
   models:
 #    gpt-5.4:
-#      input-per-million: 1.25
-#      output-per-million: 10
-#      cached-input-per-million: 0.125
+#      input-per-million: 2.50
+#      output-per-million: 15
+#      cached-input-per-million: 0.25
 
 # Proxy URL. Supports socks5/http/https protocols. Example: socks5://user:pass@192.168.1.1:1080/
 # Per-entry proxy-url also supports "direct" or "none" to bypass both the global proxy-url and environment proxies explicitly.

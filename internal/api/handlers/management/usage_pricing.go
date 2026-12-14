@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 
@@ -13,14 +14,25 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 )
 
-// GetUsagePrices returns the shared server-side model price table.
+// Keep the read-only catalog separate. Older clients round-trip only models
+// and must never freeze the built-in rates into user configuration.
+var standardModelPrices = config.DefaultUsageModelPrices()
+var standardCostPrices = func() map[string]usage.ModelPrice {
+	out := make(map[string]usage.ModelPrice, len(standardModelPrices))
+	for key, p := range standardModelPrices {
+		out[key] = usage.ModelPrice(p)
+	}
+	return out
+}()
+
+// GetUsagePrices returns the configured and built-in standard price tables.
 func (h *Handler) GetUsagePrices(c *gin.Context) {
 	pricing, ok := h.usagePricingSnapshot()
 	if !ok {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	c.JSON(http.StatusOK, pricing)
+	c.JSON(http.StatusOK, gin.H{"models": pricing.Models, "defaults": standardModelPrices, "defaults_as_of": config.UsageModelPricesAsOf})
 }
 
 // PutUsagePrices replaces the shared server-side model price table.
@@ -71,9 +83,18 @@ func (h *Handler) PatchUsagePrices(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
+	// Browser-local legacy prices may be imported by only the first writer.
+	if strings.TrimSpace(c.GetHeader("If-None-Match")) == "*" && len(h.cfg.UsagePricing.Models) > 0 {
+		c.JSON(http.StatusPreconditionFailed, gin.H{"error": "custom_usage_prices_exist"})
+		return
+	}
 	models := cloneUsagePricingModels(h.cfg.UsagePricing.Models)
 	for model, patch := range patches {
-		models[model] = patch.apply(models[model])
+		price, configured := models[model]
+		if !configured {
+			price = standardModelPrices[model]
+		}
+		models[model] = patch.apply(price)
 	}
 	merged, err := config.NormalizeUsagePricing(config.UsagePricingConfig{Models: models})
 	if err != nil {
@@ -144,22 +165,15 @@ func (h *Handler) usagePricingSnapshot() (config.UsagePricingConfig, bool) {
 	return config.UsagePricingConfig{Models: cloneUsagePricingModels(cfg.UsagePricing.Models)}, true
 }
 
+// Cost callers only read these tables. The common case needs no per-page copy.
 func (h *Handler) usageCostPrices() map[string]usage.ModelPrice {
-	pricing, ok := h.usagePricingSnapshot()
-	if !ok {
-		return map[string]usage.ModelPrice{}
+	cfg := h.currentConfig()
+	if cfg == nil || len(cfg.UsagePricing.Models) == 0 {
+		return standardCostPrices
 	}
-	pricing, err := config.NormalizeUsagePricing(pricing)
-	if err != nil {
-		return map[string]usage.ModelPrice{}
-	}
-	prices := make(map[string]usage.ModelPrice, len(pricing.Models))
-	for model, price := range pricing.Models {
-		prices[model] = usage.ModelPrice{
-			InputPerMillion:       price.InputPerMillion,
-			OutputPerMillion:      price.OutputPerMillion,
-			CachedInputPerMillion: price.CachedInputPerMillion,
-		}
+	prices := maps.Clone(standardCostPrices)
+	for name, p := range cfg.UsagePricing.Models {
+		prices[strings.ToLower(strings.TrimSpace(name))] = usage.ModelPrice(p)
 	}
 	return prices
 }
