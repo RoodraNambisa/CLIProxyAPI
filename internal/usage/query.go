@@ -155,6 +155,8 @@ type DetailQuery struct {
 	ExecutionFilter       string
 	// SessionID matches only the value stored under the collection policy.
 	SessionID string `json:"-"`
+	// RequestID matches the complete local CPA ID, independent of client and upstream IDs.
+	RequestID string
 
 	API       string
 	Model     string
@@ -217,6 +219,7 @@ type DetailEntry struct {
 // DetailPage is a filtered and paginated detail response.
 type DetailPage struct {
 	Snapshot                  string `json:"snapshot,omitempty"`
+	RequestIDSupported        bool   `json:"request_id_supported"`
 	RequestPathSupported      bool   `json:"request_path_supported"`
 	ExecutionFiltersSupported bool   `json:"execution_filters_supported"`
 	// Resolved by management after releasing the statistics lock. Runtime
@@ -748,6 +751,9 @@ func authUsageSnapshot(authIndex string, stats *authStats) AuthUsageSnapshot {
 }
 
 func detailMatchesQuery(detail *RequestDetail, query *DetailQuery) bool {
+	if query.RequestID != "" && detail.RequestID != query.RequestID {
+		return false
+	}
 	if query.SessionID != "" && detail.SessionID != query.SessionID {
 		return false
 	}
@@ -1086,6 +1092,7 @@ func newDetailPage(items []DetailEntry, total, offset, limit int) DetailPage {
 		nextOffset = end
 	}
 	return DetailPage{
+		RequestIDSupported:        true,
 		RequestPathSupported:      true,
 		ExecutionFiltersSupported: true,
 		Items:                     items,

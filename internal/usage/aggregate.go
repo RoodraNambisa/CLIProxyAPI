@@ -54,10 +54,12 @@ type usageDetailRef struct {
 }
 
 type usageDetailLocation struct {
-	API       string
-	Model     string
-	Offset    int
-	positions [4]uint32
+	API   string
+	Model string
+	// The live window is limited to MaxInt32 rows plus a pending batch.
+	// Keep all slice positions 32-bit and the lifetime row ID 64-bit.
+	Offset    uint32
+	positions [detailSlotCount]uint32
 }
 
 func newUsageAggregateBucket() *usageAggregateBucket {
@@ -446,6 +448,7 @@ func (s *RequestStatistics) rebuildDetailIndexLocked() {
 	s.detailIndexTombstones = 0
 	s.removedDeliveries = nil
 	s.authDetailIDs = make(map[string][]uint64)
+	s.requestDetailIDs = nil
 	clearAggregateBucketDetailRefs(s.minuteBuckets)
 	clearAggregateBucketDetailRefs(s.hourBuckets)
 	clearAggregateBucketDetailRefs(s.dayBuckets)
@@ -862,7 +865,7 @@ func (s *RequestStatistics) lookupDetailLocked(detailID uint64) (*RequestDetail,
 		return nil, usageDetailLocation{}
 	}
 	modelStatsValue := stats.Models[location.Model]
-	if modelStatsValue == nil || location.Offset < 0 || location.Offset >= len(modelStatsValue.Details) {
+	if modelStatsValue == nil || location.Offset >= uint32(len(modelStatsValue.Details)) {
 		return nil, usageDetailLocation{}
 	}
 	detail := &modelStatsValue.Details[location.Offset]

@@ -975,7 +975,7 @@ func TestRequestStatisticsRemoveAndPruneRebuildAuthSummaries(t *testing.T) {
 	stats.mu.RLock()
 	for detailID, location := range stats.detailLocations {
 		modelStatsValue := stats.apis[location.API].Models[location.Model]
-		if location.Offset < 0 || location.Offset >= len(modelStatsValue.Details) || modelStatsValue.Details[location.Offset].internalID != detailID {
+		if offset := int(location.Offset); offset < 0 || offset >= len(modelStatsValue.Details) || modelStatsValue.Details[offset].internalID != detailID {
 			stats.mu.RUnlock()
 			t.Fatalf("detail location %d = %+v is inconsistent", detailID, location)
 		}

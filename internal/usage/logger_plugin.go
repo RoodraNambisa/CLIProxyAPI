@@ -151,6 +151,7 @@ type RequestStatistics struct {
 	detailIndexTombstones int
 	nextDetailID          uint64
 	authDetailIDs         map[string][]uint64
+	requestDetailIDs      map[uint16][]uint64
 	stringPool            map[string]internEntry
 	lastPrunedMinute      int64
 	legacyHourBuckets     map[legacyHourKey]*legacyHourStats
@@ -914,6 +915,7 @@ func (s *RequestStatistics) adoptPreparedLocked(prepared *RequestStatistics) {
 	s.removedDeliveries = prepared.removedDeliveries
 	s.nextDetailID = prepared.nextDetailID
 	s.authDetailIDs = prepared.authDetailIDs
+	s.requestDetailIDs = prepared.requestDetailIDs
 	s.stringPool = prepared.stringPool
 	s.lastPrunedMinute = prepared.lastPrunedMinute
 	s.legacyHourBuckets = prepared.legacyHourBuckets
@@ -1041,6 +1043,7 @@ func (s *RequestStatistics) resetLocked() {
 	s.removedDeliveries = nil
 	s.nextDetailID = 0
 	s.authDetailIDs = make(map[string][]uint64)
+	s.requestDetailIDs = nil
 	s.stringPool = make(map[string]internEntry)
 	s.lastPrunedMinute = 0
 }
@@ -1176,7 +1179,7 @@ func (s *RequestStatistics) removeAuthIndexesLocked(indexSet map[string]struct{}
 }
 
 func (s *RequestStatistics) removeDetailAtLocked(modelStatsValue *modelStats, location usageDetailLocation, detailID uint64) {
-	if modelStatsValue == nil || location.Offset < 0 || location.Offset >= len(modelStatsValue.Details) {
+	if modelStatsValue == nil || location.Offset >= uint32(len(modelStatsValue.Details)) {
 		return
 	}
 	// A large batch is compacted before releasing the write lock.
@@ -1190,9 +1193,22 @@ func (s *RequestStatistics) removeDetailAtLocked(modelStatsValue *modelStats, lo
 }
 
 func (s *RequestStatistics) dropRowLocked(modelStatsValue *modelStats, location usageDetailLocation, detailID uint64) {
-	s.releaseStringsLocked(location.API, location.Model, &modelStatsValue.Details[location.Offset])
+	row := &modelStatsValue.Details[location.Offset]
+	if row.RequestID != "" {
+		key := requestIDBucket(row.RequestID)
+		ids := s.unlinkIDLocked(s.requestDetailIDs[key], location, requestSlot, detailID)
+		if len(ids) == 0 {
+			delete(s.requestDetailIDs, key)
+			if len(s.requestDetailIDs) == 0 {
+				s.requestDetailIDs = nil
+			}
+		} else {
+			s.requestDetailIDs[key] = ids
+		}
+	}
+	s.releaseStringsLocked(location.API, location.Model, row)
 	lastOffset := len(modelStatsValue.Details) - 1
-	if location.Offset != lastOffset {
+	if int(location.Offset) != lastOffset {
 		moved := modelStatsValue.Details[lastOffset]
 		modelStatsValue.Details[location.Offset] = moved
 		if movedLocation, ok := s.detailLocations[moved.internalID]; ok {

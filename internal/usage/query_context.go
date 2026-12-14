@@ -40,7 +40,7 @@ func lockUsageQuery(ctx context.Context, try func() bool) error {
 	}
 }
 
-func (s *RequestStatistics) queryReadLock(ctx context.Context) error {
+func (s *RequestStatistics) queryReadLock(ctx context.Context, needTimeIndex bool) error {
 	if err := s.batch.flushContext(ctx); err != nil {
 		return err
 	}
@@ -48,7 +48,7 @@ func (s *RequestStatistics) queryReadLock(ctx context.Context) error {
 		if err := lockUsageQuery(ctx, s.mu.TryRLock); err != nil {
 			return err
 		}
-		if !s.detailIndexDirty {
+		if !needTimeIndex || !s.detailIndexDirty {
 			return nil
 		}
 		s.mu.RUnlock()
@@ -297,7 +297,7 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 	if s == nil {
 		return empty, nil
 	}
-	if err := s.queryReadLock(ctx); err != nil {
+	if err := s.queryReadLock(ctx, query.RequestID == ""); err != nil {
 		return empty, err
 	}
 	defer s.mu.RUnlock()
@@ -309,20 +309,29 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 	if err != nil {
 		return empty, err
 	}
-	start, end := s.queryIndexBoundsLocked(query.TimeRange)
-	// Auth IDs support swap-delete. For a narrow time window the sorted
-	// timestamp index can be smaller than one credential's entire history.
-	var authIDs []uint64
-	if query.AuthIndex != "" {
-		authIDs = s.authDetailIDs[query.AuthIndex]
+	// An exact lookup need not sort the global history. If already sorted,
+	// the time window may be narrower than either list of candidate IDs.
+	start, end := 0, len(s.detailIndex)
+	if !s.detailIndexDirty {
+		start, end = s.queryIndexBoundsLocked(query.TimeRange)
 	}
-	useAuthIndex := query.AuthIndex != "" && len(authIDs) < end-start
+	var ids []uint64
+	if query.RequestID != "" {
+		ids = s.requestDetailIDs[requestIDBucket(query.RequestID)]
+	}
+	if query.AuthIndex != "" {
+		authIDs := s.authDetailIDs[query.AuthIndex]
+		if query.RequestID == "" || len(authIDs) < len(ids) {
+			ids = authIDs
+		}
+	}
+	useIDs := (query.RequestID != "" || query.AuthIndex != "") && (s.detailIndexDirty || len(ids) < end-start)
 	delivery := query.ImageAggregationRole == "delivery"
 	unfiltered := (delivery || query.ImageAggregationRole == "" || query.ImageAggregationRole == "all") &&
 		query.ImageAggregationBatch == "" && query.ImageAggregationIndex == nil &&
 		query.API == "" && query.Model == "" && query.AuthIndex == "" && query.Source == "" &&
 		query.ClientIP == "" && query.RequestPath == "" && query.Failed == nil &&
-		query.ExecutionFilter == "" && query.SessionID == ""
+		query.ExecutionFilter == "" && query.SessionID == "" && query.RequestID == ""
 	// A few late completions should not force a scan of the entire history.
 	// Compare the sparse exceptions with the size of the time window.
 	knownCount := unfiltered && (delivery || s.detailIndexTombstones == 0) &&
@@ -340,10 +349,18 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 	maxInt := int(^uint(0) >> 1)
 	k := min(offset, maxInt-query.Limit) + query.Limit
 	k = min(k, len(s.detailLocations), end-start)
-	if useAuthIndex {
-		k = min(k, len(authIDs))
+	if useIDs {
+		k = min(k, len(ids))
 	}
-	selected := make([]usageQueryCandidate, 0, min(k, query.Limit))
+	// Most exact lookups have zero or one match. Avoid a page-sized heap
+	// allocation and count only if the offset already exceeds all candidates.
+	var first [1]usageQueryCandidate
+	selected := first[:0]
+	if query.RequestID == "" {
+		selected = make([]usageQueryCandidate, 0, min(k, query.Limit))
+	} else if offset >= k {
+		k = 0
+	}
 	compare := func(a, b usageQueryCandidate) int { return compareUsageCandidates(a, b, query.SortBy, query.SortOrder) }
 	consider := func(detail *RequestDetail, api, model string) bool {
 		if unfiltered {
@@ -378,12 +395,12 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 	// Large filtered windows need an exact count. Visit contiguous rows
 	// rather than following three maps for every timestamp. No index grows
 	// with the number of distinct sessions. Small windows keep the time index.
-	if !useAuthIndex && !unfiltered && end-start > len(s.detailLocations)/2 {
+	if !useIDs && !unfiltered && end-start > len(s.detailLocations)/2 {
 		if err := s.visitFilteredDetailsLocked(ctx, &query, high, consider); err != nil {
 			return empty, err
 		}
-	} else if useAuthIndex {
-		for i := range authIDs {
+	} else if useIDs {
+		for i := range ids {
 			if i%usageQueryBatchSize == 0 {
 				if err := ctx.Err(); err != nil {
 					return empty, err
@@ -391,9 +408,9 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 			}
 			index := i
 			if query.SortBy == SortByCreatedAt && query.SortOrder == SortOrderDesc {
-				index = len(authIDs) - 1 - i
+				index = len(ids) - 1 - i
 			}
-			visitID(authIDs[index])
+			visitID(ids[index])
 		}
 	} else {
 		for i := 0; i < end-start; i++ {
