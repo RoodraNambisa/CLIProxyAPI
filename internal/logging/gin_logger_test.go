@@ -236,3 +236,16 @@ func TestGinLogrusRecoveryHandlesRegularPanic(t *testing.T) {
 		t.Fatalf("expected 500, got %d", recorder.Code)
 	}
 }
+
+func TestRequestIDRoutesForCapture(t *testing.T) {
+	for _, path := range []string{"/v1/realtime", "/v1/live/abc", "/backend-api/codex/responses", "/backend-api/codex/responses/compact", "/v1/audio/speech", "/v1/decisions", "/v1/tts", "/v1/videos/generations", "/v1/interactions", "/v1beta/interactions", "/muse-code/search", "/muse-code/browser_open"} {
+		if !isAIAPIPath(path) {
+			t.Errorf("missing request ID on %q", path)
+		}
+	}
+	for _, path := range []string{"/v0/management/request-captures", "/v0/management/logs", "/healthz"} {
+		if isAIAPIPath(path) {
+			t.Errorf("unexpected inference attribution on %q", path)
+		}
+	}
+}

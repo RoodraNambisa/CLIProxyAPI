@@ -29,6 +29,17 @@ var aiAPIPrefixes = []string{
 	"/v1/alpha/search",
 	"/backend-api/codex/alpha/search",
 	"/v1beta/models/",
+	"/v1/interactions",
+	"/v1beta/interactions",
+	"/v1/decisions",
+	"/v1/audio/speech",
+	"/v1/tts",
+	"/v1/videos",
+	"/v1/realtime",
+	"/v1/live",
+	"/backend-api/codex/responses",
+	"/muse-code/search",
+	"/muse-code/browser_open",
 }
 
 // GinLogrusLogger returns a Gin middleware handler that logs HTTP requests and responses

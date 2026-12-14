@@ -189,3 +189,13 @@ func RecordResponseError(c *gin.Context, status int, body []byte, causes ...erro
 	}
 	c.Set(responseErrorContextKey, diagnostic)
 }
+
+// ResponseFailed includes terminal stream errors after a 200 was committed.
+func ResponseFailed(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	v, _ := c.Get(responseErrorContextKey)
+	d, ok := v.(responseErrorDiagnostic)
+	return ok && d.status >= 400
+}

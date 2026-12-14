@@ -6,6 +6,7 @@ package middleware
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -49,6 +50,17 @@ func (r *RequestInfo) BodyBytes() []byte {
 		return []byte(r.cacheLogRedactor.Redact(string(r.Body)))
 	}
 	return bytes.Clone(r.Body)
+}
+
+// The body is replaced, never mutated, by release callbacks. File writers
+// may borrow a snapshot while writing a section without cloning it again.
+func (r *RequestInfo) bodyView() []byte {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.Body
 }
 
 func (r *RequestInfo) logRedactor() *util.PromptCacheLogRedactor {
@@ -132,7 +144,13 @@ type ResponseWriterWrapper struct {
 	statusCode          int                        // statusCode stores the HTTP status code of the response.
 	headers             map[string][]string        // headers stores the response headers.
 	logOnErrorOnly      bool                       // logOnErrorOnly enables logging only when an error response is detected.
-	firstChunkTimestamp time.Time                  // firstChunkTimestamp captures TTFB for streaming responses.
+	firstChunkTimestamp time.Time
+	frozen              bool
+	committed           bool
+	finished            bool
+	streamErr           error
+	droppedChunks       int64
+	droppedBytes        int64
 }
 
 // NewResponseWriterWrapper creates and initializes a new ResponseWriterWrapper.
@@ -146,13 +164,23 @@ type ResponseWriterWrapper struct {
 // Returns:
 //   - A pointer to a new ResponseWriterWrapper.
 func NewResponseWriterWrapper(w gin.ResponseWriter, logger logging.RequestLogger, requestInfo *RequestInfo) *ResponseWriterWrapper {
-	return &ResponseWriterWrapper{
-		ResponseWriter: w,
-		body:           &bytes.Buffer{},
-		logger:         logger,
-		requestInfo:    requestInfo,
-		headers:        make(map[string][]string),
+	wrapper := newResponseWriterWrapper(w, snapshotRequestLogger(logger), requestInfo)
+	if file, ok := wrapper.logger.(*logging.FileRequestLogger); ok {
+		wrapper.frozen = true
+		wrapper.logOnErrorOnly = !file.IsEnabled()
 	}
+	return wrapper
+}
+
+func newResponseWriterWrapper(w gin.ResponseWriter, logger logging.RequestLogger, info *RequestInfo) *ResponseWriterWrapper {
+	return &ResponseWriterWrapper{ResponseWriter: w, logger: logger, requestInfo: info}
+}
+
+func (w *ResponseWriterWrapper) fullLogging() bool {
+	if w.frozen {
+		return !w.logOnErrorOnly
+	}
+	return w.logger != nil && w.logger.IsEnabled()
 }
 
 // BindRequestBodyReleaseController keeps the captured request-log body attached
@@ -164,42 +192,48 @@ func (w *ResponseWriterWrapper) BindRequestBodyReleaseController(ctrl *cliproxye
 	w.requestInfo.BindRequestBodyReleaseController(ctrl)
 }
 
-// Write wraps the underlying ResponseWriter's Write method to capture response data.
-// For non-streaming responses, it writes to an internal buffer. For streaming responses,
-// it sends data chunks to a non-blocking channel for asynchronous logging.
-// CRITICAL: This method prioritizes writing to the client to ensure zero latency,
-// handling logging operations subsequently.
+// Always forward first. Logging sees only bytes accepted by the wrapped writer.
 func (w *ResponseWriterWrapper) Write(data []byte) (int, error) {
-	// Ensure headers are captured before first write
-	// This is critical because Write() may trigger WriteHeader() internally
-	w.ensureHeadersCaptured()
-
-	// CRITICAL: Write to client first (zero latency)
 	n, err := w.ResponseWriter.Write(data)
-
-	// THEN: Handle logging based on response type
-	if w.isStreaming && w.chunkChannel != nil {
-		// Capture TTFB on first chunk (synchronous, before async channel send)
-		if w.firstChunkTimestamp.IsZero() {
-			w.firstChunkTimestamp = time.Now()
+	w.observeCommit()
+	if n > 0 && !w.finished {
+		data = data[:min(n, len(data))]
+		if w.isStreaming {
+			if w.reserveChunk(len(data)) {
+				w.chunkChannel <- bytes.Clone(data)
+			}
+		} else if w.shouldBufferResponseBody() {
+			w.responseBuffer().Write(data)
 		}
-		// For streaming responses: Send to async logging channel (non-blocking)
-		select {
-		case w.chunkChannel <- append([]byte(nil), data...): // Non-blocking send with copy
-		default: // Channel full, skip logging to avoid blocking
-		}
-		return n, err
 	}
-
-	if w.shouldBufferResponseBody() {
-		w.body.Write(data)
-	}
-
 	return n, err
 }
 
+func (w *ResponseWriterWrapper) WriteString(data string) (int, error) {
+	n, err := w.ResponseWriter.WriteString(data)
+	w.observeCommit()
+	if n > 0 && !w.finished {
+		data = data[:min(n, len(data))]
+		if w.isStreaming {
+			if w.reserveChunk(len(data)) {
+				w.chunkChannel <- []byte(data)
+			}
+		} else if w.shouldBufferResponseBody() {
+			w.responseBuffer().WriteString(data)
+		}
+	}
+	return n, err
+}
+
+func (w *ResponseWriterWrapper) responseBuffer() *bytes.Buffer {
+	if w.body == nil {
+		w.body = &bytes.Buffer{}
+	}
+	return w.body
+}
+
 func (w *ResponseWriterWrapper) shouldBufferResponseBody() bool {
-	if w.logger != nil && w.logger.IsEnabled() {
+	if w.fullLogging() {
 		return true
 	}
 	if !w.logOnErrorOnly {
@@ -207,106 +241,103 @@ func (w *ResponseWriterWrapper) shouldBufferResponseBody() bool {
 	}
 	status := w.statusCode
 	if status == 0 {
-		if statusWriter, ok := w.ResponseWriter.(interface{ Status() int }); ok && statusWriter != nil {
-			status = statusWriter.Status()
-		} else {
-			status = http.StatusOK
-		}
+		status = w.ResponseWriter.Status()
 	}
 	return status >= http.StatusBadRequest && status != statusClientCanceled
 }
 
-// WriteString wraps the underlying ResponseWriter's WriteString method to capture response data.
-// Some handlers (and fmt/io helpers) write via io.StringWriter; without this override, those writes
-// bypass Write() and would be missing from request logs.
-func (w *ResponseWriterWrapper) WriteString(data string) (int, error) {
-	w.ensureHeadersCaptured()
-
-	// CRITICAL: Write to client first (zero latency)
-	n, err := w.ResponseWriter.WriteString(data)
-
-	// THEN: Capture for logging
-	if w.isStreaming && w.chunkChannel != nil {
-		// Capture TTFB on first chunk (synchronous, before async channel send)
-		if w.firstChunkTimestamp.IsZero() {
-			w.firstChunkTimestamp = time.Now()
-		}
-		select {
-		case w.chunkChannel <- []byte(data):
-		default:
-		}
-		return n, err
-	}
-
-	if w.shouldBufferResponseBody() {
-		w.body.WriteString(data)
-	}
-	return n, err
-}
-
-// WriteHeader wraps the underlying ResponseWriter's WriteHeader method.
-// It captures the status code, detects if the response is streaming based on the Content-Type header,
-// and initializes the appropriate logging mechanism (standard or streaming).
 func (w *ResponseWriterWrapper) WriteHeader(statusCode int) {
-	w.statusCode = statusCode
-
-	// Capture response headers using the new method
-	w.captureCurrentHeaders()
-
-	// Detect streaming based on Content-Type
-	contentType := w.ResponseWriter.Header().Get("Content-Type")
-	w.isStreaming = w.detectStreaming(contentType)
-
-	// If streaming, initialize streaming log writer
-	if w.isStreaming && w.logger.IsEnabled() {
-		streamWriter, err := w.logger.LogStreamingRequest(
-			w.requestInfo.URL,
-			w.requestInfo.Method,
-			w.requestInfo.logRedactor().Headers(w.requestInfo.Headers),
-			w.requestInfo.BodyBytes(),
-			w.requestInfo.RequestID,
-		)
-		if err == nil {
-			w.streamWriter = streamWriter
-			w.chunkChannel = make(chan []byte, 100) // Buffered channel for async writes
-			doneChan := make(chan struct{})
-			w.streamDone = doneChan
-
-			// Start async chunk processor
-			go w.processStreamingChunks(doneChan)
-
-			// Write status immediately
-			_ = streamWriter.WriteStatus(statusCode, w.requestInfo.logRedactor().Headers(w.headers))
+	w.ResponseWriter.WriteHeader(statusCode)
+	if w.committed || w.finished {
+		return
+	}
+	w.statusCode = w.ResponseWriter.Status()
+	// Gin can stage a status before the final content type is known. Standalone
+	// wrappers historically opened explicit SSE streams at WriteHeader.
+	if !w.frozen {
+		if contentType := w.ResponseWriter.Header().Get("Content-Type"); contentType != "" && w.detectStreaming(contentType) {
+			w.observeCommit()
 		}
 	}
-
-	// Call original WriteHeader
-	w.ResponseWriter.WriteHeader(statusCode)
 }
 
-// ensureHeadersCaptured is a helper function to make sure response headers are captured.
-// It is safe to call this method multiple times; it will always refresh the headers
-// with the latest state from the underlying ResponseWriter.
-func (w *ResponseWriterWrapper) ensureHeadersCaptured() {
-	// Always capture the current headers to ensure we have the latest state
-	w.captureCurrentHeaders()
+func (w *ResponseWriterWrapper) WriteHeaderNow() {
+	w.ResponseWriter.WriteHeaderNow()
+	w.observeCommit()
 }
 
-// captureCurrentHeaders reads all headers from the underlying ResponseWriter and stores them
-// in the wrapper's headers map. It creates copies of the header values to prevent race conditions.
-func (w *ResponseWriterWrapper) captureCurrentHeaders() {
-	// Initialize headers map if needed
-	if w.headers == nil {
-		w.headers = make(map[string][]string)
-	}
+func (w *ResponseWriterWrapper) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-	// Capture all current headers from the underlying ResponseWriter
-	for key, values := range w.ResponseWriter.Header() {
-		// Make a copy of the values slice to avoid reference issues
-		headerValues := make([]string, len(values))
-		copy(headerValues, values)
-		w.headers[key] = headerValues
+func (w *ResponseWriterWrapper) Flush() { _ = w.FlushError() }
+
+func (w *ResponseWriterWrapper) FlushError() error {
+	err := http.NewResponseController(w.ResponseWriter).Flush()
+	w.observeCommit()
+	return err
+}
+
+// Implicit 200, WriteString, Flush and WriteHeaderNow must all take the same
+// path. Snapshot headers once; a long SSE stream must not clone them per frame.
+func (w *ResponseWriterWrapper) observeCommit() {
+	if w.committed || w.finished {
+		return
 	}
+	w.committed = true
+	w.statusCode = w.ResponseWriter.Status()
+	if !w.fullLogging() || w.requestInfo == nil {
+		return
+	}
+	headers := w.ResponseWriter.Header()
+	if !w.detectStreaming(headers.Get("Content-Type")) {
+		return
+	}
+	w.headers = headers.Clone()
+	w.isStreaming = true
+	w.chunkChannel = make(chan []byte, 100)
+	w.streamDone = make(chan struct{})
+	if !w.frozen {
+		w.openStream()
+	}
+	go w.processStreamingChunks(w.streamDone)
+}
+
+func (w *ResponseWriterWrapper) openStream() {
+	info := w.requestInfo
+	redactor := info.logRedactor()
+	var body []byte
+	if _, file := w.logger.(*logging.FileRequestLogger); !file {
+		body = info.BodyBytes()
+	}
+	w.streamWriter, w.streamErr = w.logger.LogStreamingRequest(info.URL, info.Method,
+		redactor.Headers(info.Headers), body, info.RequestID)
+	if w.streamErr != nil {
+		return
+	}
+	if w.streamWriter == nil {
+		w.streamErr = errors.New("request logger returned an empty stream")
+		return
+	}
+	w.streamErr = w.streamWriter.WriteStatus(w.statusCode, redactor.Headers(w.headers))
+}
+
+// Gin has a single response producer. Once capacity is reserved only the
+// consumer can change the queue length, so a rejected write allocates nothing.
+func (w *ResponseWriterWrapper) reserveChunk(size int) bool {
+	if w.firstChunkTimestamp.IsZero() {
+		w.firstChunkTimestamp = time.Now()
+	}
+	select {
+	case <-w.streamDone:
+		// The sink failed. Do not retain data for a stopped worker.
+		return false
+	default:
+	}
+	if len(w.chunkChannel) == cap(w.chunkChannel) || (w.droppedChunks > 0 && w.requestInfo.logRedactor() != nil) {
+		w.droppedChunks++
+		w.droppedBytes += int64(size)
+		return false
+	}
+	return true
 }
 
 // detectStreaming determines if a response should be treated as a streaming response.
@@ -314,7 +345,8 @@ func (w *ResponseWriterWrapper) captureCurrentHeaders() {
 // field in the original request body.
 func (w *ResponseWriterWrapper) detectStreaming(contentType string) bool {
 	// Check Content-Type for Server-Sent Events
-	if strings.Contains(contentType, "text/event-stream") {
+	mediaType, _, _ := strings.Cut(contentType, ";")
+	if strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") {
 		return true
 	}
 
@@ -332,153 +364,141 @@ func (w *ResponseWriterWrapper) detectStreaming(contentType string) bool {
 	return false
 }
 
-// processStreamingChunks runs in a separate goroutine to process response chunks from the chunkChannel.
-// It asynchronously writes each chunk to the streaming log writer.
+// Both file creation and chunk redaction are off the forwarding path. The
+// worker owns streamWriter and streamErr until streamDone is closed.
 func (w *ResponseWriterWrapper) processStreamingChunks(done chan struct{}) {
-	if done == nil {
+	defer func() {
+		if recover() != nil {
+			w.streamErr = errors.New("request log stream writer panicked")
+		}
+		close(done)
+	}()
+	if w.frozen {
+		w.openStream()
+	}
+	if w.streamErr != nil {
 		return
 	}
-
-	defer close(done)
-
-	if w.streamWriter == nil || w.chunkChannel == nil {
-		return
-	}
-
 	redactor := w.requestInfo.logRedactor().Stream()
+	write := func(data []byte) {
+		if len(data) == 0 {
+			return
+		}
+		if file, ok := w.streamWriter.(*logging.FileStreamingLogWriter); ok {
+			w.streamErr = file.WriteChunk(data)
+			return
+		}
+		w.streamWriter.WriteChunkAsync(data)
+	}
 	for chunk := range w.chunkChannel {
-		if masked := redactor.Write(chunk, false); len(masked) > 0 {
-			w.streamWriter.WriteChunkAsync(masked)
+		write(redactor.Write(chunk, false))
+		if w.streamErr != nil {
+			return
 		}
 	}
-	if tail := redactor.Write(nil, true); len(tail) > 0 {
-		w.streamWriter.WriteChunkAsync(tail)
+	// Never emit an undecidable fragment of a protected key after a gap.
+	if w.droppedChunks == 0 {
+		write(redactor.Write(nil, true))
+	} else {
+		write(fmt.Appendf(nil, "\n[REQUEST LOG GAP: dropped %d chunks (%d bytes) from the response queue]\n", w.droppedChunks, w.droppedBytes))
 	}
 }
 
-// Finalize completes the logging process for the request and response.
-// For streaming responses, it closes the chunk channel and the stream writer.
-// For non-streaming responses, it logs the complete request and response details,
-// including any API-specific request/response data stored in the Gin context.
+func redactLogBytes(redactor *util.PromptCacheLogRedactor, data []byte) []byte {
+	if redactor == nil || len(data) == 0 {
+		return data
+	}
+	return []byte(redactor.Redact(string(data)))
+}
+
+// Finalize drains a started stream even after a hot reload or downstream error.
 func (w *ResponseWriterWrapper) Finalize(c *gin.Context) error {
-	if w.logger == nil {
+	if w.finished || w.logger == nil {
 		return nil
 	}
-
-	finalStatusCode := w.statusCode
-	if finalStatusCode == 0 {
-		if statusWriter, ok := w.ResponseWriter.(interface{ Status() int }); ok {
-			finalStatusCode = statusWriter.Status()
-		} else {
-			finalStatusCode = 200
-		}
-	}
-
-	var slicesAPIResponseError []*interfaces.ErrorMessage
-	apiResponseError, isExist := c.Get("API_RESPONSE_ERROR")
-	if isExist {
-		if apiErrors, ok := apiResponseError.([]*interfaces.ErrorMessage); ok {
-			slicesAPIResponseError = apiErrors
-		}
-	}
-
-	hasAPIError := hasActionableResponseError(finalStatusCode, slicesAPIResponseError)
-	forceLog := w.logOnErrorOnly && hasAPIError && !w.logger.IsEnabled()
-	// An already opened stream owns resources even if logging was disabled mid-request.
-	if !w.logger.IsEnabled() && !forceLog && !(w.isStreaming && w.streamWriter != nil) {
-		return nil
-	}
-
-	if w.isStreaming && w.streamWriter != nil {
+	w.finished = true
+	if w.isStreaming {
 		if w.chunkChannel != nil {
 			close(w.chunkChannel)
 		}
-
 		if w.streamDone != nil {
 			<-w.streamDone
-			w.streamDone = nil
 		}
-		// The processor reads this channel when it starts. Keep it installed
-		// until the goroutine has drained and exited, including very short streams.
-		w.chunkChannel = nil
-
-		w.streamWriter.SetFirstChunkTimestamp(w.firstChunkTimestamp)
-
-		// Write API Request and Response to the streaming log before closing
-		apiRequest := w.extractAPIRequest(c)
-		if len(apiRequest) > 0 {
-			_ = w.streamWriter.WriteAPIRequest([]byte(w.requestInfo.logRedactor().Redact(string(apiRequest))))
-		}
-		apiResponse := w.extractAPIResponse(c)
-		if len(apiResponse) > 0 {
-			_ = w.streamWriter.WriteAPIResponse([]byte(w.requestInfo.logRedactor().Redact(string(apiResponse))))
-		}
-		apiWebsocketTimeline := w.extractAPIWebsocketTimeline(c)
-		if len(apiWebsocketTimeline) > 0 {
-			_ = w.streamWriter.WriteAPIWebsocketTimeline([]byte(w.requestInfo.logRedactor().Redact(string(apiWebsocketTimeline))))
-		}
-		if err := w.streamWriter.Close(); err != nil {
-			w.streamWriter = nil
-			return err
-		}
+		w.chunkChannel, w.streamDone = nil, nil
+		writer := w.streamWriter
 		w.streamWriter = nil
+		if writer == nil {
+			return w.streamErr
+		}
+		writer.SetFirstChunkTimestamp(w.firstChunkTimestamp)
+		redactor := w.requestInfo.logRedactor()
+		if file, ok := writer.(*logging.FileStreamingLogWriter); ok {
+			raw, _ := c.Get("API_RESPONSE_ERROR")
+			apiErrors, _ := raw.([]*interfaces.ErrorMessage)
+			return errors.Join(w.streamErr, file.CloseWithSections(logging.FileStreamSections{
+				FinalAuthIndex:       logging.FinalRequestAuthIndex(c.Request),
+				RequestBody:          redactLogBytes(redactor, w.extractRequestBody(c)),
+				ResponseOverride:     redactLogBytes(redactor, extractBodyOverride(c, responseBodyOverrideContextKey)),
+				APIRequest:           redactLogBytes(redactor, w.extractAPIRequest(c)),
+				APIResponse:          redactLogBytes(redactor, w.extractAPIResponse(c)),
+				APIWebsocketTimeline: redactLogBytes(redactor, w.extractAPIWebsocketTimeline(c)),
+				APIResponseErrors:    redactLogErrors(redactor, apiErrors),
+			}))
+		}
+		if data := w.extractAPIRequest(c); len(data) > 0 {
+			w.streamErr = errors.Join(w.streamErr, writer.WriteAPIRequest(redactLogBytes(redactor, data)))
+		}
+		if data := w.extractAPIResponse(c); len(data) > 0 {
+			w.streamErr = errors.Join(w.streamErr, writer.WriteAPIResponse(redactLogBytes(redactor, data)))
+		}
+		if data := w.extractAPIWebsocketTimeline(c); len(data) > 0 {
+			w.streamErr = errors.Join(w.streamErr, writer.WriteAPIWebsocketTimeline(redactLogBytes(redactor, data)))
+		}
+		return errors.Join(w.streamErr, writer.Close())
+	}
+
+	status := w.statusCode
+	if status == 0 {
+		status = w.ResponseWriter.Status()
+	}
+	raw, _ := c.Get("API_RESPONSE_ERROR")
+	apiErrors, _ := raw.([]*interfaces.ErrorMessage)
+	forceLog := !w.fullLogging()
+	if forceLog && (!w.logOnErrorOnly || !hasActionableResponseError(status, apiErrors)) {
 		return nil
 	}
-
-	return w.logRequest(w.extractRequestBody(c), finalStatusCode, w.cloneHeaders(), w.extractResponseBody(c), w.extractWebsocketTimeline(c), w.extractAPIRequest(c), w.extractAPIResponse(c), w.extractAPIWebsocketTimeline(c), w.extractAPIResponseTimestamp(c), slicesAPIResponseError, forceLog)
+	if file, ok := w.logger.(*logging.FileRequestLogger); ok {
+		w.logger = file.WithFinalAuthIndex(logging.FinalRequestAuthIndex(c.Request))
+	}
+	return w.logRequest(w.extractRequestBody(c), status, w.ResponseWriter.Header().Clone(),
+		w.extractResponseBody(c), w.extractWebsocketTimeline(c), w.extractAPIRequest(c),
+		w.extractAPIResponse(c), w.extractAPIWebsocketTimeline(c), w.extractAPIResponseTimestamp(c),
+		apiErrors, forceLog)
 }
 
-func (w *ResponseWriterWrapper) cloneHeaders() map[string][]string {
-	w.ensureHeadersCaptured()
-
-	finalHeaders := make(map[string][]string, len(w.headers))
-	for key, values := range w.headers {
-		headerValues := make([]string, len(values))
-		copy(headerValues, values)
-		finalHeaders[key] = headerValues
+func requestLogSection(c *gin.Context, key string) []byte {
+	if c == nil {
+		return nil
 	}
-
-	return finalHeaders
+	unlock := requestLogContextRLock(c)
+	defer unlock()
+	raw, _ := c.Get(key)
+	data, _ := raw.([]byte)
+	return data
 }
 
 func (w *ResponseWriterWrapper) extractAPIRequest(c *gin.Context) []byte {
-	unlock := requestLogContextRLock(c)
-	defer unlock()
-	apiRequest, isExist := c.Get("API_REQUEST")
-	if !isExist {
-		return nil
-	}
-	data, ok := apiRequest.([]byte)
-	if !ok || len(data) == 0 {
-		return nil
-	}
-	return data
+	return requestLogSection(c, "API_REQUEST")
 }
 
 func (w *ResponseWriterWrapper) extractAPIResponse(c *gin.Context) []byte {
-	unlock := requestLogContextRLock(c)
-	defer unlock()
-	apiResponse, isExist := c.Get("API_RESPONSE")
-	if !isExist {
-		return nil
-	}
-	data, ok := apiResponse.([]byte)
-	if !ok || len(data) == 0 {
-		return nil
-	}
-	return data
+	return requestLogSection(c, "API_RESPONSE")
 }
 
 func (w *ResponseWriterWrapper) extractAPIWebsocketTimeline(c *gin.Context) []byte {
-	unlock := requestLogContextRLock(c)
-	defer unlock()
-	apiTimeline, isExist := c.Get("API_WEBSOCKET_TIMELINE")
-	if !isExist {
-		return nil
-	}
-	data, ok := apiTimeline.([]byte)
-	if !ok || len(data) == 0 {
-		return nil
+	data := requestLogSection(c, "API_WEBSOCKET_TIMELINE")
+	if _, file := w.logger.(*logging.FileRequestLogger); file {
+		return data
 	}
 	return bytes.Clone(data)
 }
@@ -501,7 +521,10 @@ func (w *ResponseWriterWrapper) extractRequestBody(c *gin.Context) []byte {
 		return body
 	}
 	if w.requestInfo != nil {
-		return w.requestInfo.BodyBytes()
+		if _, file := w.logger.(*logging.FileRequestLogger); file {
+			return w.requestInfo.bodyView()
+		}
+		return bytes.Clone(w.requestInfo.bodyView())
 	}
 	return nil
 }
@@ -513,10 +536,17 @@ func (w *ResponseWriterWrapper) extractResponseBody(c *gin.Context) []byte {
 	if w.body == nil || w.body.Len() == 0 {
 		return nil
 	}
-	return bytes.Clone(w.body.Bytes())
+	return w.body.Bytes()
 }
 
 func (w *ResponseWriterWrapper) extractWebsocketTimeline(c *gin.Context) []byte {
+	// The handler publishes its finished timeline as immutable bytes. Borrow
+	// those bytes during file assembly and keep the SDK's copy semantics.
+	if _, file := w.logger.(*logging.FileRequestLogger); file {
+		if data := requestLogSection(c, websocketTimelineOverrideContextKey); len(data) > 0 {
+			return data
+		}
+	}
 	return extractBodyOverride(c, websocketTimelineOverrideContextKey)
 }
 
@@ -566,6 +596,25 @@ func requestLogContextRLock(c *gin.Context) func() {
 	return mu.RUnlock
 }
 
+func redactLogErrors(redactor *util.PromptCacheLogRedactor, apiResponseErrors []*interfaces.ErrorMessage) []*interfaces.ErrorMessage {
+	if redactor == nil || len(apiResponseErrors) == 0 {
+		return apiResponseErrors
+	}
+	maskedErrors := make([]*interfaces.ErrorMessage, len(apiResponseErrors))
+	for i, original := range apiResponseErrors {
+		if original == nil {
+			continue
+		}
+		copyError := *original
+		if original.Error != nil {
+			copyError.Error = errors.New(redactor.Redact(original.Error.Error()))
+		}
+		copyError.Addon = redactor.Headers(original.Addon)
+		maskedErrors[i] = &copyError
+	}
+	return maskedErrors
+}
+
 func (w *ResponseWriterWrapper) logRequest(requestBody []byte, statusCode int, headers map[string][]string, body, websocketTimeline, apiRequestBody, apiResponseBody, apiWebsocketTimeline []byte, apiResponseTimestamp time.Time, apiResponseErrors []*interfaces.ErrorMessage, forceLog bool) error {
 	if w.requestInfo == nil {
 		return nil
@@ -576,21 +625,9 @@ func (w *ResponseWriterWrapper) logRequest(requestBody []byte, statusCode int, h
 		requestHeaders = redactor.Headers(requestHeaders)
 		headers = redactor.Headers(headers)
 		for _, data := range []*[]byte{&requestBody, &body, &websocketTimeline, &apiRequestBody, &apiResponseBody, &apiWebsocketTimeline} {
-			*data = []byte(redactor.Redact(string(*data)))
+			*data = redactLogBytes(redactor, *data)
 		}
-		maskedErrors := make([]*interfaces.ErrorMessage, len(apiResponseErrors))
-		for i, original := range apiResponseErrors {
-			if original == nil {
-				continue
-			}
-			copyError := *original
-			if original.Error != nil {
-				copyError.Error = errors.New(redactor.Redact(original.Error.Error()))
-			}
-			copyError.Addon = redactor.Headers(original.Addon)
-			maskedErrors[i] = &copyError
-		}
-		apiResponseErrors = maskedErrors
+		apiResponseErrors = redactLogErrors(redactor, apiResponseErrors)
 	}
 
 	if loggerWithOptions, ok := w.logger.(interface {

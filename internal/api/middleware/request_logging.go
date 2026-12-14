@@ -5,6 +5,7 @@ package middleware
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	log "github.com/sirupsen/logrus"
 )
 
 const maxErrorOnlyCapturedRequestBodyBytes int64 = 1 << 20 // 1 MiB
@@ -46,39 +48,66 @@ func RequestLoggingMiddleware(logger logging.RequestLogger, releaseProviders ...
 			c.Next()
 			return
 		}
-		ensureRequestLogContextMutex(c)
-
-		loggerEnabled := logger.IsEnabled()
+		// Do not mutate the logger captured by the shared Gin handler.
+		requestLogger := snapshotRequestLogger(logger)
+		enabled := requestLogger != nil && requestLogger.IsEnabled()
+		c.Set(logging.RequestLogEnabledKey, enabled)
+		if requestLogger == nil {
+			c.Next()
+			return
+		}
+		mu := ensureRequestLogContextMutex(c)
 		releaseCfg := config.RequestBodyReleaseConfig{}
 		if len(releaseProviders) > 0 && releaseProviders[0] != nil {
 			releaseCfg = config.NormalizeRequestBodyRelease(releaseProviders[0]())
 		}
-
-		// Capture request information
-		requestInfo, err := captureRequestInfo(c, shouldCaptureRequestBody(loggerEnabled, c.Request), releaseCfg)
+		info, err := captureRequestInfo(c, shouldCaptureRequestBody(enabled, c.Request), releaseCfg)
 		if err != nil {
-			// Log error but continue processing
-			// In a real implementation, you might want to use a proper logger here
+			c.Set(logging.RequestLogEnabledKey, false)
 			c.Next()
 			return
 		}
-
-		// Create response writer wrapper
-		wrapper := NewResponseWriterWrapper(c.Writer, logger, requestInfo)
-		if !loggerEnabled {
-			wrapper.logOnErrorOnly = true
-		}
+		wrapper := newResponseWriterWrapper(c.Writer, requestLogger, info)
+		wrapper.frozen = true
+		wrapper.logOnErrorOnly = !enabled
 		c.Writer = wrapper
-
-		// Process the request
+		defer func() {
+			info.BindRequestBodyReleaseController(nil)
+			mu.Lock()
+			defer mu.Unlock()
+			if raw, ok := c.Get(logging.UpstreamLogKey); ok {
+				if entry, ok := raw.(interface{ DetachRequestLog() }); ok {
+					entry.DetachRequestLog()
+				}
+			}
+		}()
+		defer finalizeRequestLog(wrapper, c)
 		c.Next()
-
-		// Finalize logging after request processing
-		if err = wrapper.Finalize(c); err != nil {
-			// Log error but don't interrupt the response
-			// In a real implementation, you might want to use a proper logger here
-		}
 	}
+}
+
+// Isolate a failing custom sink without intercepting panics from the handler.
+func finalizeRequestLog(wrapper *ResponseWriterWrapper, c *gin.Context) {
+	defer func() {
+		if recover() != nil {
+			log.Warn("request logger panicked during finalization")
+		}
+	}()
+	if err := wrapper.Finalize(c); err != nil {
+		log.WithError(err).Warn("failed to finalize request log")
+	}
+}
+
+func snapshotRequestLogger(logger logging.RequestLogger) logging.RequestLogger {
+	if file, ok := logger.(*logging.FileRequestLogger); ok {
+		if file != nil {
+			if snapshot := file.ForRequest(); snapshot != nil {
+				return snapshot
+			}
+		}
+		return nil
+	}
+	return logger
 }
 
 func shouldSkipMethodForRequestLogging(req *http.Request) bool {
@@ -141,8 +170,7 @@ func captureRequestInfo(c *gin.Context, captureBody bool, releaseCfg config.Requ
 	// Capture request body
 	var body []byte
 	if captureBody && c.Request.Body != nil {
-		// Read the body
-		bodyBytes, err := util.ReadRequestBody(c.Request.Body, c.Request.ContentLength)
+		bodyBytes, err := readRequestLogBody(c.Request)
 		if err != nil {
 			return nil, err
 		}
@@ -168,6 +196,52 @@ func captureRequestInfo(c *gin.Context, captureBody bool, releaseCfg config.Requ
 		requestInfo.BindRequestBodyReleaseController(ctrl)
 	}
 	return requestInfo, nil
+}
+
+// A failed diagnostic read must not silently consume part of the request.
+// The shared reader drops partial data on error, so preserve its prefix as a
+// normal EOF, then hand the prefix, original error and remaining reader back.
+func readRequestLogBody(req *http.Request) ([]byte, error) {
+	if _, buffered := req.Body.(*util.BufferedRequestBody); buffered {
+		return util.ReadRequestBody(req.Body, req.ContentLength)
+	}
+	probe := &requestLogReader{ReadCloser: req.Body}
+	body, err := util.ReadRequestBody(probe, req.ContentLength)
+	if probe.failure != nil {
+		probe.prefix = body
+		req.Body = probe
+		return nil, probe.failure
+	}
+	return body, err
+}
+
+type requestLogReader struct {
+	io.ReadCloser
+	prefix   []byte
+	failure  error
+	replayed bool
+}
+
+func (r *requestLogReader) Read(p []byte) (int, error) {
+	if r.replayed {
+		return r.ReadCloser.Read(p)
+	}
+	if r.failure != nil {
+		n := copy(p, r.prefix)
+		r.prefix = r.prefix[n:]
+		if len(r.prefix) != 0 {
+			return n, nil
+		}
+		r.prefix = nil
+		r.replayed = true
+		return n, r.failure
+	}
+	n, err := r.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		r.failure = err
+		return n, io.EOF
+	}
+	return n, err
 }
 
 func ensureRequestBodyReleaseController(c *gin.Context, cfg config.RequestBodyReleaseConfig, bodySize int64) *cliproxyexecutor.RequestBodyReleaseController {

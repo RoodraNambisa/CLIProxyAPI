@@ -34,6 +34,7 @@ func TestCopilotDecisionsHTTP(t *testing.T) {
 	}}}
 	cfg.APIKeys = []string{"cpa-test-key"}
 	cfg.AuthDir = t.TempDir()
+	t.Setenv("WRITABLE_PATH", cfg.AuthDir)
 	rules := []config.PayloadModelRule{{Name: "copilot/" + native, Protocol: "openai-decisions"}}
 	cfg.Payload.Override = []config.PayloadRule{{Models: rules, Params: map[string]any{"questions.1.instructions": "Is this urgent?"}}}
 	cfg.Payload.Filter = []config.PayloadFilterRule{{Models: rules, Params: []string{"private"}}}
