@@ -144,6 +144,27 @@ func (p *part) dropRaw() {
 	p.raw = nil
 }
 
+// Reserve the exact document size before copying the first chunk. Otherwise
+// a 16 MiB + 1 byte upload can keep a 32 MiB backing array after redaction.
+func (p *part) prepareDocument(n int64) {
+	if n <= 0 || cap(p.raw) != 0 {
+		return
+	}
+	if n > maxDocument {
+		p.omit("too_large")
+		return
+	}
+	if limit := int64(p.r.s.limits.RecordKiB) << 10; limit > 0 && n > limit-p.r.content {
+		p.omit("record_limit")
+		return
+	}
+	if !p.r.reserve(packetCost(int(n)), false) {
+		p.omit("memory_limit")
+		return
+	}
+	p.raw = make([]byte, 0, int(n))
+}
+
 func (p *part) appendRaw(b []byte) bool {
 	if len(b) == 0 {
 		return true

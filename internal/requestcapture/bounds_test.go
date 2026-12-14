@@ -422,3 +422,41 @@ func TestCaptureImageBatchFiltering(t *testing.T) {
 		}
 	}
 }
+
+func TestCaptureKnownUploadOnlyReservesOnRead(t *testing.T) {
+	for _, tc := range []struct {
+		n      int64
+		record int
+		reason string
+	}{
+		{(1 << 20) + 1, 0, ""},
+		{maxDocument + 1, 0, "too_large"},
+		{1 << 20, 4, "record_limit"},
+		{maxDocument, 0, "memory_limit"},
+	} {
+		s := sessionFor(t, Options{Mode: "continuous", Parts: []string{"upstream.request.body"}, Limits: Limits{MemoryMiB: 16, RecordKiB: tc.record}})
+		r := s.Begin(seedFor("upload"))
+		ctx, d := WithAttempt(WithRecord(t.Context(), r), "demo", "example", "model")
+		send := OpenSend(ctx, "HTTP", jsonH, nil)
+		p := send.input
+		before := s.Info("").Retained
+		if cap(p.raw) != 0 {
+			t.Fatal("reserved an unread payload")
+		}
+		send.requestChunk([]byte("{"), tc.n)
+		want := tc.n
+		if tc.reason != "" {
+			want = 0
+		}
+		if int64(cap(p.raw)) != want || p.info.Reason != tc.reason || p.info.Observed != 1 {
+			t.Fatalf("upload %d retained=%d reason=%q", tc.n, cap(p.raw), p.info.Reason)
+		}
+		send.requestEnd(false)
+		if used := s.Info("").Retained; used != before {
+			t.Fatal("aborted upload retained memory", before, used)
+		}
+		send.Finish(context.Canceled)
+		d.End(context.Canceled)
+		r.Finish(499, "cancelled")
+	}
+}

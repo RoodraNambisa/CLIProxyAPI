@@ -121,7 +121,7 @@ func (b *observedBody) Read(buf []byte) (int, error) {
 	n, err := b.ReadCloser.Read(buf)
 	if n > 0 {
 		if b.input {
-			b.w.RequestWrite(buf[:n])
+			b.w.requestChunk(buf[:n], b.expected)
 		} else {
 			b.w.Write(buf[:n])
 		}

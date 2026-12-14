@@ -374,12 +374,23 @@ func openSend(ctx context.Context, transport string, h http.Header, body []byte,
 }
 
 func (w *Send) RequestWrite(b []byte) {
+	w.requestChunk(b, 0)
+}
+
+func (w *Send) requestChunk(b []byte, length int64) {
 	if w == nil || w.input == nil || !w.r.live() {
 		return
 	}
 	w.r.mu.Lock()
 	if !w.r.closed.Load() {
-		w.input.write(b)
+		p := w.input
+		// Only the CPA-created outbound document has a known length here.
+		// Wait for the first actual read. Do not preallocate for headers,
+		// incoming client sizes, provider responses or streaming envelopes.
+		if length > int64(len(b)) && len(b) > 0 && p.info.Observed == 0 && !p.halted && !p.done && p.info.ContentType != "text/event-stream" && p.info.ContentType != "application/websocket" {
+			p.prepareDocument(length)
+		}
+		p.write(b)
 	}
 	w.r.mu.Unlock()
 }
