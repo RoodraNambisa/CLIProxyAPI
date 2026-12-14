@@ -30,6 +30,7 @@ type safeRemoteManagementConfig struct {
 }
 
 type configResponse struct {
+	AvailableModelsSupported                  bool   `json:"available-models-supported"`
 	ConfigFieldsSupported                     bool   `json:"config-fields-supported"`
 	UsageDetailColumnsSupported               bool   `json:"usage-detail-columns-supported"`
 	MultiDocumentSupported                    bool   `json:"yaml-multi-document-supported"`
@@ -97,6 +98,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	}
 	manager := h.routingSnapshot().manager
 	c.JSON(200, &configResponse{
+		AvailableModelsSupported:        !h.sentinelOnly,
 		ConfigFieldsSupported:           true,
 		UsageDetailColumnsSupported:     !h.sentinelOnly,
 		MultiDocumentSupported:          true,
