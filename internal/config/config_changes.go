@@ -58,6 +58,11 @@ func (e *configEdits) collect(before, after reflect.Value, path []string) error 
 			}
 		}
 	case reflect.Map, reflect.Slice, reflect.Array:
+		if after.Type() == reflect.TypeFor[TrustedProxyList]() && after.IsNil() {
+			// Reset to the deployment default by removing the key.
+			e.values = append(e.values, configNodeEdit{path, nil})
+			return nil
+		}
 		if after.Len() != 0 {
 			e.sections[path[0]] = true
 			return nil

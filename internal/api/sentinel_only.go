@@ -42,7 +42,7 @@ func NewSentinelOnlyServer(cfg *config.Config, path, password string) (*Server, 
 	handler.SetLocalPassword(password)
 	handler.SetSentinelSolver(node)
 	engine := gin.New()
-	configureTrustedProxies(engine, snapshot.TrustedProxies)
+	configureTrustedProxies(engine, snapshot.TrustedProxies, zeaburGateway)
 	engine.Use(logging.GinLogrusRecovery(), corsMiddleware())
 	s := &Server{sentinelOnly: true, sentinelSolver: node, engine: engine, mgmt: handler, cfg: snapshot, configFilePath: path, localPassword: password, envManagementSecret: strings.TrimSpace(os.Getenv("MANAGEMENT_PASSWORD")) != ""}
 	engine.Use(func(c *gin.Context) { middleware.CheckBodyLimit(c, s.currentConfig().MaxRequestBodyBytes) })

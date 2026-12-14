@@ -119,7 +119,7 @@ type Config struct {
 
 	ResponseCompression        ResponseCompressionConfig `yaml:"response-compression" json:"response-compression"`
 	MaxRequestBodyBytes        int64                     `yaml:"max-request-body-bytes" json:"max-request-body-bytes"`
-	TrustedProxies             []string                  `yaml:"trusted-proxies" json:"trusted-proxies"`
+	TrustedProxies             TrustedProxyList          `yaml:"trusted-proxies,omitempty" json:"trusted-proxies"`
 	ShutdownTimeoutSeconds     int                       `yaml:"shutdown-timeout" json:"shutdown-timeout"`
 	TLSHandshakeTimeoutSeconds int                       `yaml:"tls-handshake-timeout-seconds" json:"tls-handshake-timeout-seconds"`
 

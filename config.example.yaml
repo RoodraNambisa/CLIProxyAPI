@@ -32,8 +32,10 @@ response-compression:
 # Limit incoming HTTP bodies (also after decoding on inference routes). 0 keeps existing limits.
 max-request-body-bytes: 0
 
-# Trust forwarded client IPs only from these peer IP addresses or CIDRs. Restart after editing.
-trusted-proxies: []
+# Omit trusted-proxies to use only the local Zeabur ingress gateway on supported
+# Zeabur pods. Other environments use the direct peer. An explicit list replaces
+# discovery. Set [] to ignore forwarded addresses everywhere. Restart after editing.
+# trusted-proxies: []
 
 # Seconds to drain HTTP requests before closing remaining connections. 0 keeps the 30s default.
 shutdown-timeout: 0

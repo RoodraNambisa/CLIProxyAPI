@@ -41,12 +41,15 @@ func runtimeRestartFields(previous, requested *config.Config) []string {
 	if previous == nil || requested == nil {
 		return nil
 	}
-	fields := make([]string, 0, 6)
+	fields := make([]string, 0, 7)
 	if previous.Host != requested.Host {
 		fields = append(fields, "host")
 	}
 	if previous.Port != requested.Port {
 		fields = append(fields, "port")
+	}
+	if !reflect.DeepEqual(previous.TrustedProxies, requested.TrustedProxies) {
+		fields = append(fields, "trusted-proxies")
 	}
 	if previous.TLS != requested.TLS {
 		fields = append(fields, "tls")
@@ -70,6 +73,7 @@ func preserveRuntimeStartupFields(runtimeCfg, previous *config.Config) {
 	runtimeCfg.Host = previous.Host
 	runtimeCfg.Port = previous.Port
 	runtimeCfg.TLS = previous.TLS
+	runtimeCfg.TrustedProxies = previous.TrustedProxies
 	runtimeCfg.AuthDir = previous.AuthDir
 	runtimeCfg.CommercialMode = previous.CommercialMode
 	runtimeCfg.RemoteManagement.AccessPath = previous.RemoteManagement.AccessPath

@@ -18,13 +18,14 @@ type CredentialIdentity struct {
 type requestCredentialKey struct{}
 
 type requestCredential struct {
+	clientIP string // Immutable after the request enters the server.
 	mu       sync.Mutex
 	identity CredentialIdentity
 	upstream log.Fields
 }
 
-func withRequestCredential(ctx context.Context) context.Context {
-	return context.WithValue(ctx, requestCredentialKey{}, &requestCredential{})
+func withRequestCredential(ctx context.Context, clientIP string) context.Context {
+	return context.WithValue(ctx, requestCredentialKey{}, &requestCredential{clientIP: clientIP})
 }
 
 // WithRequestCredentialFrom preserves request log ownership when an executor uses a separate parent context.

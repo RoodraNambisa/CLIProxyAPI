@@ -175,6 +175,11 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 			}
 		}
 		err = docs.first.Decode(&cfg)
+		// YAML decodes null into a nil slice. Only an absent key may use
+		// the deployment default, including when a merge supplies the key.
+		if proxies := effectiveConfigValue(docs.first.Content[0], "trusted-proxies"); proxies != nil && proxies.ShortTag() == "!!null" {
+			cfg.TrustedProxies = TrustedProxyList{}
+		}
 	} else {
 		// Preserve existing field-specific errors and optional startup behavior
 		// for a malformed first document.

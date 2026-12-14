@@ -56,7 +56,8 @@ func GinLogrusLogger() gin.HandlerFunc {
 		}
 
 		response := &errorResponseWriter{ResponseWriter: c.Writer}
-		c.Request = c.Request.WithContext(withRequestCredential(c.Request.Context()))
+		clientIP := resolveInboundIP(c)
+		c.Request = c.Request.WithContext(withRequestCredential(c.Request.Context(), clientIP))
 		c.Writer = response
 		c.Next()
 		if (util.IsRetiredAmpPath(path) || util.IsRetiredGeminiCLIPath(path)) && c.FullPath() == "" {
@@ -75,7 +76,6 @@ func GinLogrusLogger() gin.HandlerFunc {
 		}
 
 		statusCode := c.Writer.Status()
-		clientIP := ResolveClientIP(c)
 		method := c.Request.Method
 		errorMessage, _ := safeResponseErrorText(c, c.Errors.ByType(gin.ErrorTypePrivate).String(), 1024)
 

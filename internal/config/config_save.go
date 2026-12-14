@@ -236,6 +236,8 @@ func mergeTypedConfig(root *yaml.Node, persistCfg *Config, sections map[string]b
 
 	if sections != nil {
 		filterConfigSections(generated.Content[0], sections)
+	} else if err = mergeTrustedProxies(root, generated.Content[0]); err != nil {
+		return err
 	}
 	if err := prepareCredentialYAMLForSave(root); err != nil {
 		return err
@@ -291,6 +293,25 @@ func mergeTypedConfig(root *yaml.Node, persistCfg *Config, sections map[string]b
 	normalizeCollectionNodeStyles(root)
 
 	return nil
+}
+
+// Complete saves must write an explicit empty list and remove an omitted
+// list even when inherited. The generic merge would skip both operations.
+func mergeTrustedProxies(root, generated *yaml.Node) error {
+	const key = "trusted-proxies"
+	current := effectiveConfigValue(root, key)
+	next := effectiveConfigValue(generated, key)
+	removeMapKey(generated, key)
+	if nodesStructurallyEqual(current, next) {
+		return nil
+	}
+	if current != nil && current.Kind == yaml.SequenceNode && next != nil {
+		// Keep comments on retained entries without mutating shared anchors.
+		list := detachedConfigNode(current)
+		mergeNodePreserve(list, next)
+		next = list
+	}
+	return editConfigMapping(root, root, []string{key}, next, false)
 }
 
 // SaveConfigPreserveCommentsUpdateNestedScalar updates a nested scalar key path like ["a","b"]

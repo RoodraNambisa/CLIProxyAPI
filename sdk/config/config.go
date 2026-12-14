@@ -45,6 +45,7 @@ const (
 
 type GoogleUltraConfig = internalconfig.GoogleUltraConfig
 type Config = internalconfig.Config
+type TrustedProxyList = internalconfig.TrustedProxyList
 type RuntimeApplyResult = internalconfig.RuntimeApplyResult
 
 type StreamingConfig = internalconfig.StreamingConfig
