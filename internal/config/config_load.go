@@ -161,6 +161,9 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 		return nil, errMedia
 	}
 	if docs.count != 0 {
+		if errMemory := validateUsageMemoryYAML(docs.first.Content[0]); errMemory != nil {
+			return nil, errMemory
+		}
 		// A typed []string silently coerces YAML booleans and drops null
 		// items. Keep the field API and the loaded preferences consistent.
 		if columns := effectiveConfigValue(docs.first.Content[0], "management-ui", "usage-detail-columns"); columns != nil {

@@ -12,6 +12,7 @@ import (
 type ThinkingSupport = registry.ThinkingSupport
 
 const MaxModelThinkingBudget = internalconfig.MaxModelThinkingBudget
+const DefaultUsageMemoryMaxDetails = internalconfig.DefaultUsageMemoryMaxDetails
 
 type SDKConfig = internalconfig.SDKConfig
 type ClientConfig = internalconfig.ClientConfig

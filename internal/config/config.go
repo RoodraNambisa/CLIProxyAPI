@@ -159,6 +159,13 @@ type Config struct {
 	// UsageStatisticsEnabled toggles in-memory usage aggregation; when false, usage data is discarded.
 	UsageStatisticsEnabled bool `yaml:"usage-statistics-enabled" json:"usage-statistics-enabled"`
 
+	// UsageStatisticsMemoryMaxDetails caps in-memory detail rows. Zero selects the default cap.
+	UsageStatisticsMemoryMaxDetails int `yaml:"usage-statistics-memory-max-details,omitempty" json:"usage-statistics-memory-max-details"`
+
+	// UsageStatisticsMemoryRetentionDays limits detail age in rolling 24-hour periods.
+	// Zero disables age-based eviction while the row cap still applies.
+	UsageStatisticsMemoryRetentionDays int `yaml:"usage-statistics-memory-retention-days,omitempty" json:"usage-statistics-memory-retention-days"`
+
 	// UsageCorrelationIDMode controls how new usage rows store client-supplied IDs.
 	UsageCorrelationIDMode string `yaml:"usage-correlation-id-mode,omitempty" json:"usage-correlation-id-mode"`
 

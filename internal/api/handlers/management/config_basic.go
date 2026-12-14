@@ -33,6 +33,7 @@ type configResponse struct {
 	AvailableModelsSupported                  bool   `json:"available-models-supported"`
 	ConfigFieldsSupported                     bool   `json:"config-fields-supported"`
 	UsageDetailColumnsSupported               bool   `json:"usage-detail-columns-supported"`
+	UsageMemoryRetentionSupported             bool   `json:"usage-memory-retention-supported"`
 	MultiDocumentSupported                    bool   `json:"yaml-multi-document-supported"`
 	ServerIDSupported                         bool   `json:"server-id-supported"`
 	RoutingBoardSupported                     bool   `json:"routing-board-supported"`
@@ -93,6 +94,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to snapshot configuration"})
 		return
 	}
+	snapshot.UsageStatisticsMemoryMaxDetails, snapshot.UsageStatisticsMemoryRetentionDays = cfg.UsageMemoryLimits()
 	role := "proxy"
 	if h.sentinelOnly {
 		role = "sentinel-solver"
@@ -102,6 +104,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		AvailableModelsSupported:        !h.sentinelOnly,
 		ConfigFieldsSupported:           true,
 		UsageDetailColumnsSupported:     !h.sentinelOnly,
+		UsageMemoryRetentionSupported:   true,
 		MultiDocumentSupported:          true,
 		ServerIDSupported:               true,
 		RoutingBoardSupported:           !h.sentinelOnly && manager != nil,

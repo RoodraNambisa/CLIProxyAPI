@@ -45,6 +45,14 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if oldCfg.UsageStatisticsEnabled != newCfg.UsageStatisticsEnabled {
 		changes = append(changes, fmt.Sprintf("usage-statistics-enabled: %t -> %t", oldCfg.UsageStatisticsEnabled, newCfg.UsageStatisticsEnabled))
 	}
+	oldMaxDetails, oldRetentionDays := oldCfg.UsageMemoryLimits()
+	newMaxDetails, newRetentionDays := newCfg.UsageMemoryLimits()
+	if oldMaxDetails != newMaxDetails {
+		changes = append(changes, fmt.Sprintf("usage-statistics-memory-max-details: %d -> %d", oldMaxDetails, newMaxDetails))
+	}
+	if oldRetentionDays != newRetentionDays {
+		changes = append(changes, fmt.Sprintf("usage-statistics-memory-retention-days: %d -> %d", oldRetentionDays, newRetentionDays))
+	}
 	if oldCfg.UsageStatisticsPersistence() != newCfg.UsageStatisticsPersistence() {
 		changes = append(changes, fmt.Sprintf("usage-statistics-persistence-enabled: %t -> %t", oldCfg.UsageStatisticsPersistence(), newCfg.UsageStatisticsPersistence()))
 	}
