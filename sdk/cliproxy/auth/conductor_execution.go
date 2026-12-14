@@ -43,7 +43,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 		}
 		m.recordExecutionResultMetrics(opts, err)
 		if err != nil {
-			opts.UsageOutcome.FinalizeFailure()
+			opts.UsageOutcome.FinalizeExecutionFailure(err)
 			return
 		}
 		opts.ExecutionDiagnostics.ClearFailure()
@@ -152,7 +152,7 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 		}
 		m.recordExecutionResultMetrics(opts, err)
 		if err != nil {
-			opts.UsageOutcome.FinalizeFailure()
+			opts.UsageOutcome.FinalizeExecutionFailure(err)
 			return
 		}
 		opts.ExecutionDiagnostics.ClearFailure()
@@ -224,6 +224,8 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 
 // ExecuteStream performs a streaming execution using the configured selector and executor.
 // It supports multiple providers for the same model and round-robins the starting provider per model.
+// Callers replaying a stream can pass its ExecutionDiagnostics.ForBootstrapRetry()
+// in the next Options. A shared retry budget carries only the remaining count.
 func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (result *cliproxyexecutor.StreamResult, err error) {
 	var releaseAdmission func()
 	var errAdmission error
@@ -254,6 +256,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 		}
 	}()
 	opts = m.ensureExecutionDiagnostics(opts)
+	var bootstrapFailure error
 	ctx = cliproxyexecutor.WithRequestUsageOutcome(
 		cliproxyexecutor.WithRequestExecutionDiagnostics(ctx, opts.ExecutionDiagnostics), opts.UsageOutcome)
 	defer func() {
@@ -266,10 +269,15 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 		}
 		m.recordExecutionResultMetrics(opts, err)
 		if err != nil {
-			opts.UsageOutcome.FinalizeFailure()
+			opts.UsageOutcome.FinalizeExecutionFailure(err)
 			return
 		}
-		opts.ExecutionDiagnostics.ClearFailure()
+		if bootstrapFailure != nil {
+			opts.UsageOutcome.FinalizeExecutionFailure(bootstrapFailure)
+			return
+		}
+		// The producer may already have classified a failure whose report
+		// is still pending. Successful publication clears it on completion.
 		opts.UsageOutcome.AcceptStream()
 	}()
 	if usesRetiredGeminiCLIExecutionFormat(req, opts) || usesRetiredGeminiCLIProvider(providers) {
@@ -343,6 +351,8 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 			if source, ok := cliproxyexecutor.ErrorResponseSourceOf(lastErr); ok {
 				publishErrorResponseSourceMetadata(opts.Metadata, source)
 			}
+			// The error-only stream has a nil return error but no accepted attempt.
+			bootstrapFailure = bootstrapErr.cause
 			return streamErrorResult(bootstrapErr.Headers(), bootstrapErr.cause), nil
 		}
 		return nil, finalAuthSelectionError(lastErr)

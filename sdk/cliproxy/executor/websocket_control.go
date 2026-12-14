@@ -12,6 +12,11 @@ import (
 
 type websocketTurnKey struct{}
 
+const (
+	maxOutstandingSteers = 16
+	maxSteerHistory      = 2 * maxOutstandingSteers
+)
+
 // WebsocketBinding identifies the connection chosen by the normal dispatcher.
 type WebsocketBinding struct {
 	AuthID, InstanceID, Model string
@@ -26,9 +31,20 @@ type CorrelationIDs struct {
 
 // Only small values travel with queued controls. Never retain the frame.
 type steerUsage struct {
-	ids  CorrelationIDs
-	tier *SteerServiceTier
+	parent            string
+	ids               CorrelationIDs
+	tier              *SteerServiceTier
+	reasoning         SteerReasoning
+	reasoningEligible bool // The executor prepared a snapshot for this parent.
 }
+
+// SteerReasoning carries opaque effort codes and flags owned by the executor.
+// The control policy can edit tools and service tier, but never reasoning.
+// These three bytes fit in the existing padding of WebsocketProgress.
+type SteerReasoning struct {
+	Effort, Update, Flags uint8
+}
+
 type SteerServiceTier struct{ Client, Effective string }
 
 func steerTierValue(payload []byte) string {
@@ -44,6 +60,10 @@ type acceptedSteer struct {
 	usage steerUsage
 }
 
+type steerReceipt struct {
+	parent, id string
+}
+
 // WebsocketTurn coordinates a single reader and the existing serialized writer.
 // A control is never submitted on a replacement connection, even on write failure.
 type WebsocketTurn struct {
@@ -52,11 +72,16 @@ type WebsocketTurn struct {
 	mu                      sync.Mutex
 	binding                 WebsocketBinding
 	write                   func([]byte) error
-	prepareSteer            func([]byte) ([]byte, error)
+	prepareSteer            func([]byte) ([]byte, SteerReasoning, error)
 	active, parent, waiting string
 	ended, interrupted      bool
+	steerConfirmed          bool
+	lateEligible            bool
+	lateReasoning           SteerReasoning
 	submitted               []steerUsage
 	accepted                []acceptedSteer
+	retired                 []steerReceipt
+	settled                 []string
 }
 
 func WithWebsocketTurn(ctx context.Context, turn *WebsocketTurn) context.Context {
@@ -78,14 +103,27 @@ func (t *WebsocketTurn) Bind(binding WebsocketBinding, write func([]byte) error)
 // BindWithSteerPolicy applies the selected credential's tool policy before admission.
 // A local rejection does not consume a slot or invalidate the active connection.
 func (t *WebsocketTurn) BindWithSteerPolicy(binding WebsocketBinding, prepare func([]byte) ([]byte, error), write func([]byte) error) {
+	if prepare == nil {
+		t.BindWithSteerUsage(binding, nil, write, SteerReasoning{})
+		return
+	}
+	t.BindWithSteerUsage(binding, func(payload []byte) ([]byte, SteerReasoning, error) {
+		body, err := prepare(payload)
+		return body, SteerReasoning{}, err
+	}, write, SteerReasoning{})
+}
+
+// BindWithSteerUsage attaches a synchronous control preparation callback.
+// Only a successfully written control can enter the acknowledgement queue.
+func (t *WebsocketTurn) BindWithSteerUsage(binding WebsocketBinding, prepare func([]byte) ([]byte, SteerReasoning, error), write func([]byte) error, initial SteerReasoning) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.binding, t.write, t.prepareSteer = binding, write, prepare
 	if len(t.InitialSteer) > 0 {
 		// Idle steers already have their own reporter from the dispatcher.
-		t.submitted = []steerUsage{{}}
 		t.ended = true
-		t.parent = strings.Clone(gjson.GetBytes(t.InitialSteer, "previous_response_id").Str)
+		t.parent = gjson.GetBytes(t.InitialSteer, "previous_response_id").Str
+		t.submitted = []steerUsage{{reasoning: initial, reasoningEligible: true, parent: t.parent}}
 	}
 }
 
@@ -94,14 +132,28 @@ func (t *WebsocketTurn) Detach() {
 	defer t.mu.Unlock()
 	t.write = nil
 	t.prepareSteer = nil
-	t.active = ""
-	t.submitted, t.accepted = nil, nil
+	t.active, t.parent = "", ""
+	t.ended, t.interrupted, t.steerConfirmed = false, false, false
+	t.lateEligible, t.lateReasoning = false, SteerReasoning{}
+	t.submitted, t.accepted, t.retired = nil, nil, nil
+	t.settled = nil
 }
 
 func (t *WebsocketTurn) Binding() (WebsocketBinding, string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.binding, t.waiting
+}
+
+// AcceptedSteerParent returns the parent already validated by this turn.
+// The successor's response.created event need not repeat the parent ID.
+func (t *WebsocketTurn) AcceptedSteerParent() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ended || !t.steerConfirmed {
+		return ""
+	}
+	return t.parent
 }
 
 var ErrNoActiveResponse = errors.New("no matching active response on this connection")
@@ -113,7 +165,7 @@ func (t *WebsocketTurn) Submit(payload []byte, authorize func(WebsocketBinding, 
 	return t.SubmitWithUsage(payload, authorize, CorrelationIDs{})
 }
 
-// SubmitWithUsage queues only policy-filtered IDs after a successful steer write.
+// SubmitWithUsage queues bounded evidence only after a successful steer write.
 func (t *WebsocketTurn) SubmitWithUsage(payload []byte, authorize func(WebsocketBinding, bool) error, ids CorrelationIDs) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -128,22 +180,23 @@ func (t *WebsocketTurn) SubmitWithUsage(payload []byte, authorize func(Websocket
 			return errors.New("response steering is disabled")
 		}
 		key = "previous_response_id"
-		if len(t.submitted)+len(t.accepted) >= 16 {
+		if len(t.submitted)+len(t.accepted) >= maxOutstandingSteers {
 			return errors.New("too many outstanding steering requests")
 		}
 	}
 	if t.write == nil || t.interrupted || t.active == "" || t.active != gjson.GetBytes(payload, key).Str {
 		return ErrNoActiveResponse
 	}
-	submitted := steerUsage{ids: ids}
+	submitted := steerUsage{ids: ids, parent: t.active}
 	if steer && t.prepareSteer != nil {
 		if gjson.GetBytes(payload, "service_tier").Exists() {
 			submitted.tier = &SteerServiceTier{Client: steerTierValue(payload)}
 		}
-		prepared, err := t.prepareSteer(payload)
+		prepared, reasoning, err := t.prepareSteer(payload)
 		if err != nil {
 			return err
 		}
+		submitted.reasoning, submitted.reasoningEligible = reasoning, true
 		payload = prepared
 		if submitted.tier != nil {
 			submitted.tier.Effective = steerTierValue(payload)
@@ -168,10 +221,27 @@ func (t *WebsocketTurn) SubmitWithUsage(payload []byte, authorize func(Websocket
 type WebsocketProgress struct {
 	SteerTier                                           *SteerServiceTier
 	Control, Successor, Interrupted, Continue, Finished bool
+	SteerReasoning                                      SteerReasoning
 	CorrelationIDs                                      CorrelationIDs
 }
 
-func (t *WebsocketTurn) Observe(kind string, payload []byte) (result WebsocketProgress) {
+// WebsocketFrameAction distinguishes a replayed terminal from a control
+// that confirms an already running successor. Neither starts a new reporter.
+type WebsocketFrameAction uint8
+
+const (
+	WebsocketForward WebsocketFrameAction = iota
+	WebsocketDuplicateTerminal
+	WebsocketLateSteerAccepted
+)
+
+func (t *WebsocketTurn) Observe(kind string, payload []byte) WebsocketProgress {
+	progress, _ := t.ObserveFrame(kind, payload)
+	return progress
+}
+
+// ObserveFrame reports the forwarding decision under the same lock as Submit.
+func (t *WebsocketTurn) ObserveFrame(kind string, payload []byte) (result WebsocketProgress, action WebsocketFrameAction) {
 	if t == nil {
 		return
 	}
@@ -184,68 +254,186 @@ func (t *WebsocketTurn) Observe(kind string, payload []byte) (result WebsocketPr
 	defer t.mu.Unlock()
 	switch kind {
 	case "response.created":
-		id := gjson.GetBytes(payload, "response.id").Str
-		result.Successor = t.ended
 		if !t.ended && t.active != "" {
 			return
 		}
-		t.active = strings.Clone(id)
-		t.ended, t.interrupted = false, false
-		if result.Successor {
-			// Multiple accepted steers may be folded into one successor.
-			// Use the most recent accepted input, never a failed submission.
+		id := gjson.GetBytes(payload, "response.id").Str
+		if t.Steering && (strings.TrimSpace(id) == "" || !gjson.ValidBytes(payload)) {
+			return
+		}
+		if t.ended {
+			parent := gjson.GetBytes(payload, "response.previous_response_id")
+			if id == t.parent || parent.Type != gjson.Null && parent.Str != t.parent {
+				return
+			}
+			result.Successor = true
+			t.steerConfirmed = false
+			// The server may fold several accepted controls into one response.
+			// Only the last surviving acceptance supplies reasoning and attempts.
 			if n := len(t.accepted); n > 0 {
 				s := t.accepted[n-1].usage
 				result.CorrelationIDs, result.SteerTier = s.ids, s.tier
-				t.accepted = nil
-			} else if len(t.submitted) > 0 {
-				s := t.submitted[0]
-				result.CorrelationIDs, result.SteerTier = s.ids, s.tier
-				t.submitted = slices.Delete(t.submitted, 0, 1)
+				if s.reasoningEligible && s.parent == t.parent {
+					result.SteerReasoning = s.reasoning
+					t.steerConfirmed = true
+				}
+				t.retireAccepted()
+			} else if s, ok := t.takeSubmitted(t.parent); ok {
+				// Some peers create the successor before acknowledging it.
+				// Only a unique submission can be confirmed later. It no longer
+				// occupies a queue slot or keeps the reader alive.
+				if s.parent != "" && !slices.ContainsFunc(t.submitted, func(other steerUsage) bool { return other.parent == s.parent }) {
+					result.CorrelationIDs, result.SteerTier = s.ids, s.tier
+					t.lateEligible, t.lateReasoning = s.reasoningEligible, s.reasoning
+				}
+			}
+			// Keep only the parent needed to drain late sibling receipts.
+			for i := range t.submitted {
+				t.submitted[i] = steerUsage{parent: t.submitted[i].parent}
 			}
 			t.waiting = ""
 		}
+		// GetBytes copies the scalar, so the turn never holds a response frame.
+		t.active = id
+		t.ended, t.interrupted = false, false
 	case "response.steer.accepted", "response.steer.failed", "response.steer.pending":
 		result.Control = true
-		id := gjson.GetBytes(payload, "steer.id").Str
-		parent := gjson.GetBytes(payload, "steer.previous_response_id").Str
-		if parent != "" && (t.ended && parent != t.parent || !t.ended && parent != t.active) {
-			return
-		}
-		index := slices.IndexFunc(t.accepted, func(entry acceptedSteer) bool { return entry.id == id })
-		var submitted steerUsage
-		if index < 0 {
-			if len(t.submitted) == 0 {
+		action = t.observeSteer(kind, payload, &result)
+	default:
+		outstanding := len(t.submitted) != 0 || len(t.accepted) != 0
+		// Only a steering chain needs to disambiguate terminal IDs. Avoid
+		// walking a potentially large output on ordinary single responses.
+		if t.Steering && (t.parent != "" || outstanding) && len(payload) > 0 {
+			id := gjson.GetBytes(payload, "response.id")
+			if kind != "error" && id.Str != "" && id.Str != t.active && slices.Contains(t.settled, id.Str) && gjson.ValidBytes(payload) {
+				return result, WebsocketDuplicateTerminal
+			}
+			if t.active != "" && id.Exists() && id.Str != t.active {
 				return
 			}
-			// The server assigns steer IDs on acknowledgement in submission order.
-			submitted = t.submitted[0]
-			t.submitted = slices.Delete(t.submitted, 0, 1)
-		}
-		switch kind {
-		case "response.steer.accepted":
-			if index < 0 {
-				t.accepted = append(t.accepted, acceptedSteer{id: strings.Clone(id), usage: submitted})
-			}
-		case "response.steer.pending":
-			t.waiting = strings.Clone(parent)
-			if t.waiting == "" {
-				t.waiting = t.active
-				if t.ended {
-					t.waiting = t.parent
+			// A foreign ID alone is not evidence of a replay. Remember only
+			// explicit terminal IDs observed on this steering chain.
+			if kind != "error" && outstanding && !t.interrupted && t.active != "" && id.Str == t.active && gjson.ValidBytes(payload) {
+				if len(t.settled) == maxSteerHistory {
+					t.settled = slices.Delete(t.settled, 0, 1)
 				}
-			}
-			t.accepted = nil
-		case "response.steer.failed":
-			if index >= 0 {
-				t.accepted = slices.Delete(t.accepted, index, index+1)
+				t.settled = append(t.settled, t.active)
 			}
 		}
-		result.Finished = t.ended && len(t.submitted) == 0 && len(t.accepted) == 0
-	default:
+		if !t.ended {
+			t.lateEligible, t.lateReasoning = false, SteerReasoning{}
+			t.parent, t.active, t.ended = t.active, "", true
+		}
 		result.Interrupted = t.interrupted
-		t.parent, t.active, t.ended = t.active, "", true
-		result.Continue = t.Steering && !t.interrupted && (len(t.submitted) != 0 || len(t.accepted) != 0)
+		result.Continue = t.Steering && !t.interrupted && outstanding
 	}
 	return
+}
+
+// The server assigns IDs at acknowledgement. Match in submission order within
+// the named parent, or in wire order for peers that omit the parent.
+func (t *WebsocketTurn) takeSubmitted(parent string) (steerUsage, bool) {
+	for i := range t.submitted {
+		if parent == "" || t.submitted[i].parent == parent {
+			s := t.submitted[i]
+			t.submitted = slices.Delete(t.submitted, i, i+1)
+			return s, true
+		}
+	}
+	return steerUsage{}, false
+}
+
+// Retain only recent receipt keys so duplicate acknowledgements cannot consume
+// another submission. Bound the history even on long-lived steering streams.
+func (t *WebsocketTurn) retire(parent, id string) {
+	if len(t.retired) == maxSteerHistory {
+		t.retired = slices.Delete(t.retired, 0, 1)
+	}
+	t.retired = append(t.retired, steerReceipt{parent, id})
+}
+
+func (t *WebsocketTurn) retireAccepted() {
+	for _, a := range t.accepted {
+		t.retire(a.usage.parent, a.id)
+	}
+	t.accepted = nil
+}
+
+// observeSteer runs under mu. A valid receipt settles exactly one submission
+// or updates an existing acceptance, even after the parent's terminal frame.
+func (t *WebsocketTurn) observeSteer(kind string, payload []byte, progress *WebsocketProgress) WebsocketFrameAction {
+	if !t.lateEligible && len(t.submitted) == 0 && len(t.accepted) == 0 || !gjson.ValidBytes(payload) {
+		return WebsocketForward
+	}
+	id := gjson.GetBytes(payload, "steer.id").Str
+	parent := gjson.GetBytes(payload, "steer.previous_response_id")
+	if strings.TrimSpace(id) == "" || parent.Exists() && parent.Str == "" {
+		return WebsocketForward
+	}
+
+	var s steerUsage
+	index := slices.IndexFunc(t.accepted, func(a acceptedSteer) bool { return a.id == id })
+	if index >= 0 {
+		s = t.accepted[index].usage
+		if kind == "response.steer.accepted" || parent.Exists() && parent.Str != s.parent {
+			return WebsocketForward
+		}
+		t.accepted = slices.Delete(t.accepted, index, index+1)
+	} else {
+		for _, r := range t.retired {
+			if r.id == id && (!parent.Exists() || r.parent == parent.Str) {
+				return WebsocketForward
+			}
+		}
+		// A parentless receipt cannot prove a late acceptance or claim a
+		// newer submission. Older queued siblings still follow wire order.
+		unnamed := !parent.Exists() && (len(t.submitted) == 0 || t.submitted[0].parent == t.active)
+		if t.lateEligible && (parent.Str == t.parent || unnamed) {
+			settings := t.lateReasoning
+			t.lateEligible, t.lateReasoning = false, SteerReasoning{}
+			t.retire(t.parent, id)
+			if kind == "response.steer.accepted" && parent.Str == t.parent {
+				t.steerConfirmed = true
+				progress.SteerReasoning = settings
+				return WebsocketLateSteerAccepted
+			}
+			return WebsocketForward
+		}
+		var ok bool
+		if s, ok = t.takeSubmitted(parent.Str); !ok {
+			return WebsocketForward
+		}
+	}
+
+	current := t.active
+	if t.ended {
+		current = t.parent
+	}
+	// After a successor starts, late siblings can only settle their own
+	// outstanding writes. They cannot create a new successor or block input.
+	if current != "" && s.parent == current {
+		switch kind {
+		case "response.steer.accepted":
+			t.accepted = append(t.accepted, acceptedSteer{id: id, usage: s})
+			return WebsocketForward
+		case "response.steer.pending":
+			t.waiting = current
+			t.retireAccepted()
+		}
+	}
+	t.retire(s.parent, id)
+	progress.Finished = t.ended && len(t.submitted) == 0 && len(t.accepted) == 0
+	return WebsocketForward
+}
+
+// SteerDiagnostics counts one confirmed successor on the existing binding,
+// even if it coalesces several controls. It never owns the opening request's
+// retries, credential switches or reservation.
+func (t *WebsocketTurn) SteerDiagnostics() *RequestExecutionDiagnostics {
+	if t.AcceptedSteerParent() == "" {
+		return nil
+	}
+	d := &RequestExecutionDiagnostics{}
+	d.beginAttempt("").markUpstreamCommitted(false, true)
+	return d
 }

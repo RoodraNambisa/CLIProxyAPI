@@ -93,7 +93,7 @@ type codexWebsocketSession struct {
 	// multiAgentResponse describes only the tools committed on the current conn.
 	// It is guarded by connMu and contains no request bodies or connection pointer.
 	multiAgentResponse helps.CodexMultiAgentResponsePolicy
-	usageTurns         helps.CodexUsageTurns
+	usageTurns         *helps.CodexUsageTurns
 	// pendingAuthID and dialGeneration identify an in-flight Codex dial before a
 	// connection has been installed on the session.
 	pendingAuthID         string
@@ -161,25 +161,37 @@ func (s *codexWebsocketSession) commitMultiAgentResponseForConn(conn *websocket.
 	}
 }
 
-func (s *codexWebsocketSession) inheritUsageEffort(conn *websocket.Conn, r *helps.UsageReporter, body []byte) {
+// reqMu serializes all access to a connection's turn history. The reader
+// only detaches the pointer under connMu. Do not parse transcripts while
+// holding connMu, which is also needed by the session store during cleanup.
+func (s *codexWebsocketSession) usageHistory(conn *websocket.Conn, create bool) *helps.CodexUsageTurns {
 	if s == nil {
-		return
+		return nil
 	}
 	s.connMu.Lock()
 	defer s.connMu.Unlock()
-	if !s.terminated && s.conn == conn {
-		s.usageTurns.Inherit(r, body)
+	if s.terminated || s.conn != conn {
+		return nil
+	}
+	if s.usageTurns == nil && create {
+		s.usageTurns = &helps.CodexUsageTurns{}
+	}
+	return s.usageTurns
+}
+
+func (s *codexWebsocketSession) inheritUsageEffort(conn *websocket.Conn, r *helps.UsageReporter, body []byte, steerParent string) {
+	if turns := s.usageHistory(conn, false); turns != nil {
+		if steerParent != "" {
+			turns.InheritFrom(r, steerParent)
+		} else {
+			turns.Inherit(r, body)
+		}
 	}
 }
 
 func (s *codexWebsocketSession) rememberUsageEffort(conn *websocket.Conn, r *helps.UsageReporter, payload []byte) {
-	if s == nil {
-		return
-	}
-	s.connMu.Lock()
-	defer s.connMu.Unlock()
-	if !s.terminated && s.conn == conn {
-		s.usageTurns.Remember(r, payload)
+	if turns := s.usageHistory(conn, true); turns != nil {
+		turns.Remember(r, payload)
 	}
 }
 
@@ -335,7 +347,14 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	apiKey, baseURL := codexCreds(auth, e.cfg)
 
 	reporter := helps.NewUsageReporter(ctx, e.Identifier(), baseModel, auth, false)
-	defer reporter.TrackFailure(ctx, &err)
+	// The fallback has its own reporter. Its HTTP evidence must settle last.
+	handedToHTTP := false
+	defer func(ctx context.Context) {
+		if !handedToHTTP {
+			reporter.TrackFailure(ctx, &err)
+		}
+	}(ctx)
+	reporter.SetCodexClientRequest(req, opts, usage.TransportWebSocket)
 
 	from := opts.SourceFormat
 	to := sdktranslator.FromString("codex")
@@ -345,11 +364,13 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	}
 	originalPayload, originalTranslated, body := e.translateCodexRequestBodies(ctx, from, to, baseModel, req, opts, false)
 
+	beforeThinking := body
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
 	if err != nil {
 		return resp, err
 	}
 
+	reporter.ObserveCodexThinking(req.Model, beforeThinking, body)
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	body = normalizeCodexOutputLimit(body, auth)
 	body, instructionTurn, err := helps.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, true)
@@ -362,8 +383,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		body = searchReplay.RequestResults(body)
 	}
 	preparedTier := e.codexPreparedSessionIdentity(ctx, req, opts)
-	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, preparedTier.ServiceTierRule)
-	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, body, preparedTier.ServiceTierRule, reporter)
+	payloadBody := helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, preparedTier.ServiceTierRule)
+	reporter.ObserveCodexPayload(e.cfg, body, payloadBody)
+	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, payloadBody, preparedTier.ServiceTierRule, reporter)
 	body, err = helps.SetStringIfDifferent(body, "model", baseModel)
 	if err != nil {
 		return resp, fmt.Errorf("codex websockets executor: set base model in request body: %w", err)
@@ -439,7 +461,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		invalid.skipAuthResult = true
 		return resp, invalid
 	}
-	reporter.SetRequestServiceTierFromPayload(upstreamBody)
+	reporter.SetCodexOutbound(upstreamBody, from.String())
 	if err = e.validateCodexHostedImage(auth, upstreamBody, baseModel, wsHeaders, opts); err != nil {
 		return resp, err
 	}
@@ -505,6 +527,10 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if errDial != nil {
 		helps.RecordAPIWebsocketRequest(ctx, e.cfg, wsReqLog)
 		bodyErr := websocketHandshakeBody(respHS)
+		if respHS != nil && respHS.StatusCode >= 400 {
+			reporter.ObserveHTTPResponse(respHS.StatusCode, respHS.Header)
+			reporter.ObserveCodexResponse(bodyErr, "json")
+		}
 		bodyErr = codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), bodyErr)
 		if respHS != nil {
 			helps.RecordAPIWebsocketUpgradeRejection(ctx, e.cfg, websocketUpgradeRequestLog(wsReqLog), respHS.StatusCode, respHS.Header.Clone(), bodyErr)
@@ -516,6 +542,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 			if !helps.RequestBodyReplayable(ctx, opts) {
 				return resp, newCodexWebsocketHandshakeStatusErr(respHS.StatusCode, bodyErr, respHS.Header)
 			}
+			handedToHTTP = true
 			return e.CodexExecutor.Execute(ctx, auth, fallbackReq, fallbackOpts)
 		}
 		if respHS != nil && respHS.StatusCode > 0 {
@@ -570,7 +597,6 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if !multiAgentDeclaresTools {
 		multiAgentResponse = sess.multiAgentResponseForConn(conn)
 	}
-	sess.inheritUsageEffort(conn, reporter, wsReqBody)
 	reporter.StartResponseTTFT()
 	if errSend := writeCurrentCodexWebsocketMessage(ctx, auth, sess, conn, wsReqBody); errSend != nil {
 		if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
@@ -632,6 +658,10 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 			helps.RecordAPIWebsocketError(ctx, e.cfg, "send", errSend)
 			return resp, errSend
 		}
+	} else {
+		// A redial above starts a new lineage. Only a successful send on
+		// the original connection may use the previous response.
+		sess.inheritUsageEffort(conn, reporter, wsReqBody, "")
 	}
 	wsReqBody = nil
 
@@ -646,6 +676,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		}
 		msgType, payload, errRead := readCodexWebsocketMessage(ctx, sess, conn, readCh)
 		if errRead != nil {
+			reporter.ObserveCodexReadError(ctx, errRead)
 			mappedErr := mapCodexWebsocketReadError(errRead)
 			helps.RecordAPIWebsocketError(ctx, e.cfg, "read", mappedErr)
 			return resp, mappedErr
@@ -666,7 +697,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		if len(payload) == 0 {
 			continue
 		}
-		reporter.ObserveResponseMetadata(payload)
+		// Use the wire type before response.done or partial completions are renamed.
+		eventType := gjson.GetBytes(payload, "type").String()
+		reporter.ObserveCodexResponse(payload, eventType)
 		if errGuard := guard.Observe(payload, false); errGuard != nil {
 			if sess != nil {
 				e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "response_guard", errGuard)
@@ -717,7 +750,6 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		helps.AppendAPIWebsocketResponse(ctx, e.cfg, payload)
 		payload = normalizedPayload
 
-		eventType := gjson.GetBytes(payload, "type").String()
 		if eventType == "response.created" {
 			instructionTurn.Observe(instructionChain, conn, payload)
 		}
@@ -791,7 +823,14 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	apiKey, baseURL := codexCreds(auth, e.cfg)
 
 	reporter := helps.NewUsageReporter(ctx, e.Identifier(), baseModel, auth, true)
-	defer reporter.TrackFailure(ctx, &err)
+	// The fallback has its own reporter. Its HTTP evidence must settle last.
+	handedToHTTP := false
+	defer func(ctx context.Context) {
+		if !handedToHTTP {
+			reporter.TrackFailure(ctx, &err)
+		}
+	}(ctx)
+	reporter.SetCodexClientRequest(req, opts, usage.TransportWebSocket)
 
 	from := opts.SourceFormat
 	to := sdktranslator.FromString("codex")
@@ -801,11 +840,13 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		userPayload = opts.OriginalRequest
 	}
 
+	beforeThinking := body
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
 	if err != nil {
 		return nil, err
 	}
 
+	reporter.ObserveCodexThinking(req.Model, beforeThinking, body)
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	payloadConfigSource := body
 	body = helps.DefaultCodexParallelToolCalls(body)
@@ -820,8 +861,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		body = searchReplay.RequestResults(body)
 	}
 	preparedTier := e.codexPreparedSessionIdentity(ctx, req, opts)
-	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, payloadConfigSource, requestedModel, preparedTier.ServiceTierRule)
-	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, userPayload, payloadConfigSource, body, preparedTier.ServiceTierRule, reporter)
+	payloadBody := helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, payloadConfigSource, requestedModel, preparedTier.ServiceTierRule)
+	reporter.ObserveCodexPayload(e.cfg, body, payloadBody)
+	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, userPayload, payloadConfigSource, payloadBody, preparedTier.ServiceTierRule, reporter)
 	payloadConfigSource = nil
 	body, err = helps.SetStringIfDifferent(body, "model", baseModel)
 	if err != nil {
@@ -893,7 +935,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		invalid.skipAuthResult = true
 		return nil, invalid
 	}
-	reporter.SetRequestServiceTierFromPayload(upstreamBody)
+	reporter.SetCodexOutbound(upstreamBody, from.String())
 	if err = e.validateCodexHostedImage(auth, upstreamBody, baseModel, wsHeaders, opts); err != nil {
 		return nil, err
 	}
@@ -908,8 +950,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if steering {
 		_, tierSource = cliproxyauth.ResolveServiceTierPolicy(ctx, e.cfg, auth, baseModel)
 	}
-	prepareSteer := func(control []byte) ([]byte, error) {
-		return cliproxyauth.PrepareWebsocketSteer(ctx, auth, e.cfg, func(policy cliproxyauth.CodexImageToolPolicy) ([]byte, error) {
+	prepareSteer := func(control []byte) ([]byte, cliproxyexecutor.SteerReasoning, error) {
+		prepared, errPrepare := cliproxyauth.PrepareWebsocketSteer(ctx, auth, e.cfg, func(policy cliproxyauth.CodexImageToolPolicy) ([]byte, error) {
 			filtered, errPolicy := filterCodexChatImageTools(control, "", policy)
 			if errPolicy != nil {
 				return nil, errPolicy
@@ -926,13 +968,20 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			}
 			return filtered, nil
 		})
+		if errPrepare != nil {
+			return prepared, cliproxyexecutor.SteerReasoning{}, errPrepare
+		}
+		return prepared, helps.CodexSteerReasoning(prepared), nil
 	}
 	var initialSteer []byte
+	var initialReasoning cliproxyexecutor.SteerReasoning
 	if steering && len(turn.InitialSteer) > 0 {
-		initialSteer, err = prepareSteer(turn.InitialSteer)
+		initialSteer, initialReasoning, err = prepareSteer(turn.InitialSteer)
 		if err != nil {
 			return nil, err
 		}
+		// The routing envelope is synthetic. Wait for explicit acceptance.
+		reporter.SetCodexSteer(cliproxyexecutor.SteerReasoning{})
 		if tierSource != "" && gjson.GetBytes(turn.InitialSteer, "service_tier").Exists() {
 			reporter.SetSteerServiceTier(tierSource, &cliproxyexecutor.SteerServiceTier{Client: usage.PayloadServiceTier(turn.InitialSteer), Effective: usage.PayloadServiceTier(initialSteer)})
 		}
@@ -1017,6 +1066,10 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		}
 		helps.RecordAPIWebsocketRequest(ctx, e.cfg, wsReqLog)
 		bodyErr := websocketHandshakeBody(respHS)
+		if respHS != nil && respHS.StatusCode >= 400 {
+			reporter.ObserveHTTPResponse(respHS.StatusCode, respHS.Header)
+			reporter.ObserveCodexResponse(bodyErr, "json")
+		}
 		bodyErr = codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), bodyErr)
 		if respHS != nil {
 			helps.RecordAPIWebsocketUpgradeRejection(ctx, e.cfg, websocketUpgradeRequestLog(wsReqLog), respHS.StatusCode, respHS.Header.Clone(), bodyErr)
@@ -1031,6 +1084,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			}
 			cleanupBodies()
 			// WebSocket streaming receives an already translated Responses frame.
+			handedToHTTP = true
 			return e.CodexExecutor.executeStream(ctx, auth, fallbackReq, fallbackOpts, true)
 		}
 		if respHS != nil && respHS.StatusCode > 0 {
@@ -1082,7 +1136,6 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if !multiAgentDeclaresTools {
 		multiAgentResponse = sess.multiAgentResponseForConn(conn)
 	}
-	sess.inheritUsageEffort(conn, reporter, wsReqBody)
 	reporter.StartResponseTTFT()
 	if errSend := writeCurrentCodexWebsocketMessage(ctx, auth, sess, conn, wsReqBody); errSend != nil {
 		if steering || cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
@@ -1158,6 +1211,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			cleanupBodies()
 			return nil, errSend
 		}
+	} else if len(initialSteer) == 0 {
+		sess.inheritUsageEffort(conn, reporter, wsReqBody, "")
 	}
 	wsReqBody = nil
 
@@ -1191,6 +1246,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			hold, overloadStatus := probe.Observe(payload)
 			if overloadStatus != 0 && bootstrapEnabled && helps.RequestBodyReplayable(ctx, opts) {
 				_ = guard.Observe(payload, false)
+				for _, frame := range bootstrapFrames {
+					reporter.ObserveCodexResponse(frame.payload, "")
+				}
 				upstreamError := codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), payload)
 				helps.AppendAPIWebsocketResponse(ctx, e.cfg, upstreamError)
 				clientError := applyCodexIdentityExposeResponsePayload(upstreamError, identityState)
@@ -1234,7 +1292,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		}
 	}
 	if turn != nil && sess != nil {
-		turn.BindWithSteerPolicy(cliproxyexecutor.WebsocketBinding{AuthID: auth.ID, InstanceID: auth.RuntimeInstanceID(), Model: baseModel}, prepareSteer, func(control []byte) error {
+		turn.BindWithSteerUsage(cliproxyexecutor.WebsocketBinding{AuthID: auth.ID, InstanceID: auth.RuntimeInstanceID(), Model: baseModel}, prepareSteer, func(control []byte) error {
 			if errCurrent := codexWebsocketExecutionStateError(ctx, auth); errCurrent != nil {
 				return errCurrent
 			}
@@ -1245,7 +1303,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			defer stop()
 			extendCodexWebsocketReadDeadline(conn)
 			return sess.writeMessage(conn, websocket.TextMessage, control)
-		})
+		}, initialReasoning)
 		if steering {
 			helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
 			out <- cliproxyexecutor.BootstrapCommitStreamChunk()
@@ -1292,6 +1350,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				}
 				return true
 			case <-ctx.Done():
+				reporter.PublishDeliveryFailure(reportCtx, ctx.Err())
 				return false
 			}
 		}
@@ -1300,6 +1359,13 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		claudeInputTokens := helps.ClaudeInputTokenState{Estimate: preparedIdentity.ClaudeInputTokensEstimate}
 		streamEstablished := false
 		initialSteer := steering && len(turn.InitialSteer) != 0
+		detachedSteer := false
+		observeUpstream := func(payload []byte) {
+			helps.ObserveCodexWebsocketQuota(ctx, auth, payload)
+			if isCodexSuccessfulCompletion(normalizeCodexCompletion(payload)) {
+				e.observeManagedWebsocketState(ctx, auth, sess, conn, req.Model, wsHeaders, upstreamHeaders, payload)
+			}
+		}
 		repairOutputIDs := from != sdktranslator.FormatOpenAIResponse || !metadataBool(opts.Metadata, cliproxyexecutor.TrustUpstreamSSEMetadataKey)
 		outputIdentities := make(map[int64][]byte)
 		for {
@@ -1320,11 +1386,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				msgType, payload, errRead = frame.msgType, frame.payload, frame.err
 			} else {
 				msgType, payload, errRead = readCodexWebsocketMessage(ctx, sess, conn, readCh)
-				if errRead == nil && msgType == websocket.TextMessage {
-					helps.ObserveCodexWebsocketQuota(ctx, auth, payload)
-					if isCodexSuccessfulCompletion(normalizeCodexCompletion(payload)) {
-						e.observeManagedWebsocketState(ctx, auth, sess, conn, req.Model, wsHeaders, upstreamHeaders, payload)
-					}
+				if !steering && errRead == nil && msgType == websocket.TextMessage {
+					observeUpstream(payload)
 				}
 			}
 			if errRead != nil {
@@ -1335,6 +1398,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					_ = send(cliproxyexecutor.StreamChunk{Err: ctx.Err()})
 					return
 				}
+				reporter.ObserveCodexReadError(reportCtx, errRead)
 				mappedErr := mapCodexWebsocketReadError(errRead)
 				terminateReason = "read_error"
 				terminateErr = mappedErr
@@ -1364,8 +1428,25 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				continue
 			}
 			eventType := gjson.GetBytes(payload, "type").Str
-			progress := turn.Observe(eventType, payload)
+			progress, action := turn.ObserveFrame(eventType, payload)
+			if action == cliproxyexecutor.WebsocketDuplicateTerminal {
+				continue
+			}
+			if steering {
+				observeUpstream(payload)
+			}
 			if progress.Control {
+				if action == cliproxyexecutor.WebsocketLateSteerAccepted {
+					// Keep the current reporter's timing and response evidence.
+					// An idle steer already owns its dispatcher's diagnostics.
+					if detachedSteer {
+						diagnostics := turn.SteerDiagnostics()
+						reportCtx = cliproxyexecutor.WithRequestExecutionDiagnostics(reportCtx, diagnostics)
+						reporter.SetExecutionDiagnostics(diagnostics)
+					}
+					reporter.SetCodexSteer(progress.SteerReasoning)
+					sess.inheritUsageEffort(conn, reporter, nil, turn.AcceptedSteerParent())
+				}
 				helps.AppendAPIWebsocketResponse(ctx, e.cfg, payload)
 				if !send(cliproxyexecutor.StreamChunk{Payload: encodeCodexWebsocketAsSSE(payload)}) || progress.Finished {
 					return
@@ -1377,22 +1458,29 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					// The dispatcher already captured the idle steer, even if
 					// connection metadata arrived before response.created.
 					initialSteer = false
+					reporter.SetCodexSteer(progress.SteerReasoning)
 				} else {
+					detachedSteer = true
 					reportCtx = logging.WithRequestID(ctx, logging.GenerateRequestID())
 					reportCtx = usage.WithCorrelation(reportCtx, progress.CorrelationIDs)
+					// Scope both the reporter and its usage plugins to this successor.
+					reportCtx = cliproxyexecutor.WithRequestExecutionDiagnostics(reportCtx, turn.SteerDiagnostics())
 					reporter = helps.NewUsageReporter(reportCtx, e.Identifier(), baseModel, auth, true)
 					reporter.SetRequestUsageOutcome(nil)
-					reporter.SetRequestServiceTierFromPayload(clientBodyRef.Bytes())
+					reporter.SetCodexSteerSuccessor(clientBodyRef.Bytes(), progress.SteerReasoning)
 					if tierSource != "" {
 						reporter.SetSteerServiceTier(tierSource, progress.SteerTier)
 					}
 					reporter.StartResponseTTFT()
 				}
+				if parent := turn.AcceptedSteerParent(); parent != "" {
+					sess.inheritUsageEffort(conn, reporter, nil, parent)
+				}
 				clear(outputIdentities)
 				replayOutput = helps.NewCodexReasoningReplayCollector(replayScope)
 				param = nil
 			}
-			reporter.ObserveResponseMetadata(payload)
+			reporter.ObserveCodexResponse(payload, eventType)
 			if errGuard := guard.Observe(payload, steering && !streamEstablished); errGuard != nil {
 				terminateReason, terminateErr = "response_guard", errGuard
 				if sess != nil {
@@ -1493,7 +1581,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				}
 			}
 			if controlEnd || isCodexSuccessfulCompletion(payload) || helps.IsCodexPartialResponse(payload) {
-				if !controlEnd && ctx.Err() == nil {
+				// An interrupted parent is not reusable. A steered parent may
+				// supply an update or observed deadline to its accepted successor.
+				if (!controlEnd || progress.Continue) && ctx.Err() == nil {
 					sess.rememberUsageEffort(conn, reporter, payload)
 				}
 				if ctx.Err() == nil && isCodexSuccessfulCompletion(payload) {
@@ -2557,7 +2647,7 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *
 	}
 	sess.conn = conn
 	sess.multiAgentResponse = helps.CodexMultiAgentResponsePolicy{}
-	sess.usageTurns = helps.CodexUsageTurns{}
+	sess.usageTurns = nil
 	sess.wsURL = wsURL
 	sess.authID = authID
 	sess.authInstanceID = auth.RuntimeInstanceID()
@@ -2718,7 +2808,7 @@ func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWe
 	}
 	sess.conn = nil
 	sess.multiAgentResponse = helps.CodexMultiAgentResponsePolicy{}
-	sess.usageTurns = helps.CodexUsageTurns{}
+	sess.usageTurns = nil
 	sess.softwareIdentity = codexauth.SoftwareIdentity{}
 	sess.managedStateUse = helps.CodexManagedStateUse{}
 	sess.responseGuardHandshake = config.CodexResponseEvidence{}
@@ -2836,7 +2926,7 @@ func closeCodexWebsocketSession(sess *codexWebsocketSession, reason string) {
 	wsURL := sess.wsURL
 	sess.conn = nil
 	sess.multiAgentResponse = helps.CodexMultiAgentResponsePolicy{}
-	sess.usageTurns = helps.CodexUsageTurns{}
+	sess.usageTurns = nil
 	sess.softwareIdentity = codexauth.SoftwareIdentity{}
 	if !sess.terminated {
 		sess.terminated = true

@@ -1,0 +1,359 @@
+package helps
+
+import (
+	"bytes"
+	"strings"
+	"time"
+	"unsafe"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
+	"github.com/tidwall/gjson"
+)
+
+// ObserveCodexResponse accepts a decoded SSE/WS event or a bare response
+// ("json"). The caller may pass an already decoded event type. Only a
+// confirmed transport disconnect uses a nil frame and "disconnected".
+func (r *UsageReporter) ObserveCodexResponse(frame []byte, eventType string) {
+	if r == nil {
+		return
+	}
+	if frame == nil && eventType == "disconnected" {
+		r.mu.Lock()
+		if !r.published && r.responseExecution.Status == usage.StatusUnset {
+			r.responseExecution.Status = usage.StatusDisconnected
+		}
+		r.mu.Unlock()
+		return
+	}
+
+	// Keep ordinary deltas on the original metadata-only path, even when
+	// the executor has not decoded the event type yet.
+	if codexUsageDelta(frame, eventType) {
+		if util.JSONMayContainAnyField(frame, "model", "modelVersion", "service_tier") {
+			r.ObserveResponseMetadata(frame)
+		}
+		return
+	}
+
+	var fields codexUsageFrame
+	evidence := fields.read(bytes.TrimSpace(frame), eventType)
+	detail := fields.detail(frame)
+	metadata := detail.ResponseModel != "" || detail.ResponseServiceTier != ""
+	if (!metadata && evidence == (usage.ExecutionInfo{})) || !gjson.ValidBytes(frame) {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.published {
+		return
+	}
+	if metadata {
+		r.observedDetail = mergeObservedUsageDetail(r.observedDetail, detail, reportsReasoningSeparately(r.provider))
+		r.observed = true
+	}
+	dst := &r.responseExecution
+	if evidence.ResponseEffort != usage.EffortUnset {
+		dst.ResponseEffort = evidence.ResponseEffort
+	}
+	dst.ResponsePersistent = dst.ResponsePersistent || evidence.ResponsePersistent
+	if evidence.DeadlineReason != usage.DeadlineUnset {
+		dst.DeadlineReason, dst.DeadlineAt = evidence.DeadlineReason, evidence.DeadlineAt
+	}
+	if evidence.Status != usage.StatusUnset {
+		dst.Status = evidence.Status
+		if evidence.Status != usage.StatusIncomplete {
+			dst.IncompleteReason = usage.IncompleteUnset
+		}
+	}
+	if evidence.IncompleteReason != usage.IncompleteUnset {
+		dst.IncompleteReason = evidence.IncompleteReason
+	}
+}
+
+func codexUsageDelta(frame []byte, eventType string) bool {
+	if eventType != "" {
+		return strings.HasSuffix(eventType, ".delta")
+	}
+	rest, ok := bytes.CutPrefix(frame, []byte(`{"type":`))
+	if !ok {
+		return false
+	}
+	rest, ok = bytes.CutPrefix(rest[skipCodexJSONSpace(rest, 0):], []byte(`"response.`))
+	if !ok {
+		return false
+	}
+	kind, _, found := bytes.Cut(rest[:min(len(rest), 64)], []byte{'"'})
+	return found && bytes.HasSuffix(kind, []byte(".delta"))
+}
+
+// A normal Codex response carries both fields directly. Keep their raw
+// slices while visiting the envelope so a late field does not require a
+// second search through output. Delegate alias precedence to responseMetadata.
+type codexUsageFrame struct {
+	checkFailure                               bool
+	model, tier, reasoning, status, incomplete []byte
+	output                                     usage.ExecutionInfo
+	aliases                                    bool
+}
+
+func (m *codexUsageFrame) detail(frame []byte) usage.Detail {
+	if m.aliases {
+		return responseMetadata(frame, usage.Detail{})
+	}
+	return usage.Detail{
+		ResponseModel:       cleanUsageString(codexUsageString(m.model), responseModelLimit),
+		ResponseServiceTier: cleanUsageString(codexUsageString(m.tier), responseTierLimit),
+	}
+}
+
+// Descend into response and output before skipping unrelated values. In
+// particular, escaped function arguments are skipped once, not once per
+// envelope level. The only validating pass is gjson.ValidBytes before merge.
+func (m *codexUsageFrame) read(frame []byte, eventType string) (out usage.ExecutionInfo) {
+	if len(frame) == 0 || frame[0] != '{' {
+		return out
+	}
+	c := codexUsageCursor(frame)
+	if eventType == "json" {
+		m.response(&c)
+	} else {
+		var item usage.ExecutionInfo
+		var seenResponse, seenItem bool
+		c.object(func(key string) {
+			if key == "response" && !seenResponse {
+				seenResponse = true
+				m.response(&c)
+				return
+			}
+			if key == "item" && !seenItem {
+				seenItem = true
+				c.deadline(&item)
+				return
+			}
+			raw := c.value()
+			switch key {
+			case "type":
+				if eventType == "" {
+					eventType = codexUsageLabel(raw)
+				}
+			case "error", "body", "status", "status_code", "code":
+				m.signalFailure(key, raw)
+			case "response", "model", "modelVersion", "service_tier", "message", "interaction", "usage":
+				m.aliases = true
+			}
+		})
+		switch eventType {
+		case "response.output_item.added", "response.output_item.done":
+			return item
+		case "response.completed", "response.done":
+			out.Status = usage.StatusCompleted
+		case "response.incomplete":
+			out.Status = usage.StatusIncomplete
+		case "response.failed", "response.error", "error":
+			out.Status = usage.StatusFailed
+		case "response.cancelled", "response.canceled":
+			out.Status = usage.StatusCancelled
+		case "response.disconnected":
+			out.Status = usage.StatusDisconnected
+		case "", "response.created", "response.queued", "response.in_progress":
+		default:
+			return out
+		}
+	}
+	out.ResponseEffort = usage.ParseEffort(codexUsagePath(m.reasoning, "effort"))
+	out.ResponsePersistent = codexUsagePath(m.reasoning, "experimental", "persistent", "deadline") == "24h"
+	status := codexUsageLabel(m.status)
+	// Only generic completion envelopes defer to the nested status. Explicit
+	// terminal errors take precedence, including a done frame reporting 5xx
+	// together with a contradictory response.status of "completed".
+	if out.Status == usage.StatusUnset || out.Status == usage.StatusCompleted {
+		if strings.EqualFold(strings.TrimSpace(status), "canceled") {
+			out.Status = usage.StatusCancelled
+		} else if parsed := usage.ParseResponseStatus(status); parsed != usage.StatusUnset {
+			out.Status = parsed
+		}
+	}
+	if m.checkFailure && (CodexTerminalErrorNode(frame).Exists() || CodexTerminalHTTPStatus(frame) != 0) {
+		out.Status = usage.StatusFailed
+	}
+	if out.Status == usage.StatusIncomplete {
+		reason := codexUsagePath(m.incomplete, "reason")
+		if strings.EqualFold(strings.TrimSpace(reason), "max_tokens") {
+			out.IncompleteReason = usage.IncompleteTokens
+		} else {
+			out.IncompleteReason = usage.ParseIncompleteReason(reason)
+		}
+		out.ResponsePersistent = out.ResponsePersistent || out.IncompleteReason == usage.IncompleteDeadline
+	}
+	if m.output.ResponsePersistent && (out.Status != usage.StatusUnset || eventType == "json" && status == "") {
+		out.ResponsePersistent = true
+		out.DeadlineAt, out.DeadlineReason = m.output.DeadlineAt, m.output.DeadlineReason
+	}
+	return out
+}
+
+// Avoid a full error lookup for normal status names, nulls and 2xx codes.
+func (m *codexUsageFrame) signalFailure(key string, raw []byte) {
+	if m.checkFailure || len(raw) == 0 {
+		return
+	}
+	switch key {
+	case "error":
+		m.checkFailure = !bytes.Equal(raw, []byte("null"))
+	case "body":
+		m.checkFailure = raw[0] == '{'
+	default:
+		m.checkFailure = raw[0] >= '0' && raw[0] <= '9' && !bytes.Equal(raw, []byte("200"))
+	}
+}
+
+func (m *codexUsageFrame) response(c *codexUsageCursor) {
+	c.object(func(key string) {
+		if key == "output" && c.consume('[') {
+			for !c.consume(']') {
+				c.deadline(&m.output)
+				if !c.consume(',') {
+					c.consume(']')
+					break
+				}
+			}
+			return
+		}
+		raw := c.value()
+		switch key {
+		case "model":
+			if m.model == nil {
+				m.model = raw
+			}
+		case "service_tier":
+			if m.tier == nil {
+				m.tier = raw
+			}
+		case "modelVersion", "message", "interaction", "response":
+			m.aliases = true
+		case "usage":
+			m.aliases = m.aliases || (len(raw) > 0 && raw[0] == '{' && util.JSONMayContainAnyField(raw, "service_tier"))
+		case "reasoning":
+			m.reasoning = raw
+		case "status":
+			m.status = raw
+			m.signalFailure(key, raw)
+		case "error", "status_code", "code", "body":
+			m.signalFailure(key, raw)
+		case "incomplete_details":
+			m.incomplete = raw
+		}
+	})
+}
+
+// A forward-only view of the current frame. Each visitor consumes its value
+// or descends into the next known object. Never retain the view on a reporter.
+type codexUsageCursor []byte
+
+func (c *codexUsageCursor) consume(ch byte) bool {
+	b := *c
+	i := skipCodexJSONSpace(b, 0)
+	if i == len(b) || b[i] != ch {
+		return false
+	}
+	*c = b[skipCodexJSONSpace(b, i+1):]
+	return true
+}
+
+func (c *codexUsageCursor) value() []byte {
+	b := *c
+	if len(b) == 0 {
+		return nil
+	}
+	var end int
+	switch b[0] {
+	case '"', '[', '{':
+		end, _ = scanCodexJSONValue(b, 0)
+	default:
+		// An unexpected scalar in output can also end at the array bracket.
+		end = bytes.IndexAny(b, ",]}")
+		if end < 0 {
+			end = len(b)
+		}
+	}
+	*c = b[end:]
+	return b[:end]
+}
+
+func (c *codexUsageCursor) object(field func(string)) {
+	if !c.consume('{') {
+		c.value()
+		return
+	}
+	for len(*c) > 0 && (*c)[0] == '"' {
+		name := codexUsageLabel(c.value())
+		if !c.consume(':') {
+			return
+		}
+		field(name)
+		if !c.consume(',') {
+			break
+		}
+	}
+	c.consume('}')
+}
+
+func codexUsagePath(raw []byte, path ...string) string {
+	for _, name := range path {
+		if len(raw) == 0 || raw[0] != '{' {
+			return ""
+		}
+		var value []byte
+		_ = visitCodexTopLevelFieldsUntil(raw, func(key, v []byte) bool {
+			if codexUsageLabel(key) != name {
+				return true
+			}
+			value = v
+			return false
+		})
+		raw = value
+	}
+	return codexUsageLabel(raw)
+}
+
+// Bound escaped enum labels and timestamps before unquoting them.
+func codexUsageLabel(raw []byte) string {
+	if len(raw) > 6*64+2 && raw[0] == '"' {
+		return "unknown"
+	}
+	return codexUsageString(raw)
+}
+
+func codexUsageString(raw []byte) string {
+	if len(raw) < 2 || raw[0] != '"' {
+		return ""
+	}
+	return gjson.Parse(unsafe.String(unsafe.SliceData(raw), len(raw))).Str
+}
+
+func (c *codexUsageCursor) deadline(out *usage.ExecutionInfo) {
+	var kind, reason, deadline string
+	c.object(func(key string) {
+		raw := c.value()
+		switch key {
+		case "type":
+			kind = codexUsageLabel(raw)
+		case "reason":
+			reason = codexUsageLabel(raw)
+		case "deadline":
+			deadline = codexUsageLabel(raw)
+		}
+	})
+	if kind != "reasoning_deadline" {
+		return
+	}
+	parsed := usage.ParseDeadlineReason(reason)
+	switch parsed {
+	case usage.DeadlineActivated, usage.DeadlineTurnStart, usage.DeadlineUpdated:
+		if at, err := time.Parse(time.RFC3339, deadline); err == nil && at.Unix() > 0 {
+			out.ResponsePersistent = true
+			out.DeadlineAt, out.DeadlineReason = at.Unix(), parsed
+		}
+	}
+}

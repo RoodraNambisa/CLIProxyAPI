@@ -8,6 +8,11 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+const (
+	responseModelLimit = 512
+	responseTierLimit  = 128
+)
+
 func cleanUsageString(value string, limit int) string {
 	value = strings.TrimSpace(value)
 	if len(value) > limit || strings.ContainsAny(value, "\r\n\x00") {
@@ -33,12 +38,12 @@ func usageString(data []byte, limit int, paths ...string) string {
 func responseMetadata(data []byte, detail usage.Detail) usage.Detail {
 	escaped := bytes.Contains(data, []byte(`\u`))
 	if escaped || bytes.Contains(data, []byte(`"model`)) {
-		if model := usageString(data, 512, "response.model", "model", "modelVersion", "response.modelVersion", "message.model", "interaction.model"); model != "" {
+		if model := usageString(data, responseModelLimit, "response.model", "model", "modelVersion", "response.modelVersion", "message.model", "interaction.model"); model != "" {
 			detail.ResponseModel = model
 		}
 	}
 	if escaped || bytes.Contains(data, openAIStreamServiceTierMarker) {
-		if tier := usageString(data, 128, "response.service_tier", "service_tier", "interaction.service_tier", "usage.service_tier", "message.usage.service_tier", "response.usage.service_tier"); tier != "" {
+		if tier := usageString(data, responseTierLimit, "response.service_tier", "service_tier", "interaction.service_tier", "usage.service_tier", "message.usage.service_tier", "response.usage.service_tier"); tier != "" {
 			detail.ResponseServiceTier = tier
 		}
 	}

@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
@@ -104,6 +106,7 @@ func (e *CodexExecutor) executeOpenAIImage(ctx context.Context, auth *cliproxyau
 	apiKey, baseURL := codexCreds(auth, e.cfg)
 	reporter := helps.NewUsageReporter(ctx, e.Identifier(), model, auth, false)
 	defer reporter.TrackFailure(ctx, &err)
+	reporter.SetCodexClientRequest(req, opts, usage.TransportHTTP)
 
 	originalPayload := req.Payload
 	if len(opts.OriginalRequest) > 0 {
@@ -147,10 +150,12 @@ func (e *CodexExecutor) executeOpenAIImage(ctx context.Context, auth *cliproxyau
 	}
 	data, readErr := readCodexOpenAIImageResponseBody(httpResp.Body, maxResponseBytes)
 	if readErr != nil {
+		reporter.ObserveCodexReadError(ctx, readErr)
 		helps.RecordAPIResponseError(ctx, e.cfg, readErr)
 		return resp, readErr
 	}
 	upstreamData := data
+	reporter.ObserveCodexResponse(upstreamData, "json")
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		upstreamData = codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), upstreamData)
 		helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamData)
@@ -184,6 +189,7 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 	apiKey, baseURL := codexCreds(auth, e.cfg)
 	reporter := helps.NewUsageReporter(ctx, e.Identifier(), model, auth, true)
 	defer reporter.TrackFailure(ctx, &err)
+	reporter.SetCodexClientRequest(req, opts, usage.TransportSSE)
 
 	originalPayload := req.Payload
 	if len(opts.OriginalRequest) > 0 {
@@ -227,6 +233,7 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 			helps.RecordAPIResponseError(ctx, e.cfg, readErr)
 			return nil, readErr
 		}
+		reporter.ObserveCodexResponse(data, "json")
 		upstreamBody := codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), data)
 		helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamBody)
 		helps.DebugCodexResponseError(ctx, httpResp.StatusCode, httpResp.Header.Get("Content-Type"), upstreamBody)
@@ -247,6 +254,7 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 				helps.RecordAPIResponseError(ctx, e.cfg, errProbe)
 				return nil, errProbe
 			}
+			failure.ObserveUsage(reporter)
 			upstreamError := codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), failure.Payload)
 			helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamError)
 			clientError := applyCodexIdentityExposeResponsePayload(upstreamError, identityState)
@@ -271,14 +279,11 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 		var streamUsage helps.StreamUsageBuffer
 		markerRequested := metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey)
 		terminalSeen := false
-		classifyFrame := func(events []helps.OpenAIStreamEvent) error {
+		classifyFrame := func(events []helps.OpenAIStreamEvent, observe bool) error {
 			for _, event := range events {
-				payload := event.Data
-				if event.Err != nil {
-					var source interface{ ResponseBody() []byte }
-					if errors.As(event.Err, &source) {
-						payload = source.ResponseBody()
-					}
+				payload := codexImageEventData(event)
+				if observe {
+					observeCodexImageEvent(reporter, event, payload)
 				}
 				if terminalErr, ok := codexTerminalStreamError(payload, httpResp.Header); ok {
 					return terminalErr
@@ -302,11 +307,19 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 				upstreamFrame := frame
 				clientFrame := applyCodexIdentityExposeResponsePayload(upstreamFrame, identityState)
 				events := helps.ParseOpenAIStreamFrame(clientFrame)
-				frameErr := classifyFrame(events)
+				// Observe the same joined records as the SSE classifier. Avoid
+				// decoding a second copy of large image frames in the common case.
+				unchanged := bytes.Equal(clientFrame, upstreamFrame)
+				if !unchanged {
+					for _, event := range helps.ParseOpenAIStreamFrame(upstreamFrame) {
+						observeCodexImageEvent(reporter, event, codexImageEventData(event))
+					}
+				}
+				frameErr := classifyFrame(events, unchanged)
 				if frameErr != nil {
 					upstreamFrame = codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), upstreamFrame)
 					sanitizedClientFrame := applyCodexIdentityExposeResponsePayload(upstreamFrame, identityState)
-					if sanitizedErr := classifyFrame(helps.ParseOpenAIStreamFrame(sanitizedClientFrame)); sanitizedErr != nil {
+					if sanitizedErr := classifyFrame(helps.ParseOpenAIStreamFrame(sanitizedClientFrame), false); sanitizedErr != nil {
 						frameErr = sanitizedErr
 					}
 					helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamFrame)
@@ -326,6 +339,11 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 				}
 				terminalSeen = terminalSeen || terminal
 				if !emitCodexOpenAIImageStreamChunk(ctx, out, cliproxyexecutor.StreamChunk{Payload: clientFrame}) {
+					if detail, ok := streamUsage.Detail(); terminalSeen && ok {
+						reporter.PublishFailureWithUsage(ctx, detail, ctx.Err())
+					} else {
+						reporter.PublishFailure(ctx, ctx.Err())
+					}
 					return
 				}
 				identityState.transform.ObserveReturned(clientFrame)
@@ -348,12 +366,14 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 					}
 					return
 				}
+				reporter.ObserveCodexReadError(ctx, io.EOF)
 				streamErr := helps.IncompleteStreamError("codex image")
 				helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
 				reporter.PublishFailure(ctx, streamErr)
 				_ = emitCodexOpenAIImageStreamChunk(ctx, out, cliproxyexecutor.StreamChunk{Err: streamErr})
 				return
 			}
+			reporter.ObserveCodexReadError(ctx, readErr)
 			helps.RecordAPIResponseError(ctx, e.cfg, readErr)
 			reporter.PublishFailure(ctx, readErr)
 			_ = emitCodexOpenAIImageStreamChunk(ctx, out, cliproxyexecutor.StreamChunk{Err: readErr})
@@ -397,4 +417,27 @@ func recordCodexOpenAIImageRequest(ctx context.Context, e *CodexExecutor, auth *
 		AuthType:  authType,
 		AuthValue: authValue,
 	})
+}
+
+func codexImageEventData(event helps.OpenAIStreamEvent) []byte {
+	if event.Err != nil {
+		var source interface{ ResponseBody() []byte }
+		if errors.As(event.Err, &source) {
+			return source.ResponseBody()
+		}
+	}
+	return event.Data
+}
+
+func observeCodexImageEvent(reporter *helps.UsageReporter, event helps.OpenAIStreamEvent, payload []byte) {
+	if event.Err != nil {
+		reporter.ObserveCodexResponse(payload, "error")
+		return
+	}
+	// Native partial images can be large. Only Responses protocol events
+	// contain reasoning observations, never the base64 image itself.
+	kind := gjson.GetBytes(payload, "type").String()
+	if strings.HasPrefix(kind, "response.") && !strings.HasPrefix(kind, "response.image_generation_call.") {
+		reporter.ObserveCodexResponse(payload, kind)
+	}
 }

@@ -35,6 +35,10 @@ type UsageReporter struct {
 	effectiveServiceTier string
 	effort               string
 	effortUpdate         bool
+	previousEffort       usage.Effort
+	execution            usage.ExecutionInfo // Final request settings before the upstream attempt.
+	upstreamTransport    usage.Transport
+	responseExecution    usage.ExecutionInfo // Protected by mu, independent of terminal usage.
 	stream               bool
 	generate             bool
 	requestedAt          time.Time
@@ -296,6 +300,12 @@ func (r *UsageReporter) PublishFailure(ctx context.Context, causes ...error) {
 	r.publishWithOutcome(ctx, usage.Detail{}, true, true, causes...)
 }
 
+// PublishDeliveryFailure reports a downstream interruption. Only a settled
+// upstream response can contribute tokens; intermediate estimates are discarded.
+func (r *UsageReporter) PublishDeliveryFailure(ctx context.Context, cause error) {
+	r.publishWithOutcome(ctx, usage.Detail{}, true, false, cause)
+}
+
 // PublishFailureWithUsage preserves token counts explicitly reported by an
 // upstream error response while retaining the final request failure outcome.
 func (r *UsageReporter) PublishFailureWithUsage(ctx context.Context, detail usage.Detail, causes ...error) {
@@ -322,7 +332,8 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 		return
 	}
 	r.published = true
-	if !failed && !explicitDetail && r.observed {
+	settled := r.responseExecution.Status == usage.StatusCompleted || r.responseExecution.Status == usage.StatusIncomplete
+	if !explicitDetail && r.observed && (!failed || settled) {
 		detail = r.observedDetail
 	} else if r.observed {
 		preserveResponseMetadata(&detail, r.observedDetail)
@@ -333,6 +344,7 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 		}
 	}
 	additional := r.observedAdditional
+	responseStatus := r.upstreamStatusCode
 	r.observedAdditional = nil
 	r.mu.Unlock()
 
@@ -340,16 +352,26 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 		r.executionDiagnostics.ClearFailure()
 	}
 	primaryRecord := r.buildRecord(detail, failed)
+	var cause error
 	if failed {
-		var cause error
 		for _, candidate := range causes {
 			if candidate != nil {
 				cause = candidate
 				break
 			}
 		}
+		// Stage the reporting attempt's failure, even after a local retry
+		// has rebound the request diagnostics to a different credential.
+		var prior *cliproxyexecutor.AttemptHistory
+		primaryRecord.FailureStage, primaryRecord.ErrorCode, prior = r.executionDiagnostics.FailureForAttempt(ctx, cause)
 		populateUsageFailure(ctx, &primaryRecord, cause, r.diagnosticSecrets...)
+		primaryRecord.AttemptDetails = cliproxyexecutor.FinishUpstreamUsage(ctx, r.authIndex, true, primaryRecord.StatusCode, primaryRecord.UpstreamStatusCode, primaryRecord.ErrorCode)
+		if primaryRecord.AttemptDetails == nil {
+			primaryRecord.AttemptDetails = prior
+		}
 		logUsageAttemptFailure(ctx, primaryRecord, r.authName, logging.LocalPolicyReason(cause))
+	} else if primaryRecord.Execution.Attempts > 1 {
+		primaryRecord.AttemptDetails = cliproxyexecutor.FinishUpstreamUsage(ctx, r.authIndex, false, responseStatus, 0, "")
 	}
 	additionalRecords := make([]usage.Record, 0, len(additional))
 	if !failed {
@@ -373,7 +395,7 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 		return
 	}
 	if failed {
-		r.requestUsageOutcome.StageFailureForAttempt(r.requestUsageAttempt, publish)
+		r.requestUsageOutcome.StageExecutionFailure(ctx, r.requestUsageAttempt, cause, publish)
 		return
 	}
 	r.requestUsageOutcome.PublishSuccessForAttempt(r.requestUsageAttempt, publish)
@@ -415,10 +437,14 @@ func (r *UsageReporter) buildRecord(detail usage.Detail, failed bool) usage.Reco
 	if r == nil {
 		return usage.Record{Detail: detail, Failed: failed, Generate: usage.GenerateFlag(true)}
 	}
-	return r.buildRecordForModel(r.model, detail, failed)
+	return r.buildUsageRecord(r.model, detail, failed, true)
 }
 
 func (r *UsageReporter) buildRecordForModel(model string, detail usage.Detail, failed bool) usage.Record {
+	return r.buildUsageRecord(model, detail, failed, false)
+}
+
+func (r *UsageReporter) buildUsageRecord(model string, detail usage.Detail, failed, primary bool) usage.Record {
 	if r == nil {
 		return usage.Record{Model: model, Detail: detail, Failed: failed, Generate: usage.GenerateFlag(true)}
 	}
@@ -447,21 +473,46 @@ func (r *UsageReporter) buildRecordForModel(model string, detail usage.Detail, f
 		Detail:               detail,
 	}
 	record.ReasoningEffort, record.WorkMode = r.usageReasoning()
+	// Secondary billing allocations do not own an execution or a response.
+	if primary || failed {
+		r.mu.Lock()
+		if primary {
+			record.Execution = combineExecution(r.execution, r.responseExecution)
+			record.UpstreamTransport = r.upstreamTransport
+			record.PreviousEffort = r.previousEffort
+		}
+		if failed {
+			record.UpstreamStatusCode = r.upstreamStatusCode
+			record.UpstreamRequestID = r.upstreamRequestID
+		}
+		r.mu.Unlock()
+	}
 	if r.executionDiagnostics != nil {
 		diagnostics := r.executionDiagnostics.Snapshot()
+		if primary {
+			record.Execution.Attempts = diagnostics.Attempts
+			record.Execution.CredentialSwitches = diagnostics.CredentialSwitches
+		}
 		record.FailureStage = diagnostics.FailureStage
 		record.ErrorCode = diagnostics.ErrorCode
 		record.CredentialSelected = diagnostics.CredentialSelected
 		record.UpstreamCommitted = diagnostics.UpstreamCommitted
 		record.AuthRequestSlotConsumed = diagnostics.AuthRequestSlotConsumed
 	}
-	if failed {
-		r.mu.Lock()
-		record.UpstreamStatusCode = r.upstreamStatusCode
-		record.UpstreamRequestID = r.upstreamRequestID
-		r.mu.Unlock()
-	}
 	return record
+}
+
+// Keep inferred request settings separate from the upstream reply. Only
+// a newly observed cutoff can replace one inherited on the same response chain.
+func combineExecution(request, reply usage.ExecutionInfo) usage.ExecutionInfo {
+	request.ResponseEffort = reply.ResponseEffort
+	request.ResponsePersistent = reply.ResponsePersistent
+	request.Status = reply.Status
+	request.IncompleteReason = reply.IncompleteReason
+	if reply.DeadlineAt > 0 {
+		request.DeadlineAt, request.DeadlineReason = reply.DeadlineAt, reply.DeadlineReason
+	}
+	return request
 }
 
 func (r *UsageReporter) latency() time.Duration {

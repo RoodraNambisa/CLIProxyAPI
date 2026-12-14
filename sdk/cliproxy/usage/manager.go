@@ -7,16 +7,22 @@ import (
 	"sync"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
 )
 
 // DefaultServiceTier is used when a request does not specify service_tier.
 const DefaultServiceTier = "default"
 
+// AttemptHistory is an immutable, bounded breakdown of an actual retry.
+type AttemptHistory = executor.AttemptHistory
+
 // Record contains the usage statistics captured for a single provider request.
 type Record struct {
 	CorrelationIDs
 	ImageAggregation ImageAggregation
+	Execution        ExecutionInfo   `json:"execution,omitzero"`
+	AttemptDetails   *AttemptHistory `json:"attempt_details,omitempty"`
 
 	Provider             string
 	Model                string
@@ -38,7 +44,10 @@ type Record struct {
 	FirstPacketLatency time.Duration
 	Failed             bool
 	// Stream describes the logical client response mode, independently of the upstream transport.
-	Stream bool
+	Stream            bool
+	UpstreamTransport Transport `json:"upstream_transport,omitempty"`
+	// PreviousEffort is only the setting of an explicitly linked parent.
+	PreviousEffort Effort `json:"previous_effort,omitempty"`
 	// Generate is false for explicit prewarm requests; nil retains the legacy true default.
 	Generate *bool
 	// Auxiliary marks a secondary model token/cost allocation for the same

@@ -28,6 +28,7 @@ import (
 	sdkauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
@@ -990,16 +991,19 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 
 	reporter := helps.NewUsageReporter(ctx, e.Identifier(), baseModel, auth, false)
 	defer reporter.TrackFailure(ctx, &err)
+	reporter.SetCodexClientRequest(req, opts, usage.TransportSSE)
 
 	from := opts.SourceFormat
 	to := sdktranslator.FromString("codex")
 	originalPayload, originalTranslated, body := e.translateCodexRequestBodies(ctx, from, to, baseModel, req, opts, false)
 
+	beforeThinking := body
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
 	if err != nil {
 		return resp, err
 	}
 
+	reporter.ObserveCodexThinking(req.Model, beforeThinking, body)
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	body = normalizeCodexOutputLimit(body, auth)
 	body, instructionTurn, err := helps.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, false)
@@ -1012,8 +1016,9 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		body = searchReplay.RequestResults(body)
 	}
 	preparedTier := e.codexPreparedSessionIdentity(ctx, req, opts)
-	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, preparedTier.ServiceTierRule)
-	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, body, preparedTier.ServiceTierRule, reporter)
+	payloadBody := helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, preparedTier.ServiceTierRule)
+	reporter.ObserveCodexPayload(e.cfg, body, payloadBody)
+	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, payloadBody, preparedTier.ServiceTierRule, reporter)
 	originalTranslated = nil
 	body, err = helps.RewriteCodexRequestEnvelope(body, helps.CodexRequestRewriteOptions{
 		Model:              baseModel,
@@ -1063,7 +1068,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	if err != nil {
 		return resp, err
 	}
-	reporter.SetRequestServiceTierFromPayload(upstreamBody)
+	reporter.SetCodexOutbound(upstreamBody, from.String())
 	releasedOriginalPayload := slimCodexOriginalPayloadForTranslation(from, originalPayload)
 	releasedBody := slimCodexBodyForStreamUsage(body)
 	originalRef, bodyRef, unregisterBodies := codexStreamBodyRefs(ctx, opts, originalPayload, body, releasedOriginalPayload, releasedBody)
@@ -1117,6 +1122,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		guard.UpstreamFailure(httpResp.StatusCode)
 		b, _ := io.ReadAll(httpResp.Body)
+		reporter.ObserveCodexResponse(b, "json")
 		upstreamBody := codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), b)
 		helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamBody)
 		helps.DebugCodexResponseError(ctx, httpResp.StatusCode, httpResp.Header.Get("Content-Type"), upstreamBody)
@@ -1153,9 +1159,9 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		if guardErr = guard.Observe(eventData, false); guardErr != nil {
 			return false
 		}
-		reporter.ObserveResponseMetadata(eventData)
-		helps.ObserveResponsesTokenEvent(reporter, eventData)
 		eventType := gjson.GetBytes(eventData, "type").String()
+		reporter.ObserveCodexResponse(eventData, eventType)
+		helps.ObserveResponsesTokenEvent(reporter, eventData)
 		if eventType == "response.output_item.done" {
 			helps.AppendAPIResponseChunk(ctx, e.cfg, line)
 			collectCodexOutputItemDone(eventData, outputItemsByIndex, &outputItemsFallback)
@@ -1204,6 +1210,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		return resp, guardErr
 	}
 	if errRead := scanner.Err(); errRead != nil {
+		reporter.ObserveCodexReadError(ctx, errRead)
 		helps.RecordAPIResponseError(ctx, e.cfg, errRead)
 		return resp, errRead
 	}
@@ -1240,6 +1247,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		resp = cliproxyexecutor.Response{Payload: out, Headers: codexSuccessfulResponseHeaders(auth, httpResp.Header)}
 		return resp, nil
 	}
+	reporter.ObserveCodexReadError(ctx, io.EOF)
 	err = statusErr{code: 408, msg: "stream error: stream disconnected before completion: stream closed before response.completed"}
 	return resp, err
 }
@@ -1259,16 +1267,19 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 
 	reporter := helps.NewUsageReporter(ctx, e.Identifier(), baseModel, auth, false)
 	defer reporter.TrackFailure(ctx, &err)
+	reporter.SetCodexClientRequest(req, opts, usage.TransportHTTP)
 
 	from := opts.SourceFormat
 	to := sdktranslator.FromString("openai-response")
 	originalPayload, originalTranslated, body := e.translateCodexRequestBodies(ctx, from, to, baseModel, req, opts, false)
 
+	beforeThinking := body
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
 	if err != nil {
 		return resp, err
 	}
 
+	reporter.ObserveCodexThinking(req.Model, beforeThinking, body)
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	body = normalizeCodexOutputLimit(body, auth)
 	body, instructionTurn, err := helps.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, false)
@@ -1281,8 +1292,9 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 		body = searchReplay.RequestResults(body)
 	}
 	preparedTier := e.codexPreparedSessionIdentity(ctx, req, opts)
-	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, preparedTier.ServiceTierRule)
-	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, body, preparedTier.ServiceTierRule, reporter)
+	payloadBody := helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, preparedTier.ServiceTierRule)
+	reporter.ObserveCodexPayload(e.cfg, body, payloadBody)
+	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, payloadBody, preparedTier.ServiceTierRule, reporter)
 	originalTranslated = nil
 	// Compact requests keep their response state. Coalesce the model,
 	// stream and instruction changes into one copy of the transcript.
@@ -1321,7 +1333,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	if err != nil {
 		return resp, err
 	}
-	reporter.SetRequestServiceTierFromPayload(upstreamBody)
+	reporter.SetCodexOutbound(upstreamBody, from.String())
 	releasedOriginalPayload := slimCodexOriginalPayloadForTranslation(from, originalPayload)
 	releasedBody := slimCodexBodyForStreamUsage(body)
 	originalRef, bodyRef, unregisterBodies := codexStreamBodyRefs(ctx, opts, originalPayload, body, releasedOriginalPayload, releasedBody)
@@ -1368,6 +1380,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	managedStateUse.Observe(httpResp.Header, nil)
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		b, _ := io.ReadAll(httpResp.Body)
+		reporter.ObserveCodexResponse(b, "json")
 		upstreamBody := codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), b)
 		helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamBody)
 		helps.DebugCodexResponseError(ctx, httpResp.StatusCode, httpResp.Header.Get("Content-Type"), upstreamBody)
@@ -1377,12 +1390,14 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	}
 	data, err := io.ReadAll(httpResp.Body)
 	if err != nil {
+		reporter.ObserveCodexReadError(ctx, err)
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return resp, err
 	}
 	managedStateUse.Observe(nil, data)
 	upstreamData := data
 	helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamData)
+	reporter.ObserveCodexResponse(upstreamData, "json")
 	reporter.Publish(ctx, helps.ParseOpenAIUsage(upstreamData))
 	reporter.EnsurePublished(ctx)
 	var param any
@@ -1434,16 +1449,19 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 
 	reporter := helps.NewUsageReporter(ctx, e.Identifier(), baseModel, auth, true)
 	defer reporter.TrackFailure(ctx, &err)
+	reporter.SetCodexClientRequest(req, opts, usage.TransportSSE)
 
 	from := opts.SourceFormat
 	to := sdktranslator.FromString("codex")
 	originalPayload, originalTranslated, body := e.translateCodexRequestBodies(ctx, from, to, baseModel, req, opts, true, translated)
 
+	beforeThinking := body
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
 	if err != nil {
 		return nil, err
 	}
 
+	reporter.ObserveCodexThinking(req.Model, beforeThinking, body)
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	body = normalizeCodexOutputLimit(body, auth)
 	body, instructionTurn, err := helps.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, false)
@@ -1456,8 +1474,9 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 		body = searchReplay.RequestResults(body)
 	}
 	preparedTier := e.codexPreparedSessionIdentity(ctx, req, opts)
-	body = helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, preparedTier.ServiceTierRule)
-	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, body, preparedTier.ServiceTierRule, reporter)
+	payloadBody := helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, originalTranslated, requestedModel, preparedTier.ServiceTierRule)
+	reporter.ObserveCodexPayload(e.cfg, body, payloadBody)
+	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, payloadBody, preparedTier.ServiceTierRule, reporter)
 	originalTranslated = nil
 	body, err = helps.RewriteCodexRequestEnvelope(body, helps.CodexRequestRewriteOptions{
 		Model:              baseModel,
@@ -1509,7 +1528,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	if err != nil {
 		return nil, err
 	}
-	reporter.SetRequestServiceTierFromPayload(upstreamBody)
+	reporter.SetCodexOutbound(upstreamBody, from.String())
 	releasedOriginalPayload := slimCodexOriginalPayloadForTranslation(from, originalPayload)
 	releasedBody := slimCodexBodyForStreamUsage(body)
 	streamOriginalPayload, streamBody, unregisterStreamBodies := codexStreamBodyRefs(ctx, opts, originalPayload, body, releasedOriginalPayload, releasedBody)
@@ -1571,6 +1590,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 			helps.RecordAPIResponseError(ctx, e.cfg, readErr)
 			return nil, readErr
 		}
+		reporter.ObserveCodexResponse(data, "json")
 		upstreamBody := codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), data)
 		helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamBody)
 		helps.DebugCodexResponseError(ctx, httpResp.StatusCode, httpResp.Header.Get("Content-Type"), upstreamBody)
@@ -1600,6 +1620,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 				return nil, errProbe
 			}
 			_ = guard.Observe(failure.Payload, false)
+			failure.ObserveUsage(reporter)
 			upstreamError := codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), failure.Payload)
 			helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamError)
 			clientError := applyCodexIdentityExposeResponsePayload(upstreamError, identityState)
@@ -1643,6 +1664,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 			}
 			select {
 			case <-ctx.Done():
+				reporter.PublishDeliveryFailure(ctx, ctx.Err())
 				return false
 			case out <- chunk:
 				if chunk.Err == nil && len(chunk.Payload) > 0 {
@@ -1668,7 +1690,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 			trustedFrame = nil
 			if data, ok := codexSSEFrameDataPayload(frame); ok {
 				searchReplay.Observe(ctx, data)
-				reporter.ObserveResponseMetadata(data)
+				reporter.ObserveCodexResponse(data, "")
 				if errGuard := guard.Observe(data, false); errGuard != nil {
 					reporter.PublishFailure(ctx, errGuard)
 					_ = emit(cliproxyexecutor.StreamChunk{Err: errGuard})
@@ -1708,9 +1730,10 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 			line := scanner.Bytes()
 			if !trustUpstreamSSE {
 				if bytes.HasPrefix(line, dataTag) {
-					searchReplay.Observe(ctx, bytes.TrimSpace(line[len(dataTag):]))
-					reporter.ObserveResponseMetadata(bytes.TrimSpace(line[len(dataTag):]))
-					if errGuard := guard.Observe(bytes.TrimSpace(line[len(dataTag):]), false); errGuard != nil {
+					data := bytes.TrimSpace(line[len(dataTag):])
+					searchReplay.Observe(ctx, data)
+					reporter.ObserveCodexResponse(data, "")
+					if errGuard := guard.Observe(data, false); errGuard != nil {
 						reporter.PublishFailure(ctx, errGuard)
 						_ = emit(cliproxyexecutor.StreamChunk{Err: errGuard})
 						return
@@ -1735,6 +1758,10 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 				}
 				// Multi-line trusted frames are classified after their data fields are joined.
 				if originalTerminalErr, ok := codexTerminalStreamError(clientData, httpResp.Header); ok && (!trustUpstreamSSE || gjson.ValidBytes(clientData)) {
+					if trustUpstreamSSE {
+						// A single-line failure exits before the trusted frame is flushed.
+						reporter.ObserveCodexResponse(clientData, "")
+					}
 					helps.ObserveResponsesTokenEvent(reporter, clientData)
 					line = codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), line)
 					clientLine = applyCodexIdentityExposeResponsePayload(line, identityState)
@@ -1924,10 +1951,12 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 			}
 		}
 		if errScan := scanner.Err(); errScan != nil {
+			reporter.ObserveCodexReadError(ctx, errScan)
 			helps.RecordAPIResponseError(ctx, e.cfg, errScan)
 			reporter.PublishFailure(ctx, errScan)
 			_ = emit(cliproxyexecutor.StreamChunk{Err: errScan})
 		} else {
+			reporter.ObserveCodexReadError(ctx, io.EOF)
 			errIncomplete := helps.IncompleteStreamError("codex")
 			helps.RecordAPIResponseError(ctx, e.cfg, errIncomplete)
 			reporter.PublishFailure(ctx, errIncomplete)

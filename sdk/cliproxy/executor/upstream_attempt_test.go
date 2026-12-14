@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -98,5 +99,110 @@ func TestUpstreamAttemptCommitsOnlyItsCapturedReservationOnce(t *testing.T) {
 		if !next.Committed() {
 			t.Fatal("new attempt could not commit its own reservation")
 		}
+	}
+}
+
+func TestExecutionDiagnosticsCountDispatchesAcrossBindings(t *testing.T) {
+	d, metrics := &RequestExecutionDiagnostics{}, &RequestExecutionMetrics{}
+	slot := &AuthRequestSlot{}
+	slot.SetDiagnostics(d)
+	slot.SetMetrics(metrics)
+	check := func(attempts, switches uint16) {
+		t.Helper()
+		if got := d.Snapshot(); got.Attempts != attempts || got.CredentialSwitches != switches {
+			t.Fatalf("dispatches = %+v, want %d attempts, %d switches", got, attempts, switches)
+		}
+	}
+	bind := func(id string) context.Context {
+		slot.BindCredential(&attemptTestReservation{}, id)
+		if d.CurrentAttemptCommitted() {
+			t.Fatal("new binding inherited commit evidence")
+		}
+		return WithUpstreamAttemptSlot(t.Context(), slot)
+	}
+	first := bind("a")
+	check(0, 0)
+	slot.Commit()
+	late := bind("skipped")
+	MarkUpstreamAttempt(first)
+	if d.CurrentAttemptCommitted() || !slot.Reserved() {
+		t.Fatal("duplicate transport mark reached the next binding")
+	}
+	if !slot.Release() {
+		t.Fatal("local failure lost its refund")
+	}
+	MarkUpstreamAttempt(late)
+	check(1, 0)
+	MarkUpstreamAttempt(bind("a"))
+	check(2, 0)
+	MarkUpstreamAttempt(bind("b"))
+	d.SetFailure("transport", "unavailable")
+	d.ClearFailure()
+	check(3, 1)
+	MarkUpstreamAttempt(bind("a"))
+	check(4, 2)
+	if got := metrics.Snapshot(); got.UpstreamCommitted != 4 || got.AuthSlotReleased != 1 || got.SelectedButNotCommitted != 1 {
+		t.Fatalf("unexpected reservation metrics: %+v", got)
+	}
+}
+
+func TestExecutionDiagnosticsConcurrentCommitAndTransport(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		d, metrics := &RequestExecutionDiagnostics{}, &RequestExecutionMetrics{}
+		slot := &AuthRequestSlot{}
+		slot.SetDiagnostics(d)
+		slot.SetMetrics(metrics)
+		slot.BindCredential(&attemptTestReservation{}, "synthetic")
+		if early {
+			slot.CommitAtSelection()
+			if got := d.Snapshot(); !got.UpstreamCommitted || got.Attempts != 0 {
+				t.Fatalf("early capacity accounting claimed a dispatch: %+v", got)
+			}
+		}
+		ctx := WithUpstreamAttemptSlot(t.Context(), slot)
+		var workers sync.WaitGroup
+		for range 16 {
+			workers.Go(func() {
+				MarkUpstreamAttempt(ctx)
+				MarkUpstreamAttempt(WithUpstreamAttemptSlot(ctx, slot))
+				_ = d.Snapshot()
+			})
+			workers.Go(func() { slot.Commit() })
+		}
+		workers.Wait()
+		if got := d.Snapshot(); got.Attempts != 1 || got.CredentialSwitches != 0 || metrics.Snapshot().UpstreamCommitted != 1 {
+			t.Fatalf("duplicate commit (early=%t): %+v, metrics=%+v", early, got, metrics.Snapshot())
+		}
+	}
+}
+
+func TestExecutionDiagnosticsCommitReleaseRace(t *testing.T) {
+	for range 32 {
+		d := &RequestExecutionDiagnostics{}
+		slot := &AuthRequestSlot{}
+		slot.SetDiagnostics(d)
+		slot.Bind(&attemptTestReservation{})
+		ctx := WithUpstreamAttemptSlot(t.Context(), slot)
+		var workers sync.WaitGroup
+		workers.Go(func() { MarkUpstreamAttempt(ctx) })
+		workers.Go(slot.FinishReservation())
+		workers.Wait()
+		got := d.Snapshot()
+		if slot.Reserved() || got.Attempts > 1 || (got.Attempts == 1) != slot.Committed() || got.UpstreamCommitted != slot.Committed() {
+			t.Fatalf("dispatch and capacity disagree: %+v, committed=%t", got, slot.Committed())
+		}
+	}
+}
+
+func TestExecutionDiagnosticsSaturateWithoutWrapping(t *testing.T) {
+	d := &RequestExecutionDiagnostics{}
+	slot := &AuthRequestSlot{}
+	slot.SetDiagnostics(d)
+	for i := range math.MaxUint16 + 2 {
+		slot.BindCredential(&attemptTestReservation{}, []string{"a", "b"}[i%2])
+		slot.Commit()
+	}
+	if got := d.Snapshot(); got.Attempts != math.MaxUint16 || got.CredentialSwitches != math.MaxUint16-1 {
+		t.Fatalf("counters wrapped or exceeded retries: %+v", got)
 	}
 }

@@ -45,10 +45,34 @@ func MarkUpstreamAttempt(ctx context.Context) {
 	}
 	if state, ok := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttemptState); ok {
 		state.once.Do(func() {
-			state.commit.commit()
+			state.commit.commit(true)
 			state.attempted.Store(true)
 		})
 	}
+}
+
+// FinishUpstreamUsage freezes one observed dispatch. The transport context
+// pins its reservation even if selection has since rebound the request slot.
+func FinishUpstreamUsage(ctx context.Context, authIndex string, failed bool, statusCode, upstreamStatusCode int, errorCode string) *AttemptHistory {
+	if ctx == nil {
+		return nil
+	}
+	state, _ := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttemptState)
+	if state == nil || state.commit.attempt == nil {
+		return nil
+	}
+	attempt := state.commit.attempt
+	d := attempt.diagnostics
+	// A websocket successor can inherit the parent's transport context.
+	if owner, ok := ctx.Value(requestExecutionDiagnosticsContextKey{}).(*RequestExecutionDiagnostics); ok && owner != d {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if attempt.number == 0 || attempt.number != d.counts.attempts {
+		return nil
+	}
+	return d.trace.finish(attempt.number, authIndex, failed, statusCode, upstreamStatusCode, errorCode)
 }
 
 type upstreamAttemptError struct{ cause error }
