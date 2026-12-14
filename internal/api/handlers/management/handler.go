@@ -22,6 +22,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelservice"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher/synthesizer"
@@ -74,6 +75,8 @@ const managementResponseFieldsKey = "management_response_fields"
 
 // Handler aggregates config reference, persistence path and helpers.
 type Handler struct {
+	captures                requestcapture.Store
+	startupCommercialMode   *bool
 	serverIdentityOnce      sync.Once
 	serverIdentity          serverIdentity
 	routingBoard            routingBoardCache
@@ -177,6 +180,17 @@ func isManagementConfigMutation(method, fullPath string) bool {
 	}
 }
 
+func (h *Handler) activeCommercialMode() bool {
+	if h == nil {
+		return false
+	}
+	if h.startupCommercialMode != nil {
+		return *h.startupCommercialMode
+	}
+	cfg := h.currentConfig()
+	return cfg != nil && cfg.CommercialMode
+}
+
 // NewHandler creates a new management handler instance.
 func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Manager) *Handler {
 	envSecret, _ := os.LookupEnv("MANAGEMENT_PASSWORD")
@@ -192,7 +206,9 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 	); errJournal != nil {
 		log.WithError(errJournal).Warn("failed to initialize manual ChatGPT Web re-login operation journal")
 	}
+	bootCommercial := cfg != nil && cfg.CommercialMode
 	h := &Handler{
+		startupCommercialMode:   &bootCommercial,
 		cfg:                     cfg,
 		configFilePath:          configFilePath,
 		failedAttempts:          make(map[string]*attemptInfo),
@@ -239,7 +255,7 @@ func (h *Handler) currentConfig() *config.Config {
 		return nil
 	}
 	h.bindConfigSource(snapshot)
-	h.configSnapshot.Store(snapshot)
+	h.publishCaptureAwareConfig(snapshot)
 	return snapshot
 }
 
@@ -254,7 +270,7 @@ func (h *Handler) publishConfigSnapshot(cfg *config.Config) error {
 		return errClone
 	}
 	h.bindConfigSource(snapshot)
-	h.configSnapshot.Store(snapshot)
+	h.publishCaptureAwareConfig(snapshot)
 	return nil
 }
 
@@ -301,6 +317,7 @@ func (h *Handler) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	h.cleanupStopOnce.Do(func() {
+		h.captures.Close()
 		h.routingBoard.close()
 		h.mu.Lock()
 		cancel := h.cleanupCancel
@@ -402,7 +419,7 @@ func (h *Handler) SetConfig(cfg *config.Config) error {
 	}
 	h.mu.Lock()
 	h.cfg = snapshot
-	h.configSnapshot.Store(published)
+	h.publishCaptureAwareConfig(published)
 	h.mu.Unlock()
 	if mutationTasks != nil {
 		mutationTasks.updateWorkerLimit(workers)

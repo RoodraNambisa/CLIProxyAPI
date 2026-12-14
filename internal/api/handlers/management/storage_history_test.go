@@ -281,7 +281,7 @@ func TestPruneLogHistoryProtectsActiveLog(t *testing.T) {
 		t.Fatal(errMkdir)
 	}
 	now := time.Now().UTC()
-	for _, name := range []string{"main.log", "old.log"} {
+	for _, name := range []string{"main.log", "main.log.2", "unrelated.log"} {
 		path := filepath.Join(logDir, name)
 		if errWrite := os.WriteFile(path, []byte("history"), 0o600); errWrite != nil {
 			t.Fatal(errWrite)
@@ -299,7 +299,10 @@ func TestPruneLogHistoryProtectsActiveLog(t *testing.T) {
 	if _, errStat := os.Stat(filepath.Join(logDir, "main.log")); errStat != nil {
 		t.Fatalf("active log removed: %v", errStat)
 	}
-	if _, errStat := os.Stat(filepath.Join(logDir, "old.log")); !os.IsNotExist(errStat) {
+	if _, errStat := os.Stat(filepath.Join(logDir, "unrelated.log")); errStat != nil {
+		t.Fatal("unrelated file was removed")
+	}
+	if _, errStat := os.Stat(filepath.Join(logDir, "main.log.2")); !os.IsNotExist(errStat) {
 		t.Fatalf("old log remains: %v", errStat)
 	}
 }

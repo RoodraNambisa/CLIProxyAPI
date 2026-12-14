@@ -41,8 +41,12 @@ func TestGetConfigExposesLiveLogsAndDiagnosticsWithoutRemoteManagementSecrets(t 
 	if errDecode := json.Unmarshal(recorder.Body.Bytes(), &response); errDecode != nil {
 		t.Fatalf("decode config response: %v", errDecode)
 	}
-	if len(response.RemoteManagement) != 2 {
-		t.Fatalf("remote-management = %#v, want live-logs and diagnostics", response.RemoteManagement)
+	if len(response.RemoteManagement) != 3 {
+		t.Fatalf("remote-management = %#v, want live-logs, diagnostics and request-capture", response.RemoteManagement)
+	}
+	var capture config.RequestCapturePolicy
+	if err := json.Unmarshal(response.RemoteManagement["request-capture"], &capture); err != nil || !capture.Enabled() || capture.MaxMemoryMiB != 1024 || capture.MaxRecordKiB != 0 || capture.MaxInFlight != 0 || capture.MaxRecords != 100 {
+		t.Fatalf("capture policy=%+v err=%v", capture, err)
 	}
 	var liveLogs config.LiveLogsConfig
 	if errDecode := json.Unmarshal(response.RemoteManagement["live-logs"], &liveLogs); errDecode != nil {

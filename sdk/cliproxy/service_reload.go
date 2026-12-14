@@ -197,7 +197,7 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 			return cause
 		}
 		restoreCtx := context.WithoutCancel(ctx)
-		errRestore := s.applyRuntimeConfigState(restoreCtx, runtimeCfg, previous)
+		_, errRestore := s.applyRuntimeConfigState(restoreCtx, runtimeCfg, previous)
 		if s.watcher != nil {
 			s.watcher.SetConfig(previous)
 			if dispatched {
@@ -215,7 +215,8 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 		s.cfgMu.Unlock()
 		return cause
 	}
-	if errApply := s.applyRuntimeConfigState(ctx, previous, runtimeCfg); errApply != nil {
+	commitLogs, errApply := s.applyRuntimeConfigState(ctx, previous, runtimeCfg)
+	if errApply != nil {
 		return result, rollback(errApply, false)
 	}
 	if s.watcher != nil {
@@ -231,6 +232,10 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 			return result, rollback(errManagement, reconcile)
 		}
 	}
+	// All fallible steps are complete. Never run a candidate cleaner on rollback.
+	if commitLogs != nil {
+		commitLogs()
+	}
 	// A failed publication cannot restore evicted details or undo a snapshot load.
 	s.cfgMu.Lock()
 	s.usageCommittedConfig = nil
@@ -244,9 +249,9 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 	return result, nil
 }
 
-func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, nextCfg *config.Config) error {
+func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, nextCfg *config.Config) (func(), error) {
 	if s == nil || nextCfg == nil {
-		return errors.New("runtime configuration is unavailable")
+		return nil, errors.New("runtime configuration is unavailable")
 	}
 
 	if s.coreManager != nil && previousCfg != nil && routingSelectorSettingsForConfig(previousCfg) == routingSelectorSettingsForConfig(nextCfg) {
@@ -291,12 +296,15 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 	executorhelps.CloseUnscopedProxyTransportCaches()
 	if s.proxyPoolManager != nil {
 		if errProxyConfig := s.proxyPoolManager.UpdateConfig(nextCfg); errProxyConfig != nil {
-			return fmt.Errorf("update proxy pool runtime: %w", errProxyConfig)
+			return nil, fmt.Errorf("update proxy pool runtime: %w", errProxyConfig)
 		}
 	}
+	var commitLogs func()
 	if s.server != nil {
-		if errServer := s.server.UpdateClients(nextCfg); errServer != nil {
-			return fmt.Errorf("update API server runtime: %w", errServer)
+		var errServer error
+		commitLogs, errServer = s.server.StageClients(nextCfg)
+		if errServer != nil {
+			return nil, fmt.Errorf("update API server runtime: %w", errServer)
 		}
 	}
 	s.cfgMu.Lock()
@@ -311,7 +319,7 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 	s.rebindExecutors()
 	s.syncCodexState(nextCfg)
 	if errCatalog := s.refreshConfiguredModelCatalog(ctx, previousCfg, nextCfg); errCatalog != nil {
-		return errCatalog
+		return nil, errCatalog
 	}
 	authModelExclusionsChanged := authModelExclusionsSignature(previousCfg) != authModelExclusionsSignature(nextCfg)
 	if s.coreManager != nil && !authModelExclusionsChanged && shouldRefreshChatGPTWebRegistrations(previousCfg, nextCfg) {
@@ -343,5 +351,5 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 	}
 	s.warnAuthMaintenanceConfig(nextCfg.AuthMaintenance)
 	s.wakeAuthMaintenance()
-	return nil
+	return commitLogs, nil
 }

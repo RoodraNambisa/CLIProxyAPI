@@ -25,11 +25,16 @@ const (
 )
 
 type safeRemoteManagementConfig struct {
-	LiveLogs    config.LiveLogsConfig              `json:"live-logs"`
-	Diagnostics config.ManagementDiagnosticsConfig `json:"diagnostics"`
+	RequestCapture config.RequestCapturePolicy        `json:"request-capture"`
+	LiveLogs       config.LiveLogsConfig              `json:"live-logs"`
+	Diagnostics    config.ManagementDiagnosticsConfig `json:"diagnostics"`
 }
 
 type configResponse struct {
+	LogManagementV2Supported                  bool   `json:"log-management-v2-supported"`
+	CommercialModeActive                      bool   `json:"commercial-mode-active"`
+	RequestCaptureSupported                   bool   `json:"request-capture-supported"`
+	RequestErrorLog                           bool   `json:"request-error-log"`
 	AvailableModelsSupported                  bool   `json:"available-models-supported"`
 	ConfigFieldsSupported                     bool   `json:"config-fields-supported"`
 	UsageDetailColumnsSupported               bool   `json:"usage-detail-columns-supported"`
@@ -102,6 +107,10 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	}
 	manager := h.routingSnapshot().manager
 	c.JSON(200, &configResponse{
+		LogManagementV2Supported:        !h.sentinelOnly,
+		CommercialModeActive:            h.activeCommercialMode(),
+		RequestCaptureSupported:         !h.sentinelOnly,
+		RequestErrorLog:                 cfg.RequestErrorLogEnabled(),
 		AvailableModelsSupported:        !h.sentinelOnly,
 		ConfigFieldsSupported:           true,
 		UsageDetailColumnsSupported:     !h.sentinelOnly,
@@ -134,7 +143,8 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		ServiceTierPreviewSupported: !h.sentinelOnly,
 		Config:                      &snapshot,
 		RemoteManagement: safeRemoteManagementConfig{
-			LiveLogs: cfg.RemoteManagement.LiveLogs,
+			LiveLogs:       cfg.RemoteManagement.LiveLogs,
+			RequestCapture: cfg.RemoteManagement.RequestCapture.Resolved(),
 			Diagnostics: config.ManagementDiagnosticsConfig{
 				DetailLevel: cfg.RemoteManagement.Diagnostics.ResolvedDetailLevel(),
 			},

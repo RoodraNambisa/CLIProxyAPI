@@ -79,7 +79,7 @@ func (f configFieldSpec) child(name string) (configFieldSpec, error) {
 	if (f.path == "oauth-model-alias" || f.path == "oauth-excluded-models" || f.path == "oauth-settings") && strings.EqualFold(name, "gemini-cli") {
 		return next, errProtectedField
 	}
-	if f.path == "remote-management" && name != "live-logs" && name != "diagnostics" {
+	if f.path == "remote-management" && name != "live-logs" && name != "diagnostics" && name != "request-capture" {
 		return next, errProtectedField
 	}
 	switch next.path {
@@ -225,6 +225,10 @@ func (f configFieldSpec) validateScalar(n *yaml.Node) error {
 	switch f.path {
 	case "request-retry", "max-retry-credentials", "max-retry-interval",
 		"logs-max-total-size-mb", "logs-retention-days", "error-logs-max-files",
+		"request-log-retention/max-total-size-mb", "request-log-retention/days",
+		"remote-management/request-capture/max-duration-seconds", "remote-management/request-capture/max-retention-seconds",
+		"remote-management/request-capture/max-records", "remote-management/request-capture/max-memory-mib",
+		"remote-management/request-capture/max-record-kib", "remote-management/request-capture/max-in-flight",
 		"usage-statistics-persist-interval-seconds", "usage-statistics-detail-retention-days", "usage-statistics-max-storage-megabytes",
 		"request-body-release/after-seconds", "request-body-release/min-body-bytes", "request-body-audit/max-body-bytes",
 		"streaming/stream-flush-interval-ms", "streaming/stream-flush-min-bytes", "images/stream-flush-interval-ms", "images/stream-flush-min-bytes":

@@ -60,10 +60,10 @@ type serverOptionConfig struct {
 // ServerOption customises HTTP server construction.
 type ServerOption func(*serverOptionConfig)
 
-func defaultRequestLoggerFactory(cfg *config.Config, configPath string) logging.RequestLogger {
-	configDir := filepath.Dir(configPath)
-	logsDir := logging.ResolveLogDirectory(cfg)
-	return logging.NewFileRequestLogger(cfg.RequestLog, logsDir, configDir, cfg.ErrorLogsMaxFiles)
+func defaultRequestLoggerFactory(logDir string) func(*config.Config, string) logging.RequestLogger {
+	return func(cfg *config.Config, configPath string) logging.RequestLogger {
+		return logging.NewFileRequestLogger(cfg.RequestLog, logDir, filepath.Dir(configPath), cfg.ErrorLogsMaxFiles)
+	}
 }
 
 // WithMiddleware appends additional Gin middleware during server construction.
@@ -213,6 +213,9 @@ type Server struct {
 	// accessManager handles request authentication providers.
 	accessManager *sdkaccess.Manager
 
+	// logDir is shared by the default writer, management and all reloads.
+	logDir string
+
 	// requestLogger is the request logger instance for dynamic configuration updates.
 	requestLogger logging.RequestLogger
 	loggerToggle  func(bool)
@@ -288,8 +291,9 @@ func (s *Server) setCurrentConfig(cfg *config.Config) {
 // Returns:
 //   - *Server: A new server instance
 func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdkaccess.Manager, configFilePath string, opts ...ServerOption) *Server {
+	logDir := logging.ResolveLogDirectory(cfg)
 	optionState := &serverOptionConfig{
-		requestLoggerFactory: defaultRequestLoggerFactory,
+		requestLoggerFactory: defaultRequestLoggerFactory(logDir),
 	}
 	for i := range opts {
 		opts[i](optionState)
@@ -325,12 +329,14 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	}
 
 	// Add request logging middleware (positioned after recovery, before auth)
-	// Resolve logs directory relative to the configuration file directory.
 	var requestLogger logging.RequestLogger
 	var toggle func(bool)
 	if !cfg.CommercialMode {
 		if optionState.requestLoggerFactory != nil {
 			requestLogger = optionState.requestLoggerFactory(cfg, configFilePath)
+			if setter, ok := requestLogger.(interface{ SetErrorLogging(bool) }); ok {
+				setter.SetErrorLogging(cfg.RequestErrorLogEnabled())
+			}
 		}
 		if requestLogger != nil {
 			engine.Use(middleware.RequestLoggingMiddleware(requestLogger, func() config.RequestBodyReleaseConfig {
@@ -344,8 +350,10 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 				}
 				return config.RequestBodyReleaseConfig{}
 			}))
-			if setter, ok := requestLogger.(interface{ SetEnabled(bool) }); ok {
-				toggle = setter.SetEnabled
+			if _, both := requestLogger.(interface{ SetLoggingPolicy(bool, bool) }); !both {
+				if setter, ok := requestLogger.(interface{ SetEnabled(bool) }); ok {
+					toggle = setter.SetEnabled
+				}
 			}
 		}
 	}
@@ -368,6 +376,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		codexLive:              codexlive.NewHandler(cfg, authManager),
 		cfg:                    cfg,
 		accessManager:          accessManager,
+		logDir:                 logDir,
 		requestLogger:          requestLogger,
 		loggerToggle:           toggle,
 		configFilePath:         configFilePath,
@@ -423,8 +432,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	if optionState.localPassword != "" {
 		s.mgmt.SetLocalPassword(optionState.localPassword)
 	}
-	logDir := logging.ResolveLogDirectory(cfg)
-	s.mgmt.SetLogDirectory(logDir)
+	s.mgmt.SetLogDirectory(s.logDir)
 	if optionState.postAuthHook != nil {
 		s.mgmt.SetPostAuthHook(optionState.postAuthHook)
 	}

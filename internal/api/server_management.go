@@ -260,6 +260,13 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.DELETE("/interactions-api-key", s.mgmt.DeleteInteractionsKey)
 
 		mgmt.GET("/logs", s.mgmt.GetLogs)
+		s.mgmt.RegisterRequestCaptureRoutes(mgmt)
+		mgmt.GET("/logs/status", s.mgmt.GetLogsStatus)
+		mgmt.GET("/logs/requests", s.mgmt.ListRequestLogs)
+		mgmt.GET("/logs/requests/:id", s.mgmt.GetStoredRequestLog)
+		mgmt.GET("/logs/requests/:id/parts/:part", s.mgmt.GetStoredRequestPart)
+		mgmt.GET("/logs/requests/:id/export", s.mgmt.ExportStoredRequestLog)
+		mgmt.POST("/logs/prune/preview", s.mgmt.PreviewLogPrune)
 		mgmt.GET("/logs/stream", s.mgmt.StreamLogs)
 		mgmt.DELETE("/logs", s.mgmt.DeleteLogs)
 		mgmt.POST("/logs/prune", s.mgmt.PruneLogHistory)

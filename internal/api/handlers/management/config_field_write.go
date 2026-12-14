@@ -249,7 +249,7 @@ func (h *Handler) applyConfigSave(c *gin.Context, candidate *config.Config, save
 		} else {
 			h.cfg = save.editable
 		}
-		h.configSnapshot.Store(save.published)
+		h.publishCaptureAwareConfig(save.published)
 	}
 	h.mu.Unlock()
 	if err != nil {
@@ -323,7 +323,7 @@ func (h *Handler) rollbackConfigSave(c *gin.Context, save configPublication, cau
 			} else {
 				h.cfg = draft
 			}
-			h.configSnapshot.Store(previous)
+			h.publishCaptureAwareConfig(previous)
 		}
 	} else if current := h.configSnapshot.Load(); current == nil || previous == nil || current.SourceETag != previous.SourceETag {
 		superseded = true
