@@ -53,6 +53,7 @@ type configResponse struct {
 	GoogleUltraSupported                      bool   `json:"google-ultra-supported"`
 	GoogleUltraConfigured                     bool   `json:"google-ultra-configured"`
 	NetworkSettingsSupported                  bool   `json:"network-settings-supported"`
+	ClientIPCheckSupported                    bool   `json:"client-ip-check-supported"`
 	APIManagementSupported                    bool   `json:"api-credential-management-supported"`
 	AuthModelExclusionsImagePrioritySupported bool   `json:"auth-model-exclusions-image-priority-supported"`
 	FillOrderSupported                        bool   `json:"fill-order-supported"`
@@ -120,6 +121,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		GoogleUltraSupported:                      !h.sentinelOnly,
 		GoogleUltraConfigured:                     !h.sentinelOnly && googleultra.IsConfigured(cfg),
 		NetworkSettingsSupported:                  !h.sentinelOnly,
+		ClientIPCheckSupported:                    !h.sentinelOnly,
 		APIManagementSupported:                    true,
 		AuthModelExclusionsImagePrioritySupported: true,
 		RuntimeRole:                               role, FillOrderSupported: manager != nil && manager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true, CodexCredentialImageGenerationSupported: true,

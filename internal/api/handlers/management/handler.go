@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -650,10 +651,16 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 			ai := h.failedAttempts[clientIP]
 			if ai != nil {
 				if !ai.blockedUntil.IsZero() {
-					if time.Now().Before(ai.blockedUntil) {
-						remaining := time.Until(ai.blockedUntil).Round(time.Second)
+					if left := time.Until(ai.blockedUntil); left > 0 {
 						h.attemptsMu.Unlock()
-						c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": fmt.Sprintf("IP banned due to too many failed attempts. Try again in %s", remaining)})
+						seconds := int((left + time.Second - 1) / time.Second)
+						c.Header("Retry-After", strconv.Itoa(seconds))
+						c.Header("Cache-Control", "no-store")
+						c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+							"error":       fmt.Sprintf("IP banned due to too many failed attempts. Try again in %s", time.Duration(seconds)*time.Second),
+							"code":        "management_ip_banned",
+							"retry_after": seconds,
+						})
 						return
 					}
 					// Ban expired, reset state

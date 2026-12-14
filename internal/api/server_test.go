@@ -169,7 +169,7 @@ func TestStartupReadinessGatesProxyAndCredentialManagement(t *testing.T) {
 		t.Fatalf("initial proxy response = %d %s, want service_initializing 503", proxyRecorder.Code, proxyRecorder.Body.String())
 	}
 
-	for _, path := range []string{"/v0/management/config", "/v0/management/startup/status", "/v0/management/storage/history"} {
+	for _, path := range []string{"/v0/management/config", "/v0/management/startup/status", "/v0/management/storage/history", "/v0/management/network/client-ip"} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
 		request.Header.Set("X-Management-Key", "secret")
 		recorder := httptest.NewRecorder()
@@ -212,12 +212,14 @@ func TestStartupReadinessGatesProxyAndCredentialManagement(t *testing.T) {
 		}
 	}
 
-	authFilesRequest := httptest.NewRequest(http.MethodGet, "/v0/management/auth-files", nil)
-	authFilesRequest.Header.Set("X-Management-Key", "secret")
-	authFilesRecorder := httptest.NewRecorder()
-	server.engine.ServeHTTP(authFilesRecorder, authFilesRequest)
-	if authFilesRecorder.Code != http.StatusServiceUnavailable || !strings.Contains(authFilesRecorder.Body.String(), "service_initializing") {
-		t.Fatalf("initial auth-files response = %d %s, want 503", authFilesRecorder.Code, authFilesRecorder.Body.String())
+	for _, path := range []string{"/v0/management/auth-files", "/v0/management/available-models"} {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("X-Management-Key", "secret")
+		recorder := httptest.NewRecorder()
+		server.engine.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), "service_initializing") {
+			t.Fatalf("initial %s response = %d %s, want 503", path, recorder.Code, recorder.Body.String())
+		}
 	}
 
 	startup.MarkReady()

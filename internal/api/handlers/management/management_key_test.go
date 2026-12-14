@@ -1,9 +1,12 @@
 package management
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,5 +141,29 @@ func BenchmarkManagementVerifiedRequest(b *testing.B) {
 		if !h.matchesManagementKey(cfg, "benchmark") {
 			b.Fatal("comparison failed")
 		}
+	}
+}
+
+func TestManagementBlockedResponseReportsRemainingTime(t *testing.T) {
+	const peer = "192.0.2.50"
+	expiry := time.Now().Add(153 * time.Second)
+	state := &attemptInfo{blockedUntil: expiry}
+	h := &Handler{failedAttempts: map[string]*attemptInfo{peer: state}}
+	router := gin.New()
+	router.GET("/fixture", h.Middleware(), func(c *gin.Context) { t.Fatal("blocked request reached the handler") })
+	req := httptest.NewRequest(http.MethodGet, "/fixture", nil)
+	req.RemoteAddr = peer + ":1000"
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	var body struct {
+		Error      string `json:"error"`
+		Code       string `json:"code"`
+		RetryAfter int    `json:"retry_after"`
+	}
+	if w.Code != 403 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Code != "management_ip_banned" || body.RetryAfter < 1 || body.RetryAfter > 153 || w.Header().Get("Retry-After") != strconv.Itoa(body.RetryAfter) || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("missing retry information: %d %s", w.Code, w.Body.String())
+	}
+	if !strings.HasSuffix(body.Error, "Try again in "+(time.Duration(body.RetryAfter)*time.Second).String()) || strings.Contains(w.Body.String(), peer) || !state.blockedUntil.Equal(expiry) || state.count != 0 {
+		t.Fatal("a blocked read must not change the restriction or disclose the address")
 	}
 }
