@@ -1,0 +1,1690 @@
+openapi: 3.0.3
+info:
+  title: CLIProxyAPI management logs and request capture
+  version: 1.0.0
+  description: Use one server process throughout a session. Prefix the path for installations using a custom
+    management path. Keep all administrative and temporary credentials out of URLs and logs.
+servers:
+  - url: /v0/management
+security:
+  - managementBearer: []
+  - managementKey: []
+paths:
+  /logs:
+    get:
+      tags:
+        - Runtime
+      operationId: getLogLines
+      summary: Read the main log or resume from a file cursor
+      description: Use cursor for subsequent reads. A gap can skip lines. Replace the displayed window when
+        cursor_reset is true.
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: after
+          in: query
+          schema:
+            type: integer
+            format: int64
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10000
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunningLines"
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "429":
+          $ref: "#/components/responses/Busy"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        default:
+          $ref: "#/components/responses/Failure"
+  /logs/stream:
+    get:
+      tags:
+        - Runtime
+      operationId: streamRuntimeLogs
+      summary: Subscribe to runtime events
+      description: The numeric stream cursor is independent of the main file cursor. Supports Last-Event-ID.
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: integer
+            format: int64
+        - name: contains
+          in: query
+          schema:
+            type: string
+        - name: request_id
+          in: query
+          schema:
+            type: string
+        - name: provider
+          in: query
+          schema:
+            type: string
+        - name: auth_index
+          in: query
+          schema:
+            type: string
+        - name: stage
+          in: query
+          schema:
+            type: string
+        - name: code
+          in: query
+          schema:
+            type: string
+        - name: method
+          in: query
+          schema:
+            type: string
+        - name: path
+          in: query
+          schema:
+            type: string
+        - name: level
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: hide_management
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Success
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "403":
+          $ref: "#/components/responses/Denied"
+        "429":
+          $ref: "#/components/responses/Busy"
+        default:
+          $ref: "#/components/responses/Failure"
+  /logs/status:
+    get:
+      tags:
+        - Files
+      operationId: getLogStatus
+      summary: Check the active file policy, disk usage and index status
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogStatus"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        default:
+          $ref: "#/components/responses/Failure"
+  /logs/requests:
+    get:
+      tags:
+        - Files
+      operationId: findRequestFiles
+      summary: Page through ordinary and error request files
+      parameters:
+        - name: kind
+          in: query
+          schema:
+            type: string
+            enum:
+              - all
+              - request
+              - error
+        - name: request_id
+          in: query
+          schema:
+            type: string
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: model
+          in: query
+          schema:
+            type: string
+        - name: auth_index
+          in: query
+          schema:
+            type: string
+        - name: path
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            type: integer
+            minimum: 100
+            maximum: 599
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FilePage"
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        default:
+          $ref: "#/components/responses/Failure"
+  /logs/requests/{id}:
+    get:
+      tags:
+        - Files
+      operationId: describeRequestFile
+      summary: List redacted file sections by opaque file ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileDetail"
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "404":
+          $ref: "#/components/responses/Missing"
+        "429":
+          $ref: "#/components/responses/Busy"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        default:
+          $ref: "#/components/responses/Failure"
+  /logs/requests/{id}/parts/{part}:
+    get:
+      tags:
+        - Files
+      operationId: readRequestFilePart
+      summary: Read one UTF-8 page of a file section
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: part
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 4
+            maximum: 262144
+            default: 65536
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TextPage"
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "404":
+          $ref: "#/components/responses/Missing"
+        "429":
+          $ref: "#/components/responses/Busy"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        default:
+          $ref: "#/components/responses/Failure"
+  /logs/requests/{id}/export:
+    get:
+      tags:
+        - Files
+      operationId: exportRequestFile
+      summary: Download a redacted copy of the bounded preview
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            text/plain:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "404":
+          $ref: "#/components/responses/Missing"
+        "429":
+          $ref: "#/components/responses/Busy"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+        default:
+          $ref: "#/components/responses/Failure"
+  /logs/prune/preview:
+    post:
+      tags:
+        - Files
+      operationId: previewLogCleanup
+      summary: Compute a versioned file cleanup preview
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Cleanup"
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CleanupResult"
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "422":
+          $ref: "#/components/responses/TooLarge"
+        default:
+          $ref: "#/components/responses/Failure"
+  /logs/prune:
+    post:
+      tags:
+        - Files
+      operationId: applyLogCleanup
+      summary: Apply the confirmed preview to the same file set
+      description: Keep all preview criteria and pass the returned version. On conflict, re-preview and obtain a new
+        confirmation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmCleanup"
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CleanupResult"
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/TooLarge"
+        default:
+          $ref: "#/components/responses/Failure"
+  /request-captures/current:
+    get:
+      tags:
+        - Capture
+      operationId: getCaptureStatus
+      summary: Read instance, policy and ownership status
+      parameters:
+        - name: X-CPA-Capture-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            pattern: ^[0-9a-fA-F]{64}$
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaptureStatus"
+        "403":
+          $ref: "#/components/responses/Denied"
+        default:
+          $ref: "#/components/responses/Failure"
+  /request-captures:
+    post:
+      tags:
+        - Capture
+      operationId: startCapture
+      summary: Start a temporary in-memory capture
+      description: Keep the owner key only in memory. The same owner and options return the same session without
+        extending it. Maximum JSON input size is 64 KiB.
+      security:
+        - managementBearer: []
+          captureKey: []
+        - managementKey: []
+          captureKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CaptureStart"
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaptureStatus"
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "403":
+          $ref: "#/components/responses/Denied"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        default:
+          $ref: "#/components/responses/Failure"
+  /request-captures/{session}/stop:
+    post:
+      tags:
+        - Capture
+      operationId: stopCapture
+      summary: Stop new collection and retain the previous records
+      security:
+        - managementBearer: []
+          captureKey: []
+        - managementKey: []
+          captureKey: []
+      parameters:
+        - name: session
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaptureStatus"
+        "403":
+          $ref: "#/components/responses/Denied"
+        "410":
+          $ref: "#/components/responses/Expired"
+        default:
+          $ref: "#/components/responses/Failure"
+  /request-captures/{session}:
+    delete:
+      tags:
+        - Capture
+      operationId: destroyCapture
+      summary: Destroy the session including retained content
+      description: Normally requires the owner key. An authenticated administrator can revoke an orphaned session
+        without the key by explicitly confirming destroy. This never grants read access.
+      security:
+        - managementBearer: []
+          captureKey: []
+        - managementKey: []
+          captureKey: []
+      parameters:
+        - name: session
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: confirm
+          in: query
+          schema:
+            type: string
+            enum:
+              - destroy
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaptureStatus"
+        "403":
+          $ref: "#/components/responses/Denied"
+        "410":
+          $ref: "#/components/responses/Expired"
+        default:
+          $ref: "#/components/responses/Failure"
+  /request-captures/{session}/records:
+    delete:
+      tags:
+        - Capture
+      operationId: clearCaptureRecords
+      summary: Clear records and revoke readers without restarting
+      security:
+        - managementBearer: []
+          captureKey: []
+        - managementKey: []
+          captureKey: []
+      parameters:
+        - name: session
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaptureStatus"
+        "403":
+          $ref: "#/components/responses/Denied"
+        "410":
+          $ref: "#/components/responses/Expired"
+        default:
+          $ref: "#/components/responses/Failure"
+    get:
+      tags:
+        - Capture
+      operationId: listCaptureRecords
+      summary: Fetch summaries only
+      security:
+        - managementBearer: []
+          captureKey: []
+        - managementKey: []
+          captureKey: []
+      parameters:
+        - name: session
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: request_id
+          in: query
+          schema:
+            type: string
+        - name: failed
+          in: query
+          schema:
+            type: boolean
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaptureList"
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "403":
+          $ref: "#/components/responses/Denied"
+        "410":
+          $ref: "#/components/responses/Expired"
+        "429":
+          $ref: "#/components/responses/Busy"
+        default:
+          $ref: "#/components/responses/Failure"
+  /request-captures/{session}/events:
+    get:
+      tags:
+        - Capture
+      operationId: streamCaptureRecords
+      summary: Subscribe to summary changes without response bodies
+      description: Event records contains the same page as listCaptureRecords plus session. Each connection occupies
+        one read slot.
+      security:
+        - managementBearer: []
+          captureKey: []
+        - managementKey: []
+          captureKey: []
+      parameters:
+        - name: session
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: request_id
+          in: query
+          schema:
+            type: string
+        - name: failed
+          in: query
+          schema:
+            type: boolean
+        - name: q
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "403":
+          $ref: "#/components/responses/Denied"
+        "410":
+          $ref: "#/components/responses/Expired"
+        "429":
+          $ref: "#/components/responses/Busy"
+        default:
+          $ref: "#/components/responses/Failure"
+  /request-captures/{session}/records/{id}:
+    get:
+      tags:
+        - Capture
+      operationId: getCaptureDetail
+      summary: Read attempt, part and event directories
+      security:
+        - managementBearer: []
+          captureKey: []
+        - managementKey: []
+          captureKey: []
+      parameters:
+        - name: session
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaptureDetail"
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "403":
+          $ref: "#/components/responses/Denied"
+        "410":
+          $ref: "#/components/responses/Expired"
+        "429":
+          $ref: "#/components/responses/Busy"
+        default:
+          $ref: "#/components/responses/Failure"
+  /request-captures/{session}/records/{id}/parts/{part}:
+    get:
+      tags:
+        - Capture
+      operationId: readCapturePart
+      summary: Read redacted UTF-8 text at a byte offset
+      description: The server may return a shorter page under pressure. Continue from next_offset only.
+      security:
+        - managementBearer: []
+          captureKey: []
+        - managementKey: []
+          captureKey: []
+      parameters:
+        - name: session
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: part
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 4
+            maximum: 262144
+            default: 65536
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TextPage"
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "403":
+          $ref: "#/components/responses/Denied"
+        "410":
+          $ref: "#/components/responses/Expired"
+        "429":
+          $ref: "#/components/responses/Busy"
+        default:
+          $ref: "#/components/responses/Failure"
+  /request-captures/{session}/records/{id}/export:
+    get:
+      tags:
+        - Capture
+      operationId: exportCaptureRecord
+      summary: Stream one redacted capture as JSON
+      security:
+        - managementBearer: []
+          captureKey: []
+        - managementKey: []
+          captureKey: []
+      parameters:
+        - name: session
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaptureExport"
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "403":
+          $ref: "#/components/responses/Denied"
+        "410":
+          $ref: "#/components/responses/Expired"
+        "429":
+          $ref: "#/components/responses/Busy"
+        default:
+          $ref: "#/components/responses/Failure"
+  /usage/details:
+    get:
+      tags:
+        - Correlation
+      operationId: correlateUsage
+      summary: Find retained Usage details for an exact request ID
+      description: This operation documents the log correlation subset of the Usage interface. The ID is case
+        sensitive. It cannot be repeated, empty or contain whitespace or control characters.
+      parameters:
+        - name: request_id
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+        - name: snapshot
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UsagePage"
+        "400":
+          $ref: "#/components/responses/BadInput"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        default:
+          $ref: "#/components/responses/Failure"
+components:
+  securitySchemes:
+    managementBearer:
+      type: http
+      scheme: bearer
+    managementKey:
+      type: apiKey
+      in: header
+      name: X-Management-Key
+    captureKey:
+      type: apiKey
+      in: header
+      name: X-CPA-Capture-Key
+      description: 32 random bytes in hex, kept in memory for one capture.
+  responses:
+    Failure:
+      description: Management or server error.
+    BadInput:
+      description: Invalid options, range, cursor or filter.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Denied:
+      description: Administrative access or capture ownership denied.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Missing:
+      description: File or part not found.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: Existing session, changed cleanup preview or expired snapshot.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Expired:
+      description: Session, capture or part is no longer held by this process.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    TooLarge:
+      description: Narrow the file selection before retrying.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Busy:
+      description: The bounded management readers are busy.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unavailable:
+      description: The log index or service is not available.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string
+        gap:
+          type: boolean
+    CapturePolicy:
+      type: object
+      required:
+        - max_duration_seconds
+        - max_retention_seconds
+        - max_records
+        - max_memory_mib
+        - max_record_kib
+        - max_in_flight
+      properties:
+        max_duration_seconds:
+          type: integer
+          format: int64
+        max_retention_seconds:
+          type: integer
+          format: int64
+        max_records:
+          type: integer
+          format: int64
+        max_memory_mib:
+          type: integer
+          format: int64
+        max_record_kib:
+          type: integer
+          format: int64
+        max_in_flight:
+          type: integer
+          format: int64
+    CaptureStatus:
+      type: object
+      required:
+        - allowed
+        - instance_id
+        - limits
+        - session
+      properties:
+        allowed:
+          type: boolean
+        instance_id:
+          type: string
+        limits:
+          $ref: "#/components/schemas/CapturePolicy"
+        session:
+          $ref: "#/components/schemas/Session"
+    Session:
+      type: object
+      required:
+        - id
+        - running
+        - owned
+        - started_at
+        - expires_at
+        - mode
+        - retention_seconds
+        - memory_mib
+        - records
+        - max_record_kib
+        - max_in_flight
+        - retained_bytes
+        - active
+        - completed
+        - dropped
+        - truncated
+        - version
+      properties:
+        id:
+          type: string
+        running:
+          type: boolean
+        owned:
+          type: boolean
+        started_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        stopped_at:
+          type: string
+          format: date-time
+        mode:
+          type: string
+          enum:
+            - next
+            - continuous
+        retention_seconds:
+          type: integer
+          format: int64
+        memory_mib:
+          type: integer
+          format: int64
+        records:
+          type: integer
+          format: int64
+        max_record_kib:
+          type: integer
+          format: int64
+        max_in_flight:
+          type: integer
+          format: int64
+        retained_bytes:
+          type: integer
+          format: int64
+        active:
+          type: integer
+          format: int64
+        completed:
+          type: integer
+          format: int64
+        dropped:
+          type: integer
+          format: int64
+        truncated:
+          type: integer
+          format: int64
+        version:
+          type: integer
+          format: int64
+      nullable: true
+      description: Null when there is no session on this process. Expires_at is the scheduled stop time. Retention
+        starts at completion for each record.
+    CaptureStart:
+      type: object
+      additionalProperties: false
+      properties:
+        mode:
+          type: string
+          enum:
+            - next
+            - continuous
+          default: next
+        duration_seconds:
+          type: integer
+          minimum: 0
+          maximum: 86400
+          default: 300
+        retention_seconds:
+          type: integer
+          minimum: 0
+          maximum: 86400
+          default: 600
+        parts:
+          type: array
+          items:
+            $ref: "#/components/schemas/PartKind"
+          description: Empty selects metadata only.
+        stream_events:
+          type: boolean
+          default: false
+        filters:
+          $ref: "#/components/schemas/Filters"
+        limits:
+          $ref: "#/components/schemas/Limits"
+    Filters:
+      type: object
+      additionalProperties: false
+      properties:
+        paths:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+          maxItems: 128
+          description: Exact route templates, no query string.
+        client_models:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+          maxItems: 128
+        upstream_models:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+          maxItems: 128
+        credential_refs:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+          maxItems: 128
+          description: Exact auth_index values.
+        key_refs:
+          type: array
+          items:
+            type: string
+            pattern: ^[0-9a-fA-F]{32}$
+          maxItems: 128
+          description: Use key identifiers from admission statistics. Never send client keys here.
+        outcome:
+          type: string
+          enum:
+            - any
+            - failed
+            - retried
+          default: any
+    Limits:
+      type: object
+      additionalProperties: false
+      properties:
+        memory_mib:
+          type: integer
+          minimum: 0
+          maximum: 16384
+          default: 1024
+        records:
+          type: integer
+          minimum: 0
+          maximum: 100000
+          default: 100
+        record_kib:
+          type: integer
+          minimum: 0
+          default: 0
+        in_flight:
+          type: integer
+          minimum: 0
+          maximum: 100000
+          default: 0
+      description: Positive values must fit server ceilings. Zero uses policy defaults. Record kibibytes and
+        concurrent captures share the byte budget unless separately capped by the client or server.
+    PartKind:
+      type: string
+      enum:
+        - client.request.headers
+        - client.request.body
+        - upstream.request.headers
+        - upstream.request.body
+        - upstream.response.headers
+        - upstream.response.body
+        - client.response.headers
+        - client.response.body
+    CaptureList:
+      type: object
+      required:
+        - items
+        - total
+        - version
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Summary"
+        total:
+          type: integer
+          format: int64
+        version:
+          type: integer
+          format: int64
+    Summary:
+      type: object
+      required:
+        - id
+        - request_id
+        - started_at
+        - method
+        - path
+        - model
+        - protocol
+        - status
+        - state
+        - duration_ms
+        - attempts
+        - sends
+        - bytes
+        - truncated
+        - processing
+      properties:
+        id:
+          type: string
+        request_id:
+          type: string
+        started_at:
+          type: string
+          format: date-time
+        method:
+          type: string
+        path:
+          type: string
+        model:
+          type: string
+        protocol:
+          type: string
+        turn:
+          type: integer
+          format: int64
+        status:
+          type: integer
+          format: int64
+        state:
+          type: string
+          enum:
+            - pending
+            - streaming
+            - completed
+            - incomplete
+            - failed
+            - cancelled
+            - stopped
+        duration_ms:
+          type: integer
+          format: int64
+        auth_index:
+          type: string
+        attempts:
+          type: integer
+          format: int64
+        sends:
+          type: integer
+          format: int64
+        bytes:
+          type: integer
+          format: int64
+        truncated:
+          type: boolean
+        processing:
+          type: boolean
+        omitted_reason:
+          type: string
+        error:
+          type: string
+    Attempt:
+      type: object
+      required:
+        - number
+        - send
+        - model
+        - auth_index
+        - provider
+        - transport
+        - status
+        - duration_ms
+      properties:
+        number:
+          type: integer
+          format: int64
+        send:
+          type: integer
+          format: int64
+          description: Actual send number within the logical record, zero if no send observed.
+        control:
+          type: boolean
+        model:
+          type: string
+        auth_index:
+          type: string
+        provider:
+          type: string
+        transport:
+          type: string
+        status:
+          type: integer
+          format: int64
+        duration_ms:
+          type: integer
+          format: int64
+        first_byte_ms:
+          type: integer
+          format: int64
+        error:
+          type: string
+        error_code:
+          type: string
+        upstream_request_id:
+          type: string
+        outcome:
+          type: string
+    Part:
+      type: object
+      required:
+        - id
+        - kind
+        - send
+        - content_type
+        - observed_bytes
+        - retained_bytes
+        - truncated
+        - processing
+      properties:
+        id:
+          type: string
+        kind:
+          $ref: "#/components/schemas/PartKind"
+        send:
+          type: integer
+          format: int64
+        content_type:
+          type: string
+        observed_bytes:
+          type: integer
+          format: int64
+        retained_bytes:
+          type: integer
+          format: int64
+        truncated:
+          type: boolean
+        omitted_reason:
+          type: string
+        processing:
+          type: boolean
+    Event:
+      type: object
+      required:
+        - part_id
+        - kind
+        - send
+        - seq
+        - at_ms
+        - type
+        - bytes
+        - offset
+      properties:
+        part_id:
+          type: string
+        kind:
+          $ref: "#/components/schemas/PartKind"
+        send:
+          type: integer
+          format: int64
+        seq:
+          type: integer
+          format: int64
+        at_ms:
+          type: integer
+          format: int64
+        type:
+          type: string
+        bytes:
+          type: integer
+          format: int64
+        offset:
+          type: integer
+          format: int64
+    CaptureDetail:
+      type: object
+      required:
+        - record
+        - attempts
+        - parts
+        - events
+      properties:
+        record:
+          $ref: "#/components/schemas/Summary"
+        attempts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Attempt"
+        parts:
+          type: array
+          items:
+            $ref: "#/components/schemas/Part"
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/Event"
+    CaptureExport:
+      type: object
+      required:
+        - detail
+        - content
+        - complete
+      properties:
+        detail:
+          $ref: "#/components/schemas/CaptureDetail"
+        content:
+          type: object
+          additionalProperties:
+            type: string
+          description: Redacted text by part ID. A partial stream cannot be treated as a complete export.
+        complete:
+          type: boolean
+          enum:
+            - true
+    TextPage:
+      type: object
+      required:
+        - text
+        - truncated
+      properties:
+        text:
+          type: string
+        next_offset:
+          type: integer
+          format: int64
+        truncated:
+          type: boolean
+        omitted_reason:
+          type: string
+    LogGroup:
+      type: object
+      required:
+        - count
+        - bytes
+      properties:
+        count:
+          type: integer
+          format: int64
+        bytes:
+          type: integer
+          format: int64
+    LogStatus:
+      type: object
+      required:
+        - request_log
+        - request_error_log
+        - commercial_mode
+        - diagnostics_detail_level
+        - file_logging_enabled
+        - live_logs_enabled
+        - mode
+        - retention_days
+        - max_total_size_mb
+        - error_max_files
+        - request_retention_days
+        - request_max_total_size_mb
+        - available
+        - indexing
+        - scanned_at
+        - total_bytes
+        - groups
+      properties:
+        request_log:
+          type: boolean
+        request_error_log:
+          type: boolean
+        commercial_mode:
+          type: boolean
+        diagnostics_detail_level:
+          type: string
+          enum:
+            - safe
+            - full
+        file_logging_enabled:
+          type: boolean
+        live_logs_enabled:
+          type: boolean
+        mode:
+          type: string
+          enum:
+            - off
+            - errors
+            - all
+        retention_days:
+          type: integer
+          format: int64
+        max_total_size_mb:
+          type: integer
+          format: int64
+        error_max_files:
+          type: integer
+          format: int64
+        request_retention_days:
+          type: integer
+          format: int64
+        request_max_total_size_mb:
+          type: integer
+          format: int64
+        available:
+          type: boolean
+        indexing:
+          type: boolean
+        partial:
+          type: boolean
+        directory_missing:
+          type: boolean
+        scanned_at:
+          type: string
+          format: date-time
+        total_bytes:
+          type: integer
+          format: int64
+        free_bytes:
+          type: integer
+          format: int64
+        groups:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/LogGroup"
+          description: Bytes and counts by main, request, error, temporary and other.
+    FilePage:
+      type: object
+      required:
+        - items
+        - total
+        - indexing
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/File"
+        total:
+          type: integer
+          format: int64
+        next_cursor:
+          type: string
+        indexing:
+          type: boolean
+        partial:
+          type: boolean
+    File:
+      type: object
+      required:
+        - id
+        - request_id
+        - kind
+        - timestamp
+        - bytes
+        - indexed
+      properties:
+        id:
+          type: string
+        request_id:
+          type: string
+        kind:
+          type: string
+          enum:
+            - request
+            - error
+        timestamp:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        bytes:
+          type: integer
+          format: int64
+        indexed:
+          type: boolean
+        path:
+          type: string
+        model:
+          type: string
+        status:
+          type: integer
+          format: int64
+        auth_index:
+          type: string
+    FileDetail:
+      type: object
+      required:
+        - item
+        - parts
+      properties:
+        item:
+          $ref: "#/components/schemas/File"
+        parts:
+          type: array
+          items:
+            type: object
+            required:
+              - id
+              - label
+              - bytes
+            properties:
+              id:
+                type: string
+              label:
+                type: string
+              bytes:
+                type: integer
+                format: int64
+    RunningLines:
+      type: object
+      required:
+        - lines
+        - line-count
+        - latest-timestamp
+        - cursor
+      properties:
+        lines:
+          type: array
+          items:
+            type: string
+        line-count:
+          type: integer
+          format: int64
+        latest-timestamp:
+          type: integer
+          format: int64
+        cursor:
+          type: string
+        gap:
+          type: boolean
+        cursor_reset:
+          type: boolean
+        indexing:
+          type: boolean
+    Cleanup:
+      type: object
+      required:
+        - kind
+      properties:
+        kind:
+          type: string
+          enum:
+            - all
+            - request
+            - error
+            - main
+        older_than_days:
+          type: integer
+          minimum: 0
+          maximum: 36500
+        max_storage_megabytes:
+          type: integer
+          minimum: 0
+        all:
+          type: boolean
+      description: Choose all history within the kind or at least one positive retention criterion. Use an explicit
+        kind for the version-checked workflow.
+    ConfirmCleanup:
+      allOf:
+        - $ref: "#/components/schemas/Cleanup"
+        - type: object
+          required:
+            - version
+          properties:
+            version:
+              type: string
+              minLength: 1
+    CleanupResult:
+      type: object
+      required:
+        - matched_files
+        - matched_bytes
+        - protected_files
+        - version
+        - removed_files
+        - removed_bytes
+        - failed_files
+      properties:
+        matched_files:
+          type: integer
+          format: int64
+        matched_bytes:
+          type: integer
+          format: int64
+        protected_files:
+          type: integer
+          format: int64
+        version:
+          type: string
+        removed_files:
+          type: integer
+          format: int64
+        removed_bytes:
+          type: integer
+          format: int64
+        failed_files:
+          type: integer
+          format: int64
+    UsagePage:
+      type: object
+      required:
+        - request_id_supported
+        - offset
+        - limit
+        - total
+        - has_more
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+        details:
+          type: array
+          items:
+            type: object
+        snapshot:
+          type: string
+        request_id_supported:
+          type: boolean
+        offset:
+          type: integer
+          format: int64
+        limit:
+          type: integer
+          format: int64
+        total:
+          type: integer
+          format: int64
+        has_more:
+          type: boolean
+        next_offset:
+          type: integer
+          format: int64
