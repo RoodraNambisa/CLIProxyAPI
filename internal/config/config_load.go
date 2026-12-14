@@ -161,6 +161,9 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 		return nil, errMedia
 	}
 	if docs.count != 0 {
+		if errPolicy := validateLogPolicyYAML(docs.first.Content[0]); errPolicy != nil {
+			return nil, errPolicy
+		}
 		if errMemory := validateUsageMemoryYAML(docs.first.Content[0]); errMemory != nil {
 			return nil, errMemory
 		}
@@ -379,6 +382,9 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 		cfg.Pprof.Addr = DefaultPprofAddr
 	}
 
+	if errLogPolicy := cfg.ValidateLogPolicy(); errLogPolicy != nil {
+		return nil, errLogPolicy
+	}
 	if cfg.LogsMaxTotalSizeMB < 0 {
 		cfg.LogsMaxTotalSizeMB = 0
 	}
