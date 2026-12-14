@@ -54,6 +54,7 @@ type usageAuthCatalogCache struct {
 const (
 	maxUsageHealthFilterValues = 200
 	maxUsageHealthFilterBytes  = 16 * 1024
+	maxUsageRequestIDBytes     = 128
 	usageSessionHeader         = "X-CPA-Usage-Session"
 	maxUsageSessionBytes       = 256 // Matches session.explicitID at collection time.
 )
@@ -662,6 +663,17 @@ func parseUsageDetailQuery(c *gin.Context) (usage.DetailQuery, bool) {
 		SortBy:                sortBy,
 		SortOrder:             sortOrder,
 		Limit:                 usage.DefaultDetailsLimit,
+	}
+	// Preserve case and spelling, including IDs in older snapshots. An
+	// explicitly empty filter must never fall back to an unfiltered page.
+	if values, supplied := c.GetQueryArray("request_id"); supplied {
+		if len(values) != 1 || values[0] == "" || len(values[0]) > maxUsageRequestIDBytes ||
+			!utf8.ValidString(values[0]) || strings.IndexFunc(values[0], unicode.IsSpace) >= 0 ||
+			strings.IndexFunc(values[0], unicode.IsControl) >= 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request_id"})
+			return usage.DetailQuery{}, false
+		}
+		query.RequestID = values[0]
 	}
 	if values, supplied := c.GetQueryArray("execution_filter"); supplied {
 		if len(values) != 1 || !usage.ValidExecutionFilter(values[0]) {

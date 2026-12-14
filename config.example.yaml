@@ -96,6 +96,18 @@ remote-management:
   live-logs:
     enabled: false
 
+  # Permission and upper bounds for temporary, authenticated in-memory captures.
+  # No session starts on boot. Memory is allocated on demand. Set allowed to
+  # false to prevent administrators from starting captures on this instance.
+  request-capture:
+    allowed: true
+    max-duration-seconds: 900
+    max-retention-seconds: 1800
+    max-records: 100        # Completed records. In-flight data shares the byte budget.
+    max-memory-mib: 1024
+    max-record-kib: 0       # 0 uses the shared budget without an extra per-record cap.
+    max-in-flight: 0        # 0 uses the shared budget without an extra concurrency cap.
+
   # Controls authenticated management-only diagnostic detail. "full" keeps
   # non-credential upstream text, email addresses, paths, and ordinary URL
   # parameters. Tokens, cookies, passwords, private keys, assertions, recovery
@@ -337,12 +349,25 @@ pprof:
   addr: "127.0.0.1:8316"
 
 # When true, disable high-overhead HTTP middleware features to reduce per-request memory usage under high concurrency.
+# A change requires a restart. Commercial mode suspends request and error
+# file recording. Temporary in-memory captures remain available when allowed.
 commercial-mode: false
 
 # When true, write application logs to rotating files instead of stdout
 logging-to-file: false
 
-# Maximum total size (MB) of log files under the logs directory. When exceeded, the oldest log
+# Detailed request files contain sensitive application data. Full logging
+# takes precedence over error-only logging. Both false stops request files.
+request-log: false
+request-error-log: true
+
+# Optional retention for ordinary and error request files, applied before
+# directory-wide retention. Zero disables that cleanup criterion.
+request-log-retention:
+  max-total-size-mb: 0
+  days: 0
+
+# Maximum total size (MB) of managed log files under the logs directory. When exceeded, the oldest log
 # files are deleted until within the limit. Set to 0 to disable.
 logs-max-total-size-mb: 0
 

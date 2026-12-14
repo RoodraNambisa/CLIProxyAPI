@@ -23,6 +23,7 @@ var (
 	setupOnce      sync.Once
 	writerMu       sync.Mutex
 	logWriter      *lumberjack.Logger
+	startupLogDir  string
 	ginInfoWriter  *io.PipeWriter
 	ginErrorWriter *io.PipeWriter
 )
@@ -171,62 +172,104 @@ func isDirWritable(dir string) bool {
 		return false
 	}
 
-	testFile := filepath.Join(dir, ".perm_test")
-	f, err := os.Create(testFile)
+	f, err := os.CreateTemp(dir, ".cpa-writable-*")
 	if err != nil {
 		return false
 	}
 
 	defer func() {
 		_ = f.Close()
-		_ = os.Remove(testFile)
+		_ = os.Remove(f.Name())
 	}()
 	return true
 }
 
-// ResolveLogDirectory determines the directory used for application logs.
+// ResolveLogDirectory reuses the process log directory once startup has
+// configured it. Standalone callers can resolve their own directory before then.
 func ResolveLogDirectory(cfg *config.Config) string {
-	logDir := "logs"
-	if base := util.WritablePath(); base != "" {
-		return filepath.Join(base, "logs")
+	writerMu.Lock()
+	defer writerMu.Unlock()
+	return resolveLogDirectoryLocked(cfg)
+}
+
+func resolveLogDirectoryLocked(cfg *config.Config) string {
+	if startupLogDir != "" {
+		return startupLogDir
 	}
-	if cfg == nil {
-		return logDir
-	}
-	if !isDirWritable(logDir) {
+	base := util.WritablePath()
+	if base == "" && cfg != nil && !isDirWritable("logs") {
 		authDir, err := util.ResolveAuthDir(cfg.AuthDir)
 		if err != nil {
 			log.Warnf("Failed to resolve auth-dir %q for log directory: %v", cfg.AuthDir, err)
 		}
-		if authDir != "" {
-			logDir = filepath.Join(authDir, "logs")
-		}
+		base = authDir
 	}
-	return logDir
+	dir := filepath.Join(base, "logs")
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	// Resolve even a symlinked parent of a not-yet-created logs directory.
+	// Do not create directories for configurations that only log to stdout.
+	for parent := dir; ; {
+		real, err := filepath.EvalSymlinks(parent)
+		if err == nil {
+			return filepath.Join(real, strings.TrimPrefix(dir, parent))
+		}
+		next := filepath.Dir(parent)
+		if !os.IsNotExist(err) || next == parent {
+			return dir
+		}
+		parent = next
+	}
 }
 
-// ConfigureLogOutput switches the global log destination between rotating files and stdout.
-// A background cleaner applies configured age and total-size retention to log files.
+// ConfigureLogOutput fixes the process directory at the first successful startup.
 func ConfigureLogOutput(cfg *config.Config) error {
-	SetupBaseLogger()
-	if cfg == nil {
-		return fmt.Errorf("logging: configuration unavailable")
-	}
-
 	writerMu.Lock()
 	defer writerMu.Unlock()
 
-	logDir := ResolveLogDirectory(cfg)
+	dir := resolveLogDirectoryLocked(cfg)
+	if err := prepareLogDirectory(cfg, dir); err != nil {
+		return err
+	}
+	startupLogDir = dir
+	configureLogOutputLocked(cfg, dir)
+	return nil
+}
 
-	protectedPath := ""
+// PrepareLogOutput performs fallible setup without replacing the writer or
+// starting a retention pass. The caller commits only after the reload succeeds.
+func PrepareLogOutput(cfg *config.Config, dir string) (func(), error) {
+	if err := prepareLogDirectory(cfg, dir); err != nil {
+		return nil, err
+	}
+	return func() {
+		writerMu.Lock()
+		defer writerMu.Unlock()
+		configureLogOutputLocked(cfg, dir)
+	}, nil
+}
+
+func prepareLogDirectory(cfg *config.Config, dir string) error {
+	if cfg == nil {
+		return fmt.Errorf("logging: configuration unavailable")
+	}
 	if cfg.LoggingToFile {
-		if err := os.MkdirAll(logDir, 0o755); err != nil {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("logging: failed to create log directory: %w", err)
 		}
+	}
+	return nil
+}
+
+func configureLogOutputLocked(cfg *config.Config, logDir string) {
+	SetupBaseLogger()
+	protectedPath := ""
+	if cfg.LoggingToFile {
 		if logWriter != nil {
 			_ = logWriter.Close()
 		}
-		protectedPath = filepath.Join(logDir, "main.log")
+		protectedPath = filepath.Join(logDir, MainLogName)
 		logWriter = &lumberjack.Logger{
 			Filename:   protectedPath,
 			MaxSize:    10,
@@ -243,12 +286,12 @@ func ConfigureLogOutput(cfg *config.Config) error {
 		log.SetOutput(os.Stdout)
 	}
 
+	ConfigureRequestLogRetention(cfg.RequestLogRetention.MaxTotalSizeMB, cfg.RequestLogRetention.Days)
 	configureLogDirCleanerLocked(logDir, cfg.LogsMaxTotalSizeMB, cfg.LogsRetentionDays, protectedPath)
 	ConfigureManagementDiagnostics(
 		cfg.RemoteManagement.LiveLogs.Enabled,
 		cfg.RemoteManagement.Diagnostics.ResolvedDetailLevel(),
 	)
-	return nil
 }
 
 func closeLogOutputs() {

@@ -58,6 +58,13 @@ func (f *responsesSSEFramer) observeTerminal(frame []byte) {
 	}
 	hasError = hasError || (root.Get("code").Exists() && root.Get("message").Exists())
 	f.terminalSeen = hasError || responsesSSETerminalEvent(eventType) || (f.imagePassthroughEnabled() && eventType == "image_generation.completed")
+	if f.capture != nil {
+		if hasError {
+			f.capture.Terminal("failed")
+		} else if eventType == "response.incomplete" {
+			f.capture.Terminal("incomplete")
+		}
+	}
 	if hasError {
 		status := http.StatusBadGateway
 		for _, path := range []string{"status", "status_code", "response.status_code", "error.status", "error.status_code", "response.error.status", "response.error.status_code"} {

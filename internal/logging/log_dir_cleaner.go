@@ -1,12 +1,21 @@
 package logging
 
 import (
+	"cmp"
 	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -14,7 +23,31 @@ import (
 
 const logDirCleanerInterval = time.Minute
 
-var logDirCleanerCancel context.CancelFunc
+var (
+	logDirCleanerCancel  context.CancelFunc
+	requestLogLimits     atomic.Pointer[requestRetention]
+	logCleanupSlot       = make(chan struct{}, 1)
+	ErrLogPreviewChanged = errors.New("log cleanup preview changed")
+	// ErrLogPruneScopeTooLarge lets callers distinguish oversized plans
+	// from stale versions without exposing a directory or a filename.
+	ErrLogPruneScopeTooLarge = fmt.Errorf("%w: more than %d logs in scope, preview a narrower kind", errLogIndexFull, maxLogIndexFiles)
+	logPlanKey               = func() []byte {
+		key := make([]byte, 32)
+		_, _ = rand.Read(key)
+		return key
+	}()
+)
+
+type requestRetention struct {
+	bytes int64
+	days  int
+}
+
+// ConfigureRequestLogRetention publishes the request policy without acquiring
+// writerMu. ConfigureLogOutput already holds it during initialization/reload.
+func ConfigureRequestLogRetention(maxMB, days int) {
+	requestLogLimits.Store(&requestRetention{bytes: megabytesToBytesSaturated(maxMB), days: max(0, days)})
+}
 
 // LogDirectorySnapshot is a safe aggregate view of retained log files.
 type LogDirectorySnapshot struct {
@@ -25,7 +58,27 @@ type LogDirectorySnapshot struct {
 	NewestAt   *time.Time `json:"newest_at,omitempty"`
 }
 
-// LogCleanupResult describes one age and size cleanup pass.
+func (s *LogDirectorySnapshot) add(f LogFile) {
+	s.FileCount++
+	s.TotalBytes += f.Size
+	s.includeTime(f.Modified)
+}
+
+func (s *LogDirectorySnapshot) includeTime(modified time.Time) {
+	if s.OldestAt == nil {
+		oldest, newest := modified, modified
+		s.OldestAt, s.NewestAt = &oldest, &newest
+		return
+	}
+	if modified.Before(*s.OldestAt) {
+		*s.OldestAt = modified
+	}
+	if modified.After(*s.NewestAt) {
+		*s.NewestAt = modified
+	}
+}
+
+// LogCleanupResult preserves the original system storage API.
 type LogCleanupResult struct {
 	Before       LogDirectorySnapshot `json:"before"`
 	After        LogDirectorySnapshot `json:"after"`
@@ -34,25 +87,37 @@ type LogCleanupResult struct {
 	FailedFiles  int                  `json:"failed_files"`
 }
 
-type logHistoryFile struct {
-	path       string
-	size       int64
-	modifiedAt time.Time
-	protected  bool
+type LogPrunePolicy struct {
+	Kind          string
+	OlderThanDays int
+	MaxBytes      int64
+	maxFiles      int
+	All           bool
+}
+
+type LogPruneResult struct {
+	MatchedFiles   int    `json:"matched_files"`
+	MatchedBytes   int64  `json:"matched_bytes"`
+	ProtectedFiles int    `json:"protected_files"`
+	Version        string `json:"version"`
+	RemovedFiles   int    `json:"removed_files"`
+	RemovedBytes   int64  `json:"removed_bytes"`
+	FailedFiles    int    `json:"failed_files"`
+	before, after  LogDirectorySnapshot
 }
 
 func configureLogDirCleanerLocked(logDir string, maxTotalSizeMB, retentionDays int, protectedPath string) {
 	stopLogDirCleanerLocked()
-	if maxTotalSizeMB <= 0 && retentionDays <= 0 {
-		return
-	}
-	dir := strings.TrimSpace(logDir)
+	dir := logDirectoryKey(logDir)
 	if dir == "" {
 		return
 	}
+	// Register before an initial retention pass so early notifications have
+	// a destination. No directory traversal runs under writerMu.
+	lookupLogIndex(dir, true)
 	ctx, cancel := context.WithCancel(context.Background())
 	logDirCleanerCancel = cancel
-	go runLogDirCleaner(ctx, filepath.Clean(dir), megabytesToBytesSaturated(maxTotalSizeMB), max(retentionDays, 0), strings.TrimSpace(protectedPath))
+	go runLogDirCleaner(ctx, dir, megabytesToBytesSaturated(maxTotalSizeMB), max(retentionDays, 0), protectedPath)
 }
 
 func megabytesToBytesSaturated(megabytes int) int64 {
@@ -66,176 +131,358 @@ func megabytesToBytesSaturated(megabytes int) int64 {
 }
 
 func stopLogDirCleanerLocked() {
-	if logDirCleanerCancel == nil {
-		return
+	if logDirCleanerCancel != nil {
+		logDirCleanerCancel()
+		logDirCleanerCancel = nil
 	}
-	logDirCleanerCancel()
-	logDirCleanerCancel = nil
 }
 
-func runLogDirCleaner(ctx context.Context, logDir string, maxBytes int64, retentionDays int, protectedPath string) {
+func runLogDirCleaner(ctx context.Context, dir string, maxBytes int64, days int, protectedPath string) {
 	ticker := time.NewTicker(logDirCleanerInterval)
 	defer ticker.Stop()
-	cleanOnce := func() {
-		result, errClean := CleanupLogDirectory(logDir, retentionDays, maxBytes, protectedPath, time.Now().UTC())
-		if errClean != nil {
-			log.WithError(errClean).Warn("logging: failed to clean log history")
+	for ctx.Err() == nil {
+		var policies []LogPrunePolicy
+		if p := requestLogLimits.Load(); p != nil && (p.days > 0 || p.bytes > 0) {
+			policies = append(policies, LogPrunePolicy{Kind: "requests", OlderThanDays: p.days, MaxBytes: p.bytes})
+		}
+		if days > 0 || maxBytes > 0 {
+			policies = append(policies, LogPrunePolicy{Kind: "all", OlderThanDays: days, MaxBytes: maxBytes})
+		}
+		if len(policies) > 0 {
+			result, err := pruneLogs(ctx, dir, protectedPath, policies, time.Now().UTC(), false, "")
+			if err != nil && ctx.Err() == nil {
+				log.Warn("logging: failed to clean log history")
+			}
+			if result.RemovedFiles > 0 || result.FailedFiles > 0 {
+				log.WithFields(log.Fields{"removed_files": result.RemovedFiles, "removed_bytes": result.RemovedBytes, "failed_files": result.FailedFiles}).Debug("logging: cleaned old log history")
+			}
+		}
+		if ctx.Err() != nil {
 			return
 		}
-		if result.RemovedFiles > 0 {
-			log.WithFields(log.Fields{"removed_files": result.RemovedFiles, "removed_bytes": result.RemovedBytes}).Debug("logging: cleaned old log history")
-		}
-	}
-	cleanOnce()
-	for {
+		DirectoryIndex(dir)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			cleanOnce()
 		}
 	}
 }
 
-// InspectLogDirectory returns aggregate storage information without exposing paths.
-func InspectLogDirectory(logDir, protectedPath string) (LogDirectorySnapshot, error) {
-	files, available, errFiles := collectLogHistoryFiles(logDir, protectedPath)
-	if errFiles != nil {
-		return LogDirectorySnapshot{}, errFiles
-	}
-	return snapshotLogHistoryFiles(files, available), nil
-}
-
-// CleanupLogDirectory removes expired log files first, then the oldest files
-// until maxBytes is satisfied. The protected file is never removed.
+// CleanupLogDirectory retains the legacy, unversioned system cleanup shape.
+// Its eligible files are subject to the same ownership and link checks.
 func CleanupLogDirectory(logDir string, retentionDays int, maxBytes int64, protectedPath string, now time.Time) (LogCleanupResult, error) {
-	files, available, errFiles := collectLogHistoryFiles(logDir, protectedPath)
-	if errFiles != nil {
-		return LogCleanupResult{}, errFiles
-	}
-	result := LogCleanupResult{Before: snapshotLogHistoryFiles(files, available)}
-	if !available || len(files) == 0 || (retentionDays <= 0 && maxBytes <= 0) {
-		result.After = result.Before
-		return result, nil
-	}
-	sort.SliceStable(files, func(i, j int) bool { return files[i].modifiedAt.Before(files[j].modifiedAt) })
-	cutoff := time.Time{}
-	if retentionDays > 0 {
-		cutoff = now.UTC().AddDate(0, 0, -retentionDays)
-	}
-	remaining := make([]logHistoryFile, 0, len(files))
-	for _, file := range files {
-		if file.protected || cutoff.IsZero() || !file.modifiedAt.Before(cutoff) {
-			remaining = append(remaining, file)
-			continue
-		}
-		if removeLogHistoryFile(file.path) {
-			result.RemovedFiles++
-			result.RemovedBytes += file.size
-			continue
-		}
-		result.FailedFiles++
-		remaining = append(remaining, file)
-	}
-	if maxBytes > 0 {
-		totalBytes := totalLogHistoryBytes(remaining)
-		kept := make([]logHistoryFile, 0, len(remaining))
-		for _, file := range remaining {
-			if totalBytes <= maxBytes || file.protected {
-				kept = append(kept, file)
-				continue
-			}
-			if removeLogHistoryFile(file.path) {
-				result.RemovedFiles++
-				result.RemovedBytes += file.size
-				totalBytes -= file.size
-				continue
-			}
-			result.FailedFiles++
-			kept = append(kept, file)
-		}
-		remaining = kept
-	}
-	result.After = snapshotLogHistoryFiles(remaining, true)
-	return result, nil
-}
-
-func collectLogHistoryFiles(logDir, protectedPath string) ([]logHistoryFile, bool, error) {
-	dir := strings.TrimSpace(logDir)
-	if dir == "" {
-		return nil, false, nil
-	}
-	dir = filepath.Clean(dir)
-	entries, errRead := os.ReadDir(dir)
-	if errRead != nil {
-		if os.IsNotExist(errRead) {
-			return nil, false, nil
-		}
-		return nil, false, errRead
-	}
-	protected := strings.TrimSpace(protectedPath)
-	if protected != "" {
-		protected = filepath.Clean(protected)
-	}
-	files := make([]logHistoryFile, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || !isLogFileName(entry.Name()) {
-			continue
-		}
-		info, errInfo := entry.Info()
-		if errInfo != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		path := filepath.Join(dir, entry.Name())
-		files = append(files, logHistoryFile{path: path, size: info.Size(), modifiedAt: info.ModTime().UTC(), protected: protected != "" && filepath.Clean(path) == protected})
-	}
-	return files, true, nil
-}
-
-func snapshotLogHistoryFiles(files []logHistoryFile, available bool) LogDirectorySnapshot {
-	snapshot := LogDirectorySnapshot{Available: available, FileCount: len(files)}
-	for _, file := range files {
-		snapshot.TotalBytes += file.size
-		if snapshot.OldestAt == nil || file.modifiedAt.Before(*snapshot.OldestAt) {
-			value := file.modifiedAt
-			snapshot.OldestAt = &value
-		}
-		if snapshot.NewestAt == nil || file.modifiedAt.After(*snapshot.NewestAt) {
-			value := file.modifiedAt
-			snapshot.NewestAt = &value
-		}
-	}
-	return snapshot
-}
-
-func totalLogHistoryBytes(files []logHistoryFile) int64 {
-	var total int64
-	for _, file := range files {
-		total += file.size
-	}
-	return total
-}
-
-func removeLogHistoryFile(path string) bool {
-	if errRemove := os.Remove(path); errRemove != nil {
-		if !os.IsNotExist(errRemove) {
-			log.WithError(errRemove).Warn("logging: failed to remove retained log file")
-			return false
-		}
-	}
-	return true
+	policy := LogPrunePolicy{Kind: "all", OlderThanDays: retentionDays, MaxBytes: maxBytes}
+	r, err := pruneLogPlan(context.Background(), logDir, protectedPath, []LogPrunePolicy{policy}, now, logPrunePlan{})
+	return LogCleanupResult{Before: r.before, After: r.after, RemovedFiles: r.RemovedFiles, RemovedBytes: r.RemovedBytes, FailedFiles: r.FailedFiles}, err
 }
 
 func enforceLogDirSizeLimit(logDir string, maxBytes int64, protectedPath string) (int, error) {
-	result, errCleanup := CleanupLogDirectory(logDir, 0, maxBytes, protectedPath, time.Now().UTC())
-	return result.RemovedFiles, errCleanup
+	policy := LogPrunePolicy{Kind: "all", MaxBytes: maxBytes}
+	result, err := pruneLogs(context.Background(), logDir, protectedPath, []LogPrunePolicy{policy}, time.Now().UTC(), false, "")
+	return result.RemovedFiles, err
 }
 
-func isLogFileName(name string) bool {
-	trimmed := strings.TrimSpace(name)
-	if trimmed == "" {
+// PruneLogFiles always rebuilds the proposed set from disk, never from the
+// eventually consistent browsing index. Only the preview can mint a version.
+func PruneLogFiles(ctx context.Context, dir, protectedPath string, policy LogPrunePolicy, preview bool, version string) (LogPruneResult, error) {
+	if !preview && version == "" {
+		return LogPruneResult{}, ErrLogPreviewChanged
+	}
+	if preview {
+		version = ""
+	}
+	return pruneLogs(ctx, dir, protectedPath, []LogPrunePolicy{policy}, time.Now().UTC(), preview, version)
+}
+
+func (p LogPrunePolicy) includes(f LogFile) bool {
+	if !f.request() && f.Kind != LogMain {
 		return false
 	}
-	lower := strings.ToLower(trimmed)
-	return strings.HasSuffix(lower, ".log") || strings.HasSuffix(lower, ".log.gz")
+	return p.Kind == f.Kind || p.Kind == "all" || p.Kind == "requests" && f.request()
+}
+
+// Check ownership before computing quotas. Otherwise a foreign file can
+// displace a real log even if the final unlink is refused. Custom routes
+// have already passed the same check in describeLogEntry.
+func (p LogPrunePolicy) owns(root *os.Root, f LogFile) bool {
+	return p.includes(f) && (!f.request() || f.Path == "" || hasRequestMarker(root, f))
+}
+
+func walkLogDirectory(ctx context.Context, root *os.Root, visit func(LogFile) error) error {
+	return walkLogMatches(ctx, root, "", visit)
+}
+
+func walkLogMatches(ctx context.Context, root *os.Root, suffix string, visit func(LogFile) error) error {
+	d, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	for {
+		if err = ctx.Err(); err != nil {
+			return err
+		}
+		batch, readErr := readDirectoryBatch(root, d, suffix)
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			return readErr
+		}
+		for _, f := range batch {
+			if err = visit(f); err != nil {
+				return err
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			return ctx.Err()
+		}
+	}
+}
+
+func pruneOrder(a, b LogFile) int {
+	if n := a.Modified.Compare(b.Modified); n != 0 {
+		return n
+	}
+	return cmp.Compare(a.Name, b.Name)
+}
+
+func collectPruneFiles(ctx context.Context, root *os.Root, scope LogPrunePolicy) ([]LogFile, error) {
+	var files []LogFile
+	err := walkLogDirectory(ctx, root, func(f LogFile) error {
+		if scope.owns(root, f) {
+			if len(files) >= maxLogIndexFiles {
+				return ErrLogPruneScopeTooLarge
+			}
+			files = append(files, f)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(files, pruneOrder)
+	return files, ctx.Err()
+}
+
+func (p LogPrunePolicy) cutoff(now time.Time) time.Time {
+	return now.UTC().AddDate(0, 0, -min(max(p.OlderThanDays, 0), 3650000))
+}
+
+func (p LogPrunePolicy) matches(f LogFile, cutoff time.Time, count int, total int64) bool {
+	return p.All || p.maxFiles > 0 && count > p.maxFiles || p.OlderThanDays > 0 && f.Modified.Before(cutoff) || p.MaxBytes > 0 && total > p.MaxBytes
+}
+
+// Files are oldest first. A request-specific pass (ordinary and error files)
+// runs before the directory-wide pass, without double-counting its removals.
+func (p LogPrunePolicy) selectFiles(files []LogFile, marked []bool, protected string, now time.Time) {
+	var total int64
+	var count int
+	for i, f := range files {
+		if !marked[i] && p.includes(f) {
+			total += f.Size
+			count++
+		}
+	}
+	cutoff := p.cutoff(now)
+	for i, f := range files {
+		if marked[i] || f.Name == protected || !p.includes(f) {
+			continue
+		}
+		if p.matches(f, cutoff, count, total) {
+			marked[i] = true
+			total -= f.Size
+			count--
+		}
+	}
+}
+
+func pruneLogs(ctx context.Context, dir, protectedPath string, policies []LogPrunePolicy, now time.Time, preview bool, version string) (LogPruneResult, error) {
+	plan := logPrunePlan{preview: preview, version: version, automatic: !preview && version == ""}
+	return pruneLogPlan(ctx, dir, protectedPath, policies, now, plan)
+}
+
+// Only configured retention may advance beyond a single validated plan.
+// The legacy unversioned endpoint retains its original scope limit.
+type logPrunePlan struct {
+	preview, automatic bool
+	version            string
+}
+
+func acquireLogSlot(ctx context.Context, slot chan struct{}) error {
+	select {
+	case slot <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-slot
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func pruneLogPlan(ctx context.Context, dir, protectedPath string, policies []LogPrunePolicy, now time.Time, plan logPrunePlan) (LogPruneResult, error) {
+	var result LogPruneResult
+	if err := acquireLogSlot(ctx, logCleanupSlot); err != nil {
+		return result, err
+	}
+	defer func() { <-logCleanupSlot }()
+	dir = logDirectoryKey(dir)
+	protected := ""
+	if strings.TrimSpace(protectedPath) != "" && logDirectoryKey(filepath.Dir(protectedPath)) == dir {
+		protected = filepath.Base(protectedPath)
+	}
+	root, err := openLogRoot(dir)
+	var files []LogFile
+	if err == nil {
+		defer func() { _ = root.Close() }()
+		if plan.automatic {
+			return enforceLogRetention(ctx, root, protected, policies, now, logRetentionBatch)
+		}
+		result.before.Available = true
+		files, err = collectPruneFiles(ctx, root, policies[len(policies)-1])
+		if errors.Is(err, ErrLogPruneScopeTooLarge) {
+			return result, fmt.Errorf("%w: %w", ErrLogPreviewChanged, err)
+		}
+		if err != nil {
+			return result, err
+		}
+	} else if !os.IsNotExist(err) {
+		return result, err
+	}
+	marked := make([]bool, len(files))
+	for _, policy := range policies {
+		policy.selectFiles(files, marked, protected, now)
+	}
+	digest := hmac.New(sha256.New, logPlanKey)
+	_, _ = fmt.Fprintf(digest, "%s\x00%s\x00%v/%t\n", dir, protected, policies, result.before.Available)
+	var protectedGeneration string
+	for i, f := range files {
+		if i%logDirectoryBatch == 0 && ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		result.before.add(f)
+		if f.Name == protected {
+			// Appending to an active log is expected, including access logs
+			// from the preview itself. Bind its identity and the actual targets.
+			protectedGeneration = f.Generation()
+			result.ProtectedFiles++
+			continue
+		}
+		_, _ = fmt.Fprintf(digest, "%q/%s/%d/%d/%t\n", f.Name, f.Generation(), f.Modified.UnixNano(), f.Size, marked[i])
+		if marked[i] {
+			result.MatchedFiles++
+			result.MatchedBytes += f.Size
+		}
+	}
+	_, _ = fmt.Fprintf(digest, "protected=%s/%d", protectedGeneration, result.ProtectedFiles)
+	if err = ctx.Err(); err != nil {
+		return result, err
+	}
+	result.Version = base64.RawURLEncoding.EncodeToString(digest.Sum(nil))
+	if plan.preview {
+		return result, nil
+	}
+	if plan.version != "" && !hmac.Equal([]byte(plan.version), []byte(result.Version)) {
+		result.Version = ""
+		return result, ErrLogPreviewChanged
+	}
+	result.after.Available = result.before.Available
+	targets := files[:0]
+	for i, f := range files {
+		if marked[i] {
+			targets = append(targets, f)
+		} else {
+			result.after.add(f)
+		}
+	}
+	err = result.remove(ctx, root, targets)
+	return result, err
+}
+
+// Both paths recheck the exact object from the scan. On cancellation, only
+// forget files that were successfully unlinked, including a partial batch.
+func (r *LogPruneResult) remove(ctx context.Context, root *os.Root, targets []LogFile) error {
+	removed := targets[:0]
+	defer func() {
+		if len(removed) > 0 {
+			forgetPrunedLogs(root.Name(), removed)
+		}
+	}()
+	for _, f := range targets {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if removePruneTarget(root, f) {
+			removed = append(removed, f)
+			r.RemovedFiles++
+			r.RemovedBytes += f.Size
+		} else {
+			r.FailedFiles++
+			r.after.add(f)
+		}
+	}
+	return nil
+}
+
+func removePruneTarget(root *os.Root, f LogFile) bool {
+	if f.Name == MainLogName {
+		// A reload can enable the writer after the plan was collected.
+		// Skip a busy switch and serialize only this one unlink with it.
+		if !writerMu.TryLock() {
+			return false
+		}
+		defer writerMu.Unlock()
+		if logWriter != nil && logDirectoryKey(logWriter.Filename) == filepath.Join(root.Name(), MainLogName) {
+			return false
+		}
+	}
+	if f.request() && !hasRequestMarker(root, f) {
+		return false
+	}
+	info, err := root.Lstat(f.Name)
+	return err == nil && f.same(info) && root.Remove(f.Name) == nil
+}
+
+// ClearMainLogs preserves the original DELETE /logs behavior while checking
+// file ownership and truncating only a validated open handle.
+func ClearMainLogs(ctx context.Context, dir string) (int, error) {
+	if err := acquireLogSlot(ctx, logCleanupSlot); err != nil {
+		return 0, err
+	}
+	defer func() { <-logCleanupSlot }()
+	root, err := openLogRoot(logDirectoryKey(dir))
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = root.Close() }()
+	files, err := collectPruneFiles(ctx, root, LogPrunePolicy{Kind: LogMain})
+	if err != nil {
+		return 0, err
+	}
+	cleared := files[:0]
+	defer func() { forgetPrunedLogs(dir, cleared) }()
+	removed := 0
+	for _, f := range files {
+		if err = ctx.Err(); err != nil {
+			return removed, err
+		}
+		if f.Name == MainLogName {
+			file, errOpen := f.openChecked(root, os.O_WRONLY)
+			if errOpen != nil {
+				return removed, errOpen
+			}
+			errTruncate := file.Truncate(0)
+			errClose := file.Close()
+			if err = errors.Join(errTruncate, errClose); err != nil {
+				return removed, err
+			}
+		} else if info, e := root.Lstat(f.Name); e == nil && f.same(info) {
+			if err = root.Remove(f.Name); err != nil {
+				return removed, err
+			}
+			cleared = append(cleared, f)
+			removed++
+		}
+	}
+	return removed, nil
 }

@@ -15,6 +15,8 @@
 | 下次对话会以哪个档位发出 | 搜索「服务档位」查看全局与优先级规则，进入凭证编辑器预览已保存配置 | [POST /routing/service-tier-preview](service-tier_CN.md) |
 | 某个客户端或凭证为什么在等待 | 搜索「并发上限」，或在凭证详情展开实时数字 | [GET /admission/options 和批量快照](management-limits_CN.md) |
 | 实例当前处理多少逻辑请求 | 使用统计 → 实时流量 | `GET /usage/traffic?basis=admitted&mode=rolling&window_minutes=1` |
+| 如何对比请求改写和上游响应 | 日志查看 → 请求抓取 | [临时抓取和查看](log-management_CN.md) |
+| 如何查阅请求文件和释放磁盘空间 | 日志查看 → 请求日志 | [保留与清理](log-management_CN.md#请求文件) |
 | 请求明细如何刷新和继续翻页 | 使用统计 → 请求明细 | [GET /usage/details](#请求明细) |
 | 一个维护任务是否真正结束 | 回到发起任务的页面查看状态及失败明细 | [任务查询与取消](management-tasks_CN.md) |
 

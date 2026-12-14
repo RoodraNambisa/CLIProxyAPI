@@ -1,9 +1,11 @@
 package openai
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 	"github.com/tidwall/gjson"
 )
@@ -137,5 +140,97 @@ func TestOpenAIVideoFormAndAliases(t *testing.T) {
 		if _, err := xaiVideoContentURLFromPayload([]byte(`{"video":{"url":"` + bad + `"}}`)); err == nil {
 			t.Fatal("unsafe content URL accepted")
 		}
+	}
+}
+
+// Match the capture middleware's parsed-form path without starting an API server.
+type videoFormCaptureWriter struct {
+	gin.ResponseWriter
+	c       *gin.Context
+	session *requestcapture.Session
+}
+
+func (w *videoFormCaptureWriter) CaptureInput(body []byte) {
+	req := w.c.Request
+	var model string
+	if form := req.MultipartForm; form != nil {
+		model = url.Values(form.Value).Get("model")
+	}
+	r := w.session.Begin(requestcapture.Seed{Method: req.Method, Path: req.URL.Path, Model: model})
+	if r != nil {
+		r.ClientRequest(req.Header, body)
+		w.c.Request = req.WithContext(requestcapture.WithRecord(req.Context(), r))
+	}
+}
+
+func TestOpenAIVideoFormCaptureBeforeDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, model, wantModel, gap string
+		multipart                   bool
+	}{
+		{"urlencoded", "sora-2", "sora-2", "not_observed", false},
+		{"multipart", "sora-2", "sora-2", "binary", true},
+		{"default", "", defaultXAIVideosModel, "not_observed", false},
+		{"trimmed", " sora-2 ", "sora-2", "binary", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			executor := &xaiMediaCaptureExecutor{}
+			_, h := newXAIMediaTestHandlers(t, executor, defaultXAIVideosModel)
+			var refs []string
+			for _, a := range h.AuthManager.List() {
+				refs = append(refs, a.EnsureIndex())
+			}
+			session := startResponsesCapture(t, requestcapture.Filters{
+				ClientModels: []string{tc.wantModel}, UpstreamModels: []string{defaultXAIVideosModel}, Credentials: refs,
+			})
+			var body bytes.Buffer
+			form := url.Values{"prompt": {"test video"}}
+			if tc.model != "" {
+				form.Set("model", tc.model)
+			}
+			contentType := "application/x-www-form-urlencoded"
+			if tc.multipart {
+				w := multipart.NewWriter(&body)
+				for field, values := range form {
+					if err := w.WriteField(field, values[0]); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := w.Close(); err != nil {
+					t.Fatal(err)
+				}
+				contentType = w.FormDataContentType()
+			} else {
+				body.WriteString(form.Encode())
+			}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, openAIVideosPath, &body)
+			c.Request.Header.Set("Content-Type", contentType)
+			c.Writer = &videoFormCaptureWriter{ResponseWriter: c.Writer, c: c, session: session}
+			h.VideosCreate(c)
+			if rec.Code != http.StatusOK || len(executor.payloads) != 1 || gjson.GetBytes(executor.payloads[0], "prompt").Str != "test video" {
+				t.Fatalf("video dispatch changed: status %d, calls %d", rec.Code, len(executor.payloads))
+			}
+			if (c.Request.MultipartForm != nil) != tc.multipart || c.Request.PostForm.Get("model") != tc.model {
+				t.Fatal("capture changed parsed form state")
+			}
+			if tc.multipart && url.Values(c.Request.MultipartForm.Value).Get("prompt") != "test video" {
+				t.Fatal("original multipart fields were not restored")
+			}
+			r := requestcapture.From(c.Request.Context())
+			if r == nil {
+				t.Fatal("video form capture was never started")
+			}
+			r.Finish(rec.Code, "")
+			selected, ok := h.AuthManager.GetByID(executor.authIDs[0])
+			d, err := session.Detail("1")
+			if err != nil || !ok || d.Record.Model != tc.wantModel || len(d.Attempts) != 1 || d.Attempts[0].Model != defaultXAIVideosModel || d.Attempts[0].AuthIndex != selected.EnsureIndex() {
+				t.Fatalf("lost selected credential or client model: %+v, %v", d, err)
+			}
+			if len(d.Parts) != 1 || !d.Parts[0].Truncated || d.Parts[0].Reason != tc.gap || d.Parts[0].Retained != 0 || d.Parts[0].Observed != 0 {
+				t.Fatalf("expected a gap without reconstructed input: %+v", d.Parts)
+			}
+		})
 	}
 }

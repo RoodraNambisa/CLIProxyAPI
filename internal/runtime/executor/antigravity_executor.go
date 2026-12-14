@@ -2812,10 +2812,7 @@ func (e *AntigravityExecutor) buildRequest(ctx context.Context, auth *cliproxyau
 	}
 
 	useAntigravitySchema := strings.Contains(modelName, "claude") || strings.Contains(modelName, "gemini-3-pro") || strings.Contains(modelName, "gemini-3.1-pro")
-	var (
-		bodyBytes  []byte
-		payloadLog []byte
-	)
+	var bodyBytes []byte
 	if antigravityRequestNeedsSchemaSanitization(payload) {
 		payloadStr := string(payload)
 		paths := make([]string, 0)
@@ -2838,9 +2835,6 @@ func (e *AntigravityExecutor) buildRequest(ctx context.Context, auth *cliproxyau
 		}
 
 		bodyBytes = []byte(payloadStr)
-		if e.cfg != nil && e.cfg.RequestLog {
-			payloadLog = []byte(payloadStr)
-		}
 	} else {
 		if strings.Contains(modelName, "claude") {
 			payload, _ = sjson.SetBytes(payload, "request.toolConfig.functionCallingConfig.mode", "VALIDATED")
@@ -2849,9 +2843,6 @@ func (e *AntigravityExecutor) buildRequest(ctx context.Context, auth *cliproxyau
 		}
 
 		bodyBytes = payload
-		if e.cfg != nil && e.cfg.RequestLog {
-			payloadLog = append([]byte(nil), payload...)
-		}
 	}
 
 	// if useAntigravitySchema {
@@ -2896,7 +2887,7 @@ func (e *AntigravityExecutor) buildRequest(ctx context.Context, auth *cliproxyau
 		URL:       requestURL.String(),
 		Method:    http.MethodPost,
 		Headers:   httpReq.Header.Clone(),
-		Body:      payloadLog,
+		Body:      bodyBytes,
 		Provider:  e.Identifier(),
 		AuthID:    authID,
 		AuthLabel: authLabel,

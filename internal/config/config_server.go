@@ -43,6 +43,8 @@ type RemoteManagement struct {
 	PanelGitHubRepository string `yaml:"panel-github-repository"`
 	// AuthFilesPagination controls opt-in server-side pagination for the auth files management page.
 	AuthFilesPagination AuthFilesPaginationConfig `yaml:"auth-files-pagination" json:"auth-files-pagination"`
+	RequestCapture      RequestCapturePolicy      `yaml:"request-capture,omitempty" json:"request-capture"`
+
 	// LiveLogs controls the in-memory management log stream.
 	LiveLogs LiveLogsConfig `yaml:"live-logs" json:"live-logs"`
 	// Diagnostics controls authenticated management-only diagnostic detail.
@@ -68,6 +70,9 @@ func (cfg *RemoteManagement) UnmarshalYAML(node *yaml.Node) error {
 	}
 	if value, present := effective["auth-files-pagination"]; present && value == nil {
 		return fmt.Errorf("remote-management.auth-files-pagination must be an object")
+	}
+	if value, present := effective["request-capture"]; present && value == nil {
+		return fmt.Errorf("remote-management.request-capture must be an object")
 	}
 	if value, present := effective["live-logs"]; present && value == nil {
 		return fmt.Errorf("remote-management.live-logs must be an object")

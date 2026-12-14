@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -265,6 +266,7 @@ func (m *Manager) wrapStreamResult(ctx, resultCtx context.Context, auth *Auth, a
 		defer func() {
 			retiredAtFinish := finishLease()
 			if timeout := cliproxyexecutor.ImageRequestContextError(ctx, nil); timeout != nil {
+				requestcapture.StreamFailed(ctx, timeout)
 				timeout = withAuthErrorResponseSource(timeout, auth, provider)
 				m.recordExecutionResultMetrics(opts, timeout)
 				opts.UsageOutcome.FinalizeFailure()
@@ -320,6 +322,7 @@ func (m *Manager) wrapStreamResult(ctx, resultCtx context.Context, auth *Auth, a
 			}
 			retiredChunk := false
 			if chunk.Err != nil && !failed {
+				requestcapture.StreamFailed(ctx, chunk.Err)
 				failed = true
 				if runtimeAuthInstanceRetiredContext(ctx) {
 					retiredChunk = true
@@ -489,8 +492,10 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 		execOpts = m.withResponseGuardAttempt(attemptCtx, auth, execReq, execOpts)
 		attemptCtx = cliproxyexecutor.WithResponseGuardAttempt(attemptCtx, execOpts.ResponseGuard)
 		opts.ResponseGuard = execOpts.ResponseGuard
+		attemptCtx, captureAttempt := requestcapture.WithAttempt(attemptCtx, auth.Index, auth.Provider, execReq.Model)
 		streamResult, errStream := executeProviderStream(attemptCtx, executor, auth, execReq, execOpts)
 		streamResult, errStream = validateStreamResult(streamResult, errStream)
+		captureAttempt.End(errStream)
 		errStream = recordExecutionAttemptError(attemptCtx, auth, provider, errStream)
 		if errStream != nil {
 			unregisterRelease()
@@ -530,6 +535,7 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 			continue
 		}
 		buffered, closed, bootstrapErr := readStreamBootstrap(ctx, streamResult.Chunks)
+		requestcapture.StreamFailed(attemptCtx, bootstrapErr)
 		bootstrapErr = recordExecutionAttemptError(attemptCtx, auth, provider, bootstrapErr, streamResult.Headers)
 		unregisterRelease()
 		releaseMu.Lock()
@@ -608,6 +614,7 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 			result.Error = emptyErr
 			result.availabilityNeutral = isResponsesCompactAvailabilityNeutralError(opts, emptyErr)
 			m.markExecutionResult(ctx, result, replayOpts)
+			requestcapture.StreamFailed(attemptCtx, emptyErr)
 			observedEmptyErr := recordExecutionAttemptError(attemptCtx, auth, provider, emptyErr, streamResult.Headers)
 			if idx < len(execModels)-1 && requestBodyReplayable(ctx, replayOpts) {
 				lastErr = observedEmptyErr

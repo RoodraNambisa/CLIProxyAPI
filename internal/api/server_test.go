@@ -670,19 +670,19 @@ func TestManagementRoutesCanBeEnabledWithoutRuntimeRegistration(t *testing.T) {
 }
 
 func TestUpdateClientsRollsBackEarlierSideEffectsAfterLaterFailure(t *testing.T) {
-	server := newTestServer(t)
-
-	var requestLogStates []bool
-	server.loggerToggle = func(enabled bool) {
-		requestLogStates = append(requestLogStates, enabled)
-	}
-
 	blockedPath := filepath.Join(t.TempDir(), "not-a-directory")
 	if errWrite := os.WriteFile(blockedPath, []byte("blocked"), 0o600); errWrite != nil {
 		t.Fatalf("write blocked path: %v", errWrite)
 	}
 	t.Setenv("WRITABLE_PATH", blockedPath)
 	t.Setenv("writable_path", "")
+
+	server := newTestServer(t)
+
+	var requestLogStates []bool
+	server.loggerToggle = func(enabled bool) {
+		requestLogStates = append(requestLogStates, enabled)
+	}
 
 	updatedCfg := *server.currentConfig()
 	updatedCfg.RequestLog = true
@@ -750,7 +750,7 @@ func TestDefaultRequestLoggerFactory_UsesResolvedLogDirectory(t *testing.T) {
 		ErrorLogsMaxFiles: 10,
 	}
 
-	logger := defaultRequestLoggerFactory(cfg, configPath)
+	logger := defaultRequestLoggerFactory(internallogging.ResolveLogDirectory(cfg))(cfg, configPath)
 	fileLogger, ok := logger.(*internallogging.FileRequestLogger)
 	if !ok {
 		t.Fatalf("expected *FileRequestLogger, got %T", logger)

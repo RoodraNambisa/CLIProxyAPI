@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	"github.com/tidwall/gjson"
 )
@@ -51,6 +52,7 @@ func (h *OpenAIAPIHandler) XAITTS(c *gin.Context) {
 
 func (h *OpenAIAPIHandler) handleXAISpeech(c *gin.Context) {
 	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxXAISpeechBody+1))
+	requestcapture.ObserveInput(c.Writer, raw)
 	if err != nil {
 		writeSpeechError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
 		return

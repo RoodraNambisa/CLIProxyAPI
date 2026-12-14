@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	. "github.com/router-for-me/CLIProxyAPI/v6/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	helps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	auth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -475,6 +476,7 @@ func (h *OpenAIImagesAPIHandler) executeParallelWebImage(batchCtx context.Contex
 	child.Set(helps.ChatGPTWebImageMemoryLeaseSetMetadataKey, leases)
 	defer leases.Release()
 	ctx, finish := h.GetContextWithCancel(h, child, batchCtx)
+	ctx = requestcapture.ImageCall(ctx, true)
 	var finishOnce sync.Once
 	finishChild := func() { finishOnce.Do(func() { finish() }) }
 	defer finishChild()

@@ -3,6 +3,7 @@ package logging
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -10,8 +11,8 @@ import (
 func TestEnforceLogDirSizeLimitDeletesOldest(t *testing.T) {
 	dir := t.TempDir()
 
-	writeLogFile(t, filepath.Join(dir, "old.log"), 60, time.Unix(1, 0))
-	writeLogFile(t, filepath.Join(dir, "mid.log"), 60, time.Unix(2, 0))
+	writeLogFile(t, filepath.Join(dir, "main.log.2"), 60, time.Unix(1, 0))
+	writeLogFile(t, filepath.Join(dir, "main.log.1"), 60, time.Unix(2, 0))
 	protected := filepath.Join(dir, "main.log")
 	writeLogFile(t, protected, 60, time.Unix(3, 0))
 
@@ -23,11 +24,11 @@ func TestEnforceLogDirSizeLimitDeletesOldest(t *testing.T) {
 		t.Fatalf("expected 1 deleted file, got %d", deleted)
 	}
 
-	if _, err := os.Stat(filepath.Join(dir, "old.log")); !os.IsNotExist(err) {
-		t.Fatalf("expected old.log to be removed, stat error: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "main.log.2")); !os.IsNotExist(err) {
+		t.Fatalf("expected main.log.2 to be removed, stat error: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "mid.log")); err != nil {
-		t.Fatalf("expected mid.log to remain, stat error: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "main.log.1")); err != nil {
+		t.Fatalf("expected main.log.1 to remain, stat error: %v", err)
 	}
 	if _, err := os.Stat(protected); err != nil {
 		t.Fatalf("expected protected main.log to remain, stat error: %v", err)
@@ -39,7 +40,7 @@ func TestEnforceLogDirSizeLimitSkipsProtected(t *testing.T) {
 
 	protected := filepath.Join(dir, "main.log")
 	writeLogFile(t, protected, 200, time.Unix(1, 0))
-	writeLogFile(t, filepath.Join(dir, "other.log"), 50, time.Unix(2, 0))
+	writeLogFile(t, filepath.Join(dir, "main.log.5"), 50, time.Unix(2, 0))
 
 	deleted, err := enforceLogDirSizeLimit(dir, 100, protected)
 	if err != nil {
@@ -52,16 +53,16 @@ func TestEnforceLogDirSizeLimitSkipsProtected(t *testing.T) {
 	if _, err := os.Stat(protected); err != nil {
 		t.Fatalf("expected protected main.log to remain, stat error: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "other.log")); !os.IsNotExist(err) {
-		t.Fatalf("expected other.log to be removed, stat error: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "main.log.5")); !os.IsNotExist(err) {
+		t.Fatalf("expected main.log.5 to be removed, stat error: %v", err)
 	}
 }
 
 func TestCleanupLogDirectoryAppliesRetentionBeforeSize(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, time.August, 17, 12, 0, 0, 0, time.UTC)
-	old := filepath.Join(dir, "old.log.gz")
-	recent := filepath.Join(dir, "recent.log")
+	old := filepath.Join(dir, "main.log.3.gz")
+	recent := filepath.Join(dir, "main.log.1")
 	protected := filepath.Join(dir, "main.log")
 	ignored := filepath.Join(dir, "usage-statistics.snapshot")
 	writeLogFile(t, old, 80, now.Add(-72*time.Hour))
@@ -109,8 +110,20 @@ func TestInspectLogDirectoryDoesNotExposePaths(t *testing.T) {
 
 func writeLogFile(t *testing.T, path string, size int, modTime time.Time) {
 	t.Helper()
+	writeLogContents(t, path, make([]byte, size), modTime)
+}
 
-	data := make([]byte, size)
+func writeRequestFixture(t *testing.T, path string, size int, modTime time.Time) {
+	t.Helper()
+	const header = "=== REQUEST INFO ===\nURL: /v1/responses\n"
+	if size < len(header) {
+		t.Fatalf("request fixture too small for header: %d", size)
+	}
+	writeLogContents(t, path, []byte(header+strings.Repeat("\n", size-len(header))), modTime)
+}
+
+func writeLogContents(t *testing.T, path string, data []byte, modTime time.Time) {
+	t.Helper()
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatalf("write file: %v", err)
 	}

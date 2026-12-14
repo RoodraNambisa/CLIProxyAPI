@@ -2,6 +2,7 @@ package logging
 
 import (
 	"context"
+	"net/http"
 	"sync"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementdiag"
@@ -92,6 +93,15 @@ func requestUpstreamDiagnostic(ctx context.Context) log.Fields {
 		return fields
 	}
 	return nil
+}
+
+// FinalRequestAuthIndex is populated by the selection hook. It intentionally
+// contains no file name, credential ID, account information or token.
+func FinalRequestAuthIndex(req *http.Request) string {
+	if req == nil {
+		return ""
+	}
+	return requestCredentialIdentity(req.Context()).Index
 }
 
 func requestCredentialIdentity(ctx context.Context) CredentialIdentity {

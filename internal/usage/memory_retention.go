@@ -184,6 +184,9 @@ func (s *RequestStatistics) maybeReleaseHistoryCapacityLocked() {
 	s.imageAttempts = slices.Clone(s.imageAttempts)
 	s.detailLocations = repackMap(s.detailLocations)
 	s.authDetailIDs = repackMap(s.authDetailIDs)
+	if len(s.requestDetailIDs) > 0 {
+		s.requestDetailIDs = repackMap(s.requestDetailIDs)
+	}
 	s.stringPool = repackMap(s.stringPool)
 	s.apis = repackMap(s.apis)
 	s.auths = repackMap(s.auths)

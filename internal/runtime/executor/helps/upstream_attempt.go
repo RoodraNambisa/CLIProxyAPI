@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -14,6 +15,11 @@ import (
 // transports, TLS profiles, proxy behavior, or timeout settings. An HTTP response
 // also supplies evidence for custom transports that do not implement httptrace.
 func DoUpstreamHTTPRequest(client *http.Client, req *http.Request) (response *http.Response, err error) {
+	return doUpstreamHTTPRequest(client, req, nil)
+}
+func doUpstreamHTTPRequest(client *http.Client, req *http.Request, logical []byte) (response *http.Response, err error) {
+	client = requestcapture.TrackHTTP(client, req, logical)
+	logical = nil
 	defer func() {
 		if req != nil && response != nil {
 			response.Body = executor.GuardImageResponseBody(req.Context(), response.Body)

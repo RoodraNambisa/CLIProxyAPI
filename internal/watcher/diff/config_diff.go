@@ -77,6 +77,15 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if !reflect.DeepEqual(oldCfg.ErrorResponseRewrites, newCfg.ErrorResponseRewrites) {
 		changes = append(changes, "error-response-rewrites: updated")
 	}
+	if oldCfg.RequestErrorLogEnabled() != newCfg.RequestErrorLogEnabled() {
+		changes = append(changes, fmt.Sprintf("request-error-log: %t -> %t", oldCfg.RequestErrorLogEnabled(), newCfg.RequestErrorLogEnabled()))
+	}
+	if oldCfg.RequestLogRetention != newCfg.RequestLogRetention {
+		changes = append(changes, "request-log-retention: cleanup limits updated")
+	}
+	if !reflect.DeepEqual(oldCfg.RemoteManagement.RequestCapture.Resolved(), newCfg.RemoteManagement.RequestCapture.Resolved()) {
+		changes = append(changes, "remote-management.request-capture: capture policy updated")
+	}
 	if oldCfg.RequestLog != newCfg.RequestLog {
 		changes = append(changes, fmt.Sprintf("request-log: %t -> %t", oldCfg.RequestLog, newCfg.RequestLog))
 	}

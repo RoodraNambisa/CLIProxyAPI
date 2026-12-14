@@ -38,7 +38,7 @@ type responsesWebsocketConversations struct {
 	upstreamScope string
 }
 
-func (states *responsesWebsocketConversations) selectRequest(c *gin.Context, payload []byte) (*responsesWebsocketConversation, []byte) {
+func (states *responsesWebsocketConversations) selectRequest(c *gin.Context, payload []byte, selectedModel ...*string) (*responsesWebsocketConversation, []byte) {
 	var headers http.Header
 	if c != nil && c.Request != nil {
 		headers = c.Request.Header
@@ -67,8 +67,9 @@ func (states *responsesWebsocketConversations) selectRequest(c *gin.Context, pay
 		states.states[key] = state
 		states.order = append(states.order, key)
 	}
-	if gjson.GetBytes(payload, "model").String() == "" {
-		model := gjson.GetBytes(state.lastRequest, "model").String()
+	model := gjson.GetBytes(payload, "model").String()
+	if model == "" {
+		model = gjson.GetBytes(state.lastRequest, "model").String()
 		if model == "" {
 			model = state.model
 		}
@@ -80,6 +81,9 @@ func (states *responsesWebsocketConversations) selectRequest(c *gin.Context, pay
 		if model != "" {
 			payload, _ = sjson.SetBytes(payload, "model", model)
 		}
+	}
+	if len(selectedModel) > 0 && selectedModel[0] != nil {
+		*selectedModel[0] = model
 	}
 	states.lastScope = scope
 	previous := gjson.GetBytes(payload, "previous_response_id").Str

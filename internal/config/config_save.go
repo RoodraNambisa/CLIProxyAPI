@@ -69,6 +69,9 @@ func saveConfigPreserveComments(configFile string, cfg, previous, draft *Config,
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
 	}
+	if errLogPolicy := cfg.ValidateLogPolicy(); errLogPolicy != nil {
+		return errLogPolicy
+	}
 	if errMemory := ValidateUsageMemoryLimits(cfg.UsageStatisticsMemoryMaxDetails, cfg.UsageStatisticsMemoryRetentionDays); errMemory != nil {
 		return errMemory
 	}
@@ -240,6 +243,8 @@ func mergeTypedConfig(root *yaml.Node, persistCfg *Config, sections map[string]b
 	if sections != nil {
 		filterConfigSections(generated.Content[0], sections)
 	} else if err = mergeTrustedProxies(root, generated.Content[0]); err != nil {
+		return err
+	} else if err = mergeLogPolicy(root, generated.Content[0]); err != nil {
 		return err
 	} else if err = mergeUsageMemoryLimits(root, generated.Content[0]); err != nil {
 		return err

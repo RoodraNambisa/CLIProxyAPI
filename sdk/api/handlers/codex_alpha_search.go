@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
@@ -53,6 +54,8 @@ func (h *CodexAlphaSearchAPIHandler) Search(c *gin.Context) {
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, helps.CodexAlphaSearchMaxRequestBytes))
+	requestcapture.ObserveInput(c.Writer, body)
+	ctx = requestcapture.Inherit(ctx, c.Request.Context())
 	if err != nil {
 		code := statusFromError(err)
 		if code == 0 {

@@ -18,6 +18,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
@@ -771,30 +772,32 @@ func (h *BaseAPIHandler) attachRequestBodyRelease(ctx context.Context, rawJSON [
 	if h.Cfg != nil {
 		cfg = config.NormalizeRequestBodyRelease(h.Cfg.RequestBodyRelease)
 	}
-	if !force && !cfg.Enable {
-		return ctx, nil
-	}
 	size := int64(len(rawJSON))
-	if !force && cfg.MinBodyBytes > 0 && size < cfg.MinBodyBytes {
+	websocket := coreexecutor.DownstreamWebsocket(ctx)
+	if !force && (!cfg.Enable || size < cfg.MinBodyBytes) {
+		// A smaller turn must not log through the previous turn's controller.
+		if websocket && requestBodyReleaseControllerFromContext(ctx) != nil {
+			bindGinRequestBodyRelease(ctx, nil)
+		}
 		return ctx, nil
 	}
 	logOnly := !force && cfg.LogOnly
-	placeholder := coreexecutor.RequestBodyReleaseTimerPlaceholder(size, cfg.AfterSeconds, logOnly)
-	ctrl := requestBodyReleaseControllerFromContext(ctx)
-	// A forced ChatGPT Web controller must not inherit the global release timer.
-	if force || ctrl == nil || ctrl.LogOnly() != logOnly {
+	// Gin spans the whole socket. Only HTTP can inherit the middleware's
+	// controller, and forced ChatGPT Web release owns its own commit point.
+	var ctrl *coreexecutor.RequestBodyReleaseController
+	if !force && !websocket {
+		ctrl = requestBodyReleaseControllerFromContext(ctx)
+	}
+	if ctrl == nil || ctrl.LogOnly() != logOnly {
+		placeholder := coreexecutor.RequestBodyReleaseTimerPlaceholder(size, cfg.AfterSeconds, logOnly)
 		ctrl = coreexecutor.NewRequestBodyReleaseControllerWithMode(size, placeholder, logOnly)
 	}
 	if meta != nil {
 		meta[coreexecutor.BodyReleaseControllerMetadataKey] = ctrl
 	}
-	if ginCtx, ok := ctx.Value("gin").(*gin.Context); ok && ginCtx != nil {
-		ginCtx.Set(coreexecutor.BodyReleaseControllerMetadataKey, ctrl)
-		if binder, okBinder := ginCtx.Writer.(interface {
-			BindRequestBodyReleaseController(*coreexecutor.RequestBodyReleaseController)
-		}); okBinder {
-			binder.BindRequestBodyReleaseController(ctrl)
-		}
+	bindGinRequestBodyRelease(ctx, ctrl)
+	if capture := requestcapture.From(ctx); capture != nil {
+		capture.BindRelease(ctrl)
 	}
 	ctx = coreexecutor.WithRequestBodyReleaseController(ctx, ctrl)
 	if request := coreexecutor.CodexNativeImageRequestFromContext(ctx); request != nil && !ctrl.LogOnly() {
@@ -815,6 +818,17 @@ func providersContainChatGPTWeb(providers []string) bool {
 		}
 	}
 	return false
+}
+
+func bindGinRequestBodyRelease(ctx context.Context, ctrl *coreexecutor.RequestBodyReleaseController) {
+	if ginCtx, ok := ctx.Value("gin").(*gin.Context); ok && ginCtx != nil {
+		ginCtx.Set(coreexecutor.BodyReleaseControllerMetadataKey, ctrl)
+		if binder, okBinder := ginCtx.Writer.(interface {
+			BindRequestBodyReleaseController(*coreexecutor.RequestBodyReleaseController)
+		}); okBinder {
+			binder.BindRequestBodyReleaseController(ctrl)
+		}
+	}
 }
 
 func requestBodyReleaseControllerFromContext(ctx context.Context) *coreexecutor.RequestBodyReleaseController {
@@ -986,6 +1000,7 @@ func (h *BaseAPIHandler) GetContextWithCancel(handler interfaces.APIHandler, c *
 	}
 	parentCtx = coreauth.InheritClientRequest(parentCtx, requestCtx)
 	parentCtx = logging.WithRequestCredentialFrom(parentCtx, requestCtx)
+	parentCtx = requestcapture.Inherit(parentCtx, requestCtx)
 	newCtx, cancel := context.WithCancel(parentCtx)
 	cancelCtx := newCtx
 	if requestCtx != nil && requestCtx != parentCtx {

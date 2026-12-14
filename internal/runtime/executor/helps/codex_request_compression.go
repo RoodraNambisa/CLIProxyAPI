@@ -122,7 +122,7 @@ func DoCodexHTTPRequest(client *http.Client, req *http.Request, body []byte, aut
 		return DoUpstreamHTTPRequest(client, req)
 	}
 	client = CodexCompressedHTTPClient(client, true)
-	resp, err := DoUpstreamHTTPRequest(client, req)
+	resp, err := doUpstreamHTTPRequest(client, req, body)
 	if err != nil || resp == nil || req.Context().Err() != nil || auth.RuntimeInstanceRetired() ||
 		(resp.Request != nil && (resp.Request.Response != nil || !codexCompressionTarget(resp.Request) || resp.Request.URL.String() != req.URL.String())) ||
 		!codexCompressionRejected(resp) {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -467,7 +468,9 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 			}
 			roundState.markAttempted(auth)
 			runtimeCtx = cliproxyexecutor.WithUpstreamAttemptSlot(runtimeCtx, opts.AuthRequestSlot)
+			runtimeCtx, captureAttempt := requestcapture.WithAttempt(runtimeCtx, auth.Index, auth.Provider, execReq.Model)
 			resp, errExec := executor.CountTokens(runtimeCtx, auth, execReq, opts)
+			captureAttempt.End(errExec)
 			opts.AuthRequestSlot.FinishReservation()()
 			retiredDuringExecution := releaseExecution()
 			if !retiredDuringExecution {
@@ -528,7 +531,9 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 						break
 					}
 					retryCtx = cliproxyexecutor.WithUpstreamAttemptSlot(retryCtx, opts.AuthRequestSlot)
+					retryCtx, captureAttempt := requestcapture.WithAttempt(retryCtx, auth.Index, auth.Provider, execReq.Model)
 					resp, errExec = executor.CountTokens(retryCtx, auth, execReq, opts)
+					captureAttempt.End(errExec)
 					opts.AuthRequestSlot.FinishReservation()()
 					retiredDuringRetry := releaseRetry()
 					if !retiredDuringRetry {

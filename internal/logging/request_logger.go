@@ -8,13 +8,16 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
+	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -28,7 +31,18 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 )
 
-var requestLogID atomic.Uint64
+// RequestLogEnabledKey holds the full file logging decision for this Gin request.
+// Standalone SDK callers without the middleware use their configuration instead.
+const RequestLogEnabledKey = "REQUEST_LOG_ENABLED"
+
+// UpstreamLogKey associates the upstream log and its release callbacks with Gin.
+const UpstreamLogKey = "API_UPSTREAM_ATTEMPTS"
+
+var (
+	requestLogID            atomic.Uint64
+	invalidLogFilenameChars = regexp.MustCompile(`[<>:"|?*\s\\]`)
+	logFilenameHyphens      = regexp.MustCompile(`-+`)
+)
 
 // RequestLogger defines the interface for logging HTTP requests and responses.
 // It provides methods for logging both regular and streaming HTTP request/response cycles.
@@ -138,17 +152,23 @@ type StreamingLogWriter interface {
 	Close() error
 }
 
-// FileRequestLogger implements RequestLogger using file-based storage.
-// It provides file-based logging functionality for HTTP requests and responses.
+// FileRequestLogger shares retention settings across frozen per-request views.
 type FileRequestLogger struct {
-	// enabled indicates whether request logging is currently enabled.
-	enabled bool
+	logsDir        string
+	finalAuthIndex string
+	flags          atomic.Uint32
+	retention      *errorLogRetention
+}
 
-	// logsDir is the directory where log files are stored.
-	logsDir string
+const (
+	logFullRequests  uint32 = 1 << iota
+	disableErrorLogs        // The legacy default is to retain errors.
+)
 
-	// errorLogsMaxFiles limits the number of error log files retained.
-	errorLogsMaxFiles int
+type errorLogRetention struct {
+	scheduled atomic.Bool
+	dirty     atomic.Bool
+	maxFiles  atomic.Int64
 }
 
 // NewFileRequestLogger creates a new file-based request logger.
@@ -170,33 +190,75 @@ func NewFileRequestLogger(enabled bool, logsDir string, configDir string, errorL
 			logsDir = filepath.Join(configDir, logsDir)
 		}
 	}
-	return &FileRequestLogger{
-		enabled:           enabled,
-		logsDir:           logsDir,
-		errorLogsMaxFiles: errorLogsMaxFiles,
+	l := &FileRequestLogger{logsDir: logsDir, retention: &errorLogRetention{}}
+	l.SetLoggingPolicy(enabled, true)
+	l.SetErrorLogsMaxFiles(errorLogsMaxFiles)
+	return l
+}
+
+// ForRequest freezes the full/error policy together. A nil result requires no
+// capture. Retention applies at publication time, even for long-lived streams.
+func (l *FileRequestLogger) ForRequest() *FileRequestLogger {
+	flags := l.flags.Load()
+	if flags == disableErrorLogs {
+		return nil
+	}
+	view := &FileRequestLogger{logsDir: l.logsDir, retention: l.retention}
+	view.flags.Store(flags)
+	return view
+}
+
+// WithFinalAuthIndex returns a private writer for one completed request.
+// This is the final selected credential, not the identity of every retry.
+func (l *FileRequestLogger) WithFinalAuthIndex(index string) *FileRequestLogger {
+	if index == "" {
+		return l
+	}
+	copy := &FileRequestLogger{logsDir: l.logsDir, retention: l.retention, finalAuthIndex: index}
+	copy.flags.Store(l.flags.Load())
+	return copy
+}
+
+// IsEnabled reports whether complete request logging is enabled.
+func (l *FileRequestLogger) IsEnabled() bool {
+	return l.flags.Load()&logFullRequests != 0
+}
+
+// SetLoggingPolicy publishes both switches at once when reloading configuration.
+func (l *FileRequestLogger) SetLoggingPolicy(full, errorsEnabled bool) {
+	var flags uint32
+	if full {
+		flags |= logFullRequests
+	}
+	if !errorsEnabled {
+		flags |= disableErrorLogs
+	}
+	l.flags.Store(flags)
+}
+
+// SetEnabled changes full logging for new requests.
+func (l *FileRequestLogger) SetEnabled(enabled bool) {
+	if enabled {
+		l.flags.Or(logFullRequests)
+	} else {
+		l.flags.And(^logFullRequests)
 	}
 }
 
-// IsEnabled returns whether request logging is currently enabled.
-//
-// Returns:
-//   - bool: True if logging is enabled, false otherwise
-func (l *FileRequestLogger) IsEnabled() bool {
-	return l.enabled
-}
-
-// SetEnabled updates the request logging enabled state.
-// This method allows dynamic enabling/disabling of request logging.
-//
-// Parameters:
-//   - enabled: Whether request logging should be enabled
-func (l *FileRequestLogger) SetEnabled(enabled bool) {
-	l.enabled = enabled
+// SetErrorLogging controls the dedicated error fallback when full logging is off.
+func (l *FileRequestLogger) SetErrorLogging(enabled bool) {
+	if enabled {
+		l.flags.And(^disableErrorLogs)
+	} else {
+		l.flags.Or(disableErrorLogs)
+	}
 }
 
 // SetErrorLogsMaxFiles updates the maximum number of error log files to retain.
 func (l *FileRequestLogger) SetErrorLogsMaxFiles(maxFiles int) {
-	l.errorLogsMaxFiles = maxFiles
+	if l.retention != nil {
+		l.retention.maxFiles.Store(int64(maxFiles))
+	}
 }
 
 // LogRequest logs a complete non-streaming request/response cycle to a file.
@@ -228,80 +290,35 @@ func (l *FileRequestLogger) LogRequestWithOptions(url, method string, requestHea
 }
 
 func (l *FileRequestLogger) logRequest(url, method string, requestHeaders map[string][]string, body []byte, statusCode int, responseHeaders map[string][]string, response, websocketTimeline, apiRequest, apiResponse, apiWebsocketTimeline []byte, apiResponseErrors []*interfaces.ErrorMessage, force bool, requestID string, requestTimestamp, apiResponseTimestamp time.Time) error {
-	if !l.enabled && !force {
+	flags := l.flags.Load()
+	errorOnly := flags&logFullRequests == 0
+	if errorOnly && (!force || flags&disableErrorLogs != 0) {
 		return nil
 	}
-
-	// Ensure logs directory exists
 	if errEnsure := l.ensureLogsDir(); errEnsure != nil {
 		return fmt.Errorf("failed to create logs directory: %w", errEnsure)
 	}
-
-	// Generate filename with request ID
 	filename := l.generateFilename(url, requestID)
-	if force && !l.enabled {
-		filename = l.generateErrorFilename(url, requestID)
-	}
-	filePath := filepath.Join(l.logsDir, filename)
-
-	requestBodyPath, errTemp := l.writeRequestBodyTempFile(body)
-	if errTemp != nil {
-		log.WithError(errTemp).Warn("failed to create request body temp file, falling back to direct write")
-	}
-	if requestBodyPath != "" {
-		defer func() {
-			if errRemove := os.Remove(requestBodyPath); errRemove != nil {
-				log.WithError(errRemove).Warn("failed to remove request body temp file")
-			}
-		}()
+	if errorOnly {
+		filename = "error-" + filename
 	}
 
 	responseToWrite, decompressErr := l.decompressResponse(responseHeaders, response)
 	if decompressErr != nil {
-		// If decompression fails, continue with original response and annotate the log output.
 		responseToWrite = response
 	}
-
-	logFile, errOpen := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
-	if errOpen != nil {
-		return fmt.Errorf("failed to create log file: %w", errOpen)
+	// The synchronous writer already owns a stable view of both bodies.
+	errWrite := publishRequestLog(filepath.Join(l.logsDir, filename), func(w io.Writer) error {
+		return l.writeNonStreamingLog(w, url, method, requestHeaders, body, "",
+			websocketTimeline, apiRequest, apiResponse, apiWebsocketTimeline, apiResponseErrors,
+			statusCode, responseHeaders, responseToWrite, decompressErr, requestTimestamp, apiResponseTimestamp)
+	})
+	if errWrite != nil {
+		return errWrite
 	}
-
-	writeErr := l.writeNonStreamingLog(
-		logFile,
-		url,
-		method,
-		requestHeaders,
-		body,
-		requestBodyPath,
-		websocketTimeline,
-		apiRequest,
-		apiResponse,
-		apiWebsocketTimeline,
-		apiResponseErrors,
-		statusCode,
-		responseHeaders,
-		responseToWrite,
-		decompressErr,
-		requestTimestamp,
-		apiResponseTimestamp,
-	)
-	if errClose := logFile.Close(); errClose != nil {
-		log.WithError(errClose).Warn("failed to close request log file")
-		if writeErr == nil {
-			return errClose
-		}
+	if errorOnly {
+		l.retention.schedule(l.logsDir)
 	}
-	if writeErr != nil {
-		return fmt.Errorf("failed to write log file: %w", writeErr)
-	}
-
-	if force && !l.enabled {
-		if errCleanup := l.cleanupOldErrorLogs(); errCleanup != nil {
-			log.WithError(errCleanup).Warn("failed to clean up old error logs")
-		}
-	}
-
 	return nil
 }
 
@@ -318,7 +335,7 @@ func (l *FileRequestLogger) logRequest(url, method string, requestHeaders map[st
 //   - StreamingLogWriter: A writer for streaming response chunks
 //   - error: An error if logging initialization fails, nil otherwise
 func (l *FileRequestLogger) LogStreamingRequest(url, method string, headers map[string][]string, body []byte, requestID string) (StreamingLogWriter, error) {
-	if !l.enabled {
+	if !l.IsEnabled() {
 		return &NoOpStreamingLogWriter{}, nil
 	}
 
@@ -331,12 +348,7 @@ func (l *FileRequestLogger) LogStreamingRequest(url, method string, headers map[
 	filename := l.generateFilename(url, requestID)
 	filePath := filepath.Join(l.logsDir, filename)
 
-	requestHeaders := make(map[string][]string, len(headers))
-	for key, values := range headers {
-		headerValues := make([]string, len(values))
-		copy(headerValues, values)
-		requestHeaders[key] = headerValues
-	}
+	requestHeaders := http.Header(headers).Clone()
 
 	requestBodyPath, errTemp := l.writeRequestBodyTempFile(body)
 	if errTemp != nil {
@@ -345,7 +357,9 @@ func (l *FileRequestLogger) LogStreamingRequest(url, method string, headers map[
 
 	responseBodyFile, errCreate := os.CreateTemp(l.logsDir, "response-body-*.tmp")
 	if errCreate != nil {
-		_ = os.Remove(requestBodyPath)
+		if requestBodyPath != "" {
+			_ = os.Remove(requestBodyPath)
+		}
 		return nil, fmt.Errorf("failed to create response body temp file: %w", errCreate)
 	}
 	responseBodyPath := responseBodyFile.Name()
@@ -360,13 +374,8 @@ func (l *FileRequestLogger) LogStreamingRequest(url, method string, headers map[
 		requestBodyPath:  requestBodyPath,
 		responseBodyPath: responseBodyPath,
 		responseBodyFile: responseBodyFile,
-		chunkChan:        make(chan []byte, 100), // Buffered channel for async writes
-		closeChan:        make(chan struct{}),
-		errorChan:        make(chan error, 1),
+		spool:            bufio.NewWriter(responseBodyFile),
 	}
-
-	// Start async writer goroutine
-	go writer.asyncWriter()
 
 	return writer, nil
 }
@@ -381,10 +390,7 @@ func (l *FileRequestLogger) generateErrorFilename(url string, requestID ...strin
 // Returns:
 //   - error: An error if directory creation fails, nil otherwise
 func (l *FileRequestLogger) ensureLogsDir() error {
-	if _, err := os.Stat(l.logsDir); os.IsNotExist(err) {
-		return os.MkdirAll(l.logsDir, 0755)
-	}
-	return nil
+	return os.MkdirAll(l.logsDir, 0755)
 }
 
 // generateFilename creates a sanitized filename from the URL path and current timestamp.
@@ -398,10 +404,7 @@ func (l *FileRequestLogger) ensureLogsDir() error {
 //   - string: A sanitized filename for the log file
 func (l *FileRequestLogger) generateFilename(url string, requestID ...string) string {
 	// Extract path from URL
-	path := url
-	if strings.Contains(url, "?") {
-		path = strings.Split(url, "?")[0]
-	}
+	path, _, _ := strings.Cut(url, "?")
 
 	// Remove leading slash
 	if strings.HasPrefix(path, "/") {
@@ -451,12 +454,10 @@ func (l *FileRequestLogger) sanitizeForFilename(path string) string {
 	sanitized = strings.ReplaceAll(sanitized, ":", "-")
 
 	// Replace other problematic characters with hyphens
-	reg := regexp.MustCompile(`[<>:"|?*\s]`)
-	sanitized = reg.ReplaceAllString(sanitized, "-")
+	sanitized = invalidLogFilenameChars.ReplaceAllString(sanitized, "-")
 
 	// Remove multiple consecutive hyphens
-	reg = regexp.MustCompile(`-+`)
-	sanitized = reg.ReplaceAllString(sanitized, "-")
+	sanitized = logFilenameHyphens.ReplaceAllString(sanitized, "-")
 
 	// Remove leading/trailing hyphens
 	sanitized = strings.Trim(sanitized, "-")
@@ -469,57 +470,36 @@ func (l *FileRequestLogger) sanitizeForFilename(path string) string {
 	return sanitized
 }
 
-// cleanupOldErrorLogs keeps only the newest errorLogsMaxFiles forced error log files.
-func (l *FileRequestLogger) cleanupOldErrorLogs() error {
-	if l.errorLogsMaxFiles <= 0 {
-		return nil
+// Coalesce bursts of failed requests. No directory enumeration, cleanup mutex
+// or blocking enqueue is allowed on the request path. Only one cleanup timer
+// per recorder can be active, including while a previous walk is in progress.
+func (p *errorLogRetention) schedule(dir string) {
+	if p == nil || p.maxFiles.Load() <= 0 {
+		return
 	}
-
-	entries, errRead := os.ReadDir(l.logsDir)
-	if errRead != nil {
-		return errRead
+	p.dirty.Store(true)
+	if !p.scheduled.CompareAndSwap(false, true) {
+		return
 	}
-
-	type logFile struct {
-		name    string
-		modTime time.Time
-	}
-
-	var files []logFile
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
+	time.AfterFunc(200*time.Millisecond, func() {
+		p.dirty.Store(false)
+		if limit := p.maxFiles.Load(); limit > 0 {
+			_, err := pruneLogs(context.Background(), dir, "", []LogPrunePolicy{{Kind: LogError, maxFiles: int(limit)}}, time.Now(), false, "")
+			if err != nil && !os.IsNotExist(err) {
+				log.WithError(err).Warn("failed to clean up old error logs")
+			}
 		}
-		name := entry.Name()
-		if !strings.HasPrefix(name, "error-") || !strings.HasSuffix(name, ".log") {
-			continue
+		p.scheduled.Store(false)
+		if p.dirty.Load() {
+			p.schedule(dir)
 		}
-		info, errInfo := entry.Info()
-		if errInfo != nil {
-			log.WithError(errInfo).Warn("failed to read error log info")
-			continue
-		}
-		files = append(files, logFile{name: name, modTime: info.ModTime()})
-	}
-
-	if len(files) <= l.errorLogsMaxFiles {
-		return nil
-	}
-
-	sort.Slice(files, func(i, j int) bool {
-		return files[i].modTime.After(files[j].modTime)
 	})
-
-	for _, file := range files[l.errorLogsMaxFiles:] {
-		if errRemove := os.Remove(filepath.Join(l.logsDir, file.name)); errRemove != nil {
-			log.WithError(errRemove).Warnf("failed to remove old error log: %s", file.name)
-		}
-	}
-
-	return nil
 }
 
 func (l *FileRequestLogger) writeRequestBodyTempFile(body []byte) (string, error) {
+	if len(body) == 0 {
+		return "", nil
+	}
 	tmpFile, errCreate := os.CreateTemp(l.logsDir, "request-body-*.tmp")
 	if errCreate != nil {
 		return "", errCreate
@@ -562,7 +542,7 @@ func (l *FileRequestLogger) writeNonStreamingLog(
 	isWebsocketTranscript := hasSectionPayload(websocketTimeline)
 	downstreamTransport := inferDownstreamTransport(requestHeaders, websocketTimeline)
 	upstreamTransport := inferUpstreamTransport(apiRequest, apiResponse, apiWebsocketTimeline, apiResponseErrors)
-	if errWrite := writeRequestInfoWithBody(w, url, method, requestHeaders, requestBody, requestBodyPath, requestTimestamp, downstreamTransport, upstreamTransport, !isWebsocketTranscript); errWrite != nil {
+	if errWrite := writeRequestInfoWithBody(w, url, method, requestHeaders, requestBody, requestBodyPath, requestTimestamp, downstreamTransport, upstreamTransport, !isWebsocketTranscript, l.finalAuthIndex); errWrite != nil {
 		return errWrite
 	}
 	if errWrite := writeAPISection(w, "=== WEBSOCKET TIMELINE ===\n", "=== WEBSOCKET TIMELINE", websocketTimeline, time.Time{}); errWrite != nil {
@@ -599,6 +579,7 @@ func writeRequestInfoWithBody(
 	downstreamTransport string,
 	upstreamTransport string,
 	includeBody bool,
+	authIndex string,
 ) error {
 	if _, errWrite := io.WriteString(w, "=== REQUEST INFO ===\n"); errWrite != nil {
 		return errWrite
@@ -611,6 +592,11 @@ func writeRequestInfoWithBody(
 	}
 	if _, errWrite := io.WriteString(w, fmt.Sprintf("Method: %s\n", method)); errWrite != nil {
 		return errWrite
+	}
+	if len(authIndex) == 16 && strings.Trim(authIndex, "abcdef0123456789ABCDEF") == "" {
+		if _, err := io.WriteString(w, "Auth Index: "+authIndex+"\n"); err != nil {
+			return err
+		}
 	}
 	if strings.TrimSpace(downstreamTransport) != "" {
 		if _, errWrite := io.WriteString(w, fmt.Sprintf("Downstream Transport: %s\n", downstreamTransport)); errWrite != nil {
@@ -1192,14 +1178,16 @@ type FileStreamingLogWriter struct {
 	// responseBodyFile is the temp file where chunks are appended by the async writer.
 	responseBodyFile *os.File
 
-	// chunkChan is a channel for receiving response chunks to spool.
-	chunkChan chan []byte
-
-	// closeChan is a channel for signaling when the writer is closed.
-	closeChan chan struct{}
-
-	// errorChan is a channel for reporting errors during writing.
-	errorChan chan error
+	// Middleware already owns a queue. Standalone SDK users get an async
+	// writer only when they first call WriteChunkAsync.
+	mu                          sync.Mutex
+	spool                       *bufio.Writer
+	chunkChan                   chan []byte
+	closeChan                   chan struct{}
+	closed                      bool
+	droppedChunks, droppedBytes int64
+	closeOnce                   sync.Once
+	closeErr                    error
 
 	// responseStatus stores the HTTP status code.
 	responseStatus int
@@ -1223,201 +1211,171 @@ type FileStreamingLogWriter struct {
 	apiResponseTimestamp time.Time
 }
 
-// WriteChunkAsync writes a response chunk asynchronously (non-blocking).
-//
-// Parameters:
-//   - chunk: The response chunk to write
+// WriteChunk is used by the middleware worker. It avoids a second queue and
+// copying an already private chunk. Do not mix it with SDK async writes.
+func (w *FileStreamingLogWriter) WriteChunk(chunk []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.spool == nil || w.chunkChan != nil {
+		return io.ErrClosedPipe
+	}
+	_, err := w.spool.Write(chunk)
+	return err
+}
+
+// WriteChunkAsync retains the non-blocking SDK contract.
 func (w *FileStreamingLogWriter) WriteChunkAsync(chunk []byte) {
-	if w.chunkChan == nil {
+	if len(chunk) == 0 {
 		return
 	}
-
-	// Make a copy of the chunk to avoid data races
-	chunkCopy := make([]byte, len(chunk))
-	copy(chunkCopy, chunk)
-
-	// Non-blocking send
-	select {
-	case w.chunkChan <- chunkCopy:
-	default:
-		// Channel is full, skip this chunk to avoid blocking
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.spool == nil {
+		return
 	}
+	if w.chunkChan == nil {
+		w.chunkChan = make(chan []byte, 100)
+		w.closeChan = make(chan struct{})
+		go func() {
+			defer close(w.closeChan)
+			for data := range w.chunkChan {
+				// bufio retains the first error for Flush in Close.
+				_, _ = w.spool.Write(data)
+			}
+		}()
+	}
+	if len(w.chunkChan) == cap(w.chunkChan) {
+		w.droppedChunks++
+		w.droppedBytes += int64(len(chunk))
+		return
+	}
+	w.chunkChan <- bytes.Clone(chunk)
 }
 
-// WriteStatus buffers the response status and headers for later writing.
-//
-// Parameters:
-//   - status: The response status code
-//   - headers: The response headers
-//
-// Returns:
-//   - error: Always returns nil (buffering cannot fail)
+// WriteStatus buffers the status and a private copy of the response headers.
 func (w *FileStreamingLogWriter) WriteStatus(status int, headers map[string][]string) error {
-	if status == 0 {
-		return nil
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return io.ErrClosedPipe
 	}
-
-	w.responseStatus = status
-	if headers != nil {
-		w.responseHeaders = make(map[string][]string, len(headers))
-		for key, values := range headers {
-			headerValues := make([]string, len(values))
-			copy(headerValues, values)
-			w.responseHeaders[key] = headerValues
-		}
+	if status != 0 {
+		w.responseStatus = status
+		w.responseHeaders = http.Header(headers).Clone()
+		w.statusWritten = true
 	}
-	w.statusWritten = true
 	return nil
 }
 
-// WriteAPIRequest buffers the upstream API request details for later writing.
-//
-// Parameters:
-//   - apiRequest: The API request data (typically includes URL, headers, body sent upstream)
-//
-// Returns:
-//   - error: Always returns nil (buffering cannot fail)
-func (w *FileStreamingLogWriter) WriteAPIRequest(apiRequest []byte) error {
-	if len(apiRequest) == 0 {
-		return nil
+func (w *FileStreamingLogWriter) storeSection(dst *[]byte, src []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return io.ErrClosedPipe
 	}
-	w.apiRequest = bytes.Clone(apiRequest)
+	if len(src) > 0 {
+		*dst = bytes.Clone(src)
+	}
 	return nil
 }
 
-// WriteAPIResponse buffers the upstream API response details for later writing.
-//
-// Parameters:
-//   - apiResponse: The API response data
-//
-// Returns:
-//   - error: Always returns nil (buffering cannot fail)
-func (w *FileStreamingLogWriter) WriteAPIResponse(apiResponse []byte) error {
-	if len(apiResponse) == 0 {
-		return nil
-	}
-	w.apiResponse = bytes.Clone(apiResponse)
-	return nil
+// WriteAPIRequest stores a snapshot for callers that reuse their buffers.
+func (w *FileStreamingLogWriter) WriteAPIRequest(data []byte) error {
+	return w.storeSection(&w.apiRequest, data)
 }
 
-// WriteAPIWebsocketTimeline buffers the upstream websocket timeline for later writing.
-//
-// Parameters:
-//   - apiWebsocketTimeline: The upstream websocket event timeline
-//
-// Returns:
-//   - error: Always returns nil (buffering cannot fail)
-func (w *FileStreamingLogWriter) WriteAPIWebsocketTimeline(apiWebsocketTimeline []byte) error {
-	if len(apiWebsocketTimeline) == 0 {
-		return nil
-	}
-	w.apiWebsocketTimeline = bytes.Clone(apiWebsocketTimeline)
-	return nil
+// WriteAPIResponse stores a snapshot for callers that reuse their buffers.
+func (w *FileStreamingLogWriter) WriteAPIResponse(data []byte) error {
+	return w.storeSection(&w.apiResponse, data)
+}
+
+// WriteAPIWebsocketTimeline stores a snapshot for callers that reuse their buffers.
+func (w *FileStreamingLogWriter) WriteAPIWebsocketTimeline(data []byte) error {
+	return w.storeSection(&w.apiWebsocketTimeline, data)
 }
 
 func (w *FileStreamingLogWriter) SetFirstChunkTimestamp(timestamp time.Time) {
-	if !timestamp.IsZero() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.closed && !timestamp.IsZero() {
 		w.apiResponseTimestamp = timestamp
 	}
 }
 
-// Close finalizes the log file and cleans up resources.
-// It writes all buffered data to the file in the correct order:
-// API WEBSOCKET TIMELINE -> API REQUEST -> API RESPONSE -> RESPONSE (status, headers, body chunks)
-//
-// Returns:
-//   - error: An error if closing fails, nil otherwise
+// FileStreamSections are borrowed only during final assembly. Resolve body
+// overrides, error projections and release placeholders just before closing.
+type FileStreamSections struct {
+	FinalAuthIndex       string
+	RequestBody          []byte
+	ResponseOverride     []byte
+	APIRequest           []byte
+	APIResponse          []byte
+	APIWebsocketTimeline []byte
+	APIResponseErrors    []*interfaces.ErrorMessage
+}
+
+// Close drains all accepted chunks and publishes a complete file exactly once.
 func (w *FileStreamingLogWriter) Close() error {
+	w.closeOnce.Do(func() { w.closeErr = w.close(nil) })
+	return w.closeErr
+}
+
+// CloseWithSections writes immutable middleware snapshots without cloning them.
+func (w *FileStreamingLogWriter) CloseWithSections(sections FileStreamSections) error {
+	w.closeOnce.Do(func() { w.closeErr = w.close(&sections) })
+	return w.closeErr
+}
+
+func (w *FileStreamingLogWriter) close(sections *FileStreamSections) error {
+	w.mu.Lock()
+	w.closed = true
+	if sections == nil {
+		sections = &FileStreamSections{
+			APIRequest: w.apiRequest, APIResponse: w.apiResponse, APIWebsocketTimeline: w.apiWebsocketTimeline,
+		}
+	}
 	if w.chunkChan != nil {
 		close(w.chunkChan)
 	}
-
-	// Wait for async writer to finish spooling chunks
+	w.mu.Unlock()
+	defer w.cleanupTempFiles()
 	if w.closeChan != nil {
 		<-w.closeChan
-		w.chunkChan = nil
 	}
-
-	select {
-	case errWrite := <-w.errorChan:
-		w.cleanupTempFiles()
-		return errWrite
-	default:
-	}
-
-	if w.logFilePath == "" {
-		w.cleanupTempFiles()
+	if w.responseBodyFile == nil {
 		return nil
 	}
-
-	logFile, errOpen := os.OpenFile(w.logFilePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
-	if errOpen != nil {
-		w.cleanupTempFiles()
-		return fmt.Errorf("failed to create log file: %w", errOpen)
+	if w.droppedChunks > 0 {
+		_, _ = fmt.Fprintf(w.spool, "\n[REQUEST LOG GAP: dropped %d chunks (%d bytes) from the file queue]\n", w.droppedChunks, w.droppedBytes)
 	}
-
-	writeErr := w.writeFinalLog(logFile)
-	if errClose := logFile.Close(); errClose != nil {
-		log.WithError(errClose).Warn("failed to close request log file")
-		if writeErr == nil {
-			writeErr = errClose
-		}
+	if err := errors.Join(w.spool.Flush(), w.responseBodyFile.Close()); err != nil {
+		return fmt.Errorf("finish response spool: %w", err)
 	}
-
-	w.cleanupTempFiles()
-	return writeErr
+	return publishRequestLog(w.logFilePath, func(out io.Writer) error {
+		return w.writeFinalLog(out, sections)
+	})
 }
 
-// asyncWriter runs in a goroutine to buffer chunks from the channel.
-// It continuously reads chunks from the channel and appends them to a temp file for later assembly.
-func (w *FileStreamingLogWriter) asyncWriter() {
-	defer close(w.closeChan)
-
-	for chunk := range w.chunkChan {
-		if w.responseBodyFile == nil {
-			continue
-		}
-		if _, errWrite := w.responseBodyFile.Write(chunk); errWrite != nil {
-			select {
-			case w.errorChan <- errWrite:
-			default:
-			}
-			if errClose := w.responseBodyFile.Close(); errClose != nil {
-				select {
-				case w.errorChan <- errClose:
-				default:
-				}
-			}
-			w.responseBodyFile = nil
-		}
-	}
-
-	if w.responseBodyFile == nil {
-		return
-	}
-	if errClose := w.responseBodyFile.Close(); errClose != nil {
-		select {
-		case w.errorChan <- errClose:
-		default:
-		}
-	}
-	w.responseBodyFile = nil
-}
-
-func (w *FileStreamingLogWriter) writeFinalLog(logFile *os.File) error {
-	if errWrite := writeRequestInfoWithBody(logFile, w.url, w.method, w.requestHeaders, nil, w.requestBodyPath, w.timestamp, "http", inferUpstreamTransport(w.apiRequest, w.apiResponse, w.apiWebsocketTimeline, nil), true); errWrite != nil {
+func (w *FileStreamingLogWriter) writeFinalLog(logFile io.Writer, sections *FileStreamSections) error {
+	if errWrite := writeRequestInfoWithBody(logFile, w.url, w.method, w.requestHeaders, sections.RequestBody, w.requestBodyPath, w.timestamp, "http", inferUpstreamTransport(sections.APIRequest, sections.APIResponse, sections.APIWebsocketTimeline, nil), true, sections.FinalAuthIndex); errWrite != nil {
 		return errWrite
 	}
-	if errWrite := writeAPISection(logFile, "=== API WEBSOCKET TIMELINE ===\n", "=== API WEBSOCKET TIMELINE", w.apiWebsocketTimeline, time.Time{}); errWrite != nil {
+	if errWrite := writeAPISection(logFile, "=== API WEBSOCKET TIMELINE ===\n", "=== API WEBSOCKET TIMELINE", sections.APIWebsocketTimeline, time.Time{}); errWrite != nil {
 		return errWrite
 	}
-	if errWrite := writeAPISection(logFile, "=== API REQUEST ===\n", "=== API REQUEST", w.apiRequest, time.Time{}); errWrite != nil {
+	if errWrite := writeAPISection(logFile, "=== API REQUEST ===\n", "=== API REQUEST", sections.APIRequest, time.Time{}); errWrite != nil {
 		return errWrite
 	}
-	if errWrite := writeAPISection(logFile, "=== API RESPONSE ===\n", "=== API RESPONSE", w.apiResponse, w.apiResponseTimestamp); errWrite != nil {
+	if errWrite := writeAPIErrorResponses(logFile, sections.APIResponseErrors); errWrite != nil {
+		return errWrite
+	}
+	if errWrite := writeAPISection(logFile, "=== API RESPONSE ===\n", "=== API RESPONSE", sections.APIResponse, w.apiResponseTimestamp); errWrite != nil {
 		return errWrite
 	}
 
+	if len(sections.ResponseOverride) != 0 {
+		return writeResponseSection(logFile, w.responseStatus, w.statusWritten, w.responseHeaders, bytes.NewReader(sections.ResponseOverride), nil, false)
+	}
 	responseBodyFile, errOpen := os.Open(w.responseBodyPath)
 	if errOpen != nil {
 		return errOpen
@@ -1432,6 +1390,7 @@ func (w *FileStreamingLogWriter) writeFinalLog(logFile *os.File) error {
 }
 
 func (w *FileStreamingLogWriter) cleanupTempFiles() {
+	w.apiRequest, w.apiResponse, w.apiWebsocketTimeline = nil, nil, nil
 	if w.requestBodyPath != "" {
 		if errRemove := os.Remove(w.requestBodyPath); errRemove != nil {
 			log.WithError(errRemove).Warn("failed to remove request body temp file")

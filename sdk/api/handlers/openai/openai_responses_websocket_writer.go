@@ -25,6 +25,7 @@ type responsesWebsocketWriter struct {
 	terminalMu      sync.Mutex
 	closing         atomic.Bool
 	terminalWritten bool
+	capture         responsesWebsocketCapture
 }
 
 func newResponsesWebsocketWriter(conn responsesWebsocketOutput) *responsesWebsocketWriter {
@@ -41,6 +42,9 @@ func (w *responsesWebsocketWriter) WriteMessage(kind int, payload []byte) error 
 func (w *responsesWebsocketWriter) beginTurn() {
 	w.writeMu.Lock()
 	w.terminalWritten = false
+	if !w.closing.Load() {
+		w.capture.terminal = ""
+	}
 	w.writeMu.Unlock()
 }
 
@@ -55,6 +59,7 @@ func (w *responsesWebsocketWriter) writeMessage(kind int, payload []byte, termin
 		return websocket.ErrCloseSent
 	}
 	errWrite := w.conn.WriteMessage(kind, payload)
+	w.capture.written(payload, errWrite)
 	if errWrite == nil && terminal {
 		w.terminalWritten = true
 	}
@@ -138,6 +143,10 @@ func (w *responsesWebsocketWriter) closeWithPayload(payload []byte) error {
 	var errWrite error
 	if !w.terminalWritten {
 		errWrite = w.conn.WriteMessage(websocket.TextMessage, payload)
+		w.capture.written(payload, errWrite)
+		if errWrite == nil && w.capture.record != nil {
+			w.capture.terminal = "failed"
+		}
 	}
 	errClose := w.conn.Close()
 	if errWrite != nil {

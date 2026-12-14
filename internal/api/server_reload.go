@@ -28,13 +28,20 @@ func (s *Server) applyAccessConfig(oldCfg, newCfg *config.Config) error {
 	return nil
 }
 
-// UpdateClients updates the server's client list and configuration.
-// This method is called when the configuration or authentication tokens change.
-//
-// Parameters:
-//   - clients: The new slice of AI service clients
-//   - cfg: The new application configuration
+// UpdateClients publishes a complete update for standalone callers.
 func (s *Server) UpdateClients(cfg *config.Config) error {
+	return s.updateClientsWithLogCommit(cfg, nil)
+}
+
+// StageClients leaves log publication to the service transaction. Discard the
+// returned function on failure or rollback, including a failed credential sync.
+func (s *Server) StageClients(cfg *config.Config) (func(), error) {
+	var commit func()
+	err := s.updateClientsWithLogCommit(cfg, &commit)
+	return commit, err
+}
+
+func (s *Server) updateClientsWithLogCommit(cfg *config.Config, pending *func()) error {
 	if s == nil {
 		return errors.New("runtime configuration is unavailable")
 	}
@@ -43,16 +50,19 @@ func (s *Server) UpdateClients(cfg *config.Config) error {
 	}
 	s.configUpdateMu.Lock()
 	defer s.configUpdateMu.Unlock()
-	return s.updateClients(cfg, true)
+	return s.updateClients(cfg, true, pending)
 }
 
-func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool) error {
+func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool, pending *func()) error {
 	if s == nil || cfg == nil {
 		return errors.New("runtime configuration is unavailable")
 	}
 	runtimeCfg, errClone := config.Clone(cfg)
 	if errClone != nil {
 		return errClone
+	}
+	if errPolicy := runtimeCfg.ValidateLogPolicy(); errPolicy != nil {
+		return errPolicy
 	}
 	if errSolverPath := runtimeCfg.ValidateSentinelSolver(); errSolverPath != nil {
 		return errSolverPath
@@ -106,6 +116,7 @@ func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool) error {
 	// preserve it; keep the same guarantee for direct embedded callers.
 	if oldCfg != nil {
 		runtimeCfg.RemoteManagement.AccessPath = oldCfg.RemoteManagement.AccessPath
+		runtimeCfg.CommercialMode = oldCfg.CommercialMode
 	}
 	// Record the attempted state before applying side effects. If a later step
 	// fails, the rollback pass must compare the previous configuration against
@@ -119,47 +130,43 @@ func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool) error {
 		if !rollbackOnError || oldCfg == nil {
 			return errApply
 		}
-		if errRollback := s.updateClients(oldCfg, false); errRollback != nil {
+		if errRollback := s.updateClients(oldCfg, false, nil); errRollback != nil {
 			return errors.Join(errApply, fmt.Errorf("rollback API server runtime configuration: %w", errRollback))
 		}
 		return errApply
 	}
 
-	// Update request logger enabled state if it has changed
-	previousRequestLog := false
-	if oldCfg != nil {
-		previousRequestLog = oldCfg.RequestLog
-	}
-	if s.requestLogger != nil && (oldCfg == nil || previousRequestLog != runtimeCfg.RequestLog) {
-		if s.loggerToggle != nil {
-			s.loggerToggle(runtimeCfg.RequestLog)
-		} else if toggler, ok := s.requestLogger.(interface{ SetEnabled(bool) }); ok {
-			toggler.SetEnabled(runtimeCfg.RequestLog)
+	// Freeze both switches together when the recorder supports a policy snapshot.
+	if s.requestLogger != nil && (oldCfg == nil || oldCfg.RequestLog != runtimeCfg.RequestLog || oldCfg.RequestErrorLogEnabled() != runtimeCfg.RequestErrorLogEnabled()) {
+		if setter, ok := s.requestLogger.(interface{ SetLoggingPolicy(bool, bool) }); ok {
+			setter.SetLoggingPolicy(runtimeCfg.RequestLog, runtimeCfg.RequestErrorLogEnabled())
+			if s.loggerToggle != nil && (oldCfg == nil || oldCfg.RequestLog != runtimeCfg.RequestLog) {
+				s.loggerToggle(runtimeCfg.RequestLog)
+			}
+		} else {
+			if oldCfg == nil || oldCfg.RequestLog != runtimeCfg.RequestLog {
+				if s.loggerToggle != nil {
+					s.loggerToggle(runtimeCfg.RequestLog)
+				} else if t, ok := s.requestLogger.(interface{ SetEnabled(bool) }); ok {
+					t.SetEnabled(runtimeCfg.RequestLog)
+				}
+			}
+			if setter, ok := s.requestLogger.(interface{ SetErrorLogging(bool) }); ok {
+				setter.SetErrorLogging(runtimeCfg.RequestErrorLogEnabled())
+			}
 		}
 	}
-
-	if oldCfg == nil || oldCfg.LoggingToFile != runtimeCfg.LoggingToFile ||
-		oldCfg.LogsMaxTotalSizeMB != runtimeCfg.LogsMaxTotalSizeMB ||
-		oldCfg.LogsRetentionDays != runtimeCfg.LogsRetentionDays {
-		if errLogOutput := logging.ConfigureLogOutput(runtimeCfg); errLogOutput != nil {
-			return rollback(errLogOutput)
+	var commitLogs func()
+	if rollbackOnError {
+		var errLogs error
+		commitLogs, errLogs = s.prepareLogUpdate(oldCfg, runtimeCfg)
+		if errLogs != nil {
+			return rollback(errLogs)
 		}
-	} else if oldCfg.RemoteManagement.LiveLogs.Enabled != runtimeCfg.RemoteManagement.LiveLogs.Enabled ||
-		oldCfg.RemoteManagement.Diagnostics.ResolvedDetailLevel() != runtimeCfg.RemoteManagement.Diagnostics.ResolvedDetailLevel() {
-		logging.ConfigureManagementDiagnostics(
-			runtimeCfg.RemoteManagement.LiveLogs.Enabled,
-			runtimeCfg.RemoteManagement.Diagnostics.ResolvedDetailLevel(),
-		)
 	}
 
 	if oldCfg == nil || oldCfg.UsageStatisticsEnabled != runtimeCfg.UsageStatisticsEnabled {
 		usage.SetStatisticsEnabled(runtimeCfg.UsageStatisticsEnabled)
-	}
-
-	if s.requestLogger != nil && (oldCfg == nil || oldCfg.ErrorLogsMaxFiles != runtimeCfg.ErrorLogsMaxFiles) {
-		if setter, ok := s.requestLogger.(interface{ SetErrorLogsMaxFiles(int) }); ok {
-			setter.SetErrorLogsMaxFiles(runtimeCfg.ErrorLogsMaxFiles)
-		}
 	}
 
 	if oldCfg == nil || oldCfg.DisableCooling != runtimeCfg.DisableCooling {
@@ -201,6 +208,14 @@ func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool) error {
 			return rollback(fmt.Errorf("update management runtime configuration: %w", errManagement))
 		}
 		s.mgmt.SetAuthManager(s.handlers.AuthManager)
+	}
+
+	if commitLogs != nil {
+		if pending == nil {
+			commitLogs()
+		} else {
+			*pending = commitLogs
+		}
 	}
 
 	// Publish management availability only after the handler has the matching
@@ -263,6 +278,35 @@ func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool) error {
 		openAICompatCount,
 	)
 	return nil
+}
+
+// A cleaner runs immediately, and a finishing request can enforce the new
+// error count. Neither limit can be undone by restoring a configuration.
+func (s *Server) prepareLogUpdate(old, next *config.Config) (func(), error) {
+	var output func()
+	if old == nil || old.RequestLogRetention != next.RequestLogRetention || old.LoggingToFile != next.LoggingToFile ||
+		old.LogsMaxTotalSizeMB != next.LogsMaxTotalSizeMB || old.LogsRetentionDays != next.LogsRetentionDays {
+		var err error
+		output, err = logging.PrepareLogOutput(next, s.logDir)
+		if err != nil {
+			return nil, err
+		}
+	} else if old.RemoteManagement.LiveLogs.Enabled != next.RemoteManagement.LiveLogs.Enabled ||
+		old.RemoteManagement.Diagnostics.ResolvedDetailLevel() != next.RemoteManagement.Diagnostics.ResolvedDetailLevel() {
+		output = func() {
+			logging.ConfigureManagementDiagnostics(next.RemoteManagement.LiveLogs.Enabled, next.RemoteManagement.Diagnostics.ResolvedDetailLevel())
+		}
+	}
+	setter, ok := s.requestLogger.(interface{ SetErrorLogsMaxFiles(int) })
+	if !ok || old != nil && old.ErrorLogsMaxFiles == next.ErrorLogsMaxFiles {
+		return output, nil
+	}
+	return func() {
+		if output != nil {
+			output()
+		}
+		setter.SetErrorLogsMaxFiles(next.ErrorLogsMaxFiles)
+	}, nil
 }
 
 // SetManagementConfig updates the management handler's persisted configuration

@@ -3,11 +3,14 @@ package logging
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementdiag"
 	log "github.com/sirupsen/logrus"
 )
@@ -146,5 +149,87 @@ func BenchmarkLogFormatterAccess(b *testing.B) {
 		if _, err := formatter.Format(entry); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func TestResolveLogDirectoryFollowsStartupSymlinks(t *testing.T) {
+	base := t.TempDir()
+	target, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WRITABLE_PATH", base)
+	link := filepath.Join(base, "logs")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	}
+	if got := ResolveLogDirectory(&config.Config{}); got != target {
+		t.Fatalf("log directory = %q, want real directory %q", got, target)
+	}
+
+	// The leaf does not exist yet when the first request creates the directory.
+	t.Setenv("WRITABLE_PATH", filepath.Join(link, "missing"))
+	want := filepath.Join(target, "missing", "logs")
+	if got := ResolveLogDirectory(&config.Config{}); got != want {
+		t.Fatalf("uncreated log directory = %q, want %q", got, want)
+	}
+	if _, err := os.Stat(filepath.Dir(want)); !os.IsNotExist(err) {
+		t.Fatalf("resolving the directory created it: %v", err)
+	}
+}
+
+func TestConfigureLogOutputPinsFallbackBeforeServerStartup(t *testing.T) {
+	work := t.TempDir()
+	t.Chdir(work)
+	t.Setenv("WRITABLE_PATH", "")
+	t.Setenv("writable_path", "")
+	cfg := &config.Config{AuthDir: t.TempDir()}
+	want, err := filepath.EvalSymlinks(cfg.AuthDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = filepath.Join(want, "logs")
+
+	previousDir, previousLimits := startupLogDir, requestLogLimits.Load()
+	previousOutput := log.StandardLogger().Out
+	t.Cleanup(func() {
+		writerMu.Lock()
+		defer writerMu.Unlock()
+		stopLogDirCleanerLocked()
+		startupLogDir = previousDir
+		requestLogLimits.Store(previousLimits)
+		log.SetOutput(previousOutput)
+		if logWriter != nil {
+			if errClose := logWriter.Close(); errClose != nil {
+				t.Error(errClose)
+			}
+			logWriter = nil
+		}
+	})
+	// The CLI configures global logging before constructing the API server.
+	if err := ConfigureLogOutput(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(work, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	next := *cfg
+	next.LoggingToFile = true
+	next.RequestLogRetention.Days = 1
+	dir := ResolveLogDirectory(&next)
+	if dir != want {
+		t.Fatalf("server resolved %q, want startup fallback %q", dir, want)
+	}
+	before := requestLogLimits.Load()
+	commit, err := PrepareLogOutput(&next, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if logWriter != nil || requestLogLimits.Load() != before {
+		t.Fatal("preparing output changed the active writer or retention policy")
+	}
+	commit()
+	if logWriter == nil || logWriter.Filename != filepath.Join(want, MainLogName) || requestLogLimits.Load().days != 1 {
+		t.Fatal("commit did not publish the writer and retention in the startup directory")
 	}
 }

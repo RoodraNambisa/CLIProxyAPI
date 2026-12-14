@@ -25,6 +25,7 @@ import (
 	"github.com/gin-gonic/gin"
 	. "github.com/router-for-me/CLIProxyAPI/v6/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
@@ -881,6 +882,9 @@ func (h *OpenAIImagesAPIHandler) handleNonStreamingImagesResponse(c *gin.Context
 			iterationImageConfig.MaxImageResponseBytes = remainingResponseBytes
 		}
 		cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
+		if count > 1 {
+			cliCtx = requestcapture.ImageCall(cliCtx, false)
+		}
 		cliCtx = handlers.WithChatGPTWebImageRequestCount(cliCtx, count)
 		cliCtx = handlers.WithImageGenerationMaxResults(cliCtx, remaining)
 		cliCtx = handlers.WithChatGPTWebIgnoreUnsupportedImageParams(cliCtx, ignoreUnsupportedImageParams)
@@ -935,6 +939,7 @@ func (h *OpenAIImagesAPIHandler) handleNonStreamingImagesResponse(c *gin.Context
 			}
 			remainingResponseBytes -= parsedBytes
 		}
+		requestcapture.From(cliCtx).IncludeResult()
 		combined.Data = append(combined.Data, parsed.Data...)
 		combined.Usage = mergeImageUsageForNAggregation(combined.Usage, parsed.Usage)
 		cliCancel(resp)
@@ -1097,6 +1102,9 @@ func (h *OpenAIImagesAPIHandler) handleMultiStreamingImagesResponse(c *gin.Conte
 			iterationImageConfig.MaxImageResponseBytes = remainingResponseBytes
 		}
 		cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
+		if count > 1 {
+			cliCtx = requestcapture.ImageCall(cliCtx, false)
+		}
 		cliCtx = handlers.WithChatGPTWebImageRequestCount(cliCtx, count)
 		cliCtx = handlers.WithImageGenerationStreamPassthrough(cliCtx, true)
 		cliCtx = handlers.WithImageGenerationMaxResults(cliCtx, 1)
@@ -1373,6 +1381,7 @@ func ensureImageMultipartForm(c *gin.Context) (*multipart.Form, error) {
 		return nil, errors.New("request is nil")
 	}
 	if c.Request.MultipartForm != nil {
+		requestcapture.ObserveInput(c.Writer, nil)
 		return c.Request.MultipartForm, nil
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxImageMultipartBytes)
@@ -1380,6 +1389,7 @@ func ensureImageMultipartForm(c *gin.Context) (*multipart.Form, error) {
 		releaseOpenAIMultipartRequest(c)
 		return nil, fmt.Errorf("invalid multipart request: %w", err)
 	}
+	requestcapture.ObserveInput(c.Writer, nil)
 	return c.Request.MultipartForm, nil
 }
 

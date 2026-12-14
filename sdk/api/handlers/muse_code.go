@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/client/musecode"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -50,6 +51,8 @@ func (h *MuseCodeHandler) Relay(c *gin.Context) {
 		return
 	}
 	body, errRead := musecode.ReadLimitedBody(c.Request.Body)
+	requestcapture.ObserveInput(c.Writer, body)
+	ctx = requestcapture.Inherit(ctx, c.Request.Context())
 	if errRead != nil {
 		status := http.StatusBadRequest
 		if errors.Is(errRead, musecode.ErrBodyTooLarge) {

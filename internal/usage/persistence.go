@@ -1003,7 +1003,7 @@ func persistenceRecordBatchAfter(stats *RequestStatistics, cursor statisticsPers
 			continue
 		}
 		modelValue := apiValue.Models[location.Model]
-		if modelValue == nil || location.Offset < 0 || location.Offset >= len(modelValue.Details) {
+		if modelValue == nil || location.Offset >= uint32(len(modelValue.Details)) {
 			continue
 		}
 		detail := modelValue.Details[location.Offset]

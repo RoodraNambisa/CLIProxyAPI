@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"hash/maphash"
 	"slices"
 	"strings"
 	"time"
@@ -50,21 +51,41 @@ func (s *RequestStatistics) releaseStringsLocked(api, model string, d *RequestDe
 	}
 }
 
-// Four back references permit swap-delete in constant time even when a
+// Back references permit swap-delete in constant time even when a
 // completion arrives late. These lists are never used for chronological order.
 const (
 	authSlot = iota
 	minuteSlot
 	hourSlot
 	daySlot
+	requestSlot
+	detailSlotCount
 )
+
+// Store only row IDs in at most 65,536 buckets, averaging about 15 candidates
+// per lookup at the default million-row limit. The full ID is checked on the
+// retained row, so hash collisions and repeated local IDs are both safe.
+var requestIDSeed = maphash.MakeSeed()
+
+func requestIDBucket(id string) uint16 {
+	return uint16(maphash.String(requestIDSeed, id))
+}
 
 func (s *RequestStatistics) indexLocationLocked(api, model string, offset int, id uint64) {
 	d := &s.apis[api].Models[model].Details[offset]
-	loc := usageDetailLocation{API: api, Model: model, Offset: offset}
+	loc := usageDetailLocation{API: api, Model: model, Offset: uint32(offset)}
 	if key := strings.TrimSpace(d.AuthIndex); key != "" {
 		loc.positions[authSlot] = uint32(len(s.authDetailIDs[key]))
 		s.authDetailIDs[key] = append(s.authDetailIDs[key], id)
+	}
+	if d.RequestID != "" {
+		if s.requestDetailIDs == nil {
+			s.requestDetailIDs = make(map[uint16][]uint64)
+		}
+		key := requestIDBucket(d.RequestID)
+		ids := s.requestDetailIDs[key]
+		loc.positions[requestSlot] = uint32(len(ids))
+		s.requestDetailIDs[key] = append(ids, id)
 	}
 	for i, b := range s.timeBucketsLocked(d.Timestamp) {
 		if b != nil && len(b.detailIDs) > 0 && b.detailIDs[len(b.detailIDs)-1] == id {

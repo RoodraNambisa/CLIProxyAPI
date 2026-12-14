@@ -1,6 +1,9 @@
 package management
 
 import (
+	"encoding/json"
+	"errors"
+	"io"
 	"math"
 	"net/http"
 	"path/filepath"
@@ -138,7 +141,7 @@ func (h *Handler) GetStorageHistory(c *gin.Context) {
 	if cfg.LoggingToFile && strings.TrimSpace(logDir) != "" {
 		protectedPath = filepath.Join(logDir, defaultLogFileName)
 	}
-	logStorage, errLogs := logging.InspectLogDirectory(logDir, protectedPath)
+	logStorage, errLogs := logging.InspectLogDirectoryContext(c.Request.Context(), logDir, protectedPath)
 	if errLogs != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to inspect log storage"})
 		return
@@ -203,25 +206,80 @@ func (h *Handler) PruneUsageHistory(c *gin.Context) {
 	c.JSON(http.StatusAccepted, task.response())
 }
 
-// PruneLogHistory applies an explicit time and size retention pass.
-func (h *Handler) PruneLogHistory(c *gin.Context) {
+// PreviewLogPrune and PruneLogHistory share validation and policy normalization.
+func (h *Handler) PreviewLogPrune(c *gin.Context) { h.handleLogPrune(c, true) }
+
+func (h *Handler) PruneLogHistory(c *gin.Context) { h.handleLogPrune(c, false) }
+
+func (h *Handler) handleLogPrune(c *gin.Context, preview bool) {
+	c.Header("Cache-Control", "no-store")
 	cfg := h.currentConfig()
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	request, message := bindHistoryCleanupRequest(c, cfg.LogsRetentionDays, int64(cfg.LogsMaxTotalSizeMB))
-	if message != "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": message})
+	var request struct {
+		Kind                json.RawMessage `json:"kind"`
+		OlderThanDays       *int            `json:"older_than_days"`
+		MaxStorageMegabytes *int64          `json:"max_storage_megabytes"`
+		All                 *bool           `json:"all"`
+		Version             *string         `json:"version"`
+	}
+	if c.Request.ContentLength != 0 {
+		dec := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&request); err != nil || dec.Decode(&struct{}{}) != io.EOF {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+			return
+		}
+	}
+	legacy := request.Kind == nil && !preview && request.All == nil && request.Version == nil
+	var kind string
+	var days int
+	var megabytes int64
+	if legacy {
+		days, megabytes = cfg.LogsRetentionDays, int64(cfg.LogsMaxTotalSizeMB)
+	} else if json.Unmarshal(request.Kind, &kind) != nil || kind != "all" && kind != logging.LogMain && kind != logging.LogRequest && kind != logging.LogError {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log kind"})
 		return
 	}
-	logDir := h.logDirectory()
-	protectedPath := ""
-	if cfg.LoggingToFile && strings.TrimSpace(logDir) != "" {
-		protectedPath = filepath.Join(logDir, defaultLogFileName)
+	if request.OlderThanDays != nil {
+		days = *request.OlderThanDays
 	}
-	result, errCleanup := logging.CleanupLogDirectory(logDir, *request.OlderThanDays, historyMegabytesToBytes(*request.MaxStorageMegabytes), protectedPath, time.Now().UTC())
-	if errCleanup != nil {
+	if request.MaxStorageMegabytes != nil {
+		megabytes = *request.MaxStorageMegabytes
+	}
+	all := request.All != nil && *request.All
+	if days < 0 || megabytes < 0 || !all && days == 0 && megabytes == 0 || !legacy && (days > 36500 || megabytes > math.MaxInt64/(1024*1024)) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid retention policy"})
+		return
+	}
+	dir := h.logDirectory()
+	protected := ""
+	if cfg.LoggingToFile && strings.TrimSpace(dir) != "" {
+		protected = filepath.Join(dir, defaultLogFileName)
+	}
+	var result any
+	var err error
+	if legacy {
+		result, err = logging.CleanupLogDirectory(dir, days, historyMegabytesToBytes(megabytes), protected, time.Now().UTC())
+	} else {
+		policy := logging.LogPrunePolicy{Kind: kind, OlderThanDays: days, MaxBytes: historyMegabytesToBytes(megabytes), All: all}
+		version := ""
+		if request.Version != nil {
+			version = *request.Version
+		}
+		result, err = logging.PruneLogFiles(c.Request.Context(), dir, protected, policy, preview, version)
+	}
+	if errors.Is(err, logging.ErrLogPruneScopeTooLarge) {
+		c.JSON(http.StatusUnprocessableEntity, gin.H{"error": "log_prune_scope_too_large"})
+		return
+	}
+	if errors.Is(err, logging.ErrLogPreviewChanged) {
+		c.JSON(http.StatusConflict, gin.H{"error": "log cleanup preview changed or missing"})
+		return
+	}
+	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to prune log history"})
 		return
 	}

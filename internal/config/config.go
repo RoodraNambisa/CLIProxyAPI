@@ -152,6 +152,9 @@ type Config struct {
 	// Set to 0 to disable age-based cleanup.
 	LogsRetentionDays int `yaml:"logs-retention-days" json:"logs-retention-days"`
 
+	RequestErrorLog     *bool               `yaml:"request-error-log,omitempty" json:"request-error-log"`
+	RequestLogRetention RequestLogRetention `yaml:"request-log-retention,omitempty" json:"request-log-retention"`
+
 	// ErrorLogsMaxFiles limits the number of error log files retained when request logging is disabled.
 	// When exceeded, the oldest error log files are deleted. Default is 10. Set to 0 to disable cleanup.
 	ErrorLogsMaxFiles int `yaml:"error-logs-max-files" json:"error-logs-max-files"`
