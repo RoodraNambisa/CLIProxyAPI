@@ -41,9 +41,13 @@ type Service struct {
 	// cfgMu protects concurrent access to the configuration.
 	cfgMu sync.RWMutex
 
-	// runtimeConfigApplyMu serializes complete runtime configuration updates
-	// from management writes and file watcher reloads.
+	// While a reload is tentative, usage workers keep the committed config.
+	// Like cfg, this pointer is protected by cfgMu.
+	usageCommittedConfig *config.Config
+
+	// runtimeConfigApplyMu serializes configuration commits with shutdown.
 	runtimeConfigApplyMu    sync.Mutex
+	runtimeConfigClosed     atomic.Bool
 	runtimeConfigDigest     [sha256.Size]byte
 	runtimeConfigHashed     bool
 	runtimeReconcilePending bool

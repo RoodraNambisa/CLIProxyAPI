@@ -90,6 +90,16 @@ func runtimeConfigHash(cfg *config.Config) ([sha256.Size]byte, error) {
 	return sha256.Sum256(payload), nil
 }
 
+var errServiceShuttingDown = errors.New("cliproxy: service is shutting down")
+
+// stopRuntimeConfig waits for an in-flight commit or rollback before teardown.
+// Never hold this lock while joining a watcher, dispatcher or request handler.
+func (s *Service) stopRuntimeConfig() {
+	s.runtimeConfigClosed.Store(true)
+	s.runtimeConfigApplyMu.Lock()
+	s.runtimeConfigApplyMu.Unlock()
+}
+
 // ApplyRuntimeConfig atomically serializes configuration changes from both
 // management writes and the file watcher. Startup-only fields remain persisted
 // but are held at their current runtime values until process restart.
@@ -97,6 +107,9 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 	result := config.RuntimeApplyResult{}
 	if s == nil || requested == nil {
 		return result, errors.New("runtime configuration is unavailable")
+	}
+	if s.runtimeConfigClosed.Load() {
+		return result, errServiceShuttingDown
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -126,8 +139,14 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 	if errModalities := requestedSnapshot.ValidateModelInputModalities(); errModalities != nil {
 		return result, errModalities
 	}
+	if errMemory := validateUsageMemoryConfig(requestedSnapshot); errMemory != nil {
+		return result, errMemory
+	}
 	s.runtimeConfigApplyMu.Lock()
 	defer s.runtimeConfigApplyMu.Unlock()
+	if s.runtimeConfigClosed.Load() {
+		return result, errServiceShuttingDown
+	}
 
 	previous, errPrevious := config.Clone(s.currentConfig())
 	if errPrevious != nil {
@@ -190,6 +209,10 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 			s.runtimeReconcilePending = true
 			return errors.Join(cause, fmt.Errorf("rollback runtime configuration: %w", errRestore))
 		}
+		// Release the old config after rollback installed its cloned snapshot.
+		s.cfgMu.Lock()
+		s.usageCommittedConfig = nil
+		s.cfgMu.Unlock()
 		return cause
 	}
 	if errApply := s.applyRuntimeConfigState(ctx, previous, runtimeCfg); errApply != nil {
@@ -208,6 +231,11 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 			return result, rollback(errManagement, reconcile)
 		}
 	}
+	// A failed publication cannot restore evicted details or undo a snapshot load.
+	s.cfgMu.Lock()
+	s.usageCommittedConfig = nil
+	s.cfgMu.Unlock()
+	s.applyUsageConfigChange(previous, runtimeCfg)
 	s.runtimeReconcilePending = false
 	registry.ReloadModelCatalogs(runtimeCfg.Models, runtimeCfg.ProxyURL)
 	s.runtimeConfigDigest = digest
@@ -220,8 +248,6 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 	if s == nil || nextCfg == nil {
 		return errors.New("runtime configuration is unavailable")
 	}
-	previousUsageEnabled := previousCfg != nil && previousCfg.UsageStatisticsEnabled
-	previousUsageSettings := usagePersistenceSettingsForConfig(previousCfg)
 
 	if s.coreManager != nil && previousCfg != nil && routingSelectorSettingsForConfig(previousCfg) == routingSelectorSettingsForConfig(nextCfg) {
 		// Preserve active bindings and their maintenance while publishing updated
@@ -274,6 +300,9 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 		}
 	}
 	s.cfgMu.Lock()
+	if s.usageCommittedConfig == nil {
+		s.usageCommittedConfig = s.cfg
+	}
 	s.cfg = nextCfg
 	s.cfgMu.Unlock()
 	if s.coreManager != nil {
@@ -304,7 +333,6 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 			s.refreshModelRegistrationForAuth(auth)
 		}
 	}
-	s.applyUsagePersistenceConfigChange(previousUsageEnabled, previousUsageSettings, nextCfg)
 	if s.coreManager != nil && !authModelExclusionsChanged &&
 		(previousCfg == nil || previousCfg.XAI.DefaultBaseURLMode != nextCfg.XAI.DefaultBaseURLMode ||
 			!reflect.DeepEqual(previousCfg.XAI.ModelCatalogSources, nextCfg.XAI.ModelCatalogSources) ||

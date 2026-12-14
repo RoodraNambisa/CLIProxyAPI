@@ -3,18 +3,28 @@ package cliproxy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexcookie"
+	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	internalusage "github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+	sdkusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 	log "github.com/sirupsen/logrus"
 )
+
+func validateUsageMemoryConfig(cfg *config.Config) error {
+	if cfg == nil {
+		return nil
+	}
+	return internalconfig.ValidateUsageMemoryLimits(cfg.UsageStatisticsMemoryMaxDetails, cfg.UsageStatisticsMemoryRetentionDays)
+}
 
 type usagePersistenceSettings struct {
 	enabled       bool
@@ -61,17 +71,29 @@ func (s *Service) currentConfig() *config.Config {
 	return s.cfg
 }
 
+func (s *Service) currentUsageConfig() *config.Config {
+	if s == nil {
+		return nil
+	}
+	s.cfgMu.RLock()
+	defer s.cfgMu.RUnlock()
+	if s.usageCommittedConfig != nil {
+		return s.usageCommittedConfig
+	}
+	return s.cfg
+}
+
 func (s *Service) usageStatisticsEnabled() bool {
-	cfg := s.currentConfig()
+	cfg := s.currentUsageConfig()
 	return cfg != nil && cfg.UsageStatisticsEnabled
 }
 
 func (s *Service) usagePersistenceSettings() usagePersistenceSettings {
-	return usagePersistenceSettingsForConfig(s.currentConfig())
+	return usagePersistenceSettingsForConfig(s.currentUsageConfig())
 }
 
 func (s *Service) usageStatisticsFilePath() string {
-	cfg := s.currentConfig()
+	cfg := s.currentUsageConfig()
 	if cfg == nil {
 		return ""
 	}
@@ -85,11 +107,23 @@ func (s *Service) usageStatisticsStore() *internalusage.RequestStatistics {
 	return internalusage.GetRequestStatistics()
 }
 
-func (s *Service) startUsageRestore() {
-	if s == nil || !s.usageStatisticsEnabled() || !s.usagePersistenceSettings().enabled {
+func (s *Service) startUsageWorkers() {
+	s.runtimeConfigApplyMu.Lock()
+	defer s.runtimeConfigApplyMu.Unlock()
+	if s.runtimeConfigClosed.Load() {
 		return
 	}
-	path := s.usageStatisticsFilePath()
+	s.startUsageRestore()
+	s.startUsagePersistenceLoop()
+}
+
+func (s *Service) startUsageRestore() {
+	cfg := s.currentUsageConfig()
+	settings := usagePersistenceSettingsForConfig(cfg)
+	if cfg == nil || !cfg.UsageStatisticsEnabled || !settings.enabled {
+		return
+	}
+	path := internalusage.StatisticsFilePath(cfg)
 	if strings.TrimSpace(path) == "" {
 		return
 	}
@@ -113,12 +147,15 @@ func (s *Service) startUsageRestore() {
 	s.usageRestoreMu.Unlock()
 
 	stats := s.usageStatisticsStore()
-	settings := s.usagePersistenceSettings()
-	expectedGeneration := stats.HistoryGeneration()
+	maxDetails, retentionDays := cfg.UsageMemoryLimits()
+	expectedGeneration, finishTracking := stats.BeginRestore()
 	finishStage := s.startupState.BeginStage("usage_snapshot_restore")
 	go func() {
 		defer close(done)
+		defer finishTracking()
 		loaded, preparation, result, errPrepare := internalusage.PrepareRequestStatisticsWithPolicy(ctx, path, internalusage.PersistencePolicy{
+			MemoryMaxDetails:    maxDetails,
+			MemoryRetentionDays: retentionDays,
 			DetailRetentionDays: settings.retentionDays,
 			MaxBytes:            settings.maxBytes,
 		})
@@ -151,7 +188,7 @@ func (s *Service) startUsageRestore() {
 					})
 					if errMigration != nil {
 						errorCode = "usage_snapshot_migration_failed"
-						log.WithError(errMigration).Warn("failed to migrate usage statistics snapshot to version 2")
+						log.WithError(errMigration).Warn("failed to migrate usage statistics snapshot")
 					} else if migrationResult.Saved && preparation.MigrationSource != "" && filepath.Clean(preparation.MigrationSource) != filepath.Clean(path) {
 						if errRemove := os.Remove(preparation.MigrationSource); errRemove != nil && !os.IsNotExist(errRemove) {
 							errorCode = "usage_snapshot_legacy_cleanup_failed"
@@ -184,16 +221,6 @@ func (s *Service) startUsageRestore() {
 		}
 		s.usageRestoreMu.Unlock()
 	}()
-}
-
-func (s *Service) usageRestoreInProgress() bool {
-	if s == nil {
-		return false
-	}
-	s.usageRestoreMu.Lock()
-	active := s.usageRestoreActive
-	s.usageRestoreMu.Unlock()
-	return active
 }
 
 func (s *Service) usageRestoreRuntimeSnapshot() internalusage.RestoreRuntimeSnapshot {
@@ -261,31 +288,61 @@ func (s *Service) stopUsageRestore() bool {
 	return needsSidecar
 }
 
-func (s *Service) persistUsageStatistics(reason string) {
-	if s == nil {
-		return
+func (s *Service) persistUsageStatistics(reason string) error {
+	cfg := s.currentUsageConfig()
+	settings := usagePersistenceSettingsForConfig(cfg)
+	shutdown := reason == "shutdown"
+	if !settings.enabled || (!shutdown && settings.interval <= 0) {
+		return nil
 	}
-	settings := s.usagePersistenceSettings()
-	if !settings.enabled || s.usageRestoreInProgress() {
-		return
+
+	s.usageRestoreMu.Lock()
+	active, applied, pending := s.usageRestoreActive, s.usageRestoreApplied, s.usageRestoreNeedsSidecar
+	s.usageRestoreMu.Unlock()
+	// Automatic checkpoints must never replace history that has not been
+	// incorporated into the live store, including after a failed restore.
+	if active || (!shutdown && (!applied || pending)) {
+		return nil
 	}
-	path := s.usageStatisticsFilePath()
+	path := internalusage.StatisticsFilePath(cfg)
 	if strings.TrimSpace(path) == "" {
-		return
+		return nil
 	}
-	if settings.interval <= 0 && reason != "shutdown" {
-		return
+	stats := s.usageStatisticsStore()
+	if shutdown && (!applied || pending) {
+		if !stats.HasPendingPersistence() {
+			return nil
+		}
+		if !pending {
+			// Startup can fail before the background restore is even launched.
+			storage, errInspect := internalusage.InspectStatisticsStorage(path)
+			if errInspect != nil {
+				return fmt.Errorf("inspect usage history before shutdown: %w", errInspect)
+			}
+			pending = storage.Main.Exists || storage.Pending.Exists || storage.Legacy.Exists
+		}
+		if pending {
+			if errSave := internalusage.PersistPendingRequestStatistics(path, stats); errSave != nil {
+				return fmt.Errorf("save pending usage history: %w", errSave)
+			}
+			return nil
+		}
 	}
-	result, err := internalusage.PersistRequestStatisticsWithPolicy(path, s.usageStatisticsStore(), internalusage.PersistencePolicy{
+	if shutdown || reason == "periodic" {
+		s.reconcileUsageStatistics(reason)
+	}
+	result, err := internalusage.PersistRequestStatisticsWithPolicy(path, stats, internalusage.PersistencePolicy{
 		DetailRetentionDays: settings.retentionDays,
 		MaxBytes:            settings.maxBytes,
 	})
 	if err != nil {
-		log.WithError(err).Warnf("failed to persist usage statistics during %s", reason)
-		return
+		if !shutdown {
+			log.WithError(err).Warnf("failed to persist usage statistics during %s", reason)
+		}
+		return fmt.Errorf("persist usage statistics during %s: %w", reason, err)
 	}
 	if !result.Saved {
-		return
+		return nil
 	}
 	if result.Pruned > 0 {
 		log.WithFields(log.Fields{
@@ -294,11 +351,12 @@ func (s *Service) persistUsageStatistics(reason string) {
 			"detail_count": result.DetailCount,
 		}).Info("usage statistics retention applied")
 	}
-	if reason == "shutdown" {
+	if shutdown {
 		log.Infof("usage statistics persisted to %s during shutdown", path)
-		return
+	} else {
+		log.Debugf("usage statistics persisted to %s (%s)", path, reason)
 	}
-	log.Debugf("usage statistics persisted to %s (%s)", path, reason)
+	return nil
 }
 
 func (s *Service) nextUsagePersistenceWait() time.Duration {
@@ -351,7 +409,6 @@ func (s *Service) startUsagePersistenceLoop() {
 
 			settings := s.usagePersistenceSettings()
 			if s.usageStatisticsEnabled() && settings.enabled && settings.interval > 0 {
-				s.reconcileUsageStatistics("periodic")
 				s.persistUsageStatistics("periodic")
 			}
 		}
@@ -385,10 +442,18 @@ func (s *Service) restartUsagePersistenceLoop() {
 	s.startUsagePersistenceLoop()
 }
 
-func (s *Service) applyUsagePersistenceConfigChange(previousCollection bool, previousSettings usagePersistenceSettings, newCfg *config.Config) {
+func (s *Service) applyUsageConfigChange(previousCfg, newCfg *config.Config) {
 	if s == nil || newCfg == nil {
 		return
 	}
+	previousMax, previousDays := previousCfg.UsageMemoryLimits()
+	maxDetails, retentionDays := newCfg.UsageMemoryLimits()
+	if previousCfg == nil || previousMax != maxDetails || previousDays != retentionDays {
+		s.usageStatisticsStore().SetMemoryRetention(maxDetails, retentionDays)
+	}
+
+	previousCollection := previousCfg != nil && previousCfg.UsageStatisticsEnabled
+	previousSettings := usagePersistenceSettingsForConfig(previousCfg)
 	currentCollection := newCfg.UsageStatisticsEnabled
 	currentSettings := usagePersistenceSettingsForConfig(newCfg)
 
@@ -407,11 +472,24 @@ func (s *Service) applyUsagePersistenceConfigChange(previousCollection bool, pre
 	}
 }
 
+func (s *Service) shutdownUsage(manager *sdkusage.Manager) error {
+	s.stopRuntimeConfig()
+	s.stopUsagePersistenceLoop()
+	s.stopUsageRestore()
+
+	// Shutdown callers can stop waiting without canceling the shared drain.
+	// No producer can slip a record between the drain boundary and the save.
+	if errDrain := manager.StopAndDrain(context.Background()); errDrain != nil {
+		return fmt.Errorf("drain usage dispatcher: %w", errDrain)
+	}
+	return s.persistUsageStatistics("shutdown")
+}
+
 func (s *Service) buildValidUsageAuthIndexes() map[string]struct{} {
 	if s == nil || s.coreManager == nil {
 		return nil
 	}
-	cfg := s.currentConfig()
+	cfg := s.currentUsageConfig()
 	authDir := ""
 	if cfg != nil {
 		authDir = strings.TrimSpace(cfg.AuthDir)
