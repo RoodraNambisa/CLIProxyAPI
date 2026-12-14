@@ -110,7 +110,9 @@ func ServiceTierFromContext(ctx context.Context) string {
 	return value
 }
 
-// Plugin consumes usage records emitted by the proxy runtime.
+// Plugin consumes usage records serially, in registration order. A callback
+// must not wait for its own dispatcher (Barrier or a blocking Publish). Use
+// TryPublish for synchronous feedback to the same manager.
 type Plugin interface {
 	HandleUsage(ctx context.Context, record Record)
 }
@@ -124,65 +126,83 @@ type queueItem struct {
 // ErrManagerClosed is returned when work cannot be queued after shutdown.
 var ErrManagerClosed = errors.New("usage: manager is closed")
 
-// Manager maintains a queue of usage records and delivers them to registered plugins.
+const defaultQueueCapacity = 512
+
+// Manager delivers queued usage records to registered plugins in FIFO order.
 type Manager struct {
-	once     sync.Once
-	stopOnce sync.Once
-	cancel   context.CancelFunc
+	mu      sync.Mutex
+	ready   *sync.Cond
+	space   *sync.Cond
+	waiting int
+	started bool
+	closed  bool
+	plugins []Plugin
 
-	mu     sync.Mutex
-	cond   *sync.Cond
-	queue  []queueItem
-	closed bool
-
-	pluginsMu sync.RWMutex
-	plugins   []Plugin
+	// Only the worker removes records. The in-flight record is outside the ring.
+	queue         []queueItem
+	head          int
+	size          int
+	active        bool
+	activeBarrier chan struct{}
+	generateFlags []bool
 }
 
-// NewManager constructs a manager with a buffered queue.
+// NewManager limits the number of waiting records to buffer. Non-positive
+// sizes select the same capacity as the default manager.
 func NewManager(buffer int) *Manager {
-	m := &Manager{}
-	m.cond = sync.NewCond(&m.mu)
+	if buffer <= 0 {
+		buffer = defaultQueueCapacity
+	}
+	m := &Manager{queue: make([]queueItem, buffer)}
+	m.ready = sync.NewCond(&m.mu)
+	m.space = sync.NewCond(&m.mu)
 	return m
 }
 
-// Start launches the background dispatcher. Calling Start multiple times is safe.
-func (m *Manager) Start(ctx context.Context) {
+// Start launches the dispatcher once. Only Stop ends dispatch, so canceling
+// the caller's context cannot orphan accepted records or blocked publishers.
+func (m *Manager) Start(_ context.Context) {
 	if m == nil {
 		return
 	}
-	m.once.Do(func() {
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		workerCtx, cancel := context.WithCancel(ctx)
-		m.mu.Lock()
-		if m.closed {
-			m.mu.Unlock()
-			cancel()
-			return
-		}
-		m.cancel = cancel
-		m.mu.Unlock()
-		go m.run(workerCtx)
-	})
+	m.mu.Lock()
+	m.startLocked()
+	m.mu.Unlock()
 }
 
-// Stop stops the dispatcher and drains the queue.
+func (m *Manager) startLocked() {
+	if !m.started && !m.closed {
+		m.started = true
+		go m.run()
+	}
+}
+
+// Stop closes admission and wakes blocked publishers. Accepted records drain
+// asynchronously, so a plugin can call Stop from HandleUsage.
 func (m *Manager) Stop() {
 	if m == nil {
 		return
 	}
-	m.stopOnce.Do(func() {
-		m.mu.Lock()
-		m.closed = true
-		cancel := m.cancel
+	m.mu.Lock()
+	if m.closed {
 		m.mu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
-		m.cond.Broadcast()
-	})
+		return
+	}
+	m.closed = true
+	rejected := m.waiting
+	m.ready.Signal()
+	m.space.Broadcast()
+	if !m.started {
+		m.queue = nil
+		m.plugins = nil
+	}
+	m.mu.Unlock()
+
+	// Publish has no error result. Report shutdown rejections once, without
+	// exposing any request data or invoking log hooks under the queue lock.
+	if rejected > 0 {
+		log.WithField("count", rejected).Warn("usage: dispatcher stopped before waiting publishers could enqueue")
+	}
 }
 
 // Register appends a plugin to the delivery list.
@@ -190,35 +210,76 @@ func (m *Manager) Register(plugin Plugin) {
 	if m == nil || plugin == nil {
 		return
 	}
-	m.pluginsMu.Lock()
-	m.plugins = append(m.plugins, plugin)
-	m.pluginsMu.Unlock()
+	m.mu.Lock()
+	if !m.closed {
+		m.plugins = append(m.plugins, plugin)
+	}
+	m.mu.Unlock()
 }
 
-// Publish enqueues a usage record for processing. If no plugin is registered
-// the record will be discarded downstream.
+// Publish waits for space while the manager is open. The context travels with
+// the record, so cancellation (including a client disconnect) cannot lose usage.
+// Stop rejects calls still waiting for space. Records with no plugins at
+// dispatch time are discarded as before.
 func (m *Manager) Publish(ctx context.Context, record Record) {
+	m.enqueue(ctx, &record, true)
+}
+
+// TryPublish returns false if closed or no unreserved space is available.
+// It lets a plugin handle backpressure without waiting on its own callback.
+func (m *Manager) TryPublish(ctx context.Context, record Record) bool {
+	return m.enqueue(ctx, &record, false)
+}
+
+func (m *Manager) enqueue(ctx context.Context, record *Record, wait bool) bool {
 	if m == nil {
-		return
+		return false
 	}
-	// Own the optional field before handing the record to the asynchronous queue.
-	record.Generate = GenerateFlag(GenerateEnabled(record.Generate))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return false
+	}
+	if m.size == len(m.queue) || m.waiting > 0 {
+		if !wait {
+			return false
+		}
+		// Reserve space for existing waiters. Only one is woken at a time,
+		// so neither new arrivals nor later waiters can race it to the slot.
+		m.waiting++
+		m.space.Wait()
+		m.waiting--
+		if m.closed {
+			return false
+		}
+	}
+	m.startLocked()
+
+	// Each plugin may retain the flag past slot reuse. Allocate independent
+	// flags in small batches and never recycle a published pointer.
+	if len(m.generateFlags) == 0 {
+		m.generateFlags = make([]bool, 256)
+	}
+	m.generateFlags[0] = GenerateEnabled(record.Generate)
+	record.Generate = &m.generateFlags[0]
+	m.generateFlags = m.generateFlags[1:]
 	if media := record.Detail.ModalityTokens.Clone(); media != nil {
 		record.Detail.ModalityTokens = *media
 	}
-	// ensure worker is running even if Start was not called explicitly
-	m.Start(context.Background())
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return
+	tail := (m.head + m.size) % len(m.queue)
+	m.queue[tail] = queueItem{ctx: ctx, record: *record}
+	m.size++
+	if m.size == 1 {
+		m.ready.Signal()
 	}
-	m.queue = append(m.queue, queueItem{ctx: ctx, record: record})
-	m.mu.Unlock()
-	m.cond.Signal()
+	if m.waiting > 0 && m.size < len(m.queue) {
+		m.space.Signal()
+	}
+	return true
 }
 
-// Barrier waits until every item queued before it has been delivered.
+// Barrier waits for all records accepted before this call. Waiters share a
+// completion signal on the last such record, even when the queue is full.
 func (m *Manager) Barrier(ctx context.Context) error {
 	if m == nil {
 		return ErrManagerClosed
@@ -226,67 +287,73 @@ func (m *Manager) Barrier(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	m.Start(context.Background())
-
-	done := make(chan struct{})
+	canceled := ctx.Err() != nil
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return ErrManagerClosed
 	}
-	m.queue = append(m.queue, queueItem{barrier: done})
+	if canceled || (m.size == 0 && !m.active) {
+		m.mu.Unlock()
+		return ctx.Err()
+	}
+	signal := &m.activeBarrier
+	if m.size > 0 {
+		tail := (m.head + m.size - 1) % len(m.queue)
+		signal = &m.queue[tail].barrier
+	}
+	if *signal == nil {
+		*signal = make(chan struct{})
+	}
+	done := *signal
 	m.mu.Unlock()
-	m.cond.Signal()
 
 	select {
 	case <-done:
-		return nil
 	case <-ctx.Done():
-		return ctx.Err()
 	}
+	return ctx.Err()
 }
 
-func (m *Manager) run(ctx context.Context) {
+func (m *Manager) run() {
+	m.mu.Lock()
 	for {
-		m.mu.Lock()
-		for !m.closed && len(m.queue) == 0 {
-			m.cond.Wait()
+		for m.size == 0 && !m.closed {
+			m.ready.Wait()
 		}
-		if len(m.queue) == 0 && m.closed {
+		if m.size == 0 {
+			m.queue = nil
+			m.generateFlags = nil
+			m.plugins = nil
 			m.mu.Unlock()
 			return
 		}
-		item := m.queue[0]
-		// Delivered contexts may own large request data. Do not retain them in
-		// consumed slots, and release the burst buffer when the queue is empty.
-		m.queue[0] = queueItem{}
-		if len(m.queue) == 1 {
-			m.queue = nil
-		} else {
-			m.queue = m.queue[1:]
+		item := m.queue[m.head]
+		m.queue[m.head] = queueItem{}
+		m.head = (m.head + 1) % len(m.queue)
+		// Start a handoff only when leaving a full ring. If more slots
+		// open, the admitted publisher wakes the next waiter.
+		if m.size == len(m.queue) && m.waiting > 0 {
+			m.space.Signal()
 		}
+		m.size--
+		m.active = true
+		m.activeBarrier = item.barrier
+		// Register only appends. The existing prefix stays immutable while
+		// callbacks run without the lock, including reentrant registration.
+		plugins := m.plugins
 		m.mu.Unlock()
-		if item.barrier != nil {
-			close(item.barrier)
-			continue
-		}
-		m.dispatch(item)
-	}
-}
 
-func (m *Manager) dispatch(item queueItem) {
-	m.pluginsMu.RLock()
-	plugins := make([]Plugin, len(m.plugins))
-	copy(plugins, m.plugins)
-	m.pluginsMu.RUnlock()
-	if len(plugins) == 0 {
-		return
-	}
-	for _, plugin := range plugins {
-		if plugin == nil {
-			continue
+		for _, plugin := range plugins {
+			safeInvoke(plugin, item.ctx, item.record)
 		}
-		safeInvoke(plugin, item.ctx, item.record)
+
+		m.mu.Lock()
+		m.active = false
+		if m.activeBarrier != nil {
+			close(m.activeBarrier)
+			m.activeBarrier = nil
+		}
 	}
 }
 
@@ -299,7 +366,7 @@ func safeInvoke(plugin Plugin, ctx context.Context, record Record) {
 	plugin.HandleUsage(ctx, record)
 }
 
-var defaultManager = NewManager(512)
+var defaultManager = NewManager(defaultQueueCapacity)
 
 // DefaultManager returns the global usage manager instance.
 func DefaultManager() *Manager { return defaultManager }
