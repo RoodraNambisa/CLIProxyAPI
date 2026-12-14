@@ -31,6 +31,7 @@ type safeRemoteManagementConfig struct {
 
 type configResponse struct {
 	ConfigFieldsSupported                     bool   `json:"config-fields-supported"`
+	UsageDetailColumnsSupported               bool   `json:"usage-detail-columns-supported"`
 	MultiDocumentSupported                    bool   `json:"yaml-multi-document-supported"`
 	ServerIDSupported                         bool   `json:"server-id-supported"`
 	RoutingBoardSupported                     bool   `json:"routing-board-supported"`
@@ -97,6 +98,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	manager := h.routingSnapshot().manager
 	c.JSON(200, &configResponse{
 		ConfigFieldsSupported:           true,
+		UsageDetailColumnsSupported:     !h.sentinelOnly,
 		MultiDocumentSupported:          true,
 		ServerIDSupported:               true,
 		RoutingBoardSupported:           !h.sentinelOnly && manager != nil,

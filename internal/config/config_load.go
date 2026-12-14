@@ -161,6 +161,19 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 		return nil, errMedia
 	}
 	if docs.count != 0 {
+		// A typed []string silently coerces YAML booleans and drops null
+		// items. Keep the field API and the loaded preferences consistent.
+		if columns := effectiveConfigValue(docs.first.Content[0], "management-ui", "usage-detail-columns"); columns != nil {
+			if columns.Kind != yaml.SequenceNode {
+				return nil, fmt.Errorf("management-ui.usage-detail-columns must be a list of strings")
+			}
+			for i, item := range columns.Content {
+				item = yamlAliasTarget(item)
+				if item == nil || item.Kind != yaml.ScalarNode || item.ShortTag() != "!!str" {
+					return nil, fmt.Errorf("management-ui.usage-detail-columns[%d] must be a string", i)
+				}
+			}
+		}
 		err = docs.first.Decode(&cfg)
 	} else {
 		// Preserve existing field-specific errors and optional startup behavior
@@ -385,6 +398,9 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 		cfg.UsageStatisticsMaxStorageMB = 0
 	}
 
+	if err = cfg.ManagementUI.validateDetailColumns(); err != nil {
+		return nil, err
+	}
 	if cfg.UsagePricing, err = NormalizeUsagePricing(cfg.UsagePricing); err != nil {
 		if optional {
 			return &Config{}, nil
