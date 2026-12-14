@@ -116,3 +116,32 @@ func TestSaveConfigCanonicalizesExistingUsagePricingModelKey(t *testing.T) {
 		t.Fatalf("reloaded models = %#v", reloaded.UsagePricing.Models)
 	}
 }
+
+func TestUsagePriceFirstZeroOverrideSurvivesReload(t *testing.T) {
+	for _, src := range []string{"port: 8317\n", "usage-pricing:\n  models: {}\n", "usage-pricing:\n  models:\n    demo: {input-per-million: 1}\n"} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte("# original\n"+src), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := LoadConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const model = "gpt-6.3-astra"
+		if cfg.UsagePricing.Models == nil {
+			cfg.UsagePricing.Models = make(map[string]UsageModelPrice)
+		}
+		cfg.UsagePricing.Models[model] = UsageModelPrice{}
+		if err = SaveConfigPreserveComments(path, cfg); err != nil {
+			t.Fatal(err)
+		}
+		after, err := LoadConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		price, found := after.UsagePricing.Models[model]
+		if !found || price != (UsageModelPrice{}) {
+			t.Errorf("first zero override missing after reload, original %q", src)
+		}
+	}
+}
