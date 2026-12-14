@@ -142,43 +142,57 @@ func (s *RequestStatistics) Costs(query CostQuery) CostResult {
 
 	s.pruneExpiredBuckets(result.AsOf)
 	s.mu.RLock()
-	timeRange := query.TimeRange
-	if timeRange.From.IsZero() {
-		timeRange.From = s.oldestAt
-	}
-	if timeRange.To.IsZero() && !s.newestAt.IsZero() {
-		timeRange.To = s.newestAt.Add(time.Nanosecond)
-	}
-	timeRange = clampUsageRangeToBounds(timeRange, s.oldestAt, s.newestAt)
-	step := usageBucketDuration(query.Bucket)
-	timeRange, result.Truncated = limitUsageRangeBuckets(timeRange, step, maxUsageCostBuckets)
-	result.From = usageTimePointer(timeRange.From)
-	result.To = usageTimePointer(timeRange.To)
-	if timeRange.From.IsZero() || timeRange.To.IsZero() || !timeRange.From.Before(timeRange.To) {
+	timeRange := clampUsageRangeToBounds(query.TimeRange, s.oldestAt, s.newestAt)
+	if timeRange.IsZero() {
 		s.mu.RUnlock()
 		return result
 	}
+	step := usageBucketDuration(query.Bucket)
+	seriesRange, limited := limitUsageRangeBuckets(timeRange, step, maxUsageCostBuckets)
+	// The chart has a finite bucket budget; cumulative totals must not
+	// change when the first detail moves to the archive.
+	includeHistory := timeRange.From.Equal(s.oldestAt)
+	if !includeHistory {
+		timeRange = seriesRange
+	}
+	result.From = usageTimePointer(timeRange.From)
+	result.To = usageTimePointer(timeRange.To)
 
 	overall := s.aggregateCostRangeLocked(timeRange, true)
-	type seriesAggregate struct {
-		bucket    time.Time
-		aggregate *costRangeAggregate
-	}
-	seriesAggregates := make([]seriesAggregate, 0)
-	for bucketStart := truncateAggregateTime(timeRange.From, step); bucketStart.Before(timeRange.To); bucketStart = bucketStart.Add(step) {
-		bucketEnd := bucketStart.Add(step)
-		interval := TimeRange{From: bucketStart, To: bucketEnd}
-		if timeRange.From.After(interval.From) {
-			interval.From = timeRange.From
+	firstBucket := truncateAggregateTime(seriesRange.From, step)
+	bucketCount := int(ceilAggregateTime(seriesRange.To, step).Sub(firstBucket) / step)
+	series := make([]*costRangeAggregate, bucketCount)
+	for i := range series {
+		start := firstBucket.Add(time.Duration(i) * step)
+		interval := TimeRange{From: start, To: start.Add(step)}
+		if seriesRange.From.After(interval.From) {
+			interval.From = seriesRange.From
 		}
-		if timeRange.To.Before(interval.To) {
-			interval.To = timeRange.To
+		if seriesRange.To.Before(interval.To) {
+			interval.To = seriesRange.To
 		}
-		seriesAggregates = append(seriesAggregates, seriesAggregate{
-			bucket:    bucketStart,
-			aggregate: s.aggregateCostRangeLocked(interval, false),
-		})
+		series[i] = s.aggregateCostRangeLocked(interval, false)
 	}
+
+	// Merge billing bases before pricing so that archived and retained usage
+	// of a model is rounded just once, including after a price change.
+	incompleteSeries := limited && includeHistory
+	usedArchive := false
+	partial := s.archive.visitCostRows(timeRange, firstBucket, func(key archiveSeries, v *archiveValue) {
+		usedArchive = true
+		overall.mergeArchived(key, v)
+		if v.First.Before(firstBucket) {
+			return
+		}
+		index := int(v.First.Sub(firstBucket) / step)
+		if index >= len(series) || !v.LastUsedAt.Before(firstBucket.Add(time.Duration(index+1)*step)) {
+			// A compacted row spanning buckets has no exact time breakdown.
+			incompleteSeries = true
+			return
+		}
+		series[index].mergeArchived(key, v)
+	})
+	result.Truncated = limited || partial || incompleteSeries || (usedArchive && s.archive.overflow)
 	s.mu.RUnlock()
 
 	result.TotalTokens = nonNegativeInt64(overall.Total.TotalTokens)
@@ -196,11 +210,11 @@ func (s *RequestStatistics) Costs(query CostQuery) CostResult {
 		reconcileAPICosts(result.ByAPI, totalMicros)
 	}
 
-	for _, item := range seriesAggregates {
-		aggregate := item.aggregate
+	result.Series = make([]CostSeriesEntry, len(series))
+	for index, aggregate := range series {
 		micros, bucketCoverage := aggregateModelCosts(aggregate.Models, query.Prices)
-		result.Series = append(result.Series, CostSeriesEntry{
-			Bucket:       item.bucket,
+		result.Series[index] = CostSeriesEntry{
+			Bucket:       firstBucket.Add(time.Duration(index) * step),
 			Requests:     aggregate.Total.TotalRequests,
 			SuccessCount: aggregate.Total.SuccessCount,
 			FailureCount: aggregate.Total.FailureCount,
@@ -208,9 +222,11 @@ func (s *RequestStatistics) Costs(query CostQuery) CostResult {
 			Tokens:       aggregate.Total.Tokens,
 			Coverage:     bucketCoverage,
 			Cost:         newUSDMoney(micros),
-		})
+		}
 	}
-	reconcileSeriesCosts(result.Series, totalMicros)
+	if !incompleteSeries && !partial {
+		reconcileSeriesCosts(result.Series, totalMicros)
+	}
 	return result
 }
 
@@ -315,6 +331,25 @@ func (a *costRangeAggregate) add(apiName, modelName string, detail RequestDetail
 	}
 }
 
+// The lifetime index combines hours by key. If the entire archive is
+// included and overlaps the series, visit its original cells in one pass
+// so that compacted rows are never rescanned for each output bucket.
+func (a *usageArchive) visitCostRows(r TimeRange, firstBucket time.Time, visit func(archiveSeries, *archiveValue)) bool {
+	if a != nil && !a.total.LastUsedAt.Before(firstBucket) && r.contains(a.total.First) && r.contains(a.total.LastUsedAt) {
+		return a.visitCells(TimeRange{}, true, visit)
+	}
+	return a.visit(r, visit)
+}
+
+func (a *costRangeAggregate) mergeArchived(key archiveSeries, v *archiveValue) {
+	a.Total.mergeAggregate(v.aggregateStats)
+	ensureCostAggregate(a.Models, key.Model).mergeAggregate(v.aggregateStats)
+	if a.APIs != nil {
+		ensureCostAggregate(a.APIs, key.API).mergeAggregate(v.aggregateStats)
+		ensureNestedCostAggregate(a.APIModels, key.API, key.Model).mergeAggregate(v.aggregateStats)
+	}
+}
+
 func (a *costRangeAggregate) merge(bucket *usageAggregateBucket) {
 	if a == nil || bucket == nil {
 		return
@@ -343,7 +378,7 @@ func (a *costRangeAggregate) merge(bucket *usageAggregateBucket) {
 
 func (s *RequestStatistics) aggregateCostRangeLocked(timeRange TimeRange, includeAPIs bool) *costRangeAggregate {
 	result := newCostRangeAggregate(includeAPIs)
-	if timeRange.IsZero() {
+	if s.coversHistoryLocked(timeRange) {
 		for _, bucket := range s.dayBuckets {
 			result.merge(bucket)
 		}
@@ -588,28 +623,34 @@ func apiCostEntries(aggregate *costRangeAggregate, prices map[string]ModelPrice)
 	return entries, truncated
 }
 
+// addModel accumulates the exact same billing base for page estimates and
+// reports. Only full reports need the four optional coverage percentages.
+func (coverage *CostCoverage) addModel(model string, stats *costAggregateStats, prices map[string]ModelPrice) int64 {
+	if stats == nil {
+		return 0
+	}
+	requests := nonNegativeInt64(stats.TotalRequests)
+	tokens := nonNegativeInt64(stats.TotalTokens)
+	coverage.TotalRequests = saturatingAddInt64(coverage.TotalRequests, requests)
+	coverage.TotalTokens = saturatingAddInt64(coverage.TotalTokens, tokens)
+	price, priced := modelPrice(prices, model)
+	if !priced {
+		return 0
+	}
+	coverage.PricedRequests = saturatingAddInt64(coverage.PricedRequests, requests)
+	coverage.PricedTokens = saturatingAddInt64(coverage.PricedTokens, tokens)
+	calculatedRequests := boundedCount(stats.CalculableRequests, requests)
+	calculatedTokens := boundedCount(stats.CalculableTokens, tokens)
+	coverage.CalculatedRequests = saturatingAddInt64(coverage.CalculatedRequests, calculatedRequests)
+	coverage.CalculatedTokens = saturatingAddInt64(coverage.CalculatedTokens, calculatedTokens)
+	return aggregateCostMicros(stats, price)
+}
+
 func aggregateModelCosts(models map[string]*costAggregateStats, prices map[string]ModelPrice) (int64, CostCoverage) {
 	var micros int64
 	coverage := CostCoverage{}
 	for model, stats := range models {
-		if stats == nil {
-			continue
-		}
-		requests := nonNegativeInt64(stats.TotalRequests)
-		tokens := nonNegativeInt64(stats.TotalTokens)
-		coverage.TotalRequests = saturatingAddInt64(coverage.TotalRequests, requests)
-		coverage.TotalTokens = saturatingAddInt64(coverage.TotalTokens, tokens)
-		price, priced := modelPrice(prices, model)
-		if !priced {
-			continue
-		}
-		coverage.PricedRequests = saturatingAddInt64(coverage.PricedRequests, requests)
-		coverage.PricedTokens = saturatingAddInt64(coverage.PricedTokens, tokens)
-		calculatedRequests := boundedCount(stats.CalculableRequests, requests)
-		calculatedTokens := boundedCount(stats.CalculableTokens, tokens)
-		coverage.CalculatedRequests = saturatingAddInt64(coverage.CalculatedRequests, calculatedRequests)
-		coverage.CalculatedTokens = saturatingAddInt64(coverage.CalculatedTokens, calculatedTokens)
-		micros = saturatingAddInt64(micros, aggregateCostMicros(stats, price))
+		micros = saturatingAddInt64(micros, coverage.addModel(model, stats, prices))
 	}
 	coverage.RequestCoverage = coverageRatio(coverage.PricedRequests, coverage.TotalRequests)
 	coverage.CalculationRequestCoverage = coverageRatio(coverage.CalculatedRequests, coverage.TotalRequests)

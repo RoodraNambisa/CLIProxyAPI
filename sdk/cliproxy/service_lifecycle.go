@@ -13,7 +13,6 @@ import (
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
-	internalusage "github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher/synthesizer"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -375,8 +374,7 @@ func (s *Service) Run(ctx context.Context) error {
 	s.startXAIVersionUpdater(ctx)
 	s.startCodexState(ctx)
 	s.startupState.MarkReady()
-	s.startUsageRestore()
-	s.startUsagePersistenceLoop()
+	s.startUsageWorkers()
 
 	select {
 	case <-ctx.Done():
@@ -421,12 +419,16 @@ func (s *Service) applyBeforeStartConfig() error {
 	if s.hooks.OnBeforeStart != nil {
 		s.hooks.OnBeforeStart(s.cfg)
 	}
+	if errMemory := validateUsageMemoryConfig(s.cfg); errMemory != nil {
+		return errMemory
+	}
 	s.ensureChatGPTWebExecutor(true)
 	if s.proxyPoolManager != nil {
 		if errProxyConfig := s.proxyPoolManager.UpdateConfig(s.cfg); errProxyConfig != nil {
 			return fmt.Errorf("cliproxy: apply proxy configuration after before-start hook: %w", errProxyConfig)
 		}
 	}
+	s.usageStatisticsStore().SetMemoryRetention(s.cfg.UsageMemoryLimits())
 	return nil
 }
 
@@ -447,9 +449,21 @@ func (s *Service) Shutdown(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	s.shutdownOnce.Do(func() {
+		// Seal new reloads before a canceled caller can return.
+		s.runtimeConfigClosed.Store(true)
 		s.shutdownDone = make(chan struct{})
 		go s.runShutdown()
 	})
+	// A plugin can initiate shutdown, but the shared drain must wait for
+	// that plugin to return before it can complete.
+	if sdkusage.DefaultManager().InPluginCallback() {
+		select {
+		case <-s.shutdownDone:
+			return s.shutdownErr
+		default:
+			return sdkusage.ErrPluginWouldBlock
+		}
+	}
 	select {
 	case <-s.shutdownDone:
 	case <-ctx.Done():
@@ -464,6 +478,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 
 func (s *Service) runShutdown() {
 	defer close(s.shutdownDone)
+	s.stopRuntimeConfig()
 	var shutdownErr error
 	s.cfgMu.Lock()
 	s.codexStateStopped = true
@@ -535,19 +550,6 @@ func (s *Service) runShutdown() {
 	}
 	s.stopModelSyncLoop()
 	s.stopAuthMaintenance()
-	s.stopUsagePersistenceLoop()
-	needsUsageSidecar := s.stopUsageRestore()
-	if s.usagePersistenceSettings().enabled {
-		if needsUsageSidecar {
-			if errPending := internalusage.PersistPendingRequestStatistics(s.usageStatisticsFilePath(), s.usageStatisticsStore()); errPending != nil {
-				log.WithError(errPending).Error("failed to preserve pending usage statistics during shutdown")
-				shutdownErr = errors.Join(shutdownErr, errPending)
-			}
-		} else {
-			s.reconcileUsageStatistics("shutdown")
-			s.persistUsageStatistics("shutdown")
-		}
-	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	errShutdownPprof := s.shutdownPprof(shutdownCtx)
@@ -567,7 +569,10 @@ func (s *Service) runShutdown() {
 		}
 	}
 
-	sdkusage.StopDefault()
+	if errUsage := s.shutdownUsage(sdkusage.DefaultManager()); errUsage != nil {
+		log.WithError(errUsage).Error("failed to finalize usage statistics during shutdown")
+		shutdownErr = errors.Join(shutdownErr, errUsage)
+	}
 	executorhelps.CloseAllProxyTransportCaches()
 	s.shutdownErr = shutdownErr
 }

@@ -285,3 +285,70 @@ func newUsagePricingRequest(method, body string) (*gin.Context, *httptest.Respon
 	ctx.Request.Header.Set("Content-Type", "application/json")
 	return ctx, recorder
 }
+
+func TestUsagePricesOfficialFallbackAndCustomZero(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	h := &Handler{cfg: &config.Config{}, configFilePath: writeTestConfigFile(t)}
+	check := func(input, output, cache float64, custom int) {
+		t.Helper()
+		prices := h.usageCostPrices()
+		p, ok := prices[model]
+		if !ok || p.InputPerMillion != input || p.OutputPerMillion != output || p.CachedInputPerMillion != cache {
+			t.Fatalf("effective price %+v", p)
+		}
+		c, r := newUsagePricingRequest("GET", "")
+		h.GetUsagePrices(c)
+		var v struct {
+			Models   map[string]config.UsageModelPrice `json:"models"`
+			Defaults map[string]config.UsageModelPrice `json:"defaults"`
+			AsOf     string                            `json:"defaults_as_of"`
+		}
+		if err := json.Unmarshal(r.Body.Bytes(), &v); err != nil || len(v.Models) != custom || v.Defaults[model].InputPerMillion != 8 || v.AsOf != config.UsageModelPricesAsOf {
+			t.Fatalf("custom and standard price tables got mixed: %v", err)
+		}
+	}
+	check(8, 40, .4, 0)
+	c, r := newUsagePricingRequest(http.MethodPatch, `{"models":{"GPT-6.3-ASTRA":{"input-per-million":0}}}`)
+	h.PatchUsagePrices(c)
+	if r.Code != 200 {
+		t.Fatal(r.Body.String())
+	}
+	check(0, 40, .4, 1)
+	c, r = newUsagePricingRequest(http.MethodPut, `{"models":{"gpt-6.3-astra":{"input-per-million":0,"output-per-million":0,"cached-input-per-million":0}}}`)
+	h.PutUsagePrices(c)
+	if r.Code != 200 {
+		t.Fatal(r.Body.String())
+	}
+	check(0, 0, 0, 1)
+	loaded, err := config.LoadConfig(h.configFilePath)
+	if err != nil || len(loaded.UsagePricing.Models) != 1 {
+		t.Fatalf("unexpected saved catalog: %v", err)
+	}
+	c, r = newUsagePricingRequest(http.MethodDelete, "")
+	c.Params = gin.Params{{Key: "model", Value: model}}
+	h.DeleteUsagePrice(c)
+	if r.Code != 200 {
+		t.Fatal(r.Body.String())
+	}
+	check(8, 40, .4, 0)
+	loaded, err = config.LoadConfig(h.configFilePath)
+	if err != nil || len(loaded.UsagePricing.Models) != 0 {
+		t.Errorf("unexpected saved prices after delete: %v", err)
+	}
+}
+
+func TestInitialUsagePriceImportProtectsNewerChanges(t *testing.T) {
+	h := &Handler{cfg: &config.Config{}, configFilePath: writeTestConfigFile(t)}
+	for n, status := range []int{http.StatusOK, http.StatusPreconditionFailed} {
+		body := []string{`{"models":{"gpt-6.3-astra":{"input-per-million":2}}}`, `{"models":{"gpt-6.3-astra":{"input-per-million":0}}}`}
+		c, r := newUsagePricingRequest(http.MethodPatch, body[n])
+		c.Request.Header.Set("If-None-Match", "*")
+		h.PatchUsagePrices(c)
+		if r.Code != status {
+			t.Fatalf("request %d: %d %s", n, r.Code, r.Body.String())
+		}
+	}
+	if got := h.usageCostPrices()["gpt-6.3-astra"]; got.InputPerMillion != 2 || got.OutputPerMillion != 40 {
+		t.Fatalf("changed a newer price: %+v", got)
+	}
+}

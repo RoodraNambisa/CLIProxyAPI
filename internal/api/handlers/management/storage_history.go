@@ -4,10 +4,12 @@ import (
 	"math"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 )
@@ -18,20 +20,40 @@ type historyCleanupRequest struct {
 }
 
 type usageStorageConfigRequest struct {
-	PersistenceEnabled  *bool `json:"usage-statistics-persistence-enabled"`
-	PersistInterval     *int  `json:"usage-statistics-persist-interval-seconds"`
-	DetailRetentionDays *int  `json:"usage-statistics-detail-retention-days"`
-	MaxStorageMegabytes *int  `json:"usage-statistics-max-storage-megabytes"`
+	MemoryMaxDetails    usageMemoryLimitPatch `json:"usage-statistics-memory-max-details"`
+	MemoryRetentionDays usageMemoryLimitPatch `json:"usage-statistics-memory-retention-days"`
+	PersistenceEnabled  *bool                 `json:"usage-statistics-persistence-enabled"`
+	PersistInterval     *int                  `json:"usage-statistics-persist-interval-seconds"`
+	DetailRetentionDays *int                  `json:"usage-statistics-detail-retention-days"`
+	MaxStorageMegabytes *int                  `json:"usage-statistics-max-storage-megabytes"`
 }
 
-// GetUsageStorageConfig returns Usage persistence independently from collection.
+// Omitted limits are unchanged. Explicit zero resets a limit, and null is invalid.
+type usageMemoryLimitPatch struct {
+	value int
+	set   bool
+}
+
+func (p *usageMemoryLimitPatch) UnmarshalJSON(data []byte) error {
+	value, err := strconv.Atoi(string(data))
+	if err != nil {
+		return errFieldValue
+	}
+	p.value, p.set = value, true
+	return nil
+}
+
+// GetUsageStorageConfig returns effective memory limits and separate snapshot settings.
 func (h *Handler) GetUsageStorageConfig(c *gin.Context) {
 	cfg := h.currentConfig()
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
+	maxDetails, retentionDays := cfg.UsageMemoryLimits()
 	c.JSON(http.StatusOK, gin.H{
+		"usage-statistics-memory-max-details":       maxDetails,
+		"usage-statistics-memory-retention-days":    retentionDays,
 		"usage-statistics-persistence-enabled":      cfg.UsageStatisticsPersistence(),
 		"usage-statistics-persist-interval-seconds": cfg.UsageStatisticsPersistIntervalSeconds,
 		"usage-statistics-detail-retention-days":    cfg.UsageStatisticsDetailRetentionDays,
@@ -39,15 +61,20 @@ func (h *Handler) GetUsageStorageConfig(c *gin.Context) {
 	})
 }
 
-// PutUsageStorageConfig updates any supplied Usage persistence fields.
+// PutUsageStorageConfig updates only the supplied memory and snapshot settings.
 func (h *Handler) PutUsageStorageConfig(c *gin.Context) {
 	var request usageStorageConfigRequest
 	if errBind := c.ShouldBindJSON(&request); errBind != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
-	if request.PersistenceEnabled == nil && request.PersistInterval == nil && request.DetailRetentionDays == nil && request.MaxStorageMegabytes == nil {
+	if !request.MemoryMaxDetails.set && !request.MemoryRetentionDays.set && request.PersistenceEnabled == nil &&
+		request.PersistInterval == nil && request.DetailRetentionDays == nil && request.MaxStorageMegabytes == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no usage storage fields supplied"})
+		return
+	}
+	if errLimits := config.ValidateUsageMemoryLimits(request.MemoryMaxDetails.value, request.MemoryRetentionDays.value); errLimits != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errLimits.Error()})
 		return
 	}
 	for _, value := range []*int{request.PersistInterval, request.DetailRetentionDays, request.MaxStorageMegabytes} {
@@ -61,6 +88,14 @@ func (h *Handler) PutUsageStorageConfig(c *gin.Context) {
 	if h.cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
+	}
+	// A client can echo the effective default returned for a missing YAML key.
+	maxDetails, _ := h.cfg.UsageMemoryLimits()
+	if request.MemoryMaxDetails.set && request.MemoryMaxDetails.value != maxDetails {
+		h.cfg.UsageStatisticsMemoryMaxDetails = request.MemoryMaxDetails.value
+	}
+	if request.MemoryRetentionDays.set {
+		h.cfg.UsageStatisticsMemoryRetentionDays = request.MemoryRetentionDays.value
 	}
 	if request.PersistenceEnabled != nil {
 		value := *request.PersistenceEnabled
@@ -85,6 +120,7 @@ func (h *Handler) GetStorageHistory(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
+	maxDetails, retentionDays := cfg.UsageMemoryLimits()
 	stats := h.usageStatisticsSnapshot()
 	var usageMeta usage.MetaSnapshot
 	detailCount := 0
@@ -111,6 +147,8 @@ func (h *Handler) GetStorageHistory(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"usage": gin.H{
 			"collection_enabled":       cfg.UsageStatisticsEnabled,
+			"memory_max_details":       maxDetails,
+			"memory_retention_days":    retentionDays,
 			"persistence_enabled":      cfg.UsageStatisticsPersistence(),
 			"persist_interval_seconds": cfg.UsageStatisticsPersistIntervalSeconds,
 			"detail_retention_days":    cfg.UsageStatisticsDetailRetentionDays,

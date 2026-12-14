@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/buildinfo"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelservice"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
@@ -622,8 +624,8 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 		c.Header("X-CPA-COMMIT", buildinfo.Commit)
 		c.Header("X-CPA-BUILD-DATE", buildinfo.BuildDate)
 
-		clientIP := c.ClientIP()
-		localClient := clientIP == "127.0.0.1" || clientIP == "::1"
+		clientIP := logging.ResolveClientIP(c)
+		localClient := (clientIP == "127.0.0.1" || clientIP == "::1") && c.RemoteIP() == clientIP
 		cfg := h.currentConfig()
 		var (
 			allowRemote         bool
@@ -1009,4 +1011,13 @@ func (h *Handler) updateStringField(c *gin.Context, set func(string)) {
 	defer h.mu.Unlock()
 	set(*body.Value)
 	h.persistLocked(c)
+}
+
+// SavedTrustedProxies returns the administrator's current settings, which
+// can differ from the proxies installed when the listener was started.
+func (h *Handler) SavedTrustedProxies() []string {
+	if cfg := h.currentConfig(); cfg != nil {
+		return slices.Clone(cfg.TrustedProxies)
+	}
+	return nil
 }

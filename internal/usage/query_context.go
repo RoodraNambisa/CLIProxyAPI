@@ -134,10 +134,15 @@ func (s *RequestStatistics) sortDetailIndexContextLocked(ctx context.Context) er
 	}
 	s.detailIndexSorted = len(s.detailIndex)
 	if err := sortDetailRefs(ctx, s.imageAttempts, s.imageAttemptsSorted); err != nil {
+		// Prefix eviction may not consume a sorted primary run until its
+		// sparse attempt index has also completed the same merge.
+		s.detailIndexSorted = 0
+		s.imageAttemptsSorted = 0
 		return err
 	}
 	s.imageAttemptsSorted = len(s.imageAttempts)
 	s.detailIndexDirty = false
+	s.memory.tailMin = usageDetailRef{}
 	return ctx.Err()
 }
 
@@ -258,7 +263,9 @@ var (
 	ErrDetailSnapshotExpired = errors.New("usage detail snapshot expired")
 )
 
-func (s *RequestStatistics) detailBoundaryLocked(snapshot string) (uint64, error) {
+// Removing strictly older rows preserves offsets in the default newest-first
+// view. The other sort orders must refresh after the window moves.
+func (s *RequestStatistics) detailBoundaryLocked(snapshot string, epoch uint64) (uint64, error) {
 	if snapshot == "" || snapshot == "new" {
 		return s.nextDetailID, nil
 	}
@@ -273,7 +280,7 @@ func (s *RequestStatistics) detailBoundaryLocked(snapshot string) (uint64, error
 	if e1 != nil || e2 != nil || e3 != nil {
 		return 0, ErrDetailSnapshotInvalid
 	}
-	if generation != s.queryGeneration || history != s.historyGeneration || high > s.nextDetailID {
+	if generation != epoch || history != s.historyGeneration || high > s.nextDetailID {
 		return 0, ErrDetailSnapshotExpired
 	}
 	return high, nil
@@ -294,12 +301,16 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 		return empty, err
 	}
 	defer s.mu.RUnlock()
-	high, err := s.detailBoundaryLocked(query.Snapshot)
+	epoch := s.queryGeneration
+	if query.SortBy != SortByCreatedAt || query.SortOrder != SortOrderDesc {
+		epoch ^= s.memory.offsetVersion << 1
+	}
+	high, err := s.detailBoundaryLocked(query.Snapshot, epoch)
 	if err != nil {
 		return empty, err
 	}
 	start, end := s.queryIndexBoundsLocked(query.TimeRange)
-	// Auth IDs are in insertion order. For a narrow time window the sorted
+	// Auth IDs support swap-delete. For a narrow time window the sorted
 	// timestamp index can be smaller than one credential's entire history.
 	var authIDs []uint64
 	if query.AuthIndex != "" {
@@ -412,7 +423,7 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 	}
 	page := newDetailPage(rows, total, query.Offset, query.Limit)
 	if page.HasMore && query.Snapshot != "" {
-		page.Snapshot = strconv.FormatUint(s.queryGeneration, 10) + "." + strconv.FormatUint(s.historyGeneration, 10) + "." + strconv.FormatUint(high, 10)
+		page.Snapshot = strconv.FormatUint(epoch, 10) + "." + strconv.FormatUint(s.historyGeneration, 10) + "." + strconv.FormatUint(high, 10)
 	}
 	return page, ctx.Err()
 }

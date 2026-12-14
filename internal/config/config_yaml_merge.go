@@ -207,6 +207,18 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 		fullPath == "codex" && (findMapKeyIndex(node, "websocket-compression") >= 0 || findMapKeyIndex(node, "upstream-request-compression-min-bytes") >= 0) {
 		return false
 	}
+	// The presence of a model, even with three zero prices, overrides the
+	// catalog. Keep its enclosing maps only if there are actual custom entries.
+	if len(path) > 0 && path[0] == "usage-pricing" && node != nil {
+		if len(path) == 1 {
+			idx := findMapKeyIndex(node, "models")
+			if idx >= 0 && len(node.Content[idx+1].Content) > 0 {
+				return false
+			}
+		} else if path[1] == "models" && (len(path) > 2 || len(node.Content) > 0) {
+			return false
+		}
+	}
 	if fullPath == "management-ui" || strings.HasPrefix(fullPath, "management-ui.") {
 		// Explicit false hides a panel; omission keeps it visible.
 		return false

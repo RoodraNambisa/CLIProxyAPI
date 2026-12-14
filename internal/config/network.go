@@ -7,6 +7,12 @@ import (
 	"time"
 )
 
+// TrustedProxyList is nil when omitted. An explicit empty list disables proxy trust.
+type TrustedProxyList []string
+
+// IsZero lets YAML omit only a missing list in clones and reload snapshots.
+func (p TrustedProxyList) IsZero() bool { return p == nil }
+
 type ResponseCompressionConfig struct {
 	Enabled  bool `yaml:"enabled" json:"enabled"`
 	MinBytes *int `yaml:"min-bytes,omitempty" json:"min-bytes,omitempty"`

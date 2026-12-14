@@ -161,6 +161,9 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 		return nil, errMedia
 	}
 	if docs.count != 0 {
+		if errMemory := validateUsageMemoryYAML(docs.first.Content[0]); errMemory != nil {
+			return nil, errMemory
+		}
 		// A typed []string silently coerces YAML booleans and drops null
 		// items. Keep the field API and the loaded preferences consistent.
 		if columns := effectiveConfigValue(docs.first.Content[0], "management-ui", "usage-detail-columns"); columns != nil {
@@ -175,6 +178,11 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 			}
 		}
 		err = docs.first.Decode(&cfg)
+		// YAML decodes null into a nil slice. Only an absent key may use
+		// the deployment default, including when a merge supplies the key.
+		if proxies := effectiveConfigValue(docs.first.Content[0], "trusted-proxies"); proxies != nil && proxies.ShortTag() == "!!null" {
+			cfg.TrustedProxies = TrustedProxyList{}
+		}
 	} else {
 		// Preserve existing field-specific errors and optional startup behavior
 		// for a malformed first document.

@@ -123,8 +123,8 @@ func TestPruneUsageHistoryRejectsRestoreAndAppliesRetention(t *testing.T) {
 	if errLoad != nil {
 		t.Fatal(errLoad)
 	}
-	if loaded.TotalRequests != 1 {
-		t.Fatalf("persisted total = %d, want 1", loaded.TotalRequests)
+	if loaded.TotalRequests != 2 || loaded.Archive == nil {
+		t.Fatalf("persisted total = %d, want 2 including archived usage", loaded.TotalRequests)
 	}
 }
 

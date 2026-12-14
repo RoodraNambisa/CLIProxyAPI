@@ -188,7 +188,7 @@ type Server struct {
 	// engine is the Gin web framework engine instance.
 	engine *gin.Engine
 	// Mirrors the immutable proxy list loaded into Gin at startup.
-	startupTrustedProxies []string
+	startupProxyTrust proxyTrust
 
 	// server is the underlying HTTP server.
 	server *http.Server
@@ -301,7 +301,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 
 	// Create gin engine
 	engine := gin.New()
-	startupTrustedProxies := configureTrustedProxies(engine, cfg.TrustedProxies)
+	trust := configureTrustedProxies(engine, cfg.TrustedProxies, zeaburGateway)
 	if optionState.engineConfigurator != nil {
 		optionState.engineConfigurator(engine)
 	}
@@ -363,7 +363,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	// Create server instance
 	s := &Server{
 		engine:                 engine,
-		startupTrustedProxies:  startupTrustedProxies,
+		startupProxyTrust:      trust,
 		handlers:               handlers.NewBaseAPIHandlers(sdkHandlerConfig(cfg), authManager),
 		codexLive:              codexlive.NewHandler(cfg, authManager),
 		cfg:                    cfg,

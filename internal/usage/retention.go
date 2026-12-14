@@ -27,94 +27,42 @@ func (s *RequestStatistics) DetailCount() int {
 	return count
 }
 
-// PruneBefore removes request details older than cutoff and rebuilds all
-// aggregates from the retained window.
+// PruneBefore discards only old details. Explicit cleanup invalidates pending
+// restores; automatic retention uses the same operation without advancing it.
 func (s *RequestStatistics) PruneBefore(cutoff time.Time) int {
 	if s == nil || cutoff.IsZero() {
 		return 0
 	}
-	s.flushPending()
-	cutoff = cutoff.UTC()
-	s.mu.Lock()
-	removed := s.pruneDetailsLocked(func(detail RequestDetail) bool {
-		return detail.Timestamp.Before(cutoff)
-	})
-	if removed > 0 {
-		s.historyGeneration++
-		s.markChangedLocked()
-	}
-	s.mu.Unlock()
-	return removed
+	return s.pruneWindow(0, cutoff.UTC())
 }
 
-// PruneOldest removes at most limit oldest detail rows and rebuilds all
-// aggregates from the retained window.
+// PruneOldest retires up to limit rows, ordered by request time and record ID.
 func (s *RequestStatistics) PruneOldest(limit int) int {
 	if s == nil || limit <= 0 {
 		return 0
 	}
-	s.flushPending()
-	s.mu.Lock()
-	s.sortDetailIndexLocked()
-	removeIDs := make(map[uint64]struct{}, limit)
-	for _, ref := range s.detailIndex {
-		if len(removeIDs) >= limit {
-			break
-		}
-		if _, exists := s.detailLocations[ref.ID]; exists {
-			removeIDs[ref.ID] = struct{}{}
-		}
-	}
-	removed := s.pruneDetailsLocked(func(detail RequestDetail) bool {
-		_, remove := removeIDs[detail.internalID]
-		return remove
-	})
-	if removed > 0 {
-		s.historyGeneration++
-		s.markChangedLocked()
-	}
-	s.mu.Unlock()
-	return removed
+	return s.pruneWindow(limit, time.Time{})
 }
 
-func (s *RequestStatistics) pruneDetailsLocked(remove func(RequestDetail) bool) int {
-	if remove == nil {
-		return 0
+func (s *RequestStatistics) pruneWindow(limit int, cutoff time.Time) int {
+	s.flushPending()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	count := len(s.detailLocations)
+	n := s.trimWindowLocked(time.Now().UTC(), max(0, count-limit), cutoff, count)
+	if n > 0 {
+		s.historyGeneration++
 	}
-	removed := 0
-	for apiName, stats := range s.apis {
-		if stats == nil {
-			delete(s.apis, apiName)
-			continue
-		}
-		for modelName, modelStatsValue := range stats.Models {
-			if modelStatsValue == nil {
-				delete(stats.Models, modelName)
-				continue
-			}
-			details := modelStatsValue.Details
-			kept := details[:0]
-			for _, detail := range details {
-				if remove(detail) {
-					removed++
-					continue
-				}
-				kept = append(kept, detail)
-			}
-			for index := len(kept); index < len(details); index++ {
-				details[index] = RequestDetail{}
-			}
-			modelStatsValue.Details = kept
-			if len(kept) == 0 {
-				delete(stats.Models, modelName)
-			}
-		}
-		if len(stats.Models) == 0 {
-			delete(s.apis, apiName)
-		}
-	}
-	if removed > 0 {
-		s.rebuildLocked()
-	}
-	return removed
+	return n
+}
+
+// BeginRestore tracks explicit credential deletions only during the bounded
+// asynchronous restore. Unrelated credentials still participate in the merge.
+func (s *RequestStatistics) BeginRestore() (uint64, func()) {
+	s.flushPending()
+	s.mu.Lock()
+	s.restoreRemovals = make(map[string]struct{})
+	generation := s.historyGeneration
+	s.mu.Unlock()
+	return generation, func() { s.mu.Lock(); s.restoreRemovals = nil; s.mu.Unlock() }
 }

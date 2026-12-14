@@ -112,11 +112,33 @@ func (cache *usageAuthPaginationCache) storeLocked(key string, rows []usageAuthR
 	}
 }
 
+func (h *Handler) queryUsageAuthRows(stats *usage.RequestStatistics, query usage.AuthUsageQuery, page usageAuthPageQuery, includeCost bool) ([]usageAuthRow, map[string]usage.AuthCost) {
+	var snapshots []usage.AuthUsageSnapshot
+	var costs map[string]usage.AuthCost
+	if stats != nil {
+		if includeCost {
+			snapshots, costs = stats.AuthSummariesWithCosts(query.AuthIndexes, h.usageCostPrices())
+		} else {
+			snapshots = stats.AuthSummariesForQuery(query)
+		}
+	}
+	summaries := make(map[string]usage.AuthUsageSnapshot, len(snapshots))
+	for _, summary := range snapshots {
+		summaries[summary.AuthIndex] = summary
+	}
+	rows := h.mergeUsageAuthRows(query.AuthIndexes, summaries)
+	if page.Enabled {
+		rows = filterUsageAuthRows(rows, page)
+		sortUsageAuthRows(rows, page)
+	}
+	return rows, costs
+}
+
 func (h *Handler) cachedUsageAuthRows(timeRange usage.TimeRange, authIndexes []string, query usageAuthPageQuery) []usageAuthRow {
 	if h == nil {
 		return nil
 	}
-	manager := h.authManager
+	manager := h.routingSnapshot().manager
 	stats := h.usageStatisticsSnapshot()
 	cache := &h.usageAuthPagination
 	key := usageAuthQueryCacheKey(query, timeRange, authIndexes)
@@ -139,17 +161,8 @@ func (h *Handler) cachedUsageAuthRows(timeRange usage.TimeRange, authIndexes []s
 		}
 		cache.mu.Unlock()
 
-		infos := h.usageAuthInfoByIndex()
-		summaries := make(map[string]usage.AuthUsageSnapshot)
-		if stats != nil {
-			usageQuery := usage.AuthUsageQuery{TimeRange: timeRange, AuthIndexes: authIndexes}
-			for _, summary := range stats.AuthSummariesForQuery(usageQuery) {
-				summaries[summary.AuthIndex] = summary
-			}
-		}
-		rows := mergeUsageAuthRows(authIndexes, infos, summaries)
-		rows = filterUsageAuthRows(rows, query)
-		sortUsageAuthRows(rows, query)
+		usageQuery := usage.AuthUsageQuery{TimeRange: timeRange, AuthIndexes: authIndexes}
+		rows, _ := h.queryUsageAuthRows(stats, usageQuery, query, false)
 
 		latestCatalogRevision := uint64(0)
 		if manager != nil {
@@ -257,23 +270,26 @@ func usageAuthFilterSet(raw string) map[string]struct{} {
 	return values
 }
 
-func mergeUsageAuthRows(authIndexes []string, infos map[string]usageAuthInfo, summaries map[string]usage.AuthUsageSnapshot) []usageAuthRow {
+func (h *Handler) mergeUsageAuthRows(authIndexes []string, summaries map[string]usage.AuthUsageSnapshot) []usageAuthRow {
 	if len(authIndexes) > 0 {
+		// Resolve only the requested indexes from the manager's lightweight usage catalog.
+		manager := h.routingSnapshot().manager
 		rows := make([]usageAuthRow, 0, len(authIndexes))
 		for _, authIndex := range authIndexes {
 			summary, hasUsage := summaries[authIndex]
-			info, current := infos[authIndex]
+			info, current := manager.UsageAuthInfoByIndex(authIndex)
 			if !hasUsage && !current {
 				continue
 			}
 			if summary.AuthIndex == "" {
 				summary.AuthIndex = authIndex
 			}
-			rows = append(rows, usageAuthRow{Summary: summary, Info: info, Stale: !current})
+			rows = append(rows, usageAuthRow{Summary: summary, Info: usageAuthInfoFromCore(info), Stale: !current})
 		}
 		return rows
 	}
 
+	infos := h.usageAuthInfoByIndex()
 	rows := make([]usageAuthRow, 0, len(infos)+len(summaries))
 	seen := make(map[string]struct{}, len(infos))
 	for authIndex, info := range infos {

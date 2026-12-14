@@ -111,3 +111,18 @@ func TestApplyRuntimeConfigRestoresFailedCredentialSync(t *testing.T) {
 		})
 	}
 }
+
+func TestApplyRuntimeProxyTrustNeedsRestart(t *testing.T) {
+	for _, next := range []config.TrustedProxyList{{}, {"192.0.2.1"}} {
+		s := &Service{cfg: &config.Config{}}
+		for round := range 2 {
+			result, err := s.ApplyRuntimeConfig(t.Context(), &config.Config{TrustedProxies: next, RequestRetry: 2})
+			if err != nil || !result.RestartRequired || !slices.Contains(result.RestartFields, "trusted-proxies") || result.Deduplicated != (round == 1) {
+				t.Fatalf("round %d: result=%+v err=%v", round, result, err)
+			}
+			if active := s.currentConfig(); active.TrustedProxies != nil || active.RequestRetry != 2 {
+				t.Fatal("proxy trust changed on a running listener or blocked a live update")
+			}
+		}
+	}
+}

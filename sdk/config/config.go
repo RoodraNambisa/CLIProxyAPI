@@ -12,6 +12,7 @@ import (
 type ThinkingSupport = registry.ThinkingSupport
 
 const MaxModelThinkingBudget = internalconfig.MaxModelThinkingBudget
+const DefaultUsageMemoryMaxDetails = internalconfig.DefaultUsageMemoryMaxDetails
 
 type SDKConfig = internalconfig.SDKConfig
 type ClientConfig = internalconfig.ClientConfig
@@ -45,6 +46,7 @@ const (
 
 type GoogleUltraConfig = internalconfig.GoogleUltraConfig
 type Config = internalconfig.Config
+type TrustedProxyList = internalconfig.TrustedProxyList
 type RuntimeApplyResult = internalconfig.RuntimeApplyResult
 
 type StreamingConfig = internalconfig.StreamingConfig
