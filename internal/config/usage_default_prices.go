@@ -50,6 +50,15 @@ func DefaultUsageModelPrices() map[string]UsageModelPrice {
 		"gpt-4o-mini":        price(0.15, 0.60, 0.075),
 
 		// Anthropic
+		"claude-fable-5-2":           price(8, 40, 0.2),
+		"claude-fable-5-1":           price(10, 50, 0.25),
+		"claude-fable-5":             price(10, 50, 1),
+		"claude-opus-5-5":            price(4, 20, 0.2),
+		"claude-opus-5":              price(5, 25, 0.5),
+		"claude-opus-4-8":            price(5, 25, 0.5),
+		"claude-sonnet-5-5":          price(2, 10, 0.1),
+		"claude-sonnet-5":            price(2, 10, 0.2),
+		"claude-haiku-5-5":           price(0.1, 0.5, 0.01),
 		"claude-opus-4-7":            price(5, 25, 0.50),
 		"claude-opus-4-6":            price(5, 25, 0.50),
 		"claude-opus-4-5-20251101":   price(5, 25, 0.50),
@@ -61,6 +70,10 @@ func DefaultUsageModelPrices() map[string]UsageModelPrice {
 		"claude-haiku-4-5-20251001":  price(1, 5, 0.10),
 
 		// Google
+		"gemini-4-carbon":        price(4, 20, 0.2),
+		"gemini-4-neon":          price(3, 15, 0.15),
+		"gemini-4-hydrogen":      price(1.5, 7.5, 0.075),
+		"gemini-4-argon":         price(4, 20, 0.2),
 		"gemini-3.1-pro-preview": price(2, 12, 0.20),
 		"gemini-3.1-flash-lite":  price(0.25, 1.50, 0.025),
 		"gemini-3-flash-preview": price(0.50, 3, 0.05),
@@ -69,6 +82,7 @@ func DefaultUsageModelPrices() map[string]UsageModelPrice {
 		"gemini-2.5-flash-lite":  price(0.10, 0.40, 0.01),
 
 		// xAI
+		"grok-4.6":                     price(2, 6, 0.5),
 		"grok-4.7":                     price(2, 6, 0.50),
 		"grok-4.5":                     price(2, 6, 0.30),
 		"grok-4.3":                     price(1.25, 2.50, 0.20),
@@ -77,6 +91,19 @@ func DefaultUsageModelPrices() map[string]UsageModelPrice {
 		"grok-4.20-multi-agent-0309":   price(1.25, 2.50, 0.20),
 
 		// Moonshot AI
-		"kimi-k2.6": price(0.95, 4, 0.16),
+		"kimi-k3.1-pro": price(2, 10, 0.2),
+		"kimi-k3":       price(3, 15, 0.3),
+		"kimi-k2.6":     price(0.95, 4, 0.16),
+
+		// Z.AI
+		"glm-5.4":        price(1.4, 4.4, 0.26),
+		"glm-5.3":        price(1.4, 4.4, 0.26),
+		"glm-5.3-flash":  price(0.15, 0.5, 0.03),
+		"glm-5.3-flashx": price(0.37, 1.25, 0.075),
+		"glm-5.2":        price(1.4, 4.4, 0.26),
+		"glm-5.1":        price(1.4, 4.4, 0.26),
+		"glm-5":          price(1, 3.2, 0.2),
+		"glm-4.7":        price(0.6, 2.2, 0.11),
+		"glm-4.6":        price(0.6, 2.2, 0.11),
 	}
 }
