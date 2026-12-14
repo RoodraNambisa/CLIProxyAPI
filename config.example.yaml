@@ -49,11 +49,13 @@ tls:
   cert: ""
   key: ""
 
-# Shared live-traffic display preferences for every management browser.
-# Both panels are visible by default; hiding them stops the corresponding UI polling.
+# Shared display preferences for every management browser.
+# Both live traffic panels are visible by default. Hiding them stops the corresponding UI polling.
 management-ui:
   api-key-traffic: true
   credential-traffic: true
+  # Show estimated cumulative USD costs for credentials on the current page.
+  credential-usage-cost: false
   # Shared request-detail column IDs. Omit or use [] for the default view.
   # usage-detail-columns: [timestamp, model, reasoning, effective_service_tier, service_tier_source, response_service_tier, result, latency, total_tokens]
 

@@ -326,42 +326,43 @@ func (h *Handler) GetUsageAuthSummaries(c *gin.Context) {
 		return
 	}
 	authIndexes := parseUsageAuthIndexList(c)
-	if pageQuery.Enabled {
-		rows := h.cachedUsageAuthRows(timeRange, authIndexes, pageQuery)
-		total := len(rows)
-		pageRows, page, totalPages := paginateUsageAuthRows(rows, pageQuery.Page, pageQuery.PageSize)
-		auths := make([]gin.H, 0, len(pageRows))
-		for _, row := range pageRows {
-			auths = append(auths, buildUsageAuthResponse(row.Summary, row.Info, row.Stale))
-		}
-		c.Header("Cache-Control", "no-store")
-		c.JSON(http.StatusOK, gin.H{
-			"auths": auths,
-			"total": total,
-			"pagination": gin.H{
-				"enabled":     true,
-				"page":        page,
-				"page_size":   pageQuery.PageSize,
-				"total_pages": totalPages,
-			},
-		})
-		return
+	_, hasFrom := c.GetQuery("from")
+	_, hasTo := c.GetQuery("to")
+	includeCost := len(authIndexes) > 0 && !hasFrom && !hasTo && c.Query("include_cost") == "true"
+
+	var rows []usageAuthRow
+	var costs map[string]usage.AuthCost
+	// Prices can change independently of the usage and catalog cache versions.
+	if pageQuery.Enabled && !includeCost {
+		rows = h.cachedUsageAuthRows(timeRange, authIndexes, pageQuery)
+	} else {
+		query := usage.AuthUsageQuery{TimeRange: timeRange, AuthIndexes: authIndexes}
+		rows, costs = h.queryUsageAuthRows(h.usageStatisticsSnapshot(), query, pageQuery, includeCost)
 	}
 
-	infoByIndex := h.usageAuthInfoByIndex()
-	summaries := map[string]usage.AuthUsageSnapshot{}
-	if stats := h.usageStatisticsSnapshot(); stats != nil {
-		query := usage.AuthUsageQuery{TimeRange: timeRange, AuthIndexes: authIndexes}
-		for _, summary := range stats.AuthSummariesForQuery(query) {
-			summaries[summary.AuthIndex] = summary
+	response := gin.H{}
+	if pageQuery.Enabled {
+		response["total"] = len(rows)
+		pageRows, page, totalPages := paginateUsageAuthRows(rows, pageQuery.Page, pageQuery.PageSize)
+		rows = pageRows
+		response["pagination"] = gin.H{
+			"enabled":     true,
+			"page":        page,
+			"page_size":   pageQuery.PageSize,
+			"total_pages": totalPages,
 		}
+		c.Header("Cache-Control", "no-store")
 	}
-	rows := mergeUsageAuthRows(authIndexes, infoByIndex, summaries)
 	auths := make([]gin.H, 0, len(rows))
 	for _, row := range rows {
-		auths = append(auths, buildUsageAuthResponse(row.Summary, row.Info, row.Stale))
+		item := buildUsageAuthResponse(row.Summary, row.Info, row.Stale)
+		if cost, ok := costs[row.Summary.AuthIndex]; ok {
+			item["cost"] = cost
+		}
+		auths = append(auths, item)
 	}
-	c.JSON(http.StatusOK, gin.H{"auths": auths})
+	response["auths"] = auths
+	c.JSON(http.StatusOK, response)
 }
 
 // GetUsageFacets returns bounded remote suggestions for high-cardinality usage filters.

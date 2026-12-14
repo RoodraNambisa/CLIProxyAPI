@@ -3,13 +3,14 @@ package config
 import "fmt"
 
 // ManagementUIConfig controls shared presentation preferences without changing admission policies.
-// Nil values keep the corresponding live traffic panel visible.
+// Live traffic panels default to visible. Cumulative credential costs default to hidden.
 type ManagementUIConfig struct {
 	// Empty means the built-in selection. IDs are owned by the UI so newer
 	// panels can add columns without a coordinated server upgrade.
-	UsageDetailColumns []string `yaml:"usage-detail-columns,omitempty" json:"usage-detail-columns,omitempty"`
-	APIKeyTraffic      *bool    `yaml:"api-key-traffic,omitempty" json:"api-key-traffic,omitempty"`
-	CredentialTraffic  *bool    `yaml:"credential-traffic,omitempty" json:"credential-traffic,omitempty"`
+	UsageDetailColumns  []string `yaml:"usage-detail-columns,omitempty" json:"usage-detail-columns,omitempty"`
+	APIKeyTraffic       *bool    `yaml:"api-key-traffic,omitempty" json:"api-key-traffic,omitempty"`
+	CredentialTraffic   *bool    `yaml:"credential-traffic,omitempty" json:"credential-traffic,omitempty"`
+	CredentialUsageCost *bool    `yaml:"credential-usage-cost,omitempty" json:"credential-usage-cost,omitempty"`
 }
 
 func (ui ManagementUIConfig) validateDetailColumns() error {

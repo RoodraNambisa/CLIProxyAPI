@@ -15,6 +15,8 @@
   - 支持对反复撞额度的账号自动禁用，或者达到阈值后自动清理
 - 使用统计和历史快照分开管理
   - `usage-statistics-enabled` 控制使用统计，`usage-statistics-persistence-enabled` 控制历史恢复与写入
+  - [内存明细](docs/management-console_CN.md#内存明细与累计费用)默认最多 100 万条，清理最旧明细时保留累计量和计费数据
+  - [官方标准价](docs/usage-model-prices_CN.md)支持自定义覆盖，可在凭证列表和卡片查看累计消耗
   - 并发、排队和实时 RPM 使用当前进程的内存，重启后重新计数
 - 增加了新路由策略：
   - `routing.strategy=random`
@@ -29,7 +31,7 @@
   - 慢的模型同步放到后台
   - scheduler 热路径减少锁竞争
 - 补了使用统计里的 `client_ip` 统一口径：
-  - HTTP 日志和 usage 统计共用同一套解析规则
+  - HTTP 日志、Usage 和管理限制共用请求进入时识别的地址，支持 Zeabur 自动识别
   - 快照合并去重把 `client_ip` 也纳入判断
 - 增加了 Codex-backed OpenAI Images 兼容层：
   - 支持 `POST /v1/images/generations`
