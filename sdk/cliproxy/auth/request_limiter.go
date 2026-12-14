@@ -411,7 +411,7 @@ func (l *authRequestWindowLimiter) tryAcquireIndexedAt(authID string, policy aut
 	}
 	if policy.requestSlot != nil {
 		reservation.debit = policy.debit
-		policy.requestSlot.Bind(reservation)
+		policy.requestSlot.BindCredential(reservation, authID)
 		return true, authRequestLimitBlock{}, reservation.exhaustedUntil
 	}
 	reservation.Commit()
@@ -519,7 +519,7 @@ func commitImmediateAuthRequestReservation(executor ProviderExecutor, requestSlo
 	if deferred, ok := executor.(DeferredAuthRequestCommitter); ok && deferred.DeferAuthRequestCommitUntilUpstream() {
 		return
 	}
-	requestSlot.Commit()
+	requestSlot.CommitAtSelection()
 }
 
 type authRequestLimitBlock struct {

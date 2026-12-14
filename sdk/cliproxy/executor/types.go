@@ -3,6 +3,8 @@ package executor
 import (
 	"context"
 	"errors"
+	"hash/maphash"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -357,26 +359,53 @@ type AuthRequestReservation interface {
 // RequestExecutionDiagnostics records request ownership and upstream commit
 // boundaries without attaching provider secrets to usage records.
 type RequestExecutionDiagnostics struct {
-	mu            sync.RWMutex
-	failureStage  string
-	errorCode     string
-	selected      atomic.Bool
-	committed     atomic.Bool
-	slotConsumed  atomic.Bool
-	attemptCommit atomic.Bool
+	mu           sync.Mutex
+	committed    bool
+	slotConsumed bool
+	first        executionAttempt
+	current      *executionAttempt
+	counts       executionCounts
+	trace        attemptTrace
+}
+
+// The slot and its transport callbacks share one marker per binding. Keep the
+// first marker inline so a request without retries needs no extra allocation.
+type executionAttempt struct {
+	diagnostics  *RequestExecutionDiagnostics
+	credential   uint64
+	failureStage string
+	errorCode    string
+	dispatched   atomic.Bool // Also read while settling usage, without taking the diagnostics lock.
+	committed    bool
+	number       uint16 // Zero until a dispatch is counted.
+}
+
+type executionCounts struct {
+	seed               maphash.Seed
+	lastCredential     uint64
+	attempts           uint16
+	credentialSwitches uint16
+}
+
+// ForBootstrapRetry carries only dispatch history into a fresh stream round.
+// A late reporter from the old stream cannot change the new round's state.
+func (d *RequestExecutionDiagnostics) ForBootstrapRetry() *RequestExecutionDiagnostics {
+	next := &RequestExecutionDiagnostics{}
+	if d != nil {
+		d.mu.Lock()
+		next.counts = d.counts
+		next.trace.first = d.trace.first
+		next.trace.history = d.trace.history
+		d.mu.Unlock()
+	}
+	return next
 }
 
 // ClearFailure removes attempt-local failure metadata before the next
 // credential attempt while preserving request-level selection and commit
 // ownership flags.
 func (d *RequestExecutionDiagnostics) ClearFailure() {
-	if d == nil {
-		return
-	}
-	d.mu.Lock()
-	d.failureStage = ""
-	d.errorCode = ""
-	d.mu.Unlock()
+	d.SetFailure("", "")
 }
 
 // RequestExecutionDiagnosticsSnapshot is the immutable public view persisted
@@ -387,6 +416,11 @@ type RequestExecutionDiagnosticsSnapshot struct {
 	CredentialSelected      bool
 	UpstreamCommitted       bool
 	AuthRequestSlotConsumed bool
+	// Attempts counts observed upstream executions, including the first.
+	// Zero means no dispatch was observed.
+	Attempts uint16
+	// CredentialSwitches counts changes between consecutive observed attempts.
+	CredentialSwitches uint16
 }
 
 // RequestExecutionMetricsSnapshot is a monotonic process-local view of
@@ -447,32 +481,77 @@ func (d *RequestExecutionDiagnostics) SetFailure(stage, code string) {
 		return
 	}
 	d.mu.Lock()
-	d.failureStage = strings.TrimSpace(stage)
-	d.errorCode = strings.TrimSpace(code)
+	a := d.currentOrFirstLocked()
+	a.failureStage = strings.TrimSpace(stage)
+	a.errorCode = strings.TrimSpace(code)
 	d.mu.Unlock()
 }
 
-func (d *RequestExecutionDiagnostics) markCredentialSelected() {
-	if d != nil {
-		d.selected.Store(true)
+// Preflight diagnostics use the inline entry until a credential is bound.
+func (d *RequestExecutionDiagnostics) currentOrFirstLocked() *executionAttempt {
+	if d.current != nil {
+		return d.current
 	}
+	return &d.first
 }
 
-func (d *RequestExecutionDiagnostics) markUpstreamCommitted(slotConsumed bool) {
+func (d *RequestExecutionDiagnostics) beginAttempt(credentialID string) *executionAttempt {
 	if d == nil {
+		return nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	attempt := &d.first
+	if d.current != nil {
+		attempt = &executionAttempt{}
+	}
+	attempt.failureStage, attempt.errorCode = "", ""
+	attempt.diagnostics = d
+	if credentialID != "" {
+		if d.counts.seed == (maphash.Seed{}) {
+			d.counts.seed = maphash.MakeSeed()
+		}
+		attempt.credential = maphash.String(d.counts.seed, credentialID)
+	}
+	d.current = attempt
+	return attempt
+}
+
+func (attempt *executionAttempt) markUpstreamCommitted(slotConsumed, dispatched bool) {
+	if attempt == nil {
 		return
 	}
-	d.committed.Store(true)
-	d.attemptCommit.Store(true)
-	if slotConsumed {
-		d.slotConsumed.Store(true)
+	d := attempt.diagnostics
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.committed = true
+	d.slotConsumed = d.slotConsumed || slotConsumed
+	attempt.committed = true
+	if !dispatched || attempt.number != 0 {
+		return
 	}
+	attempt.dispatched.Store(true)
+	if d.counts.attempts == math.MaxUint16 {
+		return
+	}
+	d.counts.attempts++
+	attempt.number = d.counts.attempts
+	d.trace.started = time.Since(attemptClockOrigin)
+	if last := d.counts.lastCredential; last != 0 && attempt.credential != 0 && last != attempt.credential {
+		d.counts.credentialSwitches++
+	}
+	d.counts.lastCredential = attempt.credential
 }
 
 // CurrentAttemptCommitted reports whether the currently bound credential
 // attempt crossed its upstream commit boundary.
 func (d *RequestExecutionDiagnostics) CurrentAttemptCommitted() bool {
-	return d != nil && d.attemptCommit.Load()
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.current != nil && d.current.committed
 }
 
 // Snapshot returns a concurrency-safe copy of the current diagnostics.
@@ -480,16 +559,18 @@ func (d *RequestExecutionDiagnostics) Snapshot() RequestExecutionDiagnosticsSnap
 	if d == nil {
 		return RequestExecutionDiagnosticsSnapshot{}
 	}
-	d.mu.RLock()
-	snapshot := RequestExecutionDiagnosticsSnapshot{
-		FailureStage: d.failureStage,
-		ErrorCode:    d.errorCode,
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	a := d.currentOrFirstLocked()
+	return RequestExecutionDiagnosticsSnapshot{
+		FailureStage:            a.failureStage,
+		ErrorCode:               a.errorCode,
+		CredentialSelected:      d.current != nil,
+		UpstreamCommitted:       d.committed,
+		AuthRequestSlotConsumed: d.slotConsumed,
+		Attempts:                d.counts.attempts,
+		CredentialSwitches:      d.counts.credentialSwitches,
 	}
-	d.mu.RUnlock()
-	snapshot.CredentialSelected = d.selected.Load()
-	snapshot.UpstreamCommitted = d.committed.Load()
-	snapshot.AuthRequestSlotConsumed = d.slotConsumed.Load()
-	return snapshot
 }
 
 // AuthRequestSlot carries an attempt-local request-limit reservation from auth
@@ -498,6 +579,7 @@ type AuthRequestSlot struct {
 	mu                       sync.RWMutex
 	reservation              AuthRequestReservation
 	diagnostics              *RequestExecutionDiagnostics
+	attempt                  *executionAttempt
 	metrics                  *RequestExecutionMetrics
 	reservationDurationNanos atomic.Uint64
 }
@@ -544,20 +626,21 @@ func (s *AuthRequestSlot) ReservationDurationNanos() uint64 {
 // pending reservation is released before replacement so retries do not retain
 // capacity that never reached an upstream request.
 func (s *AuthRequestSlot) Bind(reservation AuthRequestReservation) {
+	s.BindCredential(reservation, "")
+}
+
+// BindCredential associates a reservation with a routing identity for switch
+// counting. Diagnostics retain only a request-local hash of that identity.
+func (s *AuthRequestSlot) BindCredential(reservation AuthRequestReservation, credentialID string) {
 	if s == nil || reservation == nil {
 		return
 	}
 	s.mu.Lock()
 	previous := s.reservation
 	s.reservation = reservation
-	diagnostics := s.diagnostics
+	s.attempt = s.diagnostics.beginAttempt(credentialID)
 	metrics := s.metrics
 	s.mu.Unlock()
-	diagnostics.ClearFailure()
-	if diagnostics != nil {
-		diagnostics.attemptCommit.Store(false)
-	}
-	diagnostics.markCredentialSelected()
 	if metrics != nil && reservation.Consumed() {
 		metrics.authSlotReserved.Add(1)
 	}
@@ -587,6 +670,7 @@ func settleReleasedReservation(reservation AuthRequestReservation, metrics *Requ
 const (
 	requestUsageOutcomeOpen uint8 = iota
 	requestUsageOutcomeStreamAccepted
+	requestUsageOutcomeAwaitingFailure
 	requestUsageOutcomeSucceeded
 	requestUsageOutcomeFailed
 )
@@ -595,10 +679,91 @@ const (
 // internal credential retry cannot publish multiple primary failures for one
 // downstream request.
 type RequestUsageOutcome struct {
-	mu              sync.Mutex
-	state           uint8
-	acceptedAttempt *RequestUsageAttempt
-	pendingFailure  requestUsageFailure
+	mu            sync.Mutex
+	state         uint8
+	bootstrap     bool
+	localFailure  bool
+	selected      bool // Accepted or canceled stream, including a pending late callback.
+	streamAttempt *RequestUsageAttempt
+	pending       requestUsagePublication // Latest report while routing is open.
+	upstream      requestUsagePublication // Last dispatch, possibly awaiting its reporter.
+}
+
+// NewBootstrapUsageOutcome defers one ExecuteStream call's primary record
+// until the handler commits the response or replaces this stream.
+func NewBootstrapUsageOutcome() *RequestUsageOutcome {
+	return &RequestUsageOutcome{bootstrap: true}
+}
+
+// ReplaceBootstrap keeps the dispatched failure when a replay fails locally.
+// Retire the other round before either can publish a late report.
+func (o *RequestUsageOutcome) ReplaceBootstrap(retry *RequestUsageOutcome) *RequestUsageOutcome {
+	if retry == nil || retry == o {
+		return o
+	}
+	var observed bool
+	if o != nil {
+		o.mu.Lock()
+		observed = o.streamAttempt.dispatched() || (o.pending.publish != nil && !o.localFailure)
+		o.mu.Unlock()
+	}
+	retry.mu.Lock()
+	if !retry.selected && !retry.streamAttempt.dispatched() &&
+		(retry.pending.publish == nil || observed && retry.localFailure) {
+		retry.pending = requestUsagePublication{}
+		retry.upstream = requestUsagePublication{}
+		retry.state = requestUsageOutcomeFailed
+		retry.mu.Unlock()
+		return o
+	}
+	retry.mu.Unlock()
+	if o != nil {
+		o.mu.Lock()
+		o.state = requestUsageOutcomeFailed
+		o.pending = requestUsagePublication{}
+		o.upstream = requestUsagePublication{}
+		o.mu.Unlock()
+	}
+	return retry
+}
+
+// CommitBootstrap releases the selected round's record. The reporter may
+// also finish after this call, including after downstream cancellation.
+func (o *RequestUsageOutcome) CommitBootstrap() {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	if !o.bootstrap {
+		o.mu.Unlock()
+		return
+	}
+	o.bootstrap = false
+	if o.state == requestUsageOutcomeOpen {
+		o.mu.Unlock()
+		return
+	}
+	publish := o.pending.publish
+	o.pending = requestUsagePublication{}
+	o.mu.Unlock()
+	if publish != nil {
+		publish()
+	}
+}
+
+// finishLocked consumes the lock. Never invoke a usage callback under it.
+func (o *RequestUsageOutcome) finishLocked(state uint8, publish func()) {
+	o.state = state
+	o.pending = requestUsagePublication{}
+	o.upstream = requestUsagePublication{}
+	if o.bootstrap {
+		o.pending.publish = publish
+		publish = nil
+	}
+	o.mu.Unlock()
+	if publish != nil {
+		publish()
+	}
 }
 
 type requestUsageOutcomeContextKey struct{}
@@ -607,10 +772,55 @@ type requestUsageAttemptContextKey struct{}
 // RequestUsageAttempt identifies one provider stream attempt within a
 // downstream request. Pointer identity is intentionally request-local.
 type RequestUsageAttempt struct {
-	marker byte
+	binding *executionAttempt
 }
 
-type requestUsageFailure struct {
+func (a *RequestUsageAttempt) dispatched() bool {
+	return a != nil && a.binding != nil && a.binding.dispatched.Load()
+}
+
+func usageAttemptState(ctx context.Context) *upstreamAttemptState {
+	if ctx == nil {
+		return nil
+	}
+	state, _ := ctx.Value(upstreamAttemptContextKey{}).(*upstreamAttemptState)
+	return state
+}
+
+func (s *upstreamAttemptState) localFailure(cause error) bool {
+	return s != nil && !s.attempted.Load() && (s.commit.attempt == nil || !s.commit.attempt.dispatched.Load()) &&
+		!IsUpstreamAttemptError(cause)
+}
+
+// FailureForAttempt reads the reporting binding even if selection has moved
+// on. An undispatched retry can inherit a frozen history, but cannot add a
+// result or change the duration of an earlier dispatch.
+func (d *RequestExecutionDiagnostics) FailureForAttempt(ctx context.Context, cause error) (stage, code string, prior *AttemptHistory) {
+	if d == nil {
+		return "", "", nil
+	}
+	state := usageAttemptState(ctx)
+	d.mu.Lock()
+	a := d.currentOrFirstLocked()
+	if state != nil && state.commit.attempt != nil && state.commit.attempt.diagnostics == d {
+		a = state.commit.attempt
+		if a == d.current && !a.dispatched.Load() {
+			prior = d.trace.history
+		}
+	}
+	stage, code = a.failureStage, a.errorCode
+	d.mu.Unlock()
+	if stage == "" && state != nil {
+		if state.localFailure(cause) {
+			stage = "execution"
+		} else {
+			stage = "upstream"
+		}
+	}
+	return stage, code, prior
+}
+
+type requestUsagePublication struct {
 	attempt *RequestUsageAttempt
 	publish func()
 }
@@ -637,9 +847,27 @@ func RequestUsageOutcomeFromContext(ctx context.Context) *RequestUsageOutcome {
 // WithRequestUsageAttempt returns a child context and an opaque attempt token
 // used to distinguish an accepted stream from superseded provider attempts.
 func WithRequestUsageAttempt(ctx context.Context) (context.Context, *RequestUsageAttempt) {
-	attempt := &RequestUsageAttempt{marker: 1}
+	attempt := &RequestUsageAttempt{}
 	if ctx == nil {
 		return ctx, attempt
+	}
+	// Capture this binding before the next credential can replace it.
+	// Cancellation or a first-chunk error may precede the usage callback.
+	if d := RequestExecutionDiagnosticsFromContext(ctx); d != nil {
+		d.mu.Lock()
+		attempt.binding = d.current
+		d.mu.Unlock()
+	}
+	if outcome := RequestUsageOutcomeFromContext(ctx); outcome != nil {
+		outcome.mu.Lock()
+		if outcome.state == requestUsageOutcomeOpen {
+			// Keep a slot for a late failure if the next attempt never dispatches.
+			if prev := outcome.streamAttempt; prev != outcome.upstream.attempt && prev.dispatched() {
+				outcome.upstream = requestUsagePublication{attempt: prev}
+			}
+			outcome.streamAttempt = attempt
+		}
+		outcome.mu.Unlock()
 	}
 	return context.WithValue(ctx, requestUsageAttemptContextKey{}, attempt), attempt
 }
@@ -653,9 +881,13 @@ func RequestUsageAttemptFromContext(ctx context.Context) *RequestUsageAttempt {
 	return attempt
 }
 
-// StageFailure keeps only the latest internal attempt failure until routing
-// decides that the overall request has failed. After a stream is accepted,
-// asynchronous failures are already final and are published immediately.
+// Unscoped SDK callers may report without a token before stream selection.
+// Once selected, only the matching stream can publish.
+func (o *RequestUsageOutcome) matchesAttemptLocked(attempt *RequestUsageAttempt) bool {
+	return o.streamAttempt == attempt || (o.state == requestUsageOutcomeOpen && (o.streamAttempt == nil || attempt == nil))
+}
+
+// StageFailure stages an unscoped failure until routing decides the outcome.
 func (o *RequestUsageOutcome) StageFailure(publish func()) {
 	o.StageFailureForAttempt(nil, publish)
 }
@@ -663,23 +895,45 @@ func (o *RequestUsageOutcome) StageFailure(publish func()) {
 // StageFailureForAttempt freezes the latest failed provider attempt until
 // routing decides whether it was superseded or was the accepted stream.
 func (o *RequestUsageOutcome) StageFailureForAttempt(attempt *RequestUsageAttempt, publish func()) {
+	o.StageExecutionFailure(nil, attempt, nil, publish)
+}
+
+// StageExecutionFailure gives a dispatched failure the same priority as
+// PreferUpstreamError. Cancellation and deadlines remain authoritative.
+func (o *RequestUsageOutcome) StageExecutionFailure(ctx context.Context, attempt *RequestUsageAttempt, cause error, publish func()) {
 	if o == nil || publish == nil {
 		return
 	}
+	state := usageAttemptState(ctx)
+	local := state.localFailure(cause)
+	if state == nil && attempt != nil && attempt.binding != nil {
+		// Legacy reporters may provide only the stream token.
+		local = !attempt.dispatched() && !IsUpstreamAttemptError(cause)
+	}
+	canceled := local && executionCanceled(cause)
 	o.mu.Lock()
 	switch o.state {
 	case requestUsageOutcomeOpen:
-		o.pendingFailure = requestUsageFailure{attempt: attempt, publish: publish}
+		if o.matchesAttemptLocked(attempt) {
+			if attempt == nil {
+				attempt = o.streamAttempt
+			}
+			o.localFailure = local && !canceled
+			o.pending = requestUsagePublication{attempt: attempt, publish: publish}
+			if !local {
+				o.upstream = o.pending
+			}
+		} else if attempt != nil && o.upstream.attempt == attempt {
+			o.upstream.publish = publish
+		}
 		o.mu.Unlock()
-	case requestUsageOutcomeStreamAccepted:
-		if o.acceptedAttempt != attempt {
+	case requestUsageOutcomeStreamAccepted, requestUsageOutcomeAwaitingFailure:
+		if o.streamAttempt != attempt {
 			o.mu.Unlock()
 			return
 		}
-		o.state = requestUsageOutcomeFailed
-		o.pendingFailure = requestUsageFailure{}
-		o.mu.Unlock()
-		publish()
+		o.localFailure = local && !canceled
+		o.finishLocked(requestUsageOutcomeFailed, publish)
 	default:
 		o.mu.Unlock()
 	}
@@ -702,39 +956,64 @@ func (o *RequestUsageOutcome) PublishSuccessForAttempt(attempt *RequestUsageAtte
 		return
 	}
 	o.mu.Lock()
-	if o.state == requestUsageOutcomeSucceeded || o.state == requestUsageOutcomeFailed {
+	if o.state != requestUsageOutcomeOpen && o.state != requestUsageOutcomeStreamAccepted {
 		o.mu.Unlock()
 		return
 	}
-	if o.state == requestUsageOutcomeStreamAccepted && o.acceptedAttempt != attempt {
+	if !o.matchesAttemptLocked(attempt) {
 		o.mu.Unlock()
 		return
 	}
-	o.state = requestUsageOutcomeSucceeded
-	o.acceptedAttempt = attempt
-	o.pendingFailure = requestUsageFailure{}
-	o.mu.Unlock()
-	publish()
+	o.localFailure = false
+	o.finishLocked(requestUsageOutcomeSucceeded, publish)
 }
 
-// FinalizeFailure publishes the last staged attempt failure when routing has
-// exhausted all candidates and request rounds.
+// FinalizeFailure publishes the selected attempt failure when routing has
+// exhausted all candidates and request rounds. A missing asynchronous report
+// is eligible to arrive later without blocking the caller.
 func (o *RequestUsageOutcome) FinalizeFailure() {
+	o.FinalizeExecutionFailure(nil)
+}
+
+func executionCanceled(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// FinalizeExecutionFailure pins cancellation to the active stream even when
+// its reporter has not yet run and no transport mark was made.
+func (o *RequestUsageOutcome) FinalizeExecutionFailure(err error) {
 	if o == nil {
 		return
 	}
+	canceled := executionCanceled(err)
 	o.mu.Lock()
 	if o.state != requestUsageOutcomeOpen {
 		o.mu.Unlock()
 		return
 	}
-	o.state = requestUsageOutcomeFailed
-	publish := o.pendingFailure.publish
-	o.pendingFailure = requestUsageFailure{}
-	o.mu.Unlock()
-	if publish != nil {
-		publish()
+	// Keep both candidates until routing has finished. In particular, a
+	// locally failed stream may still be accepted before its first read.
+	current := o.streamAttempt
+	o.selected = canceled && current != nil
+	missing := current != o.pending.attempt || o.pending.publish == nil
+	if missing && (o.selected || current.dispatched()) {
+		o.pending = requestUsagePublication{attempt: current}
+		o.localFailure = false
+	} else if !canceled && (o.localFailure || missing) &&
+		(o.upstream.attempt != nil || o.upstream.publish != nil) {
+		o.pending = o.upstream
+		o.localFailure = false
 	}
+	o.upstream = requestUsagePublication{}
+	if o.pending.attempt != nil {
+		o.streamAttempt = o.pending.attempt
+	}
+	if o.pending.publish == nil && o.streamAttempt != nil {
+		o.state = requestUsageOutcomeAwaitingFailure
+		o.mu.Unlock()
+		return
+	}
+	o.finishLocked(requestUsageOutcomeFailed, o.pending.publish)
 }
 
 // FinalizeSuccess discards failures from internal attempts when another
@@ -746,8 +1025,9 @@ func (o *RequestUsageOutcome) FinalizeSuccess() {
 	o.mu.Lock()
 	if o.state == requestUsageOutcomeOpen {
 		o.state = requestUsageOutcomeSucceeded
-		o.acceptedAttempt = nil
-		o.pendingFailure = requestUsageFailure{}
+		o.streamAttempt = nil
+		o.pending = requestUsagePublication{}
+		o.upstream = requestUsagePublication{}
 	}
 	o.mu.Unlock()
 }
@@ -771,18 +1051,16 @@ func (o *RequestUsageOutcome) AcceptStreamAttempt(attempt *RequestUsageAttempt) 
 		o.mu.Unlock()
 		return
 	}
-	pending := o.pendingFailure
-	if attempt != nil && pending.attempt == attempt && pending.publish != nil {
-		o.state = requestUsageOutcomeFailed
-		o.acceptedAttempt = attempt
-		o.pendingFailure = requestUsageFailure{}
-		o.mu.Unlock()
-		pending.publish()
+	o.streamAttempt = attempt
+	o.selected = true
+	if attempt != nil && o.pending.attempt == attempt && o.pending.publish != nil {
+		o.finishLocked(requestUsageOutcomeFailed, o.pending.publish)
 		return
 	}
 	o.state = requestUsageOutcomeStreamAccepted
-	o.acceptedAttempt = attempt
-	o.pendingFailure = requestUsageFailure{}
+	o.pending = requestUsagePublication{}
+	o.upstream = requestUsagePublication{}
+	o.localFailure = false
 	o.mu.Unlock()
 }
 
@@ -798,12 +1076,18 @@ func (s *AuthRequestSlot) current() AuthRequestReservation {
 
 // Commit keeps the reserved capacity until its original request window ends.
 func (s *AuthRequestSlot) Commit() bool {
-	return s.commitSnapshot().commit()
+	return s.commitSnapshot().commit(true)
+}
+
+// CommitAtSelection preserves legacy capacity accounting before preparation.
+// Only a later transport mark or explicit executor Commit proves dispatch.
+func (s *AuthRequestSlot) CommitAtSelection() bool {
+	return s.commitSnapshot().commit(false)
 }
 
 type authRequestCommit struct {
 	reservation AuthRequestReservation
-	diagnostics *RequestExecutionDiagnostics
+	attempt     *executionAttempt
 	metrics     *RequestExecutionMetrics
 }
 
@@ -814,12 +1098,12 @@ func (s *AuthRequestSlot) commitSnapshot() authRequestCommit {
 		return authRequestCommit{}
 	}
 	s.mu.RLock()
-	snapshot := authRequestCommit{s.reservation, s.diagnostics, s.metrics}
+	snapshot := authRequestCommit{s.reservation, s.attempt, s.metrics}
 	s.mu.RUnlock()
 	return snapshot
 }
 
-func (s authRequestCommit) commit() bool {
+func (s authRequestCommit) commit(dispatched bool) bool {
 	if s.reservation == nil {
 		return false
 	}
@@ -828,7 +1112,7 @@ func (s authRequestCommit) commit() bool {
 		s.metrics.upstreamCommitted.Add(1)
 	}
 	if committed || s.reservation.Committed() {
-		s.diagnostics.markUpstreamCommitted(s.reservation.Consumed())
+		s.attempt.markUpstreamCommitted(s.reservation.Consumed(), dispatched)
 	}
 	return committed
 }

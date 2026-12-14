@@ -104,6 +104,8 @@ func (s *Server) registerManagementRoutes() {
 	{
 		mgmt.GET("/server/server-id", s.mgmt.GetServerID)
 		mgmt.GET("/startup/status", s.getStartupStatus)
+		mgmt.GET("/network/client-ip", s.managementClientIP)
+		mgmt.GET("/available-models", s.mgmt.GetAvailableModels)
 		mgmt.GET("/usage", s.mgmt.GetUsageStatistics)
 		mgmt.DELETE("/usage", s.mgmt.ClearUsageStatistics)
 		mgmt.POST("/usage/prune", s.mgmt.PruneUsageHistory)
@@ -518,6 +520,7 @@ func startupManagementPathAvailable(path string) bool {
 	for _, suffix := range []string{
 		"/startup/status",
 		"/server/server-id",
+		"/network/client-ip",
 		"/proxy-ip",
 		"/proxy-ip/status",
 		"/proxy-ip/credentials",

@@ -52,6 +52,8 @@ tls:
 management-ui:
   api-key-traffic: true
   credential-traffic: true
+  # Shared request-detail column IDs. Omit or use [] for the default view.
+  # usage-detail-columns: [timestamp, model, reasoning, effective_service_tier, service_tier_source, response_service_tier, result, latency, total_tokens]
 
 # Management API settings
 remote-management:

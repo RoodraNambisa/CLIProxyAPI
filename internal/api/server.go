@@ -187,6 +187,8 @@ type Server struct {
 	sentinelInitErr error
 	// engine is the Gin web framework engine instance.
 	engine *gin.Engine
+	// Mirrors the immutable proxy list loaded into Gin at startup.
+	startupTrustedProxies []string
 
 	// server is the underlying HTTP server.
 	server *http.Server
@@ -299,7 +301,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 
 	// Create gin engine
 	engine := gin.New()
-	configureTrustedProxies(engine, cfg.TrustedProxies)
+	startupTrustedProxies := configureTrustedProxies(engine, cfg.TrustedProxies)
 	if optionState.engineConfigurator != nil {
 		optionState.engineConfigurator(engine)
 	}
@@ -361,6 +363,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	// Create server instance
 	s := &Server{
 		engine:                 engine,
+		startupTrustedProxies:  startupTrustedProxies,
 		handlers:               handlers.NewBaseAPIHandlers(sdkHandlerConfig(cfg), authManager),
 		codexLive:              codexlive.NewHandler(cfg, authManager),
 		cfg:                    cfg,

@@ -2,7 +2,9 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -139,4 +141,54 @@ func TestNetworkHTTPDrain(t *testing.T) {
 		}
 		ts.Close()
 	}
+}
+
+func TestManagementClientIPUsesActiveTrustOnly(t *testing.T) {
+	t.Setenv("MANAGEMENT_PASSWORD", "network-test")
+	s := newTestServerWithConfig(t, func(cfg *config.Config) {
+		cfg.TrustedProxies = []string{"192.0.2.8", "2001:db8:42::/48"}
+		cfg.RemoteManagement.AllowRemote = true
+	})
+	const path = "/v0/management/network/client-ip"
+	probe := func(peer, xff, real string, admin bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = net.JoinHostPort(peer, "8317")
+		if admin {
+			req.Header.Set("Authorization", "Bearer network-test")
+		}
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		if real != "" {
+			req.Header.Set("X-Real-IP", real)
+		}
+		w := httptest.NewRecorder()
+		s.engine.ServeHTTP(w, req)
+		return w
+	}
+	if w := probe("192.0.2.5", "", "", false); (w.Code != 401 && w.Code != 403) || strings.Contains(w.Body.String(), "peer_ip") {
+		t.Fatal("peer information requires management access")
+	}
+	check := func(peer, xff, real, wantIP string, listed, restart bool) {
+		t.Helper()
+		w := probe(peer, xff, real, true)
+		var result map[string]any
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "private, no-store" || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result) != 6 || result["peer_ip"] != peer || result["client_ip"] != wantIP || result["peer_listed"] != listed || result["restart_required"] != restart || result["has_forwarded_for"] != (xff != "") || result["has_real_ip"] != (real != "") || strings.Contains(w.Body.String(), "redacted") || strings.Contains(w.Body.String(), "network-test") {
+			t.Fatalf("unexpected inbound request summary: %d %s", w.Code, w.Body.String())
+		}
+	}
+	check("192.0.2.9", "redacted", "", "192.0.2.9", false, false)
+	check("192.0.2.8", "", "", "192.0.2.8", true, false)
+	check("192.0.2.8", "198.51.100.2", "", "198.51.100.2", true, false)
+	check("2001:db8:42::9", "", "198.51.100.2", "198.51.100.2", true, false)
+	next, err := config.Clone(s.currentConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next.TrustedProxies = []string{"192.0.2.9"}
+	if err = s.UpdateClients(next); err != nil {
+		t.Fatal(err)
+	}
+	check("192.0.2.8", "198.51.100.2", "", "198.51.100.2", true, true)
+	check("192.0.2.9", "198.51.100.2", "", "192.0.2.9", false, true)
 }

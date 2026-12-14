@@ -115,7 +115,21 @@ func CodexBootstrapOverloadStatus(payload []byte) int {
 	return http.StatusServiceUnavailable
 }
 
+// ObserveUsage replays only the bounded prefix discarded on overload.
+// Successful bootstraps already replay the exact bytes to their normal reader.
+func (f *CodexBootstrapFailure) ObserveUsage(r *UsageReporter) {
+	scanner := bufio.NewScanner(bytes.NewReader(f.prefix))
+	scanner.Split(NewCodexSSESplitter(false))
+	for scanner.Scan() {
+		if data, ok := bytes.CutPrefix(scanner.Bytes(), []byte("data:")); ok {
+			r.ObserveCodexResponse(bytes.TrimSpace(data), "")
+		}
+	}
+	r.ObserveCodexResponse(f.Payload, "")
+}
+
 type CodexBootstrapFailure struct {
+	prefix  []byte
 	Payload []byte
 	Status  int
 }
@@ -198,6 +212,7 @@ func (probe *CodexBootstrapProbe) ProbeSSE(ctx context.Context, body io.ReadClos
 	reader := bufio.NewReader(body)
 	prefix := make([]byte, 0, 4096)
 	var frameData []byte
+	frameStart := 0
 	stopCancel := func() bool { return true }
 	if ctx != nil {
 		stopCancel = context.AfterFunc(ctx, func() { _ = body.Close() })
@@ -247,6 +262,9 @@ func (probe *CodexBootstrapProbe) ProbeSSE(ctx context.Context, body io.ReadClos
 		line := bytes.TrimSuffix(bytes.TrimSuffix(prefix[start:], []byte("\n")), []byte("\r"))
 		if bytes.HasPrefix(line, []byte("data:")) {
 			data := bytes.TrimSpace(line[len("data:"):])
+			if len(frameData) == 0 {
+				frameStart = start
+			}
 			if len(frameData) > 0 {
 				frameData = append(frameData, '\n')
 			}
@@ -254,7 +272,7 @@ func (probe *CodexBootstrapProbe) ProbeSSE(ctx context.Context, body io.ReadClos
 			if gjson.ValidBytes(frameData) {
 				hold, status := probe.Observe(frameData)
 				if status != 0 && replayable() {
-					return nil, &CodexBootstrapFailure{Payload: frameData, Status: status}, nil
+					return nil, &CodexBootstrapFailure{Payload: frameData, Status: status, prefix: prefix[:frameStart]}, nil
 				}
 				if errGuard := guard.Observe(frameData, !hold); errGuard != nil {
 					return nil, nil, errGuard

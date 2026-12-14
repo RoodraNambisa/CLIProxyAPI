@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
@@ -422,6 +423,16 @@ func (l *FileRequestLogger) generateFilename(url string, requestID ...string) st
 		idPart = fmt.Sprintf("%d", id)
 	}
 
+	// Retain the whole ID for download by suffix, even on long model paths.
+	// Reserve the error prefix so regular and error logs use the same stem.
+	const maxComponent = 255
+	limit := maxComponent - len("error---.log") - len(timestamp) - len(idPart)
+	if limit > 0 && len(sanitized) > limit {
+		for limit > 0 && !utf8.RuneStart(sanitized[limit]) {
+			limit--
+		}
+		sanitized = sanitized[:limit]
+	}
 	return fmt.Sprintf("%s-%s-%s.log", sanitized, timestamp, idPart)
 }
 

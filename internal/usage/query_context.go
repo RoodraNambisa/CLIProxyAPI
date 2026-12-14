@@ -129,17 +129,33 @@ func (s *RequestStatistics) sortDetailIndexContextLocked(ctx context.Context) er
 	if !s.detailIndexDirty {
 		return ctx.Err()
 	}
-	prefix := min(max(s.detailIndexSorted, 0), len(s.detailIndex))
-	if err := sortUsageQuerySlice(ctx, s.detailIndex[prefix:], detailRefCompare); err != nil {
+	if err := sortDetailRefs(ctx, s.detailIndex, s.detailIndexSorted); err != nil {
 		return err
 	}
-	if prefix > 0 && prefix < len(s.detailIndex) {
-		first := s.detailIndex[prefix]
-		start := sort.Search(prefix, func(i int) bool { return detailRefCompare(s.detailIndex[i], first) > 0 })
+	s.detailIndexSorted = len(s.detailIndex)
+	if err := sortDetailRefs(ctx, s.imageAttempts, s.imageAttemptsSorted); err != nil {
+		return err
+	}
+	s.imageAttemptsSorted = len(s.imageAttempts)
+	s.detailIndexDirty = false
+	return ctx.Err()
+}
+
+func sortDetailRefs(ctx context.Context, refs []usageDetailRef, sorted int) error {
+	if sorted == len(refs) {
+		return ctx.Err()
+	}
+	prefix := min(max(sorted, 0), len(refs))
+	if err := sortUsageQuerySlice(ctx, refs[prefix:], detailRefCompare); err != nil {
+		return err
+	}
+	if prefix > 0 && prefix < len(refs) {
+		first := refs[prefix]
+		start := sort.Search(prefix, func(i int) bool { return detailRefCompare(refs[i], first) > 0 })
 		// Only overlapping history needs merging; recent out-of-order completions
 		// normally touch a short suffix instead of the complete retained history.
 		if start < prefix {
-			merged := make([]usageDetailRef, len(s.detailIndex)-start)
+			merged := make([]usageDetailRef, len(refs)-start)
 			left, right := start, prefix
 			for i := range merged {
 				if i%usageQueryBatchSize == 0 {
@@ -147,19 +163,17 @@ func (s *RequestStatistics) sortDetailIndexContextLocked(ctx context.Context) er
 						return err
 					}
 				}
-				if right == len(s.detailIndex) || left < prefix && detailRefCompare(s.detailIndex[left], s.detailIndex[right]) <= 0 {
-					merged[i] = s.detailIndex[left]
+				if right == len(refs) || left < prefix && detailRefCompare(refs[left], refs[right]) <= 0 {
+					merged[i] = refs[left]
 					left++
 				} else {
-					merged[i] = s.detailIndex[right]
+					merged[i] = refs[right]
 					right++
 				}
 			}
-			copy(s.detailIndex[start:], merged)
+			copy(refs[start:], merged)
 		}
 	}
-	s.detailIndexSorted = len(s.detailIndex)
-	s.detailIndexDirty = false
 	return ctx.Err()
 }
 
@@ -285,33 +299,47 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 		return empty, err
 	}
 	start, end := s.queryIndexBoundsLocked(query.TimeRange)
-	maxInt := int(^uint(0) >> 1)
-	k := min(query.Offset, maxInt-query.Limit) + query.Limit
-	k = min(k, len(s.detailLocations))
-	selected := make([]usageQueryCandidate, 0, min(k, query.Limit))
-	compare := func(a, b usageQueryCandidate) int { return compareUsageCandidates(a, b, query.SortBy, query.SortOrder) }
-	unfiltered := (query.ImageAggregationRole == "" || query.ImageAggregationRole == "all") && query.ImageAggregationBatch == "" && query.ImageAggregationIndex == nil && query.API == "" && query.Model == "" && query.AuthIndex == "" && query.Source == "" && query.ClientIP == "" && query.RequestPath == "" && query.Failed == nil
+	// Auth IDs are in insertion order. For a narrow time window the sorted
+	// timestamp index can be smaller than one credential's entire history.
+	var authIDs []uint64
+	if query.AuthIndex != "" {
+		authIDs = s.authDetailIDs[query.AuthIndex]
+	}
+	useAuthIndex := query.AuthIndex != "" && len(authIDs) < end-start
+	delivery := query.ImageAggregationRole == "delivery"
+	unfiltered := (delivery || query.ImageAggregationRole == "" || query.ImageAggregationRole == "all") &&
+		query.ImageAggregationBatch == "" && query.ImageAggregationIndex == nil &&
+		query.API == "" && query.Model == "" && query.AuthIndex == "" && query.Source == "" &&
+		query.ClientIP == "" && query.RequestPath == "" && query.Failed == nil &&
+		query.ExecutionFilter == "" && query.SessionID == ""
 	// A few late completions should not force a scan of the entire history.
-	// Count the smaller set if the index has no holes.
-	knownCount := unfiltered && s.detailIndexTombstones == 0 && s.nextDetailID-high <= uint64(end-start)
-	total := 0
+	// Compare the sparse exceptions with the size of the time window.
+	knownCount := unfiltered && (delivery || s.detailIndexTombstones == 0) &&
+		len(s.removedDeliveries) <= end-start && s.nextDetailID-high <= uint64(end-start-len(s.removedDeliveries))
+	total, offset := 0, query.Offset
 	if knownCount {
-		total = end - start
-		for id := s.nextDetailID; id > high; id-- {
-			if id%usageQueryBatchSize == 0 && ctx.Err() != nil {
-				return empty, ctx.Err()
-			}
-			if detail, _, ok := s.detailForIDLocked(id); ok && query.TimeRange.contains(detail.Timestamp) {
-				total--
-			}
+		start, end, offset, total, err = s.deliveryPageWindow(ctx, query, start, end, high)
+		if err != nil {
+			return empty, err
+		}
+		if query.Offset >= total {
+			return newDetailPage(nil, total, query.Offset, query.Limit), ctx.Err()
 		}
 	}
-	visit := func(id uint64) bool {
-		if id > high {
-			return false
-		}
-		detail, location, ok := s.detailForIDLocked(id)
-		if !ok || query.API != "" && query.API != location.API || query.Model != "" && query.Model != location.Model || !detailMatchesQuery(detail, query) {
+	maxInt := int(^uint(0) >> 1)
+	k := min(offset, maxInt-query.Limit) + query.Limit
+	k = min(k, len(s.detailLocations), end-start)
+	if useAuthIndex {
+		k = min(k, len(authIDs))
+	}
+	selected := make([]usageQueryCandidate, 0, min(k, query.Limit))
+	compare := func(a, b usageQueryCandidate) int { return compareUsageCandidates(a, b, query.SortBy, query.SortOrder) }
+	consider := func(detail *RequestDetail, api, model string) bool {
+		if unfiltered {
+			if delivery && detail.ImageAggregation.Role == "attempt" {
+				return false
+			}
+		} else if !detailMatchesQuery(detail, &query) {
 			return false
 		}
 		if !knownCount {
@@ -323,12 +351,28 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 				return knownCount
 			}
 		}
-		selected = retainQueryCandidate(selected, usageQueryCandidate{id: id, at: detail.Timestamp, api: location.API, model: location.Model, auth: detail.AuthIndex, tokens: detail.Tokens.TotalTokens}, k, compare)
+		selected = retainQueryCandidate(selected, usageQueryCandidate{id: detail.internalID, at: detail.Timestamp, api: api, model: model, auth: detail.AuthIndex, tokens: detail.Tokens.TotalTokens}, k, compare)
 		return false
 	}
-	if query.AuthIndex != "" {
-		ids := s.authDetailIDs[query.AuthIndex]
-		for i := range ids {
+	visitID := func(id uint64) bool {
+		if id > high {
+			return false
+		}
+		detail, location := s.lookupDetailLocked(id)
+		if detail == nil || query.API != "" && query.API != location.API || query.Model != "" && query.Model != location.Model {
+			return false
+		}
+		return consider(detail, location.API, location.Model)
+	}
+	// Large filtered windows need an exact count. Visit contiguous rows
+	// rather than following three maps for every timestamp. No index grows
+	// with the number of distinct sessions. Small windows keep the time index.
+	if !useAuthIndex && !unfiltered && end-start > len(s.detailLocations)/2 {
+		if err := s.visitFilteredDetailsLocked(ctx, &query, high, consider); err != nil {
+			return empty, err
+		}
+	} else if useAuthIndex {
+		for i := range authIDs {
 			if i%usageQueryBatchSize == 0 {
 				if err := ctx.Err(); err != nil {
 					return empty, err
@@ -336,9 +380,9 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 			}
 			index := i
 			if query.SortBy == SortByCreatedAt && query.SortOrder == SortOrderDesc {
-				index = len(ids) - 1 - i
+				index = len(authIDs) - 1 - i
 			}
-			visit(ids[index])
+			visitID(authIDs[index])
 		}
 	} else {
 		for i := 0; i < end-start; i++ {
@@ -351,7 +395,7 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 			if query.SortOrder == SortOrderDesc {
 				index = end - 1 - i
 			}
-			if visit(s.detailIndex[index].ID) {
+			if visitID(s.detailIndex[index].ID) {
 				break
 			}
 		}
@@ -360,7 +404,7 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 		return empty, err
 	}
 	rows := make([]DetailEntry, 0, min(query.Limit, len(selected)))
-	for i := min(query.Offset, len(selected)); i < len(selected); i++ {
+	for i := min(offset, len(selected)); i < len(selected); i++ {
 		detail, location, ok := s.detailForIDLocked(selected[i].id)
 		if ok {
 			rows = append(rows, DetailEntry{API: location.API, Model: location.Model, RequestDetail: publicRequestDetail(detail)})
@@ -373,13 +417,155 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 	return page, ctx.Err()
 }
 
+// Model slices can contain out-of-order completions. Visit newest insertions
+// first for descending pages, but never stop early on a timestamp boundary.
+func (s *RequestStatistics) visitFilteredDetailsLocked(ctx context.Context, q *DetailQuery, high uint64, consider func(*RequestDetail, string, string) bool) error {
+	desc := q.SortBy == SortByCreatedAt && q.SortOrder == SortOrderDesc
+	for api, stats := range s.apis {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if stats == nil || q.API != "" && api != q.API {
+			continue
+		}
+		for model, series := range stats.Models {
+			if series == nil || q.Model != "" && model != q.Model {
+				continue
+			}
+			rows := series.Details
+			for i := range rows {
+				if i%usageQueryBatchSize == 0 {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+				}
+				j := i
+				if desc {
+					j = len(rows) - i - 1
+				}
+				d := &rows[j]
+				if d.internalID > 0 && d.internalID <= high {
+					consider(d, api, model)
+				}
+			}
+		}
+	}
+	return ctx.Err()
+}
+
+// deliveryPageWindow runs under the query read lock without per-row filters.
+// For delivery, imageAttempts and removedDeliveries cover tombstones.
+// Skip a whole prefix of the time index before building
+// the heap, retaining timestamp ties for the normal API/model/auth ordering.
+// Snapshot arrivals and image attempts in the skipped prefix are not visible
+// rows, so add them back to the remaining offset.
+func (s *RequestStatistics) deliveryPageWindow(ctx context.Context, q DetailQuery, start, end int, high uint64) (int, int, int, int, error) {
+	total, offset := end-start, q.Offset
+	var skipped TimeRange
+	if q.SortBy == SortByCreatedAt && offset > 0 && offset < total {
+		if q.SortOrder == SortOrderDesc {
+			// Use the first real skipped timestamp. Adding one nanosecond
+			// to the pivot can collide with TimeRange's unbounded sentinel.
+			pivot := s.detailIndex[end-1-offset].Timestamp
+			first := start + sort.Search(end-start, func(i int) bool {
+				return s.detailIndex[start+i].Timestamp.After(pivot)
+			})
+			if first < end {
+				skipped = TimeRange{From: s.detailIndex[first].Timestamp, To: q.TimeRange.To}
+				offset -= end - first
+				end = first
+			}
+		} else {
+			skipped = TimeRange{From: q.TimeRange.From, To: s.detailIndex[start+offset].Timestamp}
+			_, last := s.queryIndexBoundsLocked(skipped)
+			offset -= last - start
+			start = last
+		}
+	}
+	delivery := q.ImageAggregationRole == "delivery"
+	if delivery && len(s.imageAttempts) > 0 {
+		first, last := indexBounds(s.imageAttempts, q.TimeRange)
+		total -= last - first
+		if !skipped.IsZero() {
+			first, last = indexBounds(s.imageAttempts, skipped)
+			offset += last - first
+		}
+	}
+	if delivery {
+		for i, at := range s.removedDeliveries {
+			if i%usageQueryBatchSize == 0 && ctx.Err() != nil {
+				return 0, 0, 0, 0, ctx.Err()
+			}
+			if q.TimeRange.contains(at) {
+				total--
+				if !skipped.IsZero() && skipped.contains(at) {
+					offset++
+				}
+			}
+		}
+	}
+	for id := s.nextDetailID; id > high; id-- {
+		if id%usageQueryBatchSize == 0 && ctx.Err() != nil {
+			return 0, 0, 0, 0, ctx.Err()
+		}
+		detail, _ := s.lookupDetailLocked(id)
+		if detail == nil || delivery && detail.ImageAggregation.Role == "attempt" || !q.TimeRange.contains(detail.Timestamp) {
+			continue
+		}
+		total--
+		if !skipped.IsZero() && skipped.contains(detail.Timestamp) {
+			offset++
+		}
+	}
+	// A dense run of attempts or late arrivals can leave a large residual
+	// offset. Skip visible rows without putting the entire prefix in the heap.
+	// Retain any partial timestamp group for the regular tie-breaking order.
+	if q.SortBy == SortByCreatedAt && offset > 0 && q.Offset < total {
+		step, index := 1, start
+		if q.SortOrder == SortOrderDesc {
+			step, index = -1, end-1
+		}
+		if offset < end-start && !s.detailIndex[index].Timestamp.Equal(s.detailIndex[index+offset*step].Timestamp) {
+			group := 0
+			for i := 0; group < offset && index+step >= start && index+step < end; i++ {
+				if i%usageQueryBatchSize == 0 {
+					if err := ctx.Err(); err != nil {
+						return 0, 0, 0, 0, err
+					}
+				}
+				ref := s.detailIndex[index]
+				if ref.ID <= high {
+					if row, _ := s.lookupDetailLocked(ref.ID); row != nil && (!delivery || row.ImageAggregation.Role != "attempt") {
+						group++
+					}
+				}
+				index += step
+				if !s.detailIndex[index].Timestamp.Equal(ref.Timestamp) {
+					offset -= group
+					group = 0
+					if step < 0 {
+						end = index + 1
+					} else {
+						start = index
+					}
+				}
+			}
+		}
+	}
+	return start, end, offset, total, ctx.Err()
+}
+
 func (s *RequestStatistics) queryIndexBoundsLocked(r TimeRange) (int, int) {
-	start, end := 0, len(s.detailIndex)
+	return indexBounds(s.detailIndex, r)
+}
+
+func indexBounds(refs []usageDetailRef, r TimeRange) (int, int) {
+	start, end := 0, len(refs)
 	if !r.From.IsZero() {
-		start = sort.Search(end, func(i int) bool { return !s.detailIndex[i].Timestamp.Before(r.From) })
+		start = sort.Search(end, func(i int) bool { return !refs[i].Timestamp.Before(r.From) })
 	}
 	if !r.To.IsZero() {
-		end = sort.Search(end, func(i int) bool { return !s.detailIndex[i].Timestamp.Before(r.To) })
+		end = sort.Search(end, func(i int) bool { return !refs[i].Timestamp.Before(r.To) })
 	}
 	return start, max(start, end)
 }

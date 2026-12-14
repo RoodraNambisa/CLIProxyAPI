@@ -14,6 +14,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 )
@@ -60,6 +61,7 @@ func (e *CodexExecutor) executeAlphaSearch(ctx context.Context, auth *cliproxyau
 	ctx = helps.WithCodexPromptCacheLogRedaction(ctx, helps.SnapshotCodexPromptCacheLog(ctx, req.Payload))
 	reporter := helps.NewUsageReporter(ctx, e.Identifier(), model.ModelName, auth, false)
 	defer reporter.TrackFailure(ctx, &err)
+	reporter.SetCodexClientRequest(req, opts, usage.TransportHTTP)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return resp, err
@@ -94,7 +96,8 @@ func (e *CodexExecutor) executeAlphaSearch(ctx context.Context, auth *cliproxyau
 	}
 	applyCodexSoftwareIdentity(httpReq.Header, auth, e.cfg, req.Model)
 	authType, authValue := auth.AccountInfo()
-	reporter.SetRequestServiceTierFromPayload(body)
+	reporter.ObserveCodexThinking(req.Model, req.Payload, body)
+	reporter.SetCodexOutbound(body, opts.SourceFormat.String())
 	helps.RecordAPIRequest(ctx, e.cfg, helps.UpstreamRequestLog{URL: endpoint, Method: http.MethodPost, Headers: httpReq.Header.Clone(), Body: body, Provider: e.Identifier(), AuthID: auth.ID, AuthLabel: auth.Label, AuthType: authType, AuthValue: authValue})
 	dropCodexRawRequestCopies(&req, &opts)
 	body = nil
@@ -131,7 +134,7 @@ func (e *CodexExecutor) executeAlphaSearch(ctx context.Context, auth *cliproxyau
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return resp, err
 	}
-	reporter.ObserveResponseMetadata(data)
+	reporter.ObserveCodexResponse(data, "json")
 	helps.AppendAPIResponseChunk(ctx, e.cfg, data)
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		upstreamErr := statusErr{code: httpResp.StatusCode, msg: string(data), skipAuthResult: isCodexContextTooLargeRequestError(httpResp.StatusCode, data)}

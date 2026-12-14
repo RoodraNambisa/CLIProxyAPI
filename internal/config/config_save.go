@@ -187,6 +187,16 @@ func saveConfigPreserveComments(configFile string, cfg, previous, draft *Config,
 	original := docs.first
 
 	root := original.Content[0]
+	// A complete typed save omits an empty slice. Explicitly clear a
+	// previous selection without changing aliases or unrelated UI settings.
+	if previous == nil && len(cfg.ManagementUI.UsageDetailColumns) == 0 {
+		path := []string{"management-ui", "usage-detail-columns"}
+		if old := effectiveConfigValue(root, path...); old != nil && len(old.Content) > 0 {
+			if err = editConfigMapping(root, root, path, &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}, false); err != nil {
+				return err
+			}
+		}
+	}
 	if previous != nil {
 		if err = mergeChangedConfig(root, previous, cfg, &persistCfg, draft); err != nil {
 			return err

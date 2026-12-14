@@ -30,7 +30,9 @@ type safeRemoteManagementConfig struct {
 }
 
 type configResponse struct {
+	AvailableModelsSupported                  bool   `json:"available-models-supported"`
 	ConfigFieldsSupported                     bool   `json:"config-fields-supported"`
+	UsageDetailColumnsSupported               bool   `json:"usage-detail-columns-supported"`
 	MultiDocumentSupported                    bool   `json:"yaml-multi-document-supported"`
 	ServerIDSupported                         bool   `json:"server-id-supported"`
 	RoutingBoardSupported                     bool   `json:"routing-board-supported"`
@@ -51,6 +53,7 @@ type configResponse struct {
 	GoogleUltraSupported                      bool   `json:"google-ultra-supported"`
 	GoogleUltraConfigured                     bool   `json:"google-ultra-configured"`
 	NetworkSettingsSupported                  bool   `json:"network-settings-supported"`
+	ClientIPCheckSupported                    bool   `json:"client-ip-check-supported"`
 	APIManagementSupported                    bool   `json:"api-credential-management-supported"`
 	AuthModelExclusionsImagePrioritySupported bool   `json:"auth-model-exclusions-image-priority-supported"`
 	FillOrderSupported                        bool   `json:"fill-order-supported"`
@@ -96,7 +99,9 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	}
 	manager := h.routingSnapshot().manager
 	c.JSON(200, &configResponse{
+		AvailableModelsSupported:        !h.sentinelOnly,
 		ConfigFieldsSupported:           true,
+		UsageDetailColumnsSupported:     !h.sentinelOnly,
 		MultiDocumentSupported:          true,
 		ServerIDSupported:               true,
 		RoutingBoardSupported:           !h.sentinelOnly && manager != nil,
@@ -116,6 +121,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		GoogleUltraSupported:                      !h.sentinelOnly,
 		GoogleUltraConfigured:                     !h.sentinelOnly && googleultra.IsConfigured(cfg),
 		NetworkSettingsSupported:                  !h.sentinelOnly,
+		ClientIPCheckSupported:                    !h.sentinelOnly,
 		APIManagementSupported:                    true,
 		AuthModelExclusionsImagePrioritySupported: true,
 		RuntimeRole:                               role, FillOrderSupported: manager != nil && manager.FillOrderSupported(), SessionAffinityCapacitySpilloverSupported: true, AdmissionSupported: true, TrafficSupported: true, CodexIdentityPolicySupported: true, CodexCredentialImageGenerationSupported: true,

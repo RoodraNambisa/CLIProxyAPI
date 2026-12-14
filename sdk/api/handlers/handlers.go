@@ -1372,8 +1372,9 @@ func (h *BaseAPIHandler) executeStreamWithResolvedProviders(ctx context.Context,
 		close(errChan)
 		return nil, nil, errChan
 	}
+	maxBootstrapRetries := StreamingBootstrapRetries(h.Cfg)
 	if h != nil && h.AuthManager != nil {
-		ctx = h.AuthManager.WithRequestRetryBudgetForProviders(ctx, providers, StreamingBootstrapRetries(h.Cfg))
+		ctx = h.AuthManager.WithRequestRetryBudgetForProviders(ctx, providers, maxBootstrapRetries)
 	}
 	reqMeta := requestExecutionMetadata(ctx)
 	setGenerateMetadata(reqMeta, rawJSON)
@@ -1422,9 +1423,19 @@ func (h *BaseAPIHandler) executeStreamWithResolvedProviders(ctx context.Context,
 		return nil, nil, errChan
 	}
 	allowRequestErrorRetry := h.AuthManager.SnapshotRequestErrorRetryPolicy(ctx)
+	if coreexecutor.SingleAttempt(ctx) {
+		maxBootstrapRetries = 0
+	}
+	if maxBootstrapRetries > 0 {
+		// Parent contexts may share retry capacity across independent streams.
+		// Keep this stream's dispatch history on its own handler invocation.
+		opts.ExecutionDiagnostics = &coreexecutor.RequestExecutionDiagnostics{}
+		opts.UsageOutcome = coreexecutor.NewBootstrapUsageOutcome()
+	}
 	streamResult, err := h.AuthManager.ExecuteStream(ctx, providers, req, opts)
 	err = coreexecutor.ImageRequestContextError(ctx, err)
 	if err != nil {
+		opts.UsageOutcome.CommitBootstrap()
 		releaseAdmission()
 		errChan := make(chan *interfaces.ErrorMessage, 1)
 		if strictErr := chatGPTWebStrictImageSizeUnavailableError(ctx, err); strictErr != nil {
@@ -1454,16 +1465,14 @@ func (h *BaseAPIHandler) executeStreamWithResolvedProviders(ctx context.Context,
 		publishHeaders := func() {
 			if !headersPublished {
 				headersPublished = true
+				// No further bootstrap replay is possible after this point.
+				opts.UsageOutcome.CommitBootstrap()
 				close(headersReady)
 			}
 		}
 		defer publishHeaders()
 		sentPayload := false
 		bootstrapRetries := 0
-		maxBootstrapRetries := StreamingBootstrapRetries(h.Cfg)
-		if coreexecutor.SingleAttempt(ctx) {
-			maxBootstrapRetries = 0
-		}
 		errorSent := false
 		defer func() {
 			if msg := h.ImageRequestTimeoutResponse(ctx); msg != nil && !errorSent {
@@ -1605,7 +1614,11 @@ func (h *BaseAPIHandler) executeStreamWithResolvedProviders(ctx context.Context,
 					if !sentPayload && pendingProtocolProjection == nil {
 						if !coreexecutor.IsResponseGuardError(streamErr) && bootstrapRetries < maxBootstrapRetries && allowRequestErrorRetry(streamErr) && bootstrapEligible(streamErr) && coreauth.ConsumeRequestRetryBudget(ctx) {
 							bootstrapRetries++
+							previous := opts.UsageOutcome
+							opts.ExecutionDiagnostics = opts.ExecutionDiagnostics.ForBootstrapRetry()
+							opts.UsageOutcome = coreexecutor.NewBootstrapUsageOutcome()
 							retryResult, retryErr := h.AuthManager.ExecuteStream(ctx, providers, req, opts)
+							opts.UsageOutcome = previous.ReplaceBootstrap(opts.UsageOutcome)
 							if retryErr == nil {
 								if upstreamHeaders != nil {
 									replaceHeader(upstreamHeaders, ClientUpstreamHeaders(retryResult.Headers, passthroughHeadersEnabled))
