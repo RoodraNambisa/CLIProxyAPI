@@ -2,10 +2,9 @@ package logging
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 // requestIDKey is the context key for storing/retrieving request IDs.
@@ -14,13 +13,9 @@ type requestIDKey struct{}
 // ginRequestIDKey is the Gin context key for request IDs.
 const ginRequestIDKey = "__request_id__"
 
-// GenerateRequestID creates a new 8-character hex request ID.
+// GenerateRequestID creates an independent UUIDv4 for local log correlation.
 func GenerateRequestID() string {
-	b := make([]byte, 4)
-	if _, err := rand.Read(b); err != nil {
-		return "00000000"
-	}
-	return hex.EncodeToString(b)
+	return uuid.NewString()
 }
 
 // WithRequestID returns a new context with the request ID attached.
