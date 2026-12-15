@@ -28,7 +28,7 @@ func TestCodexClientCatalogWireEfforts(t *testing.T) {
 	}{
 		{"discrete", &registry.ThinkingSupport{Levels: []string{"low", "high"}, Modes: []string{"ultra", "persistent"}}, true},
 		{"hybrid", &registry.ThinkingSupport{Max: 4096, DynamicAllowed: true, Levels: []string{"medium"}, Modes: []string{"persistent"}}, true},
-		{"budget", &registry.ThinkingSupport{Max: 4096, DynamicAllowed: true, Modes: []string{"persistent"}}, false},
+		{"budget", &registry.ThinkingSupport{Max: 4096, DynamicAllowed: true, Modes: []string{"persistent"}}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wire := make(chan []byte, 2)

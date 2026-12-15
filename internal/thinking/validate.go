@@ -53,6 +53,13 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 		return &config, nil
 	}
 
+	// Codex sends its persistent mode as "disabled", not as a token budget.
+	// Resolve it before trying to convert ordinary levels on a budget-only route.
+	if !fromSuffix && (fromFormat == "openai-response" || fromFormat == "codex") && toFormat == "codex" && config.Mode == ModeLevel && strings.EqualFold(string(config.Level), "disabled") && HasLevel(support.Modes, "persistent") {
+		config.Level = "disabled"
+		return &config, nil
+	}
+
 	// allowClampUnsupported determines whether to clamp unsupported levels instead of returning an error.
 	// This applies when crossing provider families (e.g., openai→gemini, claude→gemini) and the target
 	// model supports discrete levels. Same-family conversions require strict validation.
@@ -113,11 +120,6 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 		config.Level = ""
 	}
 
-	// Native Responses sends Persistent as a distinct wire effort.
-	if !fromSuffix && (fromFormat == "openai-response" || fromFormat == "codex") && toFormat == "codex" && config.Mode == ModeLevel && strings.EqualFold(string(config.Level), "disabled") && HasLevel(support.Modes, "persistent") {
-		config.Level = "disabled"
-		return &config, nil
-	}
 	if len(support.Levels) > 0 && config.Mode == ModeLevel {
 		if !isLevelSupported(string(config.Level), support.Levels) {
 			if allowClampUnsupported {

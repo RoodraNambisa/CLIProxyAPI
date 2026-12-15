@@ -66,14 +66,9 @@ type codexCatalogCapabilities struct {
 	updates, persistent, ultra int
 }
 
-// SupportsCodexPersistent requires the native "disabled" effort to survive
-// validation. Budget-only routes convert levels to token counts first, and
-// "disabled" has no numeric equivalent.
+// SupportsCodexPersistent is independent of numeric budgets and dynamic effort.
 func (m *ModelInfo) SupportsCodexPersistent() bool {
-	if m == nil || m.Thinking == nil || !slices.Contains(m.Thinking.Modes, "persistent") {
-		return false
-	}
-	return m.UserDefined || len(m.Thinking.Levels) > 0 || (m.Thinking.Min == 0 && m.Thinking.Max == 0)
+	return m != nil && m.Thinking != nil && slices.Contains(m.Thinking.Modes, "persistent")
 }
 
 func (c *codexCatalogCapabilities) add(model *ModelInfo, delta int) {
