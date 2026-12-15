@@ -120,7 +120,10 @@ func TestDiskLogsStatusPagingAndMetadata(t *testing.T) {
 			t.Fatalf("wrong group %s: %s", k, status.Raw)
 		}
 	}
-	if status.Get("mode").String() != "errors" || status.Get("request_max_total_size_mb").Int() != 4 || strings.Contains(status.Raw, dir) || status.Get("total_bytes").Int() != int64(19+3*len(diskFixture)) {
+	if status.Get("mode").String() != "off" || status.Get("request_log").Raw != "false" || status.Get("request_error_log").Raw != "false" || !status.Get("file_logging_enabled").Bool() {
+		t.Fatal(status.Raw)
+	}
+	if status.Get("request_max_total_size_mb").Int() != 4 || strings.Contains(status.Raw, dir) || status.Get("total_bytes").Int() != int64(19+3*len(diskFixture)) {
 		t.Fatal(status.Raw)
 	}
 	page := diskJSON(t, h.ListRequestLogs, "/logs/requests?limit=1", "")

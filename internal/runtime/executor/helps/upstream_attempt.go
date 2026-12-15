@@ -15,9 +15,16 @@ import (
 // transports, TLS profiles, proxy behavior, or timeout settings. An HTTP response
 // also supplies evidence for custom transports that do not implement httptrace.
 func DoUpstreamHTTPRequest(client *http.Client, req *http.Request) (response *http.Response, err error) {
-	return doUpstreamHTTPRequest(client, req, nil)
+	return doUpstreamHTTPRequest(client, req, nil, nil)
 }
-func doUpstreamHTTPRequest(client *http.Client, req *http.Request, logical []byte) (response *http.Response, err error) {
+
+// DoUpstreamHTTPRequest reuses the dispatch trace to distinguish a completed
+// write from a dial attempt, including when the server never sends headers.
+func (r *UsageReporter) DoUpstreamHTTPRequest(client *http.Client, req *http.Request) (*http.Response, error) {
+	return doUpstreamHTTPRequest(client, req, nil, r)
+}
+
+func doUpstreamHTTPRequest(client *http.Client, req *http.Request, logical []byte, r *UsageReporter) (response *http.Response, err error) {
 	client = requestcapture.TrackHTTP(client, req, logical)
 	logical = nil
 	defer func() {
@@ -25,7 +32,8 @@ func doUpstreamHTTPRequest(client *http.Client, req *http.Request, logical []byt
 			response.Body = executor.GuardImageResponseBody(req.Context(), response.Body)
 		}
 	}()
-	if req == nil || !executor.TracksUpstreamAttempt(req.Context()) {
+	trackSend := r.HasPersistentControls()
+	if req == nil || !trackSend && !executor.TracksUpstreamAttempt(req.Context()) {
 		return client.Do(req)
 	}
 	ctx := req.Context()
@@ -34,7 +42,14 @@ func doUpstreamHTTPRequest(client *http.Client, req *http.Request, logical []byt
 		DNSStart:     func(httptrace.DNSStartInfo) { mark() },
 		ConnectStart: func(string, string) { mark() },
 		GotConn:      func(httptrace.GotConnInfo) { mark() },
-		WroteRequest: func(httptrace.WroteRequestInfo) { mark() },
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			mark()
+			if trackSend && info.Err == nil {
+				r.mu.Lock()
+				r.persistent.Sent = true
+				r.mu.Unlock()
+			}
+		},
 	}
 	response, err = client.Do(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
 	if response != nil {

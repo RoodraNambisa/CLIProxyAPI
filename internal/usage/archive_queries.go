@@ -21,6 +21,7 @@ func (s *RequestStatistics) combineAuthLocked(index string) *authStats {
 	if live != nil {
 		for name, m := range live.Models {
 			copyOfModel := *m
+			copyOfModel.billing = slices.Clone(m.billing)
 			out.Models[name] = &copyOfModel
 		}
 	}
@@ -37,6 +38,7 @@ func (s *RequestStatistics) combineAuthLocked(index string) *authStats {
 			out.Models[k.Model] = m
 		}
 		m.mergeAggregate(v.aggregateStats)
+		m.billing.merge(v.Billing)
 		touchTime(&m.LastUsedAt, v.LastUsedAt)
 	}
 	return &out

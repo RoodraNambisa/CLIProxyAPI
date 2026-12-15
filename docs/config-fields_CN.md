@@ -17,6 +17,27 @@
 
 字段使用当前扁平 YAML 的原始键名，大小写敏感。例如 `request-retry`、`routing/strategy`、`usage-pricing/models/example.v2/input-per-million`。点号是键名的一部分。路径只经过映射，修改数组时提交完整数组。空段、尾斜杠、单独的 `.` 或 `..`、反斜杠、转义斜杠、二次转义、空白和控制字符均会被拒绝。最长 4096 字节，最多 64 段，每段最多 512 字节。
 
+## 日志与历史存储默认值
+
+`GET /config` 的顶层字段表示当前设置，关闭和无限制会明确返回 `false` 和 `0`。只读对象 `observability-defaults` 表示删除配置项后会采用的值。它不属于可写配置，保存时无需回传。只改一项时用 `PATCH` 保留未提交的同级配置。
+
+```json
+{
+  "observability-defaults": {
+    "request-log": false,
+    "request-error-log": false,
+    "request-log-retention": {"max-total-size-mb": 1024, "days": 0},
+    "logs-max-total-size-mb": 2048,
+    "logs-retention-days": 0,
+    "usage-statistics-persistence-enabled": false,
+    "usage-statistics-detail-retention-days": 0,
+    "usage-statistics-max-storage-megabytes": 512
+  }
+}
+```
+
+旧版后端没有此对象。预览省略字段时，旧版默认仅记录 HTTP 错误，使用统计开启后默认恢复和保存历史，上述容量与天数默认不限。已显式设置的值始终优先。参见[日志与文件清理](log-management_CN.md#请求文件)和[使用统计与历史快照](management-console_CN.md#内存明细与累计费用)。
+
 ## 编辑示例
 
 `GET /config/routing/strategy` 的响应示例如下。

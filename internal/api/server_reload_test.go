@@ -5,14 +5,138 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	log "github.com/sirupsen/logrus"
+	"github.com/tidwall/gjson"
 )
+
+func TestServerRequestLogPolicy(t *testing.T) {
+	t.Run("defaults-and-reload", func(t *testing.T) { testServerRequestLogPolicy(t, false) })
+	t.Run("commercial", func(t *testing.T) { testServerRequestLogPolicy(t, true) })
+}
+
+func testServerRequestLogPolicy(t *testing.T, commercial bool) {
+	root := t.TempDir()
+	t.Setenv("WRITABLE_PATH", root)
+	t.Setenv("MANAGEMENT_PASSWORD", "fixture-manager")
+	source := "api-keys: [test-key]\nerror-logs-max-files: 0\n"
+	if commercial {
+		source += "commercial-mode: true\nrequest-log: true\nrequest-error-log: true\n"
+	}
+	cfg, err := config.ParseConfigBytes([]byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServerWithConfig(t, func(c *config.Config) {
+		cfg.AuthDir = c.AuthDir
+		*c = *cfg
+	})
+	if err := os.WriteFile(s.configFilePath, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.engine.POST("/fixture", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+	management := func(method, path, body string, want int) gjson.Result {
+		t.Helper()
+		req := httptest.NewRequest(method, "/v0/management"+path, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:8080"
+		req.Header.Set("Authorization", "Bearer fixture-manager")
+		rec := httptest.NewRecorder()
+		s.engine.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s: status %d, want %d", method, path, rec.Code, want)
+		}
+		return gjson.ParseBytes(rec.Body.Bytes())
+	}
+	check := func(mode string, full, fallback bool, wantNormal, wantErrors int) {
+		t.Helper()
+		// Reject the malformed body on a real application route before dispatch.
+		req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader("invalid encoded data"))
+		req.Header.Set("Authorization", "Bearer test-key")
+		req.Header.Set("Content-Encoding", "zstd")
+		rec := httptest.NewRecorder()
+		s.engine.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("decode rejection: %d", rec.Code)
+		}
+		ok := httptest.NewRecorder()
+		s.engine.ServeHTTP(ok, httptest.NewRequest("POST", "/fixture", nil))
+		if ok.Code != http.StatusOK || ok.Body.String() != "ok" {
+			t.Fatal("success response changed")
+		}
+		entries, err := os.ReadDir(filepath.Join(root, "logs"))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		var normal, errors int
+		for _, entry := range entries {
+			if !strings.HasSuffix(entry.Name(), ".log") {
+				t.Fatalf("unexpected artifact: %s", entry.Name())
+			}
+			if strings.HasPrefix(entry.Name(), "error-") {
+				errors++
+			} else {
+				normal++
+			}
+		}
+		t.Logf("%s: HTTP %d + %d, cumulative files: %d ordinary, %d error", mode, rec.Code, ok.Code, normal, errors)
+		if normal != wantNormal || errors != wantErrors {
+			t.Fatalf("want %d ordinary and %d error files", wantNormal, wantErrors)
+		}
+		snapshot := management("GET", "/config", "", 200)
+		status := management("GET", "/logs/status", "", 200)
+		legacy := management("GET", "/request-log", "", 200)
+		defaults := snapshot.Get("observability-defaults")
+		if defaults.Get("request-log").Raw != "false" || defaults.Get("request-error-log").Raw != "false" {
+			t.Fatalf("GET /config returned incorrect request log defaults in %s mode", mode)
+		}
+		wantFull, wantFallback := strconv.FormatBool(full), strconv.FormatBool(fallback)
+		if snapshot.Get("request-log").Raw != wantFull || snapshot.Get("request-error-log").Raw != wantFallback ||
+			legacy.Get("request-log").Raw != wantFull || status.Get("request_log").Raw != wantFull ||
+			status.Get("request_error_log").Raw != wantFallback || status.Get("mode").String() != mode ||
+			status.Get("commercial_mode").Raw != strconv.FormatBool(commercial) {
+			t.Fatalf("management policy mismatch for %s", mode)
+		}
+	}
+
+	session, err := s.mgmt.CaptureStore().Start(strings.Repeat("ab", 32), requestcapture.Options{Mode: "next"}, cfg.RemoteManagement.RequestCapture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only the commercial fixture explicitly enables both switches.
+	check("off", commercial, commercial, 0, 0)
+	if detail, err := session.Detail("1"); err != nil || detail.Record.Status != http.StatusBadRequest {
+		t.Fatalf("missing in-memory capture of rejected request: %v", err)
+	}
+	if commercial {
+		return
+	}
+	management("PATCH", "/config", `{"observability-defaults":{"request-error-log":true}}`, 404)
+	management("GET", "/config/request-error-log", "", 404)
+	management("GET", "/config/request-log", "", 404)
+	management("PATCH", "/config", `{"request-error-log":true}`, 200)
+	management("PATCH", "/config", `{"request-error-log":null}`, 422)
+	management("PATCH", "/config", `{"request-log":null}`, 422)
+	management("PUT", "/request-log", `{"value":null}`, 400)
+	check("errors", false, true, 0, 1)
+	management("PUT", "/request-log", `{"value":true}`, 200)
+	check("all", true, true, 2, 1)
+	management("PATCH", "/request-log", `{"value":false}`, 200)
+	check("errors", false, true, 2, 2)
+	management("DELETE", "/config/request-error-log", "", 200)
+	check("off", false, false, 2, 2)
+	management("PUT", "/config/request-log", "true", 200)
+	check("all", true, false, 4, 2)
+	management("DELETE", "/config/request-log", "", 200)
+	check("off", false, false, 4, 2)
+}
 
 func TestUpdateClientsKeepsStartupLogDirectory(t *testing.T) {
 	for _, mode := range []string{"auth fallback", "symlink"} {
@@ -29,7 +153,9 @@ func TestUpdateClientsKeepsStartupLogDirectory(t *testing.T) {
 				}
 			}
 
-			server := newTestServer(t)
+			server := newTestServerWithConfig(t, func(cfg *config.Config) {
+				cfg.RequestErrorLog = new(true)
+			})
 			initial := server.currentConfig()
 			if mode == "symlink" {
 				if err := os.Remove(cwdLogs); err != nil {

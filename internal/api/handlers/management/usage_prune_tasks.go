@@ -17,6 +17,8 @@ import (
 
 const usagePruneRecentTaskLimit = 16
 
+const usageHistoryNotLoaded = "Usage history is not loaded. Enable usage collection and snapshot persistence, then wait for a successful restore before cleanup."
+
 var errUsagePruneTasksClosed = errors.New("usage prune task manager is closed")
 
 type usagePrunePolicy struct {
@@ -251,6 +253,18 @@ func (h *Handler) usagePruneRunnerSnapshot() usagePruneRunner {
 	return h.executeUsagePrune
 }
 
+// A manual prune authorizes retention, not replacement of unrelated history.
+// A fresh store can still be explicitly saved with automatic writes disabled.
+func usagePruneBlocked(restore usage.RestoreRuntimeSnapshot, storage usage.StatisticsStorageSnapshot, stats *usage.RequestStatistics) bool {
+	if restore.NeedsSidecar || !storage.HasHistory() {
+		return restore.NeedsSidecar
+	}
+	if !restore.Applied || restore.Status == "disabled" {
+		return !stats.OwnsSnapshot(storage)
+	}
+	return !stats.MatchesSnapshot(storage, restore.Source)
+}
+
 func (h *Handler) executeUsagePrune(ctx context.Context, policy usagePrunePolicy) usagePruneOutcome {
 	outcome := usagePruneOutcome{}
 	if h == nil {
@@ -274,13 +288,19 @@ func (h *Handler) executeUsagePrune(ctx context.Context, policy usagePrunePolicy
 		}
 		return outcome
 	}
-	if restore := h.usageRestoreStatusSnapshot(); restore.Active {
+	restore := h.usageRestoreStatusSnapshot()
+	if restore.Active {
 		outcome.SafeErrorCode = "usage_restore_in_progress"
 		return outcome
 	}
-	beforeStorage, errBeforeStorage := usage.InspectStatisticsStorage(h.usageStatisticsFilePath())
+	path := h.usageStatisticsFilePath()
+	beforeStorage, errBeforeStorage := usage.InspectStatisticsStorage(path)
 	if errBeforeStorage != nil {
 		outcome.SafeErrorCode = "usage_storage_inspect_failed"
+		return outcome
+	}
+	if usagePruneBlocked(restore, beforeStorage, stats) {
+		outcome.SafeErrorCode = "usage_history_not_loaded"
 		return outcome
 	}
 	before := stats.Meta()
@@ -288,9 +308,10 @@ func (h *Handler) executeUsagePrune(ctx context.Context, policy usagePrunePolicy
 	outcome.DetailCountBefore = outcome.Processed
 	outcome.TotalRequestsBefore = before.TotalRequests
 	outcome.StorageBytesBefore = beforeStorage.TotalBytes
-	result, errPrune := usage.PruneAndPersistRequestStatistics(h.usageStatisticsFilePath(), stats, usage.PersistencePolicy{
+	result, errPrune := usage.PruneAndPersistRequestStatistics(path, stats, usage.PersistencePolicy{
 		DetailRetentionDays: policy.OlderThanDays,
 		MaxBytes:            historyMegabytesToBytes(policy.MaxStorageMegabytes),
+		ExpectedStorage:     &beforeStorage,
 	})
 	outcome.Pruned = result.Pruned
 	outcome.Saved = result.Saved
@@ -299,13 +320,16 @@ func (h *Handler) executeUsagePrune(ctx context.Context, policy usagePrunePolicy
 		after := stats.Meta()
 		outcome.DetailCountAfter = stats.DetailCount()
 		outcome.TotalRequestsAfter = after.TotalRequests
-		if afterStorage, errInspect := usage.InspectStatisticsStorage(h.usageStatisticsFilePath()); errInspect == nil {
+		if afterStorage, errInspect := usage.InspectStatisticsStorage(path); errInspect == nil {
 			outcome.StorageBytesAfter = afterStorage.TotalBytes
 		}
 		outcome.SafeErrorCode = "usage_prune_failed"
+		if errors.Is(errPrune, usage.ErrUsageHistoryChanged) {
+			outcome.SafeErrorCode = "usage_history_changed"
+		}
 		return outcome
 	}
-	afterStorage, errAfterStorage := usage.InspectStatisticsStorage(h.usageStatisticsFilePath())
+	afterStorage, errAfterStorage := usage.InspectStatisticsStorage(path)
 	if errAfterStorage != nil {
 		outcome.SafeErrorCode = "usage_storage_inspect_failed"
 		return outcome

@@ -51,34 +51,13 @@ func (a *Applier) Apply(body []byte, config thinking.ThinkingConfig, modelInfo *
 		return body, nil
 	}
 
-	// Only handle ModeLevel and ModeNone; other modes pass through unchanged.
-	if config.Mode != thinking.ModeLevel && config.Mode != thinking.ModeNone {
+	effort := thinking.CodexEffort(config, modelInfo.Thinking)
+	if effort == "" {
 		return body, nil
 	}
 
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		body = []byte(`{}`)
-	}
-
-	if config.Mode == thinking.ModeLevel {
-		return setCodexEffortIfDifferent(body, string(config.Level)), nil
-	}
-
-	effort := ""
-	support := modelInfo.Thinking
-	if config.Budget == 0 {
-		if support.ZeroAllowed || thinking.HasLevel(support.Levels, string(thinking.LevelNone)) {
-			effort = string(thinking.LevelNone)
-		}
-	}
-	if effort == "" && config.Level != "" {
-		effort = string(config.Level)
-	}
-	if effort == "" && len(support.Levels) > 0 {
-		effort = support.Levels[0]
-	}
-	if effort == "" {
-		return body, nil
 	}
 
 	return setCodexEffortIfDifferent(body, effort), nil

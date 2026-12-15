@@ -15,9 +15,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -137,12 +139,81 @@ func stopLogDirCleanerLocked() {
 	}
 }
 
+// ServerLogCleaner owns only an embedded server's retention worker. The CLI
+// already owns a process-wide cleaner and manages its writer separately.
+type ServerLogCleaner struct {
+	dir    string
+	mu     sync.Mutex
+	stop   func()
+	closed bool
+}
+
+func NewServerLogCleaner(dir string) *ServerLogCleaner {
+	writerMu.Lock()
+	defer writerMu.Unlock()
+	if startupLogDir != "" || dir == "" {
+		return nil
+	}
+	return &ServerLogCleaner{dir: dir}
+}
+
+// Apply replaces the previous worker only after the configuration commits.
+// Each server has its own limits and never reconfigures the host logger.
+func (c *ServerLogCleaner) Apply(cfg *config.Config) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	if c.stop != nil {
+		c.stop()
+		c.stop = nil
+	}
+	requests := requestRetention{megabytesToBytesSaturated(cfg.RequestLogRetention.MaxTotalSizeMB), cfg.RequestLogRetention.Days}
+	maxBytes, days := megabytesToBytesSaturated(cfg.LogsMaxTotalSizeMB), cfg.LogsRetentionDays
+	if requests.bytes == 0 && requests.days <= 0 && maxBytes == 0 && days <= 0 {
+		return
+	}
+	protected := ""
+	if cfg.LoggingToFile {
+		protected = filepath.Join(c.dir, MainLogName)
+	}
+	lookupLogIndex(c.dir, true)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	c.stop = func() {
+		cancel()
+		<-done
+	}
+	go func() {
+		defer close(done)
+		runLogRetention(ctx, c.dir, maxBytes, days, protected, func() *requestRetention { return &requests })
+	}()
+}
+
+func (c *ServerLogCleaner) Stop() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	if c.stop != nil {
+		c.stop()
+		c.stop = nil
+	}
+}
+
 func runLogDirCleaner(ctx context.Context, dir string, maxBytes int64, days int, protectedPath string) {
+	runLogRetention(ctx, dir, maxBytes, days, protectedPath, requestLogLimits.Load)
+}
+
+func runLogRetention(ctx context.Context, dir string, maxBytes int64, days int, protectedPath string, requests func() *requestRetention) {
 	ticker := time.NewTicker(logDirCleanerInterval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		var policies []LogPrunePolicy
-		if p := requestLogLimits.Load(); p != nil && (p.days > 0 || p.bytes > 0) {
+		if p := requests(); p != nil && (p.days > 0 || p.bytes > 0) {
 			policies = append(policies, LogPrunePolicy{Kind: "requests", OlderThanDays: p.days, MaxBytes: p.bytes})
 		}
 		if days > 0 || maxBytes > 0 {

@@ -113,16 +113,20 @@ func CodexCompressedHTTPClient(client *http.Client, compressed bool) *http.Clien
 	return &owned
 }
 
+func DoCodexHTTPRequest(client *http.Client, req *http.Request, body []byte, auth *coreauth.Auth, cfg *config.Config) (*http.Response, error) {
+	return (*UsageReporter)(nil).DoCodexHTTPRequest(client, req, body, auth, cfg)
+}
+
 // DoCodexHTTPRequest keeps only the encoded representation until the response
 // headers arrive. A rejection may be retried once, before exposing any output.
-func DoCodexHTTPRequest(client *http.Client, req *http.Request, body []byte, auth *coreauth.Auth, cfg *config.Config) (*http.Response, error) {
+func (r *UsageReporter) DoCodexHTTPRequest(client *http.Client, req *http.Request, body []byte, auth *coreauth.Auth, cfg *config.Config) (*http.Response, error) {
 	plainSize := len(body)
 	encoded := prepareCodexRequest(req, body, auth, cfg)
 	if encoded == nil {
-		return DoUpstreamHTTPRequest(client, req)
+		return r.DoUpstreamHTTPRequest(client, req)
 	}
 	client = CodexCompressedHTTPClient(client, true)
-	resp, err := doUpstreamHTTPRequest(client, req, body)
+	resp, err := doUpstreamHTTPRequest(client, req, body, r)
 	if err != nil || resp == nil || req.Context().Err() != nil || auth.RuntimeInstanceRetired() ||
 		(resp.Request != nil && (resp.Request.Response != nil || !codexCompressionTarget(resp.Request) || resp.Request.URL.String() != req.URL.String())) ||
 		!codexCompressionRejected(resp) {
@@ -146,7 +150,7 @@ func DoCodexHTTPRequest(client *http.Client, req *http.Request, body []byte, aut
 	retry.ContentLength = int64(len(plain))
 	retry.Body = coreexecutor.NewReleasableReadCloser(plain, nil)
 	retry.GetBody = nil
-	return DoUpstreamHTTPRequest(client, retry)
+	return r.DoUpstreamHTTPRequest(client, retry)
 }
 
 func codexCompressionRejected(resp *http.Response) bool {

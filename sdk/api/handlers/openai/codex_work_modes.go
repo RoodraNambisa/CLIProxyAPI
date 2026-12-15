@@ -30,20 +30,28 @@ func applyCodexClientWorkModes(entry map[string]any, info *registry.ModelInfo, n
 	var ultra, persistent bool
 	if info != nil && info.Thinking != nil {
 		ultra = (native && slices.Contains(info.Thinking.Modes, "ultra")) || slices.Contains(info.Thinking.Levels, "ultra")
-		persistent = native && slices.Contains(info.Thinking.Modes, "persistent")
+		persistent = native && info.SupportsCodexPersistent()
 	}
-	messages, _ := entry["model_messages"].(map[string]any)
-	budget, _ := messages["persistent_turn_budget"].(map[string]any)
-	persistent = persistent && stringModelValue(messages, "persistent_instructions") != "" && intModelValue(budget, "budget_seconds") > 0
+	// Persistent is a declared route capability. The client has built-in
+	// guidance, accepts an explicit empty override and makes the budget optional.
 	raw, ok := entry["supported_reasoning_levels"].([]any)
 	if !ok {
+		delete(entry, "multi_agent_reasoning_effort")
+		removePersistentInstructions(entry)
 		return
 	}
+	if ultra {
+		ultra = applyCodexUltraFallback(entry, raw, info, persistent)
+	}
+	if !ultra {
+		delete(entry, "multi_agent_reasoning_effort")
+	}
 	levels := raw[:0]
-	haveUltra, havePersistent := false, false
+	haveUltra, havePersistent, haveOrdinary := false, false, false
 	for _, v := range raw {
 		item, _ := v.(map[string]any)
-		switch stringModelValue(item, "effort") {
+		effort := stringModelValue(item, "effort")
+		switch effort {
 		case "persistent":
 			if !persistent || havePersistent {
 				continue
@@ -54,21 +62,58 @@ func applyCodexClientWorkModes(entry map[string]any, info *registry.ModelInfo, n
 				continue
 			}
 			haveUltra = true
+		default:
+			haveOrdinary = true
 		}
 		levels = append(levels, v)
 	}
-	if len(levels) > 0 {
-		if ultra && !haveUltra {
-			levels = append(levels, map[string]any{"effort": "ultra", "description": codexClientReasoningDescription("ultra")})
-		}
-		if persistent && !havePersistent {
-			levels = append(levels, map[string]any{"effort": "persistent", "description": codexClientReasoningDescription("persistent")})
-		}
+	if ultra && !haveUltra {
+		levels = append(levels, map[string]any{"effort": "ultra", "description": codexClientReasoningDescription("ultra")})
+	}
+	if haveOrdinary && persistent && !havePersistent {
+		levels = append(levels, map[string]any{"effort": "persistent", "description": codexClientReasoningDescription("persistent")})
 	}
 	entry["supported_reasoning_levels"] = levels
-	if !persistent {
+	if !persistent || !haveOrdinary {
 		removePersistentInstructions(entry)
 	}
+}
+
+// Codex prefers an exact override, then Max, then the last non-Ultra
+// preset. Restrict that choice to ordinary efforts shared by all routes.
+func applyCodexUltraFallback(entry map[string]any, levels []any, info *registry.ModelInfo, persistent bool) bool {
+	const key = "multi_agent_reasoning_effort"
+	override := stringModelValue(entry, key)
+	var fallback, nativeFallback string
+	for _, value := range levels {
+		item, _ := value.(map[string]any)
+		effort := stringModelValue(item, "effort")
+		if effort == "ultra" || effort == "persistent" {
+			continue
+		}
+		if nativeFallback != "max" {
+			nativeFallback = effort
+		}
+		if !info.AllowsCodexUltraEffort(effort) {
+			continue
+		}
+		if effort == override {
+			entry[key] = effort
+			return true
+		}
+		if fallback != "max" {
+			fallback = effort
+		}
+	}
+	if fallback == "" {
+		return false
+	}
+	// A trailing Persistent would otherwise become the wire effort. Leave
+	// absent overrides alone when the native fallback is already safe.
+	if persistent || entry[key] != nil || fallback != nativeFallback {
+		entry[key] = fallback
+	}
+	return true
 }
 
 // Keep the template's descriptions and default when they agree with the
@@ -127,6 +172,9 @@ func filterCodexLegacyTools(entry map[string]any) {
 func filterCodexPickerCapabilities(entry map[string]any, extended, modern bool) {
 	if modern {
 		return
+	}
+	if !extended {
+		delete(entry, "multi_agent_reasoning_effort")
 	}
 	filterCodexAudio(entry)
 	filterCodexLegacyTools(entry)

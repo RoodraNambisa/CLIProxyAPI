@@ -31,6 +31,7 @@ type AccountInfoRawQuotaParsed struct {
 // AccountInfoRawQuotaResponseRecord exposes one detached raw response to management clients.
 type AccountInfoRawQuotaResponseRecord struct {
 	AuthIndex     string                     `json:"auth_index"`
+	AuthName      string                     `json:"auth_name,omitempty"` // Filled only on a management snapshot copy.
 	CapturedAt    time.Time                  `json:"captured_at"`
 	Attempt       int                        `json:"attempt,omitempty"`
 	HTTPStatus    int                        `json:"http_status,omitempty"`

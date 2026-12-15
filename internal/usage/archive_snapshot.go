@@ -21,17 +21,23 @@ type archiveRow struct {
 	Historical bool `json:"historical,omitempty"`
 }
 
+// Snapshots are encoded after releasing the statistics lock.
+func (v archiveValue) snapshotValue() archiveValue {
+	v.Billing = slices.Clone(v.Billing)
+	return v
+}
+
 func (a *usageArchive) snapshot() *UsageArchiveSnapshot {
 	if a == nil || a.total.empty() {
 		return nil
 	}
 	out := &UsageArchiveSnapshot{Rows: make([]archiveRow, 0, len(a.older)+a.cells), Overflow: a.overflow}
 	for k, v := range a.older {
-		out.Rows = append(out.Rows, archiveRow{k, *v, true})
+		out.Rows = append(out.Rows, archiveRow{k, v.snapshotValue(), true})
 	}
 	for _, m := range a.hours {
 		for k, v := range m {
-			out.Rows = append(out.Rows, archiveRow{k.archiveSeries, *v, false})
+			out.Rows = append(out.Rows, archiveRow{k.archiveSeries, v.snapshotValue(), false})
 		}
 	}
 	return out
@@ -63,7 +69,7 @@ func (row *archiveRow) valid() bool {
 			return false
 		}
 	}
-	return true
+	return row.validBilling()
 }
 
 // Separate UTC billing hours and local calendar hours. Their boundaries
@@ -112,6 +118,11 @@ func (snap *UsageArchiveSnapshot) validate() error {
 	return nil
 }
 
+func (a *usageArchive) addRow(r *archiveRow, now time.Time) {
+	v := r.currentValue()
+	a.addValue(r.archiveSeries, &v, archiveHour(r.First), !r.Historical, now)
+}
+
 func (a *usageArchive) mergeSnapshot(snap *UsageArchiveSnapshot, now time.Time) {
 	if snap == nil {
 		return
@@ -119,7 +130,7 @@ func (a *usageArchive) mergeSnapshot(snap *UsageArchiveSnapshot, now time.Time) 
 	a.overflow = a.overflow || snap.Overflow
 	for i := range snap.Rows {
 		r := &snap.Rows[i]
-		a.addValue(r.archiveSeries, &r.archiveValue, archiveHour(r.First), !r.Historical, now)
+		a.addRow(r, now)
 	}
 }
 

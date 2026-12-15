@@ -117,6 +117,33 @@ func (s *Service) startUsageWorkers() {
 	s.startUsagePersistenceLoop()
 }
 
+// A completed restore is one-shot. Replaying the same snapshot duplicates the
+// live window, and using a sidecar after a different snapshot arrives would
+// also replay the previously restored rows on the next startup.
+func (s *Service) validateUsageResume(previous, next *config.Config) error {
+	if previous == nil || !next.UsageStatisticsPersistence() {
+		return nil
+	}
+	resumingCollection := !previous.UsageStatisticsEnabled && next.UsageStatisticsEnabled
+	if previous.UsageStatisticsPersistence() && !resumingCollection {
+		return nil
+	}
+	s.usageRestoreMu.Lock()
+	applied, previousSource := s.usageRestoreApplied, s.usageRestoreSource
+	s.usageRestoreMu.Unlock()
+	if !applied && !s.usageStatisticsStore().HasSnapshotCheckpoint() {
+		return nil
+	}
+	source, owned, err := s.usageStatisticsStore().InspectRestoreSource(internalusage.StatisticsFilePath(next))
+	if err != nil && !errors.Is(err, internalusage.ErrUsageHistoryChanged) {
+		return fmt.Errorf("inspect usage history before resuming persistence: %w", err)
+	}
+	if err != nil || (source.HasHistory() && !owned && !source.SameHistory(previousSource)) {
+		return errors.New("usage history changed while persistence was paused; restart to load it before resuming snapshot writes")
+	}
+	return nil
+}
+
 func (s *Service) startUsageRestore() {
 	cfg := s.currentUsageConfig()
 	settings := usagePersistenceSettingsForConfig(cfg)
@@ -153,12 +180,18 @@ func (s *Service) startUsageRestore() {
 	go func() {
 		defer close(done)
 		defer finishTracking()
-		loaded, preparation, result, errPrepare := internalusage.PrepareRequestStatisticsWithPolicy(ctx, path, internalusage.PersistencePolicy{
-			MemoryMaxDetails:    maxDetails,
-			MemoryRetentionDays: retentionDays,
-			DetailRetentionDays: settings.retentionDays,
-			MaxBytes:            settings.maxBytes,
-		})
+		source, owned, errPrepare := stats.InspectRestoreSource(path)
+		var loaded bool
+		var preparation internalusage.PreparedStatisticsRestore
+		var result internalusage.MergeResult
+		if errPrepare == nil && !owned {
+			loaded, preparation, result, errPrepare = internalusage.PrepareRequestStatisticsWithPolicy(ctx, path, internalusage.PersistencePolicy{
+				MemoryMaxDetails:    maxDetails,
+				MemoryRetentionDays: retentionDays,
+				DetailRetentionDays: settings.retentionDays,
+				MaxBytes:            settings.maxBytes,
+			})
+		}
 		prepared := preparation.Statistics
 		errorCode := ""
 		applied := false
@@ -183,6 +216,7 @@ func (s *Service) startUsageRestore() {
 				}).Info("usage statistics restored in background")
 				if preparation.NeedsMigration {
 					migrationResult, errMigration := internalusage.RewriteRequestStatisticsWithPolicy(path, stats, internalusage.PersistencePolicy{
+						ExpectedStorage:     &source,
 						DetailRetentionDays: settings.retentionDays,
 						MaxBytes:            settings.maxBytes,
 					})
@@ -197,11 +231,11 @@ func (s *Service) startUsageRestore() {
 					}
 				}
 			} else if ctx.Err() == nil {
-				// A newer destructive mutation intentionally supersedes the old
-				// snapshot, so shutdown may safely persist the current live state.
-				applied = true
+				// A persisted clear supersedes the old snapshot. An import also
+				// invalidates the restore, but still needs the original history.
+				applied = stats.HasSnapshotCheckpoint()
 				errorCode = "usage_snapshot_restore_stale"
-				log.Info("usage statistics restore discarded after a newer clear or prune")
+				log.Info("usage statistics restore discarded after a history change")
 			}
 		} else {
 			applied = true
@@ -212,6 +246,7 @@ func (s *Service) startUsageRestore() {
 		if s.usageRestoreDone == done {
 			s.usageRestoreActive = false
 			s.usageRestoreApplied = applied
+			s.usageRestoreSource = source
 			s.usageRestoreNeedsSidecar = !applied
 			s.usageRestoreCancel = nil
 			s.usageRestoreCompletedAt = time.Now().UTC()
@@ -230,6 +265,7 @@ func (s *Service) usageRestoreRuntimeSnapshot() internalusage.RestoreRuntimeSnap
 	enabled := s.usageStatisticsEnabled() && s.usagePersistenceSettings().enabled
 	s.usageRestoreMu.Lock()
 	snapshot := internalusage.RestoreRuntimeSnapshot{
+		Source:        s.usageRestoreSource,
 		Enabled:       enabled,
 		Active:        s.usageRestoreActive,
 		Applied:       s.usageRestoreApplied,
@@ -298,6 +334,7 @@ func (s *Service) persistUsageStatistics(reason string) error {
 
 	s.usageRestoreMu.Lock()
 	active, applied, pending := s.usageRestoreActive, s.usageRestoreApplied, s.usageRestoreNeedsSidecar
+	source := s.usageRestoreSource
 	s.usageRestoreMu.Unlock()
 	// Automatic checkpoints must never replace history that has not been
 	// incorporated into the live store, including after a failed restore.
@@ -313,13 +350,17 @@ func (s *Service) persistUsageStatistics(reason string) error {
 		if !stats.HasPendingPersistence() {
 			return nil
 		}
-		if !pending {
+		if stats.HasSnapshotCheckpoint() {
+			// A sidecar would replay the previously saved live window.
+			pending = false
+			source = internalusage.StatisticsStorageSnapshot{}
+		} else if !pending {
 			// Startup can fail before the background restore is even launched.
 			storage, errInspect := internalusage.InspectStatisticsStorage(path)
 			if errInspect != nil {
 				return fmt.Errorf("inspect usage history before shutdown: %w", errInspect)
 			}
-			pending = storage.Main.Exists || storage.Pending.Exists || storage.Legacy.Exists
+			pending = storage.HasHistory() && !stats.OwnsSnapshot(storage)
 		}
 		if pending {
 			if errSave := internalusage.PersistPendingRequestStatistics(path, stats); errSave != nil {
@@ -332,6 +373,7 @@ func (s *Service) persistUsageStatistics(reason string) error {
 		s.reconcileUsageStatistics(reason)
 	}
 	result, err := internalusage.PersistRequestStatisticsWithPolicy(path, stats, internalusage.PersistencePolicy{
+		ExpectedStorage:     &source,
 		DetailRetentionDays: settings.retentionDays,
 		MaxBytes:            settings.maxBytes,
 	})

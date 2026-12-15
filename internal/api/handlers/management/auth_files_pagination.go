@@ -127,7 +127,16 @@ func (cache *authFilesPaginationCache) queryLocked(query authFilesListQuery) aut
 		cache.lru.MoveToFront(element)
 		return element.Value.(authFilesCachedQuery)
 	}
-	result := buildAuthFilesCachedQuery(cache.records, query)
+	var result authFilesCachedQuery
+	if query.source == credentialDirectorySource && query.search != "" {
+		// Filter the ordered directory, never the current page. Reuse its
+		// order across searches and keep results in the same bounded LRU.
+		base := query
+		base.search = ""
+		result = filterCredentialDirectory(cache.queryLocked(base).matched, query)
+	} else {
+		result = buildAuthFilesCachedQuery(cache.records, query)
+	}
 	element := cache.lru.PushFront(result)
 	cache.queries[key] = element
 	if cache.lru.Len() > maxAuthFilesQueryCache {
@@ -139,6 +148,9 @@ func (cache *authFilesPaginationCache) queryLocked(query authFilesListQuery) aut
 }
 
 func buildAuthFilesCachedQuery(records []*authFileListRecord, query authFilesListQuery) authFilesCachedQuery {
+	if query.source == credentialDirectorySource {
+		return filterCredentialDirectory(credentialDirectory(records), query)
+	}
 	statusRecords := filterAuthFileStatusRecords(records, query)
 	result := authFilesCachedQuery{
 		key:    authFilesQueryCacheKey(query),

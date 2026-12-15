@@ -140,7 +140,7 @@ paths:
         '202': { $ref: '#/components/responses/PruneTask' }
         '400': { $ref: '#/components/responses/RequestError' }
         '409':
-          description: Follow usage_prune_in_progress. A restore conflict has no cleanup task to follow.
+          description: Follow usage_prune_in_progress. Pending or unrestored history has no cleanup task to follow. Enable collection and snapshot persistence and wait for a successful restore.
           content:
             application/json:
               schema:
@@ -150,7 +150,7 @@ paths:
                       - $ref: '#/components/schemas/TaskRequestError'
                       - type: object
                         properties:
-                          code: { type: string, enum: [usage_restore_in_progress] }
+                          code: { type: string, enum: [usage_restore_in_progress, usage_history_not_loaded] }
         '503': { $ref: '#/components/responses/Unavailable' }
         default: { $ref: '#/components/responses/ManagementError' }
   /usage/prune/{task_id}:

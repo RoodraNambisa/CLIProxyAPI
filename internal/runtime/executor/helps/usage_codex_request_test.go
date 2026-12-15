@@ -25,8 +25,8 @@ func TestCodexUsageRequestEvidence(t *testing.T) {
 		legacy, mode string
 	}{
 		{"last effective", `{"reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"high"}},{"type":"configuration\u005fupdate","reasoning":{"effort":" disabled "}},{"type":"configuration_update","text":{"format":"plain"}},{"type":"configuration_update","reasoning":{"effort":null}},{"type":"configuration_update","reasoning":{"effort":false}},{"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}]}`, usage.EffortLow, usage.EffortDisabled, usage.SourceUpdate, true, "", "persistent"},
-		{"public", `{"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}},"input":[{"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}]}`, usage.EffortPersistent, 0, usage.SourceTopLevel, true, "", "persistent"},
-		{"activation only", `{"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`, usage.EffortPersistent, 0, usage.SourceTopLevel, false, "", "persistent"},
+		{"public", `{"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}},"input":[{"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}]}`, usage.EffortUnset, 0, usage.SourceTopLevel, true, "", "persistent"},
+		{"activation only", `{"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`, usage.EffortUnset, 0, usage.SourceTopLevel, false, "", "persistent"},
 		{"renewal only", `{"input":[{"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}]}`, 0, 0, 0, true, "", ""},
 		{"escaped keys", `{"reaso\u006eing":{"eff\u006frt":"LOW"},"input":[{"type":"configuration_update","reasoning":{"effort":"ultra"}}]}`, usage.EffortLow, usage.EffortUltra, usage.SourceUpdate, false, "", "ultra"},
 		{"unknown", `{"reasoning":{"effort":"Future_Level"}}`, usage.EffortUnknown, 0, usage.SourceTopLevel, false, "future_level", ""},
@@ -257,5 +257,25 @@ func BenchmarkCodexUsageRequest(b *testing.B) {
 				reporter.SetCodexOutbound(outbound, "openai-response")
 			}
 		})
+	}
+}
+
+func TestCodexUsageRequestLargeUpdateAndContinuation(t *testing.T) {
+	// Quoted delimiters and a nested fake update must not hide the real,
+	// escaped update or turn a tool result into a user turn.
+	input := `{"type":"function_call_output","output":"` + strings.Repeat(`]: [\"role\":\"user\"`, 16000) + `"}`
+	document := func(extra string) codexEfforts {
+		return readCodexEfforts([]byte(`{"previous_response_id":"resp_test","input":[`+input+extra+`],"tools":[{"type":"clock"}]}`), true)
+	}
+	clean := document("")
+	if clean.fresh || clean.update != "" || clean.renewal || clean.parent == (deadlineHash{}) {
+		t.Fatalf("tool result was interpreted as a control: %+v", clean)
+	}
+	renewed := document(`,{"type":"configur\u0061tion_update","r\u0065asoning":{"effort":"high","experimental":{"persistent":{"deadline":"24h"}}}}`)
+	if !renewed.renewal || renewed.update != "high" || !renewed.clock || renewed.fresh {
+		t.Fatalf("missed renewal: %+v", renewed)
+	}
+	if next := document(`,{"role":"u\u0073er","content":"next"}`); !next.fresh {
+		t.Fatal("an escaped user role must break inheritance")
 	}
 }

@@ -33,6 +33,11 @@ func (s *Service) prepareAPIServer() error {
 	// credential exists, including on a fresh installation.
 	s.ensureChatGPTWebExecutor(false)
 
+	// Snapshot the effective policy only after the host has applied its overrides.
+	if errBeforeStart := s.applyBeforeStartConfig(); errBeforeStart != nil {
+		return errBeforeStart
+	}
+
 	serverOpts := append([]api.ServerOption(nil), s.serverOptions...)
 	serverOpts = append(serverOpts, api.WithAuthStatusHook(s.handleManagementAuthStatusChange))
 	serverOpts = append(serverOpts, api.WithAuthDeleteHook(s.handleManagementAuthDelete))
@@ -65,9 +70,6 @@ func (s *Service) prepareAPIServer() error {
 		})
 	}
 
-	if errBeforeStart := s.applyBeforeStartConfig(); errBeforeStart != nil {
-		return errBeforeStart
-	}
 	s.configureModelRefreshCallback()
 	return nil
 }
@@ -421,6 +423,9 @@ func (s *Service) applyBeforeStartConfig() error {
 	}
 	if errMemory := validateUsageMemoryConfig(s.cfg); errMemory != nil {
 		return errMemory
+	}
+	if errPolicy := s.cfg.ValidateLogPolicy(); errPolicy != nil {
+		return errPolicy
 	}
 	s.ensureChatGPTWebExecutor(true)
 	if s.proxyPoolManager != nil {

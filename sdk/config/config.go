@@ -46,6 +46,12 @@ const (
 
 type GoogleUltraConfig = internalconfig.GoogleUltraConfig
 type Config = internalconfig.Config
+type RequestLogRetention = internalconfig.RequestLogRetention
+type ObservabilitySettings = internalconfig.ObservabilitySettings
+type UsageBillingConfig = internalconfig.UsageBillingConfig
+type UsageBillingRule = internalconfig.UsageBillingRule
+type UsagePricingConfig = internalconfig.UsagePricingConfig
+type UsageModelPrice = internalconfig.UsageModelPrice
 type TrustedProxyList = internalconfig.TrustedProxyList
 type RuntimeApplyResult = internalconfig.RuntimeApplyResult
 
@@ -218,6 +224,9 @@ const (
 
 // DefaultCodexImageModels returns the built-in native image model catalog.
 func DefaultCodexImageModels() []string { return internalconfig.DefaultCodexImageModels() }
+
+// DefaultObservability returns the disk policies used for omitted YAML settings.
+func DefaultObservability() ObservabilitySettings { return internalconfig.DefaultObservability() }
 
 func LoadConfig(configFile string) (*Config, error) { return internalconfig.LoadConfig(configFile) }
 

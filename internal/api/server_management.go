@@ -134,6 +134,7 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/usage/tokens", s.mgmt.GetUsageTokens)
 		mgmt.GET("/usage/costs", s.mgmt.GetUsageCosts)
 		mgmt.GET("/usage/prices", s.mgmt.GetUsagePrices)
+		mgmt.PUT("/usage/billing", s.mgmt.PutUsageBilling)
 		mgmt.PUT("/usage/prices", s.mgmt.PutUsagePrices)
 		mgmt.PATCH("/usage/prices", s.mgmt.PatchUsagePrices)
 		mgmt.DELETE("/usage/prices", s.mgmt.DeleteUsagePrices)
@@ -320,6 +321,7 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.PATCH("/routing/per-auth-request-window-minutes", s.mgmt.PutRoutingPerAuthRequestWindowMinutes)
 		mgmt.GET("/routing/priority-overrides", s.mgmt.GetRoutingPriorityOverrides)
 		mgmt.GET("/routing/credential-options", s.mgmt.GetRoutingCredentialOptions)
+		mgmt.POST("/routing/credential-options", s.mgmt.LookupRoutingCredentials)
 		mgmt.PUT("/routing/priority-overrides", s.mgmt.PutRoutingPriorityOverrides)
 		mgmt.PATCH("/routing/priority-overrides", s.mgmt.PutRoutingPriorityOverrides)
 

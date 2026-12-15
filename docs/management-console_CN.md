@@ -46,13 +46,16 @@
 ### 接入脚本或智能体
 
 - 查看状态可单独导入[只读查询定义](management-inspection.openapi.yaml)。其中三个 POST 只查询数据。
-- [路由接口定义](routing-preview.openapi.yaml)包含只读诊断、会话绑定查询和凭证写入。只查询时可仅启用 GET 和 `POST /routing/diagnostics`。
+- [路由接口定义](routing-preview.openapi.yaml)包含只读诊断、会话绑定查询和凭证写入。只查询时可启用 GET、`POST /routing/diagnostics` 和只读的 `POST /routing/credential-options`。
 - [任务定义](management-tasks.openapi.yaml)还包含发起操作和取消操作。历史清理会修改已存记录。调用方应区分查询与启动任务的权限。
 - 按 HTTP 状态与 `code` 分支。新版错误保留 `error`，使用 `message` 展示原因。`retryable` 表示请求是否适合稍后再试。任务已经受理时，继续查询已有 ID，避免重复提交。
 - `task_summary.terminal` 为 `true` 时停止轮询。`completed_with_errors` 需要再看失败项。`progress.total` 为 `null` 时只展示已处理数量。
 - 当前版本使用服务器返回的强 `ETag` 做条件写入。`If-Match` 过期或渠道 `revision` 冲突时保留草稿，重新读取后比较。旧后端缺少强版本号时，客户端的保存前复核只能缩小冲突窗口。
 
 ## 内存明细与累计费用
+
+- 在「使用统计 → 模型价格 → 计费规则」按全局、优先级和凭证单独调整估算。长上下文默认开，Fast 与 Ultrafast 共用加速开关，默认关。见[计费依据与历史重算](usage-model-prices_CN.md)。
+- 在「使用统计 → 请求明细」选择工作模式、协议和续期列，展开一条请求查看转发和响应证据。见[持续工作状态](persistent-work_CN.md)。
 
 在「配置面板 → 维护与观测 → 使用统计」中设置内存上限。新配置可热更新。
 
@@ -66,10 +69,21 @@
 
 清理明细时保留累计请求数、Token 分类及[按当前价格重算](usage-model-prices_CN.md)所需的统计值。整段历史可查累计值，明细检索、错误和来源筛选只覆盖仍有记录的部分。历史时间分布另外保留最近 400 天内最多 65536 个小时分组，超限合并到累计值。跨越已合并时间边界的分组无法精确拆分，费用返回 `truncated`，不会把差额摊给其他时间段。异常高基数下，累计保留 131072 个 API、模型与凭证组合，额外 8192 个模型汇总，超出后合并至 `(other)`。删除凭证沿用已有的凭证历史清理语义。清空全部统计会连同累计值一起删除。
 
-关闭「Usage 历史落盘」后只保留当前进程的数据。开启后，自动写入的快照保留累计值和当时尚存的明细。快照自己的天数和容量仅收窄磁盘明细。容量不足以存放汇总时会报告错误并保留上次完整快照。再次调大保留上限无法找回已清理的明细。新版流式快照格式为 v3，兼容旧 JSON 和 v2。回退旧服务端前请保留旧快照备份。
+「Usage 历史落盘」默认关闭。开启使用统计时，当前进程仍收集用量，已有快照不会自动恢复或改写。旧版依赖默认开启的实例要继续保存历史，请显式设置 `usage-statistics-persistence-enabled: true`。
+
+| 快照字段 | 缺省值 | 行为 |
+| --- | ---: | --- |
+| `usage-statistics-persistence-enabled` | false | 控制自动恢复与写入 |
+| `usage-statistics-persist-interval-seconds` | 0 | 开启落盘后，0 保留启动恢复和正常退出保存，正数增加定期写入 |
+| `usage-statistics-detail-retention-days` | 0 | 快照明细保留天数，0 不限天数 |
+| `usage-statistics-max-storage-megabytes` | 512 | 快照大小上限，单位 MB，0 不限容量 |
+
+自动写入的快照保留累计值和当时尚存的明细。快照天数和容量只限制磁盘明细，逐项设置，超限时先移除最旧明细。容量不足以存放汇总时会报告错误并保留上次完整快照。再次调大保留上限无法找回已清理的明细。新版流式快照格式为 v3，兼容旧 JSON 和 v2。回退旧服务端前请保留旧快照备份。
+
+手动清理前，先确认磁盘快照已恢复。存在尚未合并的历史时，`POST /usage/prune` 返回 `409 usage_history_not_loaded`。开启使用统计和历史落盘，等恢复完成后再清理。若清理期间文件发生变化，任务以 `usage_history_changed` 结束，请刷新存储状态。暂停自动落盘期间如果更换了快照，重启后再加载新文件，避免覆盖原有历史。
 
 - `GET /usage/storage-config` 读取有效上限。`PUT /usage/storage-config` 支持单独修改任一项。
-- `GET /usage/prices` 返回 `defaults`、`defaults_as_of` 和自定义 `models`。`PATCH /usage/prices` 按模型合并。首次导入可带 `If-None-Match: *`，已有自定义项时返回 412。
+- `GET /usage/prices` 返回分档目录、计费规则、版本和自定义 `models`。`PUT /usage/billing` 只更新规则。`PATCH /usage/prices` 按模型合并。首次导入可带 `If-None-Match: *`，已有自定义项时返回 412。
 - `GET /usage/auths?auth_index=...&include_cost=true` 按指定凭证批量查累计金额。省略时间范围。`cost.amount_micros` 单位为百万分之一美元。`status` 为 `complete`、`partial` 或 `unavailable`。无统计时省略 `cost`。
 - 含汇总的管理导出使用版本 2，导入同时接受旧格式。汇总时间重叠且无法判定重复时返回 `409 usage_archive_overlap`，保持原数据。
 

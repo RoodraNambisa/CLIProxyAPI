@@ -125,6 +125,10 @@ func (task usagePruneTaskSnapshot) response() usagePruneTaskResponse {
 			summary.Error = &managementTaskError{task.SafeErrorCode, "Usage statistics are unavailable."}
 		case "usage_restore_in_progress":
 			summary.Error = &managementTaskError{task.SafeErrorCode, "Usage statistics are still being restored."}
+		case "usage_history_not_loaded":
+			summary.Error = &managementTaskError{task.SafeErrorCode, usageHistoryNotLoaded}
+		case "usage_history_changed":
+			summary.Error = &managementTaskError{task.SafeErrorCode, "Usage history changed. Refresh the storage status before cleanup."}
 		case "usage_queue_unavailable":
 			summary.Error = &managementTaskError{task.SafeErrorCode, "The usage queue is unavailable."}
 		case "usage_storage_inspect_failed":

@@ -192,10 +192,23 @@ func (s *RequestStatistics) maybeReleaseHistoryCapacityLocked() {
 	s.auths = repackMap(s.auths)
 	s.models = repackMap(s.models)
 	s.sources = repackMap(s.sources)
-	s.dayBuckets = repackMap(s.dayBuckets)
-	s.hourBuckets = repackMap(s.hourBuckets)
-	s.minuteBuckets = repackMap(s.minuteBuckets)
+	s.dayBuckets = repackTimeBuckets(s.dayBuckets)
+	s.hourBuckets = repackTimeBuckets(s.hourBuckets)
+	s.minuteBuckets = repackTimeBuckets(s.minuteBuckets)
 	s.legacyHourBuckets = repackMap(s.legacyHourBuckets)
+}
+
+func repackTimeBuckets(buckets map[int64]*usageAggregateBucket) map[int64]*usageAggregateBucket {
+	// A surviving time bucket can have lost nearly all of its credentials.
+	for _, b := range buckets {
+		if b.billing != nil {
+			b.billing = repackMap(b.billing)
+		}
+		if b.missingTier != nil {
+			b.missingTier = repackMap(b.missingTier)
+		}
+	}
+	return repackMap(buckets)
 }
 
 func repackMap[K comparable, V any](old map[K]V) map[K]V {
@@ -228,7 +241,7 @@ func (s *RequestStatistics) retireRowLocked(loc usageDetailLocation, d RequestDe
 			if model.Rows == 0 {
 				delete(a.Models, loc.Model)
 			} else {
-				model.removeDetail(d)
+				model.removeDetail(loc.Model, d)
 			}
 		}
 	}

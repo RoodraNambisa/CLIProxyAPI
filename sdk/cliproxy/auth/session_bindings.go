@@ -81,11 +81,14 @@ func (m *Manager) UnbindSession(handle, index string) int {
 	var id, kind string
 	var revision uint64
 	if index != "" {
-		info, found := m.UsageAuthInfoByIndex(index)
-		if !found {
+		m.mu.RLock()
+		if a := m.uniqueAuthLocked(index); a != nil {
+			id = a.ID
+		}
+		m.mu.RUnlock()
+		if id == "" {
 			return 0
 		}
-		id = info.ID
 	} else {
 		rest, found := strings.CutPrefix(handle, selector.bindingPrefix)
 		if !found {

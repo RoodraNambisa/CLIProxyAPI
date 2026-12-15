@@ -34,26 +34,32 @@ type UsageReporter struct {
 	serviceTierSource    string
 	effectiveServiceTier string
 	effort               string
-	effortUpdate         bool
-	previousEffort       usage.Effort
+	persistent           usage.PersistentInfo // Request settings and transport evidence.
+	link                 *responseDeadlineLink
 	execution            usage.ExecutionInfo // Final request settings before the upstream attempt.
-	upstreamTransport    usage.Transport
 	responseExecution    usage.ExecutionInfo // Protected by mu, independent of terminal usage.
-	stream               bool
-	generate             bool
+	httpIdentity         httpResponseIdentity
 	requestedAt          time.Time
 	timing               usageResponseTiming
-	mu                   sync.Mutex
-	published            bool
 	observedDetail       usage.Detail
-	observed             bool
 	claudeUsage          claudeStreamUsage
+	mu                   sync.Mutex
+	effortUpdate         bool
+	previousEffort       usage.Effort
+	upstreamTransport    usage.Transport
+	newUserTurn          bool
+	stream               bool
+	generate             bool
+	published            bool
+	observed             bool
+	steered              bool // An accepted steer can continue an incomplete response.
+	responseProtocol     usage.PersistentProtocol
+	upstreamStatusCode   uint16 // Valid three-digit HTTP code, or zero if unknown.
 	observedAdditional   []observedModelUsage
 	executionDiagnostics *cliproxyexecutor.RequestExecutionDiagnostics
 	requestUsageOutcome  *cliproxyexecutor.RequestUsageOutcome
 	requestUsageAttempt  *cliproxyexecutor.RequestUsageAttempt
 	diagnosticSecrets    []string
-	upstreamStatusCode   int
 	upstreamRequestID    string
 }
 
@@ -136,7 +142,10 @@ func (r *UsageReporter) ObserveHTTPResponse(status int, headers http.Header) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.published {
-		r.upstreamStatusCode = status
+		r.upstreamStatusCode = 0
+		if status >= 100 && status <= 999 {
+			r.upstreamStatusCode = uint16(status)
+		}
 		r.upstreamRequestID = requestID
 	}
 }
@@ -344,7 +353,7 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 		}
 	}
 	additional := r.observedAdditional
-	responseStatus := r.upstreamStatusCode
+	responseStatus := int(r.upstreamStatusCode)
 	r.observedAdditional = nil
 	r.mu.Unlock()
 
@@ -478,11 +487,19 @@ func (r *UsageReporter) buildUsageRecord(model string, detail usage.Detail, fail
 		r.mu.Lock()
 		if primary {
 			record.Execution = combineExecution(r.execution, r.responseExecution)
+			record.Persistent = r.persistent
+			record.Persistent.Response = r.responseProtocol
+			if r.link != nil && !failed {
+				r.link.settle(&record.Execution, r.requestedAt)
+			}
+			if record.Persistent != (usage.PersistentInfo{}) && r.upstreamTransport != usage.TransportWebSocket && r.upstreamStatusCode > 0 {
+				record.Persistent.Sent = true
+			}
 			record.UpstreamTransport = r.upstreamTransport
 			record.PreviousEffort = r.previousEffort
 		}
 		if failed {
-			record.UpstreamStatusCode = r.upstreamStatusCode
+			record.UpstreamStatusCode = int(r.upstreamStatusCode)
 			record.UpstreamRequestID = r.upstreamRequestID
 		}
 		r.mu.Unlock()
@@ -509,7 +526,7 @@ func combineExecution(request, reply usage.ExecutionInfo) usage.ExecutionInfo {
 	request.ResponsePersistent = reply.ResponsePersistent
 	request.Status = reply.Status
 	request.IncompleteReason = reply.IncompleteReason
-	if reply.DeadlineAt > 0 {
+	if reply.DeadlineAt > 0 && !(reply.DeadlineReason == usage.DeadlineUpdated && request.DeadlineReason == usage.DeadlineInherited && request.DeadlineAt == reply.DeadlineAt) {
 		request.DeadlineAt, request.DeadlineReason = reply.DeadlineAt, reply.DeadlineReason
 	}
 	return request

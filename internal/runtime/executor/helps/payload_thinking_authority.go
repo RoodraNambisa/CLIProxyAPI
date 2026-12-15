@@ -2,8 +2,11 @@ package helps
 
 import (
 	"strings"
+	"unsafe"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	openairesponses "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/openai/openai/responses"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 )
 
@@ -16,24 +19,42 @@ type PayloadThinkingAuthority struct {
 // ApplyPayloadConfigWithThinkingAuthority reports which canonical output fields
 // were controlled by rules, including same-value writes and absent-field filters.
 func ApplyPayloadConfigWithThinkingAuthority(cfg *config.Config, model, protocol, root string, payload, original []byte, requestedModel string, source ...string) ([]byte, PayloadThinkingAuthority) {
-	field := ""
+	if cfg == nil || len(payload) == 0 {
+		return payload, PayloadThinkingAuthority{}
+	}
+	var field string
+	var hooks payloadRuleHooks
 	summaryFields := []string{"reasoning.summary", "reasoning.generate_summary"}
 	switch strings.ToLower(strings.TrimSpace(protocol)) {
 	case "openai":
-		field = "reasoning_effort"
+		field = buildPayloadPath(root, "reasoning_effort")
 		summaryFields = append(summaryFields, "reasoning.exclude", "include_reasoning")
 	case "codex", "openai-response":
-		field = "reasoning.effort"
-	}
-	if field == "" {
+		field = buildPayloadPath(root, "reasoning.effort")
+		// Public persistence already selects a reasoning policy. Only inspect
+		// the request when a matching default could write the effort field.
+		var checked, persistent bool
+		hooks.skipDefault = func(path string) bool {
+			if covers, _ := payloadPathCoversField(path, field); !covers {
+				return false
+			}
+			if !checked {
+				checked = true
+				persistent = payloadHasPersistentDeadline(payload, root)
+				if !persistent && len(original) > 0 && (len(original) != len(payload) || &original[0] != &payload[0]) {
+					persistent = payloadHasPersistentDeadline(original, root)
+				}
+			}
+			return persistent
+		}
+	default:
 		return ApplyPayloadConfigWithRoot(cfg, model, protocol, root, payload, original, requestedModel, source...), PayloadThinkingAuthority{}
 	}
-	field = buildPayloadPath(root, field)
 	for i := range summaryFields {
 		summaryFields[i] = buildPayloadPath(root, summaryFields[i])
 	}
 	controlled := PayloadThinkingAuthority{}
-	body := ApplyPayloadConfigWithFieldObserver(cfg, model, protocol, root, payload, original, requestedModel, func(path string, before, after []byte) {
+	hooks.onFieldApplied = func(path string, before, after []byte) {
 		if !controlled.Effort {
 			controlled.Effort = payloadRuleControlsField(path, field, before, after)
 		}
@@ -45,22 +66,54 @@ func ApplyPayloadConfigWithThinkingAuthority(cfg *config.Config, model, protocol
 				}
 			}
 		}
-	}, source...)
+	}
+	body := applyPayloadConfigWithSources(cfg, model, protocol, root, payload, original, requestedModel, &hooks, source)
 	return body, controlled
 }
 
-func payloadRuleControlsField(path, field string, before, after []byte) bool {
+func payloadHasPersistentDeadline(body []byte, root string) bool {
+	if len(body) >= 16<<10 && !util.JSONMayContainAnyField(body, "deadline") {
+		return false
+	}
+	if root = strings.TrimSpace(root); root != "" {
+		// Borrow the wrapped request for this read-only check, including its history.
+		request := gjson.Get(unsafe.String(unsafe.SliceData(body), len(body)), root)
+		if !request.IsObject() {
+			return false
+		}
+		body = unsafe.Slice(unsafe.StringData(request.Raw), len(request.Raw))
+	}
+	return openairesponses.HasPersistentDeadline(body)
+}
+
+// A direct write or a parent replacement owns the field even when absent.
+// Descendants and selectors require inspecting the actual edit.
+func payloadPathCoversField(path, field string) (covers, decided bool) {
+	const syntax = `\:|#@*?`
+	if !strings.ContainsAny(path, syntax) && !strings.ContainsAny(field, syntax) {
+		if path == field || strings.HasPrefix(field, path+".") {
+			return true, true
+		}
+		return false, !strings.HasPrefix(path, field+".")
+	}
 	parts, simple := simplePayloadPathParts(path)
 	fieldParts, fieldSimple := simplePayloadPathParts(field)
 	if simple && fieldSimple {
 		for i := 0; i < len(parts) && i < len(fieldParts); i++ {
 			if parts[i] != fieldParts[i] {
-				return false
+				return false, true
 			}
 		}
 		if len(parts) <= len(fieldParts) {
-			return true
+			return true, true
 		}
+	}
+	return false, false
+}
+
+func payloadRuleControlsField(path, field string, before, after []byte) bool {
+	if covers, decided := payloadPathCoversField(path, field); decided {
+		return covers
 	}
 	oldField, newField := gjson.GetBytes(before, field), gjson.GetBytes(after, field)
 	if oldField.Exists() != newField.Exists() || oldField.Raw != newField.Raw {

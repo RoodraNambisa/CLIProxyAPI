@@ -15,4 +15,7 @@ type RestoreRuntimeSnapshot struct {
 	Added         int64      `json:"added"`
 	Skipped       int64      `json:"skipped"`
 	SafeErrorCode string     `json:"error_code,omitempty"`
+
+	// Source identifies the files applied to the live store, for local cleanup checks only.
+	Source StatisticsStorageSnapshot `json:"-"`
 }

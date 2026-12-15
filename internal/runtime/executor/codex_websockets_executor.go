@@ -670,6 +670,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		// the original connection may use the previous response.
 		sess.inheritUsageEffort(conn, reporter, wsReqBody, "")
 	}
+	reporter.MarkCodexFrameSent()
 	wsReqBody = nil
 
 	if captured != nil {
@@ -864,7 +865,6 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 
 	reporter.ObserveCodexThinking(req.Model, beforeThinking, body)
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
-	payloadConfigSource := body
 	body = helps.DefaultCodexParallelToolCalls(body)
 	body = normalizeCodexOutputLimit(body, auth)
 	body, instructionTurn, err := helps.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, true)
@@ -877,9 +877,19 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		body = searchReplay.RequestResults(body)
 	}
 	preparedTier := e.codexPreparedSessionIdentity(ctx, req, opts)
+	// The working frame is already translated. Match HTTP defaults against
+	// the original in the same wire format, before any timeline folding.
+	payloadConfigSource := beforeThinking
+	if e.cfg != nil && (len(e.cfg.Payload.Default) > 0 || len(e.cfg.Payload.DefaultRaw) > 0) && !bytes.Equal(userPayload, req.Payload) {
+		original := userPayload
+		if from == sdktranslator.FormatCodex || from == sdktranslator.FormatOpenAIResponse {
+			original = helps.RewriteCodexOrphanDelegationInput(original, preparedTier.OrphanDelegationCompatibility)
+		}
+		payloadConfigSource = helps.TranslateRequestWithAPIKeyModelCompatibility(from, to, baseModel, original, true, helps.APIKeyModelIsCompat(req))
+	}
 	payloadBody := helps.ApplyCodexPayloadConfigForSource(e.cfg, preparedTier.AllowClientServiceTier, baseModel, to.String(), opts.SourceFormat.String(), body, payloadConfigSource, requestedModel, preparedTier.ServiceTierRule)
 	reporter.ObserveCodexPayload(e.cfg, body, payloadBody)
-	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, userPayload, payloadConfigSource, payloadBody, preparedTier.ServiceTierRule, reporter)
+	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, userPayload, beforeThinking, payloadBody, preparedTier.ServiceTierRule, reporter)
 	payloadConfigSource = nil
 	body, err = helps.SetStringIfDifferent(body, "model", baseModel)
 	if err != nil {
@@ -1236,6 +1246,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	} else if len(initialSteer) == 0 {
 		sess.inheritUsageEffort(conn, reporter, wsReqBody, "")
 	}
+	reporter.MarkCodexFrameSent()
 	wsReqBody = nil
 
 	// Bootstrap failures return synchronously. An established stream owns
@@ -1493,6 +1504,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 						reporter.SetExecutionDiagnostics(diagnostics)
 					}
 					reporter.SetCodexSteer(progress.SteerReasoning)
+					reporter.MarkCodexFrameSent()
 					sess.inheritUsageEffort(conn, reporter, nil, turn.AcceptedSteerParent())
 				}
 				helps.AppendAPIWebsocketResponse(ctx, e.cfg, payload)
@@ -1528,6 +1540,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					}
 					reporter.StartResponseTTFT()
 				}
+				reporter.MarkCodexFrameSent()
 				if parent := turn.AcceptedSteerParent(); parent != "" {
 					sess.inheritUsageEffort(conn, reporter, nil, parent)
 				}

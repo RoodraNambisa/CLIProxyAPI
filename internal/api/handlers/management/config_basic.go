@@ -72,6 +72,8 @@ type configResponse struct {
 	AdmissionSupported                        bool   `json:"admission-supported"`
 	TrafficSupported                          bool   `json:"traffic-supported"`
 	RuntimeRole                               string `json:"runtime-role"`
+
+	ObservabilityDefaults config.ObservabilitySettings `json:"observability-defaults"`
 	*config.Config
 	RemoteManagement safeRemoteManagementConfig `json:"remote-management"`
 }
@@ -101,6 +103,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		return
 	}
 	snapshot.UsageStatisticsMemoryMaxDetails, snapshot.UsageStatisticsMemoryRetentionDays = cfg.UsageMemoryLimits()
+	snapshot.UsageStatisticsPersistenceEnabled = new(cfg.UsageStatisticsPersistence())
 	role := "proxy"
 	if h.sentinelOnly {
 		role = "sentinel-solver"
@@ -110,6 +113,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		LogManagementV2Supported:        !h.sentinelOnly,
 		CommercialModeActive:            h.activeCommercialMode(),
 		RequestCaptureSupported:         !h.sentinelOnly,
+		ObservabilityDefaults:           config.DefaultObservability(),
 		RequestErrorLog:                 cfg.RequestErrorLogEnabled(),
 		AvailableModelsSupported:        !h.sentinelOnly,
 		ConfigFieldsSupported:           true,

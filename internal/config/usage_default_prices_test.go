@@ -7,8 +7,8 @@ import (
 )
 
 func TestDefaultUsageModelPrices(t *testing.T) {
-	if UsageModelPricesAsOf != "2026-12-14" {
-		t.Errorf("UsageModelPricesAsOf = %q, want 2026-12-14", UsageModelPricesAsOf)
+	if UsageModelPricesAsOf != "2026-12-15" {
+		t.Errorf("UsageModelPricesAsOf = %q, want 2026-12-15", UsageModelPricesAsOf)
 	}
 
 	prices := DefaultUsageModelPrices()
@@ -94,5 +94,45 @@ func TestDefaultUsageModelPricesIndependentMaps(t *testing.T) {
 
 	if !maps.Equal(second, want) || !maps.Equal(DefaultUsageModelPrices(), want) {
 		t.Fatal("modifying one price map changed another result")
+	}
+}
+
+func TestUsageLongContextPriceCatalog(t *testing.T) {
+	prices := DefaultUsageModelPrices()
+	tiers := DefaultUsageLongContextPrices()
+	if len(tiers) != 23 {
+		t.Fatalf("expected 23 exact tiers, got %d", len(tiers))
+	}
+	for name, tier := range tiers {
+		standard, known := prices[name]
+		if !known || validateUsageModelPrice(tier.UsageModelPrice) != nil || tier.InputPerMillion <= standard.InputPerMillion || tier.CachedInputPerMillion <= standard.CachedInputPerMillion || tier.OutputPerMillion <= standard.OutputPerMillion {
+			t.Errorf("unexpected price %s: %+v", name, tier)
+		}
+		if got := UsageLongContextMinInput(" " + strings.ToUpper(name) + " "); got != tier.MinInputTokens {
+			t.Errorf("threshold for %s: %d", name, got)
+		}
+	}
+	for _, tc := range []struct {
+		model                 string
+		threshold             int64
+		input, output, cached float64
+	}{
+		{"gpt-6.3-astra", 272001, 16, 60, 0.8},
+		{"gpt-6-astra", 272001, 20, 75, 2},
+		{"gpt-5.4", 272001, 5, 22.5, .50},
+		{"claude-haiku-5-5", 100001, .5, 2.5, .05},
+		{"gemini-3.1-pro-preview", 200001, 4, 18, .4},
+		{"gemini-2.5-pro", 200001, 2.5, 15, .25},
+		{"grok-4.7", 200000, 4, 12, 1},
+		{"grok-4.20-multi-agent-0309", 200000, 2.5, 5, .4},
+	} {
+		tier := tiers[tc.model]
+		if tier.MinInputTokens != tc.threshold || tier.InputPerMillion != tc.input || tier.OutputPerMillion != tc.output || tier.CachedInputPerMillion != tc.cached {
+			t.Errorf("%s: %+v", tc.model, tier)
+		}
+	}
+	clear(tiers)
+	if UsageLongContextMinInput("gpt-6.3-astra") != 272001 || UsageLongContextMinInput("gpt-5.4-mini") != 0 || UsageLongContextMinInput("custom-gpt-6.3-astra") != 0 || UsageLongContextMinInput("claude-sonnet-5-5") != 0 {
+		t.Fatal("long-context rates leaked across IDs or were mutable")
 	}
 }

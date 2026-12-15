@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: CLIProxyAPI management routing
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Prepend any configured management access prefix to /v0/management.
     Use the management key and pin X-CPA-SERVER-ID from an authenticated response.
@@ -114,6 +114,59 @@ paths:
         '413': { $ref: '#/components/responses/TooLarge' }
         '503': { $ref: '#/components/responses/Unavailable' }
         default: { $ref: '#/components/responses/OtherError' }
+  /routing/credential-options:
+    post:
+      operationId: lookupRoutingCredentials
+      summary: Resolve credential names or search one page without contacting providers
+      description: |
+        A read-only lookup. Submit either indexes or page and page_size.
+        Resolve names through the response map. A missing or ambiguous index has no entry.
+        Search results use the ordered indexes array, and total is the number of matches.
+        Names may repeat. Use the original index for filters and the full handle for binding selection.
+      parameters:
+        - $ref: '#/components/parameters/ExpectedServer'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [indexes]
+                  properties:
+                    indexes:
+                      type: array
+                      maxItems: 200
+                      items: { type: string, maxLength: 512 }
+                - type: object
+                  additionalProperties: false
+                  required: [page, page_size]
+                  properties:
+                    search: { type: string, description: Up to 512 UTF-8 bytes }
+                    page: { type: integer, minimum: 1, maximum: 1000000 }
+                    page_size: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        '200':
+          description: Display metadata only
+          headers:
+            X-CPA-SERVER-ID: { $ref: '#/components/headers/ServerID' }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [names]
+                properties:
+                  names: { $ref: '#/components/schemas/CredentialNames' }
+                  indexes: { type: array, maxItems: 100, items: { type: string } }
+                  total: { $ref: '#/components/schemas/Count' }
+        '400': { $ref: '#/components/responses/BadQuery' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/WrongServer' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+        default: { $ref: '#/components/responses/OtherError' }
   /routing/session-bindings:
     get:
       operationId: getRoutingSessionBindings
@@ -126,7 +179,11 @@ paths:
         - $ref: '#/components/parameters/ExpectedServer'
         - name: auth_index
           in: query
-          description: Optional exact credential index. Omit to list all bindings.
+          description: Optional exact credential index. Restricts the search to this credential.
+          schema: { type: string, maxLength: 512 }
+        - name: search
+          in: query
+          description: Case-insensitive name, email, provider, model, index or decimal binding number. Up to 256 UTF-8 bytes. Applied before pagination.
           schema: { type: string }
         - name: page
           in: query
@@ -760,10 +817,25 @@ components:
         window_minutes: { type: integer, const: 1 }
         source: { type: string }
         as_of: { type: string, format: date-time }
+    CredentialNames:
+      type: object
+      description: Display labels keyed by auth_index. Values can change when the account is renamed.
+      additionalProperties:
+        type: object
+        required: [name, provider, priority]
+        properties:
+          name: { type: string }
+          file: { type: string }
+          email: { type: string }
+          provider: { type: string }
+          priority: { type: integer }
+          position: { type: string, pattern: '^[0-9]+$' }
+          disabled: { type: boolean }
     BindingPage:
       type: object
       required: [enabled, items, total, page, page_size]
       properties:
+        names: { $ref: '#/components/schemas/CredentialNames' }
         enabled: { type: boolean }
         page: { type: integer, minimum: 1, maximum: 1000000 }
         page_size: { type: integer, minimum: 1, maximum: 200 }

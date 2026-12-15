@@ -36,11 +36,10 @@ func ApplyCodexPayloadConfigForSource(cfg *config.Config, allowClientServiceTier
 			original = apply(original)
 		}
 	}
-	if cfg == nil || !thinking.MayContainCodexUpdate(payload) {
-		return ApplyPayloadConfigWithRoot(cfg, model, protocol, "", payload, original, requestedModel, fromProtocol)
-	}
 	out, authority := ApplyPayloadConfigWithThinkingAuthority(cfg, model, protocol, "", payload, original, requestedModel, fromProtocol)
-	if authority.Effort {
+	// Only strip client history. Preserve an explicit timeline created by a
+	// rule on a request that had no updates of its own.
+	if authority.Effort && thinking.MayContainCodexUpdate(payload) {
 		out = thinking.StripOverriddenCodexEffort(out)
 	}
 	return out

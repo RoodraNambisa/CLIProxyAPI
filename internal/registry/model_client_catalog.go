@@ -18,8 +18,12 @@ func (r *ModelRegistry) GetModelCatalogForClients(handlerType string, clientIDs,
 	clients := append([]string(nil), clientIDs...)
 	sort.Strings(clients)
 	seen := make(map[string]bool, len(clients))
-	counts := make(map[string]map[string]int)
-	owners := make(map[string]string)
+	type selection struct {
+		owner  string
+		counts map[string]int
+		codex  codexCatalogCapabilities
+	}
+	selections := make(map[string]selection)
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
 	availability, now := r.availabilityLocked(), time.Now()
@@ -40,26 +44,26 @@ func (r *ModelRegistry) GetModelCatalogForClients(handlerType string, clientIDs,
 			if registration == nil {
 				continue
 			}
-			if reason, suspended := registration.SuspendedClients[client]; suspended && !modelSuspensionIsQuotaOnly(reason) && !modelSuspensionIsNotFound(reason) {
+			if registration.catalogSuspended(client) {
 				continue
 			}
-			if counts[id] == nil {
-				counts[id] = make(map[string]int)
+			s := selections[id]
+			if s.counts == nil {
+				s.counts = make(map[string]int)
 			}
-			counts[id][provider]++
-			previous := catalog.Metadata[id]
-			updates := info.SupportConfigurationUpdate && (previous == nil || previous.SupportConfigurationUpdate)
+			s.counts[provider]++
+			if provider == "codex" {
+				s.codex.add(info, 1)
+			}
 			if catalog.Metadata[id] == nil || client == registration.infoClientID {
-				catalog.Metadata[id], owners[id] = cloneModelInfo(info), client
-			} else if owners[id] != registration.infoClientID {
-				selected := r.clientProviders[owners[id]]
-				if counts[id][provider] > counts[id][selected] || counts[id][provider] == counts[id][selected] && provider < selected {
-					catalog.Metadata[id], owners[id] = cloneModelInfo(info), client
+				catalog.Metadata[id], s.owner = cloneModelInfo(info), client
+			} else if s.owner != registration.infoClientID {
+				selected := r.clientProviders[s.owner]
+				if s.counts[provider] > s.counts[selected] || s.counts[provider] == s.counts[selected] && provider < selected {
+					catalog.Metadata[id], s.owner = cloneModelInfo(info), client
 				}
 			}
-			if provider == "codex" {
-				catalog.Metadata[id].SupportConfigurationUpdate = updates
-			}
+			selections[id] = s
 		}
 	}
 	modelIDs := make([]string, 0, len(catalog.Metadata))
@@ -68,14 +72,20 @@ func (r *ModelRegistry) GetModelCatalogForClients(handlerType string, clientIDs,
 	}
 	sort.Strings(modelIDs)
 	for _, id := range modelIDs {
+		s := selections[id]
+		if len(s.counts) > 1 {
+			codexCatalogCapabilities{}.apply(catalog.Metadata[id], 0)
+		} else if count := s.counts["codex"]; count > 0 {
+			s.codex.apply(catalog.Metadata[id], count)
+		}
 		if model := r.convertModelToMap(catalog.Metadata[id], handlerType); model != nil {
 			catalog.Models = append(catalog.Models, model)
-			for provider := range counts[id] {
+			for provider := range s.counts {
 				catalog.Providers[id] = append(catalog.Providers[id], provider)
 			}
 			sort.Slice(catalog.Providers[id], func(i, j int) bool {
 				left, right := catalog.Providers[id][i], catalog.Providers[id][j]
-				return counts[id][left] > counts[id][right] || counts[id][left] == counts[id][right] && left < right
+				return s.counts[left] > s.counts[right] || s.counts[left] == s.counts[right] && left < right
 			})
 		}
 	}

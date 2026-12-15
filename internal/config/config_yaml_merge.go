@@ -44,6 +44,20 @@ func mergeMappingPreserve(dst, src *yaml.Node, path ...[]string) {
 		}
 	}
 	pruneReplacementFields(dst, src, currentPath)
+	if len(currentPath) > 0 && currentPath[0] == "usage-billing" {
+		if len(currentPath) == 1 {
+			for _, k := range []string{"priorities", "credentials"} {
+				pruneMappingToGeneratedKeys(dst, src, k)
+			}
+		}
+		if len(currentPath) == 1 || len(currentPath) == 3 {
+			for _, k := range []string{"long-context", "accelerated"} {
+				if findMapKeyIndex(src, k) < 0 {
+					removeMapKey(dst, k)
+				}
+			}
+		}
+	}
 	if len(currentPath) == 1 && currentPath[0] == "routing" && findMapKeyIndex(src, "service-tier-policy") < 0 {
 		removeMapKey(dst, "service-tier-policy")
 	}
@@ -207,6 +221,10 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 		fullPath == "codex" && (findMapKeyIndex(node, "websocket-compression") >= 0 || findMapKeyIndex(node, "upstream-request-compression-min-bytes") >= 0) {
 		return false
 	}
+	// An explicit false can override an inherited true, even on a first save.
+	if len(path) > 0 && path[0] == "usage-billing" && node != nil && (len(path) > 1 || len(node.Content) > 0) {
+		return false
+	}
 	// The presence of a model, even with three zero prices, overrides the
 	// catalog. Keep its enclosing maps only if there are actual custom entries.
 	if len(path) > 0 && path[0] == "usage-pricing" && node != nil {
@@ -236,9 +254,6 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 	}
 	if fullPath == "codex" && (findMapKeyIndex(node, "identity-confuse-require-session-affinity") >= 0 || findMapKeyIndex(node, "identity-confuse-restore-response") >= 0) {
 		return false
-	}
-	if fullPath == "usage-statistics-persistence-enabled" && node != nil && node.Kind == yaml.ScalarNode && node.Tag == "!!bool" {
-		return node.Value == "true"
 	}
 	if fullPath == "images.chatgpt-web.gif-aspect-ratio-max-error-percent" && node != nil && (node.Tag == "!!float" || node.Tag == "!!int") {
 		return false

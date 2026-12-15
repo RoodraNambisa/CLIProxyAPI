@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,6 +27,8 @@ const (
 )
 
 var statisticsPersistenceMu sync.Mutex
+
+var ErrUsageHistoryChanged = errors.New("usage history changed before cleanup could be saved")
 
 // StatisticsFilePayload is the legacy version 1 representation retained for
 // compatibility imports and one-time migration.
@@ -79,6 +82,8 @@ type PersistencePolicy struct {
 	MemoryRetentionDays int
 	DetailRetentionDays int
 	MaxBytes            int64
+	// Guard writes against files that have not been inspected or restored.
+	ExpectedStorage *StatisticsStorageSnapshot
 }
 
 // PersistenceResult describes one automatic snapshot write.
@@ -95,6 +100,7 @@ type StatisticsStorageFileSnapshot struct {
 	Exists     bool       `json:"exists"`
 	SizeBytes  int64      `json:"size_bytes"`
 	ModifiedAt *time.Time `json:"modified_at,omitempty"`
+	info       os.FileInfo
 }
 
 // StatisticsStorageSnapshot is a safe aggregate view of Usage history files.
@@ -104,6 +110,10 @@ type StatisticsStorageSnapshot struct {
 	Main       StatisticsStorageFileSnapshot `json:"main"`
 	Pending    StatisticsStorageFileSnapshot `json:"pending"`
 	Legacy     StatisticsStorageFileSnapshot `json:"legacy"`
+}
+
+func (s StatisticsStorageSnapshot) HasHistory() bool {
+	return s.Main.Exists || s.Pending.Exists || s.Legacy.Exists
 }
 
 // StatisticsFilePath returns the default on-disk path used for automatic usage
@@ -171,6 +181,7 @@ func InspectStatisticsStorage(path string) (StatisticsStorageSnapshot, error) {
 		}
 		modifiedAt := info.ModTime().UTC()
 		item.target.Exists = true
+		item.target.info = info
 		item.target.SizeBytes = info.Size()
 		item.target.ModifiedAt = &modifiedAt
 		snapshot.TotalBytes += info.Size()
@@ -819,12 +830,47 @@ func writeRequestStatisticsWithPolicyLocked(path string, stats *RequestStatistic
 		stats.rememberDiskWindow(disk)
 		return result, nil
 	}
-	if err = installStatisticsStream(path, spool, trim); err != nil {
-		return result, err
+	var pending os.FileInfo
+	check := func() error {
+		if policy.ExpectedStorage == nil {
+			return nil
+		}
+		current, errInspect := InspectStatisticsStorage(path)
+		if errInspect != nil {
+			return errInspect
+		}
+		pending = current.Pending.info
+		if manual {
+			// A later restore waits in InspectRestoreSource for this checkpoint.
+			stats.mu.RLock()
+			restoring := stats.restoreRemovals != nil
+			stats.mu.RUnlock()
+			if restoring || !current.SameHistory(*policy.ExpectedStorage) {
+				return ErrUsageHistoryChanged
+			}
+		} else if current.HasHistory() && !stats.MatchesSnapshot(current, *policy.ExpectedStorage) {
+			return ErrUsageHistoryChanged
+		}
+		return nil
+	}
+	err = installStatisticsFileChecked(path, func(dst *os.File) error {
+		if errWrite := spool.writeStream(dst, trim); errWrite != nil {
+			return errWrite
+		}
+		// Capture our own file identity even if another writer replaces it
+		// immediately after the rename.
+		var errStat error
+		disk.checkpoint, errStat = dst.Stat()
+		return errStat
+	}, check)
+	if err != nil {
+		return PersistenceResult{SnapshotPath: path}, err
 	}
 	result.Saved = true
-	if err = removeOrClearPendingStatisticsFile(path); err != nil {
-		return result, err
+	if policy.ExpectedStorage == nil || pending != nil {
+		if err = removePendingSnapshot(path, pending, os.Remove, SaveSnapshotFile); err != nil {
+			return result, err
+		}
 	}
 	if manual && result.Pruned > 0 {
 		stats.PruneOldest(result.Pruned)
@@ -1033,6 +1079,10 @@ func installStatisticsStream(path string, spool *statisticsRecordSpool, trim sta
 }
 
 func installStatisticsFile(path string, write func(*os.File) error) error {
+	return installStatisticsFileChecked(path, write, nil)
+}
+
+func installStatisticsFileChecked(path string, write func(*os.File) error, beforeRename func() error) error {
 	target := filepath.Clean(strings.TrimSpace(path))
 	dir := filepath.Dir(target)
 	temporary, errCreate := os.CreateTemp(dir, "usage-statistics-*.tmp")
@@ -1055,6 +1105,11 @@ func installStatisticsFile(path string, write func(*os.File) error) error {
 	}
 	if errClose := temporary.Close(); errClose != nil {
 		return fmt.Errorf("usage: close temp snapshot file: %w", errClose)
+	}
+	if beforeRename != nil {
+		if err := beforeRename(); err != nil {
+			return err
+		}
 	}
 	if errRename := os.Rename(temporaryPath, target); errRename != nil {
 		return fmt.Errorf("usage: rename snapshot file: %w", errRename)
@@ -1132,6 +1187,7 @@ func ClearAndPersistRequestStatisticsMeta(path string, stats *RequestStatistics)
 		return previous, errPending
 	}
 	stats.MarkPersisted(version)
+	stats.rememberClearedSnapshot(path)
 	return previous, nil
 }
 
@@ -1174,13 +1230,38 @@ func removeOrClearPendingStatisticsFile(path string) error {
 }
 
 func removeOrClearPendingStatisticsFileWith(path string, remove func(string) error, clearFile func(string, StatisticsSnapshot) error) error {
+	return removePendingSnapshot(path, nil, remove, clearFile)
+}
+
+func removePendingSnapshot(path string, expected os.FileInfo, remove func(string) error, clearFile func(string, StatisticsSnapshot) error) error {
 	pendingPath := PendingStatisticsFilePath(path)
 	if pendingPath == "" {
 		return nil
 	}
+	before, err := os.Stat(pendingPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if expected != nil && !sameSnapshotFile(before, expected) {
+		return ErrUsageHistoryChanged
+	}
 	errRemove := remove(pendingPath)
 	if errRemove == nil || os.IsNotExist(errRemove) {
 		return nil
+	}
+	// An unlink failure does not authorize clearing a replacement sidecar.
+	current, err := os.Stat(pendingPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !sameSnapshotFile(before, current) {
+		return ErrUsageHistoryChanged
 	}
 	// Once the main snapshot is durable, an old sidecar must not be eligible
 	// for a later merge. An empty atomic replacement is a safe fallback on

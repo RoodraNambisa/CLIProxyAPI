@@ -126,6 +126,40 @@ func (h *Handler) GetChatGPTWebAccountInfoDiagnostics(c *gin.Context) {
 	c.JSON(http.StatusOK, h.managementAccountInfoDiagnosticsSnapshot(controller.AccountInfoDiagnosticsSnapshot()))
 }
 
+// Resolve once per distinct reference in this read. Do not add account names
+// to stored errors or bypass the diagnostic detail policy through a second API.
+func (h *Handler) accountDiagnosticNames(level string) func(string) string {
+	m := h.routingSnapshot().manager
+	names := make(map[string]string)
+	return func(index string) string {
+		if index == "" || m == nil {
+			return ""
+		}
+		if name, seen := names[index]; seen {
+			return name
+		}
+		name := ""
+		if d, ok := m.CredentialDisplayByIndex(index); ok {
+			name = d.Name
+			if level != managementdiag.DetailLevelFull {
+				if strings.Contains(name, "@") {
+					name = ""
+				} else {
+					name, _ = managementdiag.ProcessText(name, level, 512)
+				}
+			}
+			if d.Position != "" {
+				if name == "" {
+					name = d.Provider
+				}
+				name += " · #" + d.Position
+			}
+		}
+		names[index] = name
+		return name
+	}
+}
+
 func (h *Handler) managementAccountInfoDiagnosticsSnapshot(snapshot chatgptwebauth.AccountInfoDiagnosticsSnapshot) chatgptwebauth.AccountInfoDiagnosticsSnapshot {
 	detailLevel := managementdiag.DetailLevelSafe
 	if h != nil {
@@ -136,8 +170,10 @@ func (h *Handler) managementAccountInfoDiagnosticsSnapshot(snapshot chatgptwebau
 	records := make([]chatgptwebauth.AccountInfoDiagnosticRecord, len(snapshot.Records))
 	copy(records, snapshot.Records)
 	snapshot.Records = records
+	nameFor := h.accountDiagnosticNames(detailLevel)
 	for index := range snapshot.Records {
 		record := &snapshot.Records[index]
+		record.LastAuthName = nameFor(record.LastAuthIndex)
 		record.ErrorMessage, _ = managementdiag.ProcessText(record.ErrorMessage, detailLevel, 4096)
 		body, truncated := managementdiag.ProcessResponseBody(record.ResponseBody, detailLevel, 4096)
 		record.ResponseBody = body
@@ -183,8 +219,10 @@ func (h *Handler) managementRawQuotaSnapshot(snapshot chatgptwebauth.AccountInfo
 	records := make([]chatgptwebauth.AccountInfoRawQuotaResponseRecord, len(snapshot.Records))
 	copy(records, snapshot.Records)
 	snapshot.Records = records
+	nameFor := h.accountDiagnosticNames(detailLevel)
 	for index := range snapshot.Records {
 		record := &snapshot.Records[index]
+		record.AuthName = nameFor(record.AuthIndex)
 		body, truncated := managementdiag.ProcessResponseBody(record.Body, detailLevel, chatgptwebauth.AccountInfoRawQuotaResponseMaxBytes)
 		record.Body = body
 		record.Truncated = record.Truncated || truncated

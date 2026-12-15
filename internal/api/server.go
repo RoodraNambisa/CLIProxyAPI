@@ -37,11 +37,13 @@ import (
 
 const oauthCallbackSuccessHTML = `<html><head><meta charset="utf-8"><title>Authentication successful</title><script>setTimeout(function(){window.close();},5000);</script></head><body><h1>Authentication successful!</h1><p>You can close this window.</p><p>This window will close automatically in 5 seconds.</p></body></html>`
 
+type requestLoggerFactory = func(*config.Config, string) logging.RequestLogger
+
 type serverOptionConfig struct {
 	extraMiddleware      []gin.HandlerFunc
 	engineConfigurator   func(*gin.Engine)
 	routerConfigurator   func(*gin.Engine, *handlers.BaseAPIHandler, *config.Config)
-	requestLoggerFactory func(*config.Config, string) logging.RequestLogger
+	requestLoggerFactory requestLoggerFactory
 	localPassword        string
 	keepAliveEnabled     bool
 	keepAliveTimeout     time.Duration
@@ -60,9 +62,24 @@ type serverOptionConfig struct {
 // ServerOption customises HTTP server construction.
 type ServerOption func(*serverOptionConfig)
 
-func defaultRequestLoggerFactory(logDir string) func(*config.Config, string) logging.RequestLogger {
-	return func(cfg *config.Config, configPath string) logging.RequestLogger {
+func defaultRequestLoggerFactory(logDir string) requestLoggerFactory {
+	return withRequestErrorPolicy(func(cfg *config.Config, configPath string) logging.RequestLogger {
 		return logging.NewFileRequestLogger(cfg.RequestLog, logDir, filepath.Dir(configPath), cfg.ErrorLogsMaxFiles)
+	})
+}
+
+// The standalone SDK file logger retains errors by default. Apply CPA's
+// opt-in policy before exposing either a default or a custom logger.
+func withRequestErrorPolicy(factory requestLoggerFactory) requestLoggerFactory {
+	if factory == nil {
+		return nil
+	}
+	return func(cfg *config.Config, path string) logging.RequestLogger {
+		logger := factory(cfg, path)
+		if setter, ok := logger.(interface{ SetErrorLogging(bool) }); ok {
+			setter.SetErrorLogging(cfg.RequestErrorLogEnabled())
+		}
+		return logger
 	}
 }
 
@@ -109,7 +126,7 @@ func WithKeepAliveEndpoint(timeout time.Duration, onTimeout func()) ServerOption
 // WithRequestLoggerFactory customises request logger creation.
 func WithRequestLoggerFactory(factory func(*config.Config, string) logging.RequestLogger) ServerOption {
 	return func(cfg *serverOptionConfig) {
-		cfg.requestLoggerFactory = factory
+		cfg.requestLoggerFactory = withRequestErrorPolicy(factory)
 	}
 }
 
@@ -214,7 +231,8 @@ type Server struct {
 	accessManager *sdkaccess.Manager
 
 	// logDir is shared by the default writer, management and all reloads.
-	logDir string
+	logDir     string
+	logCleaner *logging.ServerLogCleaner
 
 	// requestLogger is the request logger instance for dynamic configuration updates.
 	requestLogger logging.RequestLogger
@@ -334,9 +352,6 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	if !cfg.CommercialMode {
 		if optionState.requestLoggerFactory != nil {
 			requestLogger = optionState.requestLoggerFactory(cfg, configFilePath)
-			if setter, ok := requestLogger.(interface{ SetErrorLogging(bool) }); ok {
-				setter.SetErrorLogging(cfg.RequestErrorLogEnabled())
-			}
 		}
 		if requestLogger != nil {
 			engine.Use(middleware.RequestLoggingMiddleware(requestLogger, func() config.RequestBodyReleaseConfig {
@@ -534,6 +549,16 @@ func (s *Server) StartListening() (net.Addr, <-chan error, error) {
 			return nil, nil, err
 		}
 	}
+	// Bind first: a failed listener must not start deleting retained files.
+	s.configUpdateMu.Lock()
+	if !s.sentinelOnly && s.logCleaner == nil {
+		s.logCleaner = logging.NewServerLogCleaner(s.logDir)
+		if s.logCleaner != nil {
+			s.logCleaner.Apply(s.currentConfig())
+		}
+	}
+	cleaner := s.logCleaner
+	s.configUpdateMu.Unlock()
 	serverErr := make(chan error, 1)
 	go func() {
 		var errServe error
@@ -550,6 +575,7 @@ func (s *Server) StartListening() (net.Addr, <-chan error, error) {
 		if errServe != nil {
 			errServe = fmt.Errorf("API server stopped: %w", errServe)
 		}
+		cleaner.Stop()
 		serverErr <- errServe
 	}()
 	return listener.Addr(), serverErr, nil
@@ -565,6 +591,10 @@ func (s *Server) StartListening() (net.Addr, <-chan error, error) {
 //   - error: An error if the server fails to stop
 func (s *Server) Stop(ctx context.Context) error {
 	log.Debug("Stopping API server...")
+	s.configUpdateMu.Lock()
+	cleaner := s.logCleaner
+	s.configUpdateMu.Unlock()
+	cleaner.Stop()
 	solverDone := make(chan error, 1)
 	if s.sentinelSolver != nil {
 		go func() { solverDone <- s.sentinelSolver.Stop(ctx) }()

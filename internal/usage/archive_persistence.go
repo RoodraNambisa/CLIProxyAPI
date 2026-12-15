@@ -27,7 +27,7 @@ func (s *RequestStatistics) mergePersistedArchive(r *archiveRow, now time.Time) 
 	if s.archive == nil {
 		s.archive = newUsageArchive()
 	}
-	s.archive.addValue(r.archiveSeries, &r.archiveValue, archiveHour(r.First), !r.Historical, now)
+	s.archive.addRow(r, now)
 	s.restoreArchiveBoundsLocked()
 	s.markChangedLocked()
 }

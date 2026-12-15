@@ -38,6 +38,8 @@ type usageAggregateBucket struct {
 	AuthModels  map[string]map[string]*aggregateStats
 	AuthSources map[string]map[string]*aggregateStats
 	Sources     map[string]*aggregateStats
+	billing     billingBuckets
+	missingTier map[archiveSeries]uint32
 	detailIDs   []uint64
 	failures    usageFailureCounts
 }
@@ -259,6 +261,9 @@ func (b *usageAggregateBucket) remove(apiName, modelName string, detail RequestD
 	if modelName == "" {
 		modelName = "unknown"
 	}
+	if b.billing != nil || b.missingTier != nil {
+		b.removeBilling(apiName, modelName, &detail)
+	}
 	b.Total.removeDetail(detail)
 	b.failures.add(modelName, detail, -1)
 	removeAggregateDetail(b.APIs, apiName, detail)
@@ -355,7 +360,20 @@ func (s *RequestStatistics) updateRealtimeAggregatesLocked(apiName, modelName st
 		s.newestAt = detail.Timestamp
 	}
 
-	s.recordTimeBucketLocked(s.dayBuckets, detail.Timestamp, 24*time.Hour, apiName, modelName, detail)
+	// Classify once for the credential's lifetime aggregate and every time
+	// resolution. updateAuthStats has already installed this model's totals.
+	tier := requestBilling(modelName, &detail)
+	if tier.Tier != standardTier {
+		if auth := s.auths[strings.TrimSpace(detail.AuthIndex)]; auth != nil {
+			model := auth.Models[modelName]
+			if tier.Tier == unknownTier {
+				model.missingTier++
+			} else {
+				model.billing.add(tier)
+			}
+		}
+	}
+	s.recordTimeBucketLocked(s.dayBuckets, 24*time.Hour, apiName, modelName, detail, tier)
 	minuteCutoff := now.Add(-usageMinuteRetention).UTC().Truncate(time.Minute)
 	withinFutureTolerance := !detail.Timestamp.After(now.Add(usageFutureTolerance))
 	if !withinFutureTolerance {
@@ -367,22 +385,33 @@ func (s *RequestStatistics) updateRealtimeAggregatesLocked(apiName, modelName st
 		}
 	}
 	if withinFutureTolerance && !detail.Timestamp.UTC().Truncate(time.Minute).Before(minuteCutoff) {
-		s.recordTimeBucketLocked(s.minuteBuckets, detail.Timestamp, time.Minute, apiName, modelName, detail)
+		s.recordTimeBucketLocked(s.minuteBuckets, time.Minute, apiName, modelName, detail, tier)
 	}
 	hourCutoff := now.Add(-usageHourRetention).UTC().Truncate(time.Hour)
 	if withinFutureTolerance && !detail.Timestamp.UTC().Truncate(time.Hour).Before(hourCutoff) {
-		s.recordTimeBucketLocked(s.hourBuckets, detail.Timestamp, time.Hour, apiName, modelName, detail)
+		s.recordTimeBucketLocked(s.hourBuckets, time.Hour, apiName, modelName, detail, tier)
 	}
 }
 
-func (s *RequestStatistics) recordTimeBucketLocked(values map[int64]*usageAggregateBucket, timestamp time.Time, step time.Duration, apiName, modelName string, detail RequestDetail) {
-	key := truncateAggregateTime(timestamp, step).Unix()
+func (s *RequestStatistics) recordTimeBucketLocked(values map[int64]*usageAggregateBucket, step time.Duration, apiName, modelName string, detail RequestDetail, tier billingPart) {
+	key := truncateAggregateTime(detail.Timestamp, step).Unix()
 	bucket := values[key]
 	if bucket == nil {
 		bucket = newUsageAggregateBucket()
 		values[key] = bucket
 	}
 	bucket.add(apiName, modelName, detail)
+	if tier.Tier != standardTier {
+		key := archiveSeries{apiName, modelName, strings.TrimSpace(detail.AuthIndex)}
+		if tier.Tier == unknownTier {
+			if bucket.missingTier == nil {
+				bucket.missingTier = make(map[archiveSeries]uint32)
+			}
+			bucket.missingTier[key]++
+		} else {
+			bucket.billing.add(billingKey{key, tier.Tier}, tier.billingBases)
+		}
+	}
 }
 
 func (s *RequestStatistics) pruneTimeBucketsLocked(now time.Time) {

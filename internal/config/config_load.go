@@ -89,8 +89,7 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 	// Set defaults before unmarshal so that absent keys keep defaults.
 	cfg.Host = "" // Default empty: binds to all interfaces (IPv4 + IPv6)
 	cfg.LoggingToFile = false
-	cfg.LogsMaxTotalSizeMB = 0
-	cfg.LogsRetentionDays = 0
+	cfg.setObservabilityDefaults()
 	cfg.ErrorLogsMaxFiles = 10
 	cfg.UsageStatisticsEnabled = false
 	cfg.DisableCooling = false
@@ -415,6 +414,12 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 	if err = cfg.ManagementUI.validateDetailColumns(); err != nil {
 		return nil, err
 	}
+	if err = cfg.UsageBilling.Validate(); err != nil {
+		if optional {
+			return &Config{}, nil
+		}
+		return nil, err
+	}
 	if cfg.UsagePricing, err = NormalizeUsagePricing(cfg.UsagePricing); err != nil {
 		if optional {
 			return &Config{}, nil
@@ -558,10 +563,4 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 
 	cfg.IndexAPICredentials()
 	return &cfg, nil
-}
-
-// UsageStatisticsPersistence reports whether automatic Usage snapshot restore
-// and writes are enabled. An omitted setting preserves the legacy enabled behavior.
-func (cfg *Config) UsageStatisticsPersistence() bool {
-	return cfg == nil || cfg.UsageStatisticsPersistenceEnabled == nil || *cfg.UsageStatisticsPersistenceEnabled
 }

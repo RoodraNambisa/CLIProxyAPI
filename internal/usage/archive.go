@@ -23,11 +23,18 @@ type archiveSeries struct {
 }
 
 type archiveValue struct {
-	First time.Time `json:"first"`
+	First   time.Time    `json:"first"`
+	Billing billingParts `json:"billing"`
 	aggregateStats
 }
 
-func (v *archiveValue) merge(other *archiveValue) {
+func (v *archiveValue) merge(other *archiveValue, parts billingParts) {
+	// A present empty array proves a new row was entirely short Standard.
+	// An absent array in a legacy row carries no service-tier evidence.
+	if v.Billing == nil {
+		v.Billing = billingParts{}
+	}
+	v.Billing.merge(parts)
 	if v.First.IsZero() || !other.First.IsZero() && other.First.Before(v.First) {
 		v.First = other.First
 	}
@@ -37,13 +44,13 @@ func (v *archiveValue) merge(other *archiveValue) {
 type archiveMap map[archiveSeries]*archiveValue
 type archiveCells map[archiveCellID]*archiveValue
 
-func (m archiveMap) add(key archiveSeries, v *archiveValue) *archiveValue {
+func (m archiveMap) add(key archiveSeries, v *archiveValue, tier billingParts) *archiveValue {
 	row := m[key]
 	if row == nil {
 		row = &archiveValue{}
 		m[key] = row
 	}
-	row.merge(v)
+	row.merge(v, tier)
 	return row
 }
 
@@ -80,7 +87,8 @@ func (a *usageArchive) add(api, model string, d RequestDetail, now time.Time) {
 	v := archiveValue{First: d.Timestamp}
 	v.addDetail(d)
 	key := archiveSeries{api, model, strings.TrimSpace(d.AuthIndex)}
-	a.addValue(key, &v, archiveHour(d.Timestamp), true, now)
+	part := requestBilling(model, &d)
+	a.addRollup(key, &v, []billingPart{part}, archiveHour(d.Timestamp), true, now)
 }
 
 func (k archiveSeries) overflowSeries() bool {
@@ -118,9 +126,18 @@ func (a *usageArchive) normalizeKey(k archiveSeries) archiveSeries {
 }
 
 func (a *usageArchive) addValue(k archiveSeries, v *archiveValue, hour int64, timed bool, now time.Time) {
+	a.addRollup(k, v, v.Billing, hour, timed, now)
+}
+
+// Merge each disjoint tier into independently owned indexes. A one-element
+// temporary slice stays on the stack when evicting into an existing cell.
+func (a *usageArchive) addRollup(k archiveSeries, v *archiveValue, tier billingParts, hour int64, timed bool, now time.Time) {
 	original := k
 	k = a.normalizeKey(k)
 	a.overflow = a.overflow || original != k
+	if original.Model != k.Model {
+		tier = nil
+	}
 	timed = timed && hour >= archiveHour(now.Add(-usageHourRetention)) && !v.LastUsedAt.After(now.Add(usageFutureTolerance))
 	cell := archiveCell(k, v.First)
 	bucket := a.hours[hour]
@@ -131,8 +148,8 @@ func (a *usageArchive) addValue(k archiveSeries, v *archiveValue, hour int64, ti
 		k = archiveSeries{strings.Clone(k.API), strings.Clone(k.Model), strings.Clone(k.Auth)}
 		cell.archiveSeries = k
 	}
-	a.total.merge(v)
-	all := a.all.add(k, v)
+	a.total.merge(v, nil)
+	all := a.all.add(k, v, tier)
 	if fresh && k.overflowSeries() {
 		a.overflowKeys++
 	}
@@ -143,7 +160,7 @@ func (a *usageArchive) addValue(k archiveSeries, v *archiveValue, hour int64, ti
 		a.byAuth[k.Auth][k] = all
 	}
 	if !timed {
-		a.older.add(k, v)
+		a.older.add(k, v, tier)
 		touchTime(&a.olderLast, v.LastUsedAt)
 		return
 	}
@@ -158,7 +175,7 @@ func (a *usageArchive) addValue(k archiveSeries, v *archiveValue, hour int64, ti
 		bucket[cell] = row
 		a.cells++
 	}
-	row.merge(v)
+	row.merge(v, tier)
 	if a.cells > archiveHourCells {
 		a.compactHour()
 	}
@@ -168,7 +185,7 @@ func (a *usageArchive) compactHour() {
 	h := heap.Pop(&a.oldest).(int64)
 	bucket := a.hours[h]
 	for key, v := range bucket {
-		a.older.add(key.archiveSeries, v)
+		a.older.add(key.archiveSeries, v, v.Billing)
 		touchTime(&a.olderLast, v.LastUsedAt)
 	}
 	a.cells -= len(bucket)
@@ -289,7 +306,7 @@ func (s *RequestStatistics) removeArchivedAuthsLocked(indexes map[string]struct{
 	}
 	a.total = archiveValue{}
 	for _, v := range a.all {
-		a.total.merge(v)
+		a.total.merge(v, nil)
 	}
 	a.oldest = a.oldest[:0]
 	a.cells = 0

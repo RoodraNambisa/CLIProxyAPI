@@ -14,8 +14,8 @@ import (
     "errors"
     "time"
 
-    "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
     "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy"
+    "github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 )
 ```
 
@@ -42,6 +42,8 @@ if err := svc.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 ```
 
 服务内部会管理配置与认证文件的监听、后台令牌刷新与优雅关闭。取消上下文即可停止服务。
+
+`config.LoadConfig` 为省略的字段逐项应用[磁盘保留默认值](config-fields_CN.md#日志与历史存储默认值)。直接构造 `config.Config` 时，磁盘容量和保留天数的零值表示不限。可通过 `config.DefaultObservability()` 取得与 YAML 加载器相同的默认值。Usage 历史落盘默认关闭。需要收集并保存用量时，设置 `cfg.UsageStatisticsEnabled = true` 和 `cfg.UsageStatisticsPersistenceEnabled = new(true)`。
 
 ## 服务器可选项（中间件、路由、日志）
 

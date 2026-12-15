@@ -134,6 +134,12 @@ func prepareCodexClientModels(data []byte) ([]byte, error) {
 			return nil, fmt.Errorf("Codex client model %d has a missing, padded or duplicate slug", i)
 		}
 		seen[slug] = true
+		// Current Codex catalogs omit the deprecated mirror. Keep an explicit
+		// legacy value intact and use the literal template when it is missing.
+		if model["base_instructions"] == nil {
+			messages, _ := model["model_messages"].(map[string]any)
+			model["base_instructions"] = messages["instructions_template"]
+		}
 		if err := validateCodexClientModel(model); err != nil {
 			return nil, fmt.Errorf("Codex client model %q: %w", slug, err)
 		}
@@ -248,13 +254,20 @@ func validateCodexClientModel(model map[string]any) error {
 			if !ok {
 				return fmt.Errorf("persistent_turn_budget must be an object")
 			}
+			for _, key := range []string{"instructions", "deadline_template"} {
+				if _, ok := budget[key].(string); !ok {
+					return fmt.Errorf("persistent_turn_budget.%s must be a string", key)
+				}
+			}
+			// Both durations are u32. A missing, null or zero refresh interval
+			// means the original deadline stays fixed.
 			for _, k := range []string{"budget_seconds", "refresh_interval_seconds"} {
-				if budget[k] == nil && k != "budget_seconds" {
+				if budget[k] == nil && k == "refresh_interval_seconds" {
 					continue
 				}
 				n, ok := budget[k].(json.Number)
 				i, err := n.Int64()
-				if !ok || err != nil || i <= 0 || i > math.MaxInt32 {
+				if !ok || err != nil || i < 0 || i > math.MaxUint32 {
 					return fmt.Errorf("invalid persistent_turn_budget.%s", k)
 				}
 			}

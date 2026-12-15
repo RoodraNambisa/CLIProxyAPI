@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -21,6 +22,59 @@ func modifiedClientCatalog(t *testing.T, modify func(*codexClientModelsPayload))
 		t.Fatal(err)
 	}
 	return raw
+}
+
+func TestCodexClientCatalogPersistentTurnBudget(t *testing.T) {
+	// ModelMessages has a legacy wire mirror, but the source catalog may
+	// supply just instructions_template. PersistentTurnBudget uses u32 seconds.
+	const template = `{"models":[{"slug":"gpt-5.5","display_name":"fixture","minimal_client_version":"0.177.0",
+		"priority":1,"visibility":"list","shell_type":"shell_command","supported_in_api":true,
+		"support_verbosity":true,"truncation_policy":{"mode":"tokens","limit":1000},
+		"experimental_supported_tools":[],"supported_reasoning_levels":[],
+		"model_messages":{"instructions_template":"literal {{ text }}","persistent_turn_budget":`
+	for _, tc := range []struct {
+		name, budget string
+		valid        bool
+	}{
+		{"null budget", `null`, true},
+		{"no refresh", `{"instructions":"task","deadline_template":"{{ deadline }}","budget_seconds":86400}`, true},
+		{"null refresh", `{"instructions":"","deadline_template":"","budget_seconds":1,"refresh_interval_seconds":null}`, true},
+		{"fixed deadline", `{"instructions":"task","deadline_template":"{{ deadline }}","budget_seconds":86400,"refresh_interval_seconds":0}`, true},
+		{"renewing deadline", `{"instructions":"task","deadline_template":"{{ deadline }}","budget_seconds":3600,"refresh_interval_seconds":900}`, true},
+		{"u32 bounds", `{"instructions":"task","deadline_template":"","budget_seconds":0,"refresh_interval_seconds":4294967295}`, true},
+		{"long budget", `{"instructions":"task","deadline_template":"","budget_seconds":4294967295}`, true},
+		{"missing instructions", `{"deadline_template":"","budget_seconds":60}`, false},
+		{"null instructions", `{"instructions":null,"deadline_template":"","budget_seconds":60}`, false},
+		{"missing template", `{"instructions":"task","budget_seconds":60}`, false},
+		{"wrong template type", `{"instructions":"task","deadline_template":false,"budget_seconds":60}`, false},
+		{"missing duration", `{"instructions":"task","deadline_template":""}`, false},
+		{"negative", `{"instructions":"task","deadline_template":"","budget_seconds":-1}`, false},
+		{"overflow", `{"instructions":"task","deadline_template":"","budget_seconds":4294967296}`, false},
+		{"overflow refresh", `{"instructions":"task","deadline_template":"","budget_seconds":1,"refresh_interval_seconds":4294967296}`, false},
+		{"fractional refresh", `{"instructions":"task","deadline_template":"","budget_seconds":1,"refresh_interval_seconds":0.5}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := template + tc.budget + `}}]}`
+			prepared, err := prepareCodexClientModels([]byte(raw))
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid=%v, got %v", tc.valid, err)
+			}
+			if !tc.valid {
+				return
+			}
+			var before, after codexClientModelsPayload
+			if err := json.Unmarshal([]byte(raw), &before); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(prepared, &after); err != nil {
+				t.Fatal(err)
+			}
+			before.Models[0]["base_instructions"] = "literal {{ text }}"
+			if !reflect.DeepEqual(before, after) {
+				t.Fatal("expected a literal legacy mirror with all other fields preserved")
+			}
+		})
+	}
 }
 
 func TestCodexClientCatalogValidationAndCanonicalRevision(t *testing.T) {

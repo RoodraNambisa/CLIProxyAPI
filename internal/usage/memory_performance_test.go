@@ -70,7 +70,7 @@ func BenchmarkCredentialCostPage(b *testing.B) {
 					ids = append(ids, sample.AuthIndex)
 				}
 			}
-			prices := map[string]ModelPrice{"model": {8, 40, .4}}
+			prices := map[string]ModelPrice{"model": {InputPerMillion: 8, OutputPerMillion: 40, CachedInputPerMillion: .4}}
 			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {

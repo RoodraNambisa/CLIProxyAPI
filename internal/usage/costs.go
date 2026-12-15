@@ -5,6 +5,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
 // CostCurrencyUSD is the currency used by usage price and cost responses.
@@ -14,9 +16,15 @@ const maxUsageCostBuckets = 1000
 
 // ModelPrice stores USD prices per one million tokens.
 type ModelPrice struct {
-	InputPerMillion       float64 `json:"input-per-million"`
-	OutputPerMillion      float64 `json:"output-per-million"`
-	CachedInputPerMillion float64 `json:"cached-input-per-million"`
+	InputPerMillion       float64                       `json:"input-per-million"`
+	OutputPerMillion      float64                       `json:"output-per-million"`
+	CachedInputPerMillion float64                       `json:"cached-input-per-million"`
+	LongContext           *config.UsageLongContextPrice `json:"long-context,omitempty"`
+	Fast                  *config.UsageAcceleratedPrice `json:"fast,omitempty"`
+	Ultrafast             *config.UsageAcceleratedPrice `json:"ultrafast,omitempty"`
+	// Standard marks catalog entries with neither long nor accelerated rates.
+	// A plain three-rate override always covers every tier.
+	Standard bool `json:"-"`
 }
 
 // CostQuery controls a usage cost aggregation.
@@ -24,6 +32,7 @@ type CostQuery struct {
 	TimeRange TimeRange
 	Bucket    string
 	Prices    map[string]ModelPrice
+	Billing   BillingOptions
 }
 
 // Money is a USD amount represented both as integer micros and a display value.
@@ -35,6 +44,7 @@ type Money struct {
 
 // CostCoverage reports how much usage was covered by configured model prices.
 type CostCoverage struct {
+	Estimated                  bool     `json:"estimated,omitempty"`
 	TotalRequests              int64    `json:"total_requests"`
 	PricedRequests             int64    `json:"priced_requests"`
 	CalculatedRequests         int64    `json:"calculated_requests"`
@@ -67,6 +77,7 @@ type CostResult struct {
 
 // ModelCostEntry contains one model's usage and cost.
 type ModelCostEntry struct {
+	Estimated          bool       `json:"estimated,omitempty"`
 	Model              string     `json:"model"`
 	Priced             bool       `json:"priced"`
 	Requests           int64      `json:"requests"`
@@ -158,7 +169,7 @@ func (s *RequestStatistics) Costs(query CostQuery) CostResult {
 	result.From = usageTimePointer(timeRange.From)
 	result.To = usageTimePointer(timeRange.To)
 
-	overall := s.aggregateCostRangeLocked(timeRange, true)
+	overall := s.aggregateCostRangeLocked(timeRange, true, query.Billing.Resolve != nil)
 	firstBucket := truncateAggregateTime(seriesRange.From, step)
 	bucketCount := int(ceilAggregateTime(seriesRange.To, step).Sub(firstBucket) / step)
 	series := make([]*costRangeAggregate, bucketCount)
@@ -171,7 +182,7 @@ func (s *RequestStatistics) Costs(query CostQuery) CostResult {
 		if seriesRange.To.Before(interval.To) {
 			interval.To = seriesRange.To
 		}
-		series[i] = s.aggregateCostRangeLocked(interval, false)
+		series[i] = s.aggregateCostRangeLocked(interval, false, query.Billing.Resolve != nil)
 	}
 
 	// Merge billing bases before pricing so that archived and retained usage
@@ -195,6 +206,13 @@ func (s *RequestStatistics) Costs(query CostQuery) CostResult {
 	result.Truncated = limited || partial || incompleteSeries || (usedArchive && s.archive.overflow)
 	s.mu.RUnlock()
 
+	if query.Billing.Resolve != nil {
+		seen := make(map[string]billingFlags)
+		overall.resolve(query.Billing, seen)
+		for _, bucket := range series {
+			bucket.resolve(query.Billing, seen)
+		}
+	}
 	result.TotalTokens = nonNegativeInt64(overall.Total.TotalTokens)
 	result.Tokens = overall.Total.Tokens
 	totalMicros, coverage := aggregateModelCosts(overall.Models, query.Prices)
@@ -231,10 +249,12 @@ func (s *RequestStatistics) Costs(query CostQuery) CostResult {
 }
 
 type costRangeAggregate struct {
-	Total     costAggregateStats
-	Models    map[string]*costAggregateStats
-	APIs      map[string]*costAggregateStats
-	APIModels map[string]map[string]*costAggregateStats
+	resolveBilling bool
+	pending        billingBuckets
+	Total          costAggregateStats
+	Models         map[string]*costAggregateStats
+	APIs           map[string]*costAggregateStats
+	APIModels      map[string]map[string]*costAggregateStats
 }
 
 type costAggregateStats struct {
@@ -245,6 +265,7 @@ type costAggregateStats struct {
 	CalculableRequests int64
 	CalculableTokens   int64
 	NonCachedInput     int64
+	billing            billingParts
 	Tokens             TokenStats
 }
 
@@ -329,6 +350,8 @@ func (a *costRangeAggregate) add(apiName, modelName string, detail RequestDetail
 		ensureCostAggregate(a.APIs, apiName).addDetail(detail)
 		ensureNestedCostAggregate(a.APIModels, apiName, modelName).addDetail(detail)
 	}
+	part := requestBilling(modelName, &detail)
+	a.collectBilling(billingKey{archiveSeries{apiName, modelName, strings.TrimSpace(detail.AuthIndex)}, part.Tier}, part.billingBases)
 }
 
 // The lifetime index combines hours by key. If the entire archive is
@@ -347,6 +370,9 @@ func (a *costRangeAggregate) mergeArchived(key archiveSeries, v *archiveValue) {
 	if a.APIs != nil {
 		ensureCostAggregate(a.APIs, key.API).mergeAggregate(v.aggregateStats)
 		ensureNestedCostAggregate(a.APIModels, key.API, key.Model).mergeAggregate(v.aggregateStats)
+	}
+	for _, part := range v.Billing {
+		a.collectBilling(billingKey{key, part.Tier}, part.billingBases)
 	}
 }
 
@@ -374,10 +400,19 @@ func (a *costRangeAggregate) merge(bucket *usageAggregateBucket) {
 			}
 		}
 	}
+	if a.resolveBilling {
+		for key := range bucket.missingTier {
+			a.collectBilling(billingKey{key, unknownTier}, billingBases{})
+		}
+	}
+	for key, bases := range bucket.billing {
+		a.collectBilling(key, bases)
+	}
 }
 
-func (s *RequestStatistics) aggregateCostRangeLocked(timeRange TimeRange, includeAPIs bool) *costRangeAggregate {
+func (s *RequestStatistics) aggregateCostRangeLocked(timeRange TimeRange, includeAPIs, resolveBilling bool) *costRangeAggregate {
 	result := newCostRangeAggregate(includeAPIs)
+	result.resolveBilling = resolveBilling
 	if s.coversHistoryLocked(timeRange) {
 		for _, bucket := range s.dayBuckets {
 			result.merge(bucket)
@@ -395,6 +430,15 @@ func (s *RequestStatistics) aggregateCostRangeLocked(timeRange TimeRange, includ
 	}
 	from := timeRange.From.UTC()
 	to := timeRange.To.UTC()
+	// The bounds of stored data may fall inside a bucket. If the query
+	// covers that entire edge, its aggregate is already exact.
+	if !from.After(s.oldestAt) {
+		from = truncateAggregateTime(from, step)
+	}
+	if to.After(s.newestAt) {
+		to = ceilAggregateTime(to, step)
+	}
+	timeRange = TimeRange{From: from, To: to}
 	fullFrom := ceilAggregateTime(from, step)
 	fullTo := truncateAggregateTime(to, step)
 	if !fullFrom.Before(fullTo) {
@@ -555,10 +599,11 @@ func modelCostEntries(models map[string]*costAggregateStats, prices map[string]M
 		calculatedRequests := int64(0)
 		calculatedTokens := int64(0)
 		micros := int64(0)
+		var estimated bool
 		if priced {
 			calculatedRequests = breakdownRequests
 			calculatedTokens = breakdownTokens
-			micros = aggregateCostMicros(stats, price)
+			micros, estimated = stats.estimate(model, price)
 			if calculatedRequests < requests || calculatedTokens < totalTokens {
 				uncalculated = append(uncalculated, UncalculatedModelEntry{
 					Model:       model,
@@ -579,6 +624,7 @@ func modelCostEntries(models map[string]*costAggregateStats, prices map[string]M
 		entries = append(entries, ModelCostEntry{
 			Model:              model,
 			Priced:             priced,
+			Estimated:          estimated,
 			Requests:           requests,
 			SuccessCount:       stats.SuccessCount,
 			FailureCount:       stats.FailureCount,
@@ -637,13 +683,15 @@ func (coverage *CostCoverage) addModel(model string, stats *costAggregateStats, 
 	if !priced {
 		return 0
 	}
+	micros, estimated := stats.estimate(model, price)
+	coverage.Estimated = coverage.Estimated || estimated
 	coverage.PricedRequests = saturatingAddInt64(coverage.PricedRequests, requests)
 	coverage.PricedTokens = saturatingAddInt64(coverage.PricedTokens, tokens)
 	calculatedRequests := boundedCount(stats.CalculableRequests, requests)
 	calculatedTokens := boundedCount(stats.CalculableTokens, tokens)
 	coverage.CalculatedRequests = saturatingAddInt64(coverage.CalculatedRequests, calculatedRequests)
 	coverage.CalculatedTokens = saturatingAddInt64(coverage.CalculatedTokens, calculatedTokens)
-	return aggregateCostMicros(stats, price)
+	return micros
 }
 
 func aggregateModelCosts(models map[string]*costAggregateStats, prices map[string]ModelPrice) (int64, CostCoverage) {
@@ -677,7 +725,13 @@ func modelPrice(prices map[string]ModelPrice, model string) (ModelPrice, bool) {
 }
 
 func validModelPrice(price ModelPrice) bool {
-	values := []float64{price.InputPerMillion, price.OutputPerMillion, price.CachedInputPerMillion}
+	if p := price.LongContext; p != nil && (p.MinInputTokens <= 0 || !validRates(p.InputPerMillion, p.OutputPerMillion, p.CachedInputPerMillion)) {
+		return false
+	}
+	return validRates(price.InputPerMillion, price.OutputPerMillion, price.CachedInputPerMillion)
+}
+
+func validRates(values ...float64) bool {
 	for _, value := range values {
 		if value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
 			return false
@@ -695,24 +749,25 @@ func sortedCostAggregateKeys(values map[string]*costAggregateStats) []string {
 	return keys
 }
 
-func aggregateCostMicros(stats *costAggregateStats, price ModelPrice) int64 {
-	if stats == nil {
-		return 0
-	}
-	return costMicrosFromBases(stats.NonCachedInput, stats.Tokens.CachedTokens, stats.Tokens.OutputTokens, price)
-}
-
 func modelCostMicros(tokens TokenStats, price ModelPrice) int64 {
-	return costMicrosFromBases(nonCachedInputTokens(tokens), tokens.CachedTokens, tokens.OutputTokens, price)
+	if p := price.LongContext; p != nil && p.MinInputTokens > 0 && tokens.InputTokens >= p.MinInputTokens {
+		price = longContextRate(p)
+	}
+	bases := billingBases{nonCachedInputTokens(tokens), tokens.CachedTokens, tokens.OutputTokens}
+	return roundMicros(bases.cost(price))
 }
 
-func costMicrosFromBases(nonCachedInput, cached, output int64, price ModelPrice) int64 {
-	nonCachedInput = nonNegativeInt64(nonCachedInput)
-	cached = nonNegativeInt64(cached)
-	output = nonNegativeInt64(output)
-	value := float64(nonCachedInput)*price.InputPerMillion +
-		float64(cached)*price.CachedInputPerMillion +
-		float64(output)*price.OutputPerMillion
+func longContextRate(p *config.UsageLongContextPrice) ModelPrice {
+	return ModelPrice{InputPerMillion: p.InputPerMillion, OutputPerMillion: p.OutputPerMillion, CachedInputPerMillion: p.CachedInputPerMillion}
+}
+
+func (b billingBases) cost(price ModelPrice) float64 {
+	return float64(nonNegativeInt64(b.Input))*price.InputPerMillion +
+		float64(nonNegativeInt64(b.Cached))*price.CachedInputPerMillion +
+		float64(nonNegativeInt64(b.Output))*price.OutputPerMillion
+}
+
+func roundMicros(value float64) int64 {
 	if math.IsInf(value, 1) || value >= float64(math.MaxInt64) {
 		return math.MaxInt64
 	}

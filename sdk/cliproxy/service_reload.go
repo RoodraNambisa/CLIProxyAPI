@@ -159,6 +159,9 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 	result.RestartFields = runtimeRestartFields(previous, requestedSnapshot)
 	result.RestartRequired = len(result.RestartFields) > 0
 	preserveRuntimeStartupFields(runtimeCfg, previous)
+	if err := s.validateUsageResume(previous, runtimeCfg); err != nil {
+		return result, err
+	}
 	digest, errDigest := runtimeConfigHash(runtimeCfg)
 	if errDigest != nil {
 		return result, fmt.Errorf("hash runtime configuration: %w", errDigest)

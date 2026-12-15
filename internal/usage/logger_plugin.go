@@ -212,14 +212,16 @@ type authStats struct {
 
 type authModelStats struct {
 	costAggregateStats
-	Rows       int
-	LastUsedAt time.Time
+	missingTier uint32
+	Rows        int
+	LastUsedAt  time.Time
 }
 
 // RequestDetail stores the timestamp, latency, and token usage for a single request.
 type RequestDetail struct {
 	coreusage.CorrelationIDs
 	ImageAggregation coreusage.ImageAggregation `json:"image_aggregation,omitzero"`
+	Persistent       coreusage.PersistentInfo   `json:"persistent,omitzero"`
 	Execution        coreusage.ExecutionInfo    `json:"execution,omitzero"`
 	AttemptDetails   *coreusage.AttemptHistory  `json:"attempt_details,omitempty"`
 
@@ -379,6 +381,7 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 		CorrelationIDs:          record.CorrelationIDs,
 		ImageAggregation:        record.ImageAggregation,
 		Execution:               record.Execution,
+		Persistent:              record.Persistent,
 		AttemptDetails:          record.AttemptDetails,
 		Timestamp:               timestamp,
 		LatencyMs:               normaliseLatency(record.Latency),
@@ -732,17 +735,14 @@ func (s *RequestStatistics) mergeSnapshotLocked(ctx context.Context, snapshot St
 		return result, err
 	}
 	snap := snapshot.Archive
+	var seen map[[sha256.Size]byte]struct{}
 	if deduplicate {
 		var err error
 		snap, result, err = s.planArchiveImportLocked(snapshot, now)
 		if err != nil {
 			return MergeResult{}, err
 		}
-	}
-	s.mergeArchiveLocked(snap, now)
-	var seen map[[32]byte]struct{}
-	if deduplicate {
-		seen = make(map[[32]byte]struct{}, len(s.detailLocations))
+		seen = make(map[[sha256.Size]byte]struct{}, len(s.detailLocations))
 		for apiName, stats := range s.apis {
 			if stats == nil {
 				continue
@@ -752,11 +752,15 @@ func (s *RequestStatistics) mergeSnapshotLocked(ctx context.Context, snapshot St
 					continue
 				}
 				for _, detail := range modelStatsValue.Details {
-					seen[sha256.Sum256([]byte(dedupKey(apiName, modelName, detail)))] = struct{}{}
+					seen[dedupKey(apiName, modelName, detail)] = struct{}{}
 				}
 			}
 		}
+		if s.archive.overlapsNewDetails(snapshot, seen) {
+			return MergeResult{}, ErrUsageArchiveOverlap
+		}
 	}
+	s.mergeArchiveLocked(snap, now)
 	processed := 0
 	for apiName, apiSnapshot := range snapshot.APIs {
 		apiName = strings.TrimSpace(apiName)
@@ -785,7 +789,7 @@ func (s *RequestStatistics) mergeSnapshotLocked(ctx context.Context, snapshot St
 					detail.Timestamp = time.Now()
 				}
 				if deduplicate {
-					key := sha256.Sum256([]byte(dedupKey(apiName, modelName, detail)))
+					key := dedupKey(apiName, modelName, detail)
 					if _, exists := seen[key]; exists {
 						result.Skipped++
 						continue
@@ -1761,7 +1765,7 @@ func (s *RequestStatistics) markChangedLocked() {
 	s.changeCount++
 }
 
-func dedupKey(apiName, modelName string, detail RequestDetail) string {
+func dedupKey(apiName, modelName string, detail RequestDetail) [sha256.Size]byte {
 	timestamp := detail.Timestamp.UTC().Format(time.RFC3339Nano)
 	tokens := normaliseTokenStats(detail.Tokens)
 	key := fmt.Sprintf(
@@ -1785,6 +1789,13 @@ func dedupKey(apiName, modelName string, detail RequestDetail) string {
 		tokens.CacheCreationTokens,
 		tokens.TotalTokens,
 	)
+	if tier := comparableTier(detail.EffectiveServiceTier); tier != "" {
+		key += "|outbound|" + tier
+	} else if detail.omittedServiceTier() {
+		key += "|outbound|omitted"
+	} else if raw := strings.TrimSpace(detail.EffectiveServiceTier); raw != "" {
+		key += fmt.Sprintf("|outbound|%q", raw)
+	}
 	if detail.RequestID != "" {
 		key += fmt.Sprintf("|request|%q", detail.RequestID)
 	}
@@ -1794,7 +1805,7 @@ func dedupKey(apiName, modelName string, detail RequestDetail) string {
 	if detail.ImageAggregation.Role != "" {
 		key += fmt.Sprintf("|%s|%s|%d|%d", detail.ImageAggregation.Role, detail.ImageAggregation.BatchID, detail.ImageAggregation.ImageIndex, detail.ImageAggregation.AttemptIndex)
 	}
-	return key
+	return sha256.Sum256([]byte(key))
 }
 
 func resolveAPIIdentifier(ctx context.Context, record coreusage.Record) string {

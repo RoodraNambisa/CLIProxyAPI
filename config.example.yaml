@@ -356,20 +356,21 @@ commercial-mode: false
 # When true, write application logs to rotating files instead of stdout
 logging-to-file: false
 
-# Detailed request files contain sensitive application data. Full logging
-# takes precedence over error-only logging. Both false stops request files.
+# Detailed request files can contain sensitive data. Both switches default to false.
+# Enable request-error-log for HTTP errors only. request-log takes precedence and
+# records all eligible requests, including errors.
 request-log: false
-request-error-log: true
+request-error-log: false
 
-# Optional retention for ordinary and error request files, applied before
-# directory-wide retention. Zero disables that cleanup criterion.
+# Ordinary and error request files share these limits before directory-wide cleanup.
+# Each omitted field uses its own default. Zero disables only that limit.
 request-log-retention:
-  max-total-size-mb: 0
-  days: 0
+  max-total-size-mb: 1024 # MiB
+  days: 0 # No age limit
 
-# Maximum total size (MB) of managed log files under the logs directory. When exceeded, the oldest log
+# Maximum total size (MiB) of managed log files under the logs directory. When exceeded, the oldest log
 # files are deleted until within the limit. Set to 0 to disable.
-logs-max-total-size-mb: 0
+logs-max-total-size-mb: 2048
 
 # Remove inactive log files older than this many days. Set to 0 to disable age-based cleanup.
 logs-retention-days: 0
@@ -394,11 +395,11 @@ usage-statistics-memory-retention-days: 0
 # in clear text, "off" omits them. Existing CPA log request IDs are unaffected.
 usage-correlation-id-mode: "masked"
 
-# When in-memory usage collection is enabled, independently control snapshot restore and writes.
-# Set to false to ignore existing snapshots and disable all automatic snapshot writes.
-usage-statistics-persistence-enabled: true
+# Automatic Usage snapshot restore and writes are off by default. Set to true to
+# persist history when collecting usage. Disabling this leaves existing snapshots intact.
+usage-statistics-persistence-enabled: false
 
-# How often to persist usage statistics to the logs directory.
+# How often to persist usage statistics when snapshot persistence is enabled.
 # Set to 0 to restore at startup and persist only during graceful shutdown.
 usage-statistics-persist-interval-seconds: 0
 
@@ -408,9 +409,19 @@ usage-statistics-detail-retention-days: 0
 
 # Limit the persisted Usage snapshot by removing oldest detail rows first.
 # Set to 0 to disable the snapshot size limit.
-usage-statistics-max-storage-megabytes: 0
+usage-statistics-max-storage-megabytes: 512
 
-# Custom USD rates per million tokens override the built-in standard rates.
+# Usage estimates only. These settings never change upstream service_tier.
+# The current policy applies to retained history. Each field inherits independently.
+usage-billing:
+  long-context: true
+  accelerated: false  # Fast and Ultrafast, using only the final outbound tier
+#  priorities:
+#    "5": { accelerated: true }
+#  credentials:
+#    "aabbccddeeff0011": { long-context: false }
+
+# Custom USD rates per million tokens override all built-in context and speed tiers.
 # Omit a model to use its catalog price. Explicit zero is a valid custom price.
 # Model names match exactly after trimming and converting to lowercase.
 usage-pricing:
