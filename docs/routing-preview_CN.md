@@ -32,6 +32,12 @@ POST 和 PATCH 均使用 `Content-Type: application/json`，每次提交一个 J
 - `rpm_60s` 统计近 60 秒开始执行的请求数，`window_used` 对应限额窗口。`retry_at_ms` 和 `earliest_retry_ms` 是已知的 Unix 毫秒时间。容量汇总包括当前受阻的行，排队数按所在层的队列读取。
 - `key_id` 取 `keys[].id`。`binding` 取绑定列表中 `kind: "session"` 的 `session_id`，可用 `auth_index` 筛选绑定。`history` 仅供查看。绑定的 `provider` 为 `mixed` 时省略提供商，模型与绑定保持一致。`websocket: true` 模拟下游 WebSocket 条件。
 
+在「会话绑定」中，可按名称、邮箱、文件名、渠道、模型、原始凭证索引或 `#会话号` 跨页搜索。页面中的十进制编号只用于识别当前绑定。重启或选择器更新后应重新查询。单条解绑用服务器返回的完整 `session_id`，它是管理操作句柄。批量解绑按唯一 `auth_index` 定位，名称只用于显示和确认。
+
+- `GET /routing/session-bindings?search=demo&page=1&page_size=10` 先筛选再分页。可加 `auth_index` 限定账号，返回 `items`、匹配总数 `total` 和当前页的 `names`。旧服务缺少 `names` 时请只传完整 `auth_index`。
+- `POST /routing/credential-options` 是只读查询。传 `{"page":1,"page_size":20,"search":"demo"}` 读取一页，或传 `{"indexes":["aabbccddeeff0011"]}` 批量补齐当前页名称。每页最多 100 项，按标识查询最多 200 项。搜索返回的 `indexes` 给出顺序。缺失或存在歧义的标识不能据名称推断归属。
+- 以上接口只读本地数据，不刷新额度、不发起模型请求，也不延长会话有效期。
+
 用对应预览返回的非空 `snapshot` 翻页。请求只带快照、优先级、分页和筛选参数。页码从 1 开始，默认每页 25 行，最多 100 行。响应只有 `snapshot` 和 `page`，客户端沿用原预览的汇总。`page.total` 为该层匹配行数，`state` 和 `search` 只筛选明细。
 
 ```json
