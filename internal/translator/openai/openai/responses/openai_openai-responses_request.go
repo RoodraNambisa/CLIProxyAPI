@@ -3,6 +3,7 @@ package responses
 import (
 	"strconv"
 	"strings"
+	"unsafe"
 
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/tidwall/gjson"
@@ -29,11 +30,60 @@ import (
 // Returns:
 //   - []byte: The transformed request data in OpenAI chat completions format
 func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inputRawJSON []byte, stream bool) []byte {
+	return convertResponsesToChat(modelName, inputRawJSON, stream, nil)
+}
+
+// CompatRequest selects the wire protocol during the existing Chat conversion.
+// A native request must use the unmodified Responses input, including tool history.
+type CompatRequest struct {
+	Chat          []byte
+	Persistent    bool
+	EffortUpdated bool
+}
+
+// ConvertForOpenAICompat keeps public deadline requests on Responses. A fixed
+// effort update alone can still be represented by Chat's reasoning_effort.
+func ConvertForOpenAICompat(modelName string, rawJSON []byte, stream bool) CompatRequest {
+	var req CompatRequest
+	req.Chat = convertResponsesToChat(modelName, rawJSON, stream, &req)
+	return req
+}
+
+func persistentDeadline(reasoning gjson.Result) bool {
+	return reasoning.Get("experimental.persistent.deadline").Str == "24h"
+}
+
+// HasPersistentDeadline checks a compact request whose original and working
+// bodies differ. Ordinary requests use the conversion pass below instead.
+func HasPersistentDeadline(body []byte) bool {
+	raw := unsafe.String(unsafe.SliceData(body), len(body))
+	if persistentDeadline(gjson.Get(raw, "reasoning")) {
+		return true
+	}
+	input := gjson.Get(raw, "input")
+	found := false
+	if input.IsArray() {
+		input.ForEach(func(_, item gjson.Result) bool {
+			found = item.Get("type").Str == "configuration_update" && persistentDeadline(item.Get("reasoning"))
+			return !found
+		})
+	}
+	return found
+}
+
+func convertResponsesToChat(modelName string, inputRawJSON []byte, stream bool, compat *CompatRequest) []byte {
 	rawJSON := translatorcommon.BridgeResponsesToolSearch(inputRawJSON)
 	// Base OpenAI chat completions template with default values
 	out := []byte(`{"model":"","messages":[],"stream":false}`)
 
-	root := gjson.ParseBytes(rawJSON)
+	// Only the independently encoded Chat body leaves this function.
+	root := gjson.Parse(unsafe.String(unsafe.SliceData(rawJSON), len(rawJSON)))
+	reasoning := root.Get("reasoning")
+	if compat != nil && persistentDeadline(reasoning) {
+		compat.Persistent = true
+		return nil
+	}
+	reasoningEffort := reasoning.Get("effort")
 
 	// Set model name
 	out, _ = sjson.SetBytes(out, "model", modelName)
@@ -128,6 +178,19 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 			}
 
 			switch itemType {
+			case "configuration_update":
+				if compat != nil {
+					update := item.Get("reasoning")
+					if persistentDeadline(update) {
+						compat.Persistent = true
+						return false
+					}
+					if effort := update.Get("effort"); effort.Type == gjson.String && strings.TrimSpace(effort.Str) != "" {
+						reasoningEffort = effort
+						compat.EffortUpdated = true
+					}
+				}
+				mergeableIndex, mergeableAssistant = -1, nil
 			case "message", "":
 				// Handle regular message conversion
 				role := item.Get("role").String()
@@ -237,6 +300,9 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 
 			return true
 		})
+		if compat != nil && compat.Persistent {
+			return nil
+		}
 		flushCalls()
 		flushReasoning()
 		flushMessages()
@@ -251,7 +317,7 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 		out, _ = sjson.SetRawBytes(out, "tools", joinResponsesRawArray(tools))
 	}
 
-	if reasoningEffort := root.Get("reasoning.effort"); reasoningEffort.Exists() {
+	if reasoningEffort.Exists() {
 		effort := strings.ToLower(strings.TrimSpace(reasoningEffort.String()))
 		if effort != "" {
 			out, _ = sjson.SetBytes(out, "reasoning_effort", effort)
