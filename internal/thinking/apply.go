@@ -118,14 +118,17 @@ func ApplyThinkingWithModelInfoAndSummary(body, sourceBody []byte, model, fromFo
 
 func applyThinking(body, sourceBody []byte, model, fromFormat, toFormat, providerKey string, resolvedModelInfo *registry.ModelInfo, resolved bool, summary SummaryConfig) ([]byte, error) {
 	providerFormat := strings.ToLower(strings.TrimSpace(toFormat))
-	if providerFormat == "openai-response" && (resolved || providerKey == "codex" && hasConfigurationUpdates(body)) {
+	fromFormat = strings.ToLower(strings.TrimSpace(fromFormat))
+	compact := providerFormat == "openai-response"
+	checkUpdates := (providerFormat == "codex" || compact && (resolved || providerKey == "codex")) &&
+		(fromFormat == "openai-response" || fromFormat == "codex" || fromFormat == "") && MayContainCodexUpdate(body)
+	if compact && (resolved || checkUpdates) {
 		providerFormat = "codex"
 	}
 	providerKey = strings.ToLower(strings.TrimSpace(providerKey))
 	if providerKey == "" {
 		providerKey = providerFormat
 	}
-	fromFormat = strings.ToLower(strings.TrimSpace(fromFormat))
 	if fromFormat == "" {
 		fromFormat = providerFormat
 	}
@@ -153,14 +156,19 @@ func applyThinking(body, sourceBody []byte, model, fromFormat, toFormat, provide
 		modelInfo = registry.LookupModelInfo(baseModel, providerKey)
 	}
 
-	if providerFormat == "codex" && (fromFormat == "openai-response" || fromFormat == "codex") && MayContainCodexUpdate(body) {
+	if checkUpdates {
 		override := suffixResult.HasSuffix && hasThinkingConfig(parseSuffixToConfig(suffixResult.RawSuffix, providerFormat, model))
-		updated, changed, err := normalizeCodexUpdates(body, modelInfo, override)
+		mapMaximum := resolved && configuredThinkingCrossesFamily(fromFormat, providerFormat, modelInfo)
+		updated, updates, err := normalizeCodexUpdates(body, modelInfo, override, mapMaximum)
 		if err != nil {
 			return body, err
 		}
+		if compact && !resolved && !updates.found {
+			// A token inside tool data must not enable compact effort validation.
+			return ApplySummaryConfig(body, "openai-response", summary), nil
+		}
 		body = updated
-		if changed {
+		if updates.folded {
 			sourceBody = nil
 		}
 	}

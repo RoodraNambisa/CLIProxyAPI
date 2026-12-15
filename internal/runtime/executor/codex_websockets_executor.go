@@ -864,7 +864,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 
 	reporter.ObserveCodexThinking(req.Model, beforeThinking, body)
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
-	payloadConfigSource := body
+	// Match HTTP and non-streaming WebSocket defaults against the translated
+	// request before thinking can fold a timeline update into the root effort.
+	payloadConfigSource := beforeThinking
 	body = helps.DefaultCodexParallelToolCalls(body)
 	body = normalizeCodexOutputLimit(body, auth)
 	body, instructionTurn, err := helps.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, true)
