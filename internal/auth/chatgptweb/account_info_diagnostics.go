@@ -65,6 +65,7 @@ type AccountInfoDiagnosticRecord struct {
 	FirstSeen                time.Time `json:"first_seen"`
 	LastSeen                 time.Time `json:"last_seen"`
 	LastAuthIndex            string    `json:"last_auth_index,omitempty"`
+	LastAuthName             string    `json:"last_auth_name,omitempty"` // Filled only on a management snapshot copy.
 	LastAttempt              int       `json:"last_attempt,omitempty"`
 }
 

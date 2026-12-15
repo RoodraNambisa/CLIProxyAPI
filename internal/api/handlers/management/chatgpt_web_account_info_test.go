@@ -1085,3 +1085,27 @@ func newChatGPTWebAccountInfoRequest(method, body string) (*gin.Context, *httpte
 	ctx.Request.Header.Set("Content-Type", "application/json")
 	return ctx, recorder
 }
+
+func TestCredentialDisplayAccountDiagnosticNames(t *testing.T) {
+	m := coreauth.NewManager(nil, nil, nil)
+	a, err := m.Register(coreauth.WithSkipPersist(t.Context()), &coreauth.Auth{ID: "internal-id", Provider: "chatgpt-web", FileName: "private.json", Metadata: map[string]any{"email": "account@example.org", "access_token": "secret-fixture"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandlerWithoutConfigFilePath(&config.Config{}, m)
+	t.Cleanup(func() { _ = h.Shutdown(t.Context()) })
+	diag := chatgptwebauth.AccountInfoDiagnosticsSnapshot{Records: []chatgptwebauth.AccountInfoDiagnosticRecord{{LastAuthIndex: a.Index}}}
+	raw := chatgptwebauth.AccountInfoRawQuotaResponsesSnapshot{Records: []chatgptwebauth.AccountInfoRawQuotaResponseRecord{{AuthIndex: a.Index}}}
+	if strings.Contains(h.managementAccountInfoDiagnosticsSnapshot(diag).Records[0].LastAuthName, "@") || strings.Contains(h.managementRawQuotaSnapshot(raw).Records[0].AuthName, "@") {
+		t.Fatal("safe mode unexpectedly returned an email")
+	}
+	if err := h.SetConfig(&config.Config{RemoteManagement: config.RemoteManagement{Diagnostics: config.ManagementDiagnosticsConfig{DetailLevel: config.ManagementDiagnosticsDetailFull}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(h.managementAccountInfoDiagnosticsSnapshot(diag).Records[0].LastAuthName, "account@example.org") || !strings.HasPrefix(h.managementRawQuotaSnapshot(raw).Records[0].AuthName, "account@example.org") {
+		t.Fatal("missing credential name")
+	}
+	if diag.Records[0].LastAuthName != "" || raw.Records[0].AuthName != "" {
+		t.Fatal("mutated original diagnostics")
+	}
+}
