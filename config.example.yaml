@@ -411,7 +411,17 @@ usage-statistics-detail-retention-days: 0
 # Set to 0 to disable the snapshot size limit.
 usage-statistics-max-storage-megabytes: 512
 
-# Custom USD rates per million tokens override the built-in standard rates.
+# Usage estimates only. These settings never change upstream service_tier.
+# The current policy applies to retained history. Each field inherits independently.
+usage-billing:
+  long-context: true
+  accelerated: false  # Fast and Ultrafast, using only the final outbound tier
+#  priorities:
+#    "5": { accelerated: true }
+#  credentials:
+#    "aabbccddeeff0011": { long-context: false }
+
+# Custom USD rates per million tokens override all built-in context and speed tiers.
 # Omit a model to use its catalog price. Explicit zero is a valid custom price.
 # Model names match exactly after trimming and converting to lowercase.
 usage-pricing:

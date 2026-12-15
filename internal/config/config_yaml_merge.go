@@ -44,6 +44,20 @@ func mergeMappingPreserve(dst, src *yaml.Node, path ...[]string) {
 		}
 	}
 	pruneReplacementFields(dst, src, currentPath)
+	if len(currentPath) > 0 && currentPath[0] == "usage-billing" {
+		if len(currentPath) == 1 {
+			for _, k := range []string{"priorities", "credentials"} {
+				pruneMappingToGeneratedKeys(dst, src, k)
+			}
+		}
+		if len(currentPath) == 1 || len(currentPath) == 3 {
+			for _, k := range []string{"long-context", "accelerated"} {
+				if findMapKeyIndex(src, k) < 0 {
+					removeMapKey(dst, k)
+				}
+			}
+		}
+	}
 	if len(currentPath) == 1 && currentPath[0] == "routing" && findMapKeyIndex(src, "service-tier-policy") < 0 {
 		removeMapKey(dst, "service-tier-policy")
 	}
@@ -205,6 +219,10 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 	if fullPath == "response-compression.min-bytes" || fullPath == "codex.websocket-compression" || fullPath == "codex.upstream-request-compression-min-bytes" ||
 		fullPath == "response-compression" && findMapKeyIndex(node, "min-bytes") >= 0 ||
 		fullPath == "codex" && (findMapKeyIndex(node, "websocket-compression") >= 0 || findMapKeyIndex(node, "upstream-request-compression-min-bytes") >= 0) {
+		return false
+	}
+	// An explicit false can override an inherited true, even on a first save.
+	if len(path) > 0 && path[0] == "usage-billing" && node != nil && (len(path) > 1 || len(node.Content) > 0) {
 		return false
 	}
 	// The presence of a model, even with three zero prices, overrides the

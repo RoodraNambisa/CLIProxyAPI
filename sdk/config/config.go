@@ -48,6 +48,10 @@ type GoogleUltraConfig = internalconfig.GoogleUltraConfig
 type Config = internalconfig.Config
 type RequestLogRetention = internalconfig.RequestLogRetention
 type ObservabilitySettings = internalconfig.ObservabilitySettings
+type UsageBillingConfig = internalconfig.UsageBillingConfig
+type UsageBillingRule = internalconfig.UsageBillingRule
+type UsagePricingConfig = internalconfig.UsagePricingConfig
+type UsageModelPrice = internalconfig.UsageModelPrice
 type TrustedProxyList = internalconfig.TrustedProxyList
 type RuntimeApplyResult = internalconfig.RuntimeApplyResult
 

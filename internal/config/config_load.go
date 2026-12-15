@@ -414,6 +414,12 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 	if err = cfg.ManagementUI.validateDetailColumns(); err != nil {
 		return nil, err
 	}
+	if err = cfg.UsageBilling.Validate(); err != nil {
+		if optional {
+			return &Config{}, nil
+		}
+		return nil, err
+	}
 	if cfg.UsagePricing, err = NormalizeUsagePricing(cfg.UsagePricing); err != nil {
 		if optional {
 			return &Config{}, nil

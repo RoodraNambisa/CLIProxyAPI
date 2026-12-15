@@ -188,6 +188,9 @@ type Config struct {
 	// detail rows before persistence. Set to 0 to disable the size limit.
 	UsageStatisticsMaxStorageMB int `yaml:"usage-statistics-max-storage-megabytes" json:"usage-statistics-max-storage-megabytes"`
 
+	// UsageBilling selects estimate rules independently from the stored flat prices.
+	UsageBilling UsageBillingConfig `yaml:"usage-billing" json:"usage-billing"`
+
 	// UsagePricing defines shared per-model prices for usage cost aggregation.
 	UsagePricing UsagePricingConfig `yaml:"usage-pricing" json:"usage-pricing"`
 
