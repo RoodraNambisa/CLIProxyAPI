@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -54,7 +55,8 @@ func TestCodexQuotaManagementListsReadLatestRuntimeObservation(t *testing.T) {
 	}
 	router := gin.New()
 	router.GET("/auth-files", h.ListAuthFiles)
-	check := func(enabled bool, percent string) {
+	check := func(enabled bool, percent string) string {
+		var version string
 		t.Helper()
 		for _, endpoint := range []string{"/auth-files", "/auth-files?paged=true&page_size=10"} {
 			recorder := performAuthFilesPaginationRequest(router, endpoint)
@@ -63,6 +65,7 @@ func TestCodexQuotaManagementListsReadLatestRuntimeObservation(t *testing.T) {
 			}
 			var body struct {
 				Files []struct {
+					Version     string                          `json:"quota_observation_version"`
 					Enabled     bool                            `json:"quota_observation_enabled"`
 					Observation *coreauth.CodexQuotaObservation `json:"quota_observation"`
 				} `json:"files"`
@@ -71,6 +74,10 @@ func TestCodexQuotaManagementListsReadLatestRuntimeObservation(t *testing.T) {
 				t.Fatalf("invalid auth list: %v", err)
 			}
 			file := body.Files[0]
+			if file.Version == "" || (version != "" && version != file.Version) {
+				t.Fatal("paged and full lists disagree on quota version")
+			}
+			version = file.Version
 			if file.Enabled != enabled || (file.Observation == nil) != (percent == "") {
 				t.Fatal("wrong enabled state or historical observation visibility")
 			}
@@ -81,23 +88,68 @@ func TestCodexQuotaManagementListsReadLatestRuntimeObservation(t *testing.T) {
 				t.Fatal("list omitted or cached the independently scoped quota pool")
 			}
 		}
+		return version
 	}
-	check(true, "")
+	currentAuth, ok := manager.GetByID("quota.json")
+	if !ok {
+		t.Fatal("missing credential")
+	}
+	index := currentAuth.EnsureIndex()
+	traffic := func(known string) coreauth.CredentialTrafficSnapshot {
+		t.Helper()
+		body := fmt.Sprintf(`{"ids":["unrecognized",%q],"quota_versions":{%q:%q}}`, index, index, known)
+		ctx, w := newUsagePricingRequest(http.MethodPost, body)
+		h.GetCredentialTraffic(ctx)
+		var got struct {
+			Items []coreauth.CredentialTrafficSnapshot `json:"items"`
+		}
+		if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &got) != nil ||
+			len(got.Items) != 1 || got.Items[0].ID != index ||
+			bytes.Contains(w.Body.Bytes(), []byte("private=fixture")) {
+			t.Fatal("credential traffic returned an invalid, unscoped or private response")
+		}
+		return got.Items[0]
+	}
+	listed := check(true, "")
+	if idle := traffic(listed); !idle.QuotaUnchanged || idle.QuotaVersion != "" || idle.QuotaObservation != nil {
+		t.Fatal("empty quota should stay unknown")
+	}
 	revision := manager.ManagementAuthCatalogRevision()
 	executor.observe(http.Header{"X-Codex-Primary-Used-Percent": {"0"}, "Set-Cookie": {"private=fixture"}})
 	if manager.ManagementAuthCatalogRevision() != revision {
 		t.Fatal("quota observation invalidated the credential catalog cache")
 	}
-	check(true, "0")
+	// Legacy clients only request counters, even if the credential has observations.
+	legacy, response := newUsagePricingRequest(http.MethodPost, fmt.Sprintf(`{"ids":[%q]}`, index))
+	h.GetCredentialTraffic(legacy)
+	if response.Code != http.StatusOK || !bytes.Contains(response.Body.Bytes(), []byte("rpm_60s")) || bytes.Contains(response.Body.Bytes(), []byte("quota_")) {
+		t.Fatal("legacy traffic read received extra fields")
+	}
+	version := check(true, "0")
+	first := traffic(listed)
+	if first.QuotaEnabled == nil || !*first.QuotaEnabled || first.QuotaVersion != version || first.QuotaObservation == nil || len(first.QuotaObservation.Pools) != 1 ||
+		first.QuotaObservation.Pools[0].Signals["X-Codex-Primary-Used-Percent"] != "0" {
+		t.Fatal("live read lost a real zero")
+	}
+	if unchanged := traffic(first.QuotaVersion); !unchanged.QuotaUnchanged || unchanged.QuotaObservation != nil {
+		t.Fatal("live read repeated an acknowledged quota")
+	}
 	executor.observe(http.Header{"X-Codex-Primary-Used-Percent": {"25"}})
-	check(true, "25")
+	version = check(true, "25")
+	if changed := traffic(first.QuotaVersion); changed.QuotaVersion != version || changed.QuotaVersion == first.QuotaVersion || changed.QuotaObservation == nil || len(changed.QuotaObservation.Pools) != 1 ||
+		changed.QuotaObservation.Pools[0].Signals["X-Codex-Primary-Used-Percent"] != "25" {
+		t.Fatal("traffic did not pick up updated quota")
+	}
 	next := *cfg
 	next.Codex.ObserveQuota = false
 	if err := h.SetConfig(&next); err != nil {
 		t.Fatal(err)
 	}
 	manager.SetConfig(&next)
-	check(false, "25")
+	version = check(false, "25")
+	if off := traffic(first.QuotaVersion); off.QuotaEnabled == nil || *off.QuotaEnabled || off.QuotaVersion != version || off.QuotaObservation != nil {
+		t.Fatal("disabled observation left a live balance")
+	}
 	current, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(current, original) {
 		t.Fatal("passive observation or management reads changed the credential file")

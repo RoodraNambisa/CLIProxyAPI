@@ -32,10 +32,13 @@ func TestManagementInspectionDocumentedRoutes(t *testing.T) {
 		"getClientKeyTraffic", "getCredentialTraffic",
 	})
 	for name, example := range map[string]any{
-		"Snapshot":    admission.Snapshot{},
-		"Overview":    admission.Overview{},
-		"TierLayer":   coreauth.ServiceTierLayer{},
-		"TierPreview": coreauth.ServiceTierDecision{},
+		"Snapshot":           admission.Snapshot{},
+		"CredentialSnapshot": coreauth.CredentialTrafficSnapshot{},
+		"QuotaObservation":   coreauth.CodexQuotaObservation{},
+		"QuotaPool":          coreauth.CodexQuotaPool{},
+		"Overview":           admission.Overview{},
+		"TierLayer":          coreauth.ServiceTierLayer{},
+		"TierPreview":        coreauth.ServiceTierDecision{},
 	} {
 		schema, ok := schemas[name]
 		if !ok {
