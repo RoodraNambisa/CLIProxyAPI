@@ -154,6 +154,14 @@ func (t *CodexUsageTurns) inherit(r *UsageReporter, id string, input []byte) {
 		return
 	}
 	l := r.deadlineLink()
+	if l.turns != nil {
+		// A replay must not replace the effort saved before inheritance.
+		if l.turns != t || l.parent != deadlineID(id) {
+			l.invalid = true
+			r.discardTurnInheritance()
+		}
+		return
+	}
 	l.parent, l.turns, l.originalEffort = deadlineID(id), t, r.effort
 	if l.invalid || l.contradictsParent() {
 		l.invalid = true
@@ -197,6 +205,10 @@ func (r *UsageReporter) discardTurnInheritance() {
 	}
 }
 
+func canContinueTurn(status usage.ResponseStatus, steered bool) bool {
+	return status == usage.StatusCompleted || status == usage.StatusIncomplete && steered
+}
+
 func (t *CodexUsageTurns) Remember(r *UsageReporter, event []byte) {
 	id := usageString(event, 512, "response.id")
 	if id == "" {
@@ -208,19 +220,23 @@ func (t *CodexUsageTurns) Remember(r *UsageReporter, event []byte) {
 	if deadline <= 0 {
 		deadline = r.execution.DeadlineAt
 	}
+	l := r.deadlineLink()
+	// Replaying an already settled turn cannot rename it or reset a newer scope.
+	if l.remembered && status != usage.StatusUnset {
+		return
+	}
 	if scope := r.turnScope(); t.scope != scope {
 		*t = CodexUsageTurns{scope: scope}
 	}
-	l := r.deadlineLink()
 	l.turns = nil
 	hash := deadlineID(id)
-	_, duplicate := t.links[id]
-	if duplicate && !(l.remembered && l.id == hash) {
+	previous, duplicate := t.links[id]
+	if duplicate && (previous.ambiguous || !l.remembered || l.id != hash) {
 		t.links[id] = codexUsageTurn{ambiguous: true}
 		return
 	}
 	if l.invalid || !l.remembered && l.id != (deadlineHash{}) && l.id != hash ||
-		status != usage.StatusUnset && status != usage.StatusCompleted && !(status == usage.StatusIncomplete && steered) {
+		status != usage.StatusUnset && !canContinueTurn(status, steered) {
 		return
 	}
 	l.id, l.remembered = hash, true

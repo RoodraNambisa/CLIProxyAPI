@@ -135,7 +135,7 @@ func TestUsageDeadlineEventIdentity(t *testing.T) {
 func TestUsageDeadlineDuplicateResponse(t *testing.T) {
 	for _, mode := range []string{"ws", "sse"} {
 		for _, tc := range []struct{ name, body string }{
-			{"self", linkedRequest}, {"reissued", persistentPublic}, {"another parent", `{"previous_response_id":"branch","input":[]}`},
+			{"self", linkedRequest}, {"reissued", persistentPublic}, {"ordinary", `{}`}, {"another parent", `{"previous_response_id":"branch","input":[]}`},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				var cache ResponseDeadlines
@@ -151,6 +151,119 @@ func TestUsageDeadlineDuplicateResponse(t *testing.T) {
 					t.Errorf("reused response: duplicate=%+v next=%+v previous=%s", duplicate.Execution, again.Execution, again.PreviousEffort)
 				}
 			})
+		}
+	}
+}
+
+func TestUsageDeadlineTerminalReplay(t *testing.T) {
+	for _, mode := range []string{"sse", "ws"} {
+		for _, tc := range []struct {
+			first string
+			want  usage.ResponseStatus
+		}{
+			{`{"type":"response.failed","response":{"id":"root"}}`, usage.StatusFailed},
+			{`{"type":"response.cancelled","response":{"id":"root"}}`, usage.StatusCancelled},
+			{`{"type":"response.incomplete","response":{"id":"root","incomplete_details":{"reason":"max_output_tokens"}}}`, usage.StatusIncomplete},
+		} {
+			t.Run(mode+"/"+tc.want.String(), func(t *testing.T) {
+				var cache ResponseDeadlines
+				var turns *CodexUsageTurns
+				if mode == "ws" {
+					turns = &CodexUsageTurns{}
+				}
+				root := linkedExchange(t, &cache, turns, persistentPublic, tc.first, deadlineEvent("root", linkedCutoff))
+				child := linkedExchange(t, &cache, turns, linkedRequest, deadlineEvent("child", ""))
+				if root.Execution.Status != tc.want || root.Execution.DeadlineAt != 0 || child.Execution.DeadlineAt != 0 {
+					t.Errorf("status=%s deadline=%d inherited=%d", root.Execution.Status, root.Execution.DeadlineAt, child.Execution.DeadlineAt)
+				}
+			})
+		}
+	}
+}
+
+func TestUsageDeadlineItemReplay(t *testing.T) {
+	const older = `{"type":"response.output_item.done","sequence_number":3,"response_id":"child","item":{"type":"reasoning_deadline","reason":"updated","deadline":"2030-01-02T00:00:00Z"}}`
+	const newer = `{"type":"response.output_item.done","sequence_number":5,"response_id":"child","item":` + activatedItem + `}`
+	const created = `{"type":"response.created","response":{"id":"child"}}`
+	for name, frames := range map[string][]string{
+		"replayed item":   {created, older, newer, older},
+		"before identity": {newer, older},
+		"after terminal":  {deadlineEvent("child", linkedCutoff), older},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var cache ResponseDeadlines
+			child := linkedExchange(t, &cache, nil, persistentPublic, append(frames, deadlineEvent("child", ""))...)
+			next := linkedExchange(t, &cache, nil, `{"previous_response_id":"child"}`, deadlineEvent("next", ""))
+			if child.Execution.DeadlineAt != deadlineStamp || next.Execution.DeadlineAt != deadlineStamp {
+				t.Fatalf("current=%s/%d next=%d", child.Execution.DeadlineReason, child.Execution.DeadlineAt, next.Execution.DeadlineAt)
+			}
+		})
+	}
+}
+
+func TestUsageDeadlineWSReplay(t *testing.T) {
+	var turns CodexUsageTurns
+	root := linkedReporter(usage.TransportWebSocket)
+	root.SetCodexOutbound([]byte(persistentChange), "codex")
+	event := []byte(deadlineEvent("root", linkedCutoff))
+	root.ObserveCodexResponse(event, "")
+	turns.Remember(root, event)
+	turns.Remember(root, []byte(deadlineEvent("other", "")))
+	if _, ok := turns.links["other"]; ok {
+		t.Error("terminal reused for an unrelated response")
+	}
+	child := linkedReporter(usage.TransportWebSocket)
+	turns.Inherit(child, []byte(linkedRequest))
+	turns.InheritFrom(child, "root")
+	child.ObserveCodexResponse([]byte(deadlineEvent("child", `,"previous_response_id":null`)), "")
+	if rec := child.buildRecord(usage.Detail{}, false); rec.WorkMode != "" || rec.Execution.DeadlineAt != 0 {
+		t.Errorf("contradicted inheritance survived replay: mode=%q deadline=%d", rec.WorkMode, rec.Execution.DeadlineAt)
+	}
+	linkedExchange(t, nil, &turns, persistentPublic, deadlineEvent("root", ""))
+	turns.Remember(root, event)
+	next := linkedExchange(t, nil, &turns, linkedRequest, deadlineEvent("next", ""))
+	if next.Execution.DeadlineAt != 0 || next.PreviousEffort != 0 {
+		t.Errorf("duplicate parent restored: deadline=%d previous=%s", next.Execution.DeadlineAt, next.PreviousEffort)
+	}
+	other := linkedReporter(usage.TransportWebSocket)
+	other.authID = "new"
+	turns.Remember(other, []byte(deadlineEvent("new", "")))
+	turns.Remember(root, event)
+	if turns.scope != other.turnScope() {
+		t.Error("replayed terminal replaced the new account's history")
+	}
+}
+
+func TestUsageDeadlineWSUnverifiedTerminal(t *testing.T) {
+	for _, last := range []string{
+		`{"type":"response.completed","response":{"status":"completed"}}`,
+		`{"type":"response.failed","response":{"id":"child"}}`,
+		`{"type":"response.cancelled","response":{"id":"child"}}`,
+		`{"type":"response.done","response":{"id":"child","status":503}}`,
+		`{"type":"response.incomplete","response":{"id":"child","status":"failed","incomplete_details":{"reason":"steered"}}}`,
+	} {
+		var turns CodexUsageTurns
+		linkedExchange(t, nil, &turns, persistentChange, deadlineEvent("root", linkedCutoff))
+		child := linkedExchange(t, nil, &turns, linkedRequest, `{"type":"response.created","response":{"id":"child"}}`, last)
+		next := linkedExchange(t, nil, &turns, `{"previous_response_id":"child"}`, deadlineEvent("next", ""))
+		if child.Execution.DeadlineReason == usage.DeadlineInherited || next.Execution.DeadlineAt != 0 {
+			t.Errorf("current=%d inherited=%d for %s", child.Execution.DeadlineAt, next.Execution.DeadlineAt, last)
+		}
+	}
+}
+
+func TestUsageDeadlineHTTPAccount(t *testing.T) {
+	header := func(account string) func(*UsageReporter, *http.Request) {
+		return func(_ *UsageReporter, req *http.Request) {
+			req.Header["ChatGPT-Account-ID"] = []string{account}
+		}
+	}
+	var cache ResponseDeadlines
+	persistentHTTP(t, &cache, "root", "", "", linkedCutoff, header("a"))
+	for _, account := range []string{"a", "b"} {
+		child := persistentHTTP(t, &cache, account, "root", "", "", header(account))
+		if (child.Execution.DeadlineReason == usage.DeadlineInherited) != (account == "a") {
+			t.Errorf("account %s: deadline=%d", account, child.Execution.DeadlineAt)
 		}
 	}
 }
@@ -198,11 +311,15 @@ func TestUsageDeadlineHTTPParentAtDispatch(t *testing.T) {
 }
 
 func TestUsageDeadlineDuplicateWithoutInitialCutoff(t *testing.T) {
-	var cache ResponseDeadlines
-	linkedExchange(t, &cache, nil, persistentPublic, deadlineEvent("root", ""))
-	linkedExchange(t, &cache, nil, persistentPublic, deadlineEvent("root", linkedCutoff))
-	if next := linkedExchange(t, &cache, nil, linkedRequest, deadlineEvent("child", "")); next.Execution.DeadlineAt != 0 {
-		t.Fatal(next.Execution)
+	for name, first := range map[string]string{"persistent": persistentPublic, "ordinary": `{}`} {
+		t.Run(name, func(t *testing.T) {
+			var cache ResponseDeadlines
+			linkedExchange(t, &cache, nil, first, deadlineEvent("root", ""))
+			linkedExchange(t, &cache, nil, persistentPublic, deadlineEvent("root", linkedCutoff))
+			if next := linkedExchange(t, &cache, nil, linkedRequest, deadlineEvent("child", "")); next.Execution.DeadlineAt != 0 {
+				t.Fatal(next.Execution)
+			}
+		})
 	}
 }
 

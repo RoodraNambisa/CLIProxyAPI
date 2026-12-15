@@ -2,6 +2,7 @@ package helps
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"time"
 	"unsafe"
@@ -43,6 +44,7 @@ func (r *UsageReporter) observeResponsesFrame(frame []byte, eventType string, to
 		r.mu.Lock()
 		if !r.published && r.responseExecution.Status == usage.StatusUnset {
 			r.responseExecution.Status = usage.StatusDisconnected
+			r.observeDeadlineIdentity(&codexUsageFrame{}, &r.responseExecution)
 		}
 		r.mu.Unlock()
 		return
@@ -79,13 +81,25 @@ func (r *UsageReporter) observeResponsesFrame(frame []byte, eventType string, to
 	if r.published {
 		return
 	}
-	if fields.item && !r.acceptDeadlineItem(&fields, &evidence) {
+	dst := &r.responseExecution
+	if fields.item && (dst.Status != usage.StatusUnset || !r.acceptDeadlineItem(&fields, &evidence)) {
 		return
 	}
 	r.observeDeadlineIdentity(&fields, &evidence)
 	if metadata {
 		r.observedDetail = mergeObservedUsageDetail(r.observedDetail, detail, reportsReasoningSeparately(r.provider))
 		r.observed = true
+	}
+	// A replay cannot turn a terminal error into success, or replace a named
+	// response's final evidence. Still honor a subsequent explicit failure.
+	switch dst.Status {
+	case usage.StatusFailed, usage.StatusCancelled, usage.StatusDisconnected:
+		return
+	case usage.StatusCompleted, usage.StatusIncomplete:
+		if (r.link != nil || r.responseID != (deadlineHash{})) &&
+			(evidence.Status == usage.StatusUnset || evidence.Status == usage.StatusCompleted || evidence.Status == dst.Status) {
+			return
+		}
 	}
 	if p := persistentEffort(evidence.ResponseEffort.String(), r.provider == "codex"); p != usage.PersistentUnset {
 		r.responseProtocol = p
@@ -95,7 +109,6 @@ func (r *UsageReporter) observeResponsesFrame(frame []byte, eventType string, to
 	if fields.public {
 		r.responseProtocol = usage.PersistentResponses
 	}
-	dst := &r.responseExecution
 	if evidence.ResponseEffort != usage.EffortUnset {
 		dst.ResponseEffort = evidence.ResponseEffort
 	}
@@ -141,6 +154,7 @@ type codexUsageFrame struct {
 	aliases, public, steered                   bool
 	envelope, item, ambiguous                  bool
 	id, eventID, parent, usage                 []byte
+	sequence                                   uint64
 }
 
 func (m *codexUsageFrame) hasIdentity() bool {
@@ -182,6 +196,7 @@ func (m *codexUsageFrame) read(frame []byte, eventType string) (out usage.Execut
 		m.response(&c)
 	} else {
 		var item usage.ExecutionInfo
+		var sequence []byte
 		var seenResponse, seenItem bool
 		c.object(func(key string) {
 			if key == "response" && !seenResponse {
@@ -200,6 +215,8 @@ func (m *codexUsageFrame) read(frame []byte, eventType string) (out usage.Execut
 				if eventType == "" {
 					eventType = codexUsageLabel(raw)
 				}
+			case "sequence_number":
+				sequence = bytes.TrimSpace(raw)
 			case "response_id":
 				m.ambiguous = m.ambiguous || m.eventID != nil
 				m.eventID = raw
@@ -217,6 +234,11 @@ func (m *codexUsageFrame) read(frame []byte, eventType string) (out usage.Execut
 		switch eventType {
 		case "response.output_item.added", "response.output_item.done":
 			m.item = true
+			if item.DeadlineAt != 0 && len(sequence) > 0 && len(sequence) <= 19 {
+				if n, err := strconv.ParseUint(string(sequence), 10, 63); err == nil {
+					m.sequence = n + 1 // Zero denotes an unsequenced item.
+				}
+			}
 			return item
 		case "response.completed", "response.done":
 			out.Status = usage.StatusCompleted
@@ -238,15 +260,20 @@ func (m *codexUsageFrame) read(frame []byte, eventType string) (out usage.Execut
 	m.public = codexUsagePath(m.reasoning, "experimental", "persistent", "deadline") == "24h"
 	out.ResponsePersistent = m.public
 	status := codexUsageLabel(m.status)
-	// Only generic completion envelopes defer to the nested status. Explicit
-	// terminal errors take precedence, including a done frame reporting 5xx
-	// together with a contradictory response.status of "completed".
-	if out.Status == usage.StatusUnset || out.Status == usage.StatusCompleted {
-		if strings.EqualFold(strings.TrimSpace(status), "canceled") {
-			out.Status = usage.StatusCancelled
-		} else if parsed := usage.ParseResponseStatus(status); parsed != usage.StatusUnset {
-			out.Status = parsed
+	// Explicit errors take precedence over completion and over a nominally
+	// steered interruption. Neither can reopen a failed response.
+	parsed := usage.ParseResponseStatus(status)
+	if strings.EqualFold(strings.TrimSpace(status), "canceled") {
+		parsed = usage.StatusCancelled
+	}
+	if raw := bytes.TrimSpace(m.status); len(raw) == 3 {
+		if code, _ := strconv.Atoi(string(raw)); code >= 400 && code <= 599 {
+			parsed = usage.StatusFailed
 		}
+	}
+	if parsed != usage.StatusUnset && (out.Status == usage.StatusUnset || out.Status == usage.StatusCompleted ||
+		out.Status == usage.StatusIncomplete && parsed != usage.StatusCompleted) {
+		out.Status = parsed
 	}
 	if m.checkFailure && (CodexTerminalErrorNode(frame).Exists() || CodexTerminalHTTPStatus(frame) != 0) {
 		out.Status = usage.StatusFailed

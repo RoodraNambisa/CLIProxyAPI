@@ -42,6 +42,7 @@ type responseDeadlineLink struct {
 	pendingID     deadlineHash
 	pendingAt     int64
 	pendingReason usage.DeadlineReason
+	sequence      uint64
 
 	// The connection serializes its history. Keep only the request's original
 	// effort so a later contradiction can undo a provisional WS inheritance.
@@ -98,13 +99,39 @@ func (r *UsageReporter) prepareDeadlineLink(s codexEfforts) {
 // BindResponseDeadlines is called after the final URL and headers are known.
 // An account change, key rotation or a different client session breaks the link.
 func (r *UsageReporter) BindResponseDeadlines(req *http.Request, cache *ResponseDeadlines) {
-	if r.link == nil || req == nil || req.URL == nil || cache == nil {
+	if r.link != nil {
+		r.link.cache = nil
+	}
+	if !r.canLinkHTTP() || req == nil || req.URL == nil || cache == nil {
 		return
+	}
+	// A directly populated Header can contain noncanonical or repeated keys.
+	// Bind only when each credential has a single unambiguous wire value.
+	var auth, key, account string
+	for name, values := range req.Header {
+		var field *string
+		switch {
+		case strings.EqualFold(name, "Authorization"):
+			field = &auth
+		case strings.EqualFold(name, "X-Api-Key"):
+			field = &key
+		case strings.EqualFold(name, "ChatGPT-Account-ID"):
+			field = &account
+		default:
+			continue
+		}
+		if len(values) != 1 || values[0] == "" || *field != "" {
+			return
+		}
+		*field = values[0]
+	}
+	if r.link == nil {
+		// Ordinary responses can also reuse an ID. Index it only for disambiguation.
+		r.link = &responseDeadlineLink{invalid: true}
 	}
 	r.link.cache = cache
 	r.link.scope = deadlineScope(r.provider, r.authID, r.authIndex, r.apiKey, r.model, r.correlation.SessionID,
-		req.URL.Scheme, req.URL.Host, req.URL.Path, req.Header.Get("Authorization"),
-		req.Header.Get("X-Api-Key"), req.Header.Get("ChatGPT-Account-ID"))
+		req.URL.Scheme, req.URL.Host, req.URL.Path, auth, key, account)
 	if r.link.parent != (deadlineHash{}) {
 		// A parent that first appears while the request is in flight cannot
 		// identify this continuation. Verify the same entry again at settlement.
@@ -129,31 +156,44 @@ func (r *UsageReporter) acceptDeadlineItem(m *codexUsageFrame, e *usage.Executio
 	if e.DeadlineAt == 0 {
 		return true
 	}
-	if m.id == nil && m.eventID == nil {
-		if r.link != nil {
-			r.link.pendingAt = 0
-		}
-		return true
-	}
-	_, id := m.responseID()
-	if m.ambiguous {
-		return false
-	}
 	l := r.deadlineLink()
-	if l.id == (deadlineHash{}) {
+	var id deadlineHash
+	if m.id != nil || m.eventID != nil {
+		_, id = m.responseID()
+		if m.ambiguous || l.id != (deadlineHash{}) && l.id != id {
+			return false
+		}
+		if l.pendingAt != 0 && l.pendingID != id {
+			l.sequence = 0
+		}
+	}
+	if m.sequence != 0 {
+		if m.sequence <= l.sequence {
+			return false
+		}
+		l.sequence = m.sequence
+	}
+	if id != (deadlineHash{}) && l.id == (deadlineHash{}) {
 		l.pendingID, l.pendingAt, l.pendingReason = id, e.DeadlineAt, e.DeadlineReason
 		return false
 	}
-	return l.id == id
+	l.pendingAt = 0
+	return true
 }
 
 // Called under the reporter lock, before either publication or Remember.
 // A missing parent is allowed. An explicit null or a conflicting ID is sticky,
 // even if a later frame omits the field or a steer is accepted late.
 func (r *UsageReporter) observeDeadlineIdentity(m *codexUsageFrame, e *usage.ExecutionInfo) {
-	if e.Status != usage.StatusUnset && m.id == nil && r.link != nil {
+	if e.Status != usage.StatusUnset {
 		// An early ID alone cannot establish the terminal response's identity.
-		r.link.cache = nil
+		if m.id == nil && r.link != nil {
+			r.link.cache = nil
+		}
+		if r.upstreamTransport == usage.TransportWebSocket && (m.id == nil || !canContinueTurn(e.Status, m.steered)) {
+			r.deadlineLink().invalid = true
+			r.discardTurnInheritance()
+		}
 	}
 	if !m.hasIdentity() {
 		return
@@ -190,7 +230,9 @@ func (r *UsageReporter) observeDeadlineIdentity(m *codexUsageFrame, e *usage.Exe
 			}
 		}
 		if l.pendingAt != 0 {
-			if l.pendingID == id && e.DeadlineAt == 0 {
+			if l.pendingID != id {
+				l.sequence = 0
+			} else if e.DeadlineAt == 0 {
 				e.DeadlineAt, e.DeadlineReason, e.ResponsePersistent = l.pendingAt, l.pendingReason, true
 			}
 			l.pendingAt = 0
@@ -198,7 +240,7 @@ func (r *UsageReporter) observeDeadlineIdentity(m *codexUsageFrame, e *usage.Exe
 	}
 	if m.ambiguous {
 		// Do not attribute earlier response evidence to a different terminal.
-		r.responseExecution = usage.ExecutionInfo{}
+		r.responseExecution = usage.ExecutionInfo{Status: r.responseExecution.Status, IncompleteReason: r.responseExecution.IncompleteReason}
 		r.responseProtocol = usage.PersistentUnset
 		e.ResponseEffort, e.ResponsePersistent, m.public = usage.EffortUnset, false, false
 		e.DeadlineAt, e.DeadlineReason = 0, usage.DeadlineUnset
