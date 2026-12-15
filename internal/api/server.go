@@ -231,7 +231,8 @@ type Server struct {
 	accessManager *sdkaccess.Manager
 
 	// logDir is shared by the default writer, management and all reloads.
-	logDir string
+	logDir     string
+	logCleaner *logging.ServerLogCleaner
 
 	// requestLogger is the request logger instance for dynamic configuration updates.
 	requestLogger logging.RequestLogger
@@ -548,6 +549,16 @@ func (s *Server) StartListening() (net.Addr, <-chan error, error) {
 			return nil, nil, err
 		}
 	}
+	// Bind first: a failed listener must not start deleting retained files.
+	s.configUpdateMu.Lock()
+	if !s.sentinelOnly && s.logCleaner == nil {
+		s.logCleaner = logging.NewServerLogCleaner(s.logDir)
+		if s.logCleaner != nil {
+			s.logCleaner.Apply(s.currentConfig())
+		}
+	}
+	cleaner := s.logCleaner
+	s.configUpdateMu.Unlock()
 	serverErr := make(chan error, 1)
 	go func() {
 		var errServe error
@@ -564,6 +575,7 @@ func (s *Server) StartListening() (net.Addr, <-chan error, error) {
 		if errServe != nil {
 			errServe = fmt.Errorf("API server stopped: %w", errServe)
 		}
+		cleaner.Stop()
 		serverErr <- errServe
 	}()
 	return listener.Addr(), serverErr, nil
@@ -579,6 +591,10 @@ func (s *Server) StartListening() (net.Addr, <-chan error, error) {
 //   - error: An error if the server fails to stop
 func (s *Server) Stop(ctx context.Context) error {
 	log.Debug("Stopping API server...")
+	s.configUpdateMu.Lock()
+	cleaner := s.logCleaner
+	s.configUpdateMu.Unlock()
+	cleaner.Stop()
 	solverDone := make(chan error, 1)
 	if s.sentinelSolver != nil {
 		go func() { solverDone <- s.sentinelSolver.Stop(ctx) }()

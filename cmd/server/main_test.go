@@ -5,7 +5,29 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
+
+func TestCloudStandbySkipsLogInitialization(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("WRITABLE_PATH", root)
+	// A path that cannot be opened as a directory makes accidental writer
+	// initialization observable without waiting for an asynchronous cleanup.
+	if err := os.WriteFile(filepath.Join(root, "logs"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.ParseConfigBytes([]byte("logging-to-file: true\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = configureStartupLogging(cfg, cfg.Port == 0); err != nil {
+		t.Fatalf("standby initialized logging: %v", err)
+	}
+	if err = configureStartupLogging(cfg, false); err == nil {
+		t.Fatal("active startup ignored the unusable log directory")
+	}
+}
 
 func TestResolveDefaultConfigPath(t *testing.T) {
 	t.Run("prefers new data path when both exist", func(t *testing.T) {

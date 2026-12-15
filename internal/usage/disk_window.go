@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -12,12 +13,13 @@ import (
 // diskWindowState tracks a capture and the last successful checkpoint. The live
 // window can still contain older details excluded by either disk limit.
 type diskWindowState struct {
-	capturing bool
-	path      string
-	version   uint64
-	days      int
-	maxBytes  int64
-	first     time.Time
+	capturing  bool
+	checkpoint os.FileInfo
+	path       string
+	version    uint64
+	days       int
+	maxBytes   int64
+	first      time.Time
 }
 
 func (d diskWindowState) matches(path string, policy PersistencePolicy) bool {
@@ -55,7 +57,54 @@ func (spool *statisticsRecordSpool) diskWindow(path string, policy PersistencePo
 func (s *RequestStatistics) rememberDiskWindow(d diskWindowState) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A write can finish with newer in-memory records already pending.
+	// Its file still belongs to this store, but its cached window is stale.
+	if d.checkpoint != nil {
+		s.disk.checkpoint = d.checkpoint
+	} else {
+		d.checkpoint = s.disk.checkpoint
+	}
 	if s.changeCount == d.version && s.persistedCount == d.version {
 		s.disk = d
 	}
+}
+
+func (s *RequestStatistics) rememberClearedSnapshot(path string) {
+	info, _ := os.Stat(path)
+	s.mu.Lock()
+	s.disk.checkpoint = info
+	s.mu.Unlock()
+}
+
+// OwnsSnapshot distinguishes an explicitly saved live window from history
+// that still needs to be restored. A pending file always requires a merge.
+func (s *RequestStatistics) OwnsSnapshot(storage StatisticsStorageSnapshot) bool {
+	if storage.Main.info == nil || storage.Pending.Exists {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return sameSnapshotFile(s.disk.checkpoint, storage.Main.info)
+}
+
+func sameSnapshotFile(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+// SameHistory includes sidecars and legacy snapshots that might have appeared
+// while persistence was paused, even if the main file is unchanged.
+func (s StatisticsStorageSnapshot) SameHistory(previous StatisticsStorageSnapshot) bool {
+	same := func(a, b StatisticsStorageFileSnapshot) bool {
+		return !a.Exists && !b.Exists || sameSnapshotFile(a.info, b.info)
+	}
+	return same(s.Main, previous.Main) && same(s.Pending, previous.Pending) && same(s.Legacy, previous.Legacy)
+}
+
+// InspectRestoreSource waits for an already authorized manual checkpoint.
+// Its own live rows must not be merged back when persistence is enabled.
+func (s *RequestStatistics) InspectRestoreSource(path string) (StatisticsStorageSnapshot, bool, error) {
+	statisticsPersistenceMu.Lock()
+	defer statisticsPersistenceMu.Unlock()
+	storage, err := InspectStatisticsStorage(path)
+	return storage, s.OwnsSnapshot(storage), err
 }

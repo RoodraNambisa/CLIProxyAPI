@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,6 +27,8 @@ const (
 )
 
 var statisticsPersistenceMu sync.Mutex
+
+var ErrUsageHistoryChanged = errors.New("usage history changed before cleanup could be saved")
 
 // StatisticsFilePayload is the legacy version 1 representation retained for
 // compatibility imports and one-time migration.
@@ -79,6 +82,8 @@ type PersistencePolicy struct {
 	MemoryRetentionDays int
 	DetailRetentionDays int
 	MaxBytes            int64
+	// Manual cleanup can only replace the files inspected by the caller.
+	ExpectedStorage *StatisticsStorageSnapshot
 }
 
 // PersistenceResult describes one automatic snapshot write.
@@ -95,6 +100,7 @@ type StatisticsStorageFileSnapshot struct {
 	Exists     bool       `json:"exists"`
 	SizeBytes  int64      `json:"size_bytes"`
 	ModifiedAt *time.Time `json:"modified_at,omitempty"`
+	info       os.FileInfo
 }
 
 // StatisticsStorageSnapshot is a safe aggregate view of Usage history files.
@@ -104,6 +110,10 @@ type StatisticsStorageSnapshot struct {
 	Main       StatisticsStorageFileSnapshot `json:"main"`
 	Pending    StatisticsStorageFileSnapshot `json:"pending"`
 	Legacy     StatisticsStorageFileSnapshot `json:"legacy"`
+}
+
+func (s StatisticsStorageSnapshot) HasHistory() bool {
+	return s.Main.Exists || s.Pending.Exists || s.Legacy.Exists
 }
 
 // StatisticsFilePath returns the default on-disk path used for automatic usage
@@ -171,6 +181,7 @@ func InspectStatisticsStorage(path string) (StatisticsStorageSnapshot, error) {
 		}
 		modifiedAt := info.ModTime().UTC()
 		item.target.Exists = true
+		item.target.info = info
 		item.target.SizeBytes = info.Size()
 		item.target.ModifiedAt = &modifiedAt
 		snapshot.TotalBytes += info.Size()
@@ -819,6 +830,20 @@ func writeRequestStatisticsWithPolicyLocked(path string, stats *RequestStatistic
 		stats.rememberDiskWindow(disk)
 		return result, nil
 	}
+	if manual && policy.ExpectedStorage != nil {
+		// Recheck under the writer lock. A restore that starts after this
+		// check waits in InspectRestoreSource and recognizes our checkpoint.
+		stats.mu.RLock()
+		restoring := stats.restoreRemovals != nil
+		stats.mu.RUnlock()
+		current, errInspect := InspectStatisticsStorage(path)
+		if errInspect != nil {
+			return result, errInspect
+		}
+		if restoring || !current.SameHistory(*policy.ExpectedStorage) {
+			return PersistenceResult{SnapshotPath: path}, ErrUsageHistoryChanged
+		}
+	}
 	if err = installStatisticsStream(path, spool, trim); err != nil {
 		return result, err
 	}
@@ -830,6 +855,7 @@ func writeRequestStatisticsWithPolicyLocked(path string, stats *RequestStatistic
 		stats.PruneOldest(result.Pruned)
 	}
 	stats.MarkPersisted(spool.version)
+	disk.checkpoint, _ = os.Stat(path)
 	stats.rememberDiskWindow(disk)
 	return result, nil
 }
@@ -1132,6 +1158,7 @@ func ClearAndPersistRequestStatisticsMeta(path string, stats *RequestStatistics)
 		return previous, errPending
 	}
 	stats.MarkPersisted(version)
+	stats.rememberClearedSnapshot(path)
 	return previous, nil
 }
 

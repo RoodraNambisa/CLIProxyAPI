@@ -61,6 +61,14 @@ func resolveDefaultConfigPath(workDir string) string {
 	return candidates[0]
 }
 
+func configureStartupLogging(cfg *config.Config, standby bool) error {
+	// Configuring the process writer also starts an immediate retention pass.
+	if standby {
+		return nil
+	}
+	return logging.ConfigureLogOutput(cfg)
+}
+
 func deprecatedGeminiCLIFlagsError(flagSet *flag.FlagSet) error {
 	var errDeprecated error
 	flagSet.Visit(func(parsedFlag *flag.Flag) {
@@ -484,7 +492,8 @@ func main() {
 	usage.SetStatisticsEnabled(cfg.UsageStatisticsEnabled)
 	coreauth.SetQuotaCooldownDisabled(cfg.DisableCooling)
 
-	if err = logging.ConfigureLogOutput(cfg); err != nil {
+	standby := isCloudDeploy && !configFileExists
+	if err = configureStartupLogging(cfg, standby); err != nil {
 		log.Errorf("failed to configure log output: %v", err)
 		return
 	}
@@ -553,7 +562,7 @@ func main() {
 		cmd.DoXAILogin(cfg, options)
 	} else {
 		// In cloud deploy mode without config file, just wait for shutdown signals
-		if isCloudDeploy && !configFileExists {
+		if standby {
 			// No config file available, just wait for shutdown
 			cmd.WaitForCloudDeploy()
 			return

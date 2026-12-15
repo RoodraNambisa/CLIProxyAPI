@@ -284,28 +284,37 @@ func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool, pending
 // error count. Neither limit can be undone by restoring a configuration.
 func (s *Server) prepareLogUpdate(old, next *config.Config) (func(), error) {
 	var output func()
-	if old == nil || old.RequestLogRetention != next.RequestLogRetention || old.LoggingToFile != next.LoggingToFile ||
-		old.LogsMaxTotalSizeMB != next.LogsMaxTotalSizeMB || old.LogsRetentionDays != next.LogsRetentionDays {
+	cleaner := s.logCleaner
+	retentionChanged := old == nil || old.RequestLogRetention != next.RequestLogRetention || old.LoggingToFile != next.LoggingToFile ||
+		old.LogsMaxTotalSizeMB != next.LogsMaxTotalSizeMB || old.LogsRetentionDays != next.LogsRetentionDays
+	if retentionChanged && cleaner == nil {
 		var err error
 		output, err = logging.PrepareLogOutput(next, s.logDir)
 		if err != nil {
 			return nil, err
 		}
-	} else if old.RemoteManagement.LiveLogs.Enabled != next.RemoteManagement.LiveLogs.Enabled ||
+	} else if old == nil || old.RemoteManagement.LiveLogs.Enabled != next.RemoteManagement.LiveLogs.Enabled ||
 		old.RemoteManagement.Diagnostics.ResolvedDetailLevel() != next.RemoteManagement.Diagnostics.ResolvedDetailLevel() {
 		output = func() {
 			logging.ConfigureManagementDiagnostics(next.RemoteManagement.LiveLogs.Enabled, next.RemoteManagement.Diagnostics.ResolvedDetailLevel())
 		}
 	}
 	setter, ok := s.requestLogger.(interface{ SetErrorLogsMaxFiles(int) })
-	if !ok || old != nil && old.ErrorLogsMaxFiles == next.ErrorLogsMaxFiles {
+	updateLimit := ok && (old == nil || old.ErrorLogsMaxFiles != next.ErrorLogsMaxFiles)
+	updateCleaner := retentionChanged && cleaner != nil
+	if !updateLimit && !updateCleaner {
 		return output, nil
 	}
 	return func() {
 		if output != nil {
 			output()
 		}
-		setter.SetErrorLogsMaxFiles(next.ErrorLogsMaxFiles)
+		if updateCleaner {
+			cleaner.Apply(next)
+		}
+		if updateLimit {
+			setter.SetErrorLogsMaxFiles(next.ErrorLogsMaxFiles)
+		}
 	}, nil
 }
 

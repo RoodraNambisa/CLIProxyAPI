@@ -191,6 +191,7 @@ type Service struct {
 	usageRestoreDone    chan struct{}
 	usageRestoreActive  bool
 	usageRestoreApplied bool
+	usageRestoreSource  internalusage.StatisticsStorageSnapshot
 	// usageRestoreNeedsSidecar remains true after an interrupted or failed
 	// restore so shutdown cannot overwrite an unapplied main snapshot.
 	usageRestoreNeedsSidecar bool

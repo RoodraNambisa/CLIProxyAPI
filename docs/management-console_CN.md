@@ -77,6 +77,8 @@
 
 自动写入的快照保留累计值和当时尚存的明细。快照天数和容量只限制磁盘明细，逐项设置，超限时先移除最旧明细。容量不足以存放汇总时会报告错误并保留上次完整快照。再次调大保留上限无法找回已清理的明细。新版流式快照格式为 v3，兼容旧 JSON 和 v2。回退旧服务端前请保留旧快照备份。
 
+手动清理前，先确认磁盘快照已恢复。存在尚未合并的历史时，`POST /usage/prune` 返回 `409 usage_history_not_loaded`。开启使用统计和历史落盘，等恢复完成后再清理。若清理期间文件发生变化，任务以 `usage_history_changed` 结束，请刷新存储状态。暂停自动落盘期间如果更换了快照，重启后再加载新文件，避免覆盖原有历史。
+
 - `GET /usage/storage-config` 读取有效上限。`PUT /usage/storage-config` 支持单独修改任一项。
 - `GET /usage/prices` 返回 `defaults`、`defaults_as_of` 和自定义 `models`。`PATCH /usage/prices` 按模型合并。首次导入可带 `If-None-Match: *`，已有自定义项时返回 412。
 - `GET /usage/auths?auth_index=...&include_cost=true` 按指定凭证批量查累计金额。省略时间范围。`cost.amount_micros` 单位为百万分之一美元。`status` 为 `complete`、`partial` 或 `unavailable`。无统计时省略 `cost`。

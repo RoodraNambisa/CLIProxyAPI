@@ -117,6 +117,33 @@ func (s *Service) startUsageWorkers() {
 	s.startUsagePersistenceLoop()
 }
 
+// A completed restore is one-shot. Replaying the same snapshot duplicates the
+// live window, and using a sidecar after a different snapshot arrives would
+// also replay the previously restored rows on the next startup.
+func (s *Service) validateUsageResume(previous, next *config.Config) error {
+	if previous == nil || !next.UsageStatisticsPersistence() {
+		return nil
+	}
+	resumingCollection := !previous.UsageStatisticsEnabled && next.UsageStatisticsEnabled
+	if previous.UsageStatisticsPersistence() && !resumingCollection {
+		return nil
+	}
+	s.usageRestoreMu.Lock()
+	applied, previousSource := s.usageRestoreApplied, s.usageRestoreSource
+	s.usageRestoreMu.Unlock()
+	if !applied {
+		return nil
+	}
+	source, owned, err := s.usageStatisticsStore().InspectRestoreSource(internalusage.StatisticsFilePath(next))
+	if err != nil {
+		return fmt.Errorf("inspect usage history before resuming persistence: %w", err)
+	}
+	if source.HasHistory() && !owned && !source.SameHistory(previousSource) {
+		return errors.New("usage history changed while persistence was paused; restart to load it before resuming snapshot writes")
+	}
+	return nil
+}
+
 func (s *Service) startUsageRestore() {
 	cfg := s.currentUsageConfig()
 	settings := usagePersistenceSettingsForConfig(cfg)
@@ -153,12 +180,18 @@ func (s *Service) startUsageRestore() {
 	go func() {
 		defer close(done)
 		defer finishTracking()
-		loaded, preparation, result, errPrepare := internalusage.PrepareRequestStatisticsWithPolicy(ctx, path, internalusage.PersistencePolicy{
-			MemoryMaxDetails:    maxDetails,
-			MemoryRetentionDays: retentionDays,
-			DetailRetentionDays: settings.retentionDays,
-			MaxBytes:            settings.maxBytes,
-		})
+		source, owned, errPrepare := stats.InspectRestoreSource(path)
+		var loaded bool
+		var preparation internalusage.PreparedStatisticsRestore
+		var result internalusage.MergeResult
+		if errPrepare == nil && !owned {
+			loaded, preparation, result, errPrepare = internalusage.PrepareRequestStatisticsWithPolicy(ctx, path, internalusage.PersistencePolicy{
+				MemoryMaxDetails:    maxDetails,
+				MemoryRetentionDays: retentionDays,
+				DetailRetentionDays: settings.retentionDays,
+				MaxBytes:            settings.maxBytes,
+			})
+		}
 		prepared := preparation.Statistics
 		errorCode := ""
 		applied := false
@@ -212,6 +245,7 @@ func (s *Service) startUsageRestore() {
 		if s.usageRestoreDone == done {
 			s.usageRestoreActive = false
 			s.usageRestoreApplied = applied
+			s.usageRestoreSource = source
 			s.usageRestoreNeedsSidecar = !applied
 			s.usageRestoreCancel = nil
 			s.usageRestoreCompletedAt = time.Now().UTC()
@@ -319,7 +353,7 @@ func (s *Service) persistUsageStatistics(reason string) error {
 			if errInspect != nil {
 				return fmt.Errorf("inspect usage history before shutdown: %w", errInspect)
 			}
-			pending = storage.Main.Exists || storage.Pending.Exists || storage.Legacy.Exists
+			pending = storage.HasHistory() && !stats.OwnsSnapshot(storage)
 		}
 		if pending {
 			if errSave := internalusage.PersistPendingRequestStatistics(path, stats); errSave != nil {

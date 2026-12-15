@@ -190,6 +190,15 @@ func (h *Handler) PruneUsageHistory(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, taskRequestError("usage_prune_invalid_request", message))
 		return
 	}
+	storage, errInspect := usage.InspectStatisticsStorage(h.usageStatisticsFilePath())
+	if errInspect != nil {
+		c.JSON(http.StatusServiceUnavailable, taskRequestError("usage_storage_inspect_failed", "Could not inspect usage storage."))
+		return
+	}
+	if usagePruneBlocked(restore, storage, stats) {
+		c.JSON(http.StatusConflict, taskRequestError("usage_history_not_loaded", usageHistoryNotLoaded))
+		return
+	}
 	manager := h.usagePruneTaskManagerSnapshot()
 	task, active, errSubmit := manager.submit(usagePrunePolicy{
 		OlderThanDays:       *request.OlderThanDays,
