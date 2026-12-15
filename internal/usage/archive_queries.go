@@ -21,6 +21,7 @@ func (s *RequestStatistics) combineAuthLocked(index string) *authStats {
 	if live != nil {
 		for name, m := range live.Models {
 			copyOfModel := *m
+			copyOfModel.longContext = m.longContext.clone()
 			out.Models[name] = &copyOfModel
 		}
 	}
@@ -37,6 +38,9 @@ func (s *RequestStatistics) combineAuthLocked(index string) *authStats {
 			out.Models[k.Model] = m
 		}
 		m.mergeAggregate(v.aggregateStats)
+		if v.LongContext != nil && (v.LongContext.hasLongInput() || v.LongContext.Estimated) {
+			m.addLongContext(*v.LongContext)
+		}
 		touchTime(&m.LastUsedAt, v.LastUsedAt)
 	}
 	return &out

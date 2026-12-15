@@ -17,10 +17,22 @@ import (
 // Keep the read-only catalog separate. Older clients round-trip only models
 // and must never freeze the built-in rates into user configuration.
 var standardModelPrices = config.DefaultUsageModelPrices()
+var standardLongContextPrices = config.DefaultUsageLongContextPrices()
+
+func flatCostPrice(p config.UsageModelPrice) usage.ModelPrice {
+	return usage.ModelPrice{
+		InputPerMillion: p.InputPerMillion, OutputPerMillion: p.OutputPerMillion, CachedInputPerMillion: p.CachedInputPerMillion,
+	}
+}
+
 var standardCostPrices = func() map[string]usage.ModelPrice {
 	out := make(map[string]usage.ModelPrice, len(standardModelPrices))
 	for key, p := range standardModelPrices {
-		out[key] = usage.ModelPrice(p)
+		price := flatCostPrice(p)
+		if tier, ok := standardLongContextPrices[key]; ok {
+			price.LongContext = &tier
+		}
+		out[key] = price
 	}
 	return out
 }()
@@ -32,7 +44,12 @@ func (h *Handler) GetUsagePrices(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"models": pricing.Models, "defaults": standardModelPrices, "defaults_as_of": config.UsageModelPricesAsOf})
+	c.JSON(http.StatusOK, gin.H{
+		"models":                pricing.Models,
+		"defaults":              standardModelPrices,
+		"long_context_defaults": standardLongContextPrices,
+		"defaults_as_of":        config.UsageModelPricesAsOf,
+	})
 }
 
 // PutUsagePrices replaces the shared server-side model price table.
@@ -173,7 +190,7 @@ func (h *Handler) usageCostPrices() map[string]usage.ModelPrice {
 	}
 	prices := maps.Clone(standardCostPrices)
 	for name, p := range cfg.UsagePricing.Models {
-		prices[strings.ToLower(strings.TrimSpace(name))] = usage.ModelPrice(p)
+		prices[strings.ToLower(strings.TrimSpace(name))] = flatCostPrice(p)
 	}
 	return prices
 }

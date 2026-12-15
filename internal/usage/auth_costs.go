@@ -33,7 +33,7 @@ func (s *RequestStatistics) AuthSummariesWithCosts(indexes []string, prices map[
 		switch {
 		case coverage.TotalTokens > 0 && coverage.CalculatedTokens == 0, coverage.TotalTokens == 0 && coverage.CalculatedRequests == 0:
 			status = "unavailable"
-		case coverage.CalculatedTokens < coverage.TotalTokens || coverage.CalculatedRequests < coverage.TotalRequests:
+		case coverage.Estimated || coverage.CalculatedTokens < coverage.TotalTokens || coverage.CalculatedRequests < coverage.TotalRequests:
 			status = "partial"
 		}
 		charges[id] = AuthCost{Money: newUSDMoney(micros), Status: status}
@@ -46,6 +46,12 @@ func (s *RequestStatistics) AuthSummariesWithCosts(indexes []string, prices map[
 func (a *costAggregateStats) removeDetail(d RequestDetail) {
 	subtractUsageAggregate(&a.TotalRequests, &a.SuccessCount, &a.FailureCount, &a.TotalTokens, &a.Tokens, d)
 	t := normaliseTokenStats(d.Tokens)
+	if a.longContext != nil {
+		a.longContext.remove(t)
+		if !a.longContext.hasLongInput() {
+			a.longContext = nil
+		}
+	}
 	if hasCostBreakdown(t) {
 		if d.countsAsRequest() {
 			a.CalculableRequests = subtractNonNegativeInt64(a.CalculableRequests, 1)

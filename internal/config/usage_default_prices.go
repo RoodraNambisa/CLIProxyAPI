@@ -1,7 +1,12 @@
 package config
 
+import (
+	"maps"
+	"strings"
+)
+
 // UsageModelPricesAsOf is the date of the built-in API price snapshot.
-const UsageModelPricesAsOf = "2026-12-14"
+const UsageModelPricesAsOf = "2026-12-15"
 
 // DefaultUsageModelPrices returns a fresh map of standard short-context text
 // prices by exact lowercase model ID, without user overrides.
@@ -106,4 +111,57 @@ func DefaultUsageModelPrices() map[string]UsageModelPrice {
 		"glm-4.7":        price(0.6, 2.2, 0.11),
 		"glm-4.6":        price(0.6, 2.2, 0.11),
 	}
+}
+
+// UsageLongContextPrice is the full-request Standard rate starting at
+// MinInputTokens, inclusive. A read-only catalog keeps existing flat overrides
+// (including a free price) and older management clients unambiguous.
+type UsageLongContextPrice struct {
+	MinInputTokens int64 `json:"min-input-tokens"`
+	UsageModelPrice
+}
+
+var longContextRates = func() map[string]UsageLongContextPrice {
+	rate := func(first int64, input, output, cached float64) UsageLongContextPrice {
+		return UsageLongContextPrice{MinInputTokens: first, UsageModelPrice: UsageModelPrice{
+			InputPerMillion: input, OutputPerMillion: output, CachedInputPerMillion: cached,
+		}}
+	}
+	return map[string]UsageLongContextPrice{
+		"gpt-6.3-astra":          rate(272001, 16, 60, 0.8),
+		"gpt-6.2-astra":          rate(272001, 16, 60, 0.8),
+		"gpt-6.2-sol":            rate(272001, 4, 15, 0.2),
+		"gpt-6.1-sol":            rate(272001, 4, 15, 0.2),
+		"gpt-6.1-terra":          rate(272001, 2, 7.5, 0.1),
+		"gpt-6-astra":            rate(272001, 20, 75, 2),
+		"gpt-6-sol":              rate(272001, 4, 15, 0.4),
+		"gpt-6-luna":             rate(272001, 0.2, 0.75, 0.02),
+		"gpt-5.6-sol":            rate(272001, 10, 45, 1),
+		"gpt-5.6-terra":          rate(272001, 4, 18, 0.4),
+		"gpt-5.6-luna":           rate(272001, 0.4, 1.8, 0.04),
+		"gpt-5.5":                rate(272001, 10, 45, 1),
+		"gpt-5.4":                rate(272001, 5, 22.5, 0.5),
+		"claude-haiku-5-5":       rate(100001, 0.5, 2.5, 0.05),
+		"gemini-3.1-pro-preview": rate(200001, 4, 18, 0.4),
+		"gemini-2.5-pro":         rate(200001, 2.5, 15, 0.25),
+		// Unlike the other catalogs, xAI starts this tier AT 200k.
+		"grok-4.7":                     rate(200000, 4, 12, 1),
+		"grok-4.6":                     rate(200000, 4, 12, 1),
+		"grok-4.5":                     rate(200000, 4, 12, 0.6),
+		"grok-4.3":                     rate(200000, 2.5, 5, 0.4),
+		"grok-4.20-0309-reasoning":     rate(200000, 2.5, 5, 0.4),
+		"grok-4.20-0309-non-reasoning": rate(200000, 2.5, 5, 0.4),
+		"grok-4.20-multi-agent-0309":   rate(200000, 2.5, 5, 0.4),
+	}
+}()
+
+// DefaultUsageLongContextPrices returns a detached catalog for management APIs.
+func DefaultUsageLongContextPrices() map[string]UsageLongContextPrice {
+	return maps.Clone(longContextRates)
+}
+
+// UsageLongContextMinInput returns the first input size billed at the long
+// rate, or zero for a model without a verified tier.
+func UsageLongContextMinInput(model string) int64 {
+	return longContextRates[strings.ToLower(strings.TrimSpace(model))].MinInputTokens
 }

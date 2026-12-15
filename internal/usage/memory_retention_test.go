@@ -132,7 +132,11 @@ func TestWindowRetainsTotalsAndNewestRows(t *testing.T) {
 			t.Fatalf("model totals %s", key)
 		}
 	}
-	charges := map[string]ModelPrice{"m0": {2, 8, .2}, "m1": {1, 5, .1}, "m2": {.4, 2, .04}}
+	charges := map[string]ModelPrice{
+		"m0": {InputPerMillion: 2, OutputPerMillion: 8, CachedInputPerMillion: .2},
+		"m1": {InputPerMillion: 1, OutputPerMillion: 5, CachedInputPerMillion: .1},
+		"m2": {InputPerMillion: .4, OutputPerMillion: 2, CachedInputPerMillion: .04},
+	}
 	_, actual := live.AuthSummariesWithCosts([]string{"auth-1", "auth-4"}, charges)
 	_, expected := ref.AuthSummariesWithCosts([]string{"auth-1", "auth-4"}, charges)
 	if !reflect.DeepEqual(actual, expected) {
@@ -198,7 +202,11 @@ func TestWindowSnapshotKeepsOnlyAggregateEvidence(t *testing.T) {
 	for i := 0; i < 250; i++ {
 		recordWindow(s, now.Add(time.Duration(i)*time.Second), i)
 	}
-	price := map[string]ModelPrice{"m0": {1, 2, .2}, "m1": {2, 3, .3}, "m2": {3, 4, .4}}
+	price := map[string]ModelPrice{
+		"m0": {InputPerMillion: 1, OutputPerMillion: 2, CachedInputPerMillion: .2},
+		"m1": {InputPerMillion: 2, OutputPerMillion: 3, CachedInputPerMillion: .3},
+		"m2": {InputPerMillion: 3, OutputPerMillion: 4, CachedInputPerMillion: .4},
+	}
 	total := s.Costs(CostQuery{Prices: price}).Total
 	path := filepath.Join(t.TempDir(), "stats")
 	if _, err := PersistRequestStatistics(path, s); err != nil {

@@ -299,12 +299,20 @@ func TestUsagePricesOfficialFallbackAndCustomZero(t *testing.T) {
 		c, r := newUsagePricingRequest("GET", "")
 		h.GetUsagePrices(c)
 		var v struct {
-			Models   map[string]config.UsageModelPrice `json:"models"`
-			Defaults map[string]config.UsageModelPrice `json:"defaults"`
-			AsOf     string                            `json:"defaults_as_of"`
+			Models   map[string]config.UsageModelPrice       `json:"models"`
+			Defaults map[string]config.UsageModelPrice       `json:"defaults"`
+			Long     map[string]config.UsageLongContextPrice `json:"long_context_defaults"`
+			AsOf     string                                  `json:"defaults_as_of"`
 		}
 		if err := json.Unmarshal(r.Body.Bytes(), &v); err != nil || len(v.Models) != custom || v.Defaults[model].InputPerMillion != 8 || v.AsOf != config.UsageModelPricesAsOf {
 			t.Fatalf("custom and standard price tables got mixed: %v", err)
+		}
+		tier := v.Long[model]
+		if tier.MinInputTokens != 272001 || tier.InputPerMillion != 16 || tier.OutputPerMillion != 60 || tier.CachedInputPerMillion != .8 {
+			t.Fatalf("missing official long context price: %#v", tier)
+		}
+		if custom == 0 && (p.LongContext == nil || *p.LongContext != tier) || custom != 0 && p.LongContext != nil {
+			t.Fatalf("long context price should only be active without a custom price: %#v", p)
 		}
 	}
 	check(8, 40, .4, 0)

@@ -19,6 +19,10 @@ func sameArchiveValue(a, b *archiveValue) bool {
 		return false
 	}
 	left, right := *a, *b
+	if left.LongContext.value() != right.LongContext.value() {
+		return false
+	}
+	left.LongContext, right.LongContext = nil, nil
 	left.First = left.First.UTC()
 	left.LastUsedAt = left.LastUsedAt.UTC()
 	right.First = right.First.UTC()
@@ -37,9 +41,10 @@ func (s *RequestStatistics) planArchiveImportLocked(snapshot StatisticsSnapshot,
 		for i := range incoming.Rows {
 			r := &incoming.Rows[i]
 			if cur := s.archive; cur != nil {
+				value := r.currentValue()
 				k := cur.normalizeKey(r.archiveSeries)
 				cell := cur.hours[archiveHour(r.First)][archiveCell(k, r.First)]
-				if sameArchiveValue(cur.all[k], &r.archiveValue) || sameArchiveValue(cur.older[k], &r.archiveValue) || sameArchiveValue(cell, &r.archiveValue) {
+				if sameArchiveValue(cur.all[k], &value) || sameArchiveValue(cur.older[k], &value) || sameArchiveValue(cell, &value) {
 					result.Skipped = saturatingAddInt64(result.Skipped, r.DetailCount)
 					continue
 				}
