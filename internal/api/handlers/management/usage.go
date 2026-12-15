@@ -341,7 +341,7 @@ func (h *Handler) GetUsageAuthSummaries(c *gin.Context) {
 		rows, costs = h.queryUsageAuthRows(h.usageStatisticsSnapshot(), query, pageQuery, includeCost)
 	}
 
-	response := gin.H{}
+	response := gin.H{"tps_supported": true}
 	if pageQuery.Enabled {
 		response["total"] = len(rows)
 		pageRows, page, totalPages := paginateUsageAuthRows(rows, pageQuery.Page, pageQuery.PageSize)
@@ -444,7 +444,7 @@ func (h *Handler) GetUsageHealth(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
-// GetUsageRates returns trailing RPM/TPM values and a minute sparkline.
+// GetUsageRates returns trailing RPM/TPM and output speed, plus a minute sparkline.
 func (h *Handler) GetUsageRates(c *gin.Context) {
 	query, ok := parseUsageRatesQuery(c)
 	if !ok {
@@ -535,26 +535,30 @@ func (h *Handler) GetUsageAuthModelSummaries(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "auth_index is required"})
 		return
 	}
+	timeRange, ok := parseUsageTimeRange(c)
+	if !ok {
+		return
+	}
 	info, current := h.usageAuthInfoByAuthIndex(authIndex)
+	summary := usage.AuthUsageSnapshot{AuthIndex: authIndex}
 	models := []usage.AuthModelUsageSnapshot{}
 	hasUsage := false
 	stats := h.usageStatisticsSnapshot()
 	if stats != nil {
-		models, hasUsage = stats.AuthModelSummaries(authIndex)
+		summary, models, hasUsage = stats.AuthModelSummariesForRange(authIndex, timeRange)
+		if models == nil {
+			models = []usage.AuthModelUsageSnapshot{}
+		}
 	}
 	if !current && !hasUsage {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth usage not found"})
 		return
 	}
-	summary := usage.AuthUsageSnapshot{AuthIndex: authIndex}
-	if stats != nil {
-		if got, ok := stats.AuthSummary(authIndex); ok {
-			summary = got
-		}
-	}
 	c.JSON(http.StatusOK, gin.H{
-		"auth":   buildUsageAuthResponse(summary, info, !current),
-		"models": models,
+		"range_supported": true,
+		"truncated":       summary.Truncated,
+		"auth":            buildUsageAuthResponse(summary, info, !current),
+		"models":          models,
 	})
 }
 
@@ -1109,6 +1113,12 @@ func buildUsageAuthResponse(summary usage.AuthUsageSnapshot, info usageAuthInfo,
 		"tokens":         summary.Tokens,
 		"last_used_at":   summary.LastUsedAt,
 		"model_count":    summary.ModelCount,
+	}
+	if summary.Truncated {
+		item["truncated"] = true
+	}
+	if summary.Performance.LatencySamples > 0 {
+		item["performance"] = summary.Performance
 	}
 	if stale {
 		item["stale"] = true

@@ -202,11 +202,19 @@ func (a *usageArchive) expireHours(now time.Time) {
 // A range can include complete aggregates only. Partial hours with no detail
 // evidence are not prorated. Return a flag if the requested edge was partial.
 func (a *usageArchive) visit(r TimeRange, visit func(archiveSeries, *archiveValue)) bool {
+	return a.visitAuth(r, "", nil, visit)
+}
+
+func (a *usageArchive) visitAuth(r TimeRange, selected string, onPartial func(archiveSeries), visit func(archiveSeries, *archiveValue)) bool {
 	if a == nil || a.total.empty() {
 		return false
 	}
 	if r.contains(a.total.First) && r.contains(a.total.LastUsedAt) {
-		for k, v := range a.all {
+		all := a.all
+		if selected != "" {
+			all = a.byAuth[selected]
+		}
+		for k, v := range all {
 			if v.First.IsZero() && !r.From.IsZero() {
 				continue
 			}
@@ -217,7 +225,7 @@ func (a *usageArchive) visit(r TimeRange, visit func(archiveSeries, *archiveValu
 	if (!r.From.IsZero() && r.From.After(a.total.LastUsedAt)) || (!r.To.IsZero() && !r.To.After(a.total.First)) {
 		return false
 	}
-	return a.visitCells(r, true, visit)
+	return a.visitAuthCells(r, true, selected, onPartial, visit)
 }
 
 func (a *usageArchive) visitHours(r TimeRange, visit func(archiveSeries, *archiveValue)) {
@@ -225,12 +233,22 @@ func (a *usageArchive) visitHours(r TimeRange, visit func(archiveSeries, *archiv
 }
 
 func (a *usageArchive) visitCells(r TimeRange, older bool, visit func(archiveSeries, *archiveValue)) bool {
+	return a.visitAuthCells(r, older, "", nil, visit)
+}
+
+func (a *usageArchive) visitAuthCells(r TimeRange, older bool, selected string, onPartial func(archiveSeries), visit func(archiveSeries, *archiveValue)) bool {
 	partial := false
 	add := func(k archiveSeries, v *archiveValue) {
+		if selected != "" && selected != k.Auth {
+			return
+		}
 		if r.contains(v.First) && r.contains(v.LastUsedAt) {
 			visit(k, v)
 		} else if (r.To.IsZero() || r.To.After(v.First)) && (r.From.IsZero() || !r.From.After(v.LastUsedAt)) {
 			partial = true
+			if onPartial != nil {
+				onPartial(k)
+			}
 		}
 	}
 	if older && len(a.older) > 0 && (r.From.IsZero() || !r.From.After(a.olderLast)) {

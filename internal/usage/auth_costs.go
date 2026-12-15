@@ -71,8 +71,8 @@ func (s *RequestStatistics) AuthSummariesWithBilling(indexes []string, prices ma
 }
 
 func (a *authModelStats) removeDetail(model string, d RequestDetail) {
-	subtractUsageAggregate(&a.TotalRequests, &a.SuccessCount, &a.FailureCount, &a.TotalTokens, &a.Tokens, d)
-	t := normaliseTokenStats(d.Tokens)
+	a.Timing.remove(d.performance())
+	t := subtractUsageAggregate(&a.TotalRequests, &a.SuccessCount, &a.FailureCount, &a.TotalTokens, &a.Tokens, &d)
 	if len(a.billing) > 0 || a.missingTier > 0 {
 		part := requestBilling(model, &d)
 		if part.Tier == unknownTier {

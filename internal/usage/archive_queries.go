@@ -30,6 +30,7 @@ func (s *RequestStatistics) combineAuthLocked(index string) *authStats {
 		out.SuccessCount = saturatingAddInt64(out.SuccessCount, v.SuccessCount)
 		out.FailureCount = saturatingAddInt64(out.FailureCount, v.FailureCount)
 		out.TotalTokens = saturatingAddInt64(out.TotalTokens, v.TotalTokens)
+		out.Timing.merge(v.Timing)
 		addTokenStats(&out.Tokens, v.Tokens)
 		touchTime(&out.LastUsedAt, v.LastUsedAt)
 		m := out.Models[k.Model]
@@ -37,6 +38,7 @@ func (s *RequestStatistics) combineAuthLocked(index string) *authStats {
 			m = &authModelStats{}
 			out.Models[k.Model] = m
 		}
+		m.Timing.merge(v.Timing)
 		m.mergeAggregate(v.aggregateStats)
 		m.billing.merge(v.Billing)
 		touchTime(&m.LastUsedAt, v.LastUsedAt)

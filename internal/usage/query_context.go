@@ -432,10 +432,20 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 		return empty, err
 	}
 	rows := make([]DetailEntry, 0, min(query.Limit, len(selected)))
+	// One backing array per page, no per-row allocation or retained rate.
+	var rates []float64
 	for i := min(offset, len(selected)); i < len(selected); i++ {
 		detail, location, ok := s.detailForIDLocked(selected[i].id)
 		if ok {
-			rows = append(rows, DetailEntry{API: location.API, Model: location.Model, RequestDetail: publicRequestDetail(detail)})
+			row := DetailEntry{API: location.API, Model: location.Model, RequestDetail: publicRequestDetail(detail)}
+			if tps := detail.performance().summary().TPS; tps > 0 {
+				if rates == nil {
+					rates = make([]float64, cap(rows))
+				}
+				rates[len(rows)] = tps
+				row.TPS = &rates[len(rows)]
+			}
+			rows = append(rows, row)
 		}
 	}
 	page := newDetailPage(rows, total, query.Offset, query.Limit)

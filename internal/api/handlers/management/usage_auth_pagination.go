@@ -1,6 +1,7 @@
 package management
 
 import (
+	"cmp"
 	"container/list"
 	"net/http"
 	"sort"
@@ -246,7 +247,7 @@ func parseUsageAuthPageQuery(c *gin.Context) (usageAuthPageQuery, bool) {
 		query.SortBy = raw
 	}
 	switch query.SortBy {
-	case "auth_index", "name", "provider", "status", "total_requests", "total_tokens", "last_used_at":
+	case "auth_index", "name", "provider", "status", "total_requests", "total_tokens", "tps", "last_used_at":
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid sort_by"})
 		return usageAuthPageQuery{}, false
@@ -372,6 +373,12 @@ func usageAuthSearchMatches(row usageAuthRow, search string) bool {
 
 func sortUsageAuthRows(rows []usageAuthRow, query usageAuthPageQuery) {
 	sort.Slice(rows, func(i, j int) bool {
+		if query.SortBy == "tps" {
+			left, right := rows[i].Summary.Performance.TPSSamples, rows[j].Summary.Performance.TPSSamples
+			if (left == 0) != (right == 0) {
+				return left > 0
+			}
+		}
 		comparison := compareUsageAuthRows(rows[i], rows[j], query.SortBy)
 		if comparison == 0 {
 			return rows[i].Summary.AuthIndex < rows[j].Summary.AuthIndex
@@ -393,6 +400,8 @@ func compareUsageAuthRows(left, right usageAuthRow, sortBy string) int {
 		return strings.Compare(usageAuthStatusValue(left), usageAuthStatusValue(right))
 	case "total_requests":
 		return compareInt64(left.Summary.TotalRequests, right.Summary.TotalRequests)
+	case "tps":
+		return cmp.Compare(left.Summary.Performance.TPS, right.Summary.Performance.TPS)
 	case "total_tokens":
 		return compareInt64(left.Summary.TotalTokens, right.Summary.TotalTokens)
 	case "last_used_at":

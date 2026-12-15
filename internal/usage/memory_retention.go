@@ -71,7 +71,13 @@ func (s *RequestStatistics) sweepMemory(now time.Time) {
 	s.pruneTimeBucketsLocked(now)
 	s.retainDetailsLocked(now)
 	if s.archive != nil {
+		cells := s.archive.cells
 		s.archive.expireHours(now)
+		// Coalescing old hours can change a ranged query even when no new
+		// request was recorded. Invalidate versioned credential pages.
+		if s.archive.cells != cells {
+			s.markChangedLocked()
+		}
 	}
 }
 
@@ -235,7 +241,8 @@ func (s *RequestStatistics) retireRowLocked(loc usageDetailLocation, d RequestDe
 			s.authDetailIDs[key] = ids
 			a := s.auths[key]
 			a.Rows--
-			subtractUsageAggregate(&a.TotalRequests, &a.SuccessCount, &a.FailureCount, &a.TotalTokens, &a.Tokens, d)
+			a.Timing.remove(d.performance())
+			subtractUsageAggregate(&a.TotalRequests, &a.SuccessCount, &a.FailureCount, &a.TotalTokens, &a.Tokens, &d)
 			model := a.Models[loc.Model]
 			model.Rows--
 			if model.Rows == 0 {
