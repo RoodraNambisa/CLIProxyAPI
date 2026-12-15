@@ -44,7 +44,7 @@ func (r *ModelRegistry) GetModelCatalogForClients(handlerType string, clientIDs,
 			if registration == nil {
 				continue
 			}
-			if reason, suspended := registration.SuspendedClients[client]; suspended && !modelSuspensionIsQuotaOnly(reason) && !modelSuspensionIsNotFound(reason) {
+			if registration.catalogSuspended(client) {
 				continue
 			}
 			s := selections[id]
@@ -73,7 +73,9 @@ func (r *ModelRegistry) GetModelCatalogForClients(handlerType string, clientIDs,
 	sort.Strings(modelIDs)
 	for _, id := range modelIDs {
 		s := selections[id]
-		if count := s.counts["codex"]; count > 0 && len(s.counts) == 1 {
+		if len(s.counts) > 1 {
+			codexCatalogCapabilities{}.apply(catalog.Metadata[id], 0)
+		} else if count := s.counts["codex"]; count > 0 {
 			s.codex.apply(catalog.Metadata[id], count)
 		}
 		if model := r.convertModelToMap(catalog.Metadata[id], handlerType); model != nil {

@@ -64,6 +64,19 @@ func (s *CodexAttemptCatalog) Model(routeID, modelID string) *ModelInfo {
 // Registration maintains these totals so a catalog lookup needs no client scan.
 type codexCatalogCapabilities struct {
 	updates, persistent, ultra int
+	discrete                   int
+	efforts                    [len(codexUltraEfforts)]int
+}
+
+// The client resolves Ultra to an ordinary preset. Never count picker modes,
+// dynamic budgets or unknown levels as wire efforts.
+var codexUltraEfforts = [...]string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// AllowsCodexUltraEffort checks one ordinary preset from the rendered catalog.
+// Routes without discrete declarations retain their template's choices.
+func (m *ModelInfo) AllowsCodexUltraEffort(effort string) bool {
+	i := slices.Index(codexUltraEfforts[:], effort)
+	return m != nil && i >= 0 && m.codexUltraExcluded&(1<<i) == 0
 }
 
 // SupportsCodexPersistent is independent of numeric budgets and dynamic effort.
@@ -75,50 +88,93 @@ func (c *codexCatalogCapabilities) add(model *ModelInfo, delta int) {
 	if model.SupportConfigurationUpdate {
 		c.updates += delta
 	}
-	if thinking := model.Thinking; thinking != nil {
-		if model.SupportsCodexPersistent() {
-			c.persistent += delta
-		}
-		if slices.Contains(thinking.Modes, "ultra") || slices.Contains(thinking.Levels, "ultra") {
-			c.ultra += delta
+	if model.SupportsCodexPersistent() {
+		c.persistent += delta
+	}
+	thinking := model.Thinking
+	if thinking == nil || !(slices.Contains(thinking.Modes, "ultra") || slices.Contains(thinking.Levels, "ultra")) {
+		return
+	}
+	c.ultra += delta
+	if len(thinking.Levels) == 0 {
+		return
+	}
+	c.discrete += delta
+	var seen uint8
+	for _, level := range thinking.Levels {
+		i := slices.Index(codexUltraEfforts[:], strings.ToLower(strings.TrimSpace(level)))
+		if i >= 0 && seen&(1<<i) == 0 {
+			c.efforts[i] += delta
+			seen |= 1 << i
 		}
 	}
 }
 
-// Only modify a catalog copy. Its metadata owner may itself be unavailable.
+// Only modify a catalog copy. A shared fallback must satisfy every discrete
+// declaration, independently of the selected template and persistent mode.
 func (c codexCatalogCapabilities) apply(out *ModelInfo, count int) {
 	out.SupportConfigurationUpdate = count > 0 && c.updates == count
+	thinking := out.Thinking
+	if thinking == nil {
+		return
+	}
 	persistent := count > 0 && c.persistent == count
 	ultra := count > 0 && c.ultra == count
-	if out.Thinking == nil {
-		if !persistent && !ultra {
-			return
+	if ultra && count > 1 && c.discrete > 0 {
+		for i, support := range c.efforts {
+			if support != c.discrete {
+				out.codexUltraExcluded |= 1 << i
+			}
 		}
-		out.Thinking = &ThinkingSupport{}
+		ultra = out.codexUltraExcluded != (1<<len(codexUltraEfforts))-1
 	}
-	thinking := out.Thinking
 	thinking.Modes = slices.DeleteFunc(thinking.Modes, func(mode string) bool {
 		return mode == "persistent" && !persistent || mode == "ultra" && !ultra
 	})
 	if !ultra {
 		thinking.Levels = slices.DeleteFunc(thinking.Levels, func(level string) bool { return level == "ultra" })
-	} else if !slices.Contains(thinking.Modes, "ultra") && !slices.Contains(thinking.Levels, "ultra") {
-		thinking.Modes = append(thinking.Modes, "ultra")
-	}
-	if persistent && !slices.Contains(thinking.Modes, "persistent") {
-		thinking.Modes = append(thinking.Modes, "persistent")
 	}
 }
 
+func (reg *ModelRegistration) catalogSuspended(client string) bool {
+	reason, ok := reg.SuspendedClients[client]
+	return ok && !modelSuspensionIsQuotaOnly(reason) && !modelSuspensionIsNotFound(reason)
+}
+
 // A shared Codex slug can only advertise capabilities common to eligible routes.
-func (r *ModelRegistry) catalogModelLocked(reg *ModelRegistration, info *ModelInfo, providers []string) *ModelInfo {
-	out := cloneModelInfo(info)
-	if out == nil || len(providers) != 1 || providers[0] != "codex" {
+func (r *ModelRegistry) catalogModelLocked(reg *ModelRegistration, info *ModelInfo, providers []string, availability ClientModelAvailability, now time.Time) *ModelInfo {
+	if info == nil {
+		return nil
+	}
+	if len(providers) != 1 {
+		// A legacy Ultra in Levels must not bypass the native provider check.
+		out := cloneModelInfo(info)
+		codexCatalogCapabilities{}.apply(out, 0)
 		return out
 	}
+	if providers[0] != "codex" {
+		if info == reg.Info && r.clientProviders[reg.infoClientID] == "codex" {
+			info = reg.InfoByProvider[providers[0]]
+		}
+		return cloneModelInfo(info)
+	}
+	info = reg.InfoByProvider["codex"]
+	owner := reg.infoClientByProvider["codex"]
+	if reg.catalogSuspended(owner) || !availability.Available(owner, info.ID, now) {
+		// Only skip excluded routes for this slug. The surviving declaration
+		// supplies its own upstream template, effort order and defaults.
+		for i := len(reg.codexClients) - 1; i >= 0; i-- {
+			client := reg.codexClients[i]
+			if !reg.catalogSuspended(client) && availability.Available(client, info.ID, now) {
+				info = r.clientModelInfos[client][info.ID]
+				break
+			}
+		}
+	}
+	out := cloneModelInfo(info)
 	count, capabilities := reg.Providers["codex"], reg.codexCapabilities
-	for client, reason := range reg.SuspendedClients {
-		if r.clientProviders[client] != "codex" || modelSuspensionIsQuotaOnly(reason) || modelSuspensionIsNotFound(reason) {
+	for client := range reg.SuspendedClients {
+		if r.clientProviders[client] != "codex" || !reg.catalogSuspended(client) {
 			continue
 		}
 		if model := r.clientModelInfos[client][info.ID]; model != nil {
@@ -135,27 +191,11 @@ func (r *ModelRegistry) catalogModelLocked(reg *ModelRegistration, info *ModelIn
 func (r *ModelRegistry) GetOpenAIModelCatalog() ModelCatalogSnapshot {
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
-	now := time.Now()
-	models, _ := r.buildAvailableModelsLocked("openai", now)
 	catalog := ModelCatalogSnapshot{
-		Models:    models,
-		Metadata:  make(map[string]*ModelInfo, len(models)),
-		Providers: make(map[string][]string, len(models)),
+		Metadata:  make(map[string]*ModelInfo, len(r.models)),
+		Providers: make(map[string][]string, len(r.models)),
 	}
-	availability := r.availabilityLocked()
-	for i, model := range models {
-		id, _ := model["id"].(string)
-		if registration := r.models[id]; registration != nil {
-			reg := r.availableRegistrationLocked(id, registration, availability, now)
-			catalog.Providers[id] = r.providersForRegistrationLocked(reg, now)
-			info := reg.Info
-			if ps := catalog.Providers[id]; len(ps) == 1 && ps[0] == "codex" && r.clientProviders[reg.infoClientID] != "codex" && reg.InfoByProvider["codex"] != nil {
-				info = reg.InfoByProvider["codex"]
-				catalog.Models[i] = r.convertModelToMap(info, "openai")
-			}
-			catalog.Metadata[id] = r.catalogModelLocked(reg, info, catalog.Providers[id])
-		}
-	}
+	catalog.Models, _ = r.buildAvailableModelsLocked("openai", time.Now(), &catalog)
 	return catalog
 }
 
@@ -175,17 +215,15 @@ func (r *ModelRegistry) CodexClientModelRoute(id string) (*ModelInfo, bool) {
 		return LookupStaticModelInfo(id), true
 	}
 	defer r.mutex.RUnlock()
-	now := time.Now()
-	reg = r.availableRegistrationLocked(id, reg, r.availabilityLocked(), now)
+	availability, now := r.availabilityLocked(), time.Now()
+	reg = r.availableRegistrationLocked(id, reg, availability, now)
 	ps := r.providersForRegistrationLocked(reg, now)
-	if len(ps) == 1 && ps[0] == "codex" {
-		return r.catalogModelLocked(reg, reg.InfoByProvider["codex"], ps), true
-	}
-	info := cloneModelInfo(reg.Info)
-	if info != nil {
+	native := len(ps) == 1 && ps[0] == "codex"
+	info := r.catalogModelLocked(reg, reg.Info, ps, availability, now)
+	if !native && info != nil {
 		info.SupportConfigurationUpdate = false
 	}
-	return info, false
+	return info, native
 }
 
 // GetAvailableModelsForProviders returns one catalog snapshot using only the
@@ -214,12 +252,12 @@ func (r *ModelRegistry) GetModelCatalogForProviders(handlerType string, allowedP
 
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
-	now := time.Now()
+	availability, now := r.availabilityLocked(), time.Now()
 	for id, registration := range r.models {
 		if registration == nil {
 			continue
 		}
-		registration = r.availableRegistrationLocked(id, registration, r.availabilityLocked(), now)
+		registration = r.availableRegistrationLocked(id, registration, availability, now)
 		var selected string
 		var selectedCount int
 		var providers []string
@@ -248,9 +286,10 @@ func (r *ModelRegistry) GetModelCatalogForProviders(handlerType string, allowedP
 					}
 				}
 			}
+			info = r.catalogModelLocked(registration, info, providers, availability, now)
 			if model := r.convertModelToMap(info, handlerType); model != nil {
 				catalog.Models = append(catalog.Models, model)
-				catalog.Metadata[id] = r.catalogModelLocked(registration, info, providers)
+				catalog.Metadata[id] = info
 				catalog.Providers[id] = providers
 			}
 		}

@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
+	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/tidwall/gjson"
@@ -99,4 +102,80 @@ func TestCodexClientCatalogWireEfforts(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCodexClientSharedUltraRoutes(t *testing.T) {
+	const slug = "shared-effort-alias"
+	const upstream = "gpt-6.3-astra"
+	r := registry.GetGlobalRegistry()
+	a, b := t.Name()+"/first", t.Name()+"/second"
+	t.Cleanup(func() { r.UnregisterClient(a); r.UnregisterClient(b) })
+	register := func(client string, levels ...string) {
+		info := &registry.ModelInfo{ID: slug, UpstreamID: upstream, Thinking: &registry.ThinkingSupport{
+			Levels: levels, Modes: []string{"ultra", "persistent"},
+		}}
+		r.RegisterClient(client, "codex", []*registry.ModelInfo{info, info})
+	}
+	check := func(state, target, want string, clients ...string) {
+		t.Helper()
+		assert := func(scope string, entry gjson.Result) {
+			t.Helper()
+			if !entry.Get(`supported_reasoning_levels.#(effort=="persistent")`).Exists() ||
+				!entry.Get("model_messages.persistent_turn_budget").Exists() {
+				t.Errorf("%s/%s: lost persistent mode", state, scope)
+			}
+			if strings.Contains(entry.Raw, t.Name()) {
+				t.Fatal("catalog exposed a route identifier")
+			}
+			got := resolvedCatalogUltra(entry)
+			if got != want {
+				t.Errorf("%s/%s: Ultra resolves to %q, want %q", state, scope, got, want)
+			}
+			for _, client := range clients {
+				info := r.CodexCatalogForAttempt(client).Model(slug, upstream)
+				for _, effort := range []string{"disabled", got} {
+					if effort == "" {
+						continue
+					}
+					cfg := thinking.ThinkingConfig{Mode: thinking.ModeLevel, Level: thinking.ThinkingLevel(effort)}
+					if _, err := thinking.ValidateConfig(cfg, info, "openai-response", "codex", false); err != nil {
+						t.Errorf("%s/%s: advertised effort %q rejected by an eligible route", state, scope, effort)
+					}
+				}
+			}
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/models?client_version=0.177.1", nil)
+		if target != "" {
+			c.Set(sdkaccess.CredentialTargetAuthIDContextKey, target)
+		}
+		(&OpenAIAPIHandler{}).OpenAIModels(c)
+		assert("HTTP", gjson.GetBytes(w.Body.Bytes(), `models.#(slug=="`+slug+`")`))
+		if target == "" {
+			raw, err := json.Marshal(CodexClientModelsResponseForClient([]map[string]any{{"id": slug}}, "0.177.1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			assert("SDK", gjson.GetBytes(raw, "models.0"))
+		}
+	}
+	register(a, "low")
+	register(b, "high")
+	check("disjoint", "", "", a, b)
+	check("target A", a, "low", a)
+	check("target B", b, "high", b)
+	r.SuspendClientModel(b, slug, "manual")
+	check("suspended owner", "", "low", a)
+	r.ResumeClientModel(b, slug)
+	check("resumed", "", "", a, b)
+	register(a, "low", "medium")
+	register(b, "medium", "xhigh", "max")
+	check("overlap", "", "medium", a, b)
+	register(a, "medium", "low")
+	check("reverse owner", "", "medium", a, b)
+	register(a, "medium", "max")
+	check("prefer common max", "", "max", a, b)
+	register(a, "xhigh", "max")
+	check("prefer common template override", "", "xhigh", a, b)
 }

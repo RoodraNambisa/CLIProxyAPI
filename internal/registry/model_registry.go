@@ -29,6 +29,9 @@ type ModelInfo struct {
 	IsCompat bool `json:"-"`
 	// SupportConfigurationUpdate preserves ordered reasoning changes on capable routes.
 	SupportConfigurationUpdate bool `json:"support_configuration_update,omitempty"`
+	// Only catalog copies restrict Ultra fallbacks. Ordinary levels and per-route
+	// declarations remain independent of other clients sharing the public ID.
+	codexUltraExcluded uint8
 	// Object type for the model (typically "model")
 	Object string `json:"object"`
 	// Created timestamp when the model was created
@@ -173,6 +176,8 @@ type ModelRegistration struct {
 	infoClientByProvider map[string]string
 	// Maintained on registration changes so public catalogs need no client scan.
 	codexCapabilities codexCatalogCapabilities
+	// Model-local fallback order when the metadata owner is gated or suspended.
+	codexClients []string
 	// Count is the number of active clients that can provide this model
 	Count int
 	// LastUpdated tracks when this registration was last modified
@@ -351,6 +356,12 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 		}
 		if _, exists := newModels[model.ID]; exists {
 			continue
+		}
+		if model.codexUltraExcluded != 0 {
+			// A republished catalog record starts a new route declaration.
+			declaration := *model
+			declaration.codexUltraExcluded = 0
+			model = &declaration
 		}
 		newModels[model.ID] = model
 		newCounts[model.ID] = 1
@@ -567,10 +578,16 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 // replaceClientModelInfosLocked updates ownership before clientProviders changes.
 // The old and new sets are both deduplicated by public model ID.
 func (r *ModelRegistry) replaceClientModelInfosLocked(clientID, provider string, models map[string]*ModelInfo) {
-	if r.clientProviders[clientID] == "codex" {
+	wasCodex := r.clientProviders[clientID] == "codex"
+	if wasCodex {
 		for id, old := range r.clientModelInfos[clientID] {
 			if reg := r.models[id]; reg != nil {
 				reg.codexCapabilities.add(old, -1)
+				if provider != "codex" || models[id] == nil {
+					if i := slices.Index(reg.codexClients, clientID); i >= 0 {
+						reg.codexClients = slices.Delete(reg.codexClients, i, i+1)
+					}
+				}
 			}
 		}
 	}
@@ -582,7 +599,11 @@ func (r *ModelRegistry) replaceClientModelInfosLocked(clientID, provider string,
 	for id, model := range models {
 		infos[id] = cloneModelInfo(model)
 		if provider == "codex" {
-			r.models[id].codexCapabilities.add(model, 1)
+			reg := r.models[id]
+			reg.codexCapabilities.add(model, 1)
+			if !wasCodex || r.clientModelInfos[clientID][id] == nil {
+				reg.codexClients = append(reg.codexClients, clientID)
+			}
 		}
 	}
 	r.clientModelInfos[clientID] = infos
@@ -998,7 +1019,7 @@ func (r *ModelRegistry) GetAvailableModels(handlerType string) []map[string]any 
 
 	r.mutex.RLock()
 	if len(r.availabilityLocked()) > 0 {
-		models, _ := r.buildAvailableModelsLocked(handlerType, now)
+		models, _ := r.buildAvailableModelsLocked(handlerType, now, nil)
 		r.mutex.RUnlock()
 		return cloneModelMaps(models)
 	}
@@ -1014,14 +1035,14 @@ func (r *ModelRegistry) GetAvailableModels(handlerType string) []map[string]any 
 	r.ensureAvailableModelsCacheLocked()
 
 	if len(r.availabilityLocked()) > 0 {
-		models, _ := r.buildAvailableModelsLocked(handlerType, now)
+		models, _ := r.buildAvailableModelsLocked(handlerType, now, nil)
 		return cloneModelMaps(models)
 	}
 	if cache, ok := r.availableModelsCache[handlerType]; ok && (cache.expiresAt.IsZero() || now.Before(cache.expiresAt)) {
 		return cloneModelMaps(cache.models)
 	}
 
-	models, expiresAt := r.buildAvailableModelsLocked(handlerType, now)
+	models, expiresAt := r.buildAvailableModelsLocked(handlerType, now, nil)
 	r.availableModelsCache[handlerType] = availableModelsCacheEntry{
 		models:    cloneModelMaps(models),
 		expiresAt: expiresAt,
@@ -1030,7 +1051,7 @@ func (r *ModelRegistry) GetAvailableModels(handlerType string) []map[string]any 
 	return models
 }
 
-func (r *ModelRegistry) buildAvailableModelsLocked(handlerType string, now time.Time) ([]map[string]any, time.Time) {
+func (r *ModelRegistry) buildAvailableModelsLocked(handlerType string, now time.Time, catalog *ModelCatalogSnapshot) ([]map[string]any, time.Time) {
 	models := make([]map[string]any, 0, len(r.models))
 	var expiresAt time.Time
 
@@ -1073,7 +1094,13 @@ func (r *ModelRegistry) buildAvailableModelsLocked(handlerType string, now time.
 		}
 
 		if effectiveClients > 0 || (availableClients > 0 && hasNotFoundCooldown) || (availableClients > 0 && (expiredClients > 0 || cooldownSuspended > 0) && otherSuspended == 0) {
-			model := r.convertModelToMap(registration.Info, handlerType)
+			info := registration.Info
+			if catalog != nil {
+				providers := r.providersForRegistrationLocked(registration, now)
+				info = r.catalogModelLocked(registration, info, providers, availability, now)
+				catalog.Metadata[id], catalog.Providers[id] = info, providers
+			}
+			model := r.convertModelToMap(info, handlerType)
 			if model != nil {
 				models = append(models, model)
 			}
@@ -1152,7 +1179,7 @@ func (r *ModelRegistry) GetAvailableModelsByProvider(provider string) []*ModelIn
 			continue
 		}
 		if info := reg.InfoByProvider[provider]; info != nil {
-			result = append(result, r.catalogModelLocked(reg, info, []string{provider}))
+			result = append(result, r.catalogModelLocked(reg, info, []string{provider}, availability, now))
 		}
 	}
 	return result
