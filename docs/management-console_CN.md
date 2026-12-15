@@ -17,6 +17,7 @@
 | 实例当前处理多少逻辑请求 | 使用统计 → 实时流量 | `GET /usage/traffic?basis=admitted&mode=rolling&window_minutes=1` |
 | 如何对比请求改写和上游响应 | 日志查看 → 请求抓取 | [临时抓取和查看](log-management_CN.md) |
 | 如何查阅请求文件和释放磁盘空间 | 日志查看 → 请求日志 | [保留与清理](log-management_CN.md#请求文件) |
+| 怎样比较不同模型和凭证的输出速度 | 使用统计 → 历史用量 | [单次与平均 TPS](#输出速度) |
 | 请求明细如何刷新和继续翻页 | 使用统计 → 请求明细 | [GET /usage/details](#请求明细) |
 | 一个维护任务是否真正结束 | 回到发起任务的页面查看状态及失败明细 | [任务查询与取消](management-tasks_CN.md) |
 
@@ -27,6 +28,28 @@
 有下一页时，服务端返回 `next_offset` 和字符串 `snapshot`。继续查询时保持时间范围、排序和筛选条件不变，将这两个值分别原样传入 `offset` 和 `snapshot`。这样，早已发起但在翻页期间才完成的请求会留到下一次刷新展示。服务端只校验统计实例和记录序号，客户端无需解析该字符串。
 
 重启、清空、导入或清理历史后，旧的分页标记可能失效。收到 `409 usage_detail_snapshot_expired` 时，丢弃已加载的页面和标记，从首页重新查询。格式无效时返回 `400`。旧版客户端省略 `snapshot` 仍可按当前位置翻页。
+
+### 输出速度
+
+TPS 表示一条 Usage 记录每秒产生的输出 Token 数。单次取 `output_tokens × 1000 ÷ latency_ms`，包括首字等待。平均值先分别累加有效样本的输出和毫秒数，再做一次除法。并发请求各自计时，不能将这个平均值当作整台服务每秒的吞吐量。
+
+- 输出总数包含已报告的思考 Token，`reasoning_tokens` 只是其中的分项。隐藏思考可能发生在首个可观测事件之前。首字时间也可能对应工具参数或推理摘要，所以不扣除 `ttft_ms`，也不据此推算屏幕上的文字速度。参见 [OpenAI 的输出计数说明](https://developers.openai.com/api/docs/guides/token-counting#understand-output-token-counts)。
+- 以最终 Usage 记录的执行耗时为准。它可能含同一次执行内的重发，不额外累加换凭证前的失败尝试或排队时间。上游只给出估算用量时，速度同样是估算值。
+- 成功生成且输出、耗时都为正才计入。排除辅助记录、非生成请求、可识别的图片和音频输出、未完成或中断的执行，以及思考数量超过输出总数的记录。延迟统计单独计入有正耗时的主请求，包括失败请求。
+
+例如第一条耗时 10 秒，首字等待 8 秒，输出 900 个 Token，其中 800 个用于思考，速度为 90 TPS。第二条耗时 1 秒，输出 200 个 Token。合计 `(900 + 200) ÷ (10 + 1) = 100 TPS`。
+
+| 查询 | 返回字段 |
+| --- | --- |
+| `GET /usage/details` | 当前页各行的 `tps` 为数值或 `null`，缺失时不当作 0 |
+| `GET /usage/summary` | `usage.performance` 以及各模型、各 API 和 API 下各模型的 `performance` |
+| `GET /usage/auths?paged=true&sort_by=tps&sort_order=desc` | `tps_supported` 和各凭证的 `performance`。无样本的凭证排在末尾 |
+| `GET /usage/auths/{auth_index}/models` | `auth.performance` 和 `models[].performance`。与父表传入相同 `from`、`to` 可对齐时段，省略时返回全部历史。`range_supported` 为真表示支持时段筛选 |
+| `GET /usage/rates?window_minutes=30` | `performance` 按独立的最近窗口汇总，与 RPM、TPM 共用时间范围。`sparkline_truncated` 单独表示分钟图有无法拆分的历史 |
+
+`performance.tps_samples`、`tps_output_tokens`、`tps_duration_ms` 对应同一批有效请求，`tps` 保留原始精度。`latency_samples`、`total_latency_ms` 和 `average_latency_ms` 使用延迟样本。没有观测时省略对应字段。时间范围含起点、排除终点。
+
+淘汰明细时累计保留这些整数。旧版明细可据已有字段重建，旧归档缺少耗时的部分无法回算。若范围边界穿过无法拆分的历史分组，汇总通过 `truncated` 提示只包含能确定落在时段内的数据。
 
 ### 查询档位
 
