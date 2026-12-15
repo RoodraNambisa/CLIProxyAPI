@@ -235,16 +235,19 @@ func TestCostsLongContextArchiveValidation(t *testing.T) {
 	row.API, row.Model, row.First = "api", astraModel, base
 	row.addDetail(RequestDetail{Timestamp: base, Tokens: TokenStats{InputTokens: 272001, CachedTokens: 1, OutputTokens: 2}})
 	for _, invalid := range []string{
-		`{"min_input_tokens":0}`,
-		`{"min_input_tokens":272001,"non_cached_input":-1}`,
-		`{"min_input_tokens":272001,"non_cached_input":272001}`,
-		`{"min_input_tokens":272001,"non_cached_input":272000,"cached_input":2}`,
-		`{"min_input_tokens":272001,"non_cached_input":272000,"cached_input":1,"output":3}`,
-		`{"min_input_tokens":272001,"non_cached_input":1}`,
-		`{"min_input_tokens":272001,"output":2}`,
+		`[{"tier":0,"non_cached_input":1}]`,
+		`[{"tier":1,"non_cached_input":-1}]`,
+		`[{"tier":1,"non_cached_input":272001}]`,
+		`[{"tier":1,"non_cached_input":272000,"cached_input":2}]`,
+		`[{"tier":1,"non_cached_input":272000,"cached_input":1,"output":3}]`,
+		`[{"tier":1,"non_cached_input":1}]`,
+		`[{"tier":1,"output":2}]`,
+		`[{"tier":2,"non_cached_input":1},{"tier":2,"non_cached_input":1}]`,
+		`[{"tier":2,"non_cached_input":150000},{"tier":4,"non_cached_input":150000}]`,
+		`[{"tier":9,"non_cached_input":1}]`,
 	} {
 		bad := row
-		if err := json.Unmarshal([]byte(`{"long_context":`+invalid+`}`), &bad); err != nil {
+		if err := json.Unmarshal([]byte(`{"billing":`+invalid+`}`), &bad); err != nil {
 			t.Fatal(err)
 		}
 		dst := NewRequestStatistics()
@@ -429,7 +432,7 @@ func TestCostsLongContextCredentialRemoval(t *testing.T) {
 		{"b", "old", 272001}, {"b", "keep", 272000},
 	} {
 		s.recordPreparedBatch([]preparedUsageRecord{{apiName: item.api, modelName: astraModel, detail: RequestDetail{
-			AuthIndex: item.auth, Timestamp: base.Add(time.Duration(i) * time.Second), Tokens: normaliseTokenStats(TokenStats{InputTokens: item.input}),
+			AuthIndex: item.auth, EffectiveServiceTier: "default", Timestamp: base.Add(time.Duration(i) * time.Second), Tokens: normaliseTokenStats(TokenStats{InputTokens: item.input}),
 		}}})
 	}
 	const long, short = 272001 * 16, 272000 * 8
@@ -446,7 +449,7 @@ func TestCostsLongContextCredentialRemoval(t *testing.T) {
 		t.Fatalf("remaining cost = %d, want %d", got.Total.AmountMicros, long+short)
 	}
 	for _, b := range s.dayBuckets {
-		if b.longContext != nil {
+		if b.billing != nil {
 			t.Fatal("empty live tier retained after deletion")
 		}
 	}

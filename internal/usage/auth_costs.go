@@ -10,6 +10,11 @@ type AuthCost struct {
 // AuthSummariesWithCosts uses one consistent read of the requested page. No
 // details, other credentials or historical time buckets are scanned.
 func (s *RequestStatistics) AuthSummariesWithCosts(indexes []string, prices map[string]ModelPrice) ([]AuthUsageSnapshot, map[string]AuthCost) {
+	return s.AuthSummariesWithBilling(indexes, prices, BillingOptions{})
+}
+
+// AuthSummariesWithBilling applies the current switches to a single credential page.
+func (s *RequestStatistics) AuthSummariesWithBilling(indexes []string, prices map[string]ModelPrice, billing BillingOptions) ([]AuthUsageSnapshot, map[string]AuthCost) {
 	if s == nil || len(indexes) == 0 {
 		return nil, nil
 	}
@@ -17,6 +22,15 @@ func (s *RequestStatistics) AuthSummariesWithCosts(indexes []string, prices map[
 	summaries := make([]AuthUsageSnapshot, 0, len(requested))
 	charges := make(map[string]AuthCost, len(requested))
 	s.flushPending()
+	// Resolve policy outside the statistics lock. The callback may consult
+	// another store, and only the requested credentials need a lookup.
+	var rules map[string]billingFlags
+	if billing.Resolve != nil {
+		rules = make(map[string]billingFlags, len(requested))
+		for id := range requested {
+			rules[id] = billing.flags(id)
+		}
+	}
 	s.mu.RLock()
 	for id := range requested {
 		a := s.combineAuthLocked(id)
@@ -26,8 +40,21 @@ func (s *RequestStatistics) AuthSummariesWithCosts(indexes []string, prices map[
 		summaries = append(summaries, authUsageSnapshot(id, a))
 		var coverage CostCoverage
 		var micros int64
+		flags := rules[id]
 		for name, m := range a.Models {
-			micros = saturatingAddInt64(micros, coverage.addModel(name, &m.costAggregateStats, prices))
+			stats := m.costAggregateStats
+			// A read-only view already has the right tiers when both switches
+			// are enabled. Otherwise merge into a private, sparse slice.
+			if flags.shortOnly || !flags.accelerated || m.missingTier > 0 {
+				stats.billing = nil
+				if m.missingTier > 0 && flags.accelerated {
+					stats.billing.add(billingPart{Tier: unknownTier})
+				}
+				for _, part := range m.billing {
+					stats.billing.add(part.apply(flags))
+				}
+			}
+			micros = saturatingAddInt64(micros, coverage.addModel(name, &stats, prices))
 		}
 		status := "complete"
 		switch {
@@ -43,13 +70,17 @@ func (s *RequestStatistics) AuthSummariesWithCosts(indexes []string, prices map[
 	return summaries, charges
 }
 
-func (a *costAggregateStats) removeDetail(d RequestDetail) {
+func (a *authModelStats) removeDetail(model string, d RequestDetail) {
 	subtractUsageAggregate(&a.TotalRequests, &a.SuccessCount, &a.FailureCount, &a.TotalTokens, &a.Tokens, d)
 	t := normaliseTokenStats(d.Tokens)
-	if a.longContext != nil {
-		a.longContext.remove(t)
-		if !a.longContext.hasLongInput() {
-			a.longContext = nil
+	if len(a.billing) > 0 || a.missingTier > 0 {
+		part := requestBilling(model, &d)
+		if part.Tier == unknownTier {
+			if a.missingTier > 0 {
+				a.missingTier--
+			}
+		} else {
+			a.billing.remove(part)
 		}
 	}
 	if hasCostBreakdown(t) {

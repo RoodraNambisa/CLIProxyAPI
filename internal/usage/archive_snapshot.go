@@ -23,7 +23,7 @@ type archiveRow struct {
 
 // Snapshots are encoded after releasing the statistics lock.
 func (v archiveValue) snapshotValue() archiveValue {
-	v.LongContext = v.LongContext.clone()
+	v.Billing = slices.Clone(v.Billing)
 	return v
 }
 
@@ -69,7 +69,7 @@ func (row *archiveRow) valid() bool {
 			return false
 		}
 	}
-	return row.LongContext.validFor(&row.aggregateStats)
+	return row.validBilling()
 }
 
 // Separate UTC billing hours and local calendar hours. Their boundaries

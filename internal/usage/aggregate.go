@@ -38,7 +38,8 @@ type usageAggregateBucket struct {
 	AuthModels  map[string]map[string]*aggregateStats
 	AuthSources map[string]map[string]*aggregateStats
 	Sources     map[string]*aggregateStats
-	longContext map[usageSeriesKey]longContextUsage
+	billing     billingBuckets
+	missingTier map[archiveSeries]uint32
 	detailIDs   []uint64
 	failures    usageFailureCounts
 }
@@ -260,8 +261,8 @@ func (b *usageAggregateBucket) remove(apiName, modelName string, detail RequestD
 	if modelName == "" {
 		modelName = "unknown"
 	}
-	if b.longContext != nil {
-		b.removeLongContext(usageSeriesKey{API: apiName, Model: modelName}, detail.Tokens)
+	if b.billing != nil || b.missingTier != nil {
+		b.removeBilling(apiName, modelName, &detail)
 	}
 	b.Total.removeDetail(detail)
 	b.failures.add(modelName, detail, -1)
@@ -361,10 +362,15 @@ func (s *RequestStatistics) updateRealtimeAggregatesLocked(apiName, modelName st
 
 	// Classify once for the credential's lifetime aggregate and every time
 	// resolution. updateAuthStats has already installed this model's totals.
-	tier := longContextDetail(modelName, detail.Tokens)
-	if tier.hasLongInput() {
+	tier := requestBilling(modelName, &detail)
+	if tier.Tier != standardTier {
 		if auth := s.auths[strings.TrimSpace(detail.AuthIndex)]; auth != nil {
-			auth.Models[modelName].addLongContext(tier)
+			model := auth.Models[modelName]
+			if tier.Tier == unknownTier {
+				model.missingTier++
+			} else {
+				model.billing.add(tier)
+			}
 		}
 	}
 	s.recordTimeBucketLocked(s.dayBuckets, 24*time.Hour, apiName, modelName, detail, tier)
@@ -387,7 +393,7 @@ func (s *RequestStatistics) updateRealtimeAggregatesLocked(apiName, modelName st
 	}
 }
 
-func (s *RequestStatistics) recordTimeBucketLocked(values map[int64]*usageAggregateBucket, step time.Duration, apiName, modelName string, detail RequestDetail, tier longContextUsage) {
+func (s *RequestStatistics) recordTimeBucketLocked(values map[int64]*usageAggregateBucket, step time.Duration, apiName, modelName string, detail RequestDetail, tier billingPart) {
 	key := truncateAggregateTime(detail.Timestamp, step).Unix()
 	bucket := values[key]
 	if bucket == nil {
@@ -395,8 +401,16 @@ func (s *RequestStatistics) recordTimeBucketLocked(values map[int64]*usageAggreg
 		values[key] = bucket
 	}
 	bucket.add(apiName, modelName, detail)
-	if tier.hasLongInput() {
-		bucket.addLongContext(usageSeriesKey{API: apiName, Model: modelName}, tier)
+	if tier.Tier != standardTier {
+		key := archiveSeries{apiName, modelName, strings.TrimSpace(detail.AuthIndex)}
+		if tier.Tier == unknownTier {
+			if bucket.missingTier == nil {
+				bucket.missingTier = make(map[archiveSeries]uint32)
+			}
+			bucket.missingTier[key]++
+		} else {
+			bucket.billing.add(billingKey{key, tier.Tier}, tier.billingBases)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package usage
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -19,15 +20,14 @@ func sameArchiveValue(a, b *archiveValue) bool {
 		return false
 	}
 	left, right := *a, *b
-	if left.LongContext.value() != right.LongContext.value() {
+	if !slices.Equal(left.Billing, right.Billing) {
 		return false
 	}
-	left.LongContext, right.LongContext = nil, nil
 	left.First = left.First.UTC()
 	left.LastUsedAt = left.LastUsedAt.UTC()
 	right.First = right.First.UTC()
 	right.LastUsedAt = right.LastUsedAt.UTC()
-	return left == right
+	return left.First == right.First && left.aggregateStats == right.aggregateStats
 }
 
 // Reject ambiguous combinations before changing the store. This check is
@@ -70,18 +70,30 @@ func (s *RequestStatistics) planArchiveImportLocked(snapshot StatisticsSnapshot,
 			}
 		}
 	}
-	if s.archive != nil {
-		for api, a := range snapshot.APIs {
-			for model, m := range a.Models {
-				for i := range m.Details {
-					if s.archive.contains(strings.TrimSpace(api), normalizeUsageDimension(model), &m.Details[i]) {
-						return nil, MergeResult{}, ErrUsageArchiveOverlap
+	return retained, result, nil
+}
+
+// A timestamp tie can put one outbound tier in the archive and another in
+// the live window. Exact live repeats will be skipped by the detail import.
+func (a *usageArchive) overlapsNewDetails(snapshot StatisticsSnapshot, seen map[[32]byte]struct{}) bool {
+	if a == nil {
+		return false
+	}
+	for api, stats := range snapshot.APIs {
+		api = strings.TrimSpace(api)
+		for model, m := range stats.Models {
+			model = normalizeUsageDimension(model)
+			for i := range m.Details {
+				d := &m.Details[i]
+				if a.contains(api, model, d) {
+					if _, duplicate := seen[dedupKey(api, model, *d)]; !duplicate {
+						return true
 					}
 				}
 			}
 		}
 	}
-	return retained, result, nil
+	return false
 }
 
 func (a *usageArchive) contains(api, model string, d *RequestDetail) bool {

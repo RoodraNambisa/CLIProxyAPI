@@ -23,18 +23,18 @@ type archiveSeries struct {
 }
 
 type archiveValue struct {
-	First       time.Time         `json:"first"`
-	LongContext *longContextUsage `json:"long_context,omitempty"`
+	First   time.Time    `json:"first"`
+	Billing billingParts `json:"billing"`
 	aggregateStats
 }
 
-func (v *archiveValue) merge(other *archiveValue, tier longContextUsage) {
-	if tier.MinInputTokens != 0 {
-		if v.LongContext == nil {
-			v.LongContext = &longContextUsage{}
-		}
-		v.LongContext.add(tier)
+func (v *archiveValue) merge(other *archiveValue, parts billingParts) {
+	// A present empty array proves a new row was entirely short Standard.
+	// An absent array in a legacy row carries no service-tier evidence.
+	if v.Billing == nil {
+		v.Billing = billingParts{}
 	}
+	v.Billing.merge(parts)
 	if v.First.IsZero() || !other.First.IsZero() && other.First.Before(v.First) {
 		v.First = other.First
 	}
@@ -44,7 +44,7 @@ func (v *archiveValue) merge(other *archiveValue, tier longContextUsage) {
 type archiveMap map[archiveSeries]*archiveValue
 type archiveCells map[archiveCellID]*archiveValue
 
-func (m archiveMap) add(key archiveSeries, v *archiveValue, tier longContextUsage) *archiveValue {
+func (m archiveMap) add(key archiveSeries, v *archiveValue, tier billingParts) *archiveValue {
 	row := m[key]
 	if row == nil {
 		row = &archiveValue{}
@@ -86,10 +86,9 @@ func archiveHour(at time.Time) int64 { return at.UTC().Truncate(time.Hour).Unix(
 func (a *usageArchive) add(api, model string, d RequestDetail, now time.Time) {
 	v := archiveValue{First: d.Timestamp}
 	v.addDetail(d)
-	// A zero long share is evidence that even a large sum came entirely
-	// from short requests. Keep that marker only for tiered models.
 	key := archiveSeries{api, model, strings.TrimSpace(d.AuthIndex)}
-	a.addRollup(key, &v, longContextDetail(model, d.Tokens), archiveHour(d.Timestamp), true, now)
+	part := requestBilling(model, &d)
+	a.addRollup(key, &v, []billingPart{part}, archiveHour(d.Timestamp), true, now)
 }
 
 func (k archiveSeries) overflowSeries() bool {
@@ -127,17 +126,17 @@ func (a *usageArchive) normalizeKey(k archiveSeries) archiveSeries {
 }
 
 func (a *usageArchive) addValue(k archiveSeries, v *archiveValue, hour int64, timed bool, now time.Time) {
-	a.addRollup(k, v, v.LongContext.value(), hour, timed, now)
+	a.addRollup(k, v, v.Billing, hour, timed, now)
 }
 
-// Pass the tier by value so evicting a detail into an existing cell does
-// not allocate an intermediate pointer or alias the archive's two indexes.
-func (a *usageArchive) addRollup(k archiveSeries, v *archiveValue, tier longContextUsage, hour int64, timed bool, now time.Time) {
+// Merge each disjoint tier into independently owned indexes. A one-element
+// temporary slice stays on the stack when evicting into an existing cell.
+func (a *usageArchive) addRollup(k archiveSeries, v *archiveValue, tier billingParts, hour int64, timed bool, now time.Time) {
 	original := k
 	k = a.normalizeKey(k)
 	a.overflow = a.overflow || original != k
 	if original.Model != k.Model {
-		tier = longContextUsage{}
+		tier = nil
 	}
 	timed = timed && hour >= archiveHour(now.Add(-usageHourRetention)) && !v.LastUsedAt.After(now.Add(usageFutureTolerance))
 	cell := archiveCell(k, v.First)
@@ -149,7 +148,7 @@ func (a *usageArchive) addRollup(k archiveSeries, v *archiveValue, tier longCont
 		k = archiveSeries{strings.Clone(k.API), strings.Clone(k.Model), strings.Clone(k.Auth)}
 		cell.archiveSeries = k
 	}
-	a.total.merge(v, longContextUsage{})
+	a.total.merge(v, nil)
 	all := a.all.add(k, v, tier)
 	if fresh && k.overflowSeries() {
 		a.overflowKeys++
@@ -186,7 +185,7 @@ func (a *usageArchive) compactHour() {
 	h := heap.Pop(&a.oldest).(int64)
 	bucket := a.hours[h]
 	for key, v := range bucket {
-		a.older.add(key.archiveSeries, v, v.LongContext.value())
+		a.older.add(key.archiveSeries, v, v.Billing)
 		touchTime(&a.olderLast, v.LastUsedAt)
 	}
 	a.cells -= len(bucket)
@@ -307,7 +306,7 @@ func (s *RequestStatistics) removeArchivedAuthsLocked(indexes map[string]struct{
 	}
 	a.total = archiveValue{}
 	for _, v := range a.all {
-		a.total.merge(v, longContextUsage{})
+		a.total.merge(v, nil)
 	}
 	a.oldest = a.oldest[:0]
 	a.cells = 0

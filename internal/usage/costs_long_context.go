@@ -1,139 +1,210 @@
 package usage
 
-import "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+import (
+	"slices"
+	"strings"
 
-// Keep only the long tier's share of the existing billing bases. The remainder
-// is charged at the ordinary rate. Prices themselves never enter the ledger.
-type longContextUsage struct {
-	MinInputTokens int64 `json:"min_input_tokens"`
-	NonCachedInput int64 `json:"non_cached_input,omitempty"`
-	CachedInput    int64 `json:"cached_input,omitempty"`
-	Output         int64 `json:"output,omitempty"`
-	Estimated      bool  `json:"estimated,omitempty"`
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+)
+
+// A short Standard request is implicit in the existing totals. All other
+// classes are disjoint. These numbers are persisted, so keep them stable.
+type billingTier uint8
+
+const (
+	standardTier  billingTier = 0
+	longTier      billingTier = 1
+	fastTier      billingTier = 2
+	ultrafastTier billingTier = 4
+	unknownTier   billingTier = 6 // No evidence of the outbound service tier.
+	legacyTier    billingTier = 8 // Neither context nor outbound tier was recorded.
+)
+
+type billingBases struct {
+	Input  int64 `json:"non_cached_input,omitempty"`
+	Cached int64 `json:"cached_input,omitempty"`
+	Output int64 `json:"output,omitempty"`
 }
 
-func longContextDetail(model string, tokens TokenStats) longContextUsage {
-	u := longContextUsage{MinInputTokens: config.UsageLongContextMinInput(model)}
-	// InputTokens already includes the cache hit. Only this request's input
-	// selects the price of all three components, including its entire output.
-	if u.MinInputTokens > 0 && tokens.InputTokens >= u.MinInputTokens {
-		u.NonCachedInput = nonCachedInputTokens(tokens)
-		u.CachedInput = nonNegativeInt64(tokens.CachedTokens)
-		u.Output = nonNegativeInt64(tokens.OutputTokens)
-	}
-	return u
+type billingPart struct {
+	Tier billingTier `json:"tier"`
+	billingBases
 }
 
-func (u longContextUsage) hasLongInput() bool {
-	return u.NonCachedInput > 0 || u.CachedInput > 0
+// A policy can deliberately omit the outbound field. An unfamiliar value
+// is still an unpriced tier, even when the policy source is known.
+func (d *RequestDetail) omittedServiceTier() bool {
+	return strings.TrimSpace(d.EffectiveServiceTier) == "" && strings.TrimSpace(d.ServiceTierSource) != ""
 }
 
-func (u *longContextUsage) value() longContextUsage {
-	if u == nil {
-		return longContextUsage{}
-	}
-	return *u
-}
-
-func (u *longContextUsage) clone() *longContextUsage {
-	if u == nil {
-		return nil
-	}
-	copy := *u
-	return &copy
-}
-
-func (u *longContextUsage) add(other longContextUsage) {
-	u.MinInputTokens = other.MinInputTokens
-	u.NonCachedInput = saturatingAddInt64(u.NonCachedInput, other.NonCachedInput)
-	u.CachedInput = saturatingAddInt64(u.CachedInput, other.CachedInput)
-	u.Output = saturatingAddInt64(u.Output, other.Output)
-	u.Estimated = u.Estimated || other.Estimated
-}
-
-func (u *longContextUsage) remove(tokens TokenStats) {
-	if tokens.InputTokens < u.MinInputTokens {
-		return
-	}
-	u.NonCachedInput = subtractNonNegativeInt64(u.NonCachedInput, nonCachedInputTokens(tokens))
-	u.CachedInput = subtractNonNegativeInt64(u.CachedInput, tokens.CachedTokens)
-	u.Output = subtractNonNegativeInt64(u.Output, tokens.OutputTokens)
-}
-
-// One sparse entry per API/model pair serves both breakdowns. No extra
-// counters are stored on totals, sources, or unrelated models.
-func (b *usageAggregateBucket) addLongContext(key usageSeriesKey, usage longContextUsage) {
-	if b.longContext == nil {
-		b.longContext = make(map[usageSeriesKey]longContextUsage)
-	}
-	current := b.longContext[key]
-	current.add(usage)
-	b.longContext[key] = current
-}
-
-func (b *usageAggregateBucket) removeLongContext(key usageSeriesKey, tokens TokenStats) {
-	current, ok := b.longContext[key]
-	if !ok || tokens.InputTokens < current.MinInputTokens {
-		return
-	}
-	current.remove(tokens)
-	if current.hasLongInput() {
-		b.longContext[key] = current
-	} else {
-		delete(b.longContext, key)
-		if len(b.longContext) == 0 {
-			b.longContext = nil
+func requestBilling(model string, d *RequestDetail) billingPart {
+	t := d.Tokens
+	var tier billingTier
+	switch comparableTier(d.EffectiveServiceTier) {
+	case "priority":
+		tier = fastTier
+	case "ultrafast":
+		tier = ultrafastTier
+	case "":
+		if !d.omittedServiceTier() {
+			tier = unknownTier
 		}
 	}
+	// The outgoing input count already includes the cache hit. The
+	// selected rate applies to the entire request, including its output.
+	if threshold := config.UsageLongContextMinInput(model); threshold > 0 && t.InputTokens >= threshold {
+		tier |= longTier
+	}
+	if tier == standardTier {
+		return billingPart{}
+	}
+	bases := billingBases{nonCachedInputTokens(t), nonNegativeInt64(t.CachedTokens), nonNegativeInt64(t.OutputTokens)}
+	if bases == (billingBases{}) {
+		return billingPart{}
+	}
+	// A missing short tier affects only the estimate flag. Its full cost
+	// remains in the ordinary totals, so no token bases need to be copied.
+	if tier == unknownTier {
+		return billingPart{Tier: unknownTier}
+	}
+	return billingPart{tier, bases}
 }
 
-func (a *costAggregateStats) addLongContext(u longContextUsage) {
-	if a.longContext == nil {
-		a.longContext = &longContextUsage{}
-	}
-	a.longContext.add(u)
+func (b billingBases) plus(c billingBases) billingBases {
+	return billingBases{saturatingAddInt64(b.Input, c.Input), saturatingAddInt64(b.Cached, c.Cached), saturatingAddInt64(b.Output, c.Output)}
 }
 
-func (a *costRangeAggregate) addLongContext(key usageSeriesKey, u longContextUsage) {
-	a.Models[key.Model].addLongContext(u)
-	if a.APIModels != nil {
-		a.APIModels[key.API][key.Model].addLongContext(u)
+func (b billingBases) minus(c billingBases) billingBases {
+	return billingBases{subtractNonNegativeInt64(b.Input, c.Input), subtractNonNegativeInt64(b.Cached, c.Cached), subtractNonNegativeInt64(b.Output, c.Output)}
+}
+
+// One bounded, ordered slice per affected credential/model or archive cell.
+// Canonical order keeps duplicate imports and floating-point sums stable.
+type billingParts []billingPart
+
+func (parts *billingParts) add(p billingPart) {
+	if p.Tier == standardTier {
+		return
+	}
+	for i, existing := range *parts {
+		if existing.Tier == p.Tier {
+			(*parts)[i].billingBases = existing.plus(p.billingBases)
+			return
+		}
+		if existing.Tier > p.Tier {
+			*parts = slices.Insert(*parts, i, p)
+			return
+		}
+	}
+	*parts = append(*parts, p)
+}
+
+func (parts *billingParts) merge(other billingParts) {
+	for _, p := range other {
+		parts.add(p)
 	}
 }
 
-func (a *costAggregateStats) estimated(price ModelPrice) bool {
-	return price.LongContext != nil && a.longContext != nil &&
-		(a.longContext.Estimated || a.longContext.MinInputTokens != price.LongContext.MinInputTokens)
+func (parts *billingParts) remove(p billingPart) {
+	for i, existing := range *parts {
+		if existing.Tier != p.Tier {
+			continue
+		}
+		remaining := existing.minus(p.billingBases)
+		if remaining == (billingBases{}) {
+			*parts = slices.Delete(*parts, i, i+1)
+			if len(*parts) == 0 {
+				*parts = nil
+			}
+		} else {
+			(*parts)[i].billingBases = remaining
+		}
+		return
+	}
 }
 
-func (u *longContextUsage) validFor(stats *aggregateStats) bool {
-	if u == nil {
-		return true
-	}
-	if u.MinInputTokens <= 0 || u.NonCachedInput < 0 || u.NonCachedInput > stats.NonCachedInput ||
-		u.CachedInput < 0 || u.CachedInput > stats.Tokens.CachedTokens ||
-		u.Output < 0 || u.Output > stats.Tokens.OutputTokens {
-		return false
-	}
-	if !u.hasLongInput() {
-		return u.Output == 0
-	}
-	return stats.Tokens.InputTokens >= u.MinInputTokens && saturatingAddInt64(u.NonCachedInput, u.CachedInput) >= u.MinInputTokens
+// Each bucket stores only series whose cost can vary. No additional
+// request ID, source, client tier or response tier is retained.
+type billingKey struct {
+	archiveSeries
+	Tier billingTier
 }
 
-// Normalize each source row before combining it with any other evidence.
-// A legacy sum below the threshold proves all requests were short. A larger
-// sum cannot tell us the split, so retain the original flat estimate.
+type billingBuckets map[billingKey]billingBases
+
+func (b *billingBuckets) add(key billingKey, bases billingBases) {
+	if *b == nil {
+		*b = make(billingBuckets)
+	}
+	(*b)[key] = (*b)[key].plus(bases)
+}
+
+func (b *usageAggregateBucket) removeBilling(api, model string, d *RequestDetail) {
+	part := requestBilling(model, d)
+	if part.Tier == standardTier {
+		return
+	}
+	series := archiveSeries{api, model, strings.TrimSpace(d.AuthIndex)}
+	if part.Tier == unknownTier {
+		if b.missingTier[series] <= 1 {
+			delete(b.missingTier, series)
+			if len(b.missingTier) == 0 {
+				b.missingTier = nil
+			}
+		} else {
+			b.missingTier[series]--
+		}
+		return
+	}
+	key := billingKey{series, part.Tier}
+	remaining := b.billing[key].minus(part.billingBases)
+	if remaining == (billingBases{}) {
+		delete(b.billing, key)
+		if len(b.billing) == 0 {
+			b.billing = nil
+		}
+	} else {
+		b.billing[key] = remaining
+	}
+}
+
+func (r *archiveRow) validBilling() bool {
+	remaining := billingBases{r.NonCachedInput, r.Tokens.CachedTokens, r.Tokens.OutputTokens}
+	var previous billingTier
+	for _, p := range r.Billing {
+		marker := p.Tier == unknownTier || p.Tier == legacyTier
+		if p.Tier <= previous || p.Tier > legacyTier || marker != (p.billingBases == (billingBases{})) ||
+			p.Input < 0 || p.Cached < 0 || p.Output < 0 ||
+			p.Input > remaining.Input || p.Cached > remaining.Cached || p.Output > remaining.Output {
+			return false
+		}
+		if p.Tier&longTier != 0 {
+			minimum := config.UsageLongContextMinInput(r.Model)
+			if minimum > 0 && (r.Tokens.InputTokens < minimum || saturatingAddInt64(p.Input, p.Cached) < minimum) {
+				return false
+			}
+		}
+		remaining = remaining.minus(p.billingBases)
+		previous = p.Tier
+	}
+	return true
+}
+
+// Decide whether a legacy cell could contain a long request before merging it
+// with new evidence. Its old estimate uses Standard rates in either case.
 func (r *archiveRow) currentValue() archiveValue {
 	v := r.archiveValue
-	minimum := config.UsageLongContextMinInput(r.Model)
-	if minimum == 0 {
-		v.LongContext = nil
-	} else if v.LongContext == nil || v.LongContext.MinInputTokens != minimum {
-		v.LongContext = &longContextUsage{
-			MinInputTokens: minimum,
-			Estimated:      v.Tokens.InputTokens >= minimum,
+	if v.Billing != nil {
+		return v
+	}
+	v.Billing = billingParts{}
+	bases := billingBases{v.NonCachedInput, v.Tokens.CachedTokens, v.Tokens.OutputTokens}
+	if bases != (billingBases{}) {
+		tier := unknownTier
+		if minimum := config.UsageLongContextMinInput(r.Model); minimum > 0 && v.Tokens.InputTokens >= minimum {
+			tier = legacyTier
 		}
+		v.Billing.add(billingPart{Tier: tier})
 	}
 	return v
 }
