@@ -50,3 +50,26 @@ func TestExecutionInfoUntrustedValues(t *testing.T) {
 		t.Fatal("accepted overflowing attempts")
 	}
 }
+
+func TestPersistentEvidenceWireValues(t *testing.T) {
+	if size := unsafe.Sizeof(PersistentInfo{}); size != 8 {
+		t.Fatalf("unexpected bytes per usage detail: %d", size)
+	}
+	var r Record
+	b, err := json.Marshal(r)
+	if err != nil || strings.Contains(string(b), `"persistent"`) {
+		t.Fatalf("unexpected empty evidence %v", err)
+	}
+	r.Persistent = PersistentInfo{Client: PersistentCodex, Outbound: PersistentResponses, Response: PersistentExplicit, Sent: true, ClientRenewal: true, OutboundRenewal: true, Clock: true, ClientClock: true}
+	b, err = json.Marshal(r)
+	if err != nil || !strings.Contains(string(b), `"persistent":{"client":"codex","outbound":"responses","response":"explicit","sent":true`) {
+		t.Fatalf("invalid wire evidence %s %v", b, err)
+	}
+	var restored Record
+	if err = json.Unmarshal(b, &restored); err != nil || restored.Persistent != r.Persistent {
+		t.Fatalf("roundtrip %+v %v", restored.Persistent, err)
+	}
+	if err = json.Unmarshal([]byte(`{"client":"future-mode","outbound":"conflict","response":"removed"}`), &restored.Persistent); err != nil || restored.Persistent.Client != PersistentUnset || restored.Persistent.Outbound != PersistentConflict || restored.Persistent.Response != PersistentUnset {
+		t.Fatalf("unknown enum: %+v", restored.Persistent)
+	}
+}

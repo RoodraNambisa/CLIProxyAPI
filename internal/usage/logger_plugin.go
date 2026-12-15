@@ -220,6 +220,7 @@ type authModelStats struct {
 type RequestDetail struct {
 	coreusage.CorrelationIDs
 	ImageAggregation coreusage.ImageAggregation `json:"image_aggregation,omitzero"`
+	Persistent       coreusage.PersistentInfo   `json:"persistent,omitzero"`
 	Execution        coreusage.ExecutionInfo    `json:"execution,omitzero"`
 	AttemptDetails   *coreusage.AttemptHistory  `json:"attempt_details,omitempty"`
 
@@ -379,6 +380,7 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 		CorrelationIDs:          record.CorrelationIDs,
 		ImageAggregation:        record.ImageAggregation,
 		Execution:               record.Execution,
+		Persistent:              record.Persistent,
 		AttemptDetails:          record.AttemptDetails,
 		Timestamp:               timestamp,
 		LatencyMs:               normaliseLatency(record.Latency),

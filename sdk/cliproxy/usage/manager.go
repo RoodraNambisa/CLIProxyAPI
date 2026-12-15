@@ -23,6 +23,7 @@ type AttemptHistory = executor.AttemptHistory
 type Record struct {
 	CorrelationIDs
 	ImageAggregation ImageAggregation
+	Persistent       PersistentInfo  `json:"persistent,omitzero"`
 	Execution        ExecutionInfo   `json:"execution,omitzero"`
 	AttemptDetails   *AttemptHistory `json:"attempt_details,omitempty"`
 

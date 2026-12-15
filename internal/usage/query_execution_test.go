@@ -57,7 +57,7 @@ func TestUsageExecutionFilters(t *testing.T) {
 		s.Record(t.Context(), core.Record{RequestedAt: base.Add(time.Duration(i+1) * time.Second), RequestID: row.id, Execution: row.e})
 	}
 	for filter, want := range map[string][]string{
-		"persistent": {"legacy-mode", "confirmed", "persistent-response", "mode-and-level", "deadline", "inherited-deadline", "expired"},
+		"persistent": {"legacy-mode", "confirmed", "persistent-response", "mode-and-level", "deadline", "expired", "renewal-only"},
 		"updates":    {"update", "inherited", "client", "outbound", "folded", "rewritten", "echo-top", "echo-update"},
 		"changed":    {"folded", "default", "removed", "baseline", "rewritten", "response"},
 		"retried":    {"retry", "switch"},
@@ -86,7 +86,8 @@ func TestUsageExecutionSnapshotAndAccounting(t *testing.T) {
 	s := NewRequestStatistics()
 	s.Record(t.Context(), core.Record{
 		APIKey: "fixture", Model: "model", AuthIndex: "slot", ReasoningEffort: "medium", WorkMode: "persistent",
-		Execution: evidence, UpstreamTransport: core.TransportWebSocket, Detail: core.Detail{TotalTokens: 9},
+		Persistent: core.PersistentInfo{Client: core.PersistentCodex, Outbound: core.PersistentResponses, Sent: true, OutboundRenewal: true, Clock: true},
+		Execution:  evidence, UpstreamTransport: core.TransportWebSocket, Detail: core.Detail{TotalTokens: 9},
 	})
 	snapshot := s.Snapshot()
 	details := snapshot.APIs["fixture"].Models["model"].Details
@@ -102,6 +103,11 @@ func TestUsageExecutionSnapshotAndAccounting(t *testing.T) {
 		t.Fatalf("restore: loaded=%v merge=%+v err=%v", loaded, merge, err)
 	}
 	// An import from before the new field was added has the same identity.
+	persistent := details[0].Persistent
+	if persistent.Client != core.PersistentCodex || persistent.Outbound != core.PersistentResponses || !persistent.Sent || !persistent.Clock || !persistent.OutboundRenewal {
+		t.Fatalf("missing protocol evidence in snapshot: %+v", persistent)
+	}
+	details[0].Persistent = core.PersistentInfo{}
 	details[0].Execution = core.ExecutionInfo{}
 	details[0].UpstreamTransport = core.TransportUnset
 	if got := restored.MergeSnapshot(snapshot); got.Added != 0 || got.Skipped != 1 {
@@ -109,7 +115,7 @@ func TestUsageExecutionSnapshotAndAccounting(t *testing.T) {
 	}
 	page := restored.Details(DetailQuery{ExecutionFilter: "issues", Failed: new(false)})
 	if len(page.Items) != 1 || page.Items[0].Execution != evidence || page.Items[0].ReasoningEffort != "medium" ||
-		page.Items[0].WorkMode != "persistent" || page.Items[0].UpstreamTransport != core.TransportWebSocket || page.Items[0].Stream {
+		page.Items[0].WorkMode != "persistent" || page.Items[0].Persistent != persistent || page.Items[0].UpstreamTransport != core.TransportWebSocket || page.Items[0].Stream {
 		t.Fatal("lost execution or legacy fields after restore and import")
 	}
 	summary := restored.Summary()
@@ -552,4 +558,27 @@ func TestDeliveryWindowWithHoles(t *testing.T) {
 	}
 	s = restored
 	check()
+}
+
+func TestPersistentFilterUsesModeEvidence(t *testing.T) {
+	for i, d := range []RequestDetail{
+		{ReasoningEffort: "persistent"},
+		{Execution: core.ExecutionInfo{ClientEffort: core.EffortPersistent}},
+		{Execution: core.ExecutionInfo{OutboundUpdate: core.EffortPersistent}},
+		{Persistent: core.PersistentInfo{Client: core.PersistentCodex}},
+		{Persistent: core.PersistentInfo{OutboundRenewal: true}},
+	} {
+		if !d.matchesExecutionFilter(ExecutionFilterPersistent) {
+			t.Errorf("mode %d missing", i)
+		}
+	}
+	for i, d := range []RequestDetail{
+		{Execution: core.ExecutionInfo{DeadlineReason: core.DeadlineUpdated}},
+		{Execution: core.ExecutionInfo{ResponseEffort: core.EffortDisabled}},
+		{Persistent: core.PersistentInfo{Clock: true, Sent: true}},
+	} {
+		if d.matchesExecutionFilter(ExecutionFilterPersistent) {
+			t.Errorf("marker %d treated as proof", i)
+		}
+	}
 }

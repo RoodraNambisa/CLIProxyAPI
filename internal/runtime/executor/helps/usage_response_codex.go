@@ -15,6 +15,27 @@ import (
 // ("json"). The caller may pass an already decoded event type. Only a
 // confirmed transport disconnect uses a nil frame and "disconnected".
 func (r *UsageReporter) ObserveCodexResponse(frame []byte, eventType string) {
+	r.observeResponsesFrame(frame, eventType, false, false)
+}
+
+// ObserveResponsesJSON reuses the envelope walk for tokens and work evidence.
+func (r *UsageReporter) ObserveResponsesJSON(body []byte) {
+	r.observeResponsesFrame(body, "json", true, false)
+}
+
+// ObserveResponsesEvent consumes a complete JSON event validated by
+// ParseOpenAIStreamFrame before the next scanner iteration.
+func (r *UsageReporter) ObserveResponsesEvent(event OpenAIStreamEvent, terminal *ResponsesTerminalTracker) {
+	if event.Err != nil || len(event.Data) == 0 {
+		return
+	}
+	r.observeResponsesFrame(event.Data, "", false, true)
+	if terminal != nil {
+		terminal.observeValidated(event.Data)
+	}
+}
+
+func (r *UsageReporter) observeResponsesFrame(frame []byte, eventType string, tokens, validated bool) {
 	if r == nil {
 		return
 	}
@@ -40,17 +61,39 @@ func (r *UsageReporter) ObserveCodexResponse(frame []byte, eventType string) {
 	evidence := fields.read(bytes.TrimSpace(frame), eventType)
 	detail := fields.detail(frame)
 	metadata := detail.ResponseModel != "" || detail.ResponseServiceTier != ""
-	if (!metadata && evidence == (usage.ExecutionInfo{})) || !gjson.ValidBytes(frame) {
+	hasUsage := tokens && len(fields.usage) > 0
+	if (!metadata && !hasUsage && !fields.hasIdentity() && evidence == (usage.ExecutionInfo{})) || (!validated && !gjson.ValidBytes(frame)) {
 		return
+	}
+	if hasUsage {
+		node := gjson.Parse(unsafe.String(unsafe.SliceData(fields.usage), len(fields.usage)))
+		if hasOpenAIStyleUsageTokenFields(node) {
+			counts := parseOpenAIStyleUsageNode(node)
+			preserveResponseMetadata(&counts, detail)
+			detail = counts
+			metadata = true
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.published {
 		return
 	}
+	if fields.item && !r.acceptDeadlineItem(&fields, &evidence) {
+		return
+	}
+	r.observeDeadlineIdentity(&fields, &evidence)
 	if metadata {
 		r.observedDetail = mergeObservedUsageDetail(r.observedDetail, detail, reportsReasoningSeparately(r.provider))
 		r.observed = true
+	}
+	if p := persistentEffort(evidence.ResponseEffort.String(), r.provider == "codex"); p != usage.PersistentUnset {
+		r.responseProtocol = p
+	} else if evidence.ResponseEffort != usage.EffortUnset && r.responseProtocol != usage.PersistentResponses {
+		r.responseProtocol = usage.PersistentUnset
+	}
+	if fields.public {
+		r.responseProtocol = usage.PersistentResponses
 	}
 	dst := &r.responseExecution
 	if evidence.ResponseEffort != usage.EffortUnset {
@@ -62,6 +105,7 @@ func (r *UsageReporter) ObserveCodexResponse(frame []byte, eventType string) {
 	}
 	if evidence.Status != usage.StatusUnset {
 		dst.Status = evidence.Status
+		r.steered = fields.steered
 		if evidence.Status != usage.StatusIncomplete {
 			dst.IncompleteReason = usage.IncompleteUnset
 		}
@@ -94,7 +138,26 @@ type codexUsageFrame struct {
 	checkFailure                               bool
 	model, tier, reasoning, status, incomplete []byte
 	output                                     usage.ExecutionInfo
-	aliases                                    bool
+	aliases, public, steered                   bool
+	envelope, item, ambiguous                  bool
+	id, eventID, parent, usage                 []byte
+}
+
+func (m *codexUsageFrame) hasIdentity() bool {
+	return m.envelope && (m.id != nil || m.eventID != nil || m.parent != nil || m.ambiguous)
+}
+
+func (m *codexUsageFrame) responseID() (string, deadlineHash) {
+	raw := m.id
+	if raw == nil {
+		raw = m.eventID
+	}
+	value := deadlineString(raw)
+	id := deadlineID(value)
+	if id == (deadlineHash{}) || m.eventID != nil && m.id != nil && deadlineString(m.eventID) != value {
+		m.ambiguous = true
+	}
+	return value, id
 }
 
 func (m *codexUsageFrame) detail(frame []byte) usage.Detail {
@@ -137,14 +200,23 @@ func (m *codexUsageFrame) read(frame []byte, eventType string) (out usage.Execut
 				if eventType == "" {
 					eventType = codexUsageLabel(raw)
 				}
+			case "response_id":
+				m.ambiguous = m.ambiguous || m.eventID != nil
+				m.eventID = raw
+			case "previous_response_id":
+				m.ambiguous = m.ambiguous || m.parent != nil
+				m.parent = raw
 			case "error", "body", "status", "status_code", "code":
 				m.signalFailure(key, raw)
-			case "response", "model", "modelVersion", "service_tier", "message", "interaction", "usage":
+			case "response":
+				m.ambiguous, m.aliases = true, true
+			case "model", "modelVersion", "service_tier", "message", "interaction", "usage":
 				m.aliases = true
 			}
 		})
 		switch eventType {
 		case "response.output_item.added", "response.output_item.done":
+			m.item = true
 			return item
 		case "response.completed", "response.done":
 			out.Status = usage.StatusCompleted
@@ -161,8 +233,10 @@ func (m *codexUsageFrame) read(frame []byte, eventType string) (out usage.Execut
 			return out
 		}
 	}
+	m.envelope = true
 	out.ResponseEffort = usage.ParseEffort(codexUsagePath(m.reasoning, "effort"))
-	out.ResponsePersistent = codexUsagePath(m.reasoning, "experimental", "persistent", "deadline") == "24h"
+	m.public = codexUsagePath(m.reasoning, "experimental", "persistent", "deadline") == "24h"
+	out.ResponsePersistent = m.public
 	status := codexUsageLabel(m.status)
 	// Only generic completion envelopes defer to the nested status. Explicit
 	// terminal errors take precedence, including a done frame reporting 5xx
@@ -179,6 +253,7 @@ func (m *codexUsageFrame) read(frame []byte, eventType string) (out usage.Execut
 	}
 	if out.Status == usage.StatusIncomplete {
 		reason := codexUsagePath(m.incomplete, "reason")
+		m.steered = reason == "steered"
 		if strings.EqualFold(strings.TrimSpace(reason), "max_tokens") {
 			out.IncompleteReason = usage.IncompleteTokens
 		} else {
@@ -222,6 +297,12 @@ func (m *codexUsageFrame) response(c *codexUsageCursor) {
 		}
 		raw := c.value()
 		switch key {
+		case "id":
+			m.ambiguous = m.ambiguous || m.id != nil
+			m.id = raw
+		case "previous_response_id":
+			m.ambiguous = m.ambiguous || m.parent != nil
+			m.parent = raw
 		case "model":
 			if m.model == nil {
 				m.model = raw
@@ -233,6 +314,7 @@ func (m *codexUsageFrame) response(c *codexUsageCursor) {
 		case "modelVersion", "message", "interaction", "response":
 			m.aliases = true
 		case "usage":
+			m.usage = raw
 			m.aliases = m.aliases || (len(raw) > 0 && raw[0] == '{' && util.JSONMayContainAnyField(raw, "service_tier"))
 		case "reasoning":
 			m.reasoning = raw

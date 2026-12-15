@@ -16,6 +16,7 @@ import (
 const (
 	steerActivation uint8 = 1 << iota
 	steerRenewal
+	steerClock
 )
 
 // CodexSteerReasoning snapshots the prepared control synchronously. Steers
@@ -33,6 +34,9 @@ func CodexSteerReasoning(control []byte) core.SteerReasoning {
 	if settings.renewal {
 		result.Flags |= steerRenewal
 	}
+	if settings.clock {
+		result.Flags |= steerClock
+	}
 	return result
 }
 
@@ -48,9 +52,23 @@ func (r *UsageReporter) SetCodexSteer(settings core.SteerReasoning) {
 		top:       e.OutboundEffort.String(),
 		update:    e.OutboundUpdate.String(),
 		activated: settings.Flags&steerActivation != 0,
+		renewal:   e.RenewalRequested,
+		clock:     settings.Flags&steerClock != 0,
+	}
+	protocol := values.protocol(r.provider == "codex")
+	r.persistent = usage.PersistentInfo{
+		Client: protocol, Outbound: protocol, ClientRenewal: values.renewal, OutboundRenewal: values.renewal,
+		ClientClock: values.clock, Clock: values.clock,
 	}
 	r.effort, r.effortUpdate = values.effective()
 	r.setEffortSource()
+}
+
+// MarkCodexFrameSent marks a successful request write, independently of its reply.
+func (r *UsageReporter) MarkCodexFrameSent() {
+	if r.persistent.Outbound != usage.PersistentUnset || r.persistent.Client != usage.PersistentUnset {
+		r.persistent.Sent = true
+	}
 }
 
 // SetCodexSteerSuccessor keeps the previous tier fallback without borrowing

@@ -3,6 +3,7 @@ package helps
 import (
 	"bytes"
 	"fmt"
+	"unsafe"
 
 	"github.com/tidwall/gjson"
 )
@@ -93,21 +94,24 @@ func (t *ResponsesTerminalTracker) Observe(chunk []byte) error {
 	if t.Seen {
 		return nil
 	}
-	return t.chunks.Feed(chunk, func(payload []byte) {
-		if t.Seen || (!bytes.Contains(payload, []byte("response.completed")) && !bytes.Contains(payload, []byte("response.incomplete")) && !bytes.Contains(payload, []byte("response.done")) && !bytes.Contains(payload, []byte(`\u`))) {
+	return t.chunks.Feed(chunk, t.observeValidated)
+}
+
+// The native stream parser has already reconstructed and validated this event.
+func (t *ResponsesTerminalTracker) observeValidated(payload []byte) {
+	if t.Seen || (!bytes.Contains(payload, []byte("response.completed")) && !bytes.Contains(payload, []byte("response.incomplete")) && !bytes.Contains(payload, []byte("response.done")) && !bytes.Contains(payload, []byte(`\u`))) {
+		return
+	}
+	kind := gjson.GetBytes(payload, "type").Str
+	switch kind {
+	case "response.completed", "response.incomplete", "response.done":
+		response := gjson.Get(unsafe.String(unsafe.SliceData(payload), len(payload)), "response")
+		if !response.IsObject() || CodexTerminalErrorNode(payload).Exists() || CodexTerminalHTTPStatus(payload) != 0 {
 			return
 		}
-		kind := gjson.GetBytes(payload, "type").Str
-		switch kind {
-		case "response.completed", "response.incomplete", "response.done":
-			response := gjson.GetBytes(payload, "response")
-			if !response.IsObject() || CodexTerminalErrorNode(payload).Exists() || CodexTerminalHTTPStatus(payload) != 0 {
-				return
-			}
-			switch response.Get("status").Str {
-			case "", "completed", "incomplete":
-				t.Seen = true
-			}
+		switch response.Get("status").Str {
+		case "", "completed", "incomplete":
+			t.Seen = true
 		}
-	})
+	}
 }

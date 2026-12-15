@@ -670,6 +670,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		// the original connection may use the previous response.
 		sess.inheritUsageEffort(conn, reporter, wsReqBody, "")
 	}
+	reporter.MarkCodexFrameSent()
 	wsReqBody = nil
 
 	if captured != nil {
@@ -1245,6 +1246,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	} else if len(initialSteer) == 0 {
 		sess.inheritUsageEffort(conn, reporter, wsReqBody, "")
 	}
+	reporter.MarkCodexFrameSent()
 	wsReqBody = nil
 
 	// Bootstrap failures return synchronously. An established stream owns
@@ -1502,6 +1504,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 						reporter.SetExecutionDiagnostics(diagnostics)
 					}
 					reporter.SetCodexSteer(progress.SteerReasoning)
+					reporter.MarkCodexFrameSent()
 					sess.inheritUsageEffort(conn, reporter, nil, turn.AcceptedSteerParent())
 				}
 				helps.AppendAPIWebsocketResponse(ctx, e.cfg, payload)
@@ -1537,6 +1540,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					}
 					reporter.StartResponseTTFT()
 				}
+				reporter.MarkCodexFrameSent()
 				if parent := turn.AcceptedSteerParent(); parent != "" {
 					sess.inheritUsageEffort(conn, reporter, nil, parent)
 				}

@@ -14,8 +14,10 @@ import (
 )
 
 type codexEfforts struct {
-	top, update        string
-	renewal, activated bool
+	top, update               string
+	renewal, activated, clock bool
+	parent                    deadlineHash
+	fresh                     bool
 }
 
 func (s codexEfforts) effective() (string, bool) {
@@ -27,6 +29,45 @@ func (s codexEfforts) effective() (string, bool) {
 		return s.update, true
 	}
 	return s.top, false
+}
+
+func (s codexEfforts) protocol(native bool) usage.PersistentProtocol {
+	if s.activated || s.renewal {
+		if s.activated && s.top != "" {
+			return usage.PersistentConflict
+		}
+		return usage.PersistentResponses
+	}
+	value, _ := s.effective()
+	return persistentEffort(value, native)
+}
+
+func persistentEffort(effort string, native bool) usage.PersistentProtocol {
+	if effort == "disabled" && native {
+		return usage.PersistentCodex
+	}
+	if effort == "persistent" {
+		return usage.PersistentExplicit
+	}
+	return usage.PersistentUnset
+}
+
+// Only the hosted tool declaration qualifies. A function named clock or a
+// clock in a message or a tool schema says nothing about the public protocol.
+func usageClockTool(raw []byte) bool {
+	c := codexUsageCursor(raw)
+	if !c.consume('[') {
+		return false
+	}
+	for !c.consume(']') {
+		if codexUsagePath(c.value(), "type") == "clock" {
+			return true
+		}
+		if !c.consume(',') {
+			break
+		}
+	}
+	return false
 }
 
 // Never retain a borrowed view of the request, including for future levels.
@@ -58,77 +99,155 @@ func codexUsageReasoning(raw []byte) (effort string, persistent bool) {
 	return
 }
 
-// Only immediate input items carry configuration. A format change or renewal
-// without an effort leaves the preceding effective update intact.
-func usageConfigurationUpdates(input []byte) (last string, renewal bool) {
-	if len(input) < 2 || input[0] != '[' || input[len(input)-1] != ']' || !thinking.MayContainCodexUpdate(input) {
+// Inspect only immediate input items. Check for a new turn during the update
+// walk, and only for requests that can actually inherit a deadline.
+func usageInputSettings(input []byte, checkUpdates, checkTurn bool) (last string, renewal, fresh bool) {
+	if len(input) == 0 {
 		return
 	}
-	for pos := skipCodexJSONSpace(input, 1); pos < len(input)-1; {
-		end, ok := scanCodexJSONValue(input[:len(input)-1], pos)
-		if !ok {
-			return "", false
+	if len(input) < 2 || input[0] != '[' || input[len(input)-1] != ']' {
+		return "", false, checkTurn
+	}
+	// Both controls use ASCII labels. An escaped spelling must reach the
+	// parser, but ordinary tool results can skip the item walk altogether.
+	c := codexUsageCursor(input)
+	c.consume('[')
+	if len(c) == 0 || c[0] == ']' {
+		return
+	}
+	escaped := util.ContainsRequestToken(input, `\u00`)
+	updates := checkUpdates && (escaped || (len(input) < 16<<10 || bytes.Contains(input, []byte("reasoning"))) &&
+		util.ContainsRequestToken(input, `"configuration_update"`))
+	if checkTurn && !escaped && c[0] == '{' {
+		_, rest, role := bytes.Cut(input, []byte(`role"`))
+		checkTurn = role && bytes.Contains(rest, []byte(`"user"`))
+	}
+	if !updates && !checkTurn {
+		return
+	}
+	for !c.consume(']') {
+		if len(c) == 0 {
+			return "", false, checkTurn
 		}
-		item := input[pos:end]
-		if item[0] == '{' && thinking.MayContainCodexUpdate(item) &&
-			codexUsagePath(item, "type") == "configuration_update" && gjson.ValidBytes(item) {
-			_ = visitCodexTopLevelFieldsUntil(item, func(key, value []byte) bool {
-				if codexUsageLabel(key) != "reasoning" {
-					return true
-				}
-				effort, renew := codexUsageReasoning(value)
-				if effort != "" {
-					last = effort
-				}
-				renewal = renewal || renew
-				return false
-			})
+		start := c
+		if checkTurn && c[0] != '{' {
+			fresh = true
 		}
-		pos = skipCodexJSONSpace(input, end)
-		if pos == len(input)-1 {
+		var kind, reasoning []byte
+		c.object(func(key string) {
+			value := c.value()
+			switch key {
+			case "role":
+				if checkTurn && codexUsageLabel(value) == "user" {
+					fresh = true
+				}
+			case "type":
+				if kind == nil {
+					kind = value
+				}
+			case "reasoning":
+				if reasoning == nil {
+					reasoning = value
+				}
+			}
+		})
+		if !updates && fresh {
+			return
+		}
+		if updates && reasoning != nil && codexUsageLabel(kind) == "configuration_update" && gjson.ValidBytes(start[:len(start)-len(c)]) {
+			effort, renew := codexUsageReasoning(reasoning)
+			if effort != "" {
+				last = effort
+			}
+			renewal = renewal || renew
+		}
+		if !c.consume(',') {
+			if !c.consume(']') {
+				return "", false, checkTurn
+			}
 			break
 		}
-		if pos >= len(input) || input[pos] != ',' {
-			return "", false
-		}
-		pos = skipCodexJSONSpace(input, pos+1)
 	}
 	return
 }
 
-func codexUsageEfforts(payload []byte) (s codexEfforts) {
+// Borrowed only while observing one request. Never store these slices on the
+// reporter or on the connection. A repeated parent cannot identify a branch.
+type codexUsageRequest struct {
+	reasoning, input, tools, parent []byte
+	ambiguous                       bool
+}
+
+func readCodexUsageRequest(payload []byte) (v codexUsageRequest) {
+	c := codexUsageCursor(payload)
+	c.object(func(key string) {
+		if key == "input" && v.input == nil {
+			v.input = c.requestInput()
+			return
+		}
+		value := c.value()
+		switch key {
+		case "reasoning":
+			if v.reasoning == nil {
+				v.reasoning = value
+			}
+		case "previous_response_id":
+			v.ambiguous = v.ambiguous || v.parent != nil
+			v.parent = value
+		case "tools":
+			if v.tools == nil {
+				v.tools = value
+			}
+		case "input":
+			v.ambiguous = true
+		}
+	})
+	if len(c) != 0 {
+		return codexUsageRequest{}
+	}
+	return v
+}
+
+// Large tool results often form the last or only array. If the remainder
+// has exactly one pair of brackets they must delimit this array. Nested
+// arrays and brackets inside quoted text fall back to the JSON scanner.
+func (c *codexUsageCursor) requestInput() []byte {
+	raw := *c
+	if len(raw) >= 16<<10 && raw[0] == '[' {
+		if end := bytes.IndexByte(raw, ']'); end > 0 && bytes.IndexByte(raw[end+1:], ']') < 0 &&
+			bytes.IndexByte(raw[1:end], '[') < 0 {
+			*c = raw[end+1:]
+			return raw[:end+1]
+		}
+	}
+	return c.value()
+}
+
+func codexUsageEfforts(payload []byte) codexEfforts {
+	return readCodexEfforts(payload, false)
+}
+
+func readCodexEfforts(payload []byte, httpLink bool) (s codexEfforts) {
 	payload = bytes.TrimSpace(payload)
 	if len(payload) < 2 || payload[0] != '{' || payload[len(payload)-1] != '}' {
 		return s
 	}
-	if len(payload) >= 16<<10 && !util.JSONMayContainAnyField(payload, "effort", "persistent") {
+	if len(payload) >= 16<<10 && !httpLink &&
+		!util.JSONMayContainAnyField(payload, "effort", "persistent") {
 		return s
 	}
-	// Borrow only the two protocol containers. Skip large strings in input,
-	// never unescape transcript text, and validate just the matching updates.
-	var reasoning, input []byte
-	err := visitCodexTopLevelFields(payload, func(key, value []byte) {
-		switch codexUsageLabel(key) {
-		case "reasoning":
-			if reasoning == nil {
-				reasoning = value
-			}
-		case "input":
-			if input == nil {
-				input = value
-			}
-		}
-	})
-	if err != nil {
-		return s
+	v := readCodexUsageRequest(payload)
+	s.top, s.activated = codexUsageReasoning(v.reasoning)
+	if httpLink && !v.ambiguous && v.parent != nil {
+		s.parent = deadlineID(deadlineString(v.parent))
 	}
-	s.top, s.activated = codexUsageReasoning(reasoning)
-	// Keep an explicit level for comparison even when a separate control
-	// selects persistent mode. Preserve the older label on mode-only requests.
-	if s.activated && s.top == "" {
-		s.top = "persistent"
+	// An update can supersede a fixed baseline. Only a top-level conflict
+	// rules out a continuation before the updates have been read.
+	checkTurn := s.parent != (deadlineHash{}) && !(s.activated && s.top != "")
+	s.update, s.renewal, s.fresh = usageInputSettings(v.input, true, checkTurn)
+	if s.activated || s.renewal {
+		s.clock = usageClockTool(v.tools)
 	}
-	s.update, s.renewal = usageConfigurationUpdates(input)
 	return s
 }
 
@@ -148,11 +267,15 @@ func (r *UsageReporter) SetCodexClientRequest(req core.Request, opts core.Option
 	case "openai":
 		if len(body) < 16<<10 || util.JSONMayContainAnyField(body, "reasoning_effort") {
 			r.execution.ClientEffort = usage.ParseEffort(codexUsagePath(bytes.TrimSpace(body), "reasoning_effort"))
+			r.persistent.Client = persistentEffort(r.execution.ClientEffort.String(), r.provider == "codex")
 		}
 	case "gemini", "claude":
 		r.execution.ClientEffort = codexTranslatedClientEffort(body, from)
 	default:
 		settings := codexUsageEfforts(body)
+		// Capture the client's own declaration separately from replayed history.
+		r.persistent.Client = settings.protocol(r.provider == "codex")
+		r.persistent.ClientRenewal, r.persistent.ClientClock = settings.renewal, settings.clock
 		// An incremental client frame may have been expanded with its replay
 		// history. Never replace a new explicit choice with an older update.
 		if settings.update == "" && !sameUsageBody(body, req.Payload) &&
@@ -227,7 +350,7 @@ func (r *UsageReporter) ObserveCodexPayload(cfg *config.Config, before, after []
 		return
 	}
 	a, b := codexUsageEfforts(before), codexUsageEfforts(after)
-	if a.top != b.top || a.update != b.update || a.activated != b.activated {
+	if a.top != b.top || a.update != b.update || a.activated != b.activated || a.renewal != b.renewal || a.clock != b.clock {
 		r.execution.Transform = usage.TransformPayload
 	}
 }
@@ -256,7 +379,10 @@ func (r *UsageReporter) ObserveCodexThinking(model string, before, after []byte)
 // SetCodexOutbound captures the wire settings independently of the legacy
 // effective value. An update folded into the baseline is visible on both sides.
 func (r *UsageReporter) SetCodexOutbound(body []byte, from string) {
-	r.SetRequestServiceTierFromPayload(body)
+	r.effectiveServiceTier = usage.PayloadServiceTier(body)
+	// A native Responses request may also be sent by an OpenAI-compatible
+	// provider. Only Codex assigns persistent semantics to "disabled".
+	r.SetTranslatedReasoningEffort(body, "codex")
 	e := &r.execution
 	if e.Transform != usage.TransformUnset || e.ClientEffort == e.OutboundEffort && e.ClientUpdate == e.OutboundUpdate {
 		return

@@ -32,8 +32,13 @@ func (d *RequestDetail) matchesExecutionFilter(filter string) bool {
 	e := &d.Execution
 	switch filter {
 	case ExecutionFilterPersistent:
-		return d.WorkMode == "persistent" || e.ResponsePersistent || e.ResponseEffort == coreusage.EffortPersistent ||
-			e.DeadlineAt > 0 || e.DeadlineReason != coreusage.DeadlineUnset || e.IncompleteReason == coreusage.IncompleteDeadline
+		p := d.Persistent
+		return d.WorkMode == "persistent" || d.ReasoningEffort == "persistent" ||
+			p.Client != coreusage.PersistentUnset || p.Outbound != coreusage.PersistentUnset || p.Response != coreusage.PersistentUnset ||
+			p.ClientRenewal || p.OutboundRenewal || e.RenewalRequested || e.ResponsePersistent || e.DeadlineAt > 0 ||
+			e.IncompleteReason == coreusage.IncompleteDeadline || e.ResponseEffort == coreusage.EffortPersistent ||
+			e.ClientEffort == coreusage.EffortPersistent || e.ClientUpdate == coreusage.EffortPersistent ||
+			e.OutboundEffort == coreusage.EffortPersistent || e.OutboundUpdate == coreusage.EffortPersistent
 	case ExecutionFilterUpdates:
 		// A folded update still has ClientUpdate. Compatibility alone can
 		// also mean a default baseline was supplied for another protocol.
@@ -62,7 +67,9 @@ func (d *RequestDetail) matchesExecutionFilter(filter string) bool {
 	case ExecutionFilterCompatible:
 		return e.Transform == coreusage.TransformCompatibility
 	case ExecutionFilterChanged:
-		return executionEffortChanged(e) || d.serviceTierChanged()
+		p := d.Persistent
+		return executionEffortChanged(e) || d.serviceTierChanged() ||
+			p.Sent && (p.Client != p.Outbound || p.ClientRenewal != p.OutboundRenewal || p.ClientClock != p.Clock)
 	case ExecutionFilterRetried:
 		return e.Attempts > 1 || e.CredentialSwitches > 0
 	case ExecutionFilterIssues:

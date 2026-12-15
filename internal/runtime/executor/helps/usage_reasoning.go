@@ -55,11 +55,15 @@ func (r *UsageReporter) SetTranslatedReasoningEffort(payload []byte, format stri
 		return
 	}
 	if format == "codex" {
-		settings := codexUsageEfforts(payload)
+		settings := readCodexEfforts(payload, r.canLinkHTTP())
 		r.effort, r.effortUpdate = settings.effective()
 		r.execution.OutboundEffort = usage.ParseEffort(settings.top)
 		r.execution.OutboundUpdate = usage.ParseEffort(settings.update)
 		r.execution.RenewalRequested = r.execution.RenewalRequested || settings.renewal
+		r.persistent.Outbound = settings.protocol(r.provider == "codex")
+		r.persistent.OutboundRenewal, r.persistent.Clock = settings.renewal, settings.clock
+		r.newUserTurn = settings.fresh
+		r.prepareDeadlineLink(settings)
 	} else {
 		r.effort, r.effortUpdate = translatedUsageEffort(payload, format)
 		r.execution.OutboundEffort, r.execution.OutboundUpdate = usage.EffortUnset, usage.EffortUnset
@@ -84,81 +88,146 @@ func (r *UsageReporter) setEffortSource() {
 }
 
 func (r *UsageReporter) usageReasoning() (effort, workMode string) {
-	switch r.effort {
+	// A WS parent can be disproved while an auxiliary record is read.
+	r.mu.Lock()
+	effort = r.effort
+	r.mu.Unlock()
+	switch effort {
 	case "disabled":
 		if r.provider == "codex" {
 			return "", "persistent"
 		}
 	case "persistent", "ultra":
-		return "", r.effort
+		return "", effort
 	}
-	return r.effort, ""
+	return effort, ""
 }
 
 // CodexUsageTurns belongs to one upstream connection. The session serializes
 // access. Keep only the last 128 response links, never the transcript. A
 // per-request baseline is useful for comparison but must never be inherited.
 type CodexUsageTurns struct {
+	scope deadlineHash
 	links map[string]codexUsageTurn
 	order []string
 	next  int
 }
 
 type codexUsageTurn struct {
-	setting  string
-	deadline int64
-	update   bool
+	setting   string
+	deadline  int64
+	update    bool
+	ambiguous bool
 }
 
 const maxUsageTurns = 128
+
+// The connection is the first boundary. Also bind updates to the client,
+// selected credential and model in case any of them changes on a live socket.
+func (r *UsageReporter) turnScope() deadlineHash {
+	return deadlineScope(r.authID, r.authIndex, r.apiKey, r.model, r.correlation.SessionID)
+}
 
 func (t *CodexUsageTurns) Inherit(r *UsageReporter, body []byte) {
 	if len(t.links) == 0 || !util.JSONMayContainAnyField(body, "previous_response_id") {
 		return
 	}
-	t.InheritFrom(r, usageString(body, 512, "previous_response_id"))
+	v := readCodexUsageRequest(bytes.TrimSpace(body))
+	if !v.ambiguous {
+		t.inherit(r, deadlineString(v.parent), v.input)
+	}
 }
 
 // InheritFrom also accepts the verified parent of a steer successor.
 func (t *CodexUsageTurns) InheritFrom(r *UsageReporter, id string) {
+	t.inherit(r, id, nil)
+}
+
+func (t *CodexUsageTurns) inherit(r *UsageReporter, id string, input []byte) {
 	previous, ok := t.links[id]
-	if !ok || id == "" {
+	if !ok || previous.ambiguous || id == "" || t.scope != r.turnScope() {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.published {
+		return
+	}
+	l := r.deadlineLink()
+	l.parent, l.turns, l.originalEffort = deadlineID(id), t, r.effort
+	if l.invalid || l.contradictsParent() {
+		l.invalid = true
 		return
 	}
 	r.previousEffort = usage.ParseEffort(previous.setting)
-	if r.effortUpdate || r.execution.ClientUpdate != usage.EffortUnset ||
-		r.execution.Transform == usage.TransformPayload || r.execution.Transform == usage.TransformSuffix {
+	// A timed-out persistent update cannot establish the next turn's mode.
+	// Independent effort levels still survive as session settings.
+	expired := previous.deadline > 0 && previous.deadline <= r.requestedAt.Unix()
+	if expired && (previous.setting == "disabled" || previous.setting == "persistent") {
 		return
 	}
-	if previous.update && previous.setting != "" && r.effort != "persistent" {
+	explicit := r.effortUpdate || r.execution.ClientUpdate != usage.EffortUnset ||
+		r.execution.Transform == usage.TransformPayload || r.execution.Transform == usage.TransformSuffix
+	if !explicit && previous.update && previous.setting != "" && r.effort != "persistent" {
 		r.effort, r.effortUpdate = previous.setting, true
 		r.execution.EffortSource = usage.SourcePreviousResponse
 	}
-	// A duration (including a renewal) never establishes a new absolute time.
-	if previous.deadline > 0 && (r.effort == "" || r.effort == "disabled" || r.effort == "persistent") {
-		r.execution.DeadlineAt = previous.deadline
-		r.execution.DeadlineReason = usage.DeadlineInherited
+	// An explicit update may repeat "disabled" without changing the turn.
+	// A duration alone never establishes a new absolute time.
+	if previous.deadline > 0 && !expired && r.permitsDeadlineContinuation() {
+		if _, _, fresh := usageInputSettings(input, false, true); !fresh {
+			applyLinkedDeadline(&r.execution, previous.deadline, r.requestedAt)
+		}
+	}
+}
+
+// Retract only the fields borrowed from the parent. The current frame and
+// the upstream's own deadline remain independent evidence.
+func (r *UsageReporter) discardTurnInheritance() {
+	if r.link.turns == nil {
+		return
+	}
+	r.previousEffort = usage.EffortUnset
+	if r.execution.EffortSource == usage.SourcePreviousResponse {
+		r.effort, r.effortUpdate = r.link.originalEffort, false
+		r.setEffortSource()
+	}
+	if r.execution.DeadlineReason == usage.DeadlineInherited {
+		r.execution.DeadlineAt, r.execution.DeadlineReason = 0, usage.DeadlineUnset
 	}
 }
 
 func (t *CodexUsageTurns) Remember(r *UsageReporter, event []byte) {
-	r.mu.Lock()
-	deadline := r.responseExecution.DeadlineAt
-	r.mu.Unlock()
-	if deadline <= 0 {
-		deadline = r.execution.DeadlineAt
-	}
-	if r.effort == "" && deadline <= 0 && len(t.links) == 0 {
-		return
-	}
 	id := usageString(event, 512, "response.id")
 	if id == "" {
 		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	deadline, status, steered := r.responseExecution.DeadlineAt, r.responseExecution.Status, r.steered
+	if deadline <= 0 {
+		deadline = r.execution.DeadlineAt
+	}
+	if scope := r.turnScope(); t.scope != scope {
+		*t = CodexUsageTurns{scope: scope}
+	}
+	l := r.deadlineLink()
+	l.turns = nil
+	hash := deadlineID(id)
+	_, duplicate := t.links[id]
+	if duplicate && !(l.remembered && l.id == hash) {
+		t.links[id] = codexUsageTurn{ambiguous: true}
+		return
+	}
+	if l.invalid || !l.remembered && l.id != (deadlineHash{}) && l.id != hash ||
+		status != usage.StatusUnset && status != usage.StatusCompleted && !(status == usage.StatusIncomplete && steered) {
+		return
+	}
+	l.id, l.remembered = hash, true
 	if t.links == nil {
 		t.links = make(map[string]codexUsageTurn)
 	}
-	if _, ok := t.links[id]; !ok {
+	if !duplicate {
 		if len(t.order) < maxUsageTurns {
 			t.order = append(t.order, id)
 		} else {

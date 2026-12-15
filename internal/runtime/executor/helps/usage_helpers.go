@@ -36,7 +36,12 @@ type UsageReporter struct {
 	effort               string
 	effortUpdate         bool
 	previousEffort       usage.Effort
-	execution            usage.ExecutionInfo // Final request settings before the upstream attempt.
+	persistent           usage.PersistentInfo // Request settings and transport evidence.
+	newUserTurn          bool
+	link                 *responseDeadlineLink
+	steered              bool                     // Protected by mu. An accepted steer can continue an incomplete response.
+	responseProtocol     usage.PersistentProtocol // Protected by mu.
+	execution            usage.ExecutionInfo      // Final request settings before the upstream attempt.
 	upstreamTransport    usage.Transport
 	responseExecution    usage.ExecutionInfo // Protected by mu, independent of terminal usage.
 	stream               bool
@@ -478,6 +483,14 @@ func (r *UsageReporter) buildUsageRecord(model string, detail usage.Detail, fail
 		r.mu.Lock()
 		if primary {
 			record.Execution = combineExecution(r.execution, r.responseExecution)
+			record.Persistent = r.persistent
+			record.Persistent.Response = r.responseProtocol
+			if r.link != nil && !failed {
+				r.link.settle(&record.Execution, r.requestedAt)
+			}
+			if record.Persistent != (usage.PersistentInfo{}) && r.upstreamTransport != usage.TransportWebSocket && r.upstreamStatusCode > 0 {
+				record.Persistent.Sent = true
+			}
 			record.UpstreamTransport = r.upstreamTransport
 			record.PreviousEffort = r.previousEffort
 		}
@@ -509,7 +522,7 @@ func combineExecution(request, reply usage.ExecutionInfo) usage.ExecutionInfo {
 	request.ResponsePersistent = reply.ResponsePersistent
 	request.Status = reply.Status
 	request.IncompleteReason = reply.IncompleteReason
-	if reply.DeadlineAt > 0 {
+	if reply.DeadlineAt > 0 && !(reply.DeadlineReason == usage.DeadlineUpdated && request.DeadlineReason == usage.DeadlineInherited && request.DeadlineAt == reply.DeadlineAt) {
 		request.DeadlineAt, request.DeadlineReason = reply.DeadlineAt, reply.DeadlineReason
 	}
 	return request
