@@ -42,7 +42,7 @@ func TestObservabilityDefaultsSDK(t *testing.T) {
 	}
 	got, err := config.LoadConfig(path)
 	if err != nil || got.RequestLogRetention != cfg.RequestLogRetention || !got.UsageStatisticsPersistence() ||
-		got.UsageStatisticsMaxStorageMB != 0 || got.UsageStatisticsDetailRetentionDays != 30 {
+		got.UsageStatisticsMaxStorageMB != 0 || got.UsageStatisticsDetailRetentionDays != 0 {
 		t.Fatalf("SDK round trip lost explicit settings: %v", err)
 	}
 }

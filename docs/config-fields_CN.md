@@ -26,11 +26,11 @@
   "observability-defaults": {
     "request-log": false,
     "request-error-log": false,
-    "request-log-retention": {"max-total-size-mb": 1024, "days": 3},
+    "request-log-retention": {"max-total-size-mb": 1024, "days": 0},
     "logs-max-total-size-mb": 2048,
-    "logs-retention-days": 7,
+    "logs-retention-days": 0,
     "usage-statistics-persistence-enabled": false,
-    "usage-statistics-detail-retention-days": 30,
+    "usage-statistics-detail-retention-days": 0,
     "usage-statistics-max-storage-megabytes": 512
   }
 }

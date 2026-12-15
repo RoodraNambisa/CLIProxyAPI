@@ -372,7 +372,7 @@ func TestServiceUsageDefaultSkipsRestoreAndWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Service{cfg: cfg, usageStats: internalusage.NewRequestStatistics()}
-	if settings := s.usagePersistenceSettings(); settings.enabled || settings.maxBytes != 512<<20 || settings.retentionDays != 30 || settings.interval != time.Second {
+	if settings := s.usagePersistenceSettings(); settings.enabled || settings.maxBytes != 512<<20 || settings.retentionDays != 0 || settings.interval != time.Second {
 		t.Fatalf("unexpected snapshot settings: %+v", settings)
 	}
 	file := s.usageStatisticsFilePath()

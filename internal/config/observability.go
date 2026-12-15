@@ -18,11 +18,11 @@ func DefaultObservability() ObservabilitySettings {
 	return ObservabilitySettings{
 		RequestLog:                         false,
 		RequestErrorLog:                    false,
-		RequestLogRetention:                RequestLogRetention{MaxTotalSizeMB: 1024, Days: 3},
+		RequestLogRetention:                RequestLogRetention{MaxTotalSizeMB: 1024, Days: 0},
 		LogsMaxTotalSizeMB:                 2048,
-		LogsRetentionDays:                  7,
+		LogsRetentionDays:                  0,
 		UsageStatisticsPersistenceEnabled:  false,
-		UsageStatisticsDetailRetentionDays: 30,
+		UsageStatisticsDetailRetentionDays: 0,
 		UsageStatisticsMaxStorageMB:        512,
 	}
 }

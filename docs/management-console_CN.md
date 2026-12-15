@@ -72,7 +72,7 @@
 | --- | ---: | --- |
 | `usage-statistics-persistence-enabled` | false | 控制自动恢复与写入 |
 | `usage-statistics-persist-interval-seconds` | 0 | 开启落盘后，0 保留启动恢复和正常退出保存，正数增加定期写入 |
-| `usage-statistics-detail-retention-days` | 30 | 快照明细保留天数，0 不限天数 |
+| `usage-statistics-detail-retention-days` | 0 | 快照明细保留天数，0 不限天数 |
 | `usage-statistics-max-storage-megabytes` | 512 | 快照大小上限，单位 MB，0 不限容量 |
 
 自动写入的快照保留累计值和当时尚存的明细。快照天数和容量只限制磁盘明细，逐项设置，超限时先移除最旧明细。容量不足以存放汇总时会报告错误并保留上次完整快照。再次调大保留上限无法找回已清理的明细。新版流式快照格式为 v3，兼容旧 JSON 和 v2。回退旧服务端前请保留旧快照备份。

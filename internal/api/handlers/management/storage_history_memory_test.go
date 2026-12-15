@@ -29,10 +29,10 @@ func usageMemoryRouter(t *testing.T, source string) (*Handler, http.Handler) {
 func TestObservabilityDefaultsAndStorageEndpoints(t *testing.T) {
 	const defaults = `{
 		"request-log":false, "request-error-log":false,
-		"request-log-retention":{"max-total-size-mb":1024,"days":3},
-		"logs-max-total-size-mb":2048, "logs-retention-days":7,
+		"request-log-retention":{"max-total-size-mb":1024,"days":0},
+		"logs-max-total-size-mb":2048, "logs-retention-days":0,
 		"usage-statistics-persistence-enabled":false,
-		"usage-statistics-detail-retention-days":30, "usage-statistics-max-storage-megabytes":512
+		"usage-statistics-detail-retention-days":0, "usage-statistics-max-storage-megabytes":512
 	}`
 	h, r := usageMemoryRouter(t, "usage-statistics-enabled: true\n"+configFieldTail)
 	h.SetLogDirectory(t.TempDir())
@@ -85,9 +85,12 @@ func TestObservabilityDefaultsAndStorageEndpoints(t *testing.T) {
 			t.Fatalf("persisted settings differ after reload: %v", err)
 		}
 	}
-	check(false, 1024, 3, 2048, 7, 512, 30)
+	check(false, 1024, 0, 2048, 0, 512, 0)
 	requireConfigFieldStatus(t, configFieldRequest(r, "GET", "/config/observability-defaults", ""), 404)
 	requireConfigFieldStatus(t, configFieldRequest(r, "GET", "/config/request-log-retention", ""), 404)
+	write("PATCH", "/config", `{"request-log-retention":{"days":3},"logs-retention-days":7}`)
+	write("PATCH", "/usage/storage-config", `{"usage-statistics-detail-retention-days":30}`)
+	check(false, 1024, 3, 2048, 7, 512, 30)
 	write("PATCH", "/config", `{"request-log-retention":{"days":0},"logs-retention-days":0}`)
 	write("PATCH", "/usage/storage-config", `{"usage-statistics-persistence-enabled":true,"usage-statistics-detail-retention-days":0}`)
 	check(true, 1024, 0, 2048, 0, 512, 0)
@@ -96,9 +99,9 @@ func TestObservabilityDefaultsAndStorageEndpoints(t *testing.T) {
 	check(true, 0, 0, 0, 0, 0, 0)
 	write("DELETE", "/config/usage-statistics-persistence-enabled", "")
 	write("DELETE", "/config/request-log-retention/days", "")
-	check(false, 0, 3, 0, 0, 0, 0)
+	check(false, 0, 0, 0, 0, 0, 0)
 	write("PUT", "/config.yaml", "usage-statistics-enabled: true\n")
-	check(false, 1024, 3, 2048, 7, 512, 30)
+	check(false, 1024, 0, 2048, 0, 512, 0)
 }
 
 func TestUsageMemoryManagementReadWrite(t *testing.T) {

@@ -32,13 +32,13 @@ func TestObservabilityDefaultsAndPartialYAML(t *testing.T) {
 		source     string
 		size, days int
 	}{
-		{"{}", 1024, 3},
-		{"request-log-retention: {}", 1024, 3},
+		{"{}", 1024, 0},
+		{"request-log-retention: {}", 1024, 0},
 		{"request-log-retention: {days: 0}", 1024, 0},
-		{"request-log-retention: {max-total-size-mb: 0}", 0, 3},
+		{"request-log-retention: {max-total-size-mb: 0}", 0, 0},
 		{"limits: &r {days: 8}\nrequest-log-retention: *r", 1024, 8},
 		{"limits: &r {days: 8, max-total-size-mb: 128}\nrequest-log-retention: {<<: *r, days: 0}", 128, 0},
-		{"<<: {request-log-retention: {days: 9}}\nrequest-log-retention: {max-total-size-mb: 25}", 25, 3},
+		{"<<: {request-log-retention: {days: 9}}\nrequest-log-retention: {max-total-size-mb: 25}", 25, 0},
 	} {
 		cfg, err := ParseConfigBytes([]byte(tc.source))
 		if err != nil {
