@@ -25,6 +25,7 @@ type CodexQuotaObservation struct {
 	Source     string            `json:"source"`
 	Signals    map[string]string `json:"signals"`
 	Pools      []CodexQuotaPool  `json:"pools,omitempty"`
+	version    uint64
 }
 
 // Clone detaches the signal map before a snapshot leaves its owner.
@@ -80,7 +81,8 @@ func (m *Manager) recordCodexQuotaObservation(authID, instanceID, source string,
 		return false
 	}
 	pools, updated := mergeCodexQuotaPools(auth.codexQuotaObservation, observation)
-	if previous := auth.codexQuotaObservation; previous != nil && observedAt.Before(previous.ObservedAt) {
+	previous := auth.codexQuotaObservation
+	if previous != nil && observedAt.Before(previous.ObservedAt) {
 		if !updated {
 			return false
 		}
@@ -89,6 +91,12 @@ func (m *Manager) recordCodexQuotaObservation(authID, instanceID, source string,
 		observation = previous.Clone()
 	}
 	observation.Pools = pools
+	// A late update to a different pool can leave ObservedAt unchanged.
+	// Advance only on publication, under the existing manager lock.
+	observation.version = 1
+	if previous != nil {
+		observation.version += previous.version
+	}
 	auth.codexQuotaObservation = observation
 	return true
 }

@@ -40,11 +40,18 @@ func (h *Handler) GetKeyTraffic(c *gin.Context)        { h.batchTraffic(c, true)
 func (h *Handler) batchTraffic(c *gin.Context, keys bool) {
 	c.Header("Cache-Control", "no-store")
 	var query struct {
-		IDs []string `json:"ids"`
+		IDs           []string          `json:"ids"`
+		QuotaVersions map[string]string `json:"quota_versions"`
 	}
-	if c.ShouldBindJSON(&query) != nil || len(query.IDs) > 200 {
+	if c.ShouldBindJSON(&query) != nil || len(query.IDs) > 200 || len(query.QuotaVersions) > 200 {
 		trafficRequestError(c, http.StatusBadRequest, "invalid_batch", "provide at most 200 ids")
 		return
+	}
+	for id, version := range query.QuotaVersions {
+		if len(id) > 256 || len(version) > 64 {
+			trafficRequestError(c, http.StatusBadRequest, "invalid_batch", "invalid quota version")
+			return
+		}
 	}
 	for _, id := range query.IDs {
 		if len(id) > 256 {
@@ -61,7 +68,13 @@ func (h *Handler) batchTraffic(c *gin.Context, keys bool) {
 		c.JSON(200, gin.H{"as_of": now, "items": h.authManager.TrafficController().KeySnapshots(query.IDs, now)})
 		return
 	}
-	c.JSON(200, gin.H{"as_of": now, "items": h.authManager.CredentialTraffic(query.IDs, now)})
+	if len(query.QuotaVersions) == 0 {
+		c.JSON(http.StatusOK, gin.H{"as_of": now, "items": h.authManager.CredentialTraffic(query.IDs, now)})
+		return
+	}
+	cfg := h.currentConfig()
+	items := h.authManager.CredentialTrafficWithQuota(query.IDs, now, cfg != nil && cfg.Codex.ObserveQuota, query.QuotaVersions)
+	c.JSON(200, gin.H{"as_of": now, "items": items})
 }
 
 func (h *Handler) GetAdmissionOptions(c *gin.Context) {

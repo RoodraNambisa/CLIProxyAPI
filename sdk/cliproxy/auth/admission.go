@@ -172,53 +172,6 @@ func (m *Manager) authAdmissionQueue(priority int) config.AdmissionQueue {
 	return q
 }
 
-func (m *Manager) CredentialTraffic(indexes []string, now time.Time) []admission.Snapshot {
-	out := make([]admission.Snapshot, 0, len(indexes))
-	for _, index := range indexes {
-		m.mu.RLock()
-		var a *Auth
-		for id := range m.authIDsByIndex[index] {
-			if current := m.auths[id]; current != nil {
-				copyAuth := *current
-				a = &copyAuth
-				break
-			}
-		}
-		m.mu.RUnlock()
-		if a == nil {
-			continue
-		}
-		v := m.admission.Traffic.Lookup("credential", a.ID).Snapshot(now)
-		v.ID = index
-		summary, p := m.authRequestLimits(a)
-		v.Limit = p.concurrency
-		v.RPMLimit = p.limit
-		v.WindowMinutes = p.windowMinutes
-		u := m.authRequestLimiter().usageAt(a.ID, p, now)
-		v.WindowUsed = u.limit - u.remaining
-		v.Source = summary.Source
-		if p.limit == 0 {
-			v.WindowUsed, v.WindowMinutes = int(v.CurrentMinute), 1
-			if summary.Source == "fill_first" {
-				v.RPMLimit = summary.Limit
-				limiter := m.fillFirstLimiter()
-				limiter.mu.Lock()
-				if limiter.window == fillFirstMinuteWindow(now) {
-					v.WindowUsed = limiter.counts[a.ID]
-				} else {
-					v.WindowUsed = 0
-				}
-				limiter.mu.Unlock()
-			}
-		}
-		v.ConcurrencySource = summary.ConcurrencySource
-		v.QueueScope = admissionRouteGroup(p.priority)
-		v.Queued, _ = m.admission.Queue.Counts(admissionRouteGroup(p.priority))
-		out = append(out, v)
-	}
-	return out
-}
-
 func (m *Manager) reserveTargetConcurrency(a *Auth, opts core.Options) error {
 	p := m.routingAuthRequestLimitPolicyForAuth(a)
 	p.limit = 0

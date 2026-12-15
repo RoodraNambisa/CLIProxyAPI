@@ -102,9 +102,11 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 	}
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
 		h.applyCodexUpstreamInfo(entry, auth)
-		entry["quota_observation_enabled"] = false
-		if cfg := h.currentConfig(); cfg != nil {
-			entry["quota_observation_enabled"] = cfg.Codex.ObserveQuota
+		cfg := h.currentConfig()
+		enabled := cfg != nil && cfg.Codex.ObserveQuota
+		entry["quota_observation_enabled"] = enabled
+		if version := auth.CodexQuotaVersion(enabled); version != "" {
+			entry["quota_observation_version"] = version
 		}
 		if observation := auth.CodexQuotaSnapshot(); observation != nil {
 			entry["quota_observation"] = observation

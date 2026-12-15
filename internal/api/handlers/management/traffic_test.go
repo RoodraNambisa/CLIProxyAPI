@@ -37,6 +37,27 @@ func TestTrafficBatchUsesOpaqueIDsAndCapsRequests(t *testing.T) {
 	}
 }
 
+func TestCredentialTrafficQuotaVersionBounds(t *testing.T) {
+	m := coreauth.NewManager(nil, nil, nil)
+	defer m.TrafficController().Close()
+	h := &Handler{authManager: m}
+	versions := map[string]string{}
+	for i := range 201 {
+		versions[fmt.Sprint(i)] = "1"
+	}
+	for _, invalid := range []map[string]string{versions, {strings.Repeat("a", 257): "1"}, {"index": strings.Repeat("1", 65)}} {
+		body, err := json.Marshal(map[string]any{"ids": []string{"index"}, "quota_versions": invalid})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, w := newUsagePricingRequest(http.MethodPost, string(body))
+		h.GetCredentialTraffic(ctx)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "traffic_invalid_batch") {
+			t.Fatal("accepted out-of-bounds quota versions")
+		}
+	}
+}
+
 func TestAuthFileLimitSummaryIncludesConcurrencyWithoutTraffic(t *testing.T) {
 	rpm, concurrency := 20, 3
 	cfg := &config.Config{Routing: config.RoutingConfig{PriorityOverrides: []config.RoutingPriorityOverride{{

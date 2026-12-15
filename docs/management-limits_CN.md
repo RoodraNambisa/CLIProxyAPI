@@ -1,6 +1,6 @@
 # 管理端限流与并发
 
-排查等待或 429 时，先查客户端 Key，再查上游凭证。这里的限额由当前代理实例执行。上游服务商的剩余额度需另查。
+排查等待或 429 时，先查客户端 Key，再查上游凭证。这里的限额由当前代理实例执行。Codex 的剩余额度来自上游响应，见[同步剩余额度](#同步剩余额度)。
 
 只读接口的参数和响应示例见 [OpenAPI 定义](management-inspection.openapi.yaml)。下文路径相对于 `/v0/management`。如设置了管理访问前缀，将它放在该路径之前。沿用管理端鉴权，除完整 YAML 外，请求体使用 `Content-Type: application/json`。
 
@@ -83,6 +83,20 @@
 | 最近有多忙 | `rpm_60s` 是最近 60 秒开始数，`current_minute` 是本自然分钟开始数，`completed_rpm_60s` 是最近 60 秒结束数，包含失败。三者都不能代替多分钟窗口的 `window_used` |
 
 Key 快照省略 `source`、`concurrency_source` 和 `queue_scope`。凭证没有生效的次数上限时，快照仍用 `window_minutes=1` 和 `window_used` 显示本分钟开始数。
+
+### 同步剩余额度
+
+开启 `codex.observe-quota` 后，服务端会从实际请求的 HTTP 响应头或 WebSocket 事件更新内存中的额度。凭证页开启实时显示（`management-ui.credential-traffic`）时，每轮读取完成约 3 秒后再查询当前页。切到后台时暂停。请求量变化时，百分比可能保持原值，取决于上游是否提供了新数据。
+
+1. 从 `GET /auth-files` 读取每条记录的 `auth_index`、`quota_observation_version`、`quota_observation_enabled` 和 `quota_observation`。版本是本次凭证实例的不透明字符串。
+2. 调用 `POST /auth-files/traffic` 时，把需要同步的索引和各自的版本放入 `quota_versions`。每批最多 200 项，索引最长 256 字节，版本最长 64 字节。只传 `ids` 时沿用原流量响应。
+3. 收到 `quota_unchanged: true` 时保留上次数据。收到新版本时，用同一条的开关和观测整体替换旧值。观测缺失表示当前没有可展示的数据，开关关闭时隐藏被动额度。两种标记均缺失时使用列表快照。更换服务、替换凭证或进程重启后，重新加载列表获取新版本。
+
+```json
+{"ids":["a100000000000005"],"quota_versions":{"a100000000000005":"<列表返回的版本>"}}
+```
+
+`quota_observation.pools` 最多包含 8 个额度池。各池分别使用自己的 `observed_at`，主额度取 `id=codex`。剩余百分比按 `100 - X-Codex-Primary-Used-Percent` 或 `100 - X-Codex-Secondary-Used-Percent` 计算，真实的零值照常显示。手动查询和被动观测按窗口比较，优先显示有效且较新的结果。API 渠道也可能仅提供剩余请求数或 Token 数。
 
 ## 排队设置
 

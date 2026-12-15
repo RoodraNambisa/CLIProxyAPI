@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: CLIProxyAPI management inspection
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Read-only service tier and traffic inspection for one proxy instance.
     Prepend any configured access prefix to /v0/management.
@@ -103,11 +103,40 @@ paths:
   /auth-files/traffic:
     post:
       operationId: getCredentialTraffic
-      summary: Inspect current limits and traffic for selected credentials
-      description: Use files[].auth_index from GET /auth-files. Shared queue counts should be grouped by queue_scope.
-      requestBody: { $ref: '#/components/requestBodies/Batch' }
+      summary: Inspect credential limits, traffic and changes in observed Codex quota
+      description: |
+        Use files[].auth_index from GET /auth-files. Group shared queues by queue_scope.
+        To request passive quota changes, include the opaque quota_observation_version
+        from each listed credential, then use the last version received for that ID.
+        Omit quota_versions for counters only. This read never contacts providers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Batch'
+                - type: object
+                  properties:
+                    quota_versions:
+                      type: object
+                      maxProperties: 200
+                      description: Auth index (up to 256 bytes) to last observed version (up to 64 bytes).
+                      additionalProperties: { type: string, maxLength: 64 }
       responses:
-        '200': { $ref: '#/components/responses/Snapshots' }
+        '200':
+          description: Traffic for known IDs. Quota updates require a unique index and the same credential instance.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [as_of, items]
+                properties:
+                  as_of: { type: string, format: date-time }
+                  items:
+                    type: array
+                    maxItems: 200
+                    items: { $ref: '#/components/schemas/CredentialSnapshot' }
         '400': { $ref: '#/components/responses/InvalidRequest' }
         '503': { $ref: '#/components/responses/Unavailable' }
 components:
@@ -119,14 +148,7 @@ components:
       required: true
       content:
         application/json:
-          schema:
-            type: object
-            required: [ids]
-            properties:
-              ids:
-                type: array
-                maxItems: 200
-                items: { type: string, maxLength: 256, description: Opaque ID of at most 256 bytes }
+          schema: { $ref: '#/components/schemas/Batch' }
           example: { ids: [a100000000000005] }
   responses:
     Snapshots:
@@ -227,6 +249,60 @@ components:
               to: { type: string, format: date-time }
               requests: { type: integer, format: int64 }
               rpm: { type: number }
+    Batch:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          maxItems: 200
+          items: { type: string, maxLength: 256, description: Opaque ID of at most 256 bytes }
+    CredentialSnapshot:
+      type: object
+      allOf:
+        - $ref: '#/components/schemas/Snapshot'
+      properties:
+        quota_unchanged:
+          type: boolean
+          description: When true, retain the quota data associated with the requested version.
+        quota_observation_version:
+          type: string
+          maxLength: 64
+          description: Replacement version for this credential. Treat as opaque and discard on list or connection change.
+        quota_observation_enabled:
+          type: boolean
+          description: Present on a change. When false, hide the passive observation.
+        quota_observation:
+          $ref: '#/components/schemas/QuotaObservation'
+    QuotaObservation:
+      type: object
+      description: |
+        Replaces the passive snapshot. A changed version without this object clears the displayed observation.
+        Each pool has its own timestamp and source. Root signals can be empty.
+      required: [observed_at, source, signals]
+      properties:
+        observed_at: { type: string, format: date-time }
+        source: { type: string, enum: [http, websocket] }
+        signals:
+          type: object
+          additionalProperties: { type: string, maxLength: 512 }
+        pools:
+          type: array
+          maxItems: 8
+          items: { $ref: '#/components/schemas/QuotaPool' }
+    QuotaPool:
+      type: object
+      required: [id, observed_at, source, signals]
+      properties:
+        id: { type: string, maxLength: 128 }
+        name: { type: string, maxLength: 512 }
+        observed_at: { type: string, format: date-time }
+        source: { type: string, enum: [http, websocket] }
+        signals:
+          type: object
+          maxProperties: 8
+          description: Primary and secondary window usage, duration and reset hints within this pool.
+          additionalProperties: { type: string, maxLength: 512 }
     Snapshot:
       type: object
       required: [id, active, queued, waiting_credentials, concurrency_limit, rpm_60s, current_minute, completed_rpm_60s, rpm_limit, window_used, window_minutes, as_of]
