@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"slices"
 	"strings"
 	"time"
 )
@@ -59,26 +60,78 @@ func (s *CodexAttemptCatalog) Model(routeID, modelID string) *ModelInfo {
 	return cloneModelInfo(infos[modelID])
 }
 
-// A shared Codex slug can only advertise effort changes when every eligible
-// route supports them. Preserve per-client flags for targeted catalogs.
+// Count independently declared capabilities, including legacy Ultra declarations.
+// Registration maintains these totals so a catalog lookup needs no client scan.
+type codexCatalogCapabilities struct {
+	updates, persistent, ultra int
+}
+
+// SupportsCodexPersistent requires the native "disabled" effort to survive
+// validation. Budget-only routes convert levels to token counts first, and
+// "disabled" has no numeric equivalent.
+func (m *ModelInfo) SupportsCodexPersistent() bool {
+	if m == nil || m.Thinking == nil || !slices.Contains(m.Thinking.Modes, "persistent") {
+		return false
+	}
+	return m.UserDefined || len(m.Thinking.Levels) > 0 || (m.Thinking.Min == 0 && m.Thinking.Max == 0)
+}
+
+func (c *codexCatalogCapabilities) add(model *ModelInfo, delta int) {
+	if model.SupportConfigurationUpdate {
+		c.updates += delta
+	}
+	if thinking := model.Thinking; thinking != nil {
+		if model.SupportsCodexPersistent() {
+			c.persistent += delta
+		}
+		if slices.Contains(thinking.Modes, "ultra") || slices.Contains(thinking.Levels, "ultra") {
+			c.ultra += delta
+		}
+	}
+}
+
+// Only modify a catalog copy. Its metadata owner may itself be unavailable.
+func (c codexCatalogCapabilities) apply(out *ModelInfo, count int) {
+	out.SupportConfigurationUpdate = count > 0 && c.updates == count
+	persistent := count > 0 && c.persistent == count
+	ultra := count > 0 && c.ultra == count
+	if out.Thinking == nil {
+		if !persistent && !ultra {
+			return
+		}
+		out.Thinking = &ThinkingSupport{}
+	}
+	thinking := out.Thinking
+	thinking.Modes = slices.DeleteFunc(thinking.Modes, func(mode string) bool {
+		return mode == "persistent" && !persistent || mode == "ultra" && !ultra
+	})
+	if !ultra {
+		thinking.Levels = slices.DeleteFunc(thinking.Levels, func(level string) bool { return level == "ultra" })
+	} else if !slices.Contains(thinking.Modes, "ultra") && !slices.Contains(thinking.Levels, "ultra") {
+		thinking.Modes = append(thinking.Modes, "ultra")
+	}
+	if persistent && !slices.Contains(thinking.Modes, "persistent") {
+		thinking.Modes = append(thinking.Modes, "persistent")
+	}
+}
+
+// A shared Codex slug can only advertise capabilities common to eligible routes.
 func (r *ModelRegistry) catalogModelLocked(reg *ModelRegistration, info *ModelInfo, providers []string) *ModelInfo {
 	out := cloneModelInfo(info)
 	if out == nil || len(providers) != 1 || providers[0] != "codex" {
 		return out
 	}
-	count, supporting := reg.Providers["codex"], reg.codexUpdateClients
+	count, capabilities := reg.Providers["codex"], reg.codexCapabilities
 	for client, reason := range reg.SuspendedClients {
 		if r.clientProviders[client] != "codex" || modelSuspensionIsQuotaOnly(reason) || modelSuspensionIsNotFound(reason) {
 			continue
 		}
 		if model := r.clientModelInfos[client][info.ID]; model != nil {
 			count--
-			if model.SupportConfigurationUpdate {
-				supporting--
-			}
+			capabilities.add(model, -1)
 		}
 	}
-	out.SupportConfigurationUpdate = count > 0 && count == supporting
+	capabilities.apply(out, count)
 	return out
 }
 
@@ -113,24 +166,31 @@ func (r *ModelRegistry) GetOpenAIModelCatalog() ModelCatalogSnapshot {
 
 // CodexClientModelInfo resolves SDK catalog entries that have no scoped snapshot.
 func (r *ModelRegistry) CodexClientModelInfo(id string) *ModelInfo {
+	info, _ := r.CodexClientModelRoute(id)
+	return info
+}
+
+// CodexClientModelRoute resolves metadata and native eligibility in the same
+// snapshot. Unregistered SDK entries retain the static template fallback.
+func (r *ModelRegistry) CodexClientModelRoute(id string) (*ModelInfo, bool) {
 	r.mutex.RLock()
 	reg := r.models[id]
 	if reg == nil {
 		r.mutex.RUnlock()
-		return LookupStaticModelInfo(id)
+		return LookupStaticModelInfo(id), true
 	}
 	defer r.mutex.RUnlock()
 	now := time.Now()
 	reg = r.availableRegistrationLocked(id, reg, r.availabilityLocked(), now)
 	ps := r.providersForRegistrationLocked(reg, now)
 	if len(ps) == 1 && ps[0] == "codex" {
-		return r.catalogModelLocked(reg, reg.InfoByProvider["codex"], ps)
+		return r.catalogModelLocked(reg, reg.InfoByProvider["codex"], ps), true
 	}
 	info := cloneModelInfo(reg.Info)
 	if info != nil {
 		info.SupportConfigurationUpdate = false
 	}
-	return info
+	return info, false
 }
 
 // GetAvailableModelsForProviders returns one catalog snapshot using only the

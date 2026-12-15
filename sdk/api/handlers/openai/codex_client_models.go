@@ -116,8 +116,9 @@ func buildCodexClientModels(models []map[string]any, providersForModel codexClie
 			continue
 		}
 		var info *registry.ModelInfo
+		native := codexClientNativeRoute(id, providersForModel)
 		if len(infoForModel) == 0 && providersForModel == nil {
-			info = registry.GetGlobalRegistry().CodexClientModelInfo(id)
+			info, native = registry.GetGlobalRegistry().CodexClientModelRoute(id)
 		} else if len(infoForModel) == 0 {
 			info = registry.LookupModelInfo(id)
 		} else if infoForModel[0] != nil {
@@ -127,14 +128,13 @@ func buildCodexClientModels(models []map[string]any, providersForModel codexClie
 			continue
 		}
 
-		// A public alias may itself be another model's built-in slug. Select
-		// capabilities by the upstream name but keep the public routing key.
-		native := codexClientNativeRoute(id, providersForModel)
 		// The exported catalog helper has no provider callback. An explicitly
 		// compatible route must still not inherit native Codex capabilities.
 		if info != nil && info.Type == "openai-compatibility" {
 			native = false
 		}
+		// A public alias may itself be another model's built-in slug. Select
+		// capabilities by the upstream name but keep the public routing key.
 		templateID := id
 		if info != nil && info.UpstreamID != "" {
 			templateID = thinking.ParseSuffix(info.UpstreamID).ModelName

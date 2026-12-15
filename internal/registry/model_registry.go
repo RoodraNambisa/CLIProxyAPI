@@ -172,7 +172,7 @@ type ModelRegistration struct {
 	infoClientID         string
 	infoClientByProvider map[string]string
 	// Maintained on registration changes so public catalogs need no client scan.
-	codexUpdateClients int
+	codexCapabilities codexCatalogCapabilities
 	// Count is the number of active clients that can provide this model
 	Count int
 	// LastUpdated tracks when this registration was last modified
@@ -569,8 +569,8 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 func (r *ModelRegistry) replaceClientModelInfosLocked(clientID, provider string, models map[string]*ModelInfo) {
 	if r.clientProviders[clientID] == "codex" {
 		for id, old := range r.clientModelInfos[clientID] {
-			if reg := r.models[id]; reg != nil && old.SupportConfigurationUpdate {
-				reg.codexUpdateClients--
+			if reg := r.models[id]; reg != nil {
+				reg.codexCapabilities.add(old, -1)
 			}
 		}
 	}
@@ -581,8 +581,8 @@ func (r *ModelRegistry) replaceClientModelInfosLocked(clientID, provider string,
 	infos := make(map[string]*ModelInfo, len(models))
 	for id, model := range models {
 		infos[id] = cloneModelInfo(model)
-		if provider == "codex" && model.SupportConfigurationUpdate {
-			r.models[id].codexUpdateClients++
+		if provider == "codex" {
+			r.models[id].codexCapabilities.add(model, 1)
 		}
 	}
 	r.clientModelInfos[clientID] = infos

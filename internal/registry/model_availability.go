@@ -101,8 +101,8 @@ func (r *ModelRegistry) availableRegistrationLocked(modelID string, registration
 		filtered.Count--
 		if provider := r.clientProviders[clientID]; provider != "" {
 			filtered.Providers[provider]--
-			if provider == "codex" && r.clientModelInfos[clientID][modelID].SupportConfigurationUpdate {
-				filtered.codexUpdateClients--
+			if provider == "codex" {
+				filtered.codexCapabilities.add(r.clientModelInfos[clientID][modelID], -1)
 			}
 		}
 		delete(filtered.SuspendedClients, clientID)

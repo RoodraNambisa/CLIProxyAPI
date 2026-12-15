@@ -30,20 +30,23 @@ func applyCodexClientWorkModes(entry map[string]any, info *registry.ModelInfo, n
 	var ultra, persistent bool
 	if info != nil && info.Thinking != nil {
 		ultra = (native && slices.Contains(info.Thinking.Modes, "ultra")) || slices.Contains(info.Thinking.Levels, "ultra")
-		persistent = native && slices.Contains(info.Thinking.Modes, "persistent")
+		persistent = native && info.SupportsCodexPersistent()
 	}
-	messages, _ := entry["model_messages"].(map[string]any)
-	budget, _ := messages["persistent_turn_budget"].(map[string]any)
-	persistent = persistent && stringModelValue(messages, "persistent_instructions") != "" && intModelValue(budget, "budget_seconds") > 0
+	// Persistent is a declared route capability. The client has built-in
+	// guidance, accepts an explicit empty override and makes the budget optional.
 	raw, ok := entry["supported_reasoning_levels"].([]any)
 	if !ok {
+		removePersistentInstructions(entry)
 		return
 	}
 	levels := raw[:0]
 	haveUltra, havePersistent := false, false
+	agentEffort := stringModelValue(entry, "multi_agent_reasoning_effort")
+	agentSupported, fallback := false, ""
 	for _, v := range raw {
 		item, _ := v.(map[string]any)
-		switch stringModelValue(item, "effort") {
+		effort := stringModelValue(item, "effort")
+		switch effort {
 		case "persistent":
 			if !persistent || havePersistent {
 				continue
@@ -54,19 +57,29 @@ func applyCodexClientWorkModes(entry map[string]any, info *registry.ModelInfo, n
 				continue
 			}
 			haveUltra = true
+		default:
+			agentSupported = agentSupported || effort == agentEffort
+			if fallback != "max" {
+				fallback = effort
+			}
 		}
 		levels = append(levels, v)
 	}
-	if len(levels) > 0 {
+	if fallback != "" {
 		if ultra && !haveUltra {
 			levels = append(levels, map[string]any{"effort": "ultra", "description": codexClientReasoningDescription("ultra")})
 		}
 		if persistent && !havePersistent {
 			levels = append(levels, map[string]any{"effort": "persistent", "description": codexClientReasoningDescription("persistent")})
 		}
+		// Codex resolves Ultra to its override, Max, or the last non-Ultra
+		// option. A trailing Persistent is a picker mode, not a wire effort.
+		if ultra && persistent && !agentSupported {
+			entry["multi_agent_reasoning_effort"] = fallback
+		}
 	}
 	entry["supported_reasoning_levels"] = levels
-	if !persistent {
+	if !persistent || fallback == "" {
 		removePersistentInstructions(entry)
 	}
 }
