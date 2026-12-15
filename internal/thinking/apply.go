@@ -168,7 +168,7 @@ func applyThinking(body, sourceBody []byte, model, fromFormat, toFormat, provide
 			return ApplySummaryConfig(body, "openai-response", summary), nil
 		}
 		body = updated
-		if updates.folded {
+		if updates.useBodyEffort {
 			sourceBody = nil
 		}
 	}

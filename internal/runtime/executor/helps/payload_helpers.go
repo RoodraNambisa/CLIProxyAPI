@@ -31,10 +31,15 @@ func ApplyPayloadConfigWithRoot(cfg *config.Config, model, protocol, root string
 // including writes of the same value and explicit filters of absent fields.
 // Observers receive read-only buffer views and must not retain them.
 func ApplyPayloadConfigWithFieldObserver(cfg *config.Config, model, protocol, root string, payload, original []byte, requestedModel string, onFieldApplied func(string, []byte, []byte), sourceProtocols ...string) []byte {
-	return applyPayloadConfigWithSources(cfg, model, protocol, root, payload, original, requestedModel, onFieldApplied, sourceProtocols)
+	return applyPayloadConfigWithSources(cfg, model, protocol, root, payload, original, requestedModel, &payloadRuleHooks{onFieldApplied: onFieldApplied}, sourceProtocols)
 }
 
-func applyPayloadConfigWithSources(cfg *config.Config, model, protocol, root string, payload, original []byte, requestedModel string, onFieldApplied func(string, []byte, []byte), sourceProtocols []string, sources ...string) []byte {
+type payloadRuleHooks struct {
+	skipDefault    func(path string) bool
+	onFieldApplied func(string, []byte, []byte)
+}
+
+func applyPayloadConfigWithSources(cfg *config.Config, model, protocol, root string, payload, original []byte, requestedModel string, hooks *payloadRuleHooks, sourceProtocols []string, sources ...string) []byte {
 	if cfg == nil || len(payload) == 0 {
 		return payload
 	}
@@ -53,7 +58,17 @@ func applyPayloadConfigWithSources(cfg *config.Config, model, protocol, root str
 	if len(source) == 0 {
 		source = payload
 	}
+	if hooks == nil {
+		hooks = &payloadRuleHooks{}
+	}
+	onFieldApplied := hooks.onFieldApplied
 	appliedDefaults := make(map[string]struct{})
+	skipDefault := func(path string) bool {
+		if _, applied := appliedDefaults[path]; applied || path == "" {
+			return true
+		}
+		return gjson.GetBytes(source, path).Exists() || hooks.skipDefault != nil && hooks.skipDefault(path)
+	}
 	// Apply default rules: first write wins per field across all matching rules.
 	for i := range rules.Default {
 		rule := &rules.Default[i]
@@ -62,13 +77,7 @@ func applyPayloadConfigWithSources(cfg *config.Config, model, protocol, root str
 		}
 		for path, value := range rule.Params {
 			fullPath := buildPayloadPath(root, path)
-			if fullPath == "" {
-				continue
-			}
-			if gjson.GetBytes(source, fullPath).Exists() {
-				continue
-			}
-			if _, ok := appliedDefaults[fullPath]; ok {
+			if skipDefault(fullPath) {
 				continue
 			}
 			updated, errSet := sjson.SetBytes(out, fullPath, value)
@@ -90,13 +99,7 @@ func applyPayloadConfigWithSources(cfg *config.Config, model, protocol, root str
 		}
 		for path, value := range rule.Params {
 			fullPath := buildPayloadPath(root, path)
-			if fullPath == "" {
-				continue
-			}
-			if gjson.GetBytes(source, fullPath).Exists() {
-				continue
-			}
-			if _, ok := appliedDefaults[fullPath]; ok {
+			if skipDefault(fullPath) {
 				continue
 			}
 			rawValue, ok := payloadRawValue(value)

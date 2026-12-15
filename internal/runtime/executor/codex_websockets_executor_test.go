@@ -44,6 +44,69 @@ func TestBuildCodexWebsocketRequestBodyPreservesPreviousResponseID(t *testing.T)
 	}
 }
 
+func TestCodexWebsocketPayloadDefaultsUseOriginalRequest(t *testing.T) {
+	const timeline = `"input":[{"role":"user","content":"continue"},{"type":"configuration_update","reasoning":{"effort":"high"}}]`
+	models := []config.PayloadModelRule{{Name: "gpt-5.4", Protocol: "codex"}}
+	cfg := &config.Config{Payload: config.PayloadConfig{
+		Default:    []config.PayloadRule{{Models: models, Params: map[string]any{"reasoning.effort": "medium", "metadata.extra": "default"}}},
+		DefaultRaw: []config.PayloadRule{{Models: models, Params: map[string]any{"max_output_tokens": `222`}}},
+	}}
+	for _, transport := range []string{"stream", "websocket-stream", "websocket-http-fallback"} {
+		t.Run(transport, func(t *testing.T) {
+			body := testCodexRequestControlsWire(t, sdktranslator.FormatOpenAIResponse, transport, []byte(`{`+timeline+`}`), false, cfg,
+				func(_ *cliproxyauth.Auth, req *cliproxyexecutor.Request, opts *cliproxyexecutor.Options) {
+					req.Model = "gpt-5.4"
+					opts.OriginalRequest = []byte(`{"max_tokens":123,"reasoning":{"effort":"low"},` + timeline + `}`)
+				})
+			got := gjson.ParseBytes(body)
+			if got.Get("max_output_tokens").Exists() {
+				t.Fatal("translated original limit must block the default without restoring the limit")
+			}
+			if got.Get("reasoning.effort").Str != "high" || got.Get("input.#").Int() != 1 || got.Get("metadata.extra").Str != "default" {
+				t.Fatalf("expected folded high and independent default, got effort=%q items=%d extra=%q",
+					got.Get("reasoning.effort").Str, got.Get("input.#").Int(), got.Get("metadata.extra").Str)
+			}
+		})
+	}
+}
+
+func TestCodexWebsocketPayloadDefaultsRespectRenewal(t *testing.T) {
+	const (
+		history  = `{"type":"configuration_update","reasoning":{"effort":"disabled"}}`
+		tool     = `{"type":"function_call_output","call_id":"call_1","output":"ok"}`
+		renewal  = `{"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`
+		later    = `,{"type":"configuration_update","reasoning":{"effort":"high"}}`
+		retained = tool + "," + renewal
+		timeline = history + "," + retained
+	)
+	cfg := &config.Config{Payload: config.PayloadConfig{DefaultRaw: []config.PayloadRule{{
+		Models: []config.PayloadModelRule{{Name: "*", FromProtocol: "openai-response"}},
+		Params: map[string]any{"reasoning.effort": `"medium"`, "metadata.extra": `"kept"`},
+	}}}}
+	for _, transport := range []string{"http", "stream", "websocket", "websocket-stream", "websocket-http-fallback", "compact"} {
+		for _, tc := range []struct{ name, model, tail, root, wantInput string }{
+			{"fold", "gpt-5.4", "", "", retained},
+			{"later", "gpt-5.4", later, "high", retained},
+			{"native", "gpt-6.3-astra", "", "", timeline},
+			{"suffix", "gpt-5.4(low)", "", "low", retained},
+		} {
+			t.Run(transport+"/"+tc.name, func(t *testing.T) {
+				input := []byte(`{"tools":[{"type":"clock"}],"input":[` + timeline + tc.tail + `]}`)
+				wire := testCodexRequestControlsWire(t, sdktranslator.FormatOpenAIResponse, transport, input, false, cfg,
+					func(_ *cliproxyauth.Auth, req *cliproxyexecutor.Request, _ *cliproxyexecutor.Options) {
+						req.Model = tc.model
+					})
+				got := gjson.ParseBytes(wire)
+				effort := got.Get("reasoning.effort")
+				if effort.Exists() != (tc.root != "") || effort.Str != tc.root || got.Get("input").Raw != "["+tc.wantInput+"]" ||
+					got.Get("tools.0.type").Str != "clock" || got.Get("metadata.extra").Str != "kept" {
+					t.Fatalf("unexpected renewal: effort=%q update=%q items=%d", effort.Str, got.Get("input.0.reasoning.effort").Str, got.Get("input.#").Int())
+				}
+			})
+		}
+	}
+}
+
 func TestCodexWebsocketTurnStatePolicyStrip(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	headersCh := make(chan http.Header, 1)

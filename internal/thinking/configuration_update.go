@@ -45,8 +45,8 @@ func CodexEffort(config ThinkingConfig, support *registry.ThinkingSupport) strin
 }
 
 type codexUpdateResult struct {
-	found  bool
-	folded bool
+	found         bool
+	useBodyEffort bool
 }
 
 func codexUpdateEffort(level string, info *registry.ModelInfo, mapMaximum bool) (string, error) {
@@ -89,6 +89,12 @@ func normalizeCodexUpdates(body []byte, info *registry.ModelInfo, override, mapM
 		if item.Get("type").Str == "configuration_update" {
 			result.found = true
 			reasoning := item.Get("reasoning")
+			// A public renewal supersedes earlier effort choices, including a
+			// stale source baseline. A new explicit effort still wins below.
+			if !native && !override && reasoning.Get("experimental.persistent.deadline").Str == "24h" {
+				last = ""
+				result.useBodyEffort = true
+			}
 			effort := reasoning.Get("effort")
 			if value := strings.TrimSpace(effort.Str); effort.Type == gjson.String && value != "" {
 				level := strings.ToLower(value)
@@ -145,7 +151,7 @@ func normalizeCodexUpdates(body []byte, info *registry.ModelInfo, override, mapM
 	out := append(next, raw[input.Index+len(input.Raw)-1:]...)
 	if last != "" && !override {
 		out, err = foldCodexEffort(out, inputEnd, last)
-		result.folded = true
+		result.useBodyEffort = true
 	}
 	if err != nil {
 		return body, result, err

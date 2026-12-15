@@ -101,6 +101,53 @@ func TestCodexConfigurationUpdateFoldingOwnsOnlyRequestFields(t *testing.T) {
 	}
 }
 
+func TestCodexConfigurationUpdateRenewalResetsFoldedEffort(t *testing.T) {
+	const (
+		disabled = `{"type":"configuration_update","reasoning":{"effort":"disabled"}}`
+		high     = `{"type":"configuration_update","reasoning":{"effort":"high"}}`
+		tool     = `{"type":"function_call_output","call_id":"call_1","output":{"type":"configuration_update","reasoning":{"effort":"keep"}}}`
+		renewal  = `{"type":"configuration\u005fupdate","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}},"extra":9007199254740993}`
+		retained = tool + "," + renewal
+	)
+	for _, tc := range []struct {
+		name, timeline, wantInput, wantEffort string
+		native                                bool
+	}{
+		{"disabled", disabled + "," + retained, retained, "", false},
+		{"high", high + "," + retained, retained, "", false},
+		{"renewal only", retained, retained, "", false},
+		{"later choice", disabled + "," + retained + "," + high, retained, "high", false},
+		{"native", disabled + "," + retained, disabled + "," + retained, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &registry.ModelInfo{ID: "m", SupportConfigurationUpdate: tc.native,
+				Thinking: &registry.ThinkingSupport{Levels: []string{"low", "high"}}}
+			if tc.native {
+				info.Thinking.Modes = []string{"persistent"}
+			}
+			raw := `{"reasoning":{"context":"all_turns"},"input":[` + tc.timeline + `]}`
+			body := []byte(raw)
+			source := body
+			if tc.name == "renewal only" {
+				source = []byte(`{"reasoning":{"effort":"low"}}`)
+			}
+			for _, target := range []string{"codex", "openai-response"} {
+				out, err := thinking.ApplyThinkingWithModelInfo(body, source, "m", "openai-response", target, "codex", info)
+				if err != nil {
+					t.Fatalf("%s: %v", target, err)
+				}
+				got := gjson.ParseBytes(out)
+				effort := got.Get("reasoning.effort")
+				if effort.Exists() != (tc.wantEffort != "") || effort.Str != tc.wantEffort ||
+					got.Get("input").Raw != "["+tc.wantInput+"]" || got.Get("reasoning.context").Str != "all_turns" ||
+					!gjson.ValidBytes(out) || string(body) != raw {
+					t.Fatalf("%s: incorrect renewal fold: %s", target, out)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkCodexWorkModeTimeline(b *testing.B) {
 	body := []byte(`{"reasoning":{"effort":"high"},"input":[{"role":"user","content":"` + strings.Repeat("x", 1<<20) + `"},{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`)
 	for _, tc := range []struct {
