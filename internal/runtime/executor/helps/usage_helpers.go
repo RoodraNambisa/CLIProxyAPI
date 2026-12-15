@@ -38,7 +38,7 @@ type UsageReporter struct {
 	link                 *responseDeadlineLink
 	execution            usage.ExecutionInfo // Final request settings before the upstream attempt.
 	responseExecution    usage.ExecutionInfo // Protected by mu, independent of terminal usage.
-	responseID           deadlineHash        // Current envelope only, no transcript or borrowed IDs.
+	httpIdentity         httpResponseIdentity
 	requestedAt          time.Time
 	timing               usageResponseTiming
 	observedDetail       usage.Detail
@@ -54,12 +54,12 @@ type UsageReporter struct {
 	observed             bool
 	steered              bool // An accepted steer can continue an incomplete response.
 	responseProtocol     usage.PersistentProtocol
+	upstreamStatusCode   uint16 // Valid three-digit HTTP code, or zero if unknown.
 	observedAdditional   []observedModelUsage
 	executionDiagnostics *cliproxyexecutor.RequestExecutionDiagnostics
 	requestUsageOutcome  *cliproxyexecutor.RequestUsageOutcome
 	requestUsageAttempt  *cliproxyexecutor.RequestUsageAttempt
 	diagnosticSecrets    []string
-	upstreamStatusCode   int
 	upstreamRequestID    string
 }
 
@@ -142,7 +142,10 @@ func (r *UsageReporter) ObserveHTTPResponse(status int, headers http.Header) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.published {
-		r.upstreamStatusCode = status
+		r.upstreamStatusCode = 0
+		if status >= 100 && status <= 999 {
+			r.upstreamStatusCode = uint16(status)
+		}
 		r.upstreamRequestID = requestID
 	}
 }
@@ -350,7 +353,7 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 		}
 	}
 	additional := r.observedAdditional
-	responseStatus := r.upstreamStatusCode
+	responseStatus := int(r.upstreamStatusCode)
 	r.observedAdditional = nil
 	r.mu.Unlock()
 
@@ -496,7 +499,7 @@ func (r *UsageReporter) buildUsageRecord(model string, detail usage.Detail, fail
 			record.PreviousEffort = r.previousEffort
 		}
 		if failed {
-			record.UpstreamStatusCode = r.upstreamStatusCode
+			record.UpstreamStatusCode = int(r.upstreamStatusCode)
 			record.UpstreamRequestID = r.upstreamRequestID
 		}
 		r.mu.Unlock()

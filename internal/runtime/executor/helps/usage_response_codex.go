@@ -96,7 +96,7 @@ func (r *UsageReporter) observeResponsesFrame(frame []byte, eventType string, to
 	case usage.StatusFailed, usage.StatusCancelled, usage.StatusDisconnected:
 		return
 	case usage.StatusCompleted, usage.StatusIncomplete:
-		if (r.link != nil || r.responseID != (deadlineHash{})) &&
+		if (r.link != nil || r.httpIdentity.hasID()) &&
 			(evidence.Status == usage.StatusUnset || evidence.Status == usage.StatusCompleted || evidence.Status == dst.Status) {
 			return
 		}

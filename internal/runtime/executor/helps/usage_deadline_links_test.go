@@ -538,3 +538,18 @@ func BenchmarkUsageDeadlineParent(b *testing.B) {
 		})
 	}
 }
+
+func TestUsageDeadlineSurvivesOrdinaryTraffic(t *testing.T) {
+	var cache ResponseDeadlines
+	linkedExchange(t, &cache, nil, persistentPublic, deadlineEvent("root", linkedCutoff))
+	for i := range maxResponseDeadlines + 10 {
+		linkedExchange(t, &cache, nil, `{}`, deadlineEvent(fmt.Sprintf("other-%d", i), ""))
+	}
+	next := linkedExchange(t, &cache, nil, linkedRequest, deadlineEvent("next", ""))
+	if len(cache.ordinary) != maxResponseDeadlines || len(cache.ordinaryOrder) != maxResponseDeadlines {
+		t.Fatal("unbounded ordinary response cache")
+	}
+	if next.Execution.DeadlineReason != usage.DeadlineInherited {
+		t.Fatalf("ordinary traffic evicted active cutoff: %+v", next.Execution)
+	}
+}

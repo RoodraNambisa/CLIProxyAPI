@@ -235,7 +235,9 @@ func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.A
 	})
 
 	httpClient := helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
-	reporter.BindResponseDeadlines(httpReq, &e.deadlines)
+	if to == sdktranslator.FormatOpenAIResponse {
+		reporter.BindResponseDeadlines(httpReq, &e.deadlines)
+	}
 	httpResp, err := reporter.DoUpstreamHTTPRequest(httpClient, httpReq)
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
@@ -365,7 +367,9 @@ func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxy
 	})
 
 	httpClient := helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
-	reporter.BindResponseDeadlines(httpReq, &e.deadlines)
+	if to == sdktranslator.FormatOpenAIResponse {
+		reporter.BindResponseDeadlines(httpReq, &e.deadlines)
+	}
 	httpResp, err := reporter.DoUpstreamHTTPRequest(httpClient, httpReq)
 	if err != nil {
 		cleanupBodies()

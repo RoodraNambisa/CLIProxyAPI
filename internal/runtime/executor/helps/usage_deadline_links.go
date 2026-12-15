@@ -19,6 +19,11 @@ type ResponseDeadlines struct {
 	order      []deadlineKey
 	next       int
 	generation uint64
+
+	// Duplicate checks on ordinary responses must not evict confirmed chains.
+	ordinary      map[deadlineKey]struct{}
+	ordinaryOrder []deadlineKey
+	ordinaryNext  int
 }
 
 const maxResponseDeadlines = 1024
@@ -30,25 +35,61 @@ type responseCutoff struct {
 	generation uint64
 }
 
+// Before the first response envelope, digest holds the non-reversible
+// request scope for duplicate detection. Once cache has been consumed it
+// holds the response ID instead. Ordinary responses need no chain object.
+type httpResponseIdentity struct {
+	cache  *ResponseDeadlines
+	digest deadlineHash
+}
+
+func (h httpResponseIdentity) hasID() bool {
+	return h.cache == nil && h.digest != (deadlineHash{})
+}
+
+// Called once per unlinked request when its response ID is known. Even a
+// response that later fails makes this ID unsafe as another response's parent.
+func (c *ResponseDeadlines) observeOrdinary(key deadlineKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, found := c.links[key]; found {
+		c.links[key] = responseCutoff{}
+		return
+	}
+	if _, seen := c.ordinary[key]; seen {
+		return
+	}
+	if c.ordinary == nil {
+		c.ordinary = make(map[deadlineKey]struct{})
+	}
+	if len(c.ordinaryOrder) < maxResponseDeadlines {
+		c.ordinaryOrder = append(c.ordinaryOrder, key)
+	} else {
+		delete(c.ordinary, c.ordinaryOrder[c.ordinaryNext])
+		c.ordinaryOrder[c.ordinaryNext] = key
+		c.ordinaryNext = (c.ordinaryNext + 1) % maxResponseDeadlines
+	}
+	c.ordinary[key] = struct{}{}
+}
+
 type responseDeadlineLink struct {
-	cache               *ResponseDeadlines
-	scope, parent, id   deadlineHash
-	parentGeneration    uint64
-	reportedParent      deadlineHash
-	parentSeen, invalid bool
+	cache             *ResponseDeadlines
+	scope, parent, id deadlineHash
+	parentGeneration  uint64
+	reportedParent    deadlineHash
 
 	// A named output item can arrive before the first response envelope.
 	// Stage only its cutoff until the envelope establishes its owner.
-	pendingID     deadlineHash
-	pendingAt     int64
-	pendingReason usage.DeadlineReason
-	sequence      uint64
+	pendingID deadlineHash
+	pendingAt int64
+	sequence  uint64
 
 	// The connection serializes its history. Keep only the request's original
 	// effort so a later contradiction can undo a provisional WS inheritance.
-	turns          *CodexUsageTurns
-	originalEffort string
-	remembered     bool
+	turns                           *CodexUsageTurns
+	originalEffort                  string
+	pendingReason                   usage.DeadlineReason
+	parentSeen, invalid, remembered bool
 }
 
 func deadlineID(value string) deadlineHash {
@@ -99,6 +140,7 @@ func (r *UsageReporter) prepareDeadlineLink(s codexEfforts) {
 // BindResponseDeadlines is called after the final URL and headers are known.
 // An account change, key rotation or a different client session breaks the link.
 func (r *UsageReporter) BindResponseDeadlines(req *http.Request, cache *ResponseDeadlines) {
+	r.httpIdentity = httpResponseIdentity{}
 	if r.link != nil {
 		r.link.cache = nil
 	}
@@ -125,13 +167,14 @@ func (r *UsageReporter) BindResponseDeadlines(req *http.Request, cache *Response
 		}
 		*field = values[0]
 	}
+	scope := deadlineScope(r.provider, r.authID, r.authIndex, r.apiKey, r.model, r.correlation.SessionID,
+		req.URL.Scheme, req.URL.Host, req.URL.Path, auth, key, account)
 	if r.link == nil {
-		// Ordinary responses can also reuse an ID. Index it only for disambiguation.
-		r.link = &responseDeadlineLink{invalid: true}
+		r.httpIdentity = httpResponseIdentity{cache: cache, digest: scope}
+		return
 	}
 	r.link.cache = cache
-	r.link.scope = deadlineScope(r.provider, r.authID, r.authIndex, r.apiKey, r.model, r.correlation.SessionID,
-		req.URL.Scheme, req.URL.Host, req.URL.Path, auth, key, account)
+	r.link.scope = scope
 	if r.link.parent != (deadlineHash{}) {
 		// A parent that first appears while the request is in flight cannot
 		// identify this continuation. Verify the same entry again at settlement.
@@ -143,7 +186,13 @@ func (r *UsageReporter) BindResponseDeadlines(req *http.Request, cache *Response
 
 func (r *UsageReporter) deadlineLink() *responseDeadlineLink {
 	if r.link == nil {
-		r.link = &responseDeadlineLink{id: r.responseID}
+		if h := r.httpIdentity; h.cache != nil {
+			// An output item preceded the envelope. Never treat the scope as its ID.
+			r.link = &responseDeadlineLink{cache: h.cache, scope: h.digest, invalid: true}
+			r.httpIdentity = httpResponseIdentity{}
+		} else {
+			r.link = &responseDeadlineLink{id: h.digest}
+		}
 	}
 	return r.link
 }
@@ -205,8 +254,12 @@ func (r *UsageReporter) observeDeadlineIdentity(m *codexUsageFrame, e *usage.Exe
 			return
 		}
 		_, id := m.responseID()
-		if !m.ambiguous && (r.responseID == (deadlineHash{}) || r.responseID == id) {
-			r.responseID = id
+		if h := &r.httpIdentity; !m.ambiguous && (!h.hasID() || h.digest == id) {
+			if h.cache != nil {
+				h.cache.observeOrdinary(deadlineKey{scope: h.digest, id: id})
+				h.cache = nil
+			}
+			h.digest = id
 			return
 		}
 	}
@@ -264,6 +317,11 @@ func (l *responseDeadlineLink) settle(e *usage.ExecutionInfo, at time.Time) {
 		// An ambiguous identifier must not be handed to another continuation.
 		c.links[key] = responseCutoff{}
 		return
+	}
+	if _, duplicate := c.ordinary[key]; duplicate {
+		// Keep the veto in the confirmed window too, so a subsequent burst
+		// of ordinary traffic cannot make this conflicting ID eligible.
+		l.invalid = true
 	}
 	var cutoff responseCutoff
 	if e.Status == usage.StatusCompleted && !l.invalid && l.id != l.parent {
