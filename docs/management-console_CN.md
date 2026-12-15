@@ -46,13 +46,16 @@
 ### 接入脚本或智能体
 
 - 查看状态可单独导入[只读查询定义](management-inspection.openapi.yaml)。其中三个 POST 只查询数据。
-- [路由接口定义](routing-preview.openapi.yaml)包含只读诊断、会话绑定查询和凭证写入。只查询时可仅启用 GET 和 `POST /routing/diagnostics`。
+- [路由接口定义](routing-preview.openapi.yaml)包含只读诊断、会话绑定查询和凭证写入。只查询时可启用 GET、`POST /routing/diagnostics` 和只读的 `POST /routing/credential-options`。
 - [任务定义](management-tasks.openapi.yaml)还包含发起操作和取消操作。历史清理会修改已存记录。调用方应区分查询与启动任务的权限。
 - 按 HTTP 状态与 `code` 分支。新版错误保留 `error`，使用 `message` 展示原因。`retryable` 表示请求是否适合稍后再试。任务已经受理时，继续查询已有 ID，避免重复提交。
 - `task_summary.terminal` 为 `true` 时停止轮询。`completed_with_errors` 需要再看失败项。`progress.total` 为 `null` 时只展示已处理数量。
 - 当前版本使用服务器返回的强 `ETag` 做条件写入。`If-Match` 过期或渠道 `revision` 冲突时保留草稿，重新读取后比较。旧后端缺少强版本号时，客户端的保存前复核只能缩小冲突窗口。
 
 ## 内存明细与累计费用
+
+- 在「使用统计 → 模型价格 → 计费规则」按全局、优先级和凭证单独调整估算。长上下文默认开，Fast 与 Ultrafast 共用加速开关，默认关。见[计费依据与历史重算](usage-model-prices_CN.md)。
+- 在「使用统计 → 请求明细」选择工作模式、协议和续期列，展开一条请求查看转发和响应证据。见[持续工作状态](persistent-work_CN.md)。
 
 在「配置面板 → 维护与观测 → 使用统计」中设置内存上限。新配置可热更新。
 
@@ -80,7 +83,7 @@
 手动清理前，先确认磁盘快照已恢复。存在尚未合并的历史时，`POST /usage/prune` 返回 `409 usage_history_not_loaded`。开启使用统计和历史落盘，等恢复完成后再清理。若清理期间文件发生变化，任务以 `usage_history_changed` 结束，请刷新存储状态。暂停自动落盘期间如果更换了快照，重启后再加载新文件，避免覆盖原有历史。
 
 - `GET /usage/storage-config` 读取有效上限。`PUT /usage/storage-config` 支持单独修改任一项。
-- `GET /usage/prices` 返回 `defaults`、`defaults_as_of` 和自定义 `models`。`PATCH /usage/prices` 按模型合并。首次导入可带 `If-None-Match: *`，已有自定义项时返回 412。
+- `GET /usage/prices` 返回分档目录、计费规则、版本和自定义 `models`。`PUT /usage/billing` 只更新规则。`PATCH /usage/prices` 按模型合并。首次导入可带 `If-None-Match: *`，已有自定义项时返回 412。
 - `GET /usage/auths?auth_index=...&include_cost=true` 按指定凭证批量查累计金额。省略时间范围。`cost.amount_micros` 单位为百万分之一美元。`status` 为 `complete`、`partial` 或 `unavailable`。无统计时省略 `cost`。
 - 含汇总的管理导出使用版本 2，导入同时接受旧格式。汇总时间重叠且无法判定重复时返回 `409 usage_archive_overlap`，保持原数据。
 
