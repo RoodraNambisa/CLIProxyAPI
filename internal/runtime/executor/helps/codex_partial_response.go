@@ -22,8 +22,14 @@ func IsCodexPartialResponse(payload []byte) bool {
 	if !response.IsObject() || !strings.EqualFold(strings.TrimSpace(response.Get("status").String()), "incomplete") || CodexTerminalErrorNode(payload).Exists() || CodexTerminalHTTPStatus(payload) != 0 {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(response.Get("incomplete_details.reason").String())) {
-	case "max_tokens", "max_output_tokens", "content_filter":
+	return IsCodexPartialReason(response.Get("incomplete_details.reason").String())
+}
+
+// IsCodexPartialReason accepts an upstream time limit as normal termination,
+// without turning it into a credential failure or another upstream attempt.
+func IsCodexPartialReason(reason string) bool {
+	switch strings.ToLower(strings.TrimSpace(reason)) {
+	case "max_tokens", "max_output_tokens", "content_filter", "reasoning_deadline_exceeded":
 		return true
 	default:
 		return false

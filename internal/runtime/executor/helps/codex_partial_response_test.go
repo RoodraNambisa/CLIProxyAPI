@@ -16,6 +16,7 @@ func TestCodexPartialResultRejectsErrorsAndMalformedTerminals(t *testing.T) {
 		{"type", "response.incomplete", true}, {"type", "response.completed", true}, {"type", "response.done", true},
 		{"type", "response.failed", false}, {"type", "error", false}, {"type", "response.created", false},
 		{"response.status", "completed", false}, {"response.status", "cancelled", false}, {"response.status", nil, false},
+		{"response.incomplete_details.reason", "reasoning_deadline_exceeded", true},
 		{"response.incomplete_details.reason", "max_output_tokens", true}, {"response.incomplete_details.reason", "content_filter", true},
 		{"response.incomplete_details.reason", "server_error", false}, {"response.incomplete_details.reason", "", false},
 		{"error", map[string]any{"code": "misalignment_policy_violation"}, false}, {"response.error", "denied", false},

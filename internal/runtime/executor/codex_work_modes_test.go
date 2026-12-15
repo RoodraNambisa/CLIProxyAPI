@@ -206,7 +206,7 @@ func TestCodexPublicDeadlineWithHistoricalEffortAtTransport(t *testing.T) {
 			got := gjson.ParseBytes(wire)
 			if got.Get("reasoning.effort").Exists() || got.Get("reasoning.experimental.persistent.deadline").Str != "24h" ||
 				got.Get("input.#").Int() != 2 || got.Get("input.1.reasoning.experimental.persistent.deadline").Str != "24h" ||
-				got.Get("tools.0.type").Str != "clock" || got.Get("previous_response_id").Exists() != (transport == "compact") {
+				got.Get("tools.0.type").Str != "clock" || got.Get("previous_response_id").Exists() != (transport == "http" || transport == "stream" || transport == "compact") {
 				t.Fatalf("unexpected deadline replay: %s", wire)
 			}
 		})

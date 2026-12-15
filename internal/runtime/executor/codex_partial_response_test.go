@@ -22,10 +22,15 @@ import (
 
 func TestCodexPartialResponseAcrossTransports(t *testing.T) {
 	for _, mode := range []string{"http", "sse", "trusted", "trusted-multiline", "image", "ws", "ws-stream"} {
-		for index, kind := range []string{"response.incomplete", "response.completed", "response.done"} {
+		for _, tc := range []struct{ kind, reason string }{
+			{"response.incomplete", "max_tokens"},
+			{"response.completed", "max_output_tokens"},
+			{"response.done", "content_filter"},
+			{"response.incomplete", "reasoning_deadline_exceeded"},
+		} {
+			kind, reason := tc.kind, tc.reason
 			for _, release := range []bool{false, true} {
-				t.Run(fmt.Sprintf("%s/%s/release=%t", mode, kind, release), func(t *testing.T) {
-					reason := []string{"max_tokens", "max_output_tokens", "content_filter"}[index]
+				t.Run(fmt.Sprintf("%s/%s/%s/release=%t", mode, kind, reason, release), func(t *testing.T) {
 					terminal := []byte(fmt.Sprintf(`{"type":%q,"response":{"id":"partial","status":"incomplete","error":null,"incomplete_details":{"reason":%q},"output":[{"type":"message","content":[{"type":"output_text","text":"available"}]}],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}`, kind, reason))
 					websocketMode := strings.HasPrefix(mode, "ws")
 					stream := mode != "http" && mode != "ws"

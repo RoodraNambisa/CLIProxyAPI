@@ -254,8 +254,7 @@ func codexResponseIncompleteError(eventData []byte) statusErr {
 		code = "response_incomplete"
 	}
 	err := codexStreamStatusErr(codexStreamErrorStatus(code, http.StatusBadGateway), message, code, "server_error", nil)
-	switch strings.ToLower(reason) {
-	case "max_tokens", "max_output_tokens", "content_filter":
+	if helps.IsCodexPartialReason(reason) {
 		err.skipAuthResult = true
 	}
 	return err
@@ -366,6 +365,7 @@ func codexStreamStatusErr(status int, message, code, errType string, param *gjso
 // CodexExecutor is a stateless executor for Codex (OpenAI Responses API entrypoint).
 // If api_key is unavailable on auth, it falls back to legacy via ClientAdapter.
 type CodexExecutor struct {
+	deadlines               helps.ResponseDeadlines
 	identityPolicyOnce      sync.Once
 	identityPolicies        *config.CodexIdentityPolicySet
 	regions                 *proxyregion.Service
@@ -996,6 +996,10 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	from := opts.SourceFormat
 	to := sdktranslator.FromString("codex")
 	originalPayload, originalTranslated, body := e.translateCodexRequestBodies(ctx, from, to, baseModel, req, opts, false)
+	body, keepParent, err := prepareCodexHTTPContinuation(auth, baseURL, from, req.Payload, body)
+	if err != nil {
+		return resp, err
+	}
 
 	beforeThinking := body
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
@@ -1021,10 +1025,11 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, payloadBody, preparedTier.ServiceTierRule, reporter)
 	originalTranslated = nil
 	body, err = helps.RewriteCodexRequestEnvelope(body, helps.CodexRequestRewriteOptions{
-		Model:              baseModel,
-		Stream:             helps.CodexStreamForceEnabled,
-		StripResponseState: true,
-		EnsureInstructions: true,
+		Model:                  baseModel,
+		Stream:                 helps.CodexStreamForceEnabled,
+		StripResponseState:     true,
+		KeepPreviousResponseID: keepParent,
+		EnsureInstructions:     true,
 	})
 	if err != nil {
 		return resp, err
@@ -1069,6 +1074,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		return resp, err
 	}
 	reporter.SetCodexOutbound(upstreamBody, from.String())
+	reporter.BindResponseDeadlines(httpReq, &e.deadlines)
 	releasedOriginalPayload := slimCodexOriginalPayloadForTranslation(from, originalPayload)
 	releasedBody := slimCodexBodyForStreamUsage(body)
 	originalRef, bodyRef, unregisterBodies := codexStreamBodyRefs(ctx, opts, originalPayload, body, releasedOriginalPayload, releasedBody)
@@ -1100,7 +1106,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		guardModel = baseModel
 	}
 	httpClient := reporter.TrackHTTPClient(e.newCodexHTTPClient(ctx, auth, imageRequest))
-	httpResp, err := helps.DoCodexHTTPRequest(httpClient, httpReq, upstreamBody, auth, e.cfg)
+	httpResp, err := reporter.DoCodexHTTPRequest(httpClient, httpReq, upstreamBody, auth, e.cfg)
 	upstreamBody = nil
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
@@ -1334,6 +1340,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 		return resp, err
 	}
 	reporter.SetCodexOutbound(upstreamBody, from.String())
+	reporter.BindResponseDeadlines(httpReq, &e.deadlines)
 	releasedOriginalPayload := slimCodexOriginalPayloadForTranslation(from, originalPayload)
 	releasedBody := slimCodexBodyForStreamUsage(body)
 	originalRef, bodyRef, unregisterBodies := codexStreamBodyRefs(ctx, opts, originalPayload, body, releasedOriginalPayload, releasedBody)
@@ -1361,7 +1368,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 		AuthValue: authValue,
 	})
 	httpClient := reporter.TrackHTTPClient(e.newCodexHTTPClient(ctx, auth, imageRequest))
-	httpResp, err := helps.DoCodexHTTPRequest(httpClient, httpReq, upstreamBody, auth, e.cfg)
+	httpResp, err := reporter.DoCodexHTTPRequest(httpClient, httpReq, upstreamBody, auth, e.cfg)
 	upstreamBody = nil
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
@@ -1454,6 +1461,10 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	from := opts.SourceFormat
 	to := sdktranslator.FromString("codex")
 	originalPayload, originalTranslated, body := e.translateCodexRequestBodies(ctx, from, to, baseModel, req, opts, true, translated)
+	body, keepParent, err := prepareCodexHTTPContinuation(auth, baseURL, from, req.Payload, body)
+	if err != nil {
+		return nil, err
+	}
 
 	beforeThinking := body
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
@@ -1479,10 +1490,11 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	body = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayload, originalTranslated, payloadBody, preparedTier.ServiceTierRule, reporter)
 	originalTranslated = nil
 	body, err = helps.RewriteCodexRequestEnvelope(body, helps.CodexRequestRewriteOptions{
-		Model:              baseModel,
-		Stream:             helps.CodexStreamPreserve,
-		StripResponseState: true,
-		EnsureInstructions: true,
+		Model:                  baseModel,
+		Stream:                 helps.CodexStreamPreserve,
+		StripResponseState:     true,
+		KeepPreviousResponseID: keepParent,
+		EnsureInstructions:     true,
 	})
 	if err != nil {
 		return nil, err
@@ -1529,6 +1541,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 		return nil, err
 	}
 	reporter.SetCodexOutbound(upstreamBody, from.String())
+	reporter.BindResponseDeadlines(httpReq, &e.deadlines)
 	releasedOriginalPayload := slimCodexOriginalPayloadForTranslation(from, originalPayload)
 	releasedBody := slimCodexBodyForStreamUsage(body)
 	streamOriginalPayload, streamBody, unregisterStreamBodies := codexStreamBodyRefs(ctx, opts, originalPayload, body, releasedOriginalPayload, releasedBody)
@@ -1562,7 +1575,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 		guardModel = baseModel
 	}
 	httpClient := reporter.TrackHTTPClient(e.newCodexHTTPClient(ctx, auth, imageRequest))
-	httpResp, err := helps.DoCodexHTTPRequest(httpClient, httpReq, upstreamBody, auth, e.cfg)
+	httpResp, err := reporter.DoCodexHTTPRequest(httpClient, httpReq, upstreamBody, auth, e.cfg)
 	upstreamBody = nil
 	bootstrapPolicy := e.codexPreparedSessionIdentity(ctx, req, opts)
 	probe := helps.NewCodexBootstrapProbe(bootstrapPolicy.StreamBootstrapTimeout)

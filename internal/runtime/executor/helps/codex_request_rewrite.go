@@ -21,10 +21,11 @@ const (
 // CodexRequestRewriteOptions describes the top-level fields changed before a
 // request is sent to Codex. Nested JSON values are copied without reparsing.
 type CodexRequestRewriteOptions struct {
-	Model              string
-	Stream             CodexStreamRewrite
-	StripResponseState bool
-	EnsureInstructions bool
+	Model                  string
+	Stream                 CodexStreamRewrite
+	StripResponseState     bool
+	KeepPreviousResponseID bool
+	EnsureInstructions     bool
 }
 
 // RewriteCodexRequestEnvelope applies common Codex top-level mutations in one
@@ -59,7 +60,7 @@ func RewriteCodexRequestEnvelope(payload []byte, opts CodexRequestRewriteOptions
 				return
 			}
 		case codexRequestFieldResponseState:
-			if opts.StripResponseState {
+			if opts.StripResponseState && !(opts.KeepPreviousResponseID && gjson.ParseBytes(rawKey).Str == "previous_response_id") {
 				return
 			}
 		case codexRequestFieldStreamOptions:
