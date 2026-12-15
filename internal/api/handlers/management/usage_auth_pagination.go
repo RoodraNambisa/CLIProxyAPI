@@ -117,7 +117,8 @@ func (h *Handler) queryUsageAuthRows(stats *usage.RequestStatistics, query usage
 	var costs map[string]usage.AuthCost
 	if stats != nil {
 		if includeCost {
-			snapshots, costs = stats.AuthSummariesWithCosts(query.AuthIndexes, h.usageCostPrices())
+			prices, billing := h.usageBilling()
+			snapshots, costs = stats.AuthSummariesWithBilling(query.AuthIndexes, prices, billing)
 		} else {
 			snapshots = stats.AuthSummariesForQuery(query)
 		}

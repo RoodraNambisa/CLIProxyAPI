@@ -18,6 +18,7 @@ import (
 // and must never freeze the built-in rates into user configuration.
 var standardModelPrices = config.DefaultUsageModelPrices()
 var standardLongContextPrices = config.DefaultUsageLongContextPrices()
+var fastPrices, ultrafastPrices = config.DefaultUsageAcceleratedPrices()
 
 func flatCostPrice(p config.UsageModelPrice) usage.ModelPrice {
 	return usage.ModelPrice{
@@ -29,8 +30,15 @@ var standardCostPrices = func() map[string]usage.ModelPrice {
 	out := make(map[string]usage.ModelPrice, len(standardModelPrices))
 	for key, p := range standardModelPrices {
 		price := flatCostPrice(p)
+		price.Standard = true
 		if tier, ok := standardLongContextPrices[key]; ok {
 			price.LongContext = &tier
+		}
+		if rate, ok := fastPrices[key]; ok {
+			price.Fast = &rate
+		}
+		if rate, ok := ultrafastPrices[key]; ok {
+			price.Ultrafast = &rate
 		}
 		out[key] = price
 	}
@@ -39,17 +47,13 @@ var standardCostPrices = func() map[string]usage.ModelPrice {
 
 // GetUsagePrices returns the configured and built-in standard price tables.
 func (h *Handler) GetUsagePrices(c *gin.Context) {
-	pricing, ok := h.usagePricingSnapshot()
-	if !ok {
+	cfg := h.currentConfig()
+	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"models":                pricing.Models,
-		"defaults":              standardModelPrices,
-		"long_context_defaults": standardLongContextPrices,
-		"defaults_as_of":        config.UsageModelPricesAsOf,
-	})
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, usagePriceResponse(cfg))
 }
 
 // PutUsagePrices replaces the shared server-side model price table.
@@ -174,17 +178,12 @@ func (h *Handler) DeleteUsagePrice(c *gin.Context) {
 	}
 }
 
-func (h *Handler) usagePricingSnapshot() (config.UsagePricingConfig, bool) {
-	cfg := h.currentConfig()
-	if cfg == nil {
-		return config.UsagePricingConfig{}, false
-	}
-	return config.UsagePricingConfig{Models: cloneUsagePricingModels(cfg.UsagePricing.Models)}, true
-}
-
 // Cost callers only read these tables. The common case needs no per-page copy.
 func (h *Handler) usageCostPrices() map[string]usage.ModelPrice {
-	cfg := h.currentConfig()
+	return effectiveCostPrices(h.currentConfig())
+}
+
+func effectiveCostPrices(cfg *config.Config) map[string]usage.ModelPrice {
 	if cfg == nil || len(cfg.UsagePricing.Models) == 0 {
 		return standardCostPrices
 	}

@@ -134,6 +134,7 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.GET("/usage/tokens", s.mgmt.GetUsageTokens)
 		mgmt.GET("/usage/costs", s.mgmt.GetUsageCosts)
 		mgmt.GET("/usage/prices", s.mgmt.GetUsagePrices)
+		mgmt.PUT("/usage/billing", s.mgmt.PutUsageBilling)
 		mgmt.PUT("/usage/prices", s.mgmt.PutUsagePrices)
 		mgmt.PATCH("/usage/prices", s.mgmt.PatchUsagePrices)
 		mgmt.DELETE("/usage/prices", s.mgmt.DeleteUsagePrices)

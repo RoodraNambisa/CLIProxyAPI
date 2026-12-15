@@ -490,7 +490,7 @@ func (h *Handler) GetUsageCosts(c *gin.Context) {
 	if !ok {
 		return
 	}
-	query.Prices = h.usageCostPrices()
+	query.Prices, query.Billing = h.usageBilling()
 	var result usage.CostResult
 	if stats := h.usageStatisticsSnapshot(); stats != nil {
 		result = stats.Costs(query)
