@@ -23,6 +23,11 @@ func sameArchiveValue(a, b *archiveValue) bool {
 	if !slices.Equal(left.Billing, right.Billing) {
 		return false
 	}
+	// Before performance counters were added, otherwise identical rows had
+	// no timings. Skip those duplicates without replacing the local evidence.
+	if left.Timing == (performanceTotals{}) || right.Timing == (performanceTotals{}) {
+		left.Timing = right.Timing
+	}
 	left.First = left.First.UTC()
 	left.LastUsedAt = left.LastUsedAt.UTC()
 	right.First = right.First.UTC()

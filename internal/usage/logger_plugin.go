@@ -179,6 +179,7 @@ type usageSeriesKey struct {
 
 // apiStats holds aggregated metrics for a single API key.
 type apiStats struct {
+	Timing        performanceTotals
 	TotalRequests int64
 	SuccessCount  int64
 	FailureCount  int64
@@ -190,6 +191,7 @@ type apiStats struct {
 
 // modelStats holds aggregated metrics for a specific model within an API.
 type modelStats struct {
+	Timing        performanceTotals
 	TotalRequests int64
 	SuccessCount  int64
 	FailureCount  int64
@@ -200,6 +202,7 @@ type modelStats struct {
 }
 
 type authStats struct {
+	Timing        performanceTotals
 	Rows          int
 	TotalRequests int64
 	SuccessCount  int64
@@ -211,6 +214,7 @@ type authStats struct {
 }
 
 type authModelStats struct {
+	Timing performanceTotals
 	costAggregateStats
 	missingTier uint32
 	Rows        int
@@ -526,13 +530,16 @@ func updateAPIAggregates(stats *apiStats, modelStatsValue *modelStats, detail Re
 	if stats == nil || modelStatsValue == nil {
 		return
 	}
+	timing := detail.performance()
+	stats.Timing.merge(timing)
+	modelStatsValue.Timing.merge(timing)
 	updateUsageAggregate(
 		&stats.TotalRequests,
 		&stats.SuccessCount,
 		&stats.FailureCount,
 		&stats.TotalTokens,
 		&stats.Tokens,
-		detail,
+		&detail,
 	)
 	if stats.LastUsedAt.IsZero() || detail.Timestamp.After(stats.LastUsedAt) {
 		stats.LastUsedAt = detail.Timestamp
@@ -543,7 +550,7 @@ func updateAPIAggregates(stats *apiStats, modelStatsValue *modelStats, detail Re
 		&modelStatsValue.FailureCount,
 		&modelStatsValue.TotalTokens,
 		&modelStatsValue.Tokens,
-		detail,
+		&detail,
 	)
 	if modelStatsValue.LastUsedAt.IsZero() || detail.Timestamp.After(modelStatsValue.LastUsedAt) {
 		modelStatsValue.LastUsedAt = detail.Timestamp
@@ -554,7 +561,7 @@ func (s *RequestStatistics) updateAuthStats(model string, detail RequestDetail) 
 	updateAuthStatsMap(s.auths, model, detail)
 }
 
-func updateUsageAggregate(totalRequests, successCount, failureCount, totalTokens *int64, tokens *TokenStats, detail RequestDetail) {
+func updateUsageAggregate(totalRequests, successCount, failureCount, totalTokens *int64, tokens *TokenStats, detail *RequestDetail) TokenStats {
 	if detail.countsAsRequest() {
 		if totalRequests != nil {
 			*totalRequests = saturatingAddInt64(*totalRequests, 1)
@@ -572,8 +579,9 @@ func updateUsageAggregate(totalRequests, successCount, failureCount, totalTokens
 		*totalTokens = saturatingAddInt64(*totalTokens, normalizedTokens.TotalTokens)
 	}
 	if tokens != nil {
-		addTokenStats(tokens, normalizedTokens)
+		addNormalizedTokens(tokens, normalizedTokens)
 	}
+	return normalizedTokens
 }
 
 // Snapshot returns a copy of the aggregated metrics for external consumption.
@@ -1227,9 +1235,12 @@ func (s *RequestStatistics) dropRowLocked(modelStatsValue *modelStats, location 
 }
 
 func (s *RequestStatistics) removeDetailAggregatesLocked(apiName, modelName string, stats *apiStats, modelStatsValue *modelStats, detail RequestDetail, oldest bool) {
-	subtractUsageAggregate(&s.totalRequests, &s.successCount, &s.failureCount, &s.totalTokens, &s.tokens, detail)
-	subtractUsageAggregate(&stats.TotalRequests, &stats.SuccessCount, &stats.FailureCount, &stats.TotalTokens, &stats.Tokens, detail)
-	subtractUsageAggregate(&modelStatsValue.TotalRequests, &modelStatsValue.SuccessCount, &modelStatsValue.FailureCount, &modelStatsValue.TotalTokens, &modelStatsValue.Tokens, detail)
+	timing := detail.performance()
+	stats.Timing.remove(timing)
+	modelStatsValue.Timing.remove(timing)
+	subtractUsageAggregate(&s.totalRequests, &s.successCount, &s.failureCount, &s.totalTokens, &s.tokens, &detail)
+	subtractUsageAggregate(&stats.TotalRequests, &stats.SuccessCount, &stats.FailureCount, &stats.TotalTokens, &stats.Tokens, &detail)
+	subtractUsageAggregate(&modelStatsValue.TotalRequests, &modelStatsValue.SuccessCount, &modelStatsValue.FailureCount, &modelStatsValue.TotalTokens, &modelStatsValue.Tokens, &detail)
 	if !oldest && stats.LastUsedAt.Equal(detail.Timestamp) {
 		stats.LastUsedAt = time.Time{}
 	}
@@ -1237,7 +1248,7 @@ func (s *RequestStatistics) removeDetailAggregatesLocked(apiName, modelName stri
 		modelStatsValue.LastUsedAt = time.Time{}
 	}
 	if aggregate := s.models[modelName]; aggregate != nil {
-		aggregate.removeDetail(detail)
+		aggregate.removeMeasured(&detail, timing)
 		if !oldest && aggregate.LastUsedAt.Equal(detail.Timestamp) {
 			aggregate.LastUsedAt = time.Time{}
 		}
@@ -1250,7 +1261,7 @@ func (s *RequestStatistics) removeDetailAggregatesLocked(apiName, modelName stri
 		source = "unknown"
 	}
 	if aggregate := s.sources[source]; aggregate != nil {
-		aggregate.removeDetail(detail)
+		aggregate.removeMeasured(&detail, timing)
 		if !oldest && aggregate.LastUsedAt.Equal(detail.Timestamp) {
 			aggregate.LastUsedAt = time.Time{}
 		}
@@ -1569,7 +1580,7 @@ func (s *RequestStatistics) removeFromTimeBucketLocked(buckets map[int64]*usageA
 	}
 }
 
-func subtractUsageAggregate(totalRequests, successCount, failureCount, totalTokens *int64, tokens *TokenStats, detail RequestDetail) {
+func subtractUsageAggregate(totalRequests, successCount, failureCount, totalTokens *int64, tokens *TokenStats, detail *RequestDetail) TokenStats {
 	if detail.countsAsRequest() {
 		*totalRequests = subtractNonNegativeInt64(*totalRequests, 1)
 		if detail.Failed {
@@ -1579,7 +1590,9 @@ func subtractUsageAggregate(totalRequests, successCount, failureCount, totalToke
 		}
 	}
 	*totalTokens = subtractNonNegativeInt64(*totalTokens, detail.Tokens.TotalTokens)
-	subtractTokenStats(tokens, detail.Tokens)
+	normalized := normaliseTokenStats(detail.Tokens)
+	subtractNormalizedTokens(tokens, normalized)
+	return normalized
 }
 
 func (s *RequestStatistics) recordImported(apiName, modelName string, stats *apiStats, detail RequestDetail, now time.Time) {
@@ -1684,6 +1697,7 @@ func (s *RequestStatistics) rebuildLocked() {
 		stats.SuccessCount = 0
 		stats.FailureCount = 0
 		stats.TotalTokens = 0
+		stats.Timing = performanceTotals{}
 		stats.Tokens = TokenStats{}
 		stats.LastUsedAt = time.Time{}
 		if stats.Models == nil {
@@ -1698,6 +1712,7 @@ func (s *RequestStatistics) rebuildLocked() {
 			modelStatsValue.SuccessCount = 0
 			modelStatsValue.FailureCount = 0
 			modelStatsValue.TotalTokens = 0
+			modelStatsValue.Timing = performanceTotals{}
 			modelStatsValue.Tokens = TokenStats{}
 			modelStatsValue.LastUsedAt = time.Time{}
 			for idx, detail := range modelStatsValue.Details {

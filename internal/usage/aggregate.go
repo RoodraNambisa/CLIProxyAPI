@@ -15,39 +15,44 @@ const (
 )
 
 type aggregateStats struct {
-	DetailCount        int64      `json:"detail_count"`
-	TotalRequests      int64      `json:"total_requests"`
-	SuccessCount       int64      `json:"success_count"`
-	FailureCount       int64      `json:"failure_count"`
-	TotalTokens        int64      `json:"total_tokens"`
-	CalculableRequests int64      `json:"calculable_requests"`
-	CalculableTokens   int64      `json:"calculable_tokens"`
-	NonCachedInput     int64      `json:"non_cached_input"`
-	Tokens             TokenStats `json:"tokens"`
-	SuccessTokens      TokenStats `json:"success_tokens"`
-	FailureTokens      TokenStats `json:"failure_tokens"`
-	LastUsedAt         time.Time  `json:"last_used_at"`
+	Timing             performanceTotals `json:"timing,omitzero"`
+	DetailCount        int64             `json:"detail_count"`
+	TotalRequests      int64             `json:"total_requests"`
+	SuccessCount       int64             `json:"success_count"`
+	FailureCount       int64             `json:"failure_count"`
+	TotalTokens        int64             `json:"total_tokens"`
+	CalculableRequests int64             `json:"calculable_requests"`
+	CalculableTokens   int64             `json:"calculable_tokens"`
+	NonCachedInput     int64             `json:"non_cached_input"`
+	Tokens             TokenStats        `json:"tokens"`
+	SuccessTokens      TokenStats        `json:"success_tokens"`
+	FailureTokens      TokenStats        `json:"failure_tokens"`
+	LastUsedAt         time.Time         `json:"last_used_at"`
 }
 
 type usageAggregateBucket struct {
-	Total       aggregateStats
-	APIs        map[string]*aggregateStats
-	Models      map[string]*aggregateStats
-	APIModels   map[string]map[string]*aggregateStats
-	Auths       map[string]*aggregateStats
-	AuthModels  map[string]map[string]*aggregateStats
-	AuthSources map[string]map[string]*aggregateStats
-	Sources     map[string]*aggregateStats
-	billing     billingBuckets
-	missingTier map[archiveSeries]uint32
-	detailIDs   []uint64
-	failures    usageFailureCounts
+	Total        aggregateStats
+	APIs         map[string]*aggregateStats
+	Models       map[string]*aggregateStats
+	APIModels    map[string]map[string]*aggregateStats
+	Auths        map[string]*aggregateStats
+	AuthModels   map[string]map[string]*aggregateStats
+	AuthSources  map[string]map[string]*aggregateStats
+	Sources      map[string]*aggregateStats
+	billing      billingBuckets
+	missingTier  map[archiveSeries]uint32
+	detailIDs    []uint64
+	failures     usageFailureCounts
+	partial      bool
+	partialAuths map[string]bool
 }
 
 type usageAggregateProjection struct {
-	archive func(*usageAggregateBucket, archiveSeries, *archiveValue)
-	add     func(*usageAggregateBucket, string, string, RequestDetail)
-	merge   func(*usageAggregateBucket, *usageAggregateBucket)
+	trackAuthEdges bool
+	authIndex      string
+	archive        func(*usageAggregateBucket, archiveSeries, *archiveValue)
+	add            func(*usageAggregateBucket, string, string, RequestDetail)
+	merge          func(*usageAggregateBucket, *usageAggregateBucket)
 }
 
 type usageDetailRef struct {
@@ -77,11 +82,16 @@ func newUsageAggregateBucket() *usageAggregateBucket {
 }
 
 func (a *aggregateStats) addDetail(detail RequestDetail) {
+	a.addMeasured(&detail, detail.performance())
+}
+
+func (a *aggregateStats) addMeasured(detail *RequestDetail, timing performanceTotals) {
 	if a == nil {
 		return
 	}
+	a.Timing.merge(timing)
 	a.DetailCount = saturatingAddInt64(a.DetailCount, 1)
-	updateUsageAggregate(
+	normalizedTokens := updateUsageAggregate(
 		&a.TotalRequests,
 		&a.SuccessCount,
 		&a.FailureCount,
@@ -90,11 +100,10 @@ func (a *aggregateStats) addDetail(detail RequestDetail) {
 		detail,
 	)
 	if detail.Failed {
-		addTokenStats(&a.FailureTokens, detail.Tokens)
+		addNormalizedTokens(&a.FailureTokens, normalizedTokens)
 	} else {
-		addTokenStats(&a.SuccessTokens, detail.Tokens)
+		addNormalizedTokens(&a.SuccessTokens, normalizedTokens)
 	}
-	normalizedTokens := normaliseTokenStats(detail.Tokens)
 	if hasCostBreakdown(normalizedTokens) {
 		if detail.countsAsRequest() {
 			a.CalculableRequests = saturatingAddInt64(a.CalculableRequests, 1)
@@ -111,6 +120,7 @@ func (a *aggregateStats) merge(other aggregateStats) {
 	if a == nil {
 		return
 	}
+	a.Timing.merge(other.Timing)
 	a.DetailCount = saturatingAddInt64(a.DetailCount, other.DetailCount)
 	a.TotalRequests = saturatingAddInt64(a.TotalRequests, other.TotalRequests)
 	a.SuccessCount = saturatingAddInt64(a.SuccessCount, other.SuccessCount)
@@ -127,12 +137,13 @@ func (a *aggregateStats) merge(other aggregateStats) {
 	}
 }
 
-func (a *aggregateStats) removeDetail(detail RequestDetail) {
+func (a *aggregateStats) removeMeasured(detail *RequestDetail, timing performanceTotals) {
 	if a == nil {
 		return
 	}
+	a.Timing.remove(timing)
 	a.DetailCount = subtractNonNegativeInt64(a.DetailCount, 1)
-	subtractUsageAggregate(
+	normalizedTokens := subtractUsageAggregate(
 		&a.TotalRequests,
 		&a.SuccessCount,
 		&a.FailureCount,
@@ -141,11 +152,10 @@ func (a *aggregateStats) removeDetail(detail RequestDetail) {
 		detail,
 	)
 	if detail.Failed {
-		subtractTokenStats(&a.FailureTokens, detail.Tokens)
+		subtractNormalizedTokens(&a.FailureTokens, normalizedTokens)
 	} else {
-		subtractTokenStats(&a.SuccessTokens, detail.Tokens)
+		subtractNormalizedTokens(&a.SuccessTokens, normalizedTokens)
 	}
-	normalizedTokens := normaliseTokenStats(detail.Tokens)
 	if hasCostBreakdown(normalizedTokens) {
 		if detail.countsAsRequest() {
 			a.CalculableRequests = subtractNonNegativeInt64(a.CalculableRequests, 1)
@@ -159,10 +169,12 @@ func (a *aggregateStats) removeDetail(detail RequestDetail) {
 }
 
 func addTokenStats(target *TokenStats, value TokenStats) {
-	if target == nil {
-		return
+	if target != nil {
+		addNormalizedTokens(target, normaliseTokenStats(value))
 	}
-	value = normaliseTokenStats(value)
+}
+
+func addNormalizedTokens(target *TokenStats, value TokenStats) {
 	target.InputTokens = saturatingAddInt64(target.InputTokens, value.InputTokens)
 	target.OutputTokens = saturatingAddInt64(target.OutputTokens, value.OutputTokens)
 	target.ReasoningTokens = saturatingAddInt64(target.ReasoningTokens, value.ReasoningTokens)
@@ -172,10 +184,12 @@ func addTokenStats(target *TokenStats, value TokenStats) {
 }
 
 func subtractTokenStats(target *TokenStats, value TokenStats) {
-	if target == nil {
-		return
+	if target != nil {
+		subtractNormalizedTokens(target, normaliseTokenStats(value))
 	}
-	value = normaliseTokenStats(value)
+}
+
+func subtractNormalizedTokens(target *TokenStats, value TokenStats) {
 	target.InputTokens = subtractNonNegativeInt64(target.InputTokens, value.InputTokens)
 	target.OutputTokens = subtractNonNegativeInt64(target.OutputTokens, value.OutputTokens)
 	target.ReasoningTokens = subtractNonNegativeInt64(target.ReasoningTokens, value.ReasoningTokens)
@@ -212,24 +226,25 @@ func (b *usageAggregateBucket) add(apiName, modelName string, detail RequestDeta
 	if modelName == "" {
 		modelName = "unknown"
 	}
-	b.Total.addDetail(detail)
+	timing := detail.performance()
+	b.Total.addMeasured(&detail, timing)
 	b.failures.add(modelName, detail, 1)
-	ensureAggregate(b.APIs, apiName).addDetail(detail)
-	ensureAggregate(b.Models, modelName).addDetail(detail)
-	ensureNestedAggregate(b.APIModels, apiName, modelName).addDetail(detail)
+	ensureAggregate(b.APIs, apiName).addMeasured(&detail, timing)
+	ensureAggregate(b.Models, modelName).addMeasured(&detail, timing)
+	ensureNestedAggregate(b.APIModels, apiName, modelName).addMeasured(&detail, timing)
 
 	authIndex := strings.TrimSpace(detail.AuthIndex)
 	if authIndex == "" {
 		authIndex = "unknown"
 	}
-	ensureAggregate(b.Auths, authIndex).addDetail(detail)
-	ensureNestedAggregate(b.AuthModels, authIndex, modelName).addDetail(detail)
+	ensureAggregate(b.Auths, authIndex).addMeasured(&detail, timing)
+	ensureNestedAggregate(b.AuthModels, authIndex, modelName).addMeasured(&detail, timing)
 	source := strings.TrimSpace(detail.Source)
 	if source == "" {
 		source = "unknown"
 	}
-	ensureAggregate(b.Sources, source).addDetail(detail)
-	ensureNestedAggregate(b.AuthSources, authIndex, source).addDetail(detail)
+	ensureAggregate(b.Sources, source).addMeasured(&detail, timing)
+	ensureNestedAggregate(b.AuthSources, authIndex, source).addMeasured(&detail, timing)
 	if detail.internalID != 0 {
 		b.detailIDs = append(b.detailIDs, detail.internalID)
 	}
@@ -264,42 +279,43 @@ func (b *usageAggregateBucket) remove(apiName, modelName string, detail RequestD
 	if b.billing != nil || b.missingTier != nil {
 		b.removeBilling(apiName, modelName, &detail)
 	}
-	b.Total.removeDetail(detail)
+	timing := detail.performance()
+	b.Total.removeMeasured(&detail, timing)
 	b.failures.add(modelName, detail, -1)
-	removeAggregateDetail(b.APIs, apiName, detail)
-	removeAggregateDetail(b.Models, modelName, detail)
-	removeNestedAggregateDetail(b.APIModels, apiName, modelName, detail)
+	removeAggregateDetail(b.APIs, apiName, &detail, timing)
+	removeAggregateDetail(b.Models, modelName, &detail, timing)
+	removeNestedAggregateDetail(b.APIModels, apiName, modelName, &detail, timing)
 	authIndex := strings.TrimSpace(detail.AuthIndex)
 	if authIndex == "" {
 		authIndex = "unknown"
 	}
-	removeAggregateDetail(b.Auths, authIndex, detail)
-	removeNestedAggregateDetail(b.AuthModels, authIndex, modelName, detail)
+	removeAggregateDetail(b.Auths, authIndex, &detail, timing)
+	removeNestedAggregateDetail(b.AuthModels, authIndex, modelName, &detail, timing)
 	source := strings.TrimSpace(detail.Source)
 	if source == "" {
 		source = "unknown"
 	}
-	removeAggregateDetail(b.Sources, source, detail)
-	removeNestedAggregateDetail(b.AuthSources, authIndex, source, detail)
+	removeAggregateDetail(b.Sources, source, &detail, timing)
+	removeNestedAggregateDetail(b.AuthSources, authIndex, source, &detail, timing)
 }
 
-func removeAggregateDetail(values map[string]*aggregateStats, key string, detail RequestDetail) {
+func removeAggregateDetail(values map[string]*aggregateStats, key string, detail *RequestDetail, timing performanceTotals) {
 	value := values[key]
 	if value == nil {
 		return
 	}
-	value.removeDetail(detail)
+	value.removeMeasured(detail, timing)
 	if value.empty() {
 		delete(values, key)
 	}
 }
 
-func removeNestedAggregateDetail(values map[string]map[string]*aggregateStats, first, second string, detail RequestDetail) {
+func removeNestedAggregateDetail(values map[string]map[string]*aggregateStats, first, second string, detail *RequestDetail, timing performanceTotals) {
 	nested := values[first]
 	if nested == nil {
 		return
 	}
-	removeAggregateDetail(nested, second, detail)
+	removeAggregateDetail(nested, second, detail, timing)
 	if len(nested) == 0 {
 		delete(values, first)
 	}
@@ -434,14 +450,26 @@ func (s *RequestStatistics) pruneTimeBucketsLocked(now time.Time) {
 	}
 }
 
-func (s *RequestStatistics) pruneExpiredBuckets(now time.Time) {
-	if s == nil {
+// lockAggregatesForRead leaves the read lock held with a sorted index. An
+// out-of-order completion may arrive between sorting and reacquiring the lock.
+// The common case (clean, already pruned this minute) needs no writer lock.
+func (s *RequestStatistics) lockAggregatesForRead(now time.Time) {
+	minute := now.UTC().Truncate(time.Minute).Unix()
+	s.mu.RLock()
+	if s.lastPrunedMinute == minute && !s.detailIndexDirty {
 		return
 	}
-	s.mu.Lock()
-	s.pruneTimeBucketsLocked(now)
-	s.sortDetailIndexLocked()
-	s.mu.Unlock()
+	for {
+		s.mu.RUnlock()
+		s.mu.Lock()
+		s.pruneTimeBucketsLocked(now)
+		s.sortDetailIndexLocked()
+		s.mu.Unlock()
+		s.mu.RLock()
+		if !s.detailIndexDirty {
+			return
+		}
+	}
 }
 
 func (s *RequestStatistics) insertDetailRefLocked(ref usageDetailRef, imageAttempt bool) {
@@ -629,7 +657,20 @@ func (s *RequestStatistics) aggregateProjectedRangeLocked(timeRange TimeRange, p
 		return result
 	}
 	if s.archive != nil && projection.archive != nil {
-		s.archive.visit(timeRange, func(k archiveSeries, v *archiveValue) { projection.archive(result, k, v) })
+		var onPartial func(archiveSeries)
+		if projection.trackAuthEdges {
+			onPartial = func(k archiveSeries) {
+				if k.Auth == "" {
+					return
+				}
+				if result.partialAuths == nil {
+					result.partialAuths = make(map[string]bool)
+				}
+				result.partialAuths[k.Auth] = true
+				ensureAggregate(result.Auths, k.Auth)
+			}
+		}
+		result.partial = s.archive.visitAuth(timeRange, projection.authIndex, onPartial, func(k archiveSeries, v *archiveValue) { projection.archive(result, k, v) })
 	}
 	if s.coversHistoryLocked(timeRange) {
 		for _, bucket := range s.dayBuckets {
@@ -707,16 +748,17 @@ func summaryAggregateProjection(includeSources bool) usageAggregateProjection {
 			ensureNestedAggregate(target.APIModels, k.API, k.Model).merge(v.aggregateStats)
 		},
 		add: func(target *usageAggregateBucket, apiName, modelName string, detail RequestDetail) {
-			target.Total.addDetail(detail)
-			ensureAggregate(target.APIs, apiName).addDetail(detail)
-			ensureAggregate(target.Models, modelName).addDetail(detail)
-			ensureNestedAggregate(target.APIModels, apiName, modelName).addDetail(detail)
+			timing := detail.performance()
+			target.Total.addMeasured(&detail, timing)
+			ensureAggregate(target.APIs, apiName).addMeasured(&detail, timing)
+			ensureAggregate(target.Models, modelName).addMeasured(&detail, timing)
+			ensureNestedAggregate(target.APIModels, apiName, modelName).addMeasured(&detail, timing)
 			if includeSources {
 				source := strings.TrimSpace(detail.Source)
 				if source == "" {
 					source = "unknown"
 				}
-				ensureAggregate(target.Sources, source).addDetail(detail)
+				ensureAggregate(target.Sources, source).addMeasured(&detail, timing)
 			}
 		},
 		merge: func(target, source *usageAggregateBucket) {
@@ -734,8 +776,10 @@ func summaryAggregateProjection(includeSources bool) usageAggregateProjection {
 	}
 }
 
-func authAggregateProjection() usageAggregateProjection {
+func authAggregateProjection(selected string) usageAggregateProjection {
 	return usageAggregateProjection{
+		authIndex:      selected,
+		trackAuthEdges: selected == "",
 		archive: func(target *usageAggregateBucket, k archiveSeries, v *archiveValue) {
 			if k.Auth == "" {
 				return
@@ -748,11 +792,24 @@ func authAggregateProjection() usageAggregateProjection {
 			if authIndex == "" {
 				authIndex = "unknown"
 			}
-			ensureAggregate(target.Auths, authIndex).addDetail(detail)
-			ensureNestedAggregate(target.AuthModels, authIndex, modelName).addDetail(detail)
+			if selected != "" && selected != authIndex {
+				return
+			}
+			timing := detail.performance()
+			ensureAggregate(target.Auths, authIndex).addMeasured(&detail, timing)
+			ensureNestedAggregate(target.AuthModels, authIndex, modelName).addMeasured(&detail, timing)
 		},
 		merge: func(target, source *usageAggregateBucket) {
 			if target == nil || source == nil {
+				return
+			}
+			if selected != "" {
+				if stats := source.Auths[selected]; stats != nil {
+					ensureAggregate(target.Auths, selected).merge(*stats)
+					for model, item := range source.AuthModels[selected] {
+						ensureNestedAggregate(target.AuthModels, selected, model).merge(*item)
+					}
+				}
 				return
 			}
 			mergeAggregateMap(target.Auths, source.Auths)

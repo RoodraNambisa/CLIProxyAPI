@@ -151,8 +151,7 @@ func (s *RequestStatistics) Costs(query CostQuery) CostResult {
 	}
 	s.flushPending()
 
-	s.pruneExpiredBuckets(result.AsOf)
-	s.mu.RLock()
+	s.lockAggregatesForRead(result.AsOf)
 	timeRange := clampUsageRangeToBounds(query.TimeRange, s.oldestAt, s.newestAt)
 	if timeRange.IsZero() {
 		s.mu.RUnlock()
@@ -282,15 +281,14 @@ func (a *costAggregateStats) addDetail(detail RequestDetail) {
 	if a == nil {
 		return
 	}
-	updateUsageAggregate(
+	tokens := updateUsageAggregate(
 		&a.TotalRequests,
 		&a.SuccessCount,
 		&a.FailureCount,
 		&a.TotalTokens,
 		&a.Tokens,
-		detail,
+		&detail,
 	)
-	tokens := normaliseTokenStats(detail.Tokens)
 	if hasCostBreakdown(tokens) {
 		if detail.countsAsRequest() {
 			a.CalculableRequests = saturatingAddInt64(a.CalculableRequests, 1)

@@ -70,12 +70,14 @@ type MetaSnapshot struct {
 
 // SummarySnapshot mirrors StatisticsSnapshot without per-request details.
 type SummarySnapshot struct {
-	Version       uint64     `json:"version"`
-	TotalRequests int64      `json:"total_requests"`
-	SuccessCount  int64      `json:"success_count"`
-	FailureCount  int64      `json:"failure_count"`
-	TotalTokens   int64      `json:"total_tokens"`
-	Tokens        TokenStats `json:"tokens"`
+	Truncated     bool               `json:"truncated,omitempty"`
+	Performance   PerformanceSummary `json:"performance,omitzero"`
+	Version       uint64             `json:"version"`
+	TotalRequests int64              `json:"total_requests"`
+	SuccessCount  int64              `json:"success_count"`
+	FailureCount  int64              `json:"failure_count"`
+	TotalTokens   int64              `json:"total_tokens"`
+	Tokens        TokenStats         `json:"tokens"`
 
 	APIs    map[string]APISummarySnapshot   `json:"apis"`
 	Models  map[string]ModelSummarySnapshot `json:"models"`
@@ -89,6 +91,7 @@ type SummarySnapshot struct {
 
 // APISummarySnapshot summarises metrics for a single API without details.
 type APISummarySnapshot struct {
+	Performance   PerformanceSummary              `json:"performance,omitzero"`
 	TotalRequests int64                           `json:"total_requests"`
 	SuccessCount  int64                           `json:"success_count"`
 	FailureCount  int64                           `json:"failure_count"`
@@ -100,35 +103,39 @@ type APISummarySnapshot struct {
 
 // ModelSummarySnapshot summarises metrics for a model without details.
 type ModelSummarySnapshot struct {
-	TotalRequests int64      `json:"total_requests"`
-	SuccessCount  int64      `json:"success_count"`
-	FailureCount  int64      `json:"failure_count"`
-	TotalTokens   int64      `json:"total_tokens"`
-	Tokens        TokenStats `json:"tokens"`
-	LastUsedAt    *time.Time `json:"last_used_at"`
+	Performance   PerformanceSummary `json:"performance,omitzero"`
+	TotalRequests int64              `json:"total_requests"`
+	SuccessCount  int64              `json:"success_count"`
+	FailureCount  int64              `json:"failure_count"`
+	TotalTokens   int64              `json:"total_tokens"`
+	Tokens        TokenStats         `json:"tokens"`
+	LastUsedAt    *time.Time         `json:"last_used_at"`
 }
 
 // AuthUsageSnapshot summarises metrics for a single auth credential.
 type AuthUsageSnapshot struct {
-	AuthIndex     string     `json:"auth_index"`
-	TotalRequests int64      `json:"total_requests"`
-	SuccessCount  int64      `json:"success_count"`
-	FailureCount  int64      `json:"failure_count"`
-	TotalTokens   int64      `json:"total_tokens"`
-	Tokens        TokenStats `json:"tokens"`
-	LastUsedAt    *time.Time `json:"last_used_at"`
-	ModelCount    int        `json:"model_count"`
+	Truncated     bool               `json:"truncated,omitempty"`
+	Performance   PerformanceSummary `json:"performance,omitzero"`
+	AuthIndex     string             `json:"auth_index"`
+	TotalRequests int64              `json:"total_requests"`
+	SuccessCount  int64              `json:"success_count"`
+	FailureCount  int64              `json:"failure_count"`
+	TotalTokens   int64              `json:"total_tokens"`
+	Tokens        TokenStats         `json:"tokens"`
+	LastUsedAt    *time.Time         `json:"last_used_at"`
+	ModelCount    int                `json:"model_count"`
 }
 
 // AuthModelUsageSnapshot summarises one model under a single auth credential.
 type AuthModelUsageSnapshot struct {
-	Model         string     `json:"model"`
-	TotalRequests int64      `json:"total_requests"`
-	SuccessCount  int64      `json:"success_count"`
-	FailureCount  int64      `json:"failure_count"`
-	TotalTokens   int64      `json:"total_tokens"`
-	Tokens        TokenStats `json:"tokens"`
-	LastUsedAt    *time.Time `json:"last_used_at"`
+	Performance   PerformanceSummary `json:"performance,omitzero"`
+	Model         string             `json:"model"`
+	TotalRequests int64              `json:"total_requests"`
+	SuccessCount  int64              `json:"success_count"`
+	FailureCount  int64              `json:"failure_count"`
+	TotalTokens   int64              `json:"total_tokens"`
+	Tokens        TokenStats         `json:"tokens"`
+	LastUsedAt    *time.Time         `json:"last_used_at"`
 }
 
 // AuthUsageQuery filters auth usage summaries.
@@ -211,8 +218,9 @@ type FailureSummary struct {
 
 // DetailEntry is a request detail with its API and model keys.
 type DetailEntry struct {
-	API   string `json:"api"`
-	Model string `json:"model"`
+	TPS   *float64 `json:"tps"`
+	API   string   `json:"api"`
+	Model string   `json:"model"`
 	RequestDetail
 }
 
@@ -292,8 +300,7 @@ func (s *RequestStatistics) summary(includeSources bool) SummarySnapshot {
 		return result
 	}
 	s.flushPending()
-	s.pruneExpiredBuckets(time.Now().UTC())
-	s.mu.RLock()
+	s.lockAggregatesForRead(time.Now().UTC())
 	defer s.mu.RUnlock()
 
 	if s.archive == nil {
@@ -330,8 +337,7 @@ func (s *RequestStatistics) summaryForRange(timeRange TimeRange, includeSources 
 	}
 	s.flushPending()
 
-	s.pruneExpiredBuckets(time.Now().UTC())
-	s.mu.RLock()
+	s.lockAggregatesForRead(time.Now().UTC())
 	result = summarySnapshotFromAggregate(s.changeCount, s.aggregateProjectedRangeLocked(timeRange, summaryAggregateProjection(includeSources)), includeSources)
 	s.fillLegacyRangeMapsLocked(&result, timeRange)
 	s.addArchiveCalendarLocked(&result, timeRange)
@@ -350,8 +356,7 @@ func (s *RequestStatistics) SourceFacets(timeRange TimeRange, query string, limi
 	if limit <= 0 {
 		limit = 100
 	}
-	s.pruneExpiredBuckets(time.Now().UTC())
-	s.mu.RLock()
+	s.lockAggregatesForRead(time.Now().UTC())
 	sources := s.sources
 	if !timeRange.IsZero() {
 		sources = s.aggregateProjectedRangeLocked(timeRange, sourceAggregateProjection()).Sources
@@ -498,9 +503,8 @@ func (s *RequestStatistics) AuthSummariesForQuery(query AuthUsageQuery) []AuthUs
 		return out
 	}
 	s.mu.RUnlock()
-	s.pruneExpiredBuckets(time.Now().UTC())
-	s.mu.RLock()
-	aggregates := s.aggregateProjectedRangeLocked(query.TimeRange, authAggregateProjection())
+	s.lockAggregatesForRead(time.Now().UTC())
+	aggregates := s.aggregateProjectedRangeLocked(query.TimeRange, authAggregateProjection(""))
 	out := make([]AuthUsageSnapshot, 0, len(aggregates.Auths))
 	for authIndex, stats := range aggregates.Auths {
 		if stats == nil || authIndex == "unknown" {
@@ -511,7 +515,9 @@ func (s *RequestStatistics) AuthSummariesForQuery(query AuthUsageQuery) []AuthUs
 				continue
 			}
 		}
-		out = append(out, authUsageSnapshotFromAggregate(authIndex, stats, aggregates.AuthModels[authIndex]))
+		item := authUsageSnapshotFromAggregate(authIndex, stats, aggregates.AuthModels[authIndex])
+		item.Truncated = aggregates.partialAuths[authIndex]
+		out = append(out, item)
 	}
 	s.mu.RUnlock()
 	sort.Slice(out, func(i, j int) bool {
@@ -538,16 +544,44 @@ func (s *RequestStatistics) AuthSummary(authIndex string) (AuthUsageSnapshot, bo
 
 // AuthModelSummaries returns per-model usage summaries for one auth index.
 func (s *RequestStatistics) AuthModelSummaries(authIndex string) ([]AuthModelUsageSnapshot, bool) {
+	_, models, ok := s.AuthModelSummariesForRange(authIndex, TimeRange{})
+	return models, ok
+}
+
+// AuthModelSummariesForRange reads the credential and its model breakdown at
+// one revision. A ranged lookup projects just that credential out of buckets.
+func (s *RequestStatistics) AuthModelSummariesForRange(authIndex string, r TimeRange) (AuthUsageSnapshot, []AuthModelUsageSnapshot, bool) {
 	authIndex = strings.TrimSpace(authIndex)
+	summary := AuthUsageSnapshot{AuthIndex: authIndex}
 	if s == nil || authIndex == "" {
-		return nil, false
+		return summary, nil, false
 	}
 	s.flushPending()
-	s.mu.RLock()
+	if r.IsZero() {
+		s.mu.RLock()
+	} else {
+		s.lockAggregatesForRead(time.Now().UTC())
+	}
 	defer s.mu.RUnlock()
+	if !s.coversHistoryLocked(r) {
+		bucket := s.aggregateProjectedRangeLocked(r, authAggregateProjection(authIndex))
+		models := bucket.AuthModels[authIndex]
+		summary = authUsageSnapshotFromAggregate(authIndex, bucket.Auths[authIndex], models)
+		summary.Truncated = bucket.partial
+		out := make([]AuthModelUsageSnapshot, 0, len(models))
+		for name, m := range models {
+			out = append(out, AuthModelUsageSnapshot{
+				Model: name, Performance: m.Timing.summary(),
+				TotalRequests: m.TotalRequests, SuccessCount: m.SuccessCount, FailureCount: m.FailureCount,
+				TotalTokens: m.TotalTokens, Tokens: m.Tokens, LastUsedAt: usageTimePointer(m.LastUsedAt),
+			})
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Model < out[j].Model })
+		return summary, out, len(out) > 0 || s.auths[authIndex] != nil || s.archive != nil && len(s.archive.byAuth[authIndex]) > 0
+	}
 	stats := s.combineAuthLocked(authIndex)
 	if stats == nil {
-		return nil, false
+		return summary, nil, false
 	}
 	out := make([]AuthModelUsageSnapshot, 0, len(stats.Models))
 	for model, modelStatsValue := range stats.Models {
@@ -555,6 +589,7 @@ func (s *RequestStatistics) AuthModelSummaries(authIndex string) ([]AuthModelUsa
 			continue
 		}
 		out = append(out, AuthModelUsageSnapshot{
+			Performance:   modelStatsValue.Timing.summary(),
 			Model:         model,
 			TotalRequests: modelStatsValue.TotalRequests,
 			SuccessCount:  modelStatsValue.SuccessCount,
@@ -567,7 +602,7 @@ func (s *RequestStatistics) AuthModelSummaries(authIndex string) ([]AuthModelUsa
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].Model < out[j].Model
 	})
-	return out, true
+	return authUsageSnapshot(authIndex, stats), out, true
 }
 
 // Details returns filtered request details in reverse chronological order.
@@ -622,8 +657,7 @@ func (s *RequestStatistics) Series(query SeriesQuery) SeriesResult {
 	}
 	s.flushPending()
 
-	s.pruneExpiredBuckets(time.Now().UTC())
-	s.mu.RLock()
+	s.lockAggregatesForRead(time.Now().UTC())
 	timeRange := query.TimeRange
 	if timeRange.From.IsZero() {
 		timeRange.From = s.oldestAt
@@ -739,6 +773,7 @@ func usageBucketDuration(bucket string) time.Duration {
 
 func authUsageSnapshot(authIndex string, stats *authStats) AuthUsageSnapshot {
 	return AuthUsageSnapshot{
+		Performance:   stats.Timing.summary(),
 		AuthIndex:     authIndex,
 		TotalRequests: stats.TotalRequests,
 		SuccessCount:  stats.SuccessCount,
@@ -818,11 +853,14 @@ func summarySnapshotFromAggregate(version uint64, aggregate *usageAggregateBucke
 	result.FailureCount = aggregate.Total.FailureCount
 	result.TotalTokens = aggregate.Total.TotalTokens
 	result.Tokens = aggregate.Total.Tokens
+	result.Performance = aggregate.Total.Timing.summary()
+	result.Truncated = aggregate.partial
 	for apiName, stats := range aggregate.APIs {
 		if stats == nil {
 			continue
 		}
 		apiSnapshot := APISummarySnapshot{
+			Performance:   stats.Timing.summary(),
 			TotalRequests: stats.TotalRequests,
 			SuccessCount:  stats.SuccessCount,
 			FailureCount:  stats.FailureCount,
@@ -860,11 +898,13 @@ func (s *RequestStatistics) summaryAllTimeLocked(includeSources bool) SummarySna
 	result.FailureCount = s.failureCount
 	result.TotalTokens = s.totalTokens
 	result.Tokens = s.tokens
+	var totals performanceTotals
 	for apiName, stats := range s.apis {
 		if stats == nil {
 			continue
 		}
 		apiSnapshot := APISummarySnapshot{
+			Performance:   stats.Timing.summary(),
 			TotalRequests: stats.TotalRequests,
 			SuccessCount:  stats.SuccessCount,
 			FailureCount:  stats.FailureCount,
@@ -873,11 +913,13 @@ func (s *RequestStatistics) summaryAllTimeLocked(includeSources bool) SummarySna
 			LastUsedAt:    usageTimePointer(stats.LastUsedAt),
 			Models:        make(map[string]ModelSummarySnapshot, len(stats.Models)),
 		}
+		totals.merge(stats.Timing)
 		for modelName, modelStatsValue := range stats.Models {
 			if modelStatsValue == nil {
 				continue
 			}
 			apiSnapshot.Models[modelName] = ModelSummarySnapshot{
+				Performance:   modelStatsValue.Timing.summary(),
 				TotalRequests: modelStatsValue.TotalRequests,
 				SuccessCount:  modelStatsValue.SuccessCount,
 				FailureCount:  modelStatsValue.FailureCount,
@@ -888,6 +930,7 @@ func (s *RequestStatistics) summaryAllTimeLocked(includeSources bool) SummarySna
 		}
 		result.APIs[apiName] = apiSnapshot
 	}
+	result.Performance = totals.summary()
 	for modelName, stats := range s.models {
 		if stats != nil {
 			result.Models[modelName] = modelSummarySnapshotFromAggregate(stats)
@@ -908,6 +951,7 @@ func modelSummarySnapshotFromAggregate(stats *aggregateStats) ModelSummarySnapsh
 		return ModelSummarySnapshot{}
 	}
 	return ModelSummarySnapshot{
+		Performance:   stats.Timing.summary(),
 		TotalRequests: stats.TotalRequests,
 		SuccessCount:  stats.SuccessCount,
 		FailureCount:  stats.FailureCount,
@@ -922,6 +966,7 @@ func authUsageSnapshotFromAggregate(authIndex string, stats *aggregateStats, mod
 		return AuthUsageSnapshot{AuthIndex: authIndex}
 	}
 	return AuthUsageSnapshot{
+		Performance:   stats.Timing.summary(),
 		AuthIndex:     authIndex,
 		TotalRequests: stats.TotalRequests,
 		SuccessCount:  stats.SuccessCount,
@@ -955,13 +1000,15 @@ func updateAuthStatsMap(auths map[string]*authStats, model string, detail Reques
 		auths[authIndex] = authStatsValue
 	}
 	authStatsValue.Rows++
+	timing := detail.performance()
+	authStatsValue.Timing.merge(timing)
 	updateUsageAggregate(
 		&authStatsValue.TotalRequests,
 		&authStatsValue.SuccessCount,
 		&authStatsValue.FailureCount,
 		&authStatsValue.TotalTokens,
 		&authStatsValue.Tokens,
-		detail,
+		&detail,
 	)
 	if authStatsValue.LastUsedAt.IsZero() || detail.Timestamp.After(authStatsValue.LastUsedAt) {
 		authStatsValue.LastUsedAt = detail.Timestamp
@@ -977,6 +1024,7 @@ func updateAuthStatsMap(auths map[string]*authStats, model string, detail Reques
 		authStatsValue.Models[model] = modelStatsValue
 	}
 	modelStatsValue.Rows++
+	modelStatsValue.Timing.merge(timing)
 	modelStatsValue.addDetail(detail)
 	if modelStatsValue.LastUsedAt.IsZero() || detail.Timestamp.After(modelStatsValue.LastUsedAt) {
 		modelStatsValue.LastUsedAt = detail.Timestamp

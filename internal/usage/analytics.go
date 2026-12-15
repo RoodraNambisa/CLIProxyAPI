@@ -54,14 +54,17 @@ type RatesQuery struct {
 }
 
 type RatesResult struct {
-	AsOf             time.Time   `json:"as_of"`
-	WindowMinutes    int         `json:"window_minutes"`
-	SparklineMinutes int         `json:"sparkline_minutes"`
-	RequestCount     int64       `json:"request_count"`
-	TokenCount       int64       `json:"token_count"`
-	RPM              float64     `json:"rpm"`
-	TPM              float64     `json:"tpm"`
-	Items            []RateEntry `json:"items"`
+	SparklineTruncated bool               `json:"sparkline_truncated,omitempty"`
+	Truncated          bool               `json:"truncated,omitempty"`
+	Performance        PerformanceSummary `json:"performance,omitzero"`
+	AsOf               time.Time          `json:"as_of"`
+	WindowMinutes      int                `json:"window_minutes"`
+	SparklineMinutes   int                `json:"sparkline_minutes"`
+	RequestCount       int64              `json:"request_count"`
+	TokenCount         int64              `json:"token_count"`
+	RPM                float64            `json:"rpm"`
+	TPM                float64            `json:"tpm"`
+	Items              []RateEntry        `json:"items"`
 }
 
 type RateEntry struct {
@@ -134,8 +137,7 @@ func (s *RequestStatistics) healthAt(query HealthQuery, now time.Time) HealthRes
 
 	authSet := stringSet(query.AuthIndexes)
 	sourceSet := stringSet(query.Sources)
-	s.pruneExpiredBuckets(now)
-	s.mu.RLock()
+	s.lockAggregatesForRead(now)
 	limitedRange, truncated := limitUsageRangeBuckets(TimeRange{From: result.From, To: result.To}, step, MaxUsageAnalyticsBuckets)
 	result.From = limitedRange.From
 	result.To = limitedRange.To
@@ -210,12 +212,26 @@ func (s *RequestStatistics) ratesAt(query RatesQuery, now time.Time) RatesResult
 	s.flushPending()
 	now = now.UTC()
 
-	s.pruneExpiredBuckets(now)
-	s.mu.RLock()
-	window := s.aggregateRangeLocked(TimeRange{
+	s.lockAggregatesForRead(now)
+	// The window and sparkline only use totals. Do not materialize per-model,
+	// per-credential and source maps repeatedly while holding the reader lock.
+	totals := usageAggregateProjection{
+		archive: func(target *usageAggregateBucket, _ archiveSeries, v *archiveValue) {
+			target.Total.merge(v.aggregateStats)
+		},
+		add: func(target *usageAggregateBucket, _, _ string, detail RequestDetail) { target.Total.addDetail(detail) },
+		merge: func(target, source *usageAggregateBucket) {
+			if source != nil {
+				target.Total.merge(source.Total)
+			}
+		},
+	}
+	window := s.aggregateProjectedRangeLocked(TimeRange{
 		From: now.Add(-time.Duration(query.WindowMinutes) * time.Minute),
 		To:   now,
-	})
+	}, totals)
+	result.Truncated = window.partial
+	result.Performance = window.Total.Timing.summary()
 	result.RequestCount = window.Total.TotalRequests
 	result.TokenCount = window.Total.TotalTokens
 	result.RPM = float64(result.RequestCount) / float64(query.WindowMinutes)
@@ -230,7 +246,8 @@ func (s *RequestStatistics) ratesAt(query RatesQuery, now time.Time) RatesResult
 		if bucketEnd.After(now) {
 			bucketEnd = now
 		}
-		bucket := s.aggregateRangeLocked(TimeRange{From: bucketStart, To: bucketEnd})
+		bucket := s.aggregateProjectedRangeLocked(TimeRange{From: bucketStart, To: bucketEnd}, totals)
+		result.SparklineTruncated = result.SparklineTruncated || bucket.partial
 		result.Items = append(result.Items, RateEntry{
 			Bucket:      bucketStart,
 			Requests:    bucket.Total.TotalRequests,
@@ -257,8 +274,7 @@ func (s *RequestStatistics) TokensForQuery(query TokenQuery) TokenResult {
 	}
 	s.flushPending()
 
-	s.pruneExpiredBuckets(result.AsOf)
-	s.mu.RLock()
+	s.lockAggregatesForRead(result.AsOf)
 	timeRange := query.TimeRange
 	if timeRange.From.IsZero() {
 		timeRange.From = s.oldestAt

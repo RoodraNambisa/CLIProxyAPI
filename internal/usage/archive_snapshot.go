@@ -69,7 +69,7 @@ func (row *archiveRow) valid() bool {
 			return false
 		}
 	}
-	return row.validBilling()
+	return row.Timing.valid(row.TotalRequests, row.SuccessCount, row.SuccessTokens.OutputTokens) && row.validBilling()
 }
 
 // Separate UTC billing hours and local calendar hours. Their boundaries
