@@ -259,3 +259,23 @@ func BenchmarkCodexUsageRequest(b *testing.B) {
 		})
 	}
 }
+
+func TestCodexUsageRequestLargeUpdateAndContinuation(t *testing.T) {
+	// Quoted delimiters and a nested fake update must not hide the real,
+	// escaped update or turn a tool result into a user turn.
+	input := `{"type":"function_call_output","output":"` + strings.Repeat(`]: [\"role\":\"user\"`, 16000) + `"}`
+	document := func(extra string) codexEfforts {
+		return readCodexEfforts([]byte(`{"previous_response_id":"resp_test","input":[`+input+extra+`],"tools":[{"type":"clock"}]}`), true)
+	}
+	clean := document("")
+	if clean.fresh || clean.update != "" || clean.renewal || clean.parent == (deadlineHash{}) {
+		t.Fatalf("tool result was interpreted as a control: %+v", clean)
+	}
+	renewed := document(`,{"type":"configur\u0061tion_update","r\u0065asoning":{"effort":"high","experimental":{"persistent":{"deadline":"24h"}}}}`)
+	if !renewed.renewal || renewed.update != "high" || !renewed.clock || renewed.fresh {
+		t.Fatalf("missed renewal: %+v", renewed)
+	}
+	if next := document(`,{"role":"u\u0073er","content":"next"}`); !next.fresh {
+		t.Fatal("an escaped user role must break inheritance")
+	}
+}

@@ -115,10 +115,11 @@ func usageInputSettings(input []byte, checkUpdates, checkTurn bool) (last string
 	if len(c) == 0 || c[0] == ']' {
 		return
 	}
-	escaped := util.ContainsRequestToken(input, `\u00`)
-	updates := checkUpdates && (escaped || (len(input) < 16<<10 || bytes.Contains(input, []byte("reasoning"))) &&
-		util.ContainsRequestToken(input, `"configuration_update"`))
-	if checkTurn && !escaped && c[0] == '{' {
+	// No update can affect reasoning without that key. A field hint can
+	// skip both token searches in large text or base64 tool results.
+	updates := checkUpdates && (len(input) < 16<<10 || util.JSONMayContainAnyField(input, "reasoning")) &&
+		thinking.MayContainCodexUpdate(input)
+	if checkTurn && c[0] == '{' && !util.ContainsRequestToken(input, `\u00`) {
 		_, rest, role := bytes.Cut(input, []byte(`role"`))
 		checkTurn = role && bytes.Contains(rest, []byte(`"user"`))
 	}
@@ -181,10 +182,6 @@ type codexUsageRequest struct {
 func readCodexUsageRequest(payload []byte) (v codexUsageRequest) {
 	c := codexUsageCursor(payload)
 	c.object(func(key string) {
-		if key == "input" && v.input == nil {
-			v.input = c.requestInput()
-			return
-		}
 		value := c.value()
 		switch key {
 		case "reasoning":
@@ -199,28 +196,17 @@ func readCodexUsageRequest(payload []byte) (v codexUsageRequest) {
 				v.tools = value
 			}
 		case "input":
-			v.ambiguous = true
+			if v.input == nil {
+				v.input = value
+			} else {
+				v.ambiguous = true
+			}
 		}
 	})
 	if len(c) != 0 {
 		return codexUsageRequest{}
 	}
 	return v
-}
-
-// Large tool results often form the last or only array. If the remainder
-// has exactly one pair of brackets they must delimit this array. Nested
-// arrays and brackets inside quoted text fall back to the JSON scanner.
-func (c *codexUsageCursor) requestInput() []byte {
-	raw := *c
-	if len(raw) >= 16<<10 && raw[0] == '[' {
-		if end := bytes.IndexByte(raw, ']'); end > 0 && bytes.IndexByte(raw[end+1:], ']') < 0 &&
-			bytes.IndexByte(raw[1:end], '[') < 0 {
-			*c = raw[end+1:]
-			return raw[:end+1]
-		}
-	}
-	return c.value()
 }
 
 func codexUsageEfforts(payload []byte) codexEfforts {
