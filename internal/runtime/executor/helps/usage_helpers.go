@@ -34,25 +34,26 @@ type UsageReporter struct {
 	serviceTierSource    string
 	effectiveServiceTier string
 	effort               string
-	effortUpdate         bool
-	previousEffort       usage.Effort
 	persistent           usage.PersistentInfo // Request settings and transport evidence.
-	newUserTurn          bool
 	link                 *responseDeadlineLink
-	steered              bool                     // Protected by mu. An accepted steer can continue an incomplete response.
-	responseProtocol     usage.PersistentProtocol // Protected by mu.
-	execution            usage.ExecutionInfo      // Final request settings before the upstream attempt.
-	upstreamTransport    usage.Transport
+	execution            usage.ExecutionInfo // Final request settings before the upstream attempt.
 	responseExecution    usage.ExecutionInfo // Protected by mu, independent of terminal usage.
-	stream               bool
-	generate             bool
+	responseID           deadlineHash        // Current envelope only, no transcript or borrowed IDs.
 	requestedAt          time.Time
 	timing               usageResponseTiming
-	mu                   sync.Mutex
-	published            bool
 	observedDetail       usage.Detail
-	observed             bool
 	claudeUsage          claudeStreamUsage
+	mu                   sync.Mutex
+	effortUpdate         bool
+	previousEffort       usage.Effort
+	upstreamTransport    usage.Transport
+	newUserTurn          bool
+	stream               bool
+	generate             bool
+	published            bool
+	observed             bool
+	steered              bool // An accepted steer can continue an incomplete response.
+	responseProtocol     usage.PersistentProtocol
 	observedAdditional   []observedModelUsage
 	executionDiagnostics *cliproxyexecutor.RequestExecutionDiagnostics
 	requestUsageOutcome  *cliproxyexecutor.RequestUsageOutcome

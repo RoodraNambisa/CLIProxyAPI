@@ -116,7 +116,7 @@ func (r *UsageReporter) BindResponseDeadlines(req *http.Request, cache *Response
 
 func (r *UsageReporter) deadlineLink() *responseDeadlineLink {
 	if r.link == nil {
-		r.link = &responseDeadlineLink{}
+		r.link = &responseDeadlineLink{id: r.responseID}
 	}
 	return r.link
 }
@@ -157,6 +157,18 @@ func (r *UsageReporter) observeDeadlineIdentity(m *codexUsageFrame, e *usage.Exe
 	}
 	if !m.hasIdentity() {
 		return
+	}
+	// Most HTTP streams have no parent. Remember just the envelope owner
+	// until an item needs correlation. WS steers can claim a parent late.
+	if r.link == nil && r.upstreamTransport != usage.TransportWebSocket && !m.ambiguous {
+		if m.id == nil && m.eventID == nil {
+			return
+		}
+		_, id := m.responseID()
+		if !m.ambiguous && (r.responseID == (deadlineHash{}) || r.responseID == id) {
+			r.responseID = id
+			return
+		}
 	}
 	l := r.deadlineLink()
 	if m.parent != nil {

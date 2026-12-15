@@ -51,24 +51,24 @@ type Record struct {
 	UpstreamTransport Transport `json:"upstream_transport,omitempty"`
 	// PreviousEffort is only the setting of an explicitly linked parent.
 	PreviousEffort Effort `json:"previous_effort,omitempty"`
-	// Generate is false for explicit prewarm requests; nil retains the legacy true default.
-	Generate *bool
 	// Auxiliary marks a secondary model token/cost allocation for the same
 	// downstream request. Auxiliary records do not represent another request.
 	Auxiliary               bool
-	FailureStage            string
-	ErrorCode               string
-	StatusCode              int
-	UpstreamStatusCode      int
-	ErrorType               string
-	ErrorMessage            string
-	ErrorResponse           string
-	RequestID               string
-	UpstreamRequestID       string
 	CredentialSelected      bool
 	UpstreamCommitted       bool
 	AuthRequestSlotConsumed bool
-	Detail                  Detail
+	// Generate is false for explicit prewarm requests; nil retains the legacy true default.
+	Generate           *bool
+	FailureStage       string
+	ErrorCode          string
+	StatusCode         int
+	UpstreamStatusCode int
+	ErrorType          string
+	ErrorMessage       string
+	ErrorResponse      string
+	RequestID          string
+	UpstreamRequestID  string
+	Detail             Detail
 }
 
 // Detail holds the token usage breakdown.
