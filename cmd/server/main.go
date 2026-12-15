@@ -61,9 +61,9 @@ func resolveDefaultConfigPath(workDir string) string {
 	return candidates[0]
 }
 
-func configureStartupLogging(cfg *config.Config, standby bool) error {
+func configureStartupLogging(cfg *config.Config, skip bool) error {
 	// Configuring the process writer also starts an immediate retention pass.
-	if standby {
+	if skip {
 		return nil
 	}
 	return logging.ConfigureLogOutput(cfg)
@@ -493,7 +493,9 @@ func main() {
 	coreauth.SetQuotaCooldownDisabled(cfg.DisableCooling)
 
 	standby := isCloudDeploy && !configFileExists
-	if err = configureStartupLogging(cfg, standby); err != nil {
+	oneShot := vertexImport != "" || antigravityLogin || codexLogin || codexDeviceLogin || claudeLogin ||
+		googleUltraLogin || kimiLogin || copilotLogin || devinLogin || metaLogin || xaiLogin
+	if err = configureStartupLogging(cfg, standby || oneShot || (tuiMode && !standalone)); err != nil {
 		log.Errorf("failed to configure log output: %v", err)
 		return
 	}

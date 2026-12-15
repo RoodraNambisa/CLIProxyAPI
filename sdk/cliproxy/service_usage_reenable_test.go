@@ -12,7 +12,7 @@ import (
 )
 
 func TestUsagePersistenceReenable(t *testing.T) {
-	for _, mode := range []string{"manual", "unloaded", "unchanged", "replaced", "pending"} {
+	for _, mode := range []string{"manual", "manual-pending", "manual-replaced", "unloaded", "unchanged", "replaced", "pending"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("WRITABLE_PATH", t.TempDir())
 			s := &Service{
@@ -47,16 +47,17 @@ func TestUsagePersistenceReenable(t *testing.T) {
 			}
 			record(s.usageStats, 20)
 			file := path
-			switch mode {
-			case "manual":
+			if strings.HasPrefix(mode, "manual") {
 				// The manual operation owns the new file even though collection
 				// has not yet enabled automatic persistence.
 				r, err := internalusage.PruneAndPersistRequestStatistics(path, s.usageStats, internalusage.PersistencePolicy{DetailRetentionDays: 1})
 				if err != nil || !r.Saved {
 					t.Fatalf("manual checkpoint: %+v, %v", r, err)
 				}
-			case "unloaded", "pending", "replaced":
-				if mode == "pending" {
+			}
+			conflict := strings.HasSuffix(mode, "pending") || strings.HasSuffix(mode, "replaced")
+			if mode == "unloaded" || conflict {
+				if strings.HasSuffix(mode, "pending") {
 					file = internalusage.PendingStatisticsFilePath(path)
 				}
 				if mode != "unloaded" {
@@ -71,7 +72,7 @@ func TestUsagePersistenceReenable(t *testing.T) {
 				t.Fatal(err)
 			}
 			record(s.usageStats, 5)
-			if mode == "replaced" || mode == "pending" {
+			if conflict {
 				next := *s.currentConfig()
 				next.UsageStatisticsPersistenceEnabled = new(true)
 				result, err := s.ApplyRuntimeConfig(t.Context(), &next)

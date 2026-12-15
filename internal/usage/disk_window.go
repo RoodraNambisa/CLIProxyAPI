@@ -76,15 +76,27 @@ func (s *RequestStatistics) rememberClearedSnapshot(path string) {
 	s.mu.Unlock()
 }
 
-// OwnsSnapshot distinguishes an explicitly saved live window from history
-// that still needs to be restored. A pending file always requires a merge.
-func (s *RequestStatistics) OwnsSnapshot(storage StatisticsStorageSnapshot) bool {
-	if storage.Main.info == nil || storage.Pending.Exists {
-		return false
-	}
+// HasSnapshotCheckpoint includes manual saves made before the first restore.
+func (s *RequestStatistics) HasSnapshotCheckpoint() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return sameSnapshotFile(s.disk.checkpoint, storage.Main.info)
+	return s.disk.checkpoint != nil
+}
+
+// MatchesSnapshot compares against the latest checkpoint or, before the
+// first save, the files actually restored. A new pending file needs a merge.
+func (s *RequestStatistics) MatchesSnapshot(storage, restored StatisticsStorageSnapshot) bool {
+	s.mu.RLock()
+	checkpoint := s.disk.checkpoint
+	s.mu.RUnlock()
+	if checkpoint != nil {
+		return !storage.Pending.Exists && sameSnapshotFile(checkpoint, storage.Main.info)
+	}
+	return storage.SameHistory(restored)
+}
+
+func (s *RequestStatistics) OwnsSnapshot(storage StatisticsStorageSnapshot) bool {
+	return storage.Main.Exists && s.MatchesSnapshot(storage, StatisticsStorageSnapshot{})
 }
 
 func sameSnapshotFile(a, b os.FileInfo) bool {
@@ -106,5 +118,11 @@ func (s *RequestStatistics) InspectRestoreSource(path string) (StatisticsStorage
 	statisticsPersistenceMu.Lock()
 	defer statisticsPersistenceMu.Unlock()
 	storage, err := InspectStatisticsStorage(path)
-	return storage, s.OwnsSnapshot(storage), err
+	owned := s.OwnsSnapshot(storage)
+	if err == nil && storage.HasHistory() && !owned && s.HasSnapshotCheckpoint() {
+		// Replaying a manual checkpoint together with a new sidecar would
+		// count the live window twice.
+		err = ErrUsageHistoryChanged
+	}
+	return storage, owned, err
 }

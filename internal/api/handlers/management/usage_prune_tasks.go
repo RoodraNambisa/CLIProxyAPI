@@ -256,7 +256,13 @@ func (h *Handler) usagePruneRunnerSnapshot() usagePruneRunner {
 // A manual prune authorizes retention, not replacement of unrelated history.
 // A fresh store can still be explicitly saved with automatic writes disabled.
 func usagePruneBlocked(restore usage.RestoreRuntimeSnapshot, storage usage.StatisticsStorageSnapshot, stats *usage.RequestStatistics) bool {
-	return restore.NeedsSidecar || (storage.HasHistory() && (!restore.Applied || restore.Status == "disabled") && !stats.OwnsSnapshot(storage))
+	if restore.NeedsSidecar || !storage.HasHistory() {
+		return restore.NeedsSidecar
+	}
+	if !restore.Applied || restore.Status == "disabled" {
+		return !stats.OwnsSnapshot(storage)
+	}
+	return !stats.MatchesSnapshot(storage, restore.Source)
 }
 
 func (h *Handler) executeUsagePrune(ctx context.Context, policy usagePrunePolicy) usagePruneOutcome {

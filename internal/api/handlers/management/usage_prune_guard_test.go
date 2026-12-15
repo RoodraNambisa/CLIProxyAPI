@@ -3,6 +3,7 @@ package management
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"testing"
@@ -22,6 +23,8 @@ func TestUsagePruneProtectsUnloadedSnapshots(t *testing.T) {
 		{"failed", nil, usage.RestoreRuntimeSnapshot{Status: "failed", NeedsSidecar: true}},
 		{"pending", usage.PendingStatisticsFilePath, usage.RestoreRuntimeSnapshot{Status: "idle", Enabled: true}},
 		{"legacy", usage.LegacyStatisticsFilePath, usage.RestoreRuntimeSnapshot{}},
+		{"main after restore", nil, usage.RestoreRuntimeSnapshot{Status: "completed", Enabled: true, Applied: true}},
+		{"pending after restore", usage.PendingStatisticsFilePath, usage.RestoreRuntimeSnapshot{Status: "completed", Enabled: true, Applied: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -89,5 +92,47 @@ func TestUsagePruneAllowsExplicitSaveOfFreshStore(t *testing.T) {
 	}
 	if r := h.executeUsagePrune(t.Context(), usagePrunePolicy{OlderThanDays: 1}); r.SafeErrorCode != "usage_history_not_loaded" {
 		t.Fatalf("accepted a replaced checkpoint: %+v", r)
+	}
+}
+
+func TestUsagePruneAcceptsRestoredPendingOnlyOnce(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("WRITABLE_PATH", root)
+	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: root}, nil)
+	defer h.Shutdown(context.Background())
+	path := h.usageStatisticsFilePath()
+	pending := usage.PendingStatisticsFilePath(path)
+	stats := usage.NewRequestStatistics()
+	stats.Record(t.Context(), coreusage.Record{APIKey: "synthetic", Model: "model", Detail: coreusage.Detail{TotalTokens: 9}})
+	if err := usage.SaveSnapshotFile(pending, stats.Snapshot()); err != nil {
+		t.Fatal(err)
+	}
+	source, err := usage.InspectStatisticsStorage(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, live, _, err := usage.PrepareRequestStatistics(t.Context(), path)
+	if err != nil || !loaded {
+		t.Fatalf("pending restore: %v", err)
+	}
+	h.SetUsageStatistics(live)
+	restore := usage.RestoreRuntimeSnapshot{Enabled: true, Status: "completed", Applied: true, Source: source}
+	h.SetUsageRestoreStatusProvider(func() usage.RestoreRuntimeSnapshot { return restore })
+	data, err := json.Marshal(restore)
+	if err != nil || bytes.Contains(data, []byte("size_bytes")) || bytes.Contains(data, []byte(root)) {
+		t.Fatal("restore response exposed internal storage metadata")
+	}
+	policy := usagePrunePolicy{OlderThanDays: 1}
+	if r := h.executeUsagePrune(t.Context(), policy); !r.Saved || r.SafeErrorCode != "" || live.Meta().TotalTokens != 9 {
+		t.Fatalf("restored pending file blocked: %+v", r)
+	}
+	if _, err := os.Stat(pending); !os.IsNotExist(err) {
+		t.Fatalf("checkpoint left pending history: %v", err)
+	}
+	if err := usage.SaveSnapshotFile(pending, stats.Snapshot()); err != nil {
+		t.Fatal(err)
+	}
+	if r := h.executeUsagePrune(t.Context(), policy); r.SafeErrorCode != "usage_history_not_loaded" || r.Saved {
+		t.Fatalf("accepted a new pending file: %+v", r)
 	}
 }
