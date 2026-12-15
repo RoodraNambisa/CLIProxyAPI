@@ -2,10 +2,14 @@ package config
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
+
+// DefaultRequestErrorLog is the fallback when request-error-log is omitted.
+const DefaultRequestErrorLog = false
 
 // RequestLogRetention adds an optional request-only pass before directory retention.
 type RequestLogRetention struct {
@@ -13,9 +17,12 @@ type RequestLogRetention struct {
 	Days           int `yaml:"days,omitempty" json:"days"`
 }
 
-// RequestErrorLogEnabled keeps the previous error-only behavior unless explicitly disabled.
+// RequestErrorLogEnabled reports whether error-only files were explicitly enabled.
 func (c *Config) RequestErrorLogEnabled() bool {
-	return c != nil && (c.RequestErrorLog == nil || *c.RequestErrorLog)
+	if c == nil || c.RequestErrorLog == nil {
+		return DefaultRequestErrorLog
+	}
+	return *c.RequestErrorLog
 }
 
 // RequestCapturePolicy controls ceilings, not live sessions. No data is allocated at startup.
@@ -105,21 +112,25 @@ func validateLogPolicyYAML(root *yaml.Node) error {
 	return nil
 }
 
-// Keep omitted defaults absent. An explicit false disables error files or
-// permission to start a session. Existing limits can be reset to zero.
+// Keep omitted defaults absent. Reset existing keys to their respective
+// defaults, including keys inherited through YAML merges.
 func mergeLogPolicy(root, generated *yaml.Node) error {
-	for _, key := range logPolicyScalars {
+	// The SDK always marshals request-log. Only add a new key when enabled,
+	// but allow false to override an inherited true without changing the anchor.
+	for _, key := range append([]string{"request-log"}, logPolicyScalars...) {
 		path := strings.Split(key, ".")
 		current := effectiveConfigValue(root, path...)
 		next := effectiveConfigValue(generated, path...)
-		if current == nil && next == nil {
+		if current == nil && (next == nil || key == "request-log" && next.Value == "false") {
 			continue
 		}
 		if next == nil {
 			next = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "0"}
-			if logPolicyBool(key) {
-				next.Tag = "!!bool"
-				next.Value = "true"
+			switch key {
+			case "request-error-log":
+				next.Tag, next.Value = "!!bool", strconv.FormatBool(DefaultRequestErrorLog)
+			case "remote-management.request-capture.allowed":
+				next.Tag, next.Value = "!!bool", "true"
 			}
 		}
 		if current != nil && next.ShortTag() == current.ShortTag() && current.Value == next.Value {
@@ -129,6 +140,7 @@ func mergeLogPolicy(root, generated *yaml.Node) error {
 			return err
 		}
 	}
+	removeMapKey(generated, "request-log")
 	removeMapKey(generated, "request-error-log")
 	removeMapKey(generated, "request-log-retention")
 	if m := effectiveConfigValue(generated, "remote-management"); m != nil {

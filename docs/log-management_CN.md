@@ -27,11 +27,15 @@
 
 ### 请求文件
 
+请求写盘默认关闭。升级前依赖省略配置来保留错误文件的实例，需显式设置 `request-error-log: true` 才会继续记录。已有的显式设置保持生效。关闭写盘不删除历史文件，不影响运行日志、内存抓取和已配置的清理规则。
+
 | 请求写盘策略 | `request-log` | `request-error-log` | 普通模式下的结果 |
 | --- | --- | --- | --- |
-| 关闭 | false | false | 停止新写入，旧文件仍可查 |
-| 仅 HTTP 错误 | false | true 或未填写 | 兼容已有配置。错误请求单独保存，预读请求体仅限已知长度的小请求，最多 1 MiB |
+| 关闭（默认） | false 或省略 | false 或省略 | 停止新写入，旧文件仍可查 |
+| 仅 HTTP 错误 | false 或省略 | true | 错误请求单独保存，预读请求体仅限已知长度的小请求，最多 1 MiB |
 | 全部请求 | true | 保留原值 | 记录符合条件的请求和响应，含部分流式过程。恢复仅错误或关闭时再应用相应设置 |
+
+省略是指移除整个键。YAML 中的 `request-log:` 空值按关闭处理，`request-error-log:` 空值或 `null` 会被拒绝。管理字段接口只接受布尔值，恢复默认值请用 `DELETE /config/request-log` 或 `DELETE /config/request-error-log`。
 
 HTTP 错误模式可能遗漏 HTTP 200 后才发生的流内失败。排查此类问题可用抓取的「最终失败」。请求文件会保留业务信息，启用前请限制目录访问权限，并设定合理保留量。完整日志可能包含输入、出站内容、原始上游事件和返回结果，同一次请求的磁盘用量可明显超过请求体大小。
 
@@ -94,7 +98,8 @@ remote-management:
 详见 [OpenAPI 契约](log-management.openapi.yaml)。沿用管理认证和自定义前缀，以下路径省略 `/v0/management`。旧后端通过 `GET /config` 的能力标记区分。`log-management-v2-supported` 表示新版请求文件和清理接口，`request-capture-supported` 表示支持抓取。`commercial-mode-active` 表示当前进程的模式。
 
 - `GET /logs` 返回受限的最新运行日志和不透明 `cursor`。后续带同一游标增量拉取，避免漏掉同一秒内的多行。`gap` 表示部分行可能遗漏，`cursor_reset` 表示文件被截断或原代次丢失，应替换本地窗口。旧客户端仍可传 `after`。`GET /logs/stream` 订阅运行事件。
-- `GET /logs/status` 提供写入状态及占用。`GET /logs/requests` 分页返回元数据。选中后按文件 ID 读取目录、段落或脱敏副本。`POST /logs/prune/preview` 取得目标版本，`POST /logs/prune` 携原条件和版本执行。
+- `GET /config` 返回解析后的两个开关。`request-error-log-default-off: true` 表示省略 `request-error-log` 时默认关闭。旧版后端可能省略该标记并默认保留错误文件。预览删除配置项时需区分版本。旧接口 `/request-log` 只读写全量开关。
+- `GET /logs/status` 提供写入状态及占用。`mode` 是当前实际策略，商业模式下始终为 `off`。`GET /logs/requests` 分页返回元数据。选中后按文件 ID 读取目录、段落或脱敏副本。`POST /logs/prune/preview` 取得目标版本，`POST /logs/prune` 携原条件和版本执行。
 - 先查 `GET /request-captures/current`。启动前生成 32 字节随机值，以 64 个十六进制字符放入 `X-CPA-Capture-Key` 请求头，后续请求使用相同的值。管理鉴权仍然必需。请勿放入 URL、日志、共享缓存或文档。同一持有者和相同设置重复提交时返回现有会话，时间不延长。
 - `POST /request-captures` 接受下例。过滤条件跨字段取交集，列表内取并集，模型和路径精确匹配。路径为路由模板，不含查询参数。`credential_refs` 使用管理凭证的 `auth_index`，`key_refs` 使用流量面板的 Key 引用，即对原 Key 求 SHA-256 后取前 16 字节的 32 位小写十六进制表示。留空数组表示该维度不限。
 

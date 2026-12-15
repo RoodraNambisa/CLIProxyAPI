@@ -750,7 +750,12 @@ func TestDefaultRequestLoggerFactory_UsesResolvedLogDirectory(t *testing.T) {
 		ErrorLogsMaxFiles: 10,
 	}
 
-	logger := defaultRequestLoggerFactory(internallogging.ResolveLogDirectory(cfg))(cfg, configPath)
+	factory := defaultRequestLoggerFactory(internallogging.ResolveLogDirectory(cfg))
+	if logger := factory(cfg, configPath).(*internallogging.FileRequestLogger); logger.ForRequest() != nil {
+		t.Fatal("CPA inherited the SDK's error-only default")
+	}
+	cfg.RequestErrorLog = new(true)
+	logger := factory(cfg, configPath)
 	fileLogger, ok := logger.(*internallogging.FileRequestLogger)
 	if !ok {
 		t.Fatalf("expected *FileRequestLogger, got %T", logger)

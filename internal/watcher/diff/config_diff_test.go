@@ -475,6 +475,7 @@ func TestBuildConfigChangeDetails_FlagsAndKeys(t *testing.T) {
 		AuthDir:                "/new",
 		Debug:                  true,
 		LoggingToFile:          true,
+		RequestErrorLog:        new(true),
 		UsageStatisticsEnabled: true,
 		DisableCooling:         true,
 		NoCooldownStatusCodes:  []int{401, 429},
@@ -515,6 +516,7 @@ func TestBuildConfigChangeDetails_FlagsAndKeys(t *testing.T) {
 	expectContains(t, details, "no-cooldown-status-codes: updated")
 	expectContains(t, details, "fixed-error-cooldowns: updated")
 	expectContains(t, details, "request-log: false -> true")
+	expectContains(t, details, "request-error-log: false -> true")
 	expectContains(t, details, "request-retry: 1 -> 2")
 	expectContains(t, details, "max-retry-credentials: 1 -> 3")
 	expectContains(t, details, "max-retry-interval: 1 -> 3")

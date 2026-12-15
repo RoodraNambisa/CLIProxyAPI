@@ -356,10 +356,11 @@ commercial-mode: false
 # When true, write application logs to rotating files instead of stdout
 logging-to-file: false
 
-# Detailed request files contain sensitive application data. Full logging
-# takes precedence over error-only logging. Both false stops request files.
+# Detailed request files can contain sensitive data. Both switches default to false.
+# Enable request-error-log for HTTP errors only. request-log takes precedence and
+# records all eligible requests, including errors.
 request-log: false
-request-error-log: true
+request-error-log: false
 
 # Optional retention for ordinary and error request files, applied before
 # directory-wide retention. Zero disables that cleanup criterion.
