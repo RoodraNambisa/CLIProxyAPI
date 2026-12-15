@@ -320,6 +320,7 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.PATCH("/routing/per-auth-request-window-minutes", s.mgmt.PutRoutingPerAuthRequestWindowMinutes)
 		mgmt.GET("/routing/priority-overrides", s.mgmt.GetRoutingPriorityOverrides)
 		mgmt.GET("/routing/credential-options", s.mgmt.GetRoutingCredentialOptions)
+		mgmt.POST("/routing/credential-options", s.mgmt.LookupRoutingCredentials)
 		mgmt.PUT("/routing/priority-overrides", s.mgmt.PutRoutingPriorityOverrides)
 		mgmt.PATCH("/routing/priority-overrides", s.mgmt.PutRoutingPriorityOverrides)
 
