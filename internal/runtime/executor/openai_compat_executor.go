@@ -17,6 +17,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
@@ -27,8 +28,9 @@ import (
 // It performs request/response translation and executes against the provider base URL
 // using per-auth credentials (API key) and per-auth HTTP transport (proxy) from context.
 type OpenAICompatExecutor struct {
-	provider string
-	cfg      *config.Config
+	deadlines helps.ResponseDeadlines
+	provider  string
+	cfg       *config.Config
 }
 
 // NewOpenAICompatExecutor creates an executor bound to a provider key (e.g., "openrouter").
@@ -85,30 +87,25 @@ func (e *OpenAICompatExecutor) preparePayload(ctx context.Context, auth *cliprox
 	from := opts.SourceFormat
 	stream := streaming || opts.Stream
 	compact := !streaming && opts.Alt == "responses/compact"
-	distinct := len(original) != len(req.Payload) || len(original) > 0 && &original[0] != &req.Payload[0]
+	distinct := !bytes.Equal(original, req.Payload)
 	target = openAICompatTarget{sdktranslator.FormatOpenAI, "/chat/completions"}
 	updatedEffort := false
 	if compact {
 		target = openAICompatTarget{sdktranslator.FormatOpenAIResponse, "/responses/compact"}
 	} else if from == sdktranslator.FormatOpenAIResponse {
-		normalized, errNormalize := helps.NormalizeCodexMultiAgentRequest(ctx, opts.Headers, e.cfg, from, target.format, req.Payload)
-		if errNormalize != nil {
-			return target, nil, nil, errNormalize
-		}
-		compat := openairesponses.ConvertForOpenAICompat(baseModel, normalized, stream)
-		if compat.Persistent {
+		// Chat cannot represent a stored parent or a deadline. Select the
+		// endpoint before adapting collaboration history or building messages.
+		intent := openairesponses.InspectCompatRequest(req.Payload)
+		if intent.PreviousResponse || intent.Persistent {
 			target = openAICompatTarget{sdktranslator.FormatOpenAIResponse, "/responses"}
-			body = sdktranslator.TranslateRequest(from, target.format, baseModel, normalized, stream)
 		} else {
-			updatedEffort = compat.EffortUpdated
-			body = thinking.ApplySummaryConfigForModel(compat.Chat, target.format.String(), baseModel, thinking.ExtractSummaryConfig(normalized, from.String()))
+			updatedEffort = intent.EffortUpdated
 		}
 	}
-	if body == nil {
-		body, err = helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, e.cfg, from, target.format, baseModel, req.Payload, stream)
-		if err != nil {
-			return target, nil, nil, err
-		}
+	// Both views use the same registered SDK transform, including overrides.
+	body, err = helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, e.cfg, from, target.format, baseModel, req.Payload, stream)
+	if err != nil {
+		return target, nil, nil, err
 	}
 	// The payload and thinking helpers return new slices on edits. Share the
 	// read-only translation when both views refer to the same input bytes.
@@ -138,8 +135,7 @@ func (e *OpenAICompatExecutor) preparePayload(ctx context.Context, auth *cliprox
 		if authority.Effort {
 			body = thinking.StripOverriddenCodexEffort(body)
 		} else if from == sdktranslator.FormatOpenAIResponse && (!compact || distinct && openairesponses.HasPersistentDeadline(req.Payload)) {
-			// A deadline in the working request must not inherit a fixed effort
-			// from the pre-translation baseline.
+			// A native continuation uses the working request's own effort.
 			authority.Effort = true
 		}
 		if textOnly {
@@ -188,7 +184,12 @@ func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.A
 	to := target.format
 	url := strings.TrimSuffix(baseURL, "/") + target.endpoint
 	translated = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayloadSource, originalTranslated, translated, nil, reporter)
-	reporter.SetRequestServiceTierFromPayload(translated)
+	if to == sdktranslator.FormatOpenAIResponse {
+		reporter.SetCodexClientRequest(req, opts, usage.TransportHTTP)
+		reporter.SetCodexOutbound(translated, from.String())
+	} else {
+		reporter.SetCompatChatRequest(req, opts, translated, usage.TransportHTTP)
+	}
 	bodyReader := cliproxyexecutor.NewReleasableReadCloser(translated, nil)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bodyReader)
 	if err != nil {
@@ -234,7 +235,8 @@ func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.A
 	})
 
 	httpClient := helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
-	httpResp, err := helps.DoUpstreamHTTPRequest(httpClient, httpReq)
+	reporter.BindResponseDeadlines(httpReq, &e.deadlines)
+	httpResp, err := reporter.DoUpstreamHTTPRequest(httpClient, httpReq)
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return resp, err
@@ -244,6 +246,9 @@ func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.A
 			log.Errorf("openai compat executor: close response body error: %v", errClose)
 		}
 	}()
+	if to == sdktranslator.FormatOpenAIResponse || reporter.HasPersistentControls() {
+		reporter.ObserveHTTPResponse(httpResp.StatusCode, httpResp.Header)
+	}
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		b, _ := io.ReadAll(httpResp.Body)
@@ -258,7 +263,12 @@ func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.A
 		return resp, err
 	}
 	helps.AppendAPIResponseChunk(ctx, e.cfg, body)
-	reporter.Publish(ctx, helps.ParseOpenAIUsage(body))
+	if to == sdktranslator.FormatOpenAIResponse {
+		reporter.ObserveResponsesJSON(body)
+	} else {
+		reporter.ObserveCompatChatEffort(body)
+		reporter.Publish(ctx, helps.ParseOpenAIUsage(body))
+	}
 	// Ensure we at least record the request even if upstream doesn't return usage
 	reporter.EnsurePublished(ctx)
 	// Translate response back to source format when needed
@@ -300,7 +310,12 @@ func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxy
 
 	url := strings.TrimSuffix(baseURL, "/") + target.endpoint
 	translated = helps.ApplyServiceTierPolicy(ctx, e.cfg, auth, baseModel, originalPayloadSource, originalTranslated, translated, nil, reporter)
-	reporter.SetRequestServiceTierFromPayload(translated)
+	if to == sdktranslator.FormatOpenAIResponse {
+		reporter.SetCodexClientRequest(req, opts, usage.TransportSSE)
+		reporter.SetCodexOutbound(translated, from.String())
+	} else {
+		reporter.SetCompatChatRequest(req, opts, translated, usage.TransportSSE)
+	}
 	bodyReader := cliproxyexecutor.NewReleasableReadCloser(translated, nil)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bodyReader)
 	if err != nil {
@@ -350,11 +365,15 @@ func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxy
 	})
 
 	httpClient := helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
-	httpResp, err := helps.DoUpstreamHTTPRequest(httpClient, httpReq)
+	reporter.BindResponseDeadlines(httpReq, &e.deadlines)
+	httpResp, err := reporter.DoUpstreamHTTPRequest(httpClient, httpReq)
 	if err != nil {
 		cleanupBodies()
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return nil, err
+	}
+	if to == sdktranslator.FormatOpenAIResponse || reporter.HasPersistentControls() {
+		reporter.ObserveHTTPResponse(httpResp.StatusCode, httpResp.Header)
 	}
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
@@ -407,35 +426,41 @@ func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxy
 			events := helps.ParseOpenAIStreamFrame(frame)
 			for _, event := range events {
 				if event.Err != nil {
+					if to == sdktranslator.FormatOpenAIResponse {
+						event.Err = helps.OpenAICompatResponsesError(event.Err)
+					}
 					failStream(event.Err)
 					return
 				}
 				terminal := helps.IsOpenAIStreamTerminal(event.Data)
+				var line []byte
 				if to == sdktranslator.FormatOpenAIResponse {
 					// Responses terminates on its own envelope, without Chat's [DONE].
 					if terminal {
 						failStream(helps.IncompleteStreamError("openai-compatible"))
 						return
 					}
-					if errFrame := translatedTerminal.Observe(event.Data); errFrame != nil {
+					reporter.ObserveResponsesEvent(event, &translatedTerminal)
+					streamUsage.ObserveResponsesUsage(event.Data)
+					terminal = translatedTerminal.Seen
+					var rawFrame []byte
+					if len(events) == 1 {
+						rawFrame = frame
+					}
+					var errFrame error
+					line, errFrame = helps.OpenAICompatResponsesFrame(rawFrame, event.Data, terminal)
+					if errFrame != nil {
 						failStream(errFrame)
 						return
 					}
-					terminal = translatedTerminal.Seen
+				} else {
+					line = append([]byte("data: "), event.Data...)
+					reporter.ObserveCompatChatEffort(event.Data)
+					streamUsage.ObserveOpenAIStream(line)
 				}
 				if terminal && scanner.Err() != nil {
 					failStream(scanner.Err())
 					return
-				}
-				line := append([]byte("data: "), event.Data...)
-				streamUsage.ObserveOpenAIStream(line)
-				if to == sdktranslator.FormatOpenAIResponse {
-					if len(events) == 1 {
-						// Preserve event names and IDs beyond the next scanner read.
-						line = bytes.Clone(frame)
-					} else {
-						line = append(line, '\n', '\n')
-					}
 				}
 				chunks := multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), translatedRef.Bytes(), line, &param)
 				for i := range chunks {

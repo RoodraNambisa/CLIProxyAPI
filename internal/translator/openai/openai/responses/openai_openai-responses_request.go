@@ -1,7 +1,6 @@
 package responses
 
 import (
-	"strconv"
 	"strings"
 	"unsafe"
 
@@ -30,60 +29,13 @@ import (
 // Returns:
 //   - []byte: The transformed request data in OpenAI chat completions format
 func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inputRawJSON []byte, stream bool) []byte {
-	return convertResponsesToChat(modelName, inputRawJSON, stream, nil)
-}
-
-// CompatRequest selects the wire protocol during the existing Chat conversion.
-// A native request must use the unmodified Responses input, including tool history.
-type CompatRequest struct {
-	Chat          []byte
-	Persistent    bool
-	EffortUpdated bool
-}
-
-// ConvertForOpenAICompat keeps public deadline requests on Responses. A fixed
-// effort update alone can still be represented by Chat's reasoning_effort.
-func ConvertForOpenAICompat(modelName string, rawJSON []byte, stream bool) CompatRequest {
-	var req CompatRequest
-	req.Chat = convertResponsesToChat(modelName, rawJSON, stream, &req)
-	return req
-}
-
-func persistentDeadline(reasoning gjson.Result) bool {
-	return reasoning.Get("experimental.persistent.deadline").Str == "24h"
-}
-
-// HasPersistentDeadline checks a compact request whose original and working
-// bodies differ. Ordinary requests use the conversion pass below instead.
-func HasPersistentDeadline(body []byte) bool {
-	raw := unsafe.String(unsafe.SliceData(body), len(body))
-	if persistentDeadline(gjson.Get(raw, "reasoning")) {
-		return true
-	}
-	input := gjson.Get(raw, "input")
-	found := false
-	if input.IsArray() {
-		input.ForEach(func(_, item gjson.Result) bool {
-			found = item.Get("type").Str == "configuration_update" && persistentDeadline(item.Get("reasoning"))
-			return !found
-		})
-	}
-	return found
-}
-
-func convertResponsesToChat(modelName string, inputRawJSON []byte, stream bool, compat *CompatRequest) []byte {
 	rawJSON := translatorcommon.BridgeResponsesToolSearch(inputRawJSON)
 	// Base OpenAI chat completions template with default values
 	out := []byte(`{"model":"","messages":[],"stream":false}`)
 
 	// Only the independently encoded Chat body leaves this function.
 	root := gjson.Parse(unsafe.String(unsafe.SliceData(rawJSON), len(rawJSON)))
-	reasoning := root.Get("reasoning")
-	if compat != nil && persistentDeadline(reasoning) {
-		compat.Persistent = true
-		return nil
-	}
-	reasoningEffort := reasoning.Get("effort")
+	reasoningEffort := root.Get("reasoning.effort")
 
 	// Set model name
 	out, _ = sjson.SetBytes(out, "model", modelName)
@@ -103,53 +55,45 @@ func convertResponsesToChat(modelName string, inputRawJSON []byte, stream bool, 
 		out, _ = sjson.SetBytes(out, "parallel_tool_calls", parallelToolCalls.Bool())
 	}
 
-	// Convert instructions to system message
+	// Assemble each message independently. Inserting into the encoded history
+	// on every iteration would copy an increasingly large prefix.
+	var messages [][]byte
 	if instructions := root.Get("instructions"); instructions.Exists() {
 		systemMessage := []byte(`{"role":"system","content":""}`)
 		systemMessage, _ = sjson.SetBytes(systemMessage, "content", instructions.String())
-		out, _ = sjson.SetRawBytes(out, "messages.-1", systemMessage)
+		messages = append(messages, systemMessage)
 	}
 
 	// Convert input array to messages
 	if input := root.Get("input"); input.Exists() && input.IsArray() {
 		var pendingCalls, deferredMessages [][]byte
 		awaitingOutputs := make(map[string]bool)
-		messageCount := int(gjson.GetBytes(out, "messages.#").Int())
 		mergeableIndex := -1
-		var mergeableAssistant []byte
 		pendingReasoning := ""
-		appendMessage := func(message []byte) int {
-			index := messageCount
-			out, _ = sjson.SetRawBytes(out, "messages.-1", message)
-			messageCount++
-			return index
-		}
 		flushCalls := func() {
 			if len(pendingCalls) == 0 {
 				return
 			}
-			merge := mergeableIndex >= 0 && mergeableIndex == messageCount-1 && !gjson.GetBytes(mergeableAssistant, "tool_calls").Exists()
+			merge := mergeableIndex >= 0 && mergeableIndex == len(messages)-1
 			message := []byte(`{"role":"assistant"}`)
 			if merge {
-				message = mergeableAssistant
+				message = messages[mergeableIndex]
 			}
 			message, _ = sjson.SetRawBytes(message, "tool_calls", joinResponsesRawArray(pendingCalls))
 			if reasoning := combineResponsesInputReasoning(gjson.GetBytes(message, "reasoning_content").String(), pendingReasoning); strings.TrimSpace(reasoning) != "" {
 				message, _ = sjson.SetBytes(message, "reasoning_content", reasoning)
 			}
 			if merge {
-				out, _ = sjson.SetRawBytes(out, "messages."+strconv.Itoa(mergeableIndex), message)
+				messages[mergeableIndex] = message
 			} else {
-				appendMessage(message)
+				messages = append(messages, message)
 			}
-			mergeableIndex, mergeableAssistant = -1, nil
+			mergeableIndex = -1
 			pendingReasoning = ""
 			pendingCalls = nil
 		}
 		flushMessages := func() {
-			for _, message := range deferredMessages {
-				appendMessage(message)
-			}
+			messages = append(messages, deferredMessages...)
 			deferredMessages = nil
 		}
 		appendRegularMessage := func(message []byte) int {
@@ -157,7 +101,8 @@ func convertResponsesToChat(modelName string, inputRawJSON []byte, stream bool, 
 				deferredMessages = append(deferredMessages, message)
 				return -1
 			}
-			return appendMessage(message)
+			messages = append(messages, message)
+			return len(messages) - 1
 		}
 		flushReasoning := func() {
 			if strings.TrimSpace(pendingReasoning) == "" {
@@ -179,18 +124,10 @@ func convertResponsesToChat(modelName string, inputRawJSON []byte, stream bool, 
 
 			switch itemType {
 			case "configuration_update":
-				if compat != nil {
-					update := item.Get("reasoning")
-					if persistentDeadline(update) {
-						compat.Persistent = true
-						return false
-					}
-					if effort := update.Get("effort"); effort.Type == gjson.String && strings.TrimSpace(effort.Str) != "" {
-						reasoningEffort = effort
-						compat.EffortUpdated = true
-					}
+				if effort := item.Get("reasoning.effort"); strings.TrimSpace(effort.Str) != "" {
+					reasoningEffort = effort
 				}
-				mergeableIndex, mergeableAssistant = -1, nil
+				mergeableIndex = -1
 			case "message", "":
 				// Handle regular message conversion
 				role := item.Get("role").String()
@@ -200,13 +137,12 @@ func convertResponsesToChat(modelName string, inputRawJSON []byte, stream bool, 
 				if role != "assistant" {
 					flushReasoning()
 				}
-				mergeableIndex, mergeableAssistant = -1, nil
+				mergeableIndex = -1
 				message := []byte(`{"role":"","content":[]}`)
 				message, _ = sjson.SetBytes(message, "role", role)
 
 				if content := item.Get("content"); content.Exists() && content.IsArray() {
-					var messageContent string
-					var toolCalls []interface{}
+					var parts [][]byte
 
 					content.ForEach(func(_, contentItem gjson.Result) bool {
 						contentType := contentItem.Get("type").String()
@@ -219,7 +155,7 @@ func convertResponsesToChat(modelName string, inputRawJSON []byte, stream bool, 
 							text := contentItem.Get("text").String()
 							contentPart := []byte(`{"type":"text","text":""}`)
 							contentPart, _ = sjson.SetBytes(contentPart, "text", text)
-							message, _ = sjson.SetRawBytes(message, "content.-1", contentPart)
+							parts = append(parts, contentPart)
 						case "input_image":
 							imageURL := contentItem.Get("image_url").String()
 							contentPart := []byte(`{"type":"image_url","image_url":{"url":""}}`)
@@ -227,18 +163,12 @@ func convertResponsesToChat(modelName string, inputRawJSON []byte, stream bool, 
 							if detail, valid := responsesChatImageDetail(contentItem.Get("detail")); valid && detail != "" {
 								contentPart, _ = sjson.SetBytes(contentPart, "image_url.detail", detail)
 							}
-							message, _ = sjson.SetRawBytes(message, "content.-1", contentPart)
+							parts = append(parts, contentPart)
 						}
 						return true
 					})
 
-					if messageContent != "" {
-						message, _ = sjson.SetBytes(message, "content", messageContent)
-					}
-
-					if len(toolCalls) > 0 {
-						message, _ = sjson.SetBytes(message, "tool_calls", toolCalls)
-					}
+					message = translatorcommon.SetRawArrayItems(message, "content", parts)
 				} else if content.Type == gjson.String {
 					message, _ = sjson.SetBytes(message, "content", content.String())
 				}
@@ -252,7 +182,7 @@ func convertResponsesToChat(modelName string, inputRawJSON []byte, stream bool, 
 				}
 				index := appendRegularMessage(message)
 				if role == "assistant" && index >= 0 {
-					mergeableIndex, mergeableAssistant = index, message
+					mergeableIndex = index
 				}
 
 			case "reasoning":
@@ -277,7 +207,7 @@ func convertResponsesToChat(modelName string, inputRawJSON []byte, stream bool, 
 
 			case "function_call_output", "custom_tool_call_output":
 				flushCalls()
-				mergeableIndex, mergeableAssistant = -1, nil
+				mergeableIndex = -1
 				// Handle function call output conversion to tool message
 				toolMessage := []byte(`{"role":"tool","tool_call_id":"","content":""}`)
 
@@ -289,20 +219,17 @@ func convertResponsesToChat(modelName string, inputRawJSON []byte, stream bool, 
 					toolMessage = setResponsesChatToolOutput(toolMessage, output)
 				}
 
-				appendMessage(toolMessage)
+				messages = append(messages, toolMessage)
 				delete(awaitingOutputs, item.Get("call_id").String())
 				if len(awaitingOutputs) == 0 {
 					flushMessages()
 				}
 			default:
-				mergeableIndex, mergeableAssistant = -1, nil
+				mergeableIndex = -1
 			}
 
 			return true
 		})
-		if compat != nil && compat.Persistent {
-			return nil
-		}
 		flushCalls()
 		flushReasoning()
 		flushMessages()
@@ -310,7 +237,7 @@ func convertResponsesToChat(modelName string, inputRawJSON []byte, stream bool, 
 		msg := []byte(`{}`)
 		msg, _ = sjson.SetBytes(msg, "role", "user")
 		msg, _ = sjson.SetBytes(msg, "content", input.String())
-		out, _ = sjson.SetRawBytes(out, "messages.-1", msg)
+		messages = append(messages, msg)
 	}
 
 	if tools := mergeResponsesRequestChatTools(root); len(tools) > 0 {
@@ -334,5 +261,5 @@ func convertResponsesToChat(modelName string, inputRawJSON []byte, stream bool, 
 		}
 	}
 
-	return out
+	return translatorcommon.SetRawArrayItems(out, "messages", messages)
 }

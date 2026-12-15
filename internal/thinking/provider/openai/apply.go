@@ -42,12 +42,10 @@ func (a *Applier) Apply(body []byte, config thinking.ThinkingConfig, modelInfo *
 	if thinking.IsUserDefinedModel(modelInfo) {
 		return applyCompatibleOpenAI(body, config)
 	}
-	if modelInfo.Thinking == nil {
-		return body, nil
-	}
-
-	// Only handle ModeLevel and ModeNone; other modes pass through unchanged.
-	if config.Mode != thinking.ModeLevel && config.Mode != thinking.ModeNone {
+	// Chat and Responses use the same validated discrete effort values.
+	// In particular an explicit auto suffix replaces a fixed history update.
+	effort := thinking.CodexEffort(config, modelInfo.Thinking)
+	if effort == "" {
 		return body, nil
 	}
 
@@ -55,30 +53,7 @@ func (a *Applier) Apply(body []byte, config thinking.ThinkingConfig, modelInfo *
 		body = []byte(`{}`)
 	}
 
-	if config.Mode == thinking.ModeLevel {
-		result, _ := sjson.SetBytes(body, "reasoning_effort", string(config.Level))
-		return result, nil
-	}
-
-	effort := ""
-	support := modelInfo.Thinking
-	if config.Budget == 0 {
-		if support.ZeroAllowed || thinking.HasLevel(support.Levels, string(thinking.LevelNone)) {
-			effort = string(thinking.LevelNone)
-		}
-	}
-	if effort == "" && config.Level != "" {
-		effort = string(config.Level)
-	}
-	if effort == "" && len(support.Levels) > 0 {
-		effort = support.Levels[0]
-	}
-	if effort == "" {
-		return body, nil
-	}
-
-	result, _ := sjson.SetBytes(body, "reasoning_effort", effort)
-	return result, nil
+	return setOpenAIEffort(body, effort), nil
 }
 
 func applyCompatibleOpenAI(body []byte, config thinking.ThinkingConfig) ([]byte, error) {
@@ -112,6 +87,13 @@ func applyCompatibleOpenAI(body []byte, config thinking.ThinkingConfig) ([]byte,
 		return body, nil
 	}
 
+	return setOpenAIEffort(body, effort), nil
+}
+
+func setOpenAIEffort(body []byte, effort string) []byte {
+	if gjson.GetBytes(body, "reasoning_effort").Str == effort {
+		return body
+	}
 	result, _ := sjson.SetBytes(body, "reasoning_effort", effort)
-	return result, nil
+	return result
 }

@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,9 +11,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 	"github.com/tidwall/gjson"
 )
@@ -52,7 +55,7 @@ type compatPersistentRequest struct {
 	body gjson.Result
 }
 
-func captureCompatPersistentRequest(t *testing.T, req core.Request, opts core.Options, rules config.PayloadConfig) compatPersistentRequest {
+func captureCompatPersistentRequest(t *testing.T, req core.Request, opts core.Options, rules config.PayloadConfig, levels ...string) compatPersistentRequest {
 	t.Helper()
 	var calls atomic.Int32
 	requests := make(chan compatPersistentRequest, 1)
@@ -89,7 +92,10 @@ func captureCompatPersistentRequest(t *testing.T, req core.Request, opts core.Op
 		}
 	}))
 	t.Cleanup(server.Close)
-	manager := compatCapabilityManager(t, server.URL+"/v1", rules, []string{"low", "medium", "high"})
+	if len(levels) == 0 {
+		levels = []string{"low", "medium", "high"}
+	}
+	manager := compatCapabilityManager(t, server.URL+"/v1", rules, levels)
 	providers := []string{"capability-compat"}
 	if opts.Stream {
 		result, err := manager.ExecuteStream(t.Context(), providers, req, opts)
@@ -120,6 +126,9 @@ func TestOpenAICompatPersistentRequests(t *testing.T) {
 	const renewal = `{"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`
 	for _, tc := range []struct{ name, fields string }{
 		{"start", compatPersistentSettings + `,"input":"plan"`},
+		{"previous-only", `"previous_response_id":"resp_prev","input":[` + toolResult + `]`},
+		{"previous-and-clock", `"tools":[{"type":"clock"}],"previous_response_id":"resp_prev","input":"hi"`},
+		{"escaped-previous", `"previous\u005fresponse_id":"resp_prev","store":false,"input":"continue"`},
 		{"stored", compatPersistentSettings + `,"instructions":"continue","previous_response_id":"resp_prev","input":[` + toolResult + `]`},
 		{"renewal", compatPersistentSettings + `,"previous_response_id":"resp_prev","input":[` + toolResult + `,` + renewal + `]`},
 		{"renewal-only", `"tools":[{"type":"clock"}],"previous_response_id":"resp_prev","input":[` + toolResult + `,` + renewal + `]`},
@@ -169,7 +178,11 @@ func TestOpenAICompatPersistentChatFallback(t *testing.T) {
 		{"explicit-chat-extension", translator.FormatOpenAI, compatPersistentSettings + `,"messages":[{"role":"user","content":"hi"}]`, ""},
 		{"ordinary", translator.FormatOpenAIResponse, `"input":"hi","reasoning":{"effort":"high"}`, "high"},
 		{"update", translator.FormatOpenAIResponse, `"reasoning":{"effort":"low"},"input":[{"type":"configuration_update","reasoning":{"effort":"medium"}},{"type":"configuration_update","reasoning":{"effort":"high"}},{"type":"configuration_update","reasoning":{"effort":" "}},{"role":"user","content":"hi"}]`, "high"},
-		{"no-deadline", translator.FormatOpenAIResponse, `"tools":[{"type":"clock"}],"previous_response_id":"resp_prev","input":"hi"`, ""},
+		{"no-deadline", translator.FormatOpenAIResponse, `"tools":[{"type":"clock"}],"input":"hi"`, ""},
+		{"null-parent", translator.FormatOpenAIResponse, `"previous_response_id":null,"input":"hi"`, ""},
+		{"blank-parent", translator.FormatOpenAIResponse, `"previous_response_id":"  ","input":"hi"`, ""},
+		{"nested-parent", translator.FormatOpenAIResponse, `"metadata":{"previous_response_id":"resp_prev"},"input":"hi"`, ""},
+		{"explicit-chat-parent", translator.FormatOpenAI, `"previous_response_id":"resp_prev","messages":[{"role":"user","content":"hi"}]`, ""},
 		{"nested", translator.FormatOpenAIResponse, `"input":[{"role":"user","content":"configuration_update"},{"type":"function_call","name":"check","arguments":{"type":"configuration_update","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}}],"metadata":{"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`, ""},
 	} {
 		for _, mode := range []string{"http", "sse"} {
@@ -359,6 +372,90 @@ func TestOpenAICompatPersistentChatUpdatePolicy(t *testing.T) {
 			got := captureCompatPersistentRequest(t, req, opts, rules)
 			if got.path != "/v1/chat/completions" || got.body.Get("reasoning_effort").Raw != want || got.body.Get("messages.#").Int() != 1 || got.body.Get("input").Exists() {
 				t.Fatalf("expected Chat effort %q, got %s %s", want, got.path, got.body.Raw)
+			}
+		})
+	}
+}
+
+// Exercise the network boundary, not just the usage parser. One response may
+// carry a deadline item early and only token accounting at the terminal.
+func TestOpenAICompatPersistentUsageAndContinuations(t *testing.T) {
+	for _, transport := range []string{"http", "sse", "compact"} {
+		t.Run(transport, func(t *testing.T) {
+			read := captureCodexRequestUsage(t)
+			var calls atomic.Int32
+			const item = `{"type":"reasoning_deadline","reason":"activated","deadline":"2090-02-01T00:00:00Z"}`
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				n := calls.Add(1)
+				body, err := io.ReadAll(req.Body)
+				if err != nil || gjson.GetBytes(body, "reasoning.experimental.persistent.deadline").Str != "24h" ||
+					gjson.GetBytes(body, "reasoning.effort").Exists() || gjson.GetBytes(body, "tools.0.type").Str != "clock" {
+					t.Errorf("outbound mode lost: %s (%v)", body, err)
+				}
+				if n == 2 && gjson.GetBytes(body, "previous_response_id").Str != "resp_1" {
+					t.Error("lost linked response")
+				}
+				output := ""
+				if n == 1 {
+					output = item
+				}
+				if transport == "sse" {
+					w.Header().Set("Content-Type", "text/event-stream")
+					if n == 1 {
+						_, _ = fmt.Fprintf(w, "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":%s}\n\n", item)
+					}
+					_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"test\"}\n\n")
+					output = ""
+				} else {
+					w.Header().Set("Content-Type", "application/json")
+				}
+				response := fmt.Sprintf(`{"status":"completed","id":"resp_%d","output":[%s],"model":"fixture","service_tier":"priority","usage":{"input_tokens":16,"output_tokens":4,"total_tokens":20,"input_tokens_details":{"cached_tokens":8}}}`, n, output)
+				if transport == "sse" {
+					_, _ = fmt.Fprintf(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":%s}\n\n", response)
+				} else {
+					_, _ = io.WriteString(w, response)
+				}
+			}))
+			defer server.Close()
+			e := NewOpenAICompatExecutor("fixture-compat", &config.Config{})
+			auth := &coreauth.Auth{ID: t.Name(), Provider: e.Identifier(), ProxyURL: "direct", Attributes: map[string]string{"base_url": server.URL + "/v1", "api_key": "fixture-key"}}
+			gc, _ := gin.CreateTestContext(httptest.NewRecorder())
+			gc.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			gc.Set("apiKey", "downstream-fixture")
+			ctx := usage.WithCorrelation(context.WithValue(t.Context(), "gin", gc), usage.CorrelationIDs{SessionID: "same-client-session"})
+			for i, extra := range []string{`"input":"start"`, `"previous_response_id":"resp_1","input":[{"type":"function_call_output","call_id":"c","output":"ok"}]`} {
+				payload := []byte(`{"model":"fixture",` + extra + "," + compatPersistentSettings + "}")
+				request := core.Request{Model: "fixture", Payload: payload}
+				opts := core.Options{SourceFormat: translator.FormatOpenAIResponse, OriginalRequest: payload, Stream: transport == "sse"}
+				if transport == "compact" {
+					opts.Alt = "responses/compact"
+				}
+				if opts.Stream {
+					result, err := e.ExecuteStream(ctx, auth, request, opts)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for chunk := range result.Chunks {
+						if chunk.Err != nil {
+							t.Fatal(chunk.Err)
+						}
+					}
+				} else if _, err := e.Execute(ctx, auth, request, opts); err != nil {
+					t.Fatal(err)
+				}
+				r := read()
+				want := usage.DeadlineActivated
+				if i == 1 {
+					want = usage.DeadlineInherited
+				}
+				if r.Persistent.Client != usage.PersistentResponses || r.Persistent.Outbound != usage.PersistentResponses || !r.Persistent.Clock || !r.Persistent.Sent ||
+					r.Execution.OutboundEffort != usage.EffortUnset || r.Execution.ClientEffort != usage.EffortUnset || r.Execution.DeadlineReason != want ||
+					r.Execution.Status != usage.StatusCompleted || r.ResponseServiceTier != "priority" || r.Detail.TotalTokens != 20 || r.Detail.CachedTokens != 8 || r.Failed {
+					t.Fatalf("turn %d: %+v %+v usage %+v", i, r.Persistent, r.Execution, r.Detail)
+				}
+			}
+			if calls.Load() != 2 {
+				t.Fatalf("unexpected extra request: %d", calls.Load())
 			}
 		})
 	}
