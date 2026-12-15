@@ -7,8 +7,8 @@ import (
 )
 
 func TestLoadConfigUsagePersistenceDefaultsAndOverrides(t *testing.T) {
-	if !(&Config{}).UsageStatisticsPersistence() {
-		t.Fatal("programmatic zero-value config did not preserve legacy persistence behavior")
+	if (&Config{}).UsageStatisticsPersistence() || (*Config)(nil).UsageStatisticsPersistence() {
+		t.Fatal("usage persistence requires explicit opt-in")
 	}
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if errWrite := os.WriteFile(path, []byte("usage-statistics-enabled: true\n"), 0o600); errWrite != nil {
@@ -18,8 +18,8 @@ func TestLoadConfigUsagePersistenceDefaultsAndOverrides(t *testing.T) {
 	if errLoad != nil {
 		t.Fatalf("LoadConfig() error = %v", errLoad)
 	}
-	if !cfg.UsageStatisticsPersistence() {
-		t.Fatal("missing usage-statistics-persistence-enabled did not preserve legacy enabled behavior")
+	if cfg.UsageStatisticsPersistence() || !cfg.UsageStatisticsEnabled || cfg.UsageStatisticsPersistIntervalSeconds != 0 {
+		t.Fatal("memory collection must not implicitly enable snapshot restore or writes")
 	}
 
 	raw := `usage-statistics-persistence-enabled: false
@@ -64,7 +64,7 @@ func TestSaveConfigPreserveCommentsKeepsExplicitUsagePersistenceDisable(t *testi
 	if errReload != nil {
 		t.Fatalf("LoadConfig() after save error = %v", errReload)
 	}
-	if reloaded.UsageStatisticsPersistence() {
+	if reloaded.UsageStatisticsPersistenceEnabled == nil || reloaded.UsageStatisticsPersistence() {
 		t.Fatal("explicit usage persistence disable was dropped during save")
 	}
 }

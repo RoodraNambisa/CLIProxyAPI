@@ -8,19 +8,17 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// DefaultRequestErrorLog is the fallback when request-error-log is omitted.
-const DefaultRequestErrorLog = false
-
-// RequestLogRetention adds an optional request-only pass before directory retention.
+// RequestLogRetention limits request files before directory-wide retention.
+// Each explicit zero disables its limit and must survive YAML round trips.
 type RequestLogRetention struct {
-	MaxTotalSizeMB int `yaml:"max-total-size-mb,omitempty" json:"max-total-size-mb"`
-	Days           int `yaml:"days,omitempty" json:"days"`
+	MaxTotalSizeMB int `yaml:"max-total-size-mb" json:"max-total-size-mb"`
+	Days           int `yaml:"days" json:"days"`
 }
 
 // RequestErrorLogEnabled reports whether error-only files were explicitly enabled.
 func (c *Config) RequestErrorLogEnabled() bool {
 	if c == nil || c.RequestErrorLog == nil {
-		return DefaultRequestErrorLog
+		return DefaultObservability().RequestErrorLog
 	}
 	return *c.RequestErrorLog
 }
@@ -112,39 +110,70 @@ func validateLogPolicyYAML(root *yaml.Node) error {
 	return nil
 }
 
-// Keep omitted defaults absent. Reset existing keys to their respective
-// defaults, including keys inherited through YAML merges.
+// Keep omitted defaults absent and let explicit zero override inherited
+// limits. A non-nil boolean pointer is an explicit choice even if false.
 func mergeLogPolicy(root, generated *yaml.Node) error {
-	// The SDK always marshals request-log. Only add a new key when enabled,
-	// but allow false to override an inherited true without changing the anchor.
-	for _, key := range append([]string{"request-log"}, logPolicyScalars...) {
+	d := DefaultObservability()
+	implicit := map[string]string{
+		"request-log": strconv.FormatBool(d.RequestLog),
+		"request-log-retention.max-total-size-mb": strconv.Itoa(d.RequestLogRetention.MaxTotalSizeMB),
+		"request-log-retention.days":              strconv.Itoa(d.RequestLogRetention.Days),
+		"logs-max-total-size-mb":                  strconv.Itoa(d.LogsMaxTotalSizeMB),
+		"logs-retention-days":                     strconv.Itoa(d.LogsRetentionDays),
+		"usage-statistics-detail-retention-days":  strconv.Itoa(d.UsageStatisticsDetailRetentionDays),
+		"usage-statistics-max-storage-megabytes":  strconv.Itoa(d.UsageStatisticsMaxStorageMB),
+	}
+	// These fields keep their existing SDK decoding rules. The remaining
+	// scalars also undergo strict YAML validation in validateLogPolicyYAML.
+	extra := []string{"request-log", "logs-max-total-size-mb", "logs-retention-days",
+		"usage-statistics-persistence-enabled", "usage-statistics-detail-retention-days", "usage-statistics-max-storage-megabytes"}
+	for _, key := range append(extra, logPolicyScalars...) {
 		path := strings.Split(key, ".")
 		current := effectiveConfigValue(root, path...)
 		next := effectiveConfigValue(generated, path...)
-		if current == nil && (next == nil || key == "request-log" && next.Value == "false") {
+		if current == nil && (next == nil || next.Value == implicit[key]) {
 			continue
 		}
 		if next == nil {
 			next = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "0"}
 			switch key {
 			case "request-error-log":
-				next.Tag, next.Value = "!!bool", strconv.FormatBool(DefaultRequestErrorLog)
+				next.Tag, next.Value = "!!bool", strconv.FormatBool(d.RequestErrorLog)
+			case "usage-statistics-persistence-enabled":
+				next.Tag, next.Value = "!!bool", strconv.FormatBool(d.UsageStatisticsPersistenceEnabled)
 			case "remote-management.request-capture.allowed":
 				next.Tag, next.Value = "!!bool", "true"
 			}
 		}
-		if current != nil && next.ShortTag() == current.ShortTag() && current.Value == next.Value {
+		if sameLogPolicyScalar(current, next) {
 			continue
 		}
 		if err := editConfigMapping(root, root, path, next, false); err != nil {
 			return err
 		}
 	}
-	removeMapKey(generated, "request-log")
+	for _, key := range extra {
+		removeMapKey(generated, key)
+	}
 	removeMapKey(generated, "request-error-log")
 	removeMapKey(generated, "request-log-retention")
 	if m := effectiveConfigValue(generated, "remote-management"); m != nil {
 		removeMapKey(m, "request-capture")
 	}
 	return nil
+}
+
+// Keep aliases and formatting when a scalar such as 1_024 is unchanged.
+func sameLogPolicyScalar(current, next *yaml.Node) bool {
+	if current == nil || current.ShortTag() != next.ShortTag() {
+		return false
+	}
+	if current.Value == next.Value {
+		return true
+	}
+	if next.ShortTag() == "!!int" {
+		var n int
+		return current.Decode(&n) == nil && strconv.Itoa(n) == next.Value
+	}
+	return next.ShortTag() == "!!bool" && strings.EqualFold(current.Value, next.Value)
 }

@@ -41,11 +41,11 @@ HTTP 错误模式可能遗漏 HTTP 200 后才发生的流内失败。排查此�
 
 日志目录按启动环境确定，优先使用 `WRITABLE_PATH` 或 `writable_path` 下的 `logs`，通常为工作目录下的 `logs`，不可写时尝试认证目录下的 `logs`。主日志、默认请求写入器、索引和清理器共用启动时确定的路径。历史版本在其他目录留下的文件不会自动迁移。运行时修改路径后按新的启动环境重启。
 
-清理按以下顺序执行。填 0 关闭相应条件。
+清理按以下顺序执行。各项独立取默认值，显式填 0 关闭相应条件。升级后，原先省略容量和天数的实例会按新上限清理已有文件。如需保留无限制的行为，请在升级前将对应项设为 0。已关闭请求写盘的实例仍会按保留策略清理旧文件。
 
 - `error-logs-max-files` 单独限制错误文件数。默认 10。全部请求写盘产生的普通文件不受此项限制。
-- `request-log-retention.days` 和 `request-log-retention.max-total-size-mb` 先处理普通请求文件及错误文件。
-- `logs-retention-days` 和 `logs-max-total-size-mb` 管理整个日志目录中的受管文件。每组先按天数再按总量，最旧的历史先清理。大小按 MiB 计算。
+- `request-log-retention.days` 默认 3 天，`request-log-retention.max-total-size-mb` 默认 1024 MiB。普通请求文件及错误文件共用这组上限。例如只设 `days: 0` 时仍受 1024 MiB 限制。
+- `logs-retention-days` 默认 7 天，`logs-max-total-size-mb` 默认 2048 MiB，管理整个日志目录中的受管文件。每组先按天数再按总量，最旧的历史先清理。请求文件也受目录上限约束。
 - 自动清理有执行间隔，当前正在写入的主文件、临时文件及其他受保护文件仍占用空间。页面给出各分类逻辑字节和可用磁盘空间，分项限额无法替代磁盘配额。
 - 手动清理先选类型和范围，预览数量及字节，再确认永久删除。目标变化时重新预览。新管理端从「系统信息」清理同样需要预览。旧客户端无类型的受限清理请求保留兼容入口。
 
@@ -98,7 +98,7 @@ remote-management:
 详见 [OpenAPI 契约](log-management.openapi.yaml)。沿用管理认证和自定义前缀，以下路径省略 `/v0/management`。旧后端通过 `GET /config` 的能力标记区分。`log-management-v2-supported` 表示新版请求文件和清理接口，`request-capture-supported` 表示支持抓取。`commercial-mode-active` 表示当前进程的模式。
 
 - `GET /logs` 返回受限的最新运行日志和不透明 `cursor`。后续带同一游标增量拉取，避免漏掉同一秒内的多行。`gap` 表示部分行可能遗漏，`cursor_reset` 表示文件被截断或原代次丢失，应替换本地窗口。旧客户端仍可传 `after`。`GET /logs/stream` 订阅运行事件。
-- `GET /config` 返回解析后的两个开关。`request-error-log-default-off: true` 表示省略 `request-error-log` 时默认关闭。旧版后端可能省略该标记并默认保留错误文件。预览删除配置项时需区分版本。旧接口 `/request-log` 只读写全量开关。
+- `GET /config` 在顶层返回当前有效设置，在只读的 [`observability-defaults` 对象](config-fields_CN.md#日志与历史存储默认值)中返回省略各字段时的默认值。旧接口 `/request-log` 只读写全量开关。
 - `GET /logs/status` 提供写入状态及占用。`mode` 是当前实际策略，商业模式下始终为 `off`。`GET /logs/requests` 分页返回元数据。选中后按文件 ID 读取目录、段落或脱敏副本。`POST /logs/prune/preview` 取得目标版本，`POST /logs/prune` 携原条件和版本执行。
 - 先查 `GET /request-captures/current`。启动前生成 32 字节随机值，以 64 个十六进制字符放入 `X-CPA-Capture-Key` 请求头，后续请求使用相同的值。管理鉴权仍然必需。请勿放入 URL、日志、共享缓存或文档。同一持有者和相同设置重复提交时返回现有会话，时间不延长。
 - `POST /request-captures` 接受下例。过滤条件跨字段取交集，列表内取并集，模型和路径精确匹配。路径为路由模板，不含查询参数。`credential_refs` 使用管理凭证的 `auth_index`，`key_refs` 使用流量面板的 Key 引用，即对原 Key 求 SHA-256 后取前 16 字节的 32 位小写十六进制表示。留空数组表示该维度不限。

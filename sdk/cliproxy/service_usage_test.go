@@ -186,7 +186,8 @@ func TestServicePersistUsageStatistics_ZeroIntervalWritesOnShutdown(t *testing.T
 	stats := internalusage.NewRequestStatistics()
 	service := &Service{
 		cfg: &config.Config{
-			UsageStatisticsEnabled: true,
+			UsageStatisticsEnabled:            true,
+			UsageStatisticsPersistenceEnabled: new(true),
 		},
 		usageStats: stats,
 	}
@@ -359,6 +360,54 @@ func TestServicePersistenceDisabledIgnoresExistingUsageSnapshot(t *testing.T) {
 	}
 }
 
+func TestServiceUsageDefaultSkipsRestoreAndWrites(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("WRITABLE_PATH", root)
+	path := filepath.Join(root, "config.yaml")
+	if err := os.WriteFile(path, []byte("usage-statistics-enabled: true\nusage-statistics-persist-interval-seconds: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Service{cfg: cfg, usageStats: internalusage.NewRequestStatistics()}
+	if settings := s.usagePersistenceSettings(); settings.enabled || settings.maxBytes != 512<<20 || settings.retentionDays != 30 || settings.interval != time.Second {
+		t.Fatalf("unexpected snapshot settings: %+v", settings)
+	}
+	file := s.usageStatisticsFilePath()
+	if err := internalusage.SaveSnapshotFile(file, internalusage.StatisticsSnapshot{TotalRequests: 99}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.startUsageWorkers()
+	t.Cleanup(s.stopUsagePersistenceLoop)
+	t.Cleanup(func() { s.stopUsageRestore() })
+	if s.usagePersistenceDone != nil || s.usageRestoreDone != nil || s.usageRestoreRuntimeSnapshot().Status != "disabled" {
+		t.Fatal("omitted persistence flag started automatic snapshot workers")
+	}
+	s.usageStats.Record(t.Context(), coreusage.Record{APIKey: "test", Model: "model", Detail: coreusage.Detail{TotalTokens: 12}})
+	if err := s.persistUsageStatistics("periodic"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.shutdownUsage(coreusage.NewManager(1)); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.usageStats.Meta(); got.TotalRequests != 1 || got.TotalTokens != 12 {
+		t.Fatalf("memory statistics = %+v", got)
+	}
+	after, err := os.ReadFile(file)
+	if err != nil || string(before) != string(after) {
+		t.Fatalf("existing snapshot changed: %v", err)
+	}
+	if _, err := os.Stat(internalusage.PendingStatisticsFilePath(file)); !os.IsNotExist(err) {
+		t.Fatalf("unexpected pending snapshot: %v", err)
+	}
+}
+
 func TestServiceUsageRestoreRunsOnceAcrossPersistenceToggle(t *testing.T) {
 	baseDir := t.TempDir()
 	t.Setenv("WRITABLE_PATH", baseDir)
@@ -527,6 +576,7 @@ func TestServiceUsageMemoryLimitsOnBackgroundRestore(t *testing.T) {
 	}
 	cfg := &config.Config{
 		UsageStatisticsEnabled:                true,
+		UsageStatisticsPersistenceEnabled:     new(true),
 		UsageStatisticsMemoryMaxDetails:       3,
 		UsageStatisticsMemoryRetentionDays:    1,
 		UsageStatisticsPersistIntervalSeconds: 3600,
@@ -628,7 +678,7 @@ func TestServiceUsageShutdownDrainsBeforeSaving(t *testing.T) {
 func TestServiceUsageShutdownJoinsPluginStop(t *testing.T) {
 	t.Setenv("WRITABLE_PATH", t.TempDir())
 	synctest.Test(t, func(t *testing.T) {
-		s := &Service{cfg: &config.Config{UsageStatisticsEnabled: true}, usageStats: internalusage.NewRequestStatistics()}
+		s := &Service{cfg: &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true)}, usageStats: internalusage.NewRequestStatistics()}
 		manager := coreusage.NewManager(1)
 		stop, release := make(chan struct{}), make(chan struct{})
 		manager.Register(serviceUsagePlugin(func(ctx context.Context, r coreusage.Record) {
@@ -670,7 +720,7 @@ func TestServiceUsageProtectsUnappliedHistory(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("WRITABLE_PATH", t.TempDir())
 			s := &Service{
-				cfg:        &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistIntervalSeconds: 1},
+				cfg:        &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true), UsageStatisticsPersistIntervalSeconds: 1},
 				usageStats: internalusage.NewRequestStatistics(),
 			}
 			path := s.usageStatisticsFilePath()
@@ -754,7 +804,7 @@ func TestServiceUsageProtectsUnappliedHistory(t *testing.T) {
 func TestServiceUsageShutdownReportsMainWriteFailure(t *testing.T) {
 	t.Setenv("WRITABLE_PATH", t.TempDir())
 	s := &Service{
-		cfg:                 &config.Config{UsageStatisticsEnabled: true},
+		cfg:                 &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true)},
 		usageStats:          internalusage.NewRequestStatistics(),
 		usageRestoreApplied: true,
 	}

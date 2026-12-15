@@ -66,7 +66,16 @@
 
 清理明细时保留累计请求数、Token 分类及[按当前价格重算](usage-model-prices_CN.md)所需的统计值。整段历史可查累计值，明细检索、错误和来源筛选只覆盖仍有记录的部分。历史时间分布另外保留最近 400 天内最多 65536 个小时分组，超限合并到累计值。跨越已合并时间边界的分组无法精确拆分，费用返回 `truncated`，不会把差额摊给其他时间段。异常高基数下，累计保留 131072 个 API、模型与凭证组合，额外 8192 个模型汇总，超出后合并至 `(other)`。删除凭证沿用已有的凭证历史清理语义。清空全部统计会连同累计值一起删除。
 
-关闭「Usage 历史落盘」后只保留当前进程的数据。开启后，自动写入的快照保留累计值和当时尚存的明细。快照自己的天数和容量仅收窄磁盘明细。容量不足以存放汇总时会报告错误并保留上次完整快照。再次调大保留上限无法找回已清理的明细。新版流式快照格式为 v3，兼容旧 JSON 和 v2。回退旧服务端前请保留旧快照备份。
+「Usage 历史落盘」默认关闭。开启使用统计时，当前进程仍收集用量，已有快照不会自动恢复或改写。旧版依赖默认开启的实例要继续保存历史，请显式设置 `usage-statistics-persistence-enabled: true`。
+
+| 快照字段 | 缺省值 | 行为 |
+| --- | ---: | --- |
+| `usage-statistics-persistence-enabled` | false | 控制自动恢复与写入 |
+| `usage-statistics-persist-interval-seconds` | 0 | 开启落盘后，0 保留启动恢复和正常退出保存，正数增加定期写入 |
+| `usage-statistics-detail-retention-days` | 30 | 快照明细保留天数，0 不限天数 |
+| `usage-statistics-max-storage-megabytes` | 512 | 快照大小上限，单位 MB，0 不限容量 |
+
+自动写入的快照保留累计值和当时尚存的明细。快照天数和容量只限制磁盘明细，逐项设置，超限时先移除最旧明细。容量不足以存放汇总时会报告错误并保留上次完整快照。再次调大保留上限无法找回已清理的明细。新版流式快照格式为 v3，兼容旧 JSON 和 v2。回退旧服务端前请保留旧快照备份。
 
 - `GET /usage/storage-config` 读取有效上限。`PUT /usage/storage-config` 支持单独修改任一项。
 - `GET /usage/prices` 返回 `defaults`、`defaults_as_of` 和自定义 `models`。`PATCH /usage/prices` 按模型合并。首次导入可带 `If-None-Match: *`，已有自定义项时返回 412。

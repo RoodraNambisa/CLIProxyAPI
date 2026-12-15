@@ -14,8 +14,8 @@ import (
     "errors"
     "time"
 
-    "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
     "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy"
+    "github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 )
 ```
 
@@ -42,6 +42,8 @@ if err := svc.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 ```
 
 The service manages config/auth watching, background token refresh, and graceful shutdown. Cancel the context to stop it.
+
+`config.LoadConfig` applies [disk retention defaults](config-fields_CN.md#日志与历史存储默认值) to each omitted YAML field. A manually constructed `config.Config` treats zero disk limits as unlimited. Use `config.DefaultObservability()` to look up the same defaults when constructing a configuration in Go. Automatic Usage snapshot restore and writes require an explicit opt-in. To collect and persist usage, set `cfg.UsageStatisticsEnabled = true` and `cfg.UsageStatisticsPersistenceEnabled = new(true)`.
 
 ## Server Options (middleware, routes, logs)
 

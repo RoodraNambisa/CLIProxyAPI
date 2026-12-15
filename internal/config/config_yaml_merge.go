@@ -237,9 +237,6 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 	if fullPath == "codex" && (findMapKeyIndex(node, "identity-confuse-require-session-affinity") >= 0 || findMapKeyIndex(node, "identity-confuse-restore-response") >= 0) {
 		return false
 	}
-	if fullPath == "usage-statistics-persistence-enabled" && node != nil && node.Kind == yaml.ScalarNode && node.Tag == "!!bool" {
-		return node.Value == "true"
-	}
 	if fullPath == "images.chatgpt-web.gif-aspect-ratio-max-error-percent" && node != nil && (node.Tag == "!!float" || node.Tag == "!!int") {
 		return false
 	}

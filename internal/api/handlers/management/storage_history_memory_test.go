@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"reflect"
 	"strconv"
 	"testing"
 
@@ -23,6 +24,81 @@ func usageMemoryRouter(t *testing.T, source string) (*Handler, http.Handler) {
 	group.PATCH("/usage/storage-config", h.PutUsageStorageConfig)
 	group.GET("/storage/history", h.GetStorageHistory)
 	return h, router
+}
+
+func TestObservabilityDefaultsAndStorageEndpoints(t *testing.T) {
+	const defaults = `{
+		"request-log":false, "request-error-log":false,
+		"request-log-retention":{"max-total-size-mb":1024,"days":3},
+		"logs-max-total-size-mb":2048, "logs-retention-days":7,
+		"usage-statistics-persistence-enabled":false,
+		"usage-statistics-detail-retention-days":30, "usage-statistics-max-storage-megabytes":512
+	}`
+	h, r := usageMemoryRouter(t, "usage-statistics-enabled: true\n"+configFieldTail)
+	h.SetLogDirectory(t.TempDir())
+	get := func(path string) gjson.Result {
+		t.Helper()
+		w := configFieldRequest(r, "GET", path, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d", path, w.Code)
+		}
+		return gjson.ParseBytes(w.Body.Bytes())
+	}
+	write := func(method, path, data string) {
+		t.Helper()
+		requireConfigFieldStatus(t, configFieldRequest(r, method, path, data, h.currentConfig().SourceETag), 200)
+	}
+	check := func(enabled bool, requestMB, requestDays, logMB, logDays, usageMB, usageDays int) {
+		t.Helper()
+		snapshot := get("/config")
+		if !reflect.DeepEqual(snapshot.Get("observability-defaults").Value(), gjson.Parse(defaults).Value()) {
+			t.Fatalf("wrong defaults: %s", snapshot.Get("observability-defaults").Raw)
+		}
+		if snapshot.Get("request-log").Raw != "false" || snapshot.Get("request-error-log").Raw != "false" || snapshot.Get("usage-statistics-enabled").Raw != "true" {
+			t.Fatal("effective request or collection switches changed")
+		}
+		storage, history := get("/usage/storage-config"), get("/storage/history")
+		logs := diskJSON(t, h.GetLogsStatus, "/logs/status", "")
+		for _, body := range []gjson.Result{snapshot, storage} {
+			if body.Get("usage-statistics-persistence-enabled").Raw != strconv.FormatBool(enabled) ||
+				body.Get("usage-statistics-detail-retention-days").Raw != strconv.Itoa(usageDays) ||
+				body.Get("usage-statistics-max-storage-megabytes").Raw != strconv.Itoa(usageMB) ||
+				body.Get("usage-statistics-memory-max-details").Raw != "1000000" || body.Get("usage-statistics-memory-retention-days").Raw != "0" {
+				t.Fatal("inconsistent usage limits")
+			}
+		}
+		if history.Get("usage.persistence_enabled").Raw != strconv.FormatBool(enabled) ||
+			history.Get("usage.detail_retention_days").Raw != strconv.Itoa(usageDays) || history.Get("usage.max_storage_megabytes").Raw != strconv.Itoa(usageMB) ||
+			history.Get("logs.retention_days").Raw != strconv.Itoa(logDays) || history.Get("logs.max_total_size_mb").Raw != strconv.Itoa(logMB) {
+			t.Fatal("inconsistent storage history")
+		}
+		if snapshot.Get("request-log-retention.days").Raw != strconv.Itoa(requestDays) || snapshot.Get("request-log-retention.max-total-size-mb").Raw != strconv.Itoa(requestMB) ||
+			snapshot.Get("logs-max-total-size-mb").Raw != strconv.Itoa(logMB) || snapshot.Get("logs-retention-days").Raw != strconv.Itoa(logDays) ||
+			logs.Get("retention_days").Raw != strconv.Itoa(logDays) || logs.Get("max_total_size_mb").Raw != strconv.Itoa(logMB) ||
+			logs.Get("request_retention_days").Raw != strconv.Itoa(requestDays) || logs.Get("request_max_total_size_mb").Raw != strconv.Itoa(requestMB) {
+			t.Fatal("inconsistent log limits")
+		}
+		cfg, err := config.LoadConfig(h.configFilePath)
+		if err != nil || cfg.SourceETag != h.currentConfig().SourceETag || cfg.RequestLogRetention != h.currentConfig().RequestLogRetention ||
+			cfg.UsageStatisticsPersistence() != enabled || cfg.UsageStatisticsMaxStorageMB != usageMB || cfg.UsageStatisticsDetailRetentionDays != usageDays ||
+			cfg.LogsMaxTotalSizeMB != logMB || cfg.LogsRetentionDays != logDays {
+			t.Fatalf("persisted settings differ after reload: %v", err)
+		}
+	}
+	check(false, 1024, 3, 2048, 7, 512, 30)
+	requireConfigFieldStatus(t, configFieldRequest(r, "GET", "/config/observability-defaults", ""), 404)
+	requireConfigFieldStatus(t, configFieldRequest(r, "GET", "/config/request-log-retention", ""), 404)
+	write("PATCH", "/config", `{"request-log-retention":{"days":0},"logs-retention-days":0}`)
+	write("PATCH", "/usage/storage-config", `{"usage-statistics-persistence-enabled":true,"usage-statistics-detail-retention-days":0}`)
+	check(true, 1024, 0, 2048, 0, 512, 0)
+	write("PATCH", "/config", `{"request-log-retention":{"max-total-size-mb":0},"logs-max-total-size-mb":0}`)
+	write("PUT", "/usage/storage-config", `{"usage-statistics-max-storage-megabytes":0}`)
+	check(true, 0, 0, 0, 0, 0, 0)
+	write("DELETE", "/config/usage-statistics-persistence-enabled", "")
+	write("DELETE", "/config/request-log-retention/days", "")
+	check(false, 0, 3, 0, 0, 0, 0)
+	write("PUT", "/config.yaml", "usage-statistics-enabled: true\n")
+	check(false, 1024, 3, 2048, 7, 512, 30)
 }
 
 func TestUsageMemoryManagementReadWrite(t *testing.T) {
@@ -97,7 +173,7 @@ func TestUsageMemoryManagementReadWrite(t *testing.T) {
 }
 
 func TestUsageMemoryManagementRejectsInvalidUpdates(t *testing.T) {
-	const source = "usage-statistics-memory-max-details: 42\nusage-statistics-memory-retention-days: 3\n"
+	const source = "usage-statistics-persistence-enabled: true\nusage-statistics-memory-max-details: 42\nusage-statistics-memory-retention-days: 3\n"
 	h, router := usageMemoryRouter(t, source)
 	h.SetRuntimeConfigApplier(func(context.Context, *config.Config) (config.RuntimeApplyResult, error) {
 		t.Fatal("invalid settings reached the runtime")

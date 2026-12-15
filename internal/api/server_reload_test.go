@@ -93,8 +93,9 @@ func testServerRequestLogPolicy(t *testing.T, commercial bool) {
 		snapshot := management("GET", "/config", "", 200)
 		status := management("GET", "/logs/status", "", 200)
 		legacy := management("GET", "/request-log", "", 200)
-		if snapshot.Get("request-error-log-default-off").Raw != "true" {
-			t.Fatalf("GET /config missing the default-off flag in %s mode", mode)
+		defaults := snapshot.Get("observability-defaults")
+		if defaults.Get("request-log").Raw != "false" || defaults.Get("request-error-log").Raw != "false" {
+			t.Fatalf("GET /config returned incorrect request log defaults in %s mode", mode)
 		}
 		wantFull, wantFallback := strconv.FormatBool(full), strconv.FormatBool(fallback)
 		if snapshot.Get("request-log").Raw != wantFull || snapshot.Get("request-error-log").Raw != wantFallback ||
@@ -117,7 +118,7 @@ func testServerRequestLogPolicy(t *testing.T, commercial bool) {
 	if commercial {
 		return
 	}
-	management("PATCH", "/config", `{"request-error-log-default-off":false}`, 404)
+	management("PATCH", "/config", `{"observability-defaults":{"request-error-log":true}}`, 404)
 	management("GET", "/config/request-error-log", "", 404)
 	management("GET", "/config/request-log", "", 404)
 	management("PATCH", "/config", `{"request-error-log":true}`, 200)

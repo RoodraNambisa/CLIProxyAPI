@@ -14,7 +14,7 @@
   - 支持把明显失效的账号自动停用并排队删除
   - 支持对反复撞额度的账号自动禁用，或者达到阈值后自动清理
 - 使用统计和历史快照分开管理
-  - `usage-statistics-enabled` 控制使用统计，`usage-statistics-persistence-enabled` 控制历史恢复与写入
+  - `usage-statistics-enabled` 控制内存统计。历史恢复与写入默认关闭，继续使用快照需显式设置 `usage-statistics-persistence-enabled: true`
   - [内存明细](docs/management-console_CN.md#内存明细与累计费用)默认最多 100 万条，清理最旧明细时保留累计量和计费数据
   - [官方标准价](docs/usage-model-prices_CN.md)支持自定义覆盖，可在凭证列表和卡片查看累计消耗
   - 并发、排队和实时 RPM 使用当前进程的内存，重启后重新计数

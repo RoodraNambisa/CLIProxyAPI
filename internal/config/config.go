@@ -153,7 +153,7 @@ type Config struct {
 	LogsRetentionDays int `yaml:"logs-retention-days" json:"logs-retention-days"`
 
 	RequestErrorLog     *bool               `yaml:"request-error-log,omitempty" json:"request-error-log"`
-	RequestLogRetention RequestLogRetention `yaml:"request-log-retention,omitempty" json:"request-log-retention"`
+	RequestLogRetention RequestLogRetention `yaml:"request-log-retention" json:"request-log-retention"`
 
 	// ErrorLogsMaxFiles limits the number of error log files retained when request logging is disabled.
 	// When exceeded, the oldest error log files are deleted. Default is 10. Set to 0 to disable cleanup.
@@ -173,7 +173,7 @@ type Config struct {
 	UsageCorrelationIDMode string `yaml:"usage-correlation-id-mode,omitempty" json:"usage-correlation-id-mode"`
 
 	// UsageStatisticsPersistenceEnabled controls automatic snapshot restore and writes when
-	// in-memory collection is enabled. Missing configuration keeps the legacy enabled behavior.
+	// in-memory collection is enabled. Automatic persistence defaults to off.
 	UsageStatisticsPersistenceEnabled *bool `yaml:"usage-statistics-persistence-enabled,omitempty" json:"usage-statistics-persistence-enabled,omitempty"`
 
 	// UsageStatisticsPersistIntervalSeconds controls how often usage statistics
