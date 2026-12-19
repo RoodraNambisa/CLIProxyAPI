@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -24,10 +22,16 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-type GoogleUltraExecutor struct{ *GeminiExecutor }
+type GoogleUltraExecutor struct {
+	*GeminiExecutor
+	usageCache *helps.GoogleUltraUsageCache
+}
 
 func NewGoogleUltraExecutor(cfg *config.Config) *GoogleUltraExecutor {
-	return &GoogleUltraExecutor{&GeminiExecutor{cfg: cfg, identifier: constant.GoogleUltra}}
+	return &GoogleUltraExecutor{
+		GeminiExecutor: &GeminiExecutor{cfg: cfg, identifier: constant.GoogleUltra},
+		usageCache:     helps.NewGoogleUltraUsageCache(),
+	}
 }
 
 func (e *GoogleUltraExecutor) RequestToFormat(cliproxyexecutor.Request, cliproxyexecutor.Options) sdktranslator.Format {
@@ -51,7 +55,8 @@ func (e *GoogleUltraExecutor) Execute(ctx context.Context, a *cliproxyauth.Auth,
 	if opts.Alt == "responses/compact" || !nativeInteractionsSourceFormat(opts.SourceFormat) {
 		return cliproxyexecutor.Response{}, statusErr{code: 501, msg: "unsupported Google AI Ultra operation", skipAuthResult: true}
 	}
-	return e.executeInteractions(ctx, a, req, opts)
+	resp, err := e.executeInteractions(ctx, a, req, opts)
+	return resp, e.monthlyRetryAfter(ctx, a, err)
 }
 
 func (e *GoogleUltraExecutor) ExecuteStream(ctx context.Context, a *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*cliproxyexecutor.StreamResult, error) {
@@ -61,7 +66,27 @@ func (e *GoogleUltraExecutor) ExecuteStream(ctx context.Context, a *cliproxyauth
 	if opts.Alt == "responses/compact" || !nativeInteractionsSourceFormat(opts.SourceFormat) {
 		return nil, statusErr{code: 501, msg: "unsupported Google AI Ultra operation", skipAuthResult: true}
 	}
-	return e.executeInteractionsStream(ctx, a, req, opts)
+	stream, err := e.executeInteractionsStream(ctx, a, req, opts)
+	if err != nil {
+		return nil, e.monthlyRetryAfter(ctx, a, err)
+	}
+	// In-band failures arrive after the shared Gemini executor returns.
+	out := make(chan cliproxyexecutor.StreamChunk)
+	retryHeader := stream.Headers.Get("Retry-After")
+	go func() {
+		defer close(out)
+		for chunk := range stream.Chunks {
+			if chunk.Err != nil {
+				chunk.Err = e.monthlyRetryAfter(ctx, a, googleUltraHeaderHint(chunk.Err, retryHeader))
+			}
+			select {
+			case out <- chunk:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return &cliproxyexecutor.StreamResult{Headers: stream.Headers, Chunks: out}, nil
 }
 
 func (e *GoogleUltraExecutor) CountTokens(context.Context, *cliproxyauth.Auth, cliproxyexecutor.Request, cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
@@ -176,7 +201,7 @@ func (e *GoogleUltraExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Au
 	return updated, nil
 }
 
-func googleUltraURL(auth *cliproxyauth.Auth) string {
+func googleUltraBaseURL(auth *cliproxyauth.Auth) string {
 	baseURL := ""
 	if auth != nil {
 		if auth.Attributes != nil {
@@ -192,66 +217,62 @@ func googleUltraURL(auth *cliproxyauth.Auth) string {
 		baseURL = googleultra.DefaultAPIBaseURL
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
-	if strings.HasSuffix(strings.ToLower(baseURL), "/"+googleultra.DefaultAPIVersion) {
-		return baseURL + "/interactions:createPerUserQuota"
+	for _, version := range []string{googleultra.DefaultAPIVersion, googleultra.UsageAPIVersion} {
+		if strings.HasSuffix(strings.ToLower(baseURL), "/"+version) {
+			return baseURL[:len(baseURL)-len(version)-1]
+		}
 	}
+	return baseURL
+}
+
+func resolveGoogleUltraUsageURL(auth *cliproxyauth.Auth) string {
+	return googleUltraBaseURL(auth) + "/" + googleultra.UsageAPIVersion + ":getUsagePerUserQuota"
+}
+
+func googleUltraURL(auth *cliproxyauth.Auth) string {
+	baseURL := googleUltraBaseURL(auth)
 	return fmt.Sprintf("%s/%s/interactions:createPerUserQuota", baseURL, googleultra.DefaultAPIVersion)
 }
 
-var (
-	googleUltraRefreshesInPattern  = regexp.MustCompile(`(?i)refreshes in ((?:\d+ (?:days?|hours?|minutes?|seconds?)(?:, | and )?)+)`)
-	googleUltraDurationUnitPattern = regexp.MustCompile(`(?i)(\d+)\s+(days?|hours?|minutes?|seconds?)`)
-)
+// Only an explicit monthly 429 changes the SDK's default per-model scope.
+type googleUltraMonthlyError struct{ statusErr }
+
+func (e googleUltraMonthlyError) IsCredentialScoped() bool { return true }
+func (e googleUltraMonthlyError) Unwrap() error            { return e.statusErr }
+
+func (e *GoogleUltraExecutor) monthlyRetryAfter(ctx context.Context, a *cliproxyauth.Auth, err error) error {
+	monthly, ok := err.(googleUltraMonthlyError)
+	if !ok || monthly.retryAfter != nil {
+		return err
+	}
+	monthly.retryAfter = e.usageCache.MonthlyRetryAfter(ctx, e.cfg, a, resolveGoogleUltraUsageURL(a), googleUltraAccessToken(a))
+	return monthly
+}
+
+func googleUltraHeaderHint(err error, header string) error {
+	if monthly, ok := err.(googleUltraMonthlyError); ok && monthly.retryAfter == nil {
+		monthly.retryAfter = helps.GoogleUltraRetryHeader(header, time.Now())
+		return monthly
+	}
+	return err
+}
 
 func (e *GeminiExecutor) interactionsError(resp *http.Response, message string) error {
-	issue := statusErr{code: resp.StatusCode, msg: message}
-	if e.identifier == constant.GoogleUltra && resp.StatusCode == 429 {
-		if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 && seconds <= 86400 {
-			d := time.Duration(seconds) * time.Second
-			issue.retryAfter = &d
-		} else {
-			issue.retryAfter = parseGoogleUltraRefreshesIn([]byte(message))
+	if e.identifier != constant.GoogleUltra || resp.StatusCode != http.StatusTooManyRequests {
+		return statusErr{code: resp.StatusCode, msg: message}
+	}
+	return googleUltraStatusError(resp.StatusCode, message, resp.Header, []byte(message))
+}
+
+func googleUltraStatusError(code int, message string, headers http.Header, body []byte) error {
+	issue := statusErr{code: code, msg: message}
+	if code == http.StatusTooManyRequests {
+		issue.retryAfter = helps.GoogleUltraRetryAfter(headers, body)
+		if helps.IsGoogleUltraMonthlyAllowanceError(code, body) {
+			return googleUltraMonthlyError{issue}
 		}
 	}
 	return issue
-}
-func parseGoogleUltraRefreshesIn(body []byte) *time.Duration {
-	if len(body) == 0 {
-		return nil
-	}
-	match := googleUltraRefreshesInPattern.FindSubmatch(body)
-	if len(match) < 2 {
-		return nil
-	}
-	unitMatches := googleUltraDurationUnitPattern.FindAllSubmatch(match[1], -1)
-	if len(unitMatches) == 0 {
-		return nil
-	}
-	var total time.Duration
-	for _, m := range unitMatches {
-		if len(m) < 3 {
-			continue
-		}
-		n, errAtoi := strconv.Atoi(string(m[1]))
-		if errAtoi != nil || n <= 0 {
-			continue
-		}
-		unit := strings.ToLower(string(m[2]))
-		switch {
-		case strings.HasPrefix(unit, "day"):
-			total += time.Duration(n) * 24 * time.Hour
-		case strings.HasPrefix(unit, "hour"):
-			total += time.Duration(n) * time.Hour
-		case strings.HasPrefix(unit, "minute"):
-			total += time.Duration(n) * time.Minute
-		case strings.HasPrefix(unit, "second"):
-			total += time.Duration(n) * time.Second
-		}
-	}
-	if total <= 0 {
-		return nil
-	}
-	return &total
 }
 
 func googleUltraInteractionsEventType(payload []byte) string {
@@ -283,7 +304,7 @@ func googleUltraStreamErrorHTTPStatus(code string) int {
 		return http.StatusServiceUnavailable
 	case "DEADLINE_EXCEEDED":
 		return http.StatusGatewayTimeout
-	case "RESOURCE_EXHAUSTED":
+	case "RESOURCE_EXHAUSTED", "429":
 		return http.StatusTooManyRequests
 	case "PERMISSION_DENIED":
 		return http.StatusForbidden
@@ -298,7 +319,7 @@ func checkGoogleUltraInteractionsResponseStatus(payload []byte) error {
 	if len(payload) == 0 || payload[0] != '{' {
 		return nil
 	}
-	if errObj := gjson.GetBytes(payload, "error"); errObj.Exists() && errObj.IsObject() {
+	if errObj := helps.GoogleUltraErrorNode(payload); errObj.Exists() {
 		code := strings.TrimSpace(errObj.Get("code").String())
 		if code == "" {
 			code = strings.TrimSpace(errObj.Get("status").String())
@@ -310,7 +331,7 @@ func checkGoogleUltraInteractionsResponseStatus(payload []byte) error {
 		if code != "" && !strings.Contains(msg, code) {
 			msg = fmt.Sprintf("%s (%s)", msg, code)
 		}
-		return statusErr{code: googleUltraStreamErrorHTTPStatus(code), msg: msg}
+		return googleUltraStatusError(googleUltraStreamErrorHTTPStatus(code), msg, nil, payload)
 	}
 	status := strings.TrimSpace(gjson.GetBytes(payload, "interaction.status").String())
 	if status == "" {
@@ -327,22 +348,13 @@ func checkGoogleUltraInteractionsStreamError(payload []byte) error {
 		return nil
 	}
 	eventType := googleUltraInteractionsEventType(payload)
-	if eventType == "error" {
-		code := strings.TrimSpace(gjson.GetBytes(payload, "error.code").String())
-		if code == "" {
-			code = strings.TrimSpace(gjson.GetBytes(payload, "error.status").String())
+	if eventType == "error" || eventType == "interaction.failed" || eventType == "interaction.completed" || eventType == "interaction.complete" || (eventType == "" && gjson.GetBytes(payload, "error").IsObject()) {
+		if err := checkGoogleUltraInteractionsResponseStatus(payload); err != nil {
+			return err
 		}
-		msg := strings.TrimSpace(gjson.GetBytes(payload, "error.message").String())
-		if msg == "" {
-			msg = "Google Interactions stream failed"
+		if eventType == "error" || eventType == "interaction.failed" {
+			return statusErr{code: http.StatusBadGateway, msg: "Google Interactions stream failed"}
 		}
-		if code != "" && !strings.Contains(msg, code) {
-			msg = fmt.Sprintf("%s (%s)", msg, code)
-		}
-		return statusErr{code: googleUltraStreamErrorHTTPStatus(code), msg: msg}
-	}
-	if eventType == "interaction.completed" || eventType == "interaction.complete" {
-		return checkGoogleUltraInteractionsResponseStatus(payload)
 	}
 	return nil
 }
@@ -351,7 +363,7 @@ func checkGoogleUltraInteractionsStreamError(payload []byte) error {
 // recover steps by index only if the server omitted them from the final event.
 func googleUltraInteractionResponse(data []byte, h http.Header) ([]byte, error) {
 	if !strings.HasPrefix(h.Get("Content-Type"), "text/event-stream") && gjson.ValidBytes(data) {
-		return data, checkGoogleUltraInteractionsResponseStatus(data)
+		return data, googleUltraHeaderHint(checkGoogleUltraInteractionsResponseStatus(bytes.TrimSpace(data)), h.Get("Retry-After"))
 	}
 	type step struct {
 		raw        []byte
@@ -365,7 +377,7 @@ func googleUltraInteractionResponse(data []byte, h http.Header) ([]byte, error) 
 		payload := geminiInteractionsSSEPayload(frame)
 		frame = nil
 		if err := checkGoogleUltraInteractionsStreamError(payload); err != nil {
-			return err
+			return googleUltraHeaderHint(err, h.Get("Retry-After"))
 		}
 		event := googleUltraInteractionsEventType(payload)
 		switch event {
