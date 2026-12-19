@@ -22,13 +22,21 @@ func TestResponsesToolOutputsRetainMultimodalContent(t *testing.T) {
 					request := []byte(fmt.Sprintf(`{"input":[{"type":%q,"name":"tool","call_id":"call_fixture","arguments":"{}","input":"fixture"},{"type":%q,"call_id":"call_fixture","output":%s}]}`, kind, kind+"_output", value))
 					before := bytes.Clone(request)
 					got := ConvertOpenAIResponsesRequestToOpenAIChatCompletions("model", request, stream)
-					message := gjson.GetBytes(got, "messages.1")
-					parts := message.Get("content").Array()
-					if message.Get("role").String() != "tool" || message.Get("tool_call_id").String() != "call_fixture" || len(parts) != 5 {
-						t.Fatal("tool result lost its multimodal parts or pairing")
+					messages := gjson.GetBytes(got, "messages").Array()
+					if len(messages) < 2 || messages[1].Get("role").Str != "tool" || messages[1].Get("tool_call_id").Str != "call_fixture" || messages[1].Get("content").Type != gjson.String {
+						t.Fatalf("tool lost its pairing or string content: %s", got)
 					}
-					if parts[0].Get("text").String() != "before" || parts[1].Get("type").String() != "image_url" || parts[1].Get("image_url.url").String() != "https://fixture.invalid/image.png" || parts[1].Get("image_url.detail").String() != "high" || parts[2].Get("text").String() != "after" || parts[3].Get("text").String() != `{"unknown":{"n":9007199254740993}}` || parts[4].Get("text").String() != "tail" {
-						t.Fatal("tool result changed part order or dropped image/unknown fields")
+					if encoded {
+						// Mixed JSON records are ambiguous when returned as a string.
+						if len(messages) != 2 || messages[1].Get("content").Str != output {
+							t.Fatalf("stringified business JSON changed: %s", got)
+						}
+					} else {
+						want := "before\nafter\n" + `{"unknown":{"n":9007199254740993}}` + "\ntail"
+						if len(messages) != 3 || messages[1].Get("content").Str != want || messages[2].Get("role").Str != "user" ||
+							messages[2].Get("content.1.image_url.url").Str != "https://fixture.invalid/image.png" || messages[2].Get("content.1.image_url.detail").Str != "high" {
+							t.Fatalf("tool text, unknown fields or relayed image changed: %s", got)
+						}
 					}
 					if !bytes.Equal(request, before) {
 						t.Fatal("conversion mutated source request")

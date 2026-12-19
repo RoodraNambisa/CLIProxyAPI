@@ -31,9 +31,22 @@ func TestOpenAICompatResponsesToolImagesReachUpstream(t *testing.T) {
 						if r.URL.Host != "tool-image-fixture.invalid" || r.URL.Path != "/v1/chat/completions" {
 							t.Error("unexpected upstream route")
 						}
-						message := gjson.GetBytes(body, `messages.#(role=="tool")`)
-						if message.Get("tool_call_id").String() != "call_fixture" || message.Get("content.0.text").String() != "fixture" || message.Get("content.1.image_url.url").String() != "https://fixture.invalid/image.png" || message.Get("content.1.image_url.detail").String() != "low" {
-							t.Error("tool image or pairing was lost before upstream")
+						messages := gjson.GetBytes(body, "messages").Array()
+						if len(messages) != 3 || messages[0].Get("role").Str != "assistant" || messages[0].Get("tool_calls.0.id").Str != "call_fixture" {
+							t.Error("expected assistant tool call, tool result and user image relay")
+						} else {
+							tool, relay := messages[1], messages[2]
+							if tool.Get("role").Str != "tool" || tool.Get("tool_call_id").Str != "call_fixture" ||
+								tool.Get("content").Str != "fixture" || strings.Contains(tool.Raw, "image_url") {
+								t.Error("tool result lost its pairing or contained more than the tool text")
+							}
+							parts := relay.Get("content").Array()
+							if relay.Get("role").Str != "user" || len(parts) != 2 || parts[0].Get("type").Str != "text" ||
+								parts[0].Get("text").Str != "Images returned by the preceding tool call(s):" ||
+								parts[1].Get("type").Str != "image_url" || parts[1].Get("image_url.url").Str != "https://fixture.invalid/image.png" ||
+								parts[1].Get("image_url.detail").Str != "low" {
+								t.Error("user relay lost the tool image, notice or detail")
+							}
 						}
 						response, contentType := `{"id":"fixture","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`, "application/json"
 						if stream {

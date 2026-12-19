@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"net/url"
 	"strings"
 	"unsafe"
 
@@ -67,6 +68,26 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 	// Convert input array to messages
 	if input := root.Get("input"); input.Exists() && input.IsArray() {
 		var pendingCalls, deferredMessages [][]byte
+		var firstDeferredTextUser bool
+		var relay responsesToolRelay
+		// A relay belongs after the whole tool batch, including outputs that
+		// arrive after a user message. Only the first real text turn can absorb it.
+		flushRelay := func() {
+			if len(relay.groups) > 0 {
+				messages = append(messages, relay.userMessage(nil))
+			}
+			relay = responsesToolRelay{}
+		}
+		appendMessage := func(message []byte, textUser bool) int {
+			if textUser && len(relay.groups) > 0 {
+				message = relay.userMessage(message)
+				relay = responsesToolRelay{}
+			} else {
+				flushRelay()
+			}
+			messages = append(messages, message)
+			return len(messages) - 1
+		}
 		awaitingOutputs := make(map[string]bool)
 		mergeableIndex := -1
 		pendingReasoning := ""
@@ -86,23 +107,28 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 			if merge {
 				messages[mergeableIndex] = message
 			} else {
-				messages = append(messages, message)
+				appendMessage(message, false)
 			}
 			mergeableIndex = -1
 			pendingReasoning = ""
 			pendingCalls = nil
 		}
 		flushMessages := func() {
-			messages = append(messages, deferredMessages...)
-			deferredMessages = nil
+			if len(deferredMessages) > 0 {
+				appendMessage(deferredMessages[0], firstDeferredTextUser)
+				messages = append(messages, deferredMessages[1:]...)
+				deferredMessages = nil
+			}
 		}
-		appendRegularMessage := func(message []byte) int {
+		appendRegularMessage := func(message []byte, textUser bool) int {
 			if len(pendingCalls) > 0 || len(awaitingOutputs) > 0 {
+				if len(deferredMessages) == 0 {
+					firstDeferredTextUser = textUser
+				}
 				deferredMessages = append(deferredMessages, message)
 				return -1
 			}
-			messages = append(messages, message)
-			return len(messages) - 1
+			return appendMessage(message, textUser)
 		}
 		flushReasoning := func() {
 			if strings.TrimSpace(pendingReasoning) == "" {
@@ -113,7 +139,7 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 				return
 			}
 			message, _ := sjson.SetBytes([]byte(`{"role":"assistant","content":""}`), "reasoning_content", pendingReasoning)
-			appendRegularMessage(message)
+			appendRegularMessage(message, false)
 			pendingReasoning = ""
 		}
 		input.ForEach(func(_, item gjson.Result) bool {
@@ -131,6 +157,8 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 			case "message", "":
 				// Handle regular message conversion
 				role := item.Get("role").String()
+				textUser := role == "user"
+				hasText := false
 				if role == "developer" {
 					role = "user"
 				}
@@ -151,12 +179,18 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 						}
 
 						switch contentType {
-						case "input_text", "output_text":
-							text := contentItem.Get("text").String()
-							contentPart := []byte(`{"type":"text","text":""}`)
-							contentPart, _ = sjson.SetBytes(contentPart, "text", text)
-							parts = append(parts, contentPart)
+						case "input_text", "output_text", "text":
+							text := contentItem.Get("text")
+							textUser = textUser && text.Type == gjson.String
+							hasText = hasText || strings.TrimSpace(text.Str) != ""
+							parts = append(parts, responsesChatTextPart(text.String()))
+						case "input_file", "file":
+							textUser = false
+							if file := responsesChatFilePart(contentItem); file != nil {
+								parts = append(parts, file)
+							}
 						case "input_image":
+							textUser = false
 							imageURL := contentItem.Get("image_url").String()
 							contentPart := []byte(`{"type":"image_url","image_url":{"url":""}}`)
 							contentPart, _ = sjson.SetBytes(contentPart, "image_url.url", imageURL)
@@ -164,12 +198,15 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 								contentPart, _ = sjson.SetBytes(contentPart, "image_url.detail", detail)
 							}
 							parts = append(parts, contentPart)
+						default:
+							textUser = false
 						}
 						return true
 					})
 
 					message = translatorcommon.SetRawArrayItems(message, "content", parts)
 				} else if content.Type == gjson.String {
+					hasText = strings.TrimSpace(content.Str) != ""
 					message, _ = sjson.SetBytes(message, "content", content.String())
 				}
 
@@ -180,7 +217,7 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 					}
 					pendingReasoning = ""
 				}
-				index := appendRegularMessage(message)
+				index := appendRegularMessage(message, textUser && hasText)
 				if role == "assistant" && index >= 0 {
 					mergeableIndex = index
 				}
@@ -208,19 +245,26 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 			case "function_call_output", "custom_tool_call_output":
 				flushCalls()
 				mergeableIndex = -1
-				// Handle function call output conversion to tool message
-				toolMessage := []byte(`{"role":"tool","tool_call_id":"","content":""}`)
-
-				if callId := item.Get("call_id"); callId.Exists() {
-					toolMessage, _ = sjson.SetBytes(toolMessage, "tool_call_id", callId.String())
+				callID := item.Get("call_id").String()
+				output := item.Get("output")
+				if !awaitingOutputs[callID] {
+					// Chat tool messages require a matching assistant tool call.
+					user := responsesStandaloneToolOutput(output)
+					if user != nil {
+						appendRegularMessage(user, false)
+					}
+					return true
 				}
-
-				if output := item.Get("output"); output.Exists() {
-					toolMessage = setResponsesChatToolOutput(toolMessage, output)
-				}
-
+				toolMessage, _ := sjson.SetBytes([]byte(`{"role":"tool","content":""}`), "tool_call_id", callID)
+				text, group := responsesToolResult(output, false)
+				toolMessage, _ = sjson.SetBytes(toolMessage, "content", text)
 				messages = append(messages, toolMessage)
-				delete(awaitingOutputs, item.Get("call_id").String())
+				relay.toolCount++
+				if len(group.parts) > 0 {
+					group.callID = callID
+					relay.groups = append(relay.groups, group)
+				}
+				delete(awaitingOutputs, callID)
 				if len(awaitingOutputs) == 0 {
 					flushMessages()
 				}
@@ -233,6 +277,7 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 		flushCalls()
 		flushReasoning()
 		flushMessages()
+		flushRelay()
 	} else if input.Type == gjson.String {
 		msg := []byte(`{}`)
 		msg, _ = sjson.SetBytes(msg, "role", "user")
@@ -262,4 +307,210 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 	}
 
 	return translatorcommon.SetRawArrayItems(out, "messages", messages)
+}
+
+// These strings also identify the relay to text-only compatibility models.
+const (
+	ToolResultImagePlaceholder    = "[Tool returned image content; the images follow in the next user message.]"
+	ToolResultDocumentPlaceholder = "[Tool returned document content; the documents follow in the next user message.]"
+	ToolResultMediaPlaceholder    = "[Tool returned media content; the attachments follow in the next user message.]"
+	ToolResultImageRelayNotice    = "Images returned by the preceding tool call(s):"
+	ToolResultDocumentRelayNotice = "Documents returned by the preceding tool call(s):"
+	ToolResultMediaRelayNotice    = "Media returned by the preceding tool call(s):"
+	ToolResultAttributionPrefix   = "Tool call "
+)
+
+type responsesToolMedia struct {
+	callID      string
+	parts       [][]byte
+	image, file bool
+}
+
+type responsesToolRelay struct {
+	toolCount int
+	groups    []responsesToolMedia
+}
+
+func (relay responsesToolRelay) userMessage(next []byte) []byte {
+	var image, file bool
+	parts := [][]byte{nil}
+	for _, group := range relay.groups {
+		image, file = image || group.image, file || group.file
+		if relay.toolCount > 1 {
+			parts = append(parts, responsesChatTextPart(ToolResultAttributionPrefix+group.callID+":"))
+		}
+		parts = append(parts, group.parts...)
+	}
+	notice := ToolResultImageRelayNotice
+	if file && image {
+		notice = ToolResultMediaRelayNotice
+	} else if file {
+		notice = ToolResultDocumentRelayNotice
+	}
+	parts[0] = responsesChatTextPart(notice)
+	if next != nil {
+		content := gjson.GetBytes(next, "content")
+		if content.Type == gjson.String {
+			parts = append(parts, responsesChatTextPart(content.Str))
+		} else {
+			content.ForEach(func(_, part gjson.Result) bool {
+				parts = append(parts, []byte(part.Raw))
+				return true
+			})
+		}
+	}
+	return translatorcommon.SetRawArrayItems([]byte(`{"role":"user","content":[]}`), "content", parts)
+}
+
+func responsesChatTextPart(text string) []byte {
+	part, _ := sjson.SetBytes([]byte(`{"type":"text"}`), "text", text)
+	return part
+}
+
+func responsesChatFilePart(item gjson.Result) []byte {
+	if item.Get("type").Str == "file" && item.Get("file").IsObject() {
+		item = item.Get("file")
+	}
+	id, data := item.Get("file_id").Str, item.Get("file_data").Str
+	if id == "" && data == "" {
+		return nil
+	}
+	part := []byte(`{"type":"file","file":{}}`)
+	if id != "" {
+		part, _ = sjson.SetBytes(part, "file.file_id", id)
+	}
+	if name := item.Get("filename").Str; name != "" {
+		part, _ = sjson.SetBytes(part, "file.filename", name)
+	}
+	if data != "" {
+		part, _ = sjson.SetBytes(part, "file.file_data", data)
+	}
+	return part
+}
+
+// Only unwrap a stringified array when every part is a well-formed text or
+// image part. Arbitrary tool JSON, including file listings, stays opaque.
+func responsesToolImageArray(raw string) (gjson.Result, bool) {
+	value := strings.Trim(raw, " \r\n\t")
+	if len(value) < 2 || value[0] != '[' || value[len(value)-1] != ']' || !gjson.Valid(value) {
+		return gjson.Result{}, false
+	}
+	array := gjson.Parse(value)
+	image := false
+	for _, part := range array.Array() {
+		switch part.Get("type").Str {
+		case "input_text", "output_text", "text":
+			if part.Get("text").Type != gjson.String {
+				return gjson.Result{}, false
+			}
+		case "input_image", "image_url":
+			address, detail, ok := responsesChatToolImage(part)
+			if !ok || !responsesToolImageURL(strings.TrimSpace(address)) {
+				return gjson.Result{}, false
+			}
+			field := "detail"
+			if part.Get("type").Str == "image_url" {
+				field = "image_url.detail"
+			}
+			if detail == "" && part.Get(field).Exists() {
+				return gjson.Result{}, false
+			}
+			image = true
+		default:
+			return gjson.Result{}, false
+		}
+	}
+	return array, image
+}
+
+func responsesToolImageURL(address string) bool {
+	if strings.ContainsAny(address, " \t\r\n") {
+		return false
+	}
+	if len(address) >= len("data:") && strings.EqualFold(address[:len("data:")], "data:") {
+		header, data, ok := strings.Cut(address[len("data:"):], ",")
+		kind, _, _ := strings.Cut(header, ";")
+		return ok && data != "" && len(kind) > len("image/") && strings.EqualFold(kind[:len("image/")], "image/")
+	}
+	parsed, err := url.Parse(address)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Hostname() != ""
+}
+
+// Paired results keep text on the tool message. Standalone results retain
+// their original part order in a user message.
+func responsesToolResult(output gjson.Result, standalone bool) (string, responsesToolMedia) {
+	content := output
+	if output.Type == gjson.String {
+		parsed, ok := responsesToolImageArray(output.Str)
+		if !ok {
+			return output.Str, responsesToolMedia{}
+		}
+		content = parsed
+	}
+	var group responsesToolMedia
+	var text []string
+	for _, part := range content.Array() {
+		value := part.Raw
+		switch part.Get("type").Str {
+		case "input_image", "image_url":
+			address, detail, ok := responsesChatToolImage(part)
+			if !ok {
+				return responsesToolOutputText(output), responsesToolMedia{}
+			}
+			image := []byte(`{"type":"image_url","image_url":{}}`)
+			if detail != "" {
+				image, _ = sjson.SetBytes(image, "image_url.detail", detail)
+			}
+			image, _ = sjson.SetBytes(image, "image_url.url", strings.TrimSpace(address))
+			group.parts = append(group.parts, image)
+			group.image = true
+			continue
+		case "input_file", "file":
+			if file := responsesChatFilePart(part); file != nil {
+				group.parts = append(group.parts, file)
+				group.file = true
+				continue
+			}
+		case "text", "input_text", "output_text":
+			if field := part.Get("text"); field.Type == gjson.String {
+				value = field.Str
+			}
+		default:
+			if part.Type == gjson.String {
+				value = part.Str
+			}
+		}
+		if standalone {
+			group.parts = append(group.parts, responsesChatTextPart(value))
+		} else {
+			text = append(text, value)
+		}
+	}
+	if !group.image && !group.file {
+		return responsesToolOutputText(output), responsesToolMedia{}
+	}
+	joined := strings.Join(text, "\n")
+	if !standalone && strings.TrimSpace(joined) == "" {
+		switch {
+		case group.image && group.file:
+			joined = ToolResultMediaPlaceholder
+		case group.file:
+			joined = ToolResultDocumentPlaceholder
+		default:
+			joined = ToolResultImagePlaceholder
+		}
+	}
+	return joined, group
+}
+
+func responsesStandaloneToolOutput(output gjson.Result) []byte {
+	text, group := responsesToolResult(output, true)
+	if len(group.parts) > 0 {
+		return translatorcommon.SetRawArrayItems([]byte(`{"role":"user","content":[]}`), "content", group.parts)
+	}
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	message, _ := sjson.SetBytes([]byte(`{"role":"user"}`), "content", text)
+	return message
 }

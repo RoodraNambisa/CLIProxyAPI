@@ -6,6 +6,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
+	openairesponses "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/openai/openai/responses"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
@@ -57,7 +58,8 @@ func ShouldNormalizeOpenAIToolResultsForModel(compat *config.OpenAICompatibility
 	return matched
 }
 
-// NormalizeOpenAIToolResultsTextOnly changes protocol-level tool content only.
+// NormalizeOpenAIToolResultsTextOnly flattens tool content and removes images
+// relayed to the user message immediately following a batch of tool results.
 // Business JSON and stringified JSON stay opaque, and the original request is
 // never mutated because a retry may select a model that accepts tool images.
 func NormalizeOpenAIToolResultsTextOnly(payload []byte) []byte {
@@ -83,6 +85,7 @@ func normalizeToolContentArray(payload []byte, arrayPath, contentField string, e
 		return payload
 	}
 	var items [][]byte
+	batchStart := 0
 	changed := false
 	itemsValue.ForEach(func(_, item gjson.Result) bool {
 		raw := []byte(item.Raw)
@@ -93,8 +96,18 @@ func normalizeToolContentArray(payload []byte, arrayPath, contentField string, e
 					raw, changed = updated, true
 				}
 			}
+			items = append(items, raw)
+			return true
 		}
-		items = append(items, raw)
+		if arrayPath == "messages" && batchStart < len(items) && item.Get("role").Str == "user" {
+			if updated, stripped := stripOpenAIToolRelay(item, items[batchStart:]); stripped {
+				raw, changed = updated, true
+			}
+		}
+		if raw != nil {
+			items = append(items, raw)
+		}
+		batchStart = len(items)
 		return true
 	})
 	if !changed {
@@ -133,4 +146,124 @@ func openAIToolResultPartText(part gjson.Result) string {
 		}
 	}
 	return part.Raw
+}
+
+// Consume only the generated relay prefix. A subsequent user prompt can itself
+// look like an attribution label or be followed by the user's own attachments.
+func stripOpenAIToolRelay(user gjson.Result, tools [][]byte) ([]byte, bool) {
+	content := user.Get("content")
+	if !content.IsArray() {
+		return nil, false
+	}
+	parts := content.Array()
+	if len(parts) < 2 || parts[0].Get("type").Str != "text" {
+		return nil, false
+	}
+	notice := parts[0].Get("text").Str
+	allowFiles := notice == openairesponses.ToolResultMediaRelayNotice
+	if !allowFiles && notice != openairesponses.ToolResultImageRelayNotice {
+		return nil, false
+	}
+
+	byID := make(map[string][]int)
+	var placeholders []int
+	for idx, tool := range tools {
+		id := gjson.GetBytes(tool, "tool_call_id").Str
+		byID[id] = append(byID[id], idx)
+		switch gjson.GetBytes(tool, "content").Str {
+		case openairesponses.ToolResultImagePlaceholder, openairesponses.ToolResultMediaPlaceholder:
+			placeholders = append(placeholders, idx)
+		}
+	}
+	var files [][]byte
+	omit := make(map[int]bool)
+	i := 1
+	for i < len(parts) {
+		start := i
+		var attributed []int
+		if len(tools) > 1 && parts[i].Get("type").Str == "text" {
+			label, prefix := strings.CutPrefix(parts[i].Get("text").Str, openairesponses.ToolResultAttributionPrefix)
+			id, suffix := strings.CutSuffix(label, ":")
+			if !prefix || !suffix || id == "" || len(byID[id]) == 0 {
+				break
+			}
+			attributed = byID[id]
+			i++
+		}
+		first := i
+		firstFile := len(files)
+		hasImage := false
+		for i < len(parts) {
+			kind := parts[i].Get("type").Str
+			if kind == "image_url" || kind == "input_image" || kind == "image" {
+				hasImage = true
+			} else if allowFiles && kind == "file" {
+				if len(files) == firstFile && first > start {
+					files = append(files, []byte(parts[start].Raw))
+				}
+				files = append(files, []byte(parts[i].Raw))
+			} else {
+				break
+			}
+			i++
+		}
+		if i == first {
+			i = start
+			break
+		}
+		if hasImage {
+			indices := attributed
+			if len(indices) == 0 {
+				indices = placeholders
+			}
+			if len(indices) == 0 {
+				indices = []int{len(tools) - 1}
+			}
+			for _, index := range indices {
+				omit[index] = true
+			}
+		}
+		if len(attributed) == 0 {
+			break
+		}
+	}
+	if len(omit) == 0 {
+		return nil, false
+	}
+	var kept [][]byte
+	if len(files) > 0 {
+		documents, _ := sjson.SetBytes([]byte(`{"type":"text"}`), "text", openairesponses.ToolResultDocumentRelayNotice)
+		kept = append(kept, documents)
+		kept = append(kept, files...)
+	}
+	for _, part := range parts[i:] {
+		kept = append(kept, []byte(part.Raw))
+	}
+	var updated []byte
+	if len(kept) > 0 {
+		var err error
+		updated, err = sjson.SetRawBytes([]byte(user.Raw), "content", common.JoinRawArray(kept))
+		if err != nil {
+			return nil, false
+		}
+	}
+	for index := range omit {
+		tool := tools[index]
+		text := gjson.GetBytes(tool, "content").Str
+		if strings.Contains(text, openAIToolResultImageOmittedText) {
+			continue
+		}
+		switch text {
+		case "", openairesponses.ToolResultImagePlaceholder:
+			text = openAIToolResultImageOmittedText
+		case openairesponses.ToolResultMediaPlaceholder:
+			text = openairesponses.ToolResultDocumentPlaceholder + "\n\n" + openAIToolResultImageOmittedText
+		default:
+			text += "\n\n" + openAIToolResultImageOmittedText
+		}
+		if marked, err := sjson.SetBytes(tool, "content", text); err == nil {
+			tools[index] = marked
+		}
+	}
+	return updated, true
 }
