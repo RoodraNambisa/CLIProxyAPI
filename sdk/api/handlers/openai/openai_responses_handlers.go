@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexvideo"
 	. "github.com/router-for-me/CLIProxyAPI/v6/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
@@ -543,6 +544,7 @@ func responsesSSENeedsLineBreak(pending, chunk []byte) bool {
 // OpenAIResponsesAPIHandler contains the handlers for OpenAIResponses API endpoints.
 // It holds a pool of clients to interact with the backend service.
 type OpenAIResponsesAPIHandler struct {
+	videos          *codexvideo.Store
 	CaptureStore    *requestcapture.Store
 	WebsocketAccess *access.Manager
 	*handlers.BaseAPIHandler
@@ -559,6 +561,7 @@ type OpenAIResponsesAPIHandler struct {
 func NewOpenAIResponsesAPIHandler(apiHandlers *handlers.BaseAPIHandler) *OpenAIResponsesAPIHandler {
 	return &OpenAIResponsesAPIHandler{
 		BaseAPIHandler: apiHandlers,
+		videos:         codexvideo.NewStore(),
 	}
 }
 
@@ -591,11 +594,14 @@ func (h *OpenAIResponsesAPIHandler) OpenAIResponsesModels(c *gin.Context) {
 // Parameters:
 //   - c: The Gin context containing the HTTP request and response
 func (h *OpenAIResponsesAPIHandler) Responses(c *gin.Context) {
-	h = NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(h.ConfigSnapshot(), h.AuthManager))
+	h = &OpenAIResponsesAPIHandler{BaseAPIHandler: handlers.NewBaseAPIHandlers(h.ConfigSnapshot(), h.AuthManager), videos: h.videos}
 	rawJSON, err := readOpenAIJSONRequestBody(c)
 	// If data retrieval fails, return a 400 Bad Request error.
 	if err != nil {
 		writeResponsesRequestReadError(c, err)
+		return
+	}
+	if h.handleStagedVideo(c, rawJSON) {
 		return
 	}
 	h.BeginChatGPTWebImageErrorSanitization(c, cliproxyauth.PayloadHasImageGenerationTool(rawJSON) && !coreexecutor.IsResponsesCompaction(rawJSON, ""))
@@ -613,7 +619,7 @@ func (h *OpenAIResponsesAPIHandler) Responses(c *gin.Context) {
 }
 
 func (h *OpenAIResponsesAPIHandler) Compact(c *gin.Context) {
-	h = NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(h.ConfigSnapshot(), h.AuthManager))
+	h = &OpenAIResponsesAPIHandler{BaseAPIHandler: handlers.NewBaseAPIHandlers(h.ConfigSnapshot(), h.AuthManager), videos: h.videos}
 	rawJSON, err := readOpenAIJSONRequestBody(c)
 	if err != nil {
 		writeResponsesRequestReadError(c, err)

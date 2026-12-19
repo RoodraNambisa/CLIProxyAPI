@@ -72,6 +72,13 @@ func RequestBodyAuditMiddleware(provider RequestBodyAuditConfigProvider) gin.Han
 			return
 		}
 
+		// Multipart video is admitted by its own memory store. Audit only
+		// bytes the upload handler has reserved, never buffer it in advance.
+		if c.FullPath() == "/v1/files" && c.Request.Method == http.MethodPost {
+			c.Request.Body = &uploadAuditReader{ReadCloser: c.Request.Body, c: c, policy: policy}
+			c.Next()
+			return
+		}
 		body, tooLarge, errRead := readAuditRequestBody(c.Request, cfg.MaxBodyBytes)
 		if errRead != nil {
 			writeRequestBodyAuditError(c, cfg.Error)
@@ -112,6 +119,7 @@ type requestBodyAuditPolicy struct {
 	source  config.RequestBodyAuditConfig
 	config  config.RequestBodyAuditConfig
 	matcher *requestBodyAuditMatcher
+	overlap int
 }
 
 type requestBodyAuditRuntime struct {
@@ -136,6 +144,12 @@ func (runtime *requestBodyAuditRuntime) resolve(source config.RequestBodyAuditCo
 	}
 	if len(keywords) > 0 {
 		policy.matcher = newRequestBodyAuditMatcher(keywords, normalized.CaseSensitive)
+		for _, word := range keywords {
+			policy.overlap = max(policy.overlap, len(word))
+		}
+		if !normalized.CaseSensitive {
+			policy.overlap *= utf8.UTFMax
+		}
 	}
 	runtime.policy.Store(policy)
 	return policy
