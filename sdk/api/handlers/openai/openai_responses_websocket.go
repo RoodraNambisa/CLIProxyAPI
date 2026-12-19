@@ -355,7 +355,11 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		requestJSON = toolCacheTurn.repairRequest(requestJSON)
 		requestJSON = dedupeResponsesWebsocketInputItemsByID(requestJSON)
 		h.PinChatGPTWebImageErrorSanitization(c, coreauth.PayloadHasImageGenerationTool(requestJSON) && !cliproxyexecutor.IsResponsesCompaction(requestJSON, ""))
-		updatedLastRequest = bytes.Clone(requestJSON)
+		// Normalization already detached a history snapshot. Only replace it
+		// when preparation or tool repair changed the request sent upstream.
+		if !bytes.Equal(updatedLastRequest, requestJSON) {
+			updatedLastRequest = bytes.Clone(requestJSON)
+		}
 
 		modelName := gjson.GetBytes(requestJSON, "model").String()
 		cliCtx, cliCancel := h.GetImageContextWithCancel(h, c, context.Background(), requestJSON)
@@ -509,7 +513,7 @@ func normalizeResponseSubsequentRequest(rawJSON []byte, lastRequest []byte, last
 		}
 	}
 
-	nextInput := gjson.GetBytes(rawJSON, "input")
+	nextInput := gjson.Get(websocketTranscriptView(rawJSON), "input")
 	if !nextInput.Exists() || !nextInput.IsArray() {
 		return nil, lastRequest, &interfaces.ErrorMessage{
 			StatusCode: http.StatusBadRequest,
@@ -546,53 +550,11 @@ func normalizeResponseSubsequentRequest(rawJSON []byte, lastRequest []byte, last
 		}
 	}
 
-	existingInput := gjson.GetBytes(lastRequest, "input")
-	existingRaw := dropConsumedWebsocketCompactionTriggers(existingInput, gjson.ParseBytes(lastResponseOutput))
-	mergedInput, errMerge := mergeJSONArrayRaw(existingRaw, normalizeJSONArrayRaw(lastResponseOutput))
+	normalized, errMerge := mergeResponsesWebsocketInput(rawJSON, lastRequest, lastResponseOutput, nextInput)
 	if errMerge != nil {
 		return nil, lastRequest, &interfaces.ErrorMessage{
 			StatusCode: http.StatusBadRequest,
-			Error:      fmt.Errorf("invalid previous response output: %w", errMerge),
-		}
-	}
-
-	mergedInput, errMerge = mergeJSONArrayRaw(mergedInput, nextInput.Raw)
-	if errMerge != nil {
-		return nil, lastRequest, &interfaces.ErrorMessage{
-			StatusCode: http.StatusBadRequest,
-			Error:      fmt.Errorf("invalid request input: %w", errMerge),
-		}
-	}
-	dedupedInput, errDedupeFunctionCalls := dedupeFunctionCallsByCallID(mergedInput)
-	if errDedupeFunctionCalls == nil {
-		mergedInput = dedupedInput
-	}
-	dedupedInput, errDedupeItems := dedupeInputItemsByID(mergedInput)
-	if errDedupeItems == nil {
-		mergedInput = dedupedInput
-	}
-
-	normalized, errDelete := sjson.DeleteBytes(rawJSON, "type")
-	if errDelete != nil {
-		normalized = bytes.Clone(rawJSON)
-	}
-	normalized, _ = sjson.DeleteBytes(normalized, "previous_response_id")
-	if !gjson.GetBytes(normalized, "model").Exists() {
-		modelName := strings.TrimSpace(gjson.GetBytes(lastRequest, "model").String())
-		if modelName != "" {
-			normalized, _ = sjson.SetBytes(normalized, "model", modelName)
-		}
-	}
-	normalized = inheritResponseInstructions(normalized, lastRequest)
-	normalized, _ = sjson.SetBytes(normalized, "stream", true)
-	// Add the large transcript after editing the small envelope fields so each
-	// setter does not scan and copy the full merged history again.
-	var errSet error
-	normalized, errSet = sjson.SetRawBytes(normalized, "input", []byte(mergedInput))
-	if errSet != nil {
-		return nil, lastRequest, &interfaces.ErrorMessage{
-			StatusCode: http.StatusBadRequest,
-			Error:      fmt.Errorf("failed to merge websocket input: %w", errSet),
+			Error:      errMerge,
 		}
 	}
 	return normalized, bytes.Clone(normalized), nil
@@ -644,106 +606,6 @@ func normalizeResponseTranscriptReplacement(rawJSON []byte, lastRequest []byte) 
 	normalized = inheritResponseInstructions(normalized, lastRequest)
 	normalized, _ = sjson.SetBytes(normalized, "stream", true)
 	return bytes.Clone(normalized)
-}
-
-func dedupeFunctionCallsByCallID(rawArray string) (string, error) {
-	rawArray = strings.TrimSpace(rawArray)
-	if rawArray == "" {
-		return "[]", nil
-	}
-	var items []json.RawMessage
-	if errUnmarshal := json.Unmarshal([]byte(rawArray), &items); errUnmarshal != nil {
-		return "", errUnmarshal
-	}
-
-	seenCallIDs := make(map[string]struct{}, len(items))
-	filtered := make([]json.RawMessage, 0, len(items))
-	for _, item := range items {
-		if len(item) == 0 {
-			continue
-		}
-		itemType := strings.TrimSpace(gjson.GetBytes(item, "type").String())
-		if isResponsesToolCallType(itemType) {
-			callID := strings.TrimSpace(gjson.GetBytes(item, "call_id").String())
-			if callID != "" {
-				if _, ok := seenCallIDs[callID]; ok {
-					continue
-				}
-				seenCallIDs[callID] = struct{}{}
-			}
-		}
-		filtered = append(filtered, item)
-	}
-
-	out, errMarshal := json.Marshal(filtered)
-	if errMarshal != nil {
-		return "", errMarshal
-	}
-	return string(out), nil
-}
-
-func dedupeResponsesWebsocketInputItemsByID(payload []byte) []byte {
-	input := gjson.GetBytes(payload, "input")
-	if !input.Exists() || !input.IsArray() {
-		return payload
-	}
-	deduped, errDedupe := dedupeInputItemsByID(input.Raw)
-	if errDedupe != nil {
-		return payload
-	}
-	updated, errSet := sjson.SetRawBytes(payload, "input", []byte(deduped))
-	if errSet != nil {
-		return payload
-	}
-	return updated
-}
-
-func dedupeInputItemsByID(rawArray string) (string, error) {
-	rawArray = strings.TrimSpace(rawArray)
-	if rawArray == "" {
-		return "[]", nil
-	}
-	var items []json.RawMessage
-	if errUnmarshal := json.Unmarshal([]byte(rawArray), &items); errUnmarshal != nil {
-		return "", errUnmarshal
-	}
-
-	type inputIdentity struct {
-		kind   string
-		id     string
-		callID string
-	}
-	seenIDs := make(map[inputIdentity]struct{}, len(items))
-	filtered := make([]json.RawMessage, 0, len(items))
-	for _, item := range items {
-		if len(item) == 0 {
-			continue
-		}
-		id := strings.TrimSpace(gjson.GetBytes(item, "id").String())
-		if id != "" {
-			kind := strings.TrimSpace(gjson.GetBytes(item, "type").String())
-			if kind == "" && strings.TrimSpace(gjson.GetBytes(item, "role").String()) != "" {
-				kind = "message"
-			}
-			identity := inputIdentity{kind: kind, id: id}
-			if isResponsesToolCallType(kind) || isResponsesToolCallOutputType(kind) {
-				identity.callID = strings.TrimSpace(gjson.GetBytes(item, "call_id").String())
-			}
-			// Item IDs can collide before provider normalization. Distinct tool
-			// pairs and item types must survive until their IDs can be repaired.
-			if _, ok := seenIDs[identity]; ok {
-				continue
-			}
-			seenIDs[identity] = struct{}{}
-		}
-		filtered = append(filtered, item)
-	}
-
-	out, errMarshal := json.Marshal(filtered)
-	if errMarshal != nil {
-		return "", errMarshal
-	}
-	return string(out), nil
 }
 
 func websocketUpstreamSupportsIncrementalInput(attributes map[string]string, metadata map[string]any) bool {
@@ -962,45 +824,6 @@ func syntheticResponsesWebsocketPrewarmPayloads(requestJSON []byte) ([][]byte, e
 	}
 
 	return [][]byte{createdPayload, completedPayload}, nil
-}
-
-func mergeJSONArrayRaw(existingRaw, appendRaw string) (string, error) {
-	existingRaw = strings.TrimSpace(existingRaw)
-	appendRaw = strings.TrimSpace(appendRaw)
-	if existingRaw == "" {
-		existingRaw = "[]"
-	}
-	if appendRaw == "" {
-		appendRaw = "[]"
-	}
-
-	var existing []json.RawMessage
-	if err := json.Unmarshal([]byte(existingRaw), &existing); err != nil {
-		return "", err
-	}
-	var appendItems []json.RawMessage
-	if err := json.Unmarshal([]byte(appendRaw), &appendItems); err != nil {
-		return "", err
-	}
-
-	merged := append(existing, appendItems...)
-	out, err := json.Marshal(merged)
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
-}
-
-func normalizeJSONArrayRaw(raw []byte) string {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return "[]"
-	}
-	result := gjson.Parse(trimmed)
-	if result.Type == gjson.JSON && result.IsArray() {
-		return trimmed
-	}
-	return "[]"
 }
 
 func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
