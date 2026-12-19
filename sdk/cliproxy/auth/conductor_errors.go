@@ -17,15 +17,9 @@ func cloneError(err *Error) *Error {
 	if err == nil {
 		return nil
 	}
-	return &Error{
-		Code:                err.Code,
-		Message:             err.Message,
-		Retryable:           err.Retryable,
-		HTTPStatus:          err.HTTPStatus,
-		Diagnostic:          err.Diagnostic.Clone(),
-		requestScopedAction: err.requestScopedAction,
-		modelCooldown:       err.modelCooldown,
-	}
+	cloned := *err
+	cloned.Diagnostic = err.Diagnostic.Clone()
+	return &cloned
 }
 
 func executionResultError(auth *Auth, err error) *Error {
@@ -37,6 +31,9 @@ func executionResultError(auth *Auth, err error) *Error {
 		Message:    err.Error(),
 		HTTPStatus: statusCodeFromError(err),
 	}
+	// executionResultErrorCode checked the original 403 before its body was
+	// discarded. A summary alone must not reverse a negative classification.
+	result.signatureBlockChecked = result.HTTPStatus == http.StatusForbidden
 	result.Diagnostic = providerErrorDiagnostic(err)
 	if result.Diagnostic != nil {
 		if result.HTTPStatus == 0 {

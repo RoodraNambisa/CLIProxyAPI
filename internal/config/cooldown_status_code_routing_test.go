@@ -13,10 +13,11 @@ func TestRoutingCooldownStatusCodeLoad(t *testing.T) {
 	}
 	for input, want := range map[string]int{
 		"routing: {}": 0, "cooldown-status-code: 518": 0,
-		"routing: {cooldown: {status-code: 0}}":   0,
-		"routing: {cooldown: {status-code: 400}}": 400,
-		"routing: {cooldown: {status-code: 529}}": 529,
-		"routing: {cooldown: {status-code: 599}}": 599,
+		"routing: {cooldown: {status-code: null}}": 0,
+		"routing: {cooldown: {status-code: 0}}":    0,
+		"routing: {cooldown: {status-code: 400}}":  400,
+		"routing: {cooldown: {status-code: 529}}":  529,
+		"routing: {cooldown: {status-code: 599}}":  599,
 	} {
 		cfg, err := ParseConfigBytes([]byte(input))
 		if err != nil {

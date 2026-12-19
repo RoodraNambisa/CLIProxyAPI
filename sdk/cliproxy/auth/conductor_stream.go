@@ -3,7 +3,6 @@ package auth
 import (
 	"bytes"
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -55,6 +54,18 @@ func discardStreamChunksWithin(ctx context.Context, ch <-chan cliproxyexecutor.S
 type streamBootstrapError struct {
 	cause   error
 	headers http.Header
+}
+
+// Stream feedback keeps the provider's public summary and the original 403
+// classification. Never collect diagnostic bodies or credential metadata here.
+func streamFeedbackError(err error) *Error {
+	status := statusCodeFromError(err)
+	return &Error{
+		HTTPStatus:            status,
+		Code:                  executionResultErrorCode(err),
+		signatureBlockChecked: status == http.StatusForbidden,
+		Message:               err.Error(),
+	}
 }
 
 func cloneHTTPHeader(headers http.Header) http.Header {
@@ -335,10 +346,6 @@ func (m *Manager) wrapStreamResult(ctx, resultCtx context.Context, auth *Auth, a
 						triggerChatGPTWebUnauthorizedRequestRefresh(chunk.Err)
 					}
 				}
-				rerr := &Error{Message: chunk.Err.Error()}
-				if se, ok := errors.AsType[cliproxyexecutor.StatusError](chunk.Err); ok && se != nil {
-					rerr.HTTPStatus = se.StatusCode()
-				}
 				m.projectFailedImageGenerationQuota(
 					resultCtx,
 					auth,
@@ -348,8 +355,7 @@ func (m *Manager) wrapStreamResult(ctx, resultCtx context.Context, auth *Auth, a
 				)
 				if !runtimeAuthInstanceRetiredContext(ctx) && !skipAuthResultForError(chunk.Err) {
 					result := resultForAuth(auth, provider, executionResultModelForError(resultModel, chunk.Err), false)
-					rerr.Code = executionResultErrorCode(chunk.Err)
-					result.Error = rerr
+					result.Error = streamFeedbackError(chunk.Err)
 					result.RetryAfter = retryAfterFromError(chunk.Err)
 					result.availabilityNeutral = isResponsesCompactAvailabilityNeutralError(opts, chunk.Err)
 					action, matchedAction := m.matchRequestScopedErrorAction(ctx, auth, opts, chunk.Err)
@@ -507,13 +513,8 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 			}
 			errStream = m.reportProxyFailure(ctx, auth, errStream)
 			m.projectFailedImageGenerationQuota(ctx, auth, provider, executionResultModelForError(resultModel, errStream), opts)
-			rerr := &Error{Message: errStream.Error()}
-			if se, ok := errors.AsType[cliproxyexecutor.StatusError](errStream); ok && se != nil {
-				rerr.HTTPStatus = se.StatusCode()
-			}
 			result := resultForAuth(auth, provider, executionResultModelForError(resultModel, errStream), false)
-			rerr.Code = executionResultErrorCode(errStream)
-			result.Error = rerr
+			result.Error = streamFeedbackError(errStream)
 			result.RetryAfter = retryAfterFromError(errStream)
 			result.availabilityNeutral = isResponsesCompactAvailabilityNeutralError(opts, errStream)
 			action, matchedAction := m.matchRequestScopedErrorAction(ctx, auth, replayOpts, errStream)
@@ -551,13 +552,8 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 			action, matchedAction := m.matchRequestScopedErrorAction(ctx, auth, replayOpts, bootstrapErr)
 			bootstrapErr = wrapRequestScopedAction(bootstrapErr, action, matchedAction)
 			if cliproxyexecutor.SingleAttempt(ctx) || isResponsesCompactRequestFaultError(opts, bootstrapErr) || m.isRequestInvalidError(bootstrapErr, ctx) {
-				rerr := &Error{Message: bootstrapErr.Error()}
-				if se, ok := errors.AsType[cliproxyexecutor.StatusError](bootstrapErr); ok && se != nil {
-					rerr.HTTPStatus = se.StatusCode()
-				}
 				result := resultForAuth(auth, provider, executionResultModelForError(resultModel, bootstrapErr), false)
-				rerr.Code = executionResultErrorCode(bootstrapErr)
-				result.Error = rerr
+				result.Error = streamFeedbackError(bootstrapErr)
 				result.RetryAfter = retryAfterFromError(bootstrapErr)
 				result.availabilityNeutral = isResponsesCompactAvailabilityNeutralError(opts, bootstrapErr)
 				applyRequestScopedActionToResult(action, matchedAction, &result)
@@ -571,13 +567,8 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 				return nil, bootstrapErr
 			}
 			if idx < len(execModels)-1 && requestBodyReplayable(ctx, replayOpts) && !(provider == "chatgpt-web" && isUnauthorizedError(bootstrapErr)) {
-				rerr := &Error{Message: bootstrapErr.Error()}
-				if se, ok := errors.AsType[cliproxyexecutor.StatusError](bootstrapErr); ok && se != nil {
-					rerr.HTTPStatus = se.StatusCode()
-				}
 				result := resultForAuth(auth, provider, executionResultModelForError(resultModel, bootstrapErr), false)
-				rerr.Code = executionResultErrorCode(bootstrapErr)
-				result.Error = rerr
+				result.Error = streamFeedbackError(bootstrapErr)
 				result.RetryAfter = retryAfterFromError(bootstrapErr)
 				result.availabilityNeutral = isResponsesCompactAvailabilityNeutralError(opts, bootstrapErr)
 				applyRequestScopedActionToResult(action, matchedAction, &result)
@@ -588,13 +579,8 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 				lastErr = bootstrapErr
 				continue
 			}
-			rerr := &Error{Message: bootstrapErr.Error()}
-			if se, ok := errors.AsType[cliproxyexecutor.StatusError](bootstrapErr); ok && se != nil {
-				rerr.HTTPStatus = se.StatusCode()
-			}
 			result := resultForAuth(auth, provider, executionResultModelForError(resultModel, bootstrapErr), false)
-			rerr.Code = executionResultErrorCode(bootstrapErr)
-			result.Error = rerr
+			result.Error = streamFeedbackError(bootstrapErr)
 			result.RetryAfter = retryAfterFromError(bootstrapErr)
 			result.availabilityNeutral = isResponsesCompactAvailabilityNeutralError(opts, bootstrapErr)
 			applyRequestScopedActionToResult(action, matchedAction, &result)

@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"net/http"
+
+	"gopkg.in/yaml.v3"
 )
 
 // ValidateCooldownStatusCode accepts zero for the default or an HTTP error status.
@@ -19,4 +21,20 @@ func (c *SDKConfig) EffectiveCooldownStatusCode() int {
 		return http.StatusTooManyRequests
 	}
 	return c.CooldownStatusCode
+}
+
+// Reject fractions rather than letting yaml.v3 truncate a floating-point code.
+func (c *RoutingCooldown) UnmarshalYAML(node *yaml.Node) error {
+	v, err := credentialYAMLField(node, "status-code", make(map[*yaml.Node]bool))
+	if err != nil {
+		return err
+	}
+	if v != nil && v.Tag != "!!null" && (v.Kind != yaml.ScalarNode || v.Tag != "!!int") {
+		return fmt.Errorf("routing.cooldown.status-code must be an integer")
+	}
+	type plain RoutingCooldown
+	if err = node.Decode((*plain)(c)); err != nil {
+		return err
+	}
+	return ValidateCooldownStatusCode(c.StatusCode)
 }

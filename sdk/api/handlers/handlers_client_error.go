@@ -31,6 +31,22 @@ func isCooldownResponse(status int, err error) bool {
 		selection != nil && selection.Code == "auth_unavailable" && selection.IsModelCooldown()
 }
 
+// IsCloudflareSignatureBlock checks the upstream rejection independently of
+// public error rewrites, including rewrites that replace the entire body.
+func IsCloudflareSignatureBlock(msg *interfaces.ErrorMessage) bool {
+	if OriginalErrorStatusCode(msg) != http.StatusForbidden {
+		return false
+	}
+	cause := msg.Error
+	if image, ok := errors.AsType[*sanitizedImageExecutionError](cause); ok {
+		cause = image.cause
+	}
+	if rewrite, ok := errors.AsType[*projectedExecutionError](cause); ok {
+		cause = rewrite.cause
+	}
+	return clienterror.IsCloudflareSignatureBlock(http.StatusForbidden, cause)
+}
+
 // ClientErrorDetails resolves the final HTTP or stream error without changing
 // the execution error used by retry, affinity, or upstream accounting.
 func (h *BaseAPIHandler) ClientErrorDetails(msg *interfaces.ErrorMessage) (status int, text string, cooldown bool) {
@@ -50,8 +66,19 @@ func clientErrorDetails(cfg *config.SDKConfig, msg *interfaces.ErrorMessage) (st
 	if text == "" {
 		text = http.StatusText(status)
 	}
-	if msg == nil || IsErrorResponseRewritten(msg) {
+	if msg == nil {
 		return status, text, false
+	}
+	rewritten := IsErrorResponseRewritten(msg)
+	if rewritten {
+		// Image sanitization owns the safe body, not the cooldown status.
+		// Keep explicit rewrite rules authoritative even under sanitization.
+		if !IsChatGPTWebImageErrorResponseSanitized(msg) {
+			return status, text, false
+		}
+		if _, explicit := errors.AsType[*projectedExecutionError](msg.Error); explicit {
+			return status, text, false
+		}
 	}
 	if isCooldownResponse(status, msg.Error) {
 		// Existing deployments may expose 503 for auth_unavailable with
@@ -60,15 +87,21 @@ func clientErrorDetails(cfg *config.SDKConfig, msg *interfaces.ErrorMessage) (st
 			return status, text, true
 		}
 		resolved := cfg.CooldownStatusCode
-		if resolved != status {
+		if resolved != status && !rewritten {
 			text = cooldownMessage(text)
 		}
 		return resolved, text, true
 	}
-	if status == http.StatusForbidden && clienterror.IsCloudflareSignatureBlock(status, msg.Error) &&
-		!clienterror.IsCloudflareSignatureBlockText(text) {
-		// A provider may expose only a generic summary outside ResponseBody.
-		text = "error code: 1010"
+	if status == http.StatusForbidden && !rewritten {
+		// Text-only protocol encoders must not contradict the actual body.
+		blocked := IsCloudflareSignatureBlock(msg)
+		if blocked != clienterror.IsCloudflareSignatureBlockText(text) {
+			if blocked {
+				text = "error code: 1010"
+			} else {
+				text = http.StatusText(status)
+			}
+		}
 	}
 	return status, text, false
 }

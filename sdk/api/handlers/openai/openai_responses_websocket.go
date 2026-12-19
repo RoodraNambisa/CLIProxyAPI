@@ -1146,7 +1146,7 @@ func shouldClearResponsesWebsocketPinnedAuth(pinnedAuthID, lastAttemptedAuthID s
 }
 
 func shouldReleaseResponsesWebsocketPinnedAuth(errMsg *interfaces.ErrorMessage) bool {
-	if errMsg == nil {
+	if errMsg == nil || handlers.IsCloudflareSignatureBlock(errMsg) {
 		return false
 	}
 	if errMsg.Error != nil {

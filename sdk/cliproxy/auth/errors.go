@@ -18,17 +18,19 @@ type Error struct {
 	// HTTPStatus optionally records an HTTP-like status code for the error.
 	HTTPStatus int `json:"http_status,omitempty"`
 	// Diagnostic contains provider-supplied troubleshooting metadata for authenticated management views.
-	Diagnostic          *ErrorDiagnostic `json:"diagnostic,omitempty"`
-	requestScopedAction config.RequestScopedErrorAction
-	modelCooldown       bool
+	Diagnostic            *ErrorDiagnostic `json:"diagnostic,omitempty"`
+	requestScopedAction   config.RequestScopedErrorAction
+	modelCooldown         bool
+	signatureBlockChecked bool
 }
 
 const cloudflareSignatureBlockCode = "cloudflare_signature_block_1010"
 
-// IsCloudflareSignatureBlock preserves the classification when a provider
-// exposes the rejection only in its raw response body.
+// IsCloudflareSignatureBlock trusts both outcomes of the provider body check.
+// Only errors without that evidence need the legacy message fallback.
 func (e *Error) IsCloudflareSignatureBlock() bool {
-	return e != nil && (e.Code == cloudflareSignatureBlockCode || clienterror.IsCloudflareSignatureBlockText(e.Message))
+	return e != nil && (e.Code == cloudflareSignatureBlockCode ||
+		(!e.signatureBlockChecked && clienterror.IsCloudflareSignatureBlockText(e.Message)))
 }
 
 // IsModelCooldown distinguishes a finalized pool cooldown from generic unavailability.

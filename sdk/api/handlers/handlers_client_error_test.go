@@ -30,6 +30,14 @@ type signatureBlockFixture struct{}
 func (signatureBlockFixture) Error() string        { return "Forbidden" }
 func (signatureBlockFixture) ResponseBody() []byte { return []byte("error code: 1010") }
 
+type quotaSummaryFixture struct{}
+
+func (quotaSummaryFixture) StatusCode() int { return http.StatusForbidden }
+func (quotaSummaryFixture) Error() string   { return "error code: 1010" }
+func (quotaSummaryFixture) ResponseBody() []byte {
+	return []byte(`{"error":{"message":"error code: 1010","code":"insufficient_quota"}}`)
+}
+
 func TestClientCloudflareSignatureBlock(t *testing.T) {
 	h := NewBaseAPIHandlers(nil, nil)
 	for _, tc := range []struct {
@@ -39,6 +47,8 @@ func TestClientCloudflareSignatureBlock(t *testing.T) {
 		{errors.New("error code: 1010"), "unauthorized_client"},
 		{&coreauth.Error{Code: "request_scoped", HTTPStatus: 403, Message: "Error Code: 1010"}, "unauthorized_client"},
 		{signatureBlockFixture{}, "unauthorized_client"},
+		{quotaSummaryFixture{}, "permission_denied"},
+		{coreauth.NewProviderError(nil, quotaSummaryFixture{}), "permission_denied"},
 		{errors.New("forbidden: error code: 1010"), "permission_denied"},
 		{errors.New("error code: 10100"), "permission_denied"},
 		{errors.New(`{"error":{"message":"error code: 1010","code":"insufficient_quota"}}`), "insufficient_quota"},
@@ -55,6 +65,59 @@ func TestClientCloudflareSignatureBlock(t *testing.T) {
 		if msg.Error != tc.cause || msg.StatusCode != 403 {
 			t.Fatal("response changed the upstream error")
 		}
+	}
+}
+
+type imageCooldownFixture struct{ cooldownFixture }
+
+func (imageCooldownFixture) Error() string {
+	return `{"error":{"code":"model_cooldown","message":"All credentials via provider chatgpt-web are cooling down","provider":"chatgpt-web"}}`
+}
+
+func TestClientCooldownStatusCodeWithImageSanitization(t *testing.T) {
+	safeBody := map[string]any{"error": map[string]any{
+		"message": "Please try again later.", "type": "rate_limit_error", "code": "rate_limit_exceeded",
+	}}
+	for _, tc := range []struct {
+		name       string
+		configured int
+		rule       config.ErrorResponseRewriteRule
+		want       int
+	}{
+		{"default", 0, config.ErrorResponseRewriteRule{}, 429},
+		{"override", 529, config.ErrorResponseRewriteRule{}, 529},
+		{"status rule", 529, config.ErrorResponseRewriteRule{StatusCode: 429, ResponseStatusCode: 503}, 503},
+		{"body rule", 529, config.ErrorResponseRewriteRule{StatusCode: 429, ResponseBody: &safeBody}, 429},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.SDKConfig{CooldownStatusCode: tc.configured, PassthroughHeaders: true}
+			cfg.Images.ChatGPTWeb.SanitizeErrorResponses = true
+			if tc.rule.StatusCode != 0 {
+				cfg.ErrorResponseRewrites = []config.ErrorResponseRewriteRule{tc.rule}
+			}
+			h := NewBaseAPIHandlers(cfg, nil)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+			h.BeginChatGPTWebImageErrorSanitization(c, true)
+			original := ExecutionErrorMessage(imageCooldownFixture{})
+			original.Addon.Set("X-Private", "fixture")
+			msg := h.RewriteExecutionErrorResponse(original)
+			sanitized := h.ProjectChatGPTWebImageErrorResponse(c, msg)
+			if !IsChatGPTWebImageErrorResponseSanitized(sanitized) {
+				t.Fatal("fixture did not trigger image sanitization")
+			}
+			h.WriteErrorResponse(c, msg)
+			if recorder.Code != tc.want || recorder.Header().Get("Retry-After") != "42" || recorder.Header().Get("X-Private") != "" {
+				t.Errorf("got status %d and headers %v, want %d and safe retry hint", recorder.Code, recorder.Header(), tc.want)
+			}
+			if recorder.Body.String() != sanitized.Error.Error() || strings.Contains(recorder.Body.String(), "chatgpt-web") {
+				t.Fatal("cooldown mapping replaced the sanitized body")
+			}
+			if original.StatusCode != 429 || original.Addon.Get("X-Private") != "fixture" || original.Error != (imageCooldownFixture{}) {
+				t.Fatal("client projection mutated the execution failure")
+			}
+		})
 	}
 }
 

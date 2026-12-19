@@ -24,6 +24,43 @@ func (websocketSignatureBlock) Error() string        { return "Forbidden" }
 func (websocketSignatureBlock) StatusCode() int      { return http.StatusForbidden }
 func (websocketSignatureBlock) ResponseBody() []byte { return []byte("error code: 1010") }
 
+func TestResponsesWebsocketCloudflarePin(t *testing.T) {
+	body := map[string]any{"error": map[string]any{"message": "display only"}}
+	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{ErrorResponseRewrites: []sdkconfig.ErrorResponseRewriteRule{
+		{StatusCode: 403, ResponseStatusCode: 503, ResponseBody: &body},
+	}}, nil)
+	for _, tc := range []struct {
+		name    string
+		cause   error
+		release bool
+	}{
+		{"plain", errors.New("Error Code: 1010"), false},
+		{"handshake", websocketSignatureBlock{}, false},
+		{"feedback", coreauth.NewProviderError(nil, websocketSignatureBlock{}), false},
+		{"ordinary", errors.New("Forbidden"), true},
+		{"similar", errors.New("error code: 10100"), true},
+		{"quota", errors.New(`{"error":{"code":"insufficient_quota","message":"error code: 1010"}}`), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := &interfaces.ErrorMessage{StatusCode: http.StatusForbidden, Error: tc.cause}
+			for _, failure := range []*interfaces.ErrorMessage{msg, base.RewriteExecutionErrorResponse(msg)} {
+				released := shouldClearResponsesWebsocketPinnedAuth("a", "a", failure)
+				if released != tc.release {
+					t.Errorf("status %d: released=%t, want %t", failure.StatusCode, released, tc.release)
+				}
+				if !tc.release {
+					next, _, fault := normalizeResponsesWebsocketRequestWithContext(
+						[]byte(`{"type":"response.append","input":[{"role":"user","content":"retry"}]}`),
+						[]byte(`{"model":"fixture","previous_response_id":"first","input":[]}`), nil, "last", !released)
+					if fault != nil || gjson.GetBytes(next, "previous_response_id").Str != "last" {
+						t.Error("incremental retry lost its last successful response")
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestResponsesWebsocketClientErrorProjection(t *testing.T) {
 	const model = "ws-cooling-fixture"
 	manager := coreauth.NewManager(nil, nil, nil)
