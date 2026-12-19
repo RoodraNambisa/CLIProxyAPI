@@ -9,8 +9,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"sync"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/modelcatalog"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -23,14 +23,10 @@ type codexClientModelsPayload struct {
 	Models []map[string]any `json:"models"`
 }
 
-type codexClientModelsStore struct {
-	mu         sync.RWMutex
-	data       []byte
-	liteModels map[string]bool
-	revision   uint64
+type codexClientCatalog struct {
+	data  []byte
+	index modelcatalog.CodexClientModels
 }
-
-var codexClientCatalogStore codexClientModelsStore
 
 func init() {
 	if _, err := loadCodexClientModelsFromBytes(codexClientModelsJSON, "embed"); err != nil {
@@ -47,9 +43,11 @@ func GetCodexClientModelsJSON() []byte {
 // GetCodexClientModelsSnapshot captures the bytes and revision together. Callers
 // must use one snapshot for a complete response, including cached templates.
 func GetCodexClientModelsSnapshot() ([]byte, uint64) {
-	codexClientCatalogStore.mu.RLock()
-	defer codexClientCatalogStore.mu.RUnlock()
-	return bytes.Clone(codexClientCatalogStore.data), codexClientCatalogStore.revision
+	store := modelsCatalogStore
+	store.mu.RLock()
+	data, revision := store.codex.data, store.codexRevision
+	store.mu.RUnlock()
+	return bytes.Clone(data), revision
 }
 
 func loadCodexClientModelsFromBytes(data []byte, source string) (bool, error) {
@@ -57,47 +55,35 @@ func loadCodexClientModelsFromBytes(data []byte, source string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("%s: %w", source, err)
 	}
-	return codexClientCatalogStore.publish(prepared), nil
+	_, plansChanged := modelsCatalogStore.publishCodexClient(prepared)
+	return plansChanged, nil
 }
 
-func (s *codexClientModelsStore) publish(data []byte) bool {
+// Template revisions also track metadata edits that need no route refresh.
+func (s *modelStore) publishCodexClient(client *codexClientCatalog) (changed, plansChanged bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if bytes.Equal(data, s.data) {
-		return false
+	if bytes.Equal(client.data, s.codex.data) {
+		return false, false
 	}
-	s.liteModels = codexLiteModelIndex(data)
-	s.data = bytes.Clone(data)
-	s.revision++
-	return true
-}
-
-// Build the protocol index once per published catalog, never on the request path.
-func codexLiteModelIndex(data []byte) map[string]bool {
-	var catalog struct {
-		Models []struct {
-			Slug string
-			Lite bool `json:"use_responses_lite"`
+	s.codex = *client
+	s.codex.data = bytes.Clone(client.data)
+	s.codexRevision++
+	if s.data != nil {
+		next := *s.data
+		if next.ApplyCodexEffortUpdates(client.index) {
+			s.data = &next
+			return true, true
 		}
 	}
-	if err := json.Unmarshal(data, &catalog); err != nil {
-		return nil
-	}
-	index := make(map[string]bool)
-	for _, m := range catalog.Models {
-		if m.Lite {
-			index[strings.ToLower(m.Slug)] = true
-		}
-	}
-	return index
+	return true, false
 }
 
 // CodexClientModelUsesResponsesLite checks the actual model template, including remote updates.
 func CodexClientModelUsesResponsesLite(slug string) bool {
-	slug = strings.ToLower(strings.TrimSpace(slug))
-	codexClientCatalogStore.mu.RLock()
-	defer codexClientCatalogStore.mu.RUnlock()
-	return codexClientCatalogStore.liteModels[slug]
+	modelsCatalogStore.mu.RLock()
+	defer modelsCatalogStore.mu.RUnlock()
+	return modelsCatalogStore.codex.index.UsesResponsesLite(slug)
 }
 
 // ValidateCodexClientModelsJSON checks a remote catalog without publishing it.
@@ -106,7 +92,7 @@ func ValidateCodexClientModelsJSON(data []byte) error {
 	return err
 }
 
-func prepareCodexClientModels(data []byte) ([]byte, error) {
+func prepareCodexClientModels(data []byte) (*codexClientCatalog, error) {
 	if len(data) > maxModelsCatalogBytes {
 		return nil, fmt.Errorf("Codex client catalog exceeds %d bytes", maxModelsCatalogBytes)
 	}
@@ -123,17 +109,21 @@ func prepareCodexClientModels(data []byte) ([]byte, error) {
 	if !ok || len(models) == 0 {
 		return nil, fmt.Errorf("Codex client catalog has no models")
 	}
-	seen := make(map[string]bool, len(models))
+	templates := make([]map[string]any, len(models))
+	hasFallback := false
 	for i, rawModel := range models {
 		model, ok := rawModel.(map[string]any)
 		if !ok {
 			return nil, fmt.Errorf("Codex client model %d must be an object", i)
 		}
-		slug, ok := model["slug"].(string)
-		if !ok || strings.TrimSpace(slug) == "" || slug != strings.TrimSpace(slug) || seen[slug] {
-			return nil, fmt.Errorf("Codex client model %d has a missing, padded or duplicate slug", i)
-		}
-		seen[slug] = true
+		templates[i] = model
+	}
+	index, err := modelcatalog.IndexCodexClientModels(templates)
+	if err != nil {
+		return nil, err
+	}
+	for _, model := range templates {
+		slug, _ := model["slug"].(string)
 		// Current Codex catalogs omit the deprecated mirror. Keep an explicit
 		// legacy value intact and use the literal template when it is missing.
 		if model["base_instructions"] == nil {
@@ -144,6 +134,7 @@ func prepareCodexClientModels(data []byte) ([]byte, error) {
 			return nil, fmt.Errorf("Codex client model %q: %w", slug, err)
 		}
 		if slug == "gpt-5.5" {
+			hasFallback = true
 			messages, _ := model["model_messages"].(map[string]any)
 			template, _ := messages["instructions_template"].(string)
 			if strings.TrimSpace(template) == "" {
@@ -154,12 +145,16 @@ func prepareCodexClientModels(data []byte) ([]byte, error) {
 			correctKnownAstraTemplate(model)
 		}
 	}
-	if !seen["gpt-5.5"] {
+	if !hasFallback {
 		return nil, fmt.Errorf("Codex client catalog is missing the gpt-5.5 fallback template")
 	}
 	// Canonical encoding prevents whitespace or object key order from invalidating
 	// templates and retains exact integer values during validation.
-	return json.Marshal(payload)
+	canonical, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	return &codexClientCatalog{data: canonical, index: index}, nil
 }
 
 func validateCodexClientModel(model map[string]any) error {
@@ -221,7 +216,7 @@ func validateCodexClientModel(model map[string]any) error {
 			return fmt.Errorf("%s must be a boolean", key)
 		}
 	}
-	for _, key := range []string{"prefer_websockets", "supports_reasoning_effort_updates", "support_verbosity", "supports_image_detail_original", "supports_parallel_tool_calls", "use_responses_lite", "node_repl_auto_review_required", "node_repl_disabled", "requires_sandboxed_review", "supported_in_api", "supports_search_tool", "supports_reasoning_summary_parameter", "supports_reasoning_summaries"} {
+	for _, key := range []string{"prefer_websockets", "support_verbosity", "supports_image_detail_original", "supports_parallel_tool_calls", "node_repl_auto_review_required", "node_repl_disabled", "requires_sandboxed_review", "supported_in_api", "supports_search_tool", "supports_reasoning_summary_parameter", "supports_reasoning_summaries"} {
 		if value, exists := model[key]; exists {
 			if _, ok := value.(bool); !ok {
 				return fmt.Errorf("%s must be a boolean", key)
@@ -280,17 +275,12 @@ func validateCodexClientModel(model map[string]any) error {
 			}
 		}
 	}
-	levels, ok := model["supported_reasoning_levels"].([]any)
-	if !ok {
-		return fmt.Errorf("supported_reasoning_levels must be an array")
-	}
-	seen := make(map[string]bool, len(levels))
+	// The shared index validates the levels and their default. Client wire
+	// templates additionally require descriptions and known effort names.
+	levels, _ := model["supported_reasoning_levels"].([]any)
 	for _, raw := range levels {
-		level, ok := raw.(map[string]any)
+		level, _ := raw.(map[string]any)
 		effort, _ := level["effort"].(string)
-		if !ok || seen[effort] {
-			return fmt.Errorf("invalid or duplicate reasoning effort")
-		}
 		if _, ok := level["description"].(string); !ok {
 			return fmt.Errorf("reasoning effort description must be a string")
 		}
@@ -299,14 +289,6 @@ func validateCodexClientModel(model map[string]any) error {
 		default:
 			return fmt.Errorf("unsupported reasoning effort")
 		}
-		seen[effort] = true
-	}
-	defaultLevel, isString := model["default_reasoning_level"].(string)
-	if model["default_reasoning_level"] != nil && !isString {
-		return fmt.Errorf("default_reasoning_level must be a string")
-	}
-	if isString && defaultLevel != "" && !seen[defaultLevel] {
-		return fmt.Errorf("default_reasoning_level is not supported")
 	}
 	return nil
 }

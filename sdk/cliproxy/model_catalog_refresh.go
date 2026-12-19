@@ -98,26 +98,44 @@ func (s *Service) refreshConfiguredModelCatalog(ctx context.Context, before, aft
 		if !exists || current == nil || isNativeChatGPTWebAuth(current) || (onlyOAuth && !coreauth.SupportsOAuthModelAliases(current)) {
 			continue
 		}
-		if err := func() error {
-			lockedCtx, unlockMutation, err := s.coreManager.LockAuthMutation(ctx, current)
-			if err != nil {
-				return err
-			}
-			defer unlockMutation()
-			unlockTransition, err := s.lockAuthModelTransitionContext(lockedCtx, current.ID)
-			if err != nil {
-				return err
-			}
-			defer unlockTransition()
-			installed, ok := s.coreManager.CurrentAuthInstallation(current)
-			if !ok {
-				return nil
-			}
-			s.registerModelsForAuthPreservingState(installed)
-			return nil
-		}(); err != nil {
+		if _, err := s.refreshCatalogRegistration(ctx, current, false); err != nil {
 			return fmt.Errorf("refresh model catalog overrides: %w", err)
 		}
 	}
 	return nil
+}
+
+// A Codex catalog refresh can change the route set. Preserve cooldowns for
+// surviving routes and prune obsolete states only after publishing the new set.
+func (s *Service) refreshCatalogRegistration(ctx context.Context, current *coreauth.Auth, refreshCodexRoutes bool) (bool, error) {
+	lockedCtx, unlockMutation, err := s.coreManager.LockAuthMutation(ctx, current)
+	if err != nil {
+		return false, err
+	}
+	defer unlockMutation()
+	unlockTransition, err := s.lockAuthModelTransitionContext(lockedCtx, current.ID)
+	if err != nil {
+		return false, err
+	}
+	defer unlockTransition()
+	installed, ok := s.coreManager.CurrentAuthInstallation(current)
+	if !ok {
+		return false, nil
+	}
+	if !refreshCodexRoutes {
+		s.registerModelsForAuthPreservingState(installed)
+		return true, nil
+	}
+	if installed.Disabled || installed.Status == coreauth.StatusDisabled || !strings.EqualFold(strings.TrimSpace(installed.Provider), "codex") {
+		return false, nil
+	}
+	s.ensureExecutorsForAuth(installed)
+	// Keep aliases, exclusions and prefix policy on one configuration while
+	// the independent Codex catalog worker republishes the route.
+	s.cfgMu.RLock()
+	s.registerModelsForAuthPreservingState(installed)
+	s.cfgMu.RUnlock()
+	s.coreManager.PruneRegistryModelStatesIfCurrent(lockedCtx, installed)
+	s.coreManager.RefreshSchedulerEntry(installed.ID)
+	return true, nil
 }

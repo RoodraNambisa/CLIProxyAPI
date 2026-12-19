@@ -168,12 +168,13 @@ func (m *catalogController) refresh(ctx context.Context, index int, label string
 		m.pending[index] = false
 		m.Unlock()
 		var parsed *staticModelsJSON
-		var client []byte
+		var client *codexClientCatalog
+		var devinData []byte
 		var devinModels []*ModelInfo
 		var err error
 		for _, src := range sources {
 			if index == devinCatalog {
-				client, devinModels, err = readDevinCatalog(ctx, src, proxy)
+				devinData, devinModels, err = readDevinCatalog(ctx, src, proxy)
 			} else {
 				parsed, client, err = readCatalog(ctx, src, proxy, index, kind)
 			}
@@ -183,12 +184,12 @@ func (m *catalogController) refresh(ctx context.Context, index int, label string
 		}
 		if len(sources) == 0 {
 			if index == devinCatalog {
-				client = embeddedDevinModelsJSON
-				devinModels, err = ValidateDevinModelsJSON(client)
+				devinData = embeddedDevinModelsJSON
+				devinModels, err = ValidateDevinModelsJSON(devinData)
 			} else if index == clientCatalog {
 				client, err = prepareCodexClientModels(codexClientModelsJSON)
 			} else {
-				parsed, err = parseOrdinaryCatalog(embeddedModelsJSON)
+				parsed, err = parseOrdinaryCatalog(embeddedModelsJSON, kind)
 			}
 		}
 		m.Lock()
@@ -216,18 +217,19 @@ func (m *catalogController) refresh(ctx context.Context, index int, label string
 			return
 		}
 		if index == devinCatalog {
-			status.Changed = publishDevinCatalog(client, devinModels)
+			status.Changed = publishDevinCatalog(devinData, devinModels)
 			if status.Changed {
 				status.Providers = []string{"devin"}
 			}
 		} else if index == clientCatalog {
-			status.Changed = codexClientCatalogStore.publish(client)
+			var plansChanged bool
+			status.Changed, plansChanged = modelsCatalogStore.publishCodexClient(client)
+			if plansChanged {
+				status.Providers = []string{"codex"}
+			}
 		} else {
-			status.Providers = detectChangedProviders(getModels(), parsed)
+			status.Providers = modelsCatalogStore.publishModels(parsed)
 			status.Changed = len(status.Providers) > 0
-			modelsCatalogStore.mu.Lock()
-			modelsCatalogStore.data = parsed
-			modelsCatalogStore.mu.Unlock()
 		}
 		status.UpdatedAt = &now
 		changed := status.Providers
@@ -239,7 +241,7 @@ func (m *catalogController) refresh(ctx context.Context, index int, label string
 	}
 }
 
-func parseOrdinaryCatalog(data []byte) (*staticModelsJSON, error) {
+func parseOrdinaryCatalog(data []byte, kind string) (*staticModelsJSON, error) {
 	var parsed staticModelsJSON
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return nil, errors.New("invalid model directory JSON")
@@ -247,10 +249,21 @@ func parseOrdinaryCatalog(data []byte) (*staticModelsJSON, error) {
 	if err := validateModelsCatalog(&parsed); err != nil {
 		return nil, fmt.Errorf("model catalog validation failed: %w", err)
 	}
+	for _, section := range [][]*ModelInfo{
+		parsed.GoogleUltra, parsed.Claude, parsed.Gemini, parsed.Vertex, parsed.AIStudio,
+		parsed.Copilot, parsed.Meta, parsed.Kimi, parsed.Antigravity, parsed.XAI,
+	} {
+		for _, model := range section {
+			model.SupportConfigurationUpdate = false
+		}
+	}
+	if err := prepareCodexPlans(&parsed, data, kind); err != nil {
+		return nil, err
+	}
 	return &parsed, nil
 }
 
-func readCatalog(ctx context.Context, source, proxy string, index int, kind string) (*staticModelsJSON, []byte, error) {
+func readCatalog(ctx context.Context, source, proxy string, index int, kind string) (*staticModelsJSON, *codexClientCatalog, error) {
 	raw, err := readCatalogBytes(ctx, source, proxy)
 	if err != nil {
 		return nil, nil, err
@@ -262,48 +275,49 @@ func readCatalog(ctx context.Context, source, proxy string, index int, kind stri
 		}
 		return nil, prepared, nil
 	}
-	parsed, err := parseOrdinaryCatalog(raw)
-	if err == nil && kind == "default" {
-		fillDefaultCodexCapabilities(parsed, raw)
-	}
+	parsed, err := parseOrdinaryCatalog(raw, kind)
 	return parsed, nil, err
 }
 
-// The public catalog may lag the bundled Codex client template. Fill only
-// missing declarations on stock tiers, never an explicit false or a custom source.
-func fillDefaultCodexCapabilities(catalog *staticModelsJSON, raw []byte) {
-	// Decode presence with the same field matching rules as the model catalog.
+// Custom ordinary catalogs own their declarations, including omitted flags.
+// Stock models follow the exact client template unless explicitly disabled.
+func prepareCodexPlans(catalog *staticModelsJSON, raw []byte, kind string) error {
+	custom := kind != "default" && kind != "embedded"
+	// Match encoding/json's field names, including case-insensitive overrides.
 	type declaration struct {
 		Update json.RawMessage `json:"support_configuration_update"`
 	}
 	var fields struct {
+		Free []declaration `json:"codex-free"`
 		Team []declaration `json:"codex-team"`
 		Plus []declaration `json:"codex-plus"`
 		Pro  []declaration `json:"codex-pro"`
 	}
-	loaded := false
-	for _, tier := range []struct {
-		models       []*ModelInfo
-		declarations *[]declaration
-	}{
-		{catalog.CodexTeam, &fields.Team},
-		{catalog.CodexPlus, &fields.Plus},
-		{catalog.CodexPro, &fields.Pro},
-	} {
-		for i, model := range tier.models {
-			if model.ID != "gpt-6.3-astra" || model.SupportConfigurationUpdate {
-				continue
-			}
-			if !loaded {
-				if err := json.Unmarshal(raw, &fields); err != nil {
-					return
-				}
-				loaded = true
-			}
-			declarations := *tier.declarations
-			model.SupportConfigurationUpdate = i < len(declarations) && len(declarations[i].Update) == 0
+	if !custom {
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return fmt.Errorf("decode Codex plan declarations: %w", err)
 		}
 	}
+	for _, tier := range []struct {
+		models       []*ModelInfo
+		declarations []declaration
+	}{
+		{catalog.CodexFree, fields.Free},
+		{catalog.CodexTeam, fields.Team},
+		{catalog.CodexPlus, fields.Plus},
+		{catalog.CodexPro, fields.Pro},
+	} {
+		for i, model := range tier.models {
+			declared := i < len(tier.declarations) && len(tier.declarations[i].Update) > 0
+			model.codexEffortFixed = custom || (declared && !model.SupportConfigurationUpdate)
+		}
+	}
+	// Preview readers also need the effective flags before publication.
+	modelsCatalogStore.mu.RLock()
+	client := modelsCatalogStore.codex.index
+	modelsCatalogStore.mu.RUnlock()
+	catalog.ApplyCodexEffortUpdates(client)
+	return nil
 }
 
 func readDevinCatalog(ctx context.Context, source, proxy string) ([]byte, []*ModelInfo, error) {

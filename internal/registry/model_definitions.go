@@ -4,6 +4,8 @@ package registry
 
 import (
 	"strings"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/modelcatalog"
 )
 
 const (
@@ -16,20 +18,29 @@ const (
 
 // staticModelsJSON mirrors the top-level structure of models.json.
 type staticModelsJSON struct {
+	modelcatalog.CodexPlans[ModelInfo, *ModelInfo]
 	GoogleUltra []*ModelInfo `json:"google-ultra"`
 	Claude      []*ModelInfo `json:"claude"`
 	Gemini      []*ModelInfo `json:"gemini"`
 	Vertex      []*ModelInfo `json:"vertex"`
 	AIStudio    []*ModelInfo `json:"aistudio"`
-	CodexFree   []*ModelInfo `json:"codex-free"`
-	CodexTeam   []*ModelInfo `json:"codex-team"`
-	CodexPlus   []*ModelInfo `json:"codex-plus"`
-	CodexPro    []*ModelInfo `json:"codex-pro"`
 	Copilot     []*ModelInfo `json:"copilot"`
 	Meta        []*ModelInfo `json:"meta"`
 	Kimi        []*ModelInfo `json:"kimi"`
 	Antigravity []*ModelInfo `json:"antigravity"`
 	XAI         []*ModelInfo `json:"xai"`
+}
+
+// CodexEffortFields resolves the original slug before alias and prefix expansion.
+func (m *ModelInfo) CodexEffortFields() (string, *bool) {
+	if m.codexEffortFixed {
+		return "", nil
+	}
+	id := m.UpstreamID
+	if strings.TrimSpace(id) == "" {
+		id = m.ID
+	}
+	return id, &m.SupportConfigurationUpdate
 }
 
 // GetClaudeModels returns the standard Claude model definitions.

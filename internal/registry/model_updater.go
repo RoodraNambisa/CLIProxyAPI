@@ -30,9 +30,12 @@ var codexClientModelsURLs = []string{
 //go:embed models/models.json
 var embeddedModelsJSON []byte
 
+// One lock publishes the client templates and their effective plan capabilities.
 type modelStore struct {
-	mu   sync.RWMutex
-	data *staticModelsJSON
+	mu            sync.RWMutex
+	data          *staticModelsJSON
+	codex         codexClientCatalog
+	codexRevision uint64
 }
 
 var modelsCatalogStore = &modelStore{}
@@ -45,6 +48,7 @@ type ModelRefreshCallback func(changedProviders []string)
 
 var (
 	refreshCallbackMu     sync.Mutex
+	refreshDispatchMu     sync.Mutex
 	refreshCallback       ModelRefreshCallback
 	pendingRefreshChanges []string
 )
@@ -63,7 +67,7 @@ func SetModelRefreshCallback(cb ModelRefreshCallback) {
 	refreshCallbackMu.Unlock()
 
 	if cb != nil && len(pending) > 0 {
-		cb(pending)
+		dispatchModelRefresh(cb, pending)
 	}
 }
 
@@ -219,7 +223,15 @@ func notifyModelRefresh(changedProviders []string) {
 		return
 	}
 	refreshCallbackMu.Unlock()
-	cb(changedProviders)
+	dispatchModelRefresh(cb, changedProviders)
+}
+
+// Catalogs can finish concurrently. An older registration must never finish
+// after a newer one. Run callbacks outside the catalog and subscription locks.
+func dispatchModelRefresh(cb ModelRefreshCallback, providers []string) {
+	refreshDispatchMu.Lock()
+	defer refreshDispatchMu.Unlock()
+	cb(providers)
 }
 
 func mergeProviderNames(existing, incoming []string) []string {
@@ -254,18 +266,23 @@ func mergeProviderNames(existing, incoming []string) []string {
 }
 
 func loadModelsFromBytes(data []byte, source string) error {
-	var parsed staticModelsJSON
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return fmt.Errorf("%s: decode models catalog: %w", source, err)
+	parsed, err := parseOrdinaryCatalog(data, "embedded")
+	if err != nil {
+		return fmt.Errorf("%s: %w", source, err)
 	}
-	if err := validateModelsCatalog(&parsed); err != nil {
-		return fmt.Errorf("%s: validate models catalog: %w", source, err)
-	}
-
-	modelsCatalogStore.mu.Lock()
-	modelsCatalogStore.data = &parsed
-	modelsCatalogStore.mu.Unlock()
+	modelsCatalogStore.publishModels(parsed)
 	return nil
+}
+
+func (s *modelStore) publishModels(parsed *staticModelsJSON) []string {
+	next := *parsed
+	s.mu.Lock()
+	old := s.data
+	// A client refresh may have completed while the ordinary catalog was read.
+	next.ApplyCodexEffortUpdates(s.codex.index)
+	s.data = &next
+	s.mu.Unlock()
+	return detectChangedProviders(old, &next)
 }
 
 func getModels() *staticModelsJSON {

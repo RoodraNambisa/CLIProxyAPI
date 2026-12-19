@@ -10,6 +10,20 @@ import (
 	"testing"
 )
 
+// Save both catalogs together so tests restore plan capabilities and template revisions.
+func preserveModelCatalogs(t *testing.T) {
+	t.Helper()
+	store := modelsCatalogStore
+	store.mu.RLock()
+	models, client, revision := store.data, store.codex, store.codexRevision
+	store.mu.RUnlock()
+	t.Cleanup(func() {
+		store.mu.Lock()
+		store.data, store.codex, store.codexRevision = models, client, revision
+		store.mu.Unlock()
+	})
+}
+
 func modifiedClientCatalog(t *testing.T, modify func(*codexClientModelsPayload)) []byte {
 	t.Helper()
 	var payload codexClientModelsPayload
@@ -66,7 +80,7 @@ func TestCodexClientCatalogPersistentTurnBudget(t *testing.T) {
 			if err := json.Unmarshal([]byte(raw), &before); err != nil {
 				t.Fatal(err)
 			}
-			if err := json.Unmarshal(prepared, &after); err != nil {
+			if err := json.Unmarshal(prepared.data, &after); err != nil {
 				t.Fatal(err)
 			}
 			before.Models[0]["base_instructions"] = "literal {{ text }}"
@@ -138,19 +152,21 @@ func TestCodexClientCatalogValidationAndCanonicalRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	var pretty bytes.Buffer
-	if err = json.Indent(&pretty, canonical, "", "\t"); err != nil {
+	if err = json.Indent(&pretty, canonical.data, "", "\t"); err != nil {
 		t.Fatal(err)
 	}
 	reformatted, err := prepareCodexClientModels(pretty.Bytes())
-	if err != nil || !bytes.Equal(canonical, reformatted) {
+	if err != nil || !bytes.Equal(canonical.data, reformatted.data) {
 		t.Fatal("whitespace changed canonical catalog")
 	}
-	var store codexClientModelsStore
-	if !store.publish(canonical) || store.publish(reformatted) || store.revision != 1 {
+	var store modelStore
+	changed, _ := store.publishCodexClient(canonical)
+	again, _ := store.publishCodexClient(reformatted)
+	if !changed || again || store.codexRevision != 1 {
 		t.Fatal("revision changed without content change")
 	}
-	canonical[0] = ' '
-	if store.data[0] != '{' {
+	canonical.data[0] = ' '
+	if store.codex.data[0] != '{' {
 		t.Fatal("published catalog retained caller's mutable buffer")
 	}
 }
@@ -196,7 +212,7 @@ func TestCodexClientCatalogRetainsOptionalAndUnknownFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(prepared, []byte(`"revision":9007199254740993`)) || !bytes.Contains(prepared, []byte(`"optional":null`)) {
+	if !bytes.Contains(prepared.data, []byte(`"revision":9007199254740993`)) || !bytes.Contains(prepared.data, []byte(`"optional":null`)) {
 		t.Fatal("unknown top-level metadata was lost or rounded")
 	}
 }
@@ -227,7 +243,7 @@ func TestCodexClientCatalogCorrectsOnlyKnownAstraTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 	var payload codexClientModelsPayload
-	if err = json.Unmarshal(corrected, &payload); err != nil {
+	if err = json.Unmarshal(corrected.data, &payload); err != nil {
 		t.Fatal(err)
 	}
 	astra := payload.Models[0]
@@ -244,7 +260,7 @@ func TestCodexClientCatalogCorrectsOnlyKnownAstraTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = json.Unmarshal(corrected, &payload); err != nil {
+	if err = json.Unmarshal(corrected.data, &payload); err != nil {
 		t.Fatal(err)
 	}
 	if payload.Models[0]["base_instructions"] != future || payload.Models[0]["model_messages"].(map[string]any)["instructions_template"] != future {
