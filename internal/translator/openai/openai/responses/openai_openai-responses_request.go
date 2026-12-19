@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"bytes"
 	"net/url"
 	"strings"
 	"unsafe"
@@ -256,7 +257,7 @@ func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 					return true
 				}
 				toolMessage, _ := sjson.SetBytes([]byte(`{"role":"tool","content":""}`), "tool_call_id", callID)
-				text, group := responsesToolResult(output, false)
+				text, group := responsesToolResult(output, pairedToolOutput)
 				toolMessage, _ = sjson.SetBytes(toolMessage, "content", text)
 				messages = append(messages, toolMessage)
 				relay.toolCount++
@@ -318,6 +319,7 @@ const (
 	ToolResultDocumentRelayNotice = "Documents returned by the preceding tool call(s):"
 	ToolResultMediaRelayNotice    = "Media returned by the preceding tool call(s):"
 	ToolResultAttributionPrefix   = "Tool call "
+	ToolResultImageOmittedText    = "[image omitted: unsupported by upstream]"
 )
 
 type responsesToolMedia struct {
@@ -436,9 +438,17 @@ func responsesToolImageURL(address string) bool {
 	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Hostname() != ""
 }
 
+type toolOutputMode uint8
+
+const (
+	pairedToolOutput toolOutputMode = iota
+	standaloneToolOutput
+	standaloneTextOnly
+)
+
 // Paired results keep text on the tool message. Standalone results retain
 // their original part order in a user message.
-func responsesToolResult(output gjson.Result, standalone bool) (string, responsesToolMedia) {
+func responsesToolResult(output gjson.Result, mode toolOutputMode) (string, responsesToolMedia) {
 	content := output
 	if output.Type == gjson.String {
 		parsed, ok := responsesToolImageArray(output.Str)
@@ -457,13 +467,17 @@ func responsesToolResult(output gjson.Result, standalone bool) (string, response
 			if !ok {
 				return responsesToolOutputText(output), responsesToolMedia{}
 			}
+			group.image = true
+			if mode == standaloneTextOnly {
+				group.parts = append(group.parts, responsesChatTextPart(ToolResultImageOmittedText))
+				continue
+			}
 			image := []byte(`{"type":"image_url","image_url":{}}`)
 			if detail != "" {
 				image, _ = sjson.SetBytes(image, "image_url.detail", detail)
 			}
 			image, _ = sjson.SetBytes(image, "image_url.url", strings.TrimSpace(address))
 			group.parts = append(group.parts, image)
-			group.image = true
 			continue
 		case "input_file", "file":
 			if file := responsesChatFilePart(part); file != nil {
@@ -480,7 +494,7 @@ func responsesToolResult(output gjson.Result, standalone bool) (string, response
 				value = part.Str
 			}
 		}
-		if standalone {
+		if mode != pairedToolOutput {
 			group.parts = append(group.parts, responsesChatTextPart(value))
 		} else {
 			text = append(text, value)
@@ -490,7 +504,7 @@ func responsesToolResult(output gjson.Result, standalone bool) (string, response
 		return responsesToolOutputText(output), responsesToolMedia{}
 	}
 	joined := strings.Join(text, "\n")
-	if !standalone && strings.TrimSpace(joined) == "" {
+	if mode == pairedToolOutput && strings.TrimSpace(joined) == "" {
 		switch {
 		case group.image && group.file:
 			joined = ToolResultMediaPlaceholder
@@ -503,8 +517,51 @@ func responsesToolResult(output gjson.Result, standalone bool) (string, response
 	return joined, group
 }
 
+// OmitOrphanToolImages runs before Chat translation, while standalone results
+// can still be distinguished from user attachments. Paired calls retain their
+// existing relay handling. Copy only changed spans into a request-owned buffer.
+func OmitOrphanToolImages(payload []byte) []byte {
+	if !bytes.Contains(payload, []byte(`\u`)) && (!bytes.Contains(payload, []byte("call_output")) || !bytes.Contains(payload, []byte("image"))) {
+		return payload
+	}
+	input := gjson.Parse(unsafe.String(unsafe.SliceData(payload), len(payload))).Get("input")
+	if !input.IsArray() {
+		return payload
+	}
+	pending := make(map[string]bool)
+	var out []byte
+	offset := 0
+	input.ForEach(func(_, item gjson.Result) bool {
+		switch item.Get("type").Str {
+		case "function_call", "custom_tool_call":
+			if id := item.Get("call_id").String(); id != "" {
+				pending[id] = true
+			}
+		case "function_call_output", "custom_tool_call_output":
+			id := item.Get("call_id").String()
+			if pending[id] {
+				delete(pending, id)
+				return true
+			}
+			output := item.Get("output")
+			_, group := responsesToolResult(output, standaloneTextOnly)
+			if !group.image {
+				return true
+			}
+			out = append(out, payload[offset:output.Index]...)
+			out = append(out, translatorcommon.JoinRawArray(group.parts)...)
+			offset = output.Index + len(output.Raw)
+		}
+		return true
+	})
+	if offset == 0 {
+		return payload
+	}
+	return append(out, payload[offset:]...)
+}
+
 func responsesStandaloneToolOutput(output gjson.Result) []byte {
-	text, group := responsesToolResult(output, true)
+	text, group := responsesToolResult(output, standaloneToolOutput)
 	if len(group.parts) > 0 {
 		return translatorcommon.SetRawArrayItems([]byte(`{"role":"user","content":[]}`), "content", group.parts)
 	}

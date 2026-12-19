@@ -142,11 +142,11 @@ func ConvertGeminiResponseToOpenAIResponses(ctx context.Context, modelName strin
 		return [][]byte{}
 	}
 	root = unwrapGeminiResponseRoot(root)
+	usageFrame := rawJSON
 	if len(root.Raw) != len(rawJSON) {
-		st.usage.Observe([]byte(root.Raw))
-	} else {
-		st.usage.Observe(rawJSON)
+		usageFrame = []byte(root.Raw)
 	}
+	usageOnFrame := st.usage.Observe(usageFrame)
 
 	var out [][]byte
 	nextSeq := func() int { st.Seq++; return st.Seq }
@@ -434,7 +434,8 @@ func ConvertGeminiResponseToOpenAIResponses(ctx context.Context, modelName strin
 			executorSSE = ok && (alt == "" || alt == "sse")
 		}
 		if executorSSE || st.usage.Metadata.Exists() {
-			finish = st.usage.Authoritative
+			// An earlier candidate's usage is only a fallback at clean EOF.
+			finish = usageOnFrame
 		}
 	}
 	if finish {

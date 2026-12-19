@@ -4,6 +4,12 @@ import "github.com/tidwall/gjson"
 
 // InteractionsUsage returns usage from the supported Interactions response envelopes.
 func InteractionsUsage(root gjson.Result) gjson.Result {
+	node, _ := InteractionsUsageWithPath(root)
+	return node
+}
+
+// InteractionsUsageWithPath also identifies the envelope for translated updates.
+func InteractionsUsageWithPath(root gjson.Result) (gjson.Result, string) {
 	for _, path := range []string{
 		"interaction.usage",
 		"usage",
@@ -15,10 +21,10 @@ func InteractionsUsage(root gjson.Result) gjson.Result {
 		"interaction.metadata.usage",
 	} {
 		if value := root.Get(path); value.IsObject() {
-			return value
+			return value, path
 		}
 	}
-	return gjson.Result{}
+	return gjson.Result{}, ""
 }
 
 // InteractionsInputTokens folds separately reported tool prompts into OpenAI's input total.

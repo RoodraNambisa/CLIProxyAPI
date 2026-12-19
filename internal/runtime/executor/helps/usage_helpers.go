@@ -811,9 +811,8 @@ func ParseClaudeStreamUsage(line []byte) (usage.Detail, bool) {
 	return claudeUsageDetail(value), valid
 }
 
-// ObserveGeminiUsage replaces provisional counters when a complete terminal
-// snapshot accounts for the entire total. A partial update can omit thought
-// tokens, in which case the normal per-field merge still applies.
+// ObserveGeminiUsage accepts frame counters before estimating a missing total.
+// Only an explicit terminal total can disprove earlier thought tokens.
 func (r *UsageReporter) ObserveGeminiUsage(detail usage.Detail, terminal bool) {
 	if r == nil {
 		return
@@ -836,6 +835,17 @@ func (r *UsageReporter) ObserveGeminiUsage(detail usage.Detail, terminal bool) {
 }
 
 func parseGeminiFamilyUsageDetail(node gjson.Result) usage.Detail {
+	return withGoogleUsageTotal(geminiFrameCounters(node))
+}
+
+func withGoogleUsageTotal(detail usage.Detail) usage.Detail {
+	if detail.TotalTokens == 0 {
+		detail.TotalTokens = sumUsageTokens(detail.InputTokens, detail.OutputTokens)
+	}
+	return detail
+}
+
+func geminiFrameCounters(node gjson.Result) usage.Detail {
 	reasoningTokens := firstInteractionsUsageNode(node, "thoughtsTokenCount", "thoughts_token_count").Int()
 	detail := usage.Detail{
 		ModalityTokens:  geminiModalities(node),
@@ -844,9 +854,6 @@ func parseGeminiFamilyUsageDetail(node gjson.Result) usage.Detail {
 		ReasoningTokens: reasoningTokens,
 		TotalTokens:     firstInteractionsUsageNode(node, "totalTokenCount", "total_token_count").Int(),
 		CachedTokens:    firstInteractionsUsageNode(node, "cachedContentTokenCount", "cached_content_token_count").Int(),
-	}
-	if detail.TotalTokens == 0 {
-		detail.TotalTokens = sumUsageTokens(detail.InputTokens, detail.OutputTokens)
 	}
 	detail.ResponseServiceTier = usageString([]byte(node.Raw), 128, "serviceTier", "service_tier", "trafficType")
 	return detail
@@ -905,7 +912,7 @@ func parseInteractionsUsageDetail(node gjson.Result) usage.Detail {
 	reasoningTokens := firstInteractionsUsageNode(node, "reasoning_tokens", "thoughtsTokenCount", "total_thought_tokens").Int()
 	input, _ := translatorcommon.InteractionsInputTokens(node)
 	output, _ := translatorcommon.InteractionsOutputTokens(node)
-	detail := usage.Detail{
+	return usage.Detail{
 		ModalityTokens:      interactionsModalities(node),
 		InputTokens:         input,
 		OutputTokens:        output,
@@ -914,10 +921,6 @@ func parseInteractionsUsageDetail(node gjson.Result) usage.Detail {
 		CachedTokens:        cachedTokens,
 		CacheCreationTokens: firstInteractionsUsageNode(node, "cache_creation_tokens", "cacheCreationTokens", "cache_write_tokens", "cacheWriteTokens").Int(),
 	}
-	if detail.TotalTokens == 0 {
-		detail.TotalTokens = sumUsageTokens(detail.InputTokens, detail.OutputTokens)
-	}
-	return detail
 }
 
 func sumUsageTokens(values ...int64) int64 {
@@ -959,8 +962,11 @@ func hasUsageDetail(detail usage.Detail) bool {
 
 // ParseInteractionsUsage extracts usage from native Interactions response envelopes.
 func ParseInteractionsUsage(data []byte) usage.Detail {
-	root := gjson.ParseBytes(data)
-	node := translatorcommon.InteractionsUsage(root)
+	node := translatorcommon.InteractionsUsage(gjson.ParseBytes(data))
+	return withGoogleUsageTotal(interactionsFrameCounters(data, node))
+}
+
+func interactionsFrameCounters(data []byte, node gjson.Result) usage.Detail {
 	if !node.Exists() {
 		node, _ = geminiUsageNode(data)
 	}
@@ -968,7 +974,7 @@ func ParseInteractionsUsage(data []byte) usage.Detail {
 		return responseMetadata(data, usage.Detail{})
 	}
 	if firstInteractionsUsageNode(node, "promptTokenCount", "candidatesTokenCount", "prompt_token_count", "candidates_token_count", "thoughts_token_count").Exists() {
-		detail := parseGeminiFamilyUsageDetail(node)
+		detail := geminiFrameCounters(node)
 		return responseMetadata(data, detail)
 	}
 	detail := parseInteractionsUsageDetail(node)
@@ -989,6 +995,41 @@ func ParseInteractionsStreamUsage(line []byte) (usage.Detail, bool) {
 		return usage.Detail{}, false
 	}
 	return detail, true
+}
+
+// ObserveInteractionsStreamUsage merges a validated event before estimating
+// its total. Only translated terminal events receive missing native counters.
+func (r *UsageReporter) ObserveInteractionsStreamUsage(payload []byte, terminal, translate bool) []byte {
+	if r == nil || len(payload) == 0 || payload[0] != '{' {
+		return payload
+	}
+	node, path := translatorcommon.InteractionsUsageWithPath(gjson.ParseBytes(payload))
+	frame := interactionsFrameCounters(payload, node)
+	if !hasUsageDetail(frame) && frame.ResponseModel == "" && frame.ResponseServiceTier == "" {
+		return payload
+	}
+	r.ObserveGeminiUsage(frame, terminal)
+	if !terminal || !translate || !node.Get("total_output_tokens").Exists() {
+		return payload
+	}
+	r.mu.Lock()
+	detail := r.observedDetail
+	r.mu.Unlock()
+	if detail.TotalTokens == 0 {
+		return payload
+	}
+	raw := node.Raw
+	if detail.ReasoningTokens > 0 && !firstInteractionsUsageNode(node, "total_thought_tokens", "reasoning_tokens", "thoughtsTokenCount").Exists() {
+		raw, _ = sjson.Set(raw, "total_thought_tokens", detail.ReasoningTokens)
+	}
+	if !firstInteractionsUsageNode(node, "total_tokens", "totalTokenCount").Exists() {
+		raw, _ = sjson.Set(raw, "total_tokens", detail.TotalTokens)
+	}
+	if raw == node.Raw {
+		return payload
+	}
+	out, _ := sjson.SetRawBytes(payload, path, []byte(raw))
+	return out
 }
 
 // geminiUsageNode returns the source key only for metadata with counters.
@@ -1020,10 +1061,10 @@ func ParseGeminiUsage(data []byte) usage.Detail {
 
 func ParseGeminiStreamUsage(line []byte) (usage.Detail, bool) {
 	detail, present, _ := ParseGeminiStreamUsageFrame(line)
-	return detail, present
+	return withGoogleUsageTotal(detail), present
 }
 
-// ParseGeminiStreamUsageFrame keeps filtered counters available for EOF fallback.
+// ParseGeminiStreamUsageFrame keeps raw counters without inferring a total.
 // Only an unfiltered usage report can complete a split terminal event early.
 func ParseGeminiStreamUsageFrame(line []byte) (detail usage.Detail, present, unfiltered bool) {
 	payload := jsonPayload(line)
@@ -1034,7 +1075,7 @@ func ParseGeminiStreamUsageFrame(line []byte) (detail usage.Detail, present, unf
 	if !node.Exists() {
 		return responseMetadata(payload, usage.Detail{}), false, false
 	}
-	return responseMetadata(payload, parseGeminiFamilyUsageDetail(node)), key != "", key == "usageMetadata" || key == "usage_metadata"
+	return responseMetadata(payload, geminiFrameCounters(node)), key != "", key == "usageMetadata" || key == "usage_metadata"
 }
 
 func ParseAntigravityUsage(data []byte) usage.Detail {

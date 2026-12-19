@@ -537,9 +537,7 @@ func (e *GeminiExecutor) consumeInteractionsStream(
 		if !ultra {
 			terminalSeen = terminalSeen || geminiInteractionsStreamTerminal(rawFrame, payload)
 		}
-		if detail, ok := helps.ParseInteractionsStreamUsage(payload); ok {
-			reporter.ObserveGeminiUsage(detail, !ultra && terminalSeen)
-		}
+		payload = reporter.ObserveInteractionsStreamUsage(payload, !ultra && terminalSeen, responseFormat != sdktranslator.FormatInteractions)
 		if ultra {
 			// A transport sentinel cannot complete an Ultra interaction.
 			// Reject it before a translator can emit a successful response.

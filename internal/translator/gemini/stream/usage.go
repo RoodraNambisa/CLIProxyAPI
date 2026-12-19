@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"strings"
 
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -15,6 +16,7 @@ type Usage struct {
 	Metadata                 gjson.Result
 	Authoritative            bool
 	ModelVersion, ResponseID string
+	thoughts, thoughtPrompt  int64
 }
 
 // ObserveIdentity keeps the first known response identifiers for usage-only tails.
@@ -70,6 +72,10 @@ func (u *Usage) Observe(frame []byte) bool {
 			break
 		}
 		if value := gjson.GetBytes(frame, key); HasCounters(value) && gjson.Valid(value.Raw) {
+			if thoughts := counter(value, "thoughtsTokenCount", "thoughts_token_count"); thoughts.Type == gjson.Number {
+				u.thoughts = thoughts.Int()
+				u.thoughtPrompt = counter(value, "promptTokenCount", "prompt_token_count").Int()
+			}
 			u.Metadata = value
 			u.Authoritative = real
 			return real
@@ -78,9 +84,38 @@ func (u *Usage) Observe(frame []byte) bool {
 	return false
 }
 
-// Counts exposes camel-case counters without rewriting the original metadata.
+func counter(node gjson.Result, camel, snake string) gjson.Result {
+	if value := node.Get(camel); value.Exists() {
+		return value
+	}
+	return node.Get(snake)
+}
+
+// Counts restores omitted thoughts for the same prompt before estimating a
+// missing total. Keep the original metadata intact for native passthrough.
 func (u *Usage) Counts() gjson.Result {
-	node := u.Metadata
+	node := canonicalCounts(u.Metadata)
+	if !node.IsObject() {
+		return node
+	}
+	total := node.Get("totalTokenCount").Int()
+	sum := translatorcommon.SumPositiveTokenCounts(translatorcommon.GeminiInputTokens(node), translatorcommon.GeminiOutputTokens(node))
+	if u.thoughts > 0 && !node.Get("thoughtsTokenCount").Exists() && node.Get("promptTokenCount").Int() == u.thoughtPrompt {
+		withThoughts := translatorcommon.SumPositiveTokenCounts(sum, u.thoughts)
+		if total == 0 || total == withThoughts {
+			raw, _ := sjson.Set(node.Raw, "thoughtsTokenCount", u.thoughts)
+			node = gjson.Parse(raw)
+			sum = withThoughts
+		}
+	}
+	if total == 0 && sum > 0 {
+		raw, _ := sjson.Set(node.Raw, "totalTokenCount", sum)
+		node = gjson.Parse(raw)
+	}
+	return node
+}
+
+func canonicalCounts(node gjson.Result) gjson.Result {
 	if !strings.Contains(node.Raw, "_") {
 		return node
 	}

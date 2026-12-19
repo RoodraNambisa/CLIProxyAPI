@@ -97,6 +97,34 @@ func TestResponsesToolRelayHistoryAndOrphan(t *testing.T) {
 	}
 }
 
+func TestResponsesToolOrphanOmissionPreservesPairingAndFiles(t *testing.T) {
+	raw := []byte(`  {"input":[
+		{"type":"function_call","call_id":"x","name":"see"},
+		{"type":"function_call_output","call_id":"x","output":[{"type":"input_image","image_url":"https://fixture.invalid/paired"}]},
+		{"type":"function_call_output","call_id":"x","output":[{"type":"input_text","text":"keep"},{"type":"input_image","image_url":"https://fixture.invalid/orphan"},{"type":"input_file","file_id":"doc"}]},
+		{"type":"custom_tool_call_output","output":{"type":"image_url","image_url":{"url":"https://fixture.invalid/second"}}},
+		{"type":"custom_tool_call_output","output":"[{\"type\":\"input_image\",\"image_url\":\"not-a-url\"}]"},
+		{"role":"user","content":[{"type":"input_image","image_url":"https://fixture.invalid/user"}]}
+	],"id":9007199254740993}`)
+	before := bytes.Clone(raw)
+	clean := OmitOrphanToolImages(raw)
+	if !bytes.Equal(raw, before) || !gjson.ValidBytes(clean) || !bytes.Equal(clean, OmitOrphanToolImages(clean)) ||
+		gjson.GetBytes(clean, "id").Raw != "9007199254740993" {
+		t.Fatal("orphan omission changed source bytes, unrelated fields or retry behavior")
+	}
+	for _, key := range []string{"input.0", "input.1", "input.4", "input.5"} {
+		if gjson.GetBytes(clean, key).Raw != gjson.GetBytes(before, key).Raw {
+			t.Fatalf("unexpected edit at %s", key)
+		}
+	}
+	chat := ConvertOpenAIResponsesRequestToOpenAIChatCompletions("fixture", clean, true)
+	if bytes.Contains(chat, []byte("/orphan")) || bytes.Contains(chat, []byte("/second")) ||
+		bytes.Count(chat, []byte(ToolResultImageOmittedText)) != 2 || !bytes.Contains(chat, []byte(`"file_id":"doc"`)) ||
+		!bytes.Contains(chat, []byte(`"text":"keep"`)) || !bytes.Contains(chat, []byte("/user")) || !bytes.Contains(chat, []byte("/paired")) {
+		t.Fatalf("unexpected standalone output: %s", chat)
+	}
+}
+
 func TestResponsesToolRelayKeepsStringifiedRecordsOpaque(t *testing.T) {
 	for _, value := range []string{
 		`{"type":"input_image","image_url":"https://fixture.invalid/1"}`,

@@ -326,6 +326,7 @@ func (e *AIStudioExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth
 		}
 		return nil, statusErr{code: firstEvent.Status, msg: body.String()}
 	}
+	candidates := helps.NewNanoCandidates(baseModel, opts.SourceFormat, payloadRef.Bytes())
 	if firstEvent.Err == nil && firstEvent.Type != wsrelay.MessageTypeError && firstEvent.Type != wsrelay.MessageTypeStreamEnd {
 		helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
 	}
@@ -342,7 +343,6 @@ func (e *AIStudioExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth
 		emittedPayload := false
 		terminalSeen := false
 		terminalReady := false
-		var streamUsage helps.StreamUsageBuffer
 		var observationBuffer []byte
 		emitStreamError := func(streamErr error) {
 			if streamErr == nil {
@@ -382,19 +382,15 @@ func (e *AIStudioExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth
 				return
 			}
 			emitTranslated(bytes.Clone(helps.FilterGeminiStreamUsage(payload, terminalSeen)))
-			terminal := helps.IsGeminiStreamTerminal(payload)
+			// Responses tracks candidates in the translator. Other formats use the
+			// projected request count, even after the request body is released.
+			terminal := candidates.Terminal(payload) && !helps.AwaitingImageCandidates(param)
 			detail, usagePresent, unfilteredUsage := helps.ParseGeminiStreamUsageFrame(payload)
-			streamUsage.Observe(detail, usagePresent)
+			if usagePresent || detail.ResponseModel != "" || detail.ResponseServiceTier != "" {
+				reporter.ObserveGeminiUsage(detail, terminal || terminalSeen)
+			}
 			terminalSeen = terminalSeen || terminal
 			terminalReady = terminalReady || terminal && !helps.GeminiTerminalAwaitsUsage(payload) || terminalSeen && unfilteredUsage
-		}
-		publishStreamUsage := func(failed bool) {
-			if failed {
-				reporter.PublishFailure(ctx)
-				return
-			}
-			streamUsage.Publish(ctx, reporter)
-			reporter.EnsurePublished(ctx)
 		}
 		processEvent := func(event wsrelay.StreamEvent) bool {
 			if event.Err != nil {
@@ -420,7 +416,7 @@ func (e *AIStudioExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth
 					}
 					if markerRequested && terminalReady && !protocolFailed {
 						emitTranslated([]byte("[DONE]"))
-						publishStreamUsage(false)
+						reporter.EnsurePublished(ctx)
 						if emittedPayload {
 							out <- cliproxyexecutor.SuccessfulStreamTerminalChunk()
 						}
@@ -433,7 +429,7 @@ func (e *AIStudioExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth
 					emitStreamError(fmt.Errorf("wsrelay: %w", errObserve))
 					return false
 				}
-				if protocolFailed || !terminalSeen {
+				if protocolFailed || !terminalSeen || helps.AwaitingImageCandidates(param) {
 					if protocolFailed {
 						emitStreamError(protocolErr)
 					} else {
@@ -445,7 +441,7 @@ func (e *AIStudioExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth
 				if markerRequested && emittedPayload {
 					out <- cliproxyexecutor.SuccessfulStreamTerminalChunk()
 				}
-				publishStreamUsage(false)
+				reporter.EnsurePublished(ctx)
 				return false
 			case wsrelay.MessageTypeHTTPResp:
 				if errObserve := helps.ObserveSSELines(&observationBuffer, nil, true, streamScannerBuffer, observeLine); errObserve != nil {
@@ -474,9 +470,14 @@ func (e *AIStudioExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth
 					return false
 				}
 				emitTranslated(event.Payload)
+				if helps.AwaitingImageCandidates(param) || candidates != nil && !candidates.Terminal(event.Payload) {
+					emitStreamError(helps.IncompleteStreamError(e.Identifier()))
+					return false
+				}
 				emitTranslated([]byte("[DONE]"))
-				streamUsage.Observe(helps.ParseGeminiStreamUsage(event.Payload))
-				publishStreamUsage(false)
+				detail, _, _ := helps.ParseGeminiStreamUsageFrame(event.Payload)
+				reporter.ObserveGeminiUsage(detail, true)
+				reporter.EnsurePublished(ctx)
 				if markerRequested && emittedPayload {
 					out <- cliproxyexecutor.SuccessfulStreamTerminalChunk()
 				}

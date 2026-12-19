@@ -13,7 +13,7 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-const openAIToolResultImageOmittedText = "[image omitted: unsupported by upstream]"
+const openAIToolResultImageOmittedText = openairesponses.ToolResultImageOmittedText
 
 func OpenAIToolResultPolicyFromRequest(req core.Request) (textOnly, bound bool) {
 	modalities, bound := coreauth.ResolvedModelInputModalities(req)
