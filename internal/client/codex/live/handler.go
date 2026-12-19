@@ -25,6 +25,7 @@ type handlerRuntime struct {
 	media         *pionMediaRelay
 	mediaError    error
 	mediaProxyURL string
+	maxVideoKbps  int
 }
 
 // Handler owns native realtime admission and process lifetime independently
@@ -33,6 +34,8 @@ type Handler struct {
 	CaptureStore     *requestcapture.Store
 	manager          *auth.Manager
 	gate             admissionGate
+	sessionGate      admissionGate
+	liveSessions     *callStore
 	runtime          atomic.Pointer[handlerRuntime]
 	updateMu         sync.Mutex
 	closed           bool
@@ -48,7 +51,17 @@ type Handler struct {
 
 func NewHandler(cfg *config.Config, manager *auth.Manager) *Handler {
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &Handler{manager: manager, root: ctx, shutdown: cancel, websocketBaseURL: "wss://api.openai.com/v1", calls: newCallStore(), callURL: "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas", clientSecrets: newClientSecretStore(), secretRandom: rand.Reader}
+	h := &Handler{
+		manager:          manager,
+		root:             ctx,
+		shutdown:         cancel,
+		websocketBaseURL: "wss://api.openai.com/v1",
+		callURL:          "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas",
+		calls:            newCallStore(),
+		liveSessions:     newCallStore(),
+		clientSecrets:    newClientSecretStore(),
+		secretRandom:     rand.Reader,
+	}
 	h.UpdateConfig(cfg)
 	return h
 }
@@ -67,7 +80,12 @@ func (h *Handler) UpdateConfig(cfg *config.Config) {
 	if h.closed {
 		return
 	}
-	runtime := &handlerRuntime{base: handlers.NewBaseAPIHandlers(&cfg.SDKConfig, h.manager), keepalive: handlers.StreamingKeepAliveInterval(&cfg.SDKConfig), mediaProxyURL: cfg.ProxyURL}
+	runtime := &handlerRuntime{
+		base:          handlers.NewBaseAPIHandlers(&cfg.SDKConfig, h.manager),
+		keepalive:     handlers.StreamingKeepAliveInterval(&cfg.SDKConfig),
+		mediaProxyURL: cfg.ProxyURL,
+		maxVideoKbps:  cfg.Codex.LiveMediaRelay.MaxVideoKbps,
+	}
 	if cfg.Codex.LiveMediaRelay.Enabled {
 		// Factory construction opens no sockets. Capacity belongs to the handler,
 		// so publishing a new configuration cannot reset active session usage.
@@ -75,6 +93,7 @@ func (h *Handler) UpdateConfig(cfg *config.Config) {
 	}
 	h.runtime.Store(runtime)
 	h.gate.update(cfg.Codex.LiveEnabled)
+	h.sessionGate.update(cfg.Multimedia.LiveSessions)
 }
 
 // Close rejects new work and cancels all process-owned realtime sessions.
@@ -89,9 +108,11 @@ func (h *Handler) Close() {
 	}
 	h.closed = true
 	h.gate.update(false)
+	h.sessionGate.update(false)
 	h.shutdown()
 	h.updateMu.Unlock()
 	h.calls.close()
+	h.liveSessions.close()
 	h.clientSecrets.close()
 	h.mediaLimiter.close()
 }

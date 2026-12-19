@@ -3,6 +3,7 @@ package live
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 
@@ -25,6 +26,8 @@ func (e *mediaSessionError) Unwrap() error { return e.cause }
 type pionMediaSession struct {
 	downstream, upstream                       *webrtc.PeerConnection
 	downToUp, upToDown                         *mediaDataPipe
+	liveAudio                                  *liveRelayAudio
+	video                                      *mediaVideo
 	ctx                                        context.Context
 	cancel                                     context.CancelCauseFunc
 	mu                                         sync.Mutex
@@ -45,9 +48,25 @@ type pionMediaSession struct {
 	downstreamChannel                          *webrtc.DataChannel
 }
 
+// NewSession preserves the original Opus-only relay.
+func (r *pionMediaRelay) NewSession(setup, lifetime context.Context, clientOffer, proxyURL string) (*pionMediaSession, string, error) {
+	return r.newSession(setup, lifetime, clientOffer, proxyURL, 0)
+}
+
+// NewLiveSession enables a single H.264 uplink when the client offers video.
+func (r *pionMediaRelay) NewLiveSession(setup, lifetime context.Context, clientOffer, proxyURL string, maxVideoKbps int) (*pionMediaSession, string, error) {
+	if maxVideoKbps < 0 || uint64(maxVideoKbps) > math.MaxUint64/1000 {
+		return nil, "", errors.New("invalid realtime video bandwidth limit")
+	}
+	if maxVideoKbps == 0 {
+		maxVideoKbps = 4000
+	}
+	return r.newSession(setup, lifetime, clientOffer, proxyURL, maxVideoKbps)
+}
+
 // The session retains only lifetime after Commit. The setup request may own a
 // body or Gin values, so its context and cancellation hook are cleared then.
-func (r *pionMediaRelay) NewSession(setup, lifetime context.Context, clientOffer, proxyURL string) (*pionMediaSession, string, error) {
+func (r *pionMediaRelay) newSession(setup, lifetime context.Context, clientOffer, proxyURL string, maxVideoKbps int) (*pionMediaSession, string, error) {
 	if setup == nil || lifetime == nil {
 		return nil, "", errors.New("media relay requires setup and lifetime contexts")
 	}
@@ -76,27 +95,59 @@ func (r *pionMediaRelay) NewSession(setup, lifetime context.Context, clientOffer
 	if !available {
 		return nil, "", errMediaCapacity
 	}
-	downstream, errDownstream := r.downstreamAPI.NewPeerConnection(r.configuration)
+	downAPI, upAPI, configuration := r.downstreamAPI, r.upstreamAPI, r.configuration
+	if proxyDialer != nil {
+		upAPI = r.proxyUpstreamAPI
+		configuration.ICEServers = nil
+	}
+	var video *mediaVideo
+	var liveAudio *liveRelayAudio
+	events := true
+	if maxVideoKbps > 0 {
+		desc, section, direction, err := mediaVideoSection(clientOffer)
+		if err == nil {
+			liveAudio = &liveRelayAudio{}
+			clientOffer, liveAudio.offer, events, err = liveRelayDescription(clientOffer, desc)
+		}
+		if err == nil {
+			video, err = selectMediaVideo(desc, section, direction, maxVideoKbps)
+		}
+		if err != nil {
+			release()
+			return nil, "", &mediaSessionError{stage: "invalid downstream Live offer", cause: errors.Join(errMediaInvalidOffer, err)}
+		}
+		if video != nil {
+			codecs, errCodecs := mediaCodecs(video.codec)
+			if errCodecs != nil {
+				release()
+				return nil, "", errCodecs
+			}
+			// Keep the factory's ICE settings, including its proxy-only network
+			// restrictions. Never change the shared audio APIs or their engines.
+			down, up := *downAPI, *upAPI
+			codecs(&down)
+			codecs(&up)
+			downAPI, upAPI = &down, &up
+		}
+	}
+	downstream, errDownstream := downAPI.NewPeerConnection(r.configuration)
 	if errDownstream != nil {
 		release()
 		return nil, "", &mediaSessionError{stage: "create downstream media peer", cause: errDownstream}
 	}
-	api, configuration := r.upstreamAPI, r.configuration
-	if proxyDialer != nil {
-		api = r.proxyUpstreamAPI
-		configuration.ICEServers = nil
-	}
-	upstream, errUpstream := api.NewPeerConnection(configuration)
+	upstream, errUpstream := upAPI.NewPeerConnection(configuration)
 	if errUpstream != nil {
 		_ = downstream.Close()
 		release()
 		return nil, "", &mediaSessionError{stage: "create upstream media peer", cause: errUpstream}
 	}
 	ctx, cancel := context.WithCancelCause(lifetime)
-	s := &pionMediaSession{downstream: downstream, upstream: upstream, ctx: ctx, cancel: cancel,
+	s := &pionMediaSession{downstream: downstream, upstream: upstream, liveAudio: liveAudio, video: video, ctx: ctx, cancel: cancel,
 		setup: setup, finished: make(chan struct{}), releaseSlot: release, proxyDialer: proxyDialer}
-	s.downToUp = newMediaDataPipe(ctx.Done(), s.fail)
-	s.upToDown = newMediaDataPipe(ctx.Done(), s.fail)
+	if events {
+		s.downToUp = newMediaDataPipe(ctx.Done(), s.fail)
+		s.upToDown = newMediaDataPipe(ctx.Done(), s.fail)
+	}
 	s.mu.Lock()
 	s.stopSetup = context.AfterFunc(setup, func() { s.failWith(context.Cause(setup), true) })
 	s.stopLifetime = context.AfterFunc(lifetime, func() { s.fail(context.Cause(lifetime)) })
@@ -114,12 +165,19 @@ func (r *pionMediaRelay) NewSession(setup, lifetime context.Context, clientOffer
 	if err := s.installAudioTracks(); err != nil {
 		return fail("configure media audio tracks", err)
 	}
-	channel, errChannel := upstream.CreateDataChannel(realtimeDataChannelLabel, nil)
-	if errChannel != nil {
-		return fail("create media event channel", errChannel)
+	if video != nil {
+		if err := s.installVideoTrack(); err != nil {
+			return fail("configure media video track", err)
+		}
 	}
-	s.downToUp.setDestination(channel)
-	s.bindMediaSource(channel, s.upToDown)
+	if events {
+		channel, errChannel := upstream.CreateDataChannel(realtimeDataChannelLabel, nil)
+		if errChannel != nil {
+			return fail("create media event channel", errChannel)
+		}
+		s.downToUp.setDestination(channel)
+		s.bindMediaSource(channel, s.upToDown)
+	}
 	gathered := webrtc.GatheringCompletePromise(upstream)
 	offer, errOffer := upstream.CreateOffer(nil)
 	if errOffer != nil {
@@ -159,6 +217,22 @@ func (s *pionMediaSession) AcceptUpstreamAnswer(ctx context.Context, answer stri
 	if len(answer) > maxCallBodySize {
 		return fail("upstream media answer is too large", errCallBodyTooLarge)
 	}
+	if err := context.Cause(ctx); err != nil {
+		return fail("upstream media answer canceled", err)
+	}
+	if s.video != nil {
+		if _, err := s.video.answerSDP(answer, false); err != nil {
+			return fail("upstream did not accept realtime H.264 video", err)
+		}
+	}
+	var negotiatedAudio string
+	if s.liveAudio != nil {
+		var err error
+		answer, negotiatedAudio, err = s.acceptLiveAudio(answer)
+		if err != nil {
+			return fail("upstream did not accept Live media", err)
+		}
+	}
 	if s.proxyDialer != nil {
 		rewritten, tunnels, err := prepareProxiedUpstreamAnswer(s.ctx, answer, s.localOffer, s.proxyDialer, s.fail)
 		if err != nil {
@@ -192,6 +266,21 @@ func (s *pionMediaSession) AcceptUpstreamAnswer(ctx context.Context, answer stri
 	if description == nil || strings.TrimSpace(description.SDP) == "" {
 		return fail("downstream media answer is empty", nil)
 	}
+	result := description.SDP
+	if s.liveAudio != nil {
+		var err error
+		result, err = liveDownstreamAudio(result, negotiatedAudio)
+		if err != nil {
+			return fail("invalid downstream audio answer", err)
+		}
+	}
+	if s.video != nil {
+		var err error
+		result, err = s.video.answerSDP(result, true)
+		if err != nil {
+			return fail("invalid downstream video answer", err)
+		}
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -199,7 +288,7 @@ func (s *pionMediaSession) AcceptUpstreamAnswer(ctx context.Context, answer stri
 	}
 	s.answerReady = true
 	s.mu.Unlock()
-	return description.SDP, nil
+	return result, nil
 }
 
 func (s *pionMediaSession) waitGathering(ctx context.Context, gathered <-chan struct{}) error {
@@ -308,8 +397,10 @@ func (s *pionMediaSession) Close() error {
 		}
 		s.cancel(context.Canceled)
 		s.closeErr = errors.Join(closeCandidateTunnels(tunnels), s.downstream.Close(), s.upstream.Close())
-		s.downToUp.wait()
-		s.upToDown.wait()
+		if s.downToUp != nil {
+			s.downToUp.wait()
+			s.upToDown.wait()
+		}
 		s.workers.Wait()
 		s.releaseSlot()
 		close(s.finished)
