@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/tidwall/gjson"
 )
@@ -67,6 +69,15 @@ type steerReceipt struct {
 // WebsocketTurn coordinates a single reader and the existing serialized writer.
 // A control is never submitted on a replacement connection, even on write failure.
 type WebsocketTurn struct {
+	// Routing hints are immutable once the turn is submitted. Never use
+	// PreferredAuthID to override a hard pin or continue another connection.
+	PreviousAuthID          string
+	PreferredAuthID         string
+	Transfer                string
+	AllowRecovery           bool
+	Recovery                atomic.Pointer[WebsocketRecovery]
+	httpFallback            atomic.Bool
+	connectionChanged       atomic.Bool
 	Steering                bool
 	InitialSteer            []byte
 	mu                      sync.Mutex
@@ -436,4 +447,36 @@ func (t *WebsocketTurn) SteerDiagnostics() *RequestExecutionDiagnostics {
 	d := &RequestExecutionDiagnostics{}
 	d.beginAttempt("").markUpstreamCommitted(false, true)
 	return d
+}
+
+// MarkConnectionChanged invalidates older response references even if the
+// replacement connection selected the same credential.
+func (t *WebsocketTurn) MarkConnectionChanged() {
+	if t != nil {
+		t.connectionChanged.Store(true)
+	}
+}
+
+func (t *WebsocketTurn) ConnectionChanged() bool {
+	return t != nil && t.connectionChanged.Load()
+}
+
+// WebsocketRecovery is set only on capacity failures. It is advisory; a new
+// request must always go through normal credential selection.
+type WebsocketRecovery struct {
+	Alternative bool
+	RetryAt     time.Time
+}
+
+// MarkHTTPFallback prevents a successful HTTP response from creating a
+// fictitious WebSocket continuation, even on a WS-enabled credential.
+func (t *WebsocketTurn) MarkHTTPFallback() {
+	if t != nil {
+		t.MarkConnectionChanged()
+		t.httpFallback.Store(true)
+	}
+}
+
+func (t *WebsocketTurn) UsedHTTPFallback() bool {
+	return t != nil && t.httpFallback.Load()
 }
