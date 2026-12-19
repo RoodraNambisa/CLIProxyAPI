@@ -7,6 +7,7 @@ import (
 	"time"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/clienterror"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
@@ -16,14 +17,9 @@ func cloneError(err *Error) *Error {
 	if err == nil {
 		return nil
 	}
-	return &Error{
-		Code:                err.Code,
-		Message:             err.Message,
-		Retryable:           err.Retryable,
-		HTTPStatus:          err.HTTPStatus,
-		Diagnostic:          err.Diagnostic.Clone(),
-		requestScopedAction: err.requestScopedAction,
-	}
+	cloned := *err
+	cloned.Diagnostic = err.Diagnostic.Clone()
+	return &cloned
 }
 
 func executionResultError(auth *Auth, err error) *Error {
@@ -35,6 +31,9 @@ func executionResultError(auth *Auth, err error) *Error {
 		Message:    err.Error(),
 		HTTPStatus: statusCodeFromError(err),
 	}
+	// executionResultErrorCode checked the original 403 before its body was
+	// discarded. A summary alone must not reverse a negative classification.
+	result.signatureBlockChecked = result.HTTPStatus == http.StatusForbidden
 	result.Diagnostic = providerErrorDiagnostic(err)
 	if result.Diagnostic != nil {
 		if result.HTTPStatus == 0 {
@@ -176,7 +175,7 @@ func isChatGPTWebAuthenticationRecoveryError(err error) bool {
 	if isUnauthorizedError(err) {
 		return true
 	}
-	if statusCodeFromError(err) != http.StatusForbidden {
+	if statusCodeFromError(err) != http.StatusForbidden || clienterror.IsCloudflareSignatureBlock(http.StatusForbidden, err) {
 		return false
 	}
 	var lifecycleProvider interface {

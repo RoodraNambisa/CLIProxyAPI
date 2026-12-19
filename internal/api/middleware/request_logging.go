@@ -281,6 +281,10 @@ func ensureRequestBodyReleaseController(c *gin.Context, cfg config.RequestBodyRe
 // shouldLogRequest determines whether the request should be logged.
 // It skips management and retired control-plane endpoints to avoid leaking secrets.
 func shouldLogRequest(path string) bool {
+	// Never spool raw multipart uploads, their local IDs, or Live SDP.
+	if path == "/v1/files" || strings.HasPrefix(path, "/v1/files/") || path == "/v1/live/sessions" || strings.HasPrefix(path, "/v1/live/sessions/") {
+		return false
+	}
 	if isManagementAPIPath(path) || strings.HasPrefix(path, "/management") {
 		return false
 	}

@@ -3,6 +3,7 @@ package responses
 import (
 	"strings"
 
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -10,7 +11,8 @@ import (
 func ConvertOpenAIResponsesRequestToInteractions(modelName string, inputRawJSON []byte, stream bool) []byte {
 	root := gjson.ParseBytes(inputRawJSON)
 	out := []byte(`{"model":"","input":[]}`)
-	out, _ = sjson.SetBytes(out, "model", requestModel(modelName, root))
+	model := requestModel(modelName, root)
+	out, _ = sjson.SetBytes(out, "model", model)
 	if streamValue, ok := requestStreamValue(root, stream); ok {
 		out, _ = sjson.SetBytes(out, "stream", streamValue)
 	}
@@ -23,23 +25,22 @@ func ConvertOpenAIResponsesRequestToInteractions(modelName string, inputRawJSON 
 	if input := root.Get("input"); input.Exists() {
 		out = appendResponsesInputToInteractions(out, input)
 	}
-	out = appendResponsesToolsToInteractions(out, root)
-	if toolChoice := root.Get("tool_choice"); toolChoice.Exists() {
-		out, _ = sjson.SetRawBytes(out, "generation_config.tool_choice", []byte(toolChoice.Raw))
-		if kind := toolChoice.Get("type").String(); kind == "function" || kind == "custom" {
-			if kind == "custom" {
-				out, _ = sjson.SetBytes(out, "generation_config.tool_choice.type", "function")
+	out = appendResponsesToolsToInteractions(out, root, model)
+	if !strings.Contains(strings.ToLower(model), "antigravity") {
+		for _, key := range []string{"stop", "stop_sequences"} {
+			stop := root.Get(key)
+			if stop.Type != gjson.String && !stop.IsArray() {
+				continue
 			}
-			name := firstNonEmpty(toolChoice.Get("name").String(), toolChoice.Get("function.name").String())
-			if strings.TrimSpace(name) != "" && toolChoice.Get("namespace").String() != "" {
-				choice, _ := sjson.Set(toolChoice.Raw, "name", name)
-				name = qualifiedResponsesInteractionName(gjson.Parse(choice))
-				path := "generation_config.tool_choice.name"
-				if !toolChoice.Get("name").Exists() {
-					path = "generation_config.tool_choice.function.name"
+			var sequences []string
+			for _, v := range stop.Array() {
+				if v.Type == gjson.String && v.String() != "" {
+					sequences = append(sequences, v.String())
 				}
-				out, _ = sjson.SetBytes(out, path, name)
-				out, _ = sjson.DeleteBytes(out, "generation_config.tool_choice.namespace")
+			}
+			if len(sequences) > 0 {
+				out, _ = sjson.SetBytes(out, "generation_config.stop_sequences", sequences)
+				break
 			}
 		}
 	}
@@ -54,13 +55,14 @@ func ConvertOpenAIResponsesRequestToInteractions(modelName string, inputRawJSON 
 	} else if format := root.Get("text.format"); format.Exists() {
 		out, _ = sjson.SetRawBytes(out, "response_format", []byte(format.Raw))
 	}
-	return out
+	return translatorcommon.MapInteractionsToolNames(out, model, true)
 }
 
 func ConvertInteractionsRequestToOpenAIResponses(modelName string, inputRawJSON []byte, stream bool) []byte {
-	root := gjson.ParseBytes(inputRawJSON)
+	model := firstNonEmpty(modelName, gjson.GetBytes(inputRawJSON, "model").String())
+	root := gjson.ParseBytes(translatorcommon.MapInteractionsToolNames(inputRawJSON, model, false))
 	out := []byte(`{"model":"","input":[]}`)
-	out, _ = sjson.SetBytes(out, "model", requestModel(modelName, root))
+	out, _ = sjson.SetBytes(out, "model", model)
 	if stream || root.Get("stream").Bool() {
 		out, _ = sjson.SetBytes(out, "stream", true)
 	}
@@ -74,10 +76,18 @@ func ConvertInteractionsRequestToOpenAIResponses(modelName string, inputRawJSON 
 		out = appendInteractionsInputToResponses(out, input)
 	}
 	out = appendInteractionsToolsToResponses(out, root.Get("tools"))
-	if toolChoice := root.Get("generation_config.tool_choice"); toolChoice.Exists() {
-		out, _ = sjson.SetRawBytes(out, "tool_choice", []byte(toolChoice.Raw))
-	} else if toolChoice := root.Get("tool_choice"); toolChoice.Exists() {
-		out, _ = sjson.SetRawBytes(out, "tool_choice", []byte(toolChoice.Raw))
+	if choice, ok := translatorcommon.ParseInteractionsToolChoice(translatorcommon.FindInteractionsToolChoice(root)); ok {
+		declared := make(map[string]bool)
+		for _, tool := range gjson.GetBytes(out, "tools").Array() {
+			declared[tool.Get("name").String()] = true
+		}
+		choice = choice.MapAllowedTools(func(name string) string {
+			if translatorcommon.IsInteractionsBuiltinToolName(name) && !declared[name] {
+				return ""
+			}
+			return name
+		})
+		out = translatorcommon.SetInteractionsOpenAIChoice(out, choice, false, nil)
 	}
 	if effort := interactionsThinkingEffort(root); effort != "" {
 		out, _ = sjson.SetBytes(out, "reasoning.effort", effort)
@@ -285,7 +295,7 @@ func responsesContentPartToInteractions(part gjson.Result) ([]byte, bool) {
 
 func responsesImagePartToInteractions(part gjson.Result) []byte {
 	out := []byte(`{"type":"image"}`)
-	imageURL := firstNonEmpty(part.Get("image_url").String(), part.Get("url").String())
+	imageURL := translatorcommon.InteractionsMediaString(part, "image_url", "image_url.url", "url")
 	if mimeType, data, ok := parseDataURL(imageURL); ok {
 		out, _ = sjson.SetBytes(out, "mime_type", mimeType)
 		out, _ = sjson.SetBytes(out, "data", data)
@@ -333,6 +343,9 @@ func responsesFunctionOutputToInteractions(item gjson.Result, functionNamesByCal
 	if !result.Exists() {
 		result = item.Get("result")
 	}
+	if result.IsArray() && responsesToolOutputHasContentParts(result) {
+		return translatorcommon.SetRawArrayItems(out, "result", responsesToolOutputArrayToInteractions(result))
+	}
 	setJSONValue(&out, "result", result, []byte(`{}`))
 	return out
 }
@@ -345,11 +358,44 @@ func appendInteractionsTextStep(out []byte, stepType, text string) []byte {
 	return out
 }
 
-func appendResponsesToolsToInteractions(out []byte, root gjson.Result) []byte {
+func appendResponsesToolsToInteractions(out []byte, root gjson.Result, model string) []byte {
+	devin := strings.Contains(strings.ToLower(model), "devin")
+	winners := make(map[string]translatorcommon.ResponsesToolDeclaration)
 	for _, declaration := range responsesInteractionToolDeclarations(root) {
+		if devin && translatorcommon.IsDevinCodexAppAutomationUpdate(declaration.Namespace, declaration.Name) {
+			continue
+		}
 		if converted, ok := functionToolToInteractions(declaration.Tool); ok {
+			if desc := gjson.GetBytes(converted, "description"); devin && desc.Type == gjson.String {
+				converted, _ = sjson.SetBytes(converted, "description", translatorcommon.SanitizeDevinToolDescription(declaration.Name, desc.Str))
+			}
+			winners[declaration.QualifiedName] = declaration
 			out, _ = sjson.SetRawBytes(out, "tools.-1", converted)
 		}
+	}
+	hasDeclarations := len(winners) > 0 || len(root.Get("tools").Array()) > 0
+	choice, ok := translatorcommon.ParseOpenAIToolChoiceToInteractionsWithOutcome(root.Get("tool_choice"), func(kind, namespace, name string) (string, translatorcommon.ToolChoiceTransformOutcome) {
+		if kind != "" && kind != "function" && kind != "custom" && kind != "tool" {
+			return "", translatorcommon.ToolChoiceReject
+		}
+		qualified := translatorcommon.QualifyResponsesToolName(namespace, name)
+		if devin && translatorcommon.IsDevinCodexAppAutomationUpdate(namespace, name) {
+			return "", translatorcommon.ToolChoiceOmit
+		}
+		if hasDeclarations {
+			winner, exists := winners[qualified]
+			checkKind := kind == "function" || kind == "custom"
+			if !exists || (namespace != "" || checkKind) && (winner.Namespace != namespace || winner.Name != name) {
+				return "", translatorcommon.ToolChoiceReject
+			}
+			if actual := winner.Tool.Get("type").String(); checkKind && actual != "" && actual != kind {
+				return "", translatorcommon.ToolChoiceReject
+			}
+		}
+		return qualified, translatorcommon.ToolChoiceKeep
+	})
+	if ok {
+		out = translatorcommon.SetInteractionsToolChoice(out, choice)
 	}
 	return out
 }
@@ -365,7 +411,9 @@ func functionToolToInteractions(tool gjson.Result) ([]byte, bool) {
 	if tool.Get("type").String() == "custom" {
 		out, _ = sjson.SetRawBytes(out, "parameters", []byte(`{"type":"object","properties":{"input":{"type":"string"}},"required":["input"]}`))
 	} else {
-		copyOptionalRaw(&out, "parameters", firstExisting(tool.Get("parameters"), tool.Get("function.parameters")))
+		if params := firstExisting(tool.Get("parameters"), tool.Get("function.parameters")); params.Exists() {
+			out, _ = sjson.SetRawBytes(out, "parameters", []byte(translatorcommon.StripInteractionsSchemaRefs(params.Raw)))
+		}
 	}
 	return out, true
 }
@@ -516,6 +564,9 @@ func interactionsFunctionResultToResponses(item gjson.Result) []byte {
 	if !result.Exists() {
 		result = item.Get("output")
 	}
+	if blocks := interactionsToolOutputToResponses(result); len(blocks) > 0 {
+		return translatorcommon.SetRawArrayItems(out, "output", blocks)
+	}
 	out, _ = sjson.SetBytes(out, "output", jsonStringValue(result, ""))
 	return out
 }
@@ -528,7 +579,7 @@ func appendInteractionsToolsToResponses(out []byte, tools gjson.Result) []byte {
 		if converted, ok := responsesToolFromInteractionsTool(tool); ok {
 			out, _ = sjson.SetRawBytes(out, "tools.-1", converted)
 		}
-		if decls := tool.Get("function_declarations"); decls.Exists() && decls.IsArray() {
+		if decls := firstExisting(tool.Get("function_declarations"), tool.Get("functionDeclarations")); decls.IsArray() {
 			decls.ForEach(func(_, decl gjson.Result) bool {
 				if converted, ok := responsesToolFromInteractionsTool(decl); ok {
 					out, _ = sjson.SetRawBytes(out, "tools.-1", converted)
@@ -570,7 +621,7 @@ func interactionsContentTexts(content gjson.Result) []string {
 }
 
 func interactionsMediaDataURL(part gjson.Result) string {
-	if url := firstNonEmpty(part.Get("image_url").String(), part.Get("file_data").String(), part.Get("url").String()); url != "" {
+	if url := translatorcommon.InteractionsMediaString(part, "uri", "image_url", "image_url.url", "file_data", "url"); url != "" {
 		return url
 	}
 	data := part.Get("data").String()

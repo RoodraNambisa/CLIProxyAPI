@@ -120,3 +120,24 @@ func interactionsUsageResponseFromChunks(t *testing.T, chunks [][]byte, containe
 	}
 	return []byte(response.Raw)
 }
+
+func TestInteractionsUsageAvoidsDoubleCountingCumulativeThoughts(t *testing.T) {
+	for _, tc := range []struct {
+		usage string
+		want  int64
+	}{
+		{`{"total_input_tokens":62,"total_output_tokens":171,"total_thought_tokens":297,"total_tokens":530}`, 468},
+		{`{"total_input_tokens":62,"total_output_tokens":171,"total_thought_tokens":297}`, 468},
+		{`{"input_tokens":15,"output_tokens":10,"reasoning_tokens":4,"total_tokens":25}`, 10},
+		{`{"input_tokens":15,"output_tokens":10,"reasoning_tokens":4}`, 10},
+		{`{"total_input_tokens":10,"total_tool_use_tokens":5,"total_output_tokens":10,"total_thought_tokens":4,"total_tokens":25}`, 10},
+		{`{"total_input_tokens":10,"total_tool_use_tokens":5,"total_output_tokens":10,"total_thought_tokens":4,"total_tokens":29}`, 14},
+	} {
+		body := []byte(`{"status":"completed","usage":` + tc.usage + `}`)
+		res := ConvertInteractionsResponseToOpenAIResponsesNonStream(t.Context(), "fixture", nil, nil, body, nil)
+		msg := chat.ConvertInteractionsResponseToOpenAINonStream(t.Context(), "fixture", nil, nil, body, nil)
+		if gjson.GetBytes(res, "usage.output_tokens").Int() != tc.want || gjson.GetBytes(msg, "usage.completion_tokens").Int() != tc.want {
+			t.Fatalf("expected %d for %s: %s %s", tc.want, tc.usage, res, msg)
+		}
+	}
+}

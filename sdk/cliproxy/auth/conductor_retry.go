@@ -207,7 +207,7 @@ func finalAuthSelectionError(err error) error {
 	}
 	var cooldownErr *modelCooldownError
 	if errors.As(err, &cooldownErr) {
-		converted := WithStoredAuthFailure(&Error{Code: "auth_unavailable", Message: "no auth available"}, StoredAuthFailureOf(err))
+		converted := WithStoredAuthFailure(&Error{Code: "auth_unavailable", Message: "no auth available", modelCooldown: true}, StoredAuthFailureOf(err))
 		converted = WithResponseHeaders(converted, cooldownErr.Headers())
 		if source, ok := cliproxyexecutor.ErrorResponseSourceOf(err); ok {
 			converted = cliproxyexecutor.WithErrorResponseSource(converted, source)

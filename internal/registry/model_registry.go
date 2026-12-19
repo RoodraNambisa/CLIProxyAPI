@@ -29,6 +29,8 @@ type ModelInfo struct {
 	IsCompat bool `json:"-"`
 	// SupportConfigurationUpdate preserves ordered reasoning changes on capable routes.
 	SupportConfigurationUpdate bool `json:"support_configuration_update,omitempty"`
+	// Fixed declarations survive client template changes, including explicit opt-outs.
+	codexEffortFixed bool
 	// Only catalog copies restrict Ultra fallbacks. Ordinary levels and per-route
 	// declarations remain independent of other clients sharing the public ID.
 	codexUltraExcluded uint8
@@ -265,9 +267,13 @@ func LookupModelInfo(modelID string, provider ...string) *ModelInfo {
 	}
 
 	if info := GetGlobalRegistry().GetModelInfo(modelID, p); info != nil {
-		return cloneModelInfo(info)
+		return info
 	}
-	return cloneModelInfo(LookupStaticModelInfo(modelID))
+	info := LookupStaticModelInfo(modelID)
+	if info != nil && p != "" && p != "codex" {
+		info.SupportConfigurationUpdate = false
+	}
+	return info
 }
 
 // SetHook sets an optional hook for observing model registration changes.
@@ -283,12 +289,13 @@ func (r *ModelRegistry) SetHook(hook ModelRegistryHook) {
 const defaultModelRegistryHookTimeout = 5 * time.Second
 const modelQuotaExceededWindow = 5 * time.Minute
 
-func (r *ModelRegistry) triggerModelsRegistered(provider, clientID string, models []*ModelInfo) {
+func (r *ModelRegistry) triggerModelsRegistered(provider, clientID string) {
 	hook := r.hook
 	if hook == nil {
 		return
 	}
-	modelsCopy := cloneModelInfosUnique(models)
+	// Hooks receive the same provider-scoped declarations as the stored routes.
+	modelsCopy := r.modelsForClientLocked(clientID)
 	go func() {
 		defer func() {
 			if recovered := recover(); recovered != nil {
@@ -357,10 +364,13 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 		if _, exists := newModels[model.ID]; exists {
 			continue
 		}
-		if model.codexUltraExcluded != 0 {
+		if model.codexUltraExcluded != 0 || provider != "codex" && model.SupportConfigurationUpdate {
 			// A republished catalog record starts a new route declaration.
 			declaration := *model
 			declaration.codexUltraExcluded = 0
+			if provider != "codex" {
+				declaration.SupportConfigurationUpdate = false
+			}
 			model = &declaration
 		}
 		newModels[model.ID] = model
@@ -401,7 +411,7 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 			delete(r.clientProviders, clientID)
 		}
 		r.invalidateAvailableModelsCacheLocked()
-		r.triggerModelsRegistered(provider, clientID, models)
+		r.triggerModelsRegistered(provider, clientID)
 		log.Debugf("Registered client %s from provider %s with %d models", clientID, clientProvider, len(uniqueModelIDs))
 		misc.LogCredentialSeparator()
 		return
@@ -565,7 +575,7 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 	}
 
 	r.invalidateAvailableModelsCacheLocked()
-	r.triggerModelsRegistered(provider, clientID, models)
+	r.triggerModelsRegistered(provider, clientID)
 	if len(added) == 0 && len(removed) == 0 && !providerChanged {
 		// Only metadata (e.g., display name) changed; skip separator when no log output.
 		return
@@ -725,25 +735,6 @@ func cloneModelInfo(model *ModelInfo) *ModelInfo {
 		copyModel.Thinking = &copyThinking
 	}
 	return &copyModel
-}
-
-func cloneModelInfosUnique(models []*ModelInfo) []*ModelInfo {
-	if len(models) == 0 {
-		return nil
-	}
-	cloned := make([]*ModelInfo, 0, len(models))
-	seen := make(map[string]struct{}, len(models))
-	for _, model := range models {
-		if model == nil || model.ID == "" {
-			continue
-		}
-		if _, exists := seen[model.ID]; exists {
-			continue
-		}
-		seen[model.ID] = struct{}{}
-		cloned = append(cloned, cloneModelInfo(model))
-	}
-	return cloned
 }
 
 // UnregisterClient removes a client and decrements counts for its models
@@ -1352,8 +1343,12 @@ func (r *ModelRegistry) GetModelInfo(modelID, provider string) *ModelInfo {
 				}
 			}
 		}
-		// Fallback to global info (last registered)
-		return cloneModelInfo(reg.Info)
+		// Shared metadata is not a declaration for another provider.
+		info := cloneModelInfo(reg.Info)
+		if provider != "" && info != nil {
+			info.SupportConfigurationUpdate = false
+		}
+		return info
 	}
 	return nil
 }
@@ -1557,7 +1552,10 @@ func (r *ModelRegistry) ClientModelCount(clientID string) (int, bool) {
 func (r *ModelRegistry) GetModelsForClient(clientID string) []*ModelInfo {
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
+	return r.modelsForClientLocked(clientID)
+}
 
+func (r *ModelRegistry) modelsForClientLocked(clientID string) []*ModelInfo {
 	modelIDs, exists := r.clientModels[clientID]
 	if !exists || len(modelIDs) == 0 {
 		return nil

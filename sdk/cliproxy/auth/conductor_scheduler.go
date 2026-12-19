@@ -286,6 +286,8 @@ func (m *Manager) reconcileRegistryModelStates(ctx context.Context, authID strin
 	}
 
 	supportedModels := registry.GetGlobalRegistry().GetModelsForClient(authID)
+	// A prefixed or aliased Codex route may record cooldowns under its upstream ID.
+	keepCodexUpstreams := !resetSupported && expected != nil && strings.EqualFold(strings.TrimSpace(expected.Provider), "codex")
 	supported := make(map[string]struct{}, len(supportedModels))
 	for _, model := range supportedModels {
 		if model == nil {
@@ -296,6 +298,9 @@ func (m *Manager) reconcileRegistryModelStates(ctx context.Context, authID strin
 			continue
 		}
 		supported[modelKey] = struct{}{}
+		if keepCodexUpstreams && model.UpstreamID != "" {
+			supported[canonicalModelKey(model.UpstreamID)] = struct{}{}
+		}
 	}
 
 	var (

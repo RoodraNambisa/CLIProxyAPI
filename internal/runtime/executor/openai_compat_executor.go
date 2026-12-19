@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexvideo"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
@@ -77,8 +78,34 @@ func (e *OpenAICompatExecutor) HttpRequest(ctx context.Context, auth *cliproxyau
 }
 
 type openAICompatTarget struct {
-	format   sdktranslator.Format
-	endpoint string
+	format      sdktranslator.Format
+	endpoint    string
+	nativeVideo bool
+}
+
+// A rejected video request must not trigger a Chat fallback or penalize the
+// key. Keep authentication, quota and availability failures on their usual path.
+func (target openAICompatTarget) upstreamError(status int, body []byte) statusErr {
+	if !target.nativeVideo {
+		return statusErr{code: status, msg: string(body)}
+	}
+	var fault statusErr
+	switch {
+	case status == http.StatusOK:
+		// A Responses failure may arrive in an HTTP 200 JSON or SSE envelope.
+		fault = codexResponseFailedError(body)
+	case status >= 300 && status < 400:
+		return statusErr{code: http.StatusBadGateway, skipAuthResult: true, msg: "unexpected redirect for native video input"}
+	default:
+		fault = statusErr{code: status, msg: string(body)}
+	}
+	switch fault.code {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusMethodNotAllowed,
+		http.StatusConflict, http.StatusGone, http.StatusRequestEntityTooLarge,
+		http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+		fault.skipAuthResult = true
+	}
+	return fault
 }
 
 // preparePayload selects the protocol from the working request. A distinct
@@ -88,18 +115,44 @@ func (e *OpenAICompatExecutor) preparePayload(ctx context.Context, auth *cliprox
 	stream := streaming || opts.Stream
 	compact := !streaming && opts.Alt == "responses/compact"
 	distinct := !bytes.Equal(original, req.Payload)
-	target = openAICompatTarget{sdktranslator.FormatOpenAI, "/chat/completions"}
+	target = openAICompatTarget{format: sdktranslator.FormatOpenAI, endpoint: "/chat/completions"}
+	if codexvideo.File(ctx) != nil {
+		return target, nil, nil, codexvideo.ErrUnsupported
+	}
+	switch codexvideo.Inspect(req.Payload) {
+	case codexvideo.Staged:
+		return target, nil, nil, codexvideo.ErrUnsupported
+	case codexvideo.Invalid:
+		return target, nil, nil, statusErr{code: http.StatusBadRequest, skipAuthResult: true, msg: "invalid video input or conflicting video execution modes"}
+	case codexvideo.Native, codexvideo.Client:
+		if from != sdktranslator.FormatOpenAIResponse || opts.Alt != "" || cliproxyexecutor.IsResponsesCompaction(req.Payload, opts.Alt) ||
+			cliproxyexecutor.CodexNativeImageRequestFromOptions(opts) != nil || auth == nil || strings.TrimSpace(auth.Attributes["api_key"]) == "" {
+			return target, nil, nil, statusErr{code: http.StatusBadRequest, skipAuthResult: true, msg: "native video requires /responses with an OpenAI-compatible API key"}
+		}
+		target = openAICompatTarget{format: sdktranslator.FormatOpenAIResponse, endpoint: "/responses", nativeVideo: true}
+	}
 	updatedEffort := false
 	if compact {
-		target = openAICompatTarget{sdktranslator.FormatOpenAIResponse, "/responses/compact"}
-	} else if from == sdktranslator.FormatOpenAIResponse {
+		target = openAICompatTarget{format: sdktranslator.FormatOpenAIResponse, endpoint: "/responses/compact"}
+	} else if from == sdktranslator.FormatOpenAIResponse && !target.nativeVideo {
 		// Chat cannot represent a stored parent or a deadline. Select the
 		// endpoint before adapting collaboration history or building messages.
 		intent := openairesponses.InspectCompatRequest(req.Payload)
 		if intent.PreviousResponse || intent.Persistent {
-			target = openAICompatTarget{sdktranslator.FormatOpenAIResponse, "/responses"}
+			target = openAICompatTarget{format: sdktranslator.FormatOpenAIResponse, endpoint: "/responses"}
 		} else {
 			updatedEffort = intent.EffortUpdated
+		}
+	}
+	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	textOnly, bound := helps.OpenAIToolResultPolicyFromRequest(req)
+	if !bound {
+		textOnly = helps.ShouldNormalizeOpenAIToolResultsForModel(e.resolveCompatConfig(auth), req.Model, requestedModel)
+	}
+	if textOnly && from == sdktranslator.FormatOpenAIResponse && target.format == sdktranslator.FormatOpenAI {
+		req.Payload = openairesponses.OmitOrphanToolImages(req.Payload)
+		if distinct {
+			original = openairesponses.OmitOrphanToolImages(original)
 		}
 	}
 	// Both views use the same registered SDK transform, including overrides.
@@ -123,12 +176,7 @@ func (e *OpenAICompatExecutor) preparePayload(ctx context.Context, auth *cliprox
 		}
 	}
 
-	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	body, authority := helps.ApplyPayloadConfigWithThinkingAuthority(e.cfg, baseModel, target.format.String(), "", body, baseline, requestedModel, from.String())
-	textOnly, bound := helps.OpenAIToolResultPolicyFromRequest(req)
-	if !bound {
-		textOnly = helps.ShouldNormalizeOpenAIToolResultsForModel(e.resolveCompatConfig(auth), req.Model, requestedModel)
-	}
 	if target.format == sdktranslator.FormatOpenAIResponse {
 		// Do not let a later effort update undo a Payload override or filter.
 		// The independent deadline renewal stays on its original input item.
@@ -155,6 +203,12 @@ func (e *OpenAICompatExecutor) preparePayload(ctx context.Context, auth *cliprox
 		}
 	}
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), target.format.String(), e.Identifier(), authority)
+	if err == nil && target.nativeVideo {
+		if gjson.GetBytes(body, "stream").Bool() != streaming {
+			return target, nil, nil, statusErr{code: http.StatusBadRequest, skipAuthResult: true, msg: "native video stream setting conflicts with the requested transport"}
+		}
+		err = codexvideo.ValidateNative(req.Payload, body)
+	}
 	return target, baseline, body, err
 }
 
@@ -235,6 +289,9 @@ func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.A
 	})
 
 	httpClient := helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
+	if target.nativeVideo {
+		httpClient = helps.VideoHTTPClient(httpClient)
+	}
 	if to == sdktranslator.FormatOpenAIResponse {
 		reporter.BindResponseDeadlines(httpReq, &e.deadlines)
 	}
@@ -256,7 +313,7 @@ func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.A
 		b, _ := io.ReadAll(httpResp.Body)
 		helps.AppendAPIResponseChunk(ctx, e.cfg, b)
 		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), b))
-		err = statusErr{code: httpResp.StatusCode, msg: string(b)}
+		err = target.upstreamError(httpResp.StatusCode, b)
 		return resp, err
 	}
 	body, err := io.ReadAll(httpResp.Body)
@@ -265,6 +322,14 @@ func (e *OpenAICompatExecutor) Execute(ctx context.Context, auth *cliproxyauth.A
 		return resp, err
 	}
 	helps.AppendAPIResponseChunk(ctx, e.cfg, body)
+	if target.nativeVideo {
+		if !gjson.ValidBytes(body) || gjson.GetBytes(body, "choices").Exists() {
+			return resp, statusErr{code: http.StatusBadGateway, skipAuthResult: true, msg: "expected a native Responses result for video input"}
+		}
+		if gjson.GetBytes(body, "status").Str == "failed" || helps.IsJSONStreamProtocolError(body) {
+			return resp, target.upstreamError(http.StatusOK, body)
+		}
+	}
 	if to == sdktranslator.FormatOpenAIResponse {
 		reporter.ObserveResponsesJSON(body)
 	} else {
@@ -367,6 +432,9 @@ func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxy
 	})
 
 	httpClient := helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
+	if target.nativeVideo {
+		httpClient = helps.VideoHTTPClient(httpClient)
+	}
 	if to == sdktranslator.FormatOpenAIResponse {
 		reporter.BindResponseDeadlines(httpReq, &e.deadlines)
 	}
@@ -388,7 +456,7 @@ func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxy
 		if errClose := httpResp.Body.Close(); errClose != nil {
 			log.Errorf("openai compat executor: close response body error: %v", errClose)
 		}
-		err = statusErr{code: httpResp.StatusCode, msg: string(b)}
+		err = target.upstreamError(httpResp.StatusCode, b)
 		return nil, err
 	}
 	helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
@@ -433,12 +501,21 @@ func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxy
 					if to == sdktranslator.FormatOpenAIResponse {
 						event.Err = helps.OpenAICompatResponsesError(event.Err)
 					}
+					if failure, ok := event.Err.(interface{ ResponseBody() []byte }); target.nativeVideo && ok {
+						if data := failure.ResponseBody(); helps.CodexTerminalErrorNode(data).Exists() {
+							event.Err = target.upstreamError(http.StatusOK, data)
+						}
+					}
 					failStream(event.Err)
 					return
 				}
 				terminal := helps.IsOpenAIStreamTerminal(event.Data)
 				var line []byte
 				if to == sdktranslator.FormatOpenAIResponse {
+					if target.nativeVideo && gjson.GetBytes(event.Data, "choices").Exists() {
+						failStream(statusErr{code: http.StatusBadGateway, skipAuthResult: true, msg: "expected native Responses events for video input"})
+						return
+					}
 					// Responses terminates on its own envelope, without Chat's [DONE].
 					if terminal {
 						failStream(helps.IncompleteStreamError("openai-compatible"))
@@ -502,6 +579,9 @@ func (e *OpenAICompatExecutor) ExecuteStream(ctx context.Context, auth *cliproxy
 }
 
 func (e *OpenAICompatExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
+	if codexvideo.Inspect(req.Payload) != codexvideo.None {
+		return cliproxyexecutor.Response{}, statusErr{code: http.StatusBadRequest, skipAuthResult: true, msg: "local Chat token counting does not support native video input"}
+	}
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
 
 	from := opts.SourceFormat
@@ -640,3 +720,6 @@ func (e statusErr) Headers() http.Header {
 
 // SupportsCodexClientTools reports client search and freeform patch support.
 func (*OpenAICompatExecutor) SupportsCodexClientTools() bool { return true }
+
+// SupportsCodexVideoResponses advertises native video passthrough to the auth manager.
+func (*OpenAICompatExecutor) SupportsCodexVideoResponses() bool { return true }

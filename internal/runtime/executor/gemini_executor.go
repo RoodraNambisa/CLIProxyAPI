@@ -362,6 +362,7 @@ func (e *GeminiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 		scanner := bufio.NewScanner(httpResp.Body)
 		scanner.Buffer(nil, streamScannerBuffer)
 		var param any
+		translateCtx := context.WithValue(ctx, "alt", opts.Alt)
 		markerRequested := metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey)
 		protocolFailed := false
 		var protocolErr error
@@ -373,8 +374,7 @@ func (e *GeminiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 			if len(rawPayload) == 0 {
 				continue
 			}
-			filtered := helps.FilterSSEUsageMetadata(line)
-			payload := helps.JSONPayload(filtered)
+			payload := helps.FilterGeminiStreamUsage(rawPayload, terminalSeen)
 			if helps.IsJSONStreamProtocolError(rawPayload) {
 				protocolFailed = true
 				if protocolErr == nil {
@@ -382,22 +382,22 @@ func (e *GeminiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 				}
 			}
 			terminal := candidates.Terminal(rawPayload)
-			detail, usagePresent := helps.ParseGeminiStreamUsage(rawPayload)
+			detail, usagePresent, unfilteredUsage := helps.ParseGeminiStreamUsageFrame(rawPayload)
 			if usagePresent || detail.ResponseModel != "" || detail.ResponseServiceTier != "" {
-				reporter.Observe(detail)
+				reporter.ObserveGeminiUsage(detail, terminal || terminalSeen)
 			}
 			var lines [][]byte
 			if len(payload) > 0 {
-				lines = multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), bytes.Clone(payload), &param)
+				lines = multiAgentResponse.TranslateStream(translateCtx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), bytes.Clone(payload), &param)
 				for i := range lines {
 					out <- cliproxyexecutor.StreamChunk{Payload: lines[i]}
 				}
 			}
 			terminalSeen = terminalSeen || terminal
-			terminalReady := terminal && !helps.GeminiTerminalAwaitsUsage(rawPayload) || terminalSeen && usagePresent
+			terminalReady := terminal && !helps.GeminiTerminalAwaitsUsage(rawPayload) || terminalSeen && unfilteredUsage
 			if markerRequested && terminalReady && !protocolFailed && !helps.AwaitingImageCandidates(param) && scanner.Err() == nil {
 				reporter.EnsurePublished(ctx)
-				lines = multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
+				lines = multiAgentResponse.TranslateStream(translateCtx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
 				for i := range lines {
 					out <- cliproxyexecutor.StreamChunk{Payload: lines[i]}
 				}
@@ -410,7 +410,7 @@ func (e *GeminiExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 			reporter.PublishFailure(ctx, errScan)
 			out <- cliproxyexecutor.StreamChunk{Err: errScan}
 		} else if terminalSeen && !protocolFailed && !helps.AwaitingImageCandidates(param) {
-			lines := multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
+			lines := multiAgentResponse.TranslateStream(translateCtx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
 			for i := range lines {
 				out <- cliproxyexecutor.StreamChunk{Payload: lines[i]}
 			}

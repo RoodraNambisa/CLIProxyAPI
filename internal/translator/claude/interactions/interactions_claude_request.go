@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -21,6 +22,7 @@ func ConvertInteractionsRequestToClaude(modelName string, inputRawJSON []byte, s
 	out = copyInteractionsGenerationConfigToClaude(out, root)
 	out = appendInteractionsInputToClaudeMessages(out, root.Get("input"))
 	out = copyInteractionsToolsToClaude(out, root)
+	out = copyInteractionsToolChoiceToClaude(out, root)
 	return out
 }
 
@@ -51,12 +53,10 @@ func copyInteractionsGenerationConfigToClaude(out []byte, root gjson.Result) []b
 		out = copyJSONField(out, cfg, "stop_sequences", "stop_sequences")
 		out = copyJSONField(out, cfg, "stopSequences", "stop_sequences")
 		out = copyInteractionsThinkingConfigToClaude(out, cfg)
-		out = copyInteractionsToolChoiceToClaude(out, cfg.Get("tool_choice"))
-		out = copyInteractionsToolChoiceToClaude(out, cfg.Get("toolChoice"))
+
 	}
 	out = copyInteractionsReasoningToClaude(out, root.Get("reasoning"))
-	out = copyInteractionsToolChoiceToClaude(out, root.Get("tool_choice"))
-	out = copyInteractionsToolChoiceToClaude(out, root.Get("toolChoice"))
+
 	return out
 }
 
@@ -340,36 +340,41 @@ func appendInteractionsClaudeTool(tools []byte, tool gjson.Result) []byte {
 	return tools
 }
 
-func copyInteractionsToolChoiceToClaude(out []byte, toolChoice gjson.Result) []byte {
-	if !toolChoice.Exists() {
+func copyInteractionsToolChoiceToClaude(out []byte, root gjson.Result) []byte {
+	tc, ok := translatorcommon.ParseInteractionsToolChoice(translatorcommon.FindInteractionsToolChoice(root))
+	if !ok {
 		return out
 	}
-	switch toolChoice.Type {
-	case gjson.String:
-		switch strings.ToLower(strings.TrimSpace(toolChoice.String())) {
-		case "auto":
-			out, _ = sjson.SetRawBytes(out, "tool_choice", []byte(`{"type":"auto"}`))
-		case "required", "any":
-			out, _ = sjson.SetRawBytes(out, "tool_choice", []byte(`{"type":"any"}`))
+	mode := tc.Mode
+	if mode == "validated" {
+		mode = "auto"
+	}
+	if tc.HasWhitelist {
+		allowed := make(map[string]bool)
+		for _, name := range tc.AllowedTools {
+			allowed[name] = true
 		}
-	case gjson.JSON:
-		toolType := strings.ToLower(strings.TrimSpace(toolChoice.Get("type").String()))
-		switch toolType {
-		case "auto":
-			out, _ = sjson.SetRawBytes(out, "tool_choice", []byte(`{"type":"auto"}`))
-		case "required", "any":
-			out, _ = sjson.SetRawBytes(out, "tool_choice", []byte(`{"type":"any"}`))
-		case "function", "tool":
-			name := toolChoice.Get("name").String()
-			if name == "" {
-				name = toolChoice.Get("function.name").String()
-			}
-			if name != "" {
-				choice := []byte(`{"type":"tool","name":""}`)
-				choice, _ = sjson.SetBytes(choice, "name", name)
-				out, _ = sjson.SetRawBytes(out, "tool_choice", choice)
+		var kept [][]byte
+		for _, tool := range gjson.GetBytes(out, "tools").Array() {
+			if allowed[tool.Get("name").String()] {
+				kept = append(kept, []byte(tool.Raw))
 			}
 		}
+		if len(kept) > 0 {
+			out = translatorcommon.SetRawArrayItems(out, "tools", kept)
+		} else {
+			out, _ = sjson.DeleteBytes(out, "tools")
+			if len(root.Get("tools").Array()) > 0 || len(tc.AllowedTools) != 1 || mode != "any" {
+				mode = "none"
+			}
+		}
+		if mode == "any" && len(tc.AllowedTools) == 1 {
+			mode = "tool"
+		}
+	}
+	out, _ = sjson.SetBytes(out, "tool_choice.type", mode)
+	if mode == "tool" {
+		out, _ = sjson.SetBytes(out, "tool_choice.name", tc.AllowedTools[0])
 	}
 	return out
 }

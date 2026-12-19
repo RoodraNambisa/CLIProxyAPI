@@ -72,18 +72,60 @@ type callStore struct {
 	closed   bool
 	lifetime time.Duration
 	capacity int
+	reserved int
 }
 
 func newCallStore() *callStore {
 	return &callStore{entries: make(map[string]*callEntry), lifetime: callSessionLifetime, capacity: maxStoredCalls}
 }
 
+// A public Live relay needs a slot before the upstream assigns its ID.
+// Pending and published calls share the same capacity across hot reloads.
+type callReservation struct {
+	store   *callStore
+	pending bool // protected by store.mu
+}
+
+func (s *callStore) reserve() *callReservation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || len(s.entries)+s.reserved >= s.capacity {
+		return nil
+	}
+	s.reserved++
+	return &callReservation{store: s, pending: true}
+}
+
+func (r *callReservation) release() {
+	r.store.mu.Lock()
+	defer r.store.mu.Unlock()
+	if r.pending {
+		r.pending = false
+		r.store.reserved--
+	}
+}
+
+func (r *callReservation) publish(call *liveCall) error {
+	r.store.mu.Lock()
+	defer r.store.mu.Unlock()
+	if !r.pending {
+		return context.Canceled
+	}
+	r.pending = false
+	r.store.reserved--
+	return r.store.putLocked(call)
+}
+
 func (s *callStore) put(call *liveCall) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.putLocked(call)
+}
+
+func (s *callStore) putLocked(call *liveCall) error {
 	if call == nil || !callIDPattern.MatchString(call.id) || call.owner == (callOwner{}) || call.lease == nil {
 		return errors.New("invalid realtime call ownership")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
 		return context.Canceled
 	}
@@ -93,7 +135,7 @@ func (s *callStore) put(call *liveCall) error {
 	if s.entries[call.id] != nil {
 		return errCallIDConflict
 	}
-	if len(s.entries) >= s.capacity {
+	if len(s.entries)+s.reserved >= s.capacity {
 		return errors.New("realtime call registry is at capacity")
 	}
 	entry := &callEntry{call: call}

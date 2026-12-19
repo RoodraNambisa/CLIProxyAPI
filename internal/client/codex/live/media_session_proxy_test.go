@@ -47,8 +47,16 @@ func mediaPublicTCPAnswer(t *testing.T, answer string) string {
 }
 
 func TestMediaSessionUsesHTTPProxyForPionAudioAndEvents(t *testing.T) {
-	for _, reject := range []bool{false, true} {
-		t.Run(map[bool]string{false: "bridge", true: "proxy-rejection"}[reject], func(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		video, reject bool
+	}{
+		{name: "bridge"},
+		{name: "proxy-rejection", reject: true},
+		{name: "video", video: true},
+		{name: "video-proxy-rejection", video: true, reject: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			listener, err := net.Listen("tcp4", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
@@ -62,7 +70,7 @@ func TestMediaSessionUsesHTTPProxyForPionAudioAndEvents(t *testing.T) {
 			settings.SetICETCPMux(mux)
 			upstream := localMediaPeer(t, webrtc.NewAPI(webrtc.WithSettingEngine(settings)))
 			upstreamTrack := localMediaTrack(t, upstream)
-			upstreamAudio := observeMediaAudio(upstream)
+			upstreamAudio, upstreamVideo := observeMediaAV(t, upstream)
 			upstreamData := make(chan *webrtc.DataChannel, 1)
 			messages := make(chan webrtc.DataChannelMessage, 1)
 			upstream.OnDataChannel(func(channel *webrtc.DataChannel) {
@@ -77,7 +85,7 @@ func TestMediaSessionUsesHTTPProxyForPionAudioAndEvents(t *testing.T) {
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				if reject {
+				if tc.reject {
 					w.WriteHeader(http.StatusBadGateway)
 					return
 				}
@@ -108,8 +116,16 @@ func TestMediaSessionUsesHTTPProxyForPionAudioAndEvents(t *testing.T) {
 				<-done
 			}))
 			defer proxyServer.Close()
-			client := localMediaPeer(t, localMediaAPI(t))
+			clientAPI := localMediaAPI(t)
+			if tc.video {
+				clientAPI = localVideoAPI(t, "1")
+			}
+			client := localMediaPeer(t, clientAPI)
 			clientTrack := localMediaTrack(t, client)
+			var video *webrtc.TrackLocalStaticRTP
+			if tc.video {
+				video, _ = localVideoTrack(t, client, "1")
+			}
 			clientAudio := observeMediaAudio(client)
 			clientData, err := client.CreateDataChannel(realtimeDataChannelLabel, nil)
 			if err != nil {
@@ -120,7 +136,15 @@ func TestMediaSessionUsesHTTPProxyForPionAudioAndEvents(t *testing.T) {
 			clientData.OnMessage(func(message webrtc.DataChannelMessage) { clientMessages <- message })
 			setup, cancelSetup := context.WithCancel(t.Context())
 			defer cancelSetup()
-			session, offer, err := localMediaFactory(t, 1).NewSession(setup, t.Context(), localMediaDescription(t, client, true), proxyServer.URL)
+			factory := localMediaFactory(t, 1)
+			clientOffer := localMediaDescription(t, client, true)
+			var session *pionMediaSession
+			var offer string
+			if tc.video {
+				session, offer, err = factory.NewLiveSession(setup, t.Context(), clientOffer, proxyServer.URL, 0)
+			} else {
+				session, offer, err = factory.NewSession(setup, t.Context(), clientOffer, proxyServer.URL)
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -131,7 +155,7 @@ func TestMediaSessionUsesHTTPProxyForPionAudioAndEvents(t *testing.T) {
 				t.Fatal(err)
 			}
 			answer, err := session.AcceptUpstreamAnswer(setup, mediaPublicTCPAnswer(t, localMediaDescription(t, upstream, false)))
-			if reject {
+			if tc.reject {
 				if receiveMediaValue(t, failed) == nil {
 					t.Fatal("proxy rejection lost its failure")
 				}
@@ -163,6 +187,9 @@ func TestMediaSessionUsesHTTPProxyForPionAudioAndEvents(t *testing.T) {
 			}
 			if got := receiveMediaValue(t, clientMessages); got.IsString || string(got.Data) != string([]byte{0, 255}) {
 				t.Fatal("proxy binary event changed")
+			}
+			if tc.video {
+				checkVideoFrame(t, video, upstreamVideo, "1")
 			}
 			sendMediaAudio(t, clientTrack, upstreamAudio, []byte{0xf8, 0xff, 0xfe})
 			sendMediaAudio(t, upstreamTrack, clientAudio, []byte{0xf8, 0xfe, 0xfd})

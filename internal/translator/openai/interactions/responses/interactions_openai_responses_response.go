@@ -96,7 +96,7 @@ func ConvertInteractionsResponseToOpenAIResponsesNonStream(ctx context.Context, 
 	steps.ForEach(func(_, step gjson.Result) bool {
 		if item, ok := interactionsStepToResponsesOutput(step); ok {
 			if step.Get("type").String() == "function_call" {
-				item = buildInteractionsResponsesToolItem(identities, step.Get("name").String(), step.Get("id").String(), firstNonEmpty(step.Get("call_id").String(), step.Get("id").String()), jsonStringValue(step.Get("arguments"), "{}"), "completed")
+				item = buildInteractionsResponsesToolItem(identities, translatorcommon.InteractionsToolName(modelName, step.Get("name").String(), false), step.Get("id").String(), firstNonEmpty(step.Get("call_id").String(), step.Get("id").String()), jsonStringValue(step.Get("arguments"), "{}"), "completed")
 			}
 			out, _ = sjson.SetRawBytes(out, "output.-1", item)
 		}
@@ -133,7 +133,7 @@ func convertInteractionsEventToResponses(modelName string, rawJSON []byte, st *i
 	case "interaction.created":
 		return [][]byte{responsesCreatedEvent(modelName, root, st)}
 	case "step.start":
-		return interactionsStepStartToResponses(root, st)
+		return interactionsStepStartToResponses(modelName, root, st)
 	case "step.delta":
 		return interactionsStepDeltaToResponses(root, st)
 	case "step.stop":
@@ -204,7 +204,7 @@ func responsesCreatedEvent(modelName string, root gjson.Result, st *interactions
 	return emitResponsesEvent("response.created", payload)
 }
 
-func interactionsStepStartToResponses(root gjson.Result, st *interactionsToResponsesStreamState) [][]byte {
+func interactionsStepStartToResponses(modelName string, root gjson.Result, st *interactionsToResponsesStreamState) [][]byte {
 	index := int(root.Get("index").Int())
 	step := root.Get("step")
 	stepType := step.Get("type").String()
@@ -244,7 +244,7 @@ func interactionsStepStartToResponses(root gjson.Result, st *interactionsToRespo
 	case "function_call":
 		call := &interactionsFunctionCallState{
 			ID:   firstNonEmpty(step.Get("call_id").String(), itemID),
-			Name: step.Get("name").String(),
+			Name: translatorcommon.InteractionsToolName(modelName, step.Get("name").String(), false),
 		}
 		if args := step.Get("arguments"); args.Exists() && strings.TrimSpace(args.Raw) != "{}" {
 			call.Arguments.WriteString(jsonStringValue(args, "{}"))

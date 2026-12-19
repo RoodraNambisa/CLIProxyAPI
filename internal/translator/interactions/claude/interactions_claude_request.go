@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -91,33 +92,9 @@ func copyClaudeThinkingToInteractions(out []byte, root gjson.Result) []byte {
 	return out
 }
 
-func copyClaudeToolChoiceToInteractions(out []byte, toolChoice gjson.Result) []byte {
-	if !toolChoice.Exists() {
-		return out
-	}
-	switch toolChoice.Type {
-	case gjson.String:
-		switch strings.ToLower(strings.TrimSpace(toolChoice.String())) {
-		case "auto":
-			out, _ = sjson.SetBytes(out, "generation_config.tool_choice", "auto")
-		case "any", "required":
-			out, _ = sjson.SetBytes(out, "generation_config.tool_choice", "required")
-		}
-	case gjson.JSON:
-		toolType := strings.ToLower(strings.TrimSpace(toolChoice.Get("type").String()))
-		switch toolType {
-		case "auto":
-			out, _ = sjson.SetBytes(out, "generation_config.tool_choice", "auto")
-		case "any", "required":
-			out, _ = sjson.SetBytes(out, "generation_config.tool_choice", "required")
-		case "tool":
-			name := strings.TrimSpace(toolChoice.Get("name").String())
-			if name != "" {
-				choice := []byte(`{"type":"function","name":""}`)
-				choice, _ = sjson.SetBytes(choice, "name", name)
-				out, _ = sjson.SetRawBytes(out, "generation_config.tool_choice", choice)
-			}
-		}
+func copyClaudeToolChoiceToInteractions(out []byte, choice gjson.Result) []byte {
+	if tc, ok := translatorcommon.ParseInteractionsToolChoice(choice); ok {
+		return translatorcommon.SetInteractionsToolChoice(out, tc)
 	}
 	return out
 }
@@ -240,7 +217,12 @@ func appendClaudeToolResultToInteractions(out []byte, part gjson.Result) []byte 
 		case result.IsArray():
 			converted := []byte(`[]`)
 			result.ForEach(func(_, item gjson.Result) bool {
-				if item.Get("type").String() == "text" {
+				kind := item.Get("type").String()
+				if kind == "image" || kind == "document" || kind == "audio" {
+					if block, ok := claudeMediaPartToInteractions(item, kind); ok {
+						converted, _ = sjson.SetRawBytes(converted, "-1", block)
+					}
+				} else if kind == "text" {
 					contentPart := []byte(`{"type":"text","text":""}`)
 					contentPart, _ = sjson.SetBytes(contentPart, "text", item.Get("text").String())
 					converted, _ = sjson.SetRawBytes(converted, "-1", contentPart)
@@ -273,7 +255,7 @@ func copyClaudeToolsToInteractions(out []byte, root gjson.Result) []byte {
 			item, _ = sjson.SetBytes(item, "description", desc.String())
 		}
 		if schema := tool.Get("input_schema"); schema.Exists() && schema.IsObject() {
-			item, _ = sjson.SetRawBytes(item, "parameters", []byte(schema.Raw))
+			item, _ = sjson.SetRawBytes(item, "parameters", []byte(translatorcommon.StripInteractionsSchemaRefs(schema.Raw)))
 		}
 		converted, _ = sjson.SetRawBytes(converted, "-1", item)
 		return true

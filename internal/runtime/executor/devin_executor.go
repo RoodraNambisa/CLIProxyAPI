@@ -17,9 +17,9 @@ import (
 
 	"github.com/google/uuid"
 	devinauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/devin"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/devin/jsondoc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/devinquota"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsondoc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"

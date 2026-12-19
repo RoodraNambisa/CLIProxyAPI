@@ -222,6 +222,15 @@ func StreamFailed(ctx context.Context, err error) {
 	}
 }
 
+// WithoutHTTPAttempt keeps ordinary attempt metadata but excludes derived
+// internal HTTP exchanges, such as sampled frames from an uploaded video.
+func WithoutHTTPAttempt(ctx context.Context) context.Context {
+	if attemptFrom(ctx) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, attemptKey{}, (*Dispatch)(nil))
+}
+
 func attemptFrom(ctx context.Context) *Dispatch {
 	if ctx == nil || activeStores.Load() == 0 {
 		return nil

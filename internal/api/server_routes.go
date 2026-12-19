@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api/middleware"
+	codexlive "github.com/router-for-me/CLIProxyAPI/v6/internal/client/codex/live"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/client/musecode"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
@@ -69,6 +70,18 @@ func (s *Server) setupRoutes() {
 	// Devin loopback and named callbacks share pending-session validation.
 	s.engine.GET("/callback", s.oauthCallbackHandler("devin"))
 	s.engine.GET("/devin/callback", s.oauthCallbackHandler("devin"))
+
+	// Media setup has smaller limits than inference. Avoid buffering uploaded
+	// media in request capture or the general-purpose decompressor.
+	media := s.engine.Group("/v1", AuthMiddleware(s.accessManager, s.handlers.AuthManager))
+	media.POST("/live/sessions", middleware.RequestBodyDecodingMiddleware(codexlive.MaxLiveEnvelope), s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware(), s.codexLive.HandleLiveSession)
+	media.POST("/files", func(c *gin.Context) {
+		encoding := strings.TrimSpace(strings.Join(c.Request.Header.Values("Content-Encoding"), ","))
+		if encoding != "" && !strings.EqualFold(encoding, "identity") {
+			c.AbortWithStatusJSON(http.StatusUnsupportedMediaType, gin.H{"error": gin.H{"type": "invalid_request_error", "message": "Use uncompressed multipart/form-data for MP4 uploads"}})
+		}
+	}, s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware(), openaiResponsesHandlers.UploadVideo)
+	media.DELETE("/files/:file_id", s.proxyReadinessMiddleware(), openaiResponsesHandlers.DeleteVideo)
 
 	// OpenAI compatible API routes
 	v1 := s.engine.Group("/v1")

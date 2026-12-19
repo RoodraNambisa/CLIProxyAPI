@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
+	"github.com/tidwall/gjson"
 )
 
 func TestGeminiInteractionsExecutorIdentityAndFormat(t *testing.T) {
@@ -365,6 +367,82 @@ func TestGeminiInteractionsExecutorPreservesStatusWhenErrorBodyIsTruncated(t *te
 			var statusError cliproxyexecutor.StatusError
 			if !errors.As(errExecute, &statusError) || statusError.StatusCode() != http.StatusTooManyRequests {
 				t.Fatalf("error = %v, want status 429", errExecute)
+			}
+		})
+	}
+}
+
+func TestGeminiNativeInteractionsSchemaCleanupBeforePayloadConfig(t *testing.T) {
+	const model = "gemini-3.5-flash"
+	cfg := &config.Config{Payload: config.PayloadConfig{Override: []config.PayloadRule{{
+		Models: []config.PayloadModelRule{{Name: model, Protocol: "interactions"}},
+		Params: map[string]any{"tools.0.parameters.$ref": "#/$defs/PayloadForced"},
+	}}}}
+	exec := NewGeminiInteractionsExecutor(cfg)
+	const valid = `{"type":"object","properties":{"a":{"$ref":"#/$defs/Value"}},"$defs":{"Value":{"type":"string"}}}`
+	body := []byte(`{"model":"gemini-3.5-flash","input":"hi","tools":[{"type":"function","name":"first","parameters":{"type":"object","oneOf":[{"$ref":"#/$defs/missing"}],"$defs":{}}},{"function_declarations":[{"name":"ok","parameters_json_schema":` + valid + `},{"name":"broken","parametersJsonSchema":{"type":"object","$ref":"#missing"}}]}]}`)
+	original := bytes.Clone(body)
+	for _, stream := range []bool{true, false} {
+		got, err := exec.buildInteractionsBody(t.Context(), cliproxyexecutor.Request{Model: model, Payload: body}, cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatInteractions}, stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := gjson.GetBytes(got, "tools.0.parameters")
+		if first.Get("$ref").String() != "#/$defs/PayloadForced" || first.Get("oneOf").Exists() || first.Get("$defs").Exists() {
+			t.Fatalf("schema cleanup overrode the payload config: %s", got)
+		}
+		if gjson.GetBytes(got, "tools.1.function_declarations.0.parameters_json_schema").Raw != valid || gjson.GetBytes(got, "tools.1.function_declarations.1.parametersJsonSchema.$ref").Exists() || !bytes.Equal(original, body) {
+			t.Fatalf("nested declarations or request ownership changed: %s", got)
+		}
+	}
+}
+
+func TestGeminiInteractionsTokenCountRegistration(t *testing.T) {
+	for format, path := range map[sdktranslator.Format]string{sdktranslator.FormatGemini: "totalTokens", sdktranslator.FormatClaude: "input_tokens"} {
+		got := sdktranslator.TranslateTokenCount(t.Context(), sdktranslator.FormatInteractions, format, 42, []byte(`{"count":1}`))
+		if gjson.GetBytes(got, path).Int() != 42 {
+			t.Fatalf("missing %s token count: %s", format, got)
+		}
+	}
+}
+
+func TestGeminiInteractionsClaudeTerminalStatus(t *testing.T) {
+	for _, tc := range []struct{ name, frame, stop string }{
+		{"truncated", `{"event_type":"interaction.completed","interaction":{"status":"incomplete","finish_reason":"length"}}`, "max_tokens"},
+		{"refusal", `{"event_type":"interaction.completed","interaction":{"status":"completed","finish_reason":"safety"}}`, "refusal"},
+		{"failed", `{"event_type":"finish","status":"failed","errors":[{"message":"fixture failure"}]}`, ""},
+		{"cancelled", `{"event_type":"interaction.completed","interaction":{"status":"cancelled"}}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := "data: " + tc.frame + "\n\n"
+			ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", streamTerminalRoundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}))
+			exec := NewGeminiInteractionsExecutor(&config.Config{})
+			auth := &cliproxyauth.Auth{Provider: "gemini-interactions", Attributes: map[string]string{"api_key": "fixture"}}
+			opts := streamTerminalOptions(sdktranslator.FormatInteractions, true)
+			opts.ResponseFormat = sdktranslator.FormatClaude
+			result, err := exec.ExecuteStream(ctx, auth, cliproxyexecutor.Request{Model: "gemini-3.5-flash", Payload: []byte(`{"input":"hi"}`)}, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var events bytes.Buffer
+			var markers, failures int
+			for chunk := range result.Chunks {
+				if chunk.Err != nil {
+					failures++
+				}
+				if cliproxyexecutor.IsSuccessfulStreamTerminalChunk(chunk) {
+					markers++
+				}
+				events.Write(chunk.Payload)
+			}
+			if tc.stop == "" {
+				if failures != 1 || markers != 0 || strings.Contains(events.String(), "event: message_stop") {
+					t.Fatalf("failed stream reported success: %s", events.String())
+				}
+			} else if failures != 0 || markers != 1 || strings.Count(events.String(), "event: message_stop") != 1 || !strings.Contains(events.String(), `"stop_reason":"`+tc.stop+`"`) {
+				t.Fatalf("markers=%d failures=%d events=%s", markers, failures, events.String())
 			}
 		})
 	}

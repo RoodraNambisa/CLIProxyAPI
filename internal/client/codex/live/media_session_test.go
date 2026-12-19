@@ -12,7 +12,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
-func localMediaAPI(t *testing.T) *webrtc.API {
+func localMediaAPI(t testing.TB) *webrtc.API {
 	t.Helper()
 	api, err := newMediaAPI(config.CodexLiveMediaRelayConfig{}, false, true)
 	if err != nil {
@@ -21,7 +21,7 @@ func localMediaAPI(t *testing.T) *webrtc.API {
 	return api
 }
 
-func localMediaPeer(t *testing.T, api *webrtc.API) *webrtc.PeerConnection {
+func localMediaPeer(t testing.TB, api *webrtc.API) *webrtc.PeerConnection {
 	t.Helper()
 	peer, err := api.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
@@ -35,7 +35,7 @@ func localMediaPeer(t *testing.T, api *webrtc.API) *webrtc.PeerConnection {
 	return peer
 }
 
-func localMediaDescription(t *testing.T, peer *webrtc.PeerConnection, offer bool) string {
+func localMediaDescription(t testing.TB, peer *webrtc.PeerConnection, offer bool) string {
 	t.Helper()
 	gathered := webrtc.GatheringCompletePromise(peer)
 	var description webrtc.SessionDescription
@@ -59,7 +59,7 @@ func localMediaDescription(t *testing.T, peer *webrtc.PeerConnection, offer bool
 	return peer.LocalDescription().SDP
 }
 
-func localMediaTrack(t *testing.T, peer *webrtc.PeerConnection) *webrtc.TrackLocalStaticRTP {
+func localMediaTrack(t testing.TB, peer *webrtc.PeerConnection) *webrtc.TrackLocalStaticRTP {
 	t.Helper()
 	track, err := webrtc.NewTrackLocalStaticRTP(mediaOpusCodec, "audio", "fixture")
 	if err != nil {
@@ -82,7 +82,7 @@ func localMediaTrack(t *testing.T, peer *webrtc.PeerConnection) *webrtc.TrackLoc
 	return track
 }
 
-func localMediaFactory(t *testing.T, limit int) *pionMediaRelay {
+func localMediaFactory(t testing.TB, limit int) *pionMediaRelay {
 	t.Helper()
 	factory, err := newPionMediaRelay(config.CodexLiveMediaRelayConfig{MaxSessions: limit}, nil)
 	if err != nil {
@@ -92,7 +92,7 @@ func localMediaFactory(t *testing.T, limit int) *pionMediaRelay {
 	return factory
 }
 
-func receiveMediaValue[T any](t *testing.T, channel <-chan T) T {
+func receiveMediaValue[T any](t testing.TB, channel <-chan T) T {
 	t.Helper()
 	select {
 	case value := <-channel:

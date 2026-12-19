@@ -133,6 +133,7 @@ func (e *GeminiExecutor) buildInteractionsBody(ctx context.Context, req cliproxy
 	if err != nil {
 		return nil, err
 	}
+	body = helps.SanitizeGeminiInteractionsToolSchemas(body)
 	body = helps.ApplyPayloadConfigWithRequest(
 		e.cfg,
 		targetName,
@@ -220,7 +221,7 @@ func geminiInteractionsStreamTerminal(frame, payload []byte) bool {
 	return false
 }
 
-func geminiInteractionsStreamProtocolError(payload []byte) error {
+func geminiInteractionsStreamProtocolError(payload []byte, claude bool) error {
 	trimmed := bytes.TrimSpace(payload)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("[DONE]")) {
 		return nil
@@ -231,12 +232,21 @@ func geminiInteractionsStreamProtocolError(payload []byte) error {
 	for _, path := range []string{"event_type", "type"} {
 		eventType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, path).String()))
 		switch eventType {
-		case "error", "interaction.failed":
+		case "error", "interaction.failed", "response.failed":
 			return helps.JSONStreamProtocolError("gemini-interactions", payload)
-		case "interaction.completed":
-			switch strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "interaction.status").String())) {
-			case "failed", "cancelled", "canceled", "incomplete":
+		case "interaction.completed", "finish":
+			status := gjson.GetBytes(payload, "interaction.status").String()
+			if status == "" {
+				status = gjson.GetBytes(payload, "status").String()
+			}
+			switch strings.ToLower(strings.TrimSpace(status)) {
+			case "failed", "cancelled", "canceled":
 				return helps.JSONStreamProtocolError("gemini-interactions", payload)
+			case "incomplete":
+				// Claude exposes a completed but truncated generation as max_tokens.
+				if !claude {
+					return helps.JSONStreamProtocolError("gemini-interactions", payload)
+				}
 			}
 		}
 	}
@@ -520,12 +530,14 @@ func (e *GeminiExecutor) consumeInteractionsStream(
 				payload = normalizeUltraTerminal(payload)
 			}
 		}
-		if protocolErr = geminiInteractionsStreamProtocolError(payload); protocolErr != nil {
+		if protocolErr = geminiInteractionsStreamProtocolError(payload, !ultra && responseFormat == sdktranslator.FormatClaude); protocolErr != nil {
 			return false
 		}
-		if detail, ok := helps.ParseInteractionsStreamUsage(payload); ok {
-			reporter.Observe(detail)
+		helps.ObserveInteractionsTokenEvent(reporter, payload)
+		if !ultra {
+			terminalSeen = terminalSeen || geminiInteractionsStreamTerminal(rawFrame, payload)
 		}
+		payload = reporter.ObserveInteractionsStreamUsage(payload, !ultra && terminalSeen, responseFormat != sdktranslator.FormatInteractions)
 		if ultra {
 			// A transport sentinel cannot complete an Ultra interaction.
 			// Reject it before a translator can emit a successful response.
@@ -537,8 +549,6 @@ func (e *GeminiExecutor) consumeInteractionsStream(
 			if ultraEvent == "finish" {
 				return true
 			}
-		} else {
-			terminalSeen = terminalSeen || geminiInteractionsStreamTerminal(rawFrame, payload)
 		}
 		doneSeen = doneSeen || done
 

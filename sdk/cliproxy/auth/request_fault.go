@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/gorilla/websocket"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/clienterror"
 	"github.com/tidwall/gjson"
 )
 
@@ -45,6 +46,9 @@ func matchesKnownRequestFault(err error, policyOnly bool) bool {
 	status := statusCodeFromError(err)
 	if status == http.StatusPaymentRequired || status == http.StatusTooManyRequests {
 		return false
+	}
+	if !policyOnly && clienterror.IsRequestFault(status, err) {
+		return true
 	}
 	var codes, types []string
 	var source *Error

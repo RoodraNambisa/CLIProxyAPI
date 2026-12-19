@@ -9,6 +9,7 @@ func sdkHandlerConfig(cfg *config.Config) *config.SDKConfig {
 		return nil
 	}
 	snapshot := cfg.SDKConfig
+	snapshot.CooldownStatusCode = cfg.Routing.Cooldown.StatusCode
 	if cfg.CommercialMode {
 		snapshot.RequestLog = false
 	}

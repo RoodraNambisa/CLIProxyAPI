@@ -128,8 +128,30 @@ func TestOpenAICompatToolResultsTextOnlyActualHTTPAndStream(t *testing.T) {
 					}
 					content := gjson.GetBytes(body, path)
 					textOnly := policy == "text" || policy == "direct-text" || (policy == "pool-retry" && attempt == 0)
-					if (content.Type == gjson.String) != textOnly || gjson.GetBytes(body, callPath).Str != "call_fixture" {
-						t.Fatal("outbound content used the wrong selected model policy or changed pairing")
+					if gjson.GetBytes(body, callPath).Str != "call_fixture" {
+						t.Fatal("outbound tool result lost its call ID")
+					}
+					if mode == "http" || mode == "stream" {
+						// Only explicitly text-only models omit the image relay.
+						messages := gjson.GetBytes(body, "messages").Array()
+						if len(messages) < 2 || messages[0].Get("role").Str != "assistant" || messages[0].Get("tool_calls.0.id").Str != "call_fixture" ||
+							messages[1].Get("role").Str != "tool" || content.Type != gjson.String || strings.Contains(messages[1].Raw, "image_url") {
+							t.Fatalf("attempt %d: expected a string tool result after the assistant call", attempt+1)
+						}
+						if textOnly {
+							if content.Str != "before\nafter\n\n[image omitted: unsupported by upstream]" || len(messages) != 2 ||
+								bytes.Contains(body, []byte("image_url")) || bytes.Contains(body, []byte("data:image/")) {
+								t.Fatalf("attempt %d: text-only request retained image data or lost the omission marker", attempt+1)
+							}
+						} else if content.Str != "before\nafter" || len(messages) != 3 || messages[2].Get("role").Str != "user" ||
+							messages[2].Get("content.#").Int() != 2 || messages[2].Get("content.1.type").Str != "image_url" ||
+							messages[2].Get("content.1.image_url.url").Str != "data:image/png;base64,AA==" {
+							t.Fatalf("attempt %d: expected ordered tool text followed by the original image in a user message", attempt+1)
+						}
+						continue
+					}
+					if (content.Type == gjson.String) != textOnly {
+						t.Fatal("outbound content used the wrong selected model policy")
 					}
 					if textOnly && (!strings.Contains(content.Str, "[image omitted: unsupported by upstream]") || !strings.HasPrefix(content.Str, "before") || !strings.HasSuffix(content.Str, "after")) {
 						t.Fatal("outbound text lost ordered text or the image placeholder")

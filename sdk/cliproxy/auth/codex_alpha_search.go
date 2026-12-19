@@ -19,6 +19,8 @@ func credentialSupportsExecutionFormat(auth *Auth, format translator.Format) boo
 		return supportsMuseCode(auth)
 	case translator.FormatCodexAlphaSearch:
 		return SupportsCodexAlphaSearch(auth)
+	case openAILiveFormat:
+		return supportsOpenAILive(auth)
 	case translator.FormatCodexLive:
 		return SupportsCodexLive(auth)
 	default:

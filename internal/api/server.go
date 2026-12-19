@@ -22,6 +22,7 @@ import (
 	managementHandlers "github.com/router-for-me/CLIProxyAPI/v6/internal/api/handlers/management"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api/middleware"
 	codexlive "github.com/router-for-me/CLIProxyAPI/v6/internal/client/codex/live"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexvideo"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementasset"
@@ -337,7 +338,28 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		if current == nil {
 			current = cfg
 		}
-		if !middleware.CheckBodyLimit(c, current.MaxRequestBodyBytes) {
+		limit := current.MaxRequestBodyBytes
+		if c.Request.Method == http.MethodPost {
+			switch c.FullPath() {
+			case "/v1/live/sessions":
+				if limit <= 0 || limit > codexlive.MaxLiveEnvelope {
+					limit = codexlive.MaxLiveEnvelope
+				}
+			case "/v1/files":
+				// The multipart handler enforces its own streaming cap after
+				// reserving memory. Never pre-read chunked uploads here.
+				if limit <= 0 || limit > codexvideo.MaxUploadBytes {
+					limit = codexvideo.MaxUploadBytes
+				}
+				if c.Request.ContentLength > limit {
+					c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "message": "Upload exceeds request size limit"}})
+					return
+				}
+				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+				limit = 0
+			}
+		}
+		if !middleware.CheckBodyLimit(c, limit) {
 			return
 		}
 		middleware.CompressResponse(c, current.ResponseCompression)

@@ -6,6 +6,8 @@
 
 你可以使用本地或多账户的 CLI 方式，通过任何与 OpenAI（包括 Responses）/Gemini/Claude 兼容的客户端和 SDK 进行访问。
 
+[视频理解与实时会话](docs/media_CN.md) 介绍了 Responses 原生视频、Codex OAuth 短视频读帧和 GPT-Live-1.2 的 WebRTC 接入。短视频上传和实时会话都需要单独开启。
+
 ## 本分支与上游主分支的区别
 
 当前分支在上游主线基础上额外维护了下面这些能力：

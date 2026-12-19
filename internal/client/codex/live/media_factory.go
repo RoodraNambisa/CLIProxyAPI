@@ -90,14 +90,30 @@ func newPionMediaRelay(cfg config.CodexLiveMediaRelayConfig, limiter *mediaSessi
 		configuration: webrtc.Configuration{ICEServers: servers}, limiter: limiter, maxSessions: cfg.EffectiveMaxSessions()}, nil
 }
 
-func newMediaAPI(cfg config.CodexLiveMediaRelayConfig, filterPrivate, loopbackOnly bool) (*webrtc.API, error) {
+func mediaCodecs(video ...webrtc.RTPCodecParameters) (func(*webrtc.API), error) {
 	engine := &webrtc.MediaEngine{}
 	if err := engine.RegisterCodec(webrtc.RTPCodecParameters{RTPCodecCapability: mediaOpusCodec, PayloadType: 111}, webrtc.RTPCodecTypeAudio); err != nil {
 		return nil, fmt.Errorf("register realtime Opus codec: %w", err)
 	}
+	for _, codec := range video {
+		if err := engine.RegisterCodec(codec, webrtc.RTPCodecTypeVideo); err != nil {
+			return nil, fmt.Errorf("register realtime H.264 codec: %w", err)
+		}
+	}
 	interceptors := &interceptor.Registry{}
 	if err := webrtc.RegisterDefaultInterceptors(engine, interceptors); err != nil {
 		return nil, fmt.Errorf("register realtime interceptors: %w", err)
+	}
+	return func(api *webrtc.API) {
+		webrtc.WithMediaEngine(engine)(api)
+		webrtc.WithInterceptorRegistry(interceptors)(api)
+	}, nil
+}
+
+func newMediaAPI(cfg config.CodexLiveMediaRelayConfig, filterPrivate, loopbackOnly bool) (*webrtc.API, error) {
+	codecs, err := mediaCodecs()
+	if err != nil {
+		return nil, err
 	}
 	settings := webrtc.SettingEngine{}
 	if loopbackOnly {
@@ -117,7 +133,7 @@ func newMediaAPI(cfg config.CodexLiveMediaRelayConfig, filterPrivate, loopbackOn
 	if filterPrivate {
 		settings.SetRemoteIPFilter(isPublicMediaRemoteIP)
 	}
-	return webrtc.NewAPI(webrtc.WithMediaEngine(engine), webrtc.WithInterceptorRegistry(interceptors), webrtc.WithSettingEngine(settings)), nil
+	return webrtc.NewAPI(codecs, webrtc.WithSettingEngine(settings)), nil
 }
 
 func isPublicMediaRemoteIP(ip net.IP) bool {

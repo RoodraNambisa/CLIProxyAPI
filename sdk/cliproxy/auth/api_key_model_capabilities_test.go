@@ -167,3 +167,41 @@ func TestConfiguredModelCapabilityCompilerSelectsEachCredentialFamily(t *testing
 		t.Fatal("nil input produced capabilities")
 	}
 }
+
+func TestCodexEffortUpdatesRespectSelectedModelAndAlias(t *testing.T) {
+	const upstream = "gpt-6.3-astra"
+	const alias = "tenant/assistant"
+	selected := &Auth{ID: t.Name(), Provider: "codex", Prefix: "tenant", Attributes: map[string]string{"api_key": "fixture"}}
+	r := registry.GetGlobalRegistry()
+	t.Cleanup(func() { r.UnregisterClient(selected.ID) })
+	info := registry.LookupStaticModelInfo(upstream)
+	info.ID, info.UpstreamID = alias, upstream
+	r.RegisterClient(selected.ID, "codex", []*registry.ModelInfo{info})
+	snapshot := (&apiKeyModelRoutingSnapshot{}).withCodexCatalog(captureCodexCatalog(selected))
+	request := cliproxyexecutor.Request{Model: upstream + "(high)"}
+	implicit := attachResolvedAPIKeyModelInfo(snapshot, request, selected, alias+"(high)", request.Model)
+	if m := ResolvedCodexCatalogModel(implicit); m == nil || !m.SupportConfigurationUpdate || m.UpstreamID != upstream {
+		t.Fatal("default model lost the upstream capability behind a prefixed alias")
+	}
+	for _, tc := range []struct {
+		provider, name, alias string
+		enabled, want         bool
+	}{
+		{"codex", upstream, "assistant", false, false},
+		{"codex", "private", upstream, false, false},
+		{"codex", "private", "assistant", true, true},
+		{"codex", "gpt-5.5", "assistant", true, true},
+		{"xai", upstream, "assistant", true, false},
+	} {
+		a := *selected
+		a.Provider = tc.provider
+		byRoute := make(map[string][]apiKeyModelCapabilityRoute)
+		compileConfiguredModelCapabilities(byRoute, []config.CodexModel{{Name: tc.name, Alias: tc.alias, SupportConfigurationUpdate: tc.enabled}}, tc.provider)
+		routing := &apiKeyModelRoutingSnapshot{capabilities: apiKeyModelCapabilityTable{a.ID: byRoute}, codexCatalog: snapshot.codexCatalog}
+		bound := attachResolvedAPIKeyModelInfo(routing, implicit, &a, "tenant/"+tc.alias+"(high)", tc.name+"(high)")
+		got, ok := ResolvedAPIKeyModelInfo(bound)
+		if !ok || got.SupportConfigurationUpdate != tc.want || ResolvedCodexCatalogModel(bound) != nil {
+			t.Errorf("wrong binding for %+v: %+v", tc, got)
+		}
+	}
+}

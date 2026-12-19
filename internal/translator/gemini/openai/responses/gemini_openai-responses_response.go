@@ -10,11 +10,13 @@ import (
 
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	geminicommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/common"
+	geministream "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/stream"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
 type geminiToResponsesState struct {
+	usage      geministream.Usage
 	vertex     *vertexCalls
 	images     *nanoImageStream
 	Seq        int
@@ -92,7 +94,7 @@ func emitEvent(event string, payload []byte) []byte {
 }
 
 // ConvertGeminiResponseToOpenAIResponses converts Gemini SSE chunks into OpenAI Responses SSE events.
-func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
+func ConvertGeminiResponseToOpenAIResponses(ctx context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
 	if *param == nil {
 		*param = &geminiToResponsesState{
 			FuncArgsBuf:    make(map[int]*strings.Builder),
@@ -140,6 +142,11 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 		return [][]byte{}
 	}
 	root = unwrapGeminiResponseRoot(root)
+	usageFrame := rawJSON
+	if len(root.Raw) != len(rawJSON) {
+		usageFrame = []byte(root.Raw)
+	}
+	usageOnFrame := st.usage.Observe(usageFrame)
 
 	var out [][]byte
 	nextSeq := func() int { st.Seq++; return st.Seq }
@@ -417,7 +424,20 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 		}
 	}
 
-	// Finalization on finishReason
+	// Executors supply alt and a trusted [DONE] after clean EOF. An SSE
+	// finish frame can precede the first usage frame. Standalone callers
+	// may supply only a single terminal frame without any EOF sentinel.
+	if !endOfStream && st.usage.FinishReason != "" && !st.AwaitingImageCandidates() {
+		var executorSSE bool
+		if ctx != nil {
+			alt, ok := ctx.Value("alt").(string)
+			executorSSE = ok && (alt == "" || alt == "sse")
+		}
+		if executorSSE || st.usage.Metadata.Exists() {
+			// An earlier candidate's usage is only a fallback at clean EOF.
+			finish = usageOnFrame
+		}
+	}
 	if finish {
 		// Finalize reasoning first to keep ordering tight with last delta
 		finalizeReasoning()
@@ -573,7 +593,7 @@ func ConvertGeminiResponseToOpenAIResponses(_ context.Context, modelName string,
 		}
 
 		// usage mapping
-		if um := root.Get("usageMetadata"); um.Exists() {
+		if um := st.usage.Counts(); um.Exists() {
 			// Input includes tool-use prompts; thoughts belong to output.
 			input := translatorcommon.GeminiInputTokens(um)
 			completed, _ = sjson.SetBytes(completed, "response.usage.input_tokens", input)

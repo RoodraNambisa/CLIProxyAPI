@@ -34,7 +34,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 	ctx = cliproxyexecutor.WithRequestUsageOutcome(
 		cliproxyexecutor.WithRequestExecutionDiagnostics(ctx, opts.ExecutionDiagnostics), opts.UsageOutcome)
 	defer func() {
-		err = upstreamErrors.preferred(err)
+		err = videoRoute(opts).preferredError(ctx, upstreamErrors, err)
 		if timeout := cliproxyexecutor.ImageRequestContextError(ctx, nil); timeout != nil {
 			err = withInheritedErrorResponseSource(timeout, err)
 		}
@@ -77,6 +77,9 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 		if errExec == nil {
 			return resp, nil
 		}
+		if videoRoute(opts).stopped(ctx, errExec) {
+			return cliproxyexecutor.Response{}, errExec
+		}
 		if lastErr != nil && emptyCredentialRetryRound(roundState, errExec) {
 			break
 		}
@@ -108,7 +111,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 		roundState = newRequestRoundState()
 	}
 	if lastErr != nil {
-		if !cliproxyexecutor.SingleAttempt(ctx) && requestBodyReplayable(ctx, opts) && !strictSessionAffinity && shouldAttemptAntigravityCreditsFallback(m, lastErr, normalized) {
+		if !cliproxyexecutor.SingleAttempt(ctx) && requestBodyReplayable(ctx, opts) && !strictSessionAffinity && videoRoute(opts) == nil && shouldAttemptAntigravityCreditsFallback(m, lastErr, normalized) {
 			if resp, ok, errCredits := m.tryAntigravityCreditsExecute(ctx, req, opts); ok {
 				return resp, nil
 			} else if errCredits != nil {
@@ -260,7 +263,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 	ctx = cliproxyexecutor.WithRequestUsageOutcome(
 		cliproxyexecutor.WithRequestExecutionDiagnostics(ctx, opts.ExecutionDiagnostics), opts.UsageOutcome)
 	defer func() {
-		err = upstreamErrors.preferred(err)
+		err = videoRoute(opts).preferredError(ctx, upstreamErrors, err)
 		if timeout := cliproxyexecutor.ImageRequestContextError(ctx, nil); timeout != nil {
 			err = withInheritedErrorResponseSource(timeout, err)
 		}
@@ -308,6 +311,9 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 		if errStream == nil {
 			return result, nil
 		}
+		if videoRoute(opts).stopped(ctx, errStream) {
+			return nil, errStream
+		}
 		if lastErr != nil && emptyCredentialRetryRound(roundState, errStream) {
 			break
 		}
@@ -339,7 +345,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 		roundState = newRequestRoundState()
 	}
 	if lastErr != nil {
-		if !cliproxyexecutor.SingleAttempt(ctx) && requestBodyReplayable(ctx, opts) && !strictSessionAffinity && shouldAttemptAntigravityCreditsFallback(m, lastErr, normalized) {
+		if !cliproxyexecutor.SingleAttempt(ctx) && requestBodyReplayable(ctx, opts) && !strictSessionAffinity && videoRoute(opts) == nil && shouldAttemptAntigravityCreditsFallback(m, lastErr, normalized) {
 			if result, ok, errCredits := m.tryAntigravityCreditsExecuteStream(ctx, req, opts); ok {
 				return result, nil
 			} else if errCredits != nil {

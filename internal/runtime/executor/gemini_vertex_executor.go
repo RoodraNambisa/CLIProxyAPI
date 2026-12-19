@@ -712,6 +712,7 @@ func (e *GeminiVertexExecutor) executeStreamWithServiceAccount(ctx context.Conte
 		scanner := bufio.NewScanner(httpResp.Body)
 		scanner.Buffer(nil, streamScannerBuffer)
 		var param any
+		translateCtx := context.WithValue(ctx, "alt", opts.Alt)
 		markerRequested := metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey)
 		protocolFailed := false
 		var protocolErr error
@@ -720,8 +721,8 @@ func (e *GeminiVertexExecutor) executeStreamWithServiceAccount(ctx context.Conte
 			line := scanner.Bytes()
 			helps.AppendAPIResponseChunk(ctx, e.cfg, line)
 			payload := helps.JSONPayload(line)
-			// Only the executor may synthesize a trusted Responses end marker.
-			if from == sdktranslator.FormatOpenAIResponse && len(payload) == 0 {
+			// Only the executor may synthesize a trusted end marker.
+			if len(payload) == 0 {
 				continue
 			}
 			if len(payload) > 0 && helps.IsJSONStreamProtocolError(payload) {
@@ -732,11 +733,11 @@ func (e *GeminiVertexExecutor) executeStreamWithServiceAccount(ctx context.Conte
 			}
 			terminal := candidates.Terminal(payload) ||
 				(isImagenModel(baseModel) && !protocolFailed && gjson.GetBytes(payload, "predictions").IsArray())
-			detail, usagePresent := helps.ParseGeminiStreamUsage(line)
+			detail, usagePresent, unfilteredUsage := helps.ParseGeminiStreamUsageFrame(payload)
 			if usagePresent || detail.ResponseModel != "" || detail.ResponseServiceTier != "" {
-				reporter.Observe(detail)
+				reporter.ObserveGeminiUsage(detail, terminal || terminalSeen)
 			}
-			lines := multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), bytes.Clone(line), &param)
+			lines := multiAgentResponse.TranslateStream(translateCtx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), bytes.Clone(helps.FilterGeminiStreamUsage(payload, terminalSeen)), &param)
 			if state, ok := param.(interface{ VertexStreamError() error }); ok && state.VertexStreamError() != nil {
 				protocolFailed = true
 				protocolErr = statusErr{code: 502, msg: state.VertexStreamError().Error()}
@@ -746,10 +747,10 @@ func (e *GeminiVertexExecutor) executeStreamWithServiceAccount(ctx context.Conte
 				out <- cliproxyexecutor.StreamChunk{Payload: lines[i]}
 			}
 			terminalSeen = terminalSeen || terminal
-			terminalReady := terminal && (isImagenModel(baseModel) || !helps.GeminiTerminalAwaitsUsage(payload)) || terminalSeen && usagePresent
+			terminalReady := terminal && (isImagenModel(baseModel) || !helps.GeminiTerminalAwaitsUsage(payload)) || terminalSeen && unfilteredUsage
 			if markerRequested && terminalReady && !protocolFailed && !helps.AwaitingImageCandidates(param) {
 				reporter.EnsurePublished(ctx)
-				lines = multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
+				lines = multiAgentResponse.TranslateStream(translateCtx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
 				for i := range lines {
 					out <- cliproxyexecutor.StreamChunk{Payload: lines[i]}
 				}
@@ -762,7 +763,7 @@ func (e *GeminiVertexExecutor) executeStreamWithServiceAccount(ctx context.Conte
 			reporter.PublishFailure(ctx, errScan)
 			out <- cliproxyexecutor.StreamChunk{Err: errScan}
 		} else if terminalSeen && !protocolFailed && !helps.AwaitingImageCandidates(param) {
-			lines := multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
+			lines := multiAgentResponse.TranslateStream(translateCtx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
 			for i := range lines {
 				out <- cliproxyexecutor.StreamChunk{Payload: lines[i]}
 			}
@@ -916,6 +917,7 @@ func (e *GeminiVertexExecutor) executeStreamWithAPIKey(ctx context.Context, auth
 		scanner := bufio.NewScanner(httpResp.Body)
 		scanner.Buffer(nil, streamScannerBuffer)
 		var param any
+		translateCtx := context.WithValue(ctx, "alt", opts.Alt)
 		markerRequested := metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey)
 		protocolFailed := false
 		var protocolErr error
@@ -924,8 +926,8 @@ func (e *GeminiVertexExecutor) executeStreamWithAPIKey(ctx context.Context, auth
 			line := scanner.Bytes()
 			helps.AppendAPIResponseChunk(ctx, e.cfg, line)
 			payload := helps.JSONPayload(line)
-			// Only the executor may synthesize a trusted Responses end marker.
-			if from == sdktranslator.FormatOpenAIResponse && len(payload) == 0 {
+			// Only the executor may synthesize a trusted end marker.
+			if len(payload) == 0 {
 				continue
 			}
 			if len(payload) > 0 && helps.IsJSONStreamProtocolError(payload) {
@@ -936,11 +938,11 @@ func (e *GeminiVertexExecutor) executeStreamWithAPIKey(ctx context.Context, auth
 			}
 			terminal := candidates.Terminal(payload) ||
 				(isImagenModel(baseModel) && !protocolFailed && gjson.GetBytes(payload, "predictions").IsArray())
-			detail, usagePresent := helps.ParseGeminiStreamUsage(line)
+			detail, usagePresent, unfilteredUsage := helps.ParseGeminiStreamUsageFrame(payload)
 			if usagePresent || detail.ResponseModel != "" || detail.ResponseServiceTier != "" {
-				reporter.Observe(detail)
+				reporter.ObserveGeminiUsage(detail, terminal || terminalSeen)
 			}
-			lines := multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), bytes.Clone(line), &param)
+			lines := multiAgentResponse.TranslateStream(translateCtx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), bytes.Clone(helps.FilterGeminiStreamUsage(payload, terminalSeen)), &param)
 			if state, ok := param.(interface{ VertexStreamError() error }); ok && state.VertexStreamError() != nil {
 				protocolFailed = true
 				protocolErr = statusErr{code: 502, msg: state.VertexStreamError().Error()}
@@ -950,10 +952,10 @@ func (e *GeminiVertexExecutor) executeStreamWithAPIKey(ctx context.Context, auth
 				out <- cliproxyexecutor.StreamChunk{Payload: lines[i]}
 			}
 			terminalSeen = terminalSeen || terminal
-			terminalReady := terminal && (isImagenModel(baseModel) || !helps.GeminiTerminalAwaitsUsage(payload)) || terminalSeen && usagePresent
+			terminalReady := terminal && (isImagenModel(baseModel) || !helps.GeminiTerminalAwaitsUsage(payload)) || terminalSeen && unfilteredUsage
 			if markerRequested && terminalReady && !protocolFailed && !helps.AwaitingImageCandidates(param) {
 				reporter.EnsurePublished(ctx)
-				lines = multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
+				lines = multiAgentResponse.TranslateStream(translateCtx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
 				for i := range lines {
 					out <- cliproxyexecutor.StreamChunk{Payload: lines[i]}
 				}
@@ -966,7 +968,7 @@ func (e *GeminiVertexExecutor) executeStreamWithAPIKey(ctx context.Context, auth
 			reporter.PublishFailure(ctx, errScan)
 			out <- cliproxyexecutor.StreamChunk{Err: errScan}
 		} else if terminalSeen && !protocolFailed && !helps.AwaitingImageCandidates(param) {
-			lines := multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
+			lines := multiAgentResponse.TranslateStream(translateCtx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), []byte("[DONE]"), &param)
 			for i := range lines {
 				out <- cliproxyexecutor.StreamChunk{Payload: lines[i]}
 			}

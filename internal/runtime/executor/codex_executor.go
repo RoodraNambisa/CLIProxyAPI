@@ -19,6 +19,7 @@ import (
 	codexauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	identitycache "github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/client/grokbuild"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexvideo"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxyregion"
@@ -987,12 +988,26 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	}
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
 
-	apiKey, baseURL := codexCreds(auth, e.cfg)
-
 	reporter := helps.NewUsageReporter(ctx, e.Identifier(), baseModel, auth, false)
 	defer reporter.TrackFailure(ctx, &err)
 	reporter.SetCodexClientRequest(req, opts, usage.TransportSSE)
 
+	if codexvideo.File(ctx) != nil {
+		return e.executeHostedVideo(ctx, auth, req, opts, reporter)
+	}
+	return e.executeCodexTurn(ctx, auth, req, opts, reporter, nil)
+}
+
+func (e *CodexExecutor) executeCodexTurn(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, reporter *helps.UsageReporter, video *codexvideo.Turn) (resp cliproxyexecutor.Response, err error) {
+	var videoBridge *codexvideo.ClientBridge
+	if video == nil {
+		videoBridge, err = helps.PrepareCodexVideo(ctx, e.cfg, auth, &req, &opts)
+		if err != nil {
+			return resp, err
+		}
+	}
+	apiKey, baseURL := codexCreds(auth, e.cfg)
+	baseModel := thinking.ParseSuffix(req.Model).ModelName
 	from := opts.SourceFormat
 	to := sdktranslator.FromString("codex")
 	originalPayload, originalTranslated, body := e.translateCodexRequestBodies(ctx, from, to, baseModel, req, opts, false)
@@ -1034,9 +1049,11 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	if err != nil {
 		return resp, err
 	}
-	body, err = e.applyCodexImageToolPolicy(auth, body, opts)
-	if err != nil {
-		return resp, err
+	if video == nil {
+		body, err = e.applyCodexImageToolPolicy(auth, body, opts)
+		if err != nil {
+			return resp, err
+		}
 	}
 	body = helps.SanitizeCodexInputItemIDs(body)
 	body = helps.SanitizeCodexReasoningEncryptedContent(ctx, "codex executor", body, helps.APIKeyModelIsCompat(req))
@@ -1073,6 +1090,9 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	if err != nil {
 		return resp, err
 	}
+	if err = helps.ValidateCodexVideo(ctx, auth, req, opts, httpReq, upstreamBody, video, videoBridge); err != nil {
+		return resp, err
+	}
 	reporter.SetCodexOutbound(upstreamBody, from.String())
 	reporter.BindResponseDeadlines(httpReq, &e.deadlines)
 	releasedOriginalPayload := slimCodexOriginalPayloadForTranslation(from, originalPayload)
@@ -1090,11 +1110,15 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		authLabel = auth.Label
 		authType, authValue = auth.AccountInfo()
 	}
+	var logBody []byte
+	if video == nil {
+		logBody = instructionTurn.LogBody(upstreamBody)
+	}
 	helps.RecordAPIRequest(ctx, e.cfg, helps.UpstreamRequestLog{
 		URL:       url,
 		Method:    http.MethodPost,
 		Headers:   httpReq.Header.Clone(),
-		Body:      instructionTurn.LogBody(upstreamBody),
+		Body:      logBody,
 		Provider:  e.Identifier(),
 		AuthID:    authID,
 		AuthLabel: authLabel,
@@ -1106,6 +1130,9 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		guardModel = baseModel
 	}
 	httpClient := reporter.TrackHTTPClient(e.newCodexHTTPClient(ctx, auth, imageRequest))
+	if video != nil {
+		httpClient = helps.VideoHTTPClient(httpClient)
+	}
 	httpResp, err := reporter.DoCodexHTTPRequest(httpClient, httpReq, upstreamBody, auth, e.cfg)
 	upstreamBody = nil
 	if err != nil {
@@ -1130,12 +1157,14 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		b, _ := io.ReadAll(httpResp.Body)
 		reporter.ObserveCodexResponse(b, "json")
 		upstreamBody := codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), b)
-		helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamBody)
-		helps.DebugCodexResponseError(ctx, httpResp.StatusCode, httpResp.Header.Get("Content-Type"), upstreamBody)
+		loggedBody := videoBridge.SanitizeError(upstreamBody)
+		helps.AppendAPIResponseChunk(ctx, e.cfg, loggedBody)
+		helps.DebugCodexResponseError(ctx, httpResp.StatusCode, httpResp.Header.Get("Content-Type"), loggedBody)
 		clientBody := applyCodexIdentityExposeResponsePayload(upstreamBody, identityState)
 		helps.ClearCodexReasoningReplayOnInvalidSignature(replayScope, httpResp.StatusCode, clientBody)
-		err = newCodexStatusErr(httpResp.StatusCode, clientBody, httpResp.Header)
-		return resp, err
+		failure := newCodexStatusErr(httpResp.StatusCode, clientBody, httpResp.Header)
+		helps.SanitizeCodexVideoFailure(videoBridge, &failure.msg, &failure.responseBody)
+		return resp, failure
 	}
 	managedStateUse.Observe(httpResp.Header, nil)
 
@@ -1177,7 +1206,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		clientEventData := applyCodexIdentityExposeResponsePayload(eventData, identityState)
 		if originalEventErr, ok := codexTerminalStreamError(clientEventData, httpResp.Header); ok {
 			line = codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), line)
-			helps.AppendAPIResponseChunk(ctx, e.cfg, line)
+			helps.AppendAPIResponseChunk(ctx, e.cfg, videoBridge.SanitizeError(line))
 			trimmedLine = bytes.TrimSpace(line)
 			eventData = bytes.TrimSpace(trimmedLine[len(dataTag):])
 			clientEventData = applyCodexIdentityExposeResponsePayload(eventData, identityState)
@@ -1188,6 +1217,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 				eventErr.msg = string(bytes.TrimSpace(line))
 				eventErr.responseBody = string(clientEventData)
 			}
+			helps.SanitizeCodexVideoFailure(videoBridge, &eventErr.msg, &eventErr.responseBody)
 			terminalErr = &eventErr
 			terminalEvent = bytes.Clone(clientEventData)
 			return true
@@ -1226,11 +1256,13 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		return resp, err
 	}
 	if len(completedEvent) > 0 {
-		if detail, ok := helps.ParseCodexUsage(completedEvent); ok {
-			reporter.Publish(ctx, detail)
+		if video == nil && videoBridge == nil {
+			if detail, ok := helps.ParseCodexUsage(completedEvent); ok {
+				reporter.Publish(ctx, detail)
+			}
+			reporter.EnsurePublished(ctx)
+			publishCodexImageToolUsage(ctx, reporter, bodyRef.Bytes(), completedEvent)
 		}
-		reporter.EnsurePublished(ctx)
-		publishCodexImageToolUsage(ctx, reporter, bodyRef.Bytes(), completedEvent)
 
 		completedData := patchCodexCompletedOutput(completedEvent, outputItemsByIndex, outputItemsFallback)
 		helps.CaptureStateCompletion(ctx, httpResp.Header, completedData)
@@ -1243,6 +1275,17 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 		out := sdktranslator.TranslateNonStream(ctx, to, from, req.Model, originalRef.Bytes(), bodyRef.Bytes(), clientCompletedData, &param)
 		if from == sdktranslator.FormatOpenAIResponse {
 			out = helps.EnsureResponsesUsageDetails(out)
+		}
+		if videoBridge != nil {
+			out, err = videoBridge.Restore(out)
+			if err != nil {
+				return resp, err
+			}
+			if detail, ok := helps.ParseCodexUsage(completedData); ok {
+				reporter.Publish(ctx, detail)
+			}
+			reporter.EnsurePublished(ctx)
+			publishCodexImageToolUsage(ctx, reporter, bodyRef.Bytes(), completedData)
 		}
 		if isCodexSuccessfulCompletion(completedData) {
 			helps.ObserveManagedStateCompletion(ctx, auth, baseModel, httpReq.Header)
@@ -1458,6 +1501,10 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	defer reporter.TrackFailure(ctx, &err)
 	reporter.SetCodexClientRequest(req, opts, usage.TransportSSE)
 
+	videoBridge, err := helps.PrepareCodexVideo(ctx, e.cfg, auth, &req, &opts)
+	if err != nil {
+		return nil, err
+	}
 	from := opts.SourceFormat
 	to := sdktranslator.FromString("codex")
 	originalPayload, originalTranslated, body := e.translateCodexRequestBodies(ctx, from, to, baseModel, req, opts, true, translated)
@@ -1524,8 +1571,9 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	replayNamespace := helps.ReasoningReplayNamespace(ctx, e.Identifier(), replayAuthID, auth.RuntimeInstanceID())
 	body, replayScope := helps.ApplyCodexReasoningReplay(ctx, from.String(), replayNamespace, baseModel, originalPayload, body, req.Metadata, opts.Metadata, opts.Headers)
 	imageRequest := cliproxyauth.PayloadHasImageGenerationTool(body)
-	imageStreamPassthrough := metadataBool(opts.Metadata, cliproxyexecutor.ImageGenerationStreamPassthroughMetadataKey) && from == sdktranslator.FormatOpenAIResponse && imageRequest
-	trustUpstreamSSE := metadataBool(opts.Metadata, cliproxyexecutor.TrustUpstreamSSEMetadataKey) && from == sdktranslator.FormatOpenAIResponse
+	imageStreamPassthrough := videoBridge == nil && metadataBool(opts.Metadata, cliproxyexecutor.ImageGenerationStreamPassthroughMetadataKey) && from == sdktranslator.FormatOpenAIResponse && imageRequest
+	trustRequested := metadataBool(opts.Metadata, cliproxyexecutor.TrustUpstreamSSEMetadataKey) && from == sdktranslator.FormatOpenAIResponse
+	trustUpstreamSSE := videoBridge == nil && trustRequested
 
 	url := strings.TrimSuffix(baseURL, "/") + "/responses"
 	httpReq, upstreamBody, identityState, err := e.cacheHelper(ctx, from, url, auth, req, opts, originalPayload, body, true)
@@ -1538,6 +1586,9 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 	applyCodexIdentityConfuseHeaders(httpReq.Header, &identityState)
 	upstreamBody, err = e.applyCodexHTTPSessionIdentity(ctx, auth, req, opts, httpReq, upstreamBody, &identityState)
 	if err != nil {
+		return nil, err
+	}
+	if err = helps.ValidateCodexVideo(ctx, auth, req, opts, httpReq, upstreamBody, nil, videoBridge); err != nil {
 		return nil, err
 	}
 	reporter.SetCodexOutbound(upstreamBody, from.String())
@@ -1605,12 +1656,14 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 		}
 		reporter.ObserveCodexResponse(data, "json")
 		upstreamBody := codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), data)
-		helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamBody)
-		helps.DebugCodexResponseError(ctx, httpResp.StatusCode, httpResp.Header.Get("Content-Type"), upstreamBody)
+		loggedBody := videoBridge.SanitizeError(upstreamBody)
+		helps.AppendAPIResponseChunk(ctx, e.cfg, loggedBody)
+		helps.DebugCodexResponseError(ctx, httpResp.StatusCode, httpResp.Header.Get("Content-Type"), loggedBody)
 		clientBody := applyCodexIdentityExposeResponsePayload(upstreamBody, identityState)
 		helps.ClearCodexReasoningReplayOnInvalidSignature(replayScope, httpResp.StatusCode, clientBody)
-		err = newCodexStatusErr(httpResp.StatusCode, clientBody, httpResp.Header)
-		return nil, err
+		failure := newCodexStatusErr(httpResp.StatusCode, clientBody, httpResp.Header)
+		helps.SanitizeCodexVideoFailure(videoBridge, &failure.msg, &failure.responseBody)
+		return nil, failure
 	}
 	managedStateUse.Observe(httpResp.Header, nil)
 
@@ -1635,9 +1688,11 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 			_ = guard.Observe(failure.Payload, false)
 			failure.ObserveUsage(reporter)
 			upstreamError := codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), failure.Payload)
-			helps.AppendAPIResponseChunk(ctx, e.cfg, upstreamError)
+			helps.AppendAPIResponseChunk(ctx, e.cfg, videoBridge.SanitizeError(upstreamError))
 			clientError := applyCodexIdentityExposeResponsePayload(upstreamError, identityState)
-			return nil, newCodexBootstrapStatusErr(failure.Status, clientError, httpResp.Header)
+			bootstrapErr := newCodexBootstrapStatusErr(failure.Status, clientError, httpResp.Header)
+			helps.SanitizeCodexVideoFailure(videoBridge, &bootstrapErr.msg, &bootstrapErr.responseBody)
+			return nil, bootstrapErr
 		}
 		httpResp.Body = bodyReplay
 	}
@@ -1786,7 +1841,8 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 						terminalErr.msg = string(bytes.TrimSpace(line))
 						terminalErr.responseBody = string(clientData)
 					}
-					helps.AppendAPIResponseChunk(ctx, e.cfg, line)
+					helps.SanitizeCodexVideoFailure(videoBridge, &terminalErr.msg, &terminalErr.responseBody)
+					helps.AppendAPIResponseChunk(ctx, e.cfg, videoBridge.SanitizeError(line))
 					helps.ClearCodexReasoningReplayOnInvalidSignature(replayScope, terminalErr.code, clientData)
 					reporter.PublishFailure(ctx, terminalErr)
 					_ = emit(cliproxyexecutor.StreamChunk{Err: terminalErr})
@@ -1885,6 +1941,11 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 				}
 				continue
 			}
+			if videoBridge != nil && bytes.HasPrefix(clientLine, []byte("event:")) {
+				// Responses uses data.type. Drop auxiliary event labels to keep
+				// suppressed private tool fragments from relabeling the next item.
+				continue
+			}
 			if codexSSEEventCompletion(clientLine) {
 				pendingTranslatedCompletionEvent = append(pendingTranslatedCompletionEvent[:0], normalizeCodexSSEEventLine(clientLine)...)
 				continue
@@ -1914,6 +1975,18 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 					}
 					translatedLine = append([]byte("data: "), data...)
 				}
+				if videoBridge != nil && len(data) > 0 && data[0] == '{' {
+					restored, errRestore := videoBridge.RestoreEvent(data)
+					if errRestore != nil {
+						reporter.PublishFailure(ctx, errRestore)
+						_ = emit(cliproxyexecutor.StreamChunk{Err: errRestore})
+						return
+					}
+					if restored == nil {
+						continue
+					}
+					translatedLine = append([]byte("data: "), restored...)
+				}
 				if len(pendingTranslatedCompletionEvent) > 0 {
 					if terminal {
 						pendingTranslatedCompletionEvent = []byte("event: " + gjson.GetBytes(data, "type").String())
@@ -1941,6 +2014,9 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 				chunkPayload := chunks[i]
 				if from == sdktranslator.FormatOpenAIResponse {
 					chunkPayload = helps.EnsureResponsesUsageDetails(chunkPayload)
+					if videoBridge != nil && trustRequested {
+						chunkPayload = helps.FrameCodexVideoSSE(chunkPayload)
+					}
 				}
 				if !emit(cliproxyexecutor.StreamChunk{Payload: chunkPayload}) {
 					return

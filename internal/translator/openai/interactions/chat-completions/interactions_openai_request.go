@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"strings"
 
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
 func ConvertInteractionsRequestToOpenAI(modelName string, inputRawJSON []byte, stream bool) []byte {
-	root := gjson.ParseBytes(inputRawJSON)
+	modelName = firstNonEmpty(modelName, gjson.GetBytes(inputRawJSON, "model").String())
+	root := gjson.ParseBytes(translatorcommon.MapInteractionsToolNames(inputRawJSON, modelName, false))
 	out := []byte(`{"model":"","messages":[]}`)
 	out, _ = sjson.SetBytes(out, "model", firstNonEmpty(modelName, root.Get("model").String()))
 	if stream || root.Get("stream").Bool() {
@@ -194,8 +196,8 @@ func copyInteractionsGenerationConfigToOpenAI(out []byte, root gjson.Result) []b
 	if stop := firstExisting(gen.Get("stop_sequences"), gen.Get("stopSequences"), root.Get("stop")); stop.Exists() {
 		out, _ = sjson.SetRawBytes(out, "stop", []byte(stop.Raw))
 	}
-	if toolChoice := firstExisting(gen.Get("tool_choice"), root.Get("tool_choice")); toolChoice.Exists() {
-		out, _ = sjson.SetRawBytes(out, "tool_choice", []byte(toolChoice.Raw))
+	if choice, ok := translatorcommon.ParseInteractionsToolChoice(translatorcommon.FindInteractionsToolChoice(root)); ok {
+		out = translatorcommon.SetInteractionsOpenAIChoice(out, choice, true, nil)
 	}
 	if effort := interactionsReasoningEffort(root, gen); effort != "" {
 		out, _ = sjson.SetBytes(out, "reasoning_effort", effort)
@@ -317,7 +319,7 @@ func interactionsReasoningEffort(root, gen gjson.Result) string {
 }
 
 func interactionsMediaDataURL(part gjson.Result, fallbackMimeType string) string {
-	if url := firstNonEmpty(part.Get("image_url").String(), part.Get("file_data").String(), part.Get("url").String()); url != "" {
+	if url := translatorcommon.InteractionsMediaString(part, "uri", "image_url", "file_data", "url"); url != "" {
 		return url
 	}
 	data := part.Get("data").String()

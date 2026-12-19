@@ -184,6 +184,10 @@ func (m *Manager) prepareProviderRequests(
 	opts cliproxyexecutor.Options,
 	operation cliproxyexecutor.RequestOperation,
 ) ([]string, cliproxyexecutor.Options, error) {
+	video, errVideo := prepareVideoRoute(ctx, req, opts, operation)
+	if errVideo != nil {
+		return nil, opts, errVideo
+	}
 	budget := cliproxyexecutor.ImageRequestBudgetFromOptions(opts)
 	if err := budget.Candidates(providers); err != nil {
 		return nil, opts, err
@@ -215,7 +219,9 @@ func (m *Manager) prepareProviderRequests(
 	for _, provider := range providers {
 		exec := m.executorFor(provider)
 		preparer, ok := exec.(ProviderRequestPreparer)
-		if !ok {
+		// Preserve the provider set used for session keys, but never give an
+		// incompatible preparer access to a video request.
+		if (video != nil && !video.prepareProvider(provider, exec, opts.SourceFormat)) || !ok {
 			preparedProviders = append(preparedProviders, provider)
 			continue
 		}
@@ -265,7 +271,7 @@ func (m *Manager) prepareProviderRequests(
 	if err := budget.Candidates(preparedProviders); err != nil {
 		return nil, opts, err
 	}
-	return preparedProviders, m.withRebindPolicy(ctx, preparedProviders, req.Model, preparedOpts), nil
+	return preparedProviders, m.withRebindPolicy(ctx, preparedProviders, req.Model, video.bind(preparedOpts)), nil
 }
 
 func (m *Manager) ensureExecutionDiagnostics(opts cliproxyexecutor.Options) cliproxyexecutor.Options {

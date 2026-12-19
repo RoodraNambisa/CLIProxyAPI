@@ -165,6 +165,9 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 	if oldCfg.Routing.Strategy != newCfg.Routing.Strategy {
 		changes = append(changes, fmt.Sprintf("routing.strategy: %s -> %s", oldCfg.Routing.Strategy, newCfg.Routing.Strategy))
 	}
+	if oldCfg.Routing.Cooldown.StatusCode != newCfg.Routing.Cooldown.StatusCode {
+		changes = append(changes, fmt.Sprintf("routing.cooldown.status-code: %d -> %d", oldCfg.Routing.Cooldown.StatusCode, newCfg.Routing.Cooldown.StatusCode))
+	}
 	if oldCfg.Routing.ServiceTierPolicy != newCfg.Routing.ServiceTierPolicy {
 		changes = append(changes, "routing.service-tier-policy changed")
 	}

@@ -21,7 +21,8 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 	opts.AuthRequestSlot = newAuthRequestSlot(opts.ExecutionDiagnostics, opts.ExecutionMetrics)
 	defer opts.AuthRequestSlot.AbandonReservation()
 	strictSessionAffinity := m.strictSessionAffinityForRequest(ctx, req, opts)
-	pickAllowed := m.requestRoundPickAllowed(ctx, roundState, maxRetryCredentials, requestAttempt, defaultRequestRetry)
+	video := videoRoute(opts)
+	pickAllowed := video.filter(m, m.requestRoundPickAllowed(ctx, roundState, maxRetryCredentials, requestAttempt, defaultRequestRetry))
 	unregisterRelease := registerRequestBodyReleaseCallback(ctx, opts, func([]byte) {
 		req.Payload = nil
 		opts.OriginalRequest = nil
@@ -50,7 +51,10 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			if roundState.lastErr != nil {
 				return nil, roundState.lastErr
 			}
-			return nil, errPick
+			return nil, video.selectionError(errPick, requestAttempt)
+		}
+		if !video.canExecute(m, auth, provider, executor) {
+			return nil, invalidVideoRequest()
 		}
 		selectedCatalog := captureCodexCatalog(auth)
 		commitImmediateAuthRequestReservation(executor, opts.AuthRequestSlot)
@@ -78,6 +82,9 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 		}
 		preparedAuth, refreshedOnUnauthorized, errPrepare := m.prepareRequestAuthWithUnauthorizedRefresh(execCtx, executor, auth, opts)
 		if errPrepare != nil {
+			if video.stopped(execCtx, errPrepare) {
+				return nil, withAuthErrorResponseSource(errPrepare, auth, provider)
+			}
 			if errCtx := execCtx.Err(); errCtx != nil {
 				return nil, withAuthErrorResponseSource(errCtx, auth, provider)
 			}
@@ -114,6 +121,9 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			}
 			roundState.setLastError(auth, errPrepare)
 			continue
+		}
+		if !video.canExecute(m, preparedAuth, provider, executor) {
+			return nil, invalidVideoRequest()
 		}
 		carryRuntimeProxy(auth, preparedAuth)
 		auth = preparedAuth
@@ -153,7 +163,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 		unregisterAttemptRelease()
 		if errStream != nil {
 			retiredDuringExecution := releaseExecution()
-			if cliproxyexecutor.SingleAttempt(execCtx) {
+			if video.stopped(execCtx, errStream) || cliproxyexecutor.SingleAttempt(execCtx) {
 				return nil, withAuthErrorResponseSource(errStream, auth, provider)
 			}
 			if retiredDuringExecution {
@@ -182,12 +192,18 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 					didRefreshOnUnauthorized = true
 				}
 				if errRefresh != nil {
+					if video.stopped(execCtx, errRefresh) {
+						return nil, withAuthErrorResponseSource(errRefresh, auth, provider)
+					}
 					if errCtx := execCtx.Err(); errCtx != nil {
 						return nil, withAuthErrorResponseSource(errCtx, auth, provider)
 					}
 					errStream = errRefresh
 					markDeferredFailure = true
 				} else if attemptedRefresh {
+					if !video.canExecute(m, refreshed, provider, executor) {
+						return nil, invalidVideoRequest()
+					}
 					carryRuntimeProxy(auth, refreshed)
 					auth = refreshed
 					publishErrorResponseSourceMetadata(opts.Metadata, errorResponseSourceForAuth(auth, provider))
@@ -210,7 +226,11 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 						if errStream == nil {
 							return streamResult, nil
 						}
-						if releaseRetry() {
+						retiredDuringRetry := releaseRetry()
+						if video.stopped(execCtx, errStream) {
+							return nil, withAuthErrorResponseSource(errStream, auth, provider)
+						}
+						if retiredDuringRetry {
 							releaseRetiredAuthRequestSlot(opts)
 							roundState.forgetRetiredAttempt(auth)
 							if errWait := waitForRetiredAuthInstanceCleanup(execCtx, auth); errWait != nil {

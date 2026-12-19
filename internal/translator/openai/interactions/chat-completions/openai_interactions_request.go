@@ -3,6 +3,7 @@ package chat_completions
 import (
 	"strings"
 
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -17,7 +18,7 @@ func ConvertOpenAIRequestToInteractions(modelName string, inputRawJSON []byte, s
 	out = appendOpenAIMessagesToInteractions(out, root.Get("messages"))
 	out = copyOpenAIChatGenerationConfigToInteractions(out, root)
 	out = appendOpenAIChatToolsToInteractions(out, root.Get("tools"))
-	return out
+	return translatorcommon.MapInteractionsToolNames(out, gjson.GetBytes(out, "model").String(), true)
 }
 
 func openAIRequestStreamValue(root gjson.Result, stream bool) (bool, bool) {
@@ -129,7 +130,7 @@ func openAIChatContentPartToInteractions(part gjson.Result) ([]byte, bool) {
 	case "input_audio", "audio":
 		out := []byte(`{"type":"audio","data":""}`)
 		audio := part.Get("input_audio")
-		data := firstNonEmpty(audio.Get("data").String(), part.Get("data").String())
+		data := translatorcommon.InteractionsMediaString(part, "input_audio.data", "data")
 		if data == "" {
 			return nil, false
 		}
@@ -157,7 +158,7 @@ func openAIChatContentPartToInteractions(part gjson.Result) ([]byte, bool) {
 
 func openAIChatImagePartToInteractions(part gjson.Result) []byte {
 	out := []byte(`{"type":"image"}`)
-	imageURL := firstNonEmpty(part.Get("image_url.url").String(), part.Get("image_url").String(), part.Get("url").String())
+	imageURL := translatorcommon.InteractionsMediaString(part, "image_url.url", "image_url", "uri", "url")
 	if mimeType, data, ok := openAIChatParseDataURL(imageURL); ok {
 		out, _ = sjson.SetBytes(out, "mime_type", mimeType)
 		out, _ = sjson.SetBytes(out, "data", data)
@@ -188,6 +189,16 @@ func openAIToolResultToInteractions(message gjson.Result) []byte {
 	content := message.Get("content")
 	if content.Exists() && content.Type == gjson.String {
 		out, _ = sjson.SetBytes(out, "result", content.String())
+	} else if content.IsArray() {
+		var blocks [][]byte
+		for _, part := range content.Array() {
+			block, ok := openAIChatContentPartToInteractions(part)
+			if !ok {
+				block = []byte(part.Raw)
+			}
+			blocks = append(blocks, block)
+		}
+		out, _ = sjson.SetRawBytes(out, "result", translatorcommon.JoinRawArray(blocks))
 	} else if content.Exists() {
 		out, _ = sjson.SetRawBytes(out, "result", []byte(content.Raw))
 	}
@@ -204,8 +215,8 @@ func copyOpenAIChatGenerationConfigToInteractions(out []byte, root gjson.Result)
 	if stop := root.Get("stop"); stop.Exists() {
 		out, _ = sjson.SetRawBytes(out, "generation_config.stop_sequences", []byte(stop.Raw))
 	}
-	if toolChoice := root.Get("tool_choice"); toolChoice.Exists() {
-		out, _ = sjson.SetRawBytes(out, "generation_config.tool_choice", []byte(toolChoice.Raw))
+	if choice, ok := translatorcommon.ParseInteractionsToolChoice(root.Get("tool_choice")); ok {
+		out = translatorcommon.SetInteractionsToolChoice(out, choice)
 	}
 	if effort := root.Get("reasoning_effort"); effort.Exists() && effort.Type == gjson.String {
 		out, _ = sjson.SetBytes(out, "generation_config.thinking_level", strings.ToLower(strings.TrimSpace(effort.String())))
@@ -250,7 +261,7 @@ func openAIChatToolToInteractions(tool gjson.Result) ([]byte, bool) {
 		out, _ = sjson.SetBytes(out, "description", desc.String())
 	}
 	if parameters := firstExisting(tool.Get("function.parameters"), tool.Get("parameters")); parameters.Exists() {
-		out, _ = sjson.SetRawBytes(out, "parameters", []byte(parameters.Raw))
+		out, _ = sjson.SetRawBytes(out, "parameters", []byte(translatorcommon.StripInteractionsSchemaRefs(parameters.Raw)))
 	}
 	return out, true
 }

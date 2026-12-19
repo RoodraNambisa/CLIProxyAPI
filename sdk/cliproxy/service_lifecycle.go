@@ -99,7 +99,15 @@ func (s *Service) configureModelRefreshCallback() {
 			if !providerSet[provider] {
 				continue
 			}
-			if s.refreshModelRegistrationForAuth(auth) {
+			if provider == "codex" {
+				// Client effort updates share the ordinary Codex catalog callback.
+				applied, err := s.refreshCatalogRegistration(context.Background(), auth, true)
+				if err != nil {
+					log.WithError(err).Warn("failed to refresh Codex catalog registration")
+				} else if applied {
+					refreshed++
+				}
+			} else if s.refreshModelRegistrationForAuth(auth) {
 				refreshed++
 			}
 		}

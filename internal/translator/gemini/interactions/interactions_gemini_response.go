@@ -13,6 +13,7 @@ import (
 )
 
 type interactionsToGeminiStreamState struct {
+	Completed      bool
 	ID             string
 	Model          string
 	ServiceTier    string
@@ -38,6 +39,9 @@ func ConvertInteractionsResponseToGemini(_ context.Context, modelName string, _,
 		*param = &interactionsToGeminiStreamState{Model: modelName}
 	}
 	st := (*param).(*interactionsToGeminiStreamState)
+	if st.Completed {
+		return nil
+	}
 	st.ensureMaps()
 	return convertInteractionsEventToGemini(modelName, rawJSON, st)
 }
@@ -92,7 +96,7 @@ func convertInteractionsEventToGemini(modelName string, rawJSON []byte, st *inte
 	if !root.Exists() {
 		return nil
 	}
-	switch root.Get("event_type").String() {
+	switch firstNonEmptyInteractionString(root.Get("event_type").String(), root.Get("type").String()) {
 	case "interaction.created":
 		interaction := root.Get("interaction")
 		st.ID = firstNonEmptyInteractionString(st.ID, interaction.Get("id").String())
@@ -104,6 +108,7 @@ func convertInteractionsEventToGemini(modelName string, rawJSON []byte, st *inte
 			return [][]byte{chunk}
 		}
 	case "interaction.completed", "finish":
+		st.Completed = true
 		interaction := root.Get("interaction")
 		st.ID = firstNonEmptyInteractionString(st.ID, interaction.Get("id").String())
 		st.Model = firstNonEmptyInteractionString(st.Model, interaction.Get("model").String(), modelName)
@@ -125,7 +130,27 @@ func rememberInteractionsGeminiStep(root gjson.Result, st *interactionsToGeminiS
 func interactionsStepDeltaToGeminiChunk(modelName string, root gjson.Result, st *interactionsToGeminiStreamState) []byte {
 	index := int(root.Get("index").Int())
 	delta := root.Get("delta")
+	media := delta
+	if delta.Get("content").IsObject() {
+		media = delta.Get("content")
+	}
+	switch media.Get("type").String() {
+	case "image", "audio", "video", "document":
+		if part := interactionsContentPartToGeminiPart(media, false); len(part) > 0 {
+			return buildInteractionsGeminiChunk(st, modelName, [][]byte{part}, "", gjson.Result{}, false)
+		}
+		return nil
+	}
 	switch delta.Get("type").String() {
+	case "function_result":
+		part := interactionsFunctionResponseStepToGeminiPart(delta)
+		if delta.Get("name").String() == "" && st.StepNames[index] != "" {
+			part, _ = sjson.SetBytes(part, "functionResponse.name", st.StepNames[index])
+		}
+		if !gjson.GetBytes(part, "functionResponse.id").Exists() && st.StepIDs[index] != "" {
+			part, _ = sjson.SetBytes(part, "functionResponse.id", st.StepIDs[index])
+		}
+		return buildInteractionsGeminiChunk(st, modelName, [][]byte{part}, "", gjson.Result{}, false)
 	case "arguments_delta":
 		part := []byte(`{"functionCall":{"name":"","args":{}}}`)
 		part, _ = sjson.SetBytes(part, "functionCall.name", firstNonEmptyInteractionString(st.StepNames[index], root.Get("step.name").String()))
@@ -222,7 +247,7 @@ func interactionsFunctionResponseStepToGeminiPart(step gjson.Result) []byte {
 	if id := firstNonEmptyInteractionString(step.Get("call_id").String(), step.Get("id").String()); id != "" {
 		part, _ = sjson.SetBytes(part, "functionResponse.id", id)
 	}
-	part = setInteractionsGeminiRawObject(part, "functionResponse.response", firstExistingInteractionResult(step, "result", "response"))
+	part = setGeminiFunctionResult(part, firstExistingInteractionResult(step, "result", "response"))
 	return part
 }
 
@@ -257,6 +282,15 @@ func setGeminiUsageMetadataFromInteractionsUsage(out []byte, usage gjson.Result)
 	}
 	inputTokens, hasInputTokens := interactionsUsageInt(usage, "input_tokens", "total_input_tokens")
 	outputTokens, hasOutputTokens := interactionsUsageInt(usage, "output_tokens", "total_output_tokens")
+	thoughts, hasThoughts := interactionsUsageInt(usage, "reasoning_tokens", "total_thought_tokens")
+	if hasOutputTokens && hasThoughts {
+		inclusive, _ := translatorcommon.InteractionsOutputTokens(usage)
+		outputTokens = translatorcommon.InteractionsNonReasoningTokens(inclusive, thoughts)
+	}
+	toolTokens, hasTools := interactionsUsageInt(usage, "tool_use_tokens", "total_tool_use_tokens", "toolUseTokens", "totalToolUseTokens")
+	if hasTools {
+		out, _ = sjson.SetBytes(out, "usageMetadata.toolUsePromptTokenCount", toolTokens)
+	}
 	totalTokens, hasTotalTokens := interactionsUsageInt(usage, "total_tokens")
 	if hasInputTokens {
 		out, _ = sjson.SetBytes(out, "usageMetadata.promptTokenCount", inputTokens)
@@ -267,16 +301,16 @@ func setGeminiUsageMetadataFromInteractionsUsage(out []byte, usage gjson.Result)
 	}
 	if hasTotalTokens {
 		out, _ = sjson.SetBytes(out, "usageMetadata.totalTokenCount", totalTokens)
-	} else if hasInputTokens || hasOutputTokens {
-		out, _ = sjson.SetBytes(out, "usageMetadata.totalTokenCount", inputTokens+outputTokens)
+	} else if hasInputTokens || hasOutputTokens || hasTools || hasThoughts {
+		out, _ = sjson.SetBytes(out, "usageMetadata.totalTokenCount", translatorcommon.SumPositiveTokenCounts(inputTokens, toolTokens, outputTokens, thoughts))
 	}
-	if thoughtTokens, ok := interactionsUsageInt(usage, "reasoning_tokens", "total_thought_tokens"); ok {
-		out, _ = sjson.SetBytes(out, "usageMetadata.thoughtsTokenCount", thoughtTokens)
+	if hasThoughts {
+		out, _ = sjson.SetBytes(out, "usageMetadata.thoughtsTokenCount", thoughts)
 	}
 	if cachedTokens, ok := interactionsUsageInt(usage, "cached_tokens", "total_cached_tokens"); ok {
 		out, _ = sjson.SetBytes(out, "usageMetadata.cachedContentTokenCount", cachedTokens)
 	}
-	return out
+	return copyUsageModalities(out, "usageMetadata", usage, true)
 }
 
 func interactionsGeminiSSEPayload(rawJSON []byte) []byte {
@@ -360,4 +394,8 @@ func (st *interactionsToGeminiStreamState) ensureMaps() {
 	if st.StepSignatures == nil {
 		st.StepSignatures = make(map[int]string)
 	}
+}
+
+func GeminiTokenCount(_ context.Context, count int64) []byte {
+	return translatorcommon.GeminiTokenCountJSON(count)
 }

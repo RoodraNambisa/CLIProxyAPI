@@ -329,3 +329,38 @@ func TestRequestLoggingConcurrentStreamsSurviveReload(t *testing.T) {
 		}
 	}
 }
+
+func TestMediaSetupNeverSpoolsOrPreReads(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		for _, path := range []string{"/v1/files", "/v1/files/file-cpav-test", "/v1/live/sessions"} {
+			t.Run(fmt.Sprintf("%s/full=%t", path, enabled), func(t *testing.T) {
+				dir := t.TempDir()
+				logger := logging.NewFileRequestLogger(enabled, dir, "", 0)
+				logger.SetErrorLogging(true)
+				original := &logProbeBody{Reader: strings.NewReader("test-private")}
+				method := http.MethodPost
+				if strings.Contains(path, "file-cpav-") {
+					method = http.MethodDelete
+				}
+				r := httptest.NewRequest(method, path, original)
+				r.ContentLength = 12
+				router := gin.New()
+				router.Use(RequestLoggingMiddleware(logger))
+				router.Handle(method, path, func(c *gin.Context) {
+					if _, wrapped := c.Writer.(*ResponseWriterWrapper); wrapped || original.reads != 0 {
+						t.Error("media setup wrapped or logged the request before admission")
+					}
+					c.String(429, "test-private")
+				})
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, r)
+				if rec.Code != 429 || original.reads != 0 {
+					t.Fatal("media request was changed or consumed")
+				}
+				if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+					t.Fatal("media setup wrote a request log")
+				}
+			})
+		}
+	}
+}

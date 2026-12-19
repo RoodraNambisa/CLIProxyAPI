@@ -46,3 +46,22 @@ func TestBuildOpenAIResponsesStreamErrorChunkExtractsHTTPErrorBody(t *testing.T)
 		t.Fatalf("message = %v, want %q", payload["message"], "oops")
 	}
 }
+
+func TestResponsesCloudflareSignatureBlock(t *testing.T) {
+	for _, tc := range []struct {
+		status     int
+		text, code string
+	}{
+		{403, "error code: 1010", "unauthorized_client"},
+		{403, "responses stream terminated after 2ms: Error Code: 1010", "unauthorized_client"},
+		{403, "error code: 10100", "permission_denied"},
+		{403, `{"error":{"message":"error code: 1010"}}`, "permission_denied"},
+		{502, "error code: 1010", "internal_server_error"},
+	} {
+		chunk := BuildOpenAIResponsesStreamErrorChunk(tc.status, tc.text, 13)
+		var got openAIResponsesStreamErrorChunk
+		if err := json.Unmarshal(chunk, &got); err != nil || got.Code != tc.code || got.Type != "error" || got.SequenceNumber != 13 {
+			t.Errorf("status %d: chunk = %s, want %s", tc.status, chunk, tc.code)
+		}
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
+	geministream "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/stream"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -21,14 +22,16 @@ import (
 
 // Params holds parameters for response conversion.
 type Params struct {
-	IsGlAPIKey       bool
-	HasFirstResponse bool
-	ResponseType     int
-	ResponseIndex    int
-	HasContent       bool // Tracks whether any content (text, thinking, or tool use) has been output
-	ToolNameMap      map[string]string
-	SanitizedNameMap map[string]string
-	SawToolCall      bool
+	usage              geministream.Usage
+	finalized, stopped bool
+	IsGlAPIKey         bool
+	HasFirstResponse   bool
+	ResponseType       int
+	ResponseIndex      int
+	HasContent         bool // Tracks whether any content (text, thinking, or tool use) has been output
+	ToolNameMap        map[string]string
+	SanitizedNameMap   map[string]string
+	SawToolCall        bool
 }
 
 // toolUseIDCounter provides a process-wide unique counter for tool use identifiers.
@@ -51,6 +54,10 @@ var toolUseIDCounter uint64
 // Returns:
 //   - [][]byte: A slice of bytes, each containing a Claude-compatible SSE payload.
 func ConvertGeminiResponseToClaude(_ context.Context, _ string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
+	if param == nil {
+		var local any
+		param = &local
+	}
 	if *param == nil {
 		*param = &Params{
 			IsGlAPIKey:       false,
@@ -63,17 +70,46 @@ func ConvertGeminiResponseToClaude(_ context.Context, _ string, originalRequestR
 		}
 	}
 
-	if bytes.Equal(rawJSON, []byte("[DONE]")) {
-		// Only send message_stop if we have actually output content
-		if (*param).(*Params).HasContent {
-			return [][]byte{translatorcommon.AppendSSEEventString(nil, "message_stop", `{"type":"message_stop"}`, 3)}
-		}
-		return [][]byte{}
+	p := (*param).(*Params)
+	if p.stopped {
+		return nil
 	}
-
+	rawJSON = bytes.TrimSpace(bytes.TrimPrefix(rawJSON, []byte("data:")))
 	output := make([]byte, 0, 1024)
 	appendEvent := func(event, payload string) {
 		output = translatorcommon.AppendSSEEventString(output, event, payload, 3)
+	}
+	finish := func() {
+		if p.finalized || p.usage.FinishReason == "" {
+			return
+		}
+		if p.ResponseType != 0 {
+			appendEvent("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, p.ResponseIndex))
+			p.ResponseType = 0
+		}
+		reason := "end_turn"
+		if p.SawToolCall {
+			reason = "tool_use"
+		} else if p.usage.FinishReason == "MAX_TOKENS" {
+			reason = "max_tokens"
+		}
+		delta := []byte(`{"type":"message_delta","delta":{"stop_reason":"","stop_sequence":null}}`)
+		delta, _ = sjson.SetBytes(delta, "delta.stop_reason", reason)
+		delta = setGeminiClaudeUsage(delta, p.usage.Counts())
+		appendEvent("message_delta", string(delta))
+		p.finalized = true
+	}
+	if bytes.Equal(rawJSON, []byte("[DONE]")) {
+		finish()
+		p.stopped = true
+		if !p.finalized && !p.HasContent {
+			return nil
+		}
+		appendEvent("message_stop", `{"type":"message_stop"}`)
+		return [][]byte{output}
+	}
+	if p.finalized || len(rawJSON) == 0 {
+		return nil
 	}
 
 	// Initialize the streaming session with a message_start event
@@ -222,30 +258,31 @@ func ConvertGeminiResponseToClaude(_ context.Context, _ string, originalRequestR
 		}
 	}
 
-	usageResult := gjson.GetBytes(rawJSON, "usageMetadata")
-	if usageResult.Exists() && bytes.Contains(rawJSON, []byte(`"finishReason"`)) {
-		if candidatesTokenCountResult := usageResult.Get("candidatesTokenCount"); candidatesTokenCountResult.Exists() {
-			// Only send final events if we have actually output content
-			if (*param).(*Params).HasContent {
-				appendEvent("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, (*param).(*Params).ResponseIndex))
-
-				template := []byte(`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":0,"output_tokens":0}}`)
-				if (*param).(*Params).SawToolCall {
-					template = []byte(`{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"input_tokens":0,"output_tokens":0}}`)
-				} else if finish := gjson.GetBytes(rawJSON, "candidates.0.finishReason"); finish.Exists() && finish.String() == "MAX_TOKENS" {
-					template = []byte(`{"type":"message_delta","delta":{"stop_reason":"max_tokens","stop_sequence":null},"usage":{"input_tokens":0,"output_tokens":0}}`)
-				}
-
-				thoughtsTokenCount := usageResult.Get("thoughtsTokenCount").Int()
-				template, _ = sjson.SetBytes(template, "usage.output_tokens", candidatesTokenCountResult.Int()+thoughtsTokenCount)
-				template, _ = sjson.SetBytes(template, "usage.input_tokens", usageResult.Get("promptTokenCount").Int())
-
-				appendEvent("message_delta", string(template))
-			}
-		}
+	if p.usage.Observe(rawJSON) {
+		finish()
 	}
-
+	if len(output) == 0 {
+		return nil
+	}
 	return [][]byte{output}
+}
+
+func setGeminiClaudeUsage(out []byte, usage gjson.Result) []byte {
+	if !usage.IsObject() {
+		return out
+	}
+	input := translatorcommon.GeminiInputTokens(usage)
+	cached := max(0, usage.Get("cachedContentTokenCount").Int())
+	output := translatorcommon.GeminiOutputTokens(usage)
+	if total := usage.Get("totalTokenCount").Int(); output == 0 && total > input {
+		output = total - input
+	}
+	out, _ = sjson.SetBytes(out, "usage.input_tokens", max(0, input-cached))
+	out, _ = sjson.SetBytes(out, "usage.output_tokens", output)
+	if cached > 0 {
+		out, _ = sjson.SetBytes(out, "usage.cache_read_input_tokens", cached)
+	}
+	return out
 }
 
 // ConvertGeminiResponseToClaudeNonStream converts a non-streaming Gemini response to a non-streaming Claude response.
@@ -269,10 +306,9 @@ func ConvertGeminiResponseToClaudeNonStream(_ context.Context, _ string, origina
 	out, _ = sjson.SetBytes(out, "id", root.Get("responseId").String())
 	out, _ = sjson.SetBytes(out, "model", root.Get("modelVersion").String())
 
-	inputTokens := root.Get("usageMetadata.promptTokenCount").Int()
-	outputTokens := root.Get("usageMetadata.candidatesTokenCount").Int() + root.Get("usageMetadata.thoughtsTokenCount").Int()
-	out, _ = sjson.SetBytes(out, "usage.input_tokens", inputTokens)
-	out, _ = sjson.SetBytes(out, "usage.output_tokens", outputTokens)
+	var usage geministream.Usage
+	usage.Observe(rawJSON)
+	out = setGeminiClaudeUsage(out, usage.Counts())
 
 	parts := root.Get("candidates.0.content.parts")
 	textBuilder := strings.Builder{}
@@ -356,7 +392,7 @@ func ConvertGeminiResponseToClaudeNonStream(_ context.Context, _ string, origina
 	}
 	out, _ = sjson.SetBytes(out, "stop_reason", stopReason)
 
-	if inputTokens == int64(0) && outputTokens == int64(0) && !root.Get("usageMetadata").Exists() {
+	if !usage.Metadata.Exists() {
 		out, _ = sjson.DeleteBytes(out, "usage")
 	}
 

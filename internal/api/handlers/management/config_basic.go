@@ -59,6 +59,7 @@ type configResponse struct {
 	NanoBananaSupported                       bool   `json:"gemini-nano-banana-3-supported"`
 	GoogleUltraSupported                      bool   `json:"google-ultra-supported"`
 	GoogleUltraConfigured                     bool   `json:"google-ultra-configured"`
+	MediaSettingsSupported                    bool   `json:"media-settings-supported"`
 	NetworkSettingsSupported                  bool   `json:"network-settings-supported"`
 	ClientIPCheckSupported                    bool   `json:"client-ip-check-supported"`
 	APIManagementSupported                    bool   `json:"api-credential-management-supported"`
@@ -138,6 +139,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		NanoBananaSupported:                       !h.sentinelOnly,
 		GoogleUltraSupported:                      !h.sentinelOnly,
 		GoogleUltraConfigured:                     !h.sentinelOnly && googleultra.IsConfigured(cfg),
+		MediaSettingsSupported:                    !h.sentinelOnly,
 		NetworkSettingsSupported:                  !h.sentinelOnly,
 		ClientIPCheckSupported:                    !h.sentinelOnly,
 		APIManagementSupported:                    true,

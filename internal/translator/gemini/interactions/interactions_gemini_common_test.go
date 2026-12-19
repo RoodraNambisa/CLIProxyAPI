@@ -101,8 +101,12 @@ func TestConvertInteractionsResponseToGeminiStreamFunctionCall(t *testing.T) {
 	if got := gjson.GetBytes(completed[0], "usageMetadata.promptTokenCount").Int(); got != 2 {
 		t.Fatalf("promptTokenCount = %d, want 2. Payload: %s", got, string(completed[0]))
 	}
-	if got := gjson.GetBytes(completed[0], "usageMetadata.candidatesTokenCount").Int(); got != 3 {
-		t.Fatalf("candidatesTokenCount = %d, want 3. Payload: %s", got, string(completed[0]))
+	// The three output tokens already include one thought token (five total, two input).
+	if got := gjson.GetBytes(completed[0], "usageMetadata.candidatesTokenCount").Int(); got != 2 {
+		t.Fatalf("candidatesTokenCount = %d, want 2. Payload: %s", got, string(completed[0]))
+	}
+	if got := gjson.GetBytes(completed[0], "usageMetadata.thoughtsTokenCount").Int(); got != 1 {
+		t.Fatalf("thoughtsTokenCount = %d, want 1. Payload: %s", got, string(completed[0]))
 	}
 	if got := gjson.GetBytes(completed[0], "usageMetadata.totalTokenCount").Int(); got != 5 {
 		t.Fatalf("totalTokenCount = %d, want 5. Payload: %s", got, string(completed[0]))
@@ -712,4 +716,137 @@ func ssePayload(event []byte) []byte {
 		return nil
 	}
 	return event[idx+len(prefix):]
+}
+
+func TestInteractionsGeminiMultimodalFunctionResultRoundTrip(t *testing.T) {
+	raw := []byte(`{"input":[{"type":"function_result","name":"capture","call_id":"id1","result":[{"type":"text","text":"note"},{"type":"image","mime_type":"image/png","data":"AA=="},{"type":"audio","mime_type":"audio/wav","data":"AQ=="}]}]}`)
+	request := ConvertInteractionsRequestToGemini("fixture", raw, false)
+	fr := gjson.GetBytes(request, "contents.0.parts.0.functionResponse")
+	if fr.Get("id").String() != "id1" || fr.Get("response.result").String() != "note" || fr.Get("parts.0.inlineData.data").String() != "AA==" || fr.Get("parts.1.inlineData.mimeType").String() != "audio/wav" {
+		t.Fatalf("functionResponse = %s", fr.Raw)
+	}
+	back := ConvertGeminiRequestToInteractions("fixture", request, false)
+	result := gjson.GetBytes(back, "input.0.result")
+	if result.Get("0.text").String() != "note" || result.Get("1.type").String() != "image" || result.Get("2.data").String() != "AQ==" {
+		t.Fatalf("result = %s", result.Raw)
+	}
+	ordinary := ConvertInteractionsRequestToGemini("fixture", []byte(`{"input":[{"type":"function_result","result":{"type":"image","data":"AA==","mime_type":"image/png","id":23}}]}`), false)
+	if gjson.GetBytes(ordinary, "contents.0.parts.0.functionResponse.response.id").Int() != 23 {
+		t.Fatal("ordinary object was promoted to media")
+	}
+}
+
+func TestGeminiInteractionsStreamMediaAndToolIDs(t *testing.T) {
+	var src, dst any
+	body := []byte(`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"AA=="}},{"inline_data":{"mime_type":"audio/wav","data":"AQ=="}},{"functionResponse":{"id":"c","name":"play","response":{"result":"note"},"parts":[{"inlineData":{"mimeType":"audio/wav","data":"AQ=="}}]}}]}}]}`)
+	var parts []gjson.Result
+	for _, event := range ConvertGeminiResponseToInteractions(t.Context(), "fixture", nil, nil, body, &src) {
+		for _, chunk := range ConvertInteractionsResponseToGemini(t.Context(), "fixture", nil, nil, event, &dst) {
+			parts = append(parts, gjson.GetBytes(chunk, "candidates.0.content.parts.0"))
+		}
+	}
+	if len(parts) != 3 || parts[0].Get("inlineData.data").String() != "AA==" || parts[1].Get("inlineData.mimeType").String() != "audio/wav" || parts[2].Get("functionResponse.id").String() != "c" || parts[2].Get("functionResponse.parts.0.inlineData.data").String() != "AQ==" {
+		t.Fatalf("media stream round trip: %v", parts)
+	}
+}
+
+func TestGeminiInteractionsFilteredMediaUsageRoundTrip(t *testing.T) {
+	var state any
+	first := []byte(`{"candidates":[{"content":{"parts":[{"text":"OK"}]}}],"cpaUsageMetadata":{"promptTokenCount":7,"toolUsePromptTokenCount":2,"candidatesTokenCount":4,"thoughtsTokenCount":6,"promptTokensDetails":[{"modality":"IMAGE","tokenCount":7}],"candidatesTokensDetails":[{"modality":"AUDIO","tokenCount":4}]}}`)
+	_ = ConvertGeminiResponseToInteractions(t.Context(), "fixture", nil, nil, first, &state)
+	_ = ConvertGeminiResponseToInteractions(t.Context(), "fixture", nil, nil, []byte(`{"candidates":[{"finishReason":"STOP"}]}`), &state)
+	done := ConvertGeminiResponseToInteractions(t.Context(), "fixture", nil, nil, []byte("[DONE]"), &state)
+	completed := findCompletedPayload(done)
+	meta := gjson.GetBytes(completed, "interaction.usage")
+	if meta.Get("input_tokens_by_modality.0.modality").String() != "image" || meta.Get("output_tokens_by_modality.0.tokens").Int() != 4 || meta.Get("total_tokens").Int() != 19 || meta.Get("total_tool_use_tokens").Int() != 2 {
+		t.Fatalf("usage = %s", meta.Raw)
+	}
+	back := ConvertInteractionsResponseToGeminiNonStream(t.Context(), "fixture", nil, nil, completed, nil)
+	u := gjson.GetBytes(back, "usageMetadata")
+	if u.Get("promptTokensDetails.0.modality").String() != "IMAGE" || u.Get("candidatesTokensDetails.0.modality").String() != "AUDIO" || u.Get("toolUsePromptTokenCount").Int() != 2 || u.Get("thoughtsTokenCount").Int() != 6 || u.Get("totalTokenCount").Int() != 19 {
+		t.Fatalf("Gemini usage = %s", u.Raw)
+	}
+}
+
+func TestInteractionsGeminiMediaURI(t *testing.T) {
+	for _, tc := range []struct {
+		name, media, uri, mime string
+	}{
+		{"image without MIME", `{"type":"image","uri":"https://media.invalid/image?part=1&key=2"}`, "https://media.invalid/image?part=1&key=2", ""},
+		{"video", `{"type":"video","uri":"gs://bucket/movie.mp4","mime_type":"video/mp4"}`, "gs://bucket/movie.mp4", "video/mp4"},
+		{"audio", `{"type":"audio","uri":"https://media.invalid/sound","mimeType":"audio/wav"}`, "https://media.invalid/sound", "audio/wav"},
+		{"document alias", `{"type":"document","file_uri":"gs://bucket/report","mime_type":"application/pdf"}`, "gs://bucket/report", "application/pdf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := func(part gjson.Result) {
+				t.Helper()
+				if part.Get("fileData.fileUri").Str != tc.uri || part.Get("fileData.mimeType").Str != tc.mime || part.Get("inlineData").Exists() {
+					t.Fatalf("unexpected Gemini file reference: %s", part.Raw)
+				}
+			}
+			for _, delta := range []string{tc.media, `{"type":"content","content":` + tc.media + `}`} {
+				var state any
+				chunks := ConvertInteractionsResponseToGemini(t.Context(), "fixture", nil, nil, []byte(`{"event_type":"step.delta","delta":`+delta+`}`), &state)
+				if len(chunks) != 1 {
+					t.Fatalf("got %d media chunks, want one", len(chunks))
+				}
+				check(gjson.GetBytes(chunks[0], "candidates.0.content.parts.0"))
+			}
+			response := ConvertInteractionsResponseToGeminiNonStream(t.Context(), "fixture", nil, nil, []byte(`{"steps":[{"type":"model_output","content":[`+tc.media+`]}]}`), nil)
+			check(gjson.GetBytes(response, "candidates.0.content.parts.0"))
+		})
+	}
+}
+
+func TestInteractionsGeminiMediaURIInlineAndInvalid(t *testing.T) {
+	var state any
+	emit := func(media string) [][]byte {
+		return ConvertInteractionsResponseToGemini(t.Context(), "fixture", nil, nil, []byte(`{"event_type":"step.delta","delta":`+media+`}`), &state)
+	}
+	for _, media := range []string{`{"type":"image","uri":{"url":"invalid"}}`, `{"type":"image","uri":" "}`} {
+		if len(emit(media)) != 0 {
+			t.Fatal("invalid URI produced a media part")
+		}
+	}
+	for _, media := range []string{
+		`{"type":"image","uri":"data:image/png;base64,AA=="}`,
+		`{"type":"image","data":"AA==","mime_type":"image/png","uri":"gs://bucket/unused"}`,
+	} {
+		parts := emit(media)
+		if len(parts) != 1 {
+			t.Fatalf("got %d inline chunks, want one", len(parts))
+		}
+		part := gjson.GetBytes(parts[0], "candidates.0.content.parts.0")
+		if part.Get("inlineData.data").Str != "AA==" || part.Get("inlineData.mimeType").Str != "image/png" || part.Get("fileData").Exists() {
+			t.Fatalf("unexpected inline part: %s", part.Raw)
+		}
+	}
+}
+
+func TestInteractionsGeminiCumulativeThoughtUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name, usage    string
+		visible, total int64
+	}{
+		{"inclusive long keys", `{"total_input_tokens":10,"total_tool_use_tokens":5,"total_output_tokens":10,"total_thought_tokens":4,"total_tokens":25}`, 6, 25},
+		{"separate long keys", `{"total_input_tokens":10,"total_tool_use_tokens":5,"total_output_tokens":10,"total_thought_tokens":4,"total_tokens":29}`, 10, 29},
+		{"separate without total", `{"total_input_tokens":10,"total_tool_use_tokens":5,"total_output_tokens":10,"total_thought_tokens":4}`, 10, 29},
+		{"inclusive short keys", `{"input_tokens":10,"tool_use_tokens":5,"output_tokens":10,"reasoning_tokens":4,"total_tokens":25}`, 6, 25},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var state any
+			body := []byte(`{"event_type":"interaction.completed","interaction":{"usage":` + tc.usage + `}}`)
+			chunks := ConvertInteractionsResponseToGemini(t.Context(), "fixture", nil, nil, body, &state)
+			if len(chunks) != 1 {
+				t.Fatalf("got %d terminal chunks", len(chunks))
+			}
+			for _, out := range [][]byte{chunks[0], ConvertInteractionsResponseToGeminiNonStream(t.Context(), "fixture", nil, nil, body, nil)} {
+				u := gjson.GetBytes(out, "usageMetadata")
+				if u.Get("candidatesTokenCount").Int() != tc.visible || u.Get("thoughtsTokenCount").Int() != 4 ||
+					u.Get("totalTokenCount").Int() != tc.total || u.Get("promptTokenCount").Int() != 10 || u.Get("toolUsePromptTokenCount").Int() != 5 {
+					t.Errorf("inconsistent Gemini counters: %s", u.Raw)
+				}
+			}
+		})
+	}
 }

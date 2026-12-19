@@ -3,13 +3,7 @@ package registry
 import "testing"
 
 func TestCodexClientLiteTemplateReload(t *testing.T) {
-	original, revision := GetCodexClientModelsSnapshot()
-	t.Cleanup(func() {
-		codexClientCatalogStore.mu.Lock()
-		defer codexClientCatalogStore.mu.Unlock()
-		codexClientCatalogStore.data, codexClientCatalogStore.revision = original, revision
-		codexClientCatalogStore.liteModels = codexLiteModelIndex(original)
-	})
+	preserveModelCatalogs(t)
 	if CodexClientModelUsesResponsesLite("gpt-5.5") || CodexClientModelUsesResponsesLite("gpt-6-unknown") || !CodexClientModelUsesResponsesLite("gpt-6-astra") {
 		t.Fatal("unexpected embedded templates")
 	}

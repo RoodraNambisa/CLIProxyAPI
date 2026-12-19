@@ -438,12 +438,22 @@ func (m *Manager) prepareRequestAuthWithUnauthorizedRefresh(ctx context.Context,
 	if errPrepare == nil {
 		return prepared, false, nil
 	}
+	var video *codexVideoRoute
+	if len(options) != 0 {
+		video = videoRoute(options[0])
+	}
+	if video.stopped(ctx, errPrepare) {
+		return prepared, false, errPrepare
+	}
 	refreshed, attemptedRefresh, errRefresh := m.tryRefreshAfterUnauthorized(ctx, executor, auth, errPrepare, false)
 	if errRefresh != nil {
 		return prepared, attemptedRefresh, errRefresh
 	}
 	if !attemptedRefresh {
 		return prepared, false, errPrepare
+	}
+	if video != nil && !video.canExecute(m, refreshed, auth.ExecutionProvider(), executor) {
+		return refreshed, true, invalidVideoRequest()
 	}
 	prepared, errPrepare = m.prepareRequestAuth(ctx, executor, refreshed, options...)
 	return prepared, true, errPrepare

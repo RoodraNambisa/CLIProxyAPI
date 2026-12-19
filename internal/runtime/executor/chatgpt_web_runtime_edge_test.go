@@ -1071,6 +1071,52 @@ func TestChatGPTWebConversationSentinelRejectionSkipsCredentialState(t *testing.
 	}
 }
 
+func TestChatGPTWebCloudflare1010BeforeRedaction(t *testing.T) {
+	const model = "web-1010-fixture"
+	manager := cliproxyauth.NewManager(nil, nil, nil)
+	ctx := cliproxyauth.WithSkipPersist(t.Context())
+	auth, err := manager.Register(ctx, &cliproxyauth.Auth{ID: t.Name(), Provider: "chatgpt-web", Status: cliproxyauth.StatusActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := registry.GetGlobalRegistry()
+	reg.RegisterClient(auth.ID, auth.Provider, []*registry.ModelInfo{{ID: model}})
+	t.Cleanup(func() { reg.UnregisterClient(auth.ID) })
+
+	for _, tc := range []struct {
+		status int
+		body   string
+		block  bool
+	}{
+		{403, "  Error Code: 1010\r\n", true},
+		{403, "error code: 10100", false},
+		{403, "error code: 1010 extra private text", false},
+		{403, `{"error":{"code":"insufficient_quota","message":"error code: 1010"}}`, false},
+		{502, "error code: 1010", false},
+	} {
+		failure := newChatGPTWebStatusError(tc.status, "/backend-api/conversation", []byte(tc.body), nil)
+		if !json.Valid([]byte(tc.body)) && (failure.Error() != "<redacted-non-json-response-body>" || string(failure.ResponseBody()) != failure.Error()) {
+			t.Fatal("raw non-JSON response leaked through the public error")
+		}
+		wrapped := fmt.Errorf("upstream: %w", failure)
+		feedback := cliproxyauth.NewProviderError(auth, wrapped)
+		if cliproxyauth.IsRequestFaultError(wrapped) != tc.block || cliproxyauth.IsRequestFaultError(feedback) != tc.block {
+			t.Errorf("status %d body %q: expected request fault=%t before and after feedback", tc.status, tc.body, tc.block)
+		}
+		if !tc.block {
+			continue
+		}
+		if !failure.SkipAuthResult() || failure.RetryOtherAuth() || manager.SnapshotRequestErrorRetryPolicy()(wrapped) {
+			t.Error("1010 allowed credential rotation")
+		}
+		manager.MarkResult(ctx, cliproxyauth.Result{AuthID: auth.ID, Provider: auth.Provider, Model: model, Error: feedback})
+		current, _ := manager.GetByID(auth.ID)
+		if current.Unavailable || !current.NextRetryAfter.IsZero() || len(current.ModelStates) != 0 || reg.GetModelCount(model) != 1 {
+			t.Error("1010 changed credential or model availability")
+		}
+	}
+}
+
 func TestChatGPTWebConversationOrdinaryForbiddenStillMutatesCredentialState(t *testing.T) {
 	err := newChatGPTWebStatusError(
 		http.StatusForbidden,

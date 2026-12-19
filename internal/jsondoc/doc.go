@@ -1,4 +1,4 @@
-// Package jsondoc provides request-local edits to the Devin protocol envelope.
+// Package jsondoc edits a request-local JSON envelope without mutating the source bytes.
 package jsondoc
 
 import (

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"math"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/devin/jsondoc"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsondoc"
 	"github.com/tidwall/gjson"
 	"google.golang.org/protobuf/encoding/protowire"
 )
