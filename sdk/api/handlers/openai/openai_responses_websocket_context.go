@@ -2,6 +2,7 @@ package openai
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -50,4 +51,30 @@ func normalizeResponsesWebsocketRequestWithContext(raw, previous, output []byte,
 		}
 	}
 	return normalizeResponsesWebsocketRequestWithMode(raw, previous, output, incremental)
+}
+
+// A warmup is a local parent, not an ordinary create. Even compaction and
+// historical tool items in the new delta must retain its tool declarations.
+func normalizePrewarmFollowup(payload []byte, parent *responsesWebsocketConversation) ([]byte, []byte, *interfaces.ErrorMessage) {
+	input := gjson.Get(websocketTranscriptView(payload), "input")
+	if !input.IsArray() {
+		return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: errors.New("websocket warmup continuation requires an input array")}
+	}
+	merged, err := mergeResponsesWebsocketInput(payload, parent.lastRequest, nil, input)
+	if err != nil {
+		return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: err}
+	}
+	return merged, bytes.Clone(merged), nil
+}
+
+// We never retain earlier instructions. A fork may use the last request's
+// defaults only while they are still the same as its parent's defaults.
+func sharedBranchDefaults(previous, current []byte) bool {
+	a, b := websocketTranscriptView(previous), websocketTranscriptView(current)
+	for _, key := range []string{"instructions", "prompt_cache_key", "client_metadata.cpa_session_instructions"} {
+		if gjson.Get(a, key).Raw != gjson.Get(b, key).Raw {
+			return false
+		}
+	}
+	return true
 }

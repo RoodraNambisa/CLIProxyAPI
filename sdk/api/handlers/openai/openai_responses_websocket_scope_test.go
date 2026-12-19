@@ -58,9 +58,10 @@ func TestResponsesWebsocketPrewarmKeepsMainHistoryAndTools(t *testing.T) {
 	if warm == main {
 		t.Fatal("prewarm shares the main scope")
 	}
-	warm.lastResponseID = "synthetic-warm"
-	states.prewarmID, states.prewarmScope, warm.model = warm.lastResponseID, warm.scope, "test"
-	resumed, body := states.selectRequest(c, []byte(`{"previous_response_id":"synthetic-warm","input":[]}`))
+	warm.lastResponseID = "resp_prewarm_synthetic-warm"
+	warm.model = "test"
+	warm.lastRequest = []byte("{\"input\":[]}")
+	resumed, body := states.selectRequest(c, []byte(`{"previous_response_id":"resp_prewarm_synthetic-warm","input":[]}`))
 	if resumed != main || resumed.lastResponseID != "main-response" || gjson.GetBytes(body, "previous_response_id").Exists() || gjson.GetBytes(body, "model").Str != "test" {
 		t.Fatal("prewarm polluted ordinary history")
 	}

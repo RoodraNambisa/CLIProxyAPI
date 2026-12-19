@@ -72,7 +72,8 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	c.Request = c.Request.WithContext(readCtx)
 	stopCloseOnCancel := context.AfterFunc(readCtx, func() { _ = writer.abort() })
 	defer stopCloseOnCancel()
-	incoming, readerDone := readResponsesWebsocketRequests(readCtx, stopReading, conn)
+	var inputEpoch atomic.Uint64
+	incoming, readerDone := readResponsesWebsocketRequests(readCtx, stopReading, conn, &inputEpoch)
 	defer func() { stopReading(context.Canceled); _ = writer.Close(); <-readerDone }()
 	socket := &responsesSocket{input: incoming, access: h.WebsocketAccess, live: h.BaseAPIHandler}
 	if cfg := h.ConfigSnapshot(); cfg != nil {
@@ -182,7 +183,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	}()
 
 	for {
-		message := socket.next(readCtx)
+		message := socket.next(readCtx, writer, stopReading)
 		if errReadMessage := context.Cause(readCtx); errReadMessage != nil {
 			wsTerminateErr = errReadMessage
 			if websocket.IsCloseError(errReadMessage, websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseNoStatusReceived) {
@@ -199,6 +200,12 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		if errAuth := socket.authorize(c); errAuth != nil {
 			_ = websocketControlError(writer, payload, http.StatusUnauthorized, errAuth)
 			return
+		}
+		if message.epoch != inputEpoch.Load() {
+			if errWrite := websocketControlError(writer, payload, http.StatusBadRequest, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()); errWrite != nil {
+				return
+			}
+			continue
 		}
 		// Snapshot admission when this request leaves the pipeline. A new
 		// session must never pick up a turn that is already streaming.
@@ -224,7 +231,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			}
 			continue
 		}
-		conversation, scopedPayload := conversations.selectRequest(c, request, captureModel)
+		conversation, scopedPayload, warmParent := conversations.selectTurn(c, request, captureModel)
 		payload = scopedPayload
 		if session != nil {
 			writer.beginCapture(session, seed, message, c.Request.Header, upgradeHeaders)
@@ -263,7 +270,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				modelName = strings.TrimSpace(gjson.GetBytes(conversation.lastRequest, "model").String())
 			}
 			modelName = util.ResolveAutoModel(thinking.ParseSuffix(modelName).ModelName)
-			if pinnedAuth, ok := h.AuthManager.GetByID(requestPinnedAuthID); ok && (pinnedAuth.ID == fixedTargetID || h.AuthManager.AuthSupportsRouteModel(pinnedAuth, modelName)) {
+			if pinnedAuth, ok := h.AuthManager.GetByID(requestPinnedAuthID); ok && (pinnedAuth.ID == fixedTargetID || h.AuthManager.WebsocketRouteReady(pinnedAuth, modelName)) {
 				allowIncrementalInputWithPreviousResponseID = websocketUpstreamSupportsIncrementalInput(pinnedAuth.Attributes, pinnedAuth.Metadata)
 			} else {
 				// A different model may require a different credential. Normalize
@@ -275,11 +282,26 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		if (socket.bound.AuthID == "" && conversation.modelChanged(payload)) || (conversations.upstreamScope != "" && conversations.upstreamScope != conversation.scope.Key()) {
 			allowIncrementalInputWithPreviousResponseID = false
 		}
-		if owner := conversations.responseOwner(gjson.GetBytes(payload, "previous_response_id").Str); owner != nil && owner != conversation {
+		previousID := strings.TrimSpace(gjson.GetBytes(payload, "previous_response_id").String())
+		if conversation.responseAuthID != "" && requestPinnedAuthID != conversation.responseAuthID {
+			allowIncrementalInputWithPreviousResponseID = false
+		}
+		if previousID != "" && !conversation.ownsResponse(previousID) && previousID != socket.waiting {
 			allowIncrementalInputWithPreviousResponseID = false
 		}
 
-		requestJSON, updatedLastRequest, errMsg := socket.normalize(payload, conversation, allowIncrementalInputWithPreviousResponseID)
+		localPrewarm := shouldHandleResponsesWebsocketPrewarmLocally(payload, allowIncrementalInputWithPreviousResponseID)
+		var requestJSON, updatedLastRequest []byte
+		var errMsg *interfaces.ErrorMessage
+		switch {
+		case warmParent != nil && socket.bound.AuthID == "":
+			requestJSON, updatedLastRequest, errMsg = normalizePrewarmFollowup(payload, warmParent)
+		case localPrewarm && socket.bound.AuthID == "":
+			// A fresh warmup is a new root, even in the middle of a socket.
+			requestJSON, updatedLastRequest, errMsg = normalizeResponseCreateRequest(payload)
+		default:
+			requestJSON, updatedLastRequest, errMsg = socket.normalize(payload, conversation, allowIncrementalInputWithPreviousResponseID)
+		}
 		if errMsg != nil {
 			h.LoggingAPIResponseError(context.WithValue(context.Background(), "gin", c), errMsg)
 			markAPIResponseTimestamp(c)
@@ -303,7 +325,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			}
 			continue
 		}
-		if shouldHandleResponsesWebsocketPrewarmLocally(payload, conversation.lastRequest, allowIncrementalInputWithPreviousResponseID) {
+		if localPrewarm {
 			accessContext := context.WithValue(context.Background(), "gin", c)
 			modelName := gjson.GetBytes(requestJSON, "model").String()
 			if accessError := h.ValidateModelProviderAccess(accessContext, h.HandlerType(), modelName); accessError != nil {
@@ -330,6 +352,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			if updated, errDelete := sjson.DeleteBytes(updatedLastRequest, "generate"); errDelete == nil {
 				updatedLastRequest = updated
 			}
+			conversation.resetReferences()
 			conversation.lastRequest = updatedLastRequest
 			conversation.lastResponseOutput = []byte("[]")
 			if errWrite := writeResponsesWebsocketSyntheticPrewarm(c, writer, requestJSON, wsTimelineLog, passthroughSessionID, &conversation.lastResponseID); errWrite != nil {
@@ -338,8 +361,6 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				return
 			}
 			writer.finishCapture("")
-			conversations.prewarmID = conversation.lastResponseID
-			conversations.prewarmScope = conversation.scope
 			conversation.model = gjson.GetBytes(requestJSON, "model").String()
 			conversations.trimHistory(conversation, responsesWebsocketHistoryBytesLimit)
 			continue
@@ -367,34 +388,44 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			cliCtx = requestcapture.WithRecord(cliCtx, record)
 		}
 		socket.model = modelName
-		socket.turn = &cliproxyexecutor.WebsocketTurn{Steering: socket.steering, InitialSteer: initialSteer}
-		cliCtx = cliproxyexecutor.WithWebsocketTurn(cliCtx, socket.turn)
+		turn := &cliproxyexecutor.WebsocketTurn{
+			Steering:       socket.steering,
+			InitialSteer:   initialSteer,
+			PreviousAuthID: conversation.responseAuthID,
+			Transfer:       "full",
+			AllowRecovery:  fixedTargetID == "" && !socket.steering,
+		}
+		socket.turn = turn
+		cliCtx = cliproxyexecutor.WithWebsocketTurn(cliCtx, turn)
+		cliCtx = executorhelps.WithCodexWebsocketInputEpoch(cliCtx, &inputEpoch, message.epoch)
 		cliCtx = cliproxyexecutor.WithDownstreamWebsocket(cliCtx)
-		if socket.bound.AuthID != "" || strings.TrimSpace(gjson.GetBytes(requestJSON, "previous_response_id").String()) != "" {
+		incremental := strings.TrimSpace(gjson.GetBytes(requestJSON, "previous_response_id").String()) != ""
+		if incremental {
+			turn.Transfer = "incremental"
+			turn.TrackDelivery = turn.AllowRecovery
+		} else if previousID != "" || warmParent != nil || gjson.GetBytes(payload, "type").Str == wsRequestTypeAppend {
+			turn.Transfer = "replay"
+		}
+		if socket.bound.AuthID != "" || incremental {
 			cliCtx = cliproxyexecutor.WithRequiredUpstreamWebsocket(cliCtx)
 		}
 		cliCtx = handlers.WithExecutionSessionID(cliCtx, passthroughSessionID)
-		conversation.lastAttemptedAuthID = ""
+		// Only standalone, replayable requests may move to another credential
+		// before output. Continuations must never be re-routed with a foreign ID.
 		if requestPinnedAuthID != "" {
-			conversation.lastAttemptedAuthID = requestPinnedAuthID
-			cliCtx = handlers.WithPinnedAuthID(cliCtx, requestPinnedAuthID)
-		} else {
-			cliCtx = handlers.WithSelectedAuthIDCallback(cliCtx, func(authID string) {
-				authID = strings.TrimSpace(authID)
-				if authID == "" || h == nil || h.AuthManager == nil {
-					return
-				}
-				conversation.lastAttemptedAuthID = authID
-				selectedAuth, ok := h.AuthManager.GetByID(authID)
-				if !ok || selectedAuth == nil {
-					return
-				}
-				if websocketUpstreamSupportsIncrementalInput(selectedAuth.Attributes, selectedAuth.Metadata) {
-					conversation.pinnedAuthID = authID
-				}
-			})
+			if fixedTargetID != "" || socket.steering || incremental {
+				cliCtx = handlers.WithPinnedAuthID(cliCtx, requestPinnedAuthID)
+			} else {
+				turn.PreferredAuthID = requestPinnedAuthID
+			}
 		}
-		conversations.upstreamScope = conversation.scope.Key()
+		var selectedAuth atomic.Pointer[string]
+		cliCtx = handlers.WithSelectedAuthIDCallback(cliCtx, func(authID string) {
+			if authID = strings.TrimSpace(authID); authID != "" {
+				selectedAuth.Store(&authID)
+			}
+		})
+		sameScope := conversations.upstreamScope == conversation.scope.Key()
 		if socket.steering {
 			delivered := make(chan struct{})
 			forwarding.Store(&delivered)
@@ -402,12 +433,29 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		dataChan, errChan, streamDone := h.startResponsesWebsocketStream(cliCtx, modelName, requestJSON)
 
 		completedOutput, forwardErrMsg, errForward := h.forwardResponsesWebsocket(c, writer, cliCancel, dataChan, errChan, wsTimelineLog, passthroughSessionID, conversation.tools, toolCacheTurn)
+		turn.FinishDelivery(false)
 		if done := forwarding.Swap(nil); done != nil {
 			close(*done)
 		}
 		cliCancel(nil)
 		<-streamDone
 		socket.finish(conversation.scope.Key(), modelName)
+		// A local rejection in a sibling scope did not move the upstream.
+		if turn.ConnectionChanged() || (toolCacheTurn.succeeded && !turn.UsedHTTPFallback()) {
+			conversations.upstreamScope = conversation.scope.Key()
+		}
+		conversation.lastAttemptedAuthID = requestPinnedAuthID
+		if selected := selectedAuth.Load(); selected != nil {
+			conversation.lastAttemptedAuthID = *selected
+			conversation.pinnedAuthID = ""
+			if !turn.UsedHTTPFallback() {
+				if *selected == requestPinnedAuthID && allowIncrementalInputWithPreviousResponseID {
+					conversation.pinnedAuthID = *selected
+				} else if selectedAuth, ok := h.AuthManager.GetByID(*selected); ok && websocketUpstreamSupportsIncrementalInput(selectedAuth.Attributes, selectedAuth.Metadata) {
+					conversation.pinnedAuthID = *selected
+				}
+			}
+		}
 		if writer.capture.record != nil {
 			switch {
 			case forwardErrMsg != nil && (forwardErrMsg.StatusCode == 499 || errors.Is(forwardErrMsg.Error, context.Canceled)):
@@ -436,6 +484,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			if conversation.scope.Kind != "prewarm" {
 				toolCacheTurn.commit()
 			}
+			conversation.advanceReferences(conversation.lastAttemptedAuthID, modelName, sameScope && conversation.pinnedAuthID != "" && allowIncrementalInputWithPreviousResponseID && !turn.ConnectionChanged() && sharedBranchDefaults(conversation.lastRequest, updatedLastRequest))
 			conversation.model = modelName
 			conversation.commitResponse(updatedLastRequest, completedOutput, toolCacheTurn.responseID)
 			conversations.trimHistory(conversation, responsesWebsocketHistoryBytesLimit)
@@ -491,8 +540,10 @@ func normalizeResponseCreateRequest(rawJSON []byte) ([]byte, []byte, *interfaces
 		normalized = bytes.Clone(rawJSON)
 	}
 	normalized, _ = sjson.SetBytes(normalized, "stream", true)
-	if !gjson.GetBytes(normalized, "input").Exists() {
+	if input := gjson.Get(websocketTranscriptView(normalized), "input"); !input.Exists() {
 		normalized, _ = sjson.SetRawBytes(normalized, "input", []byte("[]"))
+	} else if !input.IsArray() {
+		return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: fmt.Errorf("websocket request requires array field: input")}
 	}
 
 	modelName := strings.TrimSpace(gjson.GetBytes(normalized, "model").String())
@@ -521,33 +572,31 @@ func normalizeResponseSubsequentRequest(rawJSON []byte, lastRequest []byte, last
 		}
 	}
 
-	// Compaction can cause clients to replace local websocket history with a new
-	// compact transcript on the next `response.create`. When the input already
-	// contains historical model output items, treating it as an incremental append
-	// duplicates stale turn-state and can leave late orphaned function_call items.
-	if shouldReplaceWebsocketTranscript(rawJSON, nextInput) {
+	// A fresh create can replace history without explicit compaction markers.
+	// A referenced turn still needs its full history when changing credentials.
+	prev := strings.TrimSpace(gjson.GetBytes(rawJSON, "previous_response_id").String())
+	freshCreate := prev == "" && strings.TrimSpace(gjson.GetBytes(rawJSON, "type").String()) == wsRequestTypeCreate
+	if shouldReplaceWebsocketTranscript(rawJSON, nextInput) ||
+		(freshCreate && websocketHasUnansweredToolCalls(lastResponseOutput, nextInput)) {
 		normalized := normalizeResponseTranscriptReplacement(rawJSON, lastRequest)
 		return normalized, bytes.Clone(normalized), nil
 	}
 
-	// Websocket v2 mode uses response.create with previous_response_id + incremental input.
-	// Do not expand it into a full input transcript; upstream expects the incremental payload.
-	if allowIncrementalInputWithPreviousResponseID {
-		if prev := strings.TrimSpace(gjson.GetBytes(rawJSON, "previous_response_id").String()); prev != "" {
-			normalized, errDelete := sjson.DeleteBytes(rawJSON, "type")
-			if errDelete != nil {
-				normalized = bytes.Clone(rawJSON)
-			}
-			if !gjson.GetBytes(normalized, "model").Exists() {
-				modelName := strings.TrimSpace(gjson.GetBytes(lastRequest, "model").String())
-				if modelName != "" {
-					normalized, _ = sjson.SetBytes(normalized, "model", modelName)
-				}
-			}
-			normalized = inheritResponseInstructions(normalized, lastRequest)
-			normalized, _ = sjson.SetBytes(normalized, "stream", true)
-			return normalized, bytes.Clone(normalized), nil
+	// A native continuation needs only the new input and its response ID.
+	if allowIncrementalInputWithPreviousResponseID && prev != "" {
+		normalized, errDelete := sjson.DeleteBytes(rawJSON, "type")
+		if errDelete != nil {
+			normalized = bytes.Clone(rawJSON)
 		}
+		if !gjson.GetBytes(normalized, "model").Exists() {
+			modelName := strings.TrimSpace(gjson.GetBytes(lastRequest, "model").String())
+			if modelName != "" {
+				normalized, _ = sjson.SetBytes(normalized, "model", modelName)
+			}
+		}
+		normalized = inheritResponseInstructions(normalized, lastRequest)
+		normalized, _ = sjson.SetBytes(normalized, "stream", true)
+		return normalized, bytes.Clone(normalized), nil
 	}
 
 	normalized, errMerge := mergeResponsesWebsocketInput(rawJSON, lastRequest, lastResponseOutput, nextInput)
@@ -576,19 +625,21 @@ func shouldReplaceWebsocketTranscript(rawJSON []byte, nextInput gjson.Result) bo
 		return true
 	}
 
-	for _, item := range nextInput.Array() {
+	// An explicit append can include both sides of a tool exchange. Only an
+	// explicit compaction item replaces the transcript in that case.
+	replace := false
+	nextInput.ForEach(func(_, item gjson.Result) bool {
 		switch strings.TrimSpace(item.Get("type").String()) {
-		case "function_call", "custom_tool_call", "video_metadata_call", "video_read_call", "compaction", "compaction_summary":
-			return true
+		case "compaction", "compaction_summary":
+			replace = true
+		case "function_call", "custom_tool_call", "video_metadata_call", "video_read_call":
+			replace = requestType == wsRequestTypeCreate
 		case "message":
-			role := strings.TrimSpace(item.Get("role").String())
-			if role == "assistant" {
-				return true
-			}
+			replace = requestType == wsRequestTypeCreate && strings.TrimSpace(item.Get("role").String()) == "assistant"
 		}
-	}
-
-	return false
+		return !replace
+	})
+	return replace
 }
 
 func normalizeResponseTranscriptReplacement(rawJSON []byte, lastRequest []byte) []byte {
@@ -737,8 +788,8 @@ func responsesWebsocketAuthAvailableForModel(auth *coreauth.Auth, modelName stri
 	return true
 }
 
-func shouldHandleResponsesWebsocketPrewarmLocally(rawJSON []byte, lastRequest []byte, allowIncrementalInputWithPreviousResponseID bool) bool {
-	if allowIncrementalInputWithPreviousResponseID || len(lastRequest) != 0 {
+func shouldHandleResponsesWebsocketPrewarmLocally(rawJSON []byte, allowIncrementalInputWithPreviousResponseID bool) bool {
+	if allowIncrementalInputWithPreviousResponseID || gjson.GetBytes(rawJSON, "previous_response_id").Str != "" {
 		return false
 	}
 	if strings.TrimSpace(gjson.GetBytes(rawJSON, "type").String()) != wsRequestTypeCreate {
@@ -870,6 +921,7 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 	completedOutput := []byte("[]")
 	outputItemsByIndex := make(map[int64][]byte)
 	var outputItemsFallback [][]byte
+	outputStarted := false
 	forwardError := func(errMsg *interfaces.ErrorMessage, warnWriteFailure bool) (*interfaces.ErrorMessage, error) {
 		if errMsg == nil {
 			cancel(nil)
@@ -877,6 +929,18 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 		}
 		h.LoggingAPIResponseError(context.WithValue(context.Background(), "gin", c), errMsg)
 		markAPIResponseTimestamp(c)
+		replay, overloaded, pool := websocketRecoveryDecision(socket, errMsg, outputStarted)
+		if replay {
+			cancel(errMsg.Error)
+			errClose := writer.closeForRecovery(websocket.CloseServiceRestart, "resend full conversation without previous_response_id")
+			if errClose == websocket.ErrCloseSent {
+				socket.turn.FinishDelivery(true)
+			}
+			return errMsg, errClose
+		}
+		if overloaded {
+			errMsg = websocketPoolHeaders(errMsg, pool)
+		}
 		if matched, errClose := writer.closeForUpstreamError(errMsg.Error); matched {
 			cancel(errMsg.Error)
 			if errClose != nil {
@@ -905,6 +969,9 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 			return errMsg, errWrite
 		}
 		cancel(errMsg.Error)
+		if overloaded {
+			return errMsg, writer.closeForRecovery(websocket.CloseTryAgainLater, "upstream overloaded")
+		}
 		return errMsg, nil
 	}
 
@@ -954,6 +1021,16 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 					if errMsg := takePendingStreamError(errs); errMsg != nil {
 						forwardErrMsg, errForward := forwardError(errMsg, false)
 						return completedOutput, forwardErrMsg, errForward
+					}
+					// A disconnect can make both the closed stream and ctx.Done ready.
+					if err := c.Request.Context().Err(); err != nil {
+						cancel(err)
+						return completedOutput, nil, err
+					}
+					// The disconnect observer may own the terminal write before the reader exits.
+					if writer.closing.Load() {
+						cancel(websocket.ErrCloseSent)
+						return completedOutput, nil, websocket.ErrCloseSent
 					}
 					errMsg := &interfaces.ErrorMessage{
 						StatusCode: http.StatusRequestTimeout,
@@ -1020,6 +1097,10 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 							projected = h.RewriteExecutionErrorResponseForGin(c, payloadErrMsg)
 							projected = h.ProjectChatGPTWebImageErrorResponse(c, projected, payloads[i])
 						}
+						if replay, overloaded, _ := websocketRecoveryDecision(socket, projected, outputStarted); replay || overloaded {
+							msg, err := forwardError(projected, true)
+							return completedOutput, msg, err
+						}
 						if projected != payloadErrMsg {
 							var errRewrite error
 							payloads[i], errRewrite = rewriteResponsesWebsocketTerminalErrorPayload(payloads[i], projected)
@@ -1038,6 +1119,15 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 				// 	websocketPayloadEventType(payloads[i]),
 				// 	websocketPayloadPreview(payloads[i]),
 				// )
+				if payloadErrMsg != nil {
+					payloads[i] = normalizeWebsocketErrorFields(payloads[i], false)
+				} else {
+					switch eventType {
+					case "response.created", "response.in_progress", "codex.rate_limits", "codex.response.metadata", "response.metadata", "keepalive":
+					default:
+						outputStarted = true
+					}
+				}
 				writePayload := writeResponsesWebsocketPayload
 				if responsesWebsocketTerminalEvent(eventType) {
 					writePayload = writeResponsesWebsocketTerminalPayload
@@ -1108,6 +1198,12 @@ func responsesWebsocketErrorMessageFromPayload(payload []byte) *interfaces.Error
 	}
 	if status <= 0 {
 		status = int(gjson.GetBytes(payload, "response.error.status").Int())
+	}
+	if status <= 0 {
+		status = executorhelps.CodexTerminalHTTPStatus(payload)
+	}
+	if status <= 0 {
+		status = executorhelps.CodexBootstrapOverloadStatus(payload)
 	}
 	if status <= 0 {
 		status = http.StatusInternalServerError
@@ -1429,11 +1525,8 @@ func buildResponsesWebsocketErrorPayloadForClient(base *handlers.BaseAPIHandler,
 	}
 
 	if len(body) > 0 && json.Valid(body) {
-		errorNode := gjson.GetBytes(body, "error")
-		if errorNode.Exists() {
-			payload, errSet = sjson.SetRawBytes(payload, "error", []byte(errorNode.Raw))
-		} else {
-			payload, errSet = sjson.SetRawBytes(payload, "error", body)
+		if obj := websocketErrorObject(body); len(obj) != 0 {
+			payload, errSet = sjson.SetRawBytes(payload, "error", obj)
 		}
 		if errSet != nil {
 			return nil, errSet
@@ -1451,7 +1544,7 @@ func buildResponsesWebsocketErrorPayloadForClient(base *handlers.BaseAPIHandler,
 		}
 	}
 
-	return payload, nil
+	return normalizeWebsocketErrorFields(payload, true), nil
 }
 
 func appendWebsocketEvent(builder *strings.Builder, eventType string, payload []byte) {

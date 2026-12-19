@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -91,7 +92,7 @@ func TestResponsesWebsocketReaderPreservesOrderAndStopsWithQueuedInput(t *testin
 		stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		defer stopClose()
 		defer func() { _ = conn.Close() }()
-		messages, readerDone := readResponsesWebsocketRequests(ctx, cancel, conn)
+		messages, readerDone := readResponsesWebsocketRequests(ctx, cancel, conn, &atomic.Uint64{})
 		ready <- messages
 		<-readerDone
 	}))

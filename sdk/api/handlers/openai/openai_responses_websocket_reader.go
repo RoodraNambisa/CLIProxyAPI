@@ -2,18 +2,20 @@ package openai
 
 import (
 	"context"
+	"sync/atomic"
 
 	"github.com/gorilla/websocket"
 )
 
 type responsesWebsocketRequestMessage struct {
+	epoch   uint64
 	kind    int
 	payload []byte
 }
 
 // One reader handles peer control frames while a response is streaming. Its
 // bounded queue applies backpressure to pipelined requests without another writer.
-func readResponsesWebsocketRequests(ctx context.Context, cancel context.CancelCauseFunc, conn *websocket.Conn) (<-chan responsesWebsocketRequestMessage, <-chan struct{}) {
+func readResponsesWebsocketRequests(ctx context.Context, cancel context.CancelCauseFunc, conn *websocket.Conn, epoch *atomic.Uint64) (<-chan responsesWebsocketRequestMessage, <-chan struct{}) {
 	messages := make(chan responsesWebsocketRequestMessage, 1)
 	done := make(chan struct{})
 	go func() {
@@ -25,7 +27,7 @@ func readResponsesWebsocketRequests(ctx context.Context, cancel context.CancelCa
 				return
 			}
 			select {
-			case messages <- responsesWebsocketRequestMessage{kind: kind, payload: payload}:
+			case messages <- responsesWebsocketRequestMessage{kind: kind, payload: payload, epoch: epoch.Load()}:
 			case <-ctx.Done():
 				return
 			}
