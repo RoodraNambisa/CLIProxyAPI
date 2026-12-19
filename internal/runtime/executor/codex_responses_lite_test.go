@@ -1,10 +1,11 @@
 package executor
 
 import (
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -93,14 +94,40 @@ func TestCodexResponsesLiteImageUsageUsesDeclaredModel(t *testing.T) {
 }
 
 func TestCodexResponsesLiteWireTurnsAndHTTPHeaders(t *testing.T) {
-	for _, useWebsocket := range []bool{false, true} {
-		t.Run(fmt.Sprintf("websocket=%t", useWebsocket), func(t *testing.T) {
-			payloads := make(chan []byte, 2)
-			requestHeaders := make(chan http.Header, 2)
+	turns := []struct {
+		metadata string
+		lite     bool
+	}{
+		{`"true"`, true},
+		{`false`, false},
+		{`true`, true},
+		{"", false},
+		{`"false"`, false},
+	}
+	for _, tc := range []struct {
+		name                string
+		websocket, fallback bool
+		wantUpgrades        int32
+	}{
+		{name: "websocket=false"},
+		{name: "websocket=true", websocket: true, wantUpgrades: 1},
+		{name: "websocket-http-fallback", websocket: true, fallback: true, wantUpgrades: int32(len(turns))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payloads := make(chan []byte, 1)
+			requestHeaders := make(chan http.Header, 1)
+			var upgrades atomic.Int32
 			terminal := []byte(`{"type":"response.completed","response":{"id":"resp_lite","output":[]}}`)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requestHeaders <- r.Header.Clone()
-				if useWebsocket {
+				if websocket.IsWebSocketUpgrade(r) {
+					upgrades.Add(1)
+					if got := r.Header.Get(helps.CodexResponsesLiteHeader); got != "" {
+						t.Errorf("unexpected Lite handshake header %q", got)
+					}
+					if tc.fallback {
+						w.WriteHeader(http.StatusUpgradeRequired)
+						return
+					}
 					upgrader := websocket.Upgrader{}
 					conn, err := upgrader.Upgrade(w, r, nil)
 					if err != nil {
@@ -108,7 +135,7 @@ func TestCodexResponsesLiteWireTurnsAndHTTPHeaders(t *testing.T) {
 						return
 					}
 					defer func() { _ = conn.Close() }()
-					for range 2 {
+					for range turns {
 						_, body, errRead := conn.ReadMessage()
 						if errRead != nil {
 							t.Error(errRead)
@@ -122,6 +149,7 @@ func TestCodexResponsesLiteWireTurnsAndHTTPHeaders(t *testing.T) {
 					}
 					return
 				}
+				requestHeaders <- r.Header.Clone()
 				body, err := io.ReadAll(r.Body)
 				if err != nil {
 					t.Error(err)
@@ -137,25 +165,25 @@ func TestCodexResponsesLiteWireTurnsAndHTTPHeaders(t *testing.T) {
 			var executor cliproxyauth.ProviderExecutor = NewCodexExecutor(cfg)
 			ctx := t.Context()
 			opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("codex")}
-			if useWebsocket {
+			if tc.websocket {
 				ws := NewCodexWebsocketsExecutor(cfg)
 				session := uuid.NewString()
 				defer ws.CloseExecutionSession(session)
 				opts.Metadata = map[string]any{cliproxyexecutor.ExecutionSessionMetadataKey: session}
 				executor = ws
-				ctx = cliproxyexecutor.WithDownstreamWebsocket(ctx)
+				// The original handshake stays enabled even when subsequent frames omit Lite.
+				ctx = cliproxyexecutor.WithDownstreamWebsocket(contextWithGinHeaders(map[string]string{helps.CodexResponsesLiteHeader: "true"}))
 			}
-			for index := range 2 {
-				opts.Headers = http.Header{helps.CodexResponsesLiteHeader: []string{"false"}}
+			for index, turn := range turns {
 				metadata := ""
-				if index == 0 {
-					opts.Headers.Set(helps.CodexResponsesLiteHeader, "true")
-					if useWebsocket {
-						metadata = `,"client_metadata":{"ws_request_header_x_openai_internal_codex_responses_lite":"true"}`
-					}
+				if !tc.websocket {
+					opts.Headers = make(http.Header)
+					opts.Headers.Set(helps.CodexResponsesLiteHeader, strconv.FormatBool(turn.lite))
+				} else if turn.metadata != "" {
+					metadata = `,"client_metadata":{"ws_request_header_x_openai_internal_codex_responses_lite":` + turn.metadata + `}`
 				}
-				body := []byte(`{"model":"gpt-6-astra","input":[{"type":"additional_tools","tools":[{"type":"custom","name":"exec"}]},{"role":"user","content":"hello"}],"parallel_tool_calls":true,"tool_choice":"required"` + metadata + `}`)
-				result, err := executor.ExecuteStream(ctx, auth, cliproxyexecutor.Request{Model: "gpt-6-astra", Payload: body}, opts)
+				body := []byte(`{"model":"gpt-6.3-astra","reasoning":{"effort":"high"},"input":[{"type":"additional_tools","tools":[{"type":"custom","name":"exec"}]},{"role":"user","content":"hello"}],"parallel_tool_calls":true,"tool_choice":"required"` + metadata + `}`)
+				result, err := executor.ExecuteStream(ctx, auth, cliproxyexecutor.Request{Model: "gpt-6.3-astra", Payload: body}, opts)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -165,18 +193,28 @@ func TestCodexResponsesLiteWireTurnsAndHTTPHeaders(t *testing.T) {
 					}
 				}
 				got := <-payloads
-				if gjson.GetBytes(got, "parallel_tool_calls").Bool() != (index == 1) {
-					t.Fatal("wire mode was stale or inferred from the model name")
+				if value := gjson.GetBytes(got, helps.CodexResponsesLiteMetadata).Raw; value != gjson.GetBytes(body, helps.CodexResponsesLiteMetadata).Raw {
+					t.Errorf("turn %d changed Lite metadata to %q", index, value)
+				}
+				if gjson.GetBytes(got, "reasoning.context").Exists() || gjson.GetBytes(got, "parallel_tool_calls").Raw != strconv.FormatBool(!turn.lite) {
+					t.Errorf("turn %d unexpected reasoning or tool controls: %s", index, got)
 				}
 				if gjson.GetBytes(got, "input.0.type").String() != "additional_tools" || gjson.GetBytes(got, "tool_choice").String() != "required" {
 					t.Fatal("Lite declarations or choice were lost")
 				}
-				if !useWebsocket {
+				if !tc.websocket || tc.fallback {
 					headers := <-requestHeaders
-					if (headers.Get(helps.CodexResponsesLiteHeader) == "true") != (index == 0) {
-						t.Fatal("HTTP Lite header disagrees with body normalization")
+					want := ""
+					if turn.lite {
+						want = "true"
+					}
+					if value := headers.Get(helps.CodexResponsesLiteHeader); value != want {
+						t.Errorf("turn %d HTTP Lite header = %q, want %q", index, value, want)
 					}
 				}
+			}
+			if got := upgrades.Load(); got != tc.wantUpgrades {
+				t.Errorf("websocket upgrade attempts = %d, want %d", got, tc.wantUpgrades)
 			}
 		})
 	}
