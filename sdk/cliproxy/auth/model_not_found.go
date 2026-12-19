@@ -20,7 +20,7 @@ func IsModelNotFoundError(err error) bool {
 	}
 	switch statusCodeFromError(err) {
 	case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden,
-		http.StatusTooManyRequests, http.StatusRequestEntityTooLarge:
+		http.StatusMethodNotAllowed, http.StatusTooManyRequests, http.StatusRequestEntityTooLarge:
 		return false
 	}
 	body := strings.TrimSpace(err.Error())

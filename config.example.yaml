@@ -710,6 +710,10 @@ admission:
   max-queued-bytes: 268435456 # 256 MiB of retained request bodies, shared by Key and routing queues.
 
 routing:
+  cooldown:
+    # Only for model cooldowns. Zero preserves the original response status (429 or 503).
+    # Set 400-599 to override the client status without changing retry decisions.
+    status-code: 0
   # Applies to Codex and OpenAI-compatible channels. Inherit preserves the
   # original client controls and payload rules. Other choices: allow-client,
   # force-standard (default), force-fast (priority), default-fast (if absent).

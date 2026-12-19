@@ -228,10 +228,10 @@ func (f *responsesSSEFramer) Flush(w io.Writer) {
 }
 
 func writeResponsesStreamError(w io.Writer, errMsg *interfaces.ErrorMessage) {
-	writeResponsesStreamErrorForClient(w, errMsg, false)
+	writeResponsesStreamErrorForClient(nil, w, errMsg, false)
 }
 
-func writeResponsesStreamErrorForClient(w io.Writer, errMsg *interfaces.ErrorMessage, codexClient bool) {
+func writeResponsesStreamErrorForClient(base *handlers.BaseAPIHandler, w io.Writer, errMsg *interfaces.ErrorMessage, codexClient bool) {
 	if w == nil || errMsg == nil {
 		return
 	}
@@ -239,14 +239,7 @@ func writeResponsesStreamErrorForClient(w io.Writer, errMsg *interfaces.ErrorMes
 		_, _ = fmt.Fprintf(w, "\n\nevent: error\ndata: %s\n\n", string(body))
 		return
 	}
-	status := http.StatusInternalServerError
-	if errMsg.StatusCode > 0 {
-		status = errMsg.StatusCode
-	}
-	errText := http.StatusText(status)
-	if errMsg.Error != nil && errMsg.Error.Error() != "" {
-		errText = errMsg.Error.Error()
-	}
+	status, errText, _ := base.ClientErrorDetails(errMsg)
 	if handlers.IsErrorResponseRewritten(errMsg) {
 		status = handlers.OriginalErrorStatusCode(errMsg)
 		errText = handlers.OriginalErrorText(errMsg)
@@ -262,10 +255,14 @@ func writeResponsesStreamErrorForClient(w io.Writer, errMsg *interfaces.ErrorMes
 }
 
 func (h *OpenAIResponsesAPIHandler) writePublicResponsesStreamError(c *gin.Context, w io.Writer, errMsg *interfaces.ErrorMessage) {
-	if h != nil && h.BaseAPIHandler != nil {
-		errMsg = h.ProjectChatGPTWebImageErrorResponse(c, errMsg)
+	var base *handlers.BaseAPIHandler
+	if h != nil {
+		base = h.BaseAPIHandler
 	}
-	writeResponsesStreamErrorForClient(w, errMsg, isCodexResponsesClientRequest(c))
+	if base != nil {
+		errMsg = base.ProjectChatGPTWebImageErrorResponse(c, errMsg)
+	}
+	writeResponsesStreamErrorForClient(base, w, errMsg, isCodexResponsesClientRequest(c))
 }
 
 func (f *responsesSSEFramer) passthroughEnabled() bool {

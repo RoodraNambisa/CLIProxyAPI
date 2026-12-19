@@ -21,6 +21,7 @@ import (
 	fhttptrace "github.com/bogdanfinn/fhttp/httptrace"
 	"github.com/google/uuid"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxyregion"
@@ -2750,6 +2751,7 @@ type chatGPTWebHTTPError struct {
 	headers                    http.Header
 	path                       string
 	lifecycleError             *chatgptwebauth.AuthError
+	cloudflareSignatureBlock   bool
 	turnstileFinalizeRejection bool
 	sentinelFinalizeRejection  bool
 	libraryStorageRejected     bool
@@ -2760,6 +2762,9 @@ type chatGPTWebHTTPError struct {
 }
 
 func (e chatGPTWebHTTPError) RequestCommitted() bool { return e.requestCommitted }
+
+// Keep only the classification when the non-JSON body is redacted.
+func (e chatGPTWebHTTPError) IsCloudflareSignatureBlock() bool { return e.cloudflareSignatureBlock }
 
 func (e chatGPTWebHTTPError) ExecutionResultErrorCode() string {
 	if e.uploadRateLimited {
@@ -2831,6 +2836,7 @@ func (e chatGPTWebHTTPError) ChatGPTWebLifecycleError() *chatgptwebauth.AuthErro
 }
 
 func newChatGPTWebStatusError(code int, path string, body []byte, headers fhttp.Header) chatGPTWebHTTPError {
+	signatureBlock := code == http.StatusForbidden && clienterror.IsCloudflareSignatureBlockText(string(body))
 	sanitizedBody := chatGPTWebStatusErrorBody(path, body)
 	lifecycleError := chatgptwebauth.ClassifyPermanentAccountResponse(code, body)
 	if lifecycleError == nil {
@@ -2852,6 +2858,7 @@ func newChatGPTWebStatusError(code int, path string, body []byte, headers fhttp.
 		statusErr:                  statusErr{code: code, msg: strings.TrimSpace(string(sanitizedBody))},
 		path:                       path,
 		lifecycleError:             lifecycleError,
+		cloudflareSignatureBlock:   signatureBlock,
 		turnstileFinalizeRejection: turnstileFinalizeRejection,
 		sentinelFinalizeRejection:  sentinelFinalizeRejection,
 		diagnostic:                 helps.ClassifyChatGPTWebHTTPDiagnostic(code, path, body, headers),
@@ -2867,7 +2874,7 @@ func newChatGPTWebStatusError(code int, path string, body []byte, headers fhttp.
 		err.statusErr.skipAuthResult = true
 		err.statusErr.retryOtherAuth = true
 	} else {
-		if code == http.StatusForbidden && chatGPTWebRequestScopedForbidden(path, body) {
+		if signatureBlock || (code == http.StatusForbidden && chatGPTWebRequestScopedForbidden(path, body)) {
 			err.statusErr.skipAuthResult = true
 			err.statusErr.retryOtherAuth = false
 		}

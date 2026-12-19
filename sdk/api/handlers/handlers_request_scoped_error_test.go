@@ -49,7 +49,7 @@ func TestRequestScopedActionsAcrossHandlerBootstrap(t *testing.T) {
 	for _, providerRules := range []bool{false, true} {
 		for _, format := range []string{"openai", "openai-response"} {
 			for _, action := range []string{"stop", "stop-and-cooldown", "continue", "continue-and-cooldown"} {
-				for _, scenario := range []string{"empty", "control", "content", "released", "policy"} {
+				for _, scenario := range []string{"empty", "control", "content", "released", "policy", "method", "signature"} {
 					t.Run(fmt.Sprintf("provider=%t/%s/%s/%s", providerRules, format, action, scenario), func(t *testing.T) {
 						fault := &coreauth.Error{HTTPStatus: 500, Message: "fixture-failure"}
 						exec := &requestScopedHandlerExecutor{fault: fault, release: scenario == "released"}
@@ -58,6 +58,12 @@ func TestRequestScopedActionsAcrossHandlerBootstrap(t *testing.T) {
 							exec.preamble = "event: pending\nid: 1\nretry: 1000\n\n"
 						case "content":
 							exec.preamble = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"
+						case "method":
+							fault.HTTPStatus = 405
+							fault.Message = "Method Not Allowed"
+						case "signature":
+							fault.HTTPStatus = 403
+							fault.Message = "error code: 1010"
 						case "policy":
 							fault.HTTPStatus = 403
 							fault.Message = `{"error":{"code":"misalignment_policy_violation"}}`
@@ -126,10 +132,10 @@ func TestRequestScopedActionsAcrossHandlerBootstrap(t *testing.T) {
 						if scenario == "content" && !strings.Contains(output.String(), `"delta":"partial"`) {
 							t.Fatal("committed output was lost")
 						}
-						if scenario == "policy" {
+						if scenario == "policy" || scenario == "method" || scenario == "signature" {
 							for _, auth := range manager.List() {
 								if auth.Unavailable || len(auth.ModelStates) != 0 {
-									t.Fatal("policy action changed credential health")
+									t.Fatal("request fault changed credential health")
 								}
 							}
 						}

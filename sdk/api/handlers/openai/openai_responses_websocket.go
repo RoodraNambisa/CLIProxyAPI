@@ -128,7 +128,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 								base := disconnectHandler.Load()
 								projected := base.RewriteExecutionErrorResponseForGin(c, handlers.ExecutionErrorMessage(err))
 								projected = base.ProjectChatGPTWebImageErrorResponse(c, projected)
-								return buildResponsesWebsocketErrorPayload(projected)
+								return buildResponsesWebsocketErrorPayloadForClient(base, projected)
 							})
 						}
 					}()
@@ -1375,44 +1375,26 @@ func websocketJSONPayloadsFromChunk(chunk []byte) [][]byte {
 	return payloads
 }
 
-func writeResponsesWebsocketError(conn responsesWebsocketOutput, wsTimelineLog *strings.Builder, errMsg *interfaces.ErrorMessage, redactors ...*util.PromptCacheLogRedactor) ([]byte, error) {
-	payload, errBuild := buildResponsesWebsocketErrorPayload(errMsg)
+func (h *OpenAIResponsesAPIHandler) writePublicResponsesWebsocketError(c *gin.Context, conn responsesWebsocketOutput, wsTimelineLog *strings.Builder, errMsg *interfaces.ErrorMessage) ([]byte, error) {
+	var base *handlers.BaseAPIHandler
+	if h != nil && h.BaseAPIHandler != nil {
+		base = h.BaseAPIHandler
+		errMsg = base.ProjectChatGPTWebImageErrorResponse(c, errMsg)
+	}
+	payload, errBuild := buildResponsesWebsocketErrorPayloadForClient(base, errMsg)
 	if errBuild != nil {
 		return nil, errBuild
 	}
-	return payload, writeResponsesWebsocketTerminalPayload(conn, wsTimelineLog, payload, time.Now(), redactors...)
-}
-
-func (h *OpenAIResponsesAPIHandler) writePublicResponsesWebsocketError(c *gin.Context, conn responsesWebsocketOutput, wsTimelineLog *strings.Builder, errMsg *interfaces.ErrorMessage) ([]byte, error) {
-	if h != nil && h.BaseAPIHandler != nil {
-		errMsg = h.ProjectChatGPTWebImageErrorResponse(c, errMsg)
-	}
-	return writeResponsesWebsocketError(conn, wsTimelineLog, errMsg, util.PromptCacheLogForGin(c))
+	return payload, writeResponsesWebsocketTerminalPayload(conn, wsTimelineLog, payload, time.Now(), util.PromptCacheLogForGin(c))
 }
 
 func buildResponsesWebsocketErrorPayload(errMsg *interfaces.ErrorMessage) ([]byte, error) {
-	status := http.StatusInternalServerError
-	errText := http.StatusText(status)
-	if errMsg != nil {
-		if errMsg.StatusCode > 0 {
-			status = errMsg.StatusCode
-			errText = http.StatusText(status)
-		}
-		if errMsg.Error != nil && strings.TrimSpace(errMsg.Error.Error()) != "" {
-			errText = errMsg.Error.Error()
-		}
-	}
+	return buildResponsesWebsocketErrorPayloadForClient(nil, errMsg)
+}
 
-	body, rewriteBody := handlers.RewrittenErrorResponseBody(errMsg)
-	if !rewriteBody {
-		bodyStatus := status
-		bodyText := errText
-		if handlers.IsErrorResponseRewritten(errMsg) {
-			bodyStatus = handlers.OriginalErrorStatusCode(errMsg)
-			bodyText = handlers.OriginalErrorText(errMsg)
-		}
-		body = handlers.BuildErrorResponseBody(bodyStatus, bodyText)
-	}
+func buildResponsesWebsocketErrorPayloadForClient(base *handlers.BaseAPIHandler, errMsg *interfaces.ErrorMessage) ([]byte, error) {
+	status, errText, _ := base.ClientErrorDetails(errMsg)
+	body := handlers.BuildErrorResponseBodyForMessage(status, errText, errMsg)
 	payload := []byte(`{}`)
 	var errSet error
 	payload, errSet = sjson.SetBytes(payload, "type", wsEventTypeError)

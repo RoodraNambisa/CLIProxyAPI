@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
@@ -585,6 +586,9 @@ func BuildErrorResponseBody(status int, errText string) []byte {
 	case http.StatusForbidden:
 		errType = "permission_error"
 		code = "permission_denied"
+		if clienterror.IsCloudflareSignatureBlockText(errText) {
+			code = "unauthorized_client"
+		}
 	case http.StatusTooManyRequests:
 		errType = "rate_limit_error"
 		code = "rate_limit_exceeded"
@@ -1965,13 +1969,17 @@ func applyErrorAddonHeaders(dst http.Header, addon http.Header, passthroughHeade
 	}
 }
 
-// WriteErrorResponse writes an error message to the response writer using the HTTP status embedded in the message.
+// WriteErrorResponse writes the final client-facing error.
 func (h *BaseAPIHandler) WriteErrorResponse(c *gin.Context, msg *interfaces.ErrorMessage) {
+	h.WriteErrorResponseWithCooldownBody(c, msg, nil)
+}
+
+// WriteErrorResponseWithCooldownBody allows protocol-specific cooldown envelopes
+// to share the same configuration snapshot, headers, and response logging.
+func (h *BaseAPIHandler) WriteErrorResponseWithCooldownBody(c *gin.Context, msg *interfaces.ErrorMessage, encode func(int, string) []byte) {
 	msg = h.ProjectChatGPTWebImageErrorResponse(c, msg)
-	status := http.StatusInternalServerError
-	if msg != nil && msg.StatusCode > 0 {
-		status = msg.StatusCode
-	}
+	cfg := h.ConfigSnapshot()
+	status, errText, cooldown := clientErrorDetails(cfg, msg)
 	if IsErrorResponseRewritten(msg) {
 		_, bodyRewritten := RewrittenErrorResponseBody(msg)
 		for key := range c.Writer.Header() {
@@ -1981,22 +1989,16 @@ func (h *BaseAPIHandler) WriteErrorResponse(c *gin.Context, msg *interfaces.Erro
 		}
 	}
 	if msg != nil && msg.Addon != nil {
-		applyErrorAddonHeaders(c.Writer.Header(), msg.Addon, PassthroughHeadersEnabled(h.Cfg))
+		applyErrorAddonHeaders(c.Writer.Header(), msg.Addon, PassthroughHeadersEnabled(cfg))
 	}
 
-	errText := http.StatusText(status)
-	if msg != nil && msg.Error != nil {
-		if v := strings.TrimSpace(msg.Error.Error()); v != "" {
-			errText = v
-		}
+	var body []byte
+	if cooldown && encode != nil {
+		body = encode(status, errText)
+	} else {
+		body = BuildErrorResponseBodyForMessage(status, errText, msg)
 	}
-
-	body := BuildErrorResponseBodyForMessage(status, errText, msg)
-	var cause error
-	if msg != nil {
-		cause = msg.Error
-	}
-	logging.RecordResponseError(c, status, body, cause)
+	logging.RecordResponseError(c, status, body, clientErrorCause(msg, status))
 	// Append first to preserve upstream response logs, then drop duplicate payloads if already recorded.
 	var previous []byte
 	if existing, exists := c.Get("API_RESPONSE"); exists {
@@ -2025,12 +2027,10 @@ func (h *BaseAPIHandler) recordResponseError(c *gin.Context, msg *interfaces.Err
 	if c == nil || msg == nil || msg.StatusCode == 499 || (msg.StatusCode < 400 && errors.Is(msg.Error, context.Canceled)) {
 		return
 	}
-	body, projected := h.BuildPublicErrorResponseBody(c, msg)
-	status := http.StatusInternalServerError
-	if projected != nil && projected.StatusCode > 0 {
-		status = projected.StatusCode
-	}
-	logging.RecordResponseError(c, status, body, msg.Error)
+	projected := h.ProjectChatGPTWebImageErrorResponse(c, msg)
+	status, text, _ := h.ClientErrorDetails(projected)
+	body := BuildErrorResponseBodyForMessage(status, text, projected)
+	logging.RecordResponseError(c, status, body, clientErrorCause(msg, status))
 }
 
 func (h *BaseAPIHandler) LoggingAPIResponseError(ctx context.Context, err *interfaces.ErrorMessage) {

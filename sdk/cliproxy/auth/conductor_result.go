@@ -9,6 +9,7 @@ import (
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/devinquota"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
@@ -115,6 +116,10 @@ func executionResultModelForError(model string, err error) string {
 func executionResultErrorCode(err error) string {
 	if err == nil {
 		return ""
+	}
+	// Stream feedback keeps only the code, status, and formatted message.
+	if statusCodeFromError(err) == http.StatusForbidden && clienterror.IsCloudflareSignatureBlock(http.StatusForbidden, err) {
+		return cloudflareSignatureBlockCode
 	}
 	type codeProvider interface {
 		ExecutionResultErrorCode() string

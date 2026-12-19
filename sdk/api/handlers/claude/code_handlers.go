@@ -313,13 +313,16 @@ func (h *ClaudeCodeAPIHandler) forwardClaudeStream(c *gin.Context, flusher http.
 				_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: %s\n\n", string(body))
 				return
 			}
-			status := http.StatusInternalServerError
-			if errMsg.StatusCode > 0 {
-				status = errMsg.StatusCode
+			status, text, cooldown := h.ClientErrorDetails(errMsg)
+			if !c.Writer.Written() {
+				c.Status(status)
 			}
-			c.Status(status)
-
-			errorBytes, _ := json.Marshal(h.toClaudeError(errMsg))
+			var errorBytes []byte
+			if cooldown {
+				errorBytes = claudeCooldownBody(status, text)
+			} else {
+				errorBytes = claudeErrorBody("api_error", text)
+			}
 			_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: %s\n\n", errorBytes)
 		},
 	})
@@ -335,12 +338,52 @@ type claudeErrorResponse struct {
 	Error claudeErrorDetail `json:"error"`
 }
 
-func (h *ClaudeCodeAPIHandler) toClaudeError(msg *interfaces.ErrorMessage) claudeErrorResponse {
-	return claudeErrorResponse{
-		Type: "error",
-		Error: claudeErrorDetail{
-			Type:    "api_error",
-			Message: msg.Error.Error(),
-		},
+// WriteErrorResponse uses Claude's error types for local credential cooldowns.
+func (h *ClaudeCodeAPIHandler) WriteErrorResponse(c *gin.Context, msg *interfaces.ErrorMessage) {
+	h.WriteErrorResponseWithCooldownBody(c, msg, claudeCooldownBody)
+}
+
+func claudeErrorBody(kind, text string) []byte {
+	body, _ := json.Marshal(claudeErrorResponse{
+		Type:  "error",
+		Error: claudeErrorDetail{Type: kind, Message: text},
+	})
+	return body
+}
+
+func claudeCooldownBody(status int, text string) []byte {
+	if json.Valid([]byte(text)) {
+		if message := gjson.Get(text, "error.message"); message.Type == gjson.String {
+			text = message.Str
+		}
+	}
+	return claudeErrorBody(claudeCooldownType(status), text)
+}
+
+func claudeCooldownType(status int) string {
+	switch status {
+	case http.StatusUnauthorized:
+		return "authentication_error"
+	case http.StatusPaymentRequired:
+		return "billing_error"
+	case http.StatusForbidden:
+		return "permission_error"
+	case http.StatusNotFound:
+		return "not_found_error"
+	case http.StatusConflict:
+		return "conflict_error"
+	case http.StatusRequestEntityTooLarge:
+		return "request_too_large"
+	case http.StatusTooManyRequests:
+		return "rate_limit_error"
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+		return "timeout_error"
+	case 529:
+		return "overloaded_error"
+	default:
+		if status >= http.StatusInternalServerError {
+			return "api_error"
+		}
+		return "invalid_request_error"
 	}
 }

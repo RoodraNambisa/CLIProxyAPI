@@ -5,6 +5,13 @@ import (
 	"net/http"
 )
 
+// IsModelCooldown identifies a local rejection even through error wrappers.
+func (e *modelCooldownError) IsModelCooldown() bool { return e != nil }
+
+func (e *chatGPTWebImageRateLimitError) IsModelCooldown() bool {
+	return e != nil && e.cooldown != nil
+}
+
 func (e *modelCooldownError) Unwrap() error {
 	if e == nil {
 		return nil

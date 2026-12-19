@@ -53,12 +53,19 @@ type RoutingPriorityOverride struct {
 	SubscriptionOverrides []RoutingSubscriptionOverride `yaml:"subscription-overrides,omitempty" json:"subscription-overrides,omitempty"`
 }
 
+// RoutingCooldown exposes the client-facing response status independently
+// of credential cooldown timers and upstream retry decisions.
+type RoutingCooldown struct {
+	StatusCode int `yaml:"status-code" json:"status-code"`
+}
+
 // RoutingConfig configures how credentials are selected for requests.
 type RoutingConfig struct {
-	ServiceTierPolicy                string         `yaml:"service-tier-policy,omitempty" json:"service-tier-policy,omitempty"`
-	SessionAffinityCapacitySpillover bool           `yaml:"session-affinity-capacity-spillover,omitempty" json:"session-affinity-capacity-spillover,omitempty"`
-	PerAuthConcurrency               int            `yaml:"per-auth-concurrency" json:"per-auth-concurrency"`
-	Queue                            AdmissionQueue `yaml:"queue" json:"queue"`
+	Cooldown                         RoutingCooldown `yaml:"cooldown" json:"cooldown"`
+	ServiceTierPolicy                string          `yaml:"service-tier-policy,omitempty" json:"service-tier-policy,omitempty"`
+	SessionAffinityCapacitySpillover bool            `yaml:"session-affinity-capacity-spillover,omitempty" json:"session-affinity-capacity-spillover,omitempty"`
+	PerAuthConcurrency               int             `yaml:"per-auth-concurrency" json:"per-auth-concurrency"`
+	Queue                            AdmissionQueue  `yaml:"queue" json:"queue"`
 	// Strategy selects the credential selection strategy.
 	// Supported values: "round-robin" (default), "fill-first", "random".
 	Strategy string `yaml:"strategy,omitempty" json:"strategy,omitempty"`
@@ -399,6 +406,9 @@ func routingStrategyForFillFirstControl(strategy string) string {
 
 // NormalizeRoutingConfig validates and canonicalizes routing configuration.
 func NormalizeRoutingConfig(routing RoutingConfig) (RoutingConfig, error) {
+	if err := ValidateCooldownStatusCode(routing.Cooldown.StatusCode); err != nil {
+		return routing, err
+	}
 	if !ValidServiceTierPolicy(routing.ServiceTierPolicy) {
 		return routing, fmt.Errorf("invalid routing.service-tier-policy")
 	}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/clienterror"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -58,6 +59,9 @@ func BuildOpenAIResponsesStreamErrorChunk(status int, errText string, sequenceNu
 	}
 
 	code := openAIResponsesStreamErrorCode(status)
+	if status == http.StatusForbidden && clienterror.IsCloudflareSignatureBlockText(errText) {
+		code = "unauthorized_client"
+	}
 	if status == http.StatusNotFound && coreauth.IsModelNotFoundError(&coreauth.Error{HTTPStatus: status, Message: errText}) {
 		code = "model_not_found"
 	}

@@ -1,6 +1,11 @@
 package auth
 
-import "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+import (
+	"strings"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/clienterror"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+)
 
 // Error describes an authentication related failure in a provider agnostic format.
 type Error struct {
@@ -15,6 +20,20 @@ type Error struct {
 	// Diagnostic contains provider-supplied troubleshooting metadata for authenticated management views.
 	Diagnostic          *ErrorDiagnostic `json:"diagnostic,omitempty"`
 	requestScopedAction config.RequestScopedErrorAction
+	modelCooldown       bool
+}
+
+const cloudflareSignatureBlockCode = "cloudflare_signature_block_1010"
+
+// IsCloudflareSignatureBlock preserves the classification when a provider
+// exposes the rejection only in its raw response body.
+func (e *Error) IsCloudflareSignatureBlock() bool {
+	return e != nil && (e.Code == cloudflareSignatureBlockCode || clienterror.IsCloudflareSignatureBlockText(e.Message))
+}
+
+// IsModelCooldown distinguishes a finalized pool cooldown from generic unavailability.
+func (e *Error) IsModelCooldown() bool {
+	return e != nil && (e.modelCooldown || strings.EqualFold(strings.TrimSpace(e.Code), "model_cooldown"))
 }
 
 // ErrorDiagnostic contains bounded troubleshooting metadata for authenticated management views.
