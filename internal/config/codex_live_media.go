@@ -18,6 +18,7 @@ const MaxCodexLiveMediaSessions = math.MaxInt32
 
 // CodexLiveMediaRelayConfig applies to newly created WebRTC media sessions.
 type CodexLiveMediaRelayConfig struct {
+	MaxVideoKbps            int                  `yaml:"max-video-kbps" json:"max-video-kbps"`
 	Enabled                 bool                 `yaml:"enabled" json:"enabled"`
 	MaxSessions             int                  `yaml:"max-sessions" json:"max-sessions"`
 	DisablePrivateRemoteIPs bool                 `yaml:"disable-private-remote-ips" json:"disable-private-remote-ips"`
@@ -47,6 +48,9 @@ func (c CodexLiveMediaRelayConfig) Validate() error {
 
 func (c CodexLiveMediaRelayConfig) validate(requireICECredentials bool) error {
 	const path = "codex.live-media-relay"
+	if c.MaxVideoKbps != 0 && (c.MaxVideoKbps < 64 || c.MaxVideoKbps > 100000) {
+		return fmt.Errorf("%s.max-video-kbps must be 0 or between 64 and 100000", path)
+	}
 	if c.MaxSessions < 0 || c.MaxSessions > MaxCodexLiveMediaSessions {
 		return fmt.Errorf("%s.max-sessions must be an integer between 0 and %d", path, MaxCodexLiveMediaSessions)
 	}
@@ -172,7 +176,7 @@ func validateCodexLiveMediaMapping(node *yaml.Node) error {
 	}
 	for _, field := range []struct{ name, tag string }{
 		{"enabled", "!!bool"}, {"disable-private-remote-ips", "!!bool"},
-		{"max-sessions", "!!int"}, {"udp-port-min", "!!int"}, {"udp-port-max", "!!int"}, {"public-ip", "!!str"},
+		{"max-video-kbps", "!!int"}, {"max-sessions", "!!int"}, {"udp-port-min", "!!int"}, {"udp-port-max", "!!int"}, {"public-ip", "!!str"},
 	} {
 		value, err := credentialYAMLField(node, field.name, make(map[*yaml.Node]bool))
 		if err != nil {

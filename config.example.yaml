@@ -23,6 +23,13 @@ port: 8317
 # model after creation or a successful lookup, across both video API styles.
 video-result-auth-cache-ttl: "3h"
 
+# Optional media endpoints. No uploads or public Live calls are enabled by default.
+multimedia:
+  # Stage short MP4s for an eligible Codex OAuth account. See docs/media_CN.md.
+  codex-video: false
+  # POST /v1/live/sessions via an OpenAI-compatible API channel with gpt-live-1.2.
+  live-sessions: false
+
 # Optional downstream HTTP compression. SSE flushes immediately, regardless of min-bytes.
 # Active encoders are bounded. When busy the server sends uncompressed responses.
 response-compression:
@@ -1242,10 +1249,12 @@ xai:
 #   # Disabling blocks new sessions, client secrets and connections, cancels pending setup,
 #   # and keeps established sessions and authenticated hangup/cleanup available.
 #   live-enabled: false
-#   # WebRTC media relay only; new sessions still require live-enabled.
+#   # Shared WebRTC relay for Codex voice and opt-in public Live sessions.
 #   # Changes apply to new sessions; established sessions retain their configuration.
 #   live-media-relay:
 #     enabled: false
+#     # Per-session H.264 upstream limit in kbps (0 = 4000, or 64-100000).
+#     max-video-kbps: 4000
 #     # 0 inherits 32; otherwise 1..2147483647. Invalid values reject config saves.
 #     max-sessions: 32
 #     # Keep private downstream candidates usable for LAN clients by default.

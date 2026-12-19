@@ -13,8 +13,9 @@ import (
 
 // SDKConfig represents the application's configuration, loaded from a YAML file.
 type SDKConfig struct {
-	Client                  ClientConfig `yaml:"client" json:"client"`
-	VideoResultAuthCacheTTL string       `yaml:"video-result-auth-cache-ttl" json:"video-result-auth-cache-ttl"`
+	Multimedia              MultimediaConfig `yaml:"multimedia" json:"multimedia"`
+	Client                  ClientConfig     `yaml:"client" json:"client"`
+	VideoResultAuthCacheTTL string           `yaml:"video-result-auth-cache-ttl" json:"video-result-auth-cache-ttl"`
 	// CooldownStatusCode is derived from routing for client responses only.
 	CooldownStatusCode int `yaml:"-" json:"-"`
 	// Derived per-server policy for newly upgraded Responses sockets.
