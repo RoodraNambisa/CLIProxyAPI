@@ -3,6 +3,7 @@ package helps
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -359,9 +360,9 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 	r.mu.Unlock()
 
 	if !failed && r.executionDiagnostics != nil {
-		r.executionDiagnostics.ClearFailure()
+		r.executionDiagnostics.ClearFailureForAttempt(ctx)
 	}
-	primaryRecord := r.buildRecord(detail, failed)
+	primaryRecord := r.buildUsageRecord(ctx, r.model, detail, failed, true)
 	var cause error
 	if failed {
 		for _, candidate := range causes {
@@ -369,6 +370,10 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 				cause = candidate
 				break
 			}
+		}
+		if _, replay := errors.AsType[*cliproxyexecutor.UpstreamWebsocketReplayRequiredError](cause); replay && cliproxyexecutor.DownstreamWebsocket(ctx) {
+			primaryRecord.Execution.WSTransfer = usage.WSTransferReplayRequired
+			primaryRecord.Execution.WSRecovery = usage.WSRecoveryReplayRequested
 		}
 		// Stage the reporting attempt's failure, even after a local retry
 		// has rebound the request diagnostics to a different credential.
@@ -447,14 +452,14 @@ func (r *UsageReporter) buildRecord(detail usage.Detail, failed bool) usage.Reco
 	if r == nil {
 		return usage.Record{Detail: detail, Failed: failed, Generate: usage.GenerateFlag(true)}
 	}
-	return r.buildUsageRecord(r.model, detail, failed, true)
+	return r.buildUsageRecord(nil, r.model, detail, failed, true)
 }
 
 func (r *UsageReporter) buildRecordForModel(model string, detail usage.Detail, failed bool) usage.Record {
-	return r.buildUsageRecord(model, detail, failed, false)
+	return r.buildUsageRecord(nil, model, detail, failed, false)
 }
 
-func (r *UsageReporter) buildUsageRecord(model string, detail usage.Detail, failed, primary bool) usage.Record {
+func (r *UsageReporter) buildUsageRecord(ctx context.Context, model string, detail usage.Detail, failed, primary bool) usage.Record {
 	if r == nil {
 		return usage.Record{Model: model, Detail: detail, Failed: failed, Generate: usage.GenerateFlag(true)}
 	}
@@ -506,10 +511,15 @@ func (r *UsageReporter) buildUsageRecord(model string, detail usage.Detail, fail
 		r.mu.Unlock()
 	}
 	if r.executionDiagnostics != nil {
-		diagnostics := r.executionDiagnostics.Snapshot()
+		diagnostics := r.executionDiagnostics.SnapshotForAttempt(ctx)
 		if primary {
 			record.Execution.Attempts = diagnostics.Attempts
 			record.Execution.CredentialSwitches = diagnostics.CredentialSwitches
+			record.Execution.ClientTransport = diagnostics.ClientTransport
+			record.Execution.UpstreamTransport = diagnostics.UpstreamTransport
+			record.Execution.WSTransfer = diagnostics.WSTransfer
+			record.Execution.WSConnection = diagnostics.WSConnection
+			record.Execution.WSRecovery = diagnostics.WSRecovery
 		}
 		record.FailureStage = diagnostics.FailureStage
 		record.ErrorCode = diagnostics.ErrorCode

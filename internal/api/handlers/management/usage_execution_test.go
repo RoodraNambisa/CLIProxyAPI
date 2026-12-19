@@ -67,7 +67,7 @@ func TestUsageDetailsExecutionSessionSnapshot(t *testing.T) {
 		if w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), encodeUsageSession(session)) {
 			t.Fatal("session filter was cached or echoed")
 		}
-		if !page.ExecutionFiltersSupported || !page.RequestPathSupported || page.Total != wantTotal || page.TotalMatched != wantTotal ||
+		if !page.ExecutionFiltersSupported || !page.WebsocketFiltersSupported || !page.RequestPathSupported || page.Total != wantTotal || page.TotalMatched != wantTotal ||
 			len(page.Items) != len(wantIDs) || len(page.Details) != len(wantIDs) {
 			t.Fatalf("unexpected page totals %d/%d, size %d", page.Total, page.TotalMatched, len(page.Items))
 		}
