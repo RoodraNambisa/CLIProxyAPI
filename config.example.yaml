@@ -1183,11 +1183,12 @@ xai:
 # Default headers for Codex OAuth model requests.
 # With software identity enforcement enabled, `user-agent` is the canonical
 # outbound identity even when a client sends its own value. Versions below
-# 0.144.0 are upgraded only in outbound requests; the saved custom value is not
-# modified. `beta-features` remains a client fallback for HTTP and websocket requests.
+# the general floor (0.144.0) or the model catalog's minimal_client_version
+# are updated on outbound requests only, up to the built-in client version.
+# Saved values stay unchanged. `beta-features` remains a client fallback for HTTP and websocket requests.
 # They do not apply to codex-api-key entries.
 # codex-header-defaults:
-#   user-agent: "codex_cli_rs/0.146.0 (Mac OS 26.5.0; arm64) iTerm.app/3.6.10"
+#   user-agent: "codex_cli_rs/0.179.0 (Mac OS 26.5.0; arm64) iTerm.app/3.6.10"
 #   originator: "codex_cli_rs"
 #   beta-features: "multi_agent"
 
@@ -1245,11 +1246,13 @@ xai:
 #   # The server receives OAuth access tokens; configure only a trusted upstream.
 #   # API-key entries, login/refresh, quota queries and native Realtime endpoints are unchanged.
 #   base-url: ""
+#   # Native OAuth calls default to gpt-live-1.1-codex for WebRTC.
+#   # Explicit protocol selection is preserved. One H.264 uplink may be offered.
 #   # Boolean, default false (missing/null also disable new Live work).
 #   # Disabling blocks new sessions, client secrets and connections, cancels pending setup,
 #   # and keeps established sessions and authenticated hangup/cleanup available.
 #   live-enabled: false
-#   # Shared WebRTC relay for Codex voice and opt-in public Live sessions.
+#   # Shared WebRTC relay for Codex and opt-in public Live sessions.
 #   # Changes apply to new sessions; established sessions retain their configuration.
 #   live-media-relay:
 #     enabled: false

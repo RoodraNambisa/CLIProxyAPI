@@ -5,7 +5,8 @@
 | 读取已经上传到上游的视频 | `POST /v1/responses`，传上游 `file_id` | 支持 Responses 视频的 Codex API 或 OpenAI 兼容渠道 |
 | 应用自行取帧和音频 | `POST /v1/responses`，传 `video_id` 并回应工具调用 | 支持原生视频的 API 渠道，或使用完整历史的 Codex OAuth |
 | 从 CPA 临时上传一段 MP4 | 先 `POST /v1/files`，再 `POST /v1/responses` | 有模型和读帧权限的官方 Codex OAuth 账号 |
-| 实时语音和单路视频上行 | `POST /v1/live/sessions` | 显式配置 `gpt-live-1.2` 的 OpenAI 兼容 API 渠道 |
+| Codex Live 语音及视频上行 | `POST /v1/realtime/calls` 或 `POST /v1/live` | 启用 `codex.live-enabled` 的官方 Codex OAuth 凭证 |
+| 项目端实时语音和单路视频上行 | `POST /v1/live/sessions` | 显式配置 `gpt-live-1.2` 的 OpenAI 兼容 API 渠道 |
 
 客户端调用以上接口使用 CPA 的调用密钥。管理控制台的登录密钥仅用于管理接口。请先确认所用账号、项目和文件的授权范围。模型目录可见、文件上传成功、视频读取成功是三件事。
 
@@ -18,6 +19,7 @@ multimedia:
   codex-video: false
   live-sessions: false
 codex:
+  live-enabled: false
   live-media-relay:
     enabled: false
     max-sessions: 32
@@ -48,6 +50,36 @@ codex:
 - 官方 Codex OAuth 通过函数工具转换客户端读取协议。每轮携带完整的引用、历史调用和结果。带 `previous_response_id` 或已存会话的请求需要原生渠道。支持内联 JPEG、PNG 和合规音频结果，是否接受音频取决于模型和账号。桥接上限为每次请求 128 MiB、1024 帧、256 次调用和 64 MiB 解码后音频。服务器的通用请求上限仍生效。
 - `input_video`、`video_url`、混合来源和不支持视频的压缩或计数路径会报错。Payload 规则删掉必要字段或改变视频来源时，CPA 会终止该次请求。
 
+### 用客户端取帧验证模型
+
+客户端取帧不需要开启 `multimedia.codex-video` 或上传整个 MP4。以一段无音频的 3 秒视频为例，先发下面的请求。`sample` 由调用方关联到本机视频。
+
+```json
+{
+  "model": "gpt-6.3-astra",
+  "tools": [{"type": "video_read", "execution": "client"}],
+  "parallel_tool_calls": false,
+  "input": [{"role": "user", "content": [
+    {"type": "input_video_reference", "execution": "client", "video_id": "sample"},
+    {"type": "input_text", "text": "请读取 0 到 3 秒的画面，每秒两帧，按顺序描述图形和颜色。"}
+  ]}]
+}
+```
+
+收到 `video_read_call` 后，将响应的 `output` 逐项追加到下一轮 `input`，再追加下面格式的结果。使用模型返回的实际 `call_id`、时间段、采样率和尺寸。下例只展示一帧的数据结构。若要求从 0 秒起每秒两帧，3 秒内需提供 6 帧，时间戳为 0、0.5、1、1.5、2、2.5 秒。保留 `tools`，再次调用 `/v1/responses`。如果先收到 `video_metadata_call`，先按相同流程返回视频时长、宽高、原始帧率和音轨信息。
+
+```json
+{
+  "type": "video_read_call_output",
+  "execution": "client",
+  "status": "completed",
+  "call_id": "call_EXAMPLE",
+  "output": {
+    "frames": [{"timestamp_seconds": 0, "image_url": "data:image/jpeg;base64,REPLACE_WITH_JPEG"}]
+  }
+}
+```
+
 ## Codex OAuth 临时上传
 
 确认有权把这段录像交给所选账号处理，再开启 `multimedia.codex-video`。在单实例上可用下面的命令验证。设置 `CPA_BASE`（例如 `http://127.0.0.1:8317`）、`CPA_KEY` 和 `CLIP`，并安装 `curl`、`jq`。
@@ -75,7 +107,17 @@ jq -n --arg id "$file_id" '{
 3. 从上传字节开始，不再切换账号重放这次请求。重新提交是一次新请求，可能重复上传和计费。多轮推理的用量合并到一条 Usage 记录，后续步骤失败时保留已完成轮次的计数。
 4. 删除或过期后禁止新的引用，正在使用的文件等读者退出后回收。`DELETE /v1/files/{file_id}` 只清理本机暂存。上游已接收的内容遵循该服务的数据保留政策。
 
-## 实时 WebRTC
+此模式依赖 [Codex Apps 的视频工具](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.31/docs/codex-video.md)。如果当前连接没有 `video_view`，请由客户端取帧。CPA 不会把已上传的视频转交另一个账号。
+
+## Codex Live 会话
+
+打开 `codex.live-enabled` 后，用 CPA 调用密钥向 `POST /v1/realtime/calls` 提交 WebRTC SDP offer。可直接提交 `application/sdp`，也可提交 `application/json`，字段为 `sdp` 和 `session`。使用响应体中的 SDP answer 建立连接，保留 `Location` 里的通话 ID。
+
+- 省略模型和协议时默认使用 `gpt-live-1.1-codex`。旧版 `quicksilver=v1` 客户端未指定模型时选用 `gpt-realtime-1.5`。显式协议头优先，已配置的模型别名和前缀仍按对应路由解析。版本对应关系见 [Codex 客户端源码](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/realtime_conversation.rs#L2587-L2595)。
+- 原调用方可通过 `/v1/live/{call_id}` 或 `/v1/realtime?call_id={call_id}` 加入控制通道。通话结束时用同一密钥调用 `POST /v1/realtime/calls/{call_id}/hangup`。只断开控制通道会保留通话。
+- 直连或中继均可协商 Opus 和单路 H.264 上行。中继使用 `codex.live-media-relay.max-video-kbps` 限制视频码率。收到视频包只表明传输成功。要验证模型理解画面，请让它识别问题中没有透露的内容。遇到 `delegation.created` 时，工作交给接入端处理，CPA 只转发事件。
+
+## GPT-Live-1.2 项目会话
 
 按[官方 WebRTC 指南](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live)生成 SDP。使用启用的 OpenAI 兼容渠道，Base URL 指向上游 API 根目录，例如 `https://api.openai.com/v1`。在该渠道或对应密钥上显式声明 `gpt-live-1.2`。如果使用 Responses 委派，所选密钥还必须单独允许对应原名模型。
 
@@ -116,9 +158,12 @@ await pc.setRemoteDescription({ type: "answer", sdp: result.transport.sdp });
 | --- | --- |
 | 上传返回 404 | 短视频开关、调用密钥的 Codex 权限，以及是否已更新后端 |
 | `video_file_not_found` | 暂存已过期、被删除、密钥不同或请求落在另一实例 |
-| `model_not_found` | 所选账号是否有实际模型权限。目录列出模型和允许推理可能不同 |
+| `model_not_found` | 先检查实际出站 `User-Agent` 和 `Version` 是否满足模型目录的 `minimal_client_version`，再核对模型名和账号权限。关闭版本策略时请自行保持客户端兼容 |
+| `video_view_unavailable` | 当前连接缺少服务器取帧工具。请改用 `execution: "client"` 并由客户端按模型请求回传画面 |
 | 上传后无画面 | 账号是否有视频读帧权限，模型是否发起有效读取，Payload 是否改写必要字段 |
 | 429 或 503 | 按错误码区分调用方暂存额度、实例容量、无可用凭证、模型冷却和上游限流 |
-| Live 返回 400 或 502 | 核对模型声明、音视频方向、H.264 协商、SDP 是否有效及上游接入地址 |
+| Codex Live 返回 400 | 检查实际模型、SDP 与 `OpenAI-Alpha` 是否匹配。使用内置模型时可省略协议头 |
+| `realtime_hangup_in_progress` | 同一通话正在挂断，等待前一次操作完成 |
+| GPT-Live-1.2 返回 400 或 502 | 核对模型声明、音视频方向、H.264 协商、SDP 是否有效及上游接入地址 |
 
 文件上传与 Live 会话建立不写入请求体日志或临时抓取。开启请求日志或抓取时，常规 Responses 仍可能包含文本、上游文件引用或客户端提供的媒体。请按需要短时启用并及时清理。
