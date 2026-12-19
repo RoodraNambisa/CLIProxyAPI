@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	codexclient "github.com/router-for-me/CLIProxyAPI/v6/internal/client/codex"
 	"github.com/tidwall/gjson"
 )
 
@@ -647,7 +648,7 @@ func TestViewStreamableHTTPWithSSE(t *testing.T) {
 		t.Fatalf("requests = %d, want initialize, initialized, tools/call, DELETE", len(requests))
 	}
 	initialize := requests[0]
-	assertJSONEqual(t, "initialize", initialize.Body, `{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"capabilities":{},"protocolVersion":"2025-06-18","clientInfo":{"name":"codex-mcp-client","title":"Codex","version":"0.177.4"}}}`)
+	assertJSONEqual(t, "initialize", initialize.Body, `{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"capabilities":{},"protocolVersion":"2025-06-18","clientInfo":{"name":"codex-mcp-client","title":"Codex","version":"`+codexclient.Version+`"}}}`)
 	if initialize.Header.Get("Mcp-Session-Id") != "" || initialize.Header.Get("MCP-Protocol-Version") != "" {
 		t.Fatalf("initialize headers = %v", initialize.Header)
 	}

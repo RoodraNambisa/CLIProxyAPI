@@ -26,6 +26,7 @@ type videoTransport struct {
 	models                       []string
 	redirect, followedRedirect   bool
 	rejectModel                  bool
+	missingTool                  bool
 }
 
 func (v *videoTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -67,6 +68,10 @@ func (v *videoTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 				return nil, fmt.Errorf("wrong reference")
 			}
 			v.views++
+			if v.missingTool {
+				result = `{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Unknown tool: video_understanding.video_view private response"}}`
+				break
+			}
 			result = `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"image","mimeType":"image/jpeg","data":"YWJj"}]}}`
 		}
 	case "/backend-api/codex/responses":
@@ -191,8 +196,24 @@ func TestVideoModelRejectionIsActionableAndPrivate(t *testing.T) {
 		IsRequestStop() bool
 		StatusCode() int
 	}
-	if !errors.As(err, &stop) || !stop.IsRequestStop() || stop.StatusCode() != 400 || !strings.Contains(err.Error(), "model_not_found") || strings.Contains(err.Error(), "private") || v.turns != 1 || v.puts != 1 || v.views != 0 {
+	if !errors.As(err, &stop) || !stop.IsRequestStop() || stop.StatusCode() != 400 || !strings.Contains(err.Error(), "model_not_found") || !strings.Contains(err.Error(), "client version") || strings.Contains(err.Error(), "private") || v.turns != 1 || v.puts != 1 || v.views != 0 {
 		t.Fatalf("unsafe rejection: %v transport=%+v", err, v)
+	}
+}
+
+func TestVideoUnavailableViewerGetsDistinctPrivateErrorWithoutReplay(t *testing.T) {
+	v := &videoTransport{missingTool: true}
+	_, err := executeVideoFixture(t, v, &config.Config{}, nil, "gpt-6.3-astra")
+	var outcome interface {
+		StatusCode() int
+		IsRequestStop() bool
+		SkipAuthResult() bool
+	}
+	if !errors.As(err, &outcome) || outcome.StatusCode() != 502 || !outcome.IsRequestStop() || !outcome.SkipAuthResult() {
+		t.Fatalf("missing viewer status: %v", err)
+	}
+	if !strings.Contains(err.Error(), "video_view_unavailable") || strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "model_not_found") || v.turns != 1 || v.puts != 1 || v.views != 1 {
+		t.Fatalf("unexpected replay or leaked viewer error: %v", err)
 	}
 }
 
