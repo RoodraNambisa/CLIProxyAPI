@@ -218,3 +218,50 @@ func TestLiveHandlerCloseReleasesStoredCallsOutsideConfigLock(t *testing.T) {
 		t.Fatal("handler did not close stored lease")
 	}
 }
+
+func TestLiveCallStoreHangupRaces(t *testing.T) {
+	for _, tc := range []string{"expired", "media callback pending", "delivery failure"} {
+		t.Run(tc, func(t *testing.T) {
+			s := newCallStore()
+			defer s.close()
+			owner := callOwner{1}
+			call, _ := newCallFixture(t, "call_race", owner)
+			mediaDone := make(chan struct{})
+			call.mediaDone = mediaDone
+			if err := s.put(call); err != nil {
+				t.Fatal(err)
+			}
+			if !s.beginHangup(call) {
+				t.Fatal("missing hangup reservation")
+			}
+			switch tc {
+			case "expired":
+				s.mu.Lock()
+				entry := s.entries[call.id]
+				expiry := entry.expiry
+				entry.timer.Stop()
+				s.mu.Unlock()
+				s.expire(entry, expiry)
+			case "media callback pending":
+				close(mediaDone)
+			case "delivery failure":
+				if s.detach(call, true) {
+					t.Fatal("duplicate delivery rollback")
+				}
+			}
+			if call.lease.Context().Err() != nil || s.find(call.id, owner) != call {
+				t.Fatal("in-flight hangup lost lease")
+			}
+			s.finishHangup(call, false)
+			if tc == "expired" {
+				if !s.beginHangup(call) {
+					t.Fatal("retry was lost after transient hangup error")
+				}
+				s.finishHangup(call, true)
+			}
+			if s.detach(call, true) || call.lease.Context().Err() == nil {
+				t.Fatal("late cleanup acquired a released call")
+			}
+		})
+	}
+}

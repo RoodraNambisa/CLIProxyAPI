@@ -354,3 +354,39 @@ func TestLiveCallValidationDoesNotSelectOrCallUpstream(t *testing.T) {
 		t.Fatal("invalid or unauthenticated request reached upstream")
 	}
 }
+
+func TestCodexLiveProtocolSelection(t *testing.T) {
+	for _, tc := range []struct{ name, model, alpha, wantModel, wantAlpha string }{
+		{"default", "", "", "gpt-live-1.1-codex", "quicksilver=v2"},
+		{"older protocol", "", "quicksilver=v1", "gpt-realtime-1.5", "quicksilver=v1"},
+		{"realtime", "gpt-realtime-1.5", "", "gpt-realtime-1.5", "quicksilver=v1"},
+		{"native", "gpt-live-1.1-codex", "", "gpt-live-1.1-codex", "quicksilver=v2"},
+		{"legacy", "gpt-live-1-codex", "", "gpt-live-1-codex", "quicksilver=v2"},
+		{"explicit", "gpt-live-1.1-codex", "client-version", "gpt-live-1.1-codex", "client-version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.Codex.LiveEnabled = true
+			h, _, _, _ := newLiveCallsFixture(t, cfg, func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil || !bytes.Contains(body, []byte(`"model":"`+tc.wantModel+`"`)) || r.Header.Get("OpenAI-Alpha") != tc.wantAlpha {
+					t.Errorf("incorrect model or protocol for %s", tc.name)
+				}
+				writeSidebandCall(w)
+			})
+			c, w := liveHandlerRequest(t.Context(), "fixture-caller", "")
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/realtime/calls", strings.NewReader(fmt.Sprintf(`{"sdp":"v=0","session":{"model":%q}}`, tc.model)))
+			c.Request.Header.Set("Content-Type", "application/json")
+			if tc.alpha != "" {
+				c.Request.Header.Set("OpenAI-Alpha", tc.alpha)
+			}
+			h.HandleCall(c)
+			if w.Code != 200 {
+				t.Fatalf("call failed with HTTP %d", w.Code)
+			}
+		})
+	}
+	if callProtocol("custom-live") != "" {
+		t.Fatal("unrecognized model received a protocol override")
+	}
+}

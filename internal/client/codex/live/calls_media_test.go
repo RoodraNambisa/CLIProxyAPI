@@ -75,10 +75,22 @@ func TestLiveMediaFlagCombinationsKeepOldPassthroughAndRejectDisabledWork(t *tes
 }
 
 func TestLiveCallMediaTransfersAfterHotDisableAndCleansUp(t *testing.T) {
-	for _, end := range []string{"hangup", "channel-close", "shutdown"} {
+	for _, end := range []string{"hangup", "channel-close", "shutdown", "video-hangup"} {
 		t.Run(end, func(t *testing.T) {
-			client := localMediaPeer(t, localMediaAPI(t))
+			peerAPI := func() *webrtc.API {
+				if end == "video-hangup" {
+					return localVideoAPI(t, "1")
+				}
+				return localMediaAPI(t)
+			}
+			client := localMediaPeer(t, peerAPI())
 			clientTrack := localMediaTrack(t, client)
+			var video *webrtc.TrackLocalStaticRTP
+			if end == "video-hangup" {
+				var sender *webrtc.RTPSender
+				video, sender = localVideoTrack(t, client, "1")
+				defer func() { _ = sender.Stop() }()
+			}
 			clientAudio := observeMediaAudio(client)
 			clientData, err := client.CreateDataChannel(realtimeDataChannelLabel, nil)
 			if err != nil {
@@ -88,9 +100,9 @@ func TestLiveCallMediaTransfersAfterHotDisableAndCleansUp(t *testing.T) {
 			clientData.OnOpen(func() { close(opened) })
 			clientData.OnMessage(func(message webrtc.DataChannelMessage) { clientMessages <- message })
 			clientOffer := localMediaDescription(t, client, true)
-			upstream := localMediaPeer(t, localMediaAPI(t))
+			upstream := localMediaPeer(t, peerAPI())
 			upstreamTrack := localMediaTrack(t, upstream)
-			upstreamAudio := observeMediaAudio(upstream)
+			upstreamAudio, upstreamVideo := observeMediaAV(t, upstream)
 			remoteData, remoteMessages := make(chan *webrtc.DataChannel, 1), make(chan webrtc.DataChannelMessage, 1)
 			upstream.OnDataChannel(func(channel *webrtc.DataChannel) {
 				channel.OnOpen(func() { remoteData <- channel })
@@ -161,13 +173,19 @@ func TestLiveCallMediaTransfersAfterHotDisableAndCleansUp(t *testing.T) {
 			if got := receiveMediaValue(t, clientMessages); got.IsString || string(got.Data) != string([]byte{0, 255}) {
 				t.Fatal("hot disable interrupted reverse events")
 			}
+			if video != nil {
+				if !strings.Contains(w.Body.String(), "b=TIAS:4000000") {
+					t.Fatal("missing video limit on Codex relay")
+				}
+				checkVideoFrame(t, video, upstreamVideo, "1")
+			}
 			sendMediaAudio(t, clientTrack, upstreamAudio, []byte{0xf8, 0xff, 0xfe})
 			sendMediaAudio(t, upstreamTrack, clientAudio, []byte{0xf8, 0xfe, 0xfd})
 			if w := callHandlerRequest(t, h, "/v1/live", "application/sdp", strings.NewReader(clientOffer)); w.Code != 503 || !strings.Contains(w.Body.String(), liveDisabledCode) {
 				t.Fatal("new media call bypassed disable")
 			}
 			switch end {
-			case "hangup":
+			case "hangup", "video-hangup":
 				c, w := hangupHandlerContext(t, "call_media", "fixture-caller")
 				h.HandleHangup(c)
 				if w.Code != 204 {

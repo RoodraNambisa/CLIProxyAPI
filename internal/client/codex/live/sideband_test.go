@@ -131,6 +131,9 @@ func TestLiveSidebandAliasesReconnectAndEnforceOwnershipAndBusyState(t *testing.
 			writeSidebandCall(w)
 			return
 		}
+		if r.Header.Get("OpenAI-Alpha") != realtimeAlphaV2 {
+			t.Error("sideband did not retain the negotiated WebRTC protocol")
+		}
 		paths <- r.URL.RequestURI()
 		echoSideband(t, w, r)
 	})
@@ -172,7 +175,8 @@ func TestLiveSidebandAliasesReconnectAndEnforceOwnershipAndBusyState(t *testing.
 			}
 		}
 	}
-	for _, want := range []string{"/v1/live/call_sideband", "/v1/realtime/calls/call_sideband", "/v1/realtime?intent=quicksilver&call_id=call_sideband"} {
+	for range 3 {
+		const want = "/v1/live/call_sideband"
 		if got := <-paths; got != want {
 			t.Fatalf("wrong sideband alias: %s", got)
 		}
@@ -327,5 +331,25 @@ func TestLiveSidebandPendingHandshakeCancelsOnDisableOrRetirement(t *testing.T) 
 				t.Fatal("pending sideband handler did not finish")
 			}
 		})
+	}
+}
+
+func TestSidebandRoutesPreserveProtocolAndCustomAliases(t *testing.T) {
+	h := &Handler{websocketBaseURL: "wss://upstream.invalid/v1"}
+	for _, tc := range []struct{ protocol, path, want string }{
+		{realtimeAlphaV2, "/v1/realtime/calls/call_1", "/v1/live/call_1"},
+		{realtimeAlphaV1, "/v1/live/call_1", "/v1/realtime?intent=quicksilver&call_id=call_1"},
+		{"custom", "/v1/realtime/calls/call_1", "/v1/realtime/calls/call_1"},
+		{"", "/v1/live/call_1", "/v1/live/call_1"},
+		{"", "/v1/realtime?call_id=call_1", "/v1/realtime?intent=quicksilver&call_id=call_1"},
+	} {
+		c, _ := liveHandlerRequest(t.Context(), "fixture-caller", "")
+		c.Request = httptest.NewRequest(http.MethodGet, tc.path, nil)
+		if !strings.Contains(tc.path, "?") {
+			c.Params = gin.Params{{Key: "call_id", Value: "call_1"}}
+		}
+		if got := h.sidebandURL(c, "call_1", tc.protocol); got != "wss://upstream.invalid"+tc.want {
+			t.Errorf("route %s: %s", tc.path, got)
+		}
 	}
 }

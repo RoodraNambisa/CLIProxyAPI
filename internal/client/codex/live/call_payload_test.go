@@ -49,7 +49,7 @@ func TestCallPayloadPreservesNativeSessionAndModelMirrors(t *testing.T) {
 func TestCallPayloadDefaultsAndResolvedCustomModels(t *testing.T) {
 	for _, body := range []string{`{}`, `{"model":null}`, `{"session":{}}`, `{"model":" ","session":{"model":""}}`} {
 		payload, errPayload := prepareCallPayload([]byte(body), "")
-		if errPayload != nil || payload.model != registry.CodexLiveModelID {
+		if errPayload != nil || payload.model != "" {
 			t.Fatalf("default %s: %v", body, errPayload)
 		}
 		updated, errModel := payload.withModel("custom-realtime-preview")
