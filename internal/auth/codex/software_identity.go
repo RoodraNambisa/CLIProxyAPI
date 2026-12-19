@@ -5,17 +5,21 @@ import (
 	"strconv"
 	"strings"
 
+	codexclient "github.com/router-for-me/CLIProxyAPI/v6/internal/client/codex"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"golang.org/x/net/http/httpguts"
 )
 
 const (
-	DefaultUserAgent                  = "codex_cli_rs/0.153.4 (Mac OS 26.5.0; arm64) iTerm.app/3.6.10"
+	DefaultClientVersion              = codexclient.Version
+	DefaultUserAgent                  = "codex_cli_rs/" + DefaultClientVersion + " (Mac OS 26.5.0; arm64) iTerm.app/3.6.10"
 	DefaultOriginator                 = "codex_cli_rs"
 	MinimumCompatibleUserAgentVersion = "0.144.0"
-	MinimumAstraUserAgentVersion      = "0.153.0"
 )
 
 var codexSoftwareIdentityPattern = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*(?: [A-Za-z0-9][A-Za-z0-9._-]*)*)/([0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.-]+)?)((?:\s.*)?)$`)
+
+var codexVersionSuffix = regexp.MustCompile(`^[-+][A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*$`)
 
 // SoftwareIdentity is the normalized Codex client identity sent upstream.
 type SoftwareIdentity struct {
@@ -34,7 +38,7 @@ type codexSoftwareVersion struct {
 // ResolveSoftwareIdentity validates a Codex User-Agent and upgrades only its
 // version segment when it is older than the supported baseline.
 func ResolveSoftwareIdentity(candidate string) SoftwareIdentity {
-	return resolveSoftwareIdentityWithMinimum(candidate, MinimumCompatibleUserAgentVersion)
+	return resolveSoftwareIdentityWithMinimum(candidate, generalVersionFloor)
 }
 
 // ResolveSoftwareIdentityForModel preserves the general compatibility floor while
@@ -43,36 +47,38 @@ func ResolveSoftwareIdentityForModel(candidate, model string) SoftwareIdentity {
 	return resolveSoftwareIdentityWithMinimum(candidate, minimumSoftwareVersionForModel(model))
 }
 
-// SoftwareIdentitySupportsModel checks the actual handshake's UA and Version
-// independently; a newer Version header must not hide an older client UA.
-func SoftwareIdentitySupportsModel(identity SoftwareIdentity, model string) bool {
-	parsed, ok := parseCodexSoftwareIdentity(identity.UserAgent)
-	if !ok {
-		return false
+var (
+	generalVersionFloor, _ = parseCodexSoftwareVersion(MinimumCompatibleUserAgentVersion)
+	builtinVersion, _      = parseCodexSoftwareVersion(DefaultClientVersion)
+)
+
+func minimumSoftwareVersionForModel(model string) codexSoftwareVersion {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return generalVersionFloor
 	}
-	userAgentVersion, ok := parseCodexSoftwareVersion(parsed.Version)
-	if !ok {
-		return false
-	}
-	headerValue := strings.TrimSpace(identity.Version)
-	headerIdentity, ok := parseCodexSoftwareIdentity("codex/" + headerValue)
-	if !ok || headerIdentity.Version != headerValue {
-		return false
-	}
-	headerVersion, _ := parseCodexSoftwareVersion(headerIdentity.Version)
-	minimum, _ := parseCodexSoftwareVersion(minimumSoftwareVersionForModel(model))
-	return userAgentVersion.compare(minimum) >= 0 && headerVersion.compare(minimum) >= 0
+	return catalogVersionFloor(registry.CodexClientMinimumVersions(model))
 }
 
-func minimumSoftwareVersionForModel(model string) string {
-	minimum := MinimumCompatibleUserAgentVersion
-	if strings.EqualFold(strings.TrimSpace(model), "gpt-6-astra") {
-		minimum = MinimumAstraUserAgentVersion
+func catalogVersionFloor(embedded, current string) codexSoftwareVersion {
+	minimum := generalVersionFloor
+	if version, ok := parseCodexSoftwareVersion(embedded); ok && version.compare(minimum) > 0 {
+		minimum = version
+	}
+	if current != embedded {
+		if version, ok := parseCodexSoftwareVersion(current); ok && version.compare(minimum) > 0 {
+			minimum = version
+		}
+	}
+	// A remote catalog can get ahead of this build. Do not invent a version
+	// that the client does not implement or force repeated reconnects.
+	if minimum.compare(builtinVersion) > 0 {
+		return builtinVersion
 	}
 	return minimum
 }
 
-func resolveSoftwareIdentityWithMinimum(candidate, minimumVersion string) SoftwareIdentity {
+func resolveSoftwareIdentityWithMinimum(candidate string, minimum codexSoftwareVersion) SoftwareIdentity {
 	if !httpguts.ValidHeaderFieldValue(candidate) {
 		candidate = DefaultUserAgent
 	}
@@ -85,14 +91,12 @@ func resolveSoftwareIdentityWithMinimum(candidate, minimumVersion string) Softwa
 		parsed, _ = parseCodexSoftwareIdentity(DefaultUserAgent)
 		return parsed
 	}
-	minimum, _ := parseCodexSoftwareVersion(minimumVersion)
 	current, _ := parseCodexSoftwareVersion(parsed.Version)
 	if current.compare(minimum) >= 0 {
 		return parsed
 	}
-	builtin, _ := parseCodexSoftwareIdentity(DefaultUserAgent)
 	oldVersion := parsed.Version
-	parsed.Version = builtin.Version
+	parsed.Version = DefaultClientVersion
 	suffix := codexSoftwareIdentitySuffix(candidate)
 	oldTrailer := " (" + parsed.Originator + "; " + oldVersion + ")"
 	if strings.HasSuffix(suffix, oldTrailer) {
@@ -138,20 +142,23 @@ func parseCodexSoftwareVersion(value string) (codexSoftwareVersion, bool) {
 	core := strings.TrimSpace(value)
 	preRelease := false
 	if index := strings.IndexAny(core, "-+"); index >= 0 {
+		if !codexVersionSuffix.MatchString(core[index:]) {
+			return codexSoftwareVersion{}, false
+		}
 		preRelease = core[index] == '-'
 		core = core[:index]
 	}
-	parts := strings.Split(core, ".")
-	if len(parts) != 3 {
-		return codexSoftwareVersion{}, false
-	}
-	values := [3]int{}
-	for index, part := range parts {
-		parsed, err := strconv.Atoi(part)
-		if err != nil || parsed < 0 {
+	var values [3]int
+	for i := range values {
+		part, rest, more := strings.Cut(core, ".")
+		if more != (i < 2) || part == "" || part[0] < '0' || part[0] > '9' {
 			return codexSoftwareVersion{}, false
 		}
-		values[index] = parsed
+		n, err := strconv.Atoi(part)
+		if err != nil {
+			return codexSoftwareVersion{}, false
+		}
+		values[i], core = n, rest
 	}
 	return codexSoftwareVersion{major: values[0], minor: values[1], patch: values[2], preRelease: preRelease}, true
 }

@@ -267,3 +267,27 @@ func TestCodexClientCatalogCorrectsOnlyKnownAstraTemplate(t *testing.T) {
 		t.Fatal("unknown future template was overwritten")
 	}
 }
+
+func TestCodexClientMinimumVersionTracksCatalog(t *testing.T) {
+	preserveModelCatalogs(t)
+	const model = "gpt-6.3-astra"
+	if base, got := CodexClientMinimumVersions(model); got != "0.177.0" || base != got {
+		t.Fatalf("embedded minimum %q", got)
+	}
+	updated := modifiedClientCatalog(t, func(payload *codexClientModelsPayload) {
+		for _, m := range payload.Models {
+			if m["slug"] == model {
+				m["minimal_client_version"] = "0.178.1"
+			}
+		}
+	})
+	if _, err := loadCodexClientModelsFromBytes(updated, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if base, got := CodexClientMinimumVersions(" GPT-6.3-ASTRA "); got != "0.178.1" || base != "0.177.0" {
+		t.Fatalf("published minimum %q", got)
+	}
+	if base, got := CodexClientMinimumVersions("gpt-6.3-astra-custom"); got != "" || base != "" {
+		t.Fatalf("unexpected prefix match %q", got)
+	}
+}

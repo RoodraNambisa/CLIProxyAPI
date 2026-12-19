@@ -11,9 +11,10 @@ import (
 // CodexClientModels is an immutable index of one Codex client catalog.
 // Its zero value provides no defaults.
 type CodexClientModels struct {
-	responsesLite  map[string]bool
-	thinkingLevels map[string][]string
-	effortUpdates  map[string]bool
+	minimumVersions map[string]string
+	responsesLite   map[string]bool
+	thinkingLevels  map[string][]string
+	effortUpdates   map[string]bool
 }
 
 // ParseCodexClientModels indexes shared client capabilities. The server separately
@@ -34,9 +35,10 @@ func IndexCodexClientModels(models []map[string]any) (CodexClientModels, error) 
 		return CodexClientModels{}, fmt.Errorf("Codex client model catalog has no models")
 	}
 	index := CodexClientModels{
-		responsesLite:  make(map[string]bool, len(models)),
-		thinkingLevels: make(map[string][]string, len(models)),
-		effortUpdates:  make(map[string]bool, len(models)),
+		minimumVersions: make(map[string]string, len(models)),
+		responsesLite:   make(map[string]bool, len(models)),
+		thinkingLevels:  make(map[string][]string, len(models)),
+		effortUpdates:   make(map[string]bool, len(models)),
 	}
 	for i, model := range models {
 		slug, ok := model["slug"].(string)
@@ -54,6 +56,9 @@ func IndexCodexClientModels(models []map[string]any) (CodexClientModels, error) 
 		}
 		index.effortUpdates[slug] = supported
 		key := strings.ToLower(slug)
+		if version, ok := model["minimal_client_version"].(string); ok {
+			index.minimumVersions[key] = strings.TrimSpace(version)
+		}
 		levels, ok := model["supported_reasoning_levels"].([]any)
 		if !ok {
 			return CodexClientModels{}, fmt.Errorf("Codex client model %q: supported_reasoning_levels must be an array", slug)
@@ -141,6 +146,11 @@ func (p *CodexPlans[T, M]) ApplyCodexEffortUpdates(client CodexClientModels) boo
 		}
 	}
 	return changed
+}
+
+// MinimumClientVersion returns the declared version for the exact model, or an empty string.
+func (c CodexClientModels) MinimumClientVersion(slug string) string {
+	return c.minimumVersions[strings.ToLower(strings.TrimSpace(slug))]
 }
 
 // UsesResponsesLite reports whether a client template requests Responses Lite.

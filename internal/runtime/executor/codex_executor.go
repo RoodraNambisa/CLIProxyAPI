@@ -920,6 +920,10 @@ func slimCodexBodyForStreamUsage(body []byte) []byte {
 
 // PrepareRequest injects Codex credentials into the outgoing HTTP request.
 func (e *CodexExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Auth) error {
+	return e.prepareRequestForModel(req, auth, "")
+}
+
+func (e *CodexExecutor) prepareRequestForModel(req *http.Request, auth *cliproxyauth.Auth, model string) error {
 	if req == nil {
 		return nil
 	}
@@ -931,7 +935,16 @@ func (e *CodexExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Aut
 	clientBetaFeatures := headerValueCaseInsensitive(req.Header, "X-Codex-Beta-Features")
 	deleteHeaderCaseInsensitive(req.Header, "Authorization")
 	util.ApplyCustomHeadersFromAttrs(req, attrs)
-	applyCodexSoftwareIdentity(req.Header, auth, e.cfg)
+	if model == "" || codexAuthUsesAPIKey(auth) {
+		applyCodexSoftwareIdentity(req.Header, auth, e.cfg)
+	} else {
+		policies := cliproxyauth.CodexIdentityPoliciesFromContext(req.Context())
+		if policies == nil {
+			policies = e.compiledIdentityPolicies()
+		}
+		policy := helps.ResolveCodexIdentityPolicy(policies, auth)
+		helps.ApplyCodexSoftwarePolicy(req.Header, policy, model)
+	}
 	applyCodexBetaFeatures(req.Header, auth, e.cfg, clientBetaFeatures)
 	authorization, err := codexauth.AuthorizationHeader(authMetadata(auth), apiKey, time.Now())
 	if err != nil {
