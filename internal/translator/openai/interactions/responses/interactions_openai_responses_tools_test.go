@@ -14,7 +14,7 @@ func TestResponsesInteractionsNamespacedToolsAndHistory(t *testing.T) {
 	if gjson.GetBytes(got, "tools.#").Int() != 2 || gjson.GetBytes(got, "tools.0.name").String() != "editor__patch" || gjson.GetBytes(got, "tools.1.name").String() != "editor__read" || gjson.GetBytes(got, "tools.0.parameters").Raw != gjson.GetBytes(raw, "tools.0.children.0.parameters").Raw {
 		t.Fatal("namespace, additional tools or root schema precedence was lost")
 	}
-	if gjson.GetBytes(got, "input.0.name").String() != "editor__patch" || gjson.GetBytes(got, "input.1.name").String() != "editor__patch" || gjson.GetBytes(got, "input.0.call_id").String() != "pair" || gjson.GetBytes(got, "input.1.call_id").String() != "pair" || gjson.GetBytes(got, "generation_config.tool_choice.name").String() != "editor__patch" || gjson.GetBytes(got, "generation_config.tool_choice.namespace").Exists() {
+	if gjson.GetBytes(got, "input.0.name").String() != "editor__patch" || gjson.GetBytes(got, "input.1.name").String() != "editor__patch" || gjson.GetBytes(got, "input.0.call_id").String() != "pair" || gjson.GetBytes(got, "input.1.call_id").String() != "pair" || gjson.GetBytes(got, "generation_config.tool_choice.allowed_tools.tools.0").String() != "editor__patch" || gjson.GetBytes(got, "generation_config.tool_choice.namespace").Exists() {
 		t.Fatal("history, result or choice disagrees with its declaration")
 	}
 	if !bytes.Equal(raw, original) {

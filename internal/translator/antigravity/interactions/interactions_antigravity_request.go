@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -22,6 +23,7 @@ func ConvertInteractionsRequestToAntigravity(modelName string, inputRawJSON []by
 	out = copyInteractionsGenerationConfigToAntigravity(out, root)
 	out = appendInteractionsInputToAntigravity(out, root.Get("input"))
 	out = copyInteractionsToolsToAntigravity(out, root)
+	out = translatorcommon.SetInteractionsGeminiToolChoice(out, "request.", translatorcommon.FindInteractionsToolChoice(root))
 	out = attachDefaultAntigravitySafetySettings(out)
 	return out
 }
@@ -56,7 +58,6 @@ func copyInteractionsGenerationConfigToAntigravity(out []byte, root gjson.Result
 	out = normalizeInteractionsGenerationConfigForAntigravity(out)
 	out = copyInteractionsReasoningToAntigravity(out, root)
 	out = copyInteractionsResponseModalitiesToAntigravity(out, root)
-	out = copyInteractionsToolChoiceToAntigravity(out, root)
 	return out
 }
 
@@ -131,58 +132,6 @@ func copyInteractionsResponseModalitiesToAntigravity(out []byte, root gjson.Resu
 	})
 	if len(responseMods) > 0 {
 		out, _ = sjson.SetBytes(out, "request.generationConfig.responseModalities", responseMods)
-	}
-	return out
-}
-
-func copyInteractionsToolChoiceToAntigravity(out []byte, root gjson.Result) []byte {
-	toolChoice := root.Get("tool_choice")
-	if !toolChoice.Exists() {
-		toolChoice = root.Get("generation_config.tool_choice")
-	}
-	if !toolChoice.Exists() {
-		toolChoice = root.Get("generationConfig.toolChoice")
-	}
-	if !toolChoice.Exists() {
-		return out
-	}
-	mode := ""
-	var allowedNames []string
-	if toolChoice.Type == gjson.String {
-		switch strings.ToLower(strings.TrimSpace(toolChoice.String())) {
-		case "none":
-			mode = "NONE"
-		case "auto":
-			mode = "AUTO"
-		case "required", "any":
-			mode = "ANY"
-		}
-	} else if toolChoice.IsObject() {
-		switch strings.ToLower(strings.TrimSpace(toolChoice.Get("type").String())) {
-		case "none":
-			mode = "NONE"
-		case "auto":
-			mode = "AUTO"
-		case "required", "any":
-			mode = "ANY"
-		case "function":
-			mode = "ANY"
-			if name := strings.TrimSpace(toolChoice.Get("function.name").String()); name != "" {
-				allowedNames = append(allowedNames, name)
-			}
-		case "tool":
-			mode = "ANY"
-			if name := strings.TrimSpace(toolChoice.Get("name").String()); name != "" {
-				allowedNames = append(allowedNames, name)
-			}
-		}
-	}
-	if mode == "" {
-		return out
-	}
-	out, _ = sjson.SetBytes(out, "request.toolConfig.functionCallingConfig.mode", mode)
-	if len(allowedNames) > 0 {
-		out, _ = sjson.SetBytes(out, "request.toolConfig.functionCallingConfig.allowedFunctionNames", allowedNames)
 	}
 	return out
 }
@@ -463,7 +412,21 @@ func copyInteractionsToolsToAntigravity(out []byte, root gjson.Result) []byte {
 			functionToolNode, hasFunction = appendAntigravityFunctionDeclaration(functionToolNode, tool, hasFunction)
 			return true
 		}
-		otherTools = append(otherTools, []byte(tool.Raw))
+		switch key := tool.Get("type").String(); key {
+		case "google_search", "url_context", "code_execution":
+			field := map[string]string{"google_search": "googleSearch", "url_context": "urlContext", "code_execution": "codeExecution"}[key]
+			cfg := tool.Get(key)
+			if !cfg.IsObject() {
+				cfg = tool.Get(field)
+			}
+			if !cfg.IsObject() {
+				cfg = gjson.Parse(`{}`)
+			}
+			item, _ := sjson.SetRawBytes([]byte(`{}`), field, []byte(cfg.Raw))
+			otherTools = append(otherTools, item)
+		default:
+			otherTools = append(otherTools, []byte(tool.Raw))
+		}
 		return true
 	})
 	toolsNode := []byte(`[]`)

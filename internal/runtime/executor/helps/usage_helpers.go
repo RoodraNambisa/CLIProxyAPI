@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
+	geministream "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/stream"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
@@ -810,21 +811,89 @@ func ParseClaudeStreamUsage(line []byte) (usage.Detail, bool) {
 	return claudeUsageDetail(value), valid
 }
 
+// ObserveGeminiUsage replaces provisional counters when a complete terminal
+// snapshot accounts for the entire total. A partial update can omit thought
+// tokens, in which case the normal per-field merge still applies.
+func (r *UsageReporter) ObserveGeminiUsage(detail usage.Detail, terminal bool) {
+	if r == nil {
+		return
+	}
+	if !terminal || detail.InputTokens <= 0 || detail.OutputTokens <= 0 || detail.TotalTokens != sumUsageTokens(detail.InputTokens, detail.OutputTokens) {
+		r.Observe(detail)
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.published {
+		return
+	}
+	preserveResponseMetadata(&detail, r.observedDetail)
+	media := r.observedDetail.ModalityTokens
+	media.Overlay(detail.ModalityTokens)
+	detail.ModalityTokens = media
+	r.observedDetail = detail
+	r.observed = true
+}
+
 func parseGeminiFamilyUsageDetail(node gjson.Result) usage.Detail {
-	reasoningTokens := node.Get("thoughtsTokenCount").Int()
+	reasoningTokens := firstInteractionsUsageNode(node, "thoughtsTokenCount", "thoughts_token_count").Int()
 	detail := usage.Detail{
 		ModalityTokens:  geminiModalities(node),
-		InputTokens:     translatorcommon.GeminiInputTokens(node),
-		OutputTokens:    sumUsageTokens(node.Get("candidatesTokenCount").Int(), reasoningTokens),
+		InputTokens:     sumUsageTokens(firstInteractionsUsageNode(node, "promptTokenCount", "prompt_token_count").Int(), firstInteractionsUsageNode(node, "toolUsePromptTokenCount", "tool_use_prompt_token_count").Int()),
+		OutputTokens:    sumUsageTokens(firstInteractionsUsageNode(node, "candidatesTokenCount", "candidates_token_count").Int(), reasoningTokens),
 		ReasoningTokens: reasoningTokens,
-		TotalTokens:     node.Get("totalTokenCount").Int(),
-		CachedTokens:    node.Get("cachedContentTokenCount").Int(),
+		TotalTokens:     firstInteractionsUsageNode(node, "totalTokenCount", "total_token_count").Int(),
+		CachedTokens:    firstInteractionsUsageNode(node, "cachedContentTokenCount", "cached_content_token_count").Int(),
 	}
 	if detail.TotalTokens == 0 {
 		detail.TotalTokens = sumUsageTokens(detail.InputTokens, detail.OutputTokens)
 	}
 	detail.ResponseServiceTier = usageString([]byte(node.Raw), 128, "serviceTier", "service_tier", "trafficType")
 	return detail
+}
+
+// interactionsModalities overlays native modality breakdowns without adding
+// them to the inclusive input, output or cached totals.
+func interactionsModalities(node gjson.Result) usage.ModalityTokens {
+	m := openAIModalities(node)
+	if !strings.Contains(node.Raw, "_tokens_by_modality") {
+		return m
+	}
+	var native usage.ModalityTokens
+	read := func(key string, text, image, audio **int64) {
+		list := node.Get(key)
+		if !list.IsArray() {
+			return
+		}
+		list.ForEach(func(_, item gjson.Result) bool {
+			n := reportedCount(firstInteractionsUsageNode(item, "tokens", "token_count", "tokenCount"))
+			if n == nil {
+				return true
+			}
+			var dst **int64
+			switch strings.ToLower(item.Get("modality").Str) {
+			case "image":
+				dst = image
+			case "audio":
+				dst = audio
+			case "text":
+				dst = text
+			default:
+				return true
+			}
+			if *dst != nil {
+				*n = sumUsageTokens(**dst, *n)
+			}
+			*dst = n
+			return true
+		})
+	}
+	read("input_tokens_by_modality", &native.TextInputTokens, &native.ImageInputTokens, &native.AudioInputTokens)
+	read("tool_use_tokens_by_modality", &native.TextInputTokens, &native.ImageInputTokens, &native.AudioInputTokens)
+	read("output_tokens_by_modality", &native.TextOutputTokens, &native.ImageOutputTokens, &native.AudioOutputTokens)
+	read("cached_tokens_by_modality", &native.CachedTextTokens, &native.CachedImageTokens, &native.CachedAudioTokens)
+	m.Overlay(native)
+	return m
 }
 
 func parseInteractionsUsageDetail(node gjson.Result) usage.Detail {
@@ -834,13 +903,12 @@ func parseInteractionsUsageDetail(node gjson.Result) usage.Detail {
 		cachedTokens = cacheReadTokens
 	}
 	reasoningTokens := firstInteractionsUsageNode(node, "reasoning_tokens", "thoughtsTokenCount", "total_thought_tokens").Int()
+	input, _ := translatorcommon.InteractionsInputTokens(node)
+	output, _ := translatorcommon.InteractionsOutputTokens(node)
 	detail := usage.Detail{
-		ModalityTokens: openAIModalities(node),
-		InputTokens: sumUsageTokens(
-			firstInteractionsUsageNode(node, "input_tokens", "prompt_tokens", "total_input_tokens").Int(),
-			firstInteractionsUsageNode(node, "tool_use_tokens", "total_tool_use_tokens", "toolUseTokens", "totalToolUseTokens").Int(),
-		),
-		OutputTokens:        sumUsageTokens(firstInteractionsUsageNode(node, "output_tokens", "completion_tokens", "total_output_tokens").Int(), reasoningTokens),
+		ModalityTokens:      interactionsModalities(node),
+		InputTokens:         input,
+		OutputTokens:        output,
 		ReasoningTokens:     reasoningTokens,
 		TotalTokens:         firstInteractionsUsageNode(node, "total_tokens", "totalTokenCount").Int(),
 		CachedTokens:        cachedTokens,
@@ -892,11 +960,14 @@ func hasUsageDetail(detail usage.Detail) bool {
 // ParseInteractionsUsage extracts usage from native Interactions response envelopes.
 func ParseInteractionsUsage(data []byte) usage.Detail {
 	root := gjson.ParseBytes(data)
-	node := firstInteractionsUsageNode(root, "usage", "total_usage", "metadata.total_usage", "metadata.usage", "usageMetadata", "usage_metadata", "interaction.usage", "interaction.total_usage", "interaction.metadata.total_usage", "interaction.metadata.usage")
+	node := translatorcommon.InteractionsUsage(root)
+	if !node.Exists() {
+		node, _ = geminiUsageNode(data)
+	}
 	if !node.Exists() {
 		return responseMetadata(data, usage.Detail{})
 	}
-	if node.Get("promptTokenCount").Exists() || node.Get("candidatesTokenCount").Exists() {
+	if firstInteractionsUsageNode(node, "promptTokenCount", "candidatesTokenCount", "prompt_token_count", "candidates_token_count", "thoughts_token_count").Exists() {
 		detail := parseGeminiFamilyUsageDetail(node)
 		return responseMetadata(data, detail)
 	}
@@ -920,12 +991,27 @@ func ParseInteractionsStreamUsage(line []byte) (usage.Detail, bool) {
 	return detail, true
 }
 
-func ParseGeminiUsage(data []byte) usage.Detail {
-	usageNode := gjson.ParseBytes(data)
-	node := usageNode.Get("usageMetadata")
-	if !node.Exists() {
-		node = usageNode.Get("usage_metadata")
+// geminiUsageNode returns the source key only for metadata with counters.
+func geminiUsageNode(payload []byte) (gjson.Result, string) {
+	if !bytes.Contains(payload, []byte("Metadata")) && !bytes.Contains(payload, []byte("_metadata")) && !bytes.Contains(payload, []byte(`\u`)) {
+		return gjson.Result{}, ""
 	}
+	var metadata gjson.Result
+	for _, key := range []string{"usageMetadata", "usage_metadata", "cpaUsageMetadata", "cpa_usage_metadata"} {
+		if node := gjson.GetBytes(payload, key); node.IsObject() {
+			if geministream.HasCounters(node) {
+				return node, key
+			}
+			if !metadata.Exists() {
+				metadata = node
+			}
+		}
+	}
+	return metadata, ""
+}
+
+func ParseGeminiUsage(data []byte) usage.Detail {
+	node, _ := geminiUsageNode(data)
 	if !node.Exists() {
 		return responseMetadata(data, usage.Detail{})
 	}
@@ -933,18 +1019,22 @@ func ParseGeminiUsage(data []byte) usage.Detail {
 }
 
 func ParseGeminiStreamUsage(line []byte) (usage.Detail, bool) {
+	detail, present, _ := ParseGeminiStreamUsageFrame(line)
+	return detail, present
+}
+
+// ParseGeminiStreamUsageFrame keeps filtered counters available for EOF fallback.
+// Only an unfiltered usage report can complete a split terminal event early.
+func ParseGeminiStreamUsageFrame(line []byte) (detail usage.Detail, present, unfiltered bool) {
 	payload := jsonPayload(line)
 	if len(payload) == 0 || !gjson.ValidBytes(payload) {
-		return usage.Detail{}, false
+		return usage.Detail{}, false, false
 	}
-	node := gjson.GetBytes(payload, "usageMetadata")
+	node, key := geminiUsageNode(payload)
 	if !node.Exists() {
-		node = gjson.GetBytes(payload, "usage_metadata")
+		return responseMetadata(payload, usage.Detail{}), false, false
 	}
-	if !node.Exists() {
-		return responseMetadata(payload, usage.Detail{}), false
-	}
-	return responseMetadata(payload, parseGeminiFamilyUsageDetail(node)), true
+	return responseMetadata(payload, parseGeminiFamilyUsageDetail(node)), key != "", key == "usageMetadata" || key == "usage_metadata"
 }
 
 func ParseAntigravityUsage(data []byte) usage.Detail {
@@ -999,7 +1089,20 @@ func GeminiTerminalAwaitsUsage(payload []byte) bool {
 	if len(payload) == 0 || !gjson.ValidBytes(payload) {
 		return false
 	}
+	if gjson.GetBytes(payload, "candidates.0.finishReason").String() != "" || gjson.GetBytes(payload, "candidates.0.finish_reason").String() != "" {
+		return !geministream.HasCounters(gjson.GetBytes(payload, "usageMetadata")) && !geministream.HasCounters(gjson.GetBytes(payload, "usage_metadata"))
+	}
 	return isStopChunkWithoutUsage(payload)
+}
+
+// FilterGeminiStreamUsage keeps a trailing usage frame intact even without a
+// trace ID. Terminal state belongs to this request only.
+func FilterGeminiStreamUsage(payload []byte, terminalSeen bool) []byte {
+	if terminalSeen || gjson.GetBytes(payload, "candidates.0.finish_reason").String() != "" {
+		return payload
+	}
+	filtered, _ := StripUsageMetadataFromJSON(payload)
+	return filtered
 }
 
 // FilterSSEUsageMetadata removes usageMetadata from SSE events that are not

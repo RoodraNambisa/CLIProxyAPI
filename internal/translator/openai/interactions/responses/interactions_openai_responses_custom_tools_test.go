@@ -20,7 +20,7 @@ func TestInteractionsCustomDeclarationHistoryAndChoice(t *testing.T) {
 		if gjson.GetBytes(got, "input.0.type").String() != "function_call" || gjson.GetBytes(got, "input.0.name").String() != "editor__patch" || gjson.GetBytes(got, "input.0.call_id").String() != "pair" || gjson.GetBytes(got, "input.0.arguments.input").String() != input || gjson.GetBytes(got, "input.1.type").String() != "function_result" || gjson.GetBytes(got, "input.1.name").String() != "editor__patch" || gjson.GetBytes(got, "input.1.call_id").String() != "pair" || !gjson.GetBytes(got, "input.1.result.accepted").Bool() {
 			t.Fatal("custom history lost input, output or pairing")
 		}
-		if gjson.GetBytes(got, "generation_config.tool_choice.type").String() != "function" || gjson.GetBytes(got, "generation_config.tool_choice.name").String() != "editor__patch" || gjson.GetBytes(got, "generation_config.tool_choice.namespace").Exists() || !bytes.Equal(raw, original) {
+		if gjson.GetBytes(got, "generation_config.tool_choice.allowed_tools.mode").String() != "any" || gjson.GetBytes(got, "generation_config.tool_choice.allowed_tools.tools.0").String() != "editor__patch" || gjson.GetBytes(got, "generation_config.tool_choice.namespace").Exists() || !bytes.Equal(raw, original) {
 			t.Fatal("choice differs from its declaration or source was mutated")
 		}
 	}

@@ -179,3 +179,50 @@ func findClaudeInteractionsEventPayload(events [][]byte, eventType string) []byt
 	}
 	return nil
 }
+
+func TestConvertInteractionsRequestToClaude_OfficialToolChoice(t *testing.T) {
+	declaredTools := `[{"type":"function","name":"alpha","parameters":{"type":"object"}},{"type":"function","name":"beta","parameters":{"type":"object"}},{"type":"function","name":"gamma","parameters":{"type":"object"}}]`
+	cases := []struct {
+		name           string
+		toolChoice     string
+		wantToolChoice string
+		wantTools      []string
+	}{
+		{name: "none", toolChoice: `"none"`, wantToolChoice: `{"type":"none"}`, wantTools: []string{"alpha", "beta", "gamma"}},
+		{name: "validated degrades to auto", toolChoice: `"validated"`, wantToolChoice: `{"type":"auto"}`, wantTools: []string{"alpha", "beta", "gamma"}},
+		{name: "single any maps to forced tool and narrows tools", toolChoice: `{"allowed_tools":{"mode":"any","tools":["beta"]}}`, wantToolChoice: `{"type":"tool","name":"beta"}`, wantTools: []string{"beta"}},
+		{name: "single auto filters tools and does not force", toolChoice: `{"allowed_tools":{"mode":"auto","tools":["beta"]}}`, wantToolChoice: `{"type":"auto"}`, wantTools: []string{"beta"}},
+		{name: "multi any filters tools and sets any", toolChoice: `{"allowed_tools":{"mode":"any","tools":["alpha","gamma"]}}`, wantToolChoice: `{"type":"any"}`, wantTools: []string{"alpha", "gamma"}},
+		{name: "multi validated filters tools and sets auto", toolChoice: `{"allowed_tools":{"mode":"validated","tools":["alpha","gamma"]}}`, wantToolChoice: `{"type":"auto"}`, wantTools: []string{"alpha", "gamma"}},
+		{name: "zero matches fails closed to none", toolChoice: `{"allowed_tools":{"mode":"auto","tools":["missing"]}}`, wantToolChoice: `{"type":"none"}`, wantTools: nil},
+		{name: "single any missing fails closed to none", toolChoice: `{"allowed_tools":{"mode":"any","tools":["missing"]}}`, wantToolChoice: `{"type":"none"}`, wantTools: nil},
+	}
+	t.Run("single any fails closed when declared input tools produce no convertible Claude tools", func(t *testing.T) {
+		raw := []byte(`{"model":"claude-test","input":"hi","tools":[{"type":"google_search"}],"generation_config":{"tool_choice":{"allowed_tools":{"mode":"any","tools":["missing"]}}}}`)
+		out := ConvertInteractionsRequestToClaude("claude-test", raw, false)
+		if got := gjson.GetBytes(out, "tool_choice").Raw; got != `{"type":"none"}` {
+			t.Fatalf("tool_choice = %s, want none. Output: %s", got, string(out))
+		}
+	})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(`{"model":"claude-test","input":"hi","tools":` + declaredTools + `,"generation_config":{"tool_choice":` + tc.toolChoice + `}}`)
+			out := ConvertInteractionsRequestToClaude("claude-test", raw, false)
+			if got := gjson.GetBytes(out, "tool_choice").Raw; got != tc.wantToolChoice {
+				t.Fatalf("tool_choice = %s, want %s. Output: %s", got, tc.wantToolChoice, string(out))
+			}
+			var gotTools []string
+			for _, item := range gjson.GetBytes(out, "tools").Array() {
+				gotTools = append(gotTools, item.Get("name").String())
+			}
+			if len(gotTools) != len(tc.wantTools) {
+				t.Fatalf("tools = %v, want %v. Output: %s", gotTools, tc.wantTools, string(out))
+			}
+			for i := range tc.wantTools {
+				if gotTools[i] != tc.wantTools[i] {
+					t.Fatalf("tools[%d] = %q, want %q", i, gotTools[i], tc.wantTools[i])
+				}
+			}
+		})
+	}
+}

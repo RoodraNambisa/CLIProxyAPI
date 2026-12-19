@@ -119,3 +119,78 @@ func findAntigravityInteractionsEventPayload(events [][]byte, eventType string) 
 	}
 	return nil
 }
+
+func TestConvertInteractionsRequestToAntigravity_OfficialToolChoice(t *testing.T) {
+	declaredTools := `[{"type":"function","name":"alpha","parameters":{"type":"object"}},{"type":"function","name":"beta","parameters":{"type":"object"}}]`
+
+	t.Run("allowed_tools any emits ANY and allowedFunctionNames", func(t *testing.T) {
+		raw := []byte(`{"model":"antigravity-test","input":"hi","tools":` + declaredTools + `,"generation_config":{"tool_choice":{"allowed_tools":{"mode":"any","tools":["beta"]}}}}`)
+		out := ConvertInteractionsRequestToAntigravity("antigravity-test", raw, false)
+		if got := gjson.GetBytes(out, "request.toolConfig.functionCallingConfig.mode").String(); got != "ANY" {
+			t.Fatalf("mode = %q, want ANY. Output: %s", got, string(out))
+		}
+		if got := gjson.GetBytes(out, "request.toolConfig.functionCallingConfig.allowedFunctionNames.0").String(); got != "beta" {
+			t.Fatalf("allowedFunctionNames.0 = %q, want beta. Output: %s", got, string(out))
+		}
+	})
+
+	t.Run("allowed_tools auto filters functionDeclarations without setting allowedFunctionNames", func(t *testing.T) {
+		raw := []byte(`{"model":"antigravity-test","input":"hi","tools":` + declaredTools + `,"generation_config":{"tool_choice":{"allowed_tools":{"mode":"auto","tools":["alpha"]}}}}`)
+		out := ConvertInteractionsRequestToAntigravity("antigravity-test", raw, false)
+		if got := gjson.GetBytes(out, "request.toolConfig.functionCallingConfig.mode").String(); got != "AUTO" {
+			t.Fatalf("mode = %q, want AUTO. Output: %s", got, string(out))
+		}
+		if gjson.GetBytes(out, "request.toolConfig.functionCallingConfig.allowedFunctionNames").Exists() {
+			t.Fatalf("allowedFunctionNames must not be set with AUTO mode. Output: %s", string(out))
+		}
+		decls := gjson.GetBytes(out, "request.tools.0.functionDeclarations").Array()
+		if len(decls) != 1 || decls[0].Get("name").String() != "alpha" {
+			t.Fatalf("functionDeclarations = %v, want only alpha. Output: %s", decls, string(out))
+		}
+	})
+
+	t.Run("allowed_tools auto with zero matches fails closed to NONE and removes tools", func(t *testing.T) {
+		raw := []byte(`{"model":"antigravity-test","input":"hi","tools":` + declaredTools + `,"generation_config":{"tool_choice":{"allowed_tools":{"mode":"auto","tools":["missing"]}}}}`)
+		out := ConvertInteractionsRequestToAntigravity("antigravity-test", raw, false)
+		if got := gjson.GetBytes(out, "request.toolConfig.functionCallingConfig.mode").String(); got != "NONE" {
+			t.Fatalf("mode = %q, want NONE. Output: %s", got, string(out))
+		}
+		if gjson.GetBytes(out, "request.tools").Exists() {
+			t.Fatalf("request.tools should be deleted when mode is NONE. Output: %s", string(out))
+		}
+	})
+
+	t.Run("validated preserves VALIDATED mode and allowedFunctionNames", func(t *testing.T) {
+		raw := []byte(`{"model":"antigravity-test","input":"hi","tools":` + declaredTools + `,"generation_config":{"tool_choice":{"allowed_tools":{"mode":"validated","tools":["alpha"]}}}}`)
+		out := ConvertInteractionsRequestToAntigravity("antigravity-test", raw, false)
+		if got := gjson.GetBytes(out, "request.toolConfig.functionCallingConfig.mode").String(); got != "VALIDATED" {
+			t.Fatalf("mode = %q, want VALIDATED. Output: %s", got, string(out))
+		}
+		if got := gjson.GetBytes(out, "request.toolConfig.functionCallingConfig.allowedFunctionNames.0").String(); got != "alpha" {
+			t.Fatalf("allowedFunctionNames.0 = %q, want alpha. Output: %s", got, string(out))
+		}
+	})
+
+	t.Run("allowed_tools builtin whitelist filters separate and combined builtin tools", func(t *testing.T) {
+		rawSeparate := []byte(`{"model":"antigravity-test","input":"hi","tools":[{"type":"google_search"},{"type":"url_context"},{"type":"function","name":"alpha","parameters":{"type":"object"}}],"generation_config":{"tool_choice":{"allowed_tools":{"mode":"auto","tools":["url_context"]}}}}`)
+		outSeparate := ConvertInteractionsRequestToAntigravity("antigravity-test", rawSeparate, false)
+		if gjson.GetBytes(outSeparate, "request.tools.#").Int() != 1 || !gjson.GetBytes(outSeparate, "request.tools.0.urlContext").Exists() || gjson.GetBytes(outSeparate, "request.tools.0.googleSearch").Exists() {
+			t.Fatalf("separate builtin tools not filtered strictly to urlContext: %s", string(outSeparate))
+		}
+
+		rawCombined := []byte(`{"model":"antigravity-test","input":"hi","tools":[{"googleSearch":{},"urlContext":{}}],"generation_config":{"tool_choice":{"allowed_tools":{"mode":"auto","tools":["url_context"]}}}}`)
+		outCombined := ConvertInteractionsRequestToAntigravity("antigravity-test", rawCombined, false)
+		if !gjson.GetBytes(outCombined, "request.tools.0.urlContext").Exists() || gjson.GetBytes(outCombined, "request.tools.0.googleSearch").Exists() {
+			t.Fatalf("combined builtin node leaked disallowed googleSearch: %s", string(outCombined))
+		}
+
+		rawMismatch := []byte(`{"model":"antigravity-test","input":"hi","tools":[{"type":"google_search"}],"generation_config":{"tool_choice":{"allowed_tools":{"mode":"auto","tools":["url_context"]}}}}`)
+		outMismatch := ConvertInteractionsRequestToAntigravity("antigravity-test", rawMismatch, false)
+		if got := gjson.GetBytes(outMismatch, "request.toolConfig.functionCallingConfig.mode").String(); got != "NONE" {
+			t.Fatalf("mismatched builtin whitelist mode = %q, want NONE. Output: %s", got, string(outMismatch))
+		}
+		if gjson.GetBytes(outMismatch, "request.tools").Exists() {
+			t.Fatalf("mismatched builtin whitelist should delete request.tools: %s", string(outMismatch))
+		}
+	})
+}

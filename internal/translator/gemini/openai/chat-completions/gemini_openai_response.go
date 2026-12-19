@@ -14,6 +14,7 @@ import (
 	"time"
 
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
+	geministream "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/stream"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
@@ -22,6 +23,7 @@ import (
 
 // convertGeminiResponseToOpenAIChatParams holds parameters for response conversion.
 type convertGeminiResponseToOpenAIChatParams struct {
+	usage         geministream.Usage
 	UnixTimestamp int64
 	// FunctionIndex tracks tool call indices per candidate index to support multiple candidates.
 	FunctionIndex    map[int]int
@@ -68,8 +70,16 @@ func ConvertGeminiResponseToOpenAI(_ context.Context, _ string, originalRequestR
 		rawJSON = bytes.TrimSpace(rawJSON[5:])
 	}
 
+	hasUsage := false
 	if bytes.Equal(rawJSON, []byte("[DONE]")) {
-		return [][]byte{}
+		if p.usage.FinishReason == "" || p.usage.Authoritative || !p.usage.Metadata.Exists() {
+			return nil
+		}
+		p.usage.Authoritative = true
+		hasUsage = true
+	} else {
+		p.usage.ObserveIdentity(rawJSON)
+		hasUsage = p.usage.Observe(rawJSON)
 	}
 
 	// Initialize the OpenAI SSE base template.
@@ -77,8 +87,8 @@ func ConvertGeminiResponseToOpenAI(_ context.Context, _ string, originalRequestR
 	baseTemplate := []byte(`{"id":"","object":"chat.completion.chunk","created":12345,"model":"model","choices":[{"index":0,"delta":{"role":null,"content":null,"reasoning_content":null,"tool_calls":null},"finish_reason":null,"native_finish_reason":null}]}`)
 
 	// Extract and set the model version.
-	if modelVersionResult := gjson.GetBytes(rawJSON, "modelVersion"); modelVersionResult.Exists() {
-		baseTemplate, _ = sjson.SetBytes(baseTemplate, "model", modelVersionResult.String())
+	if p.usage.ModelVersion != "" {
+		baseTemplate, _ = sjson.SetBytes(baseTemplate, "model", p.usage.ModelVersion)
 	}
 
 	// Extract and set the creation timestamp.
@@ -93,13 +103,14 @@ func ConvertGeminiResponseToOpenAI(_ context.Context, _ string, originalRequestR
 	}
 
 	// Extract and set the response ID.
-	if responseIDResult := gjson.GetBytes(rawJSON, "responseId"); responseIDResult.Exists() {
-		baseTemplate, _ = sjson.SetBytes(baseTemplate, "id", responseIDResult.String())
+	if p.usage.ResponseID != "" {
+		baseTemplate, _ = sjson.SetBytes(baseTemplate, "id", p.usage.ResponseID)
 	}
 
 	// Extract and set usage metadata (token counts).
 	// Usage is applied to the base template so it appears in the chunks.
-	if usageResult := gjson.GetBytes(rawJSON, "usageMetadata"); usageResult.Exists() {
+	if hasUsage {
+		usageResult := p.usage.Counts()
 		cachedTokenCount := usageResult.Get("cachedContentTokenCount").Int()
 		baseTemplate, _ = sjson.SetBytes(baseTemplate, "usage.completion_tokens", translatorcommon.GeminiOutputTokens(usageResult))
 		if totalTokenCountResult := usageResult.Get("totalTokenCount"); totalTokenCountResult.Exists() {
@@ -246,11 +257,10 @@ func ConvertGeminiResponseToOpenAI(_ context.Context, _ string, originalRequestR
 			responseStrings = append(responseStrings, template)
 			return true // continue loop
 		})
-	} else {
-		// If there are no candidates (e.g., a pure usageMetadata chunk), return the usage chunk if present.
-		if gjson.GetBytes(rawJSON, "usageMetadata").Exists() && len(responseStrings) == 0 {
-			responseStrings = append(responseStrings, append([]byte(nil), baseTemplate...))
-		}
+	}
+	if hasUsage && len(responseStrings) == 0 {
+		baseTemplate, _ = sjson.SetRawBytes(baseTemplate, "choices", []byte(`[]`))
+		responseStrings = append(responseStrings, baseTemplate)
 	}
 
 	return responseStrings

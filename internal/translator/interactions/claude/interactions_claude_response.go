@@ -91,16 +91,14 @@ func ConvertInteractionsResponseToClaudeNonStream(_ context.Context, modelName s
 		}
 		return true
 	})
-	if sawToolCall {
-		out, _ = sjson.SetBytes(out, "stop_reason", "tool_use")
-	}
+	out, _ = sjson.SetBytes(out, "stop_reason", resolveInteractionsClaudeStopReason(root, interaction, sawToolCall))
 	out = setClaudeUsageFromInteractions(out, "usage", translatorcommon.InteractionsUsage(root))
 	return out
 }
 
 func convertInteractionsEventToClaude(modelName string, rawJSON []byte, st *interactionsToClaudeStreamState) [][]byte {
 	payload := interactionsSSEPayload(rawJSON)
-	if len(payload) == 0 {
+	if st.Done || len(payload) == 0 {
 		return nil
 	}
 	if bytes.Equal(bytes.TrimSpace(payload), []byte("[DONE]")) {
@@ -110,7 +108,7 @@ func convertInteractionsEventToClaude(modelName string, rawJSON []byte, st *inte
 	if !root.Exists() {
 		return nil
 	}
-	switch root.Get("event_type").String() {
+	switch firstNonEmpty(root.Get("event_type").String(), root.Get("type").String()) {
 	case "interaction.created":
 		interaction := root.Get("interaction")
 		st.ID = firstNonEmpty(interaction.Get("id").String(), st.ID)
@@ -123,7 +121,13 @@ func convertInteractionsEventToClaude(modelName string, rawJSON []byte, st *inte
 	case "step.stop":
 		return appendClaudeContentBlockStop(nil, st)
 	case "interaction.completed", "finish":
-		return appendClaudeMessageDelta(nil, root, st)
+		status := strings.ToLower(strings.TrimSpace(firstNonEmpty(root.Get("interaction.status").String(), root.Get("status").String())))
+		if status == "failed" || status == "cancelled" || status == "canceled" {
+			return appendClaudeError(root, st)
+		}
+		return appendClaudeMessageStop(appendClaudeMessageDelta(nil, root, st), st)
+	case "error", "interaction.failed", "response.failed":
+		return appendClaudeError(root, st)
 	case "done":
 		return appendClaudeMessageStop(nil, st)
 	}
@@ -267,9 +271,7 @@ func appendClaudeMessageDelta(out [][]byte, root gjson.Result, st *interactionsT
 	out = appendClaudeMessageStart(out, st)
 	out = appendClaudeContentBlockStop(out, st)
 	payload := []byte(`{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"input_tokens":0,"output_tokens":0}}`)
-	if st.SawToolCall {
-		payload, _ = sjson.SetBytes(payload, "delta.stop_reason", "tool_use")
-	}
+	payload, _ = sjson.SetBytes(payload, "delta.stop_reason", resolveInteractionsClaudeStopReason(root, root.Get("interaction"), st.SawToolCall))
 	payload = setClaudeUsageFromInteractions(payload, "usage", translatorcommon.InteractionsUsage(root))
 	out = append(out, translatorcommon.AppendSSEEventBytes(nil, "message_delta", payload, 3))
 	st.Completed = true
@@ -292,15 +294,76 @@ func appendClaudeMessageStop(out [][]byte, st *interactionsToClaudeStreamState) 
 	return out
 }
 
+func resolveInteractionsClaudeStopReason(root, interaction gjson.Result, sawToolCall bool) string {
+	finishReason := strings.ToLower(strings.TrimSpace(firstNonEmpty(
+		interaction.Get("finish_reason").String(),
+		root.Get("finish_reason").String(),
+	)))
+	switch finishReason {
+	case "content_filter", "safety", "recitation", "prohibited_content", "spii", "blocklist", "image_safety", "image_prohibited_content", "malformed_response", "refusal":
+		return "refusal"
+	case "length", "max_tokens", "max_output_tokens":
+		return "max_tokens"
+	}
+	status := strings.ToLower(strings.TrimSpace(firstNonEmpty(
+		interaction.Get("status").String(),
+		root.Get("status").String(),
+	)))
+	if status == "incomplete" {
+		return "max_tokens"
+	}
+	if sawToolCall {
+		return "tool_use"
+	}
+	return "end_turn"
+}
+
+func appendClaudeError(root gjson.Result, st *interactionsToClaudeStreamState) [][]byte {
+	st.Done = true
+	var node gjson.Result
+	for _, key := range []string{"error", "interaction.error", "interaction.errors.0", "errors.0"} {
+		if value := root.Get(key); value.IsObject() {
+			node = value
+			break
+		}
+	}
+	msg := strings.TrimSpace(node.Get("message").String())
+	if msg == "" {
+		switch strings.ToLower(firstNonEmpty(root.Get("interaction.status").String(), root.Get("status").String())) {
+		case "cancelled", "canceled":
+			msg = "interaction cancelled"
+		case "failed":
+			msg = "interaction failed"
+		default:
+			msg = "upstream error occurred"
+		}
+	}
+	payload, _ := sjson.SetBytes([]byte(`{"type":"error","error":{}}`), "error.type", firstNonEmpty(node.Get("type").String(), "api_error"))
+	payload, _ = sjson.SetBytes(payload, "error.message", msg)
+	return [][]byte{translatorcommon.AppendSSEEventBytes(nil, "error", payload, 3)}
+}
+
 func setClaudeUsageFromInteractions(out []byte, path string, usage gjson.Result) []byte {
 	if !usage.Exists() {
 		return out
 	}
-	if v, ok := firstUsageInt(usage, "input_tokens", "total_input_tokens"); ok {
+	cached, _ := firstUsageInt(usage, "cache_read_input_tokens", "cache_read_tokens", "cached_tokens", "total_cached_tokens")
+	written, _ := firstUsageInt(usage, "cache_creation_input_tokens", "cache_creation_tokens", "cache_write_tokens")
+	if v, ok := translatorcommon.InteractionsInputTokens(usage); ok {
+		// A Claude round-trip already carries uncached input_tokens.
+		if !usage.Get("input_tokens").Exists() {
+			v = max(0, v-translatorcommon.SumPositiveTokenCounts(cached, written))
+		}
 		out, _ = sjson.SetBytes(out, path+".input_tokens", v)
 	}
-	if v, ok := firstUsageInt(usage, "output_tokens", "total_output_tokens"); ok {
+	if v, ok := translatorcommon.InteractionsOutputTokens(usage); ok {
 		out, _ = sjson.SetBytes(out, path+".output_tokens", v)
+	}
+	if cached > 0 {
+		out, _ = sjson.SetBytes(out, path+".cache_read_input_tokens", cached)
+	}
+	if written > 0 {
+		out, _ = sjson.SetBytes(out, path+".cache_creation_input_tokens", written)
 	}
 	return out
 }
@@ -310,7 +373,7 @@ func interactionsSSEPayload(rawJSON []byte) []byte {
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("[DONE]")) {
 		return trimmed
 	}
-	if bytes.HasPrefix(trimmed, []byte("data:")) {
+	if bytes.HasPrefix(trimmed, []byte("data:")) && !bytes.ContainsRune(trimmed, '\n') {
 		return bytes.TrimSpace(trimmed[len("data:"):])
 	}
 	var dataLines [][]byte
@@ -396,4 +459,8 @@ func (st *interactionsToClaudeStreamState) ensureMaps() {
 	if st.ToolSignatures == nil {
 		st.ToolSignatures = make(map[int]string)
 	}
+}
+
+func ClaudeTokenCount(_ context.Context, count int64) []byte {
+	return translatorcommon.ClaudeInputTokensJSON(count)
 }

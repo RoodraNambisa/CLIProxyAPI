@@ -355,6 +355,17 @@ func (e *AIStudioExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth
 			case <-ctx.Done():
 			}
 		}
+		translateCtx := context.WithValue(streamParent, "alt", opts.Alt)
+		emitTranslated := func(data []byte) {
+			lines := multiAgentResponse.TranslateStream(translateCtx, toFormat, opts.SourceFormat, req.Model, originalRef.Bytes(), payloadRef.Bytes(), data, &param)
+			for _, line := range lines {
+				if len(line) == 0 {
+					continue
+				}
+				emittedPayload = true
+				out <- cliproxyexecutor.StreamChunk{Payload: ensureColonSpacedJSON(line)}
+			}
+		}
 		observeLine := func(line []byte) {
 			payload := helps.JSONPayload(line)
 			if len(payload) == 0 {
@@ -367,11 +378,15 @@ func (e *AIStudioExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth
 				}
 				return
 			}
+			if protocolFailed {
+				return
+			}
+			emitTranslated(bytes.Clone(helps.FilterGeminiStreamUsage(payload, terminalSeen)))
 			terminal := helps.IsGeminiStreamTerminal(payload)
-			detail, usagePresent := helps.ParseGeminiStreamUsage(line)
+			detail, usagePresent, unfilteredUsage := helps.ParseGeminiStreamUsageFrame(payload)
 			streamUsage.Observe(detail, usagePresent)
 			terminalSeen = terminalSeen || terminal
-			terminalReady = terminalReady || terminal && !helps.GeminiTerminalAwaitsUsage(payload) || terminalSeen && usagePresent
+			terminalReady = terminalReady || terminal && !helps.GeminiTerminalAwaitsUsage(payload) || terminalSeen && unfilteredUsage
 		}
 		publishStreamUsage := func(failed bool) {
 			if failed {
@@ -403,13 +418,8 @@ func (e *AIStudioExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth
 						emitStreamError(protocolErr)
 						return false
 					}
-					filtered := helps.FilterSSEUsageMetadata(event.Payload)
-					lines := multiAgentResponse.TranslateStream(ctx, toFormat, opts.SourceFormat, req.Model, originalRef.Bytes(), payloadRef.Bytes(), filtered, &param)
-					for i := range lines {
-						emittedPayload = emittedPayload || len(lines[i]) > 0
-						out <- cliproxyexecutor.StreamChunk{Payload: ensureColonSpacedJSON(lines[i])}
-					}
 					if markerRequested && terminalReady && !protocolFailed {
+						emitTranslated([]byte("[DONE]"))
 						publishStreamUsage(false)
 						if emittedPayload {
 							out <- cliproxyexecutor.SuccessfulStreamTerminalChunk()
@@ -431,6 +441,7 @@ func (e *AIStudioExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth
 					}
 					return false
 				}
+				emitTranslated([]byte("[DONE]"))
 				if markerRequested && emittedPayload {
 					out <- cliproxyexecutor.SuccessfulStreamTerminalChunk()
 				}
@@ -462,11 +473,8 @@ func (e *AIStudioExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth
 					emitStreamError(streamErr)
 					return false
 				}
-				lines := multiAgentResponse.TranslateStream(ctx, toFormat, opts.SourceFormat, req.Model, originalRef.Bytes(), payloadRef.Bytes(), event.Payload, &param)
-				for i := range lines {
-					emittedPayload = emittedPayload || len(lines[i]) > 0
-					out <- cliproxyexecutor.StreamChunk{Payload: ensureColonSpacedJSON(lines[i])}
-				}
+				emitTranslated(event.Payload)
+				emitTranslated([]byte("[DONE]"))
 				streamUsage.Observe(helps.ParseGeminiStreamUsage(event.Payload))
 				publishStreamUsage(false)
 				if markerRequested && emittedPayload {

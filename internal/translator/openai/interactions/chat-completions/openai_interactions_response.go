@@ -75,7 +75,7 @@ func ConvertInteractionsResponseToOpenAINonStream(ctx context.Context, modelName
 			}
 		case "function_call":
 			sawToolCall = true
-			out, _ = sjson.SetRawBytes(out, "choices.0.message.tool_calls.-1", openAIChatToolCallFromInteractions(step, gjson.Result{}))
+			out, _ = sjson.SetRawBytes(out, "choices.0.message.tool_calls.-1", openAIChatToolCallFromInteractions(modelName, step, gjson.Result{}))
 		}
 		return true
 	})
@@ -121,7 +121,6 @@ func convertInteractionsEventToOpenAIChat(modelName string, rawJSON []byte, st *
 }
 
 func interactionsStepStartToOpenAIChat(modelName string, root gjson.Result, st *interactionsToOpenAIChatStreamState) [][]byte {
-	_ = modelName
 	out := ensureOpenAIChatStarted(nil, st)
 	index := int(root.Get("index").Int())
 	step := root.Get("step")
@@ -131,7 +130,7 @@ func interactionsStepStartToOpenAIChat(modelName string, root gjson.Result, st *
 	case "function_call":
 		st.SawToolCall = true
 		st.ToolIDs[index] = firstNonEmpty(step.Get("call_id").String(), step.Get("id").String(), fmt.Sprintf("call_%d", index))
-		st.ToolNames[index] = step.Get("name").String()
+		st.ToolNames[index] = translatorcommon.InteractionsToolName(modelName, step.Get("name").String(), false)
 		if st.ToolArguments[index] == nil {
 			st.ToolArguments[index] = &strings.Builder{}
 		}
@@ -235,11 +234,11 @@ func openAIChatToolCallArgumentsChunk(st *interactionsToOpenAIChatStreamState, i
 	return chunk
 }
 
-func openAIChatToolCallFromInteractions(step, fallbackArgs gjson.Result) []byte {
+func openAIChatToolCallFromInteractions(modelName string, step, fallbackArgs gjson.Result) []byte {
 	toolCall := []byte(`{"id":"","type":"function","function":{"name":"","arguments":"{}"}}`)
 	callID := firstNonEmpty(step.Get("call_id").String(), step.Get("id").String(), "call_0")
 	toolCall, _ = sjson.SetBytes(toolCall, "id", callID)
-	toolCall, _ = sjson.SetBytes(toolCall, "function.name", step.Get("name").String())
+	toolCall, _ = sjson.SetBytes(toolCall, "function.name", translatorcommon.InteractionsToolName(modelName, step.Get("name").String(), false))
 	args := step.Get("arguments")
 	if !args.Exists() {
 		args = fallbackArgs

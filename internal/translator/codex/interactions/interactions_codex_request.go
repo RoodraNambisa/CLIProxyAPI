@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -106,8 +107,6 @@ func copyInteractionsGenerationConfigToCodex(out []byte, root gjson.Result) []by
 		"text":                "text",
 		"verbosity":           "text.verbosity",
 		"truncation":          "truncation",
-		"tool_choice":         "tool_choice",
-		"toolChoice":          "tool_choice",
 		"service_tier":        "service_tier",
 		"serviceTier":         "service_tier",
 	}
@@ -308,52 +307,92 @@ func appendInteractionsFunctionResultToCodex(out []byte, step gjson.Result) []by
 	return out
 }
 
+// isCodexPassthroughHostedTool reports whether tool is a native OpenAI Responses
+// / Codex hosted tool declaration safe to forward to Codex. Google Interactions
+// built-in schemas that share a type name (e.g. Google file_search using
+// file_search_store_names instead of OpenAI vector_store_ids) are rejected.
+func isCodexPassthroughHostedTool(tool gjson.Result) (string, bool) {
+	if !tool.IsObject() {
+		return "", false
+	}
+	toolType := strings.ToLower(strings.TrimSpace(tool.Get("type").String()))
+	if !translatorcommon.IsOpenAIResponsesHostedToolType(toolType) {
+		return "", false
+	}
+	if toolType == "file_search" {
+		if tool.Get("file_search_store_names").Exists() || !tool.Get("vector_store_ids").IsArray() {
+			return "", false
+		}
+	}
+	if toolType == "computer_use" && tool.Get("excluded_predefined_functions").Exists() {
+		return "", false
+	}
+	return toolType, true
+}
+
 func copyInteractionsToolsToCodex(out []byte, root gjson.Result) []byte {
 	tools := root.Get("tools")
-	if !tools.Exists() {
-		return out
-	}
-	if !tools.IsArray() {
+	if tools.Exists() && !tools.IsArray() {
 		out, _ = sjson.SetRawBytes(out, "tools", []byte(tools.Raw))
+	}
+	var items [][]byte
+	functions := make(map[string]bool)
+	hosted := make(map[string]bool)
+	for _, tool := range tools.Array() {
+		decls := tool.Get("function_declarations")
+		if !decls.IsArray() {
+			decls = tool.Get("functionDeclarations")
+		}
+		if !decls.IsArray() {
+			if kind, ok := isCodexPassthroughHostedTool(tool); ok {
+				hosted[kind] = true
+				items = append(items, []byte(tool.Raw))
+				continue
+			}
+			if translatorcommon.IsInteractionsBuiltinToolName(tool.Get("type").String()) {
+				continue
+			}
+			decls = tool
+		}
+		for _, decl := range decls.Array() {
+			name := decl.Get("name").String()
+			if name == "" {
+				continue
+			}
+			if raw, errMarshal := json.Marshal(codexToolFromDeclaration(decl)); errMarshal == nil {
+				items = append(items, raw)
+				functions[name] = true
+			}
+		}
+	}
+	out = translatorcommon.SetRawArrayItems(out, "tools", items)
+	choice, ok := translatorcommon.ParseInteractionsToolChoice(translatorcommon.FindInteractionsToolChoice(root))
+	if !ok {
+		if len(functions) > 0 {
+			out, _ = sjson.SetBytes(out, "tool_choice", "auto")
+		}
 		return out
 	}
-	normalized := make([]map[string]any, 0)
-	tools.ForEach(func(_, tool gjson.Result) bool {
-		if decls := tool.Get("function_declarations"); decls.Exists() {
-			appendCodexToolDeclarations(&normalized, decls)
-			return true
+	choice = choice.MapAllowedTools(func(name string) string {
+		if functions[name] {
+			delete(hosted, name)
+			return shortenCodexToolNameIfNeeded(name)
 		}
-		if decls := tool.Get("functionDeclarations"); decls.Exists() {
-			appendCodexToolDeclarations(&normalized, decls)
-			return true
+		if hosted[name] || len(tools.Array()) == 0 && translatorcommon.IsOpenAIResponsesHostedToolType(name) {
+			hosted[name] = true
+			return name
 		}
-		if name := tool.Get("name"); name.Exists() {
-			normalized = append(normalized, codexToolFromDeclaration(tool))
+		if translatorcommon.IsInteractionsBuiltinToolName(name) || translatorcommon.IsOpenAIResponsesHostedToolType(name) {
+			return ""
 		}
-		return true
+		return shortenCodexToolNameIfNeeded(name)
 	})
-	if len(normalized) == 0 {
-		out, _ = sjson.SetRawBytes(out, "tools", []byte(tools.Raw))
-		return out
-	}
-	raw, errMarshal := json.Marshal(normalized)
-	if errMarshal != nil {
-		out, _ = sjson.SetRawBytes(out, "tools", []byte(tools.Raw))
-		return out
-	}
-	out, _ = sjson.SetRawBytes(out, "tools", raw)
-	if !gjson.GetBytes(out, "tool_choice").Exists() {
-		out, _ = sjson.SetBytes(out, "tool_choice", "auto")
-	}
-	return out
+	return translatorcommon.SetInteractionsOpenAIChoice(out, choice, false, hosted)
 }
 
 func copyInteractionsCodexTopLevel(out []byte, root gjson.Result) []byte {
 	if serviceTier := normalizeInteractionsCodexServiceTier(root.Get("service_tier")); serviceTier != "" {
 		out, _ = sjson.SetBytes(out, "service_tier", serviceTier)
-	}
-	if toolChoice := root.Get("tool_choice"); toolChoice.Exists() {
-		out, _ = sjson.SetRawBytes(out, "tool_choice", []byte(toolChoice.Raw))
 	}
 	for _, path := range []string{"parallel_tool_calls", "store", "metadata", "include", "truncation"} {
 		if value := root.Get(path); value.Exists() {
@@ -534,18 +573,6 @@ func interactionsCodexFileDataPart(fileData gjson.Result) []byte {
 	item, _ = sjson.SetBytes(item, "file_url", fileURI)
 	item, _ = sjson.SetBytes(item, "filename", codexFileNameFromMIME(mimeType))
 	return item
-}
-
-func appendCodexToolDeclarations(normalized *[]map[string]any, declarations gjson.Result) {
-	if !declarations.IsArray() {
-		return
-	}
-	declarations.ForEach(func(_, declaration gjson.Result) bool {
-		if declaration.Get("name").Exists() {
-			*normalized = append(*normalized, codexToolFromDeclaration(declaration))
-		}
-		return true
-	})
 }
 
 func codexToolFromDeclaration(declaration gjson.Result) map[string]any {

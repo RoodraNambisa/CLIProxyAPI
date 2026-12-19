@@ -3,6 +3,7 @@ package claude
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/tidwall/gjson"
@@ -161,4 +162,122 @@ func findClaudeEventPayload(events [][]byte, eventName string) []byte {
 		}
 	}
 	return nil
+}
+
+func TestConvertInteractionsResponseToClaudeStreamEmitsMessageStopWithoutDone(t *testing.T) {
+	var param any
+	var out [][]byte
+	chunks := [][]byte{
+		[]byte(`event: interaction.created
+data: {"interaction":{"id":"interaction_no_done","model":"gemini-4-neon"},"event_type":"interaction.created"}`),
+		[]byte(`event: step.start
+data: {"index":0,"step":{"type":"model_output"},"event_type":"step.start"}`),
+		[]byte(`event: step.delta
+data: {"index":0,"delta":{"type":"text","text":"hello"},"event_type":"step.delta"}`),
+		[]byte(`event: step.stop
+data: {"index":0,"event_type":"step.stop"}`),
+		[]byte(`event: interaction.completed
+data: {"interaction":{"id":"interaction_no_done","model":"gemini-4-neon","status":"completed","usage":{"total_input_tokens":5,"total_output_tokens":7}},"event_type":"interaction.completed"}`),
+	}
+	for _, chunk := range chunks {
+		out = append(out, ConvertInteractionsResponseToClaude(context.Background(), "gemini-4-neon", nil, nil, chunk, &param)...)
+	}
+	if payload := findClaudeEventPayload(out, "message_delta"); gjson.GetBytes(payload, "usage.output_tokens").Int() != 7 {
+		t.Fatalf("message_delta payload = %s", payload)
+	}
+	if payload := findClaudeEventPayload(out, "message_stop"); gjson.GetBytes(payload, "type").String() != "message_stop" {
+		t.Fatalf("expected message_stop on interaction.completed without [DONE], got %s", payload)
+	}
+	// Trailing [DONE] or done event after interaction.completed must remain a no-op.
+	if extra := ConvertInteractionsResponseToClaude(context.Background(), "gemini-4-neon", nil, nil, []byte("data: [DONE]"), &param); len(extra) != 0 {
+		t.Fatalf("expected no duplicate events on trailing [DONE], got %d", len(extra))
+	}
+	if extra := ConvertInteractionsResponseToClaude(context.Background(), "gemini-4-neon", nil, nil, []byte(`data: {"event_type":"done"}`), &param); len(extra) != 0 {
+		t.Fatalf("expected no duplicate events on trailing done event, got %d", len(extra))
+	}
+}
+
+func TestConvertClaudeRequestToInteractions_OfficialToolChoice(t *testing.T) {
+	cases := []struct {
+		name       string
+		toolChoice string
+		wantRaw    string
+	}{
+		{name: "auto", toolChoice: `{"type":"auto"}`, wantRaw: `"auto"`},
+		{name: "any", toolChoice: `{"type":"any"}`, wantRaw: `"any"`},
+		{name: "none", toolChoice: `{"type":"none"}`, wantRaw: `"none"`},
+		{name: "named tool", toolChoice: `{"type":"tool","name":"lookup"}`, wantRaw: `{"allowed_tools":{"mode":"any","tools":["lookup"]}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(`{"model":"gemini-4-neon","tool_choice":` + tc.toolChoice + `,"messages":[{"role":"user","content":"hi"}]}`)
+			out := ConvertClaudeRequestToInteractions("gemini-4-neon", raw, false)
+			if got := gjson.GetBytes(out, "generation_config.tool_choice").Raw; got != tc.wantRaw {
+				t.Fatalf("generation_config.tool_choice = %s, want %s. Output: %s", got, tc.wantRaw, string(out))
+			}
+		})
+	}
+}
+
+func TestConvertInteractionsResponseToClaude_ErrorAndFailedStatus(t *testing.T) {
+	cases := []struct {
+		name    string
+		event   string
+		wantMsg string
+	}{
+		{
+			name:    "official error event emits Claude error and suppresses trailing DONE",
+			event:   `{"event_type":"error","error":{"code":"internal","message":"upstream failed"}}`,
+			wantMsg: "upstream failed",
+		},
+		{
+			name:    "interaction.completed with failed status and errors array emits Claude error",
+			event:   `{"event_type":"interaction.completed","interaction":{"id":"i1","status":"failed","errors":[{"code":"server_error","message":"backend crashed"}]}}`,
+			wantMsg: "backend crashed",
+		},
+		{
+			name:    "interaction.completed with cancelled status emits Claude error",
+			event:   `{"event_type":"interaction.completed","interaction":{"id":"i2","status":"cancelled"}}`,
+			wantMsg: "interaction cancelled",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var param any
+			_ = ConvertInteractionsResponseToClaude(context.Background(), "gemini-4-neon", nil, nil, []byte(`{"event_type":"interaction.created","interaction":{"id":"i1","model":"gemini-4-neon"}}`), &param)
+			events := ConvertInteractionsResponseToClaude(context.Background(), "gemini-4-neon", nil, nil, []byte(tc.event), &param)
+			combined := string(bytes.Join(events, nil))
+			if !strings.Contains(combined, "event: error") || !strings.Contains(combined, tc.wantMsg) {
+				t.Fatalf("expected Claude error event containing %q, got: %s", tc.wantMsg, combined)
+			}
+			if strings.Contains(combined, "message_stop") || strings.Contains(combined, "end_turn") {
+				t.Fatalf("failed/cancelled stream must not emit message_stop or end_turn: %s", combined)
+			}
+			doneEvents := ConvertInteractionsResponseToClaude(context.Background(), "gemini-4-neon", nil, nil, []byte("[DONE]"), &param)
+			if len(doneEvents) != 0 {
+				t.Fatalf("trailing [DONE] after error emitted unexpected events: %s", string(bytes.Join(doneEvents, nil)))
+			}
+		})
+	}
+}
+
+func TestInteractionsClaudeStopReasonsAndCumulativeUsage(t *testing.T) {
+	for reason, want := range map[string]string{"SAFETY": "refusal", "image_safety": "refusal", "refusal": "refusal", "length": "max_tokens", "max_output_tokens": "max_tokens", "stop": "end_turn"} {
+		body := `{"finish_reason":"` + reason + `","usage":{"total_input_tokens":12,"total_cached_tokens":3,"total_output_tokens":5,"total_thought_tokens":7,"total_tokens":24}}`
+		out := ConvertInteractionsResponseToClaudeNonStream(t.Context(), "fixture", nil, nil, []byte(body), nil)
+		if gjson.GetBytes(out, "stop_reason").String() != want || gjson.GetBytes(out, "usage.input_tokens").Int() != 9 || gjson.GetBytes(out, "usage.output_tokens").Int() != 12 {
+			t.Fatalf("non-stream %s: %s", reason, out)
+		}
+		var state any
+		frame := []byte(`{"event_type":"interaction.completed","interaction":` + body + `}`)
+		chunks := ConvertInteractionsResponseToClaude(t.Context(), "fixture", nil, nil, frame, &state)
+		delta := findClaudeEventPayload(chunks, "message_delta")
+		if gjson.GetBytes(delta, "delta.stop_reason").String() != want || gjson.GetBytes(delta, "usage.output_tokens").Int() != 12 {
+			t.Fatalf("stream %s: %s", reason, delta)
+		}
+		if extra := ConvertInteractionsResponseToClaude(t.Context(), "fixture", nil, nil, frame, &state); len(extra) > 0 {
+			t.Fatal("duplicate completion")
+		}
+	}
 }
