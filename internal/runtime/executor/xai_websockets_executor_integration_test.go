@@ -23,6 +23,17 @@ import (
 
 const xaiCompletedEvent = `{"type":"response.completed","response":{"id":"resp_1","object":"response","created_at":0,"status":"completed","model":"grok-4.3","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`
 
+// Seed an idle session for tests that exercise ID translation directly.
+func getXAIWebsocketIDState(store *xaiWebsocketIDStateStore, sessionID string) *xaiWebsocketIDState {
+	state := store.acquire(sessionID, true)
+	store.release(state)
+	return state
+}
+
+func newXAIWebsocketRequestIDMapper(store *xaiWebsocketIDStateStore, sessionID string, payload []byte) *xaiWebsocketRequestIDMapper {
+	return newXAIWebsocketRequestIDMapperForState(getXAIWebsocketIDState(store, sessionID), payload)
+}
+
 func TestXAIWebsocketResponseDoneRestoresOutput(t *testing.T) {
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -159,8 +170,11 @@ func TestXAIWebsocketProxyRebindReconnectsWithoutDroppingConversationState(t *te
 	state.replaceTranscriptWithItems([]byte(`{"type":"compaction","encrypted_content":"opaque"}`))
 
 	auth.RuntimeProxyBindingID = "binding-2"
-	if xaiWebsocketConversationIdentityChanged(sess, auth.ID, auth.RuntimeInstanceID(), wsURL) {
-		deleteXAIWebsocketIDStateForSession(store, idStore, sessionID, sessionID, sess)
+	reset := xaiWebsocketConversationIdentityChanged(sess, auth.ID, auth.RuntimeInstanceID(), wsURL)
+	rebound := acquireXAIWebsocketIDStateForSession(store, idStore, sess, reset)
+	idStore.release(rebound)
+	if rebound != state {
+		t.Fatal("proxy rebind replaced the conversation state")
 	}
 	connSecond, _, errDial := exec.ensureUpstreamConn(t.Context(), auth, sess, auth.ID, wsURL, http.Header{})
 	if errDial != nil {
@@ -551,7 +565,9 @@ func TestStaleXAIWebsocketSessionCannotDeleteReplacementIDState(t *testing.T) {
 	store := &codexWebsocketSessionStore{sessions: map[string]*codexWebsocketSession{sessionID: newSession}}
 	idStore := &xaiWebsocketIDStateStore{sessions: map[string]*xaiWebsocketIDState{sessionID: newState}}
 
-	deleteXAIWebsocketIDStateForSession(store, idStore, sessionID, sessionID, oldSession)
+	if stale := acquireXAIWebsocketIDStateForSession(store, idStore, oldSession, true); stale != nil {
+		t.Fatal("stale session acquired its replacement's ID state")
+	}
 
 	idStore.mu.Lock()
 	current := idStore.sessions[sessionID]
@@ -1118,7 +1134,7 @@ func TestXAIWebsocketCompactionTriggerUsesHTTPCompact(t *testing.T) {
 	ctx := cliproxyexecutor.WithDownstreamWebsocket(context.Background())
 	state := getXAIWebsocketIDState(globalXAIWebsocketIDStates, "compact-session")
 	state.replaceTranscriptWithItems([]byte(`{"role":"user","content":"hello"}`))
-	t.Cleanup(func() { deleteXAIWebsocketIDState(globalXAIWebsocketIDStates, "compact-session") })
+	t.Cleanup(func() { exec.CloseExecutionSession("compact-session") })
 	result, err := exec.ExecuteStream(ctx, auth, req, cliproxyexecutor.Options{
 		SourceFormat: sdktranslator.FormatOpenAIResponse,
 		Stream:       true,
