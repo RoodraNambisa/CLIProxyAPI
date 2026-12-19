@@ -5,6 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -189,4 +192,51 @@ func replaceOAuthSessionStoreForTest(t *testing.T, store *oauthSessionStore) {
 	t.Cleanup(func() {
 		oauthSessions = original
 	})
+}
+
+func TestOAuthCallbackPublishedAsCompletePrivateFile(t *testing.T) {
+	dir := t.TempDir()
+	const state = "callback-publish-fixture"
+	path, err := WriteOAuthCallbackFile(dir, "codex", state, "first", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != filepath.Join(dir, ".oauth-codex-"+state+".oauth") {
+		t.Fatal("changed callback location")
+	}
+	old, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = WriteOAuthCallbackFile(dir, "codex", state, "second", ""); err != nil {
+		t.Fatal(err)
+	}
+	next, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(old, next) {
+		t.Fatal("callback file was truncated in place while visible to readers")
+	}
+	if runtime.GOOS != "windows" && next.Mode().Perm()&0o077 != 0 {
+		t.Fatal("callback is not private")
+	}
+	var body oauthCallbackFilePayload
+	raw, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(raw, &body) != nil || body.State != state || body.Code != "second" || body.Error != "" {
+		t.Fatal("callback payload was incomplete")
+	}
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = WriteOAuthCallbackFile(dir, "codex", state, "third", ""); err == nil {
+		t.Fatal("publish failure was ignored")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
+		t.Fatal("failed callback left a staging file")
+	}
 }
