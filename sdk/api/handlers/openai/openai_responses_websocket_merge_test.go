@@ -54,6 +54,24 @@ func TestResponsesWebsocketMergeMatchesLocalHistory(t *testing.T) {
 	}
 }
 
+func TestResponsesWebsocketMergeVideoHistory(t *testing.T) {
+	const user = `{"role":"user","content":[{"type":"input_video_reference","video_id":"clip"}]}`
+	previous := []byte(`{"model":"fixture","input":[` + user + `]}`)
+	for _, kind := range []string{"video_metadata_call", "video_read_call"} {
+		call := `{"type":"` + kind + `","execution":"client","call_id":"v1","video_id":"clip"}`
+		output := []byte("[" + call + "]")
+		result := `{"type":"` + kind + `_output","execution":"client","call_id":"v1","output":"unavailable"}`
+		full := "[" + user + "," + call + "," + result + "]"
+		for _, input := range []string{full, "[" + result + "]"} {
+			next := []byte(`{"type":"response.create","tools":[{"type":"video_read","execution":"client"}],"input":` + input + "}")
+			got, saved, failure := normalizeResponseSubsequentRequest(next, previous, output, false)
+			if failure != nil || gjson.GetBytes(got, "input").Raw != full || !bytes.Equal(got, saved) {
+				t.Fatalf("%s: expected one reference, call and result, got %s (%v)", kind, got, failure)
+			}
+		}
+	}
+}
+
 func TestResponsesWebsocketMergeRetainsRunsAcrossDuplicateBoundaries(t *testing.T) {
 	const repeated = `{"id":"old","role":"user"}`
 	previous := []byte(`{"model":"fixture","input":[` + repeated + `]}`)
@@ -168,14 +186,15 @@ func legacyWebsocketMerge(tb testing.TB, next, previous, output []byte) ([]byte,
 
 func BenchmarkResponsesWebsocketMergeComparison(b *testing.B) {
 	for _, tc := range []struct {
-		name            string
-		messages, pairs int
+		name                     string
+		sizeMiB, messages, pairs int
 	}{
-		{"single_1MiB", 1, 1},
-		{"history_1MiB_128_tools", 512, 128},
+		{"single_1MiB", 1, 1, 1},
+		{"history_1MiB_128_tools", 1, 512, 128},
+		{"single_10MiB", 10, 1, 1},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
-			previous := websocketMergeBenchmarkHistory(tc.messages, (1<<20)/tc.messages)
+			previous := websocketMergeBenchmarkHistory(tc.messages, (tc.sizeMiB<<20)/tc.messages)
 			calls := make([]string, tc.pairs)
 			results := make([]string, tc.pairs)
 			for i := range calls {

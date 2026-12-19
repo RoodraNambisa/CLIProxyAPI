@@ -356,6 +356,12 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		}
 	}(ctx)
 	reporter.SetCodexClientRequest(req, opts, usage.TransportWebSocket)
+	// HTTP fallback must re-prepare the original public tool and replay data.
+	fallbackPayload, fallbackOriginal := req.Payload, opts.OriginalRequest
+	videoBridge, err := helps.PrepareCodexVideo(ctx, e.cfg, auth, &req, &opts)
+	if err != nil {
+		return resp, err
+	}
 
 	from := opts.SourceFormat
 	to := sdktranslator.FromString("codex")
@@ -462,6 +468,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		invalid.skipAuthResult = true
 		return resp, invalid
 	}
+	if err = helps.ValidateCodexVideo(ctx, auth, req, opts, nil, upstreamBody, nil, videoBridge); err != nil {
+		return resp, err
+	}
 	reporter.SetCodexOutbound(upstreamBody, from.String())
 	if err = e.validateCodexHostedImage(auth, upstreamBody, baseModel, wsHeaders, opts); err != nil {
 		return resp, err
@@ -479,7 +488,8 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	releasedClientBody := slimCodexBodyForStreamUsage(clientBody)
 	originalRef, clientBodyRef, unregisterClientBodies := codexStreamBodyRefs(ctx, opts, originalPayload, clientBody, releasedOriginalPayload, releasedClientBody)
 	_, upstreamRef, unregisterUpstreamBody := codexStreamBodyRefs(ctx, opts, nil, upstreamBody, nil, slimCodexBodyForStreamUsage(upstreamBody))
-	fallbackPayloadRef, fallbackOriginalRef, unregisterFallbackBodies := codexStreamBodyRefs(ctx, opts, req.Payload, opts.OriginalRequest, nil, nil)
+	fallbackPayloadRef, fallbackOriginalRef, unregisterFallbackBodies := codexStreamBodyRefs(ctx, opts, fallbackPayload, fallbackOriginal, nil, nil)
+	fallbackPayload, fallbackOriginal = nil, nil
 	dropCodexRawRequestCopies(&req, &opts)
 	defer unregisterFallbackBodies()
 	defer fallbackPayloadRef.Release()
@@ -528,27 +538,28 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 	if errDial != nil {
 		helps.RecordAPIWebsocketRequest(ctx, e.cfg, wsReqLog)
 		bodyErr := websocketHandshakeBody(respHS)
-		captureCodexWebsocketHandshakeError(ctx, wsHeaders, respHS, bodyErr, errDial)
+		captureCodexWebsocketHandshakeError(ctx, wsHeaders, respHS, videoBridge.SanitizeError(bodyErr), errDial)
 		if respHS != nil && respHS.StatusCode >= 400 {
 			reporter.ObserveHTTPResponse(respHS.StatusCode, respHS.Header)
 			reporter.ObserveCodexResponse(bodyErr, "json")
 		}
 		bodyErr = codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), bodyErr)
 		if respHS != nil {
-			helps.RecordAPIWebsocketUpgradeRejection(ctx, e.cfg, websocketUpgradeRequestLog(wsReqLog), respHS.StatusCode, respHS.Header.Clone(), bodyErr)
+			helps.RecordAPIWebsocketUpgradeRejection(ctx, e.cfg, websocketUpgradeRequestLog(wsReqLog), respHS.StatusCode, respHS.Header.Clone(), videoBridge.SanitizeError(bodyErr))
 		}
 		if !cliproxyexecutor.SingleAttempt(ctx) && respHS != nil && respHS.StatusCode == http.StatusUpgradeRequired && helps.ClassifyCodexLimit(bodyErr) == helps.CodexNoLimit {
 			fallbackReq, fallbackOpts := req, opts
 			fallbackReq.Payload = fallbackPayloadRef.Bytes()
 			fallbackOpts.OriginalRequest = fallbackOriginalRef.Bytes()
-			if !helps.RequestBodyReplayable(ctx, opts) {
-				return resp, newCodexWebsocketHandshakeStatusErr(respHS.StatusCode, bodyErr, respHS.Header)
+			if helps.RequestBodyReplayable(ctx, opts) {
+				handedToHTTP = true
+				return e.CodexExecutor.Execute(ctx, auth, fallbackReq, fallbackOpts)
 			}
-			handedToHTTP = true
-			return e.CodexExecutor.Execute(ctx, auth, fallbackReq, fallbackOpts)
 		}
 		if respHS != nil && respHS.StatusCode > 0 {
-			return resp, newCodexWebsocketHandshakeStatusErr(respHS.StatusCode, bodyErr, respHS.Header)
+			failure := newCodexWebsocketHandshakeStatusErr(respHS.StatusCode, bodyErr, respHS.Header)
+			helps.SanitizeCodexVideoFailure(videoBridge, &failure.msg, &failure.responseBody)
+			return resp, failure
 		}
 		helps.RecordAPIWebsocketError(ctx, e.cfg, "dial", errDial)
 		return resp, errDial
@@ -730,12 +741,16 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 			captureCodexWebsocketFailure(captured)
 			helps.ClearCodexReasoningReplayOnInvalidSignature(replayScope, helps.CodexTerminalHTTPStatus(clientPayload), clientPayload)
 			payload = codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), payload)
-			helps.AppendAPIWebsocketResponse(ctx, e.cfg, payload)
+			helps.AppendAPIWebsocketResponse(ctx, e.cfg, videoBridge.SanitizeError(payload))
 			normalizedPayload = normalizeCodexCompletion(payload)
 			clientPayload = applyCodexIdentityExposeResponsePayload(normalizedPayload, identityState)
 			wsErr := codexWebsocketErrorWithSanitizedMessage(originalWSErr, payload)
 			if sanitizedWSErr, parsed := parseCodexWebsocketError(clientPayload); parsed {
 				wsErr = sanitizedWSErr
+			}
+			if failure, ok := wsErr.(statusErrWithHeaders); ok && videoBridge != nil {
+				helps.SanitizeCodexVideoFailure(videoBridge, &failure.msg, &failure.responseBody)
+				wsErr = failure
 			}
 			if sess != nil {
 				e.invalidateUpstreamConn(sess, conn, "upstream_error", wsErr)
@@ -747,7 +762,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 			captureCodexWebsocketFailure(captured)
 			helps.ClearCodexReasoningReplayOnInvalidSignature(replayScope, originalTerminalErr.code, clientPayload)
 			payload = codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), payload)
-			helps.AppendAPIWebsocketResponse(ctx, e.cfg, payload)
+			helps.AppendAPIWebsocketResponse(ctx, e.cfg, videoBridge.SanitizeError(payload))
 			normalizedPayload = normalizeCodexCompletion(payload)
 			clientPayload = applyCodexIdentityExposeResponsePayload(normalizedPayload, identityState)
 			terminalErr := originalTerminalErr
@@ -757,6 +772,7 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 				terminalErr.msg = string(payload)
 				terminalErr.responseBody = string(clientPayload)
 			}
+			helps.SanitizeCodexVideoFailure(videoBridge, &terminalErr.msg, &terminalErr.responseBody)
 			helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_response_error", terminalErr)
 			return resp, terminalErr
 		}
@@ -782,6 +798,12 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 			}
 			payload = patchCodexCompletedOutput(payload, outputItemsByIndex, outputItemsFallback)
 			clientPayload = applyCodexIdentityExposeResponsePayload(payload, identityState)
+			if videoBridge != nil {
+				clientPayload, err = videoBridge.RestoreEvent(clientPayload)
+				if err != nil {
+					return resp, err
+				}
+			}
 			if detail, ok := helps.ParseCodexUsage(payload); ok {
 				reporter.Publish(ctx, detail)
 			}
@@ -848,6 +870,12 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		}
 	}(ctx)
 	reporter.SetCodexClientRequest(req, opts, usage.TransportWebSocket)
+	// HTTP fallback must re-prepare the original public tool and replay data.
+	fallbackPayload, fallbackOriginal := req.Payload, opts.OriginalRequest
+	videoBridge, err := helps.PrepareCodexVideo(ctx, e.cfg, auth, &req, &opts)
+	if err != nil {
+		return nil, err
+	}
 
 	from := opts.SourceFormat
 	to := sdktranslator.FromString("codex")
@@ -961,6 +989,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		invalid.skipAuthResult = true
 		return nil, invalid
 	}
+	if err = helps.ValidateCodexVideo(ctx, auth, req, opts, nil, upstreamBody, nil, videoBridge); err != nil {
+		return nil, err
+	}
 	reporter.SetCodexOutbound(upstreamBody, from.String())
 	if err = e.validateCodexHostedImage(auth, upstreamBody, baseModel, wsHeaders, opts); err != nil {
 		return nil, err
@@ -1025,7 +1056,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	releasedClientBody := slimCodexBodyForStreamUsage(clientBody)
 	originalRef, clientBodyRef, unregisterClientBodies := codexStreamBodyRefs(ctx, opts, userPayload, clientBody, releasedOriginalPayload, releasedClientBody)
 	_, upstreamRef, unregisterUpstreamBody := codexStreamBodyRefs(ctx, opts, nil, upstreamBody, nil, slimCodexBodyForStreamUsage(upstreamBody))
-	fallbackPayloadRef, fallbackOriginalRef, unregisterFallbackBodies := codexStreamBodyRefs(ctx, opts, req.Payload, opts.OriginalRequest, nil, nil)
+	fallbackPayloadRef, fallbackOriginalRef, unregisterFallbackBodies := codexStreamBodyRefs(ctx, opts, fallbackPayload, fallbackOriginal, nil, nil)
+	fallbackPayload, fallbackOriginal = nil, nil
 	dropCodexRawRequestCopies(&req, &opts)
 	cleanupBodies := func() {
 		unregisterFallbackBodies()
@@ -1092,31 +1124,31 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		}
 		helps.RecordAPIWebsocketRequest(ctx, e.cfg, wsReqLog)
 		bodyErr := websocketHandshakeBody(respHS)
-		captureCodexWebsocketHandshakeError(ctx, wsHeaders, respHS, bodyErr, errDial)
+		captureCodexWebsocketHandshakeError(ctx, wsHeaders, respHS, videoBridge.SanitizeError(bodyErr), errDial)
 		if respHS != nil && respHS.StatusCode >= 400 {
 			reporter.ObserveHTTPResponse(respHS.StatusCode, respHS.Header)
 			reporter.ObserveCodexResponse(bodyErr, "json")
 		}
 		bodyErr = codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), bodyErr)
 		if respHS != nil {
-			helps.RecordAPIWebsocketUpgradeRejection(ctx, e.cfg, websocketUpgradeRequestLog(wsReqLog), respHS.StatusCode, respHS.Header.Clone(), bodyErr)
+			helps.RecordAPIWebsocketUpgradeRejection(ctx, e.cfg, websocketUpgradeRequestLog(wsReqLog), respHS.StatusCode, respHS.Header.Clone(), videoBridge.SanitizeError(bodyErr))
 		}
 		if !steering && !cliproxyexecutor.SingleAttempt(ctx) && respHS != nil && respHS.StatusCode == http.StatusUpgradeRequired && helps.ClassifyCodexLimit(bodyErr) == helps.CodexNoLimit {
 			fallbackReq, fallbackOpts := req, opts
 			fallbackReq.Payload = fallbackPayloadRef.Bytes()
 			fallbackOpts.OriginalRequest = fallbackOriginalRef.Bytes()
-			if !helps.RequestBodyReplayable(ctx, opts) {
+			if helps.RequestBodyReplayable(ctx, opts) {
 				cleanupBodies()
-				return nil, newCodexWebsocketHandshakeStatusErr(respHS.StatusCode, bodyErr, respHS.Header)
+				// WebSocket streaming receives an already translated Responses frame.
+				handedToHTTP = true
+				return e.CodexExecutor.executeStream(ctx, auth, fallbackReq, fallbackOpts, true)
 			}
-			cleanupBodies()
-			// WebSocket streaming receives an already translated Responses frame.
-			handedToHTTP = true
-			return e.CodexExecutor.executeStream(ctx, auth, fallbackReq, fallbackOpts, true)
 		}
 		if respHS != nil && respHS.StatusCode > 0 {
 			cleanupBodies()
-			return nil, newCodexWebsocketHandshakeStatusErr(respHS.StatusCode, bodyErr, respHS.Header)
+			failure := newCodexWebsocketHandshakeStatusErr(respHS.StatusCode, bodyErr, respHS.Header)
+			helps.SanitizeCodexVideoFailure(videoBridge, &failure.msg, &failure.responseBody)
+			return nil, failure
 		}
 		helps.RecordAPIWebsocketError(ctx, e.cfg, "dial", errDial)
 		cleanupBodies()
@@ -1293,9 +1325,10 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					reporter.ObserveCodexResponse(frame.payload, "")
 				}
 				upstreamError := codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), payload)
-				helps.AppendAPIWebsocketResponse(ctx, e.cfg, upstreamError)
+				helps.AppendAPIWebsocketResponse(ctx, e.cfg, videoBridge.SanitizeError(upstreamError))
 				clientError := applyCodexIdentityExposeResponsePayload(upstreamError, identityState)
 				bootstrapErr := newCodexBootstrapStatusErr(overloadStatus, clientError, parseCodexWebsocketErrorHeaders(payload))
+				helps.SanitizeCodexVideoFailure(videoBridge, &bootstrapErr.msg, &bootstrapErr.responseBody)
 				if bootstrapDisconnect != nil {
 					bootstrapDisconnect.Finish(true)
 				}
@@ -1565,12 +1598,16 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				captureCodexWebsocketFailure(captured)
 				helps.ClearCodexReasoningReplayOnInvalidSignature(replayScope, helps.CodexTerminalHTTPStatus(clientPayload), clientPayload)
 				payload = codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), payload)
-				helps.AppendAPIWebsocketResponse(ctx, e.cfg, payload)
+				helps.AppendAPIWebsocketResponse(ctx, e.cfg, videoBridge.SanitizeError(payload))
 				normalizedPayload = normalizeCodexCompletion(payload)
 				clientPayload = applyCodexIdentityExposeResponsePayload(normalizedPayload, identityState)
 				wsErr := codexWebsocketErrorWithSanitizedMessage(originalWSErr, payload)
 				if sanitizedWSErr, parsed := parseCodexWebsocketError(clientPayload); parsed {
 					wsErr = sanitizedWSErr
+				}
+				if failure, ok := wsErr.(statusErrWithHeaders); ok && videoBridge != nil {
+					helps.SanitizeCodexVideoFailure(videoBridge, &failure.msg, &failure.responseBody)
+					wsErr = failure
 				}
 				terminateReason = "upstream_error"
 				terminateErr = wsErr
@@ -1587,7 +1624,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				captureCodexWebsocketFailure(captured)
 				helps.ClearCodexReasoningReplayOnInvalidSignature(replayScope, originalTerminalErr.code, clientPayload)
 				payload = codexauth.SanitizeAgentIdentityErrorBody(authMetadata(auth), payload)
-				helps.AppendAPIWebsocketResponse(ctx, e.cfg, payload)
+				helps.AppendAPIWebsocketResponse(ctx, e.cfg, videoBridge.SanitizeError(payload))
 				normalizedPayload = normalizeCodexCompletion(payload)
 				clientPayload = applyCodexIdentityExposeResponsePayload(normalizedPayload, identityState)
 				terminalErr := originalTerminalErr
@@ -1597,6 +1634,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					terminalErr.msg = string(payload)
 					terminalErr.responseBody = string(clientPayload)
 				}
+				helps.SanitizeCodexVideoFailure(videoBridge, &terminalErr.msg, &terminalErr.responseBody)
 				terminateReason = "upstream_response_error"
 				terminateErr = terminalErr
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_response_error", terminalErr)
@@ -1617,6 +1655,22 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
 				streamEstablished = true
 			}
+			if videoBridge != nil {
+				var errRestore error
+				clientPayload, errRestore = videoBridge.RestoreEvent(clientPayload)
+				if errRestore != nil {
+					terminateReason, terminateErr = "client_video", errRestore
+					if sess != nil {
+						e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "client_video", errRestore)
+					}
+					reporter.PublishFailure(reportCtx, errRestore)
+					_ = send(cliproxyexecutor.StreamChunk{Err: errRestore})
+					return
+				}
+				if clientPayload == nil {
+					continue
+				}
+			}
 			if controlEnd || isCodexSuccessfulCompletion(payload) || helps.IsCodexPartialResponse(payload) {
 				if captured != nil && !progress.Continue {
 					switch {
@@ -1626,7 +1680,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 						captured.Terminal("incomplete")
 					}
 				}
-				if repairOutputIDs {
+				if repairOutputIDs && videoBridge == nil {
 					payload = helps.HydrateCodexOutputItemIDs(payload, outputIdentities)
 					clientPayload = applyCodexIdentityExposeResponsePayload(payload, identityState)
 				}

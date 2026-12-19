@@ -578,7 +578,7 @@ func shouldReplaceWebsocketTranscript(rawJSON []byte, nextInput gjson.Result) bo
 
 	for _, item := range nextInput.Array() {
 		switch strings.TrimSpace(item.Get("type").String()) {
-		case "function_call", "custom_tool_call", "compaction", "compaction_summary":
+		case "function_call", "custom_tool_call", "video_metadata_call", "video_read_call", "compaction", "compaction_summary":
 			return true
 		case "message":
 			role := strings.TrimSpace(item.Get("role").String())

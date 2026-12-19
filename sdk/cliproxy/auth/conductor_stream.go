@@ -353,7 +353,7 @@ func (m *Manager) wrapStreamResult(ctx, resultCtx context.Context, auth *Auth, a
 					executionResultModelForError(resultModel, chunk.Err),
 					opts,
 				)
-				if !runtimeAuthInstanceRetiredContext(ctx) && !skipAuthResultForError(chunk.Err) {
+				if !runtimeAuthInstanceRetiredContext(ctx) && !videoRoute(opts).stopped(ctx, chunk.Err) && !skipAuthResultForError(chunk.Err) {
 					result := resultForAuth(auth, provider, executionResultModelForError(resultModel, chunk.Err), false)
 					result.Error = streamFeedbackError(chunk.Err)
 					result.RetryAfter = retryAfterFromError(chunk.Err)
@@ -505,6 +505,9 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 		errStream = recordExecutionAttemptError(attemptCtx, auth, provider, errStream)
 		if errStream != nil {
 			unregisterRelease()
+			if videoRoute(opts).stopped(ctx, errStream) {
+				return nil, errStream
+			}
 			if errCtx := ctx.Err(); errCtx != nil {
 				return nil, errCtx
 			}
@@ -543,6 +546,10 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 		wrapOpts := opts
 		releaseMu.Unlock()
 		if bootstrapErr != nil {
+			if videoRoute(opts).stopped(ctx, bootstrapErr) {
+				discardStreamChunks(ctx, streamResult.Chunks)
+				return nil, bootstrapErr
+			}
 			if errCtx := ctx.Err(); errCtx != nil {
 				discardStreamChunks(ctx, streamResult.Chunks)
 				return nil, errCtx

@@ -379,6 +379,7 @@ func (m *Manager) pickMixedWithPin(ctx context.Context, providers []string, mode
 			modelKey = strings.TrimSpace(parsed.ModelName)
 		}
 	}
+	video := videoRoute(opts)
 	for candidate := range pool {
 		if candidate == nil || candidate.Disabled || m.authSelectionBlockedLocked(candidate.ID) {
 			continue
@@ -394,6 +395,10 @@ func (m *Manager) pickMixedWithPin(ctx context.Context, providers []string, mode
 			continue
 		}
 		if _, ok := executors[providerKey]; !ok {
+			continue
+		}
+		// Strict bindings can check the limiter before the round predicate.
+		if video != nil && !video.allows(candidate, m.currentConfig()) {
 			continue
 		}
 		candidates = append(candidates, cloneAuthForRequestSelection(candidate, opts))
@@ -443,6 +448,15 @@ func (m *Manager) pickMixedWithPin(ctx context.Context, providers []string, mode
 	strictBoundAuthID := ""
 	if sessionSelector, ok := m.selectorForContext(ctx).(*SessionAffinitySelector); ok && sessionSelector != nil && !sessionSelector.failover {
 		strictBoundAuthID = sessionSelector.cachedStrictAuthID(ctx, selectorProvider, selectionArgForSelector(m.selectorForContext(ctx), model), opts)
+		// The fill-first RPM path can select without invoking the session
+		// selector. Keep an established strict binding authoritative there too.
+		if video != nil && strictBoundAuthID != "" && authenticatedModelTarget(ctx, opts) == "" {
+			bound := authFromListByID(candidates, strictBoundAuthID)
+			if bound == nil {
+				return nil, nil, "", newStrictSessionAffinityError("session bound auth cannot serve this video request")
+			}
+			candidates = []*Auth{bound}
+		}
 		for _, candidate := range candidates {
 			if candidate == nil || candidate.ID != strictBoundAuthID {
 				continue
