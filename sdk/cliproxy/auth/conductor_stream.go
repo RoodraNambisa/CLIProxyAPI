@@ -362,6 +362,9 @@ func (m *Manager) wrapStreamResult(ctx, resultCtx context.Context, auth *Auth, a
 					applyRequestScopedActionToResult(action, matchedAction, &result)
 					m.markExecutionResult(resultCtx, result, opts)
 					chunk.Err = wrapRequestScopedAction(chunk.Err, action, matchedAction)
+					if cliproxyexecutor.DownstreamWebsocket(ctx) {
+						m.observeWebsocketFailure(ctx, affinityProviders, routeModel, opts, auth.ID, chunk.Err, m.strictSessionAffinityForRequest(ctx, cliproxyexecutor.Request{Model: routeModel}, opts))
+					}
 				}
 			}
 			if !forward {
@@ -498,6 +501,13 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 		execOpts = m.withResponseGuardAttempt(attemptCtx, auth, execReq, execOpts)
 		attemptCtx = cliproxyexecutor.WithResponseGuardAttempt(attemptCtx, execOpts.ResponseGuard)
 		opts.ResponseGuard = execOpts.ResponseGuard
+		if turn := cliproxyexecutor.WebsocketTurnFromContext(attemptCtx); turn != nil {
+			recovery := ""
+			if turn.PreviousAuthID != "" && turn.PreviousAuthID != auth.ID {
+				recovery = "switched"
+			}
+			cliproxyexecutor.ObserveWSTransport(attemptCtx, "websocket", "", turn.Transfer, "", recovery)
+		}
 		attemptCtx, captureAttempt := requestcapture.WithAttempt(attemptCtx, auth.Index, auth.Provider, execReq.Model)
 		streamResult, errStream := executeProviderStream(attemptCtx, executor, auth, execReq, execOpts)
 		streamResult, errStream = validateStreamResult(streamResult, errStream)

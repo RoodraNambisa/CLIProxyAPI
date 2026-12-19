@@ -71,28 +71,31 @@ type steerReceipt struct {
 type WebsocketTurn struct {
 	// Routing hints are immutable once the turn is submitted. Never use
 	// PreferredAuthID to override a hard pin or continue another connection.
-	PreviousAuthID          string
-	PreferredAuthID         string
-	Transfer                string
-	AllowRecovery           bool
-	Recovery                atomic.Pointer[WebsocketRecovery]
-	httpFallback            atomic.Bool
-	connectionChanged       atomic.Bool
-	Steering                bool
-	InitialSteer            []byte
-	mu                      sync.Mutex
-	binding                 WebsocketBinding
-	write                   func([]byte) error
-	prepareSteer            func([]byte) ([]byte, SteerReasoning, error)
-	active, parent, waiting string
-	ended, interrupted      bool
-	steerConfirmed          bool
-	lateEligible            bool
-	lateReasoning           SteerReasoning
-	submitted               []steerUsage
-	accepted                []acceptedSteer
-	retired                 []steerReceipt
-	settled                 []string
+	PreviousAuthID                string
+	PreferredAuthID               string
+	Transfer                      string
+	AllowRecovery                 bool
+	Recovery                      atomic.Pointer[WebsocketRecovery]
+	TrackDelivery                 bool
+	reportFailure                 func(bool)
+	deliveryDone, replayRequested bool
+	httpFallback                  atomic.Bool
+	connectionChanged             atomic.Bool
+	Steering                      bool
+	InitialSteer                  []byte
+	mu                            sync.Mutex
+	binding                       WebsocketBinding
+	write                         func([]byte) error
+	prepareSteer                  func([]byte) ([]byte, SteerReasoning, error)
+	active, parent, waiting       string
+	ended, interrupted            bool
+	steerConfirmed                bool
+	lateEligible                  bool
+	lateReasoning                 SteerReasoning
+	submitted                     []steerUsage
+	accepted                      []acceptedSteer
+	retired                       []steerReceipt
+	settled                       []string
 }
 
 func WithWebsocketTurn(ctx context.Context, turn *WebsocketTurn) context.Context {
@@ -479,4 +482,36 @@ func (t *WebsocketTurn) MarkHTTPFallback() {
 
 func (t *WebsocketTurn) UsedHTTPFallback() bool {
 	return t != nil && t.httpFallback.Load()
+}
+
+// ReportAfterDelivery joins the single winning failure publication with the
+// handler's decision. Neither side blocks the other or spawns a goroutine.
+func (t *WebsocketTurn) ReportAfterDelivery(report func(bool)) {
+	t.mu.Lock()
+	if !t.deliveryDone {
+		t.reportFailure = report
+		t.mu.Unlock()
+		return
+	}
+	replay := t.replayRequested
+	t.mu.Unlock()
+	report(replay)
+}
+
+func (t *WebsocketTurn) FinishDelivery(replay bool) {
+	if t == nil || !t.TrackDelivery {
+		return
+	}
+	t.mu.Lock()
+	if t.deliveryDone {
+		t.mu.Unlock()
+		return
+	}
+	t.deliveryDone, t.replayRequested = true, replay
+	report := t.reportFailure
+	t.reportFailure = nil
+	t.mu.Unlock()
+	if report != nil {
+		report(replay)
+	}
 }

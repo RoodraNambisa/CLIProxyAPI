@@ -110,3 +110,30 @@ func TestUsageReporterWSTransportReplayRequired(t *testing.T) {
 		t.Fatalf("unexpected local replay failure: %+v", got.Execution)
 	}
 }
+
+func TestUsageReporterWSTransportDeliveryOrder(t *testing.T) {
+	for _, name := range []string{"error-first", "close-first", "no-replay"} {
+		t.Run(name, func(t *testing.T) {
+			records := make(chan usage.Record, 2)
+			usage.RegisterPlugin(&usageReporterTestPlugin{authID: t.Name(), records: records, done: t.Context().Done()})
+			turn := &executor.WebsocketTurn{TrackDelivery: true}
+			ctx := executor.WithWebsocketTurn(executor.WithDownstreamWebsocket(t.Context()), turn)
+			ctx = executor.WithRequestExecutionDiagnostics(ctx, &executor.RequestExecutionDiagnostics{})
+			reporter := NewUsageReporter(ctx, "codex", "model", &auth.Auth{ID: t.Name()})
+			executor.ObserveWSTransport(ctx, "websocket", "websocket", "incremental", "reused", "")
+			if name == "close-first" {
+				turn.FinishDelivery(true)
+			}
+			reporter.PublishFailure(ctx, errors.New("fixture"))
+			turn.FinishDelivery(name == "error-first")
+			turn.FinishDelivery(false)
+			if err := usage.DefaultManager().Barrier(t.Context()); err != nil || len(records) != 1 {
+				t.Fatalf("got %d records (%v)", len(records), err)
+			}
+			record := <-records
+			if got := record.Execution; !record.Failed || got.WSTransfer != usage.WSTransferIncremental || (got.WSRecovery == usage.WSRecoveryReplayRequested) != (name != "no-replay") {
+				t.Fatal(got)
+			}
+		})
+	}
+}

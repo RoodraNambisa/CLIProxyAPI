@@ -371,7 +371,7 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 				break
 			}
 		}
-		if _, replay := errors.AsType[*cliproxyexecutor.UpstreamWebsocketReplayRequiredError](cause); replay && cliproxyexecutor.DownstreamWebsocket(ctx) {
+		if cliproxyexecutor.DownstreamWebsocket(ctx) && isWebsocketReplayFailure(cause) {
 			primaryRecord.Execution.WSTransfer = usage.WSTransferReplayRequired
 			primaryRecord.Execution.WSRecovery = usage.WSRecoveryReplayRequested
 		}
@@ -397,6 +397,17 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 		}
 	}
 	publish := func() {
+		if failed && cliproxyexecutor.DownstreamWebsocket(ctx) {
+			if turn := cliproxyexecutor.WebsocketTurnFromContext(ctx); turn != nil && turn.TrackDelivery {
+				turn.ReportAfterDelivery(func(replay bool) {
+					if replay {
+						primaryRecord.Execution.WSRecovery = usage.WSRecoveryReplayRequested
+					}
+					usage.PublishRecord(ctx, primaryRecord)
+				})
+				return
+			}
+		}
 		usage.PublishRecord(ctx, primaryRecord)
 		if failed {
 			return
@@ -520,6 +531,9 @@ func (r *UsageReporter) buildUsageRecord(ctx context.Context, model string, deta
 			record.Execution.WSTransfer = diagnostics.WSTransfer
 			record.Execution.WSConnection = diagnostics.WSConnection
 			record.Execution.WSRecovery = diagnostics.WSRecovery
+			if diagnostics.ClientTransport == usage.WSTransportWebSocket && diagnostics.CredentialSwitches > 0 && diagnostics.WSRecovery == usage.WSRecoveryUnset {
+				record.Execution.WSRecovery = usage.WSRecoverySwitched
+			}
 		}
 		record.FailureStage = diagnostics.FailureStage
 		record.ErrorCode = diagnostics.ErrorCode
@@ -1324,4 +1338,9 @@ func jsonPayload(line []byte) []byte {
 		return nil
 	}
 	return trimmed
+}
+
+func isWebsocketReplayFailure(cause error) bool {
+	_, ok := errors.AsType[*cliproxyexecutor.UpstreamWebsocketReplayRequiredError](cause)
+	return ok
 }
