@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/tidwall/gjson"
 )
@@ -67,21 +69,33 @@ type steerReceipt struct {
 // WebsocketTurn coordinates a single reader and the existing serialized writer.
 // A control is never submitted on a replacement connection, even on write failure.
 type WebsocketTurn struct {
-	Steering                bool
-	InitialSteer            []byte
-	mu                      sync.Mutex
-	binding                 WebsocketBinding
-	write                   func([]byte) error
-	prepareSteer            func([]byte) ([]byte, SteerReasoning, error)
-	active, parent, waiting string
-	ended, interrupted      bool
-	steerConfirmed          bool
-	lateEligible            bool
-	lateReasoning           SteerReasoning
-	submitted               []steerUsage
-	accepted                []acceptedSteer
-	retired                 []steerReceipt
-	settled                 []string
+	// Routing hints are immutable once the turn is submitted. Never use
+	// PreferredAuthID to override a hard pin or continue another connection.
+	PreviousAuthID                string
+	PreferredAuthID               string
+	Transfer                      string
+	AllowRecovery                 bool
+	Recovery                      atomic.Pointer[WebsocketRecovery]
+	TrackDelivery                 bool
+	reportFailure                 func(bool)
+	deliveryDone, replayRequested bool
+	httpFallback                  atomic.Bool
+	connectionChanged             atomic.Bool
+	Steering                      bool
+	InitialSteer                  []byte
+	mu                            sync.Mutex
+	binding                       WebsocketBinding
+	write                         func([]byte) error
+	prepareSteer                  func([]byte) ([]byte, SteerReasoning, error)
+	active, parent, waiting       string
+	ended, interrupted            bool
+	steerConfirmed                bool
+	lateEligible                  bool
+	lateReasoning                 SteerReasoning
+	submitted                     []steerUsage
+	accepted                      []acceptedSteer
+	retired                       []steerReceipt
+	settled                       []string
 }
 
 func WithWebsocketTurn(ctx context.Context, turn *WebsocketTurn) context.Context {
@@ -436,4 +450,68 @@ func (t *WebsocketTurn) SteerDiagnostics() *RequestExecutionDiagnostics {
 	d := &RequestExecutionDiagnostics{}
 	d.beginAttempt("").markUpstreamCommitted(false, true)
 	return d
+}
+
+// MarkConnectionChanged invalidates older response references even if the
+// replacement connection selected the same credential.
+func (t *WebsocketTurn) MarkConnectionChanged() {
+	if t != nil {
+		t.connectionChanged.Store(true)
+	}
+}
+
+func (t *WebsocketTurn) ConnectionChanged() bool {
+	return t != nil && t.connectionChanged.Load()
+}
+
+// WebsocketRecovery is set only on capacity failures. It is advisory; a new
+// request must always go through normal credential selection.
+type WebsocketRecovery struct {
+	Alternative bool
+	RetryAt     time.Time
+}
+
+// MarkHTTPFallback prevents a successful HTTP response from creating a
+// fictitious WebSocket continuation, even on a WS-enabled credential.
+func (t *WebsocketTurn) MarkHTTPFallback() {
+	if t != nil {
+		t.MarkConnectionChanged()
+		t.httpFallback.Store(true)
+	}
+}
+
+func (t *WebsocketTurn) UsedHTTPFallback() bool {
+	return t != nil && t.httpFallback.Load()
+}
+
+// ReportAfterDelivery joins the single winning failure publication with the
+// handler's decision. Neither side blocks the other or spawns a goroutine.
+func (t *WebsocketTurn) ReportAfterDelivery(report func(bool)) {
+	t.mu.Lock()
+	if !t.deliveryDone {
+		t.reportFailure = report
+		t.mu.Unlock()
+		return
+	}
+	replay := t.replayRequested
+	t.mu.Unlock()
+	report(replay)
+}
+
+func (t *WebsocketTurn) FinishDelivery(replay bool) {
+	if t == nil || !t.TrackDelivery {
+		return
+	}
+	t.mu.Lock()
+	if t.deliveryDone {
+		t.mu.Unlock()
+		return
+	}
+	t.deliveryDone, t.replayRequested = true, replay
+	report := t.reportFailure
+	t.reportFailure = nil
+	t.mu.Unlock()
+	if report != nil {
+		report(replay)
+	}
 }

@@ -24,10 +24,10 @@
   - `routing.strategy=random`
   - 同优先级内随机选择账号
   - 重试时降到下一档可用优先级
-- 补了 Responses WebSocket / Codex WebSocket 一致性修复：
-  - tool repair 并发安全
-  - transcript 修补
-  - session 生命周期收口
+- [Responses WebSocket 增量与换号恢复](docs/websocket-recovery_CN.md)
+  - 请求明细可查看客户端协议、上游连接复用、历史重发与恢复事件
+  - 增量按凭证和连接校验，缺少历史时由客户端完整重发
+  - 保留已完成的工具结果，避免在不确定是否送达时自动重复提交
 - 补了高并发下的调度和更新优化：
   - 账号更新先进入内存
   - 慢的模型同步放到后台

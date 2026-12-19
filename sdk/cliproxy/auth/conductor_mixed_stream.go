@@ -39,7 +39,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 		selectionStarted := time.Now()
 		requestSlotBefore := opts.AuthRequestSlot.ReservationDurationNanos()
 		opts = m.withSessionAffinityResultSnapshot(ctx, providers, routeModel, opts, req.Payload)
-		auth, executor, provider, errPick := m.pickNextMixedWithImageToolFallback(ctx, providers, routeModel, req, opts, roundState.tried, pickAllowed)
+		auth, executor, provider, errPick := m.pickStreamCredential(ctx, providers, routeModel, req, opts, roundState, pickAllowed, strictSessionAffinity)
 		observeImageRequestSelectionPhases(opts.Metadata, opts.AuthRequestSlot, selectionStarted, requestSlotBefore)
 		if errPick != nil {
 			if chatGPTWebImageQuotaRefreshPendingError(errPick) {

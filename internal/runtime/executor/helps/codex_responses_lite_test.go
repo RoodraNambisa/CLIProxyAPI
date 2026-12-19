@@ -41,6 +41,34 @@ func TestCodexResponsesLiteExplicitSignalsAndPerFrameReset(t *testing.T) {
 	}
 }
 
+func TestCodexResponsesLiteWebsocketMetadata(t *testing.T) {
+	const ordinary = `{"model":"gpt-6.3-astra","reasoning":{"effort":"high"},"parallel_tool_calls":true}`
+	for _, tc := range []struct {
+		name, header, want string
+		downstreamWS       bool
+	}{
+		{name: "ordinary frame", downstreamWS: true},
+		{name: "stale handshake", header: "true", downstreamWS: true},
+		{name: "explicit HTTP opt-in", header: "true", want: `"true"`},
+		{name: "explicit HTTP opt-out", header: "false", want: `"false"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := http.Header{}
+			if tc.header != "" {
+				headers.Set(CodexResponsesLiteHeader, tc.header)
+			}
+			snapshot := SnapshotCodexResponsesLite([]byte(ordinary), headers, tc.downstreamWS)
+			got := snapshot.ApplyBody([]byte(ordinary), true)
+			if value := gjson.GetBytes(got, CodexResponsesLiteMetadata).Raw; value != tc.want {
+				t.Fatalf("upstream Lite metadata = %q, want %q", value, tc.want)
+			}
+			if tc.downstreamWS && string(got) != ordinary {
+				t.Fatalf("ordinary frame changed: %s", got)
+			}
+		})
+	}
+}
+
 func TestCodexResponsesLiteRetainsAdditionalToolChoice(t *testing.T) {
 	body := []byte(`{"input":[{"type":"additional_tools","tools":[{"type":"custom","name":"exec"}]}],"tool_choice":"required","parallel_tool_calls":true}`)
 	normalized := NormalizeCodexToolSelection(body)

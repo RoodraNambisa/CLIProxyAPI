@@ -24,6 +24,10 @@ func TestUsageExecutionFilters(t *testing.T) {
 		id string
 		e  core.ExecutionInfo
 	}{
+		{"full-ws", core.ExecutionInfo{ClientTransport: core.WSTransportWebSocket, WSConnection: core.WSConnectionNew}},
+		{"ws-sent", core.ExecutionInfo{WSTransfer: core.WSTransferIncremental}},
+		{"replay-ws", core.ExecutionInfo{WSTransfer: core.WSTransferReplay}},
+		{"ws-fallback", core.ExecutionInfo{WSRecovery: core.WSRecoveryFallback}},
 		{"confirmed", core.ExecutionInfo{ResponsePersistent: true}},
 		{"persistent-response", core.ExecutionInfo{ResponseEffort: core.EffortPersistent}},
 		{"mode-and-level", core.ExecutionInfo{OutboundEffort: core.EffortPersistent, ResponsePersistent: true, ResponseEffort: core.EffortHigh}},
@@ -57,11 +61,13 @@ func TestUsageExecutionFilters(t *testing.T) {
 		s.Record(t.Context(), core.Record{RequestedAt: base.Add(time.Duration(i+1) * time.Second), RequestID: row.id, Execution: row.e})
 	}
 	for filter, want := range map[string][]string{
-		"persistent": {"legacy-mode", "confirmed", "persistent-response", "mode-and-level", "deadline", "expired", "renewal-only"},
-		"updates":    {"update", "inherited", "client", "outbound", "folded", "rewritten", "echo-top", "echo-update"},
-		"changed":    {"folded", "default", "removed", "baseline", "rewritten", "response"},
-		"retried":    {"retry", "switch"},
-		"issues":     {"legacy-failed", "expired", "failed", "disconnected", "cancelled"},
+		"persistent":  {"legacy-mode", "confirmed", "persistent-response", "mode-and-level", "deadline", "expired", "renewal-only"},
+		"updates":     {"update", "inherited", "client", "outbound", "folded", "rewritten", "echo-top", "echo-update"},
+		"changed":     {"folded", "default", "removed", "baseline", "rewritten", "response"},
+		"websocket":   {"full-ws", "ws-sent", "replay-ws", "ws-fallback"},
+		"ws_recovery": {"replay-ws", "ws-fallback"},
+		"retried":     {"retry", "switch"},
+		"issues":      {"legacy-failed", "expired", "failed", "disconnected", "cancelled"},
 	} {
 		page := s.Details(DetailQuery{ExecutionFilter: filter, SortOrder: SortOrderAsc})
 		var got []string
@@ -82,6 +88,8 @@ func TestUsageExecutionSnapshotAndAccounting(t *testing.T) {
 		DeadlineAt: 1800000000, DeadlineReason: core.DeadlineUpdated, RenewalRequested: true,
 		Status: core.StatusIncomplete, IncompleteReason: core.IncompleteDeadline,
 		Attempts: 3, CredentialSwitches: 2,
+		ClientTransport: core.WSTransportHTTP, UpstreamTransport: core.WSTransportWebSocket,
+		WSTransfer: core.WSTransferReplay, WSConnection: core.WSConnectionNew, WSRecovery: core.WSRecoverySwitched,
 	}
 	s := NewRequestStatistics()
 	s.Record(t.Context(), core.Record{

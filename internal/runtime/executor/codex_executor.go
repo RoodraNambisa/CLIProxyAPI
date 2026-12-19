@@ -106,7 +106,7 @@ func patchCodexCompletedOutput(eventData []byte, outputItemsByIndex map[int64][]
 }
 
 func codexTerminalStreamError(eventData []byte, headers ...http.Header) (result statusErr, terminal bool) {
-	eventType := gjson.GetBytes(eventData, "type").String()
+	eventType := helps.CodexResponseEventType(eventData)
 	defer func() {
 		if terminal {
 			result.responseBody = string(eventData)
@@ -145,7 +145,7 @@ func codexTerminalStreamError(eventData []byte, headers ...http.Header) (result 
 			return codexResponseCancelledError(), true
 		}
 	case "error":
-		if gjson.GetBytes(eventData, "body.error").IsObject() || gjson.GetBytes(eventData, "response.error").IsObject() {
+		if gjson.GetBytes(eventData, "body.error").Exists() || gjson.GetBytes(eventData, "response.error").Exists() || gjson.GetBytes(eventData, "error").Type == gjson.String {
 			return codexResponseFailedError(eventData), true
 		}
 		return codexStreamErrorEventError(eventData), true

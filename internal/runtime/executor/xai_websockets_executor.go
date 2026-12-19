@@ -4,6 +4,8 @@ package executor
 
 import (
 	"bytes"
+	"compress/flate"
+	"container/list"
 	"context"
 	"encoding/json"
 	"errors"
@@ -66,9 +68,9 @@ var globalXAIWebsocketSessionStore = &codexWebsocketSessionStore{
 	sessions: make(map[string]*codexWebsocketSession),
 }
 
-var globalXAIWebsocketIDStates = &xaiWebsocketIDStateStore{
-	sessions: make(map[string]*xaiWebsocketIDState),
-}
+const xaiWebsocketIDStateIdleTTL = 24 * time.Hour
+
+var globalXAIWebsocketIDStates = &xaiWebsocketIDStateStore{}
 
 func selectedAuthInstanceRetired(opts cliproxyexecutor.Options) bool {
 	if len(opts.Metadata) == 0 {
@@ -92,13 +94,57 @@ func writeCurrentXAIWebsocketMessage(ctx context.Context, auth *cliproxyauth.Aut
 type xaiWebsocketIDStateStore struct {
 	mu       sync.Mutex
 	sessions map[string]*xaiWebsocketIDState
+	idle     list.List // Only idle, reusable states, oldest release first.
+	timer    *time.Timer
 }
 
 type xaiWebsocketIDState struct {
+	turn                 chan struct{} // Serializes a transcript across independent transports.
 	mu                   sync.Mutex
 	downstreamToUpstream map[string]string
 	sequence             int
 	transcriptInput      []json.RawMessage
+	responses            []xaiWebsocketReference
+
+	// Protected by the store mutex, including while a turn is queued.
+	sessionID  string
+	persistent bool
+	inFlight   int
+	idleSince  time.Time
+	idleElem   *list.Element
+}
+
+type xaiWebsocketReference struct {
+	id         string
+	generation uint64
+}
+
+// Match the Responses handler's current response plus 32 earlier references.
+// A mapping created while streaming is not proof of a completed response.
+func (s *xaiWebsocketIDState) rememberResponse(id string, generation uint64) {
+	if id == "" || len(id) > 512 || generation == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.responses) == 33 {
+		s.responses = s.responses[:copy(s.responses, s.responses[1:])]
+	}
+	s.responses = append(s.responses, xaiWebsocketReference{strings.Clone(id), generation})
+}
+
+func (s *xaiWebsocketIDState) responseGeneration(id string) uint64 {
+	if s == nil || id == "" {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := len(s.responses) - 1; i >= 0; i-- {
+		if s.responses[i].id == id {
+			return s.responses[i].generation
+		}
+	}
+	return 0
 }
 
 type xaiWebsocketRequestIDMapper struct {
@@ -117,53 +163,235 @@ func NewXAIWebsocketsExecutor(cfg *config.Config) *XAIWebsocketsExecutor {
 	}
 }
 
-func getXAIWebsocketIDState(store *xaiWebsocketIDStateStore, sessionID string) *xaiWebsocketIDState {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" || store == nil {
+func (s *xaiWebsocketIDStateStore) unlinkIdleLocked(state *xaiWebsocketIDState) {
+	if state.idleElem == nil {
+		return
+	}
+	s.idle.Remove(state.idleElem)
+	state.idleElem = nil
+	if s.idle.Len() == 0 && s.timer != nil && s.timer.Stop() {
+		s.timer = nil
+	}
+}
+
+func (s *xaiWebsocketIDStateStore) removeLocked(sessionID string) {
+	if state := s.sessions[sessionID]; state != nil {
+		s.unlinkIdleLocked(state)
+		delete(s.sessions, sessionID)
+	}
+}
+
+// One timer per store follows the oldest idle state. No worker is needed when
+// the store is empty or all its sessions have active turns.
+func (s *xaiWebsocketIDStateStore) expireIdle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.timer = nil
+	for s.idle.Len() != 0 {
+		state := s.idle.Front().Value.(*xaiWebsocketIDState)
+		if remaining := xaiWebsocketIDStateIdleTTL - time.Since(state.idleSince); remaining > 0 {
+			s.timer = time.AfterFunc(remaining, s.expireIdle)
+			return
+		}
+		s.removeLocked(state.sessionID)
+	}
+}
+
+func (s *xaiWebsocketIDStateStore) acquire(sessionID string, persistent bool) *xaiWebsocketIDState {
+	if sessionID == "" {
 		return nil
 	}
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	if store.sessions == nil {
-		store.sessions = make(map[string]*xaiWebsocketIDState)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.acquireLocked(sessionID, persistent)
+}
+
+func (s *xaiWebsocketIDStateStore) acquireLocked(sessionID string, persistent bool) *xaiWebsocketIDState {
+	if s.sessions == nil {
+		s.sessions = make(map[string]*xaiWebsocketIDState)
 	}
-	if state := store.sessions[sessionID]; state != nil {
-		return state
+	state := s.sessions[sessionID]
+	if state != nil && state.idleElem != nil {
+		s.unlinkIdleLocked(state)
+		// The expiry callback may still be waiting for this lock.
+		if time.Since(state.idleSince) >= xaiWebsocketIDStateIdleTTL {
+			state = nil
+		}
 	}
-	state := &xaiWebsocketIDState{
-		downstreamToUpstream: make(map[string]string),
+	if state == nil {
+		state = &xaiWebsocketIDState{}
+		s.sessions[sessionID] = state
 	}
-	store.sessions[sessionID] = state
+	if state.turn == nil {
+		state.turn = make(chan struct{}, 1)
+	}
+	state.sessionID = sessionID
+	state.persistent = state.persistent || persistent
+	state.inFlight++
 	return state
 }
 
-func deleteXAIWebsocketIDState(store *xaiWebsocketIDStateStore, sessionID string) {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" || store == nil {
+func (s *xaiWebsocketIDStateStore) release(state *xaiWebsocketIDState) {
+	if state == nil {
 		return
 	}
-	store.mu.Lock()
-	delete(store.sessions, sessionID)
-	store.mu.Unlock()
-}
-
-func deleteXAIWebsocketIDStateForSession(store *codexWebsocketSessionStore, idStore *xaiWebsocketIDStateStore, sessionID string, stateSessionID string, expected *codexWebsocketSession) {
-	sessionID = strings.TrimSpace(sessionID)
-	stateSessionID = strings.TrimSpace(stateSessionID)
-	if store == nil || idStore == nil || sessionID == "" || stateSessionID == "" || expected == nil {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state.inFlight--
+	if state.inFlight != 0 || s.sessions[state.sessionID] != state {
 		return
 	}
-	store.mu.Lock()
-	idStore.mu.Lock()
-	if store.sessions[sessionID] == expected {
-		delete(idStore.sessions, stateSessionID)
+	if !state.persistent {
+		delete(s.sessions, state.sessionID)
+		return
 	}
-	idStore.mu.Unlock()
-	store.mu.Unlock()
+	state.idleSince = time.Now()
+	state.idleElem = s.idle.PushBack(state)
+	if s.timer == nil {
+		s.timer = time.AfterFunc(xaiWebsocketIDStateIdleTTL, s.expireIdle)
+	}
 }
 
-func newXAIWebsocketRequestIDMapper(store *xaiWebsocketIDStateStore, sessionID string, downstreamRequest []byte) *xaiWebsocketRequestIDMapper {
-	state := getXAIWebsocketIDState(store, sessionID)
+func (e *XAIWebsocketsExecutor) sessionStores() (*codexWebsocketSessionStore, *xaiWebsocketIDStateStore) {
+	store, ids := e.store, e.idStore
+	if store == nil {
+		store = globalXAIWebsocketSessionStore
+	}
+	if ids == nil {
+		ids = globalXAIWebsocketIDStates
+	}
+	return store, ids
+}
+
+func (e *XAIWebsocketsExecutor) requiresConnection(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) bool {
+	turn := cliproxyexecutor.WebsocketTurnFromContext(ctx)
+	if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) || turn != nil && turn.Transfer == "incremental" {
+		return true
+	}
+	previous := strings.TrimSpace(gjson.GetBytes(req.Payload, "previous_response_id").String())
+	if previous == "" {
+		return false
+	}
+	if turn != nil || gjson.GetBytes(req.Payload, "type").Exists() {
+		return true
+	}
+	// Untyped legacy SDK requests also support externally mapped IDs (including
+	// local compaction). Never treat an unknown ID as such a mapping.
+	_, ids := e.sessionStores()
+	ids.mu.Lock()
+	state := ids.sessions[executionSessionIDFromOptions(opts)]
+	ids.mu.Unlock()
+	return state == nil || state.responseGeneration(previous) != 0 || state.upstreamIDForDownstream(previous) == previous
+}
+
+func (e *XAIWebsocketsExecutor) observeHTTP(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) error {
+	if !cliproxyexecutor.DownstreamWebsocket(ctx) && !cliproxyexecutor.RequiredUpstreamWebsocket(ctx) && cliproxyexecutor.WebsocketTurnFromContext(ctx) == nil {
+		return nil
+	}
+	if e.requiresConnection(ctx, req, opts) {
+		return cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+	}
+	if cliproxyexecutor.DownstreamWebsocket(ctx) {
+		cliproxyexecutor.ObserveWSTransport(ctx, "websocket", "http", "", "", "")
+	}
+	return nil
+}
+
+// Lock the session before looking up its transcript. A queued turn may have
+// lost its session to close or credential retirement while waiting for reqMu.
+func (e *XAIWebsocketsExecutor) acquireWebsocketTurn(ctx context.Context, sessionID string, req cliproxyexecutor.Request, auth *cliproxyauth.Auth, wsURL string) (*codexWebsocketSession, *xaiWebsocketIDState, func(), error) {
+	store, ids := e.sessionStores()
+	var sess *codexWebsocketSession
+	var state *xaiWebsocketIDState
+	if sessionID != "" {
+		required := cliproxyexecutor.RequiredUpstreamWebsocket(ctx)
+		if required {
+			store.mu.Lock()
+			sess = store.sessions[sessionID]
+			store.mu.Unlock()
+			if sess == nil {
+				return nil, nil, nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+			}
+		} else {
+			sess = e.getOrCreateSession(sessionID)
+		}
+		sess.reqMu.Lock()
+		if !xaiAuthExecutionCurrent(auth) {
+			sess.reqMu.Unlock()
+			return nil, nil, nil, errXAIWebsocketSessionTerminated
+		}
+		var authID string
+		if auth != nil {
+			authID = auth.ID
+		}
+		reset := xaiWebsocketConversationIdentityChanged(sess, authID, auth.RuntimeInstanceID(), wsURL)
+		if required && reset {
+			sess.reqMu.Unlock()
+			return nil, nil, nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+		}
+		state = acquireXAIWebsocketIDStateForSession(store, ids, sess, reset)
+		if state == nil {
+			sess.reqMu.Unlock()
+			return nil, nil, nil, errXAIWebsocketSessionTerminated
+		}
+	} else {
+		// Request metadata can identify a reusable conversation even without
+		// a reusable transport. A prompt cache key alone lasts only in flight.
+		id := xaiMetadataString(req.Metadata, cliproxyexecutor.ExecutionSessionMetadataKey)
+		if raw, ok := req.Metadata[cliproxyexecutor.ExecutionSessionMetadataKey].([]byte); ok {
+			id = strings.TrimSpace(string(raw))
+		}
+		persistent := id != ""
+		if !persistent {
+			id = strings.TrimSpace(gjson.GetBytes(req.Payload, "prompt_cache_key").String())
+		}
+		state = ids.acquire(id, persistent)
+	}
+	release := func() {
+		ids.release(state)
+		if sess != nil {
+			sess.reqMu.Unlock()
+		}
+	}
+	if state == nil {
+		return sess, nil, release, nil
+	}
+	select {
+	case state.turn <- struct{}{}:
+		// A metadata-only turn may have waited across an explicit close.
+		ids.mu.Lock()
+		current := ids.sessions[state.sessionID] == state
+		ids.mu.Unlock()
+		if !current {
+			<-state.turn
+			release()
+			return nil, nil, nil, errXAIWebsocketSessionTerminated
+		}
+		return sess, state, func() {
+			<-state.turn
+			release()
+		}, nil
+	case <-ctx.Done():
+		release()
+		return nil, nil, nil, ctx.Err()
+	}
+}
+
+func acquireXAIWebsocketIDStateForSession(store *codexWebsocketSessionStore, ids *xaiWebsocketIDStateStore, sess *codexWebsocketSession, reset bool) *xaiWebsocketIDState {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.sessions[sess.sessionID] != sess {
+		return nil
+	}
+	ids.mu.Lock()
+	defer ids.mu.Unlock()
+	if reset {
+		ids.removeLocked(sess.sessionID)
+	}
+	return ids.acquireLocked(sess.sessionID, true)
+}
+
+func newXAIWebsocketRequestIDMapperForState(state *xaiWebsocketIDState, downstreamRequest []byte) *xaiWebsocketRequestIDMapper {
 	if state == nil {
 		return nil
 	}
@@ -440,6 +668,9 @@ func (e *XAIWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyauth.
 	if e == nil || e.XAIExecutor == nil {
 		return cliproxyexecutor.Response{}, fmt.Errorf("xai websockets executor: executor is nil")
 	}
+	if err := e.observeHTTP(ctx, req, opts); err != nil {
+		return cliproxyexecutor.Response{}, err
+	}
 	return e.XAIExecutor.Execute(ctx, auth, req, opts)
 }
 
@@ -567,21 +798,55 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 		return nil, statusErr{code: http.StatusBadRequest, msg: "streaming not supported for /responses/compact"}
 	}
 	executionSessionID := executionSessionIDFromOptions(opts)
-	stateSessionID := xaiExecutionSessionID(req, opts)
-	if stateSessionID == "" {
-		stateSessionID = executionSessionID
+	turn := cliproxyexecutor.WebsocketTurnFromContext(ctx)
+	required := e.requiresConnection(ctx, req, opts)
+	if required {
+		if executionSessionID == "" || auth == nil || strings.TrimSpace(auth.ID) == "" ||
+			turn != nil && turn.PreviousAuthID != "" && turn.PreviousAuthID != auth.ID ||
+			xaiInputHasItemType(req.Payload, "compaction_trigger") {
+			return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+		}
+		ctx = cliproxyexecutor.WithRequiredUpstreamWebsocket(ctx)
 	}
-	if xaiInputHasItemType(req.Payload, "compaction_trigger") {
-		idMapper := newXAIWebsocketRequestIDMapper(e.idStore, stateSessionID, req.Payload)
-		return e.executeCompactionTriggerFromWebsocketContext(ctx, auth, req, opts, idMapper)
-	}
-
 	// Keep websocket on the selected API region or relay. The CLI gateway
 	// returns 405 for upgrades, so CLI selections use the official API here.
 	token, _ := xaiCreds(auth)
 	baseURL, err := helps.XAIModelAPIOnlyBaseURL(auth, e.cfg, req.Model)
 	if err != nil {
 		return nil, statusErr{code: http.StatusBadRequest, msg: err.Error()}
+	}
+
+	httpURL := strings.TrimSuffix(baseURL, "/") + "/responses"
+	wsURL, err := buildXAIResponsesWebsocketURL(httpURL)
+	if err != nil {
+		return nil, err
+	}
+	sess, state, releaseTurn, err := e.acquireWebsocketTurn(ctx, executionSessionID, req, auth, wsURL)
+	if err != nil {
+		return nil, err
+	}
+	turnTransferred := false
+	defer func() {
+		if !turnTransferred {
+			releaseTurn()
+		}
+	}()
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+	idMapper := newXAIWebsocketRequestIDMapperForState(state, req.Payload)
+	var previousAuthID string
+	if sess != nil {
+		sess.connMu.Lock()
+		previousAuthID = sess.authID
+		generation := sess.dialGeneration
+		sess.connMu.Unlock()
+		if required && (idMapper == nil || generation == 0 || state.responseGeneration(idMapper.downstreamPreviousID) != generation) {
+			return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+		}
+	}
+	if xaiInputHasItemType(req.Payload, "compaction_trigger") {
+		return e.executeCompactionTriggerFromWebsocketContext(ctx, auth, req, opts, idMapper)
 	}
 
 	prepared, err := e.prepareResponsesWebsocketRequest(ctx, auth, req, opts)
@@ -592,11 +857,6 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 	defer reporter.TrackFailure(ctx, &err)
 	reporter.SetRequestServiceTierFromPayload(prepared.body)
 
-	httpURL := strings.TrimSuffix(baseURL, "/") + "/responses"
-	wsURL, err := buildXAIResponsesWebsocketURL(httpURL)
-	if err != nil {
-		return nil, err
-	}
 	wsHeaders := applyXAIWebsocketRequestHeaders(ctx, httpURL, http.Header{}, auth, token, prepared.sessionID, e.cfg)
 	helps.NoteXAICompression(ctx, helps.XAICompressionDiagnostic{Enabled: e.cfg != nil && e.cfg.XAI.RequestCompression == "auto", Reason: "websocket"})
 	wsHeaders.Set("x-grok-model-override", prepared.baseModel)
@@ -611,21 +871,6 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 	if selectedAuthInstanceRetired(opts) {
 		return nil, errXAIWebsocketSessionTerminated
 	}
-	var sess *codexWebsocketSession
-	if executionSessionID != "" {
-		sess = e.getOrCreateSession(executionSessionID)
-		if sess != nil {
-			sess.reqMu.Lock()
-			if !xaiAuthExecutionCurrent(auth) {
-				sess.reqMu.Unlock()
-				return nil, errXAIWebsocketSessionTerminated
-			}
-		}
-	}
-	if sess != nil && xaiWebsocketConversationIdentityChanged(sess, authID, auth.RuntimeInstanceID(), wsURL) {
-		deleteXAIWebsocketIDStateForSession(e.store, e.idStore, executionSessionID, stateSessionID, sess)
-	}
-	idMapper := newXAIWebsocketRequestIDMapper(e.idStore, stateSessionID, req.Payload)
 	if idMapper != nil {
 		prepared.body = idMapper.upstreamRequestPayload(prepared.body)
 	}
@@ -657,41 +902,30 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 			helps.RecordAPIWebsocketUpgradeRejection(ctx, e.cfg, websocketUpgradeRequestLog(wsReqLog), respHS.StatusCode, respHS.Header.Clone(), bodyErr)
 		}
 		if respHS != nil && respHS.StatusCode > 0 {
-			if sess != nil {
-				sess.reqMu.Unlock()
-			}
 			return nil, xaiStatusErrFromResponse(respHS.StatusCode, bodyErr, respHS.Header, time.Now())
 		}
 		helps.RecordAPIWebsocketError(ctx, e.cfg, "dial", errDial)
-		if sess != nil {
-			sess.reqMu.Unlock()
-		}
 		return nil, errDial
 	}
 	recordAPIWebsocketHandshake(ctx, e.cfg, respHS)
 	reporter.StartResponseTTFT()
 
+	var closeSessionless func()
 	if sess == nil {
 		logXAIWebsocketConnected(executionSessionID, authID, wsURL)
-	}
-	stopContextWatch := func() {}
-	contextWatchTransferred := false
-	if sess == nil {
-		watchDone := make(chan struct{})
-		var stopOnce sync.Once
-		stopContextWatch = func() {
-			stopOnce.Do(func() { close(watchDone) })
-		}
-		go func() {
-			select {
-			case <-ctx.Done():
-				_ = conn.Close()
-			case <-watchDone:
+		closeConn := sync.OnceFunc(func() {
+			if errClose := conn.Close(); errClose != nil {
+				log.WithError(errClose).Debug("xai websockets executor: close request socket")
 			}
-		}()
+		})
+		stop := context.AfterFunc(ctx, closeConn)
+		closeSessionless = func() {
+			stop()
+			closeConn()
+		}
 		defer func() {
-			if !contextWatchTransferred {
-				stopContextWatch()
+			if !turnTransferred {
+				closeSessionless()
 			}
 		}()
 	}
@@ -702,13 +936,17 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 		sess.setActiveForConn(readCh, conn)
 	}
 
-	if errSend := writeCurrentXAIWebsocketMessage(ctx, auth, sess, conn, wsReqBody); errSend != nil {
+	errSend := writeCurrentXAIWebsocketMessage(ctx, auth, sess, conn, wsReqBody)
+	if errSend != nil {
 		helps.RecordAPIWebsocketError(ctx, e.cfg, "send", errSend)
 		if sess != nil {
 			sess.clearActiveForConn(readCh, conn)
+			if required {
+				e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "send_error", errSend)
+				return nil, helps.CodexWebsocketReplayError(ctx, errSend)
+			}
 			e.invalidateUpstreamConn(sess, conn, "send_error", errSend)
 			if cliproxyexecutor.SingleAttempt(ctx) {
-				sess.reqMu.Unlock()
 				return nil, errSend
 			}
 			if plan := helps.XAIPlanFromOptions(opts); plan != nil {
@@ -720,7 +958,6 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 				closeHTTPResponseBody(respHSRetry, "xai websockets executor: close handshake response body error")
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "dial_retry", errDialRetry)
 				sess.clearActive(readCh)
-				sess.reqMu.Unlock()
 				if respHSRetry != nil && respHSRetry.StatusCode > 0 {
 					return nil, xaiStatusErrFromResponse(respHSRetry.StatusCode, bodyErrRetry, respHSRetry.Header, time.Now())
 				}
@@ -747,37 +984,49 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "send_retry", errSendRetry)
 				e.invalidateUpstreamConn(sess, connRetry, "send_error", errSendRetry)
 				sess.clearActive(readCh)
-				sess.reqMu.Unlock()
 				return nil, errSendRetry
 			}
 			conn = connRetry
 			wsReqBody = wsReqBodyRetry
 		} else {
 			logXAIWebsocketDisconnected(executionSessionID, authID, wsURL, "send_error", errSend)
-			if errClose := conn.Close(); errClose != nil {
-				log.Errorf("xai websockets executor: close websocket error: %v", errClose)
-			}
 			return nil, errSend
 		}
 	}
 
+	connection, recovery := "reused", ""
+	if respHS != nil || errSend != nil || sess == nil {
+		connection = "new"
+		turn.MarkConnectionChanged()
+		if turn != nil && turn.PreviousAuthID != "" {
+			previousAuthID = turn.PreviousAuthID
+		}
+		if (previousAuthID != "" && previousAuthID == authID) || (errSend != nil && previousAuthID == "") {
+			recovery = "reconnected"
+		}
+	}
+	cliproxyexecutor.ObserveWSTransport(ctx, "websocket", "websocket", "", connection, recovery)
+	var sentGeneration uint64
+	if sess != nil {
+		sess.connMu.Lock()
+		sentGeneration = sess.dialGeneration
+		sess.connMu.Unlock()
+	}
 	out := make(chan cliproxyexecutor.StreamChunk)
+	turnTransferred = true
 	go func() {
 		terminateReason := "completed"
 		var terminateErr error
 
 		defer close(out)
+		defer releaseTurn()
 		defer func() {
 			if sess != nil {
 				sess.clearActiveForConn(readCh, conn)
-				sess.reqMu.Unlock()
 				return
 			}
-			stopContextWatch()
+			closeSessionless()
 			logXAIWebsocketDisconnected(executionSessionID, authID, wsURL, terminateReason, terminateErr)
-			if errClose := conn.Close(); errClose != nil {
-				log.Errorf("xai websockets executor: close websocket error: %v", errClose)
-			}
 		}()
 
 		send := func(chunk cliproxyexecutor.StreamChunk) bool {
@@ -793,6 +1042,9 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 			}
 		}
 		emitSuccessfulTerminal := func() {
+			if sentGeneration != 0 && idMapper != nil {
+				state.rememberResponse(idMapper.downstreamResponseID, sentGeneration)
+			}
 			reporter.EnsurePublished(ctx)
 			if metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey) {
 				if !send(cliproxyexecutor.SuccessfulStreamTerminalChunk()) {
@@ -978,7 +1230,6 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 			}
 		}
 	}()
-	contextWatchTransferred = true
 	return &cliproxyexecutor.StreamResult{Headers: upstreamHeaders, Chunks: out}, nil
 }
 
@@ -1036,6 +1287,9 @@ func (e *XAIWebsocketsExecutor) executeCompactionTriggerFromWebsocketContext(ctx
 	compactReq := req
 	compactReq.Payload = compactPayload
 
+	if err := e.observeHTTP(ctx, req, opts); err != nil {
+		return nil, err
+	}
 	prepared, data, headers, err := e.XAIExecutor.executeCompactRequest(ctx, auth, compactReq, opts)
 	if err != nil {
 		return nil, err
@@ -1178,7 +1432,12 @@ func (e *XAIWebsocketsExecutor) prepareResponsesWebsocketRequest(ctx context.Con
 func (e *XAIWebsocketsExecutor) dialXAIWebsocket(ctx context.Context, auth *cliproxyauth.Auth, wsURL string, headers http.Header) (*websocket.Conn, *http.Response, *helps.XAITransmission, error) {
 	dialer := newProxyAwareWebsocketDialer(ctx, e.cfg, auth)
 	dialer.HandshakeTimeout = codexResponsesWebsocketHandshakeTO
-	dialer.EnableCompression = true
+	// An unset option preserves legacy negotiation with uncompressed writes.
+	writeCompression := false
+	if e.cfg != nil && e.cfg.Codex.WebsocketCompression != nil {
+		writeCompression = *e.cfg.Codex.WebsocketCompression
+		dialer.EnableCompression = writeCompression
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1192,8 +1451,14 @@ func (e *XAIWebsocketsExecutor) dialXAIWebsocket(ctx context.Context, auth *clip
 	}
 	helps.ObserveUpstreamWebsocketDial(ctx, resp, err)
 	if conn != nil {
-		// Avoid gorilla/websocket flate tail validation issues on some upstreams/Go versions.
-		conn.EnableWriteCompression(false)
+		conn.EnableWriteCompression(writeCompression)
+		if writeCompression {
+			// Avoid the fast flate path's tail validation issues on large frames.
+			if errLevel := conn.SetCompressionLevel(flate.DefaultCompression); errLevel != nil {
+				conn.EnableWriteCompression(false)
+				log.WithError(errLevel).Warn("xai websockets executor: disabled write compression")
+			}
+		}
 	}
 	return conn, resp, handshake, err
 }
@@ -1203,10 +1468,7 @@ func (e *XAIWebsocketsExecutor) getOrCreateSession(sessionID string) *codexWebso
 	if sessionID == "" || e == nil {
 		return nil
 	}
-	store := e.store
-	if store == nil {
-		store = globalXAIWebsocketSessionStore
-	}
+	store, _ := e.sessionStores()
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if store.sessions == nil {
@@ -1236,6 +1498,9 @@ func (e *XAIWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *cl
 		return nil, nil, errXAIWebsocketSessionTerminated
 	}
 	if sess == nil {
+		if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
+			return nil, nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+		}
 		conn, resp, _, errDial := e.dialXAIWebsocket(ctx, auth, wsURL, headers)
 		if errDial != nil || xaiAuthExecutionCurrent(auth) {
 			return conn, resp, errDial
@@ -1270,14 +1535,17 @@ func (e *XAIWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *cl
 	requestedProxyIdentity := websocketProxyIdentity(e.cfg, auth)
 	requestedWSURL := strings.TrimSpace(wsURL)
 	requestedHeaderDigest := helps.XAIWebsocketHeaderDigest(headers)
+	targetChanged := strings.TrimSpace(currentAuthID) != requestedAuthID || strings.TrimSpace(currentAuthInstanceID) != requestedAuthInstanceID ||
+		strings.TrimSpace(currentProxyBindingID) != requestedProxyBindingID || strings.TrimSpace(currentProxyIdentity) != requestedProxyIdentity ||
+		strings.TrimSpace(currentWSURL) != requestedWSURL
+	if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) && (conn == nil || targetChanged || currentHeaderDigest != requestedHeaderDigest) {
+		return nil, nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+	}
 	if conn != nil && currentHeaderDigest != requestedHeaderDigest {
 		e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "headers_changed", nil)
 		conn, readerConn = nil, nil
-		if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
-			return nil, nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
-		}
 	}
-	if conn != nil && (strings.TrimSpace(currentAuthID) != requestedAuthID || strings.TrimSpace(currentAuthInstanceID) != requestedAuthInstanceID || strings.TrimSpace(currentProxyBindingID) != requestedProxyBindingID || strings.TrimSpace(currentProxyIdentity) != requestedProxyIdentity || strings.TrimSpace(currentWSURL) != requestedWSURL) {
+	if conn != nil && targetChanged {
 		e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "auth_changed", nil)
 		conn = nil
 		readerConn = nil
@@ -1535,18 +1803,23 @@ func (e *XAIWebsocketsExecutor) CloseExecutionSession(sessionID string) {
 	if e == nil || sessionID == "" {
 		return
 	}
+	store, idStore := e.sessionStores()
 	if sessionID == cliproxyauth.CloseAllExecutionSessionsID {
+		store.mu.Lock()
+		idStore.mu.Lock()
+		sessions := store.sessions
+		store.sessions = nil
+		for id := range idStore.sessions {
+			idStore.removeLocked(id)
+		}
+		idStore.mu.Unlock()
+		store.mu.Unlock()
+		for _, sess := range sessions {
+			closeXAIWebsocketSession(sess, "executor_shutdown")
+		}
 		return
 	}
 
-	store := e.store
-	if store == nil {
-		store = globalXAIWebsocketSessionStore
-	}
-	idStore := e.idStore
-	if idStore == nil {
-		idStore = globalXAIWebsocketIDStates
-	}
 	sess := detachXAIWebsocketSession(store, idStore, sessionID)
 
 	e.closeExecutionSession(sess, "session_closed")
@@ -1566,14 +1839,7 @@ func (e *XAIWebsocketsExecutor) closeAuthExecutionSessions(authID string, authIn
 	if e == nil {
 		return
 	}
-	store := e.store
-	if store == nil {
-		store = globalXAIWebsocketSessionStore
-	}
-	idStore := e.idStore
-	if idStore == nil {
-		idStore = globalXAIWebsocketIDStates
-	}
+	store, idStore := e.sessionStores()
 	closeXAIWebsocketSessionsForAuth(store, idStore, authID, authInstanceID, reason)
 }
 
@@ -1764,7 +2030,7 @@ func detachXAIWebsocketSession(store *codexWebsocketSessionStore, idStore *xaiWe
 	}
 	delete(store.sessions, sessionID)
 	if idStore != nil {
-		delete(idStore.sessions, sessionID)
+		idStore.removeLocked(sessionID)
 		idStore.mu.Unlock()
 	}
 	store.mu.Unlock()
@@ -1814,7 +2080,7 @@ func detachXAIWebsocketSessionForAuth(store *codexWebsocketSessionStore, idStore
 	}
 	delete(store.sessions, sessionID)
 	if idStore != nil {
-		delete(idStore.sessions, sessionID)
+		idStore.removeLocked(sessionID)
 	}
 	return detached, true
 }
@@ -1923,6 +2189,9 @@ func (e *XAIAutoExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, 
 	if e == nil || e.httpExec == nil {
 		return cliproxyexecutor.Response{}, fmt.Errorf("xai auto executor: executor is nil")
 	}
+	if err := e.wsExec.observeHTTP(ctx, req, opts); err != nil {
+		return cliproxyexecutor.Response{}, err
+	}
 	return e.httpExec.Execute(ctx, auth, req, opts)
 }
 
@@ -1932,6 +2201,9 @@ func (e *XAIAutoExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.
 	}
 	if !e.httpExec.usesDirectChat(opts) && cliproxyexecutor.DownstreamWebsocket(ctx) && xaiWebsocketsEnabled(auth) {
 		return e.wsExec.ExecuteStream(ctx, auth, req, opts)
+	}
+	if err := e.wsExec.observeHTTP(ctx, req, opts); err != nil {
+		return nil, err
 	}
 	return e.httpExec.ExecuteStream(ctx, auth, req, opts)
 }
@@ -1952,6 +2224,11 @@ func (e *XAIAutoExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Au
 
 func (e *XAIAutoExecutor) CloseExecutionSession(sessionID string) {
 	if e == nil || e.wsExec == nil {
+		return
+	}
+	// The local manager also sends this marker to the outgoing executor on
+	// hot reload. Its replacement still owns the shared xAI sessions.
+	if strings.TrimSpace(sessionID) == cliproxyauth.CloseAllExecutionSessionsID && e.wsExec.store == globalXAIWebsocketSessionStore {
 		return
 	}
 	e.wsExec.CloseExecutionSession(sessionID)

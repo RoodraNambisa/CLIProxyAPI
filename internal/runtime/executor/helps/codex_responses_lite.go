@@ -18,6 +18,7 @@ const CodexResponsesLiteMetadata = "client_metadata.ws_request_header_x_openai_i
 type CodexResponsesLiteSnapshot struct {
 	Enabled   bool
 	Specified bool
+	resetOnly bool
 }
 
 // SnapshotCodexResponsesLite gives an explicit frame value priority. A downstream
@@ -29,7 +30,9 @@ func SnapshotCodexResponsesLite(body []byte, headers http.Header, downstreamWebs
 		}
 	}
 	if downstreamWebsocket {
-		return CodexResponsesLiteSnapshot{Specified: true}
+		// Clear the handshake header on HTTP fallback. Synthesizing "false"
+		// on an ordinary frame can trigger reasoning.context validation on Astra.
+		return CodexResponsesLiteSnapshot{Specified: true, resetOnly: true}
 	}
 	for name, values := range headers {
 		if strings.EqualFold(name, CodexResponsesLiteHeader) && len(values) > 0 {
@@ -60,7 +63,7 @@ func (snapshot CodexResponsesLiteSnapshot) ApplyBody(body []byte, websocket bool
 	if snapshot.Enabled {
 		body, _ = SetBoolIfDifferent(body, "parallel_tool_calls", false)
 	}
-	if websocket && snapshot.Specified && !gjson.GetBytes(body, CodexResponsesLiteMetadata).Exists() {
+	if websocket && snapshot.Specified && !snapshot.resetOnly && !gjson.GetBytes(body, CodexResponsesLiteMetadata).Exists() {
 		body, _ = sjson.SetBytes(body, CodexResponsesLiteMetadata, strconv.FormatBool(snapshot.Enabled))
 	}
 	return body

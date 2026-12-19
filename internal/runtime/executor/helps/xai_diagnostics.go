@@ -254,13 +254,13 @@ func EmitXAIWebsocketReuse(ctx context.Context, value *XAITransmission) {
 // Capture even without an observer so a later diagnostic request can describe
 // the handshake of a connection established by an earlier ordinary request.
 func CaptureXAIWebsocketHandshake(ctx context.Context, address string, headers http.Header, auth *coreauth.Auth, configurations ...*config.Config) *XAITransmission {
+	var cfg *config.Config
+	if len(configurations) > 0 {
+		cfg = configurations[0]
+	}
 	if xaiDiagnostics(ctx) == nil {
 		ctx = WithXAIDiagnostics(ctx, false, nil)
 		NoteXAIHeaderMap(ctx, "builtin", headers)
-		var cfg *config.Config
-		if len(configurations) > 0 {
-			cfg = configurations[0]
-		}
 		NoteXAIConfiguredHeaderSources(ctx, cfg, auth, headers)
 		if headers.Get("x-grok-model-override") != "" {
 			NoteXAIHeaderSources(ctx, "model-route", "x-grok-model-override")
@@ -270,13 +270,17 @@ func CaptureXAIWebsocketHandshake(ctx context.Context, address string, headers h
 	if err != nil {
 		return nil
 	}
-	req.Header = headers.Clone()
+	if headers != nil {
+		req.Header = headers.Clone()
+	}
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", "websocket")
 	req.Header.Set("Sec-WebSocket-Version", "13")
 	NoteXAIHeaderSources(ctx, "transport-generated", "Sec-WebSocket-Key")
 	// Gorilla negotiates permessage-deflate when EnableCompression is true.
-	req.Header.Set("Sec-WebSocket-Extensions", "permessage-deflate; server_no_context_takeover; client_no_context_takeover")
+	if cfg == nil || cfg.Codex.WebsocketCompression == nil || *cfg.Codex.WebsocketCompression {
+		req.Header.Set("Sec-WebSocket-Extensions", "permessage-deflate; server_no_context_takeover; client_no_context_takeover")
+	}
 	return EmitXAITransmission(ctx, req, auth, "websocket_handshake")
 }
 

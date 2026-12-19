@@ -2,6 +2,7 @@ package openai
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -17,6 +18,9 @@ type responsesWebsocketConversation struct {
 	lastRequest         []byte
 	lastResponseOutput  []byte
 	lastResponseID      string
+	responseAuthID      string
+	earlierResponses    []string
+	nextEarlier         int
 	pinnedAuthID        string
 	lastAttemptedAuthID string
 	model               string
@@ -33,19 +37,32 @@ type responsesWebsocketConversations struct {
 	states        map[string]*responsesWebsocketConversation
 	order         []string
 	lastScope     helps.CodexRequestScope
-	prewarmID     string
-	prewarmScope  helps.CodexRequestScope
 	upstreamScope string
 }
 
 func (states *responsesWebsocketConversations) selectRequest(c *gin.Context, payload []byte, selectedModel ...*string) (*responsesWebsocketConversation, []byte) {
+	state, scoped, _ := states.selectTurn(c, payload, selectedModel...)
+	return state, scoped
+}
+
+func (states *responsesWebsocketConversations) selectTurn(c *gin.Context, payload []byte, selectedModel ...*string) (*responsesWebsocketConversation, []byte, *responsesWebsocketConversation) {
 	var headers http.Header
 	if c != nil && c.Request != nil {
 		headers = c.Request.Header
 	}
 	scope := states.requestScope(payload, headers)
-	if scope.Kind == "turn" && states.prewarmID != "" && gjson.GetBytes(payload, "previous_response_id").Str == states.prewarmID && scope.ThreadID == states.prewarmScope.ThreadID && scope.SessionID == states.prewarmScope.SessionID {
-		payload, _ = sjson.DeleteBytes(payload, "previous_response_id")
+	var warm *responsesWebsocketConversation
+	if scope.Kind == "turn" {
+		parent := gjson.GetBytes(payload, "previous_response_id").Str
+		if strings.HasPrefix(parent, "resp_prewarm_") {
+			warmScope := scope
+			warmScope.Kind = "prewarm"
+			if owner := states.states[warmScope.Key()]; owner != nil && owner.lastResponseID == parent && len(owner.lastRequest) > 0 {
+				warm = owner
+				payload, _ = sjson.DeleteBytes(payload, "previous_response_id")
+				payload = helps.InheritCodexWebsocketRouting(payload, owner.lastRequest)
+			}
+		}
 	}
 	key := scope.Key()
 	if states.states == nil {
@@ -69,13 +86,19 @@ func (states *responsesWebsocketConversations) selectRequest(c *gin.Context, pay
 	}
 	model := gjson.GetBytes(payload, "model").String()
 	if model == "" {
-		model = gjson.GetBytes(state.lastRequest, "model").String()
+		if warm != nil {
+			model = warm.model
+		} else {
+			model = gjson.GetBytes(state.lastRequest, "model").String()
+		}
 		if model == "" {
 			model = state.model
 		}
-		if model == "" && scope.Kind == "turn" && scope.ThreadID == states.prewarmScope.ThreadID && scope.SessionID == states.prewarmScope.SessionID {
-			if warm := states.states[states.prewarmScope.Key()]; warm != nil {
-				model = warm.model
+		if model == "" && scope.Kind == "turn" {
+			warmScope := scope
+			warmScope.Kind = "prewarm"
+			if sibling := states.states[warmScope.Key()]; sibling != nil {
+				model = sibling.model
 			}
 		}
 		if model != "" {
@@ -87,10 +110,10 @@ func (states *responsesWebsocketConversations) selectRequest(c *gin.Context, pay
 	}
 	states.lastScope = scope
 	previous := gjson.GetBytes(payload, "previous_response_id").Str
-	if len(state.lastRequest) > 0 && (gjson.GetBytes(payload, "type").Str == wsRequestTypeAppend || (previous != "" && previous == state.lastResponseID)) {
+	if warm == nil && len(state.lastRequest) > 0 && (gjson.GetBytes(payload, "type").Str == wsRequestTypeAppend || state.ownsResponse(previous)) {
 		payload = helps.InheritCodexWebsocketRouting(payload, state.lastRequest)
 	}
-	return state, carryResponsesWebsocketScope(payload, headers, scope)
+	return state, carryResponsesWebsocketScope(payload, headers, scope), warm
 }
 
 func (states *responsesWebsocketConversations) responseOwner(responseID string) *responsesWebsocketConversation {
@@ -99,7 +122,7 @@ func (states *responsesWebsocketConversations) responseOwner(responseID string) 
 	}
 	var owner *responsesWebsocketConversation
 	for _, candidate := range states.states {
-		if candidate.lastResponseID != responseID {
+		if !candidate.ownsResponse(responseID) {
 			continue
 		}
 		if owner != nil {
@@ -207,6 +230,7 @@ func (states *responsesWebsocketConversations) trimHistory(current *responsesWeb
 		}
 		total -= len(state.lastRequest) + len(state.lastResponseOutput)
 		state.lastRequest, state.lastResponseOutput, state.lastResponseID, state.pinnedAuthID = nil, nil, "", ""
+		state.resetReferences()
 	}
 }
 
@@ -222,4 +246,32 @@ func (state *responsesWebsocketConversation) modelChanged(payload []byte) bool {
 	previous := strings.TrimSpace(gjson.GetBytes(state.lastRequest, "model").String())
 	current := strings.TrimSpace(gjson.GetBytes(payload, "model").String())
 	return previous != "" && current != "" && previous != current
+}
+
+// A small connection-local window lets callers fork a recent response without
+// retaining its request or output. Unknown/expired references require full input.
+const websocketResponseWindow = 32
+
+func (s *responsesWebsocketConversation) ownsResponse(id string) bool {
+	return id != "" && (s.lastResponseID == id || slices.Contains(s.earlierResponses, id))
+}
+
+func (s *responsesWebsocketConversation) resetReferences() {
+	s.earlierResponses = nil
+	s.nextEarlier = 0
+	s.responseAuthID = ""
+}
+
+func (s *responsesWebsocketConversation) advanceReferences(authID, model string, sameConnection bool) {
+	if !sameConnection || authID == "" || s.responseAuthID != authID || s.model != model {
+		s.resetReferences()
+	} else if id := s.lastResponseID; id != "" && len(id) <= 512 {
+		if len(s.earlierResponses) < websocketResponseWindow {
+			s.earlierResponses = append(s.earlierResponses, id)
+		} else {
+			s.earlierResponses[s.nextEarlier] = id
+			s.nextEarlier = (s.nextEarlier + 1) % websocketResponseWindow
+		}
+	}
+	s.responseAuthID = authID
 }

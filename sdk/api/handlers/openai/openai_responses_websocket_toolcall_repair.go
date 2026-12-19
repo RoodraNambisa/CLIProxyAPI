@@ -10,7 +10,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 const websocketToolPairStateMaxEntries = 256
@@ -104,21 +103,29 @@ func (c *websocketToolPairRefCounter) release(sessionKey string) bool {
 }
 
 func (s *websocketToolPairState) recordOutput(callID string, item json.RawMessage) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	recordWebsocketToolPairItem(s.outputs, &s.outputOrder, callID, item)
+	s.recordItem(callID, websocketTranscriptView(item), false)
 }
 
 func (s *websocketToolPairState) recordCall(callID string, item json.RawMessage) {
-	if s == nil {
+	s.recordItem(callID, websocketTranscriptView(item), true)
+}
+
+func (s *websocketToolPairState) recordItem(callID, raw string, call bool) {
+	callID = strings.TrimSpace(callID)
+	if s == nil || callID == "" || raw == "" {
 		return
 	}
+	// Both the ID and item can borrow an entire request. Detach them once
+	// before publication, including when staging a turn for a later commit.
+	callID = strings.Clone(callID)
+	item := json.RawMessage(raw)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	recordWebsocketToolPairItem(s.calls, &s.callOrder, callID, item)
+	if call {
+		recordWebsocketToolPairItem(s.calls, &s.callOrder, callID, item)
+	} else {
+		recordWebsocketToolPairItem(s.outputs, &s.outputOrder, callID, item)
+	}
 }
 
 func (s *websocketToolPairState) getOutput(callID string) (json.RawMessage, bool) {
@@ -147,6 +154,8 @@ func (s *websocketToolPairState) getCall(callID string) (json.RawMessage, bool) 
 	return append(json.RawMessage(nil), item...), true
 }
 
+// The caller holds the lock and supplies an owned, immutable item. A commit
+// can publish the staged item directly, even while another turn reads it.
 func recordWebsocketToolPairItem(store map[string]json.RawMessage, order *[]string, callID string, item json.RawMessage) {
 	callID = strings.TrimSpace(callID)
 	if callID == "" || store == nil || order == nil || len(item) == 0 {
@@ -155,7 +164,7 @@ func recordWebsocketToolPairItem(store map[string]json.RawMessage, order *[]stri
 	if _, exists := store[callID]; !exists {
 		*order = append(*order, callID)
 	}
-	store[callID] = append(json.RawMessage(nil), item...)
+	store[callID] = item
 	for len(*order) > websocketToolPairStateMaxEntries {
 		evict := (*order)[0]
 		*order = (*order)[1:]
@@ -229,38 +238,48 @@ func repairResponsesWebsocketToolCalls(state *websocketToolPairState, payload []
 }
 
 func repairResponsesWebsocketToolCallsWithRecording(state *websocketToolPairState, payload []byte, record bool) []byte {
-	if state == nil || len(payload) == 0 {
+	if state == nil {
 		return payload
 	}
+	var target *websocketToolPairState
+	if record {
+		target = state
+	}
+	return repairWebsocketToolInput(state, target, payload)
+}
 
-	input := gjson.GetBytes(payload, "input")
-	if !input.Exists() || !input.IsArray() {
+func repairWebsocketToolInput(state, target *websocketToolPairState, payload []byte) []byte {
+	raw := websocketTranscriptView(payload)
+	if !shouldRepairResponsesWebsocketToolCalls(raw) || !gjson.ValidBytes(payload) {
 		return payload
 	}
-	if !shouldRepairResponsesWebsocketToolCalls(input.Raw) {
+	// Select the effective array in source order and write back to that exact
+	// range. An invalid earlier input must not seed the cache.
+	var input gjson.Result
+	var incremental bool
+	gjson.Parse(raw).ForEach(func(key, value gjson.Result) bool {
+		switch {
+		case strings.EqualFold(key.Str, "input"):
+			input = value
+			return value.IsArray() || value.Type == gjson.Null
+		case strings.EqualFold(key.Str, "previous_response_id"):
+			incremental = strings.TrimSpace(value.String()) != ""
+		}
+		return true
+	})
+	if !input.IsArray() {
 		return payload
 	}
-
-	allowOrphanOutputs := strings.TrimSpace(gjson.GetBytes(payload, "previous_response_id").String()) != ""
-	updatedRaw, errRepair := repairResponsesToolCallsArrayWithRecording(state, input.Raw, allowOrphanOutputs, record)
-	if errRepair != nil || updatedRaw == "" || updatedRaw == input.Raw {
+	repaired := repairWebsocketToolItems(state, target, input, incremental)
+	if repaired == nil {
 		return payload
 	}
-
-	updated, errSet := sjson.SetRawBytes(payload, "input", []byte(updatedRaw))
-	if errSet != nil {
-		return payload
-	}
-	return updated
+	return repaired.render(payload[:input.Index], payload[input.Index+len(input.Raw):])
 }
 
 func shouldRepairResponsesWebsocketToolCalls(inputRaw string) bool {
-	inputRaw = strings.TrimSpace(inputRaw)
-	if inputRaw == "" {
-		return false
-	}
 	return strings.Contains(inputRaw, "function_call") ||
-		strings.Contains(inputRaw, "custom_tool_call")
+		strings.Contains(inputRaw, "custom_tool_call") || strings.Contains(inputRaw, `\u`)
 }
 
 func repairResponsesToolCallsArray(state *websocketToolPairState, rawArray string, allowOrphanOutputs bool) (string, error) {
@@ -269,119 +288,109 @@ func repairResponsesToolCallsArray(state *websocketToolPairState, rawArray strin
 
 func repairResponsesToolCallsArrayWithRecording(state *websocketToolPairState, rawArray string, allowOrphanOutputs, record bool) (string, error) {
 	rawArray = strings.TrimSpace(rawArray)
-	if rawArray == "" {
+	if rawArray == "" || rawArray == "null" {
 		return "[]", nil
 	}
-
-	var items []json.RawMessage
-	if errUnmarshal := json.Unmarshal([]byte(rawArray), &items); errUnmarshal != nil {
-		return "", errUnmarshal
+	if rawArray[0] != '[' || !json.Valid([]byte(rawArray)) {
+		var items []json.RawMessage
+		return "", json.Unmarshal([]byte(rawArray), &items)
 	}
-
-	outputPresent := make(map[string]json.RawMessage, len(items))
-	callPresent := make(map[string]json.RawMessage, len(items))
-	for _, item := range items {
-		if len(item) == 0 {
-			continue
-		}
-		callID := strings.TrimSpace(gjson.GetBytes(item, "call_id").String())
-		if callID == "" {
-			continue
-		}
-		itemType := strings.TrimSpace(gjson.GetBytes(item, "type").String())
-		switch {
-		case isResponsesToolCallType(itemType):
-			if _, exists := callPresent[callID]; !exists {
-				callPresent[callID] = append(json.RawMessage(nil), item...)
-			}
-		case isResponsesToolCallOutputType(itemType):
-			if _, exists := outputPresent[callID]; !exists {
-				outputPresent[callID] = append(json.RawMessage(nil), item...)
-			}
-		}
+	var target *websocketToolPairState
+	if record {
+		target = state
 	}
+	repaired := repairWebsocketToolItems(state, target, gjson.Parse(rawArray), allowOrphanOutputs)
+	if repaired == nil {
+		return rawArray, nil
+	}
+	return string(repaired.render(nil, nil)), nil
+}
 
-	filtered := make([]json.RawMessage, 0, len(items)+2)
-	insertedCalls := make(map[string]struct{}, len(items))
-	insertedOutputs := make(map[string]struct{}, len(items))
-	for _, item := range items {
-		if len(item) == 0 {
-			continue
-		}
-
-		itemType := strings.TrimSpace(gjson.GetBytes(item, "type").String())
-		callID := strings.TrimSpace(gjson.GetBytes(item, "call_id").String())
-		switch {
-		case isResponsesToolCallType(itemType):
-			if callID == "" {
-				continue
-			}
-			if allowOrphanOutputs {
-				filtered = append(filtered, item)
-				continue
-			}
-			if _, exists := outputPresent[callID]; exists {
-				filtered = append(filtered, item)
-				continue
-			}
-			if _, already := insertedOutputs[callID]; already {
-				filtered = append(filtered, item)
-				continue
-			}
-			if cachedOutput, ok := state.getOutput(callID); ok {
-				filtered = append(filtered, item)
-				filtered = append(filtered, cachedOutput)
-				insertedOutputs[callID] = struct{}{}
-			}
-		case isResponsesToolCallOutputType(itemType):
-			if callID == "" {
-				continue
-			}
-			if allowOrphanOutputs {
-				filtered = append(filtered, item)
-				continue
-			}
-			if _, exists := callPresent[callID]; exists {
-				filtered = append(filtered, item)
-				continue
-			}
-			if cachedCall, ok := state.getCall(callID); ok {
-				if _, already := insertedCalls[callID]; !already {
-					filtered = append(filtered, cachedCall)
-					insertedCalls[callID] = struct{}{}
+// Scan each item once. All raw strings stay local to this request, except
+// for the detached tool pairs recorded in target. Only edits need a render.
+func repairWebsocketToolItems(state, target *websocketToolPairState, input gjson.Result, incremental bool) *websocketInputMerge {
+	type repairItem struct {
+		raw, id string
+		call    bool
+		cached  json.RawMessage
+	}
+	var items []repairItem
+	calls, outputs := make(map[string]bool), make(map[string]bool)
+	changed := false
+	input.ForEach(func(_, item gjson.Result) bool {
+		kind := strings.TrimSpace(item.Get("type").Str)
+		entry := repairItem{raw: item.Raw, call: isResponsesToolCallType(kind)}
+		if entry.call || isResponsesToolCallOutputType(kind) {
+			entry.id = strings.TrimSpace(item.Get("call_id").String())
+			switch {
+			case entry.id == "":
+				// Heartbeats and delegation can be standalone named results.
+				if kind != "function_call_output" || strings.TrimSpace(item.Get("name").Str) == "" {
+					changed = true
+					return true
 				}
-				filtered = append(filtered, item)
+			case entry.call:
+				calls[entry.id] = true
+			default:
+				outputs[entry.id] = true
 			}
-		default:
-			filtered = append(filtered, item)
 		}
+		items = append(items, entry)
+		return true
+	})
+
+	// Resolve missing partners against one atomic view. Published entries
+	// are immutable, so only the matches need to survive the read lock.
+	if !incremental {
+		if state == nil {
+			state = newWebsocketToolPairState()
+		}
+		state.mu.RLock()
+		for i := range items {
+			entry := &items[i]
+			if entry.id == "" || (calls[entry.id] && outputs[entry.id]) {
+				continue
+			}
+			changed = true
+			if entry.call {
+				entry.cached = state.outputs[entry.id]
+				outputs[entry.id] = len(entry.cached) != 0
+			} else {
+				entry.cached = state.calls[entry.id]
+				calls[entry.id] = len(entry.cached) != 0
+			}
+			if len(entry.cached) == 0 {
+				entry.raw = ""
+			}
+		}
+		state.mu.RUnlock()
 	}
 
-	for _, item := range filtered {
-		if !record {
-			break
+	var repaired *websocketInputMerge
+	if changed {
+		repaired = &websocketInputMerge{}
+	}
+	keep := func(id, raw string, call bool) {
+		if repaired != nil {
+			repaired.addPart(raw)
 		}
-		if len(item) == 0 {
-			continue
-		}
-		callID := strings.TrimSpace(gjson.GetBytes(item, "call_id").String())
-		if callID == "" {
-			continue
-		}
-		itemType := strings.TrimSpace(gjson.GetBytes(item, "type").String())
-		switch {
-		case isResponsesToolCallType(itemType):
-			state.recordCall(callID, item)
-		case isResponsesToolCallOutputType(itemType):
-			state.recordOutput(callID, item)
+		if id != "" && target != nil {
+			target.recordItem(id, raw, call)
 		}
 	}
-
-	out, errMarshal := json.Marshal(filtered)
-	if errMarshal != nil {
-		return "", errMarshal
+	for _, item := range items {
+		if item.raw == "" {
+			continue
+		}
+		if !item.call && item.cached != nil {
+			keep(item.id, websocketTranscriptView(item.cached), true)
+		}
+		keep(item.id, item.raw, item.call)
+		if item.call && item.cached != nil {
+			keep(item.id, websocketTranscriptView(item.cached), false)
+		}
 	}
-	return string(out), nil
+	return repaired
 }
 
 type responsesWebsocketToolCacheTurn struct {
@@ -397,64 +406,23 @@ func newResponsesWebsocketToolCacheTurn(state *websocketToolPairState) *response
 }
 
 func (t *responsesWebsocketToolCacheTurn) repairRequest(payload []byte) []byte {
-	view := newWebsocketToolPairState()
-	if t.target != nil {
-		t.target.mu.RLock()
-		// Published raw items are immutable. Copy just map entries for an atomic
-		// read view, not every cached request/output body.
-		for key, value := range t.target.calls {
-			view.calls[key] = value
-		}
-		for key, value := range t.target.outputs {
-			view.outputs[key] = value
-		}
-		t.target.mu.RUnlock()
-	}
-	repaired := repairResponsesWebsocketToolCallsWithRecording(view, payload, false)
-	for _, item := range gjson.GetBytes(repaired, "input").Array() {
-		t.recordItem(item)
-	}
-	return repaired
-}
-
-func (t *responsesWebsocketToolCacheTurn) recordItem(item gjson.Result) {
-	callID := strings.TrimSpace(item.Get("call_id").String())
-	if callID == "" {
-		return
-	}
-	switch {
-	case isResponsesToolCallType(item.Get("type").String()):
-		t.pending.recordCall(callID, json.RawMessage(item.Raw))
-	case isResponsesToolCallOutputType(item.Get("type").String()):
-		t.pending.recordOutput(callID, json.RawMessage(item.Raw))
-	}
+	return repairWebsocketToolInput(t.target, t.pending, payload)
 }
 
 func (t *responsesWebsocketToolCacheTurn) recordResponse(payload []byte) {
 	if t == nil {
 		return
 	}
-	event := gjson.GetBytes(payload, "type").String()
-	var items []gjson.Result
+	raw := websocketTranscriptView(payload)
+	event := gjson.Get(raw, "type").Str
 	if responsesWebsocketCompletionEvent(event) {
-		t.responseID = strings.Clone(gjson.GetBytes(payload, "response.id").String())
-		items = gjson.GetBytes(payload, "response.output").Array()
-	} else if event == "response.output_item.done" {
-		items = []gjson.Result{gjson.GetBytes(payload, "item")}
+		t.responseID = strings.Clone(gjson.Get(raw, "response.id").String())
+	} else if event != "response.output_item.done" {
+		return
 	}
-	for _, item := range items {
-		status := item.Get("status").String()
-		if !isResponsesToolCallType(item.Get("type").String()) || (status != "" && status != "completed") {
-			continue
-		}
-		field := "arguments"
-		if item.Get("type").String() == "custom_tool_call" {
-			field = "input"
-		}
-		if item.Get("name").Type == gjson.String && item.Get("name").String() != "" && item.Get(field).Type == gjson.String {
-			t.recordItem(item)
-		}
-	}
+	// ResponsesStreamChunks has validated this frame. Reuse its event type
+	// and scan only the item field, never the full JSON document again.
+	recordWebsocketResponseCalls(t.pending, raw, event)
 }
 
 func (t *responsesWebsocketToolCacheTurn) commit() {
@@ -473,40 +441,29 @@ func (t *responsesWebsocketToolCacheTurn) commit() {
 }
 
 func recordResponsesWebsocketToolCallsFromPayload(state *websocketToolPairState, payload []byte) {
-	if state == nil || len(payload) == 0 {
+	if state == nil || !gjson.ValidBytes(payload) {
 		return
 	}
+	raw := websocketTranscriptView(payload)
+	recordWebsocketResponseCalls(state, raw, strings.TrimSpace(gjson.Get(raw, "type").Str))
+}
 
-	eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
-	switch eventType {
-	case "response.completed":
-		output := gjson.GetBytes(payload, "response.output")
-		if !output.Exists() || !output.IsArray() {
-			return
+func recordWebsocketResponseCalls(state *websocketToolPairState, raw, event string) {
+	record := func(item gjson.Result) {
+		if isResponsesToolCallType(item.Get("type").Str) && isCompleteResponsesWebsocketToolCall(item) {
+			state.recordItem(item.Get("call_id").Str, responsesWebsocketReplaySanitizedItem(item.Raw), true)
 		}
-		for _, item := range output.Array() {
-			if !isResponsesToolCallType(item.Get("type").String()) {
-				continue
-			}
-			callID := strings.TrimSpace(item.Get("call_id").String())
-			if callID == "" {
-				continue
-			}
-			state.recordCall(callID, json.RawMessage(item.Raw))
+	}
+	switch event {
+	case wsEventTypeCompleted, wsEventTypeDone:
+		if output := gjson.Get(raw, "response.output"); output.IsArray() {
+			output.ForEach(func(_, item gjson.Result) bool {
+				record(item)
+				return true
+			})
 		}
 	case "response.output_item.added", "response.output_item.done":
-		item := gjson.GetBytes(payload, "item")
-		if !item.Exists() || !item.IsObject() {
-			return
-		}
-		if !isResponsesToolCallType(item.Get("type").String()) {
-			return
-		}
-		callID := strings.TrimSpace(item.Get("call_id").String())
-		if callID == "" {
-			return
-		}
-		state.recordCall(callID, json.RawMessage(item.Raw))
+		record(gjson.Get(raw, "item"))
 	}
 }
 

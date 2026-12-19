@@ -11,7 +11,9 @@ func TestExecutionInfoWireValues(t *testing.T) {
 	type detail struct {
 		Execution ExecutionInfo `json:"execution,omitzero"`
 	}
-	if sz := unsafe.Sizeof(ExecutionInfo{}); sz > 24 {
+	// Five optional byte-sized WS observations take the 24-byte summary
+	// into the next alignment unit, without adding pointers per detail.
+	if sz := unsafe.Sizeof(ExecutionInfo{}); sz > 32 {
 		t.Fatalf("execution metadata is %d bytes", sz)
 	}
 	raw, err := json.Marshal(detail{})
@@ -36,6 +38,59 @@ func TestExecutionInfoWireValues(t *testing.T) {
 		t.Fatalf("round trip: %+v, %v", restored, err)
 	}
 }
+
+func TestExecutionWSTransportWireValues(t *testing.T) {
+	for _, tc := range []struct {
+		execution ExecutionInfo
+		wire      string
+	}{
+		{ExecutionInfo{}, `{}`},
+		{ExecutionInfo{Attempts: 1}, `{"attempts":1}`},
+		{ExecutionInfo{ClientTransport: WSTransportWebSocket}, `{"client_transport":"websocket"}`},
+		{
+			ExecutionInfo{ClientTransport: WSTransportHTTP, UpstreamTransport: WSTransportWebSocket,
+				WSTransfer: WSTransferFull, WSConnection: WSConnectionNew, WSRecovery: WSRecoveryReconnected},
+			`{"client_transport":"http","upstream_transport":"websocket","ws_transfer":"full","ws_connection":"new","ws_recovery":"reconnected"}`,
+		},
+		{
+			ExecutionInfo{WSTransfer: WSTransferIncremental, WSConnection: WSConnectionReused},
+			`{"ws_transfer":"incremental","ws_connection":"reused"}`,
+		},
+		{
+			ExecutionInfo{WSTransfer: WSTransferReplay, WSRecovery: WSRecoverySwitched},
+			`{"ws_transfer":"replay","ws_recovery":"switched"}`,
+		},
+		{
+			ExecutionInfo{UpstreamTransport: WSTransportHTTP, WSRecovery: WSRecoveryFallback},
+			`{"upstream_transport":"http","ws_recovery":"fallback"}`,
+		},
+		{
+			ExecutionInfo{WSTransfer: WSTransferReplayRequired, WSRecovery: WSRecoveryReplayRequested},
+			`{"ws_transfer":"replay_required","ws_recovery":"replay_requested"}`,
+		},
+	} {
+		data, err := json.Marshal(tc.execution)
+		if err != nil || string(data) != tc.wire {
+			t.Fatalf("marshal: got %s, %v, want %s", data, err, tc.wire)
+		}
+		var restored ExecutionInfo
+		if err := json.Unmarshal(data, &restored); err != nil || restored != tc.execution {
+			t.Fatalf("round trip: got %+v, %v, want %+v", restored, err, tc.execution)
+		}
+	}
+}
+
+func TestExecutionWSTransportRejectsUnknownValues(t *testing.T) {
+	var record Record
+	input := `{"upstream_transport":"sse","execution":{"attempts":2,"client_transport":"sse","upstream_transport":"sse","ws_transfer":"private-message","ws_connection":"private-id","ws_recovery":"future"}}`
+	if err := json.Unmarshal([]byte(input), &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.UpstreamTransport != TransportSSE || record.Execution != (ExecutionInfo{Attempts: 2}) {
+		t.Fatalf("unexpected transport evidence: %+v", record.Execution)
+	}
+}
+
 func TestExecutionInfoUntrustedValues(t *testing.T) {
 	var e ExecutionInfo
 	err := json.Unmarshal([]byte(`{"status":"unknown-result","client_effort":"secret-untrusted","response_effort":" LOW ","incomplete_reason":"untrusted","deadline_reason":"new-event"}`), &e)

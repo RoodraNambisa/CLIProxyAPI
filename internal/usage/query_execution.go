@@ -7,6 +7,8 @@ import (
 )
 
 const (
+	ExecutionFilterWebsocket  = "websocket"
+	ExecutionFilterWSRecovery = "ws_recovery"
 	ExecutionFilterPersistent = "persistent"
 	ExecutionFilterUpdates    = "updates"
 	ExecutionFilterSwitched   = "switched"
@@ -21,7 +23,7 @@ const (
 // ValidExecutionFilter reports whether the detail query supports this filter.
 func ValidExecutionFilter(filter string) bool {
 	switch filter {
-	case "", "all", ExecutionFilterPersistent, ExecutionFilterUpdates, ExecutionFilterChanged, ExecutionFilterRetried, ExecutionFilterIssues,
+	case "", "all", ExecutionFilterWebsocket, ExecutionFilterWSRecovery, ExecutionFilterPersistent, ExecutionFilterUpdates, ExecutionFilterChanged, ExecutionFilterRetried, ExecutionFilterIssues,
 		ExecutionFilterSwitched, ExecutionFilterEchoed, ExecutionFilterNoReport, ExecutionFilterCompatible:
 		return true
 	}
@@ -31,6 +33,10 @@ func ValidExecutionFilter(filter string) bool {
 func (d *RequestDetail) matchesExecutionFilter(filter string) bool {
 	e := &d.Execution
 	switch filter {
+	case ExecutionFilterWebsocket:
+		return d.UpstreamTransport == coreusage.TransportWebSocket || e.ClientTransport == coreusage.WSTransportWebSocket || e.UpstreamTransport == coreusage.WSTransportWebSocket || e.WSConnection != coreusage.WSConnectionUnset || e.WSTransfer != coreusage.WSTransferUnset || e.WSRecovery != coreusage.WSRecoveryUnset
+	case ExecutionFilterWSRecovery:
+		return e.WSRecovery != coreusage.WSRecoveryUnset || e.WSTransfer == coreusage.WSTransferReplay || e.WSTransfer == coreusage.WSTransferReplayRequired
 	case ExecutionFilterPersistent:
 		p := d.Persistent
 		return d.WorkMode == "persistent" || d.ReasoningEffort == "persistent" ||

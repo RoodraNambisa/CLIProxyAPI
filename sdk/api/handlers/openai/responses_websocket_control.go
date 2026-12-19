@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
@@ -32,7 +33,7 @@ type responsesSocket struct {
 	scope, model, activeID, waiting string
 }
 
-func (s *responsesSocket) next(ctx context.Context) (message responsesWebsocketRequestMessage) {
+func (s *responsesSocket) next(ctx context.Context, writer *responsesWebsocketWriter, cancel context.CancelCauseFunc) (message responsesWebsocketRequestMessage) {
 	if len(s.pending) > 0 {
 		message = s.pending[0]
 		s.pending[0] = responsesWebsocketRequestMessage{}
@@ -40,11 +41,33 @@ func (s *responsesSocket) next(ctx context.Context) (message responsesWebsocketR
 		s.pendingBytes -= len(message.payload)
 		return
 	}
-	select {
-	case <-ctx.Done():
-	case message = <-s.input:
+	// The handler owns Pings both here and during forwarding. The socket's
+	// cancellation hook closes the connection to unblock a stalled write.
+	interval := handlers.StreamingKeepAliveInterval(s.live.ConfigSnapshot())
+	var timer *time.Timer
+	var ping <-chan time.Time
+	if interval > 0 {
+		timer = time.NewTimer(interval)
+		defer timer.Stop()
+		ping = timer.C
 	}
-	return
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case message = <-s.input:
+			return
+		case <-ping:
+			if ctx.Err() != nil {
+				return
+			}
+			if errPing := writer.WriteControl(websocket.PingMessage, nil, time.Time{}); errPing != nil {
+				cancel(errPing)
+				return
+			}
+			timer.Reset(interval)
+		}
+	}
 }
 
 func (s *responsesSocket) authorize(c *gin.Context) error {
@@ -222,6 +245,16 @@ func (s *responsesSocket) prepare(c *gin.Context, h *OpenAIResponsesAPIHandler, 
 	if kind == "response.steer" {
 		request, err = s.idleRequest(payload)
 		return request, payload, err
+	}
+	if kind == wsRequestTypeCreate {
+		if input := gjson.Get(websocketTranscriptView(payload), "input"); input.Type == gjson.String {
+			// Support Responses text shorthand while keeping every retained
+			// transcript in the array form required by append and replay.
+			payload, err = sjson.SetBytes(payload, "input", []map[string]string{{"role": "user", "content": input.Str}})
+			if err != nil {
+				return nil, nil, err
+			}
+		}
 	}
 	return payload, nil, nil
 }

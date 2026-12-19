@@ -10,25 +10,57 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-// The view and all of its substrings are read-only and local to this merge.
+// The view and all of its substrings are read-only and local to this scan.
 // Never store them in conversation history or the tool cache.
 func websocketTranscriptView(raw []byte) string {
 	return unsafe.String(unsafe.SliceData(raw), len(raw))
+}
+
+// The local conversation already keeps the last successful output, including
+// any calls restored from output_item.done. Ignore unfinished placeholders.
+func websocketHasUnansweredToolCalls(output []byte, next gjson.Result) bool {
+	items := gjson.Parse(websocketTranscriptView(output))
+	if !items.IsArray() {
+		return false
+	}
+	pending := make(map[string]struct{})
+	answer := func(item gjson.Result) {
+		if isResponsesToolCallOutputType(item.Get("type").Str) {
+			delete(pending, strings.TrimSpace(item.Get("call_id").Str))
+		}
+	}
+	items.ForEach(func(_, item gjson.Result) bool {
+		if isResponsesToolCallType(item.Get("type").Str) && isCompleteResponsesWebsocketToolCall(item) {
+			pending[strings.TrimSpace(item.Get("call_id").Str)] = struct{}{}
+		} else {
+			answer(item)
+		}
+		return true
+	})
+	if len(pending) == 0 {
+		return false
+	}
+	next.ForEach(func(_, item gjson.Result) bool {
+		answer(item)
+		return len(pending) > 0
+	})
+	// Leave malformed arrays to the merge path for its usual decoder errors.
+	return len(pending) != 0 && json.Valid(output) && json.Valid([]byte(next.Raw))
 }
 
 func mergeResponsesWebsocketInput(raw, previous, output []byte, next gjson.Result) ([]byte, error) {
 	existing := gjson.Get(websocketTranscriptView(previous), "input")
 	response := gjson.Parse(strings.TrimSpace(websocketTranscriptView(output)))
 	merged := websocketInputMerge{calls: make(map[string]struct{})}
-	if err := merged.add(dropConsumedWebsocketCompactionTriggers(existing, response)); err != nil {
-		return nil, fmt.Errorf("invalid previous response output: %w", err)
+	if err := merged.add(dropConsumedWebsocketCompactionTriggers(existing, response), false); err != nil {
+		return nil, fmt.Errorf("invalid previous request input: %w", err)
 	}
 	if response.IsArray() {
-		if err := merged.add(response.Raw); err != nil {
+		if err := merged.add(response.Raw, true); err != nil {
 			return nil, fmt.Errorf("invalid previous response output: %w", err)
 		}
 	}
-	if err := merged.add(next.Raw); err != nil {
+	if err := merged.add(next.Raw, false); err != nil {
 		return nil, fmt.Errorf("invalid request input: %w", err)
 	}
 
@@ -58,7 +90,12 @@ type websocketInputMerge struct {
 	dropped bool
 }
 
-func (m *websocketInputMerge) add(raw string) error {
+func (m *websocketInputMerge) addPart(raw string) {
+	m.parts = append(m.parts, raw)
+	m.size += len(raw)
+}
+
+func (m *websocketInputMerge) add(raw string, replay bool) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "null" {
 		return nil
@@ -74,8 +111,7 @@ func (m *websocketInputMerge) add(raw string) error {
 	start, end := 0, 0
 	flush := func() {
 		if start != 0 {
-			m.parts = append(m.parts, raw[start:end])
-			m.size += end - start
+			m.addPart(raw[start:end])
 			start = 0
 		}
 	}
@@ -84,6 +120,13 @@ func (m *websocketInputMerge) add(raw string) error {
 			flush()
 			m.dropped = true
 			return true
+		}
+		if replay && item.IsObject() {
+			if cleaned := responsesWebsocketReplaySanitizedItem(item.Raw); cleaned != item.Raw {
+				flush()
+				m.addPart(cleaned)
+				return true
+			}
 		}
 		if start == 0 {
 			start = item.Index
@@ -149,20 +192,16 @@ func dedupeResponsesWebsocketInputItemsByID(payload []byte) []byte {
 	if !input.IsArray() {
 		return payload
 	}
-	deduped, err := dedupeInputItemsByID(input.Raw)
-	if err != nil || deduped == input.Raw {
+	var merged websocketInputMerge
+	if err := merged.add(input.Raw, false); err != nil || !merged.dropped {
 		return payload
 	}
-	updated, errSet := sjson.SetRawBytesOptions(payload, "input", []byte(deduped), &sjson.Options{Optimistic: true})
-	if errSet != nil {
-		return payload
-	}
-	return updated
+	return merged.render(payload[:input.Index], payload[input.Index+len(input.Raw):])
 }
 
 func dedupeInputItemsByID(raw string) (string, error) {
 	var merged websocketInputMerge
-	if err := merged.add(raw); err != nil {
+	if err := merged.add(raw, false); err != nil {
 		return "", err
 	}
 	if len(merged.parts) == 0 {

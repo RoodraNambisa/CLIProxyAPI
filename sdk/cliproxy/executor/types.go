@@ -378,6 +378,7 @@ type executionAttempt struct {
 	dispatched   atomic.Bool // Also read while settling usage, without taking the diagnostics lock.
 	committed    bool
 	number       uint16 // Zero until a dispatch is counted.
+	ws           WSTransportInfo
 }
 
 type executionCounts struct {
@@ -408,9 +409,17 @@ func (d *RequestExecutionDiagnostics) ClearFailure() {
 	d.SetFailure("", "")
 }
 
+// ClearFailureForAttempt keeps a late successful reporter from clearing a
+// newer attempt's failure. The transport observations survive success.
+func (d *RequestExecutionDiagnostics) ClearFailureForAttempt(ctx context.Context) {
+	binding, _ := executionBinding(ctx)
+	d.setFailure(binding, "", "")
+}
+
 // RequestExecutionDiagnosticsSnapshot is the immutable public view persisted
 // with one request usage detail.
 type RequestExecutionDiagnosticsSnapshot struct {
+	WSTransportInfo
 	FailureStage            string
 	ErrorCode               string
 	CredentialSelected      bool
@@ -477,21 +486,41 @@ func (m *RequestExecutionMetrics) Snapshot() RequestExecutionMetricsSnapshot {
 
 // SetFailure stores the final safe failure classification for the request.
 func (d *RequestExecutionDiagnostics) SetFailure(stage, code string) {
+	d.setFailure(nil, stage, code)
+}
+
+func (d *RequestExecutionDiagnostics) setFailure(binding *executionAttempt, stage, code string) {
 	if d == nil {
 		return
 	}
 	d.mu.Lock()
-	a := d.currentOrFirstLocked()
+	a := d.attemptLocked(binding)
 	a.failureStage = strings.TrimSpace(stage)
 	a.errorCode = strings.TrimSpace(code)
 	d.mu.Unlock()
 }
 
-// Preflight diagnostics use the inline entry until a credential is bound.
-func (d *RequestExecutionDiagnostics) currentOrFirstLocked() *executionAttempt {
+// Transport callbacks keep the original reservation across retries. A stream
+// can also carry just its usage token, or inherit a parent turn's binding.
+func executionBinding(ctx context.Context) (*executionAttempt, *upstreamAttemptState) {
+	state := usageAttemptState(ctx)
+	if state != nil && state.commit.attempt != nil {
+		return state.commit.attempt, state
+	}
+	if attempt := RequestUsageAttemptFromContext(ctx); attempt != nil {
+		return attempt.binding, state
+	}
+	return nil, state
+}
+
+func (d *RequestExecutionDiagnostics) attemptLocked(binding *executionAttempt) *executionAttempt {
+	if binding != nil && binding.diagnostics == d {
+		return binding
+	}
 	if d.current != nil {
 		return d.current
 	}
+	// Preflight diagnostics use the inline entry until a credential is bound.
 	return &d.first
 }
 
@@ -556,13 +585,21 @@ func (d *RequestExecutionDiagnostics) CurrentAttemptCommitted() bool {
 
 // Snapshot returns a concurrency-safe copy of the current diagnostics.
 func (d *RequestExecutionDiagnostics) Snapshot() RequestExecutionDiagnosticsSnapshot {
+	return d.SnapshotForAttempt(nil)
+}
+
+// SnapshotForAttempt reads the reporting attempt's observations even if a
+// later selection has already rebound the slot. Counts remain request-wide.
+func (d *RequestExecutionDiagnostics) SnapshotForAttempt(ctx context.Context) RequestExecutionDiagnosticsSnapshot {
 	if d == nil {
 		return RequestExecutionDiagnosticsSnapshot{}
 	}
+	binding, _ := executionBinding(ctx)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	a := d.currentOrFirstLocked()
+	a := d.attemptLocked(binding)
 	return RequestExecutionDiagnosticsSnapshot{
+		WSTransportInfo:         a.ws.snapshot(),
 		FailureStage:            a.failureStage,
 		ErrorCode:               a.errorCode,
 		CredentialSelected:      d.current != nil,
@@ -799,14 +836,11 @@ func (d *RequestExecutionDiagnostics) FailureForAttempt(ctx context.Context, cau
 	if d == nil {
 		return "", "", nil
 	}
-	state := usageAttemptState(ctx)
+	binding, state := executionBinding(ctx)
 	d.mu.Lock()
-	a := d.currentOrFirstLocked()
-	if state != nil && state.commit.attempt != nil && state.commit.attempt.diagnostics == d {
-		a = state.commit.attempt
-		if a == d.current && !a.dispatched.Load() {
-			prior = d.trace.history
-		}
+	a := d.attemptLocked(binding)
+	if binding != nil && binding == d.current && !a.dispatched.Load() {
+		prior = d.trace.history
 	}
 	stage, code = a.failureStage, a.errorCode
 	d.mu.Unlock()

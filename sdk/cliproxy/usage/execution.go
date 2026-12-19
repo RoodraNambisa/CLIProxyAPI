@@ -1,6 +1,10 @@
 package usage
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+)
 
 // ExecutionInfo is a bounded summary of one execution. It stores neither
 // protocol frames nor arbitrary input. A zero value means no observation.
@@ -22,7 +26,42 @@ type ExecutionInfo struct {
 	IncompleteReason   IncompleteReason `json:"incomplete_reason,omitempty"`
 
 	RenewalRequested bool `json:"renewal_requested,omitempty"`
+
+	ClientTransport   WSTransport  `json:"client_transport,omitempty"`
+	UpstreamTransport WSTransport  `json:"upstream_transport,omitempty"`
+	WSTransfer        WSTransfer   `json:"ws_transfer,omitempty"`
+	WSConnection      WSConnection `json:"ws_connection,omitempty"`
+	WSRecovery        WSRecovery   `json:"ws_recovery,omitempty"`
 }
+
+// Share the executor's one-byte codes so the wire format and diagnostics
+// accept exactly the same values, independently of the legacy Transport.
+type WSTransport = executor.WSTransport
+type WSTransfer = executor.WSTransfer
+type WSConnection = executor.WSConnection
+type WSRecovery = executor.WSRecovery
+
+const (
+	WSTransportUnset     = executor.WSTransportUnset
+	WSTransportHTTP      = executor.WSTransportHTTP
+	WSTransportWebSocket = executor.WSTransportWebSocket
+
+	WSTransferUnset          = executor.WSTransferUnset
+	WSTransferFull           = executor.WSTransferFull
+	WSTransferIncremental    = executor.WSTransferIncremental
+	WSTransferReplay         = executor.WSTransferReplay
+	WSTransferReplayRequired = executor.WSTransferReplayRequired
+
+	WSConnectionUnset  = executor.WSConnectionUnset
+	WSConnectionNew    = executor.WSConnectionNew
+	WSConnectionReused = executor.WSConnectionReused
+
+	WSRecoveryUnset           = executor.WSRecoveryUnset
+	WSRecoverySwitched        = executor.WSRecoverySwitched
+	WSRecoveryReconnected     = executor.WSRecoveryReconnected
+	WSRecoveryFallback        = executor.WSRecoveryFallback
+	WSRecoveryReplayRequested = executor.WSRecoveryReplayRequested
+)
 
 // Execution fields use stable textual names in snapshots and on the management
 // API. The ordinal is only an internal representation, never a wire value.

@@ -345,6 +345,9 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 		roundState = newRequestRoundState()
 	}
 	if lastErr != nil {
+		if cliproxyexecutor.DownstreamWebsocket(ctx) {
+			m.observeWebsocketFailure(ctx, normalized, req.Model, opts, roundState.lastErrAuthID, lastErr, strictSessionAffinity, roundState)
+		}
 		if !cliproxyexecutor.SingleAttempt(ctx) && requestBodyReplayable(ctx, opts) && !strictSessionAffinity && videoRoute(opts) == nil && shouldAttemptAntigravityCreditsFallback(m, lastErr, normalized) {
 			if result, ok, errCredits := m.tryAntigravityCreditsExecuteStream(ctx, req, opts); ok {
 				return result, nil
