@@ -91,10 +91,9 @@ func (e *CodexExecutor) executeAlphaSearch(ctx context.Context, auth *cliproxyau
 			httpReq.Header.Set("X-OpenAI-Fedramp", "true")
 		}
 	}
-	if err = e.PrepareRequest(httpReq, auth); err != nil {
+	if err = e.prepareRequestForModel(httpReq, auth, model.ModelName); err != nil {
 		return resp, err
 	}
-	applyCodexSoftwareIdentity(httpReq.Header, auth, e.cfg, req.Model)
 	authType, authValue := auth.AccountInfo()
 	reporter.ObserveCodexThinking(req.Model, req.Payload, body)
 	reporter.SetCodexOutbound(body, opts.SourceFormat.String())

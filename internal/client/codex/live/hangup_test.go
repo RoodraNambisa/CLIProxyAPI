@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -168,5 +169,63 @@ func TestLiveHangupRequestCancellationDoesNotEndStoredSession(t *testing.T) {
 	owner, _ := requestCallOwner(c)
 	if w.Code != 499 || h.calls.find("call_cancel", owner) == nil {
 		t.Fatal("cancelled cleanup invalidated the stored session")
+	}
+}
+
+func TestLiveHangupOwnsCleanupWhenRemoteMediaEndsDuringRequest(t *testing.T) {
+	var hangups atomic.Int32
+	cfg := &config.Config{}
+	cfg.Codex.LiveEnabled = true
+	start, release := make(chan struct{}), make(chan struct{})
+	h, _, _, _ := newLiveCallsFixture(t, cfg, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/hangup") {
+			writeSidebandCall(w)
+			return
+		}
+		if hangups.Add(1) != 1 {
+			t.Error("duplicate upstream hangup")
+			w.WriteHeader(500)
+			return
+		}
+		close(start)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			t.Error("media cleanup cancelled the hangup")
+			return
+		}
+		w.WriteHeader(204)
+	})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	if w := callHandlerRequest(t, h, "/v1/live", "application/sdp", strings.NewReader("v=0")); w.Code != 200 {
+		t.Fatal("call setup failed")
+	}
+	c, w := hangupHandlerContext(t, "call_sideband", "fixture-caller")
+	owner, _ := requestCallOwner(c)
+	call := h.calls.find("call_sideband", owner)
+	if call == nil {
+		t.Fatal("missing call")
+	}
+	done := make(chan struct{})
+	go func() { h.HandleHangup(c); close(done) }()
+	select {
+	case <-start:
+	case <-time.After(2 * time.Second):
+		t.Fatal("hangup did not start")
+	}
+	other, duplicate := hangupHandlerContext(t, call.id, "fixture-caller")
+	h.HandleHangup(other)
+	if duplicate.Code != http.StatusConflict || h.calls.detach(call, true) || call.lease.Context().Err() != nil {
+		t.Fatal("explicit hangup lost cleanup ownership")
+	}
+	unblock()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("hangup did not return")
+	}
+	if w.Code != 204 || hangups.Load() != 1 || h.calls.find(call.id, owner) != nil || call.lease.Context().Err() == nil {
+		t.Fatal("call cleanup did not finish exactly once")
 	}
 }

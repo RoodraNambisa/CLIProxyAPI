@@ -37,7 +37,12 @@ func (h *Handler) HandleHangup(c *gin.Context) {
 		r.fail(c, errRead, nil, status, "Failed to read realtime hangup request", "invalid_request_error", "invalid_realtime_request", nil, nil)
 		return
 	}
+	if !h.calls.beginHangup(call) {
+		r.fail(c, nil, nil, http.StatusConflict, "Realtime hangup is already in progress", "invalid_request_error", "realtime_hangup_in_progress", nil, nil)
+		return
+	}
 	status, payload, headers, errHangup := h.hangupCall(r.ctx, call.lease, id, body, c.Request.Header)
+	h.calls.finishHangup(call, errHangup == nil && status >= 200 && status < 300)
 	if errHangup != nil {
 		r.fail(c, errHangup, call.lease, realtimeErrorStatus(errHangup, http.StatusBadGateway), "Failed to hang up realtime call", "api_error", "realtime_upstream_unavailable", nil, headers)
 		return
@@ -46,7 +51,6 @@ func (h *Handler) HandleHangup(c *gin.Context) {
 		r.fail(c, nil, call.lease, status, "Realtime hangup was rejected by the upstream", "api_error", "realtime_upstream_unavailable", payload, headers)
 		return
 	}
-	h.calls.remove(call)
 	if handlers.PassthroughHeadersEnabled(r.base.Cfg) {
 		handlers.WriteUpstreamHeaders(c.Writer.Header(), handlers.FilterUpstreamHeaders(headers))
 	}

@@ -2746,8 +2746,15 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *
 		policies = e.compiledIdentityPolicies()
 	}
 	identityPolicy := helps.ResolveCodexIdentityPolicy(policies, auth)
+	// Use the same catalog snapshot as this request. Re-reading a mutable
+	// minimum here could reject the old socket and dial with the old headers.
+	requestedSoftwareIdentity := codexauth.SoftwareIdentity{
+		UserAgent:  headers.Get("User-Agent"),
+		Version:    headers.Get("Version"),
+		Originator: headers.Get("Originator"),
+	}
 	softwareChanged := conn != nil && len(models) > 0 && identityPolicy.EnforceSoftwareIdentity && !codexAuthUsesAPIKey(auth) &&
-		!codexauth.SoftwareIdentitySupportsModel(currentSoftwareIdentity, thinking.ParseSuffix(models[0]).ModelName)
+		currentSoftwareIdentity != requestedSoftwareIdentity
 	if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) && (conn == nil || currentAuthID != requestedAuthID || currentAuthInstanceID != requestedAuthInstanceID || currentProxyBindingID != requestedProxyBindingID || currentProxyIdentity != requestedProxyIdentity || currentWSURL != requestedWSURL || softwareChanged || cacheSessionChanged || stateModelChanged || requestScopeChanged) {
 		return nil, nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
 	}
@@ -2877,11 +2884,7 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *
 	sess.requestScopeDigest = requestedRequestScopeDigest
 	sess.requestModel = requestedRequestModel
 	sess.identityPolicyDigest = requestedIdentityDigest
-	sess.softwareIdentity = codexauth.SoftwareIdentity{
-		UserAgent:  headers.Get("User-Agent"),
-		Version:    headers.Get("Version"),
-		Originator: headers.Get("Originator"),
-	}
+	sess.softwareIdentity = requestedSoftwareIdentity
 	sess.pendingAuthID = ""
 	sess.pendingAuthInstanceID = ""
 	sess.pendingProxyBindingID = ""

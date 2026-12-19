@@ -53,3 +53,23 @@ func TestVideoFailureCanceled(t *testing.T) {
 		t.Fatal("lost cancellation")
 	}
 }
+
+func TestViewerFailureCategories(t *testing.T) {
+	for _, tc := range []struct {
+		message     string
+		unavailable bool
+	}{
+		{"Unknown tool: video_understanding.video_view", true},
+		{"Tool not found: private", true},
+		{"Unknown tool argument: start", false},
+		{"unknown tool response format", false},
+		{"invalid input arguments", false},
+		{"timeout", false},
+	} {
+		_, err := framesFromResult([]byte(`{"isError":true,"content":[{"type":"text","text":"` + tc.message + ` private"}]}`))
+		status, ok := errors.AsType[upstreamStatus](videoFailure(t.Context(), err))
+		if !ok || status.viewerUnavailable != tc.unavailable || strings.Contains(status.Error(), "private") || status.modelUnavailable {
+			t.Errorf("incorrect tool rejection category for %q", tc.message)
+		}
+	}
+}

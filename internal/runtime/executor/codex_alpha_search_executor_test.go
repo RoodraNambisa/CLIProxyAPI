@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	codexauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	auth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -92,7 +93,7 @@ func TestCodexAlphaSearchOAuthStatusAndBodyLifecycle(t *testing.T) {
 		}
 		body := &alphaSearchBody{Reader: strings.NewReader(data)}
 		ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", alphaSearchRoundTripper(func(r *http.Request) (*http.Response, error) {
-			if r.URL.String() != helps.CodexAlphaSearchOAuthURL || r.Header.Get("Chatgpt-Account-Id") != "fixture-account" || r.Header.Get("Authorization") != "Bearer fixture" || r.Header.Get("Version") != "0.153.4" {
+			if r.URL.String() != helps.CodexAlphaSearchOAuthURL || r.Header.Get("Chatgpt-Account-Id") != "fixture-account" || r.Header.Get("Authorization") != "Bearer fixture" || r.Header.Get("Version") != codexauth.DefaultClientVersion {
 				t.Fatal("incorrect OAuth search request")
 			}
 			return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}, "Retry-After": {"3"}, "X-Request-Id": {"fixture"}}, Body: body}, nil
@@ -114,6 +115,92 @@ func TestCodexAlphaSearchOAuthStatusAndBodyLifecycle(t *testing.T) {
 				t.Fatal("retry-after was lost")
 			}
 		}
+	}
+}
+
+func TestCodexAlphaSearchSoftwareVersionPolicy(t *testing.T) {
+	const clientUA = "client/0.153.4"
+	for _, tc := range []struct {
+		name                        string
+		global                      *bool
+		override                    *config.CodexIdentityOverride
+		credentialUA, clientVersion string
+		snapshot, apiKey            bool
+		wantUA, wantVersion         string
+	}{
+		{
+			name:         "priority overrides credential at model minimum",
+			override:     &config.CodexIdentityOverride{UserAgent: new("priority/0.177.0")},
+			credentialUA: "credential/0.178.0", wantUA: "priority/0.177.0", wantVersion: "0.177.0",
+		},
+		{
+			name: "priority enables model minimum", global: new(false),
+			override: &config.CodexIdentityOverride{EnforceSoftwareIdentity: new(true), UserAgent: new("priority/0.153.4")},
+			wantUA:   "priority/" + codexauth.DefaultClientVersion, wantVersion: codexauth.DefaultClientVersion,
+		},
+		{
+			name: "priority opts out", override: &config.CodexIdentityOverride{EnforceSoftwareIdentity: new(false)},
+			clientVersion: "0.153.4", wantUA: clientUA, wantVersion: "0.153.4",
+		},
+		{
+			name: "request snapshot opts out without injecting version", snapshot: true,
+			override: &config.CodexIdentityOverride{EnforceSoftwareIdentity: new(false), UserAgent: new("priority/0.153.4")},
+			wantUA:   "priority/0.153.4",
+		},
+		{
+			name: "global opt out", global: new(false), wantUA: clientUA,
+		},
+		{
+			name: "credential overrides global", credentialUA: "credential/0.178.0",
+			wantUA: "credential/0.178.0", wantVersion: "0.178.0",
+		},
+		{
+			name: "API key ignores priority override", apiKey: true,
+			override:      &config.CodexIdentityOverride{UserAgent: new("priority/0.177.0")},
+			clientVersion: "0.153.4", wantUA: clientUA, wantVersion: "0.153.4",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{Codex: config.CodexConfig{EnforceSoftwareIdentity: tc.global}}
+			cfg.CodexHeaderDefaults.UserAgent = "global/" + codexauth.DefaultClientVersion
+			cfg.Routing.PriorityOverrides = []config.RoutingPriorityOverride{{Priority: 5, Codex: tc.override}}
+			ctx := t.Context()
+			if tc.snapshot {
+				manager := auth.NewManager(nil, nil, nil)
+				manager.SetConfig(cfg)
+				ctx = manager.WithRoutingPolicySnapshot(ctx)
+				cfg = &config.Config{}
+			}
+			attrs := map[string]string{"priority": "5"}
+			credential := &auth.Auth{Provider: "codex", Attributes: attrs}
+			if tc.apiKey {
+				attrs["api_key"] = "fixture"
+				attrs["base_url"] = "https://example.invalid/v1"
+				attrs[auth.CodexAlphaSearchAttributeKey] = "true"
+			} else {
+				credential.Metadata = map[string]any{"access_token": "fixture"}
+			}
+			if tc.credentialUA != "" {
+				attrs["header:User-Agent"] = tc.credentialUA
+			}
+			headers := http.Header{"User-Agent": {clientUA}}
+			if tc.clientVersion != "" {
+				headers.Set("Version", tc.clientVersion)
+			}
+			var gotUA, gotVersion string
+			ctx = context.WithValue(ctx, "cliproxy.roundtripper", alphaSearchRoundTripper(func(r *http.Request) (*http.Response, error) {
+				gotUA, gotVersion = r.Header.Get("User-Agent"), r.Header.Get("Version")
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"output":"ok"}`))}, nil
+			}))
+			req := core.Request{Model: "gpt-6.3-astra(high)", Payload: []byte(`{"model":"alias"}`)}
+			opts := core.Options{SourceFormat: translator.FormatCodexAlphaSearch, Headers: headers}
+			if _, err := NewCodexExecutor(cfg).Execute(ctx, credential, req, opts); err != nil {
+				t.Fatal(err)
+			}
+			if gotUA != tc.wantUA || gotVersion != tc.wantVersion {
+				t.Errorf("got User-Agent %q and Version %q, want %q and %q", gotUA, gotVersion, tc.wantUA, tc.wantVersion)
+			}
+		})
 	}
 }
 

@@ -54,7 +54,7 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 	}
 	call, busy := h.calls.claimForGrant(id, owner, secretPrincipal)
 	if busy {
-		r.fail(c, nil, nil, http.StatusConflict, "Realtime call already has an active sideband connection", "invalid_request_error", "realtime_call_busy", nil, nil)
+		r.fail(c, nil, nil, http.StatusConflict, "Realtime call is busy or ending", "invalid_request_error", "realtime_call_busy", nil, nil)
 		return
 	}
 	if call == nil {
@@ -74,11 +74,14 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 		cancelRelay(errLease)
 	}
 	requestHeaders := realtimeCallHeaders(c.Request.Header, call.lease)
+	if call.alpha != "" && requestHeaders.Get("OpenAI-Alpha") == "" {
+		requestHeaders.Set("OpenAI-Alpha", call.alpha)
+	}
 	r.capture.setup(h.CaptureStore, requestcapture.SocketSeed(logging.GetGinRequestID(c), c.FullPath(), c.GetString("apiKey")), call.lease.Model(), selected.Index, selected.Provider, call.lease.Model(), c.Request.Header, requestHeaders)
 	if r.capture.current != nil {
 		defer r.capture.setupFailed(c.Writer)
 	}
-	upstream, response, errDial := call.lease.DialSessionWebsocket(relayCtx, h.sidebandURL(c, id), requestHeaders, websocket.Subprotocols(c.Request))
+	upstream, response, errDial := call.lease.DialSessionWebsocket(relayCtx, h.sidebandURL(c, id, requestHeaders.Get("OpenAI-Alpha")), requestHeaders, websocket.Subprotocols(c.Request))
 	if errDial != nil {
 		status := realtimeErrorStatus(errDial, http.StatusBadGateway)
 		var body []byte
@@ -122,12 +125,14 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 	_ = relayWebsockets(relayCtx, downstream, upstream, r.keepalive, &r.capture)
 }
 
-func (h *Handler) sidebandURL(c *gin.Context, id string) string {
+func (h *Handler) sidebandURL(c *gin.Context, id, protocol string) string {
 	base := strings.TrimRight(h.websocketBaseURL, "/")
-	if strings.HasPrefix(c.Request.URL.Path, "/v1/live/") {
+	// The same call may be rejoined through any local route alias. Match
+	// Codex's negotiated control transport, falling back for custom protocols.
+	if protocol == realtimeAlphaV2 || (protocol != realtimeAlphaV1 && strings.HasPrefix(c.Request.URL.Path, "/v1/live/")) {
 		return base + "/live/" + id
 	}
-	if c.Param("call_id") != "" {
+	if protocol != realtimeAlphaV1 && c.Param("call_id") != "" {
 		return base + "/realtime/calls/" + id
 	}
 	return base + "/realtime?intent=quicksilver&call_id=" + url.QueryEscape(id)

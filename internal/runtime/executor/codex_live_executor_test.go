@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	codexauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	auth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -25,7 +26,7 @@ func TestCodexLiveLeaseDialsNativeWebsocketWithOAuthAndSafeProtocols(t *testing.
 		if r.URL.Path != "/v1/realtime" || r.URL.Query().Get("model") != "live-model" || r.Header.Get("Authorization") != "Bearer fixture-oauth" {
 			t.Error("native target or selected OAuth authorization changed")
 		}
-		if r.Header.Get("Sec-Websocket-Protocol") != "realtime" || r.Header.Get("Version") != "0.153.4" {
+		if r.Header.Get("Sec-Websocket-Protocol") != "realtime" || r.Header.Get("Version") != codexauth.DefaultClientVersion {
 			t.Error("unsafe subprotocol or incorrect software version")
 		}
 		upgrader := websocket.Upgrader{Subprotocols: []string{"realtime"}}

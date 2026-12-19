@@ -361,8 +361,21 @@ func WriteOAuthCallbackFile(authDir, provider, state, code, errorMessage string)
 	if err != nil {
 		return "", fmt.Errorf("marshal oauth callback payload: %w", err)
 	}
-	if err := os.WriteFile(filePath, data, 0o600); err != nil {
+	// The waiter consumes and removes the path as soon as it appears.
+	// Publish a closed, private file so it can never read a partial callback.
+	staged, err := os.CreateTemp(authDir, ".oauth-callback-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("create oauth callback file: %w", err)
+	}
+	name := staged.Name()
+	_, writeErr := staged.Write(data)
+	if err = errors.Join(writeErr, staged.Close()); err != nil {
+		_ = os.Remove(name)
 		return "", fmt.Errorf("write oauth callback file: %w", err)
+	}
+	if err = os.Rename(name, filePath); err != nil {
+		_ = os.Remove(name)
+		return "", fmt.Errorf("publish oauth callback file: %w", err)
 	}
 	return filePath, nil
 }

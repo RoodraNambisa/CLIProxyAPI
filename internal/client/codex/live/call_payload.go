@@ -54,7 +54,7 @@ func prepareCallPayload(body []byte, contentType string) (callPayload, error) {
 		if len(bytes.TrimSpace(body)) == 0 {
 			return callPayload{}, errors.New("realtime call requires an SDP offer")
 		}
-		return callPayload{body: body, contentType: contentType, model: registry.CodexLiveModelID}, nil
+		return callPayload{body: body, contentType: contentType}, nil
 	case "application/json":
 		payload, errObject := callJSONObject(body, "call")
 		if errObject != nil {
@@ -100,11 +100,7 @@ func callModel(payload map[string]json.RawMessage) (string, error) {
 			}
 		}
 	}
-	model = strings.TrimSpace(model)
-	if model == "" {
-		model = registry.CodexLiveModelID
-	}
-	return model, nil
+	return strings.TrimSpace(model), nil
 }
 
 func prepareMultipartCall(body []byte, boundary string) (callPayload, error) {

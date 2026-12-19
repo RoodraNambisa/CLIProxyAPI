@@ -12,9 +12,10 @@ import (
 // Only a rejected file creation may be retried with another account. After
 // the PUT starts, even an ambiguous transport error is local to this request.
 type upstreamStatus struct {
-	code             int
-	beforeUpload     bool
-	modelUnavailable bool
+	code              int
+	beforeUpload      bool
+	modelUnavailable  bool
+	viewerUnavailable bool
 }
 
 func (e upstreamStatus) StatusCode() int       { return e.code }
@@ -25,7 +26,10 @@ func (e upstreamStatus) SkipAuthResult() bool { return !e.beforeUpload }
 func (e upstreamStatus) IsRequestStop() bool  { return !e.beforeUpload }
 func (e upstreamStatus) Error() string {
 	if e.modelUnavailable {
-		return "Codex video: the selected account cannot use the requested model (model_not_found)"
+		return "Codex video: model_not_found. Check the Codex client version and model access."
+	}
+	if e.viewerUnavailable {
+		return "Codex video: video_view unavailable (video_view_unavailable). Use client-side frames with execution=client."
 	}
 	return "Codex video: " + http.StatusText(e.code)
 }

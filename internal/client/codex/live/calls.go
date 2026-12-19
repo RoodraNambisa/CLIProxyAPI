@@ -8,12 +8,36 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 )
+
+// Codex negotiates these wire versions separately from the model name.
+const (
+	realtimeAlphaV1 = "quicksilver=v1"
+	realtimeAlphaV2 = "quicksilver=v2"
+)
+
+func defaultCallModel(alpha string) string {
+	if alpha == realtimeAlphaV1 {
+		return registry.CodexRealtime15ModelID
+	}
+	return registry.CodexLiveV3ModelID
+}
+
+func callProtocol(model string) string {
+	switch model {
+	case registry.CodexRealtime15ModelID:
+		return realtimeAlphaV1
+	case registry.CodexLiveV3ModelID, registry.CodexLiveModelID:
+		return realtimeAlphaV2
+	}
+	return ""
+}
 
 // HandleCall creates a native OAuth WebRTC call. Admission is committed only
 // when its selected credential instance and owner are registered locally.
@@ -58,6 +82,9 @@ func (h *Handler) HandleCall(c *gin.Context) {
 			return
 		}
 		secretPrincipal = grant.principal
+	}
+	if payload.model == "" {
+		payload.model = defaultCallModel(c.GetHeader("OpenAI-Alpha"))
 	}
 	clientOffer := ""
 	if r.media != nil {
@@ -106,7 +133,13 @@ func (h *Handler) HandleCall(c *gin.Context) {
 		}
 		var offer string
 		var errMedia error
-		media, offer, errMedia = r.media.NewSession(r.ctx, lease.Context(), clientOffer, proxyURL)
+		// Keep legacy voice-only negotiation unchanged. Offers with a video
+		// section use the same bounded H.264 relay as public Live sessions.
+		if strings.Contains(clientOffer, "\nm=video ") {
+			media, offer, errMedia = r.media.NewLiveSession(r.ctx, lease.Context(), clientOffer, proxyURL, r.maxVideoKbps)
+		} else {
+			media, offer, errMedia = r.media.NewSession(r.ctx, lease.Context(), clientOffer, proxyURL)
+		}
 		if errMedia != nil {
 			status, kind, code := http.StatusServiceUnavailable, "server_error", "realtime_media_unavailable"
 			if errors.Is(errMedia, errMediaInvalidOffer) {
@@ -129,6 +162,10 @@ func (h *Handler) HandleCall(c *gin.Context) {
 		}
 	}
 	headers := realtimeCallHeaders(c.Request.Header, lease)
+	// Resolve the protocol after the grant, prefix and model alias have been applied.
+	if alpha := callProtocol(payload.model); alpha != "" && headers.Get("OpenAI-Alpha") == "" {
+		headers.Set("OpenAI-Alpha", alpha)
+	}
 	headers.Set("Content-Type", payload.contentType)
 	request, errRequest := http.NewRequestWithContext(r.ctx, http.MethodPost, h.callURL, bytes.NewReader(payload.body))
 	if errRequest != nil {
@@ -176,8 +213,16 @@ func (h *Handler) HandleCall(c *gin.Context) {
 		responseBody = []byte(answer)
 	}
 	call := &liveCall{id: allocatedID, owner: owner, lease: lease, secretPrincipal: secretPrincipal}
+	// Retain only known protocol constants for the sideband, never arbitrary headers.
+	switch headers.Get("OpenAI-Alpha") {
+	case realtimeAlphaV1:
+		call.alpha = realtimeAlphaV1
+	case realtimeAlphaV2:
+		call.alpha = realtimeAlphaV2
+	}
 	publish := func() error { return h.calls.put(call) }
 	if media != nil {
+		call.mediaDone = media.ctx.Done()
 		call.onClose = func() { _ = media.Close() }
 		publish = func() error { return media.Commit(func() error { return h.calls.put(call) }) }
 	}
@@ -194,7 +239,7 @@ func (h *Handler) HandleCall(c *gin.Context) {
 		// Installing after publication also delivers a failure that won the race
 		// immediately after Commit. Cleanup owns only this exact stored call.
 		media.SetCloseHandler(func(error) {
-			if h.calls.detach(call) {
+			if h.calls.detach(call, true) {
 				h.rollbackCall(call.lease, call.id)
 			}
 		})
@@ -215,7 +260,7 @@ func (h *Handler) HandleCall(c *gin.Context) {
 	}
 	c.Header("Content-Type", contentType)
 	c.Status(response.StatusCode)
-	if _, errWrite := c.Writer.Write(responseBody); errWrite != nil && h.calls.detach(call) {
+	if _, errWrite := c.Writer.Write(responseBody); errWrite != nil && h.calls.detach(call, true) {
 		retained = false
 	}
 }

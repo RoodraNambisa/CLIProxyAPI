@@ -28,10 +28,17 @@ type codexClientCatalog struct {
 	index modelcatalog.CodexClientModels
 }
 
+// Keep only the immutable embedded index when a remote catalog replaces the templates.
+var embeddedCodexClientIndex modelcatalog.CodexClientModels
+
 func init() {
-	if _, err := loadCodexClientModelsFromBytes(codexClientModelsJSON, "embed"); err != nil {
+	catalog, err := prepareCodexClientModels(codexClientModelsJSON)
+	if err != nil {
 		log.Errorf("registry: embedded Codex client catalog is invalid: %v", err)
+		return
 	}
+	embeddedCodexClientIndex = catalog.index
+	modelsCatalogStore.publishCodexClient(catalog)
 }
 
 // GetCodexClientModelsJSON returns a copy of the current validated catalog.
@@ -77,6 +84,15 @@ func (s *modelStore) publishCodexClient(client *codexClientCatalog) (changed, pl
 		}
 	}
 	return true, false
+}
+
+// CodexClientMinimumVersions reads both indexes without copying the catalog.
+// A partial remote update must not erase a known minimum for a built-in model.
+func CodexClientMinimumVersions(slug string) (embedded, current string) {
+	modelsCatalogStore.mu.RLock()
+	index := modelsCatalogStore.codex.index
+	modelsCatalogStore.mu.RUnlock()
+	return embeddedCodexClientIndex.MinimumClientVersion(slug), index.MinimumClientVersion(slug)
 }
 
 // CodexClientModelUsesResponsesLite checks the actual model template, including remote updates.

@@ -1,6 +1,6 @@
 // Package codexvideo talks to the ChatGPT-hosted Codex Apps video tool.
 //
-// The wire protocol follows openai/codex rust-v0.177.4:
+// The wire protocol follows openai/codex rust-v0.179.0:
 // codex-rs/codex-api/src/files.rs for uploads and the streamable HTTP MCP
 // client used for the host-owned codex_apps server (codex-mcp).
 package codexvideo
@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	codexclient "github.com/router-for-me/CLIProxyAPI/v6/internal/client/codex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsondoc"
 	"github.com/tidwall/gjson"
 )
@@ -45,7 +46,6 @@ const (
 
 	mcpProtocolVersion = "2025-06-18"
 	mcpClientName      = "codex-mcp-client"
-	mcpClientVersion   = "0.177.4"
 	productSKU         = "codex"
 	originator         = "codex_cli_rs"
 
@@ -449,7 +449,7 @@ func (s *mcpSession) initialize(ctx context.Context) error {
 		"params.protocolVersion", mcpProtocolVersion,
 		"params.clientInfo.name", mcpClientName,
 		"params.clientInfo.title", "Codex",
-		"params.clientInfo.version", mcpClientVersion,
+		"params.clientInfo.version", codexclient.Version,
 	); err != nil {
 		return err
 	}
@@ -475,7 +475,11 @@ func (s *mcpSession) request(ctx context.Context, body []byte, id string) ([]byt
 		return nil, errors.New("codexvideo: MCP server accepted a request without a response")
 	}
 	if rpcErr := gjson.GetBytes(message, "error"); rpcErr.Exists() {
-		return nil, fmt.Errorf("codexvideo: MCP error %d: %s", rpcErr.Get("code").Int(), truncate(rpcErr.Get("message").String()))
+		msg := rpcErr.Get("message").String()
+		if gjson.GetBytes(body, "method").Str == "tools/call" && missingVideoTool(msg) {
+			return nil, upstreamStatus{code: http.StatusBadGateway, viewerUnavailable: true}
+		}
+		return nil, fmt.Errorf("codexvideo: MCP error %d: %s", rpcErr.Get("code").Int(), truncate(msg))
 	}
 	result := gjson.GetBytes(message, "result")
 	if !result.Exists() {
@@ -620,6 +624,23 @@ func isResponseFor(message []byte, id string) bool {
 	return strings.TrimSpace(parsed.Get("id").Raw) == id && (parsed.Get("result").Exists() || parsed.Get("error").Exists())
 }
 
+// Distinguish a missing tool from a rejected inference without retaining
+// untrusted MCP text, file references or URLs in the public error.
+func missingVideoTool(message string) bool {
+	msg := strings.ToLower(strings.TrimSpace(truncate(message)))
+	for _, marker := range []string{"unknown tool", "tool not found"} {
+		_, tail, found := strings.Cut(msg, marker)
+		if !found {
+			continue
+		}
+		tail = strings.TrimSpace(tail)
+		if tail == "" || strings.HasPrefix(tail, ":") || strings.HasPrefix(tail, videoViewTool) || strings.HasPrefix(tail, "'"+videoViewTool) || strings.HasPrefix(tail, "\""+videoViewTool) {
+			return true
+		}
+	}
+	return false
+}
+
 func framesFromResult(result []byte) ([]string, error) {
 	var payload struct {
 		IsError bool `json:"isError"`
@@ -655,6 +676,9 @@ func framesFromResult(result []byte) ([]string, error) {
 		}
 	}
 	if payload.IsError {
+		if missingVideoTool(text) {
+			return nil, upstreamStatus{code: http.StatusBadGateway, viewerUnavailable: true}
+		}
 		return nil, fmt.Errorf("codexvideo: video_view failed: %s", truncate(text))
 	}
 	if len(frames) == 0 {

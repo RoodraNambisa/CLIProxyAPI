@@ -39,6 +39,8 @@ func requestCallOwner(c *gin.Context) (callOwner, bool) {
 }
 
 type liveCall struct {
+	mediaDone       <-chan struct{}
+	alpha           string
 	id              string
 	owner           callOwner
 	lease           *auth.CodexLiveLease
@@ -57,11 +59,13 @@ func (s *liveCall) close() {
 }
 
 type callEntry struct {
-	call    *liveCall
-	claimed bool
-	expiry  uint64
-	timer   *time.Timer
-	stop    func() bool
+	hangingUp       bool
+	dropAfterHangup bool
+	call            *liveCall
+	claimed         bool
+	expiry          uint64
+	timer           *time.Timer
+	stop            func() bool
 }
 
 // callStore never replaces a call with the same ID. A timer or retirement
@@ -168,7 +172,7 @@ func (s *callStore) claimForGrant(id string, owner callOwner, secretPrincipal st
 	if entry == nil || entry.call.owner != owner || (secretPrincipal != "" && entry.call.secretPrincipal != secretPrincipal) || entry.call.lease.Context().Err() != nil {
 		return nil, false
 	}
-	if entry.claimed {
+	if entry.claimed || entry.hangingUp {
 		return nil, true
 	}
 	entry.claimed = true
@@ -199,23 +203,70 @@ func (s *callStore) expire(entry *callEntry, version uint64) {
 		s.mu.Unlock()
 		return
 	}
+	if entry.hangingUp {
+		// Expiry raced with a request that still owns the upstream lease.
+		s.scheduleExpiry(entry)
+		s.mu.Unlock()
+		return
+	}
 	delete(s.entries, entry.call.id)
 	s.mu.Unlock()
 	closeCallEntry(entry)
 }
 
 func (s *callStore) remove(call *liveCall) {
-	if s.detach(call) {
+	if s.detach(call, false) {
 		call.close()
 	}
 }
 
-// detach returns cleanup ownership to the caller, for example when delivery
-// failed and an upstream hangup must complete before closing the lease.
-func (s *callStore) detach(call *liveCall) bool {
+// beginHangup reserves upstream cleanup for one authenticated request. No
+// registry lock is held during I/O and the sideband keeps its existing lease.
+func (s *callStore) beginHangup(call *liveCall) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry := s.entries[call.id]
+	if entry == nil || entry.call != call || entry.hangingUp {
+		return false
+	}
+	entry.hangingUp = true
+	return true
+}
+
+func (s *callStore) finishHangup(call *liveCall, success bool) {
 	s.mu.Lock()
 	entry := s.entries[call.id]
 	if entry == nil || entry.call != call {
+		s.mu.Unlock()
+		return
+	}
+	if !success && !entry.dropAfterHangup {
+		select {
+		case <-call.mediaDone:
+			// The relay stopped before its asynchronous close callback ran.
+		default:
+			// A live session may be retried after rejection or cancellation.
+			entry.hangingUp = false
+			s.mu.Unlock()
+			return
+		}
+	}
+	delete(s.entries, call.id)
+	s.mu.Unlock()
+	closeCallEntry(entry)
+}
+
+// detach returns cleanup ownership. A failed delivery or lost media may
+// trigger rollback, but must not cancel or duplicate an in-flight hangup.
+func (s *callStore) detach(call *liveCall, rollback bool) bool {
+	s.mu.Lock()
+	entry := s.entries[call.id]
+	if entry == nil || entry.call != call {
+		s.mu.Unlock()
+		return false
+	}
+	if rollback && entry.hangingUp {
+		entry.dropAfterHangup = true
 		s.mu.Unlock()
 		return false
 	}
