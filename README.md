@@ -194,6 +194,8 @@ OAuth 转为 Agent Identity 后会保留原有 access/refresh token，便于以�
 
 ## 贡献
 
+[开发与验证](docs/engineering_CN.md) · [目录同步](docs/model-catalog_CN.md) · [管理契约](docs/management-contract_CN.md) · [升级与恢复](docs/recovery_CN.md)
+
 欢迎贡献，欢迎提交 Pull Request。
 
 1. Fork 仓库
