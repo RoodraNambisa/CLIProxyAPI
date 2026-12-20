@@ -318,17 +318,14 @@ func (e *ChatGPTWebExecutor) prepareRuntimeRequestTemplate(ctx context.Context, 
 	originalPayload := helps.SlimRequestBodyForTranslation(originalSource)
 	canonicalBody = helps.SlimRequestBodyForTranslation(canonicalBody)
 	return &chatGPTWebPreparedRequest{
-		sentinelPolicy:  sentinelPolicy,
-		bootstrapPolicy: bootstrapPolicy,
-		baseModel:       baseModel,
-		routeModel:      routeModel,
-		responseFormat:  responseFormat,
-		originalPayload: originalPayload,
-		canonicalBody:   canonicalBody,
-		request:         parsed,
-		terminalMarker:  metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey),
-		trustUpstreamSSE: metadataBool(opts.Metadata, cliproxyexecutor.TrustUpstreamSSEMetadataKey) &&
-			responseFormat == sdktranslator.FormatOpenAIResponse,
+		sentinelPolicy:      sentinelPolicy,
+		bootstrapPolicy:     bootstrapPolicy,
+		baseModel:           baseModel,
+		routeModel:          routeModel,
+		responseFormat:      responseFormat,
+		originalPayload:     originalPayload,
+		canonicalBody:       canonicalBody,
+		request:             parsed,
 		maxImageResults:     chatGPTWebMaxImageResults(opts.Metadata),
 		usageProjectionOn:   usageProjectionOn,
 		usageProjectionOpts: usageProjectionOpts,
@@ -381,6 +378,9 @@ func (e *ChatGPTWebExecutor) instantiateRuntimeRequest(template *chatGPTWebPrepa
 	if prepared == nil {
 		return nil, statusErr{code: http.StatusInternalServerError, msg: "chatgpt web prepared request is unavailable", skipAuthResult: true}
 	}
+	// Preflight can be reused for a different attempt and transport.
+	prepared.terminalMarker = metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey)
+	prepared.trustUpstreamSSE = prepared.responseFormat == sdktranslator.FormatOpenAIResponse && metadataBool(opts.Metadata, cliproxyexecutor.TrustUpstreamSSEMetadataKey)
 	prepared.bodyRelease = cliproxyexecutor.RequestBodyReleaseControllerFromOptions(opts)
 	prepared.executionDiagnostics = opts.ExecutionDiagnostics
 	prepared.requestUsageOutcome = opts.UsageOutcome
