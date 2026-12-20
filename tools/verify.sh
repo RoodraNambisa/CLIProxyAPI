@@ -13,6 +13,7 @@ go mod verify
 go run -mod=readonly ./tools/structure -check
 go vet -mod=readonly ./...
 go test -mod=readonly -p 2 ./...
+bash tools/verify-performance.sh
 
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
