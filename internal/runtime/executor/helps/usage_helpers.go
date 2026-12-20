@@ -388,16 +388,19 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 	} else if primaryRecord.Execution.Attempts > 1 {
 		primaryRecord.AttemptDetails = cliproxyexecutor.FinishUpstreamUsage(ctx, r.authIndex, false, responseStatus, 0, "")
 	}
-	additionalRecords := make([]usage.Record, 0, len(additional))
 	if !failed {
+		additionalRecords := make([]usage.Record, 0, len(additional))
 		for i := range additional {
 			record := r.buildRecordForModel(additional[i].model, additional[i].detail, false)
 			record.Auxiliary = true
 			additionalRecords = append(additionalRecords, record)
 		}
+		publish := usage.StreamSuccessPublisher(ctx, primaryRecord, additionalRecords, responseStatus)
+		r.requestUsageOutcome.PublishSuccessForAttempt(r.requestUsageAttempt, publish)
+		return
 	}
 	publish := func() {
-		if failed && cliproxyexecutor.DownstreamWebsocket(ctx) {
+		if cliproxyexecutor.DownstreamWebsocket(ctx) {
 			if turn := cliproxyexecutor.WebsocketTurnFromContext(ctx); turn != nil && turn.TrackDelivery {
 				turn.ReportAfterDelivery(func(replay bool) {
 					if replay {
@@ -409,22 +412,12 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 			}
 		}
 		usage.PublishRecord(ctx, primaryRecord)
-		if failed {
-			return
-		}
-		for i := range additionalRecords {
-			usage.PublishRecord(ctx, additionalRecords[i])
-		}
 	}
 	if r.requestUsageOutcome == nil {
 		publish()
 		return
 	}
-	if failed {
-		r.requestUsageOutcome.StageExecutionFailure(ctx, r.requestUsageAttempt, cause, publish)
-		return
-	}
-	r.requestUsageOutcome.PublishSuccessForAttempt(r.requestUsageAttempt, publish)
+	r.requestUsageOutcome.StageExecutionFailure(ctx, r.requestUsageAttempt, cause, publish)
 }
 
 func normalizeUsageDetailTotal(detail usage.Detail) usage.Detail {
