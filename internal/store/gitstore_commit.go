@@ -59,76 +59,10 @@ func (s *GitTokenStore) commitAndPushAgainstRemoteWithSnapshotsLocked(ctx contex
 	if errContext := ctx.Err(); errContext != nil {
 		return errContext
 	}
-	added := false
-	hasExistingSnapshot := false
-	if snapshots != nil {
-		// Stage captured bytes directly so a later working-tree change cannot replace validated content.
-		idx, errIndex := repo.Storer.Index()
-		if errIndex != nil {
-			return fmt.Errorf("git token store: load index for auth snapshots: %w", errIndex)
-		}
-		for _, rel := range relPaths {
-			if strings.TrimSpace(rel) == "" {
-				continue
-			}
-			snapshot, ok := snapshots[rel]
-			if !ok {
-				return fmt.Errorf("git token store: missing immutable snapshot for %s", rel)
-			}
-			if !snapshot.exists {
-				if _, errRemove := idx.Remove(rel); errRemove != nil && !errors.Is(errRemove, index.ErrEntryNotFound) {
-					return fmt.Errorf("git token store: remove %s from index: %w", rel, errRemove)
-				}
-				added = true
-				continue
-			}
-			hasExistingSnapshot = true
 
-			blob := &plumbing.MemoryObject{}
-			blob.SetType(plumbing.BlobObject)
-			if _, errWrite := blob.Write(snapshot.data); errWrite != nil {
-				return fmt.Errorf("git token store: encode auth snapshot %s: %w", rel, errWrite)
-			}
-			hash, errStore := repo.Storer.SetEncodedObject(blob)
-			if errStore != nil {
-				return fmt.Errorf("git token store: store auth snapshot %s: %w", rel, errStore)
-			}
-			entry, errEntry := idx.Entry(rel)
-			if errors.Is(errEntry, index.ErrEntryNotFound) {
-				entry, errEntry = idx.Add(rel)
-				if errEntry != nil {
-					return fmt.Errorf("git token store: add auth snapshot %s to index: %w", rel, errEntry)
-				}
-			} else if errEntry != nil {
-				return fmt.Errorf("git token store: find auth snapshot %s in index: %w", rel, errEntry)
-			}
-			entry.Hash = hash
-			entry.Size = uint32(len(snapshot.data))
-			entry.Mode = filemode.Regular
-			added = true
-		}
-		idx.Cache = nil
-		if added {
-			if errIndex := repo.Storer.SetIndex(idx); errIndex != nil {
-				return fmt.Errorf("git token store: store auth snapshot index: %w", errIndex)
-			}
-		}
-	} else {
-		for _, rel := range relPaths {
-			if strings.TrimSpace(rel) == "" {
-				continue
-			}
-			if _, err = worktree.Add(rel); err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					if _, errRemove := worktree.Remove(rel); errRemove != nil && !errors.Is(errRemove, os.ErrNotExist) {
-						return fmt.Errorf("git token store: remove %s: %w", rel, errRemove)
-					}
-				} else {
-					return fmt.Errorf("git token store: add %s: %w", rel, err)
-				}
-			}
-			added = true
-		}
+	added, hasExistingSnapshot, errStage := stageGitPaths(repo, worktree, snapshots, relPaths)
+	if errStage != nil {
+		return errStage
 	}
 	if !added {
 		return nil
@@ -184,6 +118,90 @@ func (s *GitTokenStore) commitAndPushAgainstRemoteWithSnapshotsLocked(ctx contex
 	if errContext := ctx.Err(); errContext != nil {
 		return errContext
 	}
+
+	return s.pushPreparedBranch(ctx, repo, remoteState)
+}
+
+// Stage exactly the checked bytes, including deletes. Only an intentionally
+// absent snapshot map may fall back to reading from the working tree.
+func stageGitPaths(repo *git.Repository, worktree *git.Worktree, snapshots map[string]authFileSnapshot, relPaths []string) (bool, bool, error) {
+
+	added, hasExistingSnapshot := false, false
+	if snapshots != nil {
+		// Stage captured bytes directly so a later working-tree change cannot replace validated content.
+		idx, errIndex := repo.Storer.Index()
+		if errIndex != nil {
+			return false, false, fmt.Errorf("git token store: load index for auth snapshots: %w", errIndex)
+		}
+		for _, rel := range relPaths {
+			if strings.TrimSpace(rel) == "" {
+				continue
+			}
+			snapshot, ok := snapshots[rel]
+			if !ok {
+				return false, false, fmt.Errorf("git token store: missing immutable snapshot for %s", rel)
+			}
+			if !snapshot.exists {
+				if _, errRemove := idx.Remove(rel); errRemove != nil && !errors.Is(errRemove, index.ErrEntryNotFound) {
+					return false, false, fmt.Errorf("git token store: remove %s from index: %w", rel, errRemove)
+				}
+				added = true
+				continue
+			}
+			hasExistingSnapshot = true
+
+			blob := &plumbing.MemoryObject{}
+			blob.SetType(plumbing.BlobObject)
+			if _, errWrite := blob.Write(snapshot.data); errWrite != nil {
+				return false, false, fmt.Errorf("git token store: encode auth snapshot %s: %w", rel, errWrite)
+			}
+			hash, errStore := repo.Storer.SetEncodedObject(blob)
+			if errStore != nil {
+				return false, false, fmt.Errorf("git token store: store auth snapshot %s: %w", rel, errStore)
+			}
+			entry, errEntry := idx.Entry(rel)
+			if errors.Is(errEntry, index.ErrEntryNotFound) {
+				entry, errEntry = idx.Add(rel)
+				if errEntry != nil {
+					return false, false, fmt.Errorf("git token store: add auth snapshot %s to index: %w", rel, errEntry)
+				}
+			} else if errEntry != nil {
+				return false, false, fmt.Errorf("git token store: find auth snapshot %s in index: %w", rel, errEntry)
+			}
+			entry.Hash = hash
+			entry.Size = uint32(len(snapshot.data))
+			entry.Mode = filemode.Regular
+			added = true
+		}
+		idx.Cache = nil
+		if added {
+			if errIndex := repo.Storer.SetIndex(idx); errIndex != nil {
+				return false, false, fmt.Errorf("git token store: store auth snapshot index: %w", errIndex)
+			}
+		}
+	} else {
+		for _, rel := range relPaths {
+			if strings.TrimSpace(rel) == "" {
+				continue
+			}
+			if _, err := worktree.Add(rel); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					if _, errRemove := worktree.Remove(rel); errRemove != nil && !errors.Is(errRemove, os.ErrNotExist) {
+						return false, false, fmt.Errorf("git token store: remove %s: %w", rel, errRemove)
+					}
+				} else {
+					return false, false, fmt.Errorf("git token store: add %s: %w", rel, err)
+				}
+			}
+			added = true
+		}
+	}
+
+	return added, hasExistingSnapshot, nil
+}
+
+func (s *GitTokenStore) pushPreparedBranch(ctx context.Context, repo *git.Repository, remoteState gitRemotePrecondition) error {
+	var err error
 	pushHead, errPushHead := repo.Head()
 	if errPushHead != nil {
 		return fmt.Errorf("git token store: get candidate head before push: %w", errPushHead)

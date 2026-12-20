@@ -35,32 +35,13 @@ func (s *GitTokenStore) PersistAuthFiles(ctx context.Context, message string, pa
 		return err
 	}
 
-	filtered := make([]string, 0, len(paths))
-	seen := make(map[string]struct{}, len(paths))
-	for _, p := range paths {
-		trimmed := strings.TrimSpace(p)
-		if trimmed == "" {
-			continue
-		}
-		rel, err := s.relativeToRepo(trimmed)
-		if err != nil {
-			return err
-		}
-		rel = filepath.Clean(rel)
-		if errReserved := rejectReservedAuthLockPath(rel); errReserved != nil {
-			return fmt.Errorf("git token store: %w", errReserved)
-		}
-		if _, exists := seen[rel]; exists {
-			continue
-		}
-		seen[rel] = struct{}{}
-		filtered = append(filtered, rel)
+	filtered, errPaths := s.authPersistencePaths(paths)
+	if errPaths != nil {
+		return errPaths
 	}
 	if len(filtered) == 0 {
 		return nil
 	}
-	sort.Strings(filtered)
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if errContext := ctx.Err(); errContext != nil {
@@ -138,9 +119,39 @@ func (s *GitTokenStore) PersistAuthFiles(ctx context.Context, message string, pa
 	if errRemote != nil {
 		return errRemote
 	}
+
+	return s.persistCapturedAuthsLocked(ctx, root, repoDir, message, remoteState, filtered)
+}
+
+func (s *GitTokenStore) authPersistencePaths(paths []string) ([]string, error) {
+	filtered := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			continue
+		}
+		rel, err := s.relativeToRepo(trimmed)
+		if err != nil {
+			return nil, err
+		}
+		rel = filepath.Clean(rel)
+		if errReserved := rejectReservedAuthLockPath(rel); errReserved != nil {
+			return nil, fmt.Errorf("git token store: %w", errReserved)
+		}
+		if _, exists := seen[rel]; exists {
+			continue
+		}
+		seen[rel] = struct{}{}
+		filtered = append(filtered, rel)
+	}
+
+	sort.Strings(filtered)
+	return filtered, nil
+}
+
+func (s *GitTokenStore) persistCapturedAuthsLocked(ctx context.Context, root *os.Root, repoDir, message string, remoteState gitRemotePrecondition, filtered []string) error {
 	snapshots := make(map[string]authFileSnapshot, len(filtered))
-	pathsByRel := make(map[string]string, len(filtered))
-	replacementPaths := make([]string, 0, len(filtered))
 	persistPaths := make([]string, 0, len(filtered))
 	for _, rel := range filtered {
 		path := filepath.Join(repoDir, filepath.FromSlash(rel))
@@ -168,48 +179,28 @@ func (s *GitTokenStore) PersistAuthFiles(ctx context.Context, message string, pa
 		if errSnapshot != nil {
 			return errSnapshot
 		}
-		if !snapshot.exists {
-			if authfileguard.DeleteGenerationFromContext(ctx) != nil {
-				remoteBlob, errBlob := readGitRemoteAuthBlob(repoDir, remoteState, rel)
-				if errBlob != nil {
-					return errBlob
-				}
-				if !remoteBlob.exists {
-					continue
-				}
-				identity := "missing"
-				if remoteState.exists {
-					identity = remoteState.branch.String() + "@" + remoteState.hash.String()
-				}
-				switch matchExpectedAuthDeleteGeneration(ctx, "git:"+filepath.ToSlash(rel), identity, true, remoteBlob.data) {
-				case authDeleteGenerationUncertain:
-					return authfileguard.ErrDeleteGenerationUncertain
-				case authDeleteGenerationReplaced:
-					if !remoteBlob.exists {
-						continue
-					}
-					errRestore := writeAuthFileAtomicallyAtRootTransactionTargetLockedContext(ctx, root, filepath.FromSlash(rel), remoteBlob.data, &snapshot)
-					if errRestore != nil {
-						return fmt.Errorf("git token store: restore remote auth replacement %s: %w", rel, errRestore)
-					}
-					continue
-				}
+		if !snapshot.exists && authfileguard.DeleteGenerationFromContext(ctx) != nil {
+			skip, err := reconcileGitWatcherDelete(ctx, root, repoDir, rel, remoteState, snapshot)
+			if err != nil {
+				return err
+			}
+			if skip {
+				continue
 			}
 		}
 		snapshots[rel] = snapshot
 		persistPaths = append(persistPaths, rel)
-		pathsByRel[rel] = path
-		if snapshot.exists {
-			replacementPaths = append(replacementPaths, rel)
-		}
 	}
 	if len(persistPaths) == 0 {
 		return nil
 	}
-	for _, rel := range replacementPaths {
+	for _, rel := range persistPaths {
+		if !snapshots[rel].exists {
+			continue
+		}
 		if errRetired := rejectRetiredGeminiCLIAuthGitRemoteMutation(repoDir, remoteState, rel); errRetired != nil {
 			if errors.Is(errRetired, cliproxyauth.ErrRetiredGeminiCLIAuthReadOnly) {
-				authfileguard.MarkRetired(pathsByRel[rel])
+				authfileguard.MarkRetired(filepath.Join(repoDir, filepath.FromSlash(rel)))
 			}
 			return errRetired
 		}
@@ -219,6 +210,34 @@ func (s *GitTokenStore) PersistAuthFiles(ctx context.Context, message string, pa
 		message = "Sync watcher updates"
 	}
 	return s.commitAndPushAgainstRemoteWithSnapshotsLocked(ctx, message, remoteState, snapshots, persistPaths...)
+}
+
+// A delete from the watcher names a previous generation. Restore a remote
+// replacement locally instead of publishing a deletion of the newer file.
+func reconcileGitWatcherDelete(ctx context.Context, root *os.Root, repoDir, rel string, remoteState gitRemotePrecondition, snapshot authFileSnapshot) (skip bool, err error) {
+	remoteBlob, errBlob := readGitRemoteAuthBlob(repoDir, remoteState, rel)
+	if errBlob != nil {
+		return false, errBlob
+	}
+	if !remoteBlob.exists {
+		return true, nil
+	}
+	identity := "missing"
+	if remoteState.exists {
+		identity = remoteState.branch.String() + "@" + remoteState.hash.String()
+	}
+	switch matchExpectedAuthDeleteGeneration(ctx, "git:"+filepath.ToSlash(rel), identity, true, remoteBlob.data) {
+	case authDeleteGenerationUncertain:
+		return false, authfileguard.ErrDeleteGenerationUncertain
+	case authDeleteGenerationReplaced:
+		errRestore := writeAuthFileAtomicallyAtRootTransactionTargetLockedContext(ctx, root, filepath.FromSlash(rel), remoteBlob.data, &snapshot)
+		if errRestore != nil {
+			return false, fmt.Errorf("git token store: restore remote auth replacement %s: %w", rel, errRestore)
+		}
+		return true, nil
+	}
+
+	return false, nil
 }
 
 func gitAuthPersistenceLockTargets(root *os.Root, repoDir string, relativePaths []string) ([]string, []string, error) {
