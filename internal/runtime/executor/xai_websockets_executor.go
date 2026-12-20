@@ -1014,223 +1014,249 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 	}
 	out := make(chan cliproxyexecutor.StreamChunk)
 	turnTransferred = true
-	go func() {
-		terminateReason := "completed"
-		var terminateErr error
+	go e.forwardWebsocketTurn(ctx, out, &xaiWebsocketStreamTurn{
+		sess: sess, state: state, conn: conn, readCh: readCh, sentGeneration: sentGeneration,
+		idMapper: idMapper, closeSessionless: closeSessionless, releaseTurn: releaseTurn,
+		executionSessionID: executionSessionID, authID: authID, wsURL: wsURL,
+		warmupRequest: warmupRequest, wsReqBody: wsReqBody, prepared: prepared, reporter: reporter,
+		metadata: opts.Metadata, model: req.Model,
+	})
+	return &cliproxyexecutor.StreamResult{Headers: upstreamHeaders, Chunks: out}, nil
+}
 
-		defer close(out)
-		defer releaseTurn()
-		defer func() {
-			if sess != nil {
-				sess.clearActiveForConn(readCh, conn)
-				return
-			}
-			closeSessionless()
-			logXAIWebsocketDisconnected(executionSessionID, authID, wsURL, terminateReason, terminateErr)
-		}()
+// A stream owns the active read channel and reservation until its terminal event or cancellation.
+type xaiWebsocketStreamTurn struct {
+	sess                              *codexWebsocketSession
+	state                             *xaiWebsocketIDState
+	conn                              *websocket.Conn
+	readCh                            chan codexWebsocketRead
+	sentGeneration                    uint64
+	idMapper                          *xaiWebsocketRequestIDMapper
+	closeSessionless, releaseTurn     func()
+	executionSessionID, authID, wsURL string
+	warmupRequest                     bool
+	wsReqBody                         []byte
+	prepared                          *xaiPreparedRequest
+	reporter                          *helps.UsageReporter
+	metadata                          map[string]any
+	model                             string
+}
 
-		send := func(chunk cliproxyexecutor.StreamChunk) bool {
-			if ctx == nil {
-				out <- chunk
-				return true
-			}
-			select {
-			case out <- chunk:
-				return true
-			case <-ctx.Done():
-				return false
-			}
+func (e *XAIWebsocketsExecutor) forwardWebsocketTurn(ctx context.Context, out chan cliproxyexecutor.StreamChunk, turn *xaiWebsocketStreamTurn) {
+	terminateReason := "completed"
+	var terminateErr error
+
+	defer close(out)
+	defer turn.releaseTurn()
+	defer func() {
+		if turn.sess != nil {
+			turn.sess.clearActiveForConn(turn.readCh, turn.conn)
+			return
 		}
-		emitSuccessfulTerminal := func() {
-			if sentGeneration != 0 && idMapper != nil {
-				state.rememberResponse(idMapper.downstreamResponseID, sentGeneration)
-			}
-			reporter.EnsurePublished(ctx)
-			if metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey) {
-				if !send(cliproxyexecutor.SuccessfulStreamTerminalChunk()) {
-					terminateReason = "context_done"
-					terminateErr = ctx.Err()
-				}
-			}
-		}
+		turn.closeSessionless()
+		logXAIWebsocketDisconnected(turn.executionSessionID, turn.authID, turn.wsURL, terminateReason, terminateErr)
+	}()
 
-		var param any
-		outputItemsByIndex := make(map[int64][]byte)
-		var outputItemsFallback [][]byte
-		recordedTranscript := false
-		for {
-			if ctx != nil && ctx.Err() != nil {
+	send := func(chunk cliproxyexecutor.StreamChunk) bool {
+		if ctx == nil {
+			out <- chunk
+			return true
+		}
+		select {
+		case out <- chunk:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	emitSuccessfulTerminal := func() {
+		if turn.sentGeneration != 0 && turn.idMapper != nil {
+			turn.state.rememberResponse(turn.idMapper.downstreamResponseID, turn.sentGeneration)
+		}
+		turn.reporter.EnsurePublished(ctx)
+		if metadataBool(turn.metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey) {
+			if !send(cliproxyexecutor.SuccessfulStreamTerminalChunk()) {
 				terminateReason = "context_done"
 				terminateErr = ctx.Err()
-				reporter.PublishFailure(ctx, ctx.Err())
+			}
+		}
+	}
+
+	var param any
+	outputItemsByIndex := make(map[int64][]byte)
+	var outputItemsFallback [][]byte
+	recordedTranscript := false
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			terminateReason = "context_done"
+			terminateErr = ctx.Err()
+			turn.reporter.PublishFailure(ctx, ctx.Err())
+			_ = send(cliproxyexecutor.StreamChunk{Err: ctx.Err()})
+			return
+		}
+		msgType, payload, errRead := readXAIWebsocketMessage(ctx, turn.sess, turn.conn, turn.readCh)
+		if errRead != nil {
+			if turn.sess != nil && ctx != nil && ctx.Err() != nil {
+				terminateReason = "context_done"
+				terminateErr = ctx.Err()
+				turn.reporter.PublishFailure(ctx, ctx.Err())
 				_ = send(cliproxyexecutor.StreamChunk{Err: ctx.Err()})
 				return
 			}
-			msgType, payload, errRead := readXAIWebsocketMessage(ctx, sess, conn, readCh)
-			if errRead != nil {
-				if sess != nil && ctx != nil && ctx.Err() != nil {
-					terminateReason = "context_done"
-					terminateErr = ctx.Err()
-					reporter.PublishFailure(ctx, ctx.Err())
-					_ = send(cliproxyexecutor.StreamChunk{Err: ctx.Err()})
-					return
+			terminateReason = "read_error"
+			terminateErr = errRead
+			helps.RecordAPIWebsocketError(ctx, e.cfg, "read", errRead)
+			turn.reporter.PublishFailure(ctx, errRead)
+			_ = send(cliproxyexecutor.StreamChunk{Err: errRead})
+			return
+		}
+		if msgType != websocket.TextMessage {
+			if msgType == websocket.BinaryMessage {
+				errBinary := fmt.Errorf("xai websockets executor: unexpected binary message")
+				terminateReason = "unexpected_binary"
+				terminateErr = errBinary
+				helps.RecordAPIWebsocketError(ctx, e.cfg, "unexpected_binary", errBinary)
+				turn.reporter.PublishFailure(ctx, errBinary)
+				if turn.sess != nil {
+					e.invalidateUpstreamConn(turn.sess, turn.conn, "unexpected_binary", errBinary)
 				}
-				terminateReason = "read_error"
-				terminateErr = errRead
-				helps.RecordAPIWebsocketError(ctx, e.cfg, "read", errRead)
-				reporter.PublishFailure(ctx, errRead)
-				_ = send(cliproxyexecutor.StreamChunk{Err: errRead})
+				_ = send(cliproxyexecutor.StreamChunk{Err: errBinary})
 				return
 			}
-			if msgType != websocket.TextMessage {
-				if msgType == websocket.BinaryMessage {
-					errBinary := fmt.Errorf("xai websockets executor: unexpected binary message")
-					terminateReason = "unexpected_binary"
-					terminateErr = errBinary
-					helps.RecordAPIWebsocketError(ctx, e.cfg, "unexpected_binary", errBinary)
-					reporter.PublishFailure(ctx, errBinary)
-					if sess != nil {
-						e.invalidateUpstreamConn(sess, conn, "unexpected_binary", errBinary)
-					}
-					_ = send(cliproxyexecutor.StreamChunk{Err: errBinary})
-					return
-				}
-				continue
-			}
+			continue
+		}
 
-			payload = bytes.TrimSpace(payload)
-			if len(payload) == 0 {
-				continue
-			}
-			reporter.MarkFirstResponseByte()
-			helps.AppendAPIWebsocketResponse(ctx, e.cfg, payload)
+		payload = bytes.TrimSpace(payload)
+		if len(payload) == 0 {
+			continue
+		}
+		turn.reporter.MarkFirstResponseByte()
+		helps.AppendAPIWebsocketResponse(ctx, e.cfg, payload)
 
-			if wsErr, ok := parseXAIWebsocketError(payload); ok {
-				statusCode := http.StatusInternalServerError
-				if statusProvider, okStatus := wsErr.(interface{ StatusCode() int }); okStatus && statusProvider.StatusCode() > 0 {
-					statusCode = statusProvider.StatusCode()
-				}
-				clearXAIReasoningReplayOnInvalidSignature(ctx, prepared.replayScope, statusCode, payload)
+		if wsErr, ok := parseXAIWebsocketError(payload); ok {
+			statusCode := http.StatusInternalServerError
+			if statusProvider, okStatus := wsErr.(interface{ StatusCode() int }); okStatus && statusProvider.StatusCode() > 0 {
+				statusCode = statusProvider.StatusCode()
+			}
+			clearXAIReasoningReplayOnInvalidSignature(ctx, turn.prepared.replayScope, statusCode, payload)
+			terminateReason = "upstream_error"
+			terminateErr = wsErr
+			helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", wsErr)
+			turn.reporter.PublishFailure(ctx, wsErr)
+			if turn.sess != nil {
+				e.invalidateUpstreamConnWithoutDisconnectNotify(turn.sess, turn.conn, "upstream_error", wsErr)
+			}
+			_ = send(cliproxyexecutor.StreamChunk{Err: wsErr})
+			return
+		}
+
+		for _, payload := range xaiNormalizeReasoningSummaryDataEvents(payload) {
+			turn.reporter.ObserveResponseMetadata(payload)
+			payload = xaiNormalizeResponseDone(payload)
+			eventType := gjson.GetBytes(payload, "type").String()
+			if terminalErr, ok := xaiTerminalStreamError(payload); ok {
+				clearXAIReasoningReplayOnInvalidSignature(ctx, turn.prepared.replayScope, terminalErr.code, payload)
 				terminateReason = "upstream_error"
-				terminateErr = wsErr
-				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", wsErr)
-				reporter.PublishFailure(ctx, wsErr)
-				if sess != nil {
-					e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "upstream_error", wsErr)
-				}
-				_ = send(cliproxyexecutor.StreamChunk{Err: wsErr})
+				terminateErr = terminalErr
+				helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", terminalErr)
+				turn.reporter.PublishFailure(ctx, terminalErr)
+				_ = send(cliproxyexecutor.StreamChunk{Err: terminalErr})
 				return
 			}
-
-			for _, payload := range xaiNormalizeReasoningSummaryDataEvents(payload) {
-				reporter.ObserveResponseMetadata(payload)
-				payload = xaiNormalizeResponseDone(payload)
-				eventType := gjson.GetBytes(payload, "type").String()
-				if terminalErr, ok := xaiTerminalStreamError(payload); ok {
-					clearXAIReasoningReplayOnInvalidSignature(ctx, prepared.replayScope, terminalErr.code, payload)
-					terminateReason = "upstream_error"
-					terminateErr = terminalErr
-					helps.RecordAPIWebsocketError(ctx, e.cfg, "upstream_error", terminalErr)
-					reporter.PublishFailure(ctx, terminalErr)
-					_ = send(cliproxyexecutor.StreamChunk{Err: terminalErr})
-					return
+			isTerminalEvent := eventType == "response.completed" || eventType == "response.done" || eventType == "error"
+			isSuccessfulTerminalEvent := eventType == "response.completed" || eventType == "response.done"
+			warmupCompletedPayload := []byte(nil)
+			switch eventType {
+			case "response.created":
+				if turn.warmupRequest {
+					warmupCompletedPayload = buildXAIWebsocketWarmupCompletedPayload(payload)
+					logXAIWebsocketWarmupCompleted(ctx, turn.executionSessionID, turn.authID, turn.wsURL, payload)
 				}
-				isTerminalEvent := eventType == "response.completed" || eventType == "response.done" || eventType == "error"
-				isSuccessfulTerminalEvent := eventType == "response.completed" || eventType == "response.done"
-				warmupCompletedPayload := []byte(nil)
-				switch eventType {
-				case "response.created":
-					if warmupRequest {
-						warmupCompletedPayload = buildXAIWebsocketWarmupCompletedPayload(payload)
-						logXAIWebsocketWarmupCompleted(ctx, executionSessionID, authID, wsURL, payload)
-					}
-				case "response.output_item.done":
-					xaiCollectOutputItemDone(payload, outputItemsByIndex, &outputItemsFallback)
-				case "response.completed":
-					logXAIWebsocketTerminalResponse(ctx, executionSessionID, authID, wsURL, eventType, payload)
-					if detail, ok := helps.ParseCodexUsage(payload); ok {
-						reporter.Observe(detail)
-					}
-					payload = xaiPatchCompletedOutput(payload, outputItemsByIndex, outputItemsFallback)
-					payload = xaiNormalizeReasoningSummaryData(payload)
-					cacheXAIReasoningReplayFromCompleted(ctx, prepared.replayScope, payload)
-					if !warmupRequest && idMapper != nil && idMapper.state != nil && !recordedTranscript {
-						idMapper.state.recordTranscriptTurn(wsReqBody, payload)
-						recordedTranscript = true
+			case "response.output_item.done":
+				xaiCollectOutputItemDone(payload, outputItemsByIndex, &outputItemsFallback)
+			case "response.completed":
+				logXAIWebsocketTerminalResponse(ctx, turn.executionSessionID, turn.authID, turn.wsURL, eventType, payload)
+				if detail, ok := helps.ParseCodexUsage(payload); ok {
+					turn.reporter.Observe(detail)
+				}
+				payload = xaiPatchCompletedOutput(payload, outputItemsByIndex, outputItemsFallback)
+				payload = xaiNormalizeReasoningSummaryData(payload)
+				cacheXAIReasoningReplayFromCompleted(ctx, turn.prepared.replayScope, payload)
+				if !turn.warmupRequest && turn.idMapper != nil && turn.idMapper.state != nil && !recordedTranscript {
+					turn.idMapper.state.recordTranscriptTurn(turn.wsReqBody, payload)
+					recordedTranscript = true
+				}
+			}
+
+			if cliproxyexecutor.DownstreamWebsocket(ctx) {
+				downstreamPayload := payload
+				downstreamWarmupCompletedPayload := warmupCompletedPayload
+				if turn.idMapper != nil {
+					downstreamPayload = turn.idMapper.downstreamResponsePayload(payload)
+					if len(warmupCompletedPayload) > 0 {
+						downstreamWarmupCompletedPayload = turn.idMapper.downstreamResponsePayload(warmupCompletedPayload)
 					}
 				}
-
-				if cliproxyexecutor.DownstreamWebsocket(ctx) {
-					downstreamPayload := payload
-					downstreamWarmupCompletedPayload := warmupCompletedPayload
-					if idMapper != nil {
-						downstreamPayload = idMapper.downstreamResponsePayload(payload)
-						if len(warmupCompletedPayload) > 0 {
-							downstreamWarmupCompletedPayload = idMapper.downstreamResponsePayload(warmupCompletedPayload)
-						}
+				for _, chunk := range turn.prepared.outputPolicy.RewriteWebsocket(downstreamPayload) {
+					if !send(cliproxyexecutor.StreamChunk{Payload: chunk}) {
+						terminateReason = "context_done"
+						terminateErr = ctx.Err()
+						turn.reporter.PublishFailure(ctx, terminateErr)
+						return
 					}
-					for _, chunk := range prepared.outputPolicy.RewriteWebsocket(downstreamPayload) {
+				}
+				if len(downstreamWarmupCompletedPayload) > 0 {
+					for _, chunk := range turn.prepared.outputPolicy.RewriteWebsocket(downstreamWarmupCompletedPayload) {
 						if !send(cliproxyexecutor.StreamChunk{Payload: chunk}) {
 							terminateReason = "context_done"
 							terminateErr = ctx.Err()
-							reporter.PublishFailure(ctx, terminateErr)
+							turn.reporter.PublishFailure(ctx, terminateErr)
 							return
 						}
 					}
-					if len(downstreamWarmupCompletedPayload) > 0 {
-						for _, chunk := range prepared.outputPolicy.RewriteWebsocket(downstreamWarmupCompletedPayload) {
-							if !send(cliproxyexecutor.StreamChunk{Payload: chunk}) {
-								terminateReason = "context_done"
-								terminateErr = ctx.Err()
-								reporter.PublishFailure(ctx, terminateErr)
-								return
-							}
-						}
-						emitSuccessfulTerminal()
-						return
-					}
-					if isTerminalEvent {
-						if isSuccessfulTerminalEvent {
-							emitSuccessfulTerminal()
-						}
-						return
-					}
-					continue
+					emitSuccessfulTerminal()
+					return
 				}
+				if isTerminalEvent {
+					if isSuccessfulTerminalEvent {
+						emitSuccessfulTerminal()
+					}
+					return
+				}
+				continue
+			}
 
-				payload = normalizeCodexWebsocketCompletion(payload)
-				line := encodeCodexWebsocketAsSSE(payload)
-				chunks := prepared.outputPolicy.TranslateStream(ctx, prepared.to, prepared.responseFormat, req.Model, prepared.originalPayload, prepared.body, line, &param)
+			payload = normalizeCodexWebsocketCompletion(payload)
+			line := encodeCodexWebsocketAsSSE(payload)
+			chunks := turn.prepared.outputPolicy.TranslateStream(ctx, turn.prepared.to, turn.prepared.responseFormat, turn.model, turn.prepared.originalPayload, turn.prepared.body, line, &param)
+			for i := range chunks {
+				if !send(cliproxyexecutor.StreamChunk{Payload: chunks[i]}) {
+					terminateReason = "context_done"
+					terminateErr = ctx.Err()
+					turn.reporter.PublishFailure(ctx, terminateErr)
+					return
+				}
+			}
+			if len(warmupCompletedPayload) > 0 {
+				line = encodeCodexWebsocketAsSSE(warmupCompletedPayload)
+				chunks = turn.prepared.outputPolicy.TranslateStream(ctx, turn.prepared.to, turn.prepared.responseFormat, turn.model, turn.prepared.originalPayload, turn.prepared.body, line, &param)
 				for i := range chunks {
 					if !send(cliproxyexecutor.StreamChunk{Payload: chunks[i]}) {
 						terminateReason = "context_done"
 						terminateErr = ctx.Err()
-						reporter.PublishFailure(ctx, terminateErr)
+						turn.reporter.PublishFailure(ctx, terminateErr)
 						return
 					}
 				}
-				if len(warmupCompletedPayload) > 0 {
-					line = encodeCodexWebsocketAsSSE(warmupCompletedPayload)
-					chunks = prepared.outputPolicy.TranslateStream(ctx, prepared.to, prepared.responseFormat, req.Model, prepared.originalPayload, prepared.body, line, &param)
-					for i := range chunks {
-						if !send(cliproxyexecutor.StreamChunk{Payload: chunks[i]}) {
-							terminateReason = "context_done"
-							terminateErr = ctx.Err()
-							reporter.PublishFailure(ctx, terminateErr)
-							return
-						}
-					}
-					emitSuccessfulTerminal()
-					return
-				}
-				if eventType == "response.completed" || eventType == "response.done" {
-					emitSuccessfulTerminal()
-					return
-				}
+				emitSuccessfulTerminal()
+				return
+			}
+			if eventType == "response.completed" || eventType == "response.done" {
+				emitSuccessfulTerminal()
+				return
 			}
 		}
-	}()
-	return &cliproxyexecutor.StreamResult{Headers: upstreamHeaders, Chunks: out}, nil
+	}
 }
 
 func (e *XAIWebsocketsExecutor) executeCompactionTriggerFromWebsocketContext(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, idMapper *xaiWebsocketRequestIDMapper) (*cliproxyexecutor.StreamResult, error) {

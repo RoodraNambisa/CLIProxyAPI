@@ -1176,46 +1176,16 @@ func (e *AntigravityExecutor) executeClaudeNonStream(ctx context.Context, auth *
 	to := sdktranslator.FromString("antigravity")
 	multiAgentResponse := helps.CodexPlaintextResponsePolicy(ctx, opts.Headers, e.cfg, from)
 
-	originalPayloadSource := req.Payload
-	if len(opts.OriginalRequest) > 0 {
-		originalPayloadSource = opts.OriginalRequest
-	}
-	originalPayload := originalPayloadSource
-	originalPayload, errValidate := validateAntigravityRequestSignatures(from, originalPayload)
-	if errValidate != nil {
-		return resp, errValidate
-	}
-	originalPayload = prepareAntigravityWebSearchTranslationPayload(auth, baseModel, originalPayload)
-	originalPayload, errNormalize := helps.NormalizeCodexMultiAgentRequest(ctx, opts.Headers, e.cfg, from, to, originalPayload)
-	if errNormalize != nil {
-		return resp, errNormalize
-	}
-	req.Payload = originalPayload
-	token, updatedAuth, errToken := e.ensureAccessToken(ctx, auth)
-	if errToken != nil {
-		return resp, errToken
-	}
-	if updatedAuth != nil {
-		auth = updatedAuth
-	}
-	originalTranslated := sdktranslator.TranslateRequest(from, to, baseModel, originalPayload, true)
-	translated := sdktranslator.TranslateRequest(from, to, baseModel, req.Payload, true)
-
-	translated, err = helps.ApplyThinkingWithSourcePayload(translated, req.Payload, opts.OriginalRequest, req.Model, from.String(), to.String(), e.Identifier())
+	token, auth, originalPayload, translated, err := e.prepareClaudePayload(ctx, auth, baseModel, req, opts, from, to)
 	if err != nil {
 		return resp, err
 	}
-
-	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
-	translated = helps.ApplyPayloadConfigWithRoot(e.cfg, baseModel, "antigravity", "request", translated, originalTranslated, requestedModel, opts.SourceFormat.String())
 	reporter.SetRequestServiceTierFromPayload(translated)
 	originalRef, translatedRef, unregisterBodies := helps.RequestBodyRefs(ctx, opts, originalPayload, translated)
 	defer unregisterBodies()
 	defer originalRef.Release()
 	defer translatedRef.Release()
-	originalPayloadSource = nil
 	originalPayload = nil
-	originalTranslated = nil
 	translated = nil
 	req.Payload = nil
 	opts.OriginalRequest = nil
@@ -1467,6 +1437,43 @@ attemptLoop:
 	return resp, err
 }
 
+// prepareClaudePayload applies the same source validation and translation to both response modes.
+func (e *AntigravityExecutor) prepareClaudePayload(ctx context.Context, auth *cliproxyauth.Auth, baseModel string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, from, to sdktranslator.Format) (string, *cliproxyauth.Auth, []byte, []byte, error) {
+	originalPayloadSource := req.Payload
+	if len(opts.OriginalRequest) > 0 {
+		originalPayloadSource = opts.OriginalRequest
+	}
+	originalPayload := originalPayloadSource
+	originalPayload, errValidate := validateAntigravityRequestSignatures(from, originalPayload)
+	if errValidate != nil {
+		return "", nil, nil, nil, errValidate
+	}
+	originalPayload = prepareAntigravityWebSearchTranslationPayload(auth, baseModel, originalPayload)
+	originalPayload, errNormalize := helps.NormalizeCodexMultiAgentRequest(ctx, opts.Headers, e.cfg, from, to, originalPayload)
+	if errNormalize != nil {
+		return "", nil, nil, nil, errNormalize
+	}
+	req.Payload = originalPayload
+	token, updatedAuth, errToken := e.ensureAccessToken(ctx, auth)
+	if errToken != nil {
+		return "", nil, nil, nil, errToken
+	}
+	if updatedAuth != nil {
+		auth = updatedAuth
+	}
+	originalTranslated := sdktranslator.TranslateRequest(from, to, baseModel, originalPayload, true)
+	translated := sdktranslator.TranslateRequest(from, to, baseModel, req.Payload, true)
+
+	translated, err := helps.ApplyThinkingWithSourcePayload(translated, req.Payload, opts.OriginalRequest, req.Model, from.String(), to.String(), e.Identifier())
+	if err != nil {
+		return "", nil, nil, nil, err
+	}
+
+	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
+	translated = helps.ApplyPayloadConfigWithRoot(e.cfg, baseModel, "antigravity", "request", translated, originalTranslated, requestedModel, opts.SourceFormat.String())
+	return token, auth, originalPayload, translated, nil
+}
+
 func (e *AntigravityExecutor) convertStreamToNonStream(stream []byte) []byte {
 	responseTemplate := ""
 	var traceID string
@@ -1681,38 +1688,10 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 	to := sdktranslator.FromString("antigravity")
 	multiAgentResponse := helps.CodexPlaintextResponsePolicy(ctx, opts.Headers, e.cfg, from)
 
-	originalPayloadSource := req.Payload
-	if len(opts.OriginalRequest) > 0 {
-		originalPayloadSource = opts.OriginalRequest
-	}
-	originalPayload := originalPayloadSource
-	originalPayload, errValidate := validateAntigravityRequestSignatures(from, originalPayload)
-	if errValidate != nil {
-		return nil, errValidate
-	}
-	originalPayload = prepareAntigravityWebSearchTranslationPayload(auth, baseModel, originalPayload)
-	originalPayload, errNormalize := helps.NormalizeCodexMultiAgentRequest(ctx, opts.Headers, e.cfg, from, to, originalPayload)
-	if errNormalize != nil {
-		return nil, errNormalize
-	}
-	req.Payload = originalPayload
-	token, updatedAuth, errToken := e.ensureAccessToken(ctx, auth)
-	if errToken != nil {
-		return nil, errToken
-	}
-	if updatedAuth != nil {
-		auth = updatedAuth
-	}
-	originalTranslated := sdktranslator.TranslateRequest(from, to, baseModel, originalPayload, true)
-	translated := sdktranslator.TranslateRequest(from, to, baseModel, req.Payload, true)
-
-	translated, err = helps.ApplyThinkingWithSourcePayload(translated, req.Payload, opts.OriginalRequest, req.Model, from.String(), to.String(), e.Identifier())
+	token, auth, originalPayload, translated, err := e.prepareClaudePayload(ctx, auth, baseModel, req, opts, from, to)
 	if err != nil {
 		return nil, err
 	}
-
-	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
-	translated = helps.ApplyPayloadConfigWithRoot(e.cfg, baseModel, "antigravity", "request", translated, originalTranslated, requestedModel, opts.SourceFormat.String())
 	reporter.SetRequestServiceTierFromPayload(translated)
 	translated, _ = sjson.DeleteBytes(translated, "request.stream")
 	originalRef, translatedRef, unregisterBodies := helps.RequestBodyRefs(ctx, opts, originalPayload, translated)
@@ -1727,9 +1706,7 @@ func (e *AntigravityExecutor) ExecuteStream(ctx context.Context, auth *cliproxya
 			cleanupBodies()
 		}
 	}()
-	originalPayloadSource = nil
 	originalPayload = nil
-	originalTranslated = nil
 	translated = nil
 	req.Payload = nil
 	opts.OriginalRequest = nil
@@ -1921,116 +1898,11 @@ attemptLoop:
 			replayAccumulator := helps.NewAntigravityReasoningReplayAccumulator(replayScope, requestPayload)
 			helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
 			out := make(chan cliproxyexecutor.StreamChunk)
-			go func(resp *http.Response) {
-				defer close(out)
-				defer cleanupBodies()
-				replayComplete := false
-				defer func() {
-					if replayComplete && replayAccumulator != nil {
-						replayAccumulator.Flush(ctx)
-					}
-					if errClose := resp.Body.Close(); errClose != nil {
-						log.Errorf("antigravity executor: close response body error: %v", errClose)
-					}
-				}()
-				scanner := bufio.NewScanner(resp.Body)
-				scanner.Buffer(nil, streamScannerBuffer)
-				send := func(chunk cliproxyexecutor.StreamChunk) bool {
-					select {
-					case out <- chunk:
-						return true
-					case <-ctx.Done():
-						return false
-					}
-				}
-				var param any
-				markerRequested := metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey)
-				protocolFailed := false
-				var protocolErr error
-				terminalSeen := false
-				for scanner.Scan() {
-					line := scanner.Bytes()
-					helps.AppendAPIResponseChunk(ctx, e.cfg, line)
-					if replayAccumulator != nil {
-						replayAccumulator.ObserveSSELine(line)
-					}
-					rawPayload := helps.JSONPayload(line)
-					if rawPayload == nil {
-						continue
-					}
-					if helps.IsJSONStreamProtocolError(rawPayload) {
-						protocolFailed = true
-						if protocolErr == nil {
-							protocolErr = helps.JSONStreamProtocolError("antigravity", rawPayload)
-						}
-					}
-					terminal := helps.IsGeminiStreamTerminal(rawPayload)
-					detail, usagePresent := helps.ParseAntigravityStreamUsage(rawPayload)
-					if usagePresent || detail.ResponseModel != "" || detail.ResponseServiceTier != "" {
-						reporter.Observe(detail)
-					}
-
-					// Filter usage metadata for all models
-					// Only retain usage statistics in the terminal chunk
-					line = helps.FilterSSEUsageMetadata(line)
-
-					payload := helps.JSONPayload(line)
-					if payload == nil {
-						continue
-					}
-
-					payload = e.resolveWebSearchGroundingURLs(ctx, auth, from, originalRef.Bytes(), translatedRef.Bytes(), payload)
-					chunks := multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), translatedRef.Bytes(), bytes.Clone(payload), &param)
-					for i := range chunks {
-						if !send(cliproxyexecutor.StreamChunk{Payload: chunks[i]}) {
-							return
-						}
-					}
-					terminalSeen = terminalSeen || terminal
-					terminalReady := terminal && !helps.GeminiTerminalAwaitsUsage(rawPayload) || terminalSeen && usagePresent
-					if markerRequested && terminalReady && !protocolFailed && scanner.Err() == nil {
-						tail := multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), translatedRef.Bytes(), []byte("[DONE]"), &param)
-						for i := range tail {
-							if !send(cliproxyexecutor.StreamChunk{Payload: tail[i]}) {
-								return
-							}
-						}
-						reporter.EnsurePublished(ctx)
-						if !send(cliproxyexecutor.SuccessfulStreamTerminalChunk()) {
-							return
-						}
-						replayComplete = true
-						return
-					}
-				}
-				if errScan := scanner.Err(); errScan != nil {
-					helps.RecordAPIResponseError(ctx, e.cfg, errScan)
-					reporter.PublishFailure(ctx, errScan)
-					send(cliproxyexecutor.StreamChunk{Err: errScan})
-				} else if terminalSeen && !protocolFailed {
-					tail := multiAgentResponse.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), translatedRef.Bytes(), []byte("[DONE]"), &param)
-					for i := range tail {
-						if !send(cliproxyexecutor.StreamChunk{Payload: tail[i]}) {
-							return
-						}
-					}
-					reporter.EnsurePublished(ctx)
-					if markerRequested {
-						if !send(cliproxyexecutor.SuccessfulStreamTerminalChunk()) {
-							return
-						}
-					}
-					replayComplete = true
-				} else {
-					streamErr := protocolErr
-					if streamErr == nil {
-						streamErr = helps.IncompleteStreamError("antigravity")
-					}
-					helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
-					reporter.PublishFailure(ctx, streamErr)
-					send(cliproxyexecutor.StreamChunk{Err: streamErr})
-				}
-			}(httpResp)
+			go e.forwardAntigravityStream(ctx, httpResp, out, &antigravityStreamTurn{
+				cleanupBodies: cleanupBodies, originalRef: originalRef, translatedRef: translatedRef,
+				multiAgentResponse: multiAgentResponse, replayAccumulator: replayAccumulator, reporter: reporter,
+				auth: auth, from: from, to: to, metadata: opts.Metadata, model: req.Model,
+			})
 			cleanupInStream = true
 			return &cliproxyexecutor.StreamResult{Headers: httpResp.Header.Clone(), Chunks: out}, nil
 		}
@@ -2047,6 +1919,130 @@ attemptLoop:
 	}
 
 	return nil, err
+}
+
+// Keep only the release-aware body references for the lifetime of the upstream stream.
+type antigravityStreamTurn struct {
+	cleanupBodies              func()
+	originalRef, translatedRef *cliproxyexecutor.ReleasableBytes
+	multiAgentResponse         helps.CodexMultiAgentResponsePolicy
+	replayAccumulator          *helps.AntigravityReasoningReplayAccumulator
+	reporter                   *helps.UsageReporter
+	auth                       *cliproxyauth.Auth
+	from, to                   sdktranslator.Format
+	metadata                   map[string]any
+	model                      string
+}
+
+func (e *AntigravityExecutor) forwardAntigravityStream(ctx context.Context, resp *http.Response, out chan cliproxyexecutor.StreamChunk, stream *antigravityStreamTurn) {
+	defer close(out)
+	defer stream.cleanupBodies()
+	replayComplete := false
+	defer func() {
+		if replayComplete && stream.replayAccumulator != nil {
+			stream.replayAccumulator.Flush(ctx)
+		}
+		if errClose := resp.Body.Close(); errClose != nil {
+			log.Errorf("antigravity executor: close response body error: %v", errClose)
+		}
+	}()
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(nil, streamScannerBuffer)
+	send := func(chunk cliproxyexecutor.StreamChunk) bool {
+		select {
+		case out <- chunk:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	var param any
+	markerRequested := metadataBool(stream.metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey)
+	protocolFailed := false
+	var protocolErr error
+	terminalSeen := false
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		helps.AppendAPIResponseChunk(ctx, e.cfg, line)
+		if stream.replayAccumulator != nil {
+			stream.replayAccumulator.ObserveSSELine(line)
+		}
+		rawPayload := helps.JSONPayload(line)
+		if rawPayload == nil {
+			continue
+		}
+		if helps.IsJSONStreamProtocolError(rawPayload) {
+			protocolFailed = true
+			if protocolErr == nil {
+				protocolErr = helps.JSONStreamProtocolError("antigravity", rawPayload)
+			}
+		}
+		terminal := helps.IsGeminiStreamTerminal(rawPayload)
+		detail, usagePresent := helps.ParseAntigravityStreamUsage(rawPayload)
+		if usagePresent || detail.ResponseModel != "" || detail.ResponseServiceTier != "" {
+			stream.reporter.Observe(detail)
+		}
+
+		// Filter usage metadata for all models
+		// Only retain usage statistics in the terminal chunk
+		line = helps.FilterSSEUsageMetadata(line)
+
+		payload := helps.JSONPayload(line)
+		if payload == nil {
+			continue
+		}
+
+		payload = e.resolveWebSearchGroundingURLs(ctx, stream.auth, stream.from, stream.originalRef.Bytes(), stream.translatedRef.Bytes(), payload)
+		chunks := stream.multiAgentResponse.TranslateStream(ctx, stream.to, stream.from, stream.model, stream.originalRef.Bytes(), stream.translatedRef.Bytes(), bytes.Clone(payload), &param)
+		for i := range chunks {
+			if !send(cliproxyexecutor.StreamChunk{Payload: chunks[i]}) {
+				return
+			}
+		}
+		terminalSeen = terminalSeen || terminal
+		terminalReady := terminal && !helps.GeminiTerminalAwaitsUsage(rawPayload) || terminalSeen && usagePresent
+		if markerRequested && terminalReady && !protocolFailed && scanner.Err() == nil {
+			tail := stream.multiAgentResponse.TranslateStream(ctx, stream.to, stream.from, stream.model, stream.originalRef.Bytes(), stream.translatedRef.Bytes(), []byte("[DONE]"), &param)
+			for i := range tail {
+				if !send(cliproxyexecutor.StreamChunk{Payload: tail[i]}) {
+					return
+				}
+			}
+			stream.reporter.EnsurePublished(ctx)
+			if !send(cliproxyexecutor.SuccessfulStreamTerminalChunk()) {
+				return
+			}
+			replayComplete = true
+			return
+		}
+	}
+	if errScan := scanner.Err(); errScan != nil {
+		helps.RecordAPIResponseError(ctx, e.cfg, errScan)
+		stream.reporter.PublishFailure(ctx, errScan)
+		send(cliproxyexecutor.StreamChunk{Err: errScan})
+	} else if terminalSeen && !protocolFailed {
+		tail := stream.multiAgentResponse.TranslateStream(ctx, stream.to, stream.from, stream.model, stream.originalRef.Bytes(), stream.translatedRef.Bytes(), []byte("[DONE]"), &param)
+		for i := range tail {
+			if !send(cliproxyexecutor.StreamChunk{Payload: tail[i]}) {
+				return
+			}
+		}
+		stream.reporter.EnsurePublished(ctx)
+		if markerRequested {
+			if !send(cliproxyexecutor.SuccessfulStreamTerminalChunk()) {
+				return
+			}
+		}
+		replayComplete = true
+	} else {
+		streamErr := protocolErr
+		if streamErr == nil {
+			streamErr = helps.IncompleteStreamError("antigravity")
+		}
+		helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
+		stream.reporter.PublishFailure(ctx, streamErr)
+		send(cliproxyexecutor.StreamChunk{Err: streamErr})
+	}
 }
 
 // Refresh refreshes the authentication credentials using the refresh token.
