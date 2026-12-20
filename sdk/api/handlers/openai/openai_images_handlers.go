@@ -275,7 +275,11 @@ func (h *OpenAIImagesAPIHandler) handleImagesRequest(c *gin.Context, req openAII
 		c.Request = c.Request.WithContext(coreauth.InheritClientRequest(c.Request.Context(), admissionCtx))
 	}
 	if concurrency := h.webImageAggregationConcurrency(c, providers, count, imageConfig); concurrency > 0 {
-		h.handleParallelWebImages(c, rawJSON, imageModel, codexModel, req, op, count, responseFormat, ignoreUnsupportedImageParams, imageConfig, concurrency)
+		batch := webImageBatch{
+			h: h, c: c, req: req, raw: rawJSON, imageModel: imageModel, codexModel: codexModel,
+			ignoreUnsupported: ignoreUnsupportedImageParams, snapshot: imageConfig, concurrency: concurrency,
+		}
+		batch.run(count, op, responseFormat)
 		return
 	}
 	if req.Stream {
