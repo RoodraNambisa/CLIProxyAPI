@@ -51,11 +51,10 @@ type ConvertCliToOpenAIParams struct {
 func ConvertCodexResponseToOpenAI(_ context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
 	if *param == nil {
 		*param = &ConvertCliToOpenAIParams{
-			Model:                 modelName,
-			CreatedAt:             0,
-			ResponseID:            "",
-			FunctionCallIndex:     -1,
-			LastImageHashByItemID: make(map[string][32]byte),
+			Model:             modelName,
+			CreatedAt:         0,
+			ResponseID:        "",
+			FunctionCallIndex: -1,
 		}
 	}
 
@@ -75,10 +74,10 @@ func ConvertCodexResponseToOpenAI(_ context.Context, modelName string, originalR
 	if dataType == "response.created" {
 		id := rootResult.Get("response.id").Str
 		if id != p.ResponseID || p.terminalEmitted {
-			*p = ConvertCliToOpenAIParams{FunctionCallIndex: -1, ResponseID: id}
+			*p = ConvertCliToOpenAIParams{FunctionCallIndex: -1, ResponseID: strings.Clone(id)}
 		}
 		p.CreatedAt = rootResult.Get("response.created_at").Int()
-		p.Model = rootResult.Get("response.model").Str
+		p.Model = strings.Clone(rootResult.Get("response.model").Str)
 		return nil
 	}
 	if p.terminalEmitted {
@@ -87,49 +86,19 @@ func ConvertCodexResponseToOpenAI(_ context.Context, modelName string, originalR
 	terminal := dataType == "response.completed" || dataType == "response.incomplete" || dataType == "response.done"
 	if terminal {
 		if p.ResponseID == "" {
-			p.ResponseID = rootResult.Get("response.id").Str
+			p.ResponseID = strings.Clone(rootResult.Get("response.id").Str)
 		}
 		if p.CreatedAt == 0 {
 			p.CreatedAt = rootResult.Get("response.created_at").Int()
 		}
 	}
 
-	// Extract and set the model version.
-	cachedModel := p.Model
-	if modelResult := gjson.GetBytes(rawJSON, "model"); modelResult.Exists() {
-		template, _ = sjson.SetBytes(template, "model", modelResult.String())
-	} else if cachedModel != "" {
-		template, _ = sjson.SetBytes(template, "model", cachedModel)
-	} else if modelName != "" {
-		template, _ = sjson.SetBytes(template, "model", modelName)
+	partialImage := dataType == "response.image_generation_call.partial_image"
+	if partialImage ||
+		(dataType == "response.output_item.done" && rootResult.Get("item.type").Str == "image_generation_call") {
+		return p.imageEvent(template, modelName, rootResult, partialImage)
 	}
-
-	template, _ = sjson.SetBytes(template, "created", p.CreatedAt)
-
-	// Extract and set the response ID.
-	template, _ = sjson.SetBytes(template, "id", p.ResponseID)
-
-	// Extract and set usage metadata (token counts).
-	if usageResult := gjson.GetBytes(rawJSON, "response.usage"); usageResult.Exists() {
-		if outputTokensResult := usageResult.Get("output_tokens"); outputTokensResult.Exists() {
-			template, _ = sjson.SetBytes(template, "usage.completion_tokens", outputTokensResult.Int())
-		}
-		if totalTokensResult := usageResult.Get("total_tokens"); totalTokensResult.Exists() {
-			template, _ = sjson.SetBytes(template, "usage.total_tokens", totalTokensResult.Int())
-		}
-		if inputTokensResult := usageResult.Get("input_tokens"); inputTokensResult.Exists() {
-			template, _ = sjson.SetBytes(template, "usage.prompt_tokens", inputTokensResult.Int())
-		}
-		if cachedTokensResult := usageResult.Get("input_tokens_details.cached_tokens"); cachedTokensResult.Exists() {
-			template, _ = sjson.SetBytes(template, "usage.prompt_tokens_details.cached_tokens", cachedTokensResult.Int())
-		}
-		if cacheWriteTokensResult := usageResult.Get("input_tokens_details.cache_write_tokens"); cacheWriteTokensResult.Exists() {
-			template, _ = sjson.SetBytes(template, "usage.prompt_tokens_details.cached_creation_tokens", cacheWriteTokensResult.Int())
-		}
-		if reasoningTokensResult := usageResult.Get("output_tokens_details.reasoning_tokens"); reasoningTokensResult.Exists() {
-			template, _ = sjson.SetBytes(template, "usage.completion_tokens_details.reasoning_tokens", reasoningTokensResult.Int())
-		}
-	}
+	template = p.chatChunk(template, modelName, rootResult.Get("model"), rootResult.Get("response.usage"))
 
 	messageChunks, handled := p.messages.chunks(dataType, rootResult, template, terminal)
 	if handled {
@@ -155,39 +124,6 @@ func ConvertCodexResponseToOpenAI(_ context.Context, modelName string, originalR
 		template, _ = sjson.SetBytes(template, "choices.0.delta.role", "assistant")
 		template, _ = sjson.SetBytes(template, "choices.0.delta.reasoning_content", "\n\n")
 		p.messages.newlines = 2
-	} else if dataType == "response.image_generation_call.partial_image" {
-		itemID := rootResult.Get("item_id").String()
-		b64 := rootResult.Get("partial_image_b64").String()
-		if b64 == "" {
-			return [][]byte{}
-		}
-		if itemID != "" {
-			p := (*param).(*ConvertCliToOpenAIParams)
-			if p.LastImageHashByItemID == nil {
-				p.LastImageHashByItemID = make(map[string][32]byte)
-			}
-			hash := sha256.Sum256([]byte(b64))
-			if last, ok := p.LastImageHashByItemID[itemID]; ok && last == hash {
-				return [][]byte{}
-			}
-			p.LastImageHashByItemID[itemID] = hash
-		}
-
-		outputFormat := rootResult.Get("output_format").String()
-		mimeType := mimeTypeFromCodexOutputFormat(outputFormat)
-		imageURL := "data:" + mimeType + ";base64," + b64
-
-		imagesResult := gjson.GetBytes(template, "choices.0.delta.images")
-		if !imagesResult.Exists() || !imagesResult.IsArray() {
-			template, _ = sjson.SetRawBytes(template, "choices.0.delta.images", []byte(`[]`))
-		}
-		imageIndex := len(gjson.GetBytes(template, "choices.0.delta.images").Array())
-		imagePayload := []byte(`{"type":"image_url","image_url":{"url":""}}`)
-		imagePayload, _ = sjson.SetBytes(imagePayload, "index", imageIndex)
-		imagePayload, _ = sjson.SetBytes(imagePayload, "image_url.url", imageURL)
-
-		template, _ = sjson.SetBytes(template, "choices.0.delta.role", "assistant")
-		template, _ = sjson.SetRawBytes(template, "choices.0.delta.images.-1", imagePayload)
 	} else if terminal {
 		p.terminalEmitted = true
 		finishReason, nativeFinishReason := codexOpenAIFinishReason(rootResult, p.FunctionCallIndex != -1)
@@ -201,52 +137,124 @@ func ConvertCodexResponseToOpenAI(_ context.Context, modelName string, originalR
 		}
 		return append(messageChunks, template)
 	} else if dataType == "response.output_item.done" {
-		itemResult := rootResult.Get("item")
-		if !itemResult.Exists() {
-			return [][]byte{}
-		}
-		itemType := itemResult.Get("type").String()
-		if itemType == "image_generation_call" {
-			itemID := itemResult.Get("id").String()
-			b64 := itemResult.Get("result").String()
-			if b64 == "" {
-				return [][]byte{}
-			}
-			if itemID != "" {
-				p := (*param).(*ConvertCliToOpenAIParams)
-				if p.LastImageHashByItemID == nil {
-					p.LastImageHashByItemID = make(map[string][32]byte)
-				}
-				hash := sha256.Sum256([]byte(b64))
-				if last, ok := p.LastImageHashByItemID[itemID]; ok && last == hash {
-					return [][]byte{}
-				}
-				p.LastImageHashByItemID[itemID] = hash
-			}
-
-			outputFormat := itemResult.Get("output_format").String()
-			mimeType := mimeTypeFromCodexOutputFormat(outputFormat)
-			imageURL := "data:" + mimeType + ";base64," + b64
-
-			imagesResult := gjson.GetBytes(template, "choices.0.delta.images")
-			if !imagesResult.Exists() || !imagesResult.IsArray() {
-				template, _ = sjson.SetRawBytes(template, "choices.0.delta.images", []byte(`[]`))
-			}
-			imageIndex := len(gjson.GetBytes(template, "choices.0.delta.images").Array())
-			imagePayload := []byte(`{"type":"image_url","image_url":{"url":""}}`)
-			imagePayload, _ = sjson.SetBytes(imagePayload, "index", imageIndex)
-			imagePayload, _ = sjson.SetBytes(imagePayload, "image_url.url", imageURL)
-
-			template, _ = sjson.SetBytes(template, "choices.0.delta.role", "assistant")
-			template, _ = sjson.SetRawBytes(template, "choices.0.delta.images.-1", imagePayload)
-			return [][]byte{template}
-		}
 		return nil
-
 	} else {
 		return [][]byte{}
 	}
 
+	return [][]byte{template}
+}
+
+func applyCodexChatUsage(template []byte, usageResult gjson.Result) []byte {
+	if !usageResult.Exists() {
+		return template
+	}
+	if outputTokensResult := usageResult.Get("output_tokens"); outputTokensResult.Exists() {
+		template, _ = sjson.SetBytes(template, "usage.completion_tokens", outputTokensResult.Int())
+	}
+	if totalTokensResult := usageResult.Get("total_tokens"); totalTokensResult.Exists() {
+		template, _ = sjson.SetBytes(template, "usage.total_tokens", totalTokensResult.Int())
+	}
+	if inputTokensResult := usageResult.Get("input_tokens"); inputTokensResult.Exists() {
+		template, _ = sjson.SetBytes(template, "usage.prompt_tokens", inputTokensResult.Int())
+	}
+	if cachedTokensResult := usageResult.Get("input_tokens_details.cached_tokens"); cachedTokensResult.Exists() {
+		template, _ = sjson.SetBytes(template, "usage.prompt_tokens_details.cached_tokens", cachedTokensResult.Int())
+	}
+	if cacheWriteTokensResult := usageResult.Get("input_tokens_details.cache_write_tokens"); cacheWriteTokensResult.Exists() {
+		template, _ = sjson.SetBytes(template, "usage.prompt_tokens_details.cached_creation_tokens", cacheWriteTokensResult.Int())
+	}
+	if reasoningTokensResult := usageResult.Get("output_tokens_details.reasoning_tokens"); reasoningTokensResult.Exists() {
+		template, _ = sjson.SetBytes(template, "usage.completion_tokens_details.reasoning_tokens", reasoningTokensResult.Int())
+	}
+	return template
+}
+
+func (p *ConvertCliToOpenAIParams) chatChunk(template []byte, modelName string, modelResult, usage gjson.Result) []byte {
+	// Extract and set the model version.
+	cachedModel := p.Model
+	if modelResult.Exists() {
+		template, _ = sjson.SetBytes(template, "model", modelResult.String())
+	} else if cachedModel != "" {
+		template, _ = sjson.SetBytes(template, "model", cachedModel)
+	} else if modelName != "" {
+		template, _ = sjson.SetBytes(template, "model", modelName)
+	}
+
+	template, _ = sjson.SetBytes(template, "created", p.CreatedAt)
+
+	// Extract and set the response ID.
+	template, _ = sjson.SetBytes(template, "id", p.ResponseID)
+
+	return applyCodexChatUsage(template, usage)
+}
+
+// Read image fields in one pass; looking up every optional field separately
+// repeatedly scans the entire Base64 string when the field is absent.
+func (p *ConvertCliToOpenAIParams) imageEvent(template []byte, modelName string, event gjson.Result, partial bool) [][]byte {
+	var model, usage gjson.Result
+	var id, data, format string
+	event.ForEach(func(key, value gjson.Result) bool {
+		switch key.Str {
+		case "item_id":
+			if partial {
+				id = value.String()
+			}
+		case "partial_image_b64":
+			if partial {
+				data = value.String()
+			}
+		case "output_format":
+			if partial {
+				format = value.String()
+			}
+		case "item":
+			if partial {
+				return true
+			}
+			value.ForEach(func(k, v gjson.Result) bool {
+				switch k.Str {
+				case "id":
+					id = v.String()
+				case "result":
+					data = v.String()
+				case "output_format":
+					format = v.String()
+				}
+				return true
+			})
+		case "model":
+			model = value
+		case "response":
+			usage = value.Get("usage")
+		}
+		return true
+	})
+	return p.imageChunk(p.chatChunk(template, modelName, model, usage), id, data, format)
+}
+
+// Partial and final frames sometimes contain the same image. Retain only
+// its last digest per item, and insert the large payload after the metadata.
+func (p *ConvertCliToOpenAIParams) imageChunk(template []byte, itemID, b64, outputFormat string) [][]byte {
+	if b64 == "" {
+		return [][]byte{}
+	}
+	if itemID != "" {
+		if p.LastImageHashByItemID == nil {
+			p.LastImageHashByItemID = make(map[string][32]byte)
+		}
+		hash := sha256.Sum256([]byte(b64))
+		if last, ok := p.LastImageHashByItemID[itemID]; ok && last == hash {
+			return [][]byte{}
+		}
+		// Parsed identifiers may share storage with a multi-megabyte frame.
+		p.LastImageHashByItemID[strings.Clone(itemID)] = hash
+	}
+
+	template, _ = sjson.SetBytes(template, "choices.0.delta.role", "assistant")
+	template, _ = sjson.SetRawBytes(template, "choices.0.delta.images", []byte(`[{"type":"image_url","image_url":{"url":""},"index":0}]`))
+	imageURL := "data:" + mimeTypeFromCodexOutputFormat(outputFormat) + ";base64," + b64
+	template, _ = sjson.SetBytes(template, "choices.0.delta.images.0.image_url.url", imageURL)
 	return [][]byte{template}
 }
 
@@ -293,28 +301,7 @@ func ConvertCodexResponseToOpenAINonStream(_ context.Context, _ string, original
 	if idResult := responseResult.Get("id"); idResult.Exists() {
 		template, _ = sjson.SetBytes(template, "id", idResult.String())
 	}
-
-	// Extract and set usage metadata (token counts).
-	if usageResult := responseResult.Get("usage"); usageResult.Exists() {
-		if outputTokensResult := usageResult.Get("output_tokens"); outputTokensResult.Exists() {
-			template, _ = sjson.SetBytes(template, "usage.completion_tokens", outputTokensResult.Int())
-		}
-		if totalTokensResult := usageResult.Get("total_tokens"); totalTokensResult.Exists() {
-			template, _ = sjson.SetBytes(template, "usage.total_tokens", totalTokensResult.Int())
-		}
-		if inputTokensResult := usageResult.Get("input_tokens"); inputTokensResult.Exists() {
-			template, _ = sjson.SetBytes(template, "usage.prompt_tokens", inputTokensResult.Int())
-		}
-		if cachedTokensResult := usageResult.Get("input_tokens_details.cached_tokens"); cachedTokensResult.Exists() {
-			template, _ = sjson.SetBytes(template, "usage.prompt_tokens_details.cached_tokens", cachedTokensResult.Int())
-		}
-		if cacheWriteTokensResult := usageResult.Get("input_tokens_details.cache_write_tokens"); cacheWriteTokensResult.Exists() {
-			template, _ = sjson.SetBytes(template, "usage.prompt_tokens_details.cached_creation_tokens", cacheWriteTokensResult.Int())
-		}
-		if reasoningTokensResult := usageResult.Get("output_tokens_details.reasoning_tokens"); reasoningTokensResult.Exists() {
-			template, _ = sjson.SetBytes(template, "usage.completion_tokens_details.reasoning_tokens", reasoningTokensResult.Int())
-		}
-	}
+	template = applyCodexChatUsage(template, responseResult.Get("usage"))
 
 	// Process the output array for content and function calls
 	var toolCalls [][]byte

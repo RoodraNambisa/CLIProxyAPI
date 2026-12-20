@@ -58,6 +58,47 @@ func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream,
 
 	root := gjson.ParseBytes(rawJSON)
 
+	out = applyChatReasoningEffort(out, root, modelName)
+	// Model mapping to specify which Claude Code model to use
+	out, _ = sjson.SetBytes(out, "model", modelName)
+
+	// Max tokens configuration with fallback to default value
+	if maxTokens := root.Get("max_tokens"); maxTokens.Exists() {
+		out, _ = sjson.SetBytes(out, "max_tokens", maxTokens.Int())
+	}
+
+	// Temperature setting for controlling response randomness
+	if temp := root.Get("temperature"); temp.Exists() {
+		out, _ = sjson.SetBytes(out, "temperature", temp.Float())
+	} else if topP := root.Get("top_p"); topP.Exists() {
+		// Top P setting for nucleus sampling (filtered out if temperature is set)
+		out, _ = sjson.SetBytes(out, "top_p", topP.Float())
+	}
+
+	// Stop sequences configuration for custom termination conditions
+	if stop := root.Get("stop"); stop.Exists() {
+		if stop.IsArray() {
+			var stopSequences []string
+			stop.ForEach(func(_, value gjson.Result) bool {
+				stopSequences = append(stopSequences, value.String())
+				return true
+			})
+			if len(stopSequences) > 0 {
+				out, _ = sjson.SetBytes(out, "stop_sequences", stopSequences)
+			}
+		} else {
+			out, _ = sjson.SetBytes(out, "stop_sequences", []string{stop.String()})
+		}
+	}
+
+	// Stream configuration to enable or disable streaming responses
+	out, _ = sjson.SetBytes(out, "stream", stream)
+
+	out = applyChatTools(out, root)
+	return applyChatMessages(out, root.Get("messages"), preserveThinking)
+}
+
+func applyChatReasoningEffort(out []byte, root gjson.Result, modelName string) []byte {
 	// Convert OpenAI reasoning_effort to Claude thinking config.
 	if v := root.Get("reasoning_effort"); v.Exists() {
 		effort := strings.ToLower(strings.TrimSpace(v.String()))
@@ -106,190 +147,148 @@ func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream,
 			}
 		}
 	}
+	return out
+}
 
-	// Helper for generating tool call IDs in the form: toolu_<alphanum>
-	// This ensures unique identifiers for tool calls in the Claude Code format
-	genToolCallID := func() string {
-		const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-		var b strings.Builder
-		// 24 chars random suffix for uniqueness
-		for i := 0; i < 24; i++ {
-			n, _ := rand.Int(rand.Reader, big.NewInt(int64(len(letters))))
-			b.WriteByte(letters[n.Int64()])
-		}
-		return "toolu_" + b.String()
+// Helper for generating tool call IDs in the form: toolu_<alphanum>
+// This ensures unique identifiers for tool calls in the Claude Code format
+func genToolCallID() string {
+	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	var b strings.Builder
+	// 24 chars random suffix for uniqueness
+	for i := 0; i < 24; i++ {
+		n, _ := rand.Int(rand.Reader, big.NewInt(int64(len(letters))))
+		b.WriteByte(letters[n.Int64()])
 	}
+	return "toolu_" + b.String()
+}
 
-	// Model mapping to specify which Claude Code model to use
-	out, _ = sjson.SetBytes(out, "model", modelName)
-
-	// Max tokens configuration with fallback to default value
-	if maxTokens := root.Get("max_tokens"); maxTokens.Exists() {
-		out, _ = sjson.SetBytes(out, "max_tokens", maxTokens.Int())
+func applyChatMessages(out []byte, messages gjson.Result, preserveThinking bool) []byte {
+	if !messages.IsArray() {
+		return out
 	}
-
-	// Temperature setting for controlling response randomness
-	if temp := root.Get("temperature"); temp.Exists() {
-		out, _ = sjson.SetBytes(out, "temperature", temp.Float())
-	} else if topP := root.Get("top_p"); topP.Exists() {
-		// Top P setting for nucleus sampling (filtered out if temperature is set)
-		out, _ = sjson.SetBytes(out, "top_p", topP.Float())
-	}
-
-	// Stop sequences configuration for custom termination conditions
-	if stop := root.Get("stop"); stop.Exists() {
-		if stop.IsArray() {
-			var stopSequences []string
-			stop.ForEach(func(_, value gjson.Result) bool {
-				stopSequences = append(stopSequences, value.String())
-				return true
-			})
-			if len(stopSequences) > 0 {
-				out, _ = sjson.SetBytes(out, "stop_sequences", stopSequences)
+	lastToolMessage := make(map[string]gjson.Result)
+	messages.ForEach(func(_, message gjson.Result) bool {
+		if message.Get("role").String() == "tool" {
+			if id := message.Get("tool_call_id").String(); id != "" {
+				lastToolMessage[id] = message
 			}
-		} else {
-			out, _ = sjson.SetBytes(out, "stop_sequences", []string{stop.String()})
+		}
+		return true
+	})
+	emittedToolResults := make(map[string]bool)
+	var systems, history [][]byte
+	messages.ForEach(func(_, message gjson.Result) bool {
+		role := message.Get("role").String()
+		contentResult := message.Get("content")
+		if common.IsClaudeSystemInputRole(role) {
+			role = "system"
+		}
+
+		switch role {
+		case "system":
+			systems = append(systems, common.ClaudeSystemInputBlocks(contentResult, message)...)
+		case "assistant", "user":
+			history = append(history, chatClaudeTurn(message, role, contentResult, preserveThinking))
+		case "tool":
+			// Handle tool result messages conversion
+			toolCallID := message.Get("tool_call_id").String()
+			targetMessage := message
+			if toolCallID != "" {
+				if emittedToolResults[toolCallID] {
+					return true
+				}
+				emittedToolResults[toolCallID] = true
+				targetMessage = lastToolMessage[toolCallID]
+			}
+			history = append(history, chatClaudeToolResult(targetMessage, toolCallID))
+		}
+		return true
+	})
+	if len(systems) > 0 {
+		out = common.SetRawArrayItems(out, "system", systems)
+		// Keep a minimal turn for system-only input.
+		if len(history) == 0 {
+			history = append(history, []byte(`{"role":"user","content":[{"type":"text","text":""}]}`))
+		}
+	}
+	return common.SetRawArrayItems(out, "messages", history)
+}
+
+func chatClaudeTurn(message gjson.Result, role string, contentResult gjson.Result, preserveThinking bool) []byte {
+	var parts [][]byte
+	msg := []byte(`{"role":"","content":[]}`)
+	msg, _ = sjson.SetBytes(msg, "role", role)
+	if preserveThinking && role == "assistant" {
+		if text := message.Get("reasoning_content"); text.Type == gjson.String && strings.TrimSpace(text.String()) != "" {
+			part := []byte(`{"type":"thinking","thinking":"","signature":""}`)
+			part, _ = sjson.SetBytes(part, "thinking", text.String())
+			parts = append(parts, part)
 		}
 	}
 
-	// Stream configuration to enable or disable streaming responses
-	out, _ = sjson.SetBytes(out, "stream", stream)
-
-	// Process messages and transform them to Claude Code format
-	if messages := root.Get("messages"); messages.Exists() && messages.IsArray() {
-		lastToolMessage := make(map[string]gjson.Result)
-		messages.ForEach(func(_, message gjson.Result) bool {
-			if message.Get("role").String() == "tool" {
-				if id := message.Get("tool_call_id").String(); id != "" {
-					lastToolMessage[id] = message
-				}
+	// Handle content based on its type (string or array)
+	if contentResult.Exists() && contentResult.Type == gjson.String && contentResult.String() != "" {
+		part := []byte(`{"type":"text","text":""}`)
+		part, _ = sjson.SetBytes(part, "text", contentResult.String())
+		parts = append(parts, part)
+	} else if contentResult.Exists() && contentResult.IsArray() {
+		contentResult.ForEach(func(_, part gjson.Result) bool {
+			claudePart := convertOpenAIContentPartToClaudePart(part)
+			if claudePart != "" {
+				parts = append(parts, []byte(claudePart))
 			}
 			return true
 		})
-		emittedToolResults := make(map[string]bool)
-		messageIndex := 0
-		messages.ForEach(func(_, message gjson.Result) bool {
-			role := message.Get("role").String()
-			contentResult := message.Get("content")
-			if common.IsClaudeSystemInputRole(role) {
-				role = "system"
-			}
+	}
 
-			switch role {
-			case "system":
-				for _, block := range common.ClaudeSystemInputBlocks(contentResult, message) {
-					out, _ = sjson.SetRawBytes(out, "system.-1", block)
+	// Handle tool calls (for assistant messages)
+	if toolCalls := message.Get("tool_calls"); toolCalls.Exists() && toolCalls.IsArray() && role == "assistant" {
+		toolCalls.ForEach(func(_, toolCall gjson.Result) bool {
+			if toolCall.Get("type").String() == "function" {
+				toolCallID := toolCall.Get("id").String()
+				if toolCallID == "" {
+					toolCallID = genToolCallID()
 				}
-			case "user", "assistant":
-				msg := []byte(`{"role":"","content":[]}`)
-				msg, _ = sjson.SetBytes(msg, "role", role)
-				if preserveThinking && role == "assistant" {
-					if text := message.Get("reasoning_content"); text.Type == gjson.String && strings.TrimSpace(text.String()) != "" {
-						part := []byte(`{"type":"thinking","thinking":"","signature":""}`)
-						part, _ = sjson.SetBytes(part, "thinking", text.String())
-						msg, _ = sjson.SetRawBytes(msg, "content.-1", part)
+
+				function := toolCall.Get("function")
+				toolUse := []byte(`{"type":"tool_use","id":"","name":"","input":{}}`)
+				toolUse, _ = sjson.SetBytes(toolUse, "id", toolCallID)
+				toolUse, _ = sjson.SetBytes(toolUse, "name", function.Get("name").String())
+
+				if args := function.Get("arguments").String(); gjson.Valid(args) {
+					if parsed := gjson.Parse(args); parsed.IsObject() {
+						toolUse, _ = sjson.SetRawBytes(toolUse, "input", []byte(parsed.Raw))
 					}
 				}
-
-				// Handle content based on its type (string or array)
-				if contentResult.Exists() && contentResult.Type == gjson.String && contentResult.String() != "" {
-					part := []byte(`{"type":"text","text":""}`)
-					part, _ = sjson.SetBytes(part, "text", contentResult.String())
-					msg, _ = sjson.SetRawBytes(msg, "content.-1", part)
-				} else if contentResult.Exists() && contentResult.IsArray() {
-					contentResult.ForEach(func(_, part gjson.Result) bool {
-						claudePart := convertOpenAIContentPartToClaudePart(part)
-						if claudePart != "" {
-							msg, _ = sjson.SetRawBytes(msg, "content.-1", []byte(claudePart))
-						}
-						return true
-					})
-				}
-
-				// Handle tool calls (for assistant messages)
-				if toolCalls := message.Get("tool_calls"); toolCalls.Exists() && toolCalls.IsArray() && role == "assistant" {
-					toolCalls.ForEach(func(_, toolCall gjson.Result) bool {
-						if toolCall.Get("type").String() == "function" {
-							toolCallID := toolCall.Get("id").String()
-							if toolCallID == "" {
-								toolCallID = genToolCallID()
-							}
-
-							function := toolCall.Get("function")
-							toolUse := []byte(`{"type":"tool_use","id":"","name":"","input":{}}`)
-							toolUse, _ = sjson.SetBytes(toolUse, "id", toolCallID)
-							toolUse, _ = sjson.SetBytes(toolUse, "name", function.Get("name").String())
-
-							// Parse arguments for the tool call
-							if args := function.Get("arguments"); args.Exists() {
-								argsStr := args.String()
-								if argsStr != "" && gjson.Valid(argsStr) {
-									argsJSON := gjson.Parse(argsStr)
-									if argsJSON.IsObject() {
-										toolUse, _ = sjson.SetRawBytes(toolUse, "input", []byte(argsJSON.Raw))
-									} else {
-										toolUse, _ = sjson.SetRawBytes(toolUse, "input", []byte("{}"))
-									}
-								} else {
-									toolUse, _ = sjson.SetRawBytes(toolUse, "input", []byte("{}"))
-								}
-							} else {
-								toolUse, _ = sjson.SetRawBytes(toolUse, "input", []byte("{}"))
-							}
-
-							msg, _ = sjson.SetRawBytes(msg, "content.-1", toolUse)
-						}
-						return true
-					})
-				}
-
-				out, _ = sjson.SetRawBytes(out, "messages.-1", msg)
-				messageIndex++
-
-			case "tool":
-				// Handle tool result messages conversion
-				toolCallID := message.Get("tool_call_id").String()
-				targetMessage := message
-				if toolCallID != "" {
-					if emittedToolResults[toolCallID] {
-						return true
-					}
-					emittedToolResults[toolCallID] = true
-					targetMessage = lastToolMessage[toolCallID]
-				}
-				toolContentResult := targetMessage.Get("content")
-
-				msg := []byte(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"","content":""}]}`)
-				msg, _ = sjson.SetBytes(msg, "content.0.tool_use_id", toolCallID)
-				toolResultContent, toolResultContentRaw := convertOpenAIToolResultContent(toolContentResult)
-				if toolResultContentRaw {
-					msg, _ = sjson.SetRawBytes(msg, "content.0.content", []byte(toolResultContent))
-				} else {
-					msg, _ = sjson.SetBytes(msg, "content.0.content", toolResultContent)
-				}
-				if cache := targetMessage.Get("cache_control"); cache.IsObject() {
-					msg, _ = sjson.SetRawBytes(msg, "content.0.cache_control", []byte(cache.Raw))
-				}
-				out, _ = sjson.SetRawBytes(out, "messages.-1", msg)
-				messageIndex++
+				parts = append(parts, toolUse)
 			}
 			return true
 		})
-
-		// Preserve a minimal conversational turn for system-only inputs.
-		// Claude payloads with top-level system instructions but no messages are risky for downstream validation.
-		if messageIndex == 0 {
-			system := gjson.GetBytes(out, "system")
-			if system.Exists() && system.IsArray() && len(system.Array()) > 0 {
-				fallbackMsg := []byte(`{"role":"user","content":[{"type":"text","text":""}]}`)
-				out, _ = sjson.SetRawBytes(out, "messages.-1", fallbackMsg)
-			}
-		}
 	}
+	return common.SetRawArrayItems(msg, "content", parts)
+}
 
-	// Tools mapping: OpenAI tools -> Claude Code tools
-	if tools := root.Get("tools"); tools.Exists() && tools.IsArray() && len(tools.Array()) > 0 {
-		hasAnthropicTools := false
+func chatClaudeToolResult(targetMessage gjson.Result, toolCallID string) []byte {
+	toolContentResult := targetMessage.Get("content")
+
+	msg := []byte(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"","content":""}]}`)
+	msg, _ = sjson.SetBytes(msg, "content.0.tool_use_id", toolCallID)
+	toolResultContent, toolResultContentRaw := convertOpenAIToolResultContent(toolContentResult)
+	if toolResultContentRaw {
+		msg, _ = sjson.SetRawBytes(msg, "content.0.content", []byte(toolResultContent))
+	} else {
+		msg, _ = sjson.SetBytes(msg, "content.0.content", toolResultContent)
+	}
+	if cache := targetMessage.Get("cache_control"); cache.IsObject() {
+		msg, _ = sjson.SetRawBytes(msg, "content.0.cache_control", []byte(cache.Raw))
+	}
+	return msg
+}
+
+func applyChatTools(out []byte, root gjson.Result) []byte {
+	if tools := root.Get("tools"); tools.IsArray() {
+		var functions [][]byte
 		tools.ForEach(func(_, tool gjson.Result) bool {
 			if tool.Get("type").String() == "function" {
 				function := tool.Get("function")
@@ -304,17 +303,12 @@ func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream,
 					anthropicTool, _ = sjson.SetRawBytes(anthropicTool, "input_schema", []byte(parameters.Raw))
 				}
 
-				out, _ = sjson.SetRawBytes(out, "tools.-1", anthropicTool)
-				hasAnthropicTools = true
+				functions = append(functions, anthropicTool)
 			}
 			return true
 		})
-
-		if !hasAnthropicTools {
-			out, _ = sjson.DeleteBytes(out, "tools")
-		}
+		out = common.SetRawArrayItems(out, "tools", functions)
 	}
-
 	// Tool choice mapping from OpenAI format to Claude Code format
 	if toolChoice := root.Get("tool_choice"); toolChoice.Exists() {
 		switch toolChoice.Type {

@@ -6,11 +6,11 @@
 package claude
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/common"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
@@ -69,128 +69,131 @@ func convertClaudeRequestToGemini(modelName string, inputRawJSON []byte, _ bool,
 		out, _ = sjson.SetBytes(out, "system_instruction.parts.-1.text", systemResult.String())
 	}
 
-	// contents
-	if messagesResult := gjson.GetBytes(rawJSON, "messages"); messagesResult.IsArray() {
-		messagesResult.ForEach(func(_, messageResult gjson.Result) bool {
-			roleResult := messageResult.Get("role")
-			if roleResult.Type != gjson.String {
-				return true
-			}
-			role := roleResult.String()
-			if role == "assistant" {
-				role = "model"
-			}
+	out = applyClaudeTools(out, rawJSON)
+	out = applyClaudeGeneration(out, rawJSON, modelName)
+	out = common.AttachDefaultSafetySettings(out, "safetySettings")
+	return translatorcommon.SetRawArrayItems(out, "contents", claudeGeminiHistory(gjson.GetBytes(rawJSON, "messages"), preserveThinking))
+}
 
-			contentJSON := []byte(`{"role":"","parts":[]}`)
-			contentJSON, _ = sjson.SetBytes(contentJSON, "role", role)
-
-			contentsResult := messageResult.Get("content")
-			if contentsResult.IsArray() {
-				contentsResult.ForEach(func(_, contentResult gjson.Result) bool {
-					switch contentResult.Get("type").String() {
-					case "thinking":
-						signature := contentResult.Get("signature")
-						if !preserveThinking || roleResult.String() != "assistant" || (signature.Exists() && signature.Type != gjson.String) {
-							return true
-						}
-						part := []byte(`{"text":"","thought":true,"thoughtSignature":""}`)
-						part, _ = sjson.SetBytes(part, "text", thinking.GetThinkingText(contentResult))
-						part, _ = sjson.SetBytes(part, "thoughtSignature", signature.String())
-						contentJSON, _ = sjson.SetRawBytes(contentJSON, "parts.-1", part)
-					case "text":
-						part := []byte(`{"text":""}`)
-						part, _ = sjson.SetBytes(part, "text", contentResult.Get("text").String())
-						contentJSON, _ = sjson.SetRawBytes(contentJSON, "parts.-1", part)
-
-					case "tool_use":
-						functionName := contentResult.Get("name").String()
-						if toolUseID := contentResult.Get("id").String(); toolUseID != "" {
-							if derived := toolNameFromClaudeToolUseID(toolUseID); derived != "" {
-								functionName = derived
-							}
-						}
-						functionName = util.SanitizeFunctionName(functionName)
-						functionArgs := contentResult.Get("input").String()
-						argsResult := gjson.Parse(functionArgs)
-						if argsResult.IsObject() && gjson.Valid(functionArgs) {
-							part := []byte(`{"thoughtSignature":"","functionCall":{"name":"","args":{}}}`)
-							part, _ = sjson.SetBytes(part, "thoughtSignature", geminiClaudeThoughtSignature)
-							part, _ = sjson.SetBytes(part, "functionCall.name", functionName)
-							part, _ = sjson.SetRawBytes(part, "functionCall.args", []byte(functionArgs))
-							contentJSON, _ = sjson.SetRawBytes(contentJSON, "parts.-1", part)
-						}
-
-					case "tool_result":
-						toolCallID := contentResult.Get("tool_use_id").String()
-						if toolCallID == "" {
-							return true
-						}
-						funcName := toolNameFromClaudeToolUseID(toolCallID)
-						if funcName == "" {
-							funcName = toolCallID
-						}
-						funcName = util.SanitizeFunctionName(funcName)
-						responseData := contentResult.Get("content").Raw
-						part := []byte(`{"functionResponse":{"name":"","response":{"result":""}}}`)
-						part, _ = sjson.SetBytes(part, "functionResponse.name", funcName)
-						part, _ = sjson.SetBytes(part, "functionResponse.response.result", responseData)
-						contentJSON, _ = sjson.SetRawBytes(contentJSON, "parts.-1", part)
-
-					case "image":
-						source := contentResult.Get("source")
-						if source.Get("type").String() != "base64" {
-							return true
-						}
-						mimeType := source.Get("media_type").String()
-						data := source.Get("data").String()
-						if mimeType == "" || data == "" {
-							return true
-						}
-						part := []byte(`{"inline_data":{"mime_type":"","data":""}}`)
-						part, _ = sjson.SetBytes(part, "inline_data.mime_type", mimeType)
-						part, _ = sjson.SetBytes(part, "inline_data.data", data)
-						contentJSON, _ = sjson.SetRawBytes(contentJSON, "parts.-1", part)
-					}
-					return true
-				})
-				out, _ = sjson.SetRawBytes(out, "contents.-1", contentJSON)
-			} else if contentsResult.Type == gjson.String {
-				part := []byte(`{"text":""}`)
-				part, _ = sjson.SetBytes(part, "text", contentsResult.String())
-				contentJSON, _ = sjson.SetRawBytes(contentJSON, "parts.-1", part)
-				out, _ = sjson.SetRawBytes(out, "contents.-1", contentJSON)
-			}
-			return true
-		})
+func claudeGeminiHistory(messagesResult gjson.Result, preserveThinking bool) [][]byte {
+	var contents [][]byte
+	if !messagesResult.IsArray() {
+		return nil
 	}
+	messagesResult.ForEach(func(_, messageResult gjson.Result) bool {
+		roleResult := messageResult.Get("role")
+		if roleResult.Type != gjson.String {
+			return true
+		}
+		role := roleResult.String()
+		if role == "assistant" {
+			role = "model"
+		}
 
-	// strip trailing model turn with unanswered function calls —
-	// Gemini returns empty responses when the last turn is a model
-	// functionCall with no corresponding user functionResponse.
-	contents := gjson.GetBytes(out, "contents")
-	if contents.Exists() && contents.IsArray() {
-		arr := contents.Array()
-		if len(arr) > 0 {
-			last := arr[len(arr)-1]
-			if last.Get("role").String() == "model" {
-				hasFC := false
-				last.Get("parts").ForEach(func(_, part gjson.Result) bool {
-					if part.Get("functionCall").Exists() {
-						hasFC = true
-						return false
-					}
-					return true
-				})
-				if hasFC {
-					out, _ = sjson.DeleteBytes(out, fmt.Sprintf("contents.%d", len(arr)-1))
+		contentJSON := []byte(`{"role":"","parts":[]}`)
+		contentJSON, _ = sjson.SetBytes(contentJSON, "role", role)
+
+		contentsResult := messageResult.Get("content")
+		var parts [][]byte
+		if contentsResult.IsArray() {
+			contentsResult.ForEach(func(_, part gjson.Result) bool {
+				if item := claudeToGeminiPart(part, roleResult.String(), preserveThinking); len(item) > 0 {
+					parts = append(parts, item)
 				}
-			}
+				return true
+			})
+		} else if contentsResult.Type == gjson.String {
+			part := []byte(`{"text":""}`)
+			part, _ = sjson.SetBytes(part, "text", contentsResult.String())
+			parts = append(parts, part)
+		} else {
+			return true
+		}
+		contents = append(contents, translatorcommon.SetRawArrayItems(contentJSON, "parts", parts))
+		return true
+	})
+	// Avoid an unanswered trailing call without reparsing the full history.
+	if n := len(contents); n > 0 {
+		last := gjson.ParseBytes(contents[n-1])
+		if last.Get("role").String() == "model" && last.Get("parts.#(functionCall)").Exists() {
+			contents = contents[:n-1]
 		}
 	}
+	return contents
+}
 
+func claudeToGeminiPart(contentResult gjson.Result, role string, preserveThinking bool) []byte {
+	switch contentResult.Get("type").String() {
+	case "thinking":
+		signature := contentResult.Get("signature")
+		if !preserveThinking || role != "assistant" || (signature.Exists() && signature.Type != gjson.String) {
+			return nil
+		}
+		part := []byte(`{"text":"","thought":true,"thoughtSignature":""}`)
+		part, _ = sjson.SetBytes(part, "text", thinking.GetThinkingText(contentResult))
+		part, _ = sjson.SetBytes(part, "thoughtSignature", signature.String())
+		return part
+	case "text":
+		part := []byte(`{"text":""}`)
+		part, _ = sjson.SetBytes(part, "text", contentResult.Get("text").String())
+		return part
+
+	case "tool_use":
+		functionName := contentResult.Get("name").String()
+		if toolUseID := contentResult.Get("id").String(); toolUseID != "" {
+			if derived := toolNameFromClaudeToolUseID(toolUseID); derived != "" {
+				functionName = derived
+			}
+		}
+		functionName = util.SanitizeFunctionName(functionName)
+		functionArgs := contentResult.Get("input").String()
+		argsResult := gjson.Parse(functionArgs)
+		if argsResult.IsObject() && gjson.Valid(functionArgs) {
+			part := []byte(`{"thoughtSignature":"","functionCall":{"name":"","args":{}}}`)
+			part, _ = sjson.SetBytes(part, "thoughtSignature", geminiClaudeThoughtSignature)
+			part, _ = sjson.SetBytes(part, "functionCall.name", functionName)
+			part, _ = sjson.SetRawBytes(part, "functionCall.args", []byte(functionArgs))
+			return part
+		}
+
+	case "tool_result":
+		toolCallID := contentResult.Get("tool_use_id").String()
+		if toolCallID == "" {
+			return nil
+		}
+		funcName := toolNameFromClaudeToolUseID(toolCallID)
+		if funcName == "" {
+			funcName = toolCallID
+		}
+		funcName = util.SanitizeFunctionName(funcName)
+		responseData := contentResult.Get("content").Raw
+		part := []byte(`{"functionResponse":{"name":"","response":{"result":""}}}`)
+		part, _ = sjson.SetBytes(part, "functionResponse.name", funcName)
+		part, _ = sjson.SetBytes(part, "functionResponse.response.result", responseData)
+		return part
+
+	case "image":
+		source := contentResult.Get("source")
+		if source.Get("type").String() != "base64" {
+			return nil
+		}
+		mimeType := source.Get("media_type").String()
+		data := source.Get("data").String()
+		if mimeType == "" || data == "" {
+			return nil
+		}
+		part := []byte(`{"inline_data":{"mime_type":"","data":""}}`)
+		part, _ = sjson.SetBytes(part, "inline_data.mime_type", mimeType)
+		part, _ = sjson.SetBytes(part, "inline_data.data", data)
+		return part
+	}
+	return nil
+}
+
+func applyClaudeTools(out, rawJSON []byte) []byte {
 	// tools
 	if toolsResult := gjson.GetBytes(rawJSON, "tools"); toolsResult.IsArray() {
-		hasTools := false
+		var declarations [][]byte
 		toolsResult.ForEach(func(_, toolResult gjson.Result) bool {
 			inputSchemaResult := toolResult.Get("input_schema")
 			if inputSchemaResult.Exists() && inputSchemaResult.IsObject() {
@@ -213,20 +216,16 @@ func convertClaudeRequestToGemini(modelName string, inputRawJSON []byte, _ bool,
 				tool, _ = sjson.DeleteBytes(tool, "eager_input_streaming")
 				tool, _ = sjson.SetBytes(tool, "name", util.SanitizeFunctionName(gjson.GetBytes(tool, "name").String()))
 				if gjson.ValidBytes(tool) && gjson.ParseBytes(tool).IsObject() {
-					if !hasTools {
-						out, _ = sjson.SetRawBytes(out, "tools", []byte(`[{"functionDeclarations":[]}]`))
-						hasTools = true
-					}
-					out, _ = sjson.SetRawBytes(out, "tools.0.functionDeclarations.-1", tool)
+					declarations = append(declarations, tool)
 				}
 			}
 			return true
 		})
-		if !hasTools {
-			out, _ = sjson.DeleteBytes(out, "tools")
+		if len(declarations) > 0 {
+			out, _ = sjson.SetRawBytes(out, "tools", []byte(`[{"functionDeclarations":[]}]`))
+			out = translatorcommon.SetRawArrayItems(out, "tools.0.functionDeclarations", declarations)
 		}
 	}
-
 	// tool_choice
 	toolChoiceResult := gjson.GetBytes(rawJSON, "tool_choice")
 	if toolChoiceResult.Exists() {
@@ -253,7 +252,10 @@ func convertClaudeRequestToGemini(modelName string, inputRawJSON []byte, _ bool,
 			}
 		}
 	}
+	return out
+}
 
+func applyClaudeGeneration(out, rawJSON []byte, modelName string) []byte {
 	// Map Anthropic thinking -> Gemini thinking config when enabled
 	// Translator only does format conversion, ApplyThinking handles model capability validation.
 	if t := gjson.GetBytes(rawJSON, "thinking"); t.Exists() && t.IsObject() {
@@ -296,11 +298,7 @@ func convertClaudeRequestToGemini(modelName string, inputRawJSON []byte, _ bool,
 	if v := gjson.GetBytes(rawJSON, "top_k"); v.Exists() && v.Type == gjson.Number {
 		out, _ = sjson.SetBytes(out, "generationConfig.topK", v.Num)
 	}
-
-	result := out
-	result = common.AttachDefaultSafetySettings(result, "safetySettings")
-
-	return result
+	return out
 }
 
 func toolNameFromClaudeToolUseID(toolUseID string) string {
