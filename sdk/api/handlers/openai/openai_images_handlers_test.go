@@ -360,6 +360,7 @@ func TestOpenAIImagesGenerationsBoundsFifteenHundredConcurrentRequestsBeforeRout
 			}
 		}()
 	}
+	firstWindow := time.Now().Truncate(time.Minute)
 	close(start)
 
 	select {
@@ -408,12 +409,19 @@ func TestOpenAIImagesGenerationsBoundsFifteenHundredConcurrentRequestsBeforeRout
 		t.Fatalf("stub executor calls = %d, want %d", executor.calls.Load(), expectedSucceeded)
 	}
 
-	routing := manager.RoutingDiagnostics("codex", "gpt-image-2", time.Now())
-	if len(routing.Priorities) != 1 || routing.Priorities[0].RequestCapacity.RemainingSlots == nil {
-		t.Fatalf("routing diagnostics after pressure test = %+v", routing)
+	// A request can be admitted just before the minute rolls over. Account
+	// for each distinct fixed window spanned by the test, even under -race.
+	lastWindow := time.Now().Truncate(time.Minute)
+	var consumed int64
+	for window := firstWindow; !window.After(lastWindow); window = window.Add(time.Minute) {
+		routing := manager.RoutingDiagnostics("codex", "gpt-image-2", window)
+		if len(routing.Priorities) != 1 || routing.Priorities[0].RequestCapacity.RemainingSlots == nil {
+			t.Fatalf("routing diagnostics for %v after pressure test = %+v", window, routing)
+		}
+		consumed += requestLimit - *routing.Priorities[0].RequestCapacity.RemainingSlots
 	}
-	if remaining := *routing.Priorities[0].RequestCapacity.RemainingSlots; int64(remaining) != int64(requestLimit)-expectedSucceeded {
-		t.Fatalf("remaining request slots = %d, want %d", remaining, int64(requestLimit)-expectedSucceeded)
+	if consumed != expectedSucceeded {
+		t.Fatalf("consumed request slots = %d, want %d", consumed, expectedSucceeded)
 	}
 }
 

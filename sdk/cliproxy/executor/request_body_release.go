@@ -276,33 +276,38 @@ func RequestBodyReplayable(opts Options) bool {
 	return RequestBodyReleaseControllerFromOptions(opts).Replayable()
 }
 
+// Metadata takes precedence even when its controller releases logs only.
+func activeBodyRelease(ctx context.Context, metadata map[string]any) *RequestBodyReleaseController {
+	ctrl := RequestBodyReleaseControllerFromMetadata(metadata)
+	if ctrl == nil {
+		ctrl = RequestBodyReleaseControllerFromContext(ctx)
+	}
+	if ctrl.LogOnly() {
+		return nil
+	}
+	return ctrl
+}
+
 // RegisterRequestBodyReleaseCallback registers a real-release callback from options or context.
 func RegisterRequestBodyReleaseCallback(ctx context.Context, opts Options, callback func([]byte)) func() {
 	if callback == nil {
 		return func() {}
 	}
-	if ctrl := RequestBodyReleaseControllerFromOptions(opts); ctrl != nil {
-		if ctrl.LogOnly() {
-			return func() {}
-		}
-		return ctrl.RegisterReleaseCallback(callback)
-	}
-	if ctrl := RequestBodyReleaseControllerFromContext(ctx); ctrl != nil {
-		if ctrl.LogOnly() {
-			return func() {}
-		}
-		return ctrl.RegisterReleaseCallback(callback)
-	}
-	return func() {}
+	return activeBodyRelease(ctx, opts.Metadata).RegisterReleaseCallback(callback)
 }
 
 // RegisterRequestBodyReleaseCleanup registers cleanup for executor-local request copies.
 func RegisterRequestBodyReleaseCleanup(ctx context.Context, req *Request, opts *Options) func() {
-	var value Options
+	var metadata map[string]any
 	if opts != nil {
-		value = *opts
+		metadata = opts.Metadata
 	}
-	return RegisterRequestBodyReleaseCallback(ctx, value, func([]byte) {
+	// Check before capturing request references or allocating a callback.
+	ctrl := activeBodyRelease(ctx, metadata)
+	if ctrl == nil {
+		return func() {}
+	}
+	return ctrl.RegisterReleaseCallback(func([]byte) {
 		if req != nil {
 			req.Payload = nil
 		}
