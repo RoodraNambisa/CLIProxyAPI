@@ -1563,19 +1563,21 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			if len(payload) == 0 {
 				continue
 			}
-			// A text message is a complete JSON document, even if pretty-printed.
-			// Raw newlines cannot appear inside a single SSE data field.
-			if from == sdktranslator.FormatOpenAIResponse && bytes.IndexAny(payload, "\r\n") >= 0 {
-				var compact bytes.Buffer
-				compact.Grow(len(payload))
-				if err := json.Compact(&compact, payload); err != nil {
+			// A text message is one complete response event. Check it before
+			// changing turn state or accepting a terminal for a reusable connection.
+			if from == sdktranslator.FormatOpenAIResponse {
+				payload = codexWebsocketEventJSON(payload)
+				if payload == nil {
 					failure := statusErr{code: http.StatusBadGateway, skipAuthResult: true, msg: "invalid JSON in Codex WebSocket message"}
 					terminateReason, terminateErr = "invalid_message", failure
+					// A delayed completion from this turn must never reach the next one.
+					if sess != nil {
+						e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, terminateReason, failure)
+					}
 					reporter.PublishFailure(reportCtx, failure)
 					_ = send(cliproxyexecutor.StreamChunk{Err: failure})
 					return
 				}
-				payload = compact.Bytes()
 			}
 			eventType := helps.CodexResponseEventType(payload)
 			progress, action := turn.ObserveFrame(eventType, payload)
@@ -2710,6 +2712,26 @@ func parseCodexWebsocketErrorHeaders(payload []byte) http.Header {
 
 func normalizeCodexWebsocketCompletion(payload []byte) []byte {
 	return normalizeCodexCompletion(payload)
+}
+
+// The common compact event borrows the WebSocket buffer. Only pretty-printed
+// objects need a copy to keep the internal SSE data field on a single line.
+func codexWebsocketEventJSON(payload []byte) []byte {
+	if len(payload) == 0 || payload[0] != '{' {
+		return nil
+	}
+	if bytes.IndexByte(payload, '\n') < 0 && bytes.IndexByte(payload, '\r') < 0 {
+		if gjson.ValidBytes(payload) {
+			return payload
+		}
+		return nil
+	}
+	var compact bytes.Buffer
+	compact.Grow(len(payload))
+	if err := json.Compact(&compact, payload); err != nil {
+		return nil
+	}
+	return compact.Bytes()
 }
 
 func encodeCodexWebsocketFrame(payload []byte) []byte {

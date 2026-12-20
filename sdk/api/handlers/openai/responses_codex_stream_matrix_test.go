@@ -437,3 +437,23 @@ func readMatrixSSE(t *testing.T, r *bufio.Reader, event string) []byte {
 	}
 	return []byte(data)
 }
+
+func TestCodexMalformedWebsocketRetiresConnection(t *testing.T) {
+	for _, steer := range []bool{false, true} {
+		for i, invalid := range []string{`{"type":"response.completed","response":}`, "{\n\"type\":\"response.output_text.delta\",\n\"delta\":}"} {
+			t.Run(fmt.Sprintf("steer=%t/frame=%d", steer, i), func(t *testing.T) {
+				f := newSteeringFixture(t, steer, 4)
+				f.send(f.upstream, invalid)
+				if got := gjson.Get(f.read(f.client, "error"), "status").Int(); got != http.StatusBadGateway {
+					t.Fatalf("unexpected status %d", got)
+				}
+				// A queued response.completed from the broken turn must not
+				// share an upstream socket with a future request.
+				_ = f.upstream.SetReadDeadline(time.Now().Add(3 * time.Second))
+				if _, _, err := f.upstream.ReadMessage(); err == nil || strings.Contains(err.Error(), "timeout") {
+					t.Fatalf("malformed stream did not retire its upstream connection: %v", err)
+				}
+			})
+		}
+	}
+}
