@@ -60,6 +60,88 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool, 
 	template, _ = sjson.SetBytes(template, "model", modelName)
 	inputItems := make([][]byte, 0, 16)
 
+	inputItems = appendClaudeSystem(inputItems, rootResult)
+	inputItems = appendClaudeMessages(inputItems, rootResult, rawJSON, preserveEmptyThinking)
+	template = setClaudeTools(template, rootResult)
+
+	// Default to parallel tool calls unless tool_choice explicitly disables them.
+	parallelToolCalls := true
+	if disableParallelToolUse := rootResult.Get("tool_choice.disable_parallel_tool_use"); disableParallelToolUse.Exists() {
+		parallelToolCalls = !disableParallelToolUse.Bool()
+	}
+
+	// Add additional configuration parameters for the Codex API.
+	template, _ = sjson.SetBytes(template, "parallel_tool_calls", parallelToolCalls)
+
+	// Convert thinking.budget_tokens to reasoning.effort.
+	reasoningEffort := "medium"
+	if thinkingConfig := rootResult.Get("thinking"); thinkingConfig.Exists() && thinkingConfig.IsObject() {
+		switch thinkingConfig.Get("type").String() {
+		case "enabled":
+			if budgetTokens := thinkingConfig.Get("budget_tokens"); budgetTokens.Exists() {
+				budget := int(budgetTokens.Int())
+				if effort, ok := thinking.ConvertBudgetToLevel(budget); ok && effort != "" {
+					reasoningEffort = effort
+				}
+			}
+		case "adaptive", "auto":
+			// Adaptive thinking can carry an explicit effort in output_config.effort (Claude 4.6).
+			// Pass through directly; ApplyThinking handles clamping to target model's levels.
+			effort := ""
+			if v := rootResult.Get("output_config.effort"); v.Exists() && v.Type == gjson.String {
+				effort = strings.ToLower(strings.TrimSpace(v.String()))
+			}
+			if effort != "" {
+				reasoningEffort = effort
+			} else {
+				reasoningEffort = string(thinking.LevelXHigh)
+			}
+		case "disabled":
+			if effort, ok := thinking.ConvertBudgetToLevel(0); ok && effort != "" {
+				reasoningEffort = effort
+			}
+		}
+	}
+	template, _ = sjson.SetBytes(template, "reasoning.effort", reasoningEffort)
+	// Summary visibility is applied from the source protocol by the registry.
+	serviceTier := ""
+	if tier := rootResult.Get("service_tier"); tier.Type == gjson.String {
+		switch strings.ToLower(strings.TrimSpace(tier.String())) {
+		case "fast", "priority":
+			serviceTier = "priority"
+		}
+	}
+	if speed := rootResult.Get("speed"); speed.Type == gjson.String && speed.String() == "fast" {
+		serviceTier = "priority"
+	}
+	if serviceTier != "" {
+		template, _ = sjson.SetBytes(template, "service_tier", serviceTier)
+	}
+	template, _ = sjson.SetBytes(template, "stream", true)
+	template, _ = sjson.SetBytes(template, "store", false)
+	template, _ = sjson.SetBytes(template, "include", []string{"reasoning.encrypted_content"})
+	// Structured output is independent of the canonical thinking configuration.
+	if format := rootResult.Get("output_config.format"); format.IsObject() && format.Get("type").String() == "json_schema" && format.Get("schema").IsObject() {
+		name := format.Get("name").String()
+		if name == "" {
+			name = "cli_proxy_structured_output"
+		}
+		translated := []byte(`{"type":"json_schema","name":"","strict":true,"schema":{}}`)
+		translated, _ = sjson.SetBytes(translated, "name", name)
+		strict := format.Get("strict")
+		strictEnabled := strict.Type != gjson.False
+		if (!strict.Exists() || strict.Type == gjson.Null) && codexSchemaMissesRequired(format.Get("schema")) {
+			strictEnabled = false
+		}
+		translated, _ = sjson.SetBytes(translated, "strict", strictEnabled)
+		translated, _ = sjson.SetRawBytes(translated, "schema", []byte(format.Get("schema").Raw))
+		template, _ = sjson.SetRawBytes(template, "text.format", translated)
+	}
+
+	return translatorcommon.SetRawArrayItems(template, "input", inputItems)
+}
+
+func appendClaudeSystem(inputItems [][]byte, rootResult gjson.Result) [][]byte {
 	// Process system messages and convert them to input content format.
 	systemsResult := rootResult.Get("system")
 	if systemsResult.Exists() {
@@ -91,7 +173,10 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool, 
 			inputItems = append(inputItems, message)
 		}
 	}
+	return inputItems
+}
 
+func appendClaudeMessages(inputItems [][]byte, rootResult gjson.Result, rawJSON []byte, preserveEmptyThinking bool) [][]byte {
 	// Process messages and transform their contents to appropriate formats.
 	messagesResult := rootResult.Get("messages")
 	if messagesResult.IsArray() {
@@ -296,7 +381,10 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool, 
 		}
 		flushReminders()
 	}
+	return inputItems
+}
 
+func setClaudeTools(template []byte, rootResult gjson.Result) []byte {
 	// Convert tools declarations to the expected format for the Codex API.
 	toolsResult := rootResult.Get("tools")
 	if toolsResult.IsArray() {
@@ -343,82 +431,7 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool, 
 		}
 		template = translatorcommon.SetRawArrayItems(template, "tools", toolItems)
 	}
-
-	// Default to parallel tool calls unless tool_choice explicitly disables them.
-	parallelToolCalls := true
-	if disableParallelToolUse := rootResult.Get("tool_choice.disable_parallel_tool_use"); disableParallelToolUse.Exists() {
-		parallelToolCalls = !disableParallelToolUse.Bool()
-	}
-
-	// Add additional configuration parameters for the Codex API.
-	template, _ = sjson.SetBytes(template, "parallel_tool_calls", parallelToolCalls)
-
-	// Convert thinking.budget_tokens to reasoning.effort.
-	reasoningEffort := "medium"
-	if thinkingConfig := rootResult.Get("thinking"); thinkingConfig.Exists() && thinkingConfig.IsObject() {
-		switch thinkingConfig.Get("type").String() {
-		case "enabled":
-			if budgetTokens := thinkingConfig.Get("budget_tokens"); budgetTokens.Exists() {
-				budget := int(budgetTokens.Int())
-				if effort, ok := thinking.ConvertBudgetToLevel(budget); ok && effort != "" {
-					reasoningEffort = effort
-				}
-			}
-		case "adaptive", "auto":
-			// Adaptive thinking can carry an explicit effort in output_config.effort (Claude 4.6).
-			// Pass through directly; ApplyThinking handles clamping to target model's levels.
-			effort := ""
-			if v := rootResult.Get("output_config.effort"); v.Exists() && v.Type == gjson.String {
-				effort = strings.ToLower(strings.TrimSpace(v.String()))
-			}
-			if effort != "" {
-				reasoningEffort = effort
-			} else {
-				reasoningEffort = string(thinking.LevelXHigh)
-			}
-		case "disabled":
-			if effort, ok := thinking.ConvertBudgetToLevel(0); ok && effort != "" {
-				reasoningEffort = effort
-			}
-		}
-	}
-	template, _ = sjson.SetBytes(template, "reasoning.effort", reasoningEffort)
-	// Summary visibility is applied from the source protocol by the registry.
-	serviceTier := ""
-	if tier := rootResult.Get("service_tier"); tier.Type == gjson.String {
-		switch strings.ToLower(strings.TrimSpace(tier.String())) {
-		case "fast", "priority":
-			serviceTier = "priority"
-		}
-	}
-	if speed := rootResult.Get("speed"); speed.Type == gjson.String && speed.String() == "fast" {
-		serviceTier = "priority"
-	}
-	if serviceTier != "" {
-		template, _ = sjson.SetBytes(template, "service_tier", serviceTier)
-	}
-	template, _ = sjson.SetBytes(template, "stream", true)
-	template, _ = sjson.SetBytes(template, "store", false)
-	template, _ = sjson.SetBytes(template, "include", []string{"reasoning.encrypted_content"})
-	// Structured output is independent of the canonical thinking configuration.
-	if format := rootResult.Get("output_config.format"); format.IsObject() && format.Get("type").String() == "json_schema" && format.Get("schema").IsObject() {
-		name := format.Get("name").String()
-		if name == "" {
-			name = "cli_proxy_structured_output"
-		}
-		translated := []byte(`{"type":"json_schema","name":"","strict":true,"schema":{}}`)
-		translated, _ = sjson.SetBytes(translated, "name", name)
-		strict := format.Get("strict")
-		strictEnabled := strict.Type != gjson.False
-		if (!strict.Exists() || strict.Type == gjson.Null) && codexSchemaMissesRequired(format.Get("schema")) {
-			strictEnabled = false
-		}
-		translated, _ = sjson.SetBytes(translated, "strict", strictEnabled)
-		translated, _ = sjson.SetRawBytes(translated, "schema", []byte(format.Get("schema").Raw))
-		template, _ = sjson.SetRawBytes(template, "text.format", translated)
-	}
-
-	return translatorcommon.SetRawArrayItems(template, "input", inputItems)
+	return template
 }
 
 // shortenNameIfNeeded applies a simple shortening rule for a single name.
