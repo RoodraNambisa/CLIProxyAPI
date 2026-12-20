@@ -2,7 +2,6 @@ package executor
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -620,55 +619,11 @@ attemptLoop:
 			if usedCreditsDirect {
 				markAntigravityCreditsAvailable(auth, time.Now())
 			}
-			out := make(chan cliproxyexecutor.StreamChunk)
-			go func(resp *http.Response) {
-				defer close(out)
-				defer func() {
-					if errClose := resp.Body.Close(); errClose != nil {
-						log.Errorf("antigravity executor: close response body error: %v", errClose)
-					}
-				}()
-				scanner := bufio.NewScanner(resp.Body)
-				scanner.Buffer(nil, streamScannerBuffer)
-				for scanner.Scan() {
-					line := scanner.Bytes()
-					helps.AppendAPIResponseChunk(ctx, e.cfg, line)
-
-					// Filter usage metadata for all models
-					// Only retain usage statistics in the terminal chunk
-					line = helps.FilterSSEUsageMetadata(line)
-
-					payload := helps.JSONPayload(line)
-					if payload == nil {
-						continue
-					}
-
-					if detail, ok := helps.ParseAntigravityStreamUsage(payload); ok {
-						reporter.Publish(ctx, detail)
-					}
-
-					out <- cliproxyexecutor.StreamChunk{Payload: payload}
-				}
-				if errScan := scanner.Err(); errScan != nil {
-					helps.RecordAPIResponseError(ctx, e.cfg, errScan)
-					reporter.PublishFailure(ctx, errScan)
-					out <- cliproxyexecutor.StreamChunk{Err: errScan}
-				} else {
-					reporter.EnsurePublished(ctx)
-				}
-			}(httpResp)
-
-			var buffer bytes.Buffer
-			for chunk := range out {
-				if chunk.Err != nil {
-					return resp, chunk.Err
-				}
-				if len(chunk.Payload) > 0 {
-					_, _ = buffer.Write(chunk.Payload)
-					_, _ = buffer.Write([]byte("\n"))
-				}
+			body, errBuffer := e.readAntigravityStream(ctx, httpResp, reporter)
+			if errBuffer != nil {
+				return resp, errBuffer
 			}
-			resp = cliproxyexecutor.Response{Payload: e.convertStreamToNonStream(buffer.Bytes())}
+			resp.Payload = body
 
 			resp.Payload = e.resolveWebSearchGroundingURLs(ctx, auth, from, originalRef.Bytes(), translatedRef.Bytes(), resp.Payload)
 			reporter.Publish(ctx, helps.ParseAntigravityUsage(resp.Payload))
@@ -729,4 +684,35 @@ func (e *AntigravityExecutor) prepareClaudePayload(ctx context.Context, auth *cl
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	translated = helps.ApplyPayloadConfigWithRoot(e.cfg, baseModel, "antigravity", "request", translated, originalTranslated, requestedModel, opts.SourceFormat.String())
 	return token, auth, originalPayload, translated, nil
+}
+
+// Consume the borrowed scanner data synchronously. Sending scanner.Bytes()
+// through a channel allowed the producer to overwrite unread payloads.
+func (e *AntigravityExecutor) readAntigravityStream(ctx context.Context, resp *http.Response, reporter *helps.UsageReporter) ([]byte, error) {
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			log.Errorf("antigravity executor: close response body error: %v", err)
+		}
+	}()
+	var answer helps.AntigravityBufferedResponse
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(nil, streamScannerBuffer)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		helps.AppendAPIResponseChunk(ctx, e.cfg, line)
+		payload := helps.JSONPayload(helps.FilterSSEUsageMetadata(line))
+		if len(payload) == 0 {
+			continue
+		}
+		if detail, ok := helps.ParseAntigravityStreamUsage(payload); ok {
+			reporter.Publish(ctx, detail)
+		}
+		answer.Append(payload)
+	}
+	if err := scanner.Err(); err != nil {
+		helps.RecordAPIResponseError(ctx, e.cfg, err)
+		reporter.PublishFailure(ctx, err)
+		return nil, err
+	}
+	return answer.Response(), nil
 }
