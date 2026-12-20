@@ -15,7 +15,7 @@ func applyConfiguredModelCatalogMetadata(info *ModelInfo, model modelEntry) {
 		info.SupportConfigurationUpdate = declared.GetSupportConfigurationUpdate()
 	}
 	// Inherit the actual upstream model's catalog, never another alias/client.
-	if upstream := registry.LookupStaticModelInfo(thinking.ParseSuffix(info.UpstreamID).ModelName); upstream != nil {
+	if upstream := registry.LookupStaticModelInfoForProvider(thinking.ParseSuffix(info.UpstreamID).ModelName, info.Type); upstream != nil {
 		info.ContextLength = upstream.ContextLength
 		if info.ContextLength <= 0 {
 			info.ContextLength = upstream.InputTokenLimit

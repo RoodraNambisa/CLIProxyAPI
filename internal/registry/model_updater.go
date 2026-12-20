@@ -76,6 +76,10 @@ func init() {
 	if err := loadModelsFromBytes(embeddedModelsJSON, "embed"); err != nil {
 		panic(fmt.Sprintf("registry: failed to parse embedded models.json: %v", err))
 	}
+	// Older remote sources can omit these providers. Retain only their
+	// immutable slices, from the same revision as the ordinary catalog.
+	bundled := getModels()
+	optionalModels = staticModelsJSON{GoogleUltra: bundled.GoogleUltra, Copilot: bundled.Copilot, Meta: bundled.Meta}
 }
 
 // StartModelsUpdater starts a background updater that fetches models
@@ -173,10 +177,10 @@ func detectChangedProviders(oldData, newData *staticModelsJSON) []string {
 		{"codex", oldData.CodexTeam, newData.CodexTeam},
 		{"codex", oldData.CodexPlus, newData.CodexPlus},
 		{"codex", oldData.CodexPro, newData.CodexPro},
-		{"copilot", oldData.Copilot, newData.Copilot},
+		{"copilot", oldData.copilotModels(), newData.copilotModels()},
 		{"kimi", oldData.Kimi, newData.Kimi},
 		{"antigravity", oldData.Antigravity, newData.Antigravity},
-		{"meta", oldData.Meta, newData.Meta},
+		{"meta", oldData.metaModels(), newData.metaModels()},
 		{"xai", oldData.XAI, newData.XAI},
 	}
 
@@ -186,7 +190,8 @@ func detectChangedProviders(oldData, newData *staticModelsJSON) []string {
 		if seen[s.provider] {
 			continue
 		}
-		if modelSectionChanged(s.oldList, s.newList) {
+		legacyChanged := oldData.custom != newData.custom && len(retiredModels()[s.provider]) != 0
+		if legacyChanged || modelSectionChanged(s.oldList, s.newList) {
 			changed = append(changed, s.provider)
 			seen[s.provider] = true
 		}

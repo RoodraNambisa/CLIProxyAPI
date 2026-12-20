@@ -155,7 +155,7 @@ func TestCodexEffortUpdatesEmbeddedPlansAndProviderScope(t *testing.T) {
 	for tier, models := range map[string][]*ModelInfo{
 		"free": GetCodexFreeModels(), "team": GetCodexTeamModels(), "plus": GetCodexPlusModels(), "pro": GetCodexProModels(),
 	} {
-		want := map[string]bool{"gpt-6-luna": true, "gpt-5.5": false, "gpt-6-chat-thinking": false}
+		want := map[string]bool{"gpt-6-luna": true, "gpt-5.6-terra": false, "gpt-6-chat-thinking": false}
 		if tier != "free" {
 			want["gpt-6.2-astra"], want["gpt-6.3-astra"] = true, true
 		}

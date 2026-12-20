@@ -18,6 +18,7 @@ const (
 
 // staticModelsJSON mirrors the top-level structure of models.json.
 type staticModelsJSON struct {
+	custom bool
 	modelcatalog.CodexPlans[ModelInfo, *ModelInfo]
 	GoogleUltra []*ModelInfo `json:"google-ultra"`
 	Claude      []*ModelInfo `json:"claude"`
@@ -298,11 +299,29 @@ func GetStaticModelDefinitionsByChannel(channel string) []*ModelInfo {
 // LookupStaticModelInfo searches all static model definitions for a model by ID.
 // Returns nil if no matching model is found.
 func LookupStaticModelInfo(modelID string) *ModelInfo {
+	return LookupStaticModelInfoForProvider(modelID, "")
+}
+
+// LookupStaticModelInfoForProvider prefers the selected channel's model when
+// multiple providers share the same ID. Unknown channels retain legacy lookup.
+func LookupStaticModelInfoForProvider(modelID, provider string) *ModelInfo {
 	if modelID == "" {
 		return nil
 	}
 
 	data := getModels()
+	if provider != "" {
+		for _, m := range data.modelsForLookup(provider) {
+			if m != nil && m.ID == modelID {
+				return cloneModelInfo(m)
+			}
+		}
+		if !data.custom {
+			if old := legacyModelMetadata(provider, modelID); old != nil {
+				return old
+			}
+		}
+	}
 	allModels := [][]*ModelInfo{
 		data.Claude,
 		data.Gemini,
@@ -322,9 +341,46 @@ func LookupStaticModelInfo(modelID string) *ModelInfo {
 		}
 	}
 
+	// Old explicitly configured channels still need their token and modality metadata.
+	if !data.custom && len(data.modelsForLookup(provider)) == 0 {
+		for _, key := range []string{"codex", "antigravity", "vertex"} {
+			if old := legacyModelMetadata(key, modelID); old != nil {
+				return old
+			}
+		}
+	}
 	return nil
 }
 
 func xaiExtraModel(id, name, modality string) *ModelInfo {
 	return &ModelInfo{ID: id, Object: "model", OwnedBy: "xai", Type: "xai", Name: id, DisplayName: name, SupportedInputModalities: []string{"text"}, SupportedOutputModalities: []string{modality}}
+}
+
+// The slices here are immutable. Clone just the selected model on hot paths.
+func (data *staticModelsJSON) modelsForLookup(provider string) []*ModelInfo {
+	switch provider {
+	case "claude":
+		return data.Claude
+	case "google-ultra":
+		return data.ultraModels()
+	case "gemini", "gemini-interactions":
+		return data.Gemini
+	case "vertex", "vertex-compat":
+		return data.Vertex
+	case "aistudio":
+		return data.AIStudio
+	case "codex":
+		return data.CodexPro
+	case "antigravity":
+		return data.Antigravity
+	case "kimi":
+		return data.Kimi
+	case "xai", "x-ai", "grok":
+		return data.XAI
+	case "meta":
+		return data.metaModels()
+	case "copilot":
+		return data.copilotModels()
+	}
+	return nil
 }

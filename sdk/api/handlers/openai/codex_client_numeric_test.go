@@ -16,8 +16,13 @@ func TestCodexClientTemplateKeepsExactRemoteNumbers(t *testing.T) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatal(err)
 	}
-	payload.Models[0]["future_numeric_capability"] = json.Number("9007199254740993")
-	payload.Models[0]["priority"] = -7
+	for _, entry := range payload.Models {
+		if entry["slug"] == "gpt-6-astra" {
+			entry["future_numeric_capability"] = json.Number("9007199254740993")
+			entry["priority"] = -7
+			break
+		}
+	}
 	changed, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)

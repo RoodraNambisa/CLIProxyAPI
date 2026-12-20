@@ -58,6 +58,7 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 			excluded = strings.Split(val, ",")
 		}
 	}
+	aliases := effectiveAliases(s.cfg, a, coreauth.OAuthModelAliasChannel(provider, authKind))
 	var models []*ModelInfo
 	switch provider {
 	case "gemini":
@@ -90,7 +91,7 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 		models = applyExcludedModels(models, excluded)
 	case "vertex":
 		// Vertex AI Gemini supports the same model identifiers as Gemini.
-		models = registry.GetGeminiVertexModels()
+		models = includeLegacyAliases(registry.GetGeminiVertexModels(), aliases, provider, "")
 		if entry := s.resolveConfigVertexCompatKey(a); entry != nil {
 			if len(entry.Models) > 0 {
 				models = buildVertexCompatConfigModels(entry)
@@ -104,7 +105,7 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 		models = registry.GetAIStudioModels()
 		models = applyExcludedModels(models, excluded)
 	case "antigravity":
-		models = registry.GetAntigravityModels()
+		models = includeLegacyAliases(registry.GetAntigravityModels(), aliases, provider, "")
 		hints := antigravityModelCapabilityHints{}
 		if cached, ok := s.antigravityModelCapabilities.Load(a.ID); ok {
 			if entry, okEntry := cached.(*antigravityModelCapabilityCacheEntry); okEntry && entry != nil &&
@@ -128,7 +129,7 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 		}
 		models = applyExcludedModels(models, excluded)
 	case "codex":
-		models = s.codexRegistrationModels(a, authKind, excluded)
+		models = s.codexRegistrationModels(a, authKind, excluded, aliases)
 	case "copilot":
 		models = applyExcludedModels(copilotAccountModels(a), excluded)
 	case "devin":
@@ -181,7 +182,7 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 		}
 	}
 	models = filterSelectedAPIModels(a, models)
-	models = applyCredentialModelAliases(s.cfg, a, provider, authKind, models)
+	models = applyOAuthAliasEntries(aliases, models)
 	models = applyOAuthSettings(s.cfg, provider, authKind, models)
 	if len(models) > 0 {
 		key := provider
@@ -195,7 +196,7 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 	GlobalModelRegistry().UnregisterClient(a.ID)
 }
 
-func (s *Service) codexRegistrationModels(a *coreauth.Auth, authKind string, excluded []string) []*ModelInfo {
+func (s *Service) codexRegistrationModels(a *coreauth.Auth, authKind string, excluded []string, aliases []config.OAuthModelAlias) []*ModelInfo {
 	codexPlanType := codexPlanTypeForRegistration(a)
 	models := codexModelsForPlan(codexPlanType)
 	if entry := s.resolveConfigCodexKey(a); entry != nil {
@@ -219,6 +220,7 @@ func (s *Service) codexRegistrationModels(a *coreauth.Auth, authKind string, exc
 		if codexLiveEnabled(s.cfg) && coreauth.SupportsCodexLive(a) {
 			models = upsertModelInfos(models, registry.GetCodexRealtimeModels())
 		}
+		models = includeLegacyAliases(models, aliases, "codex", codexPlanType)
 		models = removeCodexCustomModelOverrides(models, s.cfg)
 		models = upsertModelInfos(models, codexCustomModelInfosForPlan(s.cfg, codexPlanType))
 	}

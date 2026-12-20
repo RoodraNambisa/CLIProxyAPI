@@ -292,7 +292,7 @@ func TestRegisterModelsForAuth_DisableImageGenerationHidesConfiguredImageModels(
 			t.Fatalf("expected disabled image model %q to be absent; got %v", modelID, registeredModelIDs(models))
 		}
 	}
-	if !containsRegisteredModel(models, "gpt-5.4") {
+	if !containsRegisteredModel(models, "gpt-6.3-astra") {
 		t.Fatalf("expected text model to remain; got %v", registeredModelIDs(models))
 	}
 }
@@ -427,7 +427,7 @@ func TestRegisterModelsForAuth_AuthModelExclusionsAllAllowsSelectedCodexModel(t 
 				Images: config.ImagesConfig{ImageModel: "gpt-image-2"},
 			},
 			AuthModelExclusions: []config.AuthModelExclusionRule{
-				{Models: []string{"", " -all ", "+gpt-5.5"}, Priorities: []int{-1}},
+				{Models: []string{"", " -all ", "+gpt-5.6-terra"}, Priorities: []int{-1}},
 			},
 		},
 	}
@@ -448,7 +448,7 @@ func TestRegisterModelsForAuth_AuthModelExclusionsAllAllowsSelectedCodexModel(t 
 
 	service.registerModelsForAuth(auth)
 
-	assertOnlyRegisteredModels(t, registry.GetGlobalRegistry().GetModelsForClient(auth.ID), "gpt-5.5")
+	assertOnlyRegisteredModels(t, registry.GetGlobalRegistry().GetModelsForClient(auth.ID), "gpt-5.6-terra")
 }
 
 func TestRegisterModelsForAuth_AuthModelExclusionsAllWithoutAllowedModelsClearsCodexModels(t *testing.T) {
@@ -488,7 +488,7 @@ func TestRegisterModelsForAuth_AuthModelExclusionsAllMustBeFirstEffectiveModel(t
 				Images: config.ImagesConfig{ImageModel: "gpt-image-2"},
 			},
 			AuthModelExclusions: []config.AuthModelExclusionRule{
-				{Models: []string{"gpt-image-2", "-all", "+gpt-5.5"}, Priorities: []int{-1}},
+				{Models: []string{"gpt-image-2", "-all", "+gpt-5.6-terra"}, Priorities: []int{-1}},
 			},
 		},
 	}
@@ -513,8 +513,8 @@ func TestRegisterModelsForAuth_AuthModelExclusionsAllMustBeFirstEffectiveModel(t
 	if containsRegisteredModel(models, "gpt-image-2") {
 		t.Fatal("expected ordinary exclusion to remove gpt-image-2")
 	}
-	if containsRegisteredModel(models, "gpt-5.5") {
-		t.Fatal("expected +gpt-5.5 to be treated as an ordinary exclusion without leading -all")
+	if containsRegisteredModel(models, "gpt-5.6-terra") {
+		t.Fatal("expected +gpt-5.6-terra to be treated as an ordinary exclusion without leading -all")
 	}
 	if len(models) == 0 {
 		t.Fatal("expected other codex models to remain when -all is not first")
@@ -528,7 +528,7 @@ func TestRegisterModelsForAuth_AuthModelExclusionsAllApplyBeforePrefix(t *testin
 				ForceModelPrefix: true,
 			},
 			AuthModelExclusions: []config.AuthModelExclusionRule{
-				{Models: []string{"-all", "+gpt-5.5"}, Priorities: []int{0}},
+				{Models: []string{"-all", "+gpt-5.6-terra"}, Priorities: []int{0}},
 			},
 		},
 	}
@@ -550,7 +550,7 @@ func TestRegisterModelsForAuth_AuthModelExclusionsAllApplyBeforePrefix(t *testin
 
 	service.registerModelsForAuth(auth)
 
-	assertOnlyRegisteredModels(t, registry.GetGlobalRegistry().GetModelsForClient(auth.ID), "team-a/gpt-5.5")
+	assertOnlyRegisteredModels(t, registry.GetGlobalRegistry().GetModelsForClient(auth.ID), "team-a/gpt-5.6-terra")
 }
 
 func TestRegisterModelsForAuth_AuthModelExclusionsAllApplyToOpenAICompatibility(t *testing.T) {
@@ -793,7 +793,7 @@ func TestRegisterModelsForAuth_CodexCustomModelsOverrideBuiltInGroups(t *testing
 			service := &Service{
 				cfg: &config.Config{
 					CodexCustomModels: []config.CodexCustomModel{
-						{ID: "gpt-5.4-mini", DisplayName: "Custom GPT 5.4 Mini", Groups: tc.groups},
+						{ID: "gpt-5.6-luna", DisplayName: "Custom GPT 5.6 Luna", Groups: tc.groups},
 					},
 				},
 			}
@@ -813,9 +813,9 @@ func TestRegisterModelsForAuth_CodexCustomModelsOverrideBuiltInGroups(t *testing
 
 			service.registerModelsForAuth(auth)
 
-			hasModel := containsRegisteredModel(registry.GetGlobalRegistry().GetModelsForClient(auth.ID), "gpt-5.4-mini")
+			hasModel := containsRegisteredModel(registry.GetGlobalRegistry().GetModelsForClient(auth.ID), "gpt-5.6-luna")
 			if hasModel != tc.want {
-				t.Fatalf("gpt-5.4-mini presence = %v, want %v", hasModel, tc.want)
+				t.Fatalf("gpt-5.6-luna presence = %v, want %v", hasModel, tc.want)
 			}
 		})
 	}
@@ -916,7 +916,7 @@ func TestRegisterModelsForAuth_AntigravityFetchesWebSearchCapability(t *testing.
 			},
 			"webSearchModelIds": [
 				" GEMINI-3.1-FLASH-LITE ",
-				"gemini-3-flash-agent",
+				"gemini-3.8-flash-high",
 				"fetched-only-search-model"
 			]
 		}`))
@@ -941,7 +941,7 @@ func TestRegisterModelsForAuth_AntigravityFetchesWebSearchCapability(t *testing.
 		Attributes: map[string]string{
 			"auth_kind":       "oauth",
 			"base_url":        server.URL,
-			"excluded_models": "gemini-3-flash-agent",
+			"excluded_models": "gemini-3.8-flash-high",
 		},
 		Metadata: map[string]any{
 			"access_token": "token",
@@ -996,7 +996,7 @@ func TestRegisterModelsForAuth_AntigravityFetchesWebSearchCapability(t *testing.
 			unsupportedModel = model
 		case "team-a/gpt-oss-120b-medium":
 			staticOnlyModel = model
-		case "team-a/gemini-3-flash-agent":
+		case "team-a/gemini-3.8-flash-high":
 			t.Fatal("locally excluded model should not be registered")
 		case "team-a/fetched-only-search-model", "fetched-only-search-model":
 			t.Fatalf("fetched-only model should not be registered: %#v", model)

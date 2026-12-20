@@ -5,8 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -218,18 +218,33 @@ func TestCodexClientCatalogRetainsOptionalAndUnknownFields(t *testing.T) {
 }
 
 func TestCodexClientCatalogCorrectsOnlyKnownAstraTemplate(t *testing.T) {
-	var reviewed, obsoleteTemplate string
+	// The obsolete template is frozen independently of current catalog order and wording.
+	fixture, err := os.ReadFile("testdata/astra-obsolete.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obsoleteTemplate string
+	if errDecode := json.Unmarshal(fixture, &obsoleteTemplate); errDecode != nil {
+		t.Fatal(errDecode)
+	}
+	findAstra := func(p *codexClientModelsPayload) map[string]any {
+		t.Helper()
+		for _, m := range p.Models {
+			if m["slug"] == "gpt-6-astra" {
+				return m
+			}
+		}
+		t.Fatal("missing Astra template")
+		return nil
+	}
+	var reviewed string
 	old := modifiedClientCatalog(t, func(p *codexClientModelsPayload) {
-		model := p.Models[0]
+		model := findAstra(p)
 		messages := model["model_messages"].(map[string]any)
 		reviewed = messages["instructions_template"].(string)
-		obsoleteTemplate = strings.Replace(reviewed,
-			"When available, you can use the `functions.request_user_input_async` tool",
-			"You can use the `functions.send_user_message_async` or `functions.request_user_input_async` tool (depending on which is available)", 1)
-		obsoleteTemplate = strings.Replace(obsoleteTemplate,
-			"You can ask multiple questions in a single tool call. Do NOT ask the user to upload files or send screenshots using this tool because the tool only supports text input.",
-			"When using request_user_input_async, you can ask multiple questions in a single tool call.", 1)
-		obsoleteTemplate = strings.Replace(obsoleteTemplate, "60 seconds for a simple multi-choice question and longer for complex and bundled questions", "30 seconds for a simple multi-choice question and longer for complex and bundled questions ones", 1)
+		if reviewed == obsoleteTemplate {
+			t.Fatal("obsolete template reintroduced")
+		}
 		hash := sha256.Sum256([]byte(obsoleteTemplate))
 		if hex.EncodeToString(hash[:]) != "408a3625ee04de5c3e8aadfca916fa0d729efb7565fa304df3d1f583186b4856" {
 			t.Fatal("test did not reconstruct the reviewed obsolete upstream template")
@@ -246,15 +261,15 @@ func TestCodexClientCatalogCorrectsOnlyKnownAstraTemplate(t *testing.T) {
 	if err = json.Unmarshal(corrected.data, &payload); err != nil {
 		t.Fatal(err)
 	}
-	astra := payload.Models[0]
+	astra := findAstra(&payload)
 	messages := astra["model_messages"].(map[string]any)
 	if messages["instructions_template"] != reviewed || astra["base_instructions"] != reviewed || messages["persistent_instructions"] != "unrelated functions.send_user_message_async" || astra["new_remote_capability"] != true {
 		t.Fatal("compatibility correction altered unrelated fields or retained the obsolete template")
 	}
 	future := obsoleteTemplate + "\nA legitimate future upstream update."
 	old = modifiedClientCatalog(t, func(p *codexClientModelsPayload) {
-		p.Models[0]["base_instructions"] = future
-		p.Models[0]["model_messages"].(map[string]any)["instructions_template"] = future
+		findAstra(p)["base_instructions"] = future
+		findAstra(p)["model_messages"].(map[string]any)["instructions_template"] = future
 	})
 	corrected, err = prepareCodexClientModels(old)
 	if err != nil {
@@ -263,7 +278,7 @@ func TestCodexClientCatalogCorrectsOnlyKnownAstraTemplate(t *testing.T) {
 	if err = json.Unmarshal(corrected.data, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.Models[0]["base_instructions"] != future || payload.Models[0]["model_messages"].(map[string]any)["instructions_template"] != future {
+	if findAstra(&payload)["base_instructions"] != future || findAstra(&payload)["model_messages"].(map[string]any)["instructions_template"] != future {
 		t.Fatal("unknown future template was overwritten")
 	}
 }

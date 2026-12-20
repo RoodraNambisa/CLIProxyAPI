@@ -19,7 +19,7 @@ import (
 )
 
 func TestCodexCatalogRefreshProtectsActiveCooldown(t *testing.T) {
-	const changed = "gpt-5.5"
+	const changed = "gpt-5.6-terra"
 	const cooling = "gpt-6.2-astra"
 	const removed = "removed-catalog-fixture"
 	ctx := auth.WithSkipPersist(t.Context())
@@ -156,7 +156,7 @@ func TestCodexCatalogRefreshDuringConfigPublication(t *testing.T) {
 	if applied, err := s.refreshCatalogRegistration(ctx, a, true); err != nil || !applied {
 		t.Fatalf("final catalog refresh: applied=%t, err=%v", applied, err)
 	}
-	if !reg.ClientSupportsModel(a.ID, "team/gpt-5.5") || reg.ClientSupportsModel(a.ID, "gpt-5.5") {
+	if !reg.ClientSupportsModel(a.ID, "team/gpt-5.6-terra") || reg.ClientSupportsModel(a.ID, "gpt-5.6-terra") {
 		t.Fatal("catalog refresh did not use the published prefix policy")
 	}
 }
