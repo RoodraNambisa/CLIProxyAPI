@@ -937,65 +937,7 @@ func (s *GitTokenStore) saveRefreshBatch(requests []*gitRefreshSaveRequest) []gi
 	defer s.bindingMu.RUnlock()
 	baseDir := s.baseDirSnapshot()
 	repoDir := s.repoDirSnapshot()
-	candidates := make([]*gitRefreshBatchCandidate, 0, len(requests))
-	byRelativePath := make(map[string]*gitRefreshBatchCandidate, len(requests))
-	for index, request := range requests {
-		if request == nil || request.auth == nil {
-			complete(index, "", cliproxyauth.NewSaveOutcomeError(
-				cliproxyauth.SaveOutcomeRolledBack,
-				errors.New("auth filestore: auth is nil"),
-			))
-			continue
-		}
-		if errContext := request.ctx.Err(); errContext != nil {
-			complete(index, "", errContext)
-			continue
-		}
-		if cliproxyauth.IsRetiredGeminiCLIAuth(request.auth) {
-			complete(index, "", cliproxyauth.NewSaveOutcomeError(
-				cliproxyauth.SaveOutcomeRolledBack,
-				cliproxyauth.ErrRetiredGeminiCLIAuthReadOnly,
-			))
-			continue
-		}
-		path, errPath := s.resolveAuthPath(request.auth)
-		if errPath != nil {
-			complete(index, "", cliproxyauth.NewSaveOutcomeError(cliproxyauth.SaveOutcomeRolledBack, errPath))
-			continue
-		}
-		rel, errRel := s.relativeToRepo(path)
-		if errRel != nil {
-			complete(index, "", cliproxyauth.NewSaveOutcomeError(cliproxyauth.SaveOutcomeRolledBack, errRel))
-			continue
-		}
-		if _, errTarget := authFileNameAtBaseDir(baseDir, path); errTarget != nil {
-			complete(index, "", cliproxyauth.NewSaveOutcomeError(
-				cliproxyauth.SaveOutcomeRolledBack,
-				fmt.Errorf("%w: %v", errUnsafeGitAuthPath, errTarget),
-			))
-			continue
-		}
-		targetIdentity, errTargetIdentity := authFileNameAtBaseDir(baseDir, path)
-		if errTargetIdentity != nil || filepath.Clean(targetIdentity) != request.targetIdentity {
-			complete(index, "", gitRefreshIdentityMismatch("refresh ticket target changed before the batch transaction"))
-			continue
-		}
-		candidate := &gitRefreshBatchCandidate{
-			requestIndex: index,
-			request:      request,
-			path:         path,
-			rel:          rel,
-			target:       filepath.FromSlash(rel),
-		}
-		if existing := byRelativePath[rel]; existing != nil {
-			complete(index, "", gitRefreshIdentityMismatch(
-				"multiple refresh identities resolved to the same target file",
-			))
-			continue
-		}
-		byRelativePath[rel] = candidate
-		candidates = append(candidates, candidate)
-	}
+	candidates := s.collectRefreshBatchCandidates(requests, baseDir, complete)
 	if len(candidates) == 0 {
 		return results
 	}
@@ -1111,82 +1053,7 @@ func (s *GitTokenStore) saveRefreshBatch(requests []*gitRefreshSaveRequest) []gi
 		completeRemaining(errLocalHead)
 		return results
 	}
-	eligible := make([]*gitRefreshBatchCandidate, 0, len(candidates))
-	snapshots := make(map[string]authFileSnapshot, len(candidates))
-	commitPaths := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		request := candidate.request
-		if errContext := request.ctx.Err(); errContext != nil {
-			complete(candidate.requestIndex, "", errContext)
-			continue
-		}
-		if authfileguard.IsRetired(candidate.path) {
-			complete(candidate.requestIndex, "", gitRefreshRolledBack(cliproxyauth.ErrRetiredGeminiCLIAuthReadOnly))
-			continue
-		}
-		if authfileguard.IsQuarantined(candidate.path) {
-			complete(candidate.requestIndex, "", gitRefreshRolledBack(authfileguard.ErrDeleteGenerationUncertain))
-			continue
-		}
-		if s.beforeAuthLocalSnapshot != nil {
-			s.beforeAuthLocalSnapshot(candidate.path)
-		}
-		localSnapshot, errSnapshot := captureAuthFileSnapshotAtPath(candidate.path)
-		if errSnapshot != nil {
-			complete(candidate.requestIndex, "", gitRefreshRolledBack(errSnapshot))
-			continue
-		}
-		if errRetired := localSnapshot.rejectRetiredGeminiCLIAuthPersistence(); errRetired != nil {
-			authfileguard.MarkRetired(candidate.path)
-			complete(candidate.requestIndex, "", gitRefreshRolledBack(errRetired))
-			continue
-		}
-		if !localSnapshot.exists || !cliproxyauth.SourceHashMatchesBytes(request.expectedSourceHash, localSnapshot.data) {
-			complete(candidate.requestIndex, "", gitRefreshRolledBack(authfileguard.ErrPersistGenerationStale))
-			continue
-		}
-		remoteBlob, errBlob := readGitRemoteAuthBlob(repoDir, remoteState, candidate.rel)
-		if errBlob != nil {
-			complete(candidate.requestIndex, "", gitRefreshRolledBack(errBlob))
-			continue
-		}
-		if !remoteBlob.exists || !cliproxyauth.SourceHashMatchesBytes(request.expectedSourceHash, remoteBlob.data) {
-			complete(candidate.requestIndex, "", gitRefreshRolledBack(authfileguard.ErrPersistGenerationStale))
-			continue
-		}
-		if errRetired := cliproxyauth.RejectRetiredGeminiCLIAuthFileMutation(remoteBlob.data); errRetired != nil {
-			authfileguard.MarkRetired(candidate.path)
-			complete(candidate.requestIndex, "", gitRefreshRolledBack(errRetired))
-			continue
-		}
-		candidate.local = localSnapshot
-		candidate.runtime = captureAuthRuntimeSnapshot(request.auth)
-		data, errData := gitRefreshAuthData(request.auth, candidate.runtime)
-		if errData != nil {
-			complete(candidate.requestIndex, "", gitRefreshRolledBack(errData))
-			continue
-		}
-		candidate.data = data
-		if request.auth.Attributes == nil {
-			request.auth.Attributes = make(map[string]string)
-		}
-		request.auth.Attributes["path"] = candidate.path
-		if strings.TrimSpace(request.auth.FileName) == "" {
-			request.auth.FileName = request.auth.ID
-		}
-		if request.auth.Storage != nil {
-			if errSync := cliproxyauth.SyncPersistedMetadataAndSourceHash(request.auth, data); errSync != nil {
-				candidate.runtime.restore(request.auth)
-				complete(candidate.requestIndex, "", gitRefreshRolledBack(fmt.Errorf("auth filestore: sync refreshed storage auth: %w", errSync)))
-				continue
-			}
-		} else {
-			cliproxyauth.SetSourceHashAttribute(request.auth, data)
-		}
-		snapshots[candidate.rel] = authFileSnapshot{data: append([]byte(nil), data...), mode: 0o600, exists: true}
-		commitPaths = append(commitPaths, candidate.rel)
-		eligible = append(eligible, candidate)
-	}
+	eligible, snapshots, commitPaths := s.stageRefreshBatchLocked(candidates, repoDir, remoteState, complete)
 	if len(eligible) == 0 {
 		return results
 	}
@@ -1310,6 +1177,154 @@ func (s *GitTokenStore) saveRefreshBatch(requests []*gitRefreshSaveRequest) []gi
 		complete(candidate.requestIndex, candidate.path, nil)
 	}
 	return results
+}
+
+type gitRefreshCompletion func(index int, path string, err error)
+
+// collectRefreshBatchCandidates rejects conflicting paths before acquiring the repository lock.
+func (s *GitTokenStore) collectRefreshBatchCandidates(requests []*gitRefreshSaveRequest, baseDir string, complete gitRefreshCompletion) []*gitRefreshBatchCandidate {
+	candidates := make([]*gitRefreshBatchCandidate, 0, len(requests))
+	byRelativePath := make(map[string]*gitRefreshBatchCandidate, len(requests))
+	for index, request := range requests {
+		if request == nil || request.auth == nil {
+			complete(index, "", cliproxyauth.NewSaveOutcomeError(
+				cliproxyauth.SaveOutcomeRolledBack,
+				errors.New("auth filestore: auth is nil"),
+			))
+			continue
+		}
+		if errContext := request.ctx.Err(); errContext != nil {
+			complete(index, "", errContext)
+			continue
+		}
+		if cliproxyauth.IsRetiredGeminiCLIAuth(request.auth) {
+			complete(index, "", cliproxyauth.NewSaveOutcomeError(
+				cliproxyauth.SaveOutcomeRolledBack,
+				cliproxyauth.ErrRetiredGeminiCLIAuthReadOnly,
+			))
+			continue
+		}
+		path, errPath := s.resolveAuthPath(request.auth)
+		if errPath != nil {
+			complete(index, "", cliproxyauth.NewSaveOutcomeError(cliproxyauth.SaveOutcomeRolledBack, errPath))
+			continue
+		}
+		rel, errRel := s.relativeToRepo(path)
+		if errRel != nil {
+			complete(index, "", cliproxyauth.NewSaveOutcomeError(cliproxyauth.SaveOutcomeRolledBack, errRel))
+			continue
+		}
+		if _, errTarget := authFileNameAtBaseDir(baseDir, path); errTarget != nil {
+			complete(index, "", cliproxyauth.NewSaveOutcomeError(
+				cliproxyauth.SaveOutcomeRolledBack,
+				fmt.Errorf("%w: %v", errUnsafeGitAuthPath, errTarget),
+			))
+			continue
+		}
+		targetIdentity, errTargetIdentity := authFileNameAtBaseDir(baseDir, path)
+		if errTargetIdentity != nil || filepath.Clean(targetIdentity) != request.targetIdentity {
+			complete(index, "", gitRefreshIdentityMismatch("refresh ticket target changed before the batch transaction"))
+			continue
+		}
+		candidate := &gitRefreshBatchCandidate{
+			requestIndex: index,
+			request:      request,
+			path:         path,
+			rel:          rel,
+			target:       filepath.FromSlash(rel),
+		}
+		if existing := byRelativePath[rel]; existing != nil {
+			complete(index, "", gitRefreshIdentityMismatch(
+				"multiple refresh identities resolved to the same target file",
+			))
+			continue
+		}
+		byRelativePath[rel] = candidate
+		candidates = append(candidates, candidate)
+	}
+	return candidates
+}
+
+// stageRefreshBatchLocked verifies each generation under the target locks. Only successful
+// candidates contribute snapshots and paths to the shared commit.
+func (s *GitTokenStore) stageRefreshBatchLocked(candidates []*gitRefreshBatchCandidate, repoDir string, remoteState gitRemotePrecondition, complete gitRefreshCompletion) ([]*gitRefreshBatchCandidate, map[string]authFileSnapshot, []string) {
+	eligible := make([]*gitRefreshBatchCandidate, 0, len(candidates))
+	snapshots := make(map[string]authFileSnapshot, len(candidates))
+	commitPaths := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		request := candidate.request
+		if errContext := request.ctx.Err(); errContext != nil {
+			complete(candidate.requestIndex, "", errContext)
+			continue
+		}
+		if authfileguard.IsRetired(candidate.path) {
+			complete(candidate.requestIndex, "", gitRefreshRolledBack(cliproxyauth.ErrRetiredGeminiCLIAuthReadOnly))
+			continue
+		}
+		if authfileguard.IsQuarantined(candidate.path) {
+			complete(candidate.requestIndex, "", gitRefreshRolledBack(authfileguard.ErrDeleteGenerationUncertain))
+			continue
+		}
+		if s.beforeAuthLocalSnapshot != nil {
+			s.beforeAuthLocalSnapshot(candidate.path)
+		}
+		localSnapshot, errSnapshot := captureAuthFileSnapshotAtPath(candidate.path)
+		if errSnapshot != nil {
+			complete(candidate.requestIndex, "", gitRefreshRolledBack(errSnapshot))
+			continue
+		}
+		if errRetired := localSnapshot.rejectRetiredGeminiCLIAuthPersistence(); errRetired != nil {
+			authfileguard.MarkRetired(candidate.path)
+			complete(candidate.requestIndex, "", gitRefreshRolledBack(errRetired))
+			continue
+		}
+		if !localSnapshot.exists || !cliproxyauth.SourceHashMatchesBytes(request.expectedSourceHash, localSnapshot.data) {
+			complete(candidate.requestIndex, "", gitRefreshRolledBack(authfileguard.ErrPersistGenerationStale))
+			continue
+		}
+		remoteBlob, errBlob := readGitRemoteAuthBlob(repoDir, remoteState, candidate.rel)
+		if errBlob != nil {
+			complete(candidate.requestIndex, "", gitRefreshRolledBack(errBlob))
+			continue
+		}
+		if !remoteBlob.exists || !cliproxyauth.SourceHashMatchesBytes(request.expectedSourceHash, remoteBlob.data) {
+			complete(candidate.requestIndex, "", gitRefreshRolledBack(authfileguard.ErrPersistGenerationStale))
+			continue
+		}
+		if errRetired := cliproxyauth.RejectRetiredGeminiCLIAuthFileMutation(remoteBlob.data); errRetired != nil {
+			authfileguard.MarkRetired(candidate.path)
+			complete(candidate.requestIndex, "", gitRefreshRolledBack(errRetired))
+			continue
+		}
+		candidate.local = localSnapshot
+		candidate.runtime = captureAuthRuntimeSnapshot(request.auth)
+		data, errData := gitRefreshAuthData(request.auth, candidate.runtime)
+		if errData != nil {
+			complete(candidate.requestIndex, "", gitRefreshRolledBack(errData))
+			continue
+		}
+		candidate.data = data
+		if request.auth.Attributes == nil {
+			request.auth.Attributes = make(map[string]string)
+		}
+		request.auth.Attributes["path"] = candidate.path
+		if strings.TrimSpace(request.auth.FileName) == "" {
+			request.auth.FileName = request.auth.ID
+		}
+		if request.auth.Storage != nil {
+			if errSync := cliproxyauth.SyncPersistedMetadataAndSourceHash(request.auth, data); errSync != nil {
+				candidate.runtime.restore(request.auth)
+				complete(candidate.requestIndex, "", gitRefreshRolledBack(fmt.Errorf("auth filestore: sync refreshed storage auth: %w", errSync)))
+				continue
+			}
+		} else {
+			cliproxyauth.SetSourceHashAttribute(request.auth, data)
+		}
+		snapshots[candidate.rel] = authFileSnapshot{data: append([]byte(nil), data...), mode: 0o600, exists: true}
+		commitPaths = append(commitPaths, candidate.rel)
+		eligible = append(eligible, candidate)
+	}
+	return eligible, snapshots, commitPaths
 }
 
 func gitRefreshBatchContext(candidates []*gitRefreshBatchCandidate) (context.Context, context.CancelFunc) {
