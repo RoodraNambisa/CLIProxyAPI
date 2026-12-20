@@ -95,6 +95,22 @@ func isWebsocketRetryHeader(name string) bool {
 	return strings.EqualFold(name, "Retry-After") || strings.EqualFold(name, "Retry-After-Ms")
 }
 
+// Only a machine-readable replay request changes the meaning of the next
+// standalone create. A normal application error must not discard history.
+func (c *responsesWebsocketConversation) observeReplayRequest(failure *interfaces.ErrorMessage) {
+	if failure == nil || failure.Error == nil {
+		return
+	}
+	if _, ok := errors.AsType[*core.UpstreamWebsocketReplayRequiredError](failure.Error); ok {
+		c.awaitingFullInput = true
+		return
+	}
+	text := handlers.OriginalErrorText(failure)
+	if gjson.Get(text, "error.code").Str == "previous_response_not_found" || gjson.Get(text, "response.error.code").Str == "previous_response_not_found" {
+		c.awaitingFullInput = true
+	}
+}
+
 // Normalize the error object used by strict Responses clients. Never copy
 // arbitrary upstream response fields (which may include input or output).
 func websocketErrorObject(raw []byte) []byte {

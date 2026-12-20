@@ -88,7 +88,7 @@ func (s *responsesWebsocketConnection) planRoute(h *OpenAIResponsesAPIHandler, c
 		interruptedParent: interruptedParent,
 		pinnedAuthID:      pin, fixed: fixedTargetID != "", allowIncremental: allow, sameScope: sameScope,
 		parentDelivered: parentDelivered,
-		replay:          previousID != "" || warmParent || gjson.GetBytes(payload, "type").Str == wsRequestTypeAppend,
+		replay:          conversation.awaitingFullInput || previousID != "" || warmParent || gjson.GetBytes(payload, "type").Str == wsRequestTypeAppend,
 	}
 }
 

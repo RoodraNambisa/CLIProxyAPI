@@ -106,6 +106,7 @@ func (s *responsesWebsocketConnection) handleTurn(c *gin.Context, live *OpenAIRe
 		input.request, input.history, failure = s.socket.normalize(payload, conversation, route.allowIncremental)
 	}
 	if failure != nil {
+		conversation.observeReplayRequest(failure)
 		errWrite := s.rejectTurn(c, h, failure, true)
 		return errWrite == nil, nil
 	}
@@ -190,6 +191,7 @@ func (s *responsesWebsocketConnection) executeTurn(c *gin.Context, h *OpenAIResp
 		return err
 	}
 	route.settlePin(conversation, turn, s.socket.bound.AuthID, failure)
+	conversation.observeReplayRequest(failure)
 	if failure == nil && !tools.succeeded && readCtx.Err() == nil && s.writer.terminalWritten {
 		s.rememberInterruption(conversation, turn, model, input.epoch)
 	}
@@ -202,6 +204,7 @@ func (s *responsesWebsocketConnection) executeTurn(c *gin.Context, h *OpenAIResp
 		conversation.advanceReferences(conversation.lastAttemptedAuthID, model, sameConnection)
 		conversation.model = model
 		conversation.commitResponse(input.history, output, tools.responseID)
+		conversation.awaitingFullInput = false
 		conversation.lastDelivered = s.socket.steering && s.socket.lastTerminalOK && s.socket.lastTerminalID == tools.responseID
 		s.conversations.trimHistory(conversation, responsesWebsocketHistoryBytesLimit)
 	}

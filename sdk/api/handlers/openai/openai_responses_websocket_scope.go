@@ -26,6 +26,7 @@ type responsesWebsocketConversation struct {
 	lastResponseOutput  []byte
 	lastResponseID      string
 	lastDelivered       bool
+	awaitingFullInput   bool
 	responseAuthID      string
 	earlierResponses    []responsesWebsocketReference
 	nextEarlier         int
