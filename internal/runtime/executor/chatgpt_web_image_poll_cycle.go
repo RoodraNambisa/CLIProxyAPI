@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
@@ -215,4 +216,46 @@ func (p *chatGPTWebImagePollCycle) conversationError(ctx context.Context, result
 	}
 	p.conversationEnabled = false
 	p.finishRefresh(now)
+}
+
+// applyResults consumes task evidence before conversation evidence, even
+// when both arrived together. The watcher alone may defer a budget error
+// to an intact primary SSE. The synchronous owner must return it.
+func (p *chatGPTWebImagePollCycle) applyResults(ctx context.Context, events chatGPTWebImagePollEvents, now time.Time, rebuild func() error) error {
+	if events.taskReady {
+		if err := imagePollSourceFailure(events.task.err); err != nil {
+			return err
+		}
+		if err := p.applyTask(ctx, events.task, now, rebuild); err != nil {
+			return err
+		}
+	}
+	if events.conversationReady {
+		return imagePollSourceFailure(events.conversation.err)
+	}
+	return nil
+}
+
+func imagePollSourceFailure(err error) error {
+	if err == nil {
+		return nil
+	}
+	var memory *chatGPTWebImageMemoryCapacityError
+	var limit *helps.ChatGPTWebResponseLimitError
+	if errors.As(err, &memory) || errors.As(err, &limit) || chatGPTWebImagePollAuthenticationError(err) {
+		return err
+	}
+	return nil
+}
+
+func (p *chatGPTWebImagePollCycle) stableTask() bool {
+	return p.taskStateKnown && p.taskState.AllTerminal() && p.stableTaskSnapshots >= 2
+}
+
+func (p *chatGPTWebImagePollCycle) scheduleFallback(now time.Time, settleWait time.Duration, conversationStable bool, conversation *helps.ChatGPTWebImageAccumulator) {
+	if p.stableTaskSnapshots < 2 || !conversationStable || p.needsRefresh || !p.taskFallbackAt.IsZero() || chatGPTWebImageHasUniqueReferences(conversation, p.taskSnapshot) {
+		return
+	}
+	p.refreshed = false
+	p.taskFallbackAt = now.Add(settleWait)
 }
