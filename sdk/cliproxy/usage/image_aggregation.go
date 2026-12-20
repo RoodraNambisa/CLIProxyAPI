@@ -18,6 +18,8 @@ type ImageAggregation struct {
 	Delivered     int    `json:"delivered"`
 	RetryAttempts int    `json:"retry_attempts"`
 	Executed      bool   `json:"executed"`
+	// Metered links a zero-token delivery to a metered attempt in its slot.
+	Metered       bool   `json:"metered,omitempty"`
 	OriginalCode  string `json:"original_code,omitempty"`
 	OriginalStage string `json:"original_stage,omitempty"`
 }
