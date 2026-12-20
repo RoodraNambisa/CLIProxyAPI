@@ -225,7 +225,7 @@ func regressions(current, base []finding) []finding {
 	return result
 }
 
-func run(base string, top int) (bool, error) {
+func run(base string, top int, check bool) (bool, error) {
 	r, err := currentReport()
 	if err != nil {
 		return false, err
@@ -255,18 +255,19 @@ func run(base string, top int) (bool, error) {
 		}
 		fmt.Printf("%s: %d findings\n", metric, count)
 	}
-	return base != "" && len(rows) > 0, nil
+	return (check || base != "") && len(rows) > 0, nil
 }
 
 func main() {
 	base := flag.String("base", "", "compare against a local Git revision and fail on regressions")
+	check := flag.Bool("check", false, "fail on any reported finding, even without a Git baseline")
 	top := flag.Int("top", 10, "show N examples per metric (0 for all)")
 	flag.Parse()
 	if flag.NArg() != 0 || *top < 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	failed, err := run(*base, *top)
+	failed, err := run(*base, *top, *check)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)

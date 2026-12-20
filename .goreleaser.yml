@@ -14,26 +14,38 @@ builds:
       - arm64
     main: ./cmd/server/
     binary: cli-proxy-api
+    flags:
+      - -mod=readonly
+      - -trimpath
+      - -buildvcs=false
+    mod_timestamp: '{{ .CommitTimestamp }}'
     ldflags:
-      - -s -w -X 'main.Version={{.Version}}' -X 'main.Commit={{.ShortCommit}}' -X 'main.BuildDate={{.Date}}'
+      - -s -w -X 'main.Version={{.Version}}' -X 'main.Commit={{.Commit}}' -X 'main.BuildDate={{.CommitDate}}'
 archives:
   - id: "cli-proxy-api"
-    format: tar.gz
+    formats: [tar.gz]
     format_overrides:
       - goos: windows
-        format: zip
+        formats: [zip]
+    builds_info:
+      mtime: '{{ .CommitDate }}'
     files:
-      - LICENSE
-      - README.md
-      - README_CN.md
-      - config.example.yaml
-      - third_party/fastschema-qjs/*
+      - src: LICENSE
+        info: &source_info
+          mtime: '{{ .CommitDate }}'
+          mode: 0644
+      - src: README.md
+        info: *source_info
+      - src: config.example.yaml
+        info: *source_info
+      - src: third_party/fastschema-qjs/*
+        info: *source_info
 
 checksum:
   name_template: 'checksums.txt'
 
 snapshot:
-  name_template: "{{ incpatch .Version }}-next"
+  version_template: "{{ incpatch .Version }}-next"
 
 changelog:
   sort: asc

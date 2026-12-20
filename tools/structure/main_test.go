@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -60,4 +61,27 @@ func TestRegressionsRespectMultiplicityAndMetric(t *testing.T) {
 	if got := regressions(current, base); len(got) != 2 || got[0] != current[0] {
 		t.Fatalf("larger callback: %+v", got)
 	}
+}
+
+func TestCheckRejectsAnOversizeFileWithoutGitHistory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, dir := range []string{"cmd", "internal", "sdk"} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inspect := func(check, wantFailure bool) {
+		t.Helper()
+		failed, err := run("", 0, check)
+		if err != nil || failed != wantFailure {
+			t.Fatalf("check=%t failed=%t err=%v", check, failed, err)
+		}
+	}
+	inspect(true, false)
+	src := "package fixture\n" + strings.Repeat("// pad\n", fileLimit-1)
+	if err := os.WriteFile("internal/file.go", []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inspect(false, false)
+	inspect(true, true)
 }

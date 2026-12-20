@@ -1,4 +1,4 @@
-FROM golang:1.26-alpine AS builder
+FROM golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS builder
 
 WORKDIR /app
 
@@ -26,11 +26,11 @@ RUN set -eu; \
     if [ -z "${resolved_build_date}" ] || [ "${resolved_build_date}" = "unknown" ]; then \
       resolved_build_date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; \
     fi; \
-    CGO_ENABLED=0 GOOS=linux go build \
+    CGO_ENABLED=0 GOOS=linux go build -mod=readonly -trimpath -buildvcs=false \
       -ldflags="-s -w -X main.Version=${resolved_version} -X main.Commit=${resolved_commit} -X main.BuildDate=${resolved_build_date}" \
       -o ./CLIProxyAPI ./cmd/server/
 
-FROM alpine:3.22.0
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 
 RUN apk add --no-cache tzdata graphviz
 
