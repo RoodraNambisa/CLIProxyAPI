@@ -1480,9 +1480,9 @@ func (s *GitTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requi
 	if errRepositoryLock != nil {
 		return "", errRepositoryLock
 	}
-	committed := false
+	target := gitAuthSaveTarget{path: path}
 	defer func() {
-		resultErr = joinAuthSaveCleanupError(resultErr, unlockRepository(), committed)
+		resultErr = joinAuthSaveCleanupError(resultErr, unlockRepository(), target.committed)
 	}()
 	repoDir := s.repoDirSnapshot()
 	baseDir := s.baseDirSnapshot()
@@ -1517,7 +1517,7 @@ func (s *GitTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requi
 		return "", fmt.Errorf("git token store: lock auth root for save: %w", errMutationLock)
 	}
 	defer func() {
-		resultErr = joinAuthSaveCleanupError(resultErr, unlockRootMutation(), committed)
+		resultErr = joinAuthSaveCleanupError(resultErr, unlockRootMutation(), target.committed)
 	}()
 	unlockPath, errPathLock := authfileguard.LockContext(ctx, path)
 	if errPathLock != nil {
@@ -1544,8 +1544,24 @@ func (s *GitTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requi
 		return "", fmt.Errorf("git token store: lock persistent auth target for save: %w", errTargetLock)
 	}
 	defer func() {
-		resultErr = joinAuthSaveCleanupError(resultErr, unlockTarget(), committed)
+		resultErr = joinAuthSaveCleanupError(resultErr, unlockTarget(), target.committed)
 	}()
+	target.root, target.repoDir = root, repoDir
+	target.relative, target.native = relExisting, targetPath
+	return s.saveAuthTargetLocked(ctx, auth, &target, requireAbsent, expectedSourceHash)
+}
+
+// The caller owns the root and all locks until the save and any rollback finish.
+type gitAuthSaveTarget struct {
+	root             *os.Root
+	repoDir, path    string
+	relative, native string
+	committed        bool
+}
+
+func (s *GitTokenStore) saveAuthTargetLocked(ctx context.Context, auth *cliproxyauth.Auth, target *gitAuthSaveTarget, requireAbsent bool, expectedSourceHash string) (string, error) {
+	path, root, repoDir := target.path, target.root, target.repoDir
+	relExisting, targetPath := target.relative, target.native
 	if auth.Disabled && !requireAbsent && expectedSourceHash == "" {
 		if _, statErr := os.Lstat(path); errors.Is(statErr, fs.ErrNotExist) {
 			return "", nil
@@ -1629,7 +1645,7 @@ func (s *GitTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requi
 	var persistedData []byte
 	installedSnapshot := localSnapshot
 	defer func() {
-		if committed {
+		if target.committed {
 			markProxyBindingMemoryPersistence(ctx, auth, path, installedSnapshot.data)
 		}
 	}()
@@ -1727,83 +1743,95 @@ func (s *GitTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requi
 		snapshots,
 		relPath,
 	); errCommit != nil {
-		pushAttempt, pushAttempted := gitPushAttemptFromError(errCommit)
-		remoteOutcomeKnown := !pushAttempted
-		var latestState gitRemotePrecondition
-		var errProbe error
-		latestKnown := false
-		if pushAttempted {
-			latestState, errProbe = s.remoteBranchPreconditionLocked(authRollbackContext(ctx))
-			latestKnown = errProbe == nil
-			if latestKnown && latestState.exists &&
-				latestState.branch == pushAttempt.branch &&
-				latestState.hash == pushAttempt.hash {
-				committed = true
-				return path, nil
-			}
-			if latestKnown && pushAttempt.rejected {
-				remoteOutcomeKnown = true
-			}
-		}
-		var errConflict error
-		var errLatestProbe error
-		switch {
-		case requireAbsent && pushAttempted && latestKnown && pushAttempt.rejected:
-			latestBlob, errBlob := readGitRemoteAuthBlob(s.repoDirSnapshot(), latestState, relPath)
-			if errBlob == nil {
-				remoteOutcomeKnown = true
-				if latestBlob.exists {
-					errConflict = cliproxyauth.ErrAuthAlreadyExists
-				}
-			} else {
-				errLatestProbe = errBlob
-			}
-		case pushAttempted && latestKnown && latestState.exists &&
-			latestState.branch == pushAttempt.branch:
-			writtenInRemoteHistory, errHistory := gitCommitIsAncestor(
-				s.repoDirSnapshot(),
-				pushAttempt.hash,
-				latestState.hash,
-			)
-			if errHistory != nil {
-				errLatestProbe = errHistory
-				break
-			}
-			if writtenInRemoteHistory {
-				latestBlob, errBlob := readGitRemoteAuthBlob(s.repoDirSnapshot(), latestState, relPath)
-				if errBlob != nil {
-					errLatestProbe = errBlob
-					break
-				}
-				if latestBlob.exists && jsonEqual(latestBlob.data, persistedData) {
-					committed = true
-					return path, nil
-				}
-				errLatestProbe = errors.New("git token store: committed auth was replaced after push")
-			}
-		case pushAttempted && !latestKnown:
-			errLatestProbe = errProbe
+		probe := s.inspectFailedAuthPushLocked(ctx, errCommit, relPath, persistedData, requireAbsent)
+		if probe.committed {
+			target.committed = true
+			return path, nil
 		}
 		errRollback := restoreAuthFileSnapshotAtRootTransactionTargetLockedContext(authRollbackContext(ctx), root, targetPath, installedSnapshot, localSnapshot)
 		errReset := s.resetGitWorkspaceAfterFailedSaveLocked(remoteState, localHead, relPath)
 		runtimeSnapshot.restore(auth)
 		errResult := errors.Join(
-			errConflict,
+			probe.conflict,
 			errCommit,
-			wrapOptionalError("git token store: verify auth after push failure", errProbe),
-			wrapOptionalError("git token store: inspect auth after push failure", errLatestProbe),
+			wrapOptionalError("git token store: verify auth after push failure", probe.branchErr),
+			wrapOptionalError("git token store: inspect auth after push failure", probe.latestErr),
 			wrapOptionalError("git token store: roll back local auth after push failure", errRollback),
 			wrapOptionalError("git token store: reset local repository after push failure", errReset),
 		)
 		outcome := cliproxyauth.SaveOutcomeUncertain
-		if remoteOutcomeKnown && errProbe == nil && errLatestProbe == nil && authFileRollbackCompleted(errRollback) && errReset == nil {
+		if probe.remoteKnown && probe.branchErr == nil && probe.latestErr == nil && authFileRollbackCompleted(errRollback) && errReset == nil {
 			outcome = cliproxyauth.SaveOutcomeRolledBack
 		}
 		return "", cliproxyauth.NewSaveOutcomeError(outcome, errResult)
 	}
 
-	committed = true
+	target.committed = true
 	return path, nil
+}
+
+type gitAuthPushProbe struct {
+	committed, remoteKnown         bool
+	branchErr, latestErr, conflict error
+}
+
+// A transport error may arrive after the remote accepted the commit.
+func (s *GitTokenStore) inspectFailedAuthPushLocked(ctx context.Context, errCommit error, relPath string, persistedData []byte, requireAbsent bool) (probe gitAuthPushProbe) {
+	pushAttempt, pushAttempted := gitPushAttemptFromError(errCommit)
+	probe.remoteKnown = !pushAttempted
+	var latestState gitRemotePrecondition
+	latestKnown := false
+	if pushAttempted {
+		latestState, probe.branchErr = s.remoteBranchPreconditionLocked(authRollbackContext(ctx))
+		latestKnown = probe.branchErr == nil
+		if latestKnown && latestState.exists &&
+			latestState.branch == pushAttempt.branch &&
+			latestState.hash == pushAttempt.hash {
+			probe.committed = true
+			return probe
+		}
+		if latestKnown && pushAttempt.rejected {
+			probe.remoteKnown = true
+		}
+	}
+	switch {
+	case requireAbsent && pushAttempted && latestKnown && pushAttempt.rejected:
+		latestBlob, errBlob := readGitRemoteAuthBlob(s.repoDirSnapshot(), latestState, relPath)
+		if errBlob == nil {
+			probe.remoteKnown = true
+			if latestBlob.exists {
+				probe.conflict = cliproxyauth.ErrAuthAlreadyExists
+			}
+		} else {
+			probe.latestErr = errBlob
+		}
+	case pushAttempted && latestKnown && latestState.exists &&
+		latestState.branch == pushAttempt.branch:
+		writtenInRemoteHistory, errHistory := gitCommitIsAncestor(
+			s.repoDirSnapshot(),
+			pushAttempt.hash,
+			latestState.hash,
+		)
+		if errHistory != nil {
+			probe.latestErr = errHistory
+			break
+		}
+		if writtenInRemoteHistory {
+			latestBlob, errBlob := readGitRemoteAuthBlob(s.repoDirSnapshot(), latestState, relPath)
+			if errBlob != nil {
+				probe.latestErr = errBlob
+				break
+			}
+			if latestBlob.exists && jsonEqual(latestBlob.data, persistedData) {
+				probe.committed = true
+				return probe
+			}
+			probe.latestErr = errors.New("git token store: committed auth was replaced after push")
+		}
+	case pushAttempted && !latestKnown:
+		probe.latestErr = probe.branchErr
+	}
+	return probe
 }
 
 func gitPushAttemptFromError(err error) (*gitPushAttemptError, bool) {
