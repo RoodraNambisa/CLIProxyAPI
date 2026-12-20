@@ -1,9 +1,11 @@
 package auth
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -194,5 +196,150 @@ func TestRebindDuringRestoredCapacityCooldown(t *testing.T) {
 		if err != nil || string(resp.Payload) != "b.json" || s.cachedAuthID("codex", "capacity", opts) != "a.json" {
 			t.Errorf("restored=%t response=%q err=%v binding=%q", restored, resp.Payload, err, s.cachedAuthID("codex", "capacity", opts))
 		}
+	}
+}
+
+func TestManualUnbindWebsocketScopeAndRetry(t *testing.T) {
+	s := NewSessionAffinitySelector(&RoundRobinSelector{})
+	t.Cleanup(s.Stop)
+	m := NewManager(nil, s, nil)
+	ctx := affinityCallerContext(t, "caller", "test")
+	auth, err := m.Register(ctx, &Auth{ID: "account", Provider: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bind := func(key string, turn *core.WebsocketTurn) {
+		t.Helper()
+		c := core.WithWebsocketTurn(ctx, turn)
+		opts := m.withSessionAffinityResultSnapshot(c, []string{"test"}, "model", core.Options{Headers: http.Header{"Session-Id": {key}}})
+		s.BindSession(c, "test", "model", opts, auth.ID)
+	}
+	a, other, shared := &core.WebsocketTurn{}, &core.WebsocketTurn{}, &core.WebsocketTurn{}
+	bind("a", a)
+	rows, _ := m.SessionBindings("")
+	if len(rows) != 1 || a.Affinity.Load() == nil {
+		t.Fatal("missing binding")
+	}
+	bind("a", shared)
+	bind("b", other)
+	if m.UnbindSession(rows[0].SessionID, "") != 1 || !a.Affinity.Load().Revoked() || !shared.Affinity.Load().Revoked() || other.Affinity.Load().Revoked() {
+		t.Fatal("release affected another binding or missed a shared owner")
+	}
+	bind("a", a)
+	if got, _ := m.SessionBindings(""); len(got) != 1 {
+		t.Fatal("retry restored released session")
+	}
+	fresh := &core.WebsocketTurn{}
+	bind("a", fresh)
+	if m.UnbindSession(rows[0].SessionID, "") != 0 || fresh.Affinity.Load().Revoked() {
+		t.Fatal("stale handle removed replacement")
+	}
+	if m.UnbindSession("", rows[0].AuthIndex) != 2 || !fresh.Affinity.Load().Revoked() || !other.Affinity.Load().Revoked() {
+		t.Fatal("credential-wide unbind missed socket")
+	}
+}
+
+func TestManualUnbindWebsocketHistory(t *testing.T) {
+	s := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{LCP: true})
+	t.Cleanup(s.Stop)
+	m := NewManager(nil, s, nil)
+	ctx := affinityCallerContext(t, "caller", "test")
+	auth, err := m.Register(ctx, &Auth{ID: "account", Provider: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bind := func(branch string) *core.WebsocketTurn {
+		t.Helper()
+		turn := &core.WebsocketTurn{}
+		c := core.WithWebsocketTurn(ctx, turn)
+		_, opts, err := m.prepareProviderRequests(c, []string{"test"}, core.Request{}, lcpOptions(branch, false), core.RequestOperationExecute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.BindSession(c, "test", "model", opts, auth.ID)
+		if turn.Affinity.Load() == nil {
+			t.Fatal("missing history signal")
+		}
+		return turn
+	}
+	a, b := bind("a"), bind("a")
+	rows, _ := m.SessionBindings("")
+	other := bind("other")
+	if len(rows) != 1 || rows[0].Kind != "history" || m.UnbindSession(rows[0].SessionID, "") != 1 || !a.Affinity.Load().Revoked() || !b.Affinity.Load().Revoked() || other.Affinity.Load().Revoked() {
+		t.Fatal("history revocation mismatch")
+	}
+}
+
+func TestManualUnbindConcurrentFirstTurns(t *testing.T) {
+	for _, remove := range []bool{false, true} {
+		s := NewSessionAffinitySelector(&RoundRobinSelector{})
+		t.Cleanup(s.Stop)
+		m := NewManager(nil, s, nil)
+		begin := func(turn *core.WebsocketTurn) core.Options {
+			return m.withSessionAffinityResultSnapshot(core.WithWebsocketTurn(t.Context(), turn), []string{"test"}, "model", core.Options{Headers: http.Header{"X-Session-Id": {"first"}}})
+		}
+		a, b := &core.WebsocketTurn{}, &core.WebsocketTurn{}
+		first, second := begin(a), begin(b)
+		s.BindSession(t.Context(), "test", "model", first, "account")
+		rows, _ := m.SessionBindings("")
+		if len(rows) != 1 {
+			t.Fatal("missing binding")
+		}
+		if remove && m.UnbindSession(rows[0].SessionID, "") != 1 {
+			t.Fatal("unbind failed")
+		}
+		s.BindSession(t.Context(), "test", "model", second, "account")
+		if a.Affinity.Load() != b.Affinity.Load() || b.Affinity.Load().Revoked() != remove {
+			t.Fatal("concurrent first turns did not share the correct release state")
+		}
+		if rows, _ := m.SessionBindings(""); (len(rows) == 0) != remove {
+			t.Fatal("late completion changed the binding")
+		}
+		if len(s.cache.pending) != 0 {
+			t.Fatal("pending key retained after commit")
+		}
+	}
+}
+
+func TestManualUnbindCanceledFirstTurnReleasesWatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := NewSessionAffinitySelector(&RoundRobinSelector{})
+		defer s.Stop()
+		opts := core.Options{Headers: http.Header{"X-Session-Id": {"canceled"}}}
+		for i := range 2 {
+			ctx, cancel := context.WithCancel(t.Context())
+			s.captureBindingSnapshot(core.WithWebsocketTurn(ctx, &core.WebsocketTurn{}), "test", "model", opts)
+			if len(s.cache.pending) != 1 {
+				t.Fatalf("turn %d did not register", i)
+			}
+			cancel()
+			synctest.Wait()
+			if len(s.cache.pending) != 0 || len(s.cache.entries) != 0 {
+				t.Fatal("cancelled watch became a leaked binding")
+			}
+		}
+	})
+}
+
+func TestManualUnbindHistoryHitBeforeCompletion(t *testing.T) {
+	s := NewSessionAffinitySelectorWithConfig(SessionAffinityConfig{LCP: true})
+	t.Cleanup(s.Stop)
+	m := NewManager(nil, s, nil)
+	ctx := affinityCallerContext(t, "caller", "test")
+	s.BindSession(ctx, "test", "model", lcpOptions("branch", false), "a")
+	rows, _ := m.SessionBindings("")
+	turn := &core.WebsocketTurn{}
+	ctx = core.WithWebsocketTurn(ctx, turn)
+	_, opts, err := m.prepareProviderRequests(ctx, []string{"test"}, core.Request{}, lcpOptions("branch", true), core.RequestOperationExecute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || s.historyPreferredAuth(ctx, "test", "model", opts) != "a" {
+		t.Fatal("no history match")
+	}
+	m.UnbindSession(rows[0].SessionID, "")
+	s.BindSession(ctx, "test", "model", opts, "a")
+	if rows, _ := m.SessionBindings(""); len(rows) != 0 || !turn.Affinity.Load().Revoked() {
+		t.Fatal("a late history hit retained the old pin")
 	}
 }

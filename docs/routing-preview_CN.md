@@ -38,6 +38,10 @@ POST 和 PATCH 均使用 `Content-Type: application/json`，每次提交一个 J
 - `POST /routing/credential-options` 是只读查询。传 `{"page":1,"page_size":20,"search":"demo"}` 读取一页，或传 `{"indexes":["aabbccddeeff0011"]}` 批量补齐当前页名称。每页最多 100 项，按标识查询最多 200 项。搜索返回的 `indexes` 给出顺序。缺失或存在歧义的标识不能据名称推断归属。
 - 以上接口只读本地数据，不刷新额度、不发起模型请求，也不延长会话有效期。
 
+手动解绑使用 `POST /routing/session-bindings/unbind`，提交 `session_id` 或 `auth_index` 中的一项。`removed` 表示实际解除的有效绑定数量。解绑只作用于当前 CPA 实例。请求进行中可安全解绑，当前回答继续生成。下一轮可调度请求重新按策略选择凭证，有可能再次选中同一账号。密钥明确指定的凭证仍受该约束。
+
+Responses WebSocket 无需为了释放旧偏好主动断开。上下文完整时 CPA 可用本地历史重放，不向新账号传递原账号的 `previous_response_id`。仅剩增量片段或原会话包含无法安全重放的实时控制时，客户端应在收到 `previous_response_not_found` 后去除旧 ID 并提交完整输入。
+
 用对应预览返回的非空 `snapshot` 翻页。请求只带快照、优先级、分页和筛选参数。页码从 1 开始，默认每页 25 行，最多 100 行。响应只有 `snapshot` 和 `page`，客户端沿用原预览的汇总。`page.total` 为该层匹配行数，`state` 和 `search` 只筛选明细。
 
 ```json

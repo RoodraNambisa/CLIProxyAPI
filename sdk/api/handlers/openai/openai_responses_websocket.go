@@ -218,6 +218,10 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				captureModel = &seed.Model
 			}
 		}
+		fixedTargetID := c.GetString(sdkaccess.CredentialTargetAuthIDContextKey)
+		if fixedTargetID == "" && socket.bound.AuthID != "" {
+			socket.releaseUnboundControl(&conversations)
+		}
 		request, initialSteer, errControl := socket.prepare(c, h, &conversations, payload)
 		if errControl != nil {
 			if session != nil {
@@ -257,11 +261,15 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		}
 
 		allowIncrementalInputWithPreviousResponseID := false
+		// A steering owner and its signal are released together before prepare.
+		// If an unbind races this turn, retain the signal for its commit.
+		if fixedTargetID == "" && socket.bound.AuthID == "" {
+			conversation.releaseUnboundPin()
+		}
 		requestPinnedAuthID := conversation.pinnedAuthID
 		if socket.bound.AuthID != "" {
 			requestPinnedAuthID = socket.bound.AuthID
 		}
-		fixedTargetID := c.GetString(sdkaccess.CredentialTargetAuthIDContextKey)
 		if fixedTargetID != "" {
 			requestPinnedAuthID = fixedTargetID
 		}
@@ -396,6 +404,9 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			Transfer:       "full",
 			AllowRecovery:  fixedTargetID == "" && !socket.steering,
 		}
+		if fixedTargetID == "" && conversation.affinity != nil {
+			turn.Affinity.Store(conversation.affinity)
+		}
 		socket.turn = turn
 		cliCtx = cliproxyexecutor.WithWebsocketTurn(cliCtx, turn)
 		cliCtx = executorhelps.WithCodexWebsocketInputEpoch(cliCtx, &inputEpoch, message.epoch)
@@ -482,6 +493,11 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			conversation.pinnedAuthID = socket.bound.AuthID
 		} else if shouldClearResponsesWebsocketPinnedAuth(conversation.pinnedAuthID, conversation.lastAttemptedAuthID, forwardErrMsg) {
 			conversation.pinnedAuthID = ""
+		}
+		if fixedTargetID == "" && conversation.pinnedAuthID != "" {
+			conversation.affinity = turn.Affinity.Load()
+		} else {
+			conversation.affinity = nil
 		}
 		if forwardErrMsg == nil && toolCacheTurn.succeeded {
 			if conversation.scope.Kind != "prewarm" {

@@ -1,12 +1,17 @@
 package auth
 
 import (
+	"context"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/session"
 )
 
 // sessionEntry stores auth binding with expiration.
 type sessionEntry struct {
+	signal         *session.BindingSignal
 	authID         string
 	authGeneration uint64
 	expiresAt      time.Time
@@ -29,6 +34,7 @@ type authGenerationState struct {
 
 // SessionCache provides TTL-based session to auth mapping with automatic cleanup.
 type SessionCache struct {
+	pending         map[string]*pendingBinding
 	mu              sync.RWMutex
 	entries         map[string]sessionEntry
 	ttl             time.Duration
@@ -137,33 +143,109 @@ func (c *SessionCache) bindingVersion(sessionID string) uint64 {
 	return c.entries[sessionID].bindingVersion
 }
 
-func (c *SessionCache) setWithRollbackIfVersion(sessionID, authID string, expected uint64) sessionMutation {
+// Concurrent first turns can observe the same missing binding. Share a
+// signal until the first commit, so a bind followed by a manual removal
+// cannot look like an uninterrupted cache miss to a later completion.
+type pendingBinding struct {
+	signal *session.BindingSignal
+	users  int
+}
+
+func (c *SessionCache) observeWebsocketBinding(ctx context.Context, key string, signal *atomic.Pointer[session.BindingSignal]) uint64 {
+	if signal.Load() != nil {
+		return c.bindingVersion(key)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.entries[key]; ok {
+		if e.expiresAt.After(time.Now()) && e.authGeneration == c.authGenerations[e.authID].generation {
+			signal.Store(c.watchEntryLocked(key, e))
+			return e.bindingVersion
+		}
+		delete(c.entries, key)
+	}
+	if ctx.Done() == nil {
+		return 0
+	}
+	if c.pending == nil {
+		c.pending = make(map[string]*pendingBinding)
+	}
+	pending := c.pending[key]
+	if pending == nil {
+		pending = &pendingBinding{signal: new(session.BindingSignal)}
+		c.pending[key] = pending
+	}
+	pending.users++
+	signal.Store(pending.signal)
+	// A rejected or cancelled turn may never reach the binding commit.
+	// Keep only the small key and pending reference until request cleanup.
+	context.AfterFunc(ctx, func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.pending[key] == pending {
+			pending.users--
+			if pending.users == 0 {
+				delete(c.pending, key)
+			}
+		}
+	})
+	return 0
+}
+
+func (c *SessionCache) watchEntryLocked(key string, e sessionEntry) *session.BindingSignal {
+	if e.signal == nil {
+		e.signal = new(session.BindingSignal)
+		c.entries[key] = e
+	}
+	return e.signal
+}
+
+func (c *SessionCache) setWithRollbackIfVersion(sessionID, authID string, expected uint64, signal *atomic.Pointer[session.BindingSignal]) sessionMutation {
 	if sessionID == "" || authID == "" {
 		return sessionMutation{}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.entries[sessionID].bindingVersion != expected {
+	if signal != nil && signal.Load().Revoked() {
 		return sessionMutation{}
 	}
-	return c.setWithRollbackLocked(sessionID, authID)
+	if current := c.entries[sessionID]; current.bindingVersion != expected {
+		// A different writer may already have committed the same owner.
+		// Never turn a normal version conflict into a manual revocation.
+		if signal != nil && current.authID == authID && current.expiresAt.After(time.Now()) && current.authGeneration == c.authGenerations[authID].generation {
+			signal.Store(c.watchEntryLocked(sessionID, current))
+		}
+		return sessionMutation{}
+	}
+	mutation := c.setWithRollbackLocked(sessionID, authID)
+	if signal != nil {
+		signal.Store(c.watchEntryLocked(sessionID, c.entries[sessionID]))
+	}
+	return mutation
 }
 
 func (c *SessionCache) setWithRollbackLocked(sessionID, authID string) sessionMutation {
 	previous, hadPrevious := c.entries[sessionID]
 	c.version++
 	version := c.version
-	expiresAt := time.Now().Add(c.ttl)
+	now := time.Now()
+	expiresAt := now.Add(c.ttl)
 	generationState := c.authGenerations[authID]
 	bindingVersion := version
-	if hadPrevious && previous.authID == authID && previous.authGeneration == generationState.generation {
+	var signal *session.BindingSignal
+	if hadPrevious && previous.expiresAt.After(now) && previous.authID == authID && previous.authGeneration == generationState.generation {
 		bindingVersion = previous.bindingVersion
+		signal = previous.signal
+	} else if pending := c.pending[sessionID]; pending != nil {
+		signal = pending.signal
+		delete(c.pending, sessionID)
 	}
 	if generationState.generation > 0 && expiresAt.After(generationState.expiresAt) {
 		generationState.expiresAt = expiresAt
 		c.authGenerations[authID] = generationState
 	}
 	c.entries[sessionID] = sessionEntry{
+		signal:         signal,
 		authID:         authID,
 		authGeneration: generationState.generation,
 		expiresAt:      expiresAt,

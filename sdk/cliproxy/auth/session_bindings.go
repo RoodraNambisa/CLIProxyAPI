@@ -121,6 +121,7 @@ func (m *Manager) UnbindSession(handle, index string) int {
 				if e.expiresAt.After(now) {
 					removed++
 				}
+				e.signal.Revoke()
 				delete(cache.entries, key)
 			}
 		}

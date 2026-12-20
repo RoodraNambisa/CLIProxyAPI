@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/session"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -22,6 +23,7 @@ type responsesWebsocketConversation struct {
 	earlierResponses    []string
 	nextEarlier         int
 	pinnedAuthID        string
+	affinity            *session.BindingSignal
 	lastAttemptedAuthID string
 	model               string
 }
@@ -230,6 +232,7 @@ func (states *responsesWebsocketConversations) trimHistory(current *responsesWeb
 		}
 		total -= len(state.lastRequest) + len(state.lastResponseOutput)
 		state.lastRequest, state.lastResponseOutput, state.lastResponseID, state.pinnedAuthID = nil, nil, "", ""
+		state.affinity = nil
 		state.resetReferences()
 	}
 }
@@ -251,6 +254,16 @@ func (state *responsesWebsocketConversation) modelChanged(payload []byte) bool {
 // A small connection-local window lets callers fork a recent response without
 // retaining its request or output. Unknown/expired references require full input.
 const websocketResponseWindow = 32
+
+// Release only the routing hint. The previous response owner is still
+// needed to decide whether a continuation can safely replay on a new route.
+func (s *responsesWebsocketConversation) releaseUnboundPin() bool {
+	if s == nil || !s.affinity.Revoked() {
+		return false
+	}
+	s.pinnedAuthID, s.affinity = "", nil
+	return true
+}
 
 func (s *responsesWebsocketConversation) ownsResponse(id string) bool {
 	return id != "" && (s.lastResponseID == id || slices.Contains(s.earlierResponses, id))

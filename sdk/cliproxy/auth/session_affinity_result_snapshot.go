@@ -4,8 +4,10 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/session"
 	"github.com/tidwall/gjson"
 )
 
@@ -14,6 +16,7 @@ const sessionAffinityResultSnapshotKey = "__session_affinity_result_snapshot"
 // Each attempt observes its binding before selection. Its own selection commit
 // advances the observation; an unrelated rebind makes a later result a no-op.
 type sessionBindingSnapshot struct {
+	signal               *atomic.Pointer[session.BindingSignal]
 	allowSpillover       bool
 	preserveBinding      bool
 	mu                   sync.Mutex
@@ -32,7 +35,14 @@ func (s *SessionAffinitySelector) captureBindingSnapshot(ctx context.Context, pr
 	}
 	model = canonicalModelKey(model)
 	key := provider + "::" + primary + "::" + model
-	return &sessionBindingSnapshot{cache: s.cache, provider: provider, model: model, key: key, version: s.cache.bindingVersion(key)}
+	snapshot := &sessionBindingSnapshot{cache: s.cache, provider: provider, model: model, key: key}
+	if turn := core.WebsocketTurnFromContext(ctx); turn != nil {
+		snapshot.signal = &turn.Affinity
+		snapshot.version = s.cache.observeWebsocketBinding(ctx, key, snapshot.signal)
+	} else {
+		snapshot.version = s.cache.bindingVersion(key)
+	}
+	return snapshot
 }
 
 func (m *Manager) withSessionAffinityResultSnapshot(ctx context.Context, providers []string, model string, opts core.Options, payloads ...[]byte) core.Options {
@@ -84,7 +94,7 @@ func (s *sessionBindingSnapshot) bind(authID string) sessionMutation {
 	if s.preserveBinding {
 		return sessionMutation{}
 	}
-	mutation := s.cache.setWithRollbackIfVersion(s.key, authID, s.version)
+	mutation := s.cache.setWithRollbackIfVersion(s.key, authID, s.version, s.signal)
 	if mutation.version != 0 {
 		s.version = mutation.bindingVersion
 	}

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/session"
 	"github.com/tidwall/gjson"
 )
 
@@ -69,6 +70,9 @@ type steerReceipt struct {
 // WebsocketTurn coordinates a single reader and the existing serialized writer.
 // A control is never submitted on a replacement connection, even on write failure.
 type WebsocketTurn struct {
+	// Affinity follows the selected routing binding across bootstrap attempts.
+	// A manual release takes effect between turns, never during delivery.
+	Affinity atomic.Pointer[session.BindingSignal]
 	// Routing hints are immutable once the turn is submitted. Never use
 	// PreferredAuthID to override a hard pin or continue another connection.
 	PreviousAuthID                string

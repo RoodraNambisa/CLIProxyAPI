@@ -11,11 +11,17 @@ type historyMutation struct {
 // BindWithRollback publishes a preference and returns an idempotent rollback
 // for a credential that retires before its execution result can be committed.
 func (m *HistoryMatcher) BindWithRollback(namespace string, history History, authID string) func() {
+	rollback, _ := m.BindSocket(namespace, history, authID)
+	return rollback
+}
+
+// BindSocket attaches an invalidation signal to this exact history group.
+func (m *HistoryMatcher) BindSocket(namespace string, history History, authID string) (func(), *BindingSignal) {
 	mutation := m.bind(namespace, history, authID)
 	if mutation.version == 0 {
-		return nil
+		return nil, nil
 	}
-	return func() { m.rollback(mutation) }
+	return func() { m.rollback(mutation) }, mutation.entry.signal
 }
 
 func (m *HistoryMatcher) rollback(mutation historyMutation) {

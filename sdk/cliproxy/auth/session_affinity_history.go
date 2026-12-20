@@ -28,6 +28,9 @@ func (s *SessionAffinitySelector) historyPreferredAuth(ctx context.Context, prov
 		return ""
 	}
 	if match, ok := s.historyMatcher.Match(namespace, *history); ok {
+		if turn := core.WebsocketTurnFromContext(ctx); turn != nil {
+			turn.Affinity.CompareAndSwap(nil, match.Signal)
+		}
 		return match.AuthID
 	}
 	return ""
