@@ -201,7 +201,8 @@ type ModelRegistryHook interface {
 
 // ModelRegistry manages the global registry of available models
 type ModelRegistry struct {
-	routes membershipChanges
+	routes   membershipChanges
+	realtime sync.Map // public model ID -> realtimeRoutes, only for audio models
 	// This private projection contains names removed by credential rules only.
 	// It never participates in discovery, authorization, or live selection.
 	filteredRoutes map[string][]FilteredRoute
@@ -361,7 +362,13 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 		if model == nil || model.ID == "" {
 			continue
 		}
-		if _, exists := newModels[model.ID]; exists {
+		if previous, exists := newModels[model.ID]; exists {
+			// A compatibility alias can rotate across multiple sources. Keep
+			// the text route visible whenever one of its sources is text.
+			if provider != "codex" && model.Type == "openai-compatibility" &&
+				realtimeSource(previous).ID != "" && realtimeSource(model).ID == "" {
+				newModels[model.ID] = model
+			}
 			continue
 		}
 		if model.codexUltraExcluded != 0 || provider != "codex" && model.SupportConfigurationUpdate {
@@ -589,14 +596,15 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 // The old and new sets are both deduplicated by public model ID.
 func (r *ModelRegistry) replaceClientModelInfosLocked(clientID, provider string, models map[string]*ModelInfo) {
 	wasCodex := r.clientProviders[clientID] == "codex"
-	if wasCodex {
-		for id, old := range r.clientModelInfos[clientID] {
-			if reg := r.models[id]; reg != nil {
-				reg.codexCapabilities.add(old, -1)
-				if provider != "codex" || models[id] == nil {
-					if i := slices.Index(reg.codexClients, clientID); i >= 0 {
-						reg.codexClients = slices.Delete(reg.codexClients, i, i+1)
-					}
+	for id, old := range r.clientModelInfos[clientID] {
+		if models[id] == nil {
+			r.replaceRealtimeLocked(id, old, nil)
+		}
+		if reg := r.models[id]; wasCodex && reg != nil {
+			reg.codexCapabilities.add(old, -1)
+			if provider != "codex" || models[id] == nil {
+				if i := slices.Index(reg.codexClients, clientID); i >= 0 {
+					reg.codexClients = slices.Delete(reg.codexClients, i, i+1)
 				}
 			}
 		}
@@ -608,6 +616,7 @@ func (r *ModelRegistry) replaceClientModelInfosLocked(clientID, provider string,
 	infos := make(map[string]*ModelInfo, len(models))
 	for id, model := range models {
 		infos[id] = cloneModelInfo(model)
+		r.replaceRealtimeLocked(id, r.clientModelInfos[clientID][id], model)
 		if provider == "codex" {
 			reg := r.models[id]
 			reg.codexCapabilities.add(model, 1)
@@ -1526,6 +1535,9 @@ func (r *ModelRegistry) GetFirstAvailableModel(handlerType string) (string, erro
 	// Find the first model with available clients
 	for _, model := range models {
 		if modelID, ok := model["id"].(string); ok {
+			if audioOnly, _, _ := r.RealtimeRoute(modelID); audioOnly {
+				continue
+			}
 			if count := r.GetModelCount(modelID); count > 0 {
 				return modelID, nil
 			}

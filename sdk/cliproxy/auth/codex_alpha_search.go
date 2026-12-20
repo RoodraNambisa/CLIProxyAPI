@@ -21,7 +21,7 @@ func credentialSupportsExecutionFormat(auth *Auth, format translator.Format) boo
 		return SupportsCodexAlphaSearch(auth)
 	case openAILiveFormat:
 		return supportsOpenAILive(auth)
-	case translator.FormatCodexLive:
+	case translator.FormatCodexLive, codexWebSocket, codexWebRTC:
 		return SupportsCodexLive(auth)
 	default:
 		return true

@@ -1,13 +1,16 @@
 package management
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
 func TestGetConfigCodexMediaRetainsPublicFieldsAndHidesICESecrets(t *testing.T) {
@@ -28,5 +31,25 @@ func TestGetConfigCodexMediaRetainsPublicFieldsAndHidesICESecrets(t *testing.T) 
 	}
 	if cfg.Codex.LiveMediaRelay.ICEServers[0].Credential != "secret-fixture" {
 		t.Fatal("config GET erased stored ICE credentials")
+	}
+}
+
+func TestGetConfigCodexRealtimeModelsAreCapabilities(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Multimedia.LiveSessions = true
+	h := NewHandlerWithoutConfigFilePath(cfg, nil)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/config", nil)
+	h.GetConfig(c)
+	var got struct {
+		CodexAPI bool                               `json:"codex-api-live-sessions-supported"`
+		Models   []registry.CodexRealtimeCapability `json:"codex-realtime-models"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != 200 || !got.CodexAPI || !slices.Equal(got.Models, registry.CodexRealtimeCapabilities()) || cfg.Codex.LiveEnabled {
+		t.Fatal("OAuth capabilities must not depend on either enable switch or expose credential data")
 	}
 }

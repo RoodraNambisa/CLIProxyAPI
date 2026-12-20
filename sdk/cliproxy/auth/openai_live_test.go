@@ -228,3 +228,21 @@ func TestOpenAILiveLeaseLifetime(t *testing.T) {
 		t.Fatal("retired lease remained usable")
 	}
 }
+
+func TestOpenAILiveCodexProjectHeaderRotation(t *testing.T) {
+	key := config.CodexKey{APIKey: "fixture", BaseURL: "https://fixture.invalid/v1", Models: []config.CodexModel{{Name: OpenAILiveModel}}, Headers: map[string]string{"OpenAI-Project": "one"}}
+	key.CredentialID = t.Name()
+	cfg := &config.Config{CodexKey: []config.CodexKey{key}}
+	cfg.IndexAPICredentials()
+	cfg.Multimedia.LiveSessions = true
+	a := &Auth{ID: t.Name(), Provider: "codex", Attributes: map[string]string{"api_key": key.APIKey, "base_url": key.BaseURL, "config_kind": "codex", "config_id": t.Name(), "header:OpenAI-Project": "one"}}
+	if !CodexProjectLiveEnabled(cfg, a) {
+		t.Fatal("matching project not admitted")
+	}
+	for _, headers := range []map[string]string{nil, {"OpenAI-Project": "two"}, {"OpenAI-Project": "one", "OpenAI-Organization": "other"}} {
+		cfg.CodexKey[0].Headers = headers
+		if CodexProjectLiveEnabled(cfg, a) {
+			t.Fatal("stale project credential admitted")
+		}
+	}
+}

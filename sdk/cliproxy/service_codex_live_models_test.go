@@ -92,3 +92,90 @@ func TestCodexLiveModelRegistrationRetainsAliasPrefixAndNativeType(t *testing.T)
 	}
 	t.Fatal("native realtime alias was not registered")
 }
+
+func TestCodexLiveAPIKeyRegistrationFollowsProjectGate(t *testing.T) {
+	const live = coreauth.OpenAILiveModel
+	const base = "https://fixture.invalid/v1"
+	id := t.Name()
+	a := &coreauth.Auth{ID: id, Provider: "codex", Prefix: "team", Status: coreauth.StatusActive, Attributes: map[string]string{
+		"config_id": id, "config_kind": "codex", "api_key": "synthetic", "base_url": base, "websockets": "true",
+	}}
+	reg := registry.GetGlobalRegistry()
+	t.Cleanup(func() { reg.UnregisterClient(id) })
+	service := &Service{coreManager: coreauth.NewManager(nil, nil, nil)}
+	for _, mode := range []string{"off", "enabled", "off", "forced-prefix", "excluded", "rotated", "wrong-base", "shadowed", "renamed", "enabled"} {
+		key := config.CodexKey{APIKey: "synthetic", BaseURL: base, Prefix: a.Prefix, Models: []config.CodexModel{
+			{Name: live}, {Name: "gpt-live-1.2-codex"}, {Name: "gpt-realtime"}, {Name: "text-model"},
+		}}
+		key.CredentialID = id
+		switch mode {
+		case "excluded":
+			key.ExcludedModels = []string{"gpt-live-*"}
+		case "rotated":
+			key.APIKey = "new"
+		case "wrong-base":
+			key.BaseURL = "https://another.invalid/v1"
+		case "renamed":
+			key.Models[0].Alias = "voice"
+		case "shadowed":
+			key.Models = append(key.Models, config.CodexModel{Name: "other", Alias: live})
+		}
+		cfg := &config.Config{CodexKey: []config.CodexKey{key}}
+		cfg.ForceModelPrefix = mode == "forced-prefix"
+		cfg.Codex.LiveEnabled = true
+		cfg.Multimedia.LiveSessions = mode != "off"
+		cfg.IndexAPICredentials()
+		if service.cfg != nil && service.cfg.Multimedia.LiveSessions != cfg.Multimedia.LiveSessions && !shouldRefreshCodexRegistrations(service.cfg, cfg) {
+			t.Fatal("project switch did not trigger registration refresh")
+		}
+		service.cfg = cfg
+		service.registerModelsForAuthPreservingState(a)
+		if got := reg.ClientSupportsModel(id, live); got != (mode == "enabled") {
+			t.Errorf("project registration for %s is %t", mode, got)
+		}
+		for _, unavailable := range []string{"gpt-live-1.2-codex", "gpt-realtime", "team/" + live, "voice"} {
+			if reg.ClientSupportsModel(id, unavailable) {
+				t.Errorf("%s exposed invalid route %q", mode, unavailable)
+			}
+		}
+		if !reg.ClientSupportsModel(id, "team/text-model") {
+			t.Fatalf("%s lost Responses model", mode)
+		}
+	}
+}
+
+func TestCodexLiveProjectTogglePreservesTextCooldown(t *testing.T) {
+	const base = "https://fixture.invalid/v1"
+	id := t.Name()
+	makeCfg := func(enabled bool) *config.Config {
+		cfg := &config.Config{CodexKey: []config.CodexKey{{APIKey: "fixture", BaseURL: base, Models: []config.CodexModel{{Name: "text"}, {Name: coreauth.OpenAILiveModel}}}}}
+		cfg.CodexKey[0].CredentialID = id
+		cfg.Multimedia.LiveSessions = enabled
+		cfg.IndexAPICredentials()
+		return cfg
+	}
+	manager := coreauth.NewManager(nil, nil, nil)
+	s := &Service{cfg: makeCfg(false), coreManager: manager}
+	a, err := manager.Register(t.Context(), &coreauth.Auth{ID: id, Provider: "codex", Status: coreauth.StatusActive, Attributes: map[string]string{
+		"config_id": id, "config_kind": "codex", "api_key": "fixture", "base_url": base,
+	}, ModelStates: map[string]*coreauth.ModelState{"text": {Quota: coreauth.QuotaState{BackoffLevel: 7}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := registry.GetGlobalRegistry()
+	defer reg.UnregisterClient(id)
+	s.registerModelsForAuth(a)
+	reg.SuspendClientModel(id, "text", "fixture")
+	for _, enabled := range []bool{true, false} {
+		if _, err := s.ApplyRuntimeConfig(t.Context(), makeCfg(enabled)); err != nil {
+			t.Fatal(err)
+		}
+		if reg.ClientSupportsModel(id, coreauth.OpenAILiveModel) != enabled {
+			t.Fatal("project registration stale")
+		}
+		current, _ := manager.GetByID(id)
+		if state := current.ModelStates["text"]; state == nil || state.Quota.BackoffLevel != 7 || reg.GetModelCount("text") != 0 {
+			t.Fatal("project toggle cleared text cooldown")
+		}
+	}
+}

@@ -926,7 +926,7 @@ func (s *authScheduler) pickSingleWithSession(ctx context.Context, provider, mod
 		}
 		return session.pickLocked(ctx, shard, preferWebsocket, pickPredicate, requestLimitForAuth, requestLimiter)
 	}
-	if picked, errPick := shard.pickReadyLocked(preferWebsocket, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, fillFirstLimiter, requestLimitForAuth, requestLimiter, selectionAttempt, priorityPredicate, pickPredicate, provider, model); errPick != nil {
+	if picked, errPick := shard.pickReadyLocked(preferWebsocket, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, fillFirstLimiter, requestLimitForAuth, requestLimiter, selectionAttempt, priorityPredicate, pickPredicate, provider, model, realtimeFillMember(opts.SourceFormat, modelKey, authAllowed)); errPick != nil {
 		return nil, errPick
 	} else if picked != nil {
 		return picked, nil
@@ -1028,7 +1028,7 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 			}
 			return selected, providerKey, nil
 		}
-		if picked, errPick := shard.pickReadyLocked(false, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, fillFirstLimiter, requestLimitForAuth, requestLimiter, selectionAttempt, priorityPredicate, pickPredicate, "mixed", model); errPick != nil {
+		if picked, errPick := shard.pickReadyLocked(false, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, fillFirstLimiter, requestLimitForAuth, requestLimiter, selectionAttempt, priorityPredicate, pickPredicate, "mixed", model, realtimeFillMember(opts.SourceFormat, modelKey, authAllowed)); errPick != nil {
 			return nil, "", errPick
 		} else if picked != nil {
 			return picked, providerKey, nil
@@ -1168,7 +1168,7 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 			requestLimited = earlierAuthRequestLimitBlock(requestLimited, block)
 		case schedulerStrategyFillFirst:
 			fillFirstRPM := fillFirstPerAuthRPMForPriority(targetPriority)
-			picked, providerKey, limited, requestBlock := pickMixedFillFirstAtPriorityLocked(normalized, candidateShards, targetPriority, fillFirstRangeForPriority(targetPriority), fillFirstRPM, fillFirstLimiter, requestLimitForAuth, requestLimiter, priorityPredicate, pickPredicate)
+			picked, providerKey, limited, requestBlock := pickMixedFillFirstAtPriorityLocked(normalized, candidateShards, targetPriority, fillFirstRangeForPriority(targetPriority), fillFirstRPM, fillFirstLimiter, requestLimitForAuth, requestLimiter, priorityPredicate, pickPredicate, realtimeFillMember(opts.SourceFormat, modelKey, authAllowed))
 			if picked != nil {
 				return picked, providerKey, nil
 			}
@@ -1276,11 +1276,11 @@ type mixedFillFirstEntry struct {
 	providerKey string
 }
 
-func pickMixedFillFirstAtPriorityLocked(providers []string, candidateShards []*modelScheduler, priority int, fillFirstRange int, fillFirstPerAuthRPM int, rpmLimiter *fillFirstMinuteLimiter, requestLimitForAuth func(*Auth) authRequestLimitPolicy, requestLimiter *authRequestWindowLimiter, membershipPredicate func(*scheduledAuth) bool, pickPredicate func(*scheduledAuth) bool) (*Auth, string, bool, authRequestLimitBlock) {
+func pickMixedFillFirstAtPriorityLocked(providers []string, candidateShards []*modelScheduler, priority int, fillFirstRange int, fillFirstPerAuthRPM int, rpmLimiter *fillFirstMinuteLimiter, requestLimitForAuth func(*Auth) authRequestLimitPolicy, requestLimiter *authRequestWindowLimiter, membershipPredicate func(*scheduledAuth) bool, pickPredicate func(*scheduledAuth) bool, groupMember ...func(*scheduledAuth) bool) (*Auth, string, bool, authRequestLimitBlock) {
 	if normalizeFillFirstRangeValue(fillFirstRange) == 1 && normalizeFillFirstPerAuthRPMValue(fillFirstPerAuthRPM) == 0 {
 		return pickMixedOrderedFillHead(providers, candidateShards, priority, requestLimitForAuth, requestLimiter, membershipPredicate, pickPredicate)
 	}
-	return pickOrderedFillGroup(providers, candidateShards, priority, false, fillFirstRange, fillFirstPerAuthRPM, rpmLimiter, requestLimitForAuth, requestLimiter, membershipPredicate, pickPredicate)
+	return pickOrderedFillGroup(providers, candidateShards, priority, false, fillFirstRange, fillFirstPerAuthRPM, rpmLimiter, requestLimitForAuth, requestLimiter, membershipPredicate, pickPredicate, groupMember...)
 }
 
 func mixedBlockedEarliestAtPrioritiesLocked(candidateShards []*modelScheduler, priorities []int, predicate func(*scheduledAuth) bool) time.Time {
@@ -1801,7 +1801,7 @@ func (m *modelScheduler) promoteExpiredLocked(now time.Time) {
 }
 
 // pickReadyLocked selects the next ready auth from the target priority bucket for the request attempt.
-func (m *modelScheduler) pickReadyLocked(preferWebsocket bool, strategyForPriority func(int) schedulerStrategy, fillFirstRangeForPriority func(int) int, fillFirstPerAuthRPMForPriority func(int) int, rpmLimiter *fillFirstMinuteLimiter, requestLimitForAuth func(*Auth) authRequestLimitPolicy, requestLimiter *authRequestWindowLimiter, selectionAttempt int, priorityPredicate func(*scheduledAuth) bool, pickPredicate func(*scheduledAuth) bool, provider, model string) (*Auth, error) {
+func (m *modelScheduler) pickReadyLocked(preferWebsocket bool, strategyForPriority func(int) schedulerStrategy, fillFirstRangeForPriority func(int) int, fillFirstPerAuthRPMForPriority func(int) int, rpmLimiter *fillFirstMinuteLimiter, requestLimitForAuth func(*Auth) authRequestLimitPolicy, requestLimiter *authRequestWindowLimiter, selectionAttempt int, priorityPredicate func(*scheduledAuth) bool, pickPredicate func(*scheduledAuth) bool, provider, model string, groupMember ...func(*scheduledAuth) bool) (*Auth, error) {
 	if m == nil {
 		return nil, nil
 	}
@@ -1827,7 +1827,7 @@ func (m *modelScheduler) pickReadyLocked(preferWebsocket bool, strategyForPriori
 			if fillFirstPerAuthRPMForPriority != nil {
 				fillFirstPerAuthRPM = fillFirstPerAuthRPMForPriority(priorityReady)
 			}
-			picked, limited, requestBlock := m.pickReadyAtPriorityLocked(onlyWebsocket, priorityReady, strategy, fillFirstRange, fillFirstPerAuthRPM, rpmLimiter, requestLimitForAuth, requestLimiter, priorityPredicate, pickPredicate)
+			picked, limited, requestBlock := m.pickReadyAtPriorityLocked(onlyWebsocket, priorityReady, strategy, fillFirstRange, fillFirstPerAuthRPM, rpmLimiter, requestLimitForAuth, requestLimiter, priorityPredicate, pickPredicate, groupMember...)
 			if picked != nil {
 				return picked, false, authRequestLimitBlock{}
 			}
@@ -2036,14 +2036,14 @@ func sortedPrioritySet(prioritySet map[int]struct{}) []int {
 
 // pickReadyAtPriorityLocked selects the next ready auth from a specific priority bucket.
 // The caller must ensure expired entries are already promoted when needed.
-func (m *modelScheduler) pickReadyAtPriorityLocked(preferWebsocket bool, priority int, strategy schedulerStrategy, fillFirstRange int, fillFirstPerAuthRPM int, rpmLimiter *fillFirstMinuteLimiter, requestLimitForAuth func(*Auth) authRequestLimitPolicy, requestLimiter *authRequestWindowLimiter, membershipPredicate func(*scheduledAuth) bool, pickPredicate func(*scheduledAuth) bool) (*Auth, bool, authRequestLimitBlock) {
+func (m *modelScheduler) pickReadyAtPriorityLocked(preferWebsocket bool, priority int, strategy schedulerStrategy, fillFirstRange int, fillFirstPerAuthRPM int, rpmLimiter *fillFirstMinuteLimiter, requestLimitForAuth func(*Auth) authRequestLimitPolicy, requestLimiter *authRequestWindowLimiter, membershipPredicate func(*scheduledAuth) bool, pickPredicate func(*scheduledAuth) bool, groupMember ...func(*scheduledAuth) bool) (*Auth, bool, authRequestLimitBlock) {
 	if m == nil {
 		return nil, false, authRequestLimitBlock{}
 	}
 	if strategy == schedulerStrategyFillFirst &&
 		(normalizeFillFirstRangeValue(fillFirstRange) > 1 ||
 			normalizeFillFirstPerAuthRPMValue(fillFirstPerAuthRPM) > 0) {
-		return m.pickFillFirstAtPriorityLocked(preferWebsocket, priority, fillFirstRange, fillFirstPerAuthRPM, rpmLimiter, requestLimitForAuth, requestLimiter, membershipPredicate, pickPredicate)
+		return m.pickFillFirstAtPriorityLocked(preferWebsocket, priority, fillFirstRange, fillFirstPerAuthRPM, rpmLimiter, requestLimitForAuth, requestLimiter, membershipPredicate, pickPredicate, groupMember...)
 	}
 	bucket := m.readyByPriority[priority]
 	if bucket == nil {
@@ -2066,7 +2066,7 @@ func (m *modelScheduler) pickReadyAtPriorityLocked(preferWebsocket bool, priorit
 	return picked.auth, false, authRequestLimitBlock{}
 }
 
-func (m *modelScheduler) pickFillFirstAtPriorityLocked(preferWebsocket bool, priority int, fillFirstRange int, fillFirstPerAuthRPM int, rpmLimiter *fillFirstMinuteLimiter, requestLimitForAuth func(*Auth) authRequestLimitPolicy, requestLimiter *authRequestWindowLimiter, membershipPredicate func(*scheduledAuth) bool, pickPredicate func(*scheduledAuth) bool) (*Auth, bool, authRequestLimitBlock) {
+func (m *modelScheduler) pickFillFirstAtPriorityLocked(preferWebsocket bool, priority int, fillFirstRange int, fillFirstPerAuthRPM int, rpmLimiter *fillFirstMinuteLimiter, requestLimitForAuth func(*Auth) authRequestLimitPolicy, requestLimiter *authRequestWindowLimiter, membershipPredicate func(*scheduledAuth) bool, pickPredicate func(*scheduledAuth) bool, groupMember ...func(*scheduledAuth) bool) (*Auth, bool, authRequestLimitBlock) {
 	if m == nil {
 		return nil, false, authRequestLimitBlock{}
 	}
@@ -2090,7 +2090,7 @@ func (m *modelScheduler) pickFillFirstAtPriorityLocked(preferWebsocket bool, pri
 		}
 		return nil, false, block
 	}
-	a, _, rpmLimited, block := pickOrderedFillGroup([]string{""}, []*modelScheduler{m}, priority, preferWebsocket, fillFirstRange, fillFirstPerAuthRPM, rpmLimiter, requestLimitForAuth, requestLimiter, membershipPredicate, pickPredicate)
+	a, _, rpmLimited, block := pickOrderedFillGroup([]string{""}, []*modelScheduler{m}, priority, preferWebsocket, fillFirstRange, fillFirstPerAuthRPM, rpmLimiter, requestLimitForAuth, requestLimiter, membershipPredicate, pickPredicate, groupMember...)
 	return a, rpmLimited, block
 }
 

@@ -60,6 +60,14 @@ func prepareCallPayload(body []byte, contentType string) (callPayload, error) {
 		if errObject != nil {
 			return callPayload{}, errObject
 		}
+		// A public Live envelope cannot be replayed against the OAuth call
+		// endpoint, even if both routes advertise the same model name.
+		if transport, ok := payload["transport"]; ok {
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(transport, &fields) == nil && fields["sdp"] != nil {
+				return callPayload{}, errors.New("Project API offers with transport.sdp use POST /v1/live/sessions. Codex OAuth requires top-level sdp.")
+			}
+		}
 		model, errModel := callModel(payload)
 		if errModel != nil {
 			return callPayload{}, errModel
@@ -145,8 +153,8 @@ func prepareMultipartCall(body []byte, boundary string) (callPayload, error) {
 // withModel applies only the model resolved by the credential lease. Both
 // protocol mirrors are updated, without touching tools or arbitrary user JSON.
 func (p callPayload) withModel(model string) (callPayload, error) {
-	if model == registry.CodexRealtimeModelID {
-		model = registry.CodexLiveModelID
+	if wire := registry.CodexRealtimeModel(model).WebRTCModel; wire != "" {
+		model = wire
 	}
 	var payload map[string]json.RawMessage
 	if p.contentType == "application/json" {

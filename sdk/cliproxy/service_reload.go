@@ -340,8 +340,8 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 			s.refreshModelRegistrationForAuth(auth)
 		}
 	} else if s.coreManager != nil && shouldRefreshCodexRegistrations(previousCfg, nextCfg) {
-		for _, auth := range s.coreManager.AuthsForProviders("codex") {
-			s.refreshModelRegistrationForAuth(auth)
+		if err := s.refreshCodexAdmission(ctx, previousCfg, nextCfg); err != nil {
+			return nil, err
 		}
 	}
 	if s.coreManager != nil && !authModelExclusionsChanged &&
@@ -355,4 +355,25 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 	s.warnAuthMaintenanceConfig(nextCfg.AuthMaintenance)
 	s.wakeAuthMaintenance()
 	return commitLogs, nil
+}
+
+// Switch-only updates change membership, not the health of surviving routes.
+func (s *Service) refreshCodexAdmission(ctx context.Context, before, after *config.Config) error {
+	refreshAll := shouldRefreshCodexImageOrCustomModels(before, after)
+	oauthChanged := codexLiveEnabled(before) != codexLiveEnabled(after)
+	projectChanged := projectLiveEnabled(before) != projectLiveEnabled(after)
+	for _, a := range s.coreManager.AuthsForProviders("codex") {
+		if refreshAll {
+			s.refreshModelRegistrationForAuth(a)
+			continue
+		}
+		api := a.Attributes["config_kind"] == "codex"
+		if api && !projectChanged || !api && !oauthChanged {
+			continue
+		}
+		if _, err := s.refreshCatalogRegistration(ctx, a, true); err != nil {
+			return fmt.Errorf("refresh Codex realtime catalog: %w", err)
+		}
+	}
+	return nil
 }

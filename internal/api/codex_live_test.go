@@ -178,3 +178,38 @@ func TestServerCodexLiveHotUpdateAndShutdownReachEstablishedConnection(t *testin
 		t.Fatal("server shutdown did not release native realtime")
 	}
 }
+
+func TestServerCodexLiveStandaloneWebsocketExplainsWebRTC(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		s := newTestServerWithConfig(t, func(cfg *config.Config) {
+			cfg.Codex.LiveEnabled = enabled
+			cfg.WebsocketAuth = false
+			cfg.Debug = false
+		})
+		for _, authenticated := range []bool{false, true} {
+			r := httptest.NewRequest(http.MethodGet, "/v1/live?model=gpt-live-1.2", nil)
+			r.Header.Set("Upgrade", "websocket")
+			r.Header.Set("Connection", "Upgrade")
+			if authenticated {
+				r.Header.Set("Authorization", "Bearer test-key")
+			}
+			w := httptest.NewRecorder()
+			s.engine.ServeHTTP(w, r)
+			switch {
+			case !authenticated:
+				if w.Code != 401 {
+					t.Fatalf("status %d without authentication", w.Code)
+				}
+			case !enabled:
+				if w.Code != 503 {
+					t.Fatalf("status %d while disabled", w.Code)
+				}
+			default:
+				if w.Code != 400 || !strings.Contains(w.Body.String(), "realtime_webrtc_required") || !strings.Contains(w.Body.String(), "/v1/live/{call_id}") {
+					t.Fatalf("missing native endpoint guidance: %d %s", w.Code, w.Body)
+				}
+			}
+		}
+		s.codexLive.Close()
+	}
+}

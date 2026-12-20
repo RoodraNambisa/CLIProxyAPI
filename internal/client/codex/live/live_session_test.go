@@ -54,11 +54,19 @@ func publicLiveFixture(t *testing.T, relay bool, upstream http.HandlerFunc, cust
 	manager.SetConfig(cfg)
 	reg := registry.GetGlobalRegistry()
 	for _, a := range entries {
-		manager.RegisterExecutor(executor.NewOpenAICompatExecutor(a.ExecutionProvider(), cfg))
+		if a.Provider == "codex" {
+			manager.RegisterExecutor(executor.NewCodexAutoExecutor(cfg))
+		} else {
+			manager.RegisterExecutor(executor.NewOpenAICompatExecutor(a.ExecutionProvider(), cfg))
+		}
 		if _, err := manager.Register(t.Context(), a); err != nil {
 			t.Fatal("failed to register Live fixture")
 		}
-		reg.RegisterClient(a.ID, a.ExecutionProvider(), []*registry.ModelInfo{{ID: auth.OpenAILiveModel, Type: "openai-compatibility"}, {ID: "gpt-6-luna", Type: "openai-compatibility"}})
+		kind := "openai-compatibility"
+		if a.Provider == "codex" {
+			kind = "openai"
+		}
+		reg.RegisterClient(a.ID, a.ExecutionProvider(), []*registry.ModelInfo{{ID: auth.OpenAILiveModel, Type: kind}, {ID: "gpt-6-luna", Type: kind}})
 		t.Cleanup(func() { reg.UnregisterClient(a.ID) })
 	}
 	h := NewHandler(cfg, manager)
@@ -129,9 +137,24 @@ func assertPublicLiveReleased(t *testing.T, h *Handler) {
 	}
 }
 
+func enableCodexProjectFixture(cfg *config.Config) {
+	source := cfg.OpenAICompatibility[0]
+	cfg.CodexKey = []config.CodexKey{{
+		BaseURL: source.BaseURL, APIKey: source.APIKeyEntries[0].APIKey, Headers: source.Headers,
+		Models: []config.CodexModel{{Name: auth.OpenAILiveModel}, {Name: "gpt-6-luna"}},
+	}}
+	cfg.OpenAICompatibility = nil
+}
+
 func TestPublicLiveHTTPWebRTCLoopback(t *testing.T) {
-	for _, relay := range []bool{false, true} {
-		t.Run(map[bool]string{false: "direct", true: "relay"}[relay], func(t *testing.T) {
+	for _, tc := range []struct {
+		provider string
+		relay    bool
+	}{
+		{"live-fixture", false}, {"live-fixture", true}, {"codex", false}, {"codex", true},
+	} {
+		relay := tc.relay
+		t.Run(tc.provider+"/"+map[bool]string{false: "direct", true: "relay"}[relay], func(t *testing.T) {
 			client := localMediaPeer(t, localVideoAPI(t, "1"))
 			audio := localMediaTrack(t, client)
 			video, _ := localVideoTrack(t, client, "1")
@@ -181,6 +204,10 @@ func TestPublicLiveHTTPWebRTCLoopback(t *testing.T) {
 				w.WriteHeader(http.StatusCreated)
 				reply, _ := marshalLiveSession(map[string]string{"id": opaque, "client_secret": "redact-me"}, answer)
 				_, _ = w.Write(reply)
+			}, func(cfg *config.Config) {
+				if tc.provider == "codex" {
+					enableCodexProjectFixture(cfg)
+				}
 			})
 			// Exercise the actual POST route on both HTTP legs. Only the
 			// authenticated principal and access policy are fixture values.
@@ -192,7 +219,7 @@ func TestPublicLiveHTTPWebRTCLoopback(t *testing.T) {
 				}
 				c.Set("apiKey", "live-caller")
 				c.Set("accessProvider", sdkaccess.DefaultAccessProviderName)
-				c.Set("accessMetadata", map[string]string{sdkaccess.MetadataAllowedProviders: "live-fixture"})
+				c.Set("accessMetadata", map[string]string{sdkaccess.MetadataAllowedProviders: tc.provider})
 			}, h.HandleLiveSession)
 			gateway := httptest.NewServer(router)
 			defer gateway.Close()
@@ -248,6 +275,65 @@ func TestPublicLiveHTTPWebRTCLoopback(t *testing.T) {
 			if received.Load() != 1 {
 				t.Fatal("cleanup sent an extra HTTP request")
 			}
+		})
+	}
+}
+
+func TestPublicLiveCodexChannelEligibilityAndNoReplay(t *testing.T) {
+	body := publicLiveBody(t, localVideoOffer(t))
+	for _, tc := range []struct {
+		name   string
+		status int
+		calls  int32
+	}{
+		{"off", 404, 0}, {"responses-only", 503, 0}, {"other", 503, 0}, {"alias", 503, 0},
+		{"private", 503, 0}, {"excluded", 503, 0}, {"forbidden", 403, 0}, {"upstream-403", 403, 1},
+		{"upstream-404", 404, 1}, {"upstream-429", 429, 1}, {"upstream-500", 500, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			h, _, _ := publicLiveFixture(t, false, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.Header.Get("Authorization") != "Bearer synthetic-project" || r.URL.Path != "/gateway/v1/live/sessions" {
+					t.Error("wrong channel")
+				}
+				http.Error(w, "sensitive detail", tc.status)
+			}, func(cfg *config.Config) {
+				cfg.Codex.LiveEnabled = true
+				other := cfg.OpenAICompatibility[0]
+				enableCodexProjectFixture(cfg)
+				key := &cfg.CodexKey[0]
+				key.Priority = 50
+				key.Websockets = true
+				switch tc.name {
+				case "off":
+					cfg.Multimedia.LiveSessions = false
+				case "responses-only":
+					key.Models = nil
+				case "other":
+					key.Models = []config.CodexModel{{Name: "gpt-realtime"}}
+				case "alias":
+					key.Models = []config.CodexModel{{Name: "other", Alias: auth.OpenAILiveModel}}
+				case "private":
+					key.Models[0].Alias = "renamed"
+				case "excluded":
+					key.ExcludedModels = []string{"gpt-live-*"}
+				}
+				if tc.calls > 0 {
+					other.APIKeyEntries[0].APIKey = "must-not-retry"
+					cfg.OpenAICompatibility = []config.OpenAICompatibility{other}
+					cfg.RequestRetry = 3
+				}
+			})
+			c, w := publicLiveRequest(t.Context(), body)
+			if tc.name != "forbidden" {
+				c.Set("accessMetadata", map[string]string{sdkaccess.MetadataAllowedProviders: "codex,live-fixture"})
+			}
+			h.HandleLiveSession(c)
+			if calls.Load() != tc.calls || w.Code != tc.status || bytes.Contains(w.Body.Bytes(), []byte("sensitive detail")) {
+				t.Fatalf("got %d calls, status %d", calls.Load(), w.Code)
+			}
+			assertPublicLiveReleased(t, h)
 		})
 	}
 }
