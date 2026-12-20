@@ -144,7 +144,8 @@ func (s *FileTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requ
 			return "", fmt.Errorf("auth filestore: create dir failed: %w", errMkdir)
 		}
 	}
-	persistenceCommitted := false
+
+	write := fileTokenWrite{store: s, auth: auth, root: root, path: path, relative: relativePath, persistedPath: persistedPath, createOnly: requireAbsent, checkIdentity: createChatGPTWeb}
 	lockTarget := lockRootAuthTarget
 	if s.lockTarget != nil {
 		lockTarget = s.lockTarget
@@ -154,7 +155,7 @@ func (s *FileTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requ
 		return "", fmt.Errorf("auth filestore: lock auth target for save: %w", errLock)
 	}
 	defer func() {
-		resultErr = joinFileTokenSaveCleanupError(resultErr, unlockTarget(), persistenceCommitted)
+		resultErr = joinFileTokenSaveCleanupError(resultErr, unlockTarget(), write.committed)
 	}()
 	parentRoot, leaf, closeParent, errParent := openFileTokenParent(root, relativePath)
 	if errParent != nil {
@@ -172,114 +173,126 @@ func (s *FileTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requ
 	if auth.Disabled && !requireAbsent && expectedSourceHash == "" && os.IsNotExist(errExisting) {
 		return "", nil
 	}
-	existingData := initialSnapshot.data
-	var committedWarning error
+
+	write.parent, write.leaf, write.before = parentRoot, leaf, initialSnapshot
 	switch {
 	case auth.Storage != nil:
-		setter, previousStorageMetadata, storageSnapshot := captureFileTokenStorageMetadata(auth)
-		storagePersisted := false
-		if setter != nil {
-			setter.SetMetadata(cliproxyauth.MetadataWithDisabled(auth))
-			if storageSnapshot {
-				defer func() {
-					if !storagePersisted {
-						setter.SetMetadata(cloneFileTokenMetadata(previousStorageMetadata))
-					}
-				}()
-			}
-		}
-		data, errData := marshalTokenStorageData(auth.Storage)
-		if errData != nil {
-			return "", fmt.Errorf("auth filestore: produce storage auth: %w", errData)
-		}
-		if errValidate := validatePersistedAuthData(data); errValidate != nil {
-			return "", fmt.Errorf("auth filestore: invalid persisted storage auth: %w", errValidate)
-		}
-		if errRetired := cliproxyauth.RejectRetiredGeminiCLIAuthFileMutation(data); errRetired != nil {
-			return "", fmt.Errorf("auth filestore: %w", errRetired)
-		}
-		if createChatGPTWeb {
-			if errUnique := validateFileTokenChatGPTWebCreate(ctx, root, relativePath, data); errUnique != nil {
-				return "", errUnique
-			}
-		}
-		err = writeRootFileAtomicallyForSnapshotTargetLocked(ctx, parentRoot, leaf, data, &initialSnapshot, path, s.syncRootDirectory)
-		persistenceCommitted = err == nil || fileTokenSaveCommitted(err)
-		if err != nil {
-			storagePersisted = fileTokenSaveMayHavePersisted(err)
-			if err = mapFileTokenCreateGenerationConflict(requireAbsent, err); errors.Is(err, cliproxyauth.ErrAuthAlreadyExists) {
-				return "", err
-			}
-			if !fileTokenSaveCommitted(err) {
-				return "", fmt.Errorf("auth filestore: persist storage auth failed: %w", err)
-			}
-			committedWarning = fmt.Errorf("auth filestore: persist storage auth cleanup failed: %w", err)
-		}
-		storagePersisted = true
-		if errSync := cliproxyauth.SyncPersistedMetadataAndSourceHash(auth, data); errSync != nil {
-			committedWarning = joinCommittedFileTokenSaveWarning(
-				committedWarning,
-				fmt.Errorf("auth filestore: sync persisted storage auth failed: %w", errSync),
-			)
-		}
-		markManagerOwnedRuntimePersistence(ctx, auth, path, data)
+		return write.saveStorage(ctx)
 	case auth.Metadata != nil:
-		raw, errMarshal := cliproxyauth.CanonicalMetadataBytes(auth)
-		if errMarshal != nil {
-			return "", fmt.Errorf("auth filestore: canonicalize metadata failed: %w", errMarshal)
-		}
-		if createChatGPTWeb {
-			if errUnique := validateFileTokenChatGPTWebCreate(ctx, root, relativePath, raw); errUnique != nil {
-				return "", errUnique
-			}
-		}
-		if errValidate := initialSnapshot.validate(parentRoot, leaf, path); errValidate != nil {
-			if errValidate = mapFileTokenCreateGenerationConflict(requireAbsent, errValidate); errors.Is(errValidate, cliproxyauth.ErrAuthAlreadyExists) {
-				return "", errValidate
-			}
-			return "", fmt.Errorf("auth filestore: local auth changed before replacement: %w", errValidate)
-		}
-		if errExisting == nil {
-			if jsonsemantic.Equal(existingData, raw) {
-				persistenceCommitted = true
-				cliproxyauth.SetSourceHashAttribute(auth, raw)
-				return finishFileTokenSave(auth, persistedPath, nil)
-			}
-			if errWrite := writeRootFileAtomicallyForSnapshotTargetLocked(ctx, parentRoot, leaf, raw, &initialSnapshot, path, s.syncRootDirectory); errWrite != nil {
-				if errWrite = mapFileTokenCreateGenerationConflict(requireAbsent, errWrite); errors.Is(errWrite, cliproxyauth.ErrAuthAlreadyExists) {
-					return "", errWrite
-				}
-				if !fileTokenSaveCommitted(errWrite) {
-					return "", fmt.Errorf("auth filestore: write existing failed: %w", errWrite)
-				}
-				persistenceCommitted = true
-				committedWarning = fmt.Errorf("auth filestore: write existing cleanup failed: %w", errWrite)
-			} else {
-				persistenceCommitted = true
-			}
-			cliproxyauth.SetSourceHashAttribute(auth, raw)
-			markManagerOwnedRuntimePersistence(ctx, auth, path, raw)
-			return finishFileTokenSave(auth, persistedPath, committedWarning)
-		}
-		if errWrite := writeRootFileAtomicallyForSnapshotTargetLocked(ctx, parentRoot, leaf, raw, &initialSnapshot, path, s.syncRootDirectory); errWrite != nil {
-			if errWrite = mapFileTokenCreateGenerationConflict(requireAbsent, errWrite); errors.Is(errWrite, cliproxyauth.ErrAuthAlreadyExists) {
-				return "", errWrite
-			}
-			if !fileTokenSaveCommitted(errWrite) {
-				return "", fmt.Errorf("auth filestore: write file failed: %w", errWrite)
-			}
-			persistenceCommitted = true
-			committedWarning = fmt.Errorf("auth filestore: write file cleanup failed: %w", errWrite)
-		} else {
-			persistenceCommitted = true
-		}
-		cliproxyauth.SetSourceHashAttribute(auth, raw)
-		markManagerOwnedRuntimePersistence(ctx, auth, path, raw)
+		return write.saveMetadata(ctx)
 	default:
 		return "", fmt.Errorf("auth filestore: nothing to persist for %s", auth.ID)
 	}
+}
 
-	return finishFileTokenSave(auth, persistedPath, committedWarning)
+// File-only saves are final at the atomic replace boundary. The two flags
+// distinguish a confirmed commit with a cleanup warning from an uncertain
+// write, where reverting a provider's own metadata could lose a new token.
+type fileTokenWrite struct {
+	store                               *FileTokenStore
+	auth                                *cliproxyauth.Auth
+	root, parent                        *os.Root
+	relative, path, leaf, persistedPath string
+	before                              fileTokenSnapshot
+	createOnly, checkIdentity           bool
+	committed, mayHavePersisted         bool
+}
+
+func (w *fileTokenWrite) replace(ctx context.Context, data []byte, operation string) (warning, errorResult error) {
+	err := writeRootFileAtomicallyForSnapshotTargetLocked(ctx, w.parent, w.leaf, data, &w.before, w.path, w.store.syncRootDirectory)
+	w.committed = err == nil || fileTokenSaveCommitted(err)
+	w.mayHavePersisted = err == nil || fileTokenSaveMayHavePersisted(err)
+	if err == nil {
+		return nil, nil
+	}
+	if err = mapFileTokenCreateGenerationConflict(w.createOnly, err); errors.Is(err, cliproxyauth.ErrAuthAlreadyExists) {
+		return nil, err
+	}
+	if !w.committed {
+		return nil, fmt.Errorf("auth filestore: %s failed: %w", operation, err)
+	}
+	return fmt.Errorf("auth filestore: %s cleanup failed: %w", operation, err), nil
+}
+
+func (w *fileTokenWrite) saveStorage(ctx context.Context) (string, error) {
+	auth := w.auth
+	setter, previousStorageMetadata, storageSnapshot := captureFileTokenStorageMetadata(auth)
+
+	if setter != nil {
+		setter.SetMetadata(cliproxyauth.MetadataWithDisabled(auth))
+		if storageSnapshot {
+			defer func() {
+				if !w.mayHavePersisted {
+					setter.SetMetadata(cloneFileTokenMetadata(previousStorageMetadata))
+				}
+			}()
+		}
+	}
+	data, errData := marshalTokenStorageData(auth.Storage)
+	if errData != nil {
+		return "", fmt.Errorf("auth filestore: produce storage auth: %w", errData)
+	}
+	if errValidate := validatePersistedAuthData(data); errValidate != nil {
+		return "", fmt.Errorf("auth filestore: invalid persisted storage auth: %w", errValidate)
+	}
+	if errRetired := cliproxyauth.RejectRetiredGeminiCLIAuthFileMutation(data); errRetired != nil {
+		return "", fmt.Errorf("auth filestore: %w", errRetired)
+	}
+	if w.checkIdentity {
+		if errUnique := validateFileTokenChatGPTWebCreate(ctx, w.root, w.relative, data); errUnique != nil {
+			return "", errUnique
+		}
+	}
+
+	committedWarning, err := w.replace(ctx, data, "persist storage auth")
+	if err != nil {
+		return "", err
+	}
+	if errSync := cliproxyauth.SyncPersistedMetadataAndSourceHash(auth, data); errSync != nil {
+		committedWarning = joinCommittedFileTokenSaveWarning(
+			committedWarning,
+			fmt.Errorf("auth filestore: sync persisted storage auth failed: %w", errSync),
+		)
+	}
+	markManagerOwnedRuntimePersistence(ctx, auth, w.path, data)
+
+	return finishFileTokenSave(auth, w.persistedPath, committedWarning)
+}
+
+func (w *fileTokenWrite) saveMetadata(ctx context.Context) (string, error) {
+	auth := w.auth
+	raw, errMarshal := cliproxyauth.CanonicalMetadataBytes(auth)
+	if errMarshal != nil {
+		return "", fmt.Errorf("auth filestore: canonicalize metadata failed: %w", errMarshal)
+	}
+	if w.checkIdentity {
+		if errUnique := validateFileTokenChatGPTWebCreate(ctx, w.root, w.relative, raw); errUnique != nil {
+			return "", errUnique
+		}
+	}
+	if errValidate := w.before.validate(w.parent, w.leaf, w.path); errValidate != nil {
+		if errValidate = mapFileTokenCreateGenerationConflict(w.createOnly, errValidate); errors.Is(errValidate, cliproxyauth.ErrAuthAlreadyExists) {
+			return "", errValidate
+		}
+		return "", fmt.Errorf("auth filestore: local auth changed before replacement: %w", errValidate)
+	}
+
+	operation := "write file"
+	if w.before.exists {
+		if jsonsemantic.Equal(w.before.data, raw) {
+			w.committed = true
+			cliproxyauth.SetSourceHashAttribute(auth, raw)
+			return finishFileTokenSave(auth, w.persistedPath, nil)
+		}
+		operation = "write existing"
+	}
+	warning, err := w.replace(ctx, raw, operation)
+	if err != nil {
+		return "", err
+	}
+	cliproxyauth.SetSourceHashAttribute(auth, raw)
+	markManagerOwnedRuntimePersistence(ctx, auth, w.path, raw)
+	return finishFileTokenSave(auth, w.persistedPath, warning)
 }
 
 func validateFileTokenSaveSnapshot(initialSnapshot fileTokenSnapshot, errExisting error, path string, requireAbsent bool, expectedSourceHash string) error {
