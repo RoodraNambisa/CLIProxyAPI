@@ -1247,7 +1247,10 @@ xai:
 #   # API-key entries, login/refresh, quota queries and native Realtime endpoints are unchanged.
 #   base-url: ""
 #   # Native OAuth calls default to gpt-live-1.1-codex for WebRTC.
-#   # Explicit protocol selection is preserved. One H.264 uplink may be offered.
+#   # The OAuth catalog includes Live 1/1.1/1.2, their Codex variants,
+#   # Realtime, mini, 1.5, 2, 2.1 and 2.1 mini. Built-in WebRTC calls
+#   # negotiate quicksilver=v2 unless the caller specifies a protocol.
+#   # One H.264 uplink may be offered. Public /v1/live/sessions is separate.
 #   # Boolean, default false (missing/null also disable new Live work).
 #   # Disabling blocks new sessions, client secrets and connections, cancels pending setup,
 #   # and keeps established sessions and authenticated hangup/cleanup available.

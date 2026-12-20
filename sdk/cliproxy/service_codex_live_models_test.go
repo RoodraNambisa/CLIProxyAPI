@@ -35,10 +35,11 @@ func TestCodexLiveModelRegistrationEligibilityAndExclusions(t *testing.T) {
 			service.registerModelsForAuth(a)
 			reg := registry.GetGlobalRegistry()
 			t.Cleanup(func() { reg.UnregisterClient(a.ID) })
-			for _, id := range []string{registry.CodexLiveV3ModelID, registry.CodexRealtimeModelID, registry.CodexRealtime15ModelID, registry.CodexLiveModelID} {
+			for _, model := range registry.GetCodexRealtimeModels() {
+				id := model.ID
 				want := mode == "oauth" || mode == "prefix"
 				if got := reg.ClientSupportsModel(a.ID, prefix+id); got != want {
-					t.Fatalf("native route registration = %v, want %v", got, want)
+					t.Fatalf("native route %s registration = %v, want %v", prefix+id, got, want)
 				}
 			}
 		})

@@ -18,7 +18,7 @@ func TestCodexClientCatalogDoesNotInventResponsesTemplatesForRealtime(t *testing
 	ordinaryFound := false
 	for _, entry := range response["models"].([]map[string]any) {
 		slug, _ := entry["slug"].(string)
-		if slug == registry.CodexLiveModelID || slug == registry.CodexRealtimeModelID || slug == "team/voice-catalog-fixture" {
+		if registry.IsCodexRealtimeModel(slug) || slug == "team/voice-catalog-fixture" {
 			t.Fatal("native realtime model received a Responses prompt template")
 		}
 		if slug == "ordinary-codex-catalog-fixture" {
@@ -28,9 +28,37 @@ func TestCodexClientCatalogDoesNotInventResponsesTemplatesForRealtime(t *testing
 	if !ordinaryFound {
 		t.Fatal("ordinary Codex model disappeared from the client catalog")
 	}
-	for _, id := range []string{registry.CodexLiveModelID, registry.CodexRealtimeModelID} {
-		if !reg.ClientSupportsModel(clientID, id) {
+	for _, model := range registry.GetCodexRealtimeModels() {
+		if !reg.ClientSupportsModel(clientID, model.ID) {
 			t.Fatal("catalog filtering removed the native routing model")
 		}
+	}
+}
+
+func TestCodexClientRealtimeNameSharedWithProject(t *testing.T) {
+	reg := registry.GetGlobalRegistry()
+	const id = "gpt-live-1.2"
+	oauth, project := t.Name()+"-oauth", t.Name()+"-project"
+	defer reg.UnregisterClient(oauth)
+	defer reg.UnregisterClient(project)
+	for _, phase := range []string{"oauth", "project", "oauth", "project"} {
+		if phase == "oauth" {
+			reg.RegisterClient(oauth, "codex", registry.GetCodexRealtimeModels())
+		} else {
+			reg.RegisterClient(project, "project", []*registry.ModelInfo{
+				{ID: id, Type: "openai-compatibility"},
+				{ID: "prefix/voice", Type: "openai-compatibility", UpstreamID: "gpt-realtime-2.1"},
+				{ID: "prefix/chat", Type: "openai-compatibility", UpstreamID: "text-only"},
+			})
+		}
+		response := CodexClientModelsResponse(reg.GetAvailableModels("openai"))
+		for _, entry := range response["models"].([]map[string]any) {
+			if entry["slug"] == id || entry["slug"] == "prefix/voice" {
+				t.Fatalf("chat catalog exposed %s after registering %s", entry["slug"], phase)
+			}
+		}
+	}
+	if !reg.ClientSupportsModel(oauth, id) || !reg.ClientSupportsModel(project, id) {
+		t.Fatal("chat filtering altered native or project routes")
 	}
 }

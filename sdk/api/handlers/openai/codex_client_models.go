@@ -124,10 +124,6 @@ func buildCodexClientModels(models []map[string]any, providersForModel codexClie
 		} else if infoForModel[0] != nil {
 			info = infoForModel[0](id)
 		}
-		if info != nil && info.Type == registry.CodexRealtimeModelType {
-			continue
-		}
-
 		// The exported catalog helper has no provider callback. An explicitly
 		// compatible route must still not inherit native Codex capabilities.
 		if info != nil && info.Type == "openai-compatibility" {
@@ -138,6 +134,12 @@ func buildCodexClientModels(models []map[string]any, providersForModel codexClie
 		templateID := id
 		if info != nil && info.UpstreamID != "" {
 			templateID = thinking.ParseSuffix(info.UpstreamID).ModelName
+		}
+		// A project API channel and OAuth may share a realtime name. Registry
+		// metadata for the last registration must not turn it into a chat model.
+		if (info != nil && info.Type == registry.CodexRealtimeModelType) ||
+			registry.IsCodexRealtimeModel(templateID[strings.LastIndexByte(templateID, '/')+1:]) {
+			continue
 		}
 		imageOnly := info != nil && info.Type == registry.OpenAIImageModelType
 		if template, ok := templates[templateID]; ok && !imageOnly && (native || templateID == id) {
