@@ -15,6 +15,13 @@ go vet -mod=readonly ./...
 go test -mod=readonly -p 2 ./...
 bash tools/verify-performance.sh
 
-out=$(mktemp -d)
+out=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$out"' EXIT
 CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$out/cli-proxy-api" ./cmd/server
+
+# The end-to-end check sends SIGINT to the native binary and verifies the
+# post-shutdown snapshot in a disposable home. Windows needs different signals.
+if [[ "$(go env GOHOSTOS)" != windows ]]; then
+  go test -mod=readonly -count=1 -run '^TestUsageRestartRecovery$' ./test \
+    -args -recovery-server "$out/cli-proxy-api"
+fi
