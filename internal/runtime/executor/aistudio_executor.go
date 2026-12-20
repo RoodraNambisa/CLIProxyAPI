@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -291,217 +290,26 @@ func (e *AIStudioExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth
 	if firstEvent.Status > 0 && firstEvent.Status != http.StatusOK {
 		defer cancelStream()
 		defer cleanupBodies()
-		metadataLogged := false
-		if firstEvent.Status > 0 {
-			helps.RecordAPIResponseMetadata(ctx, e.cfg, firstEvent.Status, firstEvent.Headers.Clone())
-			metadataLogged = true
-		}
-		var body bytes.Buffer
-		if len(firstEvent.Payload) > 0 {
-			helps.AppendAPIResponseChunk(ctx, e.cfg, firstEvent.Payload)
-			body.Write(firstEvent.Payload)
-		}
-		if firstEvent.Type == wsrelay.MessageTypeStreamEnd {
-			return nil, statusErr{code: firstEvent.Status, msg: body.String()}
-		}
-		for event := range wsStream {
-			if event.Err != nil {
-				helps.RecordAPIResponseError(ctx, e.cfg, event.Err)
-				if body.Len() == 0 {
-					body.WriteString(event.Err.Error())
-				}
-				break
-			}
-			if !metadataLogged && event.Status > 0 {
-				helps.RecordAPIResponseMetadata(ctx, e.cfg, event.Status, event.Headers.Clone())
-				metadataLogged = true
-			}
-			if len(event.Payload) > 0 {
-				helps.AppendAPIResponseChunk(ctx, e.cfg, event.Payload)
-				body.Write(event.Payload)
-			}
-			if event.Type == wsrelay.MessageTypeStreamEnd {
-				break
-			}
-		}
-		return nil, statusErr{code: firstEvent.Status, msg: body.String()}
+		return nil, e.streamStatusError(ctx, firstEvent, wsStream)
 	}
 	candidates := helps.NewNanoCandidates(baseModel, opts.SourceFormat, payloadRef.Bytes())
 	if firstEvent.Err == nil && firstEvent.Type != wsrelay.MessageTypeError && firstEvent.Type != wsrelay.MessageTypeStreamEnd {
 		helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
 	}
 	out := make(chan cliproxyexecutor.StreamChunk)
-	go func(first wsrelay.StreamEvent) {
+	stream := aiStudioStream{
+		executor: e, reporter: reporter, policy: multiAgentResponse,
+		model: req.Model, upstream: toFormat, client: opts.SourceFormat,
+		original: originalRef, translated: payloadRef, candidates: candidates, out: out,
+		markerRequested: metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey),
+	}
+	translateCtx := context.WithValue(streamParent, "alt", opts.Alt)
+	go func() {
 		defer close(out)
 		defer cancelStream()
 		defer cleanupBodies()
-		var param any
-		metadataLogged := false
-		markerRequested := metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey)
-		protocolFailed := false
-		var protocolErr error
-		emittedPayload := false
-		terminalSeen := false
-		terminalReady := false
-		var observationBuffer []byte
-		emitStreamError := func(streamErr error) {
-			if streamErr == nil {
-				streamErr = helps.IncompleteStreamError(e.Identifier())
-			}
-			helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
-			reporter.PublishFailure(ctx, streamErr)
-			select {
-			case out <- cliproxyexecutor.StreamChunk{Err: streamErr}:
-			case <-ctx.Done():
-			}
-		}
-		translateCtx := context.WithValue(streamParent, "alt", opts.Alt)
-		emitTranslated := func(data []byte) {
-			lines := multiAgentResponse.TranslateStream(translateCtx, toFormat, opts.SourceFormat, req.Model, originalRef.Bytes(), payloadRef.Bytes(), data, &param)
-			for _, line := range lines {
-				if len(line) == 0 {
-					continue
-				}
-				emittedPayload = true
-				out <- cliproxyexecutor.StreamChunk{Payload: ensureColonSpacedJSON(line)}
-			}
-		}
-		observeLine := func(line []byte) {
-			payload := helps.JSONPayload(line)
-			if len(payload) == 0 {
-				return
-			}
-			if helps.IsJSONStreamProtocolError(payload) {
-				protocolFailed = true
-				if protocolErr == nil {
-					protocolErr = helps.JSONStreamProtocolError(e.Identifier(), payload)
-				}
-				return
-			}
-			if protocolFailed {
-				return
-			}
-			emitTranslated(bytes.Clone(helps.FilterGeminiStreamUsage(payload, terminalSeen)))
-			// Responses tracks candidates in the translator. Other formats use the
-			// projected request count, even after the request body is released.
-			terminal := candidates.Terminal(payload) && !helps.AwaitingImageCandidates(param)
-			detail, usagePresent, unfilteredUsage := helps.ParseGeminiStreamUsageFrame(payload)
-			if usagePresent || detail.ResponseModel != "" || detail.ResponseServiceTier != "" {
-				reporter.ObserveGeminiUsage(detail, terminal || terminalSeen)
-			}
-			terminalSeen = terminalSeen || terminal
-			terminalReady = terminalReady || terminal && !helps.GeminiTerminalAwaitsUsage(payload) || terminalSeen && unfilteredUsage
-		}
-		processEvent := func(event wsrelay.StreamEvent) bool {
-			if event.Err != nil {
-				emitStreamError(fmt.Errorf("wsrelay: %w", event.Err))
-				return false
-			}
-			switch event.Type {
-			case wsrelay.MessageTypeStreamStart:
-				if !metadataLogged && event.Status > 0 {
-					helps.RecordAPIResponseMetadata(ctx, e.cfg, event.Status, event.Headers.Clone())
-					metadataLogged = true
-				}
-			case wsrelay.MessageTypeStreamChunk:
-				if len(event.Payload) > 0 {
-					helps.AppendAPIResponseChunk(ctx, e.cfg, event.Payload)
-					if errObserve := helps.ObserveSSELines(&observationBuffer, event.Payload, false, streamScannerBuffer, observeLine); errObserve != nil {
-						emitStreamError(fmt.Errorf("wsrelay: %w", errObserve))
-						return false
-					}
-					if protocolFailed {
-						emitStreamError(protocolErr)
-						return false
-					}
-					if markerRequested && terminalReady && !protocolFailed {
-						emitTranslated([]byte("[DONE]"))
-						reporter.EnsurePublished(ctx)
-						if emittedPayload {
-							out <- cliproxyexecutor.SuccessfulStreamTerminalChunk()
-						}
-						return false
-					}
-					break
-				}
-			case wsrelay.MessageTypeStreamEnd:
-				if errObserve := helps.ObserveSSELines(&observationBuffer, nil, true, streamScannerBuffer, observeLine); errObserve != nil {
-					emitStreamError(fmt.Errorf("wsrelay: %w", errObserve))
-					return false
-				}
-				if protocolFailed || !terminalSeen || helps.AwaitingImageCandidates(param) {
-					if protocolFailed {
-						emitStreamError(protocolErr)
-					} else {
-						emitStreamError(helps.IncompleteStreamError(e.Identifier()))
-					}
-					return false
-				}
-				emitTranslated([]byte("[DONE]"))
-				if markerRequested && emittedPayload {
-					out <- cliproxyexecutor.SuccessfulStreamTerminalChunk()
-				}
-				reporter.EnsurePublished(ctx)
-				return false
-			case wsrelay.MessageTypeHTTPResp:
-				if errObserve := helps.ObserveSSELines(&observationBuffer, nil, true, streamScannerBuffer, observeLine); errObserve != nil {
-					emitStreamError(fmt.Errorf("wsrelay: %w", errObserve))
-					return false
-				}
-				if !metadataLogged && event.Status > 0 {
-					helps.RecordAPIResponseMetadata(ctx, e.cfg, event.Status, event.Headers.Clone())
-					metadataLogged = true
-				}
-				if len(event.Payload) > 0 {
-					helps.AppendAPIResponseChunk(ctx, e.cfg, event.Payload)
-				}
-				responseFailed := protocolFailed || event.Status < http.StatusOK || event.Status >= http.StatusMultipleChoices ||
-					!gjson.ValidBytes(event.Payload) || helps.IsJSONStreamProtocolError(event.Payload)
-				if responseFailed {
-					streamErr := protocolErr
-					if event.Status < http.StatusOK || event.Status >= http.StatusMultipleChoices {
-						streamErr = statusErr{code: event.Status, msg: string(event.Payload)}
-					} else if streamErr == nil && helps.IsJSONStreamProtocolError(event.Payload) {
-						streamErr = helps.JSONStreamProtocolError(e.Identifier(), event.Payload)
-					} else if streamErr == nil {
-						streamErr = helps.IncompleteStreamError(e.Identifier())
-					}
-					emitStreamError(streamErr)
-					return false
-				}
-				emitTranslated(event.Payload)
-				if helps.AwaitingImageCandidates(param) || candidates != nil && !candidates.Terminal(event.Payload) {
-					emitStreamError(helps.IncompleteStreamError(e.Identifier()))
-					return false
-				}
-				emitTranslated([]byte("[DONE]"))
-				detail, _, _ := helps.ParseGeminiStreamUsageFrame(event.Payload)
-				reporter.ObserveGeminiUsage(detail, true)
-				reporter.EnsurePublished(ctx)
-				if markerRequested && emittedPayload {
-					out <- cliproxyexecutor.SuccessfulStreamTerminalChunk()
-				}
-				return false
-			case wsrelay.MessageTypeError:
-				streamErr := event.Err
-				if streamErr == nil {
-					streamErr = errors.New("upstream relay error")
-				}
-				emitStreamError(fmt.Errorf("wsrelay: %w", streamErr))
-				return false
-			}
-			return true
-		}
-		if !processEvent(first) {
-			return
-		}
-		for event := range wsStream {
-			if !processEvent(event) {
-				return
-			}
-		}
-		emitStreamError(helps.IncompleteStreamError(e.Identifier()))
-	}(firstEvent)
+		stream.run(translateCtx, firstEvent, wsStream)
+	}()
 	return &cliproxyexecutor.StreamResult{Headers: firstEvent.Headers.Clone(), Chunks: out}, nil
 }
 
