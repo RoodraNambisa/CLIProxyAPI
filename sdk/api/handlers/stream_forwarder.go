@@ -240,6 +240,70 @@ func SSEDataNeedsLineBreak(pending, chunk []byte) bool {
 	return false
 }
 
+// Some SDK executors return individual lines with the delimiters removed.
+// Track only the boundary, never the body. Raw HTTP byte fragments, including
+// a new chunk starting with "data:" inside a JSON string, stay untouched.
+type trustedSSEBoundary uint8
+
+const (
+	sseLineStart trustedSSEBoundary = iota
+	sseFragment
+	sseBareEvent
+	sseBareData
+)
+
+func (b *trustedSSEBoundary) forward(chunk []byte, send func([]byte, bool, bool) bool) bool {
+	separator, semantic := b.observe(chunk)
+	if separator != "" && !send([]byte(separator), false, false) {
+		return false
+	}
+	if !send(chunk, false, semantic) {
+		return false
+	}
+	// A stripped label followed by a complete data line is unambiguous.
+	// Dispatch it now even when the upstream pauses before its next event.
+	if separator == "\n" && semantic {
+		*b = sseLineStart
+		return send([]byte("\n\n"), false, false)
+	}
+	return true
+}
+
+func (b *trustedSSEBoundary) observe(chunk []byte) (separator string, semantic bool) {
+	if len(chunk) == 0 {
+		return "", false
+	}
+	prev := *b
+	*b = sseLineStart
+	terminated := chunk[len(chunk)-1] == '\n' || chunk[len(chunk)-1] == '\r'
+	if terminated && prev == sseLineStart {
+		return "", false
+	}
+	event := bytes.HasPrefix(chunk, []byte("event:"))
+	data := bytes.HasPrefix(chunk, []byte("data:"))
+	if event || data {
+		switch prev {
+		case sseBareEvent:
+			separator = "\n"
+		case sseBareData:
+			separator = "\n\n"
+		}
+	}
+	if !terminated {
+		*b = sseFragment
+		if prev == sseLineStart || separator != "" {
+			switch {
+			case event && bytes.IndexAny(chunk, "\r\n") < 0:
+				*b = sseBareEvent
+			case (event || data) && sseDataJSONCanEmitWithoutDelimiter(chunk):
+				*b = sseBareData
+				semantic = true
+			}
+		}
+	}
+	return separator, semantic
+}
+
 // SSECommentsOnly reports whether a chunk contains only SSE comment lines.
 func SSECommentsOnly(chunk []byte) bool {
 	if SSEFrameLen(chunk) != len(chunk) {

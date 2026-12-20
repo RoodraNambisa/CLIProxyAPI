@@ -666,3 +666,30 @@ func BenchmarkResponsesFrameDispatch(b *testing.B) {
 		})
 	}
 }
+
+func TestTrustedSSEBoundaryPreservesRawFragments(t *testing.T) {
+	const created = `data: {"type":"response.created"}`
+	const done = `data: {"type":"response.completed"}`
+	for _, tc := range []struct {
+		chunks []string
+		want   string
+	}{
+		{[]string{"event: response.created", created, "event: response.completed", done}, "event: response.created\n" + created + "\n\nevent: response.completed\n" + done + "\n\n"},
+		{[]string{"event: response.created", created}, "event: response.created\n" + created + "\n\n"},
+		{[]string{created, done}, created + "\n\n" + done},
+		{[]string{created, "\r", "\n\r\n", done, "\n\n"}, created + "\r\n\r\n" + done + "\n\n"},
+		{[]string{`data: {"delta":"`, "event: hello", "data: {}", "\"}\n\n"}, "data: {\"delta\":\"event: hellodata: {}\"}\n\n"},
+	} {
+		var boundary trustedSSEBoundary
+		var out strings.Builder
+		for _, chunk := range tc.chunks {
+			boundary.forward([]byte(chunk), func(data []byte, _, _ bool) bool {
+				out.Write(data)
+				return true
+			})
+		}
+		if out.String() != tc.want {
+			t.Errorf("got %q, want %q", out.String(), tc.want)
+		}
+	}
+}

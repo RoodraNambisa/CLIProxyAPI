@@ -1557,6 +1557,7 @@ func (h *BaseAPIHandler) executeStreamWithResolvedProviders(ctx context.Context,
 		for {
 			var bootstrapDetector SSEBootstrapDetector
 			var responsesSSEFramer sseDataJSONFramer
+			var trustedBoundary trustedSSEBoundary
 			var bootstrapBuffer bytes.Buffer
 			var pendingProtocolProjection *interfaces.ErrorMessage
 			flushBootstrapBuffer := func() bool {
@@ -1702,10 +1703,15 @@ func (h *BaseAPIHandler) executeStreamWithResolvedProviders(ctx context.Context,
 						}
 						continue
 					}
-					validatedSemantic := !trustResponsesSSE &&
-						sseDataJSONCanEmitWithoutDelimiter(chunk.Payload) &&
+					if trustResponsesSSE {
+						if !trustedBoundary.forward(chunk.Payload, forwardPayload) {
+							return
+						}
+						continue
+					}
+					validatedSemantic := sseDataJSONCanEmitWithoutDelimiter(chunk.Payload) &&
 						sseDataJSONFrameHasSemanticData(chunk.Payload)
-					if !forwardPayload(chunk.Payload, !effectiveImageStreamPassthrough && !trustResponsesSSE, validatedSemantic) {
+					if !forwardPayload(chunk.Payload, !effectiveImageStreamPassthrough, validatedSemantic) {
 						return
 					}
 				}

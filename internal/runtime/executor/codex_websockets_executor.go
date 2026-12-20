@@ -1566,9 +1566,14 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			// A text message is one complete response event. Check it before
 			// changing turn state or accepting a terminal for a reusable connection.
 			if from == sdktranslator.FormatOpenAIResponse {
-				payload = codexWebsocketEventJSON(payload)
-				if payload == nil {
-					failure := statusErr{code: http.StatusBadGateway, skipAuthResult: true, msg: "invalid JSON in Codex WebSocket message"}
+				event := codexWebsocketEventJSON(payload)
+				if event == nil {
+					failure := codexStreamStatusErr(http.StatusBadGateway, "invalid JSON in Codex WebSocket message", "invalid_response", "server_error", nil)
+					if isCodexCompletionType(helps.CodexResponseEventType(payload)) {
+						// Preserve the same terminal error contract as the SSE path.
+						failure, _ = codexTerminalStreamError(payload)
+					}
+					failure.skipAuthResult = true
 					terminateReason, terminateErr = "invalid_message", failure
 					// A delayed completion from this turn must never reach the next one.
 					if sess != nil {
@@ -1578,6 +1583,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 					_ = send(cliproxyexecutor.StreamChunk{Err: failure})
 					return
 				}
+				payload = event
 			}
 			eventType := helps.CodexResponseEventType(payload)
 			progress, action := turn.ObserveFrame(eventType, payload)
