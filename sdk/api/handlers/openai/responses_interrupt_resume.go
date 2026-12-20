@@ -24,11 +24,14 @@ type interruptedResponse struct {
 
 func (s *responsesWebsocketConnection) rememberInterruption(c *responsesWebsocketConversation, turn *core.WebsocketTurn, model string, input responsesWebsocketTurnInput) {
 	id := s.socket.lastTerminalID
-	if !turn.InterruptedParent(id) || turn.UsedHTTPFallback() || strings.TrimSpace(id) != id || strings.HasPrefix(id, core.LocalCompactionResponsePrefix) || strings.HasPrefix(id, "resp_prewarm_") {
+	local := turn.LocalInterrupt.Load()
+	if !local && !turn.InterruptedParent(id) {
 		return
 	}
-	binding, _ := turn.Binding()
-	if binding.AuthID == "" || binding.AuthID != c.pinnedAuthID || binding.AuthID != c.lastAttemptedAuthID || c.affinity.Revoked() {
+	// A full resend is self-contained even if the client interrupted an
+	// HTTP stream or revoked the binding while the terminal was in flight.
+	c.replayReason = core.WSRecoveryReasonInterrupted
+	if id == "" {
 		return
 	}
 	// A peer may reuse an ID. Do not let an older success turn this reference
@@ -41,8 +44,15 @@ func (s *responsesWebsocketConnection) rememberInterruption(c *responsesWebsocke
 			c.earlierResponses[i] = responsesWebsocketReference{}
 		}
 	}
+	if local || turn.UsedHTTPFallback() || strings.TrimSpace(id) != id ||
+		strings.HasPrefix(id, core.LocalCompactionResponsePrefix) || strings.HasPrefix(id, "resp_prewarm_") {
+		return
+	}
+	binding, _ := turn.Binding()
+	if binding.AuthID == "" || binding.AuthID != c.pinnedAuthID || binding.AuthID != c.lastAttemptedAuthID || c.affinity.Revoked() {
+		return
+	}
 	s.conversations.upstreamScope = c.scope.Key()
-	c.replayReason = core.WSRecoveryReasonInterrupted
 	s.conversations.resume = &interruptedResponse{
 		id: id, scope: s.conversations.upstreamScope, model: model, binding: binding, epoch: input.epoch,
 		routing: interruptedRoutingSnapshot(input.history),

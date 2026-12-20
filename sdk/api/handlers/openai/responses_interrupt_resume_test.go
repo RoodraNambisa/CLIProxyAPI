@@ -198,3 +198,40 @@ func TestResponsesResumeRejectedInterruptKeepsCompletedResponse(t *testing.T) {
 		t.Fatal("missing second usage")
 	}
 }
+
+// An HTTP cancellation or an affinity change can require the client to
+// resend everything. This never grants a reusable upstream reference.
+func TestResponsesInterruptWithoutReusableConnection(t *testing.T) {
+	for _, reason := range []string{"http_cancel", "unbind"} {
+		t.Run(reason, func(t *testing.T) {
+			socket := &responsesSocket{lastTerminalID: "reused"}
+			conn := &responsesWebsocketConnection{socket: socket}
+			c := &responsesWebsocketConversation{
+				lastRequest:    []byte(`{"model":"m","input":[{"role":"user","content":"first"}]}`),
+				lastResponseID: "reused", lastDelivered: true,
+				pinnedAuthID: "a", lastAttemptedAuthID: "a", affinity: new(session.BindingSignal),
+			}
+			var turn core.WebsocketTurn
+			if reason == "unbind" {
+				turn.Bind(core.WebsocketBinding{AuthID: "a"}, func([]byte) error { return nil })
+				turn.Observe("response.created", []byte(`{"response":{"id":"reused"}}`))
+				if err := turn.Submit([]byte(`{"type":"response.interrupt","response_id":"reused"}`), func(core.WebsocketBinding, bool) error { return nil }); err != nil {
+					t.Fatal(err)
+				}
+				turn.Observe("response.incomplete", []byte(`{"type":"response.incomplete","response":{"id":"reused","status":"incomplete","incomplete_details":{"reason":"interrupted"}}}`))
+				c.affinity.Revoke()
+			} else {
+				turn.LocalInterrupt.Store(true)
+			}
+			conn.rememberInterruption(c, &turn, "m", responsesWebsocketTurnInput{})
+			if conn.conversations.resume != nil || c.ownsResponse("reused") {
+				t.Error("interrupted reference was routable without the original binding")
+			}
+			full := []byte(`{"type":"response.create","model":"m","input":[{"role":"user","content":"first"},{"role":"user","content":"next"}]}`)
+			out, _, failure := socket.normalize(full, c, false)
+			if failure != nil || gjson.GetBytes(out, "input.#").Int() != 2 {
+				t.Fatal("duplicated user input after nonresumable interruption")
+			}
+		})
+	}
+}
