@@ -145,7 +145,7 @@ func TestCodexQuotaAutoDisablePersistsOnceAndPreservesActiveRequest(t *testing.T
 		t.Fatalf("disable persisted %d times", got)
 	}
 	for _, success := range []bool{true, false} {
-		m.markResult(t.Context(), Result{AuthID: a.ID, Provider: "codex", Model: "gpt-6-astra", Success: success}, a.RuntimeInstanceID(), nil, 0, nil, false, false)
+		m.markResult(t.Context(), executionResult{Result: Result{AuthID: a.ID, Provider: "codex", Model: "gpt-6-astra", Success: success}, authInstanceID: a.RuntimeInstanceID()})
 		current, _ = m.GetByID(a.ID)
 		if !current.Disabled || current.Status != StatusDisabled || CodexQuotaAutoDisableReason(current) != current.StatusMessage {
 			t.Fatal("late result cleared disabled status/reason")
