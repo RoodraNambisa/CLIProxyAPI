@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/tidwall/gjson"
 )
 
 // Measure the normalization and retained snapshot, not the upstream latency.
@@ -53,6 +54,32 @@ func BenchmarkResponsesInterruptContinuation(b *testing.B) {
 				}
 				b.ReportMetric(float64(sent), "payload-B/op")
 			})
+		}
+	}
+}
+
+func TestWebsocketLargeEnvelopeMatchesSmallRequestEdits(t *testing.T) {
+	for _, length := range []int{0, 940, 1024, 32768, 1 << 20} {
+		for _, inputFirst := range []bool{true, false} {
+			array := `[ {"role":"user", "content":"` + strings.Repeat("x", length) + `"}, {"type":"function_call_output","call_id":"f","output":"[]"} ]`
+			fields := `"type":"response.create", "stream":false,"previous_response_id":"p","opaque":9007199254740993`
+			request := `{` + fields + `,"input":` + array + `}`
+			if inputFirst {
+				request = `  {"input":` + array + `,` + fields + `}`
+			}
+			for _, drop := range []bool{false, true} {
+				previous := []byte(`{"instructions":"inherited","model":"fixture"}`)
+				raw := []byte(request)
+				got := normalizeWebsocketEnvelope(raw, previous, gjson.Get(request, "input"), drop)
+				want := editResponseEnvelope(bytes.Clone(raw), previous, drop)
+				if !bytes.Equal(got, want) || !bytes.Contains(got, []byte(array)) || !bytes.Contains(got, []byte(`"instructions":"inherited"`)) {
+					t.Fatalf("envelope changed: len=%d first=%t drop=%t", length, inputFirst, drop)
+				}
+				got[0] = '!'
+				if string(raw) != request {
+					t.Fatal("outgoing body aliases the client's request")
+				}
+			}
 		}
 	}
 }

@@ -39,15 +39,17 @@ func normalizeResponsesWebsocketRequestWithMode(rawJSON []byte, lastRequest []by
 }
 
 func normalizeResponseCreateRequest(rawJSON []byte) ([]byte, []byte, *interfaces.ErrorMessage) {
-	normalized, errDelete := sjson.DeleteBytes(rawJSON, "type")
-	if errDelete != nil {
-		normalized = bytes.Clone(rawJSON)
-	}
-	normalized, _ = sjson.SetBytes(normalized, "stream", true)
-	if input := gjson.Get(websocketTranscriptView(normalized), "input"); !input.Exists() {
-		normalized, _ = sjson.SetRawBytes(normalized, "input", []byte("[]"))
-	} else if !input.IsArray() {
+	return normalizeStandaloneCreate(rawJSON, false)
+}
+
+func normalizeStandaloneCreate(rawJSON []byte, dropParent bool) ([]byte, []byte, *interfaces.ErrorMessage) {
+	input := gjson.Get(websocketTranscriptView(rawJSON), "input")
+	if input.Exists() && !input.IsArray() {
 		return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: fmt.Errorf("websocket request requires array field: input")}
+	}
+	normalized := normalizeWebsocketEnvelope(rawJSON, nil, input, dropParent)
+	if !input.Exists() {
+		normalized, _ = sjson.SetRawBytes(normalized, "input", []byte("[]"))
 	}
 
 	modelName := strings.TrimSpace(gjson.GetBytes(normalized, "model").String())
@@ -82,24 +84,13 @@ func normalizeResponseSubsequentRequest(rawJSON []byte, lastRequest []byte, last
 	freshCreate := prev == "" && strings.TrimSpace(gjson.GetBytes(rawJSON, "type").String()) == wsRequestTypeCreate
 	if shouldReplaceWebsocketTranscript(rawJSON, nextInput) ||
 		(freshCreate && websocketHasUnansweredToolCalls(lastResponseOutput, nextInput)) {
-		normalized := normalizeResponseTranscriptReplacement(rawJSON, lastRequest)
+		normalized := normalizeWebsocketEnvelope(rawJSON, lastRequest, nextInput, true)
 		return normalized, bytes.Clone(normalized), nil
 	}
 
 	// A native continuation needs only the new input and its response ID.
 	if allowIncrementalInputWithPreviousResponseID && prev != "" {
-		normalized, errDelete := sjson.DeleteBytes(rawJSON, "type")
-		if errDelete != nil {
-			normalized = bytes.Clone(rawJSON)
-		}
-		if !gjson.GetBytes(normalized, "model").Exists() {
-			modelName := strings.TrimSpace(gjson.GetBytes(lastRequest, "model").String())
-			if modelName != "" {
-				normalized, _ = sjson.SetBytes(normalized, "model", modelName)
-			}
-		}
-		normalized = inheritResponseInstructions(normalized, lastRequest)
-		normalized, _ = sjson.SetBytes(normalized, "stream", true)
+		normalized := normalizeWebsocketEnvelope(rawJSON, lastRequest, nextInput, false)
 		return normalized, bytes.Clone(normalized), nil
 	}
 
@@ -146,21 +137,47 @@ func shouldReplaceWebsocketTranscript(rawJSON []byte, nextInput gjson.Result) bo
 	return replace
 }
 
-func normalizeResponseTranscriptReplacement(rawJSON []byte, lastRequest []byte) []byte {
+// Edit only the small envelope when the input dominates the request. The original
+// array is read-only and copied into the finished request exactly once. The caller
+// separately owns the snapshot it may retain after successful delivery.
+func normalizeWebsocketEnvelope(raw, previous []byte, input gjson.Result, dropParent bool) []byte {
+	// The caller has already located input. If tools or instructions dominate,
+	// editing the entire request costs less than creating an extra envelope.
+	size := len(input.Raw)
+	if size < max(1<<10, len(raw)-len(raw)/4) || input.Index <= 0 || size > len(raw)-input.Index {
+		return editResponseEnvelope(raw, previous, dropParent)
+	}
+	end := input.Index + size
+	envelope := make([]byte, 0, len(raw)-size+2)
+	envelope = append(envelope, raw[:input.Index]...)
+	envelope = append(envelope, '[', ']')
+	envelope = append(envelope, raw[end:]...)
+	envelope = editResponseEnvelope(envelope, previous, dropParent)
+	out, err := sjson.SetRawBytesOptions(envelope, "input", raw[input.Index:end], &sjson.Options{Optimistic: true})
+	if err != nil {
+		return editResponseEnvelope(raw, previous, dropParent)
+	}
+	return out
+}
+
+func editResponseEnvelope(rawJSON, lastRequest []byte, dropParent bool) []byte {
 	normalized, errDelete := sjson.DeleteBytes(rawJSON, "type")
 	if errDelete != nil {
 		normalized = bytes.Clone(rawJSON)
 	}
-	normalized, _ = sjson.DeleteBytes(normalized, "previous_response_id")
-	if !gjson.GetBytes(normalized, "model").Exists() {
-		modelName := strings.TrimSpace(gjson.GetBytes(lastRequest, "model").String())
-		if modelName != "" {
-			normalized, _ = sjson.SetBytes(normalized, "model", modelName)
-		}
+	if dropParent && gjson.Get(websocketTranscriptView(normalized), "previous_response_id").Exists() {
+		normalized, _ = sjson.DeleteBytes(normalized, "previous_response_id")
 	}
-	normalized = inheritResponseInstructions(normalized, lastRequest)
+	if len(lastRequest) != 0 {
+		if !gjson.GetBytes(normalized, "model").Exists() {
+			if modelName := strings.TrimSpace(gjson.GetBytes(lastRequest, "model").String()); modelName != "" {
+				normalized, _ = sjson.SetBytes(normalized, "model", modelName)
+			}
+		}
+		normalized = inheritResponseInstructions(normalized, lastRequest)
+	}
 	normalized, _ = sjson.SetBytes(normalized, "stream", true)
-	return bytes.Clone(normalized)
+	return normalized
 }
 
 func (s *responsesWebsocketConnection) prewarm(c *gin.Context, h *OpenAIResponsesAPIHandler, conversation *responsesWebsocketConversation, input responsesWebsocketTurnInput) error {

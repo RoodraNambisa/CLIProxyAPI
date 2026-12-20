@@ -31,12 +31,13 @@ func normalizeResponsesWebsocketRequestWithContext(raw, previous, output []byte,
 	}
 	if previousWasIncremental && previousID == "" {
 		if requestType == wsRequestTypeCreate {
-			if !gjson.GetBytes(raw, "input").IsArray() {
+			input := gjson.Get(websocketTranscriptView(raw), "input")
+			if !input.IsArray() {
 				return normalizeResponsesWebsocketRequestWithMode(raw, previous, output, incremental)
 			}
 			// A new full create is self-contained. Never append the last partial
 			// request as though it were the entire conversation.
-			normalized := normalizeResponseTranscriptReplacement(raw, previous)
+			normalized := normalizeWebsocketEnvelope(raw, previous, input, true)
 			return normalized, bytes.Clone(normalized), nil
 		}
 		if requestType == wsRequestTypeAppend {

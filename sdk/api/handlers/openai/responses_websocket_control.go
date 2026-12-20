@@ -358,10 +358,7 @@ func (s *responsesSocket) normalize(payload []byte, conversation *responsesWebso
 		if kind == wsRequestTypeCreate {
 			// A standalone resend is authoritative, even with only user messages.
 			// Never drop repeats based on text equality.
-			if gjson.GetBytes(payload, "previous_response_id").Exists() {
-				payload, _ = sjson.DeleteBytes(payload, "previous_response_id")
-			}
-			return normalizeResponseCreateRequest(payload)
+			return normalizeStandaloneCreate(payload, true)
 		}
 	}
 	if s.bound.AuthID != "" {
