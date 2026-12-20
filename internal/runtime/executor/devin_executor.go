@@ -23,7 +23,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	internalsignature "github.com/router-for-me/CLIProxyAPI/v6/internal/signature"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
-	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
@@ -484,31 +483,7 @@ func parseInteractionsPayload(payload, originalRequest []byte) (
 	}
 
 	// 2. Generation config
-	genCfg := root.Get("generation_config")
-	if !genCfg.Exists() {
-		genCfg = root.Get("generationConfig")
-	}
-	if genCfg.Exists() {
-		if t := genCfg.Get("temperature"); t.Exists() {
-			val := t.Float()
-			temperature = &val
-		}
-		maxTokens = int(genCfg.Get("max_output_tokens").Int())
-		thinkingLevel = genCfg.Get("thinking_level").String()
-		budgetTokens = int(genCfg.Get("thinking_config.thinking_budget").Int())
-	}
-	if temperature == nil {
-		if origRoot := gjson.ParseBytes(originalRequest); origRoot.Get("temperature").Exists() {
-			val := origRoot.Get("temperature").Float()
-			temperature = &val
-		} else if root.Get("temperature").Exists() {
-			val := root.Get("temperature").Float()
-			temperature = &val
-		}
-	}
-	if maxTokens <= 0 {
-		maxTokens = helps.DevinDefaultMaxTokens
-	}
+	temperature, maxTokens, thinkingLevel, budgetTokens = helps.DevinInteractionGeneration(root, originalRequest)
 
 	// 3. Session and Cascade ID
 	// Prioritize stable session identifiers across turns (session_id, sessionId, conversation_id)
@@ -757,57 +732,7 @@ func parseInteractionsPayload(payload, originalRequest []byte) (
 	}
 
 	// 6. Tools
-	toolsRes := root.Get("tools")
-	if toolsRes.IsArray() {
-		appendDevinTool := func(t gjson.Result) {
-			name := t.Get("name").String()
-			if name == "" || translatorcommon.IsDevinCodexAppAutomationUpdate("", name) {
-				return
-			}
-			desc := t.Get("description").String()
-			desc = translatorcommon.SanitizeDevinToolDescription(name, desc)
-			params := t.Get("parameters").Raw
-			if len(params) == 0 {
-				params = t.Get("parametersJsonSchema").Raw
-			}
-			tools = append(tools, helps.DevinTool{
-				Name:        name,
-				Description: desc,
-				Parameters:  []byte(params),
-			})
-		}
-		for _, t := range toolsRes.Array() {
-			if t.Get("type").String() == "namespace" && strings.EqualFold(strings.TrimSpace(t.Get("name").String()), "mcp__codex_app") {
-				children := t.Get("tools")
-				if !children.Exists() || !children.IsArray() {
-					children = t.Get("children")
-				}
-				if children.Exists() && children.IsArray() {
-					for _, c := range children.Array() {
-						childName := c.Get("name").String()
-						if strings.EqualFold(strings.TrimSpace(childName), "automation_update") {
-							continue
-						}
-						appendDevinTool(c)
-					}
-				}
-				continue
-			}
-			if decls := t.Get("function_declarations"); decls.Exists() && decls.IsArray() {
-				for _, d := range decls.Array() {
-					appendDevinTool(d)
-				}
-				continue
-			}
-			if decls := t.Get("functionDeclarations"); decls.Exists() && decls.IsArray() {
-				for _, d := range decls.Array() {
-					appendDevinTool(d)
-				}
-				continue
-			}
-			appendDevinTool(t)
-		}
-	}
+	tools = helps.DevinInteractionTools(root)
 
 	return
 }
