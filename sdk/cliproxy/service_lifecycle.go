@@ -429,11 +429,8 @@ func (s *Service) applyBeforeStartConfig() error {
 	if s.hooks.OnBeforeStart != nil {
 		s.hooks.OnBeforeStart(s.cfg)
 	}
-	if errMemory := validateUsageMemoryConfig(s.cfg); errMemory != nil {
-		return errMemory
-	}
-	if errPolicy := s.cfg.ValidateLogPolicy(); errPolicy != nil {
-		return errPolicy
+	if err := s.cfg.ValidateRuntimeUpdate(); err != nil {
+		return err
 	}
 	s.ensureChatGPTWebExecutor(true)
 	if s.proxyPoolManager != nil {

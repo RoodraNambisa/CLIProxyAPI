@@ -118,29 +118,8 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 	if errClone != nil {
 		return result, errClone
 	}
-	if errNetwork := requestedSnapshot.ValidateNetwork(); errNetwork != nil {
-		return result, errNetwork
-	}
-	if errWeight := requestedSnapshot.ValidateCredentialWeights(); errWeight != nil {
-		return result, errWeight
-	}
-	if errRetry := requestedSnapshot.ValidateCredentialRequestRetries(); errRetry != nil {
-		return result, errRetry
-	}
-	if errRules := requestedSnapshot.ValidateRequestScopedErrorRules(); errRules != nil {
-		return result, errRules
-	}
-	if errModels := requestedSnapshot.ValidateModelContextLengths(); errModels != nil {
-		return result, errModels
-	}
-	if errThinking := requestedSnapshot.ValidateModelThinking(); errThinking != nil {
-		return result, errThinking
-	}
-	if errModalities := requestedSnapshot.ValidateModelInputModalities(); errModalities != nil {
-		return result, errModalities
-	}
-	if errMemory := validateUsageMemoryConfig(requestedSnapshot); errMemory != nil {
-		return result, errMemory
+	if err := requestedSnapshot.ValidateRuntimeUpdate(); err != nil {
+		return result, err
 	}
 	s.runtimeConfigApplyMu.Lock()
 	defer s.runtimeConfigApplyMu.Unlock()

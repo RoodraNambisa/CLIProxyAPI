@@ -173,23 +173,8 @@ func (b *Builder) Build() (*Service, error) {
 	if b.configPath == "" {
 		return nil, fmt.Errorf("cliproxy: configuration path is required")
 	}
-	if errWeight := b.cfg.ValidateCredentialWeights(); errWeight != nil {
-		return nil, errWeight
-	}
-	if errRetry := b.cfg.ValidateCredentialRequestRetries(); errRetry != nil {
-		return nil, errRetry
-	}
-	if errRules := b.cfg.ValidateRequestScopedErrorRules(); errRules != nil {
-		return nil, errRules
-	}
-	if errModels := b.cfg.ValidateModelContextLengths(); errModels != nil {
-		return nil, errModels
-	}
-	if errThinking := b.cfg.ValidateModelThinking(); errThinking != nil {
-		return nil, errThinking
-	}
-	if errModalities := b.cfg.ValidateModelInputModalities(); errModalities != nil {
-		return nil, errModalities
+	if err := b.cfg.ValidateRuntimeUpdate(); err != nil {
+		return nil, err
 	}
 
 	tokenProvider := b.tokenProvider

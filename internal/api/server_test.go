@@ -20,7 +20,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 	"golang.org/x/crypto/bcrypt"
-	"gopkg.in/yaml.v3"
 )
 
 func newTestServer(t *testing.T) *Server {
@@ -669,7 +668,7 @@ func TestManagementRoutesCanBeEnabledWithoutRuntimeRegistration(t *testing.T) {
 	}
 }
 
-func TestUpdateClientsRollsBackEarlierSideEffectsAfterLaterFailure(t *testing.T) {
+func TestUpdateClientsPreparesLogOutputBeforeEnablingRequestRecording(t *testing.T) {
 	blockedPath := filepath.Join(t.TempDir(), "not-a-directory")
 	if errWrite := os.WriteFile(blockedPath, []byte("blocked"), 0o600); errWrite != nil {
 		t.Fatalf("write blocked path: %v", errWrite)
@@ -691,16 +690,16 @@ func TestUpdateClientsRollsBackEarlierSideEffectsAfterLaterFailure(t *testing.T)
 		t.Fatal("UpdateClients() error = nil, want logging setup failure")
 	}
 
-	if len(requestLogStates) != 2 || !requestLogStates[0] || requestLogStates[1] {
-		t.Fatalf("request log states = %v, want [true false]", requestLogStates)
+	if len(requestLogStates) != 0 {
+		t.Fatalf("failed preparation must not change request recording, got %v", requestLogStates)
 	}
 	current := server.currentConfig()
 	if current.RequestLog || current.LoggingToFile {
 		t.Fatalf("runtime config was not rolled back: request_log=%t logging_to_file=%t", current.RequestLog, current.LoggingToFile)
 	}
-	var snapshot proxyconfig.Config
-	if errUnmarshal := yaml.Unmarshal(server.oldConfigYaml, &snapshot); errUnmarshal != nil {
-		t.Fatalf("unmarshal runtime snapshot: %v", errUnmarshal)
+	snapshot := server.reloadBaseline
+	if snapshot == nil || snapshot == current {
+		t.Fatal("lost isolated rollback baseline")
 	}
 	if snapshot.RequestLog || snapshot.LoggingToFile {
 		t.Fatalf("runtime snapshot was not rolled back: request_log=%t logging_to_file=%t", snapshot.RequestLog, snapshot.LoggingToFile)

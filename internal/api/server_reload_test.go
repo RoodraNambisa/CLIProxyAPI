@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
@@ -219,4 +220,68 @@ func TestUpdateClientsKeepsStartupLogDirectory(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReloadRejectsIncoherentRoutingBeforeSideEffects(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		breakConfig func(*config.Config)
+	}{
+		{"cooldown", func(c *config.Config) { c.TransientErrorCooldownSeconds = -2 }},
+		{"usage memory", func(c *config.Config) { c.UsageStatisticsMemoryMaxDetails = -1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServer(t)
+			before := s.currentConfig()
+			changed := *before
+			changed.RequestLog = !before.RequestLog
+			changed.RequestRetry = before.RequestRetry + 1
+			tc.breakConfig(&changed)
+			calls := 0
+			s.loggerToggle = func(bool) { calls++ }
+			publish, err := s.StageClients(&changed)
+			if err == nil || publish != nil || calls != 0 || s.currentConfig() != before {
+				t.Fatal("an invalid config was applied or staged")
+			}
+		})
+	}
+}
+
+func TestReloadRollbackKeepsNonYAMLState(t *testing.T) {
+	s := newTestServerWithConfig(t, func(c *config.Config) { c.SourceETag = "previous-revision" })
+	pool, err := proxypool.NewManager(s.configFilePath, s.currentConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Stop)
+	s.mgmt.SetProxyPoolManager(pool)
+	next := *s.currentConfig()
+	next.SourceETag = "attempted-revision"
+	next.ProxyPools = []config.ProxyPoolConfig{{Name: ""}}
+	next.RequestLog = !next.RequestLog
+	next.WebsocketAuth = !next.WebsocketAuth
+	s.loggerToggle = func(bool) { t.Fatal("unexpected recording change") }
+	s.wsAuthChanged = func(bool, bool) { t.Fatal("unexpected WebSocket authentication change") }
+	if err := s.UpdateClients(&next); err == nil || !strings.Contains(err.Error(), "update management runtime configuration") {
+		t.Fatalf("expected late management rejection, got %v", err)
+	}
+	if got := s.currentConfig().SourceETag; got != "previous-revision" {
+		t.Fatalf("rollback changed source revision to %q", got)
+	}
+	next.ProxyPools = nil
+	var toggles, disconnects int
+	s.loggerToggle = func(bool) { toggles++ }
+	s.wsAuthChanged = func(bool, bool) { disconnects++ }
+	if err := s.UpdateClients(&next); err != nil || toggles != 1 || disconnects != 1 {
+		t.Fatalf("retry after rollback failed: %v, calls = %d/%d", err, toggles, disconnects)
+	}
+}
+
+func cloneReloadBaseline(t *testing.T, s *Server) *config.Config {
+	t.Helper()
+	snapshot, err := config.Clone(s.reloadBaseline)
+	if err != nil || snapshot == nil {
+		t.Fatalf("missing reload baseline: %v", err)
+	}
+	return snapshot
 }

@@ -1,7 +1,7 @@
 package api
 
 import (
-	"bytes"
+	"reflect"
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -9,7 +9,7 @@ import (
 
 func TestCredentialWeightInvalidConfigDoesNotApplyServerSideEffects(t *testing.T) {
 	server := newTestServer(t)
-	before := bytes.Clone(server.oldConfigYaml)
+	before := cloneReloadBaseline(t, server)
 	requested, err := config.Clone(server.currentConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -22,7 +22,7 @@ func TestCredentialWeightInvalidConfigDoesNotApplyServerSideEffects(t *testing.T
 	if err = server.UpdateClients(requested); err == nil {
 		t.Fatal("API server accepted invalid weight")
 	}
-	if toggles != 0 || !bytes.Equal(server.oldConfigYaml, before) {
+	if toggles != 0 || !reflect.DeepEqual(server.reloadBaseline, before) {
 		t.Fatal("rejected config changed logger or installed snapshot")
 	}
 }
