@@ -67,6 +67,44 @@ func ConvertGeminiRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 		}
 	}
 
+	// Model
+	out, _ = sjson.SetBytes(out, "model", modelName)
+	if serviceTier := normalizeGeminiCodexServiceTier(root.Get("service_tier")); serviceTier != "" {
+		out, _ = sjson.SetBytes(out, "service_tier", serviceTier)
+	}
+
+	out = setGeminiInput(out, root, shortMap)
+
+	out = setGeminiTools(out, root, shortMap)
+
+	// Fixed flags aligning with Codex expectations
+	out, _ = sjson.SetBytes(out, "parallel_tool_calls", true)
+	out = setCodexToolChoiceFromGeminiToolConfig(out, root.Get("toolConfig.functionCallingConfig"))
+
+	out = setGeminiReasoning(out, root)
+	// Summary visibility is applied from the source protocol by the registry.
+	out, _ = sjson.SetBytes(out, "stream", true)
+	out, _ = sjson.SetBytes(out, "store", false)
+	out, _ = sjson.SetBytes(out, "include", []string{"reasoning.encrypted_content"})
+
+	var pathsToLower []string
+	toolsResult := gjson.GetBytes(out, "tools")
+	util.Walk(toolsResult, "", "type", &pathsToLower)
+	for _, p := range pathsToLower {
+		fullPath := fmt.Sprintf("tools.%s", p)
+		typeValue := gjson.GetBytes(out, fullPath)
+		if typeValue.Type != gjson.String {
+			continue
+		}
+		if normalized := strings.ToLower(typeValue.String()); normalized != typeValue.String() {
+			out, _ = sjson.SetBytes(out, fullPath, normalized)
+		}
+	}
+
+	return out
+}
+
+func setGeminiInput(out []byte, root gjson.Result, shortMap map[string]string) []byte {
 	// Generate stable IDs so repeated history preserves the same prompt prefix.
 	// Gemini uses sequential pairing across possibly multiple in-flight
 	// functionCalls, so we keep a FIFO queue of generated call IDs and
@@ -118,13 +156,6 @@ func ConvertGeminiRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 		}
 		return ids
 	}
-
-	// Model
-	out, _ = sjson.SetBytes(out, "model", modelName)
-	if serviceTier := normalizeGeminiCodexServiceTier(root.Get("service_tier")); serviceTier != "" {
-		out, _ = sjson.SetBytes(out, "service_tier", serviceTier)
-	}
-
 	// System instruction -> as a user message with input_text parts
 	sysParts := root.Get("system_instruction.parts")
 	if !sysParts.Exists() {
@@ -259,7 +290,10 @@ func ConvertGeminiRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 			}
 		}
 	}
+	return out
+}
 
+func setGeminiTools(out []byte, root gjson.Result, shortMap map[string]string) []byte {
 	// Tools mapping: Gemini functionDeclarations -> Codex tools
 	tools := root.Get("tools")
 	if tools.IsArray() {
@@ -301,11 +335,10 @@ func ConvertGeminiRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 			}
 		}
 	}
+	return out
+}
 
-	// Fixed flags aligning with Codex expectations
-	out, _ = sjson.SetBytes(out, "parallel_tool_calls", true)
-	out = setCodexToolChoiceFromGeminiToolConfig(out, root.Get("toolConfig.functionCallingConfig"))
-
+func setGeminiReasoning(out []byte, root gjson.Result) []byte {
 	// Convert Gemini thinkingConfig to Codex reasoning.effort.
 	// Note: Google official Python SDK sends snake_case fields (thinking_level/thinking_budget).
 	effortSet := false
@@ -349,25 +382,6 @@ func ConvertGeminiRequestToCodex(modelName string, inputRawJSON []byte, _ bool) 
 		// No thinking config, set default effort
 		out, _ = sjson.SetBytes(out, "reasoning.effort", "medium")
 	}
-	// Summary visibility is applied from the source protocol by the registry.
-	out, _ = sjson.SetBytes(out, "stream", true)
-	out, _ = sjson.SetBytes(out, "store", false)
-	out, _ = sjson.SetBytes(out, "include", []string{"reasoning.encrypted_content"})
-
-	var pathsToLower []string
-	toolsResult := gjson.GetBytes(out, "tools")
-	util.Walk(toolsResult, "", "type", &pathsToLower)
-	for _, p := range pathsToLower {
-		fullPath := fmt.Sprintf("tools.%s", p)
-		typeValue := gjson.GetBytes(out, fullPath)
-		if typeValue.Type != gjson.String {
-			continue
-		}
-		if normalized := strings.ToLower(typeValue.String()); normalized != typeValue.String() {
-			out, _ = sjson.SetBytes(out, fullPath, normalized)
-		}
-	}
-
 	return out
 }
 

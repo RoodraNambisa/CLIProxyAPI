@@ -59,6 +59,21 @@ func ConvertClaudeRequestToOpenAI(modelName string, inputRawJSON []byte, stream 
 	// Stream
 	out, _ = sjson.SetBytes(out, "stream", stream)
 
+	out = setClaudeThinking(out, root)
+
+	out = setClaudeMessages(out, root)
+
+	out = setClaudeTools(out, root)
+
+	// Handle user parameter (for tracking)
+	if user := root.Get("user"); user.Exists() {
+		out, _ = sjson.SetBytes(out, "user", user.String())
+	}
+
+	return out
+}
+
+func setClaudeThinking(out []byte, root gjson.Result) []byte {
 	// Thinking: Convert Claude thinking.budget_tokens to OpenAI reasoning_effort
 	if thinkingConfig := root.Get("thinking"); thinkingConfig.Exists() && thinkingConfig.IsObject() {
 		if thinkingType := thinkingConfig.Get("type"); thinkingType.Exists() {
@@ -94,7 +109,10 @@ func ConvertClaudeRequestToOpenAI(modelName string, inputRawJSON []byte, stream 
 			}
 		}
 	}
+	return out
+}
 
+func setClaudeMessages(out []byte, root gjson.Result) []byte {
 	// Process messages and system
 	messagesJSON := []byte(`[]`)
 
@@ -277,7 +295,10 @@ func ConvertClaudeRequestToOpenAI(modelName string, inputRawJSON []byte, stream 
 	if msgs := gjson.ParseBytes(messagesJSON); msgs.IsArray() && len(msgs.Array()) > 0 {
 		out, _ = sjson.SetRawBytes(out, "messages", messagesJSON)
 	}
+	return out
+}
 
+func setClaudeTools(out []byte, root gjson.Result) []byte {
 	// Process tools - convert Anthropic tools to OpenAI functions
 	if tools := root.Get("tools"); tools.Exists() && tools.IsArray() {
 		toolsJSON := []byte(`[]`)
@@ -319,12 +340,6 @@ func ConvertClaudeRequestToOpenAI(modelName string, inputRawJSON []byte, stream 
 			out, _ = sjson.SetBytes(out, "tool_choice", "auto")
 		}
 	}
-
-	// Handle user parameter (for tracking)
-	if user := root.Get("user"); user.Exists() {
-		out, _ = sjson.SetBytes(out, "user", user.String())
-	}
-
 	return out
 }
 

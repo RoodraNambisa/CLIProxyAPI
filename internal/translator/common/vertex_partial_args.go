@@ -371,113 +371,9 @@ func (a *VertexPartialArgsAssembler) pushPartialArg(item gjson.Result) {
 		return
 	}
 
-	rootKind := vertexNodeObject
-	if segments[0].kind == segmentArrayIndex {
-		rootKind = vertexNodeArray
-	}
-	if a.root == nil {
-		a.root = newContainerNode(rootKind)
-	} else if a.root.kind != rootKind {
-		a.setError(errors.New("conflicting root container type in vertex partialArgs"))
+	leaf := a.resolvePartialArgLeaf(segments, rawPath)
+	if leaf == nil {
 		return
-	}
-
-	curr := a.root
-	for k := 0; k < len(segments)-1; k++ {
-		if curr.containerClosed {
-			a.setError(fmt.Errorf("cannot modify closed container in vertex partialArgs: %q", rawPath))
-			return
-		}
-		seg := segments[k]
-		wantChildKind := vertexNodeObject
-		if segments[k+1].kind == segmentArrayIndex {
-			wantChildKind = vertexNodeArray
-		}
-		var child *vertexASTNode
-		if seg.kind == segmentObjectKey {
-			if curr.kind != vertexNodeObject {
-				a.setError(fmt.Errorf("expected object container in vertex partialArgs: %q", rawPath))
-				return
-			}
-			child = curr.children[seg.key]
-			if child == nil {
-				if !a.reserveBuffered(len(seg.key) + 4) {
-					return
-				}
-				child = newContainerNode(wantChildKind)
-				child.holdUntilFinish = a.shouldHoldObjectKey(segments[:k], seg.key)
-				a.insertObjectChild(curr, seg.key, child)
-			}
-		} else {
-			if curr.kind != vertexNodeArray {
-				a.setError(fmt.Errorf("expected array container in vertex partialArgs: %q", rawPath))
-				return
-			}
-			if seg.index < curr.arrNextIdx && curr.elements[seg.index] == nil {
-				a.setError(fmt.Errorf("array index %d already emitted in vertex partialArgs: %q", seg.index, rawPath))
-				return
-			}
-			child = curr.elements[seg.index]
-			if child == nil {
-				if !a.reserveBuffered(4) {
-					return
-				}
-				child = newContainerNode(wantChildKind)
-				curr.elements[seg.index] = child
-				if seg.index > curr.maxIdx {
-					curr.maxIdx = seg.index
-				}
-			}
-		}
-		if child.kind != wantChildKind {
-			a.setError(fmt.Errorf("conflicting node type in vertex partialArgs: %q", rawPath))
-			return
-		}
-		curr = child
-	}
-
-	if curr.containerClosed {
-		a.setError(fmt.Errorf("cannot modify closed container in vertex partialArgs: %q", rawPath))
-		return
-	}
-
-	leafSeg := segments[len(segments)-1]
-	var leaf *vertexASTNode
-	if leafSeg.kind == segmentObjectKey {
-		if curr.kind != vertexNodeObject {
-			a.setError(fmt.Errorf("expected object container at leaf in vertex partialArgs: %q", rawPath))
-			return
-		}
-		leaf = curr.children[leafSeg.key]
-		if leaf == nil {
-			if !a.reserveBuffered(len(leafSeg.key) + 4) {
-				return
-			}
-			leaf = &vertexASTNode{
-				holdUntilFinish: a.shouldHoldObjectKey(segments[:len(segments)-1], leafSeg.key),
-			}
-			a.insertObjectChild(curr, leafSeg.key, leaf)
-		}
-	} else {
-		if curr.kind != vertexNodeArray {
-			a.setError(fmt.Errorf("expected array container at leaf in vertex partialArgs: %q", rawPath))
-			return
-		}
-		if leafSeg.index < curr.arrNextIdx && curr.elements[leafSeg.index] == nil {
-			a.setError(fmt.Errorf("array index %d already emitted in vertex partialArgs: %q", leafSeg.index, rawPath))
-			return
-		}
-		leaf = curr.elements[leafSeg.index]
-		if leaf == nil {
-			if !a.reserveBuffered(4) {
-				return
-			}
-			leaf = &vertexASTNode{}
-			curr.elements[leafSeg.index] = leaf
-			if leafSeg.index > curr.maxIdx {
-				curr.maxIdx = leafSeg.index
-			}
-		}
 	}
 
 	switch {
@@ -526,6 +422,120 @@ func (a *VertexPartialArgsAssembler) pushPartialArg(item gjson.Result) {
 		leaf.kind = vertexNodeScalar
 		leaf.scalarRaw = "null"
 	}
+}
+
+// resolvePartialArgLeaf validates the entire non-empty path before assigning the value.
+// It records a structural error on the assembler and returns nil on conflict.
+func (a *VertexPartialArgsAssembler) resolvePartialArgLeaf(segments []pathSegment, rawPath string) *vertexASTNode {
+	rootKind := vertexNodeObject
+	if segments[0].kind == segmentArrayIndex {
+		rootKind = vertexNodeArray
+	}
+	if a.root == nil {
+		a.root = newContainerNode(rootKind)
+	} else if a.root.kind != rootKind {
+		a.setError(errors.New("conflicting root container type in vertex partialArgs"))
+		return nil
+	}
+
+	curr := a.root
+	for k := 0; k < len(segments)-1; k++ {
+		if curr.containerClosed {
+			a.setError(fmt.Errorf("cannot modify closed container in vertex partialArgs: %q", rawPath))
+			return nil
+		}
+		seg := segments[k]
+		wantChildKind := vertexNodeObject
+		if segments[k+1].kind == segmentArrayIndex {
+			wantChildKind = vertexNodeArray
+		}
+		var child *vertexASTNode
+		if seg.kind == segmentObjectKey {
+			if curr.kind != vertexNodeObject {
+				a.setError(fmt.Errorf("expected object container in vertex partialArgs: %q", rawPath))
+				return nil
+			}
+			child = curr.children[seg.key]
+			if child == nil {
+				if !a.reserveBuffered(len(seg.key) + 4) {
+					return nil
+				}
+				child = newContainerNode(wantChildKind)
+				child.holdUntilFinish = a.shouldHoldObjectKey(segments[:k], seg.key)
+				a.insertObjectChild(curr, seg.key, child)
+			}
+		} else {
+			if curr.kind != vertexNodeArray {
+				a.setError(fmt.Errorf("expected array container in vertex partialArgs: %q", rawPath))
+				return nil
+			}
+			if seg.index < curr.arrNextIdx && curr.elements[seg.index] == nil {
+				a.setError(fmt.Errorf("array index %d already emitted in vertex partialArgs: %q", seg.index, rawPath))
+				return nil
+			}
+			child = curr.elements[seg.index]
+			if child == nil {
+				if !a.reserveBuffered(4) {
+					return nil
+				}
+				child = newContainerNode(wantChildKind)
+				curr.elements[seg.index] = child
+				if seg.index > curr.maxIdx {
+					curr.maxIdx = seg.index
+				}
+			}
+		}
+		if child.kind != wantChildKind {
+			a.setError(fmt.Errorf("conflicting node type in vertex partialArgs: %q", rawPath))
+			return nil
+		}
+		curr = child
+	}
+
+	if curr.containerClosed {
+		a.setError(fmt.Errorf("cannot modify closed container in vertex partialArgs: %q", rawPath))
+		return nil
+	}
+
+	leafSeg := segments[len(segments)-1]
+	var leaf *vertexASTNode
+	if leafSeg.kind == segmentObjectKey {
+		if curr.kind != vertexNodeObject {
+			a.setError(fmt.Errorf("expected object container at leaf in vertex partialArgs: %q", rawPath))
+			return nil
+		}
+		leaf = curr.children[leafSeg.key]
+		if leaf == nil {
+			if !a.reserveBuffered(len(leafSeg.key) + 4) {
+				return nil
+			}
+			leaf = &vertexASTNode{
+				holdUntilFinish: a.shouldHoldObjectKey(segments[:len(segments)-1], leafSeg.key),
+			}
+			a.insertObjectChild(curr, leafSeg.key, leaf)
+		}
+	} else {
+		if curr.kind != vertexNodeArray {
+			a.setError(fmt.Errorf("expected array container at leaf in vertex partialArgs: %q", rawPath))
+			return nil
+		}
+		if leafSeg.index < curr.arrNextIdx && curr.elements[leafSeg.index] == nil {
+			a.setError(fmt.Errorf("array index %d already emitted in vertex partialArgs: %q", leafSeg.index, rawPath))
+			return nil
+		}
+		leaf = curr.elements[leafSeg.index]
+		if leaf == nil {
+			if !a.reserveBuffered(4) {
+				return nil
+			}
+			leaf = &vertexASTNode{}
+			curr.elements[leafSeg.index] = leaf
+			if leafSeg.index > curr.maxIdx {
+				curr.maxIdx = leafSeg.index
+			}
+		}
+	}
+	return leaf
 }
 
 func (a *VertexPartialArgsAssembler) insertObjectChild(curr *vertexASTNode, key string, child *vertexASTNode) {

@@ -50,50 +50,34 @@ func ConvertGeminiRequestToClaude(modelName string, inputRawJSON []byte, stream 
 
 	root := gjson.ParseBytes(rawJSON)
 
-	// Helper for generating tool call IDs in the form: toolu_<alphanum>
-	// This ensures unique identifiers for tool calls in the Claude Code format
-	genToolCallID := func() string {
-		const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-		var b strings.Builder
-		// 24 chars random suffix for uniqueness
-		for i := 0; i < 24; i++ {
-			n, _ := rand.Int(rand.Reader, big.NewInt(int64(len(letters))))
-			b.WriteByte(letters[n.Int64()])
-		}
-		return "toolu_" + b.String()
-	}
-
-	getGeminiToolID := func(value gjson.Result) string {
-		if toolID := strings.TrimSpace(value.Get("id").String()); toolID != "" {
-			return toolID
-		}
-		return strings.TrimSpace(value.Get("call_id").String())
-	}
-
-	removePendingToolID := func(ids []string, toolID string) []string {
-		if toolID == "" {
-			return ids
-		}
-		for idx, pendingID := range ids {
-			if pendingID == toolID {
-				return append(ids[:idx], ids[idx+1:]...)
-			}
-		}
-		return ids
-	}
-
-	// FIFO queue to store tool call IDs for matching with tool results
-	// Gemini uses sequential pairing across possibly multiple in-flight
-	// functionCalls, so we keep a FIFO queue of generated tool IDs and
-	// consume them in order when functionResponses arrive.
-	var pendingToolIDs []string
-
 	// Model mapping to specify which Claude Code model to use
 	out, _ = sjson.SetBytes(out, "model", modelName)
 	if serviceTier := root.Get("service_tier"); serviceTier.Exists() && serviceTier.Type == gjson.String {
 		out, _ = sjson.SetBytes(out, "service_tier", serviceTier.String())
 	}
 
+	out = setGeminiGenerationConfig(out, root, modelName)
+
+	out = setGeminiMessages(out, root)
+
+	out = setGeminiTools(out, root)
+
+	// Stream setting configuration
+	out, _ = sjson.SetBytes(out, "stream", stream)
+
+	// Convert tool parameter types to lowercase for Claude Code compatibility
+	var pathsToLower []string
+	toolsResult := gjson.GetBytes(out, "tools")
+	util.Walk(toolsResult, "", "type", &pathsToLower)
+	for _, p := range pathsToLower {
+		fullPath := fmt.Sprintf("tools.%s", p)
+		out, _ = sjson.SetBytes(out, fullPath, strings.ToLower(gjson.GetBytes(out, fullPath).String()))
+	}
+
+	return out
+}
+
+func setGeminiGenerationConfig(out []byte, root gjson.Result, modelName string) []byte {
 	// Generation config extraction from Gemini format
 	if genConfig := root.Get("generationConfig"); genConfig.Exists() {
 		// Max output tokens configuration
@@ -206,7 +190,47 @@ func ConvertGeminiRequestToClaude(modelName string, inputRawJSON []byte, stream 
 			}
 		}
 	}
+	return out
+}
 
+func setGeminiMessages(out []byte, root gjson.Result) []byte {
+	// Helper for generating tool call IDs in the form: toolu_<alphanum>
+	// This ensures unique identifiers for tool calls in the Claude Code format
+	genToolCallID := func() string {
+		const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+		var b strings.Builder
+		// 24 chars random suffix for uniqueness
+		for i := 0; i < 24; i++ {
+			n, _ := rand.Int(rand.Reader, big.NewInt(int64(len(letters))))
+			b.WriteByte(letters[n.Int64()])
+		}
+		return "toolu_" + b.String()
+	}
+
+	getGeminiToolID := func(value gjson.Result) string {
+		if toolID := strings.TrimSpace(value.Get("id").String()); toolID != "" {
+			return toolID
+		}
+		return strings.TrimSpace(value.Get("call_id").String())
+	}
+
+	removePendingToolID := func(ids []string, toolID string) []string {
+		if toolID == "" {
+			return ids
+		}
+		for idx, pendingID := range ids {
+			if pendingID == toolID {
+				return append(ids[:idx], ids[idx+1:]...)
+			}
+		}
+		return ids
+	}
+
+	// FIFO queue to store tool call IDs for matching with tool results
+	// Gemini uses sequential pairing across possibly multiple in-flight
+	// functionCalls, so we keep a FIFO queue of generated tool IDs and
+	// consume them in order when functionResponses arrive.
+	var pendingToolIDs []string
 	// System instruction conversion to Claude Code format
 	if sysInstr := root.Get("system_instruction"); sysInstr.Exists() {
 		if parts := sysInstr.Get("parts"); parts.Exists() && parts.IsArray() {
@@ -340,7 +364,10 @@ func ConvertGeminiRequestToClaude(modelName string, inputRawJSON []byte, stream 
 			return true
 		})
 	}
+	return out
+}
 
+func setGeminiTools(out []byte, root gjson.Result) []byte {
 	// Tools mapping: Gemini functionDeclarations -> Claude Code tools
 	if tools := root.Get("tools"); tools.Exists() && tools.IsArray() {
 		var anthropicTools []interface{}
@@ -388,19 +415,6 @@ func ConvertGeminiRequestToClaude(modelName string, inputRawJSON []byte, stream 
 	} else if toolConfig := root.Get("toolConfig"); toolConfig.Exists() {
 		out = setClaudeToolChoiceFromGeminiToolConfig(out, toolConfig.Get("functionCallingConfig"))
 	}
-
-	// Stream setting configuration
-	out, _ = sjson.SetBytes(out, "stream", stream)
-
-	// Convert tool parameter types to lowercase for Claude Code compatibility
-	var pathsToLower []string
-	toolsResult := gjson.GetBytes(out, "tools")
-	util.Walk(toolsResult, "", "type", &pathsToLower)
-	for _, p := range pathsToLower {
-		fullPath := fmt.Sprintf("tools.%s", p)
-		out, _ = sjson.SetBytes(out, fullPath, strings.ToLower(gjson.GetBytes(out, fullPath).String()))
-	}
-
 	return out
 }
 
