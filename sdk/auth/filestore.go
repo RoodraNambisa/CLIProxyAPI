@@ -846,25 +846,13 @@ func (s *FileTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requ
 	defer closeParent()
 
 	initialSnapshot, errExisting := captureFileTokenSnapshot(parentRoot, leaf)
-	existingData := initialSnapshot.data
-	if requireAbsent && errExisting == nil {
-		return "", cliproxyauth.ErrAuthAlreadyExists
-	}
-	if errExisting == nil {
-		if errRetired := cliproxyauth.RejectRetiredGeminiCLIAuthFileMutation(existingData); errRetired != nil {
-			authfileguard.MarkRetired(path)
-			return "", fmt.Errorf("auth filestore: %w", errRetired)
-		}
-	} else if !os.IsNotExist(errExisting) {
-		return "", fmt.Errorf("auth filestore: read existing failed: %w", errExisting)
-	}
-	if expectedSourceHash != "" && (errExisting != nil || !cliproxyauth.SourceHashMatchesBytes(expectedSourceHash, existingData)) {
-		return "", cliproxyauth.NewSaveOutcomeError(cliproxyauth.SaveOutcomeRolledBack, authfileguard.ErrPersistGenerationStale)
+	if errCheck := validateFileTokenSaveSnapshot(initialSnapshot, errExisting, path, requireAbsent, expectedSourceHash); errCheck != nil {
+		return "", errCheck
 	}
 	if auth.Disabled && !requireAbsent && expectedSourceHash == "" && os.IsNotExist(errExisting) {
 		return "", nil
 	}
-
+	existingData := initialSnapshot.data
 	var committedWarning error
 	switch {
 	case auth.Storage != nil:
@@ -972,6 +960,25 @@ func (s *FileTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requ
 	}
 
 	return finishFileTokenSave(auth, persistedPath, committedWarning)
+}
+
+func validateFileTokenSaveSnapshot(initialSnapshot fileTokenSnapshot, errExisting error, path string, requireAbsent bool, expectedSourceHash string) error {
+	existingData := initialSnapshot.data
+	if requireAbsent && errExisting == nil {
+		return cliproxyauth.ErrAuthAlreadyExists
+	}
+	if errExisting == nil {
+		if errRetired := cliproxyauth.RejectRetiredGeminiCLIAuthFileMutation(existingData); errRetired != nil {
+			authfileguard.MarkRetired(path)
+			return fmt.Errorf("auth filestore: %w", errRetired)
+		}
+	} else if !os.IsNotExist(errExisting) {
+		return fmt.Errorf("auth filestore: read existing failed: %w", errExisting)
+	}
+	if expectedSourceHash != "" && (errExisting != nil || !cliproxyauth.SourceHashMatchesBytes(expectedSourceHash, existingData)) {
+		return cliproxyauth.NewSaveOutcomeError(cliproxyauth.SaveOutcomeRolledBack, authfileguard.ErrPersistGenerationStale)
+	}
+	return nil
 }
 
 func markManagerOwnedRuntimePersistence(ctx context.Context, auth *cliproxyauth.Auth, path string, data []byte) {

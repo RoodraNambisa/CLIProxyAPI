@@ -3912,27 +3912,7 @@ func (vm *conversationTurnstileVM) call(target any, args []any) (any, error) {
 		}
 		return conversationTurnstileArrayValue(args), nil
 	case "window.Object":
-		if len(args) == 0 || args[0] == nil || isConversationTurnstileUndefined(args[0]) {
-			if err := vm.reserveRuntimeBytes(128); err != nil {
-				return nil, err
-			}
-			return newConversationTurnstileOrderedMap(), nil
-		}
-		if _, null := args[0].(conversationTurnstileExplicitNullValue); null {
-			if err := vm.reserveRuntimeBytes(128); err != nil {
-				return nil, err
-			}
-			return newConversationTurnstileOrderedMap(), nil
-		}
-		switch args[0].(type) {
-		case string, conversationTurnstileJSString, bool, json.Number, float64, float32, int, int64:
-			if err := vm.reserveRuntimeBytes(32); err != nil {
-				return nil, err
-			}
-			return &conversationTurnstileBoxedPrimitive{value: args[0]}, nil
-		default:
-			return args[0], nil
-		}
+		return vm.callObjectConstructor(args)
 	case "window.Date":
 		zone, err := vm.challengeEnvironment.browserTimezone()
 		if err != nil {
@@ -3952,92 +3932,9 @@ func (vm *conversationTurnstileVM) call(target any, args []any) (any, error) {
 		}
 		return (float64(elapsed.Nanoseconds()) + randomValue) / float64(time.Millisecond), nil
 	case "window.Object.create":
-		// The Sentinel compact dispatcher returns a normal object for a JSON null
-		// argument. Preserve that captured SDK behavior rather than native JS.
-		var prototype any
-		prototypeSet := false
-		if len(args) > 0 && args[0] != nil && !isConversationTurnstileUndefined(args[0]) {
-			prototype = args[0]
-			if _, explicitNull := prototype.(conversationTurnstileExplicitNullValue); explicitNull {
-				prototype = nil
-			} else if conversationTurnstilePrimitive(prototype) {
-				return nil, conversationTurnstileTypeError(fmt.Sprintf("Object prototype may only be an Object or null: %s", conversationTurnstileString(prototype)))
-			}
-			prototypeSet = true
-		}
-		if err := vm.reserveRuntimeBytes(128); err != nil {
-			return nil, err
-		}
-		object := newConversationTurnstileOrderedMap()
-		object.prototype = prototype
-		object.prototypeSet = prototypeSet
-		return object, nil
+		return vm.callObjectCreate(args)
 	case "window.Object.keys":
-		if len(args) == 0 {
-			return nil, conversationTurnstileTypeError("Cannot convert undefined or null to object")
-		}
-		switch value := args[0].(type) {
-		case conversationTurnstileUndefinedValue, conversationTurnstileExplicitNullValue, nil:
-			return nil, conversationTurnstileTypeError("Cannot convert undefined or null to object")
-		case conversationTurnstileObjectRef:
-			if value.path == "window.localStorage" {
-				return vm.localStorageKeyArray()
-			}
-			if vm.compatibilityHasTarget(value.path) {
-				return nil, vm.compatibilityError(SentinelCompatibilityUnsupportedValue, "compatibility_property_enumeration", fmt.Errorf("host enumeration requires SDK"))
-			}
-			return conversationTurnstileArrayValue(nil), nil
-		case string:
-			if err := vm.chargeRuntimeWork(len(value)); err != nil {
-				return nil, err
-			}
-			return vm.objectIndexKeys(conversationTurnstileUTF16Length(value))
-		case conversationTurnstileJSString:
-			if err := vm.chargeRuntimeWork(len(value.units) * 2); err != nil {
-				return nil, err
-			}
-			return vm.objectIndexKeys(len(value.units))
-		case *conversationTurnstileArray:
-			if value == nil {
-				return nil, conversationTurnstileTypeError("Cannot convert undefined or null to object")
-			}
-			return vm.objectArrayKeys(value)
-		case *conversationTurnstileBoxedPrimitive:
-			if value != nil && conversationTurnstileIsString(value.value) {
-				units, err := vm.runtimeUTF16(value.value)
-				if err != nil {
-					return nil, err
-				}
-				return vm.objectIndexKeys(len(units))
-			}
-			return conversationTurnstileArrayValue(nil), nil
-		case []any:
-			return vm.objectIndexKeys(len(value))
-		case []string:
-			return vm.objectIndexKeys(len(value))
-		case *conversationTurnstileOrderedMap:
-			keys, err := value.jsKeys(vm.ctx, vm.reserveRuntimeBytes, vm.chargeRuntimeWork)
-			if err != nil {
-				return nil, err
-			}
-			if err = vm.reserveRuntimeBytes(len(keys) * 16); err != nil {
-				return nil, err
-			}
-			return conversationTurnstileArrayValue(keys), nil
-		case *conversationTurnstileProcessMapRef:
-			return conversationTurnstileArrayValue(nil), nil
-		case map[string]any:
-			keys := make([]string, 0, len(value))
-			for key := range value {
-				keys = append(keys, key)
-			}
-			conversationTurnstileSortStringKeys(keys)
-			if err := vm.reserveRuntimeBytes(len(keys) * 16); err != nil {
-				return nil, err
-			}
-			return conversationTurnstileStrings(keys), nil
-		}
-		return conversationTurnstileArrayValue(nil), nil
+		return vm.callObjectKeys(args)
 	case "window.Array.isArray":
 		if len(args) == 0 {
 			return false, nil
@@ -4074,48 +3971,167 @@ func (vm *conversationTurnstileVM) call(target any, args []any) (any, error) {
 		}
 		return conversationTurnstileJSString{units: units}, nil
 	case "window.Reflect.set":
-		if len(args) < 3 {
-			return false, nil
-		}
-		if len(args) > 3 && !conversationTurnstileStrictEqual(args[0], args[3]) {
-			if conversationTurnstilePrimitive(args[3]) {
-				return false, nil
-			}
-			switch args[0].(type) {
-			case *conversationTurnstileOrderedMap, map[string]any:
-				return vm.call(conversationTurnstileObjectRef{path: "window.Reflect.set"}, []any{args[3], args[1], args[2]})
-			default:
-				return nil, vm.compatibilityError(SentinelCompatibilityUnsupportedValue, "Reflect.set.receiver", fmt.Errorf("host property receiver requires SDK"))
-			}
-		}
-		switch object := args[0].(type) {
-		case *conversationTurnstileOrderedMap:
-			propertyKey, mapKey, err := vm.propertyKey(args[1])
-			if err != nil {
-				return nil, err
-			}
-			object.setWithMapKey(propertyKey, mapKey, args[2])
-			return true, nil
-		case map[string]any:
-			propertyKey, err := vm.toPropertyKey(args[1])
-			if err != nil {
-				return nil, err
-			}
-			key, err := vm.runtimeString(propertyKey)
-			if err != nil {
-				return nil, err
-			}
-			object[key] = args[2]
-			return true, nil
-		case conversationTurnstileObjectRef:
-			return vm.reflectSetObjectRefProperty(object, args[1], args[2])
-		}
-		return false, nil
+		return vm.callReflectSet(args)
 	case "window.Reflect.set.bind":
 		return vm.bindFunction(conversationTurnstileObjectRef{path: "window.Reflect.set"}, args)
 	default:
 		return nil, conversationTurnstileTypeError("value is not callable")
 	}
+}
+
+func (vm *conversationTurnstileVM) callObjectConstructor(args []any) (any, error) {
+	if len(args) == 0 || args[0] == nil || isConversationTurnstileUndefined(args[0]) {
+		if err := vm.reserveRuntimeBytes(128); err != nil {
+			return nil, err
+		}
+		return newConversationTurnstileOrderedMap(), nil
+	}
+	if _, null := args[0].(conversationTurnstileExplicitNullValue); null {
+		if err := vm.reserveRuntimeBytes(128); err != nil {
+			return nil, err
+		}
+		return newConversationTurnstileOrderedMap(), nil
+	}
+	switch args[0].(type) {
+	case string, conversationTurnstileJSString, bool, json.Number, float64, float32, int, int64:
+		if err := vm.reserveRuntimeBytes(32); err != nil {
+			return nil, err
+		}
+		return &conversationTurnstileBoxedPrimitive{value: args[0]}, nil
+	default:
+		return args[0], nil
+	}
+}
+
+func (vm *conversationTurnstileVM) callObjectCreate(args []any) (any, error) {
+	// The Sentinel compact dispatcher returns a normal object for a JSON null
+	// argument. Preserve that captured SDK behavior rather than native JS.
+	var prototype any
+	prototypeSet := false
+	if len(args) > 0 && args[0] != nil && !isConversationTurnstileUndefined(args[0]) {
+		prototype = args[0]
+		if _, explicitNull := prototype.(conversationTurnstileExplicitNullValue); explicitNull {
+			prototype = nil
+		} else if conversationTurnstilePrimitive(prototype) {
+			return nil, conversationTurnstileTypeError(fmt.Sprintf("Object prototype may only be an Object or null: %s", conversationTurnstileString(prototype)))
+		}
+		prototypeSet = true
+	}
+	if err := vm.reserveRuntimeBytes(128); err != nil {
+		return nil, err
+	}
+	object := newConversationTurnstileOrderedMap()
+	object.prototype = prototype
+	object.prototypeSet = prototypeSet
+	return object, nil
+}
+
+func (vm *conversationTurnstileVM) callObjectKeys(args []any) (any, error) {
+	if len(args) == 0 {
+		return nil, conversationTurnstileTypeError("Cannot convert undefined or null to object")
+	}
+	switch value := args[0].(type) {
+	case conversationTurnstileUndefinedValue, conversationTurnstileExplicitNullValue, nil:
+		return nil, conversationTurnstileTypeError("Cannot convert undefined or null to object")
+	case conversationTurnstileObjectRef:
+		if value.path == "window.localStorage" {
+			return vm.localStorageKeyArray()
+		}
+		if vm.compatibilityHasTarget(value.path) {
+			return nil, vm.compatibilityError(SentinelCompatibilityUnsupportedValue, "compatibility_property_enumeration", fmt.Errorf("host enumeration requires SDK"))
+		}
+		return conversationTurnstileArrayValue(nil), nil
+	case string:
+		if err := vm.chargeRuntimeWork(len(value)); err != nil {
+			return nil, err
+		}
+		return vm.objectIndexKeys(conversationTurnstileUTF16Length(value))
+	case conversationTurnstileJSString:
+		if err := vm.chargeRuntimeWork(len(value.units) * 2); err != nil {
+			return nil, err
+		}
+		return vm.objectIndexKeys(len(value.units))
+	case *conversationTurnstileArray:
+		if value == nil {
+			return nil, conversationTurnstileTypeError("Cannot convert undefined or null to object")
+		}
+		return vm.objectArrayKeys(value)
+	case *conversationTurnstileBoxedPrimitive:
+		if value != nil && conversationTurnstileIsString(value.value) {
+			units, err := vm.runtimeUTF16(value.value)
+			if err != nil {
+				return nil, err
+			}
+			return vm.objectIndexKeys(len(units))
+		}
+		return conversationTurnstileArrayValue(nil), nil
+	case []any:
+		return vm.objectIndexKeys(len(value))
+	case []string:
+		return vm.objectIndexKeys(len(value))
+	case *conversationTurnstileOrderedMap:
+		keys, err := value.jsKeys(vm.ctx, vm.reserveRuntimeBytes, vm.chargeRuntimeWork)
+		if err != nil {
+			return nil, err
+		}
+		if err = vm.reserveRuntimeBytes(len(keys) * 16); err != nil {
+			return nil, err
+		}
+		return conversationTurnstileArrayValue(keys), nil
+	case *conversationTurnstileProcessMapRef:
+		return conversationTurnstileArrayValue(nil), nil
+	case map[string]any:
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		conversationTurnstileSortStringKeys(keys)
+		if err := vm.reserveRuntimeBytes(len(keys) * 16); err != nil {
+			return nil, err
+		}
+		return conversationTurnstileStrings(keys), nil
+	}
+	return conversationTurnstileArrayValue(nil), nil
+}
+
+func (vm *conversationTurnstileVM) callReflectSet(args []any) (any, error) {
+	if len(args) < 3 {
+		return false, nil
+	}
+	if len(args) > 3 && !conversationTurnstileStrictEqual(args[0], args[3]) {
+		if conversationTurnstilePrimitive(args[3]) {
+			return false, nil
+		}
+		switch args[0].(type) {
+		case *conversationTurnstileOrderedMap, map[string]any:
+			return vm.call(conversationTurnstileObjectRef{path: "window.Reflect.set"}, []any{args[3], args[1], args[2]})
+		default:
+			return nil, vm.compatibilityError(SentinelCompatibilityUnsupportedValue, "Reflect.set.receiver", fmt.Errorf("host property receiver requires SDK"))
+		}
+	}
+	switch object := args[0].(type) {
+	case *conversationTurnstileOrderedMap:
+		propertyKey, mapKey, err := vm.propertyKey(args[1])
+		if err != nil {
+			return nil, err
+		}
+		object.setWithMapKey(propertyKey, mapKey, args[2])
+		return true, nil
+	case map[string]any:
+		propertyKey, err := vm.toPropertyKey(args[1])
+		if err != nil {
+			return nil, err
+		}
+		key, err := vm.runtimeString(propertyKey)
+		if err != nil {
+			return nil, err
+		}
+		object[key] = args[2]
+		return true, nil
+	case conversationTurnstileObjectRef:
+		return vm.reflectSetObjectRefProperty(object, args[1], args[2])
+	}
+	return false, nil
 }
 
 func (vm *conversationTurnstileVM) reflectSetObjectRefProperty(object conversationTurnstileObjectRef, key, value any) (bool, error) {
