@@ -15,7 +15,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	runtimeexecutor "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
@@ -95,15 +94,14 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 		c.JSON(400, gin.H{"error": "probe prompt/body is too large or output token limit is outside 1–32768"})
 		return
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
+	cfgSource := h.currentConfig()
 	if manager == nil {
 		c.JSON(503, gin.H{"error": "credential manager unavailable"})
 		return
 	}
 	lookupName := input.Name
-	if ref, ok := h.currentConfig().APICredentialByID(input.Name); ok && ref.Management.RuntimeID != "" {
+	if ref, ok := cfgSource.APICredentialByID(input.Name); ok && ref.Management.RuntimeID != "" {
 		lookupName = ref.Management.RuntimeID
 	}
 	auth := h.findManagedAuthWithManager(lookupName, manager)
@@ -128,7 +126,7 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 		c.JSON(400, gin.H{"error": errState.Error()})
 		return
 	}
-	if cfg := h.currentConfig(); cfg != nil && cfg.Codex.AutoCookie && input.CodexCookie != nil && (input.CodexCookie.Mode == "managed" || input.CodexCookie.Mode == "candidate") {
+	if cfg := cfgSource; cfg != nil && cfg.Codex.AutoCookie && input.CodexCookie != nil && (input.CodexCookie.Mode == "managed" || input.CodexCookie.Mode == "candidate") {
 		c.JSON(http.StatusConflict, gin.H{"error": "Cookie-only diagnostics conflict with codex.auto-cookie"})
 		return
 	}
@@ -141,7 +139,7 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 		c.JSON(400, gin.H{"error": "credential provider is no longer supported"})
 		return
 	}
-	cfg, err := config.Clone(h.currentConfig())
+	cfg, err := config.Clone(cfgSource)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "configuration unavailable"})
 		return
@@ -149,41 +147,10 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
-	if input.Protocol == "" {
-		input.Protocol = "responses"
-	}
-	format, requestPath := sdktranslator.FormatOpenAIResponse, "/v1/responses"
-	switch input.Protocol {
-	case "responses":
-	case "chat", "chat-direct", "chat-responses":
-		format, requestPath = sdktranslator.FormatOpenAI, "/v1/chat/completions"
-		if input.Protocol == "chat-direct" {
-			if provider != "xai" {
-				c.JSON(400, gin.H{"error": "explicit Chat routing is available only for Grok"})
-				return
-			}
-			cfg.XAI.ChatCompletionsMode = "direct"
-		} else if input.Protocol == "chat-responses" {
-			cfg.XAI.ChatCompletionsMode = "responses"
-		}
-	default:
-		c.JSON(400, gin.H{"error": "unsupported probe protocol"})
+	format, requestPath, err := input.configureRoute(provider, cfg)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
-	}
-	input.Upstream = strings.TrimSpace(input.Upstream)
-	if input.Upstream != "" && input.Upstream != "configured" {
-		if provider != "xai" {
-			c.JSON(400, gin.H{"error": "upstream override is available only for Grok"})
-			return
-		}
-		if base, ok := config.XAIBaseURLForMode(input.Upstream); ok {
-			input.Upstream = base
-		}
-		input.Upstream, err = config.NormalizeXAIBaseURL(input.Upstream)
-		if err != nil {
-			c.JSON(400, gin.H{"error": err.Error()})
-			return
-		}
 	}
 	executor, _ := manager.Executor(provider)
 	// These HTTP adapters have no long-lived resources and permit a Grok config
@@ -207,9 +174,14 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 	probeID := uuid.NewString()
 	opts := core.Options{Stream: input.Stream, SourceFormat: format, OriginalRequest: payload, Headers: http.Header{"X-Session-Id": {probeID}},
 		Metadata: map[string]any{core.RequestPathMetadataKey: requestPath, core.ExecutionSessionMetadataKey: probeID, core.StreamTerminalMarkerMetadataKey: true}}
-	result := modelProbeResult{Name: input.Name, Provider: provider, Model: input.Model, RequestPath: requestPath, Stream: input.Stream, RequestBody: string(payload)}
-	observer := modelProbeObserver{lineRecords: (provider == "codex" || provider == "xai") && format == sdktranslator.FormatOpenAIResponse}
-	trace := modelProbeTrace{}
+
+	result := &modelProbeResult{Name: input.Name, Provider: provider, Model: input.Model, RequestPath: requestPath, Stream: input.Stream, RequestBody: string(payload)}
+	attempt := modelProbeAttempt{
+		manager: manager, executor: executor, result: result, verify: verify,
+		stateValue: stateValue, upstream: input.Upstream, selected: auth,
+	}
+	attempt.observer.lineRecords = (provider == "codex" || provider == "xai") && format == sdktranslator.FormatOpenAIResponse
+	trace := &attempt.trace
 	if provider == "codex" {
 		trace.codexState = &modelProbeStateResult{Mode: stateMode, Source: "none"}
 		trace.codexCookie = &modelProbeCookieResult{Mode: cookieMode, Source: "none", Names: []string{}}
@@ -220,126 +192,14 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 	if input.CodexResponseGuard != "" {
 		ctx = core.WithResponseGuardMode(ctx, input.CodexResponseGuard)
 	}
-	err = manager.ProbeCredential(ctx, auth, executor, core.Request{Model: input.Model, Payload: payload}, opts, func(execCtx context.Context, selected *coreauth.Auth, req core.Request, options core.Options) error {
-		defer func() {
-			if record, active := options.ResponseGuard.Snapshot(); active {
-				result.CodexResponseGuard = &record
-			}
-		}()
-		selected = selected.Clone()
-		if provider == "xai" && input.Upstream != "" && input.Upstream != "configured" {
-			if selected.Metadata == nil {
-				selected.Metadata = make(map[string]any)
-			}
-			selected.Metadata[helps.XAIModelRoutesKey] = []config.XAIModelRoute{{Models: []string{"*"}, Upstream: input.Upstream}}
-		}
-		auth = selected
-		result.UpstreamModel = thinking.ParseSuffix(req.Model).ModelName
-		if strings.Contains(strings.ToLower(result.UpstreamModel), "image") || strings.Contains(strings.ToLower(result.UpstreamModel), "video") {
-			return fmt.Errorf("this probe supports text models; image and video generation are not tested")
-		}
-		if verify {
-			slot, errSlot := manager.ReserveVerificationAttempt(execCtx, selected, executor)
-			if errSlot != nil {
-				return errSlot
-			}
-			defer slot.AbandonReservation()
-			options.AuthRequestSlot = slot
-			execCtx = core.WithUpstreamAttemptSlot(execCtx, slot)
-		}
-		execCtx = helps.WithRequestTrace(execCtx, trace.request, trace.response)
-		if provider == "xai" {
-			execCtx = helps.WithXAIDiagnostics(execCtx, false, trace.xaiTransmission)
-		}
-		if provider == "codex" {
-			var diagnostics *helps.TimeContextDiagnostics
-			execCtx, diagnostics = helps.WithTimeContextDiagnostics(execCtx)
-			defer func() { result.CodexTimeContext = diagnostics.Items() }()
-			execCtx = helps.WithCodexStateDiagnostic(execCtx, stateMode, stateValue, trace.stateApplied)
-			execCtx = helps.WithCodexCookieDiagnostic(execCtx, cookieMode, trace.cookieApplied)
-		}
-		if !input.Stream {
-			response, errExecute := executor.Execute(execCtx, selected, req, options)
-			if errExecute != nil {
-				return errExecute
-			}
-			result.StatusCode = response.StatusCode
-			if result.StatusCode == 0 {
-				result.StatusCode = 200
-			}
-			result.RequestID = probeRequestID(response.Headers)
-			if errObserve := observer.observe(response.Payload, false); errObserve != nil {
-				return errObserve
-			}
-		} else {
-			stream, errExecute := executor.ExecuteStream(execCtx, selected, req, options)
-			if errExecute != nil {
-				return errExecute
-			}
-			if stream == nil || stream.Chunks == nil {
-				return fmt.Errorf("upstream returned no stream")
-			}
-			result.StatusCode, result.RequestID = 200, probeRequestID(stream.Headers)
-		consume:
-			for {
-				select {
-				case <-execCtx.Done():
-					return execCtx.Err()
-				case chunk, ok := <-stream.Chunks:
-					if !ok {
-						break consume
-					}
-					if core.IsBootstrapCommitStreamChunk(chunk) {
-						continue
-					}
-					if core.IsSuccessfulStreamTerminalChunk(chunk) {
-						if errObserve := observer.finishStream(); errObserve != nil {
-							return errObserve
-						}
-						observer.finished = true
-						continue
-					}
-					if chunk.Err != nil {
-						return chunk.Err
-					}
-					if errObserve := observer.observe(chunk.Payload, true); errObserve != nil {
-						return errObserve
-					}
-				}
-			}
-		}
-		if input.Stream {
-			if errObserve := observer.finishStream(); errObserve != nil {
-				return errObserve
-			}
-		}
-		if !observer.finished || !observer.hasOutput {
-			return fmt.Errorf("upstream did not return a completed response")
-		}
-		return nil
-	})
+	err = manager.ProbeCredential(ctx, auth, executor, core.Request{Model: input.Model, Payload: payload}, opts, attempt.execute)
+	c.Header("Cache-Control", "no-store")
 	if verify {
-		c.Header("Cache-Control", "no-store")
-		if err != nil && result.StatusCode == 0 {
-			var status core.StatusError
-			if errors.As(err, &status) {
-				result.StatusCode = status.StatusCode()
-			}
-		}
-		if err != nil || ctx.Err() != nil || result.StatusCode < 200 || result.StatusCode >= 300 || strings.TrimSpace(observer.text) == "" || !observer.finished {
-			c.JSON(http.StatusOK, gin.H{"verified": false, "recovered": false, "status_code": result.StatusCode, "error": "inference_incomplete"})
-			return
-		}
-		recovered, errApply := manager.CompleteInferenceVerification(ctx, auth, input.Model, result.UpstreamModel)
-		if errApply != nil {
-			c.JSON(http.StatusConflict, gin.H{"verified": false, "recovered": false, "error": "verification_not_applied"})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"verified": true, "recovered": recovered, "model": input.Model})
+		attempt.writeVerification(c, ctx, err)
 		return
 	}
-	observer.fill(&result)
-	trace.fill(&result)
+	attempt.observer.fill(result)
+	trace.fill(result)
 	result.LatencyMS = time.Since(started).Milliseconds()
 	result.Success = err == nil
 	if err != nil {
@@ -352,9 +212,45 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 			result.ResponseBody = result.Error
 		}
 	}
-	result.sanitize(auth, cfg, stateValue, trace.sentState(), trace.returnedState())
-	c.Header("Cache-Control", "no-store")
+	result.sanitize(attempt.selected, cfg, stateValue, trace.sentState(), trace.returnedState())
 	c.JSON(http.StatusOK, result)
+}
+
+func (input *modelProbeRequest) configureRoute(provider string, cfg *config.Config) (sdktranslator.Format, string, error) {
+	if input.Protocol == "" {
+		input.Protocol = "responses"
+	}
+	format, requestPath := sdktranslator.FormatOpenAIResponse, "/v1/responses"
+	switch input.Protocol {
+	case "responses":
+	case "chat", "chat-direct", "chat-responses":
+		format, requestPath = sdktranslator.FormatOpenAI, "/v1/chat/completions"
+		if input.Protocol == "chat-direct" {
+			if provider != "xai" {
+				return "", "", errors.New("explicit Chat routing is available only for Grok")
+			}
+			cfg.XAI.ChatCompletionsMode = "direct"
+		} else if input.Protocol == "chat-responses" {
+			cfg.XAI.ChatCompletionsMode = "responses"
+		}
+	default:
+		return "", "", errors.New("unsupported probe protocol")
+	}
+	input.Upstream = strings.TrimSpace(input.Upstream)
+	if input.Upstream != "" && input.Upstream != "configured" {
+		if provider != "xai" {
+			return "", "", errors.New("upstream override is available only for Grok")
+		}
+		if base, ok := config.XAIBaseURLForMode(input.Upstream); ok {
+			input.Upstream = base
+		}
+		normalized, err := config.NormalizeXAIBaseURL(input.Upstream)
+		if err != nil {
+			return "", "", err
+		}
+		input.Upstream = normalized
+	}
+	return format, requestPath, nil
 }
 
 func (result *modelProbeResult) sanitize(auth *coreauth.Auth, cfg *config.Config, secrets ...string) {

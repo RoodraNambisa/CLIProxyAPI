@@ -219,3 +219,21 @@ func TestModelProbePayloadValidationAndExplicitParameters(t *testing.T) {
 		t.Fatal("custom JSON number lost precision")
 	}
 }
+
+func TestModelProbeStreamLateErrorPreventsRecovery(t *testing.T) {
+	chunks := make(chan core.StreamChunk, 4)
+	chunks <- core.BootstrapCommitStreamChunk()
+	chunks <- core.StreamChunk{Payload: []byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n")}
+	chunks <- core.SuccessfulStreamTerminalChunk()
+	chunks <- core.StreamChunk{Err: io.ErrUnexpectedEOF}
+	close(chunks)
+	var o modelProbeObserver
+	if err := o.consumeStream(t.Context(), chunks); err != io.ErrUnexpectedEOF || !o.hasOutput || !o.finished {
+		t.Fatalf("lost output, terminal marker or late error: output=%v finished=%v error=%v", o.hasOutput, o.finished, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := o.consumeStream(ctx, make(chan core.StreamChunk)); err != context.Canceled {
+		t.Fatalf("blocked producer ignored cancellation: %v", err)
+	}
+}

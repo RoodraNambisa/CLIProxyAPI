@@ -640,3 +640,36 @@ func TestAuthByIndexDistinguishesSharedAPIKeysAcrossProviders(t *testing.T) {
 		t.Fatalf("authByIndex(compat) returned %q, want %q", gotCompat.ID, compatAuth.ID)
 	}
 }
+
+func TestAPICallDoesNotRetainCredentialsInInputHeaders(t *testing.T) {
+	seen := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	const template = "Bearer $TOKEN$"
+	body := apiCallRequest{Method: http.MethodGet, URL: server.URL, Header: map[string]string{"Authorization": template}}
+	h := NewHandlerWithoutConfigFilePath(&config.Config{}, coreauth.NewManager(nil, nil, nil))
+	for _, key := range []string{"one", "two"} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api-call", nil)
+		draft := &coreauth.Auth{Provider: "codex", ID: "fixture", Attributes: map[string]string{"source": "config:codex[fixture]", "api_key": key}}
+		h.executeAPICall(c, body, draft)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("unexpected status %d", rec.Code)
+		}
+		select {
+		case value := <-seen:
+			if value != "Bearer "+key {
+				t.Fatal("wrong credential sent")
+			}
+		default:
+			t.Fatal("fixture did not receive request")
+		}
+		if body.Header["Authorization"] != template {
+			t.Fatal("request preparation retained a resolved credential on the caller's header map")
+		}
+	}
+}
