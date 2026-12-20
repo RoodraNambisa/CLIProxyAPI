@@ -1,0 +1,41 @@
+# 管理接口与兼容性
+
+管理入口为可配置的访问前缀加 `/v0/management`。普通模式的[操作清单](../internal/api/testdata/management-routes.txt)由本地 Gin 测试服务导出。独立求解服务有自己的路由集合。清单记录方法、相对路径和操作名。冒号参数匹配单段，星号参数可以匹配余下路径。
+
+## 变更范围
+
+- 有操作名的接口按对应 OpenAPI 文档维护。保留已有的操作名、状态码、响应字段类型、缺省行为和脱敏语义。变更时优先增加可选字段和明确的能力声明。客户端在收到支持标记后才使用新功能。
+- 标记为 `-` 的接口尚无独立的机器可读说明。它们同样可能被旧客户端使用。清单能发现路由变化，具体参数、权限和状态仍需查看处理器和回归测试。
+- 读取类请求可以在确认版本和会话归属后重新发起。配置冲突要先重新读取。不得自动重放有副作用的调用，尤其是扣费探测、图片提交、批量删除和凭证刷新。批量操作返回 207 时分别处理已成功和失败的条目。
+- 旧服务可能忽略不认识的查询条件。私有搜索词只放入对应请求头，并核对回显的能力和应用标记。不要把请求头、文件内容或真实账号信息写进日志、固定样本或发布说明。
+- 生成的[默认值清单](../internal/api/testdata/server-defaults.json)只包含程序内置的公共常量。配置编辑器要保留显式零值、显式关闭、未知键和自定义模型名。缺省值与实际配置分开处理。
+
+## 契约入口
+
+| 场景 | 文档 |
+|---|---|
+| 按字段读取与提交配置 | [配置字段](config-fields.openapi.yaml) |
+| 运行日志、请求抓取及明细搜索 | [日志管理](log-management.openapi.yaml) |
+| 指标、用量、费用和导入导出 | [Usage](usage.openapi.yaml) |
+| 凭证分页、文件、批量编辑和模型探测 | [凭证管理](credentials.openapi.yaml) |
+| 模型来源、可用列表和解除绑定 | [模型与绑定](catalogs.openapi.yaml) |
+| 任务、状态、历史和清理 | [管理任务](management-tasks.openapi.yaml) |
+| 并发、配额和服务档位 | [检查接口](management-inspection.openapi.yaml) |
+| 路由预览、会话查询和路由调整 | [路由预览](routing-preview.openapi.yaml) |
+
+## 审查步骤
+
+先运行只读检查。新增能力、字段或协议时同步增加处理器测试，覆盖成功、无数据、输入无效、并发冲突和旧客户端行为。
+
+```sh
+go test -count=1 ./internal/api ./internal/api/handlers/management
+```
+
+确认差异符合预期后才重新生成。测试会核对默认入口和自定义前缀的完整路由，检查文档中的方法、路径参数与操作名。部分高频接口还与 Go 类型及空数据、有数据时的实际响应进行比较。
+
+```sh
+go test ./internal/api -run '^Test(ManagementRouteInventory|PanelDefaultsContract)$' -count=1 -args -update-management-contract
+git diff -- internal/api/testdata
+```
+
+前端只携带清单副本，不要求构建机同时检出两个仓库。联合交付前在面板仓库执行 `npm run check:api -- /path/to/CLIProxyAPI`。先阅读差异，再同步路由清单与默认值并重跑两端检查。新增文档需确认被 Git 跟踪。
