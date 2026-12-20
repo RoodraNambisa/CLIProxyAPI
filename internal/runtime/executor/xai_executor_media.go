@@ -249,10 +249,9 @@ func (e *XAIExecutor) executeStreamWithPolicy(ctx context.Context, auth *cliprox
 			}
 		}()
 		scanner := bufio.NewScanner(httpResp.Body)
-		scanner.Buffer(nil, 52_428_800)
+		scanner.Buffer(nil, streamScannerBuffer)
 		var param any
-		outputItemsByIndex := make(map[int64][]byte)
-		var outputItemsFallback [][]byte
+		var events xaiResponseEvents
 		var pendingEventLine []byte
 		emitTranslatedLine := func(translatedLine []byte) bool {
 			chunks := prepared.outputPolicy.TranslateStream(ctx, prepared.to, prepared.responseFormat, req.Model, prepared.originalPayload, prepared.body, translatedLine, &param)
@@ -293,39 +292,17 @@ func (e *XAIExecutor) executeStreamWithPolicy(ctx context.Context, auth *cliprox
 				eventDataList := xaiNormalizeReasoningSummaryDataEvents(bytes.TrimSpace(line[len(xaiDataTag):]))
 				hasPendingEventLine := pendingEventLine != nil
 				for i, eventData := range eventDataList {
-					normalizedEventName := gjson.GetBytes(eventData, "type").String()
-					successfulTerminal := normalizedEventName == "response.completed" || normalizedEventName == "response.done"
-					reporter.ObserveResponseMetadata(eventData)
-					if terminalErr, ok := xaiTerminalStreamError(eventData); ok {
-						clearXAIReasoningReplayOnInvalidSignature(ctx, prepared.replayScope, terminalErr.code, eventData)
-						reporter.PublishFailure(ctx, terminalErr)
-						if ctx == nil {
-							out <- cliproxyexecutor.StreamChunk{Err: terminalErr}
-						} else {
-							select {
-							case out <- cliproxyexecutor.StreamChunk{Err: terminalErr}:
-							case <-ctx.Done():
-							}
+					event, errEvent := events.observe(ctx, prepared, reporter, eventData)
+					if errEvent != nil {
+						reporter.PublishFailure(ctx, errEvent)
+						select {
+						case out <- cliproxyexecutor.StreamChunk{Err: errEvent}:
+						case <-ctx.Done():
 						}
 						return
 					}
-					if successfulTerminal {
-						eventData = normalizeCodexCompletion(eventData)
-						normalizedEventName = gjson.GetBytes(eventData, "type").String()
-					}
-					switch normalizedEventName {
-					case "response.output_item.done":
-						xaiCollectOutputItemDone(eventData, outputItemsByIndex, &outputItemsFallback)
-					case "response.completed":
-						if detail, ok := helps.ParseCodexUsage(eventData); ok {
-							reporter.Observe(detail)
-						}
-						eventData = xaiPatchCompletedOutput(eventData, outputItemsByIndex, outputItemsFallback)
-						eventData = xaiNormalizeReasoningSummaryData(eventData)
-						cacheXAIReasoningReplayFromCompleted(ctx, prepared.replayScope, eventData)
-						normalizedEventName = gjson.GetBytes(eventData, "type").String()
-					}
-
+					normalizedEventName := event.kind
+					eventData = event.data
 					if hasPendingEventLine {
 						eventLine := []byte("event: " + normalizedEventName)
 						if i == 0 {
@@ -339,7 +316,7 @@ func (e *XAIExecutor) executeStreamWithPolicy(ctx context.Context, auth *cliprox
 					if !emitTranslatedLine(append([]byte("data: "), eventData...)) {
 						return
 					}
-					if successfulTerminal && scanner.Err() == nil {
+					if event.terminal() && scanner.Err() == nil {
 						_ = emitSuccessfulTerminal()
 						return
 					}
@@ -371,6 +348,7 @@ func (e *XAIExecutor) executeStreamWithPolicy(ctx context.Context, auth *cliprox
 			}
 			return
 		}
+		reporter.ObserveCodexResponse(nil, "disconnected")
 		streamErr := helps.IncompleteStreamError(e.Identifier())
 		helps.RecordAPIResponseError(ctx, e.cfg, streamErr)
 		reporter.PublishFailure(ctx, streamErr)

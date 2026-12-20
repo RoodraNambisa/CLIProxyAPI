@@ -1,6 +1,7 @@
 package executor
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -427,53 +428,37 @@ func (e *XAIExecutor) executeWithPolicy(ctx context.Context, auth *cliproxyauth.
 		return resp, xaiStatusErrFromResponse(httpResp.StatusCode, data, httpResp.Header, time.Now())
 	}
 
-	data, err := io.ReadAll(httpResp.Body)
-	if err != nil {
-		helps.RecordAPIResponseError(ctx, e.cfg, err)
-		return resp, err
-	}
-	helps.AppendAPIResponseChunk(ctx, e.cfg, data)
-
-	outputItemsByIndex := make(map[int64][]byte)
-	var outputItemsFallback [][]byte
-	for _, line := range bytes.Split(data, []byte("\n")) {
-		if !bytes.HasPrefix(line, xaiDataTag) {
-			continue
+	// A terminal event settles the turn even when the HTTP connection stays
+	// open. Read incrementally instead of retaining all prior SSE data.
+	reader := bufio.NewReader(httpResp.Body)
+	var events xaiResponseEvents
+	for {
+		line, errRead := reader.ReadBytes('\n')
+		if errRead != nil && !errors.Is(errRead, io.EOF) {
+			helps.RecordAPIResponseError(ctx, e.cfg, errRead)
+			return resp, errRead
 		}
-		eventData := xaiNormalizeResponseDone(xaiNormalizeReasoningSummaryData(bytes.TrimSpace(line[len(xaiDataTag):])))
-		reporter.ObserveResponseMetadata(eventData)
-		if terminalErr, ok := xaiTerminalStreamError(eventData); ok {
-			clearXAIReasoningReplayOnInvalidSignature(ctx, prepared.replayScope, terminalErr.code, eventData)
-			return resp, terminalErr
-		}
-		switch gjson.GetBytes(eventData, "type").String() {
-		case "response.output_item.done":
-			xaiCollectOutputItemDone(eventData, outputItemsByIndex, &outputItemsFallback)
-		case "response.completed":
-			if detail, ok := helps.ParseCodexUsage(eventData); ok {
-				reporter.Publish(ctx, detail)
+		if len(line) > 0 {
+			helps.AppendAPIResponseChunk(ctx, e.cfg, line)
+			if data, ok := bytes.CutPrefix(line, xaiDataTag); ok {
+				event, errEvent := events.observe(ctx, prepared, reporter, xaiNormalizeReasoningSummaryData(bytes.TrimSpace(data)))
+				if errEvent != nil {
+					return resp, errEvent
+				}
+				if event.terminal() {
+					reporter.EnsurePublished(ctx)
+					var param any
+					out := prepared.outputPolicy.TranslateNonStream(ctx, prepared.to, prepared.responseFormat, req.Model, prepared.originalPayload, prepared.body, event.data, &param)
+					return cliproxyexecutor.Response{Payload: out, Headers: httpResp.Header.Clone()}, nil
+				}
 			}
-			completedData := xaiPatchCompletedOutput(eventData, outputItemsByIndex, outputItemsFallback)
-			completedData = xaiNormalizeReasoningSummaryData(completedData)
-			cacheXAIReasoningReplayFromCompleted(ctx, prepared.replayScope, completedData)
-			var param any
-			out := prepared.outputPolicy.TranslateNonStream(ctx, prepared.to, prepared.responseFormat, req.Model, prepared.originalPayload, prepared.body, completedData, &param)
-			return cliproxyexecutor.Response{Payload: out, Headers: httpResp.Header.Clone()}, nil
+		}
+		if errRead != nil {
+			break
 		}
 	}
-
+	reporter.ObserveCodexResponse(nil, "disconnected")
 	return resp, statusErr{code: http.StatusRequestTimeout, msg: "xai stream error: stream disconnected before response.completed"}
-}
-
-func xaiNormalizeResponseDone(payload []byte) []byte {
-	if gjson.GetBytes(payload, "type").String() != "response.done" {
-		return payload
-	}
-	normalized, errSet := sjson.SetBytes(payload, "type", "response.completed")
-	if errSet != nil {
-		return payload
-	}
-	return normalized
 }
 
 func (e *XAIExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
