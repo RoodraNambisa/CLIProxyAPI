@@ -49,6 +49,7 @@ type responsesWebsocketConversations struct {
 	order         []string
 	lastScope     helps.CodexRequestScope
 	upstreamScope string
+	resume        *interruptedResponse
 }
 
 func (states *responsesWebsocketConversations) selectRequest(c *gin.Context, payload []byte, selectedModel ...*string) (*responsesWebsocketConversation, []byte) {
@@ -95,9 +96,14 @@ func (states *responsesWebsocketConversations) selectTurn(c *gin.Context, payloa
 		states.states[key] = state
 		states.order = append(states.order, key)
 	}
-	model := gjson.GetBytes(payload, "model").String()
-	if model == "" {
-		if warm != nil {
+	previous := gjson.GetBytes(payload, "previous_response_id").Str
+	resuming := states.resume != nil && previous == states.resume.id
+	modelField := gjson.GetBytes(payload, "model")
+	model := modelField.String()
+	if model == "" && !(resuming && modelField.Exists()) {
+		if resuming && states.resume.scope == key {
+			model = states.resume.model
+		} else if warm != nil {
 			model = warm.model
 		} else {
 			model = gjson.GetBytes(state.lastRequest, "model").String()
@@ -120,8 +126,8 @@ func (states *responsesWebsocketConversations) selectTurn(c *gin.Context, payloa
 		*selectedModel[0] = model
 	}
 	states.lastScope = scope
-	previous := gjson.GetBytes(payload, "previous_response_id").Str
-	if warm == nil && len(state.lastRequest) > 0 && (gjson.GetBytes(payload, "type").Str == wsRequestTypeAppend || state.ownsResponse(previous)) {
+	// An interrupted append must never borrow routing from the older successful request.
+	if !resuming && warm == nil && len(state.lastRequest) > 0 && (gjson.GetBytes(payload, "type").Str == wsRequestTypeAppend || state.ownsResponse(previous)) {
 		payload = helps.InheritCodexWebsocketRouting(payload, state.lastRequest)
 	}
 	return state, carryResponsesWebsocketScope(payload, headers, scope), warm
@@ -132,6 +138,11 @@ func (states *responsesWebsocketConversations) responseOwner(responseID string) 
 		return nil
 	}
 	var owner *responsesWebsocketConversation
+	// This only selects defaults for omitted scope fields. Route planning still
+	// verifies the model, live credential instance and connection generation.
+	if states.resume != nil && states.resume.id == responseID {
+		owner = states.states[states.resume.scope]
+	}
 	for _, candidate := range states.states {
 		if !candidate.ownsResponse(responseID) {
 			continue
@@ -252,6 +263,7 @@ func (states *responsesWebsocketConversations) close() {
 	}
 	states.states = nil
 	states.order = nil
+	states.resume = nil
 }
 
 func (state *responsesWebsocketConversation) modelChanged(payload []byte) bool {

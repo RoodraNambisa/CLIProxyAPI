@@ -39,7 +39,7 @@ func BenchmarkResponsesInterruptContinuation(b *testing.B) {
 						}
 						sent = len(out)
 					case "delta":
-						out, _, err := normalizeInterruptedResponse(parent.withModel(delta), parent.matches(c, delta, "a", "v1", nil))
+						out, _, err := parent.normalize(delta, parent.matches(c, delta, "a", "v1", nil))
 						if err != nil {
 							b.Fatal(err.Error)
 						}

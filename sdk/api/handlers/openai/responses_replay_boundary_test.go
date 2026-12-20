@@ -126,7 +126,7 @@ func TestResponsesReplayMatchesClientErrorEnvelopes(t *testing.T) {
 }
 
 func TestResponsesInterruptedAppendNeedsInput(t *testing.T) {
-	if _, _, failure := normalizeInterruptedResponse([]byte(`{"type":"response.append","model":"m","previous_response_id":"r"}`), true); failure == nil || failure.StatusCode != 400 {
+	if _, _, failure := (&interruptedResponse{}).normalize([]byte(`{"type":"response.append","model":"m","previous_response_id":"r"}`), true); failure == nil || failure.StatusCode != 400 {
 		t.Fatal("invalid append must not become an empty generation")
 	}
 }

@@ -26,7 +26,7 @@ type responsesWebsocketRoute struct {
 	pinnedAuthID      string
 	fixed             bool
 	allowIncremental  bool
-	interruptedParent bool
+	interruptedParent *interruptedResponse
 	parentDelivered   bool
 	replay            bool
 	sameScope         bool
@@ -64,8 +64,10 @@ func (s *responsesWebsocketConnection) planRoute(h *OpenAIResponsesAPIHandler, c
 	}
 	parent := gjson.GetBytes(payload, "previous_response_id")
 	previousID := strings.TrimSpace(parent.String())
-	resume := socket.resume
-	interruptedParent := resume != nil && previousID == resume.id
+	resume := s.conversations.resume
+	if resume != nil && previousID != resume.id {
+		resume = nil
+	}
 	sameScope := s.conversations.upstreamScope == conversation.scope.Key()
 	var parentDelivered bool
 	if allow {
@@ -75,7 +77,7 @@ func (s *responsesWebsocketConnection) planRoute(h *OpenAIResponsesAPIHandler, c
 		owned, delivered := conversation.responseReference(previousID)
 		knownParent := previousID == "" || owned || previousID == socket.waiting
 		allow = sameModel && canReuseScope && sameOwner && knownParent
-		if interruptedParent {
+		if resume != nil {
 			allow = sameScope && parent.Str == previousID && resume.matches(conversation, payload, pin, instanceID, s.epoch)
 			delivered = false
 		}
@@ -85,7 +87,7 @@ func (s *responsesWebsocketConnection) planRoute(h *OpenAIResponsesAPIHandler, c
 			pin == socket.bound.AuthID && pin == conversation.responseAuthID
 	}
 	return responsesWebsocketRoute{
-		interruptedParent: interruptedParent,
+		interruptedParent: resume,
 		pinnedAuthID:      pin, fixed: fixedTargetID != "", allowIncremental: allow, sameScope: sameScope,
 		parentDelivered: parentDelivered,
 		replay:          previousID != "" || warmParent || gjson.GetBytes(payload, "type").Str == wsRequestTypeAppend,
@@ -114,7 +116,7 @@ func (s *responsesWebsocketConnection) bindTurn(ctx context.Context, conversatio
 	if incremental {
 		turn.Transfer = "incremental"
 		turn.TrackDelivery = turn.AllowRecovery
-		if route.interruptedParent {
+		if route.interruptedParent != nil {
 			turn.RecoveryReason = cliproxyexecutor.WSRecoveryReasonInterrupted
 		}
 	} else if conversation.replayReason != 0 && !route.replay {

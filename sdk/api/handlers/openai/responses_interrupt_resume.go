@@ -7,9 +7,10 @@ import (
 	"sync/atomic"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 // This single-use reference lives on the downstream socket. It carries no
@@ -18,11 +19,12 @@ type interruptedResponse struct {
 	id, scope, model string
 	binding          core.WebsocketBinding
 	epoch            uint64
+	routing          []byte
 }
 
-func (s *responsesWebsocketConnection) rememberInterruption(c *responsesWebsocketConversation, turn *core.WebsocketTurn, model string, epoch uint64) {
+func (s *responsesWebsocketConnection) rememberInterruption(c *responsesWebsocketConversation, turn *core.WebsocketTurn, model string, input responsesWebsocketTurnInput) {
 	id := s.socket.lastTerminalID
-	if !turn.InterruptedParent(id) || turn.UsedHTTPFallback() || strings.TrimSpace(id) != id || strings.HasPrefix(id, core.LocalCompactionResponsePrefix) {
+	if !turn.InterruptedParent(id) || turn.UsedHTTPFallback() || strings.TrimSpace(id) != id || strings.HasPrefix(id, core.LocalCompactionResponsePrefix) || strings.HasPrefix(id, "resp_prewarm_") {
 		return
 	}
 	binding, _ := turn.Binding()
@@ -41,7 +43,10 @@ func (s *responsesWebsocketConnection) rememberInterruption(c *responsesWebsocke
 	}
 	s.conversations.upstreamScope = c.scope.Key()
 	c.replayReason = core.WSRecoveryReasonInterrupted
-	s.socket.resume = &interruptedResponse{id: id, scope: c.scope.Key(), model: model, binding: binding, epoch: epoch}
+	s.conversations.resume = &interruptedResponse{
+		id: id, scope: s.conversations.upstreamScope, model: model, binding: binding, epoch: input.epoch,
+		routing: interruptedRoutingSnapshot(input.history),
+	}
 }
 
 func (r *interruptedResponse) matches(c *responsesWebsocketConversation, payload []byte, pin, instanceID string, epoch *atomic.Uint64) bool {
@@ -56,14 +61,7 @@ func (r *interruptedResponse) matches(c *responsesWebsocketConversation, payload
 
 // Only an explicit reference can use this path, including on an interrupted
 // first turn with no successful transcript. The executor enforces socket reuse.
-func (r *interruptedResponse) withModel(payload []byte) []byte {
-	if r != nil && !gjson.GetBytes(payload, "model").Exists() && gjson.GetBytes(payload, "previous_response_id").Str == r.id {
-		payload, _ = sjson.SetBytes(payload, "model", r.model)
-	}
-	return payload
-}
-
-func normalizeInterruptedResponse(payload []byte, allowed bool) ([]byte, []byte, *interfaces.ErrorMessage) {
+func (r *interruptedResponse) normalize(payload []byte, allowed bool) ([]byte, []byte, *interfaces.ErrorMessage) {
 	kind := gjson.GetBytes(payload, "type").Str
 	if !allowed || (kind != wsRequestTypeCreate && kind != wsRequestTypeAppend) {
 		return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: core.NewUpstreamWebsocketReplayRequiredError()}
@@ -71,5 +69,22 @@ func normalizeInterruptedResponse(payload []byte, allowed bool) ([]byte, []byte,
 	if kind == wsRequestTypeAppend && !gjson.Get(websocketTranscriptView(payload), "input").IsArray() {
 		return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: errors.New("websocket request requires array field: input")}
 	}
+	if len(r.routing) > 0 {
+		payload = helps.InheritCodexWebsocketRouting(payload, r.routing)
+	}
 	return normalizeResponseCreateRequest(payload)
+}
+
+// Reuse the ordinary continuation allowlist without retaining a transcript,
+// tool output, instructions or free-form metadata. The executor still checks
+// the resolved route on the actual socket before sending the next frame.
+func interruptedRoutingSnapshot(history []byte) []byte {
+	if len(history) == 0 || !util.JSONMayContainAnyField(history, "prompt_cache_key", "client_metadata") {
+		return nil
+	}
+	ids := helps.InheritCodexWebsocketRouting([]byte("{}"), history)
+	if len(ids) <= 2 || len(ids) > 4<<10 {
+		return nil
+	}
+	return ids
 }

@@ -30,7 +30,6 @@ type responsesSocket struct {
 	access                          *access.Manager
 	live                            *handlers.BaseAPIHandler
 	turn                            *core.WebsocketTurn
-	resume                          *interruptedResponse
 	bound                           core.WebsocketBinding
 	scope, model, activeID, waiting string
 	lastTerminalID                  string
@@ -113,7 +112,7 @@ func (s *responsesSocket) releaseUnboundControl(states *responsesWebsocketConver
 	releaseResponsesWebsocketToolPairState(owner.sharedKey)
 	owner.sharedKey, owner.tools = "", newWebsocketToolPairState()
 	s.bound = core.WebsocketBinding{}
-	s.resume = nil
+	states.resume = nil
 	s.scope, s.model, s.waiting, s.lastTerminalID = "", "", "", ""
 	s.lastTerminalOK = false
 	clear(s.recentTerminals[:])

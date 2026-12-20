@@ -134,6 +134,7 @@ func TestResponsesResumeDoesNotAllowIdleSteerOrForeignModel(t *testing.T) {
 	}{
 		{"steer", `{"type":"response.steer","previous_response_id":"r1","input":"next"}`, true},
 		{"model", `{"type":"response.create","previous_response_id":"r1","input":[],"model":"gpt-5.5"}`, false},
+		{"invalid_model", `{"type":"response.create","previous_response_id":"r1","input":[],"model":null}`, false},
 		{"scope", `{"type":"response.create","previous_response_id":"r1","input":[],"model":"gpt-5.4","client_metadata":{"x-codex-turn-metadata":{"thread_id":"foreign"}}}`, false},
 		{"space", `{"type":"response.create","previous_response_id":" r1","input":[],"model":"gpt-5.4"}`, false},
 	} {
