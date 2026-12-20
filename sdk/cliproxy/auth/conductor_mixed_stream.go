@@ -3,282 +3,116 @@ package auth
 import (
 	"context"
 	"errors"
-	"time"
 
-	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/sjson"
 )
 
-func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, requestAttempt int, maxRetryCredentials int, defaultRequestRetry int, roundState *requestRoundState) (*cliproxyexecutor.StreamResult, error) {
+func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string, req core.Request, opts core.Options, requestAttempt int, maxRetryCredentials int, defaultRequestRetry int, roundState *requestRoundState) (*core.StreamResult, error) {
 	if len(providers) == 0 {
 		return nil, &Error{Code: "provider_not_found", Message: "no provider supplied"}
 	}
-	roundState = roundState.ensure()
-	routeModel := req.Model
-	opts = ensureRequestedModelMetadata(opts, routeModel)
-	opts = setSelectionAttemptMetadata(opts, requestAttempt)
-	opts = withImageGenerationResultState(req, opts)
-	opts.AuthRequestSlot = newAuthRequestSlot(opts.ExecutionDiagnostics, opts.ExecutionMetrics)
+	round := m.newCredentialRound(ctx, core.RequestOperationStream, providers, &req, &opts, requestAttempt, maxRetryCredentials, defaultRequestRetry, roundState)
 	defer opts.AuthRequestSlot.AbandonReservation()
-	strictSessionAffinity := m.strictSessionAffinityForRequest(ctx, req, opts)
-	video := videoRoute(opts)
-	pickAllowed := video.filter(m, m.requestRoundPickAllowed(ctx, roundState, maxRetryCredentials, requestAttempt, defaultRequestRetry))
-	unregisterRelease := registerRequestBodyReleaseCallback(ctx, opts, func([]byte) {
-		req.Payload = nil
-		opts.OriginalRequest = nil
-	})
-	defer unregisterRelease()
+	defer core.RegisterRequestBodyReleaseCleanup(ctx, &req, &opts)()
 	for {
-		if !requestBodyReplayable(ctx, opts) {
-			if roundState.lastErr != nil {
-				return nil, roundState.lastErr
-			}
-			return nil, &Error{Code: "request_body_released", Message: "request body released; retry disabled"}
+		execCtx, c, err := round.next(ctx)
+		if err != nil {
+			return nil, err
 		}
-		cliproxyexecutor.AddResponseGuardExclusions(ctx, roundState.tried)
-		selectionStarted := time.Now()
-		requestSlotBefore := opts.AuthRequestSlot.ReservationDurationNanos()
-		opts = m.withSessionAffinityResultSnapshot(ctx, providers, routeModel, opts, req.Payload)
-		auth, executor, provider, errPick := m.pickStreamCredential(ctx, providers, routeModel, req, opts, roundState, pickAllowed, strictSessionAffinity)
-		observeImageRequestSelectionPhases(opts.Metadata, opts.AuthRequestSlot, selectionStarted, requestSlotBefore)
-		if errPick != nil {
-			if chatGPTWebImageQuotaRefreshPendingError(errPick) {
-				return nil, errPick
-			}
-			if _, isAvailabilityBlocker := availabilityBlockerResetIn(errPick); isAvailabilityBlocker {
-				return nil, m.preferEarlierRoundAvailabilityError(errPick, roundState)
-			}
-			if roundState.lastErr != nil {
-				return nil, roundState.lastErr
-			}
-			return nil, video.selectionError(errPick, requestAttempt)
+		stream, err, reselect := round.openStream(ctx, execCtx, &c)
+		if !reselect {
+			return stream, err
 		}
-		if !video.canExecute(m, auth, provider, executor) {
-			return nil, invalidVideoRequest()
-		}
-		selectedCatalog := captureCodexCatalog(auth)
-		commitImmediateAuthRequestReservation(executor, opts.AuthRequestSlot)
-		roundState.tried[auth.ID] = struct{}{}
-		resolvedAuth, errProxy := m.ResolveProxyAuth(ctx, auth)
-		if errProxy != nil {
-			roundState.markAttempted(auth)
-			if strictSessionAffinity {
-				return nil, withAuthErrorResponseSource(errProxy, auth, provider)
-			}
-			roundState.setLastError(auth, errProxy)
-			continue
-		}
-		auth = resolvedAuth
-
-		entry := logEntryWithRequestID(ctx)
-		debugLogAuthSelection(entry, auth, provider, req.Model)
-		publishSelectedAuthMetadata(ctx, opts.Metadata, auth, provider)
-		opts = withSelectedAuthInstanceMetadata(opts, auth)
-
-		execCtx := ctx
-		if rt := m.roundTripperFor(auth); rt != nil {
-			execCtx = context.WithValue(execCtx, roundTripperContextKey{}, rt)
-			execCtx = context.WithValue(execCtx, "cliproxy.roundtripper", rt)
-		}
-		preparedAuth, refreshedOnUnauthorized, errPrepare := m.prepareRequestAuthWithUnauthorizedRefresh(execCtx, executor, auth, opts)
-		if errPrepare != nil {
-			if video.stopped(execCtx, errPrepare) {
-				return nil, withAuthErrorResponseSource(errPrepare, auth, provider)
-			}
-			if errCtx := execCtx.Err(); errCtx != nil {
-				return nil, withAuthErrorResponseSource(errCtx, auth, provider)
-			}
-			if isRuntimeAuthInstanceRetiredError(errPrepare) {
-				releaseRetiredAuthRequestSlot(opts)
-				roundState.forgetRetiredAttempt(auth)
-				if errWait := waitForRetiredAuthInstanceCleanup(execCtx, auth); errWait != nil {
-					return nil, withAuthErrorResponseSource(errWait, auth, provider)
-				}
-				continue
-			}
-			errPrepare = m.reportProxyFailure(execCtx, auth, errPrepare)
-			roundState.markAttempted(auth)
-			result := resultForAuth(auth, provider, routeModel, false)
-			result.Error = executionResultError(auth, errPrepare)
-			if statusErr, ok := errors.AsType[cliproxyexecutor.StatusError](errPrepare); ok && statusErr != nil {
-				result.Error.HTTPStatus = statusErr.StatusCode()
-			}
-			result.RetryAfter = retryAfterFromError(errPrepare)
-			if !skipAuthResultForError(errPrepare) {
-				m.markExecutionResult(execCtx, result)
-				if guard := requestRebindGuard(opts); guard != nil {
-					guard.observe(result)
-				}
-			}
-			if isChatGPTWebUnauthorizedRequestError(errPrepare) || (provider == "chatgpt-web" && isUnauthorizedError(errPrepare)) {
-				triggerChatGPTWebUnauthorizedRequestRefresh(errPrepare)
-				if cliproxyexecutor.SingleAttempt(execCtx) || m.isRequestInvalidError(errPrepare, ctx) {
-					return nil, withAuthErrorResponseSource(errPrepare, auth, provider)
-				}
-			}
-			if strictSessionAffinity {
-				return nil, withAuthErrorResponseSource(errPrepare, auth, provider)
-			}
-			roundState.setLastError(auth, errPrepare)
-			continue
-		}
-		if !video.canExecute(m, preparedAuth, provider, executor) {
-			return nil, invalidVideoRequest()
-		}
-		carryRuntimeProxy(auth, preparedAuth)
-		auth = preparedAuth
-		publishErrorResponseSourceMetadata(opts.Metadata, errorResponseSourceForAuth(auth, provider))
-		opts = withSelectedAuthInstanceMetadata(opts, auth)
-		models, pooled, aliasResult, routing := m.preparedExecutionModelsWithAlias(auth, routeModel, opts)
-		routing = routing.withCodexCatalog(selectedCatalog)
-		if len(models) == 0 {
-			if strictSessionAffinity {
-				return nil, withAuthErrorResponseSource(newStrictSessionAffinityError("session bound auth has no executable models"), auth, provider)
-			}
-			continue
-		}
-		execReq := sanitizeDownstreamWebsocketFallbackRequest(execCtx, auth, req)
-		didRefreshOnUnauthorized := refreshedOnUnauthorized
-		unregisterAttemptRelease := registerRequestBodyReleaseCallback(execCtx, opts, func([]byte) {
-			execReq.Payload = nil
-			opts.OriginalRequest = nil
-		})
-		if !requestBodyReplayable(execCtx, opts) {
-			unregisterAttemptRelease()
-			return nil, withAuthErrorResponseSource(&Error{Code: "request_body_released", Message: "request body released; retry disabled"}, auth, provider)
-		}
-		auth.bindExecutorOwner(executor)
-		runtimeCtx, releaseExecution, active := auth.BeginRuntimeExecution(execCtx)
-		if !active {
-			unregisterAttemptRelease()
-			releaseRetiredAuthRequestSlot(opts)
-			roundState.forgetRetiredAttempt(auth)
-			if errWait := waitForRetiredAuthInstanceCleanup(execCtx, auth); errWait != nil {
-				return nil, withAuthErrorResponseSource(errWait, auth, provider)
-			}
-			continue
-		}
-		roundState.markAttempted(auth)
-		streamResult, errStream := m.executeStreamWithModelPool(runtimeCtx, execCtx, executor, auth, providers, provider, execReq, opts, routeModel, models, pooled, aliasResult, releaseExecution, routing)
-		unregisterAttemptRelease()
-		if errStream != nil {
-			retiredDuringExecution := releaseExecution()
-			if video.stopped(execCtx, errStream) || cliproxyexecutor.SingleAttempt(execCtx) {
-				return nil, withAuthErrorResponseSource(errStream, auth, provider)
-			}
-			if retiredDuringExecution {
-				releaseRetiredAuthRequestSlot(opts)
-				roundState.forgetRetiredAttempt(auth)
-				if errWait := waitForRetiredAuthInstanceCleanup(execCtx, auth); errWait != nil {
-					return nil, withAuthErrorResponseSource(errWait, auth, provider)
-				}
-				continue
-			}
-			if errCtx := execCtx.Err(); errCtx != nil {
-				return nil, withAuthErrorResponseSource(errCtx, auth, provider)
-			}
-			if cliproxyexecutor.IsImageExecutionCapacityError(errStream) {
-				roundState.blockProvider(provider)
-				roundState.setLastError(auth, errStream)
-				if strictSessionAffinity || !requestBodyReplayable(execCtx, opts) {
-					return nil, withAuthErrorResponseSource(errStream, auth, provider)
-				}
-				continue
-			}
-			markDeferredFailure := deferUnauthorizedStreamResult(auth, errStream)
-			if requestBodyReplayable(execCtx, opts) {
-				refreshed, attemptedRefresh, errRefresh := m.tryRefreshAfterUnauthorized(execCtx, executor, auth, errStream, didRefreshOnUnauthorized)
-				if attemptedRefresh {
-					didRefreshOnUnauthorized = true
-				}
-				if errRefresh != nil {
-					if video.stopped(execCtx, errRefresh) {
-						return nil, withAuthErrorResponseSource(errRefresh, auth, provider)
-					}
-					if errCtx := execCtx.Err(); errCtx != nil {
-						return nil, withAuthErrorResponseSource(errCtx, auth, provider)
-					}
-					errStream = errRefresh
-					markDeferredFailure = true
-				} else if attemptedRefresh {
-					if !video.canExecute(m, refreshed, provider, executor) {
-						return nil, invalidVideoRequest()
-					}
-					carryRuntimeProxy(auth, refreshed)
-					auth = refreshed
-					publishErrorResponseSourceMetadata(opts.Metadata, errorResponseSourceForAuth(auth, provider))
-					opts = withSelectedAuthInstanceMetadata(opts, auth)
-					auth.bindExecutorOwner(executor)
-					if errLimit := m.acquireAdditionalAuthRequest(auth, executor, opts.AuthRequestSlot); errLimit != nil {
-						errStream = errLimit
-						markDeferredFailure = false
-					} else {
-						retryCtx, releaseRetry, retryActive := auth.BeginRuntimeExecution(execCtx)
-						if !retryActive {
-							releaseRetiredAuthRequestSlot(opts)
-							roundState.forgetRetiredAttempt(auth)
-							if errWait := waitForRetiredAuthInstanceCleanup(execCtx, auth); errWait != nil {
-								return nil, withAuthErrorResponseSource(errWait, auth, provider)
-							}
-							continue
-						}
-						streamResult, errStream = m.executeStreamWithModelPool(retryCtx, execCtx, executor, auth, providers, provider, execReq, opts, routeModel, models, pooled, aliasResult, releaseRetry, routing)
-						if errStream == nil {
-							return streamResult, nil
-						}
-						retiredDuringRetry := releaseRetry()
-						if video.stopped(execCtx, errStream) {
-							return nil, withAuthErrorResponseSource(errStream, auth, provider)
-						}
-						if retiredDuringRetry {
-							releaseRetiredAuthRequestSlot(opts)
-							roundState.forgetRetiredAttempt(auth)
-							if errWait := waitForRetiredAuthInstanceCleanup(execCtx, auth); errWait != nil {
-								return nil, withAuthErrorResponseSource(errWait, auth, provider)
-							}
-							continue
-						}
-						if errCtx := execCtx.Err(); errCtx != nil {
-							return nil, withAuthErrorResponseSource(errCtx, auth, provider)
-						}
-						markDeferredFailure = deferUnauthorizedStreamResult(auth, errStream)
-					}
-				}
-			}
-			if markDeferredFailure && !skipAuthResultForError(errStream) {
-				resultModel := routeModel
-				if len(models) > 0 {
-					resultModel = m.stateModelForExecution(auth, routeModel, models[0], pooled)
-				}
-				resultModel = executionResultModelForError(resultModel, errStream)
-				result := resultForAuth(auth, provider, resultModel, false)
-				result.Error = executionResultError(auth, errStream)
-				result.Error.Code = executionResultErrorCode(errStream)
-				if statusErr, ok := errors.AsType[cliproxyexecutor.StatusError](errStream); ok && statusErr != nil {
-					result.Error.HTTPStatus = statusErr.StatusCode()
-				}
-				result.RetryAfter = retryAfterFromError(errStream)
-				m.markExecutionResult(execCtx, result, opts)
-			}
-			triggerChatGPTWebUnauthorizedRequestRefresh(errStream)
-			if cliproxyexecutor.SingleAttempt(ctx) || isResponsesCompactRequestFaultError(opts, errStream) || m.isRequestInvalidError(errStream, ctx) {
-				return nil, withAuthErrorResponseSource(errStream, auth, provider)
-			}
-			if strictSessionAffinity {
-				return nil, withAuthErrorResponseSource(errStream, auth, provider)
-			}
-			roundState.setLastError(auth, errStream)
-			if !requestBodyReplayable(execCtx, opts) {
-				return nil, withAuthErrorResponseSource(errStream, auth, provider)
-			}
-			continue
-		}
-		return streamResult, nil
 	}
 }
 
-func sanitizeDownstreamWebsocketFallbackRequest(ctx context.Context, auth *Auth, req cliproxyexecutor.Request) cliproxyexecutor.Request {
-	if !cliproxyexecutor.DownstreamWebsocket(ctx) || authWebsocketsEnabled(auth) || len(req.Payload) == 0 {
+// A successful bootstrap transfers release to the stream owner. A bootstrap
+// failure must release the runtime before refreshing or selecting another auth.
+func (r *credentialRound) openStream(ctx, execCtx context.Context, c *mixedCredential) (stream *core.StreamResult, failure error, reselect bool) {
+	m, opts := r.manager, r.opts
+	req := sanitizeDownstreamWebsocketFallbackRequest(execCtx, c.auth, *r.req)
+	for replay := false; ; replay = true {
+		if replay {
+			if err := m.acquireAdditionalAuthRequest(c.auth, c.executor, opts.AuthRequestSlot); err != nil {
+				return r.streamFailure(ctx, execCtx, c, err, false)
+			}
+		}
+		runtimeCtx, attempt, errBegin := r.beginAttempt(execCtx, c, &req, replay)
+		if errBegin != nil {
+			return nil, c.source(errBegin), false
+		}
+		if attempt.release == nil {
+			return nil, nil, true
+		}
+		result, err := m.executeStreamWithModelPool(runtimeCtx, execCtx, c.executor, c.auth, r.providers, c.provider, req, *opts, r.req.Model, c.models, c.pooled, c.alias, attempt.release, c.routing)
+		attempt.untrack()
+		if err == nil {
+			return result, nil, false
+		}
+		retired := attempt.release()
+		if r.video.stopped(execCtx, err) || core.SingleAttempt(execCtx) {
+			return nil, c.source(err), false
+		}
+		if retired {
+			if waitErr := r.releaseRetired(execCtx, c.auth); waitErr != nil {
+				return nil, c.source(waitErr), false
+			}
+			return nil, nil, true
+		}
+		if cancelled := execCtx.Err(); cancelled != nil {
+			return nil, c.source(cancelled), false
+		}
+		if !replay && core.IsImageExecutionCapacityError(err) {
+			r.state.blockProvider(c.provider)
+			r.state.setLastError(c.auth, err)
+			if r.strict || !requestBodyReplayable(execCtx, *opts) {
+				return nil, c.source(err), false
+			}
+			return nil, nil, true
+		}
+		report := deferUnauthorizedStreamResult(c.auth, err)
+		if !replay {
+			var decision replayDecision
+			decision, err = r.prepareReplay(execCtx, c, err)
+			switch decision {
+			case replayReady:
+				continue
+			case replayStopped:
+				return nil, err, false
+			case replayFailed:
+				report = true
+			}
+		}
+		return r.streamFailure(ctx, execCtx, c, err, report)
+	}
+}
+
+func (r *credentialRound) streamFailure(ctx, execCtx context.Context, c *mixedCredential, err error, report bool) (*core.StreamResult, error, bool) {
+	if report && !skipAuthResultForError(err) {
+		model := r.manager.stateModelForExecution(c.auth, r.req.Model, c.models[0], c.pooled)
+		result := resultForAuth(c.auth, c.provider, executionResultModelForError(model, err), false)
+		result.Error = executionResultError(c.auth, err)
+		result.Error.Code = executionResultErrorCode(err)
+		if status, ok := errors.AsType[core.StatusError](err); ok && status != nil {
+			result.Error.HTTPStatus = status.StatusCode()
+		}
+		result.RetryAfter = retryAfterFromError(err)
+		r.manager.markExecutionResult(execCtx, result, *r.opts)
+	}
+	triggerChatGPTWebUnauthorizedRequestRefresh(err)
+	if core.SingleAttempt(ctx) || isResponsesCompactRequestFaultError(*r.opts, err) || r.manager.isRequestInvalidError(err, ctx) || r.strict {
+		return nil, c.source(err), false
+	}
+	r.state.setLastError(c.auth, err)
+	if !requestBodyReplayable(execCtx, *r.opts) {
+		return nil, c.source(err), false
+	}
+	return nil, nil, true
+}
+
+func sanitizeDownstreamWebsocketFallbackRequest(ctx context.Context, auth *Auth, req core.Request) core.Request {
+	if !core.DownstreamWebsocket(ctx) || authWebsocketsEnabled(auth) || len(req.Payload) == 0 {
 		return req
 	}
 	updated, errDelete := sjson.DeleteBytes(req.Payload, "generate")

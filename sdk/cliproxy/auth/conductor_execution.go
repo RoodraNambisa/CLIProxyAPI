@@ -73,7 +73,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 
 	var lastErr error
 	for attempt := 0; ; {
-		resp, errExec := m.executeMixedOnce(ctx, normalized, req, opts, attempt, maxRetryCredentials, defaultRequestRetry, roundState)
+		resp, errExec := m.executeMixedOnce(ctx, cliproxyexecutor.RequestOperationExecute, normalized, req, opts, attempt, maxRetryCredentials, defaultRequestRetry, roundState)
 		if errExec == nil {
 			return resp, nil
 		}
@@ -185,7 +185,7 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 
 	var lastErr error
 	for attempt := 0; ; {
-		resp, errExec := m.executeCountMixedOnce(ctx, normalized, req, opts, attempt, maxRetryCredentials, defaultRequestRetry, roundState)
+		resp, errExec := m.executeMixedOnce(ctx, cliproxyexecutor.RequestOperationCount, normalized, req, opts, attempt, maxRetryCredentials, defaultRequestRetry, roundState)
 		if errExec == nil {
 			return resp, nil
 		}

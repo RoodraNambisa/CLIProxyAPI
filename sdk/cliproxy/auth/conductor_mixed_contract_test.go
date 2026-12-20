@@ -121,3 +121,56 @@ func BenchmarkMixedRound(b *testing.B) {
 		})
 	}
 }
+
+type releaseDuringRefreshExecutor struct {
+	*errorResponseSourceTestExecutor
+	ctrl *core.RequestBodyReleaseController
+}
+
+func (e *releaseDuringRefreshExecutor) Refresh(ctx context.Context, auth *Auth) (*Auth, error) {
+	e.ctrl.Release()
+	return e.errorResponseSourceTestExecutor.Refresh(ctx, auth)
+}
+
+func TestMixedRoundReleaseDuringRefresh(t *testing.T) {
+	for _, op := range []string{"execute", "count", "stream"} {
+		for _, logOnly := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/logOnly=%t", op, logOnly), func(t *testing.T) {
+				const provider = "antigravity"
+				m := NewManager(nil, &FillFirstSelector{}, nil)
+				m.SetRetryConfig(0, 0, 0)
+				ctrl := core.NewRequestBodyReleaseControllerWithMode(2, nil, logOnly)
+				e := &releaseDuringRefreshExecutor{&errorResponseSourceTestExecutor{id: provider, streamPayloadBefore: true}, ctrl}
+				e.runtimeUnauthorized.Store(true)
+				m.RegisterExecutor(e)
+				req := core.Request{Model: "mixed-refresh-model", Payload: []byte("{}")}
+				opts := core.Options{OriginalRequest: req.Payload, Metadata: map[string]any{core.BodyReleaseControllerMetadataKey: ctrl}}
+				registerFallbackAuthForModel(t, m, &Auth{ID: "mixed-refresh", Provider: provider, Status: StatusActive, Metadata: map[string]any{"access_token": "old", "refresh_token": "fixture"}}, req.Model)
+				ctx := t.Context()
+				var err error
+				switch op {
+				case "execute":
+					_, err = m.Execute(ctx, []string{provider}, req, opts)
+				case "count":
+					_, err = m.ExecuteCount(ctx, []string{provider}, req, opts)
+				case "stream":
+					var result *core.StreamResult
+					result, err = m.ExecuteStream(ctx, []string{provider}, req, opts)
+					if err == nil {
+						for chunk := range result.Chunks {
+							if chunk.Err != nil {
+								err = chunk.Err
+							}
+						}
+					}
+				}
+				if !ctrl.Released() {
+					t.Fatal("expected refresh to release the body")
+				}
+				if (err == nil) != logOnly {
+					t.Fatalf("replay after release: logOnly=%t, error=%v", logOnly, err)
+				}
+			})
+		}
+	}
+}
