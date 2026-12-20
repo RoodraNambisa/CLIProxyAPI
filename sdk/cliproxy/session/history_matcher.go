@@ -17,6 +17,7 @@ type historyIndexKey struct {
 }
 
 type historyEntry struct {
+	signal    *BindingSignal
 	key       historyIndexKey
 	history   History
 	authID    string
@@ -42,6 +43,7 @@ type HistoryMatcher struct {
 }
 
 type HistoryMatch struct {
+	Signal       *BindingSignal
 	AuthID       string
 	PrefixLength int
 }
@@ -97,7 +99,7 @@ func (m *HistoryMatcher) Match(namespace string, history History) (HistoryMatch,
 		if best != nil {
 			best.expires = now.Add(m.ttl)
 			m.lru.MoveToBack(best.lru)
-			return HistoryMatch{AuthID: best.authID, PrefixLength: index + 1}, true
+			return HistoryMatch{Signal: best.signal, AuthID: best.authID, PrefixLength: index + 1}, true
 		}
 	}
 	return HistoryMatch{}, false
@@ -131,6 +133,12 @@ func (m *HistoryMatcher) bind(namespace string, history History, authID string) 
 	}
 	m.version++
 	entry := &historyEntry{key: key, history: history, authID: strings.Clone(authID), expires: now.Add(m.ttl), version: m.version}
+	if previous != nil && previous.authID == authID && previous.expires.After(now) {
+		entry.signal = previous.signal
+	}
+	if entry.signal == nil {
+		entry.signal = new(BindingSignal)
+	}
 	m.addLocked(entry)
 	return historyMutation{key: key, version: entry.version, entry: entry, previous: previous, invalidations: m.invalidations}
 }

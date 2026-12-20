@@ -15,6 +15,7 @@ const (
 )
 
 type aggregateStats struct {
+	Media              *mediaTotals      `json:"media,omitempty"`
 	Timing             performanceTotals `json:"timing,omitzero"`
 	DetailCount        int64             `json:"detail_count"`
 	TotalRequests      int64             `json:"total_requests"`
@@ -89,6 +90,9 @@ func (a *aggregateStats) addMeasured(detail *RequestDetail, timing performanceTo
 	if a == nil {
 		return
 	}
+	if detail.Media != nil || detail.ImageAggregation.Metered {
+		applyMedia(&a.Media, detail, false)
+	}
 	a.Timing.merge(timing)
 	a.DetailCount = saturatingAddInt64(a.DetailCount, 1)
 	normalizedTokens := updateUsageAggregate(
@@ -120,6 +124,7 @@ func (a *aggregateStats) merge(other aggregateStats) {
 	if a == nil {
 		return
 	}
+	mergeMedia(&a.Media, other.Media, false)
 	a.Timing.merge(other.Timing)
 	a.DetailCount = saturatingAddInt64(a.DetailCount, other.DetailCount)
 	a.TotalRequests = saturatingAddInt64(a.TotalRequests, other.TotalRequests)
@@ -140,6 +145,9 @@ func (a *aggregateStats) merge(other aggregateStats) {
 func (a *aggregateStats) removeMeasured(detail *RequestDetail, timing performanceTotals) {
 	if a == nil {
 		return
+	}
+	if detail.Media != nil || detail.ImageAggregation.Metered {
+		applyMedia(&a.Media, detail, true)
 	}
 	a.Timing.remove(timing)
 	a.DetailCount = subtractNonNegativeInt64(a.DetailCount, 1)

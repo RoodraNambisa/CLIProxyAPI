@@ -39,6 +39,7 @@ func (m *HistoryMatcher) Unbind(authID string, revision uint64) int {
 			if entry.expires.After(now) {
 				count++
 			}
+			entry.signal.Revoke()
 			m.invalidations++
 			m.removeLocked(entry)
 		}

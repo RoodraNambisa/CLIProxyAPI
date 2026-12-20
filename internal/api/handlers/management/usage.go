@@ -209,6 +209,12 @@ func (h *Handler) GetUsageDetails(c *gin.Context) {
 		c.Status(http.StatusRequestTimeout)
 		return
 	}
+	for i := range page.Items {
+		if page.Items[i].Media != nil {
+			usage.PriceMediaDetails(page.Items, h.usageCostPrices())
+			break
+		}
+	}
 	page.AttemptAuthLabels = h.attemptAuthLabels(page.Items)
 	writeUsageDetailPage(c, page)
 }

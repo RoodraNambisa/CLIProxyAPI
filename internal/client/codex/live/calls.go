@@ -124,8 +124,9 @@ func (h *Handler) HandleCall(c *gin.Context) {
 		r.fail(c, errPayload, nil, status, "Failed to encode realtime call request", "invalid_request_error", "invalid_realtime_request", nil, nil)
 		return
 	}
+	selected := lease.CloneAuth()
 	if r.media != nil {
-		proxyURL := lease.CloneAuth().EffectiveProxyURL()
+		proxyURL := selected.EffectiveProxyURL()
 		if proxyURL == "" {
 			proxyURL = r.mediaProxyURL
 		}
@@ -202,7 +203,11 @@ func (h *Handler) HandleCall(c *gin.Context) {
 		r.fail(c, nil, lease, http.StatusBadGateway, "Realtime response is missing an answer or valid call ID", "api_error", "invalid_realtime_response", nil, nil)
 		return
 	}
+	meter := h.newSessionUsage(r.ctx, selected, payload.model, usage.TransportHTTP, false)
+	meter.video = usesLiveVideo(responseBody)
 	if media != nil {
+		meter.dataChannel = media.upToDown != nil
+		media.usage.Store(meter)
 		answer, errMedia := media.AcceptUpstreamAnswer(r.ctx, string(responseBody))
 		if errMedia != nil {
 			r.fail(c, errMedia, lease, http.StatusBadGateway, "Realtime upstream media answer is unavailable", "api_error", "invalid_realtime_response", nil, nil)
@@ -210,7 +215,7 @@ func (h *Handler) HandleCall(c *gin.Context) {
 		}
 		responseBody = []byte(answer)
 	}
-	call := &liveCall{id: allocatedID, owner: owner, lease: lease, secretPrincipal: secretPrincipal}
+	call := &liveCall{id: allocatedID, owner: owner, lease: lease, secretPrincipal: secretPrincipal, usage: meter}
 	// Retain only known protocol constants for the sideband, never arbitrary headers.
 	switch headers.Get("OpenAI-Alpha") {
 	case realtimeAlphaV1:
@@ -237,6 +242,10 @@ func (h *Handler) HandleCall(c *gin.Context) {
 		// Installing after publication also delivers a failure that won the race
 		// immediately after Commit. Cleanup owns only this exact stored call.
 		media.SetCloseHandler(func(error) {
+			if call.usage.upstreamClosed() {
+				h.calls.finishClosed(call)
+				return
+			}
 			if h.calls.detach(call, true) {
 				h.rollbackCall(call.lease, call.id)
 			}

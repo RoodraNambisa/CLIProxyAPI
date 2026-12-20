@@ -22,10 +22,12 @@ import (
 )
 
 type websocketRecoveryFixture struct {
-	mu       sync.Mutex
-	sent     []string
-	endpoint string
-	inputs   []string
+	manager          *auth.Manager
+	beforeCompletion func(int)
+	mu               sync.Mutex
+	sent             []string
+	endpoint         string
+	inputs           []string
 }
 
 func (f *websocketRecoveryFixture) dial(t *testing.T) *websocket.Conn {
@@ -46,7 +48,7 @@ func startWSRecoveryFixture(t *testing.T, failure string, credentials, limit int
 	m.SetConfig(cfg)
 	m.SetRetryConfig(0, 0, limit)
 	m.RegisterExecutor(executor.NewCodexAutoExecutor(cfg))
-	f := &websocketRecoveryFixture{}
+	f := &websocketRecoveryFixture{manager: m}
 	for _, id := range []string{"ws-recover-a", "ws-recover-b"}[:credentials] {
 		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if failure == "http-426" {
@@ -93,7 +95,11 @@ func startWSRecoveryFixture(t *testing.T, failure string, credentials, limit int
 				})
 				f.inputs = append(f.inputs, strings.Join(inputs, ","))
 				f.sent = append(f.sent, fmt.Sprintf("%s:%s", id, gjson.GetBytes(body, "previous_response_id").Str))
+				hook := f.beforeCompletion
 				f.mu.Unlock()
+				if hook != nil {
+					hook(n)
+				}
 				if n == 2 && failure != "" {
 					for _, frame := range strings.Split(failure, "\n") {
 						if err := c.WriteMessage(websocket.TextMessage, []byte(frame)); err != nil {

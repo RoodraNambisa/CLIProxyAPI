@@ -21,6 +21,7 @@ type AttemptHistory = executor.AttemptHistory
 
 // Record contains the usage statistics captured for a single provider request.
 type Record struct {
+	Media *MediaUsage `json:"media_usage,omitempty"`
 	CorrelationIDs
 	ImageAggregation ImageAggregation
 	Persistent       PersistentInfo  `json:"persistent,omitzero"`
@@ -368,6 +369,10 @@ func (m *Manager) enqueue(ctx context.Context, record *Record, wait bool) bool {
 	m.generateFlags[0] = GenerateEnabled(record.Generate)
 	record.Generate = &m.generateFlags[0]
 	m.generateFlags = m.generateFlags[1:]
+	if record.Media != nil {
+		snapshot := *record.Media
+		record.Media = &snapshot
+	}
 	if media := record.Detail.ModalityTokens.Clone(); media != nil {
 		record.Detail.ModalityTokens = *media
 	}

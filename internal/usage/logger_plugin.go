@@ -223,6 +223,7 @@ type authModelStats struct {
 
 // RequestDetail stores the timestamp, latency, and token usage for a single request.
 type RequestDetail struct {
+	Media *coreusage.MediaUsage `json:"media_usage,omitempty"`
 	coreusage.CorrelationIDs
 	ImageAggregation coreusage.ImageAggregation `json:"image_aggregation,omitzero"`
 	Persistent       coreusage.PersistentInfo   `json:"persistent,omitzero"`
@@ -248,7 +249,8 @@ type RequestDetail struct {
 	Tokens               TokenStats `json:"tokens"`
 
 	// Keep the flags together so retry evidence uses the existing padding.
-	Failed bool `json:"failed"`
+	Failed         bool `json:"failed"`
+	imageFullInput bool
 	// The client response mode is independent of the upstream transport.
 	Stream                  bool                `json:"stream,omitempty"`
 	UpstreamTransport       coreusage.Transport `json:"upstream_transport,omitempty"`
@@ -382,6 +384,7 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 	}
 	metadata, _ := coreusage.RequestMetadataFromContext(ctx)
 	requestDetail := RequestDetail{
+		Media:                   record.Media,
 		CorrelationIDs:          record.CorrelationIDs,
 		ImageAggregation:        record.ImageAggregation,
 		Execution:               record.Execution,
@@ -429,6 +432,7 @@ func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record)
 	if requestDetail.ResponseServiceTier == "" {
 		requestDetail.ResponseServiceTier = strings.TrimSpace(record.Detail.ResponseServiceTier)
 	}
+	requestDetail.normalizeMedia(modelName, record.Provider)
 	prepared := preparedUsageRecord{
 		apiName:   statsKey,
 		modelName: modelName,
@@ -663,6 +667,7 @@ func (s *RequestStatistics) snapshotLocked() StatisticsSnapshot {
 
 func publicRequestDetail(detail RequestDetail) RequestDetail {
 	detail.internalID = 0
+	detail.Media = cloneMedia(detail.Media)
 	detail.Generate = cloneGenerateFlag(detail.Generate)
 	detail.Tokens.ModalityTokens = detail.Tokens.ModalityTokens.Clone()
 	return detail
@@ -1597,6 +1602,7 @@ func subtractUsageAggregate(totalRequests, successCount, failureCount, totalToke
 
 func (s *RequestStatistics) recordImported(apiName, modelName string, stats *apiStats, detail RequestDetail, now time.Time) {
 	detail.normalizeImportedEvidence()
+	detail.normalizeMedia(modelName, "")
 	detail.Generate = cloneGenerateFlag(detail.Generate)
 	detail.Tokens.ModalityTokens = detail.Tokens.ModalityTokens.Clone()
 	apiName = s.internStringLocked(apiName)
@@ -1734,6 +1740,7 @@ func (s *RequestStatistics) rebuildLocked() {
 				if detail.Timestamp.IsZero() {
 					detail.Timestamp = time.Now()
 				}
+				detail.normalizeMedia(modelName, "")
 				detail.internalID = s.allocateDetailIDLocked()
 				modelStatsValue.Details[idx] = detail
 
@@ -1819,6 +1826,9 @@ func dedupKey(apiName, modelName string, detail RequestDetail) [sha256.Size]byte
 	}
 	if detail.ImageAggregation.Role != "" {
 		key += fmt.Sprintf("|%s|%s|%d|%d", detail.ImageAggregation.Role, detail.ImageAggregation.BatchID, detail.ImageAggregation.ImageIndex, detail.ImageAggregation.AttemptIndex)
+	}
+	if m := detail.Media; m != nil && (m.Seconds > 0 || m.ActiveSeconds > 0 || m.StandbySeconds > 0 || m.VideoSeconds > 0) {
+		key += fmt.Sprintf("|time|%g|%g|%g|%g|%t", m.Seconds, m.ActiveSeconds, m.StandbySeconds, m.VideoSeconds, m.Project)
 	}
 	return sha256.Sum256([]byte(key))
 }

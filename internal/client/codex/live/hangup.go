@@ -42,7 +42,13 @@ func (h *Handler) HandleHangup(c *gin.Context) {
 		return
 	}
 	status, payload, headers, errHangup := h.hangupCall(r.ctx, call.lease, id, body, c.Request.Header)
-	h.calls.finishHangup(call, errHangup == nil && status >= 200 && status < 300)
+	ended := status >= 200 && status < 300
+	if errHangup == nil && status == http.StatusNotFound {
+		// Preserve the upstream response, even when its absence is enough
+		// to release this owner's local reservation.
+		ended = h.calls.missingIsTerminal(call)
+	}
+	h.calls.finishHangup(call, errHangup == nil && ended)
 	if errHangup != nil {
 		r.fail(c, errHangup, call.lease, realtimeErrorStatus(errHangup, http.StatusBadGateway), "Failed to hang up realtime call", "api_error", "realtime_upstream_unavailable", nil, headers)
 		return

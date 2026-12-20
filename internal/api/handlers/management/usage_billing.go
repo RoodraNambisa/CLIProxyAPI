@@ -22,6 +22,7 @@ func billingRevision(b config.UsageBillingConfig) string {
 func usagePriceResponse(cfg *config.Config) gin.H {
 	return gin.H{
 		"models": cloneUsagePricingModels(cfg.UsagePricing.Models), "defaults": standardModelPrices,
+		"media_defaults": standardMediaPrices, "media_defaults_as_of": config.UsageMediaPricesAsOf,
 		"long_context_defaults": standardLongContextPrices, "defaults_as_of": config.UsageModelPricesAsOf,
 		"fast_defaults": fastPrices, "ultrafast_defaults": ultrafastPrices,
 		"billing": cfg.UsageBilling.EffectiveDefaults(), "billing_revision": billingRevision(cfg.UsageBilling),

@@ -24,6 +24,7 @@ type archiveRow struct {
 // Snapshots are encoded after releasing the statistics lock.
 func (v archiveValue) snapshotValue() archiveValue {
 	v.Billing = slices.Clone(v.Billing)
+	v.Media = v.Media.clone()
 	return v
 }
 
@@ -62,6 +63,9 @@ func (row *archiveRow) valid() bool {
 		}
 	}
 	if row.API == "" || row.Model == "" || row.DetailCount <= 0 || row.TotalRequests < 0 || row.DetailCount < row.TotalRequests || row.TotalTokens < 0 || row.TotalTokens != row.Tokens.TotalTokens || row.SuccessCount < 0 || row.FailureCount < 0 || row.SuccessCount != row.TotalRequests-row.FailureCount || row.CalculableRequests < 0 || row.CalculableRequests > row.TotalRequests || row.CalculableTokens < 0 || row.CalculableTokens > row.TotalTokens || row.NonCachedInput < 0 || row.NonCachedInput > row.Tokens.InputTokens {
+		return false
+	}
+	if !row.Media.valid(row.DetailCount, row.TotalRequests, row.TotalTokens) {
 		return false
 	}
 	for _, t := range [...]TokenStats{row.Tokens, row.SuccessTokens, row.FailureTokens} {

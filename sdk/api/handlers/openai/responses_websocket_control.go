@@ -90,6 +90,24 @@ func (s *responsesSocket) authorize(c *gin.Context) error {
 	return nil
 }
 
+// A steered transcript may include input known only to the old upstream.
+// After a manual release require a fresh create before accepting controls or
+// continuations. Never interrupt an active response or forward its ID.
+func (s *responsesSocket) releaseUnboundControl(states *responsesWebsocketConversations) {
+	owner := states.states[s.scope]
+	if !owner.releaseUnboundPin() {
+		return
+	}
+	owner.lastRequest, owner.lastResponseOutput, owner.lastResponseID = nil, nil, ""
+	owner.resetReferences()
+	// Drop this reference only. Other authenticated connections may still
+	// need the shared pairs to finish their own turns.
+	releaseResponsesWebsocketToolPairState(owner.sharedKey)
+	owner.sharedKey, owner.tools = "", newWebsocketToolPairState()
+	s.bound = core.WebsocketBinding{}
+	s.scope, s.model, s.waiting = "", "", ""
+}
+
 func (s *responsesSocket) validateBinding(c *gin.Context, h *OpenAIResponsesAPIHandler, model, scope string) error {
 	if s.bound.AuthID == "" {
 		return nil

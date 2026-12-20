@@ -168,6 +168,18 @@ await pc.setRemoteDescription({ type: "answer", sdp: result.transport.sdp });
 - 默认直连时 CPA 只处理信令。开启中继后，CPA 转发音视频和协商好的事件通道。按网络环境配置 UDP、外部地址和 ICE。`max-video-kbps` 取 64–100000，0 或未填使用 4000。超过允许的突发预算将终止该会话。此值是中继保护上限，客户端仍应设置合理的编码码率。
 - 公共 Live API 独立于 ChatGPT 桌面端的 [Skydive](https://learn.chatgpt.com/docs/features/skydive)。该入口不提供桌面控制功能。
 
+## 实时用量
+
+打开「使用统计 → 请求明细」，可选「多模态用量」「多模态预估费用」列，展开查看[价格与证据](usage-model-prices_CN.md#图片realtime-和-live)。无需开启请求日志或抓取。实时会话的认证与 Google AI Studio 网关的 `ws-auth` 独立。
+
+| 连接 | CPA 能读取的事件 |
+| --- | --- |
+| Realtime WebSocket | 上游 `response.done` 的实际用量。每轮按响应 ID 去重，后续轮次继续累计用量。 |
+| Codex OAuth WebRTC 直连 | 客户端同时建立经过 CPA 的控制连接时，可从该连接读取用量。仅有 SDP 信令且媒体和事件都直连时，CPA 看不到结算事件。 |
+| WebRTC 中继 | 可读取上游数据通道中的用量。与控制连接共享去重状态。项目 Live 直连时 CPA 只处理建连信令。 |
+
+会话结束优先采用上游实报 Token。两个通道同时存在时，时长结算最多延后 500 毫秒等待乱序 Token 报告，释放通话时立即结算。已结算的时长不再叠加迟到的 Token。仅收到部分时长或视频时长未知时会标为部分可计算。没有可用计量事件时显示未知。单帧超过 256 KiB 时跳过计量采样，原始帧继续转发。每通话最多跟踪 8192 个响应，队列积压持续到通话结束或达到跟踪上限时，统计可能不全，服务端会记录告警。
+
 ## 排查
 
 | 现象 | 先检查 |

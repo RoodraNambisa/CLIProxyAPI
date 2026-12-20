@@ -1323,6 +1323,16 @@ func (s *SessionAffinitySelector) BindSessionWithRollback(ctx context.Context, p
 			if capture, ok := opts.Metadata[affinityIdentityMetadataKey].(affinityRequestIdentity); ok && capture.manualHistoryVersion != s.manualHistoryVersion {
 				return nil
 			}
+			if turn := cliproxyexecutor.WebsocketTurnFromContext(ctx); turn != nil {
+				if turn.Affinity.Load().Revoked() {
+					return nil
+				}
+				rollback, signal := s.historyMatcher.BindSocket(namespace, *history, authID)
+				if signal != nil {
+					turn.Affinity.Store(signal)
+				}
+				return rollback
+			}
 			return s.historyMatcher.BindWithRollback(namespace, *history, authID)
 		}
 		return nil

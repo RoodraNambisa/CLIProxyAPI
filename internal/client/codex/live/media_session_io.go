@@ -36,7 +36,12 @@ func (s *pionMediaSession) installMediaCallbacks() {
 }
 
 func (s *pionMediaSession) bindMediaSource(channel *webrtc.DataChannel, destination *mediaDataPipe) {
-	channel.OnMessage(func(message webrtc.DataChannelMessage) { destination.enqueue(message.Data, message.IsString) })
+	channel.OnMessage(func(message webrtc.DataChannelMessage) {
+		if destination == s.upToDown {
+			s.usage.Load().observe(message.Data)
+		}
+		destination.enqueue(message.Data, message.IsString)
+	})
 	channel.OnError(func(err error) { go s.fail(&mediaDataWriteError{cause: err}) })
 	channel.OnClose(func() { go s.fail(errors.New("realtime media event channel closed")) })
 }

@@ -67,6 +67,12 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 		r.fail(c, nil, nil, http.StatusServiceUnavailable, "Realtime call credential does not match this API key's priority restrictions", "server_error", "auth_not_available", nil, nil)
 		return
 	}
+	// Cover the handshake too: the data channel can deliver session.closed
+	// while the first sideband messages are still buffered upstream.
+	if meter := call.usage; meter != nil && meter.dataChannel {
+		meter.dual.Store(true)
+		defer meter.dual.Store(false)
+	}
 	relayCtx, cancelRelay := context.WithCancelCause(r.ctx)
 	stopLease := context.AfterFunc(call.lease.Context(), func() { cancelRelay(context.Cause(call.lease.Context())) })
 	defer func() { stopLease(); cancelRelay(nil) }()
@@ -122,6 +128,7 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 		return
 	}
 	r.capture.upgraded(headers)
+	r.capture.usage = call.usage
 	_ = relayWebsockets(relayCtx, downstream, upstream, r.keepalive, &r.capture)
 }
 

@@ -16,6 +16,7 @@ const maxUsageCostBuckets = 1000
 
 // ModelPrice stores USD prices per one million tokens.
 type ModelPrice struct {
+	Media                 *config.UsageMediaPrice       `json:"-"`
 	InputPerMillion       float64                       `json:"input-per-million"`
 	OutputPerMillion      float64                       `json:"output-per-million"`
 	CachedInputPerMillion float64                       `json:"cached-input-per-million"`
@@ -77,6 +78,7 @@ type CostResult struct {
 
 // ModelCostEntry contains one model's usage and cost.
 type ModelCostEntry struct {
+	MediaStatus        string     `json:"media_status,omitempty"`
 	Estimated          bool       `json:"estimated,omitempty"`
 	Model              string     `json:"model"`
 	Priced             bool       `json:"priced"`
@@ -257,6 +259,7 @@ type costRangeAggregate struct {
 }
 
 type costAggregateStats struct {
+	Media              *mediaTotals
 	TotalRequests      int64
 	SuccessCount       int64
 	FailureCount       int64
@@ -281,6 +284,9 @@ func (a *costAggregateStats) addDetail(detail RequestDetail) {
 	if a == nil {
 		return
 	}
+	if detail.Media != nil || detail.ImageAggregation.Metered {
+		applyMedia(&a.Media, &detail, false)
+	}
 	tokens := updateUsageAggregate(
 		&a.TotalRequests,
 		&a.SuccessCount,
@@ -302,6 +308,7 @@ func (a *costAggregateStats) mergeAggregate(other aggregateStats) {
 	if a == nil {
 		return
 	}
+	mergeMedia(&a.Media, other.Media, false)
 	a.TotalRequests = saturatingAddInt64(a.TotalRequests, other.TotalRequests)
 	a.SuccessCount = saturatingAddInt64(a.SuccessCount, other.SuccessCount)
 	a.FailureCount = saturatingAddInt64(a.FailureCount, other.FailureCount)
@@ -592,16 +599,18 @@ func modelCostEntries(models map[string]*costAggregateStats, prices map[string]M
 		price, priced := modelPrice(prices, model)
 		requests := nonNegativeInt64(stats.TotalRequests)
 		totalTokens := nonNegativeInt64(stats.TotalTokens)
-		breakdownRequests := boundedCount(stats.CalculableRequests, requests)
-		breakdownTokens := boundedCount(stats.CalculableTokens, totalTokens)
 		calculatedRequests := int64(0)
 		calculatedTokens := int64(0)
 		micros := int64(0)
 		var estimated bool
+		mediaStatus := ""
+		if stats.Media != nil {
+			mediaStatus = mediaUnknown
+		}
 		if priced {
-			calculatedRequests = breakdownRequests
-			calculatedTokens = breakdownTokens
-			micros, estimated = stats.estimate(model, price)
+			projection := stats.project(model, price)
+			calculatedRequests, calculatedTokens = projection.requests, projection.tokens
+			micros, estimated, mediaStatus = projection.micros, projection.estimated, projection.status
 			if calculatedRequests < requests || calculatedTokens < totalTokens {
 				uncalculated = append(uncalculated, UncalculatedModelEntry{
 					Model:       model,
@@ -620,6 +629,7 @@ func modelCostEntries(models map[string]*costAggregateStats, prices map[string]M
 			})
 		}
 		entries = append(entries, ModelCostEntry{
+			MediaStatus:        mediaStatus,
 			Model:              model,
 			Priced:             priced,
 			Estimated:          estimated,
@@ -681,15 +691,14 @@ func (coverage *CostCoverage) addModel(model string, stats *costAggregateStats, 
 	if !priced {
 		return 0
 	}
-	micros, estimated := stats.estimate(model, price)
-	coverage.Estimated = coverage.Estimated || estimated
+	projection := stats.project(model, price)
+	coverage.Estimated = coverage.Estimated || projection.estimated
 	coverage.PricedRequests = saturatingAddInt64(coverage.PricedRequests, requests)
 	coverage.PricedTokens = saturatingAddInt64(coverage.PricedTokens, tokens)
-	calculatedRequests := boundedCount(stats.CalculableRequests, requests)
-	calculatedTokens := boundedCount(stats.CalculableTokens, tokens)
+	calculatedRequests, calculatedTokens := projection.requests, projection.tokens
 	coverage.CalculatedRequests = saturatingAddInt64(coverage.CalculatedRequests, calculatedRequests)
 	coverage.CalculatedTokens = saturatingAddInt64(coverage.CalculatedTokens, calculatedTokens)
-	return micros
+	return projection.micros
 }
 
 func aggregateModelCosts(models map[string]*costAggregateStats, prices map[string]ModelPrice) (int64, CostCoverage) {
@@ -716,6 +725,11 @@ func boundedCount(value, upper int64) int64 {
 
 func modelPrice(prices map[string]ModelPrice, model string) (ModelPrice, bool) {
 	price, ok := prices[strings.ToLower(strings.TrimSpace(model))]
+	if !ok && strings.Contains(model, "/") {
+		if origin, found := prices[mediaKey(model)]; found && origin.Media != nil {
+			price, ok = origin, true
+		}
+	}
 	if !ok || !validModelPrice(price) {
 		return ModelPrice{}, false
 	}

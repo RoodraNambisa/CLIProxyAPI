@@ -157,3 +157,56 @@ func TestWebImageBatchMissingReporterAndWriteFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestWebImageMeteredDeliveryUsesOnlyMatchingAttempt(t *testing.T) {
+	capture := &imageBatchUsageCapture{done: t.Context().Done()}
+	usage.RegisterPlugin(capture)
+	const model = "gpt-image-2"
+	a := newWebImageBatchAccounting(4, "batch-meter", model)
+	slots := make([]webImageAggregationSlot, 4)
+	for i := range slots {
+		a.start(i, 0)
+		slots[i].delivered = true
+		slots[i].generated = true
+		r := usage.Record{Provider: "chatgpt-web", Model: model, AuthIndex: "first", ImageAggregation: usage.ImageAggregation{Role: "attempt", BatchID: "batch-meter", ImageIndex: i, AttemptIndex: 0}}
+		if i != 1 {
+			a.observe(r)
+		}
+		tool := r
+		tool.Auxiliary = true
+		tool.Detail = usage.Detail{OutputTokens: 42}
+		if i == 2 {
+			tool.AuthIndex = "unrelated"
+		}
+		a.observe(tool)
+		if i == 1 {
+			a.observe(r)
+		}
+		if i == 3 {
+			a.start(i, 1)
+			slots[i].attempt = 1
+			r.ImageAggregation.AttemptIndex = 1
+			a.observe(r)
+		}
+	}
+	a.publish(t.Context(), slots, 1)
+	if err := usage.DefaultManager().Barrier(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	n := 0
+	for _, r := range capture.rows {
+		x := r.ImageAggregation
+		if x.BatchID != "batch-meter" {
+			continue
+		}
+		n++
+		if x.Metered != (x.ImageIndex < 2) || r.AuthIndex != "first" || r.Detail.OutputTokens != 0 || r.Auxiliary || x.Role != "delivery" {
+			t.Fatalf("bad evidence on slot %d: %+v", x.ImageIndex, x)
+		}
+	}
+	if n != 4 {
+		t.Fatalf("got %d deliveries", n)
+	}
+}

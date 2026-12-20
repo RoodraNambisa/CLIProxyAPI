@@ -431,7 +431,9 @@ usage-billing:
 #  credentials:
 #    "aabbccddeeff0011": { long-context: false }
 
-# Custom USD rates per million tokens override all built-in context and speed tiers.
+# Custom USD rates per million tokens override all built-in context, speed and media prices.
+# Live duration-only usage requires the built-in minute prices. Realtime audio time estimates
+# affect cost only, never reported token totals. See docs/usage-model-prices_CN.md.
 # Omit a model to use its catalog price. Explicit zero is a valid custom price.
 # Model names match exactly after trimming and converting to lowercase.
 usage-pricing:
@@ -846,7 +848,9 @@ routing:
   # in-flight requests keep their earlier selector and policy.
   session-affinity-ttl: "1h"
 
-# When true, enable authentication for the WebSocket API (/v1/ws).
+# Apply client API key authentication to the Google AI Studio reverse proxy gateway (/v1/ws).
+# Enabling this at runtime disconnects existing gateway clients so they can reconnect with credentials.
+# Codex Responses and Realtime use separate authentication.
 ws-auth: false
 
 # When > 0, emit blank lines every N seconds for non-streaming responses to prevent idle timeouts.
