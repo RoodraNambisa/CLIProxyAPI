@@ -218,9 +218,10 @@ type FailureSummary struct {
 
 // DetailEntry is a request detail with its API and model keys.
 type DetailEntry struct {
-	TPS   *float64 `json:"tps"`
-	API   string   `json:"api"`
-	Model string   `json:"model"`
+	MediaCost *MediaCost `json:"media_cost,omitempty"`
+	TPS       *float64   `json:"tps"`
+	API       string     `json:"api"`
+	Model     string     `json:"model"`
 	RequestDetail
 }
 

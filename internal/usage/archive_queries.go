@@ -21,6 +21,7 @@ func (s *RequestStatistics) combineAuthLocked(index string) *authStats {
 	if live != nil {
 		for name, m := range live.Models {
 			copyOfModel := *m
+			copyOfModel.Media = m.Media.clone()
 			copyOfModel.billing = slices.Clone(m.billing)
 			out.Models[name] = &copyOfModel
 		}

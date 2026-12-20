@@ -58,7 +58,7 @@ func (s *RequestStatistics) AuthSummariesWithBilling(indexes []string, prices ma
 		}
 		status := "complete"
 		switch {
-		case coverage.TotalTokens > 0 && coverage.CalculatedTokens == 0, coverage.TotalTokens == 0 && coverage.CalculatedRequests == 0:
+		case coverage.CalculatedTokens == 0 && coverage.CalculatedRequests == 0:
 			status = "unavailable"
 		case coverage.Estimated || coverage.CalculatedTokens < coverage.TotalTokens || coverage.CalculatedRequests < coverage.TotalRequests:
 			status = "partial"
@@ -72,6 +72,7 @@ func (s *RequestStatistics) AuthSummariesWithBilling(indexes []string, prices ma
 
 func (a *authModelStats) removeDetail(model string, d RequestDetail) {
 	a.Timing.remove(d.performance())
+	applyMedia(&a.Media, &d, true)
 	t := subtractUsageAggregate(&a.TotalRequests, &a.SuccessCount, &a.FailureCount, &a.TotalTokens, &a.Tokens, &d)
 	if len(a.billing) > 0 || a.missingTier > 0 {
 		part := requestBilling(model, &d)

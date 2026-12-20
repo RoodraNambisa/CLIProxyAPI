@@ -16,6 +16,7 @@ import (
 
 // Keep the read-only catalog separate. Older clients round-trip only models
 // and must never freeze the built-in rates into user configuration.
+var standardMediaPrices = config.DefaultUsageMediaPrices()
 var standardModelPrices = config.DefaultUsageModelPrices()
 var standardLongContextPrices = config.DefaultUsageLongContextPrices()
 var fastPrices, ultrafastPrices = config.DefaultUsageAcceleratedPrices()
@@ -28,6 +29,9 @@ func flatCostPrice(p config.UsageModelPrice) usage.ModelPrice {
 
 var standardCostPrices = func() map[string]usage.ModelPrice {
 	out := make(map[string]usage.ModelPrice, len(standardModelPrices))
+	for key, p := range standardMediaPrices {
+		out[key] = usage.ModelPrice{Media: &p}
+	}
 	for key, p := range standardModelPrices {
 		price := flatCostPrice(p)
 		price.Standard = true

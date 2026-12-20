@@ -13,6 +13,15 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
 
+type imageMeterKey struct {
+	model, authID, authIndex string
+	attempt                  int
+}
+
+func imageUsageKey(r usage.Record) imageMeterKey {
+	return imageMeterKey{r.Model, r.AuthID, r.AuthIndex, r.ImageAggregation.AttemptIndex}
+}
+
 // Retain only the last primary record per bounded slot, never image bytes.
 type webImageBatchAccounting struct {
 	startedAttempts []uint8
@@ -20,6 +29,7 @@ type webImageBatchAccounting struct {
 
 	mu             sync.Mutex
 	last           []usage.Record
+	metered        []imageMeterKey
 	seen           []bool
 	started        []bool
 	startedAt      time.Time
@@ -27,16 +37,27 @@ type webImageBatchAccounting struct {
 }
 
 func newWebImageBatchAccounting(n int, id, model string) *webImageBatchAccounting {
-	return &webImageBatchAccounting{last: make([]usage.Record, n), startedAttempts: make([]uint8, n), seenAttempts: make([]uint8, n), seen: make([]bool, n), started: make([]bool, n), startedAt: time.Now(), batchID: id, model: model}
+	return &webImageBatchAccounting{last: make([]usage.Record, n), metered: make([]imageMeterKey, n), startedAttempts: make([]uint8, n), seenAttempts: make([]uint8, n), seen: make([]bool, n), started: make([]bool, n), startedAt: time.Now(), batchID: id, model: model}
 }
 func (a *webImageBatchAccounting) observe(r usage.Record) {
-	if r.Auxiliary {
-		return
-	}
 	i := r.ImageAggregation.ImageIndex
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if i >= 0 && i < len(a.last) && (!a.seen[i] || r.ImageAggregation.AttemptIndex >= a.last[i].ImageAggregation.AttemptIndex) {
+	if i < 0 || i >= len(a.last) || r.ImageAggregation.BatchID != a.batchID {
+		return
+	}
+	// A Web image tool may publish output as auxiliary usage. It counts
+	// towards coverage but must never replace the slot's primary outcome.
+	if r.Model != "" && (r.Detail.InputTokens > 0 || r.Detail.OutputTokens > 0) && r.ImageAggregation.AttemptIndex >= a.metered[i].attempt {
+		key := imageUsageKey(r)
+		if !r.Auxiliary || !a.seen[i] || r.ImageAggregation.AttemptIndex > a.last[i].ImageAggregation.AttemptIndex || key == imageUsageKey(a.last[i]) {
+			a.metered[i] = key
+		}
+	}
+	if r.Auxiliary {
+		return
+	}
+	if !a.seen[i] || r.ImageAggregation.AttemptIndex >= a.last[i].ImageAggregation.AttemptIndex {
 		a.seenAttempts[i] |= 1 << r.ImageAggregation.AttemptIndex
 		a.last[i] = r
 		a.seen[i] = true
@@ -52,6 +73,9 @@ func (a *webImageBatchAccounting) publish(ctx context.Context, slots []webImageA
 	summary := webImageBatchSummary(slots, retries)
 	a.mu.Lock()
 	last := append([]usage.Record(nil), a.last...)
+	for i := range last {
+		last[i].ImageAggregation.Metered = a.seen[i] && a.metered[i].model != "" && a.metered[i] == imageUsageKey(last[i])
+	}
 	started := append([]bool(nil), a.started...)
 	a.mu.Unlock()
 	for i, slot := range slots {
@@ -71,7 +95,7 @@ func (a *webImageBatchAccounting) publish(ctx context.Context, slots []webImageA
 				originalStage = staged.ChatGPTWebFailureStage()
 			}
 		}
-		record.ImageAggregation = usage.ImageAggregation{Role: "delivery", BatchID: a.batchID, ImageIndex: i, AttemptIndex: slot.attempt, Requested: len(slots), Generated: summary.Generated, Delivered: summary.Delivered, RetryAttempts: retries, Executed: started[i], OriginalCode: originalCode, OriginalStage: originalStage}
+		record.ImageAggregation = usage.ImageAggregation{Role: "delivery", BatchID: a.batchID, ImageIndex: i, AttemptIndex: slot.attempt, Requested: len(slots), Generated: summary.Generated, Delivered: summary.Delivered, RetryAttempts: retries, Executed: started[i], Metered: record.ImageAggregation.Metered && record.ImageAggregation.AttemptIndex == slot.attempt, OriginalCode: originalCode, OriginalStage: originalStage}
 		record.Detail = usage.Detail{}
 		record.Auxiliary = false
 		record.Failed = !slot.delivered

@@ -18,6 +18,7 @@ func (s *RequestStatistics) retirePersistedRecord(api, model string, d RequestDe
 		s.archive = newUsageArchive()
 	}
 	d.Tokens = normaliseTokenStats(d.Tokens)
+	d.normalizeMedia(model, "")
 	s.archive.add(normalizeUsageDimension(api), normalizeUsageDimension(model), d, now)
 	s.restoreArchiveBoundsLocked()
 	s.markChangedLocked()

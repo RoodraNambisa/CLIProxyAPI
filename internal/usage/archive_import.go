@@ -20,6 +20,10 @@ func sameArchiveValue(a, b *archiveValue) bool {
 		return false
 	}
 	left, right := *a, *b
+	if (left.Media == nil) != (right.Media == nil) || left.Media != nil && *left.Media != *right.Media {
+		return false
+	}
+	left.Media, right.Media = nil, nil
 	if !slices.Equal(left.Billing, right.Billing) {
 		return false
 	}
