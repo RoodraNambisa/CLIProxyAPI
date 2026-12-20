@@ -124,6 +124,20 @@ func copilotSource(a *Auth, model string) (string, bool) {
 // A public alias can mean different protocols for two credentials. The
 // credential's own published source wins over global alias table ordering.
 func credentialSupportsModelFormat(a *Auth, format translator.Format, model string) bool {
+	switch format {
+	case codexWebRTC, codexWebSocket:
+		if !SupportsCodexLive(a) {
+			return false
+		}
+		_, err := nativeRealtimeModel(a.ID, model, format)
+		return err == nil
+	case openAILiveFormat, translator.FormatCodexLive:
+		return credentialSupportsExecutionFormat(a, format)
+	default:
+		if a != nil && registry.GetGlobalRegistry().ClientUsesRealtime(a.ID, model) {
+			return false
+		}
+	}
 	if a == nil || a.Provider != copilot.Provider {
 		return format != translator.FormatOpenAIDecisions && credentialSupportsExecutionFormat(a, format)
 	}

@@ -63,3 +63,14 @@ func realtimeErrorStatus(err error, fallback int) int {
 	}
 	return fallback
 }
+
+func (r *liveRequest) failAcquire(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, auth.ErrRealtimeRequiresWebRTC):
+		r.fail(c, err, nil, http.StatusBadRequest, auth.ErrRealtimeRequiresWebRTC.Error(), "invalid_request_error", "realtime_webrtc_required", nil, nil)
+	case errors.Is(err, auth.ErrNotRealtimeModel):
+		r.fail(c, err, nil, http.StatusBadRequest, auth.ErrNotRealtimeModel.Error(), "invalid_request_error", "realtime_model_unsupported", nil, nil)
+	default:
+		r.fail(c, err, nil, realtimeErrorStatus(err, http.StatusServiceUnavailable), "No available Codex OAuth credential for this realtime model. A Responses API key alone does not enable this route.", "server_error", "codex_auth_unavailable", nil, nil)
+	}
+}

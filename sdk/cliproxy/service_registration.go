@@ -2,6 +2,7 @@ package cliproxy
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -137,7 +138,16 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 				excluded = entry.ExcludedModels
 			}
 		}
-		if authKind != "apikey" {
+		if authKind == "apikey" {
+			// Project Live accepts only the canonical name. Do not advertise
+			// controls for OAuth or unconfigured realtime transports on API keys.
+			models = slices.DeleteFunc(models, func(model *ModelInfo) bool {
+				if model == nil || !registry.IsCodexRealtimeModel(modelInfoUpstreamID(model)) {
+					return false
+				}
+				return model.ID != coreauth.OpenAILiveModel || !coreauth.CodexProjectLiveEnabled(s.cfg, a)
+			})
+		} else {
 			if codexLiveEnabled(s.cfg) && coreauth.SupportsCodexLive(a) {
 				models = upsertModelInfos(models, registry.GetCodexRealtimeModels())
 			}
@@ -329,6 +339,13 @@ func (s *Service) registerRoutingCatalog(a *coreauth.Auth, provider string, mode
 	allowed := applyAuthModelExclusions(s.cfg, a, provider, models)
 	force := s.cfg != nil && s.cfg.ForceModelPrefix
 	visible := applyModelPrefixes(allowed, a.Prefix, force)
+	if provider == "codex" && a.Attributes["config_kind"] == "codex" && a.Prefix != "" {
+		// The project session envelope has no prefix field. Never expose a
+		// generated prefixed route that the project endpoint cannot accept.
+		visible = slices.DeleteFunc(visible, func(model *ModelInfo) bool {
+			return model != nil && model.UpstreamID == coreauth.OpenAILiveModel && model.ID != coreauth.OpenAILiveModel
+		})
+	}
 	if len(allowed) == len(models) {
 		s.registerResolvedModelsForAuthWithState(a, provider, visible, preserve)
 		return

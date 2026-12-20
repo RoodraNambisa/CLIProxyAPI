@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/googleultra"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
@@ -82,8 +83,10 @@ type configResponse struct {
 	TrafficSupported                          bool   `json:"traffic-supported"`
 	RuntimeRole                               string `json:"runtime-role"`
 
-	CodexImageModelDefaults codexImageModelDefaults      `json:"codex-image-model-defaults"`
-	ObservabilityDefaults   config.ObservabilitySettings `json:"observability-defaults"`
+	CodexAPILiveSessionsSupported bool                               `json:"codex-api-live-sessions-supported,omitempty"`
+	CodexRealtimeModels           []registry.CodexRealtimeCapability `json:"codex-realtime-models,omitempty"`
+	CodexImageModelDefaults       codexImageModelDefaults            `json:"codex-image-model-defaults"`
+	ObservabilityDefaults         config.ObservabilitySettings       `json:"observability-defaults"`
 	*config.Config
 	RemoteManagement safeRemoteManagementConfig `json:"remote-management"`
 }
@@ -114,13 +117,18 @@ func (h *Handler) GetConfig(c *gin.Context) {
 	}
 	snapshot.UsageStatisticsMemoryMaxDetails, snapshot.UsageStatisticsMemoryRetentionDays = cfg.UsageMemoryLimits()
 	snapshot.UsageStatisticsPersistenceEnabled = new(cfg.UsageStatisticsPersistence())
+	var realtimeModels []registry.CodexRealtimeCapability
 	role := "proxy"
 	if h.sentinelOnly {
 		role = "sentinel-solver"
+	} else {
+		realtimeModels = registry.CodexRealtimeCapabilities()
 	}
 	manager := h.routingSnapshot().manager
 	imageDefaults := config.ImagesConfig{}
 	c.JSON(200, &configResponse{
+		CodexRealtimeModels:           realtimeModels,
+		CodexAPILiveSessionsSupported: !h.sentinelOnly,
 		CodexImageModelDefaults: codexImageModelDefaults{
 			Default: imageDefaults.ResolvedImageModel(),
 			Tools:   imageDefaults.ResolvedImageModels(),

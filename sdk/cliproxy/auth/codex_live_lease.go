@@ -31,7 +31,7 @@ type CodexLiveLease struct {
 // AcquireCodexLive selects once through the existing routing and model rules.
 // It performs no upstream request and adds no retry or cooldown policy.
 func (m *Manager) AcquireCodexLive(ctx context.Context, model string, opts core.Options) (*CodexLiveLease, error) {
-	return m.acquireLive(ctx, nil, model, opts, nil)
+	return m.acquireLive(ctx, nil, model, opts, nil, translator.FormatCodexLive)
 }
 
 // AcquireCodexLiveSession selects using the setup request but retains only the
@@ -44,10 +44,10 @@ func (m *Manager) AcquireCodexLiveSession(ctx, lifetime context.Context, model s
 	if errCtx := context.Cause(lifetime); errCtx != nil {
 		return nil, errCtx
 	}
-	return m.acquireLive(ctx, lifetime, model, opts, nil)
+	return m.acquireLive(ctx, lifetime, model, opts, nil, translator.FormatCodexLive)
 }
 
-func (m *Manager) acquireLive(ctx, lifetime context.Context, model string, opts core.Options, public *openAILiveRoute) (*CodexLiveLease, error) {
+func (m *Manager) acquireLive(ctx, lifetime context.Context, model string, opts core.Options, public *openAILiveRoute, format translator.Format) (*CodexLiveLease, error) {
 	persistent := lifetime != nil
 	if m == nil {
 		return nil, &Error{Code: "provider_not_found", Message: "manager unavailable", HTTPStatus: http.StatusServiceUnavailable}
@@ -91,9 +91,8 @@ func (m *Manager) acquireLive(ctx, lifetime context.Context, model string, opts 
 		ctx = context.WithValue(setupCtx, resultPersistenceProducerContextKey{}, producer)
 	}
 	opts = ensureRequestedModelMetadata(opts, model)
-	opts.SourceFormat = translator.FormatCodexLive
+	opts.SourceFormat = format
 	if public != nil {
-		opts.SourceFormat = openAILiveFormat
 		// Admission accounts for the envelope size. Never give SDP to a
 		// selector or retain it on a long-lived media lease.
 		opts.OriginalRequest = nil
@@ -135,7 +134,18 @@ func (m *Manager) acquireLive(ctx, lifetime context.Context, model string, opts 
 	if !credentialSupportsExecutionFormat(prepared, opts.SourceFormat) || (public != nil && !public.allows(prepared)) {
 		return nil, &Error{Code: "auth_not_found", Message: "selected realtime credential is unavailable", HTTPStatus: http.StatusServiceUnavailable}
 	}
-	models, _ := m.preparedExecutionModels(prepared, model, opts)
+	var models []string
+	if format == codexWebSocket || format == codexWebRTC {
+		// Read the actual published source again after auth preparation.
+		// Reverse aliases may point to excluded or shadowed models.
+		upstream, errModel := nativeRealtimeModel(prepared.ID, model, format)
+		if errModel != nil {
+			return nil, errModel
+		}
+		models = m.filterExecutionModels(prepared, model, []string{upstream}, false)
+	} else {
+		models, _ = m.preparedExecutionModels(prepared, model, opts)
+	}
 	if len(models) == 0 || (public != nil && !public.supportsModel(prepared, models[0])) {
 		return nil, &Error{Code: "auth_not_found", Message: "selected realtime credential has no executable model", HTTPStatus: http.StatusServiceUnavailable}
 	}

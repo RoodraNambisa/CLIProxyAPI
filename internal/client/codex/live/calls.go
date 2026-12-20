@@ -11,7 +11,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
-	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 )
@@ -99,9 +98,9 @@ func (h *Handler) HandleCall(c *gin.Context) {
 	if metadata, ok := usage.RequestMetadataFromContext(r.ctx); ok {
 		lifetime = usage.WithRequestMetadata(lifetime, metadata)
 	}
-	lease, errAcquire := h.manager.AcquireCodexLiveSession(r.ctx, lifetime, payload.model, core.Options{Headers: c.Request.Header.Clone()})
+	lease, errAcquire := h.manager.AcquireCodexRealtime(r.ctx, lifetime, payload.model, c.Request.Header.Clone())
 	if errAcquire != nil {
-		r.fail(c, errAcquire, nil, realtimeErrorStatus(errAcquire, http.StatusServiceUnavailable), "No available Codex realtime credential for this model", "server_error", "codex_auth_unavailable", nil, nil)
+		r.failAcquire(c, errAcquire)
 		return
 	}
 	retained, allocatedID := false, ""

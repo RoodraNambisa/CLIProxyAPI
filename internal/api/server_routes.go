@@ -135,6 +135,7 @@ func (s *Server) setupRoutes() {
 	// Local temporary credentials are accepted only by native connection routes.
 	liveV1 := s.engine.Group("/v1", s.codexLiveAuthMiddleware(), middleware.RequestBodyDecodingMiddleware(executorhelps.ChatGPTWebMaxRequestBytes), s.proxyReadinessMiddleware(), s.requestBodyAuditMiddleware())
 	liveV1.GET("/realtime", s.codexLive.HandleRealtimeWebsocket)
+	liveV1.GET("/live", s.codexLive.HandleLiveWebsocket)
 	liveV1.GET("/live/:call_id", s.codexLive.HandleSideband)
 	liveV1.GET("/realtime/calls/:call_id", s.codexLive.HandleSideband)
 	liveV1.POST("/live", s.codexLive.HandleCall)

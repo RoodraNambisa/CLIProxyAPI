@@ -79,7 +79,7 @@ func parseLiveSession(body []byte) (liveSessionPayload, error) {
 	transport := liveFields(root["transport"], "type", "sdp")
 	p.offer = liveString(transport["sdp"])
 	if liveString(transport["type"]) != "webrtc" || strings.TrimSpace(p.offer) == "" {
-		return p, errors.New("Expected session and transport with type webrtc and an SDP offer")
+		return p, errors.New("Project Live requires session and transport with type webrtc and an SDP offer. For Codex OAuth use POST /v1/live.")
 	}
 	if len(p.offer) > maxLiveSDP {
 		return p, errLiveTooLarge

@@ -184,9 +184,6 @@ func (h *Handler) acquireLiveSession(c *gin.Context, ctx context.Context, delega
 	var providers []string
 	denied := false
 	for _, provider := range util.GetProviderName(auth.OpenAILiveModel) {
-		if provider == "codex" {
-			continue
-		}
 		if !handlers.ExecutionProviderAllowedForGin(c, provider) {
 			denied = true
 			continue
@@ -218,7 +215,7 @@ func (h *Handler) acquireLiveSession(c *gin.Context, ctx context.Context, delega
 		if status == http.StatusTooManyRequests {
 			liveSessionError(c, ctx, status, "live_rate_limited", "Live session request limit reached")
 		} else {
-			liveSessionError(c, ctx, status, "live_auth_unavailable", "No available OpenAI-compatible API key configured for the requested Live models")
+			liveSessionError(c, ctx, status, "live_auth_unavailable", "No eligible project API key. Configure gpt-live-1.2 on an OpenAI-compatible or Codex API channel.")
 		}
 		return nil
 	}

@@ -2,10 +2,12 @@ package auth
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
@@ -127,11 +129,24 @@ func preserveRequestedModelSuffix(requestedModel, resolved string) string {
 }
 
 func (m *Manager) executionModelCandidates(auth *Auth, executionRouteModel string, snapshots ...*apiKeyModelRoutingSnapshot) []string {
+	return m.modelCandidatesForProtocol(auth, executionRouteModel, false, snapshots...)
+}
+
+func (m *Manager) modelCandidatesForProtocol(auth *Auth, executionRouteModel string, projectLive bool, snapshots ...*apiKeyModelRoutingSnapshot) []string {
 	routing := m.modelRoutingForAttempt(snapshots)
 	requestedModel := rewriteModelForAuth(executionRouteModel, auth)
 	requestedModel = m.applyOAuthModelAlias(auth, requestedModel)
 	if pool := m.resolveOpenAICompatUpstreamModelPool(auth, requestedModel, routing); len(pool) > 0 {
-		if len(pool) == 1 {
+		// Filter the fresh candidate slice before rotation. A shared alias
+		// must never forward chat or a chat retry to a native audio model.
+		if !projectLive {
+			pool = slices.DeleteFunc(pool, func(id string) bool {
+				return registry.IsCodexRealtimeModel(canonicalModelKey(id))
+			})
+		} else if slices.Contains(pool, OpenAILiveModel) {
+			return []string{OpenAILiveModel}
+		}
+		if len(pool) <= 1 {
 			return pool
 		}
 		offset := m.nextModelPoolOffset(openAICompatModelPoolKey(auth, requestedModel), len(pool))
@@ -199,7 +214,7 @@ func (m *Manager) filterExecutionModels(auth *Auth, routeModel string, candidate
 }
 
 func (m *Manager) preparedExecutionModels(auth *Auth, routeModel string, opts cliproxyexecutor.Options) ([]string, bool) {
-	candidates := m.executionModelCandidates(auth, effectiveExecutionRouteModel(routeModel, opts))
+	candidates := m.modelCandidatesForProtocol(auth, effectiveExecutionRouteModel(routeModel, opts), opts.SourceFormat == openAILiveFormat)
 	pooled := len(candidates) > 1
 	return m.filterExecutionModels(auth, routeModel, candidates, pooled), pooled
 }

@@ -1781,6 +1781,9 @@ func (h *BaseAPIHandler) getRequestDetails(ctx context.Context, modelName string
 			catalog := registry.GetGlobalRegistry().GetModelCatalogForClients("openai", []string{target.ID}, nil)
 			var newest *registry.ModelInfo
 			for _, info := range catalog.Metadata {
+				if info == nil || registry.GetGlobalRegistry().ClientUsesRealtime(target.ID, info.ID) {
+					continue
+				}
 				if newest == nil || info.Created > newest.Created || info.Created == newest.Created && info.ID < newest.ID {
 					newest = info
 				}
@@ -1803,6 +1806,22 @@ func (h *BaseAPIHandler) getRequestDetails(ctx context.Context, modelName string
 
 	parsed := thinking.ParseSuffix(resolvedModelName)
 	baseModel := strings.TrimSpace(parsed.ModelName)
+
+	// Native audio endpoints own both admission and credential selection.
+	// Reject a chat request before it can consume a credential or trigger retries.
+	catalog := registry.GetGlobalRegistry()
+	onlyRealtime, _, _ := catalog.RealtimeRoute(baseModel)
+	if target != nil {
+		if upstream, _ := catalog.ClientRoute(target.ID, baseModel); upstream != "" {
+			onlyRealtime = registry.IsCodexRealtimeModel(upstream)
+		}
+	}
+	if onlyRealtime {
+		return nil, "", &interfaces.ErrorMessage{
+			StatusCode: http.StatusBadRequest,
+			Error:      errors.New("Live and Realtime models require native audio endpoints. Use POST /v1/live for Codex WebRTC, GET /v1/realtime for Realtime WebSocket, or POST /v1/live/sessions for project Live."),
+		}
+	}
 
 	if h.IsImageOnlyModel(baseModel) {
 		return nil, "", &interfaces.ErrorMessage{

@@ -15,11 +15,22 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
-	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
 )
 
 const maxRealtimeErrorBody = 16 << 20
+
+// HandleLiveWebsocket explains the OAuth transport before upgrading. Only
+// /live/:call_id is a Live control socket. Never proxy a standalone Live
+// handshake to the project API or reinterpret it as a Realtime connection.
+func (h *Handler) HandleLiveWebsocket(c *gin.Context) {
+	r := h.begin(c)
+	if r == nil {
+		return
+	}
+	defer r.finish()
+	r.fail(c, nil, nil, http.StatusBadRequest, "Start Codex Live over WebRTC with POST /v1/live. Join an existing call at /v1/live/{call_id}. Use /v1/realtime for a direct Realtime WebSocket.", "invalid_request_error", "realtime_webrtc_required", nil, nil)
+}
 
 // HandleDirectWebsocket establishes a new native Realtime connection.
 func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
@@ -57,9 +68,9 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 		r.fail(c, errActive, nil, http.StatusServiceUnavailable, "Realtime setup is unavailable", "server_error", "realtime_setup_unavailable", nil, nil)
 		return
 	}
-	lease, errAcquire := h.manager.AcquireCodexLive(r.ctx, model, core.Options{Headers: c.Request.Header.Clone()})
+	lease, errAcquire := h.manager.AcquireCodexRealtime(r.ctx, nil, model, c.Request.Header.Clone())
 	if errAcquire != nil {
-		r.fail(c, errAcquire, nil, realtimeErrorStatus(errAcquire, http.StatusServiceUnavailable), "No available Codex realtime credential for this model", "server_error", "codex_auth_unavailable", nil, nil)
+		r.failAcquire(c, errAcquire)
 		return
 	}
 	defer lease.Close()
@@ -155,8 +166,8 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 }
 
 func directRealtimeModel(model string) string {
-	if model == registry.CodexLiveModelID {
-		return registry.CodexRealtimeModelID
+	if wire := registry.CodexRealtimeModel(model).WebSocketModel; wire != "" {
+		return wire
 	}
 	return model
 }

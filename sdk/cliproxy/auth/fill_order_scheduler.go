@@ -4,6 +4,8 @@ import (
 	"math/rand/v2"
 	"sort"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
 
 // firstFillAvailable reads capacity without reserving it, allowing mixed-provider
@@ -190,12 +192,31 @@ func (v *readyView) firstFillGroupAvailable(policy func(*Auth) authRequestLimitP
 	return nil, block, rpmLimited
 }
 
+// Realtime transports share a model shard but have different eligible members.
+// Project selection also supplies its per-key model and delegation policy.
+// Capacity and attempted credentials must not change the fixed group boundaries.
+func realtimeFillMember(format translator.Format, model string, allowed []func(*Auth) bool) func(*scheduledAuth) bool {
+	switch format {
+	case codexWebRTC, codexWebSocket, openAILiveFormat, translator.FormatCodexLive:
+		return func(e *scheduledAuth) bool {
+			return credentialSupportsModelFormat(e.auth, format, model) &&
+				(format != openAILiveFormat || len(allowed) == 0 || allowed[0] == nil || allowed[0](e.auth))
+		}
+	default:
+		return nil
+	}
+}
+
 // Find the first group with capacity using ordered heads. Binary searches locate
 // its ordinal across providers; only that group's members are merged, never the
 // complete credential pool. Group boundaries are stable across capacity changes.
-func pickOrderedFillGroup(providers []string, shards []*modelScheduler, priority int, ws bool, width, rpmLimit int, rpm *fillFirstMinuteLimiter, policy func(*Auth) authRequestLimitPolicy, l *authRequestWindowLimiter, membership, predicate func(*scheduledAuth) bool) (*Auth, string, bool, authRequestLimitBlock) {
+func pickOrderedFillGroup(providers []string, shards []*modelScheduler, priority int, ws bool, width, rpmLimit int, rpm *fillFirstMinuteLimiter, policy func(*Auth) authRequestLimitPolicy, l *authRequestWindowLimiter, membership, predicate func(*scheduledAuth) bool, groupMember ...func(*scheduledAuth) bool) (*Auth, string, bool, authRequestLimitBlock) {
 	width = normalizeFillFirstRangeValue(width)
 	rpmLimit = normalizeFillFirstPerAuthRPMValue(rpmLimit)
+	var member func(*scheduledAuth) bool
+	if width > 1 && len(groupMember) > 0 {
+		member = groupMember[0]
+	}
 	views := make([]*readyView, len(shards))
 	members := make([][]*scheduledAuth, len(shards))
 	for i, s := range shards {
@@ -241,7 +262,22 @@ func pickOrderedFillGroup(providers []string, shards []*modelScheduler, priority
 		ordinal := 0
 		for i, entries := range members {
 			positions[i] = sort.Search(len(entries), func(j int) bool { return !fillOrderLess(entries[j].auth, first.auth) })
-			ordinal += positions[i]
+			if member == nil {
+				ordinal += positions[i]
+			} else {
+				for _, entry := range entries[:positions[i]] {
+					if member(entry) {
+						ordinal++
+					}
+				}
+			}
+		}
+		// Earlier realtime members are already known to be unavailable.
+		// Count their positions without revisiting them or copying the pool.
+		remaining := width
+		if member != nil {
+			remaining -= ordinal % width
+			ordinal = 0
 		}
 		// Walk backwards by at most one group to its fixed starting position.
 		for back := ordinal % width; back > 0; back-- {
@@ -259,7 +295,7 @@ func pickOrderedFillGroup(providers []string, shards []*modelScheduler, priority
 		}
 		candidates := make([]mixedFillFirstEntry, 0, min(width, 64))
 		candidateViews := make(map[string]*readyView, len(providers))
-		for count := 0; count < width; count++ {
+		for remaining > 0 {
 			best := -1
 			for i, entries := range members {
 				if positions[i] < len(entries) && (best < 0 || fillOrderLess(entries[positions[i]].auth, members[best][positions[best]].auth)) {
@@ -271,6 +307,10 @@ func pickOrderedFillGroup(providers []string, shards []*modelScheduler, priority
 			}
 			e := members[best][positions[best]]
 			positions[best]++
+			if member != nil && !member(e) {
+				continue
+			}
+			remaining--
 			if e.state != scheduledStateReady || !allowed(e) {
 				continue
 			}
