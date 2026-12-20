@@ -100,3 +100,33 @@ func TestResponsesReplayRejectsAmbiguousAppend(t *testing.T) {
 		t.Fatal("appended to a stale response without an explicit parent")
 	}
 }
+
+func TestResponsesReplayMatchesClientErrorEnvelopes(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       bool
+	}{
+		{"direct", `{"code":"previous_response_not_found"}`, true},
+		{"event", `{"error":{"code":"previous_response_not_found"}}`, true},
+		{"response", `{"response":{"error":{"code":"previous_response_not_found"}}}`, true},
+		{"wrapped", `{"body":{"error":{"code":"previous_response_not_found"}}}`, true},
+		{"single", `[{"error":{"code":"previous_response_not_found"}}]`, true},
+		{"ambiguous", `[{"code":"previous_response_not_found"},{"code":"other"}]`, false},
+		{"conflict", `{"error":{"code":"other"},"response":{"error":{"code":"previous_response_not_found"}}}`, false},
+		{"malformed", `{"error":{"code":"previous_response_not_found"}}!`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &responsesWebsocketConversation{}
+			c.observeReplayRequest(&interfaces.ErrorMessage{StatusCode: 400, Error: errors.New(tc.body)})
+			if got := c.replayReason == core.WSRecoveryReasonParentMissing; got != tc.want {
+				t.Fatalf("requested replay: %v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResponsesInterruptedAppendNeedsInput(t *testing.T) {
+	if _, _, failure := normalizeInterruptedResponse([]byte(`{"type":"response.append","model":"m","previous_response_id":"r"}`), true); failure == nil || failure.StatusCode != 400 {
+		t.Fatal("invalid append must not become an empty generation")
+	}
+}

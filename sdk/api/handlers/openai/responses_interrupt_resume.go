@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -66,6 +67,9 @@ func normalizeInterruptedResponse(payload []byte, allowed bool) ([]byte, []byte,
 	kind := gjson.GetBytes(payload, "type").Str
 	if !allowed || (kind != wsRequestTypeCreate && kind != wsRequestTypeAppend) {
 		return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: core.NewUpstreamWebsocketReplayRequiredError()}
+	}
+	if kind == wsRequestTypeAppend && !gjson.Get(websocketTranscriptView(payload), "input").IsArray() {
+		return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: errors.New("websocket request requires array field: input")}
 	}
 	return normalizeResponseCreateRequest(payload)
 }
