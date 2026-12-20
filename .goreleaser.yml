@@ -19,6 +19,15 @@ builds:
       - -trimpath
       - -buildvcs=false
     mod_timestamp: '{{ .CommitTimestamp }}'
+    # Use webp's bundled codec for FreeBSD cross-builds. The dynamic loader
+    # needs FreeBSD crt symbols unavailable with CGO_ENABLED=0.
+    overrides:
+      - goos: freebsd
+        goarch: amd64
+        tags: [nodynamic]
+      - goos: freebsd
+        goarch: arm64
+        tags: [nodynamic]
     ldflags:
       - -s -w -X 'main.Version={{.Version}}' -X 'main.Commit={{.Commit}}' -X 'main.BuildDate={{.CommitDate}}'
 archives:
