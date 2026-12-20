@@ -440,51 +440,36 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 	}
 	defer releaseRequestLocks()
 	ctx = lockedCtx
-	var (
-		exec            ProviderExecutor
-		refreshInput    *Auth
-		refreshBaseline *Auth
-		refreshCtx      context.Context
-		releaseRefresh  func() bool
-		clearedPending  bool
-	)
-	if expected != nil && auth != expected {
-		clearedPending = clearRefreshPendingMarker(auth, pendingUntil)
-		auth = nil
-	} else if auth != nil && (auth.Disabled || auth.Status == StatusDisabled || auth.codexRefreshBlocked() || auth.codexGrantMissing(m.executors[auth.Provider]) || m.authExecutionBlockedLocked(ctx, auth)) {
-		if expected != nil && auth == expected {
-			clearedPending = clearRefreshPendingMarker(auth, pendingUntil)
-		}
-		auth = nil
-	} else if auth != nil {
-		exec = m.executors[auth.Provider]
-		if exec == nil && expected != nil {
-			clearedPending = clearRefreshPendingMarker(auth, pendingUntil)
-			auth = nil
-		} else if exec != nil {
-			auth.bindExecutorOwner(exec)
-			refreshBaseline = auth.Clone()
-			refreshInput = auth.Clone()
-			var active bool
-			ctx = m.codexRefreshContextLocked(ctx, auth)
-			refreshCtx, releaseRefresh, active = m.beginRefreshExecutionLocked(
-				ctx,
-				auth,
-			)
-			if !active {
-				clearedPending = clearRefreshPendingMarker(auth, pendingUntil)
-				auth = nil
-			}
-		}
-	}
+
+	job := authRefreshJob{authID: id, expected: expected, pendingUntil: pendingUntil}
+	ctx, refreshCtx, attempt, clearedPending := m.prepareScheduledRefreshLocked(ctx, auth, job)
 	m.mu.Unlock()
 	if clearedPending {
 		m.queueRefreshReschedule(id)
 	}
-	if auth == nil || exec == nil {
+	if attempt == nil {
 		return
 	}
-	defer releaseRefresh()
+	defer attempt.release()
+	m.runScheduledRefresh(ctx, refreshCtx, job, attempt)
+}
+
+func (m *Manager) prepareScheduledRefreshLocked(ctx context.Context, auth *Auth, job authRefreshJob) (context.Context, context.Context, *credentialRefresh, bool) {
+	if auth == nil {
+		return ctx, nil, nil, false
+	}
+	exec := m.executors[auth.Provider]
+	if (job.expected != nil && auth != job.expected) || auth.Disabled || auth.Status == StatusDisabled || auth.codexRefreshBlocked() || auth.codexGrantMissing(exec) || m.authExecutionBlockedLocked(ctx, auth) || exec == nil {
+		return ctx, nil, nil, job.expected != nil && clearRefreshPendingMarker(auth, job.pendingUntil)
+	}
+	auth.bindExecutorOwner(exec)
+	persist, execution, attempt := m.beginCredentialRefreshLocked(ctx, auth, exec)
+	return persist, execution, attempt, attempt == nil && clearRefreshPendingMarker(auth, job.pendingUntil)
+}
+
+func (m *Manager) runScheduledRefresh(ctx, refreshCtx context.Context, job authRefreshJob, attempt *credentialRefresh) {
+	id, pendingUntil := job.authID, job.pendingUntil
+	auth, exec, refreshBaseline, refreshInput := attempt.current, attempt.executor, attempt.baseline, attempt.input
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "chatgpt-web") {
 		priority := RefreshPersistencePriorityMaintenance
 		if ChatGPTWebImportIntent(auth, ChatGPTWebImportSessionIntent) {
@@ -519,7 +504,7 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 	if err != nil {
 		err = m.reportProxyFailure(refreshCtx, refreshInput, err)
 	}
-	retiredDuringRefresh := releaseRefresh()
+	retiredDuringRefresh := attempt.release()
 	if retiredDuringRefresh || runtimeAuthInstanceRetiredContext(refreshCtx) {
 		m.clearRefreshPendingJob(authRefreshJob{authID: id, expected: auth, pendingUntil: pendingUntil})
 		log.Debugf("discarded stale refresh for %s, %s", auth.Provider, auth.ID)
@@ -538,42 +523,9 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 	}
 	log.Debugf("refreshed %s, %s, %v", auth.Provider, auth.ID, err)
 	now := time.Now()
+
 	if err != nil {
-		if updated != nil && persistAuthUpdateForError(err) {
-			updated.NextRefreshAfter = time.Time{}
-			updated.UpdatedAt = now
-			if m.refreshApplyObserved != nil {
-				m.refreshApplyObserved(auth.ID)
-			}
-			if _, errUpdate := m.applyRefreshedAuthDurably(ctx, auth.Provider, auth, refreshBaseline, updated, pendingUntil); errUpdate != nil {
-				logEntryWithRequestID(ctx).WithField("auth_id", updated.ID).Warnf("failed to persist auth state after refresh error: %v", errUpdate)
-			}
-			return
-		}
-		if skipAuthResultForError(err) {
-			m.deferRefreshAfterProxyFailure(id, auth, pendingUntil, err)
-			return
-		}
-		shouldReschedule := false
-		m.mu.Lock()
-		if current := m.auths[id]; runtimeMetadataMutationMatchesCurrent(current, auth) {
-			current.NextRefreshAfter = now.Add(refreshFailureBackoff)
-			if expiry, ok := routingAccessTokenExpiration(current); ok && expiry.After(now) && expiry.Before(current.NextRefreshAfter) {
-				current.NextRefreshAfter = expiry
-			}
-			current.LastError = executionResultError(current, err)
-			m.installAuthLocked(id, current)
-			shouldReschedule = true
-			if m.scheduler != nil {
-				m.scheduler.upsertAuthState(current.Clone())
-			}
-		} else if expected != nil {
-			shouldReschedule = clearRefreshPendingMarker(current, pendingUntil)
-		}
-		m.mu.Unlock()
-		if shouldReschedule {
-			m.queueRefreshReschedule(id)
-		}
+		m.handleScheduledRefreshFailure(ctx, job, attempt, updated, err, now)
 		return
 	}
 	if errResult := m.checkCodexRefreshResult(ctx, refreshBaseline, updated); errResult != nil {
@@ -583,18 +535,7 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 	if updated == nil {
 		updated = refreshInput
 	}
-	// Preserve runtime created by the executor during Refresh.
-	// If executor didn't set one, fall back to the previous runtime.
-	if updated.Runtime == nil {
-		updated.Runtime = refreshBaseline.Runtime
-	}
-	updated.LastRefreshedAt = now
-	updated.NextRefreshAfter = time.Time{}
-	updated.LastError = nil
-	updated.UpdatedAt = now
-	if m.shouldRefresh(updated, now) {
-		updated.NextRefreshAfter = now.Add(refreshIneffectiveBackoff)
-	}
+	m.stampSuccessfulRefresh(updated, refreshBaseline, now)
 	if m.refreshApplyObserved != nil {
 		m.refreshApplyObserved(auth.ID)
 	}
@@ -605,5 +546,45 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 		} else {
 			logEntryWithRequestID(ctx).WithField("auth_id", updated.ID).Warnf("failed to persist refreshed auth state: %v", errUpdate)
 		}
+	}
+}
+
+func (m *Manager) handleScheduledRefreshFailure(ctx context.Context, job authRefreshJob, attempt *credentialRefresh, updated *Auth, err error, now time.Time) {
+	id, pendingUntil := job.authID, job.pendingUntil
+	auth, refreshBaseline := attempt.current, attempt.baseline
+	if updated != nil && persistAuthUpdateForError(err) {
+		updated.NextRefreshAfter = time.Time{}
+		updated.UpdatedAt = now
+		if m.refreshApplyObserved != nil {
+			m.refreshApplyObserved(auth.ID)
+		}
+		if _, errUpdate := m.applyRefreshedAuthDurably(ctx, auth.Provider, auth, refreshBaseline, updated, pendingUntil); errUpdate != nil {
+			logEntryWithRequestID(ctx).WithField("auth_id", updated.ID).Warnf("failed to persist auth state after refresh error: %v", errUpdate)
+		}
+		return
+	}
+	if skipAuthResultForError(err) {
+		m.deferRefreshAfterProxyFailure(id, auth, pendingUntil, err)
+		return
+	}
+	shouldReschedule := false
+	m.mu.Lock()
+	if current := m.auths[id]; runtimeMetadataMutationMatchesCurrent(current, auth) {
+		current.NextRefreshAfter = now.Add(refreshFailureBackoff)
+		if expiry, ok := routingAccessTokenExpiration(current); ok && expiry.After(now) && expiry.Before(current.NextRefreshAfter) {
+			current.NextRefreshAfter = expiry
+		}
+		current.LastError = executionResultError(current, err)
+		m.installAuthLocked(id, current)
+		shouldReschedule = true
+		if m.scheduler != nil {
+			m.scheduler.upsertAuthState(current.Clone())
+		}
+	} else if job.expected != nil {
+		shouldReschedule = clearRefreshPendingMarker(current, pendingUntil)
+	}
+	m.mu.Unlock()
+	if shouldReschedule {
+		m.queueRefreshReschedule(id)
 	}
 }
