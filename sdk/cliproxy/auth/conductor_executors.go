@@ -227,7 +227,7 @@ func (m *Manager) beginCloseExecutors() <-chan struct{} {
 			m.admission.Close()
 		}
 		m.executorsClosed = true
-		m.stopAcceptingResultPersistenceProducers()
+		m.producers.seal()
 		m.executorsCloseDone = make(chan struct{})
 		m.mu.RLock()
 		executors := make([]ProviderExecutor, 0, len(m.executors))
@@ -264,7 +264,7 @@ func (m *Manager) closeExecutors(executors []ProviderExecutor, done chan struct{
 	}
 	m.executorLifecycleMu.Unlock()
 	m.executorCloseWG.Wait()
-	m.waitForResultPersistenceProducers()
+	m.producers.drain()
 	if m.resultPersistence != nil {
 		m.resultPersistence.close()
 	}

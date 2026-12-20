@@ -310,14 +310,7 @@ type Manager struct {
 	refreshPersistence         atomic.Pointer[refreshPersistenceCoordinator]
 	resultPersistence          *resultPersistenceCoordinator
 	resultMutationLocks        [resultPersistenceLockStripes]sync.Mutex
-	resultProducerMu           sync.Mutex
-	resultProducers            map[*resultPersistenceProducer]struct{}
-	resultProducerClosing      bool
-	resultProducerWaitTimeout  time.Duration
-	resultProducerCancelWait   time.Duration
-	resultProducerWaitTimeouts uint64
-	resultProducerCancelLimits uint64
-	resultProducerAbandoned    uint64
+	producers                  resultProducerGroup
 	// refreshFlightWaitObserved is used by shutdown tests to observe the executor close barrier.
 	refreshFlightWaitObserved func()
 	// schedulerRouteRefreshMu coalesces the rare registry/scheduler repair path.
@@ -365,9 +358,6 @@ func NewManager(store Store, selector Selector, hook Hook) *Manager {
 	manager.responseModelStats.since = time.Now().UTC()
 	manager.refreshPersistence.Store(newRefreshPersistenceCoordinator(store))
 	manager.resultPersistence = newResultPersistenceCoordinator(manager)
-	manager.resultProducers = make(map[*resultPersistenceProducer]struct{})
-	manager.resultProducerWaitTimeout = resultPersistenceProducerWaitTimeout
-	manager.resultProducerCancelWait = resultPersistenceProducerCancelTimeout
 	return manager
 }
 
