@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1561,6 +1562,20 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			payload = bytes.TrimSpace(payload)
 			if len(payload) == 0 {
 				continue
+			}
+			// A text message is a complete JSON document, even if pretty-printed.
+			// Raw newlines cannot appear inside a single SSE data field.
+			if from == sdktranslator.FormatOpenAIResponse && bytes.IndexAny(payload, "\r\n") >= 0 {
+				var compact bytes.Buffer
+				compact.Grow(len(payload))
+				if err := json.Compact(&compact, payload); err != nil {
+					failure := statusErr{code: http.StatusBadGateway, skipAuthResult: true, msg: "invalid JSON in Codex WebSocket message"}
+					terminateReason, terminateErr = "invalid_message", failure
+					reporter.PublishFailure(reportCtx, failure)
+					_ = send(cliproxyexecutor.StreamChunk{Err: failure})
+					return
+				}
+				payload = compact.Bytes()
 			}
 			eventType := helps.CodexResponseEventType(payload)
 			progress, action := turn.ObserveFrame(eventType, payload)

@@ -116,6 +116,13 @@ func (p *codexMatrixPeer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p.reply(r, body, func(event string, _ bool) error {
+			if p.compressed && gjson.Get(event, "type").Str == "response.completed" {
+				var pretty bytes.Buffer
+				if err := json.Indent(&pretty, []byte(event), "", "  "); err != nil {
+					return err
+				}
+				return conn.WriteMessage(websocket.TextMessage, pretty.Bytes())
+			}
 			return conn.WriteMessage(websocket.TextMessage, []byte(event))
 		})
 	}
