@@ -128,13 +128,12 @@ func (s *responsesWebsocketConnection) rejectTurn(c *gin.Context, h *OpenAIRespo
 
 func (input *responsesWebsocketTurnInput) prepareTools(c *gin.Context, h *OpenAIResponsesAPIHandler, socket *responsesSocket, state *websocketToolPairState) *responsesWebsocketToolCacheTurn {
 	request := h.prepareOrphanDelegation(c, input.request, func(callID string) bool {
-		_, exists := state.getCall(callID)
-		return exists
+		return state.hasCall(c.Request.Context(), callID, input.request)
 	})
 	request = h.prepareCodexMultiAgentV2(c, request)
 	tools := newResponsesWebsocketToolCacheTurn(state)
 	tools.socket = socket
-	request = tools.repairRequest(request)
+	request = tools.repairRequest(c.Request.Context(), request)
 	input.request = dedupeResponsesWebsocketInputItemsByID(request)
 	h.PinChatGPTWebImageErrorSanitization(c, coreauth.PayloadHasImageGenerationTool(input.request) && !cliproxyexecutor.IsResponsesCompaction(input.request, ""))
 	// Normalization already detached a snapshot. Replace it only if the
@@ -147,8 +146,14 @@ func (input *responsesWebsocketTurnInput) prepareTools(c *gin.Context, h *OpenAI
 
 func (s *responsesWebsocketConnection) executeTurn(c *gin.Context, h *OpenAIResponsesAPIHandler, conversation *responsesWebsocketConversation, route responsesWebsocketRoute, input responsesWebsocketTurnInput) error {
 	tools := input.prepareTools(c, h, s.socket, conversation.tools)
+	tools.shared = conversation.sharedKey != "" && conversation.scope.Kind != "prewarm"
+	defer tools.endDelivery()
 	model := gjson.GetBytes(input.request, "model").String()
 	readCtx := c.Request.Context()
+	if err := readCtx.Err(); err != nil {
+		s.writer.finishCapture("cancelled")
+		return err
+	}
 	ctx, cancel := h.GetImageContextWithCancel(h, c, context.Background(), input.request)
 	if record := s.writer.capture.record; record != nil {
 		ctx = requestcapture.WithRecord(ctx, record)

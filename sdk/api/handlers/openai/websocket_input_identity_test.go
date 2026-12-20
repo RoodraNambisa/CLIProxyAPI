@@ -58,7 +58,7 @@ func TestWebsocketCollisionSurvivesMergeRepairAndCodexIDNormalization(t *testing
 				t.Fatal("request and committed-history buffers must remain independently owned")
 			}
 			turn := newResponsesWebsocketToolCacheTurn(newWebsocketToolPairState())
-			out := helps.SanitizeCodexInputItemIDs(turn.repairRequest(merged))
+			out := helps.SanitizeCodexInputItemIDs(turn.repairRequest(t.Context(), merged))
 			items := gjson.GetBytes(out, "input").Array()
 			if len(items) != 4 {
 				t.Fatalf("merged/repaired input items = %d, want both call/result pairs", len(items))
