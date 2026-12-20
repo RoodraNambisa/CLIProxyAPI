@@ -128,40 +128,7 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 		}
 		models = applyExcludedModels(models, excluded)
 	case "codex":
-		codexPlanType := codexPlanTypeForRegistration(a)
-		models = codexModelsForPlan(codexPlanType)
-		if entry := s.resolveConfigCodexKey(a); entry != nil {
-			if len(entry.Models) > 0 {
-				models = buildCodexConfigModels(entry)
-			}
-			if authKind == "apikey" {
-				excluded = entry.ExcludedModels
-			}
-		}
-		if authKind == "apikey" {
-			// Project Live accepts only the canonical name. Do not advertise
-			// controls for OAuth or unconfigured realtime transports on API keys.
-			models = slices.DeleteFunc(models, func(model *ModelInfo) bool {
-				if model == nil || !registry.IsCodexRealtimeModel(modelInfoUpstreamID(model)) {
-					return false
-				}
-				return model.ID != coreauth.OpenAILiveModel || !coreauth.CodexProjectLiveEnabled(s.cfg, a)
-			})
-		} else {
-			if codexLiveEnabled(s.cfg) && coreauth.SupportsCodexLive(a) {
-				models = upsertModelInfos(models, registry.GetCodexRealtimeModels())
-			}
-			models = removeCodexCustomModelOverrides(models, s.cfg)
-			models = upsertModelInfos(models, codexCustomModelInfosForPlan(s.cfg, codexPlanType))
-		}
-		allowImageModel := codexPlanAllowsImageModel(codexPlanType)
-		if strings.EqualFold(codexPlanType, "free") && freePlanImageModelEnabled(s.cfg) {
-			allowImageModel = true
-		}
-		if allowImageModel {
-			models = upsertModelInfos(models, codexDynamicImageModelInfos(s.cfg))
-		}
-		models = applyExcludedModels(models, excluded)
+		models = s.codexRegistrationModels(a, authKind, excluded)
 	case "copilot":
 		models = applyExcludedModels(copilotAccountModels(a), excluded)
 	case "devin":
@@ -209,113 +176,8 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 		models = s.chatGPTWebModelsForAuth(a)
 		models = applyExcludedModels(models, excluded)
 	default:
-		// Handle OpenAI-compatibility providers by name using config
-		if s.cfg != nil {
-			providerKey := provider
-			compatName := strings.TrimSpace(a.Provider)
-			isCompatAuth := false
-			if compatDetected {
-				if compatProviderKey != "" {
-					providerKey = compatProviderKey
-				}
-				if compatDisplayName != "" {
-					compatName = compatDisplayName
-				}
-				isCompatAuth = true
-			}
-			if strings.EqualFold(providerKey, "openai-compatibility") {
-				isCompatAuth = true
-				if a.Attributes != nil {
-					if v := strings.TrimSpace(a.Attributes["compat_name"]); v != "" {
-						compatName = v
-					}
-					if v := strings.TrimSpace(a.Attributes["provider_key"]); v != "" {
-						providerKey = strings.ToLower(v)
-						isCompatAuth = true
-					}
-				}
-				if providerKey == "openai-compatibility" && compatName != "" {
-					providerKey = strings.ToLower(compatName)
-				}
-			} else if a.Attributes != nil {
-				if v := strings.TrimSpace(a.Attributes["compat_name"]); v != "" {
-					compatName = v
-					isCompatAuth = true
-				}
-				if v := strings.TrimSpace(a.Attributes["provider_key"]); v != "" {
-					providerKey = strings.ToLower(v)
-					isCompatAuth = true
-				}
-			}
-			candidates := s.cfg.OpenAICompatibility
-			managedCandidate := false
-			if ref, ok := s.cfg.APICredentialByID(a.Attributes["config_id"]); ok && ref.Parent != nil {
-				effective := ref.Parent
-				if key, ok := ref.Value.(*internalconfig.OpenAICompatibilityAPIKey); ok {
-					effective = internalconfig.EffectiveOpenAIEntry(ref.Parent, key)
-				}
-				candidates = []config.OpenAICompatibility{*effective}
-				managedCandidate = true
-			}
-			for i := range candidates {
-				compat := &candidates[i]
-				if !managedCandidate {
-					compat = internalconfig.EffectiveOpenAIKey(compat, a.Attributes["config_id"], a.Attributes["api_key"])
-				}
-				if compat.Disabled {
-					continue
-				}
-				if strings.EqualFold(compat.Name, compatName) {
-					isCompatAuth = true
-					// Convert compatibility models to registry models
-					ms := make([]*ModelInfo, 0, len(compat.Models))
-					for j := range compat.Models {
-						m := compat.Models[j]
-						// Use alias as model ID, fallback to name if alias is empty
-						modelID := m.Alias
-						if modelID == "" {
-							modelID = m.Name
-						}
-						displayName := strings.TrimSpace(m.DisplayName)
-						if displayName == "" {
-							displayName = modelID
-						}
-						thinking := m.Thinking
-						if thinking == nil {
-							thinking = &registry.ThinkingSupport{Levels: []string{"low", "medium", "high"}}
-						}
-						info := &ModelInfo{
-							ID:          modelID,
-							UpstreamID:  strings.TrimSpace(m.Name),
-							Object:      "model",
-							Created:     time.Now().Unix(),
-							OwnedBy:     compat.Name,
-							Type:        "openai-compatibility",
-							DisplayName: displayName,
-							UserDefined: false,
-							Thinking:    thinking,
-						}
-						applyConfiguredModelCatalogMetadata(info, m)
-						ms = append(ms, info)
-					}
-					// Register and return
-					if len(ms) > 0 {
-						if providerKey == "" {
-							providerKey = "openai-compatibility"
-						}
-						s.registerRoutingCatalog(a, providerKey, ms, preserveTransientState)
-					} else {
-						// Ensure stale registrations are cleared when model list becomes empty.
-						GlobalModelRegistry().UnregisterClient(a.ID)
-					}
-					return
-				}
-			}
-			if isCompatAuth {
-				// No matching provider found or models removed entirely; drop any prior registration.
-				GlobalModelRegistry().UnregisterClient(a.ID)
-				return
-			}
+		if s.registerCompatibilityCatalog(a, provider, compatProviderKey, compatDisplayName, compatDetected, preserveTransientState) {
+			return
 		}
 	}
 	models = filterSelectedAPIModels(a, models)
@@ -331,6 +193,156 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 	}
 
 	GlobalModelRegistry().UnregisterClient(a.ID)
+}
+
+func (s *Service) codexRegistrationModels(a *coreauth.Auth, authKind string, excluded []string) []*ModelInfo {
+	codexPlanType := codexPlanTypeForRegistration(a)
+	models := codexModelsForPlan(codexPlanType)
+	if entry := s.resolveConfigCodexKey(a); entry != nil {
+		if len(entry.Models) > 0 {
+			models = buildCodexConfigModels(entry)
+		}
+		if authKind == "apikey" {
+			excluded = entry.ExcludedModels
+		}
+	}
+	if authKind == "apikey" {
+		// Project Live accepts only the canonical name. Do not advertise
+		// controls for OAuth or unconfigured realtime transports on API keys.
+		models = slices.DeleteFunc(models, func(model *ModelInfo) bool {
+			if model == nil || !registry.IsCodexRealtimeModel(modelInfoUpstreamID(model)) {
+				return false
+			}
+			return model.ID != coreauth.OpenAILiveModel || !coreauth.CodexProjectLiveEnabled(s.cfg, a)
+		})
+	} else {
+		if codexLiveEnabled(s.cfg) && coreauth.SupportsCodexLive(a) {
+			models = upsertModelInfos(models, registry.GetCodexRealtimeModels())
+		}
+		models = removeCodexCustomModelOverrides(models, s.cfg)
+		models = upsertModelInfos(models, codexCustomModelInfosForPlan(s.cfg, codexPlanType))
+	}
+	allowImageModel := codexPlanAllowsImageModel(codexPlanType)
+	if strings.EqualFold(codexPlanType, "free") && freePlanImageModelEnabled(s.cfg) {
+		allowImageModel = true
+	}
+	if allowImageModel {
+		models = upsertModelInfos(models, codexDynamicImageModelInfos(s.cfg))
+	}
+	return applyExcludedModels(models, excluded)
+}
+
+// registerCompatibilityCatalog reports whether it owns registration for this credential.
+func (s *Service) registerCompatibilityCatalog(a *coreauth.Auth, provider, compatProviderKey, compatDisplayName string, compatDetected, preserveTransientState bool) bool {
+	// Handle OpenAI-compatibility providers by name using config
+	if s.cfg != nil {
+		providerKey := provider
+		compatName := strings.TrimSpace(a.Provider)
+		isCompatAuth := false
+		if compatDetected {
+			if compatProviderKey != "" {
+				providerKey = compatProviderKey
+			}
+			if compatDisplayName != "" {
+				compatName = compatDisplayName
+			}
+			isCompatAuth = true
+		}
+		if strings.EqualFold(providerKey, "openai-compatibility") {
+			isCompatAuth = true
+			if a.Attributes != nil {
+				if v := strings.TrimSpace(a.Attributes["compat_name"]); v != "" {
+					compatName = v
+				}
+				if v := strings.TrimSpace(a.Attributes["provider_key"]); v != "" {
+					providerKey = strings.ToLower(v)
+					isCompatAuth = true
+				}
+			}
+			if providerKey == "openai-compatibility" && compatName != "" {
+				providerKey = strings.ToLower(compatName)
+			}
+		} else if a.Attributes != nil {
+			if v := strings.TrimSpace(a.Attributes["compat_name"]); v != "" {
+				compatName = v
+				isCompatAuth = true
+			}
+			if v := strings.TrimSpace(a.Attributes["provider_key"]); v != "" {
+				providerKey = strings.ToLower(v)
+				isCompatAuth = true
+			}
+		}
+		candidates := s.cfg.OpenAICompatibility
+		managedCandidate := false
+		if ref, ok := s.cfg.APICredentialByID(a.Attributes["config_id"]); ok && ref.Parent != nil {
+			effective := ref.Parent
+			if key, ok := ref.Value.(*internalconfig.OpenAICompatibilityAPIKey); ok {
+				effective = internalconfig.EffectiveOpenAIEntry(ref.Parent, key)
+			}
+			candidates = []config.OpenAICompatibility{*effective}
+			managedCandidate = true
+		}
+		for i := range candidates {
+			compat := &candidates[i]
+			if !managedCandidate {
+				compat = internalconfig.EffectiveOpenAIKey(compat, a.Attributes["config_id"], a.Attributes["api_key"])
+			}
+			if compat.Disabled {
+				continue
+			}
+			if strings.EqualFold(compat.Name, compatName) {
+				isCompatAuth = true
+				// Convert compatibility models to registry models
+				ms := make([]*ModelInfo, 0, len(compat.Models))
+				for j := range compat.Models {
+					m := compat.Models[j]
+					// Use alias as model ID, fallback to name if alias is empty
+					modelID := m.Alias
+					if modelID == "" {
+						modelID = m.Name
+					}
+					displayName := strings.TrimSpace(m.DisplayName)
+					if displayName == "" {
+						displayName = modelID
+					}
+					thinking := m.Thinking
+					if thinking == nil {
+						thinking = &registry.ThinkingSupport{Levels: []string{"low", "medium", "high"}}
+					}
+					info := &ModelInfo{
+						ID:          modelID,
+						UpstreamID:  strings.TrimSpace(m.Name),
+						Object:      "model",
+						Created:     time.Now().Unix(),
+						OwnedBy:     compat.Name,
+						Type:        "openai-compatibility",
+						DisplayName: displayName,
+						UserDefined: false,
+						Thinking:    thinking,
+					}
+					applyConfiguredModelCatalogMetadata(info, m)
+					ms = append(ms, info)
+				}
+				// Register and return true
+				if len(ms) > 0 {
+					if providerKey == "" {
+						providerKey = "openai-compatibility"
+					}
+					s.registerRoutingCatalog(a, providerKey, ms, preserveTransientState)
+				} else {
+					// Ensure stale registrations are cleared when model list becomes empty.
+					GlobalModelRegistry().UnregisterClient(a.ID)
+				}
+				return true
+			}
+		}
+		if isCompatAuth {
+			// No matching provider found or models removed entirely; drop any prior registration.
+			GlobalModelRegistry().UnregisterClient(a.ID)
+			return true
+		}
+	}
+	return false
 }
 
 // Preserve just the IDs excluded in the last credential-specific step. Earlier
