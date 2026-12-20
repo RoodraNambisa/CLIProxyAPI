@@ -239,13 +239,7 @@ func (m *Manager) beginRequestRefreshFlight() (func(), error) {
 	if m == nil {
 		return nil, errors.New("auth manager is nil")
 	}
-	m.executorLifecycleMu.Lock()
-	defer m.executorLifecycleMu.Unlock()
-	if m.executorsClosed || m.executorCloseSealed {
-		return nil, errors.New("auth manager executors are closed")
-	}
-	m.refreshFlightWG.Add(1)
-	return m.refreshFlightWG.Done, nil
+	return m.executorLife.beginRefresh()
 }
 
 func refreshExecutorCredential(ctx context.Context, executor ProviderExecutor, auth, baseline *Auth) (*Auth, error) {

@@ -229,22 +229,10 @@ type Manager struct {
 	storeRevision         uint64
 	scheduler             *authScheduler
 	executionMetrics      *cliproxyexecutor.RequestExecutionMetrics
-	// executorLifecycleMu serializes registry changes with executor shutdown.
-	executorLifecycleMu sync.Mutex
-	executorCloseCond   *sync.Cond
-	executorCloseWG     sync.WaitGroup
-	refreshFlightWG     sync.WaitGroup
-	executorCloseSealed bool
-	executorCloseFinal  bool
-	executorSealedClose int
-	executorShutdownSet []ProviderExecutor
-	executorAsyncErr    error
-	executorsClosed     bool
-	executorsCloseDone  chan struct{}
-	executorsCloseErr   error
-	cleanups            sessionCleanups
-	maintenanceAuths    map[string]*authMaintenanceState
-	libraryCleanup      *LibraryCleanupManager
+	executorLife          executorLifecycle
+	cleanups              sessionCleanups
+	maintenanceAuths      map[string]*authMaintenanceState
+	libraryCleanup        *LibraryCleanupManager
 	// providerOffsets tracks per-model provider rotation state for multi-provider routing.
 	providerOffsets map[string]int
 
@@ -311,8 +299,6 @@ type Manager struct {
 	resultPersistence          *resultPersistenceCoordinator
 	resultMutationLocks        [resultPersistenceLockStripes]sync.Mutex
 	producers                  resultProducerGroup
-	// refreshFlightWaitObserved is used by shutdown tests to observe the executor close barrier.
-	refreshFlightWaitObserved func()
 	// schedulerRouteRefreshMu coalesces the rare registry/scheduler repair path.
 	schedulerRouteRefreshMu       sync.Mutex
 	schedulerRouteRefreshedAt     map[string]time.Time
@@ -344,8 +330,6 @@ func NewManager(store Store, selector Selector, hook Hook) *Manager {
 		providerOffsets:             make(map[string]int),
 		modelPoolOffsets:            make(map[string]int),
 	}
-	manager.executorCloseWG.Add(1)
-	manager.executorCloseCond = sync.NewCond(&manager.executorLifecycleMu)
 	manager.hookValue.Store(hookState{hook: hook})
 	// atomic.Value requires non-nil initial value.
 	manager.runtimeConfig.Store(&internalconfig.Config{})
