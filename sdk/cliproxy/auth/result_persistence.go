@@ -3,11 +3,9 @@ package auth
 import (
 	"context"
 	"errors"
-	"net/http"
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -67,15 +65,6 @@ type resultPersistenceWork struct {
 	generation uint64
 }
 
-type resultPersistenceProducerContextKey struct{}
-
-type resultPersistenceProducer struct {
-	manager *Manager
-	claimed atomic.Bool
-	once    sync.Once
-	cancel  context.CancelFunc
-}
-
 type resultPersistenceCoordinator struct {
 	manager *Manager
 
@@ -111,131 +100,6 @@ type resultPersistenceCoordinator struct {
 	cancelTimeout    time.Duration
 
 	beforeLock func(string)
-}
-
-func (m *Manager) beginResultPersistenceProducer(ctx context.Context) (context.Context, *resultPersistenceProducer, func(), error) {
-	if m == nil {
-		return ctx, nil, func() {}, errors.New("auth manager is nil")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return ctx, nil, func() {}, err
-	}
-	producerCtx, cancelProducer := context.WithCancel(ctx)
-	producer := &resultPersistenceProducer{manager: m, cancel: cancelProducer}
-	m.resultProducerMu.Lock()
-	if m.resultProducerClosing {
-		m.resultProducerMu.Unlock()
-		cancelProducer()
-		return ctx, nil, func() {}, &Error{
-			Code:       "auth_manager_closing",
-			Message:    "auth manager is shutting down",
-			Retryable:  true,
-			HTTPStatus: http.StatusServiceUnavailable,
-		}
-	}
-	if m.resultProducers == nil {
-		m.resultProducers = make(map[*resultPersistenceProducer]struct{})
-	}
-	m.resultProducers[producer] = struct{}{}
-	m.resultProducerMu.Unlock()
-	return context.WithValue(producerCtx, resultPersistenceProducerContextKey{}, producer), producer, producer.release, nil
-}
-
-func claimResultPersistenceProducer(ctx context.Context) func() {
-	if ctx == nil {
-		return func() {}
-	}
-	producer, _ := ctx.Value(resultPersistenceProducerContextKey{}).(*resultPersistenceProducer)
-	if producer == nil || !producer.claimed.CompareAndSwap(false, true) {
-		return func() {}
-	}
-	return producer.release
-}
-
-func (producer *resultPersistenceProducer) release() {
-	if producer == nil || producer.manager == nil {
-		return
-	}
-	producer.once.Do(func() {
-		manager := producer.manager
-		manager.resultProducerMu.Lock()
-		delete(manager.resultProducers, producer)
-		manager.resultProducerMu.Unlock()
-		if producer.cancel != nil {
-			producer.cancel()
-		}
-	})
-}
-
-func (m *Manager) stopAcceptingResultPersistenceProducers() {
-	if m == nil {
-		return
-	}
-	m.resultProducerMu.Lock()
-	m.resultProducerClosing = true
-	m.resultProducerMu.Unlock()
-}
-
-func (m *Manager) waitForResultPersistenceProducers() {
-	if m == nil {
-		return
-	}
-	waitTimeout := m.resultProducerWaitTimeout
-	if waitTimeout <= 0 {
-		waitTimeout = resultPersistenceProducerWaitTimeout
-	}
-	if m.waitForResultPersistenceProducerDrain(waitTimeout) {
-		return
-	}
-	m.resultProducerMu.Lock()
-	m.resultProducerWaitTimeouts++
-	producers := make([]*resultPersistenceProducer, 0, len(m.resultProducers))
-	for producer := range m.resultProducers {
-		producers = append(producers, producer)
-	}
-	m.resultProducerMu.Unlock()
-	for _, producer := range producers {
-		if producer != nil && producer.cancel != nil {
-			producer.cancel()
-		}
-	}
-	cancelWait := m.resultProducerCancelWait
-	if cancelWait <= 0 {
-		cancelWait = resultPersistenceProducerCancelTimeout
-	}
-	if m.waitForResultPersistenceProducerDrain(cancelWait) {
-		return
-	}
-	m.resultProducerMu.Lock()
-	m.resultProducerCancelLimits++
-	producers = producers[:0]
-	for producer := range m.resultProducers {
-		producers = append(producers, producer)
-	}
-	m.resultProducerAbandoned += uint64(len(producers))
-	m.resultProducerMu.Unlock()
-	for _, producer := range producers {
-		producer.release()
-	}
-}
-
-func (m *Manager) waitForResultPersistenceProducerDrain(timeout time.Duration) bool {
-	deadline := time.Now().Add(timeout)
-	for {
-		m.resultProducerMu.Lock()
-		drained := len(m.resultProducers) == 0
-		m.resultProducerMu.Unlock()
-		if drained {
-			return true
-		}
-		if !time.Now().Before(deadline) {
-			return false
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
 }
 
 func newResultPersistenceCoordinator(manager *Manager) *resultPersistenceCoordinator {
@@ -702,15 +566,9 @@ func (coordinator *resultPersistenceCoordinator) snapshot() ResultPersistenceMet
 	if coordinator == nil {
 		return ResultPersistenceMetricsSnapshot{}
 	}
-	var producerActive int64
-	var producerTimeouts, producerCancelWait, producerAbandoned uint64
+	var producers producerCounts
 	if coordinator.manager != nil {
-		coordinator.manager.resultProducerMu.Lock()
-		producerActive = int64(len(coordinator.manager.resultProducers))
-		producerTimeouts = coordinator.manager.resultProducerWaitTimeouts
-		producerCancelWait = coordinator.manager.resultProducerCancelLimits
-		producerAbandoned = coordinator.manager.resultProducerAbandoned
-		coordinator.manager.resultProducerMu.Unlock()
+		producers = coordinator.manager.producers.snapshot()
 	}
 	coordinator.mu.Lock()
 	defer coordinator.mu.Unlock()
@@ -745,10 +603,10 @@ func (coordinator *resultPersistenceCoordinator) snapshot() ResultPersistenceMet
 		CancelTimeouts:         coordinator.cancelTimeouts,
 		Abandoned:              coordinator.abandoned,
 		PersistenceNanos:       coordinator.persistenceNanos,
-		ProducerActive:         producerActive,
-		ProducerTimeouts:       producerTimeouts,
-		ProducerCancelTimeouts: producerCancelWait,
-		ProducerAbandoned:      producerAbandoned,
+		ProducerActive:         producers.active,
+		ProducerTimeouts:       producers.timeouts,
+		ProducerCancelTimeouts: producers.cancelLimits,
+		ProducerAbandoned:      producers.abandoned,
 	}
 }
 

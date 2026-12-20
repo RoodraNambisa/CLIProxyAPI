@@ -332,25 +332,9 @@ func (e *ChatGPTWebExecutor) chatGPTWebRequirements(ctx context.Context, client 
 	defer func() { cliproxyexecutor.ObserveRequestPhaseContext(ctx, phase, phaseStarted) }()
 	setPhase(cliproxyexecutor.ImagePhaseRequirementsBootstrap)
 	baseURL := e.chatGPTWebBaseURL()
-	bootstrapPath := "/"
-	bootstrapHeaders := e.chatGPTWebHeaders(credential, bootstrapPath, nil)
-	var response *fhttp.Response
-	var bootstrap []byte
-	var err error
-	if chatgptwebauth.SentinelComputeScope(ctx) == "images" {
-		response, bootstrap, err = e.fetchChatGPTWebImageBootstrap(ctx, client, credential, baseURL+bootstrapPath, bootstrapHeaders)
-	} else {
-		response, err = e.doChatGPTWebBootstrapRequest(ctx, client, credential, baseURL+bootstrapPath, bootstrapHeaders)
-		if err == nil {
-			bootstrap, err = readChatGPTWebResponseBody(response, chatGPTWebMaxHTMLBodyBytes)
-		}
-	}
+	bootstrap, err := e.readWebBootstrap(ctx, client, credential, baseURL)
 	if err != nil {
-		helps.RecordAPIResponseError(ctx, e.configSnapshot(), err)
 		return chatGPTWebRequirements{}, err
-	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return chatGPTWebRequirements{}, newChatGPTWebStatusError(response.StatusCode, bootstrapPath, bootstrap, response.Header)
 	}
 	setPhase(cliproxyexecutor.ImagePhaseRequirementsLocal)
 	sources, dataBuild := chatgptwebauth.ParseConversationPoWResources(bootstrap)
@@ -397,25 +381,9 @@ func (e *ChatGPTWebExecutor) chatGPTWebRequirements(ctx context.Context, client 
 			"build chatgpt web requirements token: "+err.Error(),
 		)
 	}
-	preparePath := "/backend-api/sentinel/chat-requirements/prepare"
-	setPhase(cliproxyexecutor.ImagePhaseRequirementsPrepare)
-	_, prepareData, err := e.doChatGPTWebJSON(ctx, client, credential, preparePath, map[string]any{"p": pToken})
+	prepare, err := e.readWebPreparation(ctx, client, credential, pToken, setPhase)
 	if err != nil {
 		return chatGPTWebRequirements{}, err
-	}
-	setPhase(cliproxyexecutor.ImagePhaseRequirementsParse)
-	var prepare map[string]any
-	if err := json.Unmarshal(prepareData, &prepare); err != nil {
-		return chatGPTWebRequirements{}, chatGPTWebLocalProtocolError(
-			http.StatusBadGateway,
-			"decode chatgpt web requirements prepare: "+err.Error(),
-		)
-	}
-	if requiredJSONFlag(prepare, "arkose", "required") {
-		return chatGPTWebRequirements{}, chatGPTWebLocalProtocolError(
-			http.StatusForbidden,
-			"chatgpt web requires an unsupported Arkose challenge",
-		)
 	}
 	sdkFetcher := e.chatGPTWebSentinelSDKFetcher(client, credential)
 	if e.sentinelSDKFetcherFactory != nil {
@@ -530,21 +498,101 @@ func (e *ChatGPTWebExecutor) chatGPTWebRequirements(ctx context.Context, client 
 		"turnstile":     turnstileToken,
 	})
 	if err != nil {
-		if turnstileToken != "" && chatGPTWebTurnstileFinalizeRejection(err) {
-			log.WithError(err).Warn("chatgpt web executor: upstream rejected Turnstile token")
-			return chatGPTWebRequirements{}, chatGPTWebTurnstileProtocolError(
-				"ChatGPT Web rejected the generated Turnstile token",
-			)
-		}
-		if soRequired && chatGPTWebSentinelFinalizeRejection(err) {
-			log.WithError(err).Warn("chatgpt web executor: upstream rejected Session Observer token")
-			return chatGPTWebRequirements{}, chatGPTWebSentinelObserverProtocolError(
-				errors.New("ChatGPT Web rejected the generated Session Observer token"),
-			)
-		}
-		return chatGPTWebRequirements{}, err
+		return chatGPTWebRequirements{}, classifyWebRequirementsRejection(err, turnstileToken != "", soRequired)
 	}
 	setPhase(cliproxyexecutor.ImagePhaseRequirementsParse)
+	reply, err := decodeWebRequirements(finalizeData, proofToken, turnstileToken)
+	if err != nil {
+		return chatGPTWebRequirements{}, err
+	}
+	if reply.SOToken == "" && soRequired {
+		if observer == nil {
+			if observerErr != nil {
+				return chatGPTWebRequirements{}, chatGPTWebSentinelObserverProtocolError(observerErr)
+			}
+			return chatGPTWebRequirements{}, chatGPTWebSentinelObserverProtocolError(&chatgptwebauth.SentinelRuntimeError{
+				Code: "sentinel_session_observer_unavailable",
+				Err:  errors.New("Sentinel Session Observer is unavailable"),
+			})
+		}
+		setPhase(cliproxyexecutor.ImagePhaseRequirementsSnapshot)
+		reply.SOToken, err = observer.Snapshot(ctx)
+		if err != nil {
+			if ctx != nil && ctx.Err() != nil {
+				return chatGPTWebRequirements{}, ctx.Err()
+			}
+			return chatGPTWebRequirements{}, chatGPTWebSentinelObserverProtocolError(err)
+		}
+	}
+	return reply, nil
+}
+
+// Keep phase accounting and transport ownership outside the decoding logic.
+func (e *ChatGPTWebExecutor) readWebBootstrap(ctx context.Context, client *chatgptwebauth.Client, credential *chatgptwebauth.Credential, baseURL string) ([]byte, error) {
+	bootstrapPath := "/"
+	bootstrapHeaders := e.chatGPTWebHeaders(credential, bootstrapPath, nil)
+	var response *fhttp.Response
+	var bootstrap []byte
+	var err error
+	if chatgptwebauth.SentinelComputeScope(ctx) == "images" {
+		response, bootstrap, err = e.fetchChatGPTWebImageBootstrap(ctx, client, credential, baseURL+bootstrapPath, bootstrapHeaders)
+	} else {
+		response, err = e.doChatGPTWebBootstrapRequest(ctx, client, credential, baseURL+bootstrapPath, bootstrapHeaders)
+		if err == nil {
+			bootstrap, err = readChatGPTWebResponseBody(response, chatGPTWebMaxHTMLBodyBytes)
+		}
+	}
+	if err != nil {
+		helps.RecordAPIResponseError(ctx, e.configSnapshot(), err)
+		return nil, err
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, newChatGPTWebStatusError(response.StatusCode, bootstrapPath, bootstrap, response.Header)
+	}
+	return bootstrap, nil
+}
+
+func (e *ChatGPTWebExecutor) readWebPreparation(ctx context.Context, client *chatgptwebauth.Client, credential *chatgptwebauth.Credential, pToken string, setPhase func(string)) (map[string]any, error) {
+	preparePath := "/backend-api/sentinel/chat-requirements/prepare"
+	setPhase(cliproxyexecutor.ImagePhaseRequirementsPrepare)
+	_, prepareData, err := e.doChatGPTWebJSON(ctx, client, credential, preparePath, map[string]any{"p": pToken})
+	if err != nil {
+		return nil, err
+	}
+	setPhase(cliproxyexecutor.ImagePhaseRequirementsParse)
+	var prepare map[string]any
+	if err := json.Unmarshal(prepareData, &prepare); err != nil {
+		return nil, chatGPTWebLocalProtocolError(
+			http.StatusBadGateway,
+			"decode chatgpt web requirements prepare: "+err.Error(),
+		)
+	}
+	if requiredJSONFlag(prepare, "arkose", "required") {
+		return nil, chatGPTWebLocalProtocolError(
+			http.StatusForbidden,
+			"chatgpt web requires an unsupported Arkose challenge",
+		)
+	}
+	return prepare, nil
+}
+
+func classifyWebRequirementsRejection(err error, submitted, soRequired bool) error {
+	if submitted && chatGPTWebTurnstileFinalizeRejection(err) {
+		log.WithError(err).Warn("chatgpt web executor: upstream rejected Turnstile token")
+		return chatGPTWebTurnstileProtocolError(
+			"ChatGPT Web rejected the generated Turnstile token",
+		)
+	}
+	if soRequired && chatGPTWebSentinelFinalizeRejection(err) {
+		log.WithError(err).Warn("chatgpt web executor: upstream rejected Session Observer token")
+		return chatGPTWebSentinelObserverProtocolError(
+			errors.New("ChatGPT Web rejected the generated Session Observer token"),
+		)
+	}
+	return err
+}
+
+func decodeWebRequirements(finalizeData []byte, proofToken, turnstileToken string) (chatGPTWebRequirements, error) {
 	var finalize map[string]any
 	if err := json.Unmarshal(finalizeData, &finalize); err != nil {
 		return chatGPTWebRequirements{}, chatGPTWebLocalProtocolError(
@@ -569,25 +617,6 @@ func (e *ChatGPTWebExecutor) chatGPTWebRequirements(ctx context.Context, client 
 	}
 	soToken, _ := finalize["so_token"].(string)
 	soToken = strings.TrimSpace(soToken)
-	if soToken == "" && soRequired {
-		if observer == nil {
-			if observerErr != nil {
-				return chatGPTWebRequirements{}, chatGPTWebSentinelObserverProtocolError(observerErr)
-			}
-			return chatGPTWebRequirements{}, chatGPTWebSentinelObserverProtocolError(&chatgptwebauth.SentinelRuntimeError{
-				Code: "sentinel_session_observer_unavailable",
-				Err:  errors.New("Sentinel Session Observer is unavailable"),
-			})
-		}
-		setPhase(cliproxyexecutor.ImagePhaseRequirementsSnapshot)
-		soToken, err = observer.Snapshot(ctx)
-		if err != nil {
-			if ctx != nil && ctx.Err() != nil {
-				return chatGPTWebRequirements{}, ctx.Err()
-			}
-			return chatGPTWebRequirements{}, chatGPTWebSentinelObserverProtocolError(err)
-		}
-	}
 	return chatGPTWebRequirements{
 		Token:          token,
 		ProofToken:     proofToken,

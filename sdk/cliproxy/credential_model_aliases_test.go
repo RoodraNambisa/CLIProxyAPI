@@ -138,3 +138,25 @@ func TestOAuthChannelCredentialAliasAndWindow(t *testing.T) {
 		})
 	}
 }
+
+func TestRetiredAliasRespectsExplicitSelectionAndExclusions(t *testing.T) {
+	service := &Service{cfg: &config.Config{}}
+	a := &coreauth.Auth{ID: t.Name(), Provider: "codex", Attributes: map[string]string{"plan_type": "plus"}}
+	rules := []config.OAuthModelAlias{{Name: "gpt-5.5", Alias: "legacy-channel", Fork: true}}
+	for _, tc := range []struct {
+		label   string
+		rules   []config.OAuthModelAlias
+		exclude []string
+		want    bool
+	}{
+		{"missing", nil, nil, false},
+		{"configured", rules, nil, true},
+		{"excluded", rules, []string{"gpt-5.5"}, false},
+	} {
+		models := service.codexRegistrationModels(a, "oauth", tc.exclude, tc.rules)
+		output := applyOAuthAliasEntries(tc.rules, models)
+		if containsRegisteredModel(output, "legacy-channel") != tc.want || containsRegisteredModel(output, "gpt-5.5") != tc.want {
+			t.Errorf("%s: unexpected alias availability", tc.label)
+		}
+	}
+}

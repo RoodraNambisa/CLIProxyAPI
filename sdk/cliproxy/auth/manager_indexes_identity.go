@@ -42,38 +42,34 @@ func chatGPTWebIdentityIndexKeys(auth *Auth) []string {
 	return keys
 }
 
-func (m *Manager) removeChatGPTWebIdentityIndexLocked(id string) {
-	for _, key := range m.chatGPTWebIdentityKeysByID[id] {
-		ids := m.chatGPTWebIdentityIDs[key]
-		delete(ids, id)
-		if len(ids) == 0 {
-			delete(m.chatGPTWebIdentityIDs, key)
-		}
+func (idx *credentialRelations) removeIdentity(id string) {
+	for _, key := range idx.identityKeys[id] {
+		removeIDFromDependencySet(idx.identityOwners, key, id)
 	}
-	delete(m.chatGPTWebIdentityKeysByID, id)
+	delete(idx.identityKeys, id)
 }
 
-func (m *Manager) addChatGPTWebIdentityIndexLocked(auth *Auth) {
+func (idx *credentialRelations) addIdentity(auth *Auth) {
 	if auth == nil || strings.TrimSpace(auth.ID) == "" {
 		return
 	}
 	id := strings.TrimSpace(auth.ID)
-	m.removeChatGPTWebIdentityIndexLocked(id)
+	idx.removeIdentity(id)
 	keys := chatGPTWebIdentityIndexKeys(auth)
 	if len(keys) == 0 {
 		return
 	}
-	m.chatGPTWebIdentityKeysByID[id] = keys
+	idx.identityKeys[id] = keys
 	for _, key := range keys {
-		addIDToDependencySet(m.chatGPTWebIdentityIDs, key, id)
+		addIDToDependencySet(idx.identityOwners, key, id)
 	}
 }
 
-func (m *Manager) installPersistedAuthIndexLocked(auth *Auth) {
-	if m == nil || auth == nil || strings.TrimSpace(auth.ID) == "" {
+func (idx *credentialRelations) store(auth *Auth) {
+	if idx == nil || auth == nil || strings.TrimSpace(auth.ID) == "" {
 		return
 	}
-	m.persistedAuthsByID[strings.TrimSpace(auth.ID)] = auth.Clone()
+	idx.persisted[strings.TrimSpace(auth.ID)] = auth.Clone()
 }
 
 // recordPersistedAuthSave updates the indexed store view after a successful
@@ -85,30 +81,21 @@ func (m *Manager) recordPersistedAuthSave(auth *Auth) {
 	}
 	id := strings.TrimSpace(auth.ID)
 	m.mu.Lock()
-	m.installPersistedAuthIndexLocked(auth)
+	m.indexes.relations.store(auth)
 	m.persistedAuthRevision++
 	if m.auths[id] == nil {
-		if authRelevantToChatGPTWebDependencyIndex(auth) {
-			m.addDependencyAuthIndexLocked(auth)
-		} else {
-			m.removeDependencyAuthIndexLocked(id)
-		}
-		if strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
-			m.addChatGPTWebIdentityIndexLocked(auth)
-		} else {
-			m.removeChatGPTWebIdentityIndexLocked(id)
-		}
+		m.indexes.relations.replace(auth)
 	}
 	m.authIndexRevision++
 	m.mu.Unlock()
 }
 
-func (m *Manager) removePersistedAuthIndexLocked(id string) {
-	if m == nil {
+func (idx *credentialRelations) removeStored(id string) {
+	if idx == nil {
 		return
 	}
 	id = strings.TrimSpace(id)
-	delete(m.persistedAuthsByID, id)
+	delete(idx.persisted, id)
 }
 
 // recordPersistedAuthDeleteLocked removes one record from the authoritative
@@ -127,7 +114,7 @@ func (m *Manager) recordPersistedAuthDeleteLocked(id string) {
 		m.removePersistedDependencyAuthLocked(id)
 		return
 	}
-	m.removePersistedAuthIndexLocked(id)
+	m.indexes.relations.removeStored(id)
 }
 
 func addIDToDependencySet(index map[string]map[string]struct{}, key, id string) {
@@ -155,118 +142,68 @@ func removeIDFromDependencySet(index map[string]map[string]struct{}, key, id str
 	}
 }
 
-func (m *Manager) removeDependencyAuthIndexLocked(id string) {
-	indexed := m.dependencyAuthsByID[id]
+func (idx *credentialRelations) removeDependency(id string) {
+	indexed := idx.records[id]
 	if indexed == nil {
 		return
 	}
 	if strings.EqualFold(strings.TrimSpace(indexed.Provider), "codex") {
-		removeIDFromDependencySet(m.dependencySourceIDs, ChatGPTWebCredentialUID(indexed), id)
+		removeIDFromDependencySet(idx.sources, ChatGPTWebCredentialUID(indexed), id)
 	}
-	removeIDFromDependencySet(m.dependencyDependentIDs, ChatGPTWebLinkedSourceUID(indexed), id)
-	delete(m.dependencyAuthsByID, id)
+	removeIDFromDependencySet(idx.dependents, ChatGPTWebLinkedSourceUID(indexed), id)
+	delete(idx.records, id)
 }
 
-func (m *Manager) addDependencyAuthIndexLocked(auth *Auth) {
+func (idx *credentialRelations) addDependency(auth *Auth) {
 	if !authRelevantToChatGPTWebDependencyIndex(auth) {
 		return
 	}
 	id := strings.TrimSpace(auth.ID)
-	m.removeDependencyAuthIndexLocked(id)
-	m.dependencyAuthsByID[id] = auth.Clone()
+	idx.removeDependency(id)
+	idx.records[id] = auth.Clone()
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
-		addIDToDependencySet(m.dependencySourceIDs, ChatGPTWebCredentialUID(auth), id)
+		addIDToDependencySet(idx.sources, ChatGPTWebCredentialUID(auth), id)
 	}
-	addIDToDependencySet(m.dependencyDependentIDs, ChatGPTWebLinkedSourceUID(auth), id)
+	addIDToDependencySet(idx.dependents, ChatGPTWebLinkedSourceUID(auth), id)
 }
 
-func (m *Manager) removeAuthIndexesLocked(id string) {
+func (idx *credentialIndexes) remove(id string) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return
 	}
-	m.removeProviderSchedulingIndexesLocked(id)
-	delete(m.chatGPTWebImageBlockedIDs, id)
-	m.removeChatGPTWebImageQuotaCheckLocked(id)
-	if pathKey := m.backingPathByAuthID[id]; pathKey != "" {
-		if ids := m.backingPathAuthIDs[pathKey]; ids != nil {
-			delete(ids, id)
-			if len(ids) == 0 {
-				delete(m.backingPathAuthIDs, pathKey)
-			}
-		}
-		delete(m.backingPathByAuthID, id)
+	idx.providers.remove(id)
+	idx.images.drop(id)
+	idx.files.remove(id)
+	if index := idx.byID[id]; index != "" {
+		removeIDFromDependencySet(idx.byIndex, index, id)
 	}
-	if providerKey := m.providerByAuthID[id]; providerKey != "" {
-		if ids := m.providerAuthIDs[providerKey]; ids != nil {
-			delete(ids, id)
-			if len(ids) == 0 {
-				delete(m.providerAuthIDs, providerKey)
-			}
-		}
-		delete(m.providerByAuthID, id)
-	}
-	if index := m.authIndexesByID[id]; index != "" {
-		removeIDFromDependencySet(m.authIDsByIndex, index, id)
-	}
-	delete(m.authIndexesByID, id)
-	for _, key := range m.managedFileKeysByAuthID[id] {
-		removeIDFromDependencySet(m.managedFileAuthIDs, key, id)
-	}
-	delete(m.managedFileKeysByAuthID, id)
-	delete(m.authPlanTypesByID, id)
-	m.removeDependencyAuthIndexLocked(id)
-	m.removeChatGPTWebIdentityIndexLocked(id)
+	delete(idx.byID, id)
+	delete(idx.plans, id)
+	idx.relations.removeDependency(id)
+	idx.relations.removeIdentity(id)
 }
 
-func (m *Manager) addAuthIndexesLocked(auth *Auth, cfg *internalconfig.Config) {
+func (idx *credentialIndexes) add(auth *Auth, cfg *internalconfig.Config, canonical, cleaning bool) {
 	if auth == nil || strings.TrimSpace(auth.ID) == "" {
 		return
 	}
 	id := strings.TrimSpace(auth.ID)
-	if m.auths[id] != auth {
+	if !canonical {
 		// A non-canonical runtime key cannot be retrieved by the trimmed ID.
-		m.credentialTargets.incomplete = true
+		idx.targets.incomplete = true
 	}
 	if index := strings.TrimSpace(auth.Index); index != "" {
-		m.authIndexesByID[id] = index
-		addIDToDependencySet(m.authIDsByIndex, index, id)
+		idx.byID[id] = index
+		addIDToDependencySet(idx.byIndex, index, id)
 	}
-	if keys := authManagedFileIndexKeys(auth); len(keys) > 0 {
-		m.managedFileKeysByAuthID[id] = keys
-		for _, key := range keys {
-			addIDToDependencySet(m.managedFileAuthIDs, key, id)
-		}
-	}
+	idx.files.add(id, auth, cfg)
 	if planType := strings.TrimSpace(internalcodex.EffectivePlanType(auth.Metadata)); planType != "" {
-		m.authPlanTypesByID[id] = planType
+		idx.plans[id] = planType
 	}
-	if providerKey := strings.ToLower(strings.TrimSpace(auth.Provider)); providerKey != "" {
-		ids := m.providerAuthIDs[providerKey]
-		if ids == nil {
-			ids = make(map[string]struct{})
-			m.providerAuthIDs[providerKey] = ids
-		}
-		ids[id] = struct{}{}
-		m.providerByAuthID[id] = providerKey
-	}
-	m.addProviderSchedulingIndexesLocked(auth)
-	if pathKey := authBackingPathKey(auth, cfg); pathKey != "" {
-		ids := m.backingPathAuthIDs[pathKey]
-		if ids == nil {
-			ids = make(map[string]struct{})
-			m.backingPathAuthIDs[pathKey] = ids
-		}
-		ids[id] = struct{}{}
-		m.backingPathByAuthID[id] = pathKey
-	}
-	if authRelevantToChatGPTWebDependencyIndex(auth) {
-		m.addDependencyAuthIndexLocked(auth)
-	}
-	if strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
-		m.addChatGPTWebIdentityIndexLocked(auth)
-	}
-	m.updateManagementAuthCatalogLocked(auth)
+	idx.providers.add(auth)
+	idx.relations.replace(auth)
+	idx.updateViews(auth, cleaning)
 }
 
 // installAuthLocked atomically installs an auth and updates all Manager indexes.
@@ -291,8 +228,8 @@ func (m *Manager) installAuthLocked(id string, auth *Auth) {
 		auth.inheritCopilotCatalog(m.auths[id])
 	}
 	previous := m.auths[id]
-	m.credentialTargets.prepareReplacement(id, previous, auth)
-	m.removeAuthIndexesLocked(id)
+	m.indexes.targets.prepareReplacement(id, previous, auth)
+	m.indexes.remove(id)
 	carryCodexEvidence(m.auths[id], auth)
 	// Carry observations only across installations of the same live credential.
 	// Incoming snapshots may be stale, and replacements must not inherit them.
@@ -303,7 +240,7 @@ func (m *Manager) installAuthLocked(id string, auth *Auth) {
 	}
 	normalizeModelStates(auth)
 	m.auths[id] = auth
-	m.addAuthIndexesLocked(auth, m.currentConfig())
+	m.indexes.add(auth, m.currentConfig(), m.auths[strings.TrimSpace(auth.ID)] == auth, m.sessionCleanupPendingLocked(id))
 	m.authIndexRevision++
 	// Register and Update publish new installations separately. Keep an
 	// in-place tier change visible to the same scheduler before unlocking.
@@ -328,9 +265,9 @@ func (m *Manager) removeAuthLocked(id string) {
 	m.responseModelStats.mu.Lock()
 	delete(m.responseModelStats.auths, id)
 	m.responseModelStats.mu.Unlock()
-	m.removeAuthIndexesLocked(id)
-	m.credentialTargets.remove(id)
-	m.removeManagementAuthCatalogLocked(id)
+	m.indexes.remove(id)
+	m.indexes.targets.remove(id)
+	m.indexes.removeViews(id)
 	m.removeAPIKeyModelAliasForAuthLocked(removed)
 	m.authIndexRevision++
 }
@@ -339,15 +276,8 @@ func (m *Manager) installPersistedDependencyAuthLocked(auth *Auth) {
 	if m == nil || auth == nil || strings.TrimSpace(auth.ID) == "" || m.auths[auth.ID] != nil {
 		return
 	}
-	m.installPersistedAuthIndexLocked(auth)
-	if authRelevantToChatGPTWebDependencyIndex(auth) {
-		m.addDependencyAuthIndexLocked(auth)
-	} else {
-		m.removeDependencyAuthIndexLocked(auth.ID)
-	}
-	if strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
-		m.addChatGPTWebIdentityIndexLocked(auth)
-	}
+	m.indexes.relations.store(auth)
+	m.indexes.relations.replace(auth)
 	m.authIndexRevision++
 }
 
@@ -355,32 +285,31 @@ func (m *Manager) removePersistedDependencyAuthLocked(id string) {
 	if m == nil || strings.TrimSpace(id) == "" || m.auths[id] != nil {
 		return
 	}
-	m.removePersistedAuthIndexLocked(id)
-	m.removeDependencyAuthIndexLocked(id)
-	m.removeChatGPTWebIdentityIndexLocked(id)
+	m.indexes.relations.removeStored(id)
+	m.indexes.relations.removeDependency(id)
+	m.indexes.relations.removeIdentity(id)
 	m.authIndexRevision++
 }
 
-func (m *Manager) rebuildBackingPathIndexLocked(cfg *internalconfig.Config) {
-	m.backingPathAuthIDs = make(map[string]map[string]struct{})
-	m.backingPathByAuthID = make(map[string]string)
-	m.backingPathAuthDir = ""
-	if cfg != nil {
-		m.backingPathAuthDir = strings.TrimSpace(cfg.AuthDir)
+func (idx *credentialRelations) replace(auth *Auth) {
+	id := strings.TrimSpace(auth.ID)
+	if authRelevantToChatGPTWebDependencyIndex(auth) {
+		idx.addDependency(auth)
+	} else {
+		idx.removeDependency(id)
 	}
-	for _, auth := range m.auths {
-		if auth == nil || strings.TrimSpace(auth.ID) == "" {
-			continue
-		}
-		if pathKey := authBackingPathKey(auth, cfg); pathKey != "" {
-			ids := m.backingPathAuthIDs[pathKey]
-			if ids == nil {
-				ids = make(map[string]struct{})
-				m.backingPathAuthIDs[pathKey] = ids
-			}
-			ids[auth.ID] = struct{}{}
-			m.backingPathByAuthID[auth.ID] = pathKey
-		}
+	if strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
+		idx.addIdentity(auth)
+	} else {
+		idx.removeIdentity(id)
 	}
-	m.authIndexRevision++
+}
+
+func (idx *credentialRelations) invalidate(deleted *Auth) {
+	if authRelevantToChatGPTWebDependencyIndex(deleted) {
+		idx.complete = false
+	}
+	if deleted != nil && strings.EqualFold(strings.TrimSpace(deleted.Provider), chatgptwebauth.Provider) {
+		idx.identitiesComplete = false
+	}
 }

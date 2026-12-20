@@ -89,7 +89,7 @@ func (m *Manager) ListMetadataSummaries(metadataKeys ...string) []*Auth {
 				summary.Metadata = make(map[string]any, 1)
 			}
 			if _, explicit := summary.Metadata["plan_type"]; !explicit {
-				if planType := strings.TrimSpace(m.authPlanTypesByID[id]); planType != "" {
+				if planType := strings.TrimSpace(m.indexes.plans[id]); planType != "" {
 					summary.Metadata["plan_type"] = planType
 				}
 			}

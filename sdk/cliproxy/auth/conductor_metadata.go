@@ -126,7 +126,8 @@ func (m *Manager) mutateRuntimeMetadataIfCurrent(
 		return nil, false, nil
 	}
 	candidate := current.Clone()
-	clearObservationMatches := modelStatesObservationMatch(current, expected, modelKeys)
+	clearObservationMatches := modelStatesObservationMatch(current, expected, modelKeys) &&
+		imageCooldownObservationMatches(current, expected, clearReason)
 	clearBaselines := make(map[string]*ModelState, len(modelKeys))
 	if clearObservationMatches {
 		for _, modelKey := range modelKeys {
@@ -164,6 +165,12 @@ func (m *Manager) mutateRuntimeMetadataIfCurrent(
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) {
 		m.mu.Unlock()
 		return nil, false, nil
+	}
+	// The store write ran outside the manager lock. A newer observation
+	// may have arrived without changing the installation or model states.
+	if clearObservationMatches && !imageCooldownObservationMatches(current, expected, clearReason) {
+		clearObservationMatches = false
+		clearBaselines = nil
 	}
 	installed := current.Clone()
 	var clearedFreshImageRateLimits []string
@@ -215,6 +222,21 @@ func (m *Manager) mutateRuntimeMetadataIfCurrent(
 		registry.GetGlobalRegistry().ResumeClientModel(id, model)
 	}
 	return snapshot, true, nil
+}
+
+// Profile and quota updates can merge independently. A stale quota callback
+// may leave the candidate unchanged, so model state alone cannot authorize
+// clearing its quota cooldown.
+func imageCooldownObservationMatches(current, expected *Auth, reason string) bool {
+	if reason != "chatgpt_web_image_quota" || !strings.EqualFold(strings.TrimSpace(expected.Provider), chatgptwebauth.Provider) {
+		return true
+	}
+	for _, field := range []string{"image_quota_remaining", "quota_state", "image_quota_reset_at", "quota_updated_at", "quota_stale", "quota_last_error"} {
+		if !reflect.DeepEqual(current.Metadata[field], expected.Metadata[field]) {
+			return false
+		}
+	}
+	return true
 }
 
 func modelStatesObservationMatch(current, expected *Auth, modelKeys []string) bool {

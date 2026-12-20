@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -226,59 +225,24 @@ func (s *ObjectTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, re
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	committed := false
-	unlockRootMutation, errMutationLock := authfileguard.LockRootMutationContext(ctx, root)
-	if errMutationLock != nil {
-		return "", fmt.Errorf("object store: lock auth root for save: %w", errMutationLock)
-	}
-	defer func() {
-		resultErr = joinAuthSaveCleanupError(resultErr, unlockRootMutation(), committed)
-	}()
-	unlockPath, errPathLock := authfileguard.LockContext(ctx, path)
-	if errPathLock != nil {
-		return "", fmt.Errorf("object store: lock auth path for save: %w", errPathLock)
-	}
-	defer unlockPath()
-	snapshotPath := filepath.FromSlash(relativePath)
-	if err = mkdirAuthDirectoriesAtRoot(root, filepath.Dir(snapshotPath), 0o700); err != nil {
-		return "", fmt.Errorf("object store: create auth directory: %w", err)
-	}
-	unlockTarget, errTargetLock := authfileguard.LockRootTargetContext(ctx, root, snapshotPath)
-	if errTargetLock != nil {
-		return "", fmt.Errorf("object store: lock persistent auth target for save: %w", errTargetLock)
-	}
-	defer func() {
-		resultErr = joinAuthSaveCleanupError(resultErr, unlockTarget(), committed)
-	}()
-	if auth.Disabled && !requireAbsent && expectedSourceHash == "" {
-		if _, statErr := root.Lstat(snapshotPath); errors.Is(statErr, fs.ErrNotExist) {
-			return "", nil
-		}
-	}
-	if authfileguard.IsRetired(path) {
-		return "", fmt.Errorf("object store: %w", cliproxyauth.ErrRetiredGeminiCLIAuthReadOnly)
-	}
-	if authfileguard.IsQuarantined(path) {
-		return "", fmt.Errorf("object store: auth deletion is still pending: %w", authfileguard.ErrDeleteGenerationUncertain)
-	}
-	if requireAbsent {
-		earlySnapshot, errEarlySnapshot := captureAuthFileSnapshot(root, snapshotPath)
-		if errEarlySnapshot != nil {
-			return "", errEarlySnapshot
-		}
-		if earlySnapshot.exists {
-			return "", cliproxyauth.ErrAuthAlreadyExists
-		}
-	}
 
+	change := mirrorSave{store: "object store", root: root, relative: filepath.FromSlash(relativePath), path: path, auth: auth}
+	locks := mirrorLocks{root: authfileguard.LockRootMutationContext, target: authfileguard.LockRootTargetContext}
+	return change.withLocks(ctx, locks, requireAbsent, expectedSourceHash, func() error {
+		return s.saveObjectLocked(ctx, &change, requireAbsent, expectedSourceHash)
+	})
+}
+
+func (s *ObjectTokenStore) saveObjectLocked(ctx context.Context, change *mirrorSave, requireAbsent bool, expectedSourceHash string) error {
+	path := change.path
 	var remoteState objectAuthWritePrecondition
 	if requireAbsent {
 		remoteExists, errRemoteExists := s.authObjectExists(ctx, path)
 		if errRemoteExists != nil {
-			return "", errRemoteExists
+			return errRemoteExists
 		}
 		if remoteExists {
-			return "", cliproxyauth.ErrAuthAlreadyExists
+			return cliproxyauth.ErrAuthAlreadyExists
 		}
 	} else {
 		var errRemote error
@@ -299,129 +263,26 @@ func (s *ObjectTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, re
 			if errors.Is(errRemote, cliproxyauth.ErrRetiredGeminiCLIAuthReadOnly) {
 				authfileguard.MarkRetired(path)
 			}
-			return "", errRemote
+			return errRemote
 		}
 	}
 
-	localSnapshot, errSnapshot := captureAuthFileSnapshot(root, snapshotPath)
-	if errSnapshot != nil {
-		return "", errSnapshot
+	if errStage := change.stage(ctx, requireAbsent, expectedSourceHash); errStage != nil {
+		return errStage
 	}
-	if requireAbsent && localSnapshot.exists {
-		return "", cliproxyauth.ErrAuthAlreadyExists
-	}
-	if errRetired := localSnapshot.rejectRetiredGeminiCLIAuthPersistence(); errRetired != nil {
-		authfileguard.MarkRetired(path)
-		return "", errRetired
-	}
-	if expectedSourceHash != "" && (!localSnapshot.exists || !cliproxyauth.SourceHashMatchesBytes(expectedSourceHash, localSnapshot.data)) {
-		return "", cliproxyauth.NewSaveOutcomeError(cliproxyauth.SaveOutcomeRolledBack, authfileguard.ErrPersistGenerationStale)
-	}
-	runtimeSnapshot := captureAuthRuntimeSnapshot(auth)
-
-	var persistedData []byte
-	defer func() {
-		if committed {
-			markProxyBindingMemoryPersistence(ctx, auth, path, persistedData)
-		}
-	}()
-	installedSnapshot := localSnapshot
-	switch {
-	case auth.Storage != nil:
-		data, errData := prepareAuthStorageData(auth, runtimeSnapshot)
-		if errData != nil {
-			return "", fmt.Errorf("object store: produce storage auth: %w", errData)
-		}
-		writtenSnapshot, errWrite := writeAuthFileAtomicallyAtRootWithReceiptTransactionTargetLockedContext(ctx, root, snapshotPath, data, &localSnapshot)
-		if errWrite != nil {
-			errWrite = rollBackCommittedAuthFileWriteAtRootTransactionTargetLockedContext(authRollbackContext(ctx), root, snapshotPath, writtenSnapshot, localSnapshot, errWrite)
-			runtimeSnapshot.restore(auth)
-			errWrite = mapAuthCreateGenerationConflict(requireAbsent, errWrite)
-			if errors.Is(errWrite, cliproxyauth.ErrRetiredGeminiCLIAuthReadOnly) {
-				authfileguard.MarkRetired(path)
-			}
-			return "", fmt.Errorf("object store: persist storage auth: %w", errWrite)
-		}
-		installedSnapshot = writtenSnapshot
-		persistedData = data
-		if errSync := cliproxyauth.SyncPersistedMetadataAndSourceHash(auth, data); errSync != nil {
-			errSync = rollBackCommittedAuthFileWriteAtRootTransactionTargetLockedContext(
-				authRollbackContext(ctx),
-				root,
-				snapshotPath,
-				installedSnapshot,
-				localSnapshot,
-				cliproxyauth.NewSaveOutcomeError(
-					cliproxyauth.SaveOutcomeCommitted,
-					fmt.Errorf("object store: sync persisted storage auth: %w", errSync),
-				),
-			)
-			runtimeSnapshot.restore(auth)
-			return "", errSync
-		}
-	case auth.Metadata != nil:
-		raw, errMarshal := cliproxyauth.CanonicalMetadataBytes(auth)
-		if errMarshal != nil {
-			return "", fmt.Errorf("object store: canonicalize metadata: %w", errMarshal)
-		}
-		writeLocal := true
-		persistedData = raw
-		if existing, errRead := root.ReadFile(snapshotPath); errRead == nil {
-			if jsonEqual(existing, raw) {
-				if !localSnapshot.exists || !bytes.Equal(existing, localSnapshot.data) {
-					return "", mapAuthCreateGenerationConflict(requireAbsent, authfileguard.ErrPersistGenerationStale)
-				}
-				writeLocal = false
-				persistedData = localSnapshot.data
-			}
-		} else if errRead != nil && !errors.Is(errRead, fs.ErrNotExist) {
-			return "", fmt.Errorf("object store: read existing metadata: %w", errRead)
-		}
-		if writeLocal {
-			writtenSnapshot, errWrite := writeAuthFileAtomicallyAtRootWithReceiptTransactionTargetLockedContext(ctx, root, snapshotPath, raw, &localSnapshot)
-			if errWrite != nil {
-				errWrite = rollBackCommittedAuthFileWriteAtRootTransactionTargetLockedContext(authRollbackContext(ctx), root, snapshotPath, writtenSnapshot, localSnapshot, errWrite)
-				runtimeSnapshot.restore(auth)
-				errWrite = mapAuthCreateGenerationConflict(requireAbsent, errWrite)
-				if errors.Is(errWrite, cliproxyauth.ErrRetiredGeminiCLIAuthReadOnly) {
-					authfileguard.MarkRetired(path)
-				}
-				return "", fmt.Errorf("object store: persist auth file: %w", errWrite)
-			}
-			installedSnapshot = writtenSnapshot
-		}
-		cliproxyauth.SetSourceHashAttribute(auth, raw)
-	default:
-		return "", fmt.Errorf("object store: nothing to persist for %s", auth.ID)
-	}
-
-	if auth.Attributes == nil {
-		auth.Attributes = make(map[string]string)
-	}
-	auth.Attributes["path"] = path
-
-	if strings.TrimSpace(auth.FileName) == "" {
-		auth.FileName = auth.ID
-	}
-
-	if err = s.uploadAuthData(ctx, path, persistedData, &remoteState); err != nil {
-		errRollback := restoreAuthFileSnapshotAtRootTransactionTargetLockedContext(authRollbackContext(ctx), root, snapshotPath, installedSnapshot, localSnapshot)
-		runtimeSnapshot.restore(auth)
+	if err := s.uploadAuthData(ctx, path, change.data, &remoteState); err != nil {
+		errRollback := change.rollback(ctx)
 		outcome, explicit := cliproxyauth.SaveOutcomeFromError(err)
 		if !explicit {
 			outcome = cliproxyauth.SaveOutcomeUncertain
 		}
-		errResult := err
 		if !authFileRollbackCompleted(errRollback) {
 			outcome = cliproxyauth.SaveOutcomeUncertain
-			errResult = errors.Join(err, fmt.Errorf("object store: roll back local auth after upload failure: %w", errRollback))
-		} else if errRollback != nil {
-			errResult = errors.Join(err, fmt.Errorf("object store: roll back local auth after upload failure: %w", errRollback))
 		}
-		return "", cliproxyauth.NewSaveOutcomeError(outcome, errResult)
+		errResult := errors.Join(err, wrapOptionalError("object store: roll back local auth after upload failure", errRollback))
+		return cliproxyauth.NewSaveOutcomeError(outcome, errResult)
 	}
-	committed = true
-	return path, nil
+	return nil
 }
 
 // List enumerates auth JSON files from the mirrored workspace.

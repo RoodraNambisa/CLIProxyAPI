@@ -126,6 +126,105 @@ func conversationTurnstileJavaScriptOnlyRegexp(pattern string) bool {
 	return err == nil
 }
 
+// Escape validation records references for the final named-group check.
+// The main parser owns the class and group stacks.
+type regexpEscapeValidation struct {
+	named bool
+	refs  []string
+	bare  int
+}
+
+func (v *regexpEscapeValidation) appendEscape(transformed *strings.Builder, pattern string, index int) (nextIndex int, jsOnly bool, ok bool) {
+	if index+1 >= len(pattern) {
+		return 0, false, false
+	}
+	next := pattern[index+1]
+	if next >= '0' && next <= '9' {
+		end := index + 2
+		for end < len(pattern) && pattern[end] >= '0' && pattern[end] <= '9' {
+			end++
+		}
+		transformed.WriteByte('x')
+		jsOnly = true
+		index = end
+		return index, jsOnly, true
+	}
+	if v.named && next == 'k' && index+2 < len(pattern) && pattern[index+2] == '<' {
+		closeIndex := strings.IndexByte(pattern[index+3:], '>')
+		if closeIndex < 0 {
+			return 0, false, false
+		}
+		closeIndex += index + 3
+		name, validName := conversationTurnstileRegexpIdentifierName(pattern[index+3 : closeIndex])
+		if !validName {
+			return 0, false, false
+		}
+		v.refs = append(v.refs, name)
+		transformed.WriteByte('x')
+		jsOnly = true
+		index = closeIndex + 1
+		return index, jsOnly, true
+	}
+	if next == 'k' {
+		v.bare++
+		transformed.WriteByte('k')
+		jsOnly = true
+		index += 2
+		return index, jsOnly, true
+	}
+	if next == 'u' {
+		transformed.WriteByte('x')
+		jsOnly = true
+		if index+6 <= len(pattern) && conversationTurnstileRegexpHex(pattern[index+2:index+6]) {
+			index += 6
+		} else {
+			index += 2
+		}
+		return index, jsOnly, true
+	}
+	if next == 'x' {
+		if index+4 <= len(pattern) && conversationTurnstileRegexpHexBytes(pattern[index+2:index+4]) {
+			transformed.WriteString(pattern[index : index+4])
+			index += 4
+		} else {
+			transformed.WriteByte('x')
+			jsOnly = true
+			index += 2
+		}
+		return index, jsOnly, true
+	}
+	if next == 'c' {
+		transformed.WriteByte('x')
+		jsOnly = true
+		if index+2 < len(pattern) && conversationTurnstileRegexpASCIILetter(pattern[index+2]) {
+			index += 3
+		} else {
+			index += 2
+		}
+		return index, jsOnly, true
+	}
+	if next >= utf8.RuneSelf {
+		value, size := utf8.DecodeRuneInString(pattern[index+1:])
+		if value == utf8.RuneError && size == 1 {
+			return 0, false, false
+		}
+		transformed.WriteString(pattern[index+1 : index+1+size])
+		jsOnly = true
+		index += 1 + size
+		return index, jsOnly, true
+	}
+	if conversationTurnstileRegexpIdentityEscape(next) {
+		transformed.WriteByte(next)
+		jsOnly = true
+		index += 2
+		return index, jsOnly, true
+	}
+	transformed.WriteByte(pattern[index])
+	transformed.WriteByte(next)
+	index += 2
+	return index, jsOnly, true
+}
+
 func conversationTurnstileRegexpForRE2Validation(pattern string) (string, bool) {
 	type groupKind uint8
 	const (
@@ -141,8 +240,7 @@ func conversationTurnstileRegexpForRE2Validation(pattern string) (string, bool) 
 	transformed.Grow(len(pattern))
 	groups := make([]groupKind, 0, 8)
 	namedCaptures := make(map[string]struct{})
-	var namedRefs []string
-	bareNamedEscapes := 0
+	escapes := regexpEscapeValidation{named: patternHasNamedCaptures}
 	javascriptOnly := false
 	inClass := false
 	closedGroup := groupCapture
@@ -171,7 +269,7 @@ func conversationTurnstileRegexpForRE2Validation(pattern string) (string, bool) 
 				}
 				javascriptOnly = javascriptOnly || jsOnly
 				if named {
-					bareNamedEscapes++
+					escapes.bare++
 				}
 				index = next
 				continue
@@ -202,93 +300,12 @@ func conversationTurnstileRegexpForRE2Validation(pattern string) (string, bool) 
 			transformed.WriteByte(current)
 			index++
 		case '\\':
-			if index+1 >= len(pattern) {
+			end, jsOnly, ok := escapes.appendEscape(&transformed, pattern, index)
+			if !ok {
 				return "", false
 			}
-			next := pattern[index+1]
-			if next >= '0' && next <= '9' {
-				end := index + 2
-				for end < len(pattern) && pattern[end] >= '0' && pattern[end] <= '9' {
-					end++
-				}
-				transformed.WriteByte('x')
-				javascriptOnly = true
-				index = end
-				continue
-			}
-			if patternHasNamedCaptures && next == 'k' && index+2 < len(pattern) && pattern[index+2] == '<' {
-				closeIndex := strings.IndexByte(pattern[index+3:], '>')
-				if closeIndex < 0 {
-					return "", false
-				}
-				closeIndex += index + 3
-				name, validName := conversationTurnstileRegexpIdentifierName(pattern[index+3 : closeIndex])
-				if !validName {
-					return "", false
-				}
-				namedRefs = append(namedRefs, name)
-				transformed.WriteByte('x')
-				javascriptOnly = true
-				index = closeIndex + 1
-				continue
-			}
-			if next == 'k' {
-				bareNamedEscapes++
-				transformed.WriteByte('k')
-				javascriptOnly = true
-				index += 2
-				continue
-			}
-			if next == 'u' {
-				transformed.WriteByte('x')
-				javascriptOnly = true
-				if index+6 <= len(pattern) && conversationTurnstileRegexpHex(pattern[index+2:index+6]) {
-					index += 6
-				} else {
-					index += 2
-				}
-				continue
-			}
-			if next == 'x' {
-				if index+4 <= len(pattern) && conversationTurnstileRegexpHexBytes(pattern[index+2:index+4]) {
-					transformed.WriteString(pattern[index : index+4])
-					index += 4
-				} else {
-					transformed.WriteByte('x')
-					javascriptOnly = true
-					index += 2
-				}
-				continue
-			}
-			if next == 'c' {
-				transformed.WriteByte('x')
-				javascriptOnly = true
-				if index+2 < len(pattern) && conversationTurnstileRegexpASCIILetter(pattern[index+2]) {
-					index += 3
-				} else {
-					index += 2
-				}
-				continue
-			}
-			if next >= utf8.RuneSelf {
-				value, size := utf8.DecodeRuneInString(pattern[index+1:])
-				if value == utf8.RuneError && size == 1 {
-					return "", false
-				}
-				transformed.WriteString(pattern[index+1 : index+1+size])
-				javascriptOnly = true
-				index += 1 + size
-				continue
-			}
-			if conversationTurnstileRegexpIdentityEscape(next) {
-				transformed.WriteByte(next)
-				javascriptOnly = true
-				index += 2
-				continue
-			}
-			transformed.WriteByte(current)
-			transformed.WriteByte(next)
-			index += 2
+			javascriptOnly = javascriptOnly || jsOnly
+			index = end
 		case '(':
 			switch {
 			case strings.HasPrefix(pattern[index:], "(?<=") || strings.HasPrefix(pattern[index:], "(?<!"):
@@ -367,10 +384,10 @@ func conversationTurnstileRegexpForRE2Validation(pattern string) (string, bool) 
 		return "", false
 	}
 	if patternHasNamedCaptures {
-		if bareNamedEscapes > 0 {
+		if escapes.bare > 0 {
 			return "", false
 		}
-		for _, name := range namedRefs {
+		for _, name := range escapes.refs {
 			if _, exists := namedCaptures[name]; !exists {
 				return "", false
 			}

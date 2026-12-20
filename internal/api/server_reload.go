@@ -15,7 +15,6 @@ import (
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
-	"gopkg.in/yaml.v3"
 )
 
 func (s *Server) applyAccessConfig(oldCfg, newCfg *config.Config) error {
@@ -50,67 +49,18 @@ func (s *Server) updateClientsWithLogCommit(cfg *config.Config, pending *func())
 	}
 	s.configUpdateMu.Lock()
 	defer s.configUpdateMu.Unlock()
-	return s.updateClients(cfg, true, pending)
-}
-
-func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool, pending *func()) error {
-	if s == nil || cfg == nil {
+	if cfg == nil {
 		return errors.New("runtime configuration is unavailable")
 	}
 	runtimeCfg, errClone := config.Clone(cfg)
 	if errClone != nil {
 		return errClone
 	}
-	if errPolicy := runtimeCfg.ValidateLogPolicy(); errPolicy != nil {
-		return errPolicy
+
+	if errValidate := runtimeCfg.ValidateRuntimeUpdate(); errValidate != nil {
+		return errValidate
 	}
-	if errSolverPath := runtimeCfg.ValidateSentinelSolver(); errSolverPath != nil {
-		return errSolverPath
-	}
-	if errNetwork := runtimeCfg.ValidateNetwork(); errNetwork != nil {
-		return errNetwork
-	}
-	if errWeight := runtimeCfg.ValidateCredentialWeights(); errWeight != nil {
-		return errWeight
-	}
-	if errRetry := runtimeCfg.ValidateCredentialRequestRetries(); errRetry != nil {
-		return errRetry
-	}
-	if errRules := runtimeCfg.ValidateRequestScopedErrorRules(); errRules != nil {
-		return errRules
-	}
-	if errAdmission := runtimeCfg.ValidateAdmission(); errAdmission != nil {
-		return errAdmission
-	}
-	if _, errTimeout := runtimeCfg.Codex.StreamBootstrapDuration(); errTimeout != nil {
-		return errTimeout
-	}
-	if errTiers := runtimeCfg.ValidateCodexServiceTiers(); errTiers != nil {
-		return errTiers
-	}
-	if errQuota := runtimeCfg.ValidateCodexQuotaAutoDisable(); errQuota != nil {
-		return errQuota
-	}
-	if errState := runtimeCfg.ValidateCodexStateOverride(); errState != nil {
-		return errState
-	}
-	if errRewrite := runtimeCfg.ValidateResponseModelRewrite(); errRewrite != nil {
-		return errRewrite
-	}
-	if errModels := runtimeCfg.ValidateModelContextLengths(); errModels != nil {
-		return errModels
-	}
-	if errThinking := runtimeCfg.ValidateModelThinking(); errThinking != nil {
-		return errThinking
-	}
-	if errModalities := runtimeCfg.ValidateModelInputModalities(); errModalities != nil {
-		return errModalities
-	}
-	// Reconstruct old config from YAML snapshot to avoid reference sharing issues
-	var oldCfg *config.Config
-	if len(s.oldConfigYaml) > 0 {
-		_ = yaml.Unmarshal(s.oldConfigYaml, &oldCfg)
-	}
+	oldCfg := s.reloadBaseline
 	// The management access path determines Gin route registration and cannot
 	// be replaced safely after the server starts. Service-owned updates already
 	// preserve it; keep the same guarantee for direct embedded callers.
@@ -118,53 +68,87 @@ func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool, pending
 		runtimeCfg.RemoteManagement.AccessPath = oldCfg.RemoteManagement.AccessPath
 		runtimeCfg.CommercialMode = oldCfg.CommercialMode
 	}
-	// Record the attempted state before applying side effects. If a later step
-	// fails, the rollback pass must compare the previous configuration against
-	// the attempted one rather than against the last successful snapshot.
-	nextConfigYAML, errMarshal := yaml.Marshal(runtimeCfg)
-	if errMarshal != nil {
-		return fmt.Errorf("snapshot API server runtime configuration: %w", errMarshal)
+
+	next, errSnapshot := config.Clone(runtimeCfg)
+	if errSnapshot != nil {
+		return fmt.Errorf("snapshot API server runtime configuration: %w", errSnapshot)
 	}
-	s.oldConfigYaml = nextConfigYAML
-	rollback := func(errApply error) error {
-		if !rollbackOnError || oldCfg == nil {
+	commitLogs, errLogs := s.prepareLogUpdate(oldCfg, runtimeCfg)
+	if errLogs != nil {
+		return errLogs
+	}
+	if errApply := s.applyClientChanges(oldCfg, runtimeCfg); errApply != nil {
+		if oldCfg == nil {
 			return errApply
 		}
-		if errRollback := s.updateClients(oldCfg, false, nil); errRollback != nil {
-			return errors.Join(errApply, fmt.Errorf("rollback API server runtime configuration: %w", errRollback))
+		// Compare against the attempted state: reversible side effects may
+		// have run before the published configuration pointer was updated.
+		previous, errRestore := config.Clone(oldCfg)
+		if errRestore == nil {
+			errRestore = s.applyClientChanges(runtimeCfg, previous)
+		}
+		if errRestore != nil {
+			return errors.Join(errApply, config.ErrRuntimeRollbackIncomplete, fmt.Errorf("rollback API server runtime configuration: %w", errRestore))
 		}
 		return errApply
 	}
-
-	// Freeze both switches together when the recorder supports a policy snapshot.
-	if s.requestLogger != nil && (oldCfg == nil || oldCfg.RequestLog != runtimeCfg.RequestLog || oldCfg.RequestErrorLogEnabled() != runtimeCfg.RequestErrorLogEnabled()) {
-		if setter, ok := s.requestLogger.(interface{ SetLoggingPolicy(bool, bool) }); ok {
-			setter.SetLoggingPolicy(runtimeCfg.RequestLog, runtimeCfg.RequestErrorLogEnabled())
-			if s.loggerToggle != nil && (oldCfg == nil || oldCfg.RequestLog != runtimeCfg.RequestLog) {
-				s.loggerToggle(runtimeCfg.RequestLog)
-			}
+	// Preserve the current connection policy and log retention through all
+	// fallible steps. A disconnect or a retention purge cannot be rolled back.
+	s.applyRequestLogPolicy(oldCfg, runtimeCfg)
+	s.wsAuthEnabled.Store(runtimeCfg.WebsocketAuth)
+	if oldCfg != nil && s.wsAuthChanged != nil && oldCfg.WebsocketAuth != runtimeCfg.WebsocketAuth {
+		s.wsAuthChanged(oldCfg.WebsocketAuth, runtimeCfg.WebsocketAuth)
+	}
+	if commitLogs != nil {
+		if pending == nil {
+			commitLogs()
 		} else {
-			if oldCfg == nil || oldCfg.RequestLog != runtimeCfg.RequestLog {
-				if s.loggerToggle != nil {
-					s.loggerToggle(runtimeCfg.RequestLog)
-				} else if t, ok := s.requestLogger.(interface{ SetEnabled(bool) }); ok {
-					t.SetEnabled(runtimeCfg.RequestLog)
-				}
-			}
-			if setter, ok := s.requestLogger.(interface{ SetErrorLogging(bool) }); ok {
-				setter.SetErrorLogging(runtimeCfg.RequestErrorLogEnabled())
-			}
-		}
-	}
-	var commitLogs func()
-	if rollbackOnError {
-		var errLogs error
-		commitLogs, errLogs = s.prepareLogUpdate(oldCfg, runtimeCfg)
-		if errLogs != nil {
-			return rollback(errLogs)
+			*pending = commitLogs
 		}
 	}
 
+	s.publishManagementAvailability(runtimeCfg)
+	// Publish Live admission only after fallible configuration updates complete.
+	if s.codexLive != nil {
+		s.codexLive.UpdateConfig(runtimeCfg)
+	}
+
+	s.updateClientSources(runtimeCfg)
+	s.reloadBaseline = next
+	return nil
+}
+
+func (s *Server) applyRequestLogPolicy(oldCfg, runtimeCfg *config.Config) {
+	// Freeze both switches together when the recorder supports a policy snapshot.
+	if s.requestLogger == nil {
+		return
+	}
+	requestChanged := oldCfg == nil || oldCfg.RequestLog != runtimeCfg.RequestLog
+	if !requestChanged && oldCfg.RequestErrorLogEnabled() == runtimeCfg.RequestErrorLogEnabled() {
+		return
+	}
+	if setter, ok := s.requestLogger.(interface{ SetLoggingPolicy(bool, bool) }); ok {
+		setter.SetLoggingPolicy(runtimeCfg.RequestLog, runtimeCfg.RequestErrorLogEnabled())
+		if requestChanged && s.loggerToggle != nil {
+			s.loggerToggle(runtimeCfg.RequestLog)
+		}
+		return
+	}
+	if requestChanged {
+		if s.loggerToggle != nil {
+			s.loggerToggle(runtimeCfg.RequestLog)
+		} else if setter, ok := s.requestLogger.(interface{ SetEnabled(bool) }); ok {
+			setter.SetEnabled(runtimeCfg.RequestLog)
+		}
+	}
+	if setter, ok := s.requestLogger.(interface{ SetErrorLogging(bool) }); ok {
+		setter.SetErrorLogging(runtimeCfg.RequestErrorLogEnabled())
+	}
+}
+
+// Called under configUpdateMu for both application and rollback. Restrict
+// this step to updates that can be undone by applying the previous snapshot.
+func (s *Server) applyClientChanges(oldCfg, runtimeCfg *config.Config) error {
 	if oldCfg == nil || oldCfg.UsageStatisticsEnabled != runtimeCfg.UsageStatisticsEnabled {
 		usage.SetStatisticsEnabled(runtimeCfg.UsageStatisticsEnabled)
 	}
@@ -188,16 +172,12 @@ func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool, pending
 	s.setCurrentConfig(runtimeCfg)
 	if s.sentinelSolver != nil {
 		if err := s.sentinelSolver.UpdateConfig(runtimeCfg.SentinelSolver); err != nil {
-			return rollback(err)
+			return err
 		}
 	}
 
 	if errAccess := s.applyAccessConfig(oldCfg, runtimeCfg); errAccess != nil {
-		return rollback(fmt.Errorf("update access providers: %w", errAccess))
-	}
-	s.wsAuthEnabled.Store(runtimeCfg.WebsocketAuth)
-	if oldCfg != nil && s.wsAuthChanged != nil && oldCfg.WebsocketAuth != runtimeCfg.WebsocketAuth {
-		s.wsAuthChanged(oldCfg.WebsocketAuth, runtimeCfg.WebsocketAuth)
+		return fmt.Errorf("update access providers: %w", errAccess)
 	}
 	managementasset.SetCurrentConfig(runtimeCfg)
 
@@ -205,19 +185,15 @@ func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool, pending
 
 	if s.mgmt != nil {
 		if errManagement := s.mgmt.SetConfig(runtimeCfg); errManagement != nil {
-			return rollback(fmt.Errorf("update management runtime configuration: %w", errManagement))
+			return fmt.Errorf("update management runtime configuration: %w", errManagement)
 		}
 		s.mgmt.SetAuthManager(s.handlers.AuthManager)
 	}
 
-	if commitLogs != nil {
-		if pending == nil {
-			commitLogs()
-		} else {
-			*pending = commitLogs
-		}
-	}
+	return nil
+}
 
+func (s *Server) publishManagementAvailability(runtimeCfg *config.Config) {
 	// Publish management availability only after the handler has the matching
 	// authentication snapshot. This avoids a window where a newly enabled route
 	// authenticates against the previous secret.
@@ -237,12 +213,9 @@ func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool, pending
 	} else if previousManagementEnabled && !managementEnabled {
 		log.Info("management routes disabled after secret key removal")
 	}
+}
 
-	// Publish Live admission only after fallible configuration updates complete.
-	if s.codexLive != nil {
-		s.codexLive.UpdateConfig(runtimeCfg)
-	}
-
+func (s *Server) updateClientSources(runtimeCfg *config.Config) {
 	// Count client sources from configuration and auth store.
 	tokenStore := sdkAuth.GetTokenStore()
 	if dirSetter, ok := tokenStore.(interface{ SetBaseDir(string) }); ok {
@@ -277,7 +250,6 @@ func (s *Server) updateClients(cfg *config.Config, rollbackOnError bool, pending
 		vertexAICompatCount,
 		openAICompatCount,
 	)
-	return nil
 }
 
 // A cleaner runs immediately, and a finishing request can enforce the new

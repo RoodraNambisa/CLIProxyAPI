@@ -84,7 +84,7 @@ func (m *Manager) ProxyCredentialSummaries(ids []string) []ProxyCredentialSummar
 		for _, id := range ids {
 			selected[id] = struct{}{}
 			source := m.auths[id]
-			for dependentID := range m.dependencyDependentIDs[ChatGPTWebCredentialUID(source)] {
+			for dependentID := range m.indexes.relations.dependents[ChatGPTWebCredentialUID(source)] {
 				if ChatGPTWebLinkedSourceMatches(m.auths[dependentID], source) {
 					selected[dependentID] = struct{}{}
 				}

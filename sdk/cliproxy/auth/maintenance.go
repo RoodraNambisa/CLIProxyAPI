@@ -57,8 +57,8 @@ func (m *Manager) SnapshotMaintenanceTargets(provider string, ids []string) []Au
 func (m *Manager) maintenanceGroupLocked(current *Auth) []*Auth {
 	group := []*Auth{current}
 	seen := map[string]bool{current.ID: true}
-	for _, key := range m.chatGPTWebIdentityKeysByID[current.ID] {
-		for id := range m.chatGPTWebIdentityIDs[key] {
+	for _, key := range m.indexes.relations.identityKeys[current.ID] {
+		for id := range m.indexes.relations.identityOwners[key] {
 			if seen[id] {
 				continue
 			}

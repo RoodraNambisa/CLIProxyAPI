@@ -109,11 +109,8 @@ func (m *Manager) deleteIf(ctx context.Context, id string, predicate func(*Auth)
 	if current, ok := m.auths[id]; ok && current == deletedRuntime {
 		m.beginAuthInstanceCleanupLocked(id)
 		m.removeAuthLocked(id)
-		if !shouldPersistDelete && authRelevantToChatGPTWebDependencyIndex(deleted) {
-			m.dependencyIndexComplete = false
-		}
-		if !shouldPersistDelete && strings.EqualFold(strings.TrimSpace(deleted.Provider), "chatgpt-web") {
-			m.chatGPTWebIdentityComplete = false
+		if !shouldPersistDelete {
+			m.indexes.relations.invalidate(deleted)
 		}
 		removed = true
 	}
@@ -228,12 +225,7 @@ func (m *Manager) deleteWithOperation(ctx context.Context, id string, operation 
 			if persistedAuthIndexConflict(errOperation) {
 				m.markChatGPTWebDependencyIndexDirtyLocked()
 			} else if !restoreOnRollback && deleted != nil {
-				if authRelevantToChatGPTWebDependencyIndex(deleted) {
-					m.dependencyIndexComplete = false
-				}
-				if strings.EqualFold(strings.TrimSpace(deleted.Provider), "chatgpt-web") {
-					m.chatGPTWebIdentityComplete = false
-				}
+				m.indexes.relations.invalidate(deleted)
 			}
 		}
 		m.mu.Unlock()

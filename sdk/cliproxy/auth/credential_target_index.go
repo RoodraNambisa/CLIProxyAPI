@@ -151,8 +151,8 @@ func (m *Manager) credentialTargetLocked(selector string) (*Auth, bool) {
 	}
 	// Managers populated directly or only partially indexed must not accept
 	// a unique hit while a second, unindexed credential shares the selector.
-	idx := &m.credentialTargets
-	if idx.incomplete || len(m.managementAuthCatalog) != len(m.auths) || m.authIDsByIndex == nil {
+	idx := &m.indexes.targets
+	if idx.incomplete || len(m.indexes.management) != len(m.auths) || m.indexes.byIndex == nil {
 		for _, a := range m.auths {
 			if consider(a) {
 				return nil, true
@@ -164,7 +164,7 @@ func (m *Manager) credentialTargetLocked(selector string) (*Auth, bool) {
 		consider(m.auths[id])
 	}
 	for _, ids := range [...]map[string]struct{}{
-		m.authIDsByIndex[selector], idx.shared[selector],
+		m.indexes.byIndex[selector], idx.shared[selector],
 		idx.possible[selector], idx.possible[anyTargetSelector],
 	} {
 		for id := range ids {

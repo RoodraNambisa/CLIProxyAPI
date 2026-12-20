@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsonsemantic"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -131,38 +132,16 @@ func (s *GitTokenStore) saveRefreshBatch(requests []*gitRefreshSaveRequest) []gi
 		completeRemaining(errLockTargets)
 		return results
 	}
-	pathUnlocks := make([]func(), 0, len(pathLockTargets))
-	targetUnlocks := make([]func() error, 0, len(persistentLockTargets))
+	unlockFiles, errLock := lockGitAuthFiles(batchCtx, root, pathLockTargets, persistentLockTargets)
+	if errLock != nil {
+		completeRemaining(fmt.Errorf("git token store: refresh batch: %w", errLock))
+		return results
+	}
 	defer func() {
-		for index := len(targetUnlocks) - 1; index >= 0; index-- {
-			if errUnlock := targetUnlocks[index](); errUnlock != nil {
-				log.WithError(errUnlock).Error("git token store: unlock refresh batch target")
-			}
-		}
-		for index := len(pathUnlocks) - 1; index >= 0; index-- {
-			pathUnlocks[index]()
+		if errUnlock := unlockFiles(); errUnlock != nil {
+			log.WithError(errUnlock).Error("git token store: unlock refresh batch targets")
 		}
 	}()
-	for _, path := range pathLockTargets {
-		unlockPath, errPathLock := authfileguard.LockContext(batchCtx, path)
-		if errPathLock != nil {
-			completeRemaining(fmt.Errorf("git token store: lock refresh batch auth path: %w", errPathLock))
-			return results
-		}
-		pathUnlocks = append(pathUnlocks, unlockPath)
-	}
-	for _, target := range persistentLockTargets {
-		if errMkdir := mkdirAuthDirectoriesAtRoot(root, filepath.Dir(target), 0o700); errMkdir != nil {
-			completeRemaining(fmt.Errorf("git token store: create refresh batch target parent: %w", errMkdir))
-			return results
-		}
-		unlockTarget, errTargetLock := authfileguard.LockRootTargetContext(batchCtx, root, target)
-		if errTargetLock != nil {
-			completeRemaining(fmt.Errorf("git token store: lock refresh batch target: %w", errTargetLock))
-			return results
-		}
-		targetUnlocks = append(targetUnlocks, unlockTarget)
-	}
 
 	remoteState, errRemote := s.remoteBranchPreconditionLocked(batchCtx)
 	if errRemote != nil {
@@ -191,38 +170,18 @@ func (s *GitTokenStore) saveRefreshBatch(requests []*gitRefreshSaveRequest) []gi
 		commitPaths...,
 	)
 	s.recordRefreshBatchPush(pushObserver.duration, pushObserver.attempted)
-	pushOutcomes := make(map[*gitRefreshBatchCandidate]gitRefreshCandidatePushOutcome, len(eligible))
+	rollbackCtx := authRollbackContext(batchCtx)
 	if errCommit == nil {
 		for _, candidate := range eligible {
-			pushOutcomes[candidate] = gitRefreshPushCommitted
+			complete(candidate.requestIndex, candidate.path, candidate.mirrorCommitted(rollbackCtx, root))
 		}
+		return results
 	}
-	remoteOutcomeKnown := errCommit == nil
-	var errProbe error
-	if errCommit != nil {
-		verificationTimeout := s.refreshBatchVerificationTimeout
-		if verificationTimeout <= 0 {
-			verificationTimeout = gitRefreshBatchVerificationTimeout
-		}
-		verificationCtx, cancelVerification := context.WithTimeout(
-			context.WithoutCancel(batchCtx),
-			verificationTimeout,
-		)
-		pushOutcomes, remoteOutcomeKnown, errProbe = s.refreshBatchPushOutcomes(
-			verificationCtx,
-			errCommit,
-			eligible,
-		)
-		cancelVerification()
-	}
-	resolved := false
-	for _, outcome := range pushOutcomes {
-		if outcome != gitRefreshPushUnknown {
-			resolved = true
-			break
-		}
-	}
-	if !resolved {
+
+	pushOutcomes, remoteOutcomeKnown, errProbe := s.refreshBatchPushOutcomes(rollbackCtx, errCommit, eligible)
+	// Unknown items are absent from the outcome map. Only rewind the whole
+	// local tree when none of the pushed blobs could be identified.
+	if len(pushOutcomes) == 0 {
 		errReset := s.resetGitWorkspaceAfterFailedSaveLocked(remoteState, localHead, commitPaths...)
 		outcome := cliproxyauth.SaveOutcomeUncertain
 		if remoteOutcomeKnown && errProbe == nil && errReset == nil {
@@ -242,33 +201,10 @@ func (s *GitTokenStore) saveRefreshBatch(requests []*gitRefreshSaveRequest) []gi
 
 	for _, candidate := range eligible {
 		switch pushOutcomes[candidate] {
+		case gitRefreshPushCommitted:
+			complete(candidate.requestIndex, candidate.path, candidate.mirrorCommitted(rollbackCtx, root))
 		case gitRefreshPushSuperseded:
-			candidate.runtime.restore(candidate.request.auth)
-			var errMirror error
-			if candidate.remoteExists {
-				_, errMirror = writeAuthFileAtomicallyAtRootWithReceiptTransactionTargetLockedContext(
-					authRollbackContext(batchCtx),
-					root,
-					candidate.target,
-					candidate.remoteData,
-					&candidate.local,
-				)
-			} else {
-				errMirror = removeAuthFileAtRootTransactionTargetLockedContext(
-					authRollbackContext(batchCtx),
-					root,
-					candidate.target,
-				)
-			}
-			if errMirror != nil {
-				complete(candidate.requestIndex, "", cliproxyauth.NewSaveOutcomeError(
-					cliproxyauth.SaveOutcomeUncertain,
-					fmt.Errorf("git token store: superseded refresh local mirror could not be reconciled: %w", errMirror),
-				))
-				continue
-			}
-			complete(candidate.requestIndex, "", gitRefreshRolledBack(cliproxyauth.ErrRefreshPersistenceSuperseded))
-			continue
+			complete(candidate.requestIndex, "", candidate.mirrorSuperseded(rollbackCtx, root))
 		case gitRefreshPushUnknown:
 			candidate.runtime.restore(candidate.request.auth)
 			complete(candidate.requestIndex, "", cliproxyauth.NewSaveOutcomeError(
@@ -278,26 +214,54 @@ func (s *GitTokenStore) saveRefreshBatch(requests []*gitRefreshSaveRequest) []gi
 					wrapOptionalError("git token store: verify refresh item after push failure", errProbe),
 				),
 			))
-			continue
 		}
-		_, errWrite := writeAuthFileAtomicallyAtRootWithReceiptTransactionTargetLockedContext(
-			authRollbackContext(batchCtx),
-			root,
-			candidate.target,
-			candidate.data,
-			&candidate.local,
-		)
-		if errWrite != nil {
-			complete(candidate.requestIndex, candidate.path, cliproxyauth.NewSaveOutcomeError(
-				cliproxyauth.SaveOutcomeCommitted,
-				fmt.Errorf("git token store: refresh batch committed but local mirror update failed: %w", errWrite),
-			))
-			continue
-		}
-		markProxyBindingMemoryPersistence(candidate.request.ctx, candidate.request.auth, candidate.path, candidate.data)
-		complete(candidate.requestIndex, candidate.path, nil)
 	}
 	return results
+}
+
+func (candidate *gitRefreshBatchCandidate) mirrorCommitted(ctx context.Context, root *os.Root) error {
+	_, errWrite := writeAuthFileAtomicallyAtRootWithReceiptTransactionTargetLockedContext(
+		ctx,
+		root,
+		candidate.target,
+		candidate.data,
+		&candidate.local,
+	)
+	if errWrite != nil {
+		return cliproxyauth.NewSaveOutcomeError(
+			cliproxyauth.SaveOutcomeCommitted,
+			fmt.Errorf("git token store: refresh batch committed but local mirror update failed: %w", errWrite),
+		)
+	}
+	markProxyBindingMemoryPersistence(candidate.request.ctx, candidate.request.auth, candidate.path, candidate.data)
+	return nil
+}
+
+func (candidate *gitRefreshBatchCandidate) mirrorSuperseded(ctx context.Context, root *os.Root) error {
+	candidate.runtime.restore(candidate.request.auth)
+	var errMirror error
+	if candidate.remoteExists {
+		_, errMirror = writeAuthFileAtomicallyAtRootWithReceiptTransactionTargetLockedContext(
+			ctx,
+			root,
+			candidate.target,
+			candidate.remoteData,
+			&candidate.local,
+		)
+	} else {
+		errMirror = removeAuthFileAtRootTransactionTargetLockedContext(
+			ctx,
+			root,
+			candidate.target,
+		)
+	}
+	if errMirror != nil {
+		return cliproxyauth.NewSaveOutcomeError(
+			cliproxyauth.SaveOutcomeUncertain,
+			fmt.Errorf("git token store: superseded refresh local mirror could not be reconciled: %w", errMirror),
+		)
+	}
+	return gitRefreshRolledBack(cliproxyauth.ErrRefreshPersistenceSuperseded)
 }
 
 type gitRefreshCompletion func(index int, path string, err error)
@@ -522,7 +486,13 @@ func (s *GitTokenStore) refreshBatchPushOutcomes(
 	if !pushAttempted {
 		return outcomes, true, nil
 	}
-	latestState, errLatest := s.remoteBranchPreconditionLocked(ctx)
+	verificationTimeout := s.refreshBatchVerificationTimeout
+	if verificationTimeout <= 0 {
+		verificationTimeout = gitRefreshBatchVerificationTimeout
+	}
+	verificationCtx, cancel := context.WithTimeout(ctx, verificationTimeout)
+	defer cancel()
+	latestState, errLatest := s.remoteBranchPreconditionLocked(verificationCtx)
 	if errLatest != nil {
 		return outcomes, false, errLatest
 	}
@@ -547,7 +517,7 @@ func (s *GitTokenStore) refreshBatchPushOutcomes(
 			probeErrors = append(probeErrors, fmt.Errorf("inspect %s: %w", candidate.rel, errBlob))
 			continue
 		}
-		if blob.exists && jsonEqual(blob.data, candidate.data) {
+		if blob.exists && jsonsemantic.Equal(blob.data, candidate.data) {
 			outcomes[candidate] = gitRefreshPushCommitted
 		} else {
 			candidate.remoteExists = blob.exists

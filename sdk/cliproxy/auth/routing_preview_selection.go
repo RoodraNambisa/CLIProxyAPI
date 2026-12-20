@@ -76,8 +76,8 @@ func (p *previewScope) findBinding() (string, bool) {
 		p.query.Model = model
 	}
 	p.manager.mu.RLock()
-	index := p.manager.authIndexesByID[id]
-	unique := len(p.manager.authIDsByIndex[index]) == 1
+	index := p.manager.indexes.byID[id]
+	unique := len(p.manager.indexes.byIndex[index]) == 1
 	p.manager.mu.RUnlock()
 	return index, index != "" && unique
 }

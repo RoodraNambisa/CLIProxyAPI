@@ -26,6 +26,7 @@ import (
 
 type parallelImageExecutor struct {
 	*imageCaptureExecutor
+	workers             sync.WaitGroup
 	active, peak, calls atomic.Int32
 	entered             chan string
 	release             chan struct{}
@@ -85,7 +86,7 @@ func (e *parallelImageExecutor) Execute(ctx context.Context, a *auth.Auth, _ cor
 }
 func (e *parallelImageExecutor) ExecuteStream(ctx context.Context, a *auth.Auth, _ core.Request, opts core.Options) (*core.StreamResult, error) {
 	chunks := make(chan core.StreamChunk)
-	go func() {
+	e.workers.Go(func() {
 		defer close(chunks)
 		defer e.active.Add(-1)
 		if err := e.enter(ctx, a, opts); err != nil {
@@ -109,7 +110,7 @@ func (e *parallelImageExecutor) ExecuteStream(ctx context.Context, a *auth.Auth,
 				return
 			}
 		}
-	}()
+	})
 	return &core.StreamResult{Chunks: chunks}, nil
 }
 func parallelImagesHandler(t *testing.T, concurrency int) (*OpenAIImagesAPIHandler, *parallelImageExecutor) {
@@ -151,6 +152,21 @@ func waitParallelDone(t *testing.T, done <-chan struct{}) {
 		t.Fatal("parallel aggregation did not finish")
 	}
 }
+
+// Call after the handler stops dispatching jobs. The auth wrapper can
+// return before the canceled executor observes its context. Join the
+// actual workers, including any registered but not yet scheduled.
+func (e *parallelImageExecutor) waitForStreamWorkers(t *testing.T) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { e.workers.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatalf("canceled streams did not exit: %d active", e.active.Load())
+	}
+}
+
 func TestWebImageParallelAggregation(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		t.Run(fmt.Sprint(stream), func(t *testing.T) {
@@ -230,12 +246,7 @@ func TestWebImageParallelCancellationAndFailure(t *testing.T) {
 					cancel()
 				}
 				waitParallelDone(t, done)
-				// The auth stream wrapper may close its output before the canceled
-				// executor goroutine has returned; require bounded cleanup.
-				deadline := time.Now().Add(time.Second)
-				for e.active.Load() != 0 && time.Now().Before(deadline) {
-					time.Sleep(time.Millisecond)
-				}
+				e.waitForStreamWorkers(t)
 				if (failure && e.calls.Load() != 10) || (!failure && e.calls.Load() > 3) || e.active.Load() != 0 {
 					t.Fatalf("continued or leaked: calls=%d active=%d", e.calls.Load(), e.active.Load())
 				}
@@ -311,6 +322,7 @@ func TestWebImageParallelSharedImageTimeout(t *testing.T) {
 			h.Cfg.Images.ChatGPTWeb.RequestTimeoutSeconds = 1
 			w, done := runParallelImages(h, t.Context(), stream, 10)
 			waitParallelDone(t, done)
+			e.waitForStreamWorkers(t)
 			if e.active.Load() != 0 || e.calls.Load() != 3 {
 				t.Fatalf("budget launched more work or leaked: %d %d", e.calls.Load(), e.active.Load())
 			}

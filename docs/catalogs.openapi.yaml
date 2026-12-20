@@ -1,0 +1,227 @@
+openapi: 3.0.3
+info:
+  title: CPA model catalogs and routing identities
+  version: 1.0.0
+  description: These operations distinguish the embedded or updated catalog from models currently served. A model
+    listed for a channel is not a guarantee of upstream authorization or support for every transport.
+servers:
+  - url: /v0/management
+security:
+  - managementBearer: []
+  - managementHeader: []
+paths:
+  /available-models:
+    get:
+      operationId: listAvailableModels
+      summary: List unique sorted IDs in the live registry
+      description: Management scope. The server does not select a downstream API key or send a test request. An empty data
+        array is distinct from a failed lookup.
+      responses:
+        "200":
+          description: List unique sorted IDs in the live registry
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AvailableModels" }
+        "404": { $ref: "#/components/responses/HTTP404" }
+  /model-definitions/{channel}:
+    get:
+      operationId: listChannelModels
+      summary: Read definitions for a provider channel
+      parameters:
+        - in: path
+          name: channel
+          required: true
+          description: Provider channel name, for example codex.
+          schema: { type: string }
+      responses:
+        "200":
+          description: Read definitions for a provider channel
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ModelDefinitions" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "410": { $ref: "#/components/responses/HTTP410" }
+  /model-definitions/status:
+    get:
+      operationId: getCatalogStatus
+      summary: Inspect the three independent catalog sources
+      responses:
+        "200":
+          description: Inspect the three independent catalog sources
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Catalogs" }
+  /model-definitions/refresh:
+    post:
+      operationId: refreshCatalogs
+      summary: Refresh configured catalog sources
+      description: The response contains every catalog. Check the selected catalog error, running and changed fields.
+        Success does not imply a change.
+      parameters:
+        - in: query
+          name: catalog
+          description: Omit to refresh all three.
+          schema:
+            type: string
+            enum: [catalog, codex-catalog, devin-catalog]
+      responses:
+        "200":
+          description: Refresh configured catalog sources
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Catalogs" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+  /routing/credential-options:
+    get:
+      operationId: listRoutingCredentialOptions
+      summary: List local credential labels for older editors
+      description: Use the POST lookup from routing-preview.openapi.yaml to resolve a page or a subset of names.
+      responses:
+        "200":
+          description: List local credential labels for older editors
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [credentials]
+                properties:
+                  credentials:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, provider, priority, disabled]
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        provider: { type: string }
+                        priority: { type: integer, format: int64 }
+                        disabled: { type: boolean }
+        "503": { $ref: "#/components/responses/HTTP503" }
+  /routing/session-bindings/unbind:
+    post:
+      operationId: unbindRoutingSession
+      summary: Remove a session binding or all bindings for one credential
+      description: Supply exactly one non-empty identifier. The 4096 byte body limit applies to the entire JSON request.
+        Removing a binding does not disable the credential or require another credential to win selection.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [session_id]
+                  properties:
+                    session_id:
+                      type: string
+                      minLength: 1
+                - type: object
+                  required: [auth_index]
+                  properties:
+                    auth_index:
+                      type: string
+                      minLength: 1
+      responses:
+        "200":
+          description: Remove a session binding or all bindings for one credential
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [removed]
+                properties:
+                  removed: { type: integer, format: int64 }
+        "400": { $ref: "#/components/responses/HTTP400" }
+components:
+  securitySchemes:
+    managementBearer:
+      type: http
+      scheme: bearer
+    managementHeader:
+      type: apiKey
+      in: header
+      name: X-Management-Key
+  parameters: {}
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+        code: { type: string }
+    Saved:
+      type: object
+      required: [status, applied]
+      properties:
+        status: { type: string }
+        applied: { type: boolean }
+        restart_required: { type: boolean }
+        restart_fields:
+          type: array
+          items: { type: string }
+    CatalogStatus:
+      type: object
+      required: [source, running, changed]
+      properties:
+        source: { type: string }
+        running: { type: boolean }
+        changed: { type: boolean }
+        attempted_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        changed_providers:
+          type: array
+          items: { type: string }
+        error: { type: string }
+    Catalogs:
+      type: object
+      required: [catalog, codex-catalog, devin-catalog]
+      properties:
+        catalog: { $ref: "#/components/schemas/CatalogStatus" }
+        codex-catalog: { $ref: "#/components/schemas/CatalogStatus" }
+        devin-catalog: { $ref: "#/components/schemas/CatalogStatus" }
+    AvailableModels:
+      type: object
+      required: [object, data]
+      properties:
+        object:
+          type: string
+          enum: [list]
+        data:
+          type: array
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: { type: string }
+    ModelDefinitions:
+      type: object
+      required: [channel, models]
+      properties:
+        channel: { type: string }
+        models:
+          type: array
+          items:
+            type: object
+            required: [id]
+            properties:
+              id: { type: string }
+  responses:
+    HTTP404:
+      description: Requested item not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    HTTP400:
+      description: Invalid request or unsupported parameters
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    HTTP410:
+      description: Channel has been retired
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    HTTP503:
+      description: Service or configuration unavailable
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

@@ -427,14 +427,15 @@ func TestManagerCloseExecutorsWaitsForRejectedLateRegistrationClose(t *testing.T
 
 func TestManagerCloseExecutorsWaitsForRegistrationAfterCloseSeal(t *testing.T) {
 	manager := NewManager(nil, nil, nil)
-	done := make(chan struct{})
-	manager.executorLifecycleMu.Lock()
-	manager.executorsClosed = true
-	manager.executorCloseSealed = true
-	manager.executorsCloseDone = done
-	manager.executorLifecycleMu.Unlock()
-	manager.executorCloseWG.Done()
-
+	transport := &shutdownTestTransport{started: make(chan struct{}), release: make(chan struct{})}
+	manager.SetRoundTripperProvider(transport)
+	done := make(chan error, 1)
+	go func() { done <- manager.CloseExecutors() }()
+	select {
+	case <-transport.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("transport drain did not start")
+	}
 	late := &blockingLifecycleReplaceAwareExecutor{
 		replaceAwareExecutor: &replaceAwareExecutor{id: "antigravity"},
 		closeStart:           make(chan struct{}),
@@ -452,7 +453,7 @@ func TestManagerCloseExecutorsWaitsForRegistrationAfterCloseSeal(t *testing.T) {
 		t.Fatal("late executor close did not start")
 	}
 
-	go manager.closeExecutors(nil, done)
+	close(transport.release)
 	select {
 	case <-done:
 		t.Fatal("executor shutdown completed before sealed late close")
@@ -465,15 +466,12 @@ func TestManagerCloseExecutorsWaitsForRegistrationAfterCloseSeal(t *testing.T) {
 		t.Fatal("late registration did not finish")
 	}
 	select {
-	case <-done:
+	case closeErr := <-done:
+		if !errors.Is(closeErr, late.closeErr) {
+			t.Fatalf("executor shutdown error = %v, want %v", closeErr, late.closeErr)
+		}
 	case <-time.After(time.Second):
 		t.Fatal("executor shutdown did not finish after sealed late close")
-	}
-	manager.executorLifecycleMu.Lock()
-	closeErr := manager.executorsCloseErr
-	manager.executorLifecycleMu.Unlock()
-	if !errors.Is(closeErr, late.closeErr) {
-		t.Fatalf("executor shutdown error = %v, want %v", closeErr, late.closeErr)
 	}
 }
 
@@ -691,5 +689,55 @@ func TestManagerAuthInstanceOwnersConcurrentBind(t *testing.T) {
 		if len(calls) != 1 || calls[0] != wantCall {
 			t.Fatalf("%s cleanup calls = %#v, want [%#v]", name, calls, wantCall)
 		}
+	}
+}
+
+// Transport shutdown happens after existing executor replacements have drained.
+type shutdownTestTransport struct{ started, release chan struct{} }
+
+func (*shutdownTestTransport) RoundTripperFor(*Auth) http.RoundTripper { return nil }
+func (t *shutdownTestTransport) CloseIdleConnections()                 { close(t.started); <-t.release }
+
+type retiringTestExecutor struct {
+	*replaceAwareExecutor
+	once             sync.Once
+	started, release chan struct{}
+	closed           chan struct{}
+}
+
+func (e *retiringTestExecutor) Close() error {
+	e.closed <- struct{}{}
+	e.once.Do(func() { close(e.started) })
+	<-e.release
+	return nil
+}
+
+func TestShutdownDoesNotCloseAnAlreadyRetiringExecutorTwice(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	retiring := &retiringTestExecutor{replaceAwareExecutor: &replaceAwareExecutor{id: "codex"}, started: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{}, 2)}
+	m.RegisterExecutor(retiring)
+	removed := make(chan struct{})
+	go func() { m.UnregisterExecutor("codex"); close(removed) }()
+	select {
+	case <-retiring.started:
+	case <-time.After(time.Second):
+		t.Fatal("retirement did not start")
+	}
+	m.BeginCloseExecutors()
+	rejected := make(chan struct{})
+	go func() { m.RegisterExecutor(retiring); close(rejected) }()
+	select {
+	case <-rejected:
+	case <-time.After(time.Second):
+		t.Error("rejected registration waited for its own close")
+	}
+	close(retiring.release)
+	<-removed
+	<-rejected
+	if err := m.CloseExecutors(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(retiring.closed); n != 1 {
+		t.Fatalf("executor closed %d times, want once", n)
 	}
 }

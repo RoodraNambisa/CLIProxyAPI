@@ -1,8 +1,6 @@
 package responses
 
 import (
-	"bytes"
-	"context"
 	"regexp"
 	"strings"
 
@@ -72,6 +70,9 @@ func (st *claudeToResponsesState) searchBlock(index int, cb gjson.Result, seq fu
 		}
 		out := st.noteOutputIndex(index, seq)
 		st.Searches[index] = &claudeSearch{id: id, query: cb.Get("input.query").Str}
+		if !st.stream {
+			return nil
+		}
 		return append(out, st.searchEvent(index, "in_progress", seq()))
 	}
 	for i, search := range st.Searches {
@@ -79,23 +80,11 @@ func (st *claudeToResponsesState) searchBlock(index int, cb gjson.Result, seq fu
 			if content := cb.Get("content"); content.IsArray() || content.IsObject() {
 				search.results = content.Raw
 			}
-			return [][]byte{st.searchEvent(i, "completed", seq())}
-		}
-	}
-	return nil
-}
-
-// The Claude executor requests SSE even for non-streaming Responses. Reuse
-// the streaming block pairing when the upstream returns server tools.
-func aggregateClaudeSearch(ctx context.Context, model string, original, request, raw []byte) []byte {
-	var state any
-	for line := range bytes.SplitSeq(raw, []byte{'\n'}) {
-		for _, event := range ConvertClaudeResponseToOpenAIResponses(ctx, model, original, request, line, &state) {
-			if _, data, ok := bytes.Cut(event, []byte("\ndata: ")); ok {
-				if kind := gjson.GetBytes(data, "type").Str; kind == "response.completed" || kind == "response.incomplete" {
-					return []byte(gjson.GetBytes(data, "response").Raw)
-				}
+			if !st.stream {
+				st.ItemDone[i] = true
+				return nil
 			}
+			return [][]byte{st.searchEvent(i, "completed", seq())}
 		}
 	}
 	return nil

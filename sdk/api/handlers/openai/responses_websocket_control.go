@@ -296,13 +296,13 @@ func (s *responsesSocket) recordTerminal(id string, successful bool) {
 
 func (s *responsesSocket) deliveredParent(raw []byte) bool {
 	return s.lastTerminalOK && s.lastTerminalID != "" &&
-		gjson.GetBytes(raw, "previous_response_id").Str == s.lastTerminalID
+		websocketParentField(raw).Str == s.lastTerminalID
 }
 
 // For an idle control the dispatcher must verify the original binding first.
 // The executor applies credential tool policy to the control before sending it.
 func (s *responsesSocket) idleRequest(raw []byte) ([]byte, error) {
-	id := gjson.GetBytes(raw, "previous_response_id")
+	id := websocketParentField(raw)
 	if !s.steering || s.bound.AuthID == "" || id.Type != gjson.String || strings.TrimSpace(id.Str) == "" || s.waiting != "" {
 		return nil, errors.New("response.steer requires an established Codex websocket and previous_response_id")
 	}
@@ -323,11 +323,11 @@ func (s *responsesSocket) prepare(c *gin.Context, h *OpenAIResponsesAPIHandler, 
 		return nil, nil, core.ErrNoActiveResponse
 	}
 	if s.bound.AuthID != "" {
-		scope := conversations.requestScope(payload, c.Request.Header)
+		scope := conversations.requestScope(payload, c.Request.Header, websocketParentField(payload).Str)
 		if err = s.validateBinding(c, h, gjson.GetBytes(payload, "model").Str, scope.Key()); err != nil {
 			return nil, nil, err
 		}
-		if s.waiting != "" && gjson.GetBytes(payload, "previous_response_id").Str != s.waiting {
+		if s.waiting != "" && websocketParentField(payload).Str != s.waiting {
 			return nil, nil, errors.New("continue the response waiting for required input")
 		}
 	}
@@ -349,7 +349,7 @@ func (s *responsesSocket) prepare(c *gin.Context, h *OpenAIResponsesAPIHandler, 
 }
 
 func (s *responsesSocket) normalize(payload []byte, conversation *responsesWebsocketConversation, incremental bool) ([]byte, []byte, *interfaces.ErrorMessage) {
-	if conversation.replayReason != 0 && gjson.GetBytes(payload, "previous_response_id").Str == "" {
+	if conversation.replayReason != 0 && websocketParentField(payload).Str == "" {
 		kind := gjson.GetBytes(payload, "type").Str
 		if s.bound.AuthID != "" && !incremental || kind == wsRequestTypeAppend {
 			return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: core.NewUpstreamWebsocketReplayRequiredError()}
@@ -364,7 +364,7 @@ func (s *responsesSocket) normalize(payload []byte, conversation *responsesWebso
 		if !incremental {
 			return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: core.NewUpstreamWebsocketReplayRequiredError()}
 		}
-		if gjson.GetBytes(payload, "previous_response_id").Str == "" {
+		if websocketParentField(payload).Str == "" {
 			switch gjson.GetBytes(payload, "type").Str {
 			case wsRequestTypeCreate:
 				// A standalone create must never replay a steered transcript.

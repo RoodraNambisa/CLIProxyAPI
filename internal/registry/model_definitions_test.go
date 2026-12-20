@@ -1,7 +1,8 @@
 package registry
 
 import (
-	"slices"
+	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -42,17 +43,18 @@ func TestGetCodexPlusModels_NoLongerIncludesBuiltInImageModel(t *testing.T) {
 	assertCodexModelsDoNotContain(t, GetCodexPlusModels(), "gpt-image-2")
 }
 
-func TestGetCodexProModels_StillIncludesSpark(t *testing.T) {
-	models := GetCodexProModels()
-	for _, model := range models {
-		if model == nil {
-			continue
-		}
-		if model.ID == codexSparkModelID {
-			return
+func TestCodexRetiredModelsOnlyRetainExplicitAliasMetadata(t *testing.T) {
+	for tier, models := range map[string][]*ModelInfo{
+		"free": GetCodexFreeModels(), "plus": GetCodexPlusModels(), "team": GetCodexTeamModels(), "pro": GetCodexProModels(),
+	} {
+		for _, id := range []string{codexSparkModelID, "gpt-5.4", "gpt-5.4-mini", "gpt-5.5"} {
+			assertCodexModelsDoNotContain(t, models, id)
+			allowed := (id != codexSparkModelID || tier == "pro") && (id != "gpt-5.4" || tier != "free")
+			if (LegacyModelAlias("codex", id, tier) != nil) != allowed {
+				t.Errorf("%s: alias metadata for %s, want %t", tier, id, allowed)
+			}
 		}
 	}
-	t.Fatalf("expected codex pro models to include %q", codexSparkModelID)
 }
 
 func TestGetCodexProModels_NoLongerIncludesBuiltInImageModel(t *testing.T) {
@@ -74,11 +76,14 @@ func TestGetCodexPlusModels_ExcludesSpark(t *testing.T) {
 	}
 }
 
-func TestGetCodexModels_GPT55Availability(t *testing.T) {
-	assertCodexModelsContain(t, GetCodexFreeModels(), "gpt-5.5")
-	assertCodexModelsContain(t, GetCodexPlusModels(), "gpt-5.5")
-	assertCodexModelsContain(t, GetCodexTeamModels(), "gpt-5.5")
-	assertCodexModelsContain(t, GetCodexProModels(), "gpt-5.5")
+func TestCodexClientFallbackIsNotADiscoverablePlanModel(t *testing.T) {
+	embedded, _ := CodexClientMinimumVersions("gpt-5.5")
+	if embedded == "" {
+		t.Fatal("missing fallback")
+	}
+	for _, plan := range [][]*ModelInfo{GetCodexFreeModels(), GetCodexPlusModels(), GetCodexTeamModels(), GetCodexProModels()} {
+		assertCodexModelsContain(t, plan, "gpt-6-chat-thinking")
+	}
 }
 
 func TestGetCodexModels_GPT56Availability(t *testing.T) {
@@ -131,74 +136,23 @@ func TestGetStaticModelDefinitionsByChannel_XAIAliases(t *testing.T) {
 }
 
 func TestGetAntigravityModelsMatchesUpstreamCatalog(t *testing.T) {
-	want := []string{
-		"claude-opus-4-6-thinking",
-		"claude-sonnet-4-6",
-		"gemini-3-flash",
-		"gemini-3-flash-agent",
-		"gemini-3.1-flash-image",
-		"gemini-pro-agent",
-		"gemini-3.1-pro-low",
-		"gpt-oss-120b-medium",
-		"gemini-3.1-flash-lite",
-		"gemini-3.5-flash-low",
-		"gemini-3.5-flash-extra-low",
+	var bundled staticModelsJSON
+	if err := json.Unmarshal(embeddedModelsJSON, &bundled); err != nil {
+		t.Fatal(err)
 	}
 	models := GetAntigravityModels()
-	if len(models) != len(want) {
-		t.Fatalf("Antigravity model count = %d, want %d", len(models), len(want))
+	if len(models) == 0 || !reflect.DeepEqual(models, bundled.Antigravity) {
+		t.Fatal("published models, order or metadata differ from the locked Antigravity catalog")
 	}
-	for i, model := range models {
-		if model == nil {
-			t.Fatalf("Antigravity model %d is nil", i)
-		}
-		if model.ID != want[i] {
-			t.Fatalf("Antigravity model %d = %q, want %q", i, model.ID, want[i])
-		}
-		if model.Object != "model" || model.OwnedBy != "antigravity" || model.Type != "antigravity" {
-			t.Fatalf("Antigravity model %q ownership metadata = (%q, %q, %q)", model.ID, model.Object, model.OwnedBy, model.Type)
+	for _, m := range models {
+		if m == nil || m.Object != "model" || m.OwnedBy != "antigravity" || m.Type != "antigravity" {
+			t.Fatalf("invalid Antigravity metadata: %#v", m)
 		}
 	}
-
-	type metadata struct {
-		displayName string
-		context     int
-		maxTokens   int
-		thinkingMin int
-		thinkingMax int
-		levels      []string
-	}
-	wantMetadata := map[string]metadata{
-		"gemini-3-flash-agent": {
-			displayName: "Gemini 3.5 Flash (High)", context: 1048576, maxTokens: 65536,
-			thinkingMin: 128, thinkingMax: 32768, levels: []string{"minimal", "low", "medium", "high"},
-		},
-		"gemini-pro-agent": {
-			displayName: "Gemini 3.1 Pro (High)", context: 1048576, maxTokens: 65535,
-			thinkingMin: 1, thinkingMax: 65535, levels: []string{"low", "medium", "high"},
-		},
-		"gemini-3.5-flash-low": {
-			displayName: "Gemini 3.5 Flash (Medium)", context: 1048576, maxTokens: 65535,
-			thinkingMin: 1, thinkingMax: 65535, levels: []string{"low", "medium", "high"},
-		},
-		"gemini-3.5-flash-extra-low": {
-			displayName: "Gemini 3.5 Flash (Low)", context: 1048576, maxTokens: 65535,
-			thinkingMin: 1, thinkingMax: 65535, levels: []string{"low", "medium", "high"},
-		},
-	}
-	for _, model := range models {
-		wantModel, ok := wantMetadata[model.ID]
-		if !ok {
-			continue
-		}
-		if model.Name != model.ID || model.DisplayName != wantModel.displayName || model.Description != wantModel.displayName {
-			t.Fatalf("Antigravity model %q names = (%q, %q, %q)", model.ID, model.Name, model.DisplayName, model.Description)
-		}
-		if model.ContextLength != wantModel.context || model.MaxCompletionTokens != wantModel.maxTokens {
-			t.Fatalf("Antigravity model %q limits = (%d, %d)", model.ID, model.ContextLength, model.MaxCompletionTokens)
-		}
-		if model.Thinking == nil || model.Thinking.Min != wantModel.thinkingMin || model.Thinking.Max != wantModel.thinkingMax || !model.Thinking.DynamicAllowed || !slices.Equal(model.Thinking.Levels, wantModel.levels) {
-			t.Fatalf("Antigravity model %q thinking = %#v", model.ID, model.Thinking)
+	for _, id := range []string{"gemini-4-argon-high", "gemini-4-neon-xhigh", "gemini-3.8-flash-high", "gemini-3.5-flash-lite"} {
+		m := LookupStaticModelInfoForProvider(id, "antigravity")
+		if m == nil || m.Name != id || m.ContextLength <= 0 || m.MaxCompletionTokens <= 0 || m.Thinking == nil || len(m.Thinking.Levels) == 0 || !m.SupportsWebSearch {
+			t.Errorf("incomplete metadata for %s: %+v", id, m)
 		}
 	}
 }
@@ -227,5 +181,52 @@ func TestClientSupportsWebSearchUsesSelectedClientAndUpstreamModel(t *testing.T)
 	}
 	if registryRef.ClientSupportsWebSearch("unknown-client", "gemini-web-search-test") {
 		t.Fatal("unknown client must not support web search")
+	}
+}
+
+func TestRetiredModelsDoNotOverrideCurrentProviderOrCustomSource(t *testing.T) {
+	preserveModelCatalogs(t)
+	const id = "gemini-3.5-flash-lite"
+	for _, provider := range []string{"antigravity", "gemini"} {
+		info := LookupStaticModelInfoForProvider(id, provider)
+		if info == nil || info.Type != provider {
+			t.Fatalf("%s: shared slug returned wrong source: %+v", provider, info)
+		}
+	}
+	for _, provider := range []string{"codex", "vertex", "antigravity"} {
+		if len(retiredModels()[provider]) == 0 {
+			t.Fatalf("missing metadata %s", provider)
+		}
+	}
+	current := getModels()
+	custom := *current
+	custom.custom = true
+	changed := modelsCatalogStore.publishModels(&custom)
+	if len(changed) != 3 {
+		t.Fatalf("providers requiring alias re-evaluation: %v", changed)
+	}
+	if LegacyModelAlias("codex", "gpt-5.5", "pro") != nil || LookupStaticModelInfo("gpt-5.5") != nil {
+		t.Fatal("older metadata overrode custom catalog")
+	}
+}
+
+func TestOlderSourcesUseBundledOptionalSections(t *testing.T) {
+	preserveModelCatalogs(t)
+	current := getModels()
+	older := *current
+	older.GoogleUltra, older.Meta, older.Copilot = nil, nil, nil
+	if changed := modelsCatalogStore.publishModels(&older); len(changed) > 0 {
+		t.Fatalf("identical effective catalog triggered refresh: %v", changed)
+	}
+	for provider, read := range map[string]func() []*ModelInfo{"copilot": GetCopilotModels, "meta": GetMetaModels, "google-ultra": GetGoogleUltraModels} {
+		got := read()
+		if len(got) == 0 || !reflect.DeepEqual(got, current.modelsForLookup(provider)) {
+			t.Errorf("fallback drift for %s", provider)
+			continue
+		}
+		got[0].ID = "mutated"
+		if read()[0].ID == "mutated" {
+			t.Errorf("%s fallback was not cloned", provider)
+		}
 	}
 }

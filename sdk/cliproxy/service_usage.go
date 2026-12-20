@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexcookie"
-	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	internalusage "github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -18,13 +17,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 	log "github.com/sirupsen/logrus"
 )
-
-func validateUsageMemoryConfig(cfg *config.Config) error {
-	if cfg == nil {
-		return nil
-	}
-	return internalconfig.ValidateUsageMemoryLimits(cfg.UsageStatisticsMemoryMaxDetails, cfg.UsageStatisticsMemoryRetentionDays)
-}
 
 type usagePersistenceSettings struct {
 	enabled       bool

@@ -40,7 +40,7 @@ func TestProxyCredentialSummariesIncludeLinkedBindingConsumers(t *testing.T) {
 		"refresh_strategy": "codex_source", "source_auth_id": source.ID, "source_credential_uid": "uid",
 	}}
 	m.auths[source.ID], m.auths[web.ID] = source, web
-	m.dependencyDependentIDs["uid"] = map[string]struct{}{web.ID: {}}
+	m.indexes.relations.dependents["uid"] = map[string]struct{}{web.ID: {}}
 	items := m.ProxyCredentialSummaries([]string{source.ID})
 	if len(items) != 2 {
 		t.Fatal(items)

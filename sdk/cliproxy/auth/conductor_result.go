@@ -333,12 +333,12 @@ func (m *Manager) resultCatalogCurrentLocked(auth *Auth) bool {
 		return false
 	}
 	id := strings.TrimSpace(auth.ID)
-	prev := m.managementAuthCatalog[id]
+	prev := m.indexes.management[id]
 	if prev == nil || prev.Status != StatusActive || prev.LastError != nil || prev.StatusMessage != "" ||
 		prev.Disabled || prev.Unavailable || prev.fillOrderRecord != auth.fillOrderRecord ||
 		prev.ID != id || prev.Index != strings.TrimSpace(auth.Index) || prev.Provider != strings.TrimSpace(auth.Provider) ||
 		prev.FileName != strings.TrimSpace(auth.FileName) || prev.Label != strings.TrimSpace(auth.Label) ||
-		m.usageAuthCatalog[id] != usageAuthInfoLocked(auth, auth.Index) {
+		m.indexes.usage[id] != usageAuthInfoLocked(auth, auth.Index) {
 		return false
 	}
 	// Count the selected keys as well as comparing values to catch deletions.
@@ -358,7 +358,7 @@ func (m *Manager) resultCatalogCurrentLocked(auth *Auth) bool {
 	for _, key := range managementCatalogMetadataKeys {
 		value, ok := managementCatalogScalar(auth.Metadata[key])
 		if !ok && key == "plan_type" {
-			if plan := strings.TrimSpace(m.authPlanTypesByID[id]); plan != "" {
+			if plan := strings.TrimSpace(m.indexes.plans[id]); plan != "" {
 				value, ok = plan, true
 			}
 		}

@@ -800,8 +800,8 @@ func TestCloseExecutorsCancelsUnconsumedStreamProducer(t *testing.T) {
 	auth := resultPersistenceTestAuth("result-persistence-close-stream", 10)
 	store := newResultPersistenceTestStore(1, 1, auth)
 	manager := NewManager(store, &FillFirstSelector{}, nil)
-	manager.resultProducerWaitTimeout = 20 * time.Millisecond
-	manager.resultProducerCancelWait = 500 * time.Millisecond
+	manager.producers.waitTimeout = 20 * time.Millisecond
+	manager.producers.cancelWait = 500 * time.Millisecond
 	executor := &resultPersistenceHangingStreamExecutor{
 		chatGPTWebUnauthorizedRefreshExecutor: &chatGPTWebUnauthorizedRefreshExecutor{},
 		remaining:                             make(chan cliproxyexecutor.StreamChunk, 1),
@@ -1015,8 +1015,8 @@ func TestCloseExecutorsAbandonsProducerThatIgnoresCancellation(t *testing.T) {
 	auth := resultPersistenceTestAuth("result-persistence-close-abandoned", 10)
 	store := newResultPersistenceTestStore(1, 1, auth)
 	manager := NewManager(store, &FillFirstSelector{}, nil)
-	manager.resultProducerWaitTimeout = 20 * time.Millisecond
-	manager.resultProducerCancelWait = 20 * time.Millisecond
+	manager.producers.waitTimeout = 20 * time.Millisecond
+	manager.producers.cancelWait = 20 * time.Millisecond
 	releaseExecution := make(chan struct{})
 	executor := &resultPersistenceIgnoringCancelExecutor{
 		chatGPTWebUnauthorizedRefreshExecutor: &chatGPTWebUnauthorizedRefreshExecutor{},

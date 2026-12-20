@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -263,5 +264,24 @@ func TestLiveCallStoreHangupRaces(t *testing.T) {
 				t.Fatal("late cleanup acquired a released call")
 			}
 		})
+	}
+}
+
+func TestLiveCallStoreReservesIDUntilRollbackEnds(t *testing.T) {
+	s := newCallStore()
+	defer s.close()
+	call, _ := newCallFixture(t, "call_pending_cleanup", callOwner{1})
+	if !s.beginRollback(call.id) || s.beginRollback(call.id) {
+		t.Fatal("only one operation may own cleanup")
+	}
+	if err := s.put(call); !errors.Is(err, errCallIDConflict) {
+		t.Fatalf("a pending hangup could close a new call: %v", err)
+	}
+	s.finishRollback(call.id)
+	if err := s.put(call); err != nil {
+		t.Fatalf("ID not released after cleanup: %v", err)
+	}
+	if s.beginRollback(call.id) {
+		t.Fatal("an established call must never be reclaimed as a failed allocation")
 	}
 }

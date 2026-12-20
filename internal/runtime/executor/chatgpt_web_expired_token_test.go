@@ -33,9 +33,9 @@ func TestChatGPTWebExpiredTokenCannotReachRuntimeEndpoints(t *testing.T) {
 	// Session expiry must not mask an already-expired access token.
 	auth.Metadata["expired"] = now.Add(90 * 24 * time.Hour).Format(time.RFC3339)
 	_, modelErr := executor.FetchModels(t.Context(), auth)
-	_, _, profileErr, quotaErr, _, _, _, _ := executor.fetchChatGPTWebAccountInfo(t.Context(), auth)
+	account := executor.fetchChatGPTWebAccountInfo(t.Context(), auth)
 	_, _, runtimeErr := executor.newRuntimeClientForRequest(t.Context(), auth)
-	for _, err := range []error{modelErr, profileErr, quotaErr, runtimeErr} {
+	for _, err := range []error{modelErr, account.profileErr, account.quotaErr, runtimeErr} {
 		var expired *chatgptwebauth.AccessTokenExpiredError
 		if !errors.As(err, &expired) {
 			t.Fatalf("expiry rejection missing: %v", err)

@@ -177,11 +177,11 @@ func TestUsageAuthInfoCatalogPreservesRuntimeLookup(t *testing.T) {
 func TestUsageAuthInfoHiddenIDDoesNotChangeIndexOwner(t *testing.T) {
 	const index = "1234abcdef123456"
 	m := &Manager{
-		authIDsByIndex: map[string]map[string]struct{}{index: {"a-safe": {}, "z-private": {}}},
-		usageAuthCatalog: map[string]UsageAuthInfo{
-			"a-safe":    {AuthIndex: index, ID: "a-safe", Label: "first"},
-			"z-private": {AuthIndex: index, Label: "second"},
-		},
+		indexes: credentialIndexes{byIndex: map[string]map[string]struct{}{index: {"a-safe": {}, "z-private": {}}},
+			usage: map[string]UsageAuthInfo{
+				"a-safe":    {AuthIndex: index, ID: "a-safe", Label: "first"},
+				"z-private": {AuthIndex: index, Label: "second"},
+			}},
 	}
 	for range 32 {
 		if got, ok := m.UsageAuthInfoByIndex(index); !ok || got.Label != "first" {

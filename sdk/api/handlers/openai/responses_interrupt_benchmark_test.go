@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
 )
@@ -15,7 +16,9 @@ import (
 func BenchmarkResponsesInterruptContinuation(b *testing.B) {
 	for _, length := range []int{1024, 1 << 20, 10 << 20} {
 		history := strings.Repeat("x", length)
-		previous := []byte(`{"model":"fixture","input":[{"role":"user","content":"prior"}]}`)
+
+		// Keep the large turn in the retained history for every mode.
+		previous := []byte(`{"model":"fixture","input":[{"role":"user","content":"prior"},{"role":"user","content":"` + history + `"}]}`)
 		delta := []byte(`{"type":"response.create","model":"fixture","previous_response_id":"interrupted","input":[{"role":"user","content":"next"}]}`)
 		full := []byte(`{"type":"response.create","model":"fixture","input":[{"role":"user","content":"prior"},{"role":"user","content":"` + history + `"},{"role":"user","content":"next"}]}`)
 		for _, mode := range []string{"normal", "delta", "full"} {
@@ -52,6 +55,7 @@ func BenchmarkResponsesInterruptContinuation(b *testing.B) {
 						sent = len(out)
 					}
 				}
+				b.ReportMetric(float64(len(c.lastRequest)), "history-B")
 				b.ReportMetric(float64(sent), "payload-B/op")
 			})
 		}
@@ -81,5 +85,31 @@ func TestWebsocketLargeEnvelopeMatchesSmallRequestEdits(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// Measure the three consumers of the retained request during a normal
+// continuation, with and without explicit defaults on a large transcript.
+func BenchmarkWebsocketBranchMetadata(b *testing.B) {
+	current := []byte(`{"type":"response.create","model":"fixture","previous_response_id":"prior","input":[{"role":"user","content":"next"}]}`)
+	const fields = `"instructions":"fixture","prompt_cache_key":"df73206a-b5fa-42a7-911a-898d5f89dd0b","client_metadata":{"x-codex-window-id":"fixture"}`
+	data := `"model":"fixture","input":[{"role":"user","content":"` + strings.Repeat("x", 1<<20) + `"}]`
+	for _, tc := range []struct{ name, body string }{
+		{"small", `"model":"fixture","input":[]`},
+		{"absent", data}, {"before", fields + "," + data}, {"after", data + "," + fields},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			previous := []byte("{" + tc.body + "}")
+			socket := &responsesSocket{}
+			conversation := &responsesWebsocketConversation{lastRequest: previous, lastResponseID: "prior", lastResponseOutput: []byte("[]")}
+			b.ReportAllocs()
+			for b.Loop() {
+				payload := helps.InheritCodexWebsocketRouting(current, previous)
+				_, history, failure := socket.normalize(payload, conversation, true)
+				if failure != nil || !sharedBranchDefaults(previous, history) {
+					b.Fatal("lost branch metadata")
+				}
+			}
+		})
 	}
 }

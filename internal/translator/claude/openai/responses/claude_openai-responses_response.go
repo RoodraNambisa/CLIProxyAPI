@@ -1,7 +1,6 @@
 package responses
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 )
 
 type claudeToResponsesState struct {
+	stream        bool
 	Searches      map[int]*claudeSearch
 	Seq           int
 	ResponseID    string
@@ -61,21 +61,38 @@ func emitEvent(event string, payload []byte) []byte {
 // ConvertClaudeResponseToOpenAIResponses converts Claude SSE to OpenAI Responses SSE events.
 func ConvertClaudeResponseToOpenAIResponses(ctx context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
 	if *param == nil {
-		*param = &claudeToResponsesState{FuncArgsBuf: make(map[int]*strings.Builder), FuncNames: make(map[int]string), FuncCallIDs: make(map[int]string), FuncDone: make(map[int]bool)}
-		(*param).(*claudeToResponsesState).ToolIdentities = claudeResponsesToolIdentities(originalRequestRawJSON, requestRawJSON)
-		(*param).(*claudeToResponsesState).TextBlocks = make(map[int]*claudeResponsesTextBlock)
-		(*param).(*claudeToResponsesState).ReasoningBlocks = make(map[int]*claudeResponsesTextBlock)
-		(*param).(*claudeToResponsesState).ItemDone = make(map[int]bool)
+		*param = &claudeToResponsesState{stream: true, ToolIdentities: claudeResponsesToolIdentities(originalRequestRawJSON, requestRawJSON)}
+	}
+	data, ok := bytes.CutPrefix(rawJSON, dataTag)
+	if !ok {
+		return nil
 	}
 	st := (*param).(*claudeToResponsesState)
+	return st.consume(gjson.ParseBytes(bytes.TrimSpace(data)), modelName, originalRequestRawJSON, requestRawJSON)
+}
 
-	// Expect `data: {..}` from Claude clients
-	if !bytes.HasPrefix(rawJSON, dataTag) {
-		return [][]byte{}
-	}
-	rawJSON = bytes.TrimSpace(rawJSON[5:])
-	root := gjson.ParseBytes(rawJSON)
+func (st *claudeToResponsesState) resetBlocks() {
+	st.Searches = nil
+	st.TextBlocks = make(map[int]*claudeResponsesTextBlock)
+	st.ReasoningBlocks = make(map[int]*claudeResponsesTextBlock)
+	st.Completed = false
+	st.ItemDone = make(map[int]bool)
+	st.OutputIndexes = claudeResponsesOutputIndexes{}
+	st.StopReason = ""
+	st.FuncArgsBuf = make(map[int]*strings.Builder)
+	st.FuncNames = make(map[int]string)
+	st.FuncCallIDs = make(map[int]string)
+	st.FuncDone = make(map[int]bool)
+	st.Usage = translatorcommon.ClaudeUsage{}
+}
+
+// consume advances one state machine for both Responses transports. A buffered
+// caller only retains output blocks; it never materializes intermediate SSE.
+func (st *claudeToResponsesState) consume(root gjson.Result, modelName string, originalRequestRawJSON, requestRawJSON []byte) [][]byte {
 	ev := root.Get("type").String()
+	if st.TextBlocks == nil && ev != "message_start" {
+		st.resetBlocks()
+	}
 	var out [][]byte
 	if st.Completed && ev != "message_start" {
 		return out
@@ -93,187 +110,22 @@ func ConvertClaudeResponseToOpenAIResponses(ctx context.Context, modelName strin
 
 	switch ev {
 	case "message_start":
+		st.resetBlocks()
 		if msg := root.Get("message"); msg.Exists() {
 			st.ResponseID = msg.Get("id").String()
 			st.CreatedAt = time.Now().Unix()
-			// Reset per-message aggregation state
-			st.Searches = nil
-			st.TextBlocks = make(map[int]*claudeResponsesTextBlock)
-			st.ReasoningBlocks = make(map[int]*claudeResponsesTextBlock)
-			st.Completed = false
-			st.ItemDone = make(map[int]bool)
-			st.OutputIndexes = claudeResponsesOutputIndexes{}
-			st.StopReason = ""
-			st.FuncArgsBuf = make(map[int]*strings.Builder)
-			st.FuncNames = make(map[int]string)
-			st.FuncCallIDs = make(map[int]string)
-			st.FuncDone = make(map[int]bool)
-			st.Usage = translatorcommon.ClaudeUsage{}
 			st.Usage.Merge(msg.Get("usage"))
-			// response.created
-			created := []byte(`{"type":"response.created","sequence_number":0,"response":{"id":"","object":"response","created_at":0,"status":"in_progress","background":false,"error":null,"output":[]}}`)
-			created, _ = sjson.SetBytes(created, "sequence_number", nextSeq())
-			created, _ = sjson.SetBytes(created, "response.id", st.ResponseID)
-			created, _ = sjson.SetBytes(created, "response.created_at", st.CreatedAt)
-			requestModel := translatorcommon.RequestModelName(originalRequestRawJSON, requestRawJSON)
-			if requestModel == "" {
-				requestModel = modelName
+			if st.stream {
+				return st.startEvents(modelName, originalRequestRawJSON, requestRawJSON, nextSeq)
 			}
-			if requestModel != "" {
-				created, _ = sjson.SetBytes(created, "response.model", requestModel)
-			}
-			out = append(out, emitEvent("response.created", created))
-			// response.in_progress
-			inprog := []byte(`{"type":"response.in_progress","sequence_number":0,"response":{"id":"","object":"response","created_at":0,"status":"in_progress","output":[]}}`)
-			inprog, _ = sjson.SetBytes(inprog, "sequence_number", nextSeq())
-			inprog, _ = sjson.SetBytes(inprog, "response.id", st.ResponseID)
-			inprog, _ = sjson.SetBytes(inprog, "response.created_at", st.CreatedAt)
-			if requestModel != "" {
-				inprog, _ = sjson.SetBytes(inprog, "response.model", requestModel)
-			}
-			out = append(out, emitEvent("response.in_progress", inprog))
 		}
 	case "content_block_start":
-		cb := root.Get("content_block")
-		if !cb.Exists() {
-			return out
-		}
-		typ := cb.Get("type").String()
-		if st.TextBlocks[idx] != nil || st.FuncCallIDs[idx] != "" || st.ReasoningBlocks[idx] != nil {
-			break
-		}
-		if typ == "server_tool_use" || typ == "web_search_tool_result" {
-			out = append(out, st.searchBlock(idx, cb, nextSeq)...)
-		} else if typ == "text" {
-			out = append(out, st.noteOutputIndex(idx, nextSeq)...)
-			// open message item + content part
-			block := &claudeResponsesTextBlock{ID: fmt.Sprintf("msg_%s_%d", st.ResponseID, idx)}
-			st.TextBlocks[idx] = block
-			item := []byte(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"","type":"message","status":"in_progress","content":[],"role":"assistant"}}`)
-			item, _ = sjson.SetBytes(item, "sequence_number", nextSeq())
-			item, _ = sjson.SetBytes(item, "output_index", st.OutputIndexes.ByBlock[idx])
-			item, _ = sjson.SetBytes(item, "item.id", block.ID)
-			out = append(out, emitEvent("response.output_item.added", item))
-
-			part := []byte(`{"type":"response.content_part.added","sequence_number":0,"item_id":"","output_index":0,"content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":""}}`)
-			part, _ = sjson.SetBytes(part, "sequence_number", nextSeq())
-			part, _ = sjson.SetBytes(part, "output_index", st.OutputIndexes.ByBlock[idx])
-			part, _ = sjson.SetBytes(part, "item_id", block.ID)
-			out = append(out, emitEvent("response.content_part.added", part))
-		} else if typ == "tool_use" {
-			if _, exists := st.FuncCallIDs[idx]; exists {
-				break
-			}
-			callID := cb.Get("id").String()
-			if callID == "" {
-				break
-			}
-			out = append(out, st.noteOutputIndex(idx, nextSeq)...)
-			name := cb.Get("name").String()
-			item := []byte(`{"type":"response.output_item.added","sequence_number":0,"output_index":0}`)
-			item, _ = sjson.SetBytes(item, "sequence_number", nextSeq())
-			item, _ = sjson.SetBytes(item, "output_index", st.OutputIndexes.ByBlock[idx])
-			item, _ = sjson.SetRawBytes(item, "item", buildClaudeResponsesToolItem(st.ToolIdentities, name, callID, "", "in_progress"))
-			out = append(out, emitEvent("response.output_item.added", item))
-			if st.FuncArgsBuf[idx] == nil {
-				st.FuncArgsBuf[idx] = &strings.Builder{}
-			}
-			// record function metadata for aggregation
-			st.FuncCallIDs[idx] = callID
-			st.FuncNames[idx] = name
-		} else if typ == "thinking" || typ == "redacted_thinking" {
-			out = append(out, st.noteOutputIndex(idx, nextSeq)...)
-			// start reasoning item
-			block := newClaudeResponsesReasoningBlock(fmt.Sprintf("rs_%s_%d", st.ResponseID, idx), cb)
-			st.ReasoningBlocks[idx] = block
-			item := []byte(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"","type":"reasoning","status":"in_progress","summary":[]}}`)
-			item, _ = sjson.SetBytes(item, "sequence_number", nextSeq())
-			item, _ = sjson.SetBytes(item, "output_index", st.OutputIndexes.ByBlock[idx])
-			item, _ = sjson.SetBytes(item, "item.id", block.ID)
-			item, _ = sjson.SetBytes(item, "item.encrypted_content", block.Signature.String())
-			out = append(out, emitEvent("response.output_item.added", item))
-			if block.Redacted {
-				break
-			}
-			// add a summary part placeholder
-			part := []byte(`{"type":"response.reasoning_summary_part.added","sequence_number":0,"item_id":"","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}`)
-			part, _ = sjson.SetBytes(part, "sequence_number", nextSeq())
-			part, _ = sjson.SetBytes(part, "item_id", block.ID)
-			part, _ = sjson.SetBytes(part, "output_index", st.OutputIndexes.ByBlock[idx])
-			out = append(out, emitEvent("response.reasoning_summary_part.added", part))
-			if block.Text.Len() > 0 {
-				out = append(out, claudeResponsesReasoningDelta(block, st.OutputIndexes.ByBlock[idx], block.Text.String(), nextSeq()))
-			}
-		}
+		return st.startBlock(idx, root.Get("content_block"), nextSeq)
 	case "content_block_delta":
-		d := root.Get("delta")
-		if !d.Exists() {
-			return out
-		}
-		dt := d.Get("type").String()
-		if dt == "text_delta" {
-			if st.FuncCallIDs[idx] != "" || st.ReasoningBlocks[idx] != nil {
-				break
-			}
-			block := st.TextBlocks[idx]
-			if block == nil {
-				out = append(out, st.noteOutputIndex(idx, nextSeq)...)
-				block = &claudeResponsesTextBlock{ID: fmt.Sprintf("msg_%s_%d", st.ResponseID, idx)}
-				st.TextBlocks[idx] = block
-			}
-			if block.Done {
-				break
-			}
-			if t := d.Get("text"); t.Exists() {
-				msg := []byte(`{"type":"response.output_text.delta","sequence_number":0,"item_id":"","output_index":0,"content_index":0,"delta":"","logprobs":[]}`)
-				msg, _ = sjson.SetBytes(msg, "sequence_number", nextSeq())
-				msg, _ = sjson.SetBytes(msg, "output_index", st.OutputIndexes.ByBlock[idx])
-				msg, _ = sjson.SetBytes(msg, "item_id", block.ID)
-				msg, _ = sjson.SetBytes(msg, "delta", t.String())
-				out = append(out, emitEvent("response.output_text.delta", msg))
-				// aggregate text for response.output
-				block.Text.WriteString(t.String())
-			}
-		} else if dt == "input_json_delta" {
-			if search := st.Searches[idx]; search != nil {
-				search.input.WriteString(d.Get("partial_json").Str)
-				break
-			}
-			if _, exists := st.FuncCallIDs[idx]; !exists || st.FuncDone[idx] {
-				break
-			}
-			if pj := d.Get("partial_json"); pj.Exists() {
-				if st.FuncArgsBuf[idx] == nil {
-					st.FuncArgsBuf[idx] = &strings.Builder{}
-				}
-				st.FuncArgsBuf[idx].WriteString(pj.String())
-				if st.ToolIdentities[st.FuncNames[idx]].custom {
-					break
-				}
-				msg := []byte(`{"type":"response.function_call_arguments.delta","sequence_number":0,"item_id":"","output_index":0,"delta":""}`)
-				msg, _ = sjson.SetBytes(msg, "sequence_number", nextSeq())
-				msg, _ = sjson.SetBytes(msg, "item_id", fmt.Sprintf("fc_%s", st.FuncCallIDs[idx]))
-				msg, _ = sjson.SetBytes(msg, "output_index", st.OutputIndexes.ByBlock[idx])
-				msg, _ = sjson.SetBytes(msg, "delta", pj.String())
-				out = append(out, emitEvent("response.function_call_arguments.delta", msg))
-			}
-		} else if dt == "thinking_delta" {
-			if block := st.ReasoningBlocks[idx]; block != nil && !block.Done && !block.Redacted {
-				if t := d.Get("thinking"); t.Type == gjson.String {
-					block.Text.WriteString(t.String())
-					out = append(out, claudeResponsesReasoningDelta(block, st.OutputIndexes.ByBlock[idx], t.String(), nextSeq()))
-				}
-			}
-		} else if dt == "signature_delta" {
-			if block := st.ReasoningBlocks[idx]; block != nil && !block.Done && !block.Redacted {
-				if signature := d.Get("signature"); signature.Type == gjson.String {
-					block.Signature.WriteString(signature.String())
-				}
-			}
-		}
+		return st.appendBlock(idx, root.Get("delta"), nextSeq)
 	case "content_block_stop":
 		st.closeBlock(idx)
-		if idx != st.OutputIndexes.lastBlock() {
+		if st.stream && idx != st.OutputIndexes.lastBlock() {
 			out = append(out, st.finalizeBlock(idx, "completed", nextSeq)...)
 		}
 	case "message_delta":
@@ -282,9 +134,185 @@ func ConvertClaudeResponseToOpenAIResponses(ctx context.Context, modelName strin
 		}
 		st.Usage.Merge(root.Get("usage"))
 	case "message_stop":
+		if !st.stream {
+			st.Completed = true
+			return nil
+		}
 		return st.finishResponse(pickRequestJSON(originalRequestRawJSON, requestRawJSON), nextSeq)
 	}
 
+	return out
+}
+
+func (st *claudeToResponsesState) startEvents(modelName string, originalRequestRawJSON, requestRawJSON []byte, nextSeq func() int) [][]byte {
+	var out [][]byte
+	// response.created
+	created := []byte(`{"type":"response.created","sequence_number":0,"response":{"id":"","object":"response","created_at":0,"status":"in_progress","background":false,"error":null,"output":[]}}`)
+	created, _ = sjson.SetBytes(created, "sequence_number", nextSeq())
+	created, _ = sjson.SetBytes(created, "response.id", st.ResponseID)
+	created, _ = sjson.SetBytes(created, "response.created_at", st.CreatedAt)
+	requestModel := translatorcommon.RequestModelName(originalRequestRawJSON, requestRawJSON)
+	if requestModel == "" {
+		requestModel = modelName
+	}
+	if requestModel != "" {
+		created, _ = sjson.SetBytes(created, "response.model", requestModel)
+	}
+	out = append(out, emitEvent("response.created", created))
+	// response.in_progress
+	inprog := []byte(`{"type":"response.in_progress","sequence_number":0,"response":{"id":"","object":"response","created_at":0,"status":"in_progress","output":[]}}`)
+	inprog, _ = sjson.SetBytes(inprog, "sequence_number", nextSeq())
+	inprog, _ = sjson.SetBytes(inprog, "response.id", st.ResponseID)
+	inprog, _ = sjson.SetBytes(inprog, "response.created_at", st.CreatedAt)
+	if requestModel != "" {
+		inprog, _ = sjson.SetBytes(inprog, "response.model", requestModel)
+	}
+	out = append(out, emitEvent("response.in_progress", inprog))
+	return out
+}
+
+func (st *claudeToResponsesState) startBlock(idx int, cb gjson.Result, nextSeq func() int) [][]byte {
+	if !cb.Exists() || st.TextBlocks[idx] != nil || st.FuncCallIDs[idx] != "" || st.ReasoningBlocks[idx] != nil {
+		return nil
+	}
+	var out [][]byte
+	switch cb.Get("type").String() {
+	case "server_tool_use", "web_search_tool_result":
+		return st.searchBlock(idx, cb, nextSeq)
+	case "text":
+		out = append(out, st.noteOutputIndex(idx, nextSeq)...)
+		// open message item + content part
+		block := &claudeResponsesTextBlock{ID: fmt.Sprintf("msg_%s_%d", st.ResponseID, idx)}
+		st.TextBlocks[idx] = block
+		if !st.stream {
+			return nil
+		}
+		item := []byte(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"","type":"message","status":"in_progress","content":[],"role":"assistant"}}`)
+		item, _ = sjson.SetBytes(item, "sequence_number", nextSeq())
+		item, _ = sjson.SetBytes(item, "output_index", st.OutputIndexes.ByBlock[idx])
+		item, _ = sjson.SetBytes(item, "item.id", block.ID)
+		out = append(out, emitEvent("response.output_item.added", item))
+
+		part := []byte(`{"type":"response.content_part.added","sequence_number":0,"item_id":"","output_index":0,"content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":""}}`)
+		part, _ = sjson.SetBytes(part, "sequence_number", nextSeq())
+		part, _ = sjson.SetBytes(part, "output_index", st.OutputIndexes.ByBlock[idx])
+		part, _ = sjson.SetBytes(part, "item_id", block.ID)
+		out = append(out, emitEvent("response.content_part.added", part))
+	case "tool_use":
+		callID := cb.Get("id").String()
+		if callID == "" {
+			break
+		}
+		out = append(out, st.noteOutputIndex(idx, nextSeq)...)
+		name := cb.Get("name").String()
+		st.FuncCallIDs[idx] = callID
+		st.FuncNames[idx] = name
+		if !st.stream {
+			return nil
+		}
+		item := []byte(`{"type":"response.output_item.added","sequence_number":0,"output_index":0}`)
+		item, _ = sjson.SetBytes(item, "sequence_number", nextSeq())
+		item, _ = sjson.SetBytes(item, "output_index", st.OutputIndexes.ByBlock[idx])
+		item, _ = sjson.SetRawBytes(item, "item", buildClaudeResponsesToolItem(st.ToolIdentities, name, callID, "", "in_progress"))
+		out = append(out, emitEvent("response.output_item.added", item))
+	case "thinking", "redacted_thinking":
+		out = append(out, st.noteOutputIndex(idx, nextSeq)...)
+		// start reasoning item
+		block := newClaudeResponsesReasoningBlock(fmt.Sprintf("rs_%s_%d", st.ResponseID, idx), cb)
+		st.ReasoningBlocks[idx] = block
+		if !st.stream {
+			return nil
+		}
+		item := []byte(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"","type":"reasoning","status":"in_progress","summary":[]}}`)
+		item, _ = sjson.SetBytes(item, "sequence_number", nextSeq())
+		item, _ = sjson.SetBytes(item, "output_index", st.OutputIndexes.ByBlock[idx])
+		item, _ = sjson.SetBytes(item, "item.id", block.ID)
+		item, _ = sjson.SetBytes(item, "item.encrypted_content", block.Signature.String())
+		out = append(out, emitEvent("response.output_item.added", item))
+		if block.Redacted {
+			break
+		}
+		// add a summary part placeholder
+		part := []byte(`{"type":"response.reasoning_summary_part.added","sequence_number":0,"item_id":"","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}`)
+		part, _ = sjson.SetBytes(part, "sequence_number", nextSeq())
+		part, _ = sjson.SetBytes(part, "item_id", block.ID)
+		part, _ = sjson.SetBytes(part, "output_index", st.OutputIndexes.ByBlock[idx])
+		out = append(out, emitEvent("response.reasoning_summary_part.added", part))
+		if block.Text.Len() > 0 {
+			out = append(out, claudeResponsesReasoningDelta(block, st.OutputIndexes.ByBlock[idx], block.Text.String(), nextSeq()))
+		}
+	}
+	return out
+}
+
+func (st *claudeToResponsesState) appendBlock(idx int, d gjson.Result, nextSeq func() int) [][]byte {
+	var out [][]byte
+	switch d.Get("type").String() {
+	case "text_delta":
+		if st.FuncCallIDs[idx] != "" || st.ReasoningBlocks[idx] != nil {
+			break
+		}
+		block := st.TextBlocks[idx]
+		if block == nil {
+			out = append(out, st.noteOutputIndex(idx, nextSeq)...)
+			block = &claudeResponsesTextBlock{ID: fmt.Sprintf("msg_%s_%d", st.ResponseID, idx)}
+			st.TextBlocks[idx] = block
+		}
+		if block.Done {
+			break
+		}
+		if t := d.Get("text"); t.Exists() {
+			block.Text.WriteString(t.String())
+			if !st.stream {
+				return nil
+			}
+			msg := []byte(`{"type":"response.output_text.delta","sequence_number":0,"item_id":"","output_index":0,"content_index":0,"delta":"","logprobs":[]}`)
+			msg, _ = sjson.SetBytes(msg, "sequence_number", nextSeq())
+			msg, _ = sjson.SetBytes(msg, "output_index", st.OutputIndexes.ByBlock[idx])
+			msg, _ = sjson.SetBytes(msg, "item_id", block.ID)
+			msg, _ = sjson.SetBytes(msg, "delta", t.String())
+			out = append(out, emitEvent("response.output_text.delta", msg))
+		}
+	case "input_json_delta":
+		if search := st.Searches[idx]; search != nil {
+			search.input.WriteString(d.Get("partial_json").Str)
+			break
+		}
+		if _, exists := st.FuncCallIDs[idx]; !exists || st.FuncDone[idx] {
+			break
+		}
+		if pj := d.Get("partial_json"); pj.Exists() {
+			if st.FuncArgsBuf[idx] == nil {
+				st.FuncArgsBuf[idx] = &strings.Builder{}
+			}
+			st.FuncArgsBuf[idx].WriteString(pj.String())
+			if !st.stream || st.ToolIdentities[st.FuncNames[idx]].custom {
+				break
+			}
+			msg := []byte(`{"type":"response.function_call_arguments.delta","sequence_number":0,"item_id":"","output_index":0,"delta":""}`)
+			msg, _ = sjson.SetBytes(msg, "sequence_number", nextSeq())
+			msg, _ = sjson.SetBytes(msg, "item_id", fmt.Sprintf("fc_%s", st.FuncCallIDs[idx]))
+			msg, _ = sjson.SetBytes(msg, "output_index", st.OutputIndexes.ByBlock[idx])
+			msg, _ = sjson.SetBytes(msg, "delta", pj.String())
+			out = append(out, emitEvent("response.function_call_arguments.delta", msg))
+		}
+	case "thinking_delta":
+		if block := st.ReasoningBlocks[idx]; block != nil && !block.Done && !block.Redacted {
+			if t := d.Get("thinking"); t.Type == gjson.String {
+				block.Text.WriteString(t.String())
+				if !st.stream {
+					return nil
+				}
+				out = append(out, claudeResponsesReasoningDelta(block, st.OutputIndexes.ByBlock[idx], t.String(), nextSeq()))
+			}
+		}
+	case "signature_delta":
+		if block := st.ReasoningBlocks[idx]; block != nil && !block.Done && !block.Redacted {
+			if signature := d.Get("signature"); signature.Type == gjson.String {
+				block.Signature.WriteString(signature.String())
+			}
+		}
+	}
 	return out
 }
 
@@ -303,7 +331,6 @@ func (st *claudeToResponsesState) finishResponse(reqBytes []byte, nextSeq func()
 	completed := []byte(`{"type":"response.completed","sequence_number":0,"response":{"id":"","object":"response","created_at":0,"status":"completed","background":false,"error":null}}`)
 	completed, _ = sjson.SetBytes(completed, "type", eventType)
 	completed, _ = sjson.SetBytes(completed, "response.status", responseStatus)
-	completed, _ = sjson.SetRawBytes(completed, "response.output", []byte("[]"))
 	if len(incompleteDetails) > 0 {
 		completed, _ = sjson.SetRawBytes(completed, "response.incomplete_details", incompleteDetails)
 	}
@@ -311,31 +338,8 @@ func (st *claudeToResponsesState) finishResponse(reqBytes []byte, nextSeq func()
 	completed, _ = sjson.SetBytes(completed, "response.id", st.ResponseID)
 	completed, _ = sjson.SetBytes(completed, "response.created_at", st.CreatedAt)
 	completed = echoResponseRequest(completed, reqBytes, true)
-	// Build response.output from aggregated state
-	outputItems := make(map[int][]byte)
-	// reasoning item (if any)
-	reasoningBytes := 0
-	for index, block := range st.ReasoningBlocks {
-		outputItems[index] = claudeResponsesReasoningItem(block)
-		reasoningBytes += block.Text.Len()
-	}
-	// assistant message item (if any text)
-	for index, block := range st.TextBlocks {
-		outputItems[index] = claudeResponsesTextItem(block)
-	}
-	for index, search := range st.Searches {
-		outputItems[index] = search.item("completed")
-	}
-	for index := range st.FuncCallIDs {
-		outputItems[index] = st.outputItem(index, "completed")
-	}
-	if last := st.OutputIndexes.lastBlock(); last >= 0 {
-		outputItems[last] = st.outputItem(last, responseStatus)
-	}
-	if len(outputItems) > 0 {
-		completed, _ = sjson.SetRawBytes(completed, "response.output", claudeResponsesOrderedOutput(outputItems, st.OutputIndexes.Blocks))
-	}
-
+	output, reasoningBytes := st.orderedOutput(responseStatus)
+	completed, _ = sjson.SetRawBytes(completed, "response.output", output)
 	if st.Usage.HasUsage || reasoningBytes/4 > 0 {
 		completed, _ = sjson.SetRawBytes(completed, "response.usage", claudeResponsesUsage(st.Usage, reasoningBytes))
 	}
@@ -454,225 +458,45 @@ func claudeResponsesReasoningDelta(block *claudeResponsesTextBlock, index int, t
 	return emitEvent("response.reasoning_summary_text.delta", event)
 }
 
-func claudeResponsesOrderedOutput(items map[int][]byte, indexes []int) []byte {
+func (st *claudeToResponsesState) orderedOutput(status string) ([]byte, int) {
 	out := []byte{'['}
-	for _, index := range indexes {
+	reasoningBytes := 0
+	last := st.OutputIndexes.lastBlock()
+	for _, index := range st.OutputIndexes.Blocks {
 		if len(out) > 1 {
 			out = append(out, ',')
 		}
-		out = append(out, items[index]...)
+		if block := st.ReasoningBlocks[index]; block != nil {
+			reasoningBytes += block.Text.Len()
+		}
+		itemStatus := "completed"
+		if index == last {
+			itemStatus = status
+		}
+		out = append(out, st.outputItem(index, itemStatus)...)
 	}
-	return append(out, ']')
+	return append(out, ']'), reasoningBytes
 }
 
 // ConvertClaudeResponseToOpenAIResponsesNonStream aggregates Claude SSE into a single OpenAI Responses JSON.
 func ConvertClaudeResponseToOpenAIResponsesNonStream(ctx context.Context, model string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, _ *any) []byte {
-	if bytes.Contains(rawJSON, []byte("server_tool_use")) {
-		if out := aggregateClaudeSearch(ctx, model, originalRequestRawJSON, requestRawJSON, rawJSON); out != nil {
-			return out
-		}
+	st := claudeToResponsesState{ToolIdentities: claudeResponsesToolIdentities(originalRequestRawJSON, requestRawJSON)}
+	for data := range translatorcommon.ClaudeEventData(rawJSON) {
+		st.consume(gjson.ParseBytes(data), model, originalRequestRawJSON, requestRawJSON)
 	}
-	toolIdentities := claudeResponsesToolIdentities(originalRequestRawJSON, requestRawJSON)
-	// Aggregate Claude SSE lines into a single OpenAI Responses JSON (non-stream)
-	// We follow the same aggregation logic as the streaming variant but produce
-	// one final object matching docs/out.json structure.
-
-	// Collect SSE data: lines start with "data: "; ignore others
-	var chunks [][]byte
-	{
-		// Use a simple scanner to iterate through raw bytes
-		// Note: extremely large responses may require increasing the buffer
-		scanner := bufio.NewScanner(bytes.NewReader(rawJSON))
-		buf := make([]byte, 52_428_800) // 50MB
-		scanner.Buffer(buf, 52_428_800)
-		for scanner.Scan() {
-			line := scanner.Bytes()
-			if !bytes.HasPrefix(line, dataTag) {
-				continue
-			}
-			chunks = append(chunks, line[len(dataTag):])
-		}
-	}
-
 	// Base OpenAI Responses (non-stream) object
 	out := []byte(`{"id":"","object":"response","created_at":0,"status":"completed","background":false,"error":null,"incomplete_details":null,"output":[],"usage":{"input_tokens":0,"input_tokens_details":{"cached_tokens":0},"output_tokens":0,"output_tokens_details":{},"total_tokens":0}}`)
-
-	// Aggregation state
-	var (
-		responseID    string
-		createdAt     int64
-		usageTokens   translatorcommon.ClaudeUsage
-		completed     bool
-		stopReason    string
-		outputIndexes claudeResponsesOutputIndexes
-	)
-	textBlocks := make(map[int]*claudeResponsesTextBlock)
-	reasoningBlocks := make(map[int]*claudeResponsesTextBlock)
-
-	// Per-index tool call aggregation
-	type toolState struct {
-		id   string
-		name string
-		args strings.Builder
-		done bool
-	}
-	toolCalls := make(map[int]*toolState)
-
-	// Walk through SSE chunks to fill state
-	for _, ch := range chunks {
-		root := gjson.ParseBytes(ch)
-		ev := root.Get("type").String()
-		if completed && ev != "message_start" {
-			continue
-		}
-		idx := int(root.Get("index").Int())
-		if claudeResponsesRequiresBlockIndex(root, len(toolCalls) > 0, reasoningBlocks[0] != nil) {
-			var valid bool
-			idx, valid = claudeResponsesBlockIndex(root.Get("index"))
-			if !valid {
-				continue
-			}
-		}
-
-		switch ev {
-		case "message_start":
-			if msg := root.Get("message"); msg.Exists() {
-				textBlocks = make(map[int]*claudeResponsesTextBlock)
-				toolCalls = make(map[int]*toolState)
-				reasoningBlocks = make(map[int]*claudeResponsesTextBlock)
-				completed = false
-				stopReason = ""
-				outputIndexes = claudeResponsesOutputIndexes{}
-				usageTokens = translatorcommon.ClaudeUsage{}
-				responseID = msg.Get("id").String()
-				createdAt = time.Now().Unix()
-				usageTokens.Merge(msg.Get("usage"))
-			}
-
-		case "content_block_start":
-			cb := root.Get("content_block")
-			if !cb.Exists() {
-				continue
-			}
-			typ := cb.Get("type").String()
-			if textBlocks[idx] != nil || toolCalls[idx] != nil || reasoningBlocks[idx] != nil {
-				continue
-			}
-			switch typ {
-			case "text":
-				outputIndexes.add(idx)
-				textBlocks[idx] = &claudeResponsesTextBlock{ID: fmt.Sprintf("msg_%s_%d", responseID, idx)}
-			case "tool_use":
-				callID := cb.Get("id").String()
-				if toolCalls[idx] == nil && callID != "" {
-					outputIndexes.add(idx)
-					toolCalls[idx] = &toolState{id: callID, name: cb.Get("name").String()}
-				}
-			case "thinking", "redacted_thinking":
-				outputIndexes.add(idx)
-				reasoningBlocks[idx] = newClaudeResponsesReasoningBlock(fmt.Sprintf("rs_%s_%d", responseID, idx), cb)
-			}
-
-		case "content_block_delta":
-			d := root.Get("delta")
-			if !d.Exists() {
-				continue
-			}
-			dt := d.Get("type").String()
-			switch dt {
-			case "text_delta":
-				if toolCalls[idx] != nil || reasoningBlocks[idx] != nil {
-					continue
-				}
-				block := textBlocks[idx]
-				if block == nil {
-					outputIndexes.add(idx)
-					block = &claudeResponsesTextBlock{ID: fmt.Sprintf("msg_%s_%d", responseID, idx)}
-					textBlocks[idx] = block
-				}
-				if t := d.Get("text"); t.Exists() {
-					if !block.Done {
-						block.Text.WriteString(t.String())
-					}
-				}
-			case "input_json_delta":
-				if pj := d.Get("partial_json"); pj.Exists() {
-					if call := toolCalls[idx]; call != nil && !call.done {
-						call.args.WriteString(pj.String())
-					}
-				}
-			case "thinking_delta":
-				if block := reasoningBlocks[idx]; block != nil && !block.Done && !block.Redacted {
-					if t := d.Get("thinking"); t.Type == gjson.String {
-						block.Text.WriteString(t.String())
-					}
-				}
-			case "signature_delta":
-				if block := reasoningBlocks[idx]; block != nil && !block.Done && !block.Redacted {
-					if signature := d.Get("signature"); signature.Type == gjson.String {
-						block.Signature.WriteString(signature.String())
-					}
-				}
-			}
-
-		case "content_block_stop":
-			if block := textBlocks[idx]; block != nil {
-				block.Done = true
-			}
-			if block := reasoningBlocks[idx]; block != nil {
-				block.Done = true
-			}
-			if call := toolCalls[idx]; call != nil {
-				call.done = true
-			}
-
-		case "message_delta":
-			if reason := root.Get("delta.stop_reason"); reason.Type == gjson.String && reason.String() != "" {
-				stopReason = reason.String()
-			}
-			usageTokens.Merge(root.Get("usage"))
-		case "message_stop":
-			completed = true
-		}
-	}
-
-	// Populate base fields
-	_, responseStatus, incompleteDetails := claudeResponsesTerminalState(stopReason)
-	out, _ = sjson.SetBytes(out, "id", responseID)
-	out, _ = sjson.SetBytes(out, "created_at", createdAt)
+	_, responseStatus, incompleteDetails := claudeResponsesTerminalState(st.StopReason)
+	out, _ = sjson.SetBytes(out, "id", st.ResponseID)
+	out, _ = sjson.SetBytes(out, "created_at", st.CreatedAt)
 	out, _ = sjson.SetBytes(out, "status", responseStatus)
 	if len(incompleteDetails) > 0 {
 		out, _ = sjson.SetRawBytes(out, "incomplete_details", incompleteDetails)
 	}
 
 	out = echoResponseRequest(out, pickRequestJSON(originalRequestRawJSON, requestRawJSON), false)
-
-	// Build output array
-	outputItems := make(map[int][]byte)
-	reasoningBytes := 0
-	for index, block := range reasoningBlocks {
-		outputItems[index] = claudeResponsesReasoningItem(block)
-		reasoningBytes += block.Text.Len()
-	}
-	for index, block := range textBlocks {
-		outputItems[index] = claudeResponsesTextItem(block)
-	}
-	lastIndex := outputIndexes.lastBlock()
-	for index, call := range toolCalls {
-		status := "completed"
-		if index == lastIndex {
-			status = responseStatus
-		}
-		outputItems[index] = buildClaudeResponsesToolItem(toolIdentities, call.name, call.id, call.args.String(), status)
-	}
-	if responseStatus == "incomplete" && lastIndex >= 0 {
-		outputItems[lastIndex], _ = sjson.SetBytes(outputItems[lastIndex], "status", responseStatus)
-	}
-	if len(outputItems) > 0 {
-		out, _ = sjson.SetRawBytes(out, "output", claudeResponsesOrderedOutput(outputItems, outputIndexes.Blocks))
-	}
-
-	out, _ = sjson.SetRawBytes(out, "usage", claudeResponsesUsage(usageTokens, reasoningBytes))
-
+	output, reasoningBytes := st.orderedOutput(responseStatus)
+	out, _ = sjson.SetRawBytes(out, "output", output)
+	out, _ = sjson.SetRawBytes(out, "usage", claudeResponsesUsage(st.Usage, reasoningBytes))
 	return out
 }

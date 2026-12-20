@@ -12,6 +12,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialweight"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsonsemantic"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -359,7 +360,7 @@ func (s *PostgresStore) deleteAuthFileAtRoot(ctx context.Context, root *os.Root,
 				if !currentExists {
 					return authDeleteProbeAbsent, nil
 				}
-				if originalExists && currentRevision == originalRevision && jsonEqual(currentData, originalData) {
+				if originalExists && currentRevision == originalRevision && jsonsemantic.Equal(currentData, originalData) {
 					return authDeleteProbeOriginal, nil
 				}
 				return authDeleteProbeReplaced, nil

@@ -89,6 +89,7 @@ func ProjectCodexSessionIdentityWithProjection(
 	err := visitCodexTopLevelFields(trimmed, func(rawKey, rawValue []byte) {
 		if codexJSONKeyEquals(rawKey, "client_metadata") {
 			rawClientMetadata = rawValue
+			return
 		}
 		rawFields = append(rawFields, codexSessionIdentityRawField{key: rawKey, value: rawValue})
 	})
@@ -96,31 +97,13 @@ func ProjectCodexSessionIdentityWithProjection(
 		return nil, CodexSessionIdentity{}, "", err
 	}
 
-	metadata, err := decodeCodexJSONObject(rawClientMetadata, "client_metadata", true)
-	if err != nil {
+	// Keep the usual number of field descriptors local to the projection.
+	var envelope codexIdentityEnvelope
+	if err := envelope.decode(rawClientMetadata, projection.FallbackMetadata, admin.TurnMetadata, client.TurnMetadata); err != nil {
 		return nil, CodexSessionIdentity{}, "", err
 	}
-	if len(projection.FallbackMetadata) > 0 {
-		fallback, _ := decodeCodexJSONObject(projection.FallbackMetadata, "original client_metadata", true)
-		for key, value := range fallback {
-			if _, exists := metadata[key]; !exists {
-				metadata[key] = value
-			}
-		}
-	}
-	bodyTurn, err := decodeCodexTurnMetadata(metadata["x-codex-turn-metadata"], "client_metadata.x-codex-turn-metadata", true)
-	if err != nil {
-		return nil, CodexSessionIdentity{}, "", err
-	}
-	adminTurn, err := decodeCodexTurnMetadata([]byte(admin.TurnMetadata), "credential X-Codex-Turn-Metadata", false)
-	if err != nil {
-		return nil, CodexSessionIdentity{}, "", err
-	}
-	clientTurn, err := decodeCodexTurnMetadata([]byte(client.TurnMetadata), "client X-Codex-Turn-Metadata", false)
-	if err != nil {
-		return nil, CodexSessionIdentity{}, "", err
-	}
-
+	metadata, bodyTurn := envelope.metadata, envelope.bodyTurn
+	adminTurn, clientTurn := envelope.adminTurn, envelope.clientTurn
 	if t := projection.Transform; t != nil {
 		t.object(metadata)
 		t.object(bodyTurn)
@@ -147,42 +130,13 @@ func ProjectCodexSessionIdentityWithProjection(
 		projection.Transform.object(metadata)
 		projection.Transform.object(bodyTurn)
 	}
+	turnMetadata := envelope.mergedTurn()
 	if !projection.ProjectSession {
-		if installationID == "" && projection.ContextWindowScope == "" && projection.Transform == nil {
-			return nil, CodexSessionIdentity{}, "", fmt.Errorf("Codex installation identity is incomplete")
+		identity, errIdentity := envelope.installation(installationID, turnMetadata, admin, client, projection)
+		if errIdentity != nil {
+			return nil, CodexSessionIdentity{}, "", errIdentity
 		}
-		if installationID != "" {
-			setCodexRawString(metadata, "x-codex-installation-id", installationID)
-		}
-		turnMetadata := cloneCodexRawMap(clientTurn)
-		overlayCodexRawMap(turnMetadata, bodyTurn)
-		overlayCodexRawMap(turnMetadata, adminTurn)
-		parentThreadID := projectCodexRelatedIdentities(metadata, turnMetadata, admin, client, CodexSessionIdentity{}, projection)
-		thread := ""
-		if projection.Transform != nil {
-			thread = firstCodexIdentityValue(codexTurnString(turnMetadata, "thread_id"), codexTurnString(metadata, "thread_id"), client.ThreadID)
-		}
-		syncCodexProjectedAliases(metadata, turnMetadata, installationID, thread, "", projection)
-		turnMetadataJSON := []byte(nil)
-		if len(turnMetadata) > 0 || len(metadata["x-codex-turn-metadata"]) > 0 {
-			if installationID != "" {
-				setCodexRawString(turnMetadata, "installation_id", installationID)
-			}
-			turnMetadataJSON, err = json.Marshal(turnMetadata)
-			if err != nil {
-				return nil, CodexSessionIdentity{}, "", fmt.Errorf("encode Codex turn metadata: %w", err)
-			}
-			setCodexRawString(metadata, "x-codex-turn-metadata", string(turnMetadataJSON))
-		}
-		metadataJSON, err := json.Marshal(metadata)
-		if err != nil {
-			return nil, CodexSessionIdentity{}, "", fmt.Errorf("encode Codex client_metadata: %w", err)
-		}
-		out := rebuildCodexSessionIdentityPayload(trimmed, rawFields, metadataJSON, projection)
-		if projection.Transform == nil {
-			return out, CodexSessionIdentity{InstallationID: installationID, ParentThreadID: parentThreadID}, string(turnMetadataJSON), nil
-		}
-		return out, CodexSessionIdentity{InstallationID: installationID, ParentThreadID: parentThreadID, SessionID: firstCodexIdentityValue(codexTurnString(turnMetadata, "session_id"), codexTurnString(metadata, "session_id"), client.SessionID), ThreadID: thread, WindowID: firstCodexIdentityValue(codexTurnString(turnMetadata, "window_id"), codexTurnString(metadata, "x-codex-window-id"), client.WindowID)}, string(turnMetadataJSON), nil
+		return envelope.encode(rawFields, identity, turnMetadata, projection)
 	}
 
 	bodySessionID := codexRawJSONString(metadata["session_id"])
@@ -254,9 +208,6 @@ func ProjectCodexSessionIdentityWithProjection(
 		projection.PromptCacheKeyReplacement = identity.SessionID
 	}
 
-	turnMetadata := cloneCodexRawMap(clientTurn)
-	overlayCodexRawMap(turnMetadata, bodyTurn)
-	overlayCodexRawMap(turnMetadata, adminTurn)
 	if t := projection.Transform; t != nil {
 		t.Converge("session_id", firstCodexIdentityValue(codexTurnString(bodyTurn, "session_id"), bodySessionID, client.SessionID, defaults.SessionID), identity.SessionID)
 		t.Converge("thread_id", firstCodexIdentityValue(codexTurnString(bodyTurn, "thread_id"), bodyThreadID, client.ThreadID, defaults.ThreadID), identity.ThreadID)
@@ -278,41 +229,25 @@ func ProjectCodexSessionIdentityWithProjection(
 	if projection.InstallationID != "" || (projection.Transform != nil && installationID != "") {
 		identity.InstallationID = installationID
 		setCodexRawString(turnMetadata, "installation_id", installationID)
+		setCodexRawString(metadata, "x-codex-installation-id", installationID)
 	}
-	turnMetadataJSON, err := json.Marshal(turnMetadata)
-	if err != nil {
-		return nil, CodexSessionIdentity{}, "", fmt.Errorf("encode Codex turn metadata: %w", err)
-	}
-
 	setCodexRawString(metadata, "session_id", identity.SessionID)
 	setCodexRawString(metadata, "thread_id", identity.ThreadID)
 	setCodexRawString(metadata, "turn_id", identity.TurnID)
 	setCodexRawString(metadata, "x-codex-window-id", identity.WindowID)
-	setCodexRawString(metadata, "x-codex-turn-metadata", string(turnMetadataJSON))
-	if projection.InstallationID != "" || (projection.Transform != nil && installationID != "") {
-		setCodexRawString(metadata, "x-codex-installation-id", installationID)
-	}
-	metadataJSON, err := json.Marshal(metadata)
-	if err != nil {
-		return nil, CodexSessionIdentity{}, "", fmt.Errorf("encode Codex client_metadata: %w", err)
-	}
-	out := rebuildCodexSessionIdentityPayload(trimmed, rawFields, metadataJSON, projection)
-	return out, identity, string(turnMetadataJSON), nil
+	return envelope.encode(rawFields, identity, turnMetadata, projection)
 }
 
 func rebuildCodexSessionIdentityPayload(
-	payload []byte,
 	rawFields []codexSessionIdentityRawField,
 	metadataJSON []byte,
 	projection CodexSessionIdentityProjection,
 ) []byte {
-	out := make([]byte, 0, len(payload)+512)
-	out = append(out, '{')
-	fields := 0
-	for _, field := range rawFields {
-		if codexJSONKeyEquals(field.key, "client_metadata") {
-			continue
-		}
+	// A large turn header can grow metadata by several KiB. Size the final
+	// buffer from the rewritten fields to avoid copying the entire history
+	// a second time. Only field descriptors change, never the incoming bytes.
+	size := len(`{"client_metadata":}`) + len(metadataJSON)
+	for i, field := range rawFields {
 		value := field.value
 		if projection.Transform != nil {
 			key, _ := strconv.Unquote(string(field.key))
@@ -330,9 +265,16 @@ func rebuildCodexSessionIdentityPayload(
 			shouldRewriteCodexPromptCacheAlias(codexRawJSONString(value), projection) {
 			value = []byte(strconv.Quote(projection.PromptCacheKeyReplacement))
 		}
-		out = appendCodexRawJSONField(out, &fields, field.key, value)
+		rawFields[i].value = value
+		size += len(field.key) + len(value) + 2
 	}
-	out = appendCodexNamedJSONField(out, &fields, "client_metadata", string(metadataJSON))
+	out := make([]byte, 0, size)
+	out = append(out, '{')
+	fields := 0
+	for _, field := range rawFields {
+		out = appendCodexRawJSONField(out, &fields, field.key, field.value)
+	}
+	out = appendCodexRawJSONField(out, &fields, []byte(`"client_metadata"`), metadataJSON)
 	out = append(out, '}')
 	return out
 }

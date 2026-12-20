@@ -1,0 +1,17 @@
+{
+  "revision": "0a760880906af57cf0d775aa9249240f79086388",
+  "files": {
+    "codex_client_models.json": {
+      "source_sha256": "cafec667741eeecc5e50c14e374e74f150eccc6012aa0087de2b82337845ce12",
+      "bundled_sha256": "cafec667741eeecc5e50c14e374e74f150eccc6012aa0087de2b82337845ce12"
+    },
+    "devin_models.json": {
+      "source_sha256": "ac7f27077efeff7feaa5bbd2656766e15f0611f67deb3126263e09663d1ef436",
+      "bundled_sha256": "ac7f27077efeff7feaa5bbd2656766e15f0611f67deb3126263e09663d1ef436"
+    },
+    "models.json": {
+      "source_sha256": "6592221db1813633987c580d3935f3b7d3665a55acfab090e240358b2568cc4d",
+      "bundled_sha256": "8b3f0a7e23bd36e79f784d79e51dfe6aaf0712dde7ca4f832bd64a0aeeab9c4b"
+    }
+  }
+}

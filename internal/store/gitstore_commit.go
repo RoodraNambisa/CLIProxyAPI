@@ -1,12 +1,9 @@
 package store
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -21,7 +18,6 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/format/index"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/google/uuid"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsonsemantic"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -63,76 +59,10 @@ func (s *GitTokenStore) commitAndPushAgainstRemoteWithSnapshotsLocked(ctx contex
 	if errContext := ctx.Err(); errContext != nil {
 		return errContext
 	}
-	added := false
-	hasExistingSnapshot := false
-	if snapshots != nil {
-		// Stage captured bytes directly so a later working-tree change cannot replace validated content.
-		idx, errIndex := repo.Storer.Index()
-		if errIndex != nil {
-			return fmt.Errorf("git token store: load index for auth snapshots: %w", errIndex)
-		}
-		for _, rel := range relPaths {
-			if strings.TrimSpace(rel) == "" {
-				continue
-			}
-			snapshot, ok := snapshots[rel]
-			if !ok {
-				return fmt.Errorf("git token store: missing immutable snapshot for %s", rel)
-			}
-			if !snapshot.exists {
-				if _, errRemove := idx.Remove(rel); errRemove != nil && !errors.Is(errRemove, index.ErrEntryNotFound) {
-					return fmt.Errorf("git token store: remove %s from index: %w", rel, errRemove)
-				}
-				added = true
-				continue
-			}
-			hasExistingSnapshot = true
 
-			blob := &plumbing.MemoryObject{}
-			blob.SetType(plumbing.BlobObject)
-			if _, errWrite := blob.Write(snapshot.data); errWrite != nil {
-				return fmt.Errorf("git token store: encode auth snapshot %s: %w", rel, errWrite)
-			}
-			hash, errStore := repo.Storer.SetEncodedObject(blob)
-			if errStore != nil {
-				return fmt.Errorf("git token store: store auth snapshot %s: %w", rel, errStore)
-			}
-			entry, errEntry := idx.Entry(rel)
-			if errors.Is(errEntry, index.ErrEntryNotFound) {
-				entry, errEntry = idx.Add(rel)
-				if errEntry != nil {
-					return fmt.Errorf("git token store: add auth snapshot %s to index: %w", rel, errEntry)
-				}
-			} else if errEntry != nil {
-				return fmt.Errorf("git token store: find auth snapshot %s in index: %w", rel, errEntry)
-			}
-			entry.Hash = hash
-			entry.Size = uint32(len(snapshot.data))
-			entry.Mode = filemode.Regular
-			added = true
-		}
-		idx.Cache = nil
-		if added {
-			if errIndex := repo.Storer.SetIndex(idx); errIndex != nil {
-				return fmt.Errorf("git token store: store auth snapshot index: %w", errIndex)
-			}
-		}
-	} else {
-		for _, rel := range relPaths {
-			if strings.TrimSpace(rel) == "" {
-				continue
-			}
-			if _, err = worktree.Add(rel); err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					if _, errRemove := worktree.Remove(rel); errRemove != nil && !errors.Is(errRemove, os.ErrNotExist) {
-						return fmt.Errorf("git token store: remove %s: %w", rel, errRemove)
-					}
-				} else {
-					return fmt.Errorf("git token store: add %s: %w", rel, err)
-				}
-			}
-			added = true
-		}
+	added, hasExistingSnapshot, errStage := stageGitPaths(repo, worktree, snapshots, relPaths)
+	if errStage != nil {
+		return errStage
 	}
 	if !added {
 		return nil
@@ -188,6 +118,90 @@ func (s *GitTokenStore) commitAndPushAgainstRemoteWithSnapshotsLocked(ctx contex
 	if errContext := ctx.Err(); errContext != nil {
 		return errContext
 	}
+
+	return s.pushPreparedBranch(ctx, repo, remoteState)
+}
+
+// Stage exactly the checked bytes, including deletes. Only an intentionally
+// absent snapshot map may fall back to reading from the working tree.
+func stageGitPaths(repo *git.Repository, worktree *git.Worktree, snapshots map[string]authFileSnapshot, relPaths []string) (bool, bool, error) {
+
+	added, hasExistingSnapshot := false, false
+	if snapshots != nil {
+		// Stage captured bytes directly so a later working-tree change cannot replace validated content.
+		idx, errIndex := repo.Storer.Index()
+		if errIndex != nil {
+			return false, false, fmt.Errorf("git token store: load index for auth snapshots: %w", errIndex)
+		}
+		for _, rel := range relPaths {
+			if strings.TrimSpace(rel) == "" {
+				continue
+			}
+			snapshot, ok := snapshots[rel]
+			if !ok {
+				return false, false, fmt.Errorf("git token store: missing immutable snapshot for %s", rel)
+			}
+			if !snapshot.exists {
+				if _, errRemove := idx.Remove(rel); errRemove != nil && !errors.Is(errRemove, index.ErrEntryNotFound) {
+					return false, false, fmt.Errorf("git token store: remove %s from index: %w", rel, errRemove)
+				}
+				added = true
+				continue
+			}
+			hasExistingSnapshot = true
+
+			blob := &plumbing.MemoryObject{}
+			blob.SetType(plumbing.BlobObject)
+			if _, errWrite := blob.Write(snapshot.data); errWrite != nil {
+				return false, false, fmt.Errorf("git token store: encode auth snapshot %s: %w", rel, errWrite)
+			}
+			hash, errStore := repo.Storer.SetEncodedObject(blob)
+			if errStore != nil {
+				return false, false, fmt.Errorf("git token store: store auth snapshot %s: %w", rel, errStore)
+			}
+			entry, errEntry := idx.Entry(rel)
+			if errors.Is(errEntry, index.ErrEntryNotFound) {
+				entry, errEntry = idx.Add(rel)
+				if errEntry != nil {
+					return false, false, fmt.Errorf("git token store: add auth snapshot %s to index: %w", rel, errEntry)
+				}
+			} else if errEntry != nil {
+				return false, false, fmt.Errorf("git token store: find auth snapshot %s in index: %w", rel, errEntry)
+			}
+			entry.Hash = hash
+			entry.Size = uint32(len(snapshot.data))
+			entry.Mode = filemode.Regular
+			added = true
+		}
+		idx.Cache = nil
+		if added {
+			if errIndex := repo.Storer.SetIndex(idx); errIndex != nil {
+				return false, false, fmt.Errorf("git token store: store auth snapshot index: %w", errIndex)
+			}
+		}
+	} else {
+		for _, rel := range relPaths {
+			if strings.TrimSpace(rel) == "" {
+				continue
+			}
+			if _, err := worktree.Add(rel); err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					if _, errRemove := worktree.Remove(rel); errRemove != nil && !errors.Is(errRemove, os.ErrNotExist) {
+						return false, false, fmt.Errorf("git token store: remove %s: %w", rel, errRemove)
+					}
+				} else {
+					return false, false, fmt.Errorf("git token store: add %s: %w", rel, err)
+				}
+			}
+			added = true
+		}
+	}
+
+	return added, hasExistingSnapshot, nil
+}
+
+func (s *GitTokenStore) pushPreparedBranch(ctx context.Context, repo *git.Repository, remoteState gitRemotePrecondition) error {
+	var err error
 	pushHead, errPushHead := repo.Head()
 	if errPushHead != nil {
 		return fmt.Errorf("git token store: get candidate head before push: %w", errPushHead)
@@ -332,80 +346,4 @@ func writeAuthFileAtomicallyForSnapshotWithReceipt(path string, data []byte, exp
 		return installed, fmt.Errorf("auth filestore: write auth file failed: %w", errWrite)
 	}
 	return installed, nil
-}
-
-func jsonEqual(a, b []byte) bool {
-	objA, okA := decodeJSONForComparison(a)
-	if !okA {
-		return false
-	}
-	objB, okB := decodeJSONForComparison(b)
-	if !okB {
-		return false
-	}
-	return deepEqualJSON(objA, objB)
-}
-
-func decodeJSONForComparison(data []byte) (any, bool) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	var value any
-	if errDecode := decoder.Decode(&value); errDecode != nil {
-		return nil, false
-	}
-	var trailing any
-	if errTrailing := decoder.Decode(&trailing); !errors.Is(errTrailing, io.EOF) {
-		return nil, false
-	}
-	return value, true
-}
-
-func deepEqualJSON(a, b any) bool {
-	switch valA := a.(type) {
-	case map[string]any:
-		valB, ok := b.(map[string]any)
-		if !ok || len(valA) != len(valB) {
-			return false
-		}
-		for key, subA := range valA {
-			subB, ok1 := valB[key]
-			if !ok1 || !deepEqualJSON(subA, subB) {
-				return false
-			}
-		}
-		return true
-	case []any:
-		sliceB, ok := b.([]any)
-		if !ok || len(valA) != len(sliceB) {
-			return false
-		}
-		for i := range valA {
-			if !deepEqualJSON(valA[i], sliceB[i]) {
-				return false
-			}
-		}
-		return true
-	case json.Number:
-		valB, ok := b.(json.Number)
-		if !ok {
-			return false
-		}
-		return jsonsemantic.NumbersEqual(valA.String(), valB.String())
-	case string:
-		valB, ok := b.(string)
-		if !ok {
-			return false
-		}
-		return valA == valB
-	case bool:
-		valB, ok := b.(bool)
-		if !ok {
-			return false
-		}
-		return valA == valB
-	case nil:
-		return b == nil
-	default:
-		return false
-	}
 }

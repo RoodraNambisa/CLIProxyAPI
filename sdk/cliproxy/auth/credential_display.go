@@ -41,7 +41,7 @@ func displayValue(a *Auth, s string) string {
 // uniqueAuthLocked avoids silently attributing actions to the first owner
 // when an index is missing or has multiple owners.
 func (m *Manager) uniqueAuthLocked(index string) *Auth {
-	ids := m.authIDsByIndex[index]
+	ids := m.indexes.byIndex[index]
 	if index != "" && len(ids) == 1 {
 		for id := range ids {
 			return m.auths[id]

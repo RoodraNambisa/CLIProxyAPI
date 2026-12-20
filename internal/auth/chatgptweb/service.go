@@ -292,6 +292,31 @@ type loginAuthorization struct {
 	relogin         bool
 }
 
+// Check callbacks on both the response and the continuation before
+// allowing a subsequent navigation. All callbacks share the same state.
+func (service *Service) authorizationRedirect(attempt *loginAuthorization, requestURL string, envelope apiEnvelope) (string, bool, *AuthError) {
+	if requestURL != "" {
+		if code, matched, err := parseOAuthCallback(requestURL, service.options.RedirectURL, attempt.state); matched {
+			return code, true, err
+		}
+	}
+	if envelope.ContinueURL == "" {
+		return "", false, nil
+	}
+	continueURL := resolveURL(service.options.AuthBaseURL, envelope.ContinueURL)
+	if code, matched, err := parseOAuthCallback(continueURL, service.options.RedirectURL, attempt.state); matched {
+		return code, true, err
+	}
+	if !isMFAChallenge(envelope.PageType, envelope.ContinueURL) &&
+		!(attempt.method == LoginMethodAPI798 && isEmailOTPChallenge(envelope.PageType, envelope.ContinueURL)) {
+		if authError := classifyOAuthContinuationURL(continueURL, service.options.AuthBaseURL); authError != nil {
+			authError.FailureStage = "authorize"
+			return "", false, authError
+		}
+	}
+	return "", false, nil
+}
+
 func (service *Service) authorizeLogin(acquisitionContext context.Context, attempt *loginAuthorization, nonce string, input LoginInput) (*Credential, error) {
 	client, credential, pendingState := attempt.client, attempt.credential, attempt.pending
 	loginMethod, api798Session, deviceID := attempt.method, attempt.mailbox, attempt.deviceID
@@ -358,29 +383,10 @@ func (service *Service) authorizeLogin(acquisitionContext context.Context, attem
 		}
 		return service.loginFailure(credential, input.Relogin, authError)
 	}
-	if authorizeRequestURL != "" {
-		if code, matched, callbackError := parseOAuthCallback(authorizeRequestURL, service.options.RedirectURL, state); matched {
-			if callbackError != nil {
-				return service.loginFailure(credential, input.Relogin, callbackError)
-			}
-			return service.finishLogin(acquisitionContext, client, credential, input.Relogin, code, pkce.CodeVerifier)
-		}
-	}
-	if authorizeEnvelope.ContinueURL != "" {
-		continueURL := resolveURL(service.options.AuthBaseURL, authorizeEnvelope.ContinueURL)
-		if code, matched, callbackError := parseOAuthCallback(continueURL, service.options.RedirectURL, state); matched {
-			if callbackError != nil {
-				return service.loginFailure(credential, input.Relogin, callbackError)
-			}
-			return service.finishLogin(acquisitionContext, client, credential, input.Relogin, code, pkce.CodeVerifier)
-		}
-		if !isMFAChallenge(authorizeEnvelope.PageType, authorizeEnvelope.ContinueURL) &&
-			!(loginMethod == LoginMethodAPI798 && isEmailOTPChallenge(authorizeEnvelope.PageType, authorizeEnvelope.ContinueURL)) {
-			if authError := classifyOAuthContinuationURL(continueURL, service.options.AuthBaseURL); authError != nil {
-				authError.FailureStage = "authorize"
-				return service.loginFailure(credential, input.Relogin, authError)
-			}
-		}
+	if code, matched, errRedirect := service.authorizationRedirect(attempt, authorizeRequestURL, authorizeEnvelope); errRedirect != nil {
+		return service.loginFailure(credential, input.Relogin, errRedirect)
+	} else if matched {
+		return service.finishLogin(acquisitionContext, client, credential, input.Relogin, code, pkce.CodeVerifier)
 	}
 	continueAuthorization, navigationError := classifyAuthorizeNavigation(authorizeRequestURL)
 	if navigationError != nil && (isPasswordChallenge(authorizeEnvelope.PageType, authorizeEnvelope.ContinueURL) ||

@@ -2,7 +2,6 @@ package registry
 
 import (
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -39,21 +38,51 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 		delete(r.filteredRoutes, clientID)
 	}
 	provider := strings.ToLower(clientProvider)
-	uniqueModelIDs := make([]string, 0, len(models))
-	newModels := make(map[string]*ModelInfo, len(models))
-	newCounts := make(map[string]int, len(models))
+
+	next := collectModelDeclarations(provider, models)
+	if len(next.ids) == 0 {
+		r.unregisterClientInternal(clientID)
+		r.invalidateAvailableModelsCacheLocked()
+		return
+	}
+	previous, existing := r.clientModels[clientID]
+	oldProvider := r.clientProviders[clientID]
+	if oldProvider != provider || !slices.Equal(previous, next.ids) {
+		r.routes.add(clientID)
+	}
+	added, removed := r.reconcileModelsLocked(clientID, provider, next, resetTransientState)
+	r.invalidateAvailableModelsCacheLocked()
+	r.triggerModelsRegistered(provider, clientID)
+	if !existing {
+		log.Debugf("Registered client %s from provider %s with %d models", clientID, clientProvider, len(next.ids))
+	} else if added != 0 || removed != 0 || oldProvider != provider {
+		log.Debugf("Reconciled client %s (provider %s) models: +%d, -%d", clientID, provider, added, removed)
+	} else {
+		return
+	}
+	misc.LogCredentialSeparator()
+}
+
+// IDs preserve the advertised order. A client contributes at most one
+// registration per public name, even if an alias has several upstream models.
+type modelDeclarations struct {
+	ids  []string
+	info map[string]*ModelInfo
+}
+
+func collectModelDeclarations(provider string, models []*ModelInfo) modelDeclarations {
+	out := modelDeclarations{ids: make([]string, 0, len(models)), info: make(map[string]*ModelInfo, len(models))}
 	for _, model := range models {
 		if model == nil || model.ID == "" {
 			continue
 		}
-		if previous, exists := newModels[model.ID]; exists {
-			// A compatibility alias can rotate across multiple sources. Keep
-			// the text route visible whenever one of its sources is text.
-			if provider != "codex" && model.Type == "openai-compatibility" &&
-				realtimeSource(previous).ID != "" && realtimeSource(model).ID == "" {
-				newModels[model.ID] = model
+		if first, found := out.info[model.ID]; found {
+			// Compatibility aliases prefer a textual source over a live-only one.
+			if provider == "codex" || model.Type != "openai-compatibility" || realtimeSource(first).ID == "" || realtimeSource(model).ID != "" {
+				continue
 			}
-			continue
+		} else {
+			out.ids = append(out.ids, model.ID)
 		}
 		if model.codexUltraExcluded != 0 || provider != "codex" && model.SupportConfigurationUpdate {
 			// A republished catalog record starts a new route declaration.
@@ -64,216 +93,57 @@ func (r *ModelRegistry) registerClient(clientID, clientProvider string, models [
 			}
 			model = &declaration
 		}
-		newModels[model.ID] = model
-		newCounts[model.ID] = 1
-		uniqueModelIDs = append(uniqueModelIDs, model.ID)
+
+		out.info[model.ID] = model
 	}
+	return out
+}
 
-	if len(uniqueModelIDs) == 0 {
-		// No models supplied; unregister existing client state if present.
-		r.unregisterClientInternal(clientID)
-		delete(r.clientModels, clientID)
-		delete(r.clientModelInfos, clientID)
-		delete(r.clientProviders, clientID)
-		r.invalidateAvailableModelsCacheLocked()
-		misc.LogCredentialSeparator()
-		return
-	}
-
-	now := time.Now()
-
-	oldModels, hadExisting := r.clientModels[clientID]
+func (r *ModelRegistry) reconcileModelsLocked(clientID, provider string, next modelDeclarations, reset bool) (added, removed int) {
+	previous := r.clientModelInfos[clientID]
 	oldProvider := r.clientProviders[clientID]
-	providerChanged := oldProvider != provider
-	if providerChanged || !slices.Equal(oldModels, uniqueModelIDs) {
-		r.routes.add(clientID)
-	}
-	if !hadExisting {
-		// Pure addition path.
-		for _, modelID := range uniqueModelIDs {
-			model := newModels[modelID]
-			r.addModelRegistration(clientID, modelID, provider, model, now)
-		}
-		r.clientModels[clientID] = append([]string(nil), uniqueModelIDs...)
-		r.replaceClientModelInfosLocked(clientID, provider, newModels)
-		if provider != "" {
-			r.clientProviders[clientID] = provider
-		} else {
-			delete(r.clientProviders, clientID)
-		}
-		r.invalidateAvailableModelsCacheLocked()
-		r.triggerModelsRegistered(provider, clientID)
-		log.Debugf("Registered client %s from provider %s with %d models", clientID, clientProvider, len(uniqueModelIDs))
-		misc.LogCredentialSeparator()
-		return
-	}
-
-	oldCounts := make(map[string]int, len(oldModels))
-	for _, id := range oldModels {
-		oldCounts[id]++
-	}
-
-	added := make([]string, 0)
-	for _, id := range uniqueModelIDs {
-		if oldCounts[id] == 0 {
-			added = append(added, id)
+	changed := provider != oldProvider
+	now := time.Now()
+	for id := range previous {
+		if next.info[id] == nil {
+			r.removeModelRegistration(clientID, id, oldProvider, now)
+			removed++
 		}
 	}
-
-	removed := make([]string, 0)
-	for id := range oldCounts {
-		if newCounts[id] == 0 {
-			removed = append(removed, id)
-		}
-	}
-
-	// Handle provider change for overlapping models before modifications.
-	if providerChanged && oldProvider != "" {
-		for id, newCount := range newCounts {
-			if newCount == 0 {
-				continue
-			}
-			oldCount := oldCounts[id]
-			if oldCount == 0 {
-				continue
-			}
-			toRemove := newCount
-			if oldCount < toRemove {
-				toRemove = oldCount
-			}
-			if reg, ok := r.models[id]; ok && reg.Providers != nil {
-				if count, okProv := reg.Providers[oldProvider]; okProv {
-					if count <= toRemove {
-						delete(reg.Providers, oldProvider)
-						if reg.InfoByProvider != nil {
-							delete(reg.InfoByProvider, oldProvider)
-						}
-						if reg.infoClientByProvider != nil {
-							delete(reg.infoClientByProvider, oldProvider)
-						}
-					} else {
-						reg.Providers[oldProvider] = count - toRemove
-					}
-				}
-			}
-		}
-	}
-
-	// Apply removals first to keep counters accurate.
-	for _, id := range removed {
-		oldCount := oldCounts[id]
-		for i := 0; i < oldCount; i++ {
-			r.removeModelRegistration(clientID, id, oldProvider, now, true)
-		}
-	}
-
-	for id, oldCount := range oldCounts {
-		newCount := newCounts[id]
-		if newCount == 0 || oldCount <= newCount {
-			continue
-		}
-		overage := oldCount - newCount
-		for i := 0; i < overage; i++ {
-			r.removeModelRegistration(clientID, id, oldProvider, now, false)
-		}
-	}
-
-	// Apply additions.
-	for id, newCount := range newCounts {
-		oldCount := oldCounts[id]
-		if newCount <= oldCount {
-			continue
-		}
-		model := newModels[id]
-		diff := newCount - oldCount
-		for i := 0; i < diff; i++ {
+	for _, id := range next.ids {
+		model := next.info[id]
+		reg := r.models[id]
+		if previous[id] == nil || reg == nil {
 			r.addModelRegistration(clientID, id, provider, model, now)
+			added++
+			continue
+		}
+		if changed {
+			reg.removeProvider(oldProvider)
+			reg.addProvider(provider)
+		}
+		reg.publishInfo(clientID, provider, model, now)
+		if reset || changed {
+			reg.clearSchedulingState(clientID)
 		}
 	}
-
-	// Update metadata for models that remain associated with the client.
-	addedSet := make(map[string]struct{}, len(added))
-	for _, id := range added {
-		addedSet[id] = struct{}{}
-	}
-	for _, id := range uniqueModelIDs {
-		model := newModels[id]
-		if reg, ok := r.models[id]; ok {
-			reg.Info = cloneModelInfo(model)
-			reg.infoClientID = clientID
-			if provider != "" {
-				if reg.InfoByProvider == nil {
-					reg.InfoByProvider = make(map[string]*ModelInfo)
-				}
-				if reg.infoClientByProvider == nil {
-					reg.infoClientByProvider = make(map[string]string)
-				}
-				reg.InfoByProvider[provider] = cloneModelInfo(model)
-				reg.infoClientByProvider[provider] = clientID
-			}
-			reg.LastUpdated = now
-			if resetTransientState || providerChanged {
-				// Re-registering an existing client/model binding starts a fresh registry
-				// snapshot for that binding. Cooldown and suspension are transient
-				// scheduling state and must not survive this reconciliation step.
-				if reg.QuotaExceededClients != nil {
-					delete(reg.QuotaExceededClients, clientID)
-				}
-				if reg.SuspendedClients != nil {
-					delete(reg.SuspendedClients, clientID)
-				}
-			}
-			if providerChanged && provider != "" {
-				if _, newlyAdded := addedSet[id]; newlyAdded {
-					continue
-				}
-				overlapCount := newCounts[id]
-				if oldCount := oldCounts[id]; oldCount < overlapCount {
-					overlapCount = oldCount
-				}
-				if overlapCount <= 0 {
-					continue
-				}
-				if reg.Providers == nil {
-					reg.Providers = make(map[string]int)
-				}
-				reg.Providers[provider] += overlapCount
-			}
-		}
-	}
-
-	// Update client bookkeeping.
-	if len(uniqueModelIDs) > 0 {
-		r.clientModels[clientID] = append([]string(nil), uniqueModelIDs...)
-	} else {
-		delete(r.clientModels, clientID)
-	}
-	r.replaceClientModelInfosLocked(clientID, provider, newModels)
+	r.clientModels[clientID] = next.ids
+	r.replaceClientModelInfosLocked(clientID, provider, next.info)
 	if provider != "" {
 		r.clientProviders[clientID] = provider
 	} else {
 		delete(r.clientProviders, clientID)
 	}
-	affectedModels := make(map[string]struct{}, len(oldCounts)+len(newCounts))
-	for id := range oldCounts {
-		affectedModels[id] = struct{}{}
+	// New and retained bindings already own fresh metadata. Rebind only
+	// removed models and models that may have lost a provider's owner.
+	if removed != 0 || changed {
+		for id := range previous {
+			if changed || next.info[id] == nil {
+				r.rebindModelInfoOwnersLocked(id)
+			}
+		}
 	}
-	for id := range newCounts {
-		affectedModels[id] = struct{}{}
-	}
-	for id := range affectedModels {
-		r.rebindModelInfoOwnersLocked(id)
-	}
-
-	r.invalidateAvailableModelsCacheLocked()
-	r.triggerModelsRegistered(provider, clientID)
-	if len(added) == 0 && len(removed) == 0 && !providerChanged {
-		// Only metadata (e.g., display name) changed; skip separator when no log output.
-		return
-	}
-
-	log.Debugf("Reconciled client %s (provider %s) models: +%d, -%d", clientID, provider, len(added), len(removed))
-	misc.LogCredentialSeparator()
+	return added, removed
 }
 
 // replaceClientModelInfosLocked updates ownership before clientProviders changes.
@@ -312,86 +182,76 @@ func (r *ModelRegistry) replaceClientModelInfosLocked(clientID, provider string,
 	r.clientModelInfos[clientID] = infos
 }
 
-func (r *ModelRegistry) addModelRegistration(clientID, modelID, provider string, model *ModelInfo, now time.Time) {
-	if model == nil || modelID == "" {
+func (reg *ModelRegistration) removeProvider(provider string) {
+	if provider == "" {
 		return
 	}
-	if existing, exists := r.models[modelID]; exists {
-		existing.Count++
-		existing.LastUpdated = now
-		existing.Info = cloneModelInfo(model)
-		existing.infoClientID = clientID
-		if existing.SuspendedClients == nil {
-			existing.SuspendedClients = make(map[string]string)
-		}
-		if existing.InfoByProvider == nil {
-			existing.InfoByProvider = make(map[string]*ModelInfo)
-		}
-		if existing.infoClientByProvider == nil {
-			existing.infoClientByProvider = make(map[string]string)
-		}
-		if provider != "" {
-			if existing.Providers == nil {
-				existing.Providers = make(map[string]int)
-			}
-			existing.Providers[provider]++
-			existing.InfoByProvider[provider] = cloneModelInfo(model)
-			existing.infoClientByProvider[provider] = clientID
-		}
-		log.Debugf("Incremented count for model %s, now %d clients", modelID, existing.Count)
+	if reg.Providers[provider] > 1 {
+		reg.Providers[provider]--
 		return
 	}
-
-	registration := &ModelRegistration{
-		Info:                 cloneModelInfo(model),
-		InfoByProvider:       make(map[string]*ModelInfo),
-		infoClientID:         clientID,
-		infoClientByProvider: make(map[string]string),
-		Count:                1,
-		LastUpdated:          now,
-		QuotaExceededClients: make(map[string]*time.Time),
-		SuspendedClients:     make(map[string]string),
-	}
-	if provider != "" {
-		registration.Providers = map[string]int{provider: 1}
-		registration.InfoByProvider[provider] = cloneModelInfo(model)
-		registration.infoClientByProvider[provider] = clientID
-	}
-	r.models[modelID] = registration
-	log.Debugf("Registered new model %s from provider %s", modelID, provider)
+	delete(reg.Providers, provider)
+	delete(reg.InfoByProvider, provider)
+	delete(reg.infoClientByProvider, provider)
 }
 
-func (r *ModelRegistry) removeModelRegistration(clientID, modelID, provider string, now time.Time, clearClientState bool) {
-	registration, exists := r.models[modelID]
-	if !exists {
+func (reg *ModelRegistration) addProvider(provider string) {
+	if provider == "" {
+		return
+	}
+	if reg.Providers == nil {
+		reg.Providers = make(map[string]int)
+	}
+	reg.Providers[provider]++
+}
+
+func (reg *ModelRegistration) clearSchedulingState(clientID string) {
+	delete(reg.QuotaExceededClients, clientID)
+	delete(reg.SuspendedClients, clientID)
+}
+
+func (reg *ModelRegistration) publishInfo(clientID, provider string, model *ModelInfo, now time.Time) {
+	reg.Info = cloneModelInfo(model)
+	reg.infoClientID = clientID
+	reg.LastUpdated = now
+	if provider == "" {
+		return
+	}
+	if reg.InfoByProvider == nil {
+		reg.InfoByProvider = make(map[string]*ModelInfo)
+	}
+	if reg.infoClientByProvider == nil {
+		reg.infoClientByProvider = make(map[string]string)
+	}
+	reg.InfoByProvider[provider] = cloneModelInfo(model)
+	reg.infoClientByProvider[provider] = clientID
+}
+
+func (r *ModelRegistry) addModelRegistration(clientID, modelID, provider string, model *ModelInfo, now time.Time) {
+	reg := r.models[modelID]
+	if reg == nil {
+		reg = &ModelRegistration{QuotaExceededClients: make(map[string]*time.Time), SuspendedClients: make(map[string]string), InfoByProvider: make(map[string]*ModelInfo), infoClientByProvider: make(map[string]string)}
+		r.models[modelID] = reg
+	}
+	reg.Count++
+	reg.addProvider(provider)
+	reg.publishInfo(clientID, provider, model, now)
+	if reg.Count == 1 {
+		log.Debugf("Registered new model %s from provider %s", modelID, provider)
+	} else {
+		log.Debugf("Incremented count for model %s, now %d clients", modelID, reg.Count)
+	}
+}
+
+func (r *ModelRegistry) removeModelRegistration(clientID, modelID, provider string, now time.Time) {
+	registration := r.models[modelID]
+	if registration == nil {
 		return
 	}
 	registration.Count--
 	registration.LastUpdated = now
-	if clearClientState && registration.QuotaExceededClients != nil {
-		delete(registration.QuotaExceededClients, clientID)
-	}
-	if clearClientState && registration.SuspendedClients != nil {
-		delete(registration.SuspendedClients, clientID)
-	}
-	if registration.Count < 0 {
-		registration.Count = 0
-	}
-	if provider != "" && registration.Providers != nil {
-		if count, ok := registration.Providers[provider]; ok {
-			if count <= 1 {
-				delete(registration.Providers, provider)
-				if registration.InfoByProvider != nil {
-					delete(registration.InfoByProvider, provider)
-				}
-				if registration.infoClientByProvider != nil {
-					delete(registration.infoClientByProvider, provider)
-				}
-			} else {
-				registration.Providers[provider] = count - 1
-			}
-		}
-	}
+	registration.clearSchedulingState(clientID)
+	registration.removeProvider(provider)
 	log.Debugf("Decremented count for model %s, now %d clients", modelID, registration.Count)
 	if registration.Count <= 0 {
 		delete(r.models, modelID)
@@ -453,52 +313,18 @@ func (r *ModelRegistry) unregisterClientInternal(clientID string) {
 	}
 
 	r.routes.add(clientID)
-	affectedModels := make(map[string]struct{}, len(models))
+
 	now := time.Now()
-	for _, modelID := range models {
-		affectedModels[modelID] = struct{}{}
-		if registration, isExists := r.models[modelID]; isExists {
-			registration.Count--
-			registration.LastUpdated = now
-
-			// Remove quota tracking for this client
-			delete(registration.QuotaExceededClients, clientID)
-			if registration.SuspendedClients != nil {
-				delete(registration.SuspendedClients, clientID)
-			}
-
-			if hasProvider && registration.Providers != nil {
-				if count, ok := registration.Providers[provider]; ok {
-					if count <= 1 {
-						delete(registration.Providers, provider)
-						if registration.InfoByProvider != nil {
-							delete(registration.InfoByProvider, provider)
-						}
-						if registration.infoClientByProvider != nil {
-							delete(registration.infoClientByProvider, provider)
-						}
-					} else {
-						registration.Providers[provider] = count - 1
-					}
-				}
-			}
-
-			log.Debugf("Decremented count for model %s, now %d clients", modelID, registration.Count)
-
-			// Remove model if no clients remain
-			if registration.Count <= 0 {
-				delete(r.models, modelID)
-				log.Debugf("Removed model %s as no clients remain", modelID)
-			}
-		}
+	for _, id := range models {
+		r.removeModelRegistration(clientID, id, provider, now)
 	}
-
 	delete(r.clientModels, clientID)
 	r.replaceClientModelInfosLocked(clientID, "", nil)
 	if hasProvider {
 		delete(r.clientProviders, clientID)
 	}
-	for modelID := range affectedModels {
+
+	for _, modelID := range models {
 		r.rebindModelInfoOwnersLocked(modelID)
 	}
 	log.Debugf("Unregistered client %s", clientID)
@@ -507,67 +333,43 @@ func (r *ModelRegistry) unregisterClientInternal(clientID string) {
 	r.triggerModelsUnregistered(provider, clientID)
 }
 
+// Find the lexicographically first surviving owner only when an owner has
+// departed. Avoid sorting every client for every model during a hot reload.
+func (r *ModelRegistry) modelInfoOwnerLocked(modelID, provider string) (string, *ModelInfo) {
+	var owner string
+	var selected *ModelInfo
+	for clientID, models := range r.clientModelInfos {
+		if provider != "" && r.clientProviders[clientID] != provider {
+			continue
+		}
+		if candidate := models[modelID]; candidate != nil && (selected == nil || clientID < owner) {
+			owner, selected = clientID, candidate
+		}
+	}
+	return owner, cloneModelInfo(selected)
+}
+
 func (r *ModelRegistry) rebindModelInfoOwnersLocked(modelID string) {
-	registration := r.models[modelID]
-	if registration == nil {
+	reg := r.models[modelID]
+	if reg == nil {
 		return
 	}
-	clientIDs := make([]string, 0, len(r.clientModelInfos))
-	for clientID := range r.clientModelInfos {
-		clientIDs = append(clientIDs, clientID)
+	if r.clientModelInfos[reg.infoClientID][modelID] == nil {
+		reg.infoClientID, reg.Info = r.modelInfoOwnerLocked(modelID, "")
 	}
-	sort.Strings(clientIDs)
-
-	clientModelInfo := func(clientID string) *ModelInfo {
-		if clientID == "" {
-			return nil
-		}
-		return r.clientModelInfos[clientID][modelID]
-	}
-	if clientModelInfo(registration.infoClientID) == nil {
-		registration.Info = nil
-		registration.infoClientID = ""
-		for _, clientID := range clientIDs {
-			if info := clientModelInfo(clientID); info != nil {
-				registration.Info = cloneModelInfo(info)
-				registration.infoClientID = clientID
-				break
-			}
-		}
-	}
-
-	if registration.InfoByProvider == nil {
-		registration.InfoByProvider = make(map[string]*ModelInfo)
-	}
-	if registration.infoClientByProvider == nil {
-		registration.infoClientByProvider = make(map[string]string)
-	}
-	for provider := range registration.InfoByProvider {
-		if registration.Providers == nil || registration.Providers[provider] <= 0 {
-			delete(registration.InfoByProvider, provider)
-			delete(registration.infoClientByProvider, provider)
-		}
-	}
-	for provider, count := range registration.Providers {
-		if count <= 0 {
+	for provider := range reg.Providers {
+		owner := reg.infoClientByProvider[provider]
+		if r.clientProviders[owner] == provider && r.clientModelInfos[owner][modelID] != nil {
 			continue
 		}
-		owner := registration.infoClientByProvider[provider]
-		if info := clientModelInfo(owner); info != nil && r.clientProviders[owner] == provider {
+		replacement, info := r.modelInfoOwnerLocked(modelID, provider)
+		if info == nil {
+			delete(reg.InfoByProvider, provider)
+			delete(reg.infoClientByProvider, provider)
 			continue
 		}
-		delete(registration.InfoByProvider, provider)
-		delete(registration.infoClientByProvider, provider)
-		for _, clientID := range clientIDs {
-			if r.clientProviders[clientID] != provider {
-				continue
-			}
-			if info := clientModelInfo(clientID); info != nil {
-				registration.InfoByProvider[provider] = cloneModelInfo(info)
-				registration.infoClientByProvider[provider] = clientID
-				break
-			}
-		}
+		reg.InfoByProvider[provider] = info
+		reg.infoClientByProvider[provider] = replacement
 	}
 }
 

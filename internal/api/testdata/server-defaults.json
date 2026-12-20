@@ -1,0 +1,124 @@
+{
+  "billing": {
+    "long-context": true,
+    "accelerated": false
+  },
+  "images": {
+    "defaultModel": "gpt-image-2",
+    "formats": [
+      "png",
+      "jpeg",
+      "webp",
+      "gif"
+    ],
+    "nativeModels": [
+      "gpt-image-2",
+      "gpt-image-1.5",
+      "gpt-image-2.5",
+      "gpt-image-2.5-flare",
+      "gpt-image-2.5-sunburst",
+      "gpt-image-2.6",
+      "gpt-image-2.6-flare",
+      "gpt-image-2.6-sunburst"
+    ],
+    "usageProfiles": [
+      "gpt-image-2",
+      "gpt-image-2.5",
+      "gpt-image-2.6"
+    ],
+    "webModels": [
+      {
+        "id": "gpt-image-2",
+        "profile": "gpt-image-2",
+        "formats": [
+          "png",
+          "jpeg",
+          "webp"
+        ]
+      },
+      {
+        "id": "gpt-image-2.5",
+        "profile": "gpt-image-2.5",
+        "formats": [
+          "png",
+          "jpeg",
+          "webp"
+        ]
+      },
+      {
+        "id": "gpt-image-2.5-flare",
+        "profile": "gpt-image-2.5",
+        "formats": [
+          "png",
+          "jpeg",
+          "webp"
+        ]
+      },
+      {
+        "id": "gpt-image-2.5-sunburst",
+        "profile": "gpt-image-2.5",
+        "formats": [
+          "png",
+          "jpeg",
+          "webp"
+        ]
+      },
+      {
+        "id": "gpt-image-2.6",
+        "profile": "gpt-image-2.6",
+        "formats": [
+          "png",
+          "jpeg",
+          "webp",
+          "gif"
+        ]
+      },
+      {
+        "id": "gpt-image-2.6-flare",
+        "profile": "gpt-image-2.6",
+        "formats": [
+          "png",
+          "jpeg",
+          "webp",
+          "gif"
+        ]
+      },
+      {
+        "id": "gpt-image-2.6-sunburst",
+        "profile": "gpt-image-2.6",
+        "formats": [
+          "png",
+          "jpeg",
+          "webp",
+          "gif"
+        ]
+      }
+    ]
+  },
+  "observability": {
+    "request-log": false,
+    "request-error-log": false,
+    "request-log-retention": {
+      "max-total-size-mb": 1024,
+      "days": 0
+    },
+    "logs-max-total-size-mb": 2048,
+    "logs-retention-days": 0,
+    "usage-statistics-persistence-enabled": false,
+    "usage-statistics-detail-retention-days": 0,
+    "usage-statistics-max-storage-megabytes": 512
+  },
+  "requestCapture": {
+    "allowed": null,
+    "max-duration-seconds": 900,
+    "max-retention-seconds": 1800,
+    "max-records": 100,
+    "max-memory-mib": 1024,
+    "max-record-kib": 0,
+    "max-in-flight": 0
+  },
+  "usageMemory": {
+    "maxDetails": 1000000,
+    "retentionDays": 0
+  }
+}

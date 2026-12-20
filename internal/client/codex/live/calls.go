@@ -45,9 +45,70 @@ func (h *Handler) HandleCall(c *gin.Context) {
 		return
 	}
 	defer r.finish()
+	offer, ok := r.parseRealtimeOffer(c)
+	if !ok {
+		return
+	}
+	// Copy only immutable accounting metadata. Never detach the entire request
+	// with WithoutCancel, which would retain Gin and the request body for an hour.
+	lifetime := h.root
+	if metadata, ok := usage.RequestMetadataFromContext(r.ctx); ok {
+		lifetime = usage.WithRequestMetadata(lifetime, metadata)
+	}
+	lease, errAcquire := h.manager.AcquireCodexRealtime(r.ctx, lifetime, offer.payload.model, c.Request.Header.Clone())
+	if errAcquire != nil {
+		r.failAcquire(c, errAcquire)
+		return
+	}
+	setup := nativeCallSetup{handler: h, lease: lease}
+	defer setup.release()
+	selected := lease.CloneAuth()
+	payload, ok := setup.prepareOffer(c, r, offer.payload, offer.sdp, selected)
+	if !ok {
+		return
+	}
+	headers := realtimeCallHeaders(c.Request.Header, selected)
+	// Resolve the protocol after the grant, prefix and model alias have been applied.
+	if alpha := callProtocol(payload.model); alpha != "" && headers.Get("OpenAI-Alpha") == "" {
+		headers.Set("OpenAI-Alpha", alpha)
+	}
+	headers.Set("Content-Type", payload.contentType)
+	response, answer := setup.exchange(c, r, payload, headers)
+	if response == nil {
+		return
+	}
+	meter := h.newSessionUsage(r.ctx, selected, payload.model, usage.TransportHTTP, false)
+	meter.video = usesLiveVideo(answer)
+	if media := setup.media; media != nil {
+		meter.dataChannel = media.upToDown != nil
+		media.usage.Store(meter)
+		sdp, errMedia := media.AcceptUpstreamAnswer(r.ctx, string(answer))
+		if errMedia != nil {
+			r.fail(c, errMedia, lease, http.StatusBadGateway, "Realtime upstream media answer is unavailable", "api_error", "invalid_realtime_response", nil, nil)
+			return
+		}
+		answer = []byte(sdp)
+	}
+	call := &liveCall{id: setup.allocatedID, owner: offer.owner, lease: lease, secretPrincipal: offer.secretPrincipal, usage: meter}
+	if !setup.publish(c, r, call, headers) {
+		return
+	}
+	if !writeRealtimeAnswer(c, r, call.id, response, answer, setup.media != nil) && h.calls.detach(call, true) {
+		setup.retained = false
+	}
+}
+
+type realtimeOffer struct {
+	payload         callPayload
+	sdp             string
+	owner           callOwner
+	secretPrincipal string
+}
+
+func (r *liveRequest) parseRealtimeOffer(c *gin.Context) (realtimeOffer, bool) {
 	if r.mediaError != nil {
 		r.fail(c, r.mediaError, nil, http.StatusServiceUnavailable, "Realtime media configuration is unavailable", "server_error", "realtime_media_unavailable", nil, nil)
-		return
+		return realtimeOffer{}, false
 	}
 	body, errRead := readCallBody(c.Request.Body)
 	if errRead != nil {
@@ -56,7 +117,7 @@ func (h *Handler) HandleCall(c *gin.Context) {
 			status = http.StatusRequestEntityTooLarge
 		}
 		r.fail(c, errRead, nil, status, "Failed to read realtime call request; maximum size is 16 MiB", "invalid_request_error", "invalid_realtime_request", nil, nil)
-		return
+		return realtimeOffer{}, false
 	}
 	payload, errPayload := prepareCallPayload(body, c.GetHeader("Content-Type"))
 	if errPayload != nil {
@@ -65,7 +126,7 @@ func (h *Handler) HandleCall(c *gin.Context) {
 			status = http.StatusRequestEntityTooLarge
 		}
 		r.fail(c, errPayload, nil, status, errPayload.Error(), "invalid_request_error", "invalid_realtime_request", nil, nil)
-		return
+		return realtimeOffer{}, false
 	}
 	owner, _ := requestCallOwner(c)
 	secretPrincipal := ""
@@ -77,7 +138,7 @@ func (h *Handler) HandleCall(c *gin.Context) {
 				status = http.StatusRequestEntityTooLarge
 			}
 			r.fail(c, errPayload, nil, status, "Failed to apply realtime credential session", "invalid_request_error", "invalid_realtime_request", nil, nil)
-			return
+			return realtimeOffer{}, false
 		}
 		secretPrincipal = grant.principal
 	}
@@ -89,42 +150,45 @@ func (h *Handler) HandleCall(c *gin.Context) {
 		clientOffer, errPayload = payload.mediaOffer()
 		if errPayload != nil {
 			r.fail(c, errPayload, nil, http.StatusBadRequest, errPayload.Error(), "invalid_request_error", "invalid_realtime_request", nil, nil)
-			return
+			return realtimeOffer{}, false
 		}
 	}
-	// Copy only immutable accounting metadata. Never detach the entire request
-	// with WithoutCancel, which would retain Gin and the request body for an hour.
-	lifetime := h.root
-	if metadata, ok := usage.RequestMetadataFromContext(r.ctx); ok {
-		lifetime = usage.WithRequestMetadata(lifetime, metadata)
-	}
-	lease, errAcquire := h.manager.AcquireCodexRealtime(r.ctx, lifetime, payload.model, c.Request.Header.Clone())
-	if errAcquire != nil {
-		r.failAcquire(c, errAcquire)
+	return realtimeOffer{payload: payload, sdp: clientOffer, owner: owner, secretPrincipal: secretPrincipal}, true
+}
+
+// Local to HandleCall. No session or async cleanup closure may keep the
+// handler's request, offer, or response buffer alive.
+type nativeCallSetup struct {
+	handler     *Handler
+	lease       *auth.CodexLiveLease
+	media       *pionMediaSession
+	allocatedID string
+	retained    bool
+}
+
+func (s *nativeCallSetup) release() {
+	if s.retained {
 		return
 	}
-	retained, allocatedID := false, ""
-	var media *pionMediaSession
-	defer func() {
-		if !retained {
-			_ = media.Close()
-			if allocatedID != "" {
-				h.rollbackCall(lease, allocatedID)
-			} else {
-				lease.Close()
-			}
-		}
-	}()
-	payload, errPayload = payload.withModel(lease.Model())
+	_ = s.media.Close()
+	if s.allocatedID != "" {
+		s.handler.rollbackCall(s.lease, s.allocatedID)
+	} else {
+		s.lease.Close()
+	}
+}
+
+func (s *nativeCallSetup) prepareOffer(c *gin.Context, r *liveRequest, payload callPayload, clientOffer string, selected *auth.Auth) (callPayload, bool) {
+	lease := s.lease
+	payload, errPayload := payload.withModel(lease.Model())
 	if errPayload != nil {
 		status := http.StatusBadRequest
 		if errors.Is(errPayload, errCallBodyTooLarge) {
 			status = http.StatusRequestEntityTooLarge
 		}
 		r.fail(c, errPayload, nil, status, "Failed to encode realtime call request", "invalid_request_error", "invalid_realtime_request", nil, nil)
-		return
+		return callPayload{}, false
 	}
-	selected := lease.CloneAuth()
 	if r.media != nil {
 		proxyURL := selected.EffectiveProxyURL()
 		if proxyURL == "" {
@@ -135,9 +199,9 @@ func (h *Handler) HandleCall(c *gin.Context) {
 		// Keep legacy voice-only negotiation unchanged. Offers with a video
 		// section use the same bounded H.264 relay as public Live sessions.
 		if strings.Contains(clientOffer, "\nm=video ") {
-			media, offer, errMedia = r.media.NewLiveSession(r.ctx, lease.Context(), clientOffer, proxyURL, r.maxVideoKbps)
+			s.media, offer, errMedia = r.media.NewLiveSession(r.ctx, lease.Context(), clientOffer, proxyURL, r.maxVideoKbps)
 		} else {
-			media, offer, errMedia = r.media.NewSession(r.ctx, lease.Context(), clientOffer, proxyURL)
+			s.media, offer, errMedia = r.media.NewSession(r.ctx, lease.Context(), clientOffer, proxyURL)
 		}
 		if errMedia != nil {
 			status, kind, code := http.StatusServiceUnavailable, "server_error", "realtime_media_unavailable"
@@ -148,7 +212,7 @@ func (h *Handler) HandleCall(c *gin.Context) {
 				code = "realtime_media_capacity"
 			}
 			r.fail(c, errMedia, nil, status, "Realtime media setup failed", kind, code, nil, nil)
-			return
+			return callPayload{}, false
 		}
 		payload, errPayload = payload.withMediaOffer(offer)
 		if errPayload != nil {
@@ -157,65 +221,57 @@ func (h *Handler) HandleCall(c *gin.Context) {
 				status = http.StatusRequestEntityTooLarge
 			}
 			r.fail(c, errPayload, nil, status, "Failed to encode realtime media offer", "server_error", "realtime_media_unavailable", nil, nil)
-			return
+			return callPayload{}, false
 		}
 	}
-	headers := realtimeCallHeaders(c.Request.Header, lease)
-	// Resolve the protocol after the grant, prefix and model alias have been applied.
-	if alpha := callProtocol(payload.model); alpha != "" && headers.Get("OpenAI-Alpha") == "" {
-		headers.Set("OpenAI-Alpha", alpha)
-	}
-	headers.Set("Content-Type", payload.contentType)
-	request, errRequest := http.NewRequestWithContext(r.ctx, http.MethodPost, h.callURL, bytes.NewReader(payload.body))
+	return payload, true
+}
+
+func (s *nativeCallSetup) exchange(c *gin.Context, r *liveRequest, payload callPayload, headers http.Header) (*http.Response, []byte) {
+	lease := s.lease
+	request, errRequest := http.NewRequestWithContext(r.ctx, http.MethodPost, s.handler.callURL, bytes.NewReader(payload.body))
 	if errRequest != nil {
 		r.fail(c, errRequest, nil, http.StatusInternalServerError, "Realtime call target is unavailable", "server_error", "realtime_setup_unavailable", nil, nil)
-		return
+		return nil, nil
 	}
 	request.Header = headers
 	if errActive := r.active(); errActive != nil {
 		r.fail(c, errActive, nil, http.StatusServiceUnavailable, "Realtime setup is unavailable", "server_error", "realtime_setup_unavailable", nil, nil)
-		return
+		return nil, nil
 	}
 	if errCommit := lease.CommitUpstream(); errCommit != nil {
 		r.fail(c, errCommit, lease, http.StatusServiceUnavailable, "Realtime credential is unavailable", "server_error", "codex_auth_unavailable", nil, nil)
-		return
+		return nil, nil
 	}
 	response, errRequest := lease.HttpRequest(request)
 	if response != nil && response.StatusCode >= 200 && response.StatusCode < 300 {
-		allocatedID = callIDFromLocation(response.Header.Get("Location"))
+		// Do not retain the upstream Location header for the entire session.
+		s.allocatedID = strings.Clone(callIDFromLocation(response.Header.Get("Location")))
 	}
 	if errRequest != nil || response == nil || response.Body == nil {
 		closeRealtimeResponse(response)
 		r.fail(c, errRequest, lease, realtimeErrorStatus(errRequest, http.StatusBadGateway), "Realtime call upstream is unavailable", "api_error", "realtime_upstream_unavailable", nil, nil)
-		return
+		return nil, nil
 	}
 	responseBody, errResponse := readCallBody(response.Body)
 	closeRealtimeResponse(response)
 	if errResponse != nil {
 		r.fail(c, errResponse, lease, http.StatusBadGateway, "Failed to read realtime call response", "api_error", "realtime_upstream_unavailable", nil, nil)
-		return
+		return nil, nil
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		r.fail(c, nil, lease, response.StatusCode, "Realtime call was rejected by the upstream", "api_error", "realtime_upstream_unavailable", responseBody, response.Header)
-		return
+		return nil, nil
 	}
-	if allocatedID == "" || len(bytes.TrimSpace(responseBody)) == 0 {
+	if s.allocatedID == "" || len(bytes.TrimSpace(responseBody)) == 0 {
 		r.fail(c, nil, lease, http.StatusBadGateway, "Realtime response is missing an answer or valid call ID", "api_error", "invalid_realtime_response", nil, nil)
-		return
+		return nil, nil
 	}
-	meter := h.newSessionUsage(r.ctx, selected, payload.model, usage.TransportHTTP, false)
-	meter.video = usesLiveVideo(responseBody)
-	if media != nil {
-		meter.dataChannel = media.upToDown != nil
-		media.usage.Store(meter)
-		answer, errMedia := media.AcceptUpstreamAnswer(r.ctx, string(responseBody))
-		if errMedia != nil {
-			r.fail(c, errMedia, lease, http.StatusBadGateway, "Realtime upstream media answer is unavailable", "api_error", "invalid_realtime_response", nil, nil)
-			return
-		}
-		responseBody = []byte(answer)
-	}
-	call := &liveCall{id: allocatedID, owner: owner, lease: lease, secretPrincipal: secretPrincipal, usage: meter}
+	return response, responseBody
+}
+
+func (s *nativeCallSetup) publish(c *gin.Context, r *liveRequest, call *liveCall, headers http.Header) bool {
+	h, media := s.handler, s.media
 	// Retain only known protocol constants for the sideband, never arbitrary headers.
 	switch headers.Get("OpenAI-Alpha") {
 	case realtimeAlphaV1:
@@ -232,12 +288,12 @@ func (h *Handler) HandleCall(c *gin.Context) {
 	if errCommit := r.commitWith(publish); errCommit != nil {
 		if errors.Is(errCommit, errCallIDConflict) {
 			// An upstream duplicate must not hang up a previously established call.
-			allocatedID = ""
+			s.allocatedID = ""
 		}
 		r.fail(c, errCommit, nil, http.StatusServiceUnavailable, "Realtime call could not be registered", "server_error", "realtime_setup_unavailable", nil, nil)
-		return
+		return false
 	}
-	retained = true
+	s.retained = true
 	if media != nil {
 		// Installing after publication also delivers a failure that won the race
 		// immediately after Commit. Cleanup owns only this exact stored call.
@@ -251,33 +307,36 @@ func (h *Handler) HandleCall(c *gin.Context) {
 			}
 		})
 	}
+	return true
+}
+
+func writeRealtimeAnswer(c *gin.Context, r *liveRequest, id string, response *http.Response, responseBody []byte, relayed bool) bool {
 	if handlers.PassthroughHeadersEnabled(r.base.Cfg) {
 		headers := handlers.FilterUpstreamHeaders(response.Header)
 		headers.Del("Location")
 		handlers.WriteUpstreamHeaders(c.Writer.Header(), headers)
 	}
-	location := "/v1/realtime/calls/" + call.id
+	location := "/v1/realtime/calls/" + id
 	if c.Request.URL.Path == "/v1/live" {
-		location = "/v1/live/" + call.id
+		location = "/v1/live/" + id
 	}
 	c.Header("Location", location)
 	contentType := response.Header.Get("Content-Type")
-	if contentType == "" || media != nil {
+	if contentType == "" || relayed {
 		contentType = "application/sdp"
 	}
 	c.Header("Content-Type", contentType)
 	c.Status(response.StatusCode)
-	if _, errWrite := c.Writer.Write(responseBody); errWrite != nil && h.calls.detach(call, true) {
-		retained = false
-	}
+	n, errWrite := c.Writer.Write(responseBody)
+	return errWrite == nil && n == len(responseBody)
 }
 
-func realtimeCallHeaders(source http.Header, lease *auth.CodexLiveLease) http.Header {
+func realtimeCallHeaders(source http.Header, selected *auth.Auth) http.Header {
 	headers := realtimeProtocolHeaders(source)
 	if alpha := source.Get("OpenAI-Alpha"); alpha != "" {
 		headers.Set("OpenAI-Alpha", alpha)
 	}
-	if account, ok := lease.CloneAuth().Metadata["account_id"].(string); ok && strings.TrimSpace(account) != "" {
+	if account, ok := selected.Metadata["account_id"].(string); ok && strings.TrimSpace(account) != "" {
 		headers.Set("Chatgpt-Account-Id", strings.TrimSpace(account))
 	}
 	return headers
@@ -286,8 +345,13 @@ func realtimeCallHeaders(source http.Header, lease *auth.CodexLiveLease) http.He
 // rollbackCall owns the lease until cleanup finishes. It keeps no Gin context,
 // obeys process/credential cancellation, and never holds a configuration lock.
 func (h *Handler) rollbackCall(lease *auth.CodexLiveLease, id string) {
+	if !h.calls.beginRollback(id) {
+		lease.Close()
+		return
+	}
 	go func() {
 		defer lease.Close()
+		defer h.calls.finishRollback(id)
 		status, _, _, errHangup := h.hangupCall(h.root, lease, id, nil, nil)
 		if errHangup != nil || status < 200 || status >= 300 {
 			log.WithField("status", status).Debug("codex realtime: allocated call rollback did not complete")
@@ -303,7 +367,7 @@ func (h *Handler) hangupCall(ctx context.Context, lease *auth.CodexLiveLease, id
 	if errRequest != nil {
 		return 0, nil, nil, errRequest
 	}
-	request.Header = realtimeCallHeaders(headers, lease)
+	request.Header = realtimeCallHeaders(headers, lease.CloneAuth())
 	if kind := headers.Get("Content-Type"); kind != "" {
 		request.Header.Set("Content-Type", kind)
 	}

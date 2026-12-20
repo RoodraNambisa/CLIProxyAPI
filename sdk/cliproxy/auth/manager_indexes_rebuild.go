@@ -5,164 +5,137 @@ import (
 	"sort"
 	"strings"
 
-	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
-type managerAuthIndexState struct {
-	backingPathAuthIDs         map[string]map[string]struct{}
-	backingPathByAuthID        map[string]string
-	backingPathAuthDir         string
-	providerAuthIDs            map[string]map[string]struct{}
-	providerByAuthID           map[string]string
-	providerPrefixedAuthIDs    map[string]map[string]struct{}
-	providerRetryByAuthID      map[string]providerRequestRetryEntry
-	providerRetryAggregates    map[string]*providerRequestRetryAggregate
-	chatGPTWebImageBlockedIDs  map[string]string
-	chatGPTWebImageQuotaChecks map[string]chatGPTWebImageQuotaCheck
-	chatGPTWebImageQuotaHeap   chatGPTWebImageQuotaCheckHeap
-	chatGPTWebQuotaGeneration  uint64
-	authIndexesByID            map[string]string
-	authIDsByIndex             map[string]map[string]struct{}
-	credentialTargets          credentialTargetIndex
-	managedFileAuthIDs         map[string]map[string]struct{}
-	managedFileKeysByAuthID    map[string][]string
-	managementAuthCatalog      map[string]*Auth
-	usageAuthCatalog           map[string]UsageAuthInfo
-	authPlanTypesByID          map[string]string
-	dependencyAuthsByID        map[string]*Auth
-	dependencySourceIDs        map[string]map[string]struct{}
-	dependencyDependentIDs     map[string]map[string]struct{}
-	dependencyIndexComplete    bool
-	chatGPTWebIdentityIDs      map[string]map[string]struct{}
-	chatGPTWebIdentityKeysByID map[string][]string
-	persistedAuthsByID         map[string]*Auth
-	chatGPTWebIdentityComplete bool
+// credentialIndexes is the complete secondary view of the live credentials.
+// The manager publishes it under mu together with the authoritative auth map.
+// A rebuild owns a private instance and does not need a scheduler, hooks or I/O.
+type credentialIndexes struct {
+	files      credentialFiles
+	providers  providerIndex
+	images     imageQuotaSchedule
+	relations  credentialRelations
+	byID       map[string]string
+	byIndex    map[string]map[string]struct{}
+	targets    credentialTargetIndex
+	management map[string]*Auth
+	usage      map[string]UsageAuthInfo
+	revision   uint64
+	plans      map[string]string
 }
 
-func newManagerAuthIndexBuilder(auths map[string]*Auth) *Manager {
-	return &Manager{
-		auths:                      auths,
-		backingPathAuthIDs:         make(map[string]map[string]struct{}),
-		backingPathByAuthID:        make(map[string]string),
-		providerAuthIDs:            make(map[string]map[string]struct{}),
-		providerByAuthID:           make(map[string]string),
-		providerPrefixedAuthIDs:    make(map[string]map[string]struct{}),
-		providerRetryByAuthID:      make(map[string]providerRequestRetryEntry),
-		providerRetryAggregates:    make(map[string]*providerRequestRetryAggregate),
-		chatGPTWebImageBlockedIDs:  make(map[string]string),
-		chatGPTWebImageQuotaChecks: make(map[string]chatGPTWebImageQuotaCheck),
-		authIndexesByID:            make(map[string]string),
-		authIDsByIndex:             make(map[string]map[string]struct{}),
-		managedFileAuthIDs:         make(map[string]map[string]struct{}),
-		managedFileKeysByAuthID:    make(map[string][]string),
-		managementAuthCatalog:      make(map[string]*Auth),
-		usageAuthCatalog:           make(map[string]UsageAuthInfo),
-		authPlanTypesByID:          make(map[string]string),
-		dependencyAuthsByID:        make(map[string]*Auth),
-		dependencySourceIDs:        make(map[string]map[string]struct{}),
-		dependencyDependentIDs:     make(map[string]map[string]struct{}),
-		chatGPTWebIdentityIDs:      make(map[string]map[string]struct{}),
-		chatGPTWebIdentityKeysByID: make(map[string][]string),
-		persistedAuthsByID:         make(map[string]*Auth),
+type credentialFiles struct {
+	byPath    map[string]map[string]struct{}
+	pathByID  map[string]string
+	root      string
+	byName    map[string]map[string]struct{}
+	namesByID map[string][]string
+}
+
+type providerIndex struct {
+	ids      map[string]map[string]struct{}
+	prefixed map[string]map[string]struct{}
+	entries  map[string]providerRequestRetryEntry
+	retries  map[string]*providerRequestRetryAggregate
+}
+
+type imageQuotaSchedule struct {
+	blocked    map[string]string
+	checks     map[string]chatGPTWebImageQuotaCheck
+	queue      chatGPTWebImageQuotaCheckHeap
+	generation uint64
+}
+
+type credentialRelations struct {
+	records            map[string]*Auth
+	sources            map[string]map[string]struct{}
+	dependents         map[string]map[string]struct{}
+	complete           bool
+	identityOwners     map[string]map[string]struct{}
+	identityKeys       map[string][]string
+	persisted          map[string]*Auth
+	identitiesComplete bool
+}
+
+func newCredentialIndexes() credentialIndexes {
+	return credentialIndexes{
+		revision: 1,
+		files: credentialFiles{
+			byPath:    make(map[string]map[string]struct{}),
+			pathByID:  make(map[string]string),
+			byName:    make(map[string]map[string]struct{}),
+			namesByID: make(map[string][]string),
+		},
+		providers: providerIndex{
+			ids:      make(map[string]map[string]struct{}),
+			prefixed: make(map[string]map[string]struct{}),
+			entries:  make(map[string]providerRequestRetryEntry),
+			retries:  make(map[string]*providerRequestRetryAggregate),
+		},
+		images: imageQuotaSchedule{
+			blocked: make(map[string]string),
+			checks:  make(map[string]chatGPTWebImageQuotaCheck),
+		},
+		relations: credentialRelations{
+			records:        make(map[string]*Auth),
+			sources:        make(map[string]map[string]struct{}),
+			dependents:     make(map[string]map[string]struct{}),
+			identityOwners: make(map[string]map[string]struct{}),
+			identityKeys:   make(map[string][]string),
+			persisted:      make(map[string]*Auth),
+		},
+		byID:       make(map[string]string),
+		byIndex:    make(map[string]map[string]struct{}),
+		management: make(map[string]*Auth),
+		usage:      make(map[string]UsageAuthInfo),
+		plans:      make(map[string]string),
 	}
 }
 
-func buildManagerAuthIndexState(auths map[string]*Auth, persisted []*Auth, complete bool, cfg *internalconfig.Config) managerAuthIndexState {
-	if auths == nil {
-		auths = make(map[string]*Auth)
-	}
-	builder := newManagerAuthIndexBuilder(auths)
+func buildManagerAuthIndexState(auths map[string]*Auth, persisted []*Auth, complete bool, cfg *internalconfig.Config) credentialIndexes {
+	idx := newCredentialIndexes()
+	idx.relations.complete = complete
+	idx.relations.identitiesComplete = complete
 	for _, auth := range persisted {
 		if auth == nil || strings.TrimSpace(auth.ID) == "" {
 			continue
 		}
-		builder.persistedAuthsByID[strings.TrimSpace(auth.ID)] = auth.Clone()
-		if authRelevantToChatGPTWebDependencyIndex(auth) {
-			builder.addDependencyAuthIndexLocked(auth)
-		}
-		if strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
-			builder.addChatGPTWebIdentityIndexLocked(auth)
+		idx.relations.store(auth)
+		// A stored copy may predate a provider change. Only the runtime
+		// credential owns the selected ID's dependency and identity entries.
+		if auths[strings.TrimSpace(auth.ID)] == nil {
+			idx.relations.replace(auth)
 		}
 	}
 	if cfg != nil {
-		builder.backingPathAuthDir = strings.TrimSpace(cfg.AuthDir)
+		idx.files.root = strings.TrimSpace(cfg.AuthDir)
 	}
 	for _, auth := range auths {
-		if auth == nil || strings.TrimSpace(auth.ID) == "" {
+		if auth == nil {
 			continue
 		}
-		builder.addAuthIndexesLocked(auth, cfg)
-		if !authRelevantToChatGPTWebDependencyIndex(auth) {
-			builder.removeDependencyAuthIndexLocked(auth.ID)
-		}
+		idx.add(auth, cfg, auths[strings.TrimSpace(auth.ID)] == auth, false)
 	}
-	return managerAuthIndexState{
-		backingPathAuthIDs:         builder.backingPathAuthIDs,
-		backingPathByAuthID:        builder.backingPathByAuthID,
-		backingPathAuthDir:         builder.backingPathAuthDir,
-		providerAuthIDs:            builder.providerAuthIDs,
-		providerByAuthID:           builder.providerByAuthID,
-		providerPrefixedAuthIDs:    builder.providerPrefixedAuthIDs,
-		providerRetryByAuthID:      builder.providerRetryByAuthID,
-		providerRetryAggregates:    builder.providerRetryAggregates,
-		chatGPTWebImageBlockedIDs:  builder.chatGPTWebImageBlockedIDs,
-		chatGPTWebImageQuotaChecks: builder.chatGPTWebImageQuotaChecks,
-		chatGPTWebImageQuotaHeap:   builder.chatGPTWebImageQuotaHeap,
-		chatGPTWebQuotaGeneration:  builder.chatGPTWebQuotaGeneration,
-		authIndexesByID:            builder.authIndexesByID,
-		authIDsByIndex:             builder.authIDsByIndex,
-		credentialTargets:          builder.credentialTargets,
-		managedFileAuthIDs:         builder.managedFileAuthIDs,
-		managedFileKeysByAuthID:    builder.managedFileKeysByAuthID,
-		managementAuthCatalog:      builder.managementAuthCatalog,
-		usageAuthCatalog:           builder.usageAuthCatalog,
-		authPlanTypesByID:          builder.authPlanTypesByID,
-		dependencyAuthsByID:        builder.dependencyAuthsByID,
-		dependencySourceIDs:        builder.dependencySourceIDs,
-		dependencyDependentIDs:     builder.dependencyDependentIDs,
-		dependencyIndexComplete:    complete,
-		chatGPTWebIdentityIDs:      builder.chatGPTWebIdentityIDs,
-		chatGPTWebIdentityKeysByID: builder.chatGPTWebIdentityKeysByID,
-		persistedAuthsByID:         builder.persistedAuthsByID,
-		chatGPTWebIdentityComplete: complete,
-	}
+	return idx
 }
 
-func (m *Manager) applyManagerAuthIndexStateLocked(state managerAuthIndexState) {
-	m.backingPathAuthIDs = state.backingPathAuthIDs
-	m.backingPathByAuthID = state.backingPathByAuthID
-	m.backingPathAuthDir = state.backingPathAuthDir
-	m.providerAuthIDs = state.providerAuthIDs
-	m.providerByAuthID = state.providerByAuthID
-	m.providerPrefixedAuthIDs = state.providerPrefixedAuthIDs
-	m.providerRetryByAuthID = state.providerRetryByAuthID
-	m.providerRetryAggregates = state.providerRetryAggregates
-	m.chatGPTWebImageBlockedIDs = state.chatGPTWebImageBlockedIDs
-	m.chatGPTWebImageQuotaChecks = state.chatGPTWebImageQuotaChecks
-	m.chatGPTWebImageQuotaHeap = state.chatGPTWebImageQuotaHeap
-	m.chatGPTWebQuotaGeneration = state.chatGPTWebQuotaGeneration
-	m.authIndexesByID = state.authIndexesByID
-	m.authIDsByIndex = state.authIDsByIndex
-	state.credentialTargets.keepPendingRechecks(m.credentialTargets, m.auths)
-	m.credentialTargets = state.credentialTargets
-	m.managedFileAuthIDs = state.managedFileAuthIDs
-	m.managedFileKeysByAuthID = state.managedFileKeysByAuthID
-	if !reflect.DeepEqual(m.managementAuthCatalog, state.managementAuthCatalog) || !reflect.DeepEqual(m.usageAuthCatalog, state.usageAuthCatalog) {
-		m.managementAuthCatalog = state.managementAuthCatalog
-		m.usageAuthCatalog = state.usageAuthCatalog
-		m.managementCatalogRevision++
+func (m *Manager) applyManagerAuthIndexStateLocked(next credentialIndexes) {
+	old := &m.indexes
+	next.targets.keepPendingRechecks(old.targets, m.auths)
+	// The rebuild may run outside the lock. Account cleanup can begin
+	// between the read and this publication.
+	for id := range m.cleanups {
+		next.images.drop(id)
 	}
-	m.authPlanTypesByID = state.authPlanTypesByID
-	m.dependencyAuthsByID = state.dependencyAuthsByID
-	m.dependencySourceIDs = state.dependencySourceIDs
-	m.dependencyDependentIDs = state.dependencyDependentIDs
-	m.dependencyIndexComplete = state.dependencyIndexComplete
-	m.chatGPTWebIdentityIDs = state.chatGPTWebIdentityIDs
-	m.chatGPTWebIdentityKeysByID = state.chatGPTWebIdentityKeysByID
-	m.persistedAuthsByID = state.persistedAuthsByID
-	m.chatGPTWebIdentityComplete = state.chatGPTWebIdentityComplete
+	next.revision = old.revision
+	if !reflect.DeepEqual(old.management, next.management) || !reflect.DeepEqual(old.usage, next.usage) {
+		next.revision++
+	} else {
+		next.management, next.usage = old.management, old.usage
+	}
+	m.indexes = next
 	m.persistedAuthRevision++
 	m.authIndexRevision++
 }
@@ -200,7 +173,7 @@ func (m *Manager) AuthsForBackingPath(path string) []*Auth {
 		return nil
 	}
 	m.mu.RLock()
-	ids := m.backingPathAuthIDs[key]
+	ids := m.indexes.files.byPath[key]
 	ordered := make([]string, 0, len(ids))
 	for id := range ids {
 		ordered = append(ordered, id)

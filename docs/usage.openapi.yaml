@@ -1,0 +1,1406 @@
+openapi: 3.0.3
+info:
+  title: CPA usage, reporting and price management
+  version: 1.0.0
+  description: All paths are relative to the active management prefix. Read operations use retained history unless
+    otherwise noted. Estimates do not establish actual charges. For request-level searches see
+    log-management.openapi.yaml, for prune jobs see management-tasks.openapi.yaml and for traffic see
+    management-inspection.openapi.yaml.
+servers:
+  - url: /v0/management
+security:
+  - managementBearer: []
+  - managementHeader: []
+paths:
+  /usage:
+    get:
+      operationId: getUsageStatistics
+      summary: Read the in-memory statistics snapshot
+      description: Includes retained details. Use /usage/meta, /usage/summary and /usage/details for paginated displays.
+      responses:
+        "200":
+          description: Read the in-memory statistics snapshot
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatisticsSnapshotEnvelope" }
+    delete:
+      operationId: clearUsageStatistics
+      summary: Clear usage statistics
+      description: Conflicts with an active prune. If persisting the cleared state fails, HTTP 500 may include
+        cleared=true. Read the current version before retrying.
+      responses:
+        "200":
+          description: Clear usage statistics
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cleared, version]
+                properties:
+                  cleared: { type: boolean }
+                  version:
+                    type: integer
+                    format: int64
+                    minimum: 0
+                  total_requests_before: { type: integer, format: int64 }
+                  total_requests_after: { type: integer, format: int64 }
+                  total_tokens_before: { type: integer, format: int64 }
+                  total_tokens_after: { type: integer, format: int64 }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "409": { $ref: "#/components/responses/HTTP409" }
+        "500": { $ref: "#/components/responses/HTTP500" }
+  /usage/meta:
+    get:
+      operationId: getUsageMeta
+      summary: Read availability, version and retained time bounds
+      responses:
+        "200":
+          description: Read availability, version and retained time bounds
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MetaSnapshotEnvelope" }
+  /usage/summary:
+    get:
+      operationId: getUsageSummary
+      summary: Aggregate usage without per-request details
+      parameters:
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - in: query
+          name: include_sources
+          schema:
+            type: boolean
+            default: true
+      responses:
+        "200":
+          description: Aggregate usage without per-request details
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SummarySnapshotEnvelope" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "408": { $ref: "#/components/responses/HTTP408" }
+  /usage/facets:
+    get:
+      operationId: listUsageFacets
+      summary: List upstream sources or masked caller choices
+      parameters:
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - in: query
+          name: kind
+          schema:
+            type: string
+            enum: [caller, source]
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+            maximum: 100
+        - $ref: "#/components/parameters/Search"
+      responses:
+        "200":
+          description: List upstream sources or masked caller choices
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [kind, items, total]
+                properties:
+                  kind:
+                    type: string
+                    enum: [caller, source]
+                  items:
+                    type: array
+                    items:
+                      type: object
+                  total: { type: integer, format: int64 }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "408": { $ref: "#/components/responses/HTTP408" }
+  /usage/failures/summary:
+    get:
+      operationId: getUsageFailureSummary
+      summary: Group failures by their observed causes
+      parameters:
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - in: query
+          name: api
+          schema: { type: string }
+        - in: query
+          name: model
+          schema: { type: string }
+        - in: query
+          name: source
+          schema: { type: string }
+      responses:
+        "200":
+          description: Group failures by their observed causes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [failures]
+                properties:
+                  failures: { $ref: "#/components/schemas/FailureSummary" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "408": { $ref: "#/components/responses/HTTP408" }
+  /usage/series:
+    get:
+      operationId: getUsageSeries
+      summary: Read counts grouped into UTC time buckets
+      parameters:
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - in: query
+          name: bucket
+          schema:
+            type: string
+            enum: [minute, hour, day]
+        - in: query
+          name: group_by
+          schema:
+            type: string
+            enum: [api, model, auth_index, source, failed]
+      responses:
+        "200":
+          description: Read counts grouped into UTC time buckets
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SeriesResult" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+  /usage/health:
+    get:
+      operationId: getUsageHealth
+      summary: Read per-bucket health and success rates
+      parameters:
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - in: query
+          name: bucket
+          schema:
+            type: string
+            enum: [15m, hour, day]
+        - in: query
+          name: group_by
+          schema:
+            type: string
+            enum: [none, auth_index, source]
+        - in: query
+          name: auth_index
+          schema: { type: string }
+        - in: query
+          name: source
+          schema: { type: string }
+      responses:
+        "200":
+          description: Read per-bucket health and success rates
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HealthResult" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+  /usage/rates:
+    get:
+      operationId: getUsageRates
+      summary: Read request and token rates and sparkline data
+      parameters:
+        - in: query
+          name: window_minutes
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - in: query
+          name: sparkline_minutes
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        "200":
+          description: Read request and token rates and sparkline data
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RatesResult" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+  /usage/tokens:
+    get:
+      operationId: getUsageTokens
+      summary: Read input, cache, output and reasoning token statistics
+      parameters:
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - in: query
+          name: bucket
+          schema:
+            type: string
+            enum: [hour, day]
+        - in: query
+          name: group_by
+          schema:
+            type: string
+            enum: [none, model, api]
+      responses:
+        "200":
+          description: Read input, cache, output and reasoning token statistics
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TokenResult" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+  /usage/costs:
+    get:
+      operationId: getUsageCosts
+      summary: Recalculate estimated costs using current prices and billing policy
+      description: Inspect coverage and the unpriced and uncalculated model lists. Missing price and incomplete historical
+        detail can both cause partial results.
+      parameters:
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - in: query
+          name: bucket
+          schema:
+            type: string
+            enum: [hour, day]
+      responses:
+        "200":
+          description: Recalculate estimated costs using current prices and billing policy
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CostResult" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+  /usage/auths:
+    get:
+      operationId: listCredentialUsage
+      summary: Read per-credential totals and optional page metadata
+      description: Search, sorting, provider, status and page size apply when paged=true.
+      parameters:
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - in: query
+          name: auth_index
+          description: Comma-separated credential indexes.
+          schema: { type: string }
+        - in: query
+          name: include_cost
+          description: Requires explicit indexes and no time bounds.
+          schema: { type: boolean }
+        - in: query
+          name: paged
+          schema: { type: boolean }
+        - in: query
+          name: page
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - in: query
+          name: page_size
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+            maximum: 100
+        - $ref: "#/components/parameters/Search"
+        - in: query
+          name: provider
+          schema: { type: string }
+        - in: query
+          name: status
+          schema: { type: string }
+        - in: query
+          name: sort_by
+          schema:
+            type: string
+            enum: [auth_index, name, provider, status, total_requests, total_tokens, tps, last_used_at]
+        - in: query
+          name: sort_order
+          schema:
+            type: string
+            enum: [asc, desc]
+      responses:
+        "200":
+          description: Read per-credential totals and optional page metadata
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CredentialUsagePage" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "408": { $ref: "#/components/responses/HTTP408" }
+  /usage/auths/{auth_index}:
+    get:
+      operationId: getCredentialUsage
+      summary: Read one credential across all time
+      parameters:
+        - $ref: "#/components/parameters/AuthIndex"
+      responses:
+        "200":
+          description: Read one credential across all time
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [auth]
+                properties:
+                  auth: { $ref: "#/components/schemas/UsageCredential" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "404": { $ref: "#/components/responses/HTTP404" }
+        "408": { $ref: "#/components/responses/HTTP408" }
+  /usage/auths/{auth_index}/models:
+    get:
+      operationId: getCredentialModelUsage
+      summary: Break down one credential by model
+      parameters:
+        - $ref: "#/components/parameters/AuthIndex"
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+      responses:
+        "200":
+          description: Break down one credential by model
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [auth, models, range_supported, truncated]
+                properties:
+                  auth: { $ref: "#/components/schemas/UsageCredential" }
+                  models:
+                    type: array
+                    items: { $ref: "#/components/schemas/AuthModelUsageSnapshot" }
+                  range_supported: { type: boolean }
+                  truncated: { type: boolean }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "404": { $ref: "#/components/responses/HTTP404" }
+        "408": { $ref: "#/components/responses/HTTP408" }
+  /usage/prices:
+    get:
+      operationId: getUsagePrices
+      summary: Read standard rates, operator overrides and billing revision
+      responses:
+        "200":
+          description: Read standard rates, operator overrides and billing revision
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Prices" }
+        "503": { $ref: "#/components/responses/HTTP503" }
+    put:
+      operationId: replaceUsagePrices
+      summary: Replace all custom model rates
+      description: Prices use USD per million tokens. Missing amounts become zero on replacement.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CustomPrices" }
+      responses:
+        "200":
+          description: Replace all custom model rates
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Saved" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "409": { $ref: "#/components/responses/HTTP409" }
+        "500": { $ref: "#/components/responses/HTTP500" }
+        "503": { $ref: "#/components/responses/HTTP503" }
+    patch:
+      operationId: patchUsagePrices
+      summary: Update named model rates without touching omitted amounts
+      description: Keys must be distinct after normalization. A null price is invalid.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CustomPrices" }
+      responses:
+        "200":
+          description: Update named model rates without touching omitted amounts
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Saved" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "409": { $ref: "#/components/responses/HTTP409" }
+        "500": { $ref: "#/components/responses/HTTP500" }
+        "503": { $ref: "#/components/responses/HTTP503" }
+    delete:
+      operationId: clearUsagePrices
+      summary: Remove all custom model prices and retain defaults
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "200":
+          description: Remove all custom model prices and retain defaults
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Saved" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "409": { $ref: "#/components/responses/HTTP409" }
+        "500": { $ref: "#/components/responses/HTTP500" }
+        "503": { $ref: "#/components/responses/HTTP503" }
+  /usage/prices/{model}:
+    delete:
+      operationId: removeUsagePrice
+      summary: Remove one custom model price
+      parameters:
+        - in: path
+          name: model
+          required: true
+          description: The trailing path is the full model name and may include slash-separated components.
+          schema: { type: string }
+        - $ref: "#/components/parameters/IfMatch"
+      responses:
+        "200":
+          description: Remove one custom model price
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Saved" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "404": { $ref: "#/components/responses/HTTP404" }
+        "409": { $ref: "#/components/responses/HTTP409" }
+        "500": { $ref: "#/components/responses/HTTP500" }
+        "503": { $ref: "#/components/responses/HTTP503" }
+  /usage/billing:
+    put:
+      operationId: putUsageBilling
+      summary: Replace billing switches and per-credential and priority overrides
+      description: Use the billing_revision returned by GET /usage/prices. HTTP 409 signals a stale revision. Both
+        switches are required. Credentials are public references only.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BillingUpdate" }
+      responses:
+        "200":
+          description: Replace billing switches and per-credential and priority overrides
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Prices" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "409": { $ref: "#/components/responses/HTTP409" }
+        "500": { $ref: "#/components/responses/HTTP500" }
+        "503": { $ref: "#/components/responses/HTTP503" }
+  /usage/storage-config:
+    get:
+      operationId: getUsageStorageConfig
+      summary: Read independent memory and snapshot settings
+      responses:
+        "200":
+          description: Read independent memory and snapshot settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UsageStorage" }
+        "503": { $ref: "#/components/responses/HTTP503" }
+    put:
+      operationId: putUsageStorageConfig
+      summary: Update supplied memory and snapshot limits
+      description: Omitted fields stay unchanged. Zero days disables the age limit. Zero memory detail count restores the
+        configured default. Persistence does not control memory eviction.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StoragePatch" }
+      responses:
+        "200":
+          description: Update supplied memory and snapshot limits
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Saved" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "409": { $ref: "#/components/responses/HTTP409" }
+        "500": { $ref: "#/components/responses/HTTP500" }
+        "503": { $ref: "#/components/responses/HTTP503" }
+    patch:
+      operationId: patchUsageStorageConfig
+      summary: Update supplied memory and snapshot limits
+      description: Omitted fields stay unchanged. Zero days disables the age limit. Zero memory detail count restores the
+        configured default. Persistence does not control memory eviction.
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StoragePatch" }
+      responses:
+        "200":
+          description: Update supplied memory and snapshot limits
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Saved" }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "409": { $ref: "#/components/responses/HTTP409" }
+        "500": { $ref: "#/components/responses/HTTP500" }
+        "503": { $ref: "#/components/responses/HTTP503" }
+  /usage/export:
+    get:
+      operationId: exportUsageHistory
+      summary: Export the current statistics and retained history
+      description: Version 2 carries an archive. Keep the complete snapshot, including fields a client does not display.
+      responses:
+        "200":
+          description: Export the current statistics and retained history
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Export" }
+  /usage/import:
+    post:
+      operationId: importUsageHistory
+      summary: Merge a previously exported snapshot into memory
+      description: Legacy versions 0 and 1 and archive version 2 are accepted. Conflicting archive ranges return
+        usage_archive_overlap.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Import" }
+      responses:
+        "200":
+          description: Merge a previously exported snapshot into memory
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [added, skipped, total_requests, failed_requests]
+                properties:
+                  added: { type: integer, format: int64 }
+                  skipped: { type: integer, format: int64 }
+                  total_requests: { type: integer, format: int64 }
+                  failed_requests: { type: integer, format: int64 }
+        "400": { $ref: "#/components/responses/HTTP400" }
+        "409": { $ref: "#/components/responses/HTTP409" }
+components:
+  securitySchemes:
+    managementBearer:
+      type: http
+      scheme: bearer
+    managementHeader:
+      type: apiKey
+      in: header
+      name: X-Management-Key
+  parameters:
+    From:
+      in: query
+      name: from
+      description: Lower bound in RFC 3339.
+      schema: { type: string, format: date-time }
+    To:
+      in: query
+      name: to
+      description: Upper bound in RFC 3339.
+      schema: { type: string, format: date-time }
+    AuthIndex:
+      in: path
+      name: auth_index
+      required: true
+      description: Credential index from the management catalog.
+      schema: { type: string }
+    Search:
+      in: header
+      name: X-CPA-Usage-Search
+      description: Unpadded base64url of UTF-8 text. Send once. Do not put search text or account names in the URL.
+      schema: { type: string }
+    IfMatch:
+      in: header
+      name: If-Match
+      description: Use the current configuration ETag for optimistic concurrency. A change requires reloading before
+        resubmission.
+      schema: { type: string }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+        code: { type: string }
+    Saved:
+      type: object
+      required: [status, applied]
+      properties:
+        status: { type: string }
+        applied: { type: boolean }
+        restart_required: { type: boolean }
+        restart_fields:
+          type: array
+          items: { type: string }
+    AuthModelUsageSnapshot:
+      type: object
+      required: [model, total_requests, success_count, failure_count, total_tokens, tokens, last_used_at]
+      properties:
+        performance: { $ref: "#/components/schemas/PerformanceSummary" }
+        model: { type: string }
+        total_requests: { type: integer, format: int64 }
+        success_count: { type: integer, format: int64 }
+        failure_count: { type: integer, format: int64 }
+        total_tokens: { type: integer, format: int64 }
+        tokens: { $ref: "#/components/schemas/TokenStats" }
+        last_used_at:
+          type: string
+          format: date-time
+          nullable: true
+    FailureDimensionCount:
+      type: object
+      required: [value, count, percent]
+      properties:
+        value: { type: string }
+        count: { type: integer, format: int64 }
+        percent: { type: number }
+    FailureSummary:
+      type: object
+      required:
+        - as_of
+        - total
+        - main
+        - auxiliary
+        - boundaries
+        - by_error_code
+        - by_failure_stage
+        - by_model
+        - by_source
+        - by_hour
+      properties:
+        as_of: { type: string, format: date-time }
+        total: { type: integer, format: int64 }
+        main: { type: integer, format: int64 }
+        auxiliary: { type: integer, format: int64 }
+        boundaries: { $ref: "#/components/schemas/FailureBoundarySummary" }
+        by_error_code:
+          type: array
+          items: { $ref: "#/components/schemas/FailureDimensionCount" }
+          nullable: true
+        by_failure_stage:
+          type: array
+          items: { $ref: "#/components/schemas/FailureDimensionCount" }
+          nullable: true
+        by_model:
+          type: array
+          items: { $ref: "#/components/schemas/FailureDimensionCount" }
+          nullable: true
+        by_source:
+          type: array
+          items: { $ref: "#/components/schemas/FailureDimensionCount" }
+          nullable: true
+        by_hour:
+          type: array
+          items: { $ref: "#/components/schemas/FailureDimensionCount" }
+          nullable: true
+    FailureBoundarySummary:
+      type: object
+      required: [credential_selected, upstream_committed, auth_request_slot_consumed]
+      properties:
+        credential_selected: { type: integer, format: int64 }
+        upstream_committed: { type: integer, format: int64 }
+        auth_request_slot_consumed: { type: integer, format: int64 }
+    MetaSnapshot:
+      type: object
+      required:
+        - version
+        - enabled
+        - available
+        - as_of
+        - oldest_at
+        - newest_at
+        - total_requests
+        - success_count
+        - failure_count
+        - total_tokens
+      properties:
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+        enabled: { type: boolean }
+        available: { type: boolean }
+        as_of: { type: string, format: date-time }
+        oldest_at:
+          type: string
+          format: date-time
+          nullable: true
+        newest_at:
+          type: string
+          format: date-time
+          nullable: true
+        total_requests: { type: integer, format: int64 }
+        success_count: { type: integer, format: int64 }
+        failure_count: { type: integer, format: int64 }
+        total_tokens: { type: integer, format: int64 }
+    StatisticsSnapshot:
+      type: object
+      required:
+        - total_requests
+        - success_count
+        - failure_count
+        - total_tokens
+        - apis
+        - requests_by_day
+        - requests_by_hour
+        - tokens_by_day
+        - tokens_by_hour
+      properties:
+        total_requests: { type: integer, format: int64 }
+        success_count: { type: integer, format: int64 }
+        failure_count: { type: integer, format: int64 }
+        total_tokens: { type: integer, format: int64 }
+        apis:
+          type: object
+          additionalProperties:
+            type: object
+          nullable: true
+        archive:
+          type: object
+          nullable: true
+        requests_by_day:
+          type: object
+          additionalProperties: { type: integer, format: int64 }
+          nullable: true
+        requests_by_hour:
+          type: object
+          additionalProperties: { type: integer, format: int64 }
+          nullable: true
+        tokens_by_day:
+          type: object
+          additionalProperties: { type: integer, format: int64 }
+          nullable: true
+        tokens_by_hour:
+          type: object
+          additionalProperties: { type: integer, format: int64 }
+          nullable: true
+    SummarySnapshot:
+      type: object
+      required:
+        - version
+        - total_requests
+        - success_count
+        - failure_count
+        - total_tokens
+        - tokens
+        - apis
+        - models
+        - sources
+        - requests_by_day
+        - requests_by_hour
+        - tokens_by_day
+        - tokens_by_hour
+      properties:
+        truncated: { type: boolean }
+        performance: { $ref: "#/components/schemas/PerformanceSummary" }
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+        total_requests: { type: integer, format: int64 }
+        success_count: { type: integer, format: int64 }
+        failure_count: { type: integer, format: int64 }
+        total_tokens: { type: integer, format: int64 }
+        tokens: { $ref: "#/components/schemas/TokenStats" }
+        apis:
+          type: object
+          additionalProperties:
+            type: object
+          nullable: true
+        models:
+          type: object
+          additionalProperties:
+            type: object
+          nullable: true
+        sources:
+          type: object
+          additionalProperties:
+            type: object
+          nullable: true
+        requests_by_day:
+          type: object
+          additionalProperties: { type: integer, format: int64 }
+          nullable: true
+        requests_by_hour:
+          type: object
+          additionalProperties: { type: integer, format: int64 }
+          nullable: true
+        tokens_by_day:
+          type: object
+          additionalProperties: { type: integer, format: int64 }
+          nullable: true
+        tokens_by_hour:
+          type: object
+          additionalProperties: { type: integer, format: int64 }
+          nullable: true
+    SeriesResult:
+      type: object
+      required: [bucket, group_by, truncated, items]
+      properties:
+        bucket: { type: string }
+        group_by: { type: string }
+        truncated: { type: boolean }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/SeriesEntry" }
+          nullable: true
+    SeriesEntry:
+      type: object
+      required: [bucket, group, requests, success_count, failure_count, total_tokens, tokens]
+      properties:
+        bucket: { type: string, format: date-time }
+        group: { type: string }
+        requests: { type: integer, format: int64 }
+        success_count: { type: integer, format: int64 }
+        failure_count: { type: integer, format: int64 }
+        total_tokens: { type: integer, format: int64 }
+        tokens: { $ref: "#/components/schemas/TokenStats" }
+    HealthResult:
+      type: object
+      required: [as_of, from, to, bucket, group_by, truncated, items]
+      properties:
+        as_of: { type: string, format: date-time }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        bucket: { type: string }
+        group_by: { type: string }
+        truncated: { type: boolean }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/HealthEntry" }
+          nullable: true
+    HealthEntry:
+      type: object
+      required: [bucket, group, requests, success_count, failure_count, success_rate, state]
+      properties:
+        bucket: { type: string, format: date-time }
+        group: { type: string }
+        requests: { type: integer, format: int64 }
+        success_count: { type: integer, format: int64 }
+        failure_count: { type: integer, format: int64 }
+        success_rate:
+          type: number
+          nullable: true
+        state: { type: string }
+    RatesResult:
+      type: object
+      required: [as_of, window_minutes, sparkline_minutes, request_count, token_count, rpm, tpm, items]
+      properties:
+        sparkline_truncated: { type: boolean }
+        truncated: { type: boolean }
+        performance: { $ref: "#/components/schemas/PerformanceSummary" }
+        as_of: { type: string, format: date-time }
+        window_minutes: { type: integer, format: int64 }
+        sparkline_minutes: { type: integer, format: int64 }
+        request_count: { type: integer, format: int64 }
+        token_count: { type: integer, format: int64 }
+        rpm: { type: number }
+        tpm: { type: number }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/RateEntry" }
+          nullable: true
+    RateEntry:
+      type: object
+      required: [bucket, requests, total_tokens, rpm, tpm]
+      properties:
+        bucket: { type: string, format: date-time }
+        requests: { type: integer, format: int64 }
+        total_tokens: { type: integer, format: int64 }
+        rpm: { type: number }
+        tpm: { type: number }
+    TokenResult:
+      type: object
+      required:
+        - as_of
+        - from
+        - to
+        - bucket
+        - group_by
+        - truncated
+        - total_tokens
+        - tokens
+        - items
+      properties:
+        as_of: { type: string, format: date-time }
+        from:
+          type: string
+          format: date-time
+          nullable: true
+        to:
+          type: string
+          format: date-time
+          nullable: true
+        bucket: { type: string }
+        group_by: { type: string }
+        truncated: { type: boolean }
+        total_tokens: { type: integer, format: int64 }
+        tokens: { $ref: "#/components/schemas/TokenStats" }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/TokenEntry" }
+          nullable: true
+    TokenEntry:
+      type: object
+      required: [bucket, group, requests, success_count, failure_count, total_tokens, tokens]
+      properties:
+        bucket: { type: string, format: date-time }
+        group: { type: string }
+        requests: { type: integer, format: int64 }
+        success_count: { type: integer, format: int64 }
+        failure_count: { type: integer, format: int64 }
+        total_tokens: { type: integer, format: int64 }
+        tokens: { $ref: "#/components/schemas/TokenStats" }
+    CostResult:
+      type: object
+      required:
+        - as_of
+        - from
+        - to
+        - bucket
+        - truncated
+        - total
+        - total_tokens
+        - tokens
+        - coverage
+        - by_model
+        - by_api
+        - series
+        - unpriced_models
+        - uncalculated_models
+      properties:
+        as_of: { type: string, format: date-time }
+        from:
+          type: string
+          format: date-time
+          nullable: true
+        to:
+          type: string
+          format: date-time
+          nullable: true
+        bucket: { type: string }
+        truncated: { type: boolean }
+        total: { $ref: "#/components/schemas/Money" }
+        total_tokens: { type: integer, format: int64 }
+        tokens: { $ref: "#/components/schemas/TokenStats" }
+        coverage: { $ref: "#/components/schemas/CostCoverage" }
+        by_model:
+          type: array
+          items: { $ref: "#/components/schemas/ModelCostEntry" }
+          nullable: true
+        by_api:
+          type: array
+          items: { $ref: "#/components/schemas/APICostEntry" }
+          nullable: true
+        series:
+          type: array
+          items: { $ref: "#/components/schemas/CostSeriesEntry" }
+          nullable: true
+        unpriced_models:
+          type: array
+          items: { $ref: "#/components/schemas/UnpricedModelEntry" }
+          nullable: true
+        uncalculated_models:
+          type: array
+          items: { $ref: "#/components/schemas/UncalculatedModelEntry" }
+          nullable: true
+    CostCoverage:
+      type: object
+      required:
+        - total_requests
+        - priced_requests
+        - calculated_requests
+        - request_coverage
+        - calculation_request_coverage
+        - total_tokens
+        - priced_tokens
+        - calculated_tokens
+        - token_coverage
+        - calculation_token_coverage
+      properties:
+        estimated: { type: boolean }
+        total_requests: { type: integer, format: int64 }
+        priced_requests: { type: integer, format: int64 }
+        calculated_requests: { type: integer, format: int64 }
+        request_coverage:
+          type: number
+          nullable: true
+        calculation_request_coverage:
+          type: number
+          nullable: true
+        total_tokens: { type: integer, format: int64 }
+        priced_tokens: { type: integer, format: int64 }
+        calculated_tokens: { type: integer, format: int64 }
+        token_coverage:
+          type: number
+          nullable: true
+        calculation_token_coverage:
+          type: number
+          nullable: true
+    Money:
+      type: object
+      required: [currency, amount_micros, amount]
+      properties:
+        currency: { type: string }
+        amount_micros: { type: integer, format: int64 }
+        amount: { type: number }
+      description: Use amount_micros for exact sums in millionths of the given currency.
+    ModelCostEntry:
+      type: object
+      required:
+        - model
+        - priced
+        - requests
+        - success_count
+        - failure_count
+        - total_tokens
+        - calculated_requests
+        - calculated_tokens
+        - tokens
+        - cost
+      properties:
+        media_status: { type: string }
+        estimated: { type: boolean }
+        model: { type: string }
+        priced: { type: boolean }
+        requests: { type: integer, format: int64 }
+        success_count: { type: integer, format: int64 }
+        failure_count: { type: integer, format: int64 }
+        total_tokens: { type: integer, format: int64 }
+        calculated_requests: { type: integer, format: int64 }
+        calculated_tokens: { type: integer, format: int64 }
+        tokens: { $ref: "#/components/schemas/TokenStats" }
+        cost: { $ref: "#/components/schemas/Money" }
+    APICostEntry:
+      type: object
+      required:
+        - api
+        - requests
+        - success_count
+        - failure_count
+        - total_tokens
+        - tokens
+        - coverage
+        - cost
+        - rounding_adjustment_micros
+      properties:
+        api: { type: string }
+        requests: { type: integer, format: int64 }
+        success_count: { type: integer, format: int64 }
+        failure_count: { type: integer, format: int64 }
+        total_tokens: { type: integer, format: int64 }
+        tokens: { $ref: "#/components/schemas/TokenStats" }
+        coverage: { $ref: "#/components/schemas/CostCoverage" }
+        cost: { $ref: "#/components/schemas/Money" }
+        rounding_adjustment_micros: { type: integer, format: int64 }
+    CostSeriesEntry:
+      type: object
+      required:
+        - bucket
+        - requests
+        - success_count
+        - failure_count
+        - total_tokens
+        - tokens
+        - coverage
+        - cost
+        - rounding_adjustment_micros
+      properties:
+        bucket: { type: string, format: date-time }
+        requests: { type: integer, format: int64 }
+        success_count: { type: integer, format: int64 }
+        failure_count: { type: integer, format: int64 }
+        total_tokens: { type: integer, format: int64 }
+        tokens: { $ref: "#/components/schemas/TokenStats" }
+        coverage: { $ref: "#/components/schemas/CostCoverage" }
+        cost: { $ref: "#/components/schemas/Money" }
+        rounding_adjustment_micros: { type: integer, format: int64 }
+    UnpricedModelEntry:
+      type: object
+      required: [model, requests, success_count, failure_count, total_tokens, tokens]
+      properties:
+        model: { type: string }
+        requests: { type: integer, format: int64 }
+        success_count: { type: integer, format: int64 }
+        failure_count: { type: integer, format: int64 }
+        total_tokens: { type: integer, format: int64 }
+        tokens: { $ref: "#/components/schemas/TokenStats" }
+    UncalculatedModelEntry:
+      type: object
+      required: [model, requests, total_tokens]
+      properties:
+        model: { type: string }
+        requests: { type: integer, format: int64 }
+        total_tokens: { type: integer, format: int64 }
+    TokenStats:
+      type: object
+      required: [input_tokens, output_tokens, reasoning_tokens, cached_tokens, cache_creation_tokens, total_tokens]
+      properties:
+        input_tokens: { type: integer, format: int64 }
+        output_tokens: { type: integer, format: int64 }
+        reasoning_tokens: { type: integer, format: int64 }
+        cached_tokens: { type: integer, format: int64 }
+        cache_creation_tokens: { type: integer, format: int64 }
+        total_tokens: { type: integer, format: int64 }
+        text_input_tokens:
+          type: integer
+          format: int64
+          nullable: true
+        image_input_tokens:
+          type: integer
+          format: int64
+          nullable: true
+        audio_input_tokens:
+          type: integer
+          format: int64
+          nullable: true
+        cached_text_tokens:
+          type: integer
+          format: int64
+          nullable: true
+        cached_image_tokens:
+          type: integer
+          format: int64
+          nullable: true
+        cached_audio_tokens:
+          type: integer
+          format: int64
+          nullable: true
+        text_output_tokens:
+          type: integer
+          format: int64
+          nullable: true
+        image_output_tokens:
+          type: integer
+          format: int64
+          nullable: true
+        audio_output_tokens:
+          type: integer
+          format: int64
+          nullable: true
+      description: Output includes reasoning tokens. Additional modality fields may appear. Missing usage is not evidence
+        of free usage.
+    PerformanceSummary:
+      type: object
+      properties:
+        average_latency_ms: { type: number }
+        tps: { type: number }
+        latency_samples: { type: integer, format: int64 }
+        total_latency_ms: { type: integer, format: int64 }
+        tps_samples: { type: integer, format: int64 }
+        tps_output_tokens: { type: integer, format: int64 }
+        tps_duration_ms: { type: integer, format: int64 }
+      description: Combine disjoint groups using the sums of tps_output_tokens and tps_duration_ms. Older records may not
+        contain timings.
+    MetaSnapshotEnvelope:
+      type: object
+      required: [usage, failed_requests]
+      properties:
+        usage: { $ref: "#/components/schemas/MetaSnapshot" }
+        failed_requests: { type: integer, format: int64 }
+    StatisticsSnapshotEnvelope:
+      type: object
+      required: [usage, failed_requests]
+      properties:
+        usage: { $ref: "#/components/schemas/StatisticsSnapshot" }
+        failed_requests: { type: integer, format: int64 }
+    SummarySnapshotEnvelope:
+      type: object
+      required: [usage, failed_requests]
+      properties:
+        usage: { $ref: "#/components/schemas/SummarySnapshot" }
+        failed_requests: { type: integer, format: int64 }
+    UsageCredential:
+      type: object
+      required: [auth_index, total_requests, total_tokens, tokens]
+      properties:
+        auth_index: { type: string }
+        total_requests: { type: integer, format: int64 }
+        total_tokens: { type: integer, format: int64 }
+        success_count: { type: integer, format: int64 }
+        failure_count: { type: integer, format: int64 }
+        tokens: { $ref: "#/components/schemas/TokenStats" }
+        last_used_at:
+          type: string
+          format: date-time
+          nullable: true
+        model_count: { type: integer, format: int64 }
+        cost:
+          type: object
+        performance: { $ref: "#/components/schemas/PerformanceSummary" }
+    CredentialUsagePage:
+      type: object
+      required: [auths, tps_supported]
+      properties:
+        auths:
+          type: array
+          items: { $ref: "#/components/schemas/UsageCredential" }
+        tps_supported: { type: boolean }
+        total: { type: integer, format: int64 }
+        pagination:
+          type: object
+          required: [enabled, page, page_size, total_pages]
+          properties:
+            enabled: { type: boolean }
+            page: { type: integer, format: int64 }
+            page_size: { type: integer, format: int64 }
+            total_pages: { type: integer, format: int64 }
+    CustomPrices:
+      type: object
+      required: [models]
+      properties:
+        models:
+          type: object
+          additionalProperties: { $ref: "#/components/schemas/ModelPrice" }
+    ModelPrice:
+      type: object
+      properties:
+        input-per-million:
+          type: number
+          minimum: 0
+        cached-input-per-million:
+          type: number
+          minimum: 0
+        output-per-million:
+          type: number
+          minimum: 0
+    BillingRule:
+      type: object
+      properties:
+        long-context: { type: boolean }
+        accelerated: { type: boolean }
+    BillingPolicy:
+      type: object
+      required: [long-context, accelerated]
+      properties:
+        long-context: { type: boolean }
+        accelerated: { type: boolean }
+        priorities:
+          type: object
+          additionalProperties: { $ref: "#/components/schemas/BillingRule" }
+        credentials:
+          type: object
+          additionalProperties: { $ref: "#/components/schemas/BillingRule" }
+    BillingUpdate:
+      type: object
+      required: [billing_revision, billing]
+      properties:
+        billing_revision: { type: string }
+        billing: { $ref: "#/components/schemas/BillingPolicy" }
+    Prices:
+      type: object
+      required: [models, defaults, billing, billing_revision]
+      properties:
+        models:
+          type: object
+          additionalProperties: { $ref: "#/components/schemas/ModelPrice" }
+          nullable: true
+        defaults:
+          type: object
+          additionalProperties: { $ref: "#/components/schemas/ModelPrice" }
+        media_defaults:
+          type: object
+        media_defaults_as_of: { type: string }
+        defaults_as_of: { type: string }
+        long_context_defaults:
+          type: object
+        fast_defaults:
+          type: object
+        ultrafast_defaults:
+          type: object
+        billing: { $ref: "#/components/schemas/BillingPolicy" }
+        billing_revision: { type: string }
+    UsageStorage:
+      type: object
+      required: [usage-statistics-memory-max-details, usage-statistics-memory-retention-days, usage-statistics-persistence-enabled, usage-statistics-persist-interval-seconds, usage-statistics-detail-retention-days, usage-statistics-max-storage-megabytes]
+      properties:
+        usage-statistics-memory-max-details:
+          type: integer
+          format: int64
+          minimum: 0
+        usage-statistics-memory-retention-days:
+          type: integer
+          format: int64
+          minimum: 0
+        usage-statistics-persistence-enabled: { type: boolean }
+        usage-statistics-persist-interval-seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        usage-statistics-detail-retention-days:
+          type: integer
+          format: int64
+          minimum: 0
+        usage-statistics-max-storage-megabytes:
+          type: integer
+          format: int64
+          minimum: 0
+    StoragePatch:
+      type: object
+      properties:
+        usage-statistics-memory-max-details:
+          type: integer
+          format: int64
+          minimum: 0
+        usage-statistics-memory-retention-days:
+          type: integer
+          format: int64
+          minimum: 0
+        usage-statistics-persistence-enabled: { type: boolean }
+        usage-statistics-persist-interval-seconds:
+          type: integer
+          format: int64
+          minimum: 0
+        usage-statistics-detail-retention-days:
+          type: integer
+          format: int64
+          minimum: 0
+        usage-statistics-max-storage-megabytes:
+          type: integer
+          format: int64
+          minimum: 0
+      minProperties: 1
+    Export:
+      type: object
+      required: [version, exported_at, usage]
+      properties:
+        version:
+          type: integer
+          format: int64
+          enum: [1, 2]
+        exported_at: { type: string, format: date-time }
+        usage: { $ref: "#/components/schemas/StatisticsSnapshot" }
+    Import:
+      type: object
+      required: [usage]
+      properties:
+        version:
+          type: integer
+          format: int64
+          enum: [0, 1, 2]
+        usage: { $ref: "#/components/schemas/StatisticsSnapshot" }
+  responses:
+    HTTP400:
+      description: Invalid request or unsupported parameters
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    HTTP409:
+      description: The current version or operation state conflicts with the request
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    HTTP500:
+      description: Local processing or persistence failed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    HTTP408:
+      description: Request canceled while processing
+    HTTP404:
+      description: Requested item not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    HTTP503:
+      description: Service or configuration unavailable
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

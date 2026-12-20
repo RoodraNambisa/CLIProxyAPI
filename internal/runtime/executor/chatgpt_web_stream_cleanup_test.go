@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
@@ -66,6 +67,8 @@ func TestChatGPTWebDeferredStreamCleanupWaitsForWorkerAndConsumer(t *testing.T) 
 	t.Run("consumer cancellation waits for worker", func(t *testing.T) {
 		executor, prepared, cleanup, done, calls := newChatGPTWebStreamCleanupTest(t)
 		ctx, cancel := context.WithCancel(t.Context())
+		projection := &helps.ChatGPTWebUsageProjection{}
+		prepared.usageProjection = projection
 		workerStarted := make(chan struct{})
 		releaseWorker := make(chan struct{})
 		result := executor.streamDeferredChatGPTWebResponse(
@@ -86,8 +89,14 @@ func TestChatGPTWebDeferredStreamCleanupWaitsForWorkerAndConsumer(t *testing.T) 
 		if got := calls.Load(); got != 0 {
 			t.Fatalf("cleanup ran while worker was still active: %d", got)
 		}
+		if prepared.usageProjection != projection {
+			t.Error("usage released before worker exit")
+		}
 		close(releaseWorker)
 		waitForChatGPTWebStreamCleanup(t, done, calls)
+		if prepared.usageProjection != nil {
+			t.Error("usage retained after both owners exited")
+		}
 	})
 
 	t.Run("bootstrap delivery failure", func(t *testing.T) {
@@ -141,4 +150,26 @@ func TestChatGPTWebDeferredStreamCleanupWaitsForWorkerAndConsumer(t *testing.T) 
 			t.Fatalf("stream image lifecycle leaked: %#v", snapshot)
 		}
 	})
+}
+
+func TestWebPreflightDoesNotLeakStreamFlagsAcrossAttempts(t *testing.T) {
+	exec := &ChatGPTWebExecutor{}
+	template := &chatGPTWebPreparedRequest{responseFormat: sdktranslator.FormatOpenAIResponse}
+	opts := cliproxyexecutor.Options{Metadata: map[string]any{
+		cliproxyexecutor.StreamTerminalMarkerMetadataKey: true,
+		cliproxyexecutor.TrustUpstreamSSEMetadataKey:     true,
+	}}
+	first, err := exec.instantiateRuntimeRequest(template, opts)
+	if err != nil || !first.trustUpstreamSSE || !first.terminalMarker {
+		t.Fatalf("first attempt did not enable stream options: %v", err)
+	}
+	second, err := exec.instantiateRuntimeRequest(first, cliproxyexecutor.Options{})
+	if err != nil || second.trustUpstreamSSE || second.terminalMarker {
+		t.Fatalf("second attempt inherited stream options: %v", err)
+	}
+	template.responseFormat = sdktranslator.FormatOpenAI
+	third, err := exec.instantiateRuntimeRequest(template, opts)
+	if err != nil || third.trustUpstreamSSE || !third.terminalMarker {
+		t.Fatalf("chat completions unexpectedly trusted Responses framing: %v", err)
+	}
 }

@@ -7,7 +7,7 @@ import (
 
 func TestSnapshotOAuthRefreshTargets(t *testing.T) {
 	const material = "synthetic-private-leaf"
-	m := &Manager{auths: map[string]*Auth{}, usageAuthCatalog: map[string]UsageAuthInfo{}}
+	m := &Manager{auths: map[string]*Auth{}, indexes: newCredentialIndexes()}
 	for _, a := range []*Auth{
 		{ID: "key", Provider: "fixture", Attributes: map[string]string{"api_key": material}},
 		// The display provider is withheld, but this provider must still be excluded.
@@ -16,7 +16,7 @@ func TestSnapshotOAuthRefreshTargets(t *testing.T) {
 		{ID: "b-visible", FileName: material + ".json", Provider: "fixture", instanceID: "instance-b", Metadata: map[string]any{"access_token": material}},
 	} {
 		m.auths[a.ID] = a
-		m.usageAuthCatalog[a.ID] = usageAuthInfoLocked(a, "same-index")
+		m.indexes.usage[a.ID] = usageAuthInfoLocked(a, "same-index")
 	}
 	targets := m.SnapshotOAuthRefreshTargets()
 	if len(targets) != 2 || targets[0].ID != "a-"+material || targets[1].ID != "b-visible" {

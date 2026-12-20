@@ -52,6 +52,8 @@ func (e *ChatGPTWebExecutor) streamDeferredChatGPTWebResponse(
 	var cleanupOnce sync.Once
 	finishCleanup := func() {
 		cleanupOnce.Do(func() {
+			// A canceled consumer can exit while the worker is still estimating usage.
+			prepared.discardUsageProjection()
 			if cleanup != nil {
 				cleanup()
 			}
@@ -63,7 +65,6 @@ func (e *ChatGPTWebExecutor) streamDeferredChatGPTWebResponse(
 	}
 	go func() {
 		defer close(out)
-		defer prepared.discardUsageProjection()
 		if !sendChatGPTWebStreamChunk(ctx, out, cliproxyexecutor.BootstrapCommitStreamChunk()) {
 			publishChatGPTWebStreamFailure(ctx, reporter, prepared.executionDiagnostics, chatGPTWebStreamDeliveryError(ctx))
 			e.finishChatGPTWebRuntimeClient(ctx, auth, credential, client)
@@ -90,34 +91,18 @@ func (e *ChatGPTWebExecutor) streamDeferredChatGPTWebResponse(
 			resultCh <- deferredResult{completed: completed, err: err}
 		}()
 
-		initialWait := e.streamInitialWait
-		if initialWait < 0 {
-			initialWait = 0
-		}
-		initialTimer := time.NewTimer(initialWait)
-		defer initialTimer.Stop()
-		var heartbeatTicker *time.Ticker
-		var heartbeat <-chan time.Time
+		heartbeat := time.NewTimer(e.streamInitialWait)
+		defer heartbeat.Stop()
 		var contextDone <-chan struct{}
 		if ctx != nil {
 			contextDone = ctx.Done()
 		}
-		defer func() {
-			if heartbeatTicker != nil {
-				heartbeatTicker.Stop()
-			}
-		}()
-
 		var completed []byte
 		sendPayload := func(payload []byte) bool {
 			if enablePassthrough && passthroughState != nil && chatGPTWebStreamHasSemanticPayload(payload) {
 				passthroughState.SetEnabled(true)
 			}
 			payload = chatGPTWebTrustedSSEFrame(payload, prepared.trustUpstreamSSE)
-			return sendChatGPTWebStreamChunk(ctx, out, cliproxyexecutor.StreamChunk{Payload: payload})
-		}
-		sendHeartbeat := func() bool {
-			payload := chatGPTWebDeferredHeartbeat(prepared, "", 0)
 			return sendChatGPTWebStreamChunk(ctx, out, cliproxyexecutor.StreamChunk{Payload: payload})
 		}
 		for completed == nil {
@@ -137,17 +122,8 @@ func (e *ChatGPTWebExecutor) streamDeferredChatGPTWebResponse(
 					return
 				}
 				completed = result.completed
-			case <-initialTimer.C:
-				if !sendHeartbeat() {
-					publishChatGPTWebStreamFailure(ctx, reporter, prepared.executionDiagnostics, chatGPTWebStreamDeliveryError(ctx))
-					return
-				}
-				if e.streamHeartbeat > 0 {
-					heartbeatTicker = time.NewTicker(e.streamHeartbeat)
-					heartbeat = heartbeatTicker.C
-				}
-			case <-heartbeat:
-				if !sendHeartbeat() {
+			case <-heartbeat.C:
+				if !e.sendStreamHeartbeat(ctx, prepared, out, heartbeat) {
 					publishChatGPTWebStreamFailure(ctx, reporter, prepared.executionDiagnostics, chatGPTWebStreamDeliveryError(ctx))
 					return
 				}
@@ -186,6 +162,19 @@ func (e *ChatGPTWebExecutor) streamDeferredChatGPTWebResponse(
 	return &cliproxyexecutor.StreamResult{Headers: headers, Chunks: out}
 }
 
+// Reset only after a successful send. A slow consumer cannot accumulate
+// heartbeat work and a zero interval keeps the initial heartbeat one-shot.
+func (e *ChatGPTWebExecutor) sendStreamHeartbeat(ctx context.Context, prepared *chatGPTWebPreparedRequest, out chan<- cliproxyexecutor.StreamChunk, timer *time.Timer) bool {
+	payload := chatGPTWebDeferredHeartbeat(prepared, "", 0)
+	if !sendChatGPTWebStreamChunk(ctx, out, cliproxyexecutor.StreamChunk{Payload: payload}) {
+		return false
+	}
+	if e.streamHeartbeat > 0 {
+		timer.Reset(e.streamHeartbeat)
+	}
+	return true
+}
+
 func chatGPTWebTrustedSSEFrame(payload []byte, enabled bool) []byte {
 	if !enabled || len(payload) == 0 || bytes.HasSuffix(payload, []byte("\n\n")) || bytes.HasSuffix(payload, []byte("\r\n\r\n")) {
 		return payload
@@ -199,7 +188,7 @@ func chatGPTWebTrustedSSEFrame(payload []byte, enabled bool) []byte {
 }
 
 func chatGPTWebStreamHasSemanticPayload(payload []byte) bool {
-	for _, line := range bytes.Split(payload, []byte{'\n'}) {
+	for line := range bytes.SplitSeq(payload, []byte{'\n'}) {
 		line = bytes.TrimSpace(line)
 		if len(line) == 0 || line[0] == ':' {
 			continue

@@ -14,87 +14,107 @@ import (
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
-func (m *Manager) removeChatGPTWebImageQuotaCheckLocked(authID string) {
-	if m == nil || strings.TrimSpace(authID) == "" {
+func (idx *imageQuotaSchedule) unschedule(authID string) {
+	if idx == nil || strings.TrimSpace(authID) == "" {
 		return
 	}
-	delete(m.chatGPTWebImageQuotaChecks, strings.TrimSpace(authID))
+	id := strings.TrimSpace(authID)
+	if _, ok := idx.checks[id]; !ok {
+		return
+	}
+	delete(idx.checks, id)
+	if len(idx.checks) == 0 {
+		idx.queue = nil
+	} else if len(idx.queue) > len(idx.checks)*4+1024 {
+		idx.compact()
+	}
 }
 
-func (m *Manager) setChatGPTWebImageQuotaCheckLocked(authID, instanceID string, dueAt time.Time) {
-	if m == nil || strings.TrimSpace(authID) == "" || dueAt.IsZero() {
+func (idx *imageQuotaSchedule) schedule(authID, instanceID string, dueAt time.Time) {
+	if idx == nil || strings.TrimSpace(authID) == "" || dueAt.IsZero() {
 		return
 	}
-	if m.chatGPTWebImageQuotaChecks == nil {
-		m.chatGPTWebImageQuotaChecks = make(map[string]chatGPTWebImageQuotaCheck)
+	if idx.checks == nil {
+		idx.checks = make(map[string]chatGPTWebImageQuotaCheck)
 	}
 	authID = strings.TrimSpace(authID)
-	if current, ok := m.chatGPTWebImageQuotaChecks[authID]; ok &&
+	if current, ok := idx.checks[authID]; ok &&
 		current.instanceID == instanceID && current.dueAt.Equal(dueAt) {
 		return
 	}
-	m.chatGPTWebQuotaGeneration++
+	idx.generation++
 	check := chatGPTWebImageQuotaCheck{
 		authID:     authID,
 		instanceID: instanceID,
 		dueAt:      dueAt,
-		generation: m.chatGPTWebQuotaGeneration,
+		generation: idx.generation,
 	}
-	m.chatGPTWebImageQuotaChecks[authID] = check
-	heap.Push(&m.chatGPTWebImageQuotaHeap, check)
-	if len(m.chatGPTWebImageQuotaHeap) > len(m.chatGPTWebImageQuotaChecks)*4+1024 {
-		m.compactChatGPTWebImageQuotaChecksLocked()
+	idx.checks[authID] = check
+	heap.Push(&idx.queue, check)
+	if len(idx.queue) > len(idx.checks)*4+1024 {
+		idx.compact()
 	}
 }
 
-func (m *Manager) compactChatGPTWebImageQuotaChecksLocked() {
-	if m == nil {
+func (idx *imageQuotaSchedule) compact() {
+	if idx == nil {
 		return
 	}
-	compacted := make(chatGPTWebImageQuotaCheckHeap, 0, len(m.chatGPTWebImageQuotaChecks))
-	for _, check := range m.chatGPTWebImageQuotaChecks {
+	compacted := make(chatGPTWebImageQuotaCheckHeap, 0, len(idx.checks))
+	for _, check := range idx.checks {
 		compacted = append(compacted, check)
 	}
 	heap.Init(&compacted)
-	m.chatGPTWebImageQuotaHeap = compacted
+	idx.queue = compacted
 }
 
 func (m *Manager) refreshChatGPTWebImageQuotaCheckLocked(auth *Auth, now time.Time) {
-	if m == nil || auth == nil || strings.TrimSpace(auth.ID) == "" {
+	if m == nil || auth == nil {
+		return
+	}
+	m.indexes.images.refresh(auth, now, m.sessionCleanupPendingLocked(auth.ID))
+}
+
+func (idx *imageQuotaSchedule) drop(id string) {
+	delete(idx.blocked, id)
+	idx.unschedule(id)
+}
+
+func (idx *imageQuotaSchedule) refresh(auth *Auth, now time.Time, cleaning bool) {
+	if idx == nil || auth == nil || strings.TrimSpace(auth.ID) == "" {
 		return
 	}
 	authID := strings.TrimSpace(auth.ID)
-	m.refreshChatGPTWebImageBlockedIndexLocked(auth, now)
-	if m.sessionCleanupPendingLocked(authID) {
-		delete(m.chatGPTWebImageBlockedIDs, authID)
-		m.removeChatGPTWebImageQuotaCheckLocked(authID)
+	if cleaning {
+		idx.drop(authID)
 		return
 	}
+	idx.updateBlocked(auth, now)
 	dueAt, ok := chatGPTWebImageQuotaRefreshDueAt(auth, now)
 	if !ok {
-		m.removeChatGPTWebImageQuotaCheckLocked(authID)
+		idx.unschedule(authID)
 		return
 	}
-	m.setChatGPTWebImageQuotaCheckLocked(authID, auth.RuntimeInstanceID(), dueAt)
+	idx.schedule(authID, auth.RuntimeInstanceID(), dueAt)
 }
 
-func (m *Manager) refreshChatGPTWebImageBlockedIndexLocked(auth *Auth, now time.Time) {
-	if m == nil || auth == nil {
+func (idx *imageQuotaSchedule) updateBlocked(auth *Auth, now time.Time) {
+	if idx == nil || auth == nil {
 		return
 	}
 	authID := strings.TrimSpace(auth.ID)
 	if authID == "" {
 		return
 	}
-	if m.chatGPTWebImageBlockedIDs == nil {
-		m.chatGPTWebImageBlockedIDs = make(map[string]string)
+	if idx.blocked == nil {
+		idx.blocked = make(map[string]string)
 	}
 	if !strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) ||
 		!chatGPTWebImageMayBeBlocked(auth, now) {
-		delete(m.chatGPTWebImageBlockedIDs, authID)
+		delete(idx.blocked, authID)
 		return
 	}
-	m.chatGPTWebImageBlockedIDs[authID] = auth.RuntimeInstanceID()
+	idx.blocked[authID] = auth.RuntimeInstanceID()
 }
 
 func chatGPTWebImageMayBeBlocked(auth *Auth, now time.Time) bool {
@@ -129,47 +149,50 @@ func (m *Manager) claimDueChatGPTWebImageQuotaChecks(now time.Time, pinnedAuthID
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if pinnedAuthID = strings.TrimSpace(pinnedAuthID); pinnedAuthID != "" {
-		check, ok := m.chatGPTWebImageQuotaChecks[pinnedAuthID]
+	return m.indexes.images.claim(now, strings.TrimSpace(pinnedAuthID), m.auths)
+}
+
+// Both pinned and pooled requests reserve the exact installed instance until
+// its next retry. A replacement must never satisfy a stale heap entry.
+func (idx *imageQuotaSchedule) reserve(check chatGPTWebImageQuotaCheck, now time.Time, auths map[string]*Auth) *Auth {
+	current := auths[check.authID]
+	if current == nil || current.RuntimeInstanceID() != check.instanceID {
+		idx.unschedule(check.authID)
+		return nil
+	}
+	idx.schedule(check.authID, check.instanceID, now.Add(chatGPTWebQuotaTriggerRetryDelay))
+	return current.Clone()
+}
+
+func (idx *imageQuotaSchedule) claim(now time.Time, pinnedAuthID string, auths map[string]*Auth) []*Auth {
+	if pinnedAuthID != "" {
+		check, ok := idx.checks[pinnedAuthID]
 		if !ok || check.dueAt.After(now) {
 			return nil
 		}
-		current := m.auths[pinnedAuthID]
-		if current == nil || current.RuntimeInstanceID() != check.instanceID {
-			delete(m.chatGPTWebImageQuotaChecks, pinnedAuthID)
-			return nil
+		if current := idx.reserve(check, now, auths); current != nil {
+			return []*Auth{current}
 		}
-		m.setChatGPTWebImageQuotaCheckLocked(
-			pinnedAuthID,
-			check.instanceID,
-			now.Add(chatGPTWebQuotaTriggerRetryDelay),
-		)
-		return []*Auth{current.Clone()}
+		return nil
 	}
 
-	claimed := make([]*Auth, 0, chatGPTWebQuotaClaimLimit)
-	for len(m.chatGPTWebImageQuotaHeap) > 0 && len(claimed) < chatGPTWebQuotaClaimLimit {
-		check := m.chatGPTWebImageQuotaHeap[0]
-		currentCheck, ok := m.chatGPTWebImageQuotaChecks[check.authID]
-		if !ok || currentCheck.generation != check.generation {
-			heap.Pop(&m.chatGPTWebImageQuotaHeap)
+	var claimed []*Auth
+	for len(idx.queue) > 0 && len(claimed) < chatGPTWebQuotaClaimLimit {
+		check := idx.queue[0]
+		if current, ok := idx.checks[check.authID]; !ok || current.generation != check.generation {
+			heap.Pop(&idx.queue)
 			continue
 		}
 		if check.dueAt.After(now) {
 			break
 		}
-		heap.Pop(&m.chatGPTWebImageQuotaHeap)
-		current := m.auths[check.authID]
-		if current == nil || current.RuntimeInstanceID() != check.instanceID {
-			delete(m.chatGPTWebImageQuotaChecks, check.authID)
-			continue
+		heap.Pop(&idx.queue)
+		if current := idx.reserve(check, now, auths); current != nil {
+			if claimed == nil {
+				claimed = make([]*Auth, 0, chatGPTWebQuotaClaimLimit)
+			}
+			claimed = append(claimed, current)
 		}
-		m.setChatGPTWebImageQuotaCheckLocked(
-			check.authID,
-			check.instanceID,
-			now.Add(chatGPTWebQuotaTriggerRetryDelay),
-		)
-		claimed = append(claimed, current.Clone())
 	}
 	return claimed
 }
@@ -182,18 +205,18 @@ func (m *Manager) requeueChatGPTWebImageQuotaCheck(auth *Auth, notBefore time.Ti
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	current := m.auths[auth.ID]
-	if current == nil || current.RuntimeInstanceID() != auth.RuntimeInstanceID() {
+	if current == nil || current.RuntimeInstanceID() != auth.RuntimeInstanceID() || m.sessionCleanupPendingLocked(auth.ID) {
 		return
 	}
 	dueAt, ok := chatGPTWebImageQuotaRefreshDueAt(current, now)
 	if !ok {
-		m.removeChatGPTWebImageQuotaCheckLocked(auth.ID)
+		m.indexes.images.unschedule(auth.ID)
 		return
 	}
 	if notBefore.After(dueAt) {
 		dueAt = notBefore
 	}
-	m.setChatGPTWebImageQuotaCheckLocked(auth.ID, current.RuntimeInstanceID(), dueAt)
+	m.indexes.images.schedule(auth.ID, current.RuntimeInstanceID(), dueAt)
 }
 
 func metadataString(value any) string {

@@ -231,6 +231,72 @@ func marshalConversationTurnstileJSONLimitedContext(ctx context.Context, value a
 	return buffer.Bytes(), nil
 }
 
+func writeConversationJSONArray(buffer *conversationTurnstileLimitedBuffer, items []any, seen map[conversationTurnstileJSONVisit]bool, depth int, nodes *int) error {
+	buffer.WriteByte('[')
+	for index, item := range items {
+		if index > 0 {
+			buffer.WriteByte(',')
+		}
+		if conversationTurnstileJSONUnsupported(item) {
+			buffer.WriteString("null")
+			continue
+		}
+		if err := writeConversationTurnstileJSON(buffer, item, seen, depth+1, nodes); err != nil {
+			return err
+		}
+	}
+	buffer.WriteByte(']')
+	return nil
+}
+
+func writeConversationOrderedObject(buffer *conversationTurnstileLimitedBuffer, typed *conversationTurnstileOrderedMap, seen map[conversationTurnstileJSONVisit]bool, depth int, nodes *int) error {
+	if typed == nil {
+		buffer.WriteString("null")
+		return nil
+	}
+	visit := conversationTurnstileJSONVisit{kind: 'o', ptr: reflect.ValueOf(typed).Pointer()}
+	if seen[visit] {
+		return fmt.Errorf("conversation turnstile JSON contains a cycle")
+	}
+	seen[visit] = true
+	defer delete(seen, visit)
+	buffer.WriteByte('{')
+	written := 0
+	keys, err := typed.jsKeys(buffer.ctx, buffer.reserve, buffer.charge)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		item := typed.values[conversationTurnstileMapKey(key)]
+		if conversationTurnstileJSONUnsupported(item) {
+			continue
+		}
+		if written > 0 {
+			buffer.WriteByte(',')
+		}
+		if stringKey, ok := key.(conversationTurnstileJSString); ok {
+			if err := writeConversationTurnstileJSONStringUnits(buffer, stringKey.units); err != nil {
+				return err
+			}
+		} else {
+			units, errUnits := conversationTurnstileUTF16UnitsWithBufferBudget(buffer, conversationTurnstileString(key))
+			if errUnits != nil {
+				return errUnits
+			}
+			if err := writeConversationTurnstileJSONStringUnits(buffer, units); err != nil {
+				return err
+			}
+		}
+		buffer.WriteByte(':')
+		if err := writeConversationTurnstileJSON(buffer, item, seen, depth+1, nodes); err != nil {
+			return err
+		}
+		written++
+	}
+	buffer.WriteByte('}')
+	return nil
+}
+
 func writeConversationTurnstileJSON(buffer *conversationTurnstileLimitedBuffer, value any, seen map[conversationTurnstileJSONVisit]bool, depth int, nodes *int) error {
 	if buffer.err != nil {
 		return buffer.err
@@ -255,51 +321,7 @@ func writeConversationTurnstileJSON(buffer *conversationTurnstileLimitedBuffer, 
 		}
 		return writeConversationTurnstileJSON(buffer, typed.value, seen, depth+1, nodes)
 	case *conversationTurnstileOrderedMap:
-		if typed == nil {
-			buffer.WriteString("null")
-			return nil
-		}
-		visit := conversationTurnstileJSONVisit{kind: 'o', ptr: reflect.ValueOf(typed).Pointer()}
-		if seen[visit] {
-			return fmt.Errorf("conversation turnstile JSON contains a cycle")
-		}
-		seen[visit] = true
-		defer delete(seen, visit)
-		buffer.WriteByte('{')
-		written := 0
-		keys, err := typed.jsKeys(buffer.ctx, buffer.reserve, buffer.charge)
-		if err != nil {
-			return err
-		}
-		for _, key := range keys {
-			item := typed.values[conversationTurnstileMapKey(key)]
-			if conversationTurnstileJSONUnsupported(item) {
-				continue
-			}
-			if written > 0 {
-				buffer.WriteByte(',')
-			}
-			if stringKey, ok := key.(conversationTurnstileJSString); ok {
-				if err := writeConversationTurnstileJSONStringUnits(buffer, stringKey.units); err != nil {
-					return err
-				}
-			} else {
-				units, errUnits := conversationTurnstileUTF16UnitsWithBufferBudget(buffer, conversationTurnstileString(key))
-				if errUnits != nil {
-					return errUnits
-				}
-				if err := writeConversationTurnstileJSONStringUnits(buffer, units); err != nil {
-					return err
-				}
-			}
-			buffer.WriteByte(':')
-			if err := writeConversationTurnstileJSON(buffer, item, seen, depth+1, nodes); err != nil {
-				return err
-			}
-			written++
-		}
-		buffer.WriteByte('}')
-		return nil
+		return writeConversationOrderedObject(buffer, typed, seen, depth, nodes)
 	case *conversationTurnstileProcessMapRef:
 		buffer.WriteString("{}")
 		return nil
@@ -323,21 +345,7 @@ func writeConversationTurnstileJSON(buffer *conversationTurnstileLimitedBuffer, 
 		}
 		seen[visit] = true
 		defer delete(seen, visit)
-		buffer.WriteByte('[')
-		for index, item := range typed.items {
-			if index > 0 {
-				buffer.WriteByte(',')
-			}
-			if conversationTurnstileJSONUnsupported(item) {
-				buffer.WriteString("null")
-				continue
-			}
-			if err := writeConversationTurnstileJSON(buffer, item, seen, depth+1, nodes); err != nil {
-				return err
-			}
-		}
-		buffer.WriteByte(']')
-		return nil
+		return writeConversationJSONArray(buffer, typed.items, seen, depth, nodes)
 	case []any:
 		if typed == nil {
 			buffer.WriteString("null")
@@ -351,21 +359,7 @@ func writeConversationTurnstileJSON(buffer *conversationTurnstileLimitedBuffer, 
 			seen[visit] = true
 			defer delete(seen, visit)
 		}
-		buffer.WriteByte('[')
-		for index, item := range typed {
-			if index > 0 {
-				buffer.WriteByte(',')
-			}
-			if conversationTurnstileJSONUnsupported(item) {
-				buffer.WriteString("null")
-				continue
-			}
-			if err := writeConversationTurnstileJSON(buffer, item, seen, depth+1, nodes); err != nil {
-				return err
-			}
-		}
-		buffer.WriteByte(']')
-		return nil
+		return writeConversationJSONArray(buffer, typed, seen, depth, nodes)
 	case map[string]any:
 		if buffer.reserve != nil {
 			if err := buffer.reserve(len(typed) * 16); err != nil {

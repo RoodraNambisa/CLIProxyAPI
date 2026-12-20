@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsonsemantic"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -163,7 +164,7 @@ func (s *PostgresStore) persistAuthFileSnapshot(ctx context.Context, root *os.Ro
 		if errPersisted != nil {
 			return errPersisted
 		}
-		if !exists || !jsonEqual(persistedData, snapshot.data) {
+		if !exists || !jsonsemantic.Equal(persistedData, snapshot.data) {
 			return errors.New("postgres store: persisted auth generation is missing or changed")
 		}
 		persistedRevision = revision
@@ -179,12 +180,12 @@ func (s *PostgresStore) persistAuthFileSnapshot(ctx context.Context, root *os.Ro
 				authfileguard.ClearRetiredSnapshot(retiredSnapshot)
 				return nil
 			}
-			if remoteExists && currentRevision == remoteRevision && jsonEqual(currentData, remoteData) {
+			if remoteExists && currentRevision == remoteRevision && jsonsemantic.Equal(currentData, remoteData) {
 				return commitErr
 			}
 			return errors.Join(commitErr, authfileguard.ErrDeleteGenerationUncertain)
 		}
-		if currentExists && currentRevision == persistedRevision && jsonEqual(currentData, snapshot.data) {
+		if currentExists && currentRevision == persistedRevision && jsonsemantic.Equal(currentData, snapshot.data) {
 			return nil
 		}
 		return commitErr
@@ -479,7 +480,7 @@ func (s *PostgresStore) deleteRetiredAuthRecord(ctx context.Context, relID strin
 		if !currentExists || !cliproxyauth.IsRetiredGeminiCLIAuthFileData(currentData) {
 			return nil
 		}
-		if currentRevision == revision && jsonEqual(currentData, data) {
+		if currentRevision == revision && jsonsemantic.Equal(currentData, data) {
 			return commitErr
 		}
 		return errors.Join(commitErr, authfileguard.ErrDeleteGenerationUncertain)
@@ -541,7 +542,7 @@ func (s *PostgresStore) markRetiredAuthRecordIfCurrent(ctx context.Context, relI
 	if errCurrent != nil {
 		return false, errCurrent
 	}
-	if !exists || !jsonEqual(listedData, currentData) || !cliproxyauth.IsRetiredGeminiCLIAuthFileData(currentData) {
+	if !exists || !jsonsemantic.Equal(listedData, currentData) || !cliproxyauth.IsRetiredGeminiCLIAuthFileData(currentData) {
 		return false, nil
 	}
 	// Publish the in-process marker while the row generation remains locked.

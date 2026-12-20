@@ -266,7 +266,7 @@ func LookupModelInfo(modelID string, provider ...string) *ModelInfo {
 	if info := GetGlobalRegistry().GetModelInfo(modelID, p); info != nil {
 		return info
 	}
-	info := LookupStaticModelInfo(modelID)
+	info := LookupStaticModelInfoForProvider(modelID, p)
 	if info != nil && p != "" && p != "codex" {
 		info.SupportConfigurationUpdate = false
 	}

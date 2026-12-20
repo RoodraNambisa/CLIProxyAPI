@@ -33,7 +33,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
-	"gopkg.in/yaml.v3"
 )
 
 const oauthCallbackSuccessHTML = `<html><head><meta charset="utf-8"><title>Authentication successful</title><script>setTimeout(function(){window.close();},5000);</script></head><body><h1>Authentication successful!</h1><p>You can close this window.</p><p>This window will close automatically in 5 seconds.</p></body></html>`
@@ -224,9 +223,9 @@ type Server struct {
 	// also be embedded without a Service.
 	configUpdateMu sync.Mutex
 
-	// oldConfigYaml stores a YAML snapshot of the previous configuration for change detection.
-	// This prevents issues when the config object is modified in place by Management API.
-	oldConfigYaml []byte
+	// The last committed configuration is isolated from caller edits. Retain
+	// typed fields such as SourceETag that do not survive a YAML round trip.
+	reloadBaseline *config.Config
 
 	// accessManager handles request authentication providers.
 	accessManager *sdkaccess.Manager
@@ -429,8 +428,11 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	}
 	serverRef = s
 	s.wsAuthEnabled.Store(cfg.WebsocketAuth)
-	// Save initial YAML snapshot
-	s.oldConfigYaml, _ = yaml.Marshal(cfg)
+	if baseline, err := config.Clone(cfg); err == nil {
+		s.reloadBaseline = baseline
+	} else {
+		log.Error("failed to isolate initial configuration for rollback")
+	}
 	s.applyAccessConfig(nil, cfg)
 	if authManager != nil {
 		authManager.SetRetryConfig(cfg.RequestRetry, time.Duration(cfg.MaxRetryInterval)*time.Second, cfg.MaxRetryCredentials)

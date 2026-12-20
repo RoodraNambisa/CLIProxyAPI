@@ -216,230 +216,52 @@ sendLoop:
 }
 
 func (h *Handler) executeChatGPTWebConversion(ctx context.Context, input chatGPTWebConversionInput, executor chatGPTWebConversionExecutor, manager *coreauth.Manager, beginCommit func() (context.Context, bool)) chatGPTWebMutationTaskResult {
-	result := chatGPTWebMutationTaskResult{SourceName: input.name, Status: "failed"}
-	source := h.findManagedFileAuth(input.name)
+	commit, result := h.prepareWebConversionSource(ctx, input, manager)
+	if commit == nil {
+		return result
+	}
+	// Serialize against source refresh, then target login, then the final
+	// dependency transaction. Keep these scopes nested in that order.
+	releaseSource, errLock := manager.LockCredentialRefresh(ctx, commit.sourceID)
+	if errLock != nil {
+		return failedChatGPTWebConversionRefresh(result, errLock)
+	}
+	defer releaseSource()
+	source, result := commit.lockedSource(manager, result)
 	if source == nil {
-		if h.findManagedAuth(input.name) != nil {
-			result.ErrorCategory = "source_not_managed"
-			result.Error = "source credential is not backed by a managed auth file"
-			result.HTTPStatus = http.StatusUnprocessableEntity
-			return result
-		}
-		result.ErrorCategory = "source_not_found"
-		result.Error = "source credential does not exist"
-		result.HTTPStatus = http.StatusNotFound
 		return result
 	}
-	if strings.TrimSpace(source.Attributes[coreauth.SourceHashAttributeKey]) == "" {
-		result.ErrorCategory = "source_not_managed"
-		result.Error = "source credential has no managed source generation"
-		result.HTTPStatus = http.StatusUnprocessableEntity
-		return result
-	}
-	if !strings.EqualFold(strings.TrimSpace(source.Provider), "codex") {
-		result.ErrorCategory = "source_provider_invalid"
-		result.Error = "source credential is not a Codex credential"
-		result.HTTPStatus = http.StatusUnprocessableEntity
-		return result
-	}
-	if strings.EqualFold(stringValue(source.Metadata, "deletion_state"), "retained_for_dependents") {
-		result.ErrorCategory = "source_pending_deletion"
-		result.Error = "source credential is pending deletion"
-		result.HTTPStatus = http.StatusConflict
-		return result
-	}
-	if chatGPTWebConversionSourceDisabled(source) {
-		result.ErrorCategory = "source_disabled"
-		result.Error = "source credential is disabled"
-		result.HTTPStatus = http.StatusConflict
-		return result
-	}
-	identitySource := source.Clone()
-	identitySource.Provider = chatgptwebauth.Provider
-	sourceIdentity := coreauth.ChatGPTWebCredentialReferenceValue(identitySource)
-	if sourceIdentity == "" || !coreauth.ChatGPTWebCredentialHasStrongIdentity(identitySource) {
-		result.ErrorCategory = "source_identity_missing"
-		result.Error = "source credential does not contain a stable account or subject identity"
-		result.HTTPStatus = http.StatusUnprocessableEntity
-		return result
-	}
-	source, errUID := ensureCodexCredentialUID(ctx, manager, source, sourceIdentity)
-	if errUID != nil {
-		return failedChatGPTWebConversionSourceUpdate(result, errUID)
-	}
-	sourceUID := stringValue(source.Metadata, "credential_uid")
-	identitySource = source.Clone()
-	identitySource.Provider = chatgptwebauth.Provider
-	sourceIdentity = coreauth.MergeChatGPTWebCredentialReferenceValues(sourceIdentity, coreauth.ChatGPTWebCredentialReferenceValue(identitySource))
-	accessToken := stringValue(source.Metadata, "access_token")
-	expired := stringValue(source.Metadata, "expired")
-	if accessToken == "" {
-		result.ErrorCategory = "source_token_missing"
-		result.Error = "source credential has no access token"
-		result.HTTPStatus = http.StatusUnprocessableEntity
-		return result
-	}
-	if codexSourceTokenNeedsRefresh(accessToken, expired, time.Now()) {
-		refreshed, errRefresh := manager.RefreshLinkedCodexSource(ctx, source.ID, sourceUID, accessToken, sourceIdentity)
-		if errRefresh != nil {
-			return failedChatGPTWebConversionRefresh(result, errRefresh)
-		}
-		latestSource, exists := manager.GetByID(source.ID)
-		if !exists || latestSource == nil || coreauth.ChatGPTWebCredentialUID(latestSource) != sourceUID ||
-			!codexSourceWebIdentityMatches(sourceIdentity, latestSource) {
-			return changedChatGPTWebConversionSourceResult(result)
-		}
-		source = latestSource
-		accessToken = strings.TrimSpace(refreshed.AccessToken)
-		expired = strings.TrimSpace(refreshed.Expired)
-		identitySource = source.Clone()
-		identitySource.Provider = chatgptwebauth.Provider
-		sourceIdentity = coreauth.MergeChatGPTWebCredentialReferenceValues(sourceIdentity, refreshed.Identity)
-	}
-	releaseSourceRefresh, errSourceRefreshLock := manager.LockCredentialRefresh(ctx, source.ID)
-	if errSourceRefreshLock != nil {
-		return failedChatGPTWebConversionRefresh(result, errSourceRefreshLock)
-	}
-	defer releaseSourceRefresh()
-	latestSource, sourceExists := manager.GetByID(source.ID)
-	if !sourceExists || latestSource == nil || !strings.EqualFold(strings.TrimSpace(latestSource.Provider), "codex") ||
-		coreauth.ChatGPTWebCredentialUID(latestSource) != sourceUID || coreauth.ChatGPTWebAuthRetainedForDependents(latestSource) ||
-		chatGPTWebConversionSourceDisabled(latestSource) || !codexSourceWebIdentityMatches(sourceIdentity, latestSource) {
-		return changedChatGPTWebConversionSourceResult(result)
-	}
-	source = latestSource
-	accessToken = stringValue(source.Metadata, "access_token")
-	expired = stringValue(source.Metadata, "expired")
-	if accessToken == "" {
-		result.ErrorCategory = "source_token_missing"
-		result.Error = "source credential has no access token"
-		result.HTTPStatus = http.StatusUnprocessableEntity
-		return result
-	}
-	identitySource = source.Clone()
-	identitySource.Provider = chatgptwebauth.Provider
-	sourceIdentity = coreauth.MergeChatGPTWebCredentialReferenceValues(sourceIdentity, coreauth.ChatGPTWebCredentialReferenceValue(identitySource))
-	email := chatgptwebauth.NormalizeEmail(stringValue(source.Metadata, "email"))
-	if email == "" {
-		temporary := &chatgptwebauth.Credential{AccessToken: accessToken}
-		chatgptwebauth.PopulateCredentialIdentity(temporary)
-		email = chatgptwebauth.NormalizeEmail(temporary.Email)
-	}
-	if email == "" {
-		result.ErrorCategory = "source_identity_missing"
-		result.Error = "source credential does not identify an email account"
-		result.HTTPStatus = http.StatusUnprocessableEntity
-		return result
-	}
-	result.Email = email
-	operationCtx, releaseOperation, errOperation := executor.BeginLoginOperation(ctx, email)
+	operationCtx, releaseOperation, errOperation := executor.BeginLoginOperation(ctx, result.Email)
 	if errOperation != nil {
 		return failedChatGPTWebMutationResult(result, errOperation)
 	}
 	defer releaseOperation()
-	ctx = operationCtx
-	fileName := chatGPTWebCredentialFileName(email)
-	linkedExisting, errLinkedExisting := findChatGPTWebAuthBySourceUID(ctx, manager, sourceUID)
-	if errLinkedExisting != nil {
-		if errors.Is(errLinkedExisting, errChatGPTWebCredentialMultiple) {
-			result.ErrorCategory = "target_conflict"
-			result.Error = "multiple linked Web credentials use the same Codex source"
-			result.HTTPStatus = http.StatusConflict
-			return result
-		}
-		return failedChatGPTWebMutationResult(result, errLinkedExisting)
-	}
-	emailExisting, errExisting := findExistingChatGPTWebAuth(ctx, manager, fileName, email)
-	if errExisting != nil {
-		if errors.Is(errExisting, errChatGPTWebCredentialIDOwned) || errors.Is(errExisting, errChatGPTWebCredentialMultiple) {
-			result.ErrorCategory = "target_conflict"
-			result.Error = "target credential conflicts with an existing account"
-			result.HTTPStatus = http.StatusConflict
-			return result
-		}
-		return failedChatGPTWebMutationResult(result, errExisting)
-	}
-	if linkedExisting != nil && emailExisting != nil && linkedExisting.ID != emailExisting.ID {
-		result.ErrorCategory = "target_conflict"
-		result.Error = "Codex source and Web account resolve to different credentials"
-		result.HTTPStatus = http.StatusConflict
+	result = commit.prepareTarget(operationCtx, manager, source, result)
+	if commit.credential == nil {
 		return result
 	}
-	existing := linkedExisting
-	if existing == nil {
-		existing = emailExisting
-	} else if strings.TrimSpace(existing.FileName) != "" {
-		fileName = existing.FileName
-	}
-	targetEmail := email
-	if existing != nil {
-		current, errParse := chatgptwebauth.ParseCredential(existing.Metadata)
-		if errParse != nil || current.RefreshStrategy != chatgptwebauth.RefreshStrategyCodexSource || current.SourceCredentialUID != sourceUID ||
-			current.SourceIdentity != "" && !coreauth.ChatGPTWebCredentialReferenceMatches(current.SourceIdentity, identitySource) ||
-			current.SourceIdentity == "" && (current.SourceAuthID != source.ID || chatgptwebauth.NormalizeEmail(current.Email) != email) {
-			result.ErrorCategory = "target_conflict"
-			result.Error = "a native or differently linked Web credential already exists"
-			result.HTTPStatus = http.StatusConflict
-			return result
-		}
-		sourceIdentity = coreauth.MergeChatGPTWebCredentialReferenceValues(current.SourceIdentity, sourceIdentity)
-		if currentEmail := chatgptwebauth.NormalizeEmail(current.Email); currentEmail != "" {
-			targetEmail = currentEmail
-		}
-	}
-	credential := &chatgptwebauth.Credential{
-		Type:                chatgptwebauth.Provider,
-		CredentialUID:       uuid.NewString(),
-		CredentialMode:      chatgptwebauth.CredentialModeLinkedCodex,
-		RefreshStrategy:     chatgptwebauth.RefreshStrategyCodexSource,
-		SourceAuthID:        source.ID,
-		SourceCredentialUID: sourceUID,
-		SourceIdentity:      sourceIdentity,
-		Email:               targetEmail,
-		AccessToken:         accessToken,
-		Expired:             expired,
-		Cookies:             []chatgptwebauth.Cookie{},
-		Persona:             chatgptwebauth.DefaultPersona(),
-		LifecycleState:      chatgptwebauth.LifecycleActive,
-		LifecycleUpdatedAt:  time.Now().UTC().Format(time.RFC3339),
-	}
-	if existing != nil {
-		if current, errParse := chatgptwebauth.ParseCredential(existing.Metadata); errParse == nil {
-			credential.CredentialUID = current.CredentialUID
-			credential.Persona = current.Persona
-			credential.DeviceID = current.DeviceID
-			credential.SessionID = current.SessionID
-			credential.Cookies = current.Cookies
-		}
-	}
-	if errIdentity := chatgptwebauth.EnsureCredentialRuntimeIDs(credential, chatgptwebauth.CredentialRuntimeIdentityReader(fileName, credential)); errIdentity != nil {
-		result.ErrorCategory = "target_initialization_failed"
-		result.Error = "failed to initialize Web credential identity"
-		result.HTTPStatus = http.StatusInternalServerError
-		return result
-	}
+	credential, fileName := commit.credential, commit.fileName
 	releaseProxyBinding := manager.HoldProxyBinding(source.ID)
 	defer releaseProxyBinding()
-	resolvedSource, errResolve := manager.ResolveProxyAuth(ctx, source)
+	resolvedSource, errResolve := manager.ResolveProxyAuth(operationCtx, source)
 	if errResolve != nil {
 		return failedChatGPTWebMutationResult(result, errResolve)
 	}
 	credential.SourceProxyURL = resolvedSource.EffectiveProxyURL()
-	probe := &coreauth.Auth{ID: fileName, Provider: chatgptwebauth.Provider, FileName: fileName, ProxyURL: resolvedSource.EffectiveProxyURL(), Metadata: make(map[string]any)}
-	credential.ApplyToMetadata(probe.Metadata)
 	if input.validate {
-		if _, errProbe := executor.FetchModels(ctx, probe); errProbe != nil {
+		probe := &coreauth.Auth{ID: fileName, Provider: chatgptwebauth.Provider, FileName: fileName, ProxyURL: resolvedSource.EffectiveProxyURL(), Metadata: make(map[string]any)}
+		credential.ApplyToMetadata(probe.Metadata)
+		if _, errProbe := executor.FetchModels(operationCtx, probe); errProbe != nil {
 			if resolvedSource.EffectiveProxyBindingID() != "" {
-				errProbe = manager.ReportProxyFailure(ctx, resolvedSource, errProbe)
+				errProbe = manager.ReportProxyFailure(operationCtx, resolvedSource, errProbe)
 			}
 			return failedChatGPTWebProbeResult(result, errProbe)
 		}
 	}
-	sourceGeneration := strings.TrimSpace(source.Attributes[coreauth.SourceHashAttributeKey])
-	probeProxyURL := resolvedSource.EffectiveProxyURL()
-	probeProxyBindingID := resolvedSource.EffectiveProxyBindingID()
-	probeProxyAuthID := resolvedSource.EffectiveProxyAuthID()
-	if errContext := ctx.Err(); errContext != nil {
+	commit.proxyURL = resolvedSource.EffectiveProxyURL()
+	commit.proxyBindingID = resolvedSource.EffectiveProxyBindingID()
+	commit.proxyAuthID = resolvedSource.EffectiveProxyAuthID()
+	if errContext := operationCtx.Err(); errContext != nil {
 		return canceledChatGPTWebConversionResult(input)
 	}
 	if beginCommit == nil {
@@ -457,12 +279,7 @@ func (h *Handler) executeChatGPTWebConversion(ctx context.Context, input chatGPT
 		return canceledChatGPTWebConversionResult(input)
 	}
 	defer unlockDependency()
-	commit := chatGPTWebConversionCommit{
-		sourceID: source.ID, sourceUID: sourceUID, identity: sourceIdentity, generation: sourceGeneration,
-		proxyURL: probeProxyURL, proxyBindingID: probeProxyBindingID, proxyAuthID: probeProxyAuthID,
-		credential: credential, existing: existing, fileName: fileName,
-	}
-	installed, errMutation := h.commitChatGPTWebConversion(commitCtx, manager, &commit)
+	installed, errMutation := h.commitChatGPTWebConversion(commitCtx, manager, commit)
 	if errors.Is(errMutation, errChatGPTWebConversionSourceChanged) {
 		return changedChatGPTWebConversionSourceResult(result)
 	}
@@ -476,7 +293,7 @@ func (h *Handler) executeChatGPTWebConversion(ctx context.Context, input chatGPT
 		return failedChatGPTWebPersistenceResult(result, errMutation, "failed to save linked Web credential")
 	}
 	result.Status = "created"
-	if existing != nil {
+	if commit.existing != nil {
 		result.Status = "updated"
 	}
 	result.Name = installed.FileName
@@ -499,9 +316,7 @@ func (commit *chatGPTWebConversionCommit) matchesSource(source *coreauth.Auth) b
 	if source == nil || !strings.EqualFold(strings.TrimSpace(source.Provider), "codex") || coreauth.ChatGPTWebCredentialUID(source) != commit.sourceUID || coreauth.ChatGPTWebAuthRetainedForDependents(source) || chatGPTWebConversionSourceDisabled(source) {
 		return false
 	}
-	identity := source.Clone()
-	identity.Provider = chatgptwebauth.Provider
-	return coreauth.ChatGPTWebCredentialReferenceMatches(commit.identity, identity) &&
+	return codexSourceWebIdentityMatches(commit.identity, source) &&
 		stringValue(source.Metadata, "access_token") == commit.credential.AccessToken &&
 		(commit.generation == "" || strings.TrimSpace(source.Attributes[coreauth.SourceHashAttributeKey]) == commit.generation)
 }

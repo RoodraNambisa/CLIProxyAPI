@@ -1,7 +1,7 @@
 package api
 
 import (
-	"bytes"
+	"reflect"
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -10,7 +10,7 @@ import (
 
 func TestModelThinkingRejectsServerSideEffects(t *testing.T) {
 	server := newTestServer(t)
-	before := bytes.Clone(server.oldConfigYaml)
+	before := cloneReloadBaseline(t, server)
 	requested, err := config.Clone(server.currentConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -22,7 +22,7 @@ func TestModelThinkingRejectsServerSideEffects(t *testing.T) {
 	if err := server.UpdateClients(requested); err == nil {
 		t.Fatal("server accepted invalid thinking")
 	}
-	if toggles != 0 || !bytes.Equal(before, server.oldConfigYaml) {
+	if toggles != 0 || !reflect.DeepEqual(server.reloadBaseline, before) {
 		t.Fatal("invalid thinking changed server state")
 	}
 }

@@ -62,7 +62,7 @@ func RoutingWeightEditable(a *Auth) bool {
 func (m *Manager) RoutingTarget(index string) (*Auth, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	ids := m.authIDsByIndex[index]
+	ids := m.indexes.byIndex[index]
 	if len(ids) == 1 {
 		for id := range ids {
 			if a := m.auths[id]; a != nil {
@@ -82,8 +82,8 @@ type previewRef struct {
 // references while holding the manager lock. No live auth or token is cached.
 func (m *Manager) previewRefs() []previewRef {
 	m.mu.RLock()
-	refs := make([]previewRef, 0, len(m.managementAuthCatalog))
-	for _, entry := range m.managementAuthCatalog {
+	refs := make([]previewRef, 0, len(m.indexes.management))
+	for _, entry := range m.indexes.management {
 		if entry != nil {
 			refs = append(refs, previewRef{catalog: entry})
 		}
@@ -94,7 +94,7 @@ func (m *Manager) previewRefs() []previewRef {
 	for start := 0; start < len(refs); start += 128 {
 		m.mu.RLock()
 		for i := start; i < min(start+128, len(refs)); i++ {
-			ids := m.authIDsByIndex[refs[i].catalog.Index]
+			ids := m.indexes.byIndex[refs[i].catalog.Index]
 			_, present := ids[refs[i].catalog.ID]
 			refs[i].ambiguous = !present || len(ids) != 1
 		}

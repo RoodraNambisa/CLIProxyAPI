@@ -1,7 +1,7 @@
 package api
 
 import (
-	"bytes"
+	"reflect"
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -14,7 +14,7 @@ func TestCredentialRequestRetryInvalidConfigDoesNotApplyServerSideEffects(t *tes
 	}
 	invalid := int(large)
 	server := newTestServer(t)
-	before := bytes.Clone(server.oldConfigYaml)
+	before := cloneReloadBaseline(t, server)
 	requested, err := config.Clone(server.currentConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -26,7 +26,7 @@ func TestCredentialRequestRetryInvalidConfigDoesNotApplyServerSideEffects(t *tes
 	if err = server.UpdateClients(requested); err == nil {
 		t.Fatal("API server accepted an invalid retry override")
 	}
-	if toggles != 0 || !bytes.Equal(server.oldConfigYaml, before) {
+	if toggles != 0 || !reflect.DeepEqual(server.reloadBaseline, before) {
 		t.Fatal("rejected retry override changed logger or installed snapshot")
 	}
 }

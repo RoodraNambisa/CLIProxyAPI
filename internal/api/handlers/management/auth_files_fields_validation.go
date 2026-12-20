@@ -24,208 +24,184 @@ func decodeAuthFileFieldValues(raw json.RawMessage) (authFileFieldValues, error)
 
 	values := authFileFieldValues{}
 	for name, value := range fields {
-		switch name {
-		case "routing_alias":
-			var decoded string
-			if err := decodeNonNullAuthField(value, &decoded); err != nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid routing_alias")
-			}
-			values.routingAlias = &decoded
-		case "prefix":
-			var decoded string
-			if err := decodeNonNullAuthField(value, &decoded); err != nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid prefix")
-			}
-			values.prefix = &decoded
-		case "proxy_url":
-			var decoded string
-			if err := decodeNonNullAuthField(value, &decoded); err != nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid proxy_url")
-			}
-			values.proxyURL = &decoded
-		case "proxy_binding":
-			values.proxyBindingSet = true
-			if err := json.Unmarshal(value, &values.proxyBinding); err != nil {
-				return authFileFieldValues{}, errors.New("invalid proxy_binding")
-			}
-			if values.proxyBinding != nil && !validEditableProxyBinding(values.proxyBinding) {
-				return authFileFieldValues{}, errors.New("invalid proxy_binding: expected a versioned node reference or direct binding")
-			}
-		case "headers":
-			var decoded map[string]string
-			if err := decodeNonNullAuthField(value, &decoded); err != nil || decoded == nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid headers")
-			}
-			normalized, errNormalize := normalizeReplacementAuthHeaders(decoded)
-			if errNormalize != nil {
-				return authFileFieldValues{}, errNormalize
-			}
-			values.headers = normalized
-			values.headersSet = true
-		case "priority":
-			values.prioritySet = true
-			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-				values.priority = nil
-				continue
-			}
-			var decoded int
-			if err := json.Unmarshal(value, &decoded); err != nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid priority")
-			}
-			values.priority = &decoded
-		case "weight":
-			var patch credentialWeightPatch
-			if err := json.Unmarshal(value, &patch); err != nil {
-				return authFileFieldValues{}, err
-			}
-			values.weight, values.weightSet = patch.value, patch.set
-		case "request_scoped_errors", "request-scoped-errors":
-			var patch authFileErrorRulesPatch
-			if err := json.Unmarshal(value, &patch); err != nil {
-				return authFileFieldValues{}, err
-			}
-			// Validate both aliases; the canonical key wins even when null.
-			if _, canonical := fields["request_scoped_errors"]; name == "request_scoped_errors" || !canonical {
-				values.errorRules = patch
-			}
-		case "note":
-			var decoded string
-			if err := decodeNonNullAuthField(value, &decoded); err != nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid note")
-			}
-			values.note = &decoded
-		case "using_api":
-			var decoded bool
-			if err := decodeNonNullAuthField(value, &decoded); err != nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid using_api")
-			}
-			values.usingAPI = &decoded
-		case "base_url":
-			var decoded string
-			if err := decodeNonNullAuthField(value, &decoded); err != nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid base_url")
-			}
-			values.baseURL = &decoded
-		case "xai_model_catalog_sources":
-			var decoded []string
-			if err := decodeNonNullAuthField(value, &decoded); err != nil || decoded == nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid xai_model_catalog_sources")
-			}
-			normalized, err := config.NormalizeXAICatalogSources(decoded)
-			if err != nil {
-				return authFileFieldValues{}, err
-			}
-			values.xaiCatalogSources = &normalized
-		case "xai_model_routes":
-			var decoded []config.XAIModelRoute
-			if err := decodeNonNullAuthField(value, &decoded); err != nil || decoded == nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid xai_model_routes")
-			}
-			normalized, err := config.NormalizeXAIModelRoutes(decoded)
-			if err != nil {
-				return authFileFieldValues{}, err
-			}
-			values.xaiModelRoutes = &normalized
-		case "stream_function_call_arguments":
-			var decoded bool
-			if err := decodeNonNullAuthField(value, &decoded); err != nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid stream_function_call_arguments")
-			}
-			values.streamFunctionCallArguments = &decoded
-		case coreauth.TierPolicyField:
-			values.tiers.Policy = value
-		case coreauth.TierModelsField:
-			values.tiers.Models = value
-		case coreauth.CodexImageGenerationField, coreauth.CodexImageGenerationAttributeKey:
-			if err := json.Unmarshal(value, &values.imageGeneration); err != nil {
-				return authFileFieldValues{}, err
-			}
-		case "websockets":
-			var decoded bool
-			if err := decodeNonNullAuthField(value, &decoded); err != nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid websockets")
-			}
-			values.websockets = &decoded
-		case "model_aliases", "model-aliases":
-			if name == "model-aliases" && fields["model_aliases"] != nil {
-				continue
-			}
-			aliases, err := coreauth.DecodeCredentialModelAliases(value)
-			if err != nil {
-				return authFileFieldValues{}, err
-			}
-			values.modelAliases = &aliases
-		case "excluded_models":
-			var decoded []string
-			if err := decodeNonNullAuthField(value, &decoded); err != nil || decoded == nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid excluded_models")
-			}
-			values.excludedModels = decoded
-			values.excludedSet = true
-		case "disable_cooling":
-			var decoded bool
-			if err := decodeNonNullAuthField(value, &decoded); err != nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid disable_cooling")
-			}
-			values.disableCooling = &decoded
-		case "login_method":
-			var decoded string
-			if err := decodeNonNullAuthField(value, &decoded); err != nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid login_method")
-			}
-			method, errNormalize := chatgptwebauth.NormalizeLoginMethod(chatgptwebauth.LoginMethod(decoded))
-			if errNormalize != nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid login_method")
-			}
-			values.loginMethod = &method
-		case "api798_url":
-			var decoded string
-			if err := decodeNonNullAuthField(value, &decoded); err != nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid api798_url")
-			}
-			values.api798URL = &decoded
-		case config.CodexTimeContextMetadataKey, config.WebRegionMetadataKey, config.ProxyRegionMetadataKey:
-			var policy any
-			if err := json.Unmarshal(value, &policy); err != nil {
-				return values, err
-			}
-			if policy != nil {
-				if name == config.ProxyRegionMetadataKey {
-					if _, err := config.ReadProxyRegion(policy); err != nil {
-						return values, err
-					}
-				} else if name == config.CodexTimeContextMetadataKey {
-					if _, err := config.EffectiveCodexTimeContext(config.CodexTimeContextConfig{}, policy); err != nil {
-						return values, err
-					}
-				} else {
-					if _, err := config.ApplyWebRegionOverride(config.ChatGPTWebConfig{}, policy); err != nil {
-						return values, err
-					}
-				}
-			}
-			if values.regionPolicies == nil {
-				values.regionPolicies = map[string]any{}
-			}
-			values.regionPolicies[name] = policy
-		case codexauth.FingerprintModeMetadataKey:
-			var decoded string
-			if err := decodeNonNullAuthField(value, &decoded); err != nil {
-				return authFileFieldValues{}, fmt.Errorf("invalid codex_fingerprint_mode")
-			}
-			mode, ok := codexauth.NormalizeFingerprintMode(decoded)
-			if !ok {
-				return authFileFieldValues{}, fmt.Errorf("invalid codex_fingerprint_mode")
-			}
-			values.codexFingerprintMode = &mode
-		default:
-			return authFileFieldValues{}, fmt.Errorf("unsupported field %q", name)
+		if err := values.decodeField(name, value, fields); err != nil {
+			return authFileFieldValues{}, err
 		}
 	}
 	if !values.hasFields() {
 		return authFileFieldValues{}, errors.New("no fields to update")
 	}
 	return values, nil
+}
+
+// Pointer fields distinguish omission from a supplied false or empty string.
+// Fields which also support an explicit null have their own patch decoders.
+func decodeAuthScalar[T bool | string](name string, raw json.RawMessage, target **T) error {
+	var decoded T
+	if err := decodeNonNullAuthField(raw, &decoded); err != nil {
+		return fmt.Errorf("invalid %s", name)
+	}
+	*target = &decoded
+	return nil
+}
+
+func (values *authFileFieldValues) decodeField(name string, value json.RawMessage, fields map[string]json.RawMessage) error {
+	switch name {
+	case "routing_alias":
+		return decodeAuthScalar(name, value, &values.routingAlias)
+	case "prefix":
+		return decodeAuthScalar(name, value, &values.prefix)
+	case "proxy_url":
+		return decodeAuthScalar(name, value, &values.proxyURL)
+	case "proxy_binding":
+		values.proxyBindingSet = true
+		if err := json.Unmarshal(value, &values.proxyBinding); err != nil {
+			return errors.New("invalid proxy_binding")
+		}
+		if values.proxyBinding != nil && !validEditableProxyBinding(values.proxyBinding) {
+			return errors.New("invalid proxy_binding: expected a versioned node reference or direct binding")
+		}
+	case "headers":
+		var decoded map[string]string
+		if err := decodeNonNullAuthField(value, &decoded); err != nil || decoded == nil {
+			return errors.New("invalid headers")
+		}
+		normalized, errNormalize := normalizeReplacementAuthHeaders(decoded)
+		if errNormalize != nil {
+			return errNormalize
+		}
+		values.headers = normalized
+		values.headersSet = true
+	case "priority":
+		values.prioritySet = true
+		if err := json.Unmarshal(value, &values.priority); err != nil {
+			return errors.New("invalid priority")
+		}
+	case "weight":
+		var patch credentialWeightPatch
+		if err := json.Unmarshal(value, &patch); err != nil {
+			return err
+		}
+		values.weight, values.weightSet = patch.value, patch.set
+	case "request_scoped_errors", "request-scoped-errors":
+		var patch authFileErrorRulesPatch
+		if err := json.Unmarshal(value, &patch); err != nil {
+			return err
+		}
+		// Validate both aliases; the canonical key wins even when null.
+		if _, canonical := fields["request_scoped_errors"]; name == "request_scoped_errors" || !canonical {
+			values.errorRules = patch
+		}
+	case "note":
+		return decodeAuthScalar(name, value, &values.note)
+	case "using_api":
+		return decodeAuthScalar(name, value, &values.usingAPI)
+	case "base_url":
+		return decodeAuthScalar(name, value, &values.baseURL)
+	case "xai_model_catalog_sources":
+		var decoded []string
+		if err := decodeNonNullAuthField(value, &decoded); err != nil || decoded == nil {
+			return errors.New("invalid xai_model_catalog_sources")
+		}
+		normalized, err := config.NormalizeXAICatalogSources(decoded)
+		if err != nil {
+			return err
+		}
+		values.xaiCatalogSources = &normalized
+	case "xai_model_routes":
+		var decoded []config.XAIModelRoute
+		if err := decodeNonNullAuthField(value, &decoded); err != nil || decoded == nil {
+			return errors.New("invalid xai_model_routes")
+		}
+		normalized, err := config.NormalizeXAIModelRoutes(decoded)
+		if err != nil {
+			return err
+		}
+		values.xaiModelRoutes = &normalized
+	case "stream_function_call_arguments":
+		return decodeAuthScalar(name, value, &values.streamFunctionCallArguments)
+	case coreauth.TierPolicyField:
+		values.tiers.Policy = value
+	case coreauth.TierModelsField:
+		values.tiers.Models = value
+	case coreauth.CodexImageGenerationField, coreauth.CodexImageGenerationAttributeKey:
+		if err := json.Unmarshal(value, &values.imageGeneration); err != nil {
+			return err
+		}
+	case "websockets":
+		return decodeAuthScalar(name, value, &values.websockets)
+	case "model_aliases", "model-aliases":
+		if name == "model-aliases" && fields["model_aliases"] != nil {
+			return nil
+		}
+		aliases, err := coreauth.DecodeCredentialModelAliases(value)
+		if err != nil {
+			return err
+		}
+		values.modelAliases = &aliases
+	case "excluded_models":
+		var decoded []string
+		if err := decodeNonNullAuthField(value, &decoded); err != nil || decoded == nil {
+			return errors.New("invalid excluded_models")
+		}
+		values.excludedModels = decoded
+		values.excludedSet = true
+	case "disable_cooling":
+		return decodeAuthScalar(name, value, &values.disableCooling)
+	case "login_method":
+		var decoded string
+		if err := decodeNonNullAuthField(value, &decoded); err != nil {
+			return errors.New("invalid login_method")
+		}
+		method, errNormalize := chatgptwebauth.NormalizeLoginMethod(chatgptwebauth.LoginMethod(decoded))
+		if errNormalize != nil {
+			return errors.New("invalid login_method")
+		}
+		values.loginMethod = &method
+	case "api798_url":
+		return decodeAuthScalar(name, value, &values.api798URL)
+	case config.CodexTimeContextMetadataKey, config.WebRegionMetadataKey, config.ProxyRegionMetadataKey:
+		return values.decodeRegionPolicy(name, value)
+	case codexauth.FingerprintModeMetadataKey:
+		var decoded string
+		if err := decodeNonNullAuthField(value, &decoded); err != nil {
+			return errors.New("invalid codex_fingerprint_mode")
+		}
+		mode, ok := codexauth.NormalizeFingerprintMode(decoded)
+		if !ok {
+			return errors.New("invalid codex_fingerprint_mode")
+		}
+		values.codexFingerprintMode = &mode
+	default:
+		return fmt.Errorf("unsupported field %q", name)
+	}
+	return nil
+}
+
+func (values *authFileFieldValues) decodeRegionPolicy(name string, raw json.RawMessage) error {
+	var policy any
+	if err := json.Unmarshal(raw, &policy); err != nil {
+		return err
+	}
+	if policy != nil {
+		var err error
+		switch name {
+		case config.ProxyRegionMetadataKey:
+			_, err = config.ReadProxyRegion(policy)
+		case config.CodexTimeContextMetadataKey:
+			_, err = config.EffectiveCodexTimeContext(config.CodexTimeContextConfig{}, policy)
+		case config.WebRegionMetadataKey:
+			_, err = config.ApplyWebRegionOverride(config.ChatGPTWebConfig{}, policy)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if values.regionPolicies == nil {
+		values.regionPolicies = map[string]any{}
+	}
+	values.regionPolicies[name] = policy
+	return nil
 }
 
 func decodeNonNullAuthField(raw json.RawMessage, target any) error {

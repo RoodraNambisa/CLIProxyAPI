@@ -171,7 +171,7 @@ func TestCredentialTargetIndexPublishedChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkCredentialTargetIndex(t, m, "alpha", "delta")
-	if idx := &m.credentialTargets; len(idx.byAlias)+len(idx.aliasByID)+len(idx.shared)+len(idx.recheck)+len(idx.possible) != 0 {
+	if idx := &m.indexes.targets; len(idx.byAlias)+len(idx.aliasByID)+len(idx.shared)+len(idx.recheck)+len(idx.possible) != 0 {
 		t.Fatal("removed credentials left target index entries")
 	}
 }
@@ -276,7 +276,7 @@ func TestCredentialTargetIndexEmptyMetadataPublication(t *testing.T) {
 		draft.Metadata[RoutingAliasMetadataKey] = "unpublished"
 	}
 	assertUnpublished("unpublished")
-	if len(m.credentialTargets.recheck) != 0 || len(m.credentialTargets.possible) != 0 {
+	if len(m.indexes.targets.recheck) != 0 || len(m.indexes.targets.possible) != 0 {
 		t.Fatal("published empty metadata requires no lookup-time recheck")
 	}
 	store.saveErr = nil
@@ -321,7 +321,7 @@ func TestCredentialTargetIndexWebSnapshotRestore(t *testing.T) {
 	m.removeAuthLocked(a.ID)
 	m.mu.Unlock()
 	checkCredentialTargetIndex(t, m, "before", "after", "last", "moved", "alpha")
-	if len(m.credentialTargets.recheck) != 0 || len(m.credentialTargets.possible) != 0 {
+	if len(m.indexes.targets.recheck) != 0 || len(m.indexes.targets.possible) != 0 {
 		t.Fatal("removed Web instance left a recheck candidate")
 	}
 }
@@ -399,7 +399,7 @@ func TestCredentialTargetIndexCollisionOwnersAndExactMatch(t *testing.T) {
 		m.mu.Unlock()
 		checkCredentialTargetIndex(t, m, "alpha")
 	}
-	if _, ok := m.credentialTargets.shared["alpha"]; ok || m.credentialTargets.byAlias["alpha"] != "" {
+	if _, ok := m.indexes.targets.shared["alpha"]; ok || m.indexes.targets.byAlias["alpha"] != "" {
 		t.Fatal("collision set remained after final removal")
 	}
 	// Some SDK stores use non-canonical map keys. A valid credential must

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -59,5 +60,49 @@ func TestRegressionsRespectMultiplicityAndMetric(t *testing.T) {
 	current[0].value = 311
 	if got := regressions(current, base); len(got) != 2 || got[0] != current[0] {
 		t.Fatalf("larger callback: %+v", got)
+	}
+}
+
+func TestCheckRejectsAnOversizeFileWithoutGitHistory(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, dir := range []string{"cmd", "internal", "sdk"} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inspect := func(check, wantFailure bool) {
+		t.Helper()
+		failed, err := run("", 0, check)
+		if err != nil || failed != wantFailure {
+			t.Fatalf("check=%t failed=%t err=%v", check, failed, err)
+		}
+	}
+	inspect(true, false)
+	src := "package fixture\n" + strings.Repeat("// pad\n", fileLimit-1)
+	if err := os.WriteFile("internal/file.go", []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inspect(false, false)
+	inspect(true, true)
+}
+
+func TestLongBranchRuleChecksBothBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		length, score int
+		metric        string
+	}{
+		{199, 40, ""}, {200, 39, ""}, {200, 40, longBranchMetric}, {222, 79, longBranchMetric}, {200, 80, "branch score"},
+	} {
+		body := strings.Repeat("if a {}\n", tc.score-1) + strings.Repeat("// padding\n", tc.length-tc.score-1)
+		var result report
+		if err := result.scan("s.go", []byte("package x\nfunc f(a bool){\n"+body+"}\n")); err != nil {
+			t.Fatal(err)
+		}
+		if tc.metric == "" && len(result.findings) == 0 {
+			continue
+		}
+		if len(result.findings) != 1 || result.findings[0].metric != tc.metric || result.findings[0].value != tc.score {
+			t.Fatalf("%+v: %v", tc, result.findings)
+		}
 	}
 }

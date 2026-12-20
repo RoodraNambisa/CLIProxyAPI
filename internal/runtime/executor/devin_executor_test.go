@@ -191,7 +191,10 @@ func TestParseInteractionsPayload(t *testing.T) {
 		]
 	}`)
 
-	sys, prompts, tools, temp, maxTokens, sessID, cascadeID, level, _ := parseInteractionsPayload(interactionsPayload, nil)
+	parsed := parseInteractionsPayload(interactionsPayload, nil)
+	sys, prompts, tools := parsed.systemPrompt, parsed.prompts, parsed.tools
+	temp, maxTokens, level := parsed.temperature, parsed.maxTokens, parsed.thinkingLevel
+	sessID, cascadeID := parsed.sessionID, parsed.cascadeID
 
 	if sys != "You are a helpful coding assistant." {
 		t.Errorf("systemPrompt = %q, want expected", sys)
@@ -255,7 +258,8 @@ func TestParseInteractionsPayload_MultipleThoughtsAndZeroTemperature(t *testing.
 		]
 	}`)
 
-	_, prompts, _, temp, _, _, _, _, _ := parseInteractionsPayload(interactionsPayload, nil)
+	parsed := parseInteractionsPayload(interactionsPayload, nil)
+	prompts, temp := parsed.prompts, parsed.temperature
 
 	if temp == nil || *temp != 0.0 {
 		t.Fatalf("temperature = %v, want 0.0", temp)
@@ -462,7 +466,7 @@ func TestParseInteractionsPayload_WithImages(t *testing.T) {
 		]
 	}`)
 
-	_, prompts, _, _, _, _, _, _, _ := parseInteractionsPayload(interactionsPayload, nil)
+	prompts := parseInteractionsPayload(interactionsPayload, nil).prompts
 
 	if len(prompts) != 1 {
 		t.Fatalf("expected 1 prompt, got %d", len(prompts))
@@ -1165,7 +1169,7 @@ func TestDevinExecutorClaudeToolUseAndResultViaInteractions(t *testing.T) {
 		]
 	}`)
 	interactionsJSON := sdktranslator.TranslateRequest(sdktranslator.FormatClaude, sdktranslator.FormatInteractions, "devin/swe-2", claudePayload, false)
-	_, prompts, _, _, _, _, _, _, _ := parseInteractionsPayload(interactionsJSON, nil)
+	prompts := parseInteractionsPayload(interactionsJSON, nil).prompts
 	if len(prompts) != 2 {
 		t.Fatalf("prompts len = %d, want 2", len(prompts))
 	}
@@ -1192,7 +1196,7 @@ func TestDevinExecutorOpenAIToolCallAndResultViaInteractions(t *testing.T) {
 		]
 	}`)
 	interactionsJSON := sdktranslator.TranslateRequest(sdktranslator.FormatOpenAI, sdktranslator.FormatInteractions, "devin/swe-2", openAIPayload, false)
-	_, prompts, _, _, _, _, _, _, _ := parseInteractionsPayload(interactionsJSON, nil)
+	prompts := parseInteractionsPayload(interactionsJSON, nil).prompts
 	if len(prompts) != 2 {
 		t.Fatalf("prompts len = %d, want 2", len(prompts))
 	}
@@ -1958,7 +1962,7 @@ func TestDevinExecutor_ToolResultImagesInInteractionsPayload(t *testing.T) {
 		]
 	}`)
 
-	_, prompts, _, _, _, _, _, _, _ := parseInteractionsPayload(interactionsJSON, nil)
+	prompts := parseInteractionsPayload(interactionsJSON, nil).prompts
 	var toolPrompt *helps.DevinPrompt
 	for i := range prompts {
 		if prompts[i].Source == 4 && prompts[i].ToolCallID == "tool_img_1" {

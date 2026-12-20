@@ -386,71 +386,21 @@ func (e *ChatGPTWebExecutor) watchChatGPTWebImageTasks(ctx context.Context, clie
 	polls := e.imagePollCycle()
 	pollContext, cancelPolls := context.WithCancel(newChatGPTWebImageTaskPollContext(ctx))
 	defer polls.close(cancelPolls)
-	var conversationSnapshot *helps.ChatGPTWebImageAccumulator
-	conversationTerminal := false
-	lastConversationTerminalSignature := ""
-	stableConversationTerminalSnapshots := 0
-	conversationSettleAt := time.Time{}
-	streamProgressSettleAt := func() time.Time {
-		if lastStreamProgress == nil {
-			return time.Time{}
-		}
-		progressAt := lastStreamProgress.Load()
-		if progressAt <= 0 {
-			return time.Time{}
-		}
-		return time.Unix(0, progressAt).Add(e.imageSettleWait)
-	}
-	streamProgressSettled := func(now time.Time) bool {
-		settleAt := streamProgressSettleAt()
-		return settleAt.IsZero() || !now.Before(settleAt)
-	}
-	conversationSettled := func(now time.Time) bool {
-		if !conversationTerminal || stableConversationTerminalSnapshots < 2 ||
-			(!conversationSettleAt.IsZero() && now.Before(conversationSettleAt)) {
-			return false
-		}
-		return streamProgressSettled(now)
-	}
-
-	buildCandidate := func() *helps.ChatGPTWebImageAccumulator {
-		candidate := &helps.ChatGPTWebImageAccumulator{ConversationID: conversationID, Turn: turn}
-		if polls.taskSnapshot != nil {
-			if merged, errMerge := helps.MergeChatGPTWebImageAccumulators(candidate, polls.taskSnapshot); errMerge == nil {
-				candidate = merged
-			} else {
-				polls.tasksEnabled = false
-				polls.taskSnapshot = nil
-				polls.taskState = helps.ChatGPTWebImageTaskState{}
-			}
-		}
-		if conversationSnapshot != nil {
-			if merged, errMerge := helps.MergeChatGPTWebImageAccumulators(candidate, conversationSnapshot); errMerge == nil {
-				candidate = merged
-			} else {
-				polls.conversationEnabled = false
-				conversationSnapshot = nil
-				conversationTerminal = false
-				conversationSettleAt = time.Time{}
-			}
-		}
-		return candidate
-	}
-
+	watch := chatGPTWebImageWatchState{progress: lastStreamProgress, delay: e.imageSettleWait, polls: &polls, conversationID: conversationID, turn: turn}
 	for {
 		if ctx.Err() != nil {
 			return
 		}
 		now := time.Now()
 		if !polls.taskFallbackAt.IsZero() && !now.Before(polls.taskFallbackAt) {
-			if streamSettleAt := streamProgressSettleAt(); !streamSettleAt.IsZero() && now.Before(streamSettleAt) {
+			if streamSettleAt := watch.streamProgressSettleAt(); !streamSettleAt.IsZero() && now.Before(streamSettleAt) {
 				polls.taskFallbackAt = streamSettleAt
 			} else if !polls.requestRefresh() {
-				candidate := buildCandidate()
-				taskStable := polls.taskState.AllTerminal() && polls.stableTaskSnapshots >= 2 && streamProgressSettled(now)
+				candidate := watch.buildCandidate()
+				taskStable := polls.stableTask() && watch.streamProgressSettled(now)
 				outputCount := chatGPTWebImageOutputCount(candidate)
 				if taskStable && (outputCount > 0 || polls.lastTaskFailure != "") &&
-					!chatGPTWebImageHasUniqueReferences(conversationSnapshot, polls.taskSnapshot) {
+					!chatGPTWebImageHasUniqueReferences(watch.snapshot, polls.taskSnapshot) {
 					if outputCount == 0 {
 						candidate.FailureStatus = polls.lastTaskFailure
 					}
@@ -464,8 +414,8 @@ func (e *ChatGPTWebExecutor) watchChatGPTWebImageTasks(ctx context.Context, clie
 		}
 		if polls.canStartTask() && !now.Before(polls.nextTaskPollAt) {
 			seed := exactStreams.seed(polls.taskSnapshot)
-			if len(seed.TaskIDs) == 0 && conversationSnapshot != nil {
-				seed.TaskIDs = append([]string(nil), conversationSnapshot.TaskIDs...)
+			if len(seed.TaskIDs) == 0 && watch.snapshot != nil {
+				seed.TaskIDs = append([]string(nil), watch.snapshot.TaskIDs...)
 			}
 			seed.ConversationID = conversationID
 			seed.Turn = turn
@@ -478,9 +428,9 @@ func (e *ChatGPTWebExecutor) watchChatGPTWebImageTasks(ctx context.Context, clie
 		}
 
 		if polls.exhausted() {
-			candidate := buildCandidate()
-			conversationStable := conversationSettled(now)
-			taskStable := polls.taskState.AllTerminal() && polls.stableTaskSnapshots >= 2 && streamProgressSettled(now)
+			candidate := watch.buildCandidate()
+			conversationStable := watch.settled(now)
+			taskStable := polls.stableTask() && watch.streamProgressSettled(now)
 			if (conversationStable || taskStable) && (chatGPTWebImageOutputCount(candidate) > 0 || polls.lastTaskFailure != "") {
 				if chatGPTWebImageOutputCount(candidate) == 0 {
 					candidate.FailureStatus = polls.lastTaskFailure
@@ -500,90 +450,26 @@ func (e *ChatGPTWebExecutor) watchChatGPTWebImageTasks(ctx context.Context, clie
 		}
 		now = time.Now()
 
-		if events.taskReady {
-			var memoryErr *chatGPTWebImageMemoryCapacityError
-			if errors.As(events.task.err, &memoryErr) {
-				e.publishChatGPTWebImageTaskWatchResult(ctx, streamBody, result, chatGPTWebImageTaskWatchResult{err: events.task.err})
-				return
-			}
-			var limitErr *helps.ChatGPTWebResponseLimitError
-			if errors.As(events.task.err, &limitErr) {
-				// The primary SSE remains authoritative while it is healthy. If it
-				// later ends incomplete, the synchronous fallback will surface the
-				// exhausted shared polling budget.
-				return
-			}
-			if chatGPTWebImagePollAuthenticationError(events.task.err) {
-				e.publishChatGPTWebImageTaskWatchResult(ctx, streamBody, result, chatGPTWebImageTaskWatchResult{err: events.task.err})
-				return
-			}
-			if errUpdate := polls.applyTask(ctx, events.task, now, nil); errUpdate != nil {
+		if errUpdate := polls.applyResults(ctx, events, now, nil); errUpdate != nil {
+			// The primary SSE may still finish despite an exhausted auxiliary
+			// budget. A later synchronous fallback shares this same budget.
+			var limit *helps.ChatGPTWebResponseLimitError
+			if !errors.As(errUpdate, &limit) {
 				e.publishChatGPTWebImageTaskWatchResult(ctx, streamBody, result, chatGPTWebImageTaskWatchResult{err: errUpdate})
-				return
 			}
+			return
 		}
-
 		if events.conversationReady {
-			var memoryErr *chatGPTWebImageMemoryCapacityError
-			if errors.As(events.conversation.err, &memoryErr) {
-				e.publishChatGPTWebImageTaskWatchResult(ctx, streamBody, result, chatGPTWebImageTaskWatchResult{err: events.conversation.err})
-				return
-			}
-			var limitErr *helps.ChatGPTWebResponseLimitError
-			if errors.As(events.conversation.err, &limitErr) {
-				// Do not replace a still-running primary SSE with an auxiliary
-				// polling limit error.
-				return
-			}
-			if chatGPTWebImagePollAuthenticationError(events.conversation.err) {
-				e.publishChatGPTWebImageTaskWatchResult(ctx, streamBody, result, chatGPTWebImageTaskWatchResult{err: events.conversation.err})
-				return
-			}
-			if events.conversation.err == nil {
-				conversationSnapshot = events.conversation.accumulator
-				conversationTerminal = conversationSnapshot.Terminal
-				polls.nextConversationPollAt = now.Add(e.imagePollInterval)
-				if conversationTerminal {
-					if failure := strings.TrimSpace(conversationSnapshot.FailureStatus); failure != "" {
-						e.publishChatGPTWebImageTaskWatchResult(ctx, streamBody, result, chatGPTWebImageTaskWatchResult{
-							err: chatGPTWebImageFailureError(failure),
-						})
-						return
-					}
-					signature := chatGPTWebImageReferenceSignature(conversationSnapshot)
-					if signature == lastConversationTerminalSignature {
-						stableConversationTerminalSnapshots++
-					} else {
-						lastConversationTerminalSignature = signature
-						stableConversationTerminalSnapshots = 1
-						conversationSettleAt = now.Add(e.imageSettleWait)
-					}
-					if conversationSettleAt.After(polls.nextConversationPollAt) {
-						polls.nextConversationPollAt = conversationSettleAt
-					}
-					if lastStreamProgress != nil {
-						progressAt := lastStreamProgress.Load()
-						if progressAt > 0 {
-							streamSettleAt := time.Unix(0, progressAt).Add(e.imageSettleWait)
-							if streamSettleAt.After(polls.nextConversationPollAt) {
-								polls.nextConversationPollAt = streamSettleAt
-							}
-						}
-					}
-				} else {
-					lastConversationTerminalSignature = ""
-					stableConversationTerminalSnapshots = 0
-					conversationSettleAt = time.Time{}
-				}
-				polls.finishRefresh(now)
-			} else {
+			if events.conversation.err != nil {
 				polls.conversationError(ctx, events.conversation, now)
+			} else if errConversation := watch.observe(events.conversation.accumulator, now); errConversation != nil {
+				e.publishChatGPTWebImageTaskWatchResult(ctx, streamBody, result, chatGPTWebImageTaskWatchResult{err: errConversation})
+				return
 			}
 		}
-
-		candidate := buildCandidate()
+		candidate := watch.buildCandidate()
 		outputCount := chatGPTWebImageOutputCount(candidate)
-		if conversationSettled(now) && (outputCount > 0 ||
+		if watch.settled(now) && (outputCount > 0 ||
 			(polls.taskPoll == nil && (!polls.tasksEnabled || (polls.taskSnapshot != nil && !polls.taskState.HasPending())))) {
 			if outputCount == 0 && candidate.FailureStatus == "" && polls.lastTaskFailure != "" {
 				candidate.FailureStatus = polls.lastTaskFailure
@@ -592,14 +478,104 @@ func (e *ChatGPTWebExecutor) watchChatGPTWebImageTasks(ctx context.Context, clie
 			e.publishChatGPTWebImageTaskWatchResult(ctx, streamBody, result, chatGPTWebImageTaskWatchResult{accumulator: candidate})
 			return
 		}
-		if polls.stableTaskSnapshots >= 2 && !polls.needsRefresh && polls.taskFallbackAt.IsZero() {
-			conversationStable := !conversationTerminal || conversationSettled(now)
-			if conversationStable && !chatGPTWebImageHasUniqueReferences(conversationSnapshot, polls.taskSnapshot) {
-				polls.refreshed = false
-				polls.taskFallbackAt = now.Add(e.imageSettleWait)
-			}
+		polls.scheduleFallback(now, e.imageSettleWait, !watch.terminal || watch.settled(now), watch.snapshot)
+	}
+}
+
+// The live watcher must wait for both a stable conversation and a quiet
+// primary stream. No auxiliary snapshot may advance primary progress.
+type chatGPTWebImageWatchState struct {
+	polls          *chatGPTWebImagePollCycle
+	progress       *atomic.Int64
+	delay          time.Duration
+	conversationID string
+	turn           helps.ChatGPTWebImageTurn
+	snapshot       *helps.ChatGPTWebImageAccumulator
+	terminal       bool
+	signature      string
+	stable         int
+	settleAt       time.Time
+}
+
+func (watch *chatGPTWebImageWatchState) streamProgressSettleAt() time.Time {
+	if watch.progress == nil {
+		return time.Time{}
+	}
+	progressAt := watch.progress.Load()
+	if progressAt <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, progressAt).Add(watch.delay)
+}
+
+func (watch *chatGPTWebImageWatchState) streamProgressSettled(now time.Time) bool {
+	settleAt := watch.streamProgressSettleAt()
+	return settleAt.IsZero() || !now.Before(settleAt)
+}
+
+func (watch *chatGPTWebImageWatchState) settled(now time.Time) bool {
+	if !watch.terminal || watch.stable < 2 ||
+		(!watch.settleAt.IsZero() && now.Before(watch.settleAt)) {
+		return false
+	}
+	return watch.streamProgressSettled(now)
+}
+
+func (watch *chatGPTWebImageWatchState) buildCandidate() *helps.ChatGPTWebImageAccumulator {
+	polls := watch.polls
+	candidate := &helps.ChatGPTWebImageAccumulator{ConversationID: watch.conversationID, Turn: watch.turn}
+	if polls.taskSnapshot != nil {
+		if merged, errMerge := helps.MergeChatGPTWebImageAccumulators(candidate, polls.taskSnapshot); errMerge == nil {
+			candidate = merged
+		} else {
+			polls.tasksEnabled = false
+			polls.taskSnapshot = nil
+			polls.taskState = helps.ChatGPTWebImageTaskState{}
 		}
 	}
+	if watch.snapshot != nil {
+		if merged, errMerge := helps.MergeChatGPTWebImageAccumulators(candidate, watch.snapshot); errMerge == nil {
+			candidate = merged
+		} else {
+			polls.conversationEnabled = false
+			watch.snapshot = nil
+			watch.terminal = false
+			watch.settleAt = time.Time{}
+		}
+	}
+	return candidate
+}
+
+func (watch *chatGPTWebImageWatchState) observe(snapshot *helps.ChatGPTWebImageAccumulator, now time.Time) error {
+	polls := watch.polls
+	watch.snapshot = snapshot
+	watch.terminal = snapshot.Terminal
+	polls.nextConversationPollAt = now.Add(polls.interval)
+	if snapshot.Terminal {
+		if failure := strings.TrimSpace(snapshot.FailureStatus); failure != "" {
+			return chatGPTWebImageFailureError(failure)
+		}
+		signature := chatGPTWebImageReferenceSignature(snapshot)
+		if watch.stable > 0 && signature == watch.signature {
+			watch.stable++
+		} else {
+			watch.stable = 1
+			watch.signature = signature
+			watch.settleAt = now.Add(watch.delay)
+		}
+		if watch.settleAt.After(polls.nextConversationPollAt) {
+			polls.nextConversationPollAt = watch.settleAt
+		}
+		if progress := watch.streamProgressSettleAt(); progress.After(polls.nextConversationPollAt) {
+			polls.nextConversationPollAt = progress
+		}
+	} else {
+		watch.stable = 0
+		watch.signature = ""
+		watch.settleAt = time.Time{}
+	}
+	polls.finishRefresh(now)
+	return nil
 }
 
 func waitForChatGPTWebImageIdle(ctx context.Context, delay time.Duration, _ <-chan struct{}) error {

@@ -1968,6 +1968,12 @@ func TestChatGPTWebImagePollingStopsAfterLocalMemoryCapacityError(t *testing.T) 
 					if flusher, ok := w.(http.Flusher); ok {
 						flusher.Flush()
 					}
+					// The transport can transparently remove Content-Length. Send
+					// enough bytes to require a reservation beyond the headroom.
+					_, _ = w.Write(make([]byte, availableMemory/2+1))
+					if flusher, ok := w.(http.Flusher); ok {
+						flusher.Flush()
+					}
 					<-request.Context().Done()
 					memoryResponseClosedOnce.Do(func() { close(memoryResponseClosed) })
 					return
@@ -1976,7 +1982,7 @@ func TestChatGPTWebImagePollingStopsAfterLocalMemoryCapacityError(t *testing.T) 
 				if request.URL.Path == "/backend-api/tasks" {
 					payload = `{"tasks":[]}`
 				}
-				// Unknown lengths reserve the maximum polling-body allowance.
+				// The healthy sibling must fit even if decompression hides the length.
 				w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 				_, _ = io.WriteString(w, payload)
 			}))

@@ -126,3 +126,25 @@ func TestApplyRuntimeProxyTrustNeedsRestart(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeConfigRejectsIncoherentRoutingWithoutServer(t *testing.T) {
+	previous := &config.Config{RequestRetry: 2}
+	requested := *previous
+	requested.RequestRetry = 10
+	requested.TransientErrorCooldownSeconds = -2
+	s := &Service{cfg: previous}
+	if _, err := s.ApplyRuntimeConfig(t.Context(), &requested); err == nil || s.cfg != previous {
+		t.Fatal("invalid cooldown reached runtime")
+	}
+	if _, err := NewBuilder().WithConfig(&requested).WithConfigPath("fixture.yaml").Build(); err == nil {
+		t.Fatal("builder accepted an invalid cooldown")
+	}
+}
+
+func TestStartupRevalidatesConfigurationAfterHook(t *testing.T) {
+	s := &Service{cfg: &config.Config{}}
+	s.hooks.OnBeforeStart = func(cfg *config.Config) { cfg.TransientErrorCooldownSeconds = -2 }
+	if err := s.applyBeforeStartConfig(); err == nil {
+		t.Fatal("invalid startup hook settings reached the runtime")
+	}
+}

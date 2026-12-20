@@ -1037,7 +1037,7 @@ func TestManagerExpiredOrdinaryImage429WaitsForFreshQuotaRecheck(t *testing.T) {
 		t.Fatalf("publish completed quota recheck = matched %v, error %v", matched, errMutate)
 	}
 	manager.mu.RLock()
-	recheck, scheduled := manager.chatGPTWebImageQuotaChecks[authID]
+	recheck, scheduled := manager.indexes.images.checks[authID]
 	manager.mu.RUnlock()
 	if !scheduled || recheck.dueAt.After(time.Now()) {
 		t.Fatalf("completed quota recheck schedule = %+v, %t; want due now", recheck, scheduled)
@@ -1260,7 +1260,7 @@ func TestManagerTriggersRefreshWhenExhaustedQuotaResetIsDue(t *testing.T) {
 		t.Fatalf("refresh triggers = %v", executor.authIDs)
 	}
 	manager.mu.RLock()
-	recheck, scheduled := manager.chatGPTWebImageQuotaChecks[authID]
+	recheck, scheduled := manager.indexes.images.checks[authID]
 	manager.mu.RUnlock()
 	if !scheduled || recheck.dueAt.Before(time.Now().Add(20*time.Second)) {
 		t.Fatalf("quota recheck schedule = %+v, want a delayed recheck after an accepted trigger", recheck)
@@ -1318,7 +1318,7 @@ func TestManagerDueImageQuotaRefreshIgnoresNonWebRequests(t *testing.T) {
 		t.Fatalf("Codex-only request triggered Web quota refresh: %v", executor.authIDs)
 	}
 	manager.mu.RLock()
-	_, stillScheduled := manager.chatGPTWebImageQuotaChecks[authID]
+	_, stillScheduled := manager.indexes.images.checks[authID]
 	manager.mu.RUnlock()
 	if !stillScheduled {
 		t.Fatal("Codex-only request consumed the Web quota schedule")
@@ -1370,10 +1370,10 @@ func TestBuildManagerAuthIndexesDoesNotScheduleHealthyWebCredentials(t *testing.
 		},
 	}
 	state := buildManagerAuthIndexState(auths, nil, true, nil)
-	if len(state.chatGPTWebImageQuotaChecks) != 1 {
-		t.Fatalf("quota check count = %d, want 1", len(state.chatGPTWebImageQuotaChecks))
+	if len(state.images.checks) != 1 {
+		t.Fatalf("quota check count = %d, want 1", len(state.images.checks))
 	}
-	if _, ok := state.chatGPTWebImageQuotaChecks["due-web"]; !ok {
+	if _, ok := state.images.checks["due-web"]; !ok {
 		t.Fatal("due credential is absent from the quota check index")
 	}
 }
@@ -1449,8 +1449,8 @@ func TestManagerImageQuotaErrorPreservesOriginalForAuthCooldown(t *testing.T) {
 		NextRetryAfter: now.Add(2 * time.Minute),
 		Metadata:       map[string]any{"lifecycle_state": LifecycleStateActive},
 	})
-	_, cooldownIndexed := manager.chatGPTWebImageBlockedIDs[cooldownID]
-	_, cooldownRefreshScheduled := manager.chatGPTWebImageQuotaChecks[cooldownID]
+	_, cooldownIndexed := manager.indexes.images.blocked[cooldownID]
+	_, cooldownRefreshScheduled := manager.indexes.images.checks[cooldownID]
 	manager.mu.Unlock()
 
 	if !cooldownIndexed {

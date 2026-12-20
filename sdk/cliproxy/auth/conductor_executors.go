@@ -7,8 +7,6 @@ import (
 	"io"
 	"reflect"
 	"strings"
-
-	log "github.com/sirupsen/logrus"
 )
 
 // RegisterExecutor registers a provider executor with the manager.
@@ -31,47 +29,20 @@ func (m *Manager) registerExecutor(executor ProviderExecutor, preserveType bool)
 		return false
 	}
 
-	m.executorLifecycleMu.Lock()
-	if m.executorsClosed {
+	life := &m.executorLife
+	life.mu.Lock()
+	if life.ownedLocked(executor) {
+		life.mu.Unlock()
+		return false
+	}
+	if life.phase != executorsRunning {
 		if preserveType {
-			m.executorLifecycleMu.Unlock()
+			life.mu.Unlock()
 			return false
 		}
-		m.mu.RLock()
-		current := m.executors[provider]
-		alreadyOwned := sameProviderExecutor(current, executor) || m.executorTrackedForShutdownLocked(executor)
-		m.mu.RUnlock()
-		if alreadyOwned {
-			m.executorLifecycleMu.Unlock()
-			return false
-		}
-		m.executorShutdownSet = append(m.executorShutdownSet, executor)
-		trackedClose := !m.executorCloseSealed
-		sealedClose := m.executorCloseSealed && !m.executorCloseFinal
-		if trackedClose {
-			m.executorCloseWG.Add(1)
-		} else if sealedClose {
-			m.executorSealedClose++
-		}
-		m.executorLifecycleMu.Unlock()
-		errClose := closeProviderExecutor(executor)
-		if trackedClose {
-			if errClose != nil {
-				m.recordExecutorAsyncCloseError(errClose)
-			}
-			m.executorCloseWG.Done()
-		} else if sealedClose {
-			m.executorLifecycleMu.Lock()
-			if errClose != nil {
-				m.executorAsyncErr = errors.Join(m.executorAsyncErr, errClose)
-			}
-			m.executorSealedClose--
-			m.executorCloseCond.Broadcast()
-			m.executorLifecycleMu.Unlock()
-		}
-		if errClose != nil {
-			log.Errorf("failed to close provider executor registered after shutdown %s: %v", provider, errClose)
-		}
+		job := life.reserveCloseLocked(executor)
+		life.mu.Unlock()
+		job.run("registered after shutdown", provider)
 		return false
 	}
 
@@ -80,7 +51,7 @@ func (m *Manager) registerExecutor(executor ProviderExecutor, preserveType bool)
 	replaced = m.executors[provider]
 	if preserveType && reflect.TypeOf(replaced) == reflect.TypeOf(executor) {
 		m.mu.Unlock()
-		m.executorLifecycleMu.Unlock()
+		life.mu.Unlock()
 		return false
 	}
 	m.executors[provider] = executor
@@ -90,37 +61,13 @@ func (m *Manager) registerExecutor(executor ProviderExecutor, preserveType bool)
 	}
 
 	if replaced == nil || sameProviderExecutor(replaced, executor) {
-		m.executorLifecycleMu.Unlock()
+		life.mu.Unlock()
 		return true
 	}
-	m.executorCloseWG.Add(1)
-	m.executorLifecycleMu.Unlock()
-	defer m.executorCloseWG.Done()
-	if errClose := closeProviderExecutor(replaced); errClose != nil {
-		log.Errorf("failed to close replaced provider executor %s: %v", provider, errClose)
-		m.recordExecutorAsyncCloseError(errClose)
-	}
+	job := life.reserveCloseLocked(replaced)
+	life.mu.Unlock()
+	job.run("replaced", provider)
 	return true
-}
-
-func (m *Manager) executorTrackedForShutdownLocked(executor ProviderExecutor) bool {
-	for _, tracked := range m.executorShutdownSet {
-		if sameProviderExecutor(tracked, executor) {
-			return true
-		}
-	}
-	return false
-}
-
-func (m *Manager) recordExecutorAsyncCloseError(errClose error) {
-	if m == nil || errClose == nil {
-		return
-	}
-	m.executorLifecycleMu.Lock()
-	if m.executorsClosed {
-		m.executorAsyncErr = errors.Join(m.executorAsyncErr, errClose)
-	}
-	m.executorLifecycleMu.Unlock()
 }
 
 func sameProviderExecutor(left, right ProviderExecutor) bool {
@@ -145,7 +92,8 @@ func (m *Manager) UnregisterExecutor(provider string) {
 	if provider == "" {
 		return
 	}
-	m.executorLifecycleMu.Lock()
+	life := &m.executorLife
+	life.mu.Lock()
 	m.mu.Lock()
 	replaced := m.executors[provider]
 	delete(m.executors, provider)
@@ -153,21 +101,13 @@ func (m *Manager) UnregisterExecutor(provider string) {
 	if provider == "codex" && replaced != nil {
 		m.rescheduleCodexRefreshes(replaced, nil)
 	}
-	if m.executorsClosed {
-		m.executorLifecycleMu.Unlock()
+	if life.phase != executorsRunning || replaced == nil {
+		life.mu.Unlock()
 		return
 	}
-	if replaced == nil {
-		m.executorLifecycleMu.Unlock()
-		return
-	}
-	m.executorCloseWG.Add(1)
-	m.executorLifecycleMu.Unlock()
-	defer m.executorCloseWG.Done()
-	if errClose := closeProviderExecutor(replaced); errClose != nil {
-		log.Errorf("failed to close unregistered provider executor %s: %v", provider, errClose)
-		m.recordExecutorAsyncCloseError(errClose)
-	}
+	job := life.reserveCloseLocked(replaced)
+	life.mu.Unlock()
+	job.run("unregistered", provider)
 }
 
 func closeProviderExecutor(executor ProviderExecutor) error {
@@ -196,21 +136,15 @@ func (m *Manager) CloseExecutorsContext(ctx context.Context) error {
 
 	select {
 	case <-done:
-		m.executorLifecycleMu.Lock()
-		closeErr := m.executorsCloseErr
-		m.executorLifecycleMu.Unlock()
-		return closeErr
 	case <-ctx.Done():
 		select {
 		case <-done:
-			m.executorLifecycleMu.Lock()
-			closeErr := m.executorsCloseErr
-			m.executorLifecycleMu.Unlock()
-			return closeErr
 		default:
 			return ctx.Err()
 		}
 	}
+	// The channel is closed only after the immutable result is stored.
+	return m.executorLife.err
 }
 
 // BeginCloseExecutors starts the manager-owned executor close task without waiting.
@@ -221,63 +155,49 @@ func (m *Manager) BeginCloseExecutors() {
 }
 
 func (m *Manager) beginCloseExecutors() <-chan struct{} {
-	m.executorLifecycleMu.Lock()
-	if !m.executorsClosed {
-		if m.admission != nil {
-			m.admission.Close()
-		}
-		m.executorsClosed = true
-		m.stopAcceptingResultPersistenceProducers()
-		m.executorsCloseDone = make(chan struct{})
-		m.mu.RLock()
-		executors := make([]ProviderExecutor, 0, len(m.executors))
-		for _, executor := range m.executors {
-			executors = append(executors, executor)
-			if !m.executorTrackedForShutdownLocked(executor) {
-				m.executorShutdownSet = append(m.executorShutdownSet, executor)
-			}
-		}
-		m.mu.RUnlock()
-		go m.closeExecutors(executors, m.executorsCloseDone)
+	life := &m.executorLife
+	life.mu.Lock()
+	defer life.mu.Unlock()
+	if life.phase != executorsRunning {
+		return life.done
 	}
-	done := m.executorsCloseDone
-	m.executorLifecycleMu.Unlock()
-	return done
+	if m.admission != nil {
+		m.admission.Close()
+	}
+	m.producers.seal()
+	life.phase = executorsClosing
+	life.done = make(chan struct{})
+	m.mu.RLock()
+	executors := make([]ProviderExecutor, 0, len(m.executors))
+	for _, executor := range m.executors {
+		if !life.ownedLocked(executor) {
+			executors = append(executors, executor)
+			life.shutdown = append(life.shutdown, executor)
+		}
+	}
+	m.mu.RUnlock()
+	go m.closeExecutors(executors)
+	return life.done
 }
 
-func (m *Manager) closeExecutors(executors []ProviderExecutor, done chan struct{}) {
+func (m *Manager) closeExecutors(executors []ProviderExecutor) {
 	_ = m.LibraryCleanup().Shutdown(context.Background())
-	if m.refreshFlightWaitObserved != nil {
-		m.refreshFlightWaitObserved()
-	}
-	m.refreshFlightWG.Wait()
+	life := &m.executorLife
+	life.waitRefreshes()
 	var closeErr error
 	for _, executor := range executors {
 		if errClose := closeProviderExecutor(executor); errClose != nil {
 			closeErr = errors.Join(closeErr, fmt.Errorf("close executor %s: %w", executor.Identifier(), errClose))
 		}
 	}
-	m.executorLifecycleMu.Lock()
-	if !m.executorCloseSealed {
-		m.executorCloseSealed = true
-		m.executorCloseWG.Done()
-	}
-	m.executorLifecycleMu.Unlock()
-	m.executorCloseWG.Wait()
-	m.waitForResultPersistenceProducers()
+	life.waitRetirements()
+	m.producers.drain()
 	if m.resultPersistence != nil {
 		m.resultPersistence.close()
 	}
 	m.refreshPersistence.Load().close()
 	m.closeRoundTripperProvider()
-	m.executorLifecycleMu.Lock()
-	for m.executorSealedClose > 0 {
-		m.executorCloseCond.Wait()
-	}
-	m.executorCloseFinal = true
-	m.executorsCloseErr = errors.Join(closeErr, m.executorAsyncErr)
-	close(done)
-	m.executorLifecycleMu.Unlock()
+	life.finish(closeErr)
 }
 
 // CloseExecutors stops background work owned by registered executors.

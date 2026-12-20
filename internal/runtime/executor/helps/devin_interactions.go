@@ -1,9 +1,10 @@
 package helps
 
 import (
+	"strings"
+
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/tidwall/gjson"
-	"strings"
 )
 
 // DevinInteractionGeneration reads the translated options, falling back to the client temperature.
@@ -22,8 +23,8 @@ func DevinInteractionGeneration(root gjson.Result, originalRequest []byte) (temp
 		budgetTokens = int(genCfg.Get("thinking_config.thinking_budget").Int())
 	}
 	if temperature == nil {
-		if origRoot := gjson.ParseBytes(originalRequest); origRoot.Get("temperature").Exists() {
-			val := origRoot.Get("temperature").Float()
+		if original := gjson.GetBytes(originalRequest, "temperature"); original.Exists() {
+			val := original.Float()
 			temperature = &val
 		} else if root.Get("temperature").Exists() {
 			val := root.Get("temperature").Float()

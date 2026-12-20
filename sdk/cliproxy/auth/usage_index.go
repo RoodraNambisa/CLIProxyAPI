@@ -40,14 +40,14 @@ func (m *Manager) ListUsageAuthInfos() []UsageAuthInfo {
 		return nil
 	}
 	m.mu.RLock()
-	ids := make([]string, 0, len(m.usageAuthCatalog))
-	for id := range m.usageAuthCatalog {
+	ids := make([]string, 0, len(m.indexes.usage))
+	for id := range m.indexes.usage {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	items := make([]UsageAuthInfo, 0, len(ids))
 	for _, id := range ids {
-		items = append(items, m.usageAuthCatalog[id])
+		items = append(items, m.indexes.usage[id])
 	}
 	m.mu.RUnlock()
 	return items
@@ -60,15 +60,15 @@ func (m *Manager) UsageAuthCatalogSnapshot() (uint64, []UsageAuthInfo) {
 		return 0, nil
 	}
 	m.mu.RLock()
-	revision := m.managementCatalogRevision
-	ids := make([]string, 0, len(m.usageAuthCatalog))
-	for id := range m.usageAuthCatalog {
+	revision := m.indexes.revision
+	ids := make([]string, 0, len(m.indexes.usage))
+	for id := range m.indexes.usage {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	items := make([]UsageAuthInfo, 0, len(ids))
 	for _, id := range ids {
-		items = append(items, m.usageAuthCatalog[id])
+		items = append(items, m.indexes.usage[id])
 	}
 	m.mu.RUnlock()
 	return revision, items
@@ -88,9 +88,9 @@ func (m *Manager) UsageAuthInfoByIndex(authIndex string) (UsageAuthInfo, bool) {
 	var selectedID string
 	var withheld bool
 	found := false
-	ids := m.authIDsByIndex[authIndex]
+	ids := m.indexes.byIndex[authIndex]
 	for id := range ids {
-		info, ok := m.usageAuthCatalog[id]
+		info, ok := m.indexes.usage[id]
 		if !ok {
 			continue
 		}
@@ -129,8 +129,8 @@ func (m *Manager) SnapshotOAuthRefreshTargets() []OAuthRefreshTarget {
 		return nil
 	}
 	m.mu.RLock()
-	targets := make([]OAuthRefreshTarget, 0, len(m.usageAuthCatalog))
-	for id, info := range m.usageAuthCatalog {
+	targets := make([]OAuthRefreshTarget, 0, len(m.indexes.usage))
+	for id, info := range m.indexes.usage {
 		a := m.auths[id]
 		if a == nil || info.AccountType == "api_key" || strings.TrimSpace(a.Provider) == "chatgpt-web" {
 			continue

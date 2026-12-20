@@ -784,10 +784,52 @@ paths:
       tags:
         - Correlation
       operationId: correlateUsage
-      summary: Find retained Usage details for an exact request ID
-      description: This operation documents the log correlation subset of the Usage interface. The ID is case
-        sensitive. It cannot be repeated, empty or contain whitespace or control characters.
+      summary: Search retained usage details and follow a consistent snapshot
+      description: |
+        Use the exact request ID or combine credential, model, caller, path and execution filters.
+        For private text and identifiers send unpadded base64url of UTF-8 in the corresponding
+        header once. This encoding is not encryption. Use HTTPS. Never send q, search or session_id
+        in the URL. Never send API keys or authorization values as search terms. For continuation,
+        preserve the filters and snapshot and advance to next_offset. Restart on HTTP 409.
+        Older servers may ignore new filters. Confirm the corresponding *_applied flags before
+        displaying filtered results.
       parameters:
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+        - { name: model, in: query, schema: { type: string } }
+        - { name: api, in: query, schema: { type: string } }
+        - { name: auth_index, in: query, schema: { type: string } }
+        - { name: client_ip, in: query, schema: { type: string } }
+        - { name: request_path, in: query, schema: { type: string } }
+        - { name: failed, in: query, schema: { type: boolean } }
+        - name: caller_id
+          in: query
+          description: Opaque caller reference returned by /usage/facets. Mutually exclusive with api.
+          schema: { type: string }
+        - name: execution_filter
+          in: query
+          schema:
+            type: string
+            enum: [all, websocket, ws_recovery, persistent, updates, switched, echoed, unreported, compatibility, changed, retried, issues]
+        - { name: image_aggregation_role, in: query, schema: { type: string, enum: [all, attempt, delivery] } }
+        - { name: image_aggregation_batch, in: query, schema: { type: string, maxLength: 64 } }
+        - { name: image_aggregation_index, in: query, schema: { type: integer } }
+        - name: X-CPA-Usage-Search
+          in: header
+          description: Search across retained request identifiers and metadata. Up to 256 decoded bytes.
+          schema: { type: string }
+        - name: X-CPA-Usage-Session
+          in: header
+          description: Exact displayed session ID, up to 256 decoded bytes.
+          schema: { type: string }
+        - name: X-CPA-Usage-Source
+          in: header
+          description: Exact upstream source, up to 2048 decoded bytes. Do not combine with source in the URL.
+          schema: { type: string }
+        - name: X-CPA-Usage-Request-ID
+          in: header
+          description: Exact case-sensitive ID, up to 128 decoded bytes. Do not combine with request_id.
+          schema: { type: string }
         - name: request_id
           in: query
           schema:
@@ -1656,12 +1698,35 @@ components:
     UsagePage:
       type: object
       required:
+        - search_supported
+        - source_header_supported
+        - caller_filter_supported
+        - request_id_header_supported
+        - request_path_supported
+        - execution_filters_supported
+        - websocket_filters_supported
+        - total_matched
         - request_id_supported
         - offset
         - limit
         - total
         - has_more
       properties:
+        search_supported: { type: boolean }
+        search_applied: { type: boolean }
+        source_header_supported: { type: boolean }
+        source_header_applied: { type: boolean }
+        caller_filter_supported: { type: boolean }
+        caller_filter_applied: { type: boolean }
+        request_id_header_supported: { type: boolean }
+        request_id_header_applied: { type: boolean }
+        request_path_supported: { type: boolean }
+        execution_filters_supported: { type: boolean }
+        websocket_filters_supported: { type: boolean }
+        attempt_auth_labels:
+          type: object
+          additionalProperties: { type: string }
+        total_matched: { type: integer, format: int64 }
         items:
           type: array
           items:

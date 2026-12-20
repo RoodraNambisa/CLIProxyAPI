@@ -24,6 +24,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/vertex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/xai"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsonsemantic"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -3306,19 +3307,19 @@ func (*nullMarshaledTokenStorage) MarshalTokenData() ([]byte, error) {
 }
 
 func TestJSONEqualUsesExactNumbers(t *testing.T) {
-	if jsonEqual(
+	if jsonsemantic.Equal(
 		[]byte(`{"generation":9007199254740992}`),
 		[]byte(`{"generation":9007199254740993}`),
 	) {
 		t.Fatal("adjacent large integer generations compared equal")
 	}
-	if !jsonEqual(
+	if !jsonsemantic.Equal(
 		[]byte(`{"value":1,"exponent":1e3}`),
 		[]byte(`{"exponent":1000.0,"value":1.0}`),
 	) {
 		t.Fatal("mathematically equivalent JSON numbers compared different")
 	}
-	if !jsonEqual(
+	if !jsonsemantic.Equal(
 		[]byte(`{"value":1e1000000000}`),
 		[]byte(`{"value":10e999999999}`),
 	) {

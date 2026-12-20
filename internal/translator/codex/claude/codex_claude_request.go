@@ -61,8 +61,8 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, _ bool, 
 	inputItems := make([][]byte, 0, 16)
 
 	inputItems = appendClaudeSystem(inputItems, rootResult)
-	inputItems = appendClaudeMessages(inputItems, rootResult, rawJSON, preserveEmptyThinking)
-	template = setClaudeTools(template, rootResult)
+	template, shortNames := setClaudeTools(template, rootResult)
+	inputItems = appendClaudeMessages(inputItems, rootResult, shortNames, preserveEmptyThinking)
 
 	// Default to parallel tool calls unless tool_choice explicitly disables them.
 	parallelToolCalls := true
@@ -176,7 +176,7 @@ func appendClaudeSystem(inputItems [][]byte, rootResult gjson.Result) [][]byte {
 	return inputItems
 }
 
-func appendClaudeMessages(inputItems [][]byte, rootResult gjson.Result, rawJSON []byte, preserveEmptyThinking bool) [][]byte {
+func appendClaudeMessages(inputItems [][]byte, rootResult gjson.Result, toolMap map[string]string, preserveEmptyThinking bool) [][]byte {
 	// Process messages and transform their contents to appropriate formats.
 	messagesResult := rootResult.Get("messages")
 	if messagesResult.IsArray() {
@@ -226,11 +226,6 @@ func appendClaudeMessages(inputItems [][]byte, rootResult gjson.Result, rawJSON 
 				contentItems = append(contentItems, part)
 			}
 
-			appendImageContent := func(dataURL string) {
-				part, _ := sjson.SetBytes([]byte(`{"type":"input_image"}`), "image_url", dataURL)
-				contentItems = append(contentItems, part)
-			}
-
 			messageContentsResult := messageResult.Get("content")
 			if messageContentsResult.IsArray() {
 				messageContentResults := messageContentsResult.Array()
@@ -269,106 +264,22 @@ func appendClaudeMessages(inputItems [][]byte, rootResult gjson.Result, rawJSON 
 					case "text":
 						appendTextContent(messageContentResult.Get("text").String())
 					case "image":
-						sourceResult := messageContentResult.Get("source")
-						if sourceResult.Exists() {
-							data := sourceResult.Get("data").String()
-							if data == "" {
-								data = sourceResult.Get("base64").String()
-							}
-							if data != "" {
-								mediaType := sourceResult.Get("media_type").String()
-								if mediaType == "" {
-									mediaType = sourceResult.Get("mime_type").String()
-								}
-								if mediaType == "" {
-									mediaType = "application/octet-stream"
-								}
-								dataURL := fmt.Sprintf("data:%s;base64,%s", mediaType, data)
-								appendImageContent(dataURL)
-							}
+						if part := claudeImageInput(messageContentResult.Get("source")); part != nil {
+							contentItems = append(contentItems, part)
 						}
 					case "document":
-						source := messageContentResult.Get("source")
-						if source.Get("type").String() != "base64" || !strings.EqualFold(strings.TrimSpace(source.Get("media_type").String()), "application/pdf") {
-							continue
+						if part := claudeDocumentInput(messageContentResult.Get("source")); part != nil {
+							contentItems = append(contentItems, part)
 						}
-						data := source.Get("data")
-						if data.Type != gjson.String || data.Str == "" {
-							data = source.Get("base64")
-						}
-						if data.Type != gjson.String || data.Str == "" {
-							continue
-						}
-						file := []byte(`{"type":"input_file","filename":"document.pdf","file_data":""}`)
-						file, _ = sjson.SetBytes(file, "file_data", "data:application/pdf;base64,"+data.Str)
-						contentItems = append(contentItems, file)
 					case "tool_use":
 						flushMessage()
 						if messageRole == "assistant" {
 							pendingToolUseIDs = append(pendingToolUseIDs, messageContentResult.Get("id").String())
 						}
-						functionCallMessage := []byte(`{"type":"function_call"}`)
-						functionCallMessage, _ = sjson.SetBytes(functionCallMessage, "call_id", messageContentResult.Get("id").String())
-						{
-							name := messageContentResult.Get("name").String()
-							toolMap := buildReverseMapFromClaudeOriginalToShort(rawJSON)
-							if short, ok := toolMap[name]; ok {
-								name = short
-							} else {
-								name = shortenNameIfNeeded(name)
-							}
-							functionCallMessage, _ = sjson.SetBytes(functionCallMessage, "name", name)
-						}
-						functionCallMessage, _ = sjson.SetBytes(functionCallMessage, "arguments", messageContentResult.Get("input").Raw)
-						inputItems = append(inputItems, functionCallMessage)
+						inputItems = append(inputItems, claudeFunctionCall(messageContentResult, toolMap))
 					case "tool_result":
 						flushMessage()
-						functionCallOutputMessage := []byte(`{"type":"function_call_output"}`)
-						functionCallOutputMessage, _ = sjson.SetBytes(functionCallOutputMessage, "call_id", messageContentResult.Get("tool_use_id").String())
-
-						contentResult := messageContentResult.Get("content")
-						if contentResult.IsArray() {
-							contentResults := contentResult.Array()
-							toolResultItems := make([][]byte, 0, len(contentResults))
-							for k := 0; k < len(contentResults); k++ {
-								toolResultContentType := contentResults[k].Get("type").String()
-								if toolResultContentType == "image" {
-									sourceResult := contentResults[k].Get("source")
-									if sourceResult.Exists() {
-										data := sourceResult.Get("data").String()
-										if data == "" {
-											data = sourceResult.Get("base64").String()
-										}
-										if data != "" {
-											mediaType := sourceResult.Get("media_type").String()
-											if mediaType == "" {
-												mediaType = sourceResult.Get("mime_type").String()
-											}
-											if mediaType == "" {
-												mediaType = "application/octet-stream"
-											}
-											dataURL := fmt.Sprintf("data:%s;base64,%s", mediaType, data)
-
-											part, _ := sjson.SetBytes([]byte(`{"type":"input_image"}`), "image_url", dataURL)
-											toolResultItems = append(toolResultItems, part)
-										}
-									}
-								} else if toolResultContentType == "text" {
-									part, _ := sjson.SetBytes([]byte(`{"type":"input_text"}`), "text", contentResults[k].Get("text").String())
-									toolResultItems = append(toolResultItems, part)
-								}
-							}
-							if len(toolResultItems) > 0 {
-								functionCallOutputMessage, _ = sjson.SetRawBytes(functionCallOutputMessage, "output", []byte(`[]`))
-								functionCallOutputMessage = translatorcommon.SetRawArrayItems(functionCallOutputMessage, "output", toolResultItems)
-							} else {
-								functionCallOutputMessage, _ = sjson.SetBytes(functionCallOutputMessage, "output", messageContentResult.Get("content").String())
-							}
-						} else {
-							functionCallOutputMessage, _ = sjson.SetBytes(functionCallOutputMessage, "output", messageContentResult.Get("content").String())
-						}
-
-						inputItems = append(inputItems, functionCallOutputMessage)
+						inputItems = append(inputItems, claudeFunctionOutput(messageContentResult))
 					}
 				}
 				flushMessage()
@@ -384,7 +295,87 @@ func appendClaudeMessages(inputItems [][]byte, rootResult gjson.Result, rawJSON 
 	return inputItems
 }
 
-func setClaudeTools(template []byte, rootResult gjson.Result) []byte {
+func claudeImageInput(sourceResult gjson.Result) []byte {
+	data := sourceResult.Get("data").String()
+	if data == "" {
+		data = sourceResult.Get("base64").String()
+	}
+	if data != "" {
+		mediaType := sourceResult.Get("media_type").String()
+		if mediaType == "" {
+			mediaType = sourceResult.Get("mime_type").String()
+		}
+		if mediaType == "" {
+			mediaType = "application/octet-stream"
+		}
+		dataURL := fmt.Sprintf("data:%s;base64,%s", mediaType, data)
+		part, _ := sjson.SetBytes([]byte(`{"type":"input_image"}`), "image_url", dataURL)
+		return part
+	}
+	return nil
+}
+
+func claudeDocumentInput(source gjson.Result) []byte {
+	if source.Get("type").String() != "base64" || !strings.EqualFold(strings.TrimSpace(source.Get("media_type").String()), "application/pdf") {
+		return nil
+	}
+	data := source.Get("data")
+	if data.Type != gjson.String || data.Str == "" {
+		data = source.Get("base64")
+	}
+	if data.Type != gjson.String || data.Str == "" {
+		return nil
+	}
+	file := []byte(`{"type":"input_file","filename":"document.pdf","file_data":""}`)
+	file, _ = sjson.SetBytes(file, "file_data", "data:application/pdf;base64,"+data.Str)
+	return file
+}
+
+func claudeFunctionCall(messageContentResult gjson.Result, toolMap map[string]string) []byte {
+	functionCallMessage := []byte(`{"type":"function_call"}`)
+	functionCallMessage, _ = sjson.SetBytes(functionCallMessage, "call_id", messageContentResult.Get("id").String())
+	name := messageContentResult.Get("name").String()
+	if short, ok := toolMap[name]; ok {
+		name = short
+	} else {
+		name = shortenNameIfNeeded(name)
+	}
+	functionCallMessage, _ = sjson.SetBytes(functionCallMessage, "name", name)
+	functionCallMessage, _ = sjson.SetBytes(functionCallMessage, "arguments", messageContentResult.Get("input").Raw)
+	return functionCallMessage
+}
+
+func claudeFunctionOutput(messageContentResult gjson.Result) []byte {
+	functionCallOutputMessage := []byte(`{"type":"function_call_output"}`)
+	functionCallOutputMessage, _ = sjson.SetBytes(functionCallOutputMessage, "call_id", messageContentResult.Get("tool_use_id").String())
+
+	contentResult := messageContentResult.Get("content")
+	if contentResult.IsArray() {
+		contentResults := contentResult.Array()
+		toolResultItems := make([][]byte, 0, len(contentResults))
+		for k := 0; k < len(contentResults); k++ {
+			toolResultContentType := contentResults[k].Get("type").String()
+			if toolResultContentType == "image" {
+				if part := claudeImageInput(contentResults[k].Get("source")); part != nil {
+					toolResultItems = append(toolResultItems, part)
+				}
+			} else if toolResultContentType == "text" {
+				part, _ := sjson.SetBytes([]byte(`{"type":"input_text"}`), "text", contentResults[k].Get("text").String())
+				toolResultItems = append(toolResultItems, part)
+			}
+		}
+		if len(toolResultItems) > 0 {
+			return translatorcommon.SetRawArrayItems(functionCallOutputMessage, "output", toolResultItems)
+		}
+	}
+	functionCallOutputMessage, _ = sjson.SetBytes(functionCallOutputMessage, "output", contentResult.String())
+	return functionCallOutputMessage
+}
+
+// The same request-local lookup is used by declarations and every call,
+// including names that collide when shortened.
+func setClaudeTools(template []byte, rootResult gjson.Result) ([]byte, map[string]string) {
+	var shortMap map[string]string
 	// Convert tools declarations to the expected format for the Codex API.
 	toolsResult := rootResult.Get("tools")
 	if toolsResult.IsArray() {
@@ -400,7 +391,7 @@ func setClaudeTools(template []byte, rootResult gjson.Result) []byte {
 				names = append(names, n)
 			}
 		}
-		shortMap := buildShortNameMap(names)
+		shortMap = buildShortNameMap(names)
 		for i := 0; i < len(toolResults); i++ {
 			toolResult := toolResults[i]
 			// Special handling: map Claude web search tool to Codex web_search
@@ -431,7 +422,7 @@ func setClaudeTools(template []byte, rootResult gjson.Result) []byte {
 		}
 		template = translatorcommon.SetRawArrayItems(template, "tools", toolItems)
 	}
-	return template
+	return template, shortMap
 }
 
 // shortenNameIfNeeded applies a simple shortening rule for a single name.
@@ -503,27 +494,6 @@ func buildShortNameMap(names []string) map[string]string {
 		uniq := makeUnique(cand)
 		used[uniq] = struct{}{}
 		m[n] = uniq
-	}
-	return m
-}
-
-// buildReverseMapFromClaudeOriginalToShort builds original->short map, used to map tool_use names to short.
-func buildReverseMapFromClaudeOriginalToShort(original []byte) map[string]string {
-	tools := gjson.GetBytes(original, "tools")
-	m := map[string]string{}
-	if !tools.IsArray() {
-		return m
-	}
-	var names []string
-	arr := tools.Array()
-	for i := 0; i < len(arr); i++ {
-		n := arr[i].Get("name").String()
-		if n != "" {
-			names = append(names, n)
-		}
-	}
-	if len(names) > 0 {
-		m = buildShortNameMap(names)
 	}
 	return m
 }

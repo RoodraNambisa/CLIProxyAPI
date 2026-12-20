@@ -168,19 +168,3 @@ func pickResponsesRequestJSON(original, translated []byte) []byte {
 	}
 	return translated
 }
-
-func joinResponsesRawArray(items [][]byte) []byte {
-	size := 2
-	for _, item := range items {
-		size += len(item) + 1
-	}
-	out := make([]byte, 0, size)
-	out = append(out, '[')
-	for index, item := range items {
-		if index > 0 {
-			out = append(out, ',')
-		}
-		out = append(out, item...)
-	}
-	return append(out, ']')
-}

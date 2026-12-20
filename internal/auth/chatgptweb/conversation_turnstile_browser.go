@@ -267,253 +267,9 @@ func (vm *conversationTurnstileVM) browserObjectRefProperty(path, key string) (a
 func (vm *conversationTurnstileVM) browserProperty(object any, key string) (any, bool, error) {
 	switch value := object.(type) {
 	case *conversationTurnstileDOMElement:
-		if value == nil {
-			return conversationTurnstileUndefined, true, nil
-		}
-		switch key {
-		case "nodeType":
-			return 1, true, nil
-		case "nodeName", "tagName":
-			return value.tagName, true, nil
-		case "style":
-			return value.style, true, nil
-		case "children", "childNodes":
-			if err := vm.reserveRuntimeBytes(24 + len(value.children)*16); err != nil {
-				return nil, true, err
-			}
-			return conversationTurnstileArrayValue(append([]any(nil), value.children...)), true, nil
-		case "width":
-			if value.tagName == "CANVAS" {
-				return value.width, true, nil
-			}
-		case "height":
-			if value.tagName == "CANVAS" {
-				return value.height, true, nil
-			}
-		case "getContext":
-			callable, err := vm.browserCallable(func(args []any) (any, error) {
-				kind := "2d"
-				if len(args) > 0 {
-					parsed, parseErr := vm.runtimeString(args[0])
-					if parseErr != nil {
-						return nil, parseErr
-					}
-					kind = strings.ToLower(strings.TrimSpace(parsed))
-				}
-				switch kind {
-				case "2d", "webgl", "experimental-webgl", "webgl2":
-					if context := value.contexts[kind]; context != nil {
-						return context, nil
-					}
-					if err := vm.reserveRuntimeBytes(128 + len(kind)); err != nil {
-						return nil, err
-					}
-					context := &conversationTurnstileCanvasContext{vm: vm, canvas: value, kind: kind}
-					value.contexts[kind] = context
-					return context, nil
-				default:
-					return conversationTurnstileExplicitNull, nil
-				}
-			})
-			return callable, true, err
-		case "toDataURL":
-			callable, err := vm.browserCallable(func(args []any) (any, error) {
-				mime := "image/png"
-				if len(args) > 0 {
-					parsed, parseErr := vm.runtimeString(args[0])
-					if parseErr != nil {
-						return nil, parseErr
-					}
-					if strings.TrimSpace(parsed) != "" {
-						mime = parsed
-					}
-				}
-				fingerprint := fmt.Sprintf("sentinel-canvas-%s:%s:%dx%d", vm.browserProfile.version, vm.browserProfile.catalogID, value.width, value.height)
-				encoded := base64.StdEncoding.EncodeToString([]byte(fingerprint))
-				if err := vm.reserveRuntimeBytes(len(mime) + len(encoded) + 13); err != nil {
-					return nil, err
-				}
-				return "data:" + mime + ";base64," + encoded, nil
-			})
-			return callable, true, err
-		case "appendChild":
-			callable, err := vm.browserCallable(func(args []any) (any, error) {
-				child := conversationTurnstileArgument(args, 0)
-				if err := vm.reserveRuntimeBytes(16); err != nil {
-					return nil, err
-				}
-				value.children = append(value.children, child)
-				return child, nil
-			})
-			return callable, true, err
-		case "removeChild":
-			callable, err := vm.browserCallable(func(args []any) (any, error) {
-				child := conversationTurnstileArgument(args, 0)
-				for index, candidate := range value.children {
-					equal, equalErr := vm.strictEqual(candidate, child)
-					if equalErr != nil {
-						return nil, equalErr
-					}
-					if equal {
-						copy(value.children[index:], value.children[index+1:])
-						value.children = value.children[:len(value.children)-1]
-						break
-					}
-				}
-				return child, nil
-			})
-			return callable, true, err
-		case "setAttribute":
-			callable, err := vm.browserCallable(func(args []any) (any, error) {
-				name, parseErr := vm.storageArgument(args, 0)
-				if parseErr != nil {
-					return nil, parseErr
-				}
-				attributeValue, parseErr := vm.storageArgument(args, 1)
-				if parseErr != nil {
-					return nil, parseErr
-				}
-				if err := vm.reserveRuntimeBytes(len(name) + len(attributeValue)); err != nil {
-					return nil, err
-				}
-				value.attributes[name] = attributeValue
-				return conversationTurnstileUndefined, nil
-			})
-			return callable, true, err
-		case "getAttribute":
-			callable, err := vm.browserCallable(func(args []any) (any, error) {
-				name, parseErr := vm.storageArgument(args, 0)
-				if parseErr != nil {
-					return nil, parseErr
-				}
-				attributeValue, exists := value.attributes[name]
-				if !exists {
-					return conversationTurnstileExplicitNull, nil
-				}
-				return attributeValue, nil
-			})
-			return callable, true, err
-		case "addEventListener", "removeEventListener":
-			callable, err := vm.browserCallable(func([]any) (any, error) { return conversationTurnstileUndefined, nil })
-			return callable, true, err
-		case "dispatchEvent":
-			callable, err := vm.browserCallable(func([]any) (any, error) { return true, nil })
-			return callable, true, err
-		case "getBoundingClientRect":
-			callable, err := vm.browserCallable(func([]any) (any, error) {
-				if err := vm.reserveRuntimeBytes(512); err != nil {
-					return nil, err
-				}
-				rectangle := newConversationTurnstileOrderedMap()
-				rectangle.set("x", 0)
-				rectangle.set("y", 0)
-				rectangle.set("width", value.width)
-				rectangle.set("height", value.height)
-				rectangle.set("top", 0)
-				rectangle.set("right", value.width)
-				rectangle.set("bottom", value.height)
-				rectangle.set("left", 0)
-				return rectangle, nil
-			})
-			return callable, true, err
-		}
-		if attribute, exists := value.attributes[key]; exists {
-			return attribute, true, nil
-		}
-		return conversationTurnstileUndefined, false, nil
+		return vm.domElementProperty(value, key)
 	case *conversationTurnstileCanvasContext:
-		if value == nil {
-			return conversationTurnstileUndefined, true, nil
-		}
-		switch key {
-		case "canvas":
-			return value.canvas, true, nil
-		case "getExtension":
-			callable, err := vm.browserCallable(func(args []any) (any, error) {
-				name, parseErr := vm.storageArgument(args, 0)
-				if parseErr != nil {
-					return nil, parseErr
-				}
-				if strings.EqualFold(strings.TrimSpace(name), "WEBGL_debug_renderer_info") {
-					if value.debugExtension != nil {
-						return value.debugExtension, nil
-					}
-					if err := vm.reserveRuntimeBytes(64); err != nil {
-						return nil, err
-					}
-					value.debugExtension = &conversationTurnstileWebGLExtension{}
-					return value.debugExtension, nil
-				}
-				return conversationTurnstileExplicitNull, nil
-			})
-			return callable, true, err
-		case "getParameter":
-			callable, err := vm.browserCallable(func(args []any) (any, error) {
-				parameter := float64(0)
-				if len(args) > 0 {
-					parsed, _, parseErr := vm.number(args[0])
-					if parseErr != nil {
-						return nil, parseErr
-					}
-					parameter = parsed
-				}
-				switch int(parameter) {
-				case conversationTurnstileWebGLVendor:
-					return "WebKit", nil
-				case conversationTurnstileWebGLRenderer:
-					return "WebKit WebGL", nil
-				case conversationTurnstileWebGLVersion:
-					return "WebGL 1.0 (OpenGL ES 2.0 Chromium)", nil
-				case conversationTurnstileWebGLShadingLanguageVersion:
-					return "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)", nil
-				case conversationTurnstileWebGLUnmaskedVendor:
-					return vm.browserProfile.webGLVendor, nil
-				case conversationTurnstileWebGLUnmaskedRenderer:
-					return vm.browserProfile.webGLRenderer, nil
-				default:
-					return 0, nil
-				}
-			})
-			return callable, true, err
-		case "getSupportedExtensions":
-			callable, err := vm.browserCallable(func([]any) (any, error) {
-				if err := vm.reserveRuntimeBytes(64); err != nil {
-					return nil, err
-				}
-				return conversationTurnstileArrayValue([]any{"WEBGL_debug_renderer_info"}), nil
-			})
-			return callable, true, err
-		case "VENDOR":
-			return conversationTurnstileWebGLVendor, true, nil
-		case "RENDERER":
-			return conversationTurnstileWebGLRenderer, true, nil
-		case "VERSION":
-			return conversationTurnstileWebGLVersion, true, nil
-		case "SHADING_LANGUAGE_VERSION":
-			return conversationTurnstileWebGLShadingLanguageVersion, true, nil
-		case "fillRect", "clearRect", "drawImage", "save", "restore":
-			callable, err := vm.browserCallable(func([]any) (any, error) { return conversationTurnstileUndefined, nil })
-			return callable, true, err
-		case "measureText":
-			callable, err := vm.browserCallable(func(args []any) (any, error) {
-				text := ""
-				if len(args) > 0 {
-					parsed, parseErr := vm.runtimeString(args[0])
-					if parseErr != nil {
-						return nil, parseErr
-					}
-					text = parsed
-				}
-				if err := vm.reserveRuntimeBytes(128); err != nil {
-					return nil, err
-				}
-				measurement := newConversationTurnstileOrderedMap()
-				measurement.set("width", float64(len(text))*7.5)
-				return measurement, nil
-			})
-			return callable, true, err
-		}
-		return conversationTurnstileUndefined, false, nil
+		return vm.canvasContextProperty(value, key)
 	case *conversationTurnstileWebGLExtension:
 		switch key {
 		case "UNMASKED_VENDOR_WEBGL":
@@ -525,6 +281,258 @@ func (vm *conversationTurnstileVM) browserProperty(object any, key string) (any,
 	default:
 		return nil, false, nil
 	}
+}
+
+func (vm *conversationTurnstileVM) domElementProperty(value *conversationTurnstileDOMElement, key string) (any, bool, error) {
+	if value == nil {
+		return conversationTurnstileUndefined, true, nil
+	}
+	switch key {
+	case "nodeType":
+		return 1, true, nil
+	case "nodeName", "tagName":
+		return value.tagName, true, nil
+	case "style":
+		return value.style, true, nil
+	case "children", "childNodes":
+		if err := vm.reserveRuntimeBytes(24 + len(value.children)*16); err != nil {
+			return nil, true, err
+		}
+		return conversationTurnstileArrayValue(append([]any(nil), value.children...)), true, nil
+	case "width":
+		if value.tagName == "CANVAS" {
+			return value.width, true, nil
+		}
+	case "height":
+		if value.tagName == "CANVAS" {
+			return value.height, true, nil
+		}
+	case "getContext":
+		callable, err := vm.browserCallable(func(args []any) (any, error) {
+			kind := "2d"
+			if len(args) > 0 {
+				parsed, parseErr := vm.runtimeString(args[0])
+				if parseErr != nil {
+					return nil, parseErr
+				}
+				kind = strings.ToLower(strings.TrimSpace(parsed))
+			}
+			switch kind {
+			case "2d", "webgl", "experimental-webgl", "webgl2":
+				if context := value.contexts[kind]; context != nil {
+					return context, nil
+				}
+				if err := vm.reserveRuntimeBytes(128 + len(kind)); err != nil {
+					return nil, err
+				}
+				context := &conversationTurnstileCanvasContext{vm: vm, canvas: value, kind: kind}
+				value.contexts[kind] = context
+				return context, nil
+			default:
+				return conversationTurnstileExplicitNull, nil
+			}
+		})
+		return callable, true, err
+	case "toDataURL":
+		callable, err := vm.browserCallable(func(args []any) (any, error) {
+			mime := "image/png"
+			if len(args) > 0 {
+				parsed, parseErr := vm.runtimeString(args[0])
+				if parseErr != nil {
+					return nil, parseErr
+				}
+				if strings.TrimSpace(parsed) != "" {
+					mime = parsed
+				}
+			}
+			fingerprint := fmt.Sprintf("sentinel-canvas-%s:%s:%dx%d", vm.browserProfile.version, vm.browserProfile.catalogID, value.width, value.height)
+			encoded := base64.StdEncoding.EncodeToString([]byte(fingerprint))
+			if err := vm.reserveRuntimeBytes(len(mime) + len(encoded) + 13); err != nil {
+				return nil, err
+			}
+			return "data:" + mime + ";base64," + encoded, nil
+		})
+		return callable, true, err
+	case "appendChild":
+		callable, err := vm.browserCallable(func(args []any) (any, error) {
+			child := conversationTurnstileArgument(args, 0)
+			if err := vm.reserveRuntimeBytes(16); err != nil {
+				return nil, err
+			}
+			value.children = append(value.children, child)
+			return child, nil
+		})
+		return callable, true, err
+	case "removeChild":
+		callable, err := vm.browserCallable(func(args []any) (any, error) {
+			child := conversationTurnstileArgument(args, 0)
+			for index, candidate := range value.children {
+				equal, equalErr := vm.strictEqual(candidate, child)
+				if equalErr != nil {
+					return nil, equalErr
+				}
+				if equal {
+					copy(value.children[index:], value.children[index+1:])
+					value.children = value.children[:len(value.children)-1]
+					break
+				}
+			}
+			return child, nil
+		})
+		return callable, true, err
+	case "setAttribute":
+		callable, err := vm.browserCallable(func(args []any) (any, error) {
+			name, parseErr := vm.storageArgument(args, 0)
+			if parseErr != nil {
+				return nil, parseErr
+			}
+			attributeValue, parseErr := vm.storageArgument(args, 1)
+			if parseErr != nil {
+				return nil, parseErr
+			}
+			if err := vm.reserveRuntimeBytes(len(name) + len(attributeValue)); err != nil {
+				return nil, err
+			}
+			value.attributes[name] = attributeValue
+			return conversationTurnstileUndefined, nil
+		})
+		return callable, true, err
+	case "getAttribute":
+		callable, err := vm.browserCallable(func(args []any) (any, error) {
+			name, parseErr := vm.storageArgument(args, 0)
+			if parseErr != nil {
+				return nil, parseErr
+			}
+			attributeValue, exists := value.attributes[name]
+			if !exists {
+				return conversationTurnstileExplicitNull, nil
+			}
+			return attributeValue, nil
+		})
+		return callable, true, err
+	case "addEventListener", "removeEventListener":
+		callable, err := vm.browserCallable(func([]any) (any, error) { return conversationTurnstileUndefined, nil })
+		return callable, true, err
+	case "dispatchEvent":
+		callable, err := vm.browserCallable(func([]any) (any, error) { return true, nil })
+		return callable, true, err
+	case "getBoundingClientRect":
+		callable, err := vm.browserCallable(func([]any) (any, error) {
+			if err := vm.reserveRuntimeBytes(512); err != nil {
+				return nil, err
+			}
+			rectangle := newConversationTurnstileOrderedMap()
+			rectangle.set("x", 0)
+			rectangle.set("y", 0)
+			rectangle.set("width", value.width)
+			rectangle.set("height", value.height)
+			rectangle.set("top", 0)
+			rectangle.set("right", value.width)
+			rectangle.set("bottom", value.height)
+			rectangle.set("left", 0)
+			return rectangle, nil
+		})
+		return callable, true, err
+	}
+	if attribute, exists := value.attributes[key]; exists {
+		return attribute, true, nil
+	}
+	return conversationTurnstileUndefined, false, nil
+}
+
+func (vm *conversationTurnstileVM) canvasContextProperty(value *conversationTurnstileCanvasContext, key string) (any, bool, error) {
+	if value == nil {
+		return conversationTurnstileUndefined, true, nil
+	}
+	switch key {
+	case "canvas":
+		return value.canvas, true, nil
+	case "getExtension":
+		callable, err := vm.browserCallable(func(args []any) (any, error) {
+			name, parseErr := vm.storageArgument(args, 0)
+			if parseErr != nil {
+				return nil, parseErr
+			}
+			if strings.EqualFold(strings.TrimSpace(name), "WEBGL_debug_renderer_info") {
+				if value.debugExtension != nil {
+					return value.debugExtension, nil
+				}
+				if err := vm.reserveRuntimeBytes(64); err != nil {
+					return nil, err
+				}
+				value.debugExtension = &conversationTurnstileWebGLExtension{}
+				return value.debugExtension, nil
+			}
+			return conversationTurnstileExplicitNull, nil
+		})
+		return callable, true, err
+	case "getParameter":
+		callable, err := vm.browserCallable(func(args []any) (any, error) {
+			parameter := float64(0)
+			if len(args) > 0 {
+				parsed, _, parseErr := vm.number(args[0])
+				if parseErr != nil {
+					return nil, parseErr
+				}
+				parameter = parsed
+			}
+			switch int(parameter) {
+			case conversationTurnstileWebGLVendor:
+				return "WebKit", nil
+			case conversationTurnstileWebGLRenderer:
+				return "WebKit WebGL", nil
+			case conversationTurnstileWebGLVersion:
+				return "WebGL 1.0 (OpenGL ES 2.0 Chromium)", nil
+			case conversationTurnstileWebGLShadingLanguageVersion:
+				return "WebGL GLSL ES 1.0 (OpenGL ES GLSL ES 1.0 Chromium)", nil
+			case conversationTurnstileWebGLUnmaskedVendor:
+				return vm.browserProfile.webGLVendor, nil
+			case conversationTurnstileWebGLUnmaskedRenderer:
+				return vm.browserProfile.webGLRenderer, nil
+			default:
+				return 0, nil
+			}
+		})
+		return callable, true, err
+	case "getSupportedExtensions":
+		callable, err := vm.browserCallable(func([]any) (any, error) {
+			if err := vm.reserveRuntimeBytes(64); err != nil {
+				return nil, err
+			}
+			return conversationTurnstileArrayValue([]any{"WEBGL_debug_renderer_info"}), nil
+		})
+		return callable, true, err
+	case "VENDOR":
+		return conversationTurnstileWebGLVendor, true, nil
+	case "RENDERER":
+		return conversationTurnstileWebGLRenderer, true, nil
+	case "VERSION":
+		return conversationTurnstileWebGLVersion, true, nil
+	case "SHADING_LANGUAGE_VERSION":
+		return conversationTurnstileWebGLShadingLanguageVersion, true, nil
+	case "fillRect", "clearRect", "drawImage", "save", "restore":
+		callable, err := vm.browserCallable(func([]any) (any, error) { return conversationTurnstileUndefined, nil })
+		return callable, true, err
+	case "measureText":
+		callable, err := vm.browserCallable(func(args []any) (any, error) {
+			text := ""
+			if len(args) > 0 {
+				parsed, parseErr := vm.runtimeString(args[0])
+				if parseErr != nil {
+					return nil, parseErr
+				}
+				text = parsed
+			}
+			if err := vm.reserveRuntimeBytes(128); err != nil {
+				return nil, err
+			}
+			measurement := newConversationTurnstileOrderedMap()
+			measurement.set("width", float64(len(text))*7.5)
+			return measurement, nil
+		})
+		return callable, true, err
+	}
+	return conversationTurnstileUndefined, false, nil
 }
 
 func (vm *conversationTurnstileVM) knownEnvironmentProperty(object, propertyKey any) bool {

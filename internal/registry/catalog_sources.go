@@ -283,6 +283,7 @@ func readCatalog(ctx context.Context, source, proxy string, index int, kind stri
 // Stock models follow the exact client template unless explicitly disabled.
 func prepareCodexPlans(catalog *staticModelsJSON, raw []byte, kind string) error {
 	custom := kind != "default" && kind != "embedded"
+	catalog.custom = custom
 	// Match encoding/json's field names, including case-insensitive overrides.
 	type declaration struct {
 		Update json.RawMessage `json:"support_configuration_update"`

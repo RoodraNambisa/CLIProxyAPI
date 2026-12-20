@@ -171,7 +171,7 @@ func (m *Manager) DecisionsModels(ctx context.Context, target string) map[string
 	now := time.Now()
 	m.mu.RLock()
 	var out map[string]string
-	for id := range m.providerAuthIDs[copilot.Provider] {
+	for id := range m.indexes.providers.ids[copilot.Provider] {
 		if target != "" && id != target || scoped && !allowed[id] {
 			continue
 		}

@@ -70,6 +70,32 @@ func finishManagedLogical(ctx context.Context) {
 func (m *Manager) TrafficController() *admission.Controller { return m.admission }
 func admissionRouteGroup(priority int) string               { return fmt.Sprintf("route:%d", priority) }
 
+// Both ordinary admission and sticky spillover must use the same scope
+// prefix and account for the same logical request budget across retries.
+func admissionRoutePrefix(ctx context.Context, names []string, model string) string {
+	accessScope := ""
+	if snapshot, _ := ctx.Value(clientKeyPrioritySnapshotKey{}).(*clientKeyPrioritySnapshot); snapshot != nil {
+		accessScope = fmt.Sprintf("%v/%v/%t", snapshot.policy.allowed, snapshot.policy.excluded, snapshot.policy.denyAll)
+	}
+
+	return strings.Join(names, ",") + ":" + model + ":" + accessScope + ":"
+}
+
+func (m *Manager) waitForCredential(ctx context.Context, key, group string, policy config.AdmissionQueue, opts core.Options, try func() error) error {
+	scope := logicalFrom(ctx)
+	var spent time.Duration
+	bytes := int64(cap(opts.OriginalRequest))
+	budget := &spent
+	if scope != nil {
+		budget = &scope.wait
+		bytes = max(bytes, scope.bytes)
+		scope.lease.WaitCredential(1)
+		defer scope.lease.WaitCredential(-1)
+	}
+
+	return m.admission.Queue.Do(ctx, key, group, policy, bytes, budget, try)
+}
+
 // queueSelection retries only local capacity failures and never changes routing rounds.
 func (m *Manager) queueSelection(ctx context.Context, providers []string, model string, opts core.Options, try func() error) error {
 	if m.admission == nil || !m.admission.RouteQueueEnabled.Load() {
@@ -81,11 +107,7 @@ func (m *Manager) queueSelection(ctx context.Context, providers []string, model 
 	if selector, ok := m.selectorForContext(ctx).(*SessionAffinitySelector); ok && !selector.failover {
 		target += ":" + selector.cachedStrictAuthID(ctx, strings.Join(names, ","), selectionArgForSelector(selector, model), opts)
 	}
-	accessScope := ""
-	if snapshot, _ := ctx.Value(clientKeyPrioritySnapshotKey{}).(*clientKeyPrioritySnapshot); snapshot != nil {
-		accessScope = fmt.Sprintf("%v/%v/%t", snapshot.policy.allowed, snapshot.policy.excluded, snapshot.policy.denyAll)
-	}
-	key := "route:" + strings.Join(names, ",") + ":" + model + ":" + accessScope + ":" + target + ":" + string(opts.SourceFormat)
+	key := "route:" + admissionRoutePrefix(ctx, names, model) + target + ":" + string(opts.SourceFormat)
 	group := m.admission.Queue.Group(key)
 	var blocked *authRequestLimitedError
 	var initialError error
@@ -107,19 +129,7 @@ func (m *Manager) queueSelection(ctx context.Context, providers []string, model 
 		}
 		return try()
 	}
-	scope := logicalFrom(ctx)
-	var spent time.Duration
-	bytes := int64(cap(opts.OriginalRequest))
-	budget := &spent
-	if scope != nil {
-		budget = &scope.wait
-		bytes = max(bytes, scope.bytes)
-	}
-	if scope != nil {
-		scope.lease.WaitCredential(1)
-		defer scope.lease.WaitCredential(-1)
-	}
-	return m.admission.Queue.Do(ctx, key, group, policy, bytes, budget, func() error {
+	return m.waitForCredential(ctx, key, group, policy, opts, func() error {
 		err := try()
 		b := queueCapacityBlock(err)
 		if b == nil {

@@ -19,6 +19,12 @@ func (r *UsageReporter) ObserveCodexResponse(frame []byte, eventType string) {
 	r.observeResponsesFrame(frame, eventType, false, false)
 }
 
+// ObserveResponsesTerminal reads status, incomplete reason and token counts
+// together for an already classified Responses envelope.
+func (r *UsageReporter) ObserveResponsesTerminal(frame []byte, eventType string) {
+	r.observeResponsesFrame(frame, eventType, true, false)
+}
+
 // ObserveResponsesJSON reuses the envelope walk for tokens and work evidence.
 func (r *UsageReporter) ObserveResponsesJSON(body []byte) {
 	r.observeResponsesFrame(body, "json", true, false)

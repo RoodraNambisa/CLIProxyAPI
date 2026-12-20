@@ -2,13 +2,10 @@ package helps
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	codexauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexstate"
@@ -18,7 +15,6 @@ import (
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 	auth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
-	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 )
 
@@ -230,224 +226,70 @@ func ApplyManagedState(ctx context.Context, cfg *config.Config, a *auth.Auth, mo
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var diagnostic *codexStateDiagnostic
-	if ctx != nil {
-		diagnostic, _ = ctx.Value(codexStateDiagnosticKey{}).(*codexStateDiagnostic)
-	}
+	diagnostic, _ := ctx.Value(codexStateDiagnosticKey{}).(*codexStateDiagnostic)
 	targetRespectsState := sdkaccess.CredentialTargetRespectsStatePolicy(ctx)
 	if diagnostic == nil && sdkaccess.CredentialTargetAuthID(ctx) != "" && !targetRespectsState {
 		diagnostic = &codexStateDiagnostic{mode: "auto"}
 	}
-	source := "none"
+	request := managedStateRequest{headers: headers, source: "none", targetRespectsState: targetRespectsState}
 	if headers.Get("X-Codex-Turn-State") != "" {
-		source = "configured"
+		request.source = "configured"
 	}
-	defer func() {
-		if diagnostic != nil && diagnostic.observe != nil {
-			value := headers.Get("X-Codex-Turn-State")
-			if err != nil {
-				value = ""
-			}
-			diagnostic.observe(source, value)
-		}
-	}()
-	setState := func(value string) {
-		for name := range headers {
-			if strings.EqualFold(name, "X-Codex-Turn-State") {
-				delete(headers, name)
-			}
-		}
-		if value != "" {
-			headers.Set("X-Codex-Turn-State", value)
+	if diagnostic != nil {
+		request.mode = diagnostic.mode
+		if diagnostic.observe != nil {
+			defer func() {
+				value := headers.Get("X-Codex-Turn-State")
+				if err != nil {
+					value = ""
+				}
+				diagnostic.observe(request.source, value)
+			}()
 		}
 	}
-	targetURL := ResolveCodexUpstream(a, cfg).BaseURL + "/responses"
+	var targetURL string
 	if len(targetURLs) > 0 {
 		targetURL = targetURLs[0]
+	} else {
+		targetURL = ResolveCodexUpstream(a, cfg).BaseURL + "/responses"
 	}
 	if IsStateProbe(ctx) {
-		source = "none"
+		request.source = "none"
 		return applyStateProbeHeaders(ctx, headers, targetURL)
 	}
 	if handled, errCookie := applyCookieDiagnostic(ctx, cfg, a, model, headers, targetURL); handled {
-		source = "cookie"
+		request.source = "cookie"
 		return errCookie
 	}
-	if diagnostic != nil {
-		switch diagnostic.mode {
-		case "auto":
-			setState("")
-			source = "none"
-		case "none":
-			setState("")
-			source = "none"
-		case "custom":
-			setState(diagnostic.value)
-			source = "custom"
-			return nil
-		case "acquired":
-			source = "unavailable"
-			if cfg == nil || !StateCredentialAvailable(a) {
-				return errors.New("no valid manually acquired State is available for this credential and upstream model")
-			}
-			c := StateCredential(a, model)
-			policy, _ := codexstate.DiagnosticPolicy(cfg.Codex.ManagedStateConfig(), c)
-			choice := core.RefreshCodexStateForRequest(ctx, "diagnostic:"+codexStateRequestKey(c), func(previous core.CodexStateChoice) bool {
-				return codexstate.Diagnostic.StateSelectionValid(c, previous.Value, previous.Version, previous.ExpiresAt, time.Now(), policy)
-			}, func() core.CodexStateChoice {
-				value, missing, version, eligible := codexstate.Diagnostic.PickVersionForPolicy(c, "", time.Now(), policy)
-				return core.CodexStateChoice{Value: value, Policy: missing, Version: version, Eligible: eligible, ExpiresAt: codexstate.Diagnostic.StateExpiry(c, version), Observation: stateObservationPolicy(policy)}
-			})
-			if !choice.Eligible || choice.Value == "" {
-				return errors.New("no valid manually acquired State is available for this credential and upstream model")
-			}
-			setState(choice.Value)
-			source = "acquired"
-			return nil
-		}
-	}
-	requireManaged := diagnostic != nil && diagnostic.mode == "managed"
-	unavailable := func() error {
-		source = "unavailable"
-		return errors.New("no valid managed State is available for this credential and upstream model")
+	switch request.mode {
+	case "auto", "none":
+		request.setState("")
+		request.source = "none"
+	case "custom":
+		request.setState(diagnostic.value)
+		request.source = "custom"
+		return nil
+	case "acquired":
+		return request.applyAcquired(ctx, cfg, a, model)
 	}
 	if cfg == nil || !cfg.Codex.StateOverride.Enabled {
-		if requireManaged {
-			return unavailable()
-		}
-		return nil
+		return request.missingManaged()
 	}
 	c := StateCredential(a, model)
-	inScope := false
-	for _, allowed := range ManagedStateModels(cfg, a) {
-		if allowed.Model == c.Model {
-			inScope = true
-			break
-		}
+	if !request.inScope(cfg, a, c) {
+		return request.missingManaged()
 	}
-	if !inScope && requireManaged && ManagedStateCredentialEligible(cfg, a) && ManagedStatePairAllowed(cfg, c) && codexstate.Default.HasManual(c) {
-		inScope = true
-	}
-	// Fixed tests may request unregistered models. Opt-in State rules still
-	// apply to the matching credential/model without registering it for routing.
-	if !inScope && targetRespectsState && ManagedStateCredentialEligible(cfg, a) && ManagedStatePairAllowed(cfg, c) && StateTextModel(c.Model) {
-		inScope = true
-	}
-	if !inScope {
-		if requireManaged {
-			return unavailable()
-		}
-		return nil
-	}
-	resolved, _, _ := cfg.Codex.ManagedStateConfig().PolicyFor(c.Scope())
-	if cfg.Codex.StateOverride.Rules == nil {
-		// Legacy scope was already checked against the exact registered alias.
-		// Do not recheck its spelling after resolving the upstream model.
-		resolved = cfg.Codex.ManagedStateConfig().ApplyResponseAcceptance(c.Scope(), cfg.Codex.StateOverride.ForCredential(c.Plan, c.Model))
-	}
-	if diagnostic != nil && diagnostic.mode == "none" && !resolved.CookieOnly() {
-		return nil
-	}
-	if cfg.Codex.ResolvedTurnStatePolicy() == config.CodexTurnStatePolicyStrip && !resolved.CookieOnly() {
-		if requireManaged {
-			return unavailable()
-		}
-		return nil
-	}
+	resolved := managedStatePolicy(cfg, c)
 	if resolved.CookieOnly() {
-		if cfg.Codex.AutoCookie {
-			return errors.New("Cookie-only management conflicts with codex.auto-cookie")
-		}
-		setState("")
-		if d, ok := ctx.Value(cookieDiagnosticKey{}).(cookieDiagnostic); ok && d.mode == "none" {
-			source = "none"
-			return nil
-		}
-		codexstate.StripManagedCookies(headers)
-		choice := core.RefreshCodexStateForRequest(ctx, codexStateRequestKey(c), func(previous core.CodexStateChoice) bool {
-			return previous.Cookie != nil && previous.Cookie.URL == targetURL && codexstate.Default.CookieSelectionValid(c, *previous.Cookie, time.Now(), resolved)
-		}, func() core.CodexStateChoice {
-			selection, missing, eligible := codexstate.Default.PickCookie(c, targetURL, time.Now(), resolved)
-			return core.CodexStateChoice{Policy: missing, Eligible: eligible, Version: selection.Version, Cookie: &selection, Observation: stateObservationPolicy(resolved)}
-		})
-		if choice.Cookie != nil && choice.Cookie.Header != "" {
-			existing := headers.Get("Cookie")
-			if existing != "" {
-				existing += "; "
-			}
-			headers.Set("Cookie", existing+choice.Cookie.Header)
-			source = "cookie"
-			observeCookieSelection(ctx, "managed", *choice.Cookie)
-			return nil
-		}
-		source = "unavailable"
-		if requireManaged {
-			return errors.New("no valid managed Cookie is available for this credential")
-		}
-		if diagnostic != nil && diagnostic.mode == "auto" {
-			return nil
-		}
-		if choice.Policy == "error" || choice.Policy == "hide" {
-			body, _ := json.Marshal(map[string]any{"error": map[string]string{"type": resolved.ErrorType, "code": resolved.ErrorCode, "message": resolved.ErrorMessage}})
-			if choice.Policy == "hide" && targetRespectsState {
-				body = []byte(`{"error":{"type":"service_unavailable_error","code":"auth_unavailable","message":"Selected credential has no valid Cookie"}}`)
-				return stateUnavailableError{body: string(body), status: 503}
-			}
-			return stateUnavailableError{body: string(body)}
-		}
+		return request.applyCookie(ctx, cfg, c, targetURL, resolved)
+	}
+	if request.mode == "none" {
 		return nil
 	}
-	// A retry may reuse its mutable header map. Remove a retired managed value
-	// before the missing-only mode considers it an explicit client value.
-	if previous, ok := core.CodexStateChoiceForRequest(ctx, codexStateRequestKey(c)); ok && previous.Version != 0 && previous.Value != "" && headers.Get("X-Codex-Turn-State") == previous.Value && !codexstate.Default.StateSelectionValid(c, previous.Value, previous.Version, previous.ExpiresAt, time.Now(), resolved) {
-		setState("")
+	if cfg.Codex.ResolvedTurnStatePolicy() == config.CodexTurnStatePolicyStrip {
+		return request.missingManaged()
 	}
-	choice := core.RefreshCodexStateForRequest(ctx, codexStateRequestKey(c), func(previous core.CodexStateChoice) bool {
-		return codexstate.Default.StateSelectionValid(c, previous.Value, previous.Version, previous.ExpiresAt, time.Now(), resolved)
-	}, func() core.CodexStateChoice {
-		clientState := headers.Get("X-Codex-Turn-State")
-		if requireManaged {
-			clientState = ""
-		}
-		value, policy, version, eligible := codexstate.Default.PickVersionForPolicy(c, clientState, time.Now(), resolved)
-		return core.CodexStateChoice{Value: value, Policy: policy, Version: version, Eligible: eligible, ExpiresAt: codexstate.Default.StateExpiry(c, version), Observation: stateObservationPolicy(resolved)}
-	})
-	state, policy, eligible := choice.Value, choice.Policy, choice.Eligible
-	if !eligible && targetRespectsState {
-		// Pausing acquisition must not bypass an explicitly requested admission check.
-		policy, eligible = resolved.MissingPolicy, true
-	}
-	if !eligible {
-		if requireManaged {
-			return unavailable()
-		}
-		return nil
-	}
-	if state != "" {
-		setState(state)
-		source = "managed"
-		return nil
-	}
-	if requireManaged {
-		return unavailable()
-	}
-	if policy == "" {
-		return nil
-	}
-	if diagnostic != nil && diagnostic.mode == "auto" {
-		return nil
-	}
-	log.WithFields(log.Fields{"auth_id": a.ID, "model": c.Model, "reason": "codex_state_unavailable", "action": policy}).Warn("Codex request has no valid managed state")
-	if policy != "error" && policy != "hide" {
-		return nil
-	}
-	source = "unavailable"
-	if policy == "hide" && targetRespectsState {
-		body, _ := json.Marshal(map[string]any{"error": map[string]string{"type": "service_unavailable_error", "code": "auth_unavailable", "message": "Selected credential has no valid State for model " + c.Model}})
-		return stateUnavailableError{body: string(body), status: http.StatusServiceUnavailable}
-	}
-	body, _ := json.Marshal(map[string]any{"error": map[string]string{"type": resolved.ErrorType, "code": resolved.ErrorCode, "message": resolved.ErrorMessage}})
-	return stateUnavailableError{body: string(body)}
+	return request.applyState(ctx, a, c, resolved)
 }
 
 // ObserveManagedStateCompletion counts only requests that actually sent a managed value.

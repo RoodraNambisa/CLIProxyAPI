@@ -121,7 +121,7 @@ func (m *Manager) maxRequestRetryForProviders(providers []string, capturedDefaul
 	maxRetry := 0
 	m.mu.RLock()
 	for provider := range providerSet {
-		aggregate := m.providerRetryAggregates[provider]
+		aggregate := m.indexes.providers.retries[provider]
 		effectiveRetry := defaultRetry
 		if aggregate != nil && aggregate.authCount > 0 {
 			effectiveRetry = aggregate.maxOverride

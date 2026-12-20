@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -406,30 +407,11 @@ func (e *ChatGPTWebExecutor) pollChatGPTWebImageConversation(ctx context.Context
 	polls := e.imagePollCycle()
 	pollContext, cancelPolls := context.WithCancel(newChatGPTWebImageTaskPollContext(ctx))
 	defer polls.close(cancelPolls)
-	lastStableSignature := chatGPTWebImageReferenceSignature(accumulator)
-	stableSnapshots := 0
-	var lastConversationErr error
-	conversationTerminal := false
-	emptyTerminalSnapshots := 0
 	baseAccumulator, errClone := helps.MergeChatGPTWebImageAccumulators(nil, accumulator)
 	if errClone != nil {
 		return errClone
 	}
-	var conversationSnapshot *helps.ChatGPTWebImageAccumulator
-	rebuildAccumulator := func() error {
-		merged, errMerge := helps.MergeChatGPTWebImageAccumulators(baseAccumulator, polls.taskSnapshot)
-		if errMerge != nil {
-			return errMerge
-		}
-		merged, errMerge = helps.MergeChatGPTWebImageAccumulators(merged, conversationSnapshot)
-		if errMerge != nil {
-			return errMerge
-		}
-		*accumulator = *merged
-		filterChatGPTWebInputImageIDs(accumulator, inputIDs)
-		return nil
-	}
-
+	s := chatGPTWebImageSettlement{polls: &polls, delay: e.imageSettleWait, output: accumulator, base: baseAccumulator, inputIDs: inputIDs, signature: chatGPTWebImageReferenceSignature(accumulator)}
 	for {
 		if errCtx := ctx.Err(); errCtx != nil {
 			return errCtx
@@ -437,14 +419,14 @@ func (e *ChatGPTWebExecutor) pollChatGPTWebImageConversation(ctx context.Context
 		now := time.Now()
 		if !polls.taskFallbackAt.IsZero() && !now.Before(polls.taskFallbackAt) {
 			if !polls.requestRefresh() {
-				taskStable := polls.taskStateKnown && polls.taskState.AllTerminal() && polls.stableTaskSnapshots >= 2
-				outputCount := chatGPTWebImageOutputCount(accumulator)
+				taskStable := polls.stableTask()
+				outputCount := chatGPTWebImageOutputCount(s.output)
 				if taskStable && (outputCount > 0 || polls.lastTaskFailure != "") &&
-					!chatGPTWebImageHasUniqueReferences(conversationSnapshot, polls.taskSnapshot) {
+					!chatGPTWebImageHasUniqueReferences(s.snapshot, polls.taskSnapshot) {
 					if outputCount == 0 {
 						return chatGPTWebImageFailureError(polls.lastTaskFailure)
 					}
-					accumulator.Terminal = true
+					s.output.Terminal = true
 					return nil
 				}
 				polls.taskFallbackAt = time.Time{}
@@ -461,116 +443,28 @@ func (e *ChatGPTWebExecutor) pollChatGPTWebImageConversation(ctx context.Context
 		}
 
 		if polls.exhausted() {
-			outputCount := chatGPTWebImageOutputCount(accumulator)
-			taskStable := polls.taskStateKnown && polls.taskState.AllTerminal() && polls.stableTaskSnapshots >= 2
-			if outputCount > 0 && (conversationTerminal || taskStable) {
-				accumulator.Terminal = true
-				return nil
-			}
-			if taskStable && polls.lastTaskFailure != "" {
-				return chatGPTWebImageFailureError(polls.lastTaskFailure)
-			}
-			if lastConversationErr != nil {
-				return lastConversationErr
-			}
-			if polls.lastTaskFailure != "" {
-				return chatGPTWebImageFailureError(polls.lastTaskFailure)
-			}
-			break
+			return s.exhausted()
 		}
-
 		events, errWait := polls.wait(ctx, now)
 		if errWait != nil {
 			return errWait
 		}
 		now = time.Now()
 
-		if events.taskReady {
-			var memoryErr *chatGPTWebImageMemoryCapacityError
-			if errors.As(events.task.err, &memoryErr) {
-				return events.task.err
-			}
-			var limitErr *helps.ChatGPTWebResponseLimitError
-			if errors.As(events.task.err, &limitErr) {
-				return events.task.err
-			}
-			if chatGPTWebImagePollAuthenticationError(events.task.err) {
-				return events.task.err
-			}
-			if errUpdate := polls.applyTask(ctx, events.task, now, rebuildAccumulator); errUpdate != nil {
-				return errUpdate
-			}
+		if errUpdate := polls.applyResults(ctx, events, now, s.rebuild); errUpdate != nil {
+			return errUpdate
 		}
-
 		if events.conversationReady {
-			var memoryErr *chatGPTWebImageMemoryCapacityError
-			if errors.As(events.conversation.err, &memoryErr) {
-				return events.conversation.err
-			}
-			if chatGPTWebImagePollAuthenticationError(events.conversation.err) {
-				return events.conversation.err
-			}
-			if events.conversation.err == nil {
-				lastConversationErr = nil
-				conversationAccumulator := events.conversation.accumulator
-				conversationTerminal = conversationAccumulator.Terminal
-				conversationFailure := conversationAccumulator.FailureStatus
-				conversationSnapshot = conversationAccumulator
-				if errRebuild := rebuildAccumulator(); errRebuild != nil {
-					return errRebuild
-				}
-				conversationOutputCount := chatGPTWebImageOutputCount(conversationAccumulator)
-				outputCount := chatGPTWebImageOutputCount(accumulator)
-				if conversationFailure != "" && conversationTerminal {
-					return chatGPTWebImageFailureError(conversationFailure)
-				}
-				if outputCount > 0 {
-					emptyTerminalSnapshots = 0
-					if polls.taskStateKnown && polls.taskState.HasPending() && !conversationTerminal {
-						lastStableSignature = ""
-						stableSnapshots = 0
-					} else {
-						signature := chatGPTWebImageReferenceSignature(accumulator)
-						if signature != "" && signature == lastStableSignature {
-							stableSnapshots++
-						} else {
-							lastStableSignature = signature
-							stableSnapshots = 0
-						}
-					}
-					if conversationTerminal && stableSnapshots >= 1 {
-						return nil
-					}
-					if len(accumulator.SedimentIDs) > 0 && (!polls.taskStateKnown || !polls.taskState.HasPending()) && stableSnapshots >= 1 {
-						return nil
-					}
-					delay := e.imagePollInterval
-					if conversationOutputCount > 0 && e.imageSettleWait > delay {
-						delay = e.imageSettleWait
-					}
-					polls.nextConversationPollAt = now.Add(delay)
-				} else {
-					polls.nextConversationPollAt = now.Add(e.imagePollInterval)
-					if conversationTerminal {
-						emptyTerminalSnapshots++
-					} else {
-						emptyTerminalSnapshots = 0
-					}
-				}
-				polls.finishRefresh(now)
-			} else {
-				lastConversationErr = events.conversation.err
-				var limitErr *helps.ChatGPTWebResponseLimitError
-				if errors.As(events.conversation.err, &limitErr) {
-					return events.conversation.err
-				}
+			if events.conversation.err != nil {
+				s.lastErr = events.conversation.err
 				polls.conversationError(ctx, events.conversation, now)
+			} else if done, err := s.observe(events.conversation.accumulator, now); done || err != nil {
+				return err
 			}
 		}
-
 		// An empty terminal conversation can precede the task's image reference.
 		// Do not cancel an in-flight task lookup on the strength of one snapshot.
-		if conversationTerminal && emptyTerminalSnapshots >= 2 && chatGPTWebImageOutputCount(accumulator) == 0 &&
+		if s.terminal && s.empty >= 2 && chatGPTWebImageOutputCount(s.output) == 0 &&
 			(polls.taskPoll == nil && (!polls.tasksEnabled || (polls.taskStateKnown && !polls.taskState.HasPending()))) {
 			// Cancellation can also disable the task source while processing an
 			// error. It must not count as evidence of a successful empty turn.
@@ -583,24 +477,115 @@ func (e *ChatGPTWebExecutor) pollChatGPTWebImageConversation(ctx context.Context
 			helps.LogWithRequestID(ctx).WithFields(log.Fields{
 				"provider": "chatgpt-web", "stage": "settle", "code": chatGPTWebImageErrorNoOutput,
 				"conversation_polls": polls.conversationPolls, "task_polls": polls.taskPolls,
-				"empty_terminal_snapshots": emptyTerminalSnapshots, "tasks_enabled": polls.tasksEnabled,
+				"empty_terminal_snapshots": s.empty, "tasks_enabled": polls.tasksEnabled,
 				"task_state_known": polls.taskStateKnown,
 			}).Warn("chatgpt web image lookup confirmed terminal conversation without output")
 			return newChatGPTWebImageNoOutputResultError()
 		}
+		polls.scheduleFallback(now, e.imageSettleWait, !s.terminal || s.stable >= 1, s.snapshot)
+	}
+}
 
-		conversationStable := !conversationTerminal || stableSnapshots >= 1
-		if polls.stableTaskSnapshots >= 2 && conversationStable && !polls.needsRefresh &&
-			!chatGPTWebImageHasUniqueReferences(conversationSnapshot, polls.taskSnapshot) && polls.taskFallbackAt.IsZero() {
-			polls.refreshed = false
-			polls.taskFallbackAt = now.Add(e.imageSettleWait)
-		}
+// Synchronous settlement keeps the input snapshot immutable so a replaced
+// or rejected poll can be removed without retaining stale references.
+type chatGPTWebImageSettlement struct {
+	polls                  *chatGPTWebImagePollCycle
+	delay                  time.Duration
+	base, output, snapshot *helps.ChatGPTWebImageAccumulator
+	inputIDs               map[string]struct{}
+	signature              string
+	stable, empty          int
+	terminal               bool
+	lastErr                error
+}
+
+func (s *chatGPTWebImageSettlement) rebuild() error {
+	merged, errMerge := helps.MergeChatGPTWebImageAccumulators(s.base, s.polls.taskSnapshot)
+	if errMerge != nil {
+		return errMerge
+	}
+	merged, errMerge = helps.MergeChatGPTWebImageAccumulators(merged, s.snapshot)
+	if errMerge != nil {
+		return errMerge
+	}
+	*s.output = *merged
+	filterChatGPTWebInputImageIDs(s.output, s.inputIDs)
+	return nil
+}
+
+func (s *chatGPTWebImageSettlement) exhausted() error {
+	polls := s.polls
+	outputCount := chatGPTWebImageOutputCount(s.output)
+	taskStable := polls.stableTask()
+	if outputCount > 0 && (s.terminal || taskStable) {
+		s.output.Terminal = true
+		return nil
+	}
+	if taskStable && polls.lastTaskFailure != "" {
+		return chatGPTWebImageFailureError(polls.lastTaskFailure)
+	}
+	if s.lastErr != nil {
+		return s.lastErr
+	}
+	if polls.lastTaskFailure != "" {
+		return chatGPTWebImageFailureError(polls.lastTaskFailure)
 	}
 	chatGPTWebImageProtocolMetrics.allSourcesExhaustedWithoutOutput.Add(1)
 	return newChatGPTWebImageSettleStatusError(
 		chatGPTWebImageErrorPollUnsettled,
 		fmt.Sprintf("chatgpt web image generation remained incomplete after %d polls", polls.maxPolls),
 	)
+}
+
+func (s *chatGPTWebImageSettlement) observe(conversationAccumulator *helps.ChatGPTWebImageAccumulator, now time.Time) (bool, error) {
+	polls := s.polls
+	s.lastErr = nil
+	s.terminal = conversationAccumulator.Terminal
+	conversationFailure := conversationAccumulator.FailureStatus
+	s.snapshot = conversationAccumulator
+	if errRebuild := s.rebuild(); errRebuild != nil {
+		return false, errRebuild
+	}
+	conversationOutputCount := chatGPTWebImageOutputCount(conversationAccumulator)
+	outputCount := chatGPTWebImageOutputCount(s.output)
+	if conversationFailure != "" && s.terminal {
+		return false, chatGPTWebImageFailureError(conversationFailure)
+	}
+	if outputCount > 0 {
+		s.empty = 0
+		if polls.taskStateKnown && polls.taskState.HasPending() && !s.terminal {
+			s.signature = ""
+			s.stable = 0
+		} else {
+			signature := chatGPTWebImageReferenceSignature(s.output)
+			if signature != "" && signature == s.signature {
+				s.stable++
+			} else {
+				s.signature = signature
+				s.stable = 0
+			}
+		}
+		if s.terminal && s.stable >= 1 {
+			return true, nil
+		}
+		if len(s.output.SedimentIDs) > 0 && (!polls.taskStateKnown || !polls.taskState.HasPending()) && s.stable >= 1 {
+			return true, nil
+		}
+		delay := polls.interval
+		if conversationOutputCount > 0 && s.delay > delay {
+			delay = s.delay
+		}
+		polls.nextConversationPollAt = now.Add(delay)
+	} else {
+		polls.nextConversationPollAt = now.Add(polls.interval)
+		if s.terminal {
+			s.empty++
+		} else {
+			s.empty = 0
+		}
+	}
+	polls.finishRefresh(now)
+	return false, nil
 }
 
 func chatGPTWebImageTaskQueryFatal(ctx context.Context, err error) bool {
@@ -710,13 +695,35 @@ func readChatGPTWebPollResponseBody(ctx context.Context, response *fhttp.Respons
 	if response == nil {
 		return nil, nil, errors.New("chatgpt web response is nil")
 	}
+	if response.StatusCode >= 200 && response.StatusCode < 300 && (response.ContentLength <= 0 || response.Uncompressed) {
+		return readUnknownWebPollBody(ctx, response.Body, maxBytes)
+	}
 	estimatedBytes := response.ContentLength
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		estimatedBytes = chatGPTWebMaxErrorBodyBytes
-	} else if estimatedBytes <= 0 || estimatedBytes > int64(maxBytes) {
+	} else if estimatedBytes > int64(maxBytes) {
 		estimatedBytes = int64(maxBytes)
 	}
 	estimatedBytes = saturatingChatGPTWebImageMultiply(estimatedBytes, 2)
+	release, errAcquire := acquireWebPollMemory(ctx, estimatedBytes)
+	if errAcquire != nil {
+		if response.Body != nil {
+			_ = response.Body.Close()
+		}
+		return nil, nil, errAcquire
+	}
+	data, err := readChatGPTWebResponseBody(response, maxBytes)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return data, release, nil
+}
+
+func acquireWebPollMemory(ctx context.Context, estimatedBytes int64) (func(), error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	var release func()
 	var errAcquire error
 	if leases := helps.ChatGPTWebImageMemoryLeaseSetFromContext(ctx); leases != nil {
@@ -729,18 +736,49 @@ func readChatGPTWebPollResponseBody(ctx context.Context, response *fhttp.Respons
 		}
 	}
 	if errAcquire != nil {
-		if response.Body != nil {
-			_ = response.Body.Close()
-		}
 		if errors.Is(errAcquire, context.Canceled) || errors.Is(errAcquire, context.DeadlineExceeded) {
-			return nil, nil, errAcquire
+			return nil, errAcquire
 		}
-		return nil, nil, &chatGPTWebImageMemoryCapacityError{stage: "settle"}
+		return nil, &chatGPTWebImageMemoryCapacityError{stage: "settle"}
 	}
-	data, err := readChatGPTWebResponseBody(response, maxBytes)
-	if err != nil {
+	return release, nil
+}
+
+// A decompressed response can have no Content-Length, even for a small
+// status document. Reserve before growing and keep the same 2x headroom
+// for decoding. On success the consumer owns the reservations until done.
+func readUnknownWebPollBody(ctx context.Context, body io.ReadCloser, maxBytes int) ([]byte, func(), error) {
+	if body == nil {
+		return nil, nil, errors.New("chatgpt web response body is nil")
+	}
+	var reservations []func()
+	release := func() {
+		for i := len(reservations) - 1; i >= 0; i-- {
+			reservations[i]()
+		}
+	}
+	data, errRead := helps.ReadWebPollBytes(ctx, body, maxBytes, func(growth int) error {
+		unlock, errAcquire := acquireWebPollMemory(ctx, 2*int64(growth))
+		if errAcquire != nil {
+			return errAcquire
+		}
+		reservations = append(reservations, unlock)
+		return nil
+	})
+	errClose := body.Close()
+	if errRead != nil {
 		release()
-		return nil, nil, err
+		if errors.Is(errRead, helps.ErrWebPollBodyTooLarge) {
+			return nil, nil, chatGPTWebResponseBodyLimitError(maxBytes)
+		}
+		return nil, nil, errRead
 	}
-	return data, release, nil
+	if errClose != nil {
+		release()
+		return nil, nil, fmt.Errorf("close chatgpt web response body: %w", errClose)
+	}
+	if len(reservations) == 1 {
+		return data, reservations[0], nil
+	}
+	return data, sync.OnceFunc(release), nil
 }
