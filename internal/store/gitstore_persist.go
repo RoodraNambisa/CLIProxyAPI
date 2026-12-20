@@ -87,33 +87,11 @@ func (s *GitTokenStore) PersistAuthFiles(ctx context.Context, message string, pa
 			log.WithError(errUnlock).Error("git token store: unlock auth root after persistence")
 		}
 	}()
-	pathUnlocks := make([]func(), 0, len(pathLockTargets))
-	targetUnlocks := make([]func() error, 0, len(persistentLockTargets))
-	defer func() {
-		for i := len(targetUnlocks) - 1; i >= 0; i-- {
-			resultErr = errors.Join(resultErr, targetUnlocks[i]())
-		}
-		for i := len(pathUnlocks) - 1; i >= 0; i-- {
-			pathUnlocks[i]()
-		}
-	}()
-	for _, path := range pathLockTargets {
-		unlockPath, errPathLock := authfileguard.LockContext(ctx, path)
-		if errPathLock != nil {
-			return fmt.Errorf("git token store: lock auth path for persistence: %w", errPathLock)
-		}
-		pathUnlocks = append(pathUnlocks, unlockPath)
+	unlockFiles, errLock := lockGitAuthFiles(ctx, root, pathLockTargets, persistentLockTargets)
+	if errLock != nil {
+		return errLock
 	}
-	for _, targetPath := range persistentLockTargets {
-		if errMkdir := mkdirAuthDirectoriesAtRoot(root, filepath.Dir(targetPath), 0o700); errMkdir != nil {
-			return fmt.Errorf("git token store: create auth target parent for persistence: %w", errMkdir)
-		}
-		unlockTarget, errTargetLock := authfileguard.LockRootTargetContext(ctx, root, targetPath)
-		if errTargetLock != nil {
-			return fmt.Errorf("git token store: lock persistent auth target for persistence: %w", errTargetLock)
-		}
-		targetUnlocks = append(targetUnlocks, unlockTarget)
-	}
+	defer func() { resultErr = errors.Join(resultErr, unlockFiles()) }()
 
 	remoteState, errRemote := s.remoteBranchPreconditionLocked(ctx)
 	if errRemote != nil {
@@ -238,51 +216,6 @@ func reconcileGitWatcherDelete(ctx context.Context, root *os.Root, repoDir, rel 
 	}
 
 	return false, nil
-}
-
-func gitAuthPersistenceLockTargets(root *os.Root, repoDir string, relativePaths []string) ([]string, []string, error) {
-	if root == nil {
-		return nil, nil, errors.New("git token store: auth root is nil")
-	}
-	pathsByIdentity := make(map[string]string, len(relativePaths))
-	targetsByIdentity := make(map[string]string, len(relativePaths))
-	for _, relativePath := range relativePaths {
-		targetPath := filepath.FromSlash(relativePath)
-		path := filepath.Join(repoDir, targetPath)
-		pathIdentity := authfileguard.PathIdentity(path)
-		if pathIdentity == "" {
-			return nil, nil, fmt.Errorf("git token store: empty auth path identity for %q", relativePath)
-		}
-		if _, exists := pathsByIdentity[pathIdentity]; !exists {
-			pathsByIdentity[pathIdentity] = path
-		}
-		targetIdentity, errIdentity := authfileguard.RootTargetLockIdentity(root, targetPath)
-		if errIdentity != nil {
-			return nil, nil, fmt.Errorf("git token store: resolve persistent auth target identity: %w", errIdentity)
-		}
-		if _, exists := targetsByIdentity[targetIdentity]; !exists {
-			targetsByIdentity[targetIdentity] = targetPath
-		}
-	}
-	pathIdentities := make([]string, 0, len(pathsByIdentity))
-	for identity := range pathsByIdentity {
-		pathIdentities = append(pathIdentities, identity)
-	}
-	sort.Strings(pathIdentities)
-	pathTargets := make([]string, 0, len(pathIdentities))
-	for _, identity := range pathIdentities {
-		pathTargets = append(pathTargets, pathsByIdentity[identity])
-	}
-	targetIdentities := make([]string, 0, len(targetsByIdentity))
-	for identity := range targetsByIdentity {
-		targetIdentities = append(targetIdentities, identity)
-	}
-	sort.Strings(targetIdentities)
-	targetTargets := make([]string, 0, len(targetIdentities))
-	for _, identity := range targetIdentities {
-		targetTargets = append(targetTargets, targetsByIdentity[identity])
-	}
-	return pathTargets, targetTargets, nil
 }
 
 func rejectRetiredGeminiCLIAuthGitRemoteMutation(repoDir string, remoteState gitRemotePrecondition, rel string) error {
