@@ -62,7 +62,7 @@ func (s *responsesWebsocketConnection) planRoute(h *OpenAIResponsesAPIHandler, c
 			pin = ""
 		}
 	}
-	parent := gjson.GetBytes(payload, "previous_response_id")
+	parent := websocketParentField(payload)
 	previousID := strings.TrimSpace(parent.String())
 	resume := s.conversations.resume
 	if resume != nil && previousID != resume.id {

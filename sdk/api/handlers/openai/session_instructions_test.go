@@ -72,3 +72,20 @@ func TestLongHistoryDefaultsMatchDirectLookup(t *testing.T) {
 		}
 	}
 }
+
+func TestWebsocketParentFieldMatchesEnvelope(t *testing.T) {
+	for _, key := range []string{`"previous_response_id"`, `"previous_\u0072esponse_id"`} {
+		for _, value := range []string{`null`, `false`, `""`, `"prior"`, `"prior\n\\value"`} {
+			body := `"input":[{"type":"message","role":"user","content":"` + strings.Repeat(`x:\":\\\t`, 4096) + `"}]`
+			field := key + " : " + value
+			for _, fields := range []string{field + "," + body, body + "," + field, body + `,"nested":{` + field + "}", body} {
+				payload := []byte("{" + fields + "}")
+				got := websocketParentField(payload)
+				direct := gjson.GetBytes(payload, "previous_response_id")
+				if !gjson.ValidBytes(payload) || got.Raw != direct.Raw || got.Str != direct.Str || got.Exists() != direct.Exists() {
+					t.Fatalf("parent %s %s: lookup %q, direct %q", key, value, got.Raw, direct.Raw)
+				}
+			}
+		}
+	}
+}

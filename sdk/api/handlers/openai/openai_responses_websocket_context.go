@@ -13,8 +13,18 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+// Full HTTP-style replays frequently omit a parent. Only skip a lookup
+// when the whole envelope cannot contain the key. Preserve a missing field,
+// an explicit null and an empty string as distinct protocol states.
+func websocketParentField(payload []byte) gjson.Result {
+	if len(payload) >= 16<<10 && !util.JSONMayContainAnyField(payload, "previous_response_id") {
+		return gjson.Result{}
+	}
+	return gjson.GetBytes(payload, "previous_response_id")
+}
+
 func normalizeResponsesWebsocketRequestWithContext(raw, previous, output []byte, lastResponseID string, incremental bool) ([]byte, []byte, *interfaces.ErrorMessage) {
-	previousID := strings.TrimSpace(gjson.GetBytes(raw, "previous_response_id").String())
+	previousID := strings.TrimSpace(websocketParentField(raw).String())
 
 	replayRequired := func() ([]byte, []byte, *interfaces.ErrorMessage) {
 		return nil, previous, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: executor.NewUpstreamWebsocketReplayRequiredError()}
@@ -27,7 +37,7 @@ func normalizeResponsesWebsocketRequestWithContext(raw, previous, output []byte,
 	if previousID != "" && incremental && len(previous) != 0 {
 		return normalizeResponsesWebsocketRequestWithMode(raw, previous, output, true)
 	}
-	previousWasIncremental := strings.TrimSpace(gjson.GetBytes(previous, "previous_response_id").String()) != ""
+	previousWasIncremental := strings.TrimSpace(websocketParentField(previous).String()) != ""
 	if previousID != "" {
 		// Local HTTP history may replace a previous_response_id only when that
 		// history is complete and belongs to exactly the referenced response.

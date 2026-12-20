@@ -62,16 +62,18 @@ func (states *responsesWebsocketConversations) selectTurn(c *gin.Context, payloa
 	if c != nil && c.Request != nil {
 		headers = c.Request.Header
 	}
-	scope := states.requestScope(payload, headers)
+	previous := websocketParentField(payload).Str
+	scope := states.requestScope(payload, headers, previous)
 	var warm *responsesWebsocketConversation
 	if scope.Kind == "turn" {
-		parent := gjson.GetBytes(payload, "previous_response_id").Str
+		parent := previous
 		if strings.HasPrefix(parent, "resp_prewarm_") {
 			warmScope := scope
 			warmScope.Kind = "prewarm"
 			if owner := states.states[warmScope.Key()]; owner != nil && owner.lastResponseID == parent && len(owner.lastRequest) > 0 {
 				warm = owner
 				payload, _ = sjson.DeleteBytes(payload, "previous_response_id")
+				previous = websocketParentField(payload).Str
 				payload = helps.InheritCodexWebsocketRouting(payload, owner.lastRequest)
 			}
 		}
@@ -96,7 +98,6 @@ func (states *responsesWebsocketConversations) selectTurn(c *gin.Context, payloa
 		states.states[key] = state
 		states.order = append(states.order, key)
 	}
-	previous := gjson.GetBytes(payload, "previous_response_id").Str
 	resuming := states.resume != nil && previous == states.resume.id
 	modelField := gjson.GetBytes(payload, "model")
 	model := modelField.String()
@@ -155,7 +156,7 @@ func (states *responsesWebsocketConversations) responseOwner(responseID string) 
 	return owner
 }
 
-func (states *responsesWebsocketConversations) requestScope(payload []byte, headers http.Header) helps.CodexRequestScope {
+func (states *responsesWebsocketConversations) requestScope(payload []byte, headers http.Header, parentID string) helps.CodexRequestScope {
 	explicit := helps.SnapshotCodexRequestScope(payload)
 	baseline := helps.SnapshotCodexRequestScope(nil, headers)
 	fallback := states.lastScope
@@ -169,7 +170,7 @@ func (states *responsesWebsocketConversations) requestScope(payload []byte, head
 	}
 	generate := gjson.GetBytes(payload, "generate")
 	hasKind := strings.TrimSpace(turn.Get("request_kind").String()) != "" || strings.TrimSpace(metadata.Get("request_kind").String()) != "" || (generate.Exists() && !generate.Bool())
-	owner := states.responseOwner(gjson.GetBytes(payload, "previous_response_id").Str)
+	owner := states.responseOwner(parentID)
 	compatibleOwner := owner != nil && (explicit.ThreadID == "" || explicit.ThreadID == owner.scope.ThreadID) && (explicit.SessionID == "" || explicit.SessionID == owner.scope.SessionID)
 	if compatibleOwner {
 		fallback = owner.scope

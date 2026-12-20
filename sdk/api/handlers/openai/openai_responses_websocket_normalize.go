@@ -80,7 +80,7 @@ func normalizeResponseSubsequentRequest(rawJSON []byte, lastRequest []byte, last
 
 	// A fresh create can replace history without explicit compaction markers.
 	// A referenced turn still needs its full history when changing credentials.
-	prev := strings.TrimSpace(gjson.GetBytes(rawJSON, "previous_response_id").String())
+	prev := strings.TrimSpace(websocketParentField(rawJSON).String())
 	freshCreate := prev == "" && strings.TrimSpace(gjson.GetBytes(rawJSON, "type").String()) == wsRequestTypeCreate
 	if shouldReplaceWebsocketTranscript(rawJSON, nextInput) ||
 		(freshCreate && websocketHasUnansweredToolCalls(lastResponseOutput, nextInput)) {
@@ -109,7 +109,7 @@ func shouldReplaceWebsocketTranscript(rawJSON []byte, nextInput gjson.Result) bo
 	if requestType != wsRequestTypeCreate && requestType != wsRequestTypeAppend {
 		return false
 	}
-	previousResponseID := gjson.GetBytes(rawJSON, "previous_response_id")
+	previousResponseID := websocketParentField(rawJSON)
 	if strings.TrimSpace(previousResponseID.String()) != "" {
 		return false
 	}
@@ -208,7 +208,7 @@ func (s *responsesWebsocketConnection) prewarm(c *gin.Context, h *OpenAIResponse
 }
 
 func shouldHandleResponsesWebsocketPrewarmLocally(rawJSON []byte, allowIncrementalInputWithPreviousResponseID bool) bool {
-	if allowIncrementalInputWithPreviousResponseID || gjson.GetBytes(rawJSON, "previous_response_id").Str != "" {
+	if allowIncrementalInputWithPreviousResponseID || websocketParentField(rawJSON).Str != "" {
 		return false
 	}
 	if strings.TrimSpace(gjson.GetBytes(rawJSON, "type").String()) != wsRequestTypeCreate {
