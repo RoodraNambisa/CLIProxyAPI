@@ -199,7 +199,7 @@ func copilotDeleteJSONDocIfExists(doc *jsondoc.Doc, path string) error {
 	return doc.Delete(path)
 }
 func CopilotIterateStreamLines(payload []byte, fn func(line []byte)) {
-	for _, line := range bytes.Split(payload, []byte("\n")) {
+	for line := range bytes.SplitSeq(payload, []byte("\n")) {
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) == 0 {
 			continue
