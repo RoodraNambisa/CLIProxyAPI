@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -694,13 +695,35 @@ func readChatGPTWebPollResponseBody(ctx context.Context, response *fhttp.Respons
 	if response == nil {
 		return nil, nil, errors.New("chatgpt web response is nil")
 	}
+	if response.StatusCode >= 200 && response.StatusCode < 300 && (response.ContentLength <= 0 || response.Uncompressed) {
+		return readUnknownWebPollBody(ctx, response.Body, maxBytes)
+	}
 	estimatedBytes := response.ContentLength
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		estimatedBytes = chatGPTWebMaxErrorBodyBytes
-	} else if estimatedBytes <= 0 || estimatedBytes > int64(maxBytes) {
+	} else if estimatedBytes > int64(maxBytes) {
 		estimatedBytes = int64(maxBytes)
 	}
 	estimatedBytes = saturatingChatGPTWebImageMultiply(estimatedBytes, 2)
+	release, errAcquire := acquireWebPollMemory(ctx, estimatedBytes)
+	if errAcquire != nil {
+		if response.Body != nil {
+			_ = response.Body.Close()
+		}
+		return nil, nil, errAcquire
+	}
+	data, err := readChatGPTWebResponseBody(response, maxBytes)
+	if err != nil {
+		release()
+		return nil, nil, err
+	}
+	return data, release, nil
+}
+
+func acquireWebPollMemory(ctx context.Context, estimatedBytes int64) (func(), error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	var release func()
 	var errAcquire error
 	if leases := helps.ChatGPTWebImageMemoryLeaseSetFromContext(ctx); leases != nil {
@@ -713,18 +736,49 @@ func readChatGPTWebPollResponseBody(ctx context.Context, response *fhttp.Respons
 		}
 	}
 	if errAcquire != nil {
-		if response.Body != nil {
-			_ = response.Body.Close()
-		}
 		if errors.Is(errAcquire, context.Canceled) || errors.Is(errAcquire, context.DeadlineExceeded) {
-			return nil, nil, errAcquire
+			return nil, errAcquire
 		}
-		return nil, nil, &chatGPTWebImageMemoryCapacityError{stage: "settle"}
+		return nil, &chatGPTWebImageMemoryCapacityError{stage: "settle"}
 	}
-	data, err := readChatGPTWebResponseBody(response, maxBytes)
-	if err != nil {
+	return release, nil
+}
+
+// A decompressed response can have no Content-Length, even for a small
+// status document. Reserve before growing and keep the same 2x headroom
+// for decoding. On success the consumer owns the reservations until done.
+func readUnknownWebPollBody(ctx context.Context, body io.ReadCloser, maxBytes int) ([]byte, func(), error) {
+	if body == nil {
+		return nil, nil, errors.New("chatgpt web response body is nil")
+	}
+	var reservations []func()
+	release := func() {
+		for i := len(reservations) - 1; i >= 0; i-- {
+			reservations[i]()
+		}
+	}
+	data, errRead := helps.ReadWebPollBytes(ctx, body, maxBytes, func(growth int) error {
+		unlock, errAcquire := acquireWebPollMemory(ctx, 2*int64(growth))
+		if errAcquire != nil {
+			return errAcquire
+		}
+		reservations = append(reservations, unlock)
+		return nil
+	})
+	errClose := body.Close()
+	if errRead != nil {
 		release()
-		return nil, nil, err
+		if errors.Is(errRead, helps.ErrWebPollBodyTooLarge) {
+			return nil, nil, chatGPTWebResponseBodyLimitError(maxBytes)
+		}
+		return nil, nil, errRead
 	}
-	return data, release, nil
+	if errClose != nil {
+		release()
+		return nil, nil, fmt.Errorf("close chatgpt web response body: %w", errClose)
+	}
+	if len(reservations) == 1 {
+		return data, reservations[0], nil
+	}
+	return data, sync.OnceFunc(release), nil
 }
