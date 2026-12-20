@@ -8,6 +8,12 @@
 
 ```sh
 git -C ../models fetch origin main
+go run ./tools/catalogsync -source ../models -ref origin/main -check
+```
+
+检查只读工作区与上游提交。内容或清单不同会返回非零状态。先确认差异来自上游更新，保留有意的本地改动。确认需要更新时再写入。
+
+```sh
 go run ./tools/catalogsync -source ../models -ref origin/main
 git diff --stat -- internal/registry/models
 go test ./tools/catalogsync ./internal/registry ./sdk/cliproxy ./sdk/api/handlers/openai

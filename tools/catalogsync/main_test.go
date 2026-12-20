@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -52,5 +54,49 @@ func TestImportDropsOnlyExcludedSettings(t *testing.T) {
 	}
 	if _, err = prepare("models.json", []byte("{}")); err == nil {
 		t.Fatal("accepted incomplete source")
+	}
+}
+
+func TestReviewExactRevisionWithoutEditing(t *testing.T) {
+	source, out := t.TempDir(), t.TempDir()
+	write := func(dir, name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = source
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_AUTHOR_NAME=Fixture", "GIT_COMMITTER_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.invalid", "GIT_COMMITTER_EMAIL=fixture@example.invalid")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("fixture: %s: %v", output, err)
+		}
+	}
+	git("init", "-q")
+	write(source, catalogs[0], `{"codex-free":[{}],"codex-plus":[{}],"codex-pro":[{}],"codex-team":[{}]}`)
+	write(source, catalogs[1], `{"models":[{"slug":"test"}]}`)
+	write(source, catalogs[2], `{"devin":[{"id":"fixture"}]}`)
+	git("add", "-f", ".")
+	git("commit", "-qm", "fixture")
+	if err := syncCatalogs(source, "HEAD", out, false); err != nil {
+		t.Fatal(err)
+	}
+	write(source, catalogs[0], "uncommitted changes")
+	if err := syncCatalogs(source, "HEAD", out, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range append(slices.Clone(catalogs), "catalog.lock.json") {
+		write(out, name, "local")
+		if err := syncCatalogs(source, "HEAD", out, true); err == nil {
+			t.Fatalf("%s changed without detection", name)
+		}
+		if data, err := os.ReadFile(filepath.Join(out, name)); err != nil || string(data) != "local" {
+			t.Fatal("check changed output")
+		}
+		if err := syncCatalogs(source, "HEAD", out, false); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

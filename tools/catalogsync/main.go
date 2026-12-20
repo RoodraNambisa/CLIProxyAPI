@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/tidwall/sjson"
@@ -36,18 +37,19 @@ func digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) 
 func main() {
 	source := flag.String("source", "", "local router-for-me/models Git checkout")
 	ref := flag.String("ref", "HEAD", "commit to import from the checkout")
+	check := flag.Bool("check", false, "compare all bundled files and the manifest without writing")
 	flag.Parse()
 	if *source == "" || flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := syncCatalogs(*source, *ref, outputDir); err != nil {
+	if err := syncCatalogs(*source, *ref, outputDir, *check); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func syncCatalogs(source, ref, dir string) error {
+func syncCatalogs(source, ref, dir string, check bool) error {
 	rev, err := exec.Command("git", "-C", source, "rev-parse", "--verify", "--end-of-options", ref+"^{commit}").Output()
 	if err != nil {
 		return fmt.Errorf("resolve catalog revision: %w", err)
@@ -70,13 +72,27 @@ func syncCatalogs(source, ref, dir string) error {
 	if errJSON != nil {
 		return errJSON
 	}
-	// Write the lock last. An interrupted import is detectable by the offline test.
-	for _, name := range catalogs {
-		if errWrite := os.WriteFile(filepath.Join(dir, name), content[name], 0o644); errWrite != nil {
+	content["catalog.lock.json"] = append(encoded, '\n')
+	// Publish the lock last so that an interrupted sync is detected.
+	for _, name := range append(slices.Clone(catalogs), "catalog.lock.json") {
+		path := filepath.Join(dir, name)
+		data := content[name]
+		if check {
+			existing, errRead := os.ReadFile(path)
+			if errRead != nil {
+				return errRead
+			}
+			if !bytes.Equal(existing, data) {
+				return fmt.Errorf("%s differs from upstream revision %s; review and sync the catalogs", name, lock.Revision)
+			}
+			continue
+		}
+		if errWrite := os.WriteFile(path, data, 0644); errWrite != nil {
 			return errWrite
 		}
 	}
-	return os.WriteFile(filepath.Join(dir, "catalog.lock.json"), append(encoded, '\n'), 0o644)
+	fmt.Printf("catalog revision %s matches bundled files\n", lock.Revision)
+	return nil
 }
 
 func prepare(name string, raw []byte) ([]byte, error) {
