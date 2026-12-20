@@ -148,7 +148,7 @@ func (m *Manager) setConfigLocked(cfg *internalconfig.Config) {
 	policy.channelTiers = channelTiers
 	policy.codexResponseGuard = cfg.Codex.ResponseGuard.Clone()
 	m.routingPolicy.Store(policy)
-	if m.backingPathAuthDir != strings.TrimSpace(cfg.AuthDir) {
+	if m.indexes.files.root != strings.TrimSpace(cfg.AuthDir) {
 		m.rebuildBackingPathIndexLocked(cfg)
 	}
 	m.mu.Unlock()

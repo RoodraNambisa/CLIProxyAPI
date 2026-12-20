@@ -47,7 +47,7 @@ func (m *Manager) SessionBindings(index string) ([]SessionBinding, bool) {
 	// Keep sorting, formatting and manager lookups outside the hot cache lock.
 	appendRow := func(id, kind, provider, model string, version uint64, expires time.Time) {
 		m.mu.RLock()
-		authIndex := m.authIndexesByID[id]
+		authIndex := m.indexes.byID[id]
 		m.mu.RUnlock()
 		if index != "" && index != authIndex {
 			return

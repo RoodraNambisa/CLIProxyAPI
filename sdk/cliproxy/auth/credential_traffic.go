@@ -66,7 +66,7 @@ func (m *Manager) CredentialTrafficWithQuota(indexes []string, now time.Time, en
 
 func (m *Manager) credentialTrafficAt(index string, now time.Time, enabled bool, known string) (CredentialTrafficSnapshot, bool) {
 	m.mu.RLock()
-	ids := m.authIDsByIndex[index]
+	ids := m.indexes.byIndex[index]
 	unique := len(ids) == 1
 	var a Auth
 	found := false

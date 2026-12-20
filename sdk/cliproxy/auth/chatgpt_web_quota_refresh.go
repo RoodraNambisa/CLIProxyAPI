@@ -60,10 +60,10 @@ func (m *Manager) preferChatGPTWebImageQuotaErrorForCandidates(
 		candidateIDs[pinnedAuthID] = struct{}{}
 	} else {
 		for provider := range providerSet {
-			ids := m.providerAuthIDs[provider]
+			ids := m.indexes.providers.ids[provider]
 			if provider == chatgptwebauth.Provider {
-				ids = make(map[string]struct{}, len(m.chatGPTWebImageBlockedIDs))
-				for authID, instanceID := range m.chatGPTWebImageBlockedIDs {
+				ids = make(map[string]struct{}, len(m.indexes.images.blocked))
+				for authID, instanceID := range m.indexes.images.blocked {
 					candidate := m.auths[authID]
 					if candidate != nil && candidate.RuntimeInstanceID() == instanceID {
 						ids[authID] = struct{}{}
@@ -204,7 +204,7 @@ func (m *Manager) pruneChatGPTWebImageBlockedIndex(entries map[string]string, no
 			continue
 		}
 		if !chatGPTWebImageMayBeBlocked(current, now) {
-			delete(m.chatGPTWebImageBlockedIDs, authID)
+			delete(m.indexes.images.blocked, authID)
 		}
 	}
 }

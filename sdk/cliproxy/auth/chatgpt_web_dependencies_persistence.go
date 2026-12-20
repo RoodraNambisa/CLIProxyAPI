@@ -105,8 +105,8 @@ func (m *Manager) PersistedAuthSnapshot(ctx context.Context) ([]*Auth, error) {
 		if stable {
 			m.rebuildAuthIndexesLocked(auths, true)
 		} else {
-			m.dependencyIndexComplete = false
-			m.chatGPTWebIdentityComplete = false
+			m.indexes.relations.complete = false
+			m.indexes.relations.identitiesComplete = false
 		}
 		m.mu.Unlock()
 		if stable {

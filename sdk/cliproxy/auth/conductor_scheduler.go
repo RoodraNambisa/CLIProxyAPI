@@ -93,7 +93,7 @@ func (m *Manager) refreshSchedulerRoute(providers []string, model string) {
 	candidates := make([]string, 0)
 	m.mu.RLock()
 	for _, providerKey := range providerKeys {
-		for authID := range m.providerAuthIDs[providerKey] {
+		for authID := range m.indexes.providers.ids[providerKey] {
 			if _, ok := supported[authID]; ok {
 				continue
 			}

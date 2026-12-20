@@ -99,7 +99,7 @@ func (m *Manager) register(ctx context.Context, auth *Auth, requireAbsent bool) 
 	if chatGPTWebRegistrationEmail(auth) != "" {
 		m.mu.RLock()
 		conflict := m.chatGPTWebCredentialConflictLocked(auth.ID, auth)
-		identityIndexComplete := m.chatGPTWebIdentityComplete
+		identityIndexComplete := m.indexes.relations.identitiesComplete
 		m.mu.RUnlock()
 		if conflict {
 			unlockPersist()
@@ -116,7 +116,7 @@ func (m *Manager) register(ctx context.Context, auth *Auth, requireAbsent bool) 
 				return nil, ErrChatGPTWebEmailAlreadyExists
 			}
 			m.mu.RLock()
-			identityIndexComplete = m.chatGPTWebIdentityComplete
+			identityIndexComplete = m.indexes.relations.identitiesComplete
 			m.mu.RUnlock()
 		}
 		if requireAbsent && identityIndexComplete {
@@ -151,7 +151,7 @@ func (m *Manager) register(ctx context.Context, auth *Auth, requireAbsent bool) 
 	var replaced *Auth
 	m.mu.Lock()
 	if m.shouldPersistAuth(ctx, auth) {
-		m.installPersistedAuthIndexLocked(auth)
+		m.indexes.relations.store(auth)
 	}
 	existing := m.auths[auth.ID]
 	credentialChanged = prepareChatGPTWebCredentialReplacement(existing, auth, replacementNow)
@@ -269,7 +269,7 @@ func (m *Manager) canonicalizeNewChatGPTWebAuth(ctx context.Context, auth *Auth)
 func (m *Manager) chatGPTWebCredentialConflictLocked(authID string, auth *Auth) bool {
 	candidateIDs := make(map[string]struct{})
 	for _, key := range chatGPTWebIdentityIndexKeys(auth) {
-		for id := range m.chatGPTWebIdentityIDs[key] {
+		for id := range m.indexes.relations.identityOwners[key] {
 			if id != authID {
 				candidateIDs[id] = struct{}{}
 			}
@@ -278,7 +278,7 @@ func (m *Manager) chatGPTWebCredentialConflictLocked(authID string, auth *Auth) 
 	for id := range candidateIDs {
 		candidate := m.auths[id]
 		if candidate == nil {
-			candidate = m.persistedAuthsByID[id]
+			candidate = m.indexes.relations.persisted[id]
 		}
 		if candidate != nil && ChatGPTWebCredentialIdentityConflict(candidate, auth) {
 			return true
@@ -385,7 +385,7 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
 	var drainReplacement bool
 	m.mu.Lock()
 	if m.shouldPersistAuth(ctx, auth) {
-		m.installPersistedAuthIndexLocked(auth)
+		m.indexes.relations.store(auth)
 	}
 	existing := m.auths[auth.ID]
 	credentialChanged = prepareChatGPTWebCredentialReplacement(existing, auth, replacementNow)

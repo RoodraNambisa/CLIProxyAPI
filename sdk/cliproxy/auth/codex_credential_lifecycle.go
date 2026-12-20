@@ -85,7 +85,7 @@ func (m *Manager) CodexRecoverySource(expected *Auth) (Store, uint64, bool) {
 	defer m.mu.RUnlock()
 	current := m.auths[expected.ID]
 	if !requestPreparationMatchesCurrent(current, expected) || current.Index != expected.Index ||
-		len(m.authIDsByIndex[expected.Index]) != 1 || current.RuntimeInstanceRetired() {
+		len(m.indexes.byIndex[expected.Index]) != 1 || current.RuntimeInstanceRetired() {
 		return nil, 0, false
 	}
 	return m.store, m.storeRevision, true

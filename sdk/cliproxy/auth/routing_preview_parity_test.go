@@ -278,8 +278,8 @@ func BenchmarkRoutingPreviewRuleScale(b *testing.B) {
 			for i := range 10000 {
 				a := previewCredential(fmt.Sprintf("%06d", i), 4)
 				a.EnsureIndex()
-				m.managementAuthCatalog[a.ID] = a
-				m.authIDsByIndex[a.Index] = map[string]struct{}{a.ID: {}}
+				m.indexes.management[a.ID] = a
+				m.indexes.byIndex[a.Index] = map[string]struct{}{a.ID: {}}
 				s.authProviders[a.ID] = "codex"
 				provider.auths[a.ID] = buildScheduledAuthMetaWithSupportedModels(a, support)
 			}
@@ -419,8 +419,8 @@ func BenchmarkRoutingPreviewCompatCatalog(b *testing.B) {
 			for i := range keys {
 				a := &Auth{ID: keys[i].CredentialID, Provider: "compat", Index: fmt.Sprintf("%016x", i+1), Status: StatusActive,
 					Attributes: map[string]string{"api_key": keys[i].APIKey, "compat_name": "compat", "provider_key": "compat", "config_kind": "openai", "config_id": keys[i].CredentialID, "config_revision": "fixture"}}
-				m.managementAuthCatalog[a.ID] = managementAuthCatalogSummary(a, "")
-				m.authIDsByIndex[a.Index] = map[string]struct{}{a.ID: {}}
+				m.indexes.management[a.ID] = managementAuthCatalogSummary(a, "")
+				m.indexes.byIndex[a.Index] = map[string]struct{}{a.ID: {}}
 				m.scheduler.authProviders[a.ID] = "compat"
 				provider.auths[a.ID] = buildScheduledAuthMetaWithSupportedModels(a, support)
 			}

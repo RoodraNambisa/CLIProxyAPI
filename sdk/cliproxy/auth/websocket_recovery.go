@@ -81,7 +81,7 @@ func (m *Manager) websocketRecoveryIDs(providers []string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		for _, source := range sources {
 			m.mu.RLock()
-			for id := range m.providerAuthIDs[source] {
+			for id := range m.indexes.providers.ids[source] {
 				m.mu.RUnlock()
 				if !yield(id) {
 					return

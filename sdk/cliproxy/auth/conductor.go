@@ -217,40 +217,11 @@ type Manager struct {
 	loadMu             sync.Mutex
 	mu                 sync.RWMutex
 	auths              map[string]*Auth
-	// backingPathAuthIDs indexes runtime auths by their normalized backing path.
-	// All fields in this block are protected by mu and are updated atomically
-	// with auths through installAuthLocked and removeAuthLocked.
-	backingPathAuthIDs         map[string]map[string]struct{}
-	backingPathByAuthID        map[string]string
-	backingPathAuthDir         string
-	providerAuthIDs            map[string]map[string]struct{}
-	providerByAuthID           map[string]string
-	providerPrefixedAuthIDs    map[string]map[string]struct{}
-	providerRetryByAuthID      map[string]providerRequestRetryEntry
-	providerRetryAggregates    map[string]*providerRequestRetryAggregate
-	chatGPTWebImageBlockedIDs  map[string]string
-	chatGPTWebImageQuotaChecks map[string]chatGPTWebImageQuotaCheck
-	chatGPTWebImageQuotaHeap   chatGPTWebImageQuotaCheckHeap
-	chatGPTWebQuotaGeneration  uint64
-	authIndexesByID            map[string]string
-	authIDsByIndex             map[string]map[string]struct{}
-	credentialTargets          credentialTargetIndex
-	managedFileAuthIDs         map[string]map[string]struct{}
-	managedFileKeysByAuthID    map[string][]string
-	managementAuthCatalog      map[string]*Auth
-	usageAuthCatalog           map[string]UsageAuthInfo
-	managementCatalogRevision  uint64
-	authPlanTypesByID          map[string]string
-	dependencyAuthsByID        map[string]*Auth
-	dependencySourceIDs        map[string]map[string]struct{}
-	dependencyDependentIDs     map[string]map[string]struct{}
-	dependencyIndexComplete    bool
-	chatGPTWebIdentityIDs      map[string]map[string]struct{}
-	chatGPTWebIdentityKeysByID map[string][]string
-	persistedAuthsByID         map[string]*Auth
-	chatGPTWebIdentityComplete bool
-	authIndexRevision          uint64
-	publishingSelections       atomic.Int64
+	// indexes and auths are replaced under the same mu. Secondary state
+	// is never assembled in a second, partially initialized Manager.
+	indexes              credentialIndexes
+	authIndexRevision    uint64
+	publishingSelections atomic.Int64
 	// persistedAuthRevision changes only when the authoritative store view is
 	// mutated or invalidated. Runtime-only status updates must not force an
 	// expensive full-store refresh of the ChatGPT Web identity index.
@@ -271,12 +242,9 @@ type Manager struct {
 	executorsClosed     bool
 	executorsCloseDone  chan struct{}
 	executorsCloseErr   error
-	// sessionCleanups quarantines auth IDs while stale executor sessions are being closed.
-	sessionCleanups  map[string]int
-	maintenanceAuths map[string]*authMaintenanceState
-	libraryCleanup   *LibraryCleanupManager
-	// sessionCleanupInstances tracks retired instances until their auth ID leaves quarantine.
-	sessionCleanupInstances map[string]map[*authInstanceState]struct{}
+	cleanups            sessionCleanups
+	maintenanceAuths    map[string]*authMaintenanceState
+	libraryCleanup      *LibraryCleanupManager
 	// providerOffsets tracks per-model provider rotation state for multi-provider routing.
 	providerOffsets map[string]int
 
@@ -373,32 +341,8 @@ func NewManager(store Store, selector Selector, hook Hook) *Manager {
 		executors:                   make(map[string]ProviderExecutor),
 		selector:                    selector,
 		auths:                       make(map[string]*Auth),
-		backingPathAuthIDs:          make(map[string]map[string]struct{}),
-		backingPathByAuthID:         make(map[string]string),
-		providerAuthIDs:             make(map[string]map[string]struct{}),
-		providerByAuthID:            make(map[string]string),
-		providerPrefixedAuthIDs:     make(map[string]map[string]struct{}),
-		providerRetryByAuthID:       make(map[string]providerRequestRetryEntry),
-		providerRetryAggregates:     make(map[string]*providerRequestRetryAggregate),
-		chatGPTWebImageBlockedIDs:   make(map[string]string),
-		chatGPTWebImageQuotaChecks:  make(map[string]chatGPTWebImageQuotaCheck),
-		authIndexesByID:             make(map[string]string),
-		authIDsByIndex:              make(map[string]map[string]struct{}),
-		managedFileAuthIDs:          make(map[string]map[string]struct{}),
-		managedFileKeysByAuthID:     make(map[string][]string),
-		managementAuthCatalog:       make(map[string]*Auth),
-		usageAuthCatalog:            make(map[string]UsageAuthInfo),
-		managementCatalogRevision:   1,
-		authPlanTypesByID:           make(map[string]string),
-		dependencyAuthsByID:         make(map[string]*Auth),
-		dependencySourceIDs:         make(map[string]map[string]struct{}),
-		dependencyDependentIDs:      make(map[string]map[string]struct{}),
-		chatGPTWebIdentityIDs:       make(map[string]map[string]struct{}),
-		chatGPTWebIdentityKeysByID:  make(map[string][]string),
-		persistedAuthsByID:          make(map[string]*Auth),
+		indexes:                     newCredentialIndexes(),
 		storeRevision:               1,
-		sessionCleanups:             make(map[string]int),
-		sessionCleanupInstances:     make(map[string]map[*authInstanceState]struct{}),
 		refreshExecutions:           make(map[*authInstanceState]map[chan struct{}]struct{}),
 		refreshCleanupWait:          refreshShutdownTimeout,
 		refreshCommitAttemptTimeout: refreshCommitTimeout,

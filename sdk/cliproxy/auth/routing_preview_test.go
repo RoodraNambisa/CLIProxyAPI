@@ -244,8 +244,8 @@ func BenchmarkRoutingPreview(b *testing.B) {
 			for i := range n {
 				a := previewCredential(fmt.Sprintf("%06d", i), i%5)
 				a.EnsureIndex()
-				m.managementAuthCatalog[a.ID] = a
-				m.authIDsByIndex[a.Index] = map[string]struct{}{a.ID: {}}
+				m.indexes.management[a.ID] = a
+				m.indexes.byIndex[a.Index] = map[string]struct{}{a.ID: {}}
 				s.authProviders[a.ID] = "codex"
 				provider.auths[a.ID] = buildScheduledAuthMetaWithSupportedModels(a, support)
 			}
