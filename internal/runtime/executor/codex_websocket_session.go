@@ -164,8 +164,16 @@ func (s *codexWebsocketSession) setActive(ch chan codexWebsocketRead) {
 }
 
 func (s *codexWebsocketSession) setActiveForConn(ch chan codexWebsocketRead, conn *websocket.Conn) {
+	if s.activateReader(ch, conn) && ch != nil {
+		extendCodexWebsocketReadDeadline(conn)
+	}
+}
+
+// activateReader binds one attempt to a reader without imposing a
+// provider-specific idle deadline.
+func (s *codexWebsocketSession) activateReader(ch chan codexWebsocketRead, conn *websocket.Conn) bool {
 	if s == nil {
-		return
+		return false
 	}
 	s.activeMu.Lock()
 	// The reader starts at upgrade and can exit before activation. Publish
@@ -178,7 +186,7 @@ func (s *codexWebsocketSession) setActiveForConn(ch chan codexWebsocketRead, con
 		default:
 		}
 		close(ch)
-		return
+		return false
 	}
 	if s.activeCancel != nil {
 		s.activeCancel()
@@ -193,9 +201,7 @@ func (s *codexWebsocketSession) setActiveForConn(ch chan codexWebsocketRead, con
 		s.activeCancel = activeCancel
 	}
 	s.activeMu.Unlock()
-	if ch != nil {
-		extendCodexWebsocketReadDeadline(conn)
-	}
+	return true
 }
 
 func (s *codexWebsocketSession) replaceActiveForConn(ch chan codexWebsocketRead, oldConn, newConn *websocket.Conn) chan codexWebsocketRead {

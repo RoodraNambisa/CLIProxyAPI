@@ -209,6 +209,7 @@ func (e *XAIWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *cl
 		sess.pendingProxyIdentity = ""
 		previousHandshake := sess.xaiHandshake
 		sess.connMu.Unlock()
+		closeHTTPResponseBody(resp, "xai websockets executor: close unused handshake response body")
 		if errClose := conn.Close(); errClose != nil {
 			log.Errorf("xai websockets executor: close websocket error: %v", errClose)
 		}
@@ -269,6 +270,9 @@ func configureXAIWebsocketConn(sess *codexWebsocketSession, conn *websocket.Conn
 	if sess == nil || conn == nil {
 		return
 	}
+	sess.activeMu.Lock()
+	sess.terminalConn, sess.terminalErr = nil, nil
+	sess.activeMu.Unlock()
 	conn.SetPingHandler(func(appData string) error {
 		// WriteControl may run concurrently with payload writes. Holding writeMu
 		// here starves pongs while a large request is being transmitted.
@@ -318,42 +322,36 @@ func (e *XAIWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, co
 	}
 	for {
 		msgType, payload, errRead := conn.ReadMessage()
-		if errRead != nil {
-			ch, done := sess.activeForConn(conn)
-			if ch != nil {
-				select {
-				case ch <- codexWebsocketRead{conn: conn, err: errRead}:
-				case <-done:
-				default:
+		if errRead != nil || msgType == websocket.BinaryMessage {
+			reason := "upstream_disconnected"
+			if errRead == nil {
+				reason = "unexpected_binary"
+				errRead = fmt.Errorf("xai websockets executor: unexpected binary message")
+			}
+			sess.connMu.Lock()
+			if sess.conn == conn {
+				sess.activeMu.Lock()
+				sess.terminalConn, sess.terminalErr = conn, errRead
+				sess.activeMu.Unlock()
+			}
+			sess.connMu.Unlock()
+			invalidate := func() { e.invalidateUpstreamConn(sess, conn, reason, errRead) }
+			if ch, done := sess.activeForConn(conn); ch != nil {
+				if helps.SendTerminalWebsocketRead(ch, done, codexWebsocketRead{conn: conn, err: errRead}, invalidate) {
+					invalidate = nil
 				}
 				if sess.clearActiveForConn(ch, conn) {
 					close(ch)
 				}
 			}
-			e.invalidateUpstreamConn(sess, conn, "upstream_disconnected", errRead)
+			if invalidate != nil {
+				invalidate()
+			}
 			return
 		}
-
 		if msgType != websocket.TextMessage {
-			if msgType == websocket.BinaryMessage {
-				errBinary := fmt.Errorf("xai websockets executor: unexpected binary message")
-				ch, done := sess.activeForConn(conn)
-				if ch != nil {
-					select {
-					case ch <- codexWebsocketRead{conn: conn, err: errBinary}:
-					case <-done:
-					default:
-					}
-					if sess.clearActiveForConn(ch, conn) {
-						close(ch)
-					}
-				}
-				e.invalidateUpstreamConn(sess, conn, "unexpected_binary", errBinary)
-				return
-			}
 			continue
 		}
-
 		ch, done := sess.activeForConn(conn)
 		if ch == nil {
 			continue

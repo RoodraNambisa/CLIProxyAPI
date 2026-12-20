@@ -1,7 +1,6 @@
 package executor
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -16,7 +15,6 @@ import (
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 func (e *XAIWebsocketsExecutor) CloseExecutionSession(sessionID string) {
@@ -105,22 +103,6 @@ func closeXAIWebsocketSession(sess *codexWebsocketSession, reason string) {
 	}
 }
 
-func buildXAIWebsocketRequestBody(body []byte) []byte {
-	if len(body) == 0 {
-		return nil
-	}
-	wsReqBody := bytes.Clone(body)
-	wsReqBody, _ = sjson.SetBytes(wsReqBody, "type", "response.create")
-	wsReqBody, _ = sjson.DeleteBytes(wsReqBody, "stream")
-	wsReqBody, _ = sjson.DeleteBytes(wsReqBody, "stream_options")
-	wsReqBody, _ = sjson.DeleteBytes(wsReqBody, "background")
-	wsReqBody, _ = sjson.SetBytes(wsReqBody, "store", true)
-	if strings.TrimSpace(gjson.GetBytes(wsReqBody, "previous_response_id").String()) != "" {
-		wsReqBody, _ = sjson.DeleteBytes(wsReqBody, "instructions")
-	}
-	return wsReqBody
-}
-
 func buildXAIResponsesWebsocketURL(httpURL string) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(httpURL))
 	if err != nil {
@@ -189,7 +171,7 @@ func logXAIWebsocketRequest(ctx context.Context, sessionID string, authID string
 		strings.TrimSpace(gjson.GetBytes(payload, "type").String()),
 		strings.TrimSpace(gjson.GetBytes(payload, "previous_response_id").String()),
 		generateValue,
-		len(gjson.GetBytes(payload, "input").Array()),
+		gjson.GetBytes(payload, "input.#").Int(),
 	)
 }
 

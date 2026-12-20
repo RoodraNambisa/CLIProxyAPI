@@ -179,3 +179,64 @@ func testXAIAbandonedTurn(t *testing.T, cause string) {
 		t.Fatalf("stale turn or unexpected reconnect, connections=%d payloads=%q errors=%v", connections.Load(), payloads, errs)
 	}
 }
+
+func TestXAIReaderKeepsDisconnectBeforeActivationAndAfterFullQueue(t *testing.T) {
+	for _, queued := range []int{0, codexWebsocketReadBuffer} {
+		t.Run(fmt.Sprint(queued), func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+				conn, err := up.Upgrade(w, r, nil)
+				if err != nil {
+					return
+				}
+				defer conn.Close()
+				for i := range queued {
+					if err := conn.WriteMessage(websocket.TextMessage, []byte(fmt.Sprint(i))); err != nil {
+						return
+					}
+				}
+				_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, "fixture"))
+			}))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			conn, hs, err := websocket.DefaultDialer.DialContext(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			closeHTTPResponseBody(hs, "close fixture handshake")
+			sess := &codexWebsocketSession{conn: conn, readerConn: conn, upstreamDisconnectCh: make(chan error, 1)}
+			ch := make(chan codexWebsocketRead, codexWebsocketReadBuffer)
+			defer sess.clearActiveForConn(ch, conn)
+			if queued > 0 {
+				sess.activateReader(ch, conn)
+			}
+			exec := NewXAIWebsocketsExecutor(&config.Config{})
+			done := make(chan struct{})
+			go func() { defer close(done); exec.readUpstreamLoop(sess, conn) }()
+			select {
+			case <-sess.upstreamDisconnectCh:
+			case <-ctx.Done():
+				t.Fatal("reader failed to report disconnect")
+			}
+			if queued == 0 && sess.activateReader(ch, conn) {
+				t.Fatal("registered a reader that already exited")
+			}
+			for i := range queued {
+				_, data, err := readXAIWebsocketMessage(ctx, sess, conn, ch)
+				if err != nil || string(data) != fmt.Sprint(i) {
+					t.Fatalf("frame %d lost: %v", i, err)
+				}
+			}
+			if _, _, err := readXAIWebsocketMessage(ctx, sess, conn, ch); !websocket.IsCloseError(err, websocket.CloseGoingAway) {
+				t.Fatalf("lost original close cause: %v", err)
+			}
+			select {
+			case <-done:
+			case <-ctx.Done():
+				t.Fatal("reader not released")
+			}
+		})
+	}
+}

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
@@ -196,165 +195,50 @@ func (e *XAIWebsocketsExecutor) executeStream(ctx context.Context, auth *cliprox
 	wsHeaders.Set("x-grok-model-override", prepared.baseModel)
 	e.applyPreparedXAIHeaders(ctx, auth, wsHeaders, prepared, opts)
 
-	var authID, authLabel, authType, authValue string
-	if auth != nil {
-		authID = auth.ID
-		authLabel = auth.Label
-		authType, authValue = auth.AccountInfo()
-	}
 	if selectedAuthInstanceRetired(opts) {
 		return nil, errXAIWebsocketSessionTerminated
 	}
 	if idMapper != nil {
 		prepared.body = idMapper.upstreamRequestPayload(prepared.body)
 	}
-	wsReqBody := buildXAIWebsocketRequestBody(prepared.body)
-	warmupRequest := xaiWebsocketGenerateFalse(wsReqBody)
-
-	wsReqLog := helps.UpstreamRequestLog{
-		URL:       wsURL,
-		Method:    "WEBSOCKET",
-		Headers:   wsHeaders.Clone(),
-		Body:      wsReqBody,
-		Provider:  e.Identifier(),
-		AuthID:    authID,
-		AuthLabel: authLabel,
-		AuthType:  authType,
-		AuthValue: authValue,
+	wsReqBody, errBody := helps.XAIWebsocketBody(prepared.body)
+	if errBody != nil {
+		return nil, statusErr{code: http.StatusBadRequest, skipAuthResult: true, msg: errBody.Error()}
 	}
-	helps.RecordAPIWebsocketRequest(ctx, e.cfg, wsReqLog)
-	logXAIWebsocketRequest(ctx, executionSessionID, authID, wsURL, wsReqBody)
-
-	conn, respHS, errDial := e.ensureUpstreamConn(ctx, auth, sess, authID, wsURL, wsHeaders)
-	var upstreamHeaders http.Header
-	if respHS != nil {
-		upstreamHeaders = respHS.Header.Clone()
+	var authID string
+	if auth != nil {
+		authID = auth.ID
 	}
-	if errDial != nil {
-		bodyErr := websocketHandshakeBody(respHS)
-		if respHS != nil {
-			helps.RecordAPIWebsocketUpgradeRejection(ctx, e.cfg, websocketUpgradeRequestLog(wsReqLog), respHS.StatusCode, respHS.Header.Clone(), bodyErr)
-		}
-		if respHS != nil && respHS.StatusCode > 0 {
-			return nil, xaiStatusErrFromResponse(respHS.StatusCode, bodyErr, respHS.Header, time.Now())
-		}
-		helps.RecordAPIWebsocketError(ctx, e.cfg, "dial", errDial)
-		return nil, errDial
+	stream := &xaiWebsocketStreamTurn{
+		sess: sess, state: state, idMapper: idMapper, releaseTurn: releaseTurn,
+		executionSessionID: executionSessionID, authID: authID, wsURL: wsURL,
+		warmupRequest: xaiWebsocketGenerateFalse(wsReqBody), wsReqBody: wsReqBody, prepared: prepared, reporter: reporter,
+		metadata: opts.Metadata, model: req.Model,
 	}
-	recordAPIWebsocketHandshake(ctx, e.cfg, respHS)
-	reporter.StartResponseTTFT()
-
-	var closeSessionless func()
-	if sess == nil {
-		logXAIWebsocketConnected(executionSessionID, authID, wsURL)
-		closeConn := sync.OnceFunc(func() {
-			if errClose := conn.Close(); errClose != nil {
-				log.WithError(errClose).Debug("xai websockets executor: close request socket")
-			}
-		})
-		stop := context.AfterFunc(ctx, closeConn)
-		closeSessionless = func() {
-			stop()
-			closeConn()
-		}
-		defer func() {
-			if !turnTransferred {
-				closeSessionless()
-			}
-		}()
-	}
-
-	var readCh chan codexWebsocketRead
-	if sess != nil {
-		readCh = make(chan codexWebsocketRead, 4096)
-		sess.setActiveForConn(readCh, conn)
-	}
-
-	errSend := writeCurrentXAIWebsocketMessage(ctx, auth, sess, conn, wsReqBody)
+	upstreamHeaders, reconnected, errSend := e.sendWebsocketTurn(ctx, stream, auth, opts, wsHeaders, required)
 	if errSend != nil {
-		helps.RecordAPIWebsocketError(ctx, e.cfg, "send", errSend)
-		if sess != nil {
-			sess.clearActiveForConn(readCh, conn)
-			if required {
-				e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "send_error", errSend)
-				return nil, helps.CodexWebsocketReplayError(ctx, errSend)
-			}
-			e.invalidateUpstreamConn(sess, conn, "send_error", errSend)
-			if cliproxyexecutor.SingleAttempt(ctx) {
-				return nil, errSend
-			}
-			if plan := helps.XAIPlanFromOptions(opts); plan != nil {
-				plan.ApplyAttemptHeader(wsHeaders)
-			}
-			connRetry, respHSRetry, errDialRetry := e.ensureUpstreamConn(ctx, auth, sess, authID, wsURL, wsHeaders)
-			if errDialRetry != nil || connRetry == nil {
-				bodyErrRetry := websocketHandshakeBody(respHSRetry)
-				closeHTTPResponseBody(respHSRetry, "xai websockets executor: close handshake response body error")
-				helps.RecordAPIWebsocketError(ctx, e.cfg, "dial_retry", errDialRetry)
-				sess.clearActive(readCh)
-				if respHSRetry != nil && respHSRetry.StatusCode > 0 {
-					return nil, xaiStatusErrFromResponse(respHSRetry.StatusCode, bodyErrRetry, respHSRetry.Header, time.Now())
-				}
-				return nil, errDialRetry
-			}
-			readCh = make(chan codexWebsocketRead, 4096)
-			sess.setActiveForConn(readCh, connRetry)
-			wsReqBodyRetry := buildXAIWebsocketRequestBody(prepared.body)
-			helps.RecordAPIWebsocketRequest(ctx, e.cfg, helps.UpstreamRequestLog{
-				URL:       wsURL,
-				Method:    "WEBSOCKET",
-				Headers:   wsHeaders.Clone(),
-				Body:      wsReqBodyRetry,
-				Provider:  e.Identifier(),
-				AuthID:    authID,
-				AuthLabel: authLabel,
-				AuthType:  authType,
-				AuthValue: authValue,
-			})
-			logXAIWebsocketRequest(ctx, executionSessionID, authID, wsURL, wsReqBodyRetry)
-			recordAPIWebsocketHandshake(ctx, e.cfg, respHSRetry)
-			reporter.StartResponseTTFT()
-			if errSendRetry := writeCurrentXAIWebsocketMessage(ctx, auth, sess, connRetry, wsReqBodyRetry); errSendRetry != nil {
-				helps.RecordAPIWebsocketError(ctx, e.cfg, "send_retry", errSendRetry)
-				e.invalidateUpstreamConn(sess, connRetry, "send_error", errSendRetry)
-				sess.clearActive(readCh)
-				return nil, errSendRetry
-			}
-			conn = connRetry
-			wsReqBody = wsReqBodyRetry
-		} else {
-			logXAIWebsocketDisconnected(executionSessionID, authID, wsURL, "send_error", errSend)
-			return nil, errSend
-		}
+		return nil, errSend
 	}
-
 	connection, recovery := "reused", ""
-	if respHS != nil || errSend != nil || sess == nil {
+	if upstreamHeaders != nil || reconnected || sess == nil {
 		connection = "new"
 		turn.MarkConnectionChanged()
 		if turn != nil && turn.PreviousAuthID != "" {
 			previousAuthID = turn.PreviousAuthID
 		}
-		if (previousAuthID != "" && previousAuthID == authID) || (errSend != nil && previousAuthID == "") {
+		if (previousAuthID != "" && previousAuthID == authID) || (reconnected && previousAuthID == "") {
 			recovery = "reconnected"
 		}
 	}
 	cliproxyexecutor.ObserveWSTransport(ctx, "websocket", "websocket", "", connection, recovery)
-	var sentGeneration uint64
 	if sess != nil {
 		sess.connMu.Lock()
-		sentGeneration = sess.dialGeneration
+		stream.sentGeneration = sess.dialGeneration
 		sess.connMu.Unlock()
 	}
 	out := make(chan cliproxyexecutor.StreamChunk)
 	turnTransferred = true
-	go e.forwardWebsocketTurn(ctx, out, &xaiWebsocketStreamTurn{
-		sess: sess, state: state, conn: conn, readCh: readCh, sentGeneration: sentGeneration,
-		idMapper: idMapper, closeSessionless: closeSessionless, releaseTurn: releaseTurn,
-		executionSessionID: executionSessionID, authID: authID, wsURL: wsURL,
-		warmupRequest: warmupRequest, wsReqBody: wsReqBody, prepared: prepared, reporter: reporter,
-		metadata: opts.Metadata, model: req.Model,
-	})
+	go e.forwardWebsocketTurn(ctx, out, stream)
 	return &cliproxyexecutor.StreamResult{Headers: upstreamHeaders, Chunks: out}, nil
 }
 
