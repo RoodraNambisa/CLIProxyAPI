@@ -457,43 +457,75 @@ func (h *Handler) executeChatGPTWebConversion(ctx context.Context, input chatGPT
 		return canceledChatGPTWebConversionResult(input)
 	}
 	defer unlockDependency()
+	commit := chatGPTWebConversionCommit{
+		sourceID: source.ID, sourceUID: sourceUID, identity: sourceIdentity, generation: sourceGeneration,
+		proxyURL: probeProxyURL, proxyBindingID: probeProxyBindingID, proxyAuthID: probeProxyAuthID,
+		credential: credential, existing: existing, fileName: fileName,
+	}
+	installed, errMutation := h.commitChatGPTWebConversion(commitCtx, manager, &commit)
+	if errors.Is(errMutation, errChatGPTWebConversionSourceChanged) {
+		return changedChatGPTWebConversionSourceResult(result)
+	}
+	if errors.Is(errMutation, errChatGPTWebCredentialChanged) || errors.Is(errMutation, coreauth.ErrAuthAlreadyExists) || errors.Is(errMutation, coreauth.ErrChatGPTWebEmailAlreadyExists) {
+		result.ErrorCategory = "target_conflict"
+		result.Error = "target Web credential changed while conversion was running"
+		result.HTTPStatus = http.StatusConflict
+		return result
+	}
+	if errMutation != nil {
+		return failedChatGPTWebPersistenceResult(result, errMutation, "failed to save linked Web credential")
+	}
+	result.Status = "created"
+	if existing != nil {
+		result.Status = "updated"
+	}
+	result.Name = installed.FileName
+	result.TargetName = installed.FileName
+	result.AuthIndex = installed.EnsureIndex()
+	result.CredentialMode = chatgptwebauth.CredentialModeLinkedCodex
+	return result
+}
+
+type chatGPTWebConversionCommit struct {
+	sourceID, sourceUID, identity, generation string
+	proxyURL, proxyBindingID, proxyAuthID     string
+	credential                                *chatgptwebauth.Credential
+	existing                                  *coreauth.Auth
+	fileName                                  string
+}
+
+// Check both live and persisted sources against the credential used by the probe.
+func (commit *chatGPTWebConversionCommit) matchesSource(source *coreauth.Auth) bool {
+	if source == nil || !strings.EqualFold(strings.TrimSpace(source.Provider), "codex") || coreauth.ChatGPTWebCredentialUID(source) != commit.sourceUID || coreauth.ChatGPTWebAuthRetainedForDependents(source) || chatGPTWebConversionSourceDisabled(source) {
+		return false
+	}
+	identity := source.Clone()
+	identity.Provider = chatgptwebauth.Provider
+	return coreauth.ChatGPTWebCredentialReferenceMatches(commit.identity, identity) &&
+		stringValue(source.Metadata, "access_token") == commit.credential.AccessToken &&
+		(commit.generation == "" || strings.TrimSpace(source.Attributes[coreauth.SourceHashAttributeKey]) == commit.generation)
+}
+
+func (h *Handler) commitChatGPTWebConversion(commitCtx context.Context, manager *coreauth.Manager, commit *chatGPTWebConversionCommit) (*coreauth.Auth, error) {
+	credential, existing, fileName, sourceUID := commit.credential, commit.existing, commit.fileName, commit.sourceUID
 	var installed *coreauth.Auth
 	errMutation := manager.WithChatGPTWebDependencyMutation(commitCtx, func(lockedCtx context.Context) error {
-		currentSource, sourceExists := manager.GetByID(source.ID)
-		currentIdentitySource := currentSource
-		if currentIdentitySource != nil {
-			currentIdentitySource = currentIdentitySource.Clone()
-			currentIdentitySource.Provider = chatgptwebauth.Provider
-		}
-		if !sourceExists || currentSource == nil || !strings.EqualFold(strings.TrimSpace(currentSource.Provider), "codex") ||
-			coreauth.ChatGPTWebCredentialUID(currentSource) != sourceUID || coreauth.ChatGPTWebAuthRetainedForDependents(currentSource) ||
-			chatGPTWebConversionSourceDisabled(currentSource) ||
-			!coreauth.ChatGPTWebCredentialReferenceMatches(sourceIdentity, currentIdentitySource) ||
-			stringValue(currentSource.Metadata, "access_token") != credential.AccessToken ||
-			sourceGeneration != "" && strings.TrimSpace(currentSource.Attributes[coreauth.SourceHashAttributeKey]) != sourceGeneration {
+		currentSource, sourceExists := manager.GetByID(commit.sourceID)
+		if !sourceExists || !commit.matchesSource(currentSource) {
 			return errChatGPTWebConversionSourceChanged
 		}
-		persistedSource, errPersisted := persistedChatGPTWebAuthByID(lockedCtx, manager, source.ID)
+		persistedSource, errPersisted := persistedChatGPTWebAuthByID(lockedCtx, manager, commit.sourceID)
 		if errPersisted != nil {
 			return errPersisted
 		}
-		persistedIdentitySource := persistedSource
-		if persistedIdentitySource != nil {
-			persistedIdentitySource = persistedIdentitySource.Clone()
-			persistedIdentitySource.Provider = chatgptwebauth.Provider
-		}
-		if persistedSource == nil || !strings.EqualFold(strings.TrimSpace(persistedSource.Provider), "codex") ||
-			coreauth.ChatGPTWebCredentialUID(persistedSource) != sourceUID || coreauth.ChatGPTWebAuthRetainedForDependents(persistedSource) ||
-			chatGPTWebConversionSourceDisabled(persistedSource) || !coreauth.ChatGPTWebCredentialReferenceMatches(sourceIdentity, persistedIdentitySource) ||
-			stringValue(persistedSource.Metadata, "access_token") != credential.AccessToken ||
-			sourceGeneration != "" && strings.TrimSpace(persistedSource.Attributes[coreauth.SourceHashAttributeKey]) != sourceGeneration {
+		if !commit.matchesSource(persistedSource) {
 			return errChatGPTWebConversionSourceChanged
 		}
 		currentResolvedSource, errCurrentResolve := manager.ResolveProxyAuth(lockedCtx, currentSource)
 		if errCurrentResolve != nil || currentResolvedSource == nil ||
-			currentResolvedSource.EffectiveProxyURL() != probeProxyURL ||
-			currentResolvedSource.EffectiveProxyBindingID() != probeProxyBindingID ||
-			currentResolvedSource.EffectiveProxyAuthID() != probeProxyAuthID {
+			currentResolvedSource.EffectiveProxyURL() != commit.proxyURL ||
+			currentResolvedSource.EffectiveProxyBindingID() != commit.proxyBindingID ||
+			currentResolvedSource.EffectiveProxyAuthID() != commit.proxyAuthID {
 			return errChatGPTWebConversionSourceChanged
 		}
 		targetID := fileName
@@ -516,7 +548,7 @@ func (h *Handler) executeChatGPTWebConversion(ctx context.Context, input chatGPT
 			}
 			return errReserve
 		}
-		source = reservedSource
+
 		stopReservationLease := startChatGPTWebDependencyReservationLease(
 			lockedCtx,
 			manager,
@@ -526,7 +558,7 @@ func (h *Handler) executeChatGPTWebConversion(ctx context.Context, input chatGPT
 			chatGPTWebDependencyReservationRenewInterval,
 		)
 		var errPersist error
-		installed, errPersist = h.persistConvertedChatGPTWebCredential(lockedCtx, manager, credential, source, existing)
+		installed, errPersist = h.persistConvertedChatGPTWebCredential(lockedCtx, manager, credential, reservedSource, existing)
 		errLease := stopReservationLease()
 		if errPersist != nil {
 			outcome, explicit := coreauth.SaveOutcomeFromError(errPersist)
@@ -565,27 +597,7 @@ func (h *Handler) executeChatGPTWebConversion(ctx context.Context, input chatGPT
 		}
 		return nil
 	})
-	if errors.Is(errMutation, errChatGPTWebConversionSourceChanged) {
-		return changedChatGPTWebConversionSourceResult(result)
-	}
-	if errors.Is(errMutation, errChatGPTWebCredentialChanged) || errors.Is(errMutation, coreauth.ErrAuthAlreadyExists) || errors.Is(errMutation, coreauth.ErrChatGPTWebEmailAlreadyExists) {
-		result.ErrorCategory = "target_conflict"
-		result.Error = "target Web credential changed while conversion was running"
-		result.HTTPStatus = http.StatusConflict
-		return result
-	}
-	if errMutation != nil {
-		return failedChatGPTWebPersistenceResult(result, errMutation, "failed to save linked Web credential")
-	}
-	result.Status = "created"
-	if existing != nil {
-		result.Status = "updated"
-	}
-	result.Name = installed.FileName
-	result.TargetName = installed.FileName
-	result.AuthIndex = installed.EnsureIndex()
-	result.CredentialMode = chatgptwebauth.CredentialModeLinkedCodex
-	return result
+	return installed, errMutation
 }
 
 func startChatGPTWebDependencyReservationLease(ctx context.Context, manager *coreauth.Manager, sourceID, sourceUID string, reservation coreauth.ChatGPTWebDependencyReservation, interval time.Duration) func() error {

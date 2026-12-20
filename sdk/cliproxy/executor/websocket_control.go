@@ -97,12 +97,14 @@ type WebsocketTurn struct {
 	PreviousAuthID                string
 	PreferredAuthID               string
 	Transfer                      string
+	RecoveryReason                WSRecoveryReason
 	AllowRecovery                 bool
 	Recovery                      atomic.Pointer[WebsocketRecovery]
 	TrackDelivery                 bool
 	reportFailure                 func(bool)
 	deliveryDone, replayRequested bool
 	httpFallback                  atomic.Bool
+	LocalInterrupt                atomic.Bool
 	connectionChanged             atomic.Bool
 	Steering                      bool
 	InitialSteer                  []byte
@@ -118,19 +120,21 @@ type WebsocketTurn struct {
 	active, parent, waiting string
 	// The reader can finish and detach while its terminal is still queued for
 	// downstream delivery. Keep only its ID and whether an idle steer is safe.
-	finishedID         string
-	finishedCanSteer   bool
-	initialSteerID     steerHistoryID
-	ended, interrupted bool
-	confirmedParent    string
-	awaitingID         atomic.Bool
-	lateEligible       bool
-	lateReasoning      SteerReasoning
-	submitted          []steerUsage
-	accepted           []acceptedSteer
-	retired            []steerReceipt
-	settled            []steerHistoryID
-	successors         SteerSuccessors
+	finishedID          string
+	finishedCanSteer    bool
+	finishedInterrupted bool
+	interruptRejected   bool
+	initialSteerID      steerHistoryID
+	ended, interrupted  bool
+	confirmedParent     string
+	awaitingID          atomic.Bool
+	lateEligible        bool
+	lateReasoning       SteerReasoning
+	submitted           []steerUsage
+	accepted            []acceptedSteer
+	retired             []steerReceipt
+	settled             []steerHistoryID
+	successors          SteerSuccessors
 }
 
 func WithWebsocketTurn(ctx context.Context, turn *WebsocketTurn) context.Context {
@@ -170,6 +174,7 @@ func (t *WebsocketTurn) BindWithSteerUsage(binding WebsocketBinding, prepare fun
 	firstBinding := t.binding == (WebsocketBinding{})
 	t.binding, t.write, t.prepareSteer = binding, write, prepare
 	t.finishedID, t.finishedCanSteer = "", false
+	t.finishedInterrupted, t.interruptRejected = false, false
 	t.initialSteerID = steerHistoryID{}
 	t.settled = nil
 	t.successors = SteerSuccessors{}
@@ -225,6 +230,17 @@ func (t *WebsocketTurn) ObservedTerminal(id string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.finishedID == id
+}
+
+// InterruptedParent verifies the terminal that reached the downstream writer.
+// Unlike a successful response it can only be referenced on the same socket.
+func (t *WebsocketTurn) InterruptedParent(id string) bool {
+	if t == nil || id == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.finishedInterrupted && t.finishedID == id
 }
 
 func (t *WebsocketTurn) Binding() (WebsocketBinding, string) {
@@ -331,6 +347,7 @@ func (t *WebsocketTurn) SubmitControl(payload []byte, authorize func(WebsocketBi
 		t.submitted = append(t.submitted, submitted)
 	} else {
 		t.interrupted = true
+		t.interruptRejected = false
 	}
 	return WebsocketControlSent, nil
 }
@@ -360,6 +377,8 @@ const (
 	WebsocketUnrelatedFrame
 	WebsocketUnnamedTerminal
 	WebsocketRejectedCreation
+	WebsocketInterruptAccepted
+	WebsocketInterruptRejected
 )
 
 func (t *WebsocketTurn) Observe(kind string, payload []byte) WebsocketProgress {
@@ -373,6 +392,8 @@ func (t *WebsocketTurn) ObserveFrame(kind string, payload []byte) (result Websoc
 		return
 	}
 	switch kind {
+	case "response.interrupt.failed", "response.interrupt.accepted":
+		return result, t.observeInterruptReceipt(kind, payload)
 	case "response.created", "response.completed", "response.incomplete", "response.done", "response.cancelled", "response.canceled", "response.failed", "error", "response.steer.accepted", "response.steer.failed", "response.steer.pending":
 	default:
 		// Keep ordinary deltas lock-free. Only a nameless creation needs
@@ -455,24 +476,62 @@ func (t *WebsocketTurn) ObserveFrame(kind string, payload []byte) (result Websoc
 				t.settled = append(t.settled, steerHistoryKey(t.active))
 			}
 		}
-		if !t.ended {
-			t.finishedID, t.finishedCanSteer = "", false
-			if kind != "error" && t.active != "" && len(t.active) <= maxSteerIDBytes &&
-				id.Str == t.active {
-				t.finishedID = t.active
-				t.finishedCanSteer = t.Steering && !t.interrupted && !outstanding &&
-					(kind == "response.completed" || kind == "response.done") && steerTerminalSucceeded(payload)
-			}
-			t.lateEligible, t.lateReasoning = false, SteerReasoning{}
-			if !result.Successor {
-				t.confirmedParent = ""
-			}
-			t.parent, t.active, t.ended = t.active, "", true
-		}
+		t.finishTerminal(kind, payload, id.Str, outstanding, result.Successor)
 		result.Interrupted = t.interrupted
 		result.Continue = t.Steering && !t.interrupted && outstanding
 	}
 	return
+}
+
+func (t *WebsocketTurn) observeInterruptReceipt(kind string, payload []byte) WebsocketFrameAction {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	id := gjson.GetBytes(payload, "response_id").Str
+	if !t.interrupted || t.active == "" || (id != "" && id != t.active) {
+		return WebsocketForward
+	}
+	if kind == "response.interrupt.failed" {
+		t.interruptRejected = true
+		if id != "" {
+			return WebsocketInterruptRejected
+		}
+	} else if id != "" && !t.interruptRejected {
+		return WebsocketInterruptAccepted
+	}
+	return WebsocketForward
+}
+
+// Called under the same lock as SubmitControl.
+func (t *WebsocketTurn) finishTerminal(kind string, payload []byte, id string, outstanding, successor bool) {
+	if !t.ended {
+		t.finishedID, t.finishedCanSteer = "", false
+		t.finishedInterrupted = false
+		if kind != "error" && t.active != "" && len(t.active) <= maxSteerIDBytes &&
+			id == t.active {
+			t.finishedID = t.active
+			t.finishedInterrupted = t.interrupted && !t.interruptRejected && !outstanding &&
+				isInterruptedResponse(kind, payload, t.active)
+			t.finishedCanSteer = t.Steering && !t.interrupted && !outstanding &&
+				(kind == "response.completed" || kind == "response.done") && steerTerminalSucceeded(payload)
+		}
+		t.lateEligible, t.lateReasoning = false, SteerReasoning{}
+		if !successor {
+			t.confirmedParent = ""
+		}
+		t.parent, t.active, t.ended = t.active, "", true
+	}
+}
+
+func isInterruptedResponse(kind string, payload []byte, id string) bool {
+	if kind != "response.incomplete" && kind != "response.done" && kind != "response.completed" {
+		return false
+	}
+	if ref := gjson.GetBytes(payload, "response_id"); ref.Exists() && ref.Str != id {
+		return false
+	}
+	return gjson.GetBytes(payload, "response.status").Str == "incomplete" &&
+		gjson.GetBytes(payload, "response.incomplete_details.reason").Str == "interrupted" &&
+		codexterminal.Inspect(payload).OK()
 }
 
 // startSteerSuccessor consumes one confirmed child exactly once. The same

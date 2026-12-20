@@ -27,11 +27,13 @@ type ExecutionInfo struct {
 
 	RenewalRequested bool `json:"renewal_requested,omitempty"`
 
-	ClientTransport   WSTransport  `json:"client_transport,omitempty"`
-	UpstreamTransport WSTransport  `json:"upstream_transport,omitempty"`
-	WSTransfer        WSTransfer   `json:"ws_transfer,omitempty"`
-	WSConnection      WSConnection `json:"ws_connection,omitempty"`
-	WSRecovery        WSRecovery   `json:"ws_recovery,omitempty"`
+	ClientTransport   WSTransport               `json:"client_transport,omitempty"`
+	UpstreamTransport WSTransport               `json:"upstream_transport,omitempty"`
+	WSTransfer        WSTransfer                `json:"ws_transfer,omitempty"`
+	WSConnection      WSConnection              `json:"ws_connection,omitempty"`
+	WSRecovery        WSRecovery                `json:"ws_recovery,omitempty"`
+	WSRecoveryReason  executor.WSRecoveryReason `json:"ws_recovery_reason,omitempty"`
+	WSInterrupt       executor.WSInterrupt      `json:"ws_interrupt,omitempty"`
 }
 
 // Share the executor's one-byte codes so the wire format and diagnostics
@@ -51,6 +53,7 @@ const (
 	WSTransferIncremental    = executor.WSTransferIncremental
 	WSTransferReplay         = executor.WSTransferReplay
 	WSTransferReplayRequired = executor.WSTransferReplayRequired
+	WSTransferClientReplay   = executor.WSTransferClientReplay
 
 	WSConnectionUnset  = executor.WSConnectionUnset
 	WSConnectionNew    = executor.WSConnectionNew
@@ -61,6 +64,7 @@ const (
 	WSRecoveryReconnected     = executor.WSRecoveryReconnected
 	WSRecoveryFallback        = executor.WSRecoveryFallback
 	WSRecoveryReplayRequested = executor.WSRecoveryReplayRequested
+	WSRecoveryResumed         = executor.WSRecoveryResumed
 )
 
 // Execution fields use stable textual names in snapshots and on the management

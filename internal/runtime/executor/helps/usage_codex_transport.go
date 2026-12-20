@@ -92,3 +92,16 @@ func (r *UsageReporter) ObserveCodexReadError(ctx context.Context, err error) {
 		r.ObserveCodexResponse(nil, "disconnected")
 	}
 }
+
+// The control request and the eventual reply belong to separate observations.
+// A write, a receipt, or a successful handshake alone does not prove recovery.
+func applyWSOutcome(record *usage.Record, turn *core.WebsocketTurn) {
+	e := &record.Execution
+	if turn.LocalInterrupt.Load() {
+		e.WSInterrupt = core.WSInterruptLocalCancel
+	}
+	if e.WSRecoveryReason == core.WSRecoveryReasonInterrupted && e.WSTransfer == core.WSTransferIncremental &&
+		e.WSConnection == core.WSConnectionReused && e.WSRecovery == 0 && !record.Failed && e.Status == usage.StatusCompleted {
+		e.WSRecovery = usage.WSRecoveryResumed
+	}
+}

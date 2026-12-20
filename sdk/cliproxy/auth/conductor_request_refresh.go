@@ -767,47 +767,9 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 		return nil, runtimeAuthInstanceRetiredError()
 	}
 	if errRefresh != nil {
-		if updated != nil && persistAuthUpdateForError(errRefresh) {
-			if validate != nil {
-				if errValidate := validate(updated); errValidate != nil {
-					return nil, errValidate
-				}
-			}
-			carryRuntimeProxy(refreshInput, updated)
-			if updated.Runtime == nil {
-				updated.Runtime = baseline.Runtime
-			}
-			if chatGPTWebRequestRefreshOutcome(errRefresh) != ChatGPTWebRequestRefreshOutcomeProbeTransient {
-				updated.NextRefreshAfter = time.Time{}
-			}
-			updated.UpdatedAt = time.Now()
-			saved, errUpdate := m.applyRefreshedAuthDurably(ctx, provider, auth, baseline, updated, time.Time{})
-			if errUpdate != nil {
-				return nil, errUpdate
-			}
-			if saved == nil {
-				return nil, fmt.Errorf("%s auth changed during refresh", provider)
-			}
-			lock.remember(provider, auth, saved)
-			return saved, errRefresh
-		}
-		if provider == "chatgpt-web" && !errors.Is(errRefresh, context.Canceled) && !errors.Is(errRefresh, context.DeadlineExceeded) {
-			lock.rememberFailure(provider, auth, errRefresh)
-		}
-		if skipAuthResultForError(errRefresh) {
-			return nil, errRefresh
-		}
-		if provider == "antigravity" && isInvalidGrantError(errRefresh) {
-			result := resultForAuth(auth, auth.Provider, "", false)
-			result.Error = &Error{
-				Code:       "invalid_grant",
-				Message:    errRefresh.Error(),
-				HTTPStatus: statusCodeFromError(errRefresh),
-				Retryable:  false,
-			}
-			m.markExecutionResult(ctx, result)
-		}
-		return nil, errRefresh
+		return m.handleRequestRefreshFailure(ctx, lock, provider, failedRequestRefresh{
+			auth: auth, baseline: baseline, input: refreshInput, updated: updated, err: errRefresh,
+		}, validate)
 	}
 	// Check the linked source before saving even a grant-only rotation.
 	if updated == nil && !isCodexRefreshSource(baseline) {
@@ -856,6 +818,57 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 	}
 	lock.remember(provider, auth, saved)
 	return saved, nil
+}
+
+// An unsuccessful refresh may still carry an update that must be persisted.
+type failedRequestRefresh struct {
+	auth, baseline, input, updated *Auth
+	err                            error
+}
+
+func (m *Manager) handleRequestRefreshFailure(ctx context.Context, lock *authRequestRefreshLock, provider string, failure failedRequestRefresh, validate func(*Auth) error) (*Auth, error) {
+	auth, baseline, refreshInput, updated, errRefresh := failure.auth, failure.baseline, failure.input, failure.updated, failure.err
+	if updated != nil && persistAuthUpdateForError(errRefresh) {
+		if validate != nil {
+			if errValidate := validate(updated); errValidate != nil {
+				return nil, errValidate
+			}
+		}
+		carryRuntimeProxy(refreshInput, updated)
+		if updated.Runtime == nil {
+			updated.Runtime = baseline.Runtime
+		}
+		if chatGPTWebRequestRefreshOutcome(errRefresh) != ChatGPTWebRequestRefreshOutcomeProbeTransient {
+			updated.NextRefreshAfter = time.Time{}
+		}
+		updated.UpdatedAt = time.Now()
+		saved, errUpdate := m.applyRefreshedAuthDurably(ctx, provider, auth, baseline, updated, time.Time{})
+		if errUpdate != nil {
+			return nil, errUpdate
+		}
+		if saved == nil {
+			return nil, fmt.Errorf("%s auth changed during refresh", provider)
+		}
+		lock.remember(provider, auth, saved)
+		return saved, errRefresh
+	}
+	if provider == "chatgpt-web" && !errors.Is(errRefresh, context.Canceled) && !errors.Is(errRefresh, context.DeadlineExceeded) {
+		lock.rememberFailure(provider, auth, errRefresh)
+	}
+	if skipAuthResultForError(errRefresh) {
+		return nil, errRefresh
+	}
+	if provider == "antigravity" && isInvalidGrantError(errRefresh) {
+		result := resultForAuth(auth, auth.Provider, "", false)
+		result.Error = &Error{
+			Code:       "invalid_grant",
+			Message:    errRefresh.Error(),
+			HTTPStatus: statusCodeFromError(errRefresh),
+			Retryable:  false,
+		}
+		m.markExecutionResult(ctx, result)
+	}
+	return nil, errRefresh
 }
 
 func (m *Manager) validateExistingChatGPTWebUnauthorizedRefresh(

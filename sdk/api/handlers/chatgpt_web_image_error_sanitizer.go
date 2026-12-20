@@ -420,6 +420,10 @@ func classifySanitizedImageError(msg *interfaces.ErrorMessage, snapshot chatGPTW
 	if class == "base64" || strings.Contains(lower, "base64 payload") || strings.Contains(lower, "invalid base64") || strings.Contains(lower, "must use base64") {
 		return invalidImageParameter(imageParameterOrDefault(parameter, "image"), "Invalid value for '"+imageParameterOrDefault(parameter, "image")+"': the image data is not valid base64.")
 	}
+	return classifyImageInputError(status, class, code, parameter, lower)
+}
+
+func classifyImageInputError(status int, class, code, parameter, lower string) sanitizedImageErrorDetail {
 	if class == "unsupported_format" || strings.Contains(lower, "unsupported mime type") || strings.Contains(lower, "unsupported image format") || strings.Contains(lower, "invalid mime type") {
 		return invalidImageParameter(imageParameterOrDefault(parameter, "image"), "Invalid value for '"+imageParameterOrDefault(parameter, "image")+"': supported formats are JPEG, PNG, GIF, and WebP.")
 	}

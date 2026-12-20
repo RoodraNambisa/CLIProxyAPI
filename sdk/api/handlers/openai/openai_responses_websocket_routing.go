@@ -23,12 +23,13 @@ import (
 // Routing decisions are made against the owner of the selected transcript.
 // A capable route may still send a full replay after normalization.
 type responsesWebsocketRoute struct {
-	pinnedAuthID     string
-	fixed            bool
-	allowIncremental bool
-	parentDelivered  bool
-	replay           bool
-	sameScope        bool
+	pinnedAuthID      string
+	fixed             bool
+	allowIncremental  bool
+	interruptedParent *interruptedResponse
+	parentDelivered   bool
+	replay            bool
+	sameScope         bool
 }
 
 func (s *responsesWebsocketConnection) planRoute(h *OpenAIResponsesAPIHandler, conversation *responsesWebsocketConversation, payload []byte, fixedTargetID string, warmParent bool) responsesWebsocketRoute {
@@ -46,6 +47,7 @@ func (s *responsesWebsocketConnection) planRoute(h *OpenAIResponsesAPIHandler, c
 		pin = fixedTargetID
 	}
 	allow := false
+	var instanceID string
 	if pin != "" && h != nil && h.AuthManager != nil {
 		model := strings.TrimSpace(gjson.GetBytes(payload, "model").String())
 		if model == "" {
@@ -53,6 +55,7 @@ func (s *responsesWebsocketConnection) planRoute(h *OpenAIResponsesAPIHandler, c
 		}
 		model = util.ResolveAutoModel(thinking.ParseSuffix(model).ModelName)
 		if a, ok := h.AuthManager.GetByID(pin); ok && (a.ID == fixedTargetID || h.AuthManager.WebsocketRouteReady(a, model)) {
+			instanceID = a.RuntimeInstanceID()
 			allow = websocketUpstreamSupportsIncrementalInput(a.Attributes, a.Metadata)
 		} else {
 			// Model changes can require a new credential and full history.
@@ -61,6 +64,10 @@ func (s *responsesWebsocketConnection) planRoute(h *OpenAIResponsesAPIHandler, c
 	}
 	parent := gjson.GetBytes(payload, "previous_response_id")
 	previousID := strings.TrimSpace(parent.String())
+	resume := s.conversations.resume
+	if resume != nil && previousID != resume.id {
+		resume = nil
+	}
 	sameScope := s.conversations.upstreamScope == conversation.scope.Key()
 	var parentDelivered bool
 	if allow {
@@ -70,13 +77,18 @@ func (s *responsesWebsocketConnection) planRoute(h *OpenAIResponsesAPIHandler, c
 		owned, delivered := conversation.responseReference(previousID)
 		knownParent := previousID == "" || owned || previousID == socket.waiting
 		allow = sameModel && canReuseScope && sameOwner && knownParent
+		if resume != nil {
+			allow = sameScope && parent.Str == previousID && resume.matches(conversation, payload, pin, instanceID, s.epoch)
+			delivered = false
+		}
 		// This evidence is for duplicate suppression only. A late control still
 		// needs the most recent successful terminal in handleTurn.
 		parentDelivered = allow && sameScope && delivered && parent.Str == previousID &&
 			pin == socket.bound.AuthID && pin == conversation.responseAuthID
 	}
 	return responsesWebsocketRoute{
-		pinnedAuthID: pin, fixed: fixedTargetID != "", allowIncremental: allow, sameScope: sameScope,
+		interruptedParent: resume,
+		pinnedAuthID:      pin, fixed: fixedTargetID != "", allowIncremental: allow, sameScope: sameScope,
 		parentDelivered: parentDelivered,
 		replay:          previousID != "" || warmParent || gjson.GetBytes(payload, "type").Str == wsRequestTypeAppend,
 	}
@@ -104,6 +116,12 @@ func (s *responsesWebsocketConnection) bindTurn(ctx context.Context, conversatio
 	if incremental {
 		turn.Transfer = "incremental"
 		turn.TrackDelivery = turn.AllowRecovery
+		if route.interruptedParent != nil {
+			turn.RecoveryReason = cliproxyexecutor.WSRecoveryReasonInterrupted
+		}
+	} else if conversation.replayReason != 0 && !route.replay {
+		turn.Transfer = "client_replay"
+		turn.RecoveryReason = conversation.replayReason
 	} else if route.replay {
 		turn.Transfer = "replay"
 	}

@@ -45,8 +45,31 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 	out := []byte(fmt.Sprintf(`{"model":"","max_tokens":32000,"messages":[],"metadata":{"user_id":"%s"}}`, userID))
 
 	root := gjson.ParseBytes(rawJSON)
-	var messages claudeResponsesRequestTurns
 
+	out = setResponsesThinking(out, root, modelName)
+
+	// Model
+	out, _ = sjson.SetBytes(out, "model", modelName)
+
+	// Max tokens
+	if mot := root.Get("max_output_tokens"); mot.Exists() {
+		out, _ = sjson.SetBytes(out, "max_tokens", mot.Int())
+	}
+
+	// Stream
+	out, _ = sjson.SetBytes(out, "stream", stream)
+	if tier := root.Get("service_tier"); tier.Type == gjson.String && tier.String() == "priority" {
+		out, _ = sjson.SetBytes(out, "speed", "fast")
+	}
+
+	out = setResponsesMessages(out, root, modelName, isCompat)
+
+	out = setResponsesTools(out, root)
+
+	return out
+}
+
+func setResponsesThinking(out []byte, root gjson.Result, modelName string) []byte {
 	// Convert OpenAI Responses reasoning.effort to Claude thinking config.
 	if v := root.Get("reasoning.effort"); v.Exists() {
 		effort := strings.ToLower(strings.TrimSpace(v.String()))
@@ -95,7 +118,11 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 			}
 		}
 	}
+	return out
+}
 
+func setResponsesMessages(out []byte, root gjson.Result, modelName string, isCompat bool) []byte {
+	var messages claudeResponsesRequestTurns
 	// Helper for generating tool call IDs when missing
 	genToolCallID := func() string {
 		const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
@@ -106,21 +133,6 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 		}
 		return "toolu_" + b.String()
 	}
-
-	// Model
-	out, _ = sjson.SetBytes(out, "model", modelName)
-
-	// Max tokens
-	if mot := root.Get("max_output_tokens"); mot.Exists() {
-		out, _ = sjson.SetBytes(out, "max_tokens", mot.Int())
-	}
-
-	// Stream
-	out, _ = sjson.SetBytes(out, "stream", stream)
-	if tier := root.Get("service_tier"); tier.Type == gjson.String && tier.String() == "priority" {
-		out, _ = sjson.SetBytes(out, "speed", "fast")
-	}
-
 	// Keep operator authority and source ordering before applying local cloaking.
 	var systemBlocks [][]byte
 	if instr := root.Get("instructions"); instr.Type == gjson.String {
@@ -331,7 +343,10 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 			out, _ = sjson.SetRawBytes(out, "messages", []byte(`[{"role":"user","content":""}]`))
 		}
 	}
+	return out
+}
 
+func setResponsesTools(out []byte, root gjson.Result) []byte {
 	// tools mapping: parameters -> input_schema
 	if tools := claudeResponsesTools(root); len(tools) > 0 {
 		toolsJSON := []byte("[]")
@@ -398,6 +413,5 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 
 		}
 	}
-
 	return out
 }

@@ -70,7 +70,7 @@ func mergeResponsesWebsocketInput(raw, previous, output []byte, next gjson.Resul
 	if err != nil {
 		return nil, fmt.Errorf("failed to merge websocket input: %w", err)
 	}
-	envelope = normalizeResponseTranscriptReplacement(envelope, previous)
+	envelope = editResponseEnvelope(envelope, previous, true)
 	input := gjson.GetBytes(envelope, "input")
 	if !input.IsArray() || input.Index <= 0 {
 		return nil, fmt.Errorf("failed to merge websocket input: missing input array")

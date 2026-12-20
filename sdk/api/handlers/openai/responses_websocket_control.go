@@ -112,6 +112,7 @@ func (s *responsesSocket) releaseUnboundControl(states *responsesWebsocketConver
 	releaseResponsesWebsocketToolPairState(owner.sharedKey)
 	owner.sharedKey, owner.tools = "", newWebsocketToolPairState()
 	s.bound = core.WebsocketBinding{}
+	states.resume = nil
 	s.scope, s.model, s.waiting, s.lastTerminalID = "", "", "", ""
 	s.lastTerminalOK = false
 	clear(s.recentTerminals[:])
@@ -348,6 +349,17 @@ func (s *responsesSocket) prepare(c *gin.Context, h *OpenAIResponsesAPIHandler, 
 }
 
 func (s *responsesSocket) normalize(payload []byte, conversation *responsesWebsocketConversation, incremental bool) ([]byte, []byte, *interfaces.ErrorMessage) {
+	if conversation.replayReason != 0 && gjson.GetBytes(payload, "previous_response_id").Str == "" {
+		kind := gjson.GetBytes(payload, "type").Str
+		if s.bound.AuthID != "" && !incremental || kind == wsRequestTypeAppend {
+			return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: core.NewUpstreamWebsocketReplayRequiredError()}
+		}
+		if kind == wsRequestTypeCreate {
+			// A standalone resend is authoritative, even with only user messages.
+			// Never drop repeats based on text equality.
+			return normalizeStandaloneCreate(payload, true)
+		}
+	}
 	if s.bound.AuthID != "" {
 		if !incremental {
 			return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: core.NewUpstreamWebsocketReplayRequiredError()}

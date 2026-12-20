@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -24,6 +25,7 @@ type websocketToolPairState struct {
 	outputOrder []string
 	calls       map[string]json.RawMessage
 	callOrder   []string
+	deliveries  map[*websocketToolPairState]chan struct{}
 }
 
 type websocketToolPairStateRegistry struct {
@@ -245,10 +247,10 @@ func repairResponsesWebsocketToolCallsWithRecording(state *websocketToolPairStat
 	if record {
 		target = state
 	}
-	return repairWebsocketToolInput(state, target, payload)
+	return repairWebsocketToolInput(context.Background(), state, target, payload)
 }
 
-func repairWebsocketToolInput(state, target *websocketToolPairState, payload []byte) []byte {
+func repairWebsocketToolInput(ctx context.Context, state, target *websocketToolPairState, payload []byte) []byte {
 	raw := websocketTranscriptView(payload)
 	if !shouldRepairResponsesWebsocketToolCalls(raw) || !gjson.ValidBytes(payload) {
 		return payload
@@ -270,7 +272,7 @@ func repairWebsocketToolInput(state, target *websocketToolPairState, payload []b
 	if !input.IsArray() {
 		return payload
 	}
-	repaired := repairWebsocketToolItems(state, target, input, incremental)
+	repaired := repairWebsocketToolItems(ctx, state, target, input, incremental)
 	if repaired == nil {
 		return payload
 	}
@@ -299,7 +301,7 @@ func repairResponsesToolCallsArrayWithRecording(state *websocketToolPairState, r
 	if record {
 		target = state
 	}
-	repaired := repairWebsocketToolItems(state, target, gjson.Parse(rawArray), allowOrphanOutputs)
+	repaired := repairWebsocketToolItems(context.Background(), state, target, gjson.Parse(rawArray), allowOrphanOutputs)
 	if repaired == nil {
 		return rawArray, nil
 	}
@@ -308,7 +310,7 @@ func repairResponsesToolCallsArrayWithRecording(state *websocketToolPairState, r
 
 // Scan each item once. All raw strings stay local to this request, except
 // for the detached tool pairs recorded in target. Only edits need a render.
-func repairWebsocketToolItems(state, target *websocketToolPairState, input gjson.Result, incremental bool) *websocketInputMerge {
+func repairWebsocketToolItems(ctx context.Context, state, target *websocketToolPairState, input gjson.Result, incremental bool) *websocketInputMerge {
 	type repairItem struct {
 		raw, id string
 		call    bool
@@ -345,7 +347,7 @@ func repairWebsocketToolItems(state, target *websocketToolPairState, input gjson
 		if state == nil {
 			state = newWebsocketToolPairState()
 		}
-		state.mu.RLock()
+		state.lockForRepair(ctx, calls, outputs)
 		for i := range items {
 			entry := &items[i]
 			if entry.id == "" || (calls[entry.id] && outputs[entry.id]) {
@@ -398,6 +400,8 @@ type responsesWebsocketToolCacheTurn struct {
 	target     *websocketToolPairState
 	pending    *websocketToolPairState
 	succeeded  bool
+	shared     bool
+	delivering bool
 	responseID string
 }
 
@@ -405,8 +409,8 @@ func newResponsesWebsocketToolCacheTurn(state *websocketToolPairState) *response
 	return &responsesWebsocketToolCacheTurn{target: state, pending: newWebsocketToolPairState()}
 }
 
-func (t *responsesWebsocketToolCacheTurn) repairRequest(payload []byte) []byte {
-	return repairWebsocketToolInput(t.target, t.pending, payload)
+func (t *responsesWebsocketToolCacheTurn) repairRequest(ctx context.Context, payload []byte) []byte {
+	return repairWebsocketToolInput(ctx, t.target, t.pending, payload)
 }
 
 func (t *responsesWebsocketToolCacheTurn) recordResponse(payload []byte) {
@@ -420,6 +424,7 @@ func (t *responsesWebsocketToolCacheTurn) recordResponse(payload []byte) {
 	} else if event != "response.output_item.done" {
 		return
 	}
+	t.endDelivery()
 	// ResponsesStreamChunks has validated this frame. Reuse its event type
 	// and scan only the item field, never the full JSON document again.
 	recordWebsocketResponseCalls(t.pending, raw, event)

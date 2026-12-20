@@ -152,6 +152,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		// Streaming receives an already translated Responses frame.
 		turn.MarkHTTPFallback()
 		cliproxyexecutor.ObserveWSTransport(wireCtx, "", "http", "", "", "fallback")
+		cliproxyexecutor.ObserveWSRecovery(wireCtx, cliproxyexecutor.WSRecoveryReasonUpgradeRejected, 0)
 		return e.CodexExecutor.executeStream(wireCtx, auth, req, opts, true)
 	}
 	stream := x.newStream(wireCtx)

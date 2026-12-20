@@ -20,7 +20,7 @@ func TestWebsocketReplayNamedToolResults(t *testing.T) {
 			{"type":"custom_tool_call_output","name":"x","output":"custom"},
 			{"type":"function_call","name":"x","arguments":"{}"},` + emptyID + `]}`)
 		turn := newResponsesWebsocketToolCacheTurn(newWebsocketToolPairState())
-		got := turn.repairRequest(payload)
+		got := turn.repairRequest(t.Context(), payload)
 		if gjson.GetBytes(got, "input").Raw != "["+named+","+emptyID+"]" {
 			t.Fatalf("unexpected standalone results: %s", got)
 		}
@@ -69,7 +69,7 @@ func TestWebsocketReplayToolCacheOrigins(t *testing.T) {
 		}
 		next := []byte(`{"input":[` + result + `,{"type":"custom_tool_call_output","call_id":"b","output":"done"}]}`)
 		replay := newResponsesWebsocketToolCacheTurn(state)
-		got := replay.repairRequest(next)
+		got := replay.repairRequest(t.Context(), next)
 		items := gjson.GetBytes(got, "input").Array()
 		if len(items) != 4 || items[0].Get("internal_chat_message_metadata_passthrough").Raw != `{"turn":"t"}` ||
 			items[1].Raw != result || items[2].Get("internal_chat_message_metadata_passthrough").Exists() || items[2].Get("input").Str != "x" {
@@ -92,7 +92,7 @@ func TestWebsocketReplayRepairPreservesRawInput(t *testing.T) {
 	raw := []byte(`{ "input" : [ ` + pair + ` ], "n": 9007199254740993 }`)
 	state := newWebsocketToolPairState()
 	turn := newResponsesWebsocketToolCacheTurn(state)
-	got := turn.repairRequest(raw)
+	got := turn.repairRequest(t.Context(), raw)
 	if &got[0] != &raw[0] {
 		t.Fatal("repair reserialized an unchanged request")
 	}
@@ -101,7 +101,7 @@ func TestWebsocketReplayRepairPreservesRawInput(t *testing.T) {
 	turn.commit()
 	next := []byte(`{ "input" : [ {"type":"function_call","call_id":"one","name":"read","arguments":"{}"}, {"type":"function_call","call_id":"drop"} ], "n": 9007199254740993 }`)
 	before := bytes.Clone(next)
-	got = newResponsesWebsocketToolCacheTurn(state).repairRequest(next)
+	got = newResponsesWebsocketToolCacheTurn(state).repairRequest(t.Context(), next)
 	if !bytes.Equal(next, before) || !json.Valid(got) || string(got) != `{ "input" : [`+strings.Replace(pair, ",  ", ",", 1)+`], "n": 9007199254740993 }` {
 		t.Fatalf("cache or original values corrupted: %s", got)
 	}
@@ -115,7 +115,7 @@ func TestWebsocketReplayRepairSelectsEffectiveInput(t *testing.T) {
 		`{"input":` + pair + `,"input":[]}`,
 	} {
 		turn := newResponsesWebsocketToolCacheTurn(newWebsocketToolPairState())
-		if got := turn.repairRequest([]byte(raw)); string(got) != raw || len(turn.pending.calls)+len(turn.pending.outputs) != 0 {
+		if got := turn.repairRequest(t.Context(), []byte(raw)); string(got) != raw || len(turn.pending.calls)+len(turn.pending.outputs) != 0 {
 			t.Fatalf("changed or cached an invalid or shadowed array: %s", got)
 		}
 	}
@@ -142,7 +142,7 @@ func TestWebsocketReplayPartialAnswerReinsertsOnlyMatchedCall(t *testing.T) {
 	if errMsg != nil {
 		t.Fatal(errMsg.Error)
 	}
-	repaired := newResponsesWebsocketToolCacheTurn(state).repairRequest(normalized)
+	repaired := newResponsesWebsocketToolCacheTurn(state).repairRequest(t.Context(), normalized)
 	items := gjson.GetBytes(repaired, "input").Array()
 	if len(items) != 3 || items[0].Get("call_id").Str != "a" || items[1].Get("output").Str != "keep" ||
 		items[2].Get("content").Str != "summary" || bytes.Contains(repaired, []byte("content_token_count")) {
@@ -167,7 +167,7 @@ func BenchmarkWebsocketReplayToolRepair(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
 				turn := newResponsesWebsocketToolCacheTurn(state)
-				turn.repairRequest(raw)
+				turn.repairRequest(b.Context(), raw)
 				turn.succeeded = true
 				turn.commit()
 			}

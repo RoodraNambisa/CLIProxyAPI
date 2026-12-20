@@ -97,30 +97,10 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 				}
 				continue
 			}
-			errPrepare = m.reportProxyFailure(execCtx, auth, errPrepare)
-			roundState.markAttempted(auth)
-			result := resultForAuth(auth, provider, routeModel, false)
-			result.Error = executionResultError(auth, errPrepare)
-			if statusErr, ok := errors.AsType[cliproxyexecutor.StatusError](errPrepare); ok && statusErr != nil {
-				result.Error.HTTPStatus = statusErr.StatusCode()
+			attempt := mixedAuthFailure{auth: auth, provider: provider, model: routeModel, opts: &opts}
+			if failure, stop := m.handleMixedPrepareFailure(ctx, execCtx, attempt, roundState, strictSessionAffinity, errPrepare); stop {
+				return cliproxyexecutor.Response{}, withAuthErrorResponseSource(failure, auth, provider)
 			}
-			result.RetryAfter = retryAfterFromError(errPrepare)
-			if !skipAuthResultForError(errPrepare) {
-				m.markExecutionResult(execCtx, result)
-				if guard := requestRebindGuard(opts); guard != nil {
-					guard.observe(result)
-				}
-			}
-			if isChatGPTWebUnauthorizedRequestError(errPrepare) || (provider == "chatgpt-web" && isUnauthorizedError(errPrepare)) {
-				triggerChatGPTWebUnauthorizedRequestRefresh(errPrepare)
-				if cliproxyexecutor.SingleAttempt(execCtx) || m.isRequestInvalidError(errPrepare, ctx) {
-					return cliproxyexecutor.Response{}, withAuthErrorResponseSource(errPrepare, auth, provider)
-				}
-			}
-			if strictSessionAffinity {
-				return cliproxyexecutor.Response{}, withAuthErrorResponseSource(errPrepare, auth, provider)
-			}
-			roundState.setLastError(auth, errPrepare)
 			continue
 		}
 		if !video.canExecute(m, preparedAuth, provider, executor) {
@@ -287,27 +267,9 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 				}
 			}
 			errExec = m.reportProxyFailure(execCtx, auth, errExec)
-			resultModel = executionResultModelForError(resultModel, errExec)
-			m.projectFailedImageGenerationQuota(execCtx, auth, provider, resultModel, opts)
-			result := resultForAuth(auth, provider, resultModel, false)
-			result.Error = executionResultError(auth, errExec)
-			result.Error.Code = executionResultErrorCode(errExec)
-			result.availabilityNeutral = isResponsesCompactAvailabilityNeutralError(opts, errExec)
-			if se, ok := errors.AsType[cliproxyexecutor.StatusError](errExec); ok && se != nil {
-				result.Error.HTTPStatus = se.StatusCode()
-			}
-			if ra := retryAfterFromError(errExec); ra != nil {
-				result.RetryAfter = ra
-			}
-			if !matchedAction {
-				action, matchedAction = m.matchRequestScopedErrorAction(execCtx, auth, opts, errExec)
-			}
-			applyRequestScopedActionToResult(action, matchedAction, &result)
-			if !skipAuthResultForError(errExec) {
-				m.markExecutionResult(execCtx, result, opts)
-			}
-			if matchedAction && (action == internalconfig.RequestScopedActionStop || action == internalconfig.RequestScopedActionStopAndCooldown) {
-				return cliproxyexecutor.Response{}, withAuthErrorResponseSource(&requestScopedActionError{error: errExec, action: action}, auth, provider)
+			attempt := mixedAuthFailure{auth: auth, provider: provider, model: resultModel, opts: &opts}
+			if terminal := m.recordMixedExecutionFailure(execCtx, attempt, errExec, action, matchedAction); terminal != nil {
+				return cliproxyexecutor.Response{}, terminal
 			}
 			triggerChatGPTWebUnauthorizedRequestRefresh(errExec)
 			if cliproxyexecutor.SingleAttempt(execCtx) || isResponsesCompactRequestFaultError(opts, errExec) || m.isRequestInvalidError(errExec, ctx) {
@@ -336,6 +298,69 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			continue
 		}
 	}
+}
+
+type mixedAuthFailure struct {
+	auth            *Auth
+	provider, model string
+	opts            *cliproxyexecutor.Options
+}
+
+// A stop decision is independent of how the proxy resolver rewrites the error.
+func (m *Manager) handleMixedPrepareFailure(ctx, execCtx context.Context, attempt mixedAuthFailure, roundState *requestRoundState, strictSessionAffinity bool, errPrepare error) (failure error, stop bool) {
+	auth, provider, routeModel := attempt.auth, attempt.provider, attempt.model
+	errPrepare = m.reportProxyFailure(execCtx, auth, errPrepare)
+	roundState.markAttempted(auth)
+	result := resultForAuth(auth, provider, routeModel, false)
+	result.Error = executionResultError(auth, errPrepare)
+	if statusErr, ok := errors.AsType[cliproxyexecutor.StatusError](errPrepare); ok && statusErr != nil {
+		result.Error.HTTPStatus = statusErr.StatusCode()
+	}
+	result.RetryAfter = retryAfterFromError(errPrepare)
+	if !skipAuthResultForError(errPrepare) {
+		m.markExecutionResult(execCtx, result)
+		if guard := requestRebindGuard(*attempt.opts); guard != nil {
+			guard.observe(result)
+		}
+	}
+	if isChatGPTWebUnauthorizedRequestError(errPrepare) || (provider == "chatgpt-web" && isUnauthorizedError(errPrepare)) {
+		triggerChatGPTWebUnauthorizedRequestRefresh(errPrepare)
+		if cliproxyexecutor.SingleAttempt(execCtx) || m.isRequestInvalidError(errPrepare, ctx) {
+			return errPrepare, true
+		}
+	}
+	if strictSessionAffinity {
+		return errPrepare, true
+	}
+	roundState.setLastError(auth, errPrepare)
+	return nil, false
+}
+
+func (m *Manager) recordMixedExecutionFailure(execCtx context.Context, attempt mixedAuthFailure, errExec error, action internalconfig.RequestScopedErrorAction, matchedAction bool) error {
+	auth, provider, resultModel := attempt.auth, attempt.provider, attempt.model
+	resultModel = executionResultModelForError(resultModel, errExec)
+	m.projectFailedImageGenerationQuota(execCtx, auth, provider, resultModel, *attempt.opts)
+	result := resultForAuth(auth, provider, resultModel, false)
+	result.Error = executionResultError(auth, errExec)
+	result.Error.Code = executionResultErrorCode(errExec)
+	result.availabilityNeutral = isResponsesCompactAvailabilityNeutralError(*attempt.opts, errExec)
+	if se, ok := errors.AsType[cliproxyexecutor.StatusError](errExec); ok && se != nil {
+		result.Error.HTTPStatus = se.StatusCode()
+	}
+	if ra := retryAfterFromError(errExec); ra != nil {
+		result.RetryAfter = ra
+	}
+	if !matchedAction {
+		action, matchedAction = m.matchRequestScopedErrorAction(execCtx, auth, *attempt.opts, errExec)
+	}
+	applyRequestScopedActionToResult(action, matchedAction, &result)
+	if !skipAuthResultForError(errExec) {
+		m.markExecutionResult(execCtx, result, *attempt.opts)
+	}
+	if matchedAction && (action == internalconfig.RequestScopedActionStop || action == internalconfig.RequestScopedActionStopAndCooldown) {
+		return withAuthErrorResponseSource(&requestScopedActionError{error: errExec, action: action}, auth, provider)
+	}
+	return nil
 }
 
 func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, requestAttempt int, maxRetryCredentials int, defaultRequestRetry int, roundState *requestRoundState) (cliproxyexecutor.Response, error) {

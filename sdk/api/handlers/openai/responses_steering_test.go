@@ -50,6 +50,7 @@ type steeringFixture struct {
 	t                *testing.T
 	done             chan struct{}
 	client, upstream *websocket.Conn
+	peers            <-chan *websocket.Conn
 	manager          *auth.Manager
 	handler          *OpenAIResponsesAPIHandler
 	index            string
@@ -82,6 +83,7 @@ func steeringConfig(enabled bool, limit int) *config.Config {
 func newSteeringCombinedFixture(t *testing.T, enabled bool, limit int, imagePolicy, mode, initial string, configure ...func(*auth.Auth)) *steeringFixture {
 	f := &steeringFixture{t: t, access: &turnAccess{}, done: make(chan struct{})}
 	peers := make(chan *websocket.Conn, 4)
+	f.peers = peers
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgrader := websocket.Upgrader{}
 		conn, err := upgrader.Upgrade(w, r, nil)

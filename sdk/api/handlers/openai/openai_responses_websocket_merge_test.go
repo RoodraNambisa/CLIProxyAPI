@@ -176,7 +176,7 @@ func legacyWebsocketMerge(tb testing.TB, next, previous, output []byte) ([]byte,
 		}
 		kept = append(kept, item)
 	}
-	envelope := normalizeResponseTranscriptReplacement(next, previous)
+	envelope := editResponseEnvelope(next, previous, true)
 	result, err := sjson.SetRawBytes(envelope, "input", []byte(encode(kept)))
 	if err != nil {
 		tb.Fatal(err)

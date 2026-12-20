@@ -13,6 +13,8 @@ type WSTransportInfo struct {
 	WSTransfer        WSTransfer
 	WSConnection      WSConnection
 	WSRecovery        WSRecovery
+	WSRecoveryReason  WSRecoveryReason
+	WSInterrupt       WSInterrupt
 }
 
 // ObserveWSTransport merges observations on the attempt that owns ctx. Call it
@@ -48,7 +50,7 @@ func ObserveWSTransport(ctx context.Context, client, upstream, transfer, connect
 // WebSocket boundary or an explicit WS event (including fallback) is observed.
 func (ws WSTransportInfo) snapshot() WSTransportInfo {
 	if ws.ClientTransport == WSTransportWebSocket || ws.UpstreamTransport == WSTransportWebSocket ||
-		ws.WSTransfer != 0 || ws.WSConnection != 0 || ws.WSRecovery != 0 {
+		ws.WSTransfer != 0 || ws.WSConnection != 0 || ws.WSRecovery != 0 || ws.WSRecoveryReason != 0 || ws.WSInterrupt != 0 {
 		return ws
 	}
 	return WSTransportInfo{}
@@ -101,9 +103,10 @@ const (
 	WSTransferIncremental
 	WSTransferReplay         // The proxy restored history and resent the request.
 	WSTransferReplayRequired // The client must resend the complete input.
+	WSTransferClientReplay   // Full input supplied by the client after a replay boundary.
 )
 
-var wsTransferNames = [...]string{"", "full", "incremental", "replay", "replay_required"}
+var wsTransferNames = [...]string{"", "full", "incremental", "replay", "replay_required", "client_replay"}
 
 func parseWSTransfer(s string) WSTransfer         { return WSTransfer(wsCode(wsTransferNames[:], s)) }
 func (v WSTransfer) String() string               { return wsName(wsTransferNames[:], uint8(v)) }
@@ -139,9 +142,10 @@ const (
 	WSRecoveryReconnected                // Reconnected upstream.
 	WSRecoveryFallback                   // Fell back to HTTP.
 	WSRecoveryReplayRequested            // Waiting for a full resend from the client.
+	WSRecoveryResumed                    // The interrupted parent continued and the successor completed.
 )
 
-var wsRecoveryNames = [...]string{"", "switched", "reconnected", "fallback", "replay_requested"}
+var wsRecoveryNames = [...]string{"", "switched", "reconnected", "fallback", "replay_requested", "resumed"}
 
 func parseWSRecovery(s string) WSRecovery         { return WSRecovery(wsCode(wsRecoveryNames[:], s)) }
 func (v WSRecovery) String() string               { return wsName(wsRecoveryNames[:], uint8(v)) }

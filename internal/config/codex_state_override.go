@@ -250,109 +250,119 @@ func (cfg *Config) ValidateCodexStateOverride() error {
 		return nil
 	}
 	c := cfg.Codex.StateOverride.Resolved()
-	invalid := func(message string) error { return fmt.Errorf("codex.state-override: %s", message) }
-	if len(c.PlanLengths) > 64 {
-		return invalid("too many plan length rules")
-	}
-	for _, rule := range c.PlanLengths {
-		if len(rule.PlanTypes) == 0 || len(rule.PlanTypes) > 32 || len(rule.Models) > 256 || rule.Lengths == nil || len(rule.Lengths) > 32 {
-			return invalid("plan length rules require plan-types and a lengths array")
-		}
-		for _, values := range [][]string{rule.PlanTypes, rule.Models} {
-			for _, value := range values {
-				if strings.TrimSpace(value) == "" || value != strings.TrimSpace(value) || len(value) > 256 || strings.ContainsAny(value, "\r\n\x00") {
-					return invalid("invalid plan type or model in plan length rule")
-				}
-			}
-		}
-		for _, length := range rule.Lengths {
-			if length < 1 || length > 8192 {
-				return invalid("plan state length out of range")
-			}
-		}
-	}
-	if len(c.ModelOverrides) > 256 {
-		return invalid("too many model overrides")
-	}
-	seen := map[string]bool{}
-	for _, v := range c.ModelOverrides {
-		if err := v.CodexStateStrategySettings.validateExplicit(); err != nil {
-			return invalid(err.Error())
-		}
-		candidate := c
-		applyStateStrategySettings(&candidate, v.CodexStateStrategySettings, nil, "")
-		if err := candidate.validateStateStrategy(); err != nil {
-			return invalid(err.Error())
-		}
-		if strings.TrimSpace(v.Model) == "" || seen[v.Model] || len(v.Model) > 256 || strings.ContainsAny(v.Model, "\r\n\x00") {
-			return invalid("invalid or duplicate model override")
-		}
-		seen[v.Model] = true
-		if len(v.Lengths) > 32 || len(v.Prompt) > 4096 || (v.ResponseContains != nil && len(*v.ResponseContains) > 1024) {
-			return invalid("model override too large")
-		}
-		for _, n := range v.Lengths {
-			if n < 1 || n > 8192 {
-				return invalid("model state length out of range")
-			}
-		}
+	if err := c.validateLengthRules(); err != nil {
+		return err
 	}
 	if c.Enabled && c.HasStateStrategy() && cfg.Codex.ResolvedTurnStatePolicy() == CodexTurnStatePolicyStrip {
-		return invalid("cannot enable while turn-state-policy is strip")
+		return invalidStateOverride("cannot enable while turn-state-policy is strip")
 	}
 	if !slices.Contains([]string{"override", "missing"}, c.Mode) || !slices.Contains([]string{"continue", "error", "hide"}, c.MissingPolicy) || !slices.Contains([]string{"active", "all", "manual"}, c.Acquisition) || !slices.Contains([]string{"inherit", "direct", "custom"}, c.ProxyMode) {
-		return invalid("invalid mode or policy")
+		return invalidStateOverride("invalid mode or policy")
 	}
 	if c.RetryRoundIntervalMinutes < 1 || c.RetryRoundIntervalMinutes > 1440 || c.MaxRetryRounds < 0 || c.MaxRetryRounds > 10 {
-		return invalid("retry round interval must be 1–1440 minutes and extra rounds 0–10")
+		return invalidStateOverride("retry round interval must be 1–1440 minutes and extra rounds 0–10")
 	}
 	if err := c.validateStateStrategy(); err != nil {
-		return invalid(err.Error())
+		return invalidStateOverride(err.Error())
 	}
 	if c.TTLMinutes < 1 || c.TTLMinutes > 1440 || c.RefreshBeforeMinutes < 1 || c.ActiveMinutes < 1 || c.ActiveMinutes > 10080 || c.Concurrency < 1 || c.Concurrency > 16 || c.RetrySeconds < 1 || c.RetrySeconds > 3600 || c.MaxAttempts < 1 || c.MaxAttempts > 10 {
-		return invalid("invalid lifetime, refresh, activity or acquisition limits")
+		return invalidStateOverride("invalid lifetime, refresh, activity or acquisition limits")
 	}
 	if len(c.Prompt) > 4096 || len(c.ResponseContains) > 1024 || len(c.Models) > 256 || len(c.IncludedCredentials) > 1024 || len(c.ExcludedCredentials) > 1024 || len(c.Priorities) > 128 || len(c.Lengths) > 32 {
-		return invalid("too many matchers or probe text too long")
+		return invalidStateOverride("too many matchers or probe text too long")
 	}
 	if len(c.ErrorType) > 128 || len(c.ErrorCode) > 128 || len(c.ErrorMessage) > 4096 {
-		return invalid("error response too long")
+		return invalidStateOverride("error response too long")
 	}
 	for _, n := range c.Lengths {
 		if n < 1 || n > 8192 {
-			return invalid("state lengths must be between 1 and 8192")
+			return invalidStateOverride("state lengths must be between 1 and 8192")
 		}
 	}
 	for _, n := range c.Priorities {
 		if int64(n) < -APIKeyPriorityLimit || int64(n) > APIKeyPriorityLimit {
-			return invalid("priority out of range")
+			return invalidStateOverride("priority out of range")
 		}
 	}
 	for _, list := range [][]string{c.Models, c.IncludedCredentials, c.ExcludedCredentials} {
 		for _, v := range list {
 			if strings.TrimSpace(v) == "" || len(v) > 512 || strings.ContainsAny(v, "\r\n\x00") {
-				return invalid("invalid model or credential selector")
+				return invalidStateOverride("invalid model or credential selector")
 			}
 		}
 	}
 	if c.ProxyMode == "custom" {
 		if len(c.ProxyURL) > 4096 || strings.ContainsAny(c.ProxyURL, "\r\n\x00") {
-			return invalid("invalid proxy URL")
+			return invalidStateOverride("invalid proxy URL")
 		}
 		for _, match := range CodexStateProxyPlaceholder.FindAllStringSubmatch(c.ProxyURL, -1) {
 			n, _ := strconv.Atoi(match[1])
 			if n < 1 || n > 64 {
-				return invalid("proxy placeholders support 1–64 digits")
+				return invalidStateOverride("proxy placeholders support 1–64 digits")
 			}
 		}
 		resolved := CodexStateProxyPlaceholder.ReplaceAllString(c.ProxyURL, "123")
 		if strings.ContainsAny(resolved, "{}") {
-			return invalid("unsupported proxy placeholder")
+			return invalidStateOverride("unsupported proxy placeholder")
 		}
 		u, err := url.Parse(resolved)
 		if err != nil || u.Hostname() == "" || !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, u.Scheme) || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-			return invalid("invalid proxy URL")
+			return invalidStateOverride("invalid proxy URL")
 		}
 	}
 	return cfg.validateCodexStateRules()
+}
+
+func invalidStateOverride(message string) error {
+	return fmt.Errorf("codex.state-override: %s", message)
+}
+
+func (c *CodexStateOverrideConfig) validateLengthRules() error {
+	if len(c.PlanLengths) > 64 {
+		return invalidStateOverride("too many plan length rules")
+	}
+	for _, rule := range c.PlanLengths {
+		if len(rule.PlanTypes) == 0 || len(rule.PlanTypes) > 32 || len(rule.Models) > 256 || rule.Lengths == nil || len(rule.Lengths) > 32 {
+			return invalidStateOverride("plan length rules require plan-types and a lengths array")
+		}
+		for _, values := range [][]string{rule.PlanTypes, rule.Models} {
+			for _, value := range values {
+				if strings.TrimSpace(value) == "" || value != strings.TrimSpace(value) || len(value) > 256 || strings.ContainsAny(value, "\r\n\x00") {
+					return invalidStateOverride("invalid plan type or model in plan length rule")
+				}
+			}
+		}
+		for _, length := range rule.Lengths {
+			if length < 1 || length > 8192 {
+				return invalidStateOverride("plan state length out of range")
+			}
+		}
+	}
+	if len(c.ModelOverrides) > 256 {
+		return invalidStateOverride("too many model overrides")
+	}
+	seen := map[string]bool{}
+	for _, v := range c.ModelOverrides {
+		if err := v.CodexStateStrategySettings.validateExplicit(); err != nil {
+			return invalidStateOverride(err.Error())
+		}
+		candidate := *c
+		applyStateStrategySettings(&candidate, v.CodexStateStrategySettings, nil, "")
+		if err := candidate.validateStateStrategy(); err != nil {
+			return invalidStateOverride(err.Error())
+		}
+		if strings.TrimSpace(v.Model) == "" || seen[v.Model] || len(v.Model) > 256 || strings.ContainsAny(v.Model, "\r\n\x00") {
+			return invalidStateOverride("invalid or duplicate model override")
+		}
+		seen[v.Model] = true
+		if len(v.Lengths) > 32 || len(v.Prompt) > 4096 || (v.ResponseContains != nil && len(*v.ResponseContains) > 1024) {
+			return invalidStateOverride("model override too large")
+		}
+		for _, n := range v.Lengths {
+			if n < 1 || n > 8192 {
+				return invalidStateOverride("model state length out of range")
+			}
+		}
+	}
+	return nil
 }

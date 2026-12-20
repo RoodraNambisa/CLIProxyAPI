@@ -150,6 +150,9 @@ func (f *responsesWebsocketForwarder) forwardFrame(c *gin.Context, frames *respo
 	if socket != nil && event == "response.created" && (!frames.completed || socket.steering) {
 		// Keep forwarding unrelated creates without reopening the settled response.
 		frames.startResponse(socket, f.writer, payload)
+		if !frames.completed {
+			f.tools.endDelivery()
+		}
 	} else if frames.successors.AwaitingID() {
 		if terminal && event != wsEventTypeError {
 			// Some peers only name the child on its terminal. An uncorrelated
@@ -218,8 +221,15 @@ func (f *responsesWebsocketForwarder) forwardFrame(c *gin.Context, frames *respo
 		}
 	}
 	write := writeResponsesWebsocketPayload
+	var status string
+	var successful bool
 	if terminal {
 		write = writeResponsesWebsocketTerminalPayload
+		status = gjson.GetBytes(payload, "response.status").String()
+		successful = responsesWebsocketCompletionEvent(event) && (status == "" || status == "completed")
+		if successful {
+			f.tools.beginDelivery()
+		}
 	}
 	if event == wsEventTypeError {
 		payload = f.writer.correlateControlError(payload)
@@ -245,9 +255,8 @@ func (f *responsesWebsocketForwarder) forwardFrame(c *gin.Context, frames *respo
 		// Confirm only the response that reached the wire. A steering successor
 		// may still fail before the internal stream ends.
 		f.writer.delivery.ConfirmTerminal()
-		status := gjson.GetBytes(payload, "response.status").String()
 		f.writer.captureTerminal(event, status)
-		frames.successful = responsesWebsocketCompletionEvent(event) && (status == "" || status == "completed")
+		frames.successful = successful
 		if f.tools.socket != nil && responsesWebsocketCompletionEvent(event) {
 			f.tools.socket.recordTerminal(f.tools.responseID, frames.successful)
 		}

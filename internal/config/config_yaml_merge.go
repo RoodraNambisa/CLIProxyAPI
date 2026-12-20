@@ -221,33 +221,15 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 		fullPath == "codex" && (findMapKeyIndex(node, "websocket-compression") >= 0 || findMapKeyIndex(node, "upstream-request-compression-min-bytes") >= 0) {
 		return false
 	}
-	// An explicit false can override an inherited true, even on a first save.
-	if len(path) > 0 && path[0] == "usage-billing" && node != nil && (len(path) > 1 || len(node.Content) > 0) {
+	if preservesBillingOverride(path, node) {
 		return false
-	}
-	// The presence of a model, even with three zero prices, overrides the
-	// catalog. Keep its enclosing maps only if there are actual custom entries.
-	if len(path) > 0 && path[0] == "usage-pricing" && node != nil {
-		if len(path) == 1 {
-			idx := findMapKeyIndex(node, "models")
-			if idx >= 0 && len(node.Content[idx+1].Content) > 0 {
-				return false
-			}
-		} else if path[1] == "models" && (len(path) > 2 || len(node.Content) > 0) {
-			return false
-		}
 	}
 	if fullPath == "management-ui" || strings.HasPrefix(fullPath, "management-ui.") {
 		// Explicit false hides a panel; omission keeps it visible.
 		return false
 	}
-	// Overrides are sparse in the typed representation. A present scalar
-	// (including false or zero) overrides the parent. Preserve the queue
-	// object as well: its zero value explicitly turns off inherited waiting.
-	if len(path) > 2 && path[0] == "routing" && path[1] == "priority-overrides" {
-		if path[2] == "codex" || path[2] == "queue" || node != nil && node.Kind == yaml.ScalarNode {
-			return false
-		}
+	if preservesRoutingOverride(path, fullPath, node) {
+		return false
 	}
 	if fullPath == "codex.identity-confuse-require-session-affinity" || fullPath == "codex.identity-confuse-restore-response" {
 		return false
@@ -260,32 +242,6 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 	}
 	if preservesExplicitChatGPTWebValue(fullPath, node) {
 		return false
-	}
-	if fullPath == "routing.priority-overrides" && node != nil && node.Kind == yaml.SequenceNode && len(node.Content) > 0 {
-		return false
-	}
-	if node != nil && node.Kind == yaml.SequenceNode && len(node.Content) > 0 {
-		switch fullPath {
-		case "api-key-groups.allowed-priorities", "api-key-groups.excluded-priorities":
-			// A list containing only priority zero is still an access restriction.
-			return false
-		}
-	}
-	if fullPath == "routing" && node != nil && node.Kind == yaml.MappingNode {
-		for _, key := range []string{"session-affinity-use-history", "session-affinity-failover"} {
-			if index := findMapKeyIndex(node, key); index >= 0 {
-				value := node.Content[index+1]
-				if value != nil && value.Tag == "!!bool" && value.Value == "false" {
-					return false
-				}
-			}
-		}
-		if index := findMapKeyIndex(node, "priority-overrides"); index >= 0 {
-			value := node.Content[index+1]
-			if value != nil && value.Kind == yaml.SequenceNode && len(value.Content) > 0 {
-				return false
-			}
-		}
 	}
 	if (fullPath == "routing.session-affinity-use-history" || fullPath == "routing.session-affinity-failover") && node != nil && node.Tag == "!!bool" {
 		// Both settings are enabled when omitted.
@@ -340,6 +296,64 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 		}
 	}
 
+	return false
+}
+
+func preservesBillingOverride(path []string, node *yaml.Node) bool {
+	// An explicit false can override an inherited true, even on a first save.
+	if len(path) > 0 && path[0] == "usage-billing" && node != nil && (len(path) > 1 || len(node.Content) > 0) {
+		return true
+	}
+	// The presence of a model, even with three zero prices, overrides the
+	// catalog. Keep its enclosing maps only if there are actual custom entries.
+	if len(path) > 0 && path[0] == "usage-pricing" && node != nil {
+		if len(path) == 1 {
+			idx := findMapKeyIndex(node, "models")
+			if idx >= 0 && len(node.Content[idx+1].Content) > 0 {
+				return true
+			}
+		} else if path[1] == "models" && (len(path) > 2 || len(node.Content) > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+func preservesRoutingOverride(path []string, fullPath string, node *yaml.Node) bool {
+	// Overrides are sparse in the typed representation. A present scalar
+	// (including false or zero) overrides the parent. Preserve the queue
+	// object as well: its zero value explicitly turns off inherited waiting.
+	if len(path) > 2 && path[0] == "routing" && path[1] == "priority-overrides" {
+		if path[2] == "codex" || path[2] == "queue" || node != nil && node.Kind == yaml.ScalarNode {
+			return true
+		}
+	}
+	if fullPath == "routing.priority-overrides" && node != nil && node.Kind == yaml.SequenceNode && len(node.Content) > 0 {
+		return true
+	}
+	if node != nil && node.Kind == yaml.SequenceNode && len(node.Content) > 0 {
+		switch fullPath {
+		case "api-key-groups.allowed-priorities", "api-key-groups.excluded-priorities":
+			// A list containing only priority zero is still an access restriction.
+			return true
+		}
+	}
+	if fullPath == "routing" && node != nil && node.Kind == yaml.MappingNode {
+		for _, key := range []string{"session-affinity-use-history", "session-affinity-failover"} {
+			if index := findMapKeyIndex(node, key); index >= 0 {
+				value := node.Content[index+1]
+				if value != nil && value.Tag == "!!bool" && value.Value == "false" {
+					return true
+				}
+			}
+		}
+		if index := findMapKeyIndex(node, "priority-overrides"); index >= 0 {
+			value := node.Content[index+1]
+			if value != nil && value.Kind == yaml.SequenceNode && len(value.Content) > 0 {
+				return true
+			}
+		}
+	}
 	return false
 }
 

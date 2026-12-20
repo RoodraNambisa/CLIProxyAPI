@@ -68,6 +68,7 @@ type codexWebsocketSession struct {
 	// Guarded by connMu. Idle sockets retain only the input loss counter.
 	recoverTransport bool
 	inputEpoch       helps.CodexWebsocketInput
+	reconnectReason  cliproxyexecutor.WSRecoveryReason
 
 	writeMu sync.Mutex
 

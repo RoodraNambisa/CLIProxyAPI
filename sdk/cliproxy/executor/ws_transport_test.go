@@ -79,3 +79,23 @@ func TestObserveWSTransportConcurrentStream(t *testing.T) {
 		t.Fatalf("stream token lost its binding: %+v", got)
 	}
 }
+
+func TestObserveWSRecoveryIsBounded(t *testing.T) {
+	d := &RequestExecutionDiagnostics{}
+	slot := &AuthRequestSlot{}
+	ctx := bindHistoryAttempt(t.Context(), d, slot, "first")
+	ObserveWSRecovery(ctx, WSRecoveryReasonInterrupted, WSInterruptAccepted)
+	ObserveWSRecovery(ctx, 0, WSInterruptRequested)
+	ObserveWSRecovery(ctx, 255, 255)
+	if e := d.Snapshot(); e.WSInterrupt != WSInterruptAccepted || e.WSRecoveryReason != WSRecoveryReasonInterrupted {
+		t.Fatal("evidence overwritten")
+	}
+	next := bindHistoryAttempt(t.Context(), d, slot, "next")
+	ObserveWSRecovery(ctx, WSRecoveryReasonParentMissing, 0)
+	if e := d.SnapshotForAttempt(ctx); e.WSRecoveryReason != WSRecoveryReasonParentMissing {
+		t.Fatal("late observation lost")
+	}
+	if e := d.SnapshotForAttempt(next); e.WSInterrupt != 0 || e.WSRecoveryReason != 0 {
+		t.Fatal("evidence leaked across attempts")
+	}
+}

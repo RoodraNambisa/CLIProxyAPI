@@ -172,6 +172,10 @@ func (s *codexWSStream) handleFrame(ctx context.Context, payload []byte) bool {
 	}
 	progress, action := s.turn.ObserveFrame(kind, payload)
 	switch action {
+	case cliproxyexecutor.WebsocketInterruptAccepted:
+		cliproxyexecutor.ObserveWSRecovery(s.reportCtx, 0, cliproxyexecutor.WSInterruptAccepted)
+	case cliproxyexecutor.WebsocketInterruptRejected:
+		cliproxyexecutor.ObserveWSRecovery(s.reportCtx, 0, cliproxyexecutor.WSInterruptRejected)
 	case cliproxyexecutor.WebsocketDuplicateTerminal, cliproxyexecutor.WebsocketUnrelatedFrame:
 		return false
 	case cliproxyexecutor.WebsocketUnnamedTerminal:
@@ -333,6 +337,9 @@ func (s *codexWSStream) settleUsage(payload, client []byte, controlEnd bool, pro
 		client = applyCodexIdentityExposeResponsePayload(payload, s.request.identity)
 	}
 	if controlEnd {
+		if progress.Interrupted {
+			cliproxyexecutor.ObserveWSRecovery(s.reportCtx, 0, cliproxyexecutor.WSInterruptRequested)
+		}
 		if detail, ok := helps.ParseCodexUsage(payload); ok {
 			s.current.Observe(detail)
 		}

@@ -11,8 +11,7 @@ func TestExecutionInfoWireValues(t *testing.T) {
 	type detail struct {
 		Execution ExecutionInfo `json:"execution,omitzero"`
 	}
-	// Five optional byte-sized WS observations take the 24-byte summary
-	// into the next alignment unit, without adding pointers per detail.
+	// All transport and recovery codes must fit the same alignment unit.
 	if sz := unsafe.Sizeof(ExecutionInfo{}); sz > 32 {
 		t.Fatalf("execution metadata is %d bytes", sz)
 	}
@@ -174,4 +173,26 @@ func TestPersistentEvidenceWireValues(t *testing.T) {
 	if err = json.Unmarshal([]byte(`{"client":"future-mode","outbound":"conflict","response":"removed"}`), &restored.Persistent); err != nil || restored.Persistent.Client != PersistentUnset || restored.Persistent.Outbound != PersistentConflict || restored.Persistent.Response != PersistentUnset {
 		t.Fatalf("unknown enum: %+v", restored.Persistent)
 	}
+}
+
+func TestExecutionWebsocketRecoveryRoundTrip(t *testing.T) {
+	for _, wire := range []string{
+		`{"ws_transfer":"incremental","ws_connection":"reused","ws_recovery":"resumed","ws_recovery_reason":"interrupted"}`,
+		`{"ws_transfer":"client_replay","ws_recovery_reason":"parent_missing"}`,
+		`{"ws_connection":"new","ws_recovery":"reconnected","ws_recovery_reason":"upstream_disconnected"}`,
+		`{"ws_interrupt":"accepted"}`, `{"ws_interrupt":"requested"}`, `{"ws_interrupt":"rejected"}`, `{"ws_interrupt":"local_cancel"}`,
+	} {
+		var e ExecutionInfo
+		if err := json.Unmarshal([]byte(wire), &e); err != nil {
+			t.Fatal(err)
+		}
+		if raw, err := json.Marshal(e); err != nil || string(raw) != wire {
+			t.Fatalf("roundtrip=%s err=%v expected=%s", raw, err, wire)
+		}
+	}
+	var unknown ExecutionInfo
+	if err := json.Unmarshal([]byte(`{"ws_interrupt":"sensitive-notes","ws_recovery_reason":"arbitrary-id"}`), &unknown); err != nil || unknown != (ExecutionInfo{}) {
+		t.Fatal("arbitrary WS detail retained")
+	}
+	t.Logf("ExecutionInfo bytes=%d", unsafe.Sizeof(ExecutionInfo{}))
 }

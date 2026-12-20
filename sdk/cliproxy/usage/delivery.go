@@ -125,6 +125,9 @@ func StreamSuccessPublisher(ctx context.Context, primary Record, auxiliary []Rec
 	publish := func(status int) {
 		if status > 0 {
 			primary.Failed = true
+			if primary.Execution.WSRecovery == WSRecoveryResumed {
+				primary.Execution.WSRecovery = WSRecoveryUnset
+			}
 			primary.StatusCode = status
 			primary.UpstreamStatusCode = upstreamStatus
 			primary.FailureStage = "delivery"

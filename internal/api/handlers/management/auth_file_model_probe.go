@@ -352,13 +352,19 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 			result.ResponseBody = result.Error
 		}
 	}
+	result.sanitize(auth, cfg, stateValue, trace.sentState(), trace.returnedState())
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, result)
+}
+
+func (result *modelProbeResult) sanitize(auth *coreauth.Auth, cfg *config.Config, secrets ...string) {
 	// Remove state before truncating diagnostic fields so a long error
 	// cannot expose the first part of a state value at the cutoff.
 	fields := []*string{&result.Error, &result.Response, &result.RequestBody, &result.UpstreamRequestBody, &result.ResponseBody}
 	if d := result.ErrorDetails; d != nil {
 		fields = append(fields, &d.Code, &d.Type, &d.Message)
 	}
-	for _, secret := range []string{stateValue, trace.sentState(), trace.returnedState()} {
+	for _, secret := range secrets {
 		if len(secret) < 4 {
 			continue
 		}
@@ -383,8 +389,6 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 		*field = probeSafeText(*field, auth, cfg, 256)
 	}
 	result.UpstreamURL = probeSafeText(probeSafeURL(result.UpstreamURL), auth, cfg, 2048)
-	c.Header("Cache-Control", "no-store")
-	c.JSON(http.StatusOK, result)
 }
 
 func buildModelProbePayload(input modelProbeRequest, format sdktranslator.Format) ([]byte, error) {

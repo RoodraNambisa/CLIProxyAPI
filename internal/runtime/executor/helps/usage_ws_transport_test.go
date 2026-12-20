@@ -105,7 +105,7 @@ func TestUsageReporterWSTransportReplayRequired(t *testing.T) {
 		t.Fatalf("records=%d, barrier=%v", len(records), err)
 	}
 	got := <-records
-	want := usage.ExecutionInfo{ClientTransport: usage.WSTransportWebSocket, WSTransfer: usage.WSTransferReplayRequired, WSRecovery: usage.WSRecoveryReplayRequested}
+	want := usage.ExecutionInfo{ClientTransport: usage.WSTransportWebSocket, WSTransfer: usage.WSTransferReplayRequired, WSRecovery: usage.WSRecoveryReplayRequested, WSRecoveryReason: executor.WSRecoveryReasonParentMissing}
 	if !got.Failed || got.UpstreamCommitted || got.Execution != want {
 		t.Fatalf("unexpected local replay failure: %+v", got.Execution)
 	}

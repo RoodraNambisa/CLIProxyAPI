@@ -282,124 +282,138 @@ func ConvertClaudeResponseToOpenAIResponses(ctx context.Context, modelName strin
 		}
 		st.Usage.Merge(root.Get("usage"))
 	case "message_stop":
-		eventType, responseStatus, incompleteDetails := claudeResponsesTerminalState(st.StopReason)
-		for _, index := range st.pendingBlockIndexes() {
-			status := "completed"
-			if index == st.OutputIndexes.lastBlock() {
-				status = responseStatus
-			}
-			out = append(out, st.finalizeBlock(index, status, nextSeq)...)
-		}
-		st.Completed = true
-
-		completed := []byte(`{"type":"response.completed","sequence_number":0,"response":{"id":"","object":"response","created_at":0,"status":"completed","background":false,"error":null}}`)
-		completed, _ = sjson.SetBytes(completed, "type", eventType)
-		completed, _ = sjson.SetBytes(completed, "response.status", responseStatus)
-		completed, _ = sjson.SetRawBytes(completed, "response.output", []byte("[]"))
-		if len(incompleteDetails) > 0 {
-			completed, _ = sjson.SetRawBytes(completed, "response.incomplete_details", incompleteDetails)
-		}
-		completed, _ = sjson.SetBytes(completed, "sequence_number", nextSeq())
-		completed, _ = sjson.SetBytes(completed, "response.id", st.ResponseID)
-		completed, _ = sjson.SetBytes(completed, "response.created_at", st.CreatedAt)
-		// Inject original request fields into response as per docs/response.completed.json
-
-		reqBytes := pickRequestJSON(originalRequestRawJSON, requestRawJSON)
-		if len(reqBytes) > 0 {
-			req := gjson.ParseBytes(reqBytes)
-			if v := req.Get("instructions"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.instructions", v.String())
-			}
-			if v := req.Get("max_output_tokens"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.max_output_tokens", v.Int())
-			}
-			if v := req.Get("max_tool_calls"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.max_tool_calls", v.Int())
-			}
-			if v := req.Get("model"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.model", v.String())
-			}
-			if v := req.Get("parallel_tool_calls"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.parallel_tool_calls", v.Bool())
-			}
-			if v := req.Get("previous_response_id"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.previous_response_id", v.String())
-			}
-			if v := req.Get("prompt_cache_key"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.prompt_cache_key", v.String())
-			}
-			if v := req.Get("reasoning"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.reasoning", v.Value())
-			}
-			if v := req.Get("safety_identifier"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.safety_identifier", v.String())
-			}
-			if v := req.Get("service_tier"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.service_tier", v.String())
-			}
-			if v := req.Get("store"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.store", v.Bool())
-			}
-			if v := req.Get("temperature"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.temperature", v.Float())
-			}
-			if v := req.Get("text"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.text", v.Value())
-			}
-			if v := req.Get("tool_choice"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.tool_choice", v.Value())
-			}
-			if v := req.Get("tools"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.tools", v.Value())
-			}
-			if v := req.Get("top_logprobs"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.top_logprobs", v.Int())
-			}
-			if v := req.Get("top_p"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.top_p", v.Float())
-			}
-			if v := req.Get("truncation"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.truncation", v.String())
-			}
-			if v := req.Get("user"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.user", v.Value())
-			}
-			if v := req.Get("metadata"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.metadata", v.Value())
-			}
-		}
-
-		// Build response.output from aggregated state
-		outputItems := make(map[int][]byte)
-		// reasoning item (if any)
-		reasoningBytes := 0
-		for index, block := range st.ReasoningBlocks {
-			outputItems[index] = claudeResponsesReasoningItem(block)
-			reasoningBytes += block.Text.Len()
-		}
-		// assistant message item (if any text)
-		for index, block := range st.TextBlocks {
-			outputItems[index] = claudeResponsesTextItem(block)
-		}
-		for index, search := range st.Searches {
-			outputItems[index] = search.item("completed")
-		}
-		for index := range st.FuncCallIDs {
-			outputItems[index] = st.outputItem(index, "completed")
-		}
-		if last := st.OutputIndexes.lastBlock(); last >= 0 {
-			outputItems[last] = st.outputItem(last, responseStatus)
-		}
-		if len(outputItems) > 0 {
-			completed, _ = sjson.SetRawBytes(completed, "response.output", claudeResponsesOrderedOutput(outputItems, st.OutputIndexes.Blocks))
-		}
-
-		if st.Usage.HasUsage || reasoningBytes/4 > 0 {
-			completed, _ = sjson.SetRawBytes(completed, "response.usage", claudeResponsesUsage(st.Usage, reasoningBytes))
-		}
-		out = append(out, emitEvent(eventType, completed))
+		return st.finishResponse(pickRequestJSON(originalRequestRawJSON, requestRawJSON), nextSeq)
 	}
 
+	return out
+}
+
+func (st *claudeToResponsesState) finishResponse(reqBytes []byte, nextSeq func() int) [][]byte {
+	var out [][]byte
+	eventType, responseStatus, incompleteDetails := claudeResponsesTerminalState(st.StopReason)
+	for _, index := range st.pendingBlockIndexes() {
+		status := "completed"
+		if index == st.OutputIndexes.lastBlock() {
+			status = responseStatus
+		}
+		out = append(out, st.finalizeBlock(index, status, nextSeq)...)
+	}
+	st.Completed = true
+
+	completed := []byte(`{"type":"response.completed","sequence_number":0,"response":{"id":"","object":"response","created_at":0,"status":"completed","background":false,"error":null}}`)
+	completed, _ = sjson.SetBytes(completed, "type", eventType)
+	completed, _ = sjson.SetBytes(completed, "response.status", responseStatus)
+	completed, _ = sjson.SetRawBytes(completed, "response.output", []byte("[]"))
+	if len(incompleteDetails) > 0 {
+		completed, _ = sjson.SetRawBytes(completed, "response.incomplete_details", incompleteDetails)
+	}
+	completed, _ = sjson.SetBytes(completed, "sequence_number", nextSeq())
+	completed, _ = sjson.SetBytes(completed, "response.id", st.ResponseID)
+	completed, _ = sjson.SetBytes(completed, "response.created_at", st.CreatedAt)
+	completed = echoResponseRequest(completed, reqBytes, true)
+	// Build response.output from aggregated state
+	outputItems := make(map[int][]byte)
+	// reasoning item (if any)
+	reasoningBytes := 0
+	for index, block := range st.ReasoningBlocks {
+		outputItems[index] = claudeResponsesReasoningItem(block)
+		reasoningBytes += block.Text.Len()
+	}
+	// assistant message item (if any text)
+	for index, block := range st.TextBlocks {
+		outputItems[index] = claudeResponsesTextItem(block)
+	}
+	for index, search := range st.Searches {
+		outputItems[index] = search.item("completed")
+	}
+	for index := range st.FuncCallIDs {
+		outputItems[index] = st.outputItem(index, "completed")
+	}
+	if last := st.OutputIndexes.lastBlock(); last >= 0 {
+		outputItems[last] = st.outputItem(last, responseStatus)
+	}
+	if len(outputItems) > 0 {
+		completed, _ = sjson.SetRawBytes(completed, "response.output", claudeResponsesOrderedOutput(outputItems, st.OutputIndexes.Blocks))
+	}
+
+	if st.Usage.HasUsage || reasoningBytes/4 > 0 {
+		completed, _ = sjson.SetRawBytes(completed, "response.usage", claudeResponsesUsage(st.Usage, reasoningBytes))
+	}
+	return append(out, emitEvent(eventType, completed))
+}
+
+// The same request fields are echoed inside streaming events and at the top level of JSON responses.
+func echoResponseRequest(out, reqBytes []byte, streaming bool) []byte {
+	// Select constant paths without allocating a prefixed key per field.
+	path := func(topLevel, event string) string {
+		if streaming {
+			return event
+		}
+		return topLevel
+	}
+	if len(reqBytes) > 0 {
+		req := gjson.ParseBytes(reqBytes)
+		if v := req.Get("instructions"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("instructions", "response.instructions"), v.String())
+		}
+		if v := req.Get("max_output_tokens"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("max_output_tokens", "response.max_output_tokens"), v.Int())
+		}
+		if v := req.Get("max_tool_calls"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("max_tool_calls", "response.max_tool_calls"), v.Int())
+		}
+		if v := req.Get("model"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("model", "response.model"), v.String())
+		}
+		if v := req.Get("parallel_tool_calls"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("parallel_tool_calls", "response.parallel_tool_calls"), v.Bool())
+		}
+		if v := req.Get("previous_response_id"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("previous_response_id", "response.previous_response_id"), v.String())
+		}
+		if v := req.Get("prompt_cache_key"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("prompt_cache_key", "response.prompt_cache_key"), v.String())
+		}
+		if v := req.Get("reasoning"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("reasoning", "response.reasoning"), v.Value())
+		}
+		if v := req.Get("safety_identifier"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("safety_identifier", "response.safety_identifier"), v.String())
+		}
+		if v := req.Get("service_tier"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("service_tier", "response.service_tier"), v.String())
+		}
+		if v := req.Get("store"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("store", "response.store"), v.Bool())
+		}
+		if v := req.Get("temperature"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("temperature", "response.temperature"), v.Float())
+		}
+		if v := req.Get("text"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("text", "response.text"), v.Value())
+		}
+		if v := req.Get("tool_choice"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("tool_choice", "response.tool_choice"), v.Value())
+		}
+		if v := req.Get("tools"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("tools", "response.tools"), v.Value())
+		}
+		if v := req.Get("top_logprobs"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("top_logprobs", "response.top_logprobs"), v.Int())
+		}
+		if v := req.Get("top_p"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("top_p", "response.top_p"), v.Float())
+		}
+		if v := req.Get("truncation"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("truncation", "response.truncation"), v.String())
+		}
+		if v := req.Get("user"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("user", "response.user"), v.Value())
+		}
+		if v := req.Get("metadata"); v.Exists() {
+			out, _ = sjson.SetBytes(out, path("metadata", "response.metadata"), v.Value())
+		}
+	}
 	return out
 }
 
@@ -631,71 +645,7 @@ func ConvertClaudeResponseToOpenAIResponsesNonStream(ctx context.Context, model 
 		out, _ = sjson.SetRawBytes(out, "incomplete_details", incompleteDetails)
 	}
 
-	// Inject request echo fields as top-level (similar to streaming variant)
-	reqBytes := pickRequestJSON(originalRequestRawJSON, requestRawJSON)
-	if len(reqBytes) > 0 {
-		req := gjson.ParseBytes(reqBytes)
-		if v := req.Get("instructions"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "instructions", v.String())
-		}
-		if v := req.Get("max_output_tokens"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "max_output_tokens", v.Int())
-		}
-		if v := req.Get("max_tool_calls"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "max_tool_calls", v.Int())
-		}
-		if v := req.Get("model"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "model", v.String())
-		}
-		if v := req.Get("parallel_tool_calls"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "parallel_tool_calls", v.Bool())
-		}
-		if v := req.Get("previous_response_id"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "previous_response_id", v.String())
-		}
-		if v := req.Get("prompt_cache_key"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "prompt_cache_key", v.String())
-		}
-		if v := req.Get("reasoning"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "reasoning", v.Value())
-		}
-		if v := req.Get("safety_identifier"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "safety_identifier", v.String())
-		}
-		if v := req.Get("service_tier"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "service_tier", v.String())
-		}
-		if v := req.Get("store"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "store", v.Bool())
-		}
-		if v := req.Get("temperature"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "temperature", v.Float())
-		}
-		if v := req.Get("text"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "text", v.Value())
-		}
-		if v := req.Get("tool_choice"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "tool_choice", v.Value())
-		}
-		if v := req.Get("tools"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "tools", v.Value())
-		}
-		if v := req.Get("top_logprobs"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "top_logprobs", v.Int())
-		}
-		if v := req.Get("top_p"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "top_p", v.Float())
-		}
-		if v := req.Get("truncation"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "truncation", v.String())
-		}
-		if v := req.Get("user"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "user", v.Value())
-		}
-		if v := req.Get("metadata"); v.Exists() {
-			out, _ = sjson.SetBytes(out, "metadata", v.Value())
-		}
-	}
+	out = echoResponseRequest(out, pickRequestJSON(originalRequestRawJSON, requestRawJSON), false)
 
 	// Build output array
 	outputItems := make(map[int][]byte)

@@ -25,7 +25,7 @@ func TestResponsesWebsocketToolCacheCommitsOnlySuccessfulTurn(t *testing.T) {
 			allowFailure := make(chan struct{})
 			state := newWebsocketToolPairState()
 			turn := newResponsesWebsocketToolCacheTurn(state)
-			turn.repairRequest([]byte(`{"input":[{"type":"function_call","name":"old","call_id":"old","arguments":"{}"},{"type":"function_call_output","call_id":"old","output":"result"}]}`))
+			turn.repairRequest(t.Context(), []byte(`{"input":[{"type":"function_call","name":"old","call_id":"old","arguments":"{}"},{"type":"function_call_output","call_id":"old","output":"result"}]}`))
 			if _, ok := state.getOutput("old"); ok {
 				t.Fatal("request was committed before success")
 			}

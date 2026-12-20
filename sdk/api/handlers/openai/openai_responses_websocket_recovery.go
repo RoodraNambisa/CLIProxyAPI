@@ -95,25 +95,49 @@ func isWebsocketRetryHeader(name string) bool {
 	return strings.EqualFold(name, "Retry-After") || strings.EqualFold(name, "Retry-After-Ms")
 }
 
+// Only a machine-readable replay request changes the meaning of the next
+// standalone create. A normal application error must not discard history.
+func (c *responsesWebsocketConversation) observeReplayRequest(failure *interfaces.ErrorMessage) {
+	if failure == nil || failure.Error == nil {
+		return
+	}
+	if _, ok := errors.AsType[*core.UpstreamWebsocketReplayRequiredError](failure.Error); ok {
+		c.replayReason = core.WSRecoveryReasonParentMissing
+		return
+	}
+	text := handlers.OriginalErrorText(failure)
+	if gjson.Valid(text) && websocketErrorNode(gjson.Parse(text)).Get("code").Str == "previous_response_not_found" {
+		c.replayReason = core.WSRecoveryReasonParentMissing
+	}
+}
+
 // Normalize the error object used by strict Responses clients. Never copy
 // arbitrary upstream response fields (which may include input or output).
 func websocketErrorObject(raw []byte) []byte {
-	node := gjson.ParseBytes(raw)
+	node := websocketErrorNode(gjson.ParseBytes(raw))
+	if !node.Exists() {
+		return nil
+	}
+	return []byte(node.Raw)
+}
+
+// Match the same envelope and precedence as the error forwarded to the client.
+func websocketErrorNode(node gjson.Result) gjson.Result {
 	if node.IsArray() {
 		if node.Get("#").Int() != 1 {
-			return nil
+			return gjson.Result{}
 		}
 		node = node.Get("0")
 	}
 	for _, path := range []string{"error", "response.error", "body.error"} {
 		if inner := node.Get(path); inner.IsObject() {
-			return []byte(inner.Raw)
+			return inner
 		}
 	}
 	if node.IsObject() && !node.Get("response").Exists() && !node.Get("body").Exists() {
-		return []byte(node.Raw)
+		return node
 	}
-	return nil
+	return gjson.Result{}
 }
 
 func normalizeWebsocketErrorFields(payload []byte, reconcile bool) []byte {

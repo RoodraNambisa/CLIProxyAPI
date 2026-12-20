@@ -24,6 +24,7 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *
 	input := helps.CodexWebsocketInputFromContext(ctx)
 	recoverTransport := helps.RecoverCodexWebsocketTurn(ctx)
 	if input.Stale() {
+		cliproxyexecutor.ObserveWSRecovery(ctx, cliproxyexecutor.WSRecoveryReasonStaleInput, 0)
 		return nil, nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
 	}
 
@@ -37,17 +38,20 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *
 	}
 	sess.recoverTransport, sess.inputEpoch = recoverTransport, input
 	conn, reader := sess.conn, sess.readerConn
+	lastClose := sess.reconnectReason
 	current := sess.routeLocked()
 	state, rejected := sess.managedStateUse, sess.managedStateRejected
 	sess.connMu.Unlock()
 	requested := e.websocketRoute(ctx, auth, authID, wsURL, headers, models)
 	if conn == nil && cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
+		cliproxyexecutor.ObserveWSRecovery(ctx, lastClose, 0)
 		return nil, nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
 	}
 	if conn != nil {
 		reason := requested.changeReason(&current, rejected || state.CookieNeedsReconnect())
 		if reason != "" {
 			if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
+				cliproxyexecutor.ObserveWSRecovery(ctx, cliproxyexecutor.ParseWSRecoveryReason(reason), 0)
 				return nil, nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
 			}
 			e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, reason, nil)
@@ -254,6 +258,8 @@ func (e *CodexWebsocketsExecutor) dialSession(ctx context.Context, auth *cliprox
 		closeUnusedCodexWebsocket(conn)
 		return previous, nil, nil
 	}
+	reason := sess.reconnectReason
+	sess.reconnectReason = 0
 	sess.conn = conn
 	sess.multiAgentResponse = helps.CodexMultiAgentResponsePolicy{}
 	sess.usageTurns = nil
@@ -273,7 +279,9 @@ func (e *CodexWebsocketsExecutor) dialSession(ctx context.Context, auth *cliprox
 	sess.softwareIdentity = route.software
 	sess.readerConn = conn
 	sess.connMu.Unlock()
-
+	if cliproxyexecutor.WebsocketTurnFromContext(ctx) != nil {
+		cliproxyexecutor.ObserveWSRecovery(ctx, reason, 0)
+	}
 	sess.configureConn(conn)
 	go e.readUpstreamLoop(sess, conn)
 	logCodexWebsocketConnected(sess.sessionID, authID, wsURL, helps.CodexPromptCacheLogRedactor(ctx))

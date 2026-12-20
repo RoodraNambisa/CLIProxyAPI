@@ -84,6 +84,9 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 				return frames.output, nil, errControl
 			}
 			if interrupted {
+				if turn := tools.socket.turn; turn != nil {
+					turn.LocalInterrupt.Store(true)
+				}
 				cancel(context.Canceled)
 				errWrite := tools.socket.localInterrupt(writer, frames.indexed, frames.fallback)
 				writer.delivery.Finish(499)

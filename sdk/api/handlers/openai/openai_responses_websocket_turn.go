@@ -89,10 +89,13 @@ func (s *responsesWebsocketConnection) handleTurn(c *gin.Context, live *OpenAIRe
 		appendWebsocketTimelineEvent(s.timeline, "request", payload, time.Now(), util.PromptCacheLogForGin(c))
 	}
 	route := s.planRoute(h, conversation, payload, fixedTargetID, warmParent != nil)
+	s.conversations.resume = nil
 	local := shouldHandleResponsesWebsocketPrewarmLocally(payload, route.allowIncremental)
 	input := responsesWebsocketTurnInput{initialSteer: initialSteer, epoch: message.epoch}
 	var failure *interfaces.ErrorMessage
 	switch {
+	case route.interruptedParent != nil:
+		input.request, input.history, failure = route.interruptedParent.normalize(payload, route.allowIncremental && len(initialSteer) == 0)
 	case warmParent != nil && s.socket.bound.AuthID == "":
 		input.request, input.history, failure = normalizePrewarmFollowup(payload, warmParent)
 	case local && s.socket.bound.AuthID == "":
@@ -102,6 +105,7 @@ func (s *responsesWebsocketConnection) handleTurn(c *gin.Context, live *OpenAIRe
 		input.request, input.history, failure = s.socket.normalize(payload, conversation, route.allowIncremental)
 	}
 	if failure != nil {
+		conversation.observeReplayRequest(failure)
 		errWrite := s.rejectTurn(c, h, failure, true)
 		return errWrite == nil, nil
 	}
@@ -124,13 +128,12 @@ func (s *responsesWebsocketConnection) rejectTurn(c *gin.Context, h *OpenAIRespo
 
 func (input *responsesWebsocketTurnInput) prepareTools(c *gin.Context, h *OpenAIResponsesAPIHandler, socket *responsesSocket, state *websocketToolPairState) *responsesWebsocketToolCacheTurn {
 	request := h.prepareOrphanDelegation(c, input.request, func(callID string) bool {
-		_, exists := state.getCall(callID)
-		return exists
+		return state.hasCall(c.Request.Context(), callID, input.request)
 	})
 	request = h.prepareCodexMultiAgentV2(c, request)
 	tools := newResponsesWebsocketToolCacheTurn(state)
 	tools.socket = socket
-	request = tools.repairRequest(request)
+	request = tools.repairRequest(c.Request.Context(), request)
 	input.request = dedupeResponsesWebsocketInputItemsByID(request)
 	h.PinChatGPTWebImageErrorSanitization(c, coreauth.PayloadHasImageGenerationTool(input.request) && !cliproxyexecutor.IsResponsesCompaction(input.request, ""))
 	// Normalization already detached a snapshot. Replace it only if the
@@ -143,8 +146,14 @@ func (input *responsesWebsocketTurnInput) prepareTools(c *gin.Context, h *OpenAI
 
 func (s *responsesWebsocketConnection) executeTurn(c *gin.Context, h *OpenAIResponsesAPIHandler, conversation *responsesWebsocketConversation, route responsesWebsocketRoute, input responsesWebsocketTurnInput) error {
 	tools := input.prepareTools(c, h, s.socket, conversation.tools)
+	tools.shared = conversation.sharedKey != "" && conversation.scope.Kind != "prewarm"
+	defer tools.endDelivery()
 	model := gjson.GetBytes(input.request, "model").String()
 	readCtx := c.Request.Context()
+	if err := readCtx.Err(); err != nil {
+		s.writer.finishCapture("cancelled")
+		return err
+	}
 	ctx, cancel := h.GetImageContextWithCancel(h, c, context.Background(), input.request)
 	if record := s.writer.capture.record; record != nil {
 		ctx = requestcapture.WithRecord(ctx, record)
@@ -186,6 +195,10 @@ func (s *responsesWebsocketConnection) executeTurn(c *gin.Context, h *OpenAIResp
 		return err
 	}
 	route.settlePin(conversation, turn, s.socket.bound.AuthID, failure)
+	conversation.observeReplayRequest(failure)
+	if failure == nil && !tools.succeeded && readCtx.Err() == nil && s.writer.terminalWritten {
+		s.rememberInterruption(conversation, turn, model, input)
+	}
 	if failure == nil && tools.succeeded {
 		if conversation.scope.Kind != "prewarm" {
 			tools.commit()
@@ -195,6 +208,7 @@ func (s *responsesWebsocketConnection) executeTurn(c *gin.Context, h *OpenAIResp
 		conversation.advanceReferences(conversation.lastAttemptedAuthID, model, sameConnection)
 		conversation.model = model
 		conversation.commitResponse(input.history, output, tools.responseID)
+		conversation.replayReason = 0
 		conversation.lastDelivered = s.socket.steering && s.socket.lastTerminalOK && s.socket.lastTerminalID == tools.responseID
 		s.conversations.trimHistory(conversation, responsesWebsocketHistoryBytesLimit)
 	}
