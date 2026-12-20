@@ -853,7 +853,9 @@ nonstream-keepalive-interval: 0
 #   codex-model: "gpt-5.4"          # Outer Responses model used to invoke the image tool.
 #   image-model: "gpt-image-2"      # Default when the request omits model; retained for older configurations.
 #   codex-request-timeout-seconds: 0 # Logical image request budget for Codex tool/native paths (0 disables; 1-86400 seconds). Retries and n share one start time.
-#   image-models: ["gpt-image-2", "gpt-image-2.5", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst"] # Codex tool models; the requested model is forwarded, not rotated.
+#   # Empty follows built-in tool models (2, 2.5 and 2.6 including flare/sunburst).
+#   # A custom image-model without a list keeps its legacy single-model behavior.
+#   image-models: []               # Sends the requested tool model without rotation.
 #   enable-free-plan-image-model: false # Allow Codex free-plan auths to register/use the image model.
 #   enable-n-aggregation: false     # Enable Codex Responses image aggregation for n > 1. ChatGPT Web is controlled independently by max-n.
 #   unsupported-status-code: 400    # Status code for unsupported image options such as response_format=url.
@@ -916,13 +918,13 @@ nonstream-keepalive-interval: 0
 #   native:
 #     generations:
 #       enabled: false             # Codex only; compatible Web credentials remain eligible.
-#       models: ["gpt-image-2", "gpt-image-1.5", "gpt-image-2.5", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst"]
+#       models: []                  # Follow native defaults (tool models plus gpt-image-1.5).
 #       param-rules: []              # Native-only rules. "n" deletes, "n=1" overrides, JSON values keep JSON types.
 #       unsupported-model-status-code: 400
 #       unsupported-model-message: "Native image generation is not enabled for model {model}"
 #     edits:
 #       enabled: false             # Codex only; compatible Web credentials remain eligible.
-#       models: ["gpt-image-2", "gpt-image-1.5", "gpt-image-2.5", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst"]
+#       models: []                  # Follow native defaults (tool models plus gpt-image-1.5).
 #       param-rules: []
 #       unsupported-model-status-code: 400
 #       unsupported-model-message: "Native image edit is not enabled for model {model}"

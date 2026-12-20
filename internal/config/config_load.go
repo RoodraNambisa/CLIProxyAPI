@@ -112,12 +112,12 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 	}
 	cfg.NonRetryableErrors = DefaultNonRetryableErrorRules()
 	cfg.Images.CodexModel = "gpt-5.4"
-	cfg.Images.ImageModel = "gpt-image-2"
+	cfg.Images.ImageModel = defaultImageModel
 	cfg.Images.ChatGPTWeb.UpstreamModel = DefaultChatGPTWebImageUpstreamModel
-	cfg.Images.Native.Generations.Models = defaultNativeImageModels()
+	cfg.Images.Native.Generations.Models = DefaultCodexImageModels()
 	cfg.Images.Native.Generations.UnsupportedModelStatusCode = http.StatusBadRequest
 	cfg.Images.Native.Generations.UnsupportedModelMessage = "Native image generation is not enabled for model {model}"
-	cfg.Images.Native.Edits.Models = defaultNativeImageModels()
+	cfg.Images.Native.Edits.Models = DefaultCodexImageModels()
 	cfg.Images.Native.Edits.UnsupportedModelStatusCode = http.StatusBadRequest
 	cfg.Images.Native.Edits.UnsupportedModelMessage = "Native image edit is not enabled for model {model}"
 	cfg.CodexFingerprint.DefaultMode = DefaultCodexFingerprintMode
@@ -329,12 +329,9 @@ func parseDecodedConfig(docs configStream, streamErr error, tag, configFile stri
 	if cfg.Images.CodexModel == "" {
 		cfg.Images.CodexModel = "gpt-5.4"
 	}
-	cfg.Images.ImageModel = strings.TrimSpace(cfg.Images.ImageModel)
-	if cfg.Images.ImageModel == "" {
-		cfg.Images.ImageModel = "gpt-image-2"
-	}
-	cfg.Images.ImageModels = normalizeImageModelIDs(cfg.Images.ImageModels)
-	cfg.Images.ChatGPTWeb.ImageModels = normalizeImageModelIDs(cfg.Images.ChatGPTWeb.ImageModels)
+	cfg.Images.ImageModel = cfg.Images.ResolvedImageModel()
+	cfg.Images.ImageModels = normalizeStringList(cfg.Images.ImageModels)
+	cfg.Images.ChatGPTWeb.ImageModels = normalizeStringList(cfg.Images.ChatGPTWeb.ImageModels)
 	if cfg.Images.ChatGPTWeb.ModelOutputFormats, err = cfg.Images.NormalizedChatGPTWebModelOutputFormats(); err != nil {
 		return nil, err
 	}

@@ -168,3 +168,25 @@ func TestGetRequestDetails_AllConfiguredImageModelsStayImageOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestGetRequestDetails_PrefixedImageOnlyModels(t *testing.T) {
+	h := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, coreauth.NewManager(nil, nil, nil))
+	for _, name := range []string{"team/gpt-image-2.6", "nested/team/GPT-Image-2.6-flare", "team/gpt-image-2.6-sunburst(high)"} {
+		if _, _, failure := h.getRequestDetails(nil, name); failure == nil || failure.StatusCode != http.StatusBadRequest {
+			t.Errorf("expected image endpoint error for %q, got %v", name, failure)
+		}
+	}
+	if h.IsImageOnlyModel("team/custom") || h.IsImageOnlyModel("team/gpt-image-2.6-not-a-model") || h.IsImageOnlyModel("team/gpt-image-1.5") {
+		t.Fatal("unconfigured model incorrectly treated as image-only")
+	}
+}
+
+func BenchmarkImageOnlyModelLookup(b *testing.B) {
+	h := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
+	b.ReportAllocs()
+	for b.Loop() {
+		if h.IsImageOnlyModel("gpt-6.3-astra") {
+			b.Fatal("text model misclassified")
+		}
+	}
+}

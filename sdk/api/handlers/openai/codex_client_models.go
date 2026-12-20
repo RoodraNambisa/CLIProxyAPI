@@ -379,8 +379,12 @@ func applyCodexClientModelMetadata(entry map[string]any, id string, model map[st
 }
 
 func applyCodexClientVisibilityOverride(entry map[string]any, id string) {
+	if config.IsBuiltinCodexImageModel(nativeImageModelKey(id)) {
+		entry["visibility"] = "hide"
+		return
+	}
 	switch strings.TrimSpace(id) {
-	case "grok-imagine-image-quality", "gpt-image-1.5", "gpt-image-2", "gpt-image-2.5", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "grok-imagine-image", "grok-imagine-video", "grok-imagine-video-1.5-preview", "grok-imagine-video-1.5", "grok-imagine-video-1.5-lite":
+	case "grok-imagine-image-quality", "grok-imagine-image", "grok-imagine-video", "grok-imagine-video-1.5-preview", "grok-imagine-video-1.5", "grok-imagine-video-1.5-lite":
 		entry["visibility"] = "hide"
 	}
 }

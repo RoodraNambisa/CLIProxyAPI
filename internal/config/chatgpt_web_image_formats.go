@@ -10,8 +10,7 @@ func ChatGPTWebImageOutputFormats() []string { return []string{"png", "jpeg", "w
 
 func DefaultChatGPTWebImageOutputFormats(model string) []string {
 	formats := []string{"png", "jpeg", "webp"}
-	switch strings.ToLower(strings.TrimSpace(model)) {
-	case "gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst":
+	if lookupBuiltinImageModel(model).webGIF {
 		formats = append(formats, "gif")
 	}
 	return formats

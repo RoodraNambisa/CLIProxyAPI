@@ -10,17 +10,13 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
-func defaultNativeImageModels() []string {
-	return DefaultCodexImageModels()
-}
-
 func normalizeNativeImageEndpointConfig(endpoint *NativeImageEndpointConfig, defaultMessage string) {
 	if endpoint == nil {
 		return
 	}
 	endpoint.Models = normalizeStringList(endpoint.Models)
 	if len(endpoint.Models) == 0 {
-		endpoint.Models = defaultNativeImageModels()
+		endpoint.Models = DefaultCodexImageModels()
 	}
 	endpoint.ParamRules = normalizeStringList(endpoint.ParamRules)
 	if endpoint.UnsupportedModelStatusCode < http.StatusBadRequest || endpoint.UnsupportedModelStatusCode > 599 {

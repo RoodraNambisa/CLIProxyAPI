@@ -54,13 +54,9 @@ func codexPlanAllowsImageModel(planType string) bool {
 
 func configuredImagesImageModel(cfg *config.Config) string {
 	if cfg == nil {
-		return "gpt-image-2"
+		return (config.ImagesConfig{}).ResolvedImageModel()
 	}
-	modelID := strings.TrimSpace(cfg.Images.ImageModel)
-	if modelID == "" {
-		return "gpt-image-2"
-	}
-	return modelID
+	return cfg.Images.ResolvedImageModel()
 }
 
 func configuredImagesImageModels(cfg *config.Config) []string {
