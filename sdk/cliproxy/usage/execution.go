@@ -210,9 +210,15 @@ const (
 	IncompleteTokens
 	IncompleteFilter
 	IncompleteOther
+	IncompleteSteered
+	IncompleteInterrupted
+	IncompleteMaxMessages
 )
 
-var incompleteReasonNames = [...]string{"", "reasoning_deadline_exceeded", "max_output_tokens", "content_filter", "other"}
+var incompleteReasonNames = [...]string{
+	"", "reasoning_deadline_exceeded", "max_output_tokens", "content_filter", "other",
+	"steered", "interrupted", "max_messages",
+}
 
 func (v IncompleteReason) String() string               { return codeName(incompleteReasonNames[:], uint8(v)) }
 func (v IncompleteReason) MarshalText() ([]byte, error) { return []byte(v.String()), nil }

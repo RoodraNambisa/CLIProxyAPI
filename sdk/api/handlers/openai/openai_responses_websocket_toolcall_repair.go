@@ -416,7 +416,7 @@ func (t *responsesWebsocketToolCacheTurn) recordResponse(payload []byte) {
 	raw := websocketTranscriptView(payload)
 	event := gjson.Get(raw, "type").Str
 	if responsesWebsocketCompletionEvent(event) {
-		t.responseID = strings.Clone(gjson.Get(raw, "response.id").String())
+		t.responseID = strings.Clone(gjson.Get(raw, "response.id").Str)
 	} else if event != "response.output_item.done" {
 		return
 	}

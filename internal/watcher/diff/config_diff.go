@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -17,716 +18,102 @@ func BuildConfigChangeDetails(oldCfg, newCfg *config.Config) []string {
 		return changes
 	}
 
-	// Simple scalars
-	if !reflect.DeepEqual(oldCfg.ManagementUI, newCfg.ManagementUI) {
-		changes = append(changes, "management-ui: display preferences updated")
-	}
-	if oldCfg.Port != newCfg.Port {
-		changes = append(changes, fmt.Sprintf("port: %d -> %d", oldCfg.Port, newCfg.Port))
-	}
-	if oldCfg.AuthDir != newCfg.AuthDir {
-		changes = append(changes, fmt.Sprintf("auth-dir: %s -> %s", oldCfg.AuthDir, newCfg.AuthDir))
-	}
-	if oldCfg.Debug != newCfg.Debug {
-		changes = append(changes, fmt.Sprintf("debug: %t -> %t", oldCfg.Debug, newCfg.Debug))
-	}
-	if oldCfg.Pprof.Enable != newCfg.Pprof.Enable {
-		changes = append(changes, fmt.Sprintf("pprof.enable: %t -> %t", oldCfg.Pprof.Enable, newCfg.Pprof.Enable))
-	}
-	if strings.TrimSpace(oldCfg.Pprof.Addr) != strings.TrimSpace(newCfg.Pprof.Addr) {
-		changes = append(changes, fmt.Sprintf("pprof.addr: %s -> %s", strings.TrimSpace(oldCfg.Pprof.Addr), strings.TrimSpace(newCfg.Pprof.Addr)))
-	}
-	if oldCfg.LoggingToFile != newCfg.LoggingToFile {
-		changes = append(changes, fmt.Sprintf("logging-to-file: %t -> %t", oldCfg.LoggingToFile, newCfg.LoggingToFile))
-	}
-	if oldCfg.UsageCorrelationIDMode != newCfg.UsageCorrelationIDMode {
-		changes = append(changes, fmt.Sprintf("usage-correlation-id-mode: %s -> %s", oldCfg.UsageCorrelationIDMode, newCfg.UsageCorrelationIDMode))
-	}
-	if oldCfg.UsageStatisticsEnabled != newCfg.UsageStatisticsEnabled {
-		changes = append(changes, fmt.Sprintf("usage-statistics-enabled: %t -> %t", oldCfg.UsageStatisticsEnabled, newCfg.UsageStatisticsEnabled))
-	}
-	oldMaxDetails, oldRetentionDays := oldCfg.UsageMemoryLimits()
-	newMaxDetails, newRetentionDays := newCfg.UsageMemoryLimits()
-	if oldMaxDetails != newMaxDetails {
-		changes = append(changes, fmt.Sprintf("usage-statistics-memory-max-details: %d -> %d", oldMaxDetails, newMaxDetails))
-	}
-	if oldRetentionDays != newRetentionDays {
-		changes = append(changes, fmt.Sprintf("usage-statistics-memory-retention-days: %d -> %d", oldRetentionDays, newRetentionDays))
-	}
-	if oldCfg.UsageStatisticsPersistence() != newCfg.UsageStatisticsPersistence() {
-		changes = append(changes, fmt.Sprintf("usage-statistics-persistence-enabled: %t -> %t", oldCfg.UsageStatisticsPersistence(), newCfg.UsageStatisticsPersistence()))
-	}
-	if oldCfg.UsageStatisticsPersistIntervalSeconds != newCfg.UsageStatisticsPersistIntervalSeconds {
-		changes = append(changes, fmt.Sprintf("usage-statistics-persist-interval-seconds: %d -> %d", oldCfg.UsageStatisticsPersistIntervalSeconds, newCfg.UsageStatisticsPersistIntervalSeconds))
-	}
-	if oldCfg.UsageStatisticsDetailRetentionDays != newCfg.UsageStatisticsDetailRetentionDays {
-		changes = append(changes, fmt.Sprintf("usage-statistics-detail-retention-days: %d -> %d", oldCfg.UsageStatisticsDetailRetentionDays, newCfg.UsageStatisticsDetailRetentionDays))
-	}
-	if oldCfg.UsageStatisticsMaxStorageMB != newCfg.UsageStatisticsMaxStorageMB {
-		changes = append(changes, fmt.Sprintf("usage-statistics-max-storage-megabytes: %d -> %d", oldCfg.UsageStatisticsMaxStorageMB, newCfg.UsageStatisticsMaxStorageMB))
-	}
-	if oldCfg.DisableCooling != newCfg.DisableCooling {
-		changes = append(changes, fmt.Sprintf("disable-cooling: %t -> %t", oldCfg.DisableCooling, newCfg.DisableCooling))
-	}
-	if !reflect.DeepEqual(oldCfg.NoCooldownStatusCodes, newCfg.NoCooldownStatusCodes) {
-		changes = append(changes, "no-cooldown-status-codes: updated")
-	}
-	if !reflect.DeepEqual(oldCfg.FixedErrorCooldowns, newCfg.FixedErrorCooldowns) {
-		changes = append(changes, "fixed-error-cooldowns: updated")
-	}
-	if !reflect.DeepEqual(oldCfg.ErrorResponseRewrites, newCfg.ErrorResponseRewrites) {
-		changes = append(changes, "error-response-rewrites: updated")
-	}
-	if oldCfg.RequestErrorLogEnabled() != newCfg.RequestErrorLogEnabled() {
-		changes = append(changes, fmt.Sprintf("request-error-log: %t -> %t", oldCfg.RequestErrorLogEnabled(), newCfg.RequestErrorLogEnabled()))
-	}
-	if oldCfg.RequestLogRetention != newCfg.RequestLogRetention {
-		changes = append(changes, "request-log-retention: cleanup limits updated")
-	}
-	if !reflect.DeepEqual(oldCfg.RemoteManagement.RequestCapture.Resolved(), newCfg.RemoteManagement.RequestCapture.Resolved()) {
-		changes = append(changes, "remote-management.request-capture: capture policy updated")
-	}
-	if oldCfg.RequestLog != newCfg.RequestLog {
-		changes = append(changes, fmt.Sprintf("request-log: %t -> %t", oldCfg.RequestLog, newCfg.RequestLog))
-	}
-	if oldCfg.LogsMaxTotalSizeMB != newCfg.LogsMaxTotalSizeMB {
-		changes = append(changes, fmt.Sprintf("logs-max-total-size-mb: %d -> %d", oldCfg.LogsMaxTotalSizeMB, newCfg.LogsMaxTotalSizeMB))
-	}
-	if oldCfg.LogsRetentionDays != newCfg.LogsRetentionDays {
-		changes = append(changes, fmt.Sprintf("logs-retention-days: %d -> %d", oldCfg.LogsRetentionDays, newCfg.LogsRetentionDays))
-	}
-	if oldCfg.ErrorLogsMaxFiles != newCfg.ErrorLogsMaxFiles {
-		changes = append(changes, fmt.Sprintf("error-logs-max-files: %d -> %d", oldCfg.ErrorLogsMaxFiles, newCfg.ErrorLogsMaxFiles))
-	}
-	if oldCfg.RequestRetry != newCfg.RequestRetry {
-		changes = append(changes, fmt.Sprintf("request-retry: %d -> %d", oldCfg.RequestRetry, newCfg.RequestRetry))
-	}
-	if !reflect.DeepEqual(oldCfg.OAuthRequestScopedErrors, newCfg.OAuthRequestScopedErrors) {
-		changes = append(changes, "oauth-request-scoped-errors: updated")
-	}
-	if oldCfg.MaxRetryCredentials != newCfg.MaxRetryCredentials {
-		changes = append(changes, fmt.Sprintf("max-retry-credentials: %d -> %d", oldCfg.MaxRetryCredentials, newCfg.MaxRetryCredentials))
-	}
-	if oldCfg.MaxRetryInterval != newCfg.MaxRetryInterval {
-		changes = append(changes, fmt.Sprintf("max-retry-interval: %d -> %d", oldCfg.MaxRetryInterval, newCfg.MaxRetryInterval))
-	}
-	if oldCfg.ProxyURL != newCfg.ProxyURL {
-		changes = append(changes, fmt.Sprintf("proxy-url: %s -> %s", formatProxyURL(oldCfg.ProxyURL), formatProxyURL(newCfg.ProxyURL)))
-	}
-	if oldCfg.WebsocketAuth != newCfg.WebsocketAuth {
-		changes = append(changes, fmt.Sprintf("ws-auth: %t -> %t", oldCfg.WebsocketAuth, newCfg.WebsocketAuth))
-	}
-	if oldCfg.ForceModelPrefix != newCfg.ForceModelPrefix {
-		changes = append(changes, fmt.Sprintf("force-model-prefix: %t -> %t", oldCfg.ForceModelPrefix, newCfg.ForceModelPrefix))
-	}
-	if oldCfg.NonStreamKeepAliveInterval != newCfg.NonStreamKeepAliveInterval {
-		changes = append(changes, fmt.Sprintf("nonstream-keepalive-interval: %d -> %d", oldCfg.NonStreamKeepAliveInterval, newCfg.NonStreamKeepAliveInterval))
-	}
+	// Keep the established log order, including the provider keys that
+	// follow their global settings and the final compatibility section.
+	changes = appendServerChanges(changes, oldCfg, newCfg)
+	changes = appendUsageChanges(changes, oldCfg, newCfg)
+	changes = appendCooldownChanges(changes, oldCfg, newCfg)
+	changes = appendRequestLogChanges(changes, oldCfg, newCfg)
+	changes = appendRequestChanges(changes, oldCfg, newCfg)
+	changes = appendAuthMaintenanceChanges(changes, &oldCfg.AuthMaintenance, &newCfg.AuthMaintenance)
+	changes = appendRoutingChanges(changes, &oldCfg.Routing, &newCfg.Routing)
 
-	// Quota-exceeded behavior
-	if oldCfg.QuotaExceeded.SwitchProject != newCfg.QuotaExceeded.SwitchProject {
-		changes = append(changes, fmt.Sprintf("quota-exceeded.switch-project: %t -> %t", oldCfg.QuotaExceeded.SwitchProject, newCfg.QuotaExceeded.SwitchProject))
-	}
-	if oldCfg.QuotaExceeded.SwitchPreviewModel != newCfg.QuotaExceeded.SwitchPreviewModel {
-		changes = append(changes, fmt.Sprintf("quota-exceeded.switch-preview-model: %t -> %t", oldCfg.QuotaExceeded.SwitchPreviewModel, newCfg.QuotaExceeded.SwitchPreviewModel))
-	}
-	if oldCfg.QuotaExceeded.AntigravityCredits != newCfg.QuotaExceeded.AntigravityCredits {
-		changes = append(changes, fmt.Sprintf("quota-exceeded.antigravity-credits: %t -> %t", oldCfg.QuotaExceeded.AntigravityCredits, newCfg.QuotaExceeded.AntigravityCredits))
-	}
-
-	if oldCfg.AuthMaintenance.Enable != newCfg.AuthMaintenance.Enable {
-		changes = append(changes, fmt.Sprintf("auth-maintenance.enable: %t -> %t", oldCfg.AuthMaintenance.Enable, newCfg.AuthMaintenance.Enable))
-	}
-	if oldCfg.AuthMaintenance.ScanIntervalSeconds != newCfg.AuthMaintenance.ScanIntervalSeconds {
-		changes = append(changes, fmt.Sprintf("auth-maintenance.scan-interval-seconds: %d -> %d", oldCfg.AuthMaintenance.ScanIntervalSeconds, newCfg.AuthMaintenance.ScanIntervalSeconds))
-	}
-	if oldCfg.AuthMaintenance.DeleteIntervalSeconds != newCfg.AuthMaintenance.DeleteIntervalSeconds {
-		changes = append(changes, fmt.Sprintf("auth-maintenance.delete-interval-seconds: %d -> %d", oldCfg.AuthMaintenance.DeleteIntervalSeconds, newCfg.AuthMaintenance.DeleteIntervalSeconds))
-	}
-	if !reflect.DeepEqual(oldCfg.AuthMaintenance.DeleteStatusCodes, newCfg.AuthMaintenance.DeleteStatusCodes) {
-		changes = append(changes, "auth-maintenance.delete-status-codes: updated")
-	}
-	if !reflect.DeepEqual(oldCfg.AuthMaintenance.DisableStatusCodes, newCfg.AuthMaintenance.DisableStatusCodes) {
-		changes = append(changes, "auth-maintenance.disable-status-codes: updated")
-	}
-	if oldCfg.AuthMaintenance.DeleteQuotaExceeded != newCfg.AuthMaintenance.DeleteQuotaExceeded {
-		changes = append(changes, fmt.Sprintf("auth-maintenance.delete-quota-exceeded: %t -> %t", oldCfg.AuthMaintenance.DeleteQuotaExceeded, newCfg.AuthMaintenance.DeleteQuotaExceeded))
-	}
-	if oldCfg.AuthMaintenance.QuotaStrikeThreshold != newCfg.AuthMaintenance.QuotaStrikeThreshold {
-		changes = append(changes, fmt.Sprintf("auth-maintenance.quota-strike-threshold: %d -> %d", oldCfg.AuthMaintenance.QuotaStrikeThreshold, newCfg.AuthMaintenance.QuotaStrikeThreshold))
-	}
-	if oldCfg.AuthMaintenance.DisableQuotaExceeded != newCfg.AuthMaintenance.DisableQuotaExceeded {
-		changes = append(changes, fmt.Sprintf("auth-maintenance.disable-quota-exceeded: %t -> %t", oldCfg.AuthMaintenance.DisableQuotaExceeded, newCfg.AuthMaintenance.DisableQuotaExceeded))
-	}
-	if oldCfg.AuthMaintenance.DisableQuotaStrikeThreshold != newCfg.AuthMaintenance.DisableQuotaStrikeThreshold {
-		changes = append(changes, fmt.Sprintf("auth-maintenance.disable-quota-strike-threshold: %d -> %d", oldCfg.AuthMaintenance.DisableQuotaStrikeThreshold, newCfg.AuthMaintenance.DisableQuotaStrikeThreshold))
-	}
-
-	if oldCfg.Routing.Strategy != newCfg.Routing.Strategy {
-		changes = append(changes, fmt.Sprintf("routing.strategy: %s -> %s", oldCfg.Routing.Strategy, newCfg.Routing.Strategy))
-	}
-	if oldCfg.Routing.Cooldown.StatusCode != newCfg.Routing.Cooldown.StatusCode {
-		changes = append(changes, fmt.Sprintf("routing.cooldown.status-code: %d -> %d", oldCfg.Routing.Cooldown.StatusCode, newCfg.Routing.Cooldown.StatusCode))
-	}
-	if oldCfg.Routing.ServiceTierPolicy != newCfg.Routing.ServiceTierPolicy {
-		changes = append(changes, "routing.service-tier-policy changed")
-	}
-	if !reflect.DeepEqual(oldCfg.Routing.PriorityOverrides, newCfg.Routing.PriorityOverrides) {
-		changes = append(changes, "routing.priority-overrides: updated")
-	}
-	if routingSessionAffinityFailoverEnabled(oldCfg) != routingSessionAffinityFailoverEnabled(newCfg) {
-		changes = append(changes, fmt.Sprintf("routing.session-affinity-failover: %t -> %t", routingSessionAffinityFailoverEnabled(oldCfg), routingSessionAffinityFailoverEnabled(newCfg)))
-	}
-	if oldCfg.Routing.SessionAffinityCapacitySpillover != newCfg.Routing.SessionAffinityCapacitySpillover {
-		changes = append(changes, fmt.Sprintf("routing.session-affinity-capacity-spillover: %t -> %t", oldCfg.Routing.SessionAffinityCapacitySpillover, newCfg.Routing.SessionAffinityCapacitySpillover))
-	}
-	if oldCfg.Routing.SessionAffinityAcrossPriorities != newCfg.Routing.SessionAffinityAcrossPriorities {
-		changes = append(changes, fmt.Sprintf("routing.session-affinity-across-priorities: %t -> %t", oldCfg.Routing.SessionAffinityAcrossPriorities, newCfg.Routing.SessionAffinityAcrossPriorities))
-	}
-	if oldCfg.Routing.SessionAffinitySubagents != newCfg.Routing.SessionAffinitySubagents {
-		changes = append(changes, fmt.Sprintf("routing.session-affinity-subagents: %t -> %t", oldCfg.Routing.SessionAffinitySubagents, newCfg.Routing.SessionAffinitySubagents))
-	}
-	if oldCfg.Routing.SessionAffinityLCP != newCfg.Routing.SessionAffinityLCP {
-		changes = append(changes, fmt.Sprintf("routing.session-affinity-lcp: %t -> %t", oldCfg.Routing.SessionAffinityLCP, newCfg.Routing.SessionAffinityLCP))
-	}
-	if oldCfg.Routing.SessionAffinityHistoryEnabled() != newCfg.Routing.SessionAffinityHistoryEnabled() {
-		changes = append(changes, fmt.Sprintf("routing.session-affinity-use-history: %t -> %t", oldCfg.Routing.SessionAffinityHistoryEnabled(), newCfg.Routing.SessionAffinityHistoryEnabled()))
-	}
-
-	// API keys (redacted) and counts
-	if len(oldCfg.APIKeys) != len(newCfg.APIKeys) {
-		changes = append(changes, fmt.Sprintf("api-keys count: %d -> %d", len(oldCfg.APIKeys), len(newCfg.APIKeys)))
-	} else if !reflect.DeepEqual(trimStrings(oldCfg.APIKeys), trimStrings(newCfg.APIKeys)) {
-		changes = append(changes, "api-keys: values updated (count unchanged, redacted)")
-	}
-	if !reflect.DeepEqual(oldCfg.APIKeyGroups, newCfg.APIKeyGroups) {
-		changes = append(changes, "api-key-groups: access restrictions updated (keys redacted)")
-	}
-	if len(oldCfg.GeminiKey) != len(newCfg.GeminiKey) {
-		changes = append(changes, fmt.Sprintf("gemini-api-key count: %d -> %d", len(oldCfg.GeminiKey), len(newCfg.GeminiKey)))
-	} else {
-		for i := range oldCfg.GeminiKey {
-			o := oldCfg.GeminiKey[i]
-			n := newCfg.GeminiKey[i]
-			if !reflect.DeepEqual(o.Weight, n.Weight) {
-				changes = append(changes, fmt.Sprintf("gemini[%d].weight: updated", i))
-			}
-			if !reflect.DeepEqual(o.RequestRetry, n.RequestRetry) {
-				changes = append(changes, fmt.Sprintf("gemini[%d].request-retry: updated", i))
-			}
-			if !reflect.DeepEqual(o.RequestScopedErrors, n.RequestScopedErrors) {
-				changes = append(changes, fmt.Sprintf("gemini[%d].request-scoped-errors: updated", i))
-			}
-			if strings.TrimSpace(o.BaseURL) != strings.TrimSpace(n.BaseURL) {
-				changes = append(changes, fmt.Sprintf("gemini[%d].base-url: %s -> %s", i, formatURL(o.BaseURL), formatURL(n.BaseURL)))
-			}
-			if strings.TrimSpace(o.ProxyURL) != strings.TrimSpace(n.ProxyURL) {
-				changes = append(changes, fmt.Sprintf("gemini[%d].proxy-url: %s -> %s", i, formatProxyURL(o.ProxyURL), formatProxyURL(n.ProxyURL)))
-			}
-			if strings.TrimSpace(o.Prefix) != strings.TrimSpace(n.Prefix) {
-				changes = append(changes, fmt.Sprintf("gemini[%d].prefix: %s -> %s", i, strings.TrimSpace(o.Prefix), strings.TrimSpace(n.Prefix)))
-			}
-			if strings.TrimSpace(o.APIKey) != strings.TrimSpace(n.APIKey) {
-				changes = append(changes, fmt.Sprintf("gemini[%d].api-key: updated", i))
-			}
-			if !equalStringMap(o.Headers, n.Headers) {
-				changes = append(changes, fmt.Sprintf("gemini[%d].headers: updated", i))
-			}
-			oldModels := SummarizeGeminiModels(o.Models)
-			newModels := SummarizeGeminiModels(n.Models)
-			if oldModels.hash != newModels.hash {
-				changes = append(changes, fmt.Sprintf("gemini[%d].models: updated (%d -> %d entries)", i, oldModels.count, newModels.count))
-			}
-			oldExcluded := SummarizeExcludedModels(o.ExcludedModels)
-			newExcluded := SummarizeExcludedModels(n.ExcludedModels)
-			if oldExcluded.hash != newExcluded.hash {
-				changes = append(changes, fmt.Sprintf("gemini[%d].excluded-models: updated (%d -> %d entries)", i, oldExcluded.count, newExcluded.count))
-			}
-		}
-	}
-	if len(oldCfg.InteractionsKey) != len(newCfg.InteractionsKey) {
-		changes = append(changes, fmt.Sprintf("interactions-api-key count: %d -> %d", len(oldCfg.InteractionsKey), len(newCfg.InteractionsKey)))
-	} else {
-		for i := range oldCfg.InteractionsKey {
-			o := oldCfg.InteractionsKey[i]
-			n := newCfg.InteractionsKey[i]
-			if !reflect.DeepEqual(o.Weight, n.Weight) {
-				changes = append(changes, fmt.Sprintf("interactions[%d].weight: updated", i))
-			}
-			if !reflect.DeepEqual(o.RequestRetry, n.RequestRetry) {
-				changes = append(changes, fmt.Sprintf("interactions[%d].request-retry: updated", i))
-			}
-			if !reflect.DeepEqual(o.RequestScopedErrors, n.RequestScopedErrors) {
-				changes = append(changes, fmt.Sprintf("interactions[%d].request-scoped-errors: updated", i))
-			}
-			if strings.TrimSpace(o.BaseURL) != strings.TrimSpace(n.BaseURL) {
-				changes = append(changes, fmt.Sprintf("interactions[%d].base-url: %s -> %s", i, formatURL(o.BaseURL), formatURL(n.BaseURL)))
-			}
-			if strings.TrimSpace(o.ProxyURL) != strings.TrimSpace(n.ProxyURL) {
-				changes = append(changes, fmt.Sprintf("interactions[%d].proxy-url: %s -> %s", i, formatProxyURL(o.ProxyURL), formatProxyURL(n.ProxyURL)))
-			}
-			if strings.TrimSpace(o.Prefix) != strings.TrimSpace(n.Prefix) {
-				changes = append(changes, fmt.Sprintf("interactions[%d].prefix: %s -> %s", i, strings.TrimSpace(o.Prefix), strings.TrimSpace(n.Prefix)))
-			}
-			if strings.TrimSpace(o.APIKey) != strings.TrimSpace(n.APIKey) {
-				changes = append(changes, fmt.Sprintf("interactions[%d].api-key: updated", i))
-			}
-			if !equalStringMap(o.Headers, n.Headers) {
-				changes = append(changes, fmt.Sprintf("interactions[%d].headers: updated", i))
-			}
-			oldModels := SummarizeGeminiModels(o.Models)
-			newModels := SummarizeGeminiModels(n.Models)
-			if oldModels.hash != newModels.hash {
-				changes = append(changes, fmt.Sprintf("interactions[%d].models: updated (%d -> %d entries)", i, oldModels.count, newModels.count))
-			}
-			oldExcluded := SummarizeExcludedModels(o.ExcludedModels)
-			newExcluded := SummarizeExcludedModels(n.ExcludedModels)
-			if oldExcluded.hash != newExcluded.hash {
-				changes = append(changes, fmt.Sprintf("interactions[%d].excluded-models: updated (%d -> %d entries)", i, oldExcluded.count, newExcluded.count))
-			}
-		}
-	}
-
-	// Claude keys (do not print key material)
-	if len(oldCfg.ClaudeKey) != len(newCfg.ClaudeKey) {
-		changes = append(changes, fmt.Sprintf("claude-api-key count: %d -> %d", len(oldCfg.ClaudeKey), len(newCfg.ClaudeKey)))
-	} else {
-		for i := range oldCfg.ClaudeKey {
-			o := oldCfg.ClaudeKey[i]
-			n := newCfg.ClaudeKey[i]
-			if !reflect.DeepEqual(o.Weight, n.Weight) {
-				changes = append(changes, fmt.Sprintf("claude[%d].weight: updated", i))
-			}
-			if !reflect.DeepEqual(o.RequestRetry, n.RequestRetry) {
-				changes = append(changes, fmt.Sprintf("claude[%d].request-retry: updated", i))
-			}
-			if !reflect.DeepEqual(o.RequestScopedErrors, n.RequestScopedErrors) {
-				changes = append(changes, fmt.Sprintf("claude[%d].request-scoped-errors: updated", i))
-			}
-			if strings.TrimSpace(o.BaseURL) != strings.TrimSpace(n.BaseURL) {
-				changes = append(changes, fmt.Sprintf("claude[%d].base-url: %s -> %s", i, formatURL(o.BaseURL), formatURL(n.BaseURL)))
-			}
-			if strings.TrimSpace(o.ProxyURL) != strings.TrimSpace(n.ProxyURL) {
-				changes = append(changes, fmt.Sprintf("claude[%d].proxy-url: %s -> %s", i, formatProxyURL(o.ProxyURL), formatProxyURL(n.ProxyURL)))
-			}
-			if strings.TrimSpace(o.Prefix) != strings.TrimSpace(n.Prefix) {
-				changes = append(changes, fmt.Sprintf("claude[%d].prefix: %s -> %s", i, strings.TrimSpace(o.Prefix), strings.TrimSpace(n.Prefix)))
-			}
-			if strings.TrimSpace(o.APIKey) != strings.TrimSpace(n.APIKey) {
-				changes = append(changes, fmt.Sprintf("claude[%d].api-key: updated", i))
-			}
-			if !equalStringMap(o.Headers, n.Headers) {
-				changes = append(changes, fmt.Sprintf("claude[%d].headers: updated", i))
-			}
-			oldModels := SummarizeClaudeModels(o.Models)
-			newModels := SummarizeClaudeModels(n.Models)
-			if oldModels.hash != newModels.hash {
-				changes = append(changes, fmt.Sprintf("claude[%d].models: updated (%d -> %d entries)", i, oldModels.count, newModels.count))
-			}
-			oldExcluded := SummarizeExcludedModels(o.ExcludedModels)
-			newExcluded := SummarizeExcludedModels(n.ExcludedModels)
-			if oldExcluded.hash != newExcluded.hash {
-				changes = append(changes, fmt.Sprintf("claude[%d].excluded-models: updated (%d -> %d entries)", i, oldExcluded.count, newExcluded.count))
-			}
-			if o.Cloak != nil && n.Cloak != nil {
-				if strings.TrimSpace(o.Cloak.Mode) != strings.TrimSpace(n.Cloak.Mode) {
-					changes = append(changes, fmt.Sprintf("claude[%d].cloak.mode: %s -> %s", i, o.Cloak.Mode, n.Cloak.Mode))
-				}
-				if o.Cloak.StrictMode != n.Cloak.StrictMode {
-					changes = append(changes, fmt.Sprintf("claude[%d].cloak.strict-mode: %t -> %t", i, o.Cloak.StrictMode, n.Cloak.StrictMode))
-				}
-				if len(o.Cloak.SensitiveWords) != len(n.Cloak.SensitiveWords) {
-					changes = append(changes, fmt.Sprintf("claude[%d].cloak.sensitive-words: %d -> %d", i, len(o.Cloak.SensitiveWords), len(n.Cloak.SensitiveWords)))
-				}
-			}
-		}
-	}
-
-	if !reflect.DeepEqual(oldCfg.XAI, newCfg.XAI) {
-		changes = append(changes, "xai: upstream address, global headers, request defaults or identity policy changed")
-	}
-	if !reflect.DeepEqual(oldCfg.Codex.TimeContext, newCfg.Codex.TimeContext) {
-		changes = append(changes, "codex.time-context changed")
-	}
-	if !reflect.DeepEqual(oldCfg.ProxyRegion, newCfg.ProxyRegion) {
-		changes = append(changes, "global proxy region changed")
-	}
-	if !reflect.DeepEqual(oldCfg.EffectiveProxyIP(), newCfg.EffectiveProxyIP()) {
-		changes = append(changes, "proxy-ip metadata settings changed")
-	}
-	if oldCfg.Codex.IdentityConfuse != newCfg.Codex.IdentityConfuse {
-		changes = append(changes, fmt.Sprintf("codex.identity-confuse: %t -> %t", oldCfg.Codex.IdentityConfuse, newCfg.Codex.IdentityConfuse))
-	}
-	if oldCfg.Codex.BaseURL != newCfg.Codex.BaseURL {
-		changes = append(changes, "codex.base-url: updated")
-	}
-	if oldCfg.Codex.UpstreamRequestCompression != newCfg.Codex.UpstreamRequestCompression {
-		changes = append(changes, fmt.Sprintf("codex.upstream-request-compression: %s -> %s", oldCfg.Codex.UpstreamRequestCompression, newCfg.Codex.UpstreamRequestCompression))
-	}
-	if !reflect.DeepEqual(oldCfg.Codex.ServiceTierRules, newCfg.Codex.ServiceTierRules) {
-		changes = append(changes, "codex.service-tier-rules: updated")
-	}
-	if oldCfg.Codex.AllowClientServiceTier != newCfg.Codex.AllowClientServiceTier {
-		changes = append(changes, fmt.Sprintf("codex.allow-client-service-tier: %t -> %t", oldCfg.Codex.AllowClientServiceTier, newCfg.Codex.AllowClientServiceTier))
-	}
-	if oldCfg.Codex.LiveEnabled != newCfg.Codex.LiveEnabled {
-		changes = append(changes, fmt.Sprintf("codex.live-enabled: %t -> %t", oldCfg.Codex.LiveEnabled, newCfg.Codex.LiveEnabled))
-	}
-	if !reflect.DeepEqual(oldCfg.Codex.LiveMediaRelay, newCfg.Codex.LiveMediaRelay) {
-		changes = append(changes, "codex.live-media-relay: updated")
-	}
-	if oldCfg.Codex.OptimizeMultiAgentV2 != newCfg.Codex.OptimizeMultiAgentV2 {
-		changes = append(changes, fmt.Sprintf("codex.optimize-multi-agent-v2: %t -> %t", oldCfg.Codex.OptimizeMultiAgentV2, newCfg.Codex.OptimizeMultiAgentV2))
-	}
-	if oldCfg.Codex.PassthroughPromptCacheKey != newCfg.Codex.PassthroughPromptCacheKey {
-		changes = append(changes, fmt.Sprintf("codex.passthrough-prompt-cache-key: %t -> %t", oldCfg.Codex.PassthroughPromptCacheKey, newCfg.Codex.PassthroughPromptCacheKey))
-	}
-	if oldCfg.Codex.ResponseSteering != newCfg.Codex.ResponseSteering {
-		changes = append(changes, fmt.Sprintf("codex.response-steering: %t -> %t", oldCfg.Codex.ResponseSteering, newCfg.Codex.ResponseSteering))
-	}
-	if oldCfg.Codex.StreamBootstrapTimeout != newCfg.Codex.StreamBootstrapTimeout {
-		changes = append(changes, fmt.Sprintf("codex.stream-bootstrap-timeout: %q -> %q", oldCfg.Codex.StreamBootstrapTimeout, newCfg.Codex.StreamBootstrapTimeout))
-	}
-	if oldCfg.Codex.StreamBootstrapBuffering != newCfg.Codex.StreamBootstrapBuffering {
-		changes = append(changes, fmt.Sprintf("codex.stream-bootstrap-buffering: %t -> %t", oldCfg.Codex.StreamBootstrapBuffering, newCfg.Codex.StreamBootstrapBuffering))
-	}
-	if oldCfg.Codex.EstimateClaudeInputTokens != newCfg.Codex.EstimateClaudeInputTokens {
-		changes = append(changes, fmt.Sprintf("codex.estimate-claude-input-tokens: %t -> %t", oldCfg.Codex.EstimateClaudeInputTokens, newCfg.Codex.EstimateClaudeInputTokens))
-	}
-	if !reflect.DeepEqual(oldCfg.Codex.QuotaAutoDisable, newCfg.Codex.QuotaAutoDisable) {
-		changes = append(changes, "codex.quota-auto-disable: updated")
-	}
-	if oldCfg.Codex.ObserveQuota != newCfg.Codex.ObserveQuota {
-		changes = append(changes, fmt.Sprintf("codex.observe-quota: %t -> %t", oldCfg.Codex.ObserveQuota, newCfg.Codex.ObserveQuota))
-	}
-	if oldCfg.Codex.OrphanDelegationCompatibility != newCfg.Codex.OrphanDelegationCompatibility {
-		changes = append(changes, fmt.Sprintf("codex.orphan-delegation-compatibility: %t -> %t", oldCfg.Codex.OrphanDelegationCompatibility, newCfg.Codex.OrphanDelegationCompatibility))
-	}
-	if oldCfg.Codex.SpoofSessionIdentity != newCfg.Codex.SpoofSessionIdentity {
-		changes = append(changes, fmt.Sprintf("codex.spoof-session-identity: %t -> %t", oldCfg.Codex.SpoofSessionIdentity, newCfg.Codex.SpoofSessionIdentity))
-	}
-	if oldCfg.Codex.ResolvedTurnStatePolicy() != newCfg.Codex.ResolvedTurnStatePolicy() {
-		changes = append(changes, fmt.Sprintf("codex.turn-state-policy: %s -> %s", oldCfg.Codex.ResolvedTurnStatePolicy(), newCfg.Codex.ResolvedTurnStatePolicy()))
-	}
-	if oldCfg.Codex.ResolvedEnforceSoftwareIdentity() != newCfg.Codex.ResolvedEnforceSoftwareIdentity() {
-		changes = append(changes, fmt.Sprintf("codex.enforce-software-identity: %t -> %t", oldCfg.Codex.ResolvedEnforceSoftwareIdentity(), newCfg.Codex.ResolvedEnforceSoftwareIdentity()))
-	}
-	if oldCfg.CodexFingerprint.ResolvedSessionIdentityPoolSize() != newCfg.CodexFingerprint.ResolvedSessionIdentityPoolSize() {
-		changes = append(changes, fmt.Sprintf(
-			"codex-fingerprint.session-identity-pool-size: %d -> %d",
-			oldCfg.CodexFingerprint.ResolvedSessionIdentityPoolSize(),
-			newCfg.CodexFingerprint.ResolvedSessionIdentityPoolSize(),
-		))
-	}
-	if oldCfg.ChatGPTWeb.TrustAnchorsEnabled() != newCfg.ChatGPTWeb.TrustAnchorsEnabled() {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.tls-trust-anchors-enabled: %t -> %t", oldCfg.ChatGPTWeb.TrustAnchorsEnabled(), newCfg.ChatGPTWeb.TrustAnchorsEnabled()))
-	}
-	if oldCfg.ChatGPTWeb.TokenUsageEstimationEnabled() != newCfg.ChatGPTWeb.TokenUsageEstimationEnabled() {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.estimate-token-usage: %t -> %t", oldCfg.ChatGPTWeb.TokenUsageEstimationEnabled(), newCfg.ChatGPTWeb.TokenUsageEstimationEnabled()))
-	}
-	if !reflect.DeepEqual(oldCfg.ChatGPTWeb.Sentinel.GoVMCompatibility.Resolved(), newCfg.ChatGPTWeb.Sentinel.GoVMCompatibility.Resolved()) {
-		changes = append(changes, "chatgpt-web.sentinel.go-vm-compatibility: updated (property values omitted)")
-	}
-	if oldCfg.ChatGPTWeb.Sentinel.Resolved().Mode != newCfg.ChatGPTWeb.Sentinel.Resolved().Mode || !reflect.DeepEqual(oldCfg.ChatGPTWeb.Sentinel.Remote, newCfg.ChatGPTWeb.Sentinel.Remote) {
-		changes = append(changes, "chatgpt-web.sentinel.remote: updated (addresses and keys omitted)")
-	}
-	if !reflect.DeepEqual(oldCfg.SentinelSolver, newCfg.SentinelSolver) {
-		changes = append(changes, "sentinel-solver: updated (keys and property values omitted)")
-	}
-	oldUsageCache := oldCfg.ChatGPTWeb.UsageCache.Resolved()
-	newUsageCache := newCfg.ChatGPTWeb.UsageCache.Resolved()
-	if oldUsageCache.Enabled != newUsageCache.Enabled {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.usage-cache.enabled: %t -> %t", oldUsageCache.Enabled, newUsageCache.Enabled))
-	}
-	if oldUsageCache.DiskThresholdMB != newUsageCache.DiskThresholdMB {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.usage-cache.disk-threshold-mb: %d -> %d", oldUsageCache.DiskThresholdMB, newUsageCache.DiskThresholdMB))
-	}
-	if oldUsageCache.MaxDiskSizeMB != newUsageCache.MaxDiskSizeMB {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.usage-cache.max-disk-size-mb: %d -> %d", oldUsageCache.MaxDiskSizeMB, newUsageCache.MaxDiskSizeMB))
-	}
-	if oldUsageCache.Path != newUsageCache.Path {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.usage-cache.path: %q -> %q", oldUsageCache.Path, newUsageCache.Path))
-	}
-	if oldCfg.ChatGPTWeb.ImageUsage.ResolvedAutoOutputQuality() != newCfg.ChatGPTWeb.ImageUsage.ResolvedAutoOutputQuality() {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.image-usage.auto-output-quality: %s -> %s", oldCfg.ChatGPTWeb.ImageUsage.ResolvedAutoOutputQuality(), newCfg.ChatGPTWeb.ImageUsage.ResolvedAutoOutputQuality()))
-	}
-	if oldCfg.ChatGPTWeb.ImageUsage.ResolvedEstimationProfile() != newCfg.ChatGPTWeb.ImageUsage.ResolvedEstimationProfile() {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.image-usage.estimation-profile: %s -> %s", oldCfg.ChatGPTWeb.ImageUsage.ResolvedEstimationProfile(), newCfg.ChatGPTWeb.ImageUsage.ResolvedEstimationProfile()))
-	}
-	if !reflect.DeepEqual(oldCfg.ChatGPTWeb.ImageUsage.ModelProfiles, newCfg.ChatGPTWeb.ImageUsage.ModelProfiles) {
-		changes = append(changes, "chatgpt-web.image-usage.model-profiles: updated")
-	}
-	oldFallbackUsage := oldCfg.ChatGPTWeb.ImageUsage.FallbackUsage.Resolved()
-	newFallbackUsage := newCfg.ChatGPTWeb.ImageUsage.FallbackUsage.Resolved()
-	if oldFallbackUsage.Enabled != newFallbackUsage.Enabled {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.image-usage.fallback-usage.enabled: %t -> %t", oldFallbackUsage.Enabled, newFallbackUsage.Enabled))
-	}
-	if oldFallbackUsage.InputTextTokens != newFallbackUsage.InputTextTokens {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.image-usage.fallback-usage.input-text-tokens: %d -> %d", oldFallbackUsage.InputTextTokens, newFallbackUsage.InputTextTokens))
-	}
-	if oldFallbackUsage.InputImageTokens != newFallbackUsage.InputImageTokens {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.image-usage.fallback-usage.input-image-tokens: %d -> %d", oldFallbackUsage.InputImageTokens, newFallbackUsage.InputImageTokens))
-	}
-	if oldFallbackUsage.OutputTextTokens != newFallbackUsage.OutputTextTokens {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.image-usage.fallback-usage.output-text-tokens: %d -> %d", oldFallbackUsage.OutputTextTokens, newFallbackUsage.OutputTextTokens))
-	}
-	if oldFallbackUsage.OutputImageTokens != newFallbackUsage.OutputImageTokens {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.image-usage.fallback-usage.output-image-tokens: %d -> %d", oldFallbackUsage.OutputImageTokens, newFallbackUsage.OutputImageTokens))
-	}
-	oldLoginProxy := oldCfg.ChatGPTWeb.LoginProxy.Resolved()
-	newLoginProxy := newCfg.ChatGPTWeb.LoginProxy.Resolved()
-	if oldLoginProxy.Enabled != newLoginProxy.Enabled {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.login-proxy.enabled: %t -> %t", oldLoginProxy.Enabled, newLoginProxy.Enabled))
-	}
-	if (oldLoginProxy.URLTemplate != "") != (newLoginProxy.URLTemplate != "") {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.login-proxy.url-template-configured: %t -> %t", oldLoginProxy.URLTemplate != "", newLoginProxy.URLTemplate != ""))
-	} else if oldLoginProxy.URLTemplate != newLoginProxy.URLTemplate {
-		changes = append(changes, "chatgpt-web.login-proxy.url-template: changed")
-	}
-	if oldLoginProxy.PlaceholderCharset != newLoginProxy.PlaceholderCharset {
-		changes = append(changes, "chatgpt-web.login-proxy.placeholder-charset: changed")
-	}
-	if oldLoginProxy.RotateOnRetry != newLoginProxy.RotateOnRetry {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.login-proxy.rotate-on-retry: %t -> %t", oldLoginProxy.RotateOnRetry, newLoginProxy.RotateOnRetry))
-	}
-	if oldLoginProxy.RequestAttempts != newLoginProxy.RequestAttempts {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.login-proxy.request-attempts: %d -> %d", oldLoginProxy.RequestAttempts, newLoginProxy.RequestAttempts))
-	}
-	if oldLoginProxy.FlowAttempts != newLoginProxy.FlowAttempts {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.login-proxy.flow-attempts: %d -> %d", oldLoginProxy.FlowAttempts, newLoginProxy.FlowAttempts))
-	}
-	if oldLoginProxy.RetryDelayMilliseconds != newLoginProxy.RetryDelayMilliseconds {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.login-proxy.retry-delay-milliseconds: %d -> %d", oldLoginProxy.RetryDelayMilliseconds, newLoginProxy.RetryDelayMilliseconds))
-	}
-	if oldLoginProxy.AcquisitionTimeoutSeconds != newLoginProxy.AcquisitionTimeoutSeconds {
-		changes = append(changes, fmt.Sprintf("chatgpt-web.login-proxy.acquisition-timeout-seconds: %d -> %d", oldLoginProxy.AcquisitionTimeoutSeconds, newLoginProxy.AcquisitionTimeoutSeconds))
-	}
-	if oldCfg.Images.ChatGPTWeb.ResolvedUpstreamModel() != newCfg.Images.ChatGPTWeb.ResolvedUpstreamModel() {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.upstream-model: %s -> %s", oldCfg.Images.ChatGPTWeb.ResolvedUpstreamModel(), newCfg.Images.ChatGPTWeb.ResolvedUpstreamModel()))
-	}
-	if oldCfg.Images.ChatGPTWeb.ResolvedReasoningMode() != newCfg.Images.ChatGPTWeb.ResolvedReasoningMode() {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.reasoning-mode: %s -> %s", oldCfg.Images.ChatGPTWeb.ResolvedReasoningMode(), newCfg.Images.ChatGPTWeb.ResolvedReasoningMode()))
-	}
-	if strings.Join(oldCfg.Images.ResolvedImageModels(), "\x00") != strings.Join(newCfg.Images.ResolvedImageModels(), "\x00") {
-		changes = append(changes, fmt.Sprintf("images.image-models: %v -> %v", oldCfg.Images.ResolvedImageModels(), newCfg.Images.ResolvedImageModels()))
-	}
-	if strings.Join(oldCfg.Images.ResolvedChatGPTWebImageModels(), "\x00") != strings.Join(newCfg.Images.ResolvedChatGPTWebImageModels(), "\x00") {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.image-models: %v -> %v", oldCfg.Images.ResolvedChatGPTWebImageModels(), newCfg.Images.ResolvedChatGPTWebImageModels()))
-	}
-	if oldCfg.Images.ChatGPTWeb.IgnoreUnsupportedParams != newCfg.Images.ChatGPTWeb.IgnoreUnsupportedParams {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.ignore-unsupported-params: %t -> %t", oldCfg.Images.ChatGPTWeb.IgnoreUnsupportedParams, newCfg.Images.ChatGPTWeb.IgnoreUnsupportedParams))
-	}
-	if !reflect.DeepEqual(oldCfg.Images.ChatGPTWeb.ModelOutputFormats, newCfg.Images.ChatGPTWeb.ModelOutputFormats) {
-		changes = append(changes, "images.chatgpt-web.model-output-formats: updated")
-	}
-	oldImageRuntime := oldCfg.Images.ChatGPTWeb.Resolved()
-	newImageRuntime := newCfg.Images.ChatGPTWeb.Resolved()
-	if oldImageRuntime.NAggregationMaxRetries != newImageRuntime.NAggregationMaxRetries {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.n-aggregation-max-retries: %d -> %d", oldImageRuntime.NAggregationMaxRetries, newImageRuntime.NAggregationMaxRetries))
-	}
-	if oldImageRuntime.NAggregationReturnPartial != newImageRuntime.NAggregationReturnPartial {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.n-aggregation-return-partial: %t -> %t", oldImageRuntime.NAggregationReturnPartial, newImageRuntime.NAggregationReturnPartial))
-	}
-	if oldImageRuntime.NAggregationConcurrency != newImageRuntime.NAggregationConcurrency {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.n-aggregation-concurrency: %d -> %d", oldImageRuntime.NAggregationConcurrency, newImageRuntime.NAggregationConcurrency))
-	}
-	if oldImageRuntime.NormalizeMismatchedImageMIME != newImageRuntime.NormalizeMismatchedImageMIME {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.normalize-mismatched-image-mime: %t -> %t", oldImageRuntime.NormalizeMismatchedImageMIME, newImageRuntime.NormalizeMismatchedImageMIME))
-	}
-	if oldImageRuntime.NormalizeRemoteImageMIME != newImageRuntime.NormalizeRemoteImageMIME {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.normalize-remote-image-mime: %t -> %t", oldImageRuntime.NormalizeRemoteImageMIME, newImageRuntime.NormalizeRemoteImageMIME))
-	}
-	if oldImageRuntime.GIFAspectRatioMaxErrorPercent != newImageRuntime.GIFAspectRatioMaxErrorPercent {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.gif-aspect-ratio-max-error-percent: %g -> %g", oldImageRuntime.GIFAspectRatioMaxErrorPercent, newImageRuntime.GIFAspectRatioMaxErrorPercent))
-	}
-	if oldImageRuntime.GIFAllowAspectRatioMismatch != newImageRuntime.GIFAllowAspectRatioMismatch {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.gif-allow-aspect-ratio-mismatch: %t -> %t", oldImageRuntime.GIFAllowAspectRatioMismatch, newImageRuntime.GIFAllowAspectRatioMismatch))
-	}
-	if oldImageRuntime.SanitizeErrorResponses != newImageRuntime.SanitizeErrorResponses {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.sanitize-error-responses: %t -> %t", oldImageRuntime.SanitizeErrorResponses, newImageRuntime.SanitizeErrorResponses))
-	}
-	if oldImageRuntime.AutoCleanupLibraryOnFull != newImageRuntime.AutoCleanupLibraryOnFull {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.auto-cleanup-library-on-full: %t -> %t", oldImageRuntime.AutoCleanupLibraryOnFull, newImageRuntime.AutoCleanupLibraryOnFull))
-	}
-	if oldImageRuntime.PollStallBreakerEnabled != newImageRuntime.PollStallBreakerEnabled {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.poll-stall-breaker-enabled: %t -> %t", oldImageRuntime.PollStallBreakerEnabled, newImageRuntime.PollStallBreakerEnabled))
-	}
-	if oldCfg.Images.CodexRequestTimeoutSeconds != newCfg.Images.CodexRequestTimeoutSeconds {
-		changes = append(changes, fmt.Sprintf("images.codex-request-timeout-seconds: %d -> %d", oldCfg.Images.CodexRequestTimeoutSeconds, newCfg.Images.CodexRequestTimeoutSeconds))
-	}
-	if oldCfg.Images.ChatGPTWeb.BootstrapTimeoutSeconds != newCfg.Images.ChatGPTWeb.BootstrapTimeoutSeconds {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.bootstrap-timeout-seconds: %d -> %d", oldCfg.Images.ChatGPTWeb.BootstrapTimeoutSeconds, newCfg.Images.ChatGPTWeb.BootstrapTimeoutSeconds))
-	}
-	if oldCfg.Images.ChatGPTWeb.BootstrapRetries != newCfg.Images.ChatGPTWeb.BootstrapRetries {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.bootstrap-retries: %d -> %d", oldCfg.Images.ChatGPTWeb.BootstrapRetries, newCfg.Images.ChatGPTWeb.BootstrapRetries))
-	}
-	if oldCfg.Images.ChatGPTWeb.RequestTimeoutSeconds != newCfg.Images.ChatGPTWeb.RequestTimeoutSeconds {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.request-timeout-seconds: %d -> %d", oldCfg.Images.ChatGPTWeb.RequestTimeoutSeconds, newCfg.Images.ChatGPTWeb.RequestTimeoutSeconds))
-	}
-	if oldImageRuntime.PollStallSeconds != newImageRuntime.PollStallSeconds {
-		changes = append(changes, fmt.Sprintf("images.chatgpt-web.poll-stall-seconds: %d -> %d", oldImageRuntime.PollStallSeconds, newImageRuntime.PollStallSeconds))
-	}
-
+	changes = appendClientKeyChanges(changes, &oldCfg.SDKConfig, &newCfg.SDKConfig)
+	changes = appendGeminiKeyChanges(changes, "gemini", oldCfg.GeminiKey, newCfg.GeminiKey)
+	changes = appendGeminiKeyChanges(changes, "interactions", oldCfg.InteractionsKey, newCfg.InteractionsKey)
+	changes = appendClaudeKeyChanges(changes, oldCfg.ClaudeKey, newCfg.ClaudeKey)
+	changes = appendUpstreamChanges(changes, oldCfg, newCfg)
+	changes = appendChatGPTWebChanges(changes, oldCfg, newCfg)
+	changes = appendImageChanges(changes, &oldCfg.Images, &newCfg.Images)
 	if !reflect.DeepEqual(oldCfg.MetaKey, newCfg.MetaKey) {
 		changes = append(changes, "meta-api-key: updated")
 	}
 	if !reflect.DeepEqual(oldCfg.XAIKey, newCfg.XAIKey) {
 		changes = append(changes, "xai-api-key: updated")
 	}
-	// Codex keys (do not print key material)
-	if len(oldCfg.CodexKey) != len(newCfg.CodexKey) {
-		changes = append(changes, fmt.Sprintf("codex-api-key count: %d -> %d", len(oldCfg.CodexKey), len(newCfg.CodexKey)))
-	} else {
-		for i := range oldCfg.CodexKey {
-			o := oldCfg.CodexKey[i]
-			n := newCfg.CodexKey[i]
-			if !reflect.DeepEqual(o.Weight, n.Weight) {
-				changes = append(changes, fmt.Sprintf("codex[%d].weight: updated", i))
-			}
-			if !reflect.DeepEqual(o.RequestRetry, n.RequestRetry) {
-				changes = append(changes, fmt.Sprintf("codex[%d].request-retry: updated", i))
-			}
-			if !reflect.DeepEqual(o.RequestScopedErrors, n.RequestScopedErrors) {
-				changes = append(changes, fmt.Sprintf("codex[%d].request-scoped-errors: updated", i))
-			}
-			if strings.TrimSpace(o.BaseURL) != strings.TrimSpace(n.BaseURL) {
-				changes = append(changes, fmt.Sprintf("codex[%d].base-url: %s -> %s", i, formatURL(o.BaseURL), formatURL(n.BaseURL)))
-			}
-			if strings.TrimSpace(o.ProxyURL) != strings.TrimSpace(n.ProxyURL) {
-				changes = append(changes, fmt.Sprintf("codex[%d].proxy-url: %s -> %s", i, formatProxyURL(o.ProxyURL), formatProxyURL(n.ProxyURL)))
-			}
-			if strings.TrimSpace(o.Prefix) != strings.TrimSpace(n.Prefix) {
-				changes = append(changes, fmt.Sprintf("codex[%d].prefix: %s -> %s", i, strings.TrimSpace(o.Prefix), strings.TrimSpace(n.Prefix)))
-			}
-			if o.Websockets != n.Websockets {
-				changes = append(changes, fmt.Sprintf("codex[%d].websockets: %t -> %t", i, o.Websockets, n.Websockets))
-			}
-			if !reflect.DeepEqual(o.DisableImageGeneration, n.DisableImageGeneration) {
-				changes = append(changes, fmt.Sprintf("codex[%d].disable-image-generation changed", i))
-			}
-			if o.AlphaSearch != n.AlphaSearch {
-				changes = append(changes, fmt.Sprintf("codex[%d].alpha-search: %t -> %t", i, o.AlphaSearch, n.AlphaSearch))
-			}
-			if strings.TrimSpace(o.APIKey) != strings.TrimSpace(n.APIKey) {
-				changes = append(changes, fmt.Sprintf("codex[%d].api-key: updated", i))
-			}
-			if !equalStringMap(o.Headers, n.Headers) {
-				changes = append(changes, fmt.Sprintf("codex[%d].headers: updated", i))
-			}
-			oldModels := SummarizeCodexModels(o.Models)
-			newModels := SummarizeCodexModels(n.Models)
-			if oldModels.hash != newModels.hash {
-				changes = append(changes, fmt.Sprintf("codex[%d].models: updated (%d -> %d entries)", i, oldModels.count, newModels.count))
-			}
-			oldExcluded := SummarizeExcludedModels(o.ExcludedModels)
-			newExcluded := SummarizeExcludedModels(n.ExcludedModels)
-			if oldExcluded.hash != newExcluded.hash {
-				changes = append(changes, fmt.Sprintf("codex[%d].excluded-models: updated (%d -> %d entries)", i, oldExcluded.count, newExcluded.count))
-			}
-		}
-	}
+	changes = appendCodexKeyChanges(changes, oldCfg.CodexKey, newCfg.CodexKey)
+	changes = appendOAuthChanges(changes, oldCfg, newCfg)
+	changes = appendRemoteManagementChanges(changes, &oldCfg.RemoteManagement, &newCfg.RemoteManagement)
+	changes = appendCompatibilityChanges(changes, oldCfg.OpenAICompatibility, newCfg.OpenAICompatibility)
+	return appendVertexKeyChanges(changes, oldCfg.VertexCompatAPIKey, newCfg.VertexCompatAPIKey)
+}
 
-	if entries, _ := DiffOAuthExcludedModelChanges(oldCfg.OAuthExcludedModels, newCfg.OAuthExcludedModels); len(entries) > 0 {
-		changes = append(changes, entries...)
+// Only use this for public scalar values. Compare before formatting so
+// unchanged fields require no formatting or boxing.
+func appendScalar[T bool | int | int64 | float64 | ~string](dst []string, format string, old, next T) []string {
+	if old != next {
+		dst = append(dst, fmt.Sprintf(format, old, next))
 	}
-	if !reflect.DeepEqual(oldCfg.OAuthSettings, newCfg.OAuthSettings) {
-		changes = append(changes, "oauth-settings: updated")
-	}
-	if entries, _ := DiffOAuthModelAliasChanges(oldCfg.OAuthModelAlias, newCfg.OAuthModelAlias); len(entries) > 0 {
-		changes = append(changes, entries...)
-	}
+	return dst
+}
 
-	// Remote management (never print the key)
-	if oldCfg.RemoteManagement.AllowRemote != newCfg.RemoteManagement.AllowRemote {
-		changes = append(changes, fmt.Sprintf("remote-management.allow-remote: %t -> %t", oldCfg.RemoteManagement.AllowRemote, newCfg.RemoteManagement.AllowRemote))
+func appendClientKeyChanges(dst []string, old, next *config.SDKConfig) []string {
+	if len(old.APIKeys) != len(next.APIKeys) {
+		dst = append(dst, fmt.Sprintf("api-keys count: %d -> %d", len(old.APIKeys), len(next.APIKeys)))
+	} else if !slices.Equal(trimStrings(old.APIKeys), trimStrings(next.APIKeys)) {
+		dst = append(dst, "api-keys: values updated (count unchanged, redacted)")
 	}
-	if oldCfg.RemoteManagement.DisableControlPanel != newCfg.RemoteManagement.DisableControlPanel {
-		changes = append(changes, fmt.Sprintf("remote-management.disable-control-panel: %t -> %t", oldCfg.RemoteManagement.DisableControlPanel, newCfg.RemoteManagement.DisableControlPanel))
+	if !reflect.DeepEqual(old.APIKeyGroups, next.APIKeyGroups) {
+		dst = append(dst, "api-key-groups: access restrictions updated (keys redacted)")
 	}
-	if oldCfg.RemoteManagement.DisableAutoUpdatePanel != newCfg.RemoteManagement.DisableAutoUpdatePanel {
-		changes = append(changes, fmt.Sprintf("remote-management.disable-auto-update-panel: %t -> %t", oldCfg.RemoteManagement.DisableAutoUpdatePanel, newCfg.RemoteManagement.DisableAutoUpdatePanel))
-	}
-	oldAccessPath := strings.TrimSpace(oldCfg.RemoteManagement.AccessPath)
-	newAccessPath := strings.TrimSpace(newCfg.RemoteManagement.AccessPath)
-	if oldAccessPath != newAccessPath {
-		switch {
-		case oldAccessPath == "" && newAccessPath != "":
-			changes = append(changes, "remote-management.access-path: created")
-		case oldAccessPath != "" && newAccessPath == "":
-			changes = append(changes, "remote-management.access-path: deleted")
-		default:
-			changes = append(changes, "remote-management.access-path: updated")
-		}
-	}
-	oldPanelRepo := strings.TrimSpace(oldCfg.RemoteManagement.PanelGitHubRepository)
-	newPanelRepo := strings.TrimSpace(newCfg.RemoteManagement.PanelGitHubRepository)
-	if oldPanelRepo != newPanelRepo {
-		changes = append(changes, fmt.Sprintf("remote-management.panel-github-repository: %s -> %s", formatURL(oldPanelRepo), formatURL(newPanelRepo)))
-	}
-	if oldCfg.RemoteManagement.SecretKey != newCfg.RemoteManagement.SecretKey {
-		switch {
-		case oldCfg.RemoteManagement.SecretKey == "" && newCfg.RemoteManagement.SecretKey != "":
-			changes = append(changes, "remote-management.secret-key: created")
-		case oldCfg.RemoteManagement.SecretKey != "" && newCfg.RemoteManagement.SecretKey == "":
-			changes = append(changes, "remote-management.secret-key: deleted")
-		default:
-			changes = append(changes, "remote-management.secret-key: updated")
-		}
-	}
+	return dst
+}
 
-	// OpenAI compatibility providers (summarized)
-	if compat := DiffOpenAICompatibility(oldCfg.OpenAICompatibility, newCfg.OpenAICompatibility); len(compat) > 0 {
-		changes = append(changes, "openai-compatibility:")
-		for _, c := range compat {
-			changes = append(changes, "  "+c)
-		}
+func appendOAuthChanges(dst []string, old, next *config.Config) []string {
+	exclusions, _ := DiffOAuthExcludedModelChanges(old.OAuthExcludedModels, next.OAuthExcludedModels)
+	dst = append(dst, exclusions...)
+	if !reflect.DeepEqual(old.OAuthSettings, next.OAuthSettings) {
+		dst = append(dst, "oauth-settings: updated")
 	}
+	aliases, _ := DiffOAuthModelAliasChanges(old.OAuthModelAlias, next.OAuthModelAlias)
+	return append(dst, aliases...)
+}
 
-	// Vertex-compatible API keys
-	if len(oldCfg.VertexCompatAPIKey) != len(newCfg.VertexCompatAPIKey) {
-		changes = append(changes, fmt.Sprintf("vertex-api-key count: %d -> %d", len(oldCfg.VertexCompatAPIKey), len(newCfg.VertexCompatAPIKey)))
-	} else {
-		for i := range oldCfg.VertexCompatAPIKey {
-			o := oldCfg.VertexCompatAPIKey[i]
-			n := newCfg.VertexCompatAPIKey[i]
-			if !reflect.DeepEqual(o.Weight, n.Weight) {
-				changes = append(changes, fmt.Sprintf("vertex[%d].weight: updated", i))
-			}
-			if !reflect.DeepEqual(o.RequestRetry, n.RequestRetry) {
-				changes = append(changes, fmt.Sprintf("vertex[%d].request-retry: updated", i))
-			}
-			if !reflect.DeepEqual(o.RequestScopedErrors, n.RequestScopedErrors) {
-				changes = append(changes, fmt.Sprintf("vertex[%d].request-scoped-errors: updated", i))
-			}
-			if strings.TrimSpace(o.BaseURL) != strings.TrimSpace(n.BaseURL) {
-				changes = append(changes, fmt.Sprintf("vertex[%d].base-url: %s -> %s", i, formatURL(o.BaseURL), formatURL(n.BaseURL)))
-			}
-			if strings.TrimSpace(o.ProxyURL) != strings.TrimSpace(n.ProxyURL) {
-				changes = append(changes, fmt.Sprintf("vertex[%d].proxy-url: %s -> %s", i, formatProxyURL(o.ProxyURL), formatProxyURL(n.ProxyURL)))
-			}
-			if strings.TrimSpace(o.Prefix) != strings.TrimSpace(n.Prefix) {
-				changes = append(changes, fmt.Sprintf("vertex[%d].prefix: %s -> %s", i, strings.TrimSpace(o.Prefix), strings.TrimSpace(n.Prefix)))
-			}
-			if strings.TrimSpace(o.APIKey) != strings.TrimSpace(n.APIKey) {
-				changes = append(changes, fmt.Sprintf("vertex[%d].api-key: updated", i))
-			}
-			oldModels := SummarizeVertexModels(o.Models)
-			newModels := SummarizeVertexModels(n.Models)
-			if oldModels.hash != newModels.hash {
-				changes = append(changes, fmt.Sprintf("vertex[%d].models: updated (%d -> %d entries)", i, oldModels.count, newModels.count))
-			}
-			oldExcluded := SummarizeExcludedModels(o.ExcludedModels)
-			newExcluded := SummarizeExcludedModels(n.ExcludedModels)
-			if oldExcluded.hash != newExcluded.hash {
-				changes = append(changes, fmt.Sprintf("vertex[%d].excluded-models: updated (%d -> %d entries)", i, oldExcluded.count, newExcluded.count))
-			}
-			if !equalStringMap(o.Headers, n.Headers) {
-				changes = append(changes, fmt.Sprintf("vertex[%d].headers: updated", i))
-			}
-		}
+func appendRemoteManagementChanges(dst []string, old, next *config.RemoteManagement) []string {
+	dst = appendScalar(dst, "remote-management.allow-remote: %t -> %t", old.AllowRemote, next.AllowRemote)
+	dst = appendScalar(dst, "remote-management.disable-control-panel: %t -> %t", old.DisableControlPanel, next.DisableControlPanel)
+	dst = appendScalar(dst, "remote-management.disable-auto-update-panel: %t -> %t", old.DisableAutoUpdatePanel, next.DisableAutoUpdatePanel)
+	dst = appendRedactedChange(dst, "remote-management.access-path", strings.TrimSpace(old.AccessPath), strings.TrimSpace(next.AccessPath))
+	oldRepo, newRepo := strings.TrimSpace(old.PanelGitHubRepository), strings.TrimSpace(next.PanelGitHubRepository)
+	if oldRepo != newRepo {
+		dst = append(dst, fmt.Sprintf("remote-management.panel-github-repository: %s -> %s", formatURL(oldRepo), formatURL(newRepo)))
 	}
+	return appendRedactedChange(dst, "remote-management.secret-key", old.SecretKey, next.SecretKey)
+}
 
-	return changes
+func appendRedactedChange(dst []string, field, old, next string) []string {
+	switch {
+	case old == next:
+		return dst
+	case old == "":
+		return append(dst, field+": created")
+	case next == "":
+		return append(dst, field+": deleted")
+	default:
+		return append(dst, field+": updated")
+	}
+}
+
+func appendCompatibilityChanges(dst []string, old, next []config.OpenAICompatibility) []string {
+	details := DiffOpenAICompatibility(old, next)
+	if len(details) == 0 {
+		return dst
+	}
+	dst = append(dst, "openai-compatibility:")
+	for _, detail := range details {
+		dst = append(dst, "  "+detail)
+	}
+	return dst
 }
 
 func trimStrings(in []string) []string {
@@ -779,11 +166,4 @@ func formatURL(raw string) string {
 		return host
 	}
 	return scheme + "://" + host
-}
-
-func routingSessionAffinityFailoverEnabled(cfg *config.Config) bool {
-	if cfg == nil || cfg.Routing.SessionAffinityFailover == nil {
-		return true
-	}
-	return *cfg.Routing.SessionAffinityFailover
 }

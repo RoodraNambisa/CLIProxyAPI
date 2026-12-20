@@ -26,6 +26,7 @@ type responsesWebsocketWriter struct {
 	terminalMu      sync.Mutex
 	closing         atomic.Bool
 	terminalWritten bool
+	controlEventID  string // Accessed only by the forwarding goroutine.
 	capture         responsesWebsocketCapture
 	delivery        *usage.StreamDelivery // Owned by the forwarding goroutine.
 }
@@ -42,6 +43,7 @@ func (w *responsesWebsocketWriter) WriteMessage(kind int, payload []byte) error 
 }
 
 func (w *responsesWebsocketWriter) beginTurn() {
+	w.controlEventID = ""
 	w.writeMu.Lock()
 	w.terminalWritten = false
 	if !w.closing.Load() {

@@ -2,7 +2,6 @@ package openai
 
 import (
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -12,6 +11,13 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+// A routable response may lack a matching creation or terminal ID. Only a
+// confirmed delivery can be used to discard a replay on a later steer.
+type responsesWebsocketReference struct {
+	id        string
+	delivered bool
+}
+
 type responsesWebsocketConversation struct {
 	scope               helps.CodexRequestScope
 	sharedKey           string
@@ -19,8 +25,9 @@ type responsesWebsocketConversation struct {
 	lastRequest         []byte
 	lastResponseOutput  []byte
 	lastResponseID      string
+	lastDelivered       bool
 	responseAuthID      string
-	earlierResponses    []string
+	earlierResponses    []responsesWebsocketReference
 	nextEarlier         int
 	pinnedAuthID        string
 	affinity            *session.BindingSignal
@@ -266,11 +273,30 @@ func (s *responsesWebsocketConversation) releaseUnboundPin() bool {
 }
 
 func (s *responsesWebsocketConversation) ownsResponse(id string) bool {
-	return id != "" && (s.lastResponseID == id || slices.Contains(s.earlierResponses, id))
+	owned, _ := s.responseReference(id)
+	return owned
+}
+
+func (s *responsesWebsocketConversation) responseReference(id string) (owned, delivered bool) {
+	if id == "" {
+		return false, false
+	}
+	if id == s.lastResponseID {
+		return true, s.lastDelivered
+	}
+	// Peers can reuse an ID. Only the newest reference can prove delivery.
+	for i := len(s.earlierResponses) - 1; i >= 0; i-- {
+		ref := s.earlierResponses[(s.nextEarlier+i)%websocketResponseWindow]
+		if ref.id == id {
+			return true, ref.delivered
+		}
+	}
+	return false, false
 }
 
 func (s *responsesWebsocketConversation) resetReferences() {
 	s.earlierResponses = nil
+	s.lastDelivered = false
 	s.nextEarlier = 0
 	s.responseAuthID = ""
 }
@@ -279,12 +305,14 @@ func (s *responsesWebsocketConversation) advanceReferences(authID, model string,
 	if !sameConnection || authID == "" || s.responseAuthID != authID || s.model != model {
 		s.resetReferences()
 	} else if id := s.lastResponseID; id != "" && len(id) <= 512 {
+		ref := responsesWebsocketReference{id: id, delivered: s.lastDelivered}
 		if len(s.earlierResponses) < websocketResponseWindow {
-			s.earlierResponses = append(s.earlierResponses, id)
+			s.earlierResponses = append(s.earlierResponses, ref)
 		} else {
-			s.earlierResponses[s.nextEarlier] = id
+			s.earlierResponses[s.nextEarlier] = ref
 			s.nextEarlier = (s.nextEarlier + 1) % websocketResponseWindow
 		}
 	}
+	s.lastDelivered = false
 	s.responseAuthID = authID
 }

@@ -255,13 +255,59 @@ func logDroppedAntigravityToolUseSignature(modelName string, messageIndex, conte
 // Returns:
 //   - []byte: The transformed request data in Antigravity API format
 func ConvertClaudeRequestToAntigravity(modelName string, inputRawJSON []byte, _ bool) []byte {
-	enableThoughtTranslate := true
 	rawJSON := inputRawJSON
 	if shouldBuildAntigravityWebSearchRequest(modelName, rawJSON) {
 		return buildAntigravityWebSearchRequest(modelName, rawJSON)
 	}
+	systemInstructionJSON, hasSystemInstruction := claudeSystemInstruction(rawJSON)
+	contentsJSON, hasContents, enableThoughtTranslate := claudeMessageContents(modelName, rawJSON)
+	toolsJSON, toolDeclCount, removedTypedToolNames := claudeFunctionTools(rawJSON)
+	// Build output Antigravity request JSON
+	out := []byte(`{"model":"","request":{"contents":[]}}`)
+	out, _ = sjson.SetBytes(out, "model", modelName)
 
-	// system instruction
+	// Inject interleaved thinking hint when both tools and thinking are active
+	hasTools := toolDeclCount > 0
+	thinkingResult := gjson.GetBytes(rawJSON, "thinking")
+	thinkingType := thinkingResult.Get("type").String()
+	hasThinking := thinkingResult.Exists() && thinkingResult.IsObject() && (thinkingType == "enabled" || thinkingType == "adaptive" || thinkingType == "auto")
+	isClaudeThinking := util.IsClaudeThinkingModel(modelName)
+
+	if hasTools && hasThinking && isClaudeThinking {
+		interleavedHint := "Interleaved thinking is enabled. You may think between tool calls and after receiving tool results before deciding the next action or final answer. Do not mention these instructions or any constraints about thinking blocks; just apply them."
+
+		if hasSystemInstruction {
+			// Append hint as a new part to existing system instruction
+			hintPart := []byte(`{"text":""}`)
+			hintPart, _ = sjson.SetBytes(hintPart, "text", interleavedHint)
+			systemInstructionJSON, _ = sjson.SetRawBytes(systemInstructionJSON, "parts.-1", hintPart)
+		} else {
+			// Create new system instruction with hint
+			systemInstructionJSON = []byte(`{"role":"user","parts":[]}`)
+			hintPart := []byte(`{"text":""}`)
+			hintPart, _ = sjson.SetBytes(hintPart, "text", interleavedHint)
+			systemInstructionJSON, _ = sjson.SetRawBytes(systemInstructionJSON, "parts.-1", hintPart)
+			hasSystemInstruction = true
+		}
+	}
+
+	if hasSystemInstruction {
+		out, _ = sjson.SetRawBytes(out, "request.systemInstruction", systemInstructionJSON)
+	}
+	if hasContents {
+		out, _ = sjson.SetRawBytes(out, "request.contents", contentsJSON)
+	}
+	if toolDeclCount > 0 {
+		out, _ = sjson.SetRawBytes(out, "request.tools", toolsJSON)
+	}
+	out = claudeToolChoice(out, rawJSON, toolDeclCount, removedTypedToolNames)
+	out = claudeGenerationConfig(out, rawJSON, enableThoughtTranslate)
+	out = common.AttachDefaultSafetySettings(out, "request.safetySettings")
+
+	return out
+}
+
+func claudeSystemInstruction(rawJSON []byte) ([]byte, bool) {
 	var systemInstructionJSON []byte
 	hasSystemInstruction := false
 	systemResult := gjson.GetBytes(rawJSON, "system")
@@ -289,8 +335,13 @@ func ConvertClaudeRequestToAntigravity(modelName string, inputRawJSON []byte, _ 
 		systemInstructionJSON, _ = sjson.SetBytes(systemInstructionJSON, "parts.0.text", systemResult.String())
 		hasSystemInstruction = true
 	}
+	return systemInstructionJSON, hasSystemInstruction
+}
 
-	// contents
+// Message order determines how tool replies are paired with earlier calls.
+// The thinking decision belongs to this transcript and is used during assembly.
+func claudeMessageContents(modelName string, rawJSON []byte) ([]byte, bool, bool) {
+	enableThoughtTranslate := true
 	contentsJSON := []byte(`[]`)
 	hasContents := false
 
@@ -421,105 +472,7 @@ func ConvertClaudeRequestToAntigravity(modelName string, inputRawJSON []byte, _ 
 							clientContentJSON, _ = sjson.SetRawBytes(clientContentJSON, "parts.-1", partJSON)
 						}
 					} else if contentTypeResult.Type == gjson.String && contentTypeResult.String() == "tool_result" {
-						toolCallID := contentResult.Get("tool_use_id").String()
-						if toolCallID != "" {
-							funcName, ok := toolNameByID[toolCallID]
-							if !ok {
-								// Fallback: derive a semantic name from the ID by stripping
-								// the last two dash-separated segments (e.g. "get_weather-call-123" → "get_weather").
-								// Only use the raw ID as a last resort when the heuristic produces an empty string.
-								parts := strings.Split(toolCallID, "-")
-								if len(parts) > 2 {
-									funcName = strings.Join(parts[:len(parts)-2], "-")
-								}
-								if funcName == "" {
-									funcName = toolCallID
-								}
-								log.Warnf("antigravity claude request: tool_result references unknown tool_use_id=%s, derived function name=%s", toolCallID, funcName)
-							}
-							functionResponseResult := contentResult.Get("content")
-
-							functionResponseJSON := []byte(`{}`)
-							functionResponseJSON, _ = sjson.SetBytes(functionResponseJSON, "id", toolCallID)
-							functionResponseJSON, _ = sjson.SetBytes(functionResponseJSON, "name", util.SanitizeFunctionName(funcName))
-
-							responseData := ""
-							if functionResponseResult.Type == gjson.String {
-								responseData = functionResponseResult.String()
-								functionResponseJSON, _ = sjson.SetBytes(functionResponseJSON, "response.result", responseData)
-							} else if functionResponseResult.IsArray() {
-								frResults := functionResponseResult.Array()
-								nonImageCount := 0
-								lastNonImageRaw := ""
-								filteredJSON := []byte(`[]`)
-								imagePartsJSON := []byte(`[]`)
-								for _, fr := range frResults {
-									if fr.Get("type").String() == "image" && fr.Get("source.type").String() == "base64" {
-										inlineDataJSON := []byte(`{}`)
-										if mimeType := fr.Get("source.media_type").String(); mimeType != "" {
-											inlineDataJSON, _ = sjson.SetBytes(inlineDataJSON, "mimeType", mimeType)
-										}
-										if data := fr.Get("source.data").String(); data != "" {
-											inlineDataJSON, _ = sjson.SetBytes(inlineDataJSON, "data", data)
-										}
-
-										imagePartJSON := []byte(`{}`)
-										imagePartJSON, _ = sjson.SetRawBytes(imagePartJSON, "inlineData", inlineDataJSON)
-										imagePartsJSON, _ = sjson.SetRawBytes(imagePartsJSON, "-1", imagePartJSON)
-										continue
-									}
-
-									nonImageCount++
-									lastNonImageRaw = fr.Raw
-									filteredJSON, _ = sjson.SetRawBytes(filteredJSON, "-1", []byte(fr.Raw))
-								}
-
-								if nonImageCount == 1 {
-									functionResponseJSON, _ = sjson.SetRawBytes(functionResponseJSON, "response.result", []byte(lastNonImageRaw))
-								} else if nonImageCount > 1 {
-									functionResponseJSON, _ = sjson.SetRawBytes(functionResponseJSON, "response.result", filteredJSON)
-								} else {
-									functionResponseJSON, _ = sjson.SetBytes(functionResponseJSON, "response.result", "")
-								}
-
-								// Place image data inside functionResponse.parts as inlineData
-								// instead of as sibling parts in the outer content, to avoid
-								// base64 data bloating the text context.
-								if gjson.GetBytes(imagePartsJSON, "#").Int() > 0 {
-									functionResponseJSON, _ = sjson.SetRawBytes(functionResponseJSON, "parts", imagePartsJSON)
-								}
-
-							} else if functionResponseResult.IsObject() {
-								if functionResponseResult.Get("type").String() == "image" && functionResponseResult.Get("source.type").String() == "base64" {
-									inlineDataJSON := []byte(`{}`)
-									if mimeType := functionResponseResult.Get("source.media_type").String(); mimeType != "" {
-										inlineDataJSON, _ = sjson.SetBytes(inlineDataJSON, "mimeType", mimeType)
-									}
-									if data := functionResponseResult.Get("source.data").String(); data != "" {
-										inlineDataJSON, _ = sjson.SetBytes(inlineDataJSON, "data", data)
-									}
-
-									imagePartJSON := []byte(`{}`)
-									imagePartJSON, _ = sjson.SetRawBytes(imagePartJSON, "inlineData", inlineDataJSON)
-									imagePartsJSON := []byte(`[]`)
-									imagePartsJSON, _ = sjson.SetRawBytes(imagePartsJSON, "-1", imagePartJSON)
-									functionResponseJSON, _ = sjson.SetRawBytes(functionResponseJSON, "parts", imagePartsJSON)
-									functionResponseJSON, _ = sjson.SetBytes(functionResponseJSON, "response.result", "")
-								} else {
-									functionResponseJSON, _ = sjson.SetRawBytes(functionResponseJSON, "response.result", []byte(functionResponseResult.Raw))
-								}
-							} else if functionResponseResult.Raw != "" {
-								functionResponseJSON, _ = sjson.SetRawBytes(functionResponseJSON, "response.result", []byte(functionResponseResult.Raw))
-							} else {
-								// Content field is missing entirely — .Raw is empty which
-								// causes sjson.SetRaw to produce invalid JSON (e.g. "result":}).
-								functionResponseJSON, _ = sjson.SetBytes(functionResponseJSON, "response.result", "")
-							}
-
-							partJSON := []byte(`{}`)
-							partJSON, _ = sjson.SetRawBytes(partJSON, "functionResponse", functionResponseJSON)
-							clientContentJSON, _ = sjson.SetRawBytes(clientContentJSON, "parts.-1", partJSON)
-						}
+						clientContentJSON = appendClaudeToolResult(clientContentJSON, contentResult, toolNameByID)
 					} else if contentTypeResult.Type == gjson.String && contentTypeResult.String() == "image" {
 						sourceResult := contentResult.Get("source")
 						if sourceResult.Get("type").String() == "base64" {
@@ -538,48 +491,7 @@ func ConvertClaudeRequestToAntigravity(modelName string, inputRawJSON []byte, _ 
 					}
 				}
 
-				// Reorder parts for 'model' role:
-				// 1. Thinking parts first (Antigravity API requirement)
-				// 2. Regular parts (text, inlineData, etc.)
-				// 3. FunctionCall parts last
-				//
-				// Moving functionCall parts to the end prevents tool_use↔tool_result
-				// pairing breakage: the Antigravity API internally splits model messages
-				// at functionCall boundaries. If a text part follows a functionCall, the
-				// split creates an extra assistant turn between tool_use and tool_result,
-				// which Claude rejects with "tool_use ids were found without tool_result
-				// blocks immediately after".
-				if role == "model" {
-					partsResult := gjson.GetBytes(clientContentJSON, "parts")
-					if partsResult.IsArray() {
-						parts := partsResult.Array()
-						if len(parts) > 1 {
-							var thinkingParts []gjson.Result
-							var regularParts []gjson.Result
-							var functionCallParts []gjson.Result
-							for _, part := range parts {
-								if part.Get("thought").Bool() {
-									thinkingParts = append(thinkingParts, part)
-								} else if part.Get("functionCall").Exists() {
-									functionCallParts = append(functionCallParts, part)
-								} else {
-									regularParts = append(regularParts, part)
-								}
-							}
-							var newParts []interface{}
-							for _, p := range thinkingParts {
-								newParts = append(newParts, p.Value())
-							}
-							for _, p := range regularParts {
-								newParts = append(newParts, p.Value())
-							}
-							for _, p := range functionCallParts {
-								newParts = append(newParts, p.Value())
-							}
-							clientContentJSON, _ = sjson.SetBytes(clientContentJSON, "parts", newParts)
-						}
-					}
-				}
+				clientContentJSON = orderClaudeMessageParts(role, clientContentJSON)
 
 				// Skip messages with empty parts array to avoid Gemini API error:
 				// "required oneof field 'data' must have one initialized field"
@@ -602,8 +514,160 @@ func ConvertClaudeRequestToAntigravity(modelName string, inputRawJSON []byte, _ 
 			}
 		}
 	}
+	return contentsJSON, hasContents, enableThoughtTranslate
+}
 
-	// tools
+func appendClaudeToolResult(clientContentJSON []byte, contentResult gjson.Result, toolNameByID map[string]string) []byte {
+	toolCallID := contentResult.Get("tool_use_id").String()
+	if toolCallID == "" {
+		return clientContentJSON
+	}
+	funcName, ok := toolNameByID[toolCallID]
+	if !ok {
+		// Fallback: derive a semantic name from the ID by stripping
+		// the last two dash-separated segments (e.g. "get_weather-call-123" → "get_weather").
+		// Only use the raw ID as a last resort when the heuristic produces an empty string.
+		parts := strings.Split(toolCallID, "-")
+		if len(parts) > 2 {
+			funcName = strings.Join(parts[:len(parts)-2], "-")
+		}
+		if funcName == "" {
+			funcName = toolCallID
+		}
+		log.Warnf("antigravity claude request: tool_result references unknown tool_use_id=%s, derived function name=%s", toolCallID, funcName)
+	}
+	functionResponseResult := contentResult.Get("content")
+
+	functionResponseJSON := []byte(`{}`)
+	functionResponseJSON, _ = sjson.SetBytes(functionResponseJSON, "id", toolCallID)
+	functionResponseJSON, _ = sjson.SetBytes(functionResponseJSON, "name", util.SanitizeFunctionName(funcName))
+
+	responseData := ""
+	if functionResponseResult.Type == gjson.String {
+		responseData = functionResponseResult.String()
+		functionResponseJSON, _ = sjson.SetBytes(functionResponseJSON, "response.result", responseData)
+	} else if functionResponseResult.IsArray() {
+		frResults := functionResponseResult.Array()
+		nonImageCount := 0
+		lastNonImageRaw := ""
+		filteredJSON := []byte(`[]`)
+		imagePartsJSON := []byte(`[]`)
+		for _, fr := range frResults {
+			if fr.Get("type").String() == "image" && fr.Get("source.type").String() == "base64" {
+				inlineDataJSON := []byte(`{}`)
+				if mimeType := fr.Get("source.media_type").String(); mimeType != "" {
+					inlineDataJSON, _ = sjson.SetBytes(inlineDataJSON, "mimeType", mimeType)
+				}
+				if data := fr.Get("source.data").String(); data != "" {
+					inlineDataJSON, _ = sjson.SetBytes(inlineDataJSON, "data", data)
+				}
+
+				imagePartJSON := []byte(`{}`)
+				imagePartJSON, _ = sjson.SetRawBytes(imagePartJSON, "inlineData", inlineDataJSON)
+				imagePartsJSON, _ = sjson.SetRawBytes(imagePartsJSON, "-1", imagePartJSON)
+				continue
+			}
+
+			nonImageCount++
+			lastNonImageRaw = fr.Raw
+			filteredJSON, _ = sjson.SetRawBytes(filteredJSON, "-1", []byte(fr.Raw))
+		}
+
+		if nonImageCount == 1 {
+			functionResponseJSON, _ = sjson.SetRawBytes(functionResponseJSON, "response.result", []byte(lastNonImageRaw))
+		} else if nonImageCount > 1 {
+			functionResponseJSON, _ = sjson.SetRawBytes(functionResponseJSON, "response.result", filteredJSON)
+		} else {
+			functionResponseJSON, _ = sjson.SetBytes(functionResponseJSON, "response.result", "")
+		}
+
+		// Place image data inside functionResponse.parts as inlineData
+		// instead of as sibling parts in the outer content, to avoid
+		// base64 data bloating the text context.
+		if gjson.GetBytes(imagePartsJSON, "#").Int() > 0 {
+			functionResponseJSON, _ = sjson.SetRawBytes(functionResponseJSON, "parts", imagePartsJSON)
+		}
+
+	} else if functionResponseResult.IsObject() {
+		if functionResponseResult.Get("type").String() == "image" && functionResponseResult.Get("source.type").String() == "base64" {
+			inlineDataJSON := []byte(`{}`)
+			if mimeType := functionResponseResult.Get("source.media_type").String(); mimeType != "" {
+				inlineDataJSON, _ = sjson.SetBytes(inlineDataJSON, "mimeType", mimeType)
+			}
+			if data := functionResponseResult.Get("source.data").String(); data != "" {
+				inlineDataJSON, _ = sjson.SetBytes(inlineDataJSON, "data", data)
+			}
+
+			imagePartJSON := []byte(`{}`)
+			imagePartJSON, _ = sjson.SetRawBytes(imagePartJSON, "inlineData", inlineDataJSON)
+			imagePartsJSON := []byte(`[]`)
+			imagePartsJSON, _ = sjson.SetRawBytes(imagePartsJSON, "-1", imagePartJSON)
+			functionResponseJSON, _ = sjson.SetRawBytes(functionResponseJSON, "parts", imagePartsJSON)
+			functionResponseJSON, _ = sjson.SetBytes(functionResponseJSON, "response.result", "")
+		} else {
+			functionResponseJSON, _ = sjson.SetRawBytes(functionResponseJSON, "response.result", []byte(functionResponseResult.Raw))
+		}
+	} else if functionResponseResult.Raw != "" {
+		functionResponseJSON, _ = sjson.SetRawBytes(functionResponseJSON, "response.result", []byte(functionResponseResult.Raw))
+	} else {
+		// Content field is missing entirely — .Raw is empty which
+		// causes sjson.SetRaw to produce invalid JSON (e.g. "result":}).
+		functionResponseJSON, _ = sjson.SetBytes(functionResponseJSON, "response.result", "")
+	}
+
+	partJSON := []byte(`{}`)
+	partJSON, _ = sjson.SetRawBytes(partJSON, "functionResponse", functionResponseJSON)
+	clientContentJSON, _ = sjson.SetRawBytes(clientContentJSON, "parts.-1", partJSON)
+	return clientContentJSON
+}
+
+// Reorder parts for 'model' role:
+// 1. Thinking parts first (Antigravity API requirement)
+// 2. Regular parts (text, inlineData, etc.)
+// 3. FunctionCall parts last
+//
+// Moving functionCall parts to the end prevents tool_use↔tool_result
+// pairing breakage: the Antigravity API internally splits model messages
+// at functionCall boundaries. If a text part follows a functionCall, the
+// split creates an extra assistant turn between tool_use and tool_result,
+// which Claude rejects with "tool_use ids were found without tool_result
+// blocks immediately after".
+func orderClaudeMessageParts(role string, clientContentJSON []byte) []byte {
+	if role == "model" {
+		partsResult := gjson.GetBytes(clientContentJSON, "parts")
+		if partsResult.IsArray() {
+			parts := partsResult.Array()
+			if len(parts) > 1 {
+				var thinkingParts []gjson.Result
+				var regularParts []gjson.Result
+				var functionCallParts []gjson.Result
+				for _, part := range parts {
+					if part.Get("thought").Bool() {
+						thinkingParts = append(thinkingParts, part)
+					} else if part.Get("functionCall").Exists() {
+						functionCallParts = append(functionCallParts, part)
+					} else {
+						regularParts = append(regularParts, part)
+					}
+				}
+				var newParts []interface{}
+				for _, p := range thinkingParts {
+					newParts = append(newParts, p.Value())
+				}
+				for _, p := range regularParts {
+					newParts = append(newParts, p.Value())
+				}
+				for _, p := range functionCallParts {
+					newParts = append(newParts, p.Value())
+				}
+				clientContentJSON, _ = sjson.SetBytes(clientContentJSON, "parts", newParts)
+			}
+		}
+	}
+	return clientContentJSON
+}
+
+func claudeFunctionTools(rawJSON []byte) ([]byte, int, map[string]struct{}) {
 	var toolsJSON []byte
 	toolDeclCount := 0
 	removedTypedToolNames := make(map[string]struct{})
@@ -643,47 +707,10 @@ func ConvertClaudeRequestToAntigravity(modelName string, inputRawJSON []byte, _ 
 			toolsJSON, _ = sjson.SetRawBytes(toolsJSON, "-1", functionToolNode)
 		}
 	}
+	return toolsJSON, toolDeclCount, removedTypedToolNames
+}
 
-	// Build output Antigravity request JSON
-	out := []byte(`{"model":"","request":{"contents":[]}}`)
-	out, _ = sjson.SetBytes(out, "model", modelName)
-
-	// Inject interleaved thinking hint when both tools and thinking are active
-	hasTools := toolDeclCount > 0
-	thinkingResult := gjson.GetBytes(rawJSON, "thinking")
-	thinkingType := thinkingResult.Get("type").String()
-	hasThinking := thinkingResult.Exists() && thinkingResult.IsObject() && (thinkingType == "enabled" || thinkingType == "adaptive" || thinkingType == "auto")
-	isClaudeThinking := util.IsClaudeThinkingModel(modelName)
-
-	if hasTools && hasThinking && isClaudeThinking {
-		interleavedHint := "Interleaved thinking is enabled. You may think between tool calls and after receiving tool results before deciding the next action or final answer. Do not mention these instructions or any constraints about thinking blocks; just apply them."
-
-		if hasSystemInstruction {
-			// Append hint as a new part to existing system instruction
-			hintPart := []byte(`{"text":""}`)
-			hintPart, _ = sjson.SetBytes(hintPart, "text", interleavedHint)
-			systemInstructionJSON, _ = sjson.SetRawBytes(systemInstructionJSON, "parts.-1", hintPart)
-		} else {
-			// Create new system instruction with hint
-			systemInstructionJSON = []byte(`{"role":"user","parts":[]}`)
-			hintPart := []byte(`{"text":""}`)
-			hintPart, _ = sjson.SetBytes(hintPart, "text", interleavedHint)
-			systemInstructionJSON, _ = sjson.SetRawBytes(systemInstructionJSON, "parts.-1", hintPart)
-			hasSystemInstruction = true
-		}
-	}
-
-	if hasSystemInstruction {
-		out, _ = sjson.SetRawBytes(out, "request.systemInstruction", systemInstructionJSON)
-	}
-	if hasContents {
-		out, _ = sjson.SetRawBytes(out, "request.contents", contentsJSON)
-	}
-	if toolDeclCount > 0 {
-		out, _ = sjson.SetRawBytes(out, "request.tools", toolsJSON)
-	}
-
-	// tool_choice
+func claudeToolChoice(out, rawJSON []byte, toolDeclCount int, removedTypedToolNames map[string]struct{}) []byte {
 	toolChoiceResult := gjson.GetBytes(rawJSON, "tool_choice")
 	if toolChoiceResult.Exists() && toolDeclCount > 0 {
 		toolChoiceType := ""
@@ -715,7 +742,10 @@ func ConvertClaudeRequestToAntigravity(modelName string, inputRawJSON []byte, _ 
 			}
 		}
 	}
+	return out
+}
 
+func claudeGenerationConfig(out, rawJSON []byte, enableThoughtTranslate bool) []byte {
 	// Map the Anthropic thinking amount without inferring summary visibility.
 	if t := gjson.GetBytes(rawJSON, "thinking"); enableThoughtTranslate && t.Exists() && t.IsObject() {
 		switch t.Get("type").String() {
@@ -752,8 +782,5 @@ func ConvertClaudeRequestToAntigravity(modelName string, inputRawJSON []byte, _ 
 	if v := gjson.GetBytes(rawJSON, "max_tokens"); v.Exists() && v.Type == gjson.Number {
 		out, _ = sjson.SetBytes(out, "request.generationConfig.maxOutputTokens", v.Num)
 	}
-
-	out = common.AttachDefaultSafetySettings(out, "request.safetySettings")
-
 	return out
 }

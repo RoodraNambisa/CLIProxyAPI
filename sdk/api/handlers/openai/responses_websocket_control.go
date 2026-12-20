@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +32,12 @@ type responsesSocket struct {
 	turn                            *core.WebsocketTurn
 	bound                           core.WebsocketBinding
 	scope, model, activeID, waiting string
+	lastTerminalID                  string
+	lastTerminalOK                  bool
+	// Recent acknowledgements can only settle an interrupt. A steer may
+	// continue only the latest successful, matching parent.
+	recentTerminals [8]string
+	recentNext      int
 }
 
 func (s *responsesSocket) next(ctx context.Context, writer *responsesWebsocketWriter, cancel context.CancelCauseFunc) (message responsesWebsocketRequestMessage) {
@@ -105,7 +112,10 @@ func (s *responsesSocket) releaseUnboundControl(states *responsesWebsocketConver
 	releaseResponsesWebsocketToolPairState(owner.sharedKey)
 	owner.sharedKey, owner.tools = "", newWebsocketToolPairState()
 	s.bound = core.WebsocketBinding{}
-	s.scope, s.model, s.waiting = "", "", ""
+	s.scope, s.model, s.waiting, s.lastTerminalID = "", "", "", ""
+	s.lastTerminalOK = false
+	clear(s.recentTerminals[:])
+	s.recentNext = 0
 }
 
 func (s *responsesSocket) validateBinding(c *gin.Context, h *OpenAIResponsesAPIHandler, model, scope string) error {
@@ -153,6 +163,26 @@ func websocketControlError(writer *responsesWebsocketWriter, payload []byte, sta
 	return writeResponsesWebsocketPayload(writer, nil, raw, time.Now())
 }
 
+func (s *responsesSocket) enqueue(message responsesWebsocketRequestMessage) error {
+	raw := message.payload
+	if len(s.pending) >= 16 || len(raw) > responsesWebsocketHistoryBytesLimit-s.pendingBytes {
+		return errors.New("too many queued websocket requests")
+	}
+	s.pending = append(s.pending, message)
+	s.pendingBytes += len(raw)
+	return nil
+}
+
+// The visible terminal was the acknowledgement. An extra top-level error here
+// would be consumed by a different turn on clients that pipeline requests.
+func (s *responsesSocket) completedInterrupt(raw []byte) bool {
+	if gjson.GetBytes(raw, "type").Str != "response.interrupt" {
+		return false
+	}
+	id := gjson.GetBytes(raw, "response_id")
+	return id.Type == gjson.String && id.Str != "" && id.Str != s.activeID && slices.Contains(s.recentTerminals[:], id.Str)
+}
+
 // While the response is active, bounded pipelining leaves control frames
 // reachable even if the peer has already queued the next explicit create.
 func (s *responsesSocket) handle(c *gin.Context, h *OpenAIResponsesAPIHandler, writer *responsesWebsocketWriter, message responsesWebsocketRequestMessage, completed bool) (localInterrupt bool, err error) {
@@ -166,11 +196,9 @@ func (s *responsesSocket) handle(c *gin.Context, h *OpenAIResponsesAPIHandler, w
 	kind := gjson.GetBytes(raw, "type").Str
 	switch {
 	case kind == wsRequestTypeCreate || kind == wsRequestTypeAppend || completed && kind == "response.steer" && s.steering:
-		if len(s.pending) >= 16 || len(raw) > responsesWebsocketHistoryBytesLimit-s.pendingBytes {
-			return reject(429, errors.New("too many queued websocket requests"))
+		if err := s.enqueue(message); err != nil {
+			return reject(http.StatusTooManyRequests, err)
 		}
-		s.pending = append(s.pending, message)
-		s.pendingBytes += len(raw)
 		return false, nil
 	case kind == "response.steer" || kind == "response.interrupt":
 	default:
@@ -179,6 +207,11 @@ func (s *responsesSocket) handle(c *gin.Context, h *OpenAIResponsesAPIHandler, w
 	if err = s.authorize(c); err != nil {
 		return reject(401, err)
 	}
+	// A late interrupt may carry its original model while the client is
+	// already using a different one. It cannot affect the new active turn.
+	if kind == "response.interrupt" && s.completedInterrupt(raw) {
+		return false, nil
+	}
 	if model := gjson.GetBytes(raw, "model").Str; model != "" && thinking.ParseSuffix(model).ModelName != thinking.ParseSuffix(s.model).ModelName {
 		return reject(400, errors.New("control cannot change model"))
 	}
@@ -186,7 +219,8 @@ func (s *responsesSocket) handle(c *gin.Context, h *OpenAIResponsesAPIHandler, w
 	if kind == "response.steer" {
 		key = "previous_response_id"
 	}
-	if id := gjson.GetBytes(raw, key); id.Type != gjson.String || id.Str == "" || id.Str != s.activeID {
+	id := gjson.GetBytes(raw, key)
+	if id.Type != gjson.String || id.Str == "" || id.Str != s.activeID {
 		return reject(400, core.ErrNoActiveResponse)
 	}
 	binding, _ := s.turn.Binding()
@@ -209,7 +243,7 @@ func (s *responsesSocket) handle(c *gin.Context, h *OpenAIResponsesAPIHandler, w
 		}
 		ids = h.AuthManager.WebsocketSteerUsageIDs(ctx, raw)
 	}
-	err = s.turn.SubmitWithUsage(raw, func(binding core.WebsocketBinding, steer bool) error {
+	action, err := s.turn.SubmitControl(raw, func(binding core.WebsocketBinding, steer bool) error {
 		return h.AuthManager.AuthorizeWebsocketControl(ctx, binding, steer)
 	}, ids)
 	if err != nil {
@@ -218,6 +252,17 @@ func (s *responsesSocket) handle(c *gin.Context, h *OpenAIResponsesAPIHandler, w
 		}
 		return reject(400, err)
 	}
+	if action == core.WebsocketSteerWhenIdle {
+		if !s.steering || len(s.pending) != 0 {
+			return reject(http.StatusBadRequest, core.ErrNoActiveResponse)
+		}
+		// Re-check the terminal ID and status after client delivery. The
+		// original epoch and the normal per-turn admission both still apply.
+		message.afterCompletion = true
+		if errQueue := s.enqueue(message); errQueue != nil {
+			return reject(http.StatusTooManyRequests, errQueue)
+		}
+	}
 	return false, nil
 }
 
@@ -225,7 +270,32 @@ func (s *responsesSocket) localInterrupt(writer *responsesWebsocketWriter, index
 	raw := []byte(`{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"interrupted"}}}`)
 	raw, _ = sjson.SetBytes(raw, "response.id", s.activeID)
 	raw, _ = sjson.SetRawBytes(raw, "response.output", responseCompletedOutputFromPayloadWithFallback(nil, indexed, fallback))
-	return writeResponsesWebsocketTerminalPayload(writer, nil, raw, time.Now())
+	if err := writeResponsesWebsocketTerminalPayload(writer, nil, raw, time.Now()); err != nil {
+		return err
+	}
+	s.recordTerminal(s.activeID, false)
+	return nil
+}
+
+func (s *responsesSocket) recordTerminal(id string, successful bool) {
+	s.lastTerminalID, s.lastTerminalOK = "", false
+	if id != "" && len(id) <= 1024 && (s.activeID == "" || s.activeID == id) {
+		if s.activeID != "" {
+			s.lastTerminalID, s.lastTerminalOK = s.activeID, successful
+		} else {
+			// A prewarm, or a terminal without a preceding response.created,
+			// settles an interrupt but supplies no evidence for an idle steer.
+			s.lastTerminalID = strings.Clone(id)
+		}
+		s.recentTerminals[s.recentNext] = s.lastTerminalID
+		s.recentNext = (s.recentNext + 1) % len(s.recentTerminals)
+	}
+	s.activeID = ""
+}
+
+func (s *responsesSocket) deliveredParent(raw []byte) bool {
+	return s.lastTerminalOK && s.lastTerminalID != "" &&
+		gjson.GetBytes(raw, "previous_response_id").Str == s.lastTerminalID
 }
 
 // For an idle control the dispatcher must verify the original binding first.

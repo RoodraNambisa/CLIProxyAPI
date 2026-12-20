@@ -65,7 +65,7 @@ func BenchmarkCredentialCostPage(b *testing.B) {
 			sample := RequestDetail{Timestamp: time.Now().UTC(), Tokens: TokenStats{InputTokens: 1000, OutputTokens: 100, CachedTokens: 100, TotalTokens: 1100}}
 			for i := range size {
 				sample.AuthIndex = fmt.Sprintf("account-%06d", i)
-				s.updateAuthStats("model", sample)
+				s.updateAuthStats("model", &sample, sample.performance())
 				if i%(size/50) == 0 {
 					ids = append(ids, sample.AuthIndex)
 				}

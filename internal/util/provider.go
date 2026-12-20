@@ -209,7 +209,9 @@ func MaskAuthorizationHeader(value string) string {
 func MaskSensitiveHeaderValue(key, value string) string {
 	lowerKey := strings.ToLower(strings.TrimSpace(key))
 	switch {
-	case lowerKey == "x-codex-turn-state", lowerKey == "cookie", lowerKey == "set-cookie":
+	case lowerKey == "x-codex-turn-state", lowerKey == "cookie", lowerKey == "set-cookie",
+		lowerKey == "x-cpa-usage-search", lowerKey == "x-cpa-usage-session", lowerKey == "x-cpa-usage-source",
+		lowerKey == "x-cpa-usage-request-id":
 		return "[REDACTED]"
 	case lowerKey == "sec-websocket-protocol":
 		return maskRealtimeAuthSubprotocols(value)

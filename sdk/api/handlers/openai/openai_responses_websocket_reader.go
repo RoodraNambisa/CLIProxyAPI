@@ -8,9 +8,10 @@ import (
 )
 
 type responsesWebsocketRequestMessage struct {
-	epoch   uint64
-	kind    int
-	payload []byte
+	epoch           uint64
+	afterCompletion bool
+	kind            int
+	payload         []byte
 }
 
 // One reader handles peer control frames while a response is streaming. Its

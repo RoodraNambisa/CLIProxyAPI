@@ -153,12 +153,29 @@ type codexUsageFrame struct {
 	output                                     usage.ExecutionInfo
 	aliases, public, steered                   bool
 	envelope, item, ambiguous                  bool
+	allowMirroredParent, parentNested          bool
 	id, eventID, parent, usage                 []byte
 	sequence                                   uint64
 }
 
 func (m *codexUsageFrame) hasIdentity() bool {
 	return m.envelope && (m.id != nil || m.eventID != nil || m.parent != nil || m.ambiguous)
+}
+
+// A gateway may mirror the parent's ID in both the event and its response.
+// Only pending metadata allows one matching pair. Deadline ownership still
+// requires a single reference. Duplicate keys at one level remain ambiguous.
+func (m *codexUsageFrame) readParent(raw []byte, nested bool) {
+	if m.parent != nil {
+		if !m.allowMirroredParent || m.parentNested == nested {
+			m.ambiguous = true
+		} else if !bytes.Equal(m.parent, []byte("null")) && !bytes.Equal(raw, []byte("null")) {
+			previous := deadlineString(m.parent)
+			m.ambiguous = m.ambiguous || previous == "" || previous != deadlineString(raw)
+		}
+		m.allowMirroredParent = false
+	}
+	m.parent, m.parentNested = raw, nested
 }
 
 func (m *codexUsageFrame) responseID() (string, deadlineHash) {
@@ -221,8 +238,7 @@ func (m *codexUsageFrame) read(frame []byte, eventType string) (out usage.Execut
 				m.ambiguous = m.ambiguous || m.eventID != nil
 				m.eventID = raw
 			case "previous_response_id":
-				m.ambiguous = m.ambiguous || m.parent != nil
-				m.parent = raw
+				m.readParent(raw, false)
 			case "error", "body", "status", "status_code", "code":
 				m.signalFailure(key, raw)
 			case "response":
@@ -328,8 +344,7 @@ func (m *codexUsageFrame) response(c *codexUsageCursor) {
 			m.ambiguous = m.ambiguous || m.id != nil
 			m.id = raw
 		case "previous_response_id":
-			m.ambiguous = m.ambiguous || m.parent != nil
-			m.parent = raw
+			m.readParent(raw, true)
 		case "model":
 			if m.model == nil {
 				m.model = raw

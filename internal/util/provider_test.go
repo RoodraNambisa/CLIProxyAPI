@@ -98,7 +98,7 @@ func TestOpenAICompatibilityAliasSkipsDisabledProviders(t *testing.T) {
 }
 
 func TestManagedSessionHeadersAreNeverPersistedInLogs(t *testing.T) {
-	for _, key := range []string{"Cookie", "Set-Cookie", "cookie", "X-Codex-Turn-State"} {
+	for _, key := range []string{"Cookie", "Set-Cookie", "cookie", "X-Codex-Turn-State", "X-CPA-Usage-Search", "x-cpa-usage-session", "X-CPA-Usage-Source"} {
 		if got := MaskSensitiveHeaderValue(key, "secret-value"); got != "[REDACTED]" {
 			t.Fatalf("%s leaked: %s", key, got)
 		}

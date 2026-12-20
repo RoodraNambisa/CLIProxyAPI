@@ -35,6 +35,35 @@ func (p *usageReporterTestPlugin) HandleUsage(_ context.Context, record usage.Re
 	}
 }
 
+func TestUsageReporterDistinguishesAccountSourcesFromKeyFallback(t *testing.T) {
+	const account = "historical@example.invalid"
+	for _, tc := range []struct {
+		name   string
+		auth   *cliproxyauth.Auth
+		caller string
+		want   bool
+	}{
+		{"account", &cliproxyauth.Auth{Metadata: map[string]any{"email": account}}, "caller", true},
+		{"upstream key", &cliproxyauth.Auth{Attributes: map[string]string{"api_key": account}}, "caller", false},
+		{"conflicting metadata", &cliproxyauth.Auth{Metadata: map[string]any{"email": account}, Attributes: map[string]string{"api_key": account}}, "caller", false},
+		{"caller", nil, account, false},
+		{"coinciding caller", &cliproxyauth.Auth{Metadata: map[string]any{"email": account}}, account, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, confirmed := resolveUsageSource(tc.auth, tc.caller)
+			if source != account || confirmed != tc.want {
+				t.Fatalf("account marker %v, want %v", confirmed, tc.want)
+			}
+		})
+	}
+	r := NewUsageReporter(t.Context(), "codex", "demo", &cliproxyauth.Auth{ID: "fixture", Metadata: map[string]any{"email": account}})
+	for _, record := range []usage.Record{r.buildRecord(usage.Detail{}, false), r.buildRecordForModel("aux", usage.Detail{}, false)} {
+		if record.Source != account || !record.SourceIsAccount {
+			t.Fatal("account evidence lost while publishing usage")
+		}
+	}
+}
+
 func TestParseOpenAIUsageChatCompletions(t *testing.T) {
 	data := []byte(`{"usage":{"prompt_tokens":1,"completion_tokens":2,"total_tokens":3,"prompt_tokens_details":{"cached_tokens":4},"completion_tokens_details":{"reasoning_tokens":5}}}`)
 	detail := ParseOpenAIUsage(data)

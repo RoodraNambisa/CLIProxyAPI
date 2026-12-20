@@ -64,6 +64,42 @@ func TestRequestTPSCountsReasoningOnceAndIncludesFirstTokenWait(t *testing.T) {
 	}
 }
 
+func TestSharedTimingSampleAcrossBucketsAndRebuild(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	stats := NewRequestStatistics()
+	for _, failed := range []bool{false, true} {
+		stats.recordPreparedLocked(preparedUsageRecord{
+			apiName: "client", modelName: "model",
+			detail: RequestDetail{
+				Timestamp: now, AuthIndex: "auth", Source: "source", Failed: failed, LatencyMs: 900,
+				Tokens: TokenStats{OutputTokens: 60, ReasoningTokens: 20, TotalTokens: 60},
+			},
+		}, now)
+	}
+	// Both requests contribute latency, but only the successful one contributes throughput.
+	want := performanceTotals{LatencySamples: 2, TotalLatencyMs: 1800, TPSSamples: 1, TPSOutputTokens: 60, TPSDurationMs: 900}
+	check := func(phase string) {
+		t.Helper()
+		client, auth := stats.apis["client"], stats.auths["auth"]
+		if client.Timing != want || client.Models["model"].Timing != want || auth.Timing != want ||
+			auth.Models["model"].Timing != want || stats.sources["source"].Timing != want || stats.models["model"].Timing != want {
+			t.Fatalf("%s: lifetime projections disagree with the input sample", phase)
+		}
+		for step, series := range map[time.Duration]map[int64]*usageAggregateBucket{
+			time.Minute: stats.minuteBuckets, time.Hour: stats.hourBuckets, 24 * time.Hour: stats.dayBuckets,
+		} {
+			b := series[truncateAggregateTime(now, step).Unix()]
+			if b == nil || b.Total.Timing != want || b.APIModels["client"]["model"].Timing != want ||
+				b.AuthModels["auth"]["model"].Timing != want || b.AuthSources["auth"]["source"].Timing != want {
+				t.Fatalf("%s: inconsistent timing for %v buckets", phase, step)
+			}
+		}
+	}
+	check("ingestion")
+	stats.rebuildLocked()
+	check("rebuild")
+}
+
 func TestPerformanceProjectionAndRetention(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Minute)
 	s := NewRequestStatistics()
