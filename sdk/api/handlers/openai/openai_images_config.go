@@ -78,38 +78,8 @@ func (h *OpenAIImagesAPIHandler) chatGPTWebIgnoreUnsupportedImageParams() bool {
 }
 
 func (h *OpenAIImagesAPIHandler) chatGPTWebImageConfigSnapshot() coreexecutor.ChatGPTWebImageConfigSnapshot {
-	resolved := sdkconfig.ChatGPTWebImageConfig{}.Resolved()
-	if h != nil && h.Cfg != nil {
-		resolved = h.Cfg.Images.ChatGPTWeb.Resolved()
-	}
-	usageProfile, usageModels, autoQuality := h.ChatGPTWebImageUsagePolicySnapshot()
-	return coreexecutor.ChatGPTWebImageConfigSnapshot{
-		UsageEstimationProfile:        usageProfile,
-		UsageModelProfiles:            usageModels,
-		UsageAutoOutputQuality:        autoQuality,
-		ModelOutputFormats:            h.imageModelsConfig().ResolvedChatGPTWebModelOutputFormats(),
-		DefaultImageModel:             h.imageModelsConfig().ResolvedChatGPTWebDefaultImageModel(),
-		UpstreamModel:                 resolved.UpstreamModel,
-		ReasoningMode:                 resolved.ReasoningMode,
-		AutoCleanupLibraryOnFull:      resolved.AutoCleanupLibraryOnFull,
-		RemoteImageURLEnabled:         resolved.RemoteImageURLEnabled,
-		RemoteImageURLDownloadMode:    resolved.RemoteImageURLDownloadMode,
-		NormalizeMismatchedImageMIME:  resolved.NormalizeMismatchedImageMIME,
-		NormalizeRemoteImageMIME:      resolved.NormalizeRemoteImageMIME,
-		AdaptSizeToAspectRatio:        resolved.AdaptSizeToAspectRatio,
-		StrictSize:                    resolved.StrictSize,
-		GIFAllowAspectRatioMismatch:   resolved.GIFAllowAspectRatioMismatch,
-		AspectRatioMaxErrorPercent:    resolved.AspectRatioMaxErrorPercent,
-		GIFAspectRatioMaxErrorPercent: &resolved.GIFAspectRatioMaxErrorPercent,
-		MaxResizeEdgePixels:           resolved.MaxResizeEdgePixels,
-		ResizeToRequestedSize:         resolved.ResizeToRequestedSize,
-		ResizeFilter:                  resolved.ResizeFilter,
-		MaxImageResponseBytes:         resolved.MaxImageResponseMegabytes << 20,
-		MaxN:                          resolved.MaxN,
-		NAggregationConcurrency:       resolved.NAggregationConcurrency,
-		NAggregationMaxRetries:        resolved.NAggregationMaxRetries,
-		NAggregationReturnPartial:     resolved.NAggregationReturnPartial,
-	}
+	profile, models, quality := h.ChatGPTWebImageUsagePolicySnapshot()
+	return coreexecutor.NewChatGPTWebImageConfigSnapshot(h.imageModelsConfig(), profile, models, quality)
 }
 
 func imageSSEPendingByteLimit(snapshot coreexecutor.ChatGPTWebImageConfigSnapshot) int {

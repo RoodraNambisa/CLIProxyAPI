@@ -111,56 +111,15 @@ func (e *ChatGPTWebExecutor) prepareRuntimeRequestTemplate(ctx context.Context, 
 	if !bootstrapPinned && cfg != nil {
 		bootstrapPolicy = cliproxyexecutor.ImageBootstrapPolicy{Timeout: time.Duration(cfg.Images.ChatGPTWeb.BootstrapTimeoutSeconds) * time.Second, Retries: cfg.Images.ChatGPTWeb.BootstrapRetries}
 	}
+	var previous *chatGPTWebPreparedRequest
 	if opaque, ok := cliproxyexecutor.ProviderPreparedRequest(opts, e.Identifier()); ok {
-		if previous, ok := opaque.(*chatGPTWebPreparedRequest); ok {
+		previous, _ = opaque.(*chatGPTWebPreparedRequest)
+		if previous != nil {
 			sentinelPolicy = previous.sentinelPolicy
 			bootstrapPolicy = previous.bootstrapPolicy
 		}
 	}
-	resolvedImageConfig := config.ChatGPTWebImageConfig{}.Resolved()
-	if cfg != nil {
-		resolvedImageConfig = cfg.Images.ChatGPTWeb.Resolved()
-	}
-	imageConfigSnapshot := cliproxyexecutor.ChatGPTWebImageConfigSnapshot{
-		UpstreamModel:                 resolvedImageConfig.UpstreamModel,
-		ReasoningMode:                 resolvedImageConfig.ReasoningMode,
-		AutoCleanupLibraryOnFull:      resolvedImageConfig.AutoCleanupLibraryOnFull,
-		RemoteImageURLEnabled:         resolvedImageConfig.RemoteImageURLEnabled,
-		RemoteImageURLDownloadMode:    resolvedImageConfig.RemoteImageURLDownloadMode,
-		NormalizeMismatchedImageMIME:  resolvedImageConfig.NormalizeMismatchedImageMIME,
-		NormalizeRemoteImageMIME:      resolvedImageConfig.NormalizeRemoteImageMIME,
-		AdaptSizeToAspectRatio:        resolvedImageConfig.AdaptSizeToAspectRatio,
-		StrictSize:                    resolvedImageConfig.StrictSize,
-		GIFAllowAspectRatioMismatch:   resolvedImageConfig.GIFAllowAspectRatioMismatch,
-		AspectRatioMaxErrorPercent:    resolvedImageConfig.AspectRatioMaxErrorPercent,
-		GIFAspectRatioMaxErrorPercent: &resolvedImageConfig.GIFAspectRatioMaxErrorPercent,
-		MaxResizeEdgePixels:           resolvedImageConfig.MaxResizeEdgePixels,
-		ResizeToRequestedSize:         resolvedImageConfig.ResizeToRequestedSize,
-		ResizeFilter:                  resolvedImageConfig.ResizeFilter,
-		MaxImageResponseBytes:         resolvedImageConfig.MaxImageResponseMegabytes << 20,
-		MaxN:                          resolvedImageConfig.MaxN,
-	}
-	imageModelsConfig := config.ImagesConfig{}
-	if cfg != nil {
-		imageModelsConfig = cfg.Images
-	}
-	imageConfigSnapshot.ModelOutputFormats = imageModelsConfig.ResolvedChatGPTWebModelOutputFormats()
-	imageConfigSnapshot.DefaultImageModel = imageModelsConfig.ResolvedChatGPTWebDefaultImageModel()
-	imageUsageConfig := config.ChatGPTWebImageUsageConfig{}
-	if cfg != nil {
-		imageUsageConfig = cfg.ChatGPTWeb.ImageUsage
-	}
-	imageConfigSnapshot.UsageEstimationProfile = imageUsageConfig.ResolvedEstimationProfile()
-	imageConfigSnapshot.UsageModelProfiles = imageUsageConfig.ResolvedModelProfiles()
-	imageConfigSnapshot.UsageAutoOutputQuality = imageUsageConfig.ResolvedAutoOutputQuality()
-	if pinned, ok := opts.Metadata[cliproxyexecutor.ChatGPTWebImageConfigSnapshotMetadataKey].(cliproxyexecutor.ChatGPTWebImageConfigSnapshot); ok {
-		imageConfigSnapshot = pinned
-	} else if opaque, ok := cliproxyexecutor.ProviderPreparedRequest(opts, e.Identifier()); ok {
-		if previous, ok := opaque.(*chatGPTWebPreparedRequest); ok {
-			imageConfigSnapshot = previous.imageConfigSnapshot
-		}
-	}
-	imageConfigSnapshot = imageConfigSnapshot.Clone()
+	imageConfigSnapshot := resolveWebImageSnapshot(cfg, opts, previous)
 	canonicalBody = helps.ApplyPayloadConfigWithRequest(cfg, baseModel, sdktranslator.FormatCodex.String(), opts.SourceFormat.String(), "",
 		canonicalBody, originalSource, routeModel, helps.PayloadRequestPath(opts), opts.Headers)
 	forcedTool := ""
@@ -206,18 +165,57 @@ func (e *ChatGPTWebExecutor) prepareRuntimeRequestTemplate(ctx context.Context, 
 			retryOtherAuth: true,
 		}
 	}
-	var imageSizeMatch *helps.ChatGPTWebImageSizeMatch
+	prepared := &chatGPTWebPreparedRequest{
+		sentinelPolicy:      sentinelPolicy,
+		bootstrapPolicy:     bootstrapPolicy,
+		baseModel:           baseModel,
+		routeModel:          routeModel,
+		responseFormat:      responseFormat,
+		request:             parsed,
+		maxImageResults:     chatGPTWebMaxImageResults(opts.Metadata),
+		imageConfigSnapshot: imageConfigSnapshot,
+	}
+	if err = prepared.validateImageOptions(ignoreUnsupportedImageParams); err != nil {
+		return nil, err
+	}
+	prepared.configureUsageProjection(cfg)
+	prepared.originalPayload = helps.SlimRequestBodyForTranslation(originalSource)
+	prepared.canonicalBody = helps.SlimRequestBodyForTranslation(canonicalBody)
+	return prepared, nil
+}
+
+// Explicit request policy takes precedence over a prepared retry. Resolve
+// runtime defaults only when neither source already owns a snapshot.
+func resolveWebImageSnapshot(cfg *config.Config, opts cliproxyexecutor.Options, previous *chatGPTWebPreparedRequest) cliproxyexecutor.ChatGPTWebImageConfigSnapshot {
+	if pinned, ok := opts.Metadata[cliproxyexecutor.ChatGPTWebImageConfigSnapshotMetadataKey].(cliproxyexecutor.ChatGPTWebImageConfigSnapshot); ok {
+		return pinned.Clone()
+	}
+	if previous != nil {
+		return previous.imageConfigSnapshot.Clone()
+	}
+	var images config.ImagesConfig
+	var usage config.ChatGPTWebImageUsageConfig
+	if cfg != nil {
+		images = cfg.Images
+		usage = cfg.ChatGPTWeb.ImageUsage
+	}
+	return cliproxyexecutor.NewChatGPTWebImageConfigSnapshot(images, usage.ResolvedEstimationProfile(), usage.ResolvedModelProfiles(), usage.ResolvedAutoOutputQuality())
+}
+
+func (prepared *chatGPTWebPreparedRequest) validateImageOptions(ignoreUnsupportedImageParams bool) error {
+	parsed := &prepared.request
+	imageConfigSnapshot := prepared.imageConfigSnapshot
 	if parsed.Image != nil && imageConfigSnapshot.AdaptSizeToAspectRatio {
 		match, disposition := helps.ResolveChatGPTWebImageSize(parsed.Image.Size, imageConfigSnapshot.MaxResizeEdgePixels)
 		switch disposition {
 		case helps.ChatGPTWebImageSizeMatched:
-			imageSizeMatch = &match
+			prepared.imageSizeMatch = &match
 			parsed.Image.Size = ""
 		case helps.ChatGPTWebImageSizeUnspecified:
 			parsed.Image.Size = ""
 		case helps.ChatGPTWebImageSizeIgnored, helps.ChatGPTWebImageSizeInvalid:
 			if imageConfigSnapshot.StrictSize {
-				return nil, statusErr{
+				return statusErr{
 					code:           http.StatusBadRequest,
 					msg:            string(helps.ChatGPTWebStrictImageSizeErrorPayload(parsed.Image.Size, imageConfigSnapshot.MaxResizeEdgePixels)),
 					skipAuthResult: true,
@@ -230,7 +228,7 @@ func (e *ChatGPTWebExecutor) prepareRuntimeRequestTemplate(ctx context.Context, 
 	}
 	if parsed.Image != nil {
 		requestedCount := parsed.Image.N
-		if maxResults := chatGPTWebMaxImageResults(opts.Metadata); maxResults > requestedCount {
+		if maxResults := prepared.maxImageResults; maxResults > requestedCount {
 			requestedCount = maxResults
 		}
 		maxN := imageConfigSnapshot.MaxN
@@ -238,7 +236,7 @@ func (e *ChatGPTWebExecutor) prepareRuntimeRequestTemplate(ctx context.Context, 
 			maxN = config.DefaultChatGPTWebMaxN
 		}
 		if requestedCount > maxN {
-			return nil, statusErr{
+			return statusErr{
 				code:           http.StatusBadRequest,
 				msg:            string(helps.ChatGPTWebImageNErrorPayload(requestedCount, maxN)),
 				skipAuthResult: true,
@@ -248,46 +246,40 @@ func (e *ChatGPTWebExecutor) prepareRuntimeRequestTemplate(ctx context.Context, 
 	if ignoreUnsupportedImageParams {
 		ignoreUnsupportedChatGPTWebImageParams(parsed.Image)
 	}
+	toolModel := ""
 	if parsed.Image != nil {
-		toolModel := ""
 		if parsed.Image.ExplicitModel {
 			toolModel = parsed.Image.Model
 		}
-		if errFormat := helps.ValidateChatGPTWebImageOutputFormat(imageConfigSnapshot, routeModel, baseModel, toolModel, parsed.Image.OutputFormat); errFormat != nil {
-			return nil, errFormat
+		if errFormat := helps.ValidateChatGPTWebImageOutputFormat(imageConfigSnapshot, prepared.routeModel, prepared.baseModel, toolModel, parsed.Image.OutputFormat); errFormat != nil {
+			return errFormat
 		}
 	}
-	if err = validateChatGPTWebImageRequest(parsed.Image, imageConfigSnapshot.RemoteImageURLEnabled); err != nil {
-		return nil, err
+	if err := validateChatGPTWebImageRequest(parsed.Image, imageConfigSnapshot.RemoteImageURLEnabled); err != nil {
+		return err
 	}
 	if !chatGPTWebImageRequestHasRemoteReference(parsed.Image) {
-		if err = prepareChatGPTWebImageMask(parsed.Image); err != nil {
-			return nil, err
+		if err := prepareChatGPTWebImageMask(parsed.Image); err != nil {
+			return err
 		}
 	}
 	if parsed.Image == nil {
-		if err = validateChatGPTWebMessageImageInputs(parsed.Messages, imageConfigSnapshot.RemoteImageURLEnabled); err != nil {
-			return nil, err
-		}
+		return validateChatGPTWebMessageImageInputs(parsed.Messages, imageConfigSnapshot.RemoteImageURLEnabled)
 	}
-	imageUsageProfile := ""
-	if parsed.Image != nil {
-		toolModel := ""
-		if parsed.Image.ExplicitModel {
-			toolModel = parsed.Image.Model
-		}
-		alias := helps.ResolveChatGPTWebImageAlias(imageConfigSnapshot, routeModel, baseModel, toolModel)
-		policy := config.ChatGPTWebImageUsageConfig{EstimationProfile: imageConfigSnapshot.UsageEstimationProfile, ModelProfiles: imageConfigSnapshot.UsageModelProfiles}
-		imageUsageProfile = policy.ProfileForModel(alias)
-	}
-	var usageProjectionOn bool
-	var usageProjectionOpts helps.ChatGPTWebUsageCacheOptions
-	fallbackUsage := config.ChatGPTWebImageFallbackUsageConfig{}.Resolved()
+	alias := helps.ResolveChatGPTWebImageAlias(imageConfigSnapshot, prepared.routeModel, prepared.baseModel, toolModel)
+	policy := config.ChatGPTWebImageUsageConfig{EstimationProfile: imageConfigSnapshot.UsageEstimationProfile, ModelProfiles: imageConfigSnapshot.UsageModelProfiles}
+	prepared.imageUsageProfile = policy.ProfileForModel(alias)
+	return nil
+}
+
+func (prepared *chatGPTWebPreparedRequest) configureUsageProjection(cfg *config.Config) {
+	imageConfigSnapshot := prepared.imageConfigSnapshot
+	prepared.imageFallbackUsage = config.ChatGPTWebImageFallbackUsageConfig{}.Resolved()
 	if cfg != nil {
-		fallbackUsage = cfg.ChatGPTWeb.ImageUsage.FallbackUsage.Resolved()
+		prepared.imageFallbackUsage = cfg.ChatGPTWeb.ImageUsage.FallbackUsage.Resolved()
 	}
 	if cfg == nil || cfg.ChatGPTWeb.TokenUsageEstimationEnabled() {
-		usageProjectionOn = true
+		prepared.usageProjectionOn = true
 		resolvedCache := config.ResolvedChatGPTWebUsageCacheConfig{
 			DiskThresholdMB:          config.DefaultChatGPTWebUsageCacheThresholdMB,
 			MaxDiskSizeMB:            config.DefaultChatGPTWebUsageCacheMaxDiskSizeMB,
@@ -303,7 +295,7 @@ func (e *ChatGPTWebExecutor) prepareRuntimeRequestTemplate(ctx context.Context, 
 		if imageConfigSnapshot.UsageAutoOutputQuality != "" {
 			autoOutputQuality = imageConfigSnapshot.UsageAutoOutputQuality
 		}
-		usageProjectionOpts = helps.ChatGPTWebUsageCacheOptions{
+		prepared.usageProjectionOpts = helps.ChatGPTWebUsageCacheOptions{
 			Enabled:                  resolvedCache.Enabled,
 			DiskThresholdBytes:       chatGPTWebUsageCacheMegabytesToBytes(resolvedCache.DiskThresholdMB),
 			MaxDiskBytes:             chatGPTWebUsageCacheMegabytesToBytes(resolvedCache.MaxDiskSizeMB),
@@ -315,25 +307,6 @@ func (e *ChatGPTWebExecutor) prepareRuntimeRequestTemplate(ctx context.Context, 
 			AutoOutputQuality:        autoOutputQuality,
 		}
 	}
-	originalPayload := helps.SlimRequestBodyForTranslation(originalSource)
-	canonicalBody = helps.SlimRequestBodyForTranslation(canonicalBody)
-	return &chatGPTWebPreparedRequest{
-		sentinelPolicy:      sentinelPolicy,
-		bootstrapPolicy:     bootstrapPolicy,
-		baseModel:           baseModel,
-		routeModel:          routeModel,
-		responseFormat:      responseFormat,
-		originalPayload:     originalPayload,
-		canonicalBody:       canonicalBody,
-		request:             parsed,
-		maxImageResults:     chatGPTWebMaxImageResults(opts.Metadata),
-		usageProjectionOn:   usageProjectionOn,
-		usageProjectionOpts: usageProjectionOpts,
-		imageFallbackUsage:  fallbackUsage,
-		imageConfigSnapshot: imageConfigSnapshot,
-		imageUsageProfile:   imageUsageProfile,
-		imageSizeMatch:      imageSizeMatch,
-	}, nil
 }
 
 func normalizeChatGPTWebRequestImageMIME(request *helps.ChatGPTWebRequest) error {

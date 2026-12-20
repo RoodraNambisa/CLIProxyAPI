@@ -225,36 +225,12 @@ func (h *BaseAPIHandler) filterChatGPTWebStrictImageSize(
 
 	snapshot, pinned := chatGPTWebImageConfigSnapshot(ctx)
 	if !pinned {
-		resolved := config.ChatGPTWebImageConfig{}.Resolved()
+		var images config.ImagesConfig
 		if h != nil && h.Cfg != nil {
-			resolved = h.Cfg.Images.ChatGPTWeb.Resolved()
+			images = h.Cfg.Images
 		}
-		snapshot = coreexecutor.ChatGPTWebImageConfigSnapshot{
-			UpstreamModel:                 resolved.UpstreamModel,
-			ReasoningMode:                 resolved.ReasoningMode,
-			AutoCleanupLibraryOnFull:      resolved.AutoCleanupLibraryOnFull,
-			RemoteImageURLEnabled:         resolved.RemoteImageURLEnabled,
-			RemoteImageURLDownloadMode:    resolved.RemoteImageURLDownloadMode,
-			NormalizeMismatchedImageMIME:  resolved.NormalizeMismatchedImageMIME,
-			NormalizeRemoteImageMIME:      resolved.NormalizeRemoteImageMIME,
-			AdaptSizeToAspectRatio:        resolved.AdaptSizeToAspectRatio,
-			StrictSize:                    resolved.StrictSize,
-			GIFAllowAspectRatioMismatch:   resolved.GIFAllowAspectRatioMismatch,
-			AspectRatioMaxErrorPercent:    resolved.AspectRatioMaxErrorPercent,
-			GIFAspectRatioMaxErrorPercent: &resolved.GIFAspectRatioMaxErrorPercent,
-			MaxResizeEdgePixels:           resolved.MaxResizeEdgePixels,
-			ResizeToRequestedSize:         resolved.ResizeToRequestedSize,
-			ResizeFilter:                  resolved.ResizeFilter,
-			MaxImageResponseBytes:         resolved.MaxImageResponseMegabytes << 20,
-			MaxN:                          resolved.MaxN,
-		}
-		imageModelsConfig := config.ImagesConfig{}
-		if h != nil && h.Cfg != nil {
-			imageModelsConfig = h.Cfg.Images
-		}
-		snapshot.ModelOutputFormats = imageModelsConfig.ResolvedChatGPTWebModelOutputFormats()
-		snapshot.DefaultImageModel = imageModelsConfig.ResolvedChatGPTWebDefaultImageModel()
-		snapshot.UsageEstimationProfile, snapshot.UsageModelProfiles, snapshot.UsageAutoOutputQuality = h.ChatGPTWebImageUsagePolicySnapshot()
+		profile, models, quality := h.ChatGPTWebImageUsagePolicySnapshot()
+		snapshot = coreexecutor.NewChatGPTWebImageConfigSnapshot(images, profile, models, quality)
 		ctx = WithChatGPTWebImageConfigSnapshot(ctx, snapshot)
 	}
 	size, requestCount, hasImageTool := executorhelps.ChatGPTWebImageControlsFromResponsesPayload(rawJSON)
