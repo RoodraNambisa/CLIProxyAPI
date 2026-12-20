@@ -252,7 +252,8 @@ type Config struct {
 	// Routing controls credential selection behavior.
 	Routing RoutingConfig `yaml:"routing" json:"routing"`
 
-	// WebsocketAuth enables or disables authentication for the WebSocket API.
+	// WebsocketAuth applies client authentication to the Google AI Studio WebSocket gateway (/v1/ws).
+	// Enabling it at runtime disconnects existing gateway clients. Codex Responses and Realtime authenticate separately.
 	WebsocketAuth bool `yaml:"ws-auth" json:"ws-auth"`
 
 	// AntigravitySignatureCacheEnabled controls whether signature cache validation is enabled for thinking blocks.

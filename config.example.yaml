@@ -848,7 +848,9 @@ routing:
   # in-flight requests keep their earlier selector and policy.
   session-affinity-ttl: "1h"
 
-# When true, enable authentication for the WebSocket API (/v1/ws).
+# Apply client API key authentication to the Google AI Studio reverse proxy gateway (/v1/ws).
+# Enabling this at runtime disconnects existing gateway clients so they can reconnect with credentials.
+# Codex Responses and Realtime use separate authentication.
 ws-auth: false
 
 # When > 0, emit blank lines every N seconds for non-streaming responses to prevent idle timeouts.

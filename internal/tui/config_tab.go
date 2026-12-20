@@ -354,8 +354,8 @@ func (m configTabModel) parseConfig(cfg map[string]any) []configField {
 		fields = append(fields, configField{"Routing Strategy", "routing/strategy", "string", "", nil})
 	}
 
-	// WebSocket auth
-	fields = append(fields, configField{"WebSocket Auth", "ws-auth", "bool", fmt.Sprintf("%v", getBool(cfg, "ws-auth")), nil})
+	// Google AI Studio reverse proxy gateway (/v1/ws)
+	fields = append(fields, configField{"AI Studio WebSocket Gateway Auth", "ws-auth", "bool", fmt.Sprintf("%v", getBool(cfg, "ws-auth")), nil})
 
 	return fields
 }
