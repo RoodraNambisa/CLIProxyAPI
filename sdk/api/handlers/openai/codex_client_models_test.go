@@ -8,8 +8,30 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
+
+func TestCodexClientHidesBuiltinImageModels(t *testing.T) {
+	const chat = "team/gpt-image-2.6-custom"
+	models := []map[string]any{{"id": chat}}
+	for _, id := range config.DefaultCodexImageModels() {
+		models = append(models, map[string]any{"id": id}, map[string]any{"id": "team/" + id})
+	}
+	entries := CodexClientModelsResponse(models)["models"].([]map[string]any)
+	if len(entries) != len(models) {
+		t.Fatalf("got %d entries, want %d", len(entries), len(models))
+	}
+	for _, entry := range entries {
+		want := "hide"
+		if entry["slug"] == chat {
+			want = "list"
+		}
+		if entry["visibility"] != want {
+			t.Errorf("visibility for %s = %v, want %s", entry["slug"], entry["visibility"], want)
+		}
+	}
+}
 
 func TestCodexClientInputModalitiesKeepOnlyDeclaredSupportedInputs(t *testing.T) {
 	for _, tc := range []struct {

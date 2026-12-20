@@ -51,24 +51,35 @@ func TestImageModelRegistrationAndReloadAreProviderScoped(t *testing.T) {
 	}
 }
 
-func TestDefaultImage25CatalogRegistration(t *testing.T) {
-	service := &Service{cfg: &config.Config{}}
-	auth := &coreauth.Auth{ID: "image25-catalog", Provider: "codex", Status: coreauth.StatusActive, Attributes: map[string]string{"plan_type": "plus"}}
-	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
-	service.registerModelsForAuth(auth)
-	models := registry.GetGlobalRegistry().GetModelsForClient(auth.ID)
-	for _, id := range []string{"gpt-image-2.5", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst"} {
-		found := false
-		for _, model := range models {
-			if model.ID == id {
-				found = true
-				if model.Type != "openai" || model.OwnedBy != "openai" {
-					t.Fatalf("%s does not match the existing Codex image catalog: %+v", id, model)
+func TestDefaultImageCatalogRegistration(t *testing.T) {
+	native := config.NativeImageEndpointConfig{Enabled: true}
+	for _, tc := range []struct {
+		name   string
+		images config.ImagesConfig
+		want   []string
+	}{
+		{"tools", config.ImagesConfig{}, (config.ImagesConfig{}).ResolvedImageModels()},
+		{"generations", config.ImagesConfig{ImageModel: "custom", Native: config.NativeImagesConfig{Generations: native}}, config.DefaultCodexImageModels()},
+		{"edits", config.ImagesConfig{ImageModel: "custom", Native: config.NativeImagesConfig{Edits: native}}, config.DefaultCodexImageModels()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := &Service{cfg: &config.Config{SDKConfig: config.SDKConfig{Images: tc.images}}}
+			auth := &coreauth.Auth{ID: t.Name(), Provider: "codex", Status: coreauth.StatusActive, Attributes: map[string]string{"plan_type": "plus"}}
+			reg := registry.GetGlobalRegistry()
+			t.Cleanup(func() { reg.UnregisterClient(auth.ID) })
+			service.registerModelsForAuth(auth)
+			models := reg.GetModelsForClient(auth.ID)
+			for _, id := range config.DefaultCodexImageModels() {
+				i := slices.IndexFunc(models, func(m *registry.ModelInfo) bool { return m.ID == id })
+				if (i >= 0) != slices.Contains(tc.want, id) {
+					t.Errorf("unexpected registration for %s, got %v", id, registeredModelIDs(models))
+				} else if i >= 0 && (models[i].Type != "openai" || models[i].OwnedBy != "openai" || models[i].Version != id) {
+					t.Errorf("wrong Codex image metadata for %s: %+v", id, models[i])
 				}
 			}
-		}
-		if !found {
-			t.Fatalf("missing %s", id)
-		}
+			if !containsRegisteredModel(models, tc.images.ResolvedImageModel()) {
+				t.Error("missing configured default image model")
+			}
+		})
 	}
 }

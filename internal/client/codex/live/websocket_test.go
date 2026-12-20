@@ -398,3 +398,34 @@ func TestLiveDirectDefaultOriginatorAndExplicitHeader(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveDirectWebsocketForwardsRealtimeModelNames(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Codex.LiveEnabled = true
+	requested := make(chan string, 1)
+	_, _, endpoint, _ := newDirectLiveFixture(t, cfg, func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer closeRealtimeSocket(conn)
+		requested <- r.URL.Query().Get("model")
+		_, _, _ = conn.ReadMessage()
+	})
+	for _, item := range registry.GetCodexRealtimeModels() {
+		if !strings.HasPrefix(item.ID, "gpt-realtime") {
+			continue
+		}
+		conn, resp, err := liveTestDial(t, endpoint+"?model="+item.ID, "fixture-caller")
+		closeRealtimeResponse(resp)
+		if err != nil {
+			t.Fatalf("%s: %v", item.ID, err)
+		}
+		closeRealtimeSocket(conn)
+		if got := <-requested; got != item.ID {
+			t.Errorf("sent %q, want %q", got, item.ID)
+		}
+	}
+}

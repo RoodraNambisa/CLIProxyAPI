@@ -39,7 +39,6 @@ import (
 
 const (
 	defaultImagesCodexModel = "gpt-5.4"
-	defaultImagesImageModel = "gpt-image-2"
 	maxImageUploadBytes     = 50 << 20
 	maxImageMultipartBytes  = 220 << 20
 	imageSSEFrameOverhead   = 8 << 20
@@ -1397,14 +1396,9 @@ func (h *OpenAIImagesAPIHandler) validateImageRequest(req *openAIImageRequest, o
 	if req == nil {
 		return errors.New("request is required")
 	}
-	imageModel := h.imagesImageModel()
-	imageModel = strings.TrimSpace(imageModel)
-	if imageModel == "" {
-		imageModel = defaultImagesImageModel
-	}
 	model := strings.TrimSpace(req.Model)
 	if model == "" {
-		model = imageModel
+		model = h.imagesImageModel()
 	}
 	if !h.imageModelSupported(model, op) {
 		return unsupportedImageErrorf("unsupported image model %q; configured image models are %s", req.Model, strings.Join(h.configuredImageModels(), ", "))
@@ -1503,7 +1497,7 @@ func validateImageRequestCountJSON(rawJSON []byte) error {
 func buildCodexImageResponsesPayload(req openAIImageRequest, op imageOperation, codexModel, imageModel string, overrideInputFidelity bool) (map[string]any, error) {
 	imageModel = strings.TrimSpace(imageModel)
 	if imageModel == "" {
-		imageModel = defaultImagesImageModel
+		imageModel = (sdkconfig.ImagesConfig{}).ResolvedImageModel()
 	}
 	content := []map[string]any{{
 		"type": "input_text",
@@ -2910,12 +2904,7 @@ func (h *OpenAIImagesAPIHandler) imagesCodexModel() string {
 }
 
 func (h *OpenAIImagesAPIHandler) imagesImageModel() string {
-	if h != nil && h.Cfg != nil {
-		if model := strings.TrimSpace(h.Cfg.Images.ImageModel); model != "" {
-			return model
-		}
-	}
-	return defaultImagesImageModel
+	return h.imageModelsConfig().ResolvedImageModel()
 }
 
 func (h *OpenAIImagesAPIHandler) imagesNAggregationEnabled() bool {

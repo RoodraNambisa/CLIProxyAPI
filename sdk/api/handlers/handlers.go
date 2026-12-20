@@ -1804,7 +1804,7 @@ func (h *BaseAPIHandler) getRequestDetails(ctx context.Context, modelName string
 	parsed := thinking.ParseSuffix(resolvedModelName)
 	baseModel := strings.TrimSpace(parsed.ModelName)
 
-	if h.isConfiguredImageModel(baseModel) {
+	if h.IsImageOnlyModel(baseModel) {
 		return nil, "", &interfaces.ErrorMessage{
 			StatusCode: http.StatusBadRequest,
 			Error:      fmt.Errorf("model %s is only supported on /v1/images/generations and /v1/images/edits", baseModel),
@@ -1838,29 +1838,12 @@ func (h *BaseAPIHandler) getRequestDetails(ctx context.Context, modelName string
 }
 
 // IsImageOnlyModel exposes the server's configured image-only model check.
-func (h *BaseAPIHandler) IsImageOnlyModel(model string) bool { return h.isConfiguredImageModel(model) }
-
-func (h *BaseAPIHandler) isConfiguredImageModel(model string) bool {
-	var cfg config.ImagesConfig
-	if h != nil && h.Cfg != nil {
-		cfg = h.Cfg.Images
+func (h *BaseAPIHandler) IsImageOnlyModel(model string) bool {
+	if cfg := h.ConfigSnapshot(); cfg != nil {
+		return cfg.Images.IsImageOnlyModel(model)
 	}
-	models := append(cfg.ResolvedImageModels(), cfg.ResolvedChatGPTWebImageModels()...)
-	for _, endpoint := range []config.NativeImageEndpointConfig{cfg.Native.Generations, cfg.Native.Edits} {
-		if endpoint.Enabled {
-			nativeModels := endpoint.Models
-			if len(nativeModels) == 0 {
-				nativeModels = config.DefaultCodexImageModels()
-			}
-			models = append(models, nativeModels...)
-		}
-	}
-	for _, candidate := range models {
-		if strings.EqualFold(strings.TrimSpace(candidate), model) {
-			return true
-		}
-	}
-	return false
+	var defaults config.ImagesConfig
+	return defaults.IsImageOnlyModel(model)
 }
 
 func cloneBytes(src []byte) []byte {

@@ -30,6 +30,14 @@ type safeRemoteManagementConfig struct {
 	Diagnostics    config.ManagementDiagnosticsConfig `json:"diagnostics"`
 }
 
+// Keep editor presets separate from the configured allowlists. In particular,
+// saving an unrelated option must never pin today's defaults in YAML.
+type codexImageModelDefaults struct {
+	Default string   `json:"default"`
+	Tools   []string `json:"tools"`
+	Native  []string `json:"native"`
+}
+
 type configResponse struct {
 	LogManagementV2Supported                  bool   `json:"log-management-v2-supported"`
 	CommercialModeActive                      bool   `json:"commercial-mode-active"`
@@ -74,7 +82,8 @@ type configResponse struct {
 	TrafficSupported                          bool   `json:"traffic-supported"`
 	RuntimeRole                               string `json:"runtime-role"`
 
-	ObservabilityDefaults config.ObservabilitySettings `json:"observability-defaults"`
+	CodexImageModelDefaults codexImageModelDefaults      `json:"codex-image-model-defaults"`
+	ObservabilityDefaults   config.ObservabilitySettings `json:"observability-defaults"`
 	*config.Config
 	RemoteManagement safeRemoteManagementConfig `json:"remote-management"`
 }
@@ -110,7 +119,13 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		role = "sentinel-solver"
 	}
 	manager := h.routingSnapshot().manager
+	imageDefaults := config.ImagesConfig{}
 	c.JSON(200, &configResponse{
+		CodexImageModelDefaults: codexImageModelDefaults{
+			Default: imageDefaults.ResolvedImageModel(),
+			Tools:   imageDefaults.ResolvedImageModels(),
+			Native:  config.DefaultCodexImageModels(),
+		},
 		LogManagementV2Supported:        !h.sentinelOnly,
 		CommercialModeActive:            h.activeCommercialMode(),
 		RequestCaptureSupported:         !h.sentinelOnly,

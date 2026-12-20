@@ -30,10 +30,9 @@ func defaultCallModel(alpha string) string {
 }
 
 func callProtocol(model string) string {
-	switch model {
-	case registry.CodexRealtime15ModelID:
-		return realtimeAlphaV1
-	case registry.CodexLiveV3ModelID, registry.CodexLiveModelID:
+	// The OAuth calls endpoint requires v2 even for Realtime 1.5.
+	// A caller-supplied protocol takes precedence in HandleCall.
+	if registry.IsCodexRealtimeModel(model) {
 		return realtimeAlphaV2
 	}
 	return ""

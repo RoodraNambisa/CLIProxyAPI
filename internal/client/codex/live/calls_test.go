@@ -359,7 +359,11 @@ func TestCodexLiveProtocolSelection(t *testing.T) {
 	for _, tc := range []struct{ name, model, alpha, wantModel, wantAlpha string }{
 		{"default", "", "", "gpt-live-1.1-codex", "quicksilver=v2"},
 		{"older protocol", "", "quicksilver=v1", "gpt-realtime-1.5", "quicksilver=v1"},
-		{"realtime", "gpt-realtime-1.5", "", "gpt-realtime-1.5", "quicksilver=v1"},
+		{"realtime", "gpt-realtime-1.5", "", "gpt-realtime-1.5", "quicksilver=v2"},
+		{"realtime 2.1", "gpt-realtime-2.1", "", "gpt-realtime-2.1", "quicksilver=v2"},
+		{"realtime mini", "gpt-realtime-2.1-mini", "", "gpt-realtime-2.1-mini", "quicksilver=v2"},
+		{"live 1.2", "gpt-live-1.2", "", "gpt-live-1.2", "quicksilver=v2"},
+		{"explicit legacy", "gpt-realtime-2", "quicksilver=v1", "gpt-realtime-2", "quicksilver=v1"},
 		{"native", "gpt-live-1.1-codex", "", "gpt-live-1.1-codex", "quicksilver=v2"},
 		{"legacy", "gpt-live-1-codex", "", "gpt-live-1-codex", "quicksilver=v2"},
 		{"explicit", "gpt-live-1.1-codex", "client-version", "gpt-live-1.1-codex", "client-version"},
@@ -386,7 +390,12 @@ func TestCodexLiveProtocolSelection(t *testing.T) {
 			}
 		})
 	}
-	if callProtocol("custom-live") != "" {
+	for _, model := range registry.GetCodexRealtimeModels() {
+		if callProtocol(model.ID) != realtimeAlphaV2 {
+			t.Errorf("missing OAuth WebRTC protocol for %s", model.ID)
+		}
+	}
+	if callProtocol("custom-live") != "" || callProtocol("gpt-live-custom") != "" {
 		t.Fatal("unrecognized model received a protocol override")
 	}
 }

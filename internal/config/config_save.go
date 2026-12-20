@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 
 	"golang.org/x/crypto/bcrypt"
 	"gopkg.in/yaml.v3"
@@ -193,6 +194,23 @@ func saveConfigPreserveComments(configFile string, cfg, previous, draft *Config,
 	original := docs.first
 
 	root := original.Content[0]
+	// Loading expands missing or empty native allowlists. Do not pin those
+	// defaults during unrelated saves, even when another image option changes.
+	defaultModels := DefaultCodexImageModels()
+	for _, item := range []struct {
+		key      string
+		endpoint *NativeImageEndpointConfig
+	}{
+		{"generations", &persistCfg.Images.Native.Generations},
+		{"edits", &persistCfg.Images.Native.Edits},
+	} {
+		if slices.Equal(item.endpoint.Models, defaultModels) {
+			old := effectiveConfigValue(root, "images", "native", item.key, "models")
+			if old == nil || len(old.Content) == 0 {
+				item.endpoint.Models = nil
+			}
+		}
+	}
 	// A complete typed save omits an empty slice. Explicitly clear a
 	// previous selection without changing aliases or unrelated UI settings.
 	if previous == nil && len(cfg.ManagementUI.UsageDetailColumns) == 0 {

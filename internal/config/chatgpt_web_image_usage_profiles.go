@@ -2,28 +2,25 @@ package config
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
 const ChatGPTWebImageUsageByModel = "by-model"
 
 func ChatGPTWebImageUsageProfiles() []string {
-	return []string{"gpt-image-2", "gpt-image-2.5", "gpt-image-2.6"}
+	return []string{defaultImageModel, imageModel25, imageModel26}
 }
 
 func validChatGPTWebImageUsageProfile(profile string) bool {
-	return profile == "gpt-image-2" || profile == "gpt-image-2.5" || profile == "gpt-image-2.6"
+	return slices.Contains(ChatGPTWebImageUsageProfiles(), profile)
 }
 
 func DefaultChatGPTWebImageUsageProfile(model string) string {
-	switch strings.ToLower(strings.TrimSpace(model)) {
-	case "gpt-image-2.5", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst":
-		return "gpt-image-2.5"
-	case "gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst":
-		return "gpt-image-2.6"
-	default:
-		return "gpt-image-2"
+	if profile := lookupBuiltinImageModel(model).webUsageProfile; profile != "" {
+		return profile
 	}
+	return defaultImageModel
 }
 
 func (cfg ChatGPTWebImageUsageConfig) ResolvedEstimationProfile() string {

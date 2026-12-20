@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,9 +26,17 @@ func serveImageModelRequest(h *OpenAIImagesAPIHandler, operation, body string) *
 	return response
 }
 
-func TestImage25ModelsSelectCodexToolOrNative(t *testing.T) {
+func imageModelRequestBody(operation, model string) string {
+	input := ""
+	if operation == "edits" {
+		input = `,"images":[{"image_url":"data:image/png;base64,aW1n"}]`
+	}
+	return fmt.Sprintf(`{"model":%q,"prompt":"draw"%s}`, model, input)
+}
+
+func TestDefaultImageModelsSelectCodexToolOrNative(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	for _, model := range []string{"gpt-image-2.5", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst"} {
+	for _, model := range sdkconfig.DefaultCodexImageModels() {
 		for _, native := range []bool{false, true} {
 			for _, operation := range []string{"generations", "edits"} {
 				t.Run(fmt.Sprintf("%s/native=%t/%s", model, native, operation), func(t *testing.T) {
@@ -36,24 +45,113 @@ func TestImage25ModelsSelectCodexToolOrNative(t *testing.T) {
 						exec.response = []byte(`{"created":1,"data":[{"b64_json":"bmF0aXZl"}]}`)
 					}
 					h := newImagesTestHandler(t, exec, model, "gpt-5.4-mini")
-					h.Cfg.Images.Native.Generations.Enabled = native
-					h.Cfg.Images.Native.Edits.Enabled = native
-					input := ""
-					if operation == "edits" {
-						input = `,"images":[{"image_url":"data:image/png;base64,aGVsbG8="}]`
+					h.Cfg.Images.Native.Generations.Enabled = native && operation == "generations"
+					h.Cfg.Images.Native.Edits.Enabled = native && operation == "edits"
+					response := serveImageModelRequest(h, operation, imageModelRequestBody(operation, model))
+					if !native && model == "gpt-image-1.5" {
+						if response.Code != http.StatusBadRequest || exec.calls != 0 {
+							t.Fatalf("native-only model reached the default tool: status=%d calls=%d", response.Code, exec.calls)
+						}
+						return
 					}
-					response := serveImageModelRequest(h, operation, fmt.Sprintf(`{"model":%q,"prompt":"draw"%s}`, model, input))
-					if response.Code != http.StatusOK {
-						t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+					if response.Code != http.StatusOK || exec.calls != 1 || exec.requested != model {
+						t.Fatalf("status=%d calls=%d requested=%q body=%s", response.Code, exec.calls, exec.requested, response.Body.String())
 					}
+					body := gjson.ParseBytes(exec.payload)
 					if native {
-						if exec.sourceFormat != nativeImagesHandlerType || exec.alt != "images/"+operation || gjson.GetBytes(exec.payload, "model").String() != model || response.Body.String() != string(exec.response) {
+						if exec.model != model || exec.sourceFormat != nativeImagesHandlerType || exec.alt != "images/"+operation ||
+							body.Get("model").Str != model || body.Get("tools").Exists() || response.Body.String() != string(exec.response) {
 							t.Fatalf("native variant changed: format=%s alt=%s payload=%s response=%s", exec.sourceFormat, exec.alt, exec.payload, response.Body.String())
 						}
-					} else if gjson.GetBytes(exec.payload, "tools.0.model").String() != model || exec.model != "gpt-5.4-mini" || gjson.GetBytes(exec.payload, "model").String() != "gpt-5.4-mini" {
+						return
+					}
+					if exec.sourceFormat != "openai-response" || exec.model != "gpt-5.4-mini" || body.Get("model").Str != exec.model ||
+						body.Get("tools.0.type").Str != "image_generation" || body.Get("tools.0.model").Str != model {
 						t.Fatalf("tool model was not preserved: model=%s payload=%s", exec.model, exec.payload)
 					}
 				})
+			}
+		}
+	}
+}
+
+func TestImageModelAllowlistsAreIndependent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		operation string
+		native    bool
+		model     string
+		want      int
+	}{
+		{"generations", false, "custom-tool", 200},
+		{"edits", false, "gpt-image-2.6", 400},
+		{"generations", true, "custom-gen", 200},
+		{"generations", true, "custom-edit", 400},
+		{"generations", true, "gpt-image-2.6", 400},
+		{"edits", true, "custom-edit", 200},
+		{"edits", true, "custom-gen", 400},
+		{"edits", true, "gpt-image-2.6", 400},
+	} {
+		t.Run(fmt.Sprintf("%s/native=%t/%s", tc.operation, tc.native, tc.model), func(t *testing.T) {
+			exec := &imageCaptureExecutor{}
+			if tc.native {
+				exec.response = []byte(`{"created":1,"data":[{"b64_json":"aW1n"}]}`)
+			}
+			h := newImagesTestHandler(t, exec, tc.model)
+			h.Cfg.Images.ImageModel = "legacy"
+			h.Cfg.Images.ImageModels = []string{"custom-tool"}
+			h.Cfg.Images.ChatGPTWeb.ImageModels = []string{"web-only"}
+			h.Cfg.Images.Native.Generations = sdkconfig.NativeImageEndpointConfig{Enabled: tc.native, Models: []string{"custom-gen"}}
+			h.Cfg.Images.Native.Edits = sdkconfig.NativeImageEndpointConfig{Enabled: tc.native, Models: []string{"custom-edit"}}
+			want := []string{"legacy", "custom-tool", "web-only"}
+			if tc.native {
+				want = append(want, "custom-gen", "custom-edit")
+			}
+			var ids []string
+			for _, model := range h.Models() {
+				ids = append(ids, model["id"].(string))
+			}
+			if !slices.Equal(ids, want) {
+				t.Fatalf("image catalog = %v, want %v", ids, want)
+			}
+			response := serveImageModelRequest(h, tc.operation, imageModelRequestBody(tc.operation, tc.model))
+			if response.Code != tc.want {
+				t.Fatalf("status=%d want=%d body=%s", response.Code, tc.want, response.Body.String())
+			}
+			if tc.want == http.StatusBadRequest {
+				if exec.calls != 0 {
+					t.Fatalf("disallowed model reached executor %d times", exec.calls)
+				}
+				return
+			}
+			key := "tools.0.model"
+			if tc.native {
+				key = "model"
+			}
+			if exec.calls != 1 || exec.requested != tc.model || gjson.GetBytes(exec.payload, key).Str != tc.model {
+				t.Fatalf("calls=%d requested=%s payload=%s", exec.calls, exec.requested, exec.payload)
+			}
+		})
+	}
+}
+
+func TestCodexImageToolsCannotBeChatModels(t *testing.T) {
+	exec := &imageCaptureExecutor{}
+	models := (sdkconfig.ImagesConfig{}).ResolvedImageModels()
+	h := newImagesTestHandler(t, exec, models...)
+	// Keep the Web aliases disjoint so they cannot mask a missing Codex model.
+	h.Cfg.Images.ChatGPTWeb.ImageModels = []string{"web-only"}
+	router := gin.New()
+	router.POST("/v1/chat/completions", NewOpenAIAPIHandler(h.BaseAPIHandler).ChatCompletions)
+	router.POST("/v1/responses", NewOpenAIResponsesAPIHandler(h.BaseAPIHandler).Responses)
+	for _, path := range []string{"/v1/chat/completions", "/v1/responses"} {
+		for _, id := range models {
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(fmt.Sprintf(`{"model":%q}`, id)))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "/v1/images/") || exec.calls != 0 {
+				t.Fatalf("%s model=%s status=%d calls=%d body=%s", path, id, w.Code, exec.calls, w.Body.String())
 			}
 		}
 	}
@@ -91,16 +189,23 @@ func TestNativeImageSwitchDoesNotChangeWeb(t *testing.T) {
 
 func TestNativeUnsupportedModelStillRoutesToWeb(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	web := &imageCaptureExecutor{provider: "chatgpt-web"}
-	h := newImagesTestHandler(t, web, "web-only")
-	h.Cfg.Images.ChatGPTWeb.ImageModels = []string{"web-only"}
-	h.Cfg.Images.Native.Generations = sdkconfig.NativeImageEndpointConfig{Enabled: true, Models: []string{"gpt-image-2.5"}}
-	response := serveImageModelRequest(h, "generations", `{"model":"web-only","prompt":"draw"}`)
-	if response.Code != http.StatusOK || web.calls != 1 {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-	if gjson.GetBytes(web.payload, "tools.0.model").String() != "web-only" {
-		t.Fatalf("alias lost: %s", web.payload)
+	aliases := (sdkconfig.ImagesConfig{}).ResolvedChatGPTWebImageModels()
+	for _, alias := range append(aliases, "web-only") {
+		t.Run(alias, func(t *testing.T) {
+			web := &imageCaptureExecutor{provider: "chatgpt-web"}
+			h := newImagesTestHandler(t, web, alias)
+			if alias == "web-only" {
+				h.Cfg.Images.ChatGPTWeb.ImageModels = []string{alias}
+			}
+			h.Cfg.Images.Native.Generations = sdkconfig.NativeImageEndpointConfig{Enabled: true, Models: []string{"native-only"}}
+			response := serveImageModelRequest(h, "generations", imageModelRequestBody("generations", alias))
+			if response.Code != http.StatusOK || web.calls != 1 {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+			if web.requested != alias || gjson.GetBytes(web.payload, "tools.0.model").Str != alias || web.imageConfigSnapshot.UpstreamModel != "auto" {
+				t.Fatalf("Web alias=%s carrier=%s payload=%s", web.requested, web.imageConfigSnapshot.UpstreamModel, web.payload)
+			}
+		})
 	}
 }
 
