@@ -1,12 +1,10 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -280,238 +278,102 @@ func (s *PostgresStore) save(ctx context.Context, auth *cliproxyauth.Auth, requi
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	committed := false
-	unlockRootMutation, errMutationLock := s.acquireRootMutation(ctx, root)
-	if errMutationLock != nil {
-		return "", fmt.Errorf("postgres store: lock auth root for save: %w", errMutationLock)
-	}
-	defer func() {
-		resultErr = joinAuthSaveCleanupError(resultErr, unlockRootMutation(), committed)
-	}()
-	unlockPath, errPathLock := authfileguard.LockContext(ctx, path)
-	if errPathLock != nil {
-		return "", fmt.Errorf("postgres store: lock auth path for save: %w", errPathLock)
-	}
-	defer unlockPath()
-	if err = mkdirAuthDirectoriesAtRoot(root, filepath.Dir(relativePath), 0o700); err != nil {
-		return "", fmt.Errorf("postgres store: create auth directory: %w", err)
-	}
-	unlockTarget, errTargetLock := s.acquireRootTarget(ctx, root, relativePath)
-	if errTargetLock != nil {
-		return "", fmt.Errorf("postgres store: lock persistent auth target for save: %w", errTargetLock)
-	}
-	defer func() {
-		resultErr = joinAuthSaveCleanupError(resultErr, unlockTarget(), committed)
-	}()
-	if auth.Disabled && !requireAbsent && expectedSourceHash == "" {
-		if _, statErr := root.Lstat(relativePath); errors.Is(statErr, fs.ErrNotExist) {
-			return "", nil
-		}
-	}
-	if authfileguard.IsRetired(path) {
-		return "", fmt.Errorf("postgres store: %w", cliproxyauth.ErrRetiredGeminiCLIAuthReadOnly)
-	}
-	if authfileguard.IsQuarantined(path) {
-		return "", fmt.Errorf("postgres store: auth deletion is still pending: %w", authfileguard.ErrDeleteGenerationUncertain)
-	}
-	if requireAbsent {
-		earlySnapshot, errEarlySnapshot := captureAuthFileSnapshot(root, relativePath)
-		if errEarlySnapshot != nil {
-			return "", errEarlySnapshot
-		}
-		if earlySnapshot.exists {
-			return "", cliproxyauth.ErrAuthAlreadyExists
-		}
-	}
 
+	change := mirrorSave{store: "postgres store", root: root, relative: relativePath, path: path, auth: auth}
+	locks := mirrorLocks{root: s.acquireRootMutation, target: s.acquireRootTarget}
+	return change.withLocks(ctx, locks, requireAbsent, expectedSourceHash, func() error {
+		return s.saveRecordLocked(ctx, &change, relID, requireAbsent, expectedSourceHash)
+	})
+}
+
+func (s *PostgresStore) saveRecordLocked(ctx context.Context, change *mirrorSave, relID string, requireAbsent bool, expectedSourceHash string) error {
+	path := change.path
 	tx, errTx := s.beginAuthRecordMutation(ctx, relID)
 	if errTx != nil {
-		return "", errTx
+		return errTx
 	}
 	defer rollbackAuthRecordMutation(tx)
 	remoteData, remoteRevision, remoteExists, errRemote := s.readAuthRecordGenerationTx(ctx, tx, relID)
 	if errRemote != nil {
-		return "", errRemote
+		return errRemote
 	}
 	if requireAbsent && remoteExists {
-		return "", cliproxyauth.ErrAuthAlreadyExists
+		return cliproxyauth.ErrAuthAlreadyExists
 	}
 	if remoteExists {
 		if errRetired := cliproxyauth.RejectRetiredGeminiCLIAuthFileMutation(remoteData); errRetired != nil {
 			if errors.Is(errRetired, cliproxyauth.ErrRetiredGeminiCLIAuthReadOnly) {
 				authfileguard.MarkRetired(path)
 			}
-			return "", fmt.Errorf("postgres store: %w", errRetired)
+			return fmt.Errorf("postgres store: %w", errRetired)
 		}
 	}
 
-	localSnapshot, errSnapshot := captureAuthFileSnapshot(root, relativePath)
-	if errSnapshot != nil {
-		return "", errSnapshot
-	}
-	if requireAbsent && localSnapshot.exists {
-		return "", cliproxyauth.ErrAuthAlreadyExists
-	}
-	if errRetired := localSnapshot.rejectRetiredGeminiCLIAuthPersistence(); errRetired != nil {
-		authfileguard.MarkRetired(path)
-		return "", errRetired
-	}
-	if expectedSourceHash != "" && (!remoteExists || !cliproxyauth.SourceHashMatchesBytes(expectedSourceHash, remoteData) ||
-		!localSnapshot.exists || !cliproxyauth.SourceHashMatchesBytes(expectedSourceHash, localSnapshot.data)) {
-		return "", cliproxyauth.NewSaveOutcomeError(cliproxyauth.SaveOutcomeRolledBack, authfileguard.ErrPersistGenerationStale)
-	}
-	runtimeSnapshot := captureAuthRuntimeSnapshot(auth)
-
-	var persistedData []byte
-	defer func() {
-		if committed {
-			markProxyBindingMemoryPersistence(ctx, auth, path, persistedData)
-		}
-	}()
-	installedSnapshot := localSnapshot
-	switch {
-	case auth.Storage != nil:
-		data, errData := prepareAuthStorageData(auth, runtimeSnapshot)
-		if errData != nil {
-			return "", fmt.Errorf("postgres store: produce storage auth: %w", errData)
-		}
-		writtenSnapshot, errWrite := writeAuthFileAtomicallyAtRootWithReceiptTransactionTargetLockedContext(ctx, root, relativePath, data, &localSnapshot)
-		if errWrite != nil {
-			errWrite = rollBackCommittedAuthFileWriteAtRootTransactionTargetLockedContext(authRollbackContext(ctx), root, relativePath, writtenSnapshot, localSnapshot, errWrite)
-			runtimeSnapshot.restore(auth)
-			errWrite = mapAuthCreateGenerationConflict(requireAbsent, errWrite)
-			if errors.Is(errWrite, cliproxyauth.ErrRetiredGeminiCLIAuthReadOnly) {
-				authfileguard.MarkRetired(path)
-			}
-			return "", fmt.Errorf("postgres store: persist storage auth: %w", errWrite)
-		}
-		installedSnapshot = writtenSnapshot
-		persistedData = data
-		if errSync := cliproxyauth.SyncPersistedMetadataAndSourceHash(auth, data); errSync != nil {
-			errSync = rollBackCommittedAuthFileWriteAtRootTransactionTargetLockedContext(
-				authRollbackContext(ctx),
-				root,
-				relativePath,
-				installedSnapshot,
-				localSnapshot,
-				cliproxyauth.NewSaveOutcomeError(
-					cliproxyauth.SaveOutcomeCommitted,
-					fmt.Errorf("postgres store: sync persisted storage auth: %w", errSync),
-				),
-			)
-			runtimeSnapshot.restore(auth)
-			return "", errSync
-		}
-	case auth.Metadata != nil:
-		raw, errMarshal := cliproxyauth.CanonicalMetadataBytes(auth)
-		if errMarshal != nil {
-			return "", fmt.Errorf("postgres store: canonicalize metadata: %w", errMarshal)
-		}
-		writeLocal := true
-		persistedData = raw
-		if existing, errRead := root.ReadFile(relativePath); errRead == nil {
-			if jsonsemantic.Equal(existing, raw) {
-				if !localSnapshot.exists || !bytes.Equal(existing, localSnapshot.data) {
-					return "", mapAuthCreateGenerationConflict(requireAbsent, authfileguard.ErrPersistGenerationStale)
-				}
-				writeLocal = false
-				persistedData = localSnapshot.data
-			}
-		} else if errRead != nil && !errors.Is(errRead, fs.ErrNotExist) {
-			return "", fmt.Errorf("postgres store: read existing metadata: %w", errRead)
-		}
-		if writeLocal {
-			writtenSnapshot, errWrite := writeAuthFileAtomicallyAtRootWithReceiptTransactionTargetLockedContext(ctx, root, relativePath, raw, &localSnapshot)
-			if errWrite != nil {
-				errWrite = rollBackCommittedAuthFileWriteAtRootTransactionTargetLockedContext(authRollbackContext(ctx), root, relativePath, writtenSnapshot, localSnapshot, errWrite)
-				runtimeSnapshot.restore(auth)
-				errWrite = mapAuthCreateGenerationConflict(requireAbsent, errWrite)
-				if errors.Is(errWrite, cliproxyauth.ErrRetiredGeminiCLIAuthReadOnly) {
-					authfileguard.MarkRetired(path)
-				}
-				return "", fmt.Errorf("postgres store: persist auth file: %w", errWrite)
-			}
-			installedSnapshot = writtenSnapshot
-		}
-		cliproxyauth.SetSourceHashAttribute(auth, raw)
-	default:
-		return "", fmt.Errorf("postgres store: nothing to persist for %s", auth.ID)
+	if expectedSourceHash != "" && (!remoteExists || !cliproxyauth.SourceHashMatchesBytes(expectedSourceHash, remoteData)) {
+		return cliproxyauth.NewSaveOutcomeError(cliproxyauth.SaveOutcomeRolledBack, authfileguard.ErrPersistGenerationStale)
 	}
 
-	if auth.Attributes == nil {
-		auth.Attributes = make(map[string]string)
+	if errStage := change.stage(ctx, requireAbsent, expectedSourceHash); errStage != nil {
+		return errStage
 	}
-	auth.Attributes["path"] = path
-
-	if strings.TrimSpace(auth.FileName) == "" {
-		auth.FileName = auth.ID
-	}
-
+	var err error
 	if requireAbsent {
-		err = s.insertAuthIfAbsent(ctx, tx, relID, persistedData)
+		err = s.insertAuthIfAbsent(ctx, tx, relID, change.data)
 	} else {
-		err = s.persistAuth(ctx, tx, relID, persistedData)
+		err = s.persistAuth(ctx, tx, relID, change.data)
 	}
 	if err != nil {
 		if errors.Is(err, cliproxyauth.ErrRetiredGeminiCLIAuthReadOnly) {
 			authfileguard.MarkRetired(path)
 		}
-		errRollback := restoreAuthFileSnapshotAtRootTransactionTargetLockedContext(authRollbackContext(ctx), root, relativePath, installedSnapshot, localSnapshot)
-		runtimeSnapshot.restore(auth)
-		errResult := errors.Join(err, wrapOptionalError("postgres store: roll back local auth after persistence failure", errRollback))
-		outcome := cliproxyauth.SaveOutcomeUncertain
-		if authFileRollbackCompleted(errRollback) {
-			outcome = cliproxyauth.SaveOutcomeRolledBack
-		}
-		return "", cliproxyauth.NewSaveOutcomeError(outcome, errResult)
+		return change.abort(ctx, err, "persistence failure")
 	}
 	committedData, committedRevision, committedExists, errRevision := s.readAuthRecordGenerationTx(ctx, tx, relID)
-	if errRevision != nil || !committedExists || !jsonsemantic.Equal(committedData, persistedData) {
+	if errRevision != nil || !committedExists || !jsonsemantic.Equal(committedData, change.data) {
 		if errRevision == nil {
 			errRevision = errors.New("postgres store: persisted auth generation is missing or changed")
 		}
-		errRollback := restoreAuthFileSnapshotAtRootTransactionTargetLockedContext(authRollbackContext(ctx), root, relativePath, installedSnapshot, localSnapshot)
-		runtimeSnapshot.restore(auth)
-		errResult := errors.Join(
-			errRevision,
-			wrapOptionalError("postgres store: roll back local auth after generation read failure", errRollback),
-		)
-		outcome := cliproxyauth.SaveOutcomeUncertain
-		if authFileRollbackCompleted(errRollback) {
-			outcome = cliproxyauth.SaveOutcomeRolledBack
-		}
-		return "", cliproxyauth.NewSaveOutcomeError(outcome, errResult)
+		return change.abort(ctx, errRevision, "generation read failure")
 	}
 	if errCommit := tx.Commit(); errCommit != nil {
-		probeCtx := authSaveVerificationContext(ctx)
-		currentData, currentRevision, currentExists, errProbe := s.readAuthRecordGeneration(probeCtx, relID)
-		if errProbe == nil && currentExists && currentRevision == committedRevision && jsonsemantic.Equal(currentData, persistedData) {
-			committed = true
-			return path, nil
-		}
-		errRollback := restoreAuthFileSnapshotAtRootTransactionTargetLockedContext(authRollbackContext(ctx), root, relativePath, installedSnapshot, localSnapshot)
-		runtimeSnapshot.restore(auth)
-		errResult := errors.Join(
-			fmt.Errorf("postgres store: commit auth record: %w", errCommit),
-			wrapOptionalError("postgres store: verify auth after commit failure", errProbe),
-			wrapOptionalError("postgres store: roll back local auth after commit failure", errRollback),
-		)
-		outcome := cliproxyauth.SaveOutcomeUncertain
-		explicitOutcome, explicit := cliproxyauth.SaveOutcomeFromError(errCommit)
-		remoteRolledBack := errProbe == nil && currentExists == remoteExists
-		if remoteRolledBack && remoteExists {
-			remoteRolledBack = currentRevision == remoteRevision && jsonsemantic.Equal(currentData, remoteData)
-		}
-		switch {
-		case !authFileRollbackCompleted(errRollback):
-			outcome = cliproxyauth.SaveOutcomeUncertain
-		case remoteRolledBack && (!explicit || explicitOutcome == cliproxyauth.SaveOutcomeRolledBack):
-			outcome = cliproxyauth.SaveOutcomeRolledBack
-		case explicit && explicitOutcome == cliproxyauth.SaveOutcomeCommitted:
-			outcome = cliproxyauth.SaveOutcomeCommitted
-		}
-		return "", cliproxyauth.NewSaveOutcomeError(outcome, errResult)
+		return s.verifyRecordCommit(ctx, relID, change, committedRevision, postgresGeneration{remoteData, remoteRevision, remoteExists}, errCommit)
 	}
-	committed = true
-	return path, nil
+	return nil
+}
+
+type postgresGeneration struct {
+	data     []byte
+	revision string
+	exists   bool
+}
+
+// A commit error can mean the acknowledgement was lost. Verify both the
+// expected revision and content before reporting success or compensating.
+func (s *PostgresStore) verifyRecordCommit(ctx context.Context, relID string, change *mirrorSave, committedRevision string, before postgresGeneration, errCommit error) error {
+	probeCtx := authSaveVerificationContext(ctx)
+	currentData, currentRevision, currentExists, errProbe := s.readAuthRecordGeneration(probeCtx, relID)
+	if errProbe == nil && currentExists && currentRevision == committedRevision && jsonsemantic.Equal(currentData, change.data) {
+		return nil
+	}
+	errRollback := change.rollback(ctx)
+	errResult := errors.Join(
+		fmt.Errorf("postgres store: commit auth record: %w", errCommit),
+		wrapOptionalError("postgres store: verify auth after commit failure", errProbe),
+		wrapOptionalError("postgres store: roll back local auth after commit failure", errRollback),
+	)
+	outcome := cliproxyauth.SaveOutcomeUncertain
+	explicitOutcome, explicit := cliproxyauth.SaveOutcomeFromError(errCommit)
+	remoteRolledBack := errProbe == nil && currentExists == before.exists
+	if remoteRolledBack && before.exists {
+		remoteRolledBack = currentRevision == before.revision && jsonsemantic.Equal(currentData, before.data)
+	}
+	switch {
+	case !authFileRollbackCompleted(errRollback):
+		outcome = cliproxyauth.SaveOutcomeUncertain
+	case remoteRolledBack && (!explicit || explicitOutcome == cliproxyauth.SaveOutcomeRolledBack):
+		outcome = cliproxyauth.SaveOutcomeRolledBack
+	case explicit && explicitOutcome == cliproxyauth.SaveOutcomeCommitted:
+		outcome = cliproxyauth.SaveOutcomeCommitted
+	}
+	return cliproxyauth.NewSaveOutcomeError(outcome, errResult)
 }

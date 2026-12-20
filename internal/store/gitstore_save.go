@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -222,107 +221,23 @@ func (s *GitTokenStore) saveAuthTargetLocked(ctx context.Context, auth *cliproxy
 	if s.beforeAuthLocalSnapshot != nil {
 		s.beforeAuthLocalSnapshot(path)
 	}
-	localSnapshot, errSnapshot := captureAuthFileSnapshotAtPath(path)
-	if errSnapshot != nil {
-		return "", errSnapshot
-	}
-	if requireAbsent && localSnapshot.exists {
-		return "", cliproxyauth.ErrAuthAlreadyExists
-	}
-	if errRetired := localSnapshot.rejectRetiredGeminiCLIAuthPersistence(); errRetired != nil {
-		authfileguard.MarkRetired(path)
-		return "", errRetired
-	}
-	if expectedSourceHash != "" && (!localSnapshot.exists || !cliproxyauth.SourceHashMatchesBytes(expectedSourceHash, localSnapshot.data)) {
-		return "", cliproxyauth.NewSaveOutcomeError(cliproxyauth.SaveOutcomeRolledBack, authfileguard.ErrPersistGenerationStale)
-	}
-	runtimeSnapshot := captureAuthRuntimeSnapshot(auth)
 
-	var persistedData []byte
-	installedSnapshot := localSnapshot
+	change := mirrorSave{store: "auth filestore", root: root, relative: targetPath, path: path, auth: auth}
+	if errStage := change.stage(ctx, requireAbsent, expectedSourceHash); errStage != nil {
+		return "", errStage
+	}
 	defer func() {
 		if target.committed {
-			markProxyBindingMemoryPersistence(ctx, auth, path, installedSnapshot.data)
+			change.committed(ctx)
 		}
 	}()
-	switch {
-	case auth.Storage != nil:
-		data, errData := prepareAuthStorageData(auth, runtimeSnapshot)
-		if errData != nil {
-			return "", fmt.Errorf("auth filestore: produce storage auth failed: %w", errData)
-		}
-		writtenSnapshot, errWrite := writeAuthFileAtomicallyAtRootWithReceiptTransactionTargetLockedContext(ctx, root, targetPath, data, &localSnapshot)
-		if errWrite != nil {
-			errWrite = rollBackCommittedAuthFileWriteAtRootTransactionTargetLockedContext(authRollbackContext(ctx), root, targetPath, writtenSnapshot, localSnapshot, errWrite)
-			runtimeSnapshot.restore(auth)
-			errWrite = mapAuthCreateGenerationConflict(requireAbsent, errWrite)
-			return "", errWrite
-		}
-		installedSnapshot = writtenSnapshot
-		persistedData = data
-		if errSync := cliproxyauth.SyncPersistedMetadataAndSourceHash(auth, data); errSync != nil {
-			errSync = rollBackCommittedAuthFileWriteAtRootTransactionTargetLockedContext(
-				authRollbackContext(ctx),
-				root,
-				targetPath,
-				installedSnapshot,
-				localSnapshot,
-				cliproxyauth.NewSaveOutcomeError(
-					cliproxyauth.SaveOutcomeCommitted,
-					fmt.Errorf("auth filestore: sync persisted storage auth failed: %w", errSync),
-				),
-			)
-			runtimeSnapshot.restore(auth)
-			return "", errSync
-		}
-	case auth.Metadata != nil:
-		raw, errMarshal := cliproxyauth.CanonicalMetadataBytes(auth)
-		if errMarshal != nil {
-			return "", fmt.Errorf("auth filestore: canonicalize metadata failed: %w", errMarshal)
-		}
-		writeLocal := true
-		persistedData = raw
-		if existing, errRead := os.ReadFile(path); errRead == nil {
-			if jsonsemantic.Equal(existing, raw) {
-				if !localSnapshot.exists || !bytes.Equal(existing, localSnapshot.data) {
-					return "", mapAuthCreateGenerationConflict(requireAbsent, authfileguard.ErrPersistGenerationStale)
-				}
-				writeLocal = false
-				persistedData = localSnapshot.data
-			}
-		} else if !os.IsNotExist(errRead) {
-			return "", fmt.Errorf("auth filestore: read existing failed: %w", errRead)
-		}
-		if writeLocal {
-			writtenSnapshot, errWrite := writeAuthFileAtomicallyAtRootWithReceiptTransactionTargetLockedContext(ctx, root, targetPath, raw, &localSnapshot)
-			if errWrite != nil {
-				errWrite = rollBackCommittedAuthFileWriteAtRootTransactionTargetLockedContext(authRollbackContext(ctx), root, targetPath, writtenSnapshot, localSnapshot, errWrite)
-				runtimeSnapshot.restore(auth)
-				errWrite = mapAuthCreateGenerationConflict(requireAbsent, errWrite)
-				return "", errWrite
-			}
-			installedSnapshot = writtenSnapshot
-		}
-		if errValidate := validateGitAuthFilesystemPath(repoDir, path, false, false); errValidate != nil {
-			return "", errValidate
-		}
-		cliproxyauth.SetSourceHashAttribute(auth, raw)
-	default:
-		return "", fmt.Errorf("auth filestore: nothing to persist for %s", auth.ID)
-	}
-
-	if auth.Attributes == nil {
-		auth.Attributes = make(map[string]string)
-	}
-	auth.Attributes["path"] = path
-
-	if strings.TrimSpace(auth.FileName) == "" {
-		auth.FileName = auth.ID
+	if errValidate := validateGitAuthFilesystemPath(repoDir, path, false, false); errValidate != nil {
+		return "", change.abort(ctx, errValidate, "path validation failure")
 	}
 
 	relPath, errRel := s.relativeToRepo(path)
 	if errRel != nil {
-		return "", errRel
+		return "", change.abort(ctx, errRel, "path resolution failure")
 	}
 	messageID := auth.ID
 	if strings.TrimSpace(messageID) == "" {
@@ -331,7 +246,7 @@ func (s *GitTokenStore) saveAuthTargetLocked(ctx context.Context, auth *cliproxy
 	if s.beforeAuthCommit != nil {
 		s.beforeAuthCommit(path)
 	}
-	snapshots := map[string]authFileSnapshot{relPath: installedSnapshot}
+	snapshots := map[string]authFileSnapshot{relPath: change.installed}
 	if errCommit := s.commitAndPushAgainstRemoteWithSnapshotsLocked(
 		ctx,
 		fmt.Sprintf("Update auth %s", strings.TrimSpace(messageID)),
@@ -339,14 +254,13 @@ func (s *GitTokenStore) saveAuthTargetLocked(ctx context.Context, auth *cliproxy
 		snapshots,
 		relPath,
 	); errCommit != nil {
-		probe := s.inspectFailedAuthPushLocked(ctx, errCommit, relPath, persistedData, requireAbsent)
+		probe := s.inspectFailedAuthPushLocked(ctx, errCommit, relPath, change.data, requireAbsent)
 		if probe.committed {
 			target.committed = true
 			return path, nil
 		}
-		errRollback := restoreAuthFileSnapshotAtRootTransactionTargetLockedContext(authRollbackContext(ctx), root, targetPath, installedSnapshot, localSnapshot)
+		errRollback := change.rollback(ctx)
 		errReset := s.resetGitWorkspaceAfterFailedSaveLocked(remoteState, localHead, relPath)
-		runtimeSnapshot.restore(auth)
 		errResult := errors.Join(
 			probe.conflict,
 			errCommit,
