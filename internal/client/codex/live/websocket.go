@@ -15,6 +15,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -162,6 +163,8 @@ func (h *Handler) HandleDirectWebsocket(c *gin.Context) {
 		return
 	}
 	r.capture.upgraded(upgradeHeaders)
+	r.capture.usage = h.newSessionUsage(r.ctx, selected, routedModel, usage.TransportWebSocket, false)
+	defer r.capture.usage.finish()
 	_ = relayWebsockets(lease.Context(), downstream, upstream, r.keepalive, &r.capture)
 }
 

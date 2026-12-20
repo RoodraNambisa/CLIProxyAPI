@@ -16,6 +16,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
 
@@ -33,6 +34,7 @@ type handlerRuntime struct {
 type Handler struct {
 	CaptureStore     *requestcapture.Store
 	manager          *auth.Manager
+	usageManager     *usage.Manager
 	gate             admissionGate
 	sessionGate      admissionGate
 	liveSessions     *callStore
@@ -53,6 +55,7 @@ func NewHandler(cfg *config.Config, manager *auth.Manager) *Handler {
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &Handler{
 		manager:          manager,
+		usageManager:     usage.DefaultManager(),
 		root:             ctx,
 		shutdown:         cancel,
 		websocketBaseURL: "wss://api.openai.com/v1",

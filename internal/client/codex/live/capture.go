@@ -21,6 +21,7 @@ const (
 // Keep only routing metadata on the connection. Both relay workers share
 // the current segment, but neither holds mu while reading or writing a socket.
 type realtimeCapture struct {
+	usage                  *sessionUsage // Independent of optional request capture and its segment lifetime.
 	store                  *requestcapture.Store
 	seed                   requestcapture.Seed
 	index, provider, model string

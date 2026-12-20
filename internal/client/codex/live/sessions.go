@@ -39,6 +39,7 @@ func requestCallOwner(c *gin.Context) (callOwner, bool) {
 }
 
 type liveCall struct {
+	usage           *sessionUsage
 	mediaDone       <-chan struct{}
 	alpha           string
 	id              string
@@ -54,6 +55,7 @@ func (s *liveCall) close() {
 		if s.onClose != nil {
 			s.onClose()
 		}
+		s.usage.finish()
 		s.lease.Close()
 	})
 }
@@ -183,12 +185,54 @@ func (s *callStore) claimForGrant(id string, owner callOwner, secretPrincipal st
 
 func (s *callStore) release(call *liveCall) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	entry := s.entries[call.id]
 	if entry != nil && entry.call == call && entry.claimed {
 		entry.claimed = false
 		s.scheduleExpiry(entry)
 	}
+	s.mu.Unlock()
+	if call.usage.upstreamClosed() {
+		s.finishClosed(call)
+	}
+}
+
+// Do not close peers from an event callback. Let both forwarding paths
+// deliver their final messages and end naturally, in either order.
+func (s *callStore) finishClosed(call *liveCall) {
+	if call.mediaDone != nil {
+		select {
+		case <-call.mediaDone:
+		default:
+			return
+		}
+	}
+	s.mu.Lock()
+	entry := s.entries[call.id]
+	if entry == nil || entry.call != call || entry.claimed {
+		s.mu.Unlock()
+		return
+	}
+	if entry.hangingUp {
+		entry.dropAfterHangup = true
+		s.mu.Unlock()
+		return
+	}
+	delete(s.entries, call.id)
+	s.mu.Unlock()
+	closeCallEntry(entry)
+}
+
+// Only an authenticated hangup can infer termination from a 404. During
+// hangup no new sideband can claim this entry. With direct WebRTC and no
+// sideband we cannot observe the peer's own session.close.
+func (s *callStore) missingIsTerminal(call *liveCall) bool {
+	if call.usage.upstreamClosed() {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry := s.entries[call.id]
+	return entry != nil && entry.call == call && !entry.claimed && call.mediaDone == nil
 }
 
 func (s *callStore) scheduleExpiry(entry *callEntry) {
@@ -274,6 +318,9 @@ func (s *callStore) detach(call *liveCall, rollback bool) bool {
 	s.mu.Unlock()
 	entry.timer.Stop()
 	entry.stop()
+	if rollback {
+		call.usage.finish()
+	}
 	return true
 }
 

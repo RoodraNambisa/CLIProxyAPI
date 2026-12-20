@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/pion/webrtc/v4"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
@@ -24,6 +25,7 @@ func (e *mediaSessionError) Error() string { return e.stage }
 func (e *mediaSessionError) Unwrap() error { return e.cause }
 
 type pionMediaSession struct {
+	usage                                      atomic.Pointer[sessionUsage]
 	downstream, upstream                       *webrtc.PeerConnection
 	downToUp, upToDown                         *mediaDataPipe
 	liveAudio                                  *liveRelayAudio

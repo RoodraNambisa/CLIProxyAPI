@@ -152,7 +152,11 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 		fail(http.StatusBadGateway, "invalid_live_answer", "Expected a Live session ID and a compatible WebRTC answer accepting the offered media")
 		return
 	}
+	meter := h.newSessionUsage(ctx, selected, lease.Model(), usage.TransportHTTP, true)
+	meter.delegation = payload.delegation
+	meter.video = usesLiveVideo([]byte(answer))
 	if media != nil {
+		media.usage.Store(meter)
 		answer, err = media.AcceptUpstreamAnswer(ctx, answer)
 		if _, compatible := parseLiveSDP(answer, clientOffer); err != nil || !compatible {
 			fail(http.StatusBadGateway, "invalid_live_answer", "Upstream did not accept the Live relay offer")
@@ -178,6 +182,10 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 	c.Status(http.StatusCreated)
 	n, err := c.Writer.Write(response)
 	delivered = err == nil && n == len(response) && ctx.Err() == nil
+	if delivered && media == nil {
+		// Direct project peers have no proxy-owned control channel.
+		meter.finish()
+	}
 }
 
 func (h *Handler) acquireLiveSession(c *gin.Context, ctx context.Context, delegation string, body []byte) *auth.CodexLiveLease {
@@ -228,7 +236,7 @@ func (h *Handler) commitLiveSession(admission *liveAdmission, lease *auth.CodexL
 	if media == nil {
 		return nil, admission.commitWith(func() error { return context.Cause(lease.Context()) })
 	}
-	call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, onClose: func() { _ = media.Close() }}
+	call := &liveCall{id: liveSessionKey(id), owner: owner, lease: lease, usage: media.usage.Load(), onClose: func() { _ = media.Close() }}
 	err := admission.commitWith(func() error {
 		return media.Commit(func() error { return reservation.publish(call) })
 	})

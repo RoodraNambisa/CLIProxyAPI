@@ -180,7 +180,7 @@ func TestPublicLiveHTTPWebRTCLoopback(t *testing.T) {
 			const opaque = "live_opaque:1.2/fixture"
 			var received atomic.Int32
 			answers := make(chan string, 1)
-			h, _, _ := publicLiveFixture(t, relay, func(w http.ResponseWriter, r *http.Request) {
+			h, _, authID := publicLiveFixture(t, relay, func(w http.ResponseWriter, r *http.Request) {
 				if received.Add(1) != 1 || r.Method != http.MethodPost || r.URL.Path != "/gateway/v1/live/sessions" || r.URL.RawQuery != "" ||
 					r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Authorization") != "Bearer synthetic-project" ||
 					r.Header.Get("X-Project") != "from-config" || r.Header.Get("Cookie") != "" || r.Header.Get("Chatgpt-Account-Id") != "" {
@@ -209,6 +209,7 @@ func TestPublicLiveHTTPWebRTCLoopback(t *testing.T) {
 					enableCodexProjectFixture(cfg)
 				}
 			})
+			sink := observeUsage(t, h)
 			// Exercise the actual POST route on both HTTP legs. Only the
 			// authenticated principal and access policy are fixture values.
 			router := gin.New()
@@ -265,10 +266,29 @@ func TestPublicLiveHTTPWebRTCLoopback(t *testing.T) {
 			sendMediaAudio(t, remoteAudio, toClient, []byte{0xf8, 0xfe, 0xfd})
 			if relay {
 				checkVideoFrame(t, video, frames, "1")
+				for _, event := range []string{`{"type":"session.usage.updated","usage":{"seconds":3}}`, delegatedDone, delegatedDone} {
+					if remote.SendText(event) != nil || receiveMediaValue(t, closed) != event {
+						t.Fatal("project usage frame changed")
+					}
+				}
+				if r := sink.next(); !r.Auxiliary || r.Model != "gpt-6-luna" || r.Detail.TotalTokens != 42 || r.AuthID != authID {
+					t.Fatal("missing delegated usage before close")
+				}
+				sink.empty()
 			}
 			if channel.SendText(`{"type":"session.close"}`) != nil || receiveMediaValue(t, events) != `{"type":"session.close"}` ||
-				remote.SendText(`{"type":"session.closed"}`) != nil || receiveMediaValue(t, closed) != `{"type":"session.closed"}` {
+				remote.SendText(rtcClosed) != nil || receiveMediaValue(t, closed) != rtcClosed {
 				t.Fatal("Live finalization events did not reach both peers")
+			}
+			r := sink.next()
+			if r.Auxiliary || r.Model != auth.OpenAILiveModel || r.AuthID != authID || r.APIKey != "live-caller" ||
+				r.AuthIndex == "" || r.Provider != tc.provider || r.Source == "synthetic-project" ||
+				r.Media == nil || !r.Media.Project || r.Media.Kind != "live" || r.Media.VideoSeconds != 0 {
+				t.Fatal("incorrect project attribution or inferred video duration")
+			}
+			if relay && (r.Media.Status != "partial" || r.Media.Seconds != 8.8 || r.Media.ActiveSeconds != 8.8) ||
+				!relay && (r.Media.Status != "unknown" || r.Media.Seconds != 0) {
+				t.Fatal("project evidence completeness was lost")
 			}
 			_ = channel.Close()
 			assertPublicLiveReleased(t, h)

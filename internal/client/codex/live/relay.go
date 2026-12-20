@@ -88,6 +88,11 @@ func relayWebsockets(ctx context.Context, downstream, upstream *websocket.Conn, 
 }
 
 func copyWebsocket(destination, source *websocket.Conn, activity chan<- struct{}, cancel context.CancelCauseFunc, capture *realtimeCapture, toUpstream bool) error {
+	var meter *sessionUsage
+	if !toUpstream && capture != nil {
+		meter = capture.usage
+	}
+	var sample usageFrame
 	for {
 		kind, reader, errRead := source.NextReader()
 		if errRead != nil {
@@ -113,11 +118,18 @@ func copyWebsocket(destination, source *websocket.Conn, activity chan<- struct{}
 			frame = seg.observe(reader, kind, toUpstream)
 			reader = frame
 		}
+		if meter != nil {
+			sample.source = reader
+			reader = &sample
+		}
 		_, errCopy := io.Copy(output, reader)
 		if errCopy != nil {
 			cancel(errCopy)
 		}
 		errClose := writer.Close()
+		if meter != nil && errCopy == nil {
+			sample.complete(meter)
+		}
 		err := errors.Join(errCopy, errClose)
 		if frame != nil {
 			frame.complete(seg, toUpstream, errCopy, errClose)
