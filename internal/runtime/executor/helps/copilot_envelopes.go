@@ -11,44 +11,6 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// The v6 Claude converters consume a sequence of events even for flat replies.
-func CopilotClaudeEvents(raw []byte) []byte {
-	var out bytes.Buffer
-	emit := func(event map[string]any) {
-		b, _ := json.Marshal(event)
-		out.WriteString("data: ")
-		out.Write(b)
-		out.WriteString("\n\n")
-	}
-	root := gjson.ParseBytes(raw)
-	message := jsondoc.NewDoc(raw)
-	_ = message.SetRaw("content", "[]")
-	emit(map[string]any{"type": "message_start", "message": json.RawMessage(message.Bytes())})
-	for i, block := range root.Get("content").Array() {
-		item := jsondoc.NewDocString(block.Raw)
-		var delta map[string]any
-		switch block.Get("type").String() {
-		case "text":
-			_ = item.Set("text", "")
-			delta = map[string]any{"type": "text_delta", "text": block.Get("text").String()}
-		case "thinking":
-			_ = item.Set("thinking", "")
-			delta = map[string]any{"type": "thinking_delta", "thinking": block.Get("thinking").String()}
-		case "tool_use":
-			_ = item.SetRaw("input", "{}")
-			delta = map[string]any{"type": "input_json_delta", "partial_json": block.Get("input").Raw}
-		}
-		emit(map[string]any{"type": "content_block_start", "index": i, "content_block": json.RawMessage(item.Bytes())})
-		if delta != nil {
-			emit(map[string]any{"type": "content_block_delta", "index": i, "delta": delta})
-		}
-		emit(map[string]any{"type": "content_block_stop", "index": i})
-	}
-	emit(map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": root.Get("stop_reason").String()}, "usage": root.Get("usage").Value()})
-	emit(map[string]any{"type": "message_stop"})
-	return out.Bytes()
-}
-
 // Preserve media through the v6 translators, which otherwise convert tool
 // results to strings or move their images to separate messages too early.
 func copilotDetachToolMedia(raw []byte, from translator.Format) ([]byte, map[string]any) {

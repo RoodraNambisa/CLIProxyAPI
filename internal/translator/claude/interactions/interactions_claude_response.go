@@ -1,7 +1,6 @@
 package interactions
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -81,11 +80,8 @@ func convertClaudeSSEToInteractionsNonStream(modelName string, rawJSON []byte) [
 	out, _ = sjson.SetBytes(out, "model", modelName)
 	st := &claudeToInteractionsStreamState{Model: modelName}
 	st.ensureMaps()
-	scanner := bufio.NewScanner(bytes.NewReader(rawJSON))
-	buffer := make([]byte, 1024*1024)
-	scanner.Buffer(buffer, 52_428_800)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
+	for rawLine := range bytes.Lines(rawJSON) {
+		line := bytes.TrimSpace(rawLine)
 		if !bytes.HasPrefix(line, claudeInteractionsDataTag) {
 			continue
 		}

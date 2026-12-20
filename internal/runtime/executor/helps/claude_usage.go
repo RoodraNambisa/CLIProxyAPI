@@ -20,12 +20,15 @@ func claudeStreamUsageNode(line []byte) (gjson.Result, string) {
 	if !gjson.ValidBytes(payload) {
 		return gjson.Result{}, ""
 	}
-	root := gjson.ParseBytes(payload)
-	kind := root.Get("type").String()
+	kind := gjson.GetBytes(payload, "type").String()
+	return claudeEventUsage(payload, kind), kind
+}
+
+func claudeEventUsage(payload []byte, kind string) gjson.Result {
 	if kind == "message_start" {
-		return root.Get("message.usage"), kind
+		return gjson.GetBytes(payload, "message.usage")
 	}
-	return root.Get("usage"), kind
+	return gjson.GetBytes(payload, "usage")
 }
 
 // Merge partial Messages counters before computing inclusive totals. A missing
@@ -40,6 +43,13 @@ func (s *claudeStreamUsage) observe(line []byte, detail *usage.Detail, observed 
 		return
 	}
 	node, kind := claudeStreamUsageNode(line)
+	s.merge(jsonPayload(line), node, kind, detail, observed)
+}
+
+func (s *claudeStreamUsage) merge(payload []byte, node gjson.Result, kind string, detail *usage.Detail, observed *bool) {
+	if s.done {
+		return
+	}
 	if kind == "message_stop" {
 		s.done = true
 		return
@@ -55,18 +65,11 @@ func (s *claudeStreamUsage) observe(line []byte, detail *usage.Detail, observed 
 		preserveResponseMetadata(&totals, *detail)
 		*detail, *observed = totals, true
 	}
-	*detail = responseMetadata(jsonPayload(line), *detail)
+	*detail = responseMetadata(payload, *detail)
 	*observed = *observed || detail.ResponseModel != "" || detail.ResponseServiceTier != ""
 }
 
 // ObserveClaudeStreamUsage records a partial Messages snapshot until message_stop.
 func (r *UsageReporter) ObserveClaudeStreamUsage(line []byte) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.published {
-		r.claudeUsage.observe(line, &r.observedDetail, &r.observed)
-	}
+	_, _ = r.ObserveClaudeStreamEvent(line)
 }

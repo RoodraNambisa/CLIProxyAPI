@@ -99,7 +99,7 @@ func (e *CopilotExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, 
 		translatedBody = helps.CopilotVisibleResponsesForClaude(translatedBody)
 	}
 	if prepared.route.Format == sdktranslator.FormatClaude && format != sdktranslator.FormatClaude {
-		translatedBody = helps.CopilotClaudeEvents(body)
+		translatedBody = helps.ClaudeMessageEvents(body)
 	}
 	out := prepared.responseTranslators.TranslateNonStream(ctx, prepared.route.Format, format, req.Model, prepared.original, prepared.body, translatedBody, &state)
 	if len(out) == 0 {

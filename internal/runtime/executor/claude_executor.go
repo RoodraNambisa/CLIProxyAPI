@@ -254,38 +254,8 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		return resp, err
 	}
 	helps.RecordAPIResponseMetadata(ctx, e.cfg, httpResp.StatusCode, httpResp.Header.Clone())
-	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		// Decompress error responses — pass the Content-Encoding value (may be empty)
-		// and let decodeResponseBody handle both header-declared and magic-byte-detected
-		// compression.  This keeps error-path behaviour consistent with the success path.
-		errBody, decErr := decodeResponseBody(httpResp.Body, httpResp.Header.Get("Content-Encoding"))
-		if decErr != nil {
-			helps.RecordAPIResponseError(ctx, e.cfg, decErr)
-			msg := fmt.Sprintf("failed to decode error response body: %v", decErr)
-			helps.LogWithRequestID(ctx).Warn(msg)
-			return resp, statusErr{code: httpResp.StatusCode, msg: msg}
-		}
-		b, readErr := io.ReadAll(errBody)
-		if readErr != nil {
-			helps.RecordAPIResponseError(ctx, e.cfg, readErr)
-			msg := fmt.Sprintf("failed to read error response body: %v", readErr)
-			helps.LogWithRequestID(ctx).Warn(msg)
-			b = []byte(msg)
-		}
-		helps.AppendAPIResponseChunk(ctx, e.cfg, b)
-		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), b))
-		err = statusErr{code: httpResp.StatusCode, msg: string(b)}
-		if errClose := errBody.Close(); errClose != nil {
-			log.Errorf("response body close error: %v", errClose)
-		}
-		return resp, err
-	}
-	decodedBody, err := decodeResponseBody(httpResp.Body, httpResp.Header.Get("Content-Encoding"))
+	decodedBody, err := e.openClaudeResponseBody(ctx, httpResp, true)
 	if err != nil {
-		helps.RecordAPIResponseError(ctx, e.cfg, err)
-		if errClose := httpResp.Body.Close(); errClose != nil {
-			log.Errorf("response body close error: %v", errClose)
-		}
 		return resp, err
 	}
 	defer func() {
@@ -293,19 +263,28 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 			log.Errorf("response body close error: %v", errClose)
 		}
 	}()
-	data, err := io.ReadAll(decodedBody)
+	var data []byte
+	if stream {
+		var logBody bool
+		var events io.Reader
+		events, logBody, err = e.claudeEventReader(ctx, decodedBody, httpResp.Header.Get("Content-Type"))
+		if err == nil {
+			data, err = helps.ReadClaudeMessageStream(events, reporter)
+		}
+		if logBody && len(data) > 0 {
+			helps.AppendAPIResponseChunk(ctx, e.cfg, data)
+		}
+	} else {
+		data, err = io.ReadAll(decodedBody)
+	}
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
 		return resp, err
 	}
-	helps.AppendAPIResponseChunk(ctx, e.cfg, data)
 	if stream {
-		lines := bytes.Split(data, []byte("\n"))
-		for _, line := range lines {
-			reporter.ObserveClaudeStreamUsage(line)
-		}
 		reporter.EnsurePublished(ctx)
 	} else {
+		helps.AppendAPIResponseChunk(ctx, e.cfg, data)
 		reporter.Publish(ctx, helps.ParseClaudeUsage(data))
 	}
 	if isClaudeOAuthToken(apiKey) && !auth.ToolPrefixDisabled() {
@@ -472,6 +451,10 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	}
 	helps.ReleaseRequestBodyAfterStreamEstablished(ctx, opts)
 	out := make(chan cliproxyexecutor.StreamChunk)
+	model := req.Model
+	stripToolPrefix := oauthToken && !auth.ToolPrefixDisabled()
+	contentType := httpResp.Header.Get("Content-Type")
+	markerRequested := metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey)
 	go func() {
 		defer close(out)
 		defer cleanupBodies()
@@ -497,97 +480,56 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 			reporter.PublishFailure(ctx, streamErr)
 			sendChunk(cliproxyexecutor.StreamChunk{Err: streamErr})
 		}
-		// Native Claude requests retain the upstream SSE framing.
-		if from == to {
-			scanner := bufio.NewScanner(decodedBody)
-			scanner.Buffer(nil, 52_428_800) // 50MB
-			markerRequested := metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey)
-			for scanner.Scan() {
-				line := scanner.Bytes()
-				helps.AppendAPIResponseChunk(ctx, e.cfg, line)
-				reporter.ObserveClaudeStreamUsage(line)
-				if payload := helps.JSONPayload(line); len(payload) > 0 && helps.IsJSONStreamProtocolError(payload) {
-					failStream(helps.JSONStreamProtocolError("claude", payload))
-					return
-				}
-				terminal := helps.IsClaudeStreamTerminal(line)
-				if terminal && scanner.Err() != nil {
-					failStream(scanner.Err())
-					return
-				}
-				if isClaudeOAuthToken(apiKey) && !auth.ToolPrefixDisabled() {
-					line = stripClaudeToolPrefixFromStreamLine(line, claudeToolPrefix)
-				}
-				if isClaudeOAuthToken(apiKey) && oauthToolNamesRemapped {
-					line = reverseRemapOAuthToolNamesFromStreamLine(line)
-				}
-				// Forward the line as-is to preserve SSE format
-				lineEnding := 1
-				if terminal {
-					lineEnding = 2
-				}
-				cloned := make([]byte, len(line)+lineEnding)
-				copy(cloned, line)
-				for i := len(line); i < len(cloned); i++ {
-					cloned[i] = '\n'
-				}
-				if !sendChunk(cliproxyexecutor.StreamChunk{Payload: cloned}) {
-					return
-				}
-				if terminal {
-					reporter.EnsurePublished(ctx)
-					if markerRequested {
-						sendChunk(cliproxyexecutor.SuccessfulStreamTerminalChunk())
-					}
-					return
-				}
-			}
-			if errScan := scanner.Err(); errScan != nil {
-				failStream(errScan)
-			} else {
-				failStream(helps.IncompleteStreamError("claude"))
-			}
+		// Both wire formats share a single upstream lifecycle. Only framing
+		// and translation take ownership of data that outlives this scan.
+		events, logLines, errEvents := e.claudeEventReader(ctx, decodedBody, contentType)
+		if errEvents != nil {
+			failStream(errEvents)
 			return
 		}
-
-		// For other formats, use translation
-		scanner := bufio.NewScanner(decodedBody)
-		scanner.Buffer(nil, 52_428_800) // 50MB
+		scanner := bufio.NewScanner(events)
+		scanner.Buffer(nil, helps.MaxClaudeEventLineBytes)
 		var param any
-		markerRequested := metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey)
 		for scanner.Scan() {
 			line := scanner.Bytes()
-			helps.AppendAPIResponseChunk(ctx, e.cfg, line)
-			reporter.ObserveClaudeStreamUsage(line)
-			if payload := helps.JSONPayload(line); len(payload) > 0 && helps.IsJSONStreamProtocolError(payload) {
-				failStream(helps.JSONStreamProtocolError("claude", payload))
+			if logLines {
+				helps.AppendAPIResponseChunk(ctx, e.cfg, line)
+			}
+			terminal, errEvent := reporter.ObserveClaudeStreamEvent(line)
+			if errEvent != nil {
+				failStream(errEvent)
 				return
 			}
-			terminal := helps.IsClaudeStreamTerminal(line)
 			if terminal && scanner.Err() != nil {
 				failStream(scanner.Err())
 				return
 			}
-			if isClaudeOAuthToken(apiKey) && !auth.ToolPrefixDisabled() {
+			if stripToolPrefix {
 				line = stripClaudeToolPrefixFromStreamLine(line, claudeToolPrefix)
 			}
-			if isClaudeOAuthToken(apiKey) && oauthToolNamesRemapped {
+			if oauthToolNamesRemapped {
 				line = reverseRemapOAuthToolNamesFromStreamLine(line)
 			}
-			chunks := multiAgentResponse.TranslateStream(
-				ctx,
-				to,
-				from,
-				req.Model,
-				originalRef.Bytes(),
-				translationRef.Bytes(),
-				bytes.Clone(line),
-				&param,
-			)
-			for i := range chunks {
-				searchReplay.Observe(ctx, chunks[i])
-				if !sendChunk(cliproxyexecutor.StreamChunk{Payload: chunks[i]}) {
+			if from == to {
+				if !sendChunk(cliproxyexecutor.StreamChunk{Payload: helps.FrameClaudeSSELine(line, terminal)}) {
 					return
+				}
+			} else {
+				chunks := multiAgentResponse.TranslateStream(
+					ctx,
+					to,
+					from,
+					model,
+					originalRef.Bytes(),
+					translationRef.Bytes(),
+					bytes.Clone(line),
+					&param,
+				)
+				for i := range chunks {
+					searchReplay.Observe(ctx, chunks[i])
+					if !sendChunk(cliproxyexecutor.StreamChunk{Payload: chunks[i]}) {
+						return
+					}
 				}
 			}
 			if terminal {
@@ -609,37 +551,54 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 
 // The decoder closes an invalid body. Transfer request references to the stream only on success.
 func (e *ClaudeExecutor) openClaudeStreamBody(ctx context.Context, httpResp *http.Response, cleanupBodies func()) (io.ReadCloser, error) {
-	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		defer cleanupBodies()
-		// Decompress error responses — pass the Content-Encoding value (may be empty)
-		// and let decodeResponseBody handle both header-declared and magic-byte-detected
-		// compression.  This keeps error-path behaviour consistent with the success path.
-		errBody, decErr := decodeResponseBody(httpResp.Body, httpResp.Header.Get("Content-Encoding"))
-		if decErr != nil {
-			helps.RecordAPIResponseError(ctx, e.cfg, decErr)
-			msg := fmt.Sprintf("failed to decode error response body: %v", decErr)
-			helps.LogWithRequestID(ctx).Warn(msg)
-			return nil, statusErr{code: httpResp.StatusCode, msg: msg}
-		}
-		b, readErr := io.ReadAll(errBody)
-		if readErr != nil {
-			helps.RecordAPIResponseError(ctx, e.cfg, readErr)
-			msg := fmt.Sprintf("failed to read error response body: %v", readErr)
-			helps.LogWithRequestID(ctx).Warn(msg)
-			b = []byte(msg)
-		}
-		helps.AppendAPIResponseChunk(ctx, e.cfg, b)
-		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), b))
-		if errClose := errBody.Close(); errClose != nil {
-			log.Errorf("response body close error: %v", errClose)
-		}
-		return nil, statusErr{code: httpResp.StatusCode, msg: string(b)}
+	body, err := e.openClaudeResponseBody(ctx, httpResp, true)
+	if err != nil {
+		cleanupBodies()
 	}
-	decodedBody, err := decodeResponseBody(httpResp.Body, httpResp.Header.Get("Content-Encoding"))
+	return body, err
+}
+
+// decodeResponseBody owns the original body even on decode failure. Return a
+// single owned reader on success and consume non-2xx responses here.
+func (e *ClaudeExecutor) openClaudeResponseBody(ctx context.Context, httpResp *http.Response, logSummary bool) (io.ReadCloser, error) {
+	success := httpResp.StatusCode >= 200 && httpResp.StatusCode < 300
+	body, err := decodeResponseBody(httpResp.Body, httpResp.Header.Get("Content-Encoding"))
 	if err != nil {
 		helps.RecordAPIResponseError(ctx, e.cfg, err)
-		cleanupBodies()
-		return nil, err
+		if success {
+			return nil, err
+		}
+		msg := fmt.Sprintf("failed to decode error response body: %v", err)
+		helps.LogWithRequestID(ctx).Warn(msg)
+		return nil, statusErr{code: httpResp.StatusCode, msg: msg}
 	}
-	return decodedBody, nil
+	if success {
+		return body, nil
+	}
+	defer func() {
+		if errClose := body.Close(); errClose != nil {
+			log.Errorf("response body close error: %v", errClose)
+		}
+	}()
+	b, errRead := io.ReadAll(body)
+	if errRead != nil {
+		helps.RecordAPIResponseError(ctx, e.cfg, errRead)
+		msg := fmt.Sprintf("failed to read error response body: %v", errRead)
+		helps.LogWithRequestID(ctx).Warn(msg)
+		b = []byte(msg)
+	}
+	helps.AppendAPIResponseChunk(ctx, e.cfg, b)
+	if logSummary {
+		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), b))
+	}
+	return nil, statusErr{code: httpResp.StatusCode, msg: string(b)}
+}
+
+// Keep the observed upstream bytes separate from synthetic translation events.
+func (e *ClaudeExecutor) claudeEventReader(ctx context.Context, body io.Reader, contentType string) (io.Reader, bool, error) {
+	events, original, err := helps.ClaudeEventReader(body, contentType)
+	if original != nil {
+		helps.AppendAPIResponseChunk(ctx, e.cfg, original)
+	}
+	return events, original == nil, err
 }

@@ -9,7 +9,7 @@ func (st *claudeToResponsesState) noteOutputIndex(index int, nextSeq func() int)
 		return nil
 	}
 	var out [][]byte
-	if previous := st.OutputIndexes.lastBlock(); st.blockClosed(previous) {
+	if previous := st.OutputIndexes.lastBlock(); st.stream && st.blockClosed(previous) {
 		out = st.finalizeBlock(previous, "completed", nextSeq)
 	}
 	st.OutputIndexes.add(index)
@@ -52,7 +52,9 @@ func (st *claudeToResponsesState) outputItem(index int, status string) []byte {
 		}
 		return buildClaudeResponsesToolItem(st.ToolIdentities, st.FuncNames[index], st.FuncCallIDs[index], args, status)
 	}
-	item, _ = sjson.SetBytes(item, "status", status)
+	if status != "completed" {
+		item, _ = sjson.SetBytes(item, "status", status)
+	}
 	return item
 }
 

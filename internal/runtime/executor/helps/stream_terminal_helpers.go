@@ -165,6 +165,10 @@ func IsJSONStreamProtocolError(payload []byte) bool {
 		return true
 	}
 	eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
+	return jsonStreamErrorFields(payload, eventType)
+}
+
+func jsonStreamErrorFields(payload []byte, eventType string) bool {
 	return eventType == "error" || eventType == "response.failed" ||
 		hasNonNullJSONValue(payload, "error") || hasNonNullJSONValue(payload, "response.error")
 }
@@ -177,4 +181,20 @@ func hasNonNullJSONValue(payload []byte, path string) bool {
 func AwaitingImageCandidates(param any) bool {
 	images, ok := param.(interface{ AwaitingImageCandidates() bool })
 	return ok && images.AwaitingImageCandidates()
+}
+
+// FrameClaudeSSELine copies a borrowed scanner line. The reader exits as
+// soon as message_stop arrives, so it must supply the final blank line.
+func FrameClaudeSSELine(line []byte, terminal bool) []byte {
+	size := len(line) + 1
+	if terminal {
+		size++
+	}
+	data := make([]byte, size)
+	copy(data, line)
+	data[len(line)] = '\n'
+	if terminal {
+		data[len(line)+1] = '\n'
+	}
+	return data
 }
