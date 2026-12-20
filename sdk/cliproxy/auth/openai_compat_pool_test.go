@@ -950,3 +950,30 @@ func TestManagerExecuteStream_OpenAICompatAliasPoolStopsOnInvalidBootstrap(t *te
 		t.Fatalf("stream calls = %v, want only first upstream model", got)
 	}
 }
+
+func TestNativeRealtimeMixedAliasPoolOnlySendsTextToResponses(t *testing.T) {
+	for _, audioFirst := range []bool{true, false} {
+		t.Run(map[bool]string{true: "audio-first", false: "text-first"}[audioFirst], func(t *testing.T) {
+			const alias = "mixed-room"
+			models := []internalconfig.OpenAICompatibilityModel{{Name: "gpt-live-1.2", Alias: alias}, {Name: "text-model", Alias: alias}}
+			if !audioFirst {
+				models[0], models[1] = models[1], models[0]
+			}
+			executor := &openAICompatPoolExecutor{id: "pool"}
+			m := newOpenAICompatPoolTestManager(t, alias, models, executor)
+			reg := registry.GetGlobalRegistry()
+			reg.RegisterClient("pool-auth-"+t.Name(), "pool", []*registry.ModelInfo{
+				{ID: alias, UpstreamID: models[0].Name, Type: "openai-compatibility"},
+				{ID: alias, UpstreamID: models[1].Name, Type: "openai-compatibility"},
+			})
+			for range 3 {
+				if _, err := m.Execute(t.Context(), []string{"pool"}, cliproxyexecutor.Request{Model: alias}, cliproxyexecutor.Options{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := strings.Join(executor.ExecuteModels(), ","); got != "text-model,text-model,text-model" {
+				t.Errorf("mixed alias sent to %q", got)
+			}
+		})
+	}
+}

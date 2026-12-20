@@ -1,13 +1,16 @@
 package handlers
 
 import (
+	"context"
 	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 )
@@ -187,6 +190,59 @@ func BenchmarkImageOnlyModelLookup(b *testing.B) {
 	for b.Loop() {
 		if h.IsImageOnlyModel("gpt-6.3-astra") {
 			b.Fatal("text model misclassified")
+		}
+	}
+}
+
+func TestGetRequestDetails_RejectsNativeAudioOnChatEndpoints(t *testing.T) {
+	h := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
+	for _, model := range registry.GetCodexRealtimeModels() {
+		for _, id := range []string{model.ID, "team/" + model.ID, "team/" + model.ID + "(high)"} {
+			_, _, failure := h.getRequestDetails(nil, id)
+			if failure == nil || failure.StatusCode != http.StatusBadRequest || !strings.Contains(failure.Error.Error(), "/v1/live") {
+				t.Fatalf("no realtime guidance for %q", id)
+			}
+		}
+	}
+}
+
+func TestGetRequestDetails_RegisteredSourceTakesPriorityOverRealtimeName(t *testing.T) {
+	reg := registry.GetGlobalRegistry()
+	h := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
+	audio, text := t.Name()+"-audio", t.Name()+"-text"
+	defer reg.UnregisterClient(audio)
+	defer reg.UnregisterClient(text)
+	reg.RegisterClient(audio, "codex", []*registry.ModelInfo{{ID: "team/voice", UpstreamID: "gpt-live-1.2", Type: registry.CodexRealtimeModelType}})
+	if _, _, failure := h.getRequestDetails(nil, "team/voice(high)"); failure == nil || failure.StatusCode != 400 {
+		t.Fatal("native alias accepted by text endpoint")
+	}
+	reg.RegisterClient(text, "codex", []*registry.ModelInfo{{ID: "team/voice", UpstreamID: "plain-text"}, {ID: "team/gpt-live-1.2", UpstreamID: "plain-text"}})
+	for _, name := range []string{"team/voice", "team/gpt-live-1.2"} {
+		if _, _, failure := h.getRequestDetails(nil, name); failure != nil {
+			t.Errorf("text alias %q rejected: %v", name, failure)
+		}
+	}
+}
+
+func TestGetRequestDetails_AutoSkipsRealtimeGloballyAndForTarget(t *testing.T) {
+	reg := registry.GetGlobalRegistry()
+	id := t.Name()
+	m := coreauth.NewManager(nil, nil, nil)
+	if _, err := m.Register(t.Context(), &coreauth.Auth{ID: id, Provider: "codex", Status: coreauth.StatusActive}); err != nil {
+		t.Fatal(err)
+	}
+	h := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, m)
+	reg.RegisterClient(id, "codex", []*registry.ModelInfo{
+		{ID: "auto-voice", UpstreamID: "gpt-live-1.2", Type: registry.CodexRealtimeModelType, Created: 5000000001},
+		{ID: "auto-text", Type: "codex", Created: 5000000000},
+	})
+	defer reg.UnregisterClient(id)
+	c, _ := gin.CreateTestContext(nil)
+	c.Set(sdkaccess.CredentialTargetAuthIDContextKey, id)
+	for _, ctx := range []context.Context{t.Context(), context.WithValue(t.Context(), "gin", c)} {
+		_, name, err := h.getRequestDetails(ctx, "auto(high)")
+		if err != nil || name != "auto-text(high)" {
+			t.Fatalf("auto resolved %q, error %v", name, err)
 		}
 	}
 }

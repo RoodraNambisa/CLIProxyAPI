@@ -6,13 +6,16 @@
 | 应用自行取帧和音频 | `POST /v1/responses`，传 `video_id` 并回应工具调用 | 支持原生视频的 API 渠道，或使用完整历史的 Codex OAuth |
 | 从 CPA 临时上传一段 MP4 | 先 `POST /v1/files`，再 `POST /v1/responses` | 有模型和读帧权限的官方 Codex OAuth 账号 |
 | Codex Live 语音及视频上行 | `POST /v1/realtime/calls` 或 `POST /v1/live` | 启用 `codex.live-enabled` 的官方 Codex OAuth 凭证 |
-| 项目端实时语音和单路视频上行 | `POST /v1/live/sessions` | 显式配置 `gpt-live-1.2` 的 OpenAI 兼容 API 渠道 |
+| Codex OAuth 直连 Realtime WebSocket | `GET /v1/realtime?model=gpt-realtime-2.1`，升级到 WebSocket | 启用 `codex.live-enabled` 的官方 Codex OAuth 凭证 |
+| 项目端实时语音和单路视频上行 | `POST /v1/live/sessions` | 声明了 `gpt-live-1.2` 的 OpenAI 兼容或 Codex API 渠道 |
 
 客户端调用以上接口使用 CPA 的调用密钥。管理控制台的登录密钥仅用于管理接口。请先确认所用账号、项目和文件的授权范围。模型目录可见、文件上传成功、视频读取成功是三件事。
 
 ## 开关
 
-在「配置面板 → Codex → 短视频与实时会话」按需开启。两个新入口默认关闭，独立于已有的 Codex Live 语音开关。「WebRTC 媒体中继」由两种实时会话共用。旧后端不显示新设置。配置可热更新，修改中继参数只作用于新会话。
+在「配置面板 → Codex → 实时会话与短视频」按需开启。两个实时开关按上游凭证类型划分。Codex OAuth 和项目 API Key 均可使用 `gpt-live-1.2`，各自独立启用，两条 WebRTC 路径共用媒体中继。直接 WebSocket 无需中继。配置可热更新，修改中继参数只作用于新会话。
+
+Codex 客户端用 API Key 登录 CPA 时，密钥用于访问 CPA。普通 Responses 请求由 CPA 调度到合适的账号或渠道。「Codex API」渠道的 `websockets` 控制 Responses WebSocket，不能据此推断上游支持实时语音。项目 Live 的开关是 `multimedia.live-sessions`，默认关闭。
 
 ```yaml
 multimedia:
@@ -109,7 +112,13 @@ jq -n --arg id "$file_id" '{
 
 此模式依赖 [Codex Apps 的视频工具](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.31/docs/codex-video.md)。如果当前连接没有 `video_view`，请由客户端取帧。CPA 不会把已上传的视频转交另一个账号。
 
-## Codex Live 会话
+## Codex OAuth 实时会话
+
+「支持的实时模型」读取 `GET /v0/management/config` 的 `codex-realtime-models`。它展示内置协议能力，账号可用范围还受模型注册、排除规则、前缀和调用方权限限制。普通聊天、Responses 和 compact 请求不能用实时音频模型替代文本模型。
+
+- Live 系列用 WebRTC，可选 `gpt-live-1.2` 和 `gpt-live-1.2-codex` 等。客户端先发 SDP，再用通话 ID 加入控制连接。直接向 `GET /v1/live` 新建 WebSocket 会收到 `realtime_webrtc_required`。
+- Realtime 系列支持 WebRTC，也可以在 `GET /v1/realtime?model=gpt-realtime-2.1` 直接建立 WebSocket。新建连接会按各凭证的别名目标筛选协议。协议不匹配时不会重新向另一类上游提交会话。
+- 为兼容旧客户端，直接 WebSocket 中的 `gpt-live-1-codex` 仍映射到 `gpt-realtime`。WebRTC 中不带版本号的 `gpt-realtime` 仍映射到 `gpt-live-1-codex`。其他新名称按对应的上游模型发送。
 
 打开 `codex.live-enabled` 后，用 CPA 调用密钥向 `POST /v1/realtime/calls` 提交 WebRTC SDP offer。可直接提交 `application/sdp`，也可提交 `application/json`，字段为 `sdp` 和 `session`。使用响应体中的 SDP answer 建立连接，保留 `Location` 里的通话 ID。
 
@@ -117,9 +126,16 @@ jq -n --arg id "$file_id" '{
 - 原调用方可通过 `/v1/live/{call_id}` 或 `/v1/realtime?call_id={call_id}` 加入控制通道。通话结束时用同一密钥调用 `POST /v1/realtime/calls/{call_id}/hangup`。只断开控制通道会保留通话。
 - 直连或中继均可协商 Opus 和单路 H.264 上行。中继使用 `codex.live-media-relay.max-video-kbps` 限制视频码率。收到视频包只表明传输成功。要验证模型理解画面，请让它识别问题中没有透露的内容。遇到 `delegation.created` 时，工作交给接入端处理，CPA 只转发事件。
 
-## GPT-Live-1.2 项目会话
+## 项目 API Key 实时会话
 
-按[官方 WebRTC 指南](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live)生成 SDP。使用启用的 OpenAI 兼容渠道，Base URL 指向上游 API 根目录，例如 `https://api.openai.com/v1`。在该渠道或对应密钥上显式声明 `gpt-live-1.2`。如果使用 Responses 委派，所选密钥还必须单独允许对应原名模型。
+`POST /v1/live/sessions` 使用项目凭证和 JSON 格式的 `transport.sdp`。OAuth 入口使用顶层 `sdp`。两个入口不会自动切换凭证类型，也不会相互重试。
+
+开启「项目 API Key · 实时会话」后，将 Base URL 指向支持 Live 的上游 API 根目录，例如 `https://api.openai.com/v1`。两类渠道各自使用配置的密钥和地址。
+
+- **Codex API** 需要在该渠道的模型列表明确填写原名 `gpt-live-1.2`，别名留空或与原名相同。用其他模型冒充这个名称、只开启 Responses WebSocket、使用默认模型或排除该模型均不会获得此权限。
+- **OpenAI 兼容** 沿用渠道及单个密钥上的模型设置。指定了 Responses 委派时，两类渠道都要求同一密钥同时允许委派模型的原名。
+
+只有实际创建会话才会发送 SDP。CPA 不试拨，不跟随重定向，上游拒绝时返回对应 HTTP 错误状态，不切换渠道或重发。按[官方 WebRTC 指南](https://developers.openai.com/api/docs/guides/voice-webrtc?api=live)的默认行为，OpenAI 项目创建会话时先计 15 秒语音，接通后抵扣。第三方渠道以其计费规则为准。
 
 ```javascript
 // pc 为已配置音频及可选数据通道的 RTCPeerConnection。
