@@ -85,3 +85,24 @@ func TestCheckRejectsAnOversizeFileWithoutGitHistory(t *testing.T) {
 	inspect(false, false)
 	inspect(true, true)
 }
+
+func TestLongBranchRuleChecksBothBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		length, score int
+		metric        string
+	}{
+		{199, 40, ""}, {200, 39, ""}, {200, 40, longBranchMetric}, {222, 79, longBranchMetric}, {200, 80, "branch score"},
+	} {
+		body := strings.Repeat("if a {}\n", tc.score-1) + strings.Repeat("// padding\n", tc.length-tc.score-1)
+		var result report
+		if err := result.scan("s.go", []byte("package x\nfunc f(a bool){\n"+body+"}\n")); err != nil {
+			t.Fatal(err)
+		}
+		if tc.metric == "" && len(result.findings) == 0 {
+			continue
+		}
+		if len(result.findings) != 1 || result.findings[0].metric != tc.metric || result.findings[0].value != tc.score {
+			t.Fatalf("%+v: %v", tc, result.findings)
+		}
+	}
+}

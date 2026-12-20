@@ -18,9 +18,12 @@ import (
 )
 
 const (
-	fileLimit     = 1000
-	functionLimit = 300
-	branchLimit   = 80
+	fileLimit         = 1000
+	functionLimit     = 300
+	branchLimit       = 80
+	longFunctionLines = 200
+	longBranchLimit   = 40
+	longBranchMetric  = "long function branch score"
 )
 
 type finding struct {
@@ -117,11 +120,14 @@ func (r *report) scan(path string, src []byte) error {
 		}
 		r.functions++
 		start := line(root.Pos())
-		if size := line(root.End()) - start + 1; size >= functionLimit {
+		size := line(root.End()) - start + 1
+		if size >= functionLimit {
 			r.findings = append(r.findings, finding{path, parent, "function lines", start, size})
 		}
 		if branches >= branchLimit {
 			r.findings = append(r.findings, finding{path, parent, "branch score", start, branches})
+		} else if size >= longFunctionLines && branches >= longBranchLimit {
+			r.findings = append(r.findings, finding{path, parent, longBranchMetric, start, branches})
 		}
 	}
 	visit(f, "")
@@ -238,11 +244,11 @@ func run(base string, top int, check bool) (bool, error) {
 		}
 	}
 	rows := regressions(r.findings, previous.findings)
-	fmt.Printf("%d files, %d functions. Thresholds: %d file lines, %d function lines, %d branch score.\n", r.files, r.functions, fileLimit, functionLimit, branchLimit)
+	fmt.Printf("%d files, %d functions. Thresholds: %d file lines, %d function lines, %d branch score, %d branch score for functions of %d+ lines.\n", r.files, r.functions, fileLimit, functionLimit, branchLimit, longBranchLimit, longFunctionLines)
 	if base != "" {
 		fmt.Printf("New or larger since %s: %d\n", base, len(rows))
 	}
-	for _, metric := range []string{"file lines", "function lines", "branch score"} {
+	for _, metric := range []string{"file lines", "function lines", "branch score", longBranchMetric} {
 		count := 0
 		for _, f := range rows {
 			if f.metric != metric {
