@@ -1,0 +1,163 @@
+package openai
+
+import (
+	"fmt"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/session"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
+	"github.com/tidwall/gjson"
+)
+
+func (f *steeringFixture) interruptResponse(id string, tokens int) {
+	f.t.Helper()
+	f.control(fmt.Sprintf(`{"type":"response.interrupt","response_id":%q,"mode":"discard_partial_items"}`, id))
+	f.forward(fmt.Sprintf(`{"type":"response.interrupt.accepted","response_id":%q}`, id))
+	f.forward(fmt.Sprintf(`{"type":"response.output_item.interrupted","response_id":%q}`, id))
+	f.forward(fmt.Sprintf(`{"type":"response.incomplete","response":{"id":%q,"status":"incomplete","incomplete_details":{"reason":"interrupted"},"usage":{"total_tokens":%d},"output":[{"type":"function_call","call_id":"partial","name":"discard","arguments":"{}"}]}}`, id, tokens))
+}
+
+func TestResponsesResumeInterruptedParent(t *testing.T) {
+	for _, steering := range []bool{true, false} {
+		for _, first := range []bool{true, false} {
+			t.Run(fmt.Sprintf("steering=%t/first=%t", steering, first), func(t *testing.T) {
+				f := newSteeringUsageFixture(t, steering, 10, "raw", `{"type":"response.create","model":"gpt-5.4","input":[{"role":"user","content":"old-input"}]}`)
+				defer f.closeAndWait()
+				id := "r1"
+				if !first {
+					f.forward(`{"type":"response.completed","response":{"id":"r1","status":"completed","output":[],"usage":{"total_tokens":3}}}`)
+					f.send(f.client, `{"type":"response.create","model":"gpt-5.4","previous_response_id":"r1","input":[{"role":"user","content":"second"}]}`)
+					f.read(f.upstream, "response.create")
+					f.forward(`{"type":"response.created","response":{"id":"r2","output":[]}}`)
+					id = "r2"
+				}
+				f.interruptResponse(id, 7)
+				f.checkDeliveredInterrupt(id)
+				f.send(f.client, fmt.Sprintf(`{"type":"response.create","model":"gpt-5.4","previous_response_id":%q,"input":[{"role":"user","content":"new-input"}]}`, id))
+				got := f.read(f.upstream, "response.create")
+				if gjson.Get(got, "previous_response_id").Str != id || gjson.Get(got, "input.#").Int() != 1 || gjson.Get(got, "input.0.content").Str != "new-input" || strings.Contains(got, "old-input") || strings.Contains(got, "partial") {
+					t.Fatal("continuation must contain only the incoming delta and explicit parent")
+				}
+				f.forward(`{"type":"response.created","response":{"id":"child"}}`)
+				f.forward(`{"type":"response.completed","response":{"id":"child","status":"completed","output":[],"usage":{"total_tokens":11}}}`)
+				cnt := 2
+				if !first {
+					cnt++
+				}
+				f.checkTraffic(0, cnt)
+				for i := 0; i < cnt; i++ {
+					select {
+					case r := <-f.stats.events:
+						if r.Failed {
+							t.Fatal("control marked as failure")
+						}
+						if i == cnt-2 && (r.Execution.IncompleteReason != usage.IncompleteInterrupted || r.Execution.Status != usage.StatusIncomplete || r.Detail.TotalTokens != 7) {
+							t.Fatal("interruption accounting lost")
+						}
+						if i == cnt-1 && (r.Detail.TotalTokens != 11 || r.Execution.Status != usage.StatusCompleted) {
+							t.Fatal("continuation accounting lost")
+						}
+					case <-time.After(3 * time.Second):
+						t.Fatal("missing usage")
+					}
+				}
+				if f.connections.Load() != 1 {
+					t.Fatal("redialed upstream")
+				}
+				f.send(f.client, fmt.Sprintf(`{"type":"response.create","model":"gpt-5.4","previous_response_id":%q,"input":[]}`, id))
+				if gjson.Get(f.read(f.client, "error"), "error.code").Str != "previous_response_not_found" {
+					t.Fatal("expired interrupted reference was not rejected")
+				}
+			})
+		}
+	}
+}
+
+func TestResponsesResumeRejectsForeignOwner(t *testing.T) {
+	var epoch atomic.Uint64
+	c := &responsesWebsocketConversation{affinity: &session.BindingSignal{}}
+	parent := interruptedResponse{scope: c.scope.Key(), id: "r", binding: core.WebsocketBinding{AuthID: "a", InstanceID: "one"}, model: "m"}
+	check := func(auth, version, model string) bool {
+		return parent.matches(c, []byte(fmt.Sprintf(`{"model":%q}`, model)), auth, version, &epoch)
+	}
+	if !check("a", "one", "m") || check("a", "two", "m") || check("b", "one", "m") || check("a", "one", "other") {
+		t.Fatal("credential or model was not checked")
+	}
+	epoch.Add(1)
+	if check("a", "one", "m") {
+		t.Fatal("new epoch reused a stale ID")
+	}
+	parent.epoch = epoch.Load()
+	c.scope.ThreadID = "other"
+	if check("a", "one", "m") {
+		t.Fatal("cross-thread interrupted parent")
+	}
+	c.scope.ThreadID = ""
+	c.affinity.Revoke()
+	if check("a", "one", "m") {
+		t.Fatal("manual unbind did not invalidate parent")
+	}
+}
+
+func TestResponsesResumeWithoutSuccessfulTranscript(t *testing.T) {
+	f := newSteeringFixture(t, false, 6)
+	defer f.closeAndWait()
+	f.interruptResponse("r1", 7)
+	f.send(f.client, `{"type":"response.append","previous_response_id":"r1","input":[{"role":"user","content":"first"}]}`)
+	if got := f.read(f.upstream, "response.create"); gjson.Get(got, "previous_response_id").Str != "r1" || gjson.Get(got, "model").Str != "gpt-5.4" {
+		t.Fatal("missing model on first continuation")
+	}
+	f.forward(`{"type":"response.created","response":{"id":"second"}}`)
+	f.interruptResponse("second", 5)
+	f.send(f.client, `{"type":"response.create","model":"gpt-5.4","previous_response_id":"second","input":[]}`)
+	if got := f.read(f.upstream, "response.create"); gjson.Get(got, "previous_response_id").Str != "second" {
+		t.Fatal("consecutive interruptions lost the next ID")
+	}
+	f.forward(`{"type":"response.completed","response":{"id":"finished","output":[],"status":"completed"}}`)
+	f.checkTraffic(0, 3)
+}
+
+func TestResponsesResumeDoesNotAllowIdleSteerOrForeignModel(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		steering  bool
+	}{
+		{"steer", `{"type":"response.steer","previous_response_id":"r1","input":"next"}`, true},
+		{"model", `{"type":"response.create","previous_response_id":"r1","input":[],"model":"gpt-5.5"}`, false},
+		{"scope", `{"type":"response.create","previous_response_id":"r1","input":[],"model":"gpt-5.4","client_metadata":{"x-codex-turn-metadata":{"thread_id":"foreign"}}}`, false},
+		{"space", `{"type":"response.create","previous_response_id":" r1","input":[],"model":"gpt-5.4"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSteeringFixture(t, tc.steering, 6)
+			defer f.closeAndWait()
+			f.interruptResponse("r1", 7)
+			f.send(f.client, tc.raw)
+			if gjson.Get(f.read(f.client, "error"), "error.code").Str != "previous_response_not_found" {
+				t.Fatal("wrong rejection")
+			}
+			f.checkTraffic(0, 1)
+		})
+	}
+}
+
+func TestResponsesResumeReusedIDDoesNotReviveOlderSuccess(t *testing.T) {
+	f := newSteeringFixture(t, false, 9)
+	defer f.closeAndWait()
+	f.forward(`{"type":"response.completed","response":{"id":"r1","status":"completed","output":[]}}`)
+	f.send(f.client, `{"type":"response.create","model":"gpt-5.4","previous_response_id":"r1","input":[]}`)
+	f.read(f.upstream, "response.create")
+	f.forward(`{"type":"response.created","response":{"id":"r1","output":[]}}`)
+	f.interruptResponse("r1", 3)
+	f.send(f.client, `{"type":"response.create","model":"gpt-5.4","previous_response_id":"r1","input":[]}`)
+	f.read(f.upstream, "response.create")
+	f.forward(`{"type":"response.created","response":{"id":"r3"}}`)
+	f.forward(`{"type":"response.completed","response":{"id":"r3","status":"completed","output":[]}}`)
+	f.send(f.client, `{"type":"response.create","model":"gpt-5.4","previous_response_id":"r1","input":[]}`)
+	if gjson.Get(f.read(f.client, "error"), "error.code").Str != "previous_response_not_found" {
+		t.Fatal("stale ID was still routed")
+	}
+}

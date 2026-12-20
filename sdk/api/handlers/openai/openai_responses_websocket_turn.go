@@ -66,6 +66,7 @@ func (s *responsesWebsocketConnection) handleTurn(c *gin.Context, live *OpenAIRe
 		s.writer.finishCapture("failed")
 		return errWrite == nil, nil
 	}
+	request = s.socket.resume.withModel(request)
 	conversation, payload, warmParent := s.conversations.selectTurn(c, request, captureModel)
 	if session != nil {
 		s.writer.beginCapture(session, capture.seed, message, c.Request.Header, capture.upgrade)
@@ -89,10 +90,13 @@ func (s *responsesWebsocketConnection) handleTurn(c *gin.Context, live *OpenAIRe
 		appendWebsocketTimelineEvent(s.timeline, "request", payload, time.Now(), util.PromptCacheLogForGin(c))
 	}
 	route := s.planRoute(h, conversation, payload, fixedTargetID, warmParent != nil)
+	s.socket.resume = nil
 	local := shouldHandleResponsesWebsocketPrewarmLocally(payload, route.allowIncremental)
 	input := responsesWebsocketTurnInput{initialSteer: initialSteer, epoch: message.epoch}
 	var failure *interfaces.ErrorMessage
 	switch {
+	case route.interruptedParent:
+		input.request, input.history, failure = normalizeInterruptedResponse(payload, route.allowIncremental && len(initialSteer) == 0)
 	case warmParent != nil && s.socket.bound.AuthID == "":
 		input.request, input.history, failure = normalizePrewarmFollowup(payload, warmParent)
 	case local && s.socket.bound.AuthID == "":
@@ -186,6 +190,9 @@ func (s *responsesWebsocketConnection) executeTurn(c *gin.Context, h *OpenAIResp
 		return err
 	}
 	route.settlePin(conversation, turn, s.socket.bound.AuthID, failure)
+	if failure == nil && !tools.succeeded && readCtx.Err() == nil && s.writer.terminalWritten {
+		s.rememberInterruption(conversation, turn, model, input.epoch)
+	}
 	if failure == nil && tools.succeeded {
 		if conversation.scope.Kind != "prewarm" {
 			tools.commit()
