@@ -34,6 +34,7 @@ type Record struct {
 	AuthID               string
 	AuthIndex            string
 	Source               string
+	SourceIsAccount      bool // The source came from account metadata, never a key fallback.
 	RequestServiceTier   string
 	ServiceTierSource    string
 	EffectiveServiceTier string

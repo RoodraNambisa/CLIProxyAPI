@@ -44,6 +44,25 @@ func (h *AttemptHistory) At(i int) AttemptDetail {
 	return h.entries[i].detail()
 }
 
+// MatchesAuth checks already normalized credential indexes without expanding
+// an attempt into a display record (which allocates duration and error fields).
+// The caller supplies a lower-case search term and any matching catalog indexes.
+func (h *AttemptHistory) MatchesAuth(term string, indexes map[string]struct{}) bool {
+	if h == nil || term == "" {
+		return false
+	}
+	for i := range h.entries {
+		index := h.entries[i].index[:]
+		if index[0] == 0 {
+			continue
+		}
+		if _, ok := indexes[string(index)]; ok || bytes.Contains(index, []byte(term)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h AttemptHistory) MarshalJSON() ([]byte, error) {
 	// All text below is a validated hex index or a fixed ASCII enum. Encode
 	// directly to avoid allocating strings and duration pointers per entry.

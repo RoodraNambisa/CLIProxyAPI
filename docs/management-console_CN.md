@@ -34,9 +34,48 @@
 
 首次查询 `GET /usage/details` 时用 `from` 和 `to` 限定请求开始时间，含起点、排除终点。点「刷新」会保留筛选条件，以当前时间重新计算窗口并回到首页。
 
-有下一页时，服务端返回 `next_offset` 和字符串 `snapshot`。继续查询时保持时间范围、排序和筛选条件不变，将这两个值分别原样传入 `offset` 和 `snapshot`。这样，早已发起但在翻页期间才完成的请求会留到下一次刷新展示。服务端只校验统计实例和记录序号，客户端无需解析该字符串。
+| 想查什么 | 传入的条件 |
+| --- | --- |
+| 请求、会话、账号或渠道 | 请求头 `X-CPA-Usage-Search`，取一个去除首尾空白的 UTF-8 字符串，使用无填充 Base64URL 编码。原文上限 256 字节 |
+| 已知完整 CPA 日志请求 ID | 优先使用 `X-CPA-Usage-Request-ID` 请求头，原文最长 128 字节，使用无填充 Base64URL 编码。区分大小写，精确匹配，使用已有索引 |
+| 哪个客户端在调用 | 用 `GET /usage/facets?kind=caller&limit=100` 获取候选，将选中项的 `value` 原样传给 `caller_id`，显示时使用 `label`。查询候选可用同一搜索请求头 |
+| 哪个上游凭证处理 | `auth_index` 精确匹配明细上的凭证。综合搜索也检查各次重试保留下来的凭证索引 |
+| 当时记录的来源 | 从 `GET /usage/facets?kind=source` 选择来源，使用 `X-CPA-Usage-Source` 请求头精确匹配。原文最长 2048 字节，使用无填充 Base64URL 编码 |
+| 请求路径、模型或结果 | `request_path` 按子串过滤，`model` 精确匹配，`failed` 取 `true` 或 `false` |
+
+综合搜索按字面子串匹配，忽略大小写。范围包括 CPA、客户端和上游请求 ID，会话与父会话 ID，图片批次 ID，凭证索引、管理 ID、邮箱、文件名、渠道及父渠道、调用密钥备注与可见尾号，模型、上游返回模型、请求方法与路径、客户端 IP 和错误代码或类别。只查询所选时间内仍保留的明细和可解析的目录名称。未采集的 ID、完整密钥、请求正文和错误正文不参与匹配。
+
+新记录用 `source_is_account` 标明来源来自账号资料。对已移除的凭证，如果旧记录无法证明来源是账号，综合搜索会跳过该来源，可用凭证索引或请求 ID 定位。文件名按末段匹配，搜索时省略目录。
+
+一条记录只需匹配关键词涉及的任一字段，其他筛选条件必须同时满足。筛选完成后才分页。明细中的调用密钥均以脱敏标签返回，筛选时使用候选项的 `value`。带有 `source_masked: true` 的来源只供展示，不能作为精确 `source` 回传或用来推断上游凭证名称。同一邮箱可以对应多个凭证。
+
+先检查 `search_supported`、`caller_filter_supported`、`request_id_supported` 和 `source_header_supported`。使用综合搜索、调用密钥或来源请求头时，每页分别核对 `search_applied`、`caller_filter_applied`、`source_header_applied`。精确查找 CPA 日志请求 ID 时，逐条核对原始 `request_id`，客户端或上游的 ID 不可替代。未通过校验时丢弃该页并暂停导出，避免旧服务或代理忽略筛选条件。
+
+精确查找时，如 `request_id_header_supported` 为真，使用请求头并核对 `request_id_header_applied`。旧后端只声明 `request_id_supported` 时仍可用 `request_id` 查询参数查找公开 ID。两种方式同时指定会返回 400。
+
+查找上游凭证（`GET /usage/auths?paged=true`）、记录来源和调用密钥候选项时也可以使用 `X-CPA-Usage-Search`。发送搜索头后只使用明确返回 `search_applied: true` 的远程候选项。来源列表先移除受保护的值，再匹配、计数和排序。Base64URL 仅用于编码，请勿记录这些请求头。
+
+重复或无效的筛选请求头、无效的 `caller_id`、同时指定 `api` 和 `caller_id`，或同时传入 `source` 和 `X-CPA-Usage-Source` 会返回 400。调用密钥的最后一条历史记录清除后，新查询没有匹配项。此时沿用原快照翻页会返回 409。
+
+有下一页时，服务端返回 `next_offset` 和字符串 `snapshot`。继续查询时保持时间范围、排序和筛选条件不变，将这两个值分别原样传入 `offset` 和 `snapshot`。这样，早已发起但在翻页期间才完成的请求会留到下一次刷新展示。搜索匹配的凭证或调用方集合变化时，旧快照失效。客户端无需解析该字符串。
 
 重启、清空、导入或清理历史后，旧的分页标记可能失效。收到 `409 usage_detail_snapshot_expired` 时，丢弃已加载的页面和标记，从首页重新查询。格式无效时返回 `400`。旧版客户端省略 `snapshot` 仍可按当前位置翻页。
+
+### 上游结束原因
+
+请求明细的 `execution.status` 记录单次上游响应如何结束。返回 `incomplete` 时，看 `execution.incomplete_reason`。同一轮对话可能包含多次响应，每次响应可以有独立的用量。
+
+| 原因 | 含义 |
+| --- | --- |
+| `steered` | 上游收到新输入，在安全位置结束这次响应。是否已接续要看后续的 `response.created` |
+| `interrupted` | 上游报告响应被中断。仅凭该值无法确定由谁触发 |
+| `max_messages` | 达到消息数上限 |
+| `max_output_tokens` | 达到输出 Token 上限，包含上游的 `max_tokens` 写法 |
+| `content_filter` | 内容过滤 |
+| `reasoning_deadline_exceeded` | 持续推理达到时限 |
+| `other` 或缺失 | 原因未知。历史记录不根据耗时、Token 或下一条请求猜测原因 |
+
+结束原因和传输结果分别记录。CSV 里的 `result` 保留原有成功和失败分类，查看单次响应请用 `execution_status` 和 `execution_incomplete_reason`。详见 [Responses WebSocket 事件](https://developers.openai.com/api/reference/resources/responses/websocket-events#response.steer)。
 
 ### 输出速度
 
@@ -125,8 +164,13 @@ TPS 表示一条 Usage 记录每秒产生的输出 Token 数。单次取 `output
 
 ## 修改代码时从哪里开始
 
+在仓库根目录运行 `go run ./tools/structure` 查看较大的文件和函数。开发分支上运行 `go run ./tools/structure --base main` 只检查相对本地基线新增或变大的条目。阈值为文件 1,000 行、函数 300 行、分支分数 80。分支分数用于安排审查顺序，拆分时先找清晰的状态归属和生命周期。测试和生成文件不计入。命令仅读取源码和本地 Git 对象。
+
 | 变更 | 实现与回归 |
 | --- | --- |
+| 请求明细查询 | [请求头和目录](../internal/api/handlers/management/usage_search.go) · [调用方候选](../internal/api/handlers/management/usage_callers.go) · [匹配与并发扫描](../internal/usage/query_search.go) · [翻页](../internal/usage/query_search_page.go) |
+| Codex 流式请求 | [HTTP 请求准备](../internal/runtime/executor/codex_http_preparation.go) · [HTTP 流](../internal/runtime/executor/codex_http_stream.go) · [WebSocket 连接](../internal/runtime/executor/codex_websocket_connection.go) · [事件循环](../internal/runtime/executor/codex_websocket_stream.go) |
+| WebSocket 轮次与中断 | [控制帧](../sdk/api/handlers/openai/responses_websocket_control.go) · [上游状态](../sdk/cliproxy/executor/websocket_control.go) · [控制帧交付测试](../sdk/api/handlers/openai/responses_control_delivery_test.go) |
 | 增加管理路由或能力标记 | [管理路由](../internal/api/server_management.go) · [能力摘要](../internal/api/handlers/management/config_basic.go) · [路由与文档校验](../internal/api/management_tasks_contract_test.go) |
 | 配置加载、保存与热更新 | [加载](../internal/config/config_load.go) · [路由字段](../internal/config/config_routing.go) · [保存](../internal/config/config_save.go) · [合并 YAML](../internal/config/config_yaml_merge.go) · [服务重载](../sdk/cliproxy/service_reload.go) |
 | 凭证列表与渠道更新 | [文件查找](../internal/api/handlers/management/auth_files_lookup.go) · [文件摘要](../internal/api/handlers/management/auth_files_summary.go) · [渠道配置](../internal/api/handlers/management/provider_credentials.go) |

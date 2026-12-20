@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -45,51 +46,46 @@ func (h *Handler) RefreshAuthFiles(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "select one target, up to 500 names, or all"})
 		return
 	}
-	if input.Name != "" {
-		input.Names = []string{input.Name}
-	}
-	if input.AuthIndex != "" {
-		info, ok := manager.UsageAuthInfoByIndex(input.AuthIndex)
-		if !ok || input.Name != "" && input.Name != info.Name && input.Name != info.ID {
+	var targets []coreauth.OAuthRefreshTarget
+	switch {
+	case input.All:
+		targets = manager.SnapshotOAuthRefreshTargets()
+	case input.AuthIndex != "":
+		// Keep the exact index owner. Looking it up again by name can select
+		// another credential whose file name happens to match this ID.
+		a, ok := manager.GetByAuthIndex(input.AuthIndex)
+		if !ok || input.Name != "" && input.Name != a.ID && input.Name != strings.TrimSpace(a.FileName) {
 			c.JSON(404, gin.H{"error": "credential not found"})
 			return
 		}
-		input.Names = []string{info.ID}
-	}
-	if !input.All && len(input.Names) == 0 {
-		c.JSON(400, gin.H{"error": "missing refresh targets"})
-		return
-	}
-	type target struct{ id, name, instance string }
-	targets := make([]target, 0, len(input.Names))
-	seen := map[string]bool{}
-	add := func(name string, a *coreauth.Auth) {
-		item := target{name: name}
-		if a != nil {
-			if seen[a.ID] {
-				return
-			}
-			seen[a.ID] = true
-			item.id, item.instance = a.ID, a.RuntimeInstanceID()
+		if len(a.ID) > 512 {
+			c.JSON(400, gin.H{"error": "invalid credential name"})
+			return
 		}
-		targets = append(targets, item)
-	}
-	if input.All {
-		for _, info := range manager.ListUsageAuthInfos() {
-			if info.AccountType == "api_key" || info.Provider == "chatgpt-web" {
-				continue
-			}
-			a, _ := manager.GetByID(info.ID)
-			add(info.Name, a)
+		targets = []coreauth.OAuthRefreshTarget{a.OAuthRefreshTarget(a.ID)}
+	default:
+		if input.Name != "" {
+			input.Names = []string{input.Name}
 		}
-	} else {
+		if len(input.Names) == 0 {
+			c.JSON(400, gin.H{"error": "missing refresh targets"})
+			return
+		}
+		targets = make([]coreauth.OAuthRefreshTarget, 0, len(input.Names))
+		seen := make(map[string]bool, len(input.Names))
 		for _, name := range input.Names {
 			name = strings.TrimSpace(name)
 			if name == "" || len(name) > 512 {
 				c.JSON(400, gin.H{"error": "invalid credential name"})
 				return
 			}
-			add(name, h.findManagedAuthWithManager(name, manager))
+			a := h.findManagedAuthWithManager(name, manager)
+			if a == nil {
+				targets = append(targets, coreauth.OAuthRefreshTarget{Name: name})
+			} else if !seen[a.ID] {
+				seen[a.ID] = true
+				targets = append(targets, a.OAuthRefreshTarget(name))
+			}
 		}
 	}
 	ctx := c.Request.Context()
@@ -99,29 +95,7 @@ func (h *Handler) RefreshAuthFiles(c *gin.Context) {
 	for range min(3, len(targets)) {
 		workers.Go(func() {
 			for i := range jobs {
-				item := targets[i]
-				result := refreshOutcome{Name: item.name, Code: "not_found"}
-				if a, ok := manager.GetByID(item.id); ok && item.instance != "" {
-					if a.RuntimeInstanceID() != item.instance {
-						result.Code = "changed"
-					} else {
-						err := manager.ForceRefreshOAuth(ctx, a)
-						switch {
-						case err == nil:
-							result.OK = true
-							result.Code = "refreshed"
-						case errors.Is(err, coreauth.ErrOAuthRefreshUnsupported):
-							result.Code = "unsupported"
-						case errors.Is(err, coreauth.ErrOperatorCredentialDisabled):
-							result.Code = "disabled"
-						case errors.Is(err, coreauth.ErrVerificationConflict):
-							result.Code = "changed"
-						default:
-							result.Code = "refresh_failed"
-						}
-					}
-				}
-				results[i] = result
+				results[i] = refreshAuthTarget(ctx, manager, targets[i])
 			}
 		})
 	}
@@ -141,4 +115,32 @@ func (h *Handler) RefreshAuthFiles(c *gin.Context) {
 		ok = ok && item.OK
 	}
 	c.JSON(http.StatusOK, gin.H{"ok": ok, "results": results})
+}
+
+func refreshAuthTarget(ctx context.Context, manager *coreauth.Manager, target coreauth.OAuthRefreshTarget) refreshOutcome {
+	result := refreshOutcome{Name: target.Name}
+	a, ok := manager.GetByID(target.ID)
+	if !ok || target.InstanceID == "" {
+		result.Code = "not_found"
+		return result
+	}
+	if a.RuntimeInstanceID() != target.InstanceID {
+		result.Code = "changed"
+		return result
+	}
+	err := manager.ForceRefreshOAuth(ctx, a)
+	switch {
+	case err == nil:
+		result.OK = true
+		result.Code = "refreshed"
+	case errors.Is(err, coreauth.ErrOAuthRefreshUnsupported):
+		result.Code = "unsupported"
+	case errors.Is(err, coreauth.ErrOperatorCredentialDisabled):
+		result.Code = "disabled"
+	case errors.Is(err, coreauth.ErrVerificationConflict):
+		result.Code = "changed"
+	default:
+		result.Code = "refresh_failed"
+	}
+	return result
 }

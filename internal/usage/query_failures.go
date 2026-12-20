@@ -37,7 +37,7 @@ func (v *usageFailureCounts) init() {
 	v.hours = make(map[int64]int64)
 }
 
-func (v *usageFailureCounts) add(model string, detail RequestDetail, delta int64) {
+func (v *usageFailureCounts) add(model string, detail *RequestDetail, delta int64) {
 	if !detail.Failed || detail.ImageAggregation.Role == "attempt" {
 		return
 	}
@@ -290,7 +290,7 @@ func (s *RequestStatistics) failureSummaryLocked(ctx context.Context, query Fail
 			if !ok || !detail.Failed || !query.TimeRange.contains(detail.Timestamp) || query.API != "" && query.API != location.API || query.Model != "" && query.Model != location.Model || query.Source != "" && query.Source != strings.TrimSpace(detail.Source) {
 				continue
 			}
-			counts.add(location.Model, detail, 1)
+			counts.add(location.Model, &detail, 1)
 		}
 	}
 	return counts.snapshotContext(ctx)

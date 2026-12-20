@@ -32,6 +32,13 @@ func sameArchiveValue(a, b *archiveValue) bool {
 	if left.Timing == (performanceTotals{}) || right.Timing == (performanceTotals{}) {
 		left.Timing = right.Timing
 	}
+	// Legacy archives omitted both fallback counters. A zero request count
+	// alone is meaningful when only auxiliary rows used the fallback.
+	if (left.APIFallbackRows == 0 && left.APIFallbackRequests == 0) ||
+		(right.APIFallbackRows == 0 && right.APIFallbackRequests == 0) {
+		left.APIFallbackRows = right.APIFallbackRows
+		left.APIFallbackRequests = right.APIFallbackRequests
+	}
 	left.First = left.First.UTC()
 	left.LastUsedAt = left.LastUsedAt.UTC()
 	right.First = right.First.UTC()

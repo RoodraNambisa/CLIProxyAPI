@@ -3,14 +3,17 @@ package management
 import (
 	"cmp"
 	"container/list"
+	"context"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
@@ -41,7 +44,10 @@ type usageAuthPageQuery struct {
 }
 
 type usageAuthPaginationCache struct {
-	mu              sync.Mutex
+	mu sync.Mutex
+	// A key-only reload changes which names are visible. Do not keep the
+	// superseded configuration alive for the lifetime of cached rows.
+	config          weak.Pointer[config.Config]
 	manager         *coreauth.Manager
 	catalogRevision uint64
 	stats           *usage.RequestStatistics
@@ -113,7 +119,7 @@ func (cache *usageAuthPaginationCache) storeLocked(key string, rows []usageAuthR
 	}
 }
 
-func (h *Handler) queryUsageAuthRows(stats *usage.RequestStatistics, query usage.AuthUsageQuery, page usageAuthPageQuery, includeCost bool) ([]usageAuthRow, map[string]usage.AuthCost) {
+func (h *Handler) queryUsageAuthRows(ctx context.Context, stats *usage.RequestStatistics, query usage.AuthUsageQuery, page usageAuthPageQuery, includeCost bool) ([]usageAuthRow, map[string]usage.AuthCost, error) {
 	var snapshots []usage.AuthUsageSnapshot
 	var costs map[string]usage.AuthCost
 	if stats != nil {
@@ -129,22 +135,36 @@ func (h *Handler) queryUsageAuthRows(stats *usage.RequestStatistics, query usage
 		summaries[summary.AuthIndex] = summary
 	}
 	rows := h.mergeUsageAuthRows(query.AuthIndexes, summaries)
+	// Filter and sort only the private projection, never the shared catalog.
+	if len(rows) > 0 {
+		redactor, err := h.usageIdentityRedactor(ctx, stats)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i := range rows {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+			redactor.redact(&rows[i].Info)
+		}
+	}
 	if page.Enabled {
 		rows = filterUsageAuthRows(rows, page)
 		sortUsageAuthRows(rows, page)
 	}
-	return rows, costs
+	return rows, costs, nil
 }
 
-func (h *Handler) cachedUsageAuthRows(timeRange usage.TimeRange, authIndexes []string, query usageAuthPageQuery) []usageAuthRow {
+func (h *Handler) cachedUsageAuthRows(ctx context.Context, timeRange usage.TimeRange, authIndexes []string, query usageAuthPageQuery) ([]usageAuthRow, error) {
 	if h == nil {
-		return nil
+		return nil, nil
 	}
 	manager := h.routingSnapshot().manager
 	stats := h.usageStatisticsSnapshot()
 	cache := &h.usageAuthPagination
 	key := usageAuthQueryCacheKey(query, timeRange, authIndexes)
 	for attempt := 0; attempt < 3; attempt++ {
+		cfg := weak.Make(h.currentConfig())
 		catalogRevision := uint64(0)
 		if manager != nil {
 			catalogRevision = manager.ManagementAuthCatalogRevision()
@@ -155,16 +175,19 @@ func (h *Handler) cachedUsageAuthRows(timeRange usage.TimeRange, authIndexes []s
 		}
 
 		cache.mu.Lock()
-		if cache.manager == manager && cache.catalogRevision == catalogRevision && cache.stats == stats && cache.usageVersion == usageVersion {
+		if cache.config == cfg && cache.manager == manager && cache.catalogRevision == catalogRevision && cache.stats == stats && cache.usageVersion == usageVersion {
 			if rows, ok := cache.lookupLocked(key); ok {
 				cache.mu.Unlock()
-				return rows
+				return rows, nil
 			}
 		}
 		cache.mu.Unlock()
 
 		usageQuery := usage.AuthUsageQuery{TimeRange: timeRange, AuthIndexes: authIndexes}
-		rows, _ := h.queryUsageAuthRows(stats, usageQuery, query, false)
+		rows, _, err := h.queryUsageAuthRows(ctx, stats, usageQuery, query, false)
+		if err != nil {
+			return nil, err
+		}
 
 		latestCatalogRevision := uint64(0)
 		if manager != nil {
@@ -175,36 +198,37 @@ func (h *Handler) cachedUsageAuthRows(timeRange usage.TimeRange, authIndexes []s
 		if latestStats != nil {
 			latestUsageVersion = latestStats.Meta().Version
 		}
-		if latestCatalogRevision != catalogRevision || latestStats != stats || latestUsageVersion != usageVersion {
+		if weak.Make(h.currentConfig()) != cfg || latestCatalogRevision != catalogRevision || latestStats != stats || latestUsageVersion != usageVersion {
 			stats = latestStats
 			if attempt < 2 {
 				continue
 			}
-			return rows
+			return rows, nil
 		}
 
 		cache.mu.Lock()
-		if cache.manager == manager && cache.stats == stats &&
+		if cache.config == cfg && cache.manager == manager && cache.stats == stats &&
 			(cache.catalogRevision > catalogRevision || cache.usageVersion > usageVersion) {
 			if cached, ok := cache.lookupLocked(key); ok {
 				cache.mu.Unlock()
-				return cached
+				return cached, nil
 			}
 			cache.mu.Unlock()
-			return rows
+			return rows, nil
 		}
-		if cache.manager != manager || cache.catalogRevision != catalogRevision || cache.stats != stats || cache.usageVersion != usageVersion {
+		if cache.config != cfg || cache.manager != manager || cache.catalogRevision != catalogRevision || cache.stats != stats || cache.usageVersion != usageVersion {
 			cache.resetLocked(manager, catalogRevision, stats, usageVersion)
+			cache.config = cfg
 		}
 		if cached, ok := cache.lookupLocked(key); ok {
 			cache.mu.Unlock()
-			return cached
+			return cached, nil
 		}
 		cache.storeLocked(key, rows)
 		cache.mu.Unlock()
-		return rows
+		return rows, nil
 	}
-	return nil
+	return nil, nil
 }
 
 func parseUsageAuthPageQuery(c *gin.Context) (usageAuthPageQuery, bool) {
@@ -237,6 +261,14 @@ func parseUsageAuthPageQuery(c *gin.Context) (usageAuthPageQuery, bool) {
 		query.PageSize = value
 	}
 	query.Search = strings.TrimSpace(c.Query("q"))
+	if len(c.Request.Header.Values(usageSearchHeader)) != 0 {
+		c.Header("Cache-Control", "no-store")
+		text, ok := usageSearchText(c)
+		if !ok {
+			return usageAuthPageQuery{}, false
+		}
+		query.Search = text
+	}
 	if len(query.Search) > maxUsageAuthSearchBytes {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid q"})
 		return usageAuthPageQuery{}, false
@@ -352,18 +384,12 @@ func usageAuthStatusMatches(row usageAuthRow, statuses map[string]struct{}) bool
 }
 
 func usageAuthSearchMatches(row usageAuthRow, search string) bool {
-	values := [...]string{
-		row.Summary.AuthIndex,
-		row.Info.ID,
-		row.Info.Name,
-		row.Info.Provider,
-		row.Info.Label,
-		row.Info.Status,
-		row.Info.AccountType,
-		row.Info.Account,
-		row.Info.Email,
+	for _, value := range [...]string{row.Summary.AuthIndex, row.Info.Status, row.Info.AccountType} {
+		if strings.Contains(strings.ToLower(value), search) {
+			return true
+		}
 	}
-	for _, value := range values {
+	for _, value := range row.Info.searchFields() {
 		if strings.Contains(strings.ToLower(value), search) {
 			return true
 		}
@@ -477,5 +503,8 @@ func usageAuthInfoFromCore(info coreauth.UsageAuthInfo) usageAuthInfo {
 		AccountType: info.AccountType,
 		Account:     info.Account,
 		Email:       info.Email,
+		ConfigID:    info.ConfigID,
+		ParentID:    info.ParentID,
+		ParentName:  info.ParentName,
 	}
 }

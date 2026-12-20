@@ -39,6 +39,8 @@ func TestObserveCodexResponseEvidence(t *testing.T) {
 		{"token_alias", "response.done", `{"response":{"status":"incomplete","incomplete_details":{"reason":"max_tokens"}}}`, usage.ExecutionInfo{Status: usage.StatusIncomplete, IncompleteReason: usage.IncompleteTokens}},
 		{"filter", "json", `{"status":"incomplete","incomplete_details":{"reason":"content_filter"}}`, usage.ExecutionInfo{Status: usage.StatusIncomplete, IncompleteReason: usage.IncompleteFilter}},
 		{"unknown", "json", `{"reasoning":{"effort":"future"},"status":"incomplete","incomplete_details":{"reason":"future"}}`, usage.ExecutionInfo{ResponseEffort: usage.EffortUnknown, Status: usage.StatusIncomplete, IncompleteReason: usage.IncompleteOther}},
+		{"steered_with_error", "response.incomplete", `{"response":{"incomplete_details":{"reason":"steered"},"error":{"message":"fixture"}}}`, usage.ExecutionInfo{Status: usage.StatusFailed}},
+		{"cancelled_with_reason", "response.cancelled", `{"response":{"incomplete_details":{"reason":"interrupted"}}}`, usage.ExecutionInfo{Status: usage.StatusCancelled}},
 		{"bare_http_error", "json", `{"status":400,"error":{"type":"reasoning_deadline_exceeded"},"reasoning":{"effort":false,"experimental":{"persistent":{"deadline":true}}}}`, usage.ExecutionInfo{Status: usage.StatusFailed}},
 		{"error_in_done", "", `{"type":"response.done","response":{"error":{"code":"test"},"status":"completed"}}`, usage.ExecutionInfo{Status: usage.StatusFailed}},
 		{"bare_error", "json", `{"error":{"message":"test"}}`, usage.ExecutionInfo{Status: usage.StatusFailed}},
@@ -62,6 +64,38 @@ func TestObserveCodexResponseEvidence(t *testing.T) {
 				t.Fatalf("execution = %+v, want %+v, observed usage = %v", got, tc.want, r.observed)
 			}
 		})
+	}
+}
+
+func TestObserveCodexResponseIncompleteReasons(t *testing.T) {
+	for _, tc := range []struct {
+		label string
+		want  usage.IncompleteReason
+	}{
+		{"steered", usage.IncompleteSteered},
+		{"interrupted", usage.IncompleteInterrupted},
+		{"max_messages", usage.IncompleteMaxMessages},
+		{"steered-private-payload", usage.IncompleteOther},
+	} {
+		response := `{"id":"fixture","status":"incomplete","incomplete_details":{"reason":"` + tc.label + `"}}`
+		for _, wire := range []struct {
+			transport    usage.Transport
+			event, frame string
+		}{
+			{usage.TransportWebSocket, "response.incomplete", `{"type":"response.incomplete","response":` + response + `}`},
+			{usage.TransportSSE, "", `{"type":"response.done","response":` + response + `}`},
+			{usage.TransportHTTP, "json", response},
+		} {
+			t.Run(wire.transport.String()+"/"+tc.label, func(t *testing.T) {
+				r := &UsageReporter{provider: "codex", upstreamTransport: wire.transport}
+				r.ObserveCodexResponse([]byte(wire.frame), wire.event)
+				got := r.buildRecord(usage.Detail{}, false)
+				want := usage.ExecutionInfo{Status: usage.StatusIncomplete, IncompleteReason: tc.want}
+				if got.Execution != want || r.steered != (tc.label == "steered") || r.observed {
+					t.Fatalf("execution=%+v steered=%t observed usage=%t", got.Execution, r.steered, r.observed)
+				}
+			})
+		}
 	}
 }
 

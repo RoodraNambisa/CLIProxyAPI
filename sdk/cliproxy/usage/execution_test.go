@@ -39,6 +39,53 @@ func TestExecutionInfoWireValues(t *testing.T) {
 	}
 }
 
+func TestExecutionIncompleteReasonCodes(t *testing.T) {
+	// Preserve the existing ordinals, including the fallback used by older records.
+	for code, tc := range []struct {
+		reason IncompleteReason
+		name   string
+	}{
+		{IncompleteUnset, ""},
+		{IncompleteDeadline, "reasoning_deadline_exceeded"},
+		{IncompleteTokens, "max_output_tokens"},
+		{IncompleteFilter, "content_filter"},
+		{IncompleteOther, "other"},
+		{IncompleteSteered, "steered"},
+		{IncompleteInterrupted, "interrupted"},
+		{IncompleteMaxMessages, "max_messages"},
+	} {
+		if int(tc.reason) != code || tc.reason.String() != tc.name {
+			t.Fatalf("code %d: got %d %q, want %q", code, tc.reason, tc.reason.String(), tc.name)
+		}
+		want := ExecutionInfo{Status: StatusIncomplete, IncompleteReason: tc.reason}
+		data, err := json.Marshal(want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got ExecutionInfo
+		if err := json.Unmarshal(data, &got); err != nil || got != want {
+			t.Fatalf("round trip %s: got %+v, err %v", data, got, err)
+		}
+	}
+}
+
+func TestExecutionIncompleteReasonLegacyAndUnknown(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{`{"status":"incomplete"}`, `{"status":"incomplete"}`},
+		{`{"incomplete_reason":"other"}`, `{"incomplete_reason":"other"}`},
+		{`{"incomplete_reason":" INTERRUPTED "}`, `{"incomplete_reason":"interrupted"}`},
+		{`{"incomplete_reason":"steered-private-payload"}`, `{"incomplete_reason":"other"}`},
+	} {
+		var record ExecutionInfo
+		if err := json.Unmarshal([]byte(tc.input), &record); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := json.Marshal(record); err != nil || string(data) != tc.want {
+			t.Fatalf("re-encoded %s as %s, want %s, err %v", tc.input, data, tc.want, err)
+		}
+	}
+}
+
 func TestExecutionWSTransportWireValues(t *testing.T) {
 	for _, tc := range []struct {
 		execution ExecutionInfo

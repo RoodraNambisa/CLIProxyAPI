@@ -130,6 +130,9 @@ func (s *RequestStatistics) sortDetailIndexContextLocked(ctx context.Context) er
 		return ctx.Err()
 	}
 	if err := sortDetailRefs(ctx, s.detailIndex, s.detailIndexSorted); err != nil {
+		// Cancellation can follow a completed merge. The old prefix length
+		// no longer describes which IDs were present before the merge.
+		s.detailIndexSorted = 0
 		return err
 	}
 	s.detailIndexSorted = len(s.detailIndex)
@@ -263,14 +266,9 @@ var (
 	ErrDetailSnapshotExpired = errors.New("usage detail snapshot expired")
 )
 
-// Removing strictly older rows preserves offsets in the default newest-first
-// view. The other sort orders must refresh after the window moves.
-func (s *RequestStatistics) detailBoundaryLocked(snapshot string, epoch uint64) (uint64, error) {
-	if snapshot == "" || snapshot == "new" {
-		return s.nextDetailID, nil
-	}
+func parseDetailSnapshot(snapshot string) (generation, history, high uint64, err error) {
 	if len(snapshot) > 62 {
-		return 0, ErrDetailSnapshotInvalid
+		return 0, 0, 0, ErrDetailSnapshotInvalid
 	}
 	gen, rest, _ := strings.Cut(snapshot, ".")
 	hist, last, _ := strings.Cut(rest, ".")
@@ -278,34 +276,67 @@ func (s *RequestStatistics) detailBoundaryLocked(snapshot string, epoch uint64) 
 	history, e2 := strconv.ParseUint(hist, 10, 64)
 	high, e3 := strconv.ParseUint(last, 10, 64)
 	if e1 != nil || e2 != nil || e3 != nil {
-		return 0, ErrDetailSnapshotInvalid
+		return 0, 0, 0, ErrDetailSnapshotInvalid
 	}
-	if generation != epoch || history != s.historyGeneration || high > s.nextDetailID {
-		return 0, ErrDetailSnapshotExpired
+	return generation, history, high, nil
+}
+
+// History and the insertion boundary can always be checked up front. For
+// catalog-sensitive filters the final generation is known only after counting.
+func (s *RequestStatistics) detailBoundaryLocked(snapshot string, epoch uint64, checkMatches bool) (high, generation uint64, err error) {
+	if snapshot == "" || snapshot == "new" {
+		return s.nextDetailID, epoch, nil
 	}
-	return high, nil
+	generation, history, high, err := parseDetailSnapshot(snapshot)
+	if err != nil {
+		return 0, 0, err
+	}
+	if history != s.historyGeneration || high > s.nextDetailID || (!checkMatches && generation != epoch) {
+		return 0, 0, ErrDetailSnapshotExpired
+	}
+	return high, generation, nil
 }
 
 // DetailsContext returns an exact page without copying every matching detail.
 func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuery) (DetailPage, error) {
 	ctx = usageQueryContext(ctx)
 	query = normalizeDetailQuery(query)
+	page, err := s.readDetailPage(ctx, query, false)
+	if err != ErrDetailSnapshotExpired || (query.Snapshot != "" && query.Snapshot != "new") {
+		return page, err
+	}
+	// An initial read has no cursor for the caller to replace. If retention
+	// overtook a yielded scan, retry once under a consistent read lock.
+	return s.readDetailPage(ctx, query, true)
+}
+
+func (s *RequestStatistics) readDetailPage(ctx context.Context, query DetailQuery, stable bool) (DetailPage, error) {
 	empty := newDetailPage(nil, 0, query.Offset, query.Limit)
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
-	if s == nil {
+	if s == nil || (query.RequireCaller && query.API == "") {
+		// An empty selection could never have issued a continuation. A
+		// former caller may have disappeared since page one was read.
+		if query.Snapshot != "" && query.Snapshot != "new" {
+			if _, _, _, err := parseDetailSnapshot(query.Snapshot); err != nil {
+				return empty, err
+			}
+			return empty, ErrDetailSnapshotExpired
+		}
 		return empty, nil
 	}
 	if err := s.queryReadLock(ctx, query.RequestID == ""); err != nil {
 		return empty, err
 	}
-	defer s.mu.RUnlock()
+	lock := detailReadScope{stats: s, held: true, stable: stable}
+	defer lock.release()
 	epoch := s.queryGeneration
 	if query.SortBy != SortByCreatedAt || query.SortOrder != SortOrderDesc {
 		epoch ^= s.memory.offsetVersion << 1
 	}
-	high, err := s.detailBoundaryLocked(query.Snapshot, epoch)
+	checkMatches := query.Snapshot != "" && (query.Search != nil || query.RequestPath != "")
+	high, generation, err := s.detailBoundaryLocked(query.Snapshot, epoch, checkMatches)
 	if err != nil {
 		return empty, err
 	}
@@ -315,23 +346,9 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 	if !s.detailIndexDirty {
 		start, end = s.queryIndexBoundsLocked(query.TimeRange)
 	}
-	var ids []uint64
-	if query.RequestID != "" {
-		ids = s.requestDetailIDs[requestIDBucket(query.RequestID)]
-	}
-	if query.AuthIndex != "" {
-		authIDs := s.authDetailIDs[query.AuthIndex]
-		if query.RequestID == "" || len(authIDs) < len(ids) {
-			ids = authIDs
-		}
-	}
-	useIDs := (query.RequestID != "" || query.AuthIndex != "") && (s.detailIndexDirty || len(ids) < end-start)
+	ids, useIDs := s.detailIndexIDsLocked(&query, end-start)
 	delivery := query.ImageAggregationRole == "delivery"
-	unfiltered := (delivery || query.ImageAggregationRole == "" || query.ImageAggregationRole == "all") &&
-		query.ImageAggregationBatch == "" && query.ImageAggregationIndex == nil &&
-		query.API == "" && query.Model == "" && query.AuthIndex == "" && query.Source == "" &&
-		query.ClientIP == "" && query.RequestPath == "" && query.Failed == nil &&
-		query.ExecutionFilter == "" && query.SessionID == "" && query.RequestID == ""
+	unfiltered := query.timeWindowOnly()
 	// A few late completions should not force a scan of the entire history.
 	// Compare the sparse exceptions with the size of the time window.
 	knownCount := unfiltered && (delivery || s.detailIndexTombstones == 0) &&
@@ -362,16 +379,28 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 		k = 0
 	}
 	compare := func(a, b usageQueryCandidate) int { return compareUsageCandidates(a, b, query.SortBy, query.SortOrder) }
+	scan := (query.Search != nil || query.API != "") && query.RequestID == "" && (!useIDs || len(ids) > usageQueryBatchSize &&
+		(len(ids) > (end-start)/8 || query.Offset > usageQueryBatchSize))
+	ordered := scan && query.SortBy == SortByCreatedAt
+	window := searchTimeWindow{stats: s, skip: offset, limit: query.Limit, order: query.SortOrder}
+	var windowErr error
+	var catalog detailCatalogMatches
 	consider := func(detail *RequestDetail, api, model string) bool {
 		if unfiltered {
 			if delivery && detail.ImageAggregation.Role == "attempt" {
 				return false
 			}
-		} else if !detailMatchesQuery(detail, &query) {
+		} else if match := query.matchDetail(detail, api, model); match == noDetailMatch {
 			return false
+		} else if checkMatches && match == catalogDetailMatch {
+			catalog.add(&query, detail, api)
 		}
 		if !knownCount {
 			total++
+		}
+		if ordered {
+			windowErr = window.add(ctx, detail, &selected)
+			return windowErr != nil
 		}
 		if query.SortBy == SortByCreatedAt && len(selected) == k && k > 0 {
 			cmp := detail.Timestamp.Compare(selected[0].at)
@@ -392,10 +421,22 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 		}
 		return consider(detail, location.API, location.Model)
 	}
-	// Large filtered windows need an exact count. Visit contiguous rows
-	// rather than following three maps for every timestamp. No index grows
-	// with the number of distinct sessions. Small windows keep the time index.
-	if !useIDs && !unfiltered && end-start > len(s.detailLocations)/2 {
+	// Search yields to writers between batches. Other broad filters can
+	// visit contiguous model slices without building a per-session index.
+	if scan {
+		if err := lock.visitSearch(ctx, &query, high, start, end, visitID); err != nil {
+			return empty, err
+		}
+		if ordered {
+			if windowErr != nil {
+				return empty, windowErr
+			}
+			if err := window.flush(ctx, &selected); err != nil {
+				return empty, err
+			}
+			offset = 0
+		}
+	} else if !useIDs && !unfiltered && end-start > len(s.detailLocations)/2 {
 		if err := s.visitFilteredDetailsLocked(ctx, &query, high, consider); err != nil {
 			return empty, err
 		}
@@ -428,14 +469,64 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 			}
 		}
 	}
-	if err := sortUsageQuerySlice(ctx, selected, compare); err != nil {
+	if checkMatches {
+		epoch ^= catalog.signature()
+		if query.Snapshot != "new" && generation != epoch {
+			return empty, ErrDetailSnapshotExpired
+		}
+	}
+	if !ordered {
+		if err := sortUsageQuerySlice(ctx, selected, compare); err != nil {
+			return empty, err
+		}
+	}
+	rows, err := s.detailRowsLocked(selected[min(offset, len(selected)):], query.Limit, scan)
+	if err != nil {
 		return empty, err
 	}
-	rows := make([]DetailEntry, 0, min(query.Limit, len(selected)))
+	page := newDetailPage(rows, total, query.Offset, query.Limit)
+	if page.HasMore && query.Snapshot != "" {
+		page.Snapshot = strconv.FormatUint(epoch, 10) + "." + strconv.FormatUint(s.historyGeneration, 10) + "." + strconv.FormatUint(high, 10)
+	}
+	return page, ctx.Err()
+}
+
+// An empty index can prove that no rows qualify. Keep the boolean separate
+// from the slice so an empty hit list never falls back to the full history.
+func (s *RequestStatistics) detailIndexIDsLocked(query *DetailQuery, width int) ([]uint64, bool) {
+	var ids []uint64
+	if query.RequestID != "" {
+		ids = s.requestDetailIDs[requestIDBucket(query.RequestID)]
+	}
+	if query.AuthIndex != "" {
+		authIDs := s.authDetailIDs[query.AuthIndex]
+		if query.RequestID == "" || len(authIDs) < len(ids) {
+			ids = authIDs
+		}
+	}
+	return ids, (query.RequestID != "" || query.AuthIndex != "") && (s.detailIndexDirty || len(ids) < width)
+}
+
+// Delivery-only pages can use pre-counted totals that exclude image attempts.
+func (query *DetailQuery) timeWindowOnly() bool {
+	return (query.ImageAggregationRole == "delivery" || query.ImageAggregationRole == "" || query.ImageAggregationRole == "all") &&
+		query.ImageAggregationBatch == "" && query.ImageAggregationIndex == nil &&
+		query.API == "" && query.Model == "" && query.AuthIndex == "" && query.Source == "" &&
+		query.ClientIP == "" && query.RequestPath == "" && query.Failed == nil &&
+		query.ExecutionFilter == "" && query.SessionID == "" && query.RequestID == "" && query.Search == nil
+}
+
+// Only materialize the visible page. A scan that yielded its read lock must
+// restart if retention has since removed a selected detail.
+func (s *RequestStatistics) detailRowsLocked(selected []usageQueryCandidate, limit int, requireAll bool) ([]DetailEntry, error) {
+	rows := make([]DetailEntry, 0, min(limit, len(selected)))
 	// One backing array per page, no per-row allocation or retained rate.
 	var rates []float64
-	for i := min(offset, len(selected)); i < len(selected); i++ {
+	for i := range selected {
 		detail, location, ok := s.detailForIDLocked(selected[i].id)
+		if !ok && requireAll {
+			return nil, ErrDetailSnapshotExpired
+		}
 		if ok {
 			row := DetailEntry{API: location.API, Model: location.Model, RequestDetail: publicRequestDetail(detail)}
 			if tps := detail.performance().summary().TPS; tps > 0 {
@@ -448,11 +539,7 @@ func (s *RequestStatistics) DetailsContext(ctx context.Context, query DetailQuer
 			rows = append(rows, row)
 		}
 	}
-	page := newDetailPage(rows, total, query.Offset, query.Limit)
-	if page.HasMore && query.Snapshot != "" {
-		page.Snapshot = strconv.FormatUint(epoch, 10) + "." + strconv.FormatUint(s.historyGeneration, 10) + "." + strconv.FormatUint(high, 10)
-	}
-	return page, ctx.Err()
+	return rows, nil
 }
 
 // Model slices can contain out-of-order completions. Visit newest insertions
