@@ -73,12 +73,13 @@ type callEntry struct {
 // callStore never replaces a call with the same ID. A timer or retirement
 // callback may remove only its exact entry, not a later call reusing the ID.
 type callStore struct {
-	mu       sync.Mutex
-	entries  map[string]*callEntry
-	closed   bool
-	lifetime time.Duration
-	capacity int
-	reserved int
+	mu          sync.Mutex
+	entries     map[string]*callEntry
+	rollingBack map[string]struct{}
+	closed      bool
+	lifetime    time.Duration
+	capacity    int
+	reserved    int
 }
 
 func newCallStore() *callStore {
@@ -138,7 +139,7 @@ func (s *callStore) putLocked(call *liveCall) error {
 	if errCtx := context.Cause(call.lease.Context()); errCtx != nil {
 		return errCtx
 	}
-	if s.entries[call.id] != nil {
+	if _, pending := s.rollingBack[call.id]; pending || s.entries[call.id] != nil {
 		return errCallIDConflict
 	}
 	if len(s.entries)+s.reserved >= s.capacity {
@@ -149,6 +150,31 @@ func (s *callStore) putLocked(call *liveCall) error {
 	s.scheduleExpiry(entry)
 	entry.stop = context.AfterFunc(call.lease.Context(), func() { s.remove(call) })
 	return nil
+}
+
+// A successful HTTP status can allocate an ID even if the answer cannot
+// be read. Never hang up another session for a malformed duplicate, or
+// let a new call inherit an ID while that hangup is in flight.
+func (s *callStore) beginRollback(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.entries[id] != nil {
+		return false
+	}
+	if _, pending := s.rollingBack[id]; pending {
+		return false
+	}
+	if s.rollingBack == nil {
+		s.rollingBack = make(map[string]struct{})
+	}
+	s.rollingBack[id] = struct{}{}
+	return true
+}
+
+func (s *callStore) finishRollback(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.rollingBack, id)
 }
 
 // find and claim authenticate ownership before revealing busy state. Hangup

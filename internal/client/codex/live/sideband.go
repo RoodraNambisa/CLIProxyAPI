@@ -79,7 +79,7 @@ func (h *Handler) HandleSideband(c *gin.Context) {
 	if errLease := context.Cause(call.lease.Context()); errLease != nil {
 		cancelRelay(errLease)
 	}
-	requestHeaders := realtimeCallHeaders(c.Request.Header, call.lease)
+	requestHeaders := realtimeCallHeaders(c.Request.Header, call.lease.CloneAuth())
 	if call.alpha != "" && requestHeaders.Get("OpenAI-Alpha") == "" {
 		requestHeaders.Set("OpenAI-Alpha", call.alpha)
 	}

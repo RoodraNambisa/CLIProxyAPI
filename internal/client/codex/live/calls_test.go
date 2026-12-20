@@ -215,7 +215,18 @@ func (w failedCallWriter) Write([]byte) (int, error) {
 	return 0, errors.New("fixture delivery failure")
 }
 
+type shortCallWriter struct{ gin.ResponseWriter }
+
+func (w shortCallWriter) Write(b []byte) (int, error) {
+	return len(b) - 1, nil
+}
+
 func TestLiveCallDeliveryFailureRollsBackAndReleasesRegistration(t *testing.T) {
+	t.Run("write-error", func(t *testing.T) { testUndeliveredAnswer(t, false) })
+	t.Run("short-write", func(t *testing.T) { testUndeliveredAnswer(t, true) })
+}
+
+func testUndeliveredAnswer(t *testing.T, short bool) {
 	rolledBack := make(chan struct{}, 1)
 	cfg := &config.Config{}
 	cfg.Codex.LiveEnabled = true
@@ -230,7 +241,11 @@ func TestLiveCallDeliveryFailureRollsBackAndReleasesRegistration(t *testing.T) {
 	})
 	c, _ := liveHandlerRequest(t.Context(), "fixture-caller", "")
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/live", strings.NewReader(`{"sdp":"v=0"}`))
-	c.Writer = failedCallWriter{c.Writer}
+	if short {
+		c.Writer = shortCallWriter{c.Writer}
+	} else {
+		c.Writer = failedCallWriter{c.Writer}
+	}
 	h.HandleCall(c)
 	select {
 	case <-rolledBack:
@@ -397,5 +412,45 @@ func TestCodexLiveProtocolSelection(t *testing.T) {
 	}
 	if callProtocol("custom-live") != "" || callProtocol("gpt-live-custom") != "" {
 		t.Fatal("unrecognized model received a protocol override")
+	}
+}
+
+func TestLiveCallMalformedDuplicatePreservesOriginal(t *testing.T) {
+	var creations, hangups atomic.Int32
+	cfg := &config.Config{}
+	cfg.Codex.LiveEnabled = true
+	h, m, _, _ := newLiveCallsFixture(t, cfg, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/hangup") {
+			hangups.Add(1)
+			return
+		}
+		w.Header().Set("Location", "/v1/realtime/calls/call_active")
+		if creations.Add(1) == 1 {
+			_, _ = w.Write([]byte("v=0"))
+		}
+	})
+	for _, want := range []int{http.StatusOK, http.StatusBadGateway} {
+		if w := callHandlerRequest(t, h, "/v1/live", "application/sdp", strings.NewReader("v=0")); w.Code != want {
+			t.Fatalf("unexpected call status %d, want %d", w.Code, want)
+		}
+	}
+	// The old session already owns this ID. Neither an invalid answer nor a
+	// second cleanup operation can safely initiate a hangup on its behalf.
+	lease, err := m.AcquireCodexRealtime(t.Context(), t.Context(), defaultCallModel(""), http.Header{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+	if err := lease.CommitUpstream(); err != nil {
+		t.Fatal(err)
+	}
+	h.rollbackCall(lease, "call_active")
+	select {
+	case <-lease.Context().Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("duplicate allocation retained the credential")
+	}
+	if n := hangups.Load(); n != 0 {
+		t.Fatalf("duplicate allocation hung up a published call %d times", n)
 	}
 }
