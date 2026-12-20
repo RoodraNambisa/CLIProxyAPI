@@ -110,3 +110,35 @@ func TestReleasableReadCloserReleasesOnEOF(t *testing.T) {
 		t.Fatal("released = false after EOF")
 	}
 }
+
+func TestRequestBodyCleanupControllerPrecedence(t *testing.T) {
+	contextController := NewRequestBodyReleaseController(1, nil)
+	ctx := WithRequestBodyReleaseController(t.Context(), contextController)
+	logs := NewRequestBodyReleaseControllerWithMode(1, nil, true)
+	opts := Options{Metadata: map[string]any{BodyReleaseControllerMetadataKey: logs}, OriginalRequest: []byte("a")}
+	req := Request{Payload: []byte("b")}
+	defer RegisterRequestBodyReleaseCleanup(ctx, &req, &opts)()
+	contextRequest := Request{Payload: []byte("c")}
+	defer RegisterRequestBodyReleaseCleanup(ctx, &contextRequest, nil)()
+	called := false
+	defer RegisterRequestBodyReleaseCallback(ctx, opts, func([]byte) { called = true })()
+	logs.Release()
+	contextController.Release()
+	if called || string(req.Payload) != "b" || string(opts.OriginalRequest) != "a" {
+		t.Fatal("log-only metadata must suppress the context release")
+	}
+	if contextRequest.Payload != nil {
+		t.Fatal("missing options should fall back to the context controller")
+	}
+}
+
+func TestRequestBodyCleanupDisabledAllocations(t *testing.T) {
+	req := Request{}
+	opts := Options{}
+	for _, metadata := range []map[string]any{nil, {BodyReleaseControllerMetadataKey: NewRequestBodyReleaseControllerWithMode(1, nil, true)}} {
+		opts.Metadata = metadata
+		if allocs := testing.AllocsPerRun(100, func() { RegisterRequestBodyReleaseCleanup(nil, &req, &opts)() }); allocs != 0 {
+			t.Fatalf("inactive cleanup allocated %v times; want zero", allocs)
+		}
+	}
+}
