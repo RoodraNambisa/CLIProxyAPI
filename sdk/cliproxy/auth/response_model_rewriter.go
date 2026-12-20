@@ -309,7 +309,13 @@ func normalizeGluedSSEEvents(chunk []byte) []byte {
 			end -= len(data) - size
 			next = end
 		}
-		if !bytes.HasPrefix(chunk[next:], []byte("data:")) && !bytes.HasPrefix(chunk[next:], []byte("event:")) {
+		if bytes.HasPrefix(chunk[next:], []byte("event:")) {
+			// SSE permits the event name after its data. With a real line
+			// ending, require another data field before inferring a lost blank.
+			if next != end && !hasFollowingSSEData(chunk[next:]) {
+				continue
+			}
+		} else if !bytes.HasPrefix(chunk[next:], []byte("data:")) {
 			continue
 		}
 		if out == nil {
@@ -327,6 +333,20 @@ func normalizeGluedSSEEvents(chunk []byte) []byte {
 		return chunk
 	}
 	return append(out, chunk[copied:]...)
+}
+
+func hasFollowingSSEData(frame []byte) bool {
+	for pos := 0; pos < len(frame); {
+		line, next := sseLineAt(frame, pos)
+		if len(line) == 0 {
+			return false
+		}
+		if bytes.HasPrefix(line, []byte("data:")) {
+			return true
+		}
+		pos = next
+	}
+	return false
 }
 
 func (r *StreamRewriter) Finish() []byte {

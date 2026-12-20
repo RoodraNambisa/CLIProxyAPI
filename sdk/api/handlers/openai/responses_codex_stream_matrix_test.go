@@ -284,22 +284,30 @@ func runCodexStreamMatrix(t *testing.T, transport string, trust bool, profile st
 	if p.calls.Load() != 2 || p.rejections.Load() != retries || (p.ws && p.upgrades.Load() != 1+retries) {
 		t.Fatalf("upstream calls=%d rejected=%d WS connections=%d", p.calls.Load(), p.rejections.Load(), p.upgrades.Load())
 	}
-	if err := usage.DefaultManager().Barrier(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if len(stats.events) != len(p.events) {
-		t.Fatalf("got %d usage records for %d turns", len(stats.events), len(p.events))
-	}
+	// A reporter may settle asynchronously after the transport closes.
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
 	wantTransport := usage.TransportSSE
 	if p.ws {
 		wantTransport = usage.TransportWebSocket
 	}
 	for turn, attempts := range []uint16{1 + uint16(retries), 1} {
-		r := <-stats.events
+		var r usage.Record
+		select {
+		case r = <-stats.events:
+		case <-deadline.C:
+			t.Fatalf("missing usage for turn %d", turn+1)
+		}
 		if r.Failed || !r.Stream || r.Detail.TotalTokens != 5 || r.UpstreamTransport != wantTransport || r.Execution.Attempts != attempts {
 			t.Errorf("turn %d usage: failed=%v stream=%v tokens=%d transport=%v attempts=%d, want %d",
 				turn+1, r.Failed, r.Stream, r.Detail.TotalTokens, r.UpstreamTransport, r.Execution.Attempts, attempts)
 		}
+	}
+	if err := usage.DefaultManager().Barrier(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(stats.events) != 0 {
+		t.Fatalf("got %d duplicate usage records", len(stats.events))
 	}
 }
 

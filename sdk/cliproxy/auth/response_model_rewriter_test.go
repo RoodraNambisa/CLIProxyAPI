@@ -159,3 +159,13 @@ func BenchmarkStreamRewriterDelta(b *testing.B) {
 		})
 	}
 }
+
+func TestStreamRewriterRetainsEventAfterData(t *testing.T) {
+	for _, eol := range []string{"\n", "\r\n", "\r"} {
+		frame := `data: {"type":"response.completed","response":{"model":"source"}}` + eol + "event: response.completed" + eol + eol
+		r := NewStreamRewriter(StreamRewriteOptions{RewriteModel: "target"})
+		if got := string(r.RewriteChunk([]byte(frame))); got != strings.Replace(frame, "source", "target", 1) {
+			t.Fatalf("split event from its own data: %q", got)
+		}
+	}
+}

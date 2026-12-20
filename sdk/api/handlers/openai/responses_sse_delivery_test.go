@@ -122,6 +122,8 @@ func TestResponsesSSEUsageAfterDelivery(t *testing.T) {
 		{name: "trusted-flush", trust: true, failAt: 2, failed: true},
 		{name: "after-terminal", failAt: 3},
 		{name: "trusted-success", trust: true},
+		{name: "trusted-missing", trust: true, missing: true, failed: true},
+		{name: "trusted-after-terminal", trust: true, failAt: 3},
 		{name: "socket", wire: "identity", failed: true},
 		{name: "gzip-socket", wire: "gzip", compressed: true, failed: true},
 		{name: "zstd-socket", wire: "zstd", compressed: true, trust: true, failed: true},

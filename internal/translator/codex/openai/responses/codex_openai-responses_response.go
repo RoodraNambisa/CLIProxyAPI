@@ -10,7 +10,15 @@ import (
 // ConvertCodexResponseToOpenAIResponses restores SSE separators stripped by
 // the Codex line scanner. Model rewriting and bootstrap buffering can join
 // consecutive chunks before the HTTP or WebSocket handler sees them.
-func ConvertCodexResponseToOpenAIResponses(_ context.Context, _ string, _, _, rawJSON []byte, _ *any) [][]byte {
+func ConvertCodexResponseToOpenAIResponses(_ context.Context, _ string, _, _, rawJSON []byte, state *any) [][]byte {
+	// A blank line after metadata or a heartbeat closes an event without
+	// data. Do not re-emit the blank after an already delimited JSON frame.
+	if state != nil && *state == true {
+		*state = nil
+		if len(rawJSON) == 0 {
+			return [][]byte{{'\n'}}
+		}
+	}
 	if bytes.HasSuffix(rawJSON, []byte("\n\n")) || bytes.HasSuffix(rawJSON, []byte("\r\n\r\n")) {
 		return [][]byte{rawJSON}
 	}
@@ -24,6 +32,9 @@ func ConvertCodexResponseToOpenAIResponses(_ context.Context, _ string, _, _, ra
 	if (bytes.HasPrefix(rawJSON, []byte("event:")) || bytes.HasPrefix(rawJSON, []byte("id:")) ||
 		bytes.HasPrefix(rawJSON, []byte("retry:")) || bytes.HasPrefix(rawJSON, []byte(":"))) &&
 		bytes.IndexAny(rawJSON, "\r\n") < 0 {
+		if state != nil {
+			*state = true
+		}
 		out := make([]byte, len(rawJSON)+1)
 		copy(out, rawJSON)
 		out[len(rawJSON)] = '\n'
