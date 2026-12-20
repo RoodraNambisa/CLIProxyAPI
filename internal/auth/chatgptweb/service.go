@@ -278,6 +278,31 @@ func (service *Service) loginOnce(acquisitionContext context.Context, input Logi
 		service.applyFailure(credential, authError, input.Relogin)
 		return credential, authError
 	}
+
+	attempt := &loginAuthorization{
+		client: client, credential: credential, pending: pendingState, method: loginMethod,
+		mailbox: api798Session, deviceID: deviceID, state: state, pkce: pkce, sentinel: sentinel, relogin: input.Relogin,
+	}
+	return service.authorizeLogin(acquisitionContext, attempt, nonce, input)
+}
+
+// loginAuthorization belongs to a single attempt. loginOnce owns the client's lifetime.
+type loginAuthorization struct {
+	client          *Client
+	credential      *Credential
+	pending         LifecycleState
+	method          LoginMethod
+	mailbox         *api798MailboxSession
+	deviceID, state string
+	pkce            PKCE
+	sentinel        *Sentinel
+	relogin         bool
+}
+
+func (service *Service) authorizeLogin(acquisitionContext context.Context, attempt *loginAuthorization, nonce string, input LoginInput) (*Credential, error) {
+	client, credential, pendingState := attempt.client, attempt.credential, attempt.pending
+	loginMethod, api798Session, deviceID := attempt.method, attempt.mailbox, attempt.deviceID
+	state, pkce, sentinel := attempt.state, attempt.pkce, attempt.sentinel
 	completeAPI798FromEnvelope := func(envelope apiEnvelope, referer string, issuedAt time.Time) (*Credential, error, bool) {
 		if loginMethod != LoginMethodAPI798 {
 			return nil, nil, false
@@ -473,6 +498,15 @@ func (service *Service) loginOnce(acquisitionContext context.Context, input Logi
 			}
 		}
 	}
+
+	return service.completeLoginChallenge(acquisitionContext, attempt, authorizeEnvelope, response.StatusCode)
+}
+
+func (service *Service) completeLoginChallenge(acquisitionContext context.Context, attempt *loginAuthorization, authorizeEnvelope apiEnvelope, statusCode int) (*Credential, error) {
+	client, credential, pendingState := attempt.client, attempt.credential, attempt.pending
+	loginMethod, api798Session, deviceID := attempt.method, attempt.mailbox, attempt.deviceID
+	state, pkce := attempt.state, attempt.pkce
+	var err error
 	if isMFAChallenge(authorizeEnvelope.PageType, authorizeEnvelope.ContinueURL) {
 		if loginMethod == LoginMethodAPI798 {
 			authorizeEnvelope, err = service.verifyAPI798MFAEmailChallenge(
@@ -482,33 +516,38 @@ func (service *Service) loginOnce(acquisitionContext context.Context, input Logi
 			authorizeEnvelope, err = service.verifyTOTPChallenge(acquisitionContext, client, credential, deviceID, authorizeEnvelope)
 		}
 		if err != nil {
-			return service.loginFailure(credential, input.Relogin, ensureAuthError(err, pendingState))
+			return service.loginFailure(credential, attempt.relogin, ensureAuthError(err, pendingState))
 		}
 		if authorizeEnvelope.ContinueURL == "" {
-			authError := authorizationCompletionError("mfa_verify", response.StatusCode, "MFA verification did not return an OAuth continuation")
-			return service.loginFailure(credential, input.Relogin, authError)
+			authError := authorizationCompletionError("mfa_verify", statusCode, "MFA verification did not return an OAuth continuation")
+			return service.loginFailure(credential, attempt.relogin, authError)
 		}
 		code, followError := service.followOAuthCode(acquisitionContext, client, authorizeEnvelope.ContinueURL, state, pendingState)
 		if followError != nil {
-			return service.loginFailure(credential, input.Relogin, ensureAuthError(followError, pendingState))
+			return service.loginFailure(credential, attempt.relogin, ensureAuthError(followError, pendingState))
 		}
-		return service.finishLogin(acquisitionContext, client, credential, input.Relogin, code, pkce.CodeVerifier)
+		return service.finishLogin(acquisitionContext, client, credential, attempt.relogin, code, pkce.CodeVerifier)
 	}
 	if loginMethod == LoginMethodAPI798 {
-		authError := api798AuthError("api798_email_otp_unavailable", response.StatusCode, false, true, "authorize", nil)
-		return service.loginFailure(credential, input.Relogin, authError)
+		authError := api798AuthError("api798_email_otp_unavailable", statusCode, false, true, "authorize", nil)
+		return service.loginFailure(credential, attempt.relogin, authError)
 	}
+	return service.verifyLoginPassword(acquisitionContext, attempt)
+}
 
+func (service *Service) verifyLoginPassword(acquisitionContext context.Context, attempt *loginAuthorization) (*Credential, error) {
+	client, credential, pendingState := attempt.client, attempt.credential, attempt.pending
+	state, pkce, sentinel, deviceID := attempt.state, attempt.pkce, attempt.sentinel, attempt.deviceID
 	passwordSentinel, err := sentinel.Token(acquisitionContext, "password_verify")
 	if err != nil {
-		return service.loginFailure(credential, input.Relogin, ensureAuthError(err, pendingState))
+		return service.loginFailure(credential, attempt.relogin, ensureAuthError(err, pendingState))
 	}
-	response, payload, err = client.DoJSON(acquisitionContext, false, http.MethodPost,
+	response, payload, err := client.DoJSON(acquisitionContext, false, http.MethodPost,
 		service.options.AuthBaseURL+"/api/accounts/password/verify",
 		service.apiHeaders(deviceID, service.options.AuthBaseURL+"/log-in/password", passwordSentinel),
 		map[string]string{"password": credential.Password})
 	if err != nil {
-		return service.loginFailure(credential, input.Relogin, networkAuthError("password_verify_network_error", pendingState, err))
+		return service.loginFailure(credential, attempt.relogin, networkAuthError("password_verify_network_error", pendingState, err))
 	}
 	var redirectCode string
 	response, payload, redirectCode, err = service.followPasswordRedirects(
@@ -523,37 +562,37 @@ func (service *Service) loginOnce(acquisitionContext context.Context, input Logi
 		pendingState,
 	)
 	if err != nil {
-		return service.loginFailure(credential, input.Relogin, ensureAuthError(err, pendingState))
+		return service.loginFailure(credential, attempt.relogin, ensureAuthError(err, pendingState))
 	}
 	if redirectCode != "" {
-		return service.finishLogin(acquisitionContext, client, credential, input.Relogin, redirectCode, pkce.CodeVerifier)
+		return service.finishLogin(acquisitionContext, client, credential, attempt.relogin, redirectCode, pkce.CodeVerifier)
 	}
 	if authError := classifyHTTPResponse("password_verify", response.StatusCode, payload, pendingState); authError != nil {
-		return service.loginFailure(credential, input.Relogin, authError)
+		return service.loginFailure(credential, attempt.relogin, authError)
 	}
 	if authError := classifyPermanentAccountPayload(payload); authError != nil {
-		return service.loginFailure(credential, input.Relogin, authError)
+		return service.loginFailure(credential, attempt.relogin, authError)
 	}
 	passwordEnvelope := parseAuthorizationEnvelope(response, payload)
 	if isMFAChallenge(passwordEnvelope.PageType, passwordEnvelope.ContinueURL) {
 		passwordEnvelope, err = service.verifyTOTPChallenge(acquisitionContext, client, credential, deviceID, passwordEnvelope)
 		if err != nil {
-			return service.loginFailure(credential, input.Relogin, ensureAuthError(err, pendingState))
+			return service.loginFailure(credential, attempt.relogin, ensureAuthError(err, pendingState))
 		}
 	} else if authError := classifyPageType(passwordEnvelope.PageType); authError != nil {
 		authError.FailureStage = "password_verify"
-		return service.loginFailure(credential, input.Relogin, authError)
+		return service.loginFailure(credential, attempt.relogin, authError)
 	}
 	if passwordEnvelope.ContinueURL == "" {
 		authError := authorizationCompletionError("password_verify", response.StatusCode, "password verification did not return an OAuth continuation")
-		return service.loginFailure(credential, input.Relogin, authError)
+		return service.loginFailure(credential, attempt.relogin, authError)
 	}
 
 	code, err := service.followOAuthCode(acquisitionContext, client, passwordEnvelope.ContinueURL, state, pendingState)
 	if err != nil {
-		return service.loginFailure(credential, input.Relogin, ensureAuthError(err, pendingState))
+		return service.loginFailure(credential, attempt.relogin, ensureAuthError(err, pendingState))
 	}
-	return service.finishLogin(acquisitionContext, client, credential, input.Relogin, code, pkce.CodeVerifier)
+	return service.finishLogin(acquisitionContext, client, credential, attempt.relogin, code, pkce.CodeVerifier)
 }
 
 func (service *Service) Refresh(ctx context.Context, credential Credential, proxyURL string) (*Credential, error) {

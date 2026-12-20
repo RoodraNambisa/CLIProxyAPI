@@ -1999,78 +1999,15 @@ func conversationTurnstileRegexpForRE2Validation(pattern string) (string, bool) 
 		}
 		if inClass {
 			if current == '\\' {
-				if index+1 >= len(pattern) {
+				next, jsOnly, named := appendRegexpClassEscape(&transformed, pattern, index)
+				if next < 0 {
 					return "", false
 				}
-				next := pattern[index+1]
-				switch {
-				case next >= utf8.RuneSelf:
-					value, size := utf8.DecodeRuneInString(pattern[index+1:])
-					if value == utf8.RuneError && size == 1 {
-						return "", false
-					}
-					transformed.WriteString(pattern[index+1 : index+1+size])
-					javascriptOnly = true
-					index += 1 + size
-				case next == 'b':
-					transformed.WriteString(`\x08`)
-					javascriptOnly = true
-					index += 2
-				case next == 'B':
-					transformed.WriteByte('B')
-					javascriptOnly = true
-					index += 2
-				case next >= '0' && next <= '9':
-					end := index + 2
-					for end < len(pattern) && pattern[end] >= '0' && pattern[end] <= '9' {
-						end++
-					}
-					transformed.WriteByte('x')
-					javascriptOnly = true
-					index = end
-				case next == 'k':
+				javascriptOnly = javascriptOnly || jsOnly
+				if named {
 					bareNamedEscapes++
-					transformed.WriteByte('k')
-					javascriptOnly = true
-					index += 2
-				case next == 'u':
-					transformed.WriteByte('x')
-					javascriptOnly = true
-					if index+6 <= len(pattern) && conversationTurnstileRegexpHex(pattern[index+2:index+6]) {
-						index += 6
-					} else {
-						index += 2
-					}
-				case next == 'x':
-					if index+4 <= len(pattern) && conversationTurnstileRegexpHexBytes(pattern[index+2:index+4]) {
-						transformed.WriteString(pattern[index : index+4])
-						index += 4
-					} else {
-						transformed.WriteByte('x')
-						javascriptOnly = true
-						index += 2
-					}
-				case next == 'c':
-					transformed.WriteByte('x')
-					javascriptOnly = true
-					if index+2 < len(pattern) && conversationTurnstileRegexpASCIILetter(pattern[index+2]) {
-						index += 3
-					} else {
-						index += 2
-					}
-				case conversationTurnstileRegexpIdentityEscape(next):
-					if next == '-' {
-						transformed.WriteString(`\-`)
-					} else {
-						transformed.WriteByte(next)
-					}
-					javascriptOnly = true
-					index += 2
-				default:
-					transformed.WriteByte(current)
-					transformed.WriteByte(next)
-					index += 2
 				}
+				index = next
 				continue
 			}
 			transformed.WriteByte(current)
@@ -2274,6 +2211,83 @@ func conversationTurnstileRegexpForRE2Validation(pattern string) (string, bool) 
 		}
 	}
 	return transformed.String(), true
+}
+
+// appendRegexpClassEscape consumes one escaped character. A negative index means malformed input.
+func appendRegexpClassEscape(transformed *strings.Builder, pattern string, index int) (endIndex int, javascriptOnly, bareNamed bool) {
+	if index+1 >= len(pattern) {
+		return -1, false, false
+	}
+	next := pattern[index+1]
+	switch {
+	case next >= utf8.RuneSelf:
+		value, size := utf8.DecodeRuneInString(pattern[index+1:])
+		if value == utf8.RuneError && size == 1 {
+			return -1, false, false
+		}
+		transformed.WriteString(pattern[index+1 : index+1+size])
+		javascriptOnly = true
+		index += 1 + size
+	case next == 'b':
+		transformed.WriteString(`\x08`)
+		javascriptOnly = true
+		index += 2
+	case next == 'B':
+		transformed.WriteByte('B')
+		javascriptOnly = true
+		index += 2
+	case next >= '0' && next <= '9':
+		end := index + 2
+		for end < len(pattern) && pattern[end] >= '0' && pattern[end] <= '9' {
+			end++
+		}
+		transformed.WriteByte('x')
+		javascriptOnly = true
+		index = end
+	case next == 'k':
+		bareNamed = true
+		transformed.WriteByte('k')
+		javascriptOnly = true
+		index += 2
+	case next == 'u':
+		transformed.WriteByte('x')
+		javascriptOnly = true
+		if index+6 <= len(pattern) && conversationTurnstileRegexpHex(pattern[index+2:index+6]) {
+			index += 6
+		} else {
+			index += 2
+		}
+	case next == 'x':
+		if index+4 <= len(pattern) && conversationTurnstileRegexpHexBytes(pattern[index+2:index+4]) {
+			transformed.WriteString(pattern[index : index+4])
+			index += 4
+		} else {
+			transformed.WriteByte('x')
+			javascriptOnly = true
+			index += 2
+		}
+	case next == 'c':
+		transformed.WriteByte('x')
+		javascriptOnly = true
+		if index+2 < len(pattern) && conversationTurnstileRegexpASCIILetter(pattern[index+2]) {
+			index += 3
+		} else {
+			index += 2
+		}
+	case conversationTurnstileRegexpIdentityEscape(next):
+		if next == '-' {
+			transformed.WriteString(`\-`)
+		} else {
+			transformed.WriteByte(next)
+		}
+		javascriptOnly = true
+		index += 2
+	default:
+		transformed.WriteByte(pattern[index])
+		transformed.WriteByte(next)
+		index += 2
+	}
+	return index, javascriptOnly, bareNamed
 }
 
 func conversationTurnstileRegexpHasDifferentRE2Semantics(pattern string) bool {
