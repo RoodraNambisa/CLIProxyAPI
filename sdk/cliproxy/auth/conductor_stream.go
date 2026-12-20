@@ -507,6 +507,7 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 				recovery = "switched"
 			}
 			cliproxyexecutor.ObserveWSTransport(attemptCtx, "websocket", "", turn.Transfer, "", recovery)
+			cliproxyexecutor.ObserveWSRecovery(attemptCtx, turn.RecoveryReason, 0)
 		}
 		attemptCtx, captureAttempt := requestcapture.WithAttempt(attemptCtx, auth.Index, auth.Provider, execReq.Model)
 		streamResult, errStream := executeProviderStream(attemptCtx, executor, auth, execReq, execOpts)

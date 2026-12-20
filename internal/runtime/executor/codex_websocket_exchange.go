@@ -215,6 +215,9 @@ func (x *codexWSExchange) open(ctx context.Context, req *cliproxyexecutor.Reques
 // Only an unsent, replayable standalone request may redial. Keep the new
 // reader paired with its connection even when the retry itself fails.
 func (x *codexWSExchange) retryWrite(ctx context.Context, sendErr error) error {
+	if x.turn != nil {
+		cliproxyexecutor.ObserveWSRecovery(ctx, cliproxyexecutor.WSRecoveryReasonSendError, 0)
+	}
 	e, sess := x.executor, x.session
 	if x.steering || cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
 		if sess != nil {

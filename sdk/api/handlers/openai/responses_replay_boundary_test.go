@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
 )
 
@@ -50,6 +51,18 @@ func TestResponsesFullReplayAfterBoundary(t *testing.T) {
 			}
 			f.forward(`{"type":"response.created","response":{"id":"after"}}`)
 			f.forward(`{"type":"response.completed","response":{"id":"after","status":"completed","output":[]}}`)
+			if mode == "interrupted" {
+				for i := 0; i < 3; i++ {
+					select {
+					case r := <-f.stats.events:
+						if i == 2 && (r.Execution.WSTransfer != core.WSTransferClientReplay || r.Execution.WSRecoveryReason != core.WSRecoveryReasonInterrupted) {
+							t.Fatalf("bad recovery %+v", r.Execution)
+						}
+					case <-time.After(3 * time.Second):
+						t.Fatal("missing usage")
+					}
+				}
+			}
 			// With recovery complete, ordinary deltas without explicit IDs still append.
 			f.send(f.client, `{"type":"response.create","model":"gpt-5.4","input":[{"role":"user","content":"second"}]}`)
 			if gjson.Get(f.read(f.upstream, "response.create"), "input.#").Int() != 4 {
@@ -75,14 +88,14 @@ func TestResponsesReplayRequiresStructuredReason(t *testing.T) {
 	for _, reason := range []string{`previous_response_not_found: not a code`, `{"error":{"message":"previous_response_not_found"}}`, `{"error":{"code":"other"}}`} {
 		c := &responsesWebsocketConversation{}
 		c.observeReplayRequest(&interfaces.ErrorMessage{StatusCode: 400, Error: errors.New(reason)})
-		if c.awaitingFullInput {
+		if c.replayReason != 0 {
 			t.Fatal("an unrelated error discarded the committed transcript")
 		}
 	}
 }
 
 func TestResponsesReplayRejectsAmbiguousAppend(t *testing.T) {
-	c := &responsesWebsocketConversation{lastRequest: []byte(`{"model":"m","input":[{"role":"user","content":"stale"}]}`), lastResponseID: "old", awaitingFullInput: true}
+	c := &responsesWebsocketConversation{lastRequest: []byte(`{"model":"m","input":[{"role":"user","content":"stale"}]}`), lastResponseID: "old", replayReason: core.WSRecoveryReasonInterrupted}
 	if _, _, err := (&responsesSocket{}).normalize([]byte(`{"type":"response.append","input":[]}`), c, true); err == nil {
 		t.Fatal("appended to a stale response without an explicit parent")
 	}

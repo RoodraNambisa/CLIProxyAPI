@@ -102,12 +102,12 @@ func (c *responsesWebsocketConversation) observeReplayRequest(failure *interface
 		return
 	}
 	if _, ok := errors.AsType[*core.UpstreamWebsocketReplayRequiredError](failure.Error); ok {
-		c.awaitingFullInput = true
+		c.replayReason = core.WSRecoveryReasonParentMissing
 		return
 	}
 	text := handlers.OriginalErrorText(failure)
 	if gjson.Get(text, "error.code").Str == "previous_response_not_found" || gjson.Get(text, "response.error.code").Str == "previous_response_not_found" {
-		c.awaitingFullInput = true
+		c.replayReason = core.WSRecoveryReasonParentMissing
 	}
 }
 

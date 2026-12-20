@@ -55,6 +55,12 @@ func TestResponsesResumeInterruptedParent(t *testing.T) {
 						if r.Failed {
 							t.Fatal("control marked as failure")
 						}
+						if i == cnt-2 && r.Execution.WSInterrupt != core.WSInterruptAccepted {
+							t.Errorf("missing receipt: %+v", r.Execution)
+						}
+						if i == cnt-1 && (r.Execution.WSRecoveryReason != core.WSRecoveryReasonInterrupted || r.Execution.WSRecovery != usage.WSRecoveryResumed) {
+							t.Errorf("missing recovery: %+v", r.Execution)
+						}
 						if i == cnt-2 && (r.Execution.IncompleteReason != usage.IncompleteInterrupted || r.Execution.Status != usage.StatusIncomplete || r.Detail.TotalTokens != 7) {
 							t.Fatal("interruption accounting lost")
 						}
@@ -159,5 +165,35 @@ func TestResponsesResumeReusedIDDoesNotReviveOlderSuccess(t *testing.T) {
 	f.send(f.client, `{"type":"response.create","model":"gpt-5.4","previous_response_id":"r1","input":[]}`)
 	if gjson.Get(f.read(f.client, "error"), "error.code").Str != "previous_response_not_found" {
 		t.Fatal("stale ID was still routed")
+	}
+}
+
+func TestResponsesResumeRejectedInterruptKeepsCompletedResponse(t *testing.T) {
+	f := newSteeringUsageFixture(t, false, 8, "raw", `{"type":"response.create","model":"gpt-5.4","input":[]}`)
+	defer f.closeAndWait()
+	f.control(`{"type":"response.interrupt","response_id":"r1","mode":"discard_partial_items"}`)
+	f.forward(`{"type":"response.interrupt.failed","response_id":"r1","error":{"code":"interrupt_not_supported"}}`)
+	f.forward(`{"type":"response.completed","response":{"id":"r1","status":"completed","output":[],"usage":{"total_tokens":5}}}`)
+	select {
+	case r := <-f.stats.events:
+		if r.Failed || r.Execution.WSInterrupt != core.WSInterruptRejected || r.Execution.Status != usage.StatusCompleted {
+			t.Fatalf("unexpected interruption outcome %+v", r.Execution)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing usage")
+	}
+	f.send(f.client, `{"type":"response.create","previous_response_id":"r1","model":"gpt-5.4","input":[]}`)
+	if gjson.Get(f.read(f.upstream, "response.create"), "previous_response_id").Str != "r1" {
+		t.Fatal("lost successful reference")
+	}
+	f.forward(`{"type":"response.created","response":{"id":"r2"}}`)
+	f.forward(`{"type":"response.completed","response":{"id":"r2","status":"completed","output":[],"usage":{"total_tokens":7}}}`)
+	select {
+	case r := <-f.stats.events:
+		if r.Execution.WSInterrupt != 0 || r.Execution.WSRecoveryReason != 0 || r.Execution.WSRecovery != 0 {
+			t.Fatal("receipt leaked to later response")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing second usage")
 	}
 }

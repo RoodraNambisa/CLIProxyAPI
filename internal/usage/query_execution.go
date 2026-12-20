@@ -34,9 +34,9 @@ func (d *RequestDetail) matchesExecutionFilter(filter string) bool {
 	e := &d.Execution
 	switch filter {
 	case ExecutionFilterWebsocket:
-		return d.UpstreamTransport == coreusage.TransportWebSocket || e.ClientTransport == coreusage.WSTransportWebSocket || e.UpstreamTransport == coreusage.WSTransportWebSocket || e.WSConnection != coreusage.WSConnectionUnset || e.WSTransfer != coreusage.WSTransferUnset || e.WSRecovery != coreusage.WSRecoveryUnset
+		return d.UpstreamTransport == coreusage.TransportWebSocket || e.ClientTransport == coreusage.WSTransportWebSocket || e.UpstreamTransport == coreusage.WSTransportWebSocket || e.WSConnection != coreusage.WSConnectionUnset || e.WSTransfer != coreusage.WSTransferUnset || e.WSRecovery != coreusage.WSRecoveryUnset || e.WSInterrupt != 0 || e.WSRecoveryReason != 0
 	case ExecutionFilterWSRecovery:
-		return e.WSRecovery != coreusage.WSRecoveryUnset || e.WSTransfer == coreusage.WSTransferReplay || e.WSTransfer == coreusage.WSTransferReplayRequired
+		return e.WSRecovery != coreusage.WSRecoveryUnset || e.WSRecoveryReason != 0 || e.WSTransfer == coreusage.WSTransferClientReplay || e.WSTransfer == coreusage.WSTransferReplay || e.WSTransfer == coreusage.WSTransferReplayRequired
 	case ExecutionFilterPersistent:
 		p := d.Persistent
 		return d.WorkMode == "persistent" || d.ReasoningEffort == "persistent" ||

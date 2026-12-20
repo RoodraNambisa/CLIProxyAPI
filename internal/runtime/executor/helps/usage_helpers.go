@@ -360,6 +360,11 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 		r.executionDiagnostics.ClearFailureForAttempt(ctx)
 	}
 	primaryRecord := r.buildUsageRecord(ctx, r.model, detail, failed, true)
+	if primaryRecord.Execution.ClientTransport == usage.WSTransportWebSocket {
+		if turn := cliproxyexecutor.WebsocketTurnFromContext(ctx); turn != nil {
+			applyWSOutcome(&primaryRecord, turn)
+		}
+	}
 	var cause error
 	if failed {
 		for _, candidate := range causes {
@@ -371,12 +376,21 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 		if cliproxyexecutor.DownstreamWebsocket(ctx) && isWebsocketReplayFailure(cause) {
 			primaryRecord.Execution.WSTransfer = usage.WSTransferReplayRequired
 			primaryRecord.Execution.WSRecovery = usage.WSRecoveryReplayRequested
+			if primaryRecord.Execution.WSRecoveryReason == 0 {
+				primaryRecord.Execution.WSRecoveryReason = cliproxyexecutor.WSRecoveryReasonParentMissing
+			}
 		}
 		// Stage the reporting attempt's failure, even after a local retry
 		// has rebound the request diagnostics to a different credential.
 		var prior *cliproxyexecutor.AttemptHistory
 		primaryRecord.FailureStage, primaryRecord.ErrorCode, prior = r.executionDiagnostics.FailureForAttempt(ctx, cause)
 		populateUsageFailure(ctx, &primaryRecord, cause, r.diagnosticSecrets...)
+		if primaryRecord.Execution.ClientTransport == usage.WSTransportWebSocket && primaryRecord.ErrorCode == "previous_response_not_found" {
+			primaryRecord.Execution.WSRecovery = usage.WSRecoveryReplayRequested
+			if primaryRecord.Execution.WSRecoveryReason == 0 || primaryRecord.Execution.WSRecoveryReason == cliproxyexecutor.WSRecoveryReasonInterrupted {
+				primaryRecord.Execution.WSRecoveryReason = cliproxyexecutor.WSRecoveryReasonParentMissing
+			}
+		}
 		primaryRecord.AttemptDetails = cliproxyexecutor.FinishUpstreamUsage(ctx, r.authIndex, true, primaryRecord.StatusCode, primaryRecord.UpstreamStatusCode, primaryRecord.ErrorCode)
 		if primaryRecord.AttemptDetails == nil {
 			primaryRecord.AttemptDetails = prior
@@ -402,6 +416,9 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 				turn.ReportAfterDelivery(func(replay bool) {
 					if replay {
 						primaryRecord.Execution.WSRecovery = usage.WSRecoveryReplayRequested
+						if primaryRecord.Execution.WSRecoveryReason == 0 {
+							primaryRecord.Execution.WSRecoveryReason = cliproxyexecutor.WSRecoveryReasonOverload
+						}
 					}
 					usage.PublishRecord(ctx, primaryRecord)
 				})
@@ -522,6 +539,8 @@ func (r *UsageReporter) buildUsageRecord(ctx context.Context, model string, deta
 			record.Execution.WSTransfer = diagnostics.WSTransfer
 			record.Execution.WSConnection = diagnostics.WSConnection
 			record.Execution.WSRecovery = diagnostics.WSRecovery
+			record.Execution.WSRecoveryReason = diagnostics.WSRecoveryReason
+			record.Execution.WSInterrupt = diagnostics.WSInterrupt
 			if diagnostics.ClientTransport == usage.WSTransportWebSocket && diagnostics.CredentialSwitches > 0 && diagnostics.WSRecovery == usage.WSRecoveryUnset {
 				record.Execution.WSRecovery = usage.WSRecoverySwitched
 			}

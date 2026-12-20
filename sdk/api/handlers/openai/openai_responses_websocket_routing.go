@@ -88,7 +88,7 @@ func (s *responsesWebsocketConnection) planRoute(h *OpenAIResponsesAPIHandler, c
 		interruptedParent: interruptedParent,
 		pinnedAuthID:      pin, fixed: fixedTargetID != "", allowIncremental: allow, sameScope: sameScope,
 		parentDelivered: parentDelivered,
-		replay:          conversation.awaitingFullInput || previousID != "" || warmParent || gjson.GetBytes(payload, "type").Str == wsRequestTypeAppend,
+		replay:          previousID != "" || warmParent || gjson.GetBytes(payload, "type").Str == wsRequestTypeAppend,
 	}
 }
 
@@ -114,6 +114,12 @@ func (s *responsesWebsocketConnection) bindTurn(ctx context.Context, conversatio
 	if incremental {
 		turn.Transfer = "incremental"
 		turn.TrackDelivery = turn.AllowRecovery
+		if route.interruptedParent {
+			turn.RecoveryReason = cliproxyexecutor.WSRecoveryReasonInterrupted
+		}
+	} else if conversation.replayReason != 0 && !route.replay {
+		turn.Transfer = "client_replay"
+		turn.RecoveryReason = conversation.replayReason
 	} else if route.replay {
 		turn.Transfer = "replay"
 	}

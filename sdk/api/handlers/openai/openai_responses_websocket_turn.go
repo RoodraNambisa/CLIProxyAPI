@@ -204,7 +204,7 @@ func (s *responsesWebsocketConnection) executeTurn(c *gin.Context, h *OpenAIResp
 		conversation.advanceReferences(conversation.lastAttemptedAuthID, model, sameConnection)
 		conversation.model = model
 		conversation.commitResponse(input.history, output, tools.responseID)
-		conversation.awaitingFullInput = false
+		conversation.replayReason = 0
 		conversation.lastDelivered = s.socket.steering && s.socket.lastTerminalOK && s.socket.lastTerminalID == tools.responseID
 		s.conversations.trimHistory(conversation, responsesWebsocketHistoryBytesLimit)
 	}

@@ -350,7 +350,7 @@ func (s *responsesSocket) prepare(c *gin.Context, h *OpenAIResponsesAPIHandler, 
 }
 
 func (s *responsesSocket) normalize(payload []byte, conversation *responsesWebsocketConversation, incremental bool) ([]byte, []byte, *interfaces.ErrorMessage) {
-	if conversation.awaitingFullInput && gjson.GetBytes(payload, "previous_response_id").Str == "" {
+	if conversation.replayReason != 0 && gjson.GetBytes(payload, "previous_response_id").Str == "" {
 		kind := gjson.GetBytes(payload, "type").Str
 		if s.bound.AuthID != "" && !incremental || kind == wsRequestTypeAppend {
 			return nil, nil, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: core.NewUpstreamWebsocketReplayRequiredError()}

@@ -110,6 +110,7 @@ func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWe
 			notify = false
 		}
 	}
+	sess.reconnectReason = cliproxyexecutor.ParseWSRecoveryReason(reason)
 	sess.conn = nil
 	sess.multiAgentResponse = helps.CodexMultiAgentResponsePolicy{}
 	sess.usageTurns = nil

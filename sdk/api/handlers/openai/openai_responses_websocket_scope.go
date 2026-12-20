@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/session"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -26,7 +27,7 @@ type responsesWebsocketConversation struct {
 	lastResponseOutput  []byte
 	lastResponseID      string
 	lastDelivered       bool
-	awaitingFullInput   bool
+	replayReason        core.WSRecoveryReason
 	responseAuthID      string
 	earlierResponses    []responsesWebsocketReference
 	nextEarlier         int

@@ -176,7 +176,7 @@ func (s *responsesWebsocketConnection) prewarm(c *gin.Context, h *OpenAIResponse
 		input.history = updated
 	}
 	conversation.resetReferences()
-	conversation.awaitingFullInput = false
+	conversation.replayReason = 0
 	conversation.lastRequest = input.history
 	conversation.lastResponseOutput = []byte("[]")
 	if err := writeResponsesWebsocketSyntheticPrewarm(c, s.writer, input.request, s.timeline, s.id, &conversation.lastResponseID); err != nil {

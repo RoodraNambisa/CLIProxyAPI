@@ -39,7 +39,7 @@ func (s *responsesWebsocketConnection) rememberInterruption(c *responsesWebsocke
 		}
 	}
 	s.conversations.upstreamScope = c.scope.Key()
-	c.awaitingFullInput = true
+	c.replayReason = core.WSRecoveryReasonInterrupted
 	s.socket.resume = &interruptedResponse{id: id, scope: c.scope.Key(), model: model, binding: binding, epoch: epoch}
 }
 
