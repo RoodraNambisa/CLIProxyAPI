@@ -30,13 +30,26 @@ func ValidExecutionFilter(filter string) bool {
 	return false
 }
 
+func (d *RequestDetail) hasWebsocketEvidence() bool {
+	e := &d.Execution
+	return d.UpstreamTransport == coreusage.TransportWebSocket ||
+		e.ClientTransport == coreusage.WSTransportWebSocket || e.UpstreamTransport == coreusage.WSTransportWebSocket ||
+		e.WSConnection != coreusage.WSConnectionUnset || e.WSTransfer != coreusage.WSTransferUnset ||
+		e.WSRecovery != coreusage.WSRecoveryUnset || e.WSInterrupt != 0 || e.WSRecoveryReason != 0
+}
+
 func (d *RequestDetail) matchesExecutionFilter(filter string) bool {
 	e := &d.Execution
 	switch filter {
 	case ExecutionFilterWebsocket:
-		return d.UpstreamTransport == coreusage.TransportWebSocket || e.ClientTransport == coreusage.WSTransportWebSocket || e.UpstreamTransport == coreusage.WSTransportWebSocket || e.WSConnection != coreusage.WSConnectionUnset || e.WSTransfer != coreusage.WSTransferUnset || e.WSRecovery != coreusage.WSRecoveryUnset || e.WSInterrupt != 0 || e.WSRecoveryReason != 0
+		return d.hasWebsocketEvidence()
 	case ExecutionFilterWSRecovery:
-		return e.WSRecovery != coreusage.WSRecoveryUnset || e.WSRecoveryReason != 0 || e.WSTransfer == coreusage.WSTransferClientReplay || e.WSTransfer == coreusage.WSTransferReplay || e.WSTransfer == coreusage.WSTransferReplayRequired
+		// Show both the interrupt and any recovery. Older records can have an
+		// explicit reason but no receipt. An HTTP interruption alone isn't WS.
+		return e.WSInterrupt != 0 || e.WSRecovery != coreusage.WSRecoveryUnset || e.WSRecoveryReason != 0 ||
+			e.WSTransfer == coreusage.WSTransferClientReplay || e.WSTransfer == coreusage.WSTransferReplay ||
+			e.WSTransfer == coreusage.WSTransferReplayRequired ||
+			(e.IncompleteReason == coreusage.IncompleteInterrupted && d.hasWebsocketEvidence())
 	case ExecutionFilterPersistent:
 		p := d.Persistent
 		return d.WorkMode == "persistent" || d.ReasoningEffort == "persistent" ||

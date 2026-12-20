@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
 
@@ -28,6 +29,13 @@ func TestUsageExecutionFilters(t *testing.T) {
 		{"ws-sent", core.ExecutionInfo{WSTransfer: core.WSTransferIncremental}},
 		{"replay-ws", core.ExecutionInfo{WSTransfer: core.WSTransferReplay}},
 		{"ws-fallback", core.ExecutionInfo{WSRecovery: core.WSRecoveryFallback}},
+		{"receipt", core.ExecutionInfo{WSInterrupt: executor.WSInterruptAccepted}},
+		{"refusal", core.ExecutionInfo{WSInterrupt: executor.WSInterruptRejected}},
+		{"ws-legacy", core.ExecutionInfo{ClientTransport: core.WSTransportWebSocket, IncompleteReason: core.IncompleteInterrupted}},
+		{"non-ws-interrupt", core.ExecutionInfo{ClientTransport: core.WSTransportHTTP, IncompleteReason: core.IncompleteInterrupted}},
+		{"client-replay", core.ExecutionInfo{WSTransfer: core.WSTransferClientReplay}},
+		{"ws-resumed", core.ExecutionInfo{WSRecovery: core.WSRecoveryResumed}},
+		{"cause", core.ExecutionInfo{WSRecoveryReason: executor.WSRecoveryReasonUpstreamDisconnected}},
 		{"confirmed", core.ExecutionInfo{ResponsePersistent: true}},
 		{"persistent-response", core.ExecutionInfo{ResponseEffort: core.EffortPersistent}},
 		{"mode-and-level", core.ExecutionInfo{OutboundEffort: core.EffortPersistent, ResponsePersistent: true, ResponseEffort: core.EffortHigh}},
@@ -64,8 +72,8 @@ func TestUsageExecutionFilters(t *testing.T) {
 		"persistent":  {"legacy-mode", "confirmed", "persistent-response", "mode-and-level", "deadline", "expired", "renewal-only"},
 		"updates":     {"update", "inherited", "client", "outbound", "folded", "rewritten", "echo-top", "echo-update"},
 		"changed":     {"folded", "default", "removed", "baseline", "rewritten", "response"},
-		"websocket":   {"full-ws", "ws-sent", "replay-ws", "ws-fallback"},
-		"ws_recovery": {"replay-ws", "ws-fallback"},
+		"websocket":   {"full-ws", "ws-sent", "replay-ws", "ws-fallback", "receipt", "refusal", "ws-legacy", "client-replay", "ws-resumed", "cause"},
+		"ws_recovery": {"replay-ws", "ws-fallback", "receipt", "refusal", "ws-legacy", "client-replay", "ws-resumed", "cause"},
 		"retried":     {"retry", "switch"},
 		"issues":      {"legacy-failed", "expired", "failed", "disconnected", "cancelled"},
 	} {
