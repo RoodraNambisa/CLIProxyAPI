@@ -377,8 +377,13 @@ func TestCodexSteeringLateInterruptAndIdleContinuation(t *testing.T) {
 	f.control(`{"type":"response.steer","previous_response_id":"r1","input":"next"}`)
 	f.forward(`{"type":"response.steer.accepted","steer":{"id":"s","previous_response_id":"r1"}}`)
 	f.forward(`{"type":"response.created","response":{"id":"r2"}}`)
+	// A duplicate stop for the settled parent must not interrupt its successor
+	// or produce an error on that successor. An unknown ID still gets a 400.
 	f.send(f.client, `{"type":"response.interrupt","response_id":"r1"}`)
-	f.read(f.client, "error")
+	f.send(f.client, `{"type":"response.interrupt","response_id":"wrong","event_id":"foreign"}`)
+	if msg := f.read(f.client, "error"); gjson.Get(msg, "event_id").Str != "foreign" {
+		t.Fatal(msg)
+	}
 	f.control(`{"type":"response.interrupt","response_id":"r2"}`)
 	f.forward(`{"type":"response.cancelled","response":{"id":"r2","status":"cancelled"}}`)
 	f.checkTraffic(0, 2)
@@ -451,7 +456,10 @@ func TestCodexSteeringHTTPInterruptCancelsOnlyCurrentResponse(t *testing.T) {
 		t.Fatal("upstream request still running")
 	}
 	f.send(client, `{"type":"response.interrupt","response_id":"running"}`)
-	f.read(client, "error")
+	f.send(client, `{"type":"response.interrupt","response_id":"unknown","event_id":"unrelated"}`)
+	if msg := f.read(client, "error"); gjson.Get(msg, "event_id").Str != "unrelated" || gjson.Get(msg, "status").Int() != 400 {
+		t.Fatalf("wrong ID must be rejected, duplicate interrupt must be silent: %s", msg)
+	}
 }
 
 func TestCodexSteeringRetiredCredentialCannotReceiveControl(t *testing.T) {
