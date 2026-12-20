@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -156,11 +157,15 @@ func TestCheckTaskStopCancelsQueuedProbeWithoutLeakingAdmission(t *testing.T) {
 func TestChecksAcrossPoolsShareGlobalAdmission(t *testing.T) {
 	cfg := proxyPoolTestConfig("3334-3383")
 	cfg.ProxyHealthCheck.Concurrency = 8
+	// A URL shared by concurrent bindings has only one physical probe.
+	// Use every port once here so physical and logical counts must agree.
+	cfg.ProxyPools[0].SpreadBindings = true
+	cfg.ProxyPools[0].Entries[0].URLTemplate = "http://primary.example"
 	secondary := cfg.ProxyPools[0]
 	secondary.Name = "secondary"
 	secondary.Entries = append([]internalconfig.ProxyPoolEntryConfig(nil), secondary.Entries...)
 	secondary.Entries[0].ID = "secondary"
-	secondary.Entries[0].URLTemplate = "http://user-session-{3}:password@secondary.example"
+	secondary.Entries[0].URLTemplate = "http://secondary.example"
 	cfg.ProxyPools = append(cfg.ProxyPools, secondary)
 	cfg.ProxyRules = append(cfg.ProxyRules, internalconfig.ProxyRuleConfig{
 		Name:       "secondary",
@@ -180,51 +185,90 @@ func TestChecksAcrossPoolsShareGlobalAdmission(t *testing.T) {
 		}
 	}
 
-	var active atomic.Int64
-	var peak atomic.Int64
-	var calls atomic.Int64
-	manager.check = func(context.Context, string) TraceResult {
-		current := active.Add(1)
-		for {
-			previous := peak.Load()
-			if current <= previous || peak.CompareAndSwap(previous, current) {
-				break
+	synctest.Test(t, func(t *testing.T) {
+		var active atomic.Int64
+		var peak atomic.Int64
+		var calls atomic.Int64
+		manager.check = func(context.Context, string) TraceResult {
+			current := active.Add(1)
+			for {
+				previous := peak.Load()
+				if current <= previous || peak.CompareAndSwap(previous, current) {
+					break
+				}
 			}
+			calls.Add(1)
+			// All admitted probes overlap regardless of the host scheduler.
+			time.Sleep(time.Second)
+			active.Add(-1)
+			return successfulTrace(context.Background(), "")
 		}
-		calls.Add(1)
-		time.Sleep(2 * time.Millisecond)
-		active.Add(-1)
-		return successfulTrace(context.Background(), "")
-	}
 
-	bindingsByPool := map[string][]Binding{}
-	for _, binding := range manager.SortedBindings() {
-		bindingsByPool[binding.Pool] = append(bindingsByPool[binding.Pool], binding)
-	}
-	var wait sync.WaitGroup
-	wait.Add(2)
-	go func() {
-		defer wait.Done()
-		if _, errCheck := manager.CheckPool(t.Context(), "residential", 0); errCheck != nil {
-			t.Errorf("CheckPool() error = %v", errCheck)
+		bindingsByPool := map[string][]Binding{}
+		for _, binding := range manager.SortedBindings() {
+			bindingsByPool[binding.Pool] = append(bindingsByPool[binding.Pool], binding)
 		}
-	}()
-	go func() {
-		defer wait.Done()
-		manager.checkBoundPool(t.Context(), "secondary", bindingsByPool["secondary"], true)
-	}()
-	wait.Wait()
+		if len(bindingsByPool["residential"]) != 50 || len(bindingsByPool["secondary"]) != 50 {
+			t.Fatal("expected 50 bindings per pool")
+		}
+		var wait sync.WaitGroup
+		wait.Add(2)
+		go func() {
+			defer wait.Done()
+			if _, errCheck := manager.CheckPool(t.Context(), "residential", 0); errCheck != nil {
+				t.Errorf("CheckPool() error = %v", errCheck)
+			}
+		}()
+		go func() {
+			defer wait.Done()
+			manager.checkBoundPool(t.Context(), "secondary", bindingsByPool["secondary"], true)
+		}()
+		wait.Wait()
 
-	if calls.Load() != 100 {
-		t.Fatalf("probe calls = %d, want 100", calls.Load())
+		if calls.Load() != 100 {
+			t.Fatalf("probe calls = %d, want 100", calls.Load())
+		}
+		if peak.Load() != 8 {
+			t.Fatalf("peak shared concurrency = %d, want 8", peak.Load())
+		}
+		snapshot := manager.CheckAdmissionSnapshot()
+		if snapshot.Active != 0 || snapshot.Queued != 0 || snapshot.Completed != 100 || snapshot.Succeeded != 100 {
+			t.Fatalf("shared admission snapshot = %+v", snapshot)
+		}
+	})
+}
+
+func TestConcurrentChecksShareOneProbeForIdenticalURLs(t *testing.T) {
+	cfg := proxyPoolTestConfig("3334")
+	cfg.ProxyHealthCheck.Concurrency = 2
+	cfg.ProxyPools[0].Entries[0].URLTemplate = "http://fixed.example"
+	manager := newTestManager(t, filepath.Join(t.TempDir(), "config.yaml"), cfg)
+	manager.check = successfulTrace
+	for _, id := range []string{"first", "second"} {
+		if _, err := manager.Resolve(t.Context(), proxyPoolTestAuth(id)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if peak.Load() > 8 || peak.Load() < 2 {
-		t.Fatalf("peak shared concurrency = %d, want 2..8", peak.Load())
-	}
-	snapshot := manager.CheckAdmissionSnapshot()
-	if snapshot.Active != 0 || snapshot.Queued != 0 || snapshot.Completed != 100 || snapshot.Succeeded != 100 {
-		t.Fatalf("shared admission snapshot = %+v", snapshot)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int64
+		manager.check = func(ctx context.Context, proxy string) TraceResult {
+			calls.Add(1)
+			// Virtual time advances after both callers have joined the same probe.
+			time.Sleep(time.Second)
+			return successfulTrace(ctx, proxy)
+		}
+		checks, err := manager.CheckPool(t.Context(), "residential", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if calls.Load() != 1 || len(checks) != 2 || !checks[0].OK || !checks[1].OK {
+			t.Fatalf("probes=%d, logical checks=%d", calls.Load(), len(checks))
+		}
+		pressure := manager.CheckAdmissionSnapshot()
+		if pressure.Completed != 2 || pressure.Succeeded != 2 || pressure.Active != 0 || pressure.Queued != 0 {
+			t.Fatalf("shared results: %+v", pressure)
+		}
+	})
 }
 
 func TestCheckTaskReportsConfigurationChangeWithoutApplyingOldHealth(t *testing.T) {
