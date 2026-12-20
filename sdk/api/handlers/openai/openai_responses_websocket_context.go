@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -14,15 +15,20 @@ import (
 
 func normalizeResponsesWebsocketRequestWithContext(raw, previous, output []byte, lastResponseID string, incremental bool) ([]byte, []byte, *interfaces.ErrorMessage) {
 	previousID := strings.TrimSpace(gjson.GetBytes(raw, "previous_response_id").String())
-	previousWasIncremental := strings.TrimSpace(gjson.GetBytes(previous, "previous_response_id").String()) != ""
-	requestType := strings.TrimSpace(gjson.GetBytes(raw, "type").String())
+
 	replayRequired := func() ([]byte, []byte, *interfaces.ErrorMessage) {
 		return nil, previous, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: executor.NewUpstreamWebsocketReplayRequiredError()}
 	}
 	if strings.HasPrefix(previousID, executor.LocalCompactionResponsePrefix) {
 		return replayRequired()
 	}
-	if previousID != "" && (!incremental || len(previous) == 0) {
+	// An explicit native continuation does not need to inspect the parent
+	// transcript to decide whether it is safe to merge local HTTP history.
+	if previousID != "" && incremental && len(previous) != 0 {
+		return normalizeResponsesWebsocketRequestWithMode(raw, previous, output, true)
+	}
+	previousWasIncremental := strings.TrimSpace(gjson.GetBytes(previous, "previous_response_id").String()) != ""
+	if previousID != "" {
 		// Local HTTP history may replace a previous_response_id only when that
 		// history is complete and belongs to exactly the referenced response.
 		if previousWasIncremental || lastResponseID == "" || previousID != lastResponseID {
@@ -30,6 +36,7 @@ func normalizeResponsesWebsocketRequestWithContext(raw, previous, output []byte,
 		}
 	}
 	if previousWasIncremental && previousID == "" {
+		requestType := strings.TrimSpace(gjson.GetBytes(raw, "type").String())
 		if requestType == wsRequestTypeCreate {
 			input := gjson.Get(websocketTranscriptView(raw), "input")
 			if !input.IsArray() {
@@ -71,11 +78,21 @@ func normalizePrewarmFollowup(payload []byte, parent *responsesWebsocketConversa
 // We never retain earlier instructions. A fork may use the last request's
 // defaults only while they are still the same as its parent's defaults.
 func sharedBranchDefaults(previous, current []byte) bool {
+	previous, current = branchDefaultsSource(previous), branchDefaultsSource(current)
 	a, b := websocketTranscriptView(previous), websocketTranscriptView(current)
-	for _, key := range []string{"instructions", "prompt_cache_key", "client_metadata.cpa_session_instructions"} {
+	for _, key := range []string{"instructions", "prompt_cache_key"} {
 		if gjson.Get(a, key).Raw != gjson.Get(b, key).Raw {
 			return false
 		}
 	}
-	return true
+	return sessionInstructionsField(previous).Raw == sessionInstructionsField(current).Raw
+}
+
+// A negative hint avoids three independent scans on long transcripts with no
+// defaults. A positive hint is never evidence that a top-level value exists.
+func branchDefaultsSource(body []byte) []byte {
+	if len(body) >= 16<<10 && !util.JSONMayContainAnyField(body, "instructions", "prompt_cache_key", "cpa_session_instructions") {
+		return nil
+	}
+	return body
 }

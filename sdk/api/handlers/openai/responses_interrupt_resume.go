@@ -8,7 +8,6 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
 )
@@ -89,7 +88,7 @@ func (r *interruptedResponse) normalize(payload []byte, allowed bool) ([]byte, [
 // tool output, instructions or free-form metadata. The executor still checks
 // the resolved route on the actual socket before sending the next frame.
 func interruptedRoutingSnapshot(history []byte) []byte {
-	if len(history) == 0 || !util.JSONMayContainAnyField(history, "prompt_cache_key", "client_metadata") {
+	if len(history) == 0 {
 		return nil
 	}
 	ids := helps.InheritCodexWebsocketRouting([]byte("{}"), history)

@@ -13,6 +13,9 @@ import (
 // InheritCodexWebsocketRouting carries only connection-scoped declarations
 // from a successful turn in this conversation. A new create starts fresh.
 func InheritCodexWebsocketRouting(payload, previous []byte) []byte {
+	if len(previous) >= 16<<10 && !util.JSONMayContainAnyField(previous, "prompt_cache_key", "client_metadata") {
+		return payload
+	}
 	if !gjson.GetBytes(payload, "prompt_cache_key").Exists() {
 		if key := gjson.GetBytes(previous, "prompt_cache_key"); key.Type == gjson.String && uuid.Validate(key.Str) == nil {
 			if next, err := sjson.SetBytes(payload, "prompt_cache_key", key.Str); err == nil {
