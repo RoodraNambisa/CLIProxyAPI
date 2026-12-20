@@ -180,7 +180,7 @@ func (w *captureWriter) WriteString(v string) (int, error) {
 func (w *captureWriter) WriteHeaderNow() { w.ResponseWriter.WriteHeaderNow(); w.begin() }
 func (w *captureWriter) Flush()          { _ = w.FlushError() }
 func (w *captureWriter) FlushError() error {
-	err := http.NewResponseController(w.ResponseWriter).Flush()
+	err := util.FlushResponse(w.ResponseWriter)
 	w.begin()
 	if err != nil && w.r != nil {
 		w.r.ClientShortWrite()

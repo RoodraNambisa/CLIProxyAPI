@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -250,7 +251,7 @@ func (w *compressionWriter) FlushError() error {
 		w.err = w.encoder.Flush()
 	}
 	if w.err == nil {
-		w.err = http.NewResponseController(w.ResponseWriter).Flush()
+		w.err = util.FlushResponse(w.ResponseWriter)
 	}
 	return w.err
 }

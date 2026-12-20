@@ -694,13 +694,6 @@ func (h *BaseAPIHandler) ForwardStream(c *gin.Context, flusher http.Flusher, can
 				}
 			}
 			noteWrite(writtenBytes)
-			if opts.ChunkError != nil {
-				if errChunk := opts.ChunkError(); errChunk != nil {
-					writeTerminalError(chunkErrorMessage(errChunk))
-					cancel(errChunk)
-					return
-				}
-			}
 			if opts.FlushChunk != nil && opts.FlushChunk(chunk) {
 				flushPending()
 			}
@@ -725,6 +718,15 @@ func (h *BaseAPIHandler) ForwardStream(c *gin.Context, flusher http.Flusher, can
 			flusher.Flush()
 		case <-flushC:
 			flushPending()
+		}
+		// A batched write can fail on a timer or keep-alive flush, with
+		// no further upstream event to wake the forwarding loop.
+		if opts.ChunkError != nil {
+			if errChunk := opts.ChunkError(); errChunk != nil {
+				writeTerminalError(chunkErrorMessage(errChunk))
+				cancel(errChunk)
+				return
+			}
 		}
 	}
 }

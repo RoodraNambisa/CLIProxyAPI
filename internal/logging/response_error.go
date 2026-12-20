@@ -31,6 +31,8 @@ type errorResponseWriter struct {
 	truncated bool
 }
 
+func (w *errorResponseWriter) FlushError() error { return util.FlushResponse(w.ResponseWriter) }
+
 func (w *errorResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *errorResponseWriter) capture(data []byte) {
