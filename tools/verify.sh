@@ -10,6 +10,7 @@ if [[ -n "$unformatted" ]]; then
 fi
 
 go mod verify
+go mod tidy -diff
 go run -mod=readonly ./tools/structure -check
 go vet -mod=readonly ./...
 go test -mod=readonly -p 2 ./...
