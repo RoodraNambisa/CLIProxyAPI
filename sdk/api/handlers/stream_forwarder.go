@@ -43,7 +43,14 @@ func (framer *sseDataJSONFramer) Feed(chunk []byte) ([][]byte, error) {
 				if err := validateSSEDataJSONFrame(frame); err != nil {
 					return err
 				}
-				frames = append(frames, append([]byte(nil), frame...))
+				// Transfer sole ownership of an exact frame. Aggregated reads
+				// still need an independent copy before sliding the tail.
+				if consumed == 0 && frameLen == len(framer.pending) {
+					frames = append(frames, frame)
+					framer.pending = nil
+					return nil
+				}
+				frames = append(frames, bytes.Clone(frame))
 				consumed += frameLen
 			}
 			if consumed > 0 {
@@ -72,7 +79,7 @@ func (framer *sseDataJSONFramer) Feed(chunk []byte) ([][]byte, error) {
 		}
 		return nil
 	}
-	if sseDataJSONNeedsLineBreak(framer.pending, chunk) {
+	if SSEDataNeedsLineBreak(framer.pending, chunk) {
 		if err := appendData([]byte{'\n'}); err != nil {
 			return nil, err
 		}
@@ -81,8 +88,8 @@ func (framer *sseDataJSONFramer) Feed(chunk []byte) ([][]byte, error) {
 		return nil, err
 	}
 	if sseDataJSONCanEmitWithoutDelimiter(framer.pending) {
-		frames = append(frames, append([]byte(nil), framer.pending...))
-		framer.pending = framer.pending[:0]
+		frames = append(frames, framer.pending)
+		framer.pending = nil
 	}
 	return frames, nil
 }
@@ -98,8 +105,8 @@ func (framer *sseDataJSONFramer) Finish() ([][]byte, error) {
 	if err := validateSSEDataJSONFrame(framer.pending); err != nil {
 		return nil, err
 	}
-	frame := append([]byte(nil), framer.pending...)
-	framer.pending = framer.pending[:0]
+	frame := framer.pending
+	framer.pending = nil
 	return [][]byte{frame}, nil
 }
 
@@ -148,25 +155,37 @@ func SplitSSELines(data []byte) [][]byte {
 	return lines
 }
 
-func sseDataJSONPayload(frame []byte) ([]byte, bool) {
+// SSEDataPayload returns the data fields in an SSE frame. Single-line
+// payloads borrow the input until the caller releases the frame. Cap the
+// slice so a second data field cannot overwrite the original wire bytes.
+func SSEDataPayload(frame []byte) ([]byte, bool) {
 	var payload []byte
 	found := false
-	for _, line := range SplitSSELines(frame) {
-		line = bytes.TrimSpace(line)
-		if !bytes.HasPrefix(line, []byte("data:")) {
+	for len(frame) > 0 {
+		line := frame
+		if i := bytes.IndexAny(frame, "\r\n"); i >= 0 {
+			line, frame = frame[:i], frame[i+1:]
+		} else {
+			frame = nil
+		}
+		data, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:"))
+		if !ok {
 			continue
 		}
-		if found {
-			payload = append(payload, '\n')
+		data = bytes.TrimSpace(data)
+		if !found {
+			payload = data[:len(data):len(data)]
+			found = true
+			continue
 		}
-		payload = append(payload, bytes.TrimSpace(line[len("data:"):])...)
-		found = true
+		payload = append(payload, '\n')
+		payload = append(payload, data...)
 	}
 	return payload, found
 }
 
 func validateSSEDataJSONFrame(frame []byte) error {
-	payload, found := sseDataJSONPayload(frame)
+	payload, found := SSEDataPayload(frame)
 	if !found || len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) || json.Valid(payload) {
 		return nil
 	}
@@ -182,23 +201,33 @@ func sseDataJSONCanEmitWithoutDelimiter(frame []byte) bool {
 	if len(frame) > 0 && frame[len(frame)-1] == '\r' {
 		return false
 	}
-	payload, found := sseDataJSONPayload(frame)
-	return found && (len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) || json.Valid(payload))
+	payload, found := SSEDataPayload(frame)
+	// A read may end exactly after "data:" or its optional space.
+	return found && len(payload) != 0 && (bytes.Equal(payload, []byte("[DONE]")) || json.Valid(payload))
 }
 
 func sseDataJSONFrameHasSemanticData(frame []byte) bool {
-	payload, found := sseDataJSONPayload(frame)
+	payload, found := SSEDataPayload(frame)
 	return found && len(bytes.TrimSpace(payload)) > 0
 }
 
-func sseDataJSONNeedsLineBreak(pending, chunk []byte) bool {
+// SSEDataNeedsLineBreak separates fields emitted as individual lines by
+// translators, without splitting JSON fragments that look like SSE fields.
+func SSEDataNeedsLineBreak(pending, chunk []byte) bool {
 	if len(pending) == 0 || len(chunk) == 0 ||
 		bytes.HasSuffix(pending, []byte("\n")) || bytes.HasSuffix(pending, []byte("\r")) ||
 		chunk[0] == '\n' || chunk[0] == '\r' {
 		return false
 	}
 	trimmed := bytes.TrimLeft(chunk, " \t")
-	if payload, found := sseDataJSONPayload(pending); found &&
+	// A split between a field name and its colon is not a comment.
+	if len(trimmed) > 0 && trimmed[0] == ':' {
+		last := bytes.TrimSpace(pending[bytes.LastIndexAny(pending, "\r\n")+1:])
+		if !bytes.Contains(last, []byte(":")) {
+			return false
+		}
+	}
+	if payload, found := SSEDataPayload(pending); found &&
 		len(payload) > 0 && !bytes.Equal(payload, []byte("[DONE]")) && !json.Valid(payload) {
 		return false
 	}

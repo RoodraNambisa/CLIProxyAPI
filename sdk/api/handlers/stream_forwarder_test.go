@@ -451,7 +451,7 @@ func TestSSEFrameHelpersSupportAllLineEndings(t *testing.T) {
 			if got := SSEFrameLen(input); got != len(test.frame) {
 				t.Fatalf("SSEFrameLen() = %d, want %d", got, len(test.frame))
 			}
-			payload, ok := sseDataJSONPayload([]byte(test.frame))
+			payload, ok := SSEDataPayload([]byte(test.frame))
 			if !ok || string(payload) != "{}" {
 				t.Fatalf("payload = %q, %t", payload, ok)
 			}
@@ -612,5 +612,57 @@ func TestSSEDataJSONFramerBoundsIncompleteEvent(t *testing.T) {
 	framer := &sseDataJSONFramer{maxPendingBytes: 16}
 	if _, err := framer.Feed([]byte("data: \"" + strings.Repeat("x", 32))); err == nil {
 		t.Fatal("oversized incomplete event was accepted")
+	}
+}
+
+func TestSSEDataJSONFramerEverySplit(t *testing.T) {
+	const data = `{"type":"response.completed","response":{"output":[],"text":"event: }data: "}}`
+	for _, newline := range []string{"\n", "\r\n", "\r"} {
+		wire := []byte("event: response.completed" + newline + "data: " + data + newline + newline)
+		for split := range len(wire) + 1 {
+			var f sseDataJSONFramer
+			var frames [][]byte
+			for _, chunk := range [][]byte{wire[:split], wire[split:]} {
+				got, err := f.Feed(chunk)
+				if err != nil {
+					t.Fatalf("split %d: %v", split, err)
+				}
+				frames = append(frames, got...)
+			}
+			tail, err := f.Finish()
+			frames = append(frames, tail...)
+			if err != nil || len(frames) != 1 || !bytes.HasPrefix(frames[0], []byte("event: response.completed"+newline+"data: "+data)) {
+				t.Fatalf("newline=%q split=%d: %q, err=%v", newline, split, frames, err)
+			}
+		}
+	}
+}
+
+func TestSSEDataPayloadDoesNotOverwriteFollowingFields(t *testing.T) {
+	const frame = "event: sample\r\ndata: {\r\n: keepalive\rdata: \"ok\":true}\n\n"
+	b := []byte(frame)
+	payload, ok := SSEDataPayload(b)
+	if !ok || string(payload) != "{\n\"ok\":true}" || string(b) != frame {
+		t.Fatalf("payload=%q frame=%q", payload, b)
+	}
+}
+
+func BenchmarkResponsesFrameDispatch(b *testing.B) {
+	for _, size := range []struct {
+		name string
+		n    int
+	}{{"delta", 96}, {"tool", 1 << 20}} {
+		b.Run(size.name, func(b *testing.B) {
+			wire := []byte("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"" + strings.Repeat("x", size.n) + "\"}\n\n")
+			var f sseDataJSONFramer
+			b.SetBytes(int64(len(wire)))
+			b.ReportAllocs()
+			for b.Loop() {
+				frames, err := f.Feed(wire)
+				if err != nil || len(frames) != 1 || !sseDataJSONFrameHasSemanticData(frames[0]) {
+					b.Fatal("invalid frame")
+				}
+			}
+		})
 	}
 }

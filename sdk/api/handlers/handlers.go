@@ -1412,7 +1412,9 @@ func (h *BaseAPIHandler) executeStreamWithResolvedProviders(ctx context.Context,
 		state := imageGenerationStreamPassthroughState(ctx)
 		return state == nil || state.Enabled()
 	}
-	trustResponsesSSE := handlerType == "openai-response" && StreamingTrustUpstreamSSE(h.Cfg)
+	// Only HTTP clients can consume raw SSE. WebSocket turns, including
+	// HTTP fallback, need separate validated messages before bootstrap buffering.
+	trustResponsesSSE := handlerType == "openai-response" && !coreexecutor.DownstreamWebsocket(ctx) && StreamingTrustUpstreamSSE(h.Cfg)
 	if trustResponsesSSE {
 		reqMeta[coreexecutor.TrustUpstreamSSEMetadataKey] = true
 	}

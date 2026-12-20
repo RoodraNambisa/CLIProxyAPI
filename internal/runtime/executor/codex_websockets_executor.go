@@ -1587,7 +1587,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 				if progress.Finished && eventType == "response.steer.failed" {
 					captured.Terminal("failed")
 				}
-				if !send(cliproxyexecutor.StreamChunk{Payload: encodeCodexWebsocketAsSSE(payload)}) {
+				if !send(cliproxyexecutor.StreamChunk{Payload: encodeCodexWebsocketFrame(payload)}) {
 					terminateErr = ctx.Err()
 					return
 				}
@@ -1756,7 +1756,12 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			if from == sdktranslator.FormatOpenAIResponse && !metadataBool(opts.Metadata, cliproxyexecutor.TrustUpstreamSSEMetadataKey) {
 				clientPayload = helps.EnsureResponsesUsageDetails(clientPayload)
 			}
-			line := encodeCodexWebsocketAsSSE(clientPayload)
+			var line []byte
+			if from == sdktranslator.FormatOpenAIResponse {
+				line = encodeCodexWebsocketFrame(clientPayload)
+			} else {
+				line = encodeCodexWebsocketAsSSE(clientPayload)
+			}
 			chunks := sdktranslator.TranslateStream(ctx, to, from, req.Model, originalRef.Bytes(), clientBodyRef.Bytes(), line, &param)
 			chunks = claudeInputTokens.Apply(chunks)
 			for i := range chunks {
@@ -2692,11 +2697,17 @@ func normalizeCodexWebsocketCompletion(payload []byte) []byte {
 	return normalizeCodexCompletion(payload)
 }
 
+func encodeCodexWebsocketFrame(payload []byte) []byte {
+	return append(encodeCodexWebsocketAsSSE(payload), '\n', '\n')
+}
+
 func encodeCodexWebsocketAsSSE(payload []byte) []byte {
 	if len(payload) == 0 {
 		return nil
 	}
-	line := make([]byte, 0, len("data: ")+len(payload))
+	// Reserve room for the frame delimiter so Responses can forward this
+	// owned buffer directly, even when a single tool result is very large.
+	line := make([]byte, 0, len("data: ")+len(payload)+2)
 	line = append(line, []byte("data: ")...)
 	line = append(line, payload...)
 	return line

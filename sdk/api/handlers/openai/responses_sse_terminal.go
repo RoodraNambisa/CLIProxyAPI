@@ -31,9 +31,8 @@ func responsesSSEErrorNeedsNormalization(frame []byte) bool {
 	return false
 }
 
-func (f *responsesSSEFramer) observeTerminal(frame []byte) {
-	payload, found := responsesSSEDataPayload(frame)
-	if !found || len(bytes.TrimSpace(payload)) == 0 {
+func (f *responsesSSEFramer) observeTerminal(frame, payload []byte) {
+	if len(bytes.TrimSpace(payload)) == 0 {
 		return
 	}
 	if bytes.Equal(bytes.TrimSpace(payload), []byte("[DONE]")) {
