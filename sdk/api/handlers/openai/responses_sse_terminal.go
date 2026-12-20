@@ -31,17 +31,17 @@ func responsesSSEErrorNeedsNormalization(frame []byte) bool {
 	return false
 }
 
-func (f *responsesSSEFramer) observeTerminal(frame []byte) {
-	payload, found := responsesSSEDataPayload(frame)
-	if !found || len(bytes.TrimSpace(payload)) == 0 {
+func (f *responsesSSEFramer) observeTerminal(frame, payload []byte) {
+	if len(bytes.TrimSpace(payload)) == 0 {
 		return
 	}
 	if bytes.Equal(bytes.TrimSpace(payload), []byte("[DONE]")) {
 		f.terminalSeen = f.imagePassthroughEnabled()
 		return
 	}
-	root := gjson.ParseBytes(payload)
-	eventType := root.Get("type").String()
+	// Query only the envelope fields. ParseBytes would copy the entire delta
+	// or tool result into a string on every event.
+	eventType := gjson.GetBytes(payload, "type").String()
 	hasError := eventType == "error" || eventType == "response.failed" || eventType == "response.error"
 	for _, line := range handlers.SplitSSELines(frame) {
 		if value, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("event:")); ok {
@@ -53,10 +53,10 @@ func (f *responsesSSEFramer) observeTerminal(frame []byte) {
 	}
 	hasError = hasError || eventType == "error" || eventType == "response.failed" || eventType == "response.error"
 	for _, path := range []string{"error", "response.error"} {
-		value := root.Get(path)
+		value := gjson.GetBytes(payload, path)
 		hasError = hasError || (value.Exists() && value.Type != gjson.Null)
 	}
-	hasError = hasError || (root.Get("code").Exists() && root.Get("message").Exists())
+	hasError = hasError || (gjson.GetBytes(payload, "code").Exists() && gjson.GetBytes(payload, "message").Exists())
 	f.terminalSeen = hasError || responsesSSETerminalEvent(eventType) || (f.imagePassthroughEnabled() && eventType == "image_generation.completed")
 	if f.capture != nil {
 		if hasError {
@@ -68,7 +68,7 @@ func (f *responsesSSEFramer) observeTerminal(frame []byte) {
 	if hasError {
 		status := http.StatusBadGateway
 		for _, path := range []string{"status", "status_code", "response.status_code", "error.status", "error.status_code", "response.error.status", "response.error.status_code"} {
-			value := root.Get(path)
+			value := gjson.GetBytes(payload, path)
 			if value.Type == gjson.Number && value.Float() >= 400 && value.Float() <= 599 && value.Float() == float64(value.Int()) {
 				status = int(value.Int())
 				break

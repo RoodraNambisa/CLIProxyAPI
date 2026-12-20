@@ -27,6 +27,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -73,6 +74,7 @@ func writeResponsesSSEChunk(w io.Writer, chunk []byte) {
 }
 
 type responsesSSEFramer struct {
+	delivery             *usage.StreamDelivery
 	capture              *requestcapture.Record
 	pending              []byte
 	outputItems          map[int][]byte
@@ -107,6 +109,14 @@ func (f *responsesSSEFramer) WriteChunk(w io.Writer, chunk []byte) {
 	limit := f.maxPendingBytes
 	if limit <= 0 {
 		limit = responsesSSEMaxPendingBytes
+	}
+	// A complete frame is consumed synchronously. Never retain a copy
+	// of a large delta in the pending buffer for the rest of the turn.
+	if len(f.pending) == 0 && len(chunk) <= limit && handlers.SSEFrameLen(chunk) == len(chunk) {
+		if len(bytes.TrimSpace(chunk)) > 0 {
+			f.writeFrame(w, chunk)
+		}
+		return
 	}
 	appendFrameBytes := func(data []byte) bool {
 		return appendBoundedSSEFrames(&f.pending, data, limit, func(frame []byte) bool {
@@ -275,19 +285,17 @@ func (f *responsesSSEFramer) imagePassthroughEnabled() bool {
 }
 
 func (f *responsesSSEFramer) writeFrame(w io.Writer, frame []byte) {
+	output := frame
 	if !f.passthrough {
 		payload, found := responsesSSEDataPayload(frame)
 		if found && len(bytes.TrimSpace(payload)) > 0 && !bytes.Equal(bytes.TrimSpace(payload), []byte("[DONE]")) && !json.Valid(payload) {
 			f.err = errInvalidResponsesSSEData
 			return
 		}
-	}
-	output := frame
-	if !f.imagePassthroughEnabled() && !f.passthrough {
-		output = f.repairFrame(frame)
-	}
-	if !f.passthrough {
-		f.observeTerminal(frame)
+		if !f.imagePassthroughEnabled() {
+			output = f.repairFrame(frame, payload)
+		}
+		f.observeTerminal(frame, payload)
 		if f.terminalError != nil && responsesSSEErrorNeedsNormalization(frame) {
 			buildChunk, eventType := handlers.BuildOpenAIResponsesStreamErrorChunk, "error"
 			if f.codexClient {
@@ -306,18 +314,19 @@ func (f *responsesSSEFramer) writeFrame(w io.Writer, frame []byte) {
 			f.terminalError = errMsg
 		}
 	}
-	if payload, ok := responsesSSEDataPayload(output); ok && json.Valid(payload) {
-		eventType := gjson.GetBytes(payload, "type").String()
-		if eventType != "" && eventType != wsEventTypeError && eventType != wsEventTypeFailed {
-			f.sawNonTerminalData = true
+	if f.passthrough && !f.sawNonTerminalData {
+		if payload, ok := responsesSSEDataPayload(output); ok && json.Valid(payload) {
+			eventType := gjson.GetBytes(payload, "type").String()
+			if eventType != "" && eventType != wsEventTypeError && eventType != wsEventTypeFailed {
+				f.sawNonTerminalData = true
+			}
 		}
 	}
 	writeResponsesSSEChunk(w, output)
 }
 
-func (f *responsesSSEFramer) repairFrame(frame []byte) []byte {
-	payload, ok := responsesSSEDataPayload(frame)
-	if !ok || len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) || !json.Valid(payload) {
+func (f *responsesSSEFramer) repairFrame(frame, payload []byte) []byte {
+	if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
 		return frame
 	}
 
@@ -339,21 +348,7 @@ func (f *responsesSSEFramer) repairFrame(frame []byte) []byte {
 }
 
 func responsesSSEDataPayload(frame []byte) ([]byte, bool) {
-	var payload []byte
-	found := false
-	for _, line := range handlers.SplitSSELines(frame) {
-		trimmed := bytes.TrimSpace(line)
-		if !bytes.HasPrefix(trimmed, []byte("data:")) {
-			continue
-		}
-		data := bytes.TrimSpace(trimmed[len("data:"):])
-		if found {
-			payload = append(payload, '\n')
-		}
-		payload = append(payload, data...)
-		found = true
-	}
-	return payload, found
+	return handlers.SSEDataPayload(frame)
 }
 
 func responsesSSEFrameWithData(frame, payload []byte) []byte {
@@ -502,7 +497,9 @@ func responsesSSECanEmitWithoutDelimiter(chunk []byte) bool {
 	if len(chunk) > 0 && chunk[len(chunk)-1] == '\r' {
 		return false
 	}
-	return responsesSSECanEmitAtEOF(chunk)
+	// A bare data field can still be followed by JSON in the next read.
+	payload, found := responsesSSEDataPayload(chunk)
+	return found && len(payload) > 0 && (bytes.Equal(payload, []byte("[DONE]")) || json.Valid(payload))
 }
 
 func responsesSSECanEmitAtEOF(chunk []byte) bool {
@@ -516,29 +513,7 @@ func responsesSSECanEmitAtEOF(chunk []byte) bool {
 }
 
 func responsesSSENeedsLineBreak(pending, chunk []byte) bool {
-	if len(pending) == 0 || len(chunk) == 0 {
-		return false
-	}
-	if bytes.HasSuffix(pending, []byte("\n")) || bytes.HasSuffix(pending, []byte("\r")) {
-		return false
-	}
-	if chunk[0] == '\n' || chunk[0] == '\r' {
-		return false
-	}
-	trimmed := bytes.TrimLeft(chunk, " \t")
-	if len(trimmed) == 0 {
-		return false
-	}
-	if payload, ok := responsesSSEDataPayload(pending); ok &&
-		len(payload) > 0 && !bytes.Equal(payload, []byte("[DONE]")) && !json.Valid(payload) {
-		return false
-	}
-	for _, prefix := range [][]byte{[]byte("data:"), []byte("event:"), []byte("id:"), []byte("retry:"), []byte(":")} {
-		if bytes.HasPrefix(trimmed, prefix) {
-			return true
-		}
-	}
-	return false
+	return handlers.SSEDataNeedsLineBreak(pending, chunk)
 }
 
 // OpenAIResponsesAPIHandler contains the handlers for OpenAIResponses API endpoints.
@@ -716,7 +691,7 @@ func (h *OpenAIResponsesAPIHandler) handleNonStreamingResponse(c *gin.Context, r
 	cliCancel()
 }
 
-// handleStreamingResponse handles streaming responses for Gemini models.
+// handleStreamingResponse handles OpenAI Responses SSE.
 // It establishes a streaming connection with the backend service and forwards
 // the response chunks to the client in real-time using Server-Sent Events.
 //
@@ -736,9 +711,10 @@ func (h *OpenAIResponsesAPIHandler) handleStreamingResponse(c *gin.Context, rawJ
 		return
 	}
 
-	// New core execution path
 	modelName := gjson.GetBytes(rawJSON, "model").String()
-	cliCtx, cliCancel := h.GetImageContextWithCancel(h, c, context.Background(), rawJSON)
+	parent, delivery := usage.WithStreamDelivery(context.Background())
+	defer delivery.Finish(http.StatusBadGateway)
+	cliCtx, cliCancel := h.GetImageContextWithCancel(h, c, parent, rawJSON)
 	requestedImageStreamPassthrough := cliproxyauth.PayloadHasImageGenerationTool(rawJSON) && !coreexecutor.IsResponsesCompaction(rawJSON, "")
 	var imageStreamPassthroughState *coreexecutor.ImageGenerationStreamPassthroughState
 	if requestedImageStreamPassthrough {
@@ -746,6 +722,7 @@ func (h *OpenAIResponsesAPIHandler) handleStreamingResponse(c *gin.Context, rawJ
 		cliCtx = handlers.WithImageGenerationStreamPassthrough(cliCtx, true)
 		cliCtx = handlers.WithImageGenerationStreamPassthroughState(cliCtx, imageStreamPassthroughState)
 	}
+	trustUpstreamSSE := handlers.StreamingTrustUpstreamSSE(h.Cfg)
 	dataChan, upstreamHeaders, errChan := h.ExecuteStreamWithAuthManager(cliCtx, h.HandlerType(), modelName, rawJSON, "")
 
 	setSSEHeaders := func() {
@@ -754,8 +731,7 @@ func (h *OpenAIResponsesAPIHandler) handleStreamingResponse(c *gin.Context, rawJ
 		c.Header("Connection", "keep-alive")
 		c.Header("Access-Control-Allow-Origin", "*")
 	}
-	trustUpstreamSSE := handlers.StreamingTrustUpstreamSSE(h.Cfg)
-	framer := &responsesSSEFramer{capture: requestcapture.From(cliCtx), passthrough: trustUpstreamSSE, codexClient: isCodexResponsesClientRequest(c)}
+	framer := &responsesSSEFramer{delivery: delivery, capture: requestcapture.From(cliCtx), passthrough: trustUpstreamSSE, codexClient: isCodexResponsesClientRequest(c)}
 	if (h.Cfg != nil && len(h.Cfg.ErrorResponseRewrites) > 0) || handlers.ChatGPTWebImageErrorSanitizationEnabled(c) {
 		framer.rewriteTerminalError = func(frame []byte) ([]byte, *interfaces.ErrorMessage, bool) {
 			return h.rewriteResponsesSSETerminalErrorFrameForContext(c, frame)
@@ -764,13 +740,14 @@ func (h *OpenAIResponsesAPIHandler) handleStreamingResponse(c *gin.Context, rawJ
 	if requestedImageStreamPassthrough {
 		framer.passthroughState = imageStreamPassthroughState
 	}
+	client := &responsesStreamWriter{out: c.Writer, flusher: flusher, framer: framer}
 	var firstFrame bytes.Buffer
 
 	// Peek at the first chunk
 	for {
 		select {
 		case <-c.Request.Context().Done():
-			cliCancel(c.Request.Context().Err())
+			cliCancel(client.finish(c.Request.Context().Err()))
 			return
 		case errMsg, ok := <-errChan:
 			if !ok {
@@ -809,10 +786,10 @@ func (h *OpenAIResponsesAPIHandler) handleStreamingResponse(c *gin.Context, rawJ
 				// A valid terminal or trusted stream can finish without further data.
 				setSSEHeaders()
 				handlers.WriteUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
-				_, _ = c.Writer.Write(firstFrame.Bytes())
-				_, _ = c.Writer.Write([]byte("\n"))
-				flusher.Flush()
-				cliCancel(nil)
+				_, _ = client.Write(firstFrame.Bytes())
+				client.endStream()
+				client.Flush()
+				cliCancel(client.finish(nil))
 				return
 			}
 
@@ -837,11 +814,13 @@ func (h *OpenAIResponsesAPIHandler) handleStreamingResponse(c *gin.Context, rawJ
 
 			setSSEHeaders()
 			handlers.WriteUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
-			_, _ = c.Writer.Write(firstFrame.Bytes())
-			flusher.Flush()
-
-			// Continue
-			h.forwardResponsesStream(c, flusher, func(err error) { cliCancel(err) }, dataChan, errChan, framer, requestedImageStreamPassthrough)
+			_, _ = client.Write(firstFrame.Bytes())
+			client.Flush()
+			if client.err != nil {
+				cliCancel(client.finish(client.err))
+				return
+			}
+			h.forwardResponsesStream(c, client, func(err error) { cliCancel(err) }, dataChan, errChan, framer)
 			return
 		}
 	}
@@ -851,6 +830,10 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesStream(c *gin.Context, flush
 	if framer == nil {
 		framer = &responsesSSEFramer{}
 	}
+	client, ok := flusher.(*responsesStreamWriter)
+	if !ok {
+		client = &responsesStreamWriter{out: c.Writer, flusher: flusher, framer: framer}
+	}
 	resolveFlushPolicy := func() (*time.Duration, int) {
 		if framer.imagePassthroughEnabled() {
 			return imageStreamFlushInterval(h.Cfg), imageStreamFlushMinBytes(h.Cfg)
@@ -859,28 +842,40 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesStream(c *gin.Context, flush
 	}
 	flushInterval, flushMinBytes := resolveFlushPolicy()
 	commentDetector := &handlers.SSECommentDetector{}
-	h.ForwardStream(c, flusher, cancel, data, errs, handlers.StreamForwardOptions{
+	h.ForwardStream(c, client, func(err error) { cancel(client.finish(err)) }, data, errs, handlers.StreamForwardOptions{
 		FlushInterval:      flushInterval,
 		FlushMinBytes:      flushMinBytes,
 		ResolveFlushPolicy: resolveFlushPolicy,
+		WriteKeepAlive: func() {
+			_, _ = client.Write([]byte(": keep-alive\n\n"))
+		},
 		WriteChunk: func(chunk []byte) {
-			framer.WriteChunk(c.Writer, chunk)
+			framer.WriteChunk(client, chunk)
 		},
 		ChunkError: func() error {
+			if client.err != nil {
+				return client.err
+			}
 			return framer.Err()
 		},
 		FlushChunk: func(chunk []byte) bool {
 			return commentDetector.Feed(chunk)
 		},
 		WriteTerminalError: func(errMsg *interfaces.ErrorMessage) {
-			framer.Flush(c.Writer)
+			if client.err != nil {
+				return
+			}
+			if status := handlers.OriginalErrorStatusCode(errMsg); status > 0 {
+				framer.delivery.Finish(status)
+			}
+			framer.Flush(client)
 			if framer.terminalError != nil || (!framer.passthrough && framer.terminalSeen) {
 				return
 			}
-			h.writePublicResponsesStreamError(c, c.Writer, errMsg)
+			h.writePublicResponsesStreamError(c, client, errMsg)
 		},
 		CloseError: func() *interfaces.ErrorMessage {
-			framer.Flush(c.Writer)
+			framer.Flush(client)
 			if errClose := framer.CloseError(); errClose != nil {
 				if errClose == framer.terminalError {
 					return errClose
@@ -890,8 +885,8 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesStream(c *gin.Context, flush
 			return nil
 		},
 		WriteDone: func() {
-			framer.Flush(c.Writer)
-			_, _ = c.Writer.Write([]byte("\n"))
+			framer.Flush(client)
+			client.endStream()
 		},
 	})
 }

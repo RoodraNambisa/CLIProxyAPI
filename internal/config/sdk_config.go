@@ -194,7 +194,8 @@ type StreamingConfig struct {
 	// StreamFlushMinBytes flushes regular streaming output once this many bytes are pending.
 	StreamFlushMinBytes int `yaml:"stream-flush-min-bytes,omitempty" json:"stream-flush-min-bytes,omitempty"`
 
-	// TrustUpstreamSSE forwards OpenAI Responses SSE without repair/validation.
+	// TrustUpstreamSSE skips repair/validation for HTTP Responses SSE only.
+	// WebSocket clients always receive independently framed messages.
 	// Default is false for compatibility with split or incomplete upstream SSE frames.
 	TrustUpstreamSSE bool `yaml:"trust-upstream-sse,omitempty" json:"trust-upstream-sse,omitempty"`
 }

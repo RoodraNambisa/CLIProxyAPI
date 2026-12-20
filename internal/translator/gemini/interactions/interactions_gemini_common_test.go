@@ -715,7 +715,7 @@ func ssePayload(event []byte) []byte {
 	if idx < 0 {
 		return nil
 	}
-	return event[idx+len(prefix):]
+	return bytes.TrimSuffix(event[idx+len(prefix):], []byte("\n\n"))
 }
 
 func TestInteractionsGeminiMultimodalFunctionResultRoundTrip(t *testing.T) {

@@ -271,7 +271,7 @@ func (w *ResponseWriterWrapper) Unwrap() http.ResponseWriter { return w.Response
 func (w *ResponseWriterWrapper) Flush() { _ = w.FlushError() }
 
 func (w *ResponseWriterWrapper) FlushError() error {
-	err := http.NewResponseController(w.ResponseWriter).Flush()
+	err := util.FlushResponse(w.ResponseWriter)
 	w.observeCommit()
 	return err
 }

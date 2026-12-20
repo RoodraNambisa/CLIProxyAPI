@@ -935,7 +935,7 @@ nonstream-keepalive-interval: 0
 #   enable-stream-flush: false       # Batch regular non-image stream flushes when true.
 #   stream-flush-interval-ms: 0      # Batch regular stream flushes for up to N ms. 0 disables time batching.
 #   stream-flush-min-bytes: 0        # Flush regular streams after N pending bytes. 0 disables byte batching.
-#   trust-upstream-sse: false        # Skip OpenAI Responses SSE repair/validation and forward upstream frames directly.
+#   trust-upstream-sse: false        # Only trust HTTP Responses SSE. WebSocket turns always keep message framing.
 
 # Signature cache validation for thinking blocks (Antigravity/Claude).
 # When true (default), cached signatures are preferred and validated.

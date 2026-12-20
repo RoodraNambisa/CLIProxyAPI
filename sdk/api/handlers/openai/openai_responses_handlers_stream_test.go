@@ -1044,3 +1044,53 @@ func TestForwardResponsesStreamReportsIncompleteTrailingDataChunkOnFlush(t *test
 		t.Fatalf("expected malformed trailing data to fail without being delivered; canceled=%v", canceled)
 	}
 }
+
+func TestResponsesStreamingWebsocketIgnoresHTTPTrust(t *testing.T) {
+	const model = "responses-websocket-no-trust"
+	e := &responsesMetadataCaptureExecutor{chunks: [][]byte{
+		[]byte(`data: {"type":"response.created"}`),
+		[]byte(`data: {"type":"response.completed"}`),
+	}}
+	m := coreauth.NewManager(nil, nil, nil)
+	m.RegisterExecutor(e)
+	a := &coreauth.Auth{ID: model, Provider: "codex", Status: coreauth.StatusActive}
+	if _, err := m.Register(coreauth.WithSkipPersist(t.Context()), a); err != nil {
+		t.Fatal(err)
+	}
+	reg := registry.GetGlobalRegistry()
+	reg.RegisterClient(a.ID, a.Provider, []*registry.ModelInfo{{ID: model}})
+	defer reg.UnregisterClient(a.ID)
+	h := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{Streaming: sdkconfig.StreamingConfig{TrustUpstreamSSE: true}}, m)
+	data, _, errs := h.ExecuteStreamWithAuthManager(coreexecutor.WithDownstreamWebsocket(t.Context()), "openai-response", model, []byte(`{"model":"responses-websocket-no-trust","input":[]}`), "")
+	var count int
+	for payload := range data {
+		if count >= len(e.chunks) || string(payload) != string(e.chunks[count]) {
+			t.Fatalf("unexpected chunk %d: %q", count, payload)
+		}
+		count++
+	}
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err.Error)
+		}
+	}
+	if count != len(e.chunks) || e.metadata[coreexecutor.TrustUpstreamSSEMetadataKey] == true {
+		t.Fatal("WebSocket inherited raw HTTP byte forwarding")
+	}
+}
+
+func TestResponsesSSEFramerSplitFieldBeforeTerminalJSON(t *testing.T) {
+	const frame = "event: response.completed\r\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\r\n\r\n"
+	for _, trusted := range []bool{false, true} {
+		for split := range len(frame) + 1 {
+			framer := &responsesSSEFramer{passthrough: trusted, rewriteTerminalError: func([]byte) ([]byte, *interfaces.ErrorMessage, bool) { return nil, nil, false }}
+			var out strings.Builder
+			framer.WriteChunk(&out, []byte(frame[:split]))
+			framer.WriteChunk(&out, []byte(frame[split:]))
+			framer.Flush(&out)
+			if err := framer.CloseError(); err != nil || strings.TrimSpace(out.String()) != strings.TrimSpace(frame) {
+				t.Fatalf("trusted=%t split=%d output=%q err=%v", trusted, split, out.String(), err)
+			}
+		}
+	}
+}

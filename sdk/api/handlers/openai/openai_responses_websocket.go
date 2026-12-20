@@ -27,6 +27,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -430,9 +431,11 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			delivered := make(chan struct{})
 			forwarding.Store(&delivered)
 		}
+		cliCtx, writer.delivery = usage.WithStreamDelivery(cliCtx)
 		dataChan, errChan, streamDone := h.startResponsesWebsocketStream(cliCtx, modelName, requestJSON)
 
 		completedOutput, forwardErrMsg, errForward := h.forwardResponsesWebsocket(c, writer, cliCancel, dataChan, errChan, wsTimelineLog, passthroughSessionID, conversation.tools, toolCacheTurn)
+		writer.finishDelivery(readCtx, forwardErrMsg, errForward)
 		turn.FinishDelivery(false)
 		if done := forwarding.Swap(nil); done != nil {
 			close(*done)
@@ -490,6 +493,24 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			conversations.trimHistory(conversation, responsesWebsocketHistoryBytesLimit)
 		}
 	}
+}
+
+func (w *responsesWebsocketWriter) finishDelivery(ctx context.Context, failure *interfaces.ErrorMessage, err error) {
+	status := handlers.OriginalErrorStatusCode(failure)
+	if status == 0 {
+		switch {
+		case err != nil:
+			// A write can observe the disconnect before the reader cancels ctx.
+			status = http.StatusBadGateway
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, websocket.ErrCloseSent) || executorhelps.IsCodexWebsocketTransportLoss(err) {
+				status = 499
+			}
+		case !w.terminalWritten:
+			status = http.StatusRequestTimeout
+		}
+	}
+	w.delivery.Finish(status)
+	w.delivery = nil
 }
 
 func websocketClientAddress(c *gin.Context) string {
@@ -890,6 +911,10 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 ) ([]byte, *interfaces.ErrorMessage, error) {
 	writer := newResponsesWebsocketWriter(conn)
 	conn = writer
+	requestCtx := context.Background()
+	if c != nil && c.Request != nil {
+		requestCtx = c.Request.Context()
+	}
 	toolCacheTurn := newResponsesWebsocketToolCacheTurn(toolPairState)
 	if len(turns) > 0 && turns[0] != nil {
 		toolCacheTurn = turns[0]
@@ -977,9 +1002,9 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 
 	for {
 		select {
-		case <-c.Request.Context().Done():
-			cancel(c.Request.Context().Err())
-			return completedOutput, nil, c.Request.Context().Err()
+		case <-requestCtx.Done():
+			cancel(requestCtx.Err())
+			return completedOutput, nil, requestCtx.Err()
 		case input := <-incoming:
 			interrupted, errControl := socket.handle(c, h, writer, input, completed)
 			if errControl != nil {
@@ -989,6 +1014,7 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 			if interrupted {
 				cancel(context.Canceled)
 				errWrite := socket.localInterrupt(writer, outputItemsByIndex, outputItemsFallback)
+				writer.delivery.Finish(499)
 				if errWrite == nil {
 					writer.captureTerminal("response.cancelled", "")
 				}
@@ -1009,7 +1035,7 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 			}
 			if completed && (socket == nil || !socket.steering) {
 				// A completed response remains authoritative over late transport errors.
-				toolCacheTurn.succeeded = completedSuccessfully && c.Request.Context().Err() == nil
+				toolCacheTurn.succeeded = completedSuccessfully && requestCtx.Err() == nil
 				cancel(nil)
 				return completedOutput, nil, nil
 			}
@@ -1023,7 +1049,7 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 						return completedOutput, forwardErrMsg, errForward
 					}
 					// A disconnect can make both the closed stream and ctx.Done ready.
-					if err := c.Request.Context().Err(); err != nil {
+					if err := requestCtx.Err(); err != nil {
 						cancel(err)
 						return completedOutput, nil, err
 					}
@@ -1039,7 +1065,7 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 					forwardErrMsg, errForward := forwardError(errMsg, true)
 					return completedOutput, forwardErrMsg, errForward
 				}
-				toolCacheTurn.succeeded = completedSuccessfully && c.Request.Context().Err() == nil
+				toolCacheTurn.succeeded = completedSuccessfully && requestCtx.Err() == nil
 				cancel(nil)
 				return completedOutput, nil, nil
 			}
@@ -1150,6 +1176,9 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 					return completedOutput, payloadErrMsg, nil
 				}
 				if responsesWebsocketTerminalEvent(eventType) {
+					// A steering successor may fail before this stream closes.
+					// Acknowledge only the terminal that actually reached the wire.
+					writer.delivery.ConfirmTerminal()
 					status := gjson.GetBytes(payloads[i], "response.status").String()
 					writer.captureTerminal(eventType, status)
 					completedSuccessfully = responsesWebsocketCompletionEvent(eventType) && (status == "" || status == "completed")
