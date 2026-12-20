@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -31,7 +32,6 @@ type geminiToResponsesState struct {
 	MsgIndex     int
 	CurrentMsgID string
 	TextBuf      strings.Builder
-	ItemTextBuf  strings.Builder
 
 	// reasoning aggregation
 	ReasoningOpened bool
@@ -96,36 +96,12 @@ func emitEvent(event string, payload []byte) []byte {
 // ConvertGeminiResponseToOpenAIResponses converts Gemini SSE chunks into OpenAI Responses SSE events.
 func ConvertGeminiResponseToOpenAIResponses(ctx context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
 	if *param == nil {
-		*param = &geminiToResponsesState{
-			FuncArgsBuf:    make(map[int]*strings.Builder),
-			FuncNames:      make(map[int]string),
-			FuncCallIDs:    make(map[int]string),
-			FuncDone:       make(map[int]bool),
-			ToolIdentities: geminiResponsesToolIdentities(originalRequestRawJSON, requestRawJSON),
-		}
+		*param = &geminiToResponsesState{}
 	}
 	st := (*param).(*geminiToResponsesState)
-	if st.FuncArgsBuf == nil {
-		st.FuncArgsBuf = make(map[int]*strings.Builder)
-	}
-	if st.FuncNames == nil {
-		st.FuncNames = make(map[int]string)
-	}
-	if st.FuncCallIDs == nil {
-		st.FuncCallIDs = make(map[int]string)
-	}
-	if st.FuncDone == nil {
-		st.FuncDone = make(map[int]bool)
-	}
-	if st.ToolIdentities == nil {
-		st.ToolIdentities = geminiResponsesToolIdentities(originalRequestRawJSON, requestRawJSON)
-	}
+	st.initTools(originalRequestRawJSON, requestRawJSON)
 
-	if bytes.HasPrefix(rawJSON, []byte("data:")) {
-		rawJSON = bytes.TrimSpace(rawJSON[5:])
-	}
-
-	rawJSON = bytes.TrimSpace(rawJSON)
+	rawJSON = bytes.TrimSpace(bytes.TrimPrefix(rawJSON, []byte("data:")))
 	if len(rawJSON) == 0 || st.Completed {
 		return [][]byte{}
 	}
@@ -149,271 +125,22 @@ func ConvertGeminiResponseToOpenAIResponses(ctx context.Context, modelName strin
 	usageOnFrame := st.usage.Observe(usageFrame)
 
 	var out [][]byte
-	nextSeq := func() int { st.Seq++; return st.Seq }
-
-	// Helper to finalize reasoning summary events in correct order.
-	// It emits response.reasoning_summary_text.done followed by
-	// response.reasoning_summary_part.done exactly once.
-	finalizeReasoning := func() {
-		if !st.ReasoningOpened || st.ReasoningClosed {
-			return
-		}
-		full := st.ReasoningBuf.String()
-		textDone := []byte(`{"type":"response.reasoning_summary_text.done","sequence_number":0,"item_id":"","output_index":0,"summary_index":0,"text":""}`)
-		textDone, _ = sjson.SetBytes(textDone, "sequence_number", nextSeq())
-		textDone, _ = sjson.SetBytes(textDone, "item_id", st.ReasoningItemID)
-		textDone, _ = sjson.SetBytes(textDone, "output_index", st.ReasoningIndex)
-		textDone, _ = sjson.SetBytes(textDone, "text", full)
-		out = append(out, emitEvent("response.reasoning_summary_text.done", textDone))
-
-		partDone := []byte(`{"type":"response.reasoning_summary_part.done","sequence_number":0,"item_id":"","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}`)
-		partDone, _ = sjson.SetBytes(partDone, "sequence_number", nextSeq())
-		partDone, _ = sjson.SetBytes(partDone, "item_id", st.ReasoningItemID)
-		partDone, _ = sjson.SetBytes(partDone, "output_index", st.ReasoningIndex)
-		partDone, _ = sjson.SetBytes(partDone, "part.text", full)
-		out = append(out, emitEvent("response.reasoning_summary_part.done", partDone))
-
-		itemDone := []byte(`{"type":"response.output_item.done","sequence_number":0,"output_index":0,"item":{"id":"","type":"reasoning","encrypted_content":"","summary":[{"type":"summary_text","text":""}]}}`)
-		itemDone, _ = sjson.SetBytes(itemDone, "sequence_number", nextSeq())
-		itemDone, _ = sjson.SetBytes(itemDone, "item.id", st.ReasoningItemID)
-		itemDone, _ = sjson.SetBytes(itemDone, "output_index", st.ReasoningIndex)
-		itemDone, _ = sjson.SetBytes(itemDone, "item.encrypted_content", st.ReasoningEnc)
-		itemDone, _ = sjson.SetBytes(itemDone, "item.summary.0.text", full)
-		out = append(out, emitEvent("response.output_item.done", itemDone))
-
-		st.ReasoningClosed = true
-	}
-
-	// Helper to finalize the assistant message in correct order.
-	// It emits response.output_text.done, response.content_part.done,
-	// and response.output_item.done exactly once.
-	finalizeMessage := func() {
-		if !st.MsgOpened || st.MsgClosed {
-			return
-		}
-		fullText := st.ItemTextBuf.String()
-		done := []byte(`{"type":"response.output_text.done","sequence_number":0,"item_id":"","output_index":0,"content_index":0,"text":"","logprobs":[]}`)
-		done, _ = sjson.SetBytes(done, "sequence_number", nextSeq())
-		done, _ = sjson.SetBytes(done, "item_id", st.CurrentMsgID)
-		done, _ = sjson.SetBytes(done, "output_index", st.MsgIndex)
-		done, _ = sjson.SetBytes(done, "text", fullText)
-		out = append(out, emitEvent("response.output_text.done", done))
-		partDone := []byte(`{"type":"response.content_part.done","sequence_number":0,"item_id":"","output_index":0,"content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":""}}`)
-		partDone, _ = sjson.SetBytes(partDone, "sequence_number", nextSeq())
-		partDone, _ = sjson.SetBytes(partDone, "item_id", st.CurrentMsgID)
-		partDone, _ = sjson.SetBytes(partDone, "output_index", st.MsgIndex)
-		partDone, _ = sjson.SetBytes(partDone, "part.text", fullText)
-		out = append(out, emitEvent("response.content_part.done", partDone))
-		final := []byte(`{"type":"response.output_item.done","sequence_number":0,"output_index":0,"item":{"id":"","type":"message","status":"completed","content":[{"type":"output_text","text":""}],"role":"assistant"}}`)
-		final, _ = sjson.SetBytes(final, "sequence_number", nextSeq())
-		final, _ = sjson.SetBytes(final, "output_index", st.MsgIndex)
-		final, _ = sjson.SetBytes(final, "item.id", st.CurrentMsgID)
-		final, _ = sjson.SetBytes(final, "item.content.0.text", fullText)
-		out = append(out, emitEvent("response.output_item.done", final))
-
-		st.MsgClosed = true
-	}
-
-	// Initialize per-response fields and emit created/in_progress once
 	if !st.Started {
-		st.ResponseID = root.Get("responseId").String()
-		if st.ResponseID == "" {
-			st.ResponseID = fmt.Sprintf("resp_%x_%d", time.Now().UnixNano(), atomic.AddUint64(&responseIDCounter, 1))
-		}
-		if !strings.HasPrefix(st.ResponseID, "resp_") {
-			st.ResponseID = fmt.Sprintf("resp_%s", st.ResponseID)
-		}
-		if v := root.Get("createTime"); v.Exists() {
-			if t, errParseCreateTime := time.Parse(time.RFC3339Nano, v.String()); errParseCreateTime == nil {
-				st.CreatedAt = t.Unix()
-			}
-		}
-		if st.CreatedAt == 0 {
-			st.CreatedAt = time.Now().Unix()
-		}
-
-		created := []byte(`{"type":"response.created","sequence_number":0,"response":{"id":"","object":"response","created_at":0,"status":"in_progress","background":false,"error":null,"output":[]}}`)
-		created, _ = sjson.SetBytes(created, "sequence_number", nextSeq())
-		created, _ = sjson.SetBytes(created, "response.id", st.ResponseID)
-		created, _ = sjson.SetBytes(created, "response.created_at", st.CreatedAt)
-		out = append(out, emitEvent("response.created", created))
-
-		inprog := []byte(`{"type":"response.in_progress","sequence_number":0,"response":{"id":"","object":"response","created_at":0,"status":"in_progress"}}`)
-		inprog, _ = sjson.SetBytes(inprog, "sequence_number", nextSeq())
-		inprog, _ = sjson.SetBytes(inprog, "response.id", st.ResponseID)
-		inprog, _ = sjson.SetBytes(inprog, "response.created_at", st.CreatedAt)
-		out = append(out, emitEvent("response.in_progress", inprog))
-
-		st.Started = true
-		st.NextIndex = 0
+		out = st.start(root)
 	}
-
 	finish := root.Get("candidates.0.finishReason").String() != ""
 	if st.images != nil || geminicommon.IsNanoBanana3(modelName) || geminicommon.IsNanoBanana3(root.Get("modelVersion").String()) {
 		if st.images == nil {
 			st.images = newNanoImageStream(requestRawJSON, originalRequestRawJSON)
 		}
-		out = append(out, st.images.collect(root, st, nextSeq)...)
+		out = append(out, st.images.collect(root, st, st.nextSequence)...)
 		finish = endOfStream || len(st.images.finished) >= st.images.expected
 	}
-	// Handle parts (text/thought/functionCall)
-	if parts := root.Get("candidates.0.content.parts"); parts.Exists() && parts.IsArray() {
-		parts.ForEach(func(_, part gjson.Result) bool {
-			if st.images != nil && (part.Get("inlineData").Exists() || part.Get("inline_data").Exists()) {
-				return true
-			}
-			// Reasoning text
-			if part.Get("thought").Bool() {
-				if st.ReasoningClosed {
-					// Ignore any late thought chunks after reasoning is finalized.
-					return true
-				}
-				if sig := part.Get("thoughtSignature"); sig.Exists() && sig.String() != "" && sig.String() != geminiResponsesThoughtSignature {
-					st.ReasoningEnc = sig.String()
-				} else if sig = part.Get("thought_signature"); sig.Exists() && sig.String() != "" && sig.String() != geminiResponsesThoughtSignature {
-					st.ReasoningEnc = sig.String()
-				}
-				if !st.ReasoningOpened {
-					st.ReasoningOpened = true
-					st.ReasoningIndex = st.NextIndex
-					st.NextIndex++
-					st.ReasoningItemID = fmt.Sprintf("rs_%s_%d", st.ResponseID, st.ReasoningIndex)
-					item := []byte(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"","type":"reasoning","status":"in_progress","encrypted_content":"","summary":[]}}`)
-					item, _ = sjson.SetBytes(item, "sequence_number", nextSeq())
-					item, _ = sjson.SetBytes(item, "output_index", st.ReasoningIndex)
-					item, _ = sjson.SetBytes(item, "item.id", st.ReasoningItemID)
-					item, _ = sjson.SetBytes(item, "item.encrypted_content", st.ReasoningEnc)
-					out = append(out, emitEvent("response.output_item.added", item))
-					partAdded := []byte(`{"type":"response.reasoning_summary_part.added","sequence_number":0,"item_id":"","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}`)
-					partAdded, _ = sjson.SetBytes(partAdded, "sequence_number", nextSeq())
-					partAdded, _ = sjson.SetBytes(partAdded, "item_id", st.ReasoningItemID)
-					partAdded, _ = sjson.SetBytes(partAdded, "output_index", st.ReasoningIndex)
-					out = append(out, emitEvent("response.reasoning_summary_part.added", partAdded))
-				}
-				if t := part.Get("text"); t.Exists() && t.String() != "" {
-					st.ReasoningBuf.WriteString(t.String())
-					msg := []byte(`{"type":"response.reasoning_summary_text.delta","sequence_number":0,"item_id":"","output_index":0,"summary_index":0,"delta":""}`)
-					msg, _ = sjson.SetBytes(msg, "sequence_number", nextSeq())
-					msg, _ = sjson.SetBytes(msg, "item_id", st.ReasoningItemID)
-					msg, _ = sjson.SetBytes(msg, "output_index", st.ReasoningIndex)
-					msg, _ = sjson.SetBytes(msg, "delta", t.String())
-					out = append(out, emitEvent("response.reasoning_summary_text.delta", msg))
-				}
-				return true
-			}
 
-			// Assistant visible text
-			if t := part.Get("text"); t.Exists() && t.String() != "" {
-				// Before emitting non-reasoning outputs, finalize reasoning if open.
-				finalizeReasoning()
-				if !st.MsgOpened {
-					st.MsgOpened = true
-					st.MsgIndex = st.NextIndex
-					st.NextIndex++
-					st.CurrentMsgID = fmt.Sprintf("msg_%s_0", st.ResponseID)
-					item := []byte(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"","type":"message","status":"in_progress","content":[],"role":"assistant"}}`)
-					item, _ = sjson.SetBytes(item, "sequence_number", nextSeq())
-					item, _ = sjson.SetBytes(item, "output_index", st.MsgIndex)
-					item, _ = sjson.SetBytes(item, "item.id", st.CurrentMsgID)
-					out = append(out, emitEvent("response.output_item.added", item))
-					partAdded := []byte(`{"type":"response.content_part.added","sequence_number":0,"item_id":"","output_index":0,"content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":""}}`)
-					partAdded, _ = sjson.SetBytes(partAdded, "sequence_number", nextSeq())
-					partAdded, _ = sjson.SetBytes(partAdded, "item_id", st.CurrentMsgID)
-					partAdded, _ = sjson.SetBytes(partAdded, "output_index", st.MsgIndex)
-					out = append(out, emitEvent("response.content_part.added", partAdded))
-					st.ItemTextBuf.Reset()
-				}
-				st.TextBuf.WriteString(t.String())
-				st.ItemTextBuf.WriteString(t.String())
-				msg := []byte(`{"type":"response.output_text.delta","sequence_number":0,"item_id":"","output_index":0,"content_index":0,"delta":"","logprobs":[]}`)
-				msg, _ = sjson.SetBytes(msg, "sequence_number", nextSeq())
-				msg, _ = sjson.SetBytes(msg, "item_id", st.CurrentMsgID)
-				msg, _ = sjson.SetBytes(msg, "output_index", st.MsgIndex)
-				msg, _ = sjson.SetBytes(msg, "delta", t.String())
-				out = append(out, emitEvent("response.output_text.delta", msg))
-				return true
-			}
+	out = st.appendParts(out, root.Get("candidates.0.content.parts"))
 
-			// Function call
-			fc := part.Get("functionCall")
-			if !fc.Exists() {
-				fc = part.Get("function_call")
-			}
-			if fc.Exists() {
-				// Before emitting function-call outputs, finalize reasoning and the message (if open).
-				// Responses streaming requires message done events before the next output_item.added.
-				finalizeReasoning()
-				finalizeMessage()
-				if translatorcommon.IsVertexStreamingFunctionCall(fc) || st.vertex != nil && len(st.vertex.active) > 0 && !fc.Get("args").Exists() {
-					out = append(out, st.vertexArguments(fc, nextSeq)...)
-					return st.VertexStreamError() == nil
-				}
-				name := fc.Get("name").String()
-				idx := st.NextIndex
-				st.NextIndex++
-				// Ensure buffers
-				if st.FuncArgsBuf[idx] == nil {
-					st.FuncArgsBuf[idx] = &strings.Builder{}
-				}
-				if st.FuncCallIDs[idx] == "" {
-					st.FuncCallIDs[idx] = fmt.Sprintf("call_%d_%d", time.Now().UnixNano(), atomic.AddUint64(&funcCallIDCounter, 1))
-				}
-				st.FuncNames[idx] = name
-
-				argsJSON := "{}"
-				if args := fc.Get("args"); args.Exists() {
-					argsJSON = args.Raw
-				}
-				if st.FuncArgsBuf[idx].Len() == 0 && argsJSON != "" {
-					st.FuncArgsBuf[idx].WriteString(argsJSON)
-				}
-
-				// Emit item.added for function call
-				item := []byte(`{"type":"response.output_item.added","sequence_number":0,"output_index":0}`)
-				item, _ = sjson.SetBytes(item, "sequence_number", nextSeq())
-				item, _ = sjson.SetBytes(item, "output_index", idx)
-				item, _ = sjson.SetRawBytes(item, "item", buildGeminiResponsesToolItem(st.ToolIdentities, name, st.FuncCallIDs[idx], "", "in_progress"))
-				out = append(out, emitEvent("response.output_item.added", item))
-
-				// Gemini provides full arguments; custom tools expose the decoded input.
-				eventBase, field, value := geminiResponsesToolArguments(st.ToolIdentities, name, argsJSON)
-				itemID := geminiResponsesToolItemID(st.ToolIdentities, name, st.FuncCallIDs[idx])
-				if value != "" {
-					ad := []byte(`{"type":"","sequence_number":0,"item_id":"","output_index":0,"delta":""}`)
-					ad, _ = sjson.SetBytes(ad, "type", eventBase+".delta")
-					ad, _ = sjson.SetBytes(ad, "sequence_number", nextSeq())
-					ad, _ = sjson.SetBytes(ad, "item_id", itemID)
-					ad, _ = sjson.SetBytes(ad, "output_index", idx)
-					ad, _ = sjson.SetBytes(ad, "delta", value)
-					out = append(out, emitEvent(eventBase+".delta", ad))
-				}
-
-				// Gemini emits the full function call payload at once, so we can finalize it immediately.
-				if !st.FuncDone[idx] {
-					fcDone := []byte(`{"type":"","sequence_number":0,"item_id":"","output_index":0}`)
-					fcDone, _ = sjson.SetBytes(fcDone, "type", eventBase+".done")
-					fcDone, _ = sjson.SetBytes(fcDone, "sequence_number", nextSeq())
-					fcDone, _ = sjson.SetBytes(fcDone, "item_id", itemID)
-					fcDone, _ = sjson.SetBytes(fcDone, "output_index", idx)
-					fcDone, _ = sjson.SetBytes(fcDone, field, value)
-					out = append(out, emitEvent(eventBase+".done", fcDone))
-
-					itemDone := []byte(`{"type":"response.output_item.done","sequence_number":0,"output_index":0}`)
-					itemDone, _ = sjson.SetBytes(itemDone, "sequence_number", nextSeq())
-					itemDone, _ = sjson.SetBytes(itemDone, "output_index", idx)
-					itemDone, _ = sjson.SetRawBytes(itemDone, "item", buildGeminiResponsesToolItem(st.ToolIdentities, name, st.FuncCallIDs[idx], argsJSON, "completed"))
-					out = append(out, emitEvent("response.output_item.done", itemDone))
-
-					st.FuncDone[idx] = true
-				}
-
-				return true
-			}
-
-			return true
-		})
-	}
-
+	// Validate pending arguments at the candidate boundary, even when
+	// delivery of the completed response must wait for usage.
 	if st.vertex != nil {
 		if finish && len(st.vertex.active) != 0 && st.vertex.err == nil {
 			st.vertex.err = fmt.Errorf("incomplete Vertex function call")
@@ -424,397 +151,338 @@ func ConvertGeminiResponseToOpenAIResponses(ctx context.Context, modelName strin
 		}
 	}
 
-	// Executors supply alt and a trusted [DONE] after clean EOF. An SSE
-	// finish frame can precede the first usage frame. Standalone callers
-	// may supply only a single terminal frame without any EOF sentinel.
-	if !endOfStream && st.usage.FinishReason != "" && !st.AwaitingImageCandidates() {
-		var executorSSE bool
-		if ctx != nil {
-			alt, ok := ctx.Value("alt").(string)
-			executorSSE = ok && (alt == "" || alt == "sse")
-		}
-		if executorSSE || st.usage.Metadata.Exists() {
-			// An earlier candidate's usage is only a fallback at clean EOF.
-			finish = usageOnFrame
-		}
+	if !endOfStream && st.waitForUsage(ctx) {
+		finish = usageOnFrame
 	}
 	if finish {
-		// Finalize reasoning first to keep ordering tight with last delta
-		finalizeReasoning()
-		finalizeMessage()
-
-		// Close function calls
-		if len(st.FuncArgsBuf) > 0 {
-			// sort indices (small N); avoid extra imports
-			idxs := make([]int, 0, len(st.FuncArgsBuf))
-			for idx := range st.FuncArgsBuf {
-				idxs = append(idxs, idx)
-			}
-			for i := 0; i < len(idxs); i++ {
-				for j := i + 1; j < len(idxs); j++ {
-					if idxs[j] < idxs[i] {
-						idxs[i], idxs[j] = idxs[j], idxs[i]
-					}
-				}
-			}
-			for _, idx := range idxs {
-				if st.FuncDone[idx] {
-					continue
-				}
-				args := "{}"
-				if b := st.FuncArgsBuf[idx]; b != nil && b.Len() > 0 {
-					args = b.String()
-				}
-				eventBase, field, value := geminiResponsesToolArguments(st.ToolIdentities, st.FuncNames[idx], args)
-				fcDone := []byte(`{"type":"","sequence_number":0,"item_id":"","output_index":0}`)
-				fcDone, _ = sjson.SetBytes(fcDone, "type", eventBase+".done")
-				fcDone, _ = sjson.SetBytes(fcDone, "sequence_number", nextSeq())
-				fcDone, _ = sjson.SetBytes(fcDone, "item_id", geminiResponsesToolItemID(st.ToolIdentities, st.FuncNames[idx], st.FuncCallIDs[idx]))
-				fcDone, _ = sjson.SetBytes(fcDone, "output_index", idx)
-				fcDone, _ = sjson.SetBytes(fcDone, field, value)
-				out = append(out, emitEvent(eventBase+".done", fcDone))
-
-				itemDone := []byte(`{"type":"response.output_item.done","sequence_number":0,"output_index":0}`)
-				itemDone, _ = sjson.SetBytes(itemDone, "sequence_number", nextSeq())
-				itemDone, _ = sjson.SetBytes(itemDone, "output_index", idx)
-				itemDone, _ = sjson.SetRawBytes(itemDone, "item", buildGeminiResponsesToolItem(st.ToolIdentities, st.FuncNames[idx], st.FuncCallIDs[idx], args, "completed"))
-				out = append(out, emitEvent("response.output_item.done", itemDone))
-
-				st.FuncDone[idx] = true
-			}
-		}
-
-		// Reasoning already finalized above if present
-
-		// Build response.completed with aggregated outputs and request echo fields
-		completed := []byte(`{"type":"response.completed","sequence_number":0,"response":{"id":"","object":"response","created_at":0,"status":"completed","background":false,"error":null}}`)
-		completed, _ = sjson.SetBytes(completed, "sequence_number", nextSeq())
-		completed, _ = sjson.SetBytes(completed, "response.id", st.ResponseID)
-		completed, _ = sjson.SetBytes(completed, "response.created_at", st.CreatedAt)
-
-		if reqJSON := pickRequestJSON(originalRequestRawJSON, requestRawJSON); len(reqJSON) > 0 {
-			req := unwrapRequestRoot(gjson.ParseBytes(reqJSON))
-			if v := req.Get("instructions"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.instructions", v.String())
-			}
-			if v := req.Get("max_output_tokens"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.max_output_tokens", v.Int())
-			}
-			if v := req.Get("max_tool_calls"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.max_tool_calls", v.Int())
-			}
-			if v := req.Get("model"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.model", v.String())
-			}
-			if v := req.Get("parallel_tool_calls"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.parallel_tool_calls", v.Bool())
-			}
-			if v := req.Get("previous_response_id"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.previous_response_id", v.String())
-			}
-			if v := req.Get("prompt_cache_key"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.prompt_cache_key", v.String())
-			}
-			if v := req.Get("reasoning"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.reasoning", v.Value())
-			}
-			if v := req.Get("safety_identifier"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.safety_identifier", v.String())
-			}
-			if v := req.Get("service_tier"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.service_tier", v.String())
-			}
-			if v := req.Get("store"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.store", v.Bool())
-			}
-			if v := req.Get("temperature"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.temperature", v.Float())
-			}
-			if v := req.Get("text"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.text", v.Value())
-			}
-			if v := req.Get("tool_choice"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.tool_choice", v.Value())
-			}
-			if v := req.Get("tools"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.tools", v.Value())
-			}
-			if v := req.Get("top_logprobs"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.top_logprobs", v.Int())
-			}
-			if v := req.Get("top_p"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.top_p", v.Float())
-			}
-			if v := req.Get("truncation"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.truncation", v.String())
-			}
-			if v := req.Get("user"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.user", v.Value())
-			}
-			if v := req.Get("metadata"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.metadata", v.Value())
-			}
-		}
-
-		// Compose outputs in output_index order.
-		outputsWrapper := []byte(`{"arr":[]}`)
-		for idx := 0; idx < st.NextIndex; idx++ {
-			if st.images != nil && st.images.items[idx] != nil {
-				outputsWrapper, _ = sjson.SetRawBytes(outputsWrapper, "arr.-1", st.images.items[idx])
-				continue
-			}
-			if st.ReasoningOpened && idx == st.ReasoningIndex {
-				item := []byte(`{"id":"","type":"reasoning","encrypted_content":"","summary":[{"type":"summary_text","text":""}]}`)
-				item, _ = sjson.SetBytes(item, "id", st.ReasoningItemID)
-				item, _ = sjson.SetBytes(item, "encrypted_content", st.ReasoningEnc)
-				item, _ = sjson.SetBytes(item, "summary.0.text", st.ReasoningBuf.String())
-				outputsWrapper, _ = sjson.SetRawBytes(outputsWrapper, "arr.-1", item)
-				continue
-			}
-			if st.MsgOpened && idx == st.MsgIndex {
-				item := []byte(`{"id":"","type":"message","status":"completed","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":""}],"role":"assistant"}`)
-				item, _ = sjson.SetBytes(item, "id", st.CurrentMsgID)
-				item, _ = sjson.SetBytes(item, "content.0.text", st.TextBuf.String())
-				outputsWrapper, _ = sjson.SetRawBytes(outputsWrapper, "arr.-1", item)
-				continue
-			}
-
-			if callID, ok := st.FuncCallIDs[idx]; ok && callID != "" {
-				args := "{}"
-				if b := st.FuncArgsBuf[idx]; b != nil && b.Len() > 0 {
-					args = b.String()
-				}
-				item := buildGeminiResponsesToolItem(st.ToolIdentities, st.FuncNames[idx], callID, args, "completed")
-				outputsWrapper, _ = sjson.SetRawBytes(outputsWrapper, "arr.-1", item)
-			}
-		}
-		if gjson.GetBytes(outputsWrapper, "arr.#").Int() > 0 {
-			completed, _ = sjson.SetRawBytes(completed, "response.output", []byte(gjson.GetBytes(outputsWrapper, "arr").Raw))
-		}
-
-		// usage mapping
-		if um := st.usage.Counts(); um.Exists() {
-			// Input includes tool-use prompts; thoughts belong to output.
-			input := translatorcommon.GeminiInputTokens(um)
-			completed, _ = sjson.SetBytes(completed, "response.usage.input_tokens", input)
-			// cached token details: align with OpenAI "cached_tokens" semantics.
-			completed, _ = sjson.SetBytes(completed, "response.usage.input_tokens_details.cached_tokens", um.Get("cachedContentTokenCount").Int())
-			completed, _ = sjson.SetBytes(completed, "response.usage.output_tokens", translatorcommon.GeminiOutputTokens(um))
-			if v := um.Get("thoughtsTokenCount"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.usage.output_tokens_details.reasoning_tokens", v.Int())
-			} else {
-				completed, _ = sjson.SetBytes(completed, "response.usage.output_tokens_details.reasoning_tokens", 0)
-			}
-			if v := um.Get("totalTokenCount"); v.Exists() {
-				completed, _ = sjson.SetBytes(completed, "response.usage.total_tokens", v.Int())
-			} else {
-				completed, _ = sjson.SetBytes(completed, "response.usage.total_tokens", 0)
-			}
-		}
-
-		out = append(out, emitEvent("response.completed", completed))
+		out = st.finalizeReasoning(out)
+		out = st.finalizeMessage(out)
+		out = st.finishOpenCalls(out)
+		out = append(out, st.completedEvent(originalRequestRawJSON, requestRawJSON))
 		st.Completed = true
 	}
-
 	return out
 }
 
-// ConvertGeminiResponseToOpenAIResponsesNonStream aggregates Gemini response JSON into a single OpenAI Responses JSON object.
-func ConvertGeminiResponseToOpenAIResponsesNonStream(_ context.Context, modelName string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, _ *any) []byte {
-	root := gjson.ParseBytes(rawJSON)
-	root = unwrapGeminiResponseRoot(root)
-	toolIdentities := geminiResponsesToolIdentities(originalRequestRawJSON, requestRawJSON)
+// Executors provide a trusted [DONE] at clean EOF. Without that guarantee
+// a standalone finish frame can be the only terminal signal.
+func (st *geminiToResponsesState) waitForUsage(ctx context.Context) bool {
+	if st.usage.FinishReason == "" || st.AwaitingImageCandidates() {
+		return false
+	}
+	if ctx != nil {
+		if alt, ok := ctx.Value("alt").(string); ok && (alt == "" || alt == "sse") {
+			return true
+		}
+	}
+	return st.usage.Metadata.Exists()
+}
 
-	// Base response scaffold
-	resp := []byte(`{"id":"","object":"response","created_at":0,"status":"completed","background":false,"error":null,"incomplete_details":null}`)
+func (st *geminiToResponsesState) nextSequence() int {
+	st.Seq++
+	return st.Seq
+}
 
-	// id: prefer provider responseId, otherwise synthesize
+func (st *geminiToResponsesState) responsePayload(data []byte) []byte {
+	data, _ = sjson.SetBytes(data, "sequence_number", st.nextSequence())
+	data, _ = sjson.SetBytes(data, "response.id", st.ResponseID)
+	data, _ = sjson.SetBytes(data, "response.created_at", st.CreatedAt)
+	return data
+}
+
+func (st *geminiToResponsesState) partPayload(data []byte, itemID string, index int) []byte {
+	data, _ = sjson.SetBytes(data, "sequence_number", st.nextSequence())
+	data, _ = sjson.SetBytes(data, "item_id", itemID)
+	data, _ = sjson.SetBytes(data, "output_index", index)
+	return data
+}
+
+func geminiResponseID(root gjson.Result) string {
 	id := root.Get("responseId").String()
 	if id == "" {
-		id = fmt.Sprintf("resp_%x_%d", time.Now().UnixNano(), atomic.AddUint64(&responseIDCounter, 1))
+		return fmt.Sprintf("resp_%x_%d", time.Now().UnixNano(), atomic.AddUint64(&responseIDCounter, 1))
 	}
-	// Normalize to response-style id (prefix resp_ if missing)
 	if !strings.HasPrefix(id, "resp_") {
-		id = fmt.Sprintf("resp_%s", id)
+		return "resp_" + id
 	}
-	resp, _ = sjson.SetBytes(resp, "id", id)
+	return id
+}
 
-	// created_at: map from createTime if available
-	createdAt := time.Now().Unix()
+func (st *geminiToResponsesState) start(root gjson.Result) [][]byte {
+	st.ResponseID = geminiResponseID(root)
 	if v := root.Get("createTime"); v.Exists() {
 		if t, errParseCreateTime := time.Parse(time.RFC3339Nano, v.String()); errParseCreateTime == nil {
-			createdAt = t.Unix()
+			st.CreatedAt = t.Unix()
 		}
 	}
-	resp, _ = sjson.SetBytes(resp, "created_at", createdAt)
-
-	// Echo request fields when present; fallback model from response modelVersion
-	if reqJSON := pickRequestJSON(originalRequestRawJSON, requestRawJSON); len(reqJSON) > 0 {
-		req := unwrapRequestRoot(gjson.ParseBytes(reqJSON))
-		if v := req.Get("instructions"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "instructions", v.String())
-		}
-		if v := req.Get("max_output_tokens"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "max_output_tokens", v.Int())
-		}
-		if v := req.Get("max_tool_calls"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "max_tool_calls", v.Int())
-		}
-		if v := req.Get("model"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "model", v.String())
-		} else if v = root.Get("modelVersion"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "model", v.String())
-		}
-		if v := req.Get("parallel_tool_calls"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "parallel_tool_calls", v.Bool())
-		}
-		if v := req.Get("previous_response_id"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "previous_response_id", v.String())
-		}
-		if v := req.Get("prompt_cache_key"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "prompt_cache_key", v.String())
-		}
-		if v := req.Get("reasoning"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "reasoning", v.Value())
-		}
-		if v := req.Get("safety_identifier"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "safety_identifier", v.String())
-		}
-		if v := req.Get("service_tier"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "service_tier", v.String())
-		}
-		if v := req.Get("store"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "store", v.Bool())
-		}
-		if v := req.Get("temperature"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "temperature", v.Float())
-		}
-		if v := req.Get("text"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "text", v.Value())
-		}
-		if v := req.Get("tool_choice"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "tool_choice", v.Value())
-		}
-		if v := req.Get("tools"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "tools", v.Value())
-		}
-		if v := req.Get("top_logprobs"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "top_logprobs", v.Int())
-		}
-		if v := req.Get("top_p"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "top_p", v.Float())
-		}
-		if v := req.Get("truncation"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "truncation", v.String())
-		}
-		if v := req.Get("user"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "user", v.Value())
-		}
-		if v := req.Get("metadata"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "metadata", v.Value())
-		}
-	} else if v := root.Get("modelVersion"); v.Exists() {
-		resp, _ = sjson.SetBytes(resp, "model", v.String())
+	if st.CreatedAt == 0 {
+		st.CreatedAt = time.Now().Unix()
 	}
 
-	// Build outputs from candidates[0].content.parts
-	var reasoningText strings.Builder
-	var reasoningEncrypted string
-	var messageText strings.Builder
-	var haveMessage bool
+	created := []byte(`{"type":"response.created","sequence_number":0,"response":{"id":"","object":"response","created_at":0,"status":"in_progress","background":false,"error":null,"output":[]}}`)
+	inprog := []byte(`{"type":"response.in_progress","sequence_number":0,"response":{"id":"","object":"response","created_at":0,"status":"in_progress"}}`)
 
-	haveOutput := false
-	ensureOutput := func() {
-		if haveOutput {
-			return
-		}
-		resp, _ = sjson.SetRawBytes(resp, "output", []byte("[]"))
-		haveOutput = true
+	st.Started = true
+	st.NextIndex = 0
+	return [][]byte{
+		emitEvent("response.created", st.responsePayload(created)),
+		emitEvent("response.in_progress", st.responsePayload(inprog)),
 	}
-	appendOutput := func(itemJSON []byte) {
-		ensureOutput()
-		resp, _ = sjson.SetRawBytes(resp, "output.-1", itemJSON)
-	}
+}
 
-	if parts := root.Get("candidates.0.content.parts"); parts.Exists() && parts.IsArray() {
-		parts.ForEach(func(_, p gjson.Result) bool {
-			if p.Get("thought").Bool() {
-				if t := p.Get("text"); t.Exists() {
-					reasoningText.WriteString(t.String())
-				}
-				if sig := p.Get("thoughtSignature"); sig.Exists() && sig.String() != "" {
-					reasoningEncrypted = sig.String()
-				}
-				return true
-			}
-			if t := p.Get("text"); t.Exists() && t.String() != "" {
-				messageText.WriteString(t.String())
-				haveMessage = true
-				return true
-			}
-			if fc := p.Get("functionCall"); fc.Exists() {
-				name := fc.Get("name").String()
-				args := fc.Get("args")
-				callID := fmt.Sprintf("call_%x_%d", time.Now().UnixNano(), atomic.AddUint64(&funcCallIDCounter, 1))
-				argsStr := "{}"
-				if args.Exists() {
-					argsStr = args.Raw
-				}
-				itemJSON := buildGeminiResponsesToolItem(toolIdentities, name, callID, argsStr, "completed")
-				appendOutput(itemJSON)
-				return true
-			}
+func (st *geminiToResponsesState) appendParts(out [][]byte, parts gjson.Result) [][]byte {
+	if !parts.IsArray() {
+		return out
+	}
+	parts.ForEach(func(_, part gjson.Result) bool {
+		if st.images != nil && (part.Get("inlineData").Exists() || part.Get("inline_data").Exists()) {
 			return true
-		})
-	}
+		}
+		if part.Get("thought").Bool() {
+			out = st.appendReasoning(out, part)
+			return true
+		}
+		if text := part.Get("text").String(); text != "" {
+			out = st.appendText(out, text)
+			return true
+		}
+		fc := part.Get("functionCall")
+		if !fc.Exists() {
+			fc = part.Get("function_call")
+		}
+		if fc.Exists() {
+			out = st.appendCall(out, fc)
+			return st.VertexStreamError() == nil
+		}
+		return true
+	})
+	return out
+}
 
-	if geminicommon.IsNanoBanana3(modelName) || geminicommon.IsNanoBanana3(root.Get("modelVersion").String()) {
-		for _, candidate := range root.Get("candidates").Array() {
-			for _, part := range candidate.Get("content.parts").Array() {
-				if item := nanoOutputItem(part, id, int(gjson.GetBytes(resp, "output.#").Int())); item != nil {
-					appendOutput(item)
-				}
-			}
+func (st *geminiToResponsesState) appendReasoning(out [][]byte, part gjson.Result) [][]byte {
+	if st.ReasoningClosed {
+		return out
+	}
+	for _, key := range [...]string{"thoughtSignature", "thought_signature"} {
+		if signature := part.Get(key).String(); signature != "" && signature != geminiResponsesThoughtSignature {
+			st.ReasoningEnc = signature
+			break
 		}
 	}
-	// Reasoning output item
-	if reasoningText.Len() > 0 || reasoningEncrypted != "" {
-		rid := strings.TrimPrefix(id, "resp_")
-		itemJSON := []byte(`{"id":"","type":"reasoning","encrypted_content":""}`)
-		itemJSON, _ = sjson.SetBytes(itemJSON, "id", fmt.Sprintf("rs_%s", rid))
-		itemJSON, _ = sjson.SetBytes(itemJSON, "encrypted_content", reasoningEncrypted)
-		if reasoningText.Len() > 0 {
-			summaryJSON := []byte(`{"type":"summary_text","text":""}`)
-			summaryJSON, _ = sjson.SetBytes(summaryJSON, "text", reasoningText.String())
-			itemJSON, _ = sjson.SetRawBytes(itemJSON, "summary", []byte(`[]`))
-			itemJSON, _ = sjson.SetRawBytes(itemJSON, "summary.-1", summaryJSON)
-		}
-		appendOutput(itemJSON)
+	if !st.ReasoningOpened {
+		st.ReasoningOpened = true
+		st.ReasoningIndex = st.NextIndex
+		st.NextIndex++
+		st.ReasoningItemID = fmt.Sprintf("rs_%s_%d", st.ResponseID, st.ReasoningIndex)
+		item := []byte(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"","type":"reasoning","status":"in_progress","encrypted_content":"","summary":[]}}`)
+		item, _ = sjson.SetBytes(item, "sequence_number", st.nextSequence())
+		item, _ = sjson.SetBytes(item, "output_index", st.ReasoningIndex)
+		item, _ = sjson.SetBytes(item, "item.id", st.ReasoningItemID)
+		item, _ = sjson.SetBytes(item, "item.encrypted_content", st.ReasoningEnc)
+		out = append(out, emitEvent("response.output_item.added", item))
+		partAdded := []byte(`{"type":"response.reasoning_summary_part.added","sequence_number":0,"item_id":"","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}`)
+		partAdded = st.partPayload(partAdded, st.ReasoningItemID, st.ReasoningIndex)
+		out = append(out, emitEvent("response.reasoning_summary_part.added", partAdded))
 	}
 
-	// Assistant message output item
-	if haveMessage {
-		itemJSON := []byte(`{"id":"","type":"message","status":"completed","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":""}],"role":"assistant"}`)
-		itemJSON, _ = sjson.SetBytes(itemJSON, "id", fmt.Sprintf("msg_%s_0", strings.TrimPrefix(id, "resp_")))
-		itemJSON, _ = sjson.SetBytes(itemJSON, "content.0.text", messageText.String())
-		appendOutput(itemJSON)
+	if text := part.Get("text").String(); text != "" {
+		st.ReasoningBuf.WriteString(text)
+		msg := []byte(`{"type":"response.reasoning_summary_text.delta","sequence_number":0,"item_id":"","output_index":0,"summary_index":0,"delta":""}`)
+		msg = st.partPayload(msg, st.ReasoningItemID, st.ReasoningIndex)
+		msg, _ = sjson.SetBytes(msg, "delta", text)
+		out = append(out, emitEvent("response.reasoning_summary_text.delta", msg))
+	}
+	return out
+}
+
+func (st *geminiToResponsesState) finalizeReasoning(out [][]byte) [][]byte {
+	if !st.ReasoningOpened || st.ReasoningClosed {
+		return out
+	}
+	full := st.ReasoningBuf.String()
+	textDone := []byte(`{"type":"response.reasoning_summary_text.done","sequence_number":0,"item_id":"","output_index":0,"summary_index":0,"text":""}`)
+	textDone = st.partPayload(textDone, st.ReasoningItemID, st.ReasoningIndex)
+	textDone, _ = sjson.SetBytes(textDone, "text", full)
+	out = append(out, emitEvent("response.reasoning_summary_text.done", textDone))
+
+	partDone := []byte(`{"type":"response.reasoning_summary_part.done","sequence_number":0,"item_id":"","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}`)
+	partDone = st.partPayload(partDone, st.ReasoningItemID, st.ReasoningIndex)
+	partDone, _ = sjson.SetBytes(partDone, "part.text", full)
+	out = append(out, emitEvent("response.reasoning_summary_part.done", partDone))
+
+	itemDone := []byte(`{"type":"response.output_item.done","sequence_number":0,"output_index":0,"item":{"id":"","type":"reasoning","encrypted_content":"","summary":[{"type":"summary_text","text":""}]}}`)
+	itemDone, _ = sjson.SetBytes(itemDone, "sequence_number", st.nextSequence())
+	itemDone, _ = sjson.SetBytes(itemDone, "item.id", st.ReasoningItemID)
+	itemDone, _ = sjson.SetBytes(itemDone, "output_index", st.ReasoningIndex)
+	itemDone, _ = sjson.SetBytes(itemDone, "item.encrypted_content", st.ReasoningEnc)
+	itemDone, _ = sjson.SetBytes(itemDone, "item.summary.0.text", full)
+	out = append(out, emitEvent("response.output_item.done", itemDone))
+
+	st.ReasoningClosed = true
+	return out
+}
+
+func (st *geminiToResponsesState) appendText(out [][]byte, text string) [][]byte {
+	out = st.finalizeReasoning(out)
+	if !st.MsgOpened {
+		st.MsgOpened = true
+		st.MsgIndex = st.NextIndex
+		st.NextIndex++
+		st.CurrentMsgID = fmt.Sprintf("msg_%s_0", st.ResponseID)
+		item := []byte(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"","type":"message","status":"in_progress","content":[],"role":"assistant"}}`)
+		item, _ = sjson.SetBytes(item, "sequence_number", st.nextSequence())
+		item, _ = sjson.SetBytes(item, "output_index", st.MsgIndex)
+		item, _ = sjson.SetBytes(item, "item.id", st.CurrentMsgID)
+		out = append(out, emitEvent("response.output_item.added", item))
+		partAdded := []byte(`{"type":"response.content_part.added","sequence_number":0,"item_id":"","output_index":0,"content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":""}}`)
+		partAdded = st.partPayload(partAdded, st.CurrentMsgID, st.MsgIndex)
+		out = append(out, emitEvent("response.content_part.added", partAdded))
+	}
+	// A tool closes the item once. Later deltas still contribute to the
+	// same message in response.completed, without another item.added.
+	st.TextBuf.WriteString(text)
+	msg := []byte(`{"type":"response.output_text.delta","sequence_number":0,"item_id":"","output_index":0,"content_index":0,"delta":"","logprobs":[]}`)
+	msg = st.partPayload(msg, st.CurrentMsgID, st.MsgIndex)
+	msg, _ = sjson.SetBytes(msg, "delta", text)
+	out = append(out, emitEvent("response.output_text.delta", msg))
+	return out
+}
+
+func (st *geminiToResponsesState) finalizeMessage(out [][]byte) [][]byte {
+	if !st.MsgOpened || st.MsgClosed {
+		return out
+	}
+	fullText := st.TextBuf.String()
+	done := []byte(`{"type":"response.output_text.done","sequence_number":0,"item_id":"","output_index":0,"content_index":0,"text":"","logprobs":[]}`)
+	done = st.partPayload(done, st.CurrentMsgID, st.MsgIndex)
+	done, _ = sjson.SetBytes(done, "text", fullText)
+	out = append(out, emitEvent("response.output_text.done", done))
+	partDone := []byte(`{"type":"response.content_part.done","sequence_number":0,"item_id":"","output_index":0,"content_index":0,"part":{"type":"output_text","annotations":[],"logprobs":[],"text":""}}`)
+	partDone = st.partPayload(partDone, st.CurrentMsgID, st.MsgIndex)
+	partDone, _ = sjson.SetBytes(partDone, "part.text", fullText)
+	out = append(out, emitEvent("response.content_part.done", partDone))
+	final := []byte(`{"type":"response.output_item.done","sequence_number":0,"output_index":0,"item":{"id":"","type":"message","status":"completed","content":[{"type":"output_text","text":""}],"role":"assistant"}}`)
+	final, _ = sjson.SetBytes(final, "sequence_number", st.nextSequence())
+	final, _ = sjson.SetBytes(final, "output_index", st.MsgIndex)
+	final, _ = sjson.SetBytes(final, "item.id", st.CurrentMsgID)
+	final, _ = sjson.SetBytes(final, "item.content.0.text", fullText)
+	out = append(out, emitEvent("response.output_item.done", final))
+
+	st.MsgClosed = true
+	return out
+}
+
+// The first frame can be the only one carrying the original request.
+// Prepare the shared call buffers before either Gemini or Vertex uses them.
+func (st *geminiToResponsesState) initTools(original, translated []byte) {
+	if st.ToolIdentities == nil {
+		st.ToolIdentities = geminiResponsesToolIdentities(original, translated)
+	}
+	if st.FuncArgsBuf == nil {
+		st.FuncArgsBuf = make(map[int]*strings.Builder)
+	}
+	if st.FuncNames == nil {
+		st.FuncNames = make(map[int]string)
+	}
+	if st.FuncCallIDs == nil {
+		st.FuncCallIDs = make(map[int]string)
+	}
+	if st.FuncDone == nil {
+		st.FuncDone = make(map[int]bool)
+	}
+}
+
+func (st *geminiToResponsesState) appendCall(out [][]byte, fc gjson.Result) [][]byte {
+	// Message done events must precede the next output_item.added.
+	out = st.finalizeReasoning(out)
+	out = st.finalizeMessage(out)
+
+	if translatorcommon.IsVertexStreamingFunctionCall(fc) || st.vertex != nil && len(st.vertex.active) > 0 && !fc.Get("args").Exists() {
+		return append(out, st.vertexArguments(fc, st.nextSequence)...)
+	}
+	name := fc.Get("name").String()
+	idx := st.NextIndex
+	st.NextIndex++
+	if st.FuncArgsBuf[idx] == nil {
+		st.FuncArgsBuf[idx] = &strings.Builder{}
+	}
+	if st.FuncCallIDs[idx] == "" {
+		st.FuncCallIDs[idx] = fmt.Sprintf("call_%d_%d", time.Now().UnixNano(), atomic.AddUint64(&funcCallIDCounter, 1))
+	}
+	st.FuncNames[idx] = name
+
+	argsJSON := "{}"
+	if args := fc.Get("args"); args.Exists() {
+		argsJSON = args.Raw
+	}
+	if st.FuncArgsBuf[idx].Len() == 0 && argsJSON != "" {
+		st.FuncArgsBuf[idx].WriteString(argsJSON)
 	}
 
-	// usage mapping
-	if um := root.Get("usageMetadata"); um.Exists() {
-		// Input includes tool-use prompts; thoughts belong to output.
-		input := translatorcommon.GeminiInputTokens(um)
-		resp, _ = sjson.SetBytes(resp, "usage.input_tokens", input)
-		// cached token details: align with OpenAI "cached_tokens" semantics.
-		resp, _ = sjson.SetBytes(resp, "usage.input_tokens_details.cached_tokens", um.Get("cachedContentTokenCount").Int())
-		resp, _ = sjson.SetBytes(resp, "usage.output_tokens", translatorcommon.GeminiOutputTokens(um))
-		if v := um.Get("thoughtsTokenCount"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "usage.output_tokens_details.reasoning_tokens", v.Int())
-		}
-		if v := um.Get("totalTokenCount"); v.Exists() {
-			resp, _ = sjson.SetBytes(resp, "usage.total_tokens", v.Int())
+	item := []byte(`{"type":"response.output_item.added","sequence_number":0,"output_index":0}`)
+	item, _ = sjson.SetBytes(item, "sequence_number", st.nextSequence())
+	item, _ = sjson.SetBytes(item, "output_index", idx)
+	item, _ = sjson.SetRawBytes(item, "item", buildGeminiResponsesToolItem(st.ToolIdentities, name, st.FuncCallIDs[idx], "", "in_progress"))
+	out = append(out, emitEvent("response.output_item.added", item))
+
+	return st.appendCallArguments(out, idx, argsJSON, true)
+}
+
+// Ordinary Gemini calls carry the entire argument value in one part. A
+// terminal flush only sends done events for previously buffered arguments.
+func (st *geminiToResponsesState) appendCallArguments(out [][]byte, idx int, argsJSON string, sendDelta bool) [][]byte {
+	name := st.FuncNames[idx]
+	eventBase, field, value := geminiResponsesToolArguments(st.ToolIdentities, name, argsJSON)
+	itemID := geminiResponsesToolItemID(st.ToolIdentities, name, st.FuncCallIDs[idx])
+
+	if sendDelta && value != "" {
+		kind := eventBase + ".delta"
+		delta := []byte(`{"type":"","sequence_number":0,"item_id":"","output_index":0,"delta":""}`)
+		delta, _ = sjson.SetBytes(delta, "type", kind)
+		delta = st.partPayload(delta, itemID, idx)
+		delta, _ = sjson.SetBytes(delta, "delta", value)
+		out = append(out, emitEvent(kind, delta))
+	}
+	if st.FuncDone[idx] {
+		return out
+	}
+	kind := eventBase + ".done"
+	done := []byte(`{"type":"","sequence_number":0,"item_id":"","output_index":0}`)
+	done, _ = sjson.SetBytes(done, "type", kind)
+	done = st.partPayload(done, itemID, idx)
+	done, _ = sjson.SetBytes(done, field, value)
+	out = append(out, emitEvent(kind, done))
+
+	itemDone := []byte(`{"type":"response.output_item.done","sequence_number":0,"output_index":0}`)
+	itemDone, _ = sjson.SetBytes(itemDone, "sequence_number", st.nextSequence())
+	itemDone, _ = sjson.SetBytes(itemDone, "output_index", idx)
+	itemDone, _ = sjson.SetRawBytes(itemDone, "item", buildGeminiResponsesToolItem(st.ToolIdentities, name, st.FuncCallIDs[idx], argsJSON, "completed"))
+	out = append(out, emitEvent("response.output_item.done", itemDone))
+
+	st.FuncDone[idx] = true
+	return out
+}
+
+func (st *geminiToResponsesState) callArguments(idx int) string {
+	if b := st.FuncArgsBuf[idx]; b != nil && b.Len() > 0 {
+		return b.String()
+	}
+	return "{}"
+}
+
+func (st *geminiToResponsesState) finishOpenCalls(out [][]byte) [][]byte {
+	var pending []int
+	for idx := range st.FuncArgsBuf {
+		if !st.FuncDone[idx] {
+			pending = append(pending, idx)
 		}
 	}
-
-	return translatorcommon.EnsureResponsesUsageDetails(resp)
+	if len(pending) == 0 {
+		return out
+	}
+	slices.Sort(pending)
+	for _, idx := range pending {
+		out = st.appendCallArguments(out, idx, st.callArguments(idx), false)
+	}
+	return out
 }
