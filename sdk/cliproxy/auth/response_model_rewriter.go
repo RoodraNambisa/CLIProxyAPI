@@ -21,21 +21,75 @@ func rewriteSSEPayloadLinesWithOptions(payload []byte, options StreamRewriteOpti
 	if options.RewriteModel == "" && options.OnModel == nil || len(payload) == 0 {
 		return payload
 	}
-	lines := bytes.Split(payload, []byte("\n"))
-	out := make([][]byte, 0, len(lines))
-	for _, line := range lines {
-		prefix, jsonData, ok := extractSSEDataLine(line)
-		if ok && len(jsonData) > 0 && jsonData[0] == '{' && gjson.ValidBytes(jsonData) {
-			rewritten := rewriteModelWithOptions(jsonData, options)
-			line = append(append([]byte{}, prefix...), rewritten...)
+	// Most deltas have no model or modelVersion. Escaped keys still need parsing.
+	if !bytes.Contains(payload, []byte(`"model`)) && !bytes.Contains(payload, []byte(`\u`)) {
+		return payload
+	}
+	var out []byte
+	copied := 0
+	for pos := 0; pos < len(payload); {
+		// SSE joins data lines with LF. A continuation can be a valid JSON
+		// object itself, but its model field belongs to the enclosing payload.
+		var data []byte
+		var first, end, after int
+		multiline := false
+		for pos < len(payload) {
+			start := pos
+			line, next := sseLineAt(payload, start)
+			pos = next
+			if len(line) == 0 {
+				break
+			}
+			_, part, ok := extractSSEDataLine(line)
+			if !ok {
+				continue
+			}
+			if data == nil {
+				end, after = start+len(line), next
+				first = end - len(part)
+				data = part
+				continue
+			}
+			if !multiline {
+				data = bytes.Clone(data)
+				multiline = true
+			}
+			data = append(append(data, '\n'), part...)
 		}
-		out = append(out, line)
+		if len(data) == 0 || (!options.StrictModelFields && !gjson.ValidBytes(data)) {
+			continue
+		}
+		rewritten := rewriteModelWithOptions(data, options)
+		if bytes.Equal(data, rewritten) {
+			continue
+		}
+		if multiline {
+			var compact bytes.Buffer
+			if json.Compact(&compact, rewritten) != nil {
+				continue
+			}
+			rewritten = compact.Bytes()
+		}
+		if out == nil {
+			out = make([]byte, 0, len(payload)+len(rewritten)-len(data))
+		}
+		out = append(out, payload[copied:first]...)
+		out = append(out, rewritten...)
+		copied = end
+		// Keep metadata and the original line endings around replaced fields.
+		for at := after; multiline && at < pos; {
+			line, next := sseLineAt(payload, at)
+			if bytes.HasPrefix(line, []byte("data:")) {
+				out = append(out, payload[copied:at]...)
+				copied = next
+			}
+			at = next
+		}
 	}
-	joined := bytes.Join(out, []byte("\n"))
-	if len(payload) > 0 && payload[len(payload)-1] == '\n' && (len(joined) == 0 || joined[len(joined)-1] != '\n') {
-		joined = append(joined, '\n')
+	if out == nil {
+		return payload
 	}
-	return joined
+	return append(out, payload[copied:]...)
 }
 
 func rewriteModelInResponse(data []byte, targetModel string) []byte {
@@ -95,6 +149,7 @@ type StreamRewriteOptions struct {
 type StreamRewriter struct {
 	options    StreamRewriteOptions
 	pendingBuf []byte
+	stripped   bool
 }
 
 func NewStreamRewriter(options StreamRewriteOptions) *StreamRewriter {
@@ -102,251 +157,181 @@ func NewStreamRewriter(options StreamRewriteOptions) *StreamRewriter {
 }
 
 func (r *StreamRewriter) RewriteChunk(chunk []byte) []byte {
-	if r.options.RewriteModel == "" && r.options.OnModel == nil {
+	if len(chunk) == 0 || (r.options.RewriteModel == "" && r.options.OnModel == nil) {
 		return chunk
 	}
 	if len(r.pendingBuf) > 0 {
-		combined := make([]byte, 0, len(r.pendingBuf)+len(chunk))
-		combined = append(combined, r.pendingBuf...)
-		combined = append(combined, chunk...)
-		chunk = combined
-		r.pendingBuf = nil
+		// Line scanners may omit separators. Never insert one into a JSON fragment.
+		if needsSSEMetadataBreak(r.pendingBuf, chunk) {
+			r.pendingBuf = append(r.pendingBuf, '\n')
+			r.stripped = true
+		}
+		r.pendingBuf = append(r.pendingBuf, chunk...)
+		if len(r.pendingBuf) <= maxPendingBufSize && !bytes.ContainsAny(chunk, "}\r\n") {
+			return nil
+		}
+		chunk = r.pendingBuf
 	}
-	chunk = normalizeGluedSSEEvents(chunk)
-	chunk = joinMultilineSSEJSON(chunk)
 	trimmed := bytes.TrimSpace(chunk)
 	if len(trimmed) > 0 && trimmed[0] == '{' && gjson.ValidBytes(trimmed) {
+		r.pendingBuf = nil
 		return rewriteModelWithOptions(trimmed, r.options)
 	}
-	if len(chunk) > maxPendingBufSize {
-		return rewriteSSEPayloadLinesWithOptions(chunk, r.options)
-	}
-	lastDoubleNewline := bytes.LastIndex(chunk, []byte("\n\n"))
-	completeEnd := 0
-	if lastDoubleNewline >= 0 {
-		completeEnd = lastDoubleNewline + 2
-	}
-	if crlf := bytes.LastIndex(chunk, []byte("\r\n\r\n")); crlf >= 0 && crlf+4 > completeEnd {
-		completeEnd = crlf + 4
-	}
-	var processChunk []byte
-	if completeEnd > 0 {
-		afterComplete := chunk[completeEnd:]
-		if len(afterComplete) > 0 && !bytes.Equal(afterComplete, []byte("\n")) {
-			if completeSingleSSEDataJSON(afterComplete) {
-				processChunk = chunk
-			} else {
-				processChunk = chunk[:completeEnd]
-				r.pendingBuf = append(r.pendingBuf[:0], afterComplete...)
-			}
-		} else {
-			processChunk = chunk
-		}
-	} else if completeSingleSSEDataJSON(chunk) {
-		processChunk = chunk
-	} else if len(bytes.TrimSpace(chunk)) == 0 {
-		return chunk
-	} else if len(chunk) > 0 {
-		r.pendingBuf = append(r.pendingBuf[:0], chunk...)
-		return nil
-	} else {
-		return chunk
-	}
 
-	lines := bytes.Split(processChunk, []byte("\n"))
-	result := make([][]byte, 0, len(lines))
-	var pendingEvent []byte
-	skipBlanks := false
-	for _, line := range lines {
-		if len(line) == 0 && skipBlanks {
-			continue
-		}
-		if len(line) != 0 && skipBlanks {
-			skipBlanks = false
-		}
-		if bytes.HasPrefix(line, []byte("event:")) {
-			pendingEvent = line
-			continue
-		}
-		dataPrefix, jsonData, found := extractSSEDataLine(line)
-		if found && len(jsonData) > 0 && jsonData[0] == '{' {
-			if !gjson.ValidBytes(jsonData) {
-				if pendingEvent != nil {
-					r.pendingBuf = append(pendingEvent, '\n')
-					r.pendingBuf = append(r.pendingBuf, line...)
-					pendingEvent = nil
-				} else {
-					r.pendingBuf = append(r.pendingBuf, line...)
-				}
-				continue
+	chunk = normalizeGluedSSEEvents(chunk)
+	end := 0
+	for _, sep := range []string{"\n\n", "\r\n\r\n", "\r\r"} {
+		if i := bytes.LastIndex(chunk, []byte(sep)); i >= 0 {
+			end = max(end, i+len(sep))
+			if end == len(chunk) {
+				break
 			}
-			if pendingEvent != nil {
-				result = append(result, pendingEvent)
-				pendingEvent = nil
-			}
-			rewritten := rewriteModelWithOptions(jsonData, r.options)
-			result = append(result, append(dataPrefix, rewritten...))
-			continue
 		}
-		if pendingEvent != nil {
-			result = append(result, pendingEvent)
-			pendingEvent = nil
+	}
+	// Only an unfinished tail consumes the pending budget. A malformed but
+	// delimited frame must reach the validator without swallowing the next one.
+	tail := chunk[end:]
+	complete := len(tail) > 0 && (len(tail) <= maxPendingBufSize || r.stripped) && completeSingleSSEDataJSON(tail)
+	if !complete && len(tail) <= maxPendingBufSize && len(bytes.TrimSpace(tail)) > 0 {
+		if end > 0 || r.pendingBuf == nil {
+			r.pendingBuf = bytes.Clone(tail)
 		}
-		result = append(result, line)
+		if end == 0 {
+			return nil
+		}
+		chunk = chunk[:end]
+	} else {
+		r.pendingBuf = nil
+		if r.stripped && end == 0 && complete && bytes.HasSuffix(bytes.TrimRight(tail, " \t"), []byte("}")) {
+			// Restore the blank line too, so bootstrap can commit the event immediately.
+			chunk = append(chunk, '\n', '\n')
+		}
 	}
-	if pendingEvent != nil {
-		result = append(result, pendingEvent)
-	}
-	joined := bytes.Join(result, []byte("\n"))
-	if len(joined) == 0 && len(chunk) > 0 {
-		return rewriteSSEPayloadLinesWithOptions(chunk, r.options)
-	}
-	return joined
+	r.stripped = false
+	return rewriteSSEPayloadLinesWithOptions(chunk, r.options)
 }
 
-// An individually valid JSON string or array in a later data line can still be
-// a fragment of a multiline event. Only emit a single complete object early.
+func needsSSEMetadataBreak(pending, chunk []byte) bool {
+	metadata := func(line []byte) bool {
+		return bytes.HasPrefix(line, []byte("event:")) || bytes.HasPrefix(line, []byte("id:")) ||
+			bytes.HasPrefix(line, []byte("retry:")) || bytes.HasPrefix(line, []byte(":"))
+	}
+	if !metadata(chunk) && !bytes.HasPrefix(chunk, []byte("data:")) {
+		return false
+	}
+	return metadata(pending[bytes.LastIndexAny(pending, "\r\n")+1:])
+}
+
+func sseLineAt(chunk []byte, start int) ([]byte, int) {
+	offset := bytes.IndexAny(chunk[start:], "\r\n")
+	if offset < 0 {
+		return chunk[start:], len(chunk)
+	}
+	end := start + offset
+	next := end + 1
+	if chunk[end] == '\r' && next < len(chunk) && chunk[next] == '\n' {
+		next++
+	}
+	return chunk[start:end], next
+}
+
+// Only a single complete object can be emitted before the blank line.
 func completeSingleSSEDataJSON(chunk []byte) bool {
 	var data []byte
-	count := 0
-	for _, line := range bytes.Split(chunk, []byte("\n")) {
-		if _, value, ok := extractSSEDataLine(line); ok {
-			count++
-			data = bytes.TrimSpace(value)
-		}
-	}
-	return count == 1 && len(data) > 0 && data[0] == '{' && gjson.ValidBytes(data)
-}
-
-// Join complete multiline JSON events before the line-oriented compatibility
-// rewriter. SSE joins data fields with newlines, not as separate JSON documents.
-func joinMultilineSSEJSON(chunk []byte) []byte {
-	if !bytes.Contains(chunk, []byte("\ndata:")) {
-		return chunk
-	}
-	var out []byte
-	frameStart, lineStart := 0, 0
-	for lineStart < len(chunk) {
-		end := bytes.IndexByte(chunk[lineStart:], '\n')
-		if end < 0 {
-			break
-		}
-		end += lineStart
-		line := bytes.TrimSuffix(chunk[lineStart:end], []byte("\r"))
-		if len(line) == 0 {
-			out = append(out, joinSSEJSONFrame(chunk[frameStart:end+1])...)
-			frameStart = end + 1
-		}
-		lineStart = end + 1
-	}
-	return append(out, chunk[frameStart:]...)
-}
-
-func joinSSEJSONFrame(frame []byte) []byte {
-	lines := bytes.Split(frame, []byte("\n"))
-	var fields [][]byte
-	for _, line := range lines {
-		if _, data, ok := extractSSEDataLine(bytes.TrimSuffix(line, []byte("\r"))); ok {
-			fields = append(fields, data)
-		}
-	}
-	if len(fields) < 2 {
-		return frame
-	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, bytes.Join(fields, []byte("\n"))); err != nil {
-		return frame
-	}
-	result := make([][]byte, 0, len(lines))
-	written := false
-	for _, line := range lines {
-		prefix, _, isData := extractSSEDataLine(bytes.TrimSuffix(line, []byte("\r")))
-		if !isData {
-			result = append(result, line)
-			continue
-		}
-		if !written {
-			joined := append(bytes.Clone(prefix), compact.Bytes()...)
-			if bytes.HasSuffix(line, []byte("\r")) {
-				joined = append(joined, '\r')
+	for pos := 0; pos < len(chunk); {
+		line, next := sseLineAt(chunk, pos)
+		pos = next
+		if _, part, ok := extractSSEDataLine(line); ok {
+			if data != nil {
+				return false
 			}
-			result = append(result, joined)
-			written = true
+			data = part
 		}
 	}
-	return bytes.Join(result, []byte("\n"))
+	data = bytes.TrimSpace(data)
+	return len(data) > 0 && data[0] == '{' && gjson.ValidBytes(data)
 }
 
 func extractSSEDataLine(line []byte) (prefix []byte, jsonData []byte, ok bool) {
 	if jsonData, found := bytes.CutPrefix(line, []byte("data: ")); found {
-		return []byte("data: "), jsonData, true
+		return line[:len("data: ")], jsonData, true
 	}
 	if jsonData, found := bytes.CutPrefix(line, []byte("data:")); found {
-		return []byte("data:"), jsonData, true
+		return line[:len("data:")], jsonData, true
 	}
 	return nil, nil, false
 }
 
+// Repair missing delimiters only after a complete first data field. A later
+// field can be part of multiline JSON, including a nested object.
 func normalizeGluedSSEEvents(chunk []byte) []byte {
-	if len(chunk) == 0 {
+	_, tail, found := bytes.Cut(chunk, []byte("data:"))
+	if !found || (!bytes.Contains(tail, []byte("data:")) && !bytes.Contains(tail, []byte("event:"))) {
 		return chunk
 	}
-	chunk = safeReplaceGlued(chunk, []byte("}event:"), []byte("}\n\nevent:"))
-	chunk = safeReplaceGlued(chunk, []byte("}\r\nevent:"), []byte("}\r\n\r\nevent:"))
-	chunk = safeReplaceGlued(chunk, []byte("}data:"), []byte("}\n\ndata:"))
-	chunk = safeReplaceGlued(chunk, []byte("}\r\ndata:"), []byte("}\r\n\r\ndata:"))
-	return chunk
-}
-
-func safeReplaceGlued(chunk []byte, old, replacement []byte) []byte {
-	if len(old) == 0 || len(chunk) == 0 || !bytes.Contains(chunk, old) {
-		return chunk
-	}
-	var result []byte
-	remaining := chunk
-	for {
-		idx := bytes.Index(remaining, old)
-		if idx == -1 {
-			result = append(result, remaining...)
-			break
-		}
-		lineStart := bytes.LastIndexByte(remaining[:idx], '\n')
-		var part []byte
-		if lineStart == -1 {
-			part = remaining[:idx+1]
-		} else {
-			part = remaining[lineStart+1 : idx+1]
-		}
-		_, jsonData, ok := extractSSEDataLine(part)
-		if ok && len(jsonData) > 0 && gjson.ValidBytes(jsonData) {
-			result = append(result, remaining[:idx]...)
-			result = append(result, replacement...)
-			remaining = remaining[idx+len(old):]
+	var out []byte
+	var text string
+	copied := 0
+	seenData := false
+	for pos := 0; pos < len(chunk); {
+		line, next := sseLineAt(chunk, pos)
+		end := pos + len(line)
+		pos = next
+		if len(line) == 0 {
+			seenData = false
 			continue
 		}
-		result = append(result, remaining[:idx+len(old)]...)
-		remaining = remaining[idx+len(old):]
+		_, data, ok := extractSSEDataLine(line)
+		if !ok || seenData {
+			continue
+		}
+		seenData = true
+		if len(data) == 0 || data[0] != '{' {
+			continue
+		}
+		if !gjson.ValidBytes(data) {
+			if !bytes.Contains(data, []byte("}data:")) && !bytes.Contains(data, []byte("}event:")) {
+				continue
+			}
+			// Find the end of the first object without treating literal "}data:"
+			// or "}event:" in text or tool arguments as a boundary.
+			if text == "" {
+				text = string(chunk)
+			}
+			size := 0
+			gjson.ForEachLine(text[end-len(data):end], func(v gjson.Result) bool {
+				size = len(v.Raw)
+				return false
+			})
+			if size == 0 || size >= len(data) || !gjson.ValidBytes(data[:size]) {
+				continue
+			}
+			end -= len(data) - size
+			next = end
+		}
+		if !bytes.HasPrefix(chunk[next:], []byte("data:")) && !bytes.HasPrefix(chunk[next:], []byte("event:")) {
+			continue
+		}
+		if out == nil {
+			out = make([]byte, 0, len(chunk)+2)
+		}
+		out = append(out, chunk[copied:next]...)
+		if end == next {
+			out = append(out, '\n', '\n')
+		} else {
+			out = append(out, chunk[end:next]...)
+		}
+		copied, pos, seenData = next, next, false
 	}
-	return result
+	if out == nil {
+		return chunk
+	}
+	return append(out, chunk[copied:]...)
 }
 
 func (r *StreamRewriter) Finish() []byte {
 	if r == nil || len(r.pendingBuf) == 0 {
 		return nil
 	}
-	buf := make([]byte, len(r.pendingBuf)+2)
-	copy(buf, r.pendingBuf)
-	buf[len(r.pendingBuf)] = '\n'
-	buf[len(r.pendingBuf)+1] = '\n'
-	buf = normalizeGluedSSEEvents(buf)
-	r.pendingBuf = nil
-	out := r.RewriteChunk(buf)
-	if len(r.pendingBuf) > 0 {
-		tail := rewriteSSEPayloadLinesWithOptions(r.pendingBuf, r.options)
-		r.pendingBuf = nil
-		if len(tail) > 0 {
-			out = append(out, tail...)
-		}
-	}
-	return out
+	return r.RewriteChunk([]byte("\n\n"))
 }

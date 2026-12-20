@@ -22,14 +22,10 @@ func ClaudeInputTokensJSON(count int64) []byte {
 	return out
 }
 
+// SSEEventData returns a complete frame, including the blank line between events.
 func SSEEventData(event string, payload []byte) []byte {
-	out := make([]byte, 0, len(event)+len(payload)+14)
-	out = append(out, "event: "...)
-	out = append(out, event...)
-	out = append(out, '\n')
-	out = append(out, "data: "...)
-	out = append(out, payload...)
-	return out
+	out := make([]byte, 0, len(event)+len(payload)+len("event: \ndata: \n\n"))
+	return AppendSSEEventBytes(out, event, payload, 2)
 }
 
 func AppendSSEEventString(out []byte, event, payload string, trailingNewlines int) []byte {
