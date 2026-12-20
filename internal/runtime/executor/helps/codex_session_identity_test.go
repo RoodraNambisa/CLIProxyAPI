@@ -1,6 +1,7 @@
 package helps
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/tidwall/gjson"
@@ -176,5 +177,30 @@ func TestProjectCodexSessionIdentityForcedValuesOverrideClientButNotAdmin(t *tes
 	}
 	if identity.SessionID != "admin-session" || identity.ThreadID != "forced-thread" || identity.TurnID != "forced-turn" || identity.WindowID != "forced-window" {
 		t.Fatalf("identity = %#v, want admin session plus forced identity", identity)
+	}
+}
+
+func TestSessionMetadataProjectionLargeHeaderDoesNotGrowHistoryBuffer(t *testing.T) {
+	history := strings.Repeat("x", 1<<20)
+	input := `{"client_metadata":{"old":1},"input":"` + history + `","\u0063lient_metadata":{"number":9007199254740993}}`
+	payload := []byte(input)
+	extra := strings.Repeat("large", 2048)
+	admin := CodexSessionIdentityHeaderSource{TurnMetadata: `{"extra":"` + extra + `"}`}
+	var empty CodexSessionIdentityHeaderSource
+	out, _, turn, err := ProjectCodexSessionIdentity(payload, admin, empty, empty, CodexSessionIdentity{SessionID: "session", TurnID: "turn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cap(out) != len(out) {
+		t.Fatalf("extra history buffer: len=%d cap=%d", len(out), cap(out))
+	}
+	if input != string(payload) || gjson.GetBytes(out, "input").String() != history || !gjson.ValidBytes(out) {
+		t.Fatal("input changed or conversation lost")
+	}
+	if gjson.GetBytes(out, "client_metadata.number").Raw != "9007199254740993" || gjson.GetBytes(out, "client_metadata.old").Exists() {
+		t.Fatal("duplicate metadata or number precision changed")
+	}
+	if gjson.Get(turn, "extra").String() != extra || gjson.GetBytes(out, "client_metadata.x-codex-turn-metadata").String() != turn {
+		t.Fatal("metadata in header and body diverged")
 	}
 }
