@@ -8,11 +8,8 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string, req core.Request, opts core.Options, requestAttempt int, maxRetryCredentials int, defaultRequestRetry int, roundState *requestRoundState) (*core.StreamResult, error) {
-	if len(providers) == 0 {
-		return nil, &Error{Code: "provider_not_found", Message: "no provider supplied"}
-	}
-	round := m.newCredentialRound(ctx, core.RequestOperationStream, providers, &req, &opts, requestAttempt, maxRetryCredentials, defaultRequestRetry, roundState)
+func (plan *requestRounds) executeStreamMixedOnce(ctx context.Context, req core.Request, opts core.Options) (*core.StreamResult, error) {
+	round := plan.newCredentialRound(ctx, &req, &opts)
 	defer opts.AuthRequestSlot.AbandonReservation()
 	defer core.RegisterRequestBodyReleaseCleanup(ctx, &req, &opts)()
 	for {

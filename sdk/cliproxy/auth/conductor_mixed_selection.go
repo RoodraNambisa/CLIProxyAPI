@@ -47,8 +47,8 @@ func (c *mixedCredential) adopt(auth *Auth, opts *core.Options) {
 	*opts = withSelectedAuthInstanceMetadata(*opts, auth)
 }
 
-func (m *Manager) newCredentialRound(ctx context.Context, op core.RequestOperation, providers []string, req *core.Request, opts *core.Options, attempt, maxCredentials, defaultRetry int, state *requestRoundState) credentialRound {
-	state = state.ensure()
+func (plan *requestRounds) newCredentialRound(ctx context.Context, req *core.Request, opts *core.Options) credentialRound {
+	m, op, providers, attempt, state := plan.manager, plan.operation, plan.providers, plan.attempt, plan.state
 	*opts = ensureRequestedModelMetadata(*opts, req.Model)
 	*opts = setSelectionAttemptMetadata(*opts, attempt)
 	var video *codexVideoRoute
@@ -58,7 +58,7 @@ func (m *Manager) newCredentialRound(ctx context.Context, op core.RequestOperati
 	}
 	opts.AuthRequestSlot = newAuthRequestSlot(opts.ExecutionDiagnostics, opts.ExecutionMetrics)
 	strict := m.strictSessionAffinityForRequest(ctx, *req, *opts)
-	allowed := m.requestRoundPickAllowed(ctx, state, maxCredentials, attempt, defaultRetry)
+	allowed := m.requestRoundPickAllowed(ctx, state, plan.maxCredentials, attempt, plan.defaultRetry)
 	return credentialRound{
 		manager: m, operation: op, providers: providers, req: req, opts: opts, state: state,
 		attempt: attempt, strict: strict, video: video, allowed: video.filter(m, allowed),

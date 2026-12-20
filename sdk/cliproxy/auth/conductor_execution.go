@@ -65,53 +65,23 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 	if errPrepare != nil {
 		return cliproxyexecutor.Response{}, errPrepare
 	}
-	strictSessionAffinity := m.strictSessionAffinityForRequest(ctx, req, opts)
-
-	defaultRequestRetry, maxRetryCredentials, maxWait := m.retrySettings(ctx)
-	requestRetry := m.maxRequestRetryForProviders(normalized, defaultRequestRetry)
-	roundState := newRequestRoundState()
-
-	var lastErr error
-	for attempt := 0; ; {
-		resp, errExec := m.executeMixedOnce(ctx, cliproxyexecutor.RequestOperationExecute, normalized, req, opts, attempt, maxRetryCredentials, defaultRequestRetry, roundState)
-		if errExec == nil {
+	rounds := m.requestRounds(ctx, normalized, req, opts, cliproxyexecutor.RequestOperationExecute)
+	for {
+		resp, failure := rounds.executeMixedOnce(ctx, req, opts)
+		if failure == nil {
 			return resp, nil
 		}
-		if videoRoute(opts).stopped(ctx, errExec) {
-			return cliproxyexecutor.Response{}, errExec
+		retry, terminal := rounds.afterFailure(ctx, opts, failure)
+		if terminal != nil {
+			return cliproxyexecutor.Response{}, terminal
 		}
-		if lastErr != nil && emptyCredentialRetryRound(roundState, errExec) {
+		if !retry {
 			break
 		}
-		lastErr = errExec
-		if cliproxyexecutor.SingleAttempt(ctx) || !requestBodyReplayable(ctx, opts) {
-			break
-		}
-		if wait, shouldWait := cooldownWaitFromError(errExec, maxWait); shouldWait {
-			if errWait := waitForCooldown(ctx, wait); errWait != nil {
-				return cliproxyexecutor.Response{}, withInheritedErrorResponseSource(errWait, errExec)
-			}
-			if !requestBodyReplayable(ctx, opts) {
-				break
-			}
-			continue
-		}
-		if strictSessionAffinity || !requestBodyReplayable(ctx, opts) || isResponsesCompactRequestFaultError(opts, errExec) || !shouldRetryRequestRound(errExec, m.requestNonRetryableErrorRules(ctx)) || attempt >= requestRetry {
-			break
-		}
-		if wait, shouldWait := retryAfterWaitFromError(errExec, maxWait); shouldWait {
-			if errWait := waitForCooldown(ctx, wait); errWait != nil {
-				return cliproxyexecutor.Response{}, withInheritedErrorResponseSource(errWait, errExec)
-			}
-			if !requestBodyReplayable(ctx, opts) {
-				break
-			}
-		}
-		attempt++
-		roundState = newRequestRoundState()
 	}
+	lastErr := rounds.lastErr
 	if lastErr != nil {
-		if !cliproxyexecutor.SingleAttempt(ctx) && requestBodyReplayable(ctx, opts) && !strictSessionAffinity && videoRoute(opts) == nil && shouldAttemptAntigravityCreditsFallback(m, lastErr, normalized) {
+		if rounds.allowCreditsFallback(ctx, opts) {
 			if resp, ok, errCredits := m.tryAntigravityCreditsExecute(ctx, req, opts); ok {
 				return resp, nil
 			} else if errCredits != nil {
@@ -177,48 +147,21 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 	if errPrepare != nil {
 		return cliproxyexecutor.Response{}, errPrepare
 	}
-	strictSessionAffinity := m.strictSessionAffinityForRequest(ctx, req, opts)
-
-	defaultRequestRetry, maxRetryCredentials, maxWait := m.retrySettings(ctx)
-	requestRetry := m.maxRequestRetryForProviders(normalized, defaultRequestRetry)
-	roundState := newRequestRoundState()
-
-	var lastErr error
-	for attempt := 0; ; {
-		resp, errExec := m.executeMixedOnce(ctx, cliproxyexecutor.RequestOperationCount, normalized, req, opts, attempt, maxRetryCredentials, defaultRequestRetry, roundState)
-		if errExec == nil {
+	rounds := m.requestRounds(ctx, normalized, req, opts, cliproxyexecutor.RequestOperationCount)
+	for {
+		resp, failure := rounds.executeMixedOnce(ctx, req, opts)
+		if failure == nil {
 			return resp, nil
 		}
-		if lastErr != nil && emptyCredentialRetryRound(roundState, errExec) {
+		retry, terminal := rounds.afterFailure(ctx, opts, failure)
+		if terminal != nil {
+			return cliproxyexecutor.Response{}, terminal
+		}
+		if !retry {
 			break
 		}
-		lastErr = errExec
-		if cliproxyexecutor.SingleAttempt(ctx) || !requestBodyReplayable(ctx, opts) {
-			break
-		}
-		if wait, shouldWait := cooldownWaitFromError(errExec, maxWait); shouldWait {
-			if errWait := waitForCooldown(ctx, wait); errWait != nil {
-				return cliproxyexecutor.Response{}, withInheritedErrorResponseSource(errWait, errExec)
-			}
-			if !requestBodyReplayable(ctx, opts) {
-				break
-			}
-			continue
-		}
-		if strictSessionAffinity || !requestBodyReplayable(ctx, opts) || !shouldRetryRequestRound(errExec, m.requestNonRetryableErrorRules(ctx)) || attempt >= requestRetry {
-			break
-		}
-		if wait, shouldWait := retryAfterWaitFromError(errExec, maxWait); shouldWait {
-			if errWait := waitForCooldown(ctx, wait); errWait != nil {
-				return cliproxyexecutor.Response{}, withInheritedErrorResponseSource(errWait, errExec)
-			}
-			if !requestBodyReplayable(ctx, opts) {
-				break
-			}
-		}
-		attempt++
-		roundState = newRequestRoundState()
 	}
+	lastErr := rounds.lastErr
 	if lastErr != nil {
 		return cliproxyexecutor.Response{}, finalAuthSelectionError(lastErr)
 	}
@@ -299,56 +242,26 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 	if errPrepare != nil {
 		return nil, errPrepare
 	}
-	strictSessionAffinity := m.strictSessionAffinityForRequest(ctx, req, opts)
-
-	defaultRequestRetry, maxRetryCredentials, maxWait := m.retrySettings(ctx)
-	requestRetry := m.maxRequestRetryForProviders(normalized, defaultRequestRetry)
-	roundState := newRequestRoundState()
-
-	var lastErr error
-	for attempt := 0; ; {
-		result, errStream := m.executeStreamMixedOnce(ctx, normalized, req, opts, attempt, maxRetryCredentials, defaultRequestRetry, roundState)
-		if errStream == nil {
+	rounds := m.requestRounds(ctx, normalized, req, opts, cliproxyexecutor.RequestOperationStream)
+	for {
+		result, failure := rounds.executeStreamMixedOnce(ctx, req, opts)
+		if failure == nil {
 			return result, nil
 		}
-		if videoRoute(opts).stopped(ctx, errStream) {
-			return nil, errStream
+		retry, terminal := rounds.afterFailure(ctx, opts, failure)
+		if terminal != nil {
+			return nil, terminal
 		}
-		if lastErr != nil && emptyCredentialRetryRound(roundState, errStream) {
+		if !retry {
 			break
 		}
-		lastErr = errStream
-		if cliproxyexecutor.SingleAttempt(ctx) || !requestBodyReplayable(ctx, opts) {
-			break
-		}
-		if wait, shouldWait := cooldownWaitFromError(errStream, maxWait); shouldWait {
-			if errWait := waitForCooldown(ctx, wait); errWait != nil {
-				return nil, withInheritedErrorResponseSource(errWait, errStream)
-			}
-			if !requestBodyReplayable(ctx, opts) {
-				break
-			}
-			continue
-		}
-		if strictSessionAffinity || !requestBodyReplayable(ctx, opts) || isResponsesCompactRequestFaultError(opts, errStream) || !shouldRetryRequestRound(errStream, m.requestNonRetryableErrorRules(ctx)) || attempt >= requestRetry {
-			break
-		}
-		if wait, shouldWait := retryAfterWaitFromError(errStream, maxWait); shouldWait {
-			if errWait := waitForCooldown(ctx, wait); errWait != nil {
-				return nil, withInheritedErrorResponseSource(errWait, errStream)
-			}
-			if !requestBodyReplayable(ctx, opts) {
-				break
-			}
-		}
-		attempt++
-		roundState = newRequestRoundState()
 	}
+	lastErr := rounds.lastErr
 	if lastErr != nil {
 		if cliproxyexecutor.DownstreamWebsocket(ctx) {
-			m.observeWebsocketFailure(ctx, normalized, req.Model, opts, roundState.lastErrAuthID, lastErr, strictSessionAffinity, roundState)
+			m.observeWebsocketFailure(ctx, normalized, req.Model, opts, rounds.state.lastErrAuthID, lastErr, rounds.strict, rounds.state)
 		}
-		if !cliproxyexecutor.SingleAttempt(ctx) && requestBodyReplayable(ctx, opts) && !strictSessionAffinity && videoRoute(opts) == nil && shouldAttemptAntigravityCreditsFallback(m, lastErr, normalized) {
+		if rounds.allowCreditsFallback(ctx, opts) {
 			if result, ok, errCredits := m.tryAntigravityCreditsExecuteStream(ctx, req, opts); ok {
 				return result, nil
 			} else if errCredits != nil {
