@@ -31,168 +31,73 @@ func (m *Manager) LoadWithReport(ctx context.Context) (StoreLoadReport, error) {
 	}
 	m.loadMu.Lock()
 	defer m.loadMu.Unlock()
-	if errLock := m.chatGPTWebDependencyMutation.lock(ctx); errLock != nil {
-		return report, errLock
-	}
-	dependencyLocked := true
-	defer func() {
-		if dependencyLocked {
-			m.chatGPTWebDependencyMutation.unlock()
-		}
-	}()
-	unlockBarrier, errBarrier := m.lockPersistBarrierWrite(ctx)
-	if errBarrier != nil {
-		return report, errBarrier
-	}
-	defer unlockBarrier()
-	m.mu.RLock()
-	store := m.store
-	storeRevision := m.storeRevision
-	previous := make(map[string]loadAuthInstanceSummary, len(m.auths))
-	for id, auth := range m.auths {
-		previous[id] = snapshotLoadAuthInstance(auth)
-	}
-	m.mu.RUnlock()
-	if store == nil {
-		return report, nil
-	}
-	var items []*Auth
-	var err error
-	if reportingStore, ok := store.(LoadReportingStore); ok {
-		items, report, err = reportingStore.ListWithReport(ctx)
-	} else {
-		items, err = store.List(ctx)
-		report.Scanned = int64(len(items))
-		report.Loaded = int64(len(items))
-	}
+
+	retirements, report, err := m.loadAndPublish(ctx)
 	if err != nil {
 		return report, err
 	}
-	items = deduplicateLoadedChatGPTWebAuths(items)
-	loaded := make(map[string]*Auth, len(items))
-	cfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
-	if cfg == nil {
-		cfg = &internalconfig.Config{}
+	// Callbacks may reenter the store. Release the persistence barrier and
+	// dependency mutation lock before notifying retired sessions.
+	for id, auth := range retirements.removed {
+		m.finishAuthSessionCleanup(id, auth, "auth_reloaded", nil)
 	}
-	for _, auth := range items {
-		if auth == nil || auth.ID == "" {
-			continue
-		}
-		if IsRetiredGeminiCLIAuth(auth) {
-			WarnRetiredGeminiCLIAuthIgnored()
-			continue
-		}
-		if authFilePathQuarantined(auth, cfg.AuthDir) {
-			continue
-		}
-		auth.EnsureIndex()
-		// SDK stores can return a clone from a different manager. Reconcile
-		// Codex observations only with this manager's live instance below.
-		var loadedAuth *Auth
-		if strings.EqualFold(auth.Provider, "codex") {
-			loadedAuth = auth.CloneWithoutRuntimeInstance()
-		} else {
-			loadedAuth = auth.Clone()
-		}
-		normalizeModelStates(loadedAuth)
-		if errRules := prepareAuthSettings(loadedAuth); errRules != nil {
-			log.WithError(errRules).Warn("auth: skipping credential with invalid local settings")
-			continue
-		}
-		projectionPath := ""
-		if loadedAuth.Attributes != nil {
-			projectionPath = strings.TrimSpace(loadedAuth.Attributes["path"])
-		}
-		if projectionPath == "" {
-			projectionPath = strings.TrimSpace(loadedAuth.FileName)
-		}
-		if projectionPath != "" && loadedAuth.Metadata != nil {
-			if errProjection := ApplyFileAuthProjection(loadedAuth, FileAuthProjectionOptions{
-				Config:  cfg,
-				AuthDir: cfg.AuthDir,
-				Path:    projectionPath,
-				Now:     loadedAuth.UpdatedAt,
-			}); errProjection != nil {
-				log.WithError(errProjection).Warnf("auth: skipping %s with invalid file projection", auth.ID)
-				continue
-			}
-		}
-		loadedAuth.EnsureIndex()
-		normalizeChatGPTWebDependencyState(loadedAuth)
-		stampChatGPTWebCredentialGeneration(loadedAuth)
-		applyLifecycleRuntimeState(loadedAuth)
-		m.restoreCooldownStatus(loadedAuth)
-		loadedAuth.installationID = uuid.NewString()
-		loadedAuth.requestRefreshFamilyID = uuid.NewString()
-		if existing, ok := previous[auth.ID]; ok && existing.equivalent(loadedAuth) {
-			loadedAuth.instanceID = existing.instanceID
-			loadedAuth.instanceState = existing.instanceState
-		}
-		if loadedAuth.instanceID == "" {
-			loadedAuth.instanceID = uuid.NewString()
-		}
-		if loadedAuth.instanceState == nil {
-			loadedAuth.instanceState = &authInstanceState{}
-		}
-		loaded[auth.ID] = loadedAuth
+	for id, auth := range retirements.replaced {
+		m.finishAuthSessionCleanup(id, auth, "auth_replaced", nil)
 	}
-	if m.FillOrderSupported() {
-		inputs := make([]fillorder.Input, 0, len(loaded))
-		for _, a := range loaded {
-			inputs = append(inputs, m.fillOrderInput(a))
-		}
-		if errOrder := m.fillOrder.Reconcile(inputs); errOrder != nil {
-			return report, errOrder
-		}
-		for id, a := range loaded {
-			if r, ok := m.fillOrder.Lookup(id); ok {
-				a.fillOrderRecord = &r
-			}
-		}
-	}
-	schedulerAuths := make([]*Auth, 0, len(loaded))
-	for _, auth := range loaded {
-		schedulerAuths = append(schedulerAuths, auth.Clone())
-	}
-	sort.Slice(schedulerAuths, func(i, j int) bool {
-		return schedulerAuths[i].ID < schedulerAuths[j].ID
-	})
 
-	var (
-		removed  map[string]*Auth
-		replaced map[string]*Auth
-	)
+	return report, nil
+}
+
+type loadRetirements struct {
+	removed  map[string]*Auth
+	replaced map[string]*Auth
+}
+
+func (m *Manager) loadAndPublish(ctx context.Context) (loadRetirements, StoreLoadReport, error) {
+	var report StoreLoadReport
+	if errLock := m.chatGPTWebDependencyMutation.lock(ctx); errLock != nil {
+		return loadRetirements{}, report, errLock
+	}
+	defer m.chatGPTWebDependencyMutation.unlock()
+	unlockBarrier, errBarrier := m.lockPersistBarrierWrite(ctx)
+	if errBarrier != nil {
+		return loadRetirements{}, report, errBarrier
+	}
+	defer unlockBarrier()
+	store, storeRevision, previous := m.snapshotLoadSource()
+	if store == nil {
+		return loadRetirements{}, report, nil
+	}
+	items, report, err := listForReload(ctx, store)
+	if err != nil {
+		return loadRetirements{}, report, err
+	}
+	items = deduplicateLoadedChatGPTWebAuths(items)
 	for {
-		cfg = m.currentConfig()
+		cfg := m.currentConfig()
+		loaded := m.prepareCredentialSet(items, previous, cfg)
+		if errOrder := m.reconcileLoadedOrder(loaded); errOrder != nil {
+			return loadRetirements{}, report, errOrder
+		}
+		// All derived data belongs to one config generation. If a reload
+		// raced projection, repeat from the same store snapshot without I/O
+		// against the store or publishing any of the stale indexes.
+		schedulerAuths := loadedSchedulerSnapshot(loaded)
 		indexState := buildManagerAuthIndexState(loaded, items, true, cfg)
 		modelRouting := buildAPIKeyModelRoutingSnapshot(loaded, cfg)
-
 		m.mu.Lock()
 		if m.storeRevision != storeRevision {
 			m.mu.Unlock()
-			return report, errors.New("auth store changed during load")
+			return loadRetirements{}, report, errors.New("auth store changed during load")
 		}
 		if m.currentConfig() != cfg {
 			m.mu.Unlock()
+			if ctx != nil && ctx.Err() != nil {
+				return loadRetirements{}, report, ctx.Err()
+			}
 			continue
 		}
-		removed = make(map[string]*Auth)
-		replaced = make(map[string]*Auth)
-		for id, auth := range m.auths {
-			loadedAuth, ok := loaded[id]
-			carryCodexEvidence(auth, loadedAuth)
-			if (!ok || loadedAuth == nil) && auth != nil {
-				removed[id] = auth.Clone()
-			} else if auth != nil && loadedAuth.instanceID != auth.instanceID {
-				replaced[id] = auth.Clone()
-			}
-		}
-		for id := range removed {
-			m.beginAuthInstanceCleanupLocked(id)
-		}
-		for id := range replaced {
-			m.beginAuthInstanceCleanupLocked(id)
-		}
+		retired := m.quarantineReplacedLocked(loaded)
 		for _, loadedAuth := range loaded {
 			if loadedAuth != nil && loadedAuth.instanceState != nil {
 				loadedAuth.bindExecutorOwner(m.executors[executorKeyFromAuth(loadedAuth)])
@@ -202,29 +107,168 @@ func (m *Manager) LoadWithReport(ctx context.Context) (StoreLoadReport, error) {
 		m.applyManagerAuthIndexStateLocked(indexState)
 		m.apiKeyModelRouting.Store(modelRouting)
 		m.mu.Unlock()
-		break
+		m.syncSchedulerFromSnapshot(schedulerAuths)
+		for id := range retired.removed {
+			m.syncCooldownStatus(id)
+			m.cleanupRemovedAuthRuntimeStateAfterQuarantine(id)
+		}
+		report.Loaded = int64(len(loaded))
+		report.Scanned = max(report.Scanned, report.Loaded)
+		report.Skipped = report.Scanned - report.Loaded
+		return retired, report, nil
+	}
+}
+
+func (m *Manager) snapshotLoadSource() (Store, uint64, map[string]loadAuthInstanceSummary) {
+	m.mu.RLock()
+	store := m.store
+	storeRevision := m.storeRevision
+	previous := make(map[string]loadAuthInstanceSummary, len(m.auths))
+	for id, auth := range m.auths {
+		previous[id] = snapshotLoadAuthInstance(auth)
+	}
+	m.mu.RUnlock()
+
+	return store, storeRevision, previous
+}
+
+func listForReload(ctx context.Context, store Store) ([]*Auth, StoreLoadReport, error) {
+	if reporting, ok := store.(LoadReportingStore); ok {
+		return reporting.ListWithReport(ctx)
+	}
+	items, err := store.List(ctx)
+	count := int64(len(items))
+	return items, StoreLoadReport{Scanned: count, Loaded: count}, err
+}
+
+func (m *Manager) prepareCredentialSet(items []*Auth, previous map[string]loadAuthInstanceSummary, cfg *internalconfig.Config) map[string]*Auth {
+	if cfg == nil {
+		cfg = &internalconfig.Config{}
+	}
+	loaded := make(map[string]*Auth, len(items))
+	for _, item := range items {
+		if auth := m.prepareLoadedAuth(item, previous, cfg); auth != nil {
+			loaded[auth.ID] = auth
+		}
+	}
+	return loaded
+}
+
+func (m *Manager) prepareLoadedAuth(auth *Auth, previous map[string]loadAuthInstanceSummary, cfg *internalconfig.Config) *Auth {
+	if auth == nil || auth.ID == "" {
+		return nil
+	}
+	if IsRetiredGeminiCLIAuth(auth) {
+		WarnRetiredGeminiCLIAuthIgnored()
+		return nil
+	}
+	if authFilePathQuarantined(auth, cfg.AuthDir) {
+		return nil
+	}
+	auth.EnsureIndex()
+	// SDK stores can return a clone from a different manager. Reconcile
+	// Codex observations only with this manager's live instance below.
+	var loadedAuth *Auth
+	if strings.EqualFold(auth.Provider, "codex") {
+		loadedAuth = auth.CloneWithoutRuntimeInstance()
+	} else {
+		loadedAuth = auth.Clone()
+	}
+	normalizeModelStates(loadedAuth)
+	if errRules := prepareAuthSettings(loadedAuth); errRules != nil {
+		log.WithError(errRules).Warn("auth: skipping credential with invalid local settings")
+		return nil
+	}
+	projectionPath := ""
+	if loadedAuth.Attributes != nil {
+		projectionPath = strings.TrimSpace(loadedAuth.Attributes["path"])
+	}
+	if projectionPath == "" {
+		projectionPath = strings.TrimSpace(loadedAuth.FileName)
+	}
+	if projectionPath != "" && loadedAuth.Metadata != nil {
+		if errProjection := ApplyFileAuthProjection(loadedAuth, FileAuthProjectionOptions{
+			Config:  cfg,
+			AuthDir: cfg.AuthDir,
+			Path:    projectionPath,
+			Now:     loadedAuth.UpdatedAt,
+		}); errProjection != nil {
+			log.WithError(errProjection).Warnf("auth: skipping %s with invalid file projection", auth.ID)
+			return nil
+		}
+	}
+	loadedAuth.EnsureIndex()
+	normalizeChatGPTWebDependencyState(loadedAuth)
+	stampChatGPTWebCredentialGeneration(loadedAuth)
+	applyLifecycleRuntimeState(loadedAuth)
+	m.restoreCooldownStatus(loadedAuth)
+	loadedAuth.installationID = uuid.NewString()
+	loadedAuth.requestRefreshFamilyID = uuid.NewString()
+	if existing, ok := previous[auth.ID]; ok && existing.equivalent(loadedAuth) {
+		loadedAuth.instanceID = existing.instanceID
+		loadedAuth.instanceState = existing.instanceState
+	}
+	if loadedAuth.instanceID == "" {
+		loadedAuth.instanceID = uuid.NewString()
+	}
+	if loadedAuth.instanceState == nil {
+		loadedAuth.instanceState = &authInstanceState{}
 	}
 
-	m.syncSchedulerFromSnapshot(schedulerAuths)
+	return loadedAuth
+}
+
+func (m *Manager) reconcileLoadedOrder(loaded map[string]*Auth) error {
+	if m.FillOrderSupported() {
+		inputs := make([]fillorder.Input, 0, len(loaded))
+		for _, a := range loaded {
+			inputs = append(inputs, m.fillOrderInput(a))
+		}
+		if errOrder := m.fillOrder.Reconcile(inputs); errOrder != nil {
+			return errOrder
+		}
+		for id, a := range loaded {
+			if r, ok := m.fillOrder.Lookup(id); ok {
+				a.fillOrderRecord = &r
+			}
+		}
+	}
+
+	return nil
+}
+
+func loadedSchedulerSnapshot(loaded map[string]*Auth) []*Auth {
+	schedulerAuths := make([]*Auth, 0, len(loaded))
+	for _, auth := range loaded {
+		schedulerAuths = append(schedulerAuths, auth.Clone())
+	}
+	sort.Slice(schedulerAuths, func(i, j int) bool {
+		return schedulerAuths[i].ID < schedulerAuths[j].ID
+	})
+
+	return schedulerAuths
+}
+
+func (m *Manager) quarantineReplacedLocked(loaded map[string]*Auth) loadRetirements {
+	removed := make(map[string]*Auth)
+	replaced := make(map[string]*Auth)
+	for id, auth := range m.auths {
+		loadedAuth, ok := loaded[id]
+		carryCodexEvidence(auth, loadedAuth)
+		if (!ok || loadedAuth == nil) && auth != nil {
+			removed[id] = auth.Clone()
+		} else if auth != nil && loadedAuth.instanceID != auth.instanceID {
+			replaced[id] = auth.Clone()
+		}
+	}
 	for id := range removed {
-		m.syncCooldownStatus(id)
-		m.cleanupRemovedAuthRuntimeStateAfterQuarantine(id)
+		m.beginAuthInstanceCleanupLocked(id)
 	}
-	unlockBarrier()
-	m.chatGPTWebDependencyMutation.unlock()
-	dependencyLocked = false
-	for id, auth := range removed {
-		m.finishAuthSessionCleanup(id, auth, "auth_reloaded", nil)
+	for id := range replaced {
+		m.beginAuthInstanceCleanupLocked(id)
 	}
-	for id, auth := range replaced {
-		m.finishAuthSessionCleanup(id, auth, "auth_replaced", nil)
-	}
-	report.Loaded = int64(len(loaded))
-	if report.Scanned < report.Loaded {
-		report.Scanned = report.Loaded
-	}
-	report.Skipped = report.Scanned - report.Loaded
-	return report, nil
+
+	return loadRetirements{removed: removed, replaced: replaced}
 }
 
 func deduplicateLoadedChatGPTWebAuths(items []*Auth) []*Auth {

@@ -10,43 +10,7 @@ import (
 // SetConfig updates the runtime config snapshot used by request-time helpers.
 // Callers should provide the latest config on reload so per-credential alias mapping stays in sync.
 func (m *Manager) SetConfig(cfg *internalconfig.Config) {
-	if m == nil {
-		return
-	}
-	if err := cfg.ValidateAdmission(); err != nil {
-		log.WithError(err).Warn("ignoring invalid admission configuration")
-		return
-	}
-	if err := cfg.ValidateCooldownPolicy(); err != nil {
-		log.WithError(err).Warn("ignoring invalid cooldown policy")
-		return
-	}
-	if err := cfg.ValidateCodexQuotaAutoDisable(); err != nil {
-		log.WithError(err).Warn("ignoring invalid Codex quota auto-disable configuration")
-		return
-	}
-	if err := cfg.ValidateResponseModelRewrite(); err != nil {
-		log.WithError(err).Warn("ignoring invalid response model rewrite configuration")
-		return
-	}
-	if cfg.ValidateAPIKeyPriorities() != nil {
-		log.Warn("ignoring invalid client API key priority configuration")
-		return
-	}
-	if errModels := cfg.ValidateModelContextLengths(); errModels != nil {
-		log.WithError(errModels).Warn("ignoring invalid model context length configuration")
-		return
-	}
-	if errThinking := cfg.ValidateModelThinking(); errThinking != nil {
-		log.WithError(errThinking).Warn("ignoring invalid model thinking configuration")
-		return
-	}
-	if errModalities := cfg.ValidateModelInputModalities(); errModalities != nil {
-		log.WithError(errModalities).Warn("ignoring invalid model input modalities configuration")
-		return
-	}
-	if errRules := cfg.ValidateRequestScopedErrorRules(); errRules != nil {
-		log.WithError(errRules).Warn("ignoring invalid request-scoped error configuration")
+	if m == nil || !validRoutingConfig(cfg) {
 		return
 	}
 	m.routingUpdateMu.Lock()
@@ -59,43 +23,7 @@ func (m *Manager) SetConfig(cfg *internalconfig.Config) {
 // SetConfigAndSelector publishes one complete routing policy during service reload.
 // Existing request snapshots keep their selector and priority rules together.
 func (m *Manager) SetConfigAndSelector(cfg *internalconfig.Config, selector Selector) {
-	if m == nil {
-		return
-	}
-	if err := cfg.ValidateAdmission(); err != nil {
-		log.WithError(err).Warn("ignoring invalid admission configuration")
-		return
-	}
-	if err := cfg.ValidateCooldownPolicy(); err != nil {
-		log.WithError(err).Warn("ignoring invalid cooldown policy")
-		return
-	}
-	if err := cfg.ValidateCodexQuotaAutoDisable(); err != nil {
-		log.WithError(err).Warn("ignoring invalid Codex quota auto-disable configuration")
-		return
-	}
-	if err := cfg.ValidateResponseModelRewrite(); err != nil {
-		log.WithError(err).Warn("ignoring invalid response model rewrite configuration")
-		return
-	}
-	if cfg.ValidateAPIKeyPriorities() != nil {
-		log.Warn("ignoring invalid client API key priority configuration")
-		return
-	}
-	if errModels := cfg.ValidateModelContextLengths(); errModels != nil {
-		log.WithError(errModels).Warn("ignoring invalid model context length configuration")
-		return
-	}
-	if errThinking := cfg.ValidateModelThinking(); errThinking != nil {
-		log.WithError(errThinking).Warn("ignoring invalid model thinking configuration")
-		return
-	}
-	if errModalities := cfg.ValidateModelInputModalities(); errModalities != nil {
-		log.WithError(errModalities).Warn("ignoring invalid model input modalities configuration")
-		return
-	}
-	if errRules := cfg.ValidateRequestScopedErrorRules(); errRules != nil {
-		log.WithError(errRules).Warn("ignoring invalid request-scoped error configuration")
+	if m == nil || !validRoutingConfig(cfg) {
 		return
 	}
 	m.routingUpdateMu.Lock()
@@ -117,6 +45,48 @@ func (m *Manager) SetConfigAndSelector(cfg *internalconfig.Config, selector Sele
 		m.syncScheduler()
 	}
 	stopReplacedSessionCacheMaintenance(previousSelector, selector)
+}
+
+// Both configuration entry points validate before publishing a selector,
+// policy, admission limits or file locations.
+func validRoutingConfig(cfg *internalconfig.Config) bool {
+	if err := cfg.ValidateAdmission(); err != nil {
+		log.WithError(err).Warn("ignoring invalid admission configuration")
+		return false
+	}
+	if err := cfg.ValidateCooldownPolicy(); err != nil {
+		log.WithError(err).Warn("ignoring invalid cooldown policy")
+		return false
+	}
+	if err := cfg.ValidateCodexQuotaAutoDisable(); err != nil {
+		log.WithError(err).Warn("ignoring invalid Codex quota auto-disable configuration")
+		return false
+	}
+	if err := cfg.ValidateResponseModelRewrite(); err != nil {
+		log.WithError(err).Warn("ignoring invalid response model rewrite configuration")
+		return false
+	}
+	if cfg.ValidateAPIKeyPriorities() != nil {
+		log.Warn("ignoring invalid client API key priority configuration")
+		return false
+	}
+	if errModels := cfg.ValidateModelContextLengths(); errModels != nil {
+		log.WithError(errModels).Warn("ignoring invalid model context length configuration")
+		return false
+	}
+	if errThinking := cfg.ValidateModelThinking(); errThinking != nil {
+		log.WithError(errThinking).Warn("ignoring invalid model thinking configuration")
+		return false
+	}
+	if errModalities := cfg.ValidateModelInputModalities(); errModalities != nil {
+		log.WithError(errModalities).Warn("ignoring invalid model input modalities configuration")
+		return false
+	}
+	if errRules := cfg.ValidateRequestScopedErrorRules(); errRules != nil {
+		log.WithError(errRules).Warn("ignoring invalid request-scoped error configuration")
+		return false
+	}
+	return true
 }
 
 // setConfigLocked requires routingUpdateMu.
