@@ -49,6 +49,7 @@ func TestCodexSteeringReasoningEvidence(t *testing.T) {
 			f.forward(`{"type":"response.created","response":{"id":"r3"}}`)
 			f.forward(`{"type":"response.completed","response":{"id":"r3","status":"completed","output":[],"usage":{"total_tokens":9}}}`)
 			f.checkTraffic(0, used+1)
+			f.closeAndWait()
 			if err := usage.DefaultManager().Barrier(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -100,6 +101,7 @@ func TestCodexSteeringReasoningRejectionIsolated(t *testing.T) {
 			f.forward(`{"type":"response.created","response":{"id":"r2"}}`)
 			f.forward(`{"type":"response.completed","response":{"id":"r2","status":"completed","output":[]}}`)
 			f.checkTraffic(0, used)
+			f.closeAndWait()
 			if err := usage.DefaultManager().Barrier(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -133,6 +135,7 @@ func TestCodexSteeringReasoningRenewalOnActiveParent(t *testing.T) {
 	f.forward(`{"type":"response.created","response":{"id":"r4"}}`)
 	f.forward(`{"type":"response.completed","response":{"id":"r4","status":"completed","output":[]}}`)
 	f.checkTraffic(0, 4)
+	f.closeAndWait()
 	if err := usage.DefaultManager().Barrier(t.Context()); err != nil {
 		t.Fatal(err)
 	}

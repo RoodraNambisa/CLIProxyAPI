@@ -48,6 +48,7 @@ func (s *socketUsage) HandleUsage(_ context.Context, r usage.Record) {
 
 type steeringFixture struct {
 	t                *testing.T
+	done             chan struct{}
 	client, upstream *websocket.Conn
 	manager          *auth.Manager
 	handler          *OpenAIResponsesAPIHandler
@@ -79,7 +80,7 @@ func steeringConfig(enabled bool, limit int) *config.Config {
 }
 
 func newSteeringCombinedFixture(t *testing.T, enabled bool, limit int, imagePolicy, mode, initial string, configure ...func(*auth.Auth)) *steeringFixture {
-	f := &steeringFixture{t: t, access: &turnAccess{}}
+	f := &steeringFixture{t: t, access: &turnAccess{}, done: make(chan struct{})}
 	peers := make(chan *websocket.Conn, 4)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgrader := websocket.Upgrader{}
@@ -122,6 +123,7 @@ func newSteeringCombinedFixture(t *testing.T, enabled bool, limit int, imagePoli
 	handler.WebsocketAccess.SetProviders([]access.Provider{f.access})
 	router := gin.New()
 	router.GET("/v1/responses", func(c *gin.Context) {
+		defer close(f.done)
 		c.Set("accessProvider", "fixture")
 		c.Set("apiKey", "test")
 		handler.ResponsesWebsocket(c)
@@ -171,6 +173,19 @@ func (f *steeringFixture) control(payload string) {
 		f.t.Fatalf("control was changed: %s", upstream)
 	}
 }
+
+// Upstream traffic can reach zero before the terminal write returns and
+// enqueues usage. Join the handler before the final usage barrier.
+func (f *steeringFixture) closeAndWait() {
+	f.t.Helper()
+	_ = f.client.Close()
+	select {
+	case <-f.done:
+	case <-time.After(3 * time.Second):
+		f.t.Fatal("websocket handler did not finish")
+	}
+}
+
 func (f *steeringFixture) checkTraffic(active, used int) {
 	f.t.Helper()
 	limit := time.Now().Add(2 * time.Second)
@@ -271,6 +286,7 @@ func TestCodexSteeringUsageIdentity(t *testing.T) {
 				used++
 			}
 			f.checkTraffic(0, used)
+			f.closeAndWait()
 			if err := usage.DefaultManager().Barrier(t.Context()); err != nil {
 				t.Fatal(err)
 			}

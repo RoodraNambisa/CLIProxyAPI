@@ -21,6 +21,7 @@ func TestCodexSteeringDuplicateParentTerminal(t *testing.T) {
 		t.Fatalf("received terminal for %q instead of r2", id)
 	}
 	f.checkTraffic(0, 2)
+	f.closeAndWait()
 	if err := usage.DefaultManager().Barrier(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -62,6 +63,7 @@ func TestCodexSteeringFirstReceiptAfterCreation(t *testing.T) {
 			}
 			f.forward(`{"type":"response.completed","response":{"id":"r2","status":"completed","output":[],"usage":{"total_tokens":4}}}`)
 			f.checkTraffic(0, 2)
+			f.closeAndWait()
 			if err := usage.DefaultManager().Barrier(t.Context()); err != nil {
 				t.Fatal(err)
 			}
@@ -102,6 +104,7 @@ func TestCodexSteeringLateReceiptWithNextSteer(t *testing.T) {
 	f.forward(`{"type":"response.created","response":{"id":"r4","previous_response_id":"r3"}}`)
 	f.forward(`{"type":"response.completed","response":{"id":"r4","status":"completed","output":[]}}`)
 	f.checkTraffic(0, 4)
+	f.closeAndWait()
 	if err := usage.DefaultManager().Barrier(t.Context()); err != nil {
 		t.Fatal(err)
 	}

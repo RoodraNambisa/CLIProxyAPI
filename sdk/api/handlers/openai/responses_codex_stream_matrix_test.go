@@ -264,10 +264,22 @@ func runCodexStreamMatrix(t *testing.T, transport string, trust bool, profile st
 		middleware.CompressResponse(c, config.ResponseCompressionConfig{Enabled: p.compressed})
 	})
 	router.POST("/v1/responses", h.Responses)
-	router.GET("/v1/responses", h.ResponsesWebsocket)
+	wsDone := make(chan struct{})
+	router.GET("/v1/responses", func(c *gin.Context) {
+		defer close(wsDone)
+		h.ResponsesWebsocket(c)
+	})
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
 	p.runClient(server, rewrite)
+	if p.ws {
+		// The client's close reply can precede the server's final usage commit.
+		select {
+		case <-wsDone:
+		case <-time.After(3 * time.Second):
+			t.Fatal("WebSocket handler did not finish")
+		}
+	}
 
 	if p.calls.Load() != 2 || p.rejections.Load() != retries || (p.ws && p.upgrades.Load() != 1+retries) {
 		t.Fatalf("upstream calls=%d rejected=%d WS connections=%d", p.calls.Load(), p.rejections.Load(), p.upgrades.Load())

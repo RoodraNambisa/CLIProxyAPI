@@ -10,6 +10,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	"github.com/tidwall/gjson"
 )
 
@@ -26,6 +27,7 @@ type responsesWebsocketWriter struct {
 	closing         atomic.Bool
 	terminalWritten bool
 	capture         responsesWebsocketCapture
+	delivery        *usage.StreamDelivery // Owned by the forwarding goroutine.
 }
 
 func newResponsesWebsocketWriter(conn responsesWebsocketOutput) *responsesWebsocketWriter {
