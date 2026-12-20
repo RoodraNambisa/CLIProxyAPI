@@ -16,6 +16,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsonsemantic"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -367,7 +368,7 @@ func (s *ObjectTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, re
 		writeLocal := true
 		persistedData = raw
 		if existing, errRead := root.ReadFile(snapshotPath); errRead == nil {
-			if jsonEqual(existing, raw) {
+			if jsonsemantic.Equal(existing, raw) {
 				if !localSnapshot.exists || !bytes.Equal(existing, localSnapshot.data) {
 					return "", mapAuthCreateGenerationConflict(requireAbsent, authfileguard.ErrPersistGenerationStale)
 				}

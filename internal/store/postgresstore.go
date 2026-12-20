@@ -14,6 +14,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsonsemantic"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -409,7 +410,7 @@ func (s *PostgresStore) save(ctx context.Context, auth *cliproxyauth.Auth, requi
 		writeLocal := true
 		persistedData = raw
 		if existing, errRead := root.ReadFile(relativePath); errRead == nil {
-			if jsonEqual(existing, raw) {
+			if jsonsemantic.Equal(existing, raw) {
 				if !localSnapshot.exists || !bytes.Equal(existing, localSnapshot.data) {
 					return "", mapAuthCreateGenerationConflict(requireAbsent, authfileguard.ErrPersistGenerationStale)
 				}
@@ -465,7 +466,7 @@ func (s *PostgresStore) save(ctx context.Context, auth *cliproxyauth.Auth, requi
 		return "", cliproxyauth.NewSaveOutcomeError(outcome, errResult)
 	}
 	committedData, committedRevision, committedExists, errRevision := s.readAuthRecordGenerationTx(ctx, tx, relID)
-	if errRevision != nil || !committedExists || !jsonEqual(committedData, persistedData) {
+	if errRevision != nil || !committedExists || !jsonsemantic.Equal(committedData, persistedData) {
 		if errRevision == nil {
 			errRevision = errors.New("postgres store: persisted auth generation is missing or changed")
 		}
@@ -484,7 +485,7 @@ func (s *PostgresStore) save(ctx context.Context, auth *cliproxyauth.Auth, requi
 	if errCommit := tx.Commit(); errCommit != nil {
 		probeCtx := authSaveVerificationContext(ctx)
 		currentData, currentRevision, currentExists, errProbe := s.readAuthRecordGeneration(probeCtx, relID)
-		if errProbe == nil && currentExists && currentRevision == committedRevision && jsonEqual(currentData, persistedData) {
+		if errProbe == nil && currentExists && currentRevision == committedRevision && jsonsemantic.Equal(currentData, persistedData) {
 			committed = true
 			return path, nil
 		}
@@ -499,7 +500,7 @@ func (s *PostgresStore) save(ctx context.Context, auth *cliproxyauth.Auth, requi
 		explicitOutcome, explicit := cliproxyauth.SaveOutcomeFromError(errCommit)
 		remoteRolledBack := errProbe == nil && currentExists == remoteExists
 		if remoteRolledBack && remoteExists {
-			remoteRolledBack = currentRevision == remoteRevision && jsonEqual(currentData, remoteData)
+			remoteRolledBack = currentRevision == remoteRevision && jsonsemantic.Equal(currentData, remoteData)
 		}
 		switch {
 		case !authFileRollbackCompleted(errRollback):

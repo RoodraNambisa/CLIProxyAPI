@@ -12,6 +12,7 @@ import (
 
 	internalauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsonsemantic"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/sirupsen/logrus"
 )
@@ -239,7 +240,7 @@ func (s *FileTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requ
 			return "", fmt.Errorf("auth filestore: local auth changed before replacement: %w", errValidate)
 		}
 		if errExisting == nil {
-			if jsonEqual(existingData, raw) {
+			if jsonsemantic.Equal(existingData, raw) {
 				persistenceCommitted = true
 				cliproxyauth.SetSourceHashAttribute(auth, raw)
 				return finishFileTokenSave(auth, persistedPath, nil)

@@ -18,7 +18,6 @@ import (
 	internalcodex "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialweight"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsonsemantic"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -460,78 +459,3 @@ func extractAccessToken(metadata map[string]any) string {
 }
 
 // jsonEqual compares two JSON blobs by parsing them into Go objects and deep comparing.
-func jsonEqual(a, b []byte) bool {
-	objA, okA := decodeJSONForComparison(a)
-	if !okA {
-		return false
-	}
-	objB, okB := decodeJSONForComparison(b)
-	if !okB {
-		return false
-	}
-	return deepEqualJSON(objA, objB)
-}
-
-func decodeJSONForComparison(data []byte) (any, bool) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	var value any
-	if errDecode := decoder.Decode(&value); errDecode != nil {
-		return nil, false
-	}
-	var trailing any
-	if errTrailing := decoder.Decode(&trailing); !errors.Is(errTrailing, io.EOF) {
-		return nil, false
-	}
-	return value, true
-}
-
-func deepEqualJSON(a, b any) bool {
-	switch valA := a.(type) {
-	case map[string]any:
-		valB, ok := b.(map[string]any)
-		if !ok || len(valA) != len(valB) {
-			return false
-		}
-		for key, subA := range valA {
-			subB, ok1 := valB[key]
-			if !ok1 || !deepEqualJSON(subA, subB) {
-				return false
-			}
-		}
-		return true
-	case []any:
-		sliceB, ok := b.([]any)
-		if !ok || len(valA) != len(sliceB) {
-			return false
-		}
-		for i := range valA {
-			if !deepEqualJSON(valA[i], sliceB[i]) {
-				return false
-			}
-		}
-		return true
-	case json.Number:
-		valB, ok := b.(json.Number)
-		if !ok {
-			return false
-		}
-		return jsonsemantic.NumbersEqual(valA.String(), valB.String())
-	case string:
-		valB, ok := b.(string)
-		if !ok {
-			return false
-		}
-		return valA == valB
-	case bool:
-		valB, ok := b.(bool)
-		if !ok {
-			return false
-		}
-		return valA == valB
-	case nil:
-		return b == nil
-	default:
-		return false
-	}
-}

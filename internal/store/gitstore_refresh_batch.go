@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsonsemantic"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -547,7 +548,7 @@ func (s *GitTokenStore) refreshBatchPushOutcomes(
 			probeErrors = append(probeErrors, fmt.Errorf("inspect %s: %w", candidate.rel, errBlob))
 			continue
 		}
-		if blob.exists && jsonEqual(blob.data, candidate.data) {
+		if blob.exists && jsonsemantic.Equal(blob.data, candidate.data) {
 			outcomes[candidate] = gitRefreshPushCommitted
 		} else {
 			candidate.remoteExists = blob.exists

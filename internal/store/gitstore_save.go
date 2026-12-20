@@ -13,6 +13,7 @@ import (
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing/protocol/packp"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsonsemantic"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -282,7 +283,7 @@ func (s *GitTokenStore) saveAuthTargetLocked(ctx context.Context, auth *cliproxy
 		writeLocal := true
 		persistedData = raw
 		if existing, errRead := os.ReadFile(path); errRead == nil {
-			if jsonEqual(existing, raw) {
+			if jsonsemantic.Equal(existing, raw) {
 				if !localSnapshot.exists || !bytes.Equal(existing, localSnapshot.data) {
 					return "", mapAuthCreateGenerationConflict(requireAbsent, authfileguard.ErrPersistGenerationStale)
 				}
@@ -417,7 +418,7 @@ func (s *GitTokenStore) inspectFailedAuthPushLocked(ctx context.Context, errComm
 				probe.latestErr = errBlob
 				break
 			}
-			if latestBlob.exists && jsonEqual(latestBlob.data, persistedData) {
+			if latestBlob.exists && jsonsemantic.Equal(latestBlob.data, persistedData) {
 				probe.committed = true
 				return probe
 			}
