@@ -10,14 +10,9 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api"
 	xaiauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/xai"
-	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher/synthesizer"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	sdkusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
-	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -169,34 +164,8 @@ func (s *Service) Run(ctx context.Context) error {
 		}
 	}()
 
-	if err := s.ensureAuthDir(); err != nil {
+	if err := s.prepareStartupCredentials(); err != nil {
 		return err
-	}
-	if errMigration := migrateLegacyAuthMaintenanceFiles(s.cfg.AuthDir); errMigration != nil {
-		log.WithError(errMigration).Warn("legacy auth maintenance files require attention after migration")
-	}
-
-	prepared, errManaged := config.Clone(s.cfg)
-	if errManaged != nil {
-		return errManaged
-	}
-	changedManaged, errManaged := synthesizer.PrepareManagedCredentials(prepared)
-	if errManaged != nil {
-		return fmt.Errorf("prepare API credentials: %w", errManaged)
-	}
-	if changedManaged && s.configPath != "" {
-		source, errRead := internalconfig.ReadConfigFile(s.configPath)
-		if errRead != nil {
-			return fmt.Errorf("read API credential configuration: %w", errRead)
-		}
-		if _, errSave := internalconfig.SaveManagedCredentialsFromSnapshot(s.configPath, prepared, source); errSave != nil {
-			return fmt.Errorf("persist API credential identities: %w", errSave)
-		}
-	}
-	s.cfg = prepared
-	s.applyRetryConfig(s.cfg)
-	if errQuarantine := watcher.LoadAuthDeleteQuarantine(s.configPath, s.cfg.AuthDir); errQuarantine != nil {
-		return fmt.Errorf("cliproxy: load auth deletion quarantine: %w", errQuarantine)
 	}
 	if errPrepare := s.prepareAPIServer(); errPrepare != nil {
 		return errPrepare
@@ -210,176 +179,17 @@ func (s *Service) Run(ctx context.Context) error {
 		}
 	}()
 
-	s.startupState.SetPhase(api.StartupPhaseAuthLoading)
-	finishAuthLoad := s.startupState.BeginReportedStage("auth_store_load")
-	authLoadErrorCode := ""
-	authLoadReport := coreauth.StoreLoadReport{}
-	var authLoadErr error
-	if s.coreManager != nil {
-		authLoadReport, authLoadErr = s.coreManager.LoadWithReport(ctx)
-		if authLoadErr != nil {
-			log.Warnf("failed to load auth store: %v", authLoadErr)
-			authLoadErrorCode = "auth_store_load_failed"
-		}
-	}
-	authCount := int64(0)
-	if s.coreManager != nil {
-		authCount = int64(s.coreManager.Count())
-	}
-	finishAuthLoad(authCount, authLoadReport.Skipped, authLoadErrorCode)
-	if authLoadErr != nil {
-		if authCount == 0 {
-			s.startupState.AddIssue("auth_store_load", authLoadErrorCode, "error")
-			return s.waitForFailedStartup(ctx, fmt.Errorf("cliproxy: load auth store: %w", authLoadErr))
-		}
-		s.startupState.AddIssue("auth_store_load", authLoadErrorCode, "warning")
-	}
-	if authLoadReport.Skipped > 0 {
-		s.startupState.AddIssue("auth_store_load", "auth_records_skipped", "warning")
-	}
-
-	s.startupState.SetPhase(api.StartupPhaseRoutingBootstrap)
-	finishDependencies := s.startupState.BeginStage("credential_dependency_reconcile")
-	_, errDependencies := s.reconcileChatGPTWebDependencies(ctx, "startup")
-	dependencyErrorCode := ""
-	if errDependencies != nil {
-		dependencyErrorCode = "credential_dependency_reconcile_failed"
-		s.startupState.AddIssue("credential_dependency_reconcile", dependencyErrorCode, "warning")
-	}
-	finishDependencies(authCount, dependencyErrorCode)
-
-	finishTokenLoad := s.startupState.BeginStage("token_provider_load")
-	tokenResult, err := s.tokenProvider.Load(ctx, s.cfg)
-	if err != nil && !errors.Is(err, context.Canceled) {
-		finishTokenLoad(0, "token_provider_load_failed")
-		s.startupState.AddIssue("token_provider_load", "token_provider_load_failed", "error")
-		return s.waitForFailedStartup(ctx, err)
-	}
-	if tokenResult == nil {
-		tokenResult = &TokenClientResult{}
-	}
-	_ = tokenResult
-	finishTokenLoad(1, "")
-
-	finishAPIKeyLoad := s.startupState.BeginStage("api_key_provider_load")
-	apiKeyResult, err := s.apiKeyProvider.Load(ctx, s.cfg)
-	if err != nil && !errors.Is(err, context.Canceled) {
-		finishAPIKeyLoad(0, "api_key_provider_load_failed")
-		s.startupState.AddIssue("api_key_provider_load", "api_key_provider_load_failed", "error")
-		return s.waitForFailedStartup(ctx, err)
-	}
-	if apiKeyResult == nil {
-		apiKeyResult = &APIKeyClientResult{}
-	}
-	_ = apiKeyResult
-	finishAPIKeyLoad(1, "")
-	// legacy clients removed; no caches to refresh
-
-	finishRouting := s.startupState.BeginStage("routing_bootstrap")
-	s.startModelSyncLoop(ctx)
-	s.restoreChatGPTWebImportModelIntents(ctx)
-	finishMaintenanceBootstrap := s.startupState.BeginStage("credential_maintenance_bootstrap")
-	maintenanceProcessed := s.installAuthMaintenanceHook(ctx)
-	finishMaintenanceBootstrap(maintenanceProcessed, "")
-	if cfg, _ := s.snapshotAuthMaintenanceConfig(); cfg.Enable {
-		s.warnAuthMaintenanceConfig(cfg)
-	}
-
-	var watcherWrapper *WatcherWrapper
-	applyReloadedConfig := func(newCfg *config.Config) (config.RuntimeApplyResult, error) {
-		if newCfg == nil {
-			s.cfgMu.RLock()
-			newCfg = s.cfg
-			s.cfgMu.RUnlock()
-		}
-		if newCfg == nil {
-			return config.RuntimeApplyResult{}, errors.New("reloaded configuration is unavailable")
-		}
-		result, errApply := s.ApplyRuntimeConfig(ctx, newCfg)
-		if errApply != nil {
-			return result, errApply
-		}
-		if result.RestartRequired {
-			log.WithField("fields", result.RestartFields).Warn("configuration saved with startup-only changes; restart required")
-		}
-		return result, nil
-	}
-	reloadCallback := func(newCfg *config.Config) {
-		if _, errApply := applyReloadedConfig(newCfg); errApply != nil {
-			log.WithError(errApply).Error("failed to apply reloaded runtime configuration; previous runtime retained")
-		}
-	}
-
-	finishWatcherSync := s.startupState.BeginStage("watcher_initial_sync")
-	watcherWrapper, err = s.watcherFactory(s.configPath, s.cfg.AuthDir, reloadCallback)
+	// Keep management diagnostics responsive if any startup stage fails.
+	authCount, err := s.loadStartupAuth(ctx)
 	if err != nil {
-		finishWatcherSync(0, "watcher_create_failed")
-		finishRouting(authCount, "watcher_create_failed")
-		s.startupState.AddIssue("watcher_initial_sync", "watcher_create_failed", "error")
-		return s.waitForFailedStartup(ctx, fmt.Errorf("cliproxy: failed to create watcher: %w", err))
+		return s.waitForFailedStartup(ctx, err)
 	}
-	s.watcher = watcherWrapper
-	watcherWrapper.SetConfigApply(func(newCfg *config.Config) (*config.Config, error) {
-		if _, errApply := applyReloadedConfig(newCfg); errApply != nil {
-			return nil, errApply
-		}
-		return config.Clone(s.currentConfig())
-	})
-	s.ensureAuthUpdateQueue(ctx)
-	if s.authUpdates != nil {
-		watcherWrapper.SetAuthUpdateObserver(s.observeAuthUpdateQueued)
-		watcherWrapper.SetAuthUpdateQueue(s.authUpdates)
+	if errProviders := s.loadStartupProviders(ctx, authCount); errProviders != nil {
+		return s.waitForFailedStartup(ctx, errProviders)
 	}
-	watcherWrapper.SetConfig(s.cfg)
-	if s.coreManager != nil {
-		watcherWrapper.SeedCurrentFileAuths(s.coreManager.List())
+	if errRouting := s.bootstrapRouting(ctx, authCount); errRouting != nil {
+		return s.waitForFailedStartup(ctx, errRouting)
 	}
-
-	watcherCtx, watcherCancel := context.WithCancel(context.Background())
-	s.watcherCancel = watcherCancel
-	if err = watcherWrapper.Start(watcherCtx); err != nil {
-		finishWatcherSync(0, "watcher_start_failed")
-		finishRouting(authCount, "watcher_start_failed")
-		s.startupState.AddIssue("watcher_initial_sync", "watcher_start_failed", "error")
-		return s.waitForFailedStartup(ctx, fmt.Errorf("cliproxy: failed to start watcher: %w", err))
-	}
-	if err = watcherWrapper.WaitForAuthUpdates(ctx); err != nil {
-		finishWatcherSync(0, "watcher_initial_sync_failed")
-		finishRouting(authCount, "watcher_initial_sync_failed")
-		s.startupState.AddIssue("watcher_initial_sync", "watcher_initial_sync_failed", "error")
-		return s.waitForFailedStartup(ctx, fmt.Errorf("cliproxy: wait for initial auth updates: %w", err))
-	}
-	if s.coreManager != nil {
-		if errOrder := s.coreManager.InitializeFillOrder(); errOrder != nil {
-			finishWatcherSync(authCount, "fill_order_failed")
-			finishRouting(authCount, "fill_order_failed")
-			s.startupState.AddIssue("fill_order", "fill_order_failed", "error")
-			return s.waitForFailedStartup(ctx, fmt.Errorf("initialize fill order: %w", errOrder))
-		}
-	}
-
-	finishWatcherSync(authCount, "")
-	if s.server != nil {
-		if errReconcileOperations := s.server.ReconcileChatGPTWebManualReloginOperations(); errReconcileOperations != nil {
-			log.WithError(errReconcileOperations).Warn("failed to reconcile interrupted manual ChatGPT Web re-login operations")
-			s.startupState.AddIssue("manual_relogin_operations", "manual_relogin_operation_reconcile_failed", "warning")
-		}
-	}
-	log.Info("file watcher started for config and auth directory changes")
-	// Start proxy health checks only after file-backed auths are visible, so
-	// restored bindings are not pruned as stale.
-	if s.proxyPoolManager != nil {
-		s.proxyPoolManager.Start(ctx)
-	}
-	s.startAuthMaintenance(context.Background())
-
-	// Prefer core auth manager auto refresh if available.
-	if s.coreManager != nil {
-		interval := 15 * time.Minute
-		s.coreManager.StartAutoRefresh(context.Background(), interval)
-		log.Infof("core auth auto-refresh started (interval=%s)", interval)
-	}
-	finishRouting(authCount, "")
 	s.startCopilotCatalogRefresh(ctx)
 	s.startXAIVersionUpdater(ctx)
 	s.startCodexState(ctx)
@@ -390,8 +200,8 @@ func (s *Service) Run(ctx context.Context) error {
 	case <-ctx.Done():
 		log.Debug("service context cancelled, shutting down...")
 		return ctx.Err()
-	case err = <-s.serverErr:
-		return err
+	case errServer := <-s.serverErr:
+		return errServer
 	}
 }
 
