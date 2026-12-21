@@ -84,6 +84,10 @@ func (m *Manager) lockCanonicalAuthMutation(ctx context.Context, auth *Auth) (co
 			return ctx, nil, errNested
 		}
 		if reused {
+			if err := m.checkStoreCondition(ctx); err != nil {
+				unlockNested()
+				return ctx, nil, err
+			}
 			if token.id != id || token.email != email {
 				unlockNested()
 				return ctx, nil, ErrAuthMutationIdentityChanged
@@ -120,6 +124,10 @@ func (m *Manager) lockAuthIDMutationContext(ctx context.Context, id string) (fun
 			return nil, errNested
 		}
 		if reused {
+			if err := m.checkStoreCondition(ctx); err != nil {
+				unlockNested()
+				return nil, err
+			}
 			if token.id != id {
 				unlockNested()
 				return nil, ErrAuthMutationIdentityChanged
@@ -140,6 +148,10 @@ func (m *Manager) lockPersistKeysContext(ctx context.Context, ids ...string) (fu
 	}
 	unlock, err := m.writes.acquire(ctx, ids)
 	if err != nil {
+		return nil, err
+	}
+	if err := m.checkStoreCondition(ctx); err != nil {
+		unlock()
 		return nil, err
 	}
 	if !m.refresh.matchesStore(ctx) {

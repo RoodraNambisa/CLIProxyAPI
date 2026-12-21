@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"weak"
 )
 
 // ErrRefreshPersistenceSuperseded reports that a newer legal generation for
@@ -263,4 +264,33 @@ type SourceConditionalSaveStore interface {
 // delete outcome when the generation no longer matches.
 type SourceConditionalDeleteStore interface {
 	DeleteIfSourceHashMatches(ctx context.Context, id, expectedSourceHash string) error
+}
+
+// ErrCredentialStoreChanged indicates that a conditional write belongs to a
+// different manager or an earlier store, even when the store pointer matches.
+var ErrCredentialStoreChanged = errors.New("credential store changed")
+
+type credentialStoreKey struct{}
+type credentialStoreCondition struct {
+	manager  weak.Pointer[Manager]
+	revision uint64
+}
+
+// WithCredentialStoreRevision binds a pending mutation to the revision from
+// CredentialStoreSnapshot. The check runs under the mutation barrier, after
+// waiting for concurrent writes. Ordinary SDK writes remain unconditional.
+func (m *Manager) WithCredentialStoreRevision(ctx context.Context, revision uint64) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, credentialStoreKey{}, credentialStoreCondition{weak.Make(m), revision})
+}
+
+func (m *Manager) checkStoreCondition(ctx context.Context) error {
+	if ctx != nil {
+		if condition, ok := ctx.Value(credentialStoreKey{}).(credentialStoreCondition); ok && (condition.manager.Value() != m || condition.revision != m.storeRevision) {
+			return ErrCredentialStoreChanged
+		}
+	}
+	return nil
 }
