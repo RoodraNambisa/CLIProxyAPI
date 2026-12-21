@@ -119,7 +119,7 @@ func (m *LibraryCleanupManager) startLocked(targets []LibraryCleanupTarget, conc
 	}
 	manager.mu.RLock()
 	for _, target := range targets {
-		auth := manager.auths[target.AuthID]
+		auth := manager.credentials.get(target.AuthID)
 		if auth == nil || !strings.EqualFold(auth.Provider, chatgptwebauth.Provider) {
 			manager.mu.RUnlock()
 			return nil, errors.New("library cleanup requires ChatGPT Web credentials")

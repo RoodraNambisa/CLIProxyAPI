@@ -91,11 +91,11 @@ func (m *Manager) refreshSchedulerRoute(providers []string, model string) {
 	candidates := make([]string, 0)
 	m.mu.RLock()
 	for _, providerKey := range providerKeys {
-		for authID := range m.indexes.providers.ids[providerKey] {
+		for authID := range m.credentials.providerIDs(providerKey) {
 			if _, ok := supported[authID]; ok {
 				continue
 			}
-			auth := m.auths[authID]
+			auth := m.credentials.get(authID)
 			if auth == nil || auth.Disabled || m.authSelectionBlockedLocked(authID) {
 				continue
 			}
@@ -148,8 +148,8 @@ func (m *Manager) rememberSchedulerRouteRefreshLocked(key string, now time.Time)
 func (m *Manager) snapshotAuths() []*Auth {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := make([]*Auth, 0, len(m.auths))
-	for _, a := range m.auths {
+	out := make([]*Auth, 0, m.credentials.count())
+	for _, a := range m.credentials.all {
 		out = append(out, a.Clone())
 	}
 	return out
@@ -165,7 +165,7 @@ func (m *Manager) RefreshSchedulerEntry(authID string) {
 		return
 	}
 	m.mu.RLock()
-	auth, ok := m.auths[authID]
+	auth, ok := m.credentials.lookup(authID)
 	if !ok || auth == nil {
 		m.mu.RUnlock()
 		return
@@ -199,10 +199,10 @@ func (m *Manager) ClearModelCooldownByReason(ctx context.Context, authID, model,
 	now := time.Now()
 
 	m.mu.Lock()
-	auth := m.auths[authID]
+	auth := m.credentials.get(authID)
 	if clearModelCooldownByReasonOnAuth(auth, modelKey, reason, now) {
 		persistAuth = auth
-		m.updateManagementAuthCatalogLocked(auth)
+		m.credentials.updateManagementAuthCatalogLocked(auth)
 	}
 	m.mu.Unlock()
 	if persistAuth == nil {
@@ -308,7 +308,7 @@ func (m *Manager) reconcileRegistryModelStates(ctx context.Context, authID strin
 	now := time.Now()
 
 	m.mu.Lock()
-	auth, ok := m.auths[authID]
+	auth, ok := m.credentials.lookup(authID)
 	if expected != nil && !requestPreparationMatchesCurrent(auth, expected) {
 		m.mu.Unlock()
 		return false
@@ -349,7 +349,7 @@ func (m *Manager) reconcileRegistryModelStates(ctx context.Context, authID strin
 			}
 			auth.UpdatedAt = now
 			persistAuth = auth
-			m.updateManagementAuthCatalogLocked(auth)
+			m.credentials.updateManagementAuthCatalogLocked(auth)
 		}
 	}
 	m.mu.Unlock()

@@ -48,7 +48,7 @@ func PrepareWebsocketSteer(ctx context.Context, bound *Auth, fallback *config.Co
 	}
 	m := routing.manager
 	m.mu.RLock()
-	current := m.auths[bound.ID]
+	current := m.credentials.get(bound.ID)
 	if current == nil || current.instanceID == "" || current.instanceID != bound.instanceID ||
 		current.Disabled || current.Status == StatusDisabled || !isCodexProvider(current, "") ||
 		m.authSelectionBlockedLocked(bound.ID) || !authWebsocketsEnabled(current) {
@@ -69,7 +69,7 @@ func PrepareWebsocketSteer(ctx context.Context, bound *Auth, fallback *config.Co
 		return nil, err
 	}
 	m.mu.RLock()
-	current = m.auths[bound.ID]
+	current = m.credentials.get(bound.ID)
 	unchanged := current != nil && current.installationID == a.installationID && m.currentConfig() == cfg && !m.authSelectionBlockedLocked(bound.ID)
 	m.mu.RUnlock()
 	if !unchanged {

@@ -89,7 +89,7 @@ func (m *Manager) mutateRuntimeMetadataIfCurrent(
 	}
 	if mutate == nil && len(clearModels) == 0 {
 		m.mu.RLock()
-		current := m.auths[expected.ID]
+		current := m.credentials.get(expected.ID)
 		if !runtimeMetadataMutationMatchesCurrent(current, expected) {
 			m.mu.RUnlock()
 			return nil, false, nil
@@ -119,7 +119,7 @@ func (m *Manager) mutateRuntimeMetadataIfCurrent(
 	}
 
 	m.mu.Lock()
-	current := m.auths[id]
+	current := m.credentials.get(id)
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) {
 		m.mu.Unlock()
 		return nil, false, nil
@@ -160,7 +160,7 @@ func (m *Manager) mutateRuntimeMetadataIfCurrent(
 	}
 
 	m.mu.Lock()
-	current = m.auths[id]
+	current = m.credentials.get(id)
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) {
 		m.mu.Unlock()
 		return nil, false, nil

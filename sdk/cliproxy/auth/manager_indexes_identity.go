@@ -81,12 +81,7 @@ func (m *Manager) recordPersistedAuthSave(auth *Auth) {
 	}
 	id := strings.TrimSpace(auth.ID)
 	m.mu.Lock()
-	m.indexes.relations.store(auth)
-	m.persistedAuthRevision++
-	if m.auths[id] == nil {
-		m.indexes.relations.replace(auth)
-	}
-	m.authIndexRevision++
+	m.credentials.savedLocked(id, auth)
 	m.mu.Unlock()
 }
 
@@ -101,20 +96,20 @@ func (idx *credentialRelations) removeStored(id string) {
 // recordPersistedAuthDeleteLocked removes one record from the authoritative
 // store view and drops persisted-only dependency indexes when no runtime record
 // remains. The caller must hold m.mu for writing.
-func (m *Manager) recordPersistedAuthDeleteLocked(id string) {
-	if m == nil {
+func (d *credentialDirectory) recordPersistedAuthDeleteLocked(id string) {
+	if d == nil {
 		return
 	}
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return
 	}
-	m.persistedAuthRevision++
-	if m.auths[id] == nil {
-		m.removePersistedDependencyAuthLocked(id)
+	d.persistedRevision++
+	if d.records[id] == nil {
+		d.removePersistedDependencyAuthLocked(id)
 		return
 	}
-	m.indexes.relations.removeStored(id)
+	d.indexes.relations.removeStored(id)
 }
 
 func addIDToDependencySet(index map[string]map[string]struct{}, key, id string) {
@@ -224,24 +219,7 @@ func (m *Manager) installAuthLocked(id string, auth *Auth) {
 			auth.fillOrderRecord = &record
 		}
 	}
-	if auth.Provider == "copilot" {
-		auth.inheritCopilotCatalog(m.auths[id])
-	}
-	previous := m.auths[id]
-	m.indexes.targets.prepareReplacement(id, previous, auth)
-	m.indexes.remove(id)
-	carryCodexEvidence(m.auths[id], auth)
-	// Carry observations only across installations of the same live credential.
-	// Incoming snapshots may be stale, and replacements must not inherit them.
-	if previous := m.auths[id]; previous != nil && auth.instanceID != "" && auth.instanceID == previous.instanceID && !previous.RuntimeInstanceRetired() {
-		auth.codexQuotaObservation = previous.codexQuotaObservation.Clone()
-	} else {
-		auth.codexQuotaObservation = nil
-	}
-	normalizeModelStates(auth)
-	m.auths[id] = auth
-	m.indexes.add(auth, m.currentConfig(), m.auths[strings.TrimSpace(auth.ID)] == auth, m.sessionCleanupPendingLocked(id))
-	m.authIndexRevision++
+	previous := m.credentials.installLocked(id, auth, m.currentConfig())
 	// Register and Update publish new installations separately. Keep an
 	// in-place tier change visible to the same scheduler before unlocking.
 	if previous != nil && previous.installationID == auth.installationID && authPriority(previous) != authPriority(auth) && m.scheduler != nil {
@@ -259,36 +237,31 @@ func (m *Manager) removeAuthLocked(id string) {
 	if id == "" {
 		return
 	}
-	removed := m.auths[id]
-	delete(m.auths, id)
+	removed := m.credentials.removeLocked(id)
 	delete(m.errorHistory, id)
 	m.responseModelStats.mu.Lock()
 	delete(m.responseModelStats.auths, id)
 	m.responseModelStats.mu.Unlock()
-	m.indexes.remove(id)
-	m.indexes.targets.remove(id)
-	m.indexes.removeViews(id)
 	m.removeAPIKeyModelAliasForAuthLocked(removed)
-	m.authIndexRevision++
 }
 
-func (m *Manager) installPersistedDependencyAuthLocked(auth *Auth) {
-	if m == nil || auth == nil || strings.TrimSpace(auth.ID) == "" || m.auths[auth.ID] != nil {
+func (d *credentialDirectory) installPersistedDependencyAuthLocked(auth *Auth) {
+	if d == nil || auth == nil || strings.TrimSpace(auth.ID) == "" || d.records[auth.ID] != nil {
 		return
 	}
-	m.indexes.relations.store(auth)
-	m.indexes.relations.replace(auth)
-	m.authIndexRevision++
+	d.indexes.relations.store(auth)
+	d.indexes.relations.replace(auth)
+	d.revision++
 }
 
-func (m *Manager) removePersistedDependencyAuthLocked(id string) {
-	if m == nil || strings.TrimSpace(id) == "" || m.auths[id] != nil {
+func (d *credentialDirectory) removePersistedDependencyAuthLocked(id string) {
+	if d == nil || strings.TrimSpace(id) == "" || d.records[id] != nil {
 		return
 	}
-	m.indexes.relations.removeStored(id)
-	m.indexes.relations.removeDependency(id)
-	m.indexes.relations.removeIdentity(id)
-	m.authIndexRevision++
+	d.indexes.relations.removeStored(id)
+	d.indexes.relations.removeDependency(id)
+	d.indexes.relations.removeIdentity(id)
+	d.revision++
 }
 
 func (idx *credentialRelations) replace(auth *Auth) {

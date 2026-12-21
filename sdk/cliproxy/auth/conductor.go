@@ -202,42 +202,30 @@ type hookState struct {
 
 // Manager orchestrates auth lifecycle, selection, execution, and persistence.
 type Manager struct {
-	models             modelQueries
-	modelStatus        modelUpdates
-	cooldowns          atomic.Pointer[cooldownFiles]
-	fillOrder          *fillorder.Store
-	fillOrderReady     atomic.Bool
-	fillOrderMutation  sync.Mutex
-	fillOrderDeleted   sync.Map
-	admission          *admission.Controller
-	responseModelStats responseModelStats
-	errorHistory       map[string]*authErrorHistory
-	store              Store
-	executors          map[string]ProviderExecutor
-	selector           Selector
-	hookValue          atomic.Value
-	loadMu             sync.Mutex
-	mu                 sync.RWMutex
-	auths              map[string]*Auth
-	// indexes and auths are replaced under the same mu. Secondary state
-	// is never assembled in a second, partially initialized Manager.
-	indexes              credentialIndexes
-	authIndexRevision    uint64
+	models               modelQueries
+	modelStatus          modelUpdates
+	cooldowns            atomic.Pointer[cooldownFiles]
+	fillOrder            *fillorder.Store
+	fillOrderReady       atomic.Bool
+	fillOrderMutation    sync.Mutex
+	fillOrderDeleted     sync.Map
+	admission            *admission.Controller
+	responseModelStats   responseModelStats
+	errorHistory         map[string]*authErrorHistory
+	store                Store
+	executors            map[string]ProviderExecutor
+	selector             Selector
+	hookValue            atomic.Value
+	loadMu               sync.Mutex
+	mu                   sync.RWMutex
+	credentials          credentialDirectory
 	publishingSelections atomic.Int64
-	// persistedAuthRevision changes only when the authoritative store view is
-	// mutated or invalidated. Runtime-only status updates must not force an
-	// expensive full-store refresh of the ChatGPT Web identity index.
-	persistedAuthRevision uint64
-	storeRevision         uint64
-	scheduler             *authScheduler
-	executionMetrics      *cliproxyexecutor.RequestExecutionMetrics
-	executorLife          executorLifecycle
-	cleanups              sessionCleanups
-	maintenanceAuths      map[string]*authMaintenanceState
-	libraryCleanup        *LibraryCleanupManager
-	// providerOffsets tracks per-model provider rotation state for multi-provider routing.
-	providerOffsets map[string]int
-
+	storeRevision        uint64
+	scheduler            *authScheduler
+	executionMetrics     *cliproxyexecutor.RequestExecutionMetrics
+	executorLife         executorLifecycle
+	maintenanceAuths     map[string]*authMaintenanceState
+	libraryCleanup       *LibraryCleanupManager
 	// Retry settings are published together and captured at request entry.
 	retryConfig atomic.Pointer[retrySettingsSnapshot]
 
@@ -327,15 +315,13 @@ func newManagerWithRegistry(store Store, selector Selector, hook Hook, models ma
 		store:                       store,
 		executors:                   make(map[string]ProviderExecutor),
 		selector:                    selector,
-		auths:                       make(map[string]*Auth),
-		indexes:                     newCredentialIndexes(),
+		credentials:                 newCredentialDirectory(),
 		storeRevision:               1,
 		refreshExecutions:           make(map[*authInstanceState]map[chan struct{}]struct{}),
 		refreshCleanupWait:          refreshShutdownTimeout,
 		refreshCommitAttemptTimeout: refreshCommitTimeout,
 		refreshCommitMaxAttempts:    refreshCommitAttempts,
 		schedulerRouteRefreshedAt:   make(map[string]time.Time),
-		providerOffsets:             make(map[string]int),
 		modelPoolOffsets:            make(map[string]int),
 	}
 	manager.hookValue.Store(hookState{hook: hook})
@@ -485,7 +471,7 @@ func (m *Manager) SetStore(store Store) {
 	m.storeRevision++
 	// Switching the credential store invalidates positive observations, even
 	// if the next store loads a byte-for-byte copy. Never unblock a spent grant.
-	for _, auth := range m.auths {
+	for _, auth := range m.credentials.all {
 		if auth != nil && strings.EqualFold(auth.Provider, "codex") {
 			if !auth.codexRefreshBlocked() {
 				auth.codexRenewal = nil

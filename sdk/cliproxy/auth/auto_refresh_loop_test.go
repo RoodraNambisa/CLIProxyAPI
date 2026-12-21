@@ -121,7 +121,7 @@ func TestChatGPTWebImportRefreshCarriesModelValidationPolicy(t *testing.T) {
 			}
 
 			manager.mu.RLock()
-			expected := manager.auths[registered.ID]
+			expected := manager.credentials.records[registered.ID]
 			manager.mu.RUnlock()
 			manager.refreshAuthExpected(WithSkipPersist(t.Context()), registered.ID, expected, time.Time{})
 

@@ -89,7 +89,7 @@ func TestChatGPTWebIdentityChangingRefreshCleanupUsesOldRuntimeInstance(t *testi
 	}
 
 	manager.mu.RLock()
-	expected := manager.auths[auth.ID]
+	expected := manager.credentials.records[auth.ID]
 	baseline := expected.Clone()
 	manager.mu.RUnlock()
 	oldInstanceID := baseline.RuntimeInstanceID()
@@ -132,7 +132,7 @@ func TestChatGPTWebSameIdentityTokenRefreshPreservesRuntimeInstanceState(t *test
 	}
 
 	manager.mu.RLock()
-	expected := manager.auths[auth.ID]
+	expected := manager.credentials.records[auth.ID]
 	baseline := expected.Clone()
 	manager.mu.RUnlock()
 	updated := baseline.Clone()

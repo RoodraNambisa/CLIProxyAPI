@@ -205,7 +205,7 @@ func TestNotFoundCooldownKeepsRouteForRecovery(t *testing.T) {
 		t.Fatal("keeping the route bypassed active model cooling")
 	}
 	manager.mu.Lock()
-	current := manager.auths[id]
+	current := manager.credentials.records[id]
 	current.ModelStates[model].NextRetryAfter = time.Now().Add(-time.Second)
 	current.NextRetryAfter = current.ModelStates[model].NextRetryAfter
 	snapshot := current.Clone()

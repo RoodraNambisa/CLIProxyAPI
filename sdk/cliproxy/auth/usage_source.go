@@ -55,12 +55,12 @@ func (c *UsageSourceCache) Matcher(ctx context.Context, m *Manager) (func(string
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if c.manager.Value() == m && c.revision == m.indexes.revision {
+	if c.manager.Value() == m && c.revision == m.credentials.indexes.revision {
 		return c.match, nil
 	}
 
 	var protected map[uint64]struct{}
-	for _, info := range m.indexes.usage {
+	for _, info := range m.credentials.indexes.usage {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -74,7 +74,7 @@ func (c *UsageSourceCache) Matcher(ctx context.Context, m *Manager) (func(string
 			protected[id] = struct{}{}
 		}
 	}
-	c.manager, c.revision, c.match = weak.Make(m), m.indexes.revision, nil
+	c.manager, c.revision, c.match = weak.Make(m), m.credentials.indexes.revision, nil
 	if len(protected) != 0 {
 		c.match = func(value string) bool {
 			_, found := protected[usageSourceID(value)]

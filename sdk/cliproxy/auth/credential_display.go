@@ -40,11 +40,11 @@ func displayValue(a *Auth, s string) string {
 
 // uniqueAuthLocked avoids silently attributing actions to the first owner
 // when an index is missing or has multiple owners.
-func (m *Manager) uniqueAuthLocked(index string) *Auth {
-	ids := m.indexes.byIndex[index]
+func (d *credentialDirectory) uniqueAuthLocked(index string) *Auth {
+	ids := d.indexes.byIndex[index]
 	if index != "" && len(ids) == 1 {
 		for id := range ids {
-			return m.auths[id]
+			return d.records[id]
 		}
 	}
 	return nil
@@ -57,7 +57,7 @@ func (m *Manager) CredentialDisplayByIndex(index string) (CredentialDisplay, boo
 		return CredentialDisplay{}, false
 	}
 	m.mu.RLock()
-	a := m.uniqueAuthLocked(index)
+	a := m.credentials.uniqueAuthLocked(index)
 	if a == nil || IsRetiredGeminiCLIAuth(a) || ChatGPTWebAuthRetainedForDependents(a) {
 		m.mu.RUnlock()
 		return CredentialDisplay{}, false
@@ -116,7 +116,7 @@ func (m *Manager) CredentialPriorityByIndex(index string) (int, bool) {
 		return 0, false
 	}
 	m.mu.RLock()
-	a := m.uniqueAuthLocked(index)
+	a := m.credentials.uniqueAuthLocked(index)
 	p := authPriority(a)
 	m.mu.RUnlock()
 	return p, a != nil

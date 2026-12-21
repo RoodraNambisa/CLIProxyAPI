@@ -36,20 +36,7 @@ type UsageAuthInfo struct {
 // ListUsageAuthInfos returns lightweight summaries for all runtime credentials
 // without cloning credential payloads. Callers apply their requested ordering.
 func (m *Manager) ListUsageAuthInfos() []UsageAuthInfo {
-	if m == nil {
-		return nil
-	}
-	m.mu.RLock()
-	ids := make([]string, 0, len(m.indexes.usage))
-	for id := range m.indexes.usage {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	items := make([]UsageAuthInfo, 0, len(ids))
-	for _, id := range ids {
-		items = append(items, m.indexes.usage[id])
-	}
-	m.mu.RUnlock()
+	_, items := m.UsageAuthCatalogSnapshot()
 	return items
 }
 
@@ -60,15 +47,15 @@ func (m *Manager) UsageAuthCatalogSnapshot() (uint64, []UsageAuthInfo) {
 		return 0, nil
 	}
 	m.mu.RLock()
-	revision := m.indexes.revision
-	ids := make([]string, 0, len(m.indexes.usage))
-	for id := range m.indexes.usage {
+	revision := m.credentials.indexes.revision
+	ids := make([]string, 0, len(m.credentials.indexes.usage))
+	for id := range m.credentials.indexes.usage {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	items := make([]UsageAuthInfo, 0, len(ids))
 	for _, id := range ids {
-		items = append(items, m.indexes.usage[id])
+		items = append(items, m.credentials.indexes.usage[id])
 	}
 	m.mu.RUnlock()
 	return revision, items
@@ -88,9 +75,9 @@ func (m *Manager) UsageAuthInfoByIndex(authIndex string) (UsageAuthInfo, bool) {
 	var selectedID string
 	var withheld bool
 	found := false
-	ids := m.indexes.byIndex[authIndex]
+	ids := m.credentials.indexes.byIndex[authIndex]
 	for id := range ids {
-		info, ok := m.indexes.usage[id]
+		info, ok := m.credentials.indexes.usage[id]
 		if !ok {
 			continue
 		}
@@ -129,9 +116,9 @@ func (m *Manager) SnapshotOAuthRefreshTargets() []OAuthRefreshTarget {
 		return nil
 	}
 	m.mu.RLock()
-	targets := make([]OAuthRefreshTarget, 0, len(m.indexes.usage))
-	for id, info := range m.indexes.usage {
-		a := m.auths[id]
+	targets := make([]OAuthRefreshTarget, 0, len(m.credentials.indexes.usage))
+	for id, info := range m.credentials.indexes.usage {
+		a := m.credentials.get(id)
 		if a == nil || info.AccountType == "api_key" || strings.TrimSpace(a.Provider) == "chatgpt-web" {
 			continue
 		}

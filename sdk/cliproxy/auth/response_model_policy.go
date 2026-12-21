@@ -194,7 +194,7 @@ func (m *Manager) recordResponseModelRewrite(auth *Auth, record ResponseModelRew
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	current := m.auths[auth.ID]
+	current := m.credentials.get(auth.ID)
 	if current == nil || current.RuntimeInstanceID() != auth.RuntimeInstanceID() {
 		return
 	}

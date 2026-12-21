@@ -164,7 +164,7 @@ func (m *Manager) AuthErrorHistory(authID string, details bool) AuthErrorHistory
 		return result
 	}
 	m.mu.RLock()
-	auth := m.auths[authID]
+	auth := m.credentials.get(authID)
 	history := m.errorHistory[authID]
 	if auth == nil || history == nil {
 		m.mu.RUnlock()

@@ -40,14 +40,14 @@ func (m *Manager) legacyCandidatesLocked(ctx context.Context, route *legacyRoute
 	}
 	// Only the weighted selector needs all eligible credentials for debt accounting.
 	if route.pin != "" && !route.trackPin {
-		candidate := m.auths[route.pin]
+		candidate := m.credentials.get(route.pin)
 		if candidate == nil || candidate.ID != route.pin || !eligible(candidate) {
 			return nil
 		}
 		return []*Auth{cloneAuthForRequestSelection(candidate, route.opts)}
 	}
-	candidates := make([]*Auth, 0, len(m.auths))
-	for _, candidate := range m.auths {
+	candidates := make([]*Auth, 0, m.credentials.count())
+	for _, candidate := range m.credentials.all {
 		if eligible(candidate) {
 			candidates = append(candidates, cloneAuthForRequestSelection(candidate, route.opts))
 		}
@@ -225,7 +225,7 @@ func (m *Manager) copySelectedAuth(selected *Auth) *Auth {
 	authCopy := cloneSelectedAuth(selected)
 	if !selected.indexAssigned {
 		m.mu.Lock()
-		if current := m.auths[authCopy.ID]; current != nil &&
+		if current := m.credentials.get(authCopy.ID); current != nil &&
 			current.instanceID == selected.instanceID &&
 			!current.indexAssigned {
 			current.EnsureIndex()

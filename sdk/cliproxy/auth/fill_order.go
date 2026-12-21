@@ -192,20 +192,24 @@ func (m *Manager) MoveFillOrder(ctx context.Context, move fillorder.Move) (fillo
 }
 func (m *Manager) applyFillOrderRecords() {
 	m.mu.Lock()
-	for id, a := range m.auths {
-		if r, ok := m.fillOrder.Lookup(id); ok {
+	m.credentials.applyFillOrderLocked(m.fillOrder)
+	m.mu.Unlock()
+	m.updateSchedulerFillOrder()
+}
+
+func (d *credentialDirectory) applyFillOrderLocked(order *fillorder.Store) {
+	for id, a := range d.records {
+		if r, ok := order.Lookup(id); ok {
 			if a.fillOrderRecord != nil && *a.fillOrderRecord == r {
 				continue
 			}
 			next := a.Clone()
 			next.fillOrderRecord = &r
-			m.auths[id] = next
-			m.updateManagementAuthCatalogLocked(next)
+			d.records[id] = next
+			d.updateManagementAuthCatalogLocked(next)
 		}
 	}
-	m.authIndexRevision++
-	m.mu.Unlock()
-	m.updateSchedulerFillOrder()
+	d.revision++
 }
 
 func (m *Manager) persistWithoutLock(ctx context.Context, a *Auth, syncHash bool) error {

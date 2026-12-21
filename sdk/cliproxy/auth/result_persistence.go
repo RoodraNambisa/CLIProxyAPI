@@ -629,7 +629,7 @@ func (m *Manager) canPersistResultAsynchronously(result Result) bool {
 		return false
 	}
 	m.mu.RLock()
-	current := m.auths[result.AuthID]
+	current := m.credentials.get(result.AuthID)
 	_, conditional := m.store.(SourceConditionalSaveStore)
 	eligible := current != nil &&
 		isNativeChatGPTWebCredentialAuth(current) &&
@@ -647,7 +647,7 @@ func (m *Manager) snapshotResultStateForPersistence(ctx context.Context, authID 
 	m.syncCooldownStatus(authID)
 	if asynchronous {
 		m.mu.RLock()
-		current := m.auths[authID]
+		current := m.credentials.get(authID)
 		var snapshot *Auth
 		if current != nil {
 			snapshot = current.Clone()
@@ -672,7 +672,7 @@ func (m *Manager) currentResultPersistenceSnapshot(authID string) *Auth {
 	unlockResult := m.lockResultMutation(authID)
 	defer unlockResult()
 	m.mu.RLock()
-	current := m.auths[authID]
+	current := m.credentials.get(authID)
 	var snapshot *Auth
 	if current != nil {
 		snapshot = current.Clone()
@@ -686,7 +686,7 @@ func (m *Manager) syncResultPersistenceSourceHash(persisted *Auth, expectedSourc
 		return
 	}
 	m.mu.Lock()
-	current := m.auths[persisted.ID]
+	current := m.credentials.get(persisted.ID)
 	if current != nil && current.instanceID == persisted.instanceID && current.instanceState == persisted.instanceState &&
 		authSourceHash(current) == expectedSourceHash {
 		if current.Attributes == nil {
@@ -702,7 +702,7 @@ func (m *Manager) upsertCurrentResultAuthState(snapshot *Auth) {
 		return
 	}
 	m.mu.RLock()
-	current := m.auths[snapshot.ID]
+	current := m.credentials.get(snapshot.ID)
 	currentSnapshot := current != nil &&
 		current.installationID == snapshot.installationID && current.routingMetadataVersion == snapshot.routingMetadataVersion &&
 		current.instanceID == snapshot.instanceID &&
@@ -719,8 +719,8 @@ func (m *Manager) dirtyResultPersistenceAuthIDs(limit int, tracked map[string]st
 		return nil, false
 	}
 	m.mu.RLock()
-	ids := make([]string, 0, len(m.auths))
-	for authID, auth := range m.auths {
+	ids := make([]string, 0, m.credentials.count())
+	for authID, auth := range m.credentials.all {
 		if auth != nil && isNativeChatGPTWebCredentialAuth(auth) && authSourceHash(auth) != "" {
 			ids = append(ids, authID)
 		}

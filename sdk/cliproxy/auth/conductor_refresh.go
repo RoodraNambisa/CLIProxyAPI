@@ -96,7 +96,7 @@ func (m *Manager) rescheduleCodexRefreshes(previous, next ProviderExecutor) {
 	loop := m.refreshLoop
 	var changed []string
 	if loop != nil {
-		for id, item := range m.auths {
+		for id, item := range m.credentials.all {
 			if item != nil && item.Provider == "codex" && item.codexGrantMissing(previous) != item.codexGrantMissing(next) {
 				changed = append(changed, id)
 			}
@@ -323,7 +323,7 @@ func lookupMetadataTime(meta map[string]any, keys ...string) (time.Time, bool) {
 
 func (m *Manager) markRefreshPending(id string, now time.Time) (authRefreshJob, bool) {
 	m.mu.Lock()
-	auth, ok := m.auths[id]
+	auth, ok := m.credentials.lookup(id)
 	if !ok || auth == nil || auth.Disabled || auth.codexRefreshBlocked() || auth.codexGrantMissing(m.executors[auth.Provider]) || m.authSelectionBlockedLocked(id) {
 		m.mu.Unlock()
 		return authRefreshJob{}, false
@@ -420,7 +420,7 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 	)
 	for {
 		m.mu.RLock()
-		lockIDs := authRequestRefreshLockIDs(m.auths[id], id)
+		lockIDs := authRequestRefreshLockIDs(m.credentials.get(id), id)
 		m.mu.RUnlock()
 		var errLock error
 		lockedCtx, releaseRequestLocks, errLock = m.lockCredentialRefreshesContext(ctx, lockIDs)
@@ -428,7 +428,7 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 			return
 		}
 		m.mu.Lock()
-		auth = m.auths[id]
+		auth = m.credentials.get(id)
 		if sameAuthRequestRefreshLockIDs(lockIDs, authRequestRefreshLockIDs(auth, id)) {
 			break
 		}
@@ -569,7 +569,7 @@ func (m *Manager) handleScheduledRefreshFailure(ctx context.Context, job authRef
 	}
 	shouldReschedule := false
 	m.mu.Lock()
-	if current := m.auths[id]; runtimeMetadataMutationMatchesCurrent(current, auth) {
+	if current := m.credentials.get(id); runtimeMetadataMutationMatchesCurrent(current, auth) {
 		current.NextRefreshAfter = now.Add(refreshFailureBackoff)
 		if expiry, ok := routingAccessTokenExpiration(current); ok && expiry.After(now) && expiry.Before(current.NextRefreshAfter) {
 			current.NextRefreshAfter = expiry

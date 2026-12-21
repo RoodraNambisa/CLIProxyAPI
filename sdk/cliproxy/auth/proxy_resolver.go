@@ -183,7 +183,7 @@ func (m *Manager) linkedProxySourceAuth(auth *Auth) (*Auth, string, error) {
 		return nil, sourceID, &linkedSourceProxyError{code: "source_auth_missing", sourceMissing: true}
 	}
 	m.mu.RLock()
-	source := m.auths[sourceID]
+	source := m.credentials.get(sourceID)
 	if source != nil {
 		source = source.Clone()
 	}

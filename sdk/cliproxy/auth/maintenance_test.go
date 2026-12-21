@@ -93,8 +93,8 @@ func TestAuthMaintenanceDrainsWithoutCancelingAndRestoresLatestState(t *testing.
 	}
 	// An operator edit is authoritative when the transient gate is released.
 	m.mu.Lock()
-	m.auths[a.ID].Disabled = true
-	m.auths[a.ID].Status = StatusDisabled
+	m.credentials.records[a.ID].Disabled = true
+	m.credentials.records[a.ID].Status = StatusDisabled
 	m.mu.Unlock()
 	unblock <- struct{}{}
 	if err := <-done; err != nil {
@@ -143,8 +143,8 @@ func TestAuthMaintenanceRemovalCancelsOperation(t *testing.T) {
 	}()
 	<-started
 	m.mu.Lock()
-	current := m.auths[a.ID]
-	delete(m.auths, a.ID)
+	current := m.credentials.records[a.ID]
+	delete(m.credentials.records, a.ID)
 	m.mu.Unlock()
 	current.retireInstance()
 	select {

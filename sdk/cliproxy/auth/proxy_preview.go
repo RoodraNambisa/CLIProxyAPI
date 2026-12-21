@@ -75,17 +75,17 @@ func (m *Manager) ProxyCredentialSummaries(ids []string) []ProxyCredentialSummar
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if ids == nil {
-		ids = make([]string, 0, len(m.auths))
-		for id := range m.auths {
+		ids = make([]string, 0, m.credentials.count())
+		for id := range m.credentials.all {
 			ids = append(ids, id)
 		}
 	} else {
 		selected := make(map[string]struct{}, len(ids))
 		for _, id := range ids {
 			selected[id] = struct{}{}
-			source := m.auths[id]
-			for dependentID := range m.indexes.relations.dependents[ChatGPTWebCredentialUID(source)] {
-				if ChatGPTWebLinkedSourceMatches(m.auths[dependentID], source) {
+			source := m.credentials.get(id)
+			for dependentID := range m.credentials.dependentsOf(ChatGPTWebCredentialUID(source)) {
+				if ChatGPTWebLinkedSourceMatches(m.credentials.get(dependentID), source) {
 					selected[dependentID] = struct{}{}
 				}
 			}
@@ -97,7 +97,7 @@ func (m *Manager) ProxyCredentialSummaries(ids []string) []ProxyCredentialSummar
 	}
 	result := make([]ProxyCredentialSummary, 0, len(ids))
 	for _, id := range ids {
-		a := m.auths[id]
+		a := m.credentials.get(id)
 		if a == nil {
 			continue
 		}
@@ -110,7 +110,7 @@ func (m *Manager) ProxyCredentialSummaries(ids []string) []ProxyCredentialSummar
 		}
 		owner := a
 		if sourceID := ChatGPTWebLinkedSourceID(a); sourceID != "" {
-			owner = m.auths[sourceID]
+			owner = m.credentials.get(sourceID)
 			if !ChatGPTWebLinkedSourceMatches(a, owner) {
 				owner = nil
 			}

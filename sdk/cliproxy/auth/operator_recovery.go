@@ -80,7 +80,7 @@ func (m *Manager) refreshOAuthIfCurrent(ctx context.Context, expected *Auth, con
 		return nil, ctx.Err()
 	}
 	m.mu.Lock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) || m.authExecutionBlockedLocked(ctx, current) {
 		m.mu.Unlock()
 		return nil, ErrVerificationConflict
@@ -202,7 +202,7 @@ func (m *Manager) CompleteInferenceVerification(ctx context.Context, expected *A
 	defer release()
 	now := time.Now()
 	m.mu.Lock()
-	a := m.auths[expected.ID]
+	a := m.credentials.get(expected.ID)
 	if ctx.Err() != nil || !runtimeMetadataMutationMatchesCurrent(a, expected) || checkOperatorCredential(a) != nil || m.authSelectionBlockedLocked(expected.ID) ||
 		IsCodexOAuthCredential(expected) && !requestPreparationMatchesCurrent(a, expected) ||
 		!a.NextRetryAfter.Equal(expected.NextRetryAfter) || a.CooldownScope != expected.CooldownScope || a.Quota != expected.Quota || !reflect.DeepEqual(a.ModelStates[key], expected.ModelStates[key]) {
@@ -244,7 +244,7 @@ func (m *Manager) CompleteInferenceVerification(ctx context.Context, expected *A
 	}
 	a.UpdatedAt = now
 	a.InferenceVerifiedAt = now
-	m.updateManagementAuthCatalogLocked(a)
+	m.credentials.updateManagementAuthCatalogLocked(a)
 	snapshot := a.Clone()
 	m.mu.Unlock()
 	m.syncCooldownStatus(snapshot.ID)

@@ -14,13 +14,13 @@ func (m *Manager) ChatGPTWebDependencyIndexSnapshot() (*ChatGPTWebDependencyGrap
 		return BuildChatGPTWebDependencyGraph(nil), false
 	}
 	m.mu.RLock()
-	auths := make([]*Auth, 0, len(m.indexes.relations.records))
-	for _, auth := range m.indexes.relations.records {
+	auths := make([]*Auth, 0, len(m.credentials.indexes.relations.records))
+	for _, auth := range m.credentials.indexes.relations.records {
 		if auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}
-	complete := m.indexes.relations.complete
+	complete := m.credentials.indexes.relations.complete
 	m.mu.RUnlock()
 	return BuildChatGPTWebDependencyGraph(auths), complete
 }
@@ -45,15 +45,15 @@ func (m *Manager) ChatGPTWebDependencyGraphForAuths(auths []*Auth) (*ChatGPTWebD
 	m.mu.RLock()
 	for _, auth := range targets {
 		if uid := ChatGPTWebCredentialUID(auth); uid != "" && strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
-			for id := range m.indexes.relations.sources[uid] {
+			for id := range m.credentials.indexes.relations.sources[uid] {
 				neededIDs[id] = struct{}{}
 			}
-			for id := range m.indexes.relations.dependents[uid] {
+			for id := range m.credentials.indexes.relations.dependents[uid] {
 				neededIDs[id] = struct{}{}
 			}
 		}
 		if uid := ChatGPTWebLinkedSourceUID(auth); uid != "" {
-			for id := range m.indexes.relations.sources[uid] {
+			for id := range m.credentials.indexes.relations.sources[uid] {
 				neededIDs[id] = struct{}{}
 			}
 		}
@@ -69,11 +69,11 @@ func (m *Manager) ChatGPTWebDependencyGraphForAuths(auths []*Auth) (*ChatGPTWebD
 			graphAuths = append(graphAuths, target.Clone())
 			continue
 		}
-		if indexed := m.indexes.relations.records[id]; indexed != nil {
+		if indexed := m.credentials.indexes.relations.records[id]; indexed != nil {
 			graphAuths = append(graphAuths, indexed.Clone())
 		}
 	}
-	complete := m.indexes.relations.complete
+	complete := m.credentials.indexes.relations.complete
 	m.mu.RUnlock()
 	return BuildChatGPTWebDependencyGraph(graphAuths), complete
 }
@@ -86,8 +86,8 @@ func (m *Manager) ChatGPTWebSourceByCredentialUID(uid string) (*Auth, bool, bool
 	}
 	uid = strings.TrimSpace(uid)
 	m.mu.RLock()
-	ids := m.indexes.relations.sources[uid]
-	complete := m.indexes.relations.complete
+	ids := m.credentials.indexes.relations.sources[uid]
+	complete := m.credentials.indexes.relations.complete
 	if len(ids) != 1 {
 		ambiguous := len(ids) > 1
 		m.mu.RUnlock()
@@ -95,7 +95,7 @@ func (m *Manager) ChatGPTWebSourceByCredentialUID(uid string) (*Auth, bool, bool
 	}
 	var source *Auth
 	for id := range ids {
-		if indexed := m.indexes.relations.records[id]; indexed != nil {
+		if indexed := m.credentials.indexes.relations.records[id]; indexed != nil {
 			source = indexed.Clone()
 		}
 	}
@@ -111,12 +111,12 @@ func (m *Manager) ChatGPTWebDependentsForSource(source *Auth) ([]*Auth, bool, bo
 		return nil, false, false
 	}
 	m.mu.RLock()
-	complete := m.indexes.relations.complete
-	if len(m.indexes.relations.sources[uid]) > 1 {
+	complete := m.credentials.indexes.relations.complete
+	if len(m.credentials.indexes.relations.sources[uid]) > 1 {
 		m.mu.RUnlock()
 		return nil, true, complete
 	}
-	ids := m.indexes.relations.dependents[uid]
+	ids := m.credentials.indexes.relations.dependents[uid]
 	ordered := make([]string, 0, len(ids))
 	for id := range ids {
 		ordered = append(ordered, id)
@@ -124,7 +124,7 @@ func (m *Manager) ChatGPTWebDependentsForSource(source *Auth) ([]*Auth, bool, bo
 	sort.Strings(ordered)
 	dependents := make([]*Auth, 0, len(ordered))
 	for _, id := range ordered {
-		indexed := m.indexes.relations.records[id]
+		indexed := m.credentials.indexes.relations.records[id]
 		if indexed != nil && ChatGPTWebLinkedSourceMatches(indexed, source) {
 			dependents = append(dependents, indexed.Clone())
 		}
@@ -142,7 +142,7 @@ func (m *Manager) ChatGPTWebDependentsBySourceUID(uid string) ([]*Auth, bool) {
 	}
 	uid = strings.TrimSpace(uid)
 	m.mu.RLock()
-	ids := m.indexes.relations.dependents[uid]
+	ids := m.credentials.indexes.relations.dependents[uid]
 	ordered := make([]string, 0, len(ids))
 	for id := range ids {
 		ordered = append(ordered, id)
@@ -150,12 +150,12 @@ func (m *Manager) ChatGPTWebDependentsBySourceUID(uid string) ([]*Auth, bool) {
 	sort.Strings(ordered)
 	dependents := make([]*Auth, 0, len(ordered))
 	for _, id := range ordered {
-		indexed := m.indexes.relations.records[id]
+		indexed := m.credentials.indexes.relations.records[id]
 		if indexed != nil && ChatGPTWebLinkedSourceUID(indexed) == uid {
 			dependents = append(dependents, indexed.Clone())
 		}
 	}
-	complete := m.indexes.relations.complete
+	complete := m.credentials.indexes.relations.complete
 	m.mu.RUnlock()
 	return dependents, complete
 }
@@ -163,11 +163,10 @@ func (m *Manager) ChatGPTWebDependentsBySourceUID(uid string) ([]*Auth, bool) {
 // markChatGPTWebDependencyIndexDirtyLocked invalidates the authoritative store
 // view after a persistence outcome becomes uncertain. The caller must hold
 // m.mu for writing.
-func (m *Manager) markChatGPTWebDependencyIndexDirtyLocked() {
-	m.indexes.relations.complete = false
-	m.indexes.relations.identitiesComplete = false
-	m.authIndexRevision++
-	m.persistedAuthRevision++
+func (d *credentialDirectory) markChatGPTWebDependencyIndexDirtyLocked() {
+	d.invalidateSnapshotLocked()
+	d.revision++
+	d.persistedRevision++
 }
 
 // MarkChatGPTWebDependencyIndexDirty forces dependency-sensitive operations to
@@ -177,7 +176,7 @@ func (m *Manager) MarkChatGPTWebDependencyIndexDirty() {
 		return
 	}
 	m.mu.Lock()
-	m.markChatGPTWebDependencyIndexDirtyLocked()
+	m.credentials.markChatGPTWebDependencyIndexDirtyLocked()
 	m.mu.Unlock()
 }
 
@@ -191,24 +190,24 @@ func (m *Manager) ChatGPTWebAuthsByEmail(email string) ([]*Auth, bool) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	if email == "" {
 		m.mu.RLock()
-		complete := m.indexes.relations.identitiesComplete
+		complete := m.credentials.indexes.relations.identitiesComplete
 		m.mu.RUnlock()
 		return nil, complete
 	}
 	m.mu.RLock()
-	ids := m.indexes.relations.identityOwners["email:"+email]
+	ids := m.credentials.indexes.relations.identityOwners["email:"+email]
 	ordered := make([]string, 0, len(ids))
-	complete := m.indexes.relations.identitiesComplete
+	complete := m.credentials.indexes.relations.identitiesComplete
 	for id := range ids {
 		ordered = append(ordered, id)
-		if m.auths[id] == nil {
+		if m.credentials.get(id) == nil {
 			complete = false
 		}
 	}
 	sort.Strings(ordered)
 	auths := make([]*Auth, 0, len(ordered))
 	for _, id := range ordered {
-		if auth := m.auths[id]; auth != nil {
+		if auth := m.credentials.get(id); auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}
@@ -225,8 +224,8 @@ func (m *Manager) PersistedAuthByID(id string) (*Auth, bool) {
 	}
 	id = strings.TrimSpace(id)
 	m.mu.RLock()
-	auth := m.indexes.relations.persisted[id]
-	complete := m.indexes.relations.identitiesComplete
+	auth := m.credentials.indexes.relations.persisted[id]
+	complete := m.credentials.indexes.relations.identitiesComplete
 	if auth != nil {
 		auth = auth.Clone()
 	}
@@ -239,15 +238,15 @@ func (m *Manager) persistedAuthIndexSnapshot() ([]*Auth, bool) {
 		return nil, false
 	}
 	m.mu.RLock()
-	complete := m.indexes.relations.identitiesComplete && m.indexes.relations.complete
-	ids := make([]string, 0, len(m.indexes.relations.persisted))
-	for id := range m.indexes.relations.persisted {
+	complete := m.credentials.indexes.relations.identitiesComplete && m.credentials.indexes.relations.complete
+	ids := make([]string, 0, len(m.credentials.indexes.relations.persisted))
+	for id := range m.credentials.indexes.relations.persisted {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	auths := make([]*Auth, 0, len(ids))
 	for _, id := range ids {
-		if auth := m.indexes.relations.persisted[id]; auth != nil {
+		if auth := m.credentials.indexes.relations.persisted[id]; auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}
@@ -264,14 +263,14 @@ func (m *Manager) ChatGPTWebIdentityConflicts(incoming *Auth, excludedID string)
 	keys := chatGPTWebIdentityIndexKeys(incoming)
 	m.mu.RLock()
 	candidateIDs := make(map[string]struct{})
-	complete := m.indexes.relations.identitiesComplete
+	complete := m.credentials.indexes.relations.identitiesComplete
 	for _, key := range keys {
-		for id := range m.indexes.relations.identityOwners[key] {
+		for id := range m.credentials.indexes.relations.identityOwners[key] {
 			if id == excludedID {
 				continue
 			}
 			candidateIDs[id] = struct{}{}
-			if m.auths[id] == nil {
+			if m.credentials.get(id) == nil {
 				complete = false
 			}
 		}
@@ -283,7 +282,7 @@ func (m *Manager) ChatGPTWebIdentityConflicts(incoming *Auth, excludedID string)
 	sort.Strings(ordered)
 	conflicts := make([]*Auth, 0, len(ordered))
 	for _, id := range ordered {
-		if candidate := m.auths[id]; candidate != nil && ChatGPTWebCredentialIdentityConflict(candidate, incoming) {
+		if candidate := m.credentials.get(id); candidate != nil && ChatGPTWebCredentialIdentityConflict(candidate, incoming) {
 			conflicts = append(conflicts, candidate.Clone())
 		}
 	}
@@ -320,7 +319,7 @@ func (m *Manager) AuthsForProviders(providers ...string) []*Auth {
 	uniqueIDs := make(map[string]struct{})
 	for _, provider := range providers {
 		providerKey := strings.ToLower(strings.TrimSpace(provider))
-		for id := range m.indexes.providers.ids[providerKey] {
+		for id := range m.credentials.indexes.providers.ids[providerKey] {
 			uniqueIDs[id] = struct{}{}
 		}
 	}
@@ -331,7 +330,7 @@ func (m *Manager) AuthsForProviders(providers ...string) []*Auth {
 	sort.Strings(ids)
 	auths := make([]*Auth, 0, len(ids))
 	for _, id := range ids {
-		if auth := m.auths[id]; auth != nil {
+		if auth := m.credentials.get(id); auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}
@@ -348,7 +347,7 @@ func (m *Manager) AuthIDsForProviders(providers ...string) []string {
 	uniqueIDs := make(map[string]struct{})
 	for _, provider := range providers {
 		providerKey := strings.ToLower(strings.TrimSpace(provider))
-		for id := range m.indexes.providers.ids[providerKey] {
+		for id := range m.credentials.indexes.providers.ids[providerKey] {
 			uniqueIDs[id] = struct{}{}
 		}
 	}
@@ -367,8 +366,8 @@ func (m *Manager) AuthIDs() []string {
 		return nil
 	}
 	m.mu.RLock()
-	ids := make([]string, 0, len(m.auths))
-	for id := range m.auths {
+	ids := make([]string, 0, m.credentials.count())
+	for id := range m.credentials.all {
 		ids = append(ids, id)
 	}
 	m.mu.RUnlock()
@@ -382,7 +381,7 @@ func (m *Manager) ManagementAuthCatalogRevision() uint64 {
 		return 0
 	}
 	m.mu.RLock()
-	revision := m.indexes.revision
+	revision := m.credentials.indexes.revision
 	m.mu.RUnlock()
 	return revision
 }
@@ -393,15 +392,15 @@ func (m *Manager) ManagementAuthCatalogSnapshot() (uint64, []*Auth) {
 		return 0, nil
 	}
 	m.mu.RLock()
-	revision := m.indexes.revision
-	ids := make([]string, 0, len(m.indexes.management))
-	for id := range m.indexes.management {
+	revision := m.credentials.indexes.revision
+	ids := make([]string, 0, len(m.credentials.indexes.management))
+	for id := range m.credentials.indexes.management {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	auths := make([]*Auth, 0, len(ids))
 	for _, id := range ids {
-		if auth := m.indexes.management[id]; auth != nil {
+		if auth := m.credentials.indexes.management[id]; auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}
@@ -417,7 +416,7 @@ func (m *Manager) GetByIDs(ids []string) []*Auth {
 	m.mu.RLock()
 	auths := make([]*Auth, 0, len(ids))
 	for _, id := range ids {
-		if auth := m.auths[strings.TrimSpace(id)]; auth != nil {
+		if auth := m.credentials.get(strings.TrimSpace(id)); auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}
@@ -432,7 +431,7 @@ func (m *Manager) GetByAuthIndex(index string) (*Auth, bool) {
 	}
 	index = strings.TrimSpace(index)
 	m.mu.RLock()
-	ids := m.indexes.byIndex[index]
+	ids := m.credentials.indexes.byIndex[index]
 	ordered := make([]string, 0, len(ids))
 	for id := range ids {
 		ordered = append(ordered, id)
@@ -440,7 +439,7 @@ func (m *Manager) GetByAuthIndex(index string) (*Auth, bool) {
 	sort.Strings(ordered)
 	var auth *Auth
 	for _, id := range ordered {
-		if current := m.auths[id]; current != nil {
+		if current := m.credentials.get(id); current != nil {
 			auth = current.Clone()
 			break
 		}
@@ -461,14 +460,14 @@ func (m *Manager) GetByAuthIndexes(indexes []string) map[string]*Auth {
 		if index == "" || result[index] != nil {
 			continue
 		}
-		ids := m.indexes.byIndex[index]
+		ids := m.credentials.indexes.byIndex[index]
 		ordered := make([]string, 0, len(ids))
 		for id := range ids {
 			ordered = append(ordered, id)
 		}
 		sort.Strings(ordered)
 		for _, id := range ordered {
-			if auth := m.auths[id]; auth != nil {
+			if auth := m.credentials.get(id); auth != nil {
 				result[index] = auth.Clone()
 				break
 			}
@@ -488,7 +487,7 @@ func (m *Manager) AuthsForManagedFileName(name string) []*Auth {
 		return nil
 	}
 	m.mu.RLock()
-	ids := m.indexes.files.byName[key]
+	ids := m.credentials.indexes.files.byName[key]
 	ordered := make([]string, 0, len(ids))
 	for id := range ids {
 		ordered = append(ordered, id)
@@ -496,7 +495,7 @@ func (m *Manager) AuthsForManagedFileName(name string) []*Auth {
 	sort.Strings(ordered)
 	auths := make([]*Auth, 0, len(ordered))
 	for _, id := range ordered {
-		if auth := m.auths[id]; auth != nil {
+		if auth := m.credentials.get(id); auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}
@@ -511,8 +510,8 @@ func (m *Manager) AuthIndexSnapshot() map[string]string {
 		return map[string]string{}
 	}
 	m.mu.RLock()
-	indexes := make(map[string]string, len(m.indexes.byID))
-	for id, index := range m.indexes.byID {
+	indexes := make(map[string]string, len(m.credentials.indexes.byID))
+	for id, index := range m.credentials.indexes.byID {
 		indexes[id] = index
 	}
 	m.mu.RUnlock()

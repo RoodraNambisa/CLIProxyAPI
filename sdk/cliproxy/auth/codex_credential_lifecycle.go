@@ -83,9 +83,9 @@ func (m *Manager) CodexRecoverySource(expected *Auth) (Store, uint64, bool) {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if !requestPreparationMatchesCurrent(current, expected) || current.Index != expected.Index ||
-		len(m.indexes.byIndex[expected.Index]) != 1 || current.RuntimeInstanceRetired() {
+		len(m.credentials.owners(expected.Index)) != 1 || current.RuntimeInstanceRetired() {
 		return nil, 0, false
 	}
 	return m.store, m.storeRevision, true
@@ -377,7 +377,7 @@ func (m *Manager) recordCodexRefreshFailure(ctx context.Context, expected *Auth,
 	}
 	now := time.Now()
 	m.mu.Lock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) || !m.codexRefreshCurrentLocked(ctx, current, expected) ||
 		!sameCodexEvidenceStorage(current, expected) {
 		m.mu.Unlock()
@@ -396,7 +396,7 @@ func (m *Manager) recordCodexRefreshFailure(ctx context.Context, expected *Auth,
 		}
 	}
 	current.codexRenewal = evidence
-	m.updateManagementAuthCatalogLocked(current)
+	m.credentials.updateManagementAuthCatalogLocked(current)
 	m.mu.Unlock()
 	m.queueRefreshReschedule(expected.ID)
 	return true

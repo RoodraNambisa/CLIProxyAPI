@@ -22,7 +22,7 @@ func (m *Manager) handleRetiredAuth(ctx context.Context, auth, expected *Auth) (
 	}
 	auth.EnsureIndex()
 	m.mu.Lock()
-	current := m.auths[auth.ID]
+	current := m.credentials.get(auth.ID)
 	if expected != nil && current != expected {
 		m.mu.Unlock()
 		unlockPersist()
@@ -95,7 +95,7 @@ func (m *Manager) authInstallationCurrent(installed *Auth) bool {
 		return false
 	}
 	m.mu.RLock()
-	current := m.auths[installed.ID]
+	current := m.credentials.get(installed.ID)
 	m.mu.RUnlock()
 	if current == nil {
 		return false
@@ -113,7 +113,7 @@ func (m *Manager) CurrentAuthInstallation(expected *Auth) (*Auth, bool) {
 		return nil, false
 	}
 	m.mu.RLock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if current == nil ||
 		(expected.installationID != "" && current.installationID != expected.installationID) ||
 		(expected.installationID == "" && expected.instanceID != "" && current.instanceID != expected.instanceID) {

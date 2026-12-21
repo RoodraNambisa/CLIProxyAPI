@@ -147,7 +147,7 @@ func (m *Manager) markChatGPTWebRefreshBackpressure(expected *Auth, pendingUntil
 	now := time.Now()
 	var snapshot *Auth
 	m.mu.Lock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if runtimeMetadataMutationMatchesCurrent(current, expected) {
 		current.LastError = failure
 		current.NextRefreshAfter = now.Add(refreshFailureBackoff)
@@ -196,7 +196,7 @@ func (m *Manager) markChatGPTWebRefreshCommitFailure(expected, updated *Auth, pe
 	var snapshot *Auth
 	reschedule := false
 	m.mu.Lock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if runtimeMetadataMutationMatchesCurrent(current, expected) {
 		if chatGPTWebRefreshCommitCanRetry(updated) {
 			current.LastError = failure
@@ -217,7 +217,7 @@ func (m *Manager) markChatGPTWebRefreshCommitFailure(expected, updated *Auth, pe
 			clearRefreshPendingMarker(current, pendingUntil)
 			applyLifecycleRuntimeState(current)
 		}
-		m.updateManagementAuthCatalogLocked(current)
+		m.credentials.updateManagementAuthCatalogLocked(current)
 		snapshot = current.Clone()
 	}
 	m.mu.Unlock()
@@ -248,7 +248,7 @@ func (m *Manager) deferRefreshAfterProxyFailure(id string, expected *Auth, pendi
 	next := time.Now().Add(delay)
 	shouldReschedule := false
 	m.mu.Lock()
-	if current := m.auths[id]; runtimeMetadataMutationMatchesCurrent(current, expected) {
+	if current := m.credentials.get(id); runtimeMetadataMutationMatchesCurrent(current, expected) {
 		current.NextRefreshAfter = next
 		shouldReschedule = true
 	} else if expected != nil {
@@ -272,7 +272,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 		if result == nil {
 			m.mu.Lock()
 			clearedPending := false
-			if current := m.auths[id]; !runtimeMetadataMutationMatchesCurrent(current, expected) {
+			if current := m.credentials.get(id); !runtimeMetadataMutationMatchesCurrent(current, expected) {
 				clearedPending = clearRefreshPendingMarker(current, pendingUntil)
 			}
 			m.mu.Unlock()
@@ -293,7 +293,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	}
 
 	m.mu.Lock()
-	current := m.auths[id]
+	current := m.credentials.get(id)
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) || !m.codexRefreshCurrentLocked(ctx, current, refreshBaseline) {
 		clearedPending := clearRefreshPendingMarker(current, pendingUntil)
 		m.mu.Unlock()
@@ -333,7 +333,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	}
 
 	m.mu.Lock()
-	current = m.auths[id]
+	current = m.credentials.get(id)
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) || !m.codexRefreshCurrentLocked(ctx, current, refreshBaseline) {
 		clearedPending := clearRefreshPendingMarker(current, pendingUntil)
 		m.mu.Unlock()

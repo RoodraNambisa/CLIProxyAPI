@@ -32,7 +32,7 @@ func (m *Manager) ClientAPIKeyPriorityChoices() []int {
 	priorities := []int{0}
 	if m != nil {
 		m.mu.RLock()
-		for _, credential := range m.auths {
+		for _, credential := range m.credentials.all {
 			priority := authPriority(credential)
 			if int64(priority) >= -config.APIKeyPriorityLimit && int64(priority) <= config.APIKeyPriorityLimit {
 				priorities = append(priorities, priority)
@@ -84,7 +84,7 @@ func (m *Manager) ClientAPIKeyCatalogClients(ctx context.Context) ([]string, boo
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	for id, credential := range m.auths {
+	for id, credential := range m.credentials.all {
 		if credential == nil || credential.Disabled || credential.Status == StatusDisabled || !clientKeyPriorityAllowed(ctx, credential) || IsRetiredGeminiCLIAuth(credential) || ChatGPTWebAuthRetainedForDependents(credential) {
 			continue
 		}

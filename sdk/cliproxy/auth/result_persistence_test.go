@@ -304,7 +304,7 @@ func TestResultPersistenceRetriesStaleSourceAgainstCurrentRuntimeGeneration(t *t
 	}
 	unlockResult := manager.lockResultMutation(registered.ID)
 	manager.mu.Lock()
-	current := manager.auths[registered.ID]
+	current := manager.credentials.records[registered.ID]
 	current.Metadata["access_token"] = authAccessToken(external)
 	current.Attributes[SourceHashAttributeKey] = authSourceHash(external)
 	manager.mu.Unlock()
@@ -352,7 +352,7 @@ func TestResultPersistenceSerializesWithCredentialRefreshWithoutOverwritingFresh
 			}()
 
 			manager.mu.RLock()
-			expected := manager.auths[registered.ID]
+			expected := manager.credentials.records[registered.ID]
 			baseline := expected.Clone()
 			manager.mu.RUnlock()
 			updated := baseline.Clone()
@@ -449,7 +449,7 @@ func TestResultPersistenceDoesNotRestoreStaleSchedulerInstance(t *testing.T) {
 
 	stale := registered.Clone()
 	manager.mu.Lock()
-	current := manager.auths[registered.ID].Clone()
+	current := manager.credentials.records[registered.ID].Clone()
 	current.Metadata["access_token"] = "fresh-access-token"
 	current.UpdatedAt = stale.UpdatedAt.Add(time.Second)
 	current.installationID = "fresh-installation"

@@ -80,7 +80,7 @@ func (m *Manager) websocketRecoveryIDs(providers []string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		for _, source := range sources {
 			m.mu.RLock()
-			for id := range m.indexes.providers.ids[source] {
+			for id := range m.credentials.providerIDs(source) {
 				m.mu.RUnlock()
 				if !yield(id) {
 					return
@@ -183,7 +183,7 @@ func (m *Manager) websocketRecoveryPool(ctx context.Context, providers []string,
 			continue
 		}
 		m.mu.RLock()
-		current := m.auths[id]
+		current := m.credentials.get(id)
 		live := current != nil && current.installationID == a.installationID && current.routingMetadataVersion == a.routingMetadataVersion &&
 			m.executors[provider] != nil && !m.authSelectionBlockedLocked(id)
 		m.mu.RUnlock()

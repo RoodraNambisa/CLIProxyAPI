@@ -75,8 +75,8 @@ func (m *Manager) configureCooldownFiles(cfg *config.Config) {
 	m.cooldowns.Store(files)
 	// On a hot enable the live state takes precedence over any old files.
 	m.mu.RLock()
-	ids := make([]string, 0, len(m.auths))
-	for id := range m.auths {
+	ids := make([]string, 0, m.credentials.count())
+	for id := range m.credentials.all {
 		ids = append(ids, id)
 	}
 	m.mu.RUnlock()
@@ -150,7 +150,7 @@ func (m *Manager) syncCooldownStatus(id string) {
 		return
 	}
 	m.mu.RLock()
-	record := snapshotCooldown(m.auths[id], time.Now())
+	record := snapshotCooldown(m.credentials.get(id), time.Now())
 	m.mu.RUnlock()
 	if err := files.write(name, record); err != nil {
 		log.Warn("could not persist local cooldown")

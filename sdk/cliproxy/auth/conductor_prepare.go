@@ -123,7 +123,7 @@ func (m *Manager) prepareRequestAuthSynchronized(ctx context.Context, executor P
 	ctx = lockedCtx
 
 	m.mu.RLock()
-	current := m.auths[id]
+	current := m.credentials.get(id)
 	if !requestPreparationMatchesCurrent(current, auth) {
 		if agentIdentityTaskAlreadyAdvanced(current, auth) || metaMintAlreadyInstalled(current, auth) {
 			target := current.Clone()
@@ -221,7 +221,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	defer releasePersist()
 
 	m.mu.Lock()
-	current := m.auths[id]
+	current := m.credentials.get(id)
 	if !preparedRequestAuthMatchesCurrent(current, expected, allowRuntimeMetadataChanges) || !m.codexRefreshCurrentLocked(ctx, current, expected) {
 		m.mu.Unlock()
 		return nil, runtimeAuthInstanceRetiredError()
@@ -276,7 +276,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 		candidate.LastError = cloneError(updated.LastError)
 	}
 	normalizeChatGPTWebDependencyState(candidate)
-	if chatGPTWebRegistrationEmail(candidate) != "" && m.chatGPTWebCredentialConflictLocked(id, candidate) {
+	if chatGPTWebRegistrationEmail(candidate) != "" && m.credentials.chatGPTWebCredentialConflictLocked(id, candidate) {
 		m.mu.Unlock()
 		return nil, ErrChatGPTWebEmailAlreadyExists
 	}
@@ -296,7 +296,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	}
 
 	m.mu.Lock()
-	current = m.auths[id]
+	current = m.credentials.get(id)
 	if !preparedRequestAuthMatchesCurrent(current, expected, allowRuntimeMetadataChanges) || !m.codexRefreshCurrentLocked(ctx, current, expected) {
 		m.mu.Unlock()
 		return nil, runtimeAuthInstanceRetiredError()

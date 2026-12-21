@@ -221,7 +221,7 @@ func (m *Manager) trackWeightedSessionPin(ctx context.Context, id string) bool {
 		return false
 	}
 	m.mu.RLock()
-	a := m.auths[id]
+	a := m.credentials.get(id)
 	enabled := a != nil && m.routingStrategyForPriority(authPriority(a), ctx) == schedulerStrategyWeightedRoundRobin
 	m.mu.RUnlock()
 	return enabled

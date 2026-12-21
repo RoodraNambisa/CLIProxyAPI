@@ -58,7 +58,7 @@ func (m *Manager) bindSessionAffinity(ctx context.Context, providers []string, r
 		return
 	}
 	m.mu.RLock()
-	current := m.auths[auth.ID]
+	current := m.credentials.get(auth.ID)
 	if current == nil || current.instanceID != auth.instanceID || m.authSelectionBlockedLocked(auth.ID) {
 		m.mu.RUnlock()
 		return
@@ -85,7 +85,7 @@ func (m *Manager) bindSessionAffinity(ctx context.Context, providers []string, r
 		binder.BindSession(ctx, providerKey, selectionModel, opts, auth.ID)
 	}
 	m.mu.RLock()
-	current = m.auths[auth.ID]
+	current = m.credentials.get(auth.ID)
 	stillCurrent := current != nil && current.instanceID == auth.instanceID && !m.authSelectionBlockedLocked(auth.ID)
 	m.mu.RUnlock()
 	if !stillCurrent {

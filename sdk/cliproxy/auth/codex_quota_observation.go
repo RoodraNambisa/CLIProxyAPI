@@ -76,7 +76,7 @@ func (m *Manager) recordCodexQuotaObservation(authID, instanceID, source string,
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	auth := m.auths[strings.TrimSpace(authID)]
+	auth := m.credentials.get(strings.TrimSpace(authID))
 	if auth == nil || auth.instanceID != instanceID || auth.RuntimeInstanceRetired() || !strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
 		return false
 	}

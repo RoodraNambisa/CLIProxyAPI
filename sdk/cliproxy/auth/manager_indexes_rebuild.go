@@ -121,12 +121,15 @@ func buildManagerAuthIndexState(auths map[string]*Auth, persisted []*Auth, compl
 	return idx
 }
 
-func (m *Manager) applyManagerAuthIndexStateLocked(next credentialIndexes) {
-	old := &m.indexes
-	next.targets.keepPendingRechecks(old.targets, m.auths)
+// publishLocked swaps the primary map and its precomputed indexes together.
+// Only Manager coordinates effects on scheduling, stores and hooks.
+func (d *credentialDirectory) publishLocked(records map[string]*Auth, next credentialIndexes) {
+	d.records = records
+	old := &d.indexes
+	next.targets.keepPendingRechecks(old.targets, d.records)
 	// The rebuild may run outside the lock. Account cleanup can begin
 	// between the read and this publication.
-	for id := range m.cleanups {
+	for id := range d.cleanups {
 		next.images.drop(id)
 	}
 	next.revision = old.revision
@@ -135,31 +138,28 @@ func (m *Manager) applyManagerAuthIndexStateLocked(next credentialIndexes) {
 	} else {
 		next.management, next.usage = old.management, old.usage
 	}
-	m.indexes = next
-	m.persistedAuthRevision++
-	m.authIndexRevision++
+	d.indexes = next
+	d.persistedRevision++
+	d.revision++
 }
 
 // rebuildAuthIndexesLocked rebuilds the runtime path index and the dependency
 // view. Persisted records are installed first so runtime records win by ID.
 // The caller must hold m.mu for writing.
 func (m *Manager) rebuildAuthIndexesLocked(persisted []*Auth, complete bool) {
-	cfg := m.currentConfig()
-	state := buildManagerAuthIndexState(m.auths, persisted, complete, cfg)
-	m.applyManagerAuthIndexStateLocked(state)
+	m.credentials.rebuildLocked(persisted, complete, m.currentConfig())
 }
 
 func (m *Manager) replaceAuthsLocked(auths map[string]*Auth, persisted []*Auth, complete bool) {
 	if auths == nil {
 		auths = make(map[string]*Auth)
 	}
-	m.auths = auths
+	m.credentials.publishLocked(auths, buildManagerAuthIndexState(auths, persisted, complete, m.currentConfig()))
 	for id := range m.errorHistory {
 		if auths[id] == nil {
 			delete(m.errorHistory, id)
 		}
 	}
-	m.rebuildAuthIndexesLocked(persisted, complete)
 }
 
 // AuthsForBackingPath returns current runtime auth snapshots associated with a
@@ -173,7 +173,7 @@ func (m *Manager) AuthsForBackingPath(path string) []*Auth {
 		return nil
 	}
 	m.mu.RLock()
-	ids := m.indexes.files.byPath[key]
+	ids := m.credentials.indexes.files.byPath[key]
 	ordered := make([]string, 0, len(ids))
 	for id := range ids {
 		ordered = append(ordered, id)
@@ -181,7 +181,7 @@ func (m *Manager) AuthsForBackingPath(path string) []*Auth {
 	sort.Strings(ordered)
 	auths := make([]*Auth, 0, len(ordered))
 	for _, id := range ordered {
-		if auth := m.auths[id]; auth != nil {
+		if auth := m.credentials.get(id); auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}

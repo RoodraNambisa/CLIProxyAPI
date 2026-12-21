@@ -1402,8 +1402,8 @@ func TestManagerCustomSelector_FallsBackToLegacyPath(t *testing.T) {
 	selector := &trackingSelector{}
 	manager := NewManager(nil, selector, nil)
 	manager.executors["gemini"] = schedulerTestExecutor{}
-	manager.auths["auth-a"] = &Auth{ID: "auth-a", Provider: "gemini"}
-	manager.auths["auth-b"] = &Auth{ID: "auth-b", Provider: "gemini"}
+	manager.credentials.records["auth-a"] = &Auth{ID: "auth-a", Provider: "gemini"}
+	manager.credentials.records["auth-b"] = &Auth{ID: "auth-b", Provider: "gemini"}
 
 	got, _, errPick := manager.pickNext(context.Background(), "gemini", "", cliproxyexecutor.Options{}, map[string]struct{}{})
 	if errPick != nil {

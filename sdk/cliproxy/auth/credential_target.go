@@ -39,7 +39,7 @@ func (m *Manager) ResolveCredentialTarget(selector string) (*Auth, error) {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	selected, ambiguous := m.credentialTargetLocked(selector)
+	selected, ambiguous := m.credentials.credentialTargetLocked(selector)
 	if ambiguous {
 		return nil, &Error{Code: "credential_target_ambiguous", Message: "Credential alias is ambiguous; use its credential ID", HTTPStatus: http.StatusConflict}
 	}

@@ -236,7 +236,7 @@ func (m *Manager) schedulerSelectionCurrent(a *Auth, opts core.Options) bool {
 		return true
 	}
 	m.mu.RLock()
-	current := m.auths[a.ID]
+	current := m.credentials.get(a.ID)
 	fresh := current != nil && current.installationID == a.installationID && current.routingMetadataVersion == a.routingMetadataVersion
 	m.mu.RUnlock()
 	if fresh {

@@ -333,7 +333,7 @@ func (m *Manager) concurrentRequestRefreshResult(lock *authRequestRefreshLock, s
 		return nil, false
 	}
 	m.mu.RLock()
-	current := m.auths[id]
+	current := m.credentials.get(id)
 	if current == nil || current.Disabled || current.Status == StatusDisabled ||
 		!strings.EqualFold(strings.TrimSpace(current.Provider), provider) ||
 		authAccessToken(current) != refreshedToken {

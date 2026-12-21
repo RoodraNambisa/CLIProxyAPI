@@ -9,8 +9,8 @@ import (
 func (m *Manager) List() []*Auth {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	list := make([]*Auth, 0, len(m.auths))
-	for _, auth := range m.auths {
+	list := make([]*Auth, 0, m.credentials.count())
+	for _, auth := range m.credentials.all {
 		list = append(list, auth.Clone())
 	}
 	return list
@@ -22,7 +22,7 @@ func (m *Manager) Count() int {
 		return 0
 	}
 	m.mu.RLock()
-	count := len(m.auths)
+	count := m.credentials.count()
 	m.mu.RUnlock()
 	return count
 }
@@ -41,14 +41,14 @@ func (m *Manager) ListMetadataSummaries(metadataKeys ...string) []*Auth {
 		}
 	}
 	m.mu.RLock()
-	ids := make([]string, 0, len(m.auths))
-	for id := range m.auths {
+	ids := make([]string, 0, m.credentials.count())
+	for id := range m.credentials.all {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	list := make([]*Auth, 0, len(ids))
 	for _, id := range ids {
-		auth := m.auths[id]
+		auth := m.credentials.get(id)
 		if auth == nil {
 			continue
 		}
@@ -89,7 +89,7 @@ func (m *Manager) ListMetadataSummaries(metadataKeys ...string) []*Auth {
 				summary.Metadata = make(map[string]any, 1)
 			}
 			if _, explicit := summary.Metadata["plan_type"]; !explicit {
-				if planType := strings.TrimSpace(m.indexes.plans[id]); planType != "" {
+				if planType := strings.TrimSpace(m.credentials.planFor(id)); planType != "" {
 					summary.Metadata["plan_type"] = planType
 				}
 			}
@@ -111,7 +111,7 @@ func (m *Manager) GetByID(id string) (*Auth, bool) {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	auth, ok := m.auths[id]
+	auth, ok := m.credentials.lookup(id)
 	if !ok {
 		return nil, false
 	}

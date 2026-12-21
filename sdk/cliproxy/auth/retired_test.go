@@ -1584,11 +1584,11 @@ func TestManagerHandleRetiredAuthKeepsReplacementRuntime(t *testing.T) {
 		t.Fatalf("Register() error = %v", errRegister)
 	}
 	manager.mu.Lock()
-	expected = manager.auths[expected.ID]
+	expected = manager.credentials.records[expected.ID]
 	replacement := expected.Clone()
 	replacement.Provider = "claude"
 	replacement.Metadata = map[string]any{"type": "claude"}
-	manager.auths[expected.ID] = replacement
+	manager.credentials.records[expected.ID] = replacement
 	manager.mu.Unlock()
 
 	result, errRetired := manager.handleRetiredAuth(t.Context(), &Auth{ID: expected.ID, Provider: "gemini-cli"}, expected)
@@ -2177,7 +2177,7 @@ func managerAuthInstanceID(t *testing.T, manager *Manager, authID string) string
 	t.Helper()
 	manager.mu.RLock()
 	defer manager.mu.RUnlock()
-	auth := manager.auths[authID]
+	auth := manager.credentials.records[authID]
 	if auth == nil || auth.instanceID == "" {
 		t.Fatalf("auth %q has no runtime instance", authID)
 	}

@@ -53,29 +53,10 @@ func (m *Manager) preferChatGPTWebImageQuotaErrorForCandidates(
 	unblockedIndexEntries := make(map[string]string)
 
 	m.mu.RLock()
-	candidateIDs := make(map[string]struct{})
-	if pinnedAuthID != "" {
-		candidateIDs[pinnedAuthID] = struct{}{}
-	} else {
-		for provider := range providerSet {
-			ids := m.indexes.providers.ids[provider]
-			if provider == chatgptwebauth.Provider {
-				ids = make(map[string]struct{}, len(m.indexes.images.blocked))
-				for authID, instanceID := range m.indexes.images.blocked {
-					candidate := m.auths[authID]
-					if candidate != nil && candidate.RuntimeInstanceID() == instanceID {
-						ids[authID] = struct{}{}
-					}
-				}
-			}
-			for authID := range ids {
-				candidateIDs[authID] = struct{}{}
-			}
-		}
-	}
+	candidateIDs := m.credentials.quotaCandidatesLocked(providerSet, pinnedAuthID)
 	for authID := range candidateIDs {
-		candidate := m.auths[authID]
-		if candidate == nil || candidate.Disabled || m.sessionCleanupPendingLocked(candidate.ID) || !candidate.LifecycleSelectable() {
+		candidate := m.credentials.get(authID)
+		if candidate == nil || candidate.Disabled || m.credentials.sessionCleanupPendingLocked(candidate.ID) || !candidate.LifecycleSelectable() {
 			continue
 		}
 		provider := strings.ToLower(strings.TrimSpace(candidate.Provider))
@@ -196,13 +177,17 @@ func (m *Manager) pruneChatGPTWebImageBlockedIndex(entries map[string]string, no
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.credentials.pruneImageBlocksLocked(entries, now)
+}
+
+func (d *credentialDirectory) pruneImageBlocksLocked(entries map[string]string, now time.Time) {
 	for authID, instanceID := range entries {
-		current := m.auths[authID]
+		current := d.get(authID)
 		if current == nil || current.RuntimeInstanceID() != instanceID {
 			continue
 		}
 		if !chatGPTWebImageMayBeBlocked(current, now) {
-			delete(m.indexes.images.blocked, authID)
+			delete(d.indexes.images.blocked, authID)
 		}
 	}
 }
@@ -338,4 +323,25 @@ func (m *Manager) chatGPTWebAccountInfoRuntimeStateReader() chatGPTWebAccountInf
 		return nil
 	}
 	return reader
+}
+
+func (d *credentialDirectory) quotaCandidatesLocked(providers map[string]struct{}, pinned string) map[string]struct{} {
+	if pinned != "" {
+		return map[string]struct{}{pinned: {}}
+	}
+	ids := make(map[string]struct{})
+	for provider := range providers {
+		if provider != chatgptwebauth.Provider {
+			for id := range d.indexes.providers.ids[provider] {
+				ids[id] = struct{}{}
+			}
+			continue
+		}
+		for id, instance := range d.indexes.images.blocked {
+			if a := d.records[id]; a != nil && a.RuntimeInstanceID() == instance {
+				ids[id] = struct{}{}
+			}
+		}
+	}
+	return ids
 }

@@ -184,7 +184,7 @@ func (m *Manager) recoverUnauthorizedAuthSynchronized(ctx context.Context, execu
 	ctx = lockedCtx
 
 	m.mu.RLock()
-	current := m.auths[auth.ID]
+	current := m.credentials.get(auth.ID)
 	if !requestPreparationMatchesCurrent(current, auth) {
 		if agentIdentityTaskAlreadyAdvanced(current, auth) {
 			target := current.Clone()
@@ -471,7 +471,7 @@ func (m *Manager) markChatGPTWebUnauthorizedRefreshBackpressure(expected *Auth, 
 	unblockResult := m.lockResultMutation(expected.ID)
 	var snapshot *Auth
 	m.mu.Lock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if current != nil &&
 		runtimeMetadataMutationMatchesCurrent(current, expected) &&
 		current.LifecycleRefreshable() &&
@@ -485,7 +485,7 @@ func (m *Manager) markChatGPTWebUnauthorizedRefreshBackpressure(expected *Auth, 
 		current.NextRetryAfter = retryAt
 		current.NextRefreshAfter = retryAt
 		current.UpdatedAt = now
-		m.updateManagementAuthCatalogLocked(current)
+		m.credentials.updateManagementAuthCatalogLocked(current)
 		snapshot = current.Clone()
 	}
 	m.mu.Unlock()
@@ -508,7 +508,7 @@ func (m *Manager) markChatGPTWebUnauthorizedRefreshFailure(expected *Auth, faile
 		return
 	}
 	m.mu.RLock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if current == nil ||
 		!runtimeMetadataMutationMatchesCurrent(current, expected) ||
 		!current.LifecycleRefreshable() ||
@@ -547,7 +547,7 @@ func (m *Manager) markChatGPTWebTerminalLifecycle(expected *Auth, lifecycle *cha
 	unlockResult := m.lockResultMutation(expected.ID)
 	var snapshot *Auth
 	m.mu.Lock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if runtimeMetadataMutationMatchesCurrent(current, expected) && isNativeChatGPTWebCredentialAuth(current) {
 		if current.Metadata == nil {
 			current.Metadata = make(map[string]any)
@@ -565,7 +565,7 @@ func (m *Manager) markChatGPTWebTerminalLifecycle(expected *Auth, lifecycle *cha
 		current.NextRefreshAfter = time.Time{}
 		current.UpdatedAt = now
 		applyLifecycleRuntimeState(current)
-		m.updateManagementAuthCatalogLocked(current)
+		m.credentials.updateManagementAuthCatalogLocked(current)
 		snapshot = current.Clone()
 	}
 	m.mu.Unlock()

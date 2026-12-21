@@ -391,7 +391,7 @@ func (m *Manager) syncRuntimeSourceHash(auth *Auth) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	current, ok := m.auths[id]
+	current, ok := m.credentials.lookup(id)
 	if !ok || current == nil {
 		return
 	}

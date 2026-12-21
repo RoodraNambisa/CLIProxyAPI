@@ -143,7 +143,7 @@ func (l *authAutoRefreshLoop) rebuild(now time.Time) {
 	entries := make([]entry, 0)
 
 	l.manager.mu.RLock()
-	for id, auth := range l.manager.auths {
+	for id, auth := range l.manager.credentials.all {
 		next, ok := l.nextRefreshCheckLocked(now, auth)
 		if !ok {
 			continue
@@ -270,8 +270,8 @@ func (l *authAutoRefreshLoop) handleDueAuth(ctx context.Context, now time.Time, 
 	manager := l.manager
 
 	manager.mu.RLock()
-	auth := manager.auths[authID]
-	cleanupPending := manager.sessionCleanupPendingLocked(authID)
+	auth := manager.credentials.get(authID)
+	cleanupPending := manager.credentials.sessionCleanupPendingLocked(authID)
 	if auth == nil {
 		manager.mu.RUnlock()
 		return
@@ -303,8 +303,8 @@ func (l *authAutoRefreshLoop) handleDueAuth(ctx context.Context, now time.Time, 
 	job, marked := manager.markRefreshPending(authID, now)
 	if !marked {
 		manager.mu.RLock()
-		auth = manager.auths[authID]
-		cleanupPending = manager.sessionCleanupPendingLocked(authID)
+		auth = manager.credentials.get(authID)
+		cleanupPending = manager.credentials.sessionCleanupPendingLocked(authID)
 		next, shouldSchedule = l.nextRefreshCheckLocked(now, auth)
 		manager.mu.RUnlock()
 		if cleanupPending {
@@ -349,7 +349,7 @@ func (l *authAutoRefreshLoop) applyDirty(now time.Time) {
 
 	for _, authID := range dirty {
 		l.manager.mu.RLock()
-		auth := l.manager.auths[authID]
+		auth := l.manager.credentials.get(authID)
 		next, ok := l.nextRefreshCheckLocked(now, auth)
 		l.manager.mu.RUnlock()
 

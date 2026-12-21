@@ -103,8 +103,7 @@ func (m *Manager) loadAndPublish(ctx context.Context) (loadRetirements, StoreLoa
 				loadedAuth.bindExecutorOwner(m.executors[executorKeyFromAuth(loadedAuth)])
 			}
 		}
-		m.auths = loaded
-		m.applyManagerAuthIndexStateLocked(indexState)
+		m.credentials.publishLocked(loaded, indexState)
 		m.apiKeyModelRouting.Store(modelRouting)
 		m.mu.Unlock()
 		m.syncSchedulerFromSnapshot(schedulerAuths)
@@ -123,8 +122,8 @@ func (m *Manager) snapshotLoadSource() (Store, uint64, map[string]loadAuthInstan
 	m.mu.RLock()
 	store := m.store
 	storeRevision := m.storeRevision
-	previous := make(map[string]loadAuthInstanceSummary, len(m.auths))
-	for id, auth := range m.auths {
+	previous := make(map[string]loadAuthInstanceSummary, m.credentials.count())
+	for id, auth := range m.credentials.all {
 		previous[id] = snapshotLoadAuthInstance(auth)
 	}
 	m.mu.RUnlock()
@@ -256,7 +255,7 @@ func loadedSchedulerSnapshot(loaded map[string]*Auth) []*Auth {
 func (m *Manager) quarantineReplacedLocked(loaded map[string]*Auth) loadRetirements {
 	removed := make(map[string]*Auth)
 	replaced := make(map[string]*Auth)
-	for id, auth := range m.auths {
+	for id, auth := range m.credentials.all {
 		loadedAuth, ok := loaded[id]
 		carryCodexEvidence(auth, loadedAuth)
 		if (!ok || loadedAuth == nil) && auth != nil {

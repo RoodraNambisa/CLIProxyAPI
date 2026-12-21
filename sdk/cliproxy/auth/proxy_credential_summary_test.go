@@ -12,7 +12,7 @@ func TestProxyCredentialSummariesBoundSubsetAndSecretExclusion(t *testing.T) {
 	ids := make([]string, 0, 5000)
 	for i := 0; i < 100000; i++ {
 		id := fmt.Sprintf("auth-%06d", i)
-		m.auths[id] = &Auth{ID: id, Index: id, Provider: "chatgpt-web", FileName: id + ".json", ProxyURL: "http://user:secret-proxy@host:80", Metadata: map[string]any{"token": "secret-token"}}
+		m.credentials.records[id] = &Auth{ID: id, Index: id, Provider: "chatgpt-web", FileName: id + ".json", ProxyURL: "http://user:secret-proxy@host:80", Metadata: map[string]any{"token": "secret-token"}}
 		if i < 5000 {
 			ids = append(ids, id)
 		}
@@ -39,8 +39,8 @@ func TestProxyCredentialSummariesIncludeLinkedBindingConsumers(t *testing.T) {
 	web := &Auth{ID: "web", Provider: "chatgpt-web", ProxyURL: "http://ignored.invalid:80", Metadata: map[string]any{
 		"refresh_strategy": "codex_source", "source_auth_id": source.ID, "source_credential_uid": "uid",
 	}}
-	m.auths[source.ID], m.auths[web.ID] = source, web
-	m.indexes.relations.dependents["uid"] = map[string]struct{}{web.ID: {}}
+	m.credentials.records[source.ID], m.credentials.records[web.ID] = source, web
+	m.credentials.indexes.relations.dependents["uid"] = map[string]struct{}{web.ID: {}}
 	items := m.ProxyCredentialSummaries([]string{source.ID})
 	if len(items) != 2 {
 		t.Fatal(items)

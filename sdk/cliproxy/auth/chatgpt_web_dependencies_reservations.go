@@ -173,13 +173,13 @@ func (m *Manager) deleteRetainedCodexSourceIfOrphan(ctx context.Context, sourceI
 	}
 
 	m.mu.RLock()
-	currentRuntime := m.auths[sourceID]
+	currentRuntime := m.credentials.get(sourceID)
 	var current *Auth
 	if currentRuntime != nil {
 		current = currentRuntime.Clone()
 	}
-	runtimeAuths := make([]*Auth, 0, len(m.auths))
-	for _, auth := range m.auths {
+	runtimeAuths := make([]*Auth, 0, m.credentials.count())
+	for _, auth := range m.credentials.all {
 		if auth != nil {
 			runtimeAuths = append(runtimeAuths, auth.Clone())
 		}
@@ -264,12 +264,12 @@ func (m *Manager) deleteRetainedCodexSourceIfOrphan(ctx context.Context, sourceI
 
 	removed := false
 	m.mu.Lock()
-	if m.auths[sourceID] == currentRuntime {
+	if m.credentials.get(sourceID) == currentRuntime {
 		m.beginAuthInstanceCleanupLocked(sourceID)
 		m.removeAuthLocked(sourceID)
 		removed = true
 	}
-	m.recordPersistedAuthDeleteLocked(sourceID)
+	m.credentials.recordPersistedAuthDeleteLocked(sourceID)
 	m.mu.Unlock()
 	orderErr := m.forgetFillOrderAfterDelete(sourceID)
 	if removed {

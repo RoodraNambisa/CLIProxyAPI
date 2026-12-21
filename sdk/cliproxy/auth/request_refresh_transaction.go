@@ -34,7 +34,7 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 		lockSource := expected
 		if lockSource == nil {
 			m.mu.RLock()
-			lockSource = m.auths[id]
+			lockSource = m.credentials.get(id)
 			m.mu.RUnlock()
 		}
 		lockIDs = authRequestRefreshLockIDs(lockSource, id)
@@ -76,7 +76,7 @@ func (m *Manager) refreshWithRequestLock(ctx context.Context, id string, request
 	provider, expected, validate := request.provider, request.expected, request.validate
 	lock, failedAccessToken, requestUnauthorized := request.lock, request.failedToken, request.unauthorized
 	m.mu.Lock()
-	auth := m.auths[id]
+	auth := m.credentials.get(id)
 	if auth == nil || m.authExecutionBlockedLocked(ctx, auth) || !strings.EqualFold(strings.TrimSpace(auth.Provider), provider) {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("%s auth not available", provider)

@@ -265,7 +265,7 @@ func TestManagerProxyFailureReportingUsesActiveRuntimeContext(t *testing.T) {
 		resolver.proxyFailureAuthID = "high"
 		executor.refreshFailAuthID = "high"
 		manager.mu.RLock()
-		expected := manager.auths["high"]
+		expected := manager.credentials.records["high"]
 		manager.mu.RUnlock()
 		manager.refreshAuthExpected(t.Context(), "high", expected, time.Time{})
 		assertProxyReportContextsActive(t, resolver, 1)

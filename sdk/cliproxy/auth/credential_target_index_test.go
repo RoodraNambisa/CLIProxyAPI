@@ -25,7 +25,7 @@ func scanCredentialTargetForTest(m *Manager, raw string) (id, code string, statu
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var match *Auth
-	for _, a := range m.auths {
+	for _, a := range m.credentials.records {
 		if a == nil {
 			continue
 		}
@@ -171,7 +171,7 @@ func TestCredentialTargetIndexPublishedChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkCredentialTargetIndex(t, m, "alpha", "delta")
-	if idx := &m.indexes.targets; len(idx.byAlias)+len(idx.aliasByID)+len(idx.shared)+len(idx.recheck)+len(idx.possible) != 0 {
+	if idx := &m.credentials.indexes.targets; len(idx.byAlias)+len(idx.aliasByID)+len(idx.shared)+len(idx.recheck)+len(idx.possible) != 0 {
 		t.Fatal("removed credentials left target index entries")
 	}
 }
@@ -220,14 +220,14 @@ func TestCredentialTargetIndexInPlaceAndPartialState(t *testing.T) {
 	}
 	checkCredentialTargetIndex(t, m, "alpha", "first")
 	m.mu.Lock()
-	m.auths["direct"] = targetIndexFixture("direct", "second", "ALPHA")
+	m.credentials.records["direct"] = targetIndexFixture("direct", "second", "ALPHA")
 	m.mu.Unlock()
 	checkCredentialTargetIndex(t, m, "alpha", "second")
 	m.mu.Lock()
-	delete(m.auths, "direct")
-	current := m.auths[a.ID]
+	delete(m.credentials.records, "direct")
+	current := m.credentials.records[a.ID]
 	current.Index, current.Metadata[RoutingAliasMetadataKey] = "moved", "changed"
-	m.updateManagementAuthCatalogLocked(current)
+	m.credentials.updateManagementAuthCatalogLocked(current)
 	lazy := targetIndexFixture("lazy", "previous", "independent")
 	lazy.indexAssigned = false
 	m.installAuthLocked(lazy.ID, lazy)
@@ -276,7 +276,7 @@ func TestCredentialTargetIndexEmptyMetadataPublication(t *testing.T) {
 		draft.Metadata[RoutingAliasMetadataKey] = "unpublished"
 	}
 	assertUnpublished("unpublished")
-	if len(m.indexes.targets.recheck) != 0 || len(m.indexes.targets.possible) != 0 {
+	if len(m.credentials.indexes.targets.recheck) != 0 || len(m.credentials.indexes.targets.possible) != 0 {
 		t.Fatal("published empty metadata requires no lookup-time recheck")
 	}
 	store.saveErr = nil
@@ -304,7 +304,7 @@ func TestCredentialTargetIndexWebSnapshotRestore(t *testing.T) {
 	checkCredentialTargetIndex(t, m, "before", "after")
 	m.mu.Lock()
 	// Match the dynamic Web model rollback after a concurrent metadata edit.
-	*m.auths[a.ID] = *a
+	*m.credentials.records[a.ID] = *a
 	m.mu.Unlock()
 	checkCredentialTargetIndex(t, m, "before", "after", "alpha")
 	m.mu.Lock()
@@ -314,14 +314,14 @@ func TestCredentialTargetIndexWebSnapshotRestore(t *testing.T) {
 	m.mu.Unlock()
 	checkCredentialTargetIndex(t, m, "before", "after", "last", "moved", "alpha")
 	m.mu.Lock()
-	*m.auths[a.ID] = *a
+	*m.credentials.records[a.ID] = *a
 	m.mu.Unlock()
 	checkCredentialTargetIndex(t, m, "before", "after", "last", "moved", "alpha")
 	m.mu.Lock()
 	m.removeAuthLocked(a.ID)
 	m.mu.Unlock()
 	checkCredentialTargetIndex(t, m, "before", "after", "last", "moved", "alpha")
-	if len(m.indexes.targets.recheck) != 0 || len(m.indexes.targets.possible) != 0 {
+	if len(m.credentials.indexes.targets.recheck) != 0 || len(m.credentials.indexes.targets.possible) != 0 {
 		t.Fatal("removed Web instance left a recheck candidate")
 	}
 }
@@ -399,7 +399,7 @@ func TestCredentialTargetIndexCollisionOwnersAndExactMatch(t *testing.T) {
 		m.mu.Unlock()
 		checkCredentialTargetIndex(t, m, "alpha")
 	}
-	if _, ok := m.indexes.targets.shared["alpha"]; ok || m.indexes.targets.byAlias["alpha"] != "" {
+	if _, ok := m.credentials.indexes.targets.shared["alpha"]; ok || m.credentials.indexes.targets.byAlias["alpha"] != "" {
 		t.Fatal("collision set remained after final removal")
 	}
 	// Some SDK stores use non-canonical map keys. A valid credential must

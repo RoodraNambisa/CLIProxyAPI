@@ -137,7 +137,7 @@ func (m *Manager) snapshotCurrentAuthForPersistenceLocked(ctx context.Context, c
 		return nil, nil
 	}
 	m.mu.RLock()
-	latest, ok := m.auths[id]
+	latest, ok := m.credentials.lookup(id)
 	if !ok || latest == nil {
 		m.mu.RUnlock()
 		return nil, nil

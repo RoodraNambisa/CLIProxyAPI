@@ -105,7 +105,7 @@ func TestAPIKeyModelRoutingCredentialReplacementPublishesTogether(t *testing.T) 
 		readers.Go(func() {
 			for range 200 {
 				m.mu.RLock()
-				current := m.auths["one"].Clone()
+				current := m.credentials.records["one"].Clone()
 				snapshot := m.loadAPIKeyModelRouting()
 				m.mu.RUnlock()
 				if current == nil {

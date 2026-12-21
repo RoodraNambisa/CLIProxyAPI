@@ -49,7 +49,7 @@ func (a *Auth) inheritCopilotCatalog(old *Auth) {
 // response may never replace refreshed credentials or a newer installation.
 func (m *Manager) PublishCopilotCatalog(expected *Auth, catalog *copilot.Catalog) bool {
 	m.mu.Lock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if current == nil || current.Provider != copilot.Provider || current.Disabled || current.Status == StatusDisabled ||
 		current.installationID != expected.installationID || current.CopilotCatalog != expected.CopilotCatalog ||
 		authAccessToken(current) != authAccessToken(expected) || authMetadataString(current, "base_url") != authMetadataString(expected, "base_url") {
@@ -169,11 +169,11 @@ func (m *Manager) DecisionsModels(ctx context.Context, target string) map[string
 	now := time.Now()
 	m.mu.RLock()
 	var out map[string]string
-	for id := range m.indexes.providers.ids[copilot.Provider] {
+	for id := range m.credentials.providerIDs(copilot.Provider) {
 		if target != "" && id != target || scoped && !allowed[id] {
 			continue
 		}
-		a := m.auths[id]
+		a := m.credentials.get(id)
 		if a == nil || a.CopilotCatalog == nil {
 			continue
 		}

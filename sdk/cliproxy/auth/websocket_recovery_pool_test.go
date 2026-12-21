@@ -259,7 +259,7 @@ func TestWebsocketRecoveryPoolLiveIndex(t *testing.T) {
 	for i := range count {
 		ids[fmt.Sprint(i)] = struct{}{}
 	}
-	m.indexes.providers.ids["codex"] = ids
+	m.credentials.indexes.providers.ids["codex"] = ids
 	seen := 0
 	for id := range m.websocketRecoveryIDs([]string{"codex"}) {
 		if !m.mu.TryLock() {
@@ -282,7 +282,7 @@ func BenchmarkWebsocketRecoveryFirstCandidate(b *testing.B) {
 			for i := range count {
 				ids[fmt.Sprint(i)] = struct{}{}
 			}
-			m.indexes.providers.ids["codex"] = ids
+			m.credentials.indexes.providers.ids["codex"] = ids
 			providers := []string{"codex"}
 			b.ReportAllocs()
 			for b.Loop() {

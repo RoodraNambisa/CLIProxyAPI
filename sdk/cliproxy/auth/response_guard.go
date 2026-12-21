@@ -97,8 +97,8 @@ func (m *Manager) captureResponseGuardAffinity(ctx context.Context, a *Auth, mod
 	return func() {
 		m.mu.RLock()
 		defer m.mu.RUnlock()
-		current := m.auths[a.ID]
-		if current == nil || current.RuntimeInstanceID() != a.RuntimeInstanceID() || m.sessionCleanupPendingLocked(a.ID) {
+		current := m.credentials.get(a.ID)
+		if current == nil || current.RuntimeInstanceID() != a.RuntimeInstanceID() || m.credentials.sessionCleanupPendingLocked(a.ID) {
 			return
 		}
 		for _, release := range releases {
@@ -131,7 +131,7 @@ func (c *SessionCache) captureGuardInvalidation(authID string, keys []string) fu
 func (m *Manager) recordResponseGuard(a *Auth, r core.ResponseGuardRecord, previous *core.ResponseGuardRecord) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	current := m.auths[a.ID]
+	current := m.credentials.get(a.ID)
 	if current == nil || current.RuntimeInstanceID() != a.RuntimeInstanceID() {
 		return
 	}

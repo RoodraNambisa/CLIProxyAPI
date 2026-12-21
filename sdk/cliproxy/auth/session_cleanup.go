@@ -47,7 +47,7 @@ func (m *Manager) beginSessionCleanup(id string) {
 }
 
 func (m *Manager) beginAuthInstanceCleanupLocked(id string) {
-	current := m.auths[id]
+	current := m.credentials.get(id)
 	if current == nil {
 		m.beginSessionCleanupLocked(id)
 		return
@@ -61,8 +61,7 @@ func (m *Manager) beginSessionCleanupLocked(id string) {
 }
 
 func (m *Manager) quarantineLocked(id string, instance *authInstanceState) {
-	m.cleanups.start(id, instance)
-	m.indexes.images.drop(id)
+	m.credentials.quarantineLocked(id, instance)
 	if m.scheduler != nil {
 		m.scheduler.blockAuth(id)
 	}
@@ -70,15 +69,10 @@ func (m *Manager) quarantineLocked(id string, instance *authInstanceState) {
 
 func (m *Manager) endSessionCleanup(id string) {
 	m.mu.Lock()
-	completedInstances, ready := m.cleanups.finish(id)
+	completedInstances, current, ready := m.credentials.finishCleanupLocked(id)
 	if !ready {
 		m.mu.Unlock()
 		return
-	}
-	var current *Auth
-	if auth := m.auths[id]; auth != nil {
-		current = auth.Clone()
-		m.indexes.images.refresh(auth, time.Now(), false)
 	}
 	if m.scheduler != nil && m.maintenanceAuths[id] == nil {
 		m.scheduler.unblockAuth(id, current)
@@ -94,6 +88,23 @@ func (m *Manager) endSessionCleanup(id string) {
 	}
 }
 
-func (m *Manager) sessionCleanupPendingLocked(id string) bool {
-	return m != nil && m.cleanups[id].active > 0
+func (d *credentialDirectory) sessionCleanupPendingLocked(id string) bool {
+	return d != nil && d.cleanups[id].active > 0
+}
+
+func (d *credentialDirectory) quarantineLocked(id string, instance *authInstanceState) {
+	d.cleanups.start(id, instance)
+	d.indexes.images.drop(id)
+}
+
+func (d *credentialDirectory) finishCleanupLocked(id string) (map[*authInstanceState]struct{}, *Auth, bool) {
+	completed, ready := d.cleanups.finish(id)
+	if !ready {
+		return nil, nil, false
+	}
+	if current := d.records[id]; current != nil {
+		d.indexes.images.refresh(current, time.Now(), false)
+		return completed, current.Clone(), true
+	}
+	return completed, nil, true
 }

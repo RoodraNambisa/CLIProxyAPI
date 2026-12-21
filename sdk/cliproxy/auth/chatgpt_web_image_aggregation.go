@@ -59,5 +59,5 @@ func (m *Manager) HasProviderCredentials(provider string) bool {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return len(m.indexes.providers.ids[strings.ToLower(strings.TrimSpace(provider))]) > 0
+	return len(m.credentials.providerIDs(strings.ToLower(strings.TrimSpace(provider)))) > 0
 }

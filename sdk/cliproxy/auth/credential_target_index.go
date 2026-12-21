@@ -135,7 +135,7 @@ func (idx *credentialTargetIndex) keepPendingRechecks(old credentialTargetIndex,
 
 // credentialTargetLocked returns the unique live match, or reports ambiguity.
 // The caller holds m.mu for the entire lookup, eligibility check and clone.
-func (m *Manager) credentialTargetLocked(selector string) (*Auth, bool) {
+func (d *credentialDirectory) credentialTargetLocked(selector string) (*Auth, bool) {
 	var selected *Auth
 	consider := func(a *Auth) bool {
 		// The management index trims whitespace. The public selector has
@@ -151,9 +151,9 @@ func (m *Manager) credentialTargetLocked(selector string) (*Auth, bool) {
 	}
 	// Managers populated directly or only partially indexed must not accept
 	// a unique hit while a second, unindexed credential shares the selector.
-	idx := &m.indexes.targets
-	if idx.incomplete || len(m.indexes.management) != len(m.auths) || m.indexes.byIndex == nil {
-		for _, a := range m.auths {
+	idx := &d.indexes.targets
+	if idx.incomplete || len(d.indexes.management) != len(d.records) || d.indexes.byIndex == nil {
+		for _, a := range d.records {
 			if consider(a) {
 				return nil, true
 			}
@@ -161,14 +161,14 @@ func (m *Manager) credentialTargetLocked(selector string) (*Auth, bool) {
 		return selected, false
 	}
 	if id := idx.byAlias[selector]; id != "" {
-		consider(m.auths[id])
+		consider(d.records[id])
 	}
 	for _, ids := range [...]map[string]struct{}{
-		m.indexes.byIndex[selector], idx.shared[selector],
+		d.indexes.byIndex[selector], idx.shared[selector],
 		idx.possible[selector], idx.possible[anyTargetSelector],
 	} {
 		for id := range ids {
-			if consider(m.auths[id]) {
+			if consider(d.records[id]) {
 				return nil, true
 			}
 		}

@@ -64,8 +64,8 @@ func (changes *resultRegistryChanges) apply(status modelUpdates, authID, modelKe
 func (m *Manager) resultInstanceCurrent(id, instance string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	current := m.auths[id]
-	return current != nil && current.instanceID == instance && !m.sessionCleanupPendingLocked(id)
+	current := m.credentials.get(id)
+	return current != nil && current.instanceID == instance && !m.credentials.sessionCleanupPendingLocked(id)
 }
 
 func (m *Manager) projectImageResult(ctx context.Context, outcome executionResult, asyncResultPersistence bool) bool {
@@ -74,7 +74,7 @@ func (m *Manager) projectImageResult(ctx context.Context, outcome executionResul
 	var effects resultRegistryChanges
 	newlyExhausted := false
 	m.mu.Lock()
-	if auth, ok := m.auths[result.AuthID]; ok && auth != nil &&
+	if auth, ok := m.credentials.lookup(result.AuthID); ok && auth != nil &&
 		(authInstanceID == "" || authInstanceID == auth.instanceID) {
 		knownQuota := metadataInt(auth.Metadata["image_quota_remaining"]) != nil
 		effects.imageQuotaSuspendModels, newlyExhausted = projectChatGPTWebImageSuccess(
