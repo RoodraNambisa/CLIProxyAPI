@@ -70,8 +70,8 @@ func TestStopAutoRefreshWaitsForWorkers(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	loop := newAuthAutoRefreshLoop(manager, time.Hour, 1)
 	manager.mu.Lock()
-	manager.refreshCancel = cancel
-	manager.refreshLoop = loop
+	manager.refresh.cancel = cancel
+	manager.refresh.loop = loop
 	manager.mu.Unlock()
 	loop.jobs <- job
 	go loop.run(ctx)

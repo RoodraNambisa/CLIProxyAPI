@@ -6,7 +6,6 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -22,10 +21,10 @@ func (m *Manager) StartAutoRefresh(parent context.Context, interval time.Duratio
 	}
 
 	m.mu.Lock()
-	cancelPrev := m.refreshCancel
-	loopPrev := m.refreshLoop
-	m.refreshCancel = nil
-	m.refreshLoop = nil
+	cancelPrev := m.refresh.cancel
+	loopPrev := m.refresh.loop
+	m.refresh.cancel = nil
+	m.refresh.loop = nil
 	m.mu.Unlock()
 	if cancelPrev != nil {
 		cancelPrev()
@@ -42,8 +41,8 @@ func (m *Manager) StartAutoRefresh(parent context.Context, interval time.Duratio
 	loop := newAuthAutoRefreshLoop(m, interval, workers)
 
 	m.mu.Lock()
-	m.refreshCancel = cancelCtx
-	m.refreshLoop = loop
+	m.refresh.cancel = cancelCtx
+	m.refresh.loop = loop
 	m.mu.Unlock()
 
 	loop.rebuild(time.Now())
@@ -54,10 +53,10 @@ func (m *Manager) StartAutoRefresh(parent context.Context, interval time.Duratio
 // It also stops the selector if it implements StoppableSelector.
 func (m *Manager) StopAutoRefresh() {
 	m.mu.Lock()
-	cancel := m.refreshCancel
-	loop := m.refreshLoop
-	m.refreshCancel = nil
-	m.refreshLoop = nil
+	cancel := m.refresh.cancel
+	loop := m.refresh.loop
+	m.refresh.cancel = nil
+	m.refresh.loop = nil
 	m.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -76,7 +75,7 @@ func (m *Manager) queueRefreshReschedule(authID string) {
 		return
 	}
 	m.mu.RLock()
-	loop := m.refreshLoop
+	loop := m.refresh.loop
 	m.mu.RUnlock()
 	if loop == nil {
 		return
@@ -93,7 +92,7 @@ func (m *Manager) rescheduleCodexRefreshes(previous, next ProviderExecutor) {
 		return
 	}
 	m.mu.RLock()
-	loop := m.refreshLoop
+	loop := m.refresh.loop
 	var changed []string
 	if loop != nil {
 		for id, item := range m.credentials.all {
@@ -376,30 +375,7 @@ func (m *Manager) beginRefreshExecutionLocked(ctx context.Context, auth *Auth) (
 	if !active || auth.instanceState == nil {
 		return runtimeCtx, releaseExecution, active
 	}
-	done := make(chan struct{})
-	tracked := m.refreshExecutions[auth.instanceState]
-	if tracked == nil {
-		tracked = make(map[chan struct{}]struct{})
-		m.refreshExecutions[auth.instanceState] = tracked
-	}
-	tracked[done] = struct{}{}
-
-	var once sync.Once
-	retiredAtRelease := false
-	release := func() bool {
-		once.Do(func() {
-			retiredAtRelease = releaseExecution()
-			m.mu.Lock()
-			delete(m.refreshExecutions[auth.instanceState], done)
-			if len(m.refreshExecutions[auth.instanceState]) == 0 {
-				delete(m.refreshExecutions, auth.instanceState)
-			}
-			close(done)
-			m.mu.Unlock()
-		})
-		return retiredAtRelease
-	}
-	return runtimeCtx, release, true
+	return runtimeCtx, m.refresh.leases.track(auth.instanceState, releaseExecution), true
 }
 
 func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *Auth, pendingUntil time.Time) {
@@ -423,7 +399,7 @@ func (m *Manager) refreshAuthExpected(ctx context.Context, id string, expected *
 		lockIDs := authRequestRefreshLockIDs(m.credentials.get(id), id)
 		m.mu.RUnlock()
 		var errLock error
-		lockedCtx, releaseRequestLocks, errLock = m.lockCredentialRefreshesContext(ctx, lockIDs)
+		lockedCtx, releaseRequestLocks, errLock = m.refresh.keys.lock(ctx, lockIDs)
 		if errLock != nil {
 			return
 		}
@@ -475,7 +451,7 @@ func (m *Manager) runScheduledRefresh(ctx, refreshCtx context.Context, job authR
 		if ChatGPTWebImportIntent(auth, ChatGPTWebImportSessionIntent) {
 			priority = RefreshPersistencePriorityImport
 		}
-		reservation, errReserve := m.refreshPersistence.Load().acquireContext(ctx, priority, auth.ID)
+		reservation, errReserve := m.refresh.persistence.Load().acquireContext(ctx, priority, auth.ID)
 		if errReserve != nil {
 			var authErr *Error
 			if errors.As(errReserve, &authErr) && authErr != nil && authErr.Code == "refresh_persist_backpressure" {
@@ -536,8 +512,8 @@ func (m *Manager) runScheduledRefresh(ctx, refreshCtx context.Context, job authR
 		updated = refreshInput
 	}
 	m.stampSuccessfulRefresh(updated, refreshBaseline, now)
-	if m.refreshApplyObserved != nil {
-		m.refreshApplyObserved(auth.ID)
+	if m.refresh.commit.applyObserved != nil {
+		m.refresh.commit.applyObserved(auth.ID)
 	}
 	if _, errUpdate := m.applyRefreshedAuthDurably(ctx, auth.Provider, auth, refreshBaseline, updated, pendingUntil); errUpdate != nil {
 		if IsCodexOAuthCredential(refreshBaseline) {
@@ -555,8 +531,8 @@ func (m *Manager) handleScheduledRefreshFailure(ctx context.Context, job authRef
 	if updated != nil && persistAuthUpdateForError(err) {
 		updated.NextRefreshAfter = time.Time{}
 		updated.UpdatedAt = now
-		if m.refreshApplyObserved != nil {
-			m.refreshApplyObserved(auth.ID)
+		if m.refresh.commit.applyObserved != nil {
+			m.refresh.commit.applyObserved(auth.ID)
 		}
 		if _, errUpdate := m.applyRefreshedAuthDurably(ctx, auth.Provider, auth, refreshBaseline, updated, pendingUntil); errUpdate != nil {
 			logEntryWithRequestID(ctx).WithField("auth_id", updated.ID).Warnf("failed to persist auth state after refresh error: %v", errUpdate)

@@ -47,11 +47,11 @@ func (metrics *chatGPTWebRequestRefreshMetrics) observeOutcome(outcome string) {
 	}
 }
 
-func (m *Manager) observeChatGPTWebRequestRefreshToken(failedAccessToken string, refreshed *Auth) {
-	if m == nil || strings.TrimSpace(failedAccessToken) == "" || authAccessToken(refreshed) != failedAccessToken {
+func (f *webRefreshFlights) observeToken(failedAccessToken string, refreshed *Auth) {
+	if f == nil || strings.TrimSpace(failedAccessToken) == "" || authAccessToken(refreshed) != failedAccessToken {
 		return
 	}
-	m.chatGPTWebRequestRefreshMetrics.observeOutcome(ChatGPTWebRequestRefreshOutcomeSameToken)
+	f.metrics.observeOutcome(ChatGPTWebRequestRefreshOutcomeSameToken)
 }
 
 // ChatGPTWebRequestRefreshSnapshot returns aggregate request-triggered refresh
@@ -60,21 +60,7 @@ func (m *Manager) ChatGPTWebRequestRefreshSnapshot() chatgptwebauth.RequestRefre
 	if m == nil {
 		return chatgptwebauth.RequestRefreshRuntimeSnapshot{}
 	}
-	snapshot := chatgptwebauth.RequestRefreshRuntimeSnapshot{
-		Received:          m.chatGPTWebRequestRefreshMetrics.received.Load(),
-		Queued:            max(0, m.chatGPTWebRequestRefreshMetrics.queued.Load()),
-		Running:           max(0, m.chatGPTWebRequestRefreshMetrics.running.Load()),
-		Deduplicated:      m.chatGPTWebRequestRefreshMetrics.deduplicated.Load(),
-		Succeeded:         m.chatGPTWebRequestRefreshMetrics.succeeded.Load(),
-		Failed:            m.chatGPTWebRequestRefreshMetrics.failed.Load(),
-		Backpressured:     m.chatGPTWebRequestRefreshMetrics.backpressured.Load(),
-		NoStart:           m.chatGPTWebRequestRefreshMetrics.noStart.Load(),
-		SameToken:         m.chatGPTWebRequestRefreshMetrics.sameToken.Load(),
-		ProbeSucceeded:    m.chatGPTWebRequestRefreshMetrics.probeSucceeded.Load(),
-		ProbeUnauthorized: m.chatGPTWebRequestRefreshMetrics.probeUnauthorized.Load(),
-		ProbeTransient:    m.chatGPTWebRequestRefreshMetrics.probeTransient.Load(),
-		DeadConfirmed:     m.chatGPTWebRequestRefreshMetrics.deadConfirmed.Load(),
-	}
+	snapshot := m.refresh.web.metrics.snapshot()
 	if m.scheduler != nil {
 		m.scheduler.mu.RLock()
 		for _, count := range m.scheduler.requestRefreshBlocks {
@@ -85,4 +71,22 @@ func (m *Manager) ChatGPTWebRequestRefreshSnapshot() chatgptwebauth.RequestRefre
 		m.scheduler.mu.RUnlock()
 	}
 	return snapshot
+}
+
+func (metrics *chatGPTWebRequestRefreshMetrics) snapshot() chatgptwebauth.RequestRefreshRuntimeSnapshot {
+	return chatgptwebauth.RequestRefreshRuntimeSnapshot{
+		Received:          metrics.received.Load(),
+		Queued:            max(0, metrics.queued.Load()),
+		Running:           max(0, metrics.running.Load()),
+		Deduplicated:      metrics.deduplicated.Load(),
+		Succeeded:         metrics.succeeded.Load(),
+		Failed:            metrics.failed.Load(),
+		Backpressured:     metrics.backpressured.Load(),
+		NoStart:           metrics.noStart.Load(),
+		SameToken:         metrics.sameToken.Load(),
+		ProbeSucceeded:    metrics.probeSucceeded.Load(),
+		ProbeUnauthorized: metrics.probeUnauthorized.Load(),
+		ProbeTransient:    metrics.probeTransient.Load(),
+		DeadConfirmed:     metrics.deadConfirmed.Load(),
+	}
 }

@@ -129,20 +129,14 @@ func (m *Manager) waitForRefreshExecutions(auth *Auth) {
 	if m == nil || auth == nil || auth.instanceState == nil {
 		return
 	}
-	waitTimeout := m.refreshCleanupWait
+	waitTimeout := m.refresh.leases.waitLimit
 	if waitTimeout <= 0 {
 		waitTimeout = refreshShutdownTimeout
 	}
 	timer := time.NewTimer(waitTimeout)
 	defer timer.Stop()
 	for {
-		m.mu.RLock()
-		tracked := m.refreshExecutions[auth.instanceState]
-		wait := make([]<-chan struct{}, 0, len(tracked))
-		for done := range tracked {
-			wait = append(wait, done)
-		}
-		m.mu.RUnlock()
+		wait := m.refresh.leases.pending(auth.instanceState)
 		if len(wait) == 0 {
 			return
 		}

@@ -41,7 +41,7 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 	}
 	lock, alreadyHeld := authRequestRefreshLockFromContext(ctx, m, id)
 	if !alreadyHeld {
-		lockedCtx, releaseLocks, errLock := m.lockCredentialRefreshesContext(ctx, lockIDs)
+		lockedCtx, releaseLocks, errLock := m.refresh.keys.lock(ctx, lockIDs)
 		if errLock != nil {
 			return nil, errLock
 		}
@@ -173,10 +173,10 @@ func (m *Manager) runRequestRefresh(ctx, refreshCtx context.Context, request req
 			errRefresh = errors.New("chatgpt-web executor cannot validate a replacement access token")
 			updated = nil
 		} else {
-			m.observeChatGPTWebRequestRefreshToken(failedAccessToken, updated)
+			m.refresh.web.observeToken(failedAccessToken, updated)
 			updated, errRefresh = validator.ValidateUnauthorizedRequestRefresh(refreshCtx, failedAccessToken, baseline, updated)
 			if errRefresh == nil {
-				m.chatGPTWebRequestRefreshMetrics.observeOutcome(ChatGPTWebRequestRefreshOutcomeProbeSucceeded)
+				m.refresh.web.metrics.observeOutcome(ChatGPTWebRequestRefreshOutcomeProbeSucceeded)
 			}
 		}
 	}
@@ -311,7 +311,7 @@ func (m *Manager) validateExistingChatGPTWebUnauthorizedRefresh(
 	if !ok || validator == nil {
 		return nil, errors.New("chatgpt-web executor cannot validate a replacement access token")
 	}
-	m.observeChatGPTWebRequestRefreshToken(failedAccessToken, current)
+	m.refresh.web.observeToken(failedAccessToken, current)
 	validated, errValidate := validator.ValidateUnauthorizedRequestRefresh(
 		ctx,
 		failedAccessToken,
@@ -319,7 +319,7 @@ func (m *Manager) validateExistingChatGPTWebUnauthorizedRefresh(
 		current,
 	)
 	if errValidate == nil {
-		m.chatGPTWebRequestRefreshMetrics.observeOutcome(ChatGPTWebRequestRefreshOutcomeProbeSucceeded)
+		m.refresh.web.metrics.observeOutcome(ChatGPTWebRequestRefreshOutcomeProbeSucceeded)
 	} else {
 		errValidate = m.reportProxyFailure(ctx, current, errValidate)
 	}

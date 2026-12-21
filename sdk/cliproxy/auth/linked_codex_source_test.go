@@ -458,14 +458,14 @@ func waitForRequestRefreshLockUsers(t *testing.T, manager *Manager, id string, m
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		manager.requestRefreshLocksMu.Lock()
-		value, _ := manager.requestRefreshLocks.Load(id)
+		manager.refresh.keys.mu.Lock()
+		value, _ := manager.refresh.keys.byID.Load(id)
 		lock, _ := value.(*authRequestRefreshLock)
 		active := 0
 		if lock != nil {
 			active = lock.active
 		}
-		manager.requestRefreshLocksMu.Unlock()
+		manager.refresh.keys.mu.Unlock()
 		if active >= minimum {
 			return
 		}

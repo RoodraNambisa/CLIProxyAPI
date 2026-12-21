@@ -294,7 +294,7 @@ func (coordinator *resultPersistenceCoordinator) persist(work *resultPersistence
 		return
 	}
 	for {
-		admission := coordinator.manager.refreshPersistence.Load()
+		admission := coordinator.manager.refresh.persistence.Load()
 		reservation, errReserve := admission.acquireContext(
 			coordinator.ctx,
 			RefreshPersistencePriorityMaintenance,
@@ -315,7 +315,7 @@ func (coordinator *resultPersistenceCoordinator) persist(work *resultPersistence
 			return
 		}
 
-		retryAdmission := coordinator.manager.refreshPersistence.Load() != admission
+		retryAdmission := coordinator.manager.refresh.persistence.Load() != admission
 		var (
 			persisted  bool
 			terminal   bool

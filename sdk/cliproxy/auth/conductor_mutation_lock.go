@@ -191,7 +191,7 @@ func (m *Manager) lockPersistKeysContext(ctx context.Context, ids ...string) (fu
 	if err != nil {
 		return nil, err
 	}
-	if !m.refreshPersistenceCoordinatorMatchesContext(ctx) {
+	if !m.refresh.matchesStore(ctx) {
 		unlock()
 		return nil, errRefreshPersistenceStoreChanged
 	}

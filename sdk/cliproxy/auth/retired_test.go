@@ -1627,7 +1627,7 @@ func TestManagerLoad_RetiredGeminiCLICleansRuntimeSideEffects(t *testing.T) {
 	loop := newAuthAutoRefreshLoop(manager, time.Hour, 1)
 	loop.upsert(authID, time.Now().Add(time.Hour))
 	manager.mu.Lock()
-	manager.refreshLoop = loop
+	manager.refresh.loop = loop
 	manager.mu.Unlock()
 
 	store.mu.Lock()
@@ -2441,7 +2441,7 @@ func TestManagerRefreshJobClearsOnlyItsPendingBackoffDuringCleanup(t *testing.T)
 	manager.beginSessionCleanup(authID)
 	currentLoop := newAuthAutoRefreshLoop(manager, time.Second, 1)
 	manager.mu.Lock()
-	manager.refreshLoop = currentLoop
+	manager.refresh.loop = currentLoop
 	manager.mu.Unlock()
 	manager.refreshAuthJob(t.Context(), job)
 	current, ok := manager.GetByID(authID)
@@ -2486,7 +2486,7 @@ func TestManagerRefreshJobDoesNotDelayReplacementAuth(t *testing.T) {
 	}
 	currentLoop := newAuthAutoRefreshLoop(manager, time.Second, 1)
 	manager.mu.Lock()
-	manager.refreshLoop = currentLoop
+	manager.refresh.loop = currentLoop
 	manager.mu.Unlock()
 	manager.refreshAuthJob(t.Context(), job)
 	current, ok := manager.GetByID(authID)
@@ -2519,7 +2519,7 @@ func TestManagerRefreshJobWithoutExecutorReschedulesCurrentLoop(t *testing.T) {
 	}
 	currentLoop := newAuthAutoRefreshLoop(manager, time.Second, 1)
 	manager.mu.Lock()
-	manager.refreshLoop = currentLoop
+	manager.refresh.loop = currentLoop
 	manager.mu.Unlock()
 
 	manager.refreshAuthJob(t.Context(), job)
@@ -2547,7 +2547,7 @@ func TestManagerClearRefreshPendingJobReschedulesCurrentLoop(t *testing.T) {
 	}
 	currentLoop := newAuthAutoRefreshLoop(manager, time.Second, 1)
 	manager.mu.Lock()
-	manager.refreshLoop = currentLoop
+	manager.refresh.loop = currentLoop
 	manager.mu.Unlock()
 
 	manager.clearRefreshPendingJob(job)

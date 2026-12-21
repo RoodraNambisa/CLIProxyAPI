@@ -430,8 +430,8 @@ func TestChatGPTWebRefreshPersistenceOutlivesAcquisitionDeadline(t *testing.T) {
 func TestChatGPTWebRefreshCommitRetriesAfterPersistLockContention(t *testing.T) {
 	store := &chatGPTWebRefreshPersistenceStore{}
 	manager := NewManager(store, nil, nil)
-	manager.refreshCommitAttemptTimeout = 25 * time.Millisecond
-	manager.refreshCommitMaxAttempts = 3
+	manager.refresh.commit.attemptTimeout = 25 * time.Millisecond
+	manager.refresh.commit.maxAttempts = 3
 
 	installed, errRegister := manager.Register(t.Context(), &Auth{
 		ID:       "refresh-commit-retry",
@@ -458,7 +458,7 @@ func TestChatGPTWebRefreshCommitRetriesAfterPersistLockContention(t *testing.T) 
 	}()
 
 	firstRetry := make(chan struct{}, 1)
-	manager.refreshCommitRetryObserved = func(id string, attempt int) {
+	manager.refresh.commit.retryObserved = func(id string, attempt int) {
 		if id == installed.ID && attempt == 1 {
 			firstRetry <- struct{}{}
 		}
@@ -511,8 +511,8 @@ func TestChatGPTWebRefreshCommitRetriesAfterPersistLockContention(t *testing.T) 
 func TestChatGPTWebRefreshPersistenceWaitDoesNotConsumeCommitTimeout(t *testing.T) {
 	store := &chatGPTWebRefreshPersistenceStore{}
 	manager := NewManager(store, nil, nil)
-	manager.refreshCommitAttemptTimeout = 25 * time.Millisecond
-	manager.refreshCommitMaxAttempts = 1
+	manager.refresh.commit.attemptTimeout = 25 * time.Millisecond
+	manager.refresh.commit.maxAttempts = 1
 
 	firstStarted := make(chan struct{})
 	releaseFirst := make(chan struct{})
@@ -559,7 +559,7 @@ func TestChatGPTWebRefreshPersistenceWaitDoesNotConsumeCommitTimeout(t *testing.
 		}
 		time.Sleep(time.Millisecond)
 	}
-	time.Sleep(2 * manager.refreshCommitAttemptTimeout)
+	time.Sleep(2 * manager.refresh.commit.attemptTimeout)
 	select {
 	case <-secondStarted:
 		t.Fatal("second refresh entered the store before serialized execution was available")
@@ -605,7 +605,7 @@ func TestChatGPTWebRefreshPersistenceBackpressureKeepsCredentialRecoverable(t *t
 	if errRegister != nil {
 		t.Fatal(errRegister)
 	}
-	coordinator := manager.refreshPersistence.Load()
+	coordinator := manager.refresh.persistence.Load()
 	coordinator.queueLimit = 1
 	activeReservation, errAcquire := coordinator.acquireContext(
 		t.Context(),
@@ -673,8 +673,8 @@ func TestChatGPTWebRefreshPersistenceBackpressureKeepsCredentialRecoverable(t *t
 func TestChatGPTWebRefreshCommitFailureMarksCredentialUnavailable(t *testing.T) {
 	store := &chatGPTWebRefreshPersistenceStore{}
 	manager := NewManager(store, nil, nil)
-	manager.refreshCommitAttemptTimeout = 20 * time.Millisecond
-	manager.refreshCommitMaxAttempts = 2
+	manager.refresh.commit.attemptTimeout = 20 * time.Millisecond
+	manager.refresh.commit.maxAttempts = 2
 
 	installed, errRegister := manager.Register(t.Context(), &Auth{
 		ID:       "refresh-commit-failure",
@@ -746,8 +746,8 @@ func TestChatGPTWebRefreshCommitFailureMarksCredentialUnavailable(t *testing.T) 
 func TestChatGPTWebCodexSourceCommitFailureRemainsRetryable(t *testing.T) {
 	store := &chatGPTWebRefreshPersistenceStore{}
 	manager := NewManager(store, nil, nil)
-	manager.refreshCommitAttemptTimeout = 20 * time.Millisecond
-	manager.refreshCommitMaxAttempts = 2
+	manager.refresh.commit.attemptTimeout = 20 * time.Millisecond
+	manager.refresh.commit.maxAttempts = 2
 
 	installed, errRegister := manager.Register(t.Context(), &Auth{
 		ID:       "refresh-commit-codex-source",

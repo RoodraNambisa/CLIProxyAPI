@@ -58,16 +58,16 @@ func (m *Manager) commitChatGPTWebRefreshDurably(
 			reservation.release()
 		}
 	}()
-	attemptTimeout := m.refreshCommitAttemptTimeout
+	attemptTimeout := m.refresh.commit.attemptTimeout
 	if attemptTimeout <= 0 {
 		attemptTimeout = refreshCommitTimeout
 	}
-	maxAttempts := m.refreshCommitMaxAttempts
+	maxAttempts := m.refresh.commit.maxAttempts
 	if maxAttempts <= 0 {
 		maxAttempts = refreshCommitAttempts
 	}
 	for {
-		currentCoordinator := m.refreshPersistence.Load()
+		currentCoordinator := m.refresh.persistence.Load()
 		if reservation == nil || reservation.coordinator != currentCoordinator {
 			if reservationOwned {
 				reservation.release()
@@ -75,7 +75,7 @@ func (m *Manager) commitChatGPTWebRefreshDurably(
 			}
 			acquired, errReserve := currentCoordinator.acquireContext(baseCtx, priority, expected.ID)
 			if errReserve != nil {
-				if m.refreshPersistence.Load() != currentCoordinator {
+				if m.refresh.persistence.Load() != currentCoordinator {
 					reservation = nil
 					continue
 				}
@@ -91,7 +91,7 @@ func (m *Manager) commitChatGPTWebRefreshDurably(
 
 		commitBaseCtx := reservation.context(baseCtx)
 		commitBaseCtx = withRefreshPersistenceCoordinatorExpectation(commitBaseCtx, currentCoordinator)
-		if m.refreshPersistence.Load() != currentCoordinator {
+		if m.refresh.persistence.Load() != currentCoordinator {
 			continue
 		}
 
@@ -123,12 +123,12 @@ func (m *Manager) commitChatGPTWebRefreshDurably(
 				}
 				return nil, errCommit
 			}
-			if attempt < maxAttempts && m.refreshCommitRetryObserved != nil {
-				m.refreshCommitRetryObserved(expected.ID, attempt)
+			if attempt < maxAttempts && m.refresh.commit.retryObserved != nil {
+				m.refresh.commit.retryObserved(expected.ID, attempt)
 			}
 		}
 		if storeChanged {
-			if m.refreshPersistence.Load() == currentCoordinator {
+			if m.refresh.persistence.Load() == currentCoordinator {
 				return nil, errRefreshPersistenceStoreChanged
 			}
 			continue
@@ -383,11 +383,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	m.installAuthLocked(id, updatedClone)
 	confirmCodexRenewal(ctx, refreshBaseline, updatedClone)
 	if strings.EqualFold(strings.TrimSpace(updatedClone.Provider), "chatgpt-web") {
-		if lockValue, ok := m.requestRefreshLocks.Load(id); ok {
-			if requestLock, _ := lockValue.(*authRequestRefreshLock); requestLock != nil {
-				requestLock.remember(updatedClone.Provider, expected, updatedClone)
-			}
-		}
+		m.refresh.keys.rememberIfActive(id, expected, updatedClone)
 	}
 	m.mu.Unlock()
 

@@ -13,7 +13,6 @@ import (
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/fillorder"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
-	"golang.org/x/sync/singleflight"
 )
 
 // ProviderExecutor defines the contract required by Manager to execute provider calls.
@@ -253,36 +252,15 @@ type Manager struct {
 	// Optional structured proxy resolver injected by the host service.
 	proxyResolver ProxyResolver
 
-	// Auto refresh state
-	refreshCancel      context.CancelFunc
-	refreshLoop        *authAutoRefreshLoop
-	refreshExecutions  map[*authInstanceState]map[chan struct{}]struct{}
-	refreshCleanupWait time.Duration
-	// requestRefreshLocks serializes request-time provider refreshes by auth ID.
-	requestRefreshLocksMu           sync.Mutex
-	requestRefreshLocks             sync.Map
-	requestRefreshFlights           singleflight.Group
-	requestPrepareFlights           singleflight.Group
-	chatGPTWebRefreshMu             sync.Mutex
-	chatGPTWebRefreshes             map[string]*chatGPTWebRequestRefreshFlight
-	chatGPTWebRequestRefreshMetrics chatGPTWebRequestRefreshMetrics
-
+	refresh                      refreshCoordinatorState
 	writes                       persistenceGate
 	chatGPTWebDependencyMutation contextMutex
 	// persistedSnapshotRefresh serializes authoritative store enumeration. The
 	// first waiter refreshes the incremental indexes; later waiters reuse them.
 	persistedSnapshotRefresh contextMutex
-	// refreshApplyObserved is used by refresh tests to pause before durable commit.
-	refreshApplyObserved func(string)
-	// refreshCommitAttemptTimeout and refreshCommitMaxAttempts override commit policy in tests.
-	refreshCommitAttemptTimeout time.Duration
-	refreshCommitMaxAttempts    int
-	// refreshCommitRetryObserved is used by tests to observe a failed commit attempt.
-	refreshCommitRetryObserved func(string, int)
-	refreshPersistence         atomic.Pointer[refreshPersistenceCoordinator]
-	resultPersistence          *resultPersistenceCoordinator
-	resultMutationLocks        [resultPersistenceLockStripes]sync.Mutex
-	producers                  resultProducerGroup
+	resultPersistence        *resultPersistenceCoordinator
+	resultMutationLocks      [resultPersistenceLockStripes]sync.Mutex
+	producers                resultProducerGroup
 	// schedulerRouteRefreshMu coalesces the rare registry/scheduler repair path.
 	schedulerRouteRefreshMu       sync.Mutex
 	schedulerRouteRefreshedAt     map[string]time.Time
@@ -304,19 +282,16 @@ func newManagerWithRegistry(store Store, selector Selector, hook Hook, models ma
 		hook = NoopHook{}
 	}
 	manager := &Manager{
-		models:                      models,
-		modelStatus:                 models,
-		store:                       store,
-		executors:                   make(map[string]ProviderExecutor),
-		selector:                    selector,
-		credentials:                 newCredentialDirectory(),
-		storeRevision:               1,
-		refreshExecutions:           make(map[*authInstanceState]map[chan struct{}]struct{}),
-		refreshCleanupWait:          refreshShutdownTimeout,
-		refreshCommitAttemptTimeout: refreshCommitTimeout,
-		refreshCommitMaxAttempts:    refreshCommitAttempts,
-		schedulerRouteRefreshedAt:   make(map[string]time.Time),
-		modelPoolOffsets:            make(map[string]int),
+		models:                    models,
+		modelStatus:               models,
+		store:                     store,
+		executors:                 make(map[string]ProviderExecutor),
+		selector:                  selector,
+		credentials:               newCredentialDirectory(),
+		storeRevision:             1,
+		refresh:                   refreshCoordinatorState{commit: refreshCommitPolicy{attemptTimeout: refreshCommitTimeout, maxAttempts: refreshCommitAttempts}},
+		schedulerRouteRefreshedAt: make(map[string]time.Time),
+		modelPoolOffsets:          make(map[string]int),
 	}
 	manager.hookValue.Store(hookState{hook: hook})
 	// atomic.Value requires non-nil initial value.
@@ -328,7 +303,7 @@ func newManagerWithRegistry(store Store, selector Selector, hook Hook, models ma
 	manager.scheduler.requestLimiter.traffic = manager.admission
 	manager.executionMetrics = &cliproxyexecutor.RequestExecutionMetrics{}
 	manager.responseModelStats.since = time.Now().UTC()
-	manager.refreshPersistence.Store(newRefreshPersistenceCoordinator(store))
+	manager.refresh.persistence.Store(newRefreshPersistenceCoordinator(store))
 	manager.resultPersistence = newResultPersistenceCoordinator(manager)
 	return manager
 }
@@ -461,7 +436,7 @@ func (m *Manager) SetStore(store Store) {
 	defer unlockBarrier()
 	m.mu.Lock()
 	m.store = store
-	previousCoordinator := m.refreshPersistence.Swap(newRefreshPersistenceCoordinator(store))
+	previousCoordinator := m.refresh.persistence.Swap(newRefreshPersistenceCoordinator(store))
 	m.storeRevision++
 	// Switching the credential store invalidates positive observations, even
 	// if the next store loads a byte-for-byte copy. Never unblock a spent grant.

@@ -808,7 +808,7 @@ func TestChatGPTWebUnauthorizedRefreshBackpressureTemporarilyExcludesOnlyFailedC
 		defer registry.GetGlobalRegistry().UnregisterClient(auth.ID)
 	}
 
-	coordinator := manager.refreshPersistence.Load()
+	coordinator := manager.refresh.persistence.Load()
 	coordinator.queueLimit = 0
 	active, errActive := coordinator.acquireContext(t.Context(), RefreshPersistencePrioritySession, "capacity-blocker")
 	if errActive != nil {
@@ -927,9 +927,9 @@ func TestChatGPTWebUnauthorizedBackgroundRefreshIsSingleflight(t *testing.T) {
 		close(releaseRefresh)
 		t.Fatalf("request refresh blocks = %d, want one shared block", blocks)
 	}
-	manager.chatGPTWebRefreshMu.Lock()
-	activeFlights := len(manager.chatGPTWebRefreshes)
-	manager.chatGPTWebRefreshMu.Unlock()
+	manager.refresh.web.mu.Lock()
+	activeFlights := len(manager.refresh.web.active)
+	manager.refresh.web.mu.Unlock()
 	if activeFlights != 1 {
 		close(releaseRefresh)
 		t.Fatalf("active ChatGPT Web refresh flights = %d, want 1", activeFlights)
@@ -1340,7 +1340,7 @@ func TestChatGPTWebUnauthorizedRefreshUsesBackgroundResultInstalledBeforeLock(t 
 	if saved == nil || !chatGPTWebRefreshLineageMatches(primary, saved) {
 		t.Fatalf("background refresh lineage = %#v", saved)
 	}
-	if _, exists := manager.requestRefreshLocks.Load(primary.ID); exists {
+	if _, exists := manager.refresh.keys.byID.Load(primary.ID); exists {
 		t.Fatal("request refresh lock existed before the request-time refresh")
 	}
 
@@ -1385,7 +1385,7 @@ func TestChatGPTWebUnauthorizedRefreshUsesTransitiveBackgroundResult(t *testing.
 	if !chatGPTWebRefreshLineageMatches(primary, third) {
 		t.Fatalf("transitive refresh lineage = primary:%q third:%q", primary.requestRefreshFamilyID, third.requestRefreshFamilyID)
 	}
-	if _, exists := manager.requestRefreshLocks.Load(primary.ID); exists {
+	if _, exists := manager.refresh.keys.byID.Load(primary.ID); exists {
 		t.Fatal("request refresh lock existed before the request-time refresh")
 	}
 
@@ -1606,7 +1606,7 @@ func TestChatGPTWebUnauthorizedRefreshWaitersReuseSingleflightResult(t *testing.
 	if executor.refreshCalls != 1 {
 		t.Fatalf("refresh calls = %d, want 1", executor.refreshCalls)
 	}
-	if _, exists := manager.requestRefreshLocks.Load(primary.ID); exists {
+	if _, exists := manager.refresh.keys.byID.Load(primary.ID); exists {
 		t.Fatal("inactive request refresh lock was retained")
 	}
 }
@@ -1670,14 +1670,14 @@ func TestChatGPTWebUnauthorizedRefreshSurvivesLeaderCancellationForWaiter(t *tes
 	case <-time.After(5 * time.Second):
 		t.Fatal("waiter did not join the shared refresh")
 	}
-	lockValue, ok := manager.requestRefreshLocks.Load(primary.ID)
+	lockValue, ok := manager.refresh.keys.byID.Load(primary.ID)
 	lock, _ := lockValue.(*authRequestRefreshLock)
 	if !ok || lock == nil {
 		t.Fatal("shared refresh lock is missing")
 	}
-	manager.requestRefreshLocksMu.Lock()
+	manager.refresh.keys.mu.Lock()
 	active := lock.active
-	manager.requestRefreshLocksMu.Unlock()
+	manager.refresh.keys.mu.Unlock()
 	if active != 1 {
 		t.Fatalf("active refresh workers = %d, want one shared worker", active)
 	}
@@ -1838,7 +1838,7 @@ func TestChatGPTWebUnauthorizedRefreshWaitersShareTransientFailure(t *testing.T)
 	if executor.refreshCalls != 1 {
 		t.Fatalf("refresh calls = %d, want one shared attempt", executor.refreshCalls)
 	}
-	if _, exists := manager.requestRefreshLocks.Load(primary.ID); exists {
+	if _, exists := manager.refresh.keys.byID.Load(primary.ID); exists {
 		t.Fatal("inactive failed request refresh lock was retained")
 	}
 

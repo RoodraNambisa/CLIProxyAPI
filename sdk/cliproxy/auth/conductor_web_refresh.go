@@ -105,7 +105,7 @@ func (m *Manager) wrapChatGPTWebUnauthorizedRequestError(ctx context.Context, au
 		return err
 	}
 	if m != nil && isUnauthorizedError(err) {
-		m.chatGPTWebRequestRefreshMetrics.received.Add(1)
+		m.refresh.web.metrics.received.Add(1)
 	}
 	var lifecycleProvider interface {
 		ChatGPTWebLifecycleError() *chatgptwebauth.AuthError
@@ -118,13 +118,13 @@ func (m *Manager) wrapChatGPTWebUnauthorizedRequestError(ctx context.Context, au
 			reason := chatgptwebauth.SafeLifecycleReason(lifecycle.Code)
 			if reason != "account_deleted" && reason != "account_deactivated" {
 				if m != nil {
-					m.chatGPTWebRequestRefreshMetrics.noStart.Add(1)
+					m.refresh.web.metrics.noStart.Add(1)
 				}
 				return wrapChatGPTWebUnauthorizedRequestErrorWithResultPolicy(err, nil, false)
 			}
 			if m != nil {
-				m.chatGPTWebRequestRefreshMetrics.noStart.Add(1)
-				m.chatGPTWebRequestRefreshMetrics.deadConfirmed.Add(1)
+				m.refresh.web.metrics.noStart.Add(1)
+				m.refresh.web.metrics.deadConfirmed.Add(1)
 			}
 			if m == nil || auth == nil || !isNativeChatGPTWebCredentialAuth(auth) {
 				return wrapChatGPTWebUnauthorizedRequestError(err, nil)
@@ -138,13 +138,13 @@ func (m *Manager) wrapChatGPTWebUnauthorizedRequestError(ctx context.Context, au
 	}
 	if auth == nil {
 		if m != nil {
-			m.chatGPTWebRequestRefreshMetrics.noStart.Add(1)
+			m.refresh.web.metrics.noStart.Add(1)
 		}
 		return wrapChatGPTWebUnauthorizedRequestError(err, nil)
 	}
 	if !isNativeChatGPTWebCredentialAuth(auth) || !auth.LifecycleRefreshable() {
 		if m != nil {
-			m.chatGPTWebRequestRefreshMetrics.noStart.Add(1)
+			m.refresh.web.metrics.noStart.Add(1)
 		}
 		// There is no safe refresh flight for this credential. Let normal result
 		// mutation persist a cooldown instead of leaving the credential ready.
@@ -162,7 +162,7 @@ func (m *Manager) wrapChatGPTWebUnauthorizedRequestError(ctx context.Context, au
 		}
 		_, errStart := m.startChatGPTWebRequestRefreshFlight(refreshCtx, refreshAuth.ID, failedAccessToken, refreshAuth, true)
 		if errStart != nil {
-			m.chatGPTWebRequestRefreshMetrics.noStart.Add(1)
+			m.refresh.web.metrics.noStart.Add(1)
 			if !errors.Is(errStart, context.Canceled) {
 				m.markChatGPTWebUnauthorizedRefreshFailure(refreshAuth, failedAccessToken)
 			}

@@ -71,7 +71,7 @@ func (m *Manager) refreshOAuthIfCurrent(ctx context.Context, expected *Auth, con
 	if err := checkRefreshSource(expected, conversion); err != nil {
 		return nil, err
 	}
-	ctx, unlock, err := m.lockCredentialRefreshesContext(ctx, authRequestRefreshLockIDs(expected, expected.ID))
+	ctx, unlock, err := m.refresh.keys.lock(ctx, authRequestRefreshLockIDs(expected, expected.ID))
 	if err != nil {
 		return nil, err
 	}

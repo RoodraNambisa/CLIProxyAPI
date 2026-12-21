@@ -195,7 +195,7 @@ func (m *Manager) closeExecutors(executors []ProviderExecutor) {
 	if m.resultPersistence != nil {
 		m.resultPersistence.close()
 	}
-	m.refreshPersistence.Load().close()
+	m.refresh.persistence.Load().close()
 	m.closeRoundTripperProvider()
 	life.finish(closeErr)
 }
