@@ -30,7 +30,7 @@ func (view credentialView) disclosure(latest *config.Config) accountDisclosure {
 
 func (h *Handler) accountDisclosure(c *gin.Context, view credentialView) (accountDisclosure, bool) {
 	latest := h.credentialView()
-	if latest.cache != view.cache {
+	if latest.binding != view.binding {
 		c.JSON(http.StatusConflict, gin.H{"error": "credential directory changed; refresh and retry"})
 		return accountDisclosure{}, false
 	}

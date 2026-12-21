@@ -19,7 +19,8 @@ var errCredentialOwnerChanged = errors.New("credential owner changed")
 type credentialResources struct {
 	dependencies managementContextMutex
 	routing      routingBoardCache
-	views        atomic.Pointer[credentialViewCache]
+	binding      atomic.Pointer[credentialBinding]
+	planUsageURL string
 	tokenWrites  sync.Mutex
 }
 

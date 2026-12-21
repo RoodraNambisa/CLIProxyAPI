@@ -322,7 +322,7 @@ func TestAuthFilesPaginationReusesQueriesAndIgnoresOpaqueCredentialRotation(t *t
 	if first.Code != http.StatusOK {
 		t.Fatalf("first page status=%d body=%s", first.Code, first.Body.String())
 	}
-	cache := &h.credentialView().cache.pages
+	cache := &h.credentialView().binding.pages
 	cache.mu.Lock()
 	if cache.lru == nil {
 		cache.mu.Unlock()

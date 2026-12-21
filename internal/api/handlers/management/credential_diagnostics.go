@@ -30,11 +30,11 @@ func (d *credentialDiagnostics) selectAuth(a *coreauth.Auth) {
 }
 
 func (d *credentialDiagnostics) bound() bool {
-	if d.resources.views.Load() != d.cache || d.resources.routing.generation.Load() != d.cache.generation || d.publication != nil && d.publication.Load() != d.config {
+	if d.resources.binding.Load() != d.binding || d.resources.routing.generation.Load() != d.binding.generation || d.publication != nil && d.publication.Load() != d.config {
 		return false
 	}
 	_, revision := d.manager.CredentialStoreSnapshot()
-	return revision == d.cache.storeRevision
+	return revision == d.binding.storeRevision
 }
 
 func (d *credentialDiagnostics) current() bool {
@@ -57,7 +57,7 @@ func (d *credentialDiagnostics) writeConflict(c *gin.Context) {
 }
 
 func (d *credentialDiagnostics) writeContext(ctx context.Context) context.Context {
-	return d.manager.WithCredentialStoreRevision(ctx, d.cache.storeRevision)
+	return d.manager.WithCredentialStoreRevision(ctx, d.binding.storeRevision)
 }
 
 func (d *credentialDiagnostics) reportManagementProxyFailure(ctx context.Context, auth *coreauth.Auth, err error) error {
@@ -65,4 +65,12 @@ func (d *credentialDiagnostics) reportManagementProxyFailure(ctx context.Context
 		return err
 	}
 	return d.manager.ReportProxyFailure(ctx, auth, err)
+}
+
+// The request ends on caller cancellation or retirement of its binding.
+// Stop the callback at completion so a long-lived binding holds no requests.
+func (d *credentialDiagnostics) context(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(d.binding.lifetime, cancel)
+	return ctx, func() { stop(); cancel() }
 }

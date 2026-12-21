@@ -123,7 +123,7 @@ func (view credentialView) authFileProxyRouteAndURL(auth *coreauth.Auth, summary
 		// Userinfo, paths and query strings can contain proxy credentials.
 		result.Address = parsed.Scheme + "://" + parsed.Host
 	}
-	result.ID = view.cache.checks.routeID(result.Mode == "inherit", auth.ID, revision, coreauth.ChatGPTWebCredentialUID(auth), preview.URL, preview.BindingID, preview.Source)
+	result.ID = view.binding.checks.routeID(result.Mode == "inherit", auth.ID, revision, coreauth.ChatGPTWebCredentialUID(auth), preview.URL, preview.BindingID, preview.Source)
 	if binding := summary.proxyBinding; binding != nil && preview.BindingID != "" && binding.BindingID == preview.BindingID {
 		result.Pool = binding.Pool
 		result.IP, result.Location = binding.IP, binding.Location
@@ -132,7 +132,7 @@ func (view credentialView) authFileProxyRouteAndURL(auth *coreauth.Auth, summary
 			result.Error = "check_failed"
 		}
 	}
-	if cached, found := view.cache.checks.load(result.ID); found && result.Error != "proxy_unavailable" && (result.CheckedAt == nil || cached.CheckedAt.After(*result.CheckedAt)) {
+	if cached, found := view.binding.checks.load(result.ID); found && result.Error != "proxy_unavailable" && (result.CheckedAt == nil || cached.CheckedAt.After(*result.CheckedAt)) {
 		result.IP, result.Location, result.CheckedAt, result.OK, result.Error = cached.IP, cached.Location, cached.CheckedAt, cached.OK, cached.Error
 	}
 	return result, preview.URL
@@ -191,13 +191,13 @@ func (h *Handler) CheckAuthFileProxy(c *gin.Context) {
 	}
 	current, ok := manager.CurrentAuthInstallation(auth)
 	latest := h.credentialView()
-	if !ok || latest.cache != view.cache || latest.authFileProxyRoute(current, latest.authFileRuntimeSummary(current)).ID != route.ID {
+	if !ok || latest.binding != view.binding || latest.authFileProxyRoute(current, latest.authFileRuntimeSummary(current)).ID != route.ID {
 		c.JSON(http.StatusConflict, gin.H{"error": "credential or proxy route changed; refresh and retry"})
 		return
 	}
 	now := time.Now().UTC()
 	route.IP, route.Location, route.CheckedAt, route.OK = trace.IP, trace.Location, &now, &trace.OK
 	route.Error = trace.Error
-	view.cache.checks.store(route)
+	view.binding.checks.store(route)
 	c.JSON(http.StatusOK, gin.H{"proxy_route": route})
 }

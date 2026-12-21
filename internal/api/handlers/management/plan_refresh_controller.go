@@ -23,10 +23,10 @@ func (ctrl *planRefreshController) start(mode string, startedAt time.Time) (code
 	if ctrl.task.Running {
 		return ctrl.snapshotLocked(), nil, false
 	}
-	var ids, names []string
+	var targets []planRefreshTarget
 	if mode == codexPlanTypeRefreshModeFailed {
-		ids, names = codexPlanTypeRefreshFailedTargets(ctrl.task.Results)
-		if len(ids) == 0 && len(names) == 0 {
+		targets = failedPlanTargets(ctrl.task.Results)
+		if len(targets) == 0 {
 			return ctrl.snapshotLocked(), nil, true
 		}
 	}
@@ -34,7 +34,7 @@ func (ctrl *planRefreshController) start(mode string, startedAt time.Time) (code
 	ctrl.task = codexPlanTypeRefreshTask{
 		State: codexPlanTypeRefreshStateRunning, Running: true, Mode: mode, StartedAt: startedAt,
 		Results: make([]codexPlanTypeRefreshResult, 0), cancelCh: make(chan struct{}), doneCh: done,
-		targetAuthIDs: ids, targetNames: names,
+		retryTargets: targets,
 	}
 	return ctrl.snapshotLocked(), done, true
 }
@@ -109,8 +109,7 @@ func (ctrl *planRefreshController) snapshotLocked() codexPlanTypeRefreshTask {
 	} else {
 		snapshot.Results = append([]codexPlanTypeRefreshResult(nil), snapshot.Results...)
 	}
-	snapshot.targetAuthIDs = nil
-	snapshot.targetNames = nil
+	snapshot.retryTargets = nil
 	snapshot.resumeCh = nil
 	snapshot.cancelCh = nil
 	snapshot.doneCh = nil
@@ -119,95 +118,58 @@ func (ctrl *planRefreshController) snapshotLocked() codexPlanTypeRefreshTask {
 	return snapshot
 }
 
-func codexPlanTypeRefreshFailedTargets(results []codexPlanTypeRefreshResult) ([]string, []string) {
-	authIDs := make([]string, 0)
-	names := make([]string, 0)
-	seenAuthIDs := make(map[string]struct{})
-	seenNames := make(map[string]struct{})
+// Keep only ownership evidence while paused or awaiting an explicit retry.
+// Never retain whole credential snapshots in the task or follow a new
+// account registered under a previously selected name.
+type planRefreshTarget struct {
+	id, name, revision string
+}
+
+func planTarget(a *coreauth.Auth) planRefreshTarget {
+	return planRefreshTarget{id: a.ID, name: codexPlanTypeRefreshName(a), revision: a.ManagementEditRevision()}
+}
+
+func (r codexPlanTypeRefreshResult) retryable() bool {
+	return r.Status == codexPlanTypeRefreshStatusFailed && r.ErrorCategory != "credential_changed" && r.AuthID != "" && r.revision != ""
+}
+
+func failedPlanTargets(results []codexPlanTypeRefreshResult) []planRefreshTarget {
+	var targets []planRefreshTarget
 	for _, result := range results {
-		if !strings.EqualFold(strings.TrimSpace(result.Status), codexPlanTypeRefreshStatusFailed) {
-			continue
-		}
-		if authID := strings.TrimSpace(result.AuthID); authID != "" {
-			if _, exists := seenAuthIDs[authID]; !exists {
-				seenAuthIDs[authID] = struct{}{}
-				authIDs = append(authIDs, authID)
-			}
-			continue
-		}
-		if name := strings.TrimSpace(result.Name); name != "" {
-			if _, exists := seenNames[name]; !exists {
-				seenNames[name] = struct{}{}
-				names = append(names, name)
-			}
+		if result.retryable() {
+			targets = append(targets, planRefreshTarget{id: result.AuthID, name: result.Name, revision: result.revision})
 		}
 	}
-	return authIDs, names
+	return targets
 }
 
 func codexPlanTypeRefreshHasFailedResult(results []codexPlanTypeRefreshResult) bool {
 	for _, result := range results {
-		if strings.EqualFold(strings.TrimSpace(result.Status), codexPlanTypeRefreshStatusFailed) {
+		if result.retryable() {
 			return true
 		}
 	}
 	return false
 }
 
-func (ctrl *planRefreshController) targets(manager *coreauth.Manager) []*coreauth.Auth {
-	if manager == nil {
-		return nil
-	}
-
+func (ctrl *planRefreshController) targets(ctx context.Context, manager *coreauth.Manager) []planRefreshTarget {
 	ctrl.mu.Lock()
-	targetAuthIDs := append([]string(nil), ctrl.task.targetAuthIDs...)
-	targetNames := append([]string(nil), ctrl.task.targetNames...)
+	if ctrl.task.Mode == codexPlanTypeRefreshModeFailed {
+		retry := ctrl.task.retryTargets
+		ctrl.task.retryTargets = nil
+		ctrl.mu.Unlock()
+		return retry
+	}
 	ctrl.mu.Unlock()
-
-	authIDSet := make(map[string]struct{}, len(targetAuthIDs))
-	for _, id := range targetAuthIDs {
-		if trimmed := strings.TrimSpace(id); trimmed != "" {
-			authIDSet[trimmed] = struct{}{}
+	candidates := manager.AuthsForProviders("codex")
+	targets := make([]planRefreshTarget, 0, len(candidates))
+	for _, a := range candidates {
+		if ctx.Err() != nil {
+			return nil
 		}
-	}
-	nameSet := make(map[string]struct{}, len(targetNames))
-	for _, name := range targetNames {
-		if trimmed := strings.TrimSpace(name); trimmed != "" {
-			nameSet[trimmed] = struct{}{}
+		if isCodexPlanTypeRefreshEligibleAuth(a) {
+			targets = append(targets, planTarget(a))
 		}
-	}
-	filtered := len(authIDSet) > 0 || len(nameSet) > 0
-
-	candidates := make([]*coreauth.Auth, 0)
-	if !filtered {
-		candidates = manager.AuthsForProviders("codex")
-	} else {
-		candidates = append(candidates, manager.GetByIDs(targetAuthIDs)...)
-		for _, name := range targetNames {
-			candidates = append(candidates, manager.AuthsForManagedFileName(name)...)
-		}
-	}
-	targets := make([]*coreauth.Auth, 0, len(candidates))
-	seen := make(map[string]struct{}, len(candidates))
-	for _, auth := range candidates {
-		if !isCodexPlanTypeRefreshEligibleAuth(auth) {
-			continue
-		}
-		if _, duplicate := seen[auth.ID]; duplicate {
-			continue
-		}
-		if filtered {
-			if _, ok := authIDSet[strings.TrimSpace(auth.ID)]; ok {
-				seen[auth.ID] = struct{}{}
-				targets = append(targets, auth)
-				continue
-			}
-			if _, ok := nameSet[codexPlanTypeRefreshName(auth)]; !ok {
-				continue
-			}
-		}
-		seen[auth.ID] = struct{}{}
-		targets = append(targets, auth)
 	}
 	return targets
 }

@@ -19,7 +19,7 @@ func TestCredentialViewDoesNotReusePeerProxyCheck(t *testing.T) {
 	now := time.Now()
 	route.CheckedAt = &now
 	route.IP = "203.0.113.18"
-	h.credentialView().cache.checks.store(route)
+	h.credentialView().binding.checks.store(route)
 	if h.credentialView().authFileProxyRoute(auth, authFileRuntimeSummary{}).IP == "" {
 		t.Fatal("same owner lost current measurement")
 	}
@@ -28,7 +28,7 @@ func TestCredentialViewDoesNotReusePeerProxyCheck(t *testing.T) {
 	if got := h.credentialView().authFileProxyRoute(auth, authFileRuntimeSummary{}); got.IP != "" || got.ID == route.ID {
 		t.Error("another manager inherited a cached route")
 	}
-	if len(h.credentialView().cache.pages.records) > 0 {
+	if len(h.credentialView().binding.pages.records) > 0 {
 		t.Error("handler retained catalog from previous manager")
 	}
 }
@@ -53,7 +53,7 @@ func TestCredentialViewReleasesResultsOnReplacement(t *testing.T) {
 	now := time.Now()
 	route.IP = "203.0.113.8"
 	route.CheckedAt = &now
-	view.cache.checks.store(route)
+	view.binding.checks.store(route)
 	second := register("fixture.json", "second")
 	if check := h.credentialView().authFileProxyRoute(second, authFileRuntimeSummary{}); check.IP != "" || check.ID == route.ID {
 		t.Error("same-name replacement inherited previous result")
@@ -61,11 +61,11 @@ func TestCredentialViewReleasesResultsOnReplacement(t *testing.T) {
 	store, _ := manager.CredentialStoreSnapshot()
 	manager.SetStore(store)
 	current := h.credentialView()
-	if current.cache == view.cache {
+	if current.binding == view.binding {
 		t.Fatal("rebound store reused view")
 	}
 	_ = view.cachedAuthFileRecords(authFilesListQuery{})
-	if len(current.cache.pages.records) > 0 {
+	if len(current.binding.pages.records) > 0 {
 		t.Error("retired view repopulated active page")
 	}
 }
@@ -90,7 +90,7 @@ func TestCredentialProxyCheckRefusesRetiredResult(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPost, "/auth-files/proxy/check", strings.NewReader(`{"name":"one.json"}`))
 	h.CheckAuthFileProxy(c)
-	if w.Code != http.StatusConflict || len(h.credentialView().cache.checks.results) > 0 {
-		t.Fatalf("retired proxy result status=%d, cache=%d", w.Code, len(h.credentialView().cache.checks.results))
+	if w.Code != http.StatusConflict || len(h.credentialView().binding.checks.results) > 0 {
+		t.Fatalf("retired proxy result status=%d, cache=%d", w.Code, len(h.credentialView().binding.checks.results))
 	}
 }

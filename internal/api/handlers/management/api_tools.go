@@ -129,7 +129,9 @@ func (d *credentialDiagnostics) executeAPICall(c *gin.Context, body apiCallReque
 		return
 	}
 
-	auth, catalogTransport, ok := d.resolveAPICallRoute(c, body, draft)
+	ctx, release := d.context(c.Request.Context())
+	defer release()
+	auth, catalogTransport, ok := d.resolveAPICallRoute(ctx, c, body, draft)
 	if !ok {
 		return
 	}
@@ -141,7 +143,7 @@ func (d *credentialDiagnostics) executeAPICall(c *gin.Context, body apiCallReque
 		requestBody = strings.NewReader(body.Data)
 	}
 
-	req, errNewRequest := http.NewRequestWithContext(c.Request.Context(), method, urlStr, requestBody)
+	req, errNewRequest := http.NewRequestWithContext(ctx, method, urlStr, requestBody)
 	if errNewRequest != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to build request"})
 		return
@@ -190,7 +192,7 @@ func (d *credentialDiagnostics) executeAPICall(c *gin.Context, body apiCallReque
 	d.sendAPICall(c, req, auth, httpClient)
 }
 
-func (d *credentialDiagnostics) resolveAPICallRoute(c *gin.Context, body apiCallRequest, draft *coreauth.Auth) (*coreauth.Auth, *http.Transport, bool) {
+func (d *credentialDiagnostics) resolveAPICallRoute(ctx context.Context, c *gin.Context, body apiCallRequest, draft *coreauth.Auth) (*coreauth.Auth, *http.Transport, bool) {
 	auth := draft
 	if auth == nil {
 		auth = d.authByIndex(firstNonEmptyString(body.AuthIndexSnake, body.AuthIndexCamel, body.AuthIndexPascal))
@@ -215,9 +217,9 @@ func (d *credentialDiagnostics) resolveAPICallRoute(c *gin.Context, body apiCall
 	var catalogTransport *http.Transport
 	var errProxy error
 	if draft != nil {
-		catalogTransport, errProxy = d.providerCatalogTransport(c.Request.Context(), draft)
+		catalogTransport, errProxy = d.providerCatalogTransport(ctx, draft)
 	} else if manager := d.manager; auth != nil && manager != nil {
-		auth, errProxy = manager.ResolveProxyAuth(c.Request.Context(), auth)
+		auth, errProxy = manager.ResolveProxyAuth(ctx, auth)
 	}
 	if !d.check(c) {
 		if catalogTransport != nil {
@@ -259,7 +261,7 @@ func (d *credentialDiagnostics) applyAPICallHeaders(c *gin.Context, req *http.Re
 				if draft != nil {
 					token = tokenValueForAuth(draft)
 				} else {
-					token, err = d.resolveTokenForAuth(c.Request.Context(), auth)
+					token, err = d.resolveTokenForAuth(req.Context(), auth)
 				}
 				if !d.check(c) {
 					return apiCallHeaders{}, false
@@ -299,7 +301,7 @@ func (d *credentialDiagnostics) applyAPICallHeaders(c *gin.Context, req *http.Re
 }
 
 func (d *credentialDiagnostics) queryGrokResource(c *gin.Context, req *http.Request, auth *coreauth.Auth, httpClient *http.Client, tokenHeaders map[string]string, requestConfig *config.Config) {
-	ctx := c.Request.Context()
+	ctx := req.Context()
 	resp, data, current, errQuery := d.readXAIResourceQuery(ctx, auth, 0, func(current *coreauth.Auth) (*http.Response, error) {
 		query := req.Clone(ctx)
 		for key, template := range tokenHeaders {
@@ -647,10 +649,6 @@ func (d *credentialDiagnostics) authByIndex(authIndex string) *coreauth.Auth {
 	return auth
 }
 
-func (h *Handler) apiCallTransport(auth *coreauth.Auth) http.RoundTripper {
-	return apiCallTransportFor(h.currentConfig(), auth)
-}
-
 func apiCallTransportFor(cfg *config.Config, auth *coreauth.Auth) http.RoundTripper {
 	var proxyCandidates []string
 	if auth != nil {
@@ -682,14 +680,6 @@ func apiCallTransportFor(cfg *config.Config, auth *coreauth.Auth) http.RoundTrip
 	clone := transport.Clone()
 	clone.Proxy = nil
 	return clone
-}
-
-func (h *Handler) reportManagementProxyFailure(ctx context.Context, auth *coreauth.Auth, err error) error {
-	manager := h.coreAuthRuntimeManager()
-	if manager == nil {
-		return err
-	}
-	return manager.ReportProxyFailure(ctx, auth, err)
 }
 
 func writeManagementProxyError(c *gin.Context, err error) bool {

@@ -51,10 +51,12 @@ func (h *Handler) RefreshXAIModels(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	ctx, release := d.context(c.Request.Context())
+	defer release()
 	fresh := make(map[string]*helps.XAIModelCatalog)
 	sources := make([]xaiCatalogRefreshSource, 0, len(endpoints))
 	for _, endpoint := range endpoints {
-		catalog, refreshedAuth, errRefresh := d.fetchXAIModelCatalog(c.Request.Context(), auth, endpoint)
+		catalog, refreshedAuth, errRefresh := d.fetchXAIModelCatalog(ctx, auth, endpoint)
 		if !d.check(c) {
 			return
 		}
@@ -71,7 +73,7 @@ func (h *Handler) RefreshXAIModels(c *gin.Context) {
 		sources = append(sources, source)
 	}
 	if len(fresh) > 0 {
-		updated, installed, errSave := manager.MutateRuntimeMetadataIfCurrent(d.writeContext(c.Request.Context()), auth, func(current *coreauth.Auth) {
+		updated, installed, errSave := manager.MutateRuntimeMetadataIfCurrent(d.writeContext(ctx), auth, func(current *coreauth.Auth) {
 			active := helps.MergeXAIModelCatalogs(current, fresh, endpoints)
 			if current.Metadata == nil {
 				current.Metadata = make(map[string]any)

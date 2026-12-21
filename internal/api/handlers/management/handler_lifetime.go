@@ -91,6 +91,7 @@ func (h *Handler) Shutdown(ctx context.Context) error {
 		h.oauth.cancelPending(true)
 		h.captures.Close()
 		h.logs.previews.close()
+		h.credentialResources().retireBinding()
 		h.credentialResources().routing.close()
 	})
 	calls := h.taskShutdowns()

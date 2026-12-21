@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -29,7 +28,7 @@ const (
 	codexPlanTypeRefreshActionResume             = "resume"
 )
 
-var codexPlanTypeRefreshUsageURL = "https://chatgpt.com/backend-api/wham/usage"
+const codexPlanTypeRefreshUsageURL = "https://chatgpt.com/backend-api/wham/usage"
 
 var errCodexPlanTypeRefreshCredentialChanged = errors.New("credential changed while plan type refresh was running")
 
@@ -43,6 +42,7 @@ type codexPlanTypeRefreshSummary struct {
 }
 
 type codexPlanTypeRefreshResult struct {
+	revision       string
 	Name           string `json:"name"`
 	AuthID         string `json:"auth_id"`
 	Status         string `json:"status"`
@@ -50,6 +50,7 @@ type codexPlanTypeRefreshResult struct {
 	PlanTypeAfter  string `json:"plan_type_after,omitempty"`
 	HTTPStatus     int    `json:"http_status,omitempty"`
 	Error          string `json:"error,omitempty"`
+	ErrorCategory  string `json:"error_category,omitempty"`
 }
 
 type codexPlanTypeRefreshTask struct {
@@ -70,8 +71,7 @@ type codexPlanTypeRefreshTask struct {
 	cancelCh        chan struct{}
 	doneCh          chan struct{}
 	cancelRequested bool
-	targetAuthIDs   []string
-	targetNames     []string
+	retryTargets    []planRefreshTarget
 }
 
 type codexPlanTypeRefreshStartRequest struct {
@@ -87,8 +87,8 @@ func (h *Handler) StartCodexPlanTypeRefresh(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler not initialized"})
 		return
 	}
-	manager := h.coreAuthRuntimeManager()
-	if manager == nil {
+	d := h.diagnostics()
+	if d.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
@@ -100,12 +100,16 @@ func (h *Handler) StartCodexPlanTypeRefresh(c *gin.Context) {
 		return
 	}
 
+	if !d.check(c) {
+		return
+	}
 	ctx, admitted := h.lifetime.begin()
 	if !admitted {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "plan refresh unavailable"})
 		return
 	}
-	snapshot, done, accepted := h.plans.start(mode, startedAt)
+	plans := &d.binding.plans
+	snapshot, done, accepted := plans.start(mode, startedAt)
 	if done == nil {
 		h.lifetime.workers.Done()
 		if !accepted {
@@ -115,9 +119,10 @@ func (h *Handler) StartCodexPlanTypeRefresh(c *gin.Context) {
 		}
 		return
 	}
+	release := h.lifetime.workers.Done
 	go func() {
-		defer h.lifetime.workers.Done()
-		h.runCodexPlanTypeRefresh(ctx, manager, done)
+		defer release()
+		plans.run(ctx, d, done)
 	}()
 	c.JSON(http.StatusAccepted, snapshot)
 }
@@ -135,7 +140,7 @@ func (h *Handler) ControlCodexPlanTypeRefresh(c *gin.Context) {
 	}
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 
-	snapshot, accepted := h.plans.control(action)
+	snapshot, accepted := h.credentialView().binding.plans.control(action)
 	if !accepted {
 		if snapshot.State == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid action"})
@@ -153,7 +158,7 @@ func (h *Handler) ClearCodexPlanTypeRefresh(c *gin.Context) {
 		return
 	}
 
-	snapshot, accepted := h.plans.clear()
+	snapshot, accepted := h.credentialView().binding.plans.clear()
 	if !accepted {
 		c.JSON(http.StatusConflict, snapshot)
 		return
@@ -166,46 +171,38 @@ func (h *Handler) GetCodexPlanTypeRefreshStatus(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler not initialized"})
 		return
 	}
-	c.JSON(http.StatusOK, h.plans.snapshot())
+	c.JSON(http.StatusOK, h.credentialView().binding.plans.snapshot())
 }
 
-func (h *Handler) runCodexPlanTypeRefresh(ctx context.Context, manager *coreauth.Manager, doneCh chan struct{}) {
-	defer func() {
-		if doneCh != nil {
-			close(doneCh)
-		}
-	}()
+func (plans *planRefreshController) run(parent context.Context, d credentialDiagnostics, done chan struct{}) {
+	defer close(done)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			log.Errorf("management codex plan type refresh panic: %v", recovered)
-			h.plans.finish(codexPlanTypeRefreshStateFailed)
+			plans.finish(codexPlanTypeRefreshStateFailed)
 		}
 	}()
-
-	if manager == nil || ctx.Err() != nil {
-		h.plans.finish(codexPlanTypeRefreshStateFailed)
+	ctx, release := d.context(parent)
+	defer release()
+	if d.manager == nil || !d.bound() || ctx.Err() != nil {
+		plans.finish(codexPlanTypeRefreshStateFailed)
 		return
 	}
-
-	for _, auth := range h.plans.targets(manager) {
-		if !h.plans.resumeOrStop(ctx) {
-			if ctx.Err() != nil {
-				h.plans.finish(codexPlanTypeRefreshStateFailed)
-			}
+	for _, target := range plans.targets(ctx, d.manager) {
+		if !plans.resumeOrStop(ctx) || !d.bound() {
+			plans.finish(codexPlanTypeRefreshStateFailed)
 			return
 		}
-		name := codexPlanTypeRefreshName(auth)
-		h.plans.beginAuth(name)
-		result := h.refreshSingleCodexPlanType(ctx, manager, auth)
-		h.plans.record(result)
+		plans.beginAuth(target.name)
+		plans.record(d.refreshSingleCodexPlanType(ctx, target))
 	}
-
 	state := codexPlanTypeRefreshStateCompleted
-	snapshot := h.plans.snapshot()
-	if snapshot.Summary.Failed > 0 {
+	if ctx.Err() != nil || !d.bound() {
+		state = codexPlanTypeRefreshStateFailed
+	} else if plans.snapshot().Summary.Failed > 0 {
 		state = codexPlanTypeRefreshStateCompletedWithErrors
 	}
-	h.plans.finish(state)
+	plans.finish(state)
 }
 
 func parseCodexPlanTypeRefreshMode(c *gin.Context) (string, bool) {

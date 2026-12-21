@@ -74,7 +74,6 @@ type Handler struct {
 	settings              configurationStore
 	mu                    sync.Mutex
 	oauth                 oauthSessionStore
-	plans                 planRefreshController
 	access                managementAccess
 	authManager           *coreauth.Manager
 	usage                 usageManagement
@@ -348,7 +347,7 @@ func (h *Handler) SetProxyPoolManager(manager *proxypool.Manager) {
 	}
 	h.mu.Lock()
 	if h.proxyPoolManager != manager {
-		h.credentialResources().views.Store(nil)
+		h.credentialResources().retireBinding()
 	}
 	h.proxyPoolManager = manager
 	h.mu.Unlock()

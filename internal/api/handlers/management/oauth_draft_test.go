@@ -66,7 +66,7 @@ func TestPlanIdentityAndOAuthReloadUseSnapshot(t *testing.T) {
 		}
 	})
 	for range 40 {
-		_ = h.codexPlanTypeRefreshSoftwareIdentity(nil)
+		_ = h.diagnostics().codexPlanTypeRefreshSoftwareIdentity(nil)
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodDelete, "/?provider=codex", nil)
 		h.Settings().DeleteOAuthExcludedModels(c)

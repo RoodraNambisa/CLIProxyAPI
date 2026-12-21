@@ -162,7 +162,7 @@ func (view credentialView) cachedAuthFileRecords(query authFilesListQuery) authF
 	if manager == nil {
 		return authFilesCachedQuery{}
 	}
-	cache := &view.cache.pages
+	cache := &view.binding.pages
 	for attempt := 0; attempt < 3; attempt++ {
 		retiredRevision := authfileguard.RetiredRevision()
 		revision := manager.ManagementAuthCatalogRevision()

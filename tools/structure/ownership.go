@@ -25,7 +25,7 @@ var ownershipRules = map[string]ownershipRule{
 		"modelSyncQueue", "maintenanceQueue", "modelOperationLocks", "usageWriterLoop", "usageRestoreState", "serviceLifetime",
 	}},
 	"sdk/cliproxy/auth": {"Manager", []string{
-		"credentialDirectory", "credentialChange", "credentialUpdate", "updatePublication", "lifecycleHooks", "hookList", "credentialReader", "credentialWriter", "authTransports",
+		"credentialDirectory", "credentialStorage", "credentialChange", "credentialUpdate", "updatePublication", "lifecycleHooks", "hookList", "credentialReader", "credentialWriter", "authTransports",
 		"executorDirectory", "executorLifecycle", "executorRetirement", "providerDispatch", "responseSummaries",
 		"refreshCoordinatorState", "refreshScheduleSource", "authAutoRefreshLoop", "persistenceGate", "resultPipeline",
 		"requestRounds", "authScheduler", "schedulerAttempt", "candidateRules", "prioritySelection", "weightedRequestReservation",
@@ -35,7 +35,7 @@ var ownershipRules = map[string]ownershipRule{
 	"internal/api/handlers/management": {"Handler", []string{
 		"configurationStore", "configTransaction", "configPublication", "SettingsEndpoints", "ProviderKeysEndpoints",
 		"managementAccess", "managementTasks", "managementLifetime", "providerListSnapshot", "planRefreshController",
-		"credentialHookStore", "credentialOperation", "credentialEdit", "credentialView", "credentialDiagnostics", "credentialViewCache", "accountDisclosure",
+		"credentialHookStore", "credentialOperation", "credentialEdit", "credentialView", "credentialDiagnostics", "credentialBinding", "accountDisclosure",
 		"webCredentialWork", "webMutationBatch", "identityConversion", "loginOwner", "captureEndpoints", "LogEndpoints", "logResources", "logReaderSlots", "queuedCredential",
 		"usageManagement", "usageHistoryOperation", "usageReport", "UsageReports", "usageDirectory", "usageQueryCaches",
 	}},
@@ -47,7 +47,7 @@ var scopedRuntimeTypes = map[string][]string{
 	"sdk/cliproxy/auth":                {"executorDirectory", "responseSummaries", "authScheduler", "credentialDirectory", "authTransports", "resultPipeline", "lifecycleHooks", "hookList"},
 	"sdk/api/handlers/openai":          {"websocketToolPairRegistry", "websocketToolPairState"},
 	"internal/runtime/executor":        {"SessionRuntime", "codexWebsocketSessionStore", "xaiWebsocketIDStateStore", "codexTurnStateOriginTracker"},
-	"internal/api/handlers/management": {"usageQueryCaches", "credentialViewCache", "managementTasks", "logResources", "logReaderSlots", "serverIdentity", "managementAccess", "credentialResources"},
+	"internal/api/handlers/management": {"usageQueryCaches", "credentialBinding", "managementTasks", "logResources", "logReaderSlots", "serverIdentity", "managementAccess", "credentialResources"},
 }
 
 // Keep this scan source-based like the existing structure checks. It inspects

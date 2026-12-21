@@ -43,7 +43,7 @@ func TestPlanRefreshStopsWhilePaused(t *testing.T) {
 func TestPlanRefreshSnapshotsDetachResults(t *testing.T) {
 	var ctrl planRefreshController
 	_, done, _ := ctrl.start(codexPlanTypeRefreshModeAll, time.Now())
-	ctrl.record(codexPlanTypeRefreshResult{Name: "fixture", Status: codexPlanTypeRefreshStatusFailed})
+	ctrl.record(codexPlanTypeRefreshResult{Name: "fixture", AuthID: "entry", revision: "first", Status: codexPlanTypeRefreshStatusFailed})
 	ctrl.finish(codexPlanTypeRefreshStateCompletedWithErrors)
 	close(done)
 	first := ctrl.snapshot()
@@ -51,5 +51,14 @@ func TestPlanRefreshSnapshotsDetachResults(t *testing.T) {
 	second := ctrl.snapshot()
 	if second.Results[0].Name != "fixture" || second.doneCh != nil || second.cancelCh != nil || !second.CanRetryFailed {
 		t.Fatal("mutable state leaked into the snapshot")
+	}
+}
+
+func TestPlanRetryRequiresOriginalTarget(t *testing.T) {
+	changed := codexPlanTypeRefreshResult{Name: "changed.json", AuthID: "changed", revision: "prev", Status: codexPlanTypeRefreshStatusFailed, ErrorCategory: "credential_changed"}
+	missing := codexPlanTypeRefreshResult{Name: "unknown.json", Status: codexPlanTypeRefreshStatusFailed}
+	unusable := []codexPlanTypeRefreshResult{changed, missing}
+	if codexPlanTypeRefreshHasFailedResult(unusable) || len(failedPlanTargets(unusable)) > 0 {
+		t.Fatal("conflicts or unbound results must not offer retry")
 	}
 }

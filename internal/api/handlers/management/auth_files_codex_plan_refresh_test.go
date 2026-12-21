@@ -38,16 +38,13 @@ func TestCodexPlanTypeRefreshUpdatesPlanTypeAndListAuthFiles(t *testing.T) {
 	}))
 	defer server.Close()
 
-	restoreUsageURL := codexPlanTypeRefreshUsageURL
-	codexPlanTypeRefreshUsageURL = server.URL
-	defer func() { codexPlanTypeRefreshUsageURL = restoreUsageURL }()
-
 	h, manager, path, authID := newCodexPlanRefreshTestHandler(t, map[string]any{
 		"type":         "codex",
 		"email":        "codex@example.com",
 		"access_token": "access-1",
 		"id_token":     testManagementCodexJWT("acct-1", "pro"),
 	})
+	h.credentialResources().planUsageURL = server.URL
 
 	postRec := performManagementRequest(t, http.MethodPost, "/v0/management/auth-files/codex/plan-type-refresh", "", h.StartCodexPlanTypeRefresh)
 	if postRec.Code != http.StatusAccepted {
@@ -125,13 +122,10 @@ func TestCodexPlanTypeRefreshUsesUnifiedSoftwareIdentity(t *testing.T) {
 	}))
 	defer server.Close()
 
-	restoreUsageURL := codexPlanTypeRefreshUsageURL
-	codexPlanTypeRefreshUsageURL = server.URL
-	defer func() { codexPlanTypeRefreshUsageURL = restoreUsageURL }()
-
 	h := NewHandlerWithoutConfigFilePath(&config.Config{
 		CodexHeaderDefaults: config.CodexHeaderDefaults{UserAgent: "configured-client/0.154.0 (Linux; arm64)"},
 	}, nil)
+	h.credentialResources().planUsageURL = server.URL
 	auth := &coreauth.Auth{
 		Provider: "codex",
 		Metadata: map[string]any{"type": "codex", "access_token": "access-token"},
@@ -139,7 +133,7 @@ func TestCodexPlanTypeRefreshUsesUnifiedSoftwareIdentity(t *testing.T) {
 			"header:user-agent": "credential-client/0.155.0 (Mac OS 26.5.0; arm64)",
 		},
 	}
-	planType, statusCode, err := h.fetchCodexUsagePlanType(t.Context(), auth, "access-token", "account-id")
+	planType, statusCode, err := h.diagnostics().fetchCodexUsagePlanType(t.Context(), auth, "access-token", "account-id")
 	if err != nil {
 		t.Fatalf("fetchCodexUsagePlanType() error = %v", err)
 	}
@@ -169,10 +163,6 @@ func TestCodexPlanTypeRefreshUsesAgentAssertion(t *testing.T) {
 	}))
 	defer server.Close()
 
-	restoreUsageURL := codexPlanTypeRefreshUsageURL
-	codexPlanTypeRefreshUsageURL = server.URL
-	defer func() { codexPlanTypeRefreshUsageURL = restoreUsageURL }()
-
 	metadata := internalcodex.AgentIdentityMetadata(internalcodex.AgentIdentityCredential{
 		AgentRuntimeID:          "runtime-plan",
 		PrivateKeyPKCS8Base64:   keyMaterial.PrivateKeyPKCS8Base64,
@@ -185,12 +175,13 @@ func TestCodexPlanTypeRefreshUsesAgentAssertion(t *testing.T) {
 		ChatGPTAccountIsFedRAMP: true,
 	})
 	handler, manager, _, authID := newCodexPlanRefreshTestHandler(t, metadata)
+	handler.credentialResources().planUsageURL = server.URL
 	manager.RegisterExecutor(codexPlanRefreshTestExecutor{})
 	auth, ok := manager.GetByID(authID)
 	if !ok {
 		t.Fatal("test auth not found")
 	}
-	result := handler.refreshSingleCodexPlanType(t.Context(), manager, auth)
+	result := handler.diagnostics().refreshSingleCodexPlanType(t.Context(), planTarget(auth))
 	if result.Status != codexPlanTypeRefreshStatusUpdated || result.PlanTypeAfter != "team" {
 		t.Fatalf("refresh result = %#v", result)
 	}
@@ -211,10 +202,6 @@ func TestCodexPlanTypeRefreshDoesNotOAuthRefreshActiveAgentIdentity(t *testing.T
 	}))
 	defer server.Close()
 
-	restoreUsageURL := codexPlanTypeRefreshUsageURL
-	codexPlanTypeRefreshUsageURL = server.URL
-	defer func() { codexPlanTypeRefreshUsageURL = restoreUsageURL }()
-
 	metadata := internalcodex.AgentIdentityMetadata(internalcodex.AgentIdentityCredential{
 		AgentRuntimeID:        "runtime-no-oauth-refresh",
 		PrivateKeyPKCS8Base64: keyMaterial.PrivateKeyPKCS8Base64,
@@ -227,6 +214,7 @@ func TestCodexPlanTypeRefreshDoesNotOAuthRefreshActiveAgentIdentity(t *testing.T
 	})
 	metadata["refresh_token"] = "retained-refresh"
 	handler, manager, _, authID := newCodexPlanRefreshTestHandler(t, metadata)
+	handler.credentialResources().planUsageURL = server.URL
 	var refreshCalls atomic.Int32
 	manager.RegisterExecutor(codexPlanRefreshTestExecutor{refreshFn: func(auth *coreauth.Auth) (*coreauth.Auth, error) {
 		refreshCalls.Add(1)
@@ -236,7 +224,7 @@ func TestCodexPlanTypeRefreshDoesNotOAuthRefreshActiveAgentIdentity(t *testing.T
 	if !ok {
 		t.Fatal("test auth not found")
 	}
-	result := handler.refreshSingleCodexPlanType(t.Context(), manager, auth)
+	result := handler.diagnostics().refreshSingleCodexPlanType(t.Context(), planTarget(auth))
 	if result.Status != codexPlanTypeRefreshStatusFailed || result.HTTPStatus != http.StatusUnauthorized {
 		t.Fatalf("refresh result = %#v, want Agent Identity 401 failure", result)
 	}
@@ -270,15 +258,12 @@ func TestCodexPlanTypeRefreshUsesResolvedProxy(t *testing.T) {
 	}))
 	defer proxyServer.Close()
 
-	restoreUsageURL := codexPlanTypeRefreshUsageURL
-	codexPlanTypeRefreshUsageURL = "http://usage.invalid/backend-api/wham/usage"
-	defer func() { codexPlanTypeRefreshUsageURL = restoreUsageURL }()
-
 	h, manager, _, authID := newCodexPlanRefreshTestHandler(t, map[string]any{
 		"type":         "codex",
 		"account_id":   "acct-proxy",
 		"access_token": "access-proxy",
 	})
+	h.credentialResources().planUsageURL = "http://usage.invalid/backend-api/wham/usage"
 	resolver := &codexPlanRefreshProxyResolver{url: proxyServer.URL}
 	manager.SetProxyResolver(resolver)
 	auth, ok := manager.GetByID(authID)
@@ -286,7 +271,7 @@ func TestCodexPlanTypeRefreshUsesResolvedProxy(t *testing.T) {
 		t.Fatal("test auth not found")
 	}
 
-	result := h.refreshSingleCodexPlanType(t.Context(), manager, auth)
+	result := h.diagnostics().refreshSingleCodexPlanType(t.Context(), planTarget(auth))
 	if result.Status != codexPlanTypeRefreshStatusUpdated {
 		t.Fatalf("result = %#v, want updated", result)
 	}
@@ -304,9 +289,6 @@ func TestCodexPlanTypeRefreshRejectsRetiredBackingFileBeforeNetwork(t *testing.T
 		calls.Add(1)
 	}))
 	defer server.Close()
-	restoreUsageURL := codexPlanTypeRefreshUsageURL
-	codexPlanTypeRefreshUsageURL = server.URL
-	defer func() { codexPlanTypeRefreshUsageURL = restoreUsageURL }()
 
 	h, manager, path, authID := newCodexPlanRefreshTestHandler(t, map[string]any{
 		"type":               "codex",
@@ -317,6 +299,7 @@ func TestCodexPlanTypeRefreshRejectsRetiredBackingFileBeforeNetwork(t *testing.T
 		"expired":            time.Now().Add(time.Hour).Format(time.RFC3339),
 		"chatgpt_account_id": "acct-retired",
 	})
+	h.credentialResources().planUsageURL = server.URL
 	if errWrite := os.WriteFile(path, []byte(`{"type":"gemini","access_token":"legacy"}`), 0o600); errWrite != nil {
 		t.Fatalf("replace auth with retired file: %v", errWrite)
 	}
@@ -324,7 +307,7 @@ func TestCodexPlanTypeRefreshRejectsRetiredBackingFileBeforeNetwork(t *testing.T
 	if !ok || auth == nil {
 		t.Fatal("test auth not found")
 	}
-	result := h.refreshSingleCodexPlanType(t.Context(), manager, auth)
+	result := h.diagnostics().refreshSingleCodexPlanType(t.Context(), planTarget(auth))
 	if result.Status != codexPlanTypeRefreshStatusFailed || result.Error != errGeminiCLIAuthGone.Error() {
 		t.Fatalf("refresh result = %#v", result)
 	}
@@ -343,16 +326,13 @@ func TestCodexPlanTypeRefreshRejectsConcurrentRequests(t *testing.T) {
 	}))
 	defer server.Close()
 
-	restoreUsageURL := codexPlanTypeRefreshUsageURL
-	codexPlanTypeRefreshUsageURL = server.URL
-	defer func() { codexPlanTypeRefreshUsageURL = restoreUsageURL }()
-
 	h, _, _, _ := newCodexPlanRefreshTestHandler(t, map[string]any{
 		"type":         "codex",
 		"email":        "codex@example.com",
 		"access_token": "access-1",
 		"id_token":     testManagementCodexJWT("acct-1", "pro"),
 	})
+	h.credentialResources().planUsageURL = server.URL
 
 	firstRec := performManagementRequest(t, http.MethodPost, "/v0/management/auth-files/codex/plan-type-refresh", "", h.StartCodexPlanTypeRefresh)
 	if firstRec.Code != http.StatusAccepted {
@@ -390,16 +370,13 @@ func TestCodexPlanTypeRefreshClearCompletedTask(t *testing.T) {
 	}))
 	defer server.Close()
 
-	restoreUsageURL := codexPlanTypeRefreshUsageURL
-	codexPlanTypeRefreshUsageURL = server.URL
-	defer func() { codexPlanTypeRefreshUsageURL = restoreUsageURL }()
-
 	h, _, _, _ := newCodexPlanRefreshTestHandler(t, map[string]any{
 		"type":         "codex",
 		"email":        "codex@example.com",
 		"access_token": "access-1",
 		"id_token":     testManagementCodexJWT("acct-1", "pro"),
 	})
+	h.credentialResources().planUsageURL = server.URL
 
 	postRec := performManagementRequest(t, http.MethodPost, "/v0/management/auth-files/codex/plan-type-refresh", "", h.StartCodexPlanTypeRefresh)
 	if postRec.Code != http.StatusAccepted {
@@ -448,10 +425,6 @@ func TestCodexPlanTypeRefreshRetriesAfterUnauthorized(t *testing.T) {
 	}))
 	defer server.Close()
 
-	restoreUsageURL := codexPlanTypeRefreshUsageURL
-	codexPlanTypeRefreshUsageURL = server.URL
-	defer func() { codexPlanTypeRefreshUsageURL = restoreUsageURL }()
-
 	h, manager, path, authID := newCodexPlanRefreshTestHandler(t, map[string]any{
 		"type":          "codex",
 		"email":         "codex@example.com",
@@ -459,6 +432,7 @@ func TestCodexPlanTypeRefreshRetriesAfterUnauthorized(t *testing.T) {
 		"refresh_token": "refresh-old",
 		"id_token":      testManagementCodexJWT("acct-1", "pro"),
 	})
+	h.credentialResources().planUsageURL = server.URL
 	manager.RegisterExecutor(codexPlanRefreshTestExecutor{
 		refreshFn: func(auth *coreauth.Auth) (*coreauth.Auth, error) {
 			if auth.Metadata == nil {
@@ -535,16 +509,13 @@ func TestCodexPlanTypeRefreshRetryFailedOnly(t *testing.T) {
 	}))
 	defer server.Close()
 
-	restoreUsageURL := codexPlanTypeRefreshUsageURL
-	codexPlanTypeRefreshUsageURL = server.URL
-	defer func() { codexPlanTypeRefreshUsageURL = restoreUsageURL }()
-
 	h, manager, _, _ := newCodexPlanRefreshTestHandler(t, map[string]any{
 		"type":         "codex",
 		"email":        "fail@example.com",
 		"access_token": "access-fail",
 		"id_token":     testManagementCodexJWT("acct-fail", "pro"),
 	})
+	h.credentialResources().planUsageURL = server.URL
 	addCodexPlanRefreshTestAuth(t, h, manager, "success.json", map[string]any{
 		"type":         "codex",
 		"email":        "success@example.com",
@@ -610,16 +581,13 @@ func TestCodexPlanTypeRefreshPauseAndResume(t *testing.T) {
 	}))
 	defer server.Close()
 
-	restoreUsageURL := codexPlanTypeRefreshUsageURL
-	codexPlanTypeRefreshUsageURL = server.URL
-	defer func() { codexPlanTypeRefreshUsageURL = restoreUsageURL }()
-
 	h, manager, _, _ := newCodexPlanRefreshTestHandler(t, map[string]any{
 		"type":         "codex",
 		"email":        "first@example.com",
 		"access_token": "access-first",
 		"id_token":     testManagementCodexJWT("acct-first", "pro"),
 	})
+	h.credentialResources().planUsageURL = server.URL
 	addCodexPlanRefreshTestAuth(t, h, manager, "second.json", map[string]any{
 		"type":         "codex",
 		"email":        "second@example.com",
@@ -694,16 +662,13 @@ func TestCodexPlanTypeRefreshClearPausedTask(t *testing.T) {
 	}))
 	defer server.Close()
 
-	restoreUsageURL := codexPlanTypeRefreshUsageURL
-	codexPlanTypeRefreshUsageURL = server.URL
-	defer func() { codexPlanTypeRefreshUsageURL = restoreUsageURL }()
-
 	h, manager, _, _ := newCodexPlanRefreshTestHandler(t, map[string]any{
 		"type":         "codex",
 		"email":        "first@example.com",
 		"access_token": "access-first",
 		"id_token":     testManagementCodexJWT("acct-first", "pro"),
 	})
+	h.credentialResources().planUsageURL = server.URL
 	addCodexPlanRefreshTestAuth(t, h, manager, "second.json", map[string]any{
 		"type":         "codex",
 		"email":        "second@example.com",
@@ -796,7 +761,7 @@ func TestCodexPlanTypeRefreshDoesNotOverwriteConcurrentRetention(t *testing.T) {
 		t.Fatalf("retain credential: %v", errUpdate)
 	}
 
-	errPersist := h.persistCodexPlanTypeRefreshAuth(t.Context(), manager, expected, refreshed, "team", "acct-new", true)
+	errPersist := h.diagnostics().persistCodexPlanTypeRefreshAuth(t.Context(), expected, refreshed, "team", "acct-new", true)
 	if !errors.Is(errPersist, errCodexPlanTypeRefreshCredentialChanged) {
 		t.Fatalf("persist refresh error = %v, want credential changed", errPersist)
 	}
@@ -839,7 +804,7 @@ func TestCodexPlanTypeRefreshMergesConcurrentUnrelatedMetadata(t *testing.T) {
 	if _, errUpdate := manager.Update(t.Context(), concurrent); errUpdate != nil {
 		t.Fatalf("update concurrent metadata: %v", errUpdate)
 	}
-	if errPersist := h.persistCodexPlanTypeRefreshAuth(t.Context(), manager, expected, refreshed, "team", "acct-a", true); errPersist != nil {
+	if errPersist := h.diagnostics().persistCodexPlanTypeRefreshAuth(t.Context(), expected, refreshed, "team", "acct-a", true); errPersist != nil {
 		t.Fatalf("persist refresh: %v", errPersist)
 	}
 	current, ok := manager.GetByID(authID)
@@ -870,10 +835,6 @@ func TestCodexPlanTypeRefreshDoesNotOverwritePlanOrAccountChangedDuringRequest(t
 	}))
 	defer server.Close()
 
-	restoreUsageURL := codexPlanTypeRefreshUsageURL
-	codexPlanTypeRefreshUsageURL = server.URL
-	defer func() { codexPlanTypeRefreshUsageURL = restoreUsageURL }()
-
 	h, manager, _, authID := newCodexPlanRefreshTestHandler(t, map[string]any{
 		"type":           "codex",
 		"credential_uid": "uid-concurrent",
@@ -881,13 +842,14 @@ func TestCodexPlanTypeRefreshDoesNotOverwritePlanOrAccountChangedDuringRequest(t
 		"account_id":     "account-before",
 		"plan_type":      "pro",
 	})
+	h.credentialResources().planUsageURL = server.URL
 	auth, ok := manager.GetByID(authID)
 	if !ok || auth == nil {
 		t.Fatal("expected registered Codex credential")
 	}
 	resultCh := make(chan codexPlanTypeRefreshResult, 1)
 	go func() {
-		resultCh <- h.refreshSingleCodexPlanType(t.Context(), manager, auth)
+		resultCh <- h.diagnostics().refreshSingleCodexPlanType(t.Context(), planTarget(auth))
 	}()
 	select {
 	case <-requestStarted:
@@ -910,7 +872,7 @@ func TestCodexPlanTypeRefreshDoesNotOverwritePlanOrAccountChangedDuringRequest(t
 	close(releaseRequest)
 
 	result := <-resultCh
-	if result.Status != codexPlanTypeRefreshStatusFailed || !strings.Contains(result.Error, errCodexPlanTypeRefreshCredentialChanged.Error()) {
+	if result.Status != codexPlanTypeRefreshStatusFailed || result.ErrorCategory != "credential_changed" || !strings.Contains(result.Error, errCodexPlanTypeRefreshCredentialChanged.Error()) {
 		t.Fatalf("refresh result = %+v", result)
 	}
 	latest, _ := manager.GetByID(authID)
@@ -975,7 +937,7 @@ func waitForCodexPlanTypeRefreshRunning(t *testing.T, h *Handler) codexPlanTypeR
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		snapshot := h.plans.snapshot()
+		snapshot := h.credentialView().binding.plans.snapshot()
 		if snapshot.Running {
 			return snapshot
 		}
@@ -989,7 +951,7 @@ func waitForCodexPlanTypeRefreshDone(t *testing.T, h *Handler) codexPlanTypeRefr
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		snapshot := h.plans.snapshot()
+		snapshot := h.credentialView().binding.plans.snapshot()
 		if !snapshot.Running {
 			return snapshot
 		}
@@ -1003,7 +965,7 @@ func waitForCodexPlanTypeRefreshPaused(t *testing.T, h *Handler) codexPlanTypeRe
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		snapshot := h.plans.snapshot()
+		snapshot := h.credentialView().binding.plans.snapshot()
 		if snapshot.State == codexPlanTypeRefreshStatePaused && snapshot.Paused {
 			return snapshot
 		}

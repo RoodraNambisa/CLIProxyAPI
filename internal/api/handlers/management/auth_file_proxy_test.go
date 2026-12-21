@@ -115,7 +115,7 @@ func TestAuthFileProxyCheckRefusesChangedRouteDuringProbe(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPost, "/auth-files/proxy/check", strings.NewReader(`{"name":"chosen.json"}`))
 	h.CheckAuthFileProxy(c)
-	if w.Code != 409 || len(h.credentialView().cache.checks.results) != 0 {
+	if w.Code != 409 || len(h.credentialView().binding.checks.results) != 0 {
 		t.Fatalf("stale check was accepted: %s", w.Body.String())
 	}
 }

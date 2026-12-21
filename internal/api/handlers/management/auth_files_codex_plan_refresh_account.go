@@ -16,22 +16,34 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-func (h *Handler) refreshSingleCodexPlanType(ctx context.Context, manager *coreauth.Manager, auth *coreauth.Auth) codexPlanTypeRefreshResult {
-	result := codexPlanTypeRefreshResult{
-		Name:           codexPlanTypeRefreshName(auth),
-		AuthID:         strings.TrimSpace(auth.ID),
-		PlanTypeBefore: effectiveCodexPlanType(auth),
+func (d credentialDiagnostics) refreshSingleCodexPlanType(ctx context.Context, target planRefreshTarget) codexPlanTypeRefreshResult {
+	manager := d.manager
+	result := codexPlanTypeRefreshResult{Name: target.name, AuthID: target.id, revision: target.revision}
+	current, ok := manager.GetByID(target.id)
+	if !ok || target.revision == "" || target.revision != current.ManagementEditRevision() || !d.bound() {
+		result.Status = codexPlanTypeRefreshStatusSkipped
+		result.Error = errCodexPlanTypeRefreshCredentialChanged.Error()
+		result.ErrorCategory = "credential_changed"
+		return result
 	}
-	current, ok := manager.GetByID(auth.ID)
-	if !ok || !isCodexPlanTypeRefreshEligibleAuth(current) {
+	if !isCodexPlanTypeRefreshEligibleAuth(current) {
 		result.Status = codexPlanTypeRefreshStatusSkipped
 		result.Error = "credential is no longer eligible"
 		return result
 	}
-	auth = current
+	d.selectAuth(current)
+	ctx = d.writeContext(ctx)
+	auth := current
 	expected := current.Clone()
+	// A controlled refresh may fill missing identity fields. Advance the
+	// expected owner only from the installed result, never an ID lookup.
+	advance := func(installed *coreauth.Auth) {
+		expected = installed.Clone()
+		d.selectAuth(expected)
+		result.revision = expected.ManagementEditRevision()
+	}
 	result.PlanTypeBefore = effectiveCodexPlanType(auth)
-	retired, errRetired := h.credentialFiles().authBackedByRetiredGeminiCLIFile(auth)
+	retired, errRetired := d.authBackedByRetiredGeminiCLIFile(auth)
 	if errRetired != nil {
 		result.Status = codexPlanTypeRefreshStatusFailed
 		result.Error = "unable to verify auth file"
@@ -58,14 +70,15 @@ func (h *Handler) refreshSingleCodexPlanType(ctx context.Context, manager *corea
 	auth = resolvedAuth
 	isAgentIdentity := internalcodex.IsAgentIdentityMetadata(auth.Metadata)
 	if isAgentIdentity {
-		prepared, errPrepare := h.prepareCodexAgentIdentityForPlanRefresh(ctx, manager, auth, nil)
+		prepared, errPrepare := d.prepareCodexAgentIdentityForPlanRefresh(ctx, auth, nil)
 		if errPrepare != nil {
 			result.Status = codexPlanTypeRefreshStatusFailed
 			result.Error = fmt.Sprintf("prepare Agent Identity: %v", errPrepare)
+			result.categorize(errPrepare)
 			return result
 		}
 		auth = prepared
-		expected = prepared.Clone()
+		advance(prepared)
 		accountID = firstNonEmptyValue(internalcodex.EffectiveRequestAccountID(auth.Metadata), accountID)
 	}
 
@@ -78,9 +91,10 @@ func (h *Handler) refreshSingleCodexPlanType(ctx context.Context, manager *corea
 		if refreshErr != nil {
 			result.Status = codexPlanTypeRefreshStatusSkipped
 			result.Error = "access token refresh failed"
+			result.categorize(refreshErr)
 			return result
 		}
-		expected = auth.Clone()
+		advance(auth)
 		accountID = firstNonEmptyValue(internalcodex.EffectiveRequestAccountID(auth.Metadata), accountID)
 		accessToken = codexAccessTokenFromMetadata(auth.Metadata)
 	}
@@ -90,18 +104,19 @@ func (h *Handler) refreshSingleCodexPlanType(ctx context.Context, manager *corea
 		return result
 	}
 
-	planType, statusCode, err := h.fetchCodexUsagePlanType(ctx, auth, accessToken, accountID)
+	planType, statusCode, err := d.fetchCodexUsagePlanType(ctx, auth, accessToken, accountID)
 	if isAgentIdentity && internalcodex.IsAgentTaskUnauthorizedError(err) {
-		recovered, errRecover := h.prepareCodexAgentIdentityForPlanRefresh(ctx, manager, auth, err)
+		recovered, errRecover := d.prepareCodexAgentIdentityForPlanRefresh(ctx, auth, err)
 		if errRecover != nil {
 			result.Status = codexPlanTypeRefreshStatusFailed
 			result.HTTPStatus = statusCode
 			result.Error = fmt.Sprintf("recover Agent Identity task: %v", errRecover)
+			result.categorize(errRecover)
 			return result
 		}
 		auth = recovered
-		expected = recovered.Clone()
-		planType, statusCode, err = h.fetchCodexUsagePlanType(ctx, auth, "", accountID)
+		advance(recovered)
+		planType, statusCode, err = d.fetchCodexUsagePlanType(ctx, auth, "", accountID)
 	}
 	if !isAgentIdentity && (statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden) && refreshToken != "" {
 		auth, err = refreshCodexPlanTypeAuth(ctx, manager, auth)
@@ -109,26 +124,29 @@ func (h *Handler) refreshSingleCodexPlanType(ctx context.Context, manager *corea
 			result.Status = codexPlanTypeRefreshStatusFailed
 			result.HTTPStatus = statusCode
 			result.Error = "usage request unauthorized and refresh failed"
+			result.categorize(err)
 			return result
 		}
-		expected = auth.Clone()
+		advance(auth)
 		accountID = firstNonEmptyValue(internalcodex.EffectiveRequestAccountID(auth.Metadata), accountID)
 		accessToken = codexAccessTokenFromMetadata(auth.Metadata)
-		planType, statusCode, err = h.fetchCodexUsagePlanType(ctx, auth, accessToken, accountID)
+		planType, statusCode, err = d.fetchCodexUsagePlanType(ctx, auth, accessToken, accountID)
 	}
 	if err != nil {
 		result.Status = codexPlanTypeRefreshStatusFailed
 		result.HTTPStatus = statusCode
 		result.Error = err.Error()
+		result.categorize(err)
 		return result
 	}
 
 	result.HTTPStatus = statusCode
 	result.PlanTypeAfter = planType
 	// Finish the conditional durable commit after provider success even if shutdown has started.
-	if err = h.persistCodexPlanTypeRefreshAuth(context.WithoutCancel(ctx), manager, expected, auth, planType, accountID, false); err != nil {
+	if err = d.persistCodexPlanTypeRefreshAuth(context.WithoutCancel(ctx), expected, auth, planType, accountID, false); err != nil {
 		result.Status = codexPlanTypeRefreshStatusFailed
 		result.Error = fmt.Sprintf("persist auth: %v", err)
+		result.categorize(err)
 		return result
 	}
 
@@ -138,6 +156,12 @@ func (h *Handler) refreshSingleCodexPlanType(ctx context.Context, manager *corea
 	}
 	result.Status = codexPlanTypeRefreshStatusUpdated
 	return result
+}
+
+func (result *codexPlanTypeRefreshResult) categorize(err error) {
+	if errors.Is(err, errCodexPlanTypeRefreshCredentialChanged) || errors.Is(err, coreauth.ErrVerificationConflict) || credentialSelectionChanged(err) {
+		result.ErrorCategory = "credential_changed"
+	}
 }
 
 func refreshCodexPlanTypeAuth(parent context.Context, manager *coreauth.Manager, auth *coreauth.Auth) (*coreauth.Auth, error) {
@@ -155,7 +179,8 @@ func refreshCodexPlanTypeAuth(parent context.Context, manager *coreauth.Manager,
 	return manager.ResolveProxyAuth(ctx, installed)
 }
 
-func (h *Handler) prepareCodexAgentIdentityForPlanRefresh(parent context.Context, manager *coreauth.Manager, auth *coreauth.Auth, unauthorized error) (*coreauth.Auth, error) {
+func (d credentialDiagnostics) prepareCodexAgentIdentityForPlanRefresh(parent context.Context, auth *coreauth.Auth, unauthorized error) (*coreauth.Auth, error) {
+	manager := d.manager
 	if manager == nil || auth == nil {
 		return auth, errors.New("core auth manager unavailable")
 	}
@@ -171,7 +196,7 @@ func (h *Handler) prepareCodexAgentIdentityForPlanRefresh(parent context.Context
 	}
 	defer release()
 	current, exists := manager.GetByID(auth.ID)
-	if !exists || current == nil {
+	if !exists || current == nil || !d.current() {
 		return auth, errCodexPlanTypeRefreshCredentialChanged
 	}
 	if !sameCodexAgentIdentitySigningMaterial(current, auth) {
@@ -199,6 +224,9 @@ func (h *Handler) prepareCodexAgentIdentityForPlanRefresh(parent context.Context
 	}
 	if errPrepare != nil {
 		return auth, errPrepare
+	}
+	if !d.current() {
+		return auth, errCodexPlanTypeRefreshCredentialChanged
 	}
 	installed, applied, errUpdate := manager.UpdateIfCurrent(ctx, current, updated)
 	if errUpdate != nil {
@@ -242,11 +270,13 @@ func codexAgentIdentityTaskAdvanced(current, expected *coreauth.Auth) bool {
 	return currentTaskID != "" && currentTaskID != expectedTaskID
 }
 
-func (h *Handler) persistCodexPlanTypeRefreshAuth(ctx context.Context, manager *coreauth.Manager, expected, refreshed *coreauth.Auth, planType string, accountID string, forcePersist bool) error {
-	if h == nil || manager == nil || expected == nil || refreshed == nil {
+func (d credentialDiagnostics) persistCodexPlanTypeRefreshAuth(ctx context.Context, expected, refreshed *coreauth.Auth, planType string, accountID string, forcePersist bool) error {
+	manager := d.manager
+	if manager == nil || expected == nil || refreshed == nil {
 		return fmt.Errorf("core auth manager unavailable")
 	}
-	unlockDependency, errDependencyLock := h.credentialResources().dependencies.lock(ctx)
+	ctx = d.writeContext(ctx)
+	unlockDependency, errDependencyLock := d.resources.dependencies.lock(ctx)
 	if errDependencyLock != nil {
 		return errDependencyLock
 	}
@@ -260,14 +290,10 @@ func (h *Handler) persistCodexPlanTypeRefreshAuth(ctx context.Context, manager *
 		unlockDependency()
 	}()
 	current, ok := manager.GetByID(expected.ID)
-	if !ok || current == nil || !strings.EqualFold(strings.TrimSpace(current.Provider), "codex") || coreauth.ChatGPTWebAuthRetainedForDependents(current) {
+	if !ok || current == nil || !d.bound() || !strings.EqualFold(strings.TrimSpace(current.Provider), "codex") || coreauth.ChatGPTWebAuthRetainedForDependents(current) {
 		return errCodexPlanTypeRefreshCredentialChanged
 	}
-	if !forcePersist && (codexRefreshTokenFromMetadata(current.Metadata) != codexRefreshTokenFromMetadata(expected.Metadata) ||
-		codexAccessTokenFromMetadata(current.Metadata) != codexAccessTokenFromMetadata(expected.Metadata)) {
-		return errCodexPlanTypeRefreshCredentialChanged
-	}
-	if expectedUID := coreauth.ChatGPTWebCredentialUID(expected); expectedUID != "" && coreauth.ChatGPTWebCredentialUID(current) != expectedUID {
+	if !canMergePlanRefresh(current, expected, forcePersist) {
 		return errCodexPlanTypeRefreshCredentialChanged
 	}
 	auth := current.Clone()
@@ -351,6 +377,25 @@ func (h *Handler) persistCodexPlanTypeRefreshAuth(ctx context.Context, manager *
 	return nil
 }
 
+// A concurrent operator edit can advance the installation while a rotated
+// grant is awaiting persistence. Only merge across it for a matching stable
+// credential UID with the original grant and account evidence. A plan-only
+// query always requires the selected revision.
+func canMergePlanRefresh(current, expected *coreauth.Auth, rotated bool) bool {
+	uid := coreauth.ChatGPTWebCredentialUID(expected)
+	if uid != "" && coreauth.ChatGPTWebCredentialUID(current) != uid {
+		return false
+	}
+	sameGrant := codexRefreshTokenFromMetadata(current.Metadata) == codexRefreshTokenFromMetadata(expected.Metadata) && codexAccessTokenFromMetadata(current.Metadata) == codexAccessTokenFromMetadata(expected.Metadata)
+	if revision := expected.ManagementEditRevision(); revision != "" && current.ManagementEditRevision() == revision {
+		return sameGrant
+	}
+	return rotated && uid != "" && sameGrant && codexRefreshTokenFromMetadata(expected.Metadata) != "" &&
+		!current.Disabled && current.Status != coreauth.StatusDisabled &&
+		internalcodex.EffectiveRequestAccountID(current.Metadata) == internalcodex.EffectiveRequestAccountID(expected.Metadata) &&
+		stringValue(current.Metadata, "email") == stringValue(expected.Metadata, "email")
+}
+
 func setCodexPlanTypeRefreshMetadataString(target, current, before map[string]any, key, value string) (changed, conflict bool) {
 	currentValue, currentExists := current[key]
 	beforeValue, beforeExists := before[key]
@@ -414,14 +459,21 @@ func mergeCodexPlanTypeRefreshMetadata(target, before, after map[string]any) (ch
 	return changed, false
 }
 
-func (h *Handler) fetchCodexUsagePlanType(ctx context.Context, auth *coreauth.Auth, accessToken string, accountID string) (string, int, error) {
+func (d credentialDiagnostics) fetchCodexUsagePlanType(ctx context.Context, auth *coreauth.Auth, accessToken string, accountID string) (string, int, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	ctxRequest, cancel := context.WithTimeout(ctx, defaultAPICallTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctxRequest, http.MethodGet, codexPlanTypeRefreshUsageURL, nil)
+	if !d.current() {
+		return "", 0, errCodexPlanTypeRefreshCredentialChanged
+	}
+	endpoint := d.resources.planUsageURL
+	if endpoint == "" {
+		endpoint = codexPlanTypeRefreshUsageURL
+	}
+	req, err := http.NewRequestWithContext(ctxRequest, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", 0, fmt.Errorf("build usage request: %w", err)
 	}
@@ -431,7 +483,7 @@ func (h *Handler) fetchCodexUsagePlanType(ctx context.Context, auth *coreauth.Au
 	}
 	req.Header.Set("Authorization", authorization)
 	req.Header.Set("Content-Type", "application/json")
-	softwareIdentity := h.codexPlanTypeRefreshSoftwareIdentity(auth)
+	softwareIdentity := d.codexPlanTypeRefreshSoftwareIdentity(auth)
 	req.Header.Set("User-Agent", softwareIdentity.UserAgent)
 	req.Header.Set("Originator", softwareIdentity.Originator)
 	req.Header.Set("Version", softwareIdentity.Version)
@@ -442,11 +494,12 @@ func (h *Handler) fetchCodexUsagePlanType(ctx context.Context, auth *coreauth.Au
 
 	httpClient := &http.Client{
 		Timeout:   defaultAPICallTimeout,
-		Transport: h.apiCallTransport(auth),
+		Transport: apiCallTransportFor(d.config, auth),
 	}
+	defer httpClient.CloseIdleConnections()
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		err = h.reportManagementProxyFailure(ctxRequest, auth, err)
+		err = d.reportManagementProxyFailure(ctxRequest, auth, err)
 		return "", 0, fmt.Errorf("usage request failed: %w", err)
 	}
 	defer func() {
@@ -456,8 +509,11 @@ func (h *Handler) fetchCodexUsagePlanType(ctx context.Context, auth *coreauth.Au
 	}()
 
 	body, err := io.ReadAll(resp.Body)
+	if !d.current() {
+		return "", 0, errCodexPlanTypeRefreshCredentialChanged
+	}
 	if err != nil {
-		err = h.reportManagementProxyFailure(ctxRequest, auth, err)
+		err = d.reportManagementProxyFailure(ctxRequest, auth, err)
 		return "", resp.StatusCode, fmt.Errorf("read usage response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -486,7 +542,7 @@ func (h *Handler) fetchCodexUsagePlanType(ctx context.Context, auth *coreauth.Au
 	return planType, resp.StatusCode, nil
 }
 
-func (h *Handler) codexPlanTypeRefreshSoftwareIdentity(auth *coreauth.Auth) internalcodex.SoftwareIdentity {
+func (d credentialDiagnostics) codexPlanTypeRefreshSoftwareIdentity(auth *coreauth.Auth) internalcodex.SoftwareIdentity {
 	candidate := ""
 	if auth != nil {
 		for key, value := range auth.Attributes {
@@ -498,7 +554,7 @@ func (h *Handler) codexPlanTypeRefreshSoftwareIdentity(auth *coreauth.Auth) inte
 		}
 	}
 	if !internalcodex.ValidSoftwareIdentityUserAgent(candidate) {
-		if snapshot := h.currentConfig(); snapshot != nil {
+		if snapshot := d.config; snapshot != nil {
 			candidate = snapshot.CodexHeaderDefaults.UserAgent
 		}
 	}

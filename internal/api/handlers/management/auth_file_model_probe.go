@@ -2,7 +2,6 @@ package management
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -195,7 +194,7 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 		trace.codexCookie = &modelProbeCookieResult{Mode: cookieMode, Source: "none", Names: []string{}}
 	}
 	started := time.Now()
-	ctx, cancel := context.WithCancel(c.Request.Context())
+	ctx, cancel := d.context(c.Request.Context())
 	defer cancel()
 	if input.CodexResponseGuard != "" {
 		ctx = core.WithResponseGuardMode(ctx, input.CodexResponseGuard)
