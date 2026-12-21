@@ -19,11 +19,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	configaccess "github.com/router-for-me/CLIProxyAPI/v6/internal/access/config_access"
 	managementHandlers "github.com/router-for-me/CLIProxyAPI/v6/internal/api/handlers/management"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/api/middleware"
 	codexlive "github.com/router-for-me/CLIProxyAPI/v6/internal/client/codex/live"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexvideo"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementasset"
@@ -42,6 +39,8 @@ const oauthCallbackSuccessHTML = `<html><head><meta charset="utf-8"><title>Authe
 type requestLoggerFactory = func(*config.Config, string) logging.RequestLogger
 
 type serverOptionConfig struct {
+	isolated             *isolatedRuntime
+	loggerConfigured     bool
 	usageRuntime         *usage.Runtime
 	extraMiddleware      []gin.HandlerFunc
 	engineConfigurator   func(*gin.Engine)
@@ -129,6 +128,7 @@ func WithKeepAliveEndpoint(timeout time.Duration, onTimeout func()) ServerOption
 // WithRequestLoggerFactory customises request logger creation.
 func WithRequestLoggerFactory(factory func(*config.Config, string) logging.RequestLogger) ServerOption {
 	return func(cfg *serverOptionConfig) {
+		cfg.loggerConfigured = true
 		cfg.requestLoggerFactory = withRequestErrorPolicy(factory)
 	}
 }
@@ -208,6 +208,7 @@ func WithUsageRestoreStatusProvider(provider func() usage.RestoreRuntimeSnapshot
 // Server represents the main API server.
 // It encapsulates the Gin engine, HTTP server, handlers, and configuration.
 type Server struct {
+	isolated        *isolatedRuntime
 	sentinelOnly    bool
 	sentinelSolver  *sentinelservice.Service
 	sentinelInitErr error
@@ -320,15 +321,20 @@ func (s *Server) setCurrentConfig(cfg *config.Config) {
 // Returns:
 //   - *Server: A new server instance
 func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdkaccess.Manager, configFilePath string, opts ...ServerOption) *Server {
-	logDir := logging.ResolveLogDirectory(cfg)
-	optionState := &serverOptionConfig{
-		requestLoggerFactory: defaultRequestLoggerFactory(logDir),
-	}
+	optionState := &serverOptionConfig{}
 	for i := range opts {
 		opts[i](optionState)
 	}
-	// Set gin mode
-	if !cfg.Debug {
+	var logDir string
+	if optionState.isolated != nil {
+		logDir = optionState.isolated.logs.Directory()
+	} else {
+		logDir = logging.ResolveLogDirectory(cfg)
+	}
+	if !optionState.loggerConfigured {
+		optionState.requestLoggerFactory = defaultRequestLoggerFactory(logDir)
+	}
+	if optionState.isolated == nil && !cfg.Debug {
 		gin.SetMode(gin.ReleaseMode)
 	}
 
@@ -339,83 +345,6 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		optionState.engineConfigurator(engine)
 	}
 
-	// Add middleware
-	var serverRef *Server
-	if owner := optionState.usageRuntime; owner != nil {
-		owner.SetEnabled(cfg.UsageStatisticsEnabled)
-		dispatcher := owner.Dispatcher()
-		engine.Use(func(c *gin.Context) {
-			// Direct Gin invocation bypasses http.Server.BaseContext.
-			if coreusage.ManagerFromContext(c.Request.Context()) != dispatcher {
-				c.Request = c.Request.WithContext(coreusage.WithManager(c.Request.Context(), dispatcher))
-			}
-		})
-	}
-	engine.Use(logging.GinLogrusLogger())
-	engine.Use(logging.GinLogrusRecovery())
-	engine.Use(func(c *gin.Context) {
-		current := serverRef.currentConfig()
-		if current == nil {
-			current = cfg
-		}
-		limit := current.MaxRequestBodyBytes
-		if c.Request.Method == http.MethodPost {
-			switch c.FullPath() {
-			case "/v1/live/sessions":
-				if limit <= 0 || limit > codexlive.MaxLiveEnvelope {
-					limit = codexlive.MaxLiveEnvelope
-				}
-			case "/v1/files":
-				// The multipart handler enforces its own streaming cap after
-				// reserving memory. Never pre-read chunked uploads here.
-				if limit <= 0 || limit > codexvideo.MaxUploadBytes {
-					limit = codexvideo.MaxUploadBytes
-				}
-				if c.Request.ContentLength > limit {
-					c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": gin.H{"type": "invalid_request_error", "message": "Upload exceeds request size limit"}})
-					return
-				}
-				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
-				limit = 0
-			}
-		}
-		if !middleware.CheckBodyLimit(c, limit) {
-			return
-		}
-		middleware.CompressResponse(c, current.ResponseCompression)
-	})
-	for _, mw := range optionState.extraMiddleware {
-		engine.Use(mw)
-	}
-
-	// Add request logging middleware (positioned after recovery, before auth)
-	var requestLogger logging.RequestLogger
-	var toggle func(bool)
-	if !cfg.CommercialMode {
-		if optionState.requestLoggerFactory != nil {
-			requestLogger = optionState.requestLoggerFactory(cfg, configFilePath)
-		}
-		if requestLogger != nil {
-			engine.Use(middleware.RequestLoggingMiddleware(requestLogger, func() config.RequestBodyReleaseConfig {
-				if serverRef != nil {
-					if current := serverRef.currentConfig(); current != nil {
-						return current.RequestBodyRelease
-					}
-				}
-				if cfg != nil {
-					return cfg.RequestBodyRelease
-				}
-				return config.RequestBodyReleaseConfig{}
-			}))
-			if _, both := requestLogger.(interface{ SetLoggingPolicy(bool, bool) }); !both {
-				if setter, ok := requestLogger.(interface{ SetEnabled(bool) }); ok {
-					toggle = setter.SetEnabled
-				}
-			}
-		}
-	}
-
-	engine.Use(corsMiddleware())
 	wd, err := os.Getwd()
 	if err != nil {
 		wd = configFilePath
@@ -423,11 +352,12 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 
 	envAdminPassword, envAdminPasswordSet := os.LookupEnv("MANAGEMENT_PASSWORD")
 	envAdminPassword = strings.TrimSpace(envAdminPassword)
-	envManagementSecret := envAdminPasswordSet && envAdminPassword != ""
+	envManagementSecret := optionState.isolated == nil && envAdminPasswordSet && envAdminPassword != ""
 
 	// Create server instance
 	s := &Server{
 		engine:                 engine,
+		isolated:               optionState.isolated,
 		startupProxyTrust:      trust,
 		handlers:               handlers.NewBaseAPIHandlers(sdkHandlerConfig(cfg), authManager),
 		codexLive:              codexlive.NewHandlerWithUsage(cfg, authManager, optionState.usageRuntime.Dispatcher()),
@@ -435,8 +365,6 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		cfg:                    cfg,
 		accessManager:          accessManager,
 		logDir:                 logDir,
-		requestLogger:          requestLogger,
-		loggerToggle:           toggle,
 		configFilePath:         configFilePath,
 		currentPath:            wd,
 		envManagementSecret:    envManagementSecret,
@@ -448,7 +376,15 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	if s.startupState == nil {
 		s.startupState = newReadyStartupState()
 	}
-	serverRef = s
+
+	s.installHTTPPipeline(cfg, optionState)
+	s.initializeRuntime(cfg, authManager)
+	s.initializeManagement(cfg, optionState)
+	s.registerRoutesAndListener(cfg, optionState)
+	return s
+}
+
+func (s *Server) initializeRuntime(cfg *config.Config, authManager *auth.Manager) {
 	s.wsAuthEnabled.Store(cfg.WebsocketAuth)
 	if baseline, err := config.Clone(cfg); err == nil {
 		s.reloadBaseline = baseline
@@ -460,63 +396,14 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	if authManager != nil {
 		authManager.ApplyServiceConfig(cfg, nil)
 	}
-	managementasset.SetCurrentConfig(cfg)
-	applySignatureCacheConfig(nil, cfg)
-	// Initialize management with an isolated snapshot so handler mutations do
-	// not change the live service configuration before the runtime transaction.
-	managementCfg, errManagementClone := config.Clone(cfg)
-	if errManagementClone != nil {
-		log.WithError(errManagementClone).Error("failed to isolate management configuration snapshot")
-		managementCfg = cfg
+	if s.isolated == nil {
+		managementasset.SetCurrentConfig(cfg)
+		applySignatureCacheConfig(nil, cfg)
 	}
-	s.mgmt = managementHandlers.NewHandler(managementCfg, configFilePath, authManager)
-	s.mgmt.SetUsageRuntime(s.usageRuntime)
-	s.mgmt.SetAPIKeyUsageProvider(func(keys []string) map[string]string {
-		return configaccess.APIKeyLastUsed(accessManager, keys)
-	})
-	if errSolverPath := cfg.ValidateSentinelSolver(); errSolverPath != nil {
-		s.sentinelInitErr = errSolverPath
-	} else {
-		s.sentinelSolver, s.sentinelInitErr = sentinelservice.New(cfg.SentinelSolver)
-	}
-	if s.sentinelSolver != nil {
-		s.mgmt.SetSentinelSolver(s.sentinelSolver)
-	}
-	s.mgmt.SetProxyPoolManager(optionState.proxyPoolManager)
-	runtimeConfigApply := optionState.runtimeConfigApply
-	if runtimeConfigApply == nil {
-		runtimeConfigApply = func(_ context.Context, candidate *config.Config) (config.RuntimeApplyResult, error) {
-			if errUpdate := s.UpdateClients(candidate); errUpdate != nil {
-				return config.RuntimeApplyResult{}, errUpdate
-			}
-			return config.RuntimeApplyResult{Applied: true}, nil
-		}
-	}
-	s.mgmt.SetRuntimeConfigApplier(runtimeConfigApply)
-	if optionState.localPassword != "" {
-		s.mgmt.SetLocalPassword(optionState.localPassword)
-	}
-	s.mgmt.SetLogDirectory(s.logDir)
-	if optionState.postAuthHook != nil {
-		s.mgmt.SetPostAuthHook(optionState.postAuthHook)
-	}
-	if optionState.authStatusHook != nil {
-		s.mgmt.SetAuthStatusHook(optionState.authStatusHook)
-	}
-	if optionState.authDeleteHook != nil {
-		s.mgmt.SetAuthDeleteHook(optionState.authDeleteHook)
-	}
-	if optionState.dependencyReconcile != nil {
-		s.mgmt.SetChatGPTWebDependencyReconcileHook(optionState.dependencyReconcile)
-	}
-	if optionState.deadAuthDeleteCount != nil {
-		s.mgmt.SetChatGPTWebDeadAuthDeleteCountProvider(optionState.deadAuthDeleteCount)
-	}
-	if optionState.usageRestoreStatus != nil {
-		s.mgmt.SetUsageRestoreStatusProvider(optionState.usageRestoreStatus)
-	}
-	s.localPassword = optionState.localPassword
+}
 
+func (s *Server) registerRoutesAndListener(cfg *config.Config, optionState *serverOptionConfig) {
+	engine := s.engine
 	// Setup routes
 	s.setupRoutes()
 
@@ -527,7 +414,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 
 	// Register management routes before the HTTP server starts. Runtime updates
 	// only toggle availability; Gin route mutation is not safe while serving.
-	hasManagementSecret := cfg.RemoteManagement.SecretKey != "" || envManagementSecret || s.localPassword != ""
+	hasManagementSecret := cfg.RemoteManagement.SecretKey != "" || s.envManagementSecret || s.localPassword != ""
 	s.managementRoutesEnabled.Store(hasManagementSecret)
 	s.registerManagementRoutes()
 
@@ -548,8 +435,6 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	if s.sentinelSolver != nil {
 		s.server.Handler = s.sentinelSolver.Handler(engine, s.limitSolverBody)
 	}
-
-	return s
 }
 
 // Start begins listening for and serving HTTP or HTTPS requests.
@@ -606,7 +491,11 @@ func (s *Server) StartListening() (net.Addr, <-chan error, error) {
 	// Bind first: a failed listener must not start deleting retained files.
 	s.configUpdateMu.Lock()
 	if !s.sentinelOnly && s.logCleaner == nil {
-		s.logCleaner = logging.NewServerLogCleaner(s.logDir)
+		if s.isolated != nil {
+			s.logCleaner = logging.NewServiceLogCleaner(s.logDir)
+		} else {
+			s.logCleaner = logging.NewServerLogCleaner(s.logDir)
+		}
 		if s.logCleaner != nil {
 			s.logCleaner.Apply(s.currentConfig())
 		}
@@ -644,6 +533,10 @@ func (s *Server) StartListening() (net.Addr, <-chan error, error) {
 // Returns:
 //   - error: An error if the server fails to stop
 func (s *Server) Stop(ctx context.Context) error {
+	if s.isolated != nil {
+		s.isolated.logs.Broker().SetEnabled(false)
+		defer s.isolated.logs.Close()
+	}
 	log.Debug("Stopping API server...")
 	s.configUpdateMu.Lock()
 	cleaner := s.logCleaner

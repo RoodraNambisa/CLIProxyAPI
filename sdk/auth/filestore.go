@@ -603,7 +603,7 @@ func NewFileTokenStore() *FileTokenStore {
 }
 
 // RefreshPersistenceConcurrency reports that file mutations share one
-// process-wide operation token and must enter refresh persistence serially.
+// store-local operation token and must enter refresh persistence serially.
 func (*FileTokenStore) RefreshPersistenceConcurrency() int {
 	return 1
 }

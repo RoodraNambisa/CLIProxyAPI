@@ -151,6 +151,12 @@ var authPersistenceShutdownWait = 5 * time.Second
 
 // NewWatcher creates a new file watcher instance
 func NewWatcher(configPath, authDir string, reloadCallback func(*config.Config)) (*Watcher, error) {
+	return NewWatcherWithStore(configPath, authDir, reloadCallback, sdkAuth.GetTokenStore())
+}
+
+// NewWatcherWithStore uses the same storage as the running service. A nil
+// store requests file watching without a remote mirror.
+func NewWatcherWithStore(configPath, authDir string, reloadCallback func(*config.Config), store coreauth.Store) (*Watcher, error) {
 	watcher, errNewWatcher := fsnotify.NewWatcher()
 	if errNewWatcher != nil {
 		return nil, errNewWatcher
@@ -167,7 +173,7 @@ func NewWatcher(configPath, authDir string, reloadCallback func(*config.Config))
 		retiredDeleteStates: make(map[string]*authfileguard.DeleteGeneration),
 	}
 	w.dispatchCond = sync.NewCond(&w.dispatchMu)
-	if store := sdkAuth.GetTokenStore(); store != nil {
+	if store != nil {
 		if persister, ok := store.(storePersister); ok {
 			w.storePersister = persister
 			log.Debug("persistence-capable token store detected; watcher will propagate persisted changes")

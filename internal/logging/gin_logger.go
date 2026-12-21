@@ -51,7 +51,9 @@ var aiAPIPrefixes = []string{
 //
 // Returns:
 //   - gin.HandlerFunc: A middleware handler for request logging
-func GinLogrusLogger() gin.HandlerFunc {
+func GinLogrusLogger() gin.HandlerFunc { return ginLogger(log.StandardLogger()) }
+
+func ginLogger(logger *log.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		start := time.Now()
 		path := c.Request.URL.Path
@@ -167,7 +169,7 @@ func GinLogrusLogger() gin.HandlerFunc {
 				}
 			}
 		}
-		entry := log.WithFields(fields)
+		entry := logger.WithFields(fields)
 
 		switch {
 		case levelStatus >= http.StatusInternalServerError:
@@ -196,14 +198,16 @@ func isAIAPIPath(path string) bool {
 //
 // Returns:
 //   - gin.HandlerFunc: A middleware handler for panic recovery
-func GinLogrusRecovery() gin.HandlerFunc {
+func GinLogrusRecovery() gin.HandlerFunc { return ginRecovery(log.StandardLogger()) }
+
+func ginRecovery(logger *log.Logger) gin.HandlerFunc {
 	return gin.CustomRecovery(func(c *gin.Context, recovered interface{}) {
 		if err, ok := recovered.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 			// Let net/http handle ErrAbortHandler so the connection is aborted without noisy stack logs.
 			panic(http.ErrAbortHandler)
 		}
 
-		log.WithFields(log.Fields{
+		logger.WithFields(log.Fields{
 			"panic": recovered,
 			"stack": string(debug.Stack()),
 			"path":  c.Request.URL.Path,

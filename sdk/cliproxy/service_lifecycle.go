@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api"
 	xaiauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/xai"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	sdkusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
@@ -18,9 +20,6 @@ import (
 func (s *Service) prepareAPIServer() error {
 	if s.startupState == nil {
 		s.startupState = api.NewStartupState()
-	}
-	if s.authManager == nil {
-		s.authManager = newDefaultAuthManager()
 	}
 
 	// Management login must be available before the first ChatGPT Web
@@ -40,7 +39,17 @@ func (s *Service) prepareAPIServer() error {
 	serverOpts = append(serverOpts, api.WithProxyPoolManager(s.proxyPoolManager))
 	serverOpts = append(serverOpts, api.WithRuntimeConfigApply(s.ApplyRuntimeConfig))
 	serverOpts = append(serverOpts, api.WithStartupState(s.startupState))
-	if s.usageRuntime != nil {
+	if s.isolated {
+		dir, err := filepath.Abs(filepath.Join(filepath.Dir(s.configPath), ".cli-proxy-api", "logs", filepath.Base(s.configPath)))
+		if err != nil {
+			return fmt.Errorf("resolve log directory: %w", err)
+		}
+		logs, err := logging.NewServiceLogs(dir, s.cfg)
+		if err != nil {
+			return fmt.Errorf("prepare service logs: %w", err)
+		}
+		serverOpts = append(serverOpts, api.WithIsolatedRuntime(logs, s.usageRuntime))
+	} else if s.usageRuntime != nil {
 		serverOpts = append(serverOpts, api.WithUsageRuntime(s.usageRuntime))
 	}
 	serverOpts = append(serverOpts, api.WithUsageRestoreStatusProvider(s.usageRestoreRuntimeSnapshot))

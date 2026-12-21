@@ -200,7 +200,9 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 	s.cfgMu.Unlock()
 	s.applyUsageConfigChange(previous, runtimeCfg)
 	s.runtimeReconcilePending = false
-	registry.ReloadModelCatalogs(runtimeCfg.Models, runtimeCfg.ProxyURL)
+	if !s.isolated {
+		registry.ReloadModelCatalogs(runtimeCfg.Models, runtimeCfg.ProxyURL)
+	}
 	s.runtimeConfigDigest = digest
 	s.runtimeConfigHashed = true
 	result.Applied = true

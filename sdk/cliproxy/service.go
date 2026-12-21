@@ -19,7 +19,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/wsrelay"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
-	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	sdkusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
@@ -148,8 +147,8 @@ type Service struct {
 	// A nil runtime selects the SDK's shared compatibility scope.
 	usageRuntime *internalusage.Runtime
 
-	// authManager handles legacy authentication operations.
-	authManager *sdkAuth.Manager
+	// Isolated services do not own process configuration or updater state.
+	isolated bool
 
 	// accessManager handles request authentication providers.
 	accessManager *sdkaccess.Manager
@@ -196,19 +195,6 @@ func (s *Service) RegisterUsagePlugin(plugin sdkusage.Plugin) {
 		return
 	}
 	s.usageRuntime.Dispatcher().Register(plugin)
-}
-
-// newDefaultAuthManager creates a default authentication manager with all supported providers.
-func newDefaultAuthManager() *sdkAuth.Manager {
-	return sdkAuth.NewManager(
-		sdkAuth.GetTokenStore(),
-		sdkAuth.NewCodexAuthenticator(),
-		sdkAuth.NewClaudeAuthenticator(),
-		sdkAuth.NewMetaAuthenticator(),
-		sdkAuth.NewDevinAuthenticator(),
-		sdkAuth.NewXAIAuthenticator(),
-		sdkAuth.CopilotAuthenticator{},
-	)
 }
 
 const (

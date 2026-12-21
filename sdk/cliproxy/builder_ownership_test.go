@@ -11,6 +11,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/access"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
+	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -92,5 +93,43 @@ func TestBuilderPreservesTransportAdapters(t *testing.T) {
 	resolved, err := core.ResolveProxyForProbe(ctx, item)
 	if err != nil || resolved.Source != "caller" {
 		t.Fatalf("custom resolver was replaced: %v", err)
+	}
+}
+
+func TestBuilderDefaultFileStorePreservesOwnRoot(t *testing.T) {
+	old := sdkAuth.GetTokenStore()
+	sdkAuth.RegisterTokenStore(nil)
+	defer sdkAuth.RegisterTokenStore(old)
+	build := func(root string) *Service {
+		cfg := &config.Config{AuthDir: root}
+		svc, err := NewBuilder().WithConfig(cfg).WithConfigPath(filepath.Join(root, "config.yaml")).Build()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			svc.proxyPoolManager.Stop()
+			svc.coreManager.StopAutoRefresh()
+			_ = svc.coreManager.CloseExecutors()
+			_ = svc.coreManager.CloseFillOrder()
+		})
+		return svc
+	}
+	left, right := t.TempDir(), t.TempDir()
+	a, b := build(left), build(right)
+	first, _ := a.coreManager.CredentialStoreSnapshot()
+	second, _ := b.coreManager.CredentialStoreSnapshot()
+	if first == nil || first == second {
+		t.Error("service builders shared a mutable file store")
+	}
+	file := "fixture.json"
+	_, err := first.Save(t.Context(), &coreauth.Auth{ID: file, FileName: file, Provider: "test", Metadata: map[string]any{"type": "test"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(filepath.Join(left, file)); err != nil {
+		t.Error("credential was missing from its owner directory")
+	}
+	if _, err = os.Stat(filepath.Join(right, file)); !os.IsNotExist(err) {
+		t.Error("other service received the credential")
 	}
 }

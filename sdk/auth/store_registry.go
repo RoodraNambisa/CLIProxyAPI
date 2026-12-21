@@ -33,3 +33,17 @@ func GetTokenStore() coreauth.Store {
 	}
 	return registeredStore
 }
+
+// ServiceTokenStore preserves explicit remote store registration. Each
+// ordinary file store is bound to a single root before it is published.
+func ServiceTokenStore(root string) coreauth.Store {
+	storeMu.RLock()
+	store := registeredStore
+	storeMu.RUnlock()
+	if _, file := store.(*FileTokenStore); file || store == nil {
+		local := NewFileTokenStore()
+		local.SetBaseDir(root)
+		return local
+	}
+	return store
+}

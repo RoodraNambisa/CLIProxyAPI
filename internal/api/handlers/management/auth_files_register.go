@@ -355,7 +355,7 @@ func (h *Handler) withTokenStore(owned coreauth.Store, operation func(coreauth.S
 	h.mu.Lock()
 	store := h.tokenStore
 	if store == nil {
-		store = sdkAuth.GetTokenStore()
+		store = sdkAuth.ServiceTokenStore("")
 		h.tokenStore = store
 	}
 	h.mu.Unlock()

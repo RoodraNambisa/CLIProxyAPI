@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelservice"
@@ -60,6 +61,8 @@ const managementResponseFieldsKey = "management_response_fields"
 
 // Handler aggregates config reference, persistence path and helpers.
 type Handler struct {
+	liveLogs               *logging.LiveLogBroker
+	hostOwnsCatalog        bool
 	tasks                  managementTasks
 	captures               requestcapture.Store
 	startupCommercialMode  *bool
@@ -153,9 +156,28 @@ func (h *Handler) activeCommercialMode() bool {
 
 // NewHandler creates a new management handler instance.
 func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Manager) *Handler {
-	envSecret, _ := os.LookupEnv("MANAGEMENT_PASSWORD")
-	envSecret = strings.TrimSpace(envSecret)
+	return newHandler(cfg, configFilePath, manager, managementBindings{
+		secret: strings.TrimSpace(os.Getenv("MANAGEMENT_PASSWORD")),
+		store:  sdkAuth.ServiceTokenStore(""),
+		logs:   logging.GlobalLiveLogBroker(),
+	})
+}
 
+// NewIsolatedHandler binds management to a single service. Environment
+// credentials, process catalog changes and process logs belong to its host.
+func NewIsolatedHandler(cfg *config.Config, path string, manager *coreauth.Manager, broker *logging.LiveLogBroker) *Handler {
+	return newHandler(cfg, path, manager, managementBindings{store: sdkAuth.NewFileTokenStore(), logs: broker, hostOwnsCatalog: true})
+}
+
+type managementBindings struct {
+	secret          string
+	store           coreauth.Store
+	logs            *logging.LiveLogBroker
+	hostOwnsCatalog bool
+}
+
+func newHandler(cfg *config.Config, configFilePath string, manager *coreauth.Manager, bindings managementBindings) *Handler {
+	envSecret := bindings.secret
 	bootCommercial := cfg != nil && cfg.CommercialMode
 	h := &Handler{
 		startupCommercialMode: &bootCommercial,
@@ -163,7 +185,8 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 		access:                managementAccess{failed: make(map[string]*attemptInfo), allowRemoteOverride: envSecret != "", envSecret: envSecret},
 		authManager:           manager,
 		usage:                 usageManagement{stats: usage.GetRequestStatistics()},
-		tokenStore:            sdkAuth.GetTokenStore(),
+		tokenStore:            bindings.store,
+		liveLogs:              bindings.logs, hostOwnsCatalog: bindings.hostOwnsCatalog,
 	}
 	tasks := h.tasks.ready()
 	if cfg != nil {

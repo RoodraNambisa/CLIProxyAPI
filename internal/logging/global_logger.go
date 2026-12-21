@@ -262,6 +262,10 @@ func prepareLogDirectory(cfg *config.Config, dir string) error {
 	return nil
 }
 
+func newMainLogWriter(path string) *lumberjack.Logger {
+	return &lumberjack.Logger{Filename: path, MaxSize: 10}
+}
+
 func configureLogOutputLocked(cfg *config.Config, logDir string) {
 	SetupBaseLogger()
 	protectedPath := ""
@@ -270,13 +274,7 @@ func configureLogOutputLocked(cfg *config.Config, logDir string) {
 			_ = logWriter.Close()
 		}
 		protectedPath = filepath.Join(logDir, MainLogName)
-		logWriter = &lumberjack.Logger{
-			Filename:   protectedPath,
-			MaxSize:    10,
-			MaxBackups: 0,
-			MaxAge:     0,
-			Compress:   false,
-		}
+		logWriter = newMainLogWriter(protectedPath)
 		log.SetOutput(logWriter)
 	} else {
 		if logWriter != nil {

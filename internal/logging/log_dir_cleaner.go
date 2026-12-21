@@ -148,6 +148,15 @@ type ServerLogCleaner struct {
 	closed bool
 }
 
+// NewServiceLogCleaner binds a private directory even when the host owns
+// another output. The listener starts it only after a successful bind.
+func NewServiceLogCleaner(dir string) *ServerLogCleaner {
+	if dir == "" {
+		return nil
+	}
+	return &ServerLogCleaner{dir: dir}
+}
+
 func NewServerLogCleaner(dir string) *ServerLogCleaner {
 	writerMu.Lock()
 	defer writerMu.Unlock()

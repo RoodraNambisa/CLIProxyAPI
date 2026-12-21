@@ -159,14 +159,16 @@ func (s *Server) applyRequestLogPolicy(oldCfg, runtimeCfg *config.Config) {
 // Called under configUpdateMu for both application and rollback. Restrict
 // this step to updates that can be undone by applying the previous snapshot.
 func (s *Server) applyClientChanges(oldCfg, runtimeCfg *config.Config) error {
-	applySignatureCacheConfig(oldCfg, runtimeCfg)
+	if s.isolated == nil {
+		applySignatureCacheConfig(oldCfg, runtimeCfg)
+	}
 
 	if s.handlers != nil && s.handlers.AuthManager != nil {
 		s.handlers.AuthManager.ApplyServiceConfig(runtimeCfg, nil)
 	}
 
 	// Update log level dynamically when debug flag changes
-	if oldCfg == nil || oldCfg.Debug != runtimeCfg.Debug {
+	if s.isolated == nil && (oldCfg == nil || oldCfg.Debug != runtimeCfg.Debug) {
 		util.SetLogLevel(runtimeCfg)
 	}
 
@@ -180,7 +182,9 @@ func (s *Server) applyClientChanges(oldCfg, runtimeCfg *config.Config) error {
 	if errAccess := s.applyAccessConfig(oldCfg, runtimeCfg); errAccess != nil {
 		return fmt.Errorf("update access providers: %w", errAccess)
 	}
-	managementasset.SetCurrentConfig(runtimeCfg)
+	if s.isolated == nil {
+		managementasset.SetCurrentConfig(runtimeCfg)
+	}
 
 	s.handlers.UpdateClients(sdkHandlerConfig(runtimeCfg))
 
@@ -257,7 +261,13 @@ func (s *Server) prepareLogUpdate(old, next *config.Config) (func(), error) {
 	cleaner := s.logCleaner
 	retentionChanged := old == nil || old.RequestLogRetention != next.RequestLogRetention || old.LoggingToFile != next.LoggingToFile ||
 		old.LogsMaxTotalSizeMB != next.LogsMaxTotalSizeMB || old.LogsRetentionDays != next.LogsRetentionDays
-	if retentionChanged && cleaner == nil {
+	if s.isolated != nil {
+		var err error
+		output, err = s.isolated.logs.Prepare(next)
+		if err != nil {
+			return nil, err
+		}
+	} else if retentionChanged && cleaner == nil {
 		var err error
 		output, err = logging.PrepareLogOutput(next, s.logDir)
 		if err != nil {

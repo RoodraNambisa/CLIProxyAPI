@@ -21,6 +21,7 @@ import (
 // It provides a fluent interface for configuring all aspects of the service
 // including authentication, file watching, HTTP server options, and lifecycle hooks.
 type Builder struct {
+	isolated       bool
 	isolatedUsage  bool
 	usageDirectory string
 
@@ -41,9 +42,6 @@ type Builder struct {
 
 	// hooks provides lifecycle callbacks.
 	hooks Hooks
-
-	// authManager handles legacy authentication operations.
-	authManager *sdkAuth.Manager
 
 	// accessManager handles request authentication providers.
 	accessManager *sdkaccess.Manager
@@ -75,6 +73,13 @@ type Hooks struct {
 //   - *Builder: A new builder instance ready for configuration
 func NewBuilder() *Builder {
 	return &Builder{}
+}
+
+// NewIsolatedBuilder prepares independent service defaults. It does not
+// import a process-registered store, model registrations or usage plugins.
+// Supply a core manager to share specific resources explicitly.
+func NewIsolatedBuilder() *Builder {
+	return &Builder{isolated: true, isolatedUsage: true}
 }
 
 // WithConfig sets the configuration instance used by the service.
@@ -125,11 +130,11 @@ func (b *Builder) WithHooks(h Hooks) *Builder {
 	return b
 }
 
-// WithAuthManager overrides the authentication manager used for token lifecycle operations.
-func (b *Builder) WithAuthManager(mgr *sdkAuth.Manager) *Builder {
-	b.authManager = mgr
-	return b
-}
+// WithAuthManager is retained for SDK source compatibility.
+//
+// Deprecated: The server handles login through the core credential manager.
+// Use WithCoreAuthManager or call the login manager's Login method directly.
+func (b *Builder) WithAuthManager(_ *sdkAuth.Manager) *Builder { return b }
 
 // WithRequestAccessManager overrides the request authentication manager.
 func (b *Builder) WithRequestAccessManager(mgr *sdkaccess.Manager) *Builder {
@@ -178,9 +183,10 @@ func (b *Builder) WithPostAuthHook(hook coreauth.PostAuthHook) *Builder {
 	return b
 }
 
-// Build validates inputs, applies defaults, and returns a ready-to-run service.
+// Build validates the inputs before publishing runtime dependencies.
+// Keep a private copy even if the caller reuses its builder or config.
 func (b *Builder) Build() (*Service, error) {
-	if b.cfg == nil {
+	if b == nil || b.cfg == nil {
 		return nil, fmt.Errorf("cliproxy: configuration is required")
 	}
 	if b.configPath == "" {
@@ -189,7 +195,30 @@ func (b *Builder) Build() (*Service, error) {
 	if err := b.cfg.ValidateRuntimeUpdate(); err != nil {
 		return nil, err
 	}
+	prepared := *b
+	cfg, err := config.Clone(b.cfg)
+	if err != nil {
+		return nil, fmt.Errorf("cliproxy: snapshot configuration: %w", err)
+	}
+	prepared.cfg = cfg
+	return prepared.buildService()
+}
 
+func (b *Builder) newCoreManager() (*coreauth.Manager, *routingSelectorSettings) {
+	if b.coreManager != nil {
+		return b.coreManager, nil
+	}
+	settings := routingSelectorSettingsForConfig(b.cfg)
+	if b.isolated {
+		store := sdkAuth.NewFileTokenStore()
+		store.SetBaseDir(b.cfg.AuthDir)
+		return coreauth.NewManagerWithIsolatedModels(store, settings.build(), nil), &settings
+	}
+	store := sdkAuth.ServiceTokenStore(b.cfg.AuthDir)
+	return coreauth.NewManager(store, settings.build(), nil), &settings
+}
+
+func (b *Builder) buildService() (*Service, error) {
 	usageDir := b.usageDirectory
 	if b.isolatedUsage {
 		if usageDir == "" {
@@ -211,16 +240,6 @@ func (b *Builder) Build() (*Service, error) {
 		apiKeyProvider = NewAPIKeyClientProvider()
 	}
 
-	watcherFactory := b.watcherFactory
-	if watcherFactory == nil {
-		watcherFactory = defaultWatcherFactory
-	}
-
-	authManager := b.authManager
-	if authManager == nil {
-		authManager = newDefaultAuthManager()
-	}
-
 	accessManager := b.accessManager
 	if accessManager == nil {
 		accessManager = sdkaccess.NewManager()
@@ -237,16 +256,7 @@ func (b *Builder) Build() (*Service, error) {
 		return nil, fmt.Errorf("cliproxy: initialize proxy pools: %w", errProxyPool)
 	}
 
-	var initialSelector *routingSelectorSettings
-	var directory interface{ SetBaseDir(string) }
-	coreManager := b.coreManager
-	if coreManager == nil {
-		tokenStore := sdkAuth.GetTokenStore()
-		directory, _ = tokenStore.(interface{ SetBaseDir(string) })
-		settings := routingSelectorSettingsForConfig(b.cfg)
-		initialSelector = &settings
-		coreManager = coreauth.NewManager(tokenStore, settings.build(), nil)
-	}
+	coreManager, initialSelector := b.newCoreManager()
 	if errOrder := coreManager.ConfigureFillOrder(b.configPath); errOrder != nil {
 		proxyPoolManager.Stop()
 		if initialSelector != nil {
@@ -255,8 +265,16 @@ func (b *Builder) Build() (*Service, error) {
 		return nil, fmt.Errorf("cliproxy: initialize fill order: %w", errOrder)
 	}
 
-	if directory != nil {
-		directory.SetBaseDir(b.cfg.AuthDir)
+	if b.coreManager == nil && !b.isolated {
+		store, _ := coreManager.CredentialStoreSnapshot()
+		// An explicitly registered remote store owns its mirror. Never
+		// redirect a live mirror on behalf of a second service.
+		if err := bindCompatibilityStore(store, b.cfg.AuthDir); err != nil {
+			_ = coreManager.CloseFillOrder()
+			coreManager.StopAutoRefresh()
+			proxyPoolManager.Stop()
+			return nil, err
+		}
 	}
 	coreManager.InstallTransportDefaults(newDefaultRoundTripperProvider(), proxyPoolManager)
 	coreManager.ApplyServiceConfig(b.cfg, nil)
@@ -269,9 +287,9 @@ func (b *Builder) Build() (*Service, error) {
 		configPath:       b.configPath,
 		tokenProvider:    tokenProvider,
 		apiKeyProvider:   apiKeyProvider,
-		watcherFactory:   watcherFactory,
+		watcherFactory:   b.watcherFactory,
 		hooks:            b.hooks,
-		authManager:      authManager,
+		isolated:         b.isolated,
 		accessManager:    accessManager,
 		coreManager:      coreManager,
 		initialSelector:  initialSelector,
@@ -285,4 +303,24 @@ func (b *Builder) Build() (*Service, error) {
 		coreManager.SetUsageManager(service.usageRuntime.Dispatcher())
 	}
 	return service, nil
+}
+
+func bindCompatibilityStore(store coreauth.Store, root string) error {
+	if _, file := store.(*sdkAuth.FileTokenStore); file {
+		return nil
+	}
+	if mirror, ok := store.(interface{ AuthDir() string }); ok {
+		if fixed := mirror.AuthDir(); fixed != "" {
+			requested, err := filepath.Abs(root)
+			actual, errMirror := filepath.Abs(fixed)
+			if root != "" && (err != nil || errMirror != nil || requested != actual) {
+				return fmt.Errorf("cliproxy: registered credential mirror belongs to another directory")
+			}
+			return nil
+		}
+	}
+	if directory, ok := store.(interface{ SetBaseDir(string) }); ok {
+		directory.SetBaseDir(root)
+	}
+	return nil
 }

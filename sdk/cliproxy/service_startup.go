@@ -186,7 +186,7 @@ func (s *Service) syncStartupWatcher(ctx context.Context, authCount int64) (stri
 		s.startupState.AddIssue("watcher_initial_sync", code, "error")
 		return code, err
 	}
-	watcherWrapper, err := s.watcherFactory(s.configPath, s.cfg.AuthDir, reloadCallback)
+	watcherWrapper, err := s.newWatcher(reloadCallback)
 	if err != nil {
 		return fail("watcher_create_failed", fmt.Errorf("cliproxy: failed to create watcher: %w", err))
 	}

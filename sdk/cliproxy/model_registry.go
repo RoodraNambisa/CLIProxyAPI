@@ -30,6 +30,10 @@ func (s *Service) modelDirectory() *coreauth.ModelDirectory {
 	return s.coreManager.ModelDirectory()
 }
 
+// ModelRegistry returns this service's registration target. Isolated
+// builders keep registration, lookup and removal local to this directory.
+func (s *Service) ModelRegistry() ModelRegistry { return s.modelDirectory() }
+
 // GlobalModelRegistry returns the shared registry instance.
 func GlobalModelRegistry() ModelRegistry {
 	return registry.GetGlobalRegistry()

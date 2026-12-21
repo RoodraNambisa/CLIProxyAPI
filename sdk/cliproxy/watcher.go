@@ -8,8 +8,12 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 )
 
-func defaultWatcherFactory(configPath, authDir string, reload func(*config.Config)) (*WatcherWrapper, error) {
-	w, err := watcher.NewWatcher(configPath, authDir, reload)
+func (s *Service) newWatcher(reload func(*config.Config)) (*WatcherWrapper, error) {
+	if s.watcherFactory != nil {
+		return s.watcherFactory(s.configPath, s.cfg.AuthDir, reload)
+	}
+	store, _ := s.coreManager.CredentialStoreSnapshot()
+	w, err := watcher.NewWatcherWithStore(s.configPath, s.cfg.AuthDir, reload, store)
 	if err != nil {
 		return nil, err
 	}

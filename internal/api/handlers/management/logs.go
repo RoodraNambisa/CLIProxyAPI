@@ -27,7 +27,7 @@ func (h *Handler) StreamLogs(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errFilter.Error()})
 		return
 	}
-	subscription, errSubscribe := logging.GlobalLiveLogBroker().Subscribe(filter, cursor)
+	subscription, errSubscribe := h.liveLogs.Subscribe(filter, cursor)
 	if errSubscribe != nil {
 		switch {
 		case errors.Is(errSubscribe, logging.ErrLiveLogsDisabled):
