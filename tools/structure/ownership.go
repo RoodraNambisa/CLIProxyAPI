@@ -25,7 +25,7 @@ var ownershipRules = map[string]ownershipRule{
 		"modelSyncQueue", "maintenanceQueue", "modelOperationLocks", "usageWriterLoop", "usageRestoreState", "serviceLifetime",
 	}},
 	"sdk/cliproxy/auth": {"Manager", []string{
-		"credentialDirectory", "credentialChange", "credentialReader", "credentialWriter", "authTransports",
+		"credentialDirectory", "credentialChange", "credentialUpdate", "updatePublication", "lifecycleHooks", "hookList", "credentialReader", "credentialWriter", "authTransports",
 		"executorDirectory", "executorLifecycle", "executorRetirement", "providerDispatch", "responseSummaries",
 		"refreshCoordinatorState", "refreshScheduleSource", "authAutoRefreshLoop", "persistenceGate", "resultPipeline",
 		"requestRounds", "authScheduler", "schedulerAttempt", "candidateRules", "prioritySelection", "weightedRequestReservation",
@@ -44,7 +44,7 @@ var ownershipRules = map[string]ownershipRule{
 // These types carry mutable state for one service or one request. Check
 // package variables only. Local values, types and factory signatures are fine.
 var scopedRuntimeTypes = map[string][]string{
-	"sdk/cliproxy/auth":                {"executorDirectory", "responseSummaries", "authScheduler", "credentialDirectory", "authTransports", "resultPipeline"},
+	"sdk/cliproxy/auth":                {"executorDirectory", "responseSummaries", "authScheduler", "credentialDirectory", "authTransports", "resultPipeline", "lifecycleHooks", "hookList"},
 	"sdk/api/handlers/openai":          {"websocketToolPairRegistry", "websocketToolPairState"},
 	"internal/runtime/executor":        {"SessionRuntime", "codexWebsocketSessionStore", "xaiWebsocketIDStateStore", "codexTurnStateOriginTracker"},
 	"internal/api/handlers/management": {"usageQueryCaches", "credentialViewCache", "managementTasks", "logResources", "logReaderSlots", "serverIdentity", "managementAccess", "credentialResources"},

@@ -10,11 +10,12 @@ import (
 // before waiting for the resources it is still registering. The two host
 // lifecycle hooks run outside registration so either may initiate shutdown.
 type serviceLifetime struct {
-	mu          sync.Mutex
-	cancel      context.CancelFunc
-	stopping    bool
-	started     bool
-	registering sync.WaitGroup
+	mu                sync.Mutex
+	cancel            context.CancelFunc
+	stopping          bool
+	started           bool
+	registering       sync.WaitGroup
+	detachMaintenance func()
 }
 
 var errServiceStarted = errors.New("cliproxy: service has already been started")
@@ -46,12 +47,27 @@ func (l *serviceLifetime) register(start func() error) error {
 	return start()
 }
 
+// The subscription belongs to this run, even when the host owns the
+// credential manager. Registration itself never calls an observer.
+func (l *serviceLifetime) attachMaintenance(subscribe func() func()) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.stopping || l.detachMaintenance != nil {
+		return false
+	}
+	l.detachMaintenance = subscribe()
+	return true
+}
+
 func (l *serviceLifetime) stop() {
 	l.mu.Lock()
 	l.stopping = true
-	cancel := l.cancel
-	l.cancel = nil
+	cancel, detach := l.cancel, l.detachMaintenance
+	l.cancel, l.detachMaintenance = nil, nil
 	l.mu.Unlock()
+	if detach != nil {
+		detach()
+	}
 	if cancel != nil {
 		cancel()
 	}

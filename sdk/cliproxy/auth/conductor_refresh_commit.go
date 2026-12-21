@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 )
 
@@ -162,7 +161,7 @@ func (m *Manager) markChatGPTWebRefreshBackpressure(expected *Auth, pendingUntil
 	m.mu.Unlock()
 	if snapshot != nil {
 		m.queueRefreshReschedule(snapshot.ID)
-		m.Hook().OnAuthUpdated(context.Background(), snapshot.Clone())
+		m.hooks.snapshot().OnAuthUpdated(context.Background(), snapshot)
 	}
 }
 
@@ -282,142 +281,9 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 		}
 		return result, errRetired
 	}
-	refreshOutput := updated.Clone()
-	refreshIdentityChanged := ChatGPTWebCredentialRefreshIdentityChanged(refreshBaseline, refreshOutput)
-	requestUnauthorized, _ := ctx.Value(chatGPTWebUnauthorizedRefreshContextKey{}).(bool)
-	requestUnauthorized = requestUnauthorized && refreshBaseline != nil && refreshBaseline.LastError != nil &&
-		(refreshBaseline.LastError.StatusCode() == http.StatusUnauthorized || strings.EqualFold(refreshBaseline.LastError.Code, "unauthorized"))
-	unlockPersist, errLock := m.lockAuthIDMutationContext(ctx, id)
-	if errLock != nil {
-		return nil, errLock
+	if ctx == nil {
+		ctx = context.Background()
 	}
-
-	m.mu.Lock()
-	current := m.credentials.get(id)
-	if !runtimeMetadataMutationMatchesCurrent(current, expected) || !m.codexRefreshCurrentLocked(ctx, current, refreshBaseline) {
-		clearedPending := clearRefreshPendingMarker(current, expected, pendingUntil)
-		m.mu.Unlock()
-		unlockPersist()
-		if clearedPending {
-			m.queueRefreshReschedule(id)
-		}
-		return nil, nil
-	}
-	if !updated.indexAssigned && updated.Index == "" {
-		updated.Index = current.Index
-		updated.indexAssigned = current.indexAssigned
-	}
-	updated.EnsureIndex()
-	if !refreshIdentityChanged {
-		carryForwardConcurrentRefreshMetadata(refreshBaseline, current, refreshOutput, updated)
-	}
-	carryForwardCodexAdminSettings(current, updated)
-	carryForwardConfiguredAuthWeight(current, updated)
-	carryForwardConfiguredRequestScopedErrors(current, updated)
-	carryCredentialAliases(current, updated)
-	credentialChanged := prepareRefreshedChatGPTWebCredentialReplacement(current, updated, time.Now())
-	if !credentialChanged {
-		carryForwardConcurrentRefreshRuntimeState(refreshBaseline, current, updated)
-	}
-	clearUnauthorizedRefreshState(updated, time.Now(), requestUnauthorized)
-	expectedSourceHash := authSourceHash(current)
-	m.mu.Unlock()
-
-	persistCtx := ctx
-	if expectedSourceHash != "" && m.SupportsSourceConditionalSave() {
-		persistCtx = WithSourceHashSavePrecondition(persistCtx, expectedSourceHash)
-	}
-	saved, errPersist := m.writeCredentialStore(persistCtx, updated, false)
-	if errPersist != nil {
-		unlockPersist()
-		return nil, errPersist
-	}
-
-	m.mu.Lock()
-	if saved {
-		m.credentials.savedLocked(id, updated)
-	}
-	current = m.credentials.get(id)
-	if !runtimeMetadataMutationMatchesCurrent(current, expected) || !m.codexRefreshCurrentLocked(ctx, current, refreshBaseline) {
-		clearedPending := clearRefreshPendingMarker(current, expected, pendingUntil)
-		m.mu.Unlock()
-		unlockPersist()
-		if clearedPending {
-			m.queueRefreshReschedule(id)
-		}
-		return nil, nil
-	}
-	if !refreshIdentityChanged {
-		carryForwardConcurrentRefreshMetadata(refreshBaseline, current, refreshOutput, updated)
-	}
-	carryForwardCodexAdminSettings(current, updated)
-	carryForwardConfiguredAuthWeight(current, updated)
-	carryForwardConfiguredRequestScopedErrors(current, updated)
-	carryCredentialAliases(current, updated)
-	credentialChanged = prepareRefreshedChatGPTWebCredentialReplacement(current, updated, time.Now())
-	if !credentialChanged {
-		carryForwardConcurrentRefreshRuntimeState(refreshBaseline, current, updated)
-	}
-	modelsToResume := clearUnauthorizedRefreshState(updated, time.Now(), requestUnauthorized)
-	updated.EnsureIndex()
-	preserveRuntimeInstance := isNativeChatGPTWebCredentialAuth(updated) && !credentialChanged
-	var replaced *Auth
-	if !preserveRuntimeInstance {
-		m.beginAuthInstanceCleanupLocked(id)
-		replaced = current.Clone()
-	}
-	updatedClone := updated.Clone()
-	updatedClone.installationID = uuid.NewString()
-	if preserveRuntimeInstance {
-		updatedClone.instanceID = current.instanceID
-		updatedClone.instanceState = current.instanceState
-	} else {
-		updatedClone.instanceID = uuid.NewString()
-		updatedClone.instanceState = m.newCredentialInstanceLocked(updatedClone)
-	}
-	if credentialChanged {
-		updatedClone.requestRefreshFamilyID = uuid.NewString()
-	} else {
-		updatedClone.requestRefreshFamilyID = expected.requestRefreshFamilyID
-		if updatedClone.requestRefreshFamilyID == "" {
-			updatedClone.requestRefreshFamilyID = uuid.NewString()
-		}
-	}
-	m.installAuthLocked(id, updatedClone)
-	confirmCodexRenewal(ctx, refreshBaseline, updatedClone)
-	if strings.EqualFold(strings.TrimSpace(updatedClone.Provider), "chatgpt-web") {
-		m.refresh.keys.rememberIfActive(id, expected, updatedClone)
-	}
-	m.mu.Unlock()
-
-	m.syncCooldownStatus(id)
-	if isAPIKeyAuth(current) || isAPIKeyAuth(updatedClone) {
-		m.rebuildAPIKeyModelAliasFromRuntimeConfig()
-	}
-	if m.scheduler != nil {
-		m.scheduler.upsertAuth(updatedClone)
-	}
-	for _, model := range modelsToResume {
-		m.modelStatus.ResumeClientModel(id, model)
-	}
-	result := updatedClone.Clone()
-	unlockPersist()
-	hookCtx := withoutChatGPTWebCredentialUpdateMarkers(ctx)
-	if credentialChanged {
-		hookCtx = withChatGPTWebCredentialReplacement(hookCtx)
-	} else if isNativeChatGPTWebCredentialAuth(updatedClone) {
-		hookCtx = withChatGPTWebCredentialRefresh(hookCtx)
-	}
-	notifyUpdated := func() {
-		if !m.readCredentials().authInstallationCurrent(updatedClone) {
-			return
-		}
-		m.Hook().OnAuthUpdated(hookCtx, result.Clone())
-	}
-	if replaced != nil {
-		m.finishAuthSessionCleanup(id, replaced, "auth_refreshed", notifyUpdated)
-	} else {
-		notifyUpdated()
-	}
-	return result, nil
+	update := backgroundUpdate(ctx, expected, refreshBaseline, updated, pendingUntil)
+	return m.commitUpdate(ctx, &update)
 }

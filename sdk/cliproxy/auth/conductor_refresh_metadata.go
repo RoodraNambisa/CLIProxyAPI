@@ -42,8 +42,17 @@ func carryForwardConcurrentRefreshMetadata(baseline, current, refreshed, next *A
 	if baseline == nil || current == nil || refreshed == nil || next == nil {
 		return
 	}
+	mergeConcurrentRefreshMetadata(baseline, current, refreshed.Metadata, next)
+}
+
+// The refresh commit needs only the original metadata on the second pass.
+// Keep large model state and runtime fields out of the merge input.
+func mergeConcurrentRefreshMetadata(baseline, current *Auth, metadata map[string]any, next *Auth) {
+	if baseline == nil {
+		return
+	}
 	if strings.EqualFold(strings.TrimSpace(current.Provider), "codex") {
-		next.Metadata = mergeCodexRefreshMetadata(baseline.Metadata, current.Metadata, refreshed.Metadata)
+		next.Metadata = mergeCodexRefreshMetadata(baseline.Metadata, current.Metadata, metadata)
 		return
 	}
 	if strings.EqualFold(strings.TrimSpace(current.Provider), "chatgpt-web") {
@@ -56,11 +65,11 @@ func carryForwardConcurrentRefreshMetadata(baseline, current, refreshed, next *A
 	}
 	baselineCredential, errBaseline := chatgptwebauth.ParseCredential(baseline.Metadata)
 	currentCredential, errCurrent := chatgptwebauth.ParseCredential(current.Metadata)
-	refreshedCredential, errRefreshed := chatgptwebauth.ParseCredential(refreshed.Metadata)
+	refreshedCredential, errRefreshed := chatgptwebauth.ParseCredential(metadata)
 	if errBaseline == nil && errCurrent == nil && errRefreshed == nil {
 		switch {
 		case reflect.DeepEqual(currentCredential.Cookies, baselineCredential.Cookies):
-			value, present := authMetadataEntry(refreshed.Metadata, "cookies")
+			value, present := authMetadataEntry(metadata, "cookies")
 			setAuthMetadataEntry(next, "cookies", value, present)
 		case reflect.DeepEqual(refreshedCredential.Cookies, baselineCredential.Cookies):
 			value, present := authMetadataEntry(current.Metadata, "cookies")
@@ -96,7 +105,7 @@ func carryForwardConcurrentRefreshMetadata(baseline, current, refreshed, next *A
 	} {
 		baselineValue, baselineOK := authMetadataEntry(baseline.Metadata, key)
 		currentValue, currentOK := authMetadataEntry(current.Metadata, key)
-		refreshedValue, refreshedOK := authMetadataEntry(refreshed.Metadata, key)
+		refreshedValue, refreshedOK := authMetadataEntry(metadata, key)
 		baselineCompareValue, baselineCompareOK := baselineValue, baselineOK
 		currentCompareValue, currentCompareOK := currentValue, currentOK
 		refreshedCompareValue, refreshedCompareOK := refreshedValue, refreshedOK

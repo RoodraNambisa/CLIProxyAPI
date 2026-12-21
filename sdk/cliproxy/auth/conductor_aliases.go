@@ -38,19 +38,6 @@ func (m modelLookup) lookupAPIKeyUpstreamModel(authID, requestedModel string) st
 	return preserveRequestedModelSuffix(requestedModel, resolved)
 }
 
-func (m *Manager) rebuildAPIKeyModelAliasFromRuntimeConfig() {
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	cfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
-	if cfg == nil {
-		cfg = &internalconfig.Config{}
-	}
-	m.rebuildAPIKeyModelAliasLocked(cfg)
-}
-
 func (m *Manager) rebuildAPIKeyModelAliasLocked(cfg *internalconfig.Config) {
 	if m == nil {
 		return

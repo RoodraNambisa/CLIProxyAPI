@@ -121,6 +121,12 @@ For pending operations that can outlive a store change, capture `store, revision
 
 For multiple services, create a separate store and core manager for each service. Configure the file store's base directory to match that service's `auth-dir` before injection. Management saves and deletions use the manager's store when available. Standalone handlers and managers without storage retain the handler's compatibility store. A policy reload does not change the process-wide credential directory. For separate statistics, see [per-service usage](sdk-usage.md#per-service-usage).
 
+## Credential observers
+
+Use `manager.SubscribeHook(observer)` when a component has a shorter lifetime than the manager. Call the returned function when the component stops. It only removes that subscription and can be called more than once. A callback already running may finish. Add permanent observers with `AddHook`. `SetHook` replaces the entire list, including service observers.
+
+Registration is serialized. Notifications run in registration order outside the registry lock. Each observer receives a separate copy of JSON metadata and error details. Treat opaque runtime handles and custom plugin values as read-only. Dispatch without observers skips the callback copy. A service removes its own maintenance subscription on shutdown.
+
 ## Testing tips
 
 Test non-streaming and streaming payloads, cancellation, malformed events and removal of a credential. Use synthetic data for diagnostics. Check `GET /v0/management/debug` and `GET /v0/management/request-log` before changing settings. See [logging and diagnostics](log-management_CN.md) for disk retention and temporary capture.

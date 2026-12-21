@@ -313,7 +313,7 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 	if imageQuotaEvidenceRefresh {
 		m.triggerChatGPTWebImageQuotaEvidenceRefresh(result.AuthID, authInstanceID)
 	}
-	m.Hook().OnResult(ctx, result)
+	m.hooks.snapshot().OnResult(ctx, result)
 }
 func (d *credentialDirectory) updateResultCatalogLocked(auth *Auth, success bool) {
 	if success && d.resultCatalogCurrentLocked(auth) {

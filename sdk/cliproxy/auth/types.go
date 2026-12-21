@@ -290,7 +290,9 @@ type ModelState struct {
 }
 
 // Clone shallow copies the Auth structure, duplicating maps and errors to avoid accidental mutation.
-func (a *Auth) Clone() *Auth {
+func (a *Auth) Clone() *Auth { return a.clone(false) }
+
+func (a *Auth) clone(detachJSON bool) *Auth {
 	if a == nil {
 		return nil
 	}
@@ -303,18 +305,7 @@ func (a *Auth) Clone() *Auth {
 			copyAuth.Attributes[key] = value
 		}
 	}
-	if a.Metadata != nil {
-		copyAuth.Metadata = make(map[string]any, len(a.Metadata))
-		for key, value := range a.Metadata {
-			if key == credentialAliasesKey || key == legacyCredentialAliasesKey {
-				copyAuth.Metadata[key] = cloneCredentialAliases(value)
-			} else if key == "request_scoped_errors" || key == "request-scoped-errors" {
-				copyAuth.Metadata[key] = cloneRequestScopedRuleMetadata(value)
-			} else {
-				copyAuth.Metadata[key] = value
-			}
-		}
-	}
+	copyAuth.Metadata = cloneCredentialMetadata(a.Metadata, detachJSON)
 	if a.ModelStates != nil {
 		copyAuth.ModelStates = make(map[string]*ModelState, len(a.ModelStates))
 		for key, state := range a.ModelStates {

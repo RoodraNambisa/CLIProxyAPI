@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 )
 
@@ -243,5 +244,33 @@ func TestRunLifecycleWaiterTimeoutPreservesCleanup(t *testing.T) {
 	case <-done:
 	case <-ctx.Done():
 		t.Fatal("Run did not stop")
+	}
+}
+
+type hostLifecycleObserver struct{ coreauth.NoopHook }
+
+func TestServiceShutdownOnlyRemovesOwnedHook(t *testing.T) {
+	svc, err := runFixtureBuilder(t).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := svc.coreManager
+	host := &hostLifecycleObserver{}
+	m.SetHook(host)
+	svc.installAuthMaintenanceHook(t.Context())
+	if m.Hook() == host {
+		t.Fatal("service did not subscribe")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := svc.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if m.Hook() != host {
+		t.Error("manager still retains the stopped service")
+	}
+	svc.installAuthMaintenanceHook(ctx)
+	if m.Hook() != host {
+		t.Error("a late start reinstalled a stopped service")
 	}
 }

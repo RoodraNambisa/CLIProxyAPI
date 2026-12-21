@@ -105,7 +105,9 @@ func (s *Service) installAuthMaintenanceHook(ctx context.Context) int64 {
 		return 0
 	}
 	hook := authMaintenanceHook{service: s}
-	s.coreManager.AddHook(hook)
+	if !s.lifetime.attachMaintenance(func() func() { return s.coreManager.SubscribeHook(hook) }) {
+		return 0
+	}
 	// The store is loaded before this hook is installed. Bootstrap every
 	// preloaded auth so providers whose watcher snapshot is seeded from the
 	// store still receive their initial executor and model registration.

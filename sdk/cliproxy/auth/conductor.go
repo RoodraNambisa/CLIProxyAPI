@@ -166,32 +166,6 @@ type StoppableSelector interface {
 	Stop()
 }
 
-// Hook captures lifecycle callbacks for observing auth changes.
-type Hook interface {
-	// OnAuthRegistered fires when a new auth is registered.
-	OnAuthRegistered(ctx context.Context, auth *Auth)
-	// OnAuthUpdated fires when an existing auth changes state.
-	OnAuthUpdated(ctx context.Context, auth *Auth)
-	// OnResult fires when execution result is recorded.
-	OnResult(ctx context.Context, result Result)
-}
-
-// NoopHook provides optional hook defaults.
-type NoopHook struct{}
-
-// OnAuthRegistered implements Hook.
-func (NoopHook) OnAuthRegistered(context.Context, *Auth) {}
-
-// OnAuthUpdated implements Hook.
-func (NoopHook) OnAuthUpdated(context.Context, *Auth) {}
-
-// OnResult implements Hook.
-func (NoopHook) OnResult(context.Context, Result) {}
-
-type hookState struct {
-	hook Hook
-}
-
 // Manager orchestrates auth lifecycle, selection, execution, and persistence.
 type Manager struct {
 	dispatch     providerDispatch
@@ -204,7 +178,7 @@ type Manager struct {
 	outcomes             resultPipeline
 	store                Store
 	executors            executorDirectory
-	hookValue            atomic.Value
+	hooks                lifecycleHooks
 	loadMu               sync.Mutex
 	mu                   sync.RWMutex
 	credentials          credentialDirectory
@@ -268,7 +242,7 @@ func newManagerWithRegistry(store Store, selector Selector, hook Hook, models *M
 		storeRevision: 1,
 		refresh:       refreshCoordinatorState{commit: refreshCommitPolicy{attemptTimeout: refreshCommitTimeout, maxAttempts: refreshCommitAttempts}},
 	}
-	manager.hookValue.Store(hookState{hook: hook})
+	manager.SetHook(hook)
 	// atomic.Value requires non-nil initial value.
 	manager.runtimeConfig.Store(&internalconfig.Config{})
 	manager.routingPolicy.Store(manager.policyForSelector(selector, internalconfig.RoutingConfig{FillFirstRange: fillFirstRangeFromSelector(selector)}))
@@ -318,76 +292,6 @@ func (m *Manager) SetSelector(selector Selector) {
 		m.syncScheduler()
 	}
 	stopReplacedSessionCacheMaintenance(previousSelector, selector)
-}
-
-// Hook returns the currently configured lifecycle hook.
-func (m *Manager) Hook() Hook {
-	if m == nil {
-		return NoopHook{}
-	}
-	state, _ := m.hookValue.Load().(hookState)
-	if state.hook == nil {
-		return NoopHook{}
-	}
-	return state.hook
-}
-
-// SetHook replaces the lifecycle hook used for auth callbacks.
-func (m *Manager) SetHook(hook Hook) {
-	if m == nil {
-		return
-	}
-	if hook == nil {
-		hook = NoopHook{}
-	}
-	m.hookValue.Store(hookState{hook: hook})
-}
-
-type chainedHook struct {
-	hooks []Hook
-}
-
-func (h chainedHook) OnAuthRegistered(ctx context.Context, auth *Auth) {
-	for _, hook := range h.hooks {
-		if hook != nil {
-			hook.OnAuthRegistered(ctx, auth)
-		}
-	}
-}
-
-func (h chainedHook) OnAuthUpdated(ctx context.Context, auth *Auth) {
-	for _, hook := range h.hooks {
-		if hook != nil {
-			hook.OnAuthUpdated(ctx, auth)
-		}
-	}
-}
-
-func (h chainedHook) OnResult(ctx context.Context, result Result) {
-	for _, hook := range h.hooks {
-		if hook != nil {
-			hook.OnResult(ctx, result)
-		}
-	}
-}
-
-// AddHook appends another lifecycle hook without replacing the existing one.
-func (m *Manager) AddHook(hook Hook) {
-	if m == nil || hook == nil {
-		return
-	}
-	current := m.Hook()
-	if _, ok := current.(NoopHook); ok {
-		m.SetHook(hook)
-		return
-	}
-	if chained, ok := current.(chainedHook); ok {
-		hooks := append([]Hook(nil), chained.hooks...)
-		hooks = append(hooks, hook)
-		m.SetHook(chainedHook{hooks: hooks})
-		return
-	}
-	m.SetHook(chainedHook{hooks: []Hook{current, hook}})
 }
 
 // SetStore swaps the underlying persistence store.

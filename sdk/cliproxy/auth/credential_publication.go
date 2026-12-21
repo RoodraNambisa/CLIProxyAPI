@@ -106,9 +106,9 @@ func (m *Manager) finishCredentialChange(change credentialChange) {
 			ctx = withChatGPTWebCredentialReplacement(ctx)
 		}
 		if change.op == updateCredential {
-			m.Hook().OnAuthUpdated(ctx, change.installed.Clone())
+			m.hooks.snapshot().OnAuthUpdated(ctx, change.installed)
 		} else {
-			m.Hook().OnAuthRegistered(ctx, change.installed.Clone())
+			m.hooks.snapshot().OnAuthRegistered(ctx, change.installed)
 		}
 	}
 	switch {

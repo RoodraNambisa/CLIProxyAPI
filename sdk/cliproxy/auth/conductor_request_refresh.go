@@ -467,7 +467,7 @@ func (m *Manager) markChatGPTWebUnauthorizedRefreshBackpressure(expected *Auth, 
 		m.scheduler.upsertAuthState(snapshot)
 	}
 	m.queueRefreshReschedule(snapshot.ID)
-	m.Hook().OnAuthUpdated(context.Background(), snapshot.Clone())
+	m.hooks.snapshot().OnAuthUpdated(context.Background(), snapshot)
 }
 
 func (m *Manager) markChatGPTWebUnauthorizedRefreshFailure(expected *Auth, failedAccessToken string) {
@@ -546,7 +546,7 @@ func (m *Manager) markChatGPTWebTerminalLifecycle(expected *Auth, lifecycle *cha
 	if m.scheduler != nil {
 		m.scheduler.upsertAuthState(snapshot)
 	}
-	m.Hook().OnAuthUpdated(context.Background(), snapshot.Clone())
+	m.hooks.snapshot().OnAuthUpdated(context.Background(), snapshot)
 }
 
 func chatGPTWebRequestRefreshFlightKey(id string, expected *Auth) string {
