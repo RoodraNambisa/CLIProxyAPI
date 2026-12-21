@@ -1,32 +1,24 @@
-# SDK Watcher Integration
+# SDK watcher integration
 
-The SDK service exposes a watcher integration that surfaces granular auth updates without forcing a full reload. This document explains the queue contract, how the service consumes updates, and how high-frequency change bursts are handled.
+[简体中文](sdk-watcher_CN.md)
 
-## Update Queue Contract
+The [embedded service](sdk-usage.md) watches the configured file and credential directory. A credential edit can update the running service without reloading every credential. This guide describes the default watcher and the parts a host application can control.
 
-- `watcher.AuthUpdate` represents a single credential change. `Action` may be `add`, `modify`, or `delete`, and `ID` carries the credential identifier. For `add`/`modify` the `Auth` payload contains a fully populated clone of the credential; `delete` may omit `Auth`.
-- `WatcherWrapper.SetAuthUpdateQueue(chan<- watcher.AuthUpdate)` wires the queue produced by the SDK service into the watcher. The queue must be created before the watcher starts.
-- The service builds the queue via `ensureAuthUpdateQueue`, using a buffered channel (`capacity=256`) and a dedicated consumer goroutine (`consumeAuthUpdates`). The consumer drains bursts by looping through the backlog before reacquiring the select loop.
+## Update queue contract
 
-## Watcher Behaviour
+- `watcher.AuthUpdate` carries an `ID` and an `Action`. Credential changes use `add`, `modify` and `delete`. Additions and edits carry an `Auth` snapshot. Deletions can omit it.
+- During startup, `Service.Run` calls `ensureAuthUpdateQueue` to create a buffered channel of 256 entries and start `consumeAuthUpdates`. It then invokes `WatcherWrapper.SetAuthUpdateQueue` before starting the watcher.
+- The consumer calls `handleAuthUpdate` and drains pending updates while checking for cancellation. Internal control messages also coordinate dependency reconciliation and completion.
 
-- `internal/watcher/watcher.go` keeps a shadow snapshot of auth state (`currentAuths`). Each filesystem or configuration event triggers a recomputation and a diff against the previous snapshot to produce minimal `AuthUpdate` entries that mirror adds, edits, and removals.
-- Updates are coalesced per credential identifier. If multiple changes occur before dispatch (e.g., write followed by delete), only the final action is sent downstream.
-- The watcher runs an internal dispatch loop that buffers pending updates in memory and forwards them asynchronously to the queue. Producers never block on channel capacity; they just enqueue into the in-memory buffer and signal the dispatcher. Dispatch cancellation happens when the watcher stops, guaranteeing goroutines exit cleanly.
+## High-frequency changes
 
-## High-Frequency Change Handling
+The [dispatcher](../internal/watcher/dispatcher.go) keeps a map of pending updates and a list of their keys in arrival order. A second update for the same credential ID can replace the first **before the batch leaves the dispatcher**. For example, an edit followed by a deletion can be delivered as one deletion. An earlier batch already handed to the consumer can still take effect.
 
-- The dispatch loop and service consumer run independently, preventing filesystem watchers from blocking even when many updates arrive at once.
-- Back-pressure is absorbed in two places:
-  - The dispatch buffer (map + order slice) coalesces repeated updates for the same credential until the consumer catches up.
-  - The service channel capacity (256) combined with the consumer drain loop ensures several bursts can be processed without oscillation.
-- If the queue is saturated for an extended period, updates continue to be merged, so the latest state is eventually applied without replaying redundant intermediate states.
+Dispatch and consumption run independently. A full service channel can delay delivery. The 256-entry limit applies to the channel, while the pending map can still grow with distinct IDs. Avoid depending on every intermediate state. Stopping the watcher cancels dispatch.
 
-## Usage Checklist
+## Integrating a host application
 
-1. Instantiate the SDK service (builder or manual construction).
-2. Call `ensureAuthUpdateQueue` before starting the watcher to allocate the shared channel.
-3. When the `WatcherWrapper` is created, call `SetAuthUpdateQueue` with the service queue, then start the watcher.
-4. Provide a reload callback that handles configuration updates; auth deltas will arrive via the queue and are applied by the service automatically through `handleAuthUpdate`.
-
-Following this flow keeps auth changes responsive while avoiding full reloads for every edit.
+1. Supply the configuration and its path to `cliproxy.NewBuilder`. Start the built service with `Run(ctx)`. The service owns its queue and starts the default watcher. A host does not call the unexported queue helpers.
+2. Use `WithWatcherFactory` only if you need to customize creation. Keep configuration reloads separate from credential updates. See the [startup sequence](../sdk/cliproxy/service_startup.go) and [consumer](../sdk/cliproxy/service_auth_updates.go).
+3. If you own a `WatcherWrapper` that implements waiting, use `WaitForAuthUpdates(ctx)` with a deadline to wait for previously dispatched updates. Changes still waiting for a filesystem event are outside that guarantee. Handle cancellation or a stopped queue.
+4. Cancel the service context when shutting down. Test repeated saves, replacement with the same name, deletion, queued work and cancellation.

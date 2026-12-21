@@ -1,138 +1,108 @@
-# SDK Advanced: Executors & Translators
+# SDK executors and translators
 
-This guide explains how to extend the embedded proxy with custom providers and schemas using the SDK. You will:
-- Implement a provider executor that talks to your upstream API
-- Register request/response translators for schema conversion
-- Register models so they appear in `/v1/models`
+[简体中文](sdk-advanced_CN.md)
 
-The examples use Go 1.24+ and the v6 module path.
+Use the `/v6` imports and the Go toolchain in [.go-version](../.go-version). Follow the [SDK guide](sdk-usage.md) for module setup. These examples use the provider name `myprov`. They demonstrate interface contracts with local data and send no upstream requests.
 
 ## Concepts
 
-- Provider executor: a runtime component implementing `auth.ProviderExecutor` that performs outbound calls for a given provider key (e.g., `gemini`, `claude`, `codex`). Executors can also implement `RequestPreparer` to inject credentials on raw HTTP requests.
-- Translator registry: schema conversion functions routed by `sdk/translator`. The built‑in handlers translate between OpenAI/Gemini/Claude/Codex formats; you can register new ones.
-- Model registry: publishes the list of available models per client/provider to power `/v1/models` and routing hints.
+An executor handles one provider. A translator maps an incoming format to a provider format and converts responses back. The model registry associates model IDs with credentials for routing and `/v1/models`. Registering a model does not create an executor or grant upstream access.
 
 ## 1) Implement a Provider Executor
 
-Create a type that satisfies `auth.ProviderExecutor`.
+The [executor interface](../sdk/cliproxy/auth/conductor.go) requires six methods. The compile-time assertion catches a missing method or an incorrect return type. The example returns a fixed response and explicitly rejects unsupported operations.
 
 ```go
 package myprov
 
 import (
-  "context"
-  "net/http"
+	"context"
+	"errors"
+	"net/http"
 
-  coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
-  clipexec "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
 type Executor struct{}
 
+var _ core.ProviderExecutor = Executor{}
+
 func (Executor) Identifier() string { return "myprov" }
 
-// Optional: mutate outbound HTTP requests with credentials
-func (Executor) PrepareRequest(req *http.Request, a *coreauth.Auth) error {
-  // Example: req.Header.Set("Authorization", "Bearer "+a.APIKey)
-  return nil
+func (Executor) Execute(context.Context, *core.Auth, executor.Request, executor.Options) (executor.Response, error) {
+	return executor.Response{Payload: []byte(`{"ok":true}`)}, nil
 }
 
-func (Executor) Execute(ctx context.Context, a *coreauth.Auth, req clipexec.Request, opts clipexec.Options) (clipexec.Response, error) {
-  // Build HTTP request based on req.Payload (already translated into provider format)
-  // Use per‑auth transport if provided: transport := a.RoundTripper // via RoundTripperProvider
-  // Perform call and return provider JSON payload
-  return clipexec.Response{Payload: []byte(`{"ok":true}`)}, nil
+func (Executor) ExecuteStream(context.Context, *core.Auth, executor.Request, executor.Options) (*executor.StreamResult, error) {
+	ch := make(chan executor.StreamChunk, 1)
+	ch <- executor.StreamChunk{Payload: []byte("data: {\"done\":true}\n\n")}
+	close(ch)
+	return &executor.StreamResult{Headers: http.Header{"Content-Type": {"text/event-stream"}}, Chunks: ch}, nil
 }
 
-func (Executor) ExecuteStream(ctx context.Context, a *coreauth.Auth, req clipexec.Request, opts clipexec.Options) (<-chan clipexec.StreamChunk, error) {
-  ch := make(chan clipexec.StreamChunk, 1)
-  go func() { defer close(ch); ch <- clipexec.StreamChunk{Payload: []byte("data: {\"done\":true}\n\n")} }()
-  return ch, nil
+func (Executor) Refresh(_ context.Context, a *core.Auth) (*core.Auth, error) { return a, nil }
+
+func (Executor) CountTokens(context.Context, *core.Auth, executor.Request, executor.Options) (executor.Response, error) {
+	return executor.Response{}, errors.New("token counting is unavailable")
 }
 
-func (Executor) Refresh(ctx context.Context, a *coreauth.Auth) (*coreauth.Auth, error) {
-  // Optionally refresh tokens and return updated auth
-  return a, nil
+func (Executor) HttpRequest(context.Context, *core.Auth, *http.Request) (*http.Response, error) {
+	return nil, errors.New("raw HTTP is unavailable")
 }
 ```
 
-Register the executor with the core manager before starting the service:
-
-```go
-core := coreauth.NewManager(coreauth.NewFileStore(cfg.AuthDir), nil, nil)
-core.RegisterExecutor(myprov.Executor{})
-svc, _ := cliproxy.NewBuilder().WithConfig(cfg).WithConfigPath(cfgPath).WithCoreAuthManager(core).Build()
-```
-
-If your auth entries use provider `"myprov"`, the manager routes requests to your executor.
+Use `manager.RegisterExecutor(Executor{})` before execution. For live streams, honor cancellation during reads and sends, close `Chunks` exactly once and report terminal failures through `StreamChunk.Err`. A caller receiving a non-nil HTTP response must close its body.
 
 ## 2) Register Translators
 
-The handlers accept OpenAI/Gemini/Claude/Codex inputs. To support a new provider format, register translation functions in `sdk/translator`’s default registry.
-
-Direction matters:
-- Request: register from inbound schema to provider schema
-- Response: register from provider schema back to inbound schema
-
-Example: Convert OpenAI Chat → MyProv Chat and back.
+Register the request direction once. The same entry contains callbacks for the reverse response direction. Here both sides use the same payload format, so the functions pass the bytes through. Replace them with the transformations required by the provider.
 
 ```go
 package myprov
 
 import (
-  "context"
-  sdktr "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
+	"context"
+
+	tr "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
 
-const (
-  FOpenAI = sdktr.Format("openai.chat")
-  FMyProv = sdktr.Format("myprov.chat")
-)
-
-func init() {
-  sdktr.Register(FOpenAI, FMyProv,
-    // Request transform (model, rawJSON, stream)
-    func(model string, raw []byte, stream bool) []byte { return convertOpenAIToMyProv(model, raw, stream) },
-    // Response transform (stream & non‑stream)
-    sdktr.ResponseTransform{
-      Stream: func(ctx context.Context, model string, originalReq, translatedReq, raw []byte, param *any) []string {
-        return convertStreamMyProvToOpenAI(model, originalReq, translatedReq, raw)
-      },
-      NonStream: func(ctx context.Context, model string, originalReq, translatedReq, raw []byte, param *any) string {
-        return convertMyProvToOpenAI(model, originalReq, translatedReq, raw)
-      },
-    },
-  )
+func RegisterTranslations() {
+	const provider = tr.Format("myprov")
+	tr.Register(tr.FormatOpenAI, provider,
+		func(_ string, raw []byte, _ bool) []byte { return raw },
+		tr.ResponseTransform{
+			Stream:    func(_ context.Context, _ string, _, _, raw []byte, _ *any) [][]byte { return [][]byte{raw} },
+			NonStream: func(_ context.Context, _ string, _, _, raw []byte, _ *any) []byte { return raw },
+		})
 }
 ```
 
-When the OpenAI handler receives a request that should route to `myprov`, the pipeline uses the registered transforms automatically.
+Call `RegisterTranslations()` once during initialization. Use the [translator registry](../sdk/translator/registry.go) in the execution path. For requests, pass `tr.FormatOpenAI` as the source and `myprov` as the destination. For responses, reverse them. A streaming converter may emit zero or more byte slices per event. Keep its `param` state local to the stream.
 
 ## 3) Register Models
 
-Expose models under `/v1/models` by registering them in the global model registry using the auth ID (client ID) and provider name.
+After registering the upstream credential, pass its ID to the registry. The default SDK manager uses the shared registry. Match the provider name to `Identifier()` and remove the registration when retiring the credential.
 
 ```go
-models := []*cliproxy.ModelInfo{
-  { ID: "myprov-pro-1", Object: "model", Type: "myprov", DisplayName: "MyProv Pro 1" },
+package myprov
+
+import "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy"
+
+func RegisterModels(authID string) func() {
+	models := cliproxy.GlobalModelRegistry()
+	models.RegisterClient(authID, "myprov", []*cliproxy.ModelInfo{
+		{ID: "myprov-pro-1", Object: "model", Type: "myprov", DisplayName: "MyProv Pro 1"},
+	})
+	return func() { models.UnregisterClient(authID) }
 }
-cliproxy.GlobalModelRegistry().RegisterClient(authID, "myprov", models)
 ```
 
-The embedded server calls this automatically for built‑in providers; for custom providers, register during startup (e.g., after loading auths) or upon auth registration hooks.
+## Credentials and transports
 
-## Credentials & Transports
+For an embedded service, pass your core manager through `WithCoreAuthManager`. Set a per-credential `RoundTripperProvider` using `Manager.SetRoundTripperProvider` after the builder installs its default. If the executor supports raw request preparation, implement `RequestPreparer.PrepareRequest` and use `Manager.InjectCredentials(req, authID)`. Verify the request destination before adding credentials.
 
-- Use `Manager.SetRoundTripperProvider` to inject per‑auth `*http.Transport` (e.g., proxy):
-  ```go
-  core.SetRoundTripperProvider(myProvider) // returns transport per auth
-  ```
-- For raw HTTP flows, implement `PrepareRequest` and/or call `Manager.InjectCredentials(req, authID)` to set headers.
+## Testing tips
 
-## Testing Tips
-
-- Enable request logging: Management API GET/PUT `/v0/management/request-log`
-- Toggle debug logs: Management API GET/PUT `/v0/management/debug`
-- Hot reload changes in `config.yaml` and `auths/` are picked up automatically by the watcher
+Test non-streaming and streaming payloads, cancellation, malformed events and removal of a credential. Use synthetic data for diagnostics. Check `GET /v0/management/debug` and `GET /v0/management/request-log` before changing settings. See [logging and diagnostics](log-management_CN.md) for disk retention and temporary capture.
 

@@ -1,154 +1,91 @@
-# @sdk/access 开发指引
+# SDK 请求鉴权
 
-`github.com/router-for-me/CLIProxyAPI/v6/sdk/access` 包负责代理的入站访问认证。它提供一个轻量的管理器，用于按顺序链接多种凭证校验实现，让服务器在 CLI 运行时内外都能复用相同的访问控制逻辑。
+[English](sdk-access.md)
 
-## 引用方式
+使用 `github.com/router-for-me/CLIProxyAPI/v6/sdk/access` 验证调用代理的客户端。[核心管理器](sdk-usage_CN.md)负责选择调用上游所需的凭证。请分别管理客户端密钥、管理密钥和上游凭证。
 
-```go
-import (
-    sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
-)
-```
+## 提供器注册与管理器生命周期
 
-通过 `go get github.com/router-for-me/CLIProxyAPI/v6/sdk/access` 添加依赖。
+按 [SDK 使用指南](sdk-usage_CN.md)接入模块后，用 `access` 作为包名。`access.RegisterProvider` 按类型名注册实例，首次注册决定顺序。重复注册同名类型时替换实例。用 `access.UnregisterProvider` 移除该类型。
 
-## Provider Registry
-
-访问提供者是全局注册，然后以快照形式挂到 `Manager` 上：
-
-- `RegisterProvider(type, provider)` 注册一个已经初始化好的 provider 实例。
-- 每个 `type` 第一次出现时会记录其注册顺序。
-- `RegisteredProviders()` 会按该顺序返回 provider 列表。
-
-## 管理器生命周期
-
-```go
-manager := sdkaccess.NewManager()
-manager.SetProviders(sdkaccess.RegisteredProviders())
-```
-
-- `NewManager` 创建空管理器。
-- `SetProviders` 替换提供者切片并做防御性拷贝。
-- `Providers` 返回适合并发读取的快照。
-
-如果管理器本身为 `nil` 或未配置任何 provider，调用会返回 `nil, nil`，可视为关闭访问控制。
+`access.NewManager()` 创建空管理器。`SetProviders` 复制传入的切片，`Providers` 返回快照。调用 `manager.SetProviders(access.RegisteredProviders())` 可载入当前注册表。后续注册表变化不会修改已有快照。提供器自身的可变状态仍需自行保护。
 
 ## 认证请求
 
-```go
-result, authErr := manager.Authenticate(ctx, req)
-switch {
-case authErr == nil:
-    // Authentication succeeded; result carries provider and principal.
-case sdkaccess.IsAuthErrorCode(authErr, sdkaccess.AuthErrorCodeNoCredentials):
-    // No recognizable credentials were supplied.
-case sdkaccess.IsAuthErrorCode(authErr, sdkaccess.AuthErrorCodeInvalidCredential):
-    // Credentials were present but rejected.
-default:
-    // Provider surfaced a transport-level failure.
-}
-```
+管理器为 nil 或未配置提供器时返回 `nil, nil`。要求强制认证的应用应确认结果非空后再放行。某个提供器认证成功后，管理器停止遍历。[Manager.Authenticate](../sdk/access/manager.go) 按下表处理错误。
 
-`Manager.Authenticate` 会按顺序遍历 provider：遇到成功立即返回，`AuthErrorCodeNotHandled` 会继续尝试下一个；`AuthErrorCodeNoCredentials` / `AuthErrorCodeInvalidCredential` 会在遍历结束后汇总给调用方。
+| 提供器返回值 | 行为 |
+| --- | --- |
+| `NewNotHandledError()` | 交给下一个提供器。 |
+| `NewNoCredentialsError()` | 继续尝试。若最终没有成功结果且没有凭证被拒，按缺少凭证返回 HTTP 401。 |
+| `NewInvalidCredentialError()` | 继续尝试。若最终没有成功结果，优先报告凭证无效，返回 HTTP 401。 |
+| `NewInternalAuthError(message, cause)` | 立即停止并返回 HTTP 500。 |
 
-`Result` 提供认证提供者标识、解析出的主体以及可选元数据（例如凭证来源）。
+其他错误会立即返回。如果所有提供器都跳过请求，管理器报告缺少凭证。使用 `access.IsAuthErrorCode` 区分错误类别，用 `HTTPStatusCode()` 取得响应状态。
 
-## 内建 `config-api-key` Provider
+## 内置客户端密钥
 
-代理内置一个访问提供者：
-
-- `config-api-key`：校验 `config.yaml` 顶层的 `api-keys`。
-  - 凭证来源：`Authorization: Bearer`、`X-Goog-Api-Key`、`X-Api-Key`、`?key=`、`?auth_token=`
-  - 元数据：`Result.Metadata["source"]` 会写入匹配到的来源标识
-
-在 CLI 服务端与 `sdk/cliproxy` 中，该 provider 会根据加载到的配置自动注册。
+`config-api-key` 提供器检查 `config.yaml` 顶层的 `api-keys`。使用前请替换示例值。
 
 ```yaml
 api-keys:
-  - sk-test-123
-  - sk-prod-456
+  - "example-client-key"
 ```
 
-## 引入外部 Go 模块提供者
+优先通过请求头传递密钥。查询参数可能出现在网址和访问日志里。`Result.Metadata["source"]` 表示匹配来源。`Result.Principal` 可能含有客户端密钥，应视作敏感信息。不要记录原始请求值或完整认证结果。
 
-若要消费其它 Go 模块输出的访问提供者，直接用空白标识符导入以触发其 `init` 注册即可：
+| 输入位置 | 来源标记 |
+| --- | --- |
+| `Authorization: Bearer` | `authorization` |
+| `X-Goog-Api-Key` | `x-goog-api-key` |
+| `X-Api-Key` | `x-api-key` |
+| `?key=` | `query-key` |
+| `?auth_token=` | `query-auth-token` |
+
+## 编写自定义提供器
+
+示例由宿主程序传入校验函数。请求未携带自定义请求头时交给下一提供器。验证成功后使用账号标识作为认证主体。这里使用独立管理器，不修改全局注册表。
 
 ```go
+package clientauth
+
 import (
-    _ "github.com/acme/xplatform/sdk/access/providers/partner" // registers partner-token
-    sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
+	"context"
+	"net/http"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 )
-```
 
-空白导入可确保 `init` 先执行，从而在你调用 `RegisteredProviders()`（或 `cliproxy.NewBuilder().Build()`）之前完成 `sdkaccess.RegisterProvider`。
+type Provider struct{ Verify func(string) (string, bool) }
 
-### 元数据与审计
+func (Provider) Identifier() string { return "custom" }
 
-`Result.Metadata` 用于携带提供者特定的上下文信息。内建的 `config-api-key` 会记录凭证来源（`authorization`、`x-goog-api-key`、`x-api-key`、`query-key`、`query-auth-token`）。自定义提供者同样可以填充该 Map，以便丰富日志与审计场景。
-
-## 编写自定义提供者
-
-```go
-type customProvider struct{}
-
-func (p *customProvider) Identifier() string { return "my-provider" }
-
-func (p *customProvider) Authenticate(ctx context.Context, r *http.Request) (*sdkaccess.Result, *sdkaccess.AuthError) {
-    token := r.Header.Get("X-Custom")
-    if token == "" {
-        return nil, sdkaccess.NewNotHandledError()
-    }
-    if token != "expected" {
-        return nil, sdkaccess.NewInvalidCredentialError()
-    }
-    return &sdkaccess.Result{
-        Provider:  p.Identifier(),
-        Principal: "service-user",
-        Metadata:  map[string]string{"source": "x-custom"},
-    }, nil
+func (p Provider) Authenticate(_ context.Context, req *http.Request) (*access.Result, *access.AuthError) {
+	if req == nil || req.Header.Get("X-Custom") == "" {
+		return nil, access.NewNotHandledError()
+	}
+	if p.Verify == nil {
+		return nil, access.NewInternalAuthError("verification unavailable", nil)
+	}
+	id, ok := p.Verify(req.Header.Get("X-Custom"))
+	if !ok || id == "" {
+		return nil, access.NewInvalidCredentialError()
+	}
+	return &access.Result{Provider: p.Identifier(), Principal: id, Metadata: map[string]string{"source": "x-custom"}}, nil
 }
 
-func init() {
-    sdkaccess.RegisterProvider("custom", &customProvider{})
+func Authenticate(req *http.Request, verify func(string) (string, bool)) (*access.Result, *access.AuthError) {
+	if req == nil {
+		return nil, access.NewNoCredentialsError()
+	}
+	m := access.NewManager()
+	m.SetProviders([]access.Provider{Provider{Verify: verify}})
+	return m.Authenticate(req.Context(), req)
 }
 ```
 
-自定义提供者需要实现 `Identifier()` 与 `Authenticate()`。在 `init` 中用已初始化实例调用 `RegisterProvider` 注册到全局 registry。
+## 嵌入服务与热更新
 
-## 错误语义
+调用 `cliproxy.NewBuilder().Build()` 之前注册共享提供器。外部包如果在 `init` 中注册提供器，可通过匿名导入执行初始化。[构建器](../sdk/cliproxy/builder.go)注册配置中的客户端密钥，并应用注册表快照。即使使用 `WithRequestAccessManager` 注入了管理器，构建前仅设置在该管理器上的列表也可能被替换。
 
-- `NewNoCredentialsError()`（`AuthErrorCodeNoCredentials`）：未提供或未识别到凭证。（HTTP 401）
-- `NewInvalidCredentialError()`（`AuthErrorCodeInvalidCredential`）：凭证存在但校验失败。（HTTP 401）
-- `NewNotHandledError()`（`AuthErrorCodeNotHandled`）：告诉管理器跳到下一个 provider。
-- `NewInternalAuthError(message, cause)`（`AuthErrorCodeInternal`）：网络/系统错误。（HTTP 500）
-
-除可汇总的 `not_handled` / `no_credentials` / `invalid_credential` 外，其它错误会立即冒泡返回。
-
-## 与 cliproxy 集成
-
-使用 `sdk/cliproxy` 构建服务时会自动接入 `@sdk/access`。如果希望在宿主进程里复用同一个 `Manager` 实例，可传入自定义管理器：
-
-```go
-coreCfg, _ := config.LoadConfig("config.yaml")
-accessManager := sdkaccess.NewManager()
-
-svc, _ := cliproxy.NewBuilder().
-  WithConfig(coreCfg).
-  WithConfigPath("config.yaml").
-  WithRequestAccessManager(accessManager).
-  Build()
-```
-
-请在调用 `Build()` 之前完成自定义 provider 的注册（通常通过空白导入触发 `init`），以确保它们被包含在全局 registry 的快照中。
-
-### 动态热更新提供者
-
-当配置发生变化时，刷新依赖配置的 provider，然后重置 manager 的 provider 链：
-
-```go
-// configaccess is github.com/router-for-me/CLIProxyAPI/v6/internal/access/config_access
-configaccess.Register(&newCfg.SDKConfig)
-accessManager.SetProviders(sdkaccess.RegisteredProviders())
-```
-
-这一流程与 `internal/access.ApplyAccessProviders` 保持一致，避免为更新访问策略而重启进程。
+服务内的配置变更交给[文件监听器](sdk-watcher_CN.md)处理。宿主程序自行管理提供器链时，应用新配置后更新自定义实例并重新调用 `SetProviders`。外部 Go 模块应通过公开 API 接入，避免导入服务端内部包。

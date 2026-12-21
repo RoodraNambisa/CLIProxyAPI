@@ -1,165 +1,150 @@
-# CLI Proxy SDK Guide
+# CLI Proxy SDK guide
 
-The `sdk/cliproxy` module exposes the proxy as a reusable Go library so external programs can embed the routing, authentication, hot‑reload, and translation layers without depending on the CLI binary.
+[简体中文](sdk-usage_CN.md)
 
-## Install & Import
+Use `sdk/cliproxy` to embed routing, upstream authentication, protocol translation and configuration reloads in a Go process. For incoming client keys see [request authentication](sdk-access.md). For custom executors see the [advanced guide](sdk-advanced.md).
 
-```bash
-go get github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy
+## Install and import
+
+Use the toolchain in [.go-version](../.go-version) and keep the `/v6` module path. To use this fork from another Go module, check out the matching server revision in `../CLIProxyAPI` and point your application at that checkout. Adjust the path to your local layout.
+
+```sh
+go mod edit -replace=github.com/router-for-me/CLIProxyAPI/v6=../CLIProxyAPI
+go get github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy@v6.0.0
 ```
 
+The local replacement determines which source is compiled. If you use upstream instead, omit the replacement and choose an upstream version that provides the interfaces you need.
+
+## Minimal embed
+
+Start from [config.example.yaml](../config.example.yaml). Both `WithConfig` and `WithConfigPath` are required. Use an absolute path or one relative to the process working directory.
+
 ```go
+package main
+
 import (
-    "context"
-    "errors"
-    "time"
+	"context"
+	"errors"
+	"log"
+	"os"
+	"os/signal"
 
-    "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy"
-    "github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 )
-```
 
-Note the `/v6` module path.
+func run(ctx context.Context, path string) error {
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		return err
+	}
+	svc, err := cliproxy.NewBuilder().WithConfig(cfg).WithConfigPath(path).Build()
+	if err != nil {
+		return err
+	}
+	return svc.Run(ctx)
+}
 
-## Minimal Embed
-
-```go
-cfg, err := config.LoadConfig("config.yaml")
-if err != nil { panic(err) }
-
-svc, err := cliproxy.NewBuilder().
-    WithConfig(cfg).
-    WithConfigPath("config.yaml"). // absolute or working-dir relative
-    Build()
-if err != nil { panic(err) }
-
-ctx, cancel := context.WithCancel(context.Background())
-defer cancel()
-
-if err := svc.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-    panic(err)
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := run(ctx, "config.yaml"); err != nil && !errors.Is(err, context.Canceled) {
+		log.Print(err)
+	}
 }
 ```
 
-The service manages config/auth watching, background token refresh, and graceful shutdown. Cancel the context to stop it.
+`config.LoadConfig` applies [retention defaults](config-fields_CN.md#日志与历史存储默认值) to omitted fields. Zero disk limits in a manually constructed `config.Config` mean unlimited. Use `config.DefaultObservability()` for the defaults. To collect and persist usage, set `cfg.UsageStatisticsEnabled = true` and `cfg.UsageStatisticsPersistenceEnabled = new(true)` before building. Persistence is off by default.
 
-`config.LoadConfig` applies [disk retention defaults](config-fields_CN.md#日志与历史存储默认值) to each omitted YAML field. A manually constructed `config.Config` treats zero disk limits as unlimited. Use `config.DefaultObservability()` to look up the same defaults when constructing a configuration in Go. Automatic Usage snapshot restore and writes require an explicit opt-in. To collect and persist usage, set `cfg.UsageStatisticsEnabled = true` and `cfg.UsageStatisticsPersistenceEnabled = new(true)`.
+## Server options and hooks
 
-## Server Options (middleware, routes, logs)
-
-The server accepts options via `WithServerOptions`:
+Pass options from `sdk/api` to `WithServerOptions`. The example adds a response header and a public liveness route. That route reports that the HTTP listener responds. Check startup status separately before sending model requests. Protect any route that exposes private data.
 
 ```go
-svc, _ := cliproxy.NewBuilder().
-  WithConfig(cfg).
-  WithConfigPath("config.yaml").
-  WithServerOptions(
-    // Add global middleware
-    cliproxy.WithMiddleware(func(c *gin.Context) { c.Header("X-Embed", "1"); c.Next() }),
-    // Tweak gin engine early (CORS, trusted proxies, etc.)
-    cliproxy.WithEngineConfigurator(func(e *gin.Engine) { e.ForwardedByClientIP = true }),
-    // Add your own routes after defaults
-    cliproxy.WithRouterConfigurator(func(e *gin.Engine, _ *handlers.BaseAPIHandler, _ *config.Config) {
-      e.GET("/healthz", func(c *gin.Context) { c.String(200, "ok") })
-    }),
-    // Override request log writer/dir
-    cliproxy.WithRequestLoggerFactory(func(cfg *config.Config, cfgPath string) logging.RequestLogger {
-      return logging.NewFileRequestLogger(true, "logs", filepath.Dir(cfgPath))
-    }),
-  ).
-  Build()
-```
+package embed
 
-These options mirror the internals used by the CLI server.
+import (
+	"net/http"
 
-## Management API (when embedded)
+	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
+)
 
-- Management endpoints are mounted only when `remote-management.secret-key` is set in `config.yaml`.
-- Remote access additionally requires `remote-management.allow-remote: true`.
-- See MANAGEMENT_API.md for endpoints. Your embedded server exposes them under `/v0/management` on the configured port.
-
-## Using the Core Auth Manager
-
-The service uses a core `auth.Manager` for selection, execution, and auto‑refresh. When embedding, you can provide your own manager to customize transports or hooks:
-
-```go
-core := coreauth.NewManager(coreauth.NewFileStore(cfg.AuthDir), nil, nil)
-core.SetRoundTripperProvider(myRTProvider) // per‑auth *http.Transport
-
-svc, _ := cliproxy.NewBuilder().
-    WithConfig(cfg).
-    WithConfigPath("config.yaml").
-    WithCoreAuthManager(core).
-    Build()
-```
-
-Implement a custom per‑auth transport:
-
-```go
-type myRTProvider struct{}
-func (myRTProvider) RoundTripperFor(a *coreauth.Auth) http.RoundTripper {
-    if a == nil || a.ProxyURL == "" { return nil }
-    u, _ := url.Parse(a.ProxyURL)
-    return &http.Transport{ Proxy: http.ProxyURL(u) }
+func Build(cfg *config.Config, path string, hooks cliproxy.Hooks) (*cliproxy.Service, error) {
+	builder := cliproxy.NewBuilder().WithConfig(cfg).WithConfigPath(path).WithHooks(hooks)
+	return builder.WithServerOptions(
+		api.WithMiddleware(func(c *gin.Context) { c.Header("X-Embed", "1"); c.Next() }),
+		api.WithRouterConfigurator(func(e *gin.Engine, _ *handlers.BaseAPIHandler, _ *config.Config) {
+			e.GET("/example/live", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+		}),
+	).Build()
 }
 ```
 
-Programmatic execution is available on the manager:
+`api.WithEngineConfigurator` customizes the Gin engine early. `api.WithRequestLoggerFactory` supplies a request logger. Review the [logging policy](log-management_CN.md) before writing request bodies. Use `cliproxy.Hooks.OnBeforeStart` for configuration and `OnAfterStart` for post-start work.
+
+## Management API
+
+Management uses `/v0/management` on the service port. Include `remote-management.access-path` when configured. For YAML-based access, set `remote-management.secret-key` and enable `remote-management.allow-remote` only when remote access is intended. A nonempty `MANAGEMENT_PASSWORD` environment value also enables remote management. Keep it out of logs and shared configurations. Review [the management API](management-console_CN.md) before exposing the listener.
+
+## Core authentication and execution
+
+The core manager selects upstream credentials, runs executors and schedules refreshes. Use `sdk/auth.NewFileTokenStore` with `SetBaseDir` for file storage. Supply the manager through `WithCoreAuthManager`. The builder installs a default transport provider, so set a custom `RoundTripperProvider` on the manager after `Build` and before `Run`.
 
 ```go
-// Non‑streaming
-resp, err := core.Execute(ctx, []string{"gemini"}, req, opts)
+package embed
 
-// Streaming
-chunks, err := core.ExecuteStream(ctx, []string{"gemini"}, req, opts)
-for ch := range chunks { /* ... */ }
-```
+import (
+	"context"
 
-Note: Built‑in provider executors are wired automatically when you run the `Service`. If you want to use `Manager` stand‑alone without the HTTP server, you must register your own executors that implement `auth.ProviderExecutor`.
+	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
+)
 
-## Custom Client Sources
-
-Replace the default loaders if your creds live outside the local filesystem:
-
-```go
-type memoryTokenProvider struct{}
-func (p *memoryTokenProvider) Load(ctx context.Context, cfg *config.Config) (*cliproxy.TokenClientResult, error) {
-    // Populate from memory/remote store and return counts
-    return &cliproxy.TokenClientResult{}, nil
+func NewCore(cfg *config.Config, path string, transport core.RoundTripperProvider) (*cliproxy.Service, *core.Manager, error) {
+	store := sdkAuth.NewFileTokenStore()
+	store.SetBaseDir(cfg.AuthDir)
+	m := core.NewManager(store, nil, nil)
+	svc, err := cliproxy.NewBuilder().WithConfig(cfg).WithConfigPath(path).WithCoreAuthManager(m).Build()
+	if err != nil {
+		return nil, nil, err
+	}
+	if transport != nil {
+		m.SetRoundTripperProvider(transport)
+	}
+	return svc, m, nil
 }
 
-svc, _ := cliproxy.NewBuilder().
-  WithConfig(cfg).
-  WithConfigPath("config.yaml").
-  WithTokenClientProvider(&memoryTokenProvider{}).
-  WithAPIKeyClientProvider(cliproxy.NewAPIKeyClientProvider()).
-  Build()
-```
-
-## Hooks
-
-Observe lifecycle without patching internals:
-
-```go
-hooks := cliproxy.Hooks{
-  OnBeforeStart: func(cfg *config.Config) { log.Infof("starting on :%d", cfg.Port) },
-  OnAfterStart:  func(s *cliproxy.Service) { log.Info("ready") },
+func ReadStream(ctx context.Context, m *core.Manager, req executor.Request, opts executor.Options, consume func([]byte) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	opts.Stream = true
+	result, err := m.ExecuteStream(ctx, []string{"gemini"}, req, opts)
+	if err != nil {
+		return err
+	}
+	for chunk := range result.Chunks {
+		if chunk.Err != nil {
+			return chunk.Err
+		}
+		if err := consume(chunk.Payload); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
-svc, _ := cliproxy.NewBuilder().WithConfig(cfg).WithConfigPath("config.yaml").WithHooks(hooks).Build()
 ```
 
-## Shutdown
+Use `Manager.Execute` for a single response. For streaming, check both the error from `ExecuteStream` and each `StreamChunk.Err`. The returned `*executor.StreamResult` has `Headers` and `Chunks`. The service wires its built-in executors during startup. When using a manager alone, register your executors, credentials and models explicitly.
 
-`Run` defers `Shutdown`, so cancelling the parent context is enough. To stop manually:
+## Custom sources and shutdown
 
-```go
-ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-defer cancel()
-_ = svc.Shutdown(ctx)
-```
+Use `WithTokenClientProvider` or `WithAPIKeyClientProvider` to replace a loader. Both take a provider with a `Load` method. The [provider contracts](../sdk/cliproxy/types.go) describe the corresponding `TokenClientResult` and `APIKeyClientResult`. Reporting a count alone does not register a credential.
 
-## Notes
-
-- Hot reload: changes to `config.yaml` and `auths/` are picked up automatically.
-- Request logging can be toggled at runtime via the Management API.
-- Gemini Web features (`gemini-web.*`) are honored in the embedded server.
+The [watcher](sdk-watcher.md) tracks the configured file and credential directory. Cancel the parent context to stop the service. `Run` performs shutdown on exit. For explicit shutdown, call `svc.Shutdown(ctx)` with a separate, bounded context and check the returned error.

@@ -1,131 +1,108 @@
-# SDK 高级指南：执行器与翻译器
+# SDK 执行器与翻译器
 
-本文介绍如何使用 SDK 扩展内嵌代理：
-- 实现自定义 Provider 执行器以调用你的上游 API
-- 注册请求/响应翻译器进行协议转换
-- 注册模型以出现在 `/v1/models`
+[English](sdk-advanced.md)
 
-示例基于 Go 1.24+ 与 v6 模块路径。
+使用 `/v6` 导入路径和 [.go-version](../.go-version) 指定的 Go 工具链。模块接入见 [SDK 使用指南](sdk-usage_CN.md)。以下示例以 `myprov` 为提供商名称，用本地数据演示接口，不会发起上游请求。
 
 ## 概念
 
-- Provider 执行器：实现 `auth.ProviderExecutor` 的运行时组件，负责某个 provider key（如 `gemini`、`claude`、`codex`）的真正出站调用。若实现 `RequestPreparer` 接口，可在原始 HTTP 请求上注入凭据。
-- 翻译器注册表：由 `sdk/translator` 驱动的协议转换函数。内置了 OpenAI/Gemini/Claude/Codex 的互转；你也可以注册新的格式转换。
-- 模型注册表：对外发布可用模型列表，供 `/v1/models` 与路由参考。
+执行器处理指定提供商的请求。翻译器将客户端格式转换为上游格式，再将响应转回。模型注册表把模型 ID 与凭证关联，用于选路和 `/v1/models`。注册模型不会自动创建执行器或授予上游使用权限。
 
 ## 1) 实现 Provider 执行器
 
-创建类型满足 `auth.ProviderExecutor` 接口。
+[执行器接口](../sdk/cliproxy/auth/conductor.go)要求实现六个方法。示例通过编译期断言检查方法是否完整、返回类型是否匹配。示例使用固定响应，对未实现的操作明确报错。
 
 ```go
 package myprov
 
 import (
-    "context"
-    "net/http"
+	"context"
+	"errors"
+	"net/http"
 
-    coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
-    clipexec "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
 type Executor struct{}
 
+var _ core.ProviderExecutor = Executor{}
+
 func (Executor) Identifier() string { return "myprov" }
 
-// 可选：在原始 HTTP 请求上注入凭据
-func (Executor) PrepareRequest(req *http.Request, a *coreauth.Auth) error {
-    // 例如：req.Header.Set("Authorization", "Bearer "+a.Attributes["api_key"]) 
-    return nil
+func (Executor) Execute(context.Context, *core.Auth, executor.Request, executor.Options) (executor.Response, error) {
+	return executor.Response{Payload: []byte(`{"ok":true}`)}, nil
 }
 
-func (Executor) Execute(ctx context.Context, a *coreauth.Auth, req clipexec.Request, opts clipexec.Options) (clipexec.Response, error) {
-    // 基于 req.Payload 构造上游请求，返回上游 JSON 负载
-    return clipexec.Response{Payload: []byte(`{"ok":true}`)}, nil
+func (Executor) ExecuteStream(context.Context, *core.Auth, executor.Request, executor.Options) (*executor.StreamResult, error) {
+	ch := make(chan executor.StreamChunk, 1)
+	ch <- executor.StreamChunk{Payload: []byte("data: {\"done\":true}\n\n")}
+	close(ch)
+	return &executor.StreamResult{Headers: http.Header{"Content-Type": {"text/event-stream"}}, Chunks: ch}, nil
 }
 
-func (Executor) ExecuteStream(ctx context.Context, a *coreauth.Auth, req clipexec.Request, opts clipexec.Options) (<-chan clipexec.StreamChunk, error) {
-    ch := make(chan clipexec.StreamChunk, 1)
-    go func() { defer close(ch); ch <- clipexec.StreamChunk{Payload: []byte("data: {\\"done\\":true}\\n\\n")} }()
-    return ch, nil
+func (Executor) Refresh(_ context.Context, a *core.Auth) (*core.Auth, error) { return a, nil }
+
+func (Executor) CountTokens(context.Context, *core.Auth, executor.Request, executor.Options) (executor.Response, error) {
+	return executor.Response{}, errors.New("token counting is unavailable")
 }
 
-func (Executor) Refresh(ctx context.Context, a *coreauth.Auth) (*coreauth.Auth, error) { return a, nil }
+func (Executor) HttpRequest(context.Context, *core.Auth, *http.Request) (*http.Response, error) {
+	return nil, errors.New("raw HTTP is unavailable")
+}
 ```
 
-在启动服务前将执行器注册到核心管理器：
-
-```go
-core := coreauth.NewManager(coreauth.NewFileStore(cfg.AuthDir), nil, nil)
-core.RegisterExecutor(myprov.Executor{})
-svc, _ := cliproxy.NewBuilder().WithConfig(cfg).WithConfigPath(cfgPath).WithCoreAuthManager(core).Build()
-```
-
-当凭据的 `Provider` 为 `"myprov"` 时，管理器会将请求路由到你的执行器。
+执行前调用 `manager.RegisterExecutor(Executor{})`。实现真实流式请求时，读取和发送都要响应取消，`Chunks` 只关闭一次，终态错误通过 `StreamChunk.Err` 传递。调用方收到非空 HTTP 响应后应关闭响应体。
 
 ## 2) 注册翻译器
 
-内置处理器接受 OpenAI/Gemini/Claude/Codex 的入站格式。要支持新的 provider 协议，需要在 `sdk/translator` 的默认注册表中注册转换函数。
-
-方向很重要：
-- 请求：从“入站格式”转换为“provider 格式”
-- 响应：从“provider 格式”转换回“入站格式”
-
-示例：OpenAI Chat → MyProv Chat 及其反向。
+按请求方向注册一次，同一条记录包含响应反向转换的回调。示例两端使用相同的报文格式，直接传递字节。实际接入时，请按提供商协议替换转换函数。
 
 ```go
 package myprov
 
 import (
-  "context"
-  sdktr "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
+	"context"
+
+	tr "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
 
-const (
-  FOpenAI = sdktr.Format("openai.chat")
-  FMyProv = sdktr.Format("myprov.chat")
-)
-
-func init() {
-  sdktr.Register(FOpenAI, FMyProv,
-    func(model string, raw []byte, stream bool) []byte { return convertOpenAIToMyProv(model, raw, stream) },
-    sdktr.ResponseTransform{
-      Stream: func(ctx context.Context, model string, originalReq, translatedReq, raw []byte, param *any) []string {
-        return convertStreamMyProvToOpenAI(model, originalReq, translatedReq, raw)
-      },
-      NonStream: func(ctx context.Context, model string, originalReq, translatedReq, raw []byte, param *any) string {
-        return convertMyProvToOpenAI(model, originalReq, translatedReq, raw)
-      },
-    },
-  )
+func RegisterTranslations() {
+	const provider = tr.Format("myprov")
+	tr.Register(tr.FormatOpenAI, provider,
+		func(_ string, raw []byte, _ bool) []byte { return raw },
+		tr.ResponseTransform{
+			Stream:    func(_ context.Context, _ string, _, _, raw []byte, _ *any) [][]byte { return [][]byte{raw} },
+			NonStream: func(_ context.Context, _ string, _, _, raw []byte, _ *any) []byte { return raw },
+		})
 }
 ```
 
-当 OpenAI 处理器接到需要路由到 `myprov` 的请求时，流水线会自动应用已注册的转换。
+初始化时调用一次 `RegisterTranslations()`。在执行路径中使用[翻译器注册表](../sdk/translator/registry.go)。请求从 `tr.FormatOpenAI` 转到 `myprov`，响应方向相反。流式转换可为每个事件返回零个或多个字节切片。`param` 中的状态只应在当前流中使用。
 
 ## 3) 注册模型
 
-通过全局模型注册表将模型暴露到 `/v1/models`：
+注册上游凭证后，将其 ID 传给注册表。默认 SDK 管理器使用共享注册表。提供商名称应与 `Identifier()` 一致，移除凭证时要同步注销模型。
 
 ```go
-models := []*cliproxy.ModelInfo{
-  { ID: "myprov-pro-1", Object: "model", Type: "myprov", DisplayName: "MyProv Pro 1" },
+package myprov
+
+import "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy"
+
+func RegisterModels(authID string) func() {
+	models := cliproxy.GlobalModelRegistry()
+	models.RegisterClient(authID, "myprov", []*cliproxy.ModelInfo{
+		{ID: "myprov-pro-1", Object: "model", Type: "myprov", DisplayName: "MyProv Pro 1"},
+	})
+	return func() { models.UnregisterClient(authID) }
 }
-cliproxy.GlobalModelRegistry().RegisterClient(authID, "myprov", models)
 ```
 
-内置 Provider 会自动注册；自定义 Provider 建议在启动时（例如加载到 Auth 后）或在 Auth 注册钩子中调用。
+## 凭证与传输
 
-## 凭据与传输
-
-- 使用 `Manager.SetRoundTripperProvider` 注入按账户的 `*http.Transport`（例如代理）：
-  ```go
-  core.SetRoundTripperProvider(myProvider) // 按账户返回 transport
-  ```
-- 对于原始 HTTP 请求，若实现了 `PrepareRequest`，或通过 `Manager.InjectCredentials(req, authID)` 进行头部注入。
+内嵌服务用 `WithCoreAuthManager` 注入核心管理器。构建器安装默认传输提供器后，可调用 `Manager.SetRoundTripperProvider` 按凭证指定 `RoundTripperProvider`。执行器如需预处理原始请求，实现 `RequestPreparer.PrepareRequest`，通过 `Manager.InjectCredentials(req, authID)` 调用。写入凭证前应先确认请求目标。
 
 ## 测试建议
 
-- 启用请求日志：管理 API GET/PUT `/v0/management/request-log`
-- 切换调试日志：管理 API GET/PUT `/v0/management/debug`
-- 热更新：`config.yaml` 与 `auths/` 变化会自动被侦测并应用
+覆盖非流式和流式报文、取消、异常事件及凭证移除。使用合成数据排查问题。调整设置前先查看 `GET /v0/management/debug` 和 `GET /v0/management/request-log`。磁盘保留和临时抓取见[日志与诊断](log-management_CN.md)。
 

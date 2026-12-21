@@ -1,154 +1,91 @@
-# @sdk/access SDK Reference
+# SDK access control
 
-The `github.com/router-for-me/CLIProxyAPI/v6/sdk/access` package centralizes inbound request authentication for the proxy. It offers a lightweight manager that chains credential providers, so servers can reuse the same access control logic inside or outside the CLI runtime.
+[简体中文](sdk-access_CN.md)
 
-## Importing
+Use `github.com/router-for-me/CLIProxyAPI/v6/sdk/access` to authenticate callers of the proxy. The [core manager](sdk-usage.md) selects credentials for upstream requests. Keep client keys, management secrets and upstream credentials separate.
 
-```go
-import (
-    sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
-)
-```
+## Provider registry and manager lifecycle
 
-Add the module with `go get github.com/router-for-me/CLIProxyAPI/v6/sdk/access`.
+After [setting up the module](sdk-usage.md), import the package as `access`. `access.RegisterProvider` installs a provider instance under a type name. The first registration determines its position. Registering the same name again replaces the instance. `access.UnregisterProvider` removes it.
 
-## Provider Registry
+`access.NewManager()` starts empty. `SetProviders` copies the slice and `Providers` returns a snapshot. To use the current registry, call `manager.SetProviders(access.RegisteredProviders())`. Later registry changes do not alter an existing snapshot. Provider implementations must protect their own mutable state.
 
-Providers are registered globally and then attached to a `Manager` as a snapshot:
+## Authenticating requests
 
-- `RegisterProvider(type, provider)` installs a pre-initialized provider instance.
-- Registration order is preserved the first time each `type` is seen.
-- `RegisteredProviders()` returns the providers in that order.
+A nil manager or an empty chain returns `nil, nil`. If your application requires authentication, check that the result is present before accepting the request. The first successful provider ends the chain. Errors have the following behavior in [Manager.Authenticate](../sdk/access/manager.go).
 
-## Manager Lifecycle
+| Provider result | Effect |
+| --- | --- |
+| `NewNotHandledError()` | Try the next provider. |
+| `NewNoCredentialsError()` | Continue. If no provider succeeds and none rejects a credential, return HTTP 401 for missing credentials. |
+| `NewInvalidCredentialError()` | Continue. If none succeeds, invalid credentials take precedence over missing credentials, with HTTP 401. |
+| `NewInternalAuthError(message, cause)` | Stop immediately with HTTP 500. |
 
-```go
-manager := sdkaccess.NewManager()
-manager.SetProviders(sdkaccess.RegisteredProviders())
-```
+Other errors propagate immediately. If all providers decline to handle the request, the manager reports missing credentials. Use `access.IsAuthErrorCode` to classify errors and `HTTPStatusCode()` to obtain the response status.
 
-* `NewManager` constructs an empty manager.
-* `SetProviders` replaces the provider slice using a defensive copy.
-* `Providers` retrieves a snapshot that can be iterated safely from other goroutines.
+## Built-in client keys
 
-If the manager itself is `nil` or no providers are configured, the call returns `nil, nil`, allowing callers to treat access control as disabled.
-
-## Authenticating Requests
-
-```go
-result, authErr := manager.Authenticate(ctx, req)
-switch {
-case authErr == nil:
-    // Authentication succeeded; result describes the provider and principal.
-case sdkaccess.IsAuthErrorCode(authErr, sdkaccess.AuthErrorCodeNoCredentials):
-    // No recognizable credentials were supplied.
-case sdkaccess.IsAuthErrorCode(authErr, sdkaccess.AuthErrorCodeInvalidCredential):
-    // Supplied credentials were present but rejected.
-default:
-    // Internal/transport failure was returned by a provider.
-}
-```
-
-`Manager.Authenticate` walks the configured providers in order. It returns on the first success, skips providers that return `AuthErrorCodeNotHandled`, and aggregates `AuthErrorCodeNoCredentials` / `AuthErrorCodeInvalidCredential` for a final result.
-
-Each `Result` includes the provider identifier, the resolved principal, and optional metadata (for example, which header carried the credential).
-
-## Built-in `config-api-key` Provider
-
-The proxy includes one built-in access provider:
-
-- `config-api-key`: Validates API keys declared under top-level `api-keys`.
-  - Credential sources: `Authorization: Bearer`, `X-Goog-Api-Key`, `X-Api-Key`, `?key=`, `?auth_token=`
-  - Metadata: `Result.Metadata["source"]` is set to the matched source label.
-
-In the CLI server and `sdk/cliproxy`, this provider is registered automatically based on the loaded configuration.
+The `config-api-key` provider checks the top-level `api-keys` list in `config.yaml`. Replace the sample values before use.
 
 ```yaml
 api-keys:
-  - sk-test-123
-  - sk-prod-456
+  - "example-client-key"
 ```
 
-## Loading Providers from External Go Modules
+Prefer a header. Query parameters may be recorded in URLs and access logs. `Result.Metadata["source"]` identifies the matching source. Treat `Result.Principal` as sensitive because it can contain the client key. Avoid logging request values or the entire result.
 
-To consume a provider shipped in another Go module, import it for its registration side effect:
+| Input | Source label |
+| --- | --- |
+| `Authorization: Bearer` | `authorization` |
+| `X-Goog-Api-Key` | `x-goog-api-key` |
+| `X-Api-Key` | `x-api-key` |
+| `?key=` | `query-key` |
+| `?auth_token=` | `query-auth-token` |
+
+## Writing a provider
+
+The sample accepts a verification function from the host. It skips requests without the custom header. A successful verification returns an account identifier for the principal. The example uses a private manager without changing global registration.
 
 ```go
+package clientauth
+
 import (
-    _ "github.com/acme/xplatform/sdk/access/providers/partner" // registers partner-token
-    sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
+	"context"
+	"net/http"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 )
-```
 
-The blank identifier import ensures `init` runs so `sdkaccess.RegisterProvider` executes before you call `RegisteredProviders()` (or before `cliproxy.NewBuilder().Build()`).
+type Provider struct{ Verify func(string) (string, bool) }
 
-### Metadata and auditing
+func (Provider) Identifier() string { return "custom" }
 
-`Result.Metadata` carries provider-specific context. The built-in `config-api-key` provider, for example, stores the credential source (`authorization`, `x-goog-api-key`, `x-api-key`, `query-key`, `query-auth-token`). Populate this map in custom providers to enrich logs and downstream auditing.
-
-## Writing Custom Providers
-
-```go
-type customProvider struct{}
-
-func (p *customProvider) Identifier() string { return "my-provider" }
-
-func (p *customProvider) Authenticate(ctx context.Context, r *http.Request) (*sdkaccess.Result, *sdkaccess.AuthError) {
-    token := r.Header.Get("X-Custom")
-    if token == "" {
-        return nil, sdkaccess.NewNotHandledError()
-    }
-    if token != "expected" {
-        return nil, sdkaccess.NewInvalidCredentialError()
-    }
-    return &sdkaccess.Result{
-        Provider:  p.Identifier(),
-        Principal: "service-user",
-        Metadata:  map[string]string{"source": "x-custom"},
-    }, nil
+func (p Provider) Authenticate(_ context.Context, req *http.Request) (*access.Result, *access.AuthError) {
+	if req == nil || req.Header.Get("X-Custom") == "" {
+		return nil, access.NewNotHandledError()
+	}
+	if p.Verify == nil {
+		return nil, access.NewInternalAuthError("verification unavailable", nil)
+	}
+	id, ok := p.Verify(req.Header.Get("X-Custom"))
+	if !ok || id == "" {
+		return nil, access.NewInvalidCredentialError()
+	}
+	return &access.Result{Provider: p.Identifier(), Principal: id, Metadata: map[string]string{"source": "x-custom"}}, nil
 }
 
-func init() {
-    sdkaccess.RegisterProvider("custom", &customProvider{})
+func Authenticate(req *http.Request, verify func(string) (string, bool)) (*access.Result, *access.AuthError) {
+	if req == nil {
+		return nil, access.NewNoCredentialsError()
+	}
+	m := access.NewManager()
+	m.SetProviders([]access.Provider{Provider{Verify: verify}})
+	return m.Authenticate(req.Context(), req)
 }
 ```
 
-A provider must implement `Identifier()` and `Authenticate()`. To make it available to the access manager, call `RegisterProvider` inside `init` with an initialized provider instance.
+## Embedding and hot reload
 
-## Error Semantics
+Register shared providers before calling `cliproxy.NewBuilder().Build()`. For an external package that registers providers in `init`, a blank import runs that initialization. The [builder](../sdk/cliproxy/builder.go) registers the configured client keys and installs the registry snapshot, including when you use `WithRequestAccessManager`. A provider list set only on that manager before building can be replaced.
 
-- `NewNoCredentialsError()` (`AuthErrorCodeNoCredentials`): no credentials were present or recognized. (HTTP 401)
-- `NewInvalidCredentialError()` (`AuthErrorCodeInvalidCredential`): credentials were present but rejected. (HTTP 401)
-- `NewNotHandledError()` (`AuthErrorCodeNotHandled`): fall through to the next provider.
-- `NewInternalAuthError(message, cause)` (`AuthErrorCodeInternal`): transport/system failure. (HTTP 500)
-
-Errors propagate immediately to the caller unless they are classified as `not_handled` / `no_credentials` / `invalid_credential` and can be aggregated by the manager.
-
-## Integration with cliproxy Service
-
-`sdk/cliproxy` wires `@sdk/access` automatically when you build a CLI service via `cliproxy.NewBuilder`. Supplying a manager lets you reuse the same instance in your host process:
-
-```go
-coreCfg, _ := config.LoadConfig("config.yaml")
-accessManager := sdkaccess.NewManager()
-
-svc, _ := cliproxy.NewBuilder().
-  WithConfig(coreCfg).
-  WithConfigPath("config.yaml").
-  WithRequestAccessManager(accessManager).
-  Build()
-```
-
-Register any custom providers (typically via blank imports) before calling `Build()` so they are present in the global registry snapshot.
-
-### Hot reloading
-
-When configuration changes, refresh any config-backed providers and then reset the manager's provider chain:
-
-```go
-// configaccess is github.com/router-for-me/CLIProxyAPI/v6/internal/access/config_access
-configaccess.Register(&newCfg.SDKConfig)
-accessManager.SetProviders(sdkaccess.RegisteredProviders())
-```
-
-This mirrors the behaviour in `internal/access.ApplyAccessProviders`, enabling runtime updates without restarting the process.
+Let the service handle [configuration reloads](sdk-watcher.md). If the host manages its own provider chain, refresh the custom provider instances and call `SetProviders` when applying a configuration change. Avoid importing the server’s internal packages from another Go module.

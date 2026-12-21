@@ -1,32 +1,24 @@
-# SDK Watcher集成说明
+# SDK 文件监听与凭证更新
 
-本文档介绍SDK服务与文件监控器之间的增量更新队列，包括接口契约、高频变更下的处理策略以及接入步骤。
+[English](sdk-watcher.md)
+
+[内嵌服务](sdk-usage_CN.md)会监听配置文件和凭证目录。单个凭证发生变化时，服务可以只更新受影响的记录。以下说明默认监听器的行为，以及宿主程序可以控制的部分。
 
 ## 更新队列契约
 
-- `watcher.AuthUpdate`描述单条凭据变更，`Action`可能为`add`、`modify`或`delete`，`ID`是凭据标识。对于`add`/`modify`会携带完整的`Auth`克隆，`delete`可以省略`Auth`。
-- `WatcherWrapper.SetAuthUpdateQueue(chan<- watcher.AuthUpdate)`用于将服务侧创建的队列注入watcher，必须在watcher启动前完成。
-- 服务通过`ensureAuthUpdateQueue`创建容量为256的缓冲通道，并在`consumeAuthUpdates`中使用专职goroutine消费；消费侧会主动“抽干”积压事件，降低切换开销。
-
-## Watcher行为
-
-- `internal/watcher/watcher.go`维护`currentAuths`快照，文件或配置事件触发后会重建快照并与旧快照对比，生成最小化的`AuthUpdate`列表。
-- 以凭据ID为维度对更新进行合并，同一凭据在短时间内的多次变更只会保留最新状态（例如先写后删只会下发`delete`）。
-- watcher内部运行异步分发循环：生产者只向内存缓冲追加事件并唤醒分发协程，即使通道暂时写满也不会阻塞文件事件线程。watcher停止时会取消分发循环，确保协程正常退出。
+- `watcher.AuthUpdate` 包含凭证标识 `ID` 和操作 `Action`。凭证变更分为 `add`、`modify` 和 `delete`。新增和修改携带 `Auth` 快照，删除时可以省略。
+- 启动时，`Service.Run` 调用 `ensureAuthUpdateQueue`，创建容量为 256 的缓冲通道并启动 `consumeAuthUpdates`。随后调用 `WatcherWrapper.SetAuthUpdateQueue` 接入通道，再启动监听器。
+- 消费端调用 `handleAuthUpdate`，在处理积压更新的同时检查取消信号。内部控制消息还负责协调依赖更新和处理完成通知。
 
 ## 高频变更处理
 
-- 分发循环与服务消费协程相互独立，因此即便短时间内出现大量变更也不会阻塞watcher事件处理。
-- 背压通过两级缓冲吸收：
-  - 分发缓冲（map + 顺序切片）会合并同一凭据的重复事件，直到消费者完成处理。
-  - 服务端通道的256容量加上消费侧的“抽干”逻辑，可平稳处理多个突发批次。
-- 当通道长时间处于高压状态时，缓冲仍持续合并事件，从而在消费者恢复后一次性应用最新状态，避免重复处理无意义的中间状态。
+[分发器](../internal/watcher/dispatcher.go)用映射保存待发更新，另用列表记录首次到达的顺序。**批次发出前**，同一凭证 ID 的新事件可以替换旧事件。例如先修改再删除，可能只发出删除事件。已经交给消费端的上一批事件仍可能生效。
 
-## 接入步骤
+分发和消费分别运行。服务通道写满时，投递可能延迟。256 条的容量限制只适用于通道，待发映射仍会随不同凭证 ID 的数量增加。业务逻辑不应依赖每个中间状态都可见。停止监听器时会取消分发。
 
-1. 实例化SDK Service（构建器或手工创建）。
-2. 在启动watcher之前调用`ensureAuthUpdateQueue`创建共享通道。
-3. watcher通过工厂函数创建后立刻调用`SetAuthUpdateQueue`注入通道，然后再启动watcher。
-4. Reload回调专注于配置更新；认证增量会通过队列送达，并由`handleAuthUpdate`自动应用。
+## 宿主程序接入
 
-遵循上述流程即可在避免全量重载的同时保持凭据变更的实时性。
+1. 将配置和路径交给 `cliproxy.NewBuilder`，构建服务后调用 `Run(ctx)`。服务负责创建队列和启动默认监听器。宿主程序无需调用未导出的内部函数。
+2. 需要自定义创建过程时再使用 `WithWatcherFactory`。配置重载与凭证增量更新分别处理。参见[启动顺序](../sdk/cliproxy/service_startup.go)和[消费逻辑](../sdk/cliproxy/service_auth_updates.go)。
+3. 如果持有支持等待的 `WatcherWrapper`，可调用 `WaitForAuthUpdates(ctx)`，为等待设置截止时间。它只等待此前已分发的更新，尚未产生文件事件的改动不在保证范围内。处理取消和队列停止的情况。
+4. 关闭服务时取消运行上下文。测试连续保存、同名替换、删除、排队中的更新及取消。
