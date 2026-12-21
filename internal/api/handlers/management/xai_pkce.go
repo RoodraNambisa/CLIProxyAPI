@@ -83,8 +83,14 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many pending Grok logins"})
 		return
 	}
+	parent, available := h.lifetime.begin()
+	if !available {
+		h.xaiLogin.remove(flow.State, pending)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "login service unavailable"})
+		return
+	}
 	RegisterOAuthSession(flow.State, "xai")
-	ctx, cancel := context.WithTimeout(PopulateAuthContext(context.Background(), c), xaiPKCETTL)
+	ctx, cancel := context.WithTimeout(PopulateAuthContext(parent, c), xaiPKCETTL)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -101,18 +107,22 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 	})
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	owned = true
+	served := make(chan struct{})
 	go func() {
+		defer close(served)
 		if errServe := server.Serve(listener); errServe != nil && !errors.Is(errServe, http.ErrServerClosed) {
 			SetOAuthSessionError(flow.State, "Grok callback listener stopped")
 			cancel()
 		}
 	}()
 	go func() {
+		defer h.lifetime.workers.Done()
 		defer cancel()
 		defer func() {
 			if errClose := server.Close(); errClose != nil {
 				log.WithError(errClose).Warn("close Grok callback server")
 			}
+			<-served
 		}()
 		defer h.xaiLogin.remove(flow.State, pending)
 		go watchOAuthSessionCancel(ctx, cancel, flow.State, "xai")

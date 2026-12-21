@@ -100,7 +100,7 @@ func TestOAuthLoginProxyValidationAndCancel(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest("POST", "/codex-auth-url", strings.NewReader(`{"proxy_url":"http://test:secret@127.0.0.1:3000","save_proxy":true}`))
 	WithOAuthLoginProxy(h.RequestCodexToken)(c)
-	defer h.cleanupWG.Wait()
+	defer h.lifetime.workers.Wait()
 	var result struct{ State string }
 	if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.State == "" || strings.Contains(w.Body.String(), "secret") {
 		t.Fatal("authorization URL leaked proxy data")
@@ -171,7 +171,7 @@ func TestOAuthLoginProxyCancelDuringExchange(t *testing.T) {
 			if _, err := io.Copy(io.Discard, conn); err != nil && os.IsTimeout(err) {
 				t.Fatal("proxy CONNECT survived cancellation")
 			}
-			h.cleanupWG.Wait()
+			h.lifetime.workers.Wait()
 			if _, status, _ := GetOAuthSession(res.State); status != oauthSessionCancelledStatus || beginOAuthSessionSave(res.State, provider) == nil {
 				t.Fatal("cancelled login allowed save")
 			}

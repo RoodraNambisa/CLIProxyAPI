@@ -2,7 +2,6 @@ package management
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -23,9 +22,7 @@ func NewSentinelOnlyHandler(cfg *config.Config, path string) (*Handler, error) {
 	if err := h.publishConfigSnapshot(cfg); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	h.cleanupCancel = cancel
-	h.startAttemptCleanup(ctx)
+	h.startAttemptCleanup()
 	return h, nil
 }
 

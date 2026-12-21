@@ -26,9 +26,7 @@ func (h *Handler) completeCodexRecovery(ctx context.Context, state string, targe
 	result.verification = "not_requested"
 	if target.verify {
 		// OAuth's acquisition timeout must not become an inference timeout.
-		h.mu.Lock()
-		service := h.cleanupCtx
-		h.mu.Unlock()
+		service := h.lifetime.context()
 		result.verification = "unavailable"
 		if installed.Disabled || installed.Status == coreauth.StatusDisabled {
 			result.verification = "disabled"

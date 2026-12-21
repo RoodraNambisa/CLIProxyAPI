@@ -4,7 +4,6 @@ package management
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -102,9 +101,7 @@ type Handler struct {
 	configMutationMu        managementContextMutex
 	configMutationEpoch     atomic.Uint64
 	chatGPTWebDependencyMu  managementContextMutex
-	cleanupCtx              context.Context
-	cleanupCancel           context.CancelFunc
-	cleanupWG               sync.WaitGroup
+	lifetime                managementLifetime
 	cleanupStopOnce         sync.Once
 	authFilesPagination     authFilesPaginationCache
 	usageAuthCatalog        usageAuthCatalogCache
@@ -204,10 +201,7 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 	if errSnapshot := h.publishConfigSnapshot(cfg); errSnapshot != nil {
 		log.WithError(errSnapshot).Error("failed to initialize management configuration snapshot")
 	}
-	cleanupCtx, cleanupCancel := context.WithCancel(context.Background())
-	h.cleanupCtx = cleanupCtx
-	h.cleanupCancel = cleanupCancel
-	h.startAttemptCleanup(cleanupCtx)
+	h.startAttemptCleanup()
 	return h
 }
 
@@ -255,10 +249,13 @@ func (h *Handler) publishConfigSnapshot(cfg *config.Config) error {
 
 // startAttemptCleanup launches a background goroutine that periodically
 // removes stale IP entries from failedAttempts to prevent memory leaks.
-func (h *Handler) startAttemptCleanup(ctx context.Context) {
-	h.cleanupWG.Add(1)
+func (h *Handler) startAttemptCleanup() {
+	ctx, ok := h.lifetime.begin()
+	if !ok {
+		return
+	}
 	go func() {
-		defer h.cleanupWG.Done()
+		defer h.lifetime.workers.Done()
 		ticker := time.NewTicker(attemptCleanupInterval)
 		defer ticker.Stop()
 		for {
@@ -266,82 +263,22 @@ func (h *Handler) startAttemptCleanup(ctx context.Context) {
 			case <-ticker.C:
 				h.access.purgeStaleAttempts(time.Now())
 				h.mu.Lock()
-				taskManager := h.chatGPTWebTasks
+				login, mutation, identity := h.chatGPTWebTasks, h.chatGPTWebMutationTasks, h.agentIdentityTasks
 				h.mu.Unlock()
-				if taskManager != nil {
-					taskManager.prune()
+				if login != nil {
+					login.prune()
 				}
-				h.mu.Lock()
-				mutationTaskManager := h.chatGPTWebMutationTasks
-				h.mu.Unlock()
-				if mutationTaskManager != nil {
-					mutationTaskManager.prune()
+				if mutation != nil {
+					mutation.prune()
 				}
-				h.mu.Lock()
-				agentIdentityTasks := h.agentIdentityTasks
-				h.mu.Unlock()
-				if agentIdentityTasks != nil {
-					agentIdentityTasks.prune()
+				if identity != nil {
+					identity.prune()
 				}
 			case <-ctx.Done():
 				return
 			}
 		}
 	}()
-}
-
-// Shutdown cancels and waits for provider-owned management tasks.
-func (h *Handler) Shutdown(ctx context.Context) error {
-	if h == nil {
-		return nil
-	}
-	h.cleanupStopOnce.Do(func() {
-		h.captures.Close()
-		h.routingBoard.close()
-		h.mu.Lock()
-		cancel := h.cleanupCancel
-		h.cleanupCancel = nil
-		h.mu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
-	})
-	h.cleanupWG.Wait()
-	h.mu.Lock()
-	taskManager := h.chatGPTWebTasks
-	mutationTaskManager := h.chatGPTWebMutationTasks
-	agentIdentityTasks := h.agentIdentityTasks
-	usagePruneTasks := h.usagePruneTasks
-	libraryCleanupTasks := h.libraryCleanupTasks
-	h.mu.Unlock()
-	type shutdownResult struct{ err error }
-	results := make(chan shutdownResult, 5)
-	count := 0
-	if taskManager != nil {
-		count++
-		go func() { results <- shutdownResult{err: taskManager.shutdown(ctx)} }()
-	}
-	if mutationTaskManager != nil {
-		count++
-		go func() { results <- shutdownResult{err: mutationTaskManager.shutdown(ctx)} }()
-	}
-	if agentIdentityTasks != nil {
-		count++
-		go func() { results <- shutdownResult{err: agentIdentityTasks.shutdown(ctx)} }()
-	}
-	if usagePruneTasks != nil {
-		count++
-		go func() { results <- shutdownResult{err: usagePruneTasks.shutdown(ctx)} }()
-	}
-	if libraryCleanupTasks != nil {
-		count++
-		go func() { results <- shutdownResult{err: libraryCleanupTasks.Shutdown(ctx)} }()
-	}
-	var shutdownErr error
-	for range count {
-		shutdownErr = errors.Join(shutdownErr, (<-results).err)
-	}
-	return shutdownErr
 }
 
 // NewHandler creates a new management handler instance.

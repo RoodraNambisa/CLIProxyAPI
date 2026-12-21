@@ -15,25 +15,17 @@ import (
 // The login outlives the start request. Cancellation owns the callback wait
 // and provider requests up to the atomic transition to saving.
 func (h *Handler) startOAuthCodeLogin(c *gin.Context, provider, state string, port int, forwarder *callbackForwarder, run func(context.Context)) bool {
-	h.mu.Lock()
-	if h.cleanupCtx == nil {
-		h.cleanupCtx, h.cleanupCancel = context.WithCancel(context.Background())
-	}
-	if h.cleanupCancel == nil {
-		h.mu.Unlock()
+	parent, ok := h.lifetime.begin()
+	if !ok {
 		stopCallbackForwarderInstance(port, forwarder)
 		writeOAuthFailure(c, http.StatusServiceUnavailable, "oauth_unavailable", "login service unavailable", true)
 		return false
 	}
-	parent := h.cleanupCtx
-	h.cleanupWG.Add(1)
-	h.mu.Unlock()
-
 	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
 	oauthSessions.register(state, provider, cancel)
 	ctx = PopulateAuthContext(ctx, c)
 	go func() {
-		defer h.cleanupWG.Done()
+		defer h.lifetime.workers.Done()
 		defer cancel()
 		defer stopCallbackForwarderInstance(port, forwarder)
 		run(ctx)

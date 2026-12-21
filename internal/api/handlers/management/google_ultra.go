@@ -47,21 +47,18 @@ func (h *Handler) RequestGoogleUltraToken(c *gin.Context) {
 			return
 		}
 	}
-	h.mu.Lock()
-	if h.cleanupCtx == nil || h.cleanupCancel == nil {
-		h.mu.Unlock()
+	parent, ok := h.lifetime.begin()
+	if !ok {
 		if forwarder != nil {
 			stopCallbackForwarderInstance(port, forwarder)
 		}
 		c.JSON(503, gin.H{"error": "login service unavailable"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(PopulateAuthContext(h.cleanupCtx, c), googleultra.SignInTimeout)
-	h.cleanupWG.Add(1)
-	h.mu.Unlock()
+	ctx, cancel := context.WithTimeout(PopulateAuthContext(parent, c), googleultra.SignInTimeout)
 	RegisterOAuthSession(state, provider)
 	go func() {
-		defer h.cleanupWG.Done()
+		defer h.lifetime.workers.Done()
 		defer cancel()
 		if forwarder != nil {
 			defer stopCallbackForwarderInstance(port, forwarder)
