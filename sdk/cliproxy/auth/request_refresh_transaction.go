@@ -104,7 +104,7 @@ func (m *Manager) refreshWithRequestLock(ctx context.Context, id string, request
 			return current, errUnavailable
 		}
 	}
-	exec := m.executors[auth.Provider]
+	exec := m.executors.lookup(auth.Provider)
 	if exec == nil {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("%s executor not found", provider)

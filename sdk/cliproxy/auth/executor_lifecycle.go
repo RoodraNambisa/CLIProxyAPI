@@ -16,15 +16,14 @@ const (
 	executorsStopped
 )
 
-// Registry changes acquire mu before Manager.mu. Session cleanup, provider
-// callbacks and waiting for outstanding operations must not hold either lock.
+// Registry mutations use only mu. Never acquire the credential lock, invoke
+// provider callbacks or wait for other work while holding this lock.
 // Refresh admission ends when shutdown starts. Replacements that began before
 // persistence drains must finish first. Late closes join until finalization.
 type executorLifecycle struct {
 	mu                sync.Mutex
 	idle              *sync.Cond
 	phase             executorPhase
-	fallbacks         map[string]bool
 	refreshes         sync.WaitGroup
 	retiring          map[*executorRetirement]struct{}
 	shutdown          []ProviderExecutor

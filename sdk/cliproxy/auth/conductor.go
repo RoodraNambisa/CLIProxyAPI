@@ -203,7 +203,7 @@ type Manager struct {
 	admission            *admission.Controller
 	outcomes             resultPipeline
 	store                Store
-	executors            map[string]ProviderExecutor
+	executors            executorDirectory
 	hookValue            atomic.Value
 	loadMu               sync.Mutex
 	mu                   sync.RWMutex
@@ -212,7 +212,6 @@ type Manager struct {
 	storeRevision        uint64
 	scheduler            *authScheduler
 	executionMetrics     *cliproxyexecutor.RequestExecutionMetrics
-	executorLife         executorLifecycle
 	libraryCleanup       *LibraryCleanupManager
 
 	// Model aliases and capabilities are published as one immutable version.
@@ -265,7 +264,6 @@ func newManagerWithRegistry(store Store, selector Selector, hook Hook, models *M
 		modelBindings: bindModels(models),
 		transports:    newAuthTransports(),
 		store:         store,
-		executors:     make(map[string]ProviderExecutor),
 		credentials:   newCredentialDirectory(),
 		storeRevision: 1,
 		refresh:       refreshCoordinatorState{commit: refreshCommitPolicy{attemptTimeout: refreshCommitTimeout, maxAttempts: refreshCommitAttempts}},

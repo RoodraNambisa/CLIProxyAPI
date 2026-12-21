@@ -290,7 +290,7 @@ func lookupMetadataTime(meta map[string]any, keys ...string) (time.Time, bool) {
 func (m *Manager) claimRefresh(id string, now time.Time, expected *Auth) (authRefreshJob, bool) {
 	m.mu.Lock()
 	auth, ok := m.credentials.lookup(id)
-	if !ok || auth == nil || (expected != nil && auth != expected) || auth.Disabled || !auth.LifecycleRefreshable() || auth.codexGrantMissing(m.executors[auth.Provider]) || m.credentials.selectionBlockedLocked(id) {
+	if !ok || auth == nil || (expected != nil && auth != expected) || auth.Disabled || !auth.LifecycleRefreshable() || auth.codexGrantMissing(m.executors.lookup(auth.Provider)) || m.credentials.selectionBlockedLocked(id) {
 		m.mu.Unlock()
 		return authRefreshJob{}, false
 	}
@@ -402,7 +402,7 @@ func (m *Manager) prepareScheduledRefreshLocked(ctx context.Context, auth *Auth,
 	if auth == nil {
 		return ctx, nil, nil, false
 	}
-	exec := m.executors[auth.Provider]
+	exec := m.executors.lookup(auth.Provider)
 	if (job.expected != nil && auth != job.expected) || auth.Disabled || auth.Status == StatusDisabled || auth.codexRefreshBlocked() || auth.codexGrantMissing(exec) || m.authExecutionBlockedLocked(ctx, auth) || exec == nil {
 		return ctx, nil, nil, job.expected != nil && clearRefreshPendingMarker(auth, job.expected, job.pendingUntil)
 	}

@@ -98,9 +98,10 @@ func (m *Manager) loadAndPublish(ctx context.Context) (loadRetirements, StoreLoa
 			continue
 		}
 		retired := m.quarantineReplacedLocked(loaded)
+		bindings := m.executors.snapshot()
 		for _, loadedAuth := range loaded {
 			if loadedAuth != nil && loadedAuth.instanceState != nil {
-				loadedAuth.bindExecutorOwner(m.executors[executorKeyFromAuth(loadedAuth)])
+				loadedAuth.bindExecutorOwner(bindings[executorKeyFromAuth(loadedAuth)])
 			}
 		}
 		m.credentials.publishLocked(loaded, indexState)

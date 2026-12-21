@@ -108,7 +108,7 @@ func (m *Manager) scheduleRefresh(id string, now time.Time, interval time.Durati
 		m.mu.RUnlock()
 		return refreshDecision{}
 	}
-	exec := m.executors[a.Provider]
+	exec := m.executors.lookup(a.Provider)
 	timing, ok := scheduleTiming(a, exec, now, interval)
 	var evaluation *Auth
 	evaluator, _ := timing.runtime.(RefreshEvaluator)

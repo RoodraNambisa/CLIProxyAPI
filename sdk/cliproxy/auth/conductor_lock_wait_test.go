@@ -901,7 +901,7 @@ func TestChatGPTWebAutoRefreshPersistsRotatedTokenAfterLoopCancellation(t *testi
 
 	closeDone := make(chan error, 1)
 	closeWaiting := make(chan struct{})
-	manager.executorLife.beforeRefreshWait = func() {
+	manager.executors.life.beforeRefreshWait = func() {
 		close(closeWaiting)
 	}
 	go func() {

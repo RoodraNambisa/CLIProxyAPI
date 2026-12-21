@@ -100,7 +100,7 @@ func (m *Manager) refreshOAuthIfCurrent(ctx context.Context, expected *Auth, con
 		m.mu.Unlock()
 		return nil, ErrOperatorCredentialDisabled
 	}
-	executor := m.executors[executorKeyFromAuth(current)]
+	executor := m.executors.lookup(executorKeyFromAuth(current))
 	if executor == nil {
 		m.mu.Unlock()
 		return nil, ErrOAuthRefreshUnsupported

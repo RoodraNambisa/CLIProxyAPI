@@ -198,7 +198,7 @@ func (m *Manager) RunAuthMaintenance(ctx context.Context, id string, run func(co
 		return runtimeAuthInstanceRetiredError()
 	}
 	auth = current.Clone()
-	executor := m.executors[executorKeyFromAuth(auth)]
+	executor := m.executors.lookup(executorKeyFromAuth(auth))
 	if executor == nil {
 		m.mu.RUnlock()
 		return errors.New("maintenance executor is unavailable")

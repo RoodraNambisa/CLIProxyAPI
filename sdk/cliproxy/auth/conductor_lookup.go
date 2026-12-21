@@ -141,25 +141,8 @@ func (m *Manager) Executor(provider string) (ProviderExecutor, bool) {
 	if m == nil {
 		return nil, false
 	}
-	provider = strings.TrimSpace(provider)
-	if provider == "" {
-		return nil, false
-	}
-
-	m.mu.RLock()
-	executor, okExecutor := m.executors[provider]
-	if !okExecutor {
-		lowerProvider := strings.ToLower(provider)
-		if lowerProvider != provider {
-			executor, okExecutor = m.executors[lowerProvider]
-		}
-	}
-	m.mu.RUnlock()
-
-	if !okExecutor || executor == nil {
-		return nil, false
-	}
-	return executor, true
+	executor := m.executors.lookup(provider)
+	return executor, executor != nil
 }
 
 // CloseExecutionSession asks all registered executors to release the supplied execution session.
@@ -169,15 +152,8 @@ func (m *Manager) CloseExecutionSession(sessionID string) {
 		return
 	}
 
-	m.mu.RLock()
-	executors := make([]ProviderExecutor, 0, len(m.executors))
-	for _, exec := range m.executors {
-		executors = append(executors, exec)
-	}
-	m.mu.RUnlock()
-
-	for i := range executors {
-		if closer, ok := executors[i].(ExecutionSessionCloser); ok && closer != nil {
+	for _, executor := range m.executors.snapshot() {
+		if closer, ok := executor.(ExecutionSessionCloser); ok && closer != nil {
 			closer.CloseExecutionSession(sessionID)
 		}
 	}

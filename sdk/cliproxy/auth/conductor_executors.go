@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"reflect"
-	"strings"
 )
 
 // RegisterExecutor registers a provider executor with the manager.
@@ -28,71 +27,26 @@ func (m *Manager) RegisterFallbackExecutor(executor ProviderExecutor) bool {
 	return m.registerExecutor(executor, executorFallback)
 }
 
-type executorRegistration uint8
-
-const (
-	executorReplace executorRegistration = iota
-	executorIfTypeChanged
-	executorFallback
-)
-
 func (m *Manager) registerExecutor(executor ProviderExecutor, policy executorRegistration) bool {
 	if executor == nil {
 		return false
 	}
-	provider := strings.TrimSpace(executor.Identifier())
+	provider := providerName(executor.Identifier())
 	if provider == "" {
 		return false
 	}
-
-	life := &m.executorLife
-	life.mu.Lock()
-	if life.ownedLocked(executor) {
-		life.mu.Unlock()
-		return false
+	change := m.executors.register(provider, executor, policy)
+	if change.accepted && provider == "codex" {
+		m.rescheduleCodexRefreshes(change.previous, executor)
 	}
-	if life.phase != executorsRunning {
-		if policy != executorReplace {
-			life.mu.Unlock()
-			return false
+	if change.retire != nil {
+		reason := "replaced"
+		if !change.accepted {
+			reason = "registered after shutdown"
 		}
-		job := life.reserveCloseLocked(executor)
-		life.mu.Unlock()
-		job.run("registered after shutdown", provider)
-		return false
+		change.retire.run(reason, provider)
 	}
-
-	var replaced ProviderExecutor
-	m.mu.Lock()
-	replaced = m.executors[provider]
-	if (policy == executorIfTypeChanged && reflect.TypeOf(replaced) == reflect.TypeOf(executor)) ||
-		(policy == executorFallback && replaced != nil && !life.fallbacks[provider]) {
-		m.mu.Unlock()
-		life.mu.Unlock()
-		return false
-	}
-	if policy == executorFallback {
-		if life.fallbacks == nil {
-			life.fallbacks = make(map[string]bool)
-		}
-		life.fallbacks[provider] = true
-	} else {
-		delete(life.fallbacks, provider)
-	}
-	m.executors[provider] = executor
-	m.mu.Unlock()
-	if provider == "codex" {
-		m.rescheduleCodexRefreshes(replaced, executor)
-	}
-
-	if replaced == nil || sameProviderExecutor(replaced, executor) {
-		life.mu.Unlock()
-		return true
-	}
-	job := life.reserveCloseLocked(replaced)
-	life.mu.Unlock()
-	job.run("replaced", provider)
-	return true
+	return change.accepted
 }
 
 func sameProviderExecutor(left, right ProviderExecutor) bool {
@@ -113,27 +67,17 @@ func sameProviderExecutor(left, right ProviderExecutor) bool {
 
 // UnregisterExecutor removes the executor associated with the provider key.
 func (m *Manager) UnregisterExecutor(provider string) {
-	provider = strings.ToLower(strings.TrimSpace(provider))
+	provider = providerName(provider)
 	if provider == "" {
 		return
 	}
-	life := &m.executorLife
-	life.mu.Lock()
-	m.mu.Lock()
-	replaced := m.executors[provider]
-	delete(m.executors, provider)
-	delete(life.fallbacks, provider)
-	m.mu.Unlock()
-	if provider == "codex" && replaced != nil {
-		m.rescheduleCodexRefreshes(replaced, nil)
+	change := m.executors.unregister(provider)
+	if change.accepted && provider == "codex" {
+		m.rescheduleCodexRefreshes(change.previous, nil)
 	}
-	if life.phase != executorsRunning || replaced == nil {
-		life.mu.Unlock()
-		return
+	if change.retire != nil {
+		change.retire.run("unregistered", provider)
 	}
-	job := life.reserveCloseLocked(replaced)
-	life.mu.Unlock()
-	job.run("unregistered", provider)
 }
 
 func closeProviderExecutor(executor ProviderExecutor) error {
@@ -170,7 +114,7 @@ func (m *Manager) CloseExecutorsContext(ctx context.Context) error {
 		}
 	}
 	// The channel is closed only after the immutable result is stored.
-	return m.executorLife.err
+	return m.executors.life.err
 }
 
 // BeginCloseExecutors starts the manager-owned executor close task without waiting.
@@ -181,35 +125,20 @@ func (m *Manager) BeginCloseExecutors() {
 }
 
 func (m *Manager) beginCloseExecutors() <-chan struct{} {
-	life := &m.executorLife
-	life.mu.Lock()
-	defer life.mu.Unlock()
-	if life.phase != executorsRunning {
-		return life.done
-	}
 	if m.admission != nil {
 		m.admission.Close()
 	}
 	m.outcomes.producers.seal()
-	life.phase = executorsClosing
-	life.fallbacks = nil
-	life.done = make(chan struct{})
-	m.mu.RLock()
-	executors := make([]ProviderExecutor, 0, len(m.executors))
-	for _, executor := range m.executors {
-		if !life.ownedLocked(executor) {
-			executors = append(executors, executor)
-			life.shutdown = append(life.shutdown, executor)
-		}
+	done, executors, first := m.executors.seal()
+	if first {
+		go m.closeExecutors(executors)
 	}
-	m.mu.RUnlock()
-	go m.closeExecutors(executors)
-	return life.done
+	return done
 }
 
 func (m *Manager) closeExecutors(executors []ProviderExecutor) {
 	_ = m.LibraryCleanup().Shutdown(context.Background())
-	life := &m.executorLife
+	life := &m.executors.life
 	life.waitRefreshes()
 	var closeErr error
 	for _, executor := range executors {
@@ -238,7 +167,7 @@ func (m *Manager) closeRuntimeAuthSessions(removed *Auth, reason string, instanc
 	}
 	id := removed.ID
 	executorOwners := removed.executorOwners()
-	currentExecutor := m.executorFor(executorKeyFromAuth(removed))
+	currentExecutor := m.executors.lookup(executorKeyFromAuth(removed))
 	if len(executorOwners) == 0 {
 		if currentExecutor != nil {
 			executorOwners = append(executorOwners, currentExecutor)

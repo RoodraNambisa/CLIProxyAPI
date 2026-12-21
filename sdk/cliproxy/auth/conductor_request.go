@@ -217,7 +217,7 @@ func (m *Manager) prepareProviderRequests(
 	preparedOpts := opts
 	var firstErr error
 	for _, provider := range providers {
-		exec := m.executorFor(provider)
+		exec := m.executors.lookup(provider)
 		preparer, ok := exec.(ProviderRequestPreparer)
 		// Preserve the provider set used for session keys, but never give an
 		// incompatible preparer access to a video request.

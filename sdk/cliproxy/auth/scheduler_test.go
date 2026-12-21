@@ -1365,8 +1365,8 @@ func TestManager_PickNextMixed_UsesWeightedProviderRotationBeforeCredentialRotat
 	t.Parallel()
 
 	manager := NewManager(nil, &RoundRobinSelector{}, nil)
-	manager.executors["gemini"] = schedulerTestExecutor{}
-	manager.executors["claude"] = schedulerTestExecutor{}
+	manager.RegisterExecutor(schedulerProviderTestExecutor{provider: "gemini"})
+	manager.RegisterExecutor(schedulerProviderTestExecutor{provider: "claude"})
 	if _, errRegister := manager.Register(context.Background(), &Auth{ID: "gemini-a", Provider: "gemini"}); errRegister != nil {
 		t.Fatalf("Register(gemini-a) error = %v", errRegister)
 	}
@@ -1401,7 +1401,7 @@ func TestManagerCustomSelector_FallsBackToLegacyPath(t *testing.T) {
 
 	selector := &trackingSelector{}
 	manager := NewManager(nil, selector, nil)
-	manager.executors["gemini"] = schedulerTestExecutor{}
+	manager.RegisterExecutor(schedulerProviderTestExecutor{provider: "gemini"})
 	manager.credentials.records["auth-a"] = &Auth{ID: "auth-a", Provider: "gemini"}
 	manager.credentials.records["auth-b"] = &Auth{ID: "auth-b", Provider: "gemini"}
 
@@ -1476,8 +1476,8 @@ func TestManager_PickNextMixed_UsesSchedulerRotation(t *testing.T) {
 	t.Parallel()
 
 	manager := NewManager(nil, &RoundRobinSelector{}, nil)
-	manager.executors["gemini"] = schedulerTestExecutor{}
-	manager.executors["claude"] = schedulerTestExecutor{}
+	manager.RegisterExecutor(schedulerProviderTestExecutor{provider: "gemini"})
+	manager.RegisterExecutor(schedulerProviderTestExecutor{provider: "claude"})
 	if _, errRegister := manager.Register(context.Background(), &Auth{ID: "gemini-a", Provider: "gemini"}); errRegister != nil {
 		t.Fatalf("Register(gemini-a) error = %v", errRegister)
 	}
@@ -1511,7 +1511,7 @@ func TestManager_PickNextMixed_SkipsProvidersWithoutExecutors(t *testing.T) {
 	t.Parallel()
 
 	manager := NewManager(nil, &RoundRobinSelector{}, nil)
-	manager.executors["claude"] = schedulerTestExecutor{}
+	manager.RegisterExecutor(schedulerProviderTestExecutor{provider: "claude"})
 	if _, errRegister := manager.Register(context.Background(), &Auth{ID: "gemini-a", Provider: "gemini"}); errRegister != nil {
 		t.Fatalf("Register(gemini-a) error = %v", errRegister)
 	}

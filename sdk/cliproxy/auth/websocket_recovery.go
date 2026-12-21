@@ -185,7 +185,7 @@ func (m *Manager) websocketRecoveryPool(ctx context.Context, providers []string,
 		m.mu.RLock()
 		current := m.credentials.get(id)
 		live := current != nil && current.installationID == a.installationID && current.routingMetadataVersion == a.routingMetadataVersion &&
-			m.executors[provider] != nil && !m.credentials.selectionBlockedLocked(id)
+			m.executors.lookup(provider) != nil && !m.credentials.selectionBlockedLocked(id)
 		m.mu.RUnlock()
 		if !live || !m.authSupportsRouteModel(a, model) {
 			continue

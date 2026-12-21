@@ -98,8 +98,8 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 	trackPin := m.trackWeightedSessionPin(ctx, pinnedAuthID)
 
 	m.mu.RLock()
-	executor, ok := m.executors[provider]
-	if !ok {
+	executor := m.executors.lookup(provider)
+	if executor == nil {
 		m.mu.RUnlock()
 		return nil, nil, &Error{Code: "executor_not_found", Message: "executor not registered"}
 	}
@@ -178,11 +178,12 @@ func (m *Manager) pickMixedWithPin(ctx context.Context, providers []string, mode
 
 	route := legacyRoute{provider: "mixed", model: model, opts: opts, tried: tried, allowed: pickAllowed, pin: pinnedAuthID, trackPin: trackPin, video: videoRoute(opts)}
 	m.mu.RLock()
+	bindings := m.executors.snapshot()
 	for key := range providerSet {
 		if len(providerSet) == 1 {
 			route.provider = key
 		}
-		providerSet[key] = m.executors[key]
+		providerSet[key] = bindings[key]
 	}
 	candidates := m.legacyCandidatesLocked(ctx, &route, providerSet)
 	m.mu.RUnlock()

@@ -41,6 +41,7 @@ func (m *Manager) collectAntigravityCreditsCandidateAuths(routeModel string, opt
 	now := time.Now()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	bindings := m.executors.snapshot()
 	entries := make([]creditsCandidateEntry, 0)
 	for _, auth := range m.credentials.all {
 		if auth == nil || auth.Disabled || auth.Status == StatusDisabled || m.credentials.selectionBlockedLocked(auth.ID) {
@@ -53,7 +54,7 @@ func (m *Manager) collectAntigravityCreditsCandidateAuths(routeModel string, opt
 			continue
 		}
 		providerKey := strings.TrimSpace(strings.ToLower(auth.Provider))
-		executor, ok := m.executors[providerKey]
+		executor, ok := bindings[providerKey]
 		if !ok {
 			continue
 		}

@@ -231,7 +231,7 @@ func (m *Manager) beginRequestRefreshFlight() (func(), error) {
 	if m == nil {
 		return nil, errors.New("auth manager is nil")
 	}
-	return m.executorLife.beginRefresh()
+	return m.executors.life.beginRefresh()
 }
 
 func refreshExecutorCredential(ctx context.Context, executor ProviderExecutor, auth, baseline *Auth) (*Auth, error) {
@@ -326,7 +326,7 @@ func (m *Manager) startChatGPTWebRequestRefreshFlight(
 	}
 	scheduler := m.scheduler
 	web := &m.refresh.web
-	flight, releaseFlight, errFlight := web.join(key, id, validateUnauthorized, &m.executorLife, scheduler)
+	flight, releaseFlight, errFlight := web.join(key, id, validateUnauthorized, &m.executors.life, scheduler)
 	if errFlight != nil || releaseFlight == nil {
 		return flight, errFlight
 	}
@@ -381,9 +381,7 @@ func (m *Manager) startChatGPTWebRequestRefreshFlight(
 				case LifecycleStateDead:
 					web.metrics.deadConfirmed.Add(1)
 				case LifecycleStateReloginPending:
-					m.mu.RLock()
-					executor := m.executors["chatgpt-web"]
-					m.mu.RUnlock()
+					executor := m.executors.lookup("chatgpt-web")
 					if trigger, okTrigger := executor.(backgroundReloginTrigger); okTrigger {
 						trigger.TriggerBackgroundRelogin(recovered)
 					}

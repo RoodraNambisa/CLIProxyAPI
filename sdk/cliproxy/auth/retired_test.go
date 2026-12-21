@@ -2627,9 +2627,7 @@ func TestManagerRefreshJobClearsPendingBackoffWhenExecutorDisappears(t *testing.
 	if !marked {
 		t.Fatal("markRefreshPending() = false, want true")
 	}
-	manager.mu.Lock()
-	delete(manager.executors, "codex")
-	manager.mu.Unlock()
+	manager.UnregisterExecutor("codex")
 
 	manager.refreshAuthJob(t.Context(), job)
 	current, ok := manager.GetByID(authID)
