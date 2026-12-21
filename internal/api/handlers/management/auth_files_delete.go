@@ -76,9 +76,8 @@ func (op credentialOperation) deleteAuthFile(c *gin.Context) {
 	names := plan.names
 	result := op.deleteAuthFilesWithDependencies(ctx, root, lexicalAuthDir, authDir, plan)
 	if len(names) == 1 && len(result.failed) == 1 && len(result.deleted) == 0 && len(result.retained) == 0 {
-		status, _ := result.failed[0]["status"].(int)
-		message, _ := result.failed[0]["error"].(string)
-		c.JSON(status, gin.H{"error": message})
+		issue := result.failed[0]
+		c.JSON(issue.Status, issue.credentialProblem)
 		return
 	}
 	if len(names) == 1 && len(result.retained) == 1 && len(result.failed) == 0 && len(result.deleted) == 0 {

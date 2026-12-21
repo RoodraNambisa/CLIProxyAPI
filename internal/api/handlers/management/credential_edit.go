@@ -12,7 +12,7 @@ import (
 
 const editConflict = "credential changed; reload before editing"
 
-var errEditConflict = errors.New(editConflict)
+const errEditConflict = staleCredentialEdit(editConflict)
 
 // Omission is distinct from an explicitly empty or null condition.
 type credentialRevision string
@@ -74,37 +74,37 @@ type credentialEdit struct {
 	release func()
 }
 
-func (op credentialOperation) beginCredentialEdit(ctx context.Context, target *coreauth.Auth, listed string) (*credentialEdit, int, string) {
+func (op credentialOperation) beginCredentialEdit(ctx context.Context, target *coreauth.Auth, listed string) (*credentialEdit, int, error) {
 	if target == nil || op.owner.manager == nil || !op.current() {
-		return nil, http.StatusConflict, errCredentialOwnerChanged.Error()
+		return nil, http.StatusConflict, errCredentialOwnerChanged
 	}
 	expected := target.ManagementEditRevision()
 	if listed != "" && listed != expected {
-		return nil, http.StatusConflict, editConflict
+		return nil, http.StatusConflict, errEditConflict
 	}
 	releaseDeps, err := op.resources.dependencies.lock(ctx)
 	if err != nil {
-		return nil, http.StatusRequestTimeout, "credential update canceled"
+		return nil, http.StatusRequestTimeout, errors.New("credential update canceled")
 	}
 	child, releaseAuth, err := op.owner.manager.LockAuthMutation(ctx, target)
 	if err != nil {
 		releaseDeps()
 		if ctx.Err() != nil {
-			return nil, http.StatusRequestTimeout, "credential update canceled"
+			return nil, http.StatusRequestTimeout, errors.New("credential update canceled")
 		}
-		return nil, http.StatusConflict, editConflict
+		return nil, http.StatusConflict, errEditConflict
 	}
 	release := func() { releaseAuth(); releaseDeps() }
 	current, ok := op.owner.manager.GetByID(target.ID)
 	if !ok || current == nil {
 		release()
-		return nil, http.StatusNotFound, "auth file not found"
+		return nil, http.StatusNotFound, errors.New("auth file not found")
 	}
 	if !op.current() || !matchesEditTarget(current, expected, listed) {
 		release()
-		return nil, http.StatusConflict, editConflict
+		return nil, http.StatusConflict, errEditConflict
 	}
-	return &credentialEdit{ctx: child, current: current, release: release}, http.StatusOK, ""
+	return &credentialEdit{ctx: child, current: current, release: release}, http.StatusOK, nil
 }
 
 func (e *credentialEdit) close() {

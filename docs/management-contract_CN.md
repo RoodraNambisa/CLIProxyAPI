@@ -28,6 +28,8 @@
 | 批量修改字段 | 在 `names`、`fields` 旁传 `credential_revisions`，按完整文件名映射到版本 | 207 逐项检查 `failed`，只处理未成功的目标 |
 | 按名称删除 | `DELETE /auth-files` 使用 JSON 请求体同时携带 `names` 和 `credential_revisions`。单文件也可用 `name` 和 `credential_revision` | 处理依赖前先核对整批选择，实际删除时再检查。单项冲突返回 409，多项失败查看 207 的逐项状态。并发下可能部分完成 |
 
+单项冲突或批量操作的失败项返回 409 且 `error_category` 为 `credential_changed` 时，需要刷新列表并重新选择凭证。别名占用、依赖保留等冲突可能同样返回 409，应按具体原因处理。
+
 版本映射必须覆盖全部所选文件且没有多余项。不可同时传两种条件，也不可和 `all=true` 合用。经过代理时要确保删除请求的 JSON 请求体能到达服务端。旧版没有版本字段时可按原协议操作，保护范围仅限服务端本次读取与写入之间。同名替换后需重新选择，不能把冲突重试为无条件写入。参见[请求示例与断言](../internal/api/handlers/management/credential_edit_revision_test.go)。
 
 用量归档上传期间切换统计库会返回 409，原库和新库均不合并该归档。若错误为 `usage_archive_overlap`，先核对归档是否重复。两种情况下都应先核对目标和已导入内容。

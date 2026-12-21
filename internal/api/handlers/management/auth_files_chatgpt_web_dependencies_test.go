@@ -86,7 +86,7 @@ func TestDeleteAuthFilesWithDependenciesRejectsNilHandler(t *testing.T) {
 	if len(result.failed) != 1 {
 		t.Fatalf("failed = %#v, want one failure", result.failed)
 	}
-	if result.failed[0]["name"] != "auth.json" || result.failed[0]["status"] != http.StatusServiceUnavailable {
+	if result.failed[0].Name != "auth.json" || result.failed[0].Status != http.StatusServiceUnavailable {
 		t.Fatalf("failure = %#v", result.failed[0])
 	}
 }
@@ -411,7 +411,7 @@ func TestDeleteStandaloneChatGPTWebRejectsConcurrentDependencyChange(t *testing.
 	if len(operation.result.failed) != 1 {
 		t.Fatalf("dependency change failures = %#v, want one conflict", operation.result.failed)
 	}
-	if status, _ := operation.result.failed[0]["status"].(int); status != http.StatusConflict {
+	if status := operation.result.failed[0].Status; status != http.StatusConflict {
 		t.Fatalf("dependency change status = %d, want %d", status, http.StatusConflict)
 	}
 	if _, exists := manager.GetByID(standalone.ID); !exists {

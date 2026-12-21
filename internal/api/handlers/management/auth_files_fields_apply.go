@@ -17,25 +17,25 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
-func (op credentialOperation) updateAuthFileFields(ctx context.Context, auth *coreauth.Auth, values authFileFieldValues) (*coreauth.Auth, int, string) {
+func (op credentialOperation) updateAuthFileFields(ctx context.Context, auth *coreauth.Auth, values authFileFieldValues) (*coreauth.Auth, int, error) {
 	owner := op.owner
 	if owner.manager == nil || values.routingOwner.manager != nil && owner != values.routingOwner {
-		return nil, 409, "credential manager changed"
+		return nil, 409, staleCredentialEdit("credential manager changed")
 	}
-	edit, status, message := op.beginCredentialEdit(ctx, auth, values.credentialRevision)
+	edit, status, problem := op.beginCredentialEdit(ctx, auth, values.credentialRevision)
 	if edit == nil {
-		return nil, status, message
+		return nil, status, problem
 	}
 	defer edit.close()
 	current := edit.current
 	if values.routingRevision != "" && (!op.current() || coreauth.RoutingRevision(current) != values.routingRevision || current.Index != auth.Index || current.Attributes["config_id"] != "") {
-		return nil, http.StatusConflict, "credential routing changed"
+		return nil, http.StatusConflict, staleCredentialEdit("credential routing changed")
 	}
 	if errValidate := validateBatchAuthFileFields(current, values); errValidate != nil {
-		return nil, http.StatusBadRequest, errValidate.Error()
+		return nil, http.StatusBadRequest, errValidate
 	}
 	if coreauth.ChatGPTWebAuthRetainedForDependents(current) {
-		return nil, http.StatusConflict, "credential is retained for Web dependents; restore it before editing"
+		return nil, http.StatusConflict, errors.New("credential is retained for Web dependents; restore it before editing")
 	}
 	if values.routingAlias != nil {
 		alias, _ := coreauth.NormalizeCredentialRoutingAlias(*values.routingAlias)
@@ -44,7 +44,7 @@ func (op credentialOperation) updateAuthFileFields(ctx context.Context, auth *co
 			var targetError *coreauth.Error
 			missing := errors.As(errTarget, &targetError) && targetError.Code == "credential_target_not_found"
 			if !missing && (found == nil || found.ID != current.ID) {
-				return nil, http.StatusConflict, "routing alias is already in use"
+				return nil, http.StatusConflict, errors.New("routing alias is already in use")
 			}
 		}
 	}
@@ -55,20 +55,20 @@ func (op credentialOperation) updateAuthFileFields(ctx context.Context, auth *co
 	updated, currentMatch, errUpdate := op.commitCredentialEdit(edit, updatedCandidate)
 	if errUpdate != nil {
 		if errors.Is(errUpdate, coreauth.ErrRetiredGeminiCLIAuthReadOnly) {
-			return nil, http.StatusGone, errGeminiCLIAuthGone.Error()
+			return nil, http.StatusGone, errGeminiCLIAuthGone
 		}
 		if outcome, explicit := coreauth.SaveOutcomeFromError(errUpdate); explicit && outcome == coreauth.SaveOutcomeRolledBack {
-			return nil, http.StatusConflict, "auth file changed while fields were being updated"
+			return nil, http.StatusConflict, staleCredentialEdit("auth file changed while fields were being updated")
 		}
-		return nil, http.StatusInternalServerError, fmt.Sprintf("failed to update auth: %v", errUpdate)
+		return nil, http.StatusInternalServerError, fmt.Errorf("failed to update auth: %w", errUpdate)
 	}
 	if !currentMatch || updated == nil {
-		return nil, http.StatusConflict, "auth file changed while fields were being updated"
+		return nil, http.StatusConflict, staleCredentialEdit("auth file changed while fields were being updated")
 	}
 	if hook := op.hooks.statusChanged; hook != nil {
 		hook(ctx, updated.Clone())
 	}
-	return updated, http.StatusOK, ""
+	return updated, http.StatusOK, nil
 }
 
 func (files credentialFiles) applyAuthFileFieldValues(auth *coreauth.Auth, values authFileFieldValues) {

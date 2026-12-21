@@ -651,10 +651,10 @@ func TestPatchAuthFileFields_BatchReplacementAndExplicitPriority(t *testing.T) {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
 	var response struct {
-		Matched int                         `json:"matched"`
-		Updated int                         `json:"updated"`
-		Files   []string                    `json:"files"`
-		Failed  []authFileFieldPatchFailure `json:"failed"`
+		Matched int                     `json:"matched"`
+		Updated int                     `json:"updated"`
+		Files   []string                `json:"files"`
+		Failed  []credentialItemFailure `json:"failed"`
 	}
 	if errDecode := json.Unmarshal(rec.Body.Bytes(), &response); errDecode != nil {
 		t.Fatalf("decode response: %v", errDecode)
@@ -750,10 +750,10 @@ func TestPatchAuthFileFields_BatchReturnsPerTargetFailures(t *testing.T) {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusMultiStatus, rec.Body.String())
 	}
 	var response struct {
-		Matched int                         `json:"matched"`
-		Updated int                         `json:"updated"`
-		Files   []string                    `json:"files"`
-		Failed  []authFileFieldPatchFailure `json:"failed"`
+		Matched int                     `json:"matched"`
+		Updated int                     `json:"updated"`
+		Files   []string                `json:"files"`
+		Failed  []credentialItemFailure `json:"failed"`
 	}
 	if errDecode := json.Unmarshal(rec.Body.Bytes(), &response); errDecode != nil {
 		t.Fatalf("decode response: %v", errDecode)
@@ -802,8 +802,8 @@ func TestPatchAuthFileFieldsRejectsExternalReplacement(t *testing.T) {
 		t.Fatalf("status = %d, want %d; body=%s", recorder.Code, http.StatusMultiStatus, recorder.Body.String())
 	}
 	var response struct {
-		Updated int                         `json:"updated"`
-		Failed  []authFileFieldPatchFailure `json:"failed"`
+		Updated int                     `json:"updated"`
+		Failed  []credentialItemFailure `json:"failed"`
 	}
 	if errDecode := json.Unmarshal(recorder.Body.Bytes(), &response); errDecode != nil {
 		t.Fatal(errDecode)

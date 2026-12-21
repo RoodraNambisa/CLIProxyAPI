@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -25,7 +24,7 @@ type retainedCodexAuthResult struct {
 type authDependencyDeleteResult struct {
 	deleted  []string
 	retained []retainedCodexAuthResult
-	failed   []gin.H
+	failed   []credentialItemFailure
 }
 
 type authDependencyDeleteContext struct {

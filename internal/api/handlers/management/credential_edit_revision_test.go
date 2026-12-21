@@ -109,6 +109,10 @@ func TestCredentialEditsAllowRenewalButNotARecreatedAccount(t *testing.T) {
 	if w.Code != http.StatusConflict {
 		t.Fatalf("stale content got %d", w.Code)
 	}
+	var issue credentialProblem
+	if err := json.Unmarshal(w.Body.Bytes(), &issue); err != nil || issue.Category != "credential_changed" {
+		t.Errorf("missing content conflict category %q", issue.Category)
+	}
 }
 
 func TestCredentialEditsSelectionRevisionAndDeletePreflight(t *testing.T) {
@@ -207,6 +211,23 @@ func TestCredentialEditsBindSubmittedChangesToTheListedRecord(t *testing.T) {
 			}
 			if w.Code != expected {
 				t.Errorf("%s returned %d, want %d", operation, w.Code, expected)
+			}
+			var issue struct {
+				Category string `json:"error_category"`
+				Failed   []struct {
+					Name     string `json:"name"`
+					Category string `json:"error_category"`
+				} `json:"failed"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &issue); err != nil {
+				t.Fatal(err)
+			}
+			if expected == http.StatusMultiStatus {
+				if len(issue.Failed) != 1 || issue.Failed[0].Name != old.ID || issue.Failed[0].Category != "credential_changed" {
+					t.Errorf("missing conflict on failed item: %+v", issue.Failed)
+				}
+			} else if issue.Category != "credential_changed" {
+				t.Errorf("unexpected edit conflict category %q", issue.Category)
 			}
 			if a, _ := m.GetByID(old.ID); a == nil || a.Disabled || a.Metadata["note"] != nil {
 				t.Error("replacement changed")

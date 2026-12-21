@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/gin-gonic/gin"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -282,5 +281,5 @@ func (operation *authDependencyDeleteContext) fail(name string, status int, err 
 	if status <= 0 {
 		status = http.StatusInternalServerError
 	}
-	operation.result.failed = append(operation.result.failed, gin.H{"name": name, "status": status, "error": err.Error()})
+	operation.result.failed = append(operation.result.failed, failedCredentialItem(name, status, err))
 }

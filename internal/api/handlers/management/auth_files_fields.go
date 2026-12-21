@@ -77,12 +77,6 @@ type authFileFieldValues struct {
 	imageGeneration             codexImageGenerationPatch
 }
 
-type authFileFieldPatchFailure struct {
-	Name   string `json:"name"`
-	Status int    `json:"status"`
-	Error  string `json:"error"`
-}
-
 // PatchAuthFileFields updates editable fields of one or more auth files.
 func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 	h.credentialOperation().patchAuthFileFields(c)
@@ -216,9 +210,9 @@ func (op credentialOperation) patchAuthFileFieldsLegacy(c *gin.Context, req *pat
 		return
 	}
 
-	updated, status, message := op.updateAuthFileFields(c.Request.Context(), targetAuth, values)
+	updated, status, problem := op.updateAuthFileFields(c.Request.Context(), targetAuth, values)
 	if updated == nil {
-		c.JSON(status, gin.H{"error": message})
+		c.JSON(status, describeCredentialProblem(problem))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -243,23 +237,23 @@ func (op credentialOperation) patchAuthFileFieldsBatch(c *gin.Context, req *patc
 		return
 	}
 	files := make([]string, 0, len(names))
-	failed := make([]authFileFieldPatchFailure, 0)
+	failed := make([]credentialItemFailure, 0)
 	matched := 0
 	for _, name := range names {
 		targetAuth, status, message := op.resolveAuthFileFieldPatchTarget(name)
 		if targetAuth == nil {
-			failed = append(failed, authFileFieldPatchFailure{Name: name, Status: status, Error: message})
+			failed = append(failed, credentialItemFailure{Name: name, Status: status, credentialProblem: credentialProblem{Message: message}})
 			continue
 		}
 		matched++
 		if errValidate := validateBatchAuthFileFields(targetAuth, values); errValidate != nil {
-			failed = append(failed, authFileFieldPatchFailure{Name: name, Status: http.StatusBadRequest, Error: errValidate.Error()})
+			failed = append(failed, failedCredentialItem(name, http.StatusBadRequest, errValidate))
 			continue
 		}
 		values.credentialRevision = req.CredentialRevisions[name]
-		updated, status, message := op.updateAuthFileFields(ctx, targetAuth, values)
+		updated, status, problem := op.updateAuthFileFields(ctx, targetAuth, values)
 		if updated == nil {
-			failed = append(failed, authFileFieldPatchFailure{Name: name, Status: status, Error: message})
+			failed = append(failed, failedCredentialItem(name, status, problem))
 			continue
 		}
 		files = append(files, name)

@@ -56,9 +56,9 @@ func (op credentialOperation) patchAuthFileStatus(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
 		return
 	}
-	edit, status, message := op.beginCredentialEdit(ctx, targetAuth, string(req.CredentialRevision))
+	edit, status, problem := op.beginCredentialEdit(ctx, targetAuth, string(req.CredentialRevision))
 	if edit == nil {
-		c.JSON(status, gin.H{"error": message})
+		c.JSON(status, describeCredentialProblem(problem))
 		return
 	}
 	defer edit.close()
@@ -123,14 +123,14 @@ func (op credentialOperation) patchAuthFileStatus(c *gin.Context) {
 			return
 		}
 		if outcome, explicit := coreauth.SaveOutcomeFromError(errUpdate); explicit && outcome == coreauth.SaveOutcomeRolledBack {
-			c.JSON(http.StatusConflict, gin.H{"error": "auth file changed while status was being updated"})
+			c.JSON(http.StatusConflict, describeCredentialProblem(staleCredentialEdit("auth file changed while status was being updated")))
 			return
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to update auth: %v", errUpdate)})
 		return
 	}
 	if !currentMatch || updated == nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "auth file changed while status was being updated"})
+		c.JSON(http.StatusConflict, describeCredentialProblem(staleCredentialEdit("auth file changed while status was being updated")))
 		return
 	}
 	if hook := op.hooks.statusChanged; hook != nil {
