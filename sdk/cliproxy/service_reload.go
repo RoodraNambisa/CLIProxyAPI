@@ -103,6 +103,9 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 		return result, errServiceShuttingDown
 	}
 
+	if s.buildingServer {
+		return result, errors.New("cliproxy: server initialization in progress")
+	}
 	previous, errPrevious := config.Clone(s.currentConfig())
 	if errPrevious != nil {
 		return result, errPrevious

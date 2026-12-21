@@ -27,6 +27,25 @@ func (s *Service) prepareAPIServer() error {
 		return errBeforeStart
 	}
 
+	return s.lifetime.register(s.constructAPIServer)
+}
+
+func (s *Service) constructAPIServer() error {
+	// Configurators may call back into the service. Reject a simultaneous
+	// reload during HTTP initialization without holding a lock across them.
+	s.runtimeConfigApplyMu.Lock()
+	if s.runtimeConfigClosed.Load() {
+		s.runtimeConfigApplyMu.Unlock()
+		return errServiceShuttingDown
+	}
+	s.buildingServer = true
+	s.runtimeConfigApplyMu.Unlock()
+	defer func() {
+		s.runtimeConfigApplyMu.Lock()
+		s.buildingServer = false
+		s.runtimeConfigApplyMu.Unlock()
+	}()
+
 	serverOpts := append([]api.ServerOption(nil), s.serverOptions...)
 	serverOpts = append(serverOpts, api.WithAuthStatusHook(s.handleManagementAuthStatusChange))
 	serverOpts = append(serverOpts, api.WithAuthDeleteHook(s.handleManagementAuthDelete))
@@ -149,6 +168,21 @@ func (s *Service) refreshChangedProviders(ctx context.Context, changedProviders 
 }
 
 func (s *Service) startAPIListener() error {
+	if err := s.listen(); err != nil {
+		return err
+	}
+	if s.hooks.OnAfterStart != nil {
+		s.hooks.OnAfterStart(s)
+	}
+	return nil
+}
+
+func (s *Service) listen() error {
+	s.runtimeConfigApplyMu.Lock()
+	defer s.runtimeConfigApplyMu.Unlock()
+	if s.runtimeConfigClosed.Load() {
+		return errServiceShuttingDown
+	}
 	if s.server == nil {
 		return errors.New("cliproxy: API server unavailable")
 	}
@@ -165,13 +199,10 @@ func (s *Service) startAPIListener() error {
 	fmt.Printf("API server started successfully on: %s:%d\n", s.cfg.Host, s.cfg.Port)
 
 	s.applyPprofConfig(s.cfg)
-	if s.hooks.OnAfterStart != nil {
-		s.hooks.OnAfterStart(s)
-	}
 	return nil
 }
 
-// Run starts the service and blocks until the context is cancelled or the server stops.
+// Run starts this single-use service and blocks until the context is canceled or the server stops.
 // It initializes all components including authentication, file watching, HTTP server,
 // and starts processing requests. The method blocks until the context is cancelled.
 //
@@ -187,7 +218,11 @@ func (s *Service) Run(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.usageRuntime.Start(ctx)
+	var err error
+	ctx, err = s.lifetime.begin(ctx)
+	if err != nil {
+		return err
+	}
 
 	defer func() {
 		if err := s.shutdownOnRunExit(s.runExitTimeout()); err != nil {
@@ -195,7 +230,15 @@ func (s *Service) Run(ctx context.Context) error {
 		}
 	}()
 
-	if err := s.prepareStartupCredentials(); err != nil {
+	if err := s.lifetime.register(func() error {
+		s.usageRuntime.Start(ctx)
+		s.runtimeConfigApplyMu.Lock()
+		defer s.runtimeConfigApplyMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return s.prepareStartupCredentials()
+	}); err != nil {
 		return err
 	}
 	if errPrepare := s.prepareAPIServer(); errPrepare != nil {
@@ -211,21 +254,12 @@ func (s *Service) Run(ctx context.Context) error {
 	}()
 
 	// Keep management diagnostics responsive if any startup stage fails.
-	authCount, err := s.loadStartupAuth(ctx)
-	if err != nil {
+	if err := s.lifetime.register(func() error { return s.startRouting(ctx) }); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return s.waitForFailedStartup(ctx, err)
 	}
-	if errProviders := s.loadStartupProviders(ctx, authCount); errProviders != nil {
-		return s.waitForFailedStartup(ctx, errProviders)
-	}
-	if errRouting := s.bootstrapRouting(ctx, authCount); errRouting != nil {
-		return s.waitForFailedStartup(ctx, errRouting)
-	}
-	s.startCopilotCatalogRefresh(ctx)
-	s.startXAIVersionUpdater(ctx)
-	s.startCodexState(ctx)
-	s.startupState.MarkReady()
-	s.startUsageWorkers()
 
 	select {
 	case <-ctx.Done():
@@ -285,6 +319,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	s.shutdownOnce.Do(func() {
 		// Seal new reloads before a canceled caller can return.
 		s.runtimeConfigClosed.Store(true)
+		s.lifetime.stop()
 		s.shutdownDone = make(chan struct{})
 		go s.runShutdown()
 	})
@@ -312,6 +347,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 
 func (s *Service) runShutdown() {
 	defer close(s.shutdownDone)
+	s.lifetime.registering.Wait()
 	s.stopRuntimeConfig()
 	var shutdownErr error
 	s.cfgMu.Lock()

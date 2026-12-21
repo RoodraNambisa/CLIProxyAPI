@@ -81,8 +81,11 @@ func (s *Service) emitAuthUpdate(ctx context.Context, update watcher.AuthUpdate)
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if s.watcher != nil {
-		result := s.watcher.dispatchRuntimeAuthUpdateResult(update)
+	s.cfgMu.RLock()
+	w := s.watcher
+	s.cfgMu.RUnlock()
+	if w != nil {
+		result := w.dispatchRuntimeAuthUpdateResult(update)
 		if result.Enqueued || result.Consumed {
 			return
 		}

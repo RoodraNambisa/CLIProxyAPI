@@ -28,6 +28,9 @@ import (
 // It manages the complete lifecycle including authentication, file watching, HTTP server,
 // and integration with various AI service providers.
 type Service struct {
+	lifetime       serviceLifetime
+	buildingServer bool // protected by runtimeConfigApplyMu
+
 	// cfg holds the current application configuration.
 	cfg *config.Config
 

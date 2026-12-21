@@ -85,6 +85,17 @@ func (s *Service) loadStartupAuth(ctx context.Context) (int64, error) {
 	return authCount, nil
 }
 
+// Built-in loaders read their input synchronously. A host-supplied
+// provider can retain its argument and must receive an independent copy.
+func startupProviderConfig(cfg *config.Config, loader any) (*config.Config, error) {
+	switch loader.(type) {
+	case *fileTokenClientProvider, *apiKeyClientProvider:
+		return cfg, nil
+	default:
+		return config.Clone(cfg)
+	}
+}
+
 func (s *Service) loadStartupProviders(ctx context.Context, authCount int64) error {
 	s.startupState.SetPhase(api.StartupPhaseRoutingBootstrap)
 	finishDependencies := s.startupState.BeginStage("credential_dependency_reconcile")
@@ -99,14 +110,28 @@ func (s *Service) loadStartupProviders(ctx context.Context, authCount int64) err
 	// Provider results are legacy summary data. Startup records one load
 	// operation per provider, independent of the number of credentials.
 	finishTokenLoad := s.startupState.BeginStage("token_provider_load")
-	if _, err := s.tokenProvider.Load(ctx, s.cfg); err != nil && !errors.Is(err, context.Canceled) {
+	source := s.currentConfig()
+	tokenConfig, err := startupProviderConfig(source, s.tokenProvider)
+	if err != nil {
+		finishTokenLoad(0, "token_provider_config_failed")
+		return err
+	}
+	if _, err := s.tokenProvider.Load(ctx, tokenConfig); err != nil && !errors.Is(err, context.Canceled) {
 		finishTokenLoad(0, "token_provider_load_failed")
 		s.startupState.AddIssue("token_provider_load", "token_provider_load_failed", "error")
 		return err
 	}
 	finishTokenLoad(1, "")
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	finishAPIKeyLoad := s.startupState.BeginStage("api_key_provider_load")
-	if _, err := s.apiKeyProvider.Load(ctx, s.cfg); err != nil && !errors.Is(err, context.Canceled) {
+	apiConfig, err := startupProviderConfig(source, s.apiKeyProvider)
+	if err != nil {
+		finishAPIKeyLoad(0, "api_key_provider_config_failed")
+		return err
+	}
+	if _, err := s.apiKeyProvider.Load(ctx, apiConfig); err != nil && !errors.Is(err, context.Canceled) {
 		finishAPIKeyLoad(0, "api_key_provider_load_failed")
 		s.startupState.AddIssue("api_key_provider_load", "api_key_provider_load_failed", "error")
 		return err
@@ -131,6 +156,10 @@ func (s *Service) bootstrapRouting(ctx context.Context, authCount int64) error {
 		finishRouting(authCount, code)
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		finishRouting(authCount, "startup_canceled")
+		return err
+	}
 	if s.server != nil {
 		if errReconcileOperations := s.server.ReconcileChatGPTWebManualReloginOperations(); errReconcileOperations != nil {
 			log.WithError(errReconcileOperations).Warn("failed to reconcile interrupted manual ChatGPT Web re-login operations")
@@ -143,12 +172,12 @@ func (s *Service) bootstrapRouting(ctx context.Context, authCount int64) error {
 	if s.proxyPoolManager != nil {
 		s.proxyPoolManager.Start(ctx)
 	}
-	s.startAuthMaintenance(context.Background())
+	s.startAuthMaintenance(ctx)
 
 	// Prefer core auth manager auto refresh if available.
 	if s.coreManager != nil {
 		interval := 15 * time.Minute
-		s.coreManager.StartAutoRefresh(context.Background(), interval)
+		s.coreManager.StartAutoRefresh(ctx, interval)
 		log.Infof("core auth auto-refresh started (interval=%s)", interval)
 	}
 	finishRouting(authCount, "")
@@ -192,7 +221,6 @@ func (s *Service) syncStartupWatcher(ctx context.Context, authCount int64) (stri
 	if err != nil {
 		return fail("watcher_create_failed", fmt.Errorf("cliproxy: failed to create watcher: %w", err))
 	}
-	s.watcher = watcherWrapper
 	watcherWrapper.SetConfigApply(func(newCfg *config.Config) (*config.Config, error) {
 		if _, errApply := applyReloadedConfig(newCfg); errApply != nil {
 			return nil, errApply
@@ -204,12 +232,17 @@ func (s *Service) syncStartupWatcher(ctx context.Context, authCount int64) (stri
 		watcherWrapper.SetAuthUpdateObserver(s.observeAuthUpdateQueued)
 		watcherWrapper.SetAuthUpdateQueue(s.authUpdates)
 	}
-	watcherWrapper.SetConfig(s.cfg)
+	s.runtimeConfigApplyMu.Lock()
+	s.cfgMu.Lock()
+	s.watcher = watcherWrapper
+	s.cfgMu.Unlock()
+	watcherWrapper.SetConfig(s.currentConfig())
+	s.runtimeConfigApplyMu.Unlock()
 	if s.coreManager != nil {
 		watcherWrapper.SeedCurrentFileAuths(s.coreManager.List())
 	}
 
-	watcherCtx, watcherCancel := context.WithCancel(context.Background())
+	watcherCtx, watcherCancel := context.WithCancel(ctx)
 	s.watcherCancel = watcherCancel
 	if errStart := watcherWrapper.Start(watcherCtx); errStart != nil {
 		return fail("watcher_start_failed", fmt.Errorf("cliproxy: failed to start watcher: %w", errStart))

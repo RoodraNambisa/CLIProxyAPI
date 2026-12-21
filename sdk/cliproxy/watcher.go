@@ -9,11 +9,12 @@ import (
 )
 
 func (s *Service) newWatcher(reload func(*config.Config)) (*WatcherWrapper, error) {
+	cfg := s.currentConfig()
 	if s.watcherFactory != nil {
-		return s.watcherFactory(s.configPath, s.cfg.AuthDir, reload)
+		return s.watcherFactory(s.configPath, cfg.AuthDir, reload)
 	}
 	store, _ := s.coreManager.CredentialStoreSnapshot()
-	w, err := watcher.NewWatcherWithStore(s.configPath, s.cfg.AuthDir, reload, store)
+	w, err := watcher.NewWatcherWithStore(s.configPath, cfg.AuthDir, reload, store)
 	if err != nil {
 		return nil, err
 	}
