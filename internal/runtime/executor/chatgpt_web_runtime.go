@@ -139,7 +139,11 @@ func (e *ChatGPTWebExecutor) acquireChatGPTWebImageLifecycle(ctx context.Context
 		return nil, cliproxyexecutor.NewImageExecutionCapacityError("invalid_admission_wait")
 	}
 	started := time.Now()
-	releaseExecution, err := cliproxyexecutor.AcquireChatGPTWebImageExecution(
+	resources := e.ImageResources()
+	if prepared != nil && prepared.imageMemoryLeases != nil {
+		resources = prepared.imageMemoryLeases.Resources()
+	}
+	releaseExecution, err := resources.Admissions.AcquireExecution(
 		ctx,
 		admissionWait,
 	)
@@ -307,7 +311,7 @@ func (e *ChatGPTWebExecutor) executeRuntime(ctx context.Context, auth *cliproxya
 	defer prepared.discardUsageProjection()
 	hasRemoteImages := chatGPTWebPreparedRequestHasRemoteImages(prepared)
 	if (prepared.request.Image != nil || hasRemoteImages) && prepared.imageMemoryLeases == nil {
-		prepared.imageMemoryLeases = helps.NewChatGPTWebImageMemoryLeaseSet()
+		prepared.imageMemoryLeases = e.ImageResources().NewLeaseSet()
 		prepared.imageMemoryLeasesOwned = true
 	}
 	if prepared.request.Image == nil && prepared.imageMemoryLeasesOwned && prepared.imageMemoryLeases != nil {
@@ -388,7 +392,7 @@ func (e *ChatGPTWebExecutor) executeRuntimeStream(ctx context.Context, auth *cli
 	}
 	hasRemoteImages := chatGPTWebPreparedRequestHasRemoteImages(prepared)
 	if (prepared.request.Image != nil || hasRemoteImages) && prepared.imageMemoryLeases == nil {
-		prepared.imageMemoryLeases = helps.NewChatGPTWebImageMemoryLeaseSet()
+		prepared.imageMemoryLeases = e.ImageResources().NewLeaseSet()
 		prepared.imageMemoryLeasesOwned = true
 	}
 	if prepared.request.Image == nil && prepared.imageMemoryLeasesOwned && prepared.imageMemoryLeases != nil {

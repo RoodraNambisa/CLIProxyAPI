@@ -275,7 +275,7 @@ func (fetcher *chatGPTWebRemoteImageFetcher) fetch(ctx context.Context, rawURL s
 	spooled := &ChatGPTWebRemoteImageFile{
 		file:                temporary,
 		path:                temporary.Name(),
-		tracker:             BeginChatGPTWebImageSpool(),
+		tracker:             RequestImageResources(ctx).BeginSpool(),
 		DeclaredContentType: response.Header.Get("Content-Type"),
 	}
 	keep := false

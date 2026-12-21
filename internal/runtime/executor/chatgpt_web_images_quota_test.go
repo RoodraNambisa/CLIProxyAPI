@@ -638,8 +638,8 @@ func TestChatGPTWebImagePollSlotsAreBoundedAndCancelable(t *testing.T) {
 			config.DefaultChatGPTWebImageMemoryFinalizerConcurrency,
 		)
 	})
-	before := ChatGPTWebImagePollSnapshot()
-	releaseFirst, err := acquireChatGPTWebImagePollSlot(context.Background())
+	before := helps.DefaultImageResources().PollSnapshot()
+	releaseFirst, err := helps.DefaultImageResources().AcquirePoll(context.Background())
 	if err != nil {
 		t.Fatalf("acquire first poll slot: %v", err)
 	}
@@ -647,14 +647,14 @@ func TestChatGPTWebImagePollSlotsAreBoundedAndCancelable(t *testing.T) {
 	waitResult := make(chan error, 2)
 	for range 2 {
 		go func() {
-			_, errAcquire := acquireChatGPTWebImagePollSlot(waitCtx)
+			_, errAcquire := helps.DefaultImageResources().AcquirePoll(waitCtx)
 			waitResult <- errAcquire
 		}()
 	}
 	waitForChatGPTWebCondition(t, time.Second, func() bool {
 		return cliproxyexecutor.ChatGPTWebImagePollAdmissionSnapshot().Queued == 2
 	})
-	if _, errFull := acquireChatGPTWebImagePollSlot(context.Background()); errFull == nil {
+	if _, errFull := helps.DefaultImageResources().AcquirePoll(context.Background()); errFull == nil {
 		t.Fatal("acquire with full poll queue succeeded")
 	}
 	cancel()
@@ -664,12 +664,12 @@ func TestChatGPTWebImagePollSlotsAreBoundedAndCancelable(t *testing.T) {
 		}
 	}
 	releaseFirst()
-	releaseSecond, err := acquireChatGPTWebImagePollSlot(context.Background())
+	releaseSecond, err := helps.DefaultImageResources().AcquirePoll(context.Background())
 	if err != nil {
 		t.Fatalf("reacquire poll slot: %v", err)
 	}
 	releaseSecond()
-	after := ChatGPTWebImagePollSnapshot()
+	after := helps.DefaultImageResources().PollSnapshot()
 	if after.Limit != 1 || after.QueueLimit != 2 || after.Queued != 0 || after.PeakQueued < 2 {
 		t.Fatalf("poll capacity snapshot = %#v", after)
 	}

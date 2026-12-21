@@ -19,47 +19,6 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// ChatGPTWebImagePollRuntimeSnapshot contains only aggregate poll-slot data.
-type ChatGPTWebImagePollRuntimeSnapshot struct {
-	Limit            int    `json:"limit"`
-	QueueLimit       int    `json:"queue_limit"`
-	Active           int64  `json:"active"`
-	Queued           int64  `json:"queued"`
-	PeakActive       int64  `json:"peak_active"`
-	PeakQueued       int64  `json:"peak_queued"`
-	Shrinking        bool   `json:"shrinking"`
-	AcquireAttempts  uint64 `json:"acquire_attempts"`
-	Acquired         uint64 `json:"acquired"`
-	ImmediateRejects uint64 `json:"immediate_rejects"`
-	QueueRejects     uint64 `json:"queue_rejects"`
-	TimedOut         uint64 `json:"timed_out"`
-	Canceled         uint64 `json:"canceled"`
-	TotalWaitNanos   uint64 `json:"total_wait_nanos"`
-	MaxWaitNanos     uint64 `json:"max_wait_nanos"`
-}
-
-// ChatGPTWebImagePollSnapshot returns process-wide poll-slot metrics.
-func ChatGPTWebImagePollSnapshot() ChatGPTWebImagePollRuntimeSnapshot {
-	admission := cliproxyexecutor.ChatGPTWebImagePollAdmissionSnapshot()
-	return ChatGPTWebImagePollRuntimeSnapshot{
-		Limit:            admission.Limit,
-		QueueLimit:       admission.QueueLimit,
-		Active:           int64(admission.Active),
-		Queued:           int64(admission.Queued),
-		PeakActive:       int64(admission.PeakActive),
-		PeakQueued:       int64(admission.PeakQueued),
-		Shrinking:        admission.Shrinking,
-		AcquireAttempts:  chatGPTWebImagePollMetrics.attempts.Load(),
-		Acquired:         chatGPTWebImagePollMetrics.acquired.Load(),
-		ImmediateRejects: admission.ImmediateRejects,
-		QueueRejects:     admission.QueueRejects,
-		TimedOut:         admission.TimedOut,
-		Canceled:         admission.Canceled,
-		TotalWaitNanos:   uint64(max(admission.TotalWait.Nanoseconds(), int64(0))),
-		MaxWaitNanos:     uint64(max(admission.MaxWait.Nanoseconds(), int64(0))),
-	}
-}
-
 type chatGPTWebPollResponseBudget struct {
 	mu               sync.Mutex
 	maxResponseBytes int
@@ -185,20 +144,20 @@ func (e *ChatGPTWebExecutor) fetchChatGPTWebImageTaskPages(ctx context.Context, 
 			result.err = err
 			return result
 		}
-		chatGPTWebImageProtocolMetrics.taskPagesFetched.Add(1)
+		helps.RequestImageResources(ctx).RecordTaskPage()
 		pageAccumulator := &helps.ChatGPTWebImageAccumulator{
 			ConversationID: conversationID,
 			Turn:           accumulator.Turn,
 			TaskIDs:        append([]string(nil), knownTaskIDs...),
 		}
 		pageState, errCapture := helps.CaptureChatGPTWebImageTasks(payload, conversationID, pageAccumulator)
-		observeChatGPTWebImageTaskPage(pageState, errCapture)
+		helps.RequestImageResources(ctx).ObserveTaskPage(pageState, errCapture)
 		if errCapture != nil {
 			result.err = errCapture
 			result.protocolError = true
 			return result
 		}
-		observeChatGPTWebImageProtocolAccumulator(pageAccumulator)
+		helps.RequestImageResources(ctx).ObserveAccumulator(pageAccumulator)
 		for _, target := range pageState.Targets {
 			exactStreams.observe(target.TaskID)
 		}
@@ -267,7 +226,7 @@ func (e *ChatGPTWebExecutor) fetchChatGPTWebImageTaskPages(ctx context.Context, 
 				result.err = errExact
 				return result
 			}
-			chatGPTWebImageProtocolMetrics.exactStreamFallbacks.Add(1)
+			helps.RequestImageResources(ctx).RecordExactFallback()
 			continue
 		}
 		exactStreams.store(target.TaskID, exactAccumulator)
@@ -367,7 +326,7 @@ func (e *ChatGPTWebExecutor) startChatGPTWebImageConversationPollForTurn(ctx con
 		} else {
 			pollResult.err = helps.CaptureChatGPTWebImageConversation(payload, pollResult.accumulator)
 			pollResult.protocolError = pollResult.err != nil
-			observeChatGPTWebImageProtocolAccumulator(pollResult.accumulator)
+			helps.RequestImageResources(ctx).ObserveAccumulator(pollResult.accumulator)
 			if ctx != nil {
 				if registry, _ := ctx.Value(chatGPTWebImageExactStreamContextKey{}).(*chatGPTWebImageExactStreamRegistry); registry != nil {
 					registry.observe(pollResult.accumulator.TaskIDs...)
@@ -444,7 +403,7 @@ func (e *ChatGPTWebExecutor) pollChatGPTWebImageConversation(ctx context.Context
 		}
 
 		if polls.exhausted() {
-			return s.exhausted()
+			return s.exhausted(ctx)
 		}
 		events, errWait := polls.wait(ctx, now)
 		if errWait != nil {
@@ -514,7 +473,7 @@ func (s *chatGPTWebImageSettlement) rebuild() error {
 	return nil
 }
 
-func (s *chatGPTWebImageSettlement) exhausted() error {
+func (s *chatGPTWebImageSettlement) exhausted(ctx context.Context) error {
 	polls := s.polls
 	outputCount := chatGPTWebImageOutputCount(s.output)
 	taskStable := polls.stableTask()
@@ -531,7 +490,7 @@ func (s *chatGPTWebImageSettlement) exhausted() error {
 	if polls.lastTaskFailure != "" {
 		return chatGPTWebImageFailureError(polls.lastTaskFailure)
 	}
-	chatGPTWebImageProtocolMetrics.allSourcesExhaustedWithoutOutput.Add(1)
+	helps.RequestImageResources(ctx).RecordMissingOutput()
 	return newChatGPTWebImageSettleStatusError(
 		chatGPTWebImageErrorPollUnsettled,
 		fmt.Sprintf("chatgpt web image generation remained incomplete after %d polls", polls.maxPolls),
@@ -659,7 +618,7 @@ func waitForChatGPTWebPoll(ctx context.Context, delay time.Duration) error {
 
 func (e *ChatGPTWebExecutor) doChatGPTWebPollGET(ctx context.Context, client *chatgptwebauth.Client, credential *chatgptwebauth.Credential, path string, extra map[string]string, budget *chatGPTWebPollResponseBudget) (*fhttp.Response, []byte, func(), error) {
 	imagetasks.SetStage(ctx, "poll_slot_wait")
-	releasePoll, errPoll := acquireChatGPTWebImagePollSlot(ctx)
+	releasePoll, errPoll := helps.RequestImageResources(ctx).AcquirePoll(ctx)
 	if errPoll != nil {
 		return nil, nil, nil, errPoll
 	}
@@ -672,24 +631,9 @@ func (e *ChatGPTWebExecutor) doChatGPTWebPollGET(ctx context.Context, client *ch
 		canceled = true
 	}
 	finishTaskPoll(canceled)
-	cliproxyexecutor.ObserveChatGPTWebImagePollCompletion(canceled)
+	helps.RequestImageResources(ctx).Admissions.ObservePollCompletion(canceled)
 	cliproxyexecutor.ObserveRequestPhaseContext(ctx, cliproxyexecutor.ImagePhasePollRequest, started)
 	return response, payload, release, err
-}
-
-func acquireChatGPTWebImagePollSlot(ctx context.Context) (func(), error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	started := time.Now()
-	chatGPTWebImagePollMetrics.attempts.Add(1)
-	release, err := cliproxyexecutor.AcquireChatGPTWebImagePoll(ctx)
-	cliproxyexecutor.ObserveRequestPhaseContext(ctx, cliproxyexecutor.ImagePhasePollSlotWait, started)
-	if err != nil {
-		return nil, err
-	}
-	chatGPTWebImagePollMetrics.acquired.Add(1)
-	return release, nil
 }
 
 func readChatGPTWebPollResponseBody(ctx context.Context, response *fhttp.Response, maxBytes int) ([]byte, func(), error) {
@@ -731,7 +675,7 @@ func acquireWebPollMemory(ctx context.Context, estimatedBytes int64) (func(), er
 		release, errAcquire = leases.AcquireTransient(ctx, max(estimatedBytes, int64(1)))
 	} else {
 		var acquired bool
-		release, acquired = helps.TryAcquireChatGPTWebImageMemory(max(estimatedBytes, int64(1)))
+		release, acquired = helps.RequestImageResources(ctx).Memory.TryAcquire(max(estimatedBytes, int64(1)))
 		if !acquired {
 			errAcquire = helps.ErrChatGPTWebImageMemoryQueueFull
 		}

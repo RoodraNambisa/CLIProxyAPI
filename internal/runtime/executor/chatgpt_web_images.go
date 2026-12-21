@@ -58,34 +58,6 @@ var chatGPTWebAssetHostSuffixes = []string{
 	"openai.com",
 }
 
-var chatGPTWebImagePollMetrics struct {
-	attempts atomic.Uint64
-	acquired atomic.Uint64
-}
-
-var chatGPTWebImageProtocolMetrics struct {
-	taskIDsObserved                  atomic.Uint64
-	exactStreamsStarted              atomic.Uint64
-	exactStreamsCompleted            atomic.Uint64
-	exactStreamFallbacks             atomic.Uint64
-	finalMessagesCaptured            atomic.Uint64
-	taskPagesFetched                 atomic.Uint64
-	hiddenOutputsIgnored             atomic.Uint64
-	incompletePointersObserved       atomic.Uint64
-	allSourcesExhaustedWithoutOutput atomic.Uint64
-	taskPagesEmpty                   atomic.Uint64
-	taskPagesUnrecognized            atomic.Uint64
-	taskPageParseErrors              atomic.Uint64
-	taskRecords                      atomic.Uint64
-	taskInvalidRecords               atomic.Uint64
-	taskImageRecords                 atomic.Uint64
-	taskMatchedRecords               atomic.Uint64
-	taskOtherConversationRecords     atomic.Uint64
-	taskIdentityMismatchRecords      atomic.Uint64
-	taskMissingIDRecords             atomic.Uint64
-	taskMissingResponseIDRecords     atomic.Uint64
-}
-
 var errChatGPTWebImageResponseBudgetExceeded = errors.New("chatgpt web image response budget exceeded")
 
 var (
@@ -705,7 +677,7 @@ func (e *ChatGPTWebExecutor) consumeChatGPTWebExactImageTaskStream(ctx context.C
 	if conversationID == "" || taskID == "" || messageID == "" {
 		return nil, errors.New("chatgpt web exact image task stream identity is incomplete")
 	}
-	releasePoll, errPoll := acquireChatGPTWebImagePollSlot(ctx)
+	releasePoll, errPoll := helps.RequestImageResources(ctx).AcquirePoll(ctx)
 	if errPoll != nil {
 		return nil, errPoll
 	}
@@ -717,7 +689,7 @@ func (e *ChatGPTWebExecutor) consumeChatGPTWebExactImageTaskStream(ctx context.C
 			canceled = true
 		}
 		finishTaskPoll(canceled)
-		cliproxyexecutor.ObserveChatGPTWebImagePollCompletion(canceled)
+		helps.RequestImageResources(ctx).Admissions.ObservePollCompletion(canceled)
 	}()
 
 	query := url.Values{}
@@ -727,7 +699,7 @@ func (e *ChatGPTWebExecutor) consumeChatGPTWebExactImageTaskStream(ctx context.C
 	safePath := "/backend-api/tasks/{task_id}/stream"
 	headers := e.chatGPTWebHeaders(credential, safePath, map[string]string{"accept": "text/event-stream"})
 	e.recordChatGPTWebRequest(ctx, credential, http.MethodGet, safePath, headers, nil)
-	chatGPTWebImageProtocolMetrics.exactStreamsStarted.Add(1)
+	helps.RequestImageResources(ctx).StartExactStream()
 	started := time.Now()
 	response, errRequest := client.DoPollNoRedirectStream(ctx, http.MethodGet, e.chatGPTWebBaseURL()+path, headers, nil)
 	if errRequest != nil {
@@ -770,7 +742,7 @@ func (e *ChatGPTWebExecutor) consumeChatGPTWebExactImageTaskStream(ctx context.C
 	}
 	streamReader := &chatGPTWebImageBudgetReader{reader: response.Body, budget: budget}
 	errStream := consumeChatGPTWebImageStreamWithLimits(ctx, streamReader, accumulator, chatGPTWebImageStreamMaxBytes, chatGPTWebImageStreamMaxEvents)
-	observeChatGPTWebImageProtocolAccumulator(accumulator)
+	helps.RequestImageResources(ctx).ObserveAccumulator(accumulator)
 	cliproxyexecutor.ObserveRequestPhaseContext(ctx, cliproxyexecutor.ImagePhasePollRequest, started)
 	helps.AppendAPIResponseChunk(ctx, e.configSnapshot(), []byte("<chatgpt web exact task stream body omitted>"))
 	if errors.Is(errStream, errChatGPTWebImageIncompleteStream) && (accumulator.Terminal || accumulator.StreamTerminal || accumulator.FailureStatus != "") {
@@ -782,7 +754,7 @@ func (e *ChatGPTWebExecutor) consumeChatGPTWebExactImageTaskStream(ctx context.C
 	if !accumulator.Terminal && !accumulator.StreamTerminal && accumulator.FailureStatus == "" {
 		return accumulator, errors.New("chatgpt web exact image task stream ended without a terminal event")
 	}
-	chatGPTWebImageProtocolMetrics.exactStreamsCompleted.Add(1)
+	helps.RequestImageResources(ctx).CompleteExactStream()
 	return accumulator, nil
 }
 
@@ -841,7 +813,7 @@ func (e *ChatGPTWebExecutor) consumeChatGPTWebImageStreamWithTaskPollingForTurn(
 		chatGPTWebImageStreamMaxEvents,
 		onProgress,
 	)
-	observeChatGPTWebImageProtocolAccumulator(accumulator)
+	helps.RequestImageResources(ctx).ObserveAccumulator(accumulator)
 	exactStreams.observePrimary(accumulator.TaskIDs)
 	cancelWatch()
 	if watchStarted {

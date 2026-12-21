@@ -22,7 +22,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcompat"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
-	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/singleflight"
 )
@@ -69,6 +68,7 @@ var (
 // ChatGPTWebExecutor manages ChatGPT Web credential refresh and re-login.
 // Request protocol support is added separately from the credential lifecycle.
 type ChatGPTWebExecutor struct {
+	imageResources            *helps.ImageResources
 	imageTasksOnce            sync.Once
 	imageTasks                *imagetasks.Registry
 	cfg                       atomic.Pointer[config.Config]
@@ -134,6 +134,7 @@ func NewChatGPTWebExecutorWithLoginCoordinator(cfg *config.Config, manager *clip
 	}
 	browserRegion := chatgptwebauth.NewSharedBrowserRegionResolver(lifecycleCtx, regions)
 	executor := &ChatGPTWebExecutor{
+		imageResources:     helps.NewImageResources(),
 		manager:            manager,
 		authService:        chatgptwebauth.NewService(chatgptwebauth.Options{ResolveBrowserRegion: browserRegion.ResolveContext}),
 		browserRegion:      browserRegion,
@@ -297,7 +298,7 @@ func (e *ChatGPTWebExecutor) UpdateConfig(cfg *config.Config) {
 		if e.browserRegion != nil {
 			e.browserRegion.UpdateConfig(config.ChatGPTWebConfig{})
 		}
-		configureChatGPTWebImageAdmissions(config.ChatGPTWebImageConfig{}.Resolved())
+		e.configureImageAdmissions(config.ChatGPTWebImageConfig{}.Resolved())
 		if e.backgroundQueue != nil {
 			policy := config.ChatGPTWebConfig{}.ResolvedAutoRelogin()
 			e.backgroundQueue.setConfig(false, policy.Workers, policy.QueueSize)
@@ -340,7 +341,7 @@ func (e *ChatGPTWebExecutor) UpdateConfig(cfg *config.Config) {
 	if e.browserRegion != nil {
 		e.browserRegion.UpdateConfig(snapshot.ChatGPTWeb)
 	}
-	configureChatGPTWebImageAdmissions(snapshot.Images.ChatGPTWeb.Resolved())
+	e.configureImageAdmissions(snapshot.Images.ChatGPTWeb.Resolved())
 	if e.backgroundQueue != nil {
 		policy := snapshot.ChatGPTWeb.ResolvedAutoRelogin()
 		e.backgroundQueue.setConfig(snapshot.ChatGPTWeb.AutoRelogin, policy.Workers, policy.QueueSize)
@@ -372,24 +373,32 @@ func (e *ChatGPTWebExecutor) UpdateConfig(cfg *config.Config) {
 	}
 }
 
-func configureChatGPTWebImageAdmissions(resolved config.ResolvedChatGPTWebImageConfig) {
+func (e *ChatGPTWebExecutor) ImageResources() *helps.ImageResources {
+	if e != nil && e.imageResources != nil {
+		return e.imageResources
+	}
+	return helps.DefaultImageResources()
+}
+
+func (e *ChatGPTWebExecutor) configureImageAdmissions(resolved config.ResolvedChatGPTWebImageConfig) {
 	capacityBytes, errCapacity := config.ChatGPTWebImageMegabytesToBytes(resolved.MemoryCapacityMegabytes)
 	if errCapacity != nil {
 		log.WithError(errCapacity).Error("chatgpt web executor: retain previous image memory capacity")
 		return
 	}
-	helps.ConfigureChatGPTWebImageMemoryCapacity(capacityBytes)
-	cliproxyexecutor.ConfigureChatGPTWebImageAdmissions(
+	resources := e.ImageResources()
+	resources.Memory.Resize(capacityBytes)
+	resources.Admissions.Configure(
 		resolved.MaxInFlight,
 		resolved.AdmissionQueueSize,
 		resolved.MaxFinalizers,
 	)
-	cliproxyexecutor.ConfigureChatGPTWebImageRuntimeAdmissions(
+	resources.Admissions.ConfigureRuntime(
 		resolved.MaxInFlight,
 		resolved.PollConcurrency,
 		resolved.MemoryFinalizerConcurrency,
 	)
-	cliproxyexecutor.ConfigureChatGPTWebImagePollStallBreaker(
+	resources.Admissions.ConfigurePollBreaker(
 		resolved.PollStallBreakerEnabled,
 		time.Duration(resolved.PollStallSeconds)*time.Second,
 	)

@@ -12,8 +12,7 @@ import (
 )
 
 func TestImageRequestTimeoutWebReleasesLifecycle(t *testing.T) {
-	core.ConfigureChatGPTWebImageAdmissions(1, 0, 1)
-	t.Cleanup(func() { core.ConfigureChatGPTWebImageAdmissions(64, 64, 8) })
+
 	stopped := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/" {
@@ -27,6 +26,7 @@ func TestImageRequestTimeoutWebReleasesLifecycle(t *testing.T) {
 	}))
 	defer server.Close()
 	e := NewChatGPTWebExecutor(nil, nil)
+	e.ImageResources().Admissions.Configure(1, 0, 1)
 	defer e.Close()
 	e.runtimeBaseURL = server.URL
 	b := core.NewImageRequestBudget(t.Context(), time.Now(), 0, time.Second)
@@ -45,7 +45,7 @@ func TestImageRequestTimeoutWebReleasesLifecycle(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("response socket remained active")
 	}
-	if s := core.ChatGPTWebImageExecutionAdmissionSnapshot(); s.Active != 0 || s.Queued != 0 {
+	if s := e.ImageResources().Admissions.ExecutionSnapshot(); s.Active != 0 || s.Queued != 0 {
 		t.Fatalf("admission leaked: %#v", s)
 	}
 	if s := e.ChatGPTWebImageTasksSnapshot(); s.Active != 0 {

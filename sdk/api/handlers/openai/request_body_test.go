@@ -46,7 +46,7 @@ func TestSpoolUnknownImageRequestBodyUsesDiskAndCleansUp(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/v1/images/generations", trackedBody)
 	request.ContentLength = -1
 
-	if err := spoolUnknownImageRequestBody(request); err != nil {
+	if err := spoolUnknownImageRequestBody(request, executorhelps.DefaultImageResources()); err != nil {
 		t.Fatalf("spoolUnknownImageRequestBody() error: %v", err)
 	}
 	spooled, ok := request.Body.(*imageRequestSpoolBody)
@@ -81,18 +81,18 @@ func TestSpoolUnknownImageRequestBodyUsesDiskAndCleansUp(t *testing.T) {
 }
 
 func TestSpoolUnknownImageRequestBodyRejectsWhenQueueIsFull(t *testing.T) {
-	for range cap(imageRequestSpoolSlots) {
-		imageRequestSpoolSlots <- struct{}{}
-	}
-	defer func() {
-		for range cap(imageRequestSpoolSlots) {
-			<-imageRequestSpoolSlots
+	r := executorhelps.NewImageResources()
+	for range max(1, r.Memory.Snapshot().QueueLimit) {
+		release, ok := r.TryAcquireSpool()
+		if !ok {
+			t.Fatal("spool exhausted prematurely")
 		}
-	}()
+		defer release()
+	}
 	request := httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{}`))
 	request.ContentLength = -1
 
-	errSpool := spoolUnknownImageRequestBody(request)
+	errSpool := spoolUnknownImageRequestBody(request, r)
 	if !errors.Is(errSpool, executorhelps.ErrChatGPTWebImageMemoryQueueFull) {
 		t.Fatalf("spool error = %v", errSpool)
 	}

@@ -18,14 +18,14 @@ import (
 )
 
 func TestChatGPTWebPrimaryTaskIDCountDoesNotRequirePolling(t *testing.T) {
-	before := ChatGPTWebImageProtocolSnapshot()
+	before := helps.DefaultImageResources().ProtocolSnapshot()
 	body := "data: {\"message\":{\"author\":{\"role\":\"assistant\"},\"metadata\":{\"image_gen_task_id\":\"imagegen_primary\"}}}\n\ndata: [DONE]\n\n"
 	accumulator, err := (&ChatGPTWebExecutor{}).consumeChatGPTWebImageStreamWithTaskPolling(t.Context(), nil, nil,
 		&fhttp.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))})
 	if err != nil || !reflect.DeepEqual(accumulator.TaskIDs, []string{"imagegen_primary"}) {
 		t.Fatalf("primary stream IDs = %v, err = %v", accumulator.TaskIDs, err)
 	}
-	after := ChatGPTWebImageProtocolSnapshot()
+	after := helps.DefaultImageResources().ProtocolSnapshot()
 	if after.TaskIDsObserved != before.TaskIDsObserved+1 || after.TaskPagesFetched != before.TaskPagesFetched ||
 		after.ExactStreamsStarted != before.ExactStreamsStarted {
 		t.Fatalf("primary ID metrics: before=%+v after=%+v", before, after)
@@ -93,20 +93,20 @@ func TestChatGPTWebCanceledExactStreamCanResumeInNextPollPhase(t *testing.T) {
 }
 
 func TestChatGPTWebTaskPageDiagnosticCounters(t *testing.T) {
-	before := ChatGPTWebImageProtocolSnapshot().TaskDiagnostics
+	before := helps.DefaultImageResources().ProtocolSnapshot().TaskDiagnostics
 	for _, payload := range []string{`{"tasks":[],"cursor":null}`, `{"unexpected":[]}`, `{"tasks":`,
 		`{"tasks":[null,{"task_id":"imagegen_task","conversation_id":"current"}]}`} {
 		state, err := helps.CaptureChatGPTWebImageTasks([]byte(payload), "current", &helps.ChatGPTWebImageAccumulator{})
-		observeChatGPTWebImageTaskPage(state, err)
+		helps.DefaultImageResources().ObserveTaskPage(state, err)
 	}
-	after := ChatGPTWebImageProtocolSnapshot().TaskDiagnostics
+	after := helps.DefaultImageResources().ProtocolSnapshot().TaskDiagnostics
 	if after.EmptyPages != before.EmptyPages+1 || after.UnrecognizedPages != before.UnrecognizedPages+1 ||
 		after.ParseErrors != before.ParseErrors+1 || after.Records != before.Records+2 ||
 		after.InvalidRecords != before.InvalidRecords+1 || after.ImageRecords != before.ImageRecords+1 ||
 		after.MatchedRecords != before.MatchedRecords+1 || after.MissingResponseIDRecords != before.MissingResponseIDRecords+1 {
 		t.Fatalf("diagnostic delta: before=%+v after=%+v", before, after)
 	}
-	encoded, err := json.Marshal(ChatGPTWebImageProtocolSnapshot())
+	encoded, err := json.Marshal(helps.DefaultImageResources().ProtocolSnapshot())
 	if err != nil || strings.Contains(string(encoded), "imagegen_task") || strings.Contains(string(encoded), "current") {
 		t.Fatalf("diagnostics leaked identities: %s, err=%v", encoded, err)
 	}
@@ -119,7 +119,7 @@ func TestChatGPTWebPrimaryTaskIDsReachConcurrentWatcher(t *testing.T) {
 }
 
 func testChatGPTWebTaskIDsReachConcurrentWatcher(t *testing.T, source string) {
-	before := ChatGPTWebImageProtocolSnapshot()
+	before := helps.DefaultImageResources().ProtocolSnapshot()
 	var exactRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
@@ -192,7 +192,7 @@ func testChatGPTWebTaskIDsReachConcurrentWatcher(t *testing.T, source string) {
 	if registry != sameRegistry {
 		t.Fatal("request registry was lost across poll context isolation")
 	}
-	if after := ChatGPTWebImageProtocolSnapshot(); after.TaskIDsObserved != before.TaskIDsObserved+1 ||
+	if after := helps.DefaultImageResources().ProtocolSnapshot(); after.TaskIDsObserved != before.TaskIDsObserved+1 ||
 		after.ExactStreamsStarted != before.ExactStreamsStarted+1 || after.FinalMessagesCaptured != before.FinalMessagesCaptured+1 {
 		t.Fatalf("primary and polling observations were double counted: before=%+v after=%+v", before, after)
 	}

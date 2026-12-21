@@ -43,7 +43,7 @@ func (e *ChatGPTWebExecutor) fetchChatGPTWebImageBootstrap(ctx context.Context, 
 		if ctx.Err() != nil {
 			return nil, nil, cliproxyexecutor.ImageRequestContextError(ctx, context.Cause(ctx))
 		}
-		cliproxyexecutor.ObserveImageBootstrapAttempt(attempt > 0)
+		helps.RequestImageResources(ctx).Admissions.ObserveBootstrapAttempt(attempt > 0)
 		if handle := imagetasks.FromContext(ctx); handle != nil {
 			handle.SetBootstrapAttempt(attempt+1, policy.Retries+1)
 		}
@@ -73,7 +73,7 @@ func (e *ChatGPTWebExecutor) fetchChatGPTWebImageBootstrap(ctx context.Context, 
 			}
 			timedOut := policy.Timeout > 0 && errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 			if timedOut {
-				cliproxyexecutor.ObserveImageBootstrapTimeout()
+				helps.RequestImageResources(ctx).Admissions.ObserveBootstrapTimeout()
 			}
 			// A received HTTP rejection keeps its existing classification, even if
 			// its error body could not be read before the phase deadline.
@@ -90,7 +90,7 @@ func (e *ChatGPTWebExecutor) fetchChatGPTWebImageBootstrap(ctx context.Context, 
 		}
 		if err == nil {
 			if attempt > 0 && response.StatusCode >= 200 && response.StatusCode < 300 {
-				cliproxyexecutor.ObserveImageBootstrapRetrySuccess()
+				helps.RequestImageResources(ctx).Admissions.ObserveBootstrapRetrySuccess()
 			}
 			return response, body, nil
 		}

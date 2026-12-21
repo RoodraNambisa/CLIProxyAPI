@@ -58,7 +58,7 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) AcquireExact(ctx context.Context, e
 // TryAcquireInput reserves request input memory without joining the weighted
 // FIFO wait queue. This prevents large uploads from blocking small requests.
 func (leases *ChatGPTWebImageMemoryLeaseSet) TryAcquireInput(estimatedBytes int64) bool {
-	release, acquired := leases.resources().Memory.TryAcquire(estimatedBytes)
+	release, acquired := leases.Resources().Memory.TryAcquire(estimatedBytes)
 	if !acquired {
 		return false
 	}
@@ -84,7 +84,7 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) TryAcquireInput(estimatedBytes int6
 // TryAcquireInputExact reserves the complete input working set without
 // clamping an oversized request to the current process capacity.
 func (leases *ChatGPTWebImageMemoryLeaseSet) TryAcquireInputExact(estimatedBytes int64) bool {
-	release, acquired := leases.resources().Memory.tryAcquireExact(estimatedBytes)
+	release, acquired := leases.Resources().Memory.tryAcquireExact(estimatedBytes)
 	if !acquired {
 		return false
 	}
@@ -114,8 +114,8 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) TryReserveCompletion(estimatedBytes
 		return true
 	}
 	requestedWeight := normalizedChatGPTWebImageMemoryRequest(estimatedBytes)
-	targetWeight := leases.resources().Memory.currentGrantWeight(requestedWeight, 0)
-	coordinator := leases.resources().Memory.completion
+	targetWeight := leases.Resources().Memory.currentGrantWeight(requestedWeight, 0)
+	coordinator := leases.Resources().Memory.completion
 	coordinator.mu.Lock()
 	defer coordinator.mu.Unlock()
 	leases.mu.Lock()
@@ -143,7 +143,7 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) TryReserveCompletion(estimatedBytes
 		return true
 	}
 	leases.mu.Unlock()
-	release, actualWeight, acquired := leases.resources().Memory.tryAcquire(requestedWeight)
+	release, actualWeight, acquired := leases.Resources().Memory.tryAcquire(requestedWeight)
 	if !acquired {
 		return false
 	}
@@ -188,7 +188,7 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) BeginFinalization(ctx context.Conte
 	}
 	leases.mu.Unlock()
 
-	coordinator := leases.resources().Memory.completion
+	coordinator := leases.Resources().Memory.completion
 	coordinator.waiting.Add(1)
 	select {
 	case coordinator.turn <- struct{}{}:
@@ -266,7 +266,7 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) detachCompletionReservationLocked()
 }
 
 func unregisterChatGPTWebImageCompletionReservation(leases *ChatGPTWebImageMemoryLeaseSet, revoked bool) {
-	coordinator := leases.resources().Memory.completion
+	coordinator := leases.Resources().Memory.completion
 	coordinator.mu.Lock()
 	if _, exists := coordinator.reservations[leases]; exists {
 		delete(coordinator.reservations, leases)

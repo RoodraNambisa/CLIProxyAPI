@@ -8,7 +8,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api/middleware"
-	runtimeexecutor "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/systemmetrics"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
@@ -23,23 +22,23 @@ type systemMetricsFilesystems struct {
 }
 
 type systemMetricsResponse struct {
-	CredentialSelection        coreauth.SelectionRuntimeSnapshot                      `json:"credential_selection"`
-	CollectedAt                time.Time                                              `json:"collected_at"`
-	Runtime                    systemmetrics.RuntimeSnapshot                          `json:"runtime"`
-	Filesystems                systemMetricsFilesystems                               `json:"filesystems"`
-	RequestBodyAudit           middleware.RequestBodyAuditRuntimeSnapshot             `json:"request_body_audit"`
-	UsageBatch                 usage.UsageBatchRuntimeSnapshot                        `json:"usage_batch"`
-	ImageProcessing            helps.ChatGPTWebImageMemoryRuntimeSnapshot             `json:"image_post_processing"`
-	ImageRequestMemory         helps.ChatGPTWebImageMemoryRuntimeSnapshot             `json:"image_request_memory"`
-	ChatGPTWebImageInFlight    coreexecutor.ImageExecutionAdmissionSnapshot           `json:"chatgpt_web_image_in_flight"`
-	ChatGPTWebFinalizers       coreexecutor.ImageExecutionAdmissionSnapshot           `json:"chatgpt_web_image_finalizers"`
-	ChatGPTWebMemoryFinalizers coreexecutor.ImageExecutionAdmissionSnapshot           `json:"chatgpt_web_image_memory_finalizers"`
-	ChatGPTWebPollSlots        runtimeexecutor.ChatGPTWebImagePollRuntimeSnapshot     `json:"chatgpt_web_image_poll_slots"`
-	ChatGPTWebPollBreaker      coreexecutor.ImagePollStallBreakerSnapshot             `json:"chatgpt_web_image_poll_breaker"`
-	ChatGPTWebImageProtocol    runtimeexecutor.ChatGPTWebImageProtocolRuntimeSnapshot `json:"chatgpt_web_image_protocol"`
-	ImageSpool                 helps.ChatGPTWebImageSpoolRuntimeSnapshot              `json:"image_spool"`
-	ImageRequestPhases         systemMetricsImageRequestPhases                        `json:"image_request_phases"`
-	ImageBootstrap             coreexecutor.ImageBootstrapMetrics                     `json:"chatgpt_web_image_bootstrap"`
+	CredentialSelection        coreauth.SelectionRuntimeSnapshot            `json:"credential_selection"`
+	CollectedAt                time.Time                                    `json:"collected_at"`
+	Runtime                    systemmetrics.RuntimeSnapshot                `json:"runtime"`
+	Filesystems                systemMetricsFilesystems                     `json:"filesystems"`
+	RequestBodyAudit           middleware.RequestBodyAuditRuntimeSnapshot   `json:"request_body_audit"`
+	UsageBatch                 usage.UsageBatchRuntimeSnapshot              `json:"usage_batch"`
+	ImageProcessing            helps.ChatGPTWebImageMemoryRuntimeSnapshot   `json:"image_post_processing"`
+	ImageRequestMemory         helps.ChatGPTWebImageMemoryRuntimeSnapshot   `json:"image_request_memory"`
+	ChatGPTWebImageInFlight    coreexecutor.ImageExecutionAdmissionSnapshot `json:"chatgpt_web_image_in_flight"`
+	ChatGPTWebFinalizers       coreexecutor.ImageExecutionAdmissionSnapshot `json:"chatgpt_web_image_finalizers"`
+	ChatGPTWebMemoryFinalizers coreexecutor.ImageExecutionAdmissionSnapshot `json:"chatgpt_web_image_memory_finalizers"`
+	ChatGPTWebPollSlots        helps.ChatGPTWebImagePollRuntimeSnapshot     `json:"chatgpt_web_image_poll_slots"`
+	ChatGPTWebPollBreaker      coreexecutor.ImagePollStallBreakerSnapshot   `json:"chatgpt_web_image_poll_breaker"`
+	ChatGPTWebImageProtocol    helps.ChatGPTWebImageProtocolRuntimeSnapshot `json:"chatgpt_web_image_protocol"`
+	ImageSpool                 helps.ChatGPTWebImageSpoolRuntimeSnapshot    `json:"image_spool"`
+	ImageRequestPhases         systemMetricsImageRequestPhases              `json:"image_request_phases"`
+	ImageBootstrap             coreexecutor.ImageBootstrapMetrics           `json:"chatgpt_web_image_bootstrap"`
 }
 
 type systemMetricsImageRequestPhases struct {
@@ -70,7 +69,8 @@ func (h *Handler) GetSystemMetrics(c *gin.Context) {
 	if errWorkingDirectory != nil {
 		workingDirectory = ""
 	}
-	imageMemory := helps.ChatGPTWebImageMemorySnapshot()
+	resources := helps.ImageResourcesFor(h.coreAuthRuntimeManager())
+	imageMemory := resources.Memory.Snapshot()
 	c.JSON(http.StatusOK, systemMetricsResponse{
 		CredentialSelection:        coreauth.SelectionMetricsSnapshot(),
 		CollectedAt:                time.Now().UTC(),
@@ -79,20 +79,20 @@ func (h *Handler) GetSystemMetrics(c *gin.Context) {
 		UsageBatch:                 h.usageStatisticsSnapshot().BatchRuntimeSnapshot(),
 		ImageProcessing:            imageMemory,
 		ImageRequestMemory:         imageMemory,
-		ChatGPTWebImageInFlight:    coreexecutor.ChatGPTWebImageExecutionAdmissionSnapshot(),
-		ChatGPTWebFinalizers:       coreexecutor.ChatGPTWebImageFinalizerAdmissionSnapshot(),
-		ChatGPTWebMemoryFinalizers: coreexecutor.ChatGPTWebImageMemoryFinalizerAdmissionSnapshot(),
-		ChatGPTWebPollSlots:        runtimeexecutor.ChatGPTWebImagePollSnapshot(),
-		ChatGPTWebPollBreaker:      coreexecutor.ChatGPTWebImagePollStallBreakerSnapshot(),
-		ChatGPTWebImageProtocol:    runtimeexecutor.ChatGPTWebImageProtocolSnapshot(),
-		ImageSpool:                 helps.ChatGPTWebImageSpoolSnapshot(),
-		ImageBootstrap:             coreexecutor.ImageBootstrapSnapshot(),
+		ChatGPTWebImageInFlight:    resources.Admissions.ExecutionSnapshot(),
+		ChatGPTWebFinalizers:       resources.Admissions.FinalizerSnapshot(),
+		ChatGPTWebMemoryFinalizers: resources.Admissions.MemoryFinalizerSnapshot(),
+		ChatGPTWebPollSlots:        resources.PollSnapshot(),
+		ChatGPTWebPollBreaker:      resources.Admissions.PollBreakerSnapshot(),
+		ChatGPTWebImageProtocol:    resources.ProtocolSnapshot(),
+		ImageSpool:                 resources.SpoolSnapshot(),
+		ImageBootstrap:             resources.Admissions.BootstrapSnapshot(),
 		ImageRequestPhases: systemMetricsImageRequestPhases{
 			HandlerScope:                "all_image_routes",
 			WebScope:                    "chatgpt_web_only_after_executor_selection",
 			ResponseWriteCountSemantics: "write_operations",
-			Metrics:                     coreexecutor.ImageRequestPhaseSnapshot(),
-			Rolling:                     coreexecutor.ImageRequestPhaseRollingWindowSnapshot(),
+			Metrics:                     resources.Admissions.PhaseSnapshot(),
+			Rolling:                     resources.Admissions.RollingPhaseSnapshot(),
 		},
 		Filesystems: systemMetricsFilesystems{
 			WorkingDirectory: systemmetrics.CollectFilesystem(workingDirectory),

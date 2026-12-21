@@ -266,7 +266,7 @@ func (e *ChatGPTWebExecutor) materializeChatGPTWebRemoteImagesWithFetcher(
 	}
 
 	workingSet, okWorkingSet := chatGPTWebRemoteImageWorkingSet(prepared, metadata)
-	capacity := helps.ChatGPTWebImageMemorySnapshot().CapacityBytes
+	capacity := prepared.imageMemoryLeases.Resources().Memory.Snapshot().CapacityBytes
 	if !okWorkingSet || capacity < 1 || workingSet > capacity {
 		return chatGPTWebRemoteImageMemoryError()
 	}

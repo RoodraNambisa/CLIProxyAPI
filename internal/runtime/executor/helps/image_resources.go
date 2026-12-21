@@ -2,6 +2,7 @@ package helps
 
 import (
 	"context"
+	"sync"
 
 	auth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
@@ -11,6 +12,10 @@ import (
 // the HTTP handler and its web executor. A lease pins these resources across
 // reloads and across parallel work for the same request.
 type ImageResources struct {
+	spoolOnce  sync.Once
+	spoolSlots chan struct{}
+	poll       imagePollMetrics
+	protocol   imageProtocolMetrics
 	Admissions *core.ImageAdmissions
 	Memory     *ChatGPTWebImageMemoryAdmission
 	spool      chatGPTWebImageSpoolTracker
@@ -54,7 +59,7 @@ func (r *ImageResources) SpoolSnapshot() ChatGPTWebImageSpoolRuntimeSnapshot {
 	return r.spool.snapshot()
 }
 
-func (leases *ChatGPTWebImageMemoryLeaseSet) resources() *ImageResources {
+func (leases *ChatGPTWebImageMemoryLeaseSet) Resources() *ImageResources {
 	if leases != nil && leases.owner != nil {
 		return leases.owner
 	}
@@ -75,11 +80,21 @@ func WithImageResources(ctx context.Context, r *ImageResources) context.Context 
 func RequestImageResources(ctx context.Context) *ImageResources {
 	if ctx != nil {
 		if leases := ChatGPTWebImageMemoryLeaseSetFromContext(ctx); leases != nil {
-			return leases.resources()
+			return leases.Resources()
 		}
 		if owner, ok := ctx.Value(imageResourcesKey{}).(*ImageResources); ok && owner != nil {
 			return owner
 		}
 	}
 	return defaultImageResources
+}
+
+func (r *ImageResources) TryAcquireSpool() (func(), bool) {
+	r.spoolOnce.Do(func() { r.spoolSlots = make(chan struct{}, max(1, r.Memory.Snapshot().QueueLimit)) })
+	select {
+	case r.spoolSlots <- struct{}{}:
+		return sync.OnceFunc(func() { <-r.spoolSlots }), true
+	default:
+		return nil, false
+	}
 }

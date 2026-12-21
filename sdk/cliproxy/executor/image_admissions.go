@@ -10,6 +10,7 @@ import (
 // queues and their measurements. Construct one per independent budget.
 // Requests already holding a grant keep it across a configuration change.
 type ImageAdmissions struct {
+	bootstrap                                   imageBootstrapCounters
 	execution, finalizer, poll, memoryFinalizer *imageExecutionAdmission
 	breaker                                     *imagePollStallBreaker
 	phases                                      *imageRequestPhaseObserver

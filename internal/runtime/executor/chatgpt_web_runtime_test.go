@@ -19,7 +19,6 @@ import (
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
@@ -941,8 +940,7 @@ func TestChatGPTWebExecutorRejectsChatCompletionsToolHistory(t *testing.T) {
 }
 
 func TestChatGPTWebExecutorExecuteImageGeneration(t *testing.T) {
-	cliproxyexecutor.ConfigureChatGPTWebImageAdmissions(1, 0, 1)
-	t.Cleanup(func() { cliproxyexecutor.ConfigureChatGPTWebImageAdmissions(64, 64, 8) })
+
 	server := newChatGPTWebImageFixture(t)
 	defer server.Close()
 	fixture := server.Config.Handler
@@ -965,6 +963,7 @@ func TestChatGPTWebExecutorExecuteImageGeneration(t *testing.T) {
 		fixture.ServeHTTP(w, request)
 	})
 	executor := NewChatGPTWebExecutor(nil, nil)
+	executor.ImageResources().Admissions.Configure(1, 0, 1)
 	executor.runtimeBaseURL = server.URL
 	disableChatGPTWebImagePollWaits(executor)
 
@@ -995,7 +994,7 @@ func TestChatGPTWebExecutorExecuteImageGeneration(t *testing.T) {
 	if revised := gjson.GetBytes(response.Payload, "response.output.0.revised_prompt"); revised.Exists() {
 		t.Fatalf("revised_prompt = %s, want absent", revised.Raw)
 	}
-	if snapshot := cliproxyexecutor.ChatGPTWebImageExecutionAdmissionSnapshot(); snapshot.Active != 0 || snapshot.Queued != 0 {
+	if snapshot := executor.ImageResources().Admissions.ExecutionSnapshot(); snapshot.Active != 0 || snapshot.Queued != 0 {
 		t.Fatalf("successful image lifecycle leaked: %#v", snapshot)
 	}
 }
@@ -1009,8 +1008,7 @@ func TestChatGPTWebExecutorImageLifecycleReleasesOnUnauthorizedAndCancellation(t
 		{name: "cancellation"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			cliproxyexecutor.ConfigureChatGPTWebImageAdmissions(1, 0, 1)
-			t.Cleanup(func() { cliproxyexecutor.ConfigureChatGPTWebImageAdmissions(64, 64, 8) })
+
 			requestStarted := make(chan struct{})
 			releaseRequest := make(chan struct{})
 			var releaseOnce sync.Once
@@ -1030,6 +1028,7 @@ func TestChatGPTWebExecutorImageLifecycleReleasesOnUnauthorizedAndCancellation(t
 			}))
 			defer server.Close()
 			executor := NewChatGPTWebExecutor(nil, nil)
+			executor.ImageResources().Admissions.Configure(1, 0, 1)
 			t.Cleanup(func() { _ = executor.Close() })
 			executor.runtimeBaseURL = server.URL
 			ctx, cancel := context.WithCancel(t.Context())
@@ -1062,7 +1061,7 @@ func TestChatGPTWebExecutorImageLifecycleReleasesOnUnauthorizedAndCancellation(t
 			} else if !errors.Is(errExecute, context.Canceled) {
 				t.Fatalf("Execute() error = %T %v, want cancellation", errExecute, errExecute)
 			}
-			if snapshot := cliproxyexecutor.ChatGPTWebImageExecutionAdmissionSnapshot(); snapshot.Active != 0 || snapshot.Queued != 0 {
+			if snapshot := executor.ImageResources().Admissions.ExecutionSnapshot(); snapshot.Active != 0 || snapshot.Queued != 0 {
 				t.Fatalf("failed image lifecycle leaked: %#v", snapshot)
 			}
 		})
@@ -1077,11 +1076,11 @@ func TestChatGPTWebExecutorImageLifecycleAdmissionPrecedesFirstUpstream(t *testi
 	}))
 	defer server.Close()
 	executor := NewChatGPTWebExecutor(nil, nil)
+	executor.ImageResources().Admissions.Configure(1, 0, 1)
 	t.Cleanup(func() { _ = executor.Close() })
 	executor.runtimeBaseURL = server.URL
-	cliproxyexecutor.ConfigureChatGPTWebImageAdmissions(1, 0, 1)
-	t.Cleanup(func() { cliproxyexecutor.ConfigureChatGPTWebImageAdmissions(64, 64, 8) })
-	release, err := cliproxyexecutor.AcquireChatGPTWebImageExecution(t.Context(), 0)
+
+	release, err := executor.ImageResources().Admissions.AcquireExecution(t.Context(), 0)
 	if err != nil {
 		t.Fatalf("fill lifecycle gate: %v", err)
 	}
@@ -1104,9 +1103,11 @@ func TestChatGPTWebExecutorImageLifecycleAdmissionPrecedesFirstUpstream(t *testi
 }
 
 func TestChatGPTWebExecutorImageLifecycleDoesNotRejectDuringFinalization(t *testing.T) {
-	cliproxyexecutor.ConfigureChatGPTWebImageAdmissions(1, 0, 1)
-	t.Cleanup(func() { cliproxyexecutor.ConfigureChatGPTWebImageAdmissions(64, 64, 8) })
-	finalizing := helps.NewChatGPTWebImageMemoryLeaseSet()
+
+	executor := NewChatGPTWebExecutor(nil, nil)
+	executor.ImageResources().Admissions.Configure(1, 0, 1)
+	t.Cleanup(func() { _ = executor.Close() })
+	finalizing := executor.ImageResources().NewLeaseSet()
 	t.Cleanup(finalizing.Release)
 	if !finalizing.TryReserveCompletion(1) {
 		t.Fatal("failed to reserve finalizer completion memory")
@@ -1117,20 +1118,19 @@ func TestChatGPTWebExecutorImageLifecycleDoesNotRejectDuringFinalization(t *test
 	}
 	defer releaseFinalization()
 
-	executor := NewChatGPTWebExecutor(nil, nil)
 	prepared := &chatGPTWebPreparedRequest{
-		imageMemoryLeases:      helps.NewChatGPTWebImageMemoryLeaseSet(),
+		imageMemoryLeases:      executor.ImageResources().NewLeaseSet(),
 		imageMemoryLeasesOwned: true,
 	}
 	releaseLifecycle, err := executor.acquireChatGPTWebImageLifecycle(t.Context(), prepared)
 	if err != nil {
 		t.Fatalf("acquireChatGPTWebImageLifecycle() error = %T %v", err, err)
 	}
-	if snapshot := cliproxyexecutor.ChatGPTWebImageExecutionAdmissionSnapshot(); snapshot.Active != 1 {
+	if snapshot := executor.ImageResources().Admissions.ExecutionSnapshot(); snapshot.Active != 1 {
 		t.Fatalf("active lifecycle snapshot = %#v", snapshot)
 	}
 	releaseLifecycle()
-	if snapshot := cliproxyexecutor.ChatGPTWebImageExecutionAdmissionSnapshot(); snapshot.Active != 0 {
+	if snapshot := executor.ImageResources().Admissions.ExecutionSnapshot(); snapshot.Active != 0 {
 		t.Fatalf("released lifecycle snapshot = %#v", snapshot)
 	}
 }
@@ -1138,19 +1138,6 @@ func TestChatGPTWebExecutorImageLifecycleDoesNotRejectDuringFinalization(t *test
 func TestChatGPTWebExecutorUpdateConfigAppliesImageAdmissionPolicyWithoutEvictingActive(t *testing.T) {
 	executor := NewChatGPTWebExecutor(nil, nil)
 	t.Cleanup(func() { _ = executor.Close() })
-	t.Cleanup(func() {
-		helps.ConfigureChatGPTWebImageMemoryCapacity(int64(config.DefaultChatGPTWebImageMemoryCapacityMB) << 20)
-		cliproxyexecutor.ConfigureChatGPTWebImageAdmissions(
-			config.DefaultChatGPTWebImageMaxInFlight,
-			config.DefaultChatGPTWebImageAdmissionQueueSize,
-			config.DefaultChatGPTWebImageMaxFinalizers,
-		)
-		cliproxyexecutor.ConfigureChatGPTWebImageRuntimeAdmissions(
-			config.DefaultChatGPTWebImageMaxInFlight,
-			config.DefaultChatGPTWebImagePollConcurrency,
-			config.DefaultChatGPTWebImageMemoryFinalizerConcurrency,
-		)
-	})
 	maxInFlight := 2
 	queueLimit := 1
 	maxFinalizers := 1
@@ -1165,18 +1152,18 @@ func TestChatGPTWebExecutorUpdateConfigAppliesImageAdmissionPolicyWithoutEvictin
 		PollConcurrency:            &pollConcurrency,
 		MemoryFinalizerConcurrency: &memoryFinalizerConcurrency,
 	}}}})
-	if pollSnapshot := cliproxyexecutor.ChatGPTWebImagePollAdmissionSnapshot(); pollSnapshot.Limit != 3 || pollSnapshot.QueueLimit != 4 {
+	if pollSnapshot := executor.ImageResources().Admissions.PollSnapshot(); pollSnapshot.Limit != 3 || pollSnapshot.QueueLimit != 4 {
 		t.Fatalf("initial poll admission = %#v", pollSnapshot)
 	}
-	if finalizerSnapshot := cliproxyexecutor.ChatGPTWebImageMemoryFinalizerAdmissionSnapshot(); finalizerSnapshot.Limit != 2 || finalizerSnapshot.QueueLimit != 2 {
+	if finalizerSnapshot := executor.ImageResources().Admissions.MemoryFinalizerSnapshot(); finalizerSnapshot.Limit != 2 || finalizerSnapshot.QueueLimit != 2 {
 		t.Fatalf("initial memory finalizer admission = %#v", finalizerSnapshot)
 	}
-	memoryRelease, errMemory := helps.AcquireChatGPTWebImageMemory(t.Context(), 80<<20)
+	memoryRelease, errMemory := executor.ImageResources().Memory.Acquire(t.Context(), 80<<20)
 	if errMemory != nil {
 		t.Fatalf("initial memory admission = %v", errMemory)
 	}
-	releaseA, errA := cliproxyexecutor.AcquireChatGPTWebImageExecution(t.Context(), 0)
-	releaseB, errB := cliproxyexecutor.AcquireChatGPTWebImageExecution(t.Context(), 0)
+	releaseA, errA := executor.ImageResources().Admissions.AcquireExecution(t.Context(), 0)
+	releaseB, errB := executor.ImageResources().Admissions.AcquireExecution(t.Context(), 0)
 	if errA != nil || errB != nil {
 		t.Fatalf("initial admissions = %v / %v", errA, errB)
 	}
@@ -1193,30 +1180,30 @@ func TestChatGPTWebExecutorUpdateConfigAppliesImageAdmissionPolicyWithoutEvictin
 		PollConcurrency:            &loweredPollConcurrency,
 		MemoryFinalizerConcurrency: &loweredMemoryFinalizerConcurrency,
 	}}}})
-	snapshot := cliproxyexecutor.ChatGPTWebImageExecutionAdmissionSnapshot()
+	snapshot := executor.ImageResources().Admissions.ExecutionSnapshot()
 	if snapshot.Limit != 1 || snapshot.Active != 2 || snapshot.QueueLimit != 0 {
 		t.Fatalf("hot-lowered snapshot = %#v", snapshot)
 	}
-	if _, err := cliproxyexecutor.AcquireChatGPTWebImageExecution(t.Context(), 0); !cliproxyexecutor.IsImageExecutionCapacityError(err) {
+	if _, err := executor.ImageResources().Admissions.AcquireExecution(t.Context(), 0); !cliproxyexecutor.IsImageExecutionCapacityError(err) {
 		t.Fatalf("admission while over lowered limit = %T %v", err, err)
 	}
-	if memorySnapshot := helps.ChatGPTWebImageMemorySnapshot(); memorySnapshot.CapacityBytes != 64<<20 || memorySnapshot.ProcessingBytes != 80<<20 {
+	if memorySnapshot := executor.ImageResources().Memory.Snapshot(); memorySnapshot.CapacityBytes != 64<<20 || memorySnapshot.ProcessingBytes != 80<<20 {
 		t.Fatalf("hot-lowered memory snapshot = %#v", memorySnapshot)
 	}
-	if pollSnapshot := cliproxyexecutor.ChatGPTWebImagePollAdmissionSnapshot(); pollSnapshot.Limit != 1 || pollSnapshot.QueueLimit != 4 {
+	if pollSnapshot := executor.ImageResources().Admissions.PollSnapshot(); pollSnapshot.Limit != 1 || pollSnapshot.QueueLimit != 4 {
 		t.Fatalf("hot-lowered poll admission = %#v", pollSnapshot)
 	}
-	if finalizerSnapshot := cliproxyexecutor.ChatGPTWebImageMemoryFinalizerAdmissionSnapshot(); finalizerSnapshot.Limit != 1 || finalizerSnapshot.QueueLimit != 2 {
+	if finalizerSnapshot := executor.ImageResources().Admissions.MemoryFinalizerSnapshot(); finalizerSnapshot.Limit != 1 || finalizerSnapshot.QueueLimit != 2 {
 		t.Fatalf("hot-lowered memory finalizer admission = %#v", finalizerSnapshot)
 	}
-	if releaseMemory, acquired := helps.TryAcquireChatGPTWebImageMemory(1); acquired {
+	if releaseMemory, acquired := executor.ImageResources().Memory.TryAcquire(1); acquired {
 		releaseMemory()
 		t.Fatal("memory admission succeeded while active usage exceeded lowered capacity")
 	}
 	releaseA()
 	releaseB()
 	memoryRelease()
-	if snapshot = cliproxyexecutor.ChatGPTWebImageExecutionAdmissionSnapshot(); snapshot.Active != 0 {
+	if snapshot = executor.ImageResources().Admissions.ExecutionSnapshot(); snapshot.Active != 0 {
 		t.Fatalf("released snapshot = %#v", snapshot)
 	}
 }
@@ -1224,9 +1211,6 @@ func TestChatGPTWebExecutorUpdateConfigAppliesImageAdmissionPolicyWithoutEvictin
 func TestChatGPTWebExecutorUpdateConfigAppliesValuesAboveRecommendations(t *testing.T) {
 	executor := NewChatGPTWebExecutor(nil, nil)
 	t.Cleanup(func() { _ = executor.Close() })
-	t.Cleanup(func() {
-		configureChatGPTWebImageAdmissions(config.ChatGPTWebImageConfig{}.Resolved())
-	})
 	maxInFlight := 5000
 	queueLimit := 5000
 	waitMilliseconds := 30001
@@ -1257,23 +1241,23 @@ func TestChatGPTWebExecutorUpdateConfigAppliesValuesAboveRecommendations(t *test
 		resolved.PollConcurrency != pollConcurrency || resolved.MemoryFinalizerConcurrency != memoryFinalizerConcurrency {
 		t.Fatalf("resolved image config = %#v", resolved)
 	}
-	if snapshot := cliproxyexecutor.ChatGPTWebImageExecutionAdmissionSnapshot(); snapshot.Limit != maxInFlight || snapshot.QueueLimit != queueLimit {
+	if snapshot := executor.ImageResources().Admissions.ExecutionSnapshot(); snapshot.Limit != maxInFlight || snapshot.QueueLimit != queueLimit {
 		t.Fatalf("execution admission = %#v", snapshot)
 	}
-	if snapshot := cliproxyexecutor.ChatGPTWebImageFinalizerAdmissionSnapshot(); snapshot.Limit != maxFinalizers || snapshot.QueueLimit != maxInFlight {
+	if snapshot := executor.ImageResources().Admissions.FinalizerSnapshot(); snapshot.Limit != maxFinalizers || snapshot.QueueLimit != maxInFlight {
 		t.Fatalf("finalizer admission = %#v", snapshot)
 	}
-	if snapshot := cliproxyexecutor.ChatGPTWebImagePollAdmissionSnapshot(); snapshot.Limit != pollConcurrency || snapshot.QueueLimit != maxInFlight*2 {
+	if snapshot := executor.ImageResources().Admissions.PollSnapshot(); snapshot.Limit != pollConcurrency || snapshot.QueueLimit != maxInFlight*2 {
 		t.Fatalf("poll admission = %#v", snapshot)
 	}
-	if snapshot := cliproxyexecutor.ChatGPTWebImageMemoryFinalizerAdmissionSnapshot(); snapshot.Limit != memoryFinalizerConcurrency || snapshot.QueueLimit != maxInFlight {
+	if snapshot := executor.ImageResources().Admissions.MemoryFinalizerSnapshot(); snapshot.Limit != memoryFinalizerConcurrency || snapshot.QueueLimit != maxInFlight {
 		t.Fatalf("memory finalizer admission = %#v", snapshot)
 	}
 	capacityBytes, errCapacity := config.ChatGPTWebImageMegabytesToBytes(memoryCapacity)
 	if errCapacity != nil {
 		t.Fatalf("ChatGPTWebImageMegabytesToBytes() error = %v", errCapacity)
 	}
-	if snapshot := helps.ChatGPTWebImageMemorySnapshot(); snapshot.CapacityBytes != capacityBytes {
+	if snapshot := executor.ImageResources().Memory.Snapshot(); snapshot.CapacityBytes != capacityBytes {
 		t.Fatalf("memory admission = %#v", snapshot)
 	}
 }

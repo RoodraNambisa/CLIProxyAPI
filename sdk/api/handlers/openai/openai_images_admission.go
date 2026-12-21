@@ -53,9 +53,25 @@ func (body *imageRequestSpoolBody) Close() error {
 	return closeErr
 }
 
-func beginImageRequestTrace(c *gin.Context) func() {
-	observer := coreexecutor.GlobalImageRequestPhaseObserver()
+const imageResourcesKey = "cpa.image-resources"
+
+// Retain the resource owner without copying the HTTP request. Multipart
+// cleanup must release the original body's references before dispatch.
+func imageResources(c *gin.Context) *executorhelps.ImageResources {
 	if c != nil {
+		value, _ := c.Get(imageResourcesKey)
+		if r, ok := value.(*executorhelps.ImageResources); ok && r != nil {
+			return r
+		}
+	}
+	return executorhelps.DefaultImageResources()
+}
+
+func (h *OpenAIImagesAPIHandler) beginImageRequestTrace(c *gin.Context) func() {
+	resources := executorhelps.ImageResourcesFor(h.AuthManager)
+	observer := resources.Admissions.PhaseObserver()
+	if c != nil {
+		c.Set(imageResourcesKey, resources)
 		c.Set(coreexecutor.RequestPhaseObserverMetadataKey, observer)
 	}
 	started := time.Now()
@@ -97,7 +113,7 @@ func (h *OpenAIImagesAPIHandler) admitImageRequest(c *gin.Context) bool {
 	started := time.Now()
 	defer func() { observeImageRequestPhase(c, coreexecutor.ImagePhaseInputAdmission, started) }()
 	if c.Request.ContentLength < 0 {
-		if errSpool := spoolUnknownImageRequestBody(c.Request); errSpool != nil {
+		if errSpool := spoolUnknownImageRequestBody(c.Request, imageResources(c)); errSpool != nil {
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(errSpool, &maxBytesErr) {
 				h.writeImagesRequestError(c, errSpool)
@@ -112,7 +128,7 @@ func (h *OpenAIImagesAPIHandler) admitImageRequest(c *gin.Context) bool {
 			return false
 		}
 	}
-	leases := executorhelps.NewChatGPTWebImageMemoryLeaseSet()
+	leases := imageResources(c).NewLeaseSet()
 	estimatedBytes := estimateImageRequestResidentBytes(c.Request)
 	if !leases.TryAcquireInput(estimatedBytes) {
 		leases.Release()
@@ -129,16 +145,15 @@ func (h *OpenAIImagesAPIHandler) admitImageRequest(c *gin.Context) bool {
 	return true
 }
 
-func spoolUnknownImageRequestBody(request *http.Request) error {
+func spoolUnknownImageRequestBody(request *http.Request, resources *executorhelps.ImageResources) error {
 	if request == nil || request.ContentLength >= 0 {
 		return nil
 	}
-	select {
-	case imageRequestSpoolSlots <- struct{}{}:
-		defer func() { <-imageRequestSpoolSlots }()
-	default:
+	release, ok := resources.TryAcquireSpool()
+	if !ok {
 		return executorhelps.ErrChatGPTWebImageMemoryQueueFull
 	}
+	defer release()
 	original := request.Body
 	if original == nil {
 		original = http.NoBody
@@ -151,7 +166,7 @@ func spoolUnknownImageRequestBody(request *http.Request) error {
 	body := &imageRequestSpoolBody{
 		file:    temporary,
 		path:    temporary.Name(),
-		tracker: executorhelps.BeginChatGPTWebImageSpool(),
+		tracker: resources.BeginSpool(),
 	}
 	keep := false
 	defer func() {

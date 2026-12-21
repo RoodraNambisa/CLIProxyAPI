@@ -9,7 +9,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/constant"
-	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
@@ -36,7 +35,6 @@ type imageOperation struct {
 }
 
 var (
-	imageRequestSpoolSlots   = make(chan struct{}, max(1, int(executorhelps.ChatGPTWebImageMemorySnapshot().QueueLimit)))
 	imageGenerationOperation = imageOperation{
 		action:         "generate",
 		partialEvent:   "image_generation.partial_image",
@@ -89,7 +87,7 @@ func (h *OpenAIImagesAPIHandler) Generations(c *gin.Context) {
 	finishBudget := h.BeginImageRequestBudget(c)
 	defer finishBudget()
 	h.BeginChatGPTWebImageErrorSanitization(c, false)
-	finishTrace := beginImageRequestTrace(c)
+	finishTrace := h.beginImageRequestTrace(c)
 	defer finishTrace()
 	if !h.admitImageRequest(c) {
 		return
@@ -132,7 +130,7 @@ func (h *OpenAIImagesAPIHandler) Edits(c *gin.Context) {
 	finishBudget := h.BeginImageRequestBudget(c)
 	defer finishBudget()
 	h.BeginChatGPTWebImageErrorSanitization(c, false)
-	finishTrace := beginImageRequestTrace(c)
+	finishTrace := h.beginImageRequestTrace(c)
 	defer finishTrace()
 	if !h.admitImageRequest(c) {
 		return

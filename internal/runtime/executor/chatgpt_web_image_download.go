@@ -188,7 +188,7 @@ func (e *ChatGPTWebExecutor) downloadChatGPTWebImagesWithWholeFinalization(
 	if errEstimate != nil {
 		return nil, ctx, errEstimate
 	}
-	if capacity := helps.ChatGPTWebImageMemorySnapshot().CapacityBytes; capacity < 1 || workspaceBytes > capacity {
+	if capacity := helps.RequestImageResources(ctx).Memory.Snapshot().CapacityBytes; capacity < 1 || workspaceBytes > capacity {
 		return nil, ctx, &chatGPTWebImageMemoryCapacityError{stage: "download"}
 	}
 	releaseTurn, errBegin := leases.BeginFinalization(ctx)
@@ -292,7 +292,7 @@ func (e *ChatGPTWebExecutor) downloadChatGPTWebImageAssetToSpoolOnce(
 	spooled := &chatGPTWebSpooledImage{
 		path:        temporary.Name(),
 		contentType: contentType,
-		tracker:     helps.BeginChatGPTWebImageSpool(),
+		tracker:     helps.RequestImageResources(ctx).BeginSpool(),
 	}
 	keep := false
 	defer func() {
@@ -549,7 +549,7 @@ func readChatGPTWebImageDownloadBody(ctx context.Context, body io.Reader, conten
 	if leases == nil {
 		return readChatGPTWebBoundedBody(body, maxBytes)
 	}
-	return readChatGPTWebBoundedBodyWithAdmission(body, contentLength, maxBytes, func(size int64) (func(), error) {
+	return readChatGPTWebBoundedBodyWithAdmission(ctx, body, contentLength, maxBytes, func(size int64) (func(), error) {
 		base64Bytes := saturatingChatGPTWebImageMultiply(saturatingChatGPTWebImageAdd(size, 2)/3, 4)
 		estimatedBytes := saturatingChatGPTWebImageAdd(size, saturatingChatGPTWebImageMultiply(base64Bytes, 2))
 		if errAcquire := leases.Acquire(ctx, max(estimatedBytes, int64(1))); errAcquire != nil {
@@ -659,6 +659,7 @@ func readChatGPTWebBoundedBody(body io.Reader, maxBytes int) ([]byte, error) {
 }
 
 func readChatGPTWebBoundedBodyWithAdmission(
+	ctx context.Context,
 	body io.Reader,
 	contentLength int64,
 	maxBytes int,
@@ -689,7 +690,7 @@ func readChatGPTWebBoundedBodyWithAdmission(
 		return nil, fmt.Errorf("create bounded image spool: %w", errCreate)
 	}
 	path := temporary.Name()
-	spoolTracker := helps.BeginChatGPTWebImageSpool()
+	spoolTracker := helps.RequestImageResources(ctx).BeginSpool()
 	defer func() {
 		errRemove := os.Remove(path)
 		spoolTracker.FinishCleanup(errRemove)

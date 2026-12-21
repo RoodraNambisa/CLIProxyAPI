@@ -65,24 +65,31 @@ type ImageBootstrapMetrics struct {
 	RetrySuccesses uint64 `json:"retry_successes"`
 }
 
-var imageBootstrapCounters struct {
+type imageBootstrapCounters struct {
 	attempts       atomic.Uint64
 	retries        atomic.Uint64
 	timeouts       atomic.Uint64
 	retrySuccesses atomic.Uint64
 }
 
-func ObserveImageBootstrapAttempt(retry bool) {
-	imageBootstrapCounters.attempts.Add(1)
+func (r *ImageAdmissions) ObserveBootstrapAttempt(retry bool) {
+	r.bootstrap.attempts.Add(1)
 	if retry {
-		imageBootstrapCounters.retries.Add(1)
+		r.bootstrap.retries.Add(1)
 	}
 }
-func ObserveImageBootstrapTimeout()      { imageBootstrapCounters.timeouts.Add(1) }
-func ObserveImageBootstrapRetrySuccess() { imageBootstrapCounters.retrySuccesses.Add(1) }
-func ImageBootstrapSnapshot() ImageBootstrapMetrics {
+func (r *ImageAdmissions) ObserveBootstrapTimeout()      { r.bootstrap.timeouts.Add(1) }
+func (r *ImageAdmissions) ObserveBootstrapRetrySuccess() { r.bootstrap.retrySuccesses.Add(1) }
+func (r *ImageAdmissions) BootstrapSnapshot() ImageBootstrapMetrics {
 	return ImageBootstrapMetrics{
-		Attempts: imageBootstrapCounters.attempts.Load(), Retries: imageBootstrapCounters.retries.Load(),
-		Timeouts: imageBootstrapCounters.timeouts.Load(), RetrySuccesses: imageBootstrapCounters.retrySuccesses.Load(),
+		Attempts: r.bootstrap.attempts.Load(), Retries: r.bootstrap.retries.Load(),
+		Timeouts: r.bootstrap.timeouts.Load(), RetrySuccesses: r.bootstrap.retrySuccesses.Load(),
 	}
+}
+
+func ObserveImageBootstrapAttempt(retry bool) { defaultImageAdmissions.ObserveBootstrapAttempt(retry) }
+func ObserveImageBootstrapTimeout()           { defaultImageAdmissions.ObserveBootstrapTimeout() }
+func ObserveImageBootstrapRetrySuccess()      { defaultImageAdmissions.ObserveBootstrapRetrySuccess() }
+func ImageBootstrapSnapshot() ImageBootstrapMetrics {
+	return defaultImageAdmissions.BootstrapSnapshot()
 }

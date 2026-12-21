@@ -55,7 +55,7 @@ func (e *ChatGPTWebExecutor) finishChatGPTWebImage(ctx context.Context, client *
 		return nil, chatGPTWebImageFailureError(accumulator.FailureStatus)
 	}
 	if !hasStreamOutput && accumulator.HasTerminalAssistantText() && strings.TrimSpace(accumulator.ConversationID) == "" {
-		chatGPTWebImageProtocolMetrics.allSourcesExhaustedWithoutOutput.Add(1)
+		helps.RequestImageResources(ctx).RecordMissingOutput()
 		return nil, newChatGPTWebImageModerationResultError()
 	}
 	hasTerminal := accumulator.Terminal
@@ -68,7 +68,7 @@ func (e *ChatGPTWebExecutor) finishChatGPTWebImage(ctx context.Context, client *
 			)
 		}
 		if !hasStreamOutput {
-			chatGPTWebImageProtocolMetrics.allSourcesExhaustedWithoutOutput.Add(1)
+			helps.RequestImageResources(ctx).RecordMissingOutput()
 			return nil, newChatGPTWebImageNoOutputResultError()
 		}
 	} else if streamIncomplete || !hasTerminal || !hasStreamOutput {
@@ -79,7 +79,7 @@ func (e *ChatGPTWebExecutor) finishChatGPTWebImage(ctx context.Context, client *
 			}
 			var noOutputErr *chatGPTWebImageNoOutputResultError
 			if errors.As(err, &noOutputErr) {
-				chatGPTWebImageProtocolMetrics.allSourcesExhaustedWithoutOutput.Add(1)
+				helps.RequestImageResources(ctx).RecordMissingOutput()
 				if accumulator.HasTerminalAssistantText() {
 					return nil, newChatGPTWebImageModerationResultError()
 				}
@@ -102,7 +102,7 @@ func (e *ChatGPTWebExecutor) finishChatGPTWebImage(ctx context.Context, client *
 		return nil, chatGPTWebImageFailureError(accumulator.FailureStatus)
 	}
 	if chatGPTWebImageOutputCount(accumulator) == 0 && accumulator.HasTerminalAssistantText() {
-		chatGPTWebImageProtocolMetrics.allSourcesExhaustedWithoutOutput.Add(1)
+		helps.RequestImageResources(ctx).RecordMissingOutput()
 		return nil, newChatGPTWebImageModerationResultError()
 	}
 	if !accumulator.Terminal && !hasDownloadableSediment {
@@ -115,13 +115,13 @@ func (e *ChatGPTWebExecutor) finishChatGPTWebImage(ctx context.Context, client *
 	settleObserved = true
 	finalizerStarted := time.Now()
 	imagetasks.SetStage(ctx, "waiting_finalizer")
-	releaseFinalizer, errFinalizer := cliproxyexecutor.AcquireChatGPTWebImageFinalizer(ctx)
+	releaseFinalizer, errFinalizer := helps.RequestImageResources(ctx).Admissions.AcquireFinalizer(ctx)
 	if errFinalizer != nil {
 		cliproxyexecutor.ObserveRequestPhaseContext(ctx, cliproxyexecutor.ImagePhaseFinalizerWait, finalizerStarted)
 		return nil, errFinalizer
 	}
 	defer releaseFinalizer()
-	releaseMemoryFinalizer, errMemoryFinalizer := cliproxyexecutor.AcquireChatGPTWebImageMemoryFinalizer(ctx)
+	releaseMemoryFinalizer, errMemoryFinalizer := helps.RequestImageResources(ctx).Admissions.AcquireMemoryFinalizer(ctx)
 	if errMemoryFinalizer != nil {
 		cliproxyexecutor.ObserveRequestPhaseContext(ctx, cliproxyexecutor.ImagePhaseFinalizerWait, finalizerStarted)
 		return nil, errMemoryFinalizer
@@ -129,7 +129,7 @@ func (e *ChatGPTWebExecutor) finishChatGPTWebImage(ctx context.Context, client *
 	defer releaseMemoryFinalizer()
 	failureStage = "download"
 	imagetasks.SetStage(ctx, "downloading")
-	parallelMemoryFinalization := cliproxyexecutor.ChatGPTWebImageMemoryFinalizerAdmissionSnapshot().Limit > 1
+	parallelMemoryFinalization := helps.RequestImageResources(ctx).Admissions.MemoryFinalizerSnapshot().Limit > 1
 	if prepared.imageMemoryLeases != nil && !parallelMemoryFinalization {
 		releaseCompletionTurn, errFinalization := prepared.imageMemoryLeases.BeginFinalization(ctx)
 		if errFinalization != nil {

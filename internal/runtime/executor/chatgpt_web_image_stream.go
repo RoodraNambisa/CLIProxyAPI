@@ -17,104 +17,6 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// ChatGPTWebImageProtocolRuntimeSnapshot contains only aggregate image
-// convergence counters. It never contains task, conversation, or asset IDs.
-type ChatGPTWebImageProtocolRuntimeSnapshot struct {
-	TaskIDsObserved                  uint64                                 `json:"task_ids_observed"`
-	ExactStreamsStarted              uint64                                 `json:"exact_streams_started"`
-	ExactStreamsCompleted            uint64                                 `json:"exact_streams_completed"`
-	ExactStreamFallbacks             uint64                                 `json:"exact_stream_fallbacks"`
-	FinalMessagesCaptured            uint64                                 `json:"final_messages_captured"`
-	TaskPagesFetched                 uint64                                 `json:"task_pages_fetched"`
-	HiddenOutputsIgnored             uint64                                 `json:"hidden_outputs_ignored"`
-	IncompletePointersObserved       uint64                                 `json:"incomplete_pointers_observed"`
-	AllSourcesExhaustedWithoutOutput uint64                                 `json:"all_sources_exhausted_without_output"`
-	TaskDiagnostics                  ChatGPTWebImageTaskDiagnosticsSnapshot `json:"task_diagnostics"`
-}
-
-// ChatGPTWebImageTaskDiagnosticsSnapshot distinguishes empty responses from
-// unrecognized shapes and records excluded by the current-turn identity checks.
-type ChatGPTWebImageTaskDiagnosticsSnapshot struct {
-	EmptyPages               uint64 `json:"empty_pages"`
-	UnrecognizedPages        uint64 `json:"unrecognized_pages"`
-	ParseErrors              uint64 `json:"parse_errors"`
-	Records                  uint64 `json:"records"`
-	InvalidRecords           uint64 `json:"invalid_records"`
-	ImageRecords             uint64 `json:"image_records"`
-	MatchedRecords           uint64 `json:"matched_records"`
-	OtherConversationRecords uint64 `json:"other_conversation_records"`
-	IdentityMismatchRecords  uint64 `json:"identity_mismatch_records"`
-	MissingTaskIDRecords     uint64 `json:"missing_task_id_records"`
-	MissingResponseIDRecords uint64 `json:"missing_response_id_records"`
-}
-
-// ChatGPTWebImageProtocolSnapshot returns process-wide image convergence
-// counters without exposing upstream identities or response contents.
-func ChatGPTWebImageProtocolSnapshot() ChatGPTWebImageProtocolRuntimeSnapshot {
-	return ChatGPTWebImageProtocolRuntimeSnapshot{
-		TaskIDsObserved:                  chatGPTWebImageProtocolMetrics.taskIDsObserved.Load(),
-		ExactStreamsStarted:              chatGPTWebImageProtocolMetrics.exactStreamsStarted.Load(),
-		ExactStreamsCompleted:            chatGPTWebImageProtocolMetrics.exactStreamsCompleted.Load(),
-		ExactStreamFallbacks:             chatGPTWebImageProtocolMetrics.exactStreamFallbacks.Load(),
-		FinalMessagesCaptured:            chatGPTWebImageProtocolMetrics.finalMessagesCaptured.Load(),
-		TaskPagesFetched:                 chatGPTWebImageProtocolMetrics.taskPagesFetched.Load(),
-		HiddenOutputsIgnored:             chatGPTWebImageProtocolMetrics.hiddenOutputsIgnored.Load(),
-		IncompletePointersObserved:       chatGPTWebImageProtocolMetrics.incompletePointersObserved.Load(),
-		AllSourcesExhaustedWithoutOutput: chatGPTWebImageProtocolMetrics.allSourcesExhaustedWithoutOutput.Load(),
-		TaskDiagnostics: ChatGPTWebImageTaskDiagnosticsSnapshot{
-			EmptyPages:               chatGPTWebImageProtocolMetrics.taskPagesEmpty.Load(),
-			UnrecognizedPages:        chatGPTWebImageProtocolMetrics.taskPagesUnrecognized.Load(),
-			ParseErrors:              chatGPTWebImageProtocolMetrics.taskPageParseErrors.Load(),
-			Records:                  chatGPTWebImageProtocolMetrics.taskRecords.Load(),
-			InvalidRecords:           chatGPTWebImageProtocolMetrics.taskInvalidRecords.Load(),
-			ImageRecords:             chatGPTWebImageProtocolMetrics.taskImageRecords.Load(),
-			MatchedRecords:           chatGPTWebImageProtocolMetrics.taskMatchedRecords.Load(),
-			OtherConversationRecords: chatGPTWebImageProtocolMetrics.taskOtherConversationRecords.Load(),
-			IdentityMismatchRecords:  chatGPTWebImageProtocolMetrics.taskIdentityMismatchRecords.Load(),
-			MissingTaskIDRecords:     chatGPTWebImageProtocolMetrics.taskMissingIDRecords.Load(),
-			MissingResponseIDRecords: chatGPTWebImageProtocolMetrics.taskMissingResponseIDRecords.Load(),
-		},
-	}
-}
-
-func observeChatGPTWebImageTaskPage(state helps.ChatGPTWebImageTaskState, err error) {
-	if err != nil {
-		chatGPTWebImageProtocolMetrics.taskPageParseErrors.Add(1)
-		return
-	}
-	diagnostics := state.Diagnostics
-	if !diagnostics.Recognized {
-		chatGPTWebImageProtocolMetrics.taskPagesUnrecognized.Add(1)
-		return
-	}
-	if diagnostics.Records == 0 {
-		chatGPTWebImageProtocolMetrics.taskPagesEmpty.Add(1)
-	}
-	chatGPTWebImageProtocolMetrics.taskRecords.Add(uint64(diagnostics.Records))
-	chatGPTWebImageProtocolMetrics.taskInvalidRecords.Add(uint64(diagnostics.InvalidRecords))
-	chatGPTWebImageProtocolMetrics.taskImageRecords.Add(uint64(diagnostics.ImageRecords))
-	chatGPTWebImageProtocolMetrics.taskMatchedRecords.Add(uint64(diagnostics.MatchedRecords))
-	chatGPTWebImageProtocolMetrics.taskOtherConversationRecords.Add(uint64(diagnostics.OtherConversationRecords))
-	chatGPTWebImageProtocolMetrics.taskIdentityMismatchRecords.Add(uint64(diagnostics.IdentityMismatchRecords))
-	chatGPTWebImageProtocolMetrics.taskMissingIDRecords.Add(uint64(diagnostics.MissingTaskIDRecords))
-	chatGPTWebImageProtocolMetrics.taskMissingResponseIDRecords.Add(uint64(diagnostics.MissingResponseIDRecords))
-}
-
-func observeChatGPTWebImageProtocolAccumulator(accumulator *helps.ChatGPTWebImageAccumulator) {
-	if accumulator == nil {
-		return
-	}
-	if accumulator.FinalMessageSeen {
-		chatGPTWebImageProtocolMetrics.finalMessagesCaptured.Add(1)
-	}
-	if accumulator.HiddenOutputSeen {
-		chatGPTWebImageProtocolMetrics.hiddenOutputsIgnored.Add(1)
-	}
-	if accumulator.IncompleteOutputSeen {
-		chatGPTWebImageProtocolMetrics.incompletePointersObserved.Add(1)
-	}
-}
-
 func consumeChatGPTWebImageStream(ctx context.Context, body io.Reader, accumulator *helps.ChatGPTWebImageAccumulator) error {
 	return consumeChatGPTWebImageStreamWithLimitsAndProgress(
 		ctx,
@@ -209,6 +111,7 @@ type chatGPTWebImageTaskWatchResult struct {
 }
 
 type chatGPTWebImageExactStreamRegistry struct {
+	resources      *helps.ImageResources
 	mu             sync.Mutex
 	observed       map[string]struct{}
 	attempted      map[string]struct{}
@@ -225,7 +128,7 @@ func withChatGPTWebImageExactStreamRegistry(ctx context.Context) (context.Contex
 	if registry, _ := ctx.Value(chatGPTWebImageExactStreamContextKey{}).(*chatGPTWebImageExactStreamRegistry); registry != nil {
 		return ctx, registry
 	}
-	registry := &chatGPTWebImageExactStreamRegistry{}
+	registry := &chatGPTWebImageExactStreamRegistry{resources: helps.RequestImageResources(ctx)}
 	return context.WithValue(ctx, chatGPTWebImageExactStreamContextKey{}, registry), registry
 }
 
@@ -260,6 +163,9 @@ func (registry *chatGPTWebImageExactStreamRegistry) observe(taskIDs ...string) {
 	defer registry.mu.Unlock()
 	if registry.observed == nil {
 		registry.observed = make(map[string]struct{})
+		if registry.resources == nil {
+			registry.resources = helps.DefaultImageResources()
+		}
 	}
 	for _, taskID := range taskIDs {
 		taskID = strings.TrimSpace(taskID)
@@ -270,7 +176,7 @@ func (registry *chatGPTWebImageExactStreamRegistry) observe(taskIDs ...string) {
 			continue
 		}
 		registry.observed[taskID] = struct{}{}
-		chatGPTWebImageProtocolMetrics.taskIDsObserved.Add(1)
+		registry.resources.ObserveTaskID()
 	}
 }
 
@@ -370,7 +276,11 @@ func newChatGPTWebImageTaskPollContext(ctx context.Context) context.Context {
 	taskHandle := imagetasks.FromContext(ctx)
 	base := context.Context(chatGPTWebImageTaskPollContext{Context: ctx})
 	base = cliproxyexecutor.WithRequestPhaseObserver(base, cliproxyexecutor.RequestPhaseObserverFromContext(ctx))
-	base = helps.WithChatGPTWebImageMemoryLeaseSet(base, helps.ChatGPTWebImageMemoryLeaseSetFromContext(ctx))
+	if leases := helps.ChatGPTWebImageMemoryLeaseSetFromContext(ctx); leases != nil {
+		base = helps.WithChatGPTWebImageMemoryLeaseSet(base, leases)
+	} else {
+		base = helps.WithImageResources(base, helps.RequestImageResources(ctx))
+	}
 	base = imagetasks.WithHandle(base, taskHandle)
 	if registry, _ := ctx.Value(chatGPTWebImageExactStreamContextKey{}).(*chatGPTWebImageExactStreamRegistry); registry != nil {
 		base = context.WithValue(base, chatGPTWebImageExactStreamContextKey{}, registry)

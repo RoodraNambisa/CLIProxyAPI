@@ -145,7 +145,7 @@ func (h *OpenAIImagesAPIHandler) writeWebImageBatch(c *gin.Context, batchCtx con
 	// would duplicate the entire batch several times before writing HTTP.
 	finalCtx, finish := h.GetContextWithCancel(h, c, batchCtx)
 	defer finish()
-	leases := helps.NewChatGPTWebImageChildMemoryLeaseSet(estimateImageRequestResidentBytes(c.Request))
+	leases := imageResources(c).NewChildLeaseSet(estimateImageRequestResidentBytes(c.Request))
 	defer leases.Release()
 	releaseTurn, err := leases.BeginFinalization(finalCtx)
 	if err != nil {
@@ -220,7 +220,7 @@ func (h *OpenAIImagesAPIHandler) writeWebImageBatch(c *gin.Context, batchCtx con
 func (b *webImageBatch) executeItem(item *webImageRoundItem, events chan<- parallelWebImageEvent, snapshot core.ChatGPTWebImageConfigSnapshot) {
 	h, child, index := b.h, item.child, item.index
 	batchCtx := child.Request.Context()
-	leases := helps.NewChatGPTWebImageChildMemoryLeaseSet(max(estimateImageRequestResidentBytes(child.Request), int64(len(b.raw))))
+	leases := imageResources(b.c).NewChildLeaseSet(max(estimateImageRequestResidentBytes(child.Request), int64(len(b.raw))))
 	child.Set(helps.ChatGPTWebImageMemoryLeaseSetMetadataKey, leases)
 	defer leases.Release()
 	ctx, finish := h.GetContextWithCancel(h, child, batchCtx)
@@ -313,7 +313,7 @@ func (b *webImageBatch) executeItem(item *webImageRoundItem, events chan<- paral
 		return
 	}
 	path := file.Name()
-	spoolTracker := helps.BeginChatGPTWebImageSpool()
+	spoolTracker := leases.Resources().BeginSpool()
 	transferred := false
 	defer func() {
 		if !transferred {

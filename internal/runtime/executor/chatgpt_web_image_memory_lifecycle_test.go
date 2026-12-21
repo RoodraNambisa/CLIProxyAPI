@@ -20,7 +20,7 @@ func TestReadChatGPTWebBoundedBodyWithAdmissionSpoolsUnknownLengthAndCleansUp(t 
 	var acquiredBytes atomic.Int64
 	var releases atomic.Int32
 
-	got, err := readChatGPTWebBoundedBodyWithAdmission(bytes.NewReader(payload), -1, len(payload), func(size int64) (func(), error) {
+	got, err := readChatGPTWebBoundedBodyWithAdmission(t.Context(), bytes.NewReader(payload), -1, len(payload), func(size int64) (func(), error) {
 		acquiredBytes.Store(size)
 		return func() { releases.Add(1) }, nil
 	})
@@ -59,7 +59,7 @@ func TestReadChatGPTWebBoundedBodyWithAdmissionCleansSpoolOnReadFailureAndOverfl
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			before := helps.ChatGPTWebImageSpoolSnapshot()
-			if _, err := readChatGPTWebBoundedBodyWithAdmission(test.reader, -1, test.limit, func(int64) (func(), error) {
+			if _, err := readChatGPTWebBoundedBodyWithAdmission(t.Context(), test.reader, -1, test.limit, func(int64) (func(), error) {
 				return func() {}, nil
 			}); err == nil {
 				t.Fatal("read error = nil")
@@ -75,7 +75,7 @@ func TestReadChatGPTWebBoundedBodyWithAdmissionCleansSpoolOnReadFailureAndOverfl
 
 func TestReadChatGPTWebBoundedBodyWithAdmissionRejectsBeforeKnownLengthRead(t *testing.T) {
 	reader := &countingImageReader{Reader: bytes.NewReader([]byte("image"))}
-	_, err := readChatGPTWebBoundedBodyWithAdmission(reader, 5, 10, func(int64) (func(), error) {
+	_, err := readChatGPTWebBoundedBodyWithAdmission(t.Context(), reader, 5, 10, func(int64) (func(), error) {
 		return nil, &chatGPTWebImageMemoryCapacityError{}
 	})
 	if err == nil {

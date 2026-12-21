@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 )
 
@@ -16,11 +15,7 @@ func (e *ChatGPTWebExecutor) imageTaskRegistry() *imagetasks.Registry {
 
 func (e *ChatGPTWebExecutor) ChatGPTWebImageTasksSnapshot() imagetasks.ListSnapshot {
 	snapshot := e.imageTaskRegistry().Snapshot()
-	images := config.ChatGPTWebImageConfig{}
-	if cfg := e.configSnapshot(); cfg != nil {
-		images = cfg.Images.ChatGPTWeb
-	}
-	snapshot.RegistryCapacity = max(1, images.Resolved().MaxInFlight)
+	snapshot.RegistryCapacity = max(1, e.ImageResources().Admissions.ExecutionSnapshot().Limit)
 	return snapshot
 }
 
