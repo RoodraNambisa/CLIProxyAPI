@@ -421,7 +421,7 @@ func (p *previewScope) loadConditions() error {
 	}
 	if p.key != nil {
 		policy := clientKeyPriorityPolicy{allowed: p.key.AllowedPriorities, excluded: p.key.ExcludedPriorities}
-		p.ctx = context.WithValue(p.ctx, clientKeyPrioritySnapshotKey{}, &clientKeyPrioritySnapshot{manager: p.manager, policy: policy})
+		p.ctx = context.WithValue(p.ctx, clientKeyPrioritySnapshotKey{}, &clientKeyPrioritySnapshot{owner: p.policy.owner, policy: policy})
 	}
 	return nil
 }

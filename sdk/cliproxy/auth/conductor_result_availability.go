@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -17,9 +16,9 @@ type resultClassification struct {
 	authWide, dynamic, stale, removedWithAuthCooldown bool
 }
 
-func (m *Manager) classifyResultLocked(ctx context.Context, auth *Auth, outcome executionResult, models resultModels, modelNotFound bool) resultClassification {
+func (rules cooldownRulesSnapshot) classifyResultLocked(auth *Auth, outcome executionResult, models resultModels, modelNotFound bool) resultClassification {
 	result, authInstanceID := outcome.Result, outcome.authInstanceID
-	dynamicFixedCooldown, hasDynamicFixedCooldown := m.fixedErrorCooldownForResult(result.Error, ctx)
+	dynamicFixedCooldown, hasDynamicFixedCooldown := rules.fixedErrorCooldownForResult(result.Error)
 	resultStatusCode := statusCodeFromResult(result.Error)
 	if modelNotFound || resultStatusCode == http.StatusNotFound {
 		dynamicFixedCooldown.scope = cooldownScopeModel
@@ -51,7 +50,7 @@ func (m *Manager) classifyResultLocked(ctx context.Context, auth *Auth, outcome 
 	}
 }
 
-func (m *Manager) updateResultAvailabilityLocked(ctx context.Context, auth *Auth, outcome executionResult, modelKey string, now time.Time, models resultModels, action resultClassification, observed []time.Time) (changes resultRegistryChanges) {
+func (rules cooldownRulesSnapshot) updateResultAvailabilityLocked(auth *Auth, outcome executionResult, modelKey string, now time.Time, models resultModels, action resultClassification, observed []time.Time) (changes resultRegistryChanges) {
 	result := outcome.Result
 
 	// Preserve the ordering of explicit disable, authentication failures,
@@ -65,16 +64,16 @@ func (m *Manager) updateResultAvailabilityLocked(ctx context.Context, auth *Auth
 		return changes
 	case !result.Success && modelKey != "" && action.status == http.StatusTooManyRequests &&
 		!action.hasFixed && !action.uploadLimited && !action.imageQuota && !action.image429 && !action.stale &&
-		m.requestCooldownRules(ctx).authQuota(auth, result.Error):
-		applyAuthFailureState(auth, result.Error, result.RetryAfter, now, m.cooldownSkippedForStatus(action.status, ctx), action.fixed, false, 0)
+		rules.authQuota(auth, result.Error):
+		rules.applyAuthFailureState(auth, result.Error, result.RetryAfter, now, rules.cooldownSkippedForStatus(action.status), action.fixed, false, 0)
 	case action.uploadLimited:
-		m.applyChatGPTWebUploadCooldown(ctx, auth, result, now)
+		rules.applyChatGPTWebUploadCooldown(auth, result, now)
 	case action.stale:
 		return changes
 	case result.Success:
 		changes.applySuccess(auth, outcome, modelKey, now, models, observed)
 	default:
-		m.applyFailedResultLocked(ctx, auth, result, modelKey, now, models, action, &changes)
+		rules.applyFailedResultLocked(auth, result, modelKey, now, models, action, &changes)
 	}
 	return changes
 }

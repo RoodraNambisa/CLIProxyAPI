@@ -2,7 +2,6 @@ package auth
 
 import (
 	"strings"
-	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
@@ -194,23 +193,6 @@ func compileAPIKeyModelAliasForModels[T interface {
 			}
 		}
 	}
-}
-
-// SetRetryConfig updates retry attempts, credential retry limit and cooldown wait interval.
-func (m *Manager) SetRetryConfig(retry int, maxRetryInterval time.Duration, maxRetryCredentials int) {
-	if m == nil {
-		return
-	}
-	if retry < 0 {
-		retry = 0
-	}
-	if maxRetryCredentials < 0 {
-		maxRetryCredentials = 0
-	}
-	if maxRetryInterval < 0 {
-		maxRetryInterval = 0
-	}
-	m.retryConfig.Store(&retrySettingsSnapshot{retries: retry, credentials: maxRetryCredentials, wait: maxRetryInterval})
 }
 
 func rewriteModelForAuth(model string, auth *Auth) string {

@@ -26,9 +26,12 @@ func chatGPTWebRequestRefreshOutcome(err error) string {
 type authRequestRefreshLocksContextKey struct{}
 
 type authRequestRefreshLocksContext struct {
-	owner    *refreshKeys
-	locks    map[string]*authRequestRefreshLock
-	released atomic.Bool
+	current atomic.Pointer[heldRefreshKeys]
+}
+
+type heldRefreshKeys struct {
+	owner *refreshKeys
+	locks map[string]*authRequestRefreshLock
 }
 
 func (k *refreshKeys) rememberIfActive(id string, previous, next *Auth) {
@@ -117,10 +120,11 @@ func (k *refreshKeys) lock(ctx context.Context, ids []string) (context.Context, 
 		releaseHeld()
 		return ctx, nil, err
 	}
-	heldKeys := &authRequestRefreshLocksContext{owner: k, locks: locks}
+	heldKeys := &authRequestRefreshLocksContext{}
+	heldKeys.current.Store(&heldRefreshKeys{owner: k, locks: locks})
 	lockedCtx := context.WithValue(ctx, authRequestRefreshLocksContextKey{}, heldKeys)
 	return lockedCtx, sync.OnceFunc(func() {
-		heldKeys.released.Store(true)
+		heldKeys.current.Store(nil)
 		releaseHeld()
 	}), nil
 }
@@ -129,8 +133,12 @@ func authRequestRefreshLockFromContext(ctx context.Context, manager *Manager, id
 	if ctx == nil || manager == nil {
 		return nil, false
 	}
-	held, _ := ctx.Value(authRequestRefreshLocksContextKey{}).(*authRequestRefreshLocksContext)
-	if held == nil || held.owner != &manager.refresh.keys || held.released.Load() {
+	lease, _ := ctx.Value(authRequestRefreshLocksContextKey{}).(*authRequestRefreshLocksContext)
+	if lease == nil {
+		return nil, false
+	}
+	held := lease.current.Load()
+	if held == nil || held.owner != &manager.refresh.keys {
 		return nil, false
 	}
 	lock := held.locks[strings.TrimSpace(id)]

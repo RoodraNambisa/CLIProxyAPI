@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -10,11 +9,11 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func (m *Manager) cooldownSkippedForStatus(statusCode int, contexts ...context.Context) bool {
-	if m == nil || statusCode == 0 {
+func (r cooldownRulesSnapshot) cooldownSkippedForStatus(statusCode int) bool {
+	if statusCode == 0 {
 		return false
 	}
-	for _, code := range m.requestCooldownRules(contexts...).noCooldownStatusCodes {
+	for _, code := range r.noCooldownStatusCodes {
 		if code == statusCode {
 			return true
 		}
@@ -27,12 +26,12 @@ type fixedErrorCooldownMatch struct {
 	scope    string
 }
 
-func (m *Manager) fixedErrorCooldownForResult(err *Error, contexts ...context.Context) (fixedErrorCooldownMatch, bool) {
+func (r cooldownRulesSnapshot) fixedErrorCooldownForResult(err *Error) (fixedErrorCooldownMatch, bool) {
 	statusCode := statusCodeFromResult(err)
-	if m == nil || err == nil {
+	if err == nil {
 		return fixedErrorCooldownMatch{}, false
 	}
-	rules := m.requestCooldownRules(contexts...).fixedErrorCooldowns
+	rules := r.fixedErrorCooldowns
 	if len(rules) == 0 {
 		return fixedErrorCooldownMatch{}, false
 	}
@@ -347,7 +346,7 @@ func applyAuthWideCooldown(auth *Auth, cooldown time.Duration, now time.Time, di
 	auth.NextRetryAfter = cooldownTime(now, 0, fixedErrorCooldownMatch{cooldown: cooldown}, true, disableCooling)
 }
 
-func applyAuthFailureState(auth *Auth, resultErr *Error, retryAfter *time.Duration, now time.Time, skipCooling bool, fixed fixedErrorCooldownMatch, hasFixed bool, transientSeconds int) {
+func (r cooldownRulesSnapshot) applyAuthFailureState(auth *Auth, resultErr *Error, retryAfter *time.Duration, now time.Time, skipCooling bool, fixed fixedErrorCooldownMatch, hasFixed bool, transientSeconds int) {
 	if auth == nil {
 		return
 	}
@@ -367,7 +366,7 @@ func applyAuthFailureState(auth *Auth, resultErr *Error, retryAfter *time.Durati
 		// cooling every model on the credential.
 		return
 	}
-	disableCooling := quotaCooldownDisabledForAuth(auth)
+	disableCooling := r.disabledFor(auth)
 	auth.Unavailable = true
 	auth.CooldownScope = cooldownScopeAuth
 	auth.fixedCooldown = hasFixed

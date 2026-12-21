@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -320,13 +320,24 @@ func (m *Manager) legacyPrioritySelector(priority int, strategy schedulerStrateg
 	if m == nil {
 		return &RoundRobinSelector{}
 	}
+	return m.prioritySelectors.choose(m.selectorForContext(contexts...), priority, strategy, fillFirstRange)
+}
+
+type prioritySelectorCache struct{ entries sync.Map }
+type prioritySelectorKey struct {
+	priority  int
+	strategy  schedulerStrategy
+	fillRange int
+}
+
+func (c *prioritySelectorCache) choose(selected Selector, priority int, strategy schedulerStrategy, fillFirstRange int) Selector {
 	fillFirstRange = normalizeFillFirstRangeValue(fillFirstRange)
-	base := baseSelector(m.selectorForContext(contexts...))
+	base := baseSelector(selected)
 	if selectorStrategy(base) == strategy && (strategy != schedulerStrategyFillFirst || fillFirstRangeFromSelector(base) == fillFirstRange) {
 		return base
 	}
-	key := strconv.Itoa(priority) + ":" + strconv.Itoa(int(strategy)) + ":" + strconv.Itoa(fillFirstRange)
-	if cached, ok := m.prioritySelectors.Load(key); ok {
+	key := prioritySelectorKey{priority, strategy, fillFirstRange}
+	if cached, ok := c.entries.Load(key); ok {
 		if selector, okSelector := cached.(Selector); okSelector && selector != nil {
 			return selector
 		}
@@ -342,7 +353,7 @@ func (m *Manager) legacyPrioritySelector(priority int, strategy schedulerStrateg
 	default:
 		selector = &RoundRobinSelector{}
 	}
-	actual, _ := m.prioritySelectors.LoadOrStore(key, selector)
+	actual, _ := c.entries.LoadOrStore(key, selector)
 	if stored, ok := actual.(Selector); ok && stored != nil {
 		return stored
 	}

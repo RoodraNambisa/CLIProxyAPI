@@ -11,6 +11,7 @@ import (
 // indexedSession has no ownership of the binding. Execution still commits it
 // with the request's versioned snapshot after a successful attempt.
 type indexedSession struct {
+	priorities                                 *prioritySelectorCache
 	models                                     schedulingModels
 	policy                                     *routingRequestPolicy
 	selector                                   *SessionAffinitySelector
@@ -31,7 +32,7 @@ func (m *Manager) tryIndexedSession(ctx context.Context, providers []string, mod
 	provider := strings.ToLower(strings.TrimSpace(providers[0]))
 	executor, ok := m.Executor(provider)
 	policy := routingPolicyFromContext(ctx)
-	if !ok || policy == nil || policy.manager != m || provider == "chatgpt-web" ||
+	if !ok || policy == nil || policy.owner != m.scheduler.owner || provider == "chatgpt-web" ||
 		canonicalModelKey(model) != strings.TrimSpace(model) || fillFirstRangeFromSelector(sticky.fallback) > 1 ||
 		m.routeAwareSelectionRequiredForProviders(providers, model, tried) {
 		return nil, nil, "", nil, false
@@ -42,7 +43,7 @@ func (m *Manager) tryIndexedSession(ctx context.Context, providers []string, mod
 			return nil, nil, "", nil, false
 		}
 	}
-	session := indexedSession{models: m.models, selector: sticky, policy: policy, provider: provider, model: canonicalModelKey(model), primary: primary, secondary: secondary}
+	session := indexedSession{priorities: &m.prioritySelectors, models: m.models, selector: sticky, policy: policy, provider: provider, model: canonicalModelKey(model), primary: primary, secondary: secondary}
 	selected, err := m.scheduler.pickSingleWithSession(ctx, provider, model, opts, tried, &session, allowed)
 	if selected == nil {
 		if err != nil && (isAuthRequestLimitedError(err) || isModelCooldownError(err) || ctx.Err() != nil) {
@@ -160,7 +161,7 @@ func (q *indexedSession) pickLocked(ctx context.Context, shard *modelScheduler, 
 					view = &bucket.fillWS
 				}
 			}
-			selected, block := q.pickView(ctx, view, priority, strategy, accepts, limit, limiter)
+			selected, block := q.pickView(view, priority, strategy, accepts, limit, limiter)
 			if selected != nil {
 				return selected, nil
 			}
@@ -205,7 +206,7 @@ func (q *indexedSession) pickLocked(ctx context.Context, shard *modelScheduler, 
 	return nil, preferAuthRequestLimitError(err, limited)
 }
 
-func (q *indexedSession) pickView(ctx context.Context, view *readyView, priority int, strategy schedulerStrategy, allowed func(*scheduledAuth) bool, limit func(*Auth) authRequestLimitPolicy, limiter *authRequestWindowLimiter) (*Auth, authRequestLimitBlock) {
+func (q *indexedSession) pickView(view *readyView, priority int, strategy schedulerStrategy, allowed func(*scheduledAuth) bool, limit func(*Auth) authRequestLimitPolicy, limiter *authRequestWindowLimiter) (*Auth, authRequestLimitBlock) {
 	var block authRequestLimitBlock
 	pick := func() *Auth {
 		var entry *scheduledAuth
@@ -218,7 +219,7 @@ func (q *indexedSession) pickView(ctx context.Context, view *readyView, priority
 	if strategy != schedulerStrategyRoundRobin {
 		return pick(), block
 	}
-	selector := q.policy.manager.legacyPrioritySelector(priority, strategy, 1, ctx).(*RoundRobinSelector)
+	selector := q.priorities.choose(q.selector, priority, strategy, 1).(*RoundRobinSelector)
 	selected := selector.pickWithCursor(q.provider+":"+q.model, func(last string) *Auth {
 		previous := view.lastPicked
 		view.lastPicked = last

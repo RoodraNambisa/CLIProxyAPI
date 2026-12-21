@@ -142,7 +142,7 @@ func (m *Manager) websocketRecoveryPool(ctx context.Context, providers []string,
 	if policy == nil || epoch&1 != 0 || m.routingPublications.Load() != 0 || !m.websocketReplayKeyAvailable(ctx, now) {
 		return false, time.Time{}
 	}
-	ctx = m.withClientKeyPrioritySnapshot(ctx, policy)
+	ctx = withClientKeyPrioritySnapshot(ctx, policy)
 	providers = normalizeProviderKeys(providers)
 	var round requestRoundState
 	if len(rounds) > 0 && rounds[0] != nil {

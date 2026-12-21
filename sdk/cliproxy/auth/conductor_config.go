@@ -2,92 +2,87 @@ package auth
 
 import (
 	"strings"
+	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	log "github.com/sirupsen/logrus"
 )
 
-// SetConfig updates the runtime config snapshot used by request-time helpers.
-// Callers should provide the latest config on reload so per-credential alias mapping stays in sync.
+// SetConfig updates request rules and keeps explicit SDK retry settings.
 func (m *Manager) SetConfig(cfg *internalconfig.Config) {
-	if m == nil || !validRoutingConfig(cfg) {
-		return
-	}
-	m.routingUpdateMu.Lock()
-	defer m.routingUpdateMu.Unlock()
-	m.routingEpoch.Add(1)
-	defer m.routingEpoch.Add(1)
-	m.setConfigLocked(cfg)
+	m.publishRoutingConfig(cfg, nil, false)
 }
 
-// SetConfigAndSelector publishes one complete routing policy during service reload.
-// Existing request snapshots keep their selector and priority rules together.
+// SetConfigAndSelector publishes one routing snapshot. Passing nil resets the selector.
 func (m *Manager) SetConfigAndSelector(cfg *internalconfig.Config, selector Selector) {
-	if m == nil || !validRoutingConfig(cfg) {
-		return
-	}
-	m.routingUpdateMu.Lock()
-	defer m.routingUpdateMu.Unlock()
-	m.routingEpoch.Add(1)
-	defer m.routingEpoch.Add(1)
 	if selector == nil {
 		selector = &RoundRobinSelector{}
 	}
-	if m.scheduler != nil {
-		m.scheduler.setSelector(selector)
-	}
-	m.mu.Lock()
-	previousSelector := m.selector
-	m.selector = selector
-	m.mu.Unlock()
-	m.setConfigLocked(cfg)
-	if m.scheduler != nil {
-		m.syncScheduler()
-	}
-	stopReplacedSessionCacheMaintenance(previousSelector, selector)
+	m.publishRoutingConfig(cfg, selector, false)
 }
 
-// Both configuration entry points validate before publishing a selector,
-// policy, admission limits or file locations.
+// ApplyServiceConfig publishes routing, provider, cooldown and retry rules
+// together. A nil selector keeps active bindings for unrelated reloads.
+func (m *Manager) ApplyServiceConfig(cfg *internalconfig.Config, selector Selector) {
+	m.publishRoutingConfig(cfg, selector, true)
+}
+
+func (m *Manager) publishRoutingConfig(cfg *internalconfig.Config, selector Selector, serviceRetry bool) {
+	if m == nil || !validRoutingConfig(cfg) {
+		return
+	}
+	if cfg == nil {
+		cfg = &internalconfig.Config{}
+	}
+	m.routingUpdateMu.Lock()
+	defer m.routingUpdateMu.Unlock()
+	m.routingEpoch.Add(1)
+	defer m.routingEpoch.Add(1)
+
+	// Build and validate outside the credential lock. The publication lock
+	// protects the selector, including the initial zero-value manager.
+	previous := m.selectorForContext()
+	selected := selector
+	if selected == nil {
+		selected = previous
+	}
+	policy := m.policyForSelector(selected, cfg.Routing)
+	policy.providerPolicy = compileProviderPolicy(cfg)
+	retry := policy.retry
+	if serviceRetry {
+		retry = retrySettingsFor(cfg.RequestRetry, time.Duration(cfg.MaxRetryInterval)*time.Second, cfg.MaxRetryCredentials)
+	}
+	policy.outcomePolicy = compileOutcomePolicy(cfg, retry)
+	if m.admission != nil {
+		m.admission.Configure(cfg)
+	}
+	if m.scheduler != nil {
+		if selector != nil {
+			m.scheduler.setSelector(selector)
+		}
+		m.scheduler.setRoutingConfig(cfg.Routing)
+	}
+	m.mu.Lock()
+	m.runtimeConfig.Store(cfg)
+	m.rebuildAPIKeyModelAliasLocked(cfg)
+	if !m.credentials.hasBackingRoot(strings.TrimSpace(cfg.AuthDir)) {
+		m.credentials.rebuildBackingPathIndexLocked(cfg)
+	}
+	m.routingPolicy.Store(policy)
+	m.mu.Unlock()
+	m.configureCooldownFiles(cfg)
+	if selector != nil {
+		if m.scheduler != nil {
+			m.syncScheduler()
+		}
+		stopReplacedSessionCacheMaintenance(previous, selector)
+	}
+}
+
 func validRoutingConfig(cfg *internalconfig.Config) bool {
 	if err := cfg.ValidateRoutingSnapshot(); err != nil {
 		log.WithError(err).Warn("ignoring invalid routing configuration")
 		return false
 	}
 	return true
-}
-
-// setConfigLocked requires routingUpdateMu.
-func (m *Manager) setConfigLocked(cfg *internalconfig.Config) {
-	if cfg == nil {
-		cfg = &internalconfig.Config{}
-	}
-	if m.admission != nil {
-		m.admission.Configure(cfg)
-	}
-	m.configureCooldownFiles(cfg)
-	// Both public configuration setters validate before publishing any state.
-	oauthErrorRules, _ := cfg.CompileOAuthRequestScopedErrors()
-	channelTiers := compileChannelTiers(cfg)
-	if m.scheduler != nil {
-		m.scheduler.setRoutingConfig(cfg.Routing)
-	}
-	m.mu.Lock()
-	m.runtimeConfig.Store(cfg)
-	m.rebuildAPIKeyModelAliasLocked(cfg)
-	policy := newRoutingRequestPolicy(m, m.selector, cfg.Routing)
-	policy.commercialMode = cfg.CommercialMode
-	policy.observeCodexQuota = cfg.Codex.ObserveQuota
-	policy.codexQuotaAutoDisable = cloneCodexQuotaAutoDisable(cfg.Codex.QuotaAutoDisable)
-	policy.oauthErrorRules = oauthErrorRules
-	policy.clientKeyPriorities = compileClientKeyPriorities(cfg)
-	policy.responseModelRewrite = cloneResponseModelRewrite(cfg.ResponseModelRewrite)
-	policy.codexIdentityPolicies = internalconfig.CompileCodexIdentityPolicies(cfg)
-	policy.channelTiers = channelTiers
-	policy.codexResponseGuard = cfg.Codex.ResponseGuard.Clone()
-	m.routingPolicy.Store(policy)
-	if !m.credentials.hasBackingRoot(strings.TrimSpace(cfg.AuthDir)) {
-		m.credentials.rebuildBackingPathIndexLocked(cfg)
-	}
-	m.mu.Unlock()
 }

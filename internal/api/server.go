@@ -458,11 +458,9 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	}
 	s.applyAccessConfig(nil, cfg)
 	if authManager != nil {
-		authManager.SetRetryConfig(cfg.RequestRetry, time.Duration(cfg.MaxRetryInterval)*time.Second, cfg.MaxRetryCredentials)
-		authManager.SetConfig(cfg)
+		authManager.ApplyServiceConfig(cfg, nil)
 	}
 	managementasset.SetCurrentConfig(cfg)
-	auth.SetQuotaCooldownDisabled(cfg.DisableCooling)
 	applySignatureCacheConfig(nil, cfg)
 	// Initialize management with an isolated snapshot so handler mutations do
 	// not change the live service configuration before the runtime transaction.

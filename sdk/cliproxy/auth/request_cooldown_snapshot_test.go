@@ -73,26 +73,26 @@ func TestRequestCooldownRuleSnapshotOwnershipAndFreshConfiguration(t *testing.T)
 	cfg.NoCooldownStatusCodes[0] = 401
 	cfg.FixedErrorCooldowns[0].CooldownSeconds = 120
 	err := &Error{HTTPStatus: 500, Message: "fixture"}
-	fixed, ok := manager.fixedErrorCooldownForResult(err, captured)
-	if !manager.cooldownSkippedForStatus(500, captured) || !ok || fixed.cooldown != 30*time.Second {
+	fixed, ok := manager.requestCooldownRules(captured).fixedErrorCooldownForResult(err)
+	if !manager.requestCooldownRules(captured).cooldownSkippedForStatus(500) || !ok || fixed.cooldown != 30*time.Second {
 		t.Fatal("copied cooldown rules share the original slices")
 	}
 	manager.SetConfig(&config.Config{})
 	fresh := manager.WithRoutingPolicySnapshot(t.Context())
-	if manager.cooldownSkippedForStatus(500, fresh) {
+	if manager.requestCooldownRules(fresh).cooldownSkippedForStatus(500) {
 		t.Fatal("fresh request retained the old status exclusion")
 	}
-	if _, ok := manager.fixedErrorCooldownForResult(err, fresh); ok {
+	if _, ok := manager.requestCooldownRules(fresh).fixedErrorCooldownForResult(err); ok {
 		t.Fatal("fresh request retained the old fixed rule")
 	}
 	other := NewManager(nil, nil, nil)
-	if other.cooldownSkippedForStatus(500, other.WithRoutingPolicySnapshot(captured)) {
+	if other.requestCooldownRules(other.WithRoutingPolicySnapshot(captured)).cooldownSkippedForStatus(500) {
 		t.Fatal("another manager inherited cooling rules")
 	}
-	if _, ok := other.fixedErrorCooldownForResult(err, other.WithRoutingPolicySnapshot(captured)); ok {
+	if _, ok := other.requestCooldownRules(other.WithRoutingPolicySnapshot(captured)).fixedErrorCooldownForResult(err); ok {
 		t.Fatal("another manager inherited fixed rules")
 	}
-	if _, ok := manager.fixedErrorCooldownForResult(err, captured); !ok {
+	if _, ok := manager.requestCooldownRules(captured).fixedErrorCooldownForResult(err); !ok {
 		t.Fatal("reload cleared the in-flight rule")
 	}
 }

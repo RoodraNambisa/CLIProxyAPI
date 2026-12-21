@@ -43,7 +43,9 @@ func (s *Service) prepareStartupCredentials() error {
 		}
 	}
 	s.cfg = prepared
-	s.applyRetryConfig(s.cfg)
+	if s.coreManager != nil {
+		s.coreManager.ApplyServiceConfig(s.cfg, nil)
+	}
 	if errQuarantine := watcher.LoadAuthDeleteQuarantine(s.configPath, s.cfg.AuthDir); errQuarantine != nil {
 		return fmt.Errorf("cliproxy: load auth deletion quarantine: %w", errQuarantine)
 	}

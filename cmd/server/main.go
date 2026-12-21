@@ -18,7 +18,6 @@ import (
 	_ "github.com/router-for-me/CLIProxyAPI/v6/internal/translator"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -99,7 +98,6 @@ func main() {
 }
 
 func prepareRuntime(cfg *config.Config, skipLogging bool) error {
-	coreauth.SetQuotaCooldownDisabled(cfg.DisableCooling)
 	if err := configureStartupLogging(cfg, skipLogging); err != nil {
 		return fmt.Errorf("failed to configure log output: %w", err)
 	}

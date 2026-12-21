@@ -21,8 +21,8 @@ type clientKeyPriorityPolicy struct {
 }
 
 type clientKeyPrioritySnapshot struct {
-	manager *Manager
-	policy  clientKeyPriorityPolicy
+	owner  *policyOwner
+	policy clientKeyPriorityPolicy
 }
 
 type clientKeyPrioritySnapshotKey struct{}
@@ -142,8 +142,8 @@ func (m *Manager) ClientAPIKeyAllowsCredential(ctx context.Context, credential *
 	return exists && clientKeyPriorityAllowed(ctx, current)
 }
 
-func (m *Manager) withClientKeyPrioritySnapshot(ctx context.Context, routing *routingRequestPolicy) context.Context {
-	if snapshot, _ := ctx.Value(clientKeyPrioritySnapshotKey{}).(*clientKeyPrioritySnapshot); snapshot != nil && snapshot.manager == m {
+func withClientKeyPrioritySnapshot(ctx context.Context, routing *routingRequestPolicy) context.Context {
+	if snapshot, _ := ctx.Value(clientKeyPrioritySnapshotKey{}).(*clientKeyPrioritySnapshot); snapshot != nil && snapshot.owner == routing.owner {
 		return ctx
 	}
 	digest, required := clientKeyScope(ctx)
@@ -152,7 +152,7 @@ func (m *Manager) withClientKeyPrioritySnapshot(ctx context.Context, routing *ro
 	if required && !exists {
 		policy.denyAll = true
 	}
-	return context.WithValue(ctx, clientKeyPrioritySnapshotKey{}, &clientKeyPrioritySnapshot{manager: m, policy: policy})
+	return context.WithValue(ctx, clientKeyPrioritySnapshotKey{}, &clientKeyPrioritySnapshot{owner: routing.owner, policy: policy})
 }
 
 func clientKeyPriorityAllowed(ctx context.Context, credential *Auth) bool {

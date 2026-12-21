@@ -278,7 +278,7 @@ func (s *Service) applyBeforeStartConfig() error {
 	if s.coreManager != nil {
 		if s.initialSelector != nil {
 			if next := routingSelectorSettingsForConfig(s.cfg); next != *s.initialSelector {
-				s.coreManager.SetConfigAndSelector(s.cfg, next.build())
+				s.coreManager.ApplyServiceConfig(s.cfg, next.build())
 			}
 			s.initialSelector = nil
 		}

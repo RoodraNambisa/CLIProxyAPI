@@ -3,8 +3,6 @@ package auth
 import (
 	"context"
 	"strings"
-	"sync"
-	"sync/atomic"
 
 	"github.com/google/uuid"
 )
@@ -12,14 +10,10 @@ import (
 type authMutationLockContextKey struct{}
 
 type authMutationLockToken struct {
-	manager *Manager
-	id      string
-	email   string
-	parent  *authMutationLockToken
-	active  atomic.Bool
-	nested  chan struct{}
-	once    sync.Once
-	release func()
+	mutationLease
+	id     string
+	email  string
+	parent *authMutationLockToken
 }
 
 func authMutationTokenForManager(ctx context.Context, manager *Manager) *authMutationLockToken {
@@ -28,53 +22,12 @@ func authMutationTokenForManager(ctx context.Context, manager *Manager) *authMut
 	}
 	token, _ := ctx.Value(authMutationLockContextKey{}).(*authMutationLockToken)
 	for token != nil {
-		if token.manager == manager && token.active.Load() {
+		if token.owner.Load() == manager {
 			return token
 		}
 		token = token.parent
 	}
 	return nil
-}
-
-func (token *authMutationLockToken) lockNested(ctx context.Context) (func(), bool, error) {
-	if token == nil || token.nested == nil {
-		return nil, false, nil
-	}
-	select {
-	case <-ctx.Done():
-		return nil, false, ctx.Err()
-	case <-token.nested:
-	}
-	if errContext := ctx.Err(); errContext != nil {
-		token.nested <- struct{}{}
-		return nil, false, errContext
-	}
-	if !token.active.Load() {
-		token.nested <- struct{}{}
-		return nil, false, nil
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() { token.nested <- struct{}{} })
-	}, true, nil
-}
-
-func (token *authMutationLockToken) unlock() {
-	if token == nil {
-		return
-	}
-	token.once.Do(func() {
-		if token.nested != nil {
-			<-token.nested
-		}
-		token.active.Store(false)
-		if token.release != nil {
-			token.release()
-		}
-		if token.nested != nil {
-			token.nested <- struct{}{}
-		}
-	})
 }
 
 // LockAuthMutation serializes an auth update by ChatGPT Web email and auth ID.
@@ -151,16 +104,8 @@ func (m *Manager) lockCanonicalAuthMutation(ctx context.Context, auth *Auth) (co
 	if errPersist != nil {
 		return ctx, nil, errPersist
 	}
-	token := &authMutationLockToken{
-		manager: m,
-		id:      id,
-		email:   email,
-		parent:  parentToken,
-		nested:  make(chan struct{}, 1),
-		release: unlockPersist,
-	}
-	token.nested <- struct{}{}
-	token.active.Store(true)
+	token := &authMutationLockToken{id: id, email: email, parent: parentToken}
+	token.init(m, unlockPersist)
 	return context.WithValue(ctx, authMutationLockContextKey{}, token), token.unlock, nil
 }
 

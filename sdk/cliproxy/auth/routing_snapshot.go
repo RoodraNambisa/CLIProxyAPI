@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"strings"
+	"weak"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
@@ -12,34 +13,85 @@ import (
 // routingRequestPolicy freezes selection choices, not credential availability or
 // limiter generations. Retired instances and current capacity remain authoritative.
 type routingRequestPolicy struct {
-	commercialMode        bool
-	serviceTier           string
-	priorityTiers         map[int]string
-	channelTiers          map[string]channelTierPolicy
-	capacitySpillover     bool
-	spilloverPossible     bool
-	prioritySpillover     map[int]bool
-	queue                 config.AdmissionQueue
-	priorityQueues        map[int]config.AdmissionQueue
-	codexIdentityPolicies *config.CodexIdentityPolicySet
-	manager               *Manager
-	selector              Selector
-	strategy              schedulerStrategy
-	strategies            map[int]schedulerStrategy
-	fillRange             int
-	fillRPM               int
-	priorityRange         map[int]int
-	priorityRPM           map[int]int
-	priorityMaxRetries    map[int]int
-	strictAffinity        bool
-	rebindOn              string
-	neverRebindModels     map[string]struct{}
-	observeCodexQuota     bool
-	codexQuotaAutoDisable config.CodexQuotaAutoDisableConfig
-	oauthErrorRules       map[string]*config.CompiledRequestScopedErrors
-	clientKeyPriorities   map[[sha256.Size]byte]clientKeyPriorityPolicy
-	responseModelRewrite  config.ResponseModelRewriteConfig
-	codexResponseGuard    config.CodexResponseGuardConfig
+	owner *policyOwner
+	providerPolicy
+	outcomePolicy
+	serviceTier        string
+	priorityTiers      map[int]string
+	capacitySpillover  bool
+	spilloverPossible  bool
+	prioritySpillover  map[int]bool
+	queue              config.AdmissionQueue
+	priorityQueues     map[int]config.AdmissionQueue
+	selector           Selector
+	strategy           schedulerStrategy
+	strategies         map[int]schedulerStrategy
+	fillRange          int
+	fillRPM            int
+	priorityRange      map[int]int
+	priorityRPM        map[int]int
+	priorityMaxRetries map[int]int
+	strictAffinity     bool
+	rebindOn           string
+	neverRebindModels  map[string]struct{}
+}
+
+// providerPolicy changes with the configuration, independently of a selector swap.
+type providerPolicy struct {
+	commercialMode            bool
+	observeCodexQuota         bool
+	codexQuotaAutoDisable     config.CodexQuotaAutoDisableConfig
+	codexOptimizeMultiAgentV2 bool
+	codexIdentityPolicies     *config.CodexIdentityPolicySet
+	channelTiers              map[string]channelTierPolicy
+	oauthErrorRules           map[string]*config.CompiledRequestScopedErrors
+	clientKeyPriorities       map[[sha256.Size]byte]clientKeyPriorityPolicy
+	responseModelRewrite      config.ResponseModelRewriteConfig
+	codexResponseGuard        config.CodexResponseGuardConfig
+}
+
+func compileProviderPolicy(cfg *config.Config) providerPolicy {
+	// ValidateRoutingSnapshot has already checked the expressions.
+	oauthErrorRules, _ := cfg.CompileOAuthRequestScopedErrors()
+	return providerPolicy{
+		commercialMode:            cfg.CommercialMode,
+		observeCodexQuota:         cfg.Codex.ObserveQuota,
+		codexQuotaAutoDisable:     cloneCodexQuotaAutoDisable(cfg.Codex.QuotaAutoDisable),
+		codexOptimizeMultiAgentV2: cfg.Codex.OptimizeMultiAgentV2,
+		codexIdentityPolicies:     config.CompileCodexIdentityPolicies(cfg),
+		channelTiers:              compileChannelTiers(cfg),
+		oauthErrorRules:           oauthErrorRules,
+		clientKeyPriorities:       compileClientKeyPriorities(cfg),
+		responseModelRewrite:      cloneResponseModelRewrite(cfg.ResponseModelRewrite),
+		codexResponseGuard:        cfg.Codex.ResponseGuard.Clone(),
+	}
+}
+
+func (m *Manager) policyForSelector(selector Selector, routing config.RoutingConfig) *routingRequestPolicy {
+	p := newRoutingRequestPolicy(selector, routing)
+	if previous := m.routingPolicy.Load(); previous != nil {
+		p.owner = previous.owner
+		p.providerPolicy = previous.providerPolicy
+		p.outcomePolicy = previous.outcomePolicy
+	} else {
+		p.owner = &policyOwner{live: weak.Make(m)}
+		p.outcomePolicy = compileOutcomePolicy(nil, retrySettingsSnapshot{})
+	}
+	return p
+}
+
+// Only unconfigured SDK managers inherit the legacy process default.
+// Once captured, even a legacy request keeps its initial choice.
+func (p *routingRequestPolicy) withLegacyDefaults() *routingRequestPolicy {
+	if p == nil || p.configured {
+		return p
+	}
+	if disabled := quotaCooldownDisabled.Load(); disabled != p.cooldownRules.disabled {
+		current := *p
+		current.cooldownRules.disabled = disabled
+		return &current
+	}
+	return p
 }
 
 type routingRequestPolicyKey struct{}
@@ -84,10 +136,10 @@ func stopReplacedSessionCacheMaintenance(previous, next Selector) {
 	}
 }
 
-func newRoutingRequestPolicy(m *Manager, selector Selector, routing config.RoutingConfig) *routingRequestPolicy {
+func newRoutingRequestPolicy(selector Selector, routing config.RoutingConfig) *routingRequestPolicy {
 	p := &routingRequestPolicy{
 		serviceTier: routing.ServiceTierPolicy,
-		manager:     m, selector: selector, strategy: selectorStrategy(selector),
+		selector:    selector, strategy: selectorStrategy(selector),
 		spilloverPossible: routing.SessionAffinityCapacitySpillover, capacitySpillover: routing.SessionAffinityCapacitySpillover, prioritySpillover: make(map[int]bool), queue: routing.Queue, priorityQueues: make(map[int]config.AdmissionQueue),
 		strictAffinity: (routing.SessionAffinity || routing.ClaudeCodeSessionAffinity) && routing.SessionAffinityFailover != nil && !*routing.SessionAffinityFailover,
 		strategies:     make(map[int]schedulerStrategy),
@@ -157,27 +209,27 @@ func (m *Manager) WithRoutingPolicySnapshot(ctx context.Context) context.Context
 	if m == nil {
 		return ctx
 	}
-	ctx = m.withRetrySettingsSnapshot(ctx)
-	if p := routingPolicyFromContext(ctx); p != nil && p.manager == m {
-		return m.withClientKeyPrioritySnapshot(ctx, p)
+	p := m.selectionPolicy(ctx)
+	if p == nil {
+		return ctx
 	}
-	if p := m.routingPolicy.Load(); p != nil {
+	if routingPolicyFromContext(ctx) != p {
 		ctx = context.WithValue(ctx, routingRequestPolicyKey{}, p)
-		return m.withClientKeyPrioritySnapshot(ctx, p)
 	}
-	return ctx
+	return withClientKeyPrioritySnapshot(ctx, p)
 }
 
 func (m *Manager) selectionPolicy(contexts ...context.Context) *routingRequestPolicy {
 	if m == nil {
 		return nil
 	}
-	if len(contexts) > 0 {
-		if p := routingPolicyFromContext(contexts[0]); p != nil && p.manager == m {
+	current := m.routingPolicy.Load()
+	if len(contexts) > 0 && current != nil {
+		if p := routingPolicyFromContext(contexts[0]); p != nil && p.owner == current.owner {
 			return p
 		}
 	}
-	return m.routingPolicy.Load()
+	return current.withLegacyDefaults()
 }
 
 func (m *Manager) selectorForContext(contexts ...context.Context) Selector {

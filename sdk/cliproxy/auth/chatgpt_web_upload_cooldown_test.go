@@ -137,7 +137,7 @@ func TestChatGPTWebUploadCooldownPolicies(t *testing.T) {
 			m.SetConfig(tc.cfg)
 			auth := &Auth{Provider: "chatgpt-web"}
 			now := time.Now()
-			m.applyChatGPTWebUploadCooldown(t.Context(), auth, Result{Error: &Error{HTTPStatus: 429, Code: "chatgpt_web_upload_rate_limit"}, RetryAfter: tc.wait}, now)
+			m.requestCooldownRules(t.Context()).applyChatGPTWebUploadCooldown(auth, Result{Error: &Error{HTTPStatus: 429, Code: "chatgpt_web_upload_rate_limit"}, RetryAfter: tc.wait}, now)
 			until := ChatGPTWebUploadCooldownUntil(auth)
 			if tc.want == 0 {
 				if !until.IsZero() {
@@ -194,7 +194,7 @@ func TestChatGPTWebUploadCooldownRefreshMergeAndDisable(t *testing.T) {
 	next := refreshed.Clone()
 	wait := time.Hour
 	result := Result{Error: &Error{Code: "chatgpt_web_upload_rate_limit", HTTPStatus: 429}, RetryAfter: &wait}
-	m.applyChatGPTWebUploadCooldown(t.Context(), current, result, time.Now())
+	m.requestCooldownRules(t.Context()).applyChatGPTWebUploadCooldown(current, result, time.Now())
 	carryForwardConcurrentRefreshMetadata(base, current, refreshed, next)
 	if !ChatGPTWebUploadCooldownUntil(next).Equal(ChatGPTWebUploadCooldownUntil(current)) {
 		t.Fatal("refresh discarded concurrent upload cooldown")
@@ -205,7 +205,7 @@ func TestChatGPTWebUploadCooldownRefreshMergeAndDisable(t *testing.T) {
 		t.Fatal("refresh restored cleared upload cooldown")
 	}
 	current.Metadata["disable_cooling"] = true
-	m.applyChatGPTWebUploadCooldown(t.Context(), current, result, time.Now())
+	m.requestCooldownRules(t.Context()).applyChatGPTWebUploadCooldown(current, result, time.Now())
 	if !ChatGPTWebUploadCooldownUntil(current).IsZero() {
 		t.Fatal("disable cooling ignored")
 	}

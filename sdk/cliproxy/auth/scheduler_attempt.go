@@ -26,7 +26,7 @@ type schedulerAttempt struct {
 
 func (s *authScheduler) attemptLocked(ctx context.Context, modelKey string, opts core.Options, tried map[string]struct{}, allowed []func(*Auth) bool) schedulerAttempt {
 	policy := routingPolicyFromContext(ctx)
-	if policy != nil && (policy.manager == nil || policy.manager.scheduler != s) {
+	if policy != nil && (policy.owner == nil || policy.owner != s.owner) {
 		policy = nil
 	}
 	a := schedulerAttempt{

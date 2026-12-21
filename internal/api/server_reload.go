@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/access"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
@@ -11,7 +10,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementasset"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
-	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -161,15 +159,10 @@ func (s *Server) applyRequestLogPolicy(oldCfg, runtimeCfg *config.Config) {
 // Called under configUpdateMu for both application and rollback. Restrict
 // this step to updates that can be undone by applying the previous snapshot.
 func (s *Server) applyClientChanges(oldCfg, runtimeCfg *config.Config) error {
-	if oldCfg == nil || oldCfg.DisableCooling != runtimeCfg.DisableCooling {
-		auth.SetQuotaCooldownDisabled(runtimeCfg.DisableCooling)
-	}
-
 	applySignatureCacheConfig(oldCfg, runtimeCfg)
 
 	if s.handlers != nil && s.handlers.AuthManager != nil {
-		s.handlers.AuthManager.SetRetryConfig(runtimeCfg.RequestRetry, time.Duration(runtimeCfg.MaxRetryInterval)*time.Second, runtimeCfg.MaxRetryCredentials)
-		s.handlers.AuthManager.SetConfig(runtimeCfg)
+		s.handlers.AuthManager.ApplyServiceConfig(runtimeCfg, nil)
 	}
 
 	// Update log level dynamically when debug flag changes

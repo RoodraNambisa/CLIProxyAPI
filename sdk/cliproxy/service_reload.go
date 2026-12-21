@@ -6,21 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 	"gopkg.in/yaml.v3"
 )
-
-func (s *Service) applyRetryConfig(cfg *config.Config) {
-	if s == nil || s.coreManager == nil || cfg == nil {
-		return
-	}
-	maxInterval := time.Duration(cfg.MaxRetryInterval) * time.Second
-	s.coreManager.SetRetryConfig(cfg.RequestRetry, maxInterval, cfg.MaxRetryCredentials)
-}
 
 func runtimeRestartFields(previous, requested *config.Config) []string {
 	if previous == nil || requested == nil {
@@ -226,13 +217,12 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 		next := routingSelectorSettingsForConfig(nextCfg)
 		if previousCfg != nil && routingSelectorSettingsForConfig(previousCfg) == next {
 			// Preserve active bindings for unrelated changes and equivalent aliases.
-			s.coreManager.SetConfig(nextCfg)
+			s.coreManager.ApplyServiceConfig(nextCfg, nil)
 		} else {
-			s.coreManager.SetConfigAndSelector(nextCfg, next.build())
+			s.coreManager.ApplyServiceConfig(nextCfg, next.build())
 		}
 	}
 
-	s.applyRetryConfig(nextCfg)
 	s.applyPprofConfig(nextCfg)
 	executorhelps.CloseUnscopedProxyTransportCaches()
 	if s.proxyPoolManager != nil {

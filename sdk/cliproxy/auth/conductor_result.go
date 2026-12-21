@@ -261,12 +261,13 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 		if !auth.InferenceVerifiedAt.IsZero() && !result.Success && !outcome.availabilityNeutral && !isCredentialNeutralFailure(result.Error) {
 			auth.InferenceVerifiedAt = time.Time{}
 		}
-		action := m.classifyResultLocked(ctx, auth, outcome, models, modelNotFound)
+		rules := m.requestCooldownRules(ctx)
+		action := rules.classifyResultLocked(auth, outcome, models, modelNotFound)
 		staleDynamicModelResult = action.stale
 		if action.dynamic && !action.stale {
 			beforeDynamicModelResult = auth.Clone()
 		}
-		effects = m.updateResultAvailabilityLocked(ctx, auth, outcome, modelKey, now, models, action, observedUnauthorizedRetry)
+		effects = rules.updateResultAvailabilityLocked(auth, outcome, modelKey, now, models, action, observedUnauthorizedRetry)
 		if action.removedWithAuthCooldown {
 			delete(auth.ModelStates, modelKey)
 			if len(auth.ModelStates) == 0 {

@@ -259,7 +259,7 @@ func (b *Builder) Build() (*Service, error) {
 		directory.SetBaseDir(b.cfg.AuthDir)
 	}
 	coreManager.SetRoundTripperProvider(newDefaultRoundTripperProvider())
-	coreManager.SetConfig(b.cfg)
+	coreManager.ApplyServiceConfig(b.cfg, nil)
 	coreManager.SetOAuthModelAlias(b.cfg.OAuthModelAlias)
 	proxyPoolManager.SetAuthSource(coreManager)
 	coreManager.SetProxyResolver(proxyPoolManager)

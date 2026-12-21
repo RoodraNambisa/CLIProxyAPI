@@ -28,7 +28,7 @@ func TestRoutingPolicySnapshotRetainsChoicesAndManagerOwnership(t *testing.T) {
 	}
 	other := NewManager(nil, &FillFirstSelector{}, nil)
 	otherContext := other.WithRoutingPolicySnapshot(ctx)
-	if policy := routingPolicyFromContext(otherContext); policy == old || policy.manager != other || other.selectionPolicy(ctx).manager != other {
+	if policy := routingPolicyFromContext(otherContext); policy == old || policy.owner != other.selectionPolicy().owner || other.selectionPolicy(ctx).owner != policy.owner {
 		t.Fatal("one manager reused another manager's policy")
 	}
 }

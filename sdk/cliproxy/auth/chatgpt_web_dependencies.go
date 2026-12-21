@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -45,12 +44,8 @@ type ChatGPTWebDependencyGraph struct {
 type chatGPTWebDependencyMutationContextKey struct{}
 
 type chatGPTWebDependencyMutationToken struct {
-	manager *Manager
-	parent  *chatGPTWebDependencyMutationToken
-	active  atomic.Bool
-	nested  chan struct{}
-	once    sync.Once
-	release func()
+	mutationLease
+	parent *chatGPTWebDependencyMutationToken
 }
 
 type contextMutex struct {
@@ -85,52 +80,11 @@ func (lock *contextMutex) unlock() {
 func chatGPTWebDependencyTokenForManager(ctx context.Context, manager *Manager) *chatGPTWebDependencyMutationToken {
 	token, _ := ctx.Value(chatGPTWebDependencyMutationContextKey{}).(*chatGPTWebDependencyMutationToken)
 	for current := token; current != nil; current = current.parent {
-		if current.manager == manager && current.active.Load() {
+		if current.owner.Load() == manager {
 			return current
 		}
 	}
 	return nil
-}
-
-func (token *chatGPTWebDependencyMutationToken) lockNested(ctx context.Context) (func(), bool, error) {
-	if token == nil || token.nested == nil {
-		return nil, false, nil
-	}
-	select {
-	case <-ctx.Done():
-		return nil, false, ctx.Err()
-	case <-token.nested:
-	}
-	if errContext := ctx.Err(); errContext != nil {
-		token.nested <- struct{}{}
-		return nil, false, errContext
-	}
-	if !token.active.Load() {
-		token.nested <- struct{}{}
-		return nil, false, nil
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() { token.nested <- struct{}{} })
-	}, true, nil
-}
-
-func (token *chatGPTWebDependencyMutationToken) unlock() {
-	if token == nil {
-		return
-	}
-	token.once.Do(func() {
-		if token.nested != nil {
-			<-token.nested
-		}
-		token.active.Store(false)
-		if token.release != nil {
-			token.release()
-		}
-		if token.nested != nil {
-			token.nested <- struct{}{}
-		}
-	})
 }
 
 func newChatGPTWebDependencyMutationToken(
@@ -138,14 +92,8 @@ func newChatGPTWebDependencyMutationToken(
 	parent *chatGPTWebDependencyMutationToken,
 	release func(),
 ) *chatGPTWebDependencyMutationToken {
-	token := &chatGPTWebDependencyMutationToken{
-		manager: manager,
-		parent:  parent,
-		nested:  make(chan struct{}, 1),
-		release: release,
-	}
-	token.nested <- struct{}{}
-	token.active.Store(true)
+	token := &chatGPTWebDependencyMutationToken{parent: parent}
+	token.init(manager, release)
 	return token
 }
 

@@ -29,6 +29,7 @@ const (
 
 // authScheduler keeps the incremental provider/model scheduling state used by Manager.
 type authScheduler struct {
+	owner                     *policyOwner
 	models                    schedulingModels
 	globalConcurrency         int
 	priorityConcurrency       map[int]int

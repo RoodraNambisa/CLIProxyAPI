@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -39,9 +38,9 @@ func isChatGPTWebUploadLimitResult(auth *Auth, result Result) bool {
 		statusCodeFromResult(result.Error) == http.StatusTooManyRequests
 }
 
-func (m *Manager) applyChatGPTWebUploadCooldown(ctx context.Context, auth *Auth, result Result, now time.Time) {
-	fixed, hasFixed := m.fixedErrorCooldownForResult(result.Error, ctx)
-	if quotaCooldownDisabledForAuth(auth) || (!hasFixed && m.cooldownSkippedForStatus(http.StatusTooManyRequests, ctx)) {
+func (rules cooldownRulesSnapshot) applyChatGPTWebUploadCooldown(auth *Auth, result Result, now time.Time) {
+	fixed, hasFixed := rules.fixedErrorCooldownForResult(result.Error)
+	if rules.disabledFor(auth) || (!hasFixed && rules.cooldownSkippedForStatus(http.StatusTooManyRequests)) {
 		return
 	}
 	level := 0

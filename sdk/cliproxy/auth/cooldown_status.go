@@ -102,9 +102,9 @@ func cooldownIdentity(a *Auth) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func snapshotCooldown(a *Auth, now time.Time) cooldownStatus {
+func (rules cooldownRulesSnapshot) snapshotCooldown(a *Auth, now time.Time) cooldownStatus {
 	var record cooldownStatus
-	if a == nil || a.Disabled || a.Status == StatusDisabled || quotaCooldownDisabledForAuth(a) {
+	if a == nil || a.Disabled || a.Status == StatusDisabled || rules.disabledFor(a) {
 		return record
 	}
 	capture := func(deadline time.Time, err *Error, quota QuotaState, fixed bool) savedCooldown {
@@ -150,7 +150,7 @@ func (m *Manager) syncCooldownStatus(id string) {
 		return
 	}
 	m.mu.RLock()
-	record := snapshotCooldown(m.credentials.get(id), time.Now())
+	record := m.requestCooldownRules().snapshotCooldown(m.credentials.get(id), time.Now())
 	m.mu.RUnlock()
 	if err := files.write(name, record); err != nil {
 		log.Warn("could not persist local cooldown")
@@ -243,16 +243,17 @@ func (m *Manager) restoreCooldownStatus(a *Auth) {
 		return
 	}
 	var record cooldownStatus
-	if len(data) <= maxCooldownBytes && json.Unmarshal(data, &record) == nil && record.Version == 1 && record.Identity == cooldownIdentity(a) && !a.Disabled && a.Status != StatusDisabled && !quotaCooldownDisabledForAuth(a) && a.LifecycleSelectable() {
-		m.applySavedCooldown(a, record, time.Now())
+	rules := m.requestCooldownRules()
+	if len(data) <= maxCooldownBytes && json.Unmarshal(data, &record) == nil && record.Version == 1 && record.Identity == cooldownIdentity(a) && !a.Disabled && a.Status != StatusDisabled && !rules.disabledFor(a) && a.LifecycleSelectable() {
+		rules.applySavedCooldown(a, record, time.Now())
 	}
 	files.known.Store(name, sha256.Sum256(data))
-	if errWrite := files.write(name, snapshotCooldown(a, time.Now())); errWrite != nil {
+	if errWrite := files.write(name, rules.snapshotCooldown(a, time.Now())); errWrite != nil {
 		log.Warn("could not prune local cooldown")
 	}
 }
 
-func (m *Manager) applySavedCooldown(a *Auth, record cooldownStatus, now time.Time) {
+func (rules cooldownRulesSnapshot) applySavedCooldown(a *Auth, record cooldownStatus, now time.Time) {
 	restore := func(saved savedCooldown) *ModelState {
 		if !saved.Until.After(now) || saved.Backoff < 0 || saved.Backoff > 63 || saved.Strikes < 0 {
 			return nil
@@ -261,8 +262,8 @@ func (m *Manager) applySavedCooldown(a *Auth, record cooldownStatus, now time.Ti
 		if saved.TemporaryCapacity {
 			err.Code = transientRateLimitErrorCode
 		}
-		if !saved.Fixed && m.cooldownSkippedForStatus(saved.Status) {
-			if _, fixed := m.fixedErrorCooldownForResult(err); !fixed {
+		if !saved.Fixed && rules.cooldownSkippedForStatus(saved.Status) {
+			if _, fixed := rules.fixedErrorCooldownForResult(err); !fixed {
 				return nil
 			}
 		}

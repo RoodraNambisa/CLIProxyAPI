@@ -59,7 +59,7 @@ func TestWebsocketRecoveryPoolLimits(t *testing.T) {
 			case "refresh":
 				m.scheduler.blockAuthRequestRefresh(b.ID)
 			case "caller priority":
-				ctx = context.WithValue(ctx, clientKeyPrioritySnapshotKey{}, &clientKeyPrioritySnapshot{manager: m, policy: clientKeyPriorityPolicy{allowed: []int{1}}})
+				ctx = context.WithValue(ctx, clientKeyPrioritySnapshotKey{}, &clientKeyPrioritySnapshot{owner: m.selectionPolicy().owner, policy: clientKeyPriorityPolicy{allowed: []int{1}}})
 			}
 			ready, next := m.websocketRecoveryPool(ctx, []string{"codex"}, model, core.Options{}, owner.ID)
 			if ready {

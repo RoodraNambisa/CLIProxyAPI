@@ -140,18 +140,10 @@ const (
 
 var quotaCooldownDisabled atomic.Bool
 
-// SetQuotaCooldownDisabled toggles quota cooldown scheduling globally.
+// SetQuotaCooldownDisabled sets the legacy default for unconfigured managers.
+// Managers with an explicit config use their own DisableCooling value.
 func SetQuotaCooldownDisabled(disable bool) {
 	quotaCooldownDisabled.Store(disable)
-}
-
-func quotaCooldownDisabledForAuth(auth *Auth) bool {
-	if auth != nil {
-		if override, ok := auth.DisableCoolingOverride(); ok {
-			return override
-		}
-	}
-	return quotaCooldownDisabled.Load()
 }
 
 func (m *Manager) currentConfig() *internalconfig.Config {
@@ -211,7 +203,6 @@ type Manager struct {
 	outcomes             resultPipeline
 	store                Store
 	executors            map[string]ProviderExecutor
-	selector             Selector
 	hookValue            atomic.Value
 	loadMu               sync.Mutex
 	mu                   sync.RWMutex
@@ -223,8 +214,6 @@ type Manager struct {
 	executorLife         executorLifecycle
 	maintenanceAuths     map[string]*authMaintenanceState
 	libraryCleanup       *LibraryCleanupManager
-	// Retry settings are published together and captured at request entry.
-	retryConfig atomic.Pointer[retrySettingsSnapshot]
 
 	// oauthModelAlias stores global OAuth model alias mappings (alias -> upstream name) keyed by channel.
 	oauthModelAlias atomic.Value
@@ -253,7 +242,7 @@ type Manager struct {
 	persistedSnapshotRefresh contextMutex
 	routeRepairs             routeRepairCache
 	// prioritySelectors stores built-in legacy selectors used by per-priority overrides.
-	prioritySelectors sync.Map
+	prioritySelectors prioritySelectorCache
 }
 
 // NewManager constructs a manager with optional custom selector and hook.
@@ -279,7 +268,6 @@ func newManagerWithRegistry(store Store, selector Selector, hook Hook, models *M
 		modelBindings: bindModels(models),
 		store:         store,
 		executors:     make(map[string]ProviderExecutor),
-		selector:      selector,
 		credentials:   newCredentialDirectory(),
 		storeRevision: 1,
 		refresh:       refreshCoordinatorState{commit: refreshCommitPolicy{attemptTimeout: refreshCommitTimeout, maxAttempts: refreshCommitAttempts}},
@@ -287,9 +275,10 @@ func newManagerWithRegistry(store Store, selector Selector, hook Hook, models *M
 	manager.hookValue.Store(hookState{hook: hook})
 	// atomic.Value requires non-nil initial value.
 	manager.runtimeConfig.Store(&internalconfig.Config{})
-	manager.routingPolicy.Store(newRoutingRequestPolicy(manager, selector, internalconfig.RoutingConfig{FillFirstRange: fillFirstRangeFromSelector(selector)}))
+	manager.routingPolicy.Store(manager.policyForSelector(selector, internalconfig.RoutingConfig{FillFirstRange: fillFirstRangeFromSelector(selector)}))
 	manager.apiKeyModelRouting.Store(&apiKeyModelRoutingSnapshot{config: manager.currentConfig()})
 	manager.scheduler = newAuthScheduler(models, selector)
+	manager.scheduler.owner = manager.routingPolicy.Load().owner
 	manager.admission = admission.NewController()
 	manager.scheduler.requestLimiter.traffic = manager.admission
 	manager.executionMetrics = &cliproxyexecutor.RequestExecutionMetrics{}
@@ -319,27 +308,14 @@ func (m *Manager) SetSelector(selector Selector) {
 		selector = &RoundRobinSelector{}
 	}
 	m.mu.Lock()
-	previousSelector := m.selector
-	m.selector = selector
+	previousSelector := m.selectorForContext()
 	cfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
 	routing := internalconfig.RoutingConfig{}
 	if cfg != nil {
 		routing = cfg.Routing
 	}
 	routing.FillFirstRange = fillFirstRangeFromSelector(selector)
-	policy := newRoutingRequestPolicy(m, selector, routing)
-	policy.commercialMode = cfg != nil && cfg.CommercialMode
-	policy.observeCodexQuota = cfg != nil && cfg.Codex.ObserveQuota
-	if previous := m.routingPolicy.Load(); previous != nil {
-		policy.oauthErrorRules = previous.oauthErrorRules
-		policy.clientKeyPriorities = previous.clientKeyPriorities
-		policy.responseModelRewrite = previous.responseModelRewrite
-		policy.codexIdentityPolicies = previous.codexIdentityPolicies
-		policy.channelTiers = previous.channelTiers
-		policy.codexResponseGuard = previous.codexResponseGuard
-		policy.codexQuotaAutoDisable = previous.codexQuotaAutoDisable
-	}
-	m.routingPolicy.Store(policy)
+	m.routingPolicy.Store(m.policyForSelector(selector, routing))
 	m.mu.Unlock()
 	if m.scheduler != nil {
 		m.scheduler.setSelector(selector)

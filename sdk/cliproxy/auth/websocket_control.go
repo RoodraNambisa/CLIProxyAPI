@@ -42,11 +42,17 @@ func PrepareWebsocketSteer(ctx context.Context, bound *Auth, fallback *config.Co
 		return nil, core.ErrNoActiveResponse
 	}
 	routing := routingPolicyFromContext(ctx)
-	if routing == nil || routing.manager == nil {
+	if routing == nil {
 		// Standalone executors have no live manager.
 		return prepare(ResolveCodexImageToolPolicy(fallback, bound))
 	}
-	m := routing.manager
+	if routing.owner == nil {
+		return nil, websocketSteerConflict()
+	}
+	m := routing.owner.live.Value()
+	if m == nil {
+		return nil, websocketSteerConflict()
+	}
 	m.mu.RLock()
 	current := m.credentials.get(bound.ID)
 	if current == nil || current.instanceID == "" || current.instanceID != bound.instanceID ||
