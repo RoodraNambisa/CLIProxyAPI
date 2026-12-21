@@ -149,9 +149,9 @@ var budgetCandidateLevels = []string{
 	"max",
 }
 
-// ModelInputs preserves the local registry's scoped metadata. Only an
-// unrestricted client may consult the global provider-specific routes.
-func ModelInputs(snapshot registry.ModelCatalogSnapshot, unrestricted bool) []ModelInput {
+// ModelInputs uses only scoped metadata unless a provider lookup is supplied
+// for the originating unrestricted catalog.
+func ModelInputs(snapshot registry.ModelCatalogSnapshot, lookup func(string, string) *registry.ModelInfo) []ModelInput {
 	inputs := make([]ModelInput, 0, len(snapshot.Metadata))
 	for id, info := range snapshot.Metadata {
 		if info == nil || strings.TrimSpace(id) == "" {
@@ -159,9 +159,9 @@ func ModelInputs(snapshot registry.ModelCatalogSnapshot, unrestricted bool) []Mo
 		}
 		input := modelInput(info)
 		providers := snapshot.Providers[id]
-		if unrestricted && len(providers) > 1 {
+		if lookup != nil && len(providers) > 1 {
 			for _, provider := range providers {
-				if entry := registry.GetGlobalRegistry().GetModelInfo(id, provider); entry != nil {
+				if entry := lookup(id, provider); entry != nil {
 					input.Routes = append(input.Routes, modelInput(entry).route(provider))
 				}
 			}

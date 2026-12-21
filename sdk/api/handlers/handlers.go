@@ -15,9 +15,8 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers/internal/modelroute"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
@@ -37,15 +36,16 @@ type BaseAPIHandler struct {
 	cfgMu sync.RWMutex
 }
 
-// NewBaseAPIHandlers creates a new API handlers instance.
-// It takes a slice of clients and configuration as input.
-//
-// Parameters:
-//   - cliClients: A slice of AI service clients
-//   - cfg: The application configuration
-//
-// Returns:
-//   - *BaseAPIHandler: A new API handlers instance
+// ModelDirectory uses the auth manager's registration target, including for
+// unrestricted catalogs. A standalone handler keeps the legacy SDK directory.
+func (h *BaseAPIHandler) ModelDirectory() *coreauth.ModelDirectory {
+	if h == nil {
+		return registry.GetGlobalRegistry()
+	}
+	return h.AuthManager.ModelDirectory()
+}
+
+// NewBaseAPIHandlers binds API handlers to the supplied model and credential owner.
 func NewBaseAPIHandlers(cfg *config.SDKConfig, authManager *coreauth.Manager) *BaseAPIHandler {
 	return &BaseAPIHandler{
 		Cfg:         cfg,
@@ -326,7 +326,7 @@ func (h *BaseAPIHandler) ModelsForProviderAccess(c *gin.Context, handlerType str
 	if catalog, restricted := h.RestrictedModelCatalog(c, handlerType); restricted {
 		return catalog.Models
 	}
-	return registry.GetGlobalRegistry().GetAvailableModels(handlerType)
+	return h.ModelDirectory().GetAvailableModels(handlerType)
 }
 
 // RestrictedModelCatalog captures derived capabilities together with the
@@ -338,7 +338,7 @@ func (h *BaseAPIHandler) RestrictedModelCatalog(c *gin.Context, handlerType stri
 		c.Header("Cache-Control", "private, no-store")
 		c.Writer.Header().Add("Vary", "Authorization, X-Api-Key, X-Goog-Api-Key")
 		if target := c.GetString(sdkaccess.CredentialTargetAuthIDContextKey); target != "" {
-			return registry.GetGlobalRegistry().GetModelCatalogForClient(handlerType, target), true
+			return h.ModelDirectory().GetModelCatalogForClient(handlerType, target), true
 		}
 	}
 	allowed, restricted := allowedProviderSetFromGin(c)
@@ -349,13 +349,13 @@ func (h *BaseAPIHandler) RestrictedModelCatalog(c *gin.Context, handlerType stri
 	if h != nil && h.AuthManager != nil && c != nil && c.Request != nil {
 		ctx := context.WithValue(c.Request.Context(), "gin", c)
 		if clients, scoped := h.AuthManager.ClientAPIKeyCatalogClients(ctx); scoped {
-			return registry.GetGlobalRegistry().GetModelCatalogForClients(handlerType, clients, providers), true
+			return h.ModelDirectory().GetModelCatalogForClients(handlerType, clients, providers), true
 		}
 	}
 	if !restricted {
 		return registry.ModelCatalogSnapshot{}, false
 	}
-	return registry.GetGlobalRegistry().GetModelCatalogForProviders(handlerType, providers), true
+	return h.ModelDirectory().GetModelCatalogForProviders(handlerType, providers), true
 }
 
 // FilterModelsByProviderAccess removes models outside the request key's catalog scope.
@@ -379,7 +379,8 @@ func (h *BaseAPIHandler) FilterModelsByProviderAccess(c *gin.Context, models []m
 
 func (h *BaseAPIHandler) getRequestDetails(ctx context.Context, modelName string) (providers []string, normalizedModel string, err *interfaces.ErrorMessage) {
 	var target *coreauth.Auth
-	if targetID := sdkaccess.CredentialTargetAuthID(ctx); targetID != "" {
+	targetID := sdkaccess.CredentialTargetAuthID(ctx)
+	if targetID != "" {
 		if h != nil && h.AuthManager != nil {
 			target, _ = h.AuthManager.GetByID(targetID)
 		}
@@ -387,44 +388,15 @@ func (h *BaseAPIHandler) getRequestDetails(ctx context.Context, modelName string
 			return nil, "", &interfaces.ErrorMessage{StatusCode: http.StatusNotFound, Error: errors.New("target credential not found")}
 		}
 	}
-	resolvedModelName := modelName
-	initialSuffix := thinking.ParseSuffix(modelName)
-	if initialSuffix.ModelName == "auto" {
-		var resolvedBase string
-		if target != nil {
-			// Auto is a local shortcut; it must resolve within the fixed credential.
-			catalog := registry.GetGlobalRegistry().GetModelCatalogForClients("openai", []string{target.ID}, nil)
-			var newest *registry.ModelInfo
-			for _, info := range catalog.Metadata {
-				if info == nil || registry.GetGlobalRegistry().ClientUsesRealtime(target.ID, info.ID) {
-					continue
-				}
-				if newest == nil || info.Created > newest.Created || info.Created == newest.Created && info.ID < newest.ID {
-					newest = info
-				}
-			}
-			if newest == nil {
-				return nil, "", &interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: errors.New("selected credential has no registered models for auto; specify a model explicitly")}
-			}
-			resolvedBase = newest.ID
-		} else {
-			resolvedBase = util.ResolveAutoModel(initialSuffix.ModelName)
-		}
-		if initialSuffix.HasSuffix {
-			resolvedModelName = fmt.Sprintf("%s(%s)", resolvedBase, initialSuffix.RawSuffix)
-		} else {
-			resolvedModelName = resolvedBase
-		}
-	} else {
-		resolvedModelName = util.ResolveAutoModel(modelName)
+	catalog := h.ModelDirectory()
+	route, errResolve := modelroute.Resolve(catalog, modelName, targetID)
+	if errResolve != nil {
+		return nil, "", &interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: errResolve}
 	}
-
-	parsed := thinking.ParseSuffix(resolvedModelName)
-	baseModel := strings.TrimSpace(parsed.ModelName)
+	resolvedModelName, baseModel := route.Name, route.Base
 
 	// Native audio endpoints own both admission and credential selection.
 	// Reject a chat request before it can consume a credential or trigger retries.
-	catalog := registry.GetGlobalRegistry()
 	onlyRealtime, _, _ := catalog.RealtimeRoute(baseModel)
 	if target != nil {
 		if upstream, _ := catalog.ClientRoute(target.ID, baseModel); upstream != "" {
@@ -451,16 +423,7 @@ func (h *BaseAPIHandler) getRequestDetails(ctx context.Context, modelName string
 		return []string{target.ExecutionProvider()}, resolvedModelName, nil
 	}
 
-	providers = util.GetProviderName(baseModel)
-	// Fallback: if baseModel has no provider but differs from resolvedModelName,
-	// try using the full model name. This handles edge cases where custom models
-	// may be registered with their full suffixed name (e.g., "my-model(8192)").
-	// Evaluated in Story 11.8: This fallback is intentionally preserved to support
-	// custom model registrations that include thinking suffixes.
-	if len(providers) == 0 && baseModel != resolvedModelName {
-		providers = util.GetProviderName(resolvedModelName)
-	}
-
+	providers = route.Providers()
 	if len(providers) == 0 {
 		// Preserve gateway status so callers can try another channel for this model.
 		return nil, "", &interfaces.ErrorMessage{StatusCode: http.StatusBadGateway, Error: fmt.Errorf("unknown provider for model %s", modelName)}

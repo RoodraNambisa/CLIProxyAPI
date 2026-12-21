@@ -15,7 +15,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
@@ -191,7 +190,7 @@ func (h *Handler) HandleLiveSession(c *gin.Context) {
 func (h *Handler) acquireLiveSession(c *gin.Context, ctx context.Context, delegation string, body []byte) *auth.CodexLiveLease {
 	var providers []string
 	denied := false
-	for _, provider := range util.GetProviderName(auth.OpenAILiveModel) {
+	for _, provider := range h.manager.ModelDirectory().GetRoutingModelProviders(auth.OpenAILiveModel) {
 		if !handlers.ExecutionProviderAllowedForGin(c, provider) {
 			denied = true
 			continue

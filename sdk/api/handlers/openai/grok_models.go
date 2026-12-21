@@ -5,7 +5,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/client/grokbuild"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 )
 
@@ -22,7 +21,7 @@ func (h *OpenAIAPIHandler) grokBuildModels(c *gin.Context) {
 		id, _ := model["id"].(string)
 		info := catalog.Metadata[id]
 		if !restricted {
-			info = registry.GetGlobalRegistry().GetModelInfo(id, "")
+			info = h.ModelDirectory().GetModelInfo(id, "")
 		}
 		entry := grokbuild.ModelInfo{ID: id}
 		if info != nil {

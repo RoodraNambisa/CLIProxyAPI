@@ -3,18 +3,16 @@ package openai
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/interfaces"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers/internal/modelroute"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
@@ -53,8 +51,8 @@ func (s *responsesWebsocketConnection) planRoute(h *OpenAIResponsesAPIHandler, c
 		if model == "" {
 			model = strings.TrimSpace(gjson.GetBytes(conversation.lastRequest, "model").String())
 		}
-		model = util.ResolveAutoModel(thinking.ParseSuffix(model).ModelName)
-		if a, ok := h.AuthManager.GetByID(pin); ok && (a.ID == fixedTargetID || h.AuthManager.WebsocketRouteReady(a, model)) {
+		route, errRoute := modelroute.Resolve(h.ModelDirectory(), model, fixedTargetID)
+		if a, ok := h.AuthManager.GetByID(pin); errRoute == nil && ok && (a.ID == fixedTargetID || h.AuthManager.WebsocketRouteReady(a, route.Base)) {
 			instanceID = a.RuntimeInstanceID()
 			allow = websocketUpstreamSupportsIncrementalInput(a.Attributes, a.Metadata)
 		} else {
@@ -226,25 +224,12 @@ func (h *OpenAIResponsesAPIHandler) websocketUpstreamSupportsIncrementalInputFor
 		return false
 	}
 
-	resolvedModelName := modelName
-	initialSuffix := thinking.ParseSuffix(modelName)
-	if initialSuffix.ModelName == "auto" {
-		resolvedBase := util.ResolveAutoModel(initialSuffix.ModelName)
-		if initialSuffix.HasSuffix {
-			resolvedModelName = fmt.Sprintf("%s(%s)", resolvedBase, initialSuffix.RawSuffix)
-		} else {
-			resolvedModelName = resolvedBase
-		}
-	} else {
-		resolvedModelName = util.ResolveAutoModel(modelName)
+	registryRef := h.ModelDirectory()
+	route, err := modelroute.Resolve(registryRef, modelName, "")
+	if err != nil {
+		return false
 	}
-
-	parsed := thinking.ParseSuffix(resolvedModelName)
-	baseModel := strings.TrimSpace(parsed.ModelName)
-	providers := util.GetProviderName(baseModel)
-	if len(providers) == 0 && baseModel != resolvedModelName {
-		providers = util.GetProviderName(resolvedModelName)
-	}
+	providers := route.Providers()
 	if len(providers) == 0 {
 		return false
 	}
@@ -261,11 +246,10 @@ func (h *OpenAIResponsesAPIHandler) websocketUpstreamSupportsIncrementalInputFor
 		return false
 	}
 
-	modelKey := baseModel
+	modelKey := route.Base
 	if modelKey == "" {
-		modelKey = strings.TrimSpace(resolvedModelName)
+		modelKey = strings.TrimSpace(route.Name)
 	}
-	registryRef := registry.GetGlobalRegistry()
 	now := time.Now()
 	auths := h.AuthManager.AuthsForProviders(providers...)
 	for i := 0; i < len(auths); i++ {

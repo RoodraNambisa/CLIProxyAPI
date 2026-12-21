@@ -7,7 +7,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexvideo"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	"github.com/tidwall/gjson"
 )
@@ -64,7 +63,7 @@ func (h *OpenAIResponsesAPIHandler) handleStagedVideo(c *gin.Context, body []byt
 	}
 	defer release()
 	model := gjson.GetBytes(body, "model").String()
-	if !slices.Contains(util.GetProviderName(thinking.ParseSuffix(model).ModelName), "codex") {
+	if !slices.Contains(h.ModelDirectory().GetRoutingModelProviders(thinking.ParseSuffix(model).ModelName), "codex") {
 		videoRequestError(c, 422, "unsupported_video_model", "Local video reads require a registered Codex OAuth model")
 		return true
 	}

@@ -20,10 +20,13 @@ func (*MuseCodeHandler) Models() []map[string]any { return nil }
 // The client supports non-Meta models too, subject to the calling key's scope.
 func (h *MuseCodeHandler) Catalog(c *gin.Context) {
 	snapshot, scoped := h.RestrictedModelCatalog(c, "openai")
+	var lookup func(string, string) *registry.ModelInfo
 	if !scoped {
-		snapshot = registry.GetGlobalRegistry().GetOpenAIModelCatalog()
+		directory := h.ModelDirectory()
+		snapshot = directory.GetOpenAIModelCatalog()
+		lookup = directory.GetModelInfo
 	}
-	data, err := musecode.MarshalCompact(musecode.BuildModelsResponse(musecode.ModelInputs(snapshot, !scoped)))
+	data, err := musecode.MarshalCompact(musecode.BuildModelsResponse(musecode.ModelInputs(snapshot, lookup)))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not encode Muse Code models"})
 		return

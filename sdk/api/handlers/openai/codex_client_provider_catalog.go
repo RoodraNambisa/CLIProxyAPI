@@ -12,7 +12,7 @@ import (
 func codexClientModelsForRequest(c *gin.Context, base *handlers.BaseAPIHandler, version string, optimizeMultiAgentV2 bool, tierConfigs ...*config.SDKConfig) map[string]any {
 	catalog, restricted := base.RestrictedModelCatalog(c, "openai")
 	if !restricted {
-		catalog = registry.GetGlobalRegistry().GetOpenAIModelCatalog()
+		catalog = base.ModelDirectory().GetOpenAIModelCatalog()
 	}
 	response := codexClientModelsResponseForClient(catalog.Models, version,
 		func(id string) []string { return catalog.Providers[id] }, optimizeMultiAgentV2,
