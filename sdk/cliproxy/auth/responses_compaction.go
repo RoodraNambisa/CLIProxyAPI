@@ -35,9 +35,20 @@ func (compactionError) SkipAuthResult() bool { return true }
 func (compactionError) RetryOtherAuth() bool { return false }
 func (compactionError) IsRequestStop() bool  { return true }
 
-// Capsules become developer context. Authenticate them with a process secret
-// and caller scope instead of trusting client-supplied encoded text.
-var summaryCipher = sync.OnceValues(func() (cipher.AEAD, error) {
+// Capsules become developer context. Only their original manager and caller
+// may resume them. Initializing the key is deferred until the first use.
+type responseSummaries struct {
+	once sync.Once
+	aead cipher.AEAD
+	err  error
+}
+
+func (s *responseSummaries) cipher() (cipher.AEAD, error) {
+	s.once.Do(func() { s.aead, s.err = newSummaryCipher() })
+	return s.aead, s.err
+}
+
+func newSummaryCipher() (cipher.AEAD, error) {
 	key := make([]byte, 32)
 	rand.Read(key)
 	block, err := aes.NewCipher(key)
@@ -45,7 +56,7 @@ var summaryCipher = sync.OnceValues(func() (cipher.AEAD, error) {
 		return nil, err
 	}
 	return cipher.NewGCMWithRandomNonce(block)
-})
+}
 
 func compactionOwner(ctx context.Context, req executor.Request, opts executor.Options) []byte {
 	if scope := util.AuthenticatedSessionScope(ctx); scope != "" {
@@ -58,7 +69,7 @@ func compactionOwner(ctx context.Context, req executor.Request, opts executor.Op
 	return []byte("sdk:" + scope)
 }
 
-func expandCompaction(item gjson.Result, owner []byte) (string, error) {
+func (s *responseSummaries) expand(item gjson.Result, owner []byte) (string, error) {
 	bad := compactionError{400, "Invalid or expired local compaction. Resend the complete conversation."}
 	sealed := item.Get("encrypted_content").Str
 	if !strings.HasPrefix(sealed, executor.LocalCompactionPrefix) {
@@ -68,7 +79,7 @@ func expandCompaction(item gjson.Result, owner []byte) (string, error) {
 	if err != nil {
 		return "", bad
 	}
-	aead, err := summaryCipher()
+	aead, err := s.cipher()
 	if err != nil {
 		return "", err
 	}
@@ -79,7 +90,7 @@ func expandCompaction(item gjson.Result, owner []byte) (string, error) {
 	return sjson.Set(`{"type":"message","role":"developer","content":[{"type":"input_text"}]}`, "content.0.text", "Context summary from previous turns:\n"+string(summary))
 }
 
-func prepareResponsesCompaction(ctx context.Context, req *executor.Request, opts *executor.Options) (bool, error) {
+func (s *responseSummaries) prepare(ctx context.Context, req *executor.Request, opts *executor.Options) (bool, error) {
 	if opts.SourceFormat != translator.FormatOpenAIResponse || opts.Alt == "responses/compact" {
 		return false, nil
 	}
@@ -121,7 +132,7 @@ func prepareResponsesCompaction(ctx context.Context, req *executor.Request, opts
 			}
 		case "compaction":
 			if executor.IsLocalCompaction(item) {
-				expanded, err := expandCompaction(item, compactionOwner(ctx, *req, *opts))
+				expanded, err := s.expand(item, compactionOwner(ctx, *req, *opts))
 				if err != nil {
 					return false, err
 				}
@@ -173,7 +184,7 @@ func prepareResponsesCompaction(ctx context.Context, req *executor.Request, opts
 	return trigger, nil
 }
 
-func runResponsesSummary(ctx context.Context, provider ProviderExecutor, credential *Auth, req executor.Request, opts executor.Options) (executor.Response, error) {
+func (s *responseSummaries) run(ctx context.Context, provider ProviderExecutor, credential *Auth, req executor.Request, opts executor.Options) (executor.Response, error) {
 	if err := ctx.Err(); err != nil {
 		return executor.Response{}, err
 	}
@@ -219,7 +230,7 @@ func runResponsesSummary(ctx context.Context, provider ProviderExecutor, credent
 	if summary == "" {
 		return executor.Response{}, bad
 	}
-	aead, err := summaryCipher()
+	aead, err := s.cipher()
 	if err != nil {
 		return executor.Response{}, err
 	}

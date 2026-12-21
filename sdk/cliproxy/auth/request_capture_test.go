@@ -89,7 +89,8 @@ func TestCaptureImageDeadline(t *testing.T) {
 	ctx, r, s := newCaptureAttempt(t)
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	_, err := executeProviderRequest(ctx, captureProvider{cancel: cancel}, &Auth{Index: "a", Provider: "codex"}, x.Request{Model: "m"}, x.Options{})
+	var dispatch providerDispatch
+	_, err := dispatch.unary(ctx, captureProvider{cancel: cancel}, &Auth{Index: "a", Provider: "codex"}, x.Request{Model: "m"}, x.Options{})
 	r.Finish(504, "")
 	d, errD := s.Detail("1")
 	if errD != nil {

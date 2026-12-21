@@ -125,7 +125,7 @@ func (m *Manager) tryAntigravityCreditsExecute(ctx context.Context, req cliproxy
 			}
 			round.lastPrepareErr = nil
 			runtimeCtx = cliproxyexecutor.WithUpstreamAttemptSlot(runtimeCtx, creditsOpts.AuthRequestSlot)
-			resp, errExec := executeProviderRequest(runtimeCtx, c.executor, c.auth, execReq, creditsOpts)
+			resp, errExec := m.dispatch.unary(runtimeCtx, c.executor, c.auth, execReq, creditsOpts)
 			retiredDuringExecution := releaseExecution()
 			if !retiredDuringExecution {
 				errExec = recordExecutionAttemptError(runtimeCtx, c.auth, c.provider, errExec)

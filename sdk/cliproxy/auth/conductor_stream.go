@@ -510,7 +510,7 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 			cliproxyexecutor.ObserveWSRecovery(attemptCtx, turn.RecoveryReason, 0)
 		}
 		attemptCtx, captureAttempt := requestcapture.WithAttempt(attemptCtx, auth.Index, auth.Provider, execReq.Model)
-		streamResult, errStream := executeProviderStream(attemptCtx, executor, auth, execReq, execOpts)
+		streamResult, errStream := m.dispatch.stream(attemptCtx, executor, auth, execReq, execOpts)
 		streamResult, errStream = validateStreamResult(streamResult, errStream)
 		captureAttempt.End(errStream)
 		errStream = recordExecutionAttemptError(attemptCtx, auth, provider, errStream)

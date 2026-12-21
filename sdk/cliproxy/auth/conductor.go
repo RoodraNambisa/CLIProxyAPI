@@ -194,6 +194,7 @@ type hookState struct {
 
 // Manager orchestrates auth lifecycle, selection, execution, and persistence.
 type Manager struct {
+	dispatch     providerDispatch
 	usageManager atomic.Pointer[coreusage.Manager]
 
 	modelBindings

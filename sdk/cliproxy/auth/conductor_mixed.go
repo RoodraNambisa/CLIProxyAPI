@@ -156,7 +156,7 @@ func (r *credentialRound) callUnary(ctx context.Context, c *mixedCredential, req
 	} else {
 		*opts = r.manager.withResponseGuardAttempt(ctx, c.auth, req, *opts)
 		ctx = core.WithResponseGuardAttempt(ctx, opts.ResponseGuard)
-		resp, err = executeProviderRequest(ctx, c.executor, c.auth, req, *opts)
+		resp, err = r.manager.dispatch.unary(ctx, c.executor, c.auth, req, *opts)
 	}
 	retired := release()
 	if !retired {

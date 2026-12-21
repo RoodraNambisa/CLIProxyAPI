@@ -23,6 +23,7 @@ func (s *summaryFixture) Execute(_ context.Context, _ *Auth, _ executor.Request,
 }
 
 func TestResponsesCompactionScope(t *testing.T) {
+	var summaries responseSummaries
 	const raw = `{"input":[{"role":"user","content":"task"},{"type":"compaction_trigger"}]}`
 	for _, tc := range []struct {
 		body, provider, alt     string
@@ -44,7 +45,7 @@ func TestResponsesCompactionScope(t *testing.T) {
 		info := resolvedAPIKeyModelInfo{info: &registry.ModelInfo{Type: tc.provider, IsCompat: tc.compat}}
 		req := executor.Request{Payload: []byte(tc.body), Metadata: map[string]any{resolvedAPIKeyModelInfoMetadataKey: info}}
 		opts := executor.Options{SourceFormat: translator.FormatOpenAIResponse, Alt: tc.alt}
-		summarize, err := prepareResponsesCompaction(t.Context(), &req, &opts)
+		summarize, err := summaries.prepare(t.Context(), &req, &opts)
 		if summarize != tc.summary || (err != nil) != tc.reject || !summarize && string(req.Payload) != tc.body {
 			t.Fatalf("%+v: %v %v", tc, summarize, err)
 		}
@@ -52,20 +53,21 @@ func TestResponsesCompactionScope(t *testing.T) {
 }
 
 func TestResponsesCompactionRejectsUnusableSummary(t *testing.T) {
+	var summaries responseSummaries
 	for _, body := range []string{`{"status":"completed","output":[]}`, `{"status":"incomplete","output_text":"partial"}`, `{"status":"completed","error":{"message":"failed"},"output_text":"partial"}`, `{"status":"completed","output":[{"type":"function_call"}]}`} {
 		provider := &summaryFixture{body: body}
-		if _, err := runResponsesSummary(t.Context(), provider, nil, executor.Request{}, executor.Options{}); err == nil || provider.calls != 1 {
+		if _, err := summaries.run(t.Context(), provider, nil, executor.Request{}, executor.Options{}); err == nil || provider.calls != 1 {
 			t.Fatal(body)
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	s := &summaryFixture{}
-	if _, err := runResponsesSummary(ctx, s, nil, executor.Request{}, executor.Options{}); !errors.Is(err, context.Canceled) || s.calls != 0 {
+	if _, err := summaries.run(ctx, s, nil, executor.Request{}, executor.Options{}); !errors.Is(err, context.Canceled) || s.calls != 0 {
 		t.Fatal(err)
 	}
 	s.err = errors.New("summary provider failure")
-	if _, err := runResponsesSummary(t.Context(), s, nil, executor.Request{}, executor.Options{}); !errors.Is(err, s.err) || s.calls != 1 {
+	if _, err := summaries.run(t.Context(), s, nil, executor.Request{}, executor.Options{}); !errors.Is(err, s.err) || s.calls != 1 {
 		t.Fatal(err)
 	}
 }
