@@ -17,7 +17,8 @@ import (
 
 // StartChatGPTWebLoginTask starts a bounded background login task.
 func (h *Handler) StartChatGPTWebLoginTask(c *gin.Context) {
-	executor, manager, errExecutor := h.chatGPTWebManagementExecutor()
+	op := h.webCredentialWork()
+	executor, errExecutor := webTaskExecutor[chatGPTWebManagementExecutor](op, "management login")
 	if errExecutor != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errExecutor.Error()})
 		return
@@ -32,7 +33,11 @@ func (h *Handler) StartChatGPTWebLoginTask(c *gin.Context) {
 		c.JSON(status, gin.H{"error": errInput.Error()})
 		return
 	}
-	taskManager := h.chatGPTWebTaskManager()
+	if !acceptCredentialTask(c, &op.credentialOperation) {
+		clear(inputs)
+		return
+	}
+	taskManager := op.logins
 	task, taskCtx, errCreate := taskManager.create(inputs)
 	if errCreate != nil {
 		status := http.StatusConflict
@@ -48,7 +53,7 @@ func (h *Handler) StartChatGPTWebLoginTask(c *gin.Context) {
 	taskCtx = PopulateAuthContext(taskCtx, c)
 	go func() {
 		defer taskManager.taskDone()
-		h.runChatGPTWebLoginTask(taskCtx, task.ID, inputs, executor, manager)
+		op.runChatGPTWebLoginTask(taskCtx, task.ID, inputs, executor)
 	}()
 	c.JSON(http.StatusAccepted, task)
 }
@@ -95,7 +100,8 @@ func (h *Handler) ReloginChatGPTWebAuth(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "valid auth file name is required"})
 		return
 	}
-	auth := h.credentialOperation().findManagedAuth(name)
+	op := h.webCredentialWork()
+	auth := op.findManagedAuth(name)
 	if auth == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
 		return
@@ -104,7 +110,7 @@ func (h *Handler) ReloginChatGPTWebAuth(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "auth file is not a chatgpt web credential"})
 		return
 	}
-	executor, manager, errExecutor := h.chatGPTWebManagementExecutor()
+	executor, errExecutor := webTaskExecutor[chatGPTWebManagementExecutor](op, "management login")
 	if errExecutor != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errExecutor.Error()})
 		return
@@ -121,7 +127,7 @@ func (h *Handler) ReloginChatGPTWebAuth(c *gin.Context) {
 	}
 	defer taskManager.releaseEmail(email, owner)
 	manualReloginConcurrency := config.DefaultChatGPTWebManualReloginConcurrency
-	if cfg := h.currentConfig(); cfg != nil {
+	if cfg := op.config; cfg != nil {
 		manualReloginConcurrency = cfg.ChatGPTWeb.ResolvedManualReloginConcurrency()
 	}
 	operationCtx, releaseOperation, errOperation := taskManager.beginManualOperation(c.Request.Context(), manualReloginConcurrency)
@@ -130,7 +136,10 @@ func (h *Handler) ReloginChatGPTWebAuth(c *gin.Context) {
 		return
 	}
 	defer releaseOperation()
-	status, response := h.executeChatGPTWebManualRelogin(operationCtx, auth, executor, manager)
+	status, response, updated := op.executeChatGPTWebManualRelogin(operationCtx, auth, executor)
+	if updated != nil && op.current() {
+		response["auth"] = h.buildAuthFileEntry(updated)
+	}
 	c.JSON(status, response)
 }
 
@@ -157,29 +166,30 @@ func writeChatGPTWebManualReloginAdmissionError(c *gin.Context, errOperation err
 	c.JSON(status, response)
 }
 
-func (h *Handler) executeChatGPTWebManualRelogin(ctx context.Context, auth *coreauth.Auth, executor chatGPTWebManagementExecutor, manager *coreauth.Manager) (int, gin.H) {
+func (op *webCredentialWork) executeChatGPTWebManualRelogin(ctx context.Context, auth *coreauth.Auth, executor chatGPTWebManagementExecutor) (int, gin.H, *coreauth.Auth) {
+	if !op.current() {
+		return http.StatusConflict, gin.H{"status": "conflict", "error_category": "credential_changed", "error": editConflict}, nil
+	}
+	manager := op.owner.manager
 	loginProxy, loginProxyResolved := chatGPTWebManagementLoginProxySnapshot(executor)
 	if !loginProxyResolved || !loginProxy.Enabled {
 		releaseProxyBinding := manager.HoldProxyBinding(auth.ID)
 		defer releaseProxyBinding()
 	}
-	updated, current, errRelogin := executor.ReloginCurrent(ctx, auth)
+	updated, current, errRelogin := executor.ReloginCurrent(op.writeContext(ctx), auth)
 	if updated == nil {
 		updated, _ = manager.GetByID(auth.ID)
 	}
 	response := gin.H{"status": "ok"}
-	if updated != nil {
-		response["auth"] = h.buildAuthFileEntry(updated)
-	}
-	if errors.Is(errRelogin, chatgptwebauth.ErrCredentialSuperseded) {
+	if credentialOwnerChanged(errRelogin) || errors.Is(errRelogin, chatgptwebauth.ErrCredentialSuperseded) {
 		response["status"] = "conflict"
 		response["error_category"] = "credential_changed"
 		response["error"] = "credential changed while re-login was running"
-		return http.StatusConflict, response
+		return http.StatusConflict, response, updated
 	}
 	if errRelogin != nil {
 		if status, handled := chatGPTWebManualReloginPersistenceResponse(auth, current, errRelogin, response); handled {
-			return status, response
+			return status, response, updated
 		}
 		category, message, status, _ := classifyChatGPTWebManagementError(errRelogin)
 		response["status"] = "failed"
@@ -199,70 +209,19 @@ func (h *Handler) executeChatGPTWebManualRelogin(ctx context.Context, auth *core
 		if !current && errors.Is(errRelogin, context.Canceled) {
 			status = http.StatusRequestTimeout
 		}
-		return status, response
+		return status, response, updated
 	}
 	if !current {
 		response["status"] = "conflict"
 		response["error_category"] = "credential_changed"
 		response["error"] = "credential changed while re-login was running"
-		return http.StatusConflict, response
+		return http.StatusConflict, response, updated
 	}
-	return http.StatusOK, response
+	return http.StatusOK, response, updated
 }
 
-func (h *Handler) chatGPTWebManagementExecutor() (chatGPTWebManagementExecutor, *coreauth.Manager, error) {
-	registered, manager, errExecutor := h.registeredChatGPTWebExecutor()
-	if errExecutor != nil {
-		return nil, nil, errExecutor
-	}
-	executor, ok := registered.(chatGPTWebManagementExecutor)
-	if !ok {
-		return nil, nil, errors.New("chatgpt web management login is unavailable")
-	}
-	return executor, manager, nil
-}
-
-func (h *Handler) chatGPTWebImportExecutor() (chatGPTWebImportExecutor, *coreauth.Manager, error) {
-	registered, manager, errExecutor := h.registeredChatGPTWebExecutor()
-	if errExecutor != nil {
-		return nil, nil, errExecutor
-	}
-	executor, ok := registered.(chatGPTWebImportExecutor)
-	if !ok {
-		return nil, nil, errors.New("chatgpt web credential import is unavailable")
-	}
-	return executor, manager, nil
-}
-
-func (h *Handler) chatGPTWebConversionExecutor() (chatGPTWebConversionExecutor, *coreauth.Manager, error) {
-	registered, manager, errExecutor := h.registeredChatGPTWebExecutor()
-	if errExecutor != nil {
-		return nil, nil, errExecutor
-	}
-	executor, ok := registered.(chatGPTWebConversionExecutor)
-	if !ok {
-		return nil, nil, errors.New("chatgpt web credential conversion is unavailable")
-	}
-	return executor, manager, nil
-}
-
-func (h *Handler) registeredChatGPTWebExecutor() (coreauth.ProviderExecutor, *coreauth.Manager, error) {
-	if h == nil {
-		return nil, nil, errors.New("handler not initialized")
-	}
-	manager := h.coreAuthRuntimeManager()
-	if manager == nil {
-		return nil, nil, errors.New("core auth manager unavailable")
-	}
-	registered, ok := manager.Executor(chatgptwebauth.Provider)
-	if !ok || registered == nil {
-		return nil, nil, errors.New("chatgpt web executor unavailable")
-	}
-	return registered, manager, nil
-}
-
-func (h *Handler) runChatGPTWebLoginTask(ctx context.Context, taskID string, inputs []chatGPTWebLoginInput, executor chatGPTWebManagementExecutor, manager *coreauth.Manager) {
-	taskManager := h.chatGPTWebTaskManager()
+func (op *webCredentialWork) runChatGPTWebLoginTask(ctx context.Context, taskID string, inputs []chatGPTWebLoginInput, executor chatGPTWebManagementExecutor) {
+	taskManager := op.logins
 	if !taskManager.start(taskID) {
 		taskManager.finish(taskID, true)
 		return
@@ -288,15 +247,11 @@ func (h *Handler) runChatGPTWebLoginTask(ctx context.Context, taskID string, inp
 					taskManager.releaseSlot()
 					continue
 				}
-				result := h.executeChatGPTWebLogin(ctx, inputs[index], executor, manager, func() (context.Context, bool) {
+				result := op.executeChatGPTWebLogin(ctx, inputs[index], executor, func() (context.Context, bool) {
 					if !taskManager.beginCommit(taskID, index) {
 						return nil, false
 					}
-					commitCtx := taskManager.lifecycleContext()
-					if requestInfo := coreauth.GetRequestInfo(ctx); requestInfo != nil {
-						commitCtx = coreauth.WithRequestInfo(commitCtx, requestInfo)
-					}
-					return commitCtx, true
+					return taskCommitContext(ctx, taskManager.lifecycleContext()), true
 				})
 				taskManager.setResult(taskID, index, result)
 				taskManager.releaseSlot()
@@ -321,11 +276,18 @@ sendLoop:
 	taskManager.finish(taskID, ctx.Err() != nil)
 }
 
-func (h *Handler) executeChatGPTWebLogin(ctx context.Context, input chatGPTWebLoginInput, executor chatGPTWebManagementExecutor, manager *coreauth.Manager, beginCommit func() (context.Context, bool)) chatGPTWebLoginTaskResult {
+func (op *webCredentialWork) executeChatGPTWebLogin(ctx context.Context, input chatGPTWebLoginInput, executor chatGPTWebManagementExecutor, beginCommit func() (context.Context, bool)) chatGPTWebLoginTaskResult {
+	manager := op.owner.manager
 	result := chatGPTWebLoginTaskResult{
 		Line:   input.Line,
 		Email:  input.Email,
 		Status: chatGPTWebLoginResultFailed,
+	}
+	if !op.current() {
+		result.ErrorCategory = "credential_changed"
+		result.Error = editConflict
+		result.HTTPStatus = http.StatusConflict
+		return result
 	}
 	operationCtx, releaseOperation, errOperation := executor.BeginLoginOperation(ctx, input.Email)
 	if errOperation != nil {
@@ -429,7 +391,7 @@ func (h *Handler) executeChatGPTWebLogin(ctx context.Context, input chatGPTWebLo
 			return canceledChatGPTWebLoginTaskResult(input)
 		}
 		var errPersist error
-		installed, errPersist = h.persistChatGPTWebLoginCredential(persistCtx, manager, fileName, credential, existing, errLogin)
+		installed, errPersist = op.persistChatGPTWebLoginCredential(persistCtx, fileName, credential, existing, errLogin)
 		if errPersist != nil {
 			outcome, explicit := coreauth.SaveOutcomeFromError(errPersist)
 			// A committed post-auth hook does not imply that manager registration completed.
@@ -458,7 +420,7 @@ func (h *Handler) executeChatGPTWebLogin(ctx context.Context, input chatGPTWebLo
 				result.ErrorCategory = "credential_ambiguous"
 				result.Error = "multiple chatgpt web credentials use this email"
 				result.HTTPStatus = http.StatusConflict
-			} else if errors.Is(errPersist, coreauth.ErrAuthAlreadyExists) || errors.Is(errPersist, errChatGPTWebCredentialChanged) {
+			} else if errors.Is(errPersist, coreauth.ErrAuthAlreadyExists) || credentialOwnerChanged(errPersist) || errors.Is(errPersist, errChatGPTWebCredentialChanged) {
 				result.ErrorCategory = "credential_changed"
 				result.Error = "credential changed while login was running"
 				result.HTTPStatus = http.StatusConflict

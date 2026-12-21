@@ -607,8 +607,11 @@ func (h *Handler) authByIndex(authIndex string) *coreauth.Auth {
 }
 
 func (h *Handler) apiCallTransport(auth *coreauth.Auth) http.RoundTripper {
+	return apiCallTransportFor(h.currentConfig(), auth)
+}
+
+func apiCallTransportFor(cfg *config.Config, auth *coreauth.Auth) http.RoundTripper {
 	var proxyCandidates []string
-	cfg := h.currentConfig()
 	if auth != nil {
 		if proxyStr := auth.EffectiveProxyURL(); proxyStr != "" {
 			proxyCandidates = append(proxyCandidates, proxyStr)

@@ -604,11 +604,9 @@ func TestExecuteChatGPTWebLoginBypassesNormalProxyResolutionWhenDedicatedProxyEn
 		Email:    "dedicated-proxy@example.com",
 		Password: "password",
 	}
-	result := handler.executeChatGPTWebLogin(
+	result := handler.webCredentialWork().executeChatGPTWebLogin(
 		t.Context(),
-		input,
-		executor,
-		manager,
+		input, executor,
 		func() (context.Context, bool) { return t.Context(), true },
 	)
 	if result.Status != chatGPTWebLoginResultSuccess {
@@ -1236,7 +1234,7 @@ func TestChatGPTWebLoginTaskShutdownClassifiesPersistenceOutcome(t *testing.T) {
 				credential := activeChatGPTWebManagementTestCredential(chatgptwebauth.LoginInput{
 					Email: test.email, Password: "old-password", TOTPSecret: "JBSWY3DPEHPK3PXP",
 				})
-				if _, errPersist := h.persistChatGPTWebLoginCredential(t.Context(), manager, chatGPTWebCredentialFileName(test.email), credential, nil, nil); errPersist != nil {
+				if _, errPersist := h.webCredentialWork().persistChatGPTWebLoginCredential(t.Context(), chatGPTWebCredentialFileName(test.email), credential, nil, nil); errPersist != nil {
 					t.Fatalf("persist existing credential: %v", errPersist)
 				}
 			}
@@ -1671,7 +1669,7 @@ func TestExecuteChatGPTWebLoginPersistsTerminalCredentialAfterDeadline(t *testin
 		TOTPSecret: "JBSWY3DPEHPK3PXP",
 	}
 
-	result := h.executeChatGPTWebLogin(ctx, input, executor, manager, func() (context.Context, bool) {
+	result := h.webCredentialWork().executeChatGPTWebLogin(ctx, input, executor, func() (context.Context, bool) {
 		return context.Background(), true
 	})
 
@@ -1702,7 +1700,7 @@ func TestReloginChatGPTWebAuthUsesExecutorAndReturnsSafeLifecycle(t *testing.T) 
 		LifecycleReason:    "invalid_grant",
 		LifecycleUpdatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
-	installed, errPersist := h.persistChatGPTWebLoginCredential(t.Context(), manager, chatGPTWebCredentialFileName(initial.Email), initial, nil, nil)
+	installed, errPersist := h.webCredentialWork().persistChatGPTWebLoginCredential(t.Context(), chatGPTWebCredentialFileName(initial.Email), initial, nil, nil)
 	if errPersist != nil {
 		t.Fatalf("persist initial credential: %v", errPersist)
 	}
@@ -1830,7 +1828,7 @@ func TestReloginChatGPTWebAuthHoldsProxyBindingLease(t *testing.T) {
 		Password:   "password",
 		TOTPSecret: "JBSWY3DPEHPK3PXP",
 	})
-	installed, errPersist := h.persistChatGPTWebLoginCredential(t.Context(), manager, chatGPTWebCredentialFileName(credential.Email), credential, nil, nil)
+	installed, errPersist := h.webCredentialWork().persistChatGPTWebLoginCredential(t.Context(), chatGPTWebCredentialFileName(credential.Email), credential, nil, nil)
 	if errPersist != nil {
 		t.Fatalf("persist initial credential: %v", errPersist)
 	}
@@ -1864,13 +1862,13 @@ func TestReloginChatGPTWebAuthHoldsProxyBindingLease(t *testing.T) {
 
 func TestReloginChatGPTWebAuthStopsWithHandlerShutdown(t *testing.T) {
 	executor := &chatGPTWebManagementTestExecutor{}
-	h, manager, _ := newChatGPTWebManagementTestHandler(t, executor)
+	h, _, _ := newChatGPTWebManagementTestHandler(t, executor)
 	credential := activeChatGPTWebManagementTestCredential(chatgptwebauth.LoginInput{
 		Email:      "manual-shutdown@example.com",
 		Password:   "password",
 		TOTPSecret: "JBSWY3DPEHPK3PXP",
 	})
-	installed, errPersist := h.persistChatGPTWebLoginCredential(t.Context(), manager, chatGPTWebCredentialFileName(credential.Email), credential, nil, nil)
+	installed, errPersist := h.webCredentialWork().persistChatGPTWebLoginCredential(t.Context(), chatGPTWebCredentialFileName(credential.Email), credential, nil, nil)
 	if errPersist != nil {
 		t.Fatalf("persist initial credential: %v", errPersist)
 	}
@@ -1911,7 +1909,7 @@ func TestReloginChatGPTWebAuthStopsWithHandlerShutdown(t *testing.T) {
 
 func TestReloginChatGPTWebAuthReturnsFastCapacityBackpressure(t *testing.T) {
 	executor := &chatGPTWebManagementTestExecutor{}
-	h, manager, authDir := newChatGPTWebManagementTestHandler(t, executor)
+	h, _, authDir := newChatGPTWebManagementTestHandler(t, executor)
 	limit := 1
 	if errConfig := h.SetConfig(&config.Config{
 		AuthDir: authDir,
@@ -1925,8 +1923,8 @@ func TestReloginChatGPTWebAuthReturnsFastCapacityBackpressure(t *testing.T) {
 		credential := activeChatGPTWebManagementTestCredential(chatgptwebauth.LoginInput{
 			Email: email, Password: "password", TOTPSecret: "JBSWY3DPEHPK3PXP",
 		})
-		installed, errPersist := h.persistChatGPTWebLoginCredential(
-			t.Context(), manager, chatGPTWebCredentialFileName(email), credential, nil, nil,
+		installed, errPersist := h.webCredentialWork().persistChatGPTWebLoginCredential(
+			t.Context(), chatGPTWebCredentialFileName(email), credential, nil, nil,
 		)
 		if errPersist != nil {
 			t.Fatalf("persist %s: %v", email, errPersist)
@@ -2040,7 +2038,7 @@ func TestChatGPTWebReloginOperationLocationPreservesManagementPrefix(t *testing.
 
 func TestChatGPTWebReloginOperationIsDurableIdempotentAndQueryable(t *testing.T) {
 	executor := &chatGPTWebManagementTestExecutor{}
-	h, manager, authDir := newChatGPTWebManagementTestHandler(t, executor)
+	h, _, authDir := newChatGPTWebManagementTestHandler(t, executor)
 	journalPath := configureChatGPTWebManualReloginJournalForTest(t, h)
 	limit := 1
 	if errConfig := h.SetConfig(&config.Config{
@@ -2055,8 +2053,8 @@ func TestChatGPTWebReloginOperationIsDurableIdempotentAndQueryable(t *testing.T)
 		credential := activeChatGPTWebManagementTestCredential(chatgptwebauth.LoginInput{
 			Email: email, Password: "operation-password", TOTPSecret: "JBSWY3DPEHPK3PXP",
 		})
-		installed, errPersist := h.persistChatGPTWebLoginCredential(
-			t.Context(), manager, chatGPTWebCredentialFileName(email), credential, nil, nil,
+		installed, errPersist := h.webCredentialWork().persistChatGPTWebLoginCredential(
+			t.Context(), chatGPTWebCredentialFileName(email), credential, nil, nil,
 		)
 		if errPersist != nil {
 			t.Fatalf("persist %s: %v", email, errPersist)
@@ -2205,7 +2203,7 @@ func TestChatGPTWebReloginOperationIsDurableIdempotentAndQueryable(t *testing.T)
 
 func TestChatGPTWebReloginOperationShutdownCancelsWorkerWithoutLeakingAdmission(t *testing.T) {
 	executor := &chatGPTWebManagementTestExecutor{}
-	h, manager, authDir := newChatGPTWebManagementTestHandler(t, executor)
+	h, _, authDir := newChatGPTWebManagementTestHandler(t, executor)
 	configureChatGPTWebManualReloginJournalForTest(t, h)
 	limit := 1
 	if errConfig := h.SetConfig(&config.Config{
@@ -2219,8 +2217,8 @@ func TestChatGPTWebReloginOperationShutdownCancelsWorkerWithoutLeakingAdmission(
 	credential := activeChatGPTWebManagementTestCredential(chatgptwebauth.LoginInput{
 		Email: "manual-operation-shutdown@example.com", Password: "password", TOTPSecret: "JBSWY3DPEHPK3PXP",
 	})
-	installed, errPersist := h.persistChatGPTWebLoginCredential(
-		t.Context(), manager, chatGPTWebCredentialFileName(credential.Email), credential, nil, nil,
+	installed, errPersist := h.webCredentialWork().persistChatGPTWebLoginCredential(
+		t.Context(), chatGPTWebCredentialFileName(credential.Email), credential, nil, nil,
 	)
 	if errPersist != nil {
 		t.Fatalf("persist credential: %v", errPersist)
@@ -2287,8 +2285,8 @@ func TestChatGPTWebReloginOperationReconcilesMissingCredentialAfterRestart(t *te
 	credential := activeChatGPTWebManagementTestCredential(chatgptwebauth.LoginInput{
 		Email: "restart-operation@example.com", Password: "password", TOTPSecret: "JBSWY3DPEHPK3PXP",
 	})
-	installed, errPersist := firstHandler.persistChatGPTWebLoginCredential(
-		t.Context(), firstManager, chatGPTWebCredentialFileName(credential.Email), credential, nil, nil,
+	installed, errPersist := firstHandler.webCredentialWork().persistChatGPTWebLoginCredential(
+		t.Context(), chatGPTWebCredentialFileName(credential.Email), credential, nil, nil,
 	)
 	if errPersist != nil {
 		t.Fatalf("persist credential: %v", errPersist)
@@ -2360,8 +2358,8 @@ func TestChatGPTWebReloginOperationJournalIgnoresTruncatedTail(t *testing.T) {
 	credential := activeChatGPTWebManagementTestCredential(chatgptwebauth.LoginInput{
 		Email: "truncated-operation@example.com", Password: "password", TOTPSecret: "JBSWY3DPEHPK3PXP",
 	})
-	installed, errPersist := h.persistChatGPTWebLoginCredential(
-		t.Context(), manager, chatGPTWebCredentialFileName(credential.Email), credential, nil, nil,
+	installed, errPersist := h.webCredentialWork().persistChatGPTWebLoginCredential(
+		t.Context(), chatGPTWebCredentialFileName(credential.Email), credential, nil, nil,
 	)
 	if errPersist != nil {
 		t.Fatalf("persist credential: %v", errPersist)
@@ -2420,19 +2418,19 @@ func TestChatGPTWebReloginOperationJournalIgnoresTruncatedTail(t *testing.T) {
 
 func TestChatGPTWebMutationClassifiesCredentialSnapshotFailure(t *testing.T) {
 	executor := &chatGPTWebManagementTestExecutor{}
-	h, manager, store := newChatGPTWebManagementFailingListTestHandler(t, executor)
+	h, _, store := newChatGPTWebManagementFailingListTestHandler(t, executor)
 	store.fail.Store(true)
 
-	login := h.executeChatGPTWebLogin(t.Context(), chatGPTWebLoginInput{
+	login := h.webCredentialWork().executeChatGPTWebLogin(t.Context(), chatGPTWebLoginInput{
 		Line: 1, Email: "login@example.com", Password: "password",
-	}, executor, manager, nil)
+	}, executor, nil)
 	if login.ErrorCategory != "credential_lookup_failed" || login.HTTPStatus != http.StatusServiceUnavailable {
 		t.Fatalf("login result = %+v", login)
 	}
 
-	imported := h.executeChatGPTWebImport(t.Context(), chatGPTWebImportInput{
+	imported := h.webCredentialWork().executeChatGPTWebImport(t.Context(), chatGPTWebImportInput{
 		file: "import.json", data: []byte(`{"email":"import@example.com","access_token":"access"}`),
-	}, executor, manager, nil)
+	}, nil)
 	if imported.ErrorCategory != "credential_lookup_failed" || imported.HTTPStatus != http.StatusServiceUnavailable {
 		t.Fatalf("import result = %+v", imported)
 	}

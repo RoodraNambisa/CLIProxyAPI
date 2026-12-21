@@ -30,16 +30,16 @@ func TestWebSettingsUseOneRuntimeOwner(t *testing.T) {
 func TestWebImportReadsPublishedMaintenancePolicy(t *testing.T) {
 	h, _, _ := newChatGPTWebManagementTestHandler(t, &chatGPTWebManagementTestExecutor{})
 	credential := &chatgptwebauth.Credential{}
-	plan := h.chatGPTWebImportMaintenancePlan(credential, false)
+	plan := h.webCredentialWork().chatGPTWebImportMaintenancePlan(credential, false)
 	enabled := !plan.refreshAccount
 	h.settings.draft.ChatGPTWeb.Import.RefreshAccountInfoAfterUpload = &enabled
-	if got := h.chatGPTWebImportMaintenancePlan(credential, false); got != plan {
+	if got := h.webCredentialWork().chatGPTWebImportMaintenancePlan(credential, false); got != plan {
 		t.Fatal("unpublished import settings changed the plan")
 	}
 	if err := h.SetConfig(h.settings.draft); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.chatGPTWebImportMaintenancePlan(credential, false); got.refreshAccount != enabled {
+	if got := h.webCredentialWork().chatGPTWebImportMaintenancePlan(credential, false); got.refreshAccount != enabled {
 		t.Fatal("published settings not applied")
 	}
 }

@@ -31,7 +31,7 @@ func TestManualReloginPersistenceWithConcurrentFileChanges(t *testing.T) {
 				Email: "persist@example.com", Password: "private-password", TOTPSecret: "JBSWY3DPEHPK3PXP",
 			})
 			credential.LifecycleState = chatgptwebauth.LifecycleReauthRequired
-			installed, errPersist := h.persistChatGPTWebLoginCredential(t.Context(), manager, chatGPTWebCredentialFileName(credential.Email), credential, nil, nil)
+			installed, errPersist := h.webCredentialWork().persistChatGPTWebLoginCredential(t.Context(), chatGPTWebCredentialFileName(credential.Email), credential, nil, nil)
 			if errPersist != nil {
 				t.Fatal(errPersist)
 			}
@@ -131,10 +131,10 @@ func TestManualReloginPersistenceOutcomesAreDurableAndSafe(t *testing.T) {
 			executor := &chatGPTWebManagementTestExecutor{reloginFn: func(_ context.Context, auth *coreauth.Auth) (*coreauth.Auth, bool, error) {
 				return auth.Clone(), test.current, fmt.Errorf("private wrapper %s: %w", secret, test.err)
 			}}
-			h, manager, _ := newChatGPTWebManagementTestHandler(t, executor)
+			h, _, _ := newChatGPTWebManagementTestHandler(t, executor)
 			journalPath := configureChatGPTWebManualReloginJournalForTest(t, h)
 			credential := activeChatGPTWebManagementTestCredential(chatgptwebauth.LoginInput{Email: "outcome@example.com", Password: "private-password"})
-			installed, errPersist := h.persistChatGPTWebLoginCredential(t.Context(), manager, chatGPTWebCredentialFileName(credential.Email), credential, nil, nil)
+			installed, errPersist := h.webCredentialWork().persistChatGPTWebLoginCredential(t.Context(), chatGPTWebCredentialFileName(credential.Email), credential, nil, nil)
 			if errPersist != nil {
 				t.Fatal(errPersist)
 			}
@@ -193,7 +193,7 @@ func TestManualReloginUntypedStoreFailureIsNotAuthenticationFailure(t *testing.T
 	h, manager, _ := newChatGPTWebManagementTestHandler(t, executor)
 	credential := activeChatGPTWebManagementTestCredential(chatgptwebauth.LoginInput{Email: "untyped@example.com", Password: "password"})
 	credential.LifecycleState = chatgptwebauth.LifecycleReauthRequired
-	installed, errPersist := h.persistChatGPTWebLoginCredential(t.Context(), manager, chatGPTWebCredentialFileName(credential.Email), credential, nil, nil)
+	installed, errPersist := h.webCredentialWork().persistChatGPTWebLoginCredential(t.Context(), chatGPTWebCredentialFileName(credential.Email), credential, nil, nil)
 	if errPersist != nil {
 		t.Fatal(errPersist)
 	}
@@ -204,7 +204,7 @@ func TestManualReloginUntypedStoreFailureIsNotAuthenticationFailure(t *testing.T
 		updated.Metadata["lifecycle_state"] = string(chatgptwebauth.LifecycleActive)
 		return manager.UpdateChatGPTWebReloginIfCurrent(ctx, auth, updated)
 	}
-	status, response := h.executeChatGPTWebManualRelogin(t.Context(), installed, executor, manager)
+	status, response, _ := h.webCredentialWork().executeChatGPTWebManualRelogin(t.Context(), installed, executor)
 	if status != http.StatusServiceUnavailable || response["error_category"] != "persist_uncertain" || response["persistence_reason"] != "permission_denied" || response["persistence_outcome"] != "unknown" {
 		t.Fatalf("untyped store failure = %d %+v", status, response)
 	}

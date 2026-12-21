@@ -27,7 +27,7 @@ func TestManualReloginVerificationReasonsSurviveJournalAndAuthSummary(t *testing
 			h, manager, dir := newChatGPTWebManagementTestHandler(t, executor)
 			journalPath := configureChatGPTWebManualReloginJournalForTest(t, h)
 			credential := activeChatGPTWebManagementTestCredential(chatgptwebauth.LoginInput{Email: "fixture@example.com", Password: "private-password", TOTPSecret: "private-totp"})
-			installed, err := h.persistChatGPTWebLoginCredential(t.Context(), manager, "fixture.json", credential, nil, nil)
+			installed, err := h.webCredentialWork().persistChatGPTWebLoginCredential(t.Context(), "fixture.json", credential, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -94,8 +94,8 @@ func TestLoginTaskPreservesPasswordResetReasonAndUpstreamStatus(t *testing.T) {
 		credential.RecordLifecycleFailure(failure)
 		return credential, failure
 	}}
-	h, manager, _ := newChatGPTWebManagementTestHandler(t, executor)
-	result := h.executeChatGPTWebLogin(t.Context(), chatGPTWebLoginInput{Email: "fixture@example.com", Password: "password"}, executor, manager, func() (context.Context, bool) { return t.Context(), true })
+	h, _, _ := newChatGPTWebManagementTestHandler(t, executor)
+	result := h.webCredentialWork().executeChatGPTWebLogin(t.Context(), chatGPTWebLoginInput{Email: "fixture@example.com", Password: "password"}, executor, func() (context.Context, bool) { return t.Context(), true })
 	if result.Status != chatGPTWebLoginResultFailed || result.ErrorCategory != "password_reset_required" || result.UpstreamHTTPStatus != 401 || result.FailureStage != "password_verify" || result.LifecycleState != "interaction_required" {
 		t.Fatalf("login task result = %+v", result)
 	}

@@ -2,7 +2,11 @@ package management
 
 import (
 	"context"
+	"net/http"
 	"sync"
+
+	"github.com/gin-gonic/gin"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
 // A handler always observes the same task managers, even when its first
@@ -43,4 +47,19 @@ func (t *managementTasks) prune() {
 func (t *managementTasks) shutdowns() []func(context.Context) error {
 	t.ready()
 	return []func(context.Context) error{t.logins.shutdown, t.mutations.shutdown, t.identities.shutdown, t.pruning.shutdown}
+}
+
+func acceptCredentialTask(c *gin.Context, op *credentialOperation) bool {
+	if op.current() {
+		return true
+	}
+	c.JSON(http.StatusConflict, gin.H{"error": editConflict, "error_category": "credential_changed"})
+	return false
+}
+
+func taskCommitContext(ctx, lifetime context.Context) context.Context {
+	if info := coreauth.GetRequestInfo(ctx); info != nil {
+		return coreauth.WithRequestInfo(lifetime, info)
+	}
+	return lifetime
 }

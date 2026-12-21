@@ -12,9 +12,10 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
-func (h *Handler) prepareWebConversionSource(ctx context.Context, input chatGPTWebConversionInput, manager *coreauth.Manager) (*chatGPTWebConversionCommit, chatGPTWebMutationTaskResult) {
+func (op *webCredentialWork) prepareWebConversionSource(ctx context.Context, input chatGPTWebConversionInput) (*chatGPTWebConversionCommit, chatGPTWebMutationTaskResult) {
+	manager := op.owner.manager
 	result := chatGPTWebMutationTaskResult{SourceName: input.name, Status: "failed"}
-	storage := h.credentialFiles()
+	storage := op.credentialFiles
 	source := storage.findManagedFileAuthWithManager(input.name, manager)
 	if source == nil {
 		if storage.findManagedAuthWithManager(input.name, manager) != nil {
@@ -61,6 +62,10 @@ func (h *Handler) prepareWebConversionSource(ctx context.Context, input chatGPTW
 		result.HTTPStatus = http.StatusUnprocessableEntity
 		return nil, result
 	}
+	if !op.current() {
+		return nil, changedChatGPTWebConversionSourceResult(result)
+	}
+	ctx = op.writeContext(ctx)
 	source, errUID := ensureCodexCredentialUID(ctx, manager, source, sourceIdentity)
 	if errUID != nil {
 		return nil, failedChatGPTWebConversionSourceUpdate(result, errUID)

@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -112,4 +113,12 @@ func (op credentialOperation) current() bool {
 	}
 	_, revision := op.owner.manager.CredentialStoreSnapshot()
 	return revision == op.storeRevision
+}
+
+func (op *credentialOperation) writeContext(ctx context.Context) context.Context {
+	return op.owner.manager.WithCredentialStoreRevision(ctx, op.storeRevision)
+}
+
+func credentialOwnerChanged(err error) bool {
+	return errors.Is(err, errCredentialOwnerChanged) || errors.Is(err, coreauth.ErrCredentialStoreChanged)
 }

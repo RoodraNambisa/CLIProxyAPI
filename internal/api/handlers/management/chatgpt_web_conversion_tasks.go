@@ -39,7 +39,8 @@ type chatGPTWebConversionInput struct {
 
 // StartChatGPTWebConversionTask starts a Codex-to-Web copy task.
 func (h *Handler) StartChatGPTWebConversionTask(c *gin.Context) {
-	executor, manager, errExecutor := h.chatGPTWebConversionExecutor()
+	op := h.webCredentialWork()
+	executor, errExecutor := webTaskExecutor[chatGPTWebConversionExecutor](op, "credential conversion")
 	if errExecutor != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errExecutor.Error()})
 		return
@@ -58,6 +59,9 @@ func (h *Handler) StartChatGPTWebConversionTask(c *gin.Context) {
 	for index := range inputs {
 		results[index] = chatGPTWebMutationTaskResult{SourceName: inputs[index].name, Status: chatGPTWebLoginResultQueued}
 	}
+	if !acceptCredentialTask(c, &op.credentialOperation) {
+		return
+	}
 	tasks := h.chatGPTWebMutationTaskManager()
 	task, taskCtx, errCreate := tasks.create(chatGPTWebMutationTaskConversion, results)
 	if errCreate != nil {
@@ -69,7 +73,7 @@ func (h *Handler) StartChatGPTWebConversionTask(c *gin.Context) {
 		return
 	}
 	taskCtx = PopulateAuthContext(taskCtx, c)
-	go h.runChatGPTWebConversionTask(taskCtx, task.ID, inputs, executor, manager)
+	go op.runChatGPTWebConversionTask(taskCtx, task.ID, inputs, executor)
 	c.JSON(http.StatusAccepted, task)
 }
 
@@ -165,58 +169,24 @@ func readChatGPTWebConversionInputs(c *gin.Context) ([]chatGPTWebConversionInput
 	return inputs, nil
 }
 
-func (h *Handler) runChatGPTWebConversionTask(ctx context.Context, taskID string, inputs []chatGPTWebConversionInput, executor chatGPTWebConversionExecutor, manager *coreauth.Manager) {
-	tasks := h.chatGPTWebMutationTaskManager()
-	if !tasks.start(chatGPTWebMutationTaskConversion, taskID) {
-		tasks.finish(chatGPTWebMutationTaskConversion, taskID, true)
-		return
-	}
-	jobs := make(chan int)
-	var workers sync.WaitGroup
-	workerCount := min(chatGPTWebConversionTaskWorkers, len(inputs))
-	workers.Add(workerCount)
-	for range workerCount {
-		go func() {
-			defer workers.Done()
-			for index := range jobs {
-				if !tasks.acquireConversionSlot(ctx) {
-					tasks.setResult(chatGPTWebMutationTaskConversion, taskID, index, canceledChatGPTWebConversionResult(inputs[index]))
-					continue
-				}
-				if !tasks.markRunning(chatGPTWebMutationTaskConversion, taskID, index) {
-					tasks.releaseConversionSlot()
-					continue
-				}
-				result := h.executeChatGPTWebConversion(ctx, inputs[index], executor, manager, func() (context.Context, bool) {
-					if !tasks.beginCommit(chatGPTWebMutationTaskConversion, taskID, index) {
-						return nil, false
-					}
-					commitCtx := tasks.lifecycleContext()
-					if requestInfo := coreauth.GetRequestInfo(ctx); requestInfo != nil {
-						commitCtx = coreauth.WithRequestInfo(commitCtx, requestInfo)
-					}
-					return commitCtx, true
-				})
-				tasks.setResult(chatGPTWebMutationTaskConversion, taskID, index, result)
-				tasks.releaseConversionSlot()
-			}
-		}()
-	}
-sendLoop:
-	for index := range inputs {
-		select {
-		case jobs <- index:
-		case <-ctx.Done():
-			break sendLoop
-		}
-	}
-	close(jobs)
-	workers.Wait()
-	tasks.finish(chatGPTWebMutationTaskConversion, taskID, ctx.Err() != nil)
+func (op *webCredentialWork) runChatGPTWebConversionTask(ctx context.Context, taskID string, inputs []chatGPTWebConversionInput, executor chatGPTWebConversionExecutor) {
+
+	op.runBatch(ctx, taskID, len(inputs), webMutationBatch{
+		kind: chatGPTWebMutationTaskConversion, workers: chatGPTWebConversionTaskWorkers,
+		acquire: op.mutations.acquireConversionSlot, release: op.mutations.releaseConversionSlot,
+		canceled: func(index int) chatGPTWebMutationTaskResult { return canceledChatGPTWebConversionResult(inputs[index]) },
+		execute: func(index int, begin func() (context.Context, bool)) chatGPTWebMutationTaskResult {
+			return op.executeChatGPTWebConversion(ctx, inputs[index], executor, begin)
+		},
+	})
 }
 
-func (h *Handler) executeChatGPTWebConversion(ctx context.Context, input chatGPTWebConversionInput, executor chatGPTWebConversionExecutor, manager *coreauth.Manager, beginCommit func() (context.Context, bool)) chatGPTWebMutationTaskResult {
-	commit, result := h.prepareWebConversionSource(ctx, input, manager)
+func (op *webCredentialWork) executeChatGPTWebConversion(ctx context.Context, input chatGPTWebConversionInput, executor chatGPTWebConversionExecutor, beginCommit func() (context.Context, bool)) chatGPTWebMutationTaskResult {
+	manager := op.owner.manager
+	if !op.current() {
+		return changedChatGPTWebConversionSourceResult(chatGPTWebMutationTaskResult{SourceName: input.name, Status: "failed"})
+	}
+	commit, result := op.prepareWebConversionSource(ctx, input)
 	if commit == nil {
 		return result
 	}
@@ -274,13 +244,13 @@ func (h *Handler) executeChatGPTWebConversion(ctx context.Context, input chatGPT
 	if !allowed {
 		return canceledChatGPTWebConversionResult(input)
 	}
-	unlockDependency, errDependencyLock := h.credentialResources().dependencies.lock(commitCtx)
+	unlockDependency, errDependencyLock := op.resources.dependencies.lock(commitCtx)
 	if errDependencyLock != nil {
 		return canceledChatGPTWebConversionResult(input)
 	}
 	defer unlockDependency()
-	installed, errMutation := h.commitChatGPTWebConversion(commitCtx, manager, commit)
-	if errors.Is(errMutation, errChatGPTWebConversionSourceChanged) {
+	installed, errMutation := op.commitChatGPTWebConversion(commitCtx, commit)
+	if credentialOwnerChanged(errMutation) || errors.Is(errMutation, errChatGPTWebConversionSourceChanged) {
 		return changedChatGPTWebConversionSourceResult(result)
 	}
 	if errors.Is(errMutation, errChatGPTWebCredentialChanged) || errors.Is(errMutation, coreauth.ErrAuthAlreadyExists) || errors.Is(errMutation, coreauth.ErrChatGPTWebEmailAlreadyExists) {
@@ -321,10 +291,15 @@ func (commit *chatGPTWebConversionCommit) matchesSource(source *coreauth.Auth) b
 		(commit.generation == "" || strings.TrimSpace(source.Attributes[coreauth.SourceHashAttributeKey]) == commit.generation)
 }
 
-func (h *Handler) commitChatGPTWebConversion(commitCtx context.Context, manager *coreauth.Manager, commit *chatGPTWebConversionCommit) (*coreauth.Auth, error) {
+func (op *webCredentialWork) commitChatGPTWebConversion(commitCtx context.Context, commit *chatGPTWebConversionCommit) (*coreauth.Auth, error) {
+	manager := op.owner.manager
+	commitCtx = op.writeContext(commitCtx)
 	credential, existing, fileName, sourceUID := commit.credential, commit.existing, commit.fileName, commit.sourceUID
 	var installed *coreauth.Auth
 	errMutation := manager.WithChatGPTWebDependencyMutation(commitCtx, func(lockedCtx context.Context) error {
+		if !op.current() {
+			return errCredentialOwnerChanged
+		}
 		currentSource, sourceExists := manager.GetByID(commit.sourceID)
 		if !sourceExists || !commit.matchesSource(currentSource) {
 			return errChatGPTWebConversionSourceChanged
@@ -373,11 +348,11 @@ func (h *Handler) commitChatGPTWebConversion(commitCtx context.Context, manager 
 			chatGPTWebDependencyReservationRenewInterval,
 		)
 		var errPersist error
-		installed, errPersist = h.persistConvertedChatGPTWebCredential(lockedCtx, manager, credential, reservedSource, existing)
+		installed, errPersist = op.persistConvertedChatGPTWebCredential(lockedCtx, credential, reservedSource, existing)
 		errLease := stopReservationLease()
 		if errPersist != nil {
 			outcome, explicit := coreauth.SaveOutcomeFromError(errPersist)
-			knownNoWrite := errors.Is(errPersist, errChatGPTWebCredentialChanged) || errors.Is(errPersist, coreauth.ErrAuthAlreadyExists) || errors.Is(errPersist, coreauth.ErrChatGPTWebEmailAlreadyExists)
+			knownNoWrite := credentialOwnerChanged(errPersist) || errors.Is(errPersist, errChatGPTWebCredentialChanged) || errors.Is(errPersist, coreauth.ErrAuthAlreadyExists) || errors.Is(errPersist, coreauth.ErrChatGPTWebEmailAlreadyExists)
 			if explicit && outcome == coreauth.SaveOutcomeRolledBack || knownNoWrite {
 				if errRelease := manager.ReleaseChatGPTWebDependentReservation(lockedCtx, reservedSource.ID, sourceUID, reservation, time.Now()); errRelease != nil {
 					log.WithError(errRelease).WithField("source_auth_id", reservedSource.ID).Warn("failed to release rolled-back ChatGPT Web conversion reservation")
@@ -602,9 +577,13 @@ func codexSourceTokenNeedsRefresh(accessToken, expired string, now time.Time) bo
 	return false
 }
 
-func (h *Handler) persistConvertedChatGPTWebCredential(ctx context.Context, manager *coreauth.Manager, credential *chatgptwebauth.Credential, source, existing *coreauth.Auth) (*coreauth.Auth, error) {
+func (op *credentialOperation) persistConvertedChatGPTWebCredential(ctx context.Context, credential *chatgptwebauth.Credential, source, existing *coreauth.Auth) (*coreauth.Auth, error) {
+	manager := op.owner.manager
 	if credential == nil || manager == nil || source == nil {
 		return nil, errors.New("linked credential persistence is unavailable")
+	}
+	if !op.current() {
+		return nil, errCredentialOwnerChanged
 	}
 	now := time.Now().UTC()
 	metadata := make(map[string]any)
@@ -678,10 +657,13 @@ func (h *Handler) persistConvertedChatGPTWebCredential(ctx context.Context, mana
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}
-	if hook := h.credentialHooks().postAuth; hook != nil {
+	if hook := op.hooks.postAuth; hook != nil {
 		if errHook := hook(ctx, record); errHook != nil {
 			return nil, errHook
 		}
+	}
+	if !op.current() {
+		return nil, errCredentialOwnerChanged
 	}
 	return manager.RegisterIfAbsent(ctx, record)
 }

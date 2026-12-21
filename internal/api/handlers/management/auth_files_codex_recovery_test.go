@@ -900,7 +900,7 @@ func TestCodexRecoveryConversionBindsStoreAndBlocksLostResponse(t *testing.T) {
 				}
 				return nil, &codex.RefreshOutcomeUnknownError{Stage: "transport"}
 			}})
-			if _, err = h.refreshCodexAgentIdentitySource(t.Context(), manager, current); !codex.RefreshOutcomeUnknown(err) {
+			if _, err = h.identityConversion().refreshCodexAgentIdentitySource(t.Context(), current); !codex.RefreshOutcomeUnknown(err) {
 				t.Fatal(err)
 			}
 			latest, _ := manager.GetByID(current.ID)
@@ -910,7 +910,7 @@ func TestCodexRecoveryConversionBindsStoreAndBlocksLostResponse(t *testing.T) {
 					t.Fatal(s)
 				}
 			}
-			if _, err = h.refreshCodexAgentIdentitySource(t.Context(), manager, latest); err == nil || calls.Load() != 1 {
+			if _, err = h.identityConversion().refreshCodexAgentIdentitySource(t.Context(), latest); err == nil || calls.Load() != 1 {
 				t.Fatal("replayed after lost response")
 			}
 			after, err := os.ReadFile(path)
@@ -938,7 +938,7 @@ func TestCodexRecoveryConversionRejectsReplacementDuringExchange(t *testing.T) {
 	}})
 	done := make(chan error, 1)
 	go func() {
-		_, errRefresh := h.refreshCodexAgentIdentitySource(t.Context(), manager, current)
+		_, errRefresh := h.identityConversion().refreshCodexAgentIdentitySource(t.Context(), current)
 		done <- errRefresh
 	}()
 	select {

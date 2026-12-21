@@ -3,8 +3,6 @@ package management
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,7 +41,8 @@ type codexAgentIdentityConversionInput struct {
 
 // StartCodexAgentIdentityConversionTask starts a bounded asynchronous conversion task.
 func (h *Handler) StartCodexAgentIdentityConversionTask(c *gin.Context) {
-	manager := h.coreAuthRuntimeManager()
+	op := h.identityConversion()
+	manager := op.owner.manager
 	if manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
@@ -64,6 +63,9 @@ func (h *Handler) StartCodexAgentIdentityConversionTask(c *gin.Context) {
 			clearCodexAgentIdentityInputs(inputs)
 		}
 	}()
+	if !acceptCredentialTask(c, &op.credentialOperation) {
+		return
+	}
 	results := make([]codexAgentIdentityTaskResult, len(inputs))
 	for index := range inputs {
 		results[index] = codexAgentIdentityTaskResult{
@@ -73,7 +75,7 @@ func (h *Handler) StartCodexAgentIdentityConversionTask(c *gin.Context) {
 			Status:     agentIdentityItemQueued,
 		}
 	}
-	tasks := h.codexAgentIdentityTaskManager()
+	tasks := op.tasks
 	task, taskCtx, errCreate := tasks.create(results)
 	if errCreate != nil {
 		status := http.StatusTooManyRequests
@@ -85,7 +87,7 @@ func (h *Handler) StartCodexAgentIdentityConversionTask(c *gin.Context) {
 	}
 	taskCtx = PopulateAuthContext(taskCtx, c)
 	handedOff = true
-	go h.runCodexAgentIdentityConversionTask(taskCtx, task.ID, inputs, manager)
+	go op.runCodexAgentIdentityConversionTask(taskCtx, task.ID, inputs)
 	c.JSON(http.StatusAccepted, task)
 }
 
@@ -345,9 +347,19 @@ func normalizeCodexAuthModeTarget(value string) (string, error) {
 	}
 }
 
-func (h *Handler) runCodexAgentIdentityConversionTask(ctx context.Context, taskID string, inputs []codexAgentIdentityConversionInput, manager *coreauth.Manager) {
+type identityConversion struct {
+	credentialOperation
+	tasks   *codexAgentIdentityTaskManager
+	baseURL string
+}
+
+func (h *Handler) identityConversion() *identityConversion {
+	return &identityConversion{credentialOperation: h.credentialOperation(), tasks: h.codexAgentIdentityTaskManager(), baseURL: h.codexAgentIdentityBaseURL()}
+}
+
+func (op *identityConversion) runCodexAgentIdentityConversionTask(ctx context.Context, taskID string, inputs []codexAgentIdentityConversionInput) {
 	defer clearCodexAgentIdentityInputs(inputs)
-	tasks := h.codexAgentIdentityTaskManager()
+	tasks := op.tasks
 	if !tasks.start(taskID) {
 		tasks.finish(taskID, true)
 		return
@@ -368,7 +380,7 @@ func (h *Handler) runCodexAgentIdentityConversionTask(ctx context.Context, taskI
 					tasks.releaseSlot()
 					continue
 				}
-				result := h.convertCodexAgentIdentity(ctx, taskID, index, inputs[index], manager)
+				result := op.convertCodexAgentIdentity(ctx, taskID, index, inputs[index])
 				tasks.setResult(taskID, index, result)
 				tasks.releaseSlot()
 			}
@@ -387,7 +399,8 @@ sendLoop:
 	tasks.finish(taskID, ctx.Err() != nil)
 }
 
-func (h *Handler) convertCodexAgentIdentity(ctx context.Context, taskID string, index int, input codexAgentIdentityConversionInput, manager *coreauth.Manager) codexAgentIdentityTaskResult {
+func (op *identityConversion) convertCodexAgentIdentity(ctx context.Context, taskID string, index int, input codexAgentIdentityConversionInput) codexAgentIdentityTaskResult {
+	manager := op.owner.manager
 	result := codexAgentIdentityTaskResult{
 		SourceName:      input.sourceName,
 		TargetMode:      input.targetMode,
@@ -395,10 +408,13 @@ func (h *Handler) convertCodexAgentIdentity(ctx context.Context, taskID string, 
 		ProgressPercent: 5,
 		Status:          agentIdentityItemFailed,
 	}
-	tasks := h.codexAgentIdentityTaskManager()
+	if !op.current() {
+		return failedAgentIdentityResult(result, "source_changed", editConflict)
+	}
+	tasks := op.tasks
 	var source *coreauth.Auth
 	if input.name != "" {
-		source = h.credentialFiles().findManagedFileAuthWithManager(input.name, manager)
+		source = op.credentialFiles.findManagedFileAuthWithManager(input.name, manager)
 		if source == nil {
 			return failedAgentIdentityResult(result, "source_not_found", "source credential does not exist")
 		}
@@ -420,20 +436,20 @@ func (h *Handler) convertCodexAgentIdentity(ctx context.Context, taskID string, 
 			return result
 		}
 		if result.TargetMode == codexauth.OAuthAuthMode {
-			return h.convertCodexCredentialToOAuth(ctx, taskID, index, input, result, source, manager)
+			return op.convertCodexCredentialToOAuth(ctx, taskID, index, input, result, source)
 		}
 	} else {
 		result.SourceMode = codexauth.OAuthAuthMode
 		tasks.updateModes(taskID, index, result.SourceMode, result.TargetMode)
 	}
-	return h.convertCodexCredentialToAgentIdentity(ctx, taskID, index, input, result, source, manager)
+	return op.convertCodexCredentialToAgentIdentity(ctx, taskID, index, input, result, source)
 }
 
-func (h *Handler) convertCodexCredentialToOAuth(ctx context.Context, taskID string, index int, input codexAgentIdentityConversionInput, result codexAgentIdentityTaskResult, source *coreauth.Auth, manager *coreauth.Manager) codexAgentIdentityTaskResult {
+func (op *identityConversion) convertCodexCredentialToOAuth(ctx context.Context, taskID string, index int, input codexAgentIdentityConversionInput, result codexAgentIdentityTaskResult, source *coreauth.Auth) codexAgentIdentityTaskResult {
 	if source == nil || !codexauth.OAuthModeAvailable(source.Metadata, time.Now()) {
 		return failedAgentIdentityResult(result, "oauth_material_missing", "credential has no usable OAuth token or refresh token")
 	}
-	tasks := h.codexAgentIdentityTaskManager()
+	tasks := op.tasks
 	accessToken := strings.TrimSpace(stringValue(source.Metadata, "access_token"))
 	refreshToken := strings.TrimSpace(stringValue(source.Metadata, "refresh_token"))
 	if accessToken == "" || codexSourceTokenNeedsRefresh(accessToken, stringValue(source.Metadata, "expired"), time.Now()) {
@@ -443,7 +459,7 @@ func (h *Handler) convertCodexCredentialToOAuth(ctx context.Context, taskID stri
 		if !tasks.updateStage(taskID, index, "refreshing_token", 35) {
 			return canceledAgentIdentityResult(input)
 		}
-		refreshed, errRefresh := h.refreshCodexAgentIdentitySource(ctx, manager, source)
+		refreshed, errRefresh := op.refreshCodexAgentIdentitySource(ctx, source)
 		if errRefresh != nil {
 			return failedAgentIdentityResultWithSecret(result, "token_refresh_failed", errRefresh, accessToken, refreshToken)
 		}
@@ -458,7 +474,7 @@ func (h *Handler) convertCodexCredentialToOAuth(ctx context.Context, taskID stri
 	}
 	metadata := cloneStringAnyMap(source.Metadata)
 	metadata["auth_mode"] = codexauth.OAuthAuthMode
-	installed, errPersist := h.persistCodexAuthModeUpdate(agentIdentityCommitContext(tasks, ctx), manager, source, metadata)
+	installed, errPersist := op.persistCodexAuthModeUpdate(taskCommitContext(ctx, tasks.lifecycleContext()), source, metadata)
 	if errPersist != nil {
 		category := "persist_failed"
 		if errors.Is(errPersist, errAgentIdentitySourceChanged) {
@@ -474,8 +490,9 @@ func (h *Handler) convertCodexCredentialToOAuth(ctx context.Context, taskID stri
 	return result
 }
 
-func (h *Handler) convertCodexCredentialToAgentIdentity(ctx context.Context, taskID string, index int, input codexAgentIdentityConversionInput, result codexAgentIdentityTaskResult, source *coreauth.Auth, manager *coreauth.Manager) codexAgentIdentityTaskResult {
-	tasks := h.codexAgentIdentityTaskManager()
+func (op *identityConversion) convertCodexCredentialToAgentIdentity(ctx context.Context, taskID string, index int, input codexAgentIdentityConversionInput, result codexAgentIdentityTaskResult, source *coreauth.Auth) codexAgentIdentityTaskResult {
+	manager := op.owner.manager
+	tasks := op.tasks
 	if source != nil {
 		if stored, errStored := codexauth.ParseAgentIdentityCredential(source.Metadata); errStored == nil {
 			result.Email = stored.Email
@@ -486,7 +503,7 @@ func (h *Handler) convertCodexCredentialToAgentIdentity(ctx context.Context, tas
 				if !tasks.updateStage(taskID, index, "registering_task", 65) {
 					return canceledAgentIdentityResult(input)
 				}
-				taskIDValue, errTask := registerCodexAgentTaskWithRetry(ctx, h.agentIdentityHTTPClient(source), h.codexAgentIdentityBaseURL(), stored)
+				taskIDValue, errTask := registerCodexAgentTaskWithRetry(ctx, op.agentIdentityHTTPClient(source), op.baseURL, stored)
 				if errTask != nil {
 					return failedAgentIdentityResult(result, "task_registration_failed", sanitizeAgentIdentityTaskError(errTask))
 				}
@@ -495,7 +512,7 @@ func (h *Handler) convertCodexCredentialToAgentIdentity(ctx context.Context, tas
 			if !tasks.beginCommit(taskID, index) {
 				return canceledAgentIdentityResult(input)
 			}
-			installed, _, errPersist := h.persistCodexAgentIdentity(agentIdentityCommitContext(tasks, ctx), manager, source, nil, stored)
+			installed, _, errPersist := op.persistCodexAgentIdentity(taskCommitContext(ctx, tasks.lifecycleContext()), source, nil, stored)
 			if errPersist != nil {
 				category := "persist_failed"
 				if errors.Is(errPersist, errAgentIdentitySourceChanged) {
@@ -522,7 +539,7 @@ func (h *Handler) convertCodexCredentialToAgentIdentity(ctx context.Context, tas
 			if !tasks.updateStage(taskID, index, "refreshing_token", 20) {
 				return canceledAgentIdentityResult(input)
 			}
-			refreshed, errRefresh := h.refreshCodexAgentIdentitySource(ctx, manager, source)
+			refreshed, errRefresh := op.refreshCodexAgentIdentitySource(ctx, source)
 			if errRefresh != nil {
 				return failedAgentIdentityResultWithSecret(result, "token_refresh_failed", errRefresh, accessToken, stringValue(source.Metadata, "refresh_token"))
 			}
@@ -564,14 +581,14 @@ func (h *Handler) convertCodexCredentialToAgentIdentity(ctx context.Context, tas
 	if errKey != nil {
 		return failedAgentIdentityResult(result, "key_generation_failed", "failed to generate Agent Identity key")
 	}
-	client := h.agentIdentityHTTPClient(source)
-	baseURL := h.codexAgentIdentityBaseURL()
+	client := op.agentIdentityHTTPClient(source)
+	baseURL := op.baseURL
 	runtimeID, errRegister := registerCodexAgentIdentityWithRetry(ctx, client, baseURL, accessToken, identity.ChatGPTAccountIsFedRAMP, keyMaterial)
 	if isAgentIdentityRegistrationStatus(errRegister, http.StatusUnauthorized) && source != nil && !sourceRefreshed && strings.TrimSpace(stringValue(source.Metadata, "refresh_token")) != "" {
 		if !tasks.updateStage(taskID, index, "refreshing_token", 45) {
 			return canceledAgentIdentityResult(input)
 		}
-		refreshed, errRefresh := h.refreshCodexAgentIdentitySource(ctx, manager, source)
+		refreshed, errRefresh := op.refreshCodexAgentIdentitySource(ctx, source)
 		if errRefresh != nil {
 			return failedAgentIdentityResultWithSecret(result, "token_refresh_failed", errRefresh, accessToken, stringValue(source.Metadata, "refresh_token"))
 		}
@@ -594,7 +611,7 @@ func (h *Handler) convertCodexCredentialToAgentIdentity(ctx context.Context, tas
 		if !tasks.updateStage(taskID, index, "registering_identity", 50) {
 			return canceledAgentIdentityResult(input)
 		}
-		client = h.agentIdentityHTTPClient(source)
+		client = op.agentIdentityHTTPClient(source)
 		runtimeID, errRegister = registerCodexAgentIdentityWithRetry(ctx, client, baseURL, accessToken, identity.ChatGPTAccountIsFedRAMP, keyMaterial)
 	}
 	if errRegister != nil {
@@ -625,7 +642,7 @@ func (h *Handler) convertCodexCredentialToAgentIdentity(ctx context.Context, tas
 	if !tasks.beginCommit(taskID, index) {
 		return canceledAgentIdentityResult(input)
 	}
-	installed, created, errPersist := h.persistCodexAgentIdentity(agentIdentityCommitContext(tasks, ctx), manager, source, identityMetadata, credential)
+	installed, created, errPersist := op.persistCodexAgentIdentity(taskCommitContext(ctx, tasks.lifecycleContext()), source, identityMetadata, credential)
 	if errPersist != nil {
 		category := "persist_failed"
 		if errors.Is(errPersist, errAgentIdentitySourceChanged) {
@@ -645,23 +662,19 @@ func (h *Handler) convertCodexCredentialToAgentIdentity(ctx context.Context, tas
 	return result
 }
 
-func agentIdentityCommitContext(tasks *codexAgentIdentityTaskManager, requestCtx context.Context) context.Context {
-	commitCtx := tasks.lifecycleContext()
-	if requestInfo := coreauth.GetRequestInfo(requestCtx); requestInfo != nil {
-		commitCtx = coreauth.WithRequestInfo(commitCtx, requestInfo)
-	}
-	return commitCtx
-}
-
-func (h *Handler) refreshCodexAgentIdentitySource(ctx context.Context, manager *coreauth.Manager, expected *coreauth.Auth) (*coreauth.Auth, error) {
+func (op *identityConversion) refreshCodexAgentIdentitySource(ctx context.Context, expected *coreauth.Auth) (*coreauth.Auth, error) {
+	manager := op.owner.manager
 	if manager == nil || expected == nil {
 		return nil, errors.New("Codex source refresh is unavailable")
 	}
 	if strings.TrimSpace(stringValue(expected.Metadata, "refresh_token")) == "" {
 		return nil, errors.New("source credential has no refresh token")
 	}
-	installed, err := manager.RefreshCodexConversionSource(ctx, expected)
-	if errors.Is(err, coreauth.ErrVerificationConflict) {
+	if !op.current() {
+		return nil, errAgentIdentitySourceChanged
+	}
+	installed, err := manager.RefreshCodexConversionSource(op.writeContext(ctx), expected)
+	if credentialOwnerChanged(err) || errors.Is(err, coreauth.ErrVerificationConflict) {
 		return nil, errAgentIdentitySourceChanged
 	}
 	return installed, err
@@ -687,8 +700,8 @@ func registerCodexAgentTaskWithRetry(ctx context.Context, client *http.Client, b
 	return taskID, err
 }
 
-func (h *Handler) agentIdentityHTTPClient(auth *coreauth.Auth) *http.Client {
-	return &http.Client{Transport: h.apiCallTransport(auth)}
+func (op *identityConversion) agentIdentityHTTPClient(auth *coreauth.Auth) *http.Client {
+	return &http.Client{Transport: apiCallTransportFor(op.config, auth)}
 }
 
 func (h *Handler) codexAgentIdentityBaseURL() string {
@@ -702,231 +715,6 @@ func (h *Handler) codexAgentIdentityBaseURL() string {
 		return codexauth.AgentIdentityAuthAPIBaseURL
 	}
 	return baseURL
-}
-
-func (h *Handler) persistCodexAgentIdentity(ctx context.Context, manager *coreauth.Manager, source *coreauth.Auth, baseMetadata map[string]any, credential codexauth.AgentIdentityCredential) (*coreauth.Auth, bool, error) {
-	if manager == nil {
-		return nil, false, errors.New("core auth manager unavailable")
-	}
-	if source != nil {
-		baseMetadata = mergeAgentIdentityOperationalMetadata(source.Metadata, baseMetadata)
-	}
-	metadata := mergeAgentIdentityOperationalMetadata(baseMetadata, codexauth.AgentIdentityMetadata(credential))
-	if source != nil {
-		updated, errUpdate := h.persistCodexAuthModeUpdate(ctx, manager, source, metadata)
-		return updated, false, errUpdate
-	}
-	fileName := agentIdentityCredentialFileName(credential)
-	files := h.credentialFiles()
-	path, _, errPath := files.resolveManagedAuthFilePath(fileName)
-	if errPath != nil {
-		return nil, false, errPath
-	}
-	authID := files.authIDForPath(path)
-	if authID == "" {
-		authID = fileName
-	}
-	disabled, _ := metadata["disabled"].(bool)
-	status := coreauth.StatusActive
-	if disabled {
-		status = coreauth.StatusDisabled
-	}
-	auth := &coreauth.Auth{
-		ID:         authID,
-		Provider:   "codex",
-		FileName:   fileName,
-		Label:      credential.Email,
-		Status:     status,
-		Disabled:   disabled,
-		Attributes: map[string]string{"path": path, "source": path, "plan_type": credential.PlanType},
-		Metadata:   metadata,
-		CreatedAt:  time.Now(),
-		UpdatedAt:  time.Now(),
-	}
-	coreauth.ApplyCustomHeadersFromMetadata(auth)
-	installed, errRegister := manager.RegisterIfAbsent(ctx, auth)
-	if errors.Is(errRegister, coreauth.ErrAuthAlreadyExists) {
-		conflict, exists := manager.GetByID(auth.ID)
-		if exists && conflict != nil && strings.EqualFold(strings.TrimSpace(conflict.Provider), "codex") && strings.EqualFold(agentIdentityAccountKey(conflict.Metadata), agentIdentityAccountKey(metadata)) {
-			merged := mergeAgentIdentityOperationalMetadata(conflict.Metadata, metadata)
-			updated, errUpdate := h.persistCodexAuthModeUpdate(ctx, manager, conflict, merged)
-			return updated, false, errUpdate
-		}
-		return nil, false, errors.New("target credential name is already in use")
-	}
-	if errRegister != nil {
-		return nil, false, errRegister
-	}
-	if installed == nil {
-		return nil, false, errors.New("Agent Identity registration returned no auth")
-	}
-	return installed, true, nil
-}
-
-func (h *Handler) persistCodexAuthModeUpdate(ctx context.Context, manager *coreauth.Manager, expected *coreauth.Auth, metadata map[string]any) (*coreauth.Auth, error) {
-	if manager == nil || expected == nil {
-		return nil, errAgentIdentitySourceChanged
-	}
-	if errCurrent := h.verifyAgentIdentitySourceCurrent(manager, expected); errCurrent != nil {
-		return nil, errCurrent
-	}
-	target := expected.Clone()
-	target.Provider = "codex"
-	target.Metadata = cloneStringAnyMap(metadata)
-	target.Label = firstNonEmptyValue(stringValue(metadata, "email"), target.Label)
-	target.Unavailable = false
-	target.LastError = nil
-	target.StatusMessage = ""
-	target.NextRetryAfter = time.Time{}
-	target.Quota = coreauth.QuotaState{}
-	target.ModelStates = nil
-	if target.Disabled {
-		target.Status = coreauth.StatusDisabled
-	} else {
-		target.Status = coreauth.StatusActive
-	}
-	if target.Attributes == nil {
-		target.Attributes = make(map[string]string)
-	}
-	target.Attributes["plan_type"] = codexauth.EffectivePlanType(metadata)
-	coreauth.ApplyCustomHeadersFromMetadata(target)
-	updateCtx := coreauth.WithForceRuntimeReplacement(coreauth.WithSkipStateCarryForward(ctx))
-	updated, ok, errUpdate := manager.UpdateIfCurrent(updateCtx, expected, target)
-	if errUpdate != nil {
-		return nil, errUpdate
-	}
-	if !ok || updated == nil {
-		return nil, errAgentIdentitySourceChanged
-	}
-	return updated, nil
-}
-
-func (h *Handler) verifyAgentIdentitySourceCurrent(manager *coreauth.Manager, expected *coreauth.Auth) error {
-	if manager == nil || expected == nil {
-		return errAgentIdentitySourceChanged
-	}
-	current, exists := manager.GetByID(expected.ID)
-	if !exists || !agentIdentitySourceMatches(expected, current) {
-		return errAgentIdentitySourceChanged
-	}
-	expectedHash := strings.TrimSpace(expected.Attributes[coreauth.SourceHashAttributeKey])
-	if expectedHash == "" {
-		return errAgentIdentitySourceChanged
-	}
-	data, _, _, errRead := h.credentialFiles().readManagedAuthFile(expected.FileName)
-	if errRead != nil || !coreauth.SourceHashMatchesBytes(expectedHash, data) {
-		return errAgentIdentitySourceChanged
-	}
-	return nil
-}
-
-func agentIdentitySourceMatches(expected, current *coreauth.Auth) bool {
-	if expected == nil || current == nil || expected.ID != current.ID || !strings.EqualFold(strings.TrimSpace(current.Provider), "codex") {
-		return false
-	}
-	expectedHash := strings.TrimSpace(expected.Attributes[coreauth.SourceHashAttributeKey])
-	currentHash := strings.TrimSpace(current.Attributes[coreauth.SourceHashAttributeKey])
-	return expectedHash != "" && expectedHash == currentHash
-}
-
-func agentIdentityAccountKey(metadata map[string]any) string {
-	if accountID := strings.TrimSpace(stringValue(metadata, "chatgpt_account_id")); accountID != "" {
-		return accountID
-	}
-	accessToken := firstNonEmptyValue(stringValue(metadata, "access_token"), stringValue(metadata, "accessToken"))
-	if accessToken != "" {
-		if identity, err := codexauth.ParseAccessTokenIdentity(accessToken); err == nil {
-			if accountID := strings.TrimSpace(firstNonEmptyValue(identity.ChatGPTAccountID, identity.AccountID)); accountID != "" {
-				return accountID
-			}
-		}
-	}
-	return strings.TrimSpace(codexauth.EffectiveChatGPTAccountID(metadata))
-}
-
-func findUniqueManagedCodexAuthByAccount(manager *coreauth.Manager, accountID string) (*coreauth.Auth, error) {
-	if manager == nil || strings.TrimSpace(accountID) == "" {
-		return nil, nil
-	}
-	var match *coreauth.Auth
-	for _, candidate := range manager.AuthsForProviders("codex") {
-		if candidate == nil || !strings.EqualFold(strings.TrimSpace(candidate.Provider), "codex") ||
-			strings.TrimSpace(candidate.Attributes[coreauth.SourceHashAttributeKey]) == "" ||
-			!strings.EqualFold(agentIdentityAccountKey(candidate.Metadata), accountID) {
-			continue
-		}
-		if match != nil && match.ID != candidate.ID {
-			return nil, errors.New("multiple managed Codex credentials match this account; use names to select the target credential")
-		}
-		match = candidate
-	}
-	return match, nil
-}
-
-func mergeAgentIdentityOperationalMetadata(existing, identity map[string]any) map[string]any {
-	merged := make(map[string]any, len(existing)+len(identity))
-	for key, value := range existing {
-		merged[key] = value
-	}
-	for key, value := range identity {
-		merged[key] = value
-	}
-	return merged
-}
-
-func mergeAgentIdentitySourceMetadata(identity *codexauth.AccessTokenIdentity, metadata map[string]any) {
-	if identity == nil {
-		return
-	}
-	if identity.AccountID == "" {
-		identity.AccountID = strings.TrimSpace(stringValue(metadata, "account_id"))
-	}
-	if identity.ChatGPTAccountID == "" {
-		identity.ChatGPTAccountID = strings.TrimSpace(stringValue(metadata, "chatgpt_account_id"))
-		if identity.ChatGPTAccountID == "" {
-			identity.ChatGPTAccountID = identity.AccountID
-		}
-	}
-	if identity.ChatGPTUserID == "" {
-		identity.ChatGPTUserID = strings.TrimSpace(stringValue(metadata, "chatgpt_user_id"))
-	}
-	if identity.Email == "" {
-		identity.Email = strings.TrimSpace(stringValue(metadata, "email"))
-	}
-	if identity.PlanType == "" {
-		identity.PlanType = codexauth.EffectivePlanType(metadata)
-	}
-	if identity.WorkspaceID == "" {
-		identity.WorkspaceID = strings.TrimSpace(stringValue(metadata, "workspace_id"))
-	}
-	if !identity.ChatGPTAccountIsFedRAMP {
-		identity.ChatGPTAccountIsFedRAMP = codexauth.ChatGPTAccountIsFedRAMP(metadata)
-	}
-}
-
-func validateAgentIdentityConversionIdentity(identity codexauth.AccessTokenIdentity) error {
-	for key, value := range map[string]string{
-		"account_id":         identity.AccountID,
-		"chatgpt_account_id": identity.ChatGPTAccountID,
-		"chatgpt_user_id":    identity.ChatGPTUserID,
-		"email":              identity.Email,
-		"plan_type":          identity.PlanType,
-	} {
-		if strings.TrimSpace(value) == "" {
-			return fmt.Errorf("access token does not contain %s", key)
-		}
-	}
-	return nil
-}
-
-func agentIdentityCredentialFileName(credential codexauth.AgentIdentityCredential) string {
-	accountID := strings.TrimSpace(credential.ChatGPTAccountID)
-	if accountID == "" {
-		accountID = strings.TrimSpace(credential.AccountID)
-	}
-	sum := sha256.Sum256([]byte(accountID))
-	accountHash := hex.EncodeToString(sum[:6])
-	return "codex-" + accountHash + ".json"
 }
 
 func isAgentIdentityRegistrationStatus(err error, status int) bool {

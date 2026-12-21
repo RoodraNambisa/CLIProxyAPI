@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -62,7 +61,8 @@ func (h *Handler) chatGPTWebMutationTaskManager() *chatGPTWebMutationTaskManager
 
 // StartChatGPTWebImportTask starts a bounded Web credential import task.
 func (h *Handler) StartChatGPTWebImportTask(c *gin.Context) {
-	executor, manager, errExecutor := h.chatGPTWebImportExecutor()
+	op := h.webCredentialWork()
+	executor, errExecutor := webTaskExecutor[chatGPTWebImportExecutor](op, "credential import")
 	if errExecutor != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errExecutor.Error()})
 		return
@@ -91,6 +91,9 @@ func (h *Handler) StartChatGPTWebImportTask(c *gin.Context) {
 			Status:     chatGPTWebLoginResultQueued,
 		}
 	}
+	if !acceptCredentialTask(c, &op.credentialOperation) {
+		return
+	}
 	taskManager := h.chatGPTWebMutationTaskManager()
 	task, taskCtx, errCreate := taskManager.create(chatGPTWebMutationTaskImport, results)
 	if errCreate != nil {
@@ -103,7 +106,7 @@ func (h *Handler) StartChatGPTWebImportTask(c *gin.Context) {
 	}
 	taskCtx = PopulateAuthContext(taskCtx, c)
 	inputsHandedOff = true
-	go h.runChatGPTWebImportTask(taskCtx, task.ID, inputs, executor, manager)
+	go op.runChatGPTWebImportTask(taskCtx, task.ID, inputs, executor)
 	c.JSON(http.StatusAccepted, task)
 }
 
@@ -242,59 +245,20 @@ func clearChatGPTWebImportInputs(inputs []chatGPTWebImportInput) {
 	}
 }
 
-func (h *Handler) runChatGPTWebImportTask(ctx context.Context, taskID string, inputs []chatGPTWebImportInput, executor chatGPTWebImportExecutor, manager *coreauth.Manager) {
-	defer func() {
-		clearChatGPTWebImportInputs(inputs)
-	}()
-	tasks := h.chatGPTWebMutationTaskManager()
-	if !tasks.start(chatGPTWebMutationTaskImport, taskID) {
-		tasks.finish(chatGPTWebMutationTaskImport, taskID, true)
-		return
-	}
-	jobs := make(chan int)
-	var workers sync.WaitGroup
-	workerCount := min(config.MaxChatGPTWebImportWorkers, len(inputs))
-	workers.Add(workerCount)
-	for range workerCount {
-		go func() {
-			defer workers.Done()
-			for index := range jobs {
-				if !tasks.acquireImportSlot(ctx) {
-					tasks.setResult(chatGPTWebMutationTaskImport, taskID, index, canceledChatGPTWebImportResult(inputs[index]))
-					continue
-				}
-				if !tasks.markRunning(chatGPTWebMutationTaskImport, taskID, index) {
-					tasks.releaseImportSlot()
-					continue
-				}
-				result := h.executeChatGPTWebImport(ctx, inputs[index], executor, manager, func() (context.Context, bool) {
-					if !tasks.beginCommit(chatGPTWebMutationTaskImport, taskID, index) {
-						return nil, false
-					}
-					commitCtx := tasks.lifecycleContext()
-					if requestInfo := coreauth.GetRequestInfo(ctx); requestInfo != nil {
-						commitCtx = coreauth.WithRequestInfo(commitCtx, requestInfo)
-					}
-					return commitCtx, true
-				})
+func (op *webCredentialWork) runChatGPTWebImportTask(ctx context.Context, taskID string, inputs []chatGPTWebImportInput, executor chatGPTWebImportExecutor) {
+	defer clearChatGPTWebImportInputs(inputs)
+	op.runBatch(ctx, taskID, len(inputs), webMutationBatch{
+		kind: chatGPTWebMutationTaskImport, workers: config.MaxChatGPTWebImportWorkers,
+		acquire: op.mutations.acquireImportSlot, release: op.mutations.releaseImportSlot,
+		canceled: func(index int) chatGPTWebMutationTaskResult { return canceledChatGPTWebImportResult(inputs[index]) },
+		execute: func(index int, begin func() (context.Context, bool)) chatGPTWebMutationTaskResult {
+			result := op.executeChatGPTWebImport(ctx, inputs[index], begin)
+			if op.current() {
 				triggerChatGPTWebAccountInfoRefreshAfterImport(executor, &result)
-				tasks.setResult(chatGPTWebMutationTaskImport, taskID, index, result)
-				tasks.releaseImportSlot()
 			}
-		}()
-	}
-
-sendLoop:
-	for index := range inputs {
-		select {
-		case jobs <- index:
-		case <-ctx.Done():
-			break sendLoop
-		}
-	}
-	close(jobs)
-	workers.Wait()
-	tasks.finish(chatGPTWebMutationTaskImport, taskID, ctx.Err() != nil)
+			return result
+		},
+	})
 }
 
 func triggerChatGPTWebAccountInfoRefreshAfterImport(executor chatGPTWebImportExecutor, result *chatGPTWebMutationTaskResult) {
@@ -331,8 +295,15 @@ func triggerChatGPTWebAccountInfoRefreshAfterImport(executor chatGPTWebImportExe
 	}
 }
 
-func (h *Handler) executeChatGPTWebImport(ctx context.Context, input chatGPTWebImportInput, _ chatGPTWebImportExecutor, manager *coreauth.Manager, beginCommit func() (context.Context, bool)) chatGPTWebMutationTaskResult {
+func (op *webCredentialWork) executeChatGPTWebImport(ctx context.Context, input chatGPTWebImportInput, beginCommit func() (context.Context, bool)) chatGPTWebMutationTaskResult {
+	manager := op.owner.manager
 	result := chatGPTWebMutationTaskResult{File: input.file, TargetName: input.targetName, Status: "failed"}
+	if !op.current() {
+		result.ErrorCategory = "credential_changed"
+		result.Error = editConflict
+		result.HTTPStatus = http.StatusConflict
+		return result
+	}
 	nameScoped := input.targetName != ""
 	credential, errDecode := chatgptwebauth.DecodeImportCredential(input.data)
 	if errDecode != nil {
@@ -356,7 +327,7 @@ func (h *Handler) executeChatGPTWebImport(ctx context.Context, input chatGPTWebI
 		result.HTTPStatus = http.StatusUnprocessableEntity
 		return result
 	}
-	maintenance := h.chatGPTWebImportMaintenancePlan(credential, needsInitialRefresh)
+	maintenance := op.chatGPTWebImportMaintenancePlan(credential, needsInitialRefresh)
 	maintenance.apply(credential)
 	fileName := input.targetName
 	if fileName == "" {
@@ -395,7 +366,7 @@ func (h *Handler) executeChatGPTWebImport(ctx context.Context, input chatGPTWebI
 	}
 	reservationMetadata := make(map[string]any)
 	credential.ApplyToMetadata(reservationMetadata)
-	releaseReservation, reservationConflict := h.chatGPTWebMutationTaskManager().reserveImport(fileName, &coreauth.Auth{
+	releaseReservation, reservationConflict := op.mutations.reserveImport(fileName, &coreauth.Auth{
 		ID:       fileName,
 		Provider: chatgptwebauth.Provider,
 		Metadata: reservationMetadata,
@@ -429,14 +400,14 @@ func (h *Handler) executeChatGPTWebImport(ctx context.Context, input chatGPTWebI
 	ctx = coreauth.WithChatGPTWebImportPolicy(ctx, coreauth.ChatGPTWebImportPolicy{
 		ValidateModels: maintenance.validateModels,
 	})
-	installed, status, unchanged, errPersist := h.persistImportedChatGPTWebCredential(ctx, manager, fileName, credential, existing, true, nameScoped)
+	installed, status, unchanged, errPersist := op.persistImportedChatGPTWebCredential(ctx, fileName, credential, existing, true, nameScoped)
 	if errors.Is(errPersist, errChatGPTWebImportIdentityConflict) || errors.Is(errPersist, errChatGPTWebCredentialIdentityOwned) {
 		result.ErrorCategory = "identity_conflict"
 		result.Error = "credential conflicts with an existing account"
 		result.HTTPStatus = http.StatusConflict
 		return result
 	}
-	if errors.Is(errPersist, errChatGPTWebCredentialChanged) || errors.Is(errPersist, coreauth.ErrAuthAlreadyExists) {
+	if credentialOwnerChanged(errPersist) || errors.Is(errPersist, errChatGPTWebCredentialChanged) || errors.Is(errPersist, coreauth.ErrAuthAlreadyExists) {
 		result.ErrorCategory = "credential_changed"
 		result.Error = "credential changed while import was running"
 		result.HTTPStatus = http.StatusConflict
@@ -521,14 +492,14 @@ func prepareImportedChatGPTWebCredentialForBackground(credential *chatgptwebauth
 	return true, nil
 }
 
-func (h *Handler) chatGPTWebImportMaintenancePlan(credential *chatgptwebauth.Credential, needsInitialRefresh bool) chatGPTWebImportMaintenancePlan {
+func (op *webCredentialWork) chatGPTWebImportMaintenancePlan(credential *chatgptwebauth.Credential, needsInitialRefresh bool) chatGPTWebImportMaintenancePlan {
 	if credential == nil {
 		return chatGPTWebImportMaintenancePlan{}
 	}
 	forceSessionRefresh := true
 	importConfig := config.ResolvedChatGPTWebImportConfig{Workers: config.DefaultChatGPTWebImportWorkers}
 	autoAccountInfo := true
-	if cfg := h.currentConfig(); cfg != nil {
+	if cfg := op.config; cfg != nil {
 		forceSessionRefresh = cfg.ChatGPTWeb.ForceSessionRefreshOnImportEnabled()
 		importConfig = cfg.ChatGPTWeb.Import.Resolved()
 		autoAccountInfo = cfg.ChatGPTWeb.AccountInfo.Resolved().AutomaticRefreshEnabled()
@@ -575,20 +546,24 @@ func confirmChatGPTWebImportPersistence(result *chatGPTWebMutationTaskResult, in
 	return nil
 }
 
-func (h *Handler) persistImportedChatGPTWebCredential(ctx context.Context, manager *coreauth.Manager, fileName string, credential *chatgptwebauth.Credential, expected *coreauth.Auth, refreshAware, nameScoped bool) (installed *coreauth.Auth, status string, unchanged bool, err error) {
-	if h == nil || manager == nil || credential == nil {
+func (op *credentialOperation) persistImportedChatGPTWebCredential(ctx context.Context, fileName string, credential *chatgptwebauth.Credential, expected *coreauth.Auth, refreshAware, nameScoped bool) (installed *coreauth.Auth, status string, unchanged bool, err error) {
+	manager := op.owner.manager
+	if manager == nil || credential == nil {
 		return nil, "", false, errors.New("credential persistence is unavailable")
 	}
 	unlockDependency := func() {}
 	dependencyLocked := expected != nil || credential.RefreshStrategy == chatgptwebauth.RefreshStrategyCodexSource
 	if dependencyLocked {
 		var errDependencyLock error
-		unlockDependency, errDependencyLock = h.credentialResources().dependencies.lock(ctx)
+		unlockDependency, errDependencyLock = op.resources.dependencies.lock(ctx)
 		if errDependencyLock != nil {
 			return nil, "", false, errDependencyLock
 		}
 	}
 	defer unlockDependency()
+	if !op.current() {
+		return nil, "", false, errCredentialOwnerChanged
+	}
 	var (
 		existing    *coreauth.Auth
 		errExisting error
@@ -652,12 +627,12 @@ func (h *Handler) persistImportedChatGPTWebCredential(ctx context.Context, manag
 		return installed, status, true, nil
 	}
 	var oldSourceUID string
-	installed, oldSourceUID, err = h.persistChatGPTWebCredentialLocked(ctx, manager, fileName, credential, persistExpected, nil, refreshAware)
+	installed, oldSourceUID, err = op.persistChatGPTWebCredentialLocked(ctx, fileName, credential, persistExpected, nil, refreshAware)
 	if dependencyLocked {
 		unlockDependency()
 	}
 	if err == nil && oldSourceUID != "" && credential.RefreshStrategy != chatgptwebauth.RefreshStrategyCodexSource {
-		h.credentialOperation().cleanupRetainedCodexSource(ctx, oldSourceUID)
+		op.cleanupRetainedCodexSource(ctx, oldSourceUID)
 	}
 	return installed, status, false, err
 }

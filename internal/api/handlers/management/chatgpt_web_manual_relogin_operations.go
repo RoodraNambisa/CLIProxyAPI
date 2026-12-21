@@ -18,6 +18,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
@@ -687,7 +688,8 @@ func (h *Handler) StartChatGPTWebReloginOperation(c *gin.Context) {
 			return
 		}
 	}
-	auth := h.credentialOperation().findManagedAuth(name)
+	op := h.webCredentialWork()
+	auth := op.findManagedAuth(name)
 	if auth == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
 		return
@@ -696,7 +698,7 @@ func (h *Handler) StartChatGPTWebReloginOperation(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "auth file is not a chatgpt web credential"})
 		return
 	}
-	executor, manager, errExecutor := h.chatGPTWebManagementExecutor()
+	executor, errExecutor := webTaskExecutor[chatGPTWebManagementExecutor](op, "management login")
 	if errExecutor != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "chatgpt web management login is unavailable", "error_category": "manual_relogin_unavailable"})
 		return
@@ -723,7 +725,7 @@ func (h *Handler) StartChatGPTWebReloginOperation(c *gin.Context) {
 		return
 	}
 	manualReloginConcurrency := config.DefaultChatGPTWebManualReloginConcurrency
-	if cfg := h.currentConfig(); cfg != nil {
+	if cfg := op.config; cfg != nil {
 		manualReloginConcurrency = cfg.ChatGPTWeb.ResolvedManualReloginConcurrency()
 	}
 	operationCtx, releaseOperation, errAdmission := taskManager.beginManualOperation(context.Background(), manualReloginConcurrency)
@@ -764,22 +766,21 @@ func (h *Handler) StartChatGPTWebReloginOperation(c *gin.Context) {
 		c.JSON(http.StatusAccepted, gin.H{"operation": operation, "reused": true})
 		return
 	}
-	go h.runChatGPTWebManualReloginOperation(operationCtx, releaseOperation, taskManager, operation, auth, executor, manager, email, owner)
+	go op.runChatGPTWebManualReloginOperation(operationCtx, releaseOperation, operation, auth, executor, email, owner)
 	c.Header("Location", chatGPTWebManualReloginOperationLocation(c, operation.OperationID))
 	c.JSON(http.StatusAccepted, gin.H{"operation": operation, "reused": false})
 }
 
-func (h *Handler) runChatGPTWebManualReloginOperation(
+func (op *webCredentialWork) runChatGPTWebManualReloginOperation(
 	ctx context.Context,
 	releaseOperation func(),
-	taskManager *chatGPTWebLoginTaskManager,
 	operation chatGPTWebManualReloginOperationSnapshot,
 	auth *coreauth.Auth,
 	executor chatGPTWebManagementExecutor,
-	manager *coreauth.Manager,
 	email string,
 	owner string,
 ) {
+	taskManager := op.logins
 	defer releaseOperation()
 	defer taskManager.releaseEmail(email, owner)
 	if errRunning := taskManager.markManualReloginOperationRunning(operation.OperationID); errRunning != nil {
@@ -794,14 +795,14 @@ func (h *Handler) runChatGPTWebManualReloginOperation(
 		})
 		return
 	}
-	status, response := h.executeChatGPTWebManualRelogin(ctx, auth, executor, manager)
-	completion := chatGPTWebManualReloginCompletionFromResponse(status, response, auth, manager)
+	status, response, updated := op.executeChatGPTWebManualRelogin(ctx, auth, executor)
+	completion := chatGPTWebManualReloginCompletionFromResponse(status, response, auth, updated, op.owner.manager)
 	if errComplete := taskManager.completeManualReloginOperation(operation.OperationID, completion); errComplete != nil {
 		log.WithError(errComplete).Warn("failed to persist final manual ChatGPT Web re-login operation")
 	}
 }
 
-func chatGPTWebManualReloginCompletionFromResponse(status int, response gin.H, auth *coreauth.Auth, manager *coreauth.Manager) chatGPTWebManualReloginCompletion {
+func chatGPTWebManualReloginCompletionFromResponse(status int, response gin.H, auth, updated *coreauth.Auth, manager *coreauth.Manager) chatGPTWebManualReloginCompletion {
 	category := strings.TrimSpace(fmt.Sprint(response["error_category"]))
 	if category == "<nil>" {
 		category = ""
@@ -822,13 +823,8 @@ func chatGPTWebManualReloginCompletionFromResponse(status int, response gin.H, a
 		attempts = int(value)
 	}
 	lifecycleState := ""
-	if entry, ok := response["auth"].(gin.H); ok {
-		lifecycleState = strings.TrimSpace(fmt.Sprint(entry["lifecycle_state"]))
-	} else if entry, ok := response["auth"].(map[string]any); ok {
-		lifecycleState = strings.TrimSpace(fmt.Sprint(entry["lifecycle_state"]))
-	}
-	if lifecycleState == "<nil>" {
-		lifecycleState = ""
+	if updated != nil {
+		lifecycleState = string(chatgptwebauth.SafeLifecycleState(updated.LifecycleState()))
 	}
 	completion := chatGPTWebManualReloginCompletion{
 		Status:         chatGPTWebManualReloginOperationFailed,

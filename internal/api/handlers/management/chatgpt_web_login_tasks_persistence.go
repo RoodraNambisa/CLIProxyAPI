@@ -43,30 +43,35 @@ func chatGPTWebManagementUpstreamHTTPStatus(err error) int {
 	return status
 }
 
-func (h *Handler) persistChatGPTWebLoginCredential(ctx context.Context, manager *coreauth.Manager, fileName string, credential *chatgptwebauth.Credential, existing *coreauth.Auth, loginErr error) (*coreauth.Auth, error) {
-	return h.persistChatGPTWebCredential(ctx, manager, fileName, credential, existing, loginErr, false)
+func (op *credentialOperation) persistChatGPTWebLoginCredential(ctx context.Context, fileName string, credential *chatgptwebauth.Credential, existing *coreauth.Auth, loginErr error) (*coreauth.Auth, error) {
+	return op.persistChatGPTWebCredential(ctx, fileName, credential, existing, loginErr, false)
 }
 
-func (h *Handler) persistChatGPTWebCredential(ctx context.Context, manager *coreauth.Manager, fileName string, credential *chatgptwebauth.Credential, existing *coreauth.Auth, loginErr error, refreshAware bool) (*coreauth.Auth, error) {
-	unlockDependency, errDependencyLock := h.credentialResources().dependencies.lock(ctx)
+func (op *credentialOperation) persistChatGPTWebCredential(ctx context.Context, fileName string, credential *chatgptwebauth.Credential, existing *coreauth.Auth, loginErr error, refreshAware bool) (*coreauth.Auth, error) {
+	unlockDependency, errDependencyLock := op.resources.dependencies.lock(ctx)
 	if errDependencyLock != nil {
 		return nil, errDependencyLock
 	}
-	installed, oldSourceUID, errPersist := h.persistChatGPTWebCredentialLocked(ctx, manager, fileName, credential, existing, loginErr, refreshAware)
+	installed, oldSourceUID, errPersist := op.persistChatGPTWebCredentialLocked(ctx, fileName, credential, existing, loginErr, refreshAware)
 	unlockDependency()
 	if errPersist == nil && oldSourceUID != "" && credential != nil && credential.RefreshStrategy != chatgptwebauth.RefreshStrategyCodexSource {
-		h.credentialOperation().cleanupRetainedCodexSource(ctx, oldSourceUID)
+		op.cleanupRetainedCodexSource(ctx, oldSourceUID)
 	}
 	return installed, errPersist
 }
 
-func (h *Handler) persistChatGPTWebCredentialLocked(ctx context.Context, manager *coreauth.Manager, fileName string, credential *chatgptwebauth.Credential, existing *coreauth.Auth, loginErr error, refreshAware bool) (*coreauth.Auth, string, error) {
+func (op *credentialOperation) persistChatGPTWebCredentialLocked(ctx context.Context, fileName string, credential *chatgptwebauth.Credential, existing *coreauth.Auth, loginErr error, refreshAware bool) (*coreauth.Auth, string, error) {
+	manager := op.owner.manager
 	if credential == nil {
 		return nil, "", errors.New("chatgpt web credential is nil")
 	}
 	if manager == nil {
 		return nil, "", errors.New("core auth manager unavailable")
 	}
+	if !op.current() {
+		return nil, "", errCredentialOwnerChanged
+	}
+	ctx = op.writeContext(ctx)
 	excludedID := ""
 	if existing != nil {
 		excludedID = existing.ID
@@ -127,6 +132,9 @@ func (h *Handler) persistChatGPTWebCredentialLocked(ctx context.Context, manager
 			current   bool
 			errUpdate error
 		)
+		if !op.current() {
+			return nil, "", errCredentialOwnerChanged
+		}
 		if _, runtimeExists := manager.GetByID(existing.ID); !runtimeExists {
 			installed, current, errUpdate = manager.UpdatePersistedIfCurrentSourceHash(ctx, existing, record)
 		} else if refreshAware {
@@ -156,10 +164,13 @@ func (h *Handler) persistChatGPTWebCredentialLocked(ctx context.Context, manager
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	if hook := h.credentialHooks().postAuth; hook != nil {
+	if hook := op.hooks.postAuth; hook != nil {
 		if errHook := hook(ctx, record); errHook != nil {
 			return nil, "", fmt.Errorf("post-auth hook failed: %w", errHook)
 		}
+	}
+	if !op.current() {
+		return nil, "", errCredentialOwnerChanged
 	}
 	installed, errRegister := manager.RegisterIfAbsent(ctx, record)
 	return installed, "", errRegister
