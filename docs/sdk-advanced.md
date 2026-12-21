@@ -123,6 +123,12 @@ For a long-running query, use `lifetime, revision := manager.CredentialStoreLife
 
 For multiple services, create a separate store and core manager for each service. Configure the file store's base directory to match that service's `auth-dir` before injection. Management saves and deletions use the manager's store when available. Standalone handlers and managers without storage retain the handler's compatibility store. A policy reload does not change the process-wide credential directory. For separate statistics, see [per-service usage](sdk-usage.md#per-service-usage).
 
+### Deleting a credential
+
+A store that knows whether a delete took effect should wrap failures with `NewDeleteOutcomeError`. Confirmed commits retire the credential. A reported rollback preserves it for a normal delete. `DeleteWithOperation` retires the old instance before invoking the callback and uses a fresh instance on a reported rollback. `DeleteWithOperationFailClosed` keeps it out of selection even after a rollback.
+
+If the store reports an uncertain result or the deletion callback panics, the manager removes that version from selection and invalidates the persisted dependency index. It does not issue a second delete. A panic still propagates after cleanup. A predicate or dependency lookup that fails before deletion leaves the runtime entry alone. Reload the store before deciding how to recover. A plain error from a legacy store counts as a rejected delete. A plain error from a custom operation counts as an uncertain result.
+
 ## Credential observers
 
 Use `manager.SubscribeHook(observer)` when a component has a shorter lifetime than the manager. Call the returned function when the component stops. It only removes that subscription and can be called more than once. A callback already running may finish. Add permanent observers with `AddHook`. `SetHook` replaces the entire list, including service observers.

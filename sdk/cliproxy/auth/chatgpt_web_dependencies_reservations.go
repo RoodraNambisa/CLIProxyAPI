@@ -160,127 +160,79 @@ func (m *Manager) ReleaseChatGPTWebDependentReservation(ctx context.Context, sou
 	return errors.New("codex source credential changed while releasing dependency reservation")
 }
 
-func (m *Manager) deleteRetainedCodexSourceIfOrphan(ctx context.Context, sourceID, sourceUID string) (bool, error) {
-	lockedCtx, unlockDependency, errDependency := m.lockChatGPTWebDependencyMutationContext(ctx, sourceID, &Auth{Provider: "codex"}, false)
-	if errDependency != nil {
-		return false, errDependency
-	}
-	ctx = lockedCtx
-	unlockPersist, errLock := m.lockAuthIDMutationContext(ctx, sourceID)
-	if errLock != nil {
-		unlockDependency()
-		return false, errLock
-	}
+func (m *Manager) deleteRetainedCodexSourceIfOrphan(ctx context.Context, source retainedSource) (bool, error) {
+	reader := m.readCredentials()
+	return m.removeCredential(ctx, source.id, &Auth{Provider: "codex"}, func(locked context.Context, store Store, current *Auth) (removalPlan, error) {
+		if current == nil || current.ManagementEditRevision() != source.revision {
+			return removalPlan{}, nil
+		}
+		return orphanRemoval(locked, store, reader, current, source.uid)
+	})
+}
 
-	m.mu.RLock()
-	currentRuntime := m.credentials.get(sourceID)
-	var current *Auth
-	if currentRuntime != nil {
-		current = currentRuntime.Clone()
-	}
-	runtimeAuths := make([]*Auth, 0, m.credentials.count())
-	for _, auth := range m.credentials.all {
-		if auth != nil {
-			runtimeAuths = append(runtimeAuths, auth.Clone())
-		}
-	}
-	m.mu.RUnlock()
+// Read the persisted graph and active reservations before deciding whether
+// to delete. A persisted dependency takes precedence over its runtime copy.
+func orphanRemoval(ctx context.Context, store Store, reader credentialReader, current *Auth, sourceUID string) (removalPlan, error) {
 	if current == nil || !ChatGPTWebAuthRetainedForDependents(current) || ChatGPTWebCredentialUID(current) != sourceUID {
-		unlockPersist()
-		unlockDependency()
-		return false, nil
+		return removalPlan{}, nil
 	}
-	if m.storage.backend == nil {
-		unlockPersist()
-		unlockDependency()
-		return false, errors.New("auth store is unavailable")
+	if store == nil {
+		return removalPlan{}, errors.New("auth store is unavailable")
 	}
-	persistedAuths, errList := m.storage.backend.List(ctx)
+	sourceID := current.ID
+	persistedAuths, errList := store.List(ctx)
 	if errList != nil {
-		unlockPersist()
-		unlockDependency()
-		return false, fmt.Errorf("list persisted auth dependencies: %w", errList)
+		return removalPlan{}, fmt.Errorf("list persisted auth dependencies: %w", errList)
 	}
-	byID := make(map[string]*Auth, len(persistedAuths)+len(runtimeAuths))
-	for _, auth := range persistedAuths {
-		if auth != nil && strings.TrimSpace(auth.ID) != "" {
-			byID[auth.ID] = auth.Clone()
-		}
-	}
-	for _, auth := range runtimeAuths {
-		if auth == nil || strings.TrimSpace(auth.ID) == "" {
-			continue
-		}
-		if _, persisted := byID[auth.ID]; !persisted {
-			byID[auth.ID] = auth
-		}
-	}
-	auths := make([]*Auth, 0, len(byID))
-	for _, auth := range byID {
-		auths = append(auths, auth)
-	}
-	graph := BuildChatGPTWebDependencyGraph(auths)
+	group, reservationSource := reader.dependencyGroup(current, persistedAuths, sourceUID)
+	graph := BuildChatGPTWebDependencyGraph(group)
 	dependents, ambiguous := graph.DependentsForSource(current)
 	if ambiguous {
-		unlockPersist()
-		unlockDependency()
-		return false, fmt.Errorf("retained codex auth %s has a duplicate credential UID", sourceID)
+		return removalPlan{}, fmt.Errorf("retained codex auth %s has a duplicate credential UID", sourceID)
 	}
 	if len(dependents) > 0 {
-		unlockPersist()
-		unlockDependency()
-		return false, nil
-	}
-	reservationSource := byID[sourceID]
-	if reservationSource == nil {
-		reservationSource = current
-	}
-	if len(ChatGPTWebActiveDependencyReservations(reservationSource, time.Now())) > 0 {
-		unlockPersist()
-		unlockDependency()
-		return false, nil
-	}
-	store, ok := m.storage.backend.(SourceConditionalDeleteStore)
-	if !ok || store == nil {
-		unlockPersist()
-		unlockDependency()
-		return false, errors.New("auth store does not support source-conditional deletion")
-	}
-	expectedHash := authSourceHash(current)
-	if expectedHash == "" {
-		unlockPersist()
-		unlockDependency()
-		return false, fmt.Errorf("retained codex auth %s has no source generation", sourceID)
-	}
-	errDelete := store.DeleteIfSourceHashMatches(ctx, sourceID, expectedHash)
-	if errDelete != nil {
-		if outcome, explicit := DeleteOutcomeFromError(errDelete); !explicit || outcome != DeleteOutcomeCommitted {
-			m.MarkChatGPTWebDependencyIndexDirty()
-			unlockPersist()
-			unlockDependency()
-			return false, errDelete
-		}
+		return removalPlan{}, nil
 	}
 
-	removed := false
-	m.mu.Lock()
-	if m.credentials.get(sourceID) == currentRuntime {
-		m.beginAuthInstanceCleanupLocked(sourceID)
-		m.removeAuthLocked(sourceID)
-		removed = true
+	if len(ChatGPTWebActiveDependencyReservations(reservationSource, time.Now())) > 0 {
+		return removalPlan{}, nil
 	}
-	m.credentials.recordPersistedAuthDeleteLocked(sourceID)
-	m.mu.Unlock()
-	orderErr := m.forgetFillOrderAfterDelete(sourceID)
-	if removed {
-		m.cleanupRemovedAuthRuntimeStateAfterQuarantine(sourceID)
+
+	expectedHash := authSourceHash(current)
+	if expectedHash == "" {
+		return removalPlan{}, fmt.Errorf("retained codex auth %s has no source generation", sourceID)
 	}
-	unlockPersist()
-	unlockDependency()
-	if removed {
-		m.finishAuthSessionCleanup(sourceID, current, "auth_removed", nil)
+	return conditionalRemoval(store, sourceID, expectedHash)
+}
+
+// Persisted entries shadow runtime entries even if an edit removed the
+// original link. Copy only members of this group outside the read lock.
+func (r credentialReader) dependencyGroup(source *Auth, stored []*Auth, uid string) ([]*Auth, *Auth) {
+	relevant := func(a *Auth) bool { return ChatGPTWebCredentialUID(a) == uid || ChatGPTWebLinkedSourceUID(a) == uid }
+	byID := make(map[string]*Auth, len(stored))
+	for _, a := range stored {
+		if a != nil && strings.TrimSpace(a.ID) != "" {
+			byID[a.ID] = a
+		}
 	}
-	return removed, orderErr
+	var group []*Auth
+	for _, a := range byID {
+		if relevant(a) {
+			group = append(group, a.Clone())
+		}
+	}
+	reservation := source
+	if current := byID[source.ID]; current != nil {
+		reservation = current
+	}
+	r.guard.RLock()
+	defer r.guard.RUnlock()
+	for id, a := range r.directory.all {
+		if byID[id] == nil && a != nil && relevant(a) {
+			group = append(group, a.Clone())
+		}
+	}
+	return group, reservation
 }
 
 func markCodexAuthRetainedForDependents(auth *Auth, now time.Time) *Auth {

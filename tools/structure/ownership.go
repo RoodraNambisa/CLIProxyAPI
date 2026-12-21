@@ -25,7 +25,7 @@ var ownershipRules = map[string]ownershipRule{
 		"modelSyncQueue", "maintenanceQueue", "modelOperationLocks", "usageWriterLoop", "usageRestoreState", "serviceLifetime",
 	}},
 	"sdk/cliproxy/auth": {"Manager", []string{
-		"credentialDirectory", "credentialStorage", "credentialChange", "credentialUpdate", "updatePublication", "lifecycleHooks", "hookList", "credentialReader", "credentialWriter", "authTransports",
+		"credentialDirectory", "credentialStorage", "credentialChange", "credentialUpdate", "credentialRemoval", "removalPlan", "retainedSource", "updatePublication", "lifecycleHooks", "hookList", "credentialReader", "credentialWriter", "authTransports",
 		"executorDirectory", "executorLifecycle", "executorRetirement", "providerDispatch", "responseSummaries",
 		"refreshCoordinatorState", "refreshScheduleSource", "authAutoRefreshLoop", "persistenceGate", "resultPipeline",
 		"requestRounds", "authScheduler", "schedulerAttempt", "candidateRules", "prioritySelection", "weightedRequestReservation",

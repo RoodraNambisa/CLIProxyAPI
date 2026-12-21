@@ -7,6 +7,25 @@ import (
 	"strings"
 )
 
+// Only these identifiers can survive the wait for a mutation lease.
+// A fresh registration never inherits the previous sweep's decision.
+type retainedSource struct{ id, uid, revision string }
+
+func (v credentialReader) retainedSources() []retainedSource {
+	if v.directory == nil {
+		return nil
+	}
+	v.guard.RLock()
+	defer v.guard.RUnlock()
+	var selected []retainedSource
+	for id, a := range v.directory.all {
+		if ChatGPTWebAuthRetainedForDependents(a) {
+			selected = append(selected, retainedSource{id: id, uid: ChatGPTWebCredentialUID(a), revision: a.ManagementEditRevision()})
+		}
+	}
+	return selected
+}
+
 // ReconcileChatGPTWebDependencies removes retained Codex sources that no
 // longer have linked Web dependents. Ambiguous source UIDs fail closed.
 func (m *Manager) ReconcileChatGPTWebDependencies(ctx context.Context) ([]string, error) {
@@ -16,25 +35,26 @@ func (m *Manager) ReconcileChatGPTWebDependencies(ctx context.Context) ([]string
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	auths := m.List()
+	_, revision := m.CredentialStoreSnapshot()
+	targets := m.readCredentials().retainedSources()
+	if len(targets) > 0 && ctx.Value(credentialStoreKey{}) == nil {
+		ctx = m.WithCredentialStoreRevision(ctx, revision)
+	}
 	deleted := make([]string, 0)
 	var reconcileErr error
-	for _, source := range auths {
-		if !ChatGPTWebAuthRetainedForDependents(source) {
-			continue
-		}
-		uid := ChatGPTWebCredentialUID(source)
+	for _, source := range targets {
+		uid := source.uid
 		if uid == "" {
-			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("retained codex auth %s has no credential UID", source.ID))
+			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("retained codex auth %s has no credential UID", source.id))
 			continue
 		}
-		removed, errDelete := m.deleteRetainedCodexSourceIfOrphan(ctx, source.ID, uid)
+		removed, errDelete := m.deleteRetainedCodexSourceIfOrphan(ctx, source)
 		if errDelete != nil {
-			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("delete retained codex auth %s: %w", source.ID, errDelete))
+			reconcileErr = errors.Join(reconcileErr, fmt.Errorf("delete retained codex auth %s: %w", source.id, errDelete))
 			continue
 		}
 		if removed {
-			deleted = append(deleted, source.ID)
+			deleted = append(deleted, source.id)
 		}
 	}
 	return deleted, reconcileErr
@@ -233,64 +253,14 @@ func (m *Manager) DeleteIfCurrentSourceHash(ctx context.Context, expected *Auth)
 	if expectedHash == "" {
 		return false, fmt.Errorf("auth %s has no source generation", expected.ID)
 	}
-	lockedDependencyCtx, unlockDependency, errDependency := m.lockChatGPTWebDependencyMutationContext(ctx, expected.ID, expected, false)
-	if errDependency != nil {
-		return false, errDependency
-	}
-	ctx = lockedDependencyCtx
-	unlockPersist, errLock := m.lockAuthIDMutationContext(ctx, expected.ID)
-	if errLock != nil {
-		unlockDependency()
-		return false, errLock
-	}
-	store, ok := m.storage.backend.(SourceConditionalDeleteStore)
-	if !ok || store == nil {
-		unlockPersist()
-		unlockDependency()
-		return false, errors.New("auth store does not support source-conditional deletion")
-	}
-	m.mu.RLock()
-	currentRuntime := m.credentials.get(expected.ID)
-	var removed *Auth
-	if currentRuntime != nil {
-		removed = currentRuntime.Clone()
-	}
-	m.mu.RUnlock()
-	if currentRuntime != nil && authSourceHash(currentRuntime) != expectedHash {
-		unlockPersist()
-		unlockDependency()
-		return false, nil
-	}
-	errDelete := store.DeleteIfSourceHashMatches(ctx, expected.ID, expectedHash)
-	if errDelete != nil {
-		if outcome, explicit := DeleteOutcomeFromError(errDelete); !explicit || outcome != DeleteOutcomeCommitted {
-			m.MarkChatGPTWebDependencyIndexDirty()
-			unlockPersist()
-			unlockDependency()
-			return false, errDelete
+	return m.removeCredential(ctx, expected.ID, expected, func(_ context.Context, store Store, selected *Auth) (removalPlan, error) {
+		plan, err := conditionalRemoval(store, expected.ID, expectedHash)
+		if err != nil {
+			return removalPlan{}, err
 		}
-	}
-	removedRuntime := false
-	m.mu.Lock()
-	if currentRuntime != nil {
-		if m.credentials.get(expected.ID) == currentRuntime {
-			m.beginAuthInstanceCleanupLocked(expected.ID)
-			m.removeAuthLocked(expected.ID)
-			removedRuntime = true
+		if selected != nil && authSourceHash(selected) != expectedHash {
+			return removalPlan{}, nil
 		}
-	}
-	m.credentials.recordPersistedAuthDeleteLocked(expected.ID)
-	m.mu.Unlock()
-	orderErr := m.forgetFillOrderAfterDelete(expected.ID)
-	if removedRuntime {
-		m.syncCooldownStatus(expected.ID)
-		m.cleanupRemovedAuthRuntimeStateAfterQuarantine(expected.ID)
-	}
-	unlockPersist()
-	unlockDependency()
-	if removedRuntime {
-		defer m.NotifyRegionConsumer(expected.ID)
-		m.finishAuthSessionCleanup(expected.ID, removed, "auth_removed", nil)
-	}
-	return true, orderErr
+		return plan, nil
+	})
 }
