@@ -36,6 +36,8 @@ func (c *IdleLRU[T]) Update(key string, choose func(T, bool) (T, int64)) T {
 
 func (c *IdleLRU[T]) Delete(key string) { c.entries.delete(replayKey{scope: key}) }
 
-func (c *IdleLRU[T]) Clear()            { c.entries.reset(false) }
+// Clear discards retained values and timers without changing the closed state.
+func (c *IdleLRU[T]) Clear() { c.entries.reset(false) }
 
-func (c *IdleLRU[T]) Close()            { c.entries.reset(true) }
+// Close also prevents late updates from repopulating the cache.
+func (c *IdleLRU[T]) Close() { c.entries.reset(true) }
