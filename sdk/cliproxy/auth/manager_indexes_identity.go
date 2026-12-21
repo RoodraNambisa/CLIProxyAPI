@@ -229,15 +229,6 @@ func (m *Manager) removeAuthLocked(id string) {
 	m.removeAPIKeyModelAliasForAuthLocked(removed)
 }
 
-func (d *credentialDirectory) installPersistedDependencyAuthLocked(auth *Auth) {
-	if d == nil || auth == nil || strings.TrimSpace(auth.ID) == "" || d.records[auth.ID] != nil {
-		return
-	}
-	d.indexes.relations.store(auth)
-	d.indexes.relations.replace(auth)
-	d.revision++
-}
-
 func (d *credentialDirectory) removePersistedDependencyAuthLocked(id string) {
 	if d == nil || strings.TrimSpace(id) == "" || d.records[id] != nil {
 		return

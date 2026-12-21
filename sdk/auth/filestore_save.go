@@ -20,12 +20,12 @@ import (
 // Save persists token storage and metadata to the resolved auth file path.
 func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (string, error) {
 	expectedSourceHash, _ := cliproxyauth.SourceHashSavePrecondition(ctx)
-	return s.save(ctx, auth, false, expectedSourceHash)
+	return s.save(ctx, auth, false, expectedSourceHash, nil)
 }
 
 // SaveIfAbsent persists auth only when the target file does not already exist.
 func (s *FileTokenStore) SaveIfAbsent(ctx context.Context, auth *cliproxyauth.Auth) (string, error) {
-	return s.save(ctx, auth, true, "")
+	return s.save(ctx, auth, true, "", nil)
 }
 
 // SaveIfSourceHashMatches persists auth only when the current file generation matches.
@@ -34,15 +34,21 @@ func (s *FileTokenStore) SaveIfSourceHashMatches(ctx context.Context, auth *clip
 	if expectedSourceHash == "" {
 		return "", cliproxyauth.NewSaveOutcomeError(cliproxyauth.SaveOutcomeRolledBack, errors.New("auth filestore: expected source hash is empty"))
 	}
-	return s.save(ctx, auth, false, expectedSourceHash)
+	return s.save(ctx, auth, false, expectedSourceHash, nil)
 }
 
-func (s *FileTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requireAbsent bool, expectedSourceHash string) (savedPath string, resultErr error) {
+func (s *FileTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requireAbsent bool, expectedSourceHash string, restore *fileUndo) (savedPath string, resultErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if errContext := ctx.Err(); errContext != nil {
 		return "", errContext
+	}
+	if capture, ok := ctx.Value(fileUndoKey{}).(*fileUndo); ok && capture.store == s && restore == nil {
+		if !capture.started.CompareAndSwap(false, true) {
+			return "", errors.New("auth filestore: a save checkpoint cannot be reused")
+		}
+		defer func() { capture.ready.Store(resultErr == nil || fileTokenSaveCommitted(resultErr)) }()
 	}
 	if auth == nil {
 		return "", fmt.Errorf("auth filestore: auth is nil")
@@ -176,6 +182,9 @@ func (s *FileTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requ
 	}
 
 	write.parent, write.leaf, write.before = parentRoot, leaf, initialSnapshot
+	if restore != nil {
+		return restore.restore(ctx, &write)
+	}
 	switch {
 	case auth.Storage != nil:
 		return write.saveStorage(ctx)
@@ -203,6 +212,10 @@ func (w *fileTokenWrite) replace(ctx context.Context, data []byte, operation str
 	err := writeRootFileAtomicallyForSnapshotTargetLocked(ctx, w.parent, w.leaf, data, &w.before, w.path, w.store.syncRootDirectory)
 	w.committed = err == nil || fileTokenSaveCommitted(err)
 	w.mayHavePersisted = err == nil || fileTokenSaveMayHavePersisted(err)
+	if u, ok := ctx.Value(fileUndoKey{}).(*fileUndo); ok && u.store == w.store && w.committed {
+		u.path, u.before, u.existed = w.path, w.before.data, w.before.exists
+		u.written = data
+	}
 	if err == nil {
 		return nil, nil
 	}

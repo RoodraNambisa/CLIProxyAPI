@@ -116,6 +116,14 @@ type Store interface {
 	Delete(ctx context.Context, id string) error
 }
 
+// SaveRollbackStore can compensate a single successful Save or SaveIfAbsent
+// if the subsequent fill-order write fails. The manager passes the returned
+// context only to that save. Rollback must reject a later external write.
+// The checkpoint is released when the manager discards the returned values.
+type SaveRollbackStore interface {
+	WithSaveRollback(context.Context) (context.Context, func(context.Context) error)
+}
+
 // StoreLoadReport summarizes a standard store scan without exposing record
 // identifiers or storage locations.
 type StoreLoadReport struct {

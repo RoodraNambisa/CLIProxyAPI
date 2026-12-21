@@ -327,12 +327,16 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	if expectedSourceHash != "" && m.SupportsSourceConditionalSave() {
 		persistCtx = WithSourceHashSavePrecondition(persistCtx, expectedSourceHash)
 	}
-	if errPersist := m.persistWithoutLock(persistCtx, updated, false); errPersist != nil {
+	saved, errPersist := m.writeCredentialStore(persistCtx, updated, false)
+	if errPersist != nil {
 		unlockPersist()
 		return nil, errPersist
 	}
 
 	m.mu.Lock()
+	if saved {
+		m.credentials.savedLocked(id, updated)
+	}
 	current = m.credentials.get(id)
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) || !m.codexRefreshCurrentLocked(ctx, current, refreshBaseline) {
 		clearedPending := clearRefreshPendingMarker(current, pendingUntil)
@@ -369,8 +373,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 		updatedClone.instanceState = current.instanceState
 	} else {
 		updatedClone.instanceID = uuid.NewString()
-		updatedClone.instanceState = &authInstanceState{scope: m.scope}
-		updatedClone.bindExecutorOwner(m.executors[executorKeyFromAuth(updatedClone)])
+		updatedClone.instanceState = m.newCredentialInstanceLocked(updatedClone)
 	}
 	if credentialChanged {
 		updatedClone.requestRefreshFamilyID = uuid.NewString()

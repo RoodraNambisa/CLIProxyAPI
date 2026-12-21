@@ -109,6 +109,8 @@ func RegisterModels(manager *core.Manager, authID string) func() {
 
 内嵌服务用 `WithCoreAuthManager` 注入核心管理器。构建器安装默认传输提供器后，可调用 `Manager.SetRoundTripperProvider` 按凭证指定 `RoundTripperProvider`。执行器如需预处理原始请求，实现 `RequestPreparer.PrepareRequest`，通过 `Manager.InjectCredentials(req, authID)` 调用。写入凭证前应先确认请求目标。
 
+自定义存储实现 [Store](../sdk/cliproxy/auth/store.go) 即可。启用填充顺序时，管理器先保存凭证，再提交排序记录。支持 `SaveRollbackStore` 的存储可以复用一次写入中读取的原始数据。补偿动作只在第二步失败时运行，必须拒绝覆盖后来的写入。[文件存储](../sdk/auth/filestore_rollback.go)按原始字节恢复。其他存储使用已知的持久化记录，索引不完整时可能需要调用 `List`。外部并发写入还需要存储端的版本条件保护。
+
 ## 测试建议
 
 覆盖非流式和流式报文、取消、异常事件及凭证移除。使用合成数据排查问题。调整设置前先查看 `GET /v0/management/debug` 和 `GET /v0/management/request-log`。磁盘保留和临时抓取见[日志与诊断](log-management_CN.md)。

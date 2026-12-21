@@ -50,7 +50,7 @@ func TestCredentialSaveChecksTheInstanceAndSourceItStartedWith(t *testing.T) {
 				}
 				m.credentials.installLocked(a.ID, next, nil)
 			}
-			if err := m.persistAuthWithoutLock(t.Context(), a.Clone(), true); err != nil {
+			if err := m.persistWithoutLock(t.Context(), a.Clone(), true); err != nil {
 				t.Fatal(err)
 			}
 			current, _ := m.GetByID(a.ID)

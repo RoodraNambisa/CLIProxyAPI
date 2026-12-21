@@ -12,15 +12,16 @@ import (
 // UpdateRuntimeMetadataIfCurrent persists selected runtime metadata without
 // replacing the current auth installation or notifying model-sync hooks.
 func (m *Manager) UpdateRuntimeMetadataIfCurrent(ctx context.Context, expected *Auth, updates map[string]any) (*Auth, bool, error) {
-	if expected != nil {
-		defer m.NotifyRegionConsumer(expected.ID)
-	}
 	if len(updates) == 0 {
 		return m.MutateRuntimeMetadataIfCurrent(ctx, expected, nil)
 	}
-	return m.MutateRuntimeMetadataIfCurrent(ctx, expected, func(auth *Auth) {
+	updated, applied, err := m.MutateRuntimeMetadataIfCurrent(ctx, expected, func(auth *Auth) {
 		applyRuntimeMetadataUpdates(auth, updates)
 	})
+	if applied && err == nil && updated != nil {
+		m.NotifyRegionConsumer(updated.ID)
+	}
+	return updated, applied, err
 }
 
 // MutateRuntimeMetadataIfCurrent persists runtime metadata changes without
@@ -155,11 +156,15 @@ func (m *Manager) mutateRuntimeMetadataIfCurrent(
 	if expectedSourceHash != "" && m.SupportsSourceConditionalSave() {
 		persistCtx = WithSourceHashSavePrecondition(persistCtx, expectedSourceHash)
 	}
-	if errPersist := m.persistWithoutLock(persistCtx, candidate, false); errPersist != nil {
+	saved, errPersist := m.writeCredentialStore(persistCtx, candidate, false)
+	if errPersist != nil {
 		return nil, false, errPersist
 	}
 
 	m.mu.Lock()
+	if saved {
+		m.credentials.savedLocked(id, candidate)
+	}
 	current = m.credentials.get(id)
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) {
 		m.mu.Unlock()

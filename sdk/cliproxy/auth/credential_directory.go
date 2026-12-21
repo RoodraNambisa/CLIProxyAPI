@@ -93,8 +93,7 @@ func (d *credentialDirectory) removeLocked(id string) *Auth {
 }
 
 func (d *credentialDirectory) savedLocked(id string, auth *Auth) {
-	d.indexes.relations.store(auth)
-	d.persistedRevision++
+	d.rememberPersistedLocked(auth)
 	if d.records[id] == nil {
 		d.indexes.relations.replace(auth)
 	}
@@ -149,6 +148,7 @@ func (d *credentialDirectory) hasBackingRoot(root string) bool {
 
 func (d *credentialDirectory) rememberPersistedLocked(auth *Auth) {
 	d.indexes.relations.store(auth)
+	d.persistedRevision++
 }
 
 func (d *credentialDirectory) identitiesComplete() bool {

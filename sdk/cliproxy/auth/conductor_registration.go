@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
@@ -29,194 +28,147 @@ var ErrAuthMutationIdentityChanged = errors.New("auth mutation identity changed 
 
 // Register inserts or replaces an auth entry in the manager.
 func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
-	if auth != nil {
-		defer m.NotifyRegionConsumer(auth.ID)
-	}
-	return m.register(ctx, auth, false)
+	return m.writeCredential(ctx, auth, registerCredential)
 }
 
-// RegisterIfAbsent inserts an auth entry only when the ID is still unused.
-// The existence check and persistence are serialized with all writes for the ID.
+// RegisterIfAbsent serializes both the existence check and creation with
+// all writes for the ID, including other registrations.
 func (m *Manager) RegisterIfAbsent(ctx context.Context, auth *Auth) (*Auth, error) {
-	return m.register(ctx, auth, true)
+	return m.writeCredential(ctx, auth, createCredential)
 }
 
-func (m *Manager) register(ctx context.Context, auth *Auth, requireAbsent bool) (*Auth, error) {
-	if auth == nil {
+// Update preserves the SDK's upsert semantics and never mutates its input.
+func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
+	return m.writeCredential(ctx, auth, updateCredential)
+}
+
+type credentialOperation uint8
+
+const (
+	registerCredential credentialOperation = iota
+	createCredential
+	updateCredential
+)
+
+// writeCredential keeps application callbacks outside both mutation locks.
+// Only a successfully installed credential can notify observers.
+func (m *Manager) writeCredential(ctx context.Context, a *Auth, op credentialOperation) (*Auth, error) {
+	if a == nil || op == updateCredential && strings.TrimSpace(a.ID) == "" {
 		return nil, nil
 	}
-	if errWeight := ValidateAuthWeight(auth); errWeight != nil {
-		return nil, errWeight
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	if errRules := prepareAuthSettings(auth); errRules != nil {
-		return nil, errRules
+	if err := ValidateAuthWeight(a); err != nil {
+		return nil, err
 	}
-	auth.requestRefreshFamilyID = ""
-	auth.ID = strings.TrimSpace(auth.ID)
-	if auth.ID == "" {
-		auth.ID = uuid.NewString()
+	if op == updateCredential {
+		a = a.Clone()
 	}
-	if IsRetiredGeminiCLIAuth(auth) {
+	if err := prepareAuthSettings(a); err != nil {
+		return nil, err
+	}
+	a.requestRefreshFamilyID = ""
+	a.ID = strings.TrimSpace(a.ID)
+	if a.ID == "" {
+		a.ID = uuid.NewString()
+	}
+	if op == updateCredential {
+		clearRuntimeProxy(a)
+	}
+	if IsRetiredGeminiCLIAuth(a) {
 		WarnRetiredGeminiCLIAuthIgnored()
 		return nil, retiredGeminiCLIAuthError()
 	}
-	lockedDependencyCtx, unlockDependency, errDependency := m.lockChatGPTWebDependencyMutationContext(ctx, auth.ID, auth, false)
-	if errDependency != nil {
-		return nil, errDependency
+
+	change, err := m.persistAndInstall(ctx, a, op)
+	if err != nil {
+		return nil, err
 	}
-	ctx = lockedDependencyCtx
-	dependencyLocked := true
-	defer func() {
-		if dependencyLocked {
-			unlockDependency()
+	defer m.NotifyRegionConsumer(change.installed.ID)
+	m.finishCredentialChange(change)
+	return change.installed, nil
+}
+
+func (m *Manager) persistAndInstall(ctx context.Context, a *Auth, op credentialOperation) (credentialChange, error) {
+	ctx, releaseDependencies, err := m.lockChatGPTWebDependencyMutationContext(ctx, a.ID, a, false)
+	if err != nil {
+		return credentialChange{}, err
+	}
+	defer releaseDependencies()
+
+	canonical := m.canonicalizeNewChatGPTWebAuth(ctx, a)
+	ctx, releaseMutation, err := m.lockCanonicalAuthMutation(ctx, a)
+	if err != nil {
+		return credentialChange{}, err
+	}
+	defer releaseMutation()
+	if canonical && op == registerCredential {
+		if _, ok := m.store.(ConditionalCreateStore); ok {
+			op = createCredential
 		}
-	}()
-	if m.canonicalizeNewChatGPTWebAuth(ctx, auth) && !requireAbsent {
-		_, requireAbsent = m.store.(ConditionalCreateStore)
 	}
-	lockedCtx, unlockPersist, errLock := m.lockAuthMutationContext(ctx, auth)
-	if errLock != nil {
-		return nil, errLock
+	ctx, err = m.validateCredentialOwner(ctx, a, op == createCredential)
+	if err != nil {
+		return credentialChange{}, err
 	}
-	ctx = lockedCtx
-	if requireAbsent {
-		m.mu.RLock()
-		_, exists := m.credentials.lookup(auth.ID)
-		m.mu.RUnlock()
-		if exists {
-			unlockPersist()
-			return nil, ErrAuthAlreadyExists
-		}
-	}
+
+	change := newCredentialChange(ctx, op)
 	m.mu.RLock()
-	existingIdentity := m.credentials.get(auth.ID)
-	identityChanged := chatGPTWebEmailChanged(existingIdentity, auth)
+	existing := m.credentials.get(a.ID)
+	change.prepareIdentity(existing, a)
+	prepareAuthReplacement(existing, a, change.skipCarry)
 	m.mu.RUnlock()
-	if identityChanged && m.shouldPersistAuth(ctx, auth) {
-		unlockPersist()
-		return nil, ErrChatGPTWebEmailImmutable
+
+	saved, err := m.writeCredentialStore(ctx, a, op == createCredential)
+	if err != nil {
+		return credentialChange{}, err
 	}
-	if chatGPTWebRegistrationEmail(auth) != "" {
-		m.mu.RLock()
-		conflict := m.credentials.chatGPTWebCredentialConflictLocked(auth.ID, auth)
-		identityIndexComplete := m.credentials.identitiesComplete()
-		m.mu.RUnlock()
-		if conflict {
-			unlockPersist()
-			return nil, ErrChatGPTWebEmailAlreadyExists
-		}
-		if requireAbsent && m.shouldPersistAuth(ctx, auth) && !identityIndexComplete {
-			storedConflict, errStored := m.chatGPTWebStoredCredentialConflict(ctx, auth.ID, auth)
-			if errStored != nil {
-				unlockPersist()
-				return nil, fmt.Errorf("inspect persisted chatgpt web credentials: %w", errStored)
-			}
-			if storedConflict {
-				unlockPersist()
-				return nil, ErrChatGPTWebEmailAlreadyExists
-			}
-			m.mu.RLock()
-			identityIndexComplete = m.credentials.identitiesComplete()
-			m.mu.RUnlock()
-		}
-		if requireAbsent && identityIndexComplete {
-			ctx = authfileguard.WithManagerValidatedChatGPTWebIdentity(ctx)
-		}
+	if existing == nil && !change.skipCarry {
+		m.restoreCooldownStatus(a)
 	}
-	skipStateCarryForward := shouldSkipStateCarryForward(ctx)
-	forceRuntimeReplacement := shouldForceRuntimeReplacement(ctx)
-	replacementNow := time.Now()
+	m.publishCredential(&change, a, saved)
+	return change, nil
+}
+
+// The ID and identity mutation locks cover the gap between validation,
+// storage and publication. Never wait for a store while holding Manager.mu.
+func (m *Manager) validateCredentialOwner(ctx context.Context, a *Auth, createOnly bool) (context.Context, error) {
+	checkIdentity := chatGPTWebRegistrationEmail(a) != ""
 	m.mu.RLock()
-	existingBeforePersist := m.credentials.get(auth.ID)
-	credentialChanged := prepareChatGPTWebCredentialReplacement(existingBeforePersist, auth, replacementNow)
-	if credentialChanged {
-		skipStateCarryForward = true
-		forceRuntimeReplacement = true
-	}
-	prepareAuthReplacement(existingBeforePersist, auth, skipStateCarryForward)
+	existing := m.credentials.get(a.ID)
+	identityChanged := chatGPTWebEmailChanged(existing, a)
+	conflict := checkIdentity && m.credentials.chatGPTWebCredentialConflictLocked(a.ID, a)
+	complete := m.credentials.identitiesComplete()
 	m.mu.RUnlock()
-	var errPersist error
-	if requireAbsent {
-		errPersist = m.persistNewWithoutLock(ctx, auth)
-	} else {
-		errPersist = m.persistWithoutLock(ctx, auth, false)
+	if createOnly && existing != nil {
+		return ctx, ErrAuthAlreadyExists
 	}
-	if errPersist != nil {
-		unlockPersist()
-		return nil, errPersist
+	if identityChanged && m.shouldPersistAuth(ctx, a) {
+		return ctx, ErrChatGPTWebEmailImmutable
 	}
-	if existingBeforePersist == nil && !skipStateCarryForward {
-		m.restoreCooldownStatus(auth)
+	if conflict {
+		return ctx, ErrChatGPTWebEmailAlreadyExists
 	}
-	var replaced *Auth
-	m.mu.Lock()
-	if m.shouldPersistAuth(ctx, auth) {
-		m.credentials.rememberPersistedLocked(auth)
+	if !checkIdentity || !createOnly {
+		return ctx, nil
 	}
-	existing := m.credentials.get(auth.ID)
-	credentialChanged = prepareChatGPTWebCredentialReplacement(existing, auth, replacementNow)
-	if credentialChanged {
-		skipStateCarryForward = true
-		forceRuntimeReplacement = true
-	}
-	instanceID := ""
-	var instanceState *authInstanceState
-	if existing != nil && !forceRuntimeReplacement && authRuntimeInstanceEquivalent(existing, auth) {
-		instanceID = existing.instanceID
-		instanceState = existing.instanceState
-		prepareAuthReplacement(existing, auth, skipStateCarryForward)
-	} else if existing != nil {
-		m.beginAuthInstanceCleanupLocked(auth.ID)
-		replaced = existing.Clone()
-	}
-	if instanceID == "" {
-		instanceID = uuid.NewString()
-	}
-	if instanceState == nil {
-		instanceState = &authInstanceState{scope: m.scope}
-		instanceState.bindExecutorOwner(m.executors[executorKeyFromAuth(auth)])
-	}
-	auth.EnsureIndex()
-	authClone := auth.Clone()
-	authClone.installationID = uuid.NewString()
-	authClone.requestRefreshFamilyID = uuid.NewString()
-	authClone.instanceID = instanceID
-	authClone.instanceState = instanceState
-	m.publishingSelections.Add(1)
-	m.installAuthLocked(auth.ID, authClone)
-	cleanupPending := m.authSelectionBlockedLocked(auth.ID)
-	installed := authClone.Clone()
-	if isAPIKeyAuth(existingBeforePersist) || isAPIKeyAuth(auth) {
-		m.rebuildAPIKeyModelAliasLocked(m.currentConfig())
-	}
-	m.mu.Unlock()
-	if m.scheduler != nil {
-		m.scheduler.upsertAuth(installed.Clone())
-	}
-	m.publishingSelections.Add(-1)
-	m.syncCooldownStatus(installed.ID)
-	if !cleanupPending {
-		m.queueRefreshReschedule(auth.ID)
-	}
-	unlockPersist()
-	unlockDependency()
-	dependencyLocked = false
-	hookCtx := withoutChatGPTWebCredentialUpdateMarkers(ctx)
-	if credentialChanged {
-		hookCtx = withChatGPTWebCredentialReplacement(hookCtx)
-	}
-	notifyRegistered := func() {
-		if !m.readCredentials().authInstallationCurrent(authClone) {
-			return
+	if m.shouldPersistAuth(ctx, a) && !complete {
+		stored, err := m.chatGPTWebStoredCredentialConflict(ctx, a.ID, a)
+		if err != nil {
+			return ctx, fmt.Errorf("inspect persisted chatgpt web credentials: %w", err)
 		}
-		m.Hook().OnAuthRegistered(hookCtx, installed.Clone())
+		if stored {
+			return ctx, ErrChatGPTWebEmailAlreadyExists
+		}
+		m.mu.RLock()
+		complete = m.credentials.identitiesComplete()
+		m.mu.RUnlock()
 	}
-	if replaced != nil {
-		m.finishAuthSessionCleanup(auth.ID, replaced, "auth_replaced", notifyRegistered)
-	} else {
-		notifyRegistered()
+	if complete {
+		ctx = authfileguard.WithManagerValidatedChatGPTWebIdentity(ctx)
 	}
-	return installed, nil
+	return ctx, nil
 }
 
 func chatGPTWebRegistrationEmail(auth *Auth) string {
@@ -236,7 +188,7 @@ func chatGPTWebEmailChanged(existing, updated *Auth) bool {
 }
 
 func (m *Manager) canonicalizeNewChatGPTWebAuth(ctx context.Context, auth *Auth) bool {
-	if auth == nil || !m.shouldPersistAuth(ctx, auth) {
+	if m == nil || auth == nil {
 		return false
 	}
 	email := chatGPTWebRegistrationEmail(auth)
@@ -246,8 +198,9 @@ func (m *Manager) canonicalizeNewChatGPTWebAuth(ctx context.Context, auth *Auth)
 	authID := strings.TrimSpace(auth.ID)
 	m.mu.RLock()
 	_, exists := m.credentials.lookup(authID)
+	persist := m.shouldPersistAuth(ctx, auth)
 	m.mu.RUnlock()
-	if exists {
+	if exists || !persist {
 		return false
 	}
 	fileName := chatgptwebauth.CredentialFileName(email)
@@ -304,158 +257,4 @@ func (m *Manager) chatGPTWebStoredCredentialConflict(ctx context.Context, authID
 		}
 	}
 	return false, nil
-}
-
-// Update replaces an existing auth entry and notifies hooks.
-func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
-	if auth != nil {
-		defer m.NotifyRegionConsumer(auth.ID)
-	}
-	if auth == nil || strings.TrimSpace(auth.ID) == "" {
-		return nil, nil
-	}
-	if errWeight := ValidateAuthWeight(auth); errWeight != nil {
-		return nil, errWeight
-	}
-	auth = auth.Clone()
-	if errRules := prepareAuthSettings(auth); errRules != nil {
-		return nil, errRules
-	}
-	auth.ID = strings.TrimSpace(auth.ID)
-	clearRuntimeProxy(auth)
-	auth.requestRefreshFamilyID = ""
-	if IsRetiredGeminiCLIAuth(auth) {
-		WarnRetiredGeminiCLIAuthIgnored()
-		return nil, retiredGeminiCLIAuthError()
-	}
-	lockedDependencyCtx, unlockDependency, errDependency := m.lockChatGPTWebDependencyMutationContext(ctx, auth.ID, auth, false)
-	if errDependency != nil {
-		return nil, errDependency
-	}
-	ctx = lockedDependencyCtx
-	dependencyLocked := true
-	defer func() {
-		if dependencyLocked {
-			unlockDependency()
-		}
-	}()
-	m.canonicalizeNewChatGPTWebAuth(ctx, auth)
-	lockedCtx, unlockPersist, errLock := m.lockAuthMutationContext(ctx, auth)
-	if errLock != nil {
-		return nil, errLock
-	}
-	ctx = lockedCtx
-	m.mu.RLock()
-	existingIdentity := m.credentials.get(auth.ID)
-	identityChanged := chatGPTWebEmailChanged(existingIdentity, auth)
-	m.mu.RUnlock()
-	if identityChanged && m.shouldPersistAuth(ctx, auth) {
-		unlockPersist()
-		return nil, ErrChatGPTWebEmailImmutable
-	}
-	if chatGPTWebRegistrationEmail(auth) != "" {
-		m.mu.RLock()
-		conflict := m.credentials.chatGPTWebCredentialConflictLocked(auth.ID, auth)
-		m.mu.RUnlock()
-		if conflict {
-			unlockPersist()
-			return nil, ErrChatGPTWebEmailAlreadyExists
-		}
-	}
-	skipStateCarryForward := shouldSkipStateCarryForward(ctx)
-	forceRuntimeReplacement := shouldForceRuntimeReplacement(ctx)
-	replacementNow := time.Now()
-	m.mu.RLock()
-	existingBeforePersist := m.credentials.get(auth.ID)
-	credentialChanged := prepareChatGPTWebCredentialReplacement(existingBeforePersist, auth, replacementNow)
-	if credentialChanged {
-		skipStateCarryForward = true
-		forceRuntimeReplacement = true
-	}
-	prepareAuthReplacement(existingBeforePersist, auth, skipStateCarryForward)
-	m.mu.RUnlock()
-	if err := m.persistWithoutLock(ctx, auth, false); err != nil {
-		unlockPersist()
-		return nil, err
-	}
-	if existingBeforePersist == nil && !skipStateCarryForward {
-		m.restoreCooldownStatus(auth)
-	}
-	var replaced *Auth
-	var drainReplacement bool
-	m.mu.Lock()
-	if m.shouldPersistAuth(ctx, auth) {
-		m.credentials.rememberPersistedLocked(auth)
-	}
-	existing := m.credentials.get(auth.ID)
-	credentialChanged = prepareChatGPTWebCredentialReplacement(existing, auth, replacementNow)
-	if credentialChanged {
-		skipStateCarryForward = true
-		forceRuntimeReplacement = true
-	}
-	instanceID := ""
-	var instanceState *authInstanceState
-	if existing != nil && !forceRuntimeReplacement && authRuntimeInstanceEquivalent(existing, auth) {
-		instanceID = existing.instanceID
-		instanceState = existing.instanceState
-		prepareAuthReplacement(existing, auth, skipStateCarryForward)
-	} else if existing != nil {
-		if managedAPIAuth(existing) && managedAPIAuth(auth) {
-			drainReplacement = true
-			existing.beginManagedAPIDrain()
-		} else {
-			m.beginAuthInstanceCleanupLocked(auth.ID)
-		}
-		replaced = existing.Clone()
-	}
-	if instanceID == "" {
-		instanceID = uuid.NewString()
-	}
-	if instanceState == nil {
-		instanceState = &authInstanceState{scope: m.scope}
-		instanceState.bindExecutorOwner(m.executors[executorKeyFromAuth(auth)])
-	}
-	auth.EnsureIndex()
-	authClone := auth.Clone()
-	authClone.installationID = uuid.NewString()
-	authClone.requestRefreshFamilyID = uuid.NewString()
-	authClone.instanceID = instanceID
-	authClone.instanceState = instanceState
-	m.publishingSelections.Add(1)
-	m.installAuthLocked(auth.ID, authClone)
-	cleanupPending := m.authSelectionBlockedLocked(auth.ID)
-	installed := authClone.Clone()
-	if isAPIKeyAuth(existingBeforePersist) || isAPIKeyAuth(auth) {
-		m.rebuildAPIKeyModelAliasLocked(m.currentConfig())
-	}
-	m.mu.Unlock()
-	if m.scheduler != nil {
-		m.scheduler.upsertAuth(installed.Clone())
-	}
-	m.publishingSelections.Add(-1)
-	m.syncCooldownStatus(installed.ID)
-	if !cleanupPending {
-		m.queueRefreshReschedule(auth.ID)
-	}
-	unlockPersist()
-	unlockDependency()
-	dependencyLocked = false
-	hookCtx := withoutChatGPTWebCredentialUpdateMarkers(ctx)
-	if credentialChanged {
-		hookCtx = withChatGPTWebCredentialReplacement(hookCtx)
-	}
-	notifyUpdated := func() {
-		if !m.readCredentials().authInstallationCurrent(authClone) {
-			return
-		}
-		m.Hook().OnAuthUpdated(hookCtx, installed.Clone())
-	}
-	if drainReplacement {
-		m.finishManagedAPIReplacement(replaced, notifyUpdated)
-	} else if replaced != nil {
-		m.finishAuthSessionCleanup(auth.ID, replaced, "auth_replaced", notifyUpdated)
-	} else {
-		notifyUpdated()
-	}
-	return installed, nil
 }

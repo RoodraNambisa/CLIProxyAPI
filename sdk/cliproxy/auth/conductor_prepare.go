@@ -291,11 +291,15 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	if refreshAware {
 		persistCtx = context.WithValue(persistCtx, trustedFillRefreshKey{}, true)
 	}
-	if errPersist := m.persistWithoutLock(persistCtx, candidate, false); errPersist != nil {
+	saved, errPersist := m.writeCredentialStore(persistCtx, candidate, false)
+	if errPersist != nil {
 		return nil, requestAuthPersistenceError{err: errPersist}
 	}
 
 	m.mu.Lock()
+	if saved {
+		m.credentials.savedLocked(id, candidate)
+	}
 	current = m.credentials.get(id)
 	if !preparedRequestAuthMatchesCurrent(current, expected, allowRuntimeMetadataChanges) || !m.codexRefreshCurrentLocked(ctx, current, expected) {
 		m.mu.Unlock()
@@ -315,8 +319,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 		m.beginAuthInstanceCleanupLocked(id)
 		replaced = current.Clone()
 		candidate.instanceID = uuid.NewString()
-		candidate.instanceState = &authInstanceState{scope: m.scope}
-		candidate.instanceState.bindExecutorOwner(m.executors[executorKeyFromAuth(candidate)])
+		candidate.instanceState = m.newCredentialInstanceLocked(candidate)
 		candidate.requestRefreshFamilyID = uuid.NewString()
 	} else {
 		candidate.instanceID = current.instanceID
@@ -364,22 +367,27 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	return installed, nil
 }
 
+func (m *Manager) finishConditionalUpdate(installed *Auth, err error) (*Auth, bool, error) {
+	if isRuntimeAuthInstanceRetiredError(err) {
+		return nil, false, nil
+	}
+	if err != nil || installed == nil {
+		return nil, false, err
+	}
+	m.NotifyRegionConsumer(installed.ID)
+	return installed, true, nil
+}
+
 // UpdateIfCurrent persists updated only when expected still identifies the
 // currently installed auth instance and source generation. It is intended for
 // asynchronous provider work that must not overwrite a concurrent file reload
 // or management edit.
 func (m *Manager) UpdateIfCurrent(ctx context.Context, expected, updated *Auth) (*Auth, bool, error) {
-	if expected != nil {
-		defer m.NotifyRegionConsumer(expected.ID)
-	}
-	installed, err := m.installPreparedRequestAuth(ctx, expected, updated, false)
-	if isRuntimeAuthInstanceRetiredError(err) {
+	if m == nil || expected == nil || updated == nil || strings.TrimSpace(expected.ID) == "" {
 		return nil, false, nil
 	}
-	if err != nil {
-		return nil, false, err
-	}
-	return installed, true, nil
+	installed, err := m.installPreparedRequestAuth(ctx, expected, updated, false)
+	return m.finishConditionalUpdate(installed, err)
 }
 
 // UpdateChatGPTWebReloginIfCurrent installs a re-login result while allowing
@@ -387,8 +395,8 @@ func (m *Manager) UpdateIfCurrent(ctx context.Context, expected, updated *Auth) 
 // image quota, to advance on the same installed credential. Management edits
 // and credential replacements still supersede the re-login.
 func (m *Manager) UpdateChatGPTWebReloginIfCurrent(ctx context.Context, expected, updated *Auth) (*Auth, bool, error) {
-	if expected != nil {
-		defer m.NotifyRegionConsumer(expected.ID)
+	if m == nil || expected == nil || updated == nil || strings.TrimSpace(expected.ID) == "" {
+		return nil, false, nil
 	}
 	installed, err := m.installPreparedRequestAuthWithRuntimeMetadata(
 		WithForceRuntimeReplacement(ctx),
@@ -398,29 +406,17 @@ func (m *Manager) UpdateChatGPTWebReloginIfCurrent(ctx context.Context, expected
 		true,
 		true,
 	)
-	if isRuntimeAuthInstanceRetiredError(err) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	return installed, true, nil
+	return m.finishConditionalUpdate(installed, err)
 }
 
 // UpdateRefreshedIfCurrent installs a controlled refresh result while treating
 // opaque token rotation as the same credential when account evidence agrees.
 func (m *Manager) UpdateRefreshedIfCurrent(ctx context.Context, expected, updated *Auth) (*Auth, bool, error) {
-	if expected != nil {
-		defer m.NotifyRegionConsumer(expected.ID)
-	}
-	installed, err := m.installPreparedRequestAuthDurably(ctx, expected, updated, true)
-	if isRuntimeAuthInstanceRetiredError(err) {
+	if m == nil || expected == nil || updated == nil || strings.TrimSpace(expected.ID) == "" {
 		return nil, false, nil
 	}
-	if err != nil {
-		return nil, false, err
-	}
-	return installed, true, nil
+	installed, err := m.installPreparedRequestAuthDurably(ctx, expected, updated, true)
+	return m.finishConditionalUpdate(installed, err)
 }
 
 func preparePreparedRequestCredentialReplacement(existing, next *Auth, now time.Time, refreshAware bool) bool {

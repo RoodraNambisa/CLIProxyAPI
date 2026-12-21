@@ -223,42 +223,14 @@ func (d *credentialDirectory) applyFillOrderLocked(order *fillorder.Store) {
 	d.revision++
 }
 
-func (m *Manager) persistWithoutLock(ctx context.Context, a *Auth, syncHash bool) error {
-	return m.persistWithFillOrder(ctx, a, func() error { return m.persistAuthWithoutLock(ctx, a, syncHash) })
-}
-func (m *Manager) persistNewWithoutLock(ctx context.Context, a *Auth) error {
-	return m.persistWithFillOrder(ctx, a, func() error { return m.persistNewAuthWithoutLock(ctx, a) })
-}
-func (m *Manager) persistWithFillOrder(ctx context.Context, a *Auth, save func() error) error {
-	if !m.FillOrderSupported() {
-		return save()
-	}
-	previous, _ := m.GetByID(a.ID)
-	if err := save(); err != nil {
-		return err
-	}
-	rollback := func(cause error) error {
-		if !m.shouldPersistAuth(ctx, a) {
-			return cause
-		}
-		if previous != nil {
-			return errors.Join(cause, m.persistAuthWithoutLock(WithSourceHashSavePrecondition(ctx, authSourceHash(a)), previous, false))
-		}
-		if store, ok := m.store.(SourceConditionalDeleteStore); ok && authSourceHash(a) != "" {
-			return errors.Join(cause, store.DeleteIfSourceHashMatches(ctx, a.ID, authSourceHash(a)))
-		}
-		return errors.Join(cause, m.store.Delete(ctx, a.ID))
-	}
+func (m *Manager) commitFillOrder(ctx context.Context, previous, a *Auth) error {
 	if _, pending := m.order.deleted.Load(a.ID); pending {
 		if err := m.order.store.Delete(a.ID); err != nil {
-			return rollback(err)
+			return err
 		}
 		m.order.deleted.Delete(a.ID)
 	}
-	if err := m.trackFillOrder(ctx, previous, a); err != nil {
-		return rollback(err)
-	}
-	return nil
+	return m.trackFillOrder(ctx, previous, a)
 }
 
 // The caller holds the same source mutation lock used by registration.

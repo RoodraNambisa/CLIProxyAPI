@@ -242,6 +242,16 @@ func (m *Manager) PersistedAuthByID(id string) (*Auth, bool) {
 }
 
 func (view credentialReader) persistedAuthByID(id string) (*Auth, bool) {
+	auth, complete := view.storedGeneration(id)
+	if auth != nil {
+		auth = auth.Clone()
+	}
+	return auth, complete
+}
+
+// Persisted records are replaced whole. Internal callers can retain the
+// immutable generation but must clone it before exposing or modifying it.
+func (view credentialReader) storedGeneration(id string) (*Auth, bool) {
 	if view.directory == nil || strings.TrimSpace(id) == "" {
 		return nil, false
 	}
@@ -249,9 +259,6 @@ func (view credentialReader) persistedAuthByID(id string) (*Auth, bool) {
 	view.guard.RLock()
 	auth := view.directory.indexes.relations.persisted[id]
 	complete := view.directory.indexes.relations.identitiesComplete
-	if auth != nil {
-		auth = auth.Clone()
-	}
 	view.guard.RUnlock()
 	return auth, complete
 }

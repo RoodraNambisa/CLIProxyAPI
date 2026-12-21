@@ -11,7 +11,6 @@ import (
 
 // Delete removes an auth entry from runtime state and optionally from the backing store.
 func (m *Manager) Delete(ctx context.Context, id string) error {
-	defer m.NotifyRegionConsumer(id)
 	_, err := m.deleteIf(ctx, id, nil)
 	return err
 }
@@ -19,7 +18,6 @@ func (m *Manager) Delete(ctx context.Context, id string) error {
 // DeleteIf removes an auth only when predicate still matches the current
 // runtime entry while the per-auth persistence lock is held.
 func (m *Manager) DeleteIf(ctx context.Context, id string, predicate func(*Auth) bool) (bool, error) {
-	defer m.NotifyRegionConsumer(id)
 	return m.deleteIf(ctx, id, predicate)
 }
 
@@ -133,6 +131,7 @@ func (m *Manager) deleteIf(ctx context.Context, id string, predicate func(*Auth)
 	unlockPersist()
 	unlockDependency()
 	dependencyLocked = false
+	defer m.NotifyRegionConsumer(id)
 	m.finishAuthSessionCleanup(id, deleted, cleanupReason, nil)
 	return true, deleteErr
 }
@@ -140,7 +139,6 @@ func (m *Manager) deleteIf(ctx context.Context, id string, predicate func(*Auth)
 // DeleteWithOperation retires an auth, runs a backing-store deletion while the
 // auth persistence key is locked, and removes the runtime entry only on success.
 func (m *Manager) DeleteWithOperation(ctx context.Context, id string, operation func(context.Context) error) error {
-	defer m.NotifyRegionConsumer(id)
 	return m.deleteWithOperation(ctx, id, operation, true)
 }
 
@@ -148,7 +146,6 @@ func (m *Manager) DeleteWithOperation(ctx context.Context, id string, operation 
 // deletion is rolled back. It is intended for credentials that must not become
 // executable again even when their historical backing file remains.
 func (m *Manager) DeleteWithOperationFailClosed(ctx context.Context, id string, operation func(context.Context) error) error {
-	defer m.NotifyRegionConsumer(id)
 	return m.deleteWithOperation(ctx, id, operation, false)
 }
 
@@ -190,82 +187,11 @@ func (m *Manager) deleteWithOperation(ctx context.Context, id string, operation 
 	m.mu.Unlock()
 
 	errOperation := operation(ctx)
+	outcome := DeleteOutcomeCommitted
 	if errOperation != nil {
-		outcome, explicitOutcome := DeleteOutcomeFromError(errOperation)
-		if !explicitOutcome {
-			outcome = DeleteOutcomeUncertain
-		}
-		if outcome == DeleteOutcomeRolledBack && restoreOnRollback && deleted != nil {
-			m.mu.Lock()
-			if m.credentials.get(id) == current {
-				restored := current.Clone()
-				restored.installationID = uuid.NewString()
-				restored.requestRefreshFamilyID = uuid.NewString()
-				restored.instanceID = uuid.NewString()
-				restored.instanceState = &authInstanceState{scope: m.scope}
-				restored.bindExecutorOwner(m.executors[executorKeyFromAuth(restored)])
-				m.installAuthLocked(id, restored)
-			}
-			m.mu.Unlock()
-		}
-		removed := false
-		m.mu.Lock()
-		if (outcome != DeleteOutcomeRolledBack || !restoreOnRollback) && deleted != nil {
-			if m.credentials.get(id) == current {
-				m.removeAuthLocked(id)
-				removed = true
-			}
-		}
-		switch outcome {
-		case DeleteOutcomeCommitted:
-			m.credentials.recordPersistedAuthDeleteLocked(id)
-		case DeleteOutcomeUncertain:
-			m.credentials.markChatGPTWebDependencyIndexDirtyLocked()
-		case DeleteOutcomeRolledBack:
-			if persistedAuthIndexConflict(errOperation) {
-				m.credentials.markChatGPTWebDependencyIndexDirtyLocked()
-			} else if !restoreOnRollback && deleted != nil {
-				m.credentials.invalidateDeletedLocked(deleted)
-			}
-		}
-		m.mu.Unlock()
-		if removed {
-			orderErr := m.forgetFillOrderAfterDelete(id)
-			if orderErr != nil {
-				errOperation = errors.Join(errOperation, orderErr)
-				outcome = DeleteOutcomeUncertain
-			}
-			m.syncCooldownStatus(id)
-			m.cleanupRemovedAuthRuntimeStateAfterQuarantine(id)
-		}
-		unlockPersist()
-		unlockDependency()
-		dependencyLocked = false
-		if deleted != nil {
-			reason := "auth_delete_uncertain"
-			if outcome == DeleteOutcomeRolledBack {
-				reason = "auth_delete_rolled_back"
-			} else if outcome == DeleteOutcomeCommitted {
-				reason = "auth_removed"
-			}
-			m.finishAuthSessionCleanup(id, deleted, reason, nil)
-		}
-		if outcome == DeleteOutcomeCommitted {
-			return nil
-		}
-		return errOperation
+		outcome, _ = DeleteOutcomeFromError(errOperation)
 	}
-
-	removed := false
-	m.mu.Lock()
-	if deleted != nil {
-		if m.credentials.get(id) == current {
-			m.removeAuthLocked(id)
-			removed = true
-		}
-	}
-	m.credentials.recordPersistedAuthDeleteLocked(id)
-	m.mu.Unlock()
+	removed := m.finalizeCredentialDeletion(id, current, deleted, outcome, restoreOnRollback, errOperation)
 	var orderErr error
 	if removed {
 		orderErr = m.forgetFillOrderAfterDelete(id)
@@ -276,7 +202,55 @@ func (m *Manager) deleteWithOperation(ctx context.Context, id string, operation 
 	unlockDependency()
 	dependencyLocked = false
 	if deleted != nil {
-		m.finishAuthSessionCleanup(id, deleted, "auth_removed", nil)
+		defer m.NotifyRegionConsumer(id)
+		reason := "auth_delete_uncertain"
+		switch outcome {
+		case DeleteOutcomeRolledBack:
+			reason = "auth_delete_rolled_back"
+		case DeleteOutcomeCommitted:
+			reason = "auth_removed"
+		}
+		m.finishAuthSessionCleanup(id, deleted, reason, nil)
 	}
-	return orderErr
+	if outcome == DeleteOutcomeCommitted {
+		return orderErr
+	}
+	if orderErr != nil {
+		return errors.Join(errOperation, orderErr)
+	}
+	return errOperation
+}
+
+// A rollback may restore the latest runtime metadata, but must allocate a
+// fresh instance so outstanding work cannot write into the new generation.
+func (m *Manager) finalizeCredentialDeletion(id string, current, deleted *Auth, outcome DeleteOutcome, restoreOnRollback bool, err error) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	removed := false
+	if current != nil && m.credentials.get(id) == current {
+		if outcome == DeleteOutcomeRolledBack && restoreOnRollback {
+			restored := current.Clone()
+			restored.installationID = uuid.NewString()
+			restored.requestRefreshFamilyID = uuid.NewString()
+			restored.instanceID = uuid.NewString()
+			restored.instanceState = m.newCredentialInstanceLocked(restored)
+			m.installAuthLocked(id, restored)
+		} else {
+			m.removeAuthLocked(id)
+			removed = true
+		}
+	}
+	switch outcome {
+	case DeleteOutcomeCommitted:
+		m.credentials.recordPersistedAuthDeleteLocked(id)
+	case DeleteOutcomeRolledBack:
+		if persistedAuthIndexConflict(err) {
+			m.credentials.markChatGPTWebDependencyIndexDirtyLocked()
+		} else if !restoreOnRollback && deleted != nil {
+			m.credentials.invalidateDeletedLocked(deleted)
+		}
+	default:
+		m.credentials.markChatGPTWebDependencyIndexDirtyLocked()
+	}
+	return removed
 }

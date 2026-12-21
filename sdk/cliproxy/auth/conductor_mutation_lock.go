@@ -108,6 +108,12 @@ func (m *Manager) lockAuthMutationContext(ctx context.Context, auth *Auth) (cont
 		ctx = context.Background()
 	}
 	m.canonicalizeNewChatGPTWebAuth(ctx, auth)
+	return m.lockCanonicalAuthMutation(ctx, auth)
+}
+
+// Choose the mutation keys only after the caller has resolved a new
+// credential's final ID. A second normalization could change create policy.
+func (m *Manager) lockCanonicalAuthMutation(ctx context.Context, auth *Auth) (context.Context, func(), error) {
 	id := ""
 	email := ""
 	if auth != nil {

@@ -153,7 +153,7 @@ func (m *Manager) UpdateIfCurrentSourceHash(ctx context.Context, expected, updat
 	if m == nil || expected == nil || updated == nil {
 		return nil, false, nil
 	}
-	if _, supported := m.store.(SourceConditionalSaveStore); !supported {
+	if !m.SupportsSourceConditionalSave() {
 		return nil, false, errors.New("auth store does not support source-conditional save")
 	}
 	expectedHash := authSourceHash(expected)
@@ -192,9 +192,6 @@ func (m *Manager) UpdatePersistedIfCurrentSourceHash(ctx context.Context, expect
 	if errPersist := m.persistWithoutLock(WithSourceHashSavePrecondition(ctx, expectedHash), updated, false); errPersist != nil {
 		return nil, false, errPersist
 	}
-	m.mu.Lock()
-	m.credentials.installPersistedDependencyAuthLocked(updated)
-	m.mu.Unlock()
 	return updated.Clone(), true, nil
 }
 
@@ -236,12 +233,6 @@ func (m *Manager) DeleteIfCurrentSourceHash(ctx context.Context, expected *Auth)
 	if expectedHash == "" {
 		return false, fmt.Errorf("auth %s has no source generation", expected.ID)
 	}
-	m.mu.RLock()
-	store, ok := m.store.(SourceConditionalDeleteStore)
-	m.mu.RUnlock()
-	if !ok || store == nil {
-		return false, errors.New("auth store does not support source-conditional deletion")
-	}
 	lockedDependencyCtx, unlockDependency, errDependency := m.lockChatGPTWebDependencyMutationContext(ctx, expected.ID, expected, false)
 	if errDependency != nil {
 		return false, errDependency
@@ -251,6 +242,12 @@ func (m *Manager) DeleteIfCurrentSourceHash(ctx context.Context, expected *Auth)
 	if errLock != nil {
 		unlockDependency()
 		return false, errLock
+	}
+	store, ok := m.store.(SourceConditionalDeleteStore)
+	if !ok || store == nil {
+		unlockPersist()
+		unlockDependency()
+		return false, errors.New("auth store does not support source-conditional deletion")
 	}
 	m.mu.RLock()
 	currentRuntime := m.credentials.get(expected.ID)
@@ -286,11 +283,13 @@ func (m *Manager) DeleteIfCurrentSourceHash(ctx context.Context, expected *Auth)
 	m.mu.Unlock()
 	orderErr := m.forgetFillOrderAfterDelete(expected.ID)
 	if removedRuntime {
+		m.syncCooldownStatus(expected.ID)
 		m.cleanupRemovedAuthRuntimeStateAfterQuarantine(expected.ID)
 	}
 	unlockPersist()
 	unlockDependency()
 	if removedRuntime {
+		defer m.NotifyRegionConsumer(expected.ID)
 		m.finishAuthSessionCleanup(expected.ID, removed, "auth_removed", nil)
 	}
 	return true, orderErr
