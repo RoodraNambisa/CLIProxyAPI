@@ -192,12 +192,7 @@ func (d *credentialDirectory) markChatGPTWebDependencyIndexDirtyLocked() {
 // MarkChatGPTWebDependencyIndexDirty forces dependency-sensitive operations to
 // refresh from persistence before making destructive decisions.
 func (m *Manager) MarkChatGPTWebDependencyIndexDirty() {
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	m.credentials.markChatGPTWebDependencyIndexDirtyLocked()
-	m.mu.Unlock()
+	m.editCredentials().invalidateDependencies()
 }
 
 // ChatGPTWebAuthsByEmail returns runtime ChatGPT Web auths for one normalized

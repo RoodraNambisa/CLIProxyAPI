@@ -143,13 +143,13 @@ func chatGPTWebImageMayBeBlocked(auth *Auth, now time.Time) bool {
 	return false
 }
 
-func (m *Manager) claimDueChatGPTWebImageQuotaChecks(now time.Time, pinnedAuthID string) []*Auth {
-	if m == nil {
+func (view credentialWriter) claimDueChatGPTWebImageQuotaChecks(now time.Time, pinnedAuthID string) []*Auth {
+	if view.directory == nil {
 		return nil
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.credentials.claimImageChecksLocked(now, strings.TrimSpace(pinnedAuthID))
+	view.guard.Lock()
+	defer view.guard.Unlock()
+	return view.directory.claimImageChecksLocked(now, strings.TrimSpace(pinnedAuthID))
 }
 
 // Both pinned and pooled requests reserve the exact installed instance until
@@ -197,14 +197,14 @@ func (idx *imageQuotaSchedule) claim(now time.Time, pinnedAuthID string, auths m
 	return claimed
 }
 
-func (m *Manager) requeueChatGPTWebImageQuotaCheck(auth *Auth, notBefore time.Time) {
-	if m == nil || auth == nil || strings.TrimSpace(auth.ID) == "" {
+func (view credentialWriter) requeueChatGPTWebImageQuotaCheck(auth *Auth, notBefore time.Time) {
+	if view.directory == nil || auth == nil || strings.TrimSpace(auth.ID) == "" {
 		return
 	}
+	view.guard.Lock()
+	defer view.guard.Unlock()
 	now := time.Now()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.credentials.requeueImageCheckLocked(auth, notBefore, now)
+	view.directory.requeueImageCheckLocked(auth, notBefore, now)
 }
 
 func (d *credentialDirectory) requeueImageCheckLocked(auth *Auth, notBefore, now time.Time) {

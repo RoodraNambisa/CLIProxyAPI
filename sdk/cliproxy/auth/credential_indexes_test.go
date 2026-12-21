@@ -59,11 +59,11 @@ func TestImageScheduleHonorsNestedSessionCleanupDuringIndexRebuild(t *testing.T)
 			m.rebuildAuthIndexesLocked(nil, true)
 			m.mu.Unlock()
 			m.endSessionCleanup(a.ID)
-			if requests := m.claimDueChatGPTWebImageQuotaChecks(time.Now(), selector); len(requests) != 0 {
+			if requests := m.editCredentials().claimDueChatGPTWebImageQuotaChecks(time.Now(), selector); len(requests) != 0 {
 				t.Fatal("a credential being cleaned up was requeued by the index rebuild")
 			}
 			m.endSessionCleanup(a.ID)
-			if requests := m.claimDueChatGPTWebImageQuotaChecks(time.Now(), selector); len(requests) != 1 || requests[0].ID != a.ID {
+			if requests := m.editCredentials().claimDueChatGPTWebImageQuotaChecks(time.Now(), selector); len(requests) != 1 || requests[0].ID != a.ID {
 				t.Fatal("the current installation was not rescheduled after the final cleanup")
 			}
 		})

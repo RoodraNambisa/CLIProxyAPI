@@ -62,3 +62,12 @@ func (w credentialWriter) saved(auth *Auth, before savedSource) {
 	}
 	w.directory.savedLocked(id, auth)
 }
+
+func (w credentialWriter) invalidateDependencies() {
+	if w.directory == nil {
+		return
+	}
+	w.guard.Lock()
+	defer w.guard.Unlock()
+	w.directory.markChatGPTWebDependencyIndexDirtyLocked()
+}
