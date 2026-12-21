@@ -140,31 +140,8 @@ type Service struct {
 	modelTransitions modelOperationLocks
 	catalogFetches   modelOperationLocks
 
-	// usagePersistenceMu protects the periodic persistence loop lifecycle.
-	usagePersistenceMu sync.Mutex
-
-	// usagePersistenceCancel stops the periodic usage persistence loop.
-	usagePersistenceCancel context.CancelFunc
-
-	// usagePersistenceDone is closed when the periodic usage persistence loop exits.
-	usagePersistenceDone chan struct{}
-
-	// usageRestoreMu protects the cancellable one-shot background restore.
-	usageRestoreMu sync.Mutex
-
-	usageRestoreCancel  context.CancelFunc
-	usageRestoreDone    chan struct{}
-	usageRestoreActive  bool
-	usageRestoreApplied bool
-	usageRestoreSource  internalusage.StatisticsStorageSnapshot
-	// usageRestoreNeedsSidecar remains true after an interrupted or failed
-	// restore so shutdown cannot overwrite an unapplied main snapshot.
-	usageRestoreNeedsSidecar bool
-	usageRestoreStartedAt    time.Time
-	usageRestoreCompletedAt  time.Time
-	usageRestoreAdded        int64
-	usageRestoreSkipped      int64
-	usageRestoreErrorCode    string
+	usageRestore usageRestoreState
+	usageWriter  usageWriterLoop
 
 	// usageStats optionally overrides the shared usage statistics store for tests.
 	usageStats *internalusage.RequestStatistics

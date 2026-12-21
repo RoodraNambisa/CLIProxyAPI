@@ -32,7 +32,7 @@ func TestUsageSnapshotImportDuringRestore(t *testing.T) {
 	if result, err := s.usageStats.ImportSnapshot(incoming); err != nil || result.Added != 1 {
 		t.Fatalf("import: %+v err=%v", result, err)
 	}
-	<-s.usageRestoreDone
+	<-s.usageRestore.done
 	state := s.usageRestoreRuntimeSnapshot()
 	if err := s.shutdownUsage(coreusage.NewManager(1)); err != nil {
 		t.Fatal(err)
@@ -56,8 +56,8 @@ func TestUsageSnapshotChangedDuringResume(t *testing.T) {
 				cfg:        &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true), UsageStatisticsPersistIntervalSeconds: 3600},
 				usageStats: internalusage.NewRequestStatistics(),
 			}
-			t.Cleanup(s.stopUsagePersistenceLoop)
-			t.Cleanup(func() { s.stopUsageRestore() })
+			t.Cleanup(s.usageWriter.stop)
+			t.Cleanup(func() { s.usageRestore.stop() })
 			path := s.usageStatisticsFilePath()
 			history := internalusage.NewRequestStatistics()
 			history.Record(t.Context(), coreusage.Record{APIKey: "synthetic", Model: "model", Detail: coreusage.Detail{TotalTokens: 10}})
@@ -65,7 +65,7 @@ func TestUsageSnapshotChangedDuringResume(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.startUsageRestore()
-			<-s.usageRestoreDone
+			<-s.usageRestore.done
 			if !s.usageRestoreRuntimeSnapshot().Applied || s.usageStats.Meta().TotalTokens != 10 {
 				t.Fatal("initial restore did not apply")
 			}

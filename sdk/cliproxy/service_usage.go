@@ -120,9 +120,8 @@ func (s *Service) validateUsageResume(previous, next *config.Config) error {
 	if previous.UsageStatisticsPersistence() && !resumingCollection {
 		return nil
 	}
-	s.usageRestoreMu.Lock()
-	applied, previousSource := s.usageRestoreApplied, s.usageRestoreSource
-	s.usageRestoreMu.Unlock()
+	status := s.usageRestore.checkpoint()
+	applied, previousSource := status.applied, status.source
 	if !applied && !s.usageStatisticsStore().HasSnapshotCheckpoint() {
 		return nil
 	}
@@ -147,24 +146,10 @@ func (s *Service) startUsageRestore() {
 		return
 	}
 
-	s.usageRestoreMu.Lock()
-	if s.usageRestoreActive || s.usageRestoreApplied {
-		s.usageRestoreMu.Unlock()
+	ctx, done := s.usageRestore.begin()
+	if done == nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	s.usageRestoreCancel = cancel
-	s.usageRestoreDone = done
-	s.usageRestoreActive = true
-	s.usageRestoreApplied = false
-	s.usageRestoreStartedAt = time.Now().UTC()
-	s.usageRestoreCompletedAt = time.Time{}
-	s.usageRestoreAdded = 0
-	s.usageRestoreSkipped = 0
-	s.usageRestoreErrorCode = ""
-	s.usageRestoreMu.Unlock()
-
 	stats := s.usageStatisticsStore()
 	maxDetails, retentionDays := cfg.UsageMemoryLimits()
 	expectedGeneration, finishTracking := stats.BeginRestore()
@@ -234,19 +219,7 @@ func (s *Service) startUsageRestore() {
 		}
 		finishStage(result.Added, errorCode)
 
-		s.usageRestoreMu.Lock()
-		if s.usageRestoreDone == done {
-			s.usageRestoreActive = false
-			s.usageRestoreApplied = applied
-			s.usageRestoreSource = source
-			s.usageRestoreNeedsSidecar = !applied
-			s.usageRestoreCancel = nil
-			s.usageRestoreCompletedAt = time.Now().UTC()
-			s.usageRestoreAdded = result.Added
-			s.usageRestoreSkipped = result.Skipped
-			s.usageRestoreErrorCode = errorCode
-		}
-		s.usageRestoreMu.Unlock()
+		s.usageRestore.complete(done, applied, source, result, errorCode)
 	}()
 }
 
@@ -255,65 +228,7 @@ func (s *Service) usageRestoreRuntimeSnapshot() internalusage.RestoreRuntimeSnap
 		return internalusage.RestoreRuntimeSnapshot{Status: "unavailable"}
 	}
 	enabled := s.usageStatisticsEnabled() && s.usagePersistenceSettings().enabled
-	s.usageRestoreMu.Lock()
-	snapshot := internalusage.RestoreRuntimeSnapshot{
-		Source:        s.usageRestoreSource,
-		Enabled:       enabled,
-		Active:        s.usageRestoreActive,
-		Applied:       s.usageRestoreApplied,
-		NeedsSidecar:  s.usageRestoreNeedsSidecar,
-		Added:         s.usageRestoreAdded,
-		Skipped:       s.usageRestoreSkipped,
-		SafeErrorCode: s.usageRestoreErrorCode,
-	}
-	if !s.usageRestoreStartedAt.IsZero() {
-		startedAt := s.usageRestoreStartedAt
-		snapshot.StartedAt = &startedAt
-	}
-	if !s.usageRestoreCompletedAt.IsZero() {
-		completedAt := s.usageRestoreCompletedAt
-		snapshot.CompletedAt = &completedAt
-	}
-	s.usageRestoreMu.Unlock()
-	switch {
-	case !enabled:
-		snapshot.Status = "disabled"
-	case snapshot.Active:
-		snapshot.Status = "running"
-	case snapshot.SafeErrorCode != "":
-		snapshot.Status = "failed"
-	case snapshot.Applied:
-		snapshot.Status = "completed"
-	default:
-		snapshot.Status = "idle"
-	}
-	return snapshot
-}
-
-// stopUsageRestore cancels and joins the background loader. It reports whether
-// live history must be preserved in the pending sidecar instead of replacing
-// an unapplied main snapshot.
-func (s *Service) stopUsageRestore() bool {
-	if s == nil {
-		return false
-	}
-	s.usageRestoreMu.Lock()
-	cancel := s.usageRestoreCancel
-	done := s.usageRestoreDone
-	s.usageRestoreMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		<-done
-	}
-	s.usageRestoreMu.Lock()
-	needsSidecar := s.usageRestoreNeedsSidecar
-	s.usageRestoreDone = nil
-	s.usageRestoreCancel = nil
-	s.usageRestoreActive = false
-	s.usageRestoreMu.Unlock()
-	return needsSidecar
+	return s.usageRestore.snapshot(enabled)
 }
 
 func (s *Service) persistUsageStatistics(reason string) error {
@@ -324,10 +239,9 @@ func (s *Service) persistUsageStatistics(reason string) error {
 		return nil
 	}
 
-	s.usageRestoreMu.Lock()
-	active, applied, pending := s.usageRestoreActive, s.usageRestoreApplied, s.usageRestoreNeedsSidecar
-	source := s.usageRestoreSource
-	s.usageRestoreMu.Unlock()
+	status := s.usageRestore.checkpoint()
+	active, applied, pending := status.active, status.applied, status.needsSidecar
+	source := status.source
 	// Automatic checkpoints must never replace history that has not been
 	// incorporated into the live store, including after a failed restore.
 	if active || (!shutdown && (!applied || pending)) {
@@ -413,17 +327,10 @@ func (s *Service) startUsagePersistenceLoop() {
 	if !s.usageStatisticsEnabled() || !settings.enabled || settings.interval <= 0 {
 		return
 	}
-	s.usagePersistenceMu.Lock()
-	defer s.usagePersistenceMu.Unlock()
-	if s.usagePersistenceCancel != nil {
+	ctx, done := s.usageWriter.begin()
+	if done == nil {
 		return
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	s.usagePersistenceCancel = cancel
-	s.usagePersistenceDone = done
-
 	go func() {
 		defer close(done)
 		for {
@@ -449,30 +356,11 @@ func (s *Service) startUsagePersistenceLoop() {
 	}()
 }
 
-func (s *Service) stopUsagePersistenceLoop() {
-	if s == nil {
-		return
-	}
-	s.usagePersistenceMu.Lock()
-	cancel := s.usagePersistenceCancel
-	done := s.usagePersistenceDone
-	s.usagePersistenceCancel = nil
-	s.usagePersistenceDone = nil
-	s.usagePersistenceMu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-	if done != nil {
-		<-done
-	}
-}
-
 func (s *Service) restartUsagePersistenceLoop() {
 	if s == nil {
 		return
 	}
-	s.stopUsagePersistenceLoop()
+	s.usageWriter.stop()
 	s.startUsagePersistenceLoop()
 }
 
@@ -492,11 +380,11 @@ func (s *Service) applyUsageConfigChange(previousCfg, newCfg *config.Config) {
 	currentSettings := usagePersistenceSettingsForConfig(newCfg)
 
 	if previousSettings.enabled && !currentSettings.enabled {
-		s.stopUsageRestore()
-		s.stopUsagePersistenceLoop()
+		s.usageRestore.stop()
+		s.usageWriter.stop()
 	}
 	if previousCollection && !currentCollection {
-		s.stopUsageRestore()
+		s.usageRestore.stop()
 	}
 	if currentCollection && currentSettings.enabled && (!previousCollection || !previousSettings.enabled) {
 		s.startUsageRestore()
@@ -508,8 +396,8 @@ func (s *Service) applyUsageConfigChange(previousCfg, newCfg *config.Config) {
 
 func (s *Service) shutdownUsage(manager *sdkusage.Manager) error {
 	s.stopRuntimeConfig()
-	s.stopUsagePersistenceLoop()
-	s.stopUsageRestore()
+	s.usageWriter.stop()
+	s.usageRestore.stop()
 
 	// Shutdown callers can stop waiting without canceling the shared drain.
 	// No producer can slip a record between the drain boundary and the save.
