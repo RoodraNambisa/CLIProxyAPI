@@ -16,13 +16,12 @@ import (
 // and creating or removing providers only when their configuration changed. It returns the final
 // ordered provider slice along with the identifiers of providers that were added, updated, or
 // removed compared to the previous configuration.
-func ReconcileProviders(oldCfg, newCfg *config.Config, existing []sdkaccess.Provider) (result []sdkaccess.Provider, added, updated, removed []string, err error) {
-	_ = oldCfg
+func ReconcileProviders(_, newCfg *config.Config, existing []sdkaccess.Provider) (result []sdkaccess.Provider, added, updated, removed []string, err error) {
 	if newCfg == nil {
 		return nil, nil, nil, nil, nil
 	}
 
-	result = sdkaccess.RegisteredProviders()
+	result = sdkaccess.ProvidersWithConfig(configaccess.ConfiguredProvider(&newCfg.SDKConfig, existing))
 
 	existingMap := make(map[string]sdkaccess.Provider, len(existing))
 	for _, provider := range existing {
@@ -85,7 +84,6 @@ func ApplyAccessProviders(manager *sdkaccess.Manager, oldCfg, newCfg *config.Con
 	}
 
 	existing := manager.Providers()
-	configaccess.Register(&newCfg.SDKConfig)
 	providers, added, updated, removed, err := ReconcileProviders(oldCfg, newCfg, existing)
 	if err != nil {
 		log.Errorf("failed to reconcile request auth providers: %v", err)

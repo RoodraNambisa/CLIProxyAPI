@@ -3,13 +3,19 @@ package access
 import (
 	"context"
 	"net/http"
-	"sync"
+	"slices"
+	"sync/atomic"
 )
 
 // Manager coordinates authentication providers.
 type Manager struct {
-	mu        sync.RWMutex
-	providers []Provider
+	providers atomic.Pointer[providerSet]
+}
+
+// Published slices are immutable. Provider implementations own their internal
+// synchronization and can reconfigure a manager without holding its read lock.
+type providerSet struct {
+	chain []Provider
 }
 
 // NewManager constructs an empty manager.
@@ -22,11 +28,7 @@ func (m *Manager) SetProviders(providers []Provider) {
 	if m == nil {
 		return
 	}
-	cloned := make([]Provider, len(providers))
-	copy(cloned, providers)
-	m.mu.Lock()
-	m.providers = cloned
-	m.mu.Unlock()
+	m.providers.Store(&providerSet{chain: slices.Clone(providers)})
 }
 
 // Providers returns a snapshot of the active providers.
@@ -34,11 +36,11 @@ func (m *Manager) Providers() []Provider {
 	if m == nil {
 		return nil
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	snapshot := make([]Provider, len(m.providers))
-	copy(snapshot, m.providers)
-	return snapshot
+	p := m.providers.Load()
+	if p == nil {
+		return []Provider{}
+	}
+	return append([]Provider{}, p.chain...)
 }
 
 // Authenticate evaluates providers until one succeeds.
@@ -46,8 +48,8 @@ func (m *Manager) Authenticate(ctx context.Context, r *http.Request) (*Result, *
 	if m == nil {
 		return nil, nil
 	}
-	providers := m.Providers()
-	if len(providers) == 0 {
+	providers := m.providers.Load()
+	if providers == nil || len(providers.chain) == 0 {
 		return nil, nil
 	}
 
@@ -56,7 +58,7 @@ func (m *Manager) Authenticate(ctx context.Context, r *http.Request) (*Result, *
 		invalid bool
 	)
 
-	for _, provider := range providers {
+	for _, provider := range providers.chain {
 		if provider == nil {
 			continue
 		}

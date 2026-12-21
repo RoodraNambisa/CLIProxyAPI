@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -12,89 +11,79 @@ import (
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 )
 
-var registerMu sync.Mutex
-
-// Register ensures the config-access provider is available to the access manager.
-func Register(cfg *sdkconfig.SDKConfig) {
-	registerMu.Lock()
-	defer registerMu.Unlock()
+// ConfiguredProvider builds a private immutable snapshot for one manager. Only
+// counters for keys still present in its preceding snapshot can be carried over.
+func ConfiguredProvider(cfg *sdkconfig.SDKConfig, previous []sdkaccess.Provider) sdkaccess.Provider {
 	if cfg == nil {
-		configuredKeyUsage.reconcile(nil)
-		sdkaccess.UnregisterProvider(sdkaccess.AccessProviderTypeConfigAPIKey)
-		return
+		return nil
 	}
-
 	keys := normalizeKeys(cfg.APIKeys)
 	if len(keys) == 0 {
-		configuredKeyUsage.reconcile(nil)
-		sdkaccess.UnregisterProvider(sdkaccess.AccessProviderTypeConfigAPIKey)
-		return
+		return nil
 	}
+	return newProvider(configured(previous), keys, cfg.APIKeyGroups)
+}
 
-	next := newProvider(sdkaccess.DefaultAccessProviderName, keys, cfg.APIKeyGroups)
-	next.lastUsed = configuredKeyUsage.reconcile(keys)
-	sdkaccess.RegisterProvider(
-		sdkaccess.AccessProviderTypeConfigAPIKey,
-		next,
-	)
+func configured(chain []sdkaccess.Provider) *provider {
+	for _, candidate := range chain {
+		if p, ok := candidate.(*provider); ok {
+			return p
+		}
+	}
+	return nil
 }
 
 type provider struct {
-	name                 string
-	keys                 map[string][]string
-	lastUsed             map[string]*atomic.Int64
-	targeting            map[string]bool
-	respectStatePolicy   map[string]bool
-	respectRequestLimit  map[string]bool
-	responseModelRewrite map[string]bool
-	responseGuard        map[string]bool
+	keys map[string]keyPolicy
 }
 
-func newProvider(name string, keys []string, groups []sdkconfig.APIKeyGroup) *provider {
-	providerName := strings.TrimSpace(name)
-	if providerName == "" {
-		providerName = sdkaccess.DefaultAccessProviderName
+type keyPolicy struct {
+	providers            string
+	used                 *atomic.Int64
+	targeting            bool
+	respectStatePolicy   bool
+	respectRequestLimit  bool
+	responseModelRewrite bool
+	responseGuard        bool
+}
+
+func newProvider(previous *provider, keys []string, groups []sdkconfig.APIKeyGroup) *provider {
+	policies := make(map[string]keyPolicy, len(keys))
+	for _, key := range keys {
+		var counter *atomic.Int64
+		if previous != nil {
+			counter = previous.keys[key].used
+		}
+		if counter == nil {
+			counter = &atomic.Int64{}
+		}
+		policies[key] = keyPolicy{used: counter}
 	}
-	groupProviders := make(map[string][]string, len(groups))
-	targeting := make(map[string]bool, len(groups))
-	respectStatePolicy := make(map[string]bool, len(groups))
-	respectRequestLimit := make(map[string]bool, len(groups))
-	responseModelRewrite := make(map[string]bool, len(groups))
-	responseGuard := make(map[string]bool, len(groups))
 	for _, group := range groups {
 		key := strings.TrimSpace(group.APIKey)
-		if key == "" {
+		rule, ok := policies[key]
+		if !ok {
 			continue
 		}
-		targeting[key] = group.AllowCredentialTargeting
-		respectStatePolicy[key] = group.CredentialTargetRespectStatePolicy
-		respectRequestLimit[key] = group.CredentialTargetRespectRequestLimit
-		responseModelRewrite[key] = group.CredentialTargetResponseModelRewrite
-		responseGuard[key] = group.CredentialTargetResponseGuard
-		providers := normalizeProviders(group.Providers)
-		if len(providers) > 0 {
-			groupProviders[key] = providers
+		rule.targeting = group.AllowCredentialTargeting
+		rule.respectStatePolicy = group.CredentialTargetRespectStatePolicy
+		rule.respectRequestLimit = group.CredentialTargetRespectRequestLimit
+		rule.responseModelRewrite = group.CredentialTargetResponseModelRewrite
+		rule.responseGuard = group.CredentialTargetResponseGuard
+		if allowed := normalizeProviders(group.Providers); len(allowed) > 0 {
+			rule.providers = strings.Join(allowed, ",")
 		}
+		policies[key] = rule
 	}
-	keySet := make(map[string][]string, len(keys))
-	for _, key := range keys {
-		keySet[key] = append([]string(nil), groupProviders[key]...)
-	}
-	return &provider{name: providerName, keys: keySet, targeting: targeting, respectStatePolicy: respectStatePolicy, respectRequestLimit: respectRequestLimit, responseModelRewrite: responseModelRewrite, responseGuard: responseGuard}
+	return &provider{keys: policies}
 }
 
-func (p *provider) Identifier() string {
-	if p == nil || p.name == "" {
-		return sdkaccess.DefaultAccessProviderName
-	}
-	return p.name
+func (*provider) Identifier() string {
+	return sdkaccess.DefaultAccessProviderName
 }
 
 func (p *provider) Authenticate(_ context.Context, r *http.Request) (*sdkaccess.Result, *sdkaccess.AuthError) {
-	if p == nil {
-		return nil, sdkaccess.NewNotHandledError()
-	}
-	if len(p.keys) == 0 {
+	if p == nil || len(p.keys) == 0 || r == nil {
 		return nil, sdkaccess.NewNotHandledError()
 	}
 	authHeader := r.Header.Get("Authorization")
@@ -102,9 +91,10 @@ func (p *provider) Authenticate(_ context.Context, r *http.Request) (*sdkaccess.
 	authHeaderAnthropic := r.Header.Get("X-Api-Key")
 	queryKey := ""
 	queryAuthToken := ""
-	if r.URL != nil {
-		queryKey = r.URL.Query().Get("key")
-		queryAuthToken = r.URL.Query().Get("auth_token")
+	if r.URL != nil && r.URL.RawQuery != "" {
+		query := r.URL.Query()
+		queryKey = query.Get("key")
+		queryAuthToken = query.Get("auth_token")
 	}
 	if authHeader == "" && authHeaderGoogle == "" && authHeaderAnthropic == "" && queryKey == "" && queryAuthToken == "" {
 		return nil, sdkaccess.NewNoCredentialsError()
@@ -127,57 +117,70 @@ func (p *provider) Authenticate(_ context.Context, r *http.Request) (*sdkaccess.
 		if candidate.value == "" {
 			continue
 		}
-		key, target := candidate.value, ""
-		allowedProviders, ok := p.keys[key]
-		// Exact configured keys always win. Otherwise use the longest configured
-		// prefix, allowing existing keys and aliases to contain the separator.
-		if !ok {
-			for end := strings.LastIndex(key, sdkaccess.CredentialTargetSuffix); end >= 0; end = strings.LastIndex(key[:end], sdkaccess.CredentialTargetSuffix) {
-				base := key[:end]
-				if providers, exists := p.keys[base]; exists {
-					if !p.targeting[base] {
-						return nil, &sdkaccess.AuthError{Code: "credential_targeting_disabled", Message: "This API key does not allow credential targeting", StatusCode: http.StatusForbidden}
-					}
-					var errTarget error
-					target, errTarget = sdkaccess.NormalizeCredentialTarget(key[end+len(sdkaccess.CredentialTargetSuffix):])
-					if errTarget != nil {
-						return nil, &sdkaccess.AuthError{Code: "invalid_credential_target", Message: errTarget.Error(), StatusCode: http.StatusBadRequest}
-					}
-					key, allowedProviders, ok = base, providers, true
-					break
-				}
-			}
-		}
-		if ok {
-			noteAPIKeyUse(p.lastUsed[key], time.Now())
-			metadata := map[string]string{"source": candidate.source}
-			if target != "" {
-				metadata[sdkaccess.MetadataCredentialTarget] = target
-				if p.respectStatePolicy[key] {
-					metadata[sdkaccess.MetadataCredentialTargetRespectStatePolicy] = "true"
-				}
-				if p.respectRequestLimit[key] {
-					metadata[sdkaccess.MetadataCredentialTargetRespectRequestLimit] = "true"
-				}
-				if p.responseGuard[key] {
-					metadata[sdkaccess.MetadataCredentialTargetResponseGuard] = "true"
-				}
-				if p.responseModelRewrite[key] {
-					metadata[sdkaccess.MetadataCredentialTargetResponseModelRewrite] = "true"
-				}
-			}
-			if len(allowedProviders) > 0 {
-				metadata[sdkaccess.MetadataAllowedProviders] = strings.Join(allowedProviders, ",")
-			}
-			return &sdkaccess.Result{
-				Provider:  p.Identifier(),
-				Principal: key,
-				Metadata:  metadata,
-			}, nil
-		}
-	}
 
+		key, target, policy, err := p.matchKey(candidate.value)
+		if err != nil {
+			return nil, err
+		}
+		if key == "" {
+			continue
+		}
+		noteAPIKeyUse(policy.used, time.Now())
+		return &sdkaccess.Result{Provider: p.Identifier(), Principal: key, Metadata: policy.metadata(candidate.source, target)}, nil
+	}
 	return nil, sdkaccess.NewInvalidCredentialError()
+}
+
+// Exact keys win. Otherwise choose the longest configured prefix since the
+// separator can occur in both key material and credential aliases.
+func (p *provider) matchKey(raw string) (string, string, keyPolicy, *sdkaccess.AuthError) {
+	if policy, ok := p.keys[raw]; ok {
+		return raw, "", policy, nil
+	}
+	const sep = sdkaccess.CredentialTargetSuffix
+	for rest := raw; ; {
+		end := strings.LastIndex(rest, sep)
+		if end < 0 {
+			return "", "", keyPolicy{}, nil
+		}
+		rest = raw[:end]
+		policy, ok := p.keys[rest]
+		if !ok {
+			continue
+		}
+		if !policy.targeting {
+			return "", "", keyPolicy{}, &sdkaccess.AuthError{Code: "credential_targeting_disabled", Message: "This API key does not allow credential targeting", StatusCode: http.StatusForbidden}
+		}
+		target, err := sdkaccess.NormalizeCredentialTarget(raw[end+len(sep):])
+		if err != nil {
+			return "", "", keyPolicy{}, &sdkaccess.AuthError{Code: "invalid_credential_target", Message: err.Error(), StatusCode: http.StatusBadRequest}
+		}
+		return rest, target, policy, nil
+	}
+}
+
+func (rule keyPolicy) metadata(source, target string) map[string]string {
+	metadata := map[string]string{"source": source}
+	if rule.providers != "" {
+		metadata[sdkaccess.MetadataAllowedProviders] = rule.providers
+	}
+	if target == "" {
+		return metadata
+	}
+	metadata[sdkaccess.MetadataCredentialTarget] = target
+	if rule.respectStatePolicy {
+		metadata[sdkaccess.MetadataCredentialTargetRespectStatePolicy] = "true"
+	}
+	if rule.respectRequestLimit {
+		metadata[sdkaccess.MetadataCredentialTargetRespectRequestLimit] = "true"
+	}
+	if rule.responseGuard {
+		metadata[sdkaccess.MetadataCredentialTargetResponseGuard] = "true"
+	}
+	if rule.responseModelRewrite {
+		metadata[sdkaccess.MetadataCredentialTargetResponseModelRewrite] = "true"
+	}
+	return metadata
 }
 
 func normalizeProviders(providers []string) []string {

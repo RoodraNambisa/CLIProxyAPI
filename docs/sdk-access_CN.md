@@ -10,6 +10,10 @@
 
 `access.NewManager()` 创建空管理器。`SetProviders` 复制传入的切片，`Providers` 返回快照。调用 `manager.SetProviders(access.RegisteredProviders())` 可载入当前注册表。后续注册表变化不会修改已有快照。提供器自身的可变状态仍需自行保护。
 
+通过 `cliproxy.NewBuilder` 构建服务时，扩展提供器来自注册表，内置 `config-api-key` 提供器来自该服务的配置。它不写入全局注册表。手动组合时，`access.ProvidersWithConfig(provider)` 返回单独的链，替换预留位置或追加到末尾。传入 `nil` 会跳过预留位置。
+
+在同一进程运行多个服务时，为每个服务使用单独的请求鉴权管理器。重载会为仍配置的密钥保留最近使用时间，移除后重新加入的密钥从空记录开始。显式共享管理器也会共享其配置与使用记录。
+
 ## 认证请求
 
 管理器为 nil 或未配置提供器时返回 `nil, nil`。要求强制认证的应用应确认结果非空后再放行。某个提供器认证成功后，管理器停止遍历。[Manager.Authenticate](../sdk/access/manager.go) 按下表处理错误。
@@ -86,6 +90,6 @@ func Authenticate(req *http.Request, verify func(string) (string, bool)) (*acces
 
 ## 嵌入服务与热更新
 
-调用 `cliproxy.NewBuilder().Build()` 之前注册共享提供器。外部包如果在 `init` 中注册提供器，可通过匿名导入执行初始化。[构建器](../sdk/cliproxy/builder.go)注册配置中的客户端密钥，并应用注册表快照。即使使用 `WithRequestAccessManager` 注入了管理器，构建前仅设置在该管理器上的列表也可能被替换。
+调用 `cliproxy.NewBuilder().Build()` 之前注册共享提供器。外部包如果在 `init` 中注册提供器，可通过匿名导入执行初始化。[构建器](../sdk/cliproxy/builder.go)将实例的客户端密钥提供器与扩展快照组合后交给该服务。即使使用 `WithRequestAccessManager` 注入了管理器，构建前仅设置在该管理器上的列表也可能被替换。
 
 服务内的配置变更交给[文件监听器](sdk-watcher_CN.md)处理。宿主程序自行管理提供器链时，应用新配置后更新自定义实例并重新调用 `SetProviders`。外部 Go 模块应通过公开 API 接入，避免导入服务端内部包。

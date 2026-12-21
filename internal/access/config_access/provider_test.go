@@ -11,7 +11,7 @@ import (
 )
 
 func TestProviderAuthenticateIncludesAllowedProviders(t *testing.T) {
-	provider := newProvider("", []string{"restricted", "unrestricted"}, []sdkconfig.APIKeyGroup{
+	provider := newProvider(nil, []string{"restricted", "unrestricted"}, []sdkconfig.APIKeyGroup{
 		{APIKey: "restricted", Providers: []string{"Codex", "xAI", "codex"}},
 	})
 
@@ -36,7 +36,7 @@ func TestProviderAuthenticateIncludesAllowedProviders(t *testing.T) {
 }
 
 func TestProviderAuthenticateTreatsAllAsUnrestricted(t *testing.T) {
-	provider := newProvider("", []string{"key"}, []sdkconfig.APIKeyGroup{
+	provider := newProvider(nil, []string{"key"}, []sdkconfig.APIKeyGroup{
 		{APIKey: "key", Providers: []string{"codex", "all"}},
 	})
 	request := httptest.NewRequest(http.MethodGet, "/v1/models", nil)

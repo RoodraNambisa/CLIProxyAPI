@@ -21,9 +21,10 @@ func TestGetAPIKeysReportsUsageWithoutPersistingOrRecordingReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{key}}}
-	configaccess.Register(&cfg.SDKConfig)
-	t.Cleanup(func() { configaccess.Register(nil) })
+	manager := sdkaccess.NewManager()
+	manager.SetProviders(sdkaccess.ProvidersWithConfig(configaccess.ConfiguredProvider(&cfg.SDKConfig, nil)))
 	h := NewHandler(cfg, path, nil)
+	h.SetAPIKeyUsageProvider(func(keys []string) map[string]string { return configaccess.APIKeyLastUsed(manager, keys) })
 	read := func() string {
 		response := performAPIKeyConfigRequest(t, h.GetAPIKeys, http.MethodGet, "/v0/management/api-keys", "")
 		if response.Code != http.StatusOK || gjson.GetBytes(response.Body.Bytes(), "api-keys.0").Str != key {
@@ -34,8 +35,6 @@ func TestGetAPIKeysReportsUsageWithoutPersistingOrRecordingReads(t *testing.T) {
 	if read() != "" {
 		t.Fatal("management read counted as key use")
 	}
-	manager := sdkaccess.NewManager()
-	manager.SetProviders(sdkaccess.RegisteredProviders())
 	request := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	request.Header.Set("Authorization", "Bearer "+key)
 	if _, err := manager.Authenticate(t.Context(), request); err != nil {

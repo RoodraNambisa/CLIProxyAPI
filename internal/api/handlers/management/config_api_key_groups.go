@@ -3,14 +3,13 @@ package management
 import (
 	"encoding/json"
 	"errors"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	configaccess "github.com/router-for-me/CLIProxyAPI/v6/internal/access/config_access"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
@@ -24,7 +23,14 @@ func (h *Handler) GetAPIKeys(c *gin.Context) {
 	for _, key := range keys {
 		ids[key] = admission.KeyID(key)
 	}
-	c.JSON(http.StatusOK, gin.H{"traffic-supported": true, "admission-supported": true, "key-ids": ids, "api-keys": keys, "last-used": configaccess.APIKeyLastUsed(keys)})
+	var lastUsed map[string]string
+	if read := h.credentialHooks().keyLastUsed; read != nil {
+		lastUsed = read(keys)
+	}
+	if lastUsed == nil {
+		lastUsed = map[string]string{}
+	}
+	c.JSON(http.StatusOK, gin.H{"traffic-supported": true, "admission-supported": true, "key-ids": ids, "api-keys": keys, "last-used": lastUsed})
 }
 
 // PutAPIKeys replaces client API keys and removes group mappings for deleted keys.

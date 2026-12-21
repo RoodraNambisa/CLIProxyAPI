@@ -10,6 +10,10 @@ After [setting up the module](sdk-usage.md), import the package as `access`. `ac
 
 `access.NewManager()` starts empty. `SetProviders` copies the slice and `Providers` returns a snapshot. To use the current registry, call `manager.SetProviders(access.RegisteredProviders())`. Later registry changes do not alter an existing snapshot. Provider implementations must protect their own mutable state.
 
+When you build a service with `cliproxy.NewBuilder`, the registry supplies extensions. The service builds its own `config-api-key` provider without publishing it to the global registry. To assemble a chain manually, call `access.ProvidersWithConfig(provider)`. It replaces the reserved entry or appends the provider if the entry is absent. Passing `nil` skips the reserved entry.
+
+Use a separate request access manager for each service in the same process. Reloads preserve last-use timestamps for keys that remain configured. Removing and then restoring a key starts a new record. Explicitly sharing a manager also shares its configuration and usage records.
+
 ## Authenticating requests
 
 A nil manager or an empty chain returns `nil, nil`. If your application requires authentication, check that the result is present before accepting the request. The first successful provider ends the chain. Errors have the following behavior in [Manager.Authenticate](../sdk/access/manager.go).
@@ -86,6 +90,6 @@ func Authenticate(req *http.Request, verify func(string) (string, bool)) (*acces
 
 ## Embedding and hot reload
 
-Register shared providers before calling `cliproxy.NewBuilder().Build()`. For an external package that registers providers in `init`, a blank import runs that initialization. The [builder](../sdk/cliproxy/builder.go) registers the configured client keys and installs the registry snapshot, including when you use `WithRequestAccessManager`. A provider list set only on that manager before building can be replaced.
+Register shared providers before calling `cliproxy.NewBuilder().Build()`. For an external package that registers providers in `init`, a blank import runs that initialization. The [builder](../sdk/cliproxy/builder.go) installs the service’s configured key provider together with the extension snapshot, including when you use `WithRequestAccessManager`. A provider list set only on that manager before building can be replaced.
 
 Let the service handle [configuration reloads](sdk-watcher.md). If the host manages its own provider chain, refresh the custom provider instances and call `SetProviders` when applying a configuration change. Avoid importing the server’s internal packages from another Go module.

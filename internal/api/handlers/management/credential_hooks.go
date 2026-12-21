@@ -20,6 +20,7 @@ type credentialCallbacks struct {
 	deleted       func(context.Context, []*coreauth.Auth)
 	reconcile     func(context.Context, string) ([]string, error)
 	deletedCount  func() uint64
+	keyLastUsed   func([]string) map[string]string
 }
 
 func (h *Handler) credentialHooks() credentialCallbacks {
@@ -29,6 +30,13 @@ func (h *Handler) credentialHooks() credentialCallbacks {
 	h.hooks.mu.RLock()
 	defer h.hooks.mu.RUnlock()
 	return h.hooks.value
+}
+
+// SetAPIKeyUsageProvider connects the read-only view of this server's client keys.
+func (h *Handler) SetAPIKeyUsageProvider(read func([]string) map[string]string) {
+	h.hooks.mu.Lock()
+	defer h.hooks.mu.Unlock()
+	h.hooks.value.keyLastUsed = read
 }
 
 // SetPostAuthHook registers a hook to be called after auth record creation but before persistence.

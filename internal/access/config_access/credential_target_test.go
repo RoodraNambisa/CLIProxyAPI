@@ -9,7 +9,7 @@ import (
 )
 
 func TestCredentialTargetKeyKeepsIssuerAndRestrictions(t *testing.T) {
-	provider := newProvider("", []string{"base", "exact-auth-name", "disabled"}, []sdkconfig.APIKeyGroup{{APIKey: "base", Providers: []string{"xai"}, AllowCredentialTargeting: true}})
+	provider := newProvider(nil, []string{"base", "exact-auth-name", "disabled"}, []sdkconfig.APIKeyGroup{{APIKey: "base", Providers: []string{"xai"}, AllowCredentialTargeting: true}})
 	for _, source := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key", "key", "auth_token"} {
 		t.Run(source, func(t *testing.T) {
 			req := httptest.NewRequest("POST", "/v1/responses", nil)
@@ -61,7 +61,7 @@ func TestCredentialTargetOptionsComeOnlyFromTheIssuingKey(t *testing.T) {
 		{APIKey: "limit", AllowCredentialTargeting: true, CredentialTargetRespectRequestLimit: true},
 		{APIKey: "rewrite", AllowCredentialTargeting: true, CredentialTargetResponseModelRewrite: true},
 	}
-	p := newProvider("", []string{"raw", "state", "limit", "rewrite"}, groups)
+	p := newProvider(nil, []string{"raw", "state", "limit", "rewrite"}, groups)
 	for _, key := range []string{"raw", "state", "limit", "rewrite"} {
 		for _, targeted := range []bool{false, true} {
 			value := key

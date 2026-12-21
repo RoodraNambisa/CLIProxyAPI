@@ -68,19 +68,35 @@ func UnregisterProvider(typ string) {
 
 // RegisteredProviders returns the global provider instances in registration order.
 func RegisteredProviders() []Provider {
+	return registeredProviders(nil, false)
+}
+
+// ProvidersWithConfig returns a service-local provider chain. The configured
+// provider takes the reserved config-api-key slot, or follows the extensions
+// if no slot exists. A nil provider omits the reserved slot for this service.
+// No configuration or request data is published to the global registry.
+func ProvidersWithConfig(configured Provider) []Provider {
+	return registeredProviders(configured, true)
+}
+
+func registeredProviders(configured Provider, override bool) []Provider {
 	registryMu.RLock()
-	if len(order) == 0 {
-		registryMu.RUnlock()
-		return nil
+	defer registryMu.RUnlock()
+	var providers []Provider
+	if len(order) > 0 {
+		providers = make([]Provider, 0, len(order)+1)
 	}
-	providers := make([]Provider, 0, len(order))
-	for _, providerType := range order {
-		provider, exists := registry[providerType]
-		if !exists || provider == nil {
-			continue
+	for _, typ := range order {
+		provider := registry[typ]
+		if override && typ == AccessProviderTypeConfigAPIKey {
+			provider, configured = configured, nil
 		}
-		providers = append(providers, provider)
+		if provider != nil {
+			providers = append(providers, provider)
+		}
 	}
-	registryMu.RUnlock()
+	if configured != nil {
+		providers = append(providers, configured)
+	}
 	return providers
 }

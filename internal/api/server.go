@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	configaccess "github.com/router-for-me/CLIProxyAPI/v6/internal/access/config_access"
 	managementHandlers "github.com/router-for-me/CLIProxyAPI/v6/internal/api/handlers/management"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api/middleware"
 	codexlive "github.com/router-for-me/CLIProxyAPI/v6/internal/client/codex/live"
@@ -449,6 +450,9 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		managementCfg = cfg
 	}
 	s.mgmt = managementHandlers.NewHandler(managementCfg, configFilePath, authManager)
+	s.mgmt.SetAPIKeyUsageProvider(func(keys []string) map[string]string {
+		return configaccess.APIKeyLastUsed(accessManager, keys)
+	})
 	if errSolverPath := cfg.ValidateSentinelSolver(); errSolverPath != nil {
 		s.sentinelInitErr = errSolverPath
 	} else {

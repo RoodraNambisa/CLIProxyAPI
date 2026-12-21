@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 
 	"github.com/joho/godotenv"
-	configaccess "github.com/router-for-me/CLIProxyAPI/v6/internal/access/config_access"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/buildinfo"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/cmd"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -87,7 +86,6 @@ func main() {
 		startup.tokens = sdkAuth.NewFileTokenStore()
 	}
 	sdkAuth.RegisterTokenStore(startup.tokens)
-	configaccess.Register(&startup.cfg.SDKConfig)
 
 	switch {
 	case credentials.vertexImport != "":
