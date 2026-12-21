@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/tidwall/gjson"
 )
@@ -22,7 +21,7 @@ func (f *steeringFixture) reloadImagePolicy(action string, priority int) {
 	cfg.DisabledImageGenerationToolError = config.DisabledImageGenerationToolErrorConfig{StatusCode: 422, Message: "new policy"}
 	f.manager.SetConfig(cfg)
 	f.handler.UpdateClients(&cfg.SDKConfig)
-	f.manager.RegisterExecutor(executor.NewCodexAutoExecutor(cfg))
+	f.manager.RegisterExecutor(f.sessions.Codex(cfg))
 }
 
 func TestCodexSteeringActiveImagePolicyReload(t *testing.T) {

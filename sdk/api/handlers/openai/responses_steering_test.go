@@ -47,6 +47,7 @@ func (s *socketUsage) HandleUsage(_ context.Context, r usage.Record) {
 }
 
 type steeringFixture struct {
+	sessions         executor.SessionRuntime
 	t                *testing.T
 	done             chan struct{}
 	client, upstream *websocket.Conn
@@ -95,12 +96,13 @@ func newSteeringCombinedFixture(t *testing.T, enabled bool, limit int, imagePoli
 		peers <- conn
 	}))
 	t.Cleanup(upstream.Close)
+	t.Cleanup(f.sessions.Close)
 	cfg := steeringConfig(enabled, limit)
 	cfg.UsageStatisticsEnabled = mode != ""
 	cfg.UsageCorrelationIDMode = mode
 	f.manager = auth.NewManager(nil, &auth.FillFirstSelector{}, nil)
 	f.manager.SetConfig(cfg)
-	f.manager.RegisterExecutor(executor.NewCodexAutoExecutor(cfg))
+	f.manager.RegisterExecutor(f.sessions.Codex(cfg))
 	id := fmt.Sprintf("steering-%p", f)
 	attrs := map[string]string{"api_key": "fixture", "base_url": upstream.URL, "websockets": "true"}
 	if imagePolicy != "" {
@@ -498,7 +500,7 @@ func TestCodexSteeringDisabledDuringActiveResponse(t *testing.T) {
 			}
 			if stage != "handler" {
 				f.manager.SetConfig(cfg)
-				f.manager.RegisterExecutor(executor.NewCodexAutoExecutor(cfg))
+				f.manager.RegisterExecutor(f.sessions.Codex(cfg))
 			}
 			f.send(f.client, `{"type":"response.steer","event_id":"blocked","previous_response_id":"r1","input":"more"}`)
 			// Interrupt is a barrier on the same socket and must still work.
