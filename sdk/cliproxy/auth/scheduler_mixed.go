@@ -36,6 +36,7 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 		return picked, providerKey, nil
 	}
 	modelKey := canonicalModelKey(model)
+	upload := cliproxyexecutor.ChatGPTWebUploadRequired(opts)
 	lockStarted := time.Now()
 	s.mu.RLock()
 	observeSelectionTime(&s.requestLimiter.counters().schedulerLockWait, lockStarted)
@@ -63,7 +64,7 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 		if err := schedulerContextError(ctx); err != nil {
 			return nil, "", err
 		}
-		shard := providerState.ensureModelLocked(modelKey, time.Now(), cliproxyexecutor.ChatGPTWebUploadRequired(opts))
+		shard := providerState.ensureModelLocked(modelKey, time.Now(), upload)
 		if selected, err, ok := shard.tryPinnedLocked(&attempt, rules); ok {
 			if err != nil {
 				return nil, "", err
@@ -85,6 +86,7 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 
 	candidateShards := make([]*modelScheduler, len(normalized))
 	prioritySet := make(map[int]struct{})
+	cursor := strings.Join(normalized, ",") + ":" + modelKey
 	lockStarted = time.Now()
 	lockedProviders := lockProviderSchedulers(providerStates)
 	observeSelectionTime(&s.requestLimiter.counters().providerLockWait, lockStarted)
@@ -100,7 +102,7 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 		if providerState == nil {
 			continue
 		}
-		shard := providerState.ensureModelLocked(modelKey, now, cliproxyexecutor.ChatGPTWebUploadRequired(opts))
+		shard := providerState.ensureModelLocked(modelKey, now, upload)
 		candidateShards[providerIndex] = shard
 		if shard == nil {
 			continue
@@ -115,7 +117,6 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 		return nil, "", mixedUnavailableErrorFromShardsWithPredicate(normalized, candidateShards, model, rules.allowed)
 	}
 
-	cursor := strings.Join(normalized, ",") + ":" + modelKey
 	round := mixedRound{providers: normalized, shards: candidateShards}
 	rpmLimited := false
 	for _, priority := range prioritiesToTry {

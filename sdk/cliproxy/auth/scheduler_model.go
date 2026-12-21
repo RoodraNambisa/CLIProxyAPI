@@ -2,7 +2,7 @@ package auth
 
 import (
 	"container/heap"
-	"sort"
+	"slices"
 	"time"
 )
 
@@ -137,84 +137,17 @@ func (m *modelScheduler) promoteExpiredLocked(now time.Time) {
 	}
 }
 
-func (m *modelScheduler) readyPrioritiesLocked(preferWebsocket bool, predicate func(*scheduledAuth) bool) []int {
+// readyPrioritiesLocked borrows the already sorted index until the provider
+// lock is released. Allocate only if filtering leaves a non-contiguous result.
+// Callers must not mutate the returned priorities.
+func (m *modelScheduler) readyPrioritiesLocked(websocket bool, predicate func(*scheduledAuth) bool) []int {
 	if m == nil {
 		return nil
 	}
-	if preferWebsocket {
-		priorities := make([]int, 0, len(m.priorityOrder))
-		// When downstream is websocket and Codex supports websocket transport, prefer websocket-enabled
-		// credentials even if they are in a lower priority tier than HTTP-only credentials.
-		for _, priority := range m.priorityOrder {
-			bucket := m.readyByPriority[priority]
-			if bucket == nil {
-				continue
-			}
-			if bucket.ws.pickFirst(predicate) != nil {
-				priorities = append(priorities, priority)
-			}
-		}
-		if len(priorities) > 0 {
-			return priorities
-		}
-	}
-	priorities := make([]int, 0, len(m.priorityOrder))
-	for _, priority := range m.priorityOrder {
+	var out []int
+	prefix := 0
+	for index, priority := range m.priorityOrder {
 		bucket := m.readyByPriority[priority]
-		if bucket == nil {
-			continue
-		}
-		if bucket.all.pickFirst(predicate) != nil {
-			priorities = append(priorities, priority)
-		}
-	}
-	return priorities
-}
-
-func (m *modelScheduler) candidatePrioritiesLocked(preferWebsocket bool, predicate func(*scheduledAuth) bool) []int {
-	priorities, _ := m.candidatePrioritiesAndWebsocketRestrictionLocked(preferWebsocket, predicate, predicate)
-	return priorities
-}
-
-func (m *modelScheduler) candidatePrioritiesAndWebsocketRestrictionLocked(preferWebsocket bool, priorityPredicate func(*scheduledAuth) bool, pickPredicate func(*scheduledAuth) bool) ([]int, bool) {
-	if m == nil {
-		return nil, false
-	}
-	if preferWebsocket {
-		if readyPriorities := m.readyWebsocketPrioritiesLocked(pickPredicate); len(readyPriorities) > 0 {
-			priorities := m.candidatePrioritiesForWebsocketLocked(pickPredicate)
-			if len(priorities) > 0 {
-				return priorities, true
-			}
-		}
-	}
-	return m.candidatePrioritiesForAllLocked(priorityPredicate), false
-}
-
-func (m *modelScheduler) readyWebsocketPrioritiesLocked(predicate func(*scheduledAuth) bool) []int {
-	if m == nil {
-		return nil
-	}
-	prioritySet := make(map[int]struct{})
-	for priority, bucket := range m.readyByPriority {
-		if bucket != nil && bucket.ws.pickFirst(predicate) != nil {
-			prioritySet[priority] = struct{}{}
-		}
-	}
-	return sortedPrioritySet(prioritySet)
-}
-
-func (m *modelScheduler) candidatePrioritiesForWebsocketLocked(predicate func(*scheduledAuth) bool) []int {
-	return m.candidatePrioritiesFromIndexesLocked(true, predicate)
-}
-
-func (m *modelScheduler) candidatePrioritiesForAllLocked(predicate func(*scheduledAuth) bool) []int {
-	return m.candidatePrioritiesFromIndexesLocked(false, predicate)
-}
-
-func (m *modelScheduler) candidatePrioritiesFromIndexesLocked(websocket bool, predicate func(*scheduledAuth) bool) []int {
-	prioritySet := make(map[int]struct{})
-	for priority, bucket := range m.readyByPriority {
 		if bucket == nil {
 			continue
 		}
@@ -222,9 +155,58 @@ func (m *modelScheduler) candidatePrioritiesFromIndexesLocked(websocket bool, pr
 		if websocket {
 			view = &bucket.ws
 		}
-		if view.pickFirst(predicate) != nil {
-			prioritySet[priority] = struct{}{}
+		if view.pickFirst(predicate) == nil {
+			continue
 		}
+		if index == prefix {
+			prefix++
+			continue
+		}
+		if out == nil {
+			out = make([]int, prefix, len(m.priorityOrder))
+			copy(out, m.priorityOrder[:prefix])
+		}
+		out = append(out, priority)
+	}
+	if out != nil {
+		return out
+	}
+	return m.priorityOrder[:prefix:prefix]
+}
+
+func (m *modelScheduler) candidatePrioritiesLocked(preferWebsocket bool, predicate func(*scheduledAuth) bool) []int {
+	priorities, _ := m.candidatePrioritiesAndWebsocketRestrictionLocked(preferWebsocket, predicate, predicate)
+	return priorities
+}
+
+func (m *modelScheduler) candidatePrioritiesAndWebsocketRestrictionLocked(preferWebsocket bool, priorityPredicate, pickPredicate func(*scheduledAuth) bool) ([]int, bool) {
+	if m == nil {
+		return nil, false
+	}
+	if preferWebsocket {
+		// A cooling WebSocket credential alone must not exclude a ready HTTP one.
+		if ready := m.readyPrioritiesLocked(true, pickPredicate); len(ready) > 0 {
+			return m.includeTimedPrioritiesLocked(ready, true, pickPredicate), true
+		}
+	}
+	return m.candidatePrioritiesFromIndexesLocked(false, priorityPredicate), false
+}
+
+func (m *modelScheduler) candidatePrioritiesFromIndexesLocked(websocket bool, predicate func(*scheduledAuth) bool) []int {
+	return m.includeTimedPrioritiesLocked(m.readyPrioritiesLocked(websocket, predicate), websocket, predicate)
+}
+
+func (m *modelScheduler) includeTimedPrioritiesLocked(ready []int, websocket bool, predicate func(*scheduledAuth) bool) []int {
+	if m.requiresUpload {
+		if len(m.uploadBlockedByPriority) == 0 {
+			return ready
+		}
+	} else if len(m.blocked) == 0 || m.blocked[0].nextRetryAt.IsZero() {
+		return ready
+	}
+	prioritySet := make(map[int]struct{}, len(ready))
+	for _, priority := range ready {
+		prioritySet[priority] = struct{}{}
 	}
 	// Timed blocks still define retry tiers, but permanent/expired blocks at
 	// the end of this sorted queue cannot contribute any candidate priority.
@@ -287,9 +269,8 @@ func sortedPrioritySet(prioritySet map[int]struct{}) []int {
 	for priority := range prioritySet {
 		priorities = append(priorities, priority)
 	}
-	sort.Slice(priorities, func(i, j int) bool {
-		return priorities[i] > priorities[j]
-	})
+	slices.Sort(priorities)
+	slices.Reverse(priorities)
 	return priorities
 }
 

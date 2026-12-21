@@ -43,6 +43,11 @@ func (s *authScheduler) pickSingleWithSession(ctx context.Context, provider, mod
 	if providerState == nil {
 		return nil, &Error{Code: "auth_not_found", Message: "no auth available"}
 	}
+	rules := attempt.candidates()
+	if session == nil {
+		rules.groupMember = realtimeFillMember(s.models, opts.SourceFormat, modelKey, authAllowed)
+	}
+	upload := cliproxyexecutor.ChatGPTWebUploadRequired(opts)
 	lockStarted = time.Now()
 	providerState.mu.Lock()
 	observeSelectionTime(&s.requestLimiter.counters().providerLockWait, lockStarted)
@@ -50,11 +55,10 @@ func (s *authScheduler) pickSingleWithSession(ctx context.Context, provider, mod
 	if err := schedulerContextError(ctx); err != nil {
 		return nil, err
 	}
-	shard := providerState.ensureModelLocked(modelKey, time.Now(), cliproxyexecutor.ChatGPTWebUploadRequired(opts))
+	shard := providerState.ensureModelLocked(modelKey, time.Now(), upload)
 	if shard == nil {
 		return nil, &Error{Code: "auth_not_found", Message: "no auth available"}
 	}
-	rules := attempt.candidates()
 	if attempt.pinned != "" {
 		if selected, err, ok := shard.tryPinnedLocked(&attempt, rules); ok {
 			return selected, err
@@ -66,7 +70,6 @@ func (s *authScheduler) pickSingleWithSession(ctx context.Context, provider, mod
 		}
 		return session.pickLocked(ctx, shard, preferWebsocket, rules.allowed, rules.policy, s.requestLimiter)
 	}
-	rules.groupMember = realtimeFillMember(s.models, opts.SourceFormat, modelKey, authAllowed)
 	return shard.selectForAttemptLocked(provider, model, preferWebsocket, &attempt, rules)
 }
 
@@ -136,7 +139,7 @@ func (m *modelScheduler) pickReadyLocked(provider, model string, preferWebsocket
 		return picked, nil
 	}
 	if restrictWebsocket && (rpmLimited || requestLimited.limited()) {
-		priorities = m.candidatePrioritiesForAllLocked(rules.member)
+		priorities = m.candidatePrioritiesFromIndexesLocked(false, rules.member)
 		restrictWebsocket = false
 		fallback, limited, block := m.pickPrioritiesLocked(priorities, false, attempt, rules)
 		if fallback != nil {
