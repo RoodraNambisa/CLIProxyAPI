@@ -17,7 +17,7 @@ func TestGetPprofProfile_Disabled(t *testing.T) {
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/v0/management/pprof/profile/goroutine", nil)
 	ctx.Params = gin.Params{{Key: "profile", Value: "goroutine"}}
 
-	handler.GetPprofProfile(ctx)
+	handler.Settings().GetPprofProfile(ctx)
 
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusForbidden)
@@ -34,7 +34,7 @@ func TestGetPprofProfile_GoroutineText(t *testing.T) {
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/v0/management/pprof/profile/goroutine?format=text", nil)
 	ctx.Params = gin.Params{{Key: "profile", Value: "goroutine"}}
 
-	handler.GetPprofProfile(ctx)
+	handler.Settings().GetPprofProfile(ctx)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%q", rec.Code, http.StatusOK, rec.Body.String())
@@ -50,7 +50,7 @@ func TestGetPprofConfigReportsCapabilities(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(rec)
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/v0/management/pprof/config", nil)
 
-	handler.GetPprofConfig(ctx)
+	handler.Settings().GetPprofConfig(ctx)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)

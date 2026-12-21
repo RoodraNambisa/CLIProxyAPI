@@ -38,7 +38,7 @@ func TestPutRequestRetry_ClampsNegativeValues(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPut, "/v0/management/request-retry", bytes.NewBufferString(`{"value":-7}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutRequestRetry(c)
+	h.Settings().PutRequestRetry(c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -65,7 +65,7 @@ amp-upstream-api-key: flat-sentinel
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPut, "/v0/management/request-retry", bytes.NewBufferString(`{"value":2}`))
 	c.Request.Header.Set("Content-Type", "application/json")
-	h.PutRequestRetry(c)
+	h.Settings().PutRequestRetry(c)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", recorder.Code, http.StatusOK, recorder.Body.String())
 	}
@@ -93,7 +93,7 @@ func TestPutRequestBodyRelease_NormalizesValues(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/request-body-release", bytes.NewBufferString(`{"value":{"enable":true,"log-only":true,"after-seconds":-7,"min-body-bytes":-1024}}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutRequestBodyRelease(c)
+	h.Settings().PutRequestBodyRelease(c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -124,7 +124,7 @@ func TestPutNonRetryableErrors_NormalizesValues(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPut, "/v0/management/non-retryable-errors", bytes.NewBufferString(`{"value":[{"status-code":400,"type":" Image_Generation_User_Error ","code":" INVALID_VALUE "},{"message-contains":" Safety System "},{"status-code":99,"type":"bad"}]}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutNonRetryableErrors(c)
+	h.Settings().PutNonRetryableErrors(c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -154,7 +154,7 @@ func TestPutAuthModelExclusions_NormalizesValues(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/auth-model-exclusions", bytes.NewBufferString(`{"value":[{"models":[" gpt-image-2 ","GPT-IMAGE-2"],"priorities":[-1,-1]},{"models":["gpt-image-1.5"],"keyword-contains":[" Free ","free"],"providers":[" CoDeX "]},{"disable-image-generation":true,"priorities":[0,0],"keyword-contains":[" Trial "]},{"models":["gpt-5.5"]}]}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutAuthModelExclusions(c)
+	h.Settings().PutAuthModelExclusions(c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -203,7 +203,7 @@ func TestPutMaxRetryInterval_ClampsNegativeValues(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPut, "/v0/management/max-retry-interval", bytes.NewBufferString(`{"value":-15}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutMaxRetryInterval(c)
+	h.Settings().PutMaxRetryInterval(c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -225,7 +225,7 @@ func TestPutMaxRetryCredentials_ClampsNegativeValues(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPut, "/v0/management/max-retry-credentials", bytes.NewBufferString(`{"value":-4}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutMaxRetryCredentials(c)
+	h.Settings().PutMaxRetryCredentials(c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -247,7 +247,7 @@ func TestPutRoutingPriorityOverrides_NormalizesValues(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPut, "/v0/management/routing/priority-overrides", bytes.NewBufferString(`{"value":[{"priority":0,"strategy":"ff","max-retry-credentials":2,"fill-first-range":5,"fill-first-per-auth-rpm":0,"per-auth-request-limit":120,"per-auth-request-window-minutes":5,"subscription-overrides":[{"providers":["Codex"],"plan-types":["Pro"],"per-auth-request-limit":180}]},{"priority":-1,"max-retry-credentials":-3,"fill-first-range":0,"fill-first-per-auth-rpm":-3,"per-auth-request-limit":-3,"per-auth-request-window-minutes":0}]}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutRoutingPriorityOverrides(c)
+	h.Settings().PutRoutingPriorityOverrides(c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -309,7 +309,7 @@ func TestPutRoutingPriorityOverrides_RejectsOverlappingSubscriptionRules(t *test
 	c.Request = httptest.NewRequest(http.MethodPut, "/v0/management/routing/priority-overrides", bytes.NewBufferString(`{"value":[{"priority":0,"subscription-overrides":[{"plan-types":["pro"],"per-auth-request-limit":10},{"providers":["codex"],"plan-types":["pro"],"per-auth-request-limit":20}]}]}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutRoutingPriorityOverrides(c)
+	h.Settings().PutRoutingPriorityOverrides(c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
@@ -327,7 +327,7 @@ func TestRoutingPerAuthRequestLimitHandlers_NormalizeValues(t *testing.T) {
 	limitCtx, _ := gin.CreateTestContext(limitRec)
 	limitCtx.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/routing/per-auth-request-limit", bytes.NewBufferString(`{"value":-1}`))
 	limitCtx.Request.Header.Set("Content-Type", "application/json")
-	h.PutRoutingPerAuthRequestLimit(limitCtx)
+	h.Settings().PutRoutingPerAuthRequestLimit(limitCtx)
 	if limitRec.Code != http.StatusOK || h.settings.draft.Routing.PerAuthRequestLimit != 0 {
 		t.Fatalf("limit update status=%d value=%d body=%s", limitRec.Code, h.settings.draft.Routing.PerAuthRequestLimit, limitRec.Body.String())
 	}
@@ -336,14 +336,14 @@ func TestRoutingPerAuthRequestLimitHandlers_NormalizeValues(t *testing.T) {
 	windowCtx, _ := gin.CreateTestContext(windowRec)
 	windowCtx.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/routing/per-auth-request-window-minutes", bytes.NewBufferString(`{"value":0}`))
 	windowCtx.Request.Header.Set("Content-Type", "application/json")
-	h.PutRoutingPerAuthRequestWindowMinutes(windowCtx)
+	h.Settings().PutRoutingPerAuthRequestWindowMinutes(windowCtx)
 	if windowRec.Code != http.StatusOK || h.settings.draft.Routing.PerAuthRequestWindowMinutes != 1 {
 		t.Fatalf("window update status=%d value=%d body=%s", windowRec.Code, h.settings.draft.Routing.PerAuthRequestWindowMinutes, windowRec.Body.String())
 	}
 
 	getRec := httptest.NewRecorder()
 	getCtx, _ := gin.CreateTestContext(getRec)
-	h.GetRoutingPerAuthRequestWindowMinutes(getCtx)
+	h.Settings().GetRoutingPerAuthRequestWindowMinutes(getCtx)
 	var body map[string]int
 	if errDecode := json.Unmarshal(getRec.Body.Bytes(), &body); errDecode != nil {
 		t.Fatalf("decode response: %v", errDecode)
@@ -357,7 +357,7 @@ func TestRoutingPerAuthRequestLimitHandlers_NormalizeValues(t *testing.T) {
 	maxWindowCtx, _ := gin.CreateTestContext(maxWindowRec)
 	maxWindowCtx.Request = httptest.NewRequest(http.MethodPut, "/v0/management/routing/per-auth-request-window-minutes", bytes.NewBufferString(`{"value":`+strconv.Itoa(maxInt)+`}`))
 	maxWindowCtx.Request.Header.Set("Content-Type", "application/json")
-	h.PutRoutingPerAuthRequestWindowMinutes(maxWindowCtx)
+	h.Settings().PutRoutingPerAuthRequestWindowMinutes(maxWindowCtx)
 	if maxWindowRec.Code != http.StatusOK || h.settings.draft.Routing.PerAuthRequestWindowMinutes != config.NormalizePerAuthRequestWindowMinutes(maxInt) {
 		t.Fatalf("maximum window update status=%d value=%d body=%s", maxWindowRec.Code, h.settings.draft.Routing.PerAuthRequestWindowMinutes, maxWindowRec.Body.String())
 	}
@@ -381,7 +381,7 @@ func TestRoutingPerAuthRequestLimitHandlers_PersistExplicitZero(t *testing.T) {
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/routing/per-auth-request-limit", bytes.NewBufferString(`{"value":0}`))
 	c.Request.Header.Set("Content-Type", "application/json")
-	h.PutRoutingPerAuthRequestLimit(c)
+	h.Settings().PutRoutingPerAuthRequestLimit(c)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
@@ -413,7 +413,7 @@ func TestPutRoutingPriorityOverrides_PersistsExplicitZeroLimit(t *testing.T) {
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/routing/priority-overrides", bytes.NewBufferString(`{"value":[{"priority":0,"per-auth-request-limit":0}]}`))
 	c.Request.Header.Set("Content-Type", "application/json")
-	h.PutRoutingPriorityOverrides(c)
+	h.Settings().PutRoutingPriorityOverrides(c)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
@@ -442,7 +442,7 @@ func TestRoutingManagementUpdatesRequestLimiterImmediately(t *testing.T) {
 				return request
 			},
 			update: func(handler *Handler, requestContext *gin.Context) {
-				handler.PutRoutingPriorityOverrides(requestContext)
+				handler.Settings().PutRoutingPriorityOverrides(requestContext)
 			},
 		},
 		{
@@ -473,7 +473,7 @@ func TestRoutingManagementUpdatesRequestLimiterImmediately(t *testing.T) {
 				return request
 			},
 			update: func(handler *Handler, requestContext *gin.Context) {
-				handler.PutDebug(requestContext)
+				handler.Settings().PutDebug(requestContext)
 			},
 		},
 	}
@@ -552,7 +552,7 @@ func TestManagementRuntimeApplyFailureRollsBackFileAndRuntimeOutsideHandlerLock(
 	requestContext, _ := gin.CreateTestContext(recorder)
 	requestContext.Request = httptest.NewRequest(http.MethodPut, "/v0/management/request-retry", strings.NewReader(`{"value":9}`))
 	requestContext.Request.Header.Set("Content-Type", "application/json")
-	handler.PutRequestRetry(requestContext)
+	handler.Settings().PutRequestRetry(requestContext)
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500; body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -591,7 +591,7 @@ func TestConfigMutationMiddlewareSerializesRuntimeTransactions(t *testing.T) {
 
 	router := gin.New()
 	router.Use(handler.ConfigMutationMiddleware())
-	router.PUT("/v0/management/request-retry", handler.PutRequestRetry)
+	router.PUT("/v0/management/request-retry", handler.Settings().PutRequestRetry)
 	type response struct {
 		code int
 		body string
@@ -657,7 +657,7 @@ func TestPutRoutingPriorityOverrides_PersistsSubscriptionExplicitZeroLimit(t *te
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/routing/priority-overrides", bytes.NewBufferString(`{"value":[{"priority":0,"subscription-overrides":[{"providers":["codex"],"plan-types":["plus"],"per-auth-request-limit":0}]}]}`))
 	c.Request.Header.Set("Content-Type", "application/json")
-	h.PutRoutingPriorityOverrides(c)
+	h.Settings().PutRoutingPriorityOverrides(c)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
@@ -686,7 +686,7 @@ func TestRoutingFillFirstRangeHandlers_NormalizeValues(t *testing.T) {
 	putCtx.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/routing/fill-first-range", bytes.NewBufferString(`{"value":0}`))
 	putCtx.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutRoutingFillFirstRange(putCtx)
+	h.Settings().PutRoutingFillFirstRange(putCtx)
 
 	if putRec.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d, want %d; body=%s", putRec.Code, http.StatusOK, putRec.Body.String())
@@ -699,7 +699,7 @@ func TestRoutingFillFirstRangeHandlers_NormalizeValues(t *testing.T) {
 	getCtx, _ := gin.CreateTestContext(getRec)
 	getCtx.Request = httptest.NewRequest(http.MethodGet, "/v0/management/routing/fill-first-range", nil)
 
-	h.GetRoutingFillFirstRange(getCtx)
+	h.Settings().GetRoutingFillFirstRange(getCtx)
 
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("GET status = %d, want %d; body=%s", getRec.Code, http.StatusOK, getRec.Body.String())
@@ -725,7 +725,7 @@ func TestRoutingFillFirstPerAuthRPMHandlers_NormalizeValues(t *testing.T) {
 	putCtx.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/routing/fill-first-per-auth-rpm", bytes.NewBufferString(`{"value":-1}`))
 	putCtx.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutRoutingFillFirstPerAuthRPM(putCtx)
+	h.Settings().PutRoutingFillFirstPerAuthRPM(putCtx)
 
 	if putRec.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d, want %d; body=%s", putRec.Code, http.StatusOK, putRec.Body.String())
@@ -738,7 +738,7 @@ func TestRoutingFillFirstPerAuthRPMHandlers_NormalizeValues(t *testing.T) {
 	getCtx, _ := gin.CreateTestContext(getRec)
 	getCtx.Request = httptest.NewRequest(http.MethodGet, "/v0/management/routing/fill-first-per-auth-rpm", nil)
 
-	h.GetRoutingFillFirstPerAuthRPM(getCtx)
+	h.Settings().GetRoutingFillFirstPerAuthRPM(getCtx)
 
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("GET status = %d, want %d; body=%s", getRec.Code, http.StatusOK, getRec.Body.String())
@@ -769,7 +769,7 @@ func TestRoutingFillFirstPerAuthRPMHandlers_RejectConflict(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/routing/fill-first-per-auth-rpm", bytes.NewBufferString(`{"value":60}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutRoutingFillFirstPerAuthRPM(c)
+	h.Settings().PutRoutingFillFirstPerAuthRPM(c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
@@ -791,7 +791,7 @@ func TestPutRoutingPriorityOverrides_RejectsDuplicatePriority(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPut, "/v0/management/routing/priority-overrides", bytes.NewBufferString(`{"value":[{"priority":0},{"priority":0}]}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutRoutingPriorityOverrides(c)
+	h.Settings().PutRoutingPriorityOverrides(c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
@@ -813,7 +813,7 @@ func TestPutRequestBodyAudit_NormalizesAndPersists(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPut, "/v0/management/request-body-audit", bytes.NewBufferString(`{"value":{"enable":true,"keywords":[" blocked ",""],"keywords-base64":["@@bad@@"],"error":{"status-code":451,"message":"blocked","type":"policy_error","code":"policy_blocked"}}}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutRequestBodyAudit(c)
+	h.Settings().PutRequestBodyAudit(c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())

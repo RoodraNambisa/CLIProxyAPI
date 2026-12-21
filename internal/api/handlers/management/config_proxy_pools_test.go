@@ -518,7 +518,7 @@ func TestPutProxyURLPreservesMaskedPassword(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Request = httptest.NewRequest(http.MethodPut, "/proxy-url", strings.NewReader(`{"value":"http://user:********@proxy.example:8080"}`))
 	ctx.Request.Header.Set("Content-Type", "application/json")
-	h.PutProxyURL(ctx)
+	h.Settings().PutProxyURL(ctx)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -530,7 +530,7 @@ func TestPutProxyURLPreservesMaskedPassword(t *testing.T) {
 	replaceContext, _ := gin.CreateTestContext(replaceRecorder)
 	replaceContext.Request = httptest.NewRequest(http.MethodPut, "/proxy-url?replace-masked-proxy=true", strings.NewReader(`{"value":"http://user:********@proxy.example:8080"}`))
 	replaceContext.Request.Header.Set("Content-Type", "application/json")
-	h.PutProxyURL(replaceContext)
+	h.Settings().PutProxyURL(replaceContext)
 	if replaceRecorder.Code != http.StatusOK {
 		t.Fatalf("explicit replacement status = %d; body=%s", replaceRecorder.Code, replaceRecorder.Body.String())
 	}
@@ -551,7 +551,7 @@ func TestPutProxyURLPreservesMaskedUsernameOnlyCredential(t *testing.T) {
 	getRecorder := httptest.NewRecorder()
 	getContext, _ := gin.CreateTestContext(getRecorder)
 	getContext.Request = httptest.NewRequest(http.MethodGet, "/proxy-url", nil)
-	h.GetProxyURL(getContext)
+	h.Settings().GetProxyURL(getContext)
 	if getRecorder.Code != http.StatusOK {
 		t.Fatalf("GET status = %d; body=%s", getRecorder.Code, getRecorder.Body.String())
 	}
@@ -566,7 +566,7 @@ func TestPutProxyURLPreservesMaskedUsernameOnlyCredential(t *testing.T) {
 	putContext, _ := gin.CreateTestContext(putRecorder)
 	putContext.Request = httptest.NewRequest(http.MethodPut, "/proxy-url", strings.NewReader(`{"value":`+strconv.Quote(response.ProxyURL)+`}`))
 	putContext.Request.Header.Set("Content-Type", "application/json")
-	h.PutProxyURL(putContext)
+	h.Settings().PutProxyURL(putContext)
 	if putRecorder.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d; body=%s", putRecorder.Code, putRecorder.Body.String())
 	}
@@ -594,7 +594,7 @@ func TestPutProxyURLPreservesMaskedMalformedCredential(t *testing.T) {
 	getRecorder := httptest.NewRecorder()
 	getContext, _ := gin.CreateTestContext(getRecorder)
 	getContext.Request = httptest.NewRequest(http.MethodGet, "/proxy-url", nil)
-	h.GetProxyURL(getContext)
+	h.Settings().GetProxyURL(getContext)
 	var response struct {
 		ProxyURL string `json:"proxy-url"`
 	}
@@ -606,7 +606,7 @@ func TestPutProxyURLPreservesMaskedMalformedCredential(t *testing.T) {
 	putContext, _ := gin.CreateTestContext(putRecorder)
 	putContext.Request = httptest.NewRequest(http.MethodPut, "/proxy-url", strings.NewReader(`{"value":`+strconv.Quote(response.ProxyURL)+`}`))
 	putContext.Request.Header.Set("Content-Type", "application/json")
-	h.PutProxyURL(putContext)
+	h.Settings().PutProxyURL(putContext)
 	if putRecorder.Code != http.StatusOK || cfg.ProxyURL != rawProxyURL {
 		t.Fatalf("PUT status/proxy = %d/%q, want original malformed credential", putRecorder.Code, cfg.ProxyURL)
 	}

@@ -190,41 +190,33 @@ func (store *configurationStore) restorePersistedConfigFileLocked(previousBody [
 	return store.restoreConfigSource(configPublication{source: previousBody, published: store.draft})
 }
 
-// Decode before taking the lock. The setter only sees the draft belonging
-// to this edit, never a pointer captured before another reload.
-func writeScalar[T bool | int | string](h *Handler, c *gin.Context, set func(*config.Config, T)) {
-	var body struct {
-		Value *T `json:"value"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
-		return
-	}
-	h.editDraft(c, func(draft *config.Config) string {
-		set(draft, *body.Value)
-		return ""
-	})
-}
-
-// The write token serializes management edits. The draft lock also excludes
-// SetConfig, including hot reloads initiated outside the HTTP middleware.
-func (h *Handler) editDraft(c *gin.Context, edit func(*config.Config) string) {
+// Use the same version check with or without the management middleware.
+// A rejected edit never touches the editable or published configuration.
+func (h *Handler) changeSetting(c *gin.Context, edit func(*config.Config) bool) bool {
 	release, ok := h.beginConfigWrite(c)
 	if !ok {
-		return
+		return false
 	}
 	defer release()
 	h.settings.mu.Lock()
 	defer h.settings.mu.Unlock()
 	if h.settings.draft == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
-		return
+		return false
 	}
-	if missing := edit(h.settings.draft); missing != "" {
-		c.JSON(http.StatusNotFound, gin.H{"error": missing})
-		return
+	candidate, err := config.Clone(h.settings.draft)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to snapshot runtime configuration"})
+		return false
 	}
-	h.persistLocked(c)
+	if !edit(candidate) {
+		return false
+	}
+	if err := validateConfigDraft(candidate); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return false
+	}
+	return h.commitConfigCandidateLocked(c, candidate, nil, nil)
 }
 
 // SavedTrustedProxies returns the administrator's current settings, which

@@ -10,7 +10,7 @@ import (
 )
 
 // oauth-excluded-models: map[string][]string
-func (h *Handler) GetOAuthExcludedModels(c *gin.Context) {
+func (h SettingsEndpoints) GetOAuthExcludedModels(c *gin.Context) {
 	cfg := h.currentConfig()
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
@@ -19,7 +19,7 @@ func (h *Handler) GetOAuthExcludedModels(c *gin.Context) {
 	c.JSON(200, gin.H{"oauth-excluded-models": config.NormalizeOAuthExcludedModels(cfg.OAuthExcludedModels)})
 }
 
-func (h *Handler) PutOAuthExcludedModels(c *gin.Context) {
+func (h SettingsEndpoints) PutOAuthExcludedModels(c *gin.Context) {
 	data, err := c.GetRawData()
 	if err != nil {
 		c.JSON(400, gin.H{"error": "failed to read body"})
@@ -44,7 +44,7 @@ func (h *Handler) PutOAuthExcludedModels(c *gin.Context) {
 	})
 }
 
-func (h *Handler) PatchOAuthExcludedModels(c *gin.Context) {
+func (h SettingsEndpoints) PatchOAuthExcludedModels(c *gin.Context) {
 	var body struct {
 		Provider *string  `json:"provider"`
 		Models   []string `json:"models"`
@@ -66,7 +66,7 @@ func (h *Handler) PatchOAuthExcludedModels(c *gin.Context) {
 	h.updateOAuthExcludedModels(c, provider, normalized)
 }
 
-func (h *Handler) DeleteOAuthExcludedModels(c *gin.Context) {
+func (h SettingsEndpoints) DeleteOAuthExcludedModels(c *gin.Context) {
 	provider := strings.ToLower(strings.TrimSpace(c.Query("provider")))
 	if provider == "" {
 		c.JSON(400, gin.H{"error": "missing provider"})
@@ -75,7 +75,7 @@ func (h *Handler) DeleteOAuthExcludedModels(c *gin.Context) {
 	h.updateOAuthExcludedModels(c, provider, nil)
 }
 
-func (h *Handler) updateOAuthExcludedModels(c *gin.Context, provider string, entries []string) {
+func (h SettingsEndpoints) updateOAuthExcludedModels(c *gin.Context, provider string, entries []string) {
 	h.editDraft(c, func(draft *config.Config) string {
 		if provider == "gemini-cli" {
 			draft.OAuthExcludedModels = config.NormalizeOAuthExcludedModels(draft.OAuthExcludedModels)
@@ -87,7 +87,7 @@ func (h *Handler) updateOAuthExcludedModels(c *gin.Context, provider string, ent
 }
 
 // oauth-model-alias: map[string][]OAuthModelAlias
-func (h *Handler) GetOAuthModelAlias(c *gin.Context) {
+func (h SettingsEndpoints) GetOAuthModelAlias(c *gin.Context) {
 	cfg := h.currentConfig()
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
@@ -96,7 +96,7 @@ func (h *Handler) GetOAuthModelAlias(c *gin.Context) {
 	c.JSON(200, gin.H{"oauth-model-alias": sanitizedOAuthModelAlias(cfg.OAuthModelAlias)})
 }
 
-func (h *Handler) PutOAuthModelAlias(c *gin.Context) {
+func (h SettingsEndpoints) PutOAuthModelAlias(c *gin.Context) {
 	data, err := c.GetRawData()
 	if err != nil {
 		c.JSON(400, gin.H{"error": "failed to read body"})
@@ -121,7 +121,7 @@ func (h *Handler) PutOAuthModelAlias(c *gin.Context) {
 	})
 }
 
-func (h *Handler) PatchOAuthModelAlias(c *gin.Context) {
+func (h SettingsEndpoints) PatchOAuthModelAlias(c *gin.Context) {
 	var body struct {
 		Provider *string                  `json:"provider"`
 		Channel  *string                  `json:"channel"`
@@ -152,7 +152,7 @@ func (h *Handler) PatchOAuthModelAlias(c *gin.Context) {
 	h.updateOAuthModelAlias(c, channel, normalized)
 }
 
-func (h *Handler) DeleteOAuthModelAlias(c *gin.Context) {
+func (h SettingsEndpoints) DeleteOAuthModelAlias(c *gin.Context) {
 	channel := strings.ToLower(strings.TrimSpace(c.Query("channel")))
 	if channel == "" {
 		channel = strings.ToLower(strings.TrimSpace(c.Query("provider")))
@@ -164,7 +164,7 @@ func (h *Handler) DeleteOAuthModelAlias(c *gin.Context) {
 	h.updateOAuthModelAlias(c, channel, nil)
 }
 
-func (h *Handler) updateOAuthModelAlias(c *gin.Context, channel string, entries []config.OAuthModelAlias) {
+func (h SettingsEndpoints) updateOAuthModelAlias(c *gin.Context, channel string, entries []config.OAuthModelAlias) {
 	h.editDraft(c, func(draft *config.Config) string {
 		if channel == "gemini-cli" {
 			draft.OAuthModelAlias = sanitizedOAuthModelAlias(draft.OAuthModelAlias)

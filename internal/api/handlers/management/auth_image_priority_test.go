@@ -18,7 +18,7 @@ func TestAuthImagePriorityConfigAPI(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/auth-model-exclusions",
 		bytes.NewBufferString(`{"value":[{"models":["excluded"],"priorities":[3,5],"disable-image-generation":true,"disable-image-generation-priorities":[5,5]}]}`))
 	c.Request.Header.Set("Content-Type", "application/json")
-	h.PutAuthModelExclusions(c)
+	h.Settings().PutAuthModelExclusions(c)
 	if rec.Code != http.StatusOK {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
@@ -29,7 +29,7 @@ func TestAuthImagePriorityConfigAPI(t *testing.T) {
 	if got := reloaded.AuthModelExclusions[0].DisableImageGenerationPriorities; len(got) != 1 || got[0] != 5 {
 		t.Fatalf("persisted scope = %v", got)
 	}
-	for _, get := range []func(*gin.Context){h.GetAuthModelExclusions, h.GetConfig} {
+	for _, get := range []func(*gin.Context){h.Settings().GetAuthModelExclusions, h.GetConfig} {
 		rec = httptest.NewRecorder()
 		c, _ = gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)

@@ -42,7 +42,7 @@ func configFieldRouter(t *testing.T, body string, solver bool) (*Handler, *gin.E
 	group.PATCH("/config", h.ConfigField)
 	group.GET("/config.yaml", h.GetConfigYAML)
 	group.PUT("/config.yaml", h.PutConfigYAML)
-	group.PATCH("/request-retry", h.PutRequestRetry)
+	group.PATCH("/request-retry", h.Settings().PutRequestRetry)
 	for _, method := range []string{"GET", "PUT", "PATCH", "DELETE"} {
 		group.Handle(method, "/config/*path", h.ConfigField)
 	}
@@ -527,7 +527,7 @@ func TestConfigFieldLocalUpdateAndConflict(t *testing.T) {
 func TestConfigFieldSpecializedClearAndInvalidStream(t *testing.T) {
 	const source = "request-retry: 1\nrouting:\n  priority-overrides:\n    - priority: 3\n      strategy: random\n  future-setting: yes\n" + configFieldTail
 	h, r := configFieldRouter(t, source, false)
-	r.PATCH(configFieldPrefix+"/routing/priority-overrides", h.Middleware(), h.ConfigMutationMiddleware(), h.PutRoutingPriorityOverrides)
+	r.PATCH(configFieldPrefix+"/routing/priority-overrides", h.Middleware(), h.ConfigMutationMiddleware(), h.Settings().PutRoutingPriorityOverrides)
 	w := configFieldRequest(r, "PATCH", "/routing/priority-overrides", `{"value":[]}`)
 	requireConfigFieldStatus(t, w, 200)
 	disk, err := os.ReadFile(h.settings.path)

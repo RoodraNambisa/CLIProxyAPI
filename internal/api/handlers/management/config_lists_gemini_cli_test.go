@@ -20,7 +20,7 @@ func TestPatchOAuthExcludedModelsRejectsRetiredGeminiCLI(t *testing.T) {
 	ctx.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/oauth-excluded-models", strings.NewReader(`{"provider":"Gemini-CLI","models":["legacy-model"]}`))
 	ctx.Request.Header.Set("Content-Type", "application/json")
 
-	h.PatchOAuthExcludedModels(ctx)
+	h.Settings().PatchOAuthExcludedModels(ctx)
 
 	if recorder.Code != http.StatusGone {
 		t.Fatalf("status = %d, want 410; body=%s", recorder.Code, recorder.Body.String())
@@ -42,12 +42,12 @@ func TestDeleteRetiredGeminiCLIModelConfigurationIsIdempotentCleanup(t *testing.
 		{
 			name: "excluded models",
 			path: "/v0/management/oauth-excluded-models?provider=gemini-cli",
-			call: func(h *Handler, c *gin.Context) { h.DeleteOAuthExcludedModels(c) },
+			call: func(h *Handler, c *gin.Context) { h.Settings().DeleteOAuthExcludedModels(c) },
 		},
 		{
 			name: "model aliases",
 			path: "/v0/management/oauth-model-alias?channel=gemini-cli",
-			call: func(h *Handler, c *gin.Context) { h.DeleteOAuthModelAlias(c) },
+			call: func(h *Handler, c *gin.Context) { h.Settings().DeleteOAuthModelAlias(c) },
 		},
 	}
 
@@ -123,7 +123,7 @@ func TestOAuthModelConfigurationMutationsHandleRetiredGeminiCLICompatibly(t *tes
 		{
 			name:          "put excluded models",
 			body:          `{"Gemini-CLI":["legacy"],"codex":["replacement"]}`,
-			call:          func(h *Handler, c *gin.Context) { h.PutOAuthExcludedModels(c) },
+			call:          func(h *Handler, c *gin.Context) { h.Settings().PutOAuthExcludedModels(c) },
 			wantStatus:    http.StatusOK,
 			wantExclusion: "replacement",
 			wantAlias:     "original-alias",
@@ -131,7 +131,7 @@ func TestOAuthModelConfigurationMutationsHandleRetiredGeminiCLICompatibly(t *tes
 		{
 			name:          "patch excluded models",
 			body:          `{"provider":"gemini-cli","models":["legacy"]}`,
-			call:          func(h *Handler, c *gin.Context) { h.PatchOAuthExcludedModels(c) },
+			call:          func(h *Handler, c *gin.Context) { h.Settings().PatchOAuthExcludedModels(c) },
 			wantStatus:    http.StatusGone,
 			wantExclusion: "original-model",
 			wantAlias:     "original-alias",
@@ -139,7 +139,7 @@ func TestOAuthModelConfigurationMutationsHandleRetiredGeminiCLICompatibly(t *tes
 		{
 			name:          "put model aliases",
 			body:          `{"Gemini-CLI":[{"name":"old","alias":"legacy"}],"codex":[{"name":"gpt-old","alias":"replacement"}]}`,
-			call:          func(h *Handler, c *gin.Context) { h.PutOAuthModelAlias(c) },
+			call:          func(h *Handler, c *gin.Context) { h.Settings().PutOAuthModelAlias(c) },
 			wantStatus:    http.StatusOK,
 			wantExclusion: "original-model",
 			wantAlias:     "replacement",
@@ -147,7 +147,7 @@ func TestOAuthModelConfigurationMutationsHandleRetiredGeminiCLICompatibly(t *tes
 		{
 			name:          "patch model aliases",
 			body:          `{"channel":"gemini-cli","aliases":[{"name":"old","alias":"legacy"}]}`,
-			call:          func(h *Handler, c *gin.Context) { h.PatchOAuthModelAlias(c) },
+			call:          func(h *Handler, c *gin.Context) { h.Settings().PatchOAuthModelAlias(c) },
 			wantStatus:    http.StatusGone,
 			wantExclusion: "original-model",
 			wantAlias:     "original-alias",

@@ -41,7 +41,7 @@ func versionRouter(t *testing.T) (*Handler, *gin.Engine) {
 	group.GET("/config.yaml", h.GetConfigYAML)
 	group.GET("/config", h.GetConfig)
 	group.PUT("/config.yaml", h.PutConfigYAML)
-	group.PATCH("/request-retry", h.PutRequestRetry)
+	group.PATCH("/request-retry", h.Settings().PutRequestRetry)
 	return h, router
 }
 

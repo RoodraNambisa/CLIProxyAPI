@@ -33,7 +33,7 @@ var (
 )
 
 // GetPprofConfig returns pprof runtime and visualization capabilities for the management UI.
-func (h *Handler) GetPprofConfig(c *gin.Context) {
+func (h SettingsEndpoints) GetPprofConfig(c *gin.Context) {
 	cfg := h.currentConfig()
 	if cfg == nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "config is not available"})
@@ -56,7 +56,7 @@ func (h *Handler) GetPprofConfig(c *gin.Context) {
 	})
 }
 
-func (h *Handler) GetPprofEnable(c *gin.Context) {
+func (h SettingsEndpoints) GetPprofEnable(c *gin.Context) {
 	cfg := h.currentConfig()
 	if cfg == nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "config is not available"})
@@ -65,11 +65,11 @@ func (h *Handler) GetPprofEnable(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"enable": cfg.Pprof.Enable})
 }
 
-func (h *Handler) PutPprofEnable(c *gin.Context) {
+func (h SettingsEndpoints) PutPprofEnable(c *gin.Context) {
 	writeScalar(h, c, func(draft *config.Config, v bool) { draft.Pprof.Enable = v })
 }
 
-func (h *Handler) GetPprofAddr(c *gin.Context) {
+func (h SettingsEndpoints) GetPprofAddr(c *gin.Context) {
 	cfg := h.currentConfig()
 	if cfg == nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "config is not available"})
@@ -78,12 +78,12 @@ func (h *Handler) GetPprofAddr(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"addr": cfg.Pprof.Addr})
 }
 
-func (h *Handler) PutPprofAddr(c *gin.Context) {
+func (h SettingsEndpoints) PutPprofAddr(c *gin.Context) {
 	writeScalar(h, c, func(draft *config.Config, v string) { draft.Pprof.Addr = strings.TrimSpace(v) })
 }
 
 // GetPprofProfile collects a profile and optionally renders it through go tool pprof.
-func (h *Handler) GetPprofProfile(c *gin.Context) {
+func (h SettingsEndpoints) GetPprofProfile(c *gin.Context) {
 	cfg := h.currentConfig()
 	if cfg == nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "config is not available"})
@@ -107,17 +107,17 @@ func (h *Handler) GetPprofProfile(c *gin.Context) {
 
 	switch format {
 	case "proto":
-		h.writeRawPprofProfile(c, profileName)
+		writeRawPprofProfile(c, profileName)
 	case "text":
-		h.writeTextPprofProfile(c, profileName)
+		writeTextPprofProfile(c, profileName)
 	case "top", "svg":
-		h.writeAnalyzedPprofProfile(c, profileName, format)
+		writeAnalyzedPprofProfile(c, profileName, format)
 	default:
 		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported pprof format"})
 	}
 }
 
-func (h *Handler) writeRawPprofProfile(c *gin.Context, profileName string) {
+func writeRawPprofProfile(c *gin.Context, profileName string) {
 	c.Header("Content-Type", "application/octet-stream")
 	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s.pb.gz"`, profileName))
 	if err := writePprofProfile(c.Request.Context(), c.Writer, profileName, pprofSeconds(c, profileName), 0); err != nil {
@@ -125,7 +125,7 @@ func (h *Handler) writeRawPprofProfile(c *gin.Context, profileName string) {
 	}
 }
 
-func (h *Handler) writeTextPprofProfile(c *gin.Context, profileName string) {
+func writeTextPprofProfile(c *gin.Context, profileName string) {
 	if profileName == "profile" || profileName == "trace" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "text format is not supported for this profile"})
 		return
@@ -136,7 +136,7 @@ func (h *Handler) writeTextPprofProfile(c *gin.Context, profileName string) {
 	}
 }
 
-func (h *Handler) writeAnalyzedPprofProfile(c *gin.Context, profileName string, format string) {
+func writeAnalyzedPprofProfile(c *gin.Context, profileName string, format string) {
 	if profileName == "trace" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "analysis is not supported for trace profiles"})
 		return

@@ -37,7 +37,7 @@ func TestRoutingCredentialOptionsAreProviderNeutralAndSecretFree(t *testing.T) {
 	}
 	w = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(w)
-	h.GetRoutingPriorityOverrides(c)
+	h.Settings().GetRoutingPriorityOverrides(c)
 	if !gjson.Get(w.Body.String(), "features.credential_request_limits").Bool() {
 		t.Fatal("save capability missing")
 	}

@@ -26,8 +26,8 @@ func TestOAuthDraftDirectAndMountedWrites(t *testing.T) {
 			router.Use(h.ConfigMutationMiddleware())
 		}
 		const target = "/v0/management/oauth-excluded-models"
-		router.PATCH(target, h.PatchOAuthExcludedModels)
-		router.DELETE(target, h.DeleteOAuthExcludedModels)
+		router.PATCH(target, h.Settings().PatchOAuthExcludedModels)
+		router.DELETE(target, h.Settings().DeleteOAuthExcludedModels)
 		call := func(method, body, tag string, expected int) {
 			t.Helper()
 			c := httptest.NewRecorder()
@@ -69,7 +69,7 @@ func TestPlanIdentityAndOAuthReloadUseSnapshot(t *testing.T) {
 		_ = h.codexPlanTypeRefreshSoftwareIdentity(nil)
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodDelete, "/?provider=codex", nil)
-		h.DeleteOAuthExcludedModels(c)
+		h.Settings().DeleteOAuthExcludedModels(c)
 	}
 	wg.Wait()
 }

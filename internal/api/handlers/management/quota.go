@@ -6,18 +6,18 @@ import (
 )
 
 // Quota exceeded toggles
-func (h *Handler) GetSwitchProject(c *gin.Context) {
+func (h SettingsEndpoints) GetSwitchProject(c *gin.Context) {
 	cfg := h.currentConfig()
 	c.JSON(200, gin.H{"switch-project": cfg != nil && cfg.QuotaExceeded.SwitchProject})
 }
-func (h *Handler) PutSwitchProject(c *gin.Context) {
+func (h SettingsEndpoints) PutSwitchProject(c *gin.Context) {
 	writeScalar(h, c, func(draft *config.Config, v bool) { draft.QuotaExceeded.SwitchProject = v })
 }
 
-func (h *Handler) GetSwitchPreviewModel(c *gin.Context) {
+func (h SettingsEndpoints) GetSwitchPreviewModel(c *gin.Context) {
 	cfg := h.currentConfig()
 	c.JSON(200, gin.H{"switch-preview-model": cfg != nil && cfg.QuotaExceeded.SwitchPreviewModel})
 }
-func (h *Handler) PutSwitchPreviewModel(c *gin.Context) {
+func (h SettingsEndpoints) PutSwitchPreviewModel(c *gin.Context) {
 	writeScalar(h, c, func(draft *config.Config, v bool) { draft.QuotaExceeded.SwitchPreviewModel = v })
 }

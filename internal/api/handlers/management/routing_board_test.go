@@ -353,7 +353,7 @@ keep: 'unchanged'
 	})
 	r := gin.New()
 	r.Use(h.ConfigMutationMiddleware())
-	r.PUT("/routing/priority-overrides", h.PutRoutingPriorityOverrides)
+	r.PUT("/routing/priority-overrides", h.Settings().PutRoutingPriorityOverrides)
 	raw := `{"value":[{"priority":5,"strategy":"random","per-auth-concurrency":0,"max-retry-credentials":0,"session-affinity-capacity-spillover":false,"queue":{"enabled":false},"subscription-overrides":[{"providers":["codex"],"per-auth-concurrency":0}]}]}`
 	req := httptest.NewRequest("PUT", "/routing/priority-overrides", strings.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
@@ -401,7 +401,7 @@ func TestRoutingBoardSkipsUncommittedPolicy(t *testing.T) {
 	}
 	defer h.credentialResources().routing.close()
 	r := newBoardRouter(h)
-	r.PUT("/routing/per-auth-request-limit", h.PutRoutingPerAuthRequestLimit)
+	r.PUT("/routing/per-auth-request-limit", h.Settings().PutRoutingPerAuthRequestLimit)
 	prior := readBoard(t, r, gin.H{"priority": 0})
 	if prior.ConfigETag == "" || prior.Page.Items[0].Limit != 3 {
 		t.Fatal("fixture")
