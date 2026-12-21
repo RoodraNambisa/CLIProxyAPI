@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
@@ -48,7 +49,7 @@ func (e *AntigravityExecutor) prepareAntigravityAttempt(ctx context.Context, r *
 	}
 	if r.mode != antigravityBufferedSSE && helps.AntigravityUsesReasoningReplayCache(r.model) {
 		var err error
-		a.payload, a.replay, err = helps.PrepareAntigravityGeminiReasoningReplayPayload(ctx, r.model, r.req, r.opts, a.payload)
+		a.payload, a.replay, err = helps.PrepareAntigravityGeminiReasoningReplayPayload(cache.WithConversations(ctx, e.conversations), r.model, r.req, r.opts, a.payload)
 		if err != nil {
 			return antigravityAttempt{}, err
 		}

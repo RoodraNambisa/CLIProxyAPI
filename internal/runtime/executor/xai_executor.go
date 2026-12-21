@@ -13,6 +13,7 @@ import (
 	"time"
 
 	xaiauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/xai"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -84,9 +85,10 @@ const (
 	xaiClientVersionValue = helps.XAIClientVersion
 )
 
-// XAIExecutor is a stateless executor for xAI Grok's Responses API.
+// XAIExecutor is an executor for xAI Grok's Responses API.
 type XAIExecutor struct {
-	cfg *config.Config
+	conversations *cache.Conversations
+	cfg           *config.Config
 }
 
 // NewXAIExecutor creates a new xAI executor.

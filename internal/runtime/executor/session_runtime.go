@@ -3,6 +3,7 @@ package executor
 import (
 	"sync"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
@@ -10,11 +11,13 @@ import (
 // transport configuration, but leaves ongoing conversations with their owner.
 // Call Close only when that owner stops. A zero value is ready to use.
 type SessionRuntime struct {
-	codex      codexWebsocketSessionStore
-	xai        codexWebsocketSessionStore
-	xaiIDs     xaiWebsocketIDStateStore
-	originOnce sync.Once
-	origins    *codexTurnStateOriginTracker
+	codex            codexWebsocketSessionStore
+	xai              codexWebsocketSessionStore
+	xaiIDs           xaiWebsocketIDStateStore
+	conversationOnce sync.Once
+	conversations    *cache.Conversations
+	originOnce       sync.Once
+	origins          *codexTurnStateOriginTracker
 }
 
 func (r *SessionRuntime) turnOrigins() *codexTurnStateOriginTracker {
@@ -27,11 +30,25 @@ func (r *SessionRuntime) Codex(cfg *config.Config) *CodexAutoExecutor {
 	return newCodexAutoExecutor(&CodexExecutor{cfg: cfg, turnOrigins: r.turnOrigins()}, &r.codex, true)
 }
 
+func (r *SessionRuntime) conversationCache() *cache.Conversations {
+	r.conversationOnce.Do(func() { r.conversations = cache.NewConversations() })
+	return r.conversations
+}
+
+// Antigravity preserves the caller's tool replay across upstream failover.
+func (r *SessionRuntime) Antigravity(cfg *config.Config) *AntigravityExecutor {
+	e := NewAntigravityExecutor(cfg)
+	e.conversations = r.conversationCache()
+	return e
+}
+
 // XAI preserves ID mappings as well as sockets across configuration refreshes.
 func (r *SessionRuntime) XAI(cfg *config.Config) *XAIAutoExecutor {
+	e := NewXAIExecutor(cfg)
+	e.conversations = r.conversationCache()
 	return &XAIAutoExecutor{
-		httpExec:       NewXAIExecutor(cfg),
-		wsExec:         &XAIWebsocketsExecutor{XAIExecutor: NewXAIExecutor(cfg), store: &r.xai, idStore: &r.xaiIDs},
+		httpExec:       e,
+		wsExec:         &XAIWebsocketsExecutor{XAIExecutor: e, store: &r.xai, idStore: &r.xaiIDs},
 		sharedSessions: true,
 	}
 }
@@ -39,6 +56,7 @@ func (r *SessionRuntime) XAI(cfg *config.Config) *XAIAutoExecutor {
 // Close seals the stores before closing individual sockets. Delayed dials
 // and queued turns cannot repopulate the maps via an old executor.
 func (r *SessionRuntime) Close() {
+	r.conversationCache().Close()
 	codex := r.codex.detachAll(nil, true)
 	xai := r.xai.detachAll(&r.xaiIDs, true)
 	origins := r.turnOrigins()

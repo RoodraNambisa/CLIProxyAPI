@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
@@ -117,8 +118,8 @@ func (e *XAIExecutor) prepareResponsesRequestTo(ctx context.Context, auth *clipr
 	if auth != nil {
 		replayAuthID = auth.ID
 	}
-	replayNamespace := helps.ReasoningReplayNamespace(ctx, e.Identifier(), replayAuthID)
-	body, replayScope, err = applyXAIReasoningReplayCacheRequired(ctx, replayNamespace, from, req, opts, body)
+	replayNamespace := helps.ReasoningReplayNamespace(ctx, e.Identifier(), replayAuthID, auth.RuntimeInstanceID())
+	body, replayScope, err = applyXAIReasoningReplayCacheRequired(cache.WithConversations(ctx, e.conversations), replayNamespace, from, req, opts, body)
 	if err != nil {
 		return nil, err
 	}

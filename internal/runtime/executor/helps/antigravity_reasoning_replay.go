@@ -16,6 +16,7 @@ import (
 
 // AntigravityReasoningReplayScope identifies one replay cache boundary.
 type AntigravityReasoningReplayScope struct {
+	owner      *internalcache.Conversations
 	modelName  string
 	sessionKey string
 }
@@ -141,13 +142,19 @@ func ClearAntigravityReasoningReplayOnInvalidSignature(ctx context.Context, scop
 	if !strings.Contains(bodyText, "thoughtsignature") && !strings.Contains(bodyText, "thought_signature") && !strings.Contains(bodyText, "signature") {
 		return nil
 	}
-	return internalcache.DeleteAntigravityReasoningReplayItemRequired(ctx, scope.modelName, scope.sessionKey)
+	return internalcache.DeleteAntigravityReasoningReplayItemRequired(internalcache.WithConversations(ctx, scope.owner), scope.modelName, scope.sessionKey)
 }
 
 func applyAntigravityReasoningReplayCache(ctx context.Context, modelName string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, payload []byte) ([]byte, AntigravityReasoningReplayScope, error) {
 	scope := antigravityReasoningReplayScopeFromRequest(ctx, modelName, req, opts, payload)
 	if !scope.valid() {
 		return payload, scope, nil
+	}
+	// A tool result may be retried with another upstream credential. Keep
+	// that continuity inside the original caller and service boundary.
+	scope.owner = internalcache.FromContext(ctx)
+	if caller := ReasoningReplayNamespace(ctx, "antigravity", ""); caller != "" {
+		scope.sessionKey = caller + "\x00" + scope.sessionKey
 	}
 	items, ok, err := internalcache.GetAntigravityReasoningReplayItemsRequired(ctx, scope.modelName, scope.sessionKey)
 	if err != nil || !ok || len(items) == 0 {
@@ -646,6 +653,7 @@ func (a *AntigravityReasoningReplayAccumulator) Flush(ctx context.Context) {
 	if a == nil || !a.scope.valid() {
 		return
 	}
+	ctx = internalcache.WithConversations(ctx, a.scope.owner)
 	if len(a.items) == 0 {
 		_ = internalcache.DeleteAntigravityReasoningReplayItemRequired(ctx, a.scope.modelName, a.scope.sessionKey)
 		return

@@ -106,6 +106,7 @@ type antigravityTokenRefreshCall struct {
 
 // AntigravityExecutor proxies requests to the antigravity upstream.
 type AntigravityExecutor struct {
+	conversations   *cache.Conversations
 	cfg             *config.Config
 	lifecycleCtx    context.Context
 	lifecycleCancel context.CancelFunc

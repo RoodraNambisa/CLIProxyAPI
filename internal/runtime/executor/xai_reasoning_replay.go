@@ -19,12 +19,11 @@ import (
 )
 
 type xaiReasoningReplayScope struct {
+	owner      *internalcache.Conversations
 	namespace  string
 	modelName  string
 	sessionKey string
 }
-
-var getXAIReasoningReplayItemsRequired = internalcache.GetXAIReasoningReplayItemsRequired
 
 func (s xaiReasoningReplayScope) valid() bool {
 	return strings.TrimSpace(s.namespace) != "" && strings.TrimSpace(s.modelName) != "" && strings.TrimSpace(s.sessionKey) != ""
@@ -35,7 +34,7 @@ func applyXAIReasoningReplayCacheRequired(ctx context.Context, replayNamespace s
 	if !scope.valid() {
 		return body, scope, nil
 	}
-	items, ok, errReplay := getXAIReasoningReplayItemsRequired(ctx, scope.modelName, scope.cacheSessionKey())
+	items, ok, errReplay := internalcache.GetXAIReasoningReplayItemsRequired(ctx, scope.modelName, scope.cacheSessionKey())
 	if errReplay != nil {
 		log.Warnf("xai reasoning replay cache read failed: %v", errReplay)
 		return body, scope, nil
@@ -59,6 +58,7 @@ func xaiReasoningReplayScopeFromRequest(ctx context.Context, replayNamespace str
 		return xaiReasoningReplayScope{}
 	}
 	return xaiReasoningReplayScope{
+		owner:      internalcache.FromContext(ctx),
 		namespace:  strings.TrimSpace(replayNamespace),
 		modelName:  thinking.ParseSuffix(req.Model).ModelName,
 		sessionKey: xaiReasoningReplaySessionKey(ctx, req, opts, body),
@@ -328,6 +328,7 @@ func cacheXAIReasoningReplayFromCompleted(ctx context.Context, scope xaiReasonin
 			continue
 		}
 	}
+	ctx = internalcache.WithConversations(ctx, scope.owner)
 	if !internalcache.CacheXAIReasoningReplayItemsBestEffort(ctx, scope.modelName, scope.cacheSessionKey(), items) {
 		if errDelete := internalcache.DeleteXAIReasoningReplayItemRequired(ctx, scope.modelName, scope.cacheSessionKey()); errDelete != nil {
 			log.Warnf("xai reasoning replay cache delete failed after completed cache store failed: %v", errDelete)
@@ -342,6 +343,7 @@ func clearXAIReasoningReplayOnInvalidSignature(ctx context.Context, scope xaiRea
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx = internalcache.WithConversations(ctx, scope.owner)
 	if errDelete := internalcache.DeleteXAIReasoningReplayItemRequired(ctx, scope.modelName, scope.cacheSessionKey()); errDelete != nil {
 		log.Warnf("xai reasoning replay cache delete failed after invalid signature: %v", errDelete)
 		return false
