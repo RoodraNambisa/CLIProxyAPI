@@ -28,6 +28,11 @@ func (o *fillOrderState) enabled() bool { return o.store != nil && o.ready.Load(
 
 // ConfigureFillOrder must run before the manager starts accepting mutations.
 func (m *Manager) ConfigureFillOrder(configPath string) error {
+	m.order.mutation.Lock()
+	defer m.order.mutation.Unlock()
+	if m.order.store != nil {
+		return errors.New("fill order already configured")
+	}
 	path := ""
 	if configPath != "" {
 		path = filepath.Join(filepath.Dir(configPath), ".cli-proxy-api", "fill-order.snapshot")
@@ -35,10 +40,6 @@ func (m *Manager) ConfigureFillOrder(configPath string) error {
 	s, err := fillorder.Open(path)
 	if err != nil {
 		return err
-	}
-	if m.order.store != nil {
-		_ = s.Close()
-		return errors.New("fill order already configured")
 	}
 	m.order.store = s
 	return nil

@@ -12,6 +12,30 @@ import (
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
+func TestManagerFillOrderHasOnlyOneOwner(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	t.Cleanup(m.admission.Close)
+	t.Cleanup(func() { _ = m.CloseFillOrder() })
+	results := make(chan error, 8)
+	ready := make(chan struct{})
+	for range cap(results) {
+		go func() {
+			<-ready
+			results <- m.ConfigureFillOrder("")
+		}()
+	}
+	close(ready)
+	succeeded := 0
+	for range cap(results) {
+		if err := <-results; err == nil {
+			succeeded++
+		}
+	}
+	if succeeded != 1 {
+		t.Fatalf("initialized the same manager %d times", succeeded)
+	}
+}
+
 func TestManagerFillOrderUsesRegistrationAndManualMoves(t *testing.T) {
 	m := NewManager(nil, &FillFirstSelector{}, nil)
 	m.RegisterExecutor(schedulerTestExecutor{})
