@@ -64,8 +64,8 @@ func (m *Manager) collectAntigravityCreditsCandidateAuths(routeModel string, opt
 			eligible = false
 		}
 		known := false
-		hint, okHint := GetAntigravityCreditsHint(auth.ID)
-		if okHint && hint.MatchesAuth(auth) && (hint.IsFresh(now) || hint.BlocksRouting(now)) {
+		hint, okHint := auth.AntigravityCreditsHint()
+		if okHint && (hint.IsFresh(now) || hint.BlocksRouting(now)) {
 			known = true
 			if !hint.Available {
 				eligible = false

@@ -6,8 +6,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
+
+	credits "github.com/router-for-me/CLIProxyAPI/v6/internal/antigravitycredits"
 )
 
 type antigravityUseCreditsContextKey struct{}
@@ -28,29 +29,19 @@ func AntigravityCreditsRequested(ctx context.Context) bool {
 }
 
 // AntigravityCreditsHint stores the latest known AI credits state for one auth.
-type AntigravityCreditsHint struct {
-	Known                  bool
-	Available              bool
-	CreditAmount           float64
-	MinCreditAmount        float64
-	PaidTierID             string
-	CredentialKey          string
-	UnavailableUntil       time.Time
-	PermanentlyUnavailable bool
-	UpdatedAt              time.Time
-}
+type AntigravityCreditsHint credits.Hint
 
 // AntigravityCreditsHintRefreshInterval controls when a cached credits hint becomes stale.
-const AntigravityCreditsHintRefreshInterval = 10 * time.Minute
+const AntigravityCreditsHintRefreshInterval = credits.RefreshInterval
 
 // IsFresh reports whether the hint can still be used for routing decisions.
 func (h AntigravityCreditsHint) IsFresh(now time.Time) bool {
-	return h.Known && !h.UpdatedAt.IsZero() && now.Sub(h.UpdatedAt) < AntigravityCreditsHintRefreshInterval
+	return credits.Hint(h).IsFresh(now)
 }
 
 // BlocksRouting reports whether a negative hint is still authoritative for routing.
 func (h AntigravityCreditsHint) BlocksRouting(now time.Time) bool {
-	return h.Known && !h.Available && (h.PermanentlyUnavailable || h.UnavailableUntil.After(now))
+	return credits.Hint(h).BlocksRouting(now)
 }
 
 // MatchesAuth reports whether a hint belongs to the current credential generation.
@@ -76,40 +67,69 @@ func AntigravityCreditsCredentialKey(auth *Auth) string {
 	return auth.RuntimeInstanceID() + ":" + hex.EncodeToString(sum[:8])
 }
 
-var antigravityCreditsHintByAuth sync.Map
-
-// SetAntigravityCreditsHint updates the latest known AI credits state for an auth.
+// SetAntigravityCreditsHint sets a standalone hint. Managed credentials
+// accept an explicit hint only when it identifies their exact runtime key.
 func SetAntigravityCreditsHint(authID string, hint AntigravityCreditsHint) {
-	authID = strings.TrimSpace(authID)
-	if authID == "" {
-		return
-	}
-	if hint.UpdatedAt.IsZero() {
-		hint.UpdatedAt = time.Now()
-	}
-	antigravityCreditsHintByAuth.Store(authID, hint)
+	credits.Standalone.Store(authID, credits.Hint(hint))
 }
 
-// GetAntigravityCreditsHint returns the latest known AI credits state for an auth.
+// GetAntigravityCreditsHint reads the ID-only compatibility scope.
 func GetAntigravityCreditsHint(authID string) (AntigravityCreditsHint, bool) {
-	authID = strings.TrimSpace(authID)
-	if authID == "" {
-		return AntigravityCreditsHint{}, false
-	}
-	value, ok := antigravityCreditsHintByAuth.Load(authID)
-	if !ok {
-		return AntigravityCreditsHint{}, false
-	}
-	hint, ok := value.(AntigravityCreditsHint)
-	if !ok {
-		antigravityCreditsHintByAuth.Delete(authID)
-		return AntigravityCreditsHint{}, false
-	}
-	return hint, true
+	hint, ok := credits.Standalone.Lookup(authID).Hint()
+	return AntigravityCreditsHint(hint), ok
 }
 
-// HasKnownAntigravityCreditsHint reports whether credits state has been discovered for an auth.
+// HasKnownAntigravityCreditsHint checks the ID-only compatibility scope.
 func HasKnownAntigravityCreditsHint(authID string) bool {
 	hint, ok := GetAntigravityCreditsHint(authID)
 	return ok && hint.Known
+}
+
+// AntigravityCreditsState is shared by clones of one credential instance.
+// Only unmanaged credentials fall back to legacy ID-only storage.
+func (a *Auth) AntigravityCreditsState() *credits.Account {
+	if a == nil || strings.TrimSpace(a.ID) == "" {
+		return nil
+	}
+	owner := a.instanceState
+	if owner == nil {
+		return credits.Standalone.ForID(a.ID)
+	}
+	if owner.retired.Load() {
+		return nil
+	}
+	current := owner.credits.Load()
+	if current == nil {
+		fresh := &credits.Account{}
+		if owner.credits.CompareAndSwap(nil, fresh) {
+			current = fresh
+		} else {
+			current = owner.credits.Load()
+		}
+		if owner.retired.Load() {
+			current.Close()
+			return nil
+		}
+	}
+	return current
+}
+
+// AntigravityCreditsHint reads the latest hint for this installation.
+func (a *Auth) AntigravityCreditsHint() (AntigravityCreditsHint, bool) {
+	if a == nil || a.RuntimeInstanceRetired() {
+		return AntigravityCreditsHint{}, false
+	}
+	if a.instanceState != nil {
+		if hint, ok := a.instanceState.credits.Load().Hint(); ok {
+			current := AntigravityCreditsHint(hint)
+			if current.MatchesAuth(a) {
+				return current, true
+			}
+		}
+	}
+	legacy, ok := GetAntigravityCreditsHint(a.ID)
+	if ok && legacy.MatchesAuth(a) {
+		return legacy, true
+	}
+	return AntigravityCreditsHint{}, false
 }

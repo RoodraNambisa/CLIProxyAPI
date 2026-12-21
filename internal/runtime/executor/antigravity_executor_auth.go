@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	credits "github.com/router-for-me/CLIProxyAPI/v6/internal/antigravitycredits"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
@@ -286,8 +287,7 @@ func (e *AntigravityExecutor) maybeRefreshAntigravityCreditsHint(ctx context.Con
 	if ctx != nil && ctx.Err() != nil {
 		return
 	}
-	authID := strings.TrimSpace(auth.ID)
-	if authID == "" {
+	if strings.TrimSpace(auth.ID) == "" {
 		return
 	}
 	accessToken = strings.TrimSpace(accessToken)
@@ -298,7 +298,7 @@ func (e *AntigravityExecutor) maybeRefreshAntigravityCreditsHint(ctx context.Con
 		return
 	}
 
-	state := antigravityCreditsRefreshState(authID)
+	state := auth.AntigravityCreditsState()
 	if state == nil {
 		return
 	}
@@ -313,75 +313,25 @@ func (e *AntigravityExecutor) maybeRefreshAntigravityCreditsHint(ctx context.Con
 			refreshCtx = context.WithValue(refreshCtx, "cliproxy.roundtripper", rt)
 		}
 	}
-	refreshCtx, cancelRefresh := context.WithCancel(refreshCtx)
-	credentialKey := cliproxyauth.AntigravityCreditsCredentialKey(auth)
 	now := time.Now()
-	state.mu.Lock()
-	if state.credentialKey != credentialKey {
-		invalidateAntigravityCreditsRefreshLocked(state)
-		state.credentialKey = credentialKey
-		state.lastAttempt = time.Time{}
-	}
-	if state.inFlight {
-		state.mu.Unlock()
-		cancelRefresh()
+	if hint, ok := auth.AntigravityCreditsHint(); ok && (hint.IsFresh(now) || hint.BlocksRouting(now)) {
 		return
 	}
-	if hint, ok := cliproxyauth.GetAntigravityCreditsHint(authID); ok && hint.MatchesAuth(auth) {
-		if hint.IsFresh(now) || hint.BlocksRouting(now) {
-			state.mu.Unlock()
-			cancelRefresh()
-			return
-		}
-	}
-	if !state.lastAttempt.IsZero() && now.Sub(state.lastAttempt) < antigravityCreditsHintRefreshInterval {
-		state.mu.Unlock()
-		cancelRefresh()
+	refreshCtx, refresh := state.BeginRefresh(refreshCtx, cliproxyauth.AntigravityCreditsCredentialKey(auth), now)
+	if refresh == nil {
 		return
 	}
-	state.lastAttempt = now
-	state.inFlight = true
-	generation := state.generation
-	state.inFlightGeneration = generation
-	state.cancel = cancelRefresh
-	state.mu.Unlock()
-
 	refreshCtx, releaseRefresh, active := auth.BeginRuntimeExecution(refreshCtx)
 	if !active {
-		cancelRefresh()
-		state.mu.Lock()
-		if state.inFlightGeneration == generation {
-			state.inFlight = false
-			state.cancel = nil
-		}
-		state.mu.Unlock()
+		refresh.Finish(credits.Hint{}, false)
 		return
 	}
 	authCopy := auth.Clone()
-
 	go func() {
-		defer cancelRefresh()
 		hint, ok := e.fetchAntigravityCreditsHint(refreshCtx, authCopy, accessToken)
-		refreshCanceled := refreshCtx.Err() != nil
-		retiredAtRelease := releaseRefresh()
-		state.mu.Lock()
-		defer state.mu.Unlock()
-		if state.inFlightGeneration == generation {
-			state.inFlight = false
-			state.cancel = nil
-		}
-		if !ok || refreshCanceled || retiredAtRelease || generation != state.generation || credentialKey != state.credentialKey {
-			return
-		}
-		hint.CredentialKey = credentialKey
-		cliproxyauth.SetAntigravityCreditsHint(authID, hint)
-		if hint.Available {
-			if value, okFailure := antigravityCreditsFailureByAuth.Load(authID); okFailure {
-				if failure, okState := value.(antigravityCreditsFailureState); !okState || failure.CredentialKey == "" || failure.CredentialKey == credentialKey {
-					antigravityCreditsFailureByAuth.Delete(authID)
-				}
-			}
-		}
+		valid := ok && refreshCtx.Err() == nil
+		retired := releaseRefresh()
+		refresh.Finish(credits.Hint(hint), valid && !retired)
 	}()
 }
 

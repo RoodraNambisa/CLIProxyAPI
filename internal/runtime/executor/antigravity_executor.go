@@ -45,24 +45,6 @@ const (
 
 type antigravity429Category string
 
-type antigravityCreditsFailureState struct {
-	Count                    int
-	DisabledUntil            time.Time
-	PermanentlyDisabled      bool
-	ExplicitBalanceExhausted bool
-	CredentialKey            string
-}
-
-type antigravityCreditsHintRefreshState struct {
-	mu                 sync.Mutex
-	lastAttempt        time.Time
-	inFlight           bool
-	inFlightGeneration uint64
-	generation         uint64
-	credentialKey      string
-	cancel             context.CancelFunc
-}
-
 type antigravity429DecisionKind string
 
 const (
@@ -85,10 +67,6 @@ type antigravity429Decision struct {
 var (
 	randSource                        = rand.New(rand.NewSource(time.Now().UnixNano()))
 	randSourceMutex                   sync.Mutex
-	antigravityCreditsFailureByAuth   sync.Map
-	antigravityPreferCreditsByModel   sync.Map
-	antigravityCreditsHintRefreshByID sync.Map
-	antigravityShortCooldownByAuth    sync.Map
 	antigravityQuotaExhaustedKeywords = []string{
 		"quota_exhausted",
 		"quota exhausted",
@@ -108,36 +86,6 @@ var (
 		"resource has been exhausted",
 	}
 )
-
-func antigravityCreditsRefreshState(authID string) *antigravityCreditsHintRefreshState {
-	authID = strings.TrimSpace(authID)
-	if authID == "" {
-		return nil
-	}
-	state := &antigravityCreditsHintRefreshState{}
-	existing, loaded := antigravityCreditsHintRefreshByID.LoadOrStore(authID, state)
-	if !loaded {
-		return state
-	}
-	if current, ok := existing.(*antigravityCreditsHintRefreshState); ok && current != nil {
-		return current
-	}
-	antigravityCreditsHintRefreshByID.Delete(authID)
-	antigravityCreditsHintRefreshByID.Store(authID, state)
-	return state
-}
-
-func invalidateAntigravityCreditsRefreshLocked(state *antigravityCreditsHintRefreshState) {
-	if state == nil {
-		return
-	}
-	if state.cancel != nil {
-		state.cancel()
-		state.cancel = nil
-	}
-	state.generation++
-	state.inFlight = false
-}
 
 type antigravityTokenRefreshData struct {
 	AccessToken  string `json:"access_token"`
@@ -449,195 +397,6 @@ func antigravityCreditsRetryEnabled(cfg *config.Config) bool {
 	return cfg != nil && cfg.QuotaExceeded.AntigravityCredits
 }
 
-func antigravityCreditsFailureStateForAuth(auth *cliproxyauth.Auth) (string, antigravityCreditsFailureState, bool) {
-	if auth == nil || strings.TrimSpace(auth.ID) == "" {
-		return "", antigravityCreditsFailureState{}, false
-	}
-	authID := strings.TrimSpace(auth.ID)
-	refreshState := antigravityCreditsRefreshState(authID)
-	if refreshState == nil {
-		return "", antigravityCreditsFailureState{}, false
-	}
-	refreshState.mu.Lock()
-	defer refreshState.mu.Unlock()
-	credentialKey := cliproxyauth.AntigravityCreditsCredentialKey(auth)
-	if refreshState.credentialKey != "" && refreshState.credentialKey != credentialKey {
-		return authID, antigravityCreditsFailureState{}, true
-	}
-	return antigravityCreditsFailureStateForAuthLocked(authID, credentialKey)
-}
-
-func antigravityCreditsFailureStateForAuthLocked(authID, credentialKey string) (string, antigravityCreditsFailureState, bool) {
-	value, ok := antigravityCreditsFailureByAuth.Load(authID)
-	if !ok {
-		return authID, antigravityCreditsFailureState{}, true
-	}
-	state, ok := value.(antigravityCreditsFailureState)
-	if !ok {
-		antigravityCreditsFailureByAuth.Delete(authID)
-		return authID, antigravityCreditsFailureState{}, true
-	}
-	if state.CredentialKey != "" && state.CredentialKey != credentialKey {
-		antigravityCreditsFailureByAuth.Delete(authID)
-		return authID, antigravityCreditsFailureState{}, true
-	}
-	return authID, state, true
-}
-
-func antigravityCreditsDisabled(auth *cliproxyauth.Auth, now time.Time) bool {
-	if auth == nil || strings.TrimSpace(auth.ID) == "" {
-		return false
-	}
-	authID := strings.TrimSpace(auth.ID)
-	refreshState := antigravityCreditsRefreshState(authID)
-	if refreshState == nil {
-		return false
-	}
-	refreshState.mu.Lock()
-	defer refreshState.mu.Unlock()
-	credentialKey := cliproxyauth.AntigravityCreditsCredentialKey(auth)
-	if refreshState.credentialKey != "" && refreshState.credentialKey != credentialKey {
-		return false
-	}
-	_, state, _ := antigravityCreditsFailureStateForAuthLocked(authID, credentialKey)
-	if state.PermanentlyDisabled {
-		return true
-	}
-	if state.DisabledUntil.IsZero() {
-		return false
-	}
-	if state.DisabledUntil.After(now) {
-		return true
-	}
-	antigravityCreditsFailureByAuth.Delete(authID)
-	return false
-}
-
-func antigravityShouldUseCreditsDirect(cfg *config.Config, auth *cliproxyauth.Auth, modelName string, requested bool, now time.Time) bool {
-	if !antigravityCreditsRetryEnabled(cfg) {
-		return false
-	}
-	if antigravityCreditsDisabled(auth, now) {
-		return false
-	}
-	return requested || antigravityShouldPreferCredits(auth, modelName, now)
-}
-
-func recordAntigravityCreditsFailure(auth *cliproxyauth.Auth, now time.Time) {
-	if auth == nil || strings.TrimSpace(auth.ID) == "" {
-		return
-	}
-	authID := strings.TrimSpace(auth.ID)
-	refreshState := antigravityCreditsRefreshState(authID)
-	if refreshState == nil {
-		return
-	}
-	refreshState.mu.Lock()
-	defer refreshState.mu.Unlock()
-	credentialKey := cliproxyauth.AntigravityCreditsCredentialKey(auth)
-	if refreshState.credentialKey != "" && refreshState.credentialKey != credentialKey {
-		return
-	}
-
-	_, state, _ := antigravityCreditsFailureStateForAuthLocked(authID, credentialKey)
-	if state.PermanentlyDisabled {
-		return
-	}
-	state.Count++
-	state.DisabledUntil = now.Add(antigravityCreditsAutoDisableDuration)
-	state.CredentialKey = credentialKey
-	invalidateAntigravityCreditsRefreshLocked(refreshState)
-	refreshState.credentialKey = credentialKey
-	antigravityCreditsFailureByAuth.Store(authID, state)
-	cliproxyauth.SetAntigravityCreditsHint(authID, cliproxyauth.AntigravityCreditsHint{
-		Known:            true,
-		Available:        false,
-		CredentialKey:    state.CredentialKey,
-		UnavailableUntil: state.DisabledUntil,
-		UpdatedAt:        now,
-	})
-}
-
-func markAntigravityCreditsAvailable(auth *cliproxyauth.Auth, now time.Time) {
-	if auth == nil || strings.TrimSpace(auth.ID) == "" {
-		return
-	}
-	authID := strings.TrimSpace(auth.ID)
-	credentialKey := cliproxyauth.AntigravityCreditsCredentialKey(auth)
-	refreshState := antigravityCreditsRefreshState(authID)
-	if refreshState == nil {
-		return
-	}
-	refreshState.mu.Lock()
-	defer refreshState.mu.Unlock()
-	if refreshState.credentialKey != "" && refreshState.credentialKey != credentialKey {
-		return
-	}
-	if value, ok := antigravityCreditsFailureByAuth.Load(authID); ok {
-		state, okState := value.(antigravityCreditsFailureState)
-		if !okState {
-			antigravityCreditsFailureByAuth.Delete(authID)
-		} else {
-			if state.CredentialKey != "" && state.CredentialKey != credentialKey {
-				return
-			}
-			if state.PermanentlyDisabled {
-				return
-			}
-		}
-	}
-	hint, hasHint := cliproxyauth.GetAntigravityCreditsHint(authID)
-	if hasHint && !hint.MatchesAuth(auth) {
-		return
-	}
-	if hasHint && hint.PermanentlyUnavailable {
-		return
-	}
-	invalidateAntigravityCreditsRefreshLocked(refreshState)
-	refreshState.credentialKey = credentialKey
-	antigravityCreditsFailureByAuth.Delete(authID)
-	hint.Known = true
-	hint.Available = true
-	hint.CredentialKey = credentialKey
-	hint.UnavailableUntil = time.Time{}
-	hint.PermanentlyUnavailable = false
-	hint.UpdatedAt = now
-	cliproxyauth.SetAntigravityCreditsHint(authID, hint)
-}
-
-func markAntigravityCreditsPermanentlyDisabled(auth *cliproxyauth.Auth) {
-	if auth == nil || strings.TrimSpace(auth.ID) == "" {
-		return
-	}
-	authID := strings.TrimSpace(auth.ID)
-	credentialKey := cliproxyauth.AntigravityCreditsCredentialKey(auth)
-	refreshState := antigravityCreditsRefreshState(authID)
-	if refreshState != nil {
-		refreshState.mu.Lock()
-		defer refreshState.mu.Unlock()
-		if refreshState.credentialKey != "" && refreshState.credentialKey != credentialKey {
-			return
-		}
-		invalidateAntigravityCreditsRefreshLocked(refreshState)
-		refreshState.credentialKey = credentialKey
-	}
-	state := antigravityCreditsFailureState{
-		PermanentlyDisabled:      true,
-		ExplicitBalanceExhausted: true,
-		CredentialKey:            credentialKey,
-	}
-	antigravityCreditsFailureByAuth.Store(authID, state)
-	cliproxyauth.SetAntigravityCreditsHint(authID, cliproxyauth.AntigravityCreditsHint{
-		Known:                  true,
-		Available:              false,
-		CreditAmount:           0,
-		MinCreditAmount:        1,
-		CredentialKey:          state.CredentialKey,
-		PermanentlyUnavailable: true,
-		UpdatedAt:              time.Now(),
-	})
-}
-
 func antigravityHasExplicitCreditsBalanceExhaustedReason(body []byte) bool {
 	if len(body) == 0 {
 		return false
@@ -656,59 +415,6 @@ func antigravityHasExplicitCreditsBalanceExhaustedReason(body []byte) bool {
 		}
 	}
 	return false
-}
-
-func antigravityPreferCreditsKey(auth *cliproxyauth.Auth, modelName string) string {
-	if auth == nil {
-		return ""
-	}
-	authID := strings.TrimSpace(auth.ID)
-	modelName = strings.TrimSpace(modelName)
-	if authID == "" || modelName == "" {
-		return ""
-	}
-	return authID + "|" + modelName
-}
-
-func antigravityShouldPreferCredits(auth *cliproxyauth.Auth, modelName string, now time.Time) bool {
-	key := antigravityPreferCreditsKey(auth, modelName)
-	if key == "" {
-		return false
-	}
-	value, ok := antigravityPreferCreditsByModel.Load(key)
-	if !ok {
-		return false
-	}
-	until, ok := value.(time.Time)
-	if !ok || until.IsZero() {
-		antigravityPreferCreditsByModel.Delete(key)
-		return false
-	}
-	if !until.After(now) {
-		antigravityPreferCreditsByModel.Delete(key)
-		return false
-	}
-	return true
-}
-
-func markAntigravityPreferCredits(auth *cliproxyauth.Auth, modelName string, now time.Time, retryAfter *time.Duration) {
-	key := antigravityPreferCreditsKey(auth, modelName)
-	if key == "" {
-		return
-	}
-	until := now.Add(antigravityCreditsRetryTTL)
-	if retryAfter != nil && *retryAfter > 0 {
-		until = now.Add(*retryAfter)
-	}
-	antigravityPreferCreditsByModel.Store(key, until)
-}
-
-func clearAntigravityPreferCredits(auth *cliproxyauth.Auth, modelName string) {
-	key := antigravityPreferCreditsKey(auth, modelName)
-	if key == "" {
-		return
-	}
-	antigravityPreferCreditsByModel.Delete(key)
 }
 
 func shouldMarkAntigravityCreditsExhausted(statusCode int, body []byte, reqErr error) bool {

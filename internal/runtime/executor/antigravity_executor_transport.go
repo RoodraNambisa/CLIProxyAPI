@@ -326,48 +326,6 @@ func antigravitySoftRateLimitDelay(attempt int) time.Duration {
 	return base
 }
 
-func antigravityShortCooldownKey(auth *cliproxyauth.Auth, modelName string) string {
-	if auth == nil {
-		return ""
-	}
-	authID := strings.TrimSpace(auth.ID)
-	modelName = strings.TrimSpace(modelName)
-	if authID == "" || modelName == "" {
-		return ""
-	}
-	return authID + "|" + modelName + "|sc"
-}
-
-func antigravityIsInShortCooldown(auth *cliproxyauth.Auth, modelName string, now time.Time) (bool, time.Duration) {
-	key := antigravityShortCooldownKey(auth, modelName)
-	if key == "" {
-		return false, 0
-	}
-	value, ok := antigravityShortCooldownByAuth.Load(key)
-	if !ok {
-		return false, 0
-	}
-	until, ok := value.(time.Time)
-	if !ok || until.IsZero() {
-		antigravityShortCooldownByAuth.Delete(key)
-		return false, 0
-	}
-	remaining := until.Sub(now)
-	if remaining <= 0 {
-		antigravityShortCooldownByAuth.Delete(key)
-		return false, 0
-	}
-	return true, remaining
-}
-
-func markAntigravityShortCooldown(auth *cliproxyauth.Auth, modelName string, now time.Time, duration time.Duration) {
-	key := antigravityShortCooldownKey(auth, modelName)
-	if key == "" {
-		return
-	}
-	antigravityShortCooldownByAuth.Store(key, now.Add(duration))
-}
-
 func antigravityNoCapacityRetryDelay(attempt int) time.Duration {
 	if attempt < 0 {
 		attempt = 0

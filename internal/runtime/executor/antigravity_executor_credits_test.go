@@ -13,26 +13,14 @@ import (
 	"testing"
 	"time"
 
+	credits "github.com/router-for-me/CLIProxyAPI/v6/internal/antigravitycredits"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
 
-func resetAntigravityCreditsRetryState() {
-	antigravityCreditsHintRefreshByID.Range(func(_, value any) bool {
-		if state, ok := value.(*antigravityCreditsHintRefreshState); ok && state != nil {
-			state.mu.Lock()
-			invalidateAntigravityCreditsRefreshLocked(state)
-			state.mu.Unlock()
-		}
-		return true
-	})
-	antigravityCreditsFailureByAuth = sync.Map{}
-	antigravityPreferCreditsByModel = sync.Map{}
-	antigravityCreditsHintRefreshByID = sync.Map{}
-	antigravityShortCooldownByAuth = sync.Map{}
-}
+func resetAntigravityCreditsRetryState() { credits.Standalone.Reset() }
 
 type creditsRoundTripperFunc func(*http.Request) (*http.Response, error)
 
@@ -143,7 +131,7 @@ func TestEnsureAccessTokenThrottlesConcurrentCreditsHintRefresh(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		releaseWorker()
-		waitForAntigravityCreditsRefreshIdle(t, auth.ID)
+		waitForAntigravityCreditsRefreshIdle(t, auth)
 	})
 	cliproxyauth.SetAntigravityCreditsHint(auth.ID, cliproxyauth.AntigravityCreditsHint{})
 	exec := NewAntigravityExecutor(&config.Config{
@@ -176,7 +164,7 @@ func TestEnsureAccessTokenThrottlesConcurrentCreditsHintRefresh(t *testing.T) {
 	if hint, ok := cliproxyauth.GetAntigravityCreditsHint(auth.ID); !ok || !hint.Available {
 		t.Fatalf("hint = %#v, ok = %v", hint, ok)
 	}
-	waitForAntigravityCreditsRefreshIdle(t, auth.ID)
+	waitForAntigravityCreditsRefreshIdle(t, auth)
 	if _, _, err := exec.ensureAccessToken(ctx, auth); err != nil {
 		t.Fatalf("third ensureAccessToken: %v", err)
 	}
@@ -219,7 +207,7 @@ func TestEnsureAccessTokenRefreshesStaleCreditsHint(t *testing.T) {
 	if _, _, err := exec.ensureAccessToken(ctx, auth); err != nil {
 		t.Fatalf("ensureAccessToken: %v", err)
 	}
-	waitForAntigravityCreditsRefreshIdle(t, auth.ID)
+	waitForAntigravityCreditsRefreshIdle(t, auth)
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("loadCodeAssist calls = %d, want 1", got)
 	}
@@ -256,7 +244,7 @@ func TestAntigravityCreditsRefreshDoesNotOverrideNewerPermanentDisable(t *testin
 	}
 	t.Cleanup(func() {
 		releaseWorker()
-		waitForAntigravityCreditsRefreshIdle(t, auth.ID)
+		waitForAntigravityCreditsRefreshIdle(t, auth)
 	})
 	cliproxyauth.SetAntigravityCreditsHint(auth.ID, cliproxyauth.AntigravityCreditsHint{})
 	exec := NewAntigravityExecutor(&config.Config{
@@ -273,7 +261,7 @@ func TestAntigravityCreditsRefreshDoesNotOverrideNewerPermanentDisable(t *testin
 	}
 	markAntigravityCreditsPermanentlyDisabled(auth)
 	releaseWorker()
-	waitForAntigravityCreditsRefreshIdle(t, auth.ID)
+	waitForAntigravityCreditsRefreshIdle(t, auth)
 
 	hint, ok := cliproxyauth.GetAntigravityCreditsHint(auth.ID)
 	if !ok || !hint.Known || hint.Available {
@@ -316,7 +304,7 @@ func TestAntigravityCreditsRefreshDoesNotOverrideNewerTemporaryDisable(t *testin
 	}
 	t.Cleanup(func() {
 		releaseWorker()
-		waitForAntigravityCreditsRefreshIdle(t, auth.ID)
+		waitForAntigravityCreditsRefreshIdle(t, auth)
 	})
 	cliproxyauth.SetAntigravityCreditsHint(auth.ID, cliproxyauth.AntigravityCreditsHint{})
 	exec := NewAntigravityExecutor(&config.Config{
@@ -333,7 +321,7 @@ func TestAntigravityCreditsRefreshDoesNotOverrideNewerTemporaryDisable(t *testin
 	}
 	recordAntigravityCreditsFailure(auth, time.Now())
 	releaseWorker()
-	waitForAntigravityCreditsRefreshIdle(t, auth.ID)
+	waitForAntigravityCreditsRefreshIdle(t, auth)
 
 	hint, ok := cliproxyauth.GetAntigravityCreditsHint(auth.ID)
 	if !ok || !hint.Known || hint.Available {
@@ -431,7 +419,7 @@ func TestAntigravityCreditsRefreshDoesNotCrossCredentialGeneration(t *testing.T)
 	case <-time.After(time.Second):
 		t.Fatal("old credential refresh was not canceled")
 	}
-	waitForAntigravityCreditsRefreshIdle(t, newAuth.ID)
+	waitForAntigravityCreditsRefreshIdle(t, newAuth)
 	newKey := cliproxyauth.AntigravityCreditsCredentialKey(newAuth)
 	if hint, ok := cliproxyauth.GetAntigravityCreditsHint(newAuth.ID); !ok || hint.Available || hint.CredentialKey != newKey {
 		t.Fatalf("new credential hint = %#v, ok = %v", hint, ok)
@@ -493,7 +481,7 @@ func TestAntigravityExecutorCloseCancelsManagedCreditsRefresh(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("executor close did not cancel credits refresh")
 	}
-	waitForAntigravityCreditsRefreshIdle(t, authID)
+	waitForAntigravityCreditsRefreshIdle(t, managedAuth)
 }
 
 func TestFetchAntigravityCreditsHintValidatesResponseShape(t *testing.T) {
@@ -563,7 +551,7 @@ func TestMarkAntigravityCreditsAvailableClearsMatchingNegativeState(t *testing.T
 	recordAntigravityCreditsFailure(auth, now)
 	markAntigravityCreditsAvailable(auth, now.Add(time.Second))
 
-	if _, ok := antigravityCreditsFailureByAuth.Load(auth.ID); ok {
+	if got := auth.AntigravityCreditsState().Failure(cliproxyauth.AntigravityCreditsCredentialKey(auth), time.Now()); got != (credits.Failure{}) {
 		t.Fatal("matching credits failure state was not cleared")
 	}
 	hint, ok := cliproxyauth.GetAntigravityCreditsHint(auth.ID)
@@ -634,20 +622,21 @@ func TestRecordAntigravityCreditsFailureDoesNotDowngradePermanentDisable(t *test
 	}
 }
 
-func waitForAntigravityCreditsRefreshIdle(t *testing.T, authID string) {
+func waitForAntigravityCreditsRefreshIdle(t *testing.T, auth *cliproxyauth.Auth) {
 	t.Helper()
-	state := antigravityCreditsRefreshState(authID)
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		state.mu.Lock()
-		inFlight := state.inFlight
-		state.mu.Unlock()
-		if !inFlight {
+		if !auth.AntigravityCreditsState().Refreshing() {
 			return
 		}
 		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("credits refresh for %q did not become idle", authID)
+	t.Fatal("credits refresh did not become idle")
+}
+
+func antigravityCreditsFailureStateForAuth(auth *cliproxyauth.Auth) (string, credits.Failure, bool) {
+	state := auth.AntigravityCreditsState()
+	return auth.ID, state.Failure(cliproxyauth.AntigravityCreditsCredentialKey(auth), time.Now()), state != nil
 }
 
 func TestClassifyAntigravity429(t *testing.T) {
@@ -1092,7 +1081,7 @@ func TestAntigravityExecute_DirectCreditsSuccessClearsConcurrentTemporaryFailure
 	if errExecute != nil {
 		t.Fatalf("Execute() error: %v", errExecute)
 	}
-	if _, ok := antigravityCreditsFailureByAuth.Load(auth.ID); ok {
+	if got := auth.AntigravityCreditsState().Failure(cliproxyauth.AntigravityCreditsCredentialKey(auth), time.Now()); got != (credits.Failure{}) {
 		t.Fatal("successful direct credits request did not clear temporary failure")
 	}
 	hint, ok := cliproxyauth.GetAntigravityCreditsHint(auth.ID)

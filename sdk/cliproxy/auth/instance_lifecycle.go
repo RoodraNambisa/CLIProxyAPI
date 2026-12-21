@@ -6,12 +6,14 @@ import (
 	"sync"
 	"sync/atomic"
 
+	credits "github.com/router-for-me/CLIProxyAPI/v6/internal/antigravitycredits"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
 )
 
 // One installation owns its execution leases and completion signal. Clones
 // observe the same retirement without retaining the credential directory.
 type authInstanceState struct {
+	credits atomic.Pointer[credits.Account]
 	// Installed before publication and never changed during the instance lifetime.
 	scope           *modelScope
 	pool            *proxyutil.TransportPool
@@ -130,6 +132,7 @@ func (a *Auth) retireInstance() {
 		state.executionsIdle = nil
 	}
 	state.mu.Unlock()
+	state.credits.Load().Close()
 	for _, cancel := range cancels {
 		cancel(errRuntimeAuthInstanceRetired)
 	}
