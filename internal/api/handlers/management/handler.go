@@ -74,8 +74,7 @@ type Handler struct {
 	mu                      sync.Mutex
 	xaiLogin                xaiPendingLogins
 	setConfigMu             sync.Mutex
-	codexPlanRefreshMu      sync.Mutex
-	codexPlanRefresh        codexPlanTypeRefreshTask
+	plans                   planRefreshController
 	access                  managementAccess
 	authManager             *coreauth.Manager
 	usageStats              *usage.RequestStatistics

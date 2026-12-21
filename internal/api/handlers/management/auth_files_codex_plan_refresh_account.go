@@ -16,7 +16,7 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-func (h *Handler) refreshSingleCodexPlanType(manager *coreauth.Manager, auth *coreauth.Auth) codexPlanTypeRefreshResult {
+func (h *Handler) refreshSingleCodexPlanType(ctx context.Context, manager *coreauth.Manager, auth *coreauth.Auth) codexPlanTypeRefreshResult {
 	result := codexPlanTypeRefreshResult{
 		Name:           codexPlanTypeRefreshName(auth),
 		AuthID:         strings.TrimSpace(auth.ID),
@@ -49,7 +49,7 @@ func (h *Handler) refreshSingleCodexPlanType(manager *coreauth.Manager, auth *co
 		result.Error = "account_id not found"
 		return result
 	}
-	resolvedAuth, errProxy := manager.ResolveProxyAuth(context.Background(), auth)
+	resolvedAuth, errProxy := manager.ResolveProxyAuth(ctx, auth)
 	if errProxy != nil {
 		result.Status = codexPlanTypeRefreshStatusFailed
 		result.Error = "proxy unavailable"
@@ -58,7 +58,7 @@ func (h *Handler) refreshSingleCodexPlanType(manager *coreauth.Manager, auth *co
 	auth = resolvedAuth
 	isAgentIdentity := internalcodex.IsAgentIdentityMetadata(auth.Metadata)
 	if isAgentIdentity {
-		prepared, errPrepare := h.prepareCodexAgentIdentityForPlanRefresh(manager, auth, nil)
+		prepared, errPrepare := h.prepareCodexAgentIdentityForPlanRefresh(ctx, manager, auth, nil)
 		if errPrepare != nil {
 			result.Status = codexPlanTypeRefreshStatusFailed
 			result.Error = fmt.Sprintf("prepare Agent Identity: %v", errPrepare)
@@ -74,7 +74,7 @@ func (h *Handler) refreshSingleCodexPlanType(manager *coreauth.Manager, auth *co
 
 	if !isAgentIdentity && accessToken == "" && refreshToken != "" {
 		var refreshErr error
-		auth, refreshErr = refreshCodexPlanTypeAuth(manager, auth)
+		auth, refreshErr = refreshCodexPlanTypeAuth(ctx, manager, auth)
 		if refreshErr != nil {
 			result.Status = codexPlanTypeRefreshStatusSkipped
 			result.Error = "access token refresh failed"
@@ -90,9 +90,9 @@ func (h *Handler) refreshSingleCodexPlanType(manager *coreauth.Manager, auth *co
 		return result
 	}
 
-	planType, statusCode, err := h.fetchCodexUsagePlanType(context.Background(), auth, accessToken, accountID)
+	planType, statusCode, err := h.fetchCodexUsagePlanType(ctx, auth, accessToken, accountID)
 	if isAgentIdentity && internalcodex.IsAgentTaskUnauthorizedError(err) {
-		recovered, errRecover := h.prepareCodexAgentIdentityForPlanRefresh(manager, auth, err)
+		recovered, errRecover := h.prepareCodexAgentIdentityForPlanRefresh(ctx, manager, auth, err)
 		if errRecover != nil {
 			result.Status = codexPlanTypeRefreshStatusFailed
 			result.HTTPStatus = statusCode
@@ -101,10 +101,10 @@ func (h *Handler) refreshSingleCodexPlanType(manager *coreauth.Manager, auth *co
 		}
 		auth = recovered
 		expected = recovered.Clone()
-		planType, statusCode, err = h.fetchCodexUsagePlanType(context.Background(), auth, "", accountID)
+		planType, statusCode, err = h.fetchCodexUsagePlanType(ctx, auth, "", accountID)
 	}
 	if !isAgentIdentity && (statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden) && refreshToken != "" {
-		auth, err = refreshCodexPlanTypeAuth(manager, auth)
+		auth, err = refreshCodexPlanTypeAuth(ctx, manager, auth)
 		if err != nil {
 			result.Status = codexPlanTypeRefreshStatusFailed
 			result.HTTPStatus = statusCode
@@ -114,7 +114,7 @@ func (h *Handler) refreshSingleCodexPlanType(manager *coreauth.Manager, auth *co
 		expected = auth.Clone()
 		accountID = firstNonEmptyValue(internalcodex.EffectiveRequestAccountID(auth.Metadata), accountID)
 		accessToken = codexAccessTokenFromMetadata(auth.Metadata)
-		planType, statusCode, err = h.fetchCodexUsagePlanType(context.Background(), auth, accessToken, accountID)
+		planType, statusCode, err = h.fetchCodexUsagePlanType(ctx, auth, accessToken, accountID)
 	}
 	if err != nil {
 		result.Status = codexPlanTypeRefreshStatusFailed
@@ -125,7 +125,8 @@ func (h *Handler) refreshSingleCodexPlanType(manager *coreauth.Manager, auth *co
 
 	result.HTTPStatus = statusCode
 	result.PlanTypeAfter = planType
-	if err = h.persistCodexPlanTypeRefreshAuth(context.Background(), manager, expected, auth, planType, accountID, false); err != nil {
+	// Finish the conditional durable commit after provider success even if shutdown has started.
+	if err = h.persistCodexPlanTypeRefreshAuth(context.WithoutCancel(ctx), manager, expected, auth, planType, accountID, false); err != nil {
 		result.Status = codexPlanTypeRefreshStatusFailed
 		result.Error = fmt.Sprintf("persist auth: %v", err)
 		return result
@@ -139,11 +140,11 @@ func (h *Handler) refreshSingleCodexPlanType(manager *coreauth.Manager, auth *co
 	return result
 }
 
-func refreshCodexPlanTypeAuth(manager *coreauth.Manager, auth *coreauth.Auth) (*coreauth.Auth, error) {
+func refreshCodexPlanTypeAuth(parent context.Context, manager *coreauth.Manager, auth *coreauth.Auth) (*coreauth.Auth, error) {
 	if manager == nil {
 		return auth, fmt.Errorf("core auth manager unavailable")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultAPICallTimeout)
+	ctx, cancel := context.WithTimeout(parent, defaultAPICallTimeout)
 	defer cancel()
 	// Commit any rotation before fetching usage. A failed usage request must
 	// neither discard the new grant nor race another credential refresh.
@@ -154,7 +155,7 @@ func refreshCodexPlanTypeAuth(manager *coreauth.Manager, auth *coreauth.Auth) (*
 	return manager.ResolveProxyAuth(ctx, installed)
 }
 
-func (h *Handler) prepareCodexAgentIdentityForPlanRefresh(manager *coreauth.Manager, auth *coreauth.Auth, unauthorized error) (*coreauth.Auth, error) {
+func (h *Handler) prepareCodexAgentIdentityForPlanRefresh(parent context.Context, manager *coreauth.Manager, auth *coreauth.Auth, unauthorized error) (*coreauth.Auth, error) {
 	if manager == nil || auth == nil {
 		return auth, errors.New("core auth manager unavailable")
 	}
@@ -162,7 +163,7 @@ func (h *Handler) prepareCodexAgentIdentityForPlanRefresh(manager *coreauth.Mana
 	if !ok || executor == nil {
 		return auth, errors.New("Codex executor unavailable")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), defaultAPICallTimeout)
+	ctx, cancel := context.WithTimeout(parent, defaultAPICallTimeout)
 	defer cancel()
 	release, errLock := manager.LockCredentialRefresh(ctx, auth.ID)
 	if errLock != nil {
