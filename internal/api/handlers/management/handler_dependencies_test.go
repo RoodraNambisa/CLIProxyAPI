@@ -27,7 +27,7 @@ func TestReportingAndCredentialCallbacksCanReenterDuringRuntimeUpdate(t *testing
 		if snapshot.deletedCount == nil || snapshot.deletedCount() != 3 || h.credentialHooks().deletedCount != nil {
 			t.Error("stale callback after replacement")
 		}
-		if h.usageRestoreStatusSnapshot().Status != "ready" || h.usageRestoreStatusSnapshot().Status != "unavailable" {
+		if h.usageHistory(nil).restore().Status != "ready" || h.usageHistory(nil).restore().Status != "unavailable" {
 			t.Error("restore callback not replaced")
 		}
 	}()

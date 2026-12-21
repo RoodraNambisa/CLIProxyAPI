@@ -124,14 +124,15 @@ func (h *Handler) GetStorageHistory(c *gin.Context) {
 		return
 	}
 	maxDetails, retentionDays := cfg.UsageMemoryLimits()
-	stats := h.usageStatisticsSnapshot()
+	history := h.usageHistory(cfg)
+	stats := history.stats
 	var usageMeta usage.MetaSnapshot
 	detailCount := 0
 	if stats != nil {
 		usageMeta = stats.Meta()
 		detailCount = stats.DetailCount()
 	}
-	usageStorage, errUsage := usage.InspectStatisticsStorage(h.usageStatisticsFilePath())
+	usageStorage, errUsage := usage.InspectStatisticsStorage(history.path)
 	if errUsage != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to inspect usage storage"})
 		return
@@ -159,7 +160,7 @@ func (h *Handler) GetStorageHistory(c *gin.Context) {
 			"detail_count":             detailCount,
 			"meta":                     usageMeta,
 			"storage":                  usageStorage,
-			"restore":                  h.usageRestoreStatusSnapshot(),
+			"restore":                  history.restore(),
 			"prune_tasks":              h.usagePruneTaskManagerSnapshot().history().response(),
 		},
 		"logs": gin.H{
@@ -175,12 +176,13 @@ func (h *Handler) GetStorageHistory(c *gin.Context) {
 func (h *Handler) PruneUsageHistory(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	cfg := h.currentConfig()
-	stats := h.usageStatisticsSnapshot()
+	history := h.usageHistory(cfg)
+	stats := history.stats
 	if cfg == nil || stats == nil {
 		c.JSON(http.StatusServiceUnavailable, taskRequestError("usage_statistics_unavailable", "usage statistics unavailable"))
 		return
 	}
-	restore := h.usageRestoreStatusSnapshot()
+	restore := history.restore()
 	if restore.Active {
 		c.JSON(http.StatusConflict, taskRequestError("usage_restore_in_progress", "usage statistics restore is still running"))
 		return
@@ -190,7 +192,7 @@ func (h *Handler) PruneUsageHistory(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, taskRequestError("usage_prune_invalid_request", message))
 		return
 	}
-	storage, errInspect := usage.InspectStatisticsStorage(h.usageStatisticsFilePath())
+	storage, errInspect := usage.InspectStatisticsStorage(history.path)
 	if errInspect != nil {
 		c.JSON(http.StatusServiceUnavailable, taskRequestError("usage_storage_inspect_failed", "Could not inspect usage storage."))
 		return
@@ -203,7 +205,7 @@ func (h *Handler) PruneUsageHistory(c *gin.Context) {
 	task, active, errSubmit := manager.submit(usagePrunePolicy{
 		OlderThanDays:       *request.OlderThanDays,
 		MaxStorageMegabytes: *request.MaxStorageMegabytes,
-	}, h.usagePruneRunnerSnapshot())
+	}, history.prune)
 	if active {
 		writeActiveTaskConflict(c, "usage_prune_in_progress", "usage prune task is already running", task, task.response().Summary)
 		return

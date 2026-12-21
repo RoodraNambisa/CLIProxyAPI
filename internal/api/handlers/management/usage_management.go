@@ -44,20 +44,6 @@ func (h *Handler) SetUsageStatistics(stats *usage.RequestStatistics) {
 	h.usage.mu.Unlock()
 }
 
-func (h *Handler) usageStatisticsFilePath() string {
-	if h == nil {
-		return usage.StatisticsFilePath(nil)
-	}
-	authDir := ""
-	if cfg := h.currentConfig(); cfg != nil {
-		authDir = cfg.AuthDir
-	}
-	h.usage.mu.RLock()
-	owner := h.usage.owner
-	h.usage.mu.RUnlock()
-	return owner.FilePath(&config.Config{AuthDir: authDir})
-}
-
 // SetUsageRestoreStatusProvider registers the service-owned restore snapshot provider.
 func (h *Handler) SetUsageRestoreStatusProvider(provider func() usage.RestoreRuntimeSnapshot) {
 	h.usage.mu.Lock()
@@ -65,30 +51,45 @@ func (h *Handler) SetUsageRestoreStatusProvider(provider func() usage.RestoreRun
 	h.usage.restoreStatus = provider
 }
 
-func (h *Handler) usageRestoreStatusSnapshot() usage.RestoreRuntimeSnapshot {
-	if h == nil {
-		return usage.RestoreRuntimeSnapshot{Status: "unavailable"}
-	}
-	h.usage.mu.RLock()
-	provider := h.usage.restoreStatus
-	h.usage.mu.RUnlock()
-	if provider == nil {
-		return usage.RestoreRuntimeSnapshot{Status: "unavailable"}
-	}
-	return provider()
-}
-
 func (h *Handler) usageStatisticsSnapshot() *usage.RequestStatistics {
-	stats, _ := h.usageSnapshot()
-	return stats
-}
-
-func (h *Handler) usageSnapshot() (*usage.RequestStatistics, *coreusage.Manager) {
 	if h == nil {
-		return nil, nil
+		return nil
 	}
 	h.usage.mu.RLock()
-	stats, owner := h.usage.stats, h.usage.owner
+	defer h.usage.mu.RUnlock()
+	return h.usage.stats
+}
+
+// A clear or prune can outlive the request or run through an external
+// callback. Resolve its dependencies once, never from a replacement handler.
+type usageHistoryOperation struct {
+	stats         *usage.RequestStatistics
+	dispatcher    *coreusage.Manager
+	path          string
+	restoreStatus func() usage.RestoreRuntimeSnapshot
+	pruneRunner   usagePruneRunner
+}
+
+func (h *Handler) usageHistory(cfg *config.Config) usageHistoryOperation {
+	if h == nil {
+		return usageHistoryOperation{}
+	}
+	h.usage.mu.RLock()
+	owner := h.usage.owner
+	history := usageHistoryOperation{
+		stats:         h.usage.stats,
+		restoreStatus: h.usage.restoreStatus,
+		pruneRunner:   h.usage.pruneRunner,
+	}
 	h.usage.mu.RUnlock()
-	return stats, owner.Dispatcher()
+	history.dispatcher = owner.Dispatcher()
+	history.path = owner.FilePath(cfg)
+	return history
+}
+
+func (op usageHistoryOperation) restore() usage.RestoreRuntimeSnapshot {
+	if op.restoreStatus == nil {
+		return usage.RestoreRuntimeSnapshot{Status: "unavailable"}
+	}
+	return op.restoreStatus()
 }

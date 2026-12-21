@@ -47,7 +47,7 @@ func TestStorageHistoryReportsSafeAggregates(t *testing.T) {
 	handler.SetUsageRestoreStatusProvider(func() usage.RestoreRuntimeSnapshot {
 		return usage.RestoreRuntimeSnapshot{Enabled: true, Status: "running", Active: true}
 	})
-	if _, errPersist := usage.PersistRequestStatistics(handler.usageStatisticsFilePath(), stats); errPersist != nil {
+	if _, errPersist := usage.PersistRequestStatistics(handler.usageHistory(handler.currentConfig()).path, stats); errPersist != nil {
 		t.Fatal(errPersist)
 	}
 
@@ -119,7 +119,7 @@ func TestPruneUsageHistoryRejectsRestoreAndAppliesRetention(t *testing.T) {
 	if stats.DetailCount() != 1 {
 		t.Fatalf("detail count = %d, want 1", stats.DetailCount())
 	}
-	loaded, errLoad := usage.LoadSnapshotFile(handler.usageStatisticsFilePath())
+	loaded, errLoad := usage.LoadSnapshotFile(handler.usageHistory(handler.currentConfig()).path)
 	if errLoad != nil {
 		t.Fatal(errLoad)
 	}

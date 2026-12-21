@@ -234,19 +234,6 @@ func (h *Handler) usagePruneTaskManagerSnapshot() *usagePruneTaskManager {
 	return h.tasks.ready().pruning
 }
 
-func (h *Handler) usagePruneRunnerSnapshot() usagePruneRunner {
-	if h == nil {
-		return nil
-	}
-	h.usage.mu.RLock()
-	runner := h.usage.pruneRunner
-	h.usage.mu.RUnlock()
-	if runner != nil {
-		return runner
-	}
-	return h.executeUsagePrune
-}
-
 // A manual prune authorizes retention, not replacement of unrelated history.
 // A fresh store can still be explicitly saved with automatic writes disabled.
 func usagePruneBlocked(restore usage.RestoreRuntimeSnapshot, storage usage.StatisticsStorageSnapshot, stats *usage.RequestStatistics) bool {
@@ -259,17 +246,16 @@ func usagePruneBlocked(restore usage.RestoreRuntimeSnapshot, storage usage.Stati
 	return !stats.MatchesSnapshot(storage, restore.Source)
 }
 
-func (h *Handler) executeUsagePrune(ctx context.Context, policy usagePrunePolicy) usagePruneOutcome {
-	outcome := usagePruneOutcome{}
-	if h == nil {
-		outcome.SafeErrorCode = "usage_statistics_unavailable"
-		return outcome
+func (op usageHistoryOperation) prune(ctx context.Context, policy usagePrunePolicy) usagePruneOutcome {
+	if op.pruneRunner != nil {
+		return op.pruneRunner(ctx, policy)
 	}
-	if restore := h.usageRestoreStatusSnapshot(); restore.Active {
+	outcome := usagePruneOutcome{}
+	if restore := op.restore(); restore.Active {
 		outcome.SafeErrorCode = "usage_restore_in_progress"
 		return outcome
 	}
-	stats, dispatcher := h.usageSnapshot()
+	stats, dispatcher := op.stats, op.dispatcher
 	if stats == nil {
 		outcome.SafeErrorCode = "usage_statistics_unavailable"
 		return outcome
@@ -282,12 +268,12 @@ func (h *Handler) executeUsagePrune(ctx context.Context, policy usagePrunePolicy
 		}
 		return outcome
 	}
-	restore := h.usageRestoreStatusSnapshot()
+	restore := op.restore()
 	if restore.Active {
 		outcome.SafeErrorCode = "usage_restore_in_progress"
 		return outcome
 	}
-	path := h.usageStatisticsFilePath()
+	path := op.path
 	beforeStorage, errBeforeStorage := usage.InspectStatisticsStorage(path)
 	if errBeforeStorage != nil {
 		outcome.SafeErrorCode = "usage_storage_inspect_failed"

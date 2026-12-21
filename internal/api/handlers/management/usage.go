@@ -51,7 +51,8 @@ func (h *Handler) GetUsageMeta(c *gin.Context) {
 
 // ClearUsageStatistics removes all request usage statistics and persists the empty state.
 func (h *Handler) ClearUsageStatistics(c *gin.Context) {
-	stats, dispatcher := h.usageSnapshot()
+	history := h.usageHistory(h.currentConfig())
+	stats, dispatcher := history.stats, history.dispatcher
 	if stats == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "usage statistics unavailable"})
 		return
@@ -69,7 +70,7 @@ func (h *Handler) ClearUsageStatistics(c *gin.Context) {
 		c.JSON(status, gin.H{"error": message})
 		return
 	}
-	path := h.usageStatisticsFilePath()
+	path := history.path
 	previous, err := usage.ClearAndPersistRequestStatisticsMeta(path, stats)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{

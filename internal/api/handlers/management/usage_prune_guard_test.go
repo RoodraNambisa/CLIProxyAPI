@@ -35,7 +35,7 @@ func TestUsagePruneProtectsUnloadedSnapshots(t *testing.T) {
 			stats.Record(t.Context(), coreusage.Record{APIKey: "live", Model: "model"})
 			h.SetUsageStatistics(stats)
 			h.SetUsageRestoreStatusProvider(func() usage.RestoreRuntimeSnapshot { return tc.restore })
-			path := h.usageStatisticsFilePath()
+			path := h.usageHistory(h.currentConfig()).path
 			file := path
 			if tc.file != nil {
 				file = tc.file(path)
@@ -54,7 +54,7 @@ func TestUsagePruneProtectsUnloadedSnapshots(t *testing.T) {
 				t.Fatal("exposed snapshot path")
 			}
 			// Repeat the check at execution time for queued work.
-			outcome := h.executeUsagePrune(t.Context(), usagePrunePolicy{OlderThanDays: 2})
+			outcome := h.usageHistory(h.currentConfig()).prune(t.Context(), usagePrunePolicy{OlderThanDays: 2})
 			if outcome.SafeErrorCode != "usage_history_not_loaded" || outcome.Saved {
 				t.Fatalf("prune outcome = %+v", outcome)
 			}
@@ -71,6 +71,31 @@ func TestUsagePruneProtectsUnloadedSnapshots(t *testing.T) {
 	}
 }
 
+func TestUsagePrunePinsTheStoreAndDirectoryBeforeAnyCallbacks(t *testing.T) {
+	left, right := usage.NewServiceRuntime(t.TempDir()), usage.NewServiceRuntime(t.TempDir())
+	defer left.Drain(t.Context())
+	defer right.Drain(t.Context())
+	h := &Handler{}
+	h.SetUsageRuntime(left)
+	left.Statistics().Record(t.Context(), coreusage.Record{APIKey: "example", Model: "demo", Detail: coreusage.Detail{TotalTokens: 7}})
+	right.Statistics().Record(t.Context(), coreusage.Record{APIKey: "example", Model: "demo", Detail: coreusage.Detail{TotalTokens: 23}})
+	h.SetUsageRestoreStatusProvider(func() usage.RestoreRuntimeSnapshot {
+		h.SetUsageRuntime(right)
+		h.SetUsageRestoreStatusProvider(func() usage.RestoreRuntimeSnapshot { return usage.RestoreRuntimeSnapshot{Active: true} })
+		return usage.RestoreRuntimeSnapshot{Status: "disabled"}
+	})
+	result := h.usageHistory(h.currentConfig()).prune(t.Context(), usagePrunePolicy{OlderThanDays: 1})
+	if !result.Saved || result.SafeErrorCode != "" {
+		t.Fatalf("original operation followed a replacement: %+v", result)
+	}
+	if got, err := usage.LoadSnapshotFile(left.FilePath(nil)); err != nil || got.TotalTokens != 7 {
+		t.Fatalf("original snapshot missing or wrong: %v", err)
+	}
+	if _, err := os.Stat(right.FilePath(nil)); !os.IsNotExist(err) {
+		t.Fatalf("replacement history changed: %v", err)
+	}
+}
+
 func TestUsagePruneAllowsExplicitSaveOfFreshStore(t *testing.T) {
 	root := t.TempDir()
 	t.Setenv("WRITABLE_PATH", root)
@@ -79,10 +104,10 @@ func TestUsagePruneAllowsExplicitSaveOfFreshStore(t *testing.T) {
 	h.SetUsageRestoreStatusProvider(func() usage.RestoreRuntimeSnapshot { return usage.RestoreRuntimeSnapshot{Status: "disabled"} })
 	stats := usage.NewRequestStatistics()
 	h.SetUsageStatistics(stats)
-	path := h.usageStatisticsFilePath()
+	path := h.usageHistory(h.currentConfig()).path
 	for i := 1; i <= 2; i++ {
 		stats.Record(t.Context(), coreusage.Record{APIKey: "live", Model: "model"})
-		r := h.executeUsagePrune(t.Context(), usagePrunePolicy{OlderThanDays: 1})
+		r := h.usageHistory(h.currentConfig()).prune(t.Context(), usagePrunePolicy{OlderThanDays: 1})
 		if !r.Saved || r.SafeErrorCode != "" || r.TotalRequestsAfter != int64(i) {
 			t.Fatalf("explicit save %d: %+v", i, r)
 		}
@@ -90,7 +115,7 @@ func TestUsagePruneAllowsExplicitSaveOfFreshStore(t *testing.T) {
 	if err := usage.SaveSnapshotFile(path, usage.StatisticsSnapshot{TotalRequests: 15}); err != nil {
 		t.Fatal(err)
 	}
-	if r := h.executeUsagePrune(t.Context(), usagePrunePolicy{OlderThanDays: 1}); r.SafeErrorCode != "usage_history_not_loaded" {
+	if r := h.usageHistory(h.currentConfig()).prune(t.Context(), usagePrunePolicy{OlderThanDays: 1}); r.SafeErrorCode != "usage_history_not_loaded" {
 		t.Fatalf("accepted a replaced checkpoint: %+v", r)
 	}
 }
@@ -100,7 +125,7 @@ func TestUsagePruneAcceptsRestoredPendingOnlyOnce(t *testing.T) {
 	t.Setenv("WRITABLE_PATH", root)
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: root}, nil)
 	defer h.Shutdown(context.Background())
-	path := h.usageStatisticsFilePath()
+	path := h.usageHistory(h.currentConfig()).path
 	pending := usage.PendingStatisticsFilePath(path)
 	stats := usage.NewRequestStatistics()
 	stats.Record(t.Context(), coreusage.Record{APIKey: "synthetic", Model: "model", Detail: coreusage.Detail{TotalTokens: 9}})
@@ -123,7 +148,7 @@ func TestUsagePruneAcceptsRestoredPendingOnlyOnce(t *testing.T) {
 		t.Fatal("restore response exposed internal storage metadata")
 	}
 	policy := usagePrunePolicy{OlderThanDays: 1}
-	if r := h.executeUsagePrune(t.Context(), policy); !r.Saved || r.SafeErrorCode != "" || live.Meta().TotalTokens != 9 {
+	if r := h.usageHistory(h.currentConfig()).prune(t.Context(), policy); !r.Saved || r.SafeErrorCode != "" || live.Meta().TotalTokens != 9 {
 		t.Fatalf("restored pending file blocked: %+v", r)
 	}
 	if _, err := os.Stat(pending); !os.IsNotExist(err) {
@@ -132,7 +157,7 @@ func TestUsagePruneAcceptsRestoredPendingOnlyOnce(t *testing.T) {
 	if err := usage.SaveSnapshotFile(pending, stats.Snapshot()); err != nil {
 		t.Fatal(err)
 	}
-	if r := h.executeUsagePrune(t.Context(), policy); r.SafeErrorCode != "usage_history_not_loaded" || r.Saved {
+	if r := h.usageHistory(h.currentConfig()).prune(t.Context(), policy); r.SafeErrorCode != "usage_history_not_loaded" || r.Saved {
 		t.Fatalf("accepted a new pending file: %+v", r)
 	}
 }

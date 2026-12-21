@@ -406,7 +406,7 @@ func TestClearUsageStatisticsHandler(t *testing.T) {
 	if meta.TotalRequests != 0 || meta.SuccessCount != 0 || meta.FailureCount != 0 || meta.TotalTokens != 0 {
 		t.Fatalf("meta after clear = %+v, want zero", meta)
 	}
-	persisted, err := usage.LoadSnapshotFile(handler.usageStatisticsFilePath())
+	persisted, err := usage.LoadSnapshotFile(handler.usageHistory(handler.currentConfig()).path)
 	if err != nil {
 		t.Fatalf("LoadSnapshotFile() error = %v", err)
 	}
@@ -573,7 +573,7 @@ func TestUsageStatisticsFilePathUsesHotReloadedAuthDir(t *testing.T) {
 	newAuthDir := t.TempDir()
 	handler.SetConfig(&config.Config{AuthDir: newAuthDir})
 	want := filepath.Join(newAuthDir, "logs", usage.StatisticsFileName)
-	if got := handler.usageStatisticsFilePath(); got != want {
+	if got := handler.usageHistory(handler.currentConfig()).path; got != want {
 		t.Fatalf("usageStatisticsFilePath() = %q, want hot-reloaded path %q", got, want)
 	}
 }
