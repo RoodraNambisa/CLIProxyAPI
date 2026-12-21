@@ -29,6 +29,7 @@ auths/*
 # Documentation
 docs/*
 AGENTS.md
+!/AGENTS.md
 CLAUDE.md
 GEMINI.md
 

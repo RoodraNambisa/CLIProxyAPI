@@ -1,26 +1,37 @@
 # AGENTS.md
 
-Go 1.26+ proxy server providing OpenAI/Gemini/Claude/Codex compatible APIs with OAuth and round-robin load balancing.
+This repository contains the CPA server and SDK. Start with the [maintenance guide](docs/engineering_CN.md) for ownership, validation and rollback. Use the toolchain in [.go-version](.go-version).
 
-## Repository
-- GitHub: https://github.com/router-for-me/CLIProxyAPI
+## Repositories and scope
+
+- Deliver to [RoodraNambisa/CLIProxyAPI](https://github.com/RoodraNambisa/CLIProxyAPI). Use [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) for upstream comparisons. Confirm the remote and working tree before publishing.
+- The [management panel](https://github.com/RoodraNambisa/Cli-Proxy-API-Management-Center) has its own build, release tag and AGENTS.md. Follow the [management contract](docs/management-contract_CN.md). Update the panel's pinned server commit after the coordinated server changes are published.
+- Preserve SDK signatures, configuration compatibility, stored snapshots and wire behavior. Document migration and rollback for intentional changes. Releasing a version and deploying a service are separate operations.
+
+## Working on a change
+
+1. Identify the owner of each mutable state and what can invalidate it. Keep primary records, indexes and revisions atomic. Preserve lock order. Recheck ownership after external I/O before applying results.
+2. Use the manager's injected model queries for selection, preview, retries and WebSocket recovery. Publish quota and cooldown changes after checking the active instance. See [execution](docs/execution_CN.md) and [WebSocket recovery](docs/websocket-recovery_CN.md).
+3. Use the [catalog sync procedure](docs/model-catalog_CN.md). Review the upstream commit, locked inputs and local overrides together. Preserve custom catalogs and runtime refresh. Do not replace locked catalogs at build time.
+4. Write behavior tests, including failure, replacement and recovery where relevant. For hot paths compare allocations and payload size on the same fixtures. Use disposable stores and synthetic credentials. Keep real secrets out of fixtures and reports.
+5. Update the linked guide and corresponding automated checks when changing a boundary, command or contract. Keep thresholds in the [structure check](tools/structure/main.go) and [allocation limits](tools/allocation-limits.awk).
 
 ## Commands
-```bash
-gofmt -w . # Format (required after Go changes)
-go build -o cli-proxy-api ./cmd/server # Build
-go run ./cmd/server # Run dev server
-go test ./... # Run all tests
-go test -v -run TestName ./path/to/pkg # Run single test
-go build -o test-output ./cmd/server && rm test-output # Verify compile (REQUIRED after changes)
-```
-- Common flags: `--config <path>`, `--tui`, `--standalone`, `--local-model`, `--no-browser`, `--oauth-callback-port <port>`
 
-## Config
-- Default config: `config.yaml` (template: `config.example.yaml`)
-- `.env` is auto-loaded from the working directory
-- Auth material defaults under `auths/`
-- Storage backends: file-based default; optional Postgres/git/object store (`PGSTORE_*`, `GITSTORE_*`, `OBJECTSTORE_*`)
+Run from the repository root. Format changed Go files and review untracked files. Use a disposable output for the required compile check.
+
+```sh
+gofmt -w path/to/changed.go
+go test -mod=readonly -run TestName ./path/to/pkg
+out=$(mktemp -d)
+go build -o "$out/test-output" ./cmd/server && rm "$out/test-output" && rmdir "$out"
+bash tools/verify.sh --ci
+go test -mod=readonly -race -count=1 -p 2 ./...
+```
+
+[Verification](tools/verify.sh) includes module integrity, formatting, structure, vet, full tests, performance budgets, production build and native [restart drill](docs/recovery_CN.md). The CI flag adds races for key shared-state packages. Run the full race command for cross-cutting concurrency changes. Use task-local caches for large builds and remove only those caches at completion.
+
+Local development uses `go run ./cmd/server`. Configuration and auth directories can load credentials and .env settings. Use an isolated checkout, configuration and home for integration tests. Server tags may publish binaries and container images. Push a server tag only for a requested server release.
 
 ## Architecture
 - `cmd/server/` — Server entrypoint
@@ -34,7 +45,7 @@ go build -o test-output ./cmd/server && rm test-output # Verify compile (REQUIRE
 - `internal/cache/` — Request signature caching
 - `internal/watcher/` — Config hot-reload and watchers
 - `internal/wsrelay/` — WebSocket relay sessions
-- `internal/usage/` — Usage and token accounting
+- `internal/usage/` — Usage and token accounting. Keep lifetime totals independent of retained detail and disk policy. Test index eviction, snapshots and replay together.
 - `internal/tui/` — Bubbletea terminal UI (`--tui`, `--standalone`)
 - `sdk/cliproxy/` — Embeddable SDK entry (service/builder/watchers/pipeline)
 - `test/` — Cross-module integration tests
@@ -52,9 +63,9 @@ go build -o test-output ./cmd/server && rm test-output # Verify compile (REQUIRE
 - Do not use `log.Fatal`/`log.Fatalf` (terminates the process); prefer returning errors and logging via logrus
 - Shadowed variables: use method suffix (`errStart := server.Start()`)
 - Wrap defer errors: `defer func() { if err := f.Close(); err != nil { log.Errorf(...) } }()`
-- Use logrus structured logging; avoid leaking secrets/tokens in logs
+- Use structured logrus fields and keep secrets out of logs
 - Avoid panics in HTTP handlers; prefer logged errors and meaningful HTTP status codes
-- Timeouts are allowed only during credential acquisition; after an upstream connection is established, do not set timeouts for any subsequent network behavior. Intentional exceptions that must remain allowed are the Codex websocket liveness deadlines in `internal/runtime/executor/codex_websockets_executor.go`, the wsrelay session deadlines in `internal/wsrelay/session.go`, the management APICall timeout in `internal/api/handlers/management/api_tools.go`, and the `cmd/fetch_antigravity_models` utility timeouts
+- Timeouts are allowed only during credential acquisition; after an upstream connection is established, do not set timeouts for any subsequent network behavior. Intentional exceptions that must remain allowed are the Codex websocket liveness deadlines in `internal/runtime/executor/codex_websocket_session.go`, the wsrelay session deadlines in `internal/wsrelay/session.go`, the management APICall timeout in `internal/api/handlers/management/api_tools.go`, and the `cmd/fetch_antigravity_models` utility timeouts
 - Explicitly configured logical image request budgets (`images.codex-request-timeout-seconds` and `images.chatgpt-web.request-timeout-seconds`) are also allowed. They default to disabled, share one start time across retries and n aggregation, and cancel request-owned work without adding global transport timeouts.
 - The opt-in `images.chatgpt-web.bootstrap-timeout-seconds` budget may bound a pre-generation homepage GET, including redirects and body reads. It uses isolated request-owned connections and shares the logical image budget across retries; it must not introduce global transport deadlines or replay image submissions.
 - Explicit remote Sentinel RPC budgets and bounded solver maintenance/drain lifetimes are allowed. RPC phases and retries share one computation budget; official HTTP connections retain their existing timeout behavior.
