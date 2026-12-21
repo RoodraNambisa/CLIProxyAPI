@@ -53,7 +53,7 @@ GOBIN="$tools_dir" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
 ## 实现约定
 
-- Go 代码用 `gofmt` 整理，标准库和外部导入分组。代码注释用英文，修改含其他语言注释的代码时同步整理相关注释。用户可见的文案跟随当前界面语言。通用 Markdown 使用英文，中文指南使用 `_CN.md` 文件名。
+- Go 代码用 `gofmt` 整理，标准库和外部导入分组。代码注释用英文，修改含其他语言注释的代码时同步整理相关注释。用户可见的文案跟随当前界面语言。各级 `AGENTS.md` 使用中文并保留固定文件名。其他通用 Markdown 使用英文，中文指南使用 `_CN.md` 文件名。
 - 入口返回带操作上下文的错误。区分不同步骤的错误变量，处理延迟关闭的错误。HTTP 处理器返回对应状态码。使用结构化日志，不把密钥、原始请求、签名地址或凭证字段写入日志。服务运行中避免 `log.Fatal` 和未处理的 panic。
 - `internal/thinking` 先解析模型后缀和请求字段，再转换为统一表示并校验，最后由各提供商应用。后缀的优先级高于请求体。执行器及其单元测试在 `internal/runtime/executor`，支持代码在 `internal/runtime/executor/helps`。
 - `internal/translator` 的变更由维护者处理，提交 PR 时遵循[目录检查](../.github/workflows/pr-path-guard.yml)。仅需调整翻译器时先确认目标仓库的写入权限，并用最小合成样例说明协议差异。
