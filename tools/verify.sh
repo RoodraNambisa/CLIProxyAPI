@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the same checks locally as in pull requests, without changing the checkout.
+# Optional full local verification. Use focused package tests for routine edits.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -33,7 +33,7 @@ if [[ "$(go env GOHOSTOS)" != windows ]]; then
     -args -recovery-server "$out/cli-proxy-api"
 fi
 
-# The standalone server job and paired panel build use the same race suite.
+# The legacy --ci flag adds targeted race tests to the local suite.
 if [[ "${1:-}" == "--ci" ]]; then
   go test -mod=readonly -race -count=1 -p 2 \
     ./sdk/cliproxy/usage ./internal/usage ./sdk/cliproxy/auth \

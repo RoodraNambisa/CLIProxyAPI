@@ -25,10 +25,10 @@
 
 ## 审查步骤
 
-先运行只读检查。新增能力、字段或协议时同步增加处理器测试，覆盖成功、无数据、输入无效、并发冲突和旧客户端行为。
+接口或公共默认值变化时，先运行相关处理器用例及路由和默认值检查。新增能力、字段或协议时按影响覆盖成功、无数据、输入无效、并发冲突和旧客户端行为。
 
 ```sh
-go test -count=1 ./internal/api ./internal/api/handlers/management
+go test ./internal/api -run '^Test(ManagementRouteInventory|PanelDefaultsContract)$' -count=1
 ```
 
 确认差异符合预期后才重新生成。测试会核对默认入口和自定义前缀的完整路由，检查文档中的方法、路径参数与操作名。部分高频接口还与 Go 类型及空数据、有数据时的实际响应进行比较。
@@ -38,4 +38,4 @@ go test ./internal/api -run '^Test(ManagementRouteInventory|PanelDefaultsContrac
 git diff -- internal/api/testdata
 ```
 
-前端只携带清单副本，不要求构建机同时检出两个仓库。联合交付前在面板仓库执行 `npm run check:api -- /path/to/CLIProxyAPI`。先阅读差异，再同步路由清单与默认值并重跑两端检查。新增文档需确认被 Git 跟踪。
+前端只携带清单副本，不要求构建机同时检出两个仓库。涉及面板接口或公共默认值时，在面板仓库执行 `npm run check:api -- /path/to/CLIProxyAPI`。先阅读差异，再同步路由清单与默认值并重跑两端检查。新增文档需确认被 Git 跟踪。

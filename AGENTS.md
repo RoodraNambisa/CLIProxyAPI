@@ -1,6 +1,6 @@
 # CPA 服务端与 SDK 开发指南
 
-修改前先查[工程指南](docs/engineering_CN.md)，确认哪个模块负责相关数据和行为。同步分支、提交 PR 或发布版本时，遵循[仓库治理与安全发布规范](docs/governance_CN.md)。
+修改前先查[工程指南](docs/engineering_CN.md)，确认哪个模块负责相关数据和行为。提交和推送前查阅[仓库治理与安全发布规范](docs/governance_CN.md)。
 
 ## 修改边界
 
@@ -11,7 +11,7 @@
 
 ## 验证
 
-使用 [.go-version](.go-version) 指定的工具链。对改动的 Go 文件运行 `gofmt`，先测试受影响的包。发布前运行 `bash tools/verify.sh --ci`。涉及共享状态时，另行运行 `go test -mod=readonly -race -count=1 -p 2 ./...`。独立构建和重启恢复演练见工程指南。
+按[改动范围](docs/engineering_CN.md#本地检查)在本机验证。Go 改动用 [.go-version](.go-version) 指定的工具链，运行 `gofmt` 和相关包测试。并发与调度改动补竞态检查，性能优化补对应基准。按需扩大测试或验证构建。服务端没有自动工作流。
 
 ## 维护说明
 
