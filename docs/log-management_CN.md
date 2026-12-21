@@ -99,6 +99,7 @@ remote-management:
 
 详见 [OpenAPI 契约](log-management.openapi.yaml)。沿用管理认证和自定义前缀，以下路径省略 `/v0/management`。旧后端通过 `GET /config` 的能力标记区分。`log-management-v2-supported` 表示新版请求文件和清理接口，`request-capture-supported` 表示支持抓取。`commercial-mode-active` 表示当前进程的模式。
 
+- 每个管理实例分别允许 4 个主日志读取请求和 4 个请求日志预览或下载请求并发执行。同类请求占满后返回 429，请稍后重试。不同实例之间独立计数。
 - `GET /logs` 返回受限的最新运行日志和不透明 `cursor`。后续带同一游标增量拉取，避免漏掉同一秒内的多行。`gap` 表示部分行可能遗漏，`cursor_reset` 表示文件被截断或原代次丢失，应替换本地窗口。旧客户端仍可传 `after`。`GET /logs/stream` 订阅运行事件。
 - `GET /config` 在顶层返回当前有效设置，在只读的 [`observability-defaults` 对象](config-fields_CN.md#日志与历史存储默认值)中返回省略各字段时的默认值。旧接口 `/request-log` 只读写全量开关。
 - `GET /logs/status` 提供写入状态及占用。`mode` 是当前实际策略，商业模式下始终为 `off`。`GET /logs/requests` 分页返回元数据。选中后按文件 ID 读取目录、段落或脱敏副本。`POST /logs/prune/preview` 取得目标版本，`POST /logs/prune` 携原条件和版本执行。

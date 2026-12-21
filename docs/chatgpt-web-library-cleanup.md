@@ -20,8 +20,9 @@ is a separate, destructive opt-in and is disabled by default.
 
 ## Execution
 
-Only one cleanup job may run per CPA process. Concurrency is across credentials;
-queued credentials remain available until a worker starts their maintenance.
+One credential manager runs at most one manual or scheduled cleanup job at a time.
+Workers process different credentials concurrently.
+Queued credentials remain available until a worker starts their maintenance.
 The worker blocks new execution leases for the credential and any known account
 aliases, then waits for in-flight execution leases without canceling them.
 Deletion uses the credential's own persona and configured proxy. Finishing or
@@ -45,8 +46,8 @@ runtime credentials; queued targets retain IDs, not copies of tokens or cookies.
 
 Credentials must have usable access tokens. Authentication failures are shown
 as such; cleanup does not automatically log in, cool credentials, or change
-model usage statistics. Credentials shared across different CPA processes require
-external coordination; the maintenance gate is local to this process.
+model usage statistics. Coordinate cleanup schedules when independent managers share an account,
+even when both managers run in the same process.
 
 ## Automatic Recovery
 

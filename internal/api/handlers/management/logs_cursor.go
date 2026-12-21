@@ -23,8 +23,6 @@ const (
 	mainLineBytes = 256 << 10
 )
 
-var mainLogReaders = make(chan struct{}, 4)
-
 type mainLogCursor struct {
 	Generation string `json:"g"`
 	Offset     int64  `json:"o"`
@@ -78,9 +76,10 @@ func (h *LogEndpoints) GetLogs(c *gin.Context) {
 		page.cutoff = parseCutoff(c.Query("after"))
 		page.pos.Latest = page.cutoff
 	}
+	slots := h.readerSlots().main
 	select {
-	case mainLogReaders <- struct{}{}:
-		defer func() { <-mainLogReaders }()
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
 	default:
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "main log busy"})
 		return

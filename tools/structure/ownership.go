@@ -36,7 +36,7 @@ var ownershipRules = map[string]ownershipRule{
 		"configurationStore", "configTransaction", "configPublication", "SettingsEndpoints", "ProviderKeysEndpoints",
 		"managementAccess", "managementTasks", "managementLifetime", "providerListSnapshot", "planRefreshController",
 		"credentialHookStore", "credentialOperation", "credentialEdit", "credentialView", "credentialViewCache", "accountDisclosure",
-		"webCredentialWork", "webMutationBatch", "identityConversion", "loginOwner", "captureEndpoints", "LogEndpoints", "logResources",
+		"webCredentialWork", "webMutationBatch", "identityConversion", "loginOwner", "captureEndpoints", "LogEndpoints", "logResources", "logReaderSlots", "queuedCredential",
 		"usageManagement", "usageHistoryOperation", "usageReport", "UsageReports", "usageDirectory", "usageQueryCaches",
 	}},
 }
@@ -47,7 +47,7 @@ var scopedRuntimeTypes = map[string][]string{
 	"sdk/cliproxy/auth":                {"executorDirectory", "responseSummaries", "authScheduler", "credentialDirectory", "authTransports", "resultPipeline"},
 	"sdk/api/handlers/openai":          {"websocketToolPairRegistry", "websocketToolPairState"},
 	"internal/runtime/executor":        {"SessionRuntime", "codexWebsocketSessionStore", "xaiWebsocketIDStateStore", "codexTurnStateOriginTracker"},
-	"internal/api/handlers/management": {"usageQueryCaches", "credentialViewCache", "managementTasks", "logResources", "managementAccess", "credentialResources"},
+	"internal/api/handlers/management": {"usageQueryCaches", "credentialViewCache", "managementTasks", "logResources", "logReaderSlots", "serverIdentity", "managementAccess", "credentialResources"},
 }
 
 // Keep this scan source-based like the existing structure checks. It inspects

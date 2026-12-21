@@ -2,13 +2,30 @@ package management
 
 import (
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 )
 
+type logReaderSlots struct {
+	once          sync.Once
+	main, preview chan struct{}
+}
+
+// The per-service limits are shared by all routes, including legacy downloads.
+func (l *logResources) readerSlots() *logReaderSlots {
+	slots := &l.readers
+	slots.once.Do(func() {
+		slots.main = make(chan struct{}, 4)
+		slots.preview = make(chan struct{}, 4)
+	})
+	return slots
+}
+
 type logResources struct {
+	readers  logReaderSlots
 	liveLogs *logging.LiveLogBroker
 	dir      atomic.Pointer[string]
 	previews storedPreviewCache

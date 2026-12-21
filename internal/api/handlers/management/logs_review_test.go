@@ -232,7 +232,10 @@ func TestDiskLogsMainReadBoundaryAndRing(t *testing.T) {
 func TestDiskLogsReaderLimits(t *testing.T) {
 	h, dir := diskTestHandler(t)
 	diskWrite(t, dir, "main.log", "available\n")
-	for _, slots := range []chan struct{}{mainLogReaders, storedPreviewReaders} {
+	peer, peerDir := diskTestHandler(t)
+	diskWrite(t, peerDir, "main.log", "independent\n")
+	readers := h.logs.readerSlots()
+	for _, slots := range []chan struct{}{readers.main, readers.preview} {
 		func() {
 			for range cap(slots) {
 				slots <- struct{}{}
@@ -243,8 +246,17 @@ func TestDiskLogsReaderLimits(t *testing.T) {
 				}
 			}()
 			fn := h.Logs().GetLogs
-			if slots == storedPreviewReaders {
+			if slots == readers.preview {
 				fn = h.Logs().GetStoredRequestLog
+			}
+			other := peer.Logs().GetLogs
+			expected := http.StatusOK
+			if slots == readers.preview {
+				other = peer.Logs().GetStoredRequestLog
+				expected = http.StatusNotFound
+			}
+			if w := diskCall(t, other, "/", "", "id", "abcdef12"); w.Code != expected {
+				t.Errorf("another handler consumed reader capacity: %d want %d", w.Code, expected)
 			}
 			if w := diskCall(t, fn, "/", "", "id", "abcdef12"); w.Code != http.StatusTooManyRequests {
 				t.Fatal(w.Code)

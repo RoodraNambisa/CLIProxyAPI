@@ -3,6 +3,7 @@ package management
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -24,6 +25,31 @@ func checkServerIdentity(t *testing.T, identity serverIdentity, persistent bool)
 	parsed, errParse := uuid.Parse(identity.ID)
 	if errParse != nil || parsed == uuid.Nil || parsed.Version() != 4 || parsed.Variant() != uuid.RFC4122 || parsed.String() != identity.ID || identity.Persistent != persistent {
 		t.Fatalf("unexpected identity %+v", identity)
+	}
+}
+
+func TestServerIdentityDoesNotAcceptAnotherTemporaryService(t *testing.T) {
+	first, second := &Handler{}, &Handler{}
+	previous := first.activeServerIdentity()
+	checkServerIdentity(t, previous, false)
+	if first.activeServerIdentity() != previous {
+		t.Fatal("the same service changed identity")
+	}
+	var touched bool
+	router := gin.New()
+	router.POST("/v0/management/operation", second.serveAuthenticatedManagement, func(c *gin.Context) { touched = true; c.Status(204) })
+	r := httptest.NewRequest("POST", "/v0/management/operation", nil)
+	r.Header.Set(ExpectedServerIDHeader, previous.ID)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, r)
+	if touched || w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "server_id_mismatch") {
+		t.Fatalf("foreign operation: status %d reached handler %v", w.Code, touched)
+	}
+	r.Header.Set(ExpectedServerIDHeader, second.activeServerIdentity().ID)
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, r)
+	if !touched || w.Code != 204 {
+		t.Fatal("matching request was refused")
 	}
 }
 
@@ -132,10 +158,15 @@ func TestServerIdentityRefusesCorruptOrUnsafeRecords(t *testing.T) {
 					t.Skip("symlinks unavailable")
 				}
 			}
-			first := loadServerIdentity(path)
+			h := &Handler{settings: configurationStore{path: path}}
+			first := h.activeServerIdentity()
 			checkServerIdentity(t, first, false)
-			if second := loadServerIdentity(path); second != first {
-				t.Fatal("temporary identity changed in the process")
+			if h.activeServerIdentity() != first {
+				t.Fatal("temporary identity changed on the same handler")
+			}
+			peer := &Handler{settings: configurationStore{path: path}}
+			if peer.activeServerIdentity() == first {
+				t.Fatal("temporary identity leaked between handlers")
 			}
 			if entries, errRead := os.ReadDir(outside); errRead != nil || len(entries) != 0 {
 				t.Fatal("identity escaped config directory")

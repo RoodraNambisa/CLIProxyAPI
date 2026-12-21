@@ -25,7 +25,6 @@ const (
 	storedPreviewChunk    = 64 << 10
 )
 
-var storedPreviewReaders = make(chan struct{}, 4)
 var storedPartHeading = regexp.MustCompile(`(?m)^=== (REQUEST INFO|HEADERS|REQUEST BODY|API (?:REQUEST|RESPONSE)(?: [0-9]{1,6})?|API ERROR RESPONSE|RESPONSE|(?:API )?WEBSOCKET TIMELINE) ===$`)
 
 type storedPart struct {
@@ -229,9 +228,10 @@ func (h *LogEndpoints) serveStoredRequest(c *gin.Context, operation string) {
 			return
 		}
 	}
+	slots := h.readerSlots().preview
 	select {
-	case storedPreviewReaders <- struct{}{}:
-		defer func() { <-storedPreviewReaders }()
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
 	default:
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "log preview busy"})
 		return

@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -28,8 +27,6 @@ type serverIdentity struct {
 	Persistent bool   `json:"persistent"`
 }
 
-var temporaryServerID = sync.OnceValue(uuid.NewString)
-
 // Load exactly once, including for handlers created without NewHandler. Never
 // change the active identity on a YAML write, reload, or transient I/O failure.
 func (h *Handler) activeServerIdentity() serverIdentity {
@@ -45,7 +42,9 @@ func loadServerIdentity(configPath string) serverIdentity {
 			return serverIdentity{ID: id, Persistent: true}
 		}
 	}
-	return serverIdentity{ID: temporaryServerID()}
+	// The handler owns the fallback for its lifetime. Two embedded services
+	// without an identity file must not accept each other's conditional writes.
+	return serverIdentity{ID: uuid.NewString()}
 }
 
 func persistentServerIdentity(dir string) string {
