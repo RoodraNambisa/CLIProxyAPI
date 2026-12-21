@@ -23,8 +23,8 @@ func (m *Manager) StartAutoRefresh(parent context.Context, interval time.Duratio
 	m.mu.Lock()
 	cancelPrev := m.refresh.cancel
 	loopPrev := m.refresh.loop
-	m.refresh.cancel = nil
-	m.refresh.loop = nil
+	m.refresh.revision++
+	revision := m.refresh.revision
 	m.mu.Unlock()
 	if cancelPrev != nil {
 		cancelPrev()
@@ -41,6 +41,11 @@ func (m *Manager) StartAutoRefresh(parent context.Context, interval time.Duratio
 	loop := newAuthAutoRefreshLoop(m, interval, workers)
 
 	m.mu.Lock()
+	if m.refresh.revision != revision {
+		m.mu.Unlock()
+		cancelCtx()
+		return
+	}
 	m.refresh.cancel = cancelCtx
 	m.refresh.loop = loop
 	m.mu.Unlock()
@@ -53,6 +58,7 @@ func (m *Manager) StartAutoRefresh(parent context.Context, interval time.Duratio
 // It also stops the selector if it implements StoppableSelector.
 func (m *Manager) StopAutoRefresh() {
 	m.mu.Lock()
+	m.refresh.revision++
 	cancel := m.refresh.cancel
 	loop := m.refresh.loop
 	m.refresh.cancel = nil
@@ -126,48 +132,9 @@ func shouldRefreshForExecutor(a *Auth, now time.Time, executor ProviderExecutor)
 		return evaluator.ShouldRefresh(now, a)
 	}
 
-	lastRefresh := a.LastRefreshedAt
-	if lastRefresh.IsZero() {
-		if ts, ok := authLastRefreshTimestamp(a); ok {
-			lastRefresh = ts
-		}
-	}
-
-	expiry, hasExpiry := a.ExpirationTime()
-
-	if interval := authPreferredInterval(a); interval > 0 {
-		if hasExpiry && !expiry.IsZero() {
-			if !expiry.After(now) {
-				return true
-			}
-			if expiry.Sub(now) <= interval {
-				return true
-			}
-		}
-		if lastRefresh.IsZero() {
-			return true
-		}
-		return now.Sub(lastRefresh) >= interval
-	}
-
-	provider := strings.ToLower(a.Provider)
-	lead := ProviderRefreshLead(provider, a.Runtime)
-	if lead == nil {
-		return false
-	}
-	if *lead <= 0 {
-		if hasExpiry && !expiry.IsZero() {
-			return now.After(expiry)
-		}
-		return false
-	}
-	if hasExpiry && !expiry.IsZero() {
-		return time.Until(expiry) <= *lead
-	}
-	if !lastRefresh.IsZero() {
-		return now.Sub(lastRefresh) >= *lead
-	}
-	return true
+	expiry, _ := a.ExpirationTime()
+	next, ok := nextRefreshForExpiration(now, a, expiry)
+	return ok && !next.After(now)
 }
 
 func authPreferredInterval(a *Auth) time.Duration {
@@ -320,10 +287,10 @@ func lookupMetadataTime(meta map[string]any, keys ...string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func (m *Manager) markRefreshPending(id string, now time.Time) (authRefreshJob, bool) {
+func (m *Manager) claimRefresh(id string, now time.Time, expected *Auth) (authRefreshJob, bool) {
 	m.mu.Lock()
 	auth, ok := m.credentials.lookup(id)
-	if !ok || auth == nil || auth.Disabled || auth.codexRefreshBlocked() || auth.codexGrantMissing(m.executors[auth.Provider]) || m.authSelectionBlockedLocked(id) {
+	if !ok || auth == nil || (expected != nil && auth != expected) || auth.Disabled || !auth.LifecycleRefreshable() || auth.codexGrantMissing(m.executors[auth.Provider]) || m.authSelectionBlockedLocked(id) {
 		m.mu.Unlock()
 		return authRefreshJob{}, false
 	}
@@ -333,6 +300,7 @@ func (m *Manager) markRefreshPending(id string, now time.Time) (authRefreshJob, 
 	}
 	pendingUntil := now.Add(refreshPendingBackoff)
 	auth.NextRefreshAfter = pendingUntil
+	auth.refreshMarker = &refreshMarker{}
 	m.installAuthLocked(id, auth)
 	job := authRefreshJob{authID: id, expected: auth, pendingUntil: pendingUntil}
 	m.mu.Unlock()
@@ -436,11 +404,11 @@ func (m *Manager) prepareScheduledRefreshLocked(ctx context.Context, auth *Auth,
 	}
 	exec := m.executors[auth.Provider]
 	if (job.expected != nil && auth != job.expected) || auth.Disabled || auth.Status == StatusDisabled || auth.codexRefreshBlocked() || auth.codexGrantMissing(exec) || m.authExecutionBlockedLocked(ctx, auth) || exec == nil {
-		return ctx, nil, nil, job.expected != nil && clearRefreshPendingMarker(auth, job.pendingUntil)
+		return ctx, nil, nil, job.expected != nil && clearRefreshPendingMarker(auth, job.expected, job.pendingUntil)
 	}
 	auth.bindExecutorOwner(exec)
 	persist, execution, attempt := m.beginCredentialRefreshLocked(ctx, auth, exec)
-	return persist, execution, attempt, attempt == nil && clearRefreshPendingMarker(auth, job.pendingUntil)
+	return persist, execution, attempt, attempt == nil && clearRefreshPendingMarker(auth, job.expected, job.pendingUntil)
 }
 
 func (m *Manager) runScheduledRefresh(ctx, refreshCtx context.Context, job authRefreshJob, attempt *credentialRefresh) {
@@ -557,7 +525,7 @@ func (m *Manager) handleScheduledRefreshFailure(ctx context.Context, job authRef
 			m.scheduler.upsertAuthState(current.Clone())
 		}
 	} else if job.expected != nil {
-		shouldReschedule = clearRefreshPendingMarker(current, pendingUntil)
+		shouldReschedule = clearRefreshPendingMarker(current, job.expected, pendingUntil)
 	}
 	m.mu.Unlock()
 	if shouldReschedule {

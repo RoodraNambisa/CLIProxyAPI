@@ -3,7 +3,6 @@ package auth
 import (
 	"container/heap"
 	"context"
-	"strings"
 	"sync"
 	"time"
 
@@ -11,7 +10,7 @@ import (
 )
 
 type authAutoRefreshLoop struct {
-	manager     *Manager
+	source      refreshScheduleSource
 	interval    time.Duration
 	concurrency int
 
@@ -31,7 +30,7 @@ type authRefreshJob struct {
 	pendingUntil time.Time
 }
 
-func newAuthAutoRefreshLoop(manager *Manager, interval time.Duration, concurrency int) *authAutoRefreshLoop {
+func newAuthAutoRefreshLoop(source refreshScheduleSource, interval time.Duration, concurrency int) *authAutoRefreshLoop {
 	if interval <= 0 {
 		interval = refreshCheckInterval
 	}
@@ -43,7 +42,7 @@ func newAuthAutoRefreshLoop(manager *Manager, interval time.Duration, concurrenc
 		jobBuffer = 64
 	}
 	return &authAutoRefreshLoop{
-		manager:     manager,
+		source:      source,
 		interval:    interval,
 		concurrency: concurrency,
 		index:       make(map[string]*refreshHeapItem),
@@ -72,7 +71,7 @@ func (l *authAutoRefreshLoop) run(ctx context.Context) {
 		return
 	}
 	defer close(l.done)
-	if l.manager == nil {
+	if l.source == nil {
 		return
 	}
 
@@ -107,10 +106,10 @@ func (l *authAutoRefreshLoop) worker(ctx context.Context) {
 				continue
 			}
 			if ctx.Err() != nil {
-				l.manager.clearRefreshPendingJob(job)
+				l.source.clearRefreshPendingJob(job)
 				return
 			}
-			l.manager.refreshAuthJob(ctx, job)
+			l.source.refreshAuthJob(ctx, job)
 			l.queueReschedule(job.authID)
 		}
 	}
@@ -135,31 +134,22 @@ func (l *authAutoRefreshLoop) wait(timeout time.Duration) bool {
 }
 
 func (l *authAutoRefreshLoop) rebuild(now time.Time) {
-	type entry struct {
-		id   string
-		next time.Time
-	}
-
-	entries := make([]entry, 0)
-
-	l.manager.mu.RLock()
-	for id, auth := range l.manager.credentials.all {
-		next, ok := l.nextRefreshCheckLocked(now, auth)
-		if !ok {
+	ids := l.source.refreshCandidateIDs()
+	queue := make(refreshMinHeap, 0, len(ids))
+	index := make(map[string]*refreshHeapItem, len(ids))
+	for _, id := range ids {
+		decision := l.source.scheduleRefresh(id, now, l.interval, false)
+		if decision.next.IsZero() {
 			continue
 		}
-		entries = append(entries, entry{id: id, next: next})
+		item := &refreshHeapItem{id: id, next: decision.next, index: len(queue)}
+		queue = append(queue, item)
+		index[id] = item
 	}
-	l.manager.mu.RUnlock()
-
+	heap.Init(&queue)
 	l.mu.Lock()
-	l.queue = l.queue[:0]
-	l.index = make(map[string]*refreshHeapItem, len(entries))
-	for _, e := range entries {
-		item := &refreshHeapItem{id: e.id, next: e.next}
-		heap.Push(&l.queue, item)
-		l.index[e.id] = item
-	}
+	l.queue = queue
+	l.index = index
 	l.mu.Unlock()
 }
 
@@ -263,78 +253,37 @@ func (l *authAutoRefreshLoop) popDue(now time.Time) []string {
 }
 
 func (l *authAutoRefreshLoop) handleDueAuth(ctx context.Context, now time.Time, authID string) {
-	if authID == "" {
+	if authID == "" || ctx.Err() != nil {
 		return
 	}
-
-	manager := l.manager
-
-	manager.mu.RLock()
-	auth := manager.credentials.get(authID)
-	cleanupPending := manager.credentials.sessionCleanupPendingLocked(authID)
-	if auth == nil {
-		manager.mu.RUnlock()
+	decision := l.source.scheduleRefresh(authID, now, l.interval, true)
+	if decision.job.authID == "" {
+		l.schedule(authID, decision.next)
 		return
 	}
-	next, shouldSchedule := l.nextRefreshCheckLocked(now, auth)
-	exec := manager.executors[auth.Provider]
-	shouldRefresh := shouldSchedule && shouldRefreshForExecutor(auth, now, exec)
-	manager.mu.RUnlock()
-	if cleanupPending {
-		l.remove(authID)
-		return
-	}
-
-	if !shouldSchedule {
-		l.remove(authID)
-		return
-	}
-
-	if !shouldRefresh {
-		l.upsert(authID, next)
-		return
-	}
-
-	if exec == nil {
-		l.upsert(authID, now.Add(l.interval))
-		return
-	}
-
-	job, marked := manager.markRefreshPending(authID, now)
-	if !marked {
-		manager.mu.RLock()
-		auth = manager.credentials.get(authID)
-		cleanupPending = manager.credentials.sessionCleanupPendingLocked(authID)
-		next, shouldSchedule = l.nextRefreshCheckLocked(now, auth)
-		manager.mu.RUnlock()
-		if cleanupPending {
-			l.remove(authID)
-			return
-		}
-		if shouldSchedule {
-			l.upsert(authID, next)
-		} else {
-			l.remove(authID)
-		}
-		return
-	}
-
 	select {
 	case <-ctx.Done():
-		manager.clearRefreshPendingJob(job)
-		return
-	case l.jobs <- job:
+		l.source.clearRefreshPendingJob(decision.job)
+	case l.jobs <- decision.job:
 	}
 }
 
+func (l *authAutoRefreshLoop) schedule(id string, next time.Time) {
+	if next.IsZero() {
+		l.remove(id)
+		return
+	}
+	l.upsert(id, next)
+}
+
 func (l *authAutoRefreshLoop) releaseQueuedJobs() {
-	if l == nil || l.manager == nil {
+	if l == nil || l.source == nil {
 		return
 	}
 	for {
 		select {
 		case job := <-l.jobs:
-			l.manager.clearRefreshPendingJob(job)
+			l.source.clearRefreshPendingJob(job)
 		default:
 			return
 		}
@@ -342,22 +291,8 @@ func (l *authAutoRefreshLoop) releaseQueuedJobs() {
 }
 
 func (l *authAutoRefreshLoop) applyDirty(now time.Time) {
-	dirty := l.drainDirty()
-	if len(dirty) == 0 {
-		return
-	}
-
-	for _, authID := range dirty {
-		l.manager.mu.RLock()
-		auth := l.manager.credentials.get(authID)
-		next, ok := l.nextRefreshCheckLocked(now, auth)
-		l.manager.mu.RUnlock()
-
-		if !ok {
-			l.remove(authID)
-			continue
-		}
-		l.upsert(authID, next)
+	for _, id := range l.drainDirty() {
+		l.schedule(id, l.source.scheduleRefresh(id, now, l.interval, false).next)
 	}
 }
 
@@ -403,99 +338,6 @@ func (l *authAutoRefreshLoop) remove(authID string) {
 	}
 	heap.Remove(&l.queue, item.index)
 	delete(l.index, authID)
-}
-
-// The caller holds manager.mu, so the schedule uses the active executor.
-func (l *authAutoRefreshLoop) nextRefreshCheckLocked(now time.Time, auth *Auth) (time.Time, bool) {
-	if auth == nil {
-		return time.Time{}, false
-	}
-	return nextRefreshCheckForExecutor(now, auth, l.interval, l.manager.executors[auth.Provider])
-}
-
-func nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Duration) (time.Time, bool) {
-	return nextRefreshCheckForExecutor(now, auth, interval, nil)
-}
-
-func nextRefreshCheckForExecutor(now time.Time, auth *Auth, interval time.Duration, executor ProviderExecutor) (time.Time, bool) {
-	if auth == nil || auth.Disabled || auth.codexGrantMissing(executor) || !auth.LifecycleRefreshable() {
-		return time.Time{}, false
-	}
-
-	accountType, _ := auth.AccountInfo()
-	if accountType == "api_key" {
-		return time.Time{}, false
-	}
-
-	if !auth.NextRefreshAfter.IsZero() && now.Before(auth.NextRefreshAfter) {
-		return auth.NextRefreshAfter, true
-	}
-
-	if evaluator, ok := auth.Runtime.(RefreshEvaluator); ok && evaluator != nil {
-		if interval <= 0 {
-			interval = refreshCheckInterval
-		}
-		return now.Add(interval), true
-	}
-
-	expiry, _ := auth.ExpirationTime()
-	return nextRefreshForExpiration(now, auth, expiry)
-}
-
-// Share the deterministic part of the scheduler with lifecycle reporting.
-// The caller can reuse access-token expiry already parsed for the same row.
-func nextRefreshForExpiration(now time.Time, auth *Auth, expiry time.Time) (time.Time, bool) {
-	lastRefresh := auth.LastRefreshedAt
-	if lastRefresh.IsZero() {
-		if ts, ok := authLastRefreshTimestamp(auth); ok {
-			lastRefresh = ts
-		}
-	}
-
-	if pref := authPreferredInterval(auth); pref > 0 {
-		candidates := make([]time.Time, 0, 2)
-		if !expiry.IsZero() {
-			if !expiry.After(now) || expiry.Sub(now) <= pref {
-				return now, true
-			}
-			candidates = append(candidates, expiry.Add(-pref))
-		}
-		if lastRefresh.IsZero() {
-			return now, true
-		}
-		candidates = append(candidates, lastRefresh.Add(pref))
-		next := candidates[0]
-		for _, candidate := range candidates[1:] {
-			if candidate.Before(next) {
-				next = candidate
-			}
-		}
-		if !next.After(now) {
-			return now, true
-		}
-		return next, true
-	}
-
-	provider := strings.ToLower(auth.Provider)
-	lead := ProviderRefreshLead(provider, auth.Runtime)
-	if lead == nil {
-		return time.Time{}, false
-	}
-	if !expiry.IsZero() {
-		dueAt := expiry.Add(-*lead)
-		if !dueAt.After(now) {
-			return now, true
-		}
-		return dueAt, true
-	}
-	if !lastRefresh.IsZero() {
-		dueAt := lastRefresh.Add(*lead)
-		if !dueAt.After(now) {
-			return now, true
-		}
-		return dueAt, true
-	}
-	return now, true
 }
 
 type refreshHeapItem struct {

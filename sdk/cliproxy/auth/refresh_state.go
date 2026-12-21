@@ -12,6 +12,8 @@ import (
 // refreshCoordinatorState is manager-local. Only publication of the auto
 // refresh loop and its cancel function share the credential transaction lock.
 type refreshCoordinatorState struct {
+	// Invalidate a pending Start when Stop or another Start wins while draining.
+	revision    uint64
 	cancel      context.CancelFunc
 	loop        *authAutoRefreshLoop
 	keys        refreshKeys

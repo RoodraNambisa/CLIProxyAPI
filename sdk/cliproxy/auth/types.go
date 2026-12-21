@@ -230,6 +230,9 @@ type Auth struct {
 	LastRefreshedAt time.Time `json:"last_refreshed_at"`
 	// NextRefreshAfter is the earliest time a refresh should retrigger.
 	NextRefreshAfter time.Time `json:"next_refresh_after"`
+	// An in-process replacement may carry the original deadline. A separate
+	// credential with the same ID and time must not inherit cancellation.
+	refreshMarker *refreshMarker
 	// NextRetryAfter is the earliest time a retry should retrigger.
 	NextRetryAfter time.Time `json:"next_retry_after"`
 	// CooldownScope records whether auth-level cooldown blocks all models or reflects model aggregation.
@@ -536,6 +539,7 @@ func (a *Auth) CloneWithoutRuntimeInstance() *Auth {
 	if clone == nil {
 		return nil
 	}
+	clone.refreshMarker = nil
 	clone.installationID = ""
 	clone.routingMetadataVersion = 0
 	clone.instanceID = ""

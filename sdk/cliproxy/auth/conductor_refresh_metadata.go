@@ -228,8 +228,15 @@ func setAuthMetadataEntry(auth *Auth, key string, value any, present bool) {
 	auth.Metadata[key] = value
 }
 
-func clearRefreshPendingMarker(auth *Auth, pendingUntil time.Time) bool {
-	if auth != nil && !pendingUntil.IsZero() && auth.NextRefreshAfter.Equal(pendingUntil) {
+// Pointer identity is local to one refresh claim. Keep the tag non-empty.
+type refreshMarker struct{ _ byte }
+
+func clearRefreshPendingMarker(auth, expected *Auth, pendingUntil time.Time) bool {
+	if auth == nil || expected == nil || pendingUntil.IsZero() || !auth.NextRefreshAfter.Equal(pendingUntil) {
+		return false
+	}
+	if auth == expected || (auth.refreshMarker != nil && auth.refreshMarker == expected.refreshMarker) {
+		auth.refreshMarker = nil
 		auth.NextRefreshAfter = time.Time{}
 		return true
 	}
@@ -241,7 +248,7 @@ func (m *Manager) clearRefreshPendingJob(job authRefreshJob) {
 		return
 	}
 	m.mu.Lock()
-	cleared := clearRefreshPendingMarker(m.credentials.get(job.authID), job.pendingUntil)
+	cleared := clearRefreshPendingMarker(m.credentials.get(job.authID), job.expected, job.pendingUntil)
 	m.mu.Unlock()
 	if cleared {
 		m.queueRefreshReschedule(job.authID)
