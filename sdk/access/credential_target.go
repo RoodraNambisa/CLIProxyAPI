@@ -3,46 +3,103 @@ package access
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 )
+
+type targetSnapshotKey struct{}
+
+type credentialTarget struct {
+	authID        string
+	statePolicy   bool
+	requestLimit  bool
+	rewriteModel  bool
+	responseGuard bool
+}
+
+type targetCarrier interface{ GetString(string) string }
+
+func targetValues(ctx context.Context) targetCarrier {
+	if ctx == nil {
+		return nil
+	}
+	carrier, _ := ctx.Value("gin").(targetCarrier)
+	// A handler without an HTTP request can carry a typed nil *gin.Context.
+	if v := reflect.ValueOf(carrier); v.Kind() == reflect.Ptr && v.IsNil() {
+		return nil
+	}
+	return carrier
+}
+
+// WithCredentialTargetSnapshot freezes the authenticated selection before
+// asynchronous stream delivery. An empty selection is also a decision: never
+// consult a pooled HTTP context again after capturing it.
+func WithCredentialTargetSnapshot(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	if _, ok := ctx.Value(targetSnapshotKey{}).(*credentialTarget); ok {
+		return ctx
+	}
+	carrier := targetValues(ctx)
+	if carrier == nil {
+		return ctx
+	}
+	if target := readCredentialTarget(carrier); target.authID != "" {
+		return context.WithValue(ctx, targetSnapshotKey{}, &target)
+	}
+	return context.WithValue(ctx, targetSnapshotKey{}, (*credentialTarget)(nil))
+}
+
+func readCredentialTarget(carrier targetCarrier) credentialTarget {
+	if carrier == nil {
+		return credentialTarget{}
+	}
+	id := carrier.GetString(CredentialTargetAuthIDContextKey)
+	if id == "" {
+		return credentialTarget{}
+	}
+	return credentialTarget{
+		authID:        id,
+		statePolicy:   carrier.GetString(MetadataCredentialTargetRespectStatePolicy) == "true",
+		requestLimit:  carrier.GetString(MetadataCredentialTargetRespectRequestLimit) == "true",
+		rewriteModel:  carrier.GetString(MetadataCredentialTargetResponseModelRewrite) == "true",
+		responseGuard: carrier.GetString(MetadataCredentialTargetResponseGuard) == "true",
+	}
+}
+
+func credentialTargetFor(ctx context.Context) credentialTarget {
+	if ctx != nil {
+		if target, ok := ctx.Value(targetSnapshotKey{}).(*credentialTarget); ok {
+			if target == nil {
+				return credentialTarget{}
+			}
+			return *target
+		}
+	}
+	return readCredentialTarget(targetValues(ctx))
+}
 
 // CredentialTargetAuthID reads the trusted selection installed by authentication.
 // Incoming headers and request bodies cannot set this value.
 func CredentialTargetAuthID(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	if carrier, ok := ctx.Value("gin").(interface{ GetString(string) string }); ok {
-		return carrier.GetString(CredentialTargetAuthIDContextKey)
-	}
-	return ""
-}
-
-// Target options come from the authenticated key snapshot, never request headers.
-func credentialTargetOption(ctx context.Context, key string) bool {
-	if CredentialTargetAuthID(ctx) == "" {
-		return false
-	}
-	if carrier, ok := ctx.Value("gin").(interface{ GetString(string) string }); ok {
-		return carrier.GetString(key) == "true"
-	}
-	return false
+	return credentialTargetFor(ctx).authID
 }
 
 func CredentialTargetRespectsStatePolicy(ctx context.Context) bool {
-	return credentialTargetOption(ctx, MetadataCredentialTargetRespectStatePolicy)
+	return credentialTargetFor(ctx).statePolicy
 }
 
 func CredentialTargetRespectsRequestLimit(ctx context.Context) bool {
-	return credentialTargetOption(ctx, MetadataCredentialTargetRespectRequestLimit)
+	return credentialTargetFor(ctx).requestLimit
 }
 
 func CredentialTargetRewritesResponseModel(ctx context.Context) bool {
-	return credentialTargetOption(ctx, MetadataCredentialTargetResponseModelRewrite)
+	return credentialTargetFor(ctx).rewriteModel
 }
 
 func CredentialTargetAppliesResponseGuard(ctx context.Context) bool {
-	return credentialTargetOption(ctx, MetadataCredentialTargetResponseGuard)
+	return credentialTargetFor(ctx).responseGuard
 }
 
 const (

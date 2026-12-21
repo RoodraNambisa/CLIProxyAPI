@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
@@ -184,6 +185,8 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 			releaseAdmission()
 		}
 	}()
+	// Stream finalization may outlive the HTTP carrier, including affinity updates.
+	ctx = sdkaccess.WithCredentialTargetSnapshot(ctx)
 	ctx = cliproxyexecutor.WithCodexStateSnapshot(coreusage.WithStreamDefault(ctx, true))
 	ctx = contextWithGenerateMetadata(ctx, opts)
 	ctx = m.withUsageMetadata(ctx, req, opts)
