@@ -11,7 +11,7 @@ import (
 )
 
 func (operation *authDependencyDeleteContext) dependencyGraph() (*coreauth.ChatGPTWebDependencyGraph, error) {
-	if operation == nil || operation.h == nil || operation.root == nil {
+	if operation == nil || operation.files.handler == nil || operation.root == nil {
 		return nil, errors.New("managed auth root is unavailable")
 	}
 	if !operation.dependencyLoaded {
@@ -21,7 +21,7 @@ func (operation *authDependencyDeleteContext) dependencyGraph() (*coreauth.ChatG
 		return nil, operation.dependencyErr
 	}
 	if operation.dependencyIndexed && (operation.cachedGraph == nil || operation.dependencyDirty) {
-		graph, complete := operation.h.authManager.ChatGPTWebDependencyIndexSnapshot()
+		graph, complete := operation.files.owner.manager.ChatGPTWebDependencyIndexSnapshot()
 		if complete {
 			operation.cachedGraph = graph
 			operation.dependencyDirty = false
@@ -46,8 +46,8 @@ func (operation *authDependencyDeleteContext) dependencyGraph() (*coreauth.ChatG
 }
 
 func (operation *authDependencyDeleteContext) sourceByUID(uid string) (*coreauth.Auth, bool, error) {
-	if operation != nil && !operation.dependencyAuthoritative && operation.h != nil && operation.h.authManager != nil {
-		source, ambiguous, complete := operation.h.authManager.ChatGPTWebSourceByCredentialUID(uid)
+	if operation != nil && !operation.dependencyAuthoritative && operation.files.handler != nil && operation.files.owner.manager != nil {
+		source, ambiguous, complete := operation.files.owner.manager.ChatGPTWebSourceByCredentialUID(uid)
 		if complete {
 			return source, ambiguous, nil
 		}
@@ -61,8 +61,8 @@ func (operation *authDependencyDeleteContext) sourceByUID(uid string) (*coreauth
 }
 
 func (operation *authDependencyDeleteContext) dependentsForSource(source *coreauth.Auth) ([]*coreauth.Auth, bool, error) {
-	if operation != nil && !operation.dependencyAuthoritative && operation.h != nil && operation.h.authManager != nil {
-		dependents, ambiguous, complete := operation.h.authManager.ChatGPTWebDependentsForSource(source)
+	if operation != nil && !operation.dependencyAuthoritative && operation.files.handler != nil && operation.files.owner.manager != nil {
+		dependents, ambiguous, complete := operation.files.owner.manager.ChatGPTWebDependentsForSource(source)
 		if complete {
 			return dependents, ambiguous, nil
 		}
@@ -76,7 +76,7 @@ func (operation *authDependencyDeleteContext) dependentsForSource(source *coreau
 }
 
 func (operation *authDependencyDeleteContext) ensureAuthoritativeDependencySnapshot() error {
-	if operation == nil || operation.h == nil || operation.root == nil {
+	if operation == nil || operation.files.handler == nil || operation.root == nil {
 		return errors.New("managed auth root is unavailable")
 	}
 	if !operation.dependencyLoaded || !operation.dependencyAuthoritative {
@@ -94,8 +94,8 @@ func (operation *authDependencyDeleteContext) loadDependencySnapshot(authoritati
 	operation.dependencyByID = make(map[string]*coreauth.Auth)
 	operation.dependencyNameIDs = make(map[string]string)
 	operation.indexRuntimeAuths()
-	if operation.h.authManager != nil {
-		if graph, complete := operation.h.authManager.ChatGPTWebDependencyIndexSnapshot(); complete && !authoritative {
+	if operation.files.owner.manager != nil {
+		if graph, complete := operation.files.owner.manager.ChatGPTWebDependencyIndexSnapshot(); complete && !authoritative {
 			operation.cachedGraph = graph
 			operation.dependencyIndexed = true
 			operation.dependencyDirty = false
@@ -104,14 +104,14 @@ func (operation *authDependencyDeleteContext) loadDependencySnapshot(authoritati
 		if authoritative {
 			// Destructive dependency checks must observe direct persistence-store
 			// mutations made after the latest indexed snapshot.
-			operation.h.authManager.MarkChatGPTWebDependencyIndexDirty()
+			operation.files.owner.manager.MarkChatGPTWebDependencyIndexDirty()
 		}
-		auths, errList := operation.h.authManager.PersistedAuthSnapshot(operation.ctx)
+		auths, errList := operation.files.owner.manager.PersistedAuthSnapshot(operation.ctx)
 		if errList != nil {
 			operation.dependencyErr = errList
 			return
 		}
-		if graph, complete := operation.h.authManager.ChatGPTWebDependencyIndexSnapshot(); complete && !authoritative {
+		if graph, complete := operation.files.owner.manager.ChatGPTWebDependencyIndexSnapshot(); complete && !authoritative {
 			operation.cachedGraph = graph
 			operation.dependencyIndexed = true
 			operation.dependencyDirty = false
@@ -122,7 +122,7 @@ func (operation *authDependencyDeleteContext) loadDependencySnapshot(authoritati
 				operation.addDependencyAuth(auth, true)
 			}
 		}
-		for _, auth := range operation.h.authManager.AuthsForProviders("codex", "chatgpt-web") {
+		for _, auth := range operation.files.owner.manager.AuthsForProviders("codex", "chatgpt-web") {
 			if auth == nil || strings.TrimSpace(auth.ID) == "" {
 				continue
 			}
@@ -149,7 +149,7 @@ func (operation *authDependencyDeleteContext) loadDependencySnapshot(authoritati
 		if coreauth.IsRetiredGeminiCLIAuthFileData(data) {
 			continue
 		}
-		auth, errBuild := operation.h.buildAuthFromFileData(path, data)
+		auth, errBuild := operation.files.buildAuthFromFileData(path, data)
 		if errBuild != nil {
 			operation.dependencyErr = errBuild
 			return
@@ -181,7 +181,7 @@ func (operation *authDependencyDeleteContext) addDependencyAuth(auth *coreauth.A
 		return
 	}
 	operation.dependencyByID[id] = auth
-	if name, managed := operation.h.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, auth); managed {
+	if name, managed := operation.files.handler.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, auth); managed {
 		operation.dependencyNameIDs[managedAuthNameKey(name)] = id
 	}
 }
@@ -258,14 +258,14 @@ func (operation *authDependencyDeleteContext) removeDependencyAuthByID(id string
 func (operation *authDependencyDeleteContext) retain(name string, source *coreauth.Auth, dependents []*coreauth.Auth) {
 	dependentNames := make([]string, 0, len(dependents))
 	for _, dependent := range dependents {
-		if dependentName, ok := operation.h.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, dependent); ok {
+		if dependentName, ok := operation.files.handler.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, dependent); ok {
 			dependentNames = append(dependentNames, dependentName)
 		} else if dependent != nil {
 			dependentNames = append(dependentNames, dependent.ID)
 		}
 	}
 	sort.Strings(dependentNames)
-	retainedName, retainedAuth, status, errRetain := operation.h.retainCodexAuthAtRoot(operation.ctx, operation.root, operation.authDir, name, source)
+	retainedName, retainedAuth, status, errRetain := operation.files.retainCodexAuthAtRoot(operation.ctx, operation.root, operation.authDir, name, source)
 	if errRetain != nil {
 		operation.fail(name, status, errRetain)
 		return

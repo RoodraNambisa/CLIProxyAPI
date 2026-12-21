@@ -67,9 +67,7 @@ func (h *Handler) liveAuthIndexByID() map[string]string {
 	if h == nil {
 		return out
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager == nil {
 		return out
 	}

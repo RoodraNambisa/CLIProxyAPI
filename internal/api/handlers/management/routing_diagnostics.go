@@ -25,13 +25,14 @@ func (h *Handler) GetRoutingDiagnostics(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "provider and model are required"})
 		return
 	}
-	if h == nil || h.authManager == nil {
+	manager := h.coreAuthRuntimeManager()
+	if manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth manager unavailable"})
 		return
 	}
 	c.JSON(http.StatusOK, routingDiagnosticsResponse{
-		Routing:                 h.authManager.RoutingDiagnostics(provider, model, time.Now()),
-		RequestExecutionMetrics: h.authManager.RequestExecutionMetrics(),
+		Routing:                 manager.RoutingDiagnostics(provider, model, time.Now()),
+		RequestExecutionMetrics: manager.RequestExecutionMetrics(),
 		SelectionMetrics:        coreauth.SelectionMetricsSnapshot(),
 	})
 }

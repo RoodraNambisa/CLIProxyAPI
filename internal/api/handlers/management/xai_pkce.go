@@ -192,9 +192,7 @@ func (h *Handler) saveXAIAuthBundle(ctx context.Context, state string, authSvc *
 			"websockets": "false",
 		},
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	existing := h.findManagedAuthWithManager(fileName, manager)
 	replacesAccount := false
 	if existing != nil && !strings.EqualFold(existing.Provider, "xai") {

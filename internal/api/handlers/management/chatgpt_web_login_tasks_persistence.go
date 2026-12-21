@@ -55,7 +55,7 @@ func (h *Handler) persistChatGPTWebCredential(ctx context.Context, manager *core
 	installed, oldSourceUID, errPersist := h.persistChatGPTWebCredentialLocked(ctx, manager, fileName, credential, existing, loginErr, refreshAware)
 	unlockDependency()
 	if errPersist == nil && oldSourceUID != "" && credential != nil && credential.RefreshStrategy != chatgptwebauth.RefreshStrategyCodexSource {
-		h.cleanupRetainedCodexSource(ctx, oldSourceUID)
+		h.credentialOperation().cleanupRetainedCodexSource(ctx, oldSourceUID)
 	}
 	return installed, errPersist
 }

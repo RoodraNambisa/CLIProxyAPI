@@ -29,9 +29,7 @@ func (h *Handler) RefreshXAIModels(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
 		return
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "credential manager unavailable"})
 		return

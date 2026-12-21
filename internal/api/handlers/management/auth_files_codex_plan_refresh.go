@@ -87,12 +87,12 @@ func (h *Handler) StartCodexPlanTypeRefresh(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler not initialized"})
 		return
 	}
-	if h.authManager == nil {
+	manager := h.coreAuthRuntimeManager()
+	if manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
 
-	manager := h.authManager
 	startedAt := time.Now().UTC()
 	mode, ok := parseCodexPlanTypeRefreshMode(c)
 	if !ok {

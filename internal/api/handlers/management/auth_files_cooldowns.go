@@ -35,17 +35,22 @@ const cooldownAuthReadBatchSize = 128
 
 // ClearAllAuthCooldowns clears transient cooldown state for every known auth.
 func (h *Handler) ClearAllAuthCooldowns(c *gin.Context) {
-	if h == nil || h.authManager == nil {
+	h.credentialOperation().clearAllAuthCooldowns(c)
+}
+
+func (op credentialOperation) clearAllAuthCooldowns(c *gin.Context) {
+	h := op.handler
+	if h == nil || op.owner.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
 
 	ctx := c.Request.Context()
-	authIDs := h.authManager.AuthIDs()
+	authIDs := op.owner.manager.AuthIDs()
 	verifiedIDs := make([]string, 0, len(authIDs))
 	for start := 0; start < len(authIDs); start += cooldownAuthReadBatchSize {
 		end := min(start+cooldownAuthReadBatchSize, len(authIDs))
-		for _, auth := range h.authManager.GetByIDs(authIDs[start:end]) {
+		for _, auth := range op.owner.manager.GetByIDs(authIDs[start:end]) {
 			retired, errCheck := h.authBackedByRetiredGeminiCLIFile(auth)
 			if errCheck != nil {
 				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to verify auth file"})
@@ -60,8 +65,8 @@ func (h *Handler) ClearAllAuthCooldowns(c *gin.Context) {
 	updated := 0
 	for start := 0; start < len(verifiedIDs); start += cooldownAuthReadBatchSize {
 		end := min(start+cooldownAuthReadBatchSize, len(verifiedIDs))
-		for _, auth := range h.authManager.GetByIDs(verifiedIDs[start:end]) {
-			changed, err := h.clearCurrentAuthCooldown(ctx, auth, nil, true)
+		for _, auth := range op.owner.manager.GetByIDs(verifiedIDs[start:end]) {
+			changed, err := op.clearCurrentAuthCooldown(ctx, auth, nil, true)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to update auth %s: %v", auth.ID, err)})
 				return
@@ -77,7 +82,12 @@ func (h *Handler) ClearAllAuthCooldowns(c *gin.Context) {
 
 // ClearSelectedAuthCooldowns clears transient cooldown state for selected auths or auth model states.
 func (h *Handler) ClearSelectedAuthCooldowns(c *gin.Context) {
-	if h == nil || h.authManager == nil {
+	h.credentialOperation().clearSelectedAuthCooldowns(c)
+}
+
+func (op credentialOperation) clearSelectedAuthCooldowns(c *gin.Context) {
+	h := op.handler
+	if h == nil || op.owner.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
@@ -92,7 +102,7 @@ func (h *Handler) ClearSelectedAuthCooldowns(c *gin.Context) {
 		return
 	}
 	for _, name := range req.Names {
-		if h.rejectRetiredCooldownReference(c, strings.TrimSpace(name)) {
+		if op.rejectRetiredCooldownReference(c, strings.TrimSpace(name)) {
 			return
 		}
 	}
@@ -101,11 +111,11 @@ func (h *Handler) ClearSelectedAuthCooldowns(c *gin.Context) {
 		if ref == "" {
 			ref = strings.TrimSpace(item.Name)
 		}
-		if h.rejectRetiredCooldownReference(c, ref) {
+		if op.rejectRetiredCooldownReference(c, ref) {
 			return
 		}
 	}
-	targets, missing := h.resolveCooldownTargets(req)
+	targets, missing := op.resolveCooldownTargets(req)
 	if len(targets) == 0 {
 		c.JSON(http.StatusNotFound, gin.H{"error": "selected auths not found", "missing": missing})
 		return
@@ -131,7 +141,7 @@ func (h *Handler) ClearSelectedAuthCooldowns(c *gin.Context) {
 	ctx := c.Request.Context()
 	updated := 0
 	for _, target := range targets {
-		changed, err := h.clearCurrentAuthCooldown(ctx, target.auth, target.models, target.clearAll)
+		changed, err := op.clearCurrentAuthCooldown(ctx, target.auth, target.models, target.clearAll)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to update auth %s: %v", target.auth.ID, err)})
 			return
@@ -149,11 +159,11 @@ func (h *Handler) ClearSelectedAuthCooldowns(c *gin.Context) {
 	})
 }
 
-func (h *Handler) rejectRetiredCooldownReference(c *gin.Context, ref string) bool {
+func (op credentialOperation) rejectRetiredCooldownReference(c *gin.Context, ref string) bool {
 	if !strings.HasSuffix(strings.ToLower(strings.TrimSpace(ref)), ".json") {
 		return false
 	}
-	retired, errCheck := h.isRetiredGeminiCLIManagedFile(ref)
+	retired, errCheck := op.isRetiredGeminiCLIManagedFile(ref)
 	if errors.Is(errCheck, fs.ErrNotExist) {
 		return false
 	}
@@ -179,20 +189,20 @@ func (h *Handler) rejectRetiredCooldownReference(c *gin.Context, ref string) boo
 	return false
 }
 
-func (h *Handler) resolveCooldownTargets(req clearAuthCooldownRequest) (map[string]*resolvedCooldownTarget, []string) {
+func (op credentialOperation) resolveCooldownTargets(req clearAuthCooldownRequest) (map[string]*resolvedCooldownTarget, []string) {
 	targets := make(map[string]*resolvedCooldownTarget)
 	var missing []string
 	for _, name := range req.Names {
 		item := clearAuthCooldownItem{Name: name}
-		h.addCooldownTarget(targets, &missing, item)
+		op.addCooldownTarget(targets, &missing, item)
 	}
 	for _, item := range req.Items {
-		h.addCooldownTarget(targets, &missing, item)
+		op.addCooldownTarget(targets, &missing, item)
 	}
 	return targets, missing
 }
 
-func (h *Handler) addCooldownTarget(targets map[string]*resolvedCooldownTarget, missing *[]string, item clearAuthCooldownItem) {
+func (op credentialOperation) addCooldownTarget(targets map[string]*resolvedCooldownTarget, missing *[]string, item clearAuthCooldownItem) {
 	ref := strings.TrimSpace(item.ID)
 	if ref == "" {
 		ref = strings.TrimSpace(item.Name)
@@ -201,7 +211,7 @@ func (h *Handler) addCooldownTarget(targets map[string]*resolvedCooldownTarget, 
 		*missing = append(*missing, "")
 		return
 	}
-	auth := h.findAuthForCooldown(ref)
+	auth := op.findAuthForCooldown(ref)
 	if auth == nil {
 		*missing = append(*missing, ref)
 		return
@@ -228,18 +238,19 @@ func (h *Handler) addCooldownTarget(targets map[string]*resolvedCooldownTarget, 
 	}
 }
 
-func (h *Handler) findAuthForCooldown(ref string) *coreauth.Auth {
-	if h == nil || h.authManager == nil {
+func (op credentialOperation) findAuthForCooldown(ref string) *coreauth.Auth {
+	h := op.handler
+	if h == nil || op.owner.manager == nil {
 		return nil
 	}
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
 		return nil
 	}
-	if auth := h.findManagedAuth(ref); auth != nil {
+	if auth := op.findManagedAuth(ref); auth != nil {
 		return auth
 	}
-	auth, _ := h.authManager.GetByAuthIndex(ref)
+	auth, _ := op.owner.manager.GetByAuthIndex(ref)
 	return auth
 }
 
@@ -264,16 +275,17 @@ func normalizeCooldownModels(models []string) []string {
 	return out
 }
 
-func (h *Handler) clearCurrentAuthCooldown(ctx context.Context, auth *coreauth.Auth, models map[string]struct{}, clearAll bool) (bool, error) {
-	if h == nil || h.authManager == nil || auth == nil {
+func (op credentialOperation) clearCurrentAuthCooldown(ctx context.Context, auth *coreauth.Auth, models map[string]struct{}, clearAll bool) (bool, error) {
+	h := op.handler
+	if h == nil || op.owner.manager == nil || auth == nil {
 		return false, nil
 	}
-	lockedCtx, unlock, errLock := h.authManager.LockAuthMutation(ctx, auth)
+	lockedCtx, unlock, errLock := op.owner.manager.LockAuthMutation(ctx, auth)
 	if errLock != nil {
 		return false, errLock
 	}
 	defer unlock()
-	current, ok := h.authManager.CurrentAuthInstallation(auth)
+	current, ok := op.owner.manager.CurrentAuthInstallation(auth)
 	if !ok {
 		return false, errors.New("auth changed while clearing cooldown; retry with the current credential")
 	}
@@ -287,7 +299,7 @@ func (h *Handler) clearCurrentAuthCooldown(ctx context.Context, auth *coreauth.A
 	}
 	if changed {
 		var errUpdate error
-		updated, ok, errUpdate = h.authManager.UpdateIfCurrent(coreauth.WithSkipStateCarryForward(lockedCtx), current, updated)
+		updated, ok, errUpdate = op.owner.manager.UpdateIfCurrent(coreauth.WithSkipStateCarryForward(lockedCtx), current, updated)
 		if errUpdate != nil {
 			return false, errUpdate
 		}
@@ -319,7 +331,7 @@ func (h *Handler) clearCurrentAuthCooldown(ctx context.Context, auth *coreauth.A
 	if !changed {
 		return false, nil
 	}
-	h.authManager.RefreshSchedulerEntry(updated.ID)
+	op.owner.manager.RefreshSchedulerEntry(updated.ID)
 	unlock()
 	if hook := h.authStatusHookSnapshot(); hook != nil {
 		hook(ctx, updated.Clone())

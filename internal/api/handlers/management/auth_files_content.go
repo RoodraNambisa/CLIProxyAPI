@@ -17,8 +17,13 @@ import (
 // PutAuthFileContent replaces an existing credential using the editor's original
 // snapshot as a precondition. Token refreshes and external edits must not be lost.
 func (h *Handler) PutAuthFileContent(c *gin.Context) {
+	h.credentialOperation().putAuthFileContent(c)
+}
+
+func (op credentialOperation) putAuthFileContent(c *gin.Context) {
+	h := op.handler
 	c.Header("Cache-Control", "no-store")
-	if h.authManager == nil {
+	if op.owner.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
@@ -37,7 +42,7 @@ func (h *Handler) PutAuthFileContent(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "original and content must be JSON objects"})
 		return
 	}
-	auth, status, message := h.resolveAuthFileFieldPatchTarget(strings.TrimSpace(body.Name))
+	auth, status, message := op.resolveAuthFileFieldPatchTarget(strings.TrimSpace(body.Name))
 	if auth == nil {
 		c.JSON(status, gin.H{"error": message})
 		return
@@ -47,7 +52,7 @@ func (h *Handler) PutAuthFileContent(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "only managed credential files can be edited as JSON"})
 		return
 	}
-	if !h.authManager.SupportsSourceConditionalSave() {
+	if !op.owner.manager.SupportsSourceConditionalSave() {
 		c.JSON(http.StatusNotImplemented, gin.H{"error": "credential store does not support conditional JSON editing"})
 		return
 	}
@@ -58,13 +63,13 @@ func (h *Handler) PutAuthFileContent(c *gin.Context) {
 		return
 	}
 	defer unlockDependency()
-	lockedCtx, unlockAuth, errLock := h.authManager.LockAuthMutation(ctx, auth)
+	lockedCtx, unlockAuth, errLock := op.owner.manager.LockAuthMutation(ctx, auth)
 	if errLock != nil {
 		c.JSON(http.StatusConflict, gin.H{"error": "credential changed; reopen the editor and retry"})
 		return
 	}
 	defer unlockAuth()
-	current, exists := h.authManager.GetByID(auth.ID)
+	current, exists := op.owner.manager.GetByID(auth.ID)
 	if !exists || current == nil || coreauth.ChatGPTWebAuthRetainedForDependents(current) {
 		c.JSON(http.StatusConflict, gin.H{"error": "credential changed; reopen the editor and retry"})
 		return
@@ -80,7 +85,7 @@ func (h *Handler) PutAuthFileContent(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "credential changed; reopen the editor and retry"})
 		return
 	}
-	if errValidate := h.validateAuthFileContent(current, metadata, body.Content); errValidate != nil {
+	if errValidate := op.validateAuthFileContent(current, metadata, body.Content); errValidate != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
 		return
 	}
@@ -95,7 +100,7 @@ func (h *Handler) PutAuthFileContent(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid credential metadata"})
 		return
 	}
-	installed, matched, errUpdate := h.authManager.UpdateIfCurrentSourceHash(lockedCtx, current, updated)
+	installed, matched, errUpdate := op.owner.manager.UpdateIfCurrentSourceHash(lockedCtx, current, updated)
 	unlockAuth()
 	unlockDependency()
 	if errUpdate != nil {
@@ -119,7 +124,7 @@ func (h *Handler) PutAuthFileContent(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
-func (h *Handler) validateAuthFileContent(current *coreauth.Auth, metadata map[string]any, raw []byte) error {
+func (op credentialOperation) validateAuthFileContent(current *coreauth.Auth, metadata map[string]any, raw []byte) error {
 	provider, _ := metadata["type"].(string)
 	previousProvider, _ := current.Metadata["type"].(string)
 	if previousProvider == "" {
@@ -150,7 +155,7 @@ func (h *Handler) validateAuthFileContent(current *coreauth.Auth, metadata map[s
 			}
 		}
 	}
-	if _, errBuild := h.buildAuthFromFileData(current.Attributes["path"], raw); errBuild != nil {
+	if _, errBuild := op.buildAuthFromFileData(current.Attributes["path"], raw); errBuild != nil {
 		return errors.New("invalid credential JSON: check credential fields, weight and error rules")
 	}
 	editableFields := make(map[string]any)
@@ -181,7 +186,7 @@ func (h *Handler) validateAuthFileContent(current *coreauth.Auth, metadata map[s
 			return errAlias
 		}
 		if alias != "" {
-			found, errTarget := h.authManager.ResolveCredentialTarget(alias)
+			found, errTarget := op.owner.manager.ResolveCredentialTarget(alias)
 			var targetError *coreauth.Error
 			missing := errors.As(errTarget, &targetError) && targetError.Code == "credential_target_not_found"
 			if !missing && (found == nil || found.ID != current.ID) {

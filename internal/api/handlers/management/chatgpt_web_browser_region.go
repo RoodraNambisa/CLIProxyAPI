@@ -182,9 +182,7 @@ func (h *Handler) browserRegionPreview(c *gin.Context, refresh bool) {
 		c.JSON(503, gin.H{"error": "runtime unavailable"})
 		return
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager == nil {
 		c.JSON(503, gin.H{"error": "runtime unavailable"})
 		return

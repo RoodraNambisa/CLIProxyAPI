@@ -43,7 +43,8 @@ type codexAgentIdentityConversionInput struct {
 
 // StartCodexAgentIdentityConversionTask starts a bounded asynchronous conversion task.
 func (h *Handler) StartCodexAgentIdentityConversionTask(c *gin.Context) {
-	if h == nil || h.authManager == nil {
+	manager := h.coreAuthRuntimeManager()
+	if manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
@@ -84,7 +85,7 @@ func (h *Handler) StartCodexAgentIdentityConversionTask(c *gin.Context) {
 	}
 	taskCtx = PopulateAuthContext(taskCtx, c)
 	handedOff = true
-	go h.runCodexAgentIdentityConversionTask(taskCtx, task.ID, inputs, h.authManager)
+	go h.runCodexAgentIdentityConversionTask(taskCtx, task.ID, inputs, manager)
 	c.JSON(http.StatusAccepted, task)
 }
 
@@ -402,7 +403,7 @@ func (h *Handler) convertCodexAgentIdentity(ctx context.Context, taskID string, 
 	tasks := h.codexAgentIdentityTaskManager()
 	var source *coreauth.Auth
 	if input.name != "" {
-		source = h.findManagedFileAuth(input.name)
+		source = h.findManagedFileAuthWithManager(input.name, manager)
 		if source == nil {
 			return failedAgentIdentityResult(result, "source_not_found", "source credential does not exist")
 		}

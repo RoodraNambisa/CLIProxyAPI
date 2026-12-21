@@ -76,9 +76,7 @@ func (h *Handler) applyLoginProxy(ctx context.Context, record *coreauth.Auth) {
 		record.Metadata = make(map[string]any)
 	}
 	// A login-only override must not replace the previous inference route.
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager != nil {
 		if old, found := manager.GetByID(record.ID); found && old.Provider == record.Provider {
 			record.Disabled = old.Disabled || old.Status == coreauth.StatusDisabled

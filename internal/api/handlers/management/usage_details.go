@@ -85,7 +85,8 @@ func (h *Handler) GetUsageDetails(c *gin.Context) {
 // does not fetch labels or carry names into retained history. A removed
 // credential is still identifiable by its recorded index.
 func (h *Handler) attemptAuthLabels(rows []usage.DetailEntry, redactor *usageIdentityRedactor) map[string]string {
-	if h == nil || h.authManager == nil {
+	manager := h.coreAuthRuntimeManager()
+	if manager == nil {
 		return nil
 	}
 	var labels map[string]string
@@ -103,7 +104,7 @@ func (h *Handler) attemptAuthLabels(rows []usage.DetailEntry, redactor *usageIde
 				labels = make(map[string]string)
 			}
 			label := ""
-			if item, ok := h.usageAuthInfoByAuthIndex(id); ok {
+			if item, ok := usageAuthInfoForManager(manager, id); ok {
 				redactor.redact(&item)
 				label = strings.TrimSpace(item.Label)
 				if label == "" && strings.HasSuffix(item.Name, ".json") && !strings.ContainsAny(item.Name, "/\\") {

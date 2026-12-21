@@ -16,7 +16,12 @@ import (
 
 // PatchAuthFileStatus toggles the disabled state of an auth file
 func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
-	if h.authManager == nil {
+	h.credentialOperation().patchAuthFileStatus(c)
+}
+
+func (op credentialOperation) patchAuthFileStatus(c *gin.Context) {
+	h := op.handler
+	if op.owner.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
@@ -39,13 +44,13 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "disabled is required"})
 		return
 	}
-	if h.rejectRetiredGeminiCLIAuthFileOperation(c, name) {
+	if op.rejectRetiredGeminiCLIAuthFileOperation(c, name) {
 		return
 	}
 
 	ctx := c.Request.Context()
 
-	targetAuth := h.findManagedAuth(name)
+	targetAuth := op.findManagedAuth(name)
 
 	if targetAuth == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
@@ -57,12 +62,12 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 		return
 	}
 	defer unlockDependency()
-	lockedCtx, unlockAuth, errLock := h.authManager.LockAuthMutation(ctx, targetAuth)
+	lockedCtx, unlockAuth, errLock := op.owner.manager.LockAuthMutation(ctx, targetAuth)
 	if errLock != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to lock auth: %v", errLock)})
 		return
 	}
-	current, currentExists := h.authManager.GetByID(targetAuth.ID)
+	current, currentExists := op.owner.manager.GetByID(targetAuth.ID)
 	if !currentExists || current == nil {
 		unlockAuth()
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
@@ -126,10 +131,10 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 		currentMatch bool
 		errUpdate    error
 	)
-	if strings.TrimSpace(targetAuth.Attributes[coreauth.SourceHashAttributeKey]) != "" && h.authManager.SupportsSourceConditionalSave() {
-		updated, currentMatch, errUpdate = h.authManager.UpdateIfCurrentSourceHash(updateCtx, current, targetAuth)
+	if strings.TrimSpace(targetAuth.Attributes[coreauth.SourceHashAttributeKey]) != "" && op.owner.manager.SupportsSourceConditionalSave() {
+		updated, currentMatch, errUpdate = op.owner.manager.UpdateIfCurrentSourceHash(updateCtx, current, targetAuth)
 	} else {
-		updated, currentMatch, errUpdate = h.authManager.UpdateIfCurrent(updateCtx, current, targetAuth)
+		updated, currentMatch, errUpdate = op.owner.manager.UpdateIfCurrent(updateCtx, current, targetAuth)
 	}
 	unlockAuth()
 	unlockDependency()
@@ -156,20 +161,21 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "disabled": *req.Disabled})
 }
 
-func (h *Handler) disableAuth(ctx context.Context, id string) {
-	if h == nil || h.authManager == nil {
+func (op credentialOperation) disableAuth(ctx context.Context, id string) {
+	h := op.handler
+	if h == nil || op.owner.manager == nil {
 		return
 	}
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return
 	}
-	if auth, ok := h.authManager.GetByID(id); ok {
+	if auth, ok := op.owner.manager.GetByID(id); ok {
 		auth.Disabled = true
 		auth.Status = coreauth.StatusDisabled
 		auth.StatusMessage = "removed via management API"
 		auth.UpdatedAt = time.Now()
-		if _, err := h.authManager.Update(ctx, auth); err != nil {
+		if _, err := op.owner.manager.Update(ctx, auth); err != nil {
 			log.Errorf("failed to disable auth %s: %v", id, err)
 		}
 		return
@@ -178,12 +184,12 @@ func (h *Handler) disableAuth(ctx context.Context, id string) {
 	if authID == "" {
 		return
 	}
-	if auth, ok := h.authManager.GetByID(authID); ok {
+	if auth, ok := op.owner.manager.GetByID(authID); ok {
 		auth.Disabled = true
 		auth.Status = coreauth.StatusDisabled
 		auth.StatusMessage = "removed via management API"
 		auth.UpdatedAt = time.Now()
-		if _, err := h.authManager.Update(ctx, auth); err != nil {
+		if _, err := op.owner.manager.Update(ctx, auth); err != nil {
 			log.Errorf("failed to disable auth %s: %v", authID, err)
 		}
 	}

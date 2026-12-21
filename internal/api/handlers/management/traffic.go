@@ -14,7 +14,8 @@ func trafficRequestError(c *gin.Context, status int, code, message string) {
 
 func (h *Handler) GetTraffic(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	if h.authManager == nil {
+	manager := h.coreAuthRuntimeManager()
+	if manager == nil {
 		trafficRequestError(c, http.StatusServiceUnavailable, "unavailable", "auth manager unavailable")
 		return
 	}
@@ -32,7 +33,7 @@ func (h *Handler) GetTraffic(c *gin.Context) {
 		trafficRequestError(c, http.StatusBadRequest, "invalid_query", "invalid traffic query")
 		return
 	}
-	c.JSON(http.StatusOK, h.authManager.TrafficController().Overview(time.Now().UTC(), minutes*60, mode == "current_minute", basis == "completed"))
+	c.JSON(http.StatusOK, manager.TrafficController().Overview(time.Now().UTC(), minutes*60, mode == "current_minute", basis == "completed"))
 }
 
 func (h *Handler) GetCredentialTraffic(c *gin.Context) { h.batchTraffic(c, false) }
@@ -59,21 +60,22 @@ func (h *Handler) batchTraffic(c *gin.Context, keys bool) {
 			return
 		}
 	}
-	if h.authManager == nil {
+	manager := h.coreAuthRuntimeManager()
+	if manager == nil {
 		trafficRequestError(c, http.StatusServiceUnavailable, "unavailable", "auth manager unavailable")
 		return
 	}
 	now := time.Now().UTC()
 	if keys {
-		c.JSON(200, gin.H{"as_of": now, "items": h.authManager.TrafficController().KeySnapshots(query.IDs, now)})
+		c.JSON(200, gin.H{"as_of": now, "items": manager.TrafficController().KeySnapshots(query.IDs, now)})
 		return
 	}
 	if len(query.QuotaVersions) == 0 {
-		c.JSON(http.StatusOK, gin.H{"as_of": now, "items": h.authManager.CredentialTraffic(query.IDs, now)})
+		c.JSON(http.StatusOK, gin.H{"as_of": now, "items": manager.CredentialTraffic(query.IDs, now)})
 		return
 	}
 	cfg := h.currentConfig()
-	items := h.authManager.CredentialTrafficWithQuota(query.IDs, now, cfg != nil && cfg.Codex.ObserveQuota, query.QuotaVersions)
+	items := manager.CredentialTrafficWithQuota(query.IDs, now, cfg != nil && cfg.Codex.ObserveQuota, query.QuotaVersions)
 	c.JSON(200, gin.H{"as_of": now, "items": items})
 }
 

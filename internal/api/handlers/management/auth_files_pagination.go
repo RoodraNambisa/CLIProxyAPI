@@ -513,9 +513,7 @@ func (h *Handler) ListAuthFileSelection(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errQuery.Error()})
 		return
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth manager is unavailable"})
 		return

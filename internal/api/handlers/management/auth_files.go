@@ -142,9 +142,7 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 			return
 		}
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	cfg := h.currentConfig()
 	paginationEnabled := cfg != nil && cfg.RemoteManagement.AuthFilesPagination.Enabled
 	if paged && paginationEnabled && manager != nil {

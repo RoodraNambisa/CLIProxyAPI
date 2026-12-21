@@ -948,7 +948,7 @@ func addCodexPlanRefreshTestAuth(t *testing.T, h *Handler, manager *coreauth.Man
 		t.Fatalf("write auth file: %v", err)
 	}
 
-	auth, err := h.buildAuthFromFileData(path, data)
+	auth, err := h.credentialOperation().buildAuthFromFileData(path, data)
 	if err != nil {
 		t.Fatalf("buildAuthFromFileData: %v", err)
 	}

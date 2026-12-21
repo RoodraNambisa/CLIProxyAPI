@@ -75,9 +75,7 @@ func (h *Handler) GetChatGPTWebAccountInfo(c *gin.Context) {
 		return
 	}
 	resolved := cfg.ChatGPTWeb.AccountInfo.Resolved()
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	var snapshot chatgptwebauth.AccountInfoRuntimeSnapshot
 	if controller, ok := chatGPTWebAccountInfoControllerForManager(manager); ok {
 		snapshot = controller.AccountInfoSnapshot()
@@ -308,9 +306,7 @@ func (h *Handler) StartChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
 		return
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	controller, ok := chatGPTWebAccountInfoControllerForManager(manager)
 	if !ok {
 		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
@@ -423,9 +419,7 @@ func (h *Handler) chatGPTWebAccountInfoController() (chatGPTWebAccountInfoContro
 	if h == nil {
 		return nil, false
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	return chatGPTWebAccountInfoControllerForManager(manager)
 }
 

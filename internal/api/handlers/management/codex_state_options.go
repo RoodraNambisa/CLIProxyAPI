@@ -59,9 +59,7 @@ func (h *Handler) GetCodexStateOptions(c *gin.Context) { h.getCodexStateOptions(
 func (h *Handler) GetCodexResponseGuardOptions(c *gin.Context) { h.getCodexStateOptions(c, true) }
 
 func (h *Handler) getCodexStateOptions(c *gin.Context, guard bool) {
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager == nil {
 		c.JSON(503, gin.H{"error": "credential manager unavailable"})
 		return

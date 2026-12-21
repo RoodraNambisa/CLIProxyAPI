@@ -17,8 +17,9 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
-func (h *Handler) updateAuthFileFields(ctx context.Context, auth *coreauth.Auth, values authFileFieldValues) (*coreauth.Auth, int, string) {
-	owner := h.routingSnapshot()
+func (op credentialOperation) updateAuthFileFields(ctx context.Context, auth *coreauth.Auth, values authFileFieldValues) (*coreauth.Auth, int, string) {
+	h := op.handler
+	owner := op.owner
 	if owner.manager == nil || values.routingOwner.manager != nil && owner != values.routingOwner {
 		return nil, 409, "credential manager changed"
 	}
@@ -397,8 +398,9 @@ func dedupeAuthFilePatchNames(names []string) []string {
 	return result
 }
 
-func (h *Handler) resolveAuthFileFieldPatchTarget(name string) (*coreauth.Auth, int, string) {
-	auth := h.findManagedAuth(name)
+func (op credentialOperation) resolveAuthFileFieldPatchTarget(name string) (*coreauth.Auth, int, string) {
+	h := op.handler
+	auth := op.findManagedAuth(name)
 	if auth != nil {
 		if coreauth.ChatGPTWebAuthRetainedForDependents(auth) {
 			return nil, http.StatusConflict, "credential is retained for Web dependents; restore it before editing"
@@ -419,7 +421,7 @@ func (h *Handler) resolveAuthFileFieldPatchTarget(name string) (*coreauth.Auth, 
 	}
 
 	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(name)), ".json") {
-		retired, errCheck := h.isRetiredGeminiCLIManagedFile(name)
+		retired, errCheck := op.isRetiredGeminiCLIManagedFile(name)
 		if errCheck != nil {
 			switch {
 			case errors.Is(errCheck, errInvalidAuthFileName):

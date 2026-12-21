@@ -24,9 +24,7 @@ func (h *Handler) PreviewCodexState(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid State preview"})
 		return
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager == nil {
 		c.JSON(503, gin.H{"error": "credential manager unavailable"})
 		return

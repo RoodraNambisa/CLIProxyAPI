@@ -662,7 +662,7 @@ func (h *Handler) persistImportedChatGPTWebCredential(ctx context.Context, manag
 		unlockDependency()
 	}
 	if err == nil && oldSourceUID != "" && credential.RefreshStrategy != chatgptwebauth.RefreshStrategyCodexSource {
-		h.cleanupRetainedCodexSource(ctx, oldSourceUID)
+		h.credentialOperation().cleanupRetainedCodexSource(ctx, oldSourceUID)
 	}
 	return installed, status, false, err
 }

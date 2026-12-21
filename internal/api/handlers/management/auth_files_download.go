@@ -236,7 +236,7 @@ func (h *Handler) loadDownloadAuthFiles(names []string) ([]authDownloadFile, int
 	}
 	defer closeManagedAuthRoot(root)
 	var errCanonical error
-	names, errCanonical = h.canonicalAuthFileNamesAtRoot(root, lexicalAuthDir, authDir, names)
+	names, errCanonical = h.credentialOperation().canonicalAuthFileNamesAtRoot(root, lexicalAuthDir, authDir, names)
 	if errCanonical != nil {
 		return nil, managedAuthPathErrorStatus(errCanonical), errCanonical
 	}

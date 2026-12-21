@@ -180,9 +180,7 @@ func (h *Handler) GetAPIKeyGroups(c *gin.Context) {
 		groups = cloneAPIKeyGroups(cfg.APIKeyGroups)
 	}
 	priorities := []int{0}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager != nil {
 		priorities = manager.ClientAPIKeyPriorityChoices()
 	}

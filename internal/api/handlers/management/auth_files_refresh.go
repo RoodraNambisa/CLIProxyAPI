@@ -21,9 +21,7 @@ type refreshOutcome struct {
 // upstream errors or proxy URLs. Explicit lists preserve the requested order.
 func (h *Handler) RefreshAuthFiles(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager == nil {
 		c.JSON(503, gin.H{"error": "credential manager unavailable"})
 		return

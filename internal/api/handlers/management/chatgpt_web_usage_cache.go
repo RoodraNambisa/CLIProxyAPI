@@ -93,9 +93,7 @@ func (h *Handler) GetChatGPTWebUsageCache(c *gin.Context) {
 	if response.ImageUsage.ModelProfiles == nil {
 		response.ImageUsage.ModelProfiles = map[string]string{}
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager != nil {
 		if registered, ok := manager.Executor(chatgptwebauth.Provider); ok {
 			if snapshotter, okSnapshotter := registered.(chatGPTWebUsageCacheSnapshotter); okSnapshotter {

@@ -25,7 +25,8 @@ func (h *Handler) ChangeRoutingCredentials(c *gin.Context) {
 	if !decodeRoutingRequest(c, &batch) {
 		return
 	}
-	owner := h.routingSnapshot()
+	op := h.credentialOperation()
+	owner := op.owner
 	if owner.manager == nil || h.sentinelOnly {
 		routingBoardError(c, 503, "unavailable", "Routing is unavailable on this instance.")
 		return
@@ -51,7 +52,7 @@ func (h *Handler) ChangeRoutingCredentials(c *gin.Context) {
 				routingBoardError(c, 409, "read_only", "The selected credential is read-only.")
 				return
 			}
-			current, status, _ := h.resolveAuthFileFieldPatchTarget(name)
+			current, status, _ := op.resolveAuthFileFieldPatchTarget(name)
 			if status != http.StatusOK || current == nil || current.ID != target.ID {
 				routingBoardError(c, 409, "changed", "A file is no longer available for editing.")
 				return
@@ -70,7 +71,7 @@ func (h *Handler) ChangeRoutingCredentials(c *gin.Context) {
 			return
 		}
 		fields := authFileFieldValues{routingOwner: owner, routingRevision: edit.Revision, priority: edit.Priority, prioritySet: edit.Priority != nil, weight: edit.Weight, weightSet: edit.Weight != nil}
-		_, result, _ := h.updateAuthFileFields(c.Request.Context(), targets[i], fields)
+		_, result, _ := op.updateAuthFileFields(c.Request.Context(), targets[i], fields)
 		row := routingWriteResult{Index: edit.Index, Status: result}
 		if result != http.StatusOK {
 			status = http.StatusMultiStatus

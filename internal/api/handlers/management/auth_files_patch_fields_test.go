@@ -361,7 +361,7 @@ func TestUpdateAuthFileFieldsUsesCurrentGenerationAfterLock(t *testing.T) {
 
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, manager)
 	note := "management-note"
-	updated, status, message := h.updateAuthFileFields(t.Context(), stale, authFileFieldValues{note: &note})
+	updated, status, message := h.credentialOperation().updateAuthFileFields(t.Context(), stale, authFileFieldValues{note: &note})
 	if status != http.StatusOK || updated == nil {
 		t.Fatalf("update fields = (%#v, %d, %q), want success", updated, status, message)
 	}

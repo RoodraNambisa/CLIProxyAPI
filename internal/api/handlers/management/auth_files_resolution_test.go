@@ -325,7 +325,7 @@ func TestBatchDownloadHelpersKeepSingleAuthRootSnapshot(t *testing.T) {
 	defer closeManagedAuthRoot(root)
 	cfg.AuthDir = secondDir
 
-	names, errCanonical := h.canonicalAuthFileNamesAtRoot(root, lexicalAuthDir, authDir, []string{name})
+	names, errCanonical := h.credentialOperation().canonicalAuthFileNamesAtRoot(root, lexicalAuthDir, authDir, []string{name})
 	if errCanonical != nil || len(names) != 1 || names[0] != name {
 		t.Fatalf("canonical names = %#v, error=%v", names, errCanonical)
 	}

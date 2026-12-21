@@ -65,9 +65,7 @@ func (h *Handler) updateChatGPTWebLoginProxy(c *gin.Context, replace bool) {
 	}
 
 	var updater chatGPTWebSentinelConfigUpdater
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager != nil {
 		if registered, ok := manager.Executor(chatgptwebauth.Provider); ok {
 			updater, _ = registered.(chatGPTWebSentinelConfigUpdater)

@@ -138,10 +138,10 @@ func (h *Handler) GetUsageAuthModelSummaries(c *gin.Context) {
 }
 
 func (h *Handler) usageAuthInfoByIndex() map[string]usageAuthInfo {
-	if h == nil || h.authManager == nil {
+	manager := h.coreAuthRuntimeManager()
+	if manager == nil {
 		return map[string]usageAuthInfo{}
 	}
-	manager := h.authManager
 	revision := manager.ManagementAuthCatalogRevision()
 	cache := &h.usageAuthCatalog
 	cache.mu.Lock()
@@ -179,10 +179,14 @@ func (h *Handler) usageAuthInfoByIndex() map[string]usageAuthInfo {
 }
 
 func (h *Handler) usageAuthInfoByAuthIndex(authIndex string) (usageAuthInfo, bool) {
-	if h == nil || h.authManager == nil {
+	return usageAuthInfoForManager(h.coreAuthRuntimeManager(), authIndex)
+}
+
+func usageAuthInfoForManager(manager *coreauth.Manager, authIndex string) (usageAuthInfo, bool) {
+	if manager == nil {
 		return usageAuthInfo{}, false
 	}
-	info, ok := h.authManager.UsageAuthInfoByIndex(authIndex)
+	info, ok := manager.UsageAuthInfoByIndex(authIndex)
 	if !ok {
 		return usageAuthInfo{}, false
 	}

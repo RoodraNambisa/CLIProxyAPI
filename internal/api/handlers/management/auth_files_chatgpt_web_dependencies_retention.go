@@ -19,7 +19,7 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-func (h *Handler) retainCodexAuthAtRoot(ctx context.Context, root *os.Root, authDir, name string, expected *coreauth.Auth) (string, *coreauth.Auth, int, error) {
+func (op credentialOperation) retainCodexAuthAtRoot(ctx context.Context, root *os.Root, authDir, name string, expected *coreauth.Auth) (string, *coreauth.Auth, int, error) {
 	targetPath, displayName, errResolve := resolveManagedAuthFilePathAtRoot(root, authDir, name)
 	if errResolve != nil {
 		return "", nil, managedAuthPathErrorStatus(errResolve), errResolve
@@ -30,7 +30,7 @@ func (h *Handler) retainCodexAuthAtRoot(ctx context.Context, root *os.Root, auth
 	}
 	displayName = actualName
 	targetPath = filepath.Join(authDir, filepath.FromSlash(displayName))
-	lockedCtx, unlockAuthMutation, errLockAuth := h.authManager.LockAuthMutation(ctx, expected)
+	lockedCtx, unlockAuthMutation, errLockAuth := op.owner.manager.LockAuthMutation(ctx, expected)
 	if errLockAuth != nil {
 		return displayName, nil, http.StatusInternalServerError, errLockAuth
 	}
@@ -57,7 +57,7 @@ func (h *Handler) retainCodexAuthAtRoot(ctx context.Context, root *os.Root, auth
 		return displayName, nil, http.StatusConflict, errors.New("credential changed before retention")
 	}
 	updated := coreauth.RetainCodexAuthForChatGPTWebDependents(expected, time.Now().UTC())
-	installed, current, errUpdate := h.authManager.UpdateIfCurrentSourceHash(coreauth.WithSkipStateCarryForward(lockedCtx), expected, updated)
+	installed, current, errUpdate := op.owner.manager.UpdateIfCurrentSourceHash(coreauth.WithSkipStateCarryForward(lockedCtx), expected, updated)
 	if errUpdate != nil {
 		if errors.Is(errUpdate, authfileguard.ErrPersistGenerationStale) {
 			return displayName, nil, http.StatusConflict, errors.New("credential changed before retention")
@@ -70,18 +70,19 @@ func (h *Handler) retainCodexAuthAtRoot(ctx context.Context, root *os.Root, auth
 	return displayName, installed, http.StatusAccepted, nil
 }
 
-func (h *Handler) managedAuthForNameAtRoot(root *os.Root, lexicalAuthDir, authDir, name string) *coreauth.Auth {
+func (op credentialOperation) managedAuthForNameAtRoot(root *os.Root, lexicalAuthDir, authDir, name string) *coreauth.Auth {
+	h := op.handler
 	if h == nil {
 		return nil
 	}
-	if h.authManager != nil {
+	if op.owner.manager != nil {
 		_, displayName, errResolve := resolveManagedAuthFilePathAtRoot(root, authDir, name)
 		if errResolve == nil {
 			if actualName, errActual := actualManagedAuthFileNameAtRoot(root, displayName); errActual == nil {
 				displayName = actualName
 			}
 			targetPath := filepath.Join(authDir, filepath.FromSlash(displayName))
-			for _, auth := range h.authManager.AuthsForBackingPath(targetPath) {
+			for _, auth := range op.owner.manager.AuthsForBackingPath(targetPath) {
 				if auth == nil || isRuntimeOnlyAuth(auth) {
 					continue
 				}
@@ -94,7 +95,7 @@ func (h *Handler) managedAuthForNameAtRoot(root *os.Root, lexicalAuthDir, authDi
 	}
 	data, _, path, errRead := readManagedAuthFileAtRoot(root, authDir, name)
 	if errRead == nil && !coreauth.IsRetiredGeminiCLIAuthFileData(data) {
-		if auth, errBuild := h.buildAuthFromFileData(path, data); errBuild == nil {
+		if auth, errBuild := op.buildAuthFromFileData(path, data); errBuild == nil {
 			coreauth.SetSourceHashAttribute(auth, data)
 			return auth
 		}
@@ -112,6 +113,11 @@ func (h *Handler) managedAuthNameForAuthAtRoot(root *os.Root, lexicalAuthDir, au
 
 // RestoreAuthFile restores a Codex credential retained for linked Web credentials.
 func (h *Handler) RestoreAuthFile(c *gin.Context) {
+	h.credentialOperation().restoreAuthFile(c)
+}
+
+func (op credentialOperation) restoreAuthFile(c *gin.Context) {
+	h := op.handler
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	var request struct {
 		Name string `json:"name"`
@@ -129,7 +135,7 @@ func (h *Handler) RestoreAuthFile(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
 		return
 	}
-	if h == nil || h.authManager == nil {
+	if h == nil || op.owner.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth manager unavailable"})
 		return
 	}
@@ -149,18 +155,18 @@ func (h *Handler) RestoreAuthFile(c *gin.Context) {
 		return
 	}
 	defer closeManagedAuthRoot(root)
-	names, errNames := h.canonicalAuthFileNamesAtRoot(root, lexicalAuthDir, authDir, []string{request.Name})
+	names, errNames := op.canonicalAuthFileNamesAtRoot(root, lexicalAuthDir, authDir, []string{request.Name})
 	if errNames != nil || len(names) != 1 {
 		c.JSON(managedAuthPathErrorStatus(errNames), gin.H{"error": "invalid auth file name"})
 		return
 	}
 	name := names[0]
-	auth := h.managedAuthForNameAtRoot(root, lexicalAuthDir, authDir, name)
+	auth := op.managedAuthForNameAtRoot(root, lexicalAuthDir, authDir, name)
 	if auth == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
 		return
 	}
-	installed, status, errRestore := h.restoreCodexAuthAtRoot(c.Request.Context(), root, authDir, name, auth)
+	installed, status, errRestore := op.restoreCodexAuthAtRoot(c.Request.Context(), root, authDir, name, auth)
 	if errRestore != nil {
 		c.JSON(status, gin.H{"error": errRestore.Error()})
 		return
@@ -168,7 +174,7 @@ func (h *Handler) RestoreAuthFile(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "name": name, "disabled": installed.Disabled})
 }
 
-func (h *Handler) restoreCodexAuthAtRoot(ctx context.Context, root *os.Root, authDir, name string, expected *coreauth.Auth) (*coreauth.Auth, int, error) {
+func (op credentialOperation) restoreCodexAuthAtRoot(ctx context.Context, root *os.Root, authDir, name string, expected *coreauth.Auth) (*coreauth.Auth, int, error) {
 	targetPath, displayName, errResolve := resolveManagedAuthFilePathAtRoot(root, authDir, name)
 	if errResolve != nil {
 		return nil, managedAuthPathErrorStatus(errResolve), errResolve
@@ -179,7 +185,7 @@ func (h *Handler) restoreCodexAuthAtRoot(ctx context.Context, root *os.Root, aut
 	}
 	displayName = actualName
 	targetPath = filepath.Join(authDir, filepath.FromSlash(displayName))
-	lockedCtx, unlockAuthMutation, errLockAuth := h.authManager.LockAuthMutation(ctx, expected)
+	lockedCtx, unlockAuthMutation, errLockAuth := op.owner.manager.LockAuthMutation(ctx, expected)
 	if errLockAuth != nil {
 		return nil, http.StatusInternalServerError, errLockAuth
 	}
@@ -209,7 +215,7 @@ func (h *Handler) restoreCodexAuthAtRoot(ctx context.Context, root *os.Root, aut
 	if !retained {
 		return nil, http.StatusConflict, errors.New("credential is not retained for Web dependents")
 	}
-	installed, current, errUpdate := h.authManager.UpdateIfCurrentSourceHash(coreauth.WithSkipStateCarryForward(lockedCtx), expected, updated)
+	installed, current, errUpdate := op.owner.manager.UpdateIfCurrentSourceHash(coreauth.WithSkipStateCarryForward(lockedCtx), expected, updated)
 	if errUpdate != nil {
 		if errors.Is(errUpdate, authfileguard.ErrPersistGenerationStale) {
 			return nil, http.StatusConflict, errors.New("credential changed before restore")
@@ -222,9 +228,10 @@ func (h *Handler) restoreCodexAuthAtRoot(ctx context.Context, root *os.Root, aut
 	return installed, http.StatusOK, nil
 }
 
-func (h *Handler) cleanupRetainedCodexSource(ctx context.Context, sourceUID string) {
+func (op credentialOperation) cleanupRetainedCodexSource(ctx context.Context, sourceUID string) {
+	h := op.handler
 	sourceUID = strings.TrimSpace(sourceUID)
-	if h == nil || h.authManager == nil || sourceUID == "" {
+	if h == nil || op.owner.manager == nil || sourceUID == "" {
 		return
 	}
 	unlockDependency, errDependencyLock := h.chatGPTWebDependencyMu.lock(ctx)
@@ -233,7 +240,7 @@ func (h *Handler) cleanupRetainedCodexSource(ctx context.Context, sourceUID stri
 		return
 	}
 	defer unlockDependency()
-	deleted, errReconcile := h.reconcileChatGPTWebDependencies(ctx, "management")
+	deleted, errReconcile := op.reconcileChatGPTWebDependencies(ctx, "management")
 	if errReconcile != nil {
 		log.WithError(errReconcile).WithField("source_uid", sourceUID).Warn("failed to reconcile retained Codex source")
 		return
@@ -243,14 +250,15 @@ func (h *Handler) cleanupRetainedCodexSource(ctx context.Context, sourceUID stri
 	}
 }
 
-func (h *Handler) reconcileChatGPTWebDependencies(ctx context.Context, reason string) ([]string, error) {
-	if h == nil || h.authManager == nil {
+func (op credentialOperation) reconcileChatGPTWebDependencies(ctx context.Context, reason string) ([]string, error) {
+	h := op.handler
+	if h == nil || op.owner.manager == nil {
 		return nil, nil
 	}
 	if hook := h.dependencyReconcileHookSnapshot(); hook != nil {
 		return hook(ctx, reason)
 	}
-	return h.authManager.ReconcileChatGPTWebDependencies(ctx)
+	return op.owner.manager.ReconcileChatGPTWebDependencies(ctx)
 }
 
 func linkedSourceUID(auth *coreauth.Auth) string {

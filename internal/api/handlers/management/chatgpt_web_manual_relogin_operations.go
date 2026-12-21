@@ -687,7 +687,7 @@ func (h *Handler) StartChatGPTWebReloginOperation(c *gin.Context) {
 			return
 		}
 	}
-	auth := h.findManagedAuth(name)
+	auth := h.credentialOperation().findManagedAuth(name)
 	if auth == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
 		return

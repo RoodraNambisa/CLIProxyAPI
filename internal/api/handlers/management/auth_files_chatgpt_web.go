@@ -20,9 +20,7 @@ func (h *Handler) authFileRuntimeSummaries() map[string]authFileRuntimeSummary {
 	if h == nil {
 		return make(map[string]authFileRuntimeSummary)
 	}
-	h.mu.Lock()
-	authManager := h.authManager
-	h.mu.Unlock()
+	authManager := h.coreAuthRuntimeManager()
 	return h.authFileRuntimeSummariesForManager(authManager)
 }
 

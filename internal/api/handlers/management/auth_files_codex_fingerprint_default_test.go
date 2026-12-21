@@ -21,7 +21,7 @@ func TestCodexFingerprintDefaultAppliesOnlyToFutureUploadsWithoutExplicitMode(t 
 		},
 	}, manager)
 
-	if err := handler.writeAuthFile(t.Context(), "defaulted.json", []byte(`{"type":"codex","access_token":"one"}`)); err != nil {
+	if err := handler.credentialOperation().writeAuthFile(t.Context(), "defaulted.json", []byte(`{"type":"codex","access_token":"one"}`)); err != nil {
 		t.Fatalf("write defaulted auth: %v", err)
 	}
 	assertPersistedCodexFingerprintMode(t, filepath.Join(authDir, "defaulted.json"), "session")
@@ -33,7 +33,7 @@ func TestCodexFingerprintDefaultAppliesOnlyToFutureUploadsWithoutExplicitMode(t 
 		t.Fatalf("runtime fingerprint mode = %#v, want session", got)
 	}
 
-	if err := handler.writeAuthFile(t.Context(), "explicit.json", []byte(`{"type":"codex","access_token":"two","codex_fingerprint_mode":"full"}`)); err != nil {
+	if err := handler.credentialOperation().writeAuthFile(t.Context(), "explicit.json", []byte(`{"type":"codex","access_token":"two","codex_fingerprint_mode":"full"}`)); err != nil {
 		t.Fatalf("write explicit auth: %v", err)
 	}
 	assertPersistedCodexFingerprintMode(t, filepath.Join(authDir, "explicit.json"), "full")
@@ -48,7 +48,7 @@ func TestCodexFingerprintDefaultAppliesOnlyToFutureUploadsWithoutExplicitMode(t 
 	}
 	assertPersistedCodexFingerprintMode(t, filepath.Join(authDir, "defaulted.json"), "session")
 
-	if err := handler.writeAuthFile(t.Context(), "after-update.json", []byte(`{"type":"codex","access_token":"three"}`)); err != nil {
+	if err := handler.credentialOperation().writeAuthFile(t.Context(), "after-update.json", []byte(`{"type":"codex","access_token":"three"}`)); err != nil {
 		t.Fatalf("write auth after config update: %v", err)
 	}
 	assertPersistedCodexFingerprintMode(t, filepath.Join(authDir, "after-update.json"), "off")
@@ -63,7 +63,7 @@ func TestCodexFingerprintDefaultDoesNotModifyOtherProviders(t *testing.T) {
 		},
 	}, coreauth.NewManager(nil, nil, nil))
 	payload := []byte(`{"type":"claude","access_token":"one"}`)
-	if err := handler.writeAuthFile(t.Context(), "claude.json", payload); err != nil {
+	if err := handler.credentialOperation().writeAuthFile(t.Context(), "claude.json", payload); err != nil {
 		t.Fatalf("write Claude auth: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(authDir, "claude.json"))
