@@ -3324,8 +3324,8 @@ func TestServiceHandleManagementAuthStatusChange_CancelsMaintenanceDelete(t *tes
 	if _, exists := service.maintenance.pending[candidate.Key]; exists {
 		t.Fatal("expected pending maintenance entry to be removed")
 	}
-	if service.maintenance.generation[candidate.Key] == 0 {
-		t.Fatal("expected maintenance generation to advance after cancellation")
+	if !service.maintenance.canceledLocked(candidate.Key, dequeued.Generation) || dequeued.Generation == 0 {
+		t.Fatal("cancellation did not invalidate the active generation")
 	}
 }
 
@@ -3388,8 +3388,8 @@ func TestServiceHandleAuthUpdate_AddCancelsMaintenanceDelete(t *testing.T) {
 	if _, exists := service.maintenance.pending[candidate.Key]; exists {
 		t.Fatal("expected pending maintenance entry to be removed")
 	}
-	if service.maintenance.generation[candidate.Key] == 0 {
-		t.Fatal("expected maintenance generation to advance after auth reload cancellation")
+	if !service.maintenance.canceledLocked(candidate.Key, dequeued.Generation) || dequeued.Generation == 0 {
+		t.Fatal("cancellation did not invalidate the active generation")
 	}
 }
 

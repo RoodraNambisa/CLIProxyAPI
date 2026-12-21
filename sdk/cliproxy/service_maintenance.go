@@ -31,8 +31,7 @@ func (s *Service) startAuthMaintenance(parent context.Context) {
 
 	go func() {
 		defer close(done)
-		var lastGenericDeleteAt time.Time
-		deletesSinceCheckpoint := 0
+		var progress maintenanceProgress
 		var lastMaintenanceConfig config.AuthMaintenanceConfig
 		var lastMaintenanceAuthDir string
 		var hasLastMaintenanceConfig bool
@@ -41,7 +40,7 @@ func (s *Service) startAuthMaintenance(parent context.Context) {
 		var nextFullScanAt time.Time
 		reconcilePersistedWebState := true
 		var nextPersistedWebReconcileAt time.Time
-		for {
+		for ctx.Err() == nil {
 			cfg, authDir := s.snapshotAuthMaintenanceConfig()
 			webPolicy := s.snapshotChatGPTWebDeadAuthDeletePolicy()
 			s.warnAuthMaintenanceConfig(cfg)
@@ -69,65 +68,7 @@ func (s *Service) startAuthMaintenance(parent context.Context) {
 			}
 
 			if candidate, ok := s.maintenance.dequeueProcessableCandidate(cfg.Enable); ok {
-				if s.maintenance.candidateCanceled(candidate) {
-					continue
-				}
-				webDeadCandidate := isChatGPTWebDeadMaintenanceCandidate(candidate)
-				if !webDeadCandidate {
-					deleteInterval := time.Duration(cfg.DeleteIntervalSeconds) * time.Second
-					if deleteInterval <= 0 {
-						deleteInterval = time.Duration(defaultMaintenanceDeleteIntervalSeconds) * time.Second
-					}
-					if !lastGenericDeleteAt.IsZero() {
-						wait := deleteInterval - time.Since(lastGenericDeleteAt)
-						if wait > 0 {
-							timer := time.NewTimer(wait)
-							select {
-							case <-ctx.Done():
-								if !timer.Stop() {
-									select {
-									case <-timer.C:
-									default:
-									}
-								}
-								return
-							case <-timer.C:
-							}
-						}
-					}
-				}
-				if s.maintenance.candidateCanceled(candidate) {
-					continue
-				}
-				deleted, err := s.deleteAuthMaintenanceCandidate(ctx, candidate)
-				if !webDeadCandidate {
-					lastGenericDeleteAt = time.Now()
-				}
-				if err != nil {
-					outcome, explicitOutcome := coreauth.DeleteOutcomeFromError(err)
-					if deleted && explicitOutcome && outcome == coreauth.DeleteOutcomeCommitted {
-						log.WithError(err).Warnf("auth maintenance delete completed with cleanup warning for %s", candidate.Path)
-					} else if explicitOutcome && outcome == coreauth.DeleteOutcomeUncertain {
-						log.WithError(err).Errorf("auth maintenance delete outcome is uncertain for %s; leaving quarantine for persistent recovery", candidate.Path)
-						continue
-					} else if ctx.Err() != nil {
-						return
-					} else if s.maintenance.requeueCandidate(candidate) {
-						log.WithError(err).Warnf("auth maintenance delete failed for %s; retry %d scheduled", candidate.Path, candidate.Attempts+1)
-					}
-				}
-				if deleted {
-					if webDeadCandidate {
-						s.chatGPTWebDeadAuthDeletedCount.Add(1)
-					}
-					deletesSinceCheckpoint++
-					if deletesSinceCheckpoint >= authMaintenanceCheckpointDeletes {
-						s.runAuthMaintenanceCheckpoint(ctx, "auth maintenance delete checkpoint")
-						deletesSinceCheckpoint = 0
-					}
-					continue
-				}
-				if err == nil {
+				if s.processMaintenanceCandidate(ctx, cfg, candidate, &progress) {
 					continue
 				}
 			}
@@ -175,9 +116,9 @@ func (s *Service) startAuthMaintenance(parent context.Context) {
 			if s.maintenance.hasReadyCandidates(cfg.Enable, webPolicy.enabled, time.Now()) {
 				continue
 			}
-			if deletesSinceCheckpoint > 0 && !s.maintenance.hasEnabledCandidates(cfg.Enable, webPolicy.enabled) {
+			if progress.deletesSinceCheckpoint > 0 && !s.maintenance.hasEnabledCandidates(cfg.Enable, webPolicy.enabled) {
 				s.runAuthMaintenanceCheckpoint(ctx, "auth maintenance queue drained")
-				deletesSinceCheckpoint = 0
+				progress.deletesSinceCheckpoint = 0
 			} else if s.maintenance.dependencyReconcileRequired() {
 				s.runAuthMaintenanceCheckpoint(ctx, "auth maintenance retry")
 			}
@@ -219,6 +160,76 @@ func (s *Service) startAuthMaintenance(parent context.Context) {
 	}()
 }
 
+type maintenanceProgress struct {
+	lastGenericDeleteAt    time.Time
+	deletesSinceCheckpoint int
+}
+
+// A true result goes straight back to the worker loop. A retry with a
+// delay lets the same pass continue processing dirty IDs and policy changes.
+func (s *Service) processMaintenanceCandidate(ctx context.Context, cfg config.AuthMaintenanceConfig, candidate authMaintenanceCandidate, progress *maintenanceProgress) bool {
+	defer s.maintenance.finish(candidate)
+	if s.maintenance.candidateCanceled(candidate) {
+		return true
+	}
+	webDeadCandidate := isChatGPTWebDeadMaintenanceCandidate(candidate)
+	if !webDeadCandidate {
+		deleteInterval := time.Duration(cfg.DeleteIntervalSeconds) * time.Second
+		if deleteInterval <= 0 {
+			deleteInterval = time.Duration(defaultMaintenanceDeleteIntervalSeconds) * time.Second
+		}
+		if !progress.lastGenericDeleteAt.IsZero() {
+			wait := deleteInterval - time.Since(progress.lastGenericDeleteAt)
+			if wait > 0 {
+				timer := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					return true
+				case <-timer.C:
+				}
+			}
+		}
+	}
+	if s.maintenance.candidateCanceled(candidate) {
+		return true
+	}
+	deleted, err := s.deleteAuthMaintenanceCandidate(ctx, candidate)
+	if !webDeadCandidate {
+		progress.lastGenericDeleteAt = time.Now()
+	}
+	if err != nil {
+		outcome, explicitOutcome := coreauth.DeleteOutcomeFromError(err)
+		if deleted && explicitOutcome && outcome == coreauth.DeleteOutcomeCommitted {
+			log.WithError(err).Warnf("auth maintenance delete completed with cleanup warning for %s", candidate.Path)
+		} else if explicitOutcome && outcome == coreauth.DeleteOutcomeUncertain {
+			log.WithError(err).Errorf("auth maintenance delete outcome is uncertain for %s; leaving quarantine for persistent recovery", candidate.Path)
+			return true
+		} else if ctx.Err() != nil {
+			return true
+		} else if s.maintenance.requeueCandidate(candidate) {
+			log.WithError(err).Warnf("auth maintenance delete failed for %s; retry %d scheduled", candidate.Path, candidate.Attempts+1)
+		}
+	}
+	if deleted {
+		if webDeadCandidate {
+			s.chatGPTWebDeadAuthDeletedCount.Add(1)
+		}
+		progress.deletesSinceCheckpoint++
+		if progress.deletesSinceCheckpoint >= authMaintenanceCheckpointDeletes {
+			s.runAuthMaintenanceCheckpoint(ctx, "auth maintenance delete checkpoint")
+			progress.deletesSinceCheckpoint = 0
+		}
+		return true
+	}
+	return err == nil
+}
+
 func (q *maintenanceQueue) stop() {
 	if q == nil {
 		return
@@ -226,8 +237,6 @@ func (q *maintenanceQueue) stop() {
 	q.mu.Lock()
 	cancel := q.cancel
 	done := q.done
-	q.cancel = nil
-	q.done = nil
 	q.mu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -235,6 +244,12 @@ func (q *maintenanceQueue) stop() {
 	if done != nil {
 		<-done
 	}
+	q.mu.Lock()
+	if q.done == done {
+		q.cancel = nil
+		q.done = nil
+	}
+	q.mu.Unlock()
 }
 
 func (s *Service) handleAuthMaintenanceResult(_ context.Context, result coreauth.Result) {

@@ -25,8 +25,10 @@ type maintenanceQueue struct {
 	// pending deduplicates queued auth files by canonical path.
 	pending map[string]struct{}
 
-	// generation tracks cancellation generations for auth maintenance keys.
-	generation map[string]uint64
+	// Only active attempts need cancellation state. A replacement is
+	// distinguished from an earlier attempt even after the old key is gone.
+	inFlight    map[string]maintenanceAttempt
+	nextAttempt uint64
 
 	// staged tracks paths whose watcher events belong to maintenance deletion.
 	staged map[string]int

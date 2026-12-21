@@ -33,6 +33,17 @@ func (s *Service) deleteAuthMaintenanceCandidate(ctx context.Context, candidate 
 	if s == nil {
 		return false, nil
 	}
+	if candidate.Generation == 0 {
+		var claimed bool
+		candidate, claimed = s.maintenance.claimDirect(candidate)
+		if !claimed {
+			return false, nil
+		}
+		defer s.maintenance.finish(candidate)
+	}
+	if s.maintenance.candidateCanceled(candidate) {
+		return false, nil
+	}
 	webDeadCandidate := isChatGPTWebDeadMaintenanceCandidate(candidate)
 	if s.coreManager == nil || (!webDeadCandidate && !s.authMaintenanceCandidateContainsNativeChatGPTWeb(candidate)) {
 		return s.deleteAuthMaintenanceCandidateUnchecked(ctx, candidate)

@@ -326,9 +326,6 @@ func (q *maintenanceQueue) ensure() {
 	if q.pending == nil {
 		q.pending = make(map[string]struct{})
 	}
-	if q.generation == nil {
-		q.generation = make(map[string]uint64)
-	}
 	if q.staged == nil {
 		q.staged = make(map[string]int)
 	}

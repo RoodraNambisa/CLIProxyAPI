@@ -3,6 +3,7 @@ package cliproxy
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -222,12 +223,17 @@ func (q *maintenanceQueue) enqueueCandidate(candidate authMaintenanceCandidate) 
 	if _, exists := q.pending[key]; exists {
 		return false
 	}
+	// Validate retries under the same lock as admission. A cancellation
+	// between the last I/O failure and the retry must remain effective.
+	if candidate.Generation != 0 && q.canceledLocked(key, candidate.Generation) {
+		return false
+	}
 	if len(q.queue) >= authMaintenanceQueueLimit {
 		q.rescanNeeded = true
 		q.backpressure++
 		return false
 	}
-	candidate.Generation = q.generation[key]
+	candidate.Generation = 0
 	q.pending[key] = struct{}{}
 	q.queue = append(q.queue, candidate)
 	return true
@@ -249,7 +255,7 @@ func (q *maintenanceQueue) dequeueCandidate() (authMaintenanceCandidate, bool) {
 		q.queue = nil
 	}
 	delete(q.pending, strings.TrimSpace(candidate.Key))
-	return candidate, true
+	return q.beginLocked(candidate), true
 }
 
 func (q *maintenanceQueue) consumeRescanNeeded() bool {
@@ -300,9 +306,9 @@ func (q *maintenanceQueue) dequeueProcessableCandidate(genericEnabled bool) (aut
 		return authMaintenanceCandidate{}, false
 	}
 	candidate := q.queue[selected]
-	q.queue = append(q.queue[:selected], q.queue[selected+1:]...)
+	q.queue = slices.Delete(q.queue, selected, selected+1)
 	delete(q.pending, strings.TrimSpace(candidate.Key))
-	return candidate, true
+	return q.beginLocked(candidate), true
 }
 
 func (q *maintenanceQueue) nextRetryDelay(genericEnabled, webDeadEnabled bool, now time.Time) (time.Duration, bool) {
@@ -338,6 +344,9 @@ func authMaintenanceDeleteRetryDelay(attempt int) time.Duration {
 }
 
 func (q *maintenanceQueue) requeueCandidate(candidate authMaintenanceCandidate) bool {
+	if candidate.Generation == 0 {
+		return false
+	}
 	candidate.Attempts++
 	candidate.NextAttemptAt = time.Now().Add(authMaintenanceDeleteRetryDelay(candidate.Attempts))
 	return q.enqueueCandidate(candidate)
@@ -449,22 +458,22 @@ func (q *maintenanceQueue) candidateQueuedForEnabledPolicy(candidate authMainten
 			continue
 		}
 		if isChatGPTWebDeadMaintenanceCandidate(candidate) && !isChatGPTWebDeadMaintenanceCandidate(queued) {
-			q.queue = append(q.queue[:index], q.queue[index+1:]...)
+			q.queue = slices.Delete(q.queue, index, index+1)
 			delete(q.pending, key)
-			q.generation[key]++
+			q.cancelActiveLocked(key)
 			return false
 		}
 		if authMaintenanceCandidateEnabled(queued, genericEnabled, webDeadEnabled) {
 			return true
 		}
-		q.queue = append(q.queue[:index], q.queue[index+1:]...)
+		q.queue = slices.Delete(q.queue, index, index+1)
 		delete(q.pending, key)
-		q.generation[key]++
+		q.cancelActiveLocked(key)
 		return false
 	}
 	_, exists := q.pending[key]
 	if !exists && isChatGPTWebDeadMaintenanceCandidate(candidate) {
-		q.generation[key]++
+		q.cancelActiveLocked(key)
 	}
 	return exists
 }
@@ -481,14 +490,30 @@ func (s *Service) cancelAuthMaintenanceKey(key string) bool {
 	if key == "" {
 		return false
 	}
-	s.maintenance.ensure()
-	s.maintenance.mu.Lock()
+	removed, canceled, generation := s.maintenance.cancelKey(key)
+	// A queued retry is not mutating persistence, so its quarantine can be
+	// cleared immediately. An in-flight delete owns its generation until it
+	// observes cancellation or finishes, preventing a crash-recovery gap.
+	if generation != nil {
+		canceled.Key = key
+		errClear := s.clearAuthMaintenanceDeleteQuarantine(canceled, generation)
+		s.maintenance.finishClearing(key, generation, errClear)
+		if errClear != nil {
+			log.WithError(errClear).Warnf("failed to clear canceled auth maintenance quarantine for %s", canceled.Path)
+		}
+	}
+	return removed
+}
+
+func (q *maintenanceQueue) cancelKey(key string) (bool, authMaintenanceCandidate, *authfileguard.DeleteGeneration) {
+	q.ensure()
+	q.mu.Lock()
 
 	removed := false
 	var canceled authMaintenanceCandidate
 	queued := false
-	filtered := s.maintenance.queue[:0]
-	for _, candidate := range s.maintenance.queue {
+	filtered := q.queue[:0]
+	for _, candidate := range q.queue {
 		if strings.TrimSpace(candidate.Key) == key {
 			removed = true
 			canceled = candidate
@@ -497,38 +522,87 @@ func (s *Service) cancelAuthMaintenanceKey(key string) bool {
 		}
 		filtered = append(filtered, candidate)
 	}
-	s.maintenance.queue = filtered
-	if _, exists := s.maintenance.pending[key]; exists {
-		delete(s.maintenance.pending, key)
+	clear(q.queue[len(filtered):])
+	q.queue = filtered
+	if _, exists := q.pending[key]; exists {
+		delete(q.pending, key)
 		removed = true
 	}
-	s.maintenance.generation[key]++
-	generation := s.maintenance.deleteGenerations[key]
+	q.cancelActiveLocked(key)
+	generation := q.deleteGenerations[key]
 	if generation != nil && queued {
-		delete(s.maintenance.deleteGenerations, key)
-		s.maintenance.deleteClearing[key] = generation
+		delete(q.deleteGenerations, key)
+		q.deleteClearing[key] = generation
 	}
-	s.maintenance.mu.Unlock()
-	// A queued retry is not mutating persistence, so its quarantine can be
-	// cleared immediately. An in-flight delete owns its generation until it
-	// observes cancellation or finishes, preventing a crash-recovery gap.
-	if generation != nil && queued {
-		canceled.Key = key
-		errClear := s.clearAuthMaintenanceDeleteQuarantine(canceled, generation)
-		s.maintenance.mu.Lock()
-		if s.maintenance.deleteClearing[key] == generation {
-			delete(s.maintenance.deleteClearing, key)
-			if errClear != nil && s.maintenance.deleteGenerations[key] == nil {
-				s.maintenance.deleteGenerations[key] = generation
-			}
-		}
-		s.maintenance.mu.Unlock()
-		s.maintenance.notify()
-		if errClear != nil {
-			log.WithError(errClear).Warnf("failed to clear canceled auth maintenance quarantine for %s", canceled.Path)
+	q.mu.Unlock()
+	if !queued {
+		generation = nil
+	}
+	return removed, canceled, generation
+}
+
+func (q *maintenanceQueue) finishClearing(key string, generation *authfileguard.DeleteGeneration, errClear error) {
+	q.mu.Lock()
+	if q.deleteClearing[key] == generation {
+		delete(q.deleteClearing, key)
+		if errClear != nil && q.deleteGenerations[key] == nil {
+			q.deleteGenerations[key] = generation
 		}
 	}
-	return removed
+	q.mu.Unlock()
+	q.notify()
+}
+
+type maintenanceAttempt struct {
+	id       uint64
+	canceled bool
+}
+
+func (q *maintenanceQueue) cancelActiveLocked(key string) {
+	if attempt, ok := q.inFlight[key]; ok {
+		attempt.canceled = true
+		q.inFlight[key] = attempt
+	}
+}
+
+func (q *maintenanceQueue) canceledLocked(key string, generation uint64) bool {
+	attempt := q.inFlight[key]
+	return attempt.canceled || (generation != 0 && attempt.id != generation)
+}
+
+// A direct deletion also needs an identity so re-enabling the credential
+// while the store is blocked can still cancel the delete.
+func (q *maintenanceQueue) claimDirect(c authMaintenanceCandidate) (authMaintenanceCandidate, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if _, busy := q.inFlight[strings.TrimSpace(c.Key)]; busy {
+		return c, false
+	}
+	return q.beginLocked(c), true
+}
+
+// A dequeue leases the canonical key until completion or explicit cancellation.
+func (q *maintenanceQueue) beginLocked(c authMaintenanceCandidate) authMaintenanceCandidate {
+	key := strings.TrimSpace(c.Key)
+	if q.inFlight == nil {
+		q.inFlight = make(map[string]maintenanceAttempt)
+	}
+	q.nextAttempt++
+	if q.nextAttempt == 0 {
+		q.nextAttempt++
+	}
+	c.Generation = q.nextAttempt
+	q.inFlight[key] = maintenanceAttempt{id: c.Generation}
+	return c
+}
+
+func (q *maintenanceQueue) finish(c authMaintenanceCandidate) {
+	key := strings.TrimSpace(c.Key)
+	q.mu.Lock()
+	if q.inFlight[key].id == c.Generation {
+		delete(q.inFlight, key)
+	}
+	q.mu.Unlock()
 }
 
 func (q *maintenanceQueue) candidateCanceled(candidate authMaintenanceCandidate) bool {
@@ -541,7 +615,7 @@ func (q *maintenanceQueue) candidateCanceled(candidate authMaintenanceCandidate)
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return q.generation[key] != candidate.Generation
+	return q.canceledLocked(key, candidate.Generation)
 }
 
 func (q *maintenanceQueue) deleteGeneration(candidate authMaintenanceCandidate, expectedHash string) (*authfileguard.DeleteGeneration, bool, error) {
