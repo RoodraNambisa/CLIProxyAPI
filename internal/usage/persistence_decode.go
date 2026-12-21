@@ -430,8 +430,8 @@ func RestoreRequestStatistics(path string, stats *RequestStatistics) (loaded boo
 	if stats == nil {
 		return false, result, nil
 	}
-	statisticsPersistenceMu.Lock()
-	defer statisticsPersistenceMu.Unlock()
+	releaseSnapshot := stats.lockSnapshot(path)
+	defer releaseSnapshot()
 
 	snapshot, errLoad := LoadSnapshotFile(path)
 	if errLoad != nil {

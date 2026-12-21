@@ -1368,7 +1368,7 @@ func TestClearAndPersistSerializesWithActivePersistence(t *testing.T) {
 		_, err := persistRequestStatisticsWithSave(path, stats, func(path string, snapshot StatisticsSnapshot) error {
 			close(persistStarted)
 			<-releasePersist
-			return SaveSnapshotFile(path, snapshot)
+			return saveSnapshotFileLocked(path, snapshot)
 		})
 		persistDone <- err
 	}()
@@ -1384,7 +1384,7 @@ func TestClearAndPersistSerializesWithActivePersistence(t *testing.T) {
 			stats,
 			func(path string, snapshot StatisticsSnapshot) error {
 				close(clearSaveStarted)
-				return SaveSnapshotFile(path, snapshot)
+				return saveSnapshotFileLocked(path, snapshot)
 			},
 			func() { clearBeforeLock <- struct{}{} },
 			func() { close(clearLockAcquired) },
@@ -1464,7 +1464,7 @@ func TestClearAndPersistKeepsConcurrentRecordPending(t *testing.T) {
 		_, err := clearAndPersistRequestStatisticsWithSave(path, stats, func(path string, snapshot StatisticsSnapshot) error {
 			close(saveStarted)
 			<-releaseSave
-			return SaveSnapshotFile(path, snapshot)
+			return saveSnapshotFileLocked(path, snapshot)
 		})
 		clearDone <- err
 	}()

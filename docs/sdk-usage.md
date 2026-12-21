@@ -182,6 +182,8 @@ return svc.Run(ctx)
 
 An empty directory selects `.cli-proxy-api/usage/<config filename>/` beside the configuration file. An explicit directory is resolved at build time. Use a distinct directory when configurations share the same path. To continue using an existing `usage-statistics.snapshot`, pass its directory to one service only. Changing the directory does not migrate history. Rebuild the service to change it.
 
+Within one process, stores using separate snapshot files can save concurrently. Operations on one store or overlapping snapshot, pending and legacy files run in sequence. This protects a checkpoint from a concurrent cleanup. It does not merge the histories of independent services or coordinate writes across processes.
+
 - Publish with `usage.PublishRecord(ctx, record)` using the execution context. For a detached callback, use `usage.InheritManager(target, ctx)` to copy only the dispatcher binding. A fresh background context uses the shared dispatcher.
 - Register plugins through `svc.RegisterUsagePlugin` before starting. The statistics switch controls built-in collection. Plugins can still receive records while collection is off.
 - Shutdown drains accepted records before saving the final snapshot when persistence is enabled. The shared dispatcher stays open for other services. Only its process owner should call `usage.StopDefault()`. A plugin can initiate shutdown but must return before another caller waits for completion.

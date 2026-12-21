@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -22,8 +21,6 @@ const (
 	legacyStatisticsFileName = "usage-statistics.json"
 	pendingStatisticsSuffix  = ".pending"
 )
-
-var statisticsPersistenceMu sync.Mutex
 
 var ErrUsageHistoryChanged = errors.New("usage history changed before cleanup could be saved")
 
@@ -188,6 +185,12 @@ func InspectStatisticsStorage(path string) (StatisticsStorageSnapshot, error) {
 
 // SaveSnapshotFile writes a complete statistics snapshot to disk atomically.
 func SaveSnapshotFile(path string, snapshot StatisticsSnapshot) error {
+	release := lockSnapshotFiles(path)
+	defer release()
+	return saveSnapshotFileLocked(path, snapshot)
+}
+
+func saveSnapshotFileLocked(path string, snapshot StatisticsSnapshot) error {
 	if snapshot.Archive == nil && snapshotDetailCount(snapshot) == 0 && (snapshot.TotalRequests != 0 || snapshot.SuccessCount != 0 || snapshot.FailureCount != 0 || snapshot.TotalTokens != 0) {
 		header, errHeader := marshalStatisticsStreamLine(statisticsStreamEnvelope{
 			Kind:          "header",
@@ -211,7 +214,8 @@ func SaveSnapshotFile(path string, snapshot StatisticsSnapshot) error {
 	if _, errMerge := stats.mergeSnapshotContext(context.Background(), snapshot, false, false); errMerge != nil {
 		return errMerge
 	}
-	_, errWrite := rewriteRequestStatisticsWithPolicyLocked(path, stats, PersistencePolicy{})
+	stats.flushPending()
+	_, errWrite := stats.installSnapshotLocked(path, PersistencePolicy{}, forcedRewrite, time.Time{})
 	return errWrite
 }
 
@@ -225,54 +229,43 @@ func PersistRequestStatistics(path string, stats *RequestStatistics) (bool, erro
 // PersistRequestStatisticsWithPolicy applies retention and writes the current
 // snapshot atomically when there are unpersisted changes.
 func PersistRequestStatisticsWithPolicy(path string, stats *RequestStatistics, policy PersistencePolicy) (PersistenceResult, error) {
-	if stats == nil {
-		return PersistenceResult{SnapshotPath: path}, nil
-	}
-	statisticsPersistenceMu.Lock()
-	defer statisticsPersistenceMu.Unlock()
-	return persistRequestStatisticsWithPolicyLocked(path, stats, policy, false)
+	return stats.writeSnapshot(path, policy, automaticCheckpoint)
 }
 
 // PruneAndPersistRequestStatistics applies retention even when the current
 // snapshot was previously persisted, then durably writes any changed result.
 func PruneAndPersistRequestStatistics(path string, stats *RequestStatistics, policy PersistencePolicy) (PersistenceResult, error) {
-	if stats == nil {
-		return PersistenceResult{SnapshotPath: path}, nil
-	}
-	statisticsPersistenceMu.Lock()
-	defer statisticsPersistenceMu.Unlock()
-	return persistRequestStatisticsWithPolicyLocked(path, stats, policy, true)
+	return stats.writeSnapshot(path, policy, manualCleanup)
 }
 
 // RewriteRequestStatisticsWithPolicy forces a stream rewrite. It is used
 // after a generation-fenced legacy restore has been applied successfully.
 func RewriteRequestStatisticsWithPolicy(path string, stats *RequestStatistics, policy PersistencePolicy) (PersistenceResult, error) {
-	if stats == nil {
-		return PersistenceResult{SnapshotPath: path}, nil
-	}
-	statisticsPersistenceMu.Lock()
-	defer statisticsPersistenceMu.Unlock()
-	return rewriteRequestStatisticsWithPolicyLocked(path, stats, policy)
+	return stats.writeSnapshot(path, policy, forcedRewrite)
 }
 
-func persistRequestStatisticsWithPolicyLocked(path string, stats *RequestStatistics, policy PersistencePolicy, inspectPersisted bool) (PersistenceResult, error) {
-	return writeRequestStatisticsWithPolicyLocked(path, stats, policy, inspectPersisted, false)
-}
+type snapshotWriteMode uint8
 
-func rewriteRequestStatisticsWithPolicyLocked(path string, stats *RequestStatistics, policy PersistencePolicy) (PersistenceResult, error) {
-	return writeRequestStatisticsWithPolicyLocked(path, stats, policy, true, true)
-}
+const (
+	automaticCheckpoint snapshotWriteMode = iota
+	manualCleanup
+	forcedRewrite
+)
 
-func writeRequestStatisticsWithPolicyLocked(path string, stats *RequestStatistics, policy PersistencePolicy, inspectPersisted, force bool) (PersistenceResult, error) {
+// A periodic check with no changes must not open, resolve or lock any paths.
+func (stats *RequestStatistics) writeSnapshot(path string, policy PersistencePolicy, mode snapshotWriteMode) (PersistenceResult, error) {
 	result := PersistenceResult{SnapshotPath: path}
-
-	manual := inspectPersisted && !force
+	if stats == nil {
+		return result, nil
+	}
+	stats.snapshotMu.Lock()
+	defer stats.snapshotMu.Unlock()
 	var cutoff time.Time
 	if policy.DetailRetentionDays > 0 {
 		cutoff = time.Now().UTC().AddDate(0, 0, -policy.DetailRetentionDays)
 	}
 	stats.flushPending()
-	if !inspectPersisted {
+	if mode == automaticCheckpoint {
 		stats.mu.RLock()
 		disk, version, persisted := stats.history.disk, stats.history.version, stats.history.saved
 		stats.mu.RUnlock()
@@ -282,12 +275,20 @@ func writeRequestStatisticsWithPolicyLocked(path string, stats *RequestStatistic
 					return result, nil
 				}
 				// A changed policy can restore live rows previously left off disk.
-				force = true
+				mode = forcedRewrite
 			} else if cutoff.IsZero() && policy.MaxBytes <= 0 {
 				return result, nil
 			}
 		}
 	}
+	release := lockSnapshotFiles(path)
+	defer release()
+	return stats.installSnapshotLocked(path, policy, mode, cutoff)
+}
+
+func (stats *RequestStatistics) installSnapshotLocked(path string, policy PersistencePolicy, mode snapshotWriteMode, cutoff time.Time) (PersistenceResult, error) {
+	result := PersistenceResult{SnapshotPath: path}
+	manual := mode == manualCleanup
 	spool, err := spoolRequestStatisticsWindow(path, stats, nil, cutoff)
 	if err != nil {
 		return result, err
@@ -304,7 +305,7 @@ func writeRequestStatisticsWithPolicyLocked(path string, stats *RequestStatistic
 	if err != nil {
 		return result, err
 	}
-	if spool.version == spool.persistedVersion && !force && result.Pruned == 0 {
+	if spool.version == spool.persistedVersion && mode != forcedRewrite && result.Pruned == 0 {
 		stats.rememberDiskWindow(disk)
 		return result, nil
 	}
@@ -346,7 +347,7 @@ func writeRequestStatisticsWithPolicyLocked(path string, stats *RequestStatistic
 	}
 	result.Saved = true
 	if policy.ExpectedStorage == nil || pending != nil {
-		if err = removePendingSnapshot(path, pending, os.Remove, SaveSnapshotFile); err != nil {
+		if err = removePendingSnapshot(path, pending, os.Remove, saveSnapshotFileLocked); err != nil {
 			return result, err
 		}
 	}
@@ -362,8 +363,8 @@ func persistRequestStatisticsWithSave(path string, stats *RequestStatistics, sav
 	if stats == nil {
 		return false, nil
 	}
-	statisticsPersistenceMu.Lock()
-	defer statisticsPersistenceMu.Unlock()
+	releaseSnapshot := stats.lockSnapshot(path)
+	defer releaseSnapshot()
 
 	snapshot, version, persistedVersion := stats.SnapshotWithState()
 	if version == persistedVersion {
@@ -379,7 +380,7 @@ func persistRequestStatisticsWithSave(path string, stats *RequestStatistics, sav
 // ClearAndPersistRequestStatistics clears stats and synchronously writes the
 // empty snapshot without allowing an older background snapshot to overwrite it.
 func ClearAndPersistRequestStatistics(path string, stats *RequestStatistics) (StatisticsSnapshot, error) {
-	return clearAndPersistRequestStatisticsWithSave(path, stats, SaveSnapshotFile)
+	return clearAndPersistRequestStatisticsWithSave(path, stats, saveSnapshotFileLocked)
 }
 
 // ClearAndPersistRequestStatisticsMeta clears Usage history without copying
@@ -388,11 +389,11 @@ func ClearAndPersistRequestStatisticsMeta(path string, stats *RequestStatistics)
 	if stats == nil {
 		return MetaSnapshot{}, nil
 	}
-	statisticsPersistenceMu.Lock()
-	defer statisticsPersistenceMu.Unlock()
+	releaseSnapshot := stats.lockSnapshot(path)
+	defer releaseSnapshot()
 
 	previous, version := stats.clearMetaWithState()
-	if errSave := SaveSnapshotFile(path, StatisticsSnapshot{}); errSave != nil {
+	if errSave := saveSnapshotFileLocked(path, StatisticsSnapshot{}); errSave != nil {
 		return previous, errSave
 	}
 	if errPending := removeOrClearPendingStatisticsFile(path); errPending != nil {
@@ -420,8 +421,8 @@ func clearAndPersistRequestStatisticsWithHooks(
 	if beforeLock != nil {
 		beforeLock()
 	}
-	statisticsPersistenceMu.Lock()
-	defer statisticsPersistenceMu.Unlock()
+	releaseSnapshot := stats.lockSnapshot(path)
+	defer releaseSnapshot()
 	if afterLock != nil {
 		afterLock()
 	}
@@ -438,7 +439,7 @@ func clearAndPersistRequestStatisticsWithHooks(
 }
 
 func removeOrClearPendingStatisticsFile(path string) error {
-	return removeOrClearPendingStatisticsFileWith(path, os.Remove, SaveSnapshotFile)
+	return removeOrClearPendingStatisticsFileWith(path, os.Remove, saveSnapshotFileLocked)
 }
 
 func removeOrClearPendingStatisticsFileWith(path string, remove func(string) error, clearFile func(string, StatisticsSnapshot) error) error {

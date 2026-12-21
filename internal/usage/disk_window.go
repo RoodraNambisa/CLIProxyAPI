@@ -115,8 +115,8 @@ func (s StatisticsStorageSnapshot) SameHistory(previous StatisticsStorageSnapsho
 // InspectRestoreSource waits for an already authorized manual checkpoint.
 // Its own live rows must not be merged back when persistence is enabled.
 func (s *RequestStatistics) InspectRestoreSource(path string) (StatisticsStorageSnapshot, bool, error) {
-	statisticsPersistenceMu.Lock()
-	defer statisticsPersistenceMu.Unlock()
+	releaseSnapshot := s.lockSnapshot(path)
+	defer releaseSnapshot()
 	storage, err := InspectStatisticsStorage(path)
 	owned := s.OwnsSnapshot(storage)
 	if err == nil && storage.HasHistory() && !owned && s.HasSnapshotCheckpoint() {

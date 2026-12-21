@@ -7,28 +7,41 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 	"weak"
 )
 
-// The persistence mutex guards this registry. Weak references identify a live
+// This registry is locked only for ID allocation and lookup. Weak references identify a live
 // writer across Clear without retaining its store or confusing reused addresses.
 // Contributions from earlier processes and released writers become one base.
-var pendingWriters = make(map[string]weak.Pointer[RequestStatistics])
+var pendingOwners = struct {
+	sync.Mutex
+	writers map[string]weak.Pointer[RequestStatistics]
+}{writers: make(map[string]weak.Pointer[RequestStatistics])}
+
+func pendingOwnerActive(id string) bool {
+	pendingOwners.Lock()
+	defer pendingOwners.Unlock()
+	writer, ok := pendingOwners.writers[id]
+	return ok && writer.Value() != nil
+}
 
 func pendingWriterID(s *RequestStatistics) string {
+	pendingOwners.Lock()
+	defer pendingOwners.Unlock()
 	current := weak.Make(s)
 	var source string
-	for id, writer := range pendingWriters {
+	for id, writer := range pendingOwners.writers {
 		if writer == current {
 			source = id
 		} else if writer.Value() == nil {
-			delete(pendingWriters, id)
+			delete(pendingOwners.writers, id)
 		}
 	}
 	if source == "" {
 		source = rand.Text()
-		pendingWriters[source] = current
+		pendingOwners.writers[source] = current
 	}
 	return source
 }
@@ -61,7 +74,7 @@ func decodePendingStreams(ctx context.Context, decoder *json.Decoder, stats *Req
 		if index != nil {
 			// Live contributions are either replaced or copied by byte range.
 			// Only the inactive writers need to be materialized and compacted.
-			if _, active := pendingWriters[owner]; active {
+			if pendingOwnerActive(owner) {
 				target = nil
 			}
 		}
@@ -85,8 +98,8 @@ func decodePendingStreams(ctx context.Context, decoder *json.Decoder, stats *Req
 }
 
 func savePendingStatistics(path, pendingPath string, stats *RequestStatistics, afterCapture func()) error {
-	statisticsPersistenceMu.Lock()
-	defer statisticsPersistenceMu.Unlock()
+	releaseSnapshot := stats.lockSnapshot(path)
+	defer releaseSnapshot()
 
 	source := pendingWriterID(stats)
 	var consumed string

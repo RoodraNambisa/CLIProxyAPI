@@ -12,6 +12,7 @@ import (
 // RequestStatistics maintains aggregated request metrics in memory.
 type RequestStatistics struct {
 	disabled    atomic.Bool
+	snapshotMu  sync.Mutex
 	retentionMu sync.Mutex
 	mu          sync.RWMutex
 
