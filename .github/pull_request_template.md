@@ -17,5 +17,6 @@ List the checks you ran, their results and untested scenarios. Include failure a
 
 - [ ] 目标仓库和分支正确，已验证最新改动。 / I checked the target repository and branch and tested the latest changes.
 - [ ] 差异、提交说明和附件中没有敏感数据。 / The diff, commit messages and attachments contain no sensitive data.
-- [ ] 已核对兼容性、测试和相关文档。 / I reviewed compatibility, tests and relevant documentation.
+- [ ] 已核对兼容性和测试结果。 / I reviewed compatibility and test results.
+- [ ] 已检查文档影响，并同步更新受影响文档的所有已有语言版本。 / I checked the documentation impact and updated all existing language versions of the affected pages.
 - [ ] 如有涉及，已核对工作流权限、新依赖和发布物。 / I checked workflow permissions, new dependencies and release assets where applicable.
