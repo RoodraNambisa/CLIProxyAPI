@@ -47,6 +47,7 @@ type ChatGPTWebImageMemoryRuntimeSnapshot struct {
 
 // ChatGPTWebImageMemoryAdmission bounds concurrent decoded image working sets.
 type ChatGPTWebImageMemoryAdmission struct {
+	completion *chatGPTWebImageCompletionCoordinator
 	mu         sync.Mutex
 	capacity   int64
 	used       int64
@@ -76,6 +77,7 @@ type chatGPTWebImageMemoryWaiter struct {
 
 // ChatGPTWebImageMemoryLeaseSet owns all long-lived image buffers for one request.
 type ChatGPTWebImageMemoryLeaseSet struct {
+	owner               *ImageResources
 	mu                  sync.Mutex
 	externallyHeldBytes int64
 	inputRelease        func()
@@ -112,13 +114,6 @@ type chatGPTWebImageCompletionCoordinator struct {
 	waiting          atomic.Int64
 }
 
-var defaultChatGPTWebImageMemoryAdmission = NewChatGPTWebImageMemoryAdmission(defaultChatGPTWebImageMemoryBytes)
-
-var defaultChatGPTWebImageCompletionCoordinator = &chatGPTWebImageCompletionCoordinator{
-	turn:         make(chan struct{}, 1),
-	reservations: make(map[*ChatGPTWebImageMemoryLeaseSet]struct{}),
-}
-
 // NewChatGPTWebImageMemoryAdmission creates a resizable admission controller.
 // Values below one are normalized to one byte for tests.
 func NewChatGPTWebImageMemoryAdmission(capacityBytes int64) *ChatGPTWebImageMemoryAdmission {
@@ -126,6 +121,7 @@ func NewChatGPTWebImageMemoryAdmission(capacityBytes int64) *ChatGPTWebImageMemo
 		capacityBytes = 1
 	}
 	return &ChatGPTWebImageMemoryAdmission{
+		completion: &chatGPTWebImageCompletionCoordinator{turn: make(chan struct{}, 1), reservations: make(map[*ChatGPTWebImageMemoryLeaseSet]struct{})},
 		capacity:   capacityBytes,
 		queueLimit: int64(chatGPTWebImageMemoryQueueLimit()),
 	}
@@ -133,37 +129,37 @@ func NewChatGPTWebImageMemoryAdmission(capacityBytes int64) *ChatGPTWebImageMemo
 
 // NewChatGPTWebImageMemoryLeaseSet creates an empty request-scoped lease owner.
 func NewChatGPTWebImageMemoryLeaseSet() *ChatGPTWebImageMemoryLeaseSet {
-	return &ChatGPTWebImageMemoryLeaseSet{}
+	return defaultImageResources.NewLeaseSet()
 }
 
 // NewChatGPTWebImageChildMemoryLeaseSet accounts for shared input retained by
 // a parallel aggregation parent. Impossible allocations fail rather than wait
 // for input that cannot be released until this child completes.
 func NewChatGPTWebImageChildMemoryLeaseSet(inputBytes int64) *ChatGPTWebImageMemoryLeaseSet {
-	return &ChatGPTWebImageMemoryLeaseSet{externallyHeldBytes: max(inputBytes, 0)}
+	return defaultImageResources.NewChildLeaseSet(inputBytes)
 }
 
 // AcquireChatGPTWebImageMemory reserves estimated decoded image memory. A
 // request larger than the controller capacity runs exclusively instead of
 // waiting forever for an impossible weight.
 func AcquireChatGPTWebImageMemory(ctx context.Context, estimatedBytes int64) (func(), error) {
-	return defaultChatGPTWebImageMemoryAdmission.Acquire(ctx, estimatedBytes)
+	return RequestImageResources(ctx).Memory.Acquire(ctx, estimatedBytes)
 }
 
 // TryAcquireChatGPTWebImageMemory reserves memory without joining the wait queue.
 func TryAcquireChatGPTWebImageMemory(estimatedBytes int64) (func(), bool) {
-	return defaultChatGPTWebImageMemoryAdmission.TryAcquire(estimatedBytes)
+	return defaultImageResources.Memory.TryAcquire(estimatedBytes)
 }
 
 // ChatGPTWebImageMemorySnapshot returns process-wide image admission metrics.
 func ChatGPTWebImageMemorySnapshot() ChatGPTWebImageMemoryRuntimeSnapshot {
-	return defaultChatGPTWebImageMemoryAdmission.Snapshot()
+	return defaultImageResources.Memory.Snapshot()
 }
 
 // ConfigureChatGPTWebImageMemoryCapacity applies a process-wide byte budget
 // without replacing the admission controller or revoking active leases.
 func ConfigureChatGPTWebImageMemoryCapacity(capacityBytes int64) {
-	defaultChatGPTWebImageMemoryAdmission.Resize(capacityBytes)
+	defaultImageResources.Memory.Resize(capacityBytes)
 }
 
 // Resize updates the admission target in place. Existing leases remain valid;

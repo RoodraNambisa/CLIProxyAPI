@@ -98,10 +98,10 @@ func TestChatGPTWebImageMemoryLeaseSetReleasesInputAndOutputsOnce(t *testing.T) 
 }
 
 func TestChatGPTWebImageMemoryLeaseSetTryAcquireInputExactNeverClamps(t *testing.T) {
-	previous := defaultChatGPTWebImageMemoryAdmission
+	previous := defaultImageResources.Memory
 	admission := NewChatGPTWebImageMemoryAdmission(10)
-	defaultChatGPTWebImageMemoryAdmission = admission
-	t.Cleanup(func() { defaultChatGPTWebImageMemoryAdmission = previous })
+	defaultImageResources.Memory = admission
+	t.Cleanup(func() { defaultImageResources.Memory = previous })
 
 	oversized := NewChatGPTWebImageMemoryLeaseSet()
 	if oversized.TryAcquireInputExact(11) {
@@ -438,17 +438,17 @@ func TestChatGPTWebImageMemoryLeaseSetResizeUsesActualGrantWeight(t *testing.T) 
 }
 
 func TestChatGPTWebImageMemoryLeaseSetShrinkCreditsOwnedFinalizerMemory(t *testing.T) {
-	previousAdmission := defaultChatGPTWebImageMemoryAdmission
-	previousCoordinator := defaultChatGPTWebImageCompletionCoordinator
+	previousAdmission := defaultImageResources.Memory
+	previousCoordinator := defaultImageResources.Memory.completion
 	admission := NewChatGPTWebImageMemoryAdmission(8)
-	defaultChatGPTWebImageMemoryAdmission = admission
-	defaultChatGPTWebImageCompletionCoordinator = &chatGPTWebImageCompletionCoordinator{
+	defaultImageResources.Memory = admission
+	defaultImageResources.Memory.completion = &chatGPTWebImageCompletionCoordinator{
 		turn:         make(chan struct{}, 1),
 		reservations: make(map[*ChatGPTWebImageMemoryLeaseSet]struct{}),
 	}
 	t.Cleanup(func() {
-		defaultChatGPTWebImageMemoryAdmission = previousAdmission
-		defaultChatGPTWebImageCompletionCoordinator = previousCoordinator
+		defaultImageResources.Memory = previousAdmission
+		defaultImageResources.Memory.completion = previousCoordinator
 	})
 
 	leases := NewChatGPTWebImageMemoryLeaseSet()
@@ -521,17 +521,17 @@ func TestChatGPTWebImageMemoryLeaseSetShrinkCreditsOwnedFinalizerMemory(t *testi
 
 func installResizableImageMemoryTestState(t *testing.T, capacity int64) (*ChatGPTWebImageMemoryAdmission, *ChatGPTWebImageMemoryLeaseSet, func()) {
 	t.Helper()
-	previousAdmission := defaultChatGPTWebImageMemoryAdmission
-	previousCoordinator := defaultChatGPTWebImageCompletionCoordinator
+	previousAdmission := defaultImageResources.Memory
+	previousCoordinator := defaultImageResources.Memory.completion
 	admission := NewChatGPTWebImageMemoryAdmission(capacity)
-	defaultChatGPTWebImageMemoryAdmission = admission
-	defaultChatGPTWebImageCompletionCoordinator = &chatGPTWebImageCompletionCoordinator{
+	defaultImageResources.Memory = admission
+	defaultImageResources.Memory.completion = &chatGPTWebImageCompletionCoordinator{
 		turn:         make(chan struct{}, 1),
 		reservations: make(map[*ChatGPTWebImageMemoryLeaseSet]struct{}),
 	}
 	t.Cleanup(func() {
-		defaultChatGPTWebImageMemoryAdmission = previousAdmission
-		defaultChatGPTWebImageCompletionCoordinator = previousCoordinator
+		defaultImageResources.Memory = previousAdmission
+		defaultImageResources.Memory.completion = previousCoordinator
 	})
 	leases := NewChatGPTWebImageMemoryLeaseSet()
 	releaseTurn, err := leases.BeginFinalization(t.Context())
@@ -562,9 +562,9 @@ func assertImageMemoryAdmissionEmpty(t *testing.T, admission *ChatGPTWebImageMem
 }
 
 func TestChatGPTWebImageCompletionReserveClampsAndFundsCompletion(t *testing.T) {
-	previous := defaultChatGPTWebImageMemoryAdmission
-	defaultChatGPTWebImageMemoryAdmission = NewChatGPTWebImageMemoryAdmission(4)
-	t.Cleanup(func() { defaultChatGPTWebImageMemoryAdmission = previous })
+	previous := defaultImageResources.Memory
+	defaultImageResources.Memory = NewChatGPTWebImageMemoryAdmission(4)
+	t.Cleanup(func() { defaultImageResources.Memory = previous })
 
 	leases := NewChatGPTWebImageMemoryLeaseSet()
 	if !leases.TryReserveCompletion(64) {
@@ -591,9 +591,9 @@ func TestChatGPTWebImageCompletionReserveClampsAndFundsCompletion(t *testing.T) 
 }
 
 func TestChatGPTWebImageCompletionReserveRestoresTransientCredit(t *testing.T) {
-	previous := defaultChatGPTWebImageMemoryAdmission
-	defaultChatGPTWebImageMemoryAdmission = NewChatGPTWebImageMemoryAdmission(8)
-	t.Cleanup(func() { defaultChatGPTWebImageMemoryAdmission = previous })
+	previous := defaultImageResources.Memory
+	defaultImageResources.Memory = NewChatGPTWebImageMemoryAdmission(8)
+	t.Cleanup(func() { defaultImageResources.Memory = previous })
 
 	leases := NewChatGPTWebImageMemoryLeaseSet()
 	if !leases.TryReserveCompletion(4) {
@@ -615,9 +615,9 @@ func TestChatGPTWebImageCompletionReserveRestoresTransientCredit(t *testing.T) {
 }
 
 func TestChatGPTWebImageOrdinaryTransientCannotBlockFinalizationWithBorrowedReserve(t *testing.T) {
-	previous := defaultChatGPTWebImageMemoryAdmission
-	defaultChatGPTWebImageMemoryAdmission = NewChatGPTWebImageMemoryAdmission(4)
-	t.Cleanup(func() { defaultChatGPTWebImageMemoryAdmission = previous })
+	previous := defaultImageResources.Memory
+	defaultImageResources.Memory = NewChatGPTWebImageMemoryAdmission(4)
+	t.Cleanup(func() { defaultImageResources.Memory = previous })
 
 	ordinary := NewChatGPTWebImageMemoryLeaseSet()
 	finalizing := NewChatGPTWebImageMemoryLeaseSet()
@@ -655,9 +655,9 @@ func TestChatGPTWebImageOrdinaryTransientCannotBlockFinalizationWithBorrowedRese
 }
 
 func TestChatGPTWebImageInputAdmissionFailsFast(t *testing.T) {
-	previous := defaultChatGPTWebImageMemoryAdmission
-	defaultChatGPTWebImageMemoryAdmission = NewChatGPTWebImageMemoryAdmission(4)
-	t.Cleanup(func() { defaultChatGPTWebImageMemoryAdmission = previous })
+	previous := defaultImageResources.Memory
+	defaultImageResources.Memory = NewChatGPTWebImageMemoryAdmission(4)
+	t.Cleanup(func() { defaultImageResources.Memory = previous })
 
 	release, acquired := TryAcquireChatGPTWebImageMemory(4)
 	if !acquired {
@@ -678,9 +678,9 @@ func TestChatGPTWebImageInputAdmissionFailsFast(t *testing.T) {
 }
 
 func TestChatGPTWebImageFinalizationAvoidsRetainedMemoryHoldAndWait(t *testing.T) {
-	previous := defaultChatGPTWebImageMemoryAdmission
-	defaultChatGPTWebImageMemoryAdmission = NewChatGPTWebImageMemoryAdmission(6)
-	t.Cleanup(func() { defaultChatGPTWebImageMemoryAdmission = previous })
+	previous := defaultImageResources.Memory
+	defaultImageResources.Memory = NewChatGPTWebImageMemoryAdmission(6)
+	t.Cleanup(func() { defaultImageResources.Memory = previous })
 
 	first := NewChatGPTWebImageMemoryLeaseSet()
 	second := NewChatGPTWebImageMemoryLeaseSet()
@@ -788,16 +788,16 @@ func TestChatGPTWebImageFinalizationAvoidsRetainedMemoryHoldAndWait(t *testing.T
 }
 
 func TestChatGPTWebImageBypassedCompletionFinishesNextTurnUnderMemoryPressure(t *testing.T) {
-	previousAdmission := defaultChatGPTWebImageMemoryAdmission
-	previousCoordinator := defaultChatGPTWebImageCompletionCoordinator
-	defaultChatGPTWebImageMemoryAdmission = NewChatGPTWebImageMemoryAdmission(6)
-	defaultChatGPTWebImageCompletionCoordinator = &chatGPTWebImageCompletionCoordinator{
+	previousAdmission := defaultImageResources.Memory
+	previousCoordinator := defaultImageResources.Memory.completion
+	defaultImageResources.Memory = NewChatGPTWebImageMemoryAdmission(6)
+	defaultImageResources.Memory.completion = &chatGPTWebImageCompletionCoordinator{
 		turn:         make(chan struct{}, 1),
 		reservations: make(map[*ChatGPTWebImageMemoryLeaseSet]struct{}),
 	}
 	t.Cleanup(func() {
-		defaultChatGPTWebImageMemoryAdmission = previousAdmission
-		defaultChatGPTWebImageCompletionCoordinator = previousCoordinator
+		defaultImageResources.Memory = previousAdmission
+		defaultImageResources.Memory.completion = previousCoordinator
 	})
 
 	first := NewChatGPTWebImageMemoryLeaseSet()
@@ -916,11 +916,11 @@ func TestChatGPTWebImageFinalizationBypassesOnlyOrdinaryWaitQueueLimit(t *testin
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			previous := defaultChatGPTWebImageMemoryAdmission
+			previous := defaultImageResources.Memory
 			admission := NewChatGPTWebImageMemoryAdmission(1)
 			admission.queueLimit = 1
-			defaultChatGPTWebImageMemoryAdmission = admission
-			t.Cleanup(func() { defaultChatGPTWebImageMemoryAdmission = previous })
+			defaultImageResources.Memory = admission
+			t.Cleanup(func() { defaultImageResources.Memory = previous })
 
 			leases := NewChatGPTWebImageMemoryLeaseSet()
 			t.Cleanup(leases.Release)
@@ -1005,9 +1005,9 @@ func TestChatGPTWebImageFinalizationBypassesOnlyOrdinaryWaitQueueLimit(t *testin
 }
 
 func TestChatGPTWebImageFinalizationRejectsImpossibleOwnWorkingSetWithoutWaiting(t *testing.T) {
-	previous := defaultChatGPTWebImageMemoryAdmission
-	defaultChatGPTWebImageMemoryAdmission = NewChatGPTWebImageMemoryAdmission(4)
-	t.Cleanup(func() { defaultChatGPTWebImageMemoryAdmission = previous })
+	previous := defaultImageResources.Memory
+	defaultImageResources.Memory = NewChatGPTWebImageMemoryAdmission(4)
+	t.Cleanup(func() { defaultImageResources.Memory = previous })
 
 	leases := NewChatGPTWebImageMemoryLeaseSet()
 	t.Cleanup(leases.Release)
@@ -1035,9 +1035,9 @@ func TestChatGPTWebImageFinalizationRejectsImpossibleOwnWorkingSetWithoutWaiting
 }
 
 func TestChatGPTWebImageExactFinalizationNeverClampsOversizedWorkspace(t *testing.T) {
-	previous := defaultChatGPTWebImageMemoryAdmission
-	defaultChatGPTWebImageMemoryAdmission = NewChatGPTWebImageMemoryAdmission(4)
-	t.Cleanup(func() { defaultChatGPTWebImageMemoryAdmission = previous })
+	previous := defaultImageResources.Memory
+	defaultImageResources.Memory = NewChatGPTWebImageMemoryAdmission(4)
+	t.Cleanup(func() { defaultImageResources.Memory = previous })
 
 	leases := NewChatGPTWebImageMemoryLeaseSet()
 	t.Cleanup(leases.Release)
@@ -1055,9 +1055,9 @@ func TestChatGPTWebImageExactFinalizationNeverClampsOversizedWorkspace(t *testin
 }
 
 func TestChatGPTWebImageExactFinalizationDoesNotCreatePartialHoldAndWait(t *testing.T) {
-	previous := defaultChatGPTWebImageMemoryAdmission
-	defaultChatGPTWebImageMemoryAdmission = NewChatGPTWebImageMemoryAdmission(200)
-	t.Cleanup(func() { defaultChatGPTWebImageMemoryAdmission = previous })
+	previous := defaultImageResources.Memory
+	defaultImageResources.Memory = NewChatGPTWebImageMemoryAdmission(200)
+	t.Cleanup(func() { defaultImageResources.Memory = previous })
 
 	first := NewChatGPTWebImageMemoryLeaseSet()
 	second := NewChatGPTWebImageMemoryLeaseSet()
@@ -1113,10 +1113,10 @@ func TestChatGPTWebImageExactFinalizationDoesNotCreatePartialHoldAndWait(t *test
 }
 
 func TestChatGPTWebImageExactFinalizationFailsQueuedGrantAfterHotShrink(t *testing.T) {
-	previous := defaultChatGPTWebImageMemoryAdmission
+	previous := defaultImageResources.Memory
 	admission := NewChatGPTWebImageMemoryAdmission(8)
-	defaultChatGPTWebImageMemoryAdmission = admission
-	t.Cleanup(func() { defaultChatGPTWebImageMemoryAdmission = previous })
+	defaultImageResources.Memory = admission
+	t.Cleanup(func() { defaultImageResources.Memory = previous })
 
 	leases := NewChatGPTWebImageMemoryLeaseSet()
 	t.Cleanup(leases.Release)
@@ -1179,10 +1179,10 @@ func TestChatGPTWebImageExactFinalizationRequiresEmptyLease(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			previous := defaultChatGPTWebImageMemoryAdmission
+			previous := defaultImageResources.Memory
 			admission := NewChatGPTWebImageMemoryAdmission(8)
-			defaultChatGPTWebImageMemoryAdmission = admission
-			t.Cleanup(func() { defaultChatGPTWebImageMemoryAdmission = previous })
+			defaultImageResources.Memory = admission
+			t.Cleanup(func() { defaultImageResources.Memory = previous })
 
 			leases := NewChatGPTWebImageMemoryLeaseSet()
 			t.Cleanup(leases.Release)
@@ -1209,10 +1209,10 @@ func TestChatGPTWebImageExactFinalizationRequiresEmptyLease(t *testing.T) {
 }
 
 func TestChatGPTWebImageExactFinalizationRequiresReleasedInputAndForbidsGrowth(t *testing.T) {
-	previous := defaultChatGPTWebImageMemoryAdmission
+	previous := defaultImageResources.Memory
 	admission := NewChatGPTWebImageMemoryAdmission(8)
-	defaultChatGPTWebImageMemoryAdmission = admission
-	t.Cleanup(func() { defaultChatGPTWebImageMemoryAdmission = previous })
+	defaultImageResources.Memory = admission
+	t.Cleanup(func() { defaultImageResources.Memory = previous })
 
 	leases := NewChatGPTWebImageMemoryLeaseSet()
 	t.Cleanup(leases.Release)

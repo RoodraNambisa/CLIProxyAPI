@@ -44,7 +44,7 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) AcquireTransient(ctx context.Contex
 }
 
 func (leases *ChatGPTWebImageMemoryLeaseSet) reserveRetainedWeight(estimatedBytes int64) (int64, int64, error) {
-	requestedWeight, weight, capacity := normalizedChatGPTWebImageLeaseWeight(estimatedBytes)
+	requestedWeight, weight, capacity := leases.normalizedWeight(estimatedBytes)
 	capacity -= leases.externallyHeldBytes
 	leases.mu.Lock()
 	defer leases.mu.Unlock()
@@ -64,7 +64,7 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) reserveRetainedWeight(estimatedByte
 
 func (leases *ChatGPTWebImageMemoryLeaseSet) reserveExactRetainedWeight(estimatedBytes int64) (int64, int64, error) {
 	requestedWeight := normalizedChatGPTWebImageMemoryRequest(estimatedBytes)
-	capacity := ChatGPTWebImageMemorySnapshot().CapacityBytes
+	capacity := leases.resources().Memory.Snapshot().CapacityBytes
 	if capacity < 1 {
 		capacity = 1
 	}
@@ -110,7 +110,7 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) cancelRetainedWeight(weight int64) 
 }
 
 func (leases *ChatGPTWebImageMemoryLeaseSet) reserveTransientWeight(estimatedBytes int64) (int64, int64, error) {
-	requestedWeight, weight, capacity := normalizedChatGPTWebImageLeaseWeight(estimatedBytes)
+	requestedWeight, weight, capacity := leases.normalizedWeight(estimatedBytes)
 	capacity -= leases.externallyHeldBytes
 	leases.mu.Lock()
 	defer leases.mu.Unlock()
@@ -150,8 +150,8 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) releaseTransientWeight(weight, gran
 	leases.mu.Unlock()
 }
 
-func normalizedChatGPTWebImageLeaseWeight(estimatedBytes int64) (int64, int64, int64) {
-	capacity := ChatGPTWebImageMemorySnapshot().CapacityBytes
+func (leases *ChatGPTWebImageMemoryLeaseSet) normalizedWeight(estimatedBytes int64) (int64, int64, int64) {
+	capacity := leases.resources().Memory.Snapshot().CapacityBytes
 	if capacity < 1 {
 		capacity = 1
 	}
@@ -167,7 +167,7 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) acquireLeaseMemory(ctx context.Cont
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	targetWeight := defaultChatGPTWebImageMemoryAdmission.currentGrantWeight(requestedWeight, 0)
+	targetWeight := leases.resources().Memory.currentGrantWeight(requestedWeight, 0)
 	leases.mu.Lock()
 	if leases.released {
 		leases.mu.Unlock()
@@ -184,7 +184,7 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) acquireLeaseMemory(ctx context.Cont
 		if err := ctx.Err(); err != nil {
 			return 0, nil, 0, err
 		}
-		release, actualWeight, acquired := defaultChatGPTWebImageMemoryAdmission.tryAcquire(requestedWeight)
+		release, actualWeight, acquired := leases.resources().Memory.tryAcquire(requestedWeight)
 		if !acquired {
 			return 0, nil, 0, ErrChatGPTWebImageMemoryQueueFull
 		}
@@ -198,7 +198,7 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) acquireLeaseMemory(ctx context.Cont
 	if remainingWeight == 0 {
 		return borrowed, nil, borrowed, nil
 	}
-	release, grantedWeight, err := defaultChatGPTWebImageMemoryAdmission.acquireCritical(ctx, remainingWeight, selfHeldWeight)
+	release, grantedWeight, err := leases.resources().Memory.acquireCritical(ctx, remainingWeight, selfHeldWeight)
 	if err != nil {
 		leases.restoreCompletion(borrowed)
 		return 0, nil, 0, err
@@ -228,7 +228,7 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) acquireExactLeaseMemory(ctx context
 	if remainingWeight == 0 {
 		return borrowed, nil, borrowed, nil
 	}
-	release, grantedWeight, err := defaultChatGPTWebImageMemoryAdmission.acquireExactCritical(ctx, remainingWeight, selfHeldWeight)
+	release, grantedWeight, err := leases.resources().Memory.acquireExactCritical(ctx, remainingWeight, selfHeldWeight)
 	if err != nil {
 		leases.restoreCompletion(borrowed)
 		return 0, nil, 0, err
@@ -240,7 +240,7 @@ func (leases *ChatGPTWebImageMemoryLeaseSet) borrowCompletion(estimatedBytes int
 	if leases == nil {
 		return 0, 0, nil
 	}
-	weight := defaultChatGPTWebImageMemoryAdmission.currentGrantWeight(estimatedBytes, 0)
+	weight := leases.resources().Memory.currentGrantWeight(estimatedBytes, 0)
 	leases.mu.Lock()
 	defer leases.mu.Unlock()
 	if leases.released {
@@ -432,7 +432,7 @@ func (admission *ChatGPTWebImageMemoryAdmission) Snapshot() ChatGPTWebImageMemor
 	capacity := admission.capacity
 	queueLimit := admission.queueLimit
 	admission.mu.Unlock()
-	coordinator := defaultChatGPTWebImageCompletionCoordinator
+	coordinator := admission.completion
 	return ChatGPTWebImageMemoryRuntimeSnapshot{
 		CapacityBytes:                  capacity,
 		QueueLimit:                     queueLimit,

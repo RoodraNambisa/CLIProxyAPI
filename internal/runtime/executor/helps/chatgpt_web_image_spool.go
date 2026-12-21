@@ -35,16 +35,14 @@ type ChatGPTWebImageSpoolFile struct {
 	finished bool
 }
 
-var defaultChatGPTWebImageSpoolTracker chatGPTWebImageSpoolTracker
-
 // BeginChatGPTWebImageSpool records one successfully created temporary file.
 func BeginChatGPTWebImageSpool() *ChatGPTWebImageSpoolFile {
-	return defaultChatGPTWebImageSpoolTracker.begin()
+	return defaultImageResources.spool.begin()
 }
 
 // ChatGPTWebImageSpoolSnapshot returns process-wide aggregate spool metrics.
 func ChatGPTWebImageSpoolSnapshot() ChatGPTWebImageSpoolRuntimeSnapshot {
-	return defaultChatGPTWebImageSpoolTracker.snapshot()
+	return defaultImageResources.spool.snapshot()
 }
 
 func (tracker *chatGPTWebImageSpoolTracker) begin() *ChatGPTWebImageSpoolFile {
