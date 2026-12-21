@@ -366,7 +366,8 @@ func (s *Service) applyUsageConfigChange(previousCfg, newCfg *config.Config) {
 	if s == nil || newCfg == nil {
 		return
 	}
-	if s.usageRuntime != nil {
+	// The API server commits its collection switch with its other policies.
+	if s.server == nil && s.usageRuntime != nil {
 		s.usageRuntime.SetEnabled(newCfg.UsageStatisticsEnabled)
 	}
 	previousMax, previousDays := previousCfg.UsageMemoryLimits()

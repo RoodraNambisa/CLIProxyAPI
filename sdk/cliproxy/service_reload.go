@@ -183,7 +183,7 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 		s.cfgMu.Unlock()
 		return cause
 	}
-	commitLogs, errApply := s.applyRuntimeConfigState(ctx, previous, runtimeCfg)
+	commitPolicy, errApply := s.applyRuntimeConfigState(ctx, previous, runtimeCfg)
 	if errApply != nil {
 		return result, rollback(errApply, false)
 	}
@@ -200,9 +200,9 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 			return result, rollback(errManagement, reconcile)
 		}
 	}
-	// All fallible steps are complete. Never run a candidate cleaner on rollback.
-	if commitLogs != nil {
-		commitLogs()
+	// Collection, retention and gateway changes cannot be undone on rollback.
+	if commitPolicy != nil {
+		commitPolicy()
 	}
 	// A failed publication cannot restore evicted details or undo a snapshot load.
 	s.cfgMu.Lock()
@@ -240,10 +240,10 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 			return nil, fmt.Errorf("update proxy pool runtime: %w", errProxyConfig)
 		}
 	}
-	var commitLogs func()
+	var commitPolicy func()
 	if s.server != nil {
 		var errServer error
-		commitLogs, errServer = s.server.StageClients(nextCfg)
+		commitPolicy, errServer = s.server.StageClients(nextCfg)
 		if errServer != nil {
 			return nil, fmt.Errorf("update API server runtime: %w", errServer)
 		}
@@ -292,7 +292,7 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 	}
 	s.warnAuthMaintenanceConfig(nextCfg.AuthMaintenance)
 	s.maintenance.notify()
-	return commitLogs, nil
+	return commitPolicy, nil
 }
 
 // Switch-only updates change membership, not the health of surviving routes.

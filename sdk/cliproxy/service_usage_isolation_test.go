@@ -132,6 +132,38 @@ func (f *usageServiceFixture) check(t *testing.T, expected int64, enabled bool) 
 	}
 }
 
+func TestUsageCollectionUnaffectedByRejectedCredentialSync(t *testing.T) {
+	t.Setenv("MANAGEMENT_PASSWORD", "fixture-admin")
+	t.Setenv("WRITABLE_PATH", t.TempDir())
+	f := startUsageFixture(t, 3)
+	next := *f.cfg
+	next.UsageStatisticsEnabled = false
+	next.CodexKey = []config.CodexKey{{APIKey: "fixture", BaseURL: "https://fixture.invalid"}}
+	rejected := errors.New("credential synchronization rejected")
+	calls := 0
+	f.watcher = &WatcherWrapper{
+		setConfig: func(*config.Config) {},
+		refreshConfiguredAuths: func(context.Context) error {
+			calls++
+			if !f.usageStatisticsStore().Enabled() {
+				t.Error("an uncommitted update disabled usage")
+			}
+			if calls == 1 {
+				return rejected
+			}
+			return nil
+		},
+	}
+	result, err := f.ApplyRuntimeConfig(t.Context(), &next)
+	if !errors.Is(err, rejected) || result.Applied || calls != 2 {
+		t.Fatalf("unexpected rollback: %v, calls %d", err, calls)
+	}
+	if err := f.chat(true); err != nil {
+		t.Fatal(err)
+	}
+	f.check(t, 3, true)
+}
+
 func TestUsageIsolationAcrossRunningServices(t *testing.T) {
 	t.Setenv("MANAGEMENT_PASSWORD", "fixture-admin")
 	t.Setenv("WRITABLE_PATH", t.TempDir())

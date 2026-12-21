@@ -233,9 +233,10 @@ type Server struct {
 	// also be embedded without a Service.
 	configUpdateMu sync.Mutex
 
-	// The last committed configuration is isolated from caller edits. Retain
-	// typed fields such as SourceETag that do not survive a YAML round trip.
-	reloadBaseline *config.Config
+	// The isolated snapshots coincide outside a transaction. Reversible
+	// changes may be staged while requests still use the committed policy.
+	reloadBaseline  *config.Config
+	committedPolicy *config.Config
 
 	// accessManager handles request authentication providers.
 	accessManager *sdkaccess.Manager
@@ -451,6 +452,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	s.wsAuthEnabled.Store(cfg.WebsocketAuth)
 	if baseline, err := config.Clone(cfg); err == nil {
 		s.reloadBaseline = baseline
+		s.committedPolicy = baseline
 	} else {
 		log.Error("failed to isolate initial configuration for rollback")
 	}

@@ -28,18 +28,19 @@ func (s *Server) applyAccessConfig(oldCfg, newCfg *config.Config) error {
 
 // UpdateClients publishes a complete update for standalone callers.
 func (s *Server) UpdateClients(cfg *config.Config) error {
-	return s.updateClientsWithLogCommit(cfg, nil)
+	return s.updateClientsWithCommit(cfg, nil)
 }
 
-// StageClients leaves log publication to the service transaction. Discard the
-// returned function on failure or rollback, including a failed credential sync.
+// StageClients leaves irreversible policy changes to the service transaction.
+// Discard the returned function on failure or rollback. Repeated or superseded
+// commits have no effect.
 func (s *Server) StageClients(cfg *config.Config) (func(), error) {
 	var commit func()
-	err := s.updateClientsWithLogCommit(cfg, &commit)
+	err := s.updateClientsWithCommit(cfg, &commit)
 	return commit, err
 }
 
-func (s *Server) updateClientsWithLogCommit(cfg *config.Config, pending *func()) error {
+func (s *Server) updateClientsWithCommit(cfg *config.Config, pending *func()) error {
 	if s == nil {
 		return errors.New("runtime configuration is unavailable")
 	}
@@ -72,7 +73,7 @@ func (s *Server) updateClientsWithLogCommit(cfg *config.Config, pending *func())
 	if errSnapshot != nil {
 		return fmt.Errorf("snapshot API server runtime configuration: %w", errSnapshot)
 	}
-	commitLogs, errLogs := s.prepareLogUpdate(oldCfg, runtimeCfg)
+	commitLogs, errLogs := s.prepareLogUpdate(s.committedPolicy, next)
 	if errLogs != nil {
 		return errLogs
 	}
@@ -91,30 +92,43 @@ func (s *Server) updateClientsWithLogCommit(cfg *config.Config, pending *func())
 		}
 		return errApply
 	}
-	// Preserve the current connection policy and log retention through all
-	// fallible steps. A disconnect or a retention purge cannot be rolled back.
-	s.applyRequestLogPolicy(oldCfg, runtimeCfg)
-	s.wsAuthEnabled.Store(runtimeCfg.WebsocketAuth)
-	if oldCfg != nil && s.wsAuthChanged != nil && oldCfg.WebsocketAuth != runtimeCfg.WebsocketAuth {
-		s.wsAuthChanged(oldCfg.WebsocketAuth, runtimeCfg.WebsocketAuth)
-	}
-	if commitLogs != nil {
-		if pending == nil {
-			commitLogs()
-		} else {
-			*pending = commitLogs
+	s.reloadBaseline = next
+	if pending == nil {
+		s.commitClientPolicy(next, commitLogs)
+	} else {
+		*pending = func() {
+			s.configUpdateMu.Lock()
+			defer s.configUpdateMu.Unlock()
+			s.commitClientPolicy(next, commitLogs)
 		}
 	}
-
-	s.publishManagementAvailability(runtimeCfg)
-	// Publish Live admission only after fallible configuration updates complete.
-	if s.codexLive != nil {
-		s.codexLive.UpdateConfig(runtimeCfg)
-	}
-
-	s.updateClientSources(runtimeCfg)
-	s.reloadBaseline = next
 	return nil
+}
+
+// Called under configUpdateMu. Do not start recording, evict data, disconnect
+// gateway clients or admit a new Live session under an uncommitted policy.
+func (s *Server) commitClientPolicy(next *config.Config, commitLogs func()) {
+	if next != s.reloadBaseline || next == s.committedPolicy {
+		return
+	}
+	old := s.committedPolicy
+	s.committedPolicy = next
+	s.applyRequestLogPolicy(old, next)
+	if old == nil || old.UsageStatisticsEnabled != next.UsageStatisticsEnabled {
+		s.usageRuntime.SetEnabled(next.UsageStatisticsEnabled)
+	}
+	s.wsAuthEnabled.Store(next.WebsocketAuth)
+	if old != nil && s.wsAuthChanged != nil && old.WebsocketAuth != next.WebsocketAuth {
+		s.wsAuthChanged(old.WebsocketAuth, next.WebsocketAuth)
+	}
+	if commitLogs != nil {
+		commitLogs()
+	}
+	s.publishManagementAvailability(next)
+	if s.codexLive != nil {
+		s.codexLive.UpdateConfig(next)
+	}
+	s.updateClientSources(next)
 }
 
 func (s *Server) applyRequestLogPolicy(oldCfg, runtimeCfg *config.Config) {
@@ -148,10 +162,6 @@ func (s *Server) applyRequestLogPolicy(oldCfg, runtimeCfg *config.Config) {
 // Called under configUpdateMu for both application and rollback. Restrict
 // this step to updates that can be undone by applying the previous snapshot.
 func (s *Server) applyClientChanges(oldCfg, runtimeCfg *config.Config) error {
-	if oldCfg == nil || oldCfg.UsageStatisticsEnabled != runtimeCfg.UsageStatisticsEnabled {
-		s.usageRuntime.SetEnabled(runtimeCfg.UsageStatisticsEnabled)
-	}
-
 	if oldCfg == nil || oldCfg.DisableCooling != runtimeCfg.DisableCooling {
 		auth.SetQuotaCooldownDisabled(runtimeCfg.DisableCooling)
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 )
@@ -284,4 +285,61 @@ func cloneReloadBaseline(t *testing.T, s *Server) *config.Config {
 		t.Fatalf("missing reload baseline: %v", err)
 	}
 	return snapshot
+}
+
+func TestStagedPolicyWaitsForCommitAndDiscardsSupersededUpdates(t *testing.T) {
+	owner := usage.NewRuntime(usage.NewRequestStatistics())
+	defer owner.Drain(t.Context())
+	s := newTestServerWithConfigAndOptions(t, nil, WithUsageRuntime(owner))
+	before := cloneReloadBaseline(t, s)
+	changed := *before
+	changed.RequestLog = true
+	changed.UsageStatisticsEnabled = true
+	changed.WebsocketAuth = true
+	var toggles, disconnects int
+	s.loggerToggle = func(bool) { toggles++ }
+	s.wsAuthChanged = func(bool, bool) { disconnects++ }
+	check := func(enabled bool, calls int) {
+		t.Helper()
+		if owner.Statistics().Enabled() != enabled || s.wsAuthEnabled.Load() != enabled || toggles != calls || disconnects != calls {
+			t.Fatalf("usage enabled=%v, gateway=%v, toggles=%d, disconnects=%d", owner.Statistics().Enabled(), s.wsAuthEnabled.Load(), toggles, disconnects)
+		}
+	}
+	check(false, 0)
+	stale, err := s.StageClients(&changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(false, 0)
+	if _, err = s.StageClients(before); err != nil {
+		t.Fatal(err)
+	}
+	if stale != nil {
+		stale()
+	}
+	check(false, 0)
+	// Two successive attempts requesting the same enabled setting cannot
+	// compare against a policy that never reached the commit boundary.
+	discarded, err := s.StageClients(&changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit, err := s.StageClients(&changed)
+	if err != nil || commit == nil {
+		t.Fatalf("missing publication: %v", err)
+	}
+	changed.WebsocketAuth = false
+	changed.UsageStatisticsEnabled = false
+	if discarded != nil {
+		discarded()
+	}
+	check(false, 0)
+	commit()
+	commit()
+	check(true, 1)
+	if err := s.UpdateClients(before); err != nil {
+		t.Fatal(err)
+	}
+	commit()
+	check(false, 2)
 }

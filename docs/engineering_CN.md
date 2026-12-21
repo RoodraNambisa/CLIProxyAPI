@@ -15,6 +15,7 @@
 
 ### 改动应放在哪里
 
+- 热更新需要区分可回退的准备工作和只能在提交后执行的操作。[服务事务](../sdk/cliproxy/service_reload.go)确认凭证同步和配置发布成功后，再[应用策略](../internal/api/server_reload.go)。请求写盘、统计开关、日志清理、网关断连及 Live 准入使用最后一次提交的版本作比较。新增操作要验证失败回退、重复提交和迟到回调。
 - 增加路由策略时，在[策略构造](../sdk/cliproxy/routing_selector.go)中解析有效设置。启动钩子、[热更新与回退](../sdk/cliproxy/service_reload.go)共用这些设置。无关配置变化保留选择器及会话绑定。构建依赖失败时，调用方应能用原管理器重试，见[启动失败用例](../sdk/cliproxy/builder_ownership_test.go)。
 - 增加模型能力时，先区分[内置目录](model-catalog_CN.md)、[凭证注册](../sdk/cliproxy/service_registration.go)和单次尝试的覆盖。目录刷新只通知涉及的提供商。执行器从本次尝试读取能力，管理接口按当前请求的管理器查询。不同凭证共用同一模型名时，分别测试协议转换和展示。
 - 增加异步任务时，说明谁发起、如何拒绝过期结果、谁停止接收和等待退出。例如[目录变更订阅](../internal/registry/model_refresh.go)把通知送到各个服务。关停只注销本实例并等待在途回调，不能在占用配置锁或凭证锁时等待。
