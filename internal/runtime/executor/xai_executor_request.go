@@ -131,7 +131,7 @@ func (e *XAIExecutor) prepareResponsesRequestTo(ctx context.Context, auth *clipr
 	}
 	body = sanitizeXAIResponsesBody(auth, body, baseModel, req)
 
-	sessionID, errSession := xaiResolveComposerSessionID(ctx, req, opts, baseModel)
+	sessionID, errSession := e.resolveComposerSessionID(ctx, req, opts, baseModel)
 	if errSession != nil {
 		return nil, errSession
 	}
@@ -329,7 +329,7 @@ func applyXAIChatHeaders(r *http.Request, auth *cliproxyauth.Auth, token string,
 	applyXAIHeaders(r, auth, token, stream, sessionID, configs...)
 }
 
-func xaiResolveComposerSessionID(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, baseModel string) (string, error) {
+func (e *XAIExecutor) resolveComposerSessionID(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, baseModel string) (string, error) {
 	if sessionID := xaiExecutionSessionID(req, opts); sessionID != "" {
 		return sessionID, nil
 	}
@@ -337,7 +337,7 @@ func xaiResolveComposerSessionID(ctx context.Context, req cliproxyexecutor.Reque
 		return "", nil
 	}
 	if sessionID := xaiClaudeCodeSessionID(req.Payload, opts.Headers); sessionID != "" {
-		return helps.CachedSessionID("xai-composer:" + baseModel + ":" + sessionID), nil
+		return e.clients.ComposerSessionID(ctx, req, opts, baseModel, sessionID), nil
 	}
 	return uuid.NewString(), nil
 }

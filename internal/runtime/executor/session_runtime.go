@@ -39,9 +39,7 @@ func (r *SessionRuntime) conversationCache() *cache.Conversations {
 
 // Claude uses the same service-owned search history as Responses.
 func (r *SessionRuntime) Claude(cfg *config.Config) *ClaudeExecutor {
-	e := NewClaudeExecutor(cfg)
-	e.clients = &r.clients
-	return e
+	return &ClaudeExecutor{cfg: cfg, clients: &r.clients}
 }
 
 // Antigravity preserves the caller's tool replay across upstream failover.
@@ -51,10 +49,14 @@ func (r *SessionRuntime) Antigravity(cfg *config.Config) *AntigravityExecutor {
 	return e
 }
 
+// Devin keeps a per-caller turn counter when an executor is reconfigured.
+func (r *SessionRuntime) Devin(cfg *config.Config) *DevinExecutor {
+	return &DevinExecutor{cfg: cfg, clients: &r.clients}
+}
+
 // XAI preserves ID mappings as well as sockets across configuration refreshes.
 func (r *SessionRuntime) XAI(cfg *config.Config) *XAIAutoExecutor {
-	e := NewXAIExecutor(cfg)
-	e.conversations = r.conversationCache()
+	e := &XAIExecutor{cfg: cfg, clients: &r.clients, conversations: r.conversationCache()}
 	return &XAIAutoExecutor{
 		httpExec:       e,
 		wsExec:         &XAIWebsocketsExecutor{XAIExecutor: e, store: &r.xai, idStore: &r.xaiIDs},

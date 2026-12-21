@@ -66,7 +66,7 @@ func (e *XAIExecutor) prepareChatRequest(ctx context.Context, auth *coreauth.Aut
 	if stream && !gjson.GetBytes(body, "stream_options.include_usage").Exists() {
 		body, _ = sjson.SetBytes(body, "stream_options.include_usage", true)
 	}
-	sessionID, err := xaiResolveComposerSessionID(ctx, req, opts, baseModel)
+	sessionID, err := e.resolveComposerSessionID(ctx, req, opts, baseModel)
 	if err != nil {
 		return nil, err
 	}

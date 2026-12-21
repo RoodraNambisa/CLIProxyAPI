@@ -2,20 +2,16 @@ package helps
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
-func resetUserIDCache() {
-	userIDCacheMu.Lock()
-	userIDCache = make(map[string]userIDCacheEntry)
-	userIDCacheMu.Unlock()
-}
-
 func TestCachedUserID_ReusesWithinTTL(t *testing.T) {
-	resetUserIDCache()
+	var c ClientSessions
+	defer c.Close()
 
-	first := CachedUserID("api-key-1")
-	second := CachedUserID("api-key-1")
+	first := c.CachedUserID("api-key-1")
+	second := c.CachedUserID("api-key-1")
 
 	if first == "" {
 		t.Fatal("expected generated user_id to be non-empty")
@@ -26,31 +22,23 @@ func TestCachedUserID_ReusesWithinTTL(t *testing.T) {
 }
 
 func TestCachedUserID_ExpiresAfterTTL(t *testing.T) {
-	resetUserIDCache()
-
-	expiredID := CachedUserID("api-key-expired")
-	cacheKey := userIDCacheKey("api-key-expired")
-	userIDCacheMu.Lock()
-	userIDCache[cacheKey] = userIDCacheEntry{
-		value:  expiredID,
-		expire: time.Now().Add(-time.Minute),
-	}
-	userIDCacheMu.Unlock()
-
-	newID := CachedUserID("api-key-expired")
-	if newID == expiredID {
-		t.Fatalf("expected expired user_id to be replaced, got %q", newID)
-	}
-	if newID == "" {
-		t.Fatal("expected regenerated user_id to be non-empty")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var c ClientSessions
+		defer c.Close()
+		first := c.CachedUserID("example")
+		time.Sleep(userIDTTL + time.Second)
+		if next := c.CachedUserID("example"); next == "" || next == first {
+			t.Fatal("expired value was retained")
+		}
+	})
 }
 
 func TestCachedUserID_IsScopedByAPIKey(t *testing.T) {
-	resetUserIDCache()
+	var c ClientSessions
+	defer c.Close()
 
-	first := CachedUserID("api-key-1")
-	second := CachedUserID("api-key-2")
+	first := c.CachedUserID("api-key-1")
+	second := c.CachedUserID("api-key-2")
 
 	if first == second {
 		t.Fatalf("expected different API keys to have different user_ids, got %q", first)
@@ -58,29 +46,18 @@ func TestCachedUserID_IsScopedByAPIKey(t *testing.T) {
 }
 
 func TestCachedUserID_RenewsTTLOnHit(t *testing.T) {
-	resetUserIDCache()
-
-	key := "api-key-renew"
-	id := CachedUserID(key)
-	cacheKey := userIDCacheKey(key)
-
-	soon := time.Now()
-	userIDCacheMu.Lock()
-	userIDCache[cacheKey] = userIDCacheEntry{
-		value:  id,
-		expire: soon.Add(2 * time.Second),
-	}
-	userIDCacheMu.Unlock()
-
-	if refreshed := CachedUserID(key); refreshed != id {
-		t.Fatalf("expected cached user_id to be reused before expiry, got %q", refreshed)
-	}
-
-	userIDCacheMu.RLock()
-	entry := userIDCache[cacheKey]
-	userIDCacheMu.RUnlock()
-
-	if entry.expire.Sub(soon) < 30*time.Minute {
-		t.Fatalf("expected TTL to renew, got %v remaining", entry.expire.Sub(soon))
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var owner ClientSessions
+		defer owner.Close()
+		const key = "example"
+		id := owner.CachedUserID(key)
+		time.Sleep(userIDTTL - time.Minute)
+		if owner.CachedUserID(key) != id {
+			t.Fatal("expired before TTL")
+		}
+		time.Sleep(30 * time.Minute)
+		if owner.CachedUserID(key) != id {
+			t.Fatal("cache hit did not extend retention")
+		}
+	})
 }

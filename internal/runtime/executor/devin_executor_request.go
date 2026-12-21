@@ -66,7 +66,7 @@ func (e *DevinExecutor) prepareDevinHTTPRequest(ctx context.Context, auth *clipr
 	helps.RestoreDevinToolCallIDs(prompts)
 	var matcher *helps.SensitiveWordMatcher
 
-	protoBytes := helps.BuildDevinGetChatMessageRequest(
+	protoBytes := e.clients.DevinConversation(ctx, req, opts).BuildDevinGetChatMessageRequest(
 		apiKey,
 		deviceSeed,
 		chatModelUID,

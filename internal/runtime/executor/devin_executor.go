@@ -23,13 +23,15 @@ import (
 
 // DevinExecutor executes requests against the Codeium/Devin Connect-RPC backend.
 type DevinExecutor struct {
-	cfg *config.Config
+	clients *helps.ClientSessions
+	cfg     *config.Config
 }
 
 // NewDevinExecutor creates a new Devin executor instance.
 func NewDevinExecutor(cfg *config.Config) *DevinExecutor {
 	return &DevinExecutor{
-		cfg: cfg,
+		clients: &helps.ClientSessions{},
+		cfg:     cfg,
 	}
 }
 

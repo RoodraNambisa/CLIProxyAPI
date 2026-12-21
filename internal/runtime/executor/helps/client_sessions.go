@@ -14,6 +14,7 @@ import (
 // ClientSessions keeps client-visible continuity inside one service. It may
 // be shared by successive executor configurations. A zero value is ready.
 type ClientSessions struct {
+	transient    clientHistory
 	prompts      sessionValueCache
 	instructions sessionValueCache
 	results      sessionValueCache
@@ -32,6 +33,7 @@ func (s *ClientSessions) Close() {
 	if s == nil {
 		return
 	}
+	s.history().close()
 	s.prompts.close()
 	s.instructions.close()
 	s.results.close()

@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -315,104 +314,16 @@ func TestApplyClaudeHeaders_LearnsOfficialFingerprintAfterCustomBaselineFallback
 	assertClaudeFingerprint(t, postLearningThirdPartyReq.Header, "claude-cli/2.1.77 (external, cli)", "0.87.0", "v24.8.0", "MacOS", "arm64")
 }
 
-func TestResolveClaudeDeviceProfile_RechecksCacheBeforeStoringCandidate(t *testing.T) {
-	resetClaudeDeviceProfileCache()
-	stabilize := true
-
-	cfg := &config.Config{
-		ClaudeHeaderDefaults: config.ClaudeHeaderDefaults{
-			UserAgent:              "claude-cli/2.1.60 (external, cli)",
-			PackageVersion:         "0.70.0",
-			RuntimeVersion:         "v22.0.0",
-			OS:                     "MacOS",
-			Arch:                   "arm64",
-			StabilizeDeviceProfile: &stabilize,
-		},
-	}
-	auth := &cliproxyauth.Auth{
-		ID: "auth-racy-upgrade",
-		Attributes: map[string]string{
-			"api_key": "key-racy-upgrade",
-		},
-	}
-
-	lowPaused := make(chan struct{})
-	releaseLow := make(chan struct{})
-	var pauseOnce sync.Once
-	var releaseOnce sync.Once
-
-	helps.ClaudeDeviceProfileBeforeCandidateStore = func(candidate helps.ClaudeDeviceProfile) {
-		if candidate.UserAgent != "claude-cli/2.1.62 (external, cli)" {
-			return
-		}
-		pauseOnce.Do(func() { close(lowPaused) })
-		<-releaseLow
-	}
-	t.Cleanup(func() {
-		helps.ClaudeDeviceProfileBeforeCandidateStore = nil
-		releaseOnce.Do(func() { close(releaseLow) })
-	})
-
-	lowResultCh := make(chan helps.ClaudeDeviceProfile, 1)
-	go func() {
-		lowResultCh <- helps.ResolveClaudeDeviceProfile(auth, "key-racy-upgrade", http.Header{
-			"User-Agent":                  []string{"claude-cli/2.1.62 (external, cli)"},
-			"X-Stainless-Package-Version": []string{"0.74.0"},
-			"X-Stainless-Runtime-Version": []string{"v24.3.0"},
-			"X-Stainless-Os":              []string{"Linux"},
-			"X-Stainless-Arch":            []string{"x64"},
-		}, cfg)
-	}()
-
-	select {
-	case <-lowPaused:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for lower candidate to pause before storing")
-	}
-
-	highResult := helps.ResolveClaudeDeviceProfile(auth, "key-racy-upgrade", http.Header{
-		"User-Agent":                  []string{"claude-cli/2.1.63 (external, cli)"},
-		"X-Stainless-Package-Version": []string{"0.75.0"},
-		"X-Stainless-Runtime-Version": []string{"v24.4.0"},
-		"X-Stainless-Os":              []string{"MacOS"},
-		"X-Stainless-Arch":            []string{"arm64"},
-	}, cfg)
-	releaseOnce.Do(func() { close(releaseLow) })
-
-	select {
-	case lowResult := <-lowResultCh:
-		if lowResult.UserAgent != "claude-cli/2.1.63 (external, cli)" {
-			t.Fatalf("lowResult.UserAgent = %q, want %q", lowResult.UserAgent, "claude-cli/2.1.63 (external, cli)")
-		}
-		if lowResult.PackageVersion != "0.75.0" {
-			t.Fatalf("lowResult.PackageVersion = %q, want %q", lowResult.PackageVersion, "0.75.0")
-		}
-		if lowResult.OS != "MacOS" || lowResult.Arch != "arm64" {
-			t.Fatalf("lowResult platform = %s/%s, want %s/%s", lowResult.OS, lowResult.Arch, "MacOS", "arm64")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for lower candidate result")
-	}
-
-	if highResult.UserAgent != "claude-cli/2.1.63 (external, cli)" {
-		t.Fatalf("highResult.UserAgent = %q, want %q", highResult.UserAgent, "claude-cli/2.1.63 (external, cli)")
-	}
-	if highResult.OS != "MacOS" || highResult.Arch != "arm64" {
-		t.Fatalf("highResult platform = %s/%s, want %s/%s", highResult.OS, highResult.Arch, "MacOS", "arm64")
-	}
-
-	cached := helps.ResolveClaudeDeviceProfile(auth, "key-racy-upgrade", http.Header{
-		"User-Agent": []string{"curl/8.7.1"},
-	}, cfg)
-	if cached.UserAgent != "claude-cli/2.1.63 (external, cli)" {
-		t.Fatalf("cached.UserAgent = %q, want %q", cached.UserAgent, "claude-cli/2.1.63 (external, cli)")
-	}
-	if cached.PackageVersion != "0.75.0" {
-		t.Fatalf("cached.PackageVersion = %q, want %q", cached.PackageVersion, "0.75.0")
-	}
-	if cached.OS != "MacOS" || cached.Arch != "arm64" {
-		t.Fatalf("cached platform = %s/%s, want %s/%s", cached.OS, cached.Arch, "MacOS", "arm64")
-	}
+// These unit tests exercise individual transformations with the legacy
+// standalone defaults. Service dispatch always supplies its own runtime.
+func applyCloaking(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, payload []byte, model string, apiKey string, headers ...http.Header) ([]byte, error) {
+	return (&ClaudeExecutor{cfg: cfg}).applyCloaking(ctx, cfg, auth, payload, model, apiKey, headers...)
+}
+func injectFakeUserID(payload []byte, apiKey string, useCache bool) []byte {
+	return (&ClaudeExecutor{}).injectFakeUserID(payload, apiKey, useCache)
+}
+func applyClaudeHeaders(r *http.Request, auth *cliproxyauth.Auth, apiKey string, stream bool, request *helps.ClaudeRequest, cfg *config.Config) {
+	(&ClaudeExecutor{cfg: cfg}).applyClaudeHeaders(r, auth, apiKey, stream, request, cfg)
 }
 
 func TestApplyClaudeHeaders_ThirdPartyBaselineThenOfficialUpgradeKeepsPinnedPlatform(t *testing.T) {

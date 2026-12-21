@@ -87,13 +87,14 @@ const (
 
 // XAIExecutor is an executor for xAI Grok's Responses API.
 type XAIExecutor struct {
+	clients       *helps.ClientSessions
 	conversations *cache.Conversations
 	cfg           *config.Config
 }
 
 // NewXAIExecutor creates a new xAI executor.
 func NewXAIExecutor(cfg *config.Config) *XAIExecutor {
-	return &XAIExecutor{cfg: cfg}
+	return &XAIExecutor{cfg: cfg, clients: &helps.ClientSessions{}}
 }
 
 // PreviewHeaders runs the normal request composer without acquiring credentials

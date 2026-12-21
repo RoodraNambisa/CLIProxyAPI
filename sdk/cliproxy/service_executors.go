@@ -130,7 +130,7 @@ func (s *Service) bindProviderExecutor(target providerBinding, authID string, fo
 		s.coreManager.RegisterExecutorIfTypeChanged(executor.NewCopilotExecutor(cfg))
 	case "devin":
 		registry.EnableDevinDiscovery()
-		s.coreManager.RegisterExecutor(executor.NewDevinExecutor(cfg))
+		s.coreManager.RegisterExecutor(s.providerSessions.Devin(cfg))
 	case "kimi":
 		s.coreManager.RegisterExecutor(executor.NewKimiExecutor(cfg))
 	case "meta":

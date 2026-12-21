@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -23,17 +22,10 @@ const (
 	defaultClaudeFingerprintOS             = "MacOS"
 	defaultClaudeFingerprintArch           = "arm64"
 	claudeDeviceProfileTTL                 = 7 * 24 * time.Hour
-	claudeDeviceProfileCleanupPeriod       = time.Hour
 )
 
 var (
 	claudeCLIVersionPattern = regexp.MustCompile(`^claude-cli/(\d+)\.(\d+)\.(\d+)`)
-
-	claudeDeviceProfileCache            = make(map[string]claudeDeviceProfileCacheEntry)
-	claudeDeviceProfileCacheMu          sync.RWMutex
-	claudeDeviceProfileCacheCleanupOnce sync.Once
-
-	ClaudeDeviceProfileBeforeCandidateStore func(ClaudeDeviceProfile)
 )
 
 type claudeCLIVersion struct {
@@ -74,11 +66,6 @@ type ClaudeDeviceProfile struct {
 	hasVersion     bool
 }
 
-type claudeDeviceProfileCacheEntry struct {
-	profile ClaudeDeviceProfile
-	expire  time.Time
-}
-
 func ClaudeDeviceProfileStabilizationEnabled(cfg *config.Config) bool {
 	if cfg == nil || cfg.ClaudeHeaderDefaults.StabilizeDeviceProfile == nil {
 		return false
@@ -87,9 +74,7 @@ func ClaudeDeviceProfileStabilizationEnabled(cfg *config.Config) bool {
 }
 
 func ResetClaudeDeviceProfileCache() {
-	claudeDeviceProfileCacheMu.Lock()
-	claudeDeviceProfileCache = make(map[string]claudeDeviceProfileCacheEntry)
-	claudeDeviceProfileCacheMu.Unlock()
+	standaloneClients.history().profiles.Clear()
 }
 
 func MapStainlessOS() string {
@@ -257,32 +242,21 @@ func claudeDeviceProfileCacheKey(auth *cliproxyauth.Auth, apiKey string) string 
 	return hex.EncodeToString(sum[:])
 }
 
-func startClaudeDeviceProfileCacheCleanup() {
-	go func() {
-		ticker := time.NewTicker(claudeDeviceProfileCleanupPeriod)
-		defer ticker.Stop()
-		for range ticker.C {
-			purgeExpiredClaudeDeviceProfiles()
-		}
-	}()
+func (s *ClientSessions) ResolveClaudeDeviceProfile(auth *cliproxyauth.Auth, apiKey string, headers http.Header, cfg *config.Config) ClaudeDeviceProfile {
+	return s.selectProfile(prepareProfile(auth, apiKey, headers, cfg))
 }
 
-func purgeExpiredClaudeDeviceProfiles() {
-	now := time.Now()
-	claudeDeviceProfileCacheMu.Lock()
-	for key, entry := range claudeDeviceProfileCache {
-		if !entry.expire.After(now) {
-			delete(claudeDeviceProfileCache, key)
-		}
-	}
-	claudeDeviceProfileCacheMu.Unlock()
+// Resolve request-local values outside the cache lock. Choose the cached
+// value atomically so an earlier read cannot overwrite a later update.
+type profileChoice struct {
+	key                 string
+	baseline            ClaudeDeviceProfile
+	candidate           ClaudeDeviceProfile
+	local, hasCandidate bool
 }
 
-func ResolveClaudeDeviceProfile(auth *cliproxyauth.Auth, apiKey string, headers http.Header, cfg *config.Config) ClaudeDeviceProfile {
-	claudeDeviceProfileCacheCleanupOnce.Do(startClaudeDeviceProfileCacheCleanup)
-
+func prepareProfile(auth *cliproxyauth.Auth, apiKey string, headers http.Header, cfg *config.Config) profileChoice {
 	cacheKey := claudeDeviceProfileCacheKey(auth, apiKey)
-	now := time.Now()
 	baseline := defaultClaudeDeviceProfile(cfg)
 	candidate, hasCandidate := extractClaudeDeviceProfile(headers, cfg)
 	if hasCandidate {
@@ -290,58 +264,32 @@ func ResolveClaudeDeviceProfile(auth *cliproxyauth.Auth, apiKey string, headers 
 		// Keep the software version and entrypoint paired with this request's
 		// original body. Request-specific UA fields must not enter the shared cache.
 		if _, _, ok := claudeCodeClient(candidate.UserAgent); ok {
-			return candidate
+			return profileChoice{candidate: candidate, local: true}
 		}
 	}
 	if hasCandidate && !shouldUpgradeClaudeDeviceProfile(candidate, baseline) {
 		hasCandidate = false
 	}
 
-	claudeDeviceProfileCacheMu.RLock()
-	entry, hasCached := claudeDeviceProfileCache[cacheKey]
-	cachedValid := hasCached && entry.expire.After(now) && entry.profile.UserAgent != ""
-	claudeDeviceProfileCacheMu.RUnlock()
+	return profileChoice{key: cacheKey, baseline: baseline, candidate: candidate, hasCandidate: hasCandidate}
+}
 
-	if hasCandidate {
-		if ClaudeDeviceProfileBeforeCandidateStore != nil {
-			ClaudeDeviceProfileBeforeCandidateStore(candidate)
-		}
-
-		claudeDeviceProfileCacheMu.Lock()
-		entry, hasCached = claudeDeviceProfileCache[cacheKey]
-		cachedValid = hasCached && entry.expire.After(now) && entry.profile.UserAgent != ""
-		if cachedValid {
-			entry.profile = normalizeClaudeDeviceProfile(entry.profile, baseline)
-		}
-		if cachedValid && !shouldUpgradeClaudeDeviceProfile(candidate, entry.profile) {
-			entry.expire = now.Add(claudeDeviceProfileTTL)
-			claudeDeviceProfileCache[cacheKey] = entry
-			claudeDeviceProfileCacheMu.Unlock()
-			return entry.profile
-		}
-
-		claudeDeviceProfileCache[cacheKey] = claudeDeviceProfileCacheEntry{
-			profile: candidate,
-			expire:  now.Add(claudeDeviceProfileTTL),
-		}
-		claudeDeviceProfileCacheMu.Unlock()
-		return candidate
+func (s *ClientSessions) selectProfile(choice profileChoice) ClaudeDeviceProfile {
+	if choice.local {
+		return choice.candidate
 	}
-
-	if cachedValid {
-		claudeDeviceProfileCacheMu.Lock()
-		entry = claudeDeviceProfileCache[cacheKey]
-		if entry.expire.After(now) && entry.profile.UserAgent != "" {
-			entry.profile = normalizeClaudeDeviceProfile(entry.profile, baseline)
-			entry.expire = now.Add(claudeDeviceProfileTTL)
-			claudeDeviceProfileCache[cacheKey] = entry
-			claudeDeviceProfileCacheMu.Unlock()
-			return entry.profile
+	return s.history().profiles.Update(choice.key, func(current ClaudeDeviceProfile, found bool) (ClaudeDeviceProfile, int64) {
+		if found {
+			current = normalizeClaudeDeviceProfile(current, choice.baseline)
 		}
-		claudeDeviceProfileCacheMu.Unlock()
-	}
-
-	return baseline
+		if choice.hasCandidate && (!found || shouldUpgradeClaudeDeviceProfile(choice.candidate, current)) {
+			current = choice.candidate
+		} else if !found {
+			return choice.baseline, 0
+		}
+		size := len(current.UserAgent) + len(current.PackageVersion) + len(current.RuntimeVersion) + len(current.OS) + len(current.Arch)
+		return current, int64(size)
+	})
 }
 
 func ApplyClaudeDeviceProfileHeaders(r *http.Request, profile ClaudeDeviceProfile) {

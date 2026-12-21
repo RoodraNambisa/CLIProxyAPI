@@ -1,92 +1,103 @@
 package helps
 
 import (
+	"context"
 	"crypto/sha256"
-	"encoding/hex"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
-type sessionIDCacheEntry struct {
-	value  string
-	expire time.Time
+const sessionIDTTL = time.Hour
+const maxClientSessions = 16384
+
+// Short-lived continuity data belongs to the same service as the sockets.
+// Keep only fixed-size lookup keys. No request or account material is held.
+type clientHistory struct {
+	users    *cache.IdleLRU[string]
+	profiles *cache.IdleLRU[ClaudeDeviceProfile]
+	once     sync.Once
+	sessions *cache.IdleLRU[string]
+	turns    *cache.IdleLRU[uint64]
 }
 
-var (
-	sessionIDCache            = make(map[string]sessionIDCacheEntry)
-	sessionIDCacheMu          sync.RWMutex
-	sessionIDCacheCleanupOnce sync.Once
-)
+func (s *ClientSessions) history() *clientHistory {
+	h := &s.owner().transient
+	h.once.Do(func() {
+		h.users = cache.NewIdleLRU[string](userIDTTL, maxClientSessions, 4<<20)
+		h.profiles = cache.NewIdleLRU[ClaudeDeviceProfile](claudeDeviceProfileTTL, 4096, 4<<20)
+		h.sessions = cache.NewIdleLRU[string](sessionIDTTL, maxClientSessions, maxClientSessions*64)
+		h.turns = cache.NewIdleLRU[uint64](0, defaultMaxSessionTurnCounters, defaultMaxSessionTurnCounters)
+	})
+	return h
+}
 
-const (
-	sessionIDTTL                = time.Hour
-	sessionIDCacheCleanupPeriod = 15 * time.Minute
-)
+func (h *clientHistory) close() {
+	h.users.Close()
+	h.profiles.Close()
+	h.sessions.Close()
+	h.turns.Close()
+}
 
-func startSessionIDCacheCleanup() {
-	go func() {
-		ticker := time.NewTicker(sessionIDCacheCleanupPeriod)
-		defer ticker.Stop()
-		for range ticker.C {
-			purgeExpiredSessionIDs()
+func historyKey(namespace, owner, value string) string {
+	digest := sha256.New()
+	for _, part := range []string{namespace, owner, value} {
+		var size [20]byte
+		digest.Write(strconv.AppendInt(size[:0], int64(len(part)), 10))
+		digest.Write([]byte{':'})
+		digest.Write([]byte(part))
+	}
+	var result [32]byte
+	return string(digest.Sum(result[:0]))
+}
+
+func stableSessionID(store *cache.IdleLRU[string], key string, create func() string) string {
+	if v, ok := store.Get(key); ok {
+		return v
+	}
+	candidate := create()
+	return store.Update(key, func(v string, found bool) (string, int64) {
+		if !found {
+			v = candidate
 		}
-	}()
+		return v, int64(len(v))
+	})
 }
 
-func purgeExpiredSessionIDs() {
-	now := time.Now()
-	sessionIDCacheMu.Lock()
-	for key, entry := range sessionIDCache {
-		if !entry.expire.After(now) {
-			delete(sessionIDCache, key)
-		}
+func (s *ClientSessions) CachedSessionID(scope string) string {
+	if scope == "" {
+		return uuid.NewString()
 	}
-	sessionIDCacheMu.Unlock()
+	return stableSessionID(s.history().sessions, historyKey("session", "", scope), uuid.NewString)
 }
 
-func sessionIDCacheKey(apiKey string) string {
-	sum := sha256.Sum256([]byte(apiKey))
-	return hex.EncodeToString(sum[:])
+func (s *ClientSessions) ComposerSessionID(ctx context.Context, req core.Request, opts core.Options, model, id string) string {
+	return stableSessionID(s.history().sessions, historyKey(model, explicitCaller(ctx, req, opts), id), uuid.NewString)
 }
 
-// CachedSessionID returns a stable session UUID per apiKey, refreshing the TTL on each access.
-func CachedSessionID(apiKey string) string {
-	if apiKey == "" {
-		return uuid.New().String()
+// turn is zero-based and advances only this caller's conversation. The
+// upstream session ID is unmodified; this key never goes on the wire.
+func (s *ClientSessions) turn(owner, sessionID string) int {
+	id := strings.TrimSpace(sessionID)
+	if id == "" {
+		return 0
 	}
+	next := s.history().turns.Update(historyKey("turn", owner, id), func(total uint64, _ bool) (uint64, int64) { return total + 1, 1 })
+	return int(next - 1)
+}
 
-	sessionIDCacheCleanupOnce.Do(startSessionIDCacheCleanup)
+// DevinConversation carries the counter owner through encoding without
+// retaining headers, credentials or the request payload.
+type DevinConversation struct {
+	sessions *ClientSessions
+	caller   string
+}
 
-	key := sessionIDCacheKey(apiKey)
-	now := time.Now()
-
-	sessionIDCacheMu.RLock()
-	entry, ok := sessionIDCache[key]
-	valid := ok && entry.value != "" && entry.expire.After(now)
-	sessionIDCacheMu.RUnlock()
-	if valid {
-		sessionIDCacheMu.Lock()
-		entry = sessionIDCache[key]
-		if entry.value != "" && entry.expire.After(now) {
-			entry.expire = now.Add(sessionIDTTL)
-			sessionIDCache[key] = entry
-			sessionIDCacheMu.Unlock()
-			return entry.value
-		}
-		sessionIDCacheMu.Unlock()
-	}
-
-	newID := uuid.New().String()
-
-	sessionIDCacheMu.Lock()
-	entry, ok = sessionIDCache[key]
-	if !ok || entry.value == "" || !entry.expire.After(now) {
-		entry.value = newID
-	}
-	entry.expire = now.Add(sessionIDTTL)
-	sessionIDCache[key] = entry
-	sessionIDCacheMu.Unlock()
-	return entry.value
+func (s *ClientSessions) DevinConversation(ctx context.Context, req core.Request, opts core.Options) DevinConversation {
+	return DevinConversation{sessions: s, caller: historyKey("devin", "", explicitCaller(ctx, req, opts))}
 }

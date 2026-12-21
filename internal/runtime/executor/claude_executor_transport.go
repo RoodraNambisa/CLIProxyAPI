@@ -77,7 +77,7 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
 	httpReq.ContentLength = int64(bodyReader.Len())
 	req.Payload = nil
 	opts.OriginalRequest = nil
-	applyClaudeHeaders(httpReq, auth, apiKey, false, &helps.ClaudeRequest{Headers: incoming, Body: body, Betas: extraBetas}, e.cfg)
+	e.applyClaudeHeaders(httpReq, auth, apiKey, false, &helps.ClaudeRequest{Headers: incoming, Body: body, Betas: extraBetas}, e.cfg)
 	var authID, authLabel, authType, authValue string
 	if auth != nil {
 		authID = auth.ID
@@ -346,7 +346,7 @@ func decodeResponseBody(body io.ReadCloser, contentEncoding string) (io.ReadClos
 	return body, nil
 }
 
-func applyClaudeHeaders(r *http.Request, auth *cliproxyauth.Auth, apiKey string, stream bool, request *helps.ClaudeRequest, cfg *config.Config) {
+func (e *ClaudeExecutor) applyClaudeHeaders(r *http.Request, auth *cliproxyauth.Auth, apiKey string, stream bool, request *helps.ClaudeRequest, cfg *config.Config) {
 	hdrDefault := func(cfgVal, fallback string) string {
 		if cfgVal != "" {
 			return cfgVal
@@ -376,7 +376,7 @@ func applyClaudeHeaders(r *http.Request, auth *cliproxyauth.Auth, apiKey string,
 	stabilizeDeviceProfile := helps.ClaudeDeviceProfileStabilizationEnabled(cfg)
 	var deviceProfile helps.ClaudeDeviceProfile
 	if stabilizeDeviceProfile {
-		deviceProfile = helps.ResolveClaudeDeviceProfile(auth, apiKey, incoming, cfg)
+		deviceProfile = e.clients.ResolveClaudeDeviceProfile(auth, apiKey, incoming, cfg)
 	}
 
 	countTokens := r.URL != nil && strings.HasSuffix(r.URL.Path, "/count_tokens")
@@ -393,7 +393,7 @@ func applyClaudeHeaders(r *http.Request, auth *cliproxyauth.Auth, apiKey string,
 	misc.EnsureHeader(r.Header, incoming, "X-Stainless-Lang", "js")
 	misc.EnsureHeader(r.Header, incoming, "X-Stainless-Timeout", hdrDefault(hd.Timeout, "600"))
 	// Session ID: stable per auth/apiKey, matches Claude Code's X-Claude-Code-Session-Id header.
-	misc.EnsureHeader(r.Header, incoming, "X-Claude-Code-Session-Id", helps.CachedSessionID(apiKey))
+	misc.EnsureHeader(r.Header, incoming, "X-Claude-Code-Session-Id", e.clients.CachedSessionID(apiKey))
 	// Per-request UUID, matches Claude Code's x-client-request-id for first-party API.
 	if isAnthropicBase {
 		misc.EnsureHeader(r.Header, incoming, "x-client-request-id", uuid.New().String())

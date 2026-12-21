@@ -12,10 +12,8 @@ import (
 	"math"
 	"runtime"
 	"strings"
-	"sync/atomic"
 
 	"github.com/google/uuid"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"google.golang.org/protobuf/encoding/protowire"
 )
@@ -161,27 +159,14 @@ func GenerateDevinSentryTrace() string {
 
 const defaultMaxSessionTurnCounters = 5000
 
-var sessionTurnLRU = cache.NewBoundedLRU[string, *atomic.Uint64](defaultMaxSessionTurnCounters, nil)
-
-// NextDevinSessionTurnIndex returns the next 0-based request ordinal for a session (Field 15.2).
-// In native devin-cli, the counter is process-scoped per session:
-// First request in a session returns 0 (which is omitted on the wire).
-// Subsequent requests return 1, 2, 3... monotonically.
+// NextDevinSessionTurnIndex is the legacy standalone counter.
 func NextDevinSessionTurnIndex(sessionID string) int {
-	cleanID := strings.TrimSpace(sessionID)
-	if cleanID == "" {
-		return 0
-	}
-
-	counter := sessionTurnLRU.GetOrAdd(cleanID, func() *atomic.Uint64 {
-		return &atomic.Uint64{}
-	})
-	return int(counter.Add(1) - 1)
+	return standaloneClients.turn("", sessionID)
 }
 
-// ResetDevinSessionTurnIndex clears the session counter (used for testing or explicit session reset).
+// ResetDevinSessionTurnIndex clears one standalone session.
 func ResetDevinSessionTurnIndex(sessionID string) {
-	sessionTurnLRU.Delete(strings.TrimSpace(sessionID))
+	standaloneClients.history().turns.Delete(historyKey("turn", "", strings.TrimSpace(sessionID)))
 }
 
 // WrapConnectEnvelope wraps raw payload bytes into a standard 5-byte Connect envelope:
@@ -281,6 +266,22 @@ func BuildDevinClientMetadataBytes(sessionToken, deviceSeed, osName string) []by
 
 // BuildDevinGetChatMessageRequest encodes an entire GetChatMessageRequest protobuf payload.
 func BuildDevinGetChatMessageRequest(
+	sessionToken string,
+	deviceSeed string,
+	chatModelUID string,
+	systemPrompt string,
+	prompts []DevinPrompt,
+	tools []DevinTool,
+	temperature *float64,
+	maxTokens int,
+	sessionID string,
+	cascadeID string,
+	matcher *SensitiveWordMatcher,
+) []byte {
+	return (DevinConversation{}).BuildDevinGetChatMessageRequest(sessionToken, deviceSeed, chatModelUID, systemPrompt, prompts, tools, temperature, maxTokens, sessionID, cascadeID, matcher)
+}
+
+func (conversation DevinConversation) BuildDevinGetChatMessageRequest(
 	sessionToken string,
 	deviceSeed string,
 	chatModelUID string,
@@ -475,7 +476,7 @@ func BuildDevinGetChatMessageRequest(
 	// Field 2: turnIndex (per-session request ordinal, omitted when 0)
 	// Field 3: 4 (varint)
 	// Field 4: 14 (emitted conditionally on user-turn boundaries)
-	turnIndex := NextDevinSessionTurnIndex(sessionID)
+	turnIndex := conversation.sessions.turn(conversation.caller, sessionID)
 
 	var f15Bytes []byte
 	f15Bytes = protowire.AppendTag(f15Bytes, 1, protowire.BytesType)

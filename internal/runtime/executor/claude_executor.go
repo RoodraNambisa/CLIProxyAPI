@@ -69,7 +69,9 @@ var oauthToolsToRemove = map[string]bool{}
 // omit max_tokens. Prefer registered model metadata before using a fallback.
 const defaultModelMaxTokens = 1024
 
-func NewClaudeExecutor(cfg *config.Config) *ClaudeExecutor { return &ClaudeExecutor{cfg: cfg} }
+func NewClaudeExecutor(cfg *config.Config) *ClaudeExecutor {
+	return &ClaudeExecutor{cfg: cfg, clients: &helps.ClientSessions{}}
+}
 
 func (e *ClaudeExecutor) Identifier() string { return "claude" }
 
@@ -161,7 +163,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	// Apply cloaking (system prompt injection, fake user ID, sensitive word obfuscation)
 	// based on client type and configuration.
 	incoming := helps.ClaudeRequestHeaders(ctx, opts.Headers)
-	body, err = applyCloaking(ctx, e.cfg, auth, body, baseModel, apiKey, incoming)
+	body, err = e.applyCloaking(ctx, e.cfg, auth, body, baseModel, apiKey, incoming)
 	if err != nil {
 		return resp, err
 	}
@@ -229,7 +231,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	bodyForTranslation = nil
 	req.Payload = nil
 	opts.OriginalRequest = nil
-	applyClaudeHeaders(httpReq, auth, apiKey, false, &helps.ClaudeRequest{Headers: incoming, Body: bodyForUpstream, Betas: extraBetas}, e.cfg)
+	e.applyClaudeHeaders(httpReq, auth, apiKey, false, &helps.ClaudeRequest{Headers: incoming, Body: bodyForUpstream, Betas: extraBetas}, e.cfg)
 	var authID, authLabel, authType, authValue string
 	if auth != nil {
 		authID = auth.ID
@@ -354,7 +356,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	// Apply cloaking (system prompt injection, fake user ID, sensitive word obfuscation)
 	// based on client type and configuration.
 	incoming := helps.ClaudeRequestHeaders(ctx, opts.Headers)
-	body, err = applyCloaking(ctx, e.cfg, auth, body, baseModel, apiKey, incoming)
+	body, err = e.applyCloaking(ctx, e.cfg, auth, body, baseModel, apiKey, incoming)
 	if err != nil {
 		return nil, err
 	}
@@ -420,7 +422,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	bodyForTranslation = nil
 	req.Payload = nil
 	opts.OriginalRequest = nil
-	applyClaudeHeaders(httpReq, auth, apiKey, true, &helps.ClaudeRequest{Headers: incoming, Body: bodyForUpstream, Betas: extraBetas}, e.cfg)
+	e.applyClaudeHeaders(httpReq, auth, apiKey, true, &helps.ClaudeRequest{Headers: incoming, Body: bodyForUpstream, Betas: extraBetas}, e.cfg)
 	var authID, authLabel, authType, authValue string
 	if auth != nil {
 		authID = auth.ID
