@@ -19,11 +19,18 @@ func (m *Manager) AuthRequestLimitSummary(auth *Auth) RequestLimitSummary {
 }
 
 func (m *Manager) authRequestLimits(auth *Auth) (RequestLimitSummary, authRequestLimitPolicy) {
+	var s *authScheduler
+	if m != nil {
+		s = m.scheduler
+	}
+	return s.requestLimits(auth)
+}
+
+func (s *authScheduler) requestLimits(auth *Auth) (RequestLimitSummary, authRequestLimitPolicy) {
 	result := RequestLimitSummary{WindowMinutes: 1, Source: "global", ConcurrencySource: "global", Priority: authPriority(auth)}
-	if m == nil || m.scheduler == nil {
+	if s == nil {
 		return result, authRequestLimitPolicy{windowMinutes: 1}
 	}
-	s := m.scheduler
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	policy, matches := s.resolveRequestLimitsLocked(auth, result.Priority)

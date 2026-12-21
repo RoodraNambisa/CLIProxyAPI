@@ -30,7 +30,7 @@ type OAuthModelAliasResult struct {
 	OriginalAlias string
 }
 
-func (m modelResolver) oauthModelAliasMayRewrite(provider, requestedModel string) bool {
+func (m modelLookup) oauthModelAliasMayRewrite(provider, requestedModel string) bool {
 	if m.snapshot == nil {
 		return false
 	}
@@ -115,7 +115,7 @@ func (m *Manager) SetOAuthModelAlias(aliases map[string][]internalconfig.OAuthMo
 
 // applyOAuthModelAlias resolves the upstream model from OAuth model alias.
 // If an alias exists, the returned model is the upstream model.
-func (m modelResolver) applyOAuthModelAlias(auth *Auth, requestedModel string) string {
+func (m modelLookup) applyOAuthModelAlias(auth *Auth, requestedModel string) string {
 	upstreamModel := m.resolveOAuthUpstreamModel(auth, requestedModel)
 	if upstreamModel == "" {
 		return requestedModel
@@ -277,11 +277,11 @@ func resolveModelAliasResultFromConfigModels(requestedModel string, models []mod
 // If the requested model contains a thinking suffix (e.g., "gemini-2.5-pro(8192)"),
 // the suffix is preserved in the returned model name. However, if the alias's
 // original name already contains a suffix, the config suffix takes priority.
-func (m modelResolver) resolveOAuthUpstreamModel(auth *Auth, requestedModel string) string {
+func (m modelLookup) resolveOAuthUpstreamModel(auth *Auth, requestedModel string) string {
 	return m.resolveOAuthModelAliasWithResult(auth, requestedModel).UpstreamModel
 }
 
-func (m modelResolver) applyOAuthModelAliasWithResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
+func (m modelLookup) applyOAuthModelAliasWithResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
 	result := m.resolveOAuthModelAliasWithResult(auth, requestedModel)
 	if result.UpstreamModel == "" {
 		return OAuthModelAliasResult{UpstreamModel: requestedModel}
@@ -289,7 +289,7 @@ func (m modelResolver) applyOAuthModelAliasWithResult(auth *Auth, requestedModel
 	return result
 }
 
-func (m modelResolver) resolveOAuthModelAliasWithResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
+func (m modelLookup) resolveOAuthModelAliasWithResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
 	result := resolveUpstreamModelFromAliasTable(m.snapshot.oauth, auth, requestedModel, modelAliasChannel(auth))
 	if auth != nil && auth.Provider == "copilot" && m.models != nil {
 		if src, _ := copilotSource(m.models, auth, requestedModel); src != "" {

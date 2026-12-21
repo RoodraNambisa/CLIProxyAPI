@@ -97,7 +97,7 @@ func (m *Manager) refreshSchedulerRoute(providers []string, model string) {
 				continue
 			}
 			auth := m.credentials.get(authID)
-			if auth == nil || auth.Disabled || m.authSelectionBlockedLocked(authID) {
+			if auth == nil || auth.Disabled || m.credentials.selectionBlockedLocked(authID) {
 				continue
 			}
 			candidates = append(candidates, authID)

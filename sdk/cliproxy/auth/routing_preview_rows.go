@@ -127,7 +127,7 @@ func (s *authScheduler) previewMeta(id string) (scheduledAuthMeta, string) {
 }
 
 func (p *previewScope) loadRows(changes map[string]RoutingChange, baseline *previewScope) error {
-	refs := p.manager.readCredentials().previewRefs()
+	refs := p.credentials.previewRefs()
 	// Use a single row arena and sort light pointers. Growing per-layer struct
 	// slices repeatedly copies the entire board on large installations.
 	size := len(refs)
@@ -158,7 +158,7 @@ func (p *previewScope) loadRows(changes map[string]RoutingChange, baseline *prev
 		providers[provider] = struct{}{}
 		if p.query.Provider != "" && p.query.Provider != provider {
 			if change, ok := changes[summary.Index]; ok {
-				target, unique := p.manager.RoutingTarget(summary.Index)
+				target, unique := p.credentials.routingTarget(summary.Index)
 				if !unique || RoutingRevision(target) != change.Revision {
 					return ErrRoutingChanged
 				}
@@ -169,21 +169,15 @@ func (p *previewScope) loadRows(changes map[string]RoutingChange, baseline *prev
 			}
 			continue
 		}
-		meta, missing := p.manager.scheduler.previewMeta(summary.ID)
+		meta, missing := p.scheduler.previewMeta(summary.ID)
 		var inactiveWeight int64
 		var inactiveRevision string
 		if meta.auth == nil {
 			// Disabled records have no scheduler entry. Retrieve only the immutable
 			// scalar view needed for display and conditional writes.
-			p.manager.mu.RLock()
-			current := p.manager.credentials.get(summary.ID)
-			if current != nil {
-				inactiveWeight = authWeight(current)
-				inactiveRevision = RoutingRevision(current)
-				meta.websocketEnabled = authWebsocketsEnabled(current)
-			}
-			p.manager.mu.RUnlock()
-			if current == nil {
+			var exists bool
+			inactiveWeight, inactiveRevision, meta.websocketEnabled, exists = p.credentials.inactiveFields(summary.ID)
+			if !exists {
 				return ErrRoutingChanged
 			}
 			meta.auth = summary
@@ -247,8 +241,8 @@ func (p *previewScope) loadRows(changes map[string]RoutingChange, baseline *prev
 			r.Name = strings.ToValidUTF8(r.Name[:509], "") + "…"
 		}
 		r.Sessions = p.bindings[a.ID]
-		if c := p.manager.admission; c != nil {
-			stats := c.Traffic.Lookup("credential", a.ID).Snapshot(p.AsOf)
+		if c := p.traffic; c != nil {
+			stats := c.CredentialSnapshot(a.ID, p.AsOf)
 			r.Active, r.RPM = stats.Active, stats.RPM60
 		}
 		var usage previewUsage
@@ -360,13 +354,13 @@ func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *s
 			r.TierSource = "payload"
 		}
 	}
-	summary, policy := p.manager.authRequestLimits(a)
+	summary, policy := p.scheduler.requestLimits(a)
 	r.RequestSource, r.ConcurrencySource = summary.Source, summary.ConcurrencySource
 	r.Concurrency, r.Limit, r.Minutes = policy.concurrency, policy.limit, policy.windowMinutes
 	var reset time.Time
 	if r.Limit > 0 {
 		if !usage.seenWindow {
-			usage.window = p.manager.authRequestLimiter().sample(a.ID)
+			usage.window = p.scheduler.previewWindow(a.ID)
 			usage.seenWindow = true
 		}
 		use := usage.window.usageAt(policy, p.AsOf)
@@ -375,12 +369,7 @@ func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *s
 	} else if l.FillRPM > 0 {
 		r.Limit, r.Minutes, r.legacyRPM = l.FillRPM, 1, true
 		if !usage.seenLegacy {
-			limiter := p.manager.fillFirstLimiter()
-			limiter.mu.Lock()
-			if limiter.window == fillFirstMinuteWindow(p.AsOf) {
-				usage.legacyCount = limiter.counts[a.ID]
-			}
-			limiter.mu.Unlock()
+			usage.legacyCount = p.scheduler.previewMinute(a.ID, p.AsOf)
 			usage.seenLegacy = true
 		}
 		r.Used = usage.legacyCount
@@ -413,7 +402,7 @@ func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *s
 	}
 	blocked, reason, next := isAuthBlockedForModelWithExpiry(a, selected, p.AsOf, meta.accessTokenExpiresAt, meta.hasAccessTokenExpiry)
 	switch {
-	case model != "" && !credentialSupportsModelFormat(p.manager.models, a, translator.FormatOpenAI, model):
+	case model != "" && !credentialSupportsModelFormat(p.models, a, translator.FormatOpenAI, model):
 		r.Reason = "format"
 	case model != "" && !p.availability.Available(a.ID, selected, p.AsOf):
 		r.Reason = "state"

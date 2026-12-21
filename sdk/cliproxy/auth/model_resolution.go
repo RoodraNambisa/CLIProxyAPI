@@ -1,16 +1,21 @@
 package auth
 
-// modelResolver is the read side of one model decision. The same snapshot
+// modelLookup is the read side of one model decision. The same snapshot
 // supplies OAuth aliases, channel definitions and capabilities to request
-// planning, retry state and response projection. Pool rotation remains live.
-type modelResolver struct {
+// planning, retry state and response projection.
+type modelLookup struct {
 	snapshot *modelRoutingSnapshot
 	models   protocolModels
+}
+
+// Only execution planning may advance a model pool. The preview receives a modelLookup.
+type modelResolver struct {
+	modelLookup
 	rotation *modelPoolRotation
 }
 
 func (m *Manager) modelResolver(snapshots ...*modelRoutingSnapshot) modelResolver {
-	resolver := modelResolver{snapshot: m.modelRoutingForAttempt(snapshots)}
+	resolver := modelResolver{modelLookup: modelLookup{snapshot: m.modelRoutingForAttempt(snapshots)}}
 	if m != nil {
 		resolver.models = m.models
 		resolver.rotation = &m.rotation

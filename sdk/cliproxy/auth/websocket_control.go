@@ -57,7 +57,7 @@ func PrepareWebsocketSteer(ctx context.Context, bound *Auth, fallback *config.Co
 	current := m.credentials.get(bound.ID)
 	if current == nil || current.instanceID == "" || current.instanceID != bound.instanceID ||
 		current.Disabled || current.Status == StatusDisabled || !isCodexProvider(current, "") ||
-		m.authSelectionBlockedLocked(bound.ID) || !authWebsocketsEnabled(current) {
+		m.credentials.selectionBlockedLocked(bound.ID) || !authWebsocketsEnabled(current) {
 		m.mu.RUnlock()
 		return nil, &Error{HTTPStatus: http.StatusForbidden, Code: "credential_not_allowed", Message: "websocket credential is no longer available"}
 	}
@@ -76,7 +76,7 @@ func PrepareWebsocketSteer(ctx context.Context, bound *Auth, fallback *config.Co
 	}
 	m.mu.RLock()
 	current = m.credentials.get(bound.ID)
-	unchanged := current != nil && current.installationID == a.installationID && m.currentConfig() == cfg && !m.authSelectionBlockedLocked(bound.ID)
+	unchanged := current != nil && current.installationID == a.installationID && m.currentConfig() == cfg && !m.credentials.selectionBlockedLocked(bound.ID)
 	m.mu.RUnlock()
 	if !unchanged {
 		return nil, websocketSteerConflict()

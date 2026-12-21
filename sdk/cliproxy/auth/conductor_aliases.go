@@ -7,7 +7,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 )
 
-func (m modelResolver) lookupAPIKeyUpstreamModel(authID, requestedModel string) string {
+func (m modelLookup) lookupAPIKeyUpstreamModel(authID, requestedModel string) string {
 	if m.snapshot == nil {
 		return ""
 	}
@@ -210,7 +210,7 @@ func rewriteModelForAuth(model string, auth *Auth) string {
 	return strings.TrimPrefix(model, needle)
 }
 
-func (m modelResolver) applyAPIKeyModelAlias(auth *Auth, requestedModel string) string {
+func (m modelLookup) applyAPIKeyModelAlias(auth *Auth, requestedModel string) string {
 	if m.snapshot == nil || auth == nil {
 		return requestedModel
 	}
@@ -270,7 +270,7 @@ func (m modelResolver) applyAPIKeyModelAlias(auth *Auth, requestedModel string) 
 	return requestedModel
 }
 
-func (m modelResolver) resolveAPIKeyModelAliasWithResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
+func (m modelLookup) resolveAPIKeyModelAliasWithResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
 	if m.snapshot == nil || auth == nil {
 		return OAuthModelAliasResult{}
 	}

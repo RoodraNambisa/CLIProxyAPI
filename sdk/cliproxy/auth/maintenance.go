@@ -75,8 +75,8 @@ func (d *credentialDirectory) maintenanceGroupLocked(current *Auth) []*Auth {
 	return group
 }
 
-func (m *Manager) authSelectionBlockedLocked(id string) bool {
-	return m.credentials.sessionCleanupPendingLocked(id) || m.maintenanceAuths[id] != nil
+func (d *credentialDirectory) selectionBlockedLocked(id string) bool {
+	return d.sessionCleanupPendingLocked(id) || d.maintenance[id] != nil
 }
 
 // An already-admitted request may finish nested work such as a 401 refresh.
@@ -85,7 +85,7 @@ func (m *Manager) authExecutionBlockedLocked(ctx context.Context, auth *Auth) bo
 	if m.credentials.sessionCleanupPendingLocked(auth.ID) {
 		return true
 	}
-	if m.maintenanceAuths[auth.ID] == nil {
+	if m.credentials.maintenance[auth.ID] == nil {
 		return false
 	}
 	return ctx == nil || ctx.Err() != nil || auth.instanceState == nil || ctx.Value(runtimeAuthInstanceContextKey{}) != auth.instanceState
@@ -99,7 +99,7 @@ func (m *Manager) AuthMaintenanceActive(id string) bool {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.maintenanceAuths[id] != nil
+	return m.credentials.maintenance[id] != nil
 }
 
 // RunAuthMaintenance blocks new selections atomically, drains existing leases,
@@ -127,17 +127,17 @@ func (m *Manager) RunAuthMaintenance(ctx context.Context, id string, run func(co
 		group[i] = member.Clone()
 	}
 	for _, member := range group {
-		if m.maintenanceAuths[member.ID] != nil || m.credentials.sessionCleanupPendingLocked(member.ID) {
+		if m.credentials.maintenance[member.ID] != nil || m.credentials.sessionCleanupPendingLocked(member.ID) {
 			m.mu.Unlock()
 			return ErrAuthMaintenanceBusy
 		}
 	}
-	if m.maintenanceAuths == nil {
-		m.maintenanceAuths = make(map[string]*authMaintenanceState)
+	if m.credentials.maintenance == nil {
+		m.credentials.maintenance = make(map[string]*authMaintenanceState)
 	}
 	reservation := &authMaintenanceState{active: true}
 	for _, member := range group {
-		m.maintenanceAuths[member.ID] = reservation
+		m.credentials.maintenance[member.ID] = reservation
 		if state := member.instanceState; state != nil {
 			state.mu.Lock()
 			state.maintenance = true
@@ -157,10 +157,10 @@ func (m *Manager) RunAuthMaintenance(ctx context.Context, id string, run func(co
 				state.maintenance = false
 				state.mu.Unlock()
 			}
-			if m.maintenanceAuths[member.ID] != reservation {
+			if m.credentials.maintenance[member.ID] != reservation {
 				continue
 			}
-			delete(m.maintenanceAuths, member.ID)
+			delete(m.credentials.maintenance, member.ID)
 			if m.scheduler != nil && !m.credentials.sessionCleanupPendingLocked(member.ID) {
 				var latest *Auth
 				if a := m.credentials.get(member.ID); a != nil {

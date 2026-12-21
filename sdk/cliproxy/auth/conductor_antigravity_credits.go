@@ -43,7 +43,7 @@ func (m *Manager) collectAntigravityCreditsCandidateAuths(routeModel string, opt
 	defer m.mu.RUnlock()
 	entries := make([]creditsCandidateEntry, 0)
 	for _, auth := range m.credentials.all {
-		if auth == nil || auth.Disabled || auth.Status == StatusDisabled || m.authSelectionBlockedLocked(auth.ID) {
+		if auth == nil || auth.Disabled || auth.Status == StatusDisabled || m.credentials.selectionBlockedLocked(auth.ID) {
 			continue
 		}
 		if pinnedAuthID != "" && auth.ID != pinnedAuthID {

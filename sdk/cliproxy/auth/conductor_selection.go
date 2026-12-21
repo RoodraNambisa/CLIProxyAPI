@@ -33,15 +33,22 @@ func shouldRetrySchedulerPick(err error) bool {
 	return authErr.Code == "auth_not_found" || authErr.Code == "auth_unavailable"
 }
 
-func (m *Manager) routeAwareSelectionRequired(auth *Auth, routeModel string) bool {
+func (m modelLookup) routeAwareSelectionRequired(auth *Auth, routeModel string) bool {
 	if auth == nil || strings.TrimSpace(routeModel) == "" {
 		return false
 	}
-	return m.modelResolver().selectionModelKeyForAuth(auth, routeModel) != canonicalModelKey(routeModel)
+	return m.selectionModelKeyForAuth(auth, routeModel) != canonicalModelKey(routeModel)
 }
 
 func (m *Manager) routeAwareSelectionRequiredForProviders(providers []string, routeModel string, tried map[string]struct{}) bool {
 	if m == nil || strings.TrimSpace(routeModel) == "" {
+		return false
+	}
+	return m.readCredentials().requiresAliasSelection(m.modelResolver().modelLookup, providers, routeModel, tried)
+}
+
+func (v credentialReader) requiresAliasSelection(routes modelLookup, providers []string, routeModel string, tried map[string]struct{}) bool {
+	if strings.TrimSpace(routeModel) == "" {
 		return false
 	}
 	providerSet := make(map[string]struct{}, len(providers))
@@ -51,17 +58,17 @@ func (m *Manager) routeAwareSelectionRequiredForProviders(providers []string, ro
 			continue
 		}
 		providerSet[provider] = struct{}{}
-		if m.modelResolver().oauthModelAliasMayRewrite(provider, routeModel) {
+		if routes.oauthModelAliasMayRewrite(provider, routeModel) {
 			return true
 		}
 	}
 	if len(providerSet) == 0 {
 		return false
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	v.guard.RLock()
+	defer v.guard.RUnlock()
 	for provider := range providerSet {
-		if index := m.credentials.retryAggregate(provider); index != nil && len(index.aliases) > 0 {
+		if index := v.directory.retryAggregate(provider); index != nil && len(index.aliases) > 0 {
 			_, candidates := modelAliasLookupCandidates(routeModel)
 			for _, key := range candidates {
 				if index.aliases[strings.ToLower(strings.TrimSpace(key))] > 0 {
@@ -69,15 +76,15 @@ func (m *Manager) routeAwareSelectionRequiredForProviders(providers []string, ro
 				}
 			}
 		}
-		for id := range m.credentials.prefixedIDs(provider) {
-			candidate := m.credentials.get(id)
-			if candidate == nil || candidate.Disabled || m.authSelectionBlockedLocked(id) {
+		for id := range v.directory.prefixedIDs(provider) {
+			candidate := v.directory.get(id)
+			if candidate == nil || candidate.Disabled || v.directory.selectionBlockedLocked(id) {
 				continue
 			}
 			if _, used := tried[id]; used {
 				continue
 			}
-			if m.routeAwareSelectionRequired(candidate, routeModel) {
+			if routes.routeAwareSelectionRequired(candidate, routeModel) {
 				return true
 			}
 		}

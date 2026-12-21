@@ -144,11 +144,10 @@ type RoutingRow struct {
 }
 
 type previewScope struct {
-	routes       modelResolver
+	previewInputs
 	availability registry.ClientModelAvailability
 	sharedQueues map[int]int
 	*RoutingPreview
-	manager         *Manager
 	cfg             *config.Config
 	policy          *routingRequestPolicy
 	ctx             context.Context
@@ -183,10 +182,7 @@ func (p *previewScope) layer(priority int) *RoutingLayer {
 		return layer
 	}
 	r := p.policy
-	s := p.manager.scheduler
-	s.mu.RLock()
-	limits := s.requestLimitPolicyForPriorityLocked(priority)
-	s.mu.RUnlock()
+	limits := p.scheduler.requestLimitPolicyForPriority(priority)
 	l := &RoutingLayer{Priority: priority, Strategy: strategyLabel(r.strategyForPriority(priority)), StrategySource: "global",
 		Tier: r.serviceTier, TierSource: "global", MaxRetries: p.cfg.MaxRetryCredentials, Queue: r.queue, Spillover: r.spilloverEnabled(priority),
 		RequestLimit: limits.limit, WindowMinutes: limits.windowMinutes, Concurrency: limits.concurrency,
@@ -210,11 +206,11 @@ func (p *previewScope) layer(priority int) *RoutingLayer {
 		l.FillRange = r.rangeForPriority(priority)
 		l.FillRPM = r.rpmForPriority(priority)
 	}
-	if c := p.manager.admission; c != nil && c.Queue != nil {
+	if c := p.traffic; c != nil {
 		if queued, ok := p.sharedQueues[priority]; ok {
 			l.Queued = queued
 		} else {
-			l.Queued, _ = c.Queue.Counts(admissionRouteGroup(priority))
+			l.Queued = c.QueueCount(admissionRouteGroup(priority))
 			if p.sharedQueues != nil {
 				p.sharedQueues[priority] = l.Queued
 			}
@@ -260,7 +256,7 @@ func (m *Manager) PreviewRouting(ctx context.Context, q RoutingPreviewQuery, now
 	m.mu.RUnlock()
 	ctx = context.WithValue(ctx, routingRequestPolicyKey{}, policy)
 	p := &previewScope{RoutingPreview: &RoutingPreview{AsOf: now.UTC(), Strategy: strategyLabel(policy.strategy),
-		Priorities: []*RoutingLayer{}, Keys: []RoutingKeyOption{}}, manager: m, routes: routes, cfg: cfg, policy: policy, ctx: ctx, query: q, layers: map[int]*RoutingLayer{}, groups: map[string]struct{}{}}
+		Priorities: []*RoutingLayer{}, Keys: []RoutingKeyOption{}}, previewInputs: m.previewInputs(ctx, routes), cfg: cfg, policy: policy, ctx: ctx, query: q, layers: map[int]*RoutingLayer{}, groups: map[string]struct{}{}}
 	if err := p.loadConditions(); err != nil {
 		return nil, err
 	}
@@ -406,7 +402,7 @@ func (p *previewScope) loadConditions() error {
 		if !matched {
 			return ErrRoutingKey
 		}
-		if c := p.manager.admission; c != nil {
+		if c := p.traffic; c != nil {
 			if data := c.KeySnapshots([]string{q.KeyID}, p.AsOf); len(data) > 0 {
 				p.Key = &data[0]
 				v := p.Key

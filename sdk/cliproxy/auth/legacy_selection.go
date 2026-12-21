@@ -24,7 +24,7 @@ type legacyRoute struct {
 // lookups, user predicates and selectors run only after releasing it.
 func (m *Manager) legacyCandidatesLocked(ctx context.Context, route *legacyRoute, executors map[string]ProviderExecutor) []*Auth {
 	eligible := func(candidate *Auth) bool {
-		if candidate == nil || candidate.Disabled || m.authSelectionBlockedLocked(candidate.ID) {
+		if candidate == nil || candidate.Disabled || m.credentials.selectionBlockedLocked(candidate.ID) {
 			return false
 		}
 		provider := candidate.ExecutionProvider()

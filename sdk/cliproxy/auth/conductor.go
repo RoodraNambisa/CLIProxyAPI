@@ -212,7 +212,6 @@ type Manager struct {
 	scheduler            *authScheduler
 	executionMetrics     *cliproxyexecutor.RequestExecutionMetrics
 	executorLife         executorLifecycle
-	maintenanceAuths     map[string]*authMaintenanceState
 	libraryCleanup       *LibraryCleanupManager
 
 	// Model aliases and capabilities are published as one immutable version.

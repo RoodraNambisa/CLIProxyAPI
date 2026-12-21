@@ -74,7 +74,7 @@ func (m *Manager) endSessionCleanup(id string) {
 		m.mu.Unlock()
 		return
 	}
-	if m.scheduler != nil && m.maintenanceAuths[id] == nil {
+	if m.scheduler != nil && m.credentials.maintenance[id] == nil {
 		m.scheduler.unblockAuth(id, current)
 	}
 	m.mu.Unlock()

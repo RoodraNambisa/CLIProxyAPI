@@ -97,7 +97,7 @@ func rotateStrings(values []string, offset int) []string {
 	return out
 }
 
-func (m modelResolver) resolveOpenAICompatUpstreamModelPool(auth *Auth, requestedModel string) []string {
+func (m modelLookup) resolveOpenAICompatUpstreamModelPool(auth *Auth, requestedModel string) []string {
 	if m.snapshot == nil || !isOpenAICompatAPIKeyAuth(auth) {
 		return nil
 	}
@@ -159,7 +159,7 @@ func (m modelResolver) modelCandidatesForProtocol(auth *Auth, executionRouteMode
 	return []string{resolved}
 }
 
-func (m modelResolver) selectionModelForAuth(auth *Auth, routeModel string) string {
+func (m modelLookup) selectionModelForAuth(auth *Auth, routeModel string) string {
 	requestedModel := rewriteModelForAuth(routeModel, auth)
 	if strings.TrimSpace(requestedModel) == "" {
 		requestedModel = strings.TrimSpace(routeModel)
@@ -171,11 +171,11 @@ func (m modelResolver) selectionModelForAuth(auth *Auth, routeModel string) stri
 	return resolvedModel
 }
 
-func (m modelResolver) selectionModelKeyForAuth(auth *Auth, routeModel string) string {
+func (m modelLookup) selectionModelKeyForAuth(auth *Auth, routeModel string) string {
 	return canonicalModelKey(m.selectionModelForAuth(auth, routeModel))
 }
 
-func (m modelResolver) stateModelForExecution(auth *Auth, routeModel, upstreamModel string, pooled bool) string {
+func (m modelLookup) stateModelForExecution(auth *Auth, routeModel, upstreamModel string, pooled bool) string {
 	stateModel := executionResultModel(routeModel, upstreamModel, pooled)
 	selectionModel := m.selectionModelForAuth(auth, routeModel)
 	if canonicalModelKey(selectionModel) == canonicalModelKey(upstreamModel) && strings.TrimSpace(selectionModel) != "" {
@@ -196,7 +196,7 @@ func executionResultModel(routeModel, upstreamModel string, pooled bool) string 
 	return strings.TrimSpace(upstreamModel)
 }
 
-func (m modelResolver) filterExecutionModels(auth *Auth, routeModel string, candidates []string, pooled bool) []string {
+func (m modelLookup) filterExecutionModels(auth *Auth, routeModel string, candidates []string, pooled bool) []string {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -228,7 +228,7 @@ func (m modelResolver) preparedExecutionModelsWithAlias(auth *Auth, routeModel s
 	return models, pooled, m.resolveExecutionAliasResult(auth, executionRouteModel), routing
 }
 
-func (m modelResolver) resolveExecutionAliasResult(auth *Auth, executionRouteModel string) OAuthModelAliasResult {
+func (m modelLookup) resolveExecutionAliasResult(auth *Auth, executionRouteModel string) OAuthModelAliasResult {
 	requestedModel := rewriteModelForAuth(executionRouteModel, auth)
 	if isAPIKeyAuth(auth) {
 		return m.resolveAPIKeyModelAliasWithResult(auth, requestedModel)

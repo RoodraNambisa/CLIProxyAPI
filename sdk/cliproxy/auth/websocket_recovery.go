@@ -163,7 +163,7 @@ func (m *Manager) websocketRecoveryPool(ctx context.Context, providers []string,
 	reg := m.models
 	gates := reg.RoutingAvailability()
 	route := canonicalModelKey(model)
-	preview := previewScope{RoutingPreview: &RoutingPreview{AsOf: now}, manager: m, routes: m.modelResolver(), ctx: ctx, cfg: m.currentConfig()}
+	preview := previewScope{RoutingPreview: &RoutingPreview{AsOf: now}, previewInputs: m.previewInputs(ctx, m.modelResolver()), ctx: ctx, cfg: m.currentConfig()}
 	var earliest time.Time
 	needsImage := slices.Contains(providers, "chatgpt-web") && (opts.Metadata[core.ImageGenerationResultStateMetadataKey] != nil ||
 		requestHasImageGenerationToolForFallback(core.Request{}, opts))
@@ -185,7 +185,7 @@ func (m *Manager) websocketRecoveryPool(ctx context.Context, providers []string,
 		m.mu.RLock()
 		current := m.credentials.get(id)
 		live := current != nil && current.installationID == a.installationID && current.routingMetadataVersion == a.routingMetadataVersion &&
-			m.executors[provider] != nil && !m.authSelectionBlockedLocked(id)
+			m.executors[provider] != nil && !m.credentials.selectionBlockedLocked(id)
 		m.mu.RUnlock()
 		if !live || !m.authSupportsRouteModel(a, model) {
 			continue

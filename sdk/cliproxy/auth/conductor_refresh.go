@@ -290,7 +290,7 @@ func lookupMetadataTime(meta map[string]any, keys ...string) (time.Time, bool) {
 func (m *Manager) claimRefresh(id string, now time.Time, expected *Auth) (authRefreshJob, bool) {
 	m.mu.Lock()
 	auth, ok := m.credentials.lookup(id)
-	if !ok || auth == nil || (expected != nil && auth != expected) || auth.Disabled || !auth.LifecycleRefreshable() || auth.codexGrantMissing(m.executors[auth.Provider]) || m.authSelectionBlockedLocked(id) {
+	if !ok || auth == nil || (expected != nil && auth != expected) || auth.Disabled || !auth.LifecycleRefreshable() || auth.codexGrantMissing(m.executors[auth.Provider]) || m.credentials.selectionBlockedLocked(id) {
 		m.mu.Unlock()
 		return authRefreshJob{}, false
 	}

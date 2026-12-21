@@ -203,7 +203,7 @@ func (m *Manager) CompleteInferenceVerification(ctx context.Context, expected *A
 	now := time.Now()
 	m.mu.Lock()
 	a := m.credentials.get(expected.ID)
-	if ctx.Err() != nil || !runtimeMetadataMutationMatchesCurrent(a, expected) || checkOperatorCredential(a) != nil || m.authSelectionBlockedLocked(expected.ID) ||
+	if ctx.Err() != nil || !runtimeMetadataMutationMatchesCurrent(a, expected) || checkOperatorCredential(a) != nil || m.credentials.selectionBlockedLocked(expected.ID) ||
 		IsCodexOAuthCredential(expected) && !requestPreparationMatchesCurrent(a, expected) ||
 		!a.NextRetryAfter.Equal(expected.NextRetryAfter) || a.CooldownScope != expected.CooldownScope || a.Quota != expected.Quota || !reflect.DeepEqual(a.ModelStates[key], expected.ModelStates[key]) {
 		m.mu.Unlock()

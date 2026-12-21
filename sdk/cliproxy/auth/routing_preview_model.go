@@ -20,9 +20,9 @@ func (p *previewScope) acceptsModel(a *Auth, meta *scheduledAuthMeta, r *Routing
 	if known && !moved {
 		return true
 	}
-	upstream, wasFiltered := p.manager.models.RoutingModelSource(a.ID, key)
+	upstream, wasFiltered := p.models.RoutingModelSource(a.ID, key)
 	if !known && !wasFiltered && selected != "" && selected != key {
-		if alt, ok := p.manager.models.RoutingModelSource(a.ID, selected); ok {
+		if alt, ok := p.models.RoutingModelSource(a.ID, selected); ok {
 			key, upstream, wasFiltered = selected, alt, true
 		}
 	}

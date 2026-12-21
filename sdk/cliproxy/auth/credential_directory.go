@@ -31,10 +31,11 @@ func (m *Manager) readCredentials() credentialReader {
 // commit alongside this directory. A directory operation never acquires the
 // manager lock or invokes a hook, executor, storage backend or scheduler.
 type credentialDirectory struct {
-	records  map[string]*Auth
-	indexes  credentialIndexes
-	cleanups sessionCleanups
-	revision uint64
+	maintenance map[string]*authMaintenanceState
+	records     map[string]*Auth
+	indexes     credentialIndexes
+	cleanups    sessionCleanups
+	revision    uint64
 
 	// Runtime-only status changes must not invalidate the durable identity view.
 	persistedRevision uint64

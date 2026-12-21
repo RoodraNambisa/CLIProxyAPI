@@ -73,7 +73,7 @@ func (m *Manager) publishCredential(change *credentialChange, a *Auth, saved boo
 		m.credentials.rememberPersistedLocked(a)
 	}
 	m.installAuthLocked(a.ID, next)
-	blocked := m.authSelectionBlockedLocked(a.ID)
+	blocked := m.credentials.selectionBlockedLocked(a.ID)
 	change.installed = next.Clone()
 	if isAPIKeyAuth(existing) || isAPIKeyAuth(next) {
 		m.rebuildAPIKeyModelAliasLocked(m.currentConfig())

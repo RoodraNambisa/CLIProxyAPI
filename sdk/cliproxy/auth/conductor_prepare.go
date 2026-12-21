@@ -331,7 +331,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 		confirmCodexRenewal(ctx, current, installedAuth)
 	}
 	installed := installedAuth.Clone()
-	cleanupPending := m.authSelectionBlockedLocked(id)
+	cleanupPending := m.credentials.selectionBlockedLocked(id)
 	m.mu.Unlock()
 	m.syncCooldownStatus(id)
 

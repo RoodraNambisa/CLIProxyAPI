@@ -75,7 +75,7 @@ func (p *previewScope) findBinding() (string, bool) {
 	if model != "" && p.query.Model == "" {
 		p.query.Model = model
 	}
-	return p.manager.readCredentials().bindingIndex(id)
+	return p.credentials.bindingIndex(id)
 }
 
 func (v credentialReader) bindingIndex(id string) (string, bool) {
@@ -191,7 +191,7 @@ func (p *previewScope) finish(identifyRows bool) error {
 					continue
 				}
 				if fixedGroups == nil {
-					fast := p.manager.useSchedulerFastPath(p.ctx) && !p.manager.routeAwareSelectionRequiredForProviders(slices.Collect(maps.Keys(p.groups)), p.query.Model, nil)
+					fast := p.fastPath && !p.credentials.requiresAliasSelection(p.routes, slices.Collect(maps.Keys(p.groups)), p.query.Model, nil)
 					fixedGroups = &fast
 				}
 				if !*fixedGroups {
