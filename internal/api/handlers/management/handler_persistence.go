@@ -105,9 +105,11 @@ func (h *Handler) commitConfigCandidateLocked(c *gin.Context, candidate *config.
 		before: before, fallback: previousCfg, source: previousBody,
 		published: publishedCandidate, editable: localCandidate, rename: rename,
 	}
-	h.settings.mu.Unlock()
-	result, ok := h.applyConfigSave(c, candidate, save)
-	h.settings.mu.Lock()
+	result, ok := func() (config.RuntimeApplyResult, bool) {
+		h.settings.mu.Unlock()
+		defer h.settings.mu.Lock()
+		return h.applyConfigSave(c, candidate, save)
+	}()
 	if !ok {
 		return h.settings.published.Load() != before
 	}
@@ -130,10 +132,7 @@ func (h *Handler) commitConfigCandidateLocked(c *gin.Context, candidate *config.
 	return true
 }
 
-func (h *Handler) applyRuntimeConfig(ctx context.Context, candidate *config.Config) (config.RuntimeApplyResult, error) {
-	if h == nil || candidate == nil {
-		return config.RuntimeApplyResult{}, errors.New("runtime configuration is unavailable")
-	}
+func (h *Handler) configApplier() configApplier {
 	h.mu.Lock()
 	applier := h.runtimeConfigApplier
 	proxyPoolManager := h.proxyPoolManager
@@ -141,20 +140,25 @@ func (h *Handler) applyRuntimeConfig(ctx context.Context, candidate *config.Conf
 	mutationTasks := h.tasks.ready().mutations
 	h.mu.Unlock()
 	if applier != nil {
-		return applier(ctx, candidate)
+		return applier
 	}
-	if proxyPoolManager != nil {
-		if errProxyConfig := proxyPoolManager.UpdateConfig(candidate); errProxyConfig != nil {
-			return config.RuntimeApplyResult{}, errProxyConfig
+	return func(ctx context.Context, candidate *config.Config) (config.RuntimeApplyResult, error) {
+		if candidate == nil {
+			return config.RuntimeApplyResult{}, errors.New("runtime configuration is unavailable")
 		}
+		if proxyPoolManager != nil {
+			if errProxyConfig := proxyPoolManager.UpdateConfig(candidate); errProxyConfig != nil {
+				return config.RuntimeApplyResult{}, errProxyConfig
+			}
+		}
+		if authManager != nil {
+			authManager.ApplyServiceConfig(candidate, nil)
+		}
+		if mutationTasks != nil {
+			mutationTasks.updateWorkerLimit(candidate.ChatGPTWeb.Import.Resolved().Workers)
+		}
+		return config.RuntimeApplyResult{Applied: true}, nil
 	}
-	if authManager != nil {
-		authManager.SetConfig(candidate)
-	}
-	if mutationTasks != nil {
-		mutationTasks.updateWorkerLimit(candidate.ChatGPTWeb.Import.Resolved().Workers)
-	}
-	return config.RuntimeApplyResult{Applied: true}, nil
 }
 
 func (store *configurationStore) readPersistedConfigBodyLocked() ([]byte, bool, error) {
