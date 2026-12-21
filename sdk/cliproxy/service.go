@@ -155,6 +155,9 @@ type Service struct {
 	// coreManager handles core authentication and execution.
 	coreManager *coreauth.Manager
 
+	// Only a selector created by Builder can be replaced by a startup hook.
+	initialSelector *routingSelectorSettings
+
 	// proxyPoolManager owns stable per-credential proxy bindings and health checks.
 	proxyPoolManager *proxypool.Manager
 

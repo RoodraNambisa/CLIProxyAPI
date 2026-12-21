@@ -86,6 +86,8 @@ func Build(cfg *config.Config, path string, hooks cliproxy.Hooks) (*cliproxy.Ser
 
 `api.WithEngineConfigurator` 用于在早期配置 Gin 引擎。`api.WithRequestLoggerFactory` 可提供自定义请求日志记录器。写入请求体前请核对[日志策略](log-management_CN.md)。在 `cliproxy.Hooks.OnBeforeStart` 中处理启动前配置，在 `OnAfterStart` 中执行启动后的操作。
 
+使用内置管理器时，`OnBeforeStart` 对路由策略的修改在开始监听前生效。注入的核心管理器在启动时保留自身的选择器。运行中修改生效的选择器配置会创建新选择器，无关配置变更会保留已有绑定。参见[路由与生命周期](engineering_CN.md#状态边界)。
+
 ## 管理 API
 
 管理接口使用服务端口上的 `/v0/management`。配置了 `remote-management.access-path` 时要加上前缀。用 YAML 管理时设置 `remote-management.secret-key`，需要远程访问才开启 `remote-management.allow-remote`。环境变量 `MANAGEMENT_PASSWORD` 非空时也会允许远程管理，请避免写入日志或共享配置。开放端口前请查看[管理接口说明](management-console_CN.md)。

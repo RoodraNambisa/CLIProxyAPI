@@ -86,6 +86,8 @@ func Build(cfg *config.Config, path string, hooks cliproxy.Hooks) (*cliproxy.Ser
 
 `api.WithEngineConfigurator` customizes the Gin engine early. `api.WithRequestLoggerFactory` supplies a request logger. Review the [logging policy](log-management_CN.md) before writing request bodies. Use `cliproxy.Hooks.OnBeforeStart` for configuration and `OnAfterStart` for post-start work.
 
+When using the built-in manager, changes to routing in `OnBeforeStart` take effect before the listener starts. An injected core manager keeps its own selector at startup. At runtime, changing effective selector settings creates a new selector. Unrelated changes retain live bindings. See [routing and lifecycle](engineering_CN.md#状态边界).
+
 ## Management API
 
 Management uses `/v0/management` on the service port. Include `remote-management.access-path` when configured. For YAML-based access, set `remote-management.secret-key` and enable `remote-management.allow-remote` only when remote access is intended. A nonempty `MANAGEMENT_PASSWORD` environment value also enables remote management. Keep it out of logs and shared configurations. Review [the management API](management-console_CN.md) before exposing the listener.

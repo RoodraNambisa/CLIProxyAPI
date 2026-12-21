@@ -5,8 +5,6 @@ package cliproxy
 
 import (
 	"fmt"
-	"strings"
-	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/access"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api"
@@ -206,6 +204,7 @@ func (b *Builder) Build() (*Service, error) {
 		return nil, fmt.Errorf("cliproxy: configure client access: %w", err)
 	}
 
+	var initialSelector *routingSelectorSettings
 	coreManager := b.coreManager
 	if coreManager == nil {
 		tokenStore := sdkAuth.GetTokenStore()
@@ -213,63 +212,26 @@ func (b *Builder) Build() (*Service, error) {
 			dirSetter.SetBaseDir(b.cfg.AuthDir)
 		}
 
-		strategy := ""
-		sessionAffinity := false
-		sessionAffinityFailover := true
-		sessionAffinityAcrossPriorities := false
-		sessionAffinitySubagents := false
-		sessionAffinityLCP := false
-		sessionAffinityTTL := time.Hour
-		if b.cfg != nil {
-			strategy = strings.ToLower(strings.TrimSpace(b.cfg.Routing.Strategy))
-			// Support both legacy ClaudeCodeSessionAffinity and new universal SessionAffinity
-			sessionAffinity = b.cfg.Routing.ClaudeCodeSessionAffinity || b.cfg.Routing.SessionAffinity
-			sessionAffinityFailover = routingSessionAffinityFailoverEnabled(b.cfg)
-			sessionAffinityAcrossPriorities = b.cfg.Routing.SessionAffinityAcrossPriorities
-			sessionAffinitySubagents = b.cfg.Routing.SessionAffinity && b.cfg.Routing.SessionAffinitySubagents
-			sessionAffinityLCP = b.cfg.Routing.SessionAffinity && b.cfg.Routing.SessionAffinityLCP
-			if ttlStr := strings.TrimSpace(b.cfg.Routing.SessionAffinityTTL); ttlStr != "" {
-				if parsed, err := time.ParseDuration(ttlStr); err == nil && parsed > 0 {
-					sessionAffinityTTL = parsed
-				}
-			}
-		}
-		var selector coreauth.Selector
-		switch strategy {
-		case "fill-first", "fillfirst", "ff":
-			selector = &coreauth.FillFirstSelector{Range: normalizedRoutingFillFirstRange(b.cfg)}
-		case "random", "rand", "r":
-			selector = &coreauth.RandomSelector{}
-		case "weighted-round-robin", "weightedroundrobin", "wrr":
-			selector = &coreauth.WeightedRoundRobinSelector{}
-		default:
-			selector = &coreauth.RoundRobinSelector{}
-		}
+		settings := routingSelectorSettingsForConfig(b.cfg)
+		initialSelector = &settings
+		coreManager = coreauth.NewManager(tokenStore, settings.build(), nil)
 
-		// Wrap with session affinity if enabled.
-		if sessionAffinity {
-			selector = coreauth.NewSessionAffinitySelectorWithConfig(coreauth.SessionAffinityConfig{
-				Fallback:         selector,
-				TTL:              sessionAffinityTTL,
-				Failover:         &sessionAffinityFailover,
-				AcrossPriorities: sessionAffinityAcrossPriorities,
-				Subagents:        sessionAffinitySubagents,
-				UseHistory:       b.cfg.Routing.SessionAffinityUseHistory,
-				LCP:              sessionAffinityLCP,
-			})
-		}
-
-		coreManager = coreauth.NewManager(tokenStore, selector, nil)
 	}
 	// Attach a default RoundTripper provider so providers can opt-in per-auth transports.
 	coreManager.SetRoundTripperProvider(newDefaultRoundTripperProvider())
 	coreManager.SetConfig(b.cfg)
 	coreManager.SetOAuthModelAlias(b.cfg.OAuthModelAlias)
 	if errOrder := coreManager.ConfigureFillOrder(b.configPath); errOrder != nil {
+		if initialSelector != nil {
+			coreManager.StopAutoRefresh()
+		}
 		return nil, fmt.Errorf("cliproxy: initialize fill order: %w", errOrder)
 	}
 	proxyPoolManager, errProxyPool := proxypool.NewManager(b.configPath, b.cfg)
 	if errProxyPool != nil {
+		if initialSelector != nil {
+			coreManager.StopAutoRefresh()
+		}
 		_ = coreManager.CloseFillOrder()
 		return nil, fmt.Errorf("cliproxy: initialize proxy pools: %w", errProxyPool)
 	}
@@ -286,23 +248,10 @@ func (b *Builder) Build() (*Service, error) {
 		authManager:      authManager,
 		accessManager:    accessManager,
 		coreManager:      coreManager,
+		initialSelector:  initialSelector,
 		proxyPoolManager: proxyPoolManager,
 		serverOptions:    append([]api.ServerOption(nil), b.serverOptions...),
 		startupState:     api.NewStartupState(),
 	}
 	return service, nil
-}
-
-func routingSessionAffinityFailoverEnabled(cfg *config.Config) bool {
-	if cfg == nil || cfg.Routing.SessionAffinityFailover == nil {
-		return true
-	}
-	return *cfg.Routing.SessionAffinityFailover
-}
-
-func normalizedRoutingFillFirstRange(cfg *config.Config) int {
-	if cfg == nil || cfg.Routing.FillFirstRange < 1 {
-		return 1
-	}
-	return cfg.Routing.FillFirstRange
 }

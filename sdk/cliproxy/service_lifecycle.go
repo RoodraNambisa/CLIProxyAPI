@@ -152,10 +152,6 @@ func (s *Service) Run(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	s.chatGPTWebImportModelsEnabled.Store(
-		s.cfg != nil && s.cfg.ChatGPTWeb.Import.Resolved().ValidateModelsAfterUpload,
-	)
-
 	sdkusage.StartDefault(ctx)
 
 	defer func() {
@@ -248,6 +244,18 @@ func (s *Service) applyBeforeStartConfig() error {
 			return fmt.Errorf("cliproxy: apply proxy configuration after before-start hook: %w", errProxyConfig)
 		}
 	}
+	if s.coreManager != nil {
+		if s.initialSelector != nil {
+			if next := routingSelectorSettingsForConfig(s.cfg); next != *s.initialSelector {
+				s.coreManager.SetConfigAndSelector(s.cfg, next.build())
+			}
+			s.initialSelector = nil
+		}
+		if s.hooks.OnBeforeStart != nil {
+			s.coreManager.SetOAuthModelAlias(s.cfg.OAuthModelAlias)
+		}
+	}
+	s.chatGPTWebImportModelsEnabled.Store(s.cfg.ChatGPTWeb.Import.Resolved().ValidateModelsAfterUpload)
 	s.usageStatisticsStore().SetMemoryRetention(s.cfg.UsageMemoryLimits())
 	return nil
 }

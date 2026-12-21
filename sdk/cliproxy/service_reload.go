@@ -6,12 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 	"gopkg.in/yaml.v3"
 )
@@ -22,19 +20,6 @@ func (s *Service) applyRetryConfig(cfg *config.Config) {
 	}
 	maxInterval := time.Duration(cfg.MaxRetryInterval) * time.Second
 	s.coreManager.SetRetryConfig(cfg.RequestRetry, maxInterval, cfg.MaxRetryCredentials)
-}
-
-func normalizeRuntimeRoutingStrategy(strategy string) string {
-	switch strings.ToLower(strings.TrimSpace(strategy)) {
-	case "fill-first", "fillfirst", "ff":
-		return "fill-first"
-	case "random", "rand", "r":
-		return "random"
-	case "weighted-round-robin", "weightedroundrobin", "wrr":
-		return "weighted-round-robin"
-	default:
-		return "round-robin"
-	}
 }
 
 func runtimeRestartFields(previous, requested *config.Config) []string {
@@ -236,41 +221,14 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 		return nil, errors.New("runtime configuration is unavailable")
 	}
 
-	if s.coreManager != nil && previousCfg != nil && routingSelectorSettingsForConfig(previousCfg) == routingSelectorSettingsForConfig(nextCfg) {
-		// Preserve active bindings and their maintenance while publishing updated
-		// request policy. In-flight requests still retain their earlier policy.
-		s.coreManager.SetConfig(nextCfg)
-	} else if s.coreManager != nil {
-		var selector coreauth.Selector
-		switch normalizeRuntimeRoutingStrategy(nextCfg.Routing.Strategy) {
-		case "fill-first":
-			selector = &coreauth.FillFirstSelector{Range: normalizedRoutingFillFirstRange(nextCfg)}
-		case "random":
-			selector = &coreauth.RandomSelector{}
-		case "weighted-round-robin":
-			selector = &coreauth.WeightedRoundRobinSelector{}
-		default:
-			selector = &coreauth.RoundRobinSelector{}
+	if s.coreManager != nil {
+		next := routingSelectorSettingsForConfig(nextCfg)
+		if previousCfg != nil && routingSelectorSettingsForConfig(previousCfg) == next {
+			// Preserve active bindings for unrelated changes and equivalent aliases.
+			s.coreManager.SetConfig(nextCfg)
+		} else {
+			s.coreManager.SetConfigAndSelector(nextCfg, next.build())
 		}
-		if nextCfg.Routing.ClaudeCodeSessionAffinity || nextCfg.Routing.SessionAffinity {
-			ttl := time.Hour
-			if ttlText := strings.TrimSpace(nextCfg.Routing.SessionAffinityTTL); ttlText != "" {
-				if parsed, errParse := time.ParseDuration(ttlText); errParse == nil && parsed > 0 {
-					ttl = parsed
-				}
-			}
-			failover := routingSessionAffinityFailoverEnabled(nextCfg)
-			selector = coreauth.NewSessionAffinitySelectorWithConfig(coreauth.SessionAffinityConfig{
-				Fallback:         selector,
-				TTL:              ttl,
-				Failover:         &failover,
-				AcrossPriorities: nextCfg.Routing.SessionAffinityAcrossPriorities,
-				Subagents:        nextCfg.Routing.SessionAffinity && nextCfg.Routing.SessionAffinitySubagents,
-				UseHistory:       nextCfg.Routing.SessionAffinityUseHistory,
-				LCP:              nextCfg.Routing.SessionAffinity && nextCfg.Routing.SessionAffinityLCP,
-			})
-		}
-		s.coreManager.SetConfigAndSelector(nextCfg, selector)
 	}
 
 	s.applyRetryConfig(nextCfg)
