@@ -397,7 +397,7 @@ func (m *Manager) RefreshPersistenceMetrics() RefreshPersistenceMetricsSnapshot 
 	}
 	snapshot := m.refresh.persistence.Load().snapshot()
 	if m.outcomes.writer != nil {
-		snapshot.ResultPersistence = m.outcomes.writer.snapshot()
+		snapshot.ResultPersistence = m.outcomes.writer.snapshot(m.outcomes.producers.snapshot())
 	}
 	m.mu.RLock()
 	store := m.store

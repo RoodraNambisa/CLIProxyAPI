@@ -575,7 +575,7 @@ func TestResultPersistenceReacquiresAdmissionAfterStoreReplacement(t *testing.T)
 	reachedBeforeLock := make(chan struct{})
 	releaseBeforeLock := make(chan struct{})
 	var reachedOnce sync.Once
-	manager.outcomes.writer.beforeLock = func(string) {
+	manager.outcomes.beforeLock = func(string) {
 		reachedOnce.Do(func() { close(reachedBeforeLock) })
 		<-releaseBeforeLock
 	}

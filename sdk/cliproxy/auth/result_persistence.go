@@ -3,7 +3,6 @@ package auth
 import (
 	"context"
 	"errors"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -12,11 +11,12 @@ import (
 // resultPipeline tracks pending outcomes until shutdown and serializes
 // mutations per credential. Failure history is protected by Manager.mu.
 type resultPipeline struct {
-	writer    *resultPersistenceCoordinator
-	locks     [resultPersistenceLockStripes]sync.Mutex
-	producers resultProducerGroup
-	models    responseModelStats
-	failures  map[string]*authErrorHistory
+	beforeLock func(string)
+	writer     *resultPersistenceCoordinator
+	locks      [resultPersistenceLockStripes]sync.Mutex
+	producers  resultProducerGroup
+	models     responseModelStats
+	failures   map[string]*authErrorHistory
 }
 
 func (p *resultPipeline) removeLocked(id string) {
@@ -83,7 +83,7 @@ type resultPersistenceWork struct {
 }
 
 type resultPersistenceCoordinator struct {
-	manager *Manager
+	backend resultStorage
 
 	mu               sync.Mutex
 	entries          map[string]*resultPersistenceEntry
@@ -115,14 +115,12 @@ type resultPersistenceCoordinator struct {
 	persistenceNanos uint64
 	drainTimeout     time.Duration
 	cancelTimeout    time.Duration
-
-	beforeLock func(string)
 }
 
-func newResultPersistenceCoordinator(manager *Manager) *resultPersistenceCoordinator {
+func newResultPersistenceCoordinator(backend resultStorage) *resultPersistenceCoordinator {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &resultPersistenceCoordinator{
-		manager:       manager,
+		backend:       backend,
 		entries:       make(map[string]*resultPersistenceEntry),
 		queueLimit:    resultPersistenceQueueLimit,
 		workerLimit:   resultPersistenceWorkers,
@@ -154,6 +152,10 @@ func (coordinator *resultPersistenceCoordinator) enqueueInternal(authID string, 
 	}
 	if entry := coordinator.entries[authID]; entry != nil {
 		entry.generation++
+		if entry.queued && entry.retryAt.After(now.Add(resultPersistenceRetryBase)) {
+			entry.retryCount = 1
+			entry.retryAt = now.Add(resultPersistenceRetryBase)
+		}
 		coordinator.coalesced++
 		coordinator.ensureWorkersLocked()
 		coordinator.signalLocked()
@@ -306,177 +308,60 @@ func (coordinator *resultPersistenceCoordinator) takeReadyWork() (*resultPersist
 	return &resultPersistenceWork{entry: entry, generation: entry.generation}, 0, false
 }
 
-func (coordinator *resultPersistenceCoordinator) persist(work *resultPersistenceWork) {
-	if coordinator == nil || coordinator.manager == nil || work == nil || work.entry == nil {
+func (q *resultPersistenceCoordinator) persist(work *resultPersistenceWork) {
+	if q == nil || q.backend == nil || work == nil || work.entry == nil {
 		return
 	}
-	for {
-		admission := coordinator.manager.refresh.persistence.Load()
-		reservation, errReserve := admission.acquireContext(
-			coordinator.ctx,
-			RefreshPersistencePriorityMaintenance,
-			work.entry.authID,
-		)
-		if errReserve != nil {
-			coordinator.finishFailure(work, errReserve)
-			return
-		}
-		persistCtx := reservation.context(coordinator.ctx)
-		if coordinator.beforeLock != nil {
-			coordinator.beforeLock(work.entry.authID)
-		}
-		unlockPersist, errLock := coordinator.manager.lockAuthIDMutationContext(persistCtx, work.entry.authID)
-		if errLock != nil {
-			reservation.release()
-			coordinator.finishFailure(work, errLock)
-			return
-		}
+	q.finish(work, q.backend.writeLatestResult(q.ctx, work.entry.authID))
+}
 
-		retryAdmission := coordinator.manager.refresh.persistence.Load() != admission
-		var (
-			persisted  bool
-			terminal   bool
-			errPersist error
-		)
-		if !retryAdmission {
-			snapshot := coordinator.manager.currentResultPersistenceSnapshot(work.entry.authID)
-			if snapshot == nil || !isNativeChatGPTWebCredentialAuth(snapshot) || !coordinator.manager.shouldPersistAuth(persistCtx, snapshot) {
-				// The current credential no longer has a durable result state.
-			} else {
-				expectedSourceHash := authSourceHash(snapshot)
-				if expectedSourceHash == "" {
-					terminal = true
-				} else if needed, errNeeded := resultMetadataPersistenceNeeded(snapshot, expectedSourceHash); errNeeded != nil {
-					terminal = true
-				} else if needed {
-					started := time.Now()
-					saveCtx := persistCtx
-					if coordinator.manager.SupportsSourceConditionalSave() {
-						saveCtx = WithSourceHashSavePrecondition(saveCtx, expectedSourceHash)
-					}
-					errPersist = coordinator.manager.persistWithoutLock(saveCtx, snapshot, true)
-					elapsed := max(time.Since(started), 0)
-					coordinator.mu.Lock()
-					coordinator.persistenceNanos += uint64(elapsed)
-					coordinator.mu.Unlock()
-					if errPersist == nil {
-						persisted = true
-					}
-				}
-			}
-		}
-		unlockPersist()
-		reservation.release()
-		if retryAdmission {
-			continue
-		}
-		if errPersist != nil {
-			coordinator.finishFailure(work, errPersist)
-			return
-		}
+// Complete exactly the claimed generation. A write may have been coalesced
+// while the store was busy. A terminal decision only applies to the old write.
+func (q *resultPersistenceCoordinator) finish(work *resultPersistenceWork, result resultWrite) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	entry := work.entry
+	if entry == nil || q.entries[entry.authID] != entry || !entry.active {
+		return
+	}
+	entry.active = false
+	q.active--
+	q.persistenceNanos += uint64(max(0, result.elapsed))
+	terminal := result.terminal || resultPersistenceTerminalError(result.err)
+	failed := terminal || result.err != nil
+	switch {
+	case failed:
+		q.failures++
 		if terminal {
-			coordinator.finishTerminal(work)
-			return
+			q.terminal++
 		}
-		coordinator.finishSuccess(work.entry, work.generation, persisted)
-		return
+	case result.persisted:
+		q.persisted++
+	default:
+		q.skipped++
 	}
-}
-
-func resultMetadataPersistenceNeeded(auth *Auth, expectedSourceHash string) (bool, error) {
-	raw, errRaw := CanonicalMetadataBytes(auth)
-	if errRaw != nil {
-		return false, errRaw
-	}
-	if len(raw) == 0 {
-		return false, nil
-	}
-	return !SourceHashMatchesBytes(expectedSourceHash, raw), nil
-}
-
-func (coordinator *resultPersistenceCoordinator) finishSuccess(
-	entry *resultPersistenceEntry,
-	processedGeneration uint64,
-	persisted bool,
-) {
-	coordinator.mu.Lock()
-	defer coordinator.mu.Unlock()
-	if persisted {
-		coordinator.persisted++
+	newer := entry.generation > work.generation
+	retry := failed && !terminal && !errors.Is(result.err, context.Canceled)
+	if q.closed || q.ctx.Err() != nil || (!newer && !retry) {
+		delete(q.entries, entry.authID)
 	} else {
-		coordinator.skipped++
-	}
-	if entry.generation > processedGeneration && !coordinator.closed {
-		entry.retryCount = 0
-		entry.active = false
-		entry.queued = true
-		entry.enqueuedAt = time.Now()
-		coordinator.queue = append(coordinator.queue, entry.authID)
-		if coordinator.active > 0 {
-			coordinator.active--
+		if newer {
+			entry.retryCount = 0
 		}
-		coordinator.signalLocked()
-		return
+		now := time.Now()
+		entry.retryAt = time.Time{}
+		if retry {
+			// Keep a minimum backoff even under a steady stream of new results.
+			entry.retryCount++
+			delay := min(resultPersistenceRetryBase<<min(entry.retryCount-1, 5), resultPersistenceRetryMax)
+			entry.retryAt = now.Add(delay)
+			q.retries++
+		}
+		entry.queued = true
+		entry.enqueuedAt = now
+		q.queue = append(q.queue, entry.authID)
 	}
-	delete(coordinator.entries, entry.authID)
-	entry.active = false
-	if coordinator.active > 0 {
-		coordinator.active--
-	}
-	coordinator.signalLocked()
-}
-
-func (coordinator *resultPersistenceCoordinator) finishFailure(work *resultPersistenceWork, err error) {
-	coordinator.mu.Lock()
-	defer coordinator.mu.Unlock()
-	entry := work.entry
-	if entry == nil {
-		return
-	}
-	coordinator.failures++
-	entry.active = false
-	if coordinator.active > 0 {
-		coordinator.active--
-	}
-	if coordinator.closed || errors.Is(err, context.Canceled) {
-		delete(coordinator.entries, entry.authID)
-		coordinator.signalLocked()
-		return
-	}
-	if resultPersistenceTerminalError(err) {
-		delete(coordinator.entries, entry.authID)
-		coordinator.terminal++
-		coordinator.signalLocked()
-		return
-	}
-	entry.retryCount++
-	delay := resultPersistenceRetryBase << min(entry.retryCount-1, 5)
-	if delay > resultPersistenceRetryMax {
-		delay = resultPersistenceRetryMax
-	}
-	entry.retryAt = time.Now().Add(delay)
-	entry.queued = true
-	entry.enqueuedAt = time.Now()
-	coordinator.queue = append(coordinator.queue, entry.authID)
-	coordinator.retries++
-	coordinator.signalLocked()
-}
-
-func (coordinator *resultPersistenceCoordinator) finishTerminal(work *resultPersistenceWork) {
-	coordinator.mu.Lock()
-	defer coordinator.mu.Unlock()
-	entry := work.entry
-	if entry == nil {
-		return
-	}
-	entry.active = false
-	if coordinator.active > 0 {
-		coordinator.active--
-	}
-	delete(coordinator.entries, entry.authID)
-	coordinator.failures++
-	coordinator.terminal++
-	coordinator.signalLocked()
+	q.signalLocked()
 }
 
 func resultPersistenceTerminalError(err error) bool {
@@ -490,7 +375,7 @@ func resultPersistenceTerminalError(err error) bool {
 }
 
 func (coordinator *resultPersistenceCoordinator) runRescanIfNeeded() bool {
-	if coordinator == nil || coordinator.manager == nil {
+	if coordinator == nil || coordinator.backend == nil {
 		return false
 	}
 	coordinator.mu.Lock()
@@ -508,7 +393,7 @@ func (coordinator *resultPersistenceCoordinator) runRescanIfNeeded() bool {
 	}
 	coordinator.mu.Unlock()
 
-	ids, more := coordinator.manager.dirtyResultPersistenceAuthIDs(limit, tracked)
+	ids, more := coordinator.backend.dirtyResultPersistenceAuthIDs(limit, tracked)
 	for _, authID := range ids {
 		coordinator.enqueueInternal(authID, true)
 	}
@@ -578,13 +463,9 @@ func (coordinator *resultPersistenceCoordinator) close() {
 	}
 }
 
-func (coordinator *resultPersistenceCoordinator) snapshot() ResultPersistenceMetricsSnapshot {
+func (coordinator *resultPersistenceCoordinator) snapshot(producers producerCounts) ResultPersistenceMetricsSnapshot {
 	if coordinator == nil {
 		return ResultPersistenceMetricsSnapshot{}
-	}
-	var producers producerCounts
-	if coordinator.manager != nil {
-		producers = coordinator.manager.outcomes.producers.snapshot()
 	}
 	coordinator.mu.Lock()
 	defer coordinator.mu.Unlock()
@@ -638,106 +519,4 @@ func (p *resultPipeline) lockMutation(authID string) func() {
 	lock := &p.locks[hash%resultPersistenceLockStripes]
 	lock.Lock()
 	return lock.Unlock
-}
-
-func (m *Manager) canPersistResultAsynchronously(result Result) bool {
-	if m == nil || m.outcomes.writer == nil || strings.TrimSpace(result.AuthID) == "" {
-		return false
-	}
-	m.mu.RLock()
-	current := m.credentials.get(result.AuthID)
-	_, conditional := m.store.(SourceConditionalSaveStore)
-	eligible := current != nil &&
-		isNativeChatGPTWebCredentialAuth(current) &&
-		strings.EqualFold(strings.TrimSpace(result.Provider), "chatgpt-web") &&
-		authSourceHash(current) != "" &&
-		conditional
-	m.mu.RUnlock()
-	return eligible
-}
-
-func (m *Manager) snapshotResultStateForPersistence(ctx context.Context, authID string, asynchronous bool) *Auth {
-	if m == nil || strings.TrimSpace(authID) == "" {
-		return nil
-	}
-	m.syncCooldownStatus(authID)
-	if asynchronous {
-		m.mu.RLock()
-		current := m.credentials.get(authID)
-		var snapshot *Auth
-		if current != nil {
-			snapshot = current.Clone()
-		}
-		m.mu.RUnlock()
-		if snapshot != nil && m.outcomes.writer != nil {
-			m.outcomes.writer.enqueue(authID)
-		}
-		return snapshot
-	}
-	snapshot, errPersist := m.snapshotCurrentAuthForPersistenceLocked(ctx, &Auth{ID: authID})
-	if errPersist != nil {
-		return nil
-	}
-	return snapshot
-}
-
-func (m *Manager) currentResultPersistenceSnapshot(authID string) *Auth {
-	if m == nil {
-		return nil
-	}
-	unlockResult := m.outcomes.lockMutation(authID)
-	defer unlockResult()
-	snapshot, _ := m.GetByID(authID)
-	return snapshot
-}
-
-func (m *Manager) upsertCurrentResultAuthState(snapshot *Auth) {
-	if m == nil || m.scheduler == nil || snapshot == nil {
-		return
-	}
-	m.mu.RLock()
-	current := m.credentials.get(snapshot.ID)
-	currentSnapshot := current != nil &&
-		current.installationID == snapshot.installationID && current.routingMetadataVersion == snapshot.routingMetadataVersion &&
-		current.instanceID == snapshot.instanceID &&
-		current.instanceState == snapshot.instanceState &&
-		!current.UpdatedAt.After(snapshot.UpdatedAt)
-	if currentSnapshot {
-		m.scheduler.upsertAuthState(snapshot)
-	}
-	m.mu.RUnlock()
-}
-
-func (m *Manager) dirtyResultPersistenceAuthIDs(limit int, tracked map[string]struct{}) ([]string, bool) {
-	if m == nil || limit <= 0 {
-		return nil, false
-	}
-	m.mu.RLock()
-	ids := make([]string, 0, m.credentials.count())
-	for authID, auth := range m.credentials.all {
-		if auth != nil && isNativeChatGPTWebCredentialAuth(auth) && authSourceHash(auth) != "" {
-			ids = append(ids, authID)
-		}
-	}
-	m.mu.RUnlock()
-	sort.Strings(ids)
-	dirty := make([]string, 0, min(limit, len(ids)))
-	for _, authID := range ids {
-		if _, alreadyTracked := tracked[authID]; alreadyTracked {
-			continue
-		}
-		snapshot := m.currentResultPersistenceSnapshot(authID)
-		if snapshot == nil {
-			continue
-		}
-		needed, errNeeded := resultMetadataPersistenceNeeded(snapshot, authSourceHash(snapshot))
-		if errNeeded != nil || !needed {
-			continue
-		}
-		if len(dirty) >= limit {
-			return dirty, true
-		}
-		dirty = append(dirty, authID)
-	}
-	return dirty, false
 }
