@@ -54,6 +54,8 @@ func (Executor) HttpRequest(context.Context, *core.Auth, *http.Request) (*http.R
 
 Use `manager.RegisterExecutor(Executor{})` before execution. For live streams, honor cancellation during reads and sends, close `Chunks` exactly once and report terminal failures through `StreamChunk.Err`. A caller receiving a non-nil HTTP response must close its body.
 
+Use a separate provider name for an SDK extension. An explicit executor for a custom provider keeps precedence over the OpenAI-compatible fallback across credential changes and configuration reloads. The service still manages its built-in provider names. A replacement owns its own configuration and shutdown work. Unregister it with `manager.UnregisterExecutor` to allow automatic binding on a later refresh.
+
 ## 2) Register Translators
 
 Register the request direction once. The same entry contains callbacks for the reverse response direction. Here both sides use the same payload format, so the functions pass the bytes through. Replace them with the transformations required by the provider.

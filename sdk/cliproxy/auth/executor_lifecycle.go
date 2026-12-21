@@ -24,6 +24,7 @@ type executorLifecycle struct {
 	mu                sync.Mutex
 	idle              *sync.Cond
 	phase             executorPhase
+	fallbacks         map[string]bool
 	refreshes         sync.WaitGroup
 	retiring          map[*executorRetirement]struct{}
 	shutdown          []ProviderExecutor

@@ -12,7 +12,7 @@ import (
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
-// No HTTP requests are logged; the observer runs between runtime update stages.
+// No HTTP requests are logged; observe routing before the commit and at policy publication.
 type routingPublicationLogger struct {
 	logging.RequestLogger
 	onToggle func()
@@ -53,6 +53,7 @@ func TestRuntimeRoutingPublicationDoesNotMixSelectorAndPriorityRules(t *testing.
 			t.Errorf("request observed selector from new config with priority rules from old config: %q, %v", response.Payload, err)
 		}
 	}
+	service.watcher = &WatcherWrapper{setConfig: func(*config.Config) { logger.onToggle() }}
 	next, err := config.Clone(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +62,7 @@ func TestRuntimeRoutingPublicationDoesNotMixSelectorAndPriorityRules(t *testing.
 	next.Routing.Strategy = "round-robin"
 	next.Routing.PriorityOverrides = []config.RoutingPriorityOverride{{Priority: 10, Strategy: "weighted-round-robin"}}
 	result, err := service.ApplyRuntimeConfig(t.Context(), next)
-	if err != nil || !result.Applied || observed != 1 {
+	if err != nil || !result.Applied || observed != 2 {
 		t.Fatalf("runtime reload did not reach the observation point: %v, count=%d", err, observed)
 	}
 }

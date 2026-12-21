@@ -11,16 +11,32 @@ import (
 
 // RegisterExecutor registers a provider executor with the manager.
 func (m *Manager) RegisterExecutor(executor ProviderExecutor) {
-	m.registerExecutor(executor, false)
+	m.registerExecutor(executor, executorReplace)
 }
 
 // RegisterExecutorIfTypeChanged atomically preserves an installed executor of
 // the same concrete type. False transfers no ownership and performs no cleanup.
 func (m *Manager) RegisterExecutorIfTypeChanged(executor ProviderExecutor) bool {
-	return m.registerExecutor(executor, true)
+	return m.registerExecutor(executor, executorIfTypeChanged)
 }
 
-func (m *Manager) registerExecutor(executor ProviderExecutor, preserveType bool) bool {
+// RegisterFallbackExecutor installs a compatibility adapter only if this
+// provider is unbound or still uses a fallback. An explicit registration
+// wins even when the two implementations have the same concrete type.
+// False leaves the unused adapter with the caller.
+func (m *Manager) RegisterFallbackExecutor(executor ProviderExecutor) bool {
+	return m.registerExecutor(executor, executorFallback)
+}
+
+type executorRegistration uint8
+
+const (
+	executorReplace executorRegistration = iota
+	executorIfTypeChanged
+	executorFallback
+)
+
+func (m *Manager) registerExecutor(executor ProviderExecutor, policy executorRegistration) bool {
 	if executor == nil {
 		return false
 	}
@@ -36,7 +52,7 @@ func (m *Manager) registerExecutor(executor ProviderExecutor, preserveType bool)
 		return false
 	}
 	if life.phase != executorsRunning {
-		if preserveType {
+		if policy != executorReplace {
 			life.mu.Unlock()
 			return false
 		}
@@ -49,10 +65,19 @@ func (m *Manager) registerExecutor(executor ProviderExecutor, preserveType bool)
 	var replaced ProviderExecutor
 	m.mu.Lock()
 	replaced = m.executors[provider]
-	if preserveType && reflect.TypeOf(replaced) == reflect.TypeOf(executor) {
+	if (policy == executorIfTypeChanged && reflect.TypeOf(replaced) == reflect.TypeOf(executor)) ||
+		(policy == executorFallback && replaced != nil && !life.fallbacks[provider]) {
 		m.mu.Unlock()
 		life.mu.Unlock()
 		return false
+	}
+	if policy == executorFallback {
+		if life.fallbacks == nil {
+			life.fallbacks = make(map[string]bool)
+		}
+		life.fallbacks[provider] = true
+	} else {
+		delete(life.fallbacks, provider)
 	}
 	m.executors[provider] = executor
 	m.mu.Unlock()
@@ -97,6 +122,7 @@ func (m *Manager) UnregisterExecutor(provider string) {
 	m.mu.Lock()
 	replaced := m.executors[provider]
 	delete(m.executors, provider)
+	delete(life.fallbacks, provider)
 	m.mu.Unlock()
 	if provider == "codex" && replaced != nil {
 		m.rescheduleCodexRefreshes(replaced, nil)
@@ -166,6 +192,7 @@ func (m *Manager) beginCloseExecutors() <-chan struct{} {
 	}
 	m.outcomes.producers.seal()
 	life.phase = executorsClosing
+	life.fallbacks = nil
 	life.done = make(chan struct{})
 	m.mu.RLock()
 	executors := make([]ProviderExecutor, 0, len(m.executors))

@@ -28,16 +28,54 @@ func openAICompatInfoFromAuth(a *coreauth.Auth) (providerKey string, compatName 
 	return "", "", false
 }
 
+type providerBinding struct {
+	name   string
+	compat bool
+}
+
+// Resolve the binding once for both incremental registration and reload.
+// Disabled compatibility rows cannot shadow an active provider. Codex keeps
+// a transport wrapper even while its credentials are disabled.
+func bindingForAuth(a *coreauth.Auth) (providerBinding, bool) {
+	if a == nil {
+		return providerBinding{}, false
+	}
+	name := strings.ToLower(strings.TrimSpace(a.Provider))
+	if name == "codex" {
+		return providerBinding{name: name}, true
+	}
+	if a.Disabled {
+		return providerBinding{}, false
+	}
+	if key, _, compat := openAICompatInfoFromAuth(a); compat {
+		return providerBinding{name: key, compat: true}, true
+	}
+	if name == "" {
+		return providerBinding{name: "openai-compatibility", compat: true}, true
+	}
+	return providerBinding{name: name}, true
+}
+
 func (s *Service) ensureExecutorsForAuth(a *coreauth.Auth) {
 	s.ensureExecutorsForAuthWithMode(a, false)
 }
 
 func (s *Service) ensureExecutorsForAuthWithMode(a *coreauth.Auth, forceReplace bool) {
-	if s == nil || s.coreManager == nil || a == nil {
+	if s == nil || s.coreManager == nil {
 		return
 	}
+	if target, ok := bindingForAuth(a); ok {
+		s.bindProviderExecutor(target, a.ID, forceReplace)
+	}
+}
+
+func (s *Service) bindProviderExecutor(target providerBinding, authID string, forceReplace bool) {
 	cfg := s.currentConfig()
-	if strings.EqualFold(strings.TrimSpace(a.Provider), "codex") {
+	if target.compat {
+		s.coreManager.RegisterFallbackExecutor(executor.NewOpenAICompatExecutor(target.name, cfg))
+		return
+	}
+	if target.name == "codex" {
 		if !forceReplace {
 			existingExecutor, hasExecutor := s.coreManager.Executor("codex")
 			if hasExecutor {
@@ -58,27 +96,11 @@ func (s *Service) ensureExecutorsForAuthWithMode(a *coreauth.Auth, forceReplace 
 		}
 		return
 	}
-	// Skip disabled auth entries when (re)binding executors.
-	// Disabled auths can linger during config reloads (e.g., removed OpenAI-compat entries)
-	// and must not override active provider executors.
-	if a.Disabled {
-		return
-	}
-	if compatProviderKey, _, isCompat := openAICompatInfoFromAuth(a); isCompat {
-		if compatProviderKey == "" {
-			compatProviderKey = strings.ToLower(strings.TrimSpace(a.Provider))
-		}
-		if compatProviderKey == "" {
-			compatProviderKey = "openai-compatibility"
-		}
-		s.coreManager.RegisterExecutor(executor.NewOpenAICompatExecutor(compatProviderKey, cfg))
-		return
-	}
-	if strings.EqualFold(strings.TrimSpace(a.Provider), "chatgpt-web") {
+	if target.name == "chatgpt-web" {
 		s.ensureChatGPTWebExecutor(forceReplace)
 		return
 	}
-	switch strings.ToLower(a.Provider) {
+	switch target.name {
 	case "gemini":
 		s.coreManager.RegisterExecutor(executor.NewGeminiExecutor(cfg))
 	case "google-ultra":
@@ -89,7 +111,7 @@ func (s *Service) ensureExecutorsForAuthWithMode(a *coreauth.Auth, forceReplace 
 		s.coreManager.RegisterExecutor(executor.NewGeminiVertexExecutor(cfg))
 	case "aistudio":
 		if s.wsGateway != nil {
-			s.coreManager.RegisterExecutor(executor.NewAIStudioExecutor(cfg, a.ID, s.wsGateway))
+			s.coreManager.RegisterExecutor(executor.NewAIStudioExecutor(cfg, authID, s.wsGateway))
 		}
 		return
 	case "antigravity":
@@ -116,11 +138,7 @@ func (s *Service) ensureExecutorsForAuthWithMode(a *coreauth.Auth, forceReplace 
 	case "xai":
 		s.coreManager.RegisterExecutor(executor.NewXAIAutoExecutor(cfg))
 	default:
-		providerKey := strings.ToLower(strings.TrimSpace(a.Provider))
-		if providerKey == "" {
-			providerKey = "openai-compatibility"
-		}
-		s.coreManager.RegisterExecutor(executor.NewOpenAICompatExecutor(providerKey, cfg))
+		s.coreManager.RegisterFallbackExecutor(executor.NewOpenAICompatExecutor(target.name, cfg))
 	}
 }
 
@@ -179,21 +197,20 @@ func (s *Service) rebindExecutors() {
 }
 
 func (s *Service) rebindExecutorsForAuths(auths []*coreauth.Auth) {
-	reboundCodex := false
+	// All credentials of a provider share one executor for this generation.
+	// The AI Studio gateway additionally binds a particular client ID.
+	seen := make(map[providerBinding]bool)
 	s.ensureChatGPTWebExecutor(true)
+	seen[providerBinding{name: "chatgpt-web"}] = true
 	for _, auth := range auths {
-		if auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
-			if reboundCodex {
-				continue
-			}
-			reboundCodex = true
+		target, ok := bindingForAuth(auth)
+		if !ok || seen[target] {
+			continue
 		}
-		if auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "chatgpt-web") {
-			if _, _, isCompat := openAICompatInfoFromAuth(auth); !isCompat {
-				continue
-			}
+		if target.name != "aistudio" || target.compat {
+			seen[target] = true
 		}
-		s.ensureExecutorsForAuthWithMode(auth, true)
+		s.bindProviderExecutor(target, auth.ID, true)
 	}
 	for _, auth := range auths {
 		s.triggerChatGPTWebRelogin(auth)

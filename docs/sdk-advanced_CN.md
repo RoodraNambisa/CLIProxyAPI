@@ -54,6 +54,8 @@ func (Executor) HttpRequest(context.Context, *core.Auth, *http.Request) (*http.R
 
 执行前调用 `manager.RegisterExecutor(Executor{})`。实现真实流式请求时，读取和发送都要响应取消，`Chunks` 只关闭一次，终态错误通过 `StreamChunk.Err` 传递。调用方收到非空 HTTP 响应后应关闭响应体。
 
+SDK 扩展请使用独立的提供商名称。更新凭证或重载配置时，自定义提供商显式注册的执行器优先于 OpenAI 兼容回退实现。内置提供商名称仍由服务管理。替代实现负责自己的配置和关闭逻辑。调用 `manager.UnregisterExecutor` 注销后，后续刷新可再次自动绑定。
+
 ## 2) 注册翻译器
 
 按请求方向注册一次，同一条记录包含响应反向转换的回调。示例两端使用相同的报文格式，直接传递字节。实际接入时，请按提供商协议替换转换函数。

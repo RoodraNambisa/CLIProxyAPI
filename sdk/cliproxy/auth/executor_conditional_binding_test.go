@@ -1,6 +1,9 @@
 package auth
 
-import "testing"
+import (
+	"sync"
+	"testing"
+)
 
 type reentrantConditionalExecutor struct {
 	*replaceAwareExecutor
@@ -69,5 +72,62 @@ func TestConditionalExecutorCleanupCanReenterManager(t *testing.T) {
 	}
 	if _, ok := manager.Executor("other"); !ok {
 		t.Fatal("cleanup callback did not run outside registration locks")
+	}
+}
+
+func TestFallbackExecutorCannotTakeAnExplicitRegistration(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	newProvider := func() *lifecycleReplaceAwareExecutor {
+		return &lifecycleReplaceAwareExecutor{replaceAwareExecutor: &replaceAwareExecutor{id: "example"}}
+	}
+	first, second, explicit, rejected := newProvider(), newProvider(), newProvider(), newProvider()
+	if !m.RegisterFallbackExecutor(first) || !m.RegisterFallbackExecutor(second) || first.CloseCalls() != 1 {
+		t.Fatal("a managed adapter could not follow a reload")
+	}
+	m.RegisterExecutor(explicit)
+	if second.CloseCalls() != 1 || m.RegisterFallbackExecutor(rejected) {
+		t.Fatal("explicit registration lost to a fallback of the same type")
+	}
+	if explicit.CloseCalls() != 0 || rejected.CloseCalls() != 0 {
+		t.Fatal("a rejected fallback closed a live or caller-owned executor")
+	}
+	m.UnregisterExecutor("example")
+	if explicit.CloseCalls() != 1 || !m.RegisterFallbackExecutor(rejected) {
+		t.Fatal("provider could not be rebound after removal")
+	}
+	if err := m.CloseExecutors(); err != nil {
+		t.Fatal(err)
+	}
+	unused := newProvider()
+	if m.RegisterFallbackExecutor(unused) || unused.CloseCalls() != 0 || rejected.CloseCalls() != 1 {
+		t.Fatal("shutdown admitted or closed an unowned adapter")
+	}
+}
+
+func TestFallbackExecutorConcurrentExplicitRegistration(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	explicit := &lifecycleReplaceAwareExecutor{replaceAwareExecutor: &replaceAwareExecutor{id: "example"}}
+	ready := make(chan struct{})
+	var started sync.WaitGroup
+	started.Go(func() {
+		<-ready
+		m.RegisterExecutor(explicit)
+	})
+	for range 32 {
+		started.Go(func() {
+			candidate := &lifecycleReplaceAwareExecutor{replaceAwareExecutor: &replaceAwareExecutor{id: "example"}}
+			<-ready
+			if !m.RegisterFallbackExecutor(candidate) && candidate.CloseCalls() != 0 {
+				t.Error("a rejected adapter was closed")
+			}
+		})
+	}
+	close(ready)
+	started.Wait()
+	if current, ok := m.Executor("example"); !ok || current != explicit || explicit.CloseCalls() != 0 {
+		t.Fatal("automatic refresh displaced the explicit registration")
+	}
+	if err := m.CloseExecutors(); err != nil || explicit.CloseCalls() != 1 {
+		t.Fatal("explicit adapter was not closed exactly once")
 	}
 }
