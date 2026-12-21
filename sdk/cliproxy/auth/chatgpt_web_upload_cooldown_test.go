@@ -167,7 +167,7 @@ func TestChatGPTWebUploadSelectionExpiryAndOtherProviders(t *testing.T) {
 	if blocked, _, _ := isAuthBlockedForModel(cloneAuthForRequestSelection(web, core.Options{}), "", now); blocked {
 		t.Fatal("legacy selector blocked text")
 	}
-	if blocked, _, _ := isAuthBlockedForModel(cloneSelectedAuth(legacy), "", now); blocked {
+	if blocked, _, _ := isAuthBlockedForModel(selectionRuntime.cloneSelectedAuth(legacy), "", now); blocked {
 		t.Fatal("selection flag leaked into execution")
 	}
 	p := s.providers["chatgpt-web"]

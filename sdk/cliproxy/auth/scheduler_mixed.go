@@ -38,7 +38,7 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 	modelKey := canonicalModelKey(model)
 	lockStarted := time.Now()
 	s.mu.RLock()
-	observeSelectionTime(&selectionRuntime.schedulerLockWait, lockStarted)
+	observeSelectionTime(&s.requestLimiter.counters().schedulerLockWait, lockStarted)
 	defer s.mu.RUnlock()
 	if err := schedulerContextError(ctx); err != nil {
 		return nil, "", err
@@ -58,7 +58,7 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 		}
 		lockStarted = time.Now()
 		providerState.mu.Lock()
-		observeSelectionTime(&selectionRuntime.providerLockWait, lockStarted)
+		observeSelectionTime(&s.requestLimiter.counters().providerLockWait, lockStarted)
 		defer providerState.mu.Unlock()
 		if err := schedulerContextError(ctx); err != nil {
 			return nil, "", err
@@ -87,7 +87,7 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 	prioritySet := make(map[int]struct{})
 	lockStarted = time.Now()
 	lockedProviders := lockProviderSchedulers(providerStates)
-	observeSelectionTime(&selectionRuntime.providerLockWait, lockStarted)
+	observeSelectionTime(&s.requestLimiter.counters().providerLockWait, lockStarted)
 	defer unlockProviderSchedulers(lockedProviders)
 	if err := schedulerContextError(ctx); err != nil {
 		return nil, "", err

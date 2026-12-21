@@ -69,10 +69,11 @@ func (h *Handler) GetSystemMetrics(c *gin.Context) {
 	if errWorkingDirectory != nil {
 		workingDirectory = ""
 	}
-	resources := helps.ImageResourcesFor(h.coreAuthRuntimeManager())
+	manager := h.coreAuthRuntimeManager()
+	resources := helps.ImageResourcesFor(manager)
 	imageMemory := resources.Memory.Snapshot()
 	c.JSON(http.StatusOK, systemMetricsResponse{
-		CredentialSelection:        coreauth.SelectionMetricsSnapshot(),
+		CredentialSelection:        manager.SelectionMetricsSnapshot(),
 		CollectedAt:                time.Now().UTC(),
 		Runtime:                    systemmetrics.CollectRuntime(),
 		RequestBodyAudit:           middleware.RequestBodyAuditSnapshot(),

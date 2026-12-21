@@ -47,7 +47,7 @@ func (m *Manager) tryIndexedSession(ctx context.Context, providers []string, mod
 	selected, err := m.scheduler.pickSingleWithSession(ctx, provider, model, opts, tried, &session, allowed)
 	if selected == nil {
 		if err != nil && (isAuthRequestLimitedError(err) || isModelCooldownError(err) || ctx.Err() != nil) {
-			selectionRuntime.fastPaths.Add(1)
+			m.selectionCounters().fastPaths.Add(1)
 			return nil, nil, "", err, true
 		}
 		return nil, nil, "", nil, false
@@ -55,7 +55,7 @@ func (m *Manager) tryIndexedSession(ctx context.Context, providers []string, mod
 	if !m.schedulerSelectionCurrent(selected, opts) {
 		return nil, nil, "", nil, false
 	}
-	selectionRuntime.fastPaths.Add(1)
+	m.selectionCounters().fastPaths.Add(1)
 	if primary != "" {
 		if session.bound != "" {
 			sticky.cache.refreshMatching(provider+"::"+primary+"::"+session.model, session.bound)
@@ -66,7 +66,7 @@ func (m *Manager) tryIndexedSession(ctx context.Context, providers []string, mod
 			logAffinitySelection(ctx, session.bound == selected.ID, primary, selected.ID, provider, model)
 		}
 	}
-	return cloneSelectedAuth(selected), executor, provider, nil, true
+	return m.selectionCounters().cloneSelectedAuth(selected), executor, provider, nil, true
 }
 
 // Work under the scheduler's existing provider lock. Inspect only the bound
@@ -142,7 +142,7 @@ func (q *indexedSession) pickLocked(ctx context.Context, shard *modelScheduler, 
 						q.policy.strategyForPriority(bound.meta.priority) == schedulerStrategyFillFirst && q.policy.rpmForPriority(bound.meta.priority) > 0 {
 						return nil, nil
 					}
-					selectionRuntime.candidates.Add(1)
+					limiter.counters().candidates.Add(1)
 					ok, block := limiter.tryAcquireAt(q.bound, limit(bound.auth), limiter.nowTime())
 					if ok {
 						return bound.auth, nil

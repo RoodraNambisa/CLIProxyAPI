@@ -31,7 +31,7 @@ func (s *authScheduler) pickSingleWithSession(ctx context.Context, provider, mod
 	modelKey := canonicalModelKey(model)
 	lockStarted := time.Now()
 	s.mu.RLock()
-	observeSelectionTime(&selectionRuntime.schedulerLockWait, lockStarted)
+	observeSelectionTime(&s.requestLimiter.counters().schedulerLockWait, lockStarted)
 	defer s.mu.RUnlock()
 	providerState := s.providers[providerKey]
 	if err := schedulerContextError(ctx); err != nil {
@@ -45,7 +45,7 @@ func (s *authScheduler) pickSingleWithSession(ctx context.Context, provider, mod
 	}
 	lockStarted = time.Now()
 	providerState.mu.Lock()
-	observeSelectionTime(&selectionRuntime.providerLockWait, lockStarted)
+	observeSelectionTime(&s.requestLimiter.counters().providerLockWait, lockStarted)
 	defer providerState.mu.Unlock()
 	if err := schedulerContextError(ctx); err != nil {
 		return nil, err

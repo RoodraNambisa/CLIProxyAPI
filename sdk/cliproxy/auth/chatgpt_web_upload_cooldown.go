@@ -89,10 +89,10 @@ func cloneAuthForRequestSelection(auth *Auth, opts core.Options) *Auth {
 	return clone
 }
 
-func cloneSelectedAuth(auth *Auth) *Auth {
+func (c *selectionCounters) cloneSelectedAuth(auth *Auth) *Auth {
 	started := time.Now()
-	selectionRuntime.clones.Add(1)
-	defer observeSelectionTime(&selectionRuntime.cloneNanos, started)
+	c.clones.Add(1)
+	defer observeSelectionTime(&c.cloneNanos, started)
 	clone := auth.Clone()
 	clone.selectionUploadRequired = false
 	return clone

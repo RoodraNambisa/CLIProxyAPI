@@ -186,7 +186,7 @@ func (v *readyView) pickWithRequestLimit(strategy schedulerStrategy, predicate f
 	if limiter != nil && limiter.now != nil {
 		now = limiter.now()
 	}
-	defer observeSelectionTime(&selectionRuntime.candidateNanos, started)
+	defer observeSelectionTime(&limiter.counters().candidateNanos, started)
 	requestLimited := authRequestLimitBlock{}
 	var index *requestLimitReadyIndex
 	if v.limited != nil {
@@ -196,7 +196,7 @@ func (v *readyView) pickWithRequestLimit(strategy schedulerStrategy, predicate f
 		return nil, index.earliestBlock(predicate, now)
 	}
 	tryEntry := func(entry *scheduledAuth) bool {
-		selectionRuntime.candidates.Add(1)
+		limiter.counters().candidates.Add(1)
 		if entry == nil || entry.auth == nil || (predicate != nil && !predicate(entry)) {
 			return false
 		}

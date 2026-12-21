@@ -33,6 +33,6 @@ func (h *Handler) GetRoutingDiagnostics(c *gin.Context) {
 	c.JSON(http.StatusOK, routingDiagnosticsResponse{
 		Routing:                 manager.RoutingDiagnostics(provider, model, time.Now()),
 		RequestExecutionMetrics: manager.RequestExecutionMetrics(),
-		SelectionMetrics:        coreauth.SelectionMetricsSnapshot(),
+		SelectionMetrics:        manager.SelectionMetricsSnapshot(),
 	})
 }

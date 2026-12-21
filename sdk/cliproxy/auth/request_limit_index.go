@@ -124,7 +124,7 @@ func (v *readyView) requestLimitIndex(limiter *authRequestWindowLimiter, now tim
 }
 
 func (index *requestLimitReadyIndex) reset(entries []*scheduledAuth) {
-	selectionRuntime.indexRebuilds.Add(1)
+	index.limiter.counters().indexRebuilds.Add(1)
 	index.original = entries
 	index.order = make(map[string]int, len(entries))
 	index.tree = make([]int, len(entries)+1)
@@ -191,7 +191,7 @@ func (index *requestLimitReadyIndex) exclude(entry *scheduledAuth, block authReq
 	index.excluded[entry.auth.ID] = exclusion
 	index.updateOrder(index.order[entry.auth.ID], -1)
 	heap.Push(&index.expiry, exclusion)
-	selectionRuntime.exclusions.Add(1)
+	index.limiter.counters().exclusions.Add(1)
 }
 
 func (index *requestLimitReadyIndex) restore(authID string) {
@@ -254,7 +254,7 @@ func randomAvailableEntries(view *readyView) []*scheduledAuth {
 
 func pickMixedRandomWithRequestLimits(views []mixedRandomReadyView, predicate func(*scheduledAuth) bool, policyFor func(*Auth) authRequestLimitPolicy, limiter *authRequestWindowLimiter) (*Auth, string, authRequestLimitBlock) {
 	started := time.Now()
-	defer observeSelectionTime(&selectionRuntime.candidateNanos, started)
+	defer observeSelectionTime(&limiter.counters().candidateNanos, started)
 	now := limiter.nowTime()
 	var blocked authRequestLimitBlock
 	for _, v := range views {
@@ -263,7 +263,7 @@ func pickMixedRandomWithRequestLimits(views []mixedRandomReadyView, predicate fu
 		}
 	}
 	try := func(v mixedRandomReadyView, entry *scheduledAuth) bool {
-		selectionRuntime.candidates.Add(1)
+		limiter.counters().candidates.Add(1)
 		if entry == nil || entry.auth == nil || predicate != nil && !predicate(entry) {
 			return false
 		}

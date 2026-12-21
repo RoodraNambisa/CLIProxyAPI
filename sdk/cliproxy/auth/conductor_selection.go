@@ -93,7 +93,7 @@ func (v credentialReader) requiresAliasSelection(routes modelLookup, providers [
 }
 
 func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, error) {
-	selectionRuntime.compatibilityPaths.Add(1)
+	m.selectionCounters().compatibilityPaths.Add(1)
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
 	trackPin := m.trackWeightedSessionPin(ctx, pinnedAuthID)
 
@@ -131,7 +131,7 @@ func (m *Manager) pickNextImmediate(ctx context.Context, provider, model string,
 	if !okExecutor {
 		return nil, nil, &Error{Code: "executor_not_found", Message: "executor not registered"}
 	}
-	selectionRuntime.fastPaths.Add(1)
+	m.selectionCounters().fastPaths.Add(1)
 	selected, errPick := m.scheduler.pickSingle(ctx, provider, model, opts, tried)
 	if errPick != nil && model != "" && shouldRetrySchedulerPick(errPick) {
 		if id := pinnedAuthIDFromMetadata(opts.Metadata); id != "" {
@@ -161,7 +161,7 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 // A queue pin is local to selection. It must not become a caller-supplied
 // credential target or change the metadata used by later attempts.
 func (m *Manager) pickMixedWithPin(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, pickAllowed func(*Auth) bool, pinnedAuthID string) (*Auth, ProviderExecutor, string, error) {
-	selectionRuntime.compatibilityPaths.Add(1)
+	m.selectionCounters().compatibilityPaths.Add(1)
 	trackPin := m.trackWeightedSessionPin(ctx, pinnedAuthID)
 
 	providerSet := make(map[string]ProviderExecutor, len(providers))
@@ -252,7 +252,7 @@ func (m *Manager) pickNextMixedImmediate(ctx context.Context, providers []string
 		return auth, executor, selectedProvider, errPick
 	}
 
-	selectionRuntime.fastPaths.Add(1)
+	m.selectionCounters().fastPaths.Add(1)
 	selected, providerKey, errPick := m.scheduler.pickMixed(ctx, eligibleProviders, model, opts, tried, allowed)
 	if errPick != nil && model != "" && shouldRetrySchedulerPick(errPick) {
 		if id := pinnedAuthIDFromMetadata(opts.Metadata); id != "" {

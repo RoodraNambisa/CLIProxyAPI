@@ -17,7 +17,7 @@ func (m *modelScheduler) tryPinnedLocked(attempt *schedulerAttempt, rules candid
 	if strategy == schedulerStrategyWeightedRoundRobin || strategy == schedulerStrategyFillFirst && (settings.width > 1 || settings.rpm > 0) {
 		return nil, nil, false
 	}
-	selectionRuntime.candidates.Add(1)
+	attempt.scheduler.requestLimiter.counters().candidates.Add(1)
 	ok, block := attempt.scheduler.requestLimiter.tryAcquireAt(id, rules.policy(entry.auth), attempt.scheduler.requestLimiter.nowTime())
 	if !ok {
 		if block.limited() {

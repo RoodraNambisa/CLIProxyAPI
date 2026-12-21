@@ -29,7 +29,7 @@ func (v *readyView) firstFillAvailable(policy func(*Auth) authRequestLimitPolicy
 		if predicate != nil && !predicate(candidate) {
 			continue
 		}
-		selectionRuntime.candidates.Add(1)
+		l.counters().candidates.Add(1)
 		available, b := l.availableAt(candidate.auth.ID, policy(candidate.auth), now)
 		if available {
 			return candidate, blocked
@@ -164,7 +164,7 @@ func (v *readyView) firstFillGroupAvailable(policy func(*Auth) authRequestLimitP
 		if predicate != nil && !predicate(e) {
 			continue
 		}
-		selectionRuntime.candidates.Add(1)
+		l.counters().candidates.Add(1)
 		p := policy(e.auth)
 		if ok, b := l.availableAt(e.auth.ID, p, now); !ok {
 			block = earlierAuthRequestLimitBlock(block, b)
@@ -311,7 +311,7 @@ func pickOrderedFillGroup(providers []string, shards []*modelScheduler, priority
 			if e.state != scheduledStateReady || (allowed != nil && !allowed(e)) {
 				continue
 			}
-			selectionRuntime.candidates.Add(1)
+			limits.requests.counters().candidates.Add(1)
 			p := policy(e.auth)
 			now := l.nowTime()
 			if ok, b := l.availableAt(e.auth.ID, p, now); !ok {

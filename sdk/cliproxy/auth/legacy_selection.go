@@ -91,7 +91,7 @@ func (m *Manager) selectLegacyCandidate(ctx context.Context, candidates []*Auth,
 		if err = m.reserveTargetConcurrency(available[0], opts); err != nil {
 			return nil, err
 		}
-		return cloneSelectedAuth(available[0]), nil
+		return m.selectionCounters().cloneSelectedAuth(available[0]), nil
 	}
 	requestLimiter := m.authRequestLimiter()
 	selector := m.selectorForContext(ctx)
@@ -224,7 +224,7 @@ func (m *Manager) reserveLegacyCandidate(ctx context.Context, candidates, pinPoo
 // Never supply a different installation if a credential was replaced between
 // selection and lazy index initialization.
 func (m *Manager) copySelectedAuth(selected *Auth) *Auth {
-	authCopy := cloneSelectedAuth(selected)
+	authCopy := m.selectionCounters().cloneSelectedAuth(selected)
 	if !selected.indexAssigned {
 		m.mu.Lock()
 		if current := m.credentials.get(authCopy.ID); current != nil &&

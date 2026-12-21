@@ -177,6 +177,7 @@ type authRequestWindowCount struct {
 }
 
 type authRequestWindowLimiter struct {
+	selections       *selectionCounters
 	traffic          *admission.Controller
 	mu               sync.Mutex
 	now              func() time.Time
@@ -271,7 +272,7 @@ func (r *authRequestReservation) Consumed() bool {
 }
 
 func newAuthRequestWindowLimiter() *authRequestWindowLimiter {
-	l := &authRequestWindowLimiter{generation: 1, counts: make(map[string]authRequestWindowCount)}
+	l := &authRequestWindowLimiter{selections: newSelectionCounters(), generation: 1, counts: make(map[string]authRequestWindowCount)}
 	l.generationAtomic.Store(1)
 	return l
 }
@@ -400,8 +401,8 @@ func (l *authRequestWindowLimiter) tryAcquireAt(authID string, policy authReques
 
 func (l *authRequestWindowLimiter) tryAcquireIndexedAt(authID string, policy authRequestLimitPolicy, now time.Time) (bool, authRequestLimitBlock, time.Time) {
 	started := time.Now()
-	selectionRuntime.reservations.Add(1)
-	defer observeSelectionTime(&selectionRuntime.reservationNanos, started)
+	l.counters().reservations.Add(1)
+	defer observeSelectionTime(&l.counters().reservationNanos, started)
 	reservation, acquired, block := l.reserveAt(authID, policy, now)
 	if policy.requestSlot != nil {
 		policy.requestSlot.RecordReservationDuration(time.Since(started))
