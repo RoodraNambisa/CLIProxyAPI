@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
-	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/wsrelay"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
@@ -182,7 +181,7 @@ func (s *Service) handleAuthUpdate(ctx context.Context, update watcher.AuthUpdat
 				return
 			}
 			s.modelSync.cancelIfEpoch(id, modelSyncEpoch)
-			executorhelps.CloseProxyTransportCachesForAuth(id)
+			s.coreManager.EvictProxyTransports(id)
 			s.cleanupChatGPTWebModelResourcesAfterDelete(ctx, id, current.RuntimeInstanceID())
 			s.removeUsageStatisticsForAuthIndexes(indexes, "auth delete")
 			return
@@ -231,7 +230,7 @@ func (s *Service) reconcileChatGPTWebDependencies(ctx context.Context, reason st
 	indexes := make([]string, 0, len(deletedIDs))
 	for _, id := range deletedIDs {
 		s.modelSync.cancelIfEpoch(id, modelSyncEpochs[id])
-		executorhelps.CloseProxyTransportCachesForAuth(id)
+		s.coreManager.EvictProxyTransports(id)
 		s.cleanupChatGPTWebModelResourcesAfterDelete(ctx, id, "")
 		if index := strings.TrimSpace(indexesByID[id]); index != "" {
 			indexes = append(indexes, index)
@@ -424,7 +423,7 @@ func (s *Service) applyCoreAuthAddOrUpdate(ctx context.Context, auth *coreauth.A
 		auth = current
 	} else {
 		auth = installed
-		executorhelps.CloseProxyTransportCachesForAuth(auth.ID)
+		s.coreManager.EvictProxyTransports(auth.ID)
 	}
 	registryAction := chatGPTWebRegistryStateNone
 	currentInstallation := false
@@ -508,7 +507,7 @@ func (s *Service) deleteCoreAuth(ctx context.Context, id string) error {
 	}
 	s.coreManager.CodexState().Cookies.Forget(id)
 	s.modelSync.cancelIfEpoch(id, modelSyncEpoch)
-	executorhelps.CloseProxyTransportCachesForAuth(id)
+	s.coreManager.EvictProxyTransports(id)
 	s.antigravityModelCapabilities.Delete(id)
 	s.cleanupChatGPTWebModelResourcesAfterDelete(ctx, id, removedRuntimeInstanceID)
 	if errDelete != nil {
@@ -530,7 +529,7 @@ func (s *Service) applyCoreAuthRemovalWithReason(ctx context.Context, id string,
 	id = strings.TrimSpace(id)
 	existing, ok := s.coreManager.GetByID(id)
 	if !ok || existing == nil {
-		executorhelps.CloseProxyTransportCachesForAuth(id)
+		s.coreManager.EvictProxyTransports(id)
 		s.antigravityModelCapabilities.Delete(id)
 		s.cleanupChatGPTWebModelResourcesAfterDelete(ctx, id, "")
 		return true
@@ -585,7 +584,7 @@ func (s *Service) applyCoreAuthRemovalWithReason(ctx context.Context, id string,
 		log.Errorf("failed to disable auth %s: %v", id, err)
 		return false
 	}
-	executorhelps.CloseProxyTransportCachesForAuth(id)
+	s.coreManager.EvictProxyTransports(id)
 	s.antigravityModelCapabilities.Delete(id)
 	s.chatGPTWebModelCatalog.Delete(id)
 	s.modelDirectory().UnregisterClient(id)

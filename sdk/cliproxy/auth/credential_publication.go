@@ -91,7 +91,7 @@ func (m *Manager) publishCredential(change *credentialChange, a *Auth, saved boo
 }
 
 func (m *Manager) newCredentialInstanceLocked(a *Auth) *authInstanceState {
-	state := &authInstanceState{scope: m.scope}
+	state := m.newAuthInstanceState()
 	state.bindExecutorOwner(m.executors[executorKeyFromAuth(a)])
 	return state
 }

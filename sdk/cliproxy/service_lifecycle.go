@@ -11,7 +11,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api"
 	xaiauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/xai"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
-	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	sdkusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 )
@@ -435,7 +434,6 @@ func (s *Service) runShutdown() {
 		log.WithError(errUsage).Error("failed to finalize usage statistics during shutdown")
 		shutdownErr = errors.Join(shutdownErr, errUsage)
 	}
-	executorhelps.CloseAllProxyTransportCaches()
 	s.shutdownErr = shutdownErr
 }
 

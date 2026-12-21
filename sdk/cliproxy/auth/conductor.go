@@ -266,6 +266,7 @@ func newManagerWithRegistry(store Store, selector Selector, hook Hook, models *M
 	}
 	manager := &Manager{
 		modelBindings: bindModels(models),
+		transports:    newAuthTransports(),
 		store:         store,
 		executors:     make(map[string]ProviderExecutor),
 		credentials:   newCredentialDirectory(),

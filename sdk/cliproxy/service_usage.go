@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	internalusage "github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
@@ -516,7 +515,7 @@ func (s *Service) handleManagementAuthDelete(ctx context.Context, auths []*corea
 		}
 		s.coreManager.CodexState().Cookies.Forget(deleted.ID)
 		s.modelSync.cancelTask(deleted.ID)
-		executorhelps.CloseProxyTransportCachesForAuth(deleted.ID)
+		s.coreManager.EvictProxyTransports(deleted.ID)
 		s.antigravityModelCapabilities.Delete(deleted.ID)
 		s.cleanupChatGPTWebModelResourcesAfterDelete(lockedCtx, deleted.ID, deleted.RuntimeInstanceID())
 		index := strings.TrimSpace(deleted.EnsureIndex())

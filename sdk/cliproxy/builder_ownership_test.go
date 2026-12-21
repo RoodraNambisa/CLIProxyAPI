@@ -1,6 +1,7 @@
 package cliproxy
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -58,4 +59,38 @@ func TestFailedBuildPreservesInjectedManagersForRetry(t *testing.T) {
 	t.Cleanup(func() { _ = core.CloseFillOrder() })
 	check(old.APIKeys[0], false)
 	check(next.APIKeys[0], true)
+}
+
+type customProbeResolver struct{}
+
+func (customProbeResolver) Resolve(context.Context, *coreauth.Auth) (coreauth.ResolvedProxy, error) {
+	return coreauth.ResolvedProxy{Source: "caller", URL: "direct"}, nil
+}
+func (customProbeResolver) ReportFailure(context.Context, *coreauth.Auth, error) error { return nil }
+
+func TestBuilderPreservesTransportAdapters(t *testing.T) {
+	dir := t.TempDir()
+	core := coreauth.NewManagerWithIsolatedModels(nil, nil, nil)
+	injected := &http.Transport{}
+	core.SetRoundTripperProvider(copilotAccountTransport(func(*coreauth.Auth) http.RoundTripper { return injected }))
+	core.SetProxyResolver(customProbeResolver{})
+	defer core.CloseExecutors()
+	svc, err := NewBuilder().WithConfig(&config.Config{AuthDir: dir}).WithConfigPath(filepath.Join(dir, "config.yaml")).WithCoreAuthManager(core).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.proxyPoolManager.Stop()
+	defer core.CloseFillOrder()
+	item, err := core.Register(coreauth.WithSkipPersist(t.Context()), &coreauth.Auth{ID: "isolated", Provider: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := core.WithAuthTransport(t.Context(), item)
+	if ctx.Value("cliproxy.roundtripper") != injected {
+		t.Fatal("custom transport was replaced")
+	}
+	resolved, err := core.ResolveProxyForProbe(ctx, item)
+	if err != nil || resolved.Source != "caller" {
+		t.Fatalf("custom resolver was replaced: %v", err)
+	}
 }

@@ -17,7 +17,7 @@ func poolFixture(id string) *auth.Auth {
 }
 
 func TestAPIConnectionPoolReuseAndRelease(t *testing.T) {
-	defer closeCredentialPools("")
+	defer standaloneTransports.Reset()
 	resume := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, r.RemoteAddr)
@@ -73,7 +73,7 @@ func TestAPIConnectionPoolReuseAndRelease(t *testing.T) {
 }
 
 func TestAPIConnectionPoolIsolation(t *testing.T) {
-	defer closeCredentialPools("")
+	defer standaloneTransports.Reset()
 	a := poolFixture("credential")
 	a.ProxyURL = "http://user:one@proxy.invalid"
 	first := NewProxyAwareHTTPClient(t.Context(), nil, a, 0).Transport
@@ -98,9 +98,7 @@ func TestAPIConnectionPoolIsolation(t *testing.T) {
 	for i := range maxCredentialTransports + 3 {
 		apiTransport(poolFixture(fmt.Sprint(i)), "direct", standardHTTP)
 	}
-	credentialPools.Lock()
-	defer credentialPools.Unlock()
-	if len(credentialPools.entries) != maxCredentialTransports || !second.(*credentialTransport).retired.Load() {
+	if !second.(*credentialTransport).retired.Load() {
 		t.Fatal("cache not bounded")
 	}
 }

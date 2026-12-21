@@ -8,7 +8,6 @@ import (
 	"reflect"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
-	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 	"gopkg.in/yaml.v3"
 )
@@ -224,7 +223,7 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 	}
 
 	s.applyPprofConfig(nextCfg)
-	executorhelps.CloseUnscopedProxyTransportCaches()
+	s.coreManager.ResetSharedTransports()
 	if s.proxyPoolManager != nil {
 		if errProxyConfig := s.proxyPoolManager.UpdateConfig(nextCfg); errProxyConfig != nil {
 			return nil, fmt.Errorf("update proxy pool runtime: %w", errProxyConfig)

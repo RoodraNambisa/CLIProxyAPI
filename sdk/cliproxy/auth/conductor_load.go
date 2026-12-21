@@ -215,7 +215,7 @@ func (m *Manager) prepareLoadedAuth(auth *Auth, previous map[string]loadAuthInst
 		loadedAuth.instanceID = uuid.NewString()
 	}
 	if loadedAuth.instanceState == nil {
-		loadedAuth.instanceState = &authInstanceState{scope: m.scope}
+		loadedAuth.instanceState = m.newAuthInstanceState()
 	}
 
 	return loadedAuth

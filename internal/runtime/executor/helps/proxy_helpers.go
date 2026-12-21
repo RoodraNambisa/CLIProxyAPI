@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -20,15 +19,9 @@ import (
 )
 
 var (
-	proxyHTTPTransportCache        = newProxyTransportCache()
-	proxyHTTP1TransportCache       = newProxyTransportCache()
-	environmentProxyKeys           = []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"}
-	environmentNoProxyKeys         = []string{"NO_PROXY", "no_proxy"}
-	environmentProxyTransportCache = newEnvironmentTransportCache()
-	environmentProxyHTTP1Cache     = newEnvironmentTransportCache()
-	sharedDirectHTTP               = newEnvironmentTransportCache()
-	sharedDirectHTTP1              = newEnvironmentTransportCache()
-	serverTransport                atomic.Pointer[http.Transport]
+	environmentProxyKeys   = []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"}
+	environmentNoProxyKeys = []string{"NO_PROXY", "no_proxy"}
+	serverTransport        atomic.Pointer[http.Transport]
 )
 
 // EnableServerTransportPools opts the standalone binary into larger idle
@@ -37,23 +30,6 @@ var (
 func EnableServerTransportPools() {
 	base, _ := http.DefaultTransport.(*http.Transport)
 	serverTransport.Store(base)
-}
-
-type proxyTransportCache struct {
-	mu         sync.Mutex
-	generation uint64
-	entries    map[string]proxyTransportCacheEntry
-}
-
-type proxyTransportCacheEntry struct {
-	identity  string
-	transport *http.Transport
-}
-
-type environmentTransportCache struct {
-	mu        sync.Mutex
-	signature string
-	transport *http.Transport
 }
 
 type proxyConfigurationError struct {
@@ -78,14 +54,6 @@ type proxyConfigurationErrorTransport struct {
 
 func (t proxyConfigurationErrorTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, t.err
-}
-
-func newProxyTransportCache() *proxyTransportCache {
-	return &proxyTransportCache{entries: make(map[string]proxyTransportCacheEntry)}
-}
-
-func newEnvironmentTransportCache() *environmentTransportCache {
-	return &environmentTransportCache{}
 }
 
 // NewProxyAwareHTTPClient creates an HTTP client with proper proxy configuration priority:
@@ -119,7 +87,7 @@ func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *clip
 		}
 	}
 	if proxyURL != "" {
-		if transport := proxyHTTPTransportCache.transportFor(auth, proxyURL, buildProxyTransport); transport != nil {
+		if transport := explicitProxyTransport(auth, proxyURL, "proxy", buildProxyTransport); transport != nil {
 			return newProxyHTTPClient(transport, timeout)
 		}
 		log.Errorf("failed to setup explicit proxy from URL: %s", proxyutil.MaskProxyURL(proxyURL))
@@ -131,13 +99,13 @@ func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *clip
 	}
 
 	if environmentProxyConfigured() {
-		return newProxyHTTPClient(newEnvironmentProxyTransport(), timeout)
+		return newProxyHTTPClient(newEnvironmentProxyTransport(poolFor(auth)), timeout)
 	}
 
 	// A host application can supply its own default RoundTripper. Keep
 	// that contract, including tracing and authentication wrappers.
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil && base == serverTransport.Load() {
-		return newProxyHTTPClient(sharedDirectHTTP.transportFor("", func() *http.Transport {
+		return newProxyHTTPClient(sharedTransport(poolFor(auth), "direct", "", func() *http.Transport {
 			direct := base.Clone()
 			// The live environment was checked above. ProxyFromEnvironment
 			// can otherwise retain a previous proxy after it was cleared.
@@ -174,7 +142,7 @@ func NewProxyAwareHTTP1ClientWithDefault(ctx context.Context, cfg *config.Config
 		}
 	}
 	if proxyURL != "" {
-		if transport := proxyHTTP1TransportCache.transportFor(auth, proxyURL, func(raw string) *http.Transport {
+		if transport := explicitProxyTransport(auth, proxyURL, "proxy-h1", func(raw string) *http.Transport {
 			if transport := buildProxyTransport(raw); transport != nil {
 				return cloneTransportWithHTTP1(transport)
 			}
@@ -194,12 +162,12 @@ func NewProxyAwareHTTP1ClientWithDefault(ctx context.Context, cfg *config.Config
 	}
 
 	if environmentProxyConfigured() {
-		return newProxyHTTPClient(newEnvironmentProxyHTTP1Transport(), timeout)
+		return newProxyHTTPClient(newEnvironmentProxyHTTP1Transport(poolFor(auth)), timeout)
 	}
 	if direct != nil {
 		return newProxyHTTPClient(direct, timeout)
 	}
-	return newProxyHTTPClient(newDefaultHTTP1Transport(), timeout)
+	return newProxyHTTPClient(sharedTransport(poolFor(auth), "direct-h1", "", NewDirectHTTP1Transport), timeout)
 }
 
 func roundTripperFromContext(ctx context.Context) http.RoundTripper {
@@ -213,153 +181,55 @@ func roundTripperFromContext(ctx context.Context) http.RoundTripper {
 	return rt
 }
 
-func (c *proxyTransportCache) transportFor(auth *cliproxyauth.Auth, proxyURL string, build func(string) *http.Transport) *http.Transport {
-	proxyURL = strings.TrimSpace(proxyURL)
-	if c == nil || proxyURL == "" || build == nil {
-		return nil
-	}
-	cacheKey, identity := proxyTransportCacheIdentity(auth, proxyURL)
-	for {
-		c.mu.Lock()
-		if entry, ok := c.entries[cacheKey]; ok && entry.identity == identity && entry.transport != nil {
-			transport := entry.transport
-			c.mu.Unlock()
-			return transport
-		}
-		generation := c.generation
-		c.mu.Unlock()
+// Standalone executors have no manager lifecycle. Registered credentials
+// always carry their manager's pool, even in a late request after shutdown.
+var standaloneTransports proxyutil.TransportPool
 
-		built := build(proxyURL)
+func poolFor(a *cliproxyauth.Auth) *proxyutil.TransportPool {
+	if pool := a.TransportPool(); pool != nil {
+		return pool
+	}
+	return &standaloneTransports
+}
+
+func explicitProxyTransport(a *cliproxyauth.Auth, raw, protocol string, build func(string) *http.Transport) *http.Transport {
+	if a != nil && a.RuntimeInstanceRetired() {
+		tr := build(raw)
+		if tr != nil {
+			tr.DisableKeepAlives = true
+		}
+		return tr
+	}
+	key, signature := a.ProxyTransportKey(protocol, raw)
+	tr, _ := poolFor(a).Acquire(key, signature, func() proxyutil.IdleTransport {
+		built := build(raw)
 		if built == nil {
 			return nil
 		}
-		c.mu.Lock()
-		if c.generation != generation {
-			built.DisableKeepAlives = true
-			c.mu.Unlock()
-			return built
-		}
-		if current, ok := c.entries[cacheKey]; ok && current.identity == identity && current.transport != nil {
-			c.mu.Unlock()
-			built.CloseIdleConnections()
-			return current.transport
-		}
-		if previous, ok := c.entries[cacheKey]; ok && previous.transport != nil {
-			previous.transport.CloseIdleConnections()
-		}
-		c.entries[cacheKey] = proxyTransportCacheEntry{identity: identity, transport: built}
-		c.mu.Unlock()
 		return built
-	}
+	}).(*http.Transport)
+	return tr
 }
 
-func (c *proxyTransportCache) closeMatching(match func(string) bool) {
-	if c == nil || match == nil {
-		return
+func sharedTransport(pool *proxyutil.TransportPool, protocol, signature string, build func() *http.Transport) *http.Transport {
+	var digest [32]byte
+	if signature != "" {
+		digest = sha256.Sum256([]byte(signature))
 	}
-	c.mu.Lock()
-	c.generation++
-	toClose := make([]*http.Transport, 0)
-	for key, entry := range c.entries {
-		if !match(key) {
-			continue
-		}
-		delete(c.entries, key)
-		if entry.transport != nil {
-			toClose = append(toClose, entry.transport)
-		}
-	}
-	c.mu.Unlock()
-	for _, transport := range toClose {
-		transport.CloseIdleConnections()
-	}
+	tr, _ := pool.Acquire(proxyutil.TransportKey{Protocol: protocol}, digest, func() proxyutil.IdleTransport { return build() }).(*http.Transport)
+	return tr
 }
 
-// CloseProxyTransportCachesForAuth releases idle transports scoped to one credential.
+// CloseProxyTransportCachesForAuth affects standalone executors only.
 func CloseProxyTransportCachesForAuth(authID string) {
-	authID = strings.TrimSpace(authID)
-	if authID == "" {
-		return
-	}
-	closeCredentialPools(authID)
-	key := "auth:" + authID
-	match := func(candidate string) bool { return candidate == key }
-	proxyHTTPTransportCache.closeMatching(match)
-	proxyHTTP1TransportCache.closeMatching(match)
+	standaloneTransports.EvictAuth(strings.TrimSpace(authID))
 }
 
-// CloseUnscopedProxyTransportCaches releases transports keyed only by proxy configuration.
-func CloseUnscopedProxyTransportCaches() {
-	closeCredentialPools("")
-	match := func(candidate string) bool { return strings.HasPrefix(candidate, "proxy:") }
-	proxyHTTPTransportCache.closeMatching(match)
-	proxyHTTP1TransportCache.closeMatching(match)
-	environmentProxyTransportCache.close()
-	environmentProxyHTTP1Cache.close()
-	sharedDirectHTTP.close()
-	sharedDirectHTTP1.close()
-}
+// CloseUnscopedProxyTransportCaches resets pools used by standalone executors.
+func CloseUnscopedProxyTransportCaches() { standaloneTransports.Reset() }
 
-// CloseAllProxyTransportCaches releases all shared idle proxy transports.
-func CloseAllProxyTransportCaches() {
-	closeCredentialPools("")
-	match := func(string) bool { return true }
-	proxyHTTPTransportCache.closeMatching(match)
-	proxyHTTP1TransportCache.closeMatching(match)
-	environmentProxyTransportCache.close()
-	environmentProxyHTTP1Cache.close()
-	sharedDirectHTTP.close()
-	sharedDirectHTTP1.close()
-}
-
-func (c *environmentTransportCache) close() {
-	if c == nil {
-		return
-	}
-	c.mu.Lock()
-	transport := c.transport
-	c.signature = ""
-	c.transport = nil
-	c.mu.Unlock()
-	if transport != nil {
-		transport.CloseIdleConnections()
-	}
-}
-
-func (c *environmentTransportCache) transportFor(signature string, build func() *http.Transport) *http.Transport {
-	if c == nil || build == nil {
-		return nil
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.signature == signature && c.transport != nil {
-		return c.transport
-	}
-	previous := c.transport
-	transport := build()
-	c.signature = signature
-	c.transport = transport
-	if previous != nil && previous != transport {
-		previous.CloseIdleConnections()
-	}
-	return transport
-}
-
-func proxyTransportCacheIdentity(auth *cliproxyauth.Auth, proxyURL string) (string, string) {
-	digest := sha256.Sum256([]byte(strings.TrimSpace(proxyURL)))
-	proxyIdentity := string(digest[:])
-	bindingID := ""
-	authID := ""
-	if auth != nil {
-		bindingID = auth.EffectiveProxyBindingID()
-		authID = strings.TrimSpace(auth.ID)
-	}
-	identity := bindingID + "\x00" + proxyIdentity
-	if authID != "" && (bindingID != "" || strings.TrimSpace(auth.ProxyURL) != "") {
-		return "auth:" + authID, identity
-	}
-	return "proxy:" + proxyIdentity, identity
-}
+// CloseAllProxyTransportCaches clears standalone pools. Managers own their own cleanup.
+func CloseAllProxyTransportCaches() { standaloneTransports.Reset() }
 
 func newProxyHTTPClient(transport http.RoundTripper, timeout time.Duration) *http.Client {
 	client := &http.Client{Transport: transport}
@@ -400,9 +270,9 @@ func environmentProxyConfigured() bool {
 	return false
 }
 
-func newEnvironmentProxyTransport() *http.Transport {
+func newEnvironmentProxyTransport(pool *proxyutil.TransportPool) *http.Transport {
 	signature := environmentProxySignature()
-	return environmentProxyTransportCache.transportFor(signature, func() *http.Transport {
+	return sharedTransport(pool, "environment", signature, func() *http.Transport {
 		proxyFunc := environmentProxyFunc()
 		if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
 			clone := base.Clone()
@@ -413,10 +283,10 @@ func newEnvironmentProxyTransport() *http.Transport {
 	})
 }
 
-func newEnvironmentProxyHTTP1Transport() *http.Transport {
+func newEnvironmentProxyHTTP1Transport(pool *proxyutil.TransportPool) *http.Transport {
 	signature := environmentProxySignature()
-	return environmentProxyHTTP1Cache.transportFor(signature, func() *http.Transport {
-		return cloneTransportWithHTTP1(newEnvironmentProxyTransport())
+	return sharedTransport(pool, "environment-h1", signature, func() *http.Transport {
+		return cloneTransportWithHTTP1(newEnvironmentProxyTransport(pool))
 	})
 }
 
@@ -430,10 +300,6 @@ func sharedUpstreamTransport(base, cloned *http.Transport) *http.Transport {
 		cloned.MaxIdleConnsPerHost = 256
 	}
 	return cloned
-}
-
-func newDefaultHTTP1Transport() *http.Transport {
-	return sharedDirectHTTP1.transportFor("", NewDirectHTTP1Transport)
 }
 
 // NewDirectHTTP1Transport constructs a provider-owned HTTP/1.1 fallback.

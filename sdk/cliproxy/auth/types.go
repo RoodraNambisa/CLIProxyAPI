@@ -17,6 +17,7 @@ import (
 	baseauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/fillorder"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
 )
 
 // PostAuthHook defines a function that is called after an Auth record is created
@@ -261,6 +262,7 @@ type Auth struct {
 type authInstanceState struct {
 	// Installed before publication and never changed during the instance lifetime.
 	scope           *modelScope
+	pool            *proxyutil.TransportPool
 	draining        bool
 	mu              sync.Mutex
 	retired         atomic.Bool

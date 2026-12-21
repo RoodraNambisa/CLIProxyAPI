@@ -13,6 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
 )
 
 type stubRoundTripper struct{}
@@ -259,56 +260,48 @@ func TestProxyAwareClientsFailClosedForInvalidExplicitProxy(t *testing.T) {
 }
 
 func TestProxyTransportCacheReplacesRuntimeBindingPerAuth(t *testing.T) {
-	t.Parallel()
-
-	cache := newProxyTransportCache()
+	defer standaloneTransports.Reset()
 	auth := &cliproxyauth.Auth{
 		ID:                    "auth-a",
 		RuntimeProxyURL:       "http://user:secret@proxy-one.example:8080",
 		RuntimeProxyBindingID: "binding-one",
 	}
-	first := cache.transportFor(auth, auth.EffectiveProxyURL(), buildProxyTransport)
-	if first == nil || cache.transportFor(auth, auth.EffectiveProxyURL(), buildProxyTransport) != first {
+	first := explicitProxyTransport(auth, auth.EffectiveProxyURL(), "proxy", buildProxyTransport)
+	if first == nil || explicitProxyTransport(auth, auth.EffectiveProxyURL(), "proxy", buildProxyTransport) != first {
 		t.Fatal("same runtime binding did not reuse transport")
 	}
 	auth.RuntimeProxyURL = "http://user:secret@proxy-two.example:8080"
 	auth.RuntimeProxyBindingID = "binding-two"
-	second := cache.transportFor(auth, auth.EffectiveProxyURL(), buildProxyTransport)
+	second := explicitProxyTransport(auth, auth.EffectiveProxyURL(), "proxy", buildProxyTransport)
 	if second == nil || second == first {
 		t.Fatal("runtime rebind did not replace transport")
 	}
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if got := len(cache.entries); got != 1 {
-		t.Fatalf("cache entries = %d, want one current binding", got)
-	}
-	for key := range cache.entries {
-		if key == auth.RuntimeProxyURL || key == "http://user:secret@proxy-one.example:8080" {
-			t.Fatalf("cache key leaked proxy URL: %q", key)
-		}
+	key, _ := auth.ProxyTransportKey("proxy", auth.EffectiveProxyURL())
+	if key.AuthID != auth.ID || key.Protocol != "proxy" || key.Route != [32]byte{} {
+		t.Fatal("credential key retained route data")
 	}
 }
 
 func TestProxyTransportCacheCloseMatchingRemovesOnlySelectedAuth(t *testing.T) {
-	cache := newProxyTransportCache()
+	defer standaloneTransports.Reset()
 	authA := &cliproxyauth.Auth{ID: "auth-a", ProxyURL: "http://proxy-a.example:8080"}
 	authB := &cliproxyauth.Auth{ID: "auth-b", ProxyURL: "http://proxy-b.example:8080"}
-	if cache.transportFor(authA, authA.ProxyURL, buildProxyTransport) == nil || cache.transportFor(authB, authB.ProxyURL, buildProxyTransport) == nil {
+	first := explicitProxyTransport(authA, authA.ProxyURL, "proxy", buildProxyTransport)
+	second := explicitProxyTransport(authB, authB.ProxyURL, "proxy", buildProxyTransport)
+	if first == nil || second == nil {
 		t.Fatal("failed to seed proxy transport cache")
 	}
-	cache.closeMatching(func(key string) bool { return key == "auth:auth-a" })
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if _, exists := cache.entries["auth:auth-a"]; exists {
-		t.Fatal("auth-a transport was not removed")
+	standaloneTransports.EvictAuth("auth-a")
+	if explicitProxyTransport(authA, authA.ProxyURL, "proxy", buildProxyTransport) == first {
+		t.Fatal("auth-a was not evicted")
 	}
-	if _, exists := cache.entries["auth:auth-b"]; !exists {
-		t.Fatal("auth-b transport was removed")
+	if explicitProxyTransport(authB, authB.ProxyURL, "proxy", buildProxyTransport) != second {
+		t.Fatal("auth-b was evicted")
 	}
 }
 
 func TestProxyTransportCacheDoesNotReinsertAcrossClose(t *testing.T) {
-	cache := newProxyTransportCache()
+	defer standaloneTransports.Reset()
 	auth := &cliproxyauth.Auth{ID: "auth-a", ProxyURL: "http://proxy.example:8080"}
 	firstBuildStarted := make(chan struct{})
 	releaseFirstBuild := make(chan struct{})
@@ -323,10 +316,10 @@ func TestProxyTransportCacheDoesNotReinsertAcrossClose(t *testing.T) {
 
 	result := make(chan *http.Transport, 1)
 	go func() {
-		result <- cache.transportFor(auth, auth.ProxyURL, build)
+		result <- explicitProxyTransport(auth, auth.ProxyURL, "proxy", build)
 	}()
 	<-firstBuildStarted
-	cache.closeMatching(func(key string) bool { return key == "auth:auth-a" })
+	standaloneTransports.EvictAuth("auth-a")
 	close(releaseFirstBuild)
 	transport := <-result
 	if transport == nil {
@@ -335,10 +328,7 @@ func TestProxyTransportCacheDoesNotReinsertAcrossClose(t *testing.T) {
 	if got := builds.Load(); got != 1 {
 		t.Fatalf("build count = %d, want one uncached transport", got)
 	}
-	cache.mu.Lock()
-	_, cached := cache.entries["auth:auth-a"]
-	cache.mu.Unlock()
-	if cached {
+	if explicitProxyTransport(auth, auth.ProxyURL, "proxy", build) == transport {
 		t.Fatal("stale transport was inserted after cache close")
 	}
 	if !transport.DisableKeepAlives {
@@ -347,19 +337,18 @@ func TestProxyTransportCacheDoesNotReinsertAcrossClose(t *testing.T) {
 }
 
 func TestEnvironmentTransportCacheReplacesChangedSignature(t *testing.T) {
-	cache := newEnvironmentTransportCache()
-	first := cache.transportFor("one", func() *http.Transport { return &http.Transport{} })
-	if got := cache.transportFor("one", func() *http.Transport { return &http.Transport{} }); got != first {
+	cache := &proxyutil.TransportPool{}
+	defer cache.Close()
+	first := sharedTransport(cache, "environment", "one", func() *http.Transport { return &http.Transport{} })
+	if got := sharedTransport(cache, "environment", "one", func() *http.Transport { return &http.Transport{} }); got != first {
 		t.Fatal("same environment signature did not reuse transport")
 	}
-	second := cache.transportFor("two", func() *http.Transport { return &http.Transport{} })
+	second := sharedTransport(cache, "environment", "two", func() *http.Transport { return &http.Transport{} })
 	if second == nil || second == first {
 		t.Fatal("changed environment signature did not replace transport")
 	}
-	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if cache.signature != "two" || cache.transport != second {
-		t.Fatalf("environment cache = %q %p, want two %p", cache.signature, cache.transport, second)
+	if sharedTransport(cache, "environment", "two", func() *http.Transport { return &http.Transport{} }) != second {
+		t.Fatal("new environment signature was not retained")
 	}
 }
 

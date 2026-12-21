@@ -1,7 +1,6 @@
 package helps
 
 import (
-	"container/list"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -10,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,7 +24,7 @@ const (
 	standardHTTP poolProtocol = iota
 	forceHTTP1
 	claudeHTTP2
-	maxCredentialTransports = 256
+	maxCredentialTransports = proxyutil.MaxPooledTransports
 )
 
 type poolKey struct {
@@ -41,9 +39,8 @@ type poolTransport interface {
 
 type credentialTransport struct {
 	poolTransport
-	key      poolKey
-	identity [32]byte
-	retired  atomic.Bool
+	key     poolKey
+	retired atomic.Bool
 }
 
 type credentialBody struct {
@@ -72,41 +69,12 @@ func (t *credentialTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	return resp, err
 }
 
-// Only active credentials allocate transports. The LRU bounds memory even for
-// large installations. Removal never closes a connection with an active stream.
-var credentialPools = struct {
-	sync.Mutex
-	order   list.List
-	entries map[poolKey]*list.Element
-}{entries: make(map[poolKey]*list.Element)}
-
-func removePoolLocked(e *list.Element) *credentialTransport {
-	t := e.Value.(*credentialTransport)
-	credentialPools.order.Remove(e)
-	delete(credentialPools.entries, t.key)
+func (t *credentialTransport) Retire() {
 	t.retired.Store(true)
-	return t
+	t.CloseIdleConnections()
 }
 
-func closeCredentialPools(id string) {
-	credentialPools.Lock()
-	var old []*credentialTransport
-	if id == "" {
-		for _, e := range credentialPools.entries {
-			old = append(old, removePoolLocked(e))
-		}
-	} else {
-		for protocol := standardHTTP; protocol <= claudeHTTP2; protocol++ {
-			if e := credentialPools.entries[poolKey{id, protocol}]; e != nil {
-				old = append(old, removePoolLocked(e))
-			}
-		}
-	}
-	credentialPools.Unlock()
-	for _, t := range old {
-		t.CloseIdleConnections()
-	}
-}
+var credentialProtocols = [...]string{"api-http", "api-http1", "api-claude-http2"}
 
 func apiTransport(a *auth.Auth, raw string, protocol poolProtocol) http.RoundTripper {
 	if a == nil || a.ID == "" {
@@ -129,39 +97,27 @@ func apiTransport(a *auth.Auth, raw string, protocol poolProtocol) http.RoundTri
 		route = environmentProxySignature()
 	}
 	identity := sha256.Sum256([]byte(strings.Join([]string{a.RuntimeInstanceID(), a.Provider, a.Attributes["api_key"], a.Attributes["base_url"], a.EffectiveProxyBindingID(), route, policy}, "\x00")))
-	credentialPools.Lock()
-	var old *credentialTransport
-	if e := credentialPools.entries[key]; e != nil && !a.RuntimeInstanceRetired() {
-		current := e.Value.(*credentialTransport)
-		if current.identity == identity {
-			credentialPools.order.MoveToFront(e)
-			credentialPools.Unlock()
-			return current
+	build := func() proxyutil.IdleTransport {
+		transport := buildAPITransport(raw, protocol, idle, count)
+		if transport == nil {
+			return nil
 		}
-		old = removePoolLocked(e)
+		return &credentialTransport{poolTransport: transport, key: key}
 	}
-	transport := buildAPITransport(raw, protocol, idle, count)
-	if transport == nil {
-		credentialPools.Unlock()
-		if old != nil {
-			old.CloseIdleConnections()
+	var tr proxyutil.IdleTransport
+	if count == 0 || idle == 0 || a.RuntimeInstanceRetired() {
+		tr = build()
+		if t, ok := tr.(*credentialTransport); ok {
+			t.retired.Store(true)
 		}
+	} else {
+		key := proxyutil.TransportKey{AuthID: a.ID, Protocol: credentialProtocols[protocol]}
+		tr = poolFor(a).Acquire(key, identity, build)
+	}
+	if tr == nil {
 		return proxyConfigurationErrorTransport{err: &proxyConfigurationError{proxy: proxyutil.MaskProxyURL(raw)}}
 	}
-	t := &credentialTransport{poolTransport: transport, key: key, identity: identity}
-	if count == 0 || idle == 0 || a.RuntimeInstanceRetired() {
-		t.retired.Store(true)
-	} else {
-		if credentialPools.order.Len() >= maxCredentialTransports {
-			old = removePoolLocked(credentialPools.order.Back())
-		}
-		credentialPools.entries[key] = credentialPools.order.PushFront(t)
-	}
-	credentialPools.Unlock()
-	if old != nil {
-		old.CloseIdleConnections()
-	}
-	return t
+	return tr
 }
 
 func buildAPITransport(raw string, protocol poolProtocol, idle time.Duration, count int) poolTransport {
