@@ -21,7 +21,5 @@ jobs:
         with:
           go-version-file: .go-version
           cache: true
-      - name: Check formatting, structure and Go packages
-        run: bash tools/verify.sh
-      - name: Check shared state under the race detector
-        run: go test -mod=readonly -race -p 2 ./sdk/cliproxy/usage ./internal/usage ./sdk/cliproxy/auth
+      - name: Verify server and shared state under the race detector
+        run: bash tools/verify.sh --ci

@@ -3,6 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if (( $# > 1 )) || [[ -n "${1:-}" && "$1" != "--ci" ]]; then
+  echo 'Usage: bash tools/verify.sh [--ci]' >&2
+  exit 2
+fi
+
 unformatted=$(git ls-files -z -- '*.go' | xargs -0 gofmt -l)
 if [[ -n "$unformatted" ]]; then
   printf 'Run gofmt on the following files\n%s\n' "$unformatted" >&2
@@ -25,4 +30,11 @@ CGO_ENABLED=0 go build -mod=readonly -trimpath -buildvcs=false -o "$out/cli-prox
 if [[ "$(go env GOHOSTOS)" != windows ]]; then
   go test -mod=readonly -count=1 -run '^TestUsageRestartRecovery$' ./test \
     -args -recovery-server "$out/cli-proxy-api"
+fi
+
+# The standalone server job and paired panel build use the same race suite.
+if [[ "${1:-}" == "--ci" ]]; then
+  go test -mod=readonly -race -count=1 -p 2 \
+    ./sdk/cliproxy/usage ./internal/usage ./sdk/cliproxy/auth \
+    ./internal/api/handlers/management
 fi
