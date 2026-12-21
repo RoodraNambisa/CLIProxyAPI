@@ -30,8 +30,7 @@ func TestPutRequestRetry_ClampsNegativeValues(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg:            &config.Config{RequestRetry: 3},
-		configFilePath: writeTestConfigFile(t),
+		settings: configurationStore{draft: &config.Config{RequestRetry: 3}, path: writeTestConfigFile(t)},
 	}
 
 	rec := httptest.NewRecorder()
@@ -44,8 +43,8 @@ func TestPutRequestRetry_ClampsNegativeValues(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	if h.cfg.RequestRetry != 0 {
-		t.Fatalf("request-retry = %d, want 0", h.cfg.RequestRetry)
+	if h.settings.draft.RequestRetry != 0 {
+		t.Fatalf("request-retry = %d, want 0", h.settings.draft.RequestRetry)
 	}
 }
 
@@ -61,7 +60,7 @@ amp-upstream-api-key: flat-sentinel
 	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
 	}
-	h := &Handler{cfg: &config.Config{RequestRetry: 1}, configFilePath: path}
+	h := &Handler{settings: configurationStore{draft: &config.Config{RequestRetry: 1}, path: path}}
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPut, "/v0/management/request-retry", bytes.NewBufferString(`{"value":2}`))
@@ -86,8 +85,7 @@ func TestPutRequestBodyRelease_NormalizesValues(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg:            &config.Config{},
-		configFilePath: writeTestConfigFile(t),
+		settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)},
 	}
 
 	rec := httptest.NewRecorder()
@@ -100,17 +98,17 @@ func TestPutRequestBodyRelease_NormalizesValues(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	if !h.cfg.RequestBodyRelease.Enable {
+	if !h.settings.draft.RequestBodyRelease.Enable {
 		t.Fatal("request-body-release.enable = false, want true")
 	}
-	if !h.cfg.RequestBodyRelease.LogOnly {
+	if !h.settings.draft.RequestBodyRelease.LogOnly {
 		t.Fatal("request-body-release.log-only = false, want true")
 	}
-	if h.cfg.RequestBodyRelease.AfterSeconds != 0 {
-		t.Fatalf("after-seconds = %d, want 0", h.cfg.RequestBodyRelease.AfterSeconds)
+	if h.settings.draft.RequestBodyRelease.AfterSeconds != 0 {
+		t.Fatalf("after-seconds = %d, want 0", h.settings.draft.RequestBodyRelease.AfterSeconds)
 	}
-	if h.cfg.RequestBodyRelease.MinBodyBytes != 0 {
-		t.Fatalf("min-body-bytes = %d, want 0", h.cfg.RequestBodyRelease.MinBodyBytes)
+	if h.settings.draft.RequestBodyRelease.MinBodyBytes != 0 {
+		t.Fatalf("min-body-bytes = %d, want 0", h.settings.draft.RequestBodyRelease.MinBodyBytes)
 	}
 }
 
@@ -118,8 +116,7 @@ func TestPutNonRetryableErrors_NormalizesValues(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg:            &config.Config{},
-		configFilePath: writeTestConfigFile(t),
+		settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)},
 	}
 
 	rec := httptest.NewRecorder()
@@ -132,14 +129,14 @@ func TestPutNonRetryableErrors_NormalizesValues(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	if len(h.cfg.NonRetryableErrors) != 2 {
-		t.Fatalf("non-retryable-errors = %+v, want 2 rules", h.cfg.NonRetryableErrors)
+	if len(h.settings.draft.NonRetryableErrors) != 2 {
+		t.Fatalf("non-retryable-errors = %+v, want 2 rules", h.settings.draft.NonRetryableErrors)
 	}
-	first := h.cfg.NonRetryableErrors[0]
+	first := h.settings.draft.NonRetryableErrors[0]
 	if first.StatusCode != http.StatusBadRequest || first.Type != "image_generation_user_error" || first.Code != "invalid_value" {
 		t.Fatalf("first rule = %+v, want normalized image rule", first)
 	}
-	second := h.cfg.NonRetryableErrors[1]
+	second := h.settings.draft.NonRetryableErrors[1]
 	if second.MessageContains != "safety system" {
 		t.Fatalf("second message-contains = %q, want safety system", second.MessageContains)
 	}
@@ -149,8 +146,7 @@ func TestPutAuthModelExclusions_NormalizesValues(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg:            &config.Config{},
-		configFilePath: writeTestConfigFile(t),
+		settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)},
 	}
 
 	rec := httptest.NewRecorder()
@@ -163,24 +159,24 @@ func TestPutAuthModelExclusions_NormalizesValues(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	if len(h.cfg.AuthModelExclusions) != 3 {
-		t.Fatalf("auth-model-exclusions = %+v, want 3 rules", h.cfg.AuthModelExclusions)
+	if len(h.settings.draft.AuthModelExclusions) != 3 {
+		t.Fatalf("auth-model-exclusions = %+v, want 3 rules", h.settings.draft.AuthModelExclusions)
 	}
-	first := h.cfg.AuthModelExclusions[0]
+	first := h.settings.draft.AuthModelExclusions[0]
 	if len(first.Models) != 1 || first.Models[0] != "gpt-image-2" {
 		t.Fatalf("first models = %#v, want gpt-image-2", first.Models)
 	}
 	if len(first.Priorities) != 1 || first.Priorities[0] != -1 {
 		t.Fatalf("first priorities = %#v, want [-1]", first.Priorities)
 	}
-	second := h.cfg.AuthModelExclusions[1]
+	second := h.settings.draft.AuthModelExclusions[1]
 	if len(second.Providers) != 1 || second.Providers[0] != "codex" {
 		t.Fatalf("second providers = %#v, want [codex]", second.Providers)
 	}
 	if len(second.KeywordContains) != 1 || second.KeywordContains[0] != "free" {
 		t.Fatalf("second keywords = %#v, want [free]", second.KeywordContains)
 	}
-	third := h.cfg.AuthModelExclusions[2]
+	third := h.settings.draft.AuthModelExclusions[2]
 	if !third.DisableImageGeneration {
 		t.Fatalf("third disable-image-generation = false, want true")
 	}
@@ -199,8 +195,7 @@ func TestPutMaxRetryInterval_ClampsNegativeValues(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg:            &config.Config{MaxRetryInterval: 60},
-		configFilePath: writeTestConfigFile(t),
+		settings: configurationStore{draft: &config.Config{MaxRetryInterval: 60}, path: writeTestConfigFile(t)},
 	}
 
 	rec := httptest.NewRecorder()
@@ -213,8 +208,8 @@ func TestPutMaxRetryInterval_ClampsNegativeValues(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	if h.cfg.MaxRetryInterval != 0 {
-		t.Fatalf("max-retry-interval = %d, want 0", h.cfg.MaxRetryInterval)
+	if h.settings.draft.MaxRetryInterval != 0 {
+		t.Fatalf("max-retry-interval = %d, want 0", h.settings.draft.MaxRetryInterval)
 	}
 }
 
@@ -222,8 +217,7 @@ func TestPutMaxRetryCredentials_ClampsNegativeValues(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg:            &config.Config{MaxRetryCredentials: 3},
-		configFilePath: writeTestConfigFile(t),
+		settings: configurationStore{draft: &config.Config{MaxRetryCredentials: 3}, path: writeTestConfigFile(t)},
 	}
 
 	rec := httptest.NewRecorder()
@@ -236,8 +230,8 @@ func TestPutMaxRetryCredentials_ClampsNegativeValues(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	if h.cfg.MaxRetryCredentials != 0 {
-		t.Fatalf("max-retry-credentials = %d, want 0", h.cfg.MaxRetryCredentials)
+	if h.settings.draft.MaxRetryCredentials != 0 {
+		t.Fatalf("max-retry-credentials = %d, want 0", h.settings.draft.MaxRetryCredentials)
 	}
 }
 
@@ -245,8 +239,7 @@ func TestPutRoutingPriorityOverrides_NormalizesValues(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg:            &config.Config{},
-		configFilePath: writeTestConfigFile(t),
+		settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)},
 	}
 
 	rec := httptest.NewRecorder()
@@ -259,10 +252,10 @@ func TestPutRoutingPriorityOverrides_NormalizesValues(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	if len(h.cfg.Routing.PriorityOverrides) != 2 {
-		t.Fatalf("PriorityOverrides length = %d, want 2", len(h.cfg.Routing.PriorityOverrides))
+	if len(h.settings.draft.Routing.PriorityOverrides) != 2 {
+		t.Fatalf("PriorityOverrides length = %d, want 2", len(h.settings.draft.Routing.PriorityOverrides))
 	}
-	first := h.cfg.Routing.PriorityOverrides[0]
+	first := h.settings.draft.Routing.PriorityOverrides[0]
 	if first.Strategy != "fill-first" || first.MaxRetryCredentials == nil || *first.MaxRetryCredentials != 2 {
 		t.Fatalf("first override = %+v, want fill-first limit 2", first)
 	}
@@ -287,7 +280,7 @@ func TestPutRoutingPriorityOverrides_NormalizesValues(t *testing.T) {
 		subscription.PerAuthRequestLimit == nil || *subscription.PerAuthRequestLimit != 180 {
 		t.Fatalf("normalized subscription override = %+v", subscription)
 	}
-	second := h.cfg.Routing.PriorityOverrides[1]
+	second := h.settings.draft.Routing.PriorityOverrides[1]
 	if second.MaxRetryCredentials == nil || *second.MaxRetryCredentials != 0 {
 		t.Fatalf("second override = %+v, want limit 0", second)
 	}
@@ -309,8 +302,7 @@ func TestPutRoutingPriorityOverrides_RejectsOverlappingSubscriptionRules(t *test
 	t.Parallel()
 
 	h := &Handler{
-		cfg:            &config.Config{},
-		configFilePath: writeTestConfigFile(t),
+		settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)},
 	}
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -328,8 +320,7 @@ func TestRoutingPerAuthRequestLimitHandlers_NormalizeValues(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg:            &config.Config{},
-		configFilePath: writeTestConfigFile(t),
+		settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)},
 	}
 
 	limitRec := httptest.NewRecorder()
@@ -337,8 +328,8 @@ func TestRoutingPerAuthRequestLimitHandlers_NormalizeValues(t *testing.T) {
 	limitCtx.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/routing/per-auth-request-limit", bytes.NewBufferString(`{"value":-1}`))
 	limitCtx.Request.Header.Set("Content-Type", "application/json")
 	h.PutRoutingPerAuthRequestLimit(limitCtx)
-	if limitRec.Code != http.StatusOK || h.cfg.Routing.PerAuthRequestLimit != 0 {
-		t.Fatalf("limit update status=%d value=%d body=%s", limitRec.Code, h.cfg.Routing.PerAuthRequestLimit, limitRec.Body.String())
+	if limitRec.Code != http.StatusOK || h.settings.draft.Routing.PerAuthRequestLimit != 0 {
+		t.Fatalf("limit update status=%d value=%d body=%s", limitRec.Code, h.settings.draft.Routing.PerAuthRequestLimit, limitRec.Body.String())
 	}
 
 	windowRec := httptest.NewRecorder()
@@ -346,8 +337,8 @@ func TestRoutingPerAuthRequestLimitHandlers_NormalizeValues(t *testing.T) {
 	windowCtx.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/routing/per-auth-request-window-minutes", bytes.NewBufferString(`{"value":0}`))
 	windowCtx.Request.Header.Set("Content-Type", "application/json")
 	h.PutRoutingPerAuthRequestWindowMinutes(windowCtx)
-	if windowRec.Code != http.StatusOK || h.cfg.Routing.PerAuthRequestWindowMinutes != 1 {
-		t.Fatalf("window update status=%d value=%d body=%s", windowRec.Code, h.cfg.Routing.PerAuthRequestWindowMinutes, windowRec.Body.String())
+	if windowRec.Code != http.StatusOK || h.settings.draft.Routing.PerAuthRequestWindowMinutes != 1 {
+		t.Fatalf("window update status=%d value=%d body=%s", windowRec.Code, h.settings.draft.Routing.PerAuthRequestWindowMinutes, windowRec.Body.String())
 	}
 
 	getRec := httptest.NewRecorder()
@@ -367,8 +358,8 @@ func TestRoutingPerAuthRequestLimitHandlers_NormalizeValues(t *testing.T) {
 	maxWindowCtx.Request = httptest.NewRequest(http.MethodPut, "/v0/management/routing/per-auth-request-window-minutes", bytes.NewBufferString(`{"value":`+strconv.Itoa(maxInt)+`}`))
 	maxWindowCtx.Request.Header.Set("Content-Type", "application/json")
 	h.PutRoutingPerAuthRequestWindowMinutes(maxWindowCtx)
-	if maxWindowRec.Code != http.StatusOK || h.cfg.Routing.PerAuthRequestWindowMinutes != config.NormalizePerAuthRequestWindowMinutes(maxInt) {
-		t.Fatalf("maximum window update status=%d value=%d body=%s", maxWindowRec.Code, h.cfg.Routing.PerAuthRequestWindowMinutes, maxWindowRec.Body.String())
+	if maxWindowRec.Code != http.StatusOK || h.settings.draft.Routing.PerAuthRequestWindowMinutes != config.NormalizePerAuthRequestWindowMinutes(maxInt) {
+		t.Fatalf("maximum window update status=%d value=%d body=%s", maxWindowRec.Code, h.settings.draft.Routing.PerAuthRequestWindowMinutes, maxWindowRec.Body.String())
 	}
 }
 
@@ -380,11 +371,10 @@ func TestRoutingPerAuthRequestLimitHandlers_PersistExplicitZero(t *testing.T) {
 		t.Fatalf("write config: %v", errWrite)
 	}
 	h := &Handler{
-		cfg: &config.Config{Routing: config.RoutingConfig{
+		settings: configurationStore{draft: &config.Config{Routing: config.RoutingConfig{
 			PerAuthRequestLimit:         60,
 			PerAuthRequestWindowMinutes: 1,
-		}},
-		configFilePath: configPath,
+		}}, path: configPath},
 	}
 
 	rec := httptest.NewRecorder()
@@ -413,11 +403,10 @@ func TestPutRoutingPriorityOverrides_PersistsExplicitZeroLimit(t *testing.T) {
 		t.Fatalf("write config: %v", errWrite)
 	}
 	h := &Handler{
-		cfg: &config.Config{Routing: config.RoutingConfig{
+		settings: configurationStore{draft: &config.Config{Routing: config.RoutingConfig{
 			PerAuthRequestLimit:         60,
 			PerAuthRequestWindowMinutes: 1,
-		}},
-		configFilePath: configPath,
+		}}, path: configPath},
 	}
 
 	rec := httptest.NewRecorder()
@@ -525,7 +514,7 @@ func TestRoutingManagementUpdatesRequestLimiterImmediately(t *testing.T) {
 			}
 
 			configPath := writeTestConfigFile(t)
-			handler := &Handler{cfg: cfg, configFilePath: configPath, authManager: manager}
+			handler := &Handler{settings: configurationStore{draft: cfg, path: configPath}, authManager: manager}
 			recorder := httptest.NewRecorder()
 			requestContext, _ := gin.CreateTestContext(recorder)
 			requestContext.Request = testCase.request()
@@ -574,8 +563,8 @@ func TestManagementRuntimeApplyFailureRollsBackFileAndRuntimeOutsideHandlerLock(
 	if errLoad != nil {
 		t.Fatalf("load rolled back config: %v", errLoad)
 	}
-	if loaded.RequestRetry != 1 || handler.cfg.RequestRetry != 1 {
-		t.Fatalf("rollback state: file=%d handler=%d", loaded.RequestRetry, handler.cfg.RequestRetry)
+	if loaded.RequestRetry != 1 || handler.settings.draft.RequestRetry != 1 {
+		t.Fatalf("rollback state: file=%d handler=%d", loaded.RequestRetry, handler.settings.draft.RequestRetry)
 	}
 }
 
@@ -645,8 +634,8 @@ func TestConfigMutationMiddlewareSerializesRuntimeTransactions(t *testing.T) {
 	if errLoad != nil {
 		t.Fatalf("load config: %v", errLoad)
 	}
-	if loaded.RequestRetry != 3 || handler.cfg.RequestRetry != 3 {
-		t.Fatalf("final config: file=%d handler=%d, want 3", loaded.RequestRetry, handler.cfg.RequestRetry)
+	if loaded.RequestRetry != 3 || handler.settings.draft.RequestRetry != 3 {
+		t.Fatalf("final config: file=%d handler=%d, want 3", loaded.RequestRetry, handler.settings.draft.RequestRetry)
 	}
 }
 
@@ -658,11 +647,10 @@ func TestPutRoutingPriorityOverrides_PersistsSubscriptionExplicitZeroLimit(t *te
 		t.Fatalf("write config: %v", errWrite)
 	}
 	h := &Handler{
-		cfg: &config.Config{Routing: config.RoutingConfig{
+		settings: configurationStore{draft: &config.Config{Routing: config.RoutingConfig{
 			PerAuthRequestLimit:         60,
 			PerAuthRequestWindowMinutes: 1,
-		}},
-		configFilePath: configPath,
+		}}, path: configPath},
 	}
 
 	rec := httptest.NewRecorder()
@@ -690,8 +678,7 @@ func TestRoutingFillFirstRangeHandlers_NormalizeValues(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg:            &config.Config{},
-		configFilePath: writeTestConfigFile(t),
+		settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)},
 	}
 
 	putRec := httptest.NewRecorder()
@@ -704,8 +691,8 @@ func TestRoutingFillFirstRangeHandlers_NormalizeValues(t *testing.T) {
 	if putRec.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d, want %d; body=%s", putRec.Code, http.StatusOK, putRec.Body.String())
 	}
-	if h.cfg.Routing.FillFirstRange != 1 {
-		t.Fatalf("FillFirstRange = %d, want 1", h.cfg.Routing.FillFirstRange)
+	if h.settings.draft.Routing.FillFirstRange != 1 {
+		t.Fatalf("FillFirstRange = %d, want 1", h.settings.draft.Routing.FillFirstRange)
 	}
 
 	getRec := httptest.NewRecorder()
@@ -730,8 +717,7 @@ func TestRoutingFillFirstPerAuthRPMHandlers_NormalizeValues(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg:            &config.Config{},
-		configFilePath: writeTestConfigFile(t),
+		settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)},
 	}
 
 	putRec := httptest.NewRecorder()
@@ -744,8 +730,8 @@ func TestRoutingFillFirstPerAuthRPMHandlers_NormalizeValues(t *testing.T) {
 	if putRec.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d, want %d; body=%s", putRec.Code, http.StatusOK, putRec.Body.String())
 	}
-	if h.cfg.Routing.FillFirstPerAuthRPM != 0 {
-		t.Fatalf("FillFirstPerAuthRPM = %d, want 0", h.cfg.Routing.FillFirstPerAuthRPM)
+	if h.settings.draft.Routing.FillFirstPerAuthRPM != 0 {
+		t.Fatalf("FillFirstPerAuthRPM = %d, want 0", h.settings.draft.Routing.FillFirstPerAuthRPM)
 	}
 
 	getRec := httptest.NewRecorder()
@@ -770,13 +756,12 @@ func TestRoutingFillFirstPerAuthRPMHandlers_RejectConflict(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg: &config.Config{
+		settings: configurationStore{draft: &config.Config{
 			Routing: config.RoutingConfig{
 				Strategy:       "fill-first",
 				FillFirstRange: 2,
 			},
-		},
-		configFilePath: writeTestConfigFile(t),
+		}, path: writeTestConfigFile(t)},
 	}
 
 	rec := httptest.NewRecorder()
@@ -789,8 +774,8 @@ func TestRoutingFillFirstPerAuthRPMHandlers_RejectConflict(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
 	}
-	if h.cfg.Routing.FillFirstPerAuthRPM != 0 {
-		t.Fatalf("FillFirstPerAuthRPM = %d, want unchanged 0", h.cfg.Routing.FillFirstPerAuthRPM)
+	if h.settings.draft.Routing.FillFirstPerAuthRPM != 0 {
+		t.Fatalf("FillFirstPerAuthRPM = %d, want unchanged 0", h.settings.draft.Routing.FillFirstPerAuthRPM)
 	}
 }
 
@@ -798,8 +783,7 @@ func TestPutRoutingPriorityOverrides_RejectsDuplicatePriority(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg:            &config.Config{},
-		configFilePath: writeTestConfigFile(t),
+		settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)},
 	}
 
 	rec := httptest.NewRecorder()
@@ -812,8 +796,8 @@ func TestPutRoutingPriorityOverrides_RejectsDuplicatePriority(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
 	}
-	if len(h.cfg.Routing.PriorityOverrides) != 0 {
-		t.Fatalf("PriorityOverrides = %+v, want unchanged empty", h.cfg.Routing.PriorityOverrides)
+	if len(h.settings.draft.Routing.PriorityOverrides) != 0 {
+		t.Fatalf("PriorityOverrides = %+v, want unchanged empty", h.settings.draft.Routing.PriorityOverrides)
 	}
 }
 
@@ -821,8 +805,7 @@ func TestPutRequestBodyAudit_NormalizesAndPersists(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg:            &config.Config{},
-		configFilePath: writeTestConfigFile(t),
+		settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)},
 	}
 
 	rec := httptest.NewRecorder()
@@ -835,16 +818,16 @@ func TestPutRequestBodyAudit_NormalizesAndPersists(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	if !h.cfg.RequestBodyAudit.Enable {
+	if !h.settings.draft.RequestBodyAudit.Enable {
 		t.Fatal("request-body-audit.enable = false, want true")
 	}
-	if len(h.cfg.RequestBodyAudit.Keywords) != 1 || h.cfg.RequestBodyAudit.Keywords[0] != "blocked" {
-		t.Fatalf("keywords = %#v, want normalized keyword", h.cfg.RequestBodyAudit.Keywords)
+	if len(h.settings.draft.RequestBodyAudit.Keywords) != 1 || h.settings.draft.RequestBodyAudit.Keywords[0] != "blocked" {
+		t.Fatalf("keywords = %#v, want normalized keyword", h.settings.draft.RequestBodyAudit.Keywords)
 	}
-	if len(h.cfg.RequestBodyAudit.KeywordsBase64) != 0 {
-		t.Fatalf("keywords-base64 = %#v, want invalid entries dropped", h.cfg.RequestBodyAudit.KeywordsBase64)
+	if len(h.settings.draft.RequestBodyAudit.KeywordsBase64) != 0 {
+		t.Fatalf("keywords-base64 = %#v, want invalid entries dropped", h.settings.draft.RequestBodyAudit.KeywordsBase64)
 	}
-	if h.cfg.RequestBodyAudit.Error.StatusCode != http.StatusUnavailableForLegalReasons {
-		t.Fatalf("status-code = %d, want %d", h.cfg.RequestBodyAudit.Error.StatusCode, http.StatusUnavailableForLegalReasons)
+	if h.settings.draft.RequestBodyAudit.Error.StatusCode != http.StatusUnavailableForLegalReasons {
+		t.Fatalf("status-code = %d, want %d", h.settings.draft.RequestBodyAudit.Error.StatusCode, http.StatusUnavailableForLegalReasons)
 	}
 }

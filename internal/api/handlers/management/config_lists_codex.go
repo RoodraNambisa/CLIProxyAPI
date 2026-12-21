@@ -45,19 +45,19 @@ func (h *Handler) PutCodexKeys(c *gin.Context) {
 		}
 		filtered = append(filtered, entry)
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if errRestore := restoreMaskedProxyURLs(filtered, h.cfg.CodexKey,
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if errRestore := restoreMaskedProxyURLs(filtered, h.settings.draft.CodexKey,
 		func(entry config.CodexKey) string { return entry.APIKey + "\x00" + entry.BaseURL },
 		func(entry *config.CodexKey) *string { return &entry.ProxyURL }, replaceMaskedProxyRequested(c)); errRestore != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errRestore.Error()})
 		return
 	}
-	previous := append([]config.CodexKey(nil), h.cfg.CodexKey...)
-	h.cfg.CodexKey = filtered
-	h.cfg.SanitizeCodexKeys()
+	previous := append([]config.CodexKey(nil), h.settings.draft.CodexKey...)
+	h.settings.draft.CodexKey = filtered
+	h.settings.draft.SanitizeCodexKeys()
 	if !h.persistLocked(c) {
-		h.cfg.CodexKey = previous
+		h.settings.draft.CodexKey = previous
 	}
 }
 func (h *Handler) PatchCodexKey(c *gin.Context) {
@@ -87,17 +87,17 @@ func (h *Handler) PatchCodexKey(c *gin.Context) {
 		return
 	}
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
 	targetIndex := -1
-	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.cfg.CodexKey) {
+	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.settings.draft.CodexKey) {
 		targetIndex = *body.Index
 	}
 	if targetIndex == -1 && body.Match != nil {
 		match := strings.TrimSpace(*body.Match)
 		matchCount := 0
-		for i := range h.cfg.CodexKey {
-			if h.cfg.CodexKey[i].APIKey == match {
+		for i := range h.settings.draft.CodexKey {
+			if h.settings.draft.CodexKey[i].APIKey == match {
 				matchCount++
 				targetIndex = i
 			}
@@ -112,8 +112,8 @@ func (h *Handler) PatchCodexKey(c *gin.Context) {
 		return
 	}
 
-	previous := append([]config.CodexKey(nil), h.cfg.CodexKey...)
-	entry := h.cfg.CodexKey[targetIndex]
+	previous := append([]config.CodexKey(nil), h.settings.draft.CodexKey...)
+	entry := h.settings.draft.CodexKey[targetIndex]
 	if err := body.Value.tierPatch.merge(&entry.ServiceTierSettings); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
@@ -136,10 +136,10 @@ func (h *Handler) PatchCodexKey(c *gin.Context) {
 	if body.Value.BaseURL != nil {
 		trimmed := strings.TrimSpace(*body.Value.BaseURL)
 		if trimmed == "" {
-			h.cfg.CodexKey = append(h.cfg.CodexKey[:targetIndex], h.cfg.CodexKey[targetIndex+1:]...)
-			h.cfg.SanitizeCodexKeys()
+			h.settings.draft.CodexKey = append(h.settings.draft.CodexKey[:targetIndex], h.settings.draft.CodexKey[targetIndex+1:]...)
+			h.settings.draft.SanitizeCodexKeys()
 			if !h.persistLocked(c) {
-				h.cfg.CodexKey = previous
+				h.settings.draft.CodexKey = previous
 			}
 			return
 		}
@@ -180,39 +180,39 @@ func (h *Handler) PatchCodexKey(c *gin.Context) {
 		entry.ExcludedModels = config.NormalizeExcludedModels(*body.Value.ExcludedModels)
 	}
 	normalizeCodexKey(&entry)
-	h.cfg.CodexKey[targetIndex] = entry
-	h.cfg.SanitizeCodexKeys()
+	h.settings.draft.CodexKey[targetIndex] = entry
+	h.settings.draft.SanitizeCodexKeys()
 	if !h.persistLocked(c) {
-		h.cfg.CodexKey = previous
+		h.settings.draft.CodexKey = previous
 	}
 }
 
 func (h *Handler) DeleteCodexKey(c *gin.Context) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	previous := append([]config.CodexKey(nil), h.cfg.CodexKey...)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	previous := append([]config.CodexKey(nil), h.settings.draft.CodexKey...)
 	if val := strings.TrimSpace(c.Query("api-key")); val != "" {
 		if baseRaw, okBase := c.GetQuery("base-url"); okBase {
 			base := strings.TrimSpace(baseRaw)
-			out := make([]config.CodexKey, 0, len(h.cfg.CodexKey))
-			for _, v := range h.cfg.CodexKey {
+			out := make([]config.CodexKey, 0, len(h.settings.draft.CodexKey))
+			for _, v := range h.settings.draft.CodexKey {
 				if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
 					continue
 				}
 				out = append(out, v)
 			}
-			h.cfg.CodexKey = out
-			h.cfg.SanitizeCodexKeys()
+			h.settings.draft.CodexKey = out
+			h.settings.draft.SanitizeCodexKeys()
 			if !h.persistLocked(c) {
-				h.cfg.CodexKey = previous
+				h.settings.draft.CodexKey = previous
 			}
 			return
 		}
 
 		matchIndex := -1
 		matchCount := 0
-		for i := range h.cfg.CodexKey {
-			if strings.TrimSpace(h.cfg.CodexKey[i].APIKey) == val {
+		for i := range h.settings.draft.CodexKey {
+			if strings.TrimSpace(h.settings.draft.CodexKey[i].APIKey) == val {
 				matchCount++
 				if matchIndex == -1 {
 					matchIndex = i
@@ -224,22 +224,22 @@ func (h *Handler) DeleteCodexKey(c *gin.Context) {
 			return
 		}
 		if matchIndex != -1 {
-			h.cfg.CodexKey = append(h.cfg.CodexKey[:matchIndex], h.cfg.CodexKey[matchIndex+1:]...)
+			h.settings.draft.CodexKey = append(h.settings.draft.CodexKey[:matchIndex], h.settings.draft.CodexKey[matchIndex+1:]...)
 		}
-		h.cfg.SanitizeCodexKeys()
+		h.settings.draft.SanitizeCodexKeys()
 		if !h.persistLocked(c) {
-			h.cfg.CodexKey = previous
+			h.settings.draft.CodexKey = previous
 		}
 		return
 	}
 	if idxStr := c.Query("index"); idxStr != "" {
 		var idx int
 		_, err := fmt.Sscanf(idxStr, "%d", &idx)
-		if err == nil && idx >= 0 && idx < len(h.cfg.CodexKey) {
-			h.cfg.CodexKey = append(h.cfg.CodexKey[:idx], h.cfg.CodexKey[idx+1:]...)
-			h.cfg.SanitizeCodexKeys()
+		if err == nil && idx >= 0 && idx < len(h.settings.draft.CodexKey) {
+			h.settings.draft.CodexKey = append(h.settings.draft.CodexKey[:idx], h.settings.draft.CodexKey[idx+1:]...)
+			h.settings.draft.SanitizeCodexKeys()
 			if !h.persistLocked(c) {
-				h.cfg.CodexKey = previous
+				h.settings.draft.CodexKey = previous
 			}
 			return
 		}

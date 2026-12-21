@@ -61,7 +61,7 @@ func (m *Manager) routeAwareSelectionRequiredForProviders(providers []string, ro
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for provider := range providerSet {
-		if index := m.indexes.providers.retries[provider]; index != nil && len(index.aliases) > 0 {
+		if index := m.credentials.retryAggregate(provider); index != nil && len(index.aliases) > 0 {
 			_, candidates := modelAliasLookupCandidates(routeModel)
 			for _, key := range candidates {
 				if index.aliases[strings.ToLower(strings.TrimSpace(key))] > 0 {
@@ -69,8 +69,8 @@ func (m *Manager) routeAwareSelectionRequiredForProviders(providers []string, ro
 				}
 			}
 		}
-		for id := range m.indexes.providers.prefixed[provider] {
-			candidate := m.auths[id]
+		for id := range m.credentials.prefixedIDs(provider) {
+			candidate := m.credentials.get(id)
 			if candidate == nil || candidate.Disabled || m.authSelectionBlockedLocked(id) {
 				continue
 			}

@@ -295,8 +295,8 @@ func TestManagerAuthMutationContextDoesNotReacquireBarrierBetweenIdentityKeys(t 
 		Metadata: map[string]any{"type": "chatgpt-web", "email": "same@example.com"},
 	}
 	emailKey := "\x00chatgpt-web-email:same@example.com"
-	raw, _ := manager.persistLocks.LoadOrStore(emailKey, newAuthPersistLock())
-	emailLock := raw.(*authPersistLock)
+	emailLock := manager.writes.retain(emailKey)
+	defer manager.writes.drop(emailKey, emailLock)
 	<-emailLock.semaphore
 
 	acquired := make(chan func(), 1)
@@ -310,8 +310,8 @@ func TestManagerAuthMutationContextDoesNotReacquireBarrierBetweenIdentityKeys(t 
 	}()
 
 	deadline := time.Now().Add(time.Second)
-	for manager.persistBarrier.TryLock() {
-		manager.persistBarrier.Unlock()
+	for manager.writes.barrier.TryLock() {
+		manager.writes.barrier.Unlock()
 		if time.Now().After(deadline) {
 			emailLock.semaphore <- struct{}{}
 			t.Fatal("mutation did not acquire the persistence barrier read lock")
@@ -321,13 +321,13 @@ func TestManagerAuthMutationContextDoesNotReacquireBarrierBetweenIdentityKeys(t 
 
 	writerDone := make(chan struct{})
 	go func() {
-		manager.persistBarrier.Lock()
-		manager.persistBarrier.Unlock()
+		manager.writes.barrier.Lock()
+		manager.writes.barrier.Unlock()
 		close(writerDone)
 	}()
 	deadline = time.Now().Add(time.Second)
-	for manager.persistBarrier.TryRLock() {
-		manager.persistBarrier.RUnlock()
+	for manager.writes.barrier.TryRLock() {
+		manager.writes.barrier.RUnlock()
 		if time.Now().After(deadline) {
 			emailLock.semaphore <- struct{}{}
 			t.Fatal("writer did not queue behind the mutation")

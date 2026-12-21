@@ -37,9 +37,7 @@ func (h *Handler) GetChatGPTWebImport(c *gin.Context) {
 		return
 	}
 	resolved := cfg.ChatGPTWeb.Import.Resolved()
-	h.mu.Lock()
-	tasks := h.chatGPTWebMutationTasks
-	h.mu.Unlock()
+	tasks := h.tasks.ready().mutations
 	var runtime chatGPTWebImportRuntimeSnapshot
 	if tasks != nil {
 		runtime = tasks.importRuntimeSnapshot()
@@ -73,45 +71,47 @@ func (h *Handler) updateChatGPTWebImport(c *gin.Context, replace bool) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	h.mu.Lock()
-	if h.cfg == nil {
-		h.mu.Unlock()
+	h.settings.mu.Lock()
+	if h.settings.draft == nil {
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	previous := h.cfg.ChatGPTWeb.Import
+	previous := h.settings.draft.ChatGPTWeb.Import
 	candidate := previous
 	if replace {
 		candidate = config.ChatGPTWebImportConfig{}
 	}
 	if errApply := request.apply(&candidate); errApply != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errApply.Error()})
 		return
 	}
 	if errValidate := candidate.Validate(); errValidate != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
 		return
 	}
-	h.cfg.ChatGPTWeb.Import = candidate
-	updatedConfig, errSnapshot := cloneChatGPTWebImportRuntimeConfig(h.cfg)
+	h.settings.draft.ChatGPTWeb.Import = candidate
+	updatedConfig, errSnapshot := cloneChatGPTWebImportRuntimeConfig(h.settings.draft)
 	if errSnapshot != nil {
-		h.cfg.ChatGPTWeb.Import = previous
-		h.mu.Unlock()
+		h.settings.draft.ChatGPTWeb.Import = previous
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to snapshot runtime configuration"})
 		return
 	}
 	if !h.persistLocked(c) {
-		if h.cfg != nil {
-			h.cfg.ChatGPTWeb.Import = previous
+		if h.settings.draft != nil {
+			h.settings.draft.ChatGPTWeb.Import = previous
 		}
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		return
 	}
-	tasks := h.chatGPTWebMutationTasks
+	h.mu.Lock()
+	tasks := h.tasks.ready().mutations
 	manager := h.authManager
 	h.mu.Unlock()
+	h.settings.mu.Unlock()
 	if tasks != nil {
 		tasks.updateWorkerLimit(candidate.Resolved().Workers)
 	}

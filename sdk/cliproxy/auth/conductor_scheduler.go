@@ -4,9 +4,8 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"sync"
 	"time"
-
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
 // RoutingDiagnostics returns a read-only availability snapshot for one
@@ -42,7 +41,7 @@ func (m *Manager) syncScheduler() {
 	if m == nil || m.scheduler == nil {
 		return
 	}
-	m.syncSchedulerFromSnapshot(m.snapshotAuths())
+	m.syncSchedulerFromSnapshot(m.List())
 }
 
 const (
@@ -65,7 +64,7 @@ func (m *Manager) refreshSchedulerRoute(providers []string, model string) {
 	}
 	sort.Strings(providerKeys)
 	key := strings.Join(providerKeys, ",") + ":" + modelKey
-	registryRef := registry.GetGlobalRegistry()
+	registryRef := m.models
 	registeredProviders := registryRef.GetModelProviders(modelKey)
 	registeredProviderSet := make(map[string]struct{}, len(registeredProviders))
 	for _, providerKey := range registeredProviders {
@@ -82,10 +81,10 @@ func (m *Manager) refreshSchedulerRoute(providers []string, model string) {
 		return
 	}
 
-	m.schedulerRouteRefreshMu.Lock()
-	defer m.schedulerRouteRefreshMu.Unlock()
+	m.routeRepairs.mu.Lock()
+	defer m.routeRepairs.mu.Unlock()
 	now := time.Now()
-	if refreshedAt := m.schedulerRouteRefreshedAt[key]; !refreshedAt.IsZero() && now.Sub(refreshedAt) < schedulerRouteRefreshInterval {
+	if refreshedAt := m.routeRepairs.recent[key]; !refreshedAt.IsZero() && now.Sub(refreshedAt) < schedulerRouteRefreshInterval {
 		return
 	}
 
@@ -93,11 +92,11 @@ func (m *Manager) refreshSchedulerRoute(providers []string, model string) {
 	candidates := make([]string, 0)
 	m.mu.RLock()
 	for _, providerKey := range providerKeys {
-		for authID := range m.indexes.providers.ids[providerKey] {
+		for authID := range m.credentials.providerIDs(providerKey) {
 			if _, ok := supported[authID]; ok {
 				continue
 			}
-			auth := m.auths[authID]
+			auth := m.credentials.get(authID)
 			if auth == nil || auth.Disabled || m.authSelectionBlockedLocked(authID) {
 				continue
 			}
@@ -118,43 +117,40 @@ func (m *Manager) refreshSchedulerRoute(providers []string, model string) {
 			}
 		}
 	}
-	m.rememberSchedulerRouteRefreshLocked(key, now)
-	if m.schedulerRouteRefreshObserved != nil {
-		m.schedulerRouteRefreshObserved(key, refreshed)
+	m.routeRepairs.recordLocked(key, now)
+	if m.routeRepairs.observed != nil {
+		m.routeRepairs.observed(key, refreshed)
 	}
 }
 
-func (m *Manager) rememberSchedulerRouteRefreshLocked(key string, now time.Time) {
-	if m.schedulerRouteRefreshedAt == nil {
-		m.schedulerRouteRefreshedAt = make(map[string]time.Time)
+// Locking covers the repair itself so concurrent misses share the result.
+type routeRepairCache struct {
+	mu       sync.Mutex
+	recent   map[string]time.Time
+	observed func(string, int)
+}
+
+func (c *routeRepairCache) recordLocked(key string, now time.Time) {
+	if c.recent == nil {
+		c.recent = make(map[string]time.Time)
 	}
-	for cachedKey, refreshedAt := range m.schedulerRouteRefreshedAt {
+	for cachedKey, refreshedAt := range c.recent {
 		if refreshedAt.IsZero() || now.Sub(refreshedAt) >= schedulerRouteRefreshInterval {
-			delete(m.schedulerRouteRefreshedAt, cachedKey)
+			delete(c.recent, cachedKey)
 		}
 	}
-	if _, exists := m.schedulerRouteRefreshedAt[key]; !exists && len(m.schedulerRouteRefreshedAt) >= schedulerRouteRefreshMaxEntries {
+	if _, exists := c.recent[key]; !exists && len(c.recent) >= schedulerRouteRefreshMaxEntries {
 		oldestKey := ""
 		var oldestAt time.Time
-		for cachedKey, refreshedAt := range m.schedulerRouteRefreshedAt {
+		for cachedKey, refreshedAt := range c.recent {
 			if oldestKey == "" || refreshedAt.Before(oldestAt) {
 				oldestKey = cachedKey
 				oldestAt = refreshedAt
 			}
 		}
-		delete(m.schedulerRouteRefreshedAt, oldestKey)
+		delete(c.recent, oldestKey)
 	}
-	m.schedulerRouteRefreshedAt[key] = now
-}
-
-func (m *Manager) snapshotAuths() []*Auth {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	out := make([]*Auth, 0, len(m.auths))
-	for _, a := range m.auths {
-		out = append(out, a.Clone())
-	}
-	return out
+	c.recent[key] = now
 }
 
 // RefreshSchedulerEntry re-upserts a single auth into the scheduler so that its
@@ -167,7 +163,7 @@ func (m *Manager) RefreshSchedulerEntry(authID string) {
 		return
 	}
 	m.mu.RLock()
-	auth, ok := m.auths[authID]
+	auth, ok := m.credentials.lookup(authID)
 	if !ok || auth == nil {
 		m.mu.RUnlock()
 		return
@@ -201,10 +197,10 @@ func (m *Manager) ClearModelCooldownByReason(ctx context.Context, authID, model,
 	now := time.Now()
 
 	m.mu.Lock()
-	auth := m.auths[authID]
+	auth := m.credentials.get(authID)
 	if clearModelCooldownByReasonOnAuth(auth, modelKey, reason, now) {
 		persistAuth = auth
-		m.updateManagementAuthCatalogLocked(auth)
+		m.credentials.updateManagementAuthCatalogLocked(auth)
 	}
 	m.mu.Unlock()
 	if persistAuth == nil {
@@ -219,8 +215,8 @@ func (m *Manager) ClearModelCooldownByReason(ctx context.Context, authID, model,
 	if m.scheduler != nil && snapshot != nil {
 		m.RefreshSchedulerEntry(snapshot.ID)
 	}
-	registry.GetGlobalRegistry().ClearModelQuotaExceeded(authID, model)
-	registry.GetGlobalRegistry().ResumeClientModel(authID, model)
+	m.modelStatus.ClearModelQuotaExceeded(authID, model)
+	m.modelStatus.ResumeClientModel(authID, model)
 	return true
 }
 
@@ -285,7 +281,7 @@ func (m *Manager) reconcileRegistryModelStates(ctx context.Context, authID strin
 		return false
 	}
 
-	supportedModels := registry.GetGlobalRegistry().GetModelsForClient(authID)
+	supportedModels := m.models.GetModelsForClient(authID)
 	// A prefixed or aliased Codex route may record cooldowns under its upstream ID.
 	keepCodexUpstreams := !resetSupported && expected != nil && strings.EqualFold(strings.TrimSpace(expected.Provider), "codex")
 	supported := make(map[string]struct{}, len(supportedModels))
@@ -310,7 +306,7 @@ func (m *Manager) reconcileRegistryModelStates(ctx context.Context, authID strin
 	now := time.Now()
 
 	m.mu.Lock()
-	auth, ok := m.auths[authID]
+	auth, ok := m.credentials.lookup(authID)
 	if expected != nil && !requestPreparationMatchesCurrent(auth, expected) {
 		m.mu.Unlock()
 		return false
@@ -351,7 +347,7 @@ func (m *Manager) reconcileRegistryModelStates(ctx context.Context, authID strin
 			}
 			auth.UpdatedAt = now
 			persistAuth = auth
-			m.updateManagementAuthCatalogLocked(auth)
+			m.credentials.updateManagementAuthCatalogLocked(auth)
 		}
 	}
 	m.mu.Unlock()

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
 // UpdateRuntimeMetadataIfCurrent persists selected runtime metadata without
@@ -90,7 +89,7 @@ func (m *Manager) mutateRuntimeMetadataIfCurrent(
 	}
 	if mutate == nil && len(clearModels) == 0 {
 		m.mu.RLock()
-		current := m.auths[expected.ID]
+		current := m.credentials.get(expected.ID)
 		if !runtimeMetadataMutationMatchesCurrent(current, expected) {
 			m.mu.RUnlock()
 			return nil, false, nil
@@ -120,7 +119,7 @@ func (m *Manager) mutateRuntimeMetadataIfCurrent(
 	}
 
 	m.mu.Lock()
-	current := m.auths[id]
+	current := m.credentials.get(id)
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) {
 		m.mu.Unlock()
 		return nil, false, nil
@@ -161,7 +160,7 @@ func (m *Manager) mutateRuntimeMetadataIfCurrent(
 	}
 
 	m.mu.Lock()
-	current = m.auths[id]
+	current = m.credentials.get(id)
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) {
 		m.mu.Unlock()
 		return nil, false, nil
@@ -214,12 +213,12 @@ func (m *Manager) mutateRuntimeMetadataIfCurrent(
 		m.syncCooldownStatus(id)
 	}
 	for _, model := range clearedModels {
-		registry.GetGlobalRegistry().ClearModelQuotaExceeded(id, model)
-		registry.GetGlobalRegistry().ResumeClientModel(id, model)
+		m.modelStatus.ClearModelQuotaExceeded(id, model)
+		m.modelStatus.ResumeClientModel(id, model)
 	}
 	for _, model := range clearedFreshImageRateLimits {
-		registry.GetGlobalRegistry().ClearModelQuotaExceeded(id, model)
-		registry.GetGlobalRegistry().ResumeClientModel(id, model)
+		m.modelStatus.ClearModelQuotaExceeded(id, model)
+		m.modelStatus.ResumeClientModel(id, model)
 	}
 	return snapshot, true, nil
 }

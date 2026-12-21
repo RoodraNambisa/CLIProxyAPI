@@ -31,19 +31,19 @@ func (h *Handler) PutGeminiKeys(c *gin.Context) {
 		}
 		arr = obj.Items
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if errRestore := restoreMaskedProxyURLs(arr, h.cfg.GeminiKey,
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if errRestore := restoreMaskedProxyURLs(arr, h.settings.draft.GeminiKey,
 		func(entry config.GeminiKey) string { return entry.APIKey + "\x00" + entry.BaseURL },
 		func(entry *config.GeminiKey) *string { return &entry.ProxyURL }, replaceMaskedProxyRequested(c)); errRestore != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errRestore.Error()})
 		return
 	}
-	previous := append([]config.GeminiKey(nil), h.cfg.GeminiKey...)
-	h.cfg.GeminiKey = append([]config.GeminiKey(nil), arr...)
-	h.cfg.SanitizeGeminiKeys()
+	previous := append([]config.GeminiKey(nil), h.settings.draft.GeminiKey...)
+	h.settings.draft.GeminiKey = append([]config.GeminiKey(nil), arr...)
+	h.settings.draft.SanitizeGeminiKeys()
 	if !h.persistLocked(c) {
-		h.cfg.GeminiKey = previous
+		h.settings.draft.GeminiKey = previous
 	}
 }
 func (h *Handler) PatchGeminiKey(c *gin.Context) {
@@ -69,18 +69,18 @@ func (h *Handler) PatchGeminiKey(c *gin.Context) {
 		return
 	}
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
 	targetIndex := -1
-	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.cfg.GeminiKey) {
+	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.settings.draft.GeminiKey) {
 		targetIndex = *body.Index
 	}
 	if targetIndex == -1 && body.Match != nil {
 		match := strings.TrimSpace(*body.Match)
 		if match != "" {
 			matchCount := 0
-			for i := range h.cfg.GeminiKey {
-				if h.cfg.GeminiKey[i].APIKey == match {
+			for i := range h.settings.draft.GeminiKey {
+				if h.settings.draft.GeminiKey[i].APIKey == match {
 					matchCount++
 					targetIndex = i
 				}
@@ -96,8 +96,8 @@ func (h *Handler) PatchGeminiKey(c *gin.Context) {
 		return
 	}
 
-	previous := append([]config.GeminiKey(nil), h.cfg.GeminiKey...)
-	entry := h.cfg.GeminiKey[targetIndex]
+	previous := append([]config.GeminiKey(nil), h.settings.draft.GeminiKey...)
+	entry := h.settings.draft.GeminiKey[targetIndex]
 	if body.Value.Weight.set {
 		entry.Weight = body.Value.Weight.value
 	}
@@ -110,10 +110,10 @@ func (h *Handler) PatchGeminiKey(c *gin.Context) {
 	if body.Value.APIKey != nil {
 		trimmed := strings.TrimSpace(*body.Value.APIKey)
 		if trimmed == "" {
-			h.cfg.GeminiKey = append(h.cfg.GeminiKey[:targetIndex], h.cfg.GeminiKey[targetIndex+1:]...)
-			h.cfg.SanitizeGeminiKeys()
+			h.settings.draft.GeminiKey = append(h.settings.draft.GeminiKey[:targetIndex], h.settings.draft.GeminiKey[targetIndex+1:]...)
+			h.settings.draft.SanitizeGeminiKeys()
 			if !h.persistLocked(c) {
-				h.cfg.GeminiKey = previous
+				h.settings.draft.GeminiKey = previous
 			}
 			return
 		}
@@ -142,32 +142,32 @@ func (h *Handler) PatchGeminiKey(c *gin.Context) {
 	if body.Value.Models != nil {
 		entry.Models = append([]config.GeminiModel(nil), (*body.Value.Models)...)
 	}
-	h.cfg.GeminiKey[targetIndex] = entry
-	h.cfg.SanitizeGeminiKeys()
+	h.settings.draft.GeminiKey[targetIndex] = entry
+	h.settings.draft.SanitizeGeminiKeys()
 	if !h.persistLocked(c) {
-		h.cfg.GeminiKey = previous
+		h.settings.draft.GeminiKey = previous
 	}
 }
 
 func (h *Handler) DeleteGeminiKey(c *gin.Context) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	previous := append([]config.GeminiKey(nil), h.cfg.GeminiKey...)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	previous := append([]config.GeminiKey(nil), h.settings.draft.GeminiKey...)
 	if val := strings.TrimSpace(c.Query("api-key")); val != "" {
 		if baseRaw, okBase := c.GetQuery("base-url"); okBase {
 			base := strings.TrimSpace(baseRaw)
-			out := make([]config.GeminiKey, 0, len(h.cfg.GeminiKey))
-			for _, v := range h.cfg.GeminiKey {
+			out := make([]config.GeminiKey, 0, len(h.settings.draft.GeminiKey))
+			for _, v := range h.settings.draft.GeminiKey {
 				if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
 					continue
 				}
 				out = append(out, v)
 			}
-			if len(out) != len(h.cfg.GeminiKey) {
-				h.cfg.GeminiKey = out
-				h.cfg.SanitizeGeminiKeys()
+			if len(out) != len(h.settings.draft.GeminiKey) {
+				h.settings.draft.GeminiKey = out
+				h.settings.draft.SanitizeGeminiKeys()
 				if !h.persistLocked(c) {
-					h.cfg.GeminiKey = previous
+					h.settings.draft.GeminiKey = previous
 				}
 			} else {
 				c.JSON(404, gin.H{"error": "item not found"})
@@ -177,8 +177,8 @@ func (h *Handler) DeleteGeminiKey(c *gin.Context) {
 
 		matchIndex := -1
 		matchCount := 0
-		for i := range h.cfg.GeminiKey {
-			if strings.TrimSpace(h.cfg.GeminiKey[i].APIKey) == val {
+		for i := range h.settings.draft.GeminiKey {
+			if strings.TrimSpace(h.settings.draft.GeminiKey[i].APIKey) == val {
 				matchCount++
 				if matchIndex == -1 {
 					matchIndex = i
@@ -193,20 +193,20 @@ func (h *Handler) DeleteGeminiKey(c *gin.Context) {
 			c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
 			return
 		}
-		h.cfg.GeminiKey = append(h.cfg.GeminiKey[:matchIndex], h.cfg.GeminiKey[matchIndex+1:]...)
-		h.cfg.SanitizeGeminiKeys()
+		h.settings.draft.GeminiKey = append(h.settings.draft.GeminiKey[:matchIndex], h.settings.draft.GeminiKey[matchIndex+1:]...)
+		h.settings.draft.SanitizeGeminiKeys()
 		if !h.persistLocked(c) {
-			h.cfg.GeminiKey = previous
+			h.settings.draft.GeminiKey = previous
 		}
 		return
 	}
 	if idxStr := c.Query("index"); idxStr != "" {
 		var idx int
-		if _, err := fmt.Sscanf(idxStr, "%d", &idx); err == nil && idx >= 0 && idx < len(h.cfg.GeminiKey) {
-			h.cfg.GeminiKey = append(h.cfg.GeminiKey[:idx], h.cfg.GeminiKey[idx+1:]...)
-			h.cfg.SanitizeGeminiKeys()
+		if _, err := fmt.Sscanf(idxStr, "%d", &idx); err == nil && idx >= 0 && idx < len(h.settings.draft.GeminiKey) {
+			h.settings.draft.GeminiKey = append(h.settings.draft.GeminiKey[:idx], h.settings.draft.GeminiKey[idx+1:]...)
+			h.settings.draft.SanitizeGeminiKeys()
 			if !h.persistLocked(c) {
-				h.cfg.GeminiKey = previous
+				h.settings.draft.GeminiKey = previous
 			}
 			return
 		}
@@ -236,19 +236,19 @@ func (h *Handler) PutInteractionsKeys(c *gin.Context) {
 		}
 		arr = append([]config.GeminiKey(nil), (*obj.Items)...)
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if errRestore := restoreMaskedProxyURLs(arr, h.cfg.InteractionsKey,
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if errRestore := restoreMaskedProxyURLs(arr, h.settings.draft.InteractionsKey,
 		func(entry config.GeminiKey) string { return entry.APIKey + "\x00" + entry.BaseURL },
 		func(entry *config.GeminiKey) *string { return &entry.ProxyURL }, replaceMaskedProxyRequested(c)); errRestore != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errRestore.Error()})
 		return
 	}
-	previous := append([]config.GeminiKey(nil), h.cfg.InteractionsKey...)
-	h.cfg.InteractionsKey = append([]config.GeminiKey(nil), arr...)
-	h.cfg.SanitizeInteractionsKeys()
+	previous := append([]config.GeminiKey(nil), h.settings.draft.InteractionsKey...)
+	h.settings.draft.InteractionsKey = append([]config.GeminiKey(nil), arr...)
+	h.settings.draft.SanitizeInteractionsKeys()
 	if !h.persistLocked(c) {
-		h.cfg.InteractionsKey = previous
+		h.settings.draft.InteractionsKey = previous
 	}
 }
 
@@ -276,18 +276,18 @@ func (h *Handler) PatchInteractionsKey(c *gin.Context) {
 		return
 	}
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
 	targetIndex := -1
-	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.cfg.InteractionsKey) {
+	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.settings.draft.InteractionsKey) {
 		targetIndex = *body.Index
 	}
 	if targetIndex == -1 && body.Match != nil {
 		match := strings.TrimSpace(*body.Match)
 		if match != "" {
 			matchCount := 0
-			for i := range h.cfg.InteractionsKey {
-				if h.cfg.InteractionsKey[i].APIKey == match {
+			for i := range h.settings.draft.InteractionsKey {
+				if h.settings.draft.InteractionsKey[i].APIKey == match {
 					matchCount++
 					targetIndex = i
 				}
@@ -303,8 +303,8 @@ func (h *Handler) PatchInteractionsKey(c *gin.Context) {
 		return
 	}
 
-	previous := append([]config.GeminiKey(nil), h.cfg.InteractionsKey...)
-	entry := h.cfg.InteractionsKey[targetIndex]
+	previous := append([]config.GeminiKey(nil), h.settings.draft.InteractionsKey...)
+	entry := h.settings.draft.InteractionsKey[targetIndex]
 	if body.Value.Weight.set {
 		entry.Weight = body.Value.Weight.value
 	}
@@ -317,10 +317,10 @@ func (h *Handler) PatchInteractionsKey(c *gin.Context) {
 	if body.Value.APIKey != nil {
 		trimmed := strings.TrimSpace(*body.Value.APIKey)
 		if trimmed == "" {
-			h.cfg.InteractionsKey = append(h.cfg.InteractionsKey[:targetIndex], h.cfg.InteractionsKey[targetIndex+1:]...)
-			h.cfg.SanitizeInteractionsKeys()
+			h.settings.draft.InteractionsKey = append(h.settings.draft.InteractionsKey[:targetIndex], h.settings.draft.InteractionsKey[targetIndex+1:]...)
+			h.settings.draft.SanitizeInteractionsKeys()
 			if !h.persistLocked(c) {
-				h.cfg.InteractionsKey = previous
+				h.settings.draft.InteractionsKey = previous
 			}
 			return
 		}
@@ -352,32 +352,32 @@ func (h *Handler) PatchInteractionsKey(c *gin.Context) {
 	if body.Value.ExcludedModels != nil {
 		entry.ExcludedModels = config.NormalizeExcludedModels(*body.Value.ExcludedModels)
 	}
-	h.cfg.InteractionsKey[targetIndex] = entry
-	h.cfg.SanitizeInteractionsKeys()
+	h.settings.draft.InteractionsKey[targetIndex] = entry
+	h.settings.draft.SanitizeInteractionsKeys()
 	if !h.persistLocked(c) {
-		h.cfg.InteractionsKey = previous
+		h.settings.draft.InteractionsKey = previous
 	}
 }
 
 func (h *Handler) DeleteInteractionsKey(c *gin.Context) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	previous := append([]config.GeminiKey(nil), h.cfg.InteractionsKey...)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	previous := append([]config.GeminiKey(nil), h.settings.draft.InteractionsKey...)
 	if val := strings.TrimSpace(c.Query("api-key")); val != "" {
 		if baseRaw, okBase := c.GetQuery("base-url"); okBase {
 			base := strings.TrimSpace(baseRaw)
-			out := make([]config.GeminiKey, 0, len(h.cfg.InteractionsKey))
-			for _, entry := range h.cfg.InteractionsKey {
+			out := make([]config.GeminiKey, 0, len(h.settings.draft.InteractionsKey))
+			for _, entry := range h.settings.draft.InteractionsKey {
 				if strings.TrimSpace(entry.APIKey) == val && strings.TrimSpace(entry.BaseURL) == base {
 					continue
 				}
 				out = append(out, entry)
 			}
-			if len(out) != len(h.cfg.InteractionsKey) {
-				h.cfg.InteractionsKey = out
-				h.cfg.SanitizeInteractionsKeys()
+			if len(out) != len(h.settings.draft.InteractionsKey) {
+				h.settings.draft.InteractionsKey = out
+				h.settings.draft.SanitizeInteractionsKeys()
 				if !h.persistLocked(c) {
-					h.cfg.InteractionsKey = previous
+					h.settings.draft.InteractionsKey = previous
 				}
 			} else {
 				c.JSON(404, gin.H{"error": "item not found"})
@@ -387,8 +387,8 @@ func (h *Handler) DeleteInteractionsKey(c *gin.Context) {
 
 		matchIndex := -1
 		matchCount := 0
-		for i := range h.cfg.InteractionsKey {
-			if strings.TrimSpace(h.cfg.InteractionsKey[i].APIKey) == val {
+		for i := range h.settings.draft.InteractionsKey {
+			if strings.TrimSpace(h.settings.draft.InteractionsKey[i].APIKey) == val {
 				matchCount++
 				if matchIndex == -1 {
 					matchIndex = i
@@ -403,20 +403,20 @@ func (h *Handler) DeleteInteractionsKey(c *gin.Context) {
 			c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
 			return
 		}
-		h.cfg.InteractionsKey = append(h.cfg.InteractionsKey[:matchIndex], h.cfg.InteractionsKey[matchIndex+1:]...)
-		h.cfg.SanitizeInteractionsKeys()
+		h.settings.draft.InteractionsKey = append(h.settings.draft.InteractionsKey[:matchIndex], h.settings.draft.InteractionsKey[matchIndex+1:]...)
+		h.settings.draft.SanitizeInteractionsKeys()
 		if !h.persistLocked(c) {
-			h.cfg.InteractionsKey = previous
+			h.settings.draft.InteractionsKey = previous
 		}
 		return
 	}
 	if idxStr := c.Query("index"); idxStr != "" {
 		var idx int
-		if _, errScan := fmt.Sscanf(idxStr, "%d", &idx); errScan == nil && idx >= 0 && idx < len(h.cfg.InteractionsKey) {
-			h.cfg.InteractionsKey = append(h.cfg.InteractionsKey[:idx], h.cfg.InteractionsKey[idx+1:]...)
-			h.cfg.SanitizeInteractionsKeys()
+		if _, errScan := fmt.Sscanf(idxStr, "%d", &idx); errScan == nil && idx >= 0 && idx < len(h.settings.draft.InteractionsKey) {
+			h.settings.draft.InteractionsKey = append(h.settings.draft.InteractionsKey[:idx], h.settings.draft.InteractionsKey[idx+1:]...)
+			h.settings.draft.SanitizeInteractionsKeys()
 			if !h.persistLocked(c) {
-				h.cfg.InteractionsKey = previous
+				h.settings.draft.InteractionsKey = previous
 			}
 			return
 		}
@@ -448,19 +448,19 @@ func (h *Handler) PutClaudeKeys(c *gin.Context) {
 	for i := range arr {
 		normalizeClaudeKey(&arr[i])
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if errRestore := restoreMaskedProxyURLs(arr, h.cfg.ClaudeKey,
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if errRestore := restoreMaskedProxyURLs(arr, h.settings.draft.ClaudeKey,
 		func(entry config.ClaudeKey) string { return entry.APIKey + "\x00" + entry.BaseURL },
 		func(entry *config.ClaudeKey) *string { return &entry.ProxyURL }, replaceMaskedProxyRequested(c)); errRestore != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errRestore.Error()})
 		return
 	}
-	previous := append([]config.ClaudeKey(nil), h.cfg.ClaudeKey...)
-	h.cfg.ClaudeKey = arr
-	h.cfg.SanitizeClaudeKeys()
+	previous := append([]config.ClaudeKey(nil), h.settings.draft.ClaudeKey...)
+	h.settings.draft.ClaudeKey = arr
+	h.settings.draft.SanitizeClaudeKeys()
 	if !h.persistLocked(c) {
-		h.cfg.ClaudeKey = previous
+		h.settings.draft.ClaudeKey = previous
 	}
 }
 func (h *Handler) PatchClaudeKey(c *gin.Context) {
@@ -486,17 +486,17 @@ func (h *Handler) PatchClaudeKey(c *gin.Context) {
 		return
 	}
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
 	targetIndex := -1
-	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.cfg.ClaudeKey) {
+	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.settings.draft.ClaudeKey) {
 		targetIndex = *body.Index
 	}
 	if targetIndex == -1 && body.Match != nil {
 		match := strings.TrimSpace(*body.Match)
 		matchCount := 0
-		for i := range h.cfg.ClaudeKey {
-			if h.cfg.ClaudeKey[i].APIKey == match {
+		for i := range h.settings.draft.ClaudeKey {
+			if h.settings.draft.ClaudeKey[i].APIKey == match {
 				matchCount++
 				targetIndex = i
 			}
@@ -511,8 +511,8 @@ func (h *Handler) PatchClaudeKey(c *gin.Context) {
 		return
 	}
 
-	previous := append([]config.ClaudeKey(nil), h.cfg.ClaudeKey...)
-	entry := h.cfg.ClaudeKey[targetIndex]
+	previous := append([]config.ClaudeKey(nil), h.settings.draft.ClaudeKey...)
+	entry := h.settings.draft.ClaudeKey[targetIndex]
 	if body.Value.Weight.set {
 		entry.Weight = body.Value.Weight.value
 	}
@@ -549,39 +549,39 @@ func (h *Handler) PatchClaudeKey(c *gin.Context) {
 		entry.ExcludedModels = config.NormalizeExcludedModels(*body.Value.ExcludedModels)
 	}
 	normalizeClaudeKey(&entry)
-	h.cfg.ClaudeKey[targetIndex] = entry
-	h.cfg.SanitizeClaudeKeys()
+	h.settings.draft.ClaudeKey[targetIndex] = entry
+	h.settings.draft.SanitizeClaudeKeys()
 	if !h.persistLocked(c) {
-		h.cfg.ClaudeKey = previous
+		h.settings.draft.ClaudeKey = previous
 	}
 }
 
 func (h *Handler) DeleteClaudeKey(c *gin.Context) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	previous := append([]config.ClaudeKey(nil), h.cfg.ClaudeKey...)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	previous := append([]config.ClaudeKey(nil), h.settings.draft.ClaudeKey...)
 	if val := strings.TrimSpace(c.Query("api-key")); val != "" {
 		if baseRaw, okBase := c.GetQuery("base-url"); okBase {
 			base := strings.TrimSpace(baseRaw)
-			out := make([]config.ClaudeKey, 0, len(h.cfg.ClaudeKey))
-			for _, v := range h.cfg.ClaudeKey {
+			out := make([]config.ClaudeKey, 0, len(h.settings.draft.ClaudeKey))
+			for _, v := range h.settings.draft.ClaudeKey {
 				if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
 					continue
 				}
 				out = append(out, v)
 			}
-			h.cfg.ClaudeKey = out
-			h.cfg.SanitizeClaudeKeys()
+			h.settings.draft.ClaudeKey = out
+			h.settings.draft.SanitizeClaudeKeys()
 			if !h.persistLocked(c) {
-				h.cfg.ClaudeKey = previous
+				h.settings.draft.ClaudeKey = previous
 			}
 			return
 		}
 
 		matchIndex := -1
 		matchCount := 0
-		for i := range h.cfg.ClaudeKey {
-			if strings.TrimSpace(h.cfg.ClaudeKey[i].APIKey) == val {
+		for i := range h.settings.draft.ClaudeKey {
+			if strings.TrimSpace(h.settings.draft.ClaudeKey[i].APIKey) == val {
 				matchCount++
 				if matchIndex == -1 {
 					matchIndex = i
@@ -593,22 +593,22 @@ func (h *Handler) DeleteClaudeKey(c *gin.Context) {
 			return
 		}
 		if matchIndex != -1 {
-			h.cfg.ClaudeKey = append(h.cfg.ClaudeKey[:matchIndex], h.cfg.ClaudeKey[matchIndex+1:]...)
+			h.settings.draft.ClaudeKey = append(h.settings.draft.ClaudeKey[:matchIndex], h.settings.draft.ClaudeKey[matchIndex+1:]...)
 		}
-		h.cfg.SanitizeClaudeKeys()
+		h.settings.draft.SanitizeClaudeKeys()
 		if !h.persistLocked(c) {
-			h.cfg.ClaudeKey = previous
+			h.settings.draft.ClaudeKey = previous
 		}
 		return
 	}
 	if idxStr := c.Query("index"); idxStr != "" {
 		var idx int
 		_, err := fmt.Sscanf(idxStr, "%d", &idx)
-		if err == nil && idx >= 0 && idx < len(h.cfg.ClaudeKey) {
-			h.cfg.ClaudeKey = append(h.cfg.ClaudeKey[:idx], h.cfg.ClaudeKey[idx+1:]...)
-			h.cfg.SanitizeClaudeKeys()
+		if err == nil && idx >= 0 && idx < len(h.settings.draft.ClaudeKey) {
+			h.settings.draft.ClaudeKey = append(h.settings.draft.ClaudeKey[:idx], h.settings.draft.ClaudeKey[idx+1:]...)
+			h.settings.draft.SanitizeClaudeKeys()
 			if !h.persistLocked(c) {
-				h.cfg.ClaudeKey = previous
+				h.settings.draft.ClaudeKey = previous
 			}
 			return
 		}

@@ -36,8 +36,8 @@ func readConfigBody(c *gin.Context) ([]byte, bool) {
 	return body, true
 }
 
-func (h *Handler) configWriteSource(c *gin.Context, allowMissing bool) ([]byte, bool) {
-	body, err := config.ReadConfigFile(h.configFilePath)
+func (store *configurationStore) configWriteSource(c *gin.Context, allowMissing bool) ([]byte, bool) {
+	body, err := config.ReadConfigFile(store.path)
 	if errors.Is(err, os.ErrNotExist) {
 		if !configSourceUnchanged(c, nil, false, nil) {
 			return nil, false
@@ -118,7 +118,7 @@ func (h *Handler) prepareConfigDocument(c *gin.Context, body []byte, previous *c
 }
 
 // Both YAML uploads and field edits enter with the request's mutation lock.
-// Validation and application must never hold h.mu: the runtime can call SetConfig.
+// Validation and application must never hold h.settings.mu: the runtime can call SetConfig.
 func (h *Handler) commitConfigDocument(c *gin.Context, source, body []byte, upload bool) {
 	before := h.currentConfig()
 	previous := before
@@ -160,16 +160,16 @@ func (h *Handler) commitConfigDocument(c *gin.Context, source, body []byte, uplo
 		configFailure(c, http.StatusRequestTimeout, "update_canceled", "Configuration update canceled.")
 		return
 	}
-	if h.configSnapshot.Load() != before {
-		current, _ := h.diskConfigETag()
+	if h.settings.published.Load() != before {
+		current, _ := h.settings.diskConfigETag()
 		configWriteConflict(c, current)
 		return
 	}
-	if err = config.WriteConfigFileFromSnapshot(h.configFilePath, source, body); err != nil {
+	if err = config.WriteConfigFileFromSnapshot(h.settings.path, source, body); err != nil {
 		if errors.Is(err, config.ErrConfigFileBusy) {
 			configBusy(c)
 		} else if errors.Is(err, config.ErrConfigSourceChanged) {
-			current, _ := h.diskConfigETag()
+			current, _ := h.settings.diskConfigETag()
 			configWriteConflict(c, current)
 		} else {
 			configFailure(c, http.StatusInternalServerError, "write_failed", "Cannot save configuration.")
@@ -212,8 +212,8 @@ func (save configPublication) supersededBy(current *config.Config) bool {
 
 func (h *Handler) applyConfigSave(c *gin.Context, candidate *config.Config, save configPublication) (config.RuntimeApplyResult, bool) {
 	var result config.RuntimeApplyResult
-	if save.supersededBy(h.configSnapshot.Load()) {
-		current, _ := h.diskConfigETag()
+	if save.supersededBy(h.settings.published.Load()) {
+		current, _ := h.settings.diskConfigETag()
 		configWriteConflict(c, current)
 		return result, false
 	}
@@ -223,8 +223,8 @@ func (h *Handler) applyConfigSave(c *gin.Context, candidate *config.Config, save
 			h.rollbackConfigSave(c, save, err)
 			return result, false
 		}
-		if save.supersededBy(h.configSnapshot.Load()) {
-			current, _ := h.diskConfigETag()
+		if save.supersededBy(h.settings.published.Load()) {
+			current, _ := h.settings.diskConfigETag()
 			configWriteConflict(c, current)
 			return result, false
 		}
@@ -237,21 +237,21 @@ func (h *Handler) applyConfigSave(c *gin.Context, candidate *config.Config, save
 	// An editor can replace the file while a runtime callback runs. Keep
 	// the applied snapshot paired with its own tag until the watcher
 	// publishes the replacement. Never re-label it with a later disk tag.
-	current, err := h.diskConfigETag()
-	h.mu.Lock()
-	published := h.configSnapshot.Load()
+	current, err := h.settings.diskConfigETag()
+	h.settings.mu.Lock()
+	published := h.settings.published.Load()
 	newer := save.supersededBy(published)
 	// A callback can resolve local settings and publish the same source
 	// version itself. Preserve that snapshot and its private editable copy.
 	if published == save.before {
-		if save.fallback != nil && h.cfg != nil {
-			*h.cfg = *save.editable
+		if save.fallback != nil && h.settings.draft != nil {
+			*h.settings.draft = *save.editable
 		} else {
-			h.cfg = save.editable
+			h.settings.draft = save.editable
 		}
 		h.publishCaptureAwareConfig(save.published)
 	}
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 	if err != nil {
 		configReadFailure(c, err)
 		return result, false
@@ -266,11 +266,11 @@ func (h *Handler) applyConfigSave(c *gin.Context, candidate *config.Config, save
 
 // Typed saves retain the exact saved tag instead of a second copy of the
 // stream. Only reconstruct their rollback precondition on the failure path.
-func (h *Handler) restoreConfigSource(save configPublication) error {
+func (store *configurationStore) restoreConfigSource(save configPublication) error {
 	saved := save.saved
 	if saved == nil {
 		var err error
-		saved, err = config.ReadConfigFile(h.configFilePath)
+		saved, err = config.ReadConfigFile(store.path)
 		if err != nil {
 			return err
 		}
@@ -278,7 +278,7 @@ func (h *Handler) restoreConfigSource(save configPublication) error {
 			return config.ErrConfigSourceChanged
 		}
 	}
-	return config.WriteConfigFileFromSnapshot(h.configFilePath, saved, save.source)
+	return config.WriteConfigFileFromSnapshot(store.path, saved, save.source)
 }
 
 func (h *Handler) rollbackConfigSave(c *gin.Context, save configPublication, cause error) {
@@ -290,46 +290,46 @@ func (h *Handler) rollbackConfigSave(c *gin.Context, save configPublication, cau
 	}
 	var errFile, errRuntime, errRename error
 	incomplete := errors.Is(cause, config.ErrRuntimeRollbackIncomplete)
-	current := h.configSnapshot.Load()
+	current := h.settings.published.Load()
 	replaced := save.supersededBy(current)
 	restoredByRuntime := replaced && current != nil && previous != nil && current.SourceETag == previous.SourceETag
 	superseded := replaced && !restoredByRuntime
 	if !superseded {
 		// The runtime may have restored its original publication itself.
 		// Only undo our exact bytes and never invoke that callback again.
-		errFile = h.restoreConfigSource(save)
+		errFile = h.settings.restoreConfigSource(save)
 	}
 	// An applier that explicitly reported failed compensation has already
 	// attempted it. Do not immediately dispatch the same work again.
 	if !replaced && previous != nil && (!incomplete || save.rename != nil) {
 		var restored *config.Config
 		restored, errRuntime = config.Clone(previous)
-		if errRuntime == nil && !save.supersededBy(h.configSnapshot.Load()) {
+		if errRuntime == nil && !save.supersededBy(h.settings.published.Load()) {
 			if rename := save.rename; rename != nil {
 				errRename = rename.update(restored, rename.to, rename.from)
 			}
-			if !incomplete && !save.supersededBy(h.configSnapshot.Load()) {
+			if !incomplete && !save.supersededBy(h.settings.published.Load()) {
 				_, errRuntime = h.applyRuntimeConfig(context.WithoutCancel(c.Request.Context()), restored)
 			}
 		}
 	}
-	h.mu.Lock()
-	if !save.supersededBy(h.configSnapshot.Load()) {
+	h.settings.mu.Lock()
+	if !save.supersededBy(h.settings.published.Load()) {
 		if draft, errClone := config.Clone(previous); errClone != nil {
 			errRuntime = errors.Join(errRuntime, errClone)
 		} else {
-			if save.fallback != nil && h.cfg != nil && draft != nil {
-				*h.cfg = *draft
+			if save.fallback != nil && h.settings.draft != nil && draft != nil {
+				*h.settings.draft = *draft
 			} else {
-				h.cfg = draft
+				h.settings.draft = draft
 			}
 			h.publishCaptureAwareConfig(previous)
 		}
-	} else if current := h.configSnapshot.Load(); current == nil || previous == nil || current.SourceETag != previous.SourceETag {
+	} else if current := h.settings.published.Load(); current == nil || previous == nil || current.SourceETag != previous.SourceETag {
 		superseded = true
 	}
-	h.mu.Unlock()
-	currentTag, errVerify := h.diskConfigETag()
+	h.settings.mu.Unlock()
+	currentTag, errVerify := h.settings.diskConfigETag()
 	if errVerify == nil {
 		setConfigETag(c, currentTag)
 	}

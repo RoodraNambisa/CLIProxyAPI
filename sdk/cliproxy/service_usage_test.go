@@ -318,9 +318,9 @@ func TestServiceBackgroundUsageRestoreAppliesHistoryWithoutDroppingLiveRecords(t
 		RequestedAt: time.Date(2026, time.August, 17, 1, 0, 0, 0, time.UTC),
 		Detail:      coreusage.Detail{TotalTokens: 20},
 	})
-	service.usageRestoreMu.Lock()
-	done := service.usageRestoreDone
-	service.usageRestoreMu.Unlock()
+	service.usageRestore.mu.Lock()
+	done := service.usageRestore.done
+	service.usageRestore.mu.Unlock()
 	if done == nil {
 		t.Fatal("background usage restore did not start")
 	}
@@ -349,9 +349,9 @@ func TestServicePersistenceDisabledIgnoresExistingUsageSnapshot(t *testing.T) {
 		t.Fatalf("SaveSnapshotFile() error = %v", errSave)
 	}
 	service.startUsageRestore()
-	service.usageRestoreMu.Lock()
-	done := service.usageRestoreDone
-	service.usageRestoreMu.Unlock()
+	service.usageRestore.mu.Lock()
+	done := service.usageRestore.done
+	service.usageRestore.mu.Unlock()
 	if done != nil {
 		t.Fatal("persistence-disabled service started snapshot restore")
 	}
@@ -384,9 +384,9 @@ func TestServiceUsageDefaultSkipsRestoreAndWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.startUsageWorkers()
-	t.Cleanup(s.stopUsagePersistenceLoop)
-	t.Cleanup(func() { s.stopUsageRestore() })
-	if s.usagePersistenceDone != nil || s.usageRestoreDone != nil || s.usageRestoreRuntimeSnapshot().Status != "disabled" {
+	t.Cleanup(s.usageWriter.stop)
+	t.Cleanup(func() { s.usageRestore.stop() })
+	if s.usageWriter.done != nil || s.usageRestore.done != nil || s.usageRestoreRuntimeSnapshot().Status != "disabled" {
 		t.Fatal("omitted persistence flag started automatic snapshot workers")
 	}
 	s.usageStats.Record(t.Context(), coreusage.Record{APIKey: "test", Model: "model", Detail: coreusage.Detail{TotalTokens: 12}})
@@ -431,9 +431,9 @@ func TestServiceUsageRestoreRunsOnceAcrossPersistenceToggle(t *testing.T) {
 	}
 
 	service.startUsageRestore()
-	service.usageRestoreMu.Lock()
-	firstDone := service.usageRestoreDone
-	service.usageRestoreMu.Unlock()
+	service.usageRestore.mu.Lock()
+	firstDone := service.usageRestore.done
+	service.usageRestore.mu.Unlock()
 	select {
 	case <-firstDone:
 	case <-time.After(5 * time.Second):
@@ -443,12 +443,12 @@ func TestServiceUsageRestoreRunsOnceAcrossPersistenceToggle(t *testing.T) {
 		t.Fatalf("initial restored requests = %d, want 1", got)
 	}
 
-	service.stopUsageRestore()
+	service.usageRestore.stop()
 	service.startUsageRestore()
-	service.usageRestoreMu.Lock()
-	secondDone := service.usageRestoreDone
-	applied := service.usageRestoreApplied
-	service.usageRestoreMu.Unlock()
+	service.usageRestore.mu.Lock()
+	secondDone := service.usageRestore.done
+	applied := service.usageRestore.applied
+	service.usageRestore.mu.Unlock()
 	if secondDone != nil {
 		t.Fatal("completed snapshot restore restarted after persistence toggle")
 	}
@@ -519,7 +519,7 @@ func TestServiceUsageMemoryLimitsWithoutPersistence(t *testing.T) {
 	if got := stats.DetailCount(); got != 2 {
 		t.Fatalf("reset limits retained %d details, want 2", got)
 	}
-	if service.usageRestoreDone != nil || service.usagePersistenceDone != nil {
+	if service.usageRestore.done != nil || service.usageWriter.done != nil {
 		t.Fatal("memory limit update started persistence")
 	}
 }
@@ -581,13 +581,13 @@ func TestServiceUsageMemoryLimitsOnBackgroundRestore(t *testing.T) {
 		UsageStatisticsMemoryRetentionDays:    1,
 		UsageStatisticsPersistIntervalSeconds: 3600,
 	}
-	t.Cleanup(service.stopUsagePersistenceLoop)
-	t.Cleanup(func() { service.stopUsageRestore() })
+	t.Cleanup(service.usageWriter.stop)
+	t.Cleanup(func() { service.usageRestore.stop() })
 	if _, err := service.ApplyRuntimeConfig(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}
 	select {
-	case <-service.usageRestoreDone:
+	case <-service.usageRestore.done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("background restore did not complete")
 	}
@@ -595,12 +595,12 @@ func TestServiceUsageMemoryLimitsOnBackgroundRestore(t *testing.T) {
 	if meta := stats.Meta(); meta.TotalRequests != 3 || meta.TotalTokens != 30 || stats.DetailCount() != 2 {
 		t.Fatalf("restored meta = %+v, details = %d", meta, stats.DetailCount())
 	}
-	loop := service.usagePersistenceDone
+	loop := service.usageWriter.done
 	cfg.UsageStatisticsMemoryMaxDetails = 1
 	if _, err := service.ApplyRuntimeConfig(t.Context(), cfg); err != nil {
 		t.Fatal(err)
 	}
-	if loop == nil || service.usagePersistenceDone != loop || stats.DetailCount() != 1 {
+	if loop == nil || service.usageWriter.done != loop || stats.DetailCount() != 1 {
 		t.Fatal("memory-only reload restarted persistence or failed to trim restored history")
 	}
 	snapshot, err := internalusage.LoadSnapshotFile(path)
@@ -626,8 +626,8 @@ func TestServiceUsageShutdownDrainsBeforeSaving(t *testing.T) {
 						UsageStatisticsEnabled:            true,
 						UsageStatisticsPersistenceEnabled: &persist,
 					},
-					usageStats:               internalusage.NewRequestStatistics(),
-					usageRestoreNeedsSidecar: mode == "pending",
+					usageStats:   internalusage.NewRequestStatistics(),
+					usageRestore: usageRestoreState{needsSidecar: mode == "pending"},
 				}
 				manager := coreusage.NewManager(2)
 				release := make(chan struct{})
@@ -749,7 +749,7 @@ func TestServiceUsageProtectsUnappliedHistory(t *testing.T) {
 			}
 			if mode != "not-started" {
 				s.startUsageRestore()
-				<-s.usageRestoreDone
+				<-s.usageRestore.done
 				if !s.usageRestoreRuntimeSnapshot().NeedsSidecar {
 					t.Fatal("failed restore lost pending state")
 				}
@@ -786,7 +786,7 @@ func TestServiceUsageProtectsUnappliedHistory(t *testing.T) {
 			}
 			restarted := &Service{cfg: s.cfg, usageStats: internalusage.NewRequestStatistics()}
 			restarted.startUsageRestore()
-			<-restarted.usageRestoreDone
+			<-restarted.usageRestore.done
 			if errSave := restarted.persistUsageStatistics("periodic"); errSave != nil {
 				t.Fatal(errSave)
 			}
@@ -804,9 +804,9 @@ func TestServiceUsageProtectsUnappliedHistory(t *testing.T) {
 func TestServiceUsageShutdownReportsMainWriteFailure(t *testing.T) {
 	t.Setenv("WRITABLE_PATH", t.TempDir())
 	s := &Service{
-		cfg:                 &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true)},
-		usageStats:          internalusage.NewRequestStatistics(),
-		usageRestoreApplied: true,
+		cfg:          &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true)},
+		usageStats:   internalusage.NewRequestStatistics(),
+		usageRestore: usageRestoreState{applied: true},
 	}
 	s.usageStats.Record(t.Context(), coreusage.Record{APIKey: "synthetic", Model: "model"})
 	if err := os.MkdirAll(s.usageStatisticsFilePath(), 0700); err != nil {
@@ -826,8 +826,8 @@ func TestServiceUsageShutdownSerializesWithReload(t *testing.T) {
 				cfg:        &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: &enabled},
 				usageStats: internalusage.NewRequestStatistics(),
 			}
-			t.Cleanup(s.stopUsagePersistenceLoop)
-			t.Cleanup(func() { s.stopUsageRestore() })
+			t.Cleanup(s.usageWriter.stop)
+			t.Cleanup(func() { s.usageRestore.stop() })
 			s.usageStats.Record(t.Context(), coreusage.Record{APIKey: "synthetic", Model: "model", Detail: coreusage.Detail{TotalTokens: 20}})
 			next := *s.cfg
 			nextEnabled := !enabled
@@ -888,7 +888,7 @@ func TestServiceUsageShutdownSerializesWithReload(t *testing.T) {
 				t.Fatalf("post-shutdown reload = %v", err)
 			}
 			s.startUsageWorkers()
-			if s.usagePersistenceDone != nil || s.usageRestoreDone != nil {
+			if s.usageWriter.done != nil || s.usageRestore.done != nil {
 				t.Fatal("usage workers restarted after shutdown")
 			}
 		})

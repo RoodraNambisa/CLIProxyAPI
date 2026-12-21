@@ -20,11 +20,11 @@ func TestGetControlPanelUpdateDisabledSkipsRemoteCheck(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	h := &Handler{cfg: &config.Config{RemoteManagement: config.RemoteManagement{
+	h := &Handler{settings: configurationStore{draft: &config.Config{RemoteManagement: config.RemoteManagement{
 		DisableControlPanel:    true,
 		DisableAutoUpdatePanel: true,
 		PanelGitHubRepository:  server.URL + "/repos/test/panel/releases/latest",
-	}}}
+	}}}}
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodGet, "/v0/management/control-panel/update", nil)

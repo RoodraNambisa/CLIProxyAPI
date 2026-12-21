@@ -28,11 +28,11 @@ type apiKeyModelRoutingSnapshot struct {
 	codexCatalog *registry.CodexAttemptCatalog
 }
 
-func captureCodexCatalog(a *Auth) *registry.CodexAttemptCatalog {
+func captureCodexCatalog(models attemptCatalog, a *Auth) *registry.CodexAttemptCatalog {
 	if a == nil || !strings.EqualFold(a.Provider, "codex") {
 		return nil
 	}
-	return registry.GetGlobalRegistry().CodexCatalogForAttempt(a.ID)
+	return models.CodexCatalogForAttempt(a.ID)
 }
 
 // Only the attempt owns this copy. Never mutate the manager's published routing.
@@ -122,7 +122,7 @@ func ResolvedCodexCatalogModel(req cliproxyexecutor.Request) *registry.ModelInfo
 	return bound.info
 }
 
-func attachResolvedAPIKeyModelInfo(routing *apiKeyModelRoutingSnapshot, req cliproxyexecutor.Request, auth *Auth, routeModel, upstreamModel string) cliproxyexecutor.Request {
+func attachResolvedAPIKeyModelInfo(models attemptCatalog, routing *apiKeyModelRoutingSnapshot, req cliproxyexecutor.Request, auth *Auth, routeModel, upstreamModel string) cliproxyexecutor.Request {
 	info, ok := lookupAPIKeyModelCapability(routing, auth, routeModel, upstreamModel)
 	_, previouslyBound := req.Metadata[resolvedAPIKeyModelInfoMetadataKey]
 	compatAttempt := isOpenAICompatAPIKeyAuth(auth)
@@ -133,7 +133,7 @@ func attachResolvedAPIKeyModelInfo(routing *apiKeyModelRoutingSnapshot, req clip
 			snapshot = routing.codexCatalog
 		}
 		if snapshot == nil {
-			snapshot = captureCodexCatalog(auth)
+			snapshot = captureCodexCatalog(models, auth)
 		}
 		catalog = snapshot.Model(thinking.ParseSuffix(routeModel).ModelName, thinking.ParseSuffix(upstreamModel).ModelName)
 	}

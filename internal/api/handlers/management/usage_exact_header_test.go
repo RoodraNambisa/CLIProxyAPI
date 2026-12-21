@@ -15,7 +15,7 @@ func TestUsageSearchExactHeader(t *testing.T) {
 	h := newDetailSearchHandler()
 	const id = "Legacy.32:AA"
 	for _, value := range []string{id, strings.ToLower(id), "different"} {
-		h.usageStats.Record(t.Context(), coreusage.Record{Model: "fixture", APIKey: searchCaller, RequestID: value})
+		h.usage.stats.Record(t.Context(), coreusage.Record{Model: "fixture", APIKey: searchCaller, RequestID: value})
 	}
 	encoded := detailSearchHeader(id)
 	if util.MaskSensitiveHeaderValue(usageRequestIDHeader, encoded) != "[REDACTED]" {

@@ -44,9 +44,9 @@ func (s *RequestStatistics) queryCallers(ctx context.Context, r TimeRange, maxNo
 	defer s.mu.RUnlock()
 
 	counts = make(map[string]int64)
-	all := s.coversHistoryLocked(r)
+	all := s.window.timeline.coversHistoryLocked(r)
 	if !all {
-		if err := s.countRangeCallersLocked(ctx, r, counts); err != nil {
+		if err := s.window.countRangeCallersLocked(ctx, r, counts); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -60,7 +60,7 @@ func (s *RequestStatistics) queryCallers(ctx context.Context, r TimeRange, maxNo
 		redactOnly[api] = struct{}{}
 	}
 	if all || maxNoteBytes > 0 {
-		for api, stats := range s.apis {
+		for api, stats := range s.window.apis {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
 			}
@@ -100,9 +100,9 @@ func (s *RequestStatistics) queryCallers(ctx context.Context, r TimeRange, maxNo
 
 // Whole buckets already have per-API request totals. Only the partial
 // boundaries need to inspect rows to enforce the half-open time range.
-func (s *RequestStatistics) countRangeCallersLocked(ctx context.Context, r TimeRange, counts map[string]int64) error {
-	buckets, step := s.bucketsForRangeLocked(r, time.Now().UTC())
-	r = clampUsageRangeToBucketBounds(r, s.oldestAt, s.newestAt, step)
+func (s *retainedWindow) countRangeCallersLocked(ctx context.Context, r TimeRange, counts map[string]int64) error {
+	buckets, step := s.timeline.bucketsForRangeLocked(r, time.Now().UTC())
+	r = clampUsageRangeToBucketBounds(r, s.timeline.oldestAt, s.timeline.newestAt, step)
 	if r.IsZero() {
 		return nil
 	}
@@ -160,13 +160,13 @@ func (s *RequestStatistics) countRangeCallersLocked(ctx context.Context, r TimeR
 // A short interval in a busy bucket may cover just one request. Search the
 // ordered prefix and check late arrivals separately. Fall back to the bucket
 // when the unsorted tail or tombstones make the index more expensive.
-func (s *RequestStatistics) countCallerEdgeLocked(ctx context.Context, edge TimeRange, ids []uint64, counts map[string]int64) error {
-	n := len(s.detailIndex)
-	if s.detailIndexDirty {
-		n = s.detailIndexSorted
+func (s *retainedWindow) countCallerEdgeLocked(ctx context.Context, edge TimeRange, ids []uint64, counts map[string]int64) error {
+	n := len(s.index.byTime)
+	if s.index.dirty {
+		n = s.index.sorted
 	}
-	first, last := indexBounds(s.detailIndex[:n], edge)
-	tail := s.detailIndex[n:]
+	first, last := indexBounds(s.index.byTime[:n], edge)
+	tail := s.index.byTime[n:]
 	if last-first+len(tail) > len(ids) {
 		for i, id := range ids {
 			if i%usageQueryBatchSize == 0 && ctx.Err() != nil {
@@ -179,7 +179,7 @@ func (s *RequestStatistics) countCallerEdgeLocked(ctx context.Context, edge Time
 		}
 		return nil
 	}
-	for _, refs := range [...][]usageDetailRef{s.detailIndex[first:last], tail} {
+	for _, refs := range [...][]usageDetailRef{s.index.byTime[first:last], tail} {
 		for i, ref := range refs {
 			if i%usageQueryBatchSize == 0 && ctx.Err() != nil {
 				return ctx.Err()

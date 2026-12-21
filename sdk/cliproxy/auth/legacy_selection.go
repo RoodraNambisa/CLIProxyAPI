@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
@@ -36,19 +35,19 @@ func (m *Manager) legacyCandidatesLocked(ctx context.Context, route *legacyRoute
 		} else if executors[provider] == nil {
 			return false
 		}
-		return credentialSupportsModelFormat(candidate, route.opts.SourceFormat, route.model) && clientKeyPriorityAllowed(ctx, candidate) &&
+		return credentialSupportsModelFormat(m.models, candidate, route.opts.SourceFormat, route.model) && clientKeyPriorityAllowed(ctx, candidate) &&
 			(route.video == nil || route.video.allows(candidate, m.currentConfig()))
 	}
 	// Only the weighted selector needs all eligible credentials for debt accounting.
 	if route.pin != "" && !route.trackPin {
-		candidate := m.auths[route.pin]
+		candidate := m.credentials.get(route.pin)
 		if candidate == nil || candidate.ID != route.pin || !eligible(candidate) {
 			return nil
 		}
 		return []*Auth{cloneAuthForRequestSelection(candidate, route.opts)}
 	}
-	candidates := make([]*Auth, 0, len(m.auths))
-	for _, candidate := range m.auths {
+	candidates := make([]*Auth, 0, m.credentials.count())
+	for _, candidate := range m.credentials.all {
 		if eligible(candidate) {
 			candidates = append(candidates, cloneAuthForRequestSelection(candidate, route.opts))
 		}
@@ -62,10 +61,10 @@ func (m *Manager) selectLegacyCandidate(ctx context.Context, candidates []*Auth,
 	selectorProvider, model, opts := route.provider, route.model, route.opts
 	target := authenticatedModelTarget(ctx, opts)
 	if canonicalModelKey(model) != "" {
-		registryRef := registry.GetGlobalRegistry()
+		registryRef := m.models
 		filtered := candidates[:0]
 		for _, candidate := range candidates {
-			if target == candidate.ID || (m.authSupportsRouteModel(registryRef, candidate, model) && registryRef.ClientModelAvailable(candidate.ID, m.selectionModelForAuth(candidate, model))) {
+			if target == candidate.ID || (m.authSupportsRouteModel(candidate, model) && registryRef.ClientModelAvailable(candidate.ID, m.selectionModelForAuth(candidate, model))) {
 				filtered = append(filtered, candidate)
 			}
 		}
@@ -226,7 +225,7 @@ func (m *Manager) copySelectedAuth(selected *Auth) *Auth {
 	authCopy := cloneSelectedAuth(selected)
 	if !selected.indexAssigned {
 		m.mu.Lock()
-		if current := m.auths[authCopy.ID]; current != nil &&
+		if current := m.credentials.get(authCopy.ID); current != nil &&
 			current.instanceID == selected.instanceID &&
 			!current.indexAssigned {
 			current.EnsureIndex()

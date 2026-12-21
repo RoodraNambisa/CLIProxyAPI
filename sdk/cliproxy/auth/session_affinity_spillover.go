@@ -9,7 +9,6 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
 )
@@ -152,7 +151,7 @@ type spilloverAttempt struct {
 }
 
 func (s *spilloverAttempt) eligible(ctx context.Context, m *Manager, a *Auth) bool {
-	if a == nil || a.Disabled || a.instanceID != s.bound.instanceID || !slices.Contains(s.providers, a.ExecutionProvider()) || !clientKeyPriorityAllowed(ctx, a) || !credentialSupportsModelFormat(a, s.opts.SourceFormat, s.model) {
+	if a == nil || a.Disabled || a.instanceID != s.bound.instanceID || !slices.Contains(s.providers, a.ExecutionProvider()) || !clientKeyPriorityAllowed(ctx, a) || !credentialSupportsModelFormat(m.models, a, s.opts.SourceFormat, s.model) {
 		return false
 	}
 	if s.allowed != nil && !s.allowed(a) {
@@ -164,7 +163,7 @@ func (s *spilloverAttempt) eligible(ctx context.Context, m *Manager, a *Auth) bo
 	if blocked, _, _ := isAuthBlockedForModel(a, m.selectionModelForAuth(a, s.model), time.Now()); blocked {
 		return false
 	}
-	return s.model == "" || m.AuthSupportsRouteModel(a, s.model) && registry.GetGlobalRegistry().ClientModelAvailable(a.ID, m.selectionModelForAuth(a, s.model))
+	return s.model == "" || m.AuthSupportsRouteModel(a, s.model) && m.models.ClientModelAvailable(a.ID, m.selectionModelForAuth(a, s.model))
 
 }
 
@@ -296,7 +295,7 @@ func (m *Manager) spilloverHigherPriorityReady(ctx context.Context, providers []
 				}
 				predicate := func(e *scheduledAuth) bool {
 					_, used := tried[e.auth.ID]
-					return !used && clientKeyPriorityAllowed(ctx, e.auth) && credentialSupportsModelFormat(e.auth, opts.SourceFormat, model) && (allowed == nil || allowed(e.auth)) && registry.GetGlobalRegistry().ClientModelAvailable(e.auth.ID, canonicalModelKey(model))
+					return !used && clientKeyPriorityAllowed(ctx, e.auth) && credentialSupportsModelFormat(m.models, e.auth, opts.SourceFormat, model) && (allowed == nil || allowed(e.auth)) && m.models.ClientModelAvailable(e.auth.ID, canonicalModelKey(model))
 				}
 				candidate, _ := bucket.fill.firstFillAvailable(s.requestLimitPolicyForAuthLocked, s.requestLimiter, predicate)
 				if candidate != nil {

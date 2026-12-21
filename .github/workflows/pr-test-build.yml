@@ -17,11 +17,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Verify release tag and main branch ancestry
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: .go-version
           cache: true
-      - name: Check formatting, structure and Go packages
-        run: bash tools/verify.sh
-      - name: Check shared state under the race detector
-        run: go test -mod=readonly -race -p 2 ./sdk/cliproxy/usage ./internal/usage ./sdk/cliproxy/auth
+      - name: Verify server and shared state under the race detector
+        env:
+          PUBLICCHECK_BASE: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && github.ref_type == 'branch' && !github.event.created && github.event.before) || '' }}
+        run: bash tools/verify.sh --ci

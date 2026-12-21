@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -72,7 +71,7 @@ func (m *Manager) refreshOAuthIfCurrent(ctx context.Context, expected *Auth, con
 	if err := checkRefreshSource(expected, conversion); err != nil {
 		return nil, err
 	}
-	ctx, unlock, err := m.lockCredentialRefreshesContext(ctx, authRequestRefreshLockIDs(expected, expected.ID))
+	ctx, unlock, err := m.refresh.keys.lock(ctx, authRequestRefreshLockIDs(expected, expected.ID))
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +80,7 @@ func (m *Manager) refreshOAuthIfCurrent(ctx context.Context, expected *Auth, con
 		return nil, ctx.Err()
 	}
 	m.mu.Lock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) || m.authExecutionBlockedLocked(ctx, current) {
 		m.mu.Unlock()
 		return nil, ErrVerificationConflict
@@ -171,7 +170,7 @@ func (m *Manager) ReserveVerificationAttempt(ctx context.Context, a *Auth, execu
 	if err := checkOperatorCredential(a); err != nil {
 		return nil, err
 	}
-	if !m.authInstallationCurrent(a) {
+	if !m.readCredentials().authInstallationCurrent(a) {
 		return nil, ErrVerificationConflict
 	}
 	slot := newAuthRequestSlot(nil, m.executionMetrics)
@@ -199,11 +198,11 @@ func (m *Manager) CompleteInferenceVerification(ctx context.Context, expected *A
 		return false, err
 	}
 	defer unlock()
-	release := m.lockResultMutation(expected.ID)
+	release := m.outcomes.lockMutation(expected.ID)
 	defer release()
 	now := time.Now()
 	m.mu.Lock()
-	a := m.auths[expected.ID]
+	a := m.credentials.get(expected.ID)
 	if ctx.Err() != nil || !runtimeMetadataMutationMatchesCurrent(a, expected) || checkOperatorCredential(a) != nil || m.authSelectionBlockedLocked(expected.ID) ||
 		IsCodexOAuthCredential(expected) && !requestPreparationMatchesCurrent(a, expected) ||
 		!a.NextRetryAfter.Equal(expected.NextRetryAfter) || a.CooldownScope != expected.CooldownScope || a.Quota != expected.Quota || !reflect.DeepEqual(a.ModelStates[key], expected.ModelStates[key]) {
@@ -245,11 +244,11 @@ func (m *Manager) CompleteInferenceVerification(ctx context.Context, expected *A
 	}
 	a.UpdatedAt = now
 	a.InferenceVerifiedAt = now
-	m.updateManagementAuthCatalogLocked(a)
+	m.credentials.updateManagementAuthCatalogLocked(a)
 	snapshot := a.Clone()
 	m.mu.Unlock()
 	m.syncCooldownStatus(snapshot.ID)
-	reg := registry.GetGlobalRegistry()
+	reg := m.modelStatus
 	for _, model := range []string{key, canonicalModelKey(route)} {
 		reg.ClearModelQuotaExceeded(snapshot.ID, model)
 		reg.ResumeClientModel(snapshot.ID, model)

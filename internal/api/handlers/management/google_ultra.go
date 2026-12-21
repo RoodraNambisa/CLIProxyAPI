@@ -47,21 +47,18 @@ func (h *Handler) RequestGoogleUltraToken(c *gin.Context) {
 			return
 		}
 	}
-	h.mu.Lock()
-	if h.cleanupCtx == nil || h.cleanupCancel == nil {
-		h.mu.Unlock()
+	parent, ok := h.lifetime.begin()
+	if !ok {
 		if forwarder != nil {
 			stopCallbackForwarderInstance(port, forwarder)
 		}
 		c.JSON(503, gin.H{"error": "login service unavailable"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(PopulateAuthContext(h.cleanupCtx, c), googleultra.SignInTimeout)
-	h.cleanupWG.Add(1)
-	h.mu.Unlock()
+	ctx, cancel := context.WithTimeout(PopulateAuthContext(parent, c), googleultra.SignInTimeout)
 	RegisterOAuthSession(state, provider)
 	go func() {
-		defer h.cleanupWG.Done()
+		defer h.lifetime.workers.Done()
 		defer cancel()
 		if forwarder != nil {
 			defer stopCallbackForwarderInstance(port, forwarder)
@@ -137,9 +134,9 @@ func (h *Handler) PatchGoogleUltra(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid Google AI Ultra settings"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	candidate, err := config.Clone(h.cfg)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	candidate, err := config.Clone(h.settings.draft)
 	if err != nil || candidate == nil {
 		c.JSON(500, gin.H{"error": "configuration unavailable"})
 		return
@@ -154,9 +151,9 @@ func (h *Handler) PatchGoogleUltra(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	previous := h.cfg
-	h.cfg = candidate
+	previous := h.settings.draft
+	h.settings.draft = candidate
 	if !h.persistLocked(c) {
-		h.cfg = previous
+		h.settings.draft = previous
 	}
 }

@@ -75,7 +75,7 @@ func recoveryFixture(t *testing.T, meta map[string]any) (*Handler, *coreauth.Man
 	if err = manager.Load(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{authManager: manager, tokenStore: store, cfg: cfg}
+	h := &Handler{authManager: manager, tokenStore: store, settings: configurationStore{draft: cfg}}
 	t.Cleanup(func() {
 		if errShutdown := h.Shutdown(context.Background()); errShutdown != nil {
 			t.Error(errShutdown)
@@ -162,7 +162,7 @@ func TestCodexRecoveryPreservesFileAndReportsEvidence(t *testing.T) {
 				t.Fatal("expected pending")
 			}
 			submitRecovery(t, h, state, "new", 200)
-			h.cleanupWG.Wait()
+			h.lifetime.workers.Wait()
 			result := recoveryStatus(t, h, state)
 			if result["status"] != "ok" || result["saved"] != true || result["adopted"] != true || result["renewal_verified"] != false || result["renewal_verified_at"] != nil || result["inference_verified"] != false || result["recovery_stage"] != "loaded" || calls.Load() != 0 {
 				t.Fatalf("invalid recovery status: %v", result)
@@ -263,7 +263,7 @@ func TestCodexRecoveryOptionalVerification(t *testing.T) {
 			}
 			state := startRecovery(t, h, fmt.Sprintf(`{"name":%q,"verify":true,"verify_model":%q}`, recoveryName, requested), nil)
 			submitRecovery(t, h, state, "new", 200)
-			h.cleanupWG.Wait()
+			h.lifetime.workers.Wait()
 			status := recoveryStatus(t, h, state)
 			verified := mode == "ok"
 			if status["status"] != "ok" || status["saved"] != true || status["adopted"] != true || status["renewal_verified"] != false || status["renewal_verified_at"] != nil || status["inference_verified"] != verified || (status["verification_status"] == "verified") != verified {
@@ -305,7 +305,7 @@ func TestCodexRecoveryConcurrentCallbacks(t *testing.T) {
 	var accepted atomic.Int32
 	for i := 0; i < 12; i++ {
 		wg.Go(func() {
-			_, err := WriteOAuthCallbackFileForPendingSession(h.cfg.AuthDir, "codex", first, "first", "")
+			_, err := WriteOAuthCallbackFileForPendingSession(h.settings.draft.AuthDir, "codex", first, "first", "")
 			if err == nil {
 				accepted.Add(1)
 			} else if !errors.Is(err, errOAuthSessionNotPending) {
@@ -326,7 +326,7 @@ func TestCodexRecoveryConcurrentCallbacks(t *testing.T) {
 		}
 	}
 	close(barrier)
-	h.cleanupWG.Wait()
+	h.lifetime.workers.Wait()
 	a, b := recoveryStatus(t, h, first), recoveryStatus(t, h, second)
 	if a["status"] != "ok" {
 		a, b = b, a
@@ -480,7 +480,7 @@ func TestCodexRecoveryRejectsStaleFileOrRuntime(t *testing.T) {
 			}
 			before, _ := os.ReadFile(path)
 			submitRecovery(t, h, state, "new", 200)
-			h.cleanupWG.Wait()
+			h.lifetime.workers.Wait()
 			result := recoveryStatus(t, h, state)
 			if result["saved"] != false || result["code"] != "credential_changed" {
 				t.Fatal(result)
@@ -543,7 +543,7 @@ func TestCodexRecoveryCancellationAndFailures(t *testing.T) {
 				}
 				submitRecovery(t, h, state, "late", 409)
 			}
-			h.cleanupWG.Wait()
+			h.lifetime.workers.Wait()
 			status := recoveryStatus(t, h, state)
 			if status["status"] != "error" || status["saved"] == true || mode == "mismatch" && status["code"] != "credential_identity_mismatch" || mode == "expired" && status["code"] != "oauth_session_expired" {
 				t.Fatal(status)
@@ -553,7 +553,7 @@ func TestCodexRecoveryCancellationAndFailures(t *testing.T) {
 			if err != nil || !bytes.Equal(before, after) || a.Metadata["access_token"] != "fake-access-old" {
 				t.Fatal("failed flow changed credential")
 			}
-			if files, _ := filepath.Glob(filepath.Join(h.cfg.AuthDir, "*.oauth")); len(files) > 0 {
+			if files, _ := filepath.Glob(filepath.Join(h.settings.draft.AuthDir, "*.oauth")); len(files) > 0 {
 				t.Fatal("callback written to disk")
 			}
 		})
@@ -617,7 +617,7 @@ func TestCodexRecoveryConditionalSaveRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	release()
-	h.cleanupWG.Wait()
+	h.lifetime.workers.Wait()
 	status := recoveryStatus(t, h, state)
 	after, err := os.ReadFile(path)
 	current, _ := m.GetByID(recoveryName)
@@ -658,7 +658,7 @@ func TestCodexRecoveryRefreshDiagnosticsAndNewGrant(t *testing.T) {
 			}
 			state := startRecovery(t, h, `{"name":"fixture-recovery.json"}`, nil)
 			submitRecovery(t, h, state, "fresh", 200)
-			h.cleanupWG.Wait()
+			h.lifetime.workers.Wait()
 			current, _ := m.GetByID(auth.ID)
 			status := current.CodexLifecycleAt(time.Now())
 			if status.RequiresSignIn || status.RefreshError != nil || !status.NextRefreshAfter.IsZero() || status.RenewalState != "awaiting_first_renewal" || !current.LifecycleRefreshable() {
@@ -693,7 +693,7 @@ func TestCodexRecoveryPollSeparatesSaveFromProbe(t *testing.T) {
 		t.Fatal(status)
 	}
 	finish()
-	h.cleanupWG.Wait()
+	h.lifetime.workers.Wait()
 	result := recoveryStatus(t, h, state)
 	if result["status"] != "ok" || result["saved"] != true || result["verification_status"] != "failed" || result["inference_verified"] != false {
 		t.Fatal(result)
@@ -755,7 +755,7 @@ func TestCodexRecoveryRenewalTimestampOnlyAfterInstallation(t *testing.T) {
 	}
 	state := startRecovery(t, h, `{"name":"fixture-recovery.json"}`, nil)
 	submitRecovery(t, h, state, "relogin", 200)
-	h.cleanupWG.Wait()
+	h.lifetime.workers.Wait()
 	result := recoveryStatus(t, h, state)
 	if result["status"] != "ok" || result["renewal_verified_at"] != nil || result["renewal_verified"] != false {
 		t.Fatal("OAuth login inherited a prior rotation", result)
@@ -804,7 +804,7 @@ func TestCodexRecoveryLateOrdinaryLoginCannotReplaceTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	submitRecovery(t, h, older, "late", 200)
-	h.cleanupWG.Wait()
+	h.lifetime.workers.Wait()
 	if result := recoveryStatus(t, h, older); result["status"] != "error" || result["code"] != "credential_already_exists" || result["retryable"] != false {
 		t.Fatal("missing targeted reauthorization guidance", result)
 	}
@@ -821,7 +821,7 @@ func TestCodexRecoveryOrdinaryLoginCreatesExactlyOnce(t *testing.T) {
 	right := startOrdinaryCodexLogin(t, h, "right")
 	submitRecovery(t, h, left, "first", 200)
 	submitRecovery(t, h, right, "second", 200)
-	h.cleanupWG.Wait()
+	h.lifetime.workers.Wait()
 	var success, conflict int
 	for _, state := range []string{left, right} {
 		switch result := recoveryStatus(t, h, state); {
@@ -860,7 +860,7 @@ func TestCodexRecoveryOrdinaryLoginRejectsStoreChangeAndDiskOnlyConflict(t *test
 				t.Fatal(err)
 			}
 			submitRecovery(t, h, state, "new", 200)
-			h.cleanupWG.Wait()
+			h.lifetime.workers.Wait()
 			if result := recoveryStatus(t, h, state); result["code"] != expectedCode {
 				t.Fatal(result)
 			}

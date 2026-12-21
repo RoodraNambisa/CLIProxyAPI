@@ -60,7 +60,7 @@ type cancelAfterDetailSort struct {
 }
 
 func (c cancelAfterDetailSort) Err() error {
-	if c.s.detailIndexSorted == len(c.s.detailIndex) && c.s.detailIndexDirty {
+	if c.s.window.index.sorted == len(c.s.window.index.byTime) && c.s.window.index.dirty {
 		c.cancel()
 	}
 	return c.Context.Err()
@@ -83,8 +83,8 @@ func TestWindowCanceledAttemptSortBeforeEviction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Total != 2 || len(s.imageAttempts) != 0 {
-		t.Fatalf("active=%d remaining attempts=%v total=%d items=%d", s.DetailCount(), s.imageAttempts, p.Total, len(p.Items))
+	if p.Total != 2 || len(s.window.index.attempts) != 0 {
+		t.Fatalf("active=%d remaining attempts=%v total=%d items=%d", s.DetailCount(), s.window.index.attempts, p.Total, len(p.Items))
 	}
 }
 
@@ -170,7 +170,7 @@ type peakDetailContext struct {
 }
 
 func (c *peakDetailContext) Done() <-chan struct{} {
-	c.n = max(c.n, len(c.s.detailLocations))
+	c.n = max(c.n, len(c.s.window.index.locations))
 	return c.Context.Done()
 }
 

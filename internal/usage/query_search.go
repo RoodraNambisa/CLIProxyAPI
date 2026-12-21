@@ -210,7 +210,7 @@ func (s *DetailSearch) match(d *RequestDetail, api, model string, callers map[st
 // The scope records whether reacquisition succeeded after cancellation.
 func (lock *detailReadScope) visitSearch(ctx context.Context, q *DetailQuery, high uint64, start, end int, visit func(uint64) bool) error {
 	s := lock.stats
-	generation, history, offset := s.queryGeneration, s.historyGeneration, s.memory.offsetVersion
+	generation, history, offset := s.queries.generation, s.history.generation, s.memory.offsetVersion
 	asc := q.SortBy == SortByCreatedAt && q.SortOrder == SortOrderAsc
 	for end > start {
 		if err := ctx.Err(); err != nil {
@@ -223,7 +223,7 @@ func (lock *detailReadScope) visitSearch(ctx context.Context, q *DetailQuery, hi
 		}
 		for j := 0; j < count; j++ {
 			i := at + j*step
-			id := s.detailIndex[i].ID
+			id := s.window.index.byTime[i].ID
 			if id <= high && visit(id) {
 				return nil
 			}
@@ -240,24 +240,24 @@ func (lock *detailReadScope) visitSearch(ctx context.Context, q *DetailQuery, hi
 			}
 			continue
 		}
-		last := s.detailIndex[at]
+		last := s.window.index.byTime[at]
 		lock.release()
 		if err := lockUsageQuery(ctx, s.mu.TryRLock); err != nil {
 			return err
 		}
 		lock.held = true
-		if generation != s.queryGeneration || history != s.historyGeneration ||
+		if generation != s.queries.generation || history != s.history.generation ||
 			offset != s.memory.offsetVersion && (q.SortBy != SortByCreatedAt || q.SortOrder != SortOrderDesc) {
 			return ErrDetailSnapshotExpired
 		}
-		refs := s.detailIndex
-		if s.detailIndexDirty {
+		refs := s.window.index.byTime
+		if s.window.index.dirty {
 			// All rows pending their first sort were inserted after the
 			// snapshot boundary. A cancelled sort can invalidate this prefix.
-			if s.detailIndexSorted == 0 {
+			if s.window.index.sorted == 0 {
 				return ErrDetailSnapshotExpired
 			}
-			refs = refs[:s.detailIndexSorted]
+			refs = refs[:s.window.index.sorted]
 		}
 		// Compaction and a late insert can cancel each other out at the
 		// cursor while moving the lower time bound, even without eviction.

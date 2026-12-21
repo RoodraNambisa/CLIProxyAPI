@@ -42,8 +42,8 @@ func TestCredentialRequestRetryConfigPatchAndReadback(t *testing.T) {
 			entry.FieldByName("BaseURL").SetString("https://example.test")
 			one := 1
 			entry.FieldByName("RequestRetry").Set(reflect.ValueOf(&one))
-			h := &Handler{cfg: cfg, configFilePath: writeTestConfigFile(t)}
-			if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); err != nil {
+			h := &Handler{settings: configurationStore{draft: cfg, path: writeTestConfigFile(t)}}
+			if err := config.SaveConfigPreserveComments(h.settings.path, h.settings.draft); err != nil {
 				t.Fatal(err)
 			}
 			for _, row := range []struct {
@@ -54,7 +54,7 @@ func TestCredentialRequestRetryConfigPatchAndReadback(t *testing.T) {
 				{`{}`, new(1), true}, {`{"request-retry":0}`, new(0), true}, {`{"request-retry":null}`, nil, true}, {`{"request-retry":-3}`, new(0), true},
 				{`{"request-retry":2}`, new(2), true}, {`{"request-retry":1.5}`, new(2), false}, {`{"request-retry":"3"}`, new(2), false}, {`{"request-retry":2147483648}`, new(2), false},
 			} {
-				before, err := os.ReadFile(h.configFilePath)
+				before, err := os.ReadFile(h.settings.path)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -71,16 +71,16 @@ func TestCredentialRequestRetryConfigPatchAndReadback(t *testing.T) {
 					t.Fatalf("patch status=%d want=%d", recorder.Code, wantStatus)
 				}
 				if !row.valid {
-					after, err := os.ReadFile(h.configFilePath)
+					after, err := os.ReadFile(h.settings.path)
 					if err != nil || string(before) != string(after) {
 						t.Fatal("invalid retry patch changed persisted config")
 					}
 				}
-				loaded, err := config.LoadConfig(h.configFilePath)
+				loaded, err := config.LoadConfig(h.settings.path)
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, current := range []*config.Config{h.cfg, loaded} {
+				for _, current := range []*config.Config{h.settings.draft, loaded} {
 					entry := reflect.ValueOf(current).Elem().FieldByName(family.field).Index(0)
 					if key := entry.FieldByName("APIKey"); key.IsValid() && key.String() != "test" {
 						t.Fatal("retry-only patch changed an untouched API key")
@@ -120,11 +120,11 @@ func TestCredentialRequestRetryPatchStrictIntegerAndNull(t *testing.T) {
 
 func TestCredentialRequestRetryPatchRuntimeFailureRollsBackClear(t *testing.T) {
 	two := 2
-	h := &Handler{cfg: &config.Config{CodexKey: []config.CodexKey{{APIKey: "test", BaseURL: "https://example.test", RequestRetry: &two}}}, configFilePath: writeTestConfigFile(t)}
-	if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); err != nil {
+	h := &Handler{settings: configurationStore{draft: &config.Config{CodexKey: []config.CodexKey{{APIKey: "test", BaseURL: "https://example.test", RequestRetry: &two}}}, path: writeTestConfigFile(t)}}
+	if err := config.SaveConfigPreserveComments(h.settings.path, h.settings.draft); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadFile(h.configFilePath)
+	before, err := os.ReadFile(h.settings.path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,8 +142,8 @@ func TestCredentialRequestRetryPatchRuntimeFailureRollsBackClear(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPatch, "/codex-api-key", strings.NewReader(`{"index":0,"value":{"request-retry":null}}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 	h.PatchCodexKey(c)
-	after, err := os.ReadFile(h.configFilePath)
-	if err != nil || recorder.Code != 500 || gjson.GetBytes(recorder.Body.Bytes(), "error").String() != "runtime_update_failed" || attempts != 1 || rollbacks != 1 || string(before) != string(after) || h.cfg.CodexKey[0].RequestRetry == nil || *h.cfg.CodexKey[0].RequestRetry != 2 {
+	after, err := os.ReadFile(h.settings.path)
+	if err != nil || recorder.Code != 500 || gjson.GetBytes(recorder.Body.Bytes(), "error").String() != "runtime_update_failed" || attempts != 1 || rollbacks != 1 || string(before) != string(after) || h.settings.draft.CodexKey[0].RequestRetry == nil || *h.settings.draft.CodexKey[0].RequestRetry != 2 {
 		t.Fatal("runtime rejection reported success or failed to restore the retry override")
 	}
 }

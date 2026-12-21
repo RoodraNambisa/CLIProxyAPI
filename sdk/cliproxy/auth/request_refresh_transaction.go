@@ -34,14 +34,14 @@ func (m *Manager) refreshProviderForRequestSynchronized(ctx context.Context, id,
 		lockSource := expected
 		if lockSource == nil {
 			m.mu.RLock()
-			lockSource = m.auths[id]
+			lockSource = m.credentials.get(id)
 			m.mu.RUnlock()
 		}
 		lockIDs = authRequestRefreshLockIDs(lockSource, id)
 	}
 	lock, alreadyHeld := authRequestRefreshLockFromContext(ctx, m, id)
 	if !alreadyHeld {
-		lockedCtx, releaseLocks, errLock := m.lockCredentialRefreshesContext(ctx, lockIDs)
+		lockedCtx, releaseLocks, errLock := m.refresh.keys.lock(ctx, lockIDs)
 		if errLock != nil {
 			return nil, errLock
 		}
@@ -76,7 +76,7 @@ func (m *Manager) refreshWithRequestLock(ctx context.Context, id string, request
 	provider, expected, validate := request.provider, request.expected, request.validate
 	lock, failedAccessToken, requestUnauthorized := request.lock, request.failedToken, request.unauthorized
 	m.mu.Lock()
-	auth := m.auths[id]
+	auth := m.credentials.get(id)
 	if auth == nil || m.authExecutionBlockedLocked(ctx, auth) || !strings.EqualFold(strings.TrimSpace(auth.Provider), provider) {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("%s auth not available", provider)
@@ -173,10 +173,10 @@ func (m *Manager) runRequestRefresh(ctx, refreshCtx context.Context, request req
 			errRefresh = errors.New("chatgpt-web executor cannot validate a replacement access token")
 			updated = nil
 		} else {
-			m.observeChatGPTWebRequestRefreshToken(failedAccessToken, updated)
+			m.refresh.web.observeToken(failedAccessToken, updated)
 			updated, errRefresh = validator.ValidateUnauthorizedRequestRefresh(refreshCtx, failedAccessToken, baseline, updated)
 			if errRefresh == nil {
-				m.chatGPTWebRequestRefreshMetrics.observeOutcome(ChatGPTWebRequestRefreshOutcomeProbeSucceeded)
+				m.refresh.web.metrics.observeOutcome(ChatGPTWebRequestRefreshOutcomeProbeSucceeded)
 			}
 		}
 	}
@@ -202,7 +202,7 @@ func (m *Manager) runRequestRefresh(ctx, refreshCtx context.Context, request req
 // during durable commit. Both paths must apply the same validation policy.
 func (m *Manager) reuseConcurrentRefresh(ctx context.Context, request requestRefresh, attempt *credentialRefresh, updated *Auth, conflict error) (*Auth, error) {
 	lock, auth, provider := request.lock, attempt.current, request.provider
-	current, ok := m.concurrentRequestRefreshResult(lock, auth, auth.ID, provider, request.failedToken, updated, request.unauthorized)
+	current, ok := m.readCredentials().concurrentRequestRefreshResult(lock, auth, auth.ID, provider, request.failedToken, updated, request.unauthorized)
 	if !ok {
 		return nil, conflict
 	}
@@ -311,7 +311,7 @@ func (m *Manager) validateExistingChatGPTWebUnauthorizedRefresh(
 	if !ok || validator == nil {
 		return nil, errors.New("chatgpt-web executor cannot validate a replacement access token")
 	}
-	m.observeChatGPTWebRequestRefreshToken(failedAccessToken, current)
+	m.refresh.web.observeToken(failedAccessToken, current)
 	validated, errValidate := validator.ValidateUnauthorizedRequestRefresh(
 		ctx,
 		failedAccessToken,
@@ -319,7 +319,7 @@ func (m *Manager) validateExistingChatGPTWebUnauthorizedRefresh(
 		current,
 	)
 	if errValidate == nil {
-		m.chatGPTWebRequestRefreshMetrics.observeOutcome(ChatGPTWebRequestRefreshOutcomeProbeSucceeded)
+		m.refresh.web.metrics.observeOutcome(ChatGPTWebRequestRefreshOutcomeProbeSucceeded)
 	} else {
 		errValidate = m.reportProxyFailure(ctx, current, errValidate)
 	}

@@ -161,7 +161,7 @@ func (h *Handler) cachedUsageAuthRows(ctx context.Context, timeRange usage.TimeR
 	}
 	manager := h.routingSnapshot().manager
 	stats := h.usageStatisticsSnapshot()
-	cache := &h.usageAuthPagination
+	cache := &h.usage.pagination
 	key := usageAuthQueryCacheKey(query, timeRange, authIndexes)
 	for attempt := 0; attempt < 3; attempt++ {
 		cfg := weak.Make(h.currentConfig())

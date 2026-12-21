@@ -170,7 +170,7 @@ func (m *Manager) lockChatGPTWebDependencyMutationContext(ctx context.Context, a
 	lockRequired := force || authRelevantToChatGPTWebDependencyIndex(incoming)
 	if !lockRequired && strings.TrimSpace(authID) != "" {
 		m.mu.RLock()
-		lockRequired = authRelevantToChatGPTWebDependencyIndex(m.auths[strings.TrimSpace(authID)])
+		lockRequired = authRelevantToChatGPTWebDependencyIndex(m.credentials.get(strings.TrimSpace(authID)))
 		m.mu.RUnlock()
 	}
 	if !lockRequired {

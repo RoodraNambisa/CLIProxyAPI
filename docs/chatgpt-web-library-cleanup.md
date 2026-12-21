@@ -70,26 +70,13 @@ Progress labels automatic versus manual jobs. The setting is pinned to the
 logical image request, including retries and aggregation. Normal chats and
 other providers do not opt into deletion.
 
-## Live Validation (2026-09-16)
+## Checking the result
 
-Three additional authorized accounts contained 268, 260 and 263 owned library
-entries. Tests first exercised the management job, its duplicate-start rejection
-and drain gate. The test-only 120-second safety deadline interrupted the initial
-passes; residual passes completed, and final listings were empty on all three.
-All production credentials were restored to their prior enabled state.
-
-An account with nonempty Recently deleted showed 0 used bytes and 512 MiB free,
-and a real 83-byte PNG reference upload completed through the new processing
-endpoint without purging trash. Another account's usage counter was still
-settling after its listing became empty. This is evidence of recovery without a
-trash purge for these accounts, not a promise of synchronous quota accounting.
-
-Per-file failures were transient in follow-up tests, but their original backend
-cause was not proven. Do not label them as authentication failures or confirmed
-throttling. The code now preserves safe per-file status categories. No account
-was deliberately filled to capacity, so the exact full-storage HTTP response
-was not reproduced; code recognition is based on the current official frontend
-and automatic deletion additionally requires a live storage check.
+After the job finishes, check the remaining file count and storage usage
+separately. Upstream quota counters can lag behind changes to the listing.
+An empty listing alone does not confirm that storage has been released.
+Check the per-file result category before retrying a failed operation. A
+failure on one file does not establish that the account needs a new login.
 
 ## Management API
 
@@ -107,18 +94,3 @@ Progress includes credential name, stage, counts, capacity snapshots and safe
 error categories. It excludes file inventories, file content, account tokens,
 cookies and signed URLs. All upstream errors remain isolated from business
 request retry, cooling and usage accounting.
-
-## Upload Compatibility
-
-Reference uploads now include MIME metadata and explicitly avoid requesting
-library persistence. They confirm processing through `files/process_upload_stream`
-and require `file.processing.completed`, accepting the observed newline-delimited
-JSON and SSE framing. Only an explicit 404 or 405 on that endpoint permits legacy
-`files/{id}/uploaded` confirmation; uploads and generation submissions are never
-replayed by this fallback.
-
-The official frontend still uses `POST /backend-api/files` for initialization.
-This compatibility update does not establish the cause of earlier initialization
-404/451 errors. Ordinary 404s now report `not_found` rather than inventing a missing
-model; explicit model errors remain intact. Runtime management summaries no longer
-classify arbitrary upstream failures as authentication failures.

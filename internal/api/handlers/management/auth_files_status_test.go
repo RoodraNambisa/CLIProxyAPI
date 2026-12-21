@@ -220,7 +220,7 @@ func TestBuildAuthFromFileData_SetsSourceHashAttribute(t *testing.T) {
 	path := filepath.Join(authDir, "managed.json")
 	data := []byte(`{"type":"antigravity","email":"same@example.com"}`)
 
-	auth, err := h.buildAuthFromFileData(path, data)
+	auth, err := h.credentialOperation().buildAuthFromFileData(path, data)
 	if err != nil {
 		t.Fatalf("buildAuthFromFileData() error = %v", err)
 	}
@@ -245,7 +245,7 @@ func TestBuildAuthFromFileData_PreservesDisabledState(t *testing.T) {
 	path := filepath.Join(authDir, "managed-disabled.json")
 	data := []byte(`{"type":"antigravity","email":"same@example.com","disabled":true}`)
 
-	auth, err := h.buildAuthFromFileData(path, data)
+	auth, err := h.credentialOperation().buildAuthFromFileData(path, data)
 	if err != nil {
 		t.Fatalf("buildAuthFromFileData() error = %v", err)
 	}
@@ -337,7 +337,7 @@ func TestBuildAuthFromFileData_MapsChatGPTWebLifecycle(t *testing.T) {
 				t.Fatalf("marshal metadata: %v", errMarshal)
 			}
 			path := filepath.Join(authDir, strings.ReplaceAll(test.name, " ", "-")+".json")
-			auth, errBuild := h.buildAuthFromFileData(path, data)
+			auth, errBuild := h.credentialOperation().buildAuthFromFileData(path, data)
 			if errBuild != nil {
 				t.Fatalf("buildAuthFromFileData() error = %v", errBuild)
 			}
@@ -437,11 +437,11 @@ func TestUpsertAuthRecord_PreservesCooldownStateForSameSourceRewrite(t *testing.
 		t.Fatalf("register auth: %v", errRegister)
 	}
 
-	rebuilt, err := h.buildAuthFromFileData(path, data)
+	rebuilt, err := h.credentialOperation().buildAuthFromFileData(path, data)
 	if err != nil {
 		t.Fatalf("buildAuthFromFileData() error = %v", err)
 	}
-	if err := h.upsertAuthRecord(context.Background(), rebuilt); err != nil {
+	if err := h.credentialOperation().upsertAuthRecord(context.Background(), rebuilt); err != nil {
 		t.Fatalf("upsertAuthRecord() error = %v", err)
 	}
 
@@ -536,11 +536,11 @@ func TestUpsertAuthRecord_PreservesCooldownStateForStorageBackedSameSourceRewrit
 	if err != nil {
 		t.Fatalf("ReadFile() error = %v", err)
 	}
-	rebuilt, err := h.buildAuthFromFileData(path, data)
+	rebuilt, err := h.credentialOperation().buildAuthFromFileData(path, data)
 	if err != nil {
 		t.Fatalf("buildAuthFromFileData() error = %v", err)
 	}
-	if err := h.upsertAuthRecord(context.Background(), rebuilt); err != nil {
+	if err := h.credentialOperation().upsertAuthRecord(context.Background(), rebuilt); err != nil {
 		t.Fatalf("upsertAuthRecord() error = %v", err)
 	}
 
@@ -643,11 +643,11 @@ func TestUpsertAuthRecord_PreservesVertexMetadataAndCooldownStateForSameSourceRe
 	if err != nil {
 		t.Fatalf("ReadFile() error = %v", err)
 	}
-	rebuilt, err := h.buildAuthFromFileData(path, data)
+	rebuilt, err := h.credentialOperation().buildAuthFromFileData(path, data)
 	if err != nil {
 		t.Fatalf("buildAuthFromFileData() error = %v", err)
 	}
-	if err := h.upsertAuthRecord(context.Background(), rebuilt); err != nil {
+	if err := h.credentialOperation().upsertAuthRecord(context.Background(), rebuilt); err != nil {
 		t.Fatalf("upsertAuthRecord() error = %v", err)
 	}
 

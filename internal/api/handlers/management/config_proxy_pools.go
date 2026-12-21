@@ -32,30 +32,30 @@ func (h *Handler) PostProxyPool(c *gin.Context) {
 		return
 	}
 
-	h.mu.Lock()
-	previousPools := h.cfg.ProxyPools
-	previousRules := h.cfg.ProxyRules
-	for _, existing := range h.cfg.ProxyPools {
+	h.settings.mu.Lock()
+	previousPools := h.settings.draft.ProxyPools
+	previousRules := h.settings.draft.ProxyRules
+	for _, existing := range h.settings.draft.ProxyPools {
 		if strings.EqualFold(strings.TrimSpace(existing.Name), strings.TrimSpace(pool.Name)) {
-			h.mu.Unlock()
+			h.settings.mu.Unlock()
 			c.JSON(http.StatusConflict, gin.H{"error": "proxy pool already exists"})
 			return
 		}
 	}
-	pools := append(cloneProxyPools(h.cfg.ProxyPools), pool)
-	normalizedPools, normalizedRules, errNormalize := config.NormalizeProxyConfiguration(pools, h.cfg.ProxyRules)
+	pools := append(cloneProxyPools(h.settings.draft.ProxyPools), pool)
+	normalizedPools, normalizedRules, errNormalize := config.NormalizeProxyConfiguration(pools, h.settings.draft.ProxyRules)
 	if errNormalize != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
 		return
 	}
-	h.cfg.ProxyPools = normalizedPools
-	h.cfg.ProxyRules = normalizedRules
+	h.settings.draft.ProxyPools = normalizedPools
+	h.settings.draft.ProxyRules = normalizedRules
 	if !h.persistLocked(c) {
-		h.cfg.ProxyPools = previousPools
-		h.cfg.ProxyRules = previousRules
+		h.settings.draft.ProxyPools = previousPools
+		h.settings.draft.ProxyRules = previousRules
 	}
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 }
 
 // PatchProxyPool updates one structured proxy pool.
@@ -80,11 +80,11 @@ func (h *Handler) PatchProxyPool(c *gin.Context) {
 		return
 	}
 
-	h.mu.Lock()
-	pools := cloneProxyPools(h.cfg.ProxyPools)
+	h.settings.mu.Lock()
+	pools := cloneProxyPools(h.settings.draft.ProxyPools)
 	index := findProxyPool(pools, c.Param("name"))
 	if index < 0 {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusNotFound, gin.H{"error": "proxy pool not found"})
 		return
 	}
@@ -92,7 +92,7 @@ func (h *Handler) PatchProxyPool(c *gin.Context) {
 	if body.Name != nil {
 		for otherIndex := range pools {
 			if otherIndex != index && strings.EqualFold(strings.TrimSpace(pools[otherIndex].Name), strings.TrimSpace(*body.Name)) {
-				h.mu.Unlock()
+				h.settings.mu.Unlock()
 				c.JSON(http.StatusConflict, gin.H{"error": "proxy pool already exists"})
 				return
 			}
@@ -126,7 +126,7 @@ func (h *Handler) PatchProxyPool(c *gin.Context) {
 				candidate := strings.TrimSpace(*patch.URLTemplate)
 				if isMaskedProxyURL(candidate) && !replaceMaskedProxyRequested(c) {
 					if existingIndex < 0 || !proxyutil.MaskedProxyURLMatches(candidate, entry.URLTemplate) {
-						h.mu.Unlock()
+						h.settings.mu.Unlock()
 						c.JSON(http.StatusBadRequest, gin.H{"error": "url-template must contain the complete proxy credential"})
 						return
 					}
@@ -150,7 +150,7 @@ func (h *Handler) PatchProxyPool(c *gin.Context) {
 			pools[index].Entries = append(pools[index].Entries[:entryIndex], pools[index].Entries[entryIndex+1:]...)
 		}
 	}
-	rules := cloneProxyRules(h.cfg.ProxyRules)
+	rules := cloneProxyRules(h.settings.draft.ProxyRules)
 	if body.Name != nil && !strings.EqualFold(strings.TrimSpace(oldName), strings.TrimSpace(*body.Name)) {
 		for ruleIndex := range rules {
 			for targetIndex := range rules[ruleIndex].Targets {
@@ -165,28 +165,28 @@ func (h *Handler) PatchProxyPool(c *gin.Context) {
 	}
 	normalizedPools, normalizedRules, errNormalize := config.NormalizeProxyConfiguration(pools, rules)
 	if errNormalize != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
 		return
 	}
-	previousPools := h.cfg.ProxyPools
-	previousRules := h.cfg.ProxyRules
-	h.cfg.ProxyPools = normalizedPools
-	h.cfg.ProxyRules = normalizedRules
+	previousPools := h.settings.draft.ProxyPools
+	previousRules := h.settings.draft.ProxyRules
+	h.settings.draft.ProxyPools = normalizedPools
+	h.settings.draft.ProxyRules = normalizedRules
 	renamed := body.Name != nil && !strings.EqualFold(strings.TrimSpace(oldName), strings.TrimSpace(*body.Name))
-	if !renamed || h.proxyPoolManager == nil {
-		if !h.persistLocked(c) {
-			h.cfg.ProxyPools = previousPools
-			h.cfg.ProxyRules = previousRules
-		}
-		h.mu.Unlock()
-		return
+	var saved bool
+	if manager := h.proxyPoolRuntimeManager(); renamed && manager != nil {
+		saved = h.persistConfigDraftLocked(c, &configPoolRename{
+			update: manager.UpdateConfigWithPoolRename, from: oldName, to: *body.Name,
+		})
+	} else {
+		saved = h.persistLocked(c)
 	}
-	if !h.persistProxyPoolRenameLocked(c, oldName, *body.Name) {
-		h.cfg.ProxyPools = previousPools
-		h.cfg.ProxyRules = previousRules
+	if !saved {
+		h.settings.draft.ProxyPools = previousPools
+		h.settings.draft.ProxyRules = previousRules
 	}
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 }
 
 // Keep the same manager and binding names for both sides of a transaction.
@@ -195,36 +195,29 @@ type configPoolRename struct {
 	from, to string
 }
 
-func (h *Handler) persistProxyPoolRenameLocked(c *gin.Context, oldName, newName string) bool {
-	return h.persistConfigDraftLocked(c, &configPoolRename{
-		update: h.proxyPoolManager.UpdateConfigWithPoolRename,
-		from:   oldName, to: newName,
-	})
-}
-
 // DeleteProxyPool removes an unreferenced structured proxy pool.
 func (h *Handler) DeleteProxyPool(c *gin.Context) {
-	h.mu.Lock()
-	index := findProxyPool(h.cfg.ProxyPools, c.Param("name"))
+	h.settings.mu.Lock()
+	index := findProxyPool(h.settings.draft.ProxyPools, c.Param("name"))
 	if index < 0 {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusNotFound, gin.H{"error": "proxy pool not found"})
 		return
 	}
-	poolName := h.cfg.ProxyPools[index].Name
-	for _, rule := range h.cfg.ProxyRules {
+	poolName := h.settings.draft.ProxyPools[index].Name
+	for _, rule := range h.settings.draft.ProxyRules {
 		if proxyRuleReferencesPool(rule, poolName) {
-			h.mu.Unlock()
+			h.settings.mu.Unlock()
 			c.JSON(http.StatusConflict, gin.H{"error": "proxy pool is referenced by a proxy rule"})
 			return
 		}
 	}
-	previousPools := cloneProxyPools(h.cfg.ProxyPools)
-	h.cfg.ProxyPools = append(h.cfg.ProxyPools[:index], h.cfg.ProxyPools[index+1:]...)
+	previousPools := cloneProxyPools(h.settings.draft.ProxyPools)
+	h.settings.draft.ProxyPools = append(h.settings.draft.ProxyPools[:index], h.settings.draft.ProxyPools[index+1:]...)
 	if !h.persistLocked(c) {
-		h.cfg.ProxyPools = previousPools
+		h.settings.draft.ProxyPools = previousPools
 	}
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 }
 
 // GetProxyRules returns ordered proxy routing rules.
@@ -242,26 +235,26 @@ func (h *Handler) PutProxyRules(c *gin.Context) {
 	if !ok {
 		return
 	}
-	h.mu.Lock()
-	normalizedPools, normalizedRules, errNormalize := config.NormalizeProxyConfiguration(h.cfg.ProxyPools, rules)
+	h.settings.mu.Lock()
+	normalizedPools, normalizedRules, errNormalize := config.NormalizeProxyConfiguration(h.settings.draft.ProxyPools, rules)
 	if errNormalize != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
 		return
 	}
-	previousPools := h.cfg.ProxyPools
-	previousRules := h.cfg.ProxyRules
-	h.cfg.ProxyPools = normalizedPools
-	h.cfg.ProxyRules = normalizedRules
+	previousPools := h.settings.draft.ProxyPools
+	previousRules := h.settings.draft.ProxyRules
+	h.settings.draft.ProxyPools = normalizedPools
+	h.settings.draft.ProxyRules = normalizedRules
 	c.Set(managementResponseFieldsKey, gin.H{
 		"schema_version": 2,
 		"proxy-rules":    cloneProxyRules(normalizedRules),
 	})
 	if !h.persistLocked(c) {
-		h.cfg.ProxyPools = previousPools
-		h.cfg.ProxyRules = previousRules
+		h.settings.draft.ProxyPools = previousPools
+		h.settings.draft.ProxyRules = previousRules
 	}
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 }
 
 func parseProxyPoolBody(c *gin.Context) (config.ProxyPoolConfig, bool) {

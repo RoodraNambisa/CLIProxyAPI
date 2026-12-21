@@ -1,38 +1,32 @@
-# Git and GitHub folders
-.git/*
-.github/*
+# Send only server sources, embedded resources and runtime inputs.
+**
+!go.mod
+!go.sum
+!cmd/server/*.go
+!internal/**/*.go
+!sdk/**/*.go
+!config.example.yaml
+!docker-entrypoint.sh
 
-# Docker and CI/CD related files
-docker-compose.yml
-.dockerignore
-.gitignore
-.goreleaser.yml
-Dockerfile
+# Embedded files are named explicitly so local data beside them stays out.
+!internal/auth/chatgptweb/sentinel_sdk_runtime.js
+!internal/auth/copilot/compat.json
+!internal/misc/claude_code_instructions.txt
+!internal/registry/legacy_models.json
+!internal/registry/models/models.json
+!internal/registry/models/devin_models.json
+!internal/registry/models/codex_client_models.json
+!internal/runtime/executor/helps/copilot_fusion/critic.system.txt
+!internal/runtime/executor/helps/copilot_fusion/judge.system.txt
+!internal/runtime/executor/helps/copilot_fusion/phases.tmpl
+!internal/runtime/executor/helps/copilot_fusion/unavailable.json
 
-# Documentation and license
-docs/*
-README.md
-README_CN.md
-LICENSE
 !third_party/fastschema-qjs/LICENSE
+!third_party/fastschema-qjs/LICENSE.quickjs-ng
+!third_party/fastschema-qjs/LICENSE.wazero
+!third_party/fastschema-qjs/NOTICE.wazero
+!third_party/fastschema-qjs/SOURCE.md
 
-# Runtime data folders (should be mounted as volumes)
-auths/*
-logs/*
-conv/*
-config.yaml
-
-# Development/editor
-bin/*
-.vscode/*
-.claude/*
-.codex/*
-.gemini/*
-.serena/*
-.agent/*
-.agents/*
-.opencode/*
-.idea/*
-.bmad/*
-_bmad/*
-_bmad-output/*
+**/.*
+**/*_test.go
+**/testdata

@@ -302,9 +302,9 @@ func TestResultPersistenceRetriesStaleSourceAgainstCurrentRuntimeGeneration(t *t
 	if external == nil || authAccessToken(external) != "fresh-external-token" {
 		t.Fatalf("external replacement = %#v", external)
 	}
-	unlockResult := manager.lockResultMutation(registered.ID)
+	unlockResult := manager.outcomes.lockMutation(registered.ID)
 	manager.mu.Lock()
-	current := manager.auths[registered.ID]
+	current := manager.credentials.records[registered.ID]
 	current.Metadata["access_token"] = authAccessToken(external)
 	current.Attributes[SourceHashAttributeKey] = authSourceHash(external)
 	manager.mu.Unlock()
@@ -352,7 +352,7 @@ func TestResultPersistenceSerializesWithCredentialRefreshWithoutOverwritingFresh
 			}()
 
 			manager.mu.RLock()
-			expected := manager.auths[registered.ID]
+			expected := manager.credentials.records[registered.ID]
 			baseline := expected.Clone()
 			manager.mu.RUnlock()
 			updated := baseline.Clone()
@@ -449,7 +449,7 @@ func TestResultPersistenceDoesNotRestoreStaleSchedulerInstance(t *testing.T) {
 
 	stale := registered.Clone()
 	manager.mu.Lock()
-	current := manager.auths[registered.ID].Clone()
+	current := manager.credentials.records[registered.ID].Clone()
 	current.Metadata["access_token"] = "fresh-access-token"
 	current.UpdatedAt = stale.UpdatedAt.Add(time.Second)
 	current.installationID = "fresh-installation"
@@ -524,7 +524,7 @@ func TestResultPersistenceReplenishesIdleWorkersWhileAnotherSaveIsActive(t *test
 	store.releaseSave = releaseSave
 	store.saveStarted = make(chan string, 4)
 	manager := NewManager(store, &FillFirstSelector{}, nil)
-	manager.resultPersistence.workerLimit = 2
+	manager.outcomes.writer.workerLimit = 2
 	registerResultPersistenceTestAuth(t, manager, store, first.ID)
 	registerResultPersistenceTestAuth(t, manager, store, second.ID)
 	var releaseOnce sync.Once
@@ -544,9 +544,9 @@ func TestResultPersistenceReplenishesIdleWorkersWhileAnotherSaveIsActive(t *test
 		t.Fatal("first result persistence did not start")
 	}
 	waitForResultPersistenceCondition(t, 2*time.Second, "idle result worker did not exit beside the active save", func() bool {
-		manager.resultPersistence.mu.Lock()
-		workers := manager.resultPersistence.liveWorkers
-		manager.resultPersistence.mu.Unlock()
+		manager.outcomes.writer.mu.Lock()
+		workers := manager.outcomes.writer.liveWorkers
+		manager.outcomes.writer.mu.Unlock()
 		return workers == 1
 	})
 
@@ -575,7 +575,7 @@ func TestResultPersistenceReacquiresAdmissionAfterStoreReplacement(t *testing.T)
 	reachedBeforeLock := make(chan struct{})
 	releaseBeforeLock := make(chan struct{})
 	var reachedOnce sync.Once
-	manager.resultPersistence.beforeLock = func(string) {
+	manager.outcomes.writer.beforeLock = func(string) {
 		reachedOnce.Do(func() { close(reachedBeforeLock) })
 		<-releaseBeforeLock
 	}
@@ -621,8 +621,8 @@ func TestResultPersistenceOverflowRescanSkipsTrackedPrefix(t *testing.T) {
 	store.releaseSave = releaseSave
 	store.saveStarted = make(chan string, 8)
 	manager := NewManager(store, &FillFirstSelector{}, nil)
-	manager.resultPersistence.queueLimit = 1
-	manager.resultPersistence.workerLimit = 1
+	manager.outcomes.writer.queueLimit = 1
+	manager.outcomes.writer.workerLimit = 1
 	registerResultPersistenceTestAuth(t, manager, store, first.ID)
 	registerResultPersistenceTestAuth(t, manager, store, overflow.ID)
 	var releaseOnce sync.Once
@@ -800,8 +800,8 @@ func TestCloseExecutorsCancelsUnconsumedStreamProducer(t *testing.T) {
 	auth := resultPersistenceTestAuth("result-persistence-close-stream", 10)
 	store := newResultPersistenceTestStore(1, 1, auth)
 	manager := NewManager(store, &FillFirstSelector{}, nil)
-	manager.producers.waitTimeout = 20 * time.Millisecond
-	manager.producers.cancelWait = 500 * time.Millisecond
+	manager.outcomes.producers.waitTimeout = 20 * time.Millisecond
+	manager.outcomes.producers.cancelWait = 500 * time.Millisecond
 	executor := &resultPersistenceHangingStreamExecutor{
 		chatGPTWebUnauthorizedRefreshExecutor: &chatGPTWebUnauthorizedRefreshExecutor{},
 		remaining:                             make(chan cliproxyexecutor.StreamChunk, 1),
@@ -913,8 +913,8 @@ func TestCloseExecutorsDrainsSlowResultPersistenceWithinConfiguredBudget(t *test
 	store.releaseSave = releaseSave
 	store.saveStarted = make(chan string, 1)
 	manager := NewManager(store, &FillFirstSelector{}, nil)
-	manager.resultPersistence.drainTimeout = 250 * time.Millisecond
-	manager.resultPersistence.cancelTimeout = 100 * time.Millisecond
+	manager.outcomes.writer.drainTimeout = 250 * time.Millisecond
+	manager.outcomes.writer.cancelTimeout = 100 * time.Millisecond
 	registered := registerResultPersistenceTestAuth(t, manager, store, auth.ID)
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(releaseSave) }) }
@@ -966,8 +966,8 @@ func TestCloseExecutorsAbandonsResultPersistenceOnlyAfterConfiguredBudget(t *tes
 	store.releaseSave = releaseSave
 	store.saveStarted = make(chan string, 1)
 	manager := NewManager(store, &FillFirstSelector{}, nil)
-	manager.resultPersistence.drainTimeout = 40 * time.Millisecond
-	manager.resultPersistence.cancelTimeout = 250 * time.Millisecond
+	manager.outcomes.writer.drainTimeout = 40 * time.Millisecond
+	manager.outcomes.writer.cancelTimeout = 250 * time.Millisecond
 	registered := registerResultPersistenceTestAuth(t, manager, store, auth.ID)
 	defer close(releaseSave)
 
@@ -1015,8 +1015,8 @@ func TestCloseExecutorsAbandonsProducerThatIgnoresCancellation(t *testing.T) {
 	auth := resultPersistenceTestAuth("result-persistence-close-abandoned", 10)
 	store := newResultPersistenceTestStore(1, 1, auth)
 	manager := NewManager(store, &FillFirstSelector{}, nil)
-	manager.producers.waitTimeout = 20 * time.Millisecond
-	manager.producers.cancelWait = 20 * time.Millisecond
+	manager.outcomes.producers.waitTimeout = 20 * time.Millisecond
+	manager.outcomes.producers.cancelWait = 20 * time.Millisecond
 	releaseExecution := make(chan struct{})
 	executor := &resultPersistenceIgnoringCancelExecutor{
 		chatGPTWebUnauthorizedRefreshExecutor: &chatGPTWebUnauthorizedRefreshExecutor{},

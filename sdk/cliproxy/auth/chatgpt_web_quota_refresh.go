@@ -5,7 +5,6 @@ import (
 	"time"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -40,7 +39,6 @@ func (m *Manager) preferChatGPTWebImageQuotaErrorForCandidates(
 		}
 	}
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
-	registryRef := registry.GetGlobalRegistry()
 	cfg := m.currentConfig()
 	now := time.Now()
 	confirmedExhaustedCount := 0
@@ -51,54 +49,15 @@ func (m *Manager) preferChatGPTWebImageQuotaErrorForCandidates(
 	refreshInFlight := false
 	preferOriginal := false
 	blockedCandidates := make([]chatGPTWebImageCapabilityCandidate, 0)
-	authCandidates := make([]*Auth, 0)
 	unblockedIndexEntries := make(map[string]string)
 
-	m.mu.RLock()
-	candidateIDs := make(map[string]struct{})
-	if pinnedAuthID != "" {
-		candidateIDs[pinnedAuthID] = struct{}{}
-	} else {
-		for provider := range providerSet {
-			ids := m.indexes.providers.ids[provider]
-			if provider == chatgptwebauth.Provider {
-				ids = make(map[string]struct{}, len(m.indexes.images.blocked))
-				for authID, instanceID := range m.indexes.images.blocked {
-					candidate := m.auths[authID]
-					if candidate != nil && candidate.RuntimeInstanceID() == instanceID {
-						ids[authID] = struct{}{}
-					}
-				}
-			}
-			for authID := range ids {
-				candidateIDs[authID] = struct{}{}
-			}
-		}
-	}
-	for authID := range candidateIDs {
-		candidate := m.auths[authID]
-		if candidate == nil || candidate.Disabled || m.sessionCleanupPendingLocked(candidate.ID) || !candidate.LifecycleSelectable() {
-			continue
-		}
-		provider := strings.ToLower(strings.TrimSpace(candidate.Provider))
-		if _, allowedProvider := providerSet[provider]; !allowedProvider {
-			continue
-		}
-		if pinnedAuthID != "" && candidate.ID != pinnedAuthID {
-			continue
-		}
-		if _, alreadyTried := tried[candidate.ID]; alreadyTried {
-			continue
-		}
-		authCandidates = append(authCandidates, candidate.Clone())
-	}
-	m.mu.RUnlock()
+	authCandidates := m.readCredentials().imageQuotaCandidates(providerSet, pinnedAuthID, tried)
 	for _, candidate := range authCandidates {
 		if pickAllowed != nil && !pickAllowed(candidate) {
 			continue
 		}
 		provider := strings.ToLower(strings.TrimSpace(candidate.Provider))
-		if strings.TrimSpace(model) != "" && !m.authSupportsRouteModel(registryRef, candidate, model) {
+		if strings.TrimSpace(model) != "" && !m.authSupportsRouteModel(candidate, model) {
 			continue
 		}
 		if candidate.Unavailable && strings.EqualFold(strings.TrimSpace(candidate.CooldownScope), cooldownScopeAuth) && candidate.NextRetryAfter.After(now) {
@@ -137,7 +96,7 @@ func (m *Manager) preferChatGPTWebImageQuotaErrorForCandidates(
 		preferOriginal = true
 		continue
 	}
-	m.pruneChatGPTWebImageBlockedIndex(unblockedIndexEntries, now)
+	m.editCredentials().pruneChatGPTWebImageBlockedIndex(unblockedIndexEntries, now)
 	if len(blockedCandidates) == 0 {
 		return err
 	}
@@ -192,19 +151,50 @@ func (m *Manager) preferChatGPTWebImageQuotaErrorForCandidates(
 	return quotaErr
 }
 
-func (m *Manager) pruneChatGPTWebImageBlockedIndex(entries map[string]string, now time.Time) {
-	if m == nil || len(entries) == 0 {
+// Borrow only membership and index data. Model checks, quota readers
+// and caller filters run after the snapshot leaves the directory lock.
+func (view credentialReader) imageQuotaCandidates(providerSet map[string]struct{}, pinnedAuthID string, tried map[string]struct{}) []*Auth {
+	var authCandidates []*Auth
+	view.guard.RLock()
+	defer view.guard.RUnlock()
+	candidateIDs := view.directory.quotaCandidatesLocked(providerSet, pinnedAuthID)
+	for authID := range candidateIDs {
+		candidate := view.directory.get(authID)
+		if candidate == nil || candidate.Disabled || view.directory.sessionCleanupPendingLocked(candidate.ID) || !candidate.LifecycleSelectable() {
+			continue
+		}
+		provider := strings.ToLower(strings.TrimSpace(candidate.Provider))
+		if _, allowedProvider := providerSet[provider]; !allowedProvider {
+			continue
+		}
+		if pinnedAuthID != "" && candidate.ID != pinnedAuthID {
+			continue
+		}
+		if _, alreadyTried := tried[candidate.ID]; alreadyTried {
+			continue
+		}
+		authCandidates = append(authCandidates, candidate.Clone())
+	}
+	return authCandidates
+}
+
+func (view credentialWriter) pruneChatGPTWebImageBlockedIndex(entries map[string]string, now time.Time) {
+	if view.directory == nil || len(entries) == 0 {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	view.guard.Lock()
+	defer view.guard.Unlock()
+	view.directory.pruneImageBlocksLocked(entries, now)
+}
+
+func (d *credentialDirectory) pruneImageBlocksLocked(entries map[string]string, now time.Time) {
 	for authID, instanceID := range entries {
-		current := m.auths[authID]
+		current := d.get(authID)
 		if current == nil || current.RuntimeInstanceID() != instanceID {
 			continue
 		}
 		if !chatGPTWebImageMayBeBlocked(current, now) {
-			delete(m.indexes.images.blocked, authID)
+			delete(d.indexes.images.blocked, authID)
 		}
 	}
 }
@@ -232,9 +222,9 @@ func (m *Manager) triggerDueChatGPTWebImageQuotaRefreshes(
 	}
 
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
-	registryRef := registry.GetGlobalRegistry()
 	now := time.Now()
-	authCandidates := m.claimDueChatGPTWebImageQuotaChecks(now, pinnedAuthID)
+	writer := m.editCredentials()
+	authCandidates := writer.claimDueChatGPTWebImageQuotaChecks(now, pinnedAuthID)
 	if len(authCandidates) == 0 {
 		return
 	}
@@ -242,26 +232,26 @@ func (m *Manager) triggerDueChatGPTWebImageQuotaRefreshes(
 	runtimeReader := m.chatGPTWebAccountInfoRuntimeStateReader()
 	for _, candidate := range authCandidates {
 		if _, alreadyTried := tried[candidate.ID]; alreadyTried {
-			m.requeueChatGPTWebImageQuotaCheck(candidate, now.Add(chatGPTWebQuotaTriggerRetryDelay))
+			writer.requeueChatGPTWebImageQuotaCheck(candidate, now.Add(chatGPTWebQuotaTriggerRetryDelay))
 			continue
 		}
 		if pickAllowed != nil && !pickAllowed(candidate) {
-			m.requeueChatGPTWebImageQuotaCheck(candidate, now.Add(chatGPTWebQuotaTriggerRetryDelay))
+			writer.requeueChatGPTWebImageQuotaCheck(candidate, now.Add(chatGPTWebQuotaTriggerRetryDelay))
 			continue
 		}
-		if strings.TrimSpace(model) != "" && !m.authSupportsRouteModel(registryRef, candidate, model) {
-			m.requeueChatGPTWebImageQuotaCheck(candidate, now.Add(chatGPTWebQuotaTriggerRetryDelay))
+		if strings.TrimSpace(model) != "" && !m.authSupportsRouteModel(candidate, model) {
+			writer.requeueChatGPTWebImageQuotaCheck(candidate, now.Add(chatGPTWebQuotaTriggerRetryDelay))
 			continue
 		}
 		if candidate.Unavailable &&
 			strings.EqualFold(strings.TrimSpace(candidate.CooldownScope), cooldownScopeAuth) &&
 			candidate.NextRetryAfter.After(now) {
-			m.requeueChatGPTWebImageQuotaCheck(candidate, candidate.NextRetryAfter)
+			writer.requeueChatGPTWebImageQuotaCheck(candidate, candidate.NextRetryAfter)
 			continue
 		}
 		imageModels := ChatGPTWebImageModelIDs(candidate)
 		if !imageTool && !chatGPTWebImageModelProjectionForModels(candidate, m.selectionModelKeyForAuth(candidate, model), imageModels) {
-			m.requeueChatGPTWebImageQuotaCheck(candidate, now.Add(chatGPTWebQuotaTriggerRetryDelay))
+			writer.requeueChatGPTWebImageQuotaCheck(candidate, now.Add(chatGPTWebQuotaTriggerRetryDelay))
 			continue
 		}
 		capability := chatGPTWebImageCapabilityStateForAuthWithModels(candidate, now, imageModels)
@@ -277,7 +267,7 @@ func (m *Manager) triggerDueChatGPTWebImageQuotaRefreshes(
 		if capability.refreshDue && trigger != nil {
 			_ = trigger.TriggerAutomaticAccountInfoRefresh(candidate.ID)
 			retryAt := now.Add(chatGPTWebQuotaTriggerRetryDelay)
-			m.requeueChatGPTWebImageQuotaCheck(candidate, retryAt)
+			writer.requeueChatGPTWebImageQuotaCheck(candidate, retryAt)
 			continue
 		}
 		if capability.refreshInFlight {
@@ -285,15 +275,15 @@ func (m *Manager) triggerDueChatGPTWebImageQuotaRefreshes(
 			if !retryAt.After(now) {
 				retryAt = now.Add(chatGPTWebQuotaTriggerRetryDelay)
 			}
-			m.requeueChatGPTWebImageQuotaCheck(candidate, retryAt)
+			writer.requeueChatGPTWebImageQuotaCheck(candidate, retryAt)
 			continue
 		}
 		if capability.nextRetryAt.After(now) {
-			m.requeueChatGPTWebImageQuotaCheck(candidate, capability.nextRetryAt)
+			writer.requeueChatGPTWebImageQuotaCheck(candidate, capability.nextRetryAt)
 			continue
 		}
 		if capability.blocked {
-			m.requeueChatGPTWebImageQuotaCheck(candidate, now.Add(chatGPTWebQuotaTriggerRetryDelay))
+			writer.requeueChatGPTWebImageQuotaCheck(candidate, now.Add(chatGPTWebQuotaTriggerRetryDelay))
 		}
 	}
 }
@@ -341,4 +331,25 @@ func (m *Manager) chatGPTWebAccountInfoRuntimeStateReader() chatGPTWebAccountInf
 		return nil
 	}
 	return reader
+}
+
+func (d *credentialDirectory) quotaCandidatesLocked(providers map[string]struct{}, pinned string) map[string]struct{} {
+	if pinned != "" {
+		return map[string]struct{}{pinned: {}}
+	}
+	ids := make(map[string]struct{})
+	for provider := range providers {
+		if provider != chatgptwebauth.Provider {
+			for id := range d.indexes.providers.ids[provider] {
+				ids[id] = struct{}{}
+			}
+			continue
+		}
+		for id, instance := range d.indexes.images.blocked {
+			if a := d.records[id]; a != nil && a.RuntimeInstanceID() == instance {
+				ids[id] = struct{}{}
+			}
+		}
+	}
+	return ids
 }

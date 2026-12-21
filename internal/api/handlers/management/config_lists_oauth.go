@@ -37,8 +37,11 @@ func (h *Handler) PutOAuthExcludedModels(c *gin.Context) {
 		entries = wrapper.Items
 	}
 	dropRetiredGeminiCLIConfigKey(entries)
-	h.cfg.OAuthExcludedModels = config.NormalizeOAuthExcludedModels(entries)
-	h.persist(c)
+	normalized := config.NormalizeOAuthExcludedModels(entries)
+	h.editDraft(c, func(draft *config.Config) string {
+		draft.OAuthExcludedModels = normalized
+		return ""
+	})
 }
 
 func (h *Handler) PatchOAuthExcludedModels(c *gin.Context) {
@@ -60,27 +63,7 @@ func (h *Handler) PatchOAuthExcludedModels(c *gin.Context) {
 		return
 	}
 	normalized := config.NormalizeExcludedModels(body.Models)
-	if len(normalized) == 0 {
-		if h.cfg.OAuthExcludedModels == nil {
-			c.JSON(404, gin.H{"error": "provider not found"})
-			return
-		}
-		if _, ok := h.cfg.OAuthExcludedModels[provider]; !ok {
-			c.JSON(404, gin.H{"error": "provider not found"})
-			return
-		}
-		delete(h.cfg.OAuthExcludedModels, provider)
-		if len(h.cfg.OAuthExcludedModels) == 0 {
-			h.cfg.OAuthExcludedModels = nil
-		}
-		h.persist(c)
-		return
-	}
-	if h.cfg.OAuthExcludedModels == nil {
-		h.cfg.OAuthExcludedModels = make(map[string][]string)
-	}
-	h.cfg.OAuthExcludedModels[provider] = normalized
-	h.persist(c)
+	h.updateOAuthExcludedModels(c, provider, normalized)
 }
 
 func (h *Handler) DeleteOAuthExcludedModels(c *gin.Context) {
@@ -89,24 +72,18 @@ func (h *Handler) DeleteOAuthExcludedModels(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "missing provider"})
 		return
 	}
-	if provider == "gemini-cli" {
-		h.cfg.OAuthExcludedModels = config.NormalizeOAuthExcludedModels(h.cfg.OAuthExcludedModels)
-		h.persist(c)
-		return
-	}
-	if h.cfg.OAuthExcludedModels == nil {
-		c.JSON(404, gin.H{"error": "provider not found"})
-		return
-	}
-	if _, ok := h.cfg.OAuthExcludedModels[provider]; !ok {
-		c.JSON(404, gin.H{"error": "provider not found"})
-		return
-	}
-	delete(h.cfg.OAuthExcludedModels, provider)
-	if len(h.cfg.OAuthExcludedModels) == 0 {
-		h.cfg.OAuthExcludedModels = nil
-	}
-	h.persist(c)
+	h.updateOAuthExcludedModels(c, provider, nil)
+}
+
+func (h *Handler) updateOAuthExcludedModels(c *gin.Context, provider string, entries []string) {
+	h.editDraft(c, func(draft *config.Config) string {
+		if provider == "gemini-cli" {
+			draft.OAuthExcludedModels = config.NormalizeOAuthExcludedModels(draft.OAuthExcludedModels)
+		} else if !setOAuthEntries(&draft.OAuthExcludedModels, provider, entries) {
+			return "provider not found"
+		}
+		return ""
+	})
 }
 
 // oauth-model-alias: map[string][]OAuthModelAlias
@@ -137,8 +114,11 @@ func (h *Handler) PutOAuthModelAlias(c *gin.Context) {
 		entries = wrapper.Items
 	}
 	dropRetiredGeminiCLIConfigKey(entries)
-	h.cfg.OAuthModelAlias = sanitizedOAuthModelAlias(entries)
-	h.persist(c)
+	normalized := sanitizedOAuthModelAlias(entries)
+	h.editDraft(c, func(draft *config.Config) string {
+		draft.OAuthModelAlias = normalized
+		return ""
+	})
 }
 
 func (h *Handler) PatchOAuthModelAlias(c *gin.Context) {
@@ -169,27 +149,7 @@ func (h *Handler) PatchOAuthModelAlias(c *gin.Context) {
 
 	normalizedMap := sanitizedOAuthModelAlias(map[string][]config.OAuthModelAlias{channel: body.Aliases})
 	normalized := normalizedMap[channel]
-	if len(normalized) == 0 {
-		if h.cfg.OAuthModelAlias == nil {
-			c.JSON(404, gin.H{"error": "channel not found"})
-			return
-		}
-		if _, ok := h.cfg.OAuthModelAlias[channel]; !ok {
-			c.JSON(404, gin.H{"error": "channel not found"})
-			return
-		}
-		delete(h.cfg.OAuthModelAlias, channel)
-		if len(h.cfg.OAuthModelAlias) == 0 {
-			h.cfg.OAuthModelAlias = nil
-		}
-		h.persist(c)
-		return
-	}
-	if h.cfg.OAuthModelAlias == nil {
-		h.cfg.OAuthModelAlias = make(map[string][]config.OAuthModelAlias)
-	}
-	h.cfg.OAuthModelAlias[channel] = normalized
-	h.persist(c)
+	h.updateOAuthModelAlias(c, channel, normalized)
 }
 
 func (h *Handler) DeleteOAuthModelAlias(c *gin.Context) {
@@ -201,22 +161,35 @@ func (h *Handler) DeleteOAuthModelAlias(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "missing channel"})
 		return
 	}
-	if channel == "gemini-cli" {
-		h.cfg.OAuthModelAlias = sanitizedOAuthModelAlias(h.cfg.OAuthModelAlias)
-		h.persist(c)
-		return
+	h.updateOAuthModelAlias(c, channel, nil)
+}
+
+func (h *Handler) updateOAuthModelAlias(c *gin.Context, channel string, entries []config.OAuthModelAlias) {
+	h.editDraft(c, func(draft *config.Config) string {
+		if channel == "gemini-cli" {
+			draft.OAuthModelAlias = sanitizedOAuthModelAlias(draft.OAuthModelAlias)
+		} else if !setOAuthEntries(&draft.OAuthModelAlias, channel, entries) {
+			return "channel not found"
+		}
+		return ""
+	})
+}
+
+// PATCH with an empty normalized list and DELETE have the same semantics.
+func setOAuthEntries[T any](all *map[string][]T, name string, entries []T) bool {
+	if len(entries) == 0 {
+		if _, found := (*all)[name]; !found {
+			return false
+		}
+		delete(*all, name)
+		if len(*all) == 0 {
+			*all = nil
+		}
+		return true
 	}
-	if h.cfg.OAuthModelAlias == nil {
-		c.JSON(404, gin.H{"error": "channel not found"})
-		return
+	if *all == nil {
+		*all = make(map[string][]T)
 	}
-	if _, ok := h.cfg.OAuthModelAlias[channel]; !ok {
-		c.JSON(404, gin.H{"error": "channel not found"})
-		return
-	}
-	delete(h.cfg.OAuthModelAlias, channel)
-	if len(h.cfg.OAuthModelAlias) == 0 {
-		h.cfg.OAuthModelAlias = nil
-	}
-	h.persist(c)
+	(*all)[name] = entries
+	return true
 }

@@ -191,7 +191,7 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 	asyncResultPersistence := webResult && m.canPersistResultAsynchronously(result)
 	var unlockMutation func()
 	if asyncResultPersistence {
-		unlockMutation = m.lockResultMutation(result.AuthID)
+		unlockMutation = m.outcomes.lockMutation(result.AuthID)
 	} else {
 		var errLock error
 		unlockMutation, errLock = m.lockAuthIDMutationContext(context.WithoutCancel(ctx), result.AuthID)
@@ -220,7 +220,7 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 
 	var models resultModels
 	if webResult {
-		models = loadResultModels(result.AuthID)
+		models = loadResultModels(m.models, result.AuthID)
 	}
 	var effects resultRegistryChanges
 	var persistAuth *Auth
@@ -247,16 +247,16 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 	m.mu.Lock()
 	// Provider is advisory on public results. If the installed credential
 	// needs a catalog, read it outside the lock and recheck the instance.
-	auth := m.auths[result.AuthID]
+	auth := m.credentials.get(result.AuthID)
 	if !webResult && auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
 		m.mu.Unlock()
-		models = loadResultModels(result.AuthID)
+		models = loadResultModels(m.models, result.AuthID)
 		m.mu.Lock()
-		auth = m.auths[result.AuthID]
+		auth = m.credentials.get(result.AuthID)
 	}
 	if auth != nil && (authInstanceID == "" || authInstanceID == auth.instanceID) {
 		now = time.Now()
-		m.recordAuthErrorLocked(result.AuthID, errorRecord, now)
+		m.outcomes.recordErrorLocked(result.AuthID, errorRecord, now)
 
 		if !auth.InferenceVerifiedAt.IsZero() && !result.Success && !outcome.availabilityNeutral && !isCredentialNeutralFailure(result.Error) {
 			auth.InferenceVerifiedAt = time.Time{}
@@ -276,13 +276,13 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 		if beforeDynamicModelResult == nil {
 			finalizeAcceptedResultLocked(auth)
 		}
-		m.updateResultCatalogLocked(auth, result.Success)
+		m.credentials.updateResultCatalogLocked(auth, result.Success)
 	}
 	m.mu.Unlock()
 	if beforeDynamicModelResult != nil {
-		stillSupported := clientRegistrySupportsExecutionModel(result.AuthID, result.Model)
+		stillSupported := clientRegistrySupportsExecutionModel(m.models, result.AuthID, result.Model)
 		m.mu.Lock()
-		auth := m.auths[result.AuthID]
+		auth := m.credentials.get(result.AuthID)
 		if auth != nil && auth.instanceID == authInstanceID {
 			if !stillSupported {
 				*auth = *beforeDynamicModelResult
@@ -290,7 +290,7 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 				staleDynamicModelResult = true
 			}
 			finalizeAcceptedResultLocked(auth)
-			m.updateResultCatalogLocked(auth, result.Success)
+			m.credentials.updateResultCatalogLocked(auth, result.Success)
 		}
 		m.mu.Unlock()
 	}
@@ -299,14 +299,14 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 	}
 	m.upsertCurrentResultAuthState(authSnapshot)
 
-	stillCurrent := authInstanceID == "" || m.resultInstanceCurrent(result.AuthID, authInstanceID)
+	stillCurrent := authInstanceID == "" || m.readCredentials().resultInstanceCurrent(result.AuthID, authInstanceID)
 	if stillCurrent {
-		effects.apply(result.AuthID, modelKey)
+		effects.apply(m.modelStatus, result.AuthID, modelKey)
 	}
 	unlockResultMutation()
 	// The hook runs without the per-credential mutation lock. Recheck the
 	// instance after releasing it in case a replacement is already pending.
-	if !stillCurrent || authInstanceID != "" && !m.resultInstanceCurrent(result.AuthID, authInstanceID) {
+	if !stillCurrent || authInstanceID != "" && !m.readCredentials().resultInstanceCurrent(result.AuthID, authInstanceID) {
 		return
 	}
 	if imageQuotaEvidenceRefresh {
@@ -314,31 +314,31 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 	}
 	m.Hook().OnResult(ctx, result)
 }
-func (m *Manager) updateResultCatalogLocked(auth *Auth, success bool) {
-	if success && m.resultCatalogCurrentLocked(auth) {
+func (d *credentialDirectory) updateResultCatalogLocked(auth *Auth, success bool) {
+	if success && d.resultCatalogCurrentLocked(auth) {
 		// The quota timers depend on time and per-model state even if
 		// neither of the two list projections changed.
-		m.refreshChatGPTWebImageQuotaCheckLocked(auth, time.Now())
+		d.refreshChatGPTWebImageQuotaCheckLocked(auth, time.Now())
 		return
 	}
-	m.updateManagementAuthCatalogLocked(auth)
+	d.updateManagementAuthCatalogLocked(auth)
 }
 
 // resultCatalogCurrentLocked avoids allocating another Auth and two maps
 // for a successful request that only advances execution timestamps. Check the
 // actual projections under m.mu, including edits made since request selection.
 // Let the full catalog writer handle diagnostics and every uncertain case.
-func (m *Manager) resultCatalogCurrentLocked(auth *Auth) bool {
+func (d *credentialDirectory) resultCatalogCurrentLocked(auth *Auth) bool {
 	if auth.Status != StatusActive || auth.LastError != nil || auth.StatusMessage != "" || auth.Disabled || auth.Unavailable {
 		return false
 	}
 	id := strings.TrimSpace(auth.ID)
-	prev := m.indexes.management[id]
+	prev := d.indexes.management[id]
 	if prev == nil || prev.Status != StatusActive || prev.LastError != nil || prev.StatusMessage != "" ||
 		prev.Disabled || prev.Unavailable || prev.fillOrderRecord != auth.fillOrderRecord ||
 		prev.ID != id || prev.Index != strings.TrimSpace(auth.Index) || prev.Provider != strings.TrimSpace(auth.Provider) ||
 		prev.FileName != strings.TrimSpace(auth.FileName) || prev.Label != strings.TrimSpace(auth.Label) ||
-		m.indexes.usage[id] != usageAuthInfoLocked(auth, auth.Index) {
+		d.indexes.usage[id] != usageAuthInfoLocked(auth, auth.Index) {
 		return false
 	}
 	// Count the selected keys as well as comparing values to catch deletions.
@@ -358,7 +358,7 @@ func (m *Manager) resultCatalogCurrentLocked(auth *Auth) bool {
 	for _, key := range managementCatalogMetadataKeys {
 		value, ok := managementCatalogScalar(auth.Metadata[key])
 		if !ok && key == "plan_type" {
-			if plan := strings.TrimSpace(m.indexes.plans[id]); plan != "" {
+			if plan := strings.TrimSpace(d.indexes.plans[id]); plan != "" {
 				value, ok = plan, true
 			}
 		}

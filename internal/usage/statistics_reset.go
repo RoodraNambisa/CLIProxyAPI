@@ -1,8 +1,6 @@
 package usage
 
-import (
-	"time"
-)
+import "time"
 
 // HasPendingPersistence reports whether there are in-memory changes that have
 // not been written to the snapshot file yet.
@@ -13,7 +11,7 @@ func (s *RequestStatistics) HasPendingPersistence() bool {
 	s.flushPending()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.changeCount != s.persistedCount
+	return s.history.version != s.history.saved
 }
 
 // MarkPersisted advances the persisted counter to the provided snapshot
@@ -25,11 +23,11 @@ func (s *RequestStatistics) MarkPersisted(version uint64) {
 	s.flushPending()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if version > s.changeCount {
-		version = s.changeCount
+	if version > s.history.version {
+		version = s.history.version
 	}
-	if version > s.persistedCount {
-		s.persistedCount = version
+	if version > s.history.saved {
+		s.history.saved = version
 	}
 }
 
@@ -41,7 +39,7 @@ func (s *RequestStatistics) MarkAllPersisted() {
 	s.flushPending()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.persistedCount = s.changeCount
+	s.history.saved = s.history.version
 }
 
 // Clear removes all in-memory request statistics and marks the store changed.
@@ -60,9 +58,9 @@ func (s *RequestStatistics) clearWithState() (StatisticsSnapshot, StatisticsSnap
 
 	previous := s.snapshotLocked()
 	s.resetLocked()
-	s.historyGeneration++
-	s.markChangedLocked()
-	return previous, s.snapshotLocked(), s.changeCount
+	s.history.generation++
+	s.history.changed()
+	return previous, s.snapshotLocked(), s.history.version
 }
 
 func (s *RequestStatistics) clearMetaWithState() (MetaSnapshot, uint64) {
@@ -75,52 +73,16 @@ func (s *RequestStatistics) clearMetaWithState() (MetaSnapshot, uint64) {
 	now := time.Now().UTC()
 	previous := s.metaLocked(now)
 	s.resetLocked()
-	s.historyGeneration++
-	s.markChangedLocked()
-	return previous, s.changeCount
+	s.history.generation++
+	s.history.changed()
+	return previous, s.history.version
 }
 
 func (s *RequestStatistics) resetLocked() {
 	s.archive = nil
-	s.consumedPending = ""
-	s.disk = diskWindowState{}
+	s.history.consumedPending = ""
+	s.history.disk = diskWindowState{}
 	s.memory.resetWindow()
-	s.invalidateFailuresLocked()
-	s.queryGeneration++
-	s.totalRequests = 0
-	s.successCount = 0
-	s.failureCount = 0
-	s.totalTokens = 0
-	s.tokens = TokenStats{}
-	s.apis = make(map[string]*apiStats)
-	s.auths = make(map[string]*authStats)
-	s.models = make(map[string]*aggregateStats)
-	s.sources = make(map[string]*aggregateStats)
-	s.oldestAt = time.Time{}
-	s.newestAt = time.Time{}
-	s.dayOnlyFutureOldest = time.Time{}
-	s.dayOnlyFutureNewest = time.Time{}
-	s.requestsByDay = make(map[string]int64)
-	s.requestsByHour = make(map[int]int64)
-	s.tokensByDay = make(map[string]int64)
-	s.tokensByHour = make(map[int]int64)
-	s.tokenRowsByDay = make(map[string]int64)
-	s.tokenRowsByHour = make(map[int]int64)
-	s.minuteBuckets = make(map[int64]*usageAggregateBucket)
-	s.hourBuckets = make(map[int64]*usageAggregateBucket)
-	s.dayBuckets = make(map[int64]*usageAggregateBucket)
-	s.legacyHourBuckets = make(map[legacyHourKey]*legacyHourStats)
-	s.detailIndex = nil
-	s.imageAttempts = nil
-	s.imageAttemptsSorted = 0
-	s.detailIndexDirty = false
-	s.detailIndexSorted = 0
-	s.detailLocations = make(map[uint64]usageDetailLocation)
-	s.detailIndexTombstones = 0
-	s.removedDeliveries = nil
-	s.nextDetailID = 0
-	s.authDetailIDs = make(map[string][]uint64)
-	s.requestDetailIDs = nil
-	s.stringPool = make(map[string]internEntry)
-	s.lastPrunedMinute = 0
+	s.queries.resetLocked()
+	s.window = newRetainedWindow(nil)
 }

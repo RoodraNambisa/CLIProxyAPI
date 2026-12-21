@@ -86,32 +86,32 @@ func (h *Handler) PutUsageStorageConfig(c *gin.Context) {
 			return
 		}
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.cfg == nil {
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if h.settings.draft == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
 	// A client can echo the effective default returned for a missing YAML key.
-	maxDetails, _ := h.cfg.UsageMemoryLimits()
+	maxDetails, _ := h.settings.draft.UsageMemoryLimits()
 	if request.MemoryMaxDetails.set && request.MemoryMaxDetails.value != maxDetails {
-		h.cfg.UsageStatisticsMemoryMaxDetails = request.MemoryMaxDetails.value
+		h.settings.draft.UsageStatisticsMemoryMaxDetails = request.MemoryMaxDetails.value
 	}
 	if request.MemoryRetentionDays.set {
-		h.cfg.UsageStatisticsMemoryRetentionDays = request.MemoryRetentionDays.value
+		h.settings.draft.UsageStatisticsMemoryRetentionDays = request.MemoryRetentionDays.value
 	}
 	if request.PersistenceEnabled != nil {
 		value := *request.PersistenceEnabled
-		h.cfg.UsageStatisticsPersistenceEnabled = &value
+		h.settings.draft.UsageStatisticsPersistenceEnabled = &value
 	}
 	if request.PersistInterval != nil {
-		h.cfg.UsageStatisticsPersistIntervalSeconds = *request.PersistInterval
+		h.settings.draft.UsageStatisticsPersistIntervalSeconds = *request.PersistInterval
 	}
 	if request.DetailRetentionDays != nil {
-		h.cfg.UsageStatisticsDetailRetentionDays = *request.DetailRetentionDays
+		h.settings.draft.UsageStatisticsDetailRetentionDays = *request.DetailRetentionDays
 	}
 	if request.MaxStorageMegabytes != nil {
-		h.cfg.UsageStatisticsMaxStorageMB = *request.MaxStorageMegabytes
+		h.settings.draft.UsageStatisticsMaxStorageMB = *request.MaxStorageMegabytes
 	}
 	h.persistLocked(c)
 }

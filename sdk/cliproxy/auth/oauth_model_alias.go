@@ -292,7 +292,7 @@ func (m *Manager) applyOAuthModelAliasWithResult(auth *Auth, requestedModel stri
 func (m *Manager) resolveOAuthModelAliasWithResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
 	result := resolveUpstreamModelFromAliasTable(m, auth, requestedModel, modelAliasChannel(auth))
 	if auth != nil && auth.Provider == "copilot" {
-		if src, _ := copilotSource(auth, requestedModel); src != "" {
+		if src, _ := copilotSource(m.models, auth, requestedModel); src != "" {
 			result.UpstreamModel = preserveRequestedModelSuffix(requestedModel, src)
 		}
 	}

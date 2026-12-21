@@ -97,12 +97,12 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		return
 	}
 	// Read the published snapshot and version in the same transaction.
-	unlock, ok := h.lockConfigRead(c)
+	unlock, ok := h.settings.lockConfigRead(c)
 	if !ok {
 		return
 	}
 	cfg := h.currentConfig()
-	if cfg != nil && h.configFilePath != "" {
+	if cfg != nil && h.settings.path != "" {
 		setConfigETag(c, cfg.SourceETag)
 	}
 	unlock()
@@ -268,27 +268,27 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 	if !ok {
 		return
 	}
-	previous, ok := h.configWriteSource(c, true)
+	previous, ok := h.settings.configWriteSource(c, true)
 	if !ok {
 		return
 	}
 	h.commitConfigDocument(c, previous, body, true)
 }
 
-func (h *Handler) rollbackConfigYAMLLocked(previousBody []byte, previousExisted bool, previousCfg *config.Config) error {
-	err := h.restorePersistedConfigFileLocked(previousBody, previousExisted)
-	h.cfg = previousCfg
+func (store *configurationStore) rollbackConfigYAMLLocked(previousBody []byte, previousExisted bool, previousCfg *config.Config) error {
+	err := store.restorePersistedConfigFileLocked(previousBody, previousExisted)
+	store.draft = previousCfg
 	return err
 }
 
 // GetConfigYAML returns the raw config.yaml file bytes without re-encoding.
 // It preserves comments and original formatting/styles.
 func (h *Handler) GetConfigYAML(c *gin.Context) {
-	unlock, ok := h.lockConfigRead(c)
+	unlock, ok := h.settings.lockConfigRead(c)
 	if !ok {
 		return
 	}
-	data, err := config.ReadConfigFile(h.configFilePath)
+	data, err := config.ReadConfigFile(h.settings.path)
 	unlock()
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -315,7 +315,9 @@ func (h *Handler) GetDebug(c *gin.Context) {
 	cfg := h.currentConfig()
 	c.JSON(200, gin.H{"debug": cfg != nil && cfg.Debug})
 }
-func (h *Handler) PutDebug(c *gin.Context) { h.updateBoolField(c, func(v bool) { h.cfg.Debug = v }) }
+func (h *Handler) PutDebug(c *gin.Context) {
+	writeScalar(h, c, func(draft *config.Config, v bool) { draft.Debug = v })
+}
 
 // UsageStatisticsEnabled
 func (h *Handler) GetUsageStatisticsEnabled(c *gin.Context) {
@@ -323,7 +325,7 @@ func (h *Handler) GetUsageStatisticsEnabled(c *gin.Context) {
 	c.JSON(200, gin.H{"usage-statistics-enabled": cfg != nil && cfg.UsageStatisticsEnabled})
 }
 func (h *Handler) PutUsageStatisticsEnabled(c *gin.Context) {
-	h.updateBoolField(c, func(v bool) { h.cfg.UsageStatisticsEnabled = v })
+	writeScalar(h, c, func(draft *config.Config, v bool) { draft.UsageStatisticsEnabled = v })
 }
 
 // UsageStatisticsEnabled
@@ -332,7 +334,7 @@ func (h *Handler) GetLoggingToFile(c *gin.Context) {
 	c.JSON(200, gin.H{"logging-to-file": cfg != nil && cfg.LoggingToFile})
 }
 func (h *Handler) PutLoggingToFile(c *gin.Context) {
-	h.updateBoolField(c, func(v bool) { h.cfg.LoggingToFile = v })
+	writeScalar(h, c, func(draft *config.Config, v bool) { draft.LoggingToFile = v })
 }
 
 // LogsMaxTotalSizeMB
@@ -356,9 +358,9 @@ func (h *Handler) PutLogsMaxTotalSizeMB(c *gin.Context) {
 	if value < 0 {
 		value = 0
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.cfg.LogsMaxTotalSizeMB = value
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	h.settings.draft.LogsMaxTotalSizeMB = value
 	h.persistLocked(c)
 }
 
@@ -380,9 +382,9 @@ func (h *Handler) PutLogsRetentionDays(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.cfg.LogsRetentionDays = *body.Value
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	h.settings.draft.LogsRetentionDays = *body.Value
 	h.persistLocked(c)
 }
 
@@ -407,9 +409,9 @@ func (h *Handler) PutErrorLogsMaxFiles(c *gin.Context) {
 	if value < 0 {
 		value = 10
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.cfg.ErrorLogsMaxFiles = value
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	h.settings.draft.ErrorLogsMaxFiles = value
 	h.persistLocked(c)
 }
 
@@ -419,7 +421,7 @@ func (h *Handler) GetRequestLog(c *gin.Context) {
 	c.JSON(200, gin.H{"request-log": cfg != nil && cfg.RequestLog})
 }
 func (h *Handler) PutRequestLog(c *gin.Context) {
-	h.updateBoolField(c, func(v bool) { h.cfg.RequestLog = v })
+	writeScalar(h, c, func(draft *config.Config, v bool) { draft.RequestLog = v })
 }
 
 // Request body audit
@@ -444,9 +446,9 @@ func (h *Handler) PutRequestBodyAudit(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.cfg.RequestBodyAudit = config.NormalizeRequestBodyAudit(*body.Value)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	h.settings.draft.RequestBodyAudit = config.NormalizeRequestBodyAudit(*body.Value)
 	h.persistLocked(c)
 }
 
@@ -471,9 +473,9 @@ func (h *Handler) PutRequestBodyRelease(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.cfg.RequestBodyRelease = config.NormalizeRequestBodyRelease(*body.Value)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	h.settings.draft.RequestBodyRelease = config.NormalizeRequestBodyRelease(*body.Value)
 	h.persistLocked(c)
 }
 
@@ -483,7 +485,7 @@ func (h *Handler) GetWebsocketAuth(c *gin.Context) {
 	c.JSON(200, gin.H{"ws-auth": cfg != nil && cfg.WebsocketAuth})
 }
 func (h *Handler) PutWebsocketAuth(c *gin.Context) {
-	h.updateBoolField(c, func(v bool) { h.cfg.WebsocketAuth = v })
+	writeScalar(h, c, func(draft *config.Config, v bool) { draft.WebsocketAuth = v })
 }
 
 // Request retry
@@ -496,7 +498,7 @@ func (h *Handler) GetRequestRetry(c *gin.Context) {
 	c.JSON(200, gin.H{"request-retry": cfg.RequestRetry})
 }
 func (h *Handler) PutRequestRetry(c *gin.Context) {
-	h.updateIntFieldNormalized(c, clampNonNegativeInt, func(v int) { h.cfg.RequestRetry = v })
+	writeScalar(h, c, func(draft *config.Config, v int) { draft.RequestRetry = clampNonNegativeInt(v) })
 }
 
 func (h *Handler) GetNonRetryableErrors(c *gin.Context) {
@@ -520,9 +522,9 @@ func (h *Handler) PutNonRetryableErrors(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.cfg.NonRetryableErrors = config.NormalizeNonRetryableErrorRules(*body.Value)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	h.settings.draft.NonRetryableErrors = config.NormalizeNonRetryableErrorRules(*body.Value)
 	h.persistLocked(c)
 }
 
@@ -550,9 +552,9 @@ func (h *Handler) PutAuthModelExclusions(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.cfg.AuthModelExclusions = config.NormalizeAuthModelExclusionRules(*body.Value)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	h.settings.draft.AuthModelExclusions = config.NormalizeAuthModelExclusionRules(*body.Value)
 	h.persistLocked(c)
 }
 
@@ -566,7 +568,7 @@ func (h *Handler) GetMaxRetryCredentials(c *gin.Context) {
 	c.JSON(200, gin.H{"max-retry-credentials": cfg.MaxRetryCredentials})
 }
 func (h *Handler) PutMaxRetryCredentials(c *gin.Context) {
-	h.updateIntFieldNormalized(c, clampNonNegativeInt, func(v int) { h.cfg.MaxRetryCredentials = v })
+	writeScalar(h, c, func(draft *config.Config, v int) { draft.MaxRetryCredentials = clampNonNegativeInt(v) })
 }
 
 // Max retry interval
@@ -579,7 +581,7 @@ func (h *Handler) GetMaxRetryInterval(c *gin.Context) {
 	c.JSON(200, gin.H{"max-retry-interval": cfg.MaxRetryInterval})
 }
 func (h *Handler) PutMaxRetryInterval(c *gin.Context) {
-	h.updateIntFieldNormalized(c, clampNonNegativeInt, func(v int) { h.cfg.MaxRetryInterval = v })
+	writeScalar(h, c, func(draft *config.Config, v int) { draft.MaxRetryInterval = clampNonNegativeInt(v) })
 }
 
 // ForceModelPrefix
@@ -588,7 +590,7 @@ func (h *Handler) GetForceModelPrefix(c *gin.Context) {
 	c.JSON(200, gin.H{"force-model-prefix": cfg != nil && cfg.ForceModelPrefix})
 }
 func (h *Handler) PutForceModelPrefix(c *gin.Context) {
-	h.updateBoolField(c, func(v bool) { h.cfg.ForceModelPrefix = v })
+	writeScalar(h, c, func(draft *config.Config, v bool) { draft.ForceModelPrefix = v })
 }
 
 func normalizeRoutingStrategy(strategy string) (string, bool) {
@@ -623,16 +625,16 @@ func (h *Handler) updateRoutingConfig(c *gin.Context, update func(*config.Routin
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "config not initialized"})
 		return false
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	routing := h.cfg.Routing
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	routing := h.settings.draft.Routing
 	update(&routing)
 	normalized, errNormalize := config.NormalizeRoutingConfig(routing)
 	if errNormalize != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid routing config", "message": errNormalize.Error()})
 		return false
 	}
-	h.cfg.Routing = normalized
+	h.settings.draft.Routing = normalized
 	return h.persistLocked(c)
 }
 
@@ -812,29 +814,29 @@ func (h *Handler) PutProxyURL(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
-	h.mu.Lock()
-	previous := h.cfg.ProxyURL
+	h.settings.mu.Lock()
+	previous := h.settings.draft.ProxyURL
 	value := strings.TrimSpace(*body.Value)
 	if isMaskedProxyURL(value) && !replaceMaskedProxyRequested(c) {
 		if !proxyutil.MaskedProxyURLMatches(value, previous) {
-			h.mu.Unlock()
+			h.settings.mu.Unlock()
 			c.JSON(http.StatusBadRequest, gin.H{"error": "value must contain the complete proxy credential"})
 			return
 		}
 		value = previous
 	}
-	h.cfg.ProxyURL = value
+	h.settings.draft.ProxyURL = value
 	if !h.persistLocked(c) {
-		h.cfg.ProxyURL = previous
+		h.settings.draft.ProxyURL = previous
 	}
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 }
 func (h *Handler) DeleteProxyURL(c *gin.Context) {
-	h.mu.Lock()
-	previous := h.cfg.ProxyURL
-	h.cfg.ProxyURL = ""
+	h.settings.mu.Lock()
+	previous := h.settings.draft.ProxyURL
+	h.settings.draft.ProxyURL = ""
 	if !h.persistLocked(c) {
-		h.cfg.ProxyURL = previous
+		h.settings.draft.ProxyURL = previous
 	}
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 }

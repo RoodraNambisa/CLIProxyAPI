@@ -406,7 +406,7 @@ func TestCodexSDKRefreshReschedulesAfterExecutorChange(t *testing.T) {
 	}
 	loop := newAuthAutoRefreshLoop(m, time.Second, 1)
 	m.mu.Lock()
-	m.refreshLoop = loop
+	m.refresh.loop = loop
 	m.mu.Unlock()
 	loop.rebuild(now)
 	for _, local := range []bool{false, true, false} {

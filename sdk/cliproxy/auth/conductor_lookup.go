@@ -7,10 +7,17 @@ import (
 
 // List returns all auth entries currently known by the manager.
 func (m *Manager) List() []*Auth {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	list := make([]*Auth, 0, len(m.auths))
-	for _, auth := range m.auths {
+	return m.readCredentials().list()
+}
+
+func (view credentialReader) list() []*Auth {
+	if view.directory == nil {
+		return nil
+	}
+	view.guard.RLock()
+	defer view.guard.RUnlock()
+	list := make([]*Auth, 0, view.directory.count())
+	for _, auth := range view.directory.all {
 		list = append(list, auth.Clone())
 	}
 	return list
@@ -18,12 +25,16 @@ func (m *Manager) List() []*Auth {
 
 // Count returns the number of runtime credentials without cloning them.
 func (m *Manager) Count() int {
-	if m == nil {
+	return m.readCredentials().count()
+}
+
+func (view credentialReader) count() int {
+	if view.directory == nil {
 		return 0
 	}
-	m.mu.RLock()
-	count := len(m.auths)
-	m.mu.RUnlock()
+	view.guard.RLock()
+	count := view.directory.count()
+	view.guard.RUnlock()
 	return count
 }
 
@@ -31,7 +42,11 @@ func (m *Manager) Count() int {
 // only the requested metadata keys. It is intended for management indexes that
 // must inspect every credential without cloning tokens, cookies, or model maps.
 func (m *Manager) ListMetadataSummaries(metadataKeys ...string) []*Auth {
-	if m == nil {
+	return m.readCredentials().listMetadataSummaries(metadataKeys...)
+}
+
+func (view credentialReader) listMetadataSummaries(metadataKeys ...string) []*Auth {
+	if view.directory == nil {
 		return nil
 	}
 	keySet := make(map[string]struct{}, len(metadataKeys))
@@ -40,15 +55,15 @@ func (m *Manager) ListMetadataSummaries(metadataKeys ...string) []*Auth {
 			keySet[key] = struct{}{}
 		}
 	}
-	m.mu.RLock()
-	ids := make([]string, 0, len(m.auths))
-	for id := range m.auths {
+	view.guard.RLock()
+	ids := make([]string, 0, view.directory.count())
+	for id := range view.directory.all {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	list := make([]*Auth, 0, len(ids))
 	for _, id := range ids {
-		auth := m.auths[id]
+		auth := view.directory.get(id)
 		if auth == nil {
 			continue
 		}
@@ -80,7 +95,7 @@ func (m *Manager) ListMetadataSummaries(metadataKeys ...string) []*Auth {
 			summary.Metadata = make(map[string]any, len(keySet))
 			for key := range keySet {
 				if value, ok := auth.Metadata[key]; ok {
-					summary.Metadata[key] = value
+					summary.Metadata[key] = cloneMetadataValue(value)
 				}
 			}
 		}
@@ -89,7 +104,7 @@ func (m *Manager) ListMetadataSummaries(metadataKeys ...string) []*Auth {
 				summary.Metadata = make(map[string]any, 1)
 			}
 			if _, explicit := summary.Metadata["plan_type"]; !explicit {
-				if planType := strings.TrimSpace(m.indexes.plans[id]); planType != "" {
+				if planType := strings.TrimSpace(view.directory.planFor(id)); planType != "" {
 					summary.Metadata["plan_type"] = planType
 				}
 			}
@@ -99,19 +114,22 @@ func (m *Manager) ListMetadataSummaries(metadataKeys ...string) []*Auth {
 		}
 		list = append(list, summary)
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return list
 }
 
 // GetByID retrieves an auth entry by its ID.
-
 func (m *Manager) GetByID(id string) (*Auth, bool) {
-	if id == "" {
+	return m.readCredentials().getByID(id)
+}
+
+func (view credentialReader) getByID(id string) (*Auth, bool) {
+	if view.directory == nil || id == "" {
 		return nil, false
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	auth, ok := m.auths[id]
+	view.guard.RLock()
+	defer view.guard.RUnlock()
+	auth, ok := view.directory.lookup(id)
 	if !ok {
 		return nil, false
 	}

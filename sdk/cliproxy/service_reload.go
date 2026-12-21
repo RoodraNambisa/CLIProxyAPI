@@ -332,7 +332,7 @@ func (s *Service) applyRuntimeConfigState(ctx context.Context, previousCfg, next
 		}
 	}
 	s.warnAuthMaintenanceConfig(nextCfg.AuthMaintenance)
-	s.wakeAuthMaintenance()
+	s.maintenance.notify()
 	return commitLogs, nil
 }
 

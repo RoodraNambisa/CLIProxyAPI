@@ -68,7 +68,7 @@ func (h *Handler) usageIdentityRedactor(ctx context.Context, stats *usage.Reques
 			add(strings.TrimSpace(cfg.APIKeyGroups[i].APIKey))
 		}
 	}
-	upstream, err := h.usageAuthCatalog.sources.Matcher(ctx, h.routingSnapshot().manager)
+	upstream, err := h.usage.catalog.sources.Matcher(ctx, h.routingSnapshot().manager)
 	if err != nil {
 		return nil, err
 	}

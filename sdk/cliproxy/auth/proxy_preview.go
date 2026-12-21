@@ -23,11 +23,9 @@ func (m *Manager) PreviewProxyAuth(auth *Auth) (ProxyPreview, error) {
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "aistudio") {
 		return ProxyPreview{ResolvedProxy: ResolvedProxy{Source: "relay"}}, nil
 	}
-	m.mu.RLock()
-	resolver := m.proxyResolver
-	m.mu.RUnlock()
+	resolver := m.currentResolver()
 	previewer, supported := resolver.(proxyPreviewer)
-	source, owner, err := m.linkedProxySourceAuth(auth)
+	source, owner, err := m.readCredentials().linkedProxySourceAuth(auth)
 	if err != nil {
 		if missing, ok := err.(*linkedSourceProxyError); ok && missing.sourceMissing {
 			if supported {
@@ -69,23 +67,27 @@ type ProxyCredentialSummary struct {
 // their linked Web consumers, using the dependency index rather than a full scan.
 // A nil ID list requests all credentials; an empty non-nil list requests none.
 func (m *Manager) ProxyCredentialSummaries(ids []string) []ProxyCredentialSummary {
-	if m == nil {
+	return m.readCredentials().proxyCredentialSummaries(ids)
+}
+
+func (view credentialReader) proxyCredentialSummaries(ids []string) []ProxyCredentialSummary {
+	if view.directory == nil {
 		return nil
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	view.guard.RLock()
+	defer view.guard.RUnlock()
 	if ids == nil {
-		ids = make([]string, 0, len(m.auths))
-		for id := range m.auths {
+		ids = make([]string, 0, view.directory.count())
+		for id := range view.directory.all {
 			ids = append(ids, id)
 		}
 	} else {
 		selected := make(map[string]struct{}, len(ids))
 		for _, id := range ids {
 			selected[id] = struct{}{}
-			source := m.auths[id]
-			for dependentID := range m.indexes.relations.dependents[ChatGPTWebCredentialUID(source)] {
-				if ChatGPTWebLinkedSourceMatches(m.auths[dependentID], source) {
+			source := view.directory.get(id)
+			for dependentID := range view.directory.dependentsOf(ChatGPTWebCredentialUID(source)) {
+				if ChatGPTWebLinkedSourceMatches(view.directory.get(dependentID), source) {
 					selected[dependentID] = struct{}{}
 				}
 			}
@@ -97,7 +99,7 @@ func (m *Manager) ProxyCredentialSummaries(ids []string) []ProxyCredentialSummar
 	}
 	result := make([]ProxyCredentialSummary, 0, len(ids))
 	for _, id := range ids {
-		a := m.auths[id]
+		a := view.directory.get(id)
 		if a == nil {
 			continue
 		}
@@ -110,7 +112,7 @@ func (m *Manager) ProxyCredentialSummaries(ids []string) []ProxyCredentialSummar
 		}
 		owner := a
 		if sourceID := ChatGPTWebLinkedSourceID(a); sourceID != "" {
-			owner = m.auths[sourceID]
+			owner = view.directory.get(sourceID)
 			if !ChatGPTWebLinkedSourceMatches(a, owner) {
 				owner = nil
 			}

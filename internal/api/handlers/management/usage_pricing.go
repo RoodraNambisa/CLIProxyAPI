@@ -79,16 +79,16 @@ func (h *Handler) PutUsagePrices(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.cfg == nil {
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if h.settings.draft == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	previous := h.cfg.UsagePricing
-	h.cfg.UsagePricing = normalized
+	previous := h.settings.draft.UsagePricing
+	h.settings.draft.UsagePricing = normalized
 	if !h.persistLocked(c) {
-		h.cfg.UsagePricing = previous
+		h.settings.draft.UsagePricing = previous
 	}
 }
 
@@ -102,18 +102,18 @@ func (h *Handler) PatchUsagePrices(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.cfg == nil {
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if h.settings.draft == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
 	// Browser-local legacy prices may be imported by only the first writer.
-	if strings.TrimSpace(c.GetHeader("If-None-Match")) == "*" && len(h.cfg.UsagePricing.Models) > 0 {
+	if strings.TrimSpace(c.GetHeader("If-None-Match")) == "*" && len(h.settings.draft.UsagePricing.Models) > 0 {
 		c.JSON(http.StatusPreconditionFailed, gin.H{"error": "custom_usage_prices_exist"})
 		return
 	}
-	models := cloneUsagePricingModels(h.cfg.UsagePricing.Models)
+	models := cloneUsagePricingModels(h.settings.draft.UsagePricing.Models)
 	for model, patch := range patches {
 		price, configured := models[model]
 		if !configured {
@@ -126,10 +126,10 @@ func (h *Handler) PatchUsagePrices(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	previous := h.cfg.UsagePricing
-	h.cfg.UsagePricing = merged
+	previous := h.settings.draft.UsagePricing
+	h.settings.draft.UsagePricing = merged
 	if !h.persistLocked(c) {
-		h.cfg.UsagePricing = previous
+		h.settings.draft.UsagePricing = previous
 	}
 }
 
@@ -139,16 +139,16 @@ func (h *Handler) DeleteUsagePrices(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.cfg == nil {
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if h.settings.draft == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	previous := h.cfg.UsagePricing
-	h.cfg.UsagePricing = config.UsagePricingConfig{Models: map[string]config.UsageModelPrice{}}
+	previous := h.settings.draft.UsagePricing
+	h.settings.draft.UsagePricing = config.UsagePricingConfig{Models: map[string]config.UsageModelPrice{}}
 	if !h.persistLocked(c) {
-		h.cfg.UsagePricing = previous
+		h.settings.draft.UsagePricing = previous
 	}
 }
 
@@ -163,22 +163,22 @@ func (h *Handler) DeleteUsagePrice(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.cfg == nil {
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if h.settings.draft == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	models := cloneUsagePricingModels(h.cfg.UsagePricing.Models)
+	models := cloneUsagePricingModels(h.settings.draft.UsagePricing.Models)
 	if _, exists := models[model]; !exists {
 		c.JSON(http.StatusNotFound, gin.H{"error": "model price not found"})
 		return
 	}
 	delete(models, model)
-	previous := h.cfg.UsagePricing
-	h.cfg.UsagePricing = config.UsagePricingConfig{Models: models}
+	previous := h.settings.draft.UsagePricing
+	h.settings.draft.UsagePricing = config.UsagePricingConfig{Models: models}
 	if !h.persistLocked(c) {
-		h.cfg.UsagePricing = previous
+		h.settings.draft.UsagePricing = previous
 	}
 }
 

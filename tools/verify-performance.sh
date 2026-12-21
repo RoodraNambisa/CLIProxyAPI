@@ -11,7 +11,7 @@ run() {
 }
 
 {
-  run ./sdk/cliproxy/auth '^BenchmarkManagerPickNext1000$' &&
+  run ./sdk/cliproxy/auth '^(BenchmarkManagerPickNext1000|BenchmarkSessionBindingList)$' &&
   run ./internal/usage '^BenchmarkUsageDetailSearch$/^10000$/^(default|miss|last)$' &&
   run ./sdk/api/handlers/openai '^BenchmarkResponsesInterruptContinuation$/^(normal|delta|full)$/^1048576$'
 } | awk -f tools/allocation-limits.awk

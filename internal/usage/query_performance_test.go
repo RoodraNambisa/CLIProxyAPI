@@ -14,7 +14,7 @@ func legacyQueryDetails(s *RequestStatistics, query DetailQuery) DetailPage {
 	s.flushPending()
 	s.mu.RLock()
 	matches := make([]DetailEntry, 0)
-	for api, stats := range s.apis {
+	for api, stats := range s.window.apis {
 		if query.API != "" && query.API != api {
 			continue
 		}
@@ -64,7 +64,7 @@ func TestIndexedDetailsMatchesLegacyQuery(t *testing.T) {
 	for _, order := range []string{SortOrderAsc, SortOrderDesc} {
 		for _, by := range []string{SortByCreatedAt, SortByAPI, SortByModel, SortByAuthIndex, SortByTokens} {
 			for _, offset := range []int{0, 29, 1500, 3000} {
-				for _, filter := range []DetailQuery{{}, {API: "api-1"}, {Model: "model-1"}, {AuthIndex: "auth-3"}, {Source: "source-1"}, {Failed: new(true)}, {RequestPath: "images", ClientIP: "127.0.0.1"}, {TimeRange: TimeRange{From: s.oldestAt.Add(time.Second), To: s.newestAt}}} {
+				for _, filter := range []DetailQuery{{}, {API: "api-1"}, {Model: "model-1"}, {AuthIndex: "auth-3"}, {Source: "source-1"}, {Failed: new(true)}, {RequestPath: "images", ClientIP: "127.0.0.1"}, {TimeRange: TimeRange{From: s.window.timeline.oldestAt.Add(time.Second), To: s.window.timeline.newestAt}}} {
 					filter.SortBy, filter.SortOrder, filter.Offset, filter.Limit = by, order, offset, 23
 					got, want := s.Details(filter), legacyQueryDetails(s, filter)
 					if !reflect.DeepEqual(got, want) {
@@ -89,7 +89,7 @@ func BenchmarkUsageQueryHistory(b *testing.B) {
 					query DetailQuery
 				}{
 					{"first_page", DetailQuery{Limit: 50}},
-					{"recent", DetailQuery{Limit: 50, TimeRange: TimeRange{From: s.newestAt.Add(-time.Second)}}},
+					{"recent", DetailQuery{Limit: 50, TimeRange: TimeRange{From: s.window.timeline.newestAt.Add(-time.Second)}}},
 					{"auth", DetailQuery{Limit: 50, AuthIndex: "auth-3"}},
 				} {
 					b.Run(implementation.name+"/"+page.name, func(b *testing.B) {

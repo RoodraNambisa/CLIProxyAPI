@@ -12,8 +12,8 @@ import (
 
 func TestGeminiPatchUpdatesModelsAndPreservesOmittedFields(t *testing.T) {
 	original := config.GeminiModel{Name: "upstream", Alias: "local", DisplayName: "Before", ForceMapping: true}
-	h := &Handler{cfg: &config.Config{GeminiKey: []config.GeminiKey{{APIKey: "fixture", Models: []config.GeminiModel{original}}}}, configFilePath: writeTestConfigFile(t)}
-	if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); err != nil {
+	h := &Handler{settings: configurationStore{draft: &config.Config{GeminiKey: []config.GeminiKey{{APIKey: "fixture", Models: []config.GeminiModel{original}}}}, path: writeTestConfigFile(t)}}
+	if err := config.SaveConfigPreserveComments(h.settings.path, h.settings.draft); err != nil {
 		t.Fatal(err)
 	}
 	for _, step := range []struct {
@@ -33,11 +33,11 @@ func TestGeminiPatchUpdatesModelsAndPreservesOmittedFields(t *testing.T) {
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("patch status = %d", recorder.Code)
 		}
-		loaded, err := config.LoadConfig(h.configFilePath)
+		loaded, err := config.LoadConfig(h.settings.path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, cfg := range []*config.Config{h.cfg, loaded} {
+		for _, cfg := range []*config.Config{h.settings.draft, loaded} {
 			if len(cfg.GeminiKey) != 1 || cfg.GeminiKey[0].APIKey != "fixture" || len(cfg.GeminiKey[0].Models) != step.count {
 				t.Fatal("model patch changed credential or model count")
 			}

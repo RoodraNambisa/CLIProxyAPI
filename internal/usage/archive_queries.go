@@ -9,7 +9,7 @@ import (
 // combineAuthLocked walks only the selected credential's model summaries.
 // The active-only path borrows the immutable view under the caller's lock.
 func (s *RequestStatistics) combineAuthLocked(index string) *authStats {
-	live := s.auths[index]
+	live := s.window.auths[index]
 	if s.archive == nil || len(s.archive.byAuth[index]) == 0 {
 		return live
 	}
@@ -50,7 +50,7 @@ func (s *RequestStatistics) combineAuthLocked(index string) *authStats {
 func (s *RequestStatistics) authSummariesLocked(indexes map[string]struct{}) []AuthUsageSnapshot {
 	count := len(indexes)
 	if count == 0 {
-		count = len(s.auths)
+		count = len(s.window.auths)
 	}
 	out := make([]AuthUsageSnapshot, 0, count)
 	add := func(index string) {
@@ -63,12 +63,12 @@ func (s *RequestStatistics) authSummariesLocked(indexes map[string]struct{}) []A
 			add(i)
 		}
 	} else {
-		for i := range s.auths {
+		for i := range s.window.auths {
 			add(i)
 		}
 		if s.archive != nil {
 			for i := range s.archive.byAuth {
-				if s.auths[i] == nil {
+				if s.window.auths[i] == nil {
 					add(i)
 				}
 			}
@@ -134,7 +134,7 @@ func (s *RequestStatistics) finishSnapshotLocked(result *StatisticsSnapshot) {
 }
 
 func (s *RequestStatistics) metaLocked(now time.Time) MetaSnapshot {
-	m := MetaSnapshot{Version: s.changeCount, Enabled: StatisticsEnabled(), Available: true, AsOf: now, OldestAt: usageTimePointer(s.oldestAt), NewestAt: usageTimePointer(s.newestAt), TotalRequests: s.totalRequests, SuccessCount: s.successCount, FailureCount: s.failureCount, TotalTokens: s.totalTokens}
+	m := MetaSnapshot{Version: s.history.version, Enabled: StatisticsEnabled(), Available: true, AsOf: now, OldestAt: usageTimePointer(s.window.timeline.oldestAt), NewestAt: usageTimePointer(s.window.timeline.newestAt), TotalRequests: s.window.totalRequests, SuccessCount: s.window.successCount, FailureCount: s.window.failureCount, TotalTokens: s.window.totalTokens}
 	if a := s.archive; a != nil {
 		m.TotalRequests = saturatingAddInt64(m.TotalRequests, a.total.TotalRequests)
 		m.SuccessCount = saturatingAddInt64(m.SuccessCount, a.total.SuccessCount)

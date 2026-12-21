@@ -18,7 +18,7 @@ func TestAuthFileErrorHistoryDetails(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.MarkResult(t.Context(), coreauth.Result{AuthID: a.ID, Model: "gpt-a", Error: &coreauth.Error{HTTPStatus: 503, Message: "overloaded"}})
-	h := &Handler{cfg: &config.Config{}, authManager: m}
+	h := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: m}
 	for _, tc := range []struct {
 		name   string
 		status int

@@ -94,12 +94,12 @@ func withRefreshPersistenceCoordinatorExpectation(ctx context.Context, coordinat
 	)
 }
 
-func (m *Manager) refreshPersistenceCoordinatorMatchesContext(ctx context.Context) bool {
-	if m == nil || ctx == nil {
+func (c *refreshCoordinatorState) matchesStore(ctx context.Context) bool {
+	if c == nil || ctx == nil {
 		return true
 	}
 	expectation, ok := ctx.Value(refreshPersistenceCoordinatorExpectationContextKey{}).(refreshPersistenceCoordinatorExpectation)
-	return !ok || m.refreshPersistence.Load() == expectation.coordinator
+	return !ok || c.persistence.Load() == expectation.coordinator
 }
 
 func newRefreshPersistenceCoordinator(store Store) *refreshPersistenceCoordinator {
@@ -395,9 +395,9 @@ func (m *Manager) RefreshPersistenceMetrics() RefreshPersistenceMetricsSnapshot 
 	if m == nil {
 		return RefreshPersistenceMetricsSnapshot{}
 	}
-	snapshot := m.refreshPersistence.Load().snapshot()
-	if m.resultPersistence != nil {
-		snapshot.ResultPersistence = m.resultPersistence.snapshot()
+	snapshot := m.refresh.persistence.Load().snapshot()
+	if m.outcomes.writer != nil {
+		snapshot.ResultPersistence = m.outcomes.writer.snapshot()
 	}
 	m.mu.RLock()
 	store := m.store

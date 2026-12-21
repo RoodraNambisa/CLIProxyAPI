@@ -274,7 +274,7 @@ func writeRequestStatisticsWithPolicyLocked(path string, stats *RequestStatistic
 	stats.flushPending()
 	if !inspectPersisted {
 		stats.mu.RLock()
-		disk, version, persisted := stats.disk, stats.changeCount, stats.persistedCount
+		disk, version, persisted := stats.history.disk, stats.history.version, stats.history.saved
 		stats.mu.RUnlock()
 		if version == persisted {
 			if disk.path != "" && disk.version == version {
@@ -321,7 +321,7 @@ func writeRequestStatisticsWithPolicyLocked(path string, stats *RequestStatistic
 		if manual {
 			// A later restore waits in InspectRestoreSource for this checkpoint.
 			stats.mu.RLock()
-			restoring := stats.restoreRemovals != nil
+			restoring := stats.history.restoreRemovals != nil
 			stats.mu.RUnlock()
 			if restoring || !current.SameHistory(*policy.ExpectedStorage) {
 				return ErrUsageHistoryChanged

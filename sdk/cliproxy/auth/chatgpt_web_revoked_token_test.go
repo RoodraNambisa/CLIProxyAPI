@@ -139,7 +139,7 @@ func TestChatGPTWebMaintenanceRecoveryPreservesSingleAttempt(t *testing.T) {
 
 func TestChatGPTWebMaintenanceRecoveryDoesNotReenterCredentialAcquisition(t *testing.T) {
 	manager, _, primary, _, _ := newChatGPTWebUnauthorizedRefreshFixture(t)
-	ctx, release, err := manager.lockCredentialRefreshesContext(t.Context(), []string{primary.ID})
+	ctx, release, err := manager.refresh.keys.lock(t.Context(), []string{primary.ID})
 	if err != nil {
 		t.Fatal(err)
 	}

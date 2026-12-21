@@ -29,7 +29,7 @@ type authDependencyDeleteResult struct {
 }
 
 type authDependencyDeleteContext struct {
-	h                       *Handler
+	files                   credentialOperation
 	ctx                     context.Context
 	root                    *os.Root
 	lexicalAuthDir          string
@@ -56,9 +56,10 @@ type authDependencyDeleteContext struct {
 	deletedAuthsByID        map[string]*coreauth.Auth
 }
 
-func (h *Handler) deleteAuthFilesWithDependencies(ctx context.Context, root *os.Root, lexicalAuthDir, authDir string, names []string, forceCascade, ignoreMissing bool) authDependencyDeleteResult {
+func (op credentialOperation) deleteAuthFilesWithDependencies(ctx context.Context, root *os.Root, lexicalAuthDir, authDir string, names []string, forceCascade, ignoreMissing bool) authDependencyDeleteResult {
+	h := op.handler
 	operation := &authDependencyDeleteContext{
-		h:                 h,
+		files:             op,
 		ctx:               ctx,
 		root:              root,
 		lexicalAuthDir:    lexicalAuthDir,
@@ -100,7 +101,7 @@ func (h *Handler) deleteAuthFilesWithDependencies(ctx context.Context, root *os.
 		}
 		return operation.result
 	}
-	if h.authManager == nil {
+	if op.owner.manager == nil {
 		for _, name := range names {
 			provider := managedAuthFileProviderAtRoot(root, authDir, name)
 			if provider == "codex" || provider == "chatgpt-web" {
@@ -130,7 +131,7 @@ func (h *Handler) deleteAuthFilesWithDependencies(ctx context.Context, root *os.
 				operation.fail("", http.StatusRequestTimeout, errDependencyLock)
 				return operation.result
 			}
-			errMutation := h.authManager.WithChatGPTWebDependencyMutation(ctx, run)
+			errMutation := op.owner.manager.WithChatGPTWebDependencyMutation(ctx, run)
 			unlockDependency()
 			if errMutation != nil {
 				operation.fail("", http.StatusInternalServerError, errMutation)
@@ -158,7 +159,7 @@ func (operation *authDependencyDeleteContext) indexRuntimeAuthForName(name strin
 		return
 	}
 	operation.runtimeLookupDone[key] = struct{}{}
-	if operation.h == nil || operation.h.authManager == nil {
+	if operation.files.handler == nil || operation.files.owner.manager == nil {
 		return
 	}
 	_, displayName, errResolve := resolveManagedAuthFilePathAtRoot(operation.root, operation.authDir, name)
@@ -170,7 +171,7 @@ func (operation *authDependencyDeleteContext) indexRuntimeAuthForName(name strin
 		displayName = actualName
 	}
 	targetPath := filepath.Join(operation.authDir, filepath.FromSlash(displayName))
-	for _, auth := range operation.h.authManager.AuthsForBackingPath(targetPath) {
+	for _, auth := range operation.files.owner.manager.AuthsForBackingPath(targetPath) {
 		if auth == nil {
 			continue
 		}
@@ -180,7 +181,7 @@ func (operation *authDependencyDeleteContext) indexRuntimeAuthForName(name strin
 		if isRuntimeOnlyAuth(auth) {
 			continue
 		}
-		managedName, managed := operation.h.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, auth)
+		managedName, managed := operation.files.handler.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, auth)
 		if !managed || !managedAuthNameEqual(managedName, displayName) {
 			continue
 		}
@@ -194,7 +195,7 @@ func (operation *authDependencyDeleteContext) indexRuntimeAuthForName(name strin
 }
 
 func (operation *authDependencyDeleteContext) managedAuth(name string) *coreauth.Auth {
-	if operation == nil || operation.h == nil {
+	if operation == nil || operation.files.handler == nil {
 		return nil
 	}
 	operation.indexRuntimeAuths()
@@ -213,7 +214,7 @@ func (operation *authDependencyDeleteContext) managedAuth(name string) *coreauth
 	if errRead != nil || coreauth.IsRetiredGeminiCLIAuthFileData(data) {
 		return nil
 	}
-	auth, errBuild := operation.h.buildAuthFromFileData(path, data)
+	auth, errBuild := operation.files.buildAuthFromFileData(path, data)
 	if errBuild != nil {
 		return nil
 	}
@@ -223,7 +224,7 @@ func (operation *authDependencyDeleteContext) managedAuth(name string) *coreauth
 }
 
 func (operation *authDependencyDeleteContext) currentRuntimeAuth(name string) *coreauth.Auth {
-	if operation == nil || operation.h == nil || operation.h.authManager == nil {
+	if operation == nil || operation.files.handler == nil || operation.files.owner.manager == nil {
 		return nil
 	}
 	operation.indexRuntimeAuths()
@@ -232,11 +233,11 @@ func (operation *authDependencyDeleteContext) currentRuntimeAuth(name string) *c
 	if expected == nil {
 		return nil
 	}
-	current, ok := operation.h.authManager.GetByID(expected.ID)
+	current, ok := operation.files.owner.manager.GetByID(expected.ID)
 	if !ok || current == nil || isRuntimeOnlyAuth(current) {
 		return nil
 	}
-	currentName, managed := operation.h.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, current)
+	currentName, managed := operation.files.handler.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, current)
 	if !managed || !managedAuthNameEqual(currentName, name) {
 		return nil
 	}
@@ -326,7 +327,7 @@ func (operation *authDependencyDeleteContext) delete(name string, dependencyDele
 	}
 	failuresBeforeCascade := len(operation.result.failed)
 	for _, dependent := range dependents {
-		dependentName, ok := operation.h.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, dependent)
+		dependentName, ok := operation.files.handler.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, dependent)
 		if !ok {
 			operation.fail(dependent.ID, http.StatusConflict, errors.New("linked Web credential is not backed by a managed auth file"))
 			continue
@@ -334,7 +335,7 @@ func (operation *authDependencyDeleteContext) delete(name string, dependencyDele
 		operation.deleteExpected(dependentName, dependent, true, dependencySourceHash(dependent))
 	}
 
-	current, ok := operation.h.authManager.GetByID(auth.ID)
+	current, ok := operation.files.owner.manager.GetByID(auth.ID)
 	if !ok || current == nil {
 		if len(operation.result.failed) > failuresBeforeCascade {
 			operation.fail(name, http.StatusConflict, errors.New("Codex credential disappeared after a dependent deletion failed"))
@@ -376,7 +377,7 @@ func (operation *authDependencyDeleteContext) allDependentsRequested(dependents 
 		return true
 	}
 	for _, dependent := range dependents {
-		name, ok := operation.h.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, dependent)
+		name, ok := operation.files.handler.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, dependent)
 		if !ok {
 			return false
 		}
@@ -414,7 +415,7 @@ func (operation *authDependencyDeleteContext) deletePhysicalExpected(name string
 		operation.fail(name, http.StatusConflict, errors.New("ChatGPT Web credential dependency changed during deletion"))
 		return
 	}
-	deletedName, status, errDelete := operation.h.deleteAuthFileByNameAtRootExpected(
+	deletedName, status, errDelete := operation.files.deleteAuthFileByNameAtRootExpected(
 		operation.ctx,
 		operation.root,
 		operation.lexicalAuthDir,
@@ -480,12 +481,12 @@ func (operation *authDependencyDeleteContext) cleanupRetainedSource(sourceUID st
 	if dependentAmbiguous || len(dependents) != 0 {
 		return
 	}
-	name, ok := operation.h.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, source)
+	name, ok := operation.files.handler.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, source)
 	if !ok {
 		operation.fail(source.ID, http.StatusConflict, errors.New("retained Codex credential is not backed by a managed auth file"))
 		return
 	}
-	deletedIDs, errReconcile := operation.h.reconcileChatGPTWebDependencies(operation.ctx, "management-delete")
+	deletedIDs, errReconcile := operation.files.reconcileChatGPTWebDependencies(operation.ctx, "management-delete")
 	for _, deletedID := range deletedIDs {
 		operation.removeDependencyAuthByID(deletedID)
 		if deletedID == source.ID {

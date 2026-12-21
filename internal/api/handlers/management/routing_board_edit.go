@@ -25,7 +25,8 @@ func (h *Handler) ChangeRoutingCredentials(c *gin.Context) {
 	if !decodeRoutingRequest(c, &batch) {
 		return
 	}
-	owner := h.routingSnapshot()
+	op := h.credentialOperation()
+	owner := op.owner
 	if owner.manager == nil || h.sentinelOnly {
 		routingBoardError(c, 503, "unavailable", "Routing is unavailable on this instance.")
 		return
@@ -51,7 +52,7 @@ func (h *Handler) ChangeRoutingCredentials(c *gin.Context) {
 				routingBoardError(c, 409, "read_only", "The selected credential is read-only.")
 				return
 			}
-			current, status, _ := h.resolveAuthFileFieldPatchTarget(name)
+			current, status, _ := op.resolveAuthFileFieldPatchTarget(name)
 			if status != http.StatusOK || current == nil || current.ID != target.ID {
 				routingBoardError(c, 409, "changed", "A file is no longer available for editing.")
 				return
@@ -70,7 +71,7 @@ func (h *Handler) ChangeRoutingCredentials(c *gin.Context) {
 			return
 		}
 		fields := authFileFieldValues{routingOwner: owner, routingRevision: edit.Revision, priority: edit.Priority, prioritySet: edit.Priority != nil, weight: edit.Weight, weightSet: edit.Weight != nil}
-		_, result, _ := h.updateAuthFileFields(c.Request.Context(), targets[i], fields)
+		_, result, _ := op.updateAuthFileFields(c.Request.Context(), targets[i], fields)
 		row := routingWriteResult{Index: edit.Index, Status: result}
 		if result != http.StatusOK {
 			status = http.StatusMultiStatus
@@ -85,13 +86,13 @@ func (h *Handler) ChangeRoutingCredentials(c *gin.Context) {
 }
 
 func (h *Handler) changeAPIChannelRoutes(c *gin.Context, changes []coreauth.RoutingChange, targets []*coreauth.Auth, owner routingOwner) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
 	if h.routingBoard.generation.Load() != owner.generation {
 		routingBoardError(c, 409, "changed", "The credential manager changed.")
 		return
 	}
-	cfg, err := config.Clone(h.cfg)
+	cfg, err := config.Clone(h.settings.draft)
 	if err != nil || cfg == nil {
 		routingBoardError(c, 500, "config", "Unable to prepare configuration.")
 		return
@@ -112,10 +113,10 @@ func (h *Handler) changeAPIChannelRoutes(c *gin.Context, changes []coreauth.Rout
 		routingBoardError(c, 400, "invalid_changes", "Invalid channel routing configuration.")
 		return
 	}
-	previous := h.cfg
-	h.cfg = cfg
+	previous := h.settings.draft
+	h.settings.draft = cfg
 	if !h.persistLocked(c) {
-		h.cfg = previous
+		h.settings.draft = previous
 	}
 }
 

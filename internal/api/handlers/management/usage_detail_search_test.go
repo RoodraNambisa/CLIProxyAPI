@@ -67,8 +67,8 @@ type searchFacetPage struct {
 }
 
 func newDetailSearchHandler() *Handler {
-	h := &Handler{usageStats: usage.NewRequestStatistics()}
-	h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}}
+	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 		APIKeys: []string{searchCaller, searchOther},
 		APIKeyGroups: []config.APIKeyGroup{
 			{APIKey: searchCaller, Name: searchNote},
@@ -170,7 +170,7 @@ func TestUsageDetailSearchCredentialCatalog(t *testing.T) {
 		if err != nil || registered == nil || registered.Index == "" {
 			t.Fatal("could not register synthetic catalog entry")
 		}
-		h.usageStats.Record(t.Context(), coreusage.Record{
+		h.usage.stats.Record(t.Context(), coreusage.Record{
 			APIKey: searchCaller, Source: searchCaller, AuthIndex: registered.Index,
 			RequestID: id, Model: "model-test",
 		})
@@ -231,9 +231,9 @@ func TestUsageDetailSearchFacetIntersection(t *testing.T) {
 			change(&row)
 		}
 		ctx := coreusage.WithRequestMetadata(t.Context(), coreusage.RequestMetadata{Method: "POST", Path: "/v1/responses"})
-		h.usageStats.Record(ctx, row)
+		h.usage.stats.Record(ctx, row)
 	}
-	h.usageStats.Record(coreusage.WithRequestMetadata(t.Context(), coreusage.RequestMetadata{Method: "POST", Path: "/v1/messages"}), base)
+	h.usage.stats.Record(coreusage.WithRequestMetadata(t.Context(), coreusage.RequestMetadata{Method: "POST", Path: "/v1/messages"}), base)
 
 	const filters = "source=cluster-east&model=mint-v2&request_path=%2Fresponses"
 	var callerID string
@@ -263,7 +263,7 @@ func TestUsageDetailSearchFacetIntersection(t *testing.T) {
 
 func TestUsageDetailSearchRejectsInvalidFilters(t *testing.T) {
 	h := newDetailSearchHandler()
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: searchCaller, Model: "fixture", RequestID: "sentinel-row"})
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: searchCaller, Model: "fixture", RequestID: "sentinel-row"})
 	valid := detailSearchHeader(searchEmail)
 	reject := func(t *testing.T, target string, headers ...string) {
 		t.Helper()
@@ -351,7 +351,7 @@ func TestUsageDetailSearchPagingAndFallback(t *testing.T) {
 	h := newDetailSearchHandler()
 	base := time.Date(2026, 10, 4, 13, 0, 0, 0, time.UTC)
 	record := func(id, model, caller string, minute int) {
-		h.usageStats.Record(t.Context(), coreusage.Record{
+		h.usage.stats.Record(t.Context(), coreusage.Record{
 			RequestID: id, Model: model, APIKey: caller, Source: "east-lab",
 			RequestedAt: base.Add(time.Duration(minute) * time.Minute),
 		})
@@ -393,7 +393,7 @@ func TestUsageDetailSearchPagingAndFallback(t *testing.T) {
 
 func TestUsageDetailSearchEmptyResults(t *testing.T) {
 	h := newDetailSearchHandler()
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: searchCaller, Source: searchCaller, Model: "fixture", RequestID: "row"})
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: searchCaller, Source: searchCaller, Model: "fixture", RequestID: "row"})
 	checkEmpty := func(term string) {
 		t.Helper()
 		getSearchDetails(t, h, "", term).checkRows(t, 0)
@@ -404,7 +404,7 @@ func TestUsageDetailSearchEmptyResults(t *testing.T) {
 		}
 	}
 	// Historical sources can also contain an upstream key unrelated to the caller.
-	h.usageStats.Record(t.Context(), coreusage.Record{
+	h.usage.stats.Record(t.Context(), coreusage.Record{
 		APIKey: searchCaller, Source: searchUpstream, Model: "fixture", RequestID: "secondary",
 	})
 	checkEmpty(searchUpstream)
@@ -413,7 +413,7 @@ func TestUsageDetailSearchEmptyResults(t *testing.T) {
 	checkEmpty("private-orchid")
 	checkEmpty("no-such-caller")
 	checkEmpty(strings.Repeat("測", 85) + "x")
-	h.usageStats = nil
+	h.usage.stats = nil
 	checkEmpty(searchNote)
 	getSearchDetails(t, h, "caller_id="+admission.KeyID(searchCaller), searchNote).checkRows(t, 0)
 }
@@ -429,7 +429,7 @@ func TestUsageDetailSearchChannelNamesAndKeySources(t *testing.T) {
 		if err != nil || registered == nil || registered.Index == "" {
 			t.Fatal("no synthetic credential")
 		}
-		h.usageStats.Record(t.Context(), coreusage.Record{APIKey: searchCaller, Source: source, AuthIndex: registered.Index, Model: "sample", RequestID: "record"})
+		h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: searchCaller, Source: source, AuthIndex: registered.Index, Model: "sample", RequestID: "record"})
 	}
 	for _, params := range []struct{ query, term string }{{"", "northlake"}, {"caller_id=" + admission.KeyID(searchCaller), ""}} {
 		p := getSearchDetails(t, h, params.query, params.term)
@@ -449,7 +449,7 @@ func TestUsageDetailSearchPreservesLegacyRoute(t *testing.T) {
 	h := newDetailSearchHandler()
 	c, _ := newUsageRequestContext("/v1/responses")
 	c.Request.Method = http.MethodPost
-	h.usageStats.Record(context.WithValue(t.Context(), "gin", c), coreusage.Record{Model: "legacy", RequestID: "before"})
+	h.usage.stats.Record(context.WithValue(t.Context(), "gin", c), coreusage.Record{Model: "legacy", RequestID: "before"})
 	p := getSearchDetails(t, h, "request_path=responses", "/V1/RESP")
 	p.checkRows(t, 1, "before")
 	if row := p.Items[0]; row.API != "POST /v1/responses" || row.Path != "/v1/responses" || row.Method != "POST" {
@@ -465,7 +465,7 @@ func TestUsageDetailSearchUnregisteredSourceNeedsEvidence(t *testing.T) {
 		{APIKey: searchCaller, Model: "fixture", Source: email, RequestID: "legacy"},
 		{APIKey: searchCaller, Model: "fixture", Source: "retired.json", RequestID: "unknown"},
 	} {
-		h.usageStats.Record(t.Context(), r)
+		h.usage.stats.Record(t.Context(), r)
 	}
 	getSearchDetails(t, h, "", "retired").checkRows(t, 1, "account")
 	page := getSearchDetails(t, h, "caller_id="+admission.KeyID(searchCaller), "")
@@ -483,8 +483,8 @@ func TestUsageDetailSearchUnregisteredSourceNeedsEvidence(t *testing.T) {
 func TestUsageDetailSearchConfiguredKeyNeverBecomesARoute(t *testing.T) {
 	const key = "POST /v1/private-fixture"
 	h := newDetailSearchHandler()
-	h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{key}}})
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: key, Model: "fixture", RequestID: "raw"})
+	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{key}}})
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: key, Model: "fixture", RequestID: "raw"})
 	getSearchDetails(t, h, "request_path=private-fixture", "").checkRows(t, 0)
 	getSearchDetails(t, h, "", "private-fixture").checkRows(t, 0)
 	p := getSearchDetails(t, h, "", "fixture")
@@ -498,7 +498,7 @@ func TestUsagePrivateSourceAndPickerSearch(t *testing.T) {
 	h := newDetailSearchHandler()
 	const email = "team@example.invalid"
 	for _, source := range []string{email, "other@example.invalid"} {
-		h.usageStats.Record(t.Context(), coreusage.Record{Source: source, SourceIsAccount: true, Model: "fixture", APIKey: searchCaller})
+		h.usage.stats.Record(t.Context(), coreusage.Record{Source: source, SourceIsAccount: true, Model: "fixture", APIKey: searchCaller})
 	}
 	c, w := newUsageRequestContext(searchDetailsURL)
 	c.Request.Header.Set("X-CPA-Usage-Source", detailSearchHeader(email))

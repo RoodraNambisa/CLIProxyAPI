@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
 func (m *Manager) applyRefreshedAuthDurably(
@@ -59,16 +58,16 @@ func (m *Manager) commitChatGPTWebRefreshDurably(
 			reservation.release()
 		}
 	}()
-	attemptTimeout := m.refreshCommitAttemptTimeout
+	attemptTimeout := m.refresh.commit.attemptTimeout
 	if attemptTimeout <= 0 {
 		attemptTimeout = refreshCommitTimeout
 	}
-	maxAttempts := m.refreshCommitMaxAttempts
+	maxAttempts := m.refresh.commit.maxAttempts
 	if maxAttempts <= 0 {
 		maxAttempts = refreshCommitAttempts
 	}
 	for {
-		currentCoordinator := m.refreshPersistence.Load()
+		currentCoordinator := m.refresh.persistence.Load()
 		if reservation == nil || reservation.coordinator != currentCoordinator {
 			if reservationOwned {
 				reservation.release()
@@ -76,7 +75,7 @@ func (m *Manager) commitChatGPTWebRefreshDurably(
 			}
 			acquired, errReserve := currentCoordinator.acquireContext(baseCtx, priority, expected.ID)
 			if errReserve != nil {
-				if m.refreshPersistence.Load() != currentCoordinator {
+				if m.refresh.persistence.Load() != currentCoordinator {
 					reservation = nil
 					continue
 				}
@@ -92,7 +91,7 @@ func (m *Manager) commitChatGPTWebRefreshDurably(
 
 		commitBaseCtx := reservation.context(baseCtx)
 		commitBaseCtx = withRefreshPersistenceCoordinatorExpectation(commitBaseCtx, currentCoordinator)
-		if m.refreshPersistence.Load() != currentCoordinator {
+		if m.refresh.persistence.Load() != currentCoordinator {
 			continue
 		}
 
@@ -124,12 +123,12 @@ func (m *Manager) commitChatGPTWebRefreshDurably(
 				}
 				return nil, errCommit
 			}
-			if attempt < maxAttempts && m.refreshCommitRetryObserved != nil {
-				m.refreshCommitRetryObserved(expected.ID, attempt)
+			if attempt < maxAttempts && m.refresh.commit.retryObserved != nil {
+				m.refresh.commit.retryObserved(expected.ID, attempt)
 			}
 		}
 		if storeChanged {
-			if m.refreshPersistence.Load() == currentCoordinator {
+			if m.refresh.persistence.Load() == currentCoordinator {
 				return nil, errRefreshPersistenceStoreChanged
 			}
 			continue
@@ -148,7 +147,7 @@ func (m *Manager) markChatGPTWebRefreshBackpressure(expected *Auth, pendingUntil
 	now := time.Now()
 	var snapshot *Auth
 	m.mu.Lock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if runtimeMetadataMutationMatchesCurrent(current, expected) {
 		current.LastError = failure
 		current.NextRefreshAfter = now.Add(refreshFailureBackoff)
@@ -197,7 +196,7 @@ func (m *Manager) markChatGPTWebRefreshCommitFailure(expected, updated *Auth, pe
 	var snapshot *Auth
 	reschedule := false
 	m.mu.Lock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if runtimeMetadataMutationMatchesCurrent(current, expected) {
 		if chatGPTWebRefreshCommitCanRetry(updated) {
 			current.LastError = failure
@@ -218,7 +217,7 @@ func (m *Manager) markChatGPTWebRefreshCommitFailure(expected, updated *Auth, pe
 			clearRefreshPendingMarker(current, pendingUntil)
 			applyLifecycleRuntimeState(current)
 		}
-		m.updateManagementAuthCatalogLocked(current)
+		m.credentials.updateManagementAuthCatalogLocked(current)
 		snapshot = current.Clone()
 	}
 	m.mu.Unlock()
@@ -249,7 +248,7 @@ func (m *Manager) deferRefreshAfterProxyFailure(id string, expected *Auth, pendi
 	next := time.Now().Add(delay)
 	shouldReschedule := false
 	m.mu.Lock()
-	if current := m.auths[id]; runtimeMetadataMutationMatchesCurrent(current, expected) {
+	if current := m.credentials.get(id); runtimeMetadataMutationMatchesCurrent(current, expected) {
 		current.NextRefreshAfter = next
 		shouldReschedule = true
 	} else if expected != nil {
@@ -273,7 +272,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 		if result == nil {
 			m.mu.Lock()
 			clearedPending := false
-			if current := m.auths[id]; !runtimeMetadataMutationMatchesCurrent(current, expected) {
+			if current := m.credentials.get(id); !runtimeMetadataMutationMatchesCurrent(current, expected) {
 				clearedPending = clearRefreshPendingMarker(current, pendingUntil)
 			}
 			m.mu.Unlock()
@@ -294,7 +293,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	}
 
 	m.mu.Lock()
-	current := m.auths[id]
+	current := m.credentials.get(id)
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) || !m.codexRefreshCurrentLocked(ctx, current, refreshBaseline) {
 		clearedPending := clearRefreshPendingMarker(current, pendingUntil)
 		m.mu.Unlock()
@@ -334,7 +333,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	}
 
 	m.mu.Lock()
-	current = m.auths[id]
+	current = m.credentials.get(id)
 	if !runtimeMetadataMutationMatchesCurrent(current, expected) || !m.codexRefreshCurrentLocked(ctx, current, refreshBaseline) {
 		clearedPending := clearRefreshPendingMarker(current, pendingUntil)
 		m.mu.Unlock()
@@ -370,7 +369,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 		updatedClone.instanceState = current.instanceState
 	} else {
 		updatedClone.instanceID = uuid.NewString()
-		updatedClone.instanceState = &authInstanceState{}
+		updatedClone.instanceState = &authInstanceState{imageCatalog: m.models}
 		updatedClone.bindExecutorOwner(m.executors[executorKeyFromAuth(updatedClone)])
 	}
 	if credentialChanged {
@@ -384,11 +383,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 	m.installAuthLocked(id, updatedClone)
 	confirmCodexRenewal(ctx, refreshBaseline, updatedClone)
 	if strings.EqualFold(strings.TrimSpace(updatedClone.Provider), "chatgpt-web") {
-		if lockValue, ok := m.requestRefreshLocks.Load(id); ok {
-			if requestLock, _ := lockValue.(*authRequestRefreshLock); requestLock != nil {
-				requestLock.remember(updatedClone.Provider, expected, updatedClone)
-			}
-		}
+		m.refresh.keys.rememberIfActive(id, expected, updatedClone)
 	}
 	m.mu.Unlock()
 
@@ -400,7 +395,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 		m.scheduler.upsertAuth(updatedClone)
 	}
 	for _, model := range modelsToResume {
-		registry.GetGlobalRegistry().ResumeClientModel(id, model)
+		m.modelStatus.ResumeClientModel(id, model)
 	}
 	result := updatedClone.Clone()
 	unlockPersist()
@@ -411,7 +406,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 		hookCtx = withChatGPTWebCredentialRefresh(hookCtx)
 	}
 	notifyUpdated := func() {
-		if !m.authInstallationCurrent(updatedClone) {
+		if !m.readCredentials().authInstallationCurrent(updatedClone) {
 			return
 		}
 		m.Hook().OnAuthUpdated(hookCtx, result.Clone())

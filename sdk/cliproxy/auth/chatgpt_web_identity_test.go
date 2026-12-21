@@ -992,7 +992,7 @@ func TestApplyRefreshedChatGPTWebDifferentAccountResetsRuntimeState(t *testing.T
 	}
 
 	manager.mu.RLock()
-	expected := manager.auths[auth.ID]
+	expected := manager.credentials.records[auth.ID]
 	baseline := expected.Clone()
 	manager.mu.RUnlock()
 	updated := baseline.Clone()
@@ -1051,7 +1051,7 @@ func TestApplyRefreshedOpaqueChatGPTWebCredentialPreservesRuntimeState(t *testin
 	}
 
 	manager.mu.RLock()
-	expected := manager.auths[auth.ID]
+	expected := manager.credentials.records[auth.ID]
 	baseline := expected.Clone()
 	manager.mu.RUnlock()
 	updated := baseline.Clone()
@@ -1163,7 +1163,7 @@ func TestApplyRefreshedFallbackIdentityPreservesRuntimeStateAcrossRefreshTokenRo
 	}
 
 	manager.mu.RLock()
-	expected := manager.auths[auth.ID]
+	expected := manager.credentials.records[auth.ID]
 	baseline := expected.Clone()
 	manager.mu.RUnlock()
 	updated := baseline.Clone()
@@ -1202,7 +1202,7 @@ func TestApplyRefreshedSameAccountMissingOptionalUserPreservesRuntimeState(t *te
 	}
 
 	manager.mu.RLock()
-	expected := manager.auths[auth.ID]
+	expected := manager.credentials.records[auth.ID]
 	baseline := expected.Clone()
 	manager.mu.RUnlock()
 	updated := baseline.Clone()
@@ -1254,7 +1254,7 @@ func TestApplyRefreshedChatGPTWebAcceptsConcurrentRuntimeMetadataUpdate(t *testi
 	}
 
 	manager.mu.RLock()
-	expected := manager.auths[auth.ID]
+	expected := manager.credentials.records[auth.ID]
 	baseline := expected.Clone()
 	manager.mu.RUnlock()
 	updated := baseline.Clone()

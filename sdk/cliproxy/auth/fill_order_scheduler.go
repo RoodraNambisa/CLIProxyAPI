@@ -45,10 +45,8 @@ func (v *readyView) firstFillAvailable(policy func(*Auth) authRequestLimitPolicy
 	}
 	return nil, blocked
 }
-func pickMixedOrderedFillHead(providers []string, shards []*modelScheduler, priority int, policy func(*Auth) authRequestLimitPolicy, l *authRequestWindowLimiter, membership, predicate func(*scheduledAuth) bool) (*Auth, string, bool, authRequestLimitBlock) {
-	allowed := func(e *scheduledAuth) bool {
-		return (membership == nil || membership(e)) && (predicate == nil || predicate(e))
-	}
+func pickMixedOrderedFillHead(providers []string, shards []*modelScheduler, priority int, rules candidateRules, l *authRequestWindowLimiter) (*Auth, string, bool, authRequestLimitBlock) {
+	policy, allowed := rules.policy, rules.allowed
 	var blocked authRequestLimitBlock
 	for {
 		var chosen *scheduledAuth
@@ -195,11 +193,11 @@ func (v *readyView) firstFillGroupAvailable(policy func(*Auth) authRequestLimitP
 // Realtime transports share a model shard but have different eligible members.
 // Project selection also supplies its per-key model and delegation policy.
 // Capacity and attempted credentials must not change the fixed group boundaries.
-func realtimeFillMember(format translator.Format, model string, allowed []func(*Auth) bool) func(*scheduledAuth) bool {
+func realtimeFillMember(models protocolModels, format translator.Format, model string, allowed []func(*Auth) bool) func(*scheduledAuth) bool {
 	switch format {
 	case codexWebRTC, codexWebSocket, openAILiveFormat, translator.FormatCodexLive:
 		return func(e *scheduledAuth) bool {
-			return credentialSupportsModelFormat(e.auth, format, model) &&
+			return credentialSupportsModelFormat(models, e.auth, format, model) &&
 				(format != openAILiveFormat || len(allowed) == 0 || allowed[0] == nil || allowed[0](e.auth))
 		}
 	default:
@@ -210,12 +208,13 @@ func realtimeFillMember(format translator.Format, model string, allowed []func(*
 // Find the first group with capacity using ordered heads. Binary searches locate
 // its ordinal across providers; only that group's members are merged, never the
 // complete credential pool. Group boundaries are stable across capacity changes.
-func pickOrderedFillGroup(providers []string, shards []*modelScheduler, priority int, ws bool, width, rpmLimit int, rpm *fillFirstMinuteLimiter, policy func(*Auth) authRequestLimitPolicy, l *authRequestWindowLimiter, membership, predicate func(*scheduledAuth) bool, groupMember ...func(*scheduledAuth) bool) (*Auth, string, bool, authRequestLimitBlock) {
-	width = normalizeFillFirstRangeValue(width)
-	rpmLimit = normalizeFillFirstPerAuthRPMValue(rpmLimit)
+func pickOrderedFillGroup(providers []string, shards []*modelScheduler, priority int, ws bool, tier tierSelection, rules candidateRules, limits selectionLimiters) (*Auth, string, bool, authRequestLimitBlock) {
+	width := normalizeFillFirstRangeValue(tier.width)
+	rpmLimit := normalizeFillFirstPerAuthRPMValue(tier.rpm)
+	rpm, policy, l := limits.rpm, rules.policy, limits.requests
 	var member func(*scheduledAuth) bool
-	if width > 1 && len(groupMember) > 0 {
-		member = groupMember[0]
+	if width > 1 {
+		member = rules.groupMember
 	}
 	views := make([]*readyView, len(shards))
 	members := make([][]*scheduledAuth, len(shards))
@@ -234,9 +233,7 @@ func pickOrderedFillGroup(providers []string, shards []*modelScheduler, priority
 			}
 		}
 	}
-	allowed := func(e *scheduledAuth) bool {
-		return (membership == nil || membership(e)) && (predicate == nil || predicate(e))
-	}
+	allowed := rules.allowed
 	var blocked authRequestLimitBlock
 	rpmLimited := false
 	for {
@@ -311,7 +308,7 @@ func pickOrderedFillGroup(providers []string, shards []*modelScheduler, priority
 				continue
 			}
 			remaining--
-			if e.state != scheduledStateReady || !allowed(e) {
+			if e.state != scheduledStateReady || (allowed != nil && !allowed(e)) {
 				continue
 			}
 			selectionRuntime.candidates.Add(1)

@@ -31,9 +31,9 @@ func (executor *loginProxyConfigUpdateTestExecutor) UpdateConfig(cfg *config.Con
 
 func TestGetChatGPTWebLoginProxyReturnsCompleteTemplateWithoutCaching(t *testing.T) {
 	const template = "http://session-{12}:plain-secret@proxy.example:59999"
-	handler := &Handler{cfg: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{
+	handler := &Handler{settings: configurationStore{draft: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{
 		LoginProxy: config.ChatGPTWebLoginProxyConfig{Enabled: true, URLTemplate: template},
-	}}}
+	}}}}
 	ctx, recorder := newChatGPTWebLoginProxyRequest(http.MethodGet, "")
 	handler.GetChatGPTWebLoginProxy(ctx)
 
@@ -72,7 +72,7 @@ func TestPutChatGPTWebLoginProxyPersistsAndHotReloads(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d: %s", recorder.Code, recorder.Body.String())
 	}
-	resolved := handler.cfg.ChatGPTWeb.LoginProxy.Resolved()
+	resolved := handler.settings.draft.ChatGPTWeb.LoginProxy.Resolved()
 	if !resolved.Enabled || resolved.RotateOnRetry || resolved.RequestAttempts != 4 ||
 		resolved.FlowAttempts != 3 || resolved.RetryDelayMilliseconds != 0 ||
 		resolved.AcquisitionTimeoutSeconds != 120 {
@@ -126,7 +126,7 @@ func TestPatchChatGPTWebLoginProxyIsStrictAndPreservesOtherFields(t *testing.T) 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("PATCH status = %d: %s", recorder.Code, recorder.Body.String())
 	}
-	resolved := handler.cfg.ChatGPTWeb.LoginProxy.Resolved()
+	resolved := handler.settings.draft.ChatGPTWeb.LoginProxy.Resolved()
 	if resolved.RequestAttempts != 2 || resolved.FlowAttempts != 3 || resolved.URLTemplate != initial.URLTemplate {
 		t.Fatalf("PATCH replaced unsubmitted values: %#v", resolved)
 	}
@@ -153,16 +153,15 @@ func TestPatchChatGPTWebLoginProxyIsStrictAndPreservesOtherFields(t *testing.T) 
 func TestChatGPTWebLoginProxyRollsBackAfterPersistFailure(t *testing.T) {
 	initial := config.ChatGPTWebLoginProxyConfig{URLTemplate: "http://user:secret@proxy.example:8080"}
 	handler := &Handler{
-		cfg:            &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{LoginProxy: initial}},
-		configFilePath: filepath.Join(t.TempDir(), "missing", "config.yaml"),
+		settings: configurationStore{draft: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{LoginProxy: initial}}, path: filepath.Join(t.TempDir(), "missing", "config.yaml")},
 	}
 	ctx, recorder := newChatGPTWebLoginProxyRequest(http.MethodPatch, `{"request-attempts":4}`)
 	handler.PatchChatGPTWebLoginProxy(ctx)
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("PATCH status = %d, want 500: %s", recorder.Code, recorder.Body.String())
 	}
-	if handler.cfg.ChatGPTWeb.LoginProxy.Resolved().RequestAttempts != 3 {
-		t.Fatalf("in-memory config was not rolled back: %#v", handler.cfg.ChatGPTWeb.LoginProxy.Resolved())
+	if handler.settings.draft.ChatGPTWeb.LoginProxy.Resolved().RequestAttempts != 3 {
+		t.Fatalf("in-memory config was not rolled back: %#v", handler.settings.draft.ChatGPTWeb.LoginProxy.Resolved())
 	}
 }
 
@@ -227,7 +226,7 @@ func newPersistedChatGPTWebLoginProxyHandler(t *testing.T, loginProxy config.Cha
 	t.Helper()
 	configPath := writeTestConfigFile(t)
 	cfg := &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{LoginProxy: loginProxy}}
-	return &Handler{cfg: cfg, configFilePath: configPath}, configPath
+	return &Handler{settings: configurationStore{draft: cfg, path: configPath}}, configPath
 }
 
 func newChatGPTWebLoginProxyRequest(method, body string) (*gin.Context, *httptest.ResponseRecorder) {

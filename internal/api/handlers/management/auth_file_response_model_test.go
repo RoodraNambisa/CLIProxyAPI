@@ -21,7 +21,7 @@ func TestAuthFileResponseModelRewriteDetails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: cfg, authManager: m}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: m}
 	for _, tc := range []struct {
 		name   string
 		status int

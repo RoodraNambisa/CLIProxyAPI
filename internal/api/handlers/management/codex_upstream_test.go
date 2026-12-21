@@ -89,7 +89,7 @@ func TestCodexBaseURLCredentialPatchPersistsAndClears(t *testing.T) {
 func TestCodexBaseURLRejectsInvalidImport(t *testing.T) {
 	h := NewHandlerWithoutConfigFilePath(&config.Config{}, nil)
 	for _, raw := range []string{`"file:///tmp/socket"`, `42`, `"https://user:secret@example.test"`, `"https://example.test?token=secret"`} {
-		if _, err := h.buildAuthFromFileData(filepath.Join(t.TempDir(), "codex.json"), []byte(`{"type":"codex","base_url":`+raw+`}`)); err == nil {
+		if _, err := h.credentialOperation().buildAuthFromFileData(filepath.Join(t.TempDir(), "codex.json"), []byte(`{"type":"codex","base_url":`+raw+`}`)); err == nil {
 			t.Fatal("invalid import accepted")
 		}
 	}

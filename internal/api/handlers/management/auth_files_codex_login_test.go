@@ -31,7 +31,7 @@ func completeFixtureLogin(t *testing.T, h *Handler, target bool, bundle *codex.C
 		t.Cleanup(func() { CompleteOAuthSession(state) })
 	}
 	submitRecovery(t, h, state, "fixture", 200)
-	h.cleanupWG.Wait()
+	h.lifetime.workers.Wait()
 	return recoveryStatus(t, h, state)
 }
 

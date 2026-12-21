@@ -82,7 +82,7 @@ func TestDeleteAuthFileRetainsLinkedCodexSourceAndRestoreReactivatesIt(t *testin
 
 func TestDeleteAuthFilesWithDependenciesRejectsNilHandler(t *testing.T) {
 	var h *Handler
-	result := h.deleteAuthFilesWithDependencies(t.Context(), nil, "", "", []string{"auth.json"}, false, false)
+	result := h.credentialOperation().deleteAuthFilesWithDependencies(t.Context(), nil, "", "", []string{"auth.json"}, false, false)
 	if len(result.failed) != 1 {
 		t.Fatalf("failed = %#v, want one failure", result.failed)
 	}
@@ -216,7 +216,7 @@ func TestCleanupRetainedCodexSourceUsesServiceHook(t *testing.T) {
 		return []string{"codex-source.json"}, nil
 	})
 
-	h.cleanupRetainedCodexSource(ctx, "uid-a")
+	h.credentialOperation().cleanupRetainedCodexSource(ctx, "uid-a")
 	if called != 1 {
 		t.Fatalf("dependency reconcile hook calls = %d, want 1", called)
 	}
@@ -395,7 +395,7 @@ func TestDeleteStandaloneChatGPTWebRejectsConcurrentDependencyChange(t *testing.
 	}
 	defer closeManagedAuthRoot(root)
 	operation := &authDependencyDeleteContext{
-		h:                 h,
+		files:             h.credentialOperation(),
 		ctx:               t.Context(),
 		root:              root,
 		lexicalAuthDir:    lexicalAuthDir,

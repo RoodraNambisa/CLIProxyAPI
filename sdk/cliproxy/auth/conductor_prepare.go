@@ -56,7 +56,7 @@ func (m *Manager) prepareRequestAuth(ctx context.Context, executor ProviderExecu
 	if scoped, ok := preparer.(interface{ RequestAuthPreparationScope() string }); ok {
 		flightKey += "\x00" + scoped.RequestAuthPreparationScope()
 	}
-	resultChannel := m.requestPrepareFlights.DoChan(flightKey, func() (any, error) {
+	resultChannel := m.refresh.prepare.DoChan(flightKey, func() (any, error) {
 		workerCtx := context.WithoutCancel(ctx)
 		if provider == "chatgpt-web" {
 			releaseFlight, errFlight := m.beginRequestRefreshFlight()
@@ -67,7 +67,7 @@ func (m *Manager) prepareRequestAuth(ctx context.Context, executor ProviderExecu
 			var cancelWorker context.CancelFunc
 			workerCtx, cancelWorker = context.WithTimeout(workerCtx, chatGPTWebRefreshFlightTimeout)
 			defer cancelWorker()
-			reservation, errReserve := m.refreshPersistence.Load().acquireContext(
+			reservation, errReserve := m.refresh.persistence.Load().acquireContext(
 				workerCtx,
 				RefreshPersistencePrioritySession,
 				auth.ID,
@@ -115,7 +115,7 @@ func (m *Manager) prepareRequestAuthSynchronized(ctx context.Context, executor P
 		return preparer.PrepareRequestAuth(ctx, auth.Clone())
 	}
 	lockIDs := authRequestRefreshLockIDs(auth, id)
-	lockedCtx, releaseLocks, errLock := m.lockCredentialRefreshesContext(ctx, lockIDs)
+	lockedCtx, releaseLocks, errLock := m.refresh.keys.lock(ctx, lockIDs)
 	if errLock != nil {
 		return auth, errLock
 	}
@@ -123,7 +123,7 @@ func (m *Manager) prepareRequestAuthSynchronized(ctx context.Context, executor P
 	ctx = lockedCtx
 
 	m.mu.RLock()
-	current := m.auths[id]
+	current := m.credentials.get(id)
 	if !requestPreparationMatchesCurrent(current, auth) {
 		if agentIdentityTaskAlreadyAdvanced(current, auth) || metaMintAlreadyInstalled(current, auth) {
 			target := current.Clone()
@@ -221,7 +221,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	defer releasePersist()
 
 	m.mu.Lock()
-	current := m.auths[id]
+	current := m.credentials.get(id)
 	if !preparedRequestAuthMatchesCurrent(current, expected, allowRuntimeMetadataChanges) || !m.codexRefreshCurrentLocked(ctx, current, expected) {
 		m.mu.Unlock()
 		return nil, runtimeAuthInstanceRetiredError()
@@ -276,7 +276,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 		candidate.LastError = cloneError(updated.LastError)
 	}
 	normalizeChatGPTWebDependencyState(candidate)
-	if chatGPTWebRegistrationEmail(candidate) != "" && m.chatGPTWebCredentialConflictLocked(id, candidate) {
+	if chatGPTWebRegistrationEmail(candidate) != "" && m.credentials.chatGPTWebCredentialConflictLocked(id, candidate) {
 		m.mu.Unlock()
 		return nil, ErrChatGPTWebEmailAlreadyExists
 	}
@@ -296,7 +296,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 	}
 
 	m.mu.Lock()
-	current = m.auths[id]
+	current = m.credentials.get(id)
 	if !preparedRequestAuthMatchesCurrent(current, expected, allowRuntimeMetadataChanges) || !m.codexRefreshCurrentLocked(ctx, current, expected) {
 		m.mu.Unlock()
 		return nil, runtimeAuthInstanceRetiredError()
@@ -315,7 +315,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 		m.beginAuthInstanceCleanupLocked(id)
 		replaced = current.Clone()
 		candidate.instanceID = uuid.NewString()
-		candidate.instanceState = &authInstanceState{}
+		candidate.instanceState = &authInstanceState{imageCatalog: m.models}
 		candidate.instanceState.bindExecutorOwner(m.executors[executorKeyFromAuth(candidate)])
 		candidate.requestRefreshFamilyID = uuid.NewString()
 	} else {
@@ -354,11 +354,11 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 		}
 		hookAuth := installed.Clone()
 		go m.finishAuthSessionCleanup(id, replaced, cleanupReason, func() {
-			if m.authInstallationCurrent(installedAuth) {
+			if m.readCredentials().authInstallationCurrent(installedAuth) {
 				m.Hook().OnAuthUpdated(hookCtx, hookAuth.Clone())
 			}
 		})
-	} else if m.authInstallationCurrent(installedAuth) {
+	} else if m.readCredentials().authInstallationCurrent(installedAuth) {
 		m.Hook().OnAuthUpdated(withoutChatGPTWebCredentialUpdateMarkers(ctx), installed.Clone())
 	}
 	return installed, nil

@@ -164,7 +164,7 @@ func (m *Manager) beginCloseExecutors() <-chan struct{} {
 	if m.admission != nil {
 		m.admission.Close()
 	}
-	m.producers.seal()
+	m.outcomes.producers.seal()
 	life.phase = executorsClosing
 	life.done = make(chan struct{})
 	m.mu.RLock()
@@ -191,12 +191,12 @@ func (m *Manager) closeExecutors(executors []ProviderExecutor) {
 		}
 	}
 	life.waitRetirements()
-	m.producers.drain()
-	if m.resultPersistence != nil {
-		m.resultPersistence.close()
+	m.outcomes.producers.drain()
+	if m.outcomes.writer != nil {
+		m.outcomes.writer.close()
 	}
-	m.refreshPersistence.Load().close()
-	m.closeRoundTripperProvider()
+	m.refresh.persistence.Load().close()
+	m.transports.close()
 	life.finish(closeErr)
 }
 

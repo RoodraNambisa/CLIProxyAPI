@@ -33,14 +33,14 @@ func (h *Handler) PatchProxyIP(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid proxy IP settings"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.cfg == nil {
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if h.settings.draft == nil {
 		c.JSON(503, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	candidate := h.cfg.EffectiveProxyIP()
-	region := h.cfg.ProxyRegion
+	candidate := h.settings.draft.EffectiveProxyIP()
+	region := h.settings.draft.ProxyRegion
 	if raw, ok := fields["proxy-region"]; ok {
 		if err := strictRegionJSON(raw, &region); err != nil {
 			c.JSON(400, gin.H{"error": err.Error()})
@@ -53,7 +53,7 @@ func (h *Handler) PatchProxyIP(c *gin.Context) {
 		delete(fields, "proxy-region")
 	}
 
-	health := h.cfg.EffectiveProxyHealthCheck()
+	health := h.settings.draft.EffectiveProxyHealthCheck()
 	for _, key := range []string{"temporary-route-check-interval-seconds", "temporary-route-cache-size"} {
 		if raw, ok := fields[key]; ok {
 			value, err := decodeSentinelInt(raw)
@@ -85,16 +85,16 @@ func (h *Handler) PatchProxyIP(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	previousRegion := h.cfg.ProxyRegion
-	h.cfg.ProxyRegion = region
-	previous := h.cfg.ProxyIP
-	previousHealth := h.cfg.ProxyHealthCheck
-	h.cfg.ProxyHealthCheck = health
-	h.cfg.ProxyIP = &candidate
+	previousRegion := h.settings.draft.ProxyRegion
+	h.settings.draft.ProxyRegion = region
+	previous := h.settings.draft.ProxyIP
+	previousHealth := h.settings.draft.ProxyHealthCheck
+	h.settings.draft.ProxyHealthCheck = health
+	h.settings.draft.ProxyIP = &candidate
 	if !h.persistLocked(c) {
-		h.cfg.ProxyIP = previous
-		h.cfg.ProxyRegion = previousRegion
-		h.cfg.ProxyHealthCheck = previousHealth
+		h.settings.draft.ProxyIP = previous
+		h.settings.draft.ProxyRegion = previousRegion
+		h.settings.draft.ProxyHealthCheck = previousHealth
 	}
 }
 func (h *Handler) GetProxyIPStatus(c *gin.Context) {
@@ -206,13 +206,13 @@ func (h *Handler) PatchCodexTimeContext(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid time context configuration"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.cfg == nil {
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if h.settings.draft == nil {
 		c.JSON(503, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	candidate := h.cfg.Codex.TimeContext
+	candidate := h.settings.draft.Codex.TimeContext
 	b, _ := json.Marshal(fields)
 	if err := strictRegionJSON(b, &candidate); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
@@ -226,10 +226,10 @@ func (h *Handler) PatchCodexTimeContext(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	previous := h.cfg.Codex.TimeContext
-	h.cfg.Codex.TimeContext = candidate
+	previous := h.settings.draft.Codex.TimeContext
+	h.settings.draft.Codex.TimeContext = candidate
 	if !h.persistLocked(c) {
-		h.cfg.Codex.TimeContext = previous
+		h.settings.draft.Codex.TimeContext = previous
 	}
 }
 func strictRegionJSON(data []byte, target any) error {

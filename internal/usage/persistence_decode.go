@@ -180,7 +180,7 @@ func decodeStatisticsFile(ctx context.Context, file *os.File, stats *RequestStat
 	}
 	if probe.Kind == "header" {
 		if markPersisted && len(probe.ConsumedPending) == 64 {
-			stats.consumedPending = probe.ConsumedPending
+			stats.history.consumedPending = probe.ConsumedPending
 		}
 		var header statisticsStreamEnvelope
 		if err := json.Unmarshal(first, &header); err != nil {
@@ -508,14 +508,14 @@ func PrepareRequestStatisticsWithPolicy(ctx context.Context, path string, policy
 		return false, PreparedStatisticsRestore{}, result, errDigest
 	}
 	defer func() { _ = pending.Close() }()
-	if prepared.consumedPending == digest {
+	if prepared.history.consumedPending == digest {
 		return loaded, preparation, result, nil
 	}
 	pendingVersion, pendingResult, errPending := decodeStatisticsFile(ctx, pending, prepared, cutoff, false, nil)
 	if errPending != nil {
 		return false, PreparedStatisticsRestore{}, result, errPending
 	}
-	prepared.consumedPending = digest
+	prepared.history.consumedPending = digest
 	result.Added += pendingResult.Added
 	result.Skipped += pendingResult.Skipped
 	if pendingVersion < previousStreamVersion {

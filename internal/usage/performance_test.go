@@ -80,13 +80,13 @@ func TestSharedTimingSampleAcrossBucketsAndRebuild(t *testing.T) {
 	want := performanceTotals{LatencySamples: 2, TotalLatencyMs: 1800, TPSSamples: 1, TPSOutputTokens: 60, TPSDurationMs: 900}
 	check := func(phase string) {
 		t.Helper()
-		client, auth := stats.apis["client"], stats.auths["auth"]
+		client, auth := stats.window.apis["client"], stats.window.auths["auth"]
 		if client.Timing != want || client.Models["model"].Timing != want || auth.Timing != want ||
-			auth.Models["model"].Timing != want || stats.sources["source"].Timing != want || stats.models["model"].Timing != want {
+			auth.Models["model"].Timing != want || stats.window.sources["source"].Timing != want || stats.window.models["model"].Timing != want {
 			t.Fatalf("%s: lifetime projections disagree with the input sample", phase)
 		}
 		for step, series := range map[time.Duration]map[int64]*usageAggregateBucket{
-			time.Minute: stats.minuteBuckets, time.Hour: stats.hourBuckets, 24 * time.Hour: stats.dayBuckets,
+			time.Minute: stats.window.timeline.minutes, time.Hour: stats.window.timeline.hours, 24 * time.Hour: stats.window.timeline.days,
 		} {
 			b := series[truncateAggregateTime(now, step).Unix()]
 			if b == nil || b.Total.Timing != want || b.APIModels["client"]["model"].Timing != want ||

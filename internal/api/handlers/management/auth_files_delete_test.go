@@ -218,7 +218,7 @@ func TestDeleteAuthFileFallbackSerializesConcurrentUpload(t *testing.T) {
 	}
 	deleted := make(chan deleteResult, 1)
 	go func() {
-		_, status, errDelete := h.deleteAuthFileByName(t.Context(), fileName)
+		_, status, errDelete := h.credentialOperation().deleteAuthFileByName(t.Context(), fileName)
 		deleted <- deleteResult{status: status, err: errDelete}
 	}()
 	select {
@@ -229,7 +229,7 @@ func TestDeleteAuthFileFallbackSerializesConcurrentUpload(t *testing.T) {
 
 	replacement := []byte(`{"type":"codex","access_token":"replacement"}`)
 	uploaded := make(chan error, 1)
-	go func() { uploaded <- h.writeAuthFile(t.Context(), fileName, replacement) }()
+	go func() { uploaded <- h.credentialOperation().writeAuthFile(t.Context(), fileName, replacement) }()
 	select {
 	case errUpload := <-uploaded:
 		t.Fatalf("upload bypassed fallback deletion lock: %v", errUpload)
@@ -277,7 +277,7 @@ func TestDeleteAuthFileFallbackPreservesExternalReplacement(t *testing.T) {
 	}
 	deleted := make(chan deleteResult, 1)
 	go func() {
-		_, status, errDelete := h.deleteAuthFileByName(t.Context(), fileName)
+		_, status, errDelete := h.credentialOperation().deleteAuthFileByName(t.Context(), fileName)
 		deleted <- deleteResult{status: status, err: errDelete}
 	}()
 	select {
@@ -1153,7 +1153,7 @@ func TestDeleteAuthFile_LocalStoreUsesOpenedRootSnapshot(t *testing.T) {
 	store.SetBaseDir(authDirB)
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDirB}, coreauth.NewManager(nil, nil, nil))
 	h.tokenStore = store
-	deletedName, status, errDelete := h.deleteAuthFileByNameAtRoot(t.Context(), root, authDirA, authDirA, fileName)
+	deletedName, status, errDelete := h.credentialOperation().deleteAuthFileByNameAtRoot(t.Context(), root, authDirA, authDirA, fileName)
 	if errDelete != nil || status != http.StatusOK {
 		t.Fatalf("delete = (%q, %d, %v), want success", deletedName, status, errDelete)
 	}
@@ -1223,7 +1223,7 @@ func TestDeleteAuthFile_RemovesFileNameOnlyRuntimeAuth(t *testing.T) {
 	}
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, manager)
 	h.tokenStore = &memoryAuthStore{}
-	if found := h.findManagedFileAuth(fileName); found == nil || found.ID != "custom-filename-only" {
+	if found := h.credentialOperation().findManagedFileAuth(fileName); found == nil || found.ID != "custom-filename-only" {
 		t.Fatalf("findManagedFileAuth() = %#v", found)
 	}
 
@@ -1348,7 +1348,7 @@ func TestDeleteOrdinaryAuthUsesPathIndexWithTenThousandCredentials(t *testing.T)
 		t.Fatal(errRoot)
 	}
 	allocations := testing.AllocsPerRun(5, func() {
-		auth := h.managedAuthForNameAtRoot(root, lexicalAuthDir, resolvedAuthDir, targetName)
+		auth := h.credentialOperation().managedAuthForNameAtRoot(root, lexicalAuthDir, resolvedAuthDir, targetName)
 		if auth == nil || auth.ID != targetName {
 			t.Fatalf("indexed auth = %#v", auth)
 		}

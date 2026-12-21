@@ -536,11 +536,11 @@ func TestBillingWindowReleasesSparseMaps(t *testing.T) {
 		billing billingBuckets
 		missing map[archiveSeries]uint32
 	}
-	for i, b := range s.timeBucketsLocked(at) {
+	for i, b := range s.window.timeline.bucketsAtLocked(at) {
 		before[i].billing, before[i].missing = b.billing, b.missingTier
 	}
 	s.SetMemoryRetention(2, 0)
-	for i, b := range s.timeBucketsLocked(at) {
+	for i, b := range s.window.timeline.bucketsAtLocked(at) {
 		if len(b.billing) != 1 || len(b.missingTier) != 1 {
 			t.Fatalf("bucket %d retained %d known and %d missing tiers", i, len(b.billing), len(b.missingTier))
 		}

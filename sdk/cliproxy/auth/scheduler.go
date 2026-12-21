@@ -29,6 +29,7 @@ const (
 
 // authScheduler keeps the incremental provider/model scheduling state used by Manager.
 type authScheduler struct {
+	models                    schedulingModels
 	globalConcurrency         int
 	priorityConcurrency       map[int]int
 	mu                        sync.RWMutex
@@ -60,6 +61,7 @@ type authScheduler struct {
 
 // providerScheduler stores auth metadata and model shards for a single provider.
 type providerScheduler struct {
+	membership  modelMembership
 	mu          sync.Mutex
 	providerKey string
 	auths       map[string]*scheduledAuthMeta
@@ -146,8 +148,9 @@ func restoreReadyViewCursors(view *readyView, state readyViewCursorState) {
 }
 
 // newAuthScheduler constructs an empty scheduler configured for the supplied selector strategy.
-func newAuthScheduler(selector Selector) *authScheduler {
+func newAuthScheduler(models schedulingModels, selector Selector) *authScheduler {
 	return &authScheduler{
+		models:                    models,
 		strategy:                  selectorStrategy(selector),
 		globalFillFirstRange:      fillFirstRangeFromSelector(selector),
 		globalFillFirstPerAuthRPM: 0,
@@ -208,7 +211,7 @@ func (s *authScheduler) upsertAuth(auth *Auth) {
 }
 
 // upsertAuthState incrementally synchronizes auth runtime state without
-// rebuilding the registered supported model set from the global registry.
+// rebuilding the registered supported model set from the scheduler registry.
 func (s *authScheduler) upsertAuthState(auth *Auth) {
 	s.upsertAuthWithModelRefresh(auth, false)
 }

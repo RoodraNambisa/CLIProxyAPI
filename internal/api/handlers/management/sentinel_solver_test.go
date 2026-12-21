@@ -29,7 +29,7 @@ func TestPatchSentinelSolverIgnoresRetiredListenerSettings(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg.SentinelSolver = sentinelconfig.Server{Enabled: true, AccessPath: "/original", APIKeys: []string{"fixture"}}
-			handler := &Handler{cfg: cfg, configFilePath: path}
+			handler := &Handler{settings: configurationStore{draft: cfg, path: path}}
 			out := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(out)
 			ctx.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/sentinel-solver", strings.NewReader(test.body))

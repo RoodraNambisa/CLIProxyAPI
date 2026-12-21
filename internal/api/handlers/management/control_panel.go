@@ -24,7 +24,7 @@ func (h *Handler) GetControlPanelUpdate(c *gin.Context) {
 	}
 	status := managementasset.CheckManagementHTMLStatus(
 		c.Request.Context(),
-		managementasset.StaticDir(h.configFilePath),
+		managementasset.StaticDir(h.settings.path),
 		cfg.ProxyURL,
 		cfg.RemoteManagement.PanelGitHubRepository,
 	)
@@ -50,7 +50,7 @@ func (h *Handler) PostControlPanelUpdate(c *gin.Context) {
 	}
 	status := managementasset.UpdateManagementHTML(
 		c.Request.Context(),
-		managementasset.StaticDir(h.configFilePath),
+		managementasset.StaticDir(h.settings.path),
 		cfg.ProxyURL,
 		cfg.RemoteManagement.PanelGitHubRepository,
 		true,

@@ -14,11 +14,11 @@ import (
 
 func TestCredentialRequestRetryInvalidReplacementDoesNotPersistOrPublish(t *testing.T) {
 	one := 1
-	h := &Handler{cfg: &config.Config{CodexKey: []config.CodexKey{{APIKey: "original", BaseURL: "https://example.test", RequestRetry: &one}}}, configFilePath: writeTestConfigFile(t)}
-	if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); err != nil {
+	h := &Handler{settings: configurationStore{draft: &config.Config{CodexKey: []config.CodexKey{{APIKey: "original", BaseURL: "https://example.test", RequestRetry: &one}}}, path: writeTestConfigFile(t)}}
+	if err := config.SaveConfigPreserveComments(h.settings.path, h.settings.draft); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadFile(h.configFilePath)
+	before, err := os.ReadFile(h.settings.path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,8 +31,8 @@ func TestCredentialRequestRetryInvalidReplacementDoesNotPersistOrPublish(t *test
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPut, "/codex-api-key", strings.NewReader(`[{"api-key":"replacement","base-url":"https://example.test","request-retry":2147483648}]`))
 	h.PutCodexKeys(c)
-	after, err := os.ReadFile(h.configFilePath)
-	if err != nil || recorder.Code != http.StatusBadRequest || string(before) != string(after) || calls != 0 || h.cfg.CodexKey[0].APIKey != "original" || *h.cfg.CodexKey[0].RequestRetry != 1 {
+	after, err := os.ReadFile(h.settings.path)
+	if err != nil || recorder.Code != http.StatusBadRequest || string(before) != string(after) || calls != 0 || h.settings.draft.CodexKey[0].APIKey != "original" || *h.settings.draft.CodexKey[0].RequestRetry != 1 {
 		t.Fatalf("invalid replacement changed state or response: status=%d callbacks=%d", recorder.Code, calls)
 	}
 }

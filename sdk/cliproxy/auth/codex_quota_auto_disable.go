@@ -139,7 +139,7 @@ func (m *Manager) applyCodexQuotaAutoDisable(ctx context.Context, policy config.
 	}
 	// Most observations do not cross a threshold and need no persistence lock.
 	m.mu.RLock()
-	match := codexQuotaDisableMatchForAuth(policy, m.auths[authID], *main, observation.Signals)
+	match := codexQuotaDisableMatchForAuth(policy, m.credentials.get(authID), *main, observation.Signals)
 	m.mu.RUnlock()
 	if match == nil {
 		return
@@ -155,8 +155,8 @@ func (m *Manager) applyCodexQuotaAutoDisable(ctx context.Context, policy config.
 	}
 	defer unlock()
 	m.mu.Lock()
-	auth := m.auths[authID]
-	if auth == nil || auth.instanceID != instanceID || auth.RuntimeInstanceRetired() || m.sessionCleanupPendingLocked(authID) {
+	auth := m.credentials.get(authID)
+	if auth == nil || auth.instanceID != instanceID || auth.RuntimeInstanceRetired() || m.credentials.sessionCleanupPendingLocked(authID) {
 		m.mu.Unlock()
 		return
 	}
@@ -200,7 +200,7 @@ func (m *Manager) applyCodexQuotaAutoDisable(ctx context.Context, policy config.
 	}
 	auth.Metadata["disabled"] = true
 	auth.Metadata[codexQuotaDisableReasonKey] = reason
-	m.updateManagementAuthCatalogLocked(auth)
+	m.credentials.updateManagementAuthCatalogLocked(auth)
 	snapshot := auth.Clone()
 	m.mu.Unlock()
 	m.upsertCurrentResultAuthState(snapshot)

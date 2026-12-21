@@ -36,13 +36,6 @@ type authRequestRefreshLock struct {
 	waiters     map[string]int
 }
 
-type authRequestRefreshLocksContextKey struct{}
-
-type authRequestRefreshLocksContext struct {
-	manager *Manager
-	locks   map[string]*authRequestRefreshLock
-}
-
 func authRequestRefreshLockIDs(auth *Auth, fallbackID string) []string {
 	unique := make(map[string]struct{}, 2)
 	if id := strings.TrimSpace(fallbackID); id != "" {
@@ -154,7 +147,7 @@ func (m *Manager) recoverUnauthorizedAuth(ctx context.Context, executor Provider
 		key += "\x00" + taskID
 	}
 	workerCtx := context.WithoutCancel(ctx)
-	resultChannel := m.requestPrepareFlights.DoChan(key, func() (any, error) {
+	resultChannel := m.refresh.prepare.DoChan(key, func() (any, error) {
 		return m.recoverUnauthorizedAuthSynchronized(workerCtx, executor, recoverer, auth, execErr)
 	})
 	select {
@@ -176,7 +169,7 @@ func (m *Manager) recoverUnauthorizedAuthSynchronized(ctx context.Context, execu
 	if auth == nil || strings.TrimSpace(auth.ID) == "" {
 		return recoverer.RecoverUnauthorized(ctx, auth)
 	}
-	lockedCtx, releaseLocks, errLock := m.lockCredentialRefreshesContext(ctx, authRequestRefreshLockIDs(auth, auth.ID))
+	lockedCtx, releaseLocks, errLock := m.refresh.keys.lock(ctx, authRequestRefreshLockIDs(auth, auth.ID))
 	if errLock != nil {
 		return auth, errLock
 	}
@@ -184,7 +177,7 @@ func (m *Manager) recoverUnauthorizedAuthSynchronized(ctx context.Context, execu
 	ctx = lockedCtx
 
 	m.mu.RLock()
-	current := m.auths[auth.ID]
+	current := m.credentials.get(auth.ID)
 	if !requestPreparationMatchesCurrent(current, auth) {
 		if agentIdentityTaskAlreadyAdvanced(current, auth) {
 			target := current.Clone()
@@ -248,7 +241,7 @@ func refreshExecutorCredential(ctx context.Context, executor ProviderExecutor, a
 			auth.Metadata = make(map[string]any)
 		} else {
 			for key, value := range auth.Metadata {
-				auth.Metadata[key] = cloneCodexMetadataValue(value)
+				auth.Metadata[key] = cloneMetadataValue(value)
 			}
 		}
 		detachCodexRefreshStorage(auth)
@@ -331,41 +324,21 @@ func (m *Manager) startChatGPTWebRequestRefreshFlight(
 	} else {
 		key += "\x00maintenance"
 	}
-	m.chatGPTWebRefreshMu.Lock()
-	if active := m.chatGPTWebRefreshes[key]; active != nil {
-		if validateUnauthorized {
-			m.chatGPTWebRequestRefreshMetrics.deduplicated.Add(1)
-		}
-		m.chatGPTWebRefreshMu.Unlock()
-		return active, nil
-	}
-	releaseFlight, errFlight := m.beginRequestRefreshFlight()
-	if errFlight != nil {
-		m.chatGPTWebRefreshMu.Unlock()
-		return nil, errFlight
-	}
-	if m.chatGPTWebRefreshes == nil {
-		m.chatGPTWebRefreshes = make(map[string]*chatGPTWebRequestRefreshFlight)
-	}
-	flight := &chatGPTWebRequestRefreshFlight{done: make(chan struct{})}
-	m.chatGPTWebRefreshes[key] = flight
-	if validateUnauthorized {
-		m.chatGPTWebRequestRefreshMetrics.queued.Add(1)
-	}
 	scheduler := m.scheduler
-	if scheduler != nil {
-		scheduler.blockAuthRequestRefresh(id)
+	web := &m.refresh.web
+	flight, releaseFlight, errFlight := web.join(key, id, validateUnauthorized, &m.executorLife, scheduler)
+	if errFlight != nil || releaseFlight == nil {
+		return flight, errFlight
 	}
-	m.chatGPTWebRefreshMu.Unlock()
 
 	// Refresh tokens may rotate, so one shared worker per auth generation must
 	// finish applying its result even when every initiating request stops waiting.
 	go func() {
 		defer releaseFlight()
 		if validateUnauthorized {
-			m.chatGPTWebRequestRefreshMetrics.queued.Add(-1)
-			m.chatGPTWebRequestRefreshMetrics.running.Add(1)
-			defer m.chatGPTWebRequestRefreshMetrics.running.Add(-1)
+			web.metrics.queued.Add(-1)
+			web.metrics.running.Add(1)
+			defer web.metrics.running.Add(-1)
 		}
 		workerCtx, cancelWorker := context.WithTimeout(context.WithoutCancel(ctx), chatGPTWebRefreshFlightTimeout)
 		defer cancelWorker()
@@ -373,7 +346,7 @@ func (m *Manager) startChatGPTWebRequestRefreshFlight(
 			workerCtx = context.WithValue(workerCtx, chatGPTWebUnauthorizedRefreshContextKey{}, true)
 		}
 		refreshAttempted := false
-		reservation, errReserve := m.refreshPersistence.Load().acquireContext(
+		reservation, errReserve := m.refresh.persistence.Load().acquireContext(
 			workerCtx,
 			RefreshPersistencePrioritySession,
 			id,
@@ -388,15 +361,15 @@ func (m *Manager) startChatGPTWebRequestRefreshFlight(
 		}
 		if validateUnauthorized {
 			if flight.result.Err == nil {
-				m.chatGPTWebRequestRefreshMetrics.succeeded.Add(1)
+				web.metrics.succeeded.Add(1)
 			} else {
-				m.chatGPTWebRequestRefreshMetrics.failed.Add(1)
-				m.chatGPTWebRequestRefreshMetrics.observeOutcome(chatGPTWebRequestRefreshOutcome(flight.result.Err))
+				web.metrics.failed.Add(1)
+				web.metrics.observeOutcome(chatGPTWebRequestRefreshOutcome(flight.result.Err))
 			}
 			backpressured := (!refreshAttempted && chatGPTWebRequestRefreshBackpressured(errReserve)) ||
 				chatGPTWebRequestRefreshPersistenceBackpressured(flight.result.Err)
 			if backpressured {
-				m.chatGPTWebRequestRefreshMetrics.backpressured.Add(1)
+				web.metrics.backpressured.Add(1)
 				m.markChatGPTWebUnauthorizedRefreshBackpressure(expected, failedAccessToken, flight.result.Err)
 			} else if refreshAttempted && flight.result.Err != nil && !errors.Is(flight.result.Err, context.Canceled) {
 				m.markChatGPTWebUnauthorizedRefreshFailure(expected, failedAccessToken)
@@ -406,7 +379,7 @@ func (m *Manager) startChatGPTWebRequestRefreshFlight(
 			if recovered, ok := flight.result.Val.(*Auth); ok && recovered != nil {
 				switch recovered.LifecycleState() {
 				case LifecycleStateDead:
-					m.chatGPTWebRequestRefreshMetrics.deadConfirmed.Add(1)
+					web.metrics.deadConfirmed.Add(1)
 				case LifecycleStateReloginPending:
 					m.mu.RLock()
 					executor := m.executors["chatgpt-web"]
@@ -418,11 +391,7 @@ func (m *Manager) startChatGPTWebRequestRefreshFlight(
 			}
 		}
 
-		m.chatGPTWebRefreshMu.Lock()
-		if m.chatGPTWebRefreshes[key] == flight {
-			delete(m.chatGPTWebRefreshes, key)
-		}
-		m.chatGPTWebRefreshMu.Unlock()
+		web.forget(key, flight)
 		if scheduler != nil {
 			current, _ := m.GetByID(id)
 			scheduler.unblockAuthRequestRefresh(id, current)
@@ -468,10 +437,10 @@ func (m *Manager) markChatGPTWebUnauthorizedRefreshBackpressure(expected *Auth, 
 		failure = cloneError(authErr)
 	}
 
-	unblockResult := m.lockResultMutation(expected.ID)
+	unblockResult := m.outcomes.lockMutation(expected.ID)
 	var snapshot *Auth
 	m.mu.Lock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if current != nil &&
 		runtimeMetadataMutationMatchesCurrent(current, expected) &&
 		current.LifecycleRefreshable() &&
@@ -485,12 +454,12 @@ func (m *Manager) markChatGPTWebUnauthorizedRefreshBackpressure(expected *Auth, 
 		current.NextRetryAfter = retryAt
 		current.NextRefreshAfter = retryAt
 		current.UpdatedAt = now
-		m.updateManagementAuthCatalogLocked(current)
+		m.credentials.updateManagementAuthCatalogLocked(current)
 		snapshot = current.Clone()
 	}
 	m.mu.Unlock()
-	if snapshot != nil && m.resultPersistence != nil && m.SupportsSourceConditionalSave() {
-		m.resultPersistence.enqueue(snapshot.ID)
+	if snapshot != nil && m.outcomes.writer != nil && m.SupportsSourceConditionalSave() {
+		m.outcomes.writer.enqueue(snapshot.ID)
 	}
 	unblockResult()
 	if snapshot == nil {
@@ -508,7 +477,7 @@ func (m *Manager) markChatGPTWebUnauthorizedRefreshFailure(expected *Auth, faile
 		return
 	}
 	m.mu.RLock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if current == nil ||
 		!runtimeMetadataMutationMatchesCurrent(current, expected) ||
 		!current.LifecycleRefreshable() ||
@@ -544,10 +513,10 @@ func (m *Manager) markChatGPTWebTerminalLifecycle(expected *Auth, lifecycle *cha
 	if status == 0 {
 		status = http.StatusForbidden
 	}
-	unlockResult := m.lockResultMutation(expected.ID)
+	unlockResult := m.outcomes.lockMutation(expected.ID)
 	var snapshot *Auth
 	m.mu.Lock()
-	current := m.auths[expected.ID]
+	current := m.credentials.get(expected.ID)
 	if runtimeMetadataMutationMatchesCurrent(current, expected) && isNativeChatGPTWebCredentialAuth(current) {
 		if current.Metadata == nil {
 			current.Metadata = make(map[string]any)
@@ -565,12 +534,12 @@ func (m *Manager) markChatGPTWebTerminalLifecycle(expected *Auth, lifecycle *cha
 		current.NextRefreshAfter = time.Time{}
 		current.UpdatedAt = now
 		applyLifecycleRuntimeState(current)
-		m.updateManagementAuthCatalogLocked(current)
+		m.credentials.updateManagementAuthCatalogLocked(current)
 		snapshot = current.Clone()
 	}
 	m.mu.Unlock()
-	if snapshot != nil && m.resultPersistence != nil && authSourceHash(snapshot) != "" && m.SupportsSourceConditionalSave() {
-		m.resultPersistence.enqueue(snapshot.ID)
+	if snapshot != nil && m.outcomes.writer != nil && authSourceHash(snapshot) != "" && m.SupportsSourceConditionalSave() {
+		m.outcomes.writer.enqueue(snapshot.ID)
 	}
 	unlockResult()
 	if snapshot == nil {

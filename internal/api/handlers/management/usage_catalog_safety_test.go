@@ -30,7 +30,7 @@ func catalogSafetyPage(t *testing.T, h *Handler, term, forbidden string) usage.D
 
 func TestUsageCatalogSafetyCredentialAndRetryLabels(t *testing.T) {
 	const key = "fixture-orchid-private-7788"
-	h := &Handler{usageStats: usage.NewRequestStatistics(), authManager: coreauth.NewManager(nil, nil, nil)}
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}, authManager: coreauth.NewManager(nil, nil, nil)}
 	t.Cleanup(h.authManager.TrafficController().Close)
 	ctx := coreauth.WithSkipPersist(t.Context())
 	auth, err := h.authManager.Register(ctx, &coreauth.Auth{
@@ -48,7 +48,7 @@ func TestUsageCatalogSafetyCredentialAndRetryLabels(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &attempts); err != nil || attempts.Len() != 2 {
 		t.Fatal("invalid synthetic history")
 	}
-	h.usageStats.Record(t.Context(), coreusage.Record{
+	h.usage.stats.Record(t.Context(), coreusage.Record{
 		Model: "retry-model", APIKey: "fixture-caller", AuthIndex: "aaaaaaaaaaaaaaaa", AttemptDetails: &attempts,
 	})
 	if page := catalogSafetyPage(t, h, "orchid-private", key); page.Total != 0 {
@@ -72,15 +72,15 @@ func TestUsageCatalogSafetyCredentialAndRetryLabels(t *testing.T) {
 
 func TestUsageCatalogSafetyAuxiliaryCaller(t *testing.T) {
 	const aux, active = "fixture-saffron-private@example.invalid", "fixture-current-alid"
-	h := &Handler{usageStats: usage.NewRequestStatistics()}
-	h.usageStats.Record(t.Context(), coreusage.Record{
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}}
+	h.usage.stats.Record(t.Context(), coreusage.Record{
 		APIKey: aux, Source: aux, Model: "aux-model", Auxiliary: true,
 	})
 	// Account-shaped text on another row must still be treated as a known key.
-	h.usageStats.Record(t.Context(), coreusage.Record{
+	h.usage.stats.Record(t.Context(), coreusage.Record{
 		APIKey: active, Source: aux, SourceIsAccount: true, Model: "primary-model",
 	})
-	labels, err := h.usageCallerLabelsContext(t.Context(), h.usageStats)
+	labels, err := h.usageCallerLabelsContext(t.Context(), h.usage.stats)
 	if err != nil || labels[aux] != "••••alid" || labels[active] != "••••alid" {
 		t.Fatal("expected masked labels without a phantom caller collision")
 	}

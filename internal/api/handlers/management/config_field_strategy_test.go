@@ -55,7 +55,7 @@ func TestConfigFieldRestoreExplicitNullStrategy(t *testing.T) {
 			restored := configFieldRequest(r, tc.method, tc.target, tc.body, tag)
 			requireConfigFieldStatus(t, restored, 200)
 			restoredTag := read("null")
-			raw, err := os.ReadFile(h.configFilePath)
+			raw, err := os.ReadFile(h.settings.path)
 			if err != nil || !bytes.HasSuffix(raw, []byte(configFieldTail)) || restoredTag != config.SourceETag(raw) || restoredTag != restored.Header().Get("ETag") || restoredTag == tag {
 				t.Fatal("invalid restored source, version or trailing document", err)
 			}
@@ -110,7 +110,7 @@ func TestConfigFieldStrategyNullScopeAndRollback(t *testing.T) {
 		return config.RuntimeApplyResult{Applied: true}, nil
 	})
 	requireConfigFieldStatus(t, configFieldRequest(r, "PUT", path, "null", tag), 500)
-	if raw, err := os.ReadFile(h.configFilePath); err != nil || string(raw) != source || calls != 2 || h.currentConfig().SourceETag != tag || h.currentConfig().Routing.Strategy != "random" {
+	if raw, err := os.ReadFile(h.settings.path); err != nil || string(raw) != source || calls != 2 || h.currentConfig().SourceETag != tag || h.currentConfig().Routing.Strategy != "random" {
 		t.Fatalf("restore rollback changed the source or runtime, callbacks=%d", calls)
 	}
 }

@@ -31,7 +31,7 @@ func TestCodexCookieManagementActionsAndCompatibility(t *testing.T) {
 		registry.GetGlobalRegistry().UnregisterClient(a.ID)
 	})
 	codexstate.Default.Sync(cfg.Codex.StateOverride, helps.ManagedStateModels(cfg, a))
-	h := &Handler{cfg: cfg, authManager: manager}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: manager}
 	action := func(op string) {
 		body, _ := json.Marshal(map[string]any{"name": a.FileName, "model": "alias", "action": op, "strategy": "cookie-only"})
 		w := httptest.NewRecorder()

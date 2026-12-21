@@ -148,7 +148,7 @@ func TestDetailSearchSnapshotAndIntersection(t *testing.T) {
 	if err != nil || first.Snapshot == "" || !first.HasMore || first.Total != 513 {
 		t.Fatalf("first page total=%d more=%t err=%v", first.Total, first.HasMore, err)
 	}
-	tail := s.newestAt
+	tail := s.window.timeline.newestAt
 	s.recordPreparedBatch([]preparedUsageRecord{{apiName: "api-1", modelName: "model-1", detail: RequestDetail{
 		Timestamp: tail.Add(-time.Millisecond), Failed: true, ErrorCode: "http_429", RequestPath: "/images/edits",
 	}}})

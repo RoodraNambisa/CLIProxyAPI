@@ -71,10 +71,10 @@ func (s *RequestStatistics) planArchiveImportLocked(snapshot StatisticsSnapshot,
 			result.Added = saturatingAddInt64(result.Added, r.DetailCount)
 			retained.Rows = append(retained.Rows, *r)
 		}
-		if len(retained.Rows) > 0 && len(s.detailLocations) > 0 {
+		if len(retained.Rows) > 0 && len(s.window.index.locations) > 0 {
 			pending := newUsageArchive()
 			pending.mergeSnapshot(retained, now)
-			for api, a := range s.apis {
+			for api, a := range s.window.apis {
 				for model, m := range a.Models {
 					for i := range m.Details {
 						d := &m.Details[i]

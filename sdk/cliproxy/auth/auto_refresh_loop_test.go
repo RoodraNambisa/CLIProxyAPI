@@ -70,8 +70,8 @@ func TestStopAutoRefreshWaitsForWorkers(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	loop := newAuthAutoRefreshLoop(manager, time.Hour, 1)
 	manager.mu.Lock()
-	manager.refreshCancel = cancel
-	manager.refreshLoop = loop
+	manager.refresh.cancel = cancel
+	manager.refresh.loop = loop
 	manager.mu.Unlock()
 	loop.jobs <- job
 	go loop.run(ctx)
@@ -121,7 +121,7 @@ func TestChatGPTWebImportRefreshCarriesModelValidationPolicy(t *testing.T) {
 			}
 
 			manager.mu.RLock()
-			expected := manager.auths[registered.ID]
+			expected := manager.credentials.records[registered.ID]
 			manager.mu.RUnlock()
 			manager.refreshAuthExpected(WithSkipPersist(t.Context()), registered.ID, expected, time.Time{})
 

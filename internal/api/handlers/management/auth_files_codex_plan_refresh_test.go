@@ -190,7 +190,7 @@ func TestCodexPlanTypeRefreshUsesAgentAssertion(t *testing.T) {
 	if !ok {
 		t.Fatal("test auth not found")
 	}
-	result := handler.refreshSingleCodexPlanType(manager, auth)
+	result := handler.refreshSingleCodexPlanType(t.Context(), manager, auth)
 	if result.Status != codexPlanTypeRefreshStatusUpdated || result.PlanTypeAfter != "team" {
 		t.Fatalf("refresh result = %#v", result)
 	}
@@ -236,7 +236,7 @@ func TestCodexPlanTypeRefreshDoesNotOAuthRefreshActiveAgentIdentity(t *testing.T
 	if !ok {
 		t.Fatal("test auth not found")
 	}
-	result := handler.refreshSingleCodexPlanType(manager, auth)
+	result := handler.refreshSingleCodexPlanType(t.Context(), manager, auth)
 	if result.Status != codexPlanTypeRefreshStatusFailed || result.HTTPStatus != http.StatusUnauthorized {
 		t.Fatalf("refresh result = %#v, want Agent Identity 401 failure", result)
 	}
@@ -286,7 +286,7 @@ func TestCodexPlanTypeRefreshUsesResolvedProxy(t *testing.T) {
 		t.Fatal("test auth not found")
 	}
 
-	result := h.refreshSingleCodexPlanType(manager, auth)
+	result := h.refreshSingleCodexPlanType(t.Context(), manager, auth)
 	if result.Status != codexPlanTypeRefreshStatusUpdated {
 		t.Fatalf("result = %#v, want updated", result)
 	}
@@ -324,7 +324,7 @@ func TestCodexPlanTypeRefreshRejectsRetiredBackingFileBeforeNetwork(t *testing.T
 	if !ok || auth == nil {
 		t.Fatal("test auth not found")
 	}
-	result := h.refreshSingleCodexPlanType(manager, auth)
+	result := h.refreshSingleCodexPlanType(t.Context(), manager, auth)
 	if result.Status != codexPlanTypeRefreshStatusFailed || result.Error != errGeminiCLIAuthGone.Error() {
 		t.Fatalf("refresh result = %#v", result)
 	}
@@ -887,7 +887,7 @@ func TestCodexPlanTypeRefreshDoesNotOverwritePlanOrAccountChangedDuringRequest(t
 	}
 	resultCh := make(chan codexPlanTypeRefreshResult, 1)
 	go func() {
-		resultCh <- h.refreshSingleCodexPlanType(manager, auth)
+		resultCh <- h.refreshSingleCodexPlanType(t.Context(), manager, auth)
 	}()
 	select {
 	case <-requestStarted:
@@ -938,7 +938,7 @@ func newCodexPlanRefreshTestHandler(t *testing.T, metadata map[string]any) (*Han
 func addCodexPlanRefreshTestAuth(t *testing.T, h *Handler, manager *coreauth.Manager, fileName string, metadata map[string]any) (string, string) {
 	t.Helper()
 
-	authDir := h.cfg.AuthDir
+	authDir := h.settings.draft.AuthDir
 	path := filepath.Join(authDir, fileName)
 	data, err := json.Marshal(metadata)
 	if err != nil {
@@ -948,7 +948,7 @@ func addCodexPlanRefreshTestAuth(t *testing.T, h *Handler, manager *coreauth.Man
 		t.Fatalf("write auth file: %v", err)
 	}
 
-	auth, err := h.buildAuthFromFileData(path, data)
+	auth, err := h.credentialOperation().buildAuthFromFileData(path, data)
 	if err != nil {
 		t.Fatalf("buildAuthFromFileData: %v", err)
 	}
@@ -975,7 +975,7 @@ func waitForCodexPlanTypeRefreshRunning(t *testing.T, h *Handler) codexPlanTypeR
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		snapshot := h.codexPlanTypeRefreshSnapshot()
+		snapshot := h.plans.snapshot()
 		if snapshot.Running {
 			return snapshot
 		}
@@ -989,7 +989,7 @@ func waitForCodexPlanTypeRefreshDone(t *testing.T, h *Handler) codexPlanTypeRefr
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		snapshot := h.codexPlanTypeRefreshSnapshot()
+		snapshot := h.plans.snapshot()
 		if !snapshot.Running {
 			return snapshot
 		}
@@ -1003,7 +1003,7 @@ func waitForCodexPlanTypeRefreshPaused(t *testing.T, h *Handler) codexPlanTypeRe
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		snapshot := h.codexPlanTypeRefreshSnapshot()
+		snapshot := h.plans.snapshot()
 		if snapshot.State == codexPlanTypeRefreshStatePaused && snapshot.Paused {
 			return snapshot
 		}

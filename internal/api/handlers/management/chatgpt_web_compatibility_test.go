@@ -26,7 +26,7 @@ func TestSentinelCompatibilityManagementPreservesLegacyAndRejectsInvalid(t *test
 	}
 	ctx, rec = newChatGPTWebSentinelRequest(http.MethodPatch, `{"go-vm-compatibility":{"enabled":false}}`)
 	h.PatchChatGPTWebSentinel(ctx)
-	if rec.Code != 200 || h.cfg.ChatGPTWeb.Sentinel.GoVMCompatibility.Enabled || len(h.cfg.ChatGPTWeb.Sentinel.GoVMCompatibility.WritableWindowProperties) != 1 {
+	if rec.Code != 200 || h.settings.draft.ChatGPTWeb.Sentinel.GoVMCompatibility.Enabled || len(h.settings.draft.ChatGPTWeb.Sentinel.GoVMCompatibility.WritableWindowProperties) != 1 {
 		t.Fatal("partial PATCH lost fields")
 	}
 	before, err := os.ReadFile(path)
@@ -39,7 +39,7 @@ func TestSentinelCompatibilityManagementPreservesLegacyAndRejectsInvalid(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.Code != 400 || string(before) != string(after) || h.cfg.ChatGPTWeb.Sentinel.GoVMCompatibility.WritableWindowProperties[0] != "__owner" {
+	if rec.Code != 400 || string(before) != string(after) || h.settings.draft.ChatGPTWeb.Sentinel.GoVMCompatibility.WritableWindowProperties[0] != "__owner" {
 		t.Fatal("invalid rules changed persisted config")
 	}
 }

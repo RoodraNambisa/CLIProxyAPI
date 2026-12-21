@@ -116,7 +116,7 @@ func TestClearAuthCooldownsPreservesDisabledAndOtherCredentials(t *testing.T) {
 				}
 			}
 			h := NewHandlerWithoutConfigFilePath(&config.Config{}, manager)
-			if _, err = h.clearCurrentAuthCooldown(t.Context(), a, nil, true); err != nil {
+			if _, err = h.credentialOperation().clearCurrentAuthCooldown(t.Context(), a, nil, true); err != nil {
 				t.Fatal(err)
 			}
 			current, _ := manager.GetByID(id)
@@ -163,7 +163,7 @@ func TestClearAuthCooldownsDoesNotResumeOnSaveFailureOrReplacement(t *testing.T)
 				}
 			}
 			h := NewHandlerWithoutConfigFilePath(&config.Config{}, manager)
-			if changed, errClear := h.clearCurrentAuthCooldown(t.Context(), a, nil, true); changed || errClear == nil {
+			if changed, errClear := h.credentialOperation().clearCurrentAuthCooldown(t.Context(), a, nil, true); changed || errClear == nil {
 				t.Fatal("failed clear reported success", changed, errClear)
 			}
 			current, _ := manager.GetByID(id)

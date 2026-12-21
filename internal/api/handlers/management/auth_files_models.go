@@ -18,13 +18,12 @@ func (h *Handler) GetAuthFileModels(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "name is required"})
 		return
 	}
-	if h.rejectRetiredGeminiCLIAuthFileOperation(c, name) {
+	op := h.credentialOperation()
+	if op.rejectRetiredGeminiCLIAuthFileOperation(c, name) {
 		return
 	}
 
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := op.owner.manager
 
 	var authID string
 	auth := h.findManagedAuthWithManager(name, manager)

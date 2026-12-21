@@ -52,9 +52,9 @@ func TestAPICallTransportDirectBypassesGlobalProxy(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg: &config.Config{
+		settings: configurationStore{draft: &config.Config{
 			SDKConfig: sdkconfig.SDKConfig{ProxyURL: "http://global-proxy.example.com:8080"},
-		},
+		}},
 	}
 
 	transport := h.apiCallTransport(&coreauth.Auth{ProxyURL: "direct"})
@@ -463,9 +463,9 @@ func TestAPICallTransportInvalidAuthFallsBackToGlobalProxy(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg: &config.Config{
+		settings: configurationStore{draft: &config.Config{
 			SDKConfig: sdkconfig.SDKConfig{ProxyURL: "http://global-proxy.example.com:8080"},
-		},
+		}},
 	}
 
 	transport := h.apiCallTransport(&coreauth.Auth{ProxyURL: "bad-value"})
@@ -492,7 +492,7 @@ func TestAPICallTransportAPIKeyAuthFallsBackToConfigProxyURL(t *testing.T) {
 	t.Parallel()
 
 	h := &Handler{
-		cfg: &config.Config{
+		settings: configurationStore{draft: &config.Config{
 			SDKConfig: sdkconfig.SDKConfig{ProxyURL: "http://global-proxy.example.com:8080"},
 			GeminiKey: []config.GeminiKey{{
 				APIKey:   "gemini-key",
@@ -514,7 +514,7 @@ func TestAPICallTransportAPIKeyAuthFallsBackToConfigProxyURL(t *testing.T) {
 					ProxyURL: "http://compat-proxy.example.com:8080",
 				}},
 			}},
-		},
+		}},
 	}
 
 	cases := []struct {

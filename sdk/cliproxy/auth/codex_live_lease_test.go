@@ -106,7 +106,7 @@ func TestCodexLiveLeaseRetirementAndCallerCancellation(t *testing.T) {
 			}
 			deadline := time.After(time.Second)
 			for {
-				remaining := m.producers.snapshot().active
+				remaining := m.outcomes.producers.snapshot().active
 				if remaining == 0 {
 					break
 				}
@@ -209,7 +209,7 @@ func TestCodexLiveLeaseRejectsMissingModelAndCancelledSelection(t *testing.T) {
 	if lease, errAcquire := m.AcquireCodexLive(ctx, "live-model", core.Options{}); !errors.Is(errAcquire, context.Canceled) || lease != nil {
 		t.Fatal("cancelled request selected a credential")
 	}
-	m.producers.seal()
+	m.outcomes.producers.seal()
 	if lease, errAcquire := m.AcquireCodexLive(t.Context(), "live-model", core.Options{}); errAcquire == nil || lease != nil {
 		t.Fatal("closing manager accepted a new session")
 	}

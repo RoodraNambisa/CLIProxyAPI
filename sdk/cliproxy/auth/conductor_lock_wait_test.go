@@ -149,7 +149,7 @@ func TestManagerLoadReleasesDependencyLockWhenPersistBarrierWaitIsCanceled(t *te
 	persistLocked = false
 	writerCtx, cancelWriter := context.WithTimeout(t.Context(), time.Second)
 	defer cancelWriter()
-	unlockWriter, errWriter := manager.lockPersistBarrierWrite(writerCtx)
+	unlockWriter, errWriter := manager.writes.exclusive(writerCtx)
 	if errWriter != nil {
 		t.Fatalf("persist barrier remained held after Load cancellation: %v", errWriter)
 	}
@@ -213,7 +213,7 @@ func TestApplyRefreshedAuthHonorsCanceledPersistLockWait(t *testing.T) {
 	persistLocked = false
 	writerCtx, cancelWriter := context.WithTimeout(t.Context(), time.Second)
 	defer cancelWriter()
-	unlockWriter, errWriter := manager.lockPersistBarrierWrite(writerCtx)
+	unlockWriter, errWriter := manager.writes.exclusive(writerCtx)
 	if errWriter != nil {
 		t.Fatalf("persist barrier remained held after apply cancellation: %v", errWriter)
 	}
@@ -222,7 +222,7 @@ func TestApplyRefreshedAuthHonorsCanceledPersistLockWait(t *testing.T) {
 
 func TestPersistBarrierWriterIntentBlocksNewReaders(t *testing.T) {
 	manager := NewManager(nil, nil, nil)
-	unlockInitializedTurnstile, errInitialize := manager.lockPersistBarrierTurnstile(t.Context())
+	unlockInitializedTurnstile, errInitialize := manager.writes.enterTurnstile(t.Context())
 	if errInitialize != nil {
 		t.Fatal(errInitialize)
 	}
@@ -239,11 +239,11 @@ func TestPersistBarrierWriterIntentBlocksNewReaders(t *testing.T) {
 	}
 	writerAcquired := make(chan writerResult, 1)
 	go func() {
-		unlock, errLock := manager.lockPersistBarrierWrite(t.Context())
+		unlock, errLock := manager.writes.exclusive(t.Context())
 		writerAcquired <- writerResult{unlock: unlock, err: errLock}
 	}()
 	deadline := time.Now().Add(time.Second)
-	for len(manager.persistBarrierTurnstile) != 0 {
+	for len(manager.writes.turnstile) != 0 {
 		if time.Now().After(deadline) {
 			unlockFirstReader()
 			t.Fatal("writer did not acquire the persistence turnstile")
@@ -252,7 +252,7 @@ func TestPersistBarrierWriterIntentBlocksNewReaders(t *testing.T) {
 	}
 
 	lateReaderWaiting := make(chan struct{}, 1)
-	manager.persistBarrierReadObserved = func() {
+	manager.writes.readObserved = func() {
 		select {
 		case lateReaderWaiting <- struct{}{}:
 		default:
@@ -308,7 +308,7 @@ func TestPersistBarrierWriterIntentBlocksNewReaders(t *testing.T) {
 
 func TestPersistBarrierReadWaitHonorsCancellation(t *testing.T) {
 	manager := NewManager(nil, nil, nil)
-	unlockWriter, errWriter := manager.lockPersistBarrierWrite(t.Context())
+	unlockWriter, errWriter := manager.writes.exclusive(t.Context())
 	if errWriter != nil {
 		t.Fatal(errWriter)
 	}
@@ -317,10 +317,10 @@ func TestPersistBarrierReadWaitHonorsCancellation(t *testing.T) {
 	readCtx, cancelRead := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancelRead()
 	startedAt := time.Now()
-	errRead := manager.lockPersistBarrierRead(readCtx)
+	errRead := manager.writes.enterReader(readCtx)
 	if !errors.Is(errRead, context.DeadlineExceeded) {
 		if errRead == nil {
-			manager.persistBarrier.RUnlock()
+			manager.writes.barrier.RUnlock()
 		}
 		t.Fatalf("persist barrier read error = %v, want deadline exceeded", errRead)
 	}
@@ -430,8 +430,8 @@ func TestChatGPTWebRefreshPersistenceOutlivesAcquisitionDeadline(t *testing.T) {
 func TestChatGPTWebRefreshCommitRetriesAfterPersistLockContention(t *testing.T) {
 	store := &chatGPTWebRefreshPersistenceStore{}
 	manager := NewManager(store, nil, nil)
-	manager.refreshCommitAttemptTimeout = 25 * time.Millisecond
-	manager.refreshCommitMaxAttempts = 3
+	manager.refresh.commit.attemptTimeout = 25 * time.Millisecond
+	manager.refresh.commit.maxAttempts = 3
 
 	installed, errRegister := manager.Register(t.Context(), &Auth{
 		ID:       "refresh-commit-retry",
@@ -458,7 +458,7 @@ func TestChatGPTWebRefreshCommitRetriesAfterPersistLockContention(t *testing.T) 
 	}()
 
 	firstRetry := make(chan struct{}, 1)
-	manager.refreshCommitRetryObserved = func(id string, attempt int) {
+	manager.refresh.commit.retryObserved = func(id string, attempt int) {
 		if id == installed.ID && attempt == 1 {
 			firstRetry <- struct{}{}
 		}
@@ -511,8 +511,8 @@ func TestChatGPTWebRefreshCommitRetriesAfterPersistLockContention(t *testing.T) 
 func TestChatGPTWebRefreshPersistenceWaitDoesNotConsumeCommitTimeout(t *testing.T) {
 	store := &chatGPTWebRefreshPersistenceStore{}
 	manager := NewManager(store, nil, nil)
-	manager.refreshCommitAttemptTimeout = 25 * time.Millisecond
-	manager.refreshCommitMaxAttempts = 1
+	manager.refresh.commit.attemptTimeout = 25 * time.Millisecond
+	manager.refresh.commit.maxAttempts = 1
 
 	firstStarted := make(chan struct{})
 	releaseFirst := make(chan struct{})
@@ -559,7 +559,7 @@ func TestChatGPTWebRefreshPersistenceWaitDoesNotConsumeCommitTimeout(t *testing.
 		}
 		time.Sleep(time.Millisecond)
 	}
-	time.Sleep(2 * manager.refreshCommitAttemptTimeout)
+	time.Sleep(2 * manager.refresh.commit.attemptTimeout)
 	select {
 	case <-secondStarted:
 		t.Fatal("second refresh entered the store before serialized execution was available")
@@ -605,7 +605,7 @@ func TestChatGPTWebRefreshPersistenceBackpressureKeepsCredentialRecoverable(t *t
 	if errRegister != nil {
 		t.Fatal(errRegister)
 	}
-	coordinator := manager.refreshPersistence.Load()
+	coordinator := manager.refresh.persistence.Load()
 	coordinator.queueLimit = 1
 	activeReservation, errAcquire := coordinator.acquireContext(
 		t.Context(),
@@ -673,8 +673,8 @@ func TestChatGPTWebRefreshPersistenceBackpressureKeepsCredentialRecoverable(t *t
 func TestChatGPTWebRefreshCommitFailureMarksCredentialUnavailable(t *testing.T) {
 	store := &chatGPTWebRefreshPersistenceStore{}
 	manager := NewManager(store, nil, nil)
-	manager.refreshCommitAttemptTimeout = 20 * time.Millisecond
-	manager.refreshCommitMaxAttempts = 2
+	manager.refresh.commit.attemptTimeout = 20 * time.Millisecond
+	manager.refresh.commit.maxAttempts = 2
 
 	installed, errRegister := manager.Register(t.Context(), &Auth{
 		ID:       "refresh-commit-failure",
@@ -746,8 +746,8 @@ func TestChatGPTWebRefreshCommitFailureMarksCredentialUnavailable(t *testing.T) 
 func TestChatGPTWebCodexSourceCommitFailureRemainsRetryable(t *testing.T) {
 	store := &chatGPTWebRefreshPersistenceStore{}
 	manager := NewManager(store, nil, nil)
-	manager.refreshCommitAttemptTimeout = 20 * time.Millisecond
-	manager.refreshCommitMaxAttempts = 2
+	manager.refresh.commit.attemptTimeout = 20 * time.Millisecond
+	manager.refresh.commit.maxAttempts = 2
 
 	installed, errRegister := manager.Register(t.Context(), &Auth{
 		ID:       "refresh-commit-codex-source",

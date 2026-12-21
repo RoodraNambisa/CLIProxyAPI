@@ -80,7 +80,7 @@ func TestModelSuffixStateInstallationAndLegacyRecovery(t *testing.T) {
 					// Simulate a legacy installed state. Refresh must carry runtime
 					// availability forward instead of accepting new token metadata as state.
 					manager.mu.Lock()
-					manager.auths[auth.ID].ModelStates = auth.Clone().ModelStates
+					manager.credentials.records[auth.ID].ModelStates = auth.Clone().ModelStates
 					manager.mu.Unlock()
 					installed, _ = manager.GetByID(auth.ID)
 					_, _, err = manager.UpdateRefreshedIfCurrent(t.Context(), installed, auth)

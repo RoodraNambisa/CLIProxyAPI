@@ -47,21 +47,21 @@ func (h *Handler) PutUsageBilling(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.cfg == nil {
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if h.settings.draft == nil {
 		c.JSON(503, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	previous := h.cfg.UsageBilling
+	previous := h.settings.draft.UsageBilling
 	if billingRevision(previous) != req.Revision {
 		c.JSON(http.StatusConflict, gin.H{"error": "usage_billing_changed"})
 		return
 	}
-	h.cfg.UsageBilling = *req.Billing
-	c.Set(managementResponseFieldsKey, usagePriceResponse(h.cfg))
+	h.settings.draft.UsageBilling = *req.Billing
+	c.Set(managementResponseFieldsKey, usagePriceResponse(h.settings.draft))
 	if !h.persistLocked(c) {
-		h.cfg.UsageBilling = previous
+		h.settings.draft.UsageBilling = previous
 	}
 }
 

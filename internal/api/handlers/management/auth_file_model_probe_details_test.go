@@ -66,7 +66,7 @@ func TestAuthFileModelProbeReusesAllRegisteredProviders(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				h := &Handler{cfg: &config.Config{}, authManager: manager}
+				h := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 				code, result := runModelProbe(t, h, t.Context(), modelProbeRequest{Name: "chosen.json", Model: "test-model", Protocol: "chat", Stream: stream, Prompt: "What is the answer?", MaxOutputTokens: 512, RequestBody: json.RawMessage(`{"temperature":0,"model":"wrong-model","stream":false}`)})
 				if code != 200 || !result.Success || executor.calls != 1 {
 					t.Fatalf("failed probe: code=%d %+v calls=%d", code, result, executor.calls)
@@ -128,7 +128,7 @@ func TestAuthFileModelProbeNativeClaudeGeminiAndCompatibility(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h := &Handler{cfg: cfg, authManager: manager}
+			h := &Handler{settings: configurationStore{draft: cfg}, authManager: manager}
 			_, result := runModelProbe(t, h, t.Context(), modelProbeRequest{Name: "chosen.json", Model: model, Protocol: "chat", Prompt: "temporary question"})
 			if !result.Success || result.Response == "" || result.Usage == nil || result.Usage.InputTokens == nil || *result.Usage.InputTokens != 12 || !strings.HasPrefix(result.UpstreamURL, server.URL) {
 				t.Fatalf("native probe: success=%t error=%s usage=%+v response=%s", result.Success, result.Error, result.Usage, result.ResponseBody)
@@ -148,7 +148,7 @@ func TestSharedModelProbeDoesNotRetryOrSwitchAfterFailure(t *testing.T) {
 	}
 	for _, stream := range []bool{false, true} {
 		executor.calls = 0
-		_, result := runModelProbe(t, &Handler{cfg: &config.Config{}, authManager: manager}, t.Context(), modelProbeRequest{Name: "chosen.json", Model: "claude-sonnet-4", Protocol: "chat", Stream: stream})
+		_, result := runModelProbe(t, &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}, t.Context(), modelProbeRequest{Name: "chosen.json", Model: "claude-sonnet-4", Protocol: "chat", Stream: stream})
 		if result.Success || executor.calls != 1 || !strings.Contains(result.Error, "fixture unavailable") {
 			t.Fatalf("retried or suppressed failure: calls=%d result=%+v", executor.calls, result)
 		}

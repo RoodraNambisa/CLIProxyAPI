@@ -18,7 +18,7 @@ func TestCodexIdentityPreviewIsReadOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: cfg, authManager: m}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: m}
 	for _, draft := range []string{"", `,"codex":{"identity-confuse-require-session-affinity":false,"identity-confuse-restore-response":false}`} {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)

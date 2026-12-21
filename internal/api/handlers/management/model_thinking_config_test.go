@@ -36,8 +36,8 @@ func TestModelThinkingManagementSaveReadAndRollback(t *testing.T) {
 				if err := json.Unmarshal([]byte(`{"`+family.key+`":[`+entry(`{"levels":["low"]}`)+`]}`), &cfg); err != nil {
 					t.Fatal(err)
 				}
-				h := &Handler{cfg: &cfg, configFilePath: writeTestConfigFile(t)}
-				if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); err != nil {
+				h := &Handler{settings: configurationStore{draft: &cfg, path: writeTestConfigFile(t)}}
+				if err := config.SaveConfigPreserveComments(h.settings.path, h.settings.draft); err != nil {
 					t.Fatal(err)
 				}
 				calls := 0
@@ -54,8 +54,8 @@ func TestModelThinkingManagementSaveReadAndRollback(t *testing.T) {
 					{`{"max":1.5}`, false}, {`{"levels":["invalid"]}`, false}, {`{"levels":[1]}`, false},
 					{`{"levels":[]}`, true}, {`null`, true},
 				} {
-					before, _ := os.ReadFile(h.configFilePath)
-					beforeConfig, _ := json.Marshal(h.cfg)
+					before, _ := os.ReadFile(h.settings.path)
+					beforeConfig, _ := json.Marshal(h.settings.draft)
 					beforeCalls := calls
 					body := `[` + entry(step.value) + `]`
 					if method == http.MethodPatch {
@@ -78,8 +78,8 @@ func TestModelThinkingManagementSaveReadAndRollback(t *testing.T) {
 						t.Fatalf("thinking save status=%d want=%d", w.Code, want)
 					}
 					if !step.valid {
-						after, _ := os.ReadFile(h.configFilePath)
-						afterConfig, _ := json.Marshal(h.cfg)
+						after, _ := os.ReadFile(h.settings.path)
+						afterConfig, _ := json.Marshal(h.settings.draft)
 						if calls != beforeCalls || !bytes.Equal(before, after) || !bytes.Equal(beforeConfig, afterConfig) {
 							t.Fatal("rejected thinking changed disk or runtime")
 						}
@@ -88,7 +88,7 @@ func TestModelThinkingManagementSaveReadAndRollback(t *testing.T) {
 					if calls <= beforeCalls {
 						t.Fatal("valid thinking did not apply")
 					}
-					loaded, err := config.LoadConfig(h.configFilePath)
+					loaded, err := config.LoadConfig(h.settings.path)
 					if err != nil {
 						t.Fatal(err)
 					}

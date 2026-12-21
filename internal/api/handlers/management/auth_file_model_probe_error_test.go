@@ -46,7 +46,7 @@ func TestModelProbePreservesTypedStreamErrorAfterEventHeader(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, result := runModelProbe(t, &Handler{cfg: &config.Config{}, authManager: manager}, t.Context(), modelProbeRequest{Name: "chosen.json", Model: "fixture", Protocol: "responses", Stream: true})
+		_, result := runModelProbe(t, &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}, t.Context(), modelProbeRequest{Name: "chosen.json", Model: "fixture", Protocol: "responses", Stream: true})
 		details := result.ErrorDetails
 		if result.Success || result.StatusCode != 200 || details == nil || details.Code != "stream_error" || details.StatusCode != 503 || details.Type != "server_error" || !strings.Contains(details.Message, "real failure") || strings.Contains(details.Message, "fixture-token") {
 			t.Fatalf("typed=%t result=%+v details=%+v", typed, result, details)
@@ -82,7 +82,7 @@ func TestModelProbeNativeStreamErrorAfterPartialOutput(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			code, result := runModelProbe(t, &Handler{cfg: &config.Config{}, authManager: manager}, t.Context(), modelProbeRequest{Name: "native.json", Model: "gpt-5.4", Protocol: "responses", Stream: true})
+			code, result := runModelProbe(t, &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}, t.Context(), modelProbeRequest{Name: "native.json", Model: "gpt-5.4", Protocol: "responses", Stream: true})
 			body, _ := json.Marshal(result)
 			if code != 200 || calls.Load() != 1 || result.Success || result.StatusCode != 200 || result.ErrorDetails == nil || result.ErrorDetails.Code != "overloaded" || result.ErrorDetails.StatusCode != 503 || !strings.Contains(result.ErrorDetails.Message, "provider busy") || !strings.Contains(string(body), `"will_retry":false`) || strings.Contains(string(body), "fixture-token") || strings.Contains(result.Error, "ended without data") {
 				t.Fatalf("code=%d calls=%d result=%s", code, calls.Load(), body)
@@ -114,7 +114,7 @@ func TestModelProbePendingErrorBeatsTerminalMarker(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, result := runModelProbe(t, &Handler{cfg: &config.Config{}, authManager: manager}, t.Context(), modelProbeRequest{Name: "chosen.json", Model: "fixture", Protocol: "responses", Stream: true})
+			_, result := runModelProbe(t, &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}, t.Context(), modelProbeRequest{Name: "chosen.json", Model: "fixture", Protocol: "responses", Stream: true})
 			if result.Success || result.Response != "Partial" || result.ErrorDetails == nil || result.ErrorDetails.Message != "reject tail" || result.ErrorDetails.Code != "invalid_value" || result.ErrorDetails.StatusCode != 400 {
 				t.Fatalf("result=%+v details=%+v", result, result.ErrorDetails)
 			}
@@ -148,7 +148,7 @@ func TestModelProbeRedactsErrorStateBeforeTruncation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, result := runModelProbe(t, &Handler{cfg: &config.Config{}, authManager: manager}, t.Context(), modelProbeRequest{Name: "probe.json", Model: "gpt-5.4", Protocol: "responses", Stream: true, CodexState: &modelProbeStateInput{Mode: "custom", State: state}})
+	code, result := runModelProbe(t, &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}, t.Context(), modelProbeRequest{Name: "probe.json", Model: "gpt-5.4", Protocol: "responses", Stream: true, CodexState: &modelProbeStateInput{Mode: "custom", State: state}})
 	if code != 200 || result.Success || result.ErrorDetails == nil || result.ErrorDetails.Code != "invalid_value" {
 		t.Fatalf("missing probe failure HTTP %d", code)
 	}

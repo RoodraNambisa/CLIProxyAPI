@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -23,7 +22,7 @@ func (m *Manager) handleRetiredAuth(ctx context.Context, auth, expected *Auth) (
 	}
 	auth.EnsureIndex()
 	m.mu.Lock()
-	current := m.auths[auth.ID]
+	current := m.credentials.get(auth.ID)
 	if expected != nil && current != expected {
 		m.mu.Unlock()
 		unlockPersist()
@@ -56,7 +55,7 @@ func (m *Manager) cleanupRemovedAuthRuntimeStateAfterQuarantine(id string) {
 	if m == nil || id == "" {
 		return
 	}
-	registry.GetGlobalRegistry().UnregisterClient(id)
+	m.modelStatus.UnregisterClient(id)
 	if m.scheduler != nil {
 		m.scheduler.removeAuth(id)
 	}
@@ -91,13 +90,13 @@ func (m *Manager) finishAuthSessionCleanup(id string, removed *Auth, reason stri
 	m.runSessionCleanupCallback(id, reason, "auth_hook", afterClose)
 }
 
-func (m *Manager) authInstallationCurrent(installed *Auth) bool {
-	if m == nil || installed == nil || installed.ID == "" {
+func (view credentialReader) authInstallationCurrent(installed *Auth) bool {
+	if view.directory == nil || installed == nil || installed.ID == "" {
 		return false
 	}
-	m.mu.RLock()
-	current := m.auths[installed.ID]
-	m.mu.RUnlock()
+	view.guard.RLock()
+	current := view.directory.get(installed.ID)
+	view.guard.RUnlock()
 	if current == nil {
 		return false
 	}
@@ -110,19 +109,23 @@ func (m *Manager) authInstallationCurrent(installed *Auth) bool {
 // CurrentAuthInstallation returns the current auth only when expected still
 // identifies the installed generation for its auth ID.
 func (m *Manager) CurrentAuthInstallation(expected *Auth) (*Auth, bool) {
-	if m == nil || expected == nil || expected.ID == "" {
+	return m.readCredentials().currentAuthInstallation(expected)
+}
+
+func (view credentialReader) currentAuthInstallation(expected *Auth) (*Auth, bool) {
+	if view.directory == nil || expected == nil || expected.ID == "" {
 		return nil, false
 	}
-	m.mu.RLock()
-	current := m.auths[expected.ID]
+	view.guard.RLock()
+	current := view.directory.get(expected.ID)
 	if current == nil ||
 		(expected.installationID != "" && current.installationID != expected.installationID) ||
 		(expected.installationID == "" && expected.instanceID != "" && current.instanceID != expected.instanceID) {
-		m.mu.RUnlock()
+		view.guard.RUnlock()
 		return nil, false
 	}
 	snapshot := current.Clone()
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return snapshot, true
 }
 
@@ -130,20 +133,14 @@ func (m *Manager) waitForRefreshExecutions(auth *Auth) {
 	if m == nil || auth == nil || auth.instanceState == nil {
 		return
 	}
-	waitTimeout := m.refreshCleanupWait
+	waitTimeout := m.refresh.leases.waitLimit
 	if waitTimeout <= 0 {
 		waitTimeout = refreshShutdownTimeout
 	}
 	timer := time.NewTimer(waitTimeout)
 	defer timer.Stop()
 	for {
-		m.mu.RLock()
-		tracked := m.refreshExecutions[auth.instanceState]
-		wait := make([]<-chan struct{}, 0, len(tracked))
-		for done := range tracked {
-			wait = append(wait, done)
-		}
-		m.mu.RUnlock()
+		wait := m.refresh.leases.pending(auth.instanceState)
 		if len(wait) == 0 {
 			return
 		}

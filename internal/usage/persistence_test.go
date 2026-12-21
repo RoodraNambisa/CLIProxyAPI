@@ -130,7 +130,7 @@ func TestVersion2SpoolKeepsCapturedHighWaterAcrossIndexReorder(t *testing.T) {
 	spool, errSpool := spoolRequestStatisticsWithCapture(path, stats, func() {
 		usageTestRecord(stats, "after-high-water", base.Add(-time.Hour), 999)
 		stats.mu.Lock()
-		stats.sortDetailIndexLocked()
+		stats.window.index.sortLocked()
 		stats.mu.Unlock()
 	})
 	if errSpool != nil {
@@ -140,8 +140,8 @@ func TestVersion2SpoolKeepsCapturedHighWaterAcrossIndexReorder(t *testing.T) {
 	if spool.records != statisticsStreamBatchSize+37 {
 		t.Fatalf("spooled records = %d, want %d", spool.records, statisticsStreamBatchSize+37)
 	}
-	if spool.version >= stats.changeCount {
-		t.Fatalf("captured version = %d, current = %d", spool.version, stats.changeCount)
+	if spool.version >= stats.history.version {
+		t.Fatalf("captured version = %d, current = %d", spool.version, stats.history.version)
 	}
 	if _, errSeek := spool.file.Seek(0, io.SeekStart); errSeek != nil {
 		t.Fatalf("Seek() error = %v", errSeek)

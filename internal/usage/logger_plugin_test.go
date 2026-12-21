@@ -294,7 +294,7 @@ func TestMergeSnapshotNormalizesNegativeTokens(t *testing.T) {
 
 func TestRebuildNormalizesNegativeTokens(t *testing.T) {
 	stats := NewRequestStatistics()
-	stats.apis["test-key"] = &apiStats{Models: map[string]*modelStats{
+	stats.window.apis["test-key"] = &apiStats{Models: map[string]*modelStats{
 		"gpt-5.4": {Details: []RequestDetail{{
 			Timestamp: time.Now().UTC(),
 			Tokens: TokenStats{
@@ -973,8 +973,8 @@ func TestRequestStatisticsRemoveAndPruneRebuildAuthSummaries(t *testing.T) {
 		t.Fatalf("remaining details = %+v, want only auth-b", details)
 	}
 	stats.mu.RLock()
-	for detailID, location := range stats.detailLocations {
-		modelStatsValue := stats.apis[location.API].Models[location.Model]
+	for detailID, location := range stats.window.index.locations {
+		modelStatsValue := stats.window.apis[location.API].Models[location.Model]
 		if offset := int(location.Offset); offset < 0 || offset >= len(modelStatsValue.Details) || modelStatsValue.Details[offset].internalID != detailID {
 			stats.mu.RUnlock()
 			t.Fatalf("detail location %d = %+v is inconsistent", detailID, location)

@@ -21,14 +21,18 @@ type AuthMaintenanceTarget struct {
 // SnapshotMaintenanceTargets retains no credential secrets for queued work.
 // A nil ID list selects all runtime credentials for the provider.
 func (m *Manager) SnapshotMaintenanceTargets(provider string, ids []string) []AuthMaintenanceTarget {
-	if m == nil {
+	return m.readCredentials().snapshotMaintenanceTargets(provider, ids)
+}
+
+func (view credentialReader) snapshotMaintenanceTargets(provider string, ids []string) []AuthMaintenanceTarget {
+	if view.directory == nil {
 		return nil
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	view.guard.RLock()
+	defer view.guard.RUnlock()
 	if ids == nil {
-		ids = make([]string, 0, len(m.auths))
-		for id, a := range m.auths {
+		ids = make([]string, 0, view.directory.count())
+		for id, a := range view.directory.all {
 			if a != nil && strings.EqualFold(a.Provider, provider) {
 				ids = append(ids, id)
 			}
@@ -38,11 +42,11 @@ func (m *Manager) SnapshotMaintenanceTargets(provider string, ids []string) []Au
 	seen := map[string]bool{}
 	var result []AuthMaintenanceTarget
 	for _, id := range ids {
-		a := m.auths[id]
+		a := view.directory.get(id)
 		if a == nil || seen[id] || !strings.EqualFold(a.Provider, provider) {
 			continue
 		}
-		for _, member := range m.maintenanceGroupLocked(a) {
+		for _, member := range view.directory.maintenanceGroupLocked(a) {
 			seen[member.ID] = true
 		}
 		name := a.FileName
@@ -54,16 +58,16 @@ func (m *Manager) SnapshotMaintenanceTargets(provider string, ids []string) []Au
 	return result
 }
 
-func (m *Manager) maintenanceGroupLocked(current *Auth) []*Auth {
+func (d *credentialDirectory) maintenanceGroupLocked(current *Auth) []*Auth {
 	group := []*Auth{current}
 	seen := map[string]bool{current.ID: true}
-	for _, key := range m.indexes.relations.identityKeys[current.ID] {
-		for id := range m.indexes.relations.identityOwners[key] {
+	for _, key := range d.indexes.relations.identityKeys[current.ID] {
+		for id := range d.indexes.relations.identityOwners[key] {
 			if seen[id] {
 				continue
 			}
 			seen[id] = true
-			if candidate := m.auths[id]; candidate != nil && ChatGPTWebCredentialIdentityConflict(current, candidate) {
+			if candidate := d.records[id]; candidate != nil && ChatGPTWebCredentialIdentityConflict(current, candidate) {
 				group = append(group, candidate)
 			}
 		}
@@ -72,13 +76,13 @@ func (m *Manager) maintenanceGroupLocked(current *Auth) []*Auth {
 }
 
 func (m *Manager) authSelectionBlockedLocked(id string) bool {
-	return m.sessionCleanupPendingLocked(id) || m.maintenanceAuths[id] != nil
+	return m.credentials.sessionCleanupPendingLocked(id) || m.maintenanceAuths[id] != nil
 }
 
 // An already-admitted request may finish nested work such as a 401 refresh.
 // Maintenance must block new work, not turn an existing request into a failure.
 func (m *Manager) authExecutionBlockedLocked(ctx context.Context, auth *Auth) bool {
-	if m.sessionCleanupPendingLocked(auth.ID) {
+	if m.credentials.sessionCleanupPendingLocked(auth.ID) {
 		return true
 	}
 	if m.maintenanceAuths[auth.ID] == nil {
@@ -113,17 +117,17 @@ func (m *Manager) RunAuthMaintenance(ctx context.Context, id string, run func(co
 		return err
 	}
 	m.mu.Lock()
-	current := m.auths[id]
-	if current == nil || current.RuntimeInstanceRetired() || m.sessionCleanupPendingLocked(id) {
+	current := m.credentials.get(id)
+	if current == nil || current.RuntimeInstanceRetired() || m.credentials.sessionCleanupPendingLocked(id) {
 		m.mu.Unlock()
 		return runtimeAuthInstanceRetiredError()
 	}
-	group := m.maintenanceGroupLocked(current)
+	group := m.credentials.maintenanceGroupLocked(current)
 	for i, member := range group {
 		group[i] = member.Clone()
 	}
 	for _, member := range group {
-		if m.maintenanceAuths[member.ID] != nil || m.sessionCleanupPendingLocked(member.ID) {
+		if m.maintenanceAuths[member.ID] != nil || m.credentials.sessionCleanupPendingLocked(member.ID) {
 			m.mu.Unlock()
 			return ErrAuthMaintenanceBusy
 		}
@@ -157,9 +161,9 @@ func (m *Manager) RunAuthMaintenance(ctx context.Context, id string, run func(co
 				continue
 			}
 			delete(m.maintenanceAuths, member.ID)
-			if m.scheduler != nil && !m.sessionCleanupPendingLocked(member.ID) {
+			if m.scheduler != nil && !m.credentials.sessionCleanupPendingLocked(member.ID) {
 				var latest *Auth
-				if a := m.auths[member.ID]; a != nil {
+				if a := m.credentials.get(member.ID); a != nil {
 					latest = a.Clone()
 				}
 				m.scheduler.unblockAuth(member.ID, latest)
@@ -188,8 +192,8 @@ func (m *Manager) RunAuthMaintenance(ctx context.Context, id string, run func(co
 		return err
 	}
 	m.mu.RLock()
-	current = m.auths[id]
-	if current == nil || current.instanceState != auth.instanceState || current.instanceID != auth.instanceID || current.RuntimeInstanceRetired() || m.sessionCleanupPendingLocked(id) {
+	current = m.credentials.get(id)
+	if current == nil || current.instanceState != auth.instanceState || current.instanceID != auth.instanceID || current.RuntimeInstanceRetired() || m.credentials.sessionCleanupPendingLocked(id) {
 		m.mu.RUnlock()
 		return runtimeAuthInstanceRetiredError()
 	}

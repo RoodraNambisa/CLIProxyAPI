@@ -27,7 +27,7 @@ func routingStorageFixture(t *testing.T) (*Handler, *coreauth.Manager, string) {
 	store.SetBaseDir(dir)
 	m := coreauth.NewManager(store, nil, nil)
 	m.SetConfig(cfg)
-	h := &Handler{cfg: cfg, authManager: m}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: m}
 	t.Cleanup(h.routingBoard.close)
 	return h, m, dir
 }
@@ -120,7 +120,7 @@ func TestRoutingPreviewParityRollback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h := &Handler{cfg: cfg, authManager: m, configFilePath: path}
+	h := &Handler{settings: configurationStore{draft: cfg, path: path}, authManager: m}
 	defer h.routingBoard.close()
 	apply := 0
 	h.SetRuntimeConfigApplier(func(context.Context, *config.Config) (config.RuntimeApplyResult, error) {
@@ -195,7 +195,7 @@ func TestRoutingPreviewParityAnonymousWeight(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h := &Handler{cfg: cfg, authManager: m, configFilePath: path}
+	h := &Handler{settings: configurationStore{draft: cfg, path: path}, authManager: m}
 	defer h.routingBoard.close()
 	r := newBoardRouter(h)
 	pg := readBoard(t, r, gin.H{"priority": 4}).Page

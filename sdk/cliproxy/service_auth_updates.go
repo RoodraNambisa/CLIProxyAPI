@@ -154,7 +154,7 @@ func (s *Service) handleAuthUpdate(ctx context.Context, update watcher.AuthUpdat
 			return
 		}
 		deletedPath := authUpdateDeletionPath(update.Auth, strings.TrimSpace(cfg.AuthDir))
-		if deletedPath != "" && s.authMaintenancePathStaged(deletedPath) {
+		if deletedPath != "" && s.maintenance.pathStaged(deletedPath) {
 			return
 		}
 		if deletedPath != "" {
@@ -167,10 +167,10 @@ func (s *Service) handleAuthUpdate(ctx context.Context, update watcher.AuthUpdat
 				}
 				return !authUpdateIsMaintenanceDelete(update.Auth) || authMaintenancePendingDelete(current)
 			}
-			modelSyncEpoch := s.modelSyncTaskEpoch(id)
+			modelSyncEpoch := s.modelSync.taskEpoch(id)
 			current, ok := s.coreManager.GetByID(id)
 			if !ok {
-				s.cancelModelSyncTaskIfEpoch(id, modelSyncEpoch)
+				s.modelSync.cancelIfEpoch(id, modelSyncEpoch)
 				return
 			}
 			if !matchesDelete(current) {
@@ -182,7 +182,7 @@ func (s *Service) handleAuthUpdate(ctx context.Context, update watcher.AuthUpdat
 			if errDelete != nil || !deleted {
 				return
 			}
-			s.cancelModelSyncTaskIfEpoch(id, modelSyncEpoch)
+			s.modelSync.cancelIfEpoch(id, modelSyncEpoch)
 			executorhelps.CloseProxyTransportCachesForAuth(id)
 			s.cleanupChatGPTWebModelResourcesAfterDelete(ctx, id, current.RuntimeInstanceID())
 			s.removeUsageStatisticsForAuthIndexes(indexes, "auth delete")
@@ -220,7 +220,7 @@ func (s *Service) reconcileChatGPTWebDependencies(ctx context.Context, reason st
 			continue
 		}
 		indexesByID[auth.ID] = auth.EnsureIndex()
-		modelSyncEpochs[auth.ID] = s.modelSyncTaskEpoch(auth.ID)
+		modelSyncEpochs[auth.ID] = s.modelSync.taskEpoch(auth.ID)
 	}
 	deletedIDs, errReconcile := s.coreManager.ReconcileChatGPTWebDependencies(ctx)
 	if errReconcile != nil {
@@ -231,7 +231,7 @@ func (s *Service) reconcileChatGPTWebDependencies(ctx context.Context, reason st
 	}
 	indexes := make([]string, 0, len(deletedIDs))
 	for _, id := range deletedIDs {
-		s.cancelModelSyncTaskIfEpoch(id, modelSyncEpochs[id])
+		s.modelSync.cancelIfEpoch(id, modelSyncEpochs[id])
 		executorhelps.CloseProxyTransportCachesForAuth(id)
 		s.cleanupChatGPTWebModelResourcesAfterDelete(ctx, id, "")
 		if index := strings.TrimSpace(indexesByID[id]); index != "" {
@@ -371,7 +371,7 @@ func (s *Service) applyCoreAuthAddOrUpdate(ctx context.Context, auth *coreauth.A
 		log.Debugf("ignoring stale auth file update for %s", auth.ID)
 		return
 	}
-	unlockTransition, errTransition := s.lockAuthModelTransitionContext(ctx, auth.ID)
+	unlockTransition, errTransition := s.modelTransitions.acquire(ctx, auth.ID)
 	if errTransition != nil {
 		log.Errorf("failed to lock auth model transition %s: %v", auth.ID, errTransition)
 		return
@@ -497,7 +497,7 @@ func (s *Service) deleteCoreAuth(ctx context.Context, id string) error {
 		ctx = context.Background()
 	}
 	removedRuntimeInstanceID := ""
-	modelSyncEpoch := s.modelSyncTaskEpoch(id)
+	modelSyncEpoch := s.modelSync.taskEpoch(id)
 	if current, ok := s.coreManager.GetByID(id); ok && current != nil {
 		removedRuntimeInstanceID = current.RuntimeInstanceID()
 	}
@@ -508,7 +508,7 @@ func (s *Service) deleteCoreAuth(ctx context.Context, id string) error {
 		return errDelete
 	}
 	codexcookie.Default.Forget(id)
-	s.cancelModelSyncTaskIfEpoch(id, modelSyncEpoch)
+	s.modelSync.cancelIfEpoch(id, modelSyncEpoch)
 	executorhelps.CloseProxyTransportCachesForAuth(id)
 	s.antigravityModelCapabilities.Delete(id)
 	s.cleanupChatGPTWebModelResourcesAfterDelete(ctx, id, removedRuntimeInstanceID)

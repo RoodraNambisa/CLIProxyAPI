@@ -52,7 +52,7 @@ models:
 		resultModel := m.stateModelForExecution(c.auth, r.req.Model, model, c.pooled)
 		req := base
 		req.Model = model
-		req = attachResolvedAPIKeyModelInfo(c.routing, req, c.auth, effectiveExecutionRouteModel(r.req.Model, *opts), model)
+		req = attachResolvedAPIKeyModelInfo(r.manager.models, c.routing, req, c.auth, effectiveExecutionRouteModel(r.req.Model, *opts), model)
 		var action internalconfig.RequestScopedErrorAction
 		var matched bool
 		for replay := false; ; replay = true {

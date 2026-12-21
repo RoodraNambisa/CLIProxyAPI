@@ -415,7 +415,7 @@ func TestManagerChatGPTWebPreparationInstallsRotatedTokenAfterCallerCancellation
 	for {
 		current, ok := manager.GetByID(registered.ID)
 		stored := store.lastAuth()
-		_, lockRetained := manager.requestRefreshLocks.Load(registered.ID)
+		_, lockRetained := manager.refresh.keys.byID.Load(registered.ID)
 		if ok && requestPrepareString(current.Metadata["refresh_token"]) == "rotated-refresh-token" &&
 			stored != nil && requestPrepareString(stored.Metadata["refresh_token"]) == "rotated-refresh-token" &&
 			!lockRetained {
@@ -489,14 +489,14 @@ func TestManagerChatGPTWebPreparationSharesDetachedWorker(t *testing.T) {
 		t.Fatal("second preparation did not join the shared worker")
 	}
 
-	lockValue, ok := manager.requestRefreshLocks.Load(registered.ID)
+	lockValue, ok := manager.refresh.keys.byID.Load(registered.ID)
 	lock, _ := lockValue.(*authRequestRefreshLock)
 	if !ok || lock == nil {
 		t.Fatal("request preparation lock is missing")
 	}
-	manager.requestRefreshLocksMu.Lock()
+	manager.refresh.keys.mu.Lock()
 	active := lock.active
-	manager.requestRefreshLocksMu.Unlock()
+	manager.refresh.keys.mu.Unlock()
 	if active != 1 {
 		t.Fatalf("active preparation workers = %d, want one", active)
 	}

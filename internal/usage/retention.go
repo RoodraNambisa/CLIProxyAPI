@@ -10,7 +10,7 @@ func (s *RequestStatistics) HistoryGeneration() uint64 {
 	}
 	s.flushPending()
 	s.mu.RLock()
-	generation := s.historyGeneration
+	generation := s.history.generation
 	s.mu.RUnlock()
 	return generation
 }
@@ -22,7 +22,7 @@ func (s *RequestStatistics) DetailCount() int {
 	}
 	s.flushPending()
 	s.mu.RLock()
-	count := len(s.detailLocations)
+	count := len(s.window.index.locations)
 	s.mu.RUnlock()
 	return count
 }
@@ -48,10 +48,10 @@ func (s *RequestStatistics) pruneWindow(limit int, cutoff time.Time) int {
 	s.flushPending()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	count := len(s.detailLocations)
+	count := len(s.window.index.locations)
 	n := s.trimWindowLocked(time.Now().UTC(), max(0, count-limit), cutoff, count)
 	if n > 0 {
-		s.historyGeneration++
+		s.history.generation++
 	}
 	return n
 }
@@ -61,8 +61,8 @@ func (s *RequestStatistics) pruneWindow(limit int, cutoff time.Time) int {
 func (s *RequestStatistics) BeginRestore() (uint64, func()) {
 	s.flushPending()
 	s.mu.Lock()
-	s.restoreRemovals = make(map[string]struct{})
-	generation := s.historyGeneration
+	s.history.restoreRemovals = make(map[string]struct{})
+	generation := s.history.generation
 	s.mu.Unlock()
-	return generation, func() { s.mu.Lock(); s.restoreRemovals = nil; s.mu.Unlock() }
+	return generation, func() { s.mu.Lock(); s.history.restoreRemovals = nil; s.mu.Unlock() }
 }

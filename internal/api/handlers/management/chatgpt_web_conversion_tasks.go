@@ -678,7 +678,7 @@ func (h *Handler) persistConvertedChatGPTWebCredential(ctx context.Context, mana
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}
-	if hook := h.postAuthHookSnapshot(); hook != nil {
+	if hook := h.credentialHooks().postAuth; hook != nil {
 		if errHook := hook(ctx, record); errHook != nil {
 			return nil, errHook
 		}

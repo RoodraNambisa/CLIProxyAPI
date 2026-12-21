@@ -66,12 +66,12 @@ func (m *Manager) CredentialTrafficWithQuota(indexes []string, now time.Time, en
 
 func (m *Manager) credentialTrafficAt(index string, now time.Time, enabled bool, known string) (CredentialTrafficSnapshot, bool) {
 	m.mu.RLock()
-	ids := m.indexes.byIndex[index]
+	ids := m.credentials.owners(index)
 	unique := len(ids) == 1
 	var a Auth
 	found := false
 	for id := range ids {
-		if current := m.auths[id]; current != nil {
+		if current := m.credentials.get(id); current != nil {
 			// Passive snapshots are immutable after publication. Only copy
 			// the displayed fields of changed snapshots after unlocking.
 			a = *current

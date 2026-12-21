@@ -60,15 +60,14 @@ func RoutingWeightEditable(a *Auth) bool {
 
 // RoutingTarget refuses ambiguous handles instead of silently editing the first match.
 func (m *Manager) RoutingTarget(index string) (*Auth, bool) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	ids := m.indexes.byIndex[index]
-	if len(ids) == 1 {
-		for id := range ids {
-			if a := m.auths[id]; a != nil {
-				return a.Clone(), true
-			}
-		}
+	return m.readCredentials().routingTarget(index)
+}
+
+func (view credentialReader) routingTarget(index string) (*Auth, bool) {
+	view.guard.RLock()
+	defer view.guard.RUnlock()
+	if a := view.directory.uniqueAuthLocked(index); a != nil {
+		return a.Clone(), true
 	}
 	return nil, false
 }
@@ -78,27 +77,30 @@ type previewRef struct {
 	ambiguous bool
 }
 
-// The catalog replaces entries rather than mutating them in place. Copy only
-// references while holding the manager lock. No live auth or token is cached.
-func (m *Manager) previewRefs() []previewRef {
-	m.mu.RLock()
-	refs := make([]previewRef, 0, len(m.indexes.management))
-	for _, entry := range m.indexes.management {
+func (d *credentialDirectory) previewRefsLocked() []previewRef {
+	refs := make([]previewRef, 0, len(d.indexes.management))
+	for _, entry := range d.indexes.management {
 		if entry != nil {
 			refs = append(refs, previewRef{catalog: entry})
 		}
 	}
-	m.mu.RUnlock()
+	return refs
+}
+
+// The catalog replaces entries rather than mutating them in place. Copy only
+// references while holding the manager lock. No live auth or token is cached.
+func (view credentialReader) previewRefs() []previewRef {
+	view.guard.RLock()
+	refs := view.directory.previewRefsLocked()
+	view.guard.RUnlock()
 	// Bound the read lock while looking up sparse index buckets. This allows a
 	// concurrent auth update to progress even on a six-figure inventory.
 	for start := 0; start < len(refs); start += 128 {
-		m.mu.RLock()
+		view.guard.RLock()
 		for i := start; i < min(start+128, len(refs)); i++ {
-			ids := m.indexes.byIndex[refs[i].catalog.Index]
-			_, present := ids[refs[i].catalog.ID]
-			refs[i].ambiguous = !present || len(ids) != 1
+			refs[i].ambiguous = !view.directory.uniqueOwnerLocked(refs[i].catalog.Index, refs[i].catalog.ID)
 		}
-		m.mu.RUnlock()
+		view.guard.RUnlock()
 	}
 	return refs
 }
@@ -125,7 +127,7 @@ func (s *authScheduler) previewMeta(id string) (scheduledAuthMeta, string) {
 }
 
 func (p *previewScope) loadRows(changes map[string]RoutingChange, baseline *previewScope) error {
-	refs := p.manager.previewRefs()
+	refs := p.manager.readCredentials().previewRefs()
 	// Use a single row arena and sort light pointers. Growing per-layer struct
 	// slices repeatedly copies the entire board on large installations.
 	size := len(refs)
@@ -174,7 +176,7 @@ func (p *previewScope) loadRows(changes map[string]RoutingChange, baseline *prev
 			// Disabled records have no scheduler entry. Retrieve only the immutable
 			// scalar view needed for display and conditional writes.
 			p.manager.mu.RLock()
-			current := p.manager.auths[summary.ID]
+			current := p.manager.credentials.get(summary.ID)
 			if current != nil {
 				inactiveWeight = authWeight(current)
 				inactiveRevision = RoutingRevision(current)
@@ -411,7 +413,7 @@ func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *s
 	}
 	blocked, reason, next := isAuthBlockedForModelWithExpiry(a, selected, p.AsOf, meta.accessTokenExpiresAt, meta.hasAccessTokenExpiry)
 	switch {
-	case model != "" && !credentialSupportsModelFormat(a, translator.FormatOpenAI, model):
+	case model != "" && !credentialSupportsModelFormat(p.manager.models, a, translator.FormatOpenAI, model):
 		r.Reason = "format"
 	case model != "" && !p.availability.Available(a.ID, selected, p.AsOf):
 		r.Reason = "state"

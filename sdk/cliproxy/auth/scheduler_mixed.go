@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -36,49 +35,18 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 		}
 		return picked, providerKey, nil
 	}
-	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
 	modelKey := canonicalModelKey(model)
 	lockStarted := time.Now()
 	s.mu.RLock()
 	observeSelectionTime(&selectionRuntime.schedulerLockWait, lockStarted)
 	defer s.mu.RUnlock()
-	strategyForPriority := s.strategyForPriorityLocked
 	if err := schedulerContextError(ctx); err != nil {
 		return nil, "", err
 	}
-	fillFirstRangeForPriority := s.fillFirstRangeForPriorityLocked
-	fillFirstPerAuthRPMForPriority := s.fillFirstPerAuthRPMForPriorityLocked
-	if policy := routingPolicyFromContext(ctx); policy != nil && policy.manager.scheduler == s {
-		strategyForPriority = policy.strategyForPriority
-		fillFirstRangeForPriority = policy.rangeForPriority
-		fillFirstPerAuthRPMForPriority = policy.rpmForPriority
-	}
-	baseRequestLimitForAuth := s.requestLimitPolicyForAuthLocked
-	requestLimitForAuth := func(auth *Auth) authRequestLimitPolicy {
-		policy := baseRequestLimitForAuth(auth)
-		policy.requestSlot = opts.AuthRequestSlot
-		return policy
-	}
-	fillFirstLimiter := s.fillFirstLimiter
-	requestLimiter := s.requestLimiter
-	selectionAttempt := selectionAttemptFromMetadata(opts.Metadata)
-
-	// Scope and priority membership are independent of whether this attempt
-	// already tried an otherwise eligible credential.
-	priorityPredicate := func(entry *scheduledAuth) bool {
-		if entry == nil || entry.auth == nil || (pinnedAuthID != "" && entry.auth.ID != pinnedAuthID) {
-			return false
-		}
-		auth := entry.auth
-		return clientKeyPriorityAllowed(ctx, auth) &&
-			registry.GetGlobalRegistry().ClientModelAvailable(auth.ID, modelKey) &&
-			credentialSupportsModelFormat(auth, opts.SourceFormat, modelKey) &&
-			(strategyForPriority(authPriority(auth)) != schedulerStrategyWeightedRoundRobin || authWeight(auth) > 0)
-	}
-	basePickPredicate := triedPredicate(tried, authAllowed...)
-	pickPredicate := func(entry *scheduledAuth) bool {
-		return priorityPredicate(entry) && basePickPredicate(entry)
-	}
+	attempt := s.attemptLocked(ctx, modelKey, opts, tried, authAllowed)
+	rules := attempt.candidates()
+	rules.groupMember = realtimeFillMember(s.models, opts.SourceFormat, modelKey, authAllowed)
+	pinnedAuthID := attempt.pinned
 	if pinnedAuthID != "" {
 		providerKey := s.authProviders[pinnedAuthID]
 		providerState := s.providers[providerKey]
@@ -96,18 +64,17 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 			return nil, "", err
 		}
 		shard := providerState.ensureModelLocked(modelKey, time.Now(), cliproxyexecutor.ChatGPTWebUploadRequired(opts))
-		if selected, err, ok := shard.tryPinnedLocked(pinnedAuthID, priorityPredicate, pickPredicate, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, requestLimitForAuth, requestLimiter); ok {
+		if selected, err, ok := shard.tryPinnedLocked(&attempt, rules); ok {
 			if err != nil {
 				return nil, "", err
 			}
 			return selected, providerKey, nil
 		}
-		if picked, errPick := shard.pickReadyLocked(false, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, fillFirstLimiter, requestLimitForAuth, requestLimiter, selectionAttempt, priorityPredicate, pickPredicate, "mixed", model, realtimeFillMember(opts.SourceFormat, modelKey, authAllowed)); errPick != nil {
-			return nil, "", errPick
-		} else if picked != nil {
-			return picked, providerKey, nil
+		picked, err := shard.selectForAttemptLocked("mixed", model, false, &attempt, rules)
+		if err != nil {
+			return nil, "", err
 		}
-		return nil, "", shard.unavailableErrorForAttemptLocked("mixed", model, false, selectionAttempt, priorityPredicate, pickPredicate)
+		return picked, providerKey, nil
 	}
 	providerStates := make(map[string]*providerScheduler, len(normalized))
 	for _, providerKey := range normalized {
@@ -118,7 +85,6 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 
 	candidateShards := make([]*modelScheduler, len(normalized))
 	prioritySet := make(map[int]struct{})
-	now := time.Now()
 	lockStarted = time.Now()
 	lockedProviders := lockProviderSchedulers(providerStates)
 	observeSelectionTime(&selectionRuntime.providerLockWait, lockStarted)
@@ -126,6 +92,9 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 	if err := schedulerContextError(ctx); err != nil {
 		return nil, "", err
 	}
+	// Token and cooldown deadlines can pass while waiting for a provider.
+	// Evaluate all shards against one instant after the last lock is held.
+	now := time.Now()
 	for providerIndex, providerKey := range normalized {
 		providerState := providerStates[providerKey]
 		if providerState == nil {
@@ -136,51 +105,49 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 		if shard == nil {
 			continue
 		}
-		for _, priority := range shard.candidatePrioritiesLocked(false, priorityPredicate) {
+		for _, priority := range shard.candidatePrioritiesLocked(false, rules.member) {
 			prioritySet[priority] = struct{}{}
 		}
 	}
 
-	prioritiesToTry := selectionPrioritiesForAttempt(sortedPrioritySet(prioritySet), selectionAttempt)
+	prioritiesToTry := selectionPrioritiesForAttempt(sortedPrioritySet(prioritySet), attempt.number)
 	if len(prioritiesToTry) == 0 {
-		return nil, "", mixedUnavailableErrorFromShardsWithPredicate(normalized, candidateShards, model, pickPredicate)
+		return nil, "", mixedUnavailableErrorFromShardsWithPredicate(normalized, candidateShards, model, rules.allowed)
 	}
 
 	cursor := strings.Join(normalized, ",") + ":" + modelKey
 	round := mixedRound{providers: normalized, shards: candidateShards}
-	filters := mixedFilters{allowed: pickPredicate, policy: requestLimitForAuth}
 	rpmLimited := false
 	for _, priority := range prioritiesToTry {
 		var picked *Auth
 		var provider string
-		switch strategyForPriority(priority) {
+		tier := attempt.tier(priority)
+		switch tier.strategy {
 		case schedulerStrategyWeightedRoundRobin:
 			var err error
-			picked, provider, err = round.weighted(ctx, s, cursor, priority, filters)
+			picked, provider, err = round.weighted(ctx, s, cursor, priority, rules)
 			if err != nil {
 				return nil, "", err
 			}
 		case schedulerStrategyRandom:
-			picked, provider = round.random(requestLimiter, priority, filters)
+			picked, provider = round.random(priority, rules, s.requestLimiter)
 		case schedulerStrategyFillFirst:
 			var limited bool
 			var block authRequestLimitBlock
-			picked, provider, limited, block = pickMixedFillFirstAtPriorityLocked(normalized, candidateShards, priority,
-				fillFirstRangeForPriority(priority), fillFirstPerAuthRPMForPriority(priority), fillFirstLimiter,
-				requestLimitForAuth, requestLimiter, priorityPredicate, pickPredicate, realtimeFillMember(opts.SourceFormat, modelKey, authAllowed))
+			picked, provider, limited, block = pickMixedFillFirstAtPriorityLocked(normalized, candidateShards, priority, tier, rules, s.limiters())
 			rpmLimited = rpmLimited || limited
 			round.noteBlock(block)
 		default:
-			picked, provider = round.roundRobin(s, cursor, priority, filters)
+			picked, provider = round.roundRobin(s, cursor, priority, rules)
 		}
 		if picked != nil {
 			return picked, provider, nil
 		}
 	}
 	if rpmLimited || round.blocked.limited() {
-		return nil, "", round.limitError(model, prioritiesToTry, fillFirstLimiter, requestLimiter, rpmLimited, pickPredicate)
+		return nil, "", round.limitError(model, prioritiesToTry, rpmLimited, rules.allowed, s.limiters())
 	}
-	return nil, "", mixedUnavailableErrorFromShardsForAttempt(normalized, candidateShards, model, priorityPredicate, pickPredicate, selectionAttempt)
+	return nil, "", mixedUnavailableErrorFromShardsForAttempt(normalized, candidateShards, model, rules.member, rules.allowed, attempt.number)
 }
 
 // mixedRound borrows the provider shards only while the scheduler read lock
@@ -191,18 +158,11 @@ type mixedRound struct {
 	blocked   authRequestLimitBlock
 }
 
-// Keep the request-local closures separate from provider names and model
-// pointers that may outlive selection. This keeps the closures on the stack.
-type mixedFilters struct {
-	allowed func(*scheduledAuth) bool
-	policy  func(*Auth) authRequestLimitPolicy
-}
-
 func (r *mixedRound) noteBlock(b authRequestLimitBlock) {
 	r.blocked = earlierAuthRequestLimitBlock(r.blocked, b)
 }
 
-func (r *mixedRound) random(limiter *authRequestWindowLimiter, priority int, f mixedFilters) (*Auth, string) {
+func (r *mixedRound) random(priority int, f candidateRules, limiter *authRequestWindowLimiter) (*Auth, string) {
 	views := make([]mixedRandomReadyView, 0, len(r.providers))
 	for i, shard := range r.shards {
 		if shard == nil {
@@ -217,7 +177,7 @@ func (r *mixedRound) random(limiter *authRequestWindowLimiter, priority int, f m
 	return auth, provider
 }
 
-func (r *mixedRound) weighted(ctx context.Context, s *authScheduler, cursor string, priority int, f mixedFilters) (*Auth, string, error) {
+func (r *mixedRound) weighted(ctx context.Context, s *authScheduler, cursor string, priority int, f candidateRules) (*Auth, string, error) {
 	candidates := make([]*Auth, 0)
 	owners := make(map[string]int)
 	for i, shard := range r.shards {
@@ -289,7 +249,7 @@ func (r *mixedRound) readyCount(shard *modelScheduler, limiter *authRequestWindo
 
 // One prefix sum encodes the weight and both endpoints of every provider's
 // segment. Empty or missing providers own no slots, even after wrapping.
-func (r *mixedRound) roundRobin(s *authScheduler, cursor string, priority int, f mixedFilters) (*Auth, string) {
+func (r *mixedRound) roundRobin(s *authScheduler, cursor string, priority int, f candidateRules) (*Auth, string) {
 	bounds := make([]int, len(r.shards)+1)
 	for i, shard := range r.shards {
 		bounds[i+1] = bounds[i] + r.readyCount(shard, s.requestLimiter, priority, f.allowed)
@@ -310,7 +270,7 @@ func (r *mixedRound) roundRobin(s *authScheduler, cursor string, priority int, f
 		if i != first {
 			slot = bounds[i]
 		}
-		picked, _, block := r.shards[i].pickReadyAtPriorityLocked(false, priority, schedulerStrategyRoundRobin, 1, 0, nil, f.policy, s.requestLimiter, f.allowed, f.allowed)
+		picked, _, block := r.shards[i].pickReadyAtPriorityLocked(false, priority, tierSelection{strategy: schedulerStrategyRoundRobin}, f, s.limiters())
 		r.noteBlock(block)
 		if picked != nil {
 			s.mixedCursors[cursor] = slot + 1
@@ -322,21 +282,8 @@ func (r *mixedRound) roundRobin(s *authScheduler, cursor string, priority int, f
 
 // Honor the earliest reset. An earlier cooldown supersedes a rate-limit
 // response, and equal request and RPM resets prefer the request limit.
-func (r *mixedRound) limitError(model string, priorities []int, rpmLimiter *fillFirstMinuteLimiter, limiter *authRequestWindowLimiter, rpmLimited bool, allowed func(*scheduledAuth) bool) error {
-	var now time.Time
-	if r.blocked.limited() {
-		now = limiter.nowTime()
-	} else {
-		now = fillFirstLimiterNow(rpmLimiter)
-	}
-	wait := r.blocked.resetIn
-	useRPM := false
-	if rpmLimited {
-		if rpm := fillFirstRPMRetryAfterAt(rpmLimiter, now); !r.blocked.limited() || rpm < wait {
-			wait = rpm
-			useRPM = true
-		}
-	}
+func (r *mixedRound) limitError(model string, priorities []int, rpmLimited bool, allowed func(*scheduledAuth) bool, limits selectionLimiters) error {
+	wait, now, useRPM := selectionReset(r.blocked, rpmLimited, limits)
 	earliest := mixedBlockedEarliestAtPrioritiesLocked(r.shards, priorities, allowed)
 	if cooldownBeforeRPMReset(earliest, wait, now) {
 		return WithStoredAuthFailure(newModelCooldownErrorUntil(model, "", earliest, now), mixedCandidateFailuresLocked(r.shards, priorities, allowed).latest())
@@ -352,11 +299,11 @@ type mixedFillFirstEntry struct {
 	providerKey string
 }
 
-func pickMixedFillFirstAtPriorityLocked(providers []string, candidateShards []*modelScheduler, priority int, fillFirstRange int, fillFirstPerAuthRPM int, rpmLimiter *fillFirstMinuteLimiter, requestLimitForAuth func(*Auth) authRequestLimitPolicy, requestLimiter *authRequestWindowLimiter, membershipPredicate func(*scheduledAuth) bool, pickPredicate func(*scheduledAuth) bool, groupMember ...func(*scheduledAuth) bool) (*Auth, string, bool, authRequestLimitBlock) {
-	if normalizeFillFirstRangeValue(fillFirstRange) == 1 && normalizeFillFirstPerAuthRPMValue(fillFirstPerAuthRPM) == 0 {
-		return pickMixedOrderedFillHead(providers, candidateShards, priority, requestLimitForAuth, requestLimiter, membershipPredicate, pickPredicate)
+func pickMixedFillFirstAtPriorityLocked(providers []string, shards []*modelScheduler, priority int, tier tierSelection, rules candidateRules, limits selectionLimiters) (*Auth, string, bool, authRequestLimitBlock) {
+	if !tier.grouped() {
+		return pickMixedOrderedFillHead(providers, shards, priority, rules, limits.requests)
 	}
-	return pickOrderedFillGroup(providers, candidateShards, priority, false, fillFirstRange, fillFirstPerAuthRPM, rpmLimiter, requestLimitForAuth, requestLimiter, membershipPredicate, pickPredicate, groupMember...)
+	return pickOrderedFillGroup(providers, shards, priority, false, tier, rules, limits)
 }
 
 func mixedBlockedEarliestAtPrioritiesLocked(candidateShards []*modelScheduler, priorities []int, predicate func(*scheduledAuth) bool) time.Time {

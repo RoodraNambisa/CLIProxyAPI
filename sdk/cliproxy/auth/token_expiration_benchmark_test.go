@@ -40,16 +40,17 @@ func BenchmarkChatGPTWebTokenExpiry(b *testing.B) {
 					name = "RandomPick"
 				}
 				b.Run(name, func(b *testing.B) {
+					attempt := schedulerAttempt{routing: &routingRequestPolicy{strategy: strategy}}
 					b.ReportAllocs()
 					for b.Loop() {
-						auth, err := shard.pickReadyLocked(false, func(int) schedulerStrategy { return strategy }, nil, nil, nil, nil, nil, 0, nil, nil, "chatgpt-web", "")
+						auth, err := shard.pickReadyLocked("chatgpt-web", "", false, &attempt, candidateRules{})
 						if err != nil || auth == nil {
 							b.Fatal("failed to pick", err)
 						}
 					}
 				})
 				b.Run(name+"IndexedScheduler", func(b *testing.B) {
-					scheduler := newAuthScheduler(&RoundRobinSelector{})
+					scheduler := newAuthScheduler(defaultModelRegistry(), &RoundRobinSelector{})
 					scheduler.strategy = strategy
 					provider := scheduler.ensureProviderLocked("chatgpt-web")
 					provider.modelShards[""] = shard

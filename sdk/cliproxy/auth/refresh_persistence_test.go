@@ -71,7 +71,7 @@ func TestChatGPTWebRefreshCommitReacquiresAdmissionAfterStoreReplacement(t *test
 	intermediateStore := &refreshPersistenceAdmissionTestStore{concurrency: 1, admission: 1}
 	finalStore := &refreshPersistenceAdmissionTestStore{concurrency: 1, admission: 1}
 	manager := NewManager(oldStore, nil, nil)
-	oldCoordinator := manager.refreshPersistence.Load()
+	oldCoordinator := manager.refresh.persistence.Load()
 	oldReservation, errOld := oldCoordinator.acquireContext(
 		t.Context(),
 		RefreshPersistencePrioritySession,
@@ -84,7 +84,7 @@ func TestChatGPTWebRefreshCommitReacquiresAdmissionAfterStoreReplacement(t *test
 	oldCtx := oldReservation.context(t.Context())
 
 	manager.SetStore(intermediateStore)
-	intermediateCoordinator := manager.refreshPersistence.Load()
+	intermediateCoordinator := manager.refresh.persistence.Load()
 	blocker, errBlocker := intermediateCoordinator.acquireContext(
 		t.Context(),
 		RefreshPersistencePrioritySession,
@@ -102,7 +102,7 @@ func TestChatGPTWebRefreshCommitReacquiresAdmissionAfterStoreReplacement(t *test
 	}
 	t.Cleanup(releasePersistBarrierRead)
 	var observedPersistBarrierRead atomic.Bool
-	manager.persistBarrierReadObserved = func() {
+	manager.writes.readObserved = func() {
 		if observedPersistBarrierRead.CompareAndSwap(false, true) {
 			close(persistBarrierRead)
 			<-continuePersistBarrierRead
@@ -153,7 +153,7 @@ func TestChatGPTWebRefreshCommitReacquiresAdmissionAfterStoreReplacement(t *test
 		t.Fatal("refresh commit did not reach the persistence barrier")
 	}
 	manager.SetStore(finalStore)
-	finalCoordinator := manager.refreshPersistence.Load()
+	finalCoordinator := manager.refresh.persistence.Load()
 	releasePersistBarrierRead()
 	var reservation *refreshPersistenceReservation
 	select {
@@ -447,13 +447,11 @@ func TestRefreshAuthAdmissionFailureReleasesRuntimeExecution(t *testing.T) {
 			if errRegister != nil {
 				t.Fatal(errRegister)
 			}
-			coordinator := manager.refreshPersistence.Load()
+			coordinator := manager.refresh.persistence.Load()
 			releaseBlocker := testCase.block(coordinator)
 			manager.refreshAuthExpected(t.Context(), installed.ID, installed, time.Time{})
 
-			manager.mu.RLock()
-			trackedExecutions := len(manager.refreshExecutions)
-			manager.mu.RUnlock()
+			trackedExecutions := len(manager.refresh.leases.pending(installed.instanceState))
 			if trackedExecutions != 0 {
 				t.Fatalf("tracked refresh executions = %d, want zero", trackedExecutions)
 			}
@@ -485,7 +483,7 @@ func TestRequestRefreshBackpressurePrecedesTokenExchange(t *testing.T) {
 	if errRegister != nil {
 		t.Fatal(errRegister)
 	}
-	coordinator := manager.refreshPersistence.Load()
+	coordinator := manager.refresh.persistence.Load()
 	coordinator.queueLimit = 0
 	active, errActive := coordinator.acquireContext(t.Context(), RefreshPersistencePrioritySession, "blocker")
 	if errActive != nil {
@@ -519,7 +517,7 @@ func TestRequestRefreshBackpressurePrecedesTokenExchange(t *testing.T) {
 func TestDifferentCredentialRefreshStormIsLifecycleBounded(t *testing.T) {
 	store := &refreshPersistenceAdmissionTestStore{concurrency: 1, admission: 4}
 	manager := NewManager(store, nil, nil)
-	manager.refreshPersistence.Load().queueLimit = 8
+	manager.refresh.persistence.Load().queueLimit = 8
 	executor := &boundedRefreshPersistenceExecutor{
 		chatGPTWebUnauthorizedRefreshExecutor: &chatGPTWebUnauthorizedRefreshExecutor{},
 		release:                               make(chan struct{}),

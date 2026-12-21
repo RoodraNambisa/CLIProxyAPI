@@ -26,7 +26,7 @@ func TestCredentialWeightConfigPatchRoundTripAndRejectedSave(t *testing.T) {
 			entry := field.Index(0)
 			entry.FieldByName("APIKey").SetString("local-test-key")
 			entry.FieldByName("BaseURL").SetString("https://example.invalid")
-			h := &Handler{cfg: cfg, configFilePath: writeTestConfigFile(t)}
+			h := &Handler{settings: configurationStore{draft: cfg, path: writeTestConfigFile(t)}}
 			for _, value := range []string{"0", "1000000", "omitted", "null"} {
 				rec := httptest.NewRecorder()
 				c, _ := gin.CreateTestContext(rec)
@@ -40,7 +40,7 @@ func TestCredentialWeightConfigPatchRoundTripAndRejectedSave(t *testing.T) {
 				if rec.Code != http.StatusOK {
 					t.Fatalf("valid weight rejected: status %d", rec.Code)
 				}
-				reloaded, err := config.LoadConfig(h.configFilePath)
+				reloaded, err := config.LoadConfig(h.settings.path)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -56,7 +56,7 @@ func TestCredentialWeightConfigPatchRoundTripAndRejectedSave(t *testing.T) {
 					t.Fatalf("saved weight changed on reload: input=%s, present=%v, value=%v", value, !weight.IsNil(), weight.Interface())
 				}
 			}
-			before, err := os.ReadFile(h.configFilePath)
+			before, err := os.ReadFile(h.settings.path)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -66,7 +66,7 @@ func TestCredentialWeightConfigPatchRoundTripAndRejectedSave(t *testing.T) {
 				c.Request = httptest.NewRequest(http.MethodPatch, "/weight", strings.NewReader(`{"index":0,"value":{"weight":`+value+`}}`))
 				c.Request.Header.Set("Content-Type", "application/json")
 				tc.patch(h, c)
-				after, err := os.ReadFile(h.configFilePath)
+				after, err := os.ReadFile(h.settings.path)
 				if err != nil || rec.Code != http.StatusBadRequest || string(before) != string(after) {
 					t.Fatal("invalid weight changed the saved config")
 				}

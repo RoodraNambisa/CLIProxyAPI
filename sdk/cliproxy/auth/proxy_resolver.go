@@ -38,9 +38,16 @@ func (m *Manager) SetProxyResolver(resolver ProxyResolver) {
 	if m == nil {
 		return
 	}
-	m.mu.Lock()
-	m.proxyResolver = resolver
-	m.mu.Unlock()
+	m.proxyResolver.Store(&resolverBinding{resolver})
+}
+
+type resolverBinding struct{ resolver ProxyResolver }
+
+func (m *Manager) currentResolver() ProxyResolver {
+	if binding := m.proxyResolver.Load(); binding != nil {
+		return binding.resolver
+	}
+	return nil
 }
 
 // ResolveProxyForProbe resolves a draft using the installed proxy policy.
@@ -49,9 +56,7 @@ func (m *Manager) ResolveProxyForProbe(ctx context.Context, auth *Auth) (Resolve
 		return ResolvedProxy{}, nil
 	}
 	if m != nil {
-		m.mu.RLock()
-		resolver := m.proxyResolver
-		m.mu.RUnlock()
+		resolver := m.currentResolver()
 		if probe, ok := resolver.(interface {
 			ResolveForProbe(context.Context, *Auth) (ResolvedProxy, error)
 		}); ok {
@@ -73,10 +78,8 @@ func (m *Manager) ResolveProxyAuth(ctx context.Context, auth *Auth) (*Auth, erro
 	if err := executor.ImageRequestBudgetFromContext(ctx).Select(auth.Provider); err != nil {
 		return auth, err
 	}
-	m.mu.RLock()
-	resolver := m.proxyResolver
-	m.mu.RUnlock()
-	resolverAuth, bindingOwner, linkedErr := m.linkedProxySourceAuth(auth)
+	resolver := m.currentResolver()
+	resolverAuth, bindingOwner, linkedErr := m.readCredentials().linkedProxySourceAuth(auth)
 	if linkedErr != nil {
 		if missing, ok := linkedErr.(*linkedSourceProxyError); ok && missing.sourceMissing {
 			if existingResolver, supported := resolver.(credentialProxyBindingResolver); supported {
@@ -172,8 +175,8 @@ func linkedSourceProxySnapshot(auth *Auth) (string, bool) {
 	return strings.TrimSpace(proxyURL), true
 }
 
-func (m *Manager) linkedProxySourceAuth(auth *Auth) (*Auth, string, error) {
-	if m == nil || auth == nil || !strings.EqualFold(strings.TrimSpace(auth.Provider), "chatgpt-web") ||
+func (view credentialReader) linkedProxySourceAuth(auth *Auth) (*Auth, string, error) {
+	if view.directory == nil || auth == nil || !strings.EqualFold(strings.TrimSpace(auth.Provider), "chatgpt-web") ||
 		!strings.EqualFold(chatGPTWebIdentityMetadataString(auth.Metadata, "refresh_strategy"), "codex_source") {
 		return auth, "", nil
 	}
@@ -182,12 +185,12 @@ func (m *Manager) linkedProxySourceAuth(auth *Auth) (*Auth, string, error) {
 	if sourceID == "" || sourceUID == "" {
 		return nil, sourceID, &linkedSourceProxyError{code: "source_auth_missing", sourceMissing: true}
 	}
-	m.mu.RLock()
-	source := m.auths[sourceID]
+	view.guard.RLock()
+	source := view.directory.get(sourceID)
 	if source != nil {
 		source = source.Clone()
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	if source == nil {
 		return nil, sourceID, &linkedSourceProxyError{code: "source_auth_missing", sourceMissing: true}
 	}
@@ -234,9 +237,7 @@ func (m *Manager) HoldProxyBinding(authID string) func() {
 	if m == nil {
 		return func() {}
 	}
-	m.mu.RLock()
-	resolver := m.proxyResolver
-	m.mu.RUnlock()
+	resolver := m.currentResolver()
 	leaser, ok := resolver.(ProxyBindingLeaser)
 	if !ok || leaser == nil {
 		return func() {}
@@ -255,9 +256,7 @@ func (m *Manager) reportProxyFailure(ctx context.Context, auth *Auth, err error)
 	if m == nil || auth == nil || err == nil || auth.EffectiveProxyBindingID() == "" {
 		return err
 	}
-	m.mu.RLock()
-	resolver := m.proxyResolver
-	m.mu.RUnlock()
+	resolver := m.currentResolver()
 	if resolver == nil {
 		return err
 	}
@@ -295,9 +294,7 @@ func (m *Manager) IPRegions() *proxyregion.Service {
 	if m == nil {
 		return nil
 	}
-	m.mu.RLock()
-	r := m.proxyResolver
-	m.mu.RUnlock()
+	r := m.currentResolver()
 	if owner, ok := r.(interface{ IPRegions() *proxyregion.Service }); ok {
 		return owner.IPRegions()
 	}
@@ -309,9 +306,7 @@ func (m *Manager) NotifyRegionConsumer(id string) {
 	if m == nil {
 		return
 	}
-	m.mu.RLock()
-	r := m.proxyResolver
-	m.mu.RUnlock()
+	r := m.currentResolver()
 	if notify, ok := r.(interface{ NotifyRegionConsumer(string) }); ok {
 		notify.NotifyRegionConsumer(id)
 	}

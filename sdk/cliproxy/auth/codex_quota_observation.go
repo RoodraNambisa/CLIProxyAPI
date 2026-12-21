@@ -74,9 +74,14 @@ func (m *Manager) recordCodexQuotaObservation(authID, instanceID, source string,
 	if observation == nil || observedAt.IsZero() {
 		return false
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	auth := m.auths[strings.TrimSpace(authID)]
+	return m.editCredentials().publishCodexQuota(authID, instanceID, observation)
+}
+
+func (view credentialWriter) publishCodexQuota(authID, instanceID string, observation *CodexQuotaObservation) bool {
+	observedAt := observation.ObservedAt
+	view.guard.Lock()
+	defer view.guard.Unlock()
+	auth := view.directory.get(strings.TrimSpace(authID))
 	if auth == nil || auth.instanceID != instanceID || auth.RuntimeInstanceRetired() || !strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
 		return false
 	}

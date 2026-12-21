@@ -375,7 +375,7 @@ func mergeNestedAggregateMap(target, source map[string]map[string]*aggregateStat
 	}
 }
 
-func (s *RequestStatistics) updateRealtimeAggregatesLocked(apiName, modelName string, detail *RequestDetail, timing performanceTotals, now time.Time) {
+func (s *retainedWindow) updateRealtimeAggregatesLocked(apiName, modelName string, detail *RequestDetail, timing performanceTotals, now time.Time) {
 	addTokenStats(&s.tokens, detail.Tokens)
 	ensureAggregate(s.models, modelName).addMeasured(detail, timing)
 	source := strings.TrimSpace(detail.Source)
@@ -383,13 +383,6 @@ func (s *RequestStatistics) updateRealtimeAggregatesLocked(apiName, modelName st
 		source = "unknown"
 	}
 	ensureAggregate(s.sources, source).addMeasured(detail, timing)
-	if s.oldestAt.IsZero() || detail.Timestamp.Before(s.oldestAt) {
-		s.oldestAt = detail.Timestamp
-	}
-	if s.newestAt.IsZero() || detail.Timestamp.After(s.newestAt) {
-		s.newestAt = detail.Timestamp
-	}
-
 	// Classify once for the credential's lifetime aggregate and every time
 	// resolution. updateAuthStats has already installed this model's totals.
 	tier := requestBilling(modelName, detail)
@@ -403,7 +396,18 @@ func (s *RequestStatistics) updateRealtimeAggregatesLocked(apiName, modelName st
 			}
 		}
 	}
-	s.recordTimeBucketLocked(s.dayBuckets, 24*time.Hour, apiName, modelName, detail, timing, tier)
+	s.timeline.addLocked(apiName, modelName, detail, timing, tier, now)
+}
+
+func (s *usageTimeline) addLocked(apiName, modelName string, detail *RequestDetail, timing performanceTotals, tier billingPart, now time.Time) {
+	if s.oldestAt.IsZero() || detail.Timestamp.Before(s.oldestAt) {
+		s.oldestAt = detail.Timestamp
+	}
+	if s.newestAt.IsZero() || detail.Timestamp.After(s.newestAt) {
+		s.newestAt = detail.Timestamp
+	}
+
+	recordTimeBucketLocked(s.days, 24*time.Hour, apiName, modelName, detail, timing, tier)
 	minuteCutoff := now.Add(-usageMinuteRetention).UTC().Truncate(time.Minute)
 	withinFutureTolerance := !detail.Timestamp.After(now.Add(usageFutureTolerance))
 	if !withinFutureTolerance {
@@ -415,15 +419,15 @@ func (s *RequestStatistics) updateRealtimeAggregatesLocked(apiName, modelName st
 		}
 	}
 	if withinFutureTolerance && !detail.Timestamp.UTC().Truncate(time.Minute).Before(minuteCutoff) {
-		s.recordTimeBucketLocked(s.minuteBuckets, time.Minute, apiName, modelName, detail, timing, tier)
+		recordTimeBucketLocked(s.minutes, time.Minute, apiName, modelName, detail, timing, tier)
 	}
 	hourCutoff := now.Add(-usageHourRetention).UTC().Truncate(time.Hour)
 	if withinFutureTolerance && !detail.Timestamp.UTC().Truncate(time.Hour).Before(hourCutoff) {
-		s.recordTimeBucketLocked(s.hourBuckets, time.Hour, apiName, modelName, detail, timing, tier)
+		recordTimeBucketLocked(s.hours, time.Hour, apiName, modelName, detail, timing, tier)
 	}
 }
 
-func (s *RequestStatistics) recordTimeBucketLocked(values map[int64]*usageAggregateBucket, step time.Duration, apiName, modelName string, detail *RequestDetail, timing performanceTotals, tier billingPart) {
+func recordTimeBucketLocked(values map[int64]*usageAggregateBucket, step time.Duration, apiName, modelName string, detail *RequestDetail, timing performanceTotals, tier billingPart) {
 	key := truncateAggregateTime(detail.Timestamp, step).Unix()
 	bucket := values[key]
 	if bucket == nil {
@@ -444,22 +448,22 @@ func (s *RequestStatistics) recordTimeBucketLocked(values map[int64]*usageAggreg
 	}
 }
 
-func (s *RequestStatistics) pruneTimeBucketsLocked(now time.Time) {
+func (s *usageTimeline) pruneLocked(now time.Time) {
 	minuteKey := now.UTC().Truncate(time.Minute).Unix()
 	if s.lastPrunedMinute == minuteKey {
 		return
 	}
 	s.lastPrunedMinute = minuteKey
 	minuteCutoff := now.Add(-usageMinuteRetention).UTC().Truncate(time.Minute).Unix()
-	for key := range s.minuteBuckets {
+	for key := range s.minutes {
 		if key < minuteCutoff {
-			delete(s.minuteBuckets, key)
+			delete(s.minutes, key)
 		}
 	}
 	hourCutoff := now.Add(-usageHourRetention).UTC().Truncate(time.Hour).Unix()
-	for key := range s.hourBuckets {
+	for key := range s.hours {
 		if key < hourCutoff {
-			delete(s.hourBuckets, key)
+			delete(s.hours, key)
 		}
 	}
 }
@@ -470,17 +474,17 @@ func (s *RequestStatistics) pruneTimeBucketsLocked(now time.Time) {
 func (s *RequestStatistics) lockAggregatesForRead(now time.Time) {
 	minute := now.UTC().Truncate(time.Minute).Unix()
 	s.mu.RLock()
-	if s.lastPrunedMinute == minute && !s.detailIndexDirty {
+	if s.window.timeline.lastPrunedMinute == minute && !s.window.index.dirty {
 		return
 	}
 	for {
 		s.mu.RUnlock()
 		s.mu.Lock()
-		s.pruneTimeBucketsLocked(now)
-		s.sortDetailIndexLocked()
+		s.window.timeline.pruneLocked(now)
+		s.window.index.sortLocked()
 		s.mu.Unlock()
 		s.mu.RLock()
-		if !s.detailIndexDirty {
+		if !s.window.index.dirty {
 			return
 		}
 	}
@@ -492,12 +496,12 @@ func localHourKey(t time.Time) legacyHourKey {
 }
 
 // Keep only counters. Partial local hours reuse the ordered detail index.
-func (s *RequestStatistics) updateLegacyHourBucketLocked(detail *RequestDetail) {
+func (s *usageTimeline) updateLegacyHourBucketLocked(detail *RequestDetail) {
 	key := localHourKey(detail.Timestamp)
-	stats := s.legacyHourBuckets[key]
+	stats := s.legacyHours[key]
 	if stats == nil {
 		stats = &legacyHourStats{}
-		s.legacyHourBuckets[key] = stats
+		s.legacyHours[key] = stats
 	}
 	stats.Rows++
 	if detail.countsAsRequest() {

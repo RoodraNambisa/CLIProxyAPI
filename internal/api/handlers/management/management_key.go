@@ -55,7 +55,7 @@ func (h *Handler) matchesManagementKey(cfg *config.Config, provided string) bool
 	}
 	// Bind the proof to the full hash from this request's immutable snapshot.
 	// A changed hash invalidates a hit immediately, even during a hot reload.
-	previous := h.keyProof.Load()
+	previous := h.access.proof.Load()
 	tag := managementProofTag(key, hash, provided)
 	if previous != nil && time.Now().Before(previous.expires) && hmac.Equal(previous.tag[:], tag[:]) {
 		return true
@@ -64,8 +64,8 @@ func (h *Handler) matchesManagementKey(cfg *config.Config, provided string) bool
 		return false
 	}
 	// Never let a slow verifier replace a newer proof or extend a hit.
-	if h.configSnapshot.Load() == cfg {
-		h.keyProof.CompareAndSwap(previous, &managementKeyProof{tag: tag, expires: time.Now().Add(managementProofLifetime)})
+	if h.settings.published.Load() == cfg {
+		h.access.proof.CompareAndSwap(previous, &managementKeyProof{tag: tag, expires: time.Now().Add(managementProofLifetime)})
 	}
 	return true
 }

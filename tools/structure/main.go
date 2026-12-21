@@ -50,6 +50,7 @@ func (r *report) scan(path string, src []byte) error {
 		r.findings = append(r.findings, finding{path, "", "file lines", 1, size})
 	}
 	line := func(p token.Pos) int { return fs.PositionFor(p, false).Line }
+	r.checkBoundaries(path, f, line)
 	// Named closures in the same scope have independent histories. Moving
 	// complexity from one sibling to another must not share an allowance.
 	closures := make(map[*ast.FuncLit]string)
@@ -248,7 +249,7 @@ func run(base string, top int, check bool) (bool, error) {
 	if base != "" {
 		fmt.Printf("New or larger since %s: %d\n", base, len(rows))
 	}
-	for _, metric := range []string{"file lines", "function lines", "branch score", longBranchMetric} {
+	for _, metric := range []string{"file lines", "function lines", "branch score", longBranchMetric, boundaryMetric} {
 		count := 0
 		for _, f := range rows {
 			if f.metric != metric {

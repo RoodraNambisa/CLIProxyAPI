@@ -65,46 +65,44 @@ func (h *Handler) updateChatGPTWebLoginProxy(c *gin.Context, replace bool) {
 	}
 
 	var updater chatGPTWebSentinelConfigUpdater
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager != nil {
 		if registered, ok := manager.Executor(chatgptwebauth.Provider); ok {
 			updater, _ = registered.(chatGPTWebSentinelConfigUpdater)
 		}
 	}
 
-	h.mu.Lock()
-	if h.cfg == nil {
-		h.mu.Unlock()
+	h.settings.mu.Lock()
+	if h.settings.draft == nil {
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	previous := h.cfg.ChatGPTWeb.LoginProxy
+	previous := h.settings.draft.ChatGPTWeb.LoginProxy
 	candidate := previous
 	if replace {
 		candidate = config.ChatGPTWebLoginProxyConfig{}
 	}
 	if errApply := request.apply(&candidate); errApply != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errApply.Error()})
 		return
 	}
 	if errValidate := candidate.Validate(); errValidate != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
 		return
 	}
-	h.cfg.ChatGPTWeb.LoginProxy = candidate
+	h.settings.draft.ChatGPTWeb.LoginProxy = candidate
 	if !h.persistLocked(c) {
-		if h.cfg != nil {
-			h.cfg.ChatGPTWeb.LoginProxy = previous
+		if h.settings.draft != nil {
+			h.settings.draft.ChatGPTWeb.LoginProxy = previous
 		}
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		return
 	}
-	appliedConfig := h.configSnapshot.Load()
-	h.mu.Unlock()
+	appliedConfig := h.settings.published.Load()
+	h.settings.mu.Unlock()
 	if updater != nil {
 		updater.UpdateConfig(appliedConfig)
 	}

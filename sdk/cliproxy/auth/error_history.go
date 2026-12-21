@@ -110,17 +110,17 @@ func describeAuthError(failure *Error) AuthErrorRecord {
 
 // recordAuthErrorLocked observes an accepted execution failure without changing
 // scheduling, quota, persistence, or the current credential error.
-func (m *Manager) recordAuthErrorLocked(authID string, record AuthErrorRecord, now time.Time) {
+func (p *resultPipeline) recordErrorLocked(authID string, record AuthErrorRecord, now time.Time) {
 	if record.ID == "" {
 		return
 	}
-	if m.errorHistory == nil {
-		m.errorHistory = make(map[string]*authErrorHistory)
+	if p.failures == nil {
+		p.failures = make(map[string]*authErrorHistory)
 	}
-	history := m.errorHistory[authID]
+	history := p.failures[authID]
 	if history == nil {
 		history = &authErrorHistory{since: now.UTC()}
-		m.errorHistory[authID] = history
+		p.failures[authID] = history
 	}
 	history.total++
 	index := slices.IndexFunc(history.recent, func(entry AuthErrorRecord) bool { return entry.ID == record.ID })
@@ -164,8 +164,8 @@ func (m *Manager) AuthErrorHistory(authID string, details bool) AuthErrorHistory
 		return result
 	}
 	m.mu.RLock()
-	auth := m.auths[authID]
-	history := m.errorHistory[authID]
+	auth := m.credentials.get(authID)
+	history := m.outcomes.failures[authID]
 	if auth == nil || history == nil {
 		m.mu.RUnlock()
 		return result

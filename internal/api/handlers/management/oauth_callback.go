@@ -99,7 +99,7 @@ func (h *Handler) PostOAuthCallback(c *gin.Context) {
 		return
 	}
 	if canonicalProvider == "xai" {
-		if errCallback := h.submitXAIPKCECallback(state, code, errMsg, req.RedirectURL); errCallback != nil {
+		if errCallback := h.xaiLogin.submit(state, code, errMsg, req.RedirectURL); errCallback != nil {
 			c.JSON(http.StatusConflict, gin.H{"status": "error", "error": errCallback.Error()})
 			return
 		}

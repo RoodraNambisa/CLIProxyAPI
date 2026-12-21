@@ -74,7 +74,7 @@ func TestGoogleUltraLoginAndCancellation(t *testing.T) {
 
 func TestGoogleUltraSettingsSecret(t *testing.T) {
 	path := writeTestConfigFile(t)
-	h := &Handler{cfg: &config.Config{}, configFilePath: path}
+	h := &Handler{settings: configurationStore{draft: &config.Config{}, path: path}}
 	h.SetRuntimeConfigApplier(func(context.Context, *config.Config) (config.RuntimeApplyResult, error) {
 		return config.RuntimeApplyResult{Applied: true}, nil
 	})

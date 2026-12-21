@@ -14,7 +14,7 @@ type chatGPTWebAutoDeleteDeadStatsResponse struct {
 func (h *Handler) GetChatGPTWebAutoDeleteDeadStats(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	var count uint64
-	if provider := h.deadAuthDeleteCountSnapshot(); provider != nil {
+	if provider := h.credentialHooks().deletedCount; provider != nil {
 		count = provider()
 	}
 	c.JSON(http.StatusOK, chatGPTWebAutoDeleteDeadStatsResponse{DeletedCount: count})

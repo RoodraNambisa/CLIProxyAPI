@@ -29,16 +29,20 @@ type clientKeyPrioritySnapshotKey struct{}
 
 // ClientAPIKeyPriorityChoices lists configured credential tiers without cloning secrets.
 func (m *Manager) ClientAPIKeyPriorityChoices() []int {
+	return m.readCredentials().clientAPIKeyPriorityChoices()
+}
+
+func (view credentialReader) clientAPIKeyPriorityChoices() []int {
 	priorities := []int{0}
-	if m != nil {
-		m.mu.RLock()
-		for _, credential := range m.auths {
+	if view.directory != nil {
+		view.guard.RLock()
+		for _, credential := range view.directory.all {
 			priority := authPriority(credential)
 			if int64(priority) >= -config.APIKeyPriorityLimit && int64(priority) <= config.APIKeyPriorityLimit {
 				priorities = append(priorities, priority)
 			}
 		}
-		m.mu.RUnlock()
+		view.guard.RUnlock()
 	}
 	slices.Sort(priorities)
 	return slices.Compact(priorities)
@@ -84,7 +88,7 @@ func (m *Manager) ClientAPIKeyCatalogClients(ctx context.Context) ([]string, boo
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	for id, credential := range m.auths {
+	for id, credential := range m.credentials.all {
 		if credential == nil || credential.Disabled || credential.Status == StatusDisabled || !clientKeyPriorityAllowed(ctx, credential) || IsRetiredGeminiCLIAuth(credential) || ChatGPTWebAuthRetainedForDependents(credential) {
 			continue
 		}

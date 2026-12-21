@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
@@ -35,7 +34,7 @@ func (m *Manager) AcquireCodexRealtime(ctx, lifetime context.Context, model stri
 		format = codexWebRTC
 	}
 	model = strings.TrimSpace(model)
-	_, rtc, ws := registry.GetGlobalRegistry().RealtimeRoute(model)
+	_, rtc, ws := m.models.RealtimeRoute(model)
 	if !rtc && !ws {
 		return nil, ErrNotRealtimeModel
 	}
@@ -45,8 +44,8 @@ func (m *Manager) AcquireCodexRealtime(ctx, lifetime context.Context, model stri
 	return m.acquireLive(ctx, lifetime, model, core.Options{Headers: headers}, nil, format)
 }
 
-func nativeRealtimeModel(client, model string, format translator.Format) (string, error) {
-	entry := registry.GetGlobalRegistry().ClientRealtimeModel(client, model)
+func nativeRealtimeModel(models protocolModels, client, model string, format translator.Format) (string, error) {
+	entry := models.ClientRealtimeModel(client, model)
 	if entry.ID == "" || format == codexWebRTC && !entry.WebRTC {
 		return "", ErrNotRealtimeModel
 	}

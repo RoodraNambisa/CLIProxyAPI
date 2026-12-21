@@ -26,7 +26,12 @@ import (
 
 // Upload auth file: multipart or raw JSON with ?name=
 func (h *Handler) UploadAuthFile(c *gin.Context) {
-	if h.authManager == nil {
+	h.credentialOperation().uploadAuthFile(c)
+}
+
+func (op credentialOperation) uploadAuthFile(c *gin.Context) {
+	h := op.handler
+	if op.owner.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
@@ -38,7 +43,7 @@ func (h *Handler) UploadAuthFile(c *gin.Context) {
 		return
 	}
 	if len(fileHeaders) == 1 {
-		if _, errUpload := h.storeUploadedAuthFile(ctx, fileHeaders[0]); errUpload != nil {
+		if _, errUpload := op.storeUploadedAuthFile(ctx, fileHeaders[0]); errUpload != nil {
 			if errors.Is(errUpload, errAuthFileMustBeJSON) || errors.Is(errUpload, errInvalidAuthFileName) || errors.Is(errUpload, errInvalidAuthFileData) || errors.Is(errUpload, errChatGPTWebAuthUpload) {
 				message := errUpload.Error()
 				if errors.Is(errUpload, errAuthFileMustBeJSON) {
@@ -65,7 +70,7 @@ func (h *Handler) UploadAuthFile(c *gin.Context) {
 		uploaded := make([]string, 0, len(fileHeaders))
 		failed := make([]gin.H, 0)
 		for _, file := range fileHeaders {
-			name, errUpload := h.storeUploadedAuthFile(ctx, file)
+			name, errUpload := op.storeUploadedAuthFile(ctx, file)
 			if errUpload != nil {
 				failureName := ""
 				if file != nil {
@@ -120,7 +125,7 @@ func (h *Handler) UploadAuthFile(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "failed to read body"})
 		return
 	}
-	if err = h.writeAuthFile(ctx, filepath.Base(name), data); err != nil {
+	if err = op.writeAuthFile(ctx, filepath.Base(name), data); err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			status = http.StatusRequestTimeout
@@ -162,7 +167,7 @@ func (h *Handler) multipartAuthFileHeaders(c *gin.Context) ([]*multipart.FileHea
 	return headers, nil
 }
 
-func (h *Handler) storeUploadedAuthFile(ctx context.Context, file *multipart.FileHeader) (string, error) {
+func (op credentialOperation) storeUploadedAuthFile(ctx context.Context, file *multipart.FileHeader) (string, error) {
 	if file == nil {
 		return "", fmt.Errorf("no file uploaded")
 	}
@@ -183,13 +188,14 @@ func (h *Handler) storeUploadedAuthFile(ctx context.Context, file *multipart.Fil
 	if err != nil {
 		return "", fmt.Errorf("failed to read uploaded file: %w", err)
 	}
-	if err := h.writeAuthFile(ctx, name, data); err != nil {
+	if err := op.writeAuthFile(ctx, name, data); err != nil {
 		return "", err
 	}
 	return name, nil
 }
 
-func (h *Handler) writeAuthFile(ctx context.Context, name string, data []byte) error {
+func (op credentialOperation) writeAuthFile(ctx context.Context, name string, data []byte) error {
+	h := op.handler
 	root, _, authDir, errRoot := h.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		return errRoot
@@ -214,7 +220,7 @@ func (h *Handler) writeAuthFile(ctx context.Context, name string, data []byte) e
 	if errParse != nil {
 		return fmt.Errorf("%w: %v", errInvalidAuthFileData, errParse)
 	}
-	auth, errBuild := h.buildAuthFromFileData(dst, data)
+	auth, errBuild := op.buildAuthFromFileData(dst, data)
 	if errBuild != nil {
 		return errBuild
 	}
@@ -223,9 +229,9 @@ func (h *Handler) writeAuthFile(ctx context.Context, name string, data []byte) e
 	}
 	lockedCtx := ctx
 	unlockAuthMutation := func() {}
-	if h != nil && h.authManager != nil {
+	if h != nil && op.owner.manager != nil {
 		var errLock error
-		lockedCtx, unlockAuthMutation, errLock = h.authManager.LockAuthMutation(ctx, auth)
+		lockedCtx, unlockAuthMutation, errLock = op.owner.manager.LockAuthMutation(ctx, auth)
 		if errLock != nil {
 			return fmt.Errorf("lock auth upload: %w", errLock)
 		}
@@ -275,7 +281,7 @@ func (h *Handler) writeAuthFile(ctx context.Context, name string, data []byte) e
 		}
 		return fmt.Errorf("failed to write file: %w", errWrite)
 	}
-	if err := h.upsertAuthRecord(lockedCtx, auth); err != nil {
+	if err := op.upsertAuthRecord(lockedCtx, auth); err != nil {
 		return err
 	}
 	return nil

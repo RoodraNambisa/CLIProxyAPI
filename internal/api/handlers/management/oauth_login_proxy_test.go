@@ -28,7 +28,7 @@ func TestOAuthLoginProxyIsolationAndSaving(t *testing.T) {
 	dir := t.TempDir()
 	cfg := &config.Config{AuthDir: dir}
 	cfg.ProxyURL = "direct"
-	h := &Handler{cfg: cfg, tokenStore: sdkauth.NewFileTokenStore(), authManager: auth.NewManager(nil, nil, nil)}
+	h := &Handler{settings: configurationStore{draft: cfg}, tokenStore: sdkauth.NewFileTokenStore(), authManager: auth.NewManager(nil, nil, nil)}
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Proxy-Authorization") == "" || r.URL.Host != "oauth.invalid" {
@@ -95,12 +95,12 @@ func TestOAuthLoginProxyValidationAndCancel(t *testing.T) {
 			t.Fatal(w.Body.String())
 		}
 	}
-	h := &Handler{cfg: &config.Config{AuthDir: t.TempDir()}}
+	h := &Handler{settings: configurationStore{draft: &config.Config{AuthDir: t.TempDir()}}}
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest("POST", "/codex-auth-url", strings.NewReader(`{"proxy_url":"http://test:secret@127.0.0.1:3000","save_proxy":true}`))
 	WithOAuthLoginProxy(h.RequestCodexToken)(c)
-	defer h.cleanupWG.Wait()
+	defer h.lifetime.workers.Wait()
 	var result struct{ State string }
 	if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.State == "" || strings.Contains(w.Body.String(), "secret") {
 		t.Fatal("authorization URL leaked proxy data")
@@ -115,7 +115,7 @@ func TestOAuthLoginProxyCancelDuringExchange(t *testing.T) {
 	for _, provider := range []string{"codex", "anthropic", "antigravity"} {
 		t.Run(provider, func(t *testing.T) {
 			dir := t.TempDir()
-			h := &Handler{cfg: &config.Config{AuthDir: dir}}
+			h := &Handler{settings: configurationStore{draft: &config.Config{AuthDir: dir}}}
 			start := map[string]gin.HandlerFunc{"codex": h.RequestCodexToken, "anthropic": h.RequestAnthropicToken, "antigravity": h.RequestAntigravityToken}[provider]
 			accepted := make(chan net.Conn, 1)
 			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -171,7 +171,7 @@ func TestOAuthLoginProxyCancelDuringExchange(t *testing.T) {
 			if _, err := io.Copy(io.Discard, conn); err != nil && os.IsTimeout(err) {
 				t.Fatal("proxy CONNECT survived cancellation")
 			}
-			h.cleanupWG.Wait()
+			h.lifetime.workers.Wait()
 			if _, status, _ := GetOAuthSession(res.State); status != oauthSessionCancelledStatus || beginOAuthSessionSave(res.State, provider) == nil {
 				t.Fatal("cancelled login allowed save")
 			}

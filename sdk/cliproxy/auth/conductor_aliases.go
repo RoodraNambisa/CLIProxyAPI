@@ -56,7 +56,7 @@ func (m *Manager) rebuildAPIKeyModelAliasLocked(cfg *internalconfig.Config) {
 	if m == nil {
 		return
 	}
-	m.apiKeyModelRouting.Store(buildAPIKeyModelRoutingSnapshot(m.auths, cfg))
+	m.apiKeyModelRouting.Store(m.credentials.routingSnapshotLocked(cfg))
 }
 
 func buildAPIKeyModelAliasTable(auths map[string]*Auth, cfg *internalconfig.Config) apiKeyModelAliasTable {

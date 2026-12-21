@@ -48,13 +48,13 @@ func TestResultWritebackCatalogMatchesFullProjection(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m.mu.Lock()
-			current := m.auths[a.ID]
+			current := m.credentials.records[a.ID]
 			tc.edit(current)
-			prev := m.indexes.management[a.ID]
-			revision := m.indexes.revision
-			expected := managementAuthCatalogSummary(current, m.indexes.plans[a.ID])
+			prev := m.credentials.indexes.management[a.ID]
+			revision := m.credentials.indexes.revision
+			expected := managementAuthCatalogSummary(current, m.credentials.indexes.plans[a.ID])
 			usage := usageAuthInfoLocked(current, current.Index)
-			if !reflect.DeepEqual(prev, expected) || m.indexes.usage[a.ID] != usage {
+			if !reflect.DeepEqual(prev, expected) || m.credentials.indexes.usage[a.ID] != usage {
 				revision++
 			}
 			m.mu.Unlock()
@@ -62,10 +62,10 @@ func TestResultWritebackCatalogMatchesFullProjection(t *testing.T) {
 			m.markExecutionResult(ctx, success)
 			m.mu.RLock()
 			defer m.mu.RUnlock()
-			if m.indexes.revision != revision || !reflect.DeepEqual(expected, m.indexes.management[a.ID]) || m.indexes.usage[a.ID] != usage {
+			if m.credentials.indexes.revision != revision || !reflect.DeepEqual(expected, m.credentials.indexes.management[a.ID]) || m.credentials.indexes.usage[a.ID] != usage {
 				t.Fatal("result left an inconsistent catalog or changed its revision")
 			}
-			if x := m.auths[a.ID]; x.UpdatedAt.IsZero() || x.ModelStates["result-model"] == nil || !x.ModelStates["result-model"].UpdatedAt.Equal(x.UpdatedAt) {
+			if x := m.credentials.records[a.ID]; x.UpdatedAt.IsZero() || x.ModelStates["result-model"] == nil || !x.ModelStates["result-model"].UpdatedAt.Equal(x.UpdatedAt) {
 				t.Fatal("success timestamps lost")
 			}
 		})

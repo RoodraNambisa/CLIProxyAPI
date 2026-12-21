@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
@@ -20,6 +19,7 @@ const OpenAILiveModel = "gpt-live-1.2"
 const openAILiveFormat translator.Format = "openai-live-sessions"
 
 type openAILiveRoute struct {
+	catalog            schedulingModels
 	cfg                *config.Config
 	providers          []string
 	target, delegation string
@@ -42,7 +42,7 @@ func (m *Manager) AcquireOpenAILiveSession(ctx, lifetime context.Context, provid
 	if lifetime == nil {
 		return nil, &Error{Code: "invalid_request", Message: "live session lifetime is required", HTTPStatus: http.StatusBadRequest}
 	}
-	route := &openAILiveRoute{cfg: m.currentConfig(), providers: providers, target: sdkaccess.CredentialTargetAuthID(ctx), delegation: delegation}
+	route := &openAILiveRoute{catalog: m.models, cfg: m.currentConfig(), providers: providers, target: sdkaccess.CredentialTargetAuthID(ctx), delegation: delegation}
 	lease, err := m.acquireLive(ctx, lifetime, OpenAILiveModel, core.Options{OriginalRequest: body}, route, openAILiveFormat)
 	var cooldown *modelCooldownError
 	if err != nil && errors.As(err, &cooldown) && statusCodeFromError(err) == http.StatusTooManyRequests {
@@ -120,7 +120,7 @@ func (r *openAILiveRoute) allows(a *Auth) bool {
 	}
 	// Delegation runs on the same project. It must be available by its original name.
 	if r.delegation != "" {
-		reg := registry.GetGlobalRegistry()
+		reg := r.catalog
 		if !reg.ClientSupportsModel(a.ID, r.delegation) || !reg.ClientModelAvailable(a.ID, r.delegation) {
 			return false
 		}
@@ -133,7 +133,7 @@ func (r *openAILiveRoute) allows(a *Auth) bool {
 		if key == nil || !codexProjectDeclares(key, OpenAILiveModel) {
 			return false
 		}
-		reg := registry.GetGlobalRegistry()
+		reg := r.catalog
 		if reg.ClientRealtimeModel(a.ID, OpenAILiveModel).ID != OpenAILiveModel || !reg.ClientModelAvailable(a.ID, OpenAILiveModel) {
 			return false
 		}

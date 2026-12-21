@@ -268,7 +268,7 @@ func boardWithAPIKeys(t *testing.T, cfg *config.Config) (*Handler, *gin.Engine, 
 		}
 	}
 
-	h := &Handler{cfg: cfg, authManager: m, configFilePath: path}
+	h := &Handler{settings: configurationStore{draft: cfg, path: path}, authManager: m}
 	t.Cleanup(h.routingBoard.close)
 	return h, newBoardRouter(h), path
 }
@@ -344,7 +344,7 @@ keep: 'unchanged'
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{configFilePath: path}
+	h := &Handler{settings: configurationStore{path: path}}
 	if err = h.SetConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +395,7 @@ func TestRoutingBoardSkipsUncommittedPolicy(t *testing.T) {
 	if _, err = m.Register(coreauth.WithSkipPersist(t.Context()), &coreauth.Auth{ID: "offline.json", FileName: "offline.json", Provider: "claude", Status: coreauth.StatusActive}); err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{configFilePath: path, authManager: m}
+	h := &Handler{settings: configurationStore{path: path}, authManager: m}
 	if err = h.SetConfig(cfg); err != nil {
 		t.Fatal(err)
 	}

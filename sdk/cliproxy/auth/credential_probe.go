@@ -35,10 +35,10 @@ func (m *Manager) ProbeCredential(ctx context.Context, expected *Auth, executor 
 		return err
 	}
 	defer releaseProducer()
-	if !m.authInstallationCurrent(expected) || expected.RuntimeInstanceRetired() {
+	if !m.readCredentials().authInstallationCurrent(expected) || expected.RuntimeInstanceRetired() {
 		return runtimeAuthInstanceRetiredError()
 	}
-	selectedCatalog := captureCodexCatalog(expected)
+	selectedCatalog := captureCodexCatalog(m.models, expected)
 	opts = ensureRequestedModelMetadata(opts, req.Model)
 	if preparer, ok := executor.(ProviderRequestPreparer); ok {
 		operation := core.RequestOperationExecute
@@ -78,7 +78,7 @@ func (m *Manager) ProbeCredential(ctx context.Context, expected *Auth, executor 
 	}
 	requested := req.Model
 	req.Model = models[0]
-	req = attachResolvedAPIKeyModelInfo(routing, req, auth, requested, req.Model)
+	req = attachResolvedAPIKeyModelInfo(m.models, routing, req, auth, requested, req.Model)
 	opts = withSelectedAuthInstanceMetadata(opts, auth)
 	if opts.Metadata != nil {
 		opts.Metadata[core.SelectedAuthMetadataKey] = auth.ID
@@ -109,5 +109,5 @@ func (m *Manager) PreviewCredentialRequest(auth *Auth, req core.Request) (core.R
 	}
 	requested := req.Model
 	req.Model = models[0]
-	return attachResolvedAPIKeyModelInfo(routing, req, auth, requested, req.Model), nil
+	return attachResolvedAPIKeyModelInfo(m.models, routing, req, auth, requested, req.Model), nil
 }

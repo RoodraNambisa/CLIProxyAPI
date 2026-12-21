@@ -54,7 +54,7 @@ func (m *Manager) deleteIf(ctx context.Context, id string, predicate func(*Auth)
 	var deleted *Auth
 	var deletedRuntime *Auth
 	m.mu.RLock()
-	if existing, ok := m.auths[id]; ok && existing != nil {
+	if existing, ok := m.credentials.lookup(id); ok && existing != nil {
 		deletedRuntime = existing
 		deleted = existing.Clone()
 	}
@@ -106,19 +106,19 @@ func (m *Manager) deleteIf(ctx context.Context, id string, predicate func(*Auth)
 
 	removed := false
 	m.mu.Lock()
-	if current, ok := m.auths[id]; ok && current == deletedRuntime {
+	if current, ok := m.credentials.lookup(id); ok && current == deletedRuntime {
 		m.beginAuthInstanceCleanupLocked(id)
 		m.removeAuthLocked(id)
 		if !shouldPersistDelete {
-			m.indexes.relations.invalidate(deleted)
+			m.credentials.invalidateDeletedLocked(deleted)
 		}
 		removed = true
 	}
 	if shouldPersistDelete {
 		if deleteErr == nil {
-			m.recordPersistedAuthDeleteLocked(id)
+			m.credentials.recordPersistedAuthDeleteLocked(id)
 		} else {
-			m.markChatGPTWebDependencyIndexDirtyLocked()
+			m.credentials.markChatGPTWebDependencyIndexDirtyLocked()
 		}
 	}
 	m.mu.Unlock()
@@ -182,7 +182,7 @@ func (m *Manager) deleteWithOperation(ctx context.Context, id string, operation 
 	var current *Auth
 	var deleted *Auth
 	m.mu.Lock()
-	if existing := m.auths[id]; existing != nil {
+	if existing := m.credentials.get(id); existing != nil {
 		current = existing
 		deleted = existing.Clone()
 		m.beginAuthInstanceCleanupLocked(id)
@@ -197,12 +197,12 @@ func (m *Manager) deleteWithOperation(ctx context.Context, id string, operation 
 		}
 		if outcome == DeleteOutcomeRolledBack && restoreOnRollback && deleted != nil {
 			m.mu.Lock()
-			if m.auths[id] == current {
+			if m.credentials.get(id) == current {
 				restored := current.Clone()
 				restored.installationID = uuid.NewString()
 				restored.requestRefreshFamilyID = uuid.NewString()
 				restored.instanceID = uuid.NewString()
-				restored.instanceState = &authInstanceState{}
+				restored.instanceState = &authInstanceState{imageCatalog: m.models}
 				restored.bindExecutorOwner(m.executors[executorKeyFromAuth(restored)])
 				m.installAuthLocked(id, restored)
 			}
@@ -211,21 +211,21 @@ func (m *Manager) deleteWithOperation(ctx context.Context, id string, operation 
 		removed := false
 		m.mu.Lock()
 		if (outcome != DeleteOutcomeRolledBack || !restoreOnRollback) && deleted != nil {
-			if m.auths[id] == current {
+			if m.credentials.get(id) == current {
 				m.removeAuthLocked(id)
 				removed = true
 			}
 		}
 		switch outcome {
 		case DeleteOutcomeCommitted:
-			m.recordPersistedAuthDeleteLocked(id)
+			m.credentials.recordPersistedAuthDeleteLocked(id)
 		case DeleteOutcomeUncertain:
-			m.markChatGPTWebDependencyIndexDirtyLocked()
+			m.credentials.markChatGPTWebDependencyIndexDirtyLocked()
 		case DeleteOutcomeRolledBack:
 			if persistedAuthIndexConflict(errOperation) {
-				m.markChatGPTWebDependencyIndexDirtyLocked()
+				m.credentials.markChatGPTWebDependencyIndexDirtyLocked()
 			} else if !restoreOnRollback && deleted != nil {
-				m.indexes.relations.invalidate(deleted)
+				m.credentials.invalidateDeletedLocked(deleted)
 			}
 		}
 		m.mu.Unlock()
@@ -259,12 +259,12 @@ func (m *Manager) deleteWithOperation(ctx context.Context, id string, operation 
 	removed := false
 	m.mu.Lock()
 	if deleted != nil {
-		if m.auths[id] == current {
+		if m.credentials.get(id) == current {
 			m.removeAuthLocked(id)
 			removed = true
 		}
 	}
-	m.recordPersistedAuthDeleteLocked(id)
+	m.credentials.recordPersistedAuthDeleteLocked(id)
 	m.mu.Unlock()
 	var orderErr error
 	if removed {

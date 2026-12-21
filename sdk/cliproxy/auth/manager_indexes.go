@@ -116,11 +116,11 @@ func managementAuthCatalogSummary(auth *Auth, planType string) *Auth {
 	return summary
 }
 
-func (m *Manager) updateManagementAuthCatalogLocked(auth *Auth) {
-	if m == nil || auth == nil {
+func (d *credentialDirectory) updateManagementAuthCatalogLocked(auth *Auth) {
+	if d == nil || auth == nil {
 		return
 	}
-	m.indexes.updateViews(auth, m.sessionCleanupPendingLocked(auth.ID))
+	d.indexes.updateViews(auth, d.sessionCleanupPendingLocked(auth.ID))
 }
 
 func (idx *credentialIndexes) updateViews(auth *Auth, cleaning bool) {

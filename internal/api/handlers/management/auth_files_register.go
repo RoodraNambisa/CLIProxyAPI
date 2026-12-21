@@ -21,8 +21,8 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
-func (h *Handler) registerAuthFromFile(ctx context.Context, path string, data []byte) error {
-	if h.authManager == nil {
+func (op credentialOperation) registerAuthFromFile(ctx context.Context, path string, data []byte) error {
+	if op.owner.manager == nil {
 		return nil
 	}
 	retired, _, errParse := parseRetiredGeminiCLIAuthFile(data)
@@ -32,11 +32,11 @@ func (h *Handler) registerAuthFromFile(ctx context.Context, path string, data []
 	if retired {
 		return nil
 	}
-	auth, err := h.buildAuthFromFileData(path, data)
+	auth, err := op.buildAuthFromFileData(path, data)
 	if err != nil {
 		return err
 	}
-	return h.upsertAuthRecord(ctx, auth)
+	return op.upsertAuthRecord(ctx, auth)
 }
 
 func parseRetiredGeminiCLIAuthFile(data []byte) (bool, map[string]any, error) {
@@ -47,8 +47,9 @@ func parseRetiredGeminiCLIAuthFile(data []byte) (bool, map[string]any, error) {
 	return coreauth.IsRetiredGeminiCLIAuthFileData(data), metadata, nil
 }
 
-func (h *Handler) rejectRetiredGeminiCLIAuthFileOperation(c *gin.Context, name string) bool {
-	auth := h.findManagedAuth(name)
+func (op credentialOperation) rejectRetiredGeminiCLIAuthFileOperation(c *gin.Context, name string) bool {
+	h := op.handler
+	auth := op.findManagedAuth(name)
 	if auth != nil {
 		if isRuntimeOnlyAuth(auth) {
 			return false
@@ -71,7 +72,7 @@ func (h *Handler) rejectRetiredGeminiCLIAuthFileOperation(c *gin.Context, name s
 	if !strings.HasSuffix(strings.ToLower(strings.TrimSpace(name)), ".json") {
 		return false
 	}
-	retired, errCheck := h.isRetiredGeminiCLIManagedFile(name)
+	retired, errCheck := op.isRetiredGeminiCLIManagedFile(name)
 	if errCheck != nil {
 		status := http.StatusServiceUnavailable
 		message := "unable to verify auth file"
@@ -98,7 +99,8 @@ func (h *Handler) rejectRetiredGeminiCLIAuthFileOperation(c *gin.Context, name s
 	return false
 }
 
-func (h *Handler) isRetiredGeminiCLIManagedFile(name string) (bool, error) {
+func (op credentialOperation) isRetiredGeminiCLIManagedFile(name string) (bool, error) {
+	h := op.handler
 	data, _, _, errRead := h.readManagedAuthFile(name)
 	if errRead != nil {
 		return false, errRead
@@ -189,7 +191,8 @@ func managedAuthBackingFileNameAtRoot(root *os.Root, lexicalAuthDir, authDir str
 	return "", false
 }
 
-func (h *Handler) buildAuthFromFileData(path string, data []byte) (*coreauth.Auth, error) {
+func (op credentialOperation) buildAuthFromFileData(path string, data []byte) (*coreauth.Auth, error) {
+	h := op.handler
 	if path == "" {
 		return nil, fmt.Errorf("auth path is empty")
 	}
@@ -295,8 +298,8 @@ func (h *Handler) buildAuthFromFileData(path string, data []byte) (*coreauth.Aut
 	if errAliases := coreauth.PrepareCredentialAliases(auth); errAliases != nil {
 		return nil, fmt.Errorf("%w: %v", errInvalidAuthFileData, errAliases)
 	}
-	if h != nil && h.authManager != nil {
-		if existing, ok := h.authManager.GetByID(authID); ok {
+	if h != nil && op.owner.manager != nil {
+		if existing, ok := op.owner.manager.GetByID(authID); ok {
 			auth.CreatedAt = existing.CreatedAt
 			if !hasLastRefresh {
 				auth.LastRefreshedAt = existing.LastRefreshedAt
@@ -309,16 +312,17 @@ func (h *Handler) buildAuthFromFileData(path string, data []byte) (*coreauth.Aut
 	return auth, nil
 }
 
-func (h *Handler) upsertAuthRecord(ctx context.Context, auth *coreauth.Auth) error {
-	if h == nil || h.authManager == nil || auth == nil {
+func (op credentialOperation) upsertAuthRecord(ctx context.Context, auth *coreauth.Auth) error {
+	h := op.handler
+	if h == nil || op.owner.manager == nil || auth == nil {
 		return nil
 	}
-	if existing, ok := h.authManager.GetByID(auth.ID); ok {
+	if existing, ok := op.owner.manager.GetByID(auth.ID); ok {
 		auth.CreatedAt = existing.CreatedAt
-		_, err := h.authManager.Update(ctx, auth)
+		_, err := op.owner.manager.Update(ctx, auth)
 		return err
 	}
-	_, err := h.authManager.Register(ctx, auth)
+	_, err := op.owner.manager.Register(ctx, auth)
 	return err
 }
 
@@ -364,7 +368,7 @@ func (h *Handler) prepareTokenRecord(ctx context.Context, record *coreauth.Auth)
 		return fmt.Errorf("token record is nil")
 	}
 	h.applyLoginProxy(ctx, record)
-	if hook := h.postAuthHookSnapshot(); hook != nil {
+	if hook := h.credentialHooks().postAuth; hook != nil {
 		if err := hook(ctx, record); err != nil {
 			return fmt.Errorf("post-auth hook failed: %w", err)
 		}

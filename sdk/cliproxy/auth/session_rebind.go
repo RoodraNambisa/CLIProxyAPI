@@ -84,7 +84,7 @@ func (m *Manager) withRebindPolicy(ctx context.Context, providers []string, mode
 	if !never {
 		// A new request may arrive while a previous transient failure is still cooling.
 		m.mu.RLock()
-		if a := m.auths[id]; a != nil && !a.Disabled {
+		if a := m.credentials.get(id); a != nil && !a.Disabled {
 			now := time.Now()
 			if hasActiveAuthWideCooldown(a, now) {
 				g.transient.Store(transientAffinityFailure(a.LastError))

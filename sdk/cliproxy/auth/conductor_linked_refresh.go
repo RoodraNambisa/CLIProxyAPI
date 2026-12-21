@@ -81,7 +81,7 @@ func (m *Manager) RefreshLinkedCodexSource(ctx context.Context, sourceID, source
 	tokenDigest := sha256.Sum256([]byte(strings.TrimSpace(failedAccessToken)))
 	identityDigest := sha256.Sum256([]byte(expectedIdentity))
 	flightKey := fmt.Sprintf("linked-codex\x00%s\x00%s\x00%x\x00%x", sourceID, sourceUID, identityDigest[:8], tokenDigest[:8])
-	resultChannel := m.requestRefreshFlights.DoChan(flightKey, func() (any, error) {
+	resultChannel := m.refresh.linked.DoChan(flightKey, func() (any, error) {
 		releaseFlight, errFlight := m.beginRequestRefreshFlight()
 		if errFlight != nil {
 			return nil, errFlight

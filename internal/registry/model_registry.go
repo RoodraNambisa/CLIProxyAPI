@@ -224,17 +224,23 @@ type ModelRegistry struct {
 var globalRegistry *ModelRegistry
 var registryOnce sync.Once
 
+// NewModelRegistry creates independent membership, availability and cooldown state.
+// A fresh registry shares no registrations, hooks or snapshots with the default.
+func NewModelRegistry() *ModelRegistry {
+	return &ModelRegistry{
+		models:               make(map[string]*ModelRegistration),
+		clientModels:         make(map[string][]string),
+		clientModelInfos:     make(map[string]map[string]*ModelInfo),
+		clientProviders:      make(map[string]string),
+		availableModelsCache: make(map[string]availableModelsCacheEntry),
+		mutex:                &sync.RWMutex{},
+	}
+}
+
 // GetGlobalRegistry returns the global model registry instance
 func GetGlobalRegistry() *ModelRegistry {
 	registryOnce.Do(func() {
-		globalRegistry = &ModelRegistry{
-			models:               make(map[string]*ModelRegistration),
-			clientModels:         make(map[string][]string),
-			clientModelInfos:     make(map[string]map[string]*ModelInfo),
-			clientProviders:      make(map[string]string),
-			availableModelsCache: make(map[string]availableModelsCacheEntry),
-			mutex:                &sync.RWMutex{},
-		}
+		globalRegistry = NewModelRegistry()
 	})
 	return globalRegistry
 }

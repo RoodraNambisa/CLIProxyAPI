@@ -194,11 +194,11 @@ func (m *Manager) recordResponseModelRewrite(auth *Auth, record ResponseModelRew
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	current := m.auths[auth.ID]
+	current := m.credentials.get(auth.ID)
 	if current == nil || current.RuntimeInstanceID() != auth.RuntimeInstanceID() {
 		return
 	}
-	stats := &m.responseModelStats
+	stats := &m.outcomes.models
 	stats.mu.Lock()
 	defer stats.mu.Unlock()
 	if stats.auths == nil {
@@ -261,7 +261,7 @@ func (m *Manager) AuthResponseModelRewriteSummary(auth *Auth, details bool) Resp
 		}
 		result.Conditional = result.Enabled && result.Conditional
 	}
-	stats := &m.responseModelStats
+	stats := &m.outcomes.models
 	stats.mu.Lock()
 	defer stats.mu.Unlock()
 	result.Since = stats.since

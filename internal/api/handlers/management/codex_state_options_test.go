@@ -40,7 +40,7 @@ func TestCodexStateOptionsUsesRegisteredCatalogWithoutRequiringEnabledState(t *t
 		registry.GetGlobalRegistry().RegisterClient(a.ID, fixture.provider, []*registry.ModelInfo{{ID: "alias", UpstreamID: "upstream"}, {ID: "actual"}, {ID: "gpt-image-2"}, {ID: fixture.id + "-unique"}})
 		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(a.ID) })
 	}
-	h := &Handler{cfg: &config.Config{}, authManager: m}
+	h := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: m}
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/auth-files/codex/state/options", nil)
@@ -103,7 +103,7 @@ func TestCodexStateProxyCheckExpandsTemplateWithoutSavingOrLeakingSecrets(t *tes
 	proxyURL, _ := url.Parse(proxy.URL)
 	template := "http://session-{12}-{12}:fixture-secret@" + proxyURL.Host
 	cfg := &config.Config{Codex: config.CodexConfig{StateOverride: config.CodexStateOverrideConfig{ProxyURL: "saved-value"}}}
-	h := &Handler{cfg: cfg}
+	h := &Handler{settings: configurationStore{draft: cfg}}
 	for range 2 {
 		body, _ := json.Marshal(map[string]string{"proxy-url": template})
 		w := httptest.NewRecorder()

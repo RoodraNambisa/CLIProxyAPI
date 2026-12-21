@@ -114,7 +114,7 @@ func TestCodexAgentIdentityDirectTokenUpdatesExistingAccountInPlace(t *testing.T
 	if errMarshal != nil {
 		t.Fatalf("marshal existing auth: %v", errMarshal)
 	}
-	if errWrite := handler.writeAuthFile(t.Context(), "existing.json", existingPayload); errWrite != nil {
+	if errWrite := handler.credentialOperation().writeAuthFile(t.Context(), "existing.json", existingPayload); errWrite != nil {
 		t.Fatalf("write existing auth: %v", errWrite)
 	}
 
@@ -199,10 +199,10 @@ func TestCodexAgentIdentityConversionAcceptsUnchangedNonCanonicalSource(t *testi
 
 	token := codexAgentIdentityTestAccessToken(t, "account-2", "team-2", "user-2", "source@example.com", "plus")
 	sourcePayload := fmt.Sprintf("{\n  \"type\": \"codex\",\n  \"access_token\": %q,\n  \"refresh_token\": \"refresh-token\",\n  \"email\": \"source@example.com\",\n  \"plan_type\": \"plus\"\n}\n", token)
-	if errWrite := handler.writeAuthFile(t.Context(), "source.json", []byte(sourcePayload)); errWrite != nil {
+	if errWrite := handler.credentialOperation().writeAuthFile(t.Context(), "source.json", []byte(sourcePayload)); errWrite != nil {
 		t.Fatalf("write source auth: %v", errWrite)
 	}
-	if source := handler.findManagedFileAuth("source.json"); source == nil || source.Attributes[coreauth.SourceHashAttributeKey] == "" {
+	if source := handler.credentialOperation().findManagedFileAuth("source.json"); source == nil || source.Attributes[coreauth.SourceHashAttributeKey] == "" {
 		t.Fatalf("source auth was not registered with a source hash: %#v", source)
 	}
 
@@ -211,7 +211,7 @@ func TestCodexAgentIdentityConversionAcceptsUnchangedNonCanonicalSource(t *testi
 	if task.Status != agentIdentityTaskCompleted || task.Succeeded != 1 {
 		t.Fatalf("task = %#v, want unchanged source to convert", task)
 	}
-	if _, ok := manager.GetByID(handler.authIDForPath(filepath.Join(handler.cfg.AuthDir, "source.json"))); !ok {
+	if _, ok := manager.GetByID(handler.authIDForPath(filepath.Join(handler.settings.draft.AuthDir, "source.json"))); !ok {
 		t.Fatal("source OAuth credential was removed during conversion")
 	}
 	converted := findCodexAgentIdentityByName(t, manager, "source.json")
@@ -315,7 +315,7 @@ func TestCodexAgentIdentityConversionRefreshesExistingSourceAtMostOnce(t *testin
 	if errMarshal != nil {
 		t.Fatalf("marshal source credential: %v", errMarshal)
 	}
-	if errWrite := handler.writeAuthFile(t.Context(), "refresh-once.json", sourcePayload); errWrite != nil {
+	if errWrite := handler.credentialOperation().writeAuthFile(t.Context(), "refresh-once.json", sourcePayload); errWrite != nil {
 		t.Fatalf("write source credential: %v", errWrite)
 	}
 	var refreshCalls atomic.Int32
@@ -357,10 +357,10 @@ func TestCodexAgentIdentityConversionUpdatesSourceInPlaceAndPreservesOperations(
 	metadata["custom_operation_field"] = "preserve-me"
 	payload, _ := json.Marshal(metadata)
 	const targetName = "existing-oauth.json"
-	if errWrite := handler.writeAuthFile(t.Context(), targetName, payload); errWrite != nil {
+	if errWrite := handler.credentialOperation().writeAuthFile(t.Context(), targetName, payload); errWrite != nil {
 		t.Fatalf("write existing Agent Identity: %v", errWrite)
 	}
-	existing := handler.findManagedFileAuth(targetName)
+	existing := handler.credentialOperation().findManagedFileAuth(targetName)
 	if existing == nil {
 		t.Fatal("existing OAuth credential was not registered")
 	}
@@ -436,7 +436,7 @@ func TestCodexAgentIdentityConversionSwitchesBackToOAuthInPlace(t *testing.T) {
 		"plan_type":     "plus",
 	}
 	payload, _ := json.Marshal(metadata)
-	if errWrite := handler.writeAuthFile(t.Context(), "switch.json", payload); errWrite != nil {
+	if errWrite := handler.credentialOperation().writeAuthFile(t.Context(), "switch.json", payload); errWrite != nil {
 		t.Fatalf("write OAuth credential: %v", errWrite)
 	}
 
@@ -461,7 +461,7 @@ func TestCodexAgentIdentityConversionSwitchesBackToOAuthInPlace(t *testing.T) {
 		t.Fatalf("OAuth conversion result = %#v", oauthTask.Results[0])
 	}
 
-	converted := handler.findManagedFileAuth("switch.json")
+	converted := handler.credentialOperation().findManagedFileAuth("switch.json")
 	if converted == nil {
 		t.Fatal("converted credential disappeared")
 	}
@@ -510,7 +510,7 @@ func TestCodexAgentIdentityConversionRefreshesBeforeSwitchingBackToOAuth(t *test
 	metadata["refresh_token"] = "refresh-reverse"
 	metadata["expired"] = time.Now().Add(-time.Hour).Format(time.RFC3339)
 	payload, _ := json.Marshal(metadata)
-	if errWrite := handler.writeAuthFile(t.Context(), "reverse-refresh.json", payload); errWrite != nil {
+	if errWrite := handler.credentialOperation().writeAuthFile(t.Context(), "reverse-refresh.json", payload); errWrite != nil {
 		t.Fatalf("write Agent Identity credential: %v", errWrite)
 	}
 	var refreshCalls atomic.Int32
@@ -533,7 +533,7 @@ func TestCodexAgentIdentityConversionRefreshesBeforeSwitchingBackToOAuth(t *test
 	if got := refreshCalls.Load(); got != 1 {
 		t.Fatalf("OAuth refresh calls = %d, want 1", got)
 	}
-	converted := handler.findManagedFileAuth("reverse-refresh.json")
+	converted := handler.credentialOperation().findManagedFileAuth("reverse-refresh.json")
 	if converted == nil || codexauth.EffectiveAuthMode(converted.Metadata) != codexauth.OAuthAuthMode || stringValue(converted.Metadata, "access_token") != freshToken {
 		t.Fatalf("converted credential = %#v", converted)
 	}
@@ -559,7 +559,7 @@ func TestCodexAgentIdentityConversionRejectsOAuthWithoutRetainedToken(t *testing
 		PlanType:              "plus",
 	})
 	payload, _ := json.Marshal(metadata)
-	if errWrite := handler.writeAuthFile(t.Context(), "agent-only.json", payload); errWrite != nil {
+	if errWrite := handler.credentialOperation().writeAuthFile(t.Context(), "agent-only.json", payload); errWrite != nil {
 		t.Fatalf("write Agent Identity credential: %v", errWrite)
 	}
 
@@ -571,7 +571,7 @@ func TestCodexAgentIdentityConversionRejectsOAuthWithoutRetainedToken(t *testing
 	if task.Status != agentIdentityTaskCompletedWithErrors || task.Results[0].ErrorCategory != "oauth_material_missing" {
 		t.Fatalf("conversion task = %#v, want OAuth material error", task)
 	}
-	entry := handler.buildAuthFileEntry(handler.findManagedFileAuth("agent-only.json"))
+	entry := handler.buildAuthFileEntry(handler.credentialOperation().findManagedFileAuth("agent-only.json"))
 	if entry["can_convert_to_oauth"] != false {
 		t.Fatalf("Agent-only list capabilities = %#v", entry)
 	}
@@ -642,7 +642,7 @@ func TestCodexAgentIdentityConversionRejectsChangedSourceAtCommit(t *testing.T) 
 	token := codexAgentIdentityTestAccessToken(t, "account-source", "team-source", "user-source", "source-check@example.com", "plus")
 	source := map[string]any{"type": "codex", "access_token": token, "email": "source-check@example.com", "plan_type": "plus"}
 	sourcePayload, _ := json.Marshal(source)
-	if errWrite := handler.writeAuthFile(t.Context(), "source-check.json", sourcePayload); errWrite != nil {
+	if errWrite := handler.credentialOperation().writeAuthFile(t.Context(), "source-check.json", sourcePayload); errWrite != nil {
 		t.Fatalf("write source auth: %v", errWrite)
 	}
 
@@ -654,7 +654,7 @@ func TestCodexAgentIdentityConversionRejectsChangedSourceAtCommit(t *testing.T) 
 	}
 	source["label"] = "changed while converting"
 	changedPayload, _ := json.Marshal(source)
-	if errWrite := handler.writeAuthFile(t.Context(), "source-check.json", changedPayload); errWrite != nil {
+	if errWrite := handler.credentialOperation().writeAuthFile(t.Context(), "source-check.json", changedPayload); errWrite != nil {
 		close(releaseTaskRegistration)
 		t.Fatalf("change source auth: %v", errWrite)
 	}
@@ -693,23 +693,23 @@ func TestDirectAgentIdentityUploadValidatesAndRemainsDownloadable(t *testing.T) 
 	if errMarshal != nil {
 		t.Fatalf("marshal Agent Identity: %v", errMarshal)
 	}
-	if errWrite := handler.writeAuthFile(t.Context(), "uploaded-agent.json", payload); errWrite != nil {
+	if errWrite := handler.credentialOperation().writeAuthFile(t.Context(), "uploaded-agent.json", payload); errWrite != nil {
 		t.Fatalf("write complete Agent Identity: %v", errWrite)
 	}
-	uploaded := handler.findManagedFileAuth("uploaded-agent.json")
+	uploaded := handler.credentialOperation().findManagedFileAuth("uploaded-agent.json")
 	if uploaded == nil || stringValue(uploaded.Metadata, "access_token") != "retained-upload-access" || stringValue(uploaded.Metadata, "refresh_token") != "retained-upload-refresh" {
 		t.Fatalf("direct Agent Identity upload did not retain OAuth material: %#v", uploaded)
 	}
 
 	delete(metadata, "task_id")
 	invalidPayload, _ := json.Marshal(metadata)
-	if errWrite := handler.writeAuthFile(t.Context(), "invalid-agent.json", invalidPayload); !errorsIsInvalidAuthFileData(errWrite) {
+	if errWrite := handler.credentialOperation().writeAuthFile(t.Context(), "invalid-agent.json", invalidPayload); !errorsIsInvalidAuthFileData(errWrite) {
 		t.Fatalf("missing task_id error = %v, want invalid auth data", errWrite)
 	}
 	metadata["task_id"] = "task-upload"
 	delete(metadata, "type")
 	invalidPayload, _ = json.Marshal(metadata)
-	if errWrite := handler.writeAuthFile(t.Context(), "invalid-agent-type.json", invalidPayload); !errorsIsInvalidAuthFileData(errWrite) {
+	if errWrite := handler.credentialOperation().writeAuthFile(t.Context(), "invalid-agent-type.json", invalidPayload); !errorsIsInvalidAuthFileData(errWrite) {
 		t.Fatalf("missing type error = %v, want invalid auth data", errWrite)
 	}
 }

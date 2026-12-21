@@ -368,8 +368,8 @@ func (s *Service) runShutdown() {
 	} else if s.authQueueStoppedObserved != nil {
 		s.authQueueStoppedObserved()
 	}
-	s.stopModelSyncLoop()
-	s.stopAuthMaintenance()
+	s.modelSync.stop()
+	s.maintenance.stop()
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	errShutdownPprof := s.shutdownPprof(shutdownCtx)

@@ -94,7 +94,7 @@ func TestDeleteWithOperationRollbackUsesLatestRuntimeState(t *testing.T) {
 	}()
 	<-started
 	manager.mu.Lock()
-	manager.auths[authID].NextRefreshAfter = time.Time{}
+	manager.credentials.records[authID].NextRefreshAfter = time.Time{}
 	manager.mu.Unlock()
 	close(release)
 	if errDelete := <-done; errDelete == nil {

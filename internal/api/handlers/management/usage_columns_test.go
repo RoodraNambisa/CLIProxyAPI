@@ -35,17 +35,17 @@ func TestSharedUsageColumnsVersionedField(t *testing.T) {
 	requireConfigFieldStatus(t, stale, http.StatusPreconditionFailed)
 	bad := configFieldRequest(router, "PUT", path, `["model","model"]`, after)
 	requireConfigFieldStatus(t, bad, 422)
-	body, err := os.ReadFile(h.configFilePath)
+	body, err := os.ReadFile(h.settings.path)
 	if err != nil || !strings.Contains(string(body), "false # hidden") || !strings.Contains(string(body), "future: keep") || !strings.HasSuffix(string(body), configFieldTail) {
 		t.Fatalf("other settings changed: %q, %v", body, err)
 	}
-	restored, err := config.LoadConfig(h.configFilePath)
+	restored, err := config.LoadConfig(h.settings.path)
 	if err != nil || len(restored.ManagementUI.UsageDetailColumns) != 5 {
 		t.Fatal(err)
 	}
 	reset := configFieldRequest(router, "PUT", path, "[]", after)
 	requireConfigFieldStatus(t, reset, 200)
-	restored, err = config.LoadConfig(h.configFilePath)
+	restored, err = config.LoadConfig(h.settings.path)
 	if err != nil || len(restored.ManagementUI.UsageDetailColumns) != 0 {
 		t.Fatal(err)
 	}

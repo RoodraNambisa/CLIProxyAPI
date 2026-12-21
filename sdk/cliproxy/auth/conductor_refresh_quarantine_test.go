@@ -154,7 +154,7 @@ func TestManagerRefreshCleanupWaitIsBounded(t *testing.T) {
 		provider = "bounded-refresh-cleanup-provider"
 	)
 	manager := NewManager(nil, nil, nil)
-	manager.refreshCleanupWait = 20 * time.Millisecond
+	manager.refresh.leases.waitLimit = 20 * time.Millisecond
 	executor := &refreshLeaseTestExecutor{
 		provider:        provider,
 		refreshStarted:  make(chan struct{}),

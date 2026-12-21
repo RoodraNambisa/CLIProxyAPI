@@ -4,13 +4,11 @@ package management
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -23,12 +21,6 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
-
-type attemptInfo struct {
-	count        int
-	blockedUntil time.Time
-	lastActivity time.Time // track last activity for cleanup
-}
 
 type managementContextMutex struct {
 	once      sync.Once
@@ -68,59 +60,34 @@ const managementResponseFieldsKey = "management_response_fields"
 
 // Handler aggregates config reference, persistence path and helpers.
 type Handler struct {
-	captures                requestcapture.Store
-	startupCommercialMode   *bool
-	serverIdentityOnce      sync.Once
-	serverIdentity          serverIdentity
-	routingBoard            routingBoardCache
-	sentinelSolver          *sentinelservice.Service
-	sentinelOnly            bool
-	cfg                     *config.Config
-	configSnapshot          atomic.Pointer[config.Config]
-	configFilePath          string
-	mu                      sync.Mutex
-	xaiPKCEMu               sync.Mutex
-	xaiPKCE                 map[string]*xaiPKCEPending
-	setConfigMu             sync.Mutex
-	codexPlanRefreshMu      sync.Mutex
-	codexPlanRefresh        codexPlanTypeRefreshTask
-	keyProof                atomic.Pointer[managementKeyProof]
-	attemptsMu              sync.Mutex
-	failedAttempts          map[string]*attemptInfo // keyed by client IP
-	authManager             *coreauth.Manager
-	usageStats              *usage.RequestStatistics
-	tokenStoreMu            sync.Mutex
-	tokenStore              coreauth.Store
-	localPassword           string
-	allowRemoteOverride     bool
-	envSecret               string
-	logDir                  string
-	postAuthHook            coreauth.PostAuthHook
-	authStatusHook          coreauth.AuthStatusHook
-	authDeleteHook          func(context.Context, []*coreauth.Auth)
-	dependencyReconcileHook func(context.Context, string) ([]string, error)
-	deadAuthDeleteCount     func() uint64
-	usageRestoreStatus      func() usage.RestoreRuntimeSnapshot
-	usagePruneTasks         *usagePruneTaskManager
-	usagePruneRunner        usagePruneRunner
-	proxyPoolManager        *proxypool.Manager
-	authProxyChecks         authFileProxyChecks
-	runtimeConfigApplier    func(context.Context, *config.Config) (config.RuntimeApplyResult, error)
-	chatGPTWebTasks         *chatGPTWebLoginTaskManager
-	chatGPTWebMutationTasks *chatGPTWebMutationTaskManager
-	libraryCleanupTasks     *libraryCleanupTaskManager
-	agentIdentityTasks      *codexAgentIdentityTaskManager
-	agentIdentityBaseURL    string
-	configMutationMu        managementContextMutex
-	configMutationEpoch     atomic.Uint64
-	chatGPTWebDependencyMu  managementContextMutex
-	cleanupCtx              context.Context
-	cleanupCancel           context.CancelFunc
-	cleanupWG               sync.WaitGroup
-	cleanupStopOnce         sync.Once
-	authFilesPagination     authFilesPaginationCache
-	usageAuthCatalog        usageAuthCatalogCache
-	usageAuthPagination     usageAuthPaginationCache
+	tasks                  managementTasks
+	captures               requestcapture.Store
+	startupCommercialMode  *bool
+	serverIdentityOnce     sync.Once
+	serverIdentity         serverIdentity
+	routingBoard           routingBoardCache
+	sentinelSolver         *sentinelservice.Service
+	sentinelOnly           bool
+	settings               configurationStore
+	mu                     sync.Mutex
+	xaiLogin               xaiPendingLogins
+	plans                  planRefreshController
+	access                 managementAccess
+	authManager            *coreauth.Manager
+	usage                  usageManagement
+	tokenStoreMu           sync.Mutex
+	tokenStore             coreauth.Store
+	logDir                 string
+	hooks                  credentialHookStore
+	proxyPoolManager       *proxypool.Manager
+	authProxyChecks        authFileProxyChecks
+	runtimeConfigApplier   func(context.Context, *config.Config) (config.RuntimeApplyResult, error)
+	libraryCleanupTasks    *libraryCleanupTaskManager
+	agentIdentityBaseURL   string
+	chatGPTWebDependencyMu managementContextMutex
+	lifetime               managementLifetime
+	cleanupStopOnce        sync.Once
+	authFilesPagination    authFilesPaginationCache
 }
 
 // ConfigMutationMiddleware serializes management writes that replace runtime
@@ -189,39 +156,28 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 	envSecret, _ := os.LookupEnv("MANAGEMENT_PASSWORD")
 	envSecret = strings.TrimSpace(envSecret)
 
-	mutationTasks := newChatGPTWebMutationTaskManager()
-	if cfg != nil {
-		mutationTasks.updateWorkerLimit(cfg.ChatGPTWeb.Import.Resolved().Workers)
+	bootCommercial := cfg != nil && cfg.CommercialMode
+	h := &Handler{
+		startupCommercialMode: &bootCommercial,
+		settings:              configurationStore{draft: cfg, path: configFilePath},
+		access:                managementAccess{failed: make(map[string]*attemptInfo), allowRemoteOverride: envSecret != "", envSecret: envSecret},
+		authManager:           manager,
+		usage:                 usageManagement{stats: usage.GetRequestStatistics()},
+		tokenStore:            sdkAuth.GetTokenStore(),
 	}
-	loginTasks := newChatGPTWebLoginTaskManager()
-	if errJournal := loginTasks.configureManualReloginJournal(
+	tasks := h.tasks.ready()
+	if cfg != nil {
+		tasks.mutations.updateWorkerLimit(cfg.ChatGPTWeb.Import.Resolved().Workers)
+	}
+	if errJournal := tasks.logins.configureManualReloginJournal(
 		chatGPTWebManualReloginJournalPath(configFilePath),
 	); errJournal != nil {
 		log.WithError(errJournal).Warn("failed to initialize manual ChatGPT Web re-login operation journal")
 	}
-	bootCommercial := cfg != nil && cfg.CommercialMode
-	h := &Handler{
-		startupCommercialMode:   &bootCommercial,
-		cfg:                     cfg,
-		configFilePath:          configFilePath,
-		failedAttempts:          make(map[string]*attemptInfo),
-		authManager:             manager,
-		usageStats:              usage.GetRequestStatistics(),
-		tokenStore:              sdkAuth.GetTokenStore(),
-		allowRemoteOverride:     envSecret != "",
-		envSecret:               envSecret,
-		chatGPTWebTasks:         loginTasks,
-		chatGPTWebMutationTasks: mutationTasks,
-		agentIdentityTasks:      newCodexAgentIdentityTaskManager(),
-		usagePruneTasks:         newUsagePruneTaskManager(),
-	}
 	if errSnapshot := h.publishConfigSnapshot(cfg); errSnapshot != nil {
 		log.WithError(errSnapshot).Error("failed to initialize management configuration snapshot")
 	}
-	cleanupCtx, cleanupCancel := context.WithCancel(context.Background())
-	h.cleanupCtx = cleanupCtx
-	h.cleanupCancel = cleanupCancel
-	h.startAttemptCleanup(cleanupCtx)
+	h.startAttemptCleanup()
 	return h
 }
 
@@ -231,23 +187,23 @@ func (h *Handler) currentConfig() *config.Config {
 	if h == nil {
 		return nil
 	}
-	if snapshot := h.configSnapshot.Load(); snapshot != nil {
+	if snapshot := h.settings.published.Load(); snapshot != nil {
 		return snapshot
 	}
 	// A few embedders construct Handler values directly. Lazily publish their
 	// initial mutable configuration so those readers receive the same immutable
 	// snapshot as handlers created through NewHandler.
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if snapshot := h.configSnapshot.Load(); snapshot != nil {
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if snapshot := h.settings.published.Load(); snapshot != nil {
 		return snapshot
 	}
-	snapshot, errClone := config.Clone(h.cfg)
+	snapshot, errClone := config.Clone(h.settings.draft)
 	if errClone != nil {
 		log.WithError(errClone).Error("failed to create management configuration snapshot")
 		return nil
 	}
-	h.bindConfigSource(snapshot)
+	h.settings.bindConfigSource(snapshot)
 	h.publishCaptureAwareConfig(snapshot)
 	return snapshot
 }
@@ -262,118 +218,32 @@ func (h *Handler) publishConfigSnapshot(cfg *config.Config) error {
 	if errClone != nil {
 		return errClone
 	}
-	h.bindConfigSource(snapshot)
+	h.settings.bindConfigSource(snapshot)
 	h.publishCaptureAwareConfig(snapshot)
 	return nil
 }
 
 // startAttemptCleanup launches a background goroutine that periodically
 // removes stale IP entries from failedAttempts to prevent memory leaks.
-func (h *Handler) startAttemptCleanup(ctx context.Context) {
-	h.cleanupWG.Add(1)
+func (h *Handler) startAttemptCleanup() {
+	ctx, ok := h.lifetime.begin()
+	if !ok {
+		return
+	}
 	go func() {
-		defer h.cleanupWG.Done()
+		defer h.lifetime.workers.Done()
 		ticker := time.NewTicker(attemptCleanupInterval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
-				h.purgeStaleAttempts()
-				h.mu.Lock()
-				taskManager := h.chatGPTWebTasks
-				h.mu.Unlock()
-				if taskManager != nil {
-					taskManager.prune()
-				}
-				h.mu.Lock()
-				mutationTaskManager := h.chatGPTWebMutationTasks
-				h.mu.Unlock()
-				if mutationTaskManager != nil {
-					mutationTaskManager.prune()
-				}
-				h.mu.Lock()
-				agentIdentityTasks := h.agentIdentityTasks
-				h.mu.Unlock()
-				if agentIdentityTasks != nil {
-					agentIdentityTasks.prune()
-				}
+				h.access.purgeStaleAttempts(time.Now())
+				h.tasks.prune()
 			case <-ctx.Done():
 				return
 			}
 		}
 	}()
-}
-
-// Shutdown cancels and waits for provider-owned management tasks.
-func (h *Handler) Shutdown(ctx context.Context) error {
-	if h == nil {
-		return nil
-	}
-	h.cleanupStopOnce.Do(func() {
-		h.captures.Close()
-		h.routingBoard.close()
-		h.mu.Lock()
-		cancel := h.cleanupCancel
-		h.cleanupCancel = nil
-		h.mu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
-	})
-	h.cleanupWG.Wait()
-	h.mu.Lock()
-	taskManager := h.chatGPTWebTasks
-	mutationTaskManager := h.chatGPTWebMutationTasks
-	agentIdentityTasks := h.agentIdentityTasks
-	usagePruneTasks := h.usagePruneTasks
-	libraryCleanupTasks := h.libraryCleanupTasks
-	h.mu.Unlock()
-	type shutdownResult struct{ err error }
-	results := make(chan shutdownResult, 5)
-	count := 0
-	if taskManager != nil {
-		count++
-		go func() { results <- shutdownResult{err: taskManager.shutdown(ctx)} }()
-	}
-	if mutationTaskManager != nil {
-		count++
-		go func() { results <- shutdownResult{err: mutationTaskManager.shutdown(ctx)} }()
-	}
-	if agentIdentityTasks != nil {
-		count++
-		go func() { results <- shutdownResult{err: agentIdentityTasks.shutdown(ctx)} }()
-	}
-	if usagePruneTasks != nil {
-		count++
-		go func() { results <- shutdownResult{err: usagePruneTasks.shutdown(ctx)} }()
-	}
-	if libraryCleanupTasks != nil {
-		count++
-		go func() { results <- shutdownResult{err: libraryCleanupTasks.Shutdown(ctx)} }()
-	}
-	var shutdownErr error
-	for range count {
-		shutdownErr = errors.Join(shutdownErr, (<-results).err)
-	}
-	return shutdownErr
-}
-
-// purgeStaleAttempts removes IP entries that have been idle beyond attemptMaxIdleTime
-// and whose ban (if any) has expired.
-func (h *Handler) purgeStaleAttempts() {
-	now := time.Now()
-	h.attemptsMu.Lock()
-	defer h.attemptsMu.Unlock()
-	for ip, ai := range h.failedAttempts {
-		// Skip if still banned
-		if !ai.blockedUntil.IsZero() && now.Before(ai.blockedUntil) {
-			continue
-		}
-		// Remove if idle too long
-		if now.Sub(ai.lastActivity) > attemptMaxIdleTime {
-			delete(h.failedAttempts, ip)
-		}
-	}
 }
 
 // NewHandler creates a new management handler instance.
@@ -386,37 +256,35 @@ func (h *Handler) SetConfig(cfg *config.Config) error {
 	if h == nil {
 		return nil
 	}
-	h.setConfigMu.Lock()
-	defer h.setConfigMu.Unlock()
+	h.settings.reload.Lock()
+	defer h.settings.reload.Unlock()
 	snapshot, errClone := config.Clone(cfg)
 	if errClone != nil {
 		return errClone
 	}
-	h.bindConfigSource(snapshot)
+	h.settings.bindConfigSource(snapshot)
 	published, errPublished := config.Clone(snapshot)
 	if errPublished != nil {
 		return errPublished
 	}
 	h.mu.Lock()
 	proxyPoolManager := h.proxyPoolManager
-	mutationTasks := h.chatGPTWebMutationTasks
+	h.mu.Unlock()
+	mutationTasks := h.tasks.ready().mutations
 	workers := config.DefaultChatGPTWebImportWorkers
 	if snapshot != nil {
 		workers = snapshot.ChatGPTWeb.Import.Resolved().Workers
 	}
-	h.mu.Unlock()
 	if proxyPoolManager != nil {
 		if errProxyConfig := proxyPoolManager.UpdateConfig(snapshot); errProxyConfig != nil {
 			return errProxyConfig
 		}
 	}
-	h.mu.Lock()
-	h.cfg = snapshot
+	h.settings.mu.Lock()
+	h.settings.draft = snapshot
 	h.publishCaptureAwareConfig(published)
-	h.mu.Unlock()
-	if mutationTasks != nil {
-		mutationTasks.updateWorkerLimit(workers)
-	}
+	h.settings.mu.Unlock()
+	mutationTasks.updateWorkerLimit(workers)
 	return nil
 }
 
@@ -461,35 +329,12 @@ func (h *Handler) SetProxyPoolManager(manager *proxypool.Manager) {
 	}
 }
 
-// SetUsageStatistics allows replacing the usage statistics reference.
-func (h *Handler) SetUsageStatistics(stats *usage.RequestStatistics) {
-	if h == nil {
-		return
-	}
-	h.mu.Lock()
-	h.usageStats = stats
-	h.mu.Unlock()
-}
-
-func (h *Handler) usageStatisticsFilePath() string {
-	if h == nil {
-		return usage.StatisticsFilePath(nil)
-	}
-	authDir := ""
-	if cfg := h.currentConfig(); cfg != nil {
-		authDir = cfg.AuthDir
-	}
-	return usage.StatisticsFilePath(&config.Config{AuthDir: authDir})
-}
-
 // SetLocalPassword configures the runtime-local password accepted for localhost requests.
 func (h *Handler) SetLocalPassword(password string) {
 	if h == nil {
 		return
 	}
-	h.mu.Lock()
-	h.localPassword = password
-	h.mu.Unlock()
+	h.access.setLocal(password)
 }
 
 // SetLogDirectory updates the directory where main.log should be looked up.
@@ -505,119 +350,4 @@ func (h *Handler) SetLogDirectory(dir string) {
 	h.mu.Lock()
 	h.logDir = dir
 	h.mu.Unlock()
-}
-
-// SetPostAuthHook registers a hook to be called after auth record creation but before persistence.
-func (h *Handler) SetPostAuthHook(hook coreauth.PostAuthHook) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.postAuthHook = hook
-}
-
-// SetAuthStatusHook registers a hook to be called after auth status changes.
-func (h *Handler) SetAuthStatusHook(hook coreauth.AuthStatusHook) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.authStatusHook = hook
-}
-
-// SetAuthDeleteHook registers service-owned cleanup after managed credentials are deleted.
-func (h *Handler) SetAuthDeleteHook(hook func(context.Context, []*coreauth.Auth)) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.authDeleteHook = hook
-}
-
-// SetChatGPTWebDependencyReconcileHook registers the service-level dependency cleanup hook.
-func (h *Handler) SetChatGPTWebDependencyReconcileHook(hook func(context.Context, string) ([]string, error)) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.dependencyReconcileHook = hook
-}
-
-// SetChatGPTWebDeadAuthDeleteCountProvider registers the process-local deletion count provider.
-func (h *Handler) SetChatGPTWebDeadAuthDeleteCountProvider(provider func() uint64) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.deadAuthDeleteCount = provider
-}
-
-// SetUsageRestoreStatusProvider registers the service-owned restore snapshot provider.
-func (h *Handler) SetUsageRestoreStatusProvider(provider func() usage.RestoreRuntimeSnapshot) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.usageRestoreStatus = provider
-}
-
-func (h *Handler) usageRestoreStatusSnapshot() usage.RestoreRuntimeSnapshot {
-	if h == nil {
-		return usage.RestoreRuntimeSnapshot{Status: "unavailable"}
-	}
-	h.mu.Lock()
-	provider := h.usageRestoreStatus
-	h.mu.Unlock()
-	if provider == nil {
-		return usage.RestoreRuntimeSnapshot{Status: "unavailable"}
-	}
-	return provider()
-}
-
-func (h *Handler) usageStatisticsSnapshot() *usage.RequestStatistics {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	stats := h.usageStats
-	h.mu.Unlock()
-	return stats
-}
-
-func (h *Handler) postAuthHookSnapshot() coreauth.PostAuthHook {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	hook := h.postAuthHook
-	h.mu.Unlock()
-	return hook
-}
-
-func (h *Handler) authStatusHookSnapshot() coreauth.AuthStatusHook {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	hook := h.authStatusHook
-	h.mu.Unlock()
-	return hook
-}
-
-func (h *Handler) authDeleteHookSnapshot() func(context.Context, []*coreauth.Auth) {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	hook := h.authDeleteHook
-	h.mu.Unlock()
-	return hook
-}
-
-func (h *Handler) dependencyReconcileHookSnapshot() func(context.Context, string) ([]string, error) {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	hook := h.dependencyReconcileHook
-	h.mu.Unlock()
-	return hook
-}
-
-func (h *Handler) deadAuthDeleteCountSnapshot() func() uint64 {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	provider := h.deadAuthDeleteCount
-	h.mu.Unlock()
-	return provider
 }

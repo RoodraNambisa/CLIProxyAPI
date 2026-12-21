@@ -20,8 +20,8 @@ func TestUsagePersistenceReenable(t *testing.T) {
 				usageStats: internalusage.NewRequestStatistics(),
 			}
 			path := s.usageStatisticsFilePath()
-			t.Cleanup(s.stopUsagePersistenceLoop)
-			t.Cleanup(func() { s.stopUsageRestore() })
+			t.Cleanup(s.usageWriter.stop)
+			t.Cleanup(func() { s.usageRestore.stop() })
 			toggle := func(enabled bool) {
 				t.Helper()
 				next := *s.currentConfig()
@@ -29,7 +29,7 @@ func TestUsagePersistenceReenable(t *testing.T) {
 				if _, err := s.ApplyRuntimeConfig(t.Context(), &next); err != nil {
 					t.Fatal(err)
 				}
-				if done := s.usageRestoreDone; enabled && done != nil {
+				if done := s.usageRestore.done; enabled && done != nil {
 					<-done
 				}
 			}

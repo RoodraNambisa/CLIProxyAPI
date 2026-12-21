@@ -125,7 +125,7 @@ func (r *credentialRound) next(ctx context.Context) (context.Context, mixedCrede
 		if !r.video.canExecute(m, auth, provider, executor) {
 			return nil, mixedCredential{}, invalidVideoRequest()
 		}
-		catalog := captureCodexCatalog(auth)
+		catalog := captureCodexCatalog(m.models, auth)
 		commitImmediateAuthRequestReservation(executor, opts.AuthRequestSlot)
 		r.state.tried[auth.ID] = struct{}{}
 		resolved, errProxy := m.ResolveProxyAuth(ctx, auth)

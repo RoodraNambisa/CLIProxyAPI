@@ -51,7 +51,7 @@ func TestUsageSourceProtectsUpstreamKeyAcrossIndexes(t *testing.T) {
 				oldIndex = owner.Index
 			}
 			for i, index := range []string{oldIndex, channel.Index} {
-				h.usageStats.Record(t.Context(), coreusage.Record{
+				h.usage.stats.Record(t.Context(), coreusage.Record{
 					APIKey: caller, AuthIndex: index, Model: "sample-model", Source: key, SourceIsAccount: i == 0,
 				})
 			}
@@ -103,7 +103,7 @@ func TestUsageSourceKeyRotationAndDisplayNames(t *testing.T) {
 		ID: "channel", Provider: "fixture", Label: source,
 		Attributes: map[string]string{"api_key": "unrelated", "config_usage_index": "abcdef0123456789"},
 	})
-	h.usageStats.Record(t.Context(), coreusage.Record{
+	h.usage.stats.Record(t.Context(), coreusage.Record{
 		APIKey: "fixture-client", Model: "model", AuthIndex: "retired", Source: source, SourceIsAccount: true,
 	})
 	registerUsageIdentity(t, h, &coreauth.Auth{

@@ -301,7 +301,7 @@ func TestHandlerShutdownCancelsLoginAndMutationManagersBeforeWaiting(t *testing.
 	if errMutation != nil {
 		t.Fatal(errMutation)
 	}
-	h := &Handler{chatGPTWebTasks: loginTasks, chatGPTWebMutationTasks: mutationTasks}
+	h := &Handler{tasks: managementTasks{logins: loginTasks, mutations: mutationTasks}}
 	shutdownCtx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	if errShutdown := h.Shutdown(shutdownCtx); !errors.Is(errShutdown, context.DeadlineExceeded) {

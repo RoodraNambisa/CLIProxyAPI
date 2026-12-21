@@ -59,7 +59,7 @@ func (m *Manager) loadAndPublish(ctx context.Context) (loadRetirements, StoreLoa
 		return loadRetirements{}, report, errLock
 	}
 	defer m.chatGPTWebDependencyMutation.unlock()
-	unlockBarrier, errBarrier := m.lockPersistBarrierWrite(ctx)
+	unlockBarrier, errBarrier := m.writes.exclusive(ctx)
 	if errBarrier != nil {
 		return loadRetirements{}, report, errBarrier
 	}
@@ -103,8 +103,7 @@ func (m *Manager) loadAndPublish(ctx context.Context) (loadRetirements, StoreLoa
 				loadedAuth.bindExecutorOwner(m.executors[executorKeyFromAuth(loadedAuth)])
 			}
 		}
-		m.auths = loaded
-		m.applyManagerAuthIndexStateLocked(indexState)
+		m.credentials.publishLocked(loaded, indexState)
 		m.apiKeyModelRouting.Store(modelRouting)
 		m.mu.Unlock()
 		m.syncSchedulerFromSnapshot(schedulerAuths)
@@ -123,8 +122,8 @@ func (m *Manager) snapshotLoadSource() (Store, uint64, map[string]loadAuthInstan
 	m.mu.RLock()
 	store := m.store
 	storeRevision := m.storeRevision
-	previous := make(map[string]loadAuthInstanceSummary, len(m.auths))
-	for id, auth := range m.auths {
+	previous := make(map[string]loadAuthInstanceSummary, m.credentials.count())
+	for id, auth := range m.credentials.all {
 		previous[id] = snapshotLoadAuthInstance(auth)
 	}
 	m.mu.RUnlock()
@@ -173,6 +172,10 @@ func (m *Manager) prepareLoadedAuth(auth *Auth, previous map[string]loadAuthInst
 		loadedAuth = auth.CloneWithoutRuntimeInstance()
 	} else {
 		loadedAuth = auth.Clone()
+		// Stores can return a live clone from another manager. Only the
+		// equivalence check below may reconnect it to a local instance.
+		loadedAuth.instanceState = nil
+		loadedAuth.instanceID = ""
 	}
 	normalizeModelStates(loadedAuth)
 	if errRules := prepareAuthSettings(loadedAuth); errRules != nil {
@@ -212,7 +215,7 @@ func (m *Manager) prepareLoadedAuth(auth *Auth, previous map[string]loadAuthInst
 		loadedAuth.instanceID = uuid.NewString()
 	}
 	if loadedAuth.instanceState == nil {
-		loadedAuth.instanceState = &authInstanceState{}
+		loadedAuth.instanceState = &authInstanceState{imageCatalog: m.models}
 	}
 
 	return loadedAuth
@@ -224,11 +227,11 @@ func (m *Manager) reconcileLoadedOrder(loaded map[string]*Auth) error {
 		for _, a := range loaded {
 			inputs = append(inputs, m.fillOrderInput(a))
 		}
-		if errOrder := m.fillOrder.Reconcile(inputs); errOrder != nil {
+		if errOrder := m.order.store.Reconcile(inputs); errOrder != nil {
 			return errOrder
 		}
 		for id, a := range loaded {
-			if r, ok := m.fillOrder.Lookup(id); ok {
+			if r, ok := m.order.store.Lookup(id); ok {
 				a.fillOrderRecord = &r
 			}
 		}
@@ -252,7 +255,7 @@ func loadedSchedulerSnapshot(loaded map[string]*Auth) []*Auth {
 func (m *Manager) quarantineReplacedLocked(loaded map[string]*Auth) loadRetirements {
 	removed := make(map[string]*Auth)
 	replaced := make(map[string]*Auth)
-	for id, auth := range m.auths {
+	for id, auth := range m.credentials.all {
 		loadedAuth, ok := loaded[id]
 		carryCodexEvidence(auth, loadedAuth)
 		if (!ok || loadedAuth == nil) && auth != nil {

@@ -40,10 +40,10 @@ func mergeCodexRefreshMetadata(base, current, refreshed map[string]any) map[stri
 
 func mergeCodexMetadataValue(base any, baseOK bool, current any, currentOK bool, refreshed any, refreshedOK bool) (any, bool) {
 	if codexMetadataValuesEqual(base, baseOK, current, currentOK) {
-		return cloneCodexMetadataValue(refreshed), refreshedOK
+		return cloneMetadataValue(refreshed), refreshedOK
 	}
 	if codexMetadataValuesEqual(base, baseOK, refreshed, refreshedOK) {
-		return cloneCodexMetadataValue(current), currentOK
+		return cloneMetadataValue(current), currentOK
 	}
 	baseMap, baseObject := base.(map[string]any)
 	currentMap, currentObject := current.(map[string]any)
@@ -51,7 +51,7 @@ func mergeCodexMetadataValue(base any, baseOK bool, current any, currentOK bool,
 	if currentOK && refreshedOK && currentObject && refreshedObject && (baseObject || !baseOK) {
 		return mergeCodexRefreshMetadata(baseMap, currentMap, refreshedMap), true
 	}
-	return cloneCodexMetadataValue(current), currentOK
+	return cloneMetadataValue(current), currentOK
 }
 
 func codexMetadataValuesEqual(left any, leftOK bool, right any, rightOK bool) bool {
@@ -66,43 +66,4 @@ func codexMetadataValuesEqual(left any, leftOK bool, right any, rightOK bool) bo
 	a, errA := json.Marshal(left)
 	b, errB := json.Marshal(right)
 	return errA == nil && errB == nil && bytes.Equal(a, b)
-}
-
-func cloneCodexMetadataValue(value any) any {
-	switch typed := value.(type) {
-	case map[string]any:
-		if typed == nil {
-			return typed
-		}
-		result := make(map[string]any, len(typed))
-		for key, item := range typed {
-			result[key] = cloneCodexMetadataValue(item)
-		}
-		return result
-	case []any:
-		if typed == nil {
-			return typed
-		}
-		result := make([]any, len(typed))
-		for index, item := range typed {
-			result[index] = cloneCodexMetadataValue(item)
-		}
-		return result
-	case map[string]string:
-		if typed == nil {
-			return typed
-		}
-		result := make(map[string]string, len(typed))
-		for key, item := range typed {
-			result[key] = item
-		}
-		return result
-	case []string:
-		if typed == nil {
-			return typed
-		}
-		return append([]string{}, typed...)
-	default:
-		return value
-	}
 }

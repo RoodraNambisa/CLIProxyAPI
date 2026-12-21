@@ -30,13 +30,12 @@ func authBackedByManagedPath(auth *coreauth.Auth, targetPath, authDir string) bo
 	return pathIdentity != "" && pathIdentity == targetIdentity
 }
 
-func (h *Handler) findManagedFileAuth(name string) *coreauth.Auth {
+func (op credentialOperation) findManagedFileAuth(name string) *coreauth.Auth {
+	h := op.handler
 	if h == nil {
 		return nil
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := op.owner.manager
 	return h.findManagedFileAuthWithManager(name, manager)
 }
 
@@ -69,13 +68,12 @@ func (h *Handler) findManagedFileAuthWithManager(name string, manager *coreauth.
 	return nil
 }
 
-func (h *Handler) findManagedAuth(name string) *coreauth.Auth {
+func (op credentialOperation) findManagedAuth(name string) *coreauth.Auth {
+	h := op.handler
 	if h == nil {
 		return nil
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := op.owner.manager
 	return h.findManagedAuthWithManager(name, manager)
 }
 

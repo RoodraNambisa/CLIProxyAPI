@@ -55,7 +55,7 @@ func (h *Handler) persistChatGPTWebCredential(ctx context.Context, manager *core
 	installed, oldSourceUID, errPersist := h.persistChatGPTWebCredentialLocked(ctx, manager, fileName, credential, existing, loginErr, refreshAware)
 	unlockDependency()
 	if errPersist == nil && oldSourceUID != "" && credential != nil && credential.RefreshStrategy != chatgptwebauth.RefreshStrategyCodexSource {
-		h.cleanupRetainedCodexSource(ctx, oldSourceUID)
+		h.credentialOperation().cleanupRetainedCodexSource(ctx, oldSourceUID)
 	}
 	return installed, errPersist
 }
@@ -156,7 +156,7 @@ func (h *Handler) persistChatGPTWebCredentialLocked(ctx context.Context, manager
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	if hook := h.postAuthHookSnapshot(); hook != nil {
+	if hook := h.credentialHooks().postAuth; hook != nil {
 		if errHook := hook(ctx, record); errHook != nil {
 			return nil, "", fmt.Errorf("post-auth hook failed: %w", errHook)
 		}

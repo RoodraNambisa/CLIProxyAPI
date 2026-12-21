@@ -44,7 +44,7 @@ func runAccountRelogin(t *testing.T, login func() *auth.Auth) {
 				store := sdkAuth.NewFileTokenStore()
 				store.SetBaseDir(dir)
 				manager := auth.NewManager(store, nil, nil)
-				h := &Handler{cfg: &config.Config{AuthDir: dir}, tokenStore: store, authManager: manager}
+				h := &Handler{settings: configurationStore{draft: &config.Config{AuthDir: dir}}, tokenStore: store, authManager: manager}
 				record := login()
 				path := filepath.Join(dir, record.ID)
 				meta := map[string]any{
@@ -85,7 +85,7 @@ func runAccountRelogin(t *testing.T, login func() *auth.Auth) {
 					ctx = context.WithValue(ctx, loginProxyKey{}, loginProxy{URL: "http://proxy.invalid:8080", Save: mode == "save"})
 				}
 				hooks := 0
-				h.postAuthHook = func(_ context.Context, a *auth.Auth) error {
+				h.hooks.value.postAuth = func(_ context.Context, a *auth.Auth) error {
 					hooks++
 					if mode == "changed" {
 						meta["note"] = "external edit"

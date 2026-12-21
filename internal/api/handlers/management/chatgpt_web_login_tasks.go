@@ -151,12 +151,7 @@ func (h *Handler) chatGPTWebTaskManager() *chatGPTWebLoginTaskManager {
 	if h == nil {
 		return nil
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.chatGPTWebTasks == nil {
-		h.chatGPTWebTasks = newChatGPTWebLoginTaskManager()
-	}
-	return h.chatGPTWebTasks
+	return h.tasks.ready().logins
 }
 
 func (m *chatGPTWebLoginTaskManager) create(inputs []chatGPTWebLoginInput) (*chatGPTWebLoginTask, context.Context, error) {

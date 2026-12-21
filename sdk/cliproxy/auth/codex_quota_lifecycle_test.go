@@ -29,7 +29,7 @@ func TestCodexQuotaObservationDoesNotChangeRuntimeOrPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := manager.GetByID(installed.ID)
-	revision, writes := manager.authIndexRevision, store.writes.Load()
+	revision, writes := manager.credentials.revision, store.writes.Load()
 	at := time.Unix(100, 0)
 	if !manager.recordCodexQuotaObservation(installed.ID, installed.RuntimeInstanceID(), "http", http.Header{"X-Codex-Plan-Type": {"pro"}, "Retry-After": {"20"}}, at) {
 		t.Fatal("current credential observation was rejected")
@@ -47,7 +47,7 @@ func TestCodexQuotaObservationDoesNotChangeRuntimeOrPersistence(t *testing.T) {
 		t.Fatal("a new credential clone retained a previous observation")
 	}
 	after.codexQuotaObservation = nil
-	if !reflect.DeepEqual(before, after) || manager.authIndexRevision != revision || store.writes.Load() != writes {
+	if !reflect.DeepEqual(before, after) || manager.credentials.revision != revision || store.writes.Load() != writes {
 		t.Fatal("passive quota observation changed runtime/index state or invoked storage")
 	}
 	snapshot.Signals["Retry-After"] = "changed"

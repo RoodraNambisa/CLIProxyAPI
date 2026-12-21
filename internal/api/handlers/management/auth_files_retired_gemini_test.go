@@ -35,13 +35,13 @@ func TestWriteAuthFile_RetiredPathCannotBeReusedUntilDeleted(t *testing.T) {
 	if errWrite := os.WriteFile(path, []byte(`{"type":"gemini","email":"legacy@example.com"}`), 0o600); errWrite != nil {
 		t.Fatalf("write retired auth: %v", errWrite)
 	}
-	if errWrite := h.writeAuthFile(t.Context(), fileName, []byte(`{"type":"codex"}`)); !errors.Is(errWrite, errGeminiCLIAuthGone) {
+	if errWrite := h.credentialOperation().writeAuthFile(t.Context(), fileName, []byte(`{"type":"codex"}`)); !errors.Is(errWrite, errGeminiCLIAuthGone) {
 		t.Fatalf("first writeAuthFile() error = %v, want retired error", errWrite)
 	}
 	if errWrite := os.WriteFile(path, []byte(`{"type":"codex","access_token":"external"}`), 0o600); errWrite != nil {
 		t.Fatalf("externally rewrite retired path: %v", errWrite)
 	}
-	if errWrite := h.writeAuthFile(t.Context(), fileName, []byte(`{"type":"codex","access_token":"managed"}`)); !errors.Is(errWrite, errGeminiCLIAuthGone) {
+	if errWrite := h.credentialOperation().writeAuthFile(t.Context(), fileName, []byte(`{"type":"codex","access_token":"managed"}`)); !errors.Is(errWrite, errGeminiCLIAuthGone) {
 		t.Fatalf("second writeAuthFile() error = %v, want retired error", errWrite)
 	}
 	if _, exists := manager.GetByID(fileName); exists {
@@ -102,7 +102,7 @@ func TestWriteAuthFile_RevalidatesRetiredTargetUnderProcessLock(t *testing.T) {
 
 	result := make(chan error, 1)
 	go func() {
-		result <- h.writeAuthFile(t.Context(), fileName, []byte(`{"type":"codex"}`))
+		result <- h.credentialOperation().writeAuthFile(t.Context(), fileName, []byte(`{"type":"codex"}`))
 	}()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -222,7 +222,7 @@ func TestGeminiAPIKeyFileIsNotMarkedRetired(t *testing.T) {
 		t.Fatalf("parsed metadata = %#v", metadata)
 	}
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: t.TempDir()}, coreauth.NewManager(nil, nil, nil))
-	auth, errBuild := h.buildAuthFromFileData(filepath.Join(h.cfg.AuthDir, "gemini-key.json"), []byte(`{"type":"gemini","api_key":"active-key"}`))
+	auth, errBuild := h.credentialOperation().buildAuthFromFileData(filepath.Join(h.settings.draft.AuthDir, "gemini-key.json"), []byte(`{"type":"gemini","api_key":"active-key"}`))
 	if errBuild != nil {
 		t.Fatalf("buildAuthFromFileData() error = %v", errBuild)
 	}
@@ -242,7 +242,7 @@ func TestRetiredGeminiCLIAuthFile_OverridesStaleRuntimeEntry(t *testing.T) {
 	if errWrite := os.WriteFile(filePath, []byte(`{"type":"codex","email":"active@example.com"}`), 0o600); errWrite != nil {
 		t.Fatalf("write supported auth: %v", errWrite)
 	}
-	auth, errBuild := h.buildAuthFromFileData(filePath, nil)
+	auth, errBuild := h.credentialOperation().buildAuthFromFileData(filePath, nil)
 	if errBuild != nil {
 		t.Fatalf("build supported auth: %v", errBuild)
 	}
@@ -324,7 +324,7 @@ func TestAPICallRejectsAuthBackedByRetiredGeminiCLIFile(t *testing.T) {
 	if errWrite := os.WriteFile(filePath, []byte(`{"type":"codex","access_token":"active-token"}`), 0o600); errWrite != nil {
 		t.Fatalf("write supported auth: %v", errWrite)
 	}
-	auth, errBuild := h.buildAuthFromFileData(filePath, nil)
+	auth, errBuild := h.credentialOperation().buildAuthFromFileData(filePath, nil)
 	if errBuild != nil {
 		t.Fatalf("build supported auth: %v", errBuild)
 	}
@@ -366,7 +366,7 @@ func TestAPICallFailsClosedWhenBackingFileCannotBeVerified(t *testing.T) {
 	if errWrite := os.WriteFile(filePath, []byte(`{"type":"codex","access_token":"active-token"}`), 0o600); errWrite != nil {
 		t.Fatalf("write supported auth: %v", errWrite)
 	}
-	auth, errBuild := h.buildAuthFromFileData(filePath, nil)
+	auth, errBuild := h.credentialOperation().buildAuthFromFileData(filePath, nil)
 	if errBuild != nil {
 		t.Fatalf("build supported auth: %v", errBuild)
 	}
@@ -441,7 +441,7 @@ func TestUploadAuthFile_RejectsRetiredGeminiCLIWithoutOverwrite(t *testing.T) {
 			h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, manager)
 			const fileName = "existing.json"
 			supported := []byte(`{"type":"codex","email":"active@example.com"}`)
-			if errWrite := h.writeAuthFile(t.Context(), fileName, supported); errWrite != nil {
+			if errWrite := h.credentialOperation().writeAuthFile(t.Context(), fileName, supported); errWrite != nil {
 				t.Fatalf("write supported auth: %v", errWrite)
 			}
 			expected, errRead := os.ReadFile(filepath.Join(authDir, fileName))
@@ -548,7 +548,7 @@ func TestRetiredGeminiCLIAuthFile_CustomAuthIDCannotBypassMutationGuard(t *testi
 	if errWrite := os.WriteFile(filePath, []byte(`{"type":"codex","email":"active@example.com"}`), 0o600); errWrite != nil {
 		t.Fatalf("write supported auth: %v", errWrite)
 	}
-	auth, errBuild := h.buildAuthFromFileData(filePath, nil)
+	auth, errBuild := h.credentialOperation().buildAuthFromFileData(filePath, nil)
 	if errBuild != nil {
 		t.Fatalf("build supported auth: %v", errBuild)
 	}
@@ -603,7 +603,7 @@ func TestRetiredGeminiCLIAuthFile_CooldownDoesNotMatchNestedBasename(t *testing.
 	manager := coreauth.NewManager(nil, nil, nil)
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, manager)
 	h.tokenStore = &memoryAuthStore{}
-	auth, errBuild := h.buildAuthFromFileData(nestedPath, nil)
+	auth, errBuild := h.credentialOperation().buildAuthFromFileData(nestedPath, nil)
 	if errBuild != nil {
 		t.Fatalf("build nested auth: %v", errBuild)
 	}
@@ -822,7 +822,7 @@ func TestListAuthFiles_OmitsNestedManagedSupportedAuth(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, manager)
 	h.tokenStore = &memoryAuthStore{}
-	auth, errBuild := h.buildAuthFromFileData(filepath.Join(authDir, filepath.FromSlash(fileName)), nil)
+	auth, errBuild := h.credentialOperation().buildAuthFromFileData(filepath.Join(authDir, filepath.FromSlash(fileName)), nil)
 	if errBuild != nil {
 		t.Fatalf("build nested auth: %v", errBuild)
 	}
@@ -933,7 +933,7 @@ func TestDeleteRetiredGeminiCLIAuthFile_DoesNotMatchNestedRuntimeByBaseName(t *t
 	manager := coreauth.NewManager(nil, nil, nil)
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, manager)
 	h.tokenStore = &memoryAuthStore{}
-	nestedAuth, errBuild := h.buildAuthFromFileData(nestedPath, nil)
+	nestedAuth, errBuild := h.credentialOperation().buildAuthFromFileData(nestedPath, nil)
 	if errBuild != nil {
 		t.Fatalf("build nested auth: %v", errBuild)
 	}
@@ -986,7 +986,7 @@ func TestManagedAuthFiles_RejectSymlinkEntriesAndResolveSymlinkRoot(t *testing.T
 	manager := coreauth.NewManager(nil, nil, nil)
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: linkRoot}, manager)
 	h.tokenStore = &memoryAuthStore{}
-	if errWrite := h.writeAuthFile(t.Context(), uploadAliasName, []byte(`{"type":"codex"}`)); errWrite == nil {
+	if errWrite := h.credentialOperation().writeAuthFile(t.Context(), uploadAliasName, []byte(`{"type":"codex"}`)); errWrite == nil {
 		t.Fatal("writeAuthFile followed an existing symlink")
 	}
 	uploadRecorder := httptest.NewRecorder()
@@ -1160,7 +1160,7 @@ func TestWriteAuthFile_UsesResolvedSymlinkRootForAuthID(t *testing.T) {
 	}
 	manager := coreauth.NewManager(nil, nil, nil)
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: linkRoot}, manager)
-	if errWrite := h.writeAuthFile(t.Context(), "supported.json", []byte(`{"type":"codex"}`)); errWrite != nil {
+	if errWrite := h.credentialOperation().writeAuthFile(t.Context(), "supported.json", []byte(`{"type":"codex"}`)); errWrite != nil {
 		t.Fatalf("write supported auth: %v", errWrite)
 	}
 	if _, ok := manager.GetByID("supported.json"); !ok {

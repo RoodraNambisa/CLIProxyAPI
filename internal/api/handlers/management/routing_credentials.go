@@ -21,9 +21,7 @@ type routingCredentialOption struct {
 // GetRoutingCredentialOptions lists only local non-secret identity metadata.
 // It includes every provider and never queries quota or refreshes credentials.
 func (h *Handler) GetRoutingCredentialOptions(c *gin.Context) {
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager == nil {
 		c.JSON(503, gin.H{"error": "credential manager unavailable"})
 		return

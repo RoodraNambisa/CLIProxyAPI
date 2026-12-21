@@ -477,7 +477,7 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 		resultModel := m.stateModelForExecution(auth, routeModel, execModel, pooled)
 		execReq := req
 		execReq.Model = execModel
-		execReq = attachResolvedAPIKeyModelInfo(routing, execReq, auth, effectiveExecutionRouteModel(routeModel, opts), execModel)
+		execReq = attachResolvedAPIKeyModelInfo(m.models, routing, execReq, auth, effectiveExecutionRouteModel(routeModel, opts), execModel)
 		releaseMu := sync.Mutex{}
 		execOpts := opts
 		replayOpts := cliproxyexecutor.Options{Alt: opts.Alt, Metadata: opts.Metadata}

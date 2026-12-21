@@ -186,8 +186,8 @@ func TestWebsocketRecoveryPoolAliasDoesNotRotate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ok, retry := m.websocketRecoveryPool(t.Context(), []string{"pool"}, model, core.Options{}, "failed")
-	if ok || !retry.Equal(until) || len(m.modelPoolOffsets) != 0 {
-		t.Fatalf("empty pool or cursor changed: ready=%t retry=%v offsets=%v", ok, retry, m.modelPoolOffsets)
+	if ok || !retry.Equal(until) || len(m.rotation.offsets) != 0 {
+		t.Fatalf("empty pool or cursor changed: ready=%t retry=%v offsets=%v", ok, retry, m.rotation.offsets)
 	}
 }
 
@@ -259,7 +259,7 @@ func TestWebsocketRecoveryPoolLiveIndex(t *testing.T) {
 	for i := range count {
 		ids[fmt.Sprint(i)] = struct{}{}
 	}
-	m.indexes.providers.ids["codex"] = ids
+	m.credentials.indexes.providers.ids["codex"] = ids
 	seen := 0
 	for id := range m.websocketRecoveryIDs([]string{"codex"}) {
 		if !m.mu.TryLock() {
@@ -282,7 +282,7 @@ func BenchmarkWebsocketRecoveryFirstCandidate(b *testing.B) {
 			for i := range count {
 				ids[fmt.Sprint(i)] = struct{}{}
 			}
-			m.indexes.providers.ids["codex"] = ids
+			m.credentials.indexes.providers.ids["codex"] = ids
 			providers := []string{"codex"}
 			b.ReportAllocs()
 			for b.Loop() {

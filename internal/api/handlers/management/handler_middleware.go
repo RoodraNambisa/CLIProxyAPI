@@ -17,9 +17,6 @@ import (
 // All requests (local and remote) require a valid management key.
 // Additionally, remote access requires allow-remote-management=true.
 func (h *Handler) Middleware() gin.HandlerFunc {
-	const maxFailures = 5
-	const banDuration = 30 * time.Minute
-
 	return func(c *gin.Context) {
 		c.Header("X-CPA-VERSION", buildinfo.Version)
 		c.Header("X-CPA-COMMIT", buildinfo.Commit)
@@ -28,70 +25,32 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 		clientIP := logging.ResolveClientIP(c)
 		localClient := (clientIP == "127.0.0.1" || clientIP == "::1") && c.RemoteIP() == clientIP
 		cfg := h.currentConfig()
-		var (
-			allowRemote         bool
-			secretHash          string
-			allowRemoteOverride bool
-			envSecret           string
-			localPassword       string
-		)
+		var allowRemote bool
+		var secretHash string
 		if cfg != nil {
 			allowRemote = cfg.RemoteManagement.AllowRemote
 			secretHash = cfg.RemoteManagement.SecretKey
 		}
-		h.mu.Lock()
-		allowRemoteOverride = h.allowRemoteOverride
-		envSecret = h.envSecret
-		localPassword = h.localPassword
-		h.mu.Unlock()
-		if allowRemoteOverride {
-			allowRemote = true
-		}
+		envSecret := h.access.envSecret
+		localPassword := h.access.local()
+		allowRemote = allowRemote || h.access.allowRemoteOverride
 
-		fail := func() {}
 		if !localClient {
-			h.attemptsMu.Lock()
-			ai := h.failedAttempts[clientIP]
-			if ai != nil {
-				if !ai.blockedUntil.IsZero() {
-					if left := time.Until(ai.blockedUntil); left > 0 {
-						h.attemptsMu.Unlock()
-						seconds := int((left + time.Second - 1) / time.Second)
-						c.Header("Retry-After", strconv.Itoa(seconds))
-						c.Header("Cache-Control", "no-store")
-						c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-							"error":       fmt.Sprintf("IP banned due to too many failed attempts. Try again in %s", time.Duration(seconds)*time.Second),
-							"code":        "management_ip_banned",
-							"retry_after": seconds,
-						})
-						return
-					}
-					// Ban expired, reset state
-					ai.blockedUntil = time.Time{}
-					ai.count = 0
-				}
+			if left := h.access.blockedFor(clientIP, time.Now()); left > 0 {
+				seconds := int((left + time.Second - 1) / time.Second)
+				c.Header("Retry-After", strconv.Itoa(seconds))
+				c.Header("Cache-Control", "no-store")
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+					"error":       fmt.Sprintf("IP banned due to too many failed attempts. Try again in %s", time.Duration(seconds)*time.Second),
+					"code":        "management_ip_banned",
+					"retry_after": seconds,
+				})
+				return
 			}
-			h.attemptsMu.Unlock()
 
 			if !allowRemote {
 				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "remote management disabled"})
 				return
-			}
-
-			fail = func() {
-				h.attemptsMu.Lock()
-				aip := h.failedAttempts[clientIP]
-				if aip == nil {
-					aip = &attemptInfo{}
-					h.failedAttempts[clientIP] = aip
-				}
-				aip.count++
-				aip.lastActivity = time.Now()
-				if aip.count >= maxFailures {
-					aip.blockedUntil = time.Now().Add(banDuration)
-					aip.count = 0
-				}
-				h.attemptsMu.Unlock()
 			}
 		}
 		if secretHash == "" && envSecret == "" {
@@ -115,7 +74,7 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 
 		if provided == "" {
 			if !localClient {
-				fail()
+				h.access.failure(clientIP, time.Now())
 			}
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing management key"})
 			return
@@ -130,34 +89,16 @@ func (h *Handler) Middleware() gin.HandlerFunc {
 			}
 		}
 
-		if envSecret != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(envSecret)) == 1 {
+		validEnv := envSecret != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(envSecret)) == 1
+		if !validEnv && (secretHash == "" || !h.matchesManagementKey(cfg, provided)) {
 			if !localClient {
-				h.attemptsMu.Lock()
-				if ai := h.failedAttempts[clientIP]; ai != nil {
-					ai.count = 0
-					ai.blockedUntil = time.Time{}
-				}
-				h.attemptsMu.Unlock()
-			}
-			h.serveAuthenticatedManagement(c)
-			return
-		}
-
-		if secretHash == "" || !h.matchesManagementKey(cfg, provided) {
-			if !localClient {
-				fail()
+				h.access.failure(clientIP, time.Now())
 			}
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid management key"})
 			return
 		}
-
 		if !localClient {
-			h.attemptsMu.Lock()
-			if ai := h.failedAttempts[clientIP]; ai != nil {
-				ai.count = 0
-				ai.blockedUntil = time.Time{}
-			}
-			h.attemptsMu.Unlock()
+			h.access.success(clientIP)
 		}
 
 		h.serveAuthenticatedManagement(c)

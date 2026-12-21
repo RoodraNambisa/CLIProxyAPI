@@ -34,34 +34,34 @@ func checkWindow(t *testing.T, s *RequestStatistics, limit int) {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sortDetailIndexLocked()
-	if len(s.detailLocations) > limit || len(s.detailIndex) > limit || len(s.imageAttempts) > limit || len(s.authDetailIDs) > limit || len(s.dayBuckets) > limit || len(s.sources) > limit {
-		t.Fatalf("row index overflow: %d %d", len(s.detailLocations), len(s.detailIndex))
+	s.window.index.sortLocked()
+	if len(s.window.index.locations) > limit || len(s.window.index.byTime) > limit || len(s.window.index.attempts) > limit || len(s.window.index.byAuth) > limit || len(s.window.timeline.days) > limit || len(s.window.sources) > limit {
+		t.Fatalf("row index overflow: %d %d", len(s.window.index.locations), len(s.window.index.byTime))
 	}
-	if s.detailIndexTombstones == 0 && len(s.detailIndex) != len(s.detailLocations) {
+	if s.window.index.tombstones == 0 && len(s.window.index.byTime) != len(s.window.index.locations) {
 		t.Fatal("missing ref")
 	}
-	for n, ref := range s.detailIndex {
-		if n > 0 && detailRefCompare(ref, s.detailIndex[n-1]) <= 0 {
+	for n, ref := range s.window.index.byTime {
+		if n > 0 && detailRefCompare(ref, s.window.index.byTime[n-1]) <= 0 {
 			t.Fatal("time order")
 		}
-		d, loc := s.lookupDetailLocked(ref.ID)
+		d, loc := s.window.lookupDetailLocked(ref.ID)
 		if d == nil {
-			if s.detailIndexTombstones > 0 {
+			if s.window.index.tombstones > 0 {
 				continue
 			}
 			t.Fatal("dangling ID")
 		}
-		if d.AuthIndex != "" && s.authDetailIDs[d.AuthIndex][loc.positions[0]] != ref.ID {
+		if d.AuthIndex != "" && s.window.index.byAuth[d.AuthIndex][loc.positions[0]] != ref.ID {
 			t.Fatal("auth index")
 		}
-		for i, b := range s.timeBucketsLocked(d.Timestamp) {
+		for i, b := range s.window.timeline.bucketsAtLocked(d.Timestamp) {
 			if b != nil && b.detailIDs[loc.positions[i+1]] != ref.ID {
 				t.Fatalf("bucket %d, ref %v", i, ref)
 			}
 		}
 	}
-	for _, buckets := range []map[int64]*usageAggregateBucket{s.minuteBuckets, s.hourBuckets, s.dayBuckets} {
+	for _, buckets := range []map[int64]*usageAggregateBucket{s.window.timeline.minutes, s.window.timeline.hours, s.window.timeline.days} {
 		refs := 0
 		for _, b := range buckets {
 			refs += len(b.detailIDs)
@@ -74,14 +74,14 @@ func checkWindow(t *testing.T, s *RequestStatistics, limit int) {
 		}
 	}
 	rows := 0
-	for _, b := range s.legacyHourBuckets {
+	for _, b := range s.window.timeline.legacyHours {
 		rows += b.Rows
 	}
-	if rows != len(s.detailLocations) {
+	if rows != len(s.window.index.locations) {
 		t.Fatal("duplicated hourly records")
 	}
-	if len(s.stringPool) > min(13*limit, maxInternStrings) {
-		t.Fatalf("interning grew to %d", len(s.stringPool))
+	if len(s.window.index.strings) > min(13*limit, maxInternStrings) {
+		t.Fatalf("interning grew to %d", len(s.window.index.strings))
 	}
 }
 
@@ -102,15 +102,15 @@ func TestWindowRetainsTotalsAndNewestRows(t *testing.T) {
 		}
 	}
 	checkWindow(t, live, 19)
-	if len(live.auths) > 5 || len(live.legacyHourBuckets) > 10 {
+	if len(live.window.auths) > 5 || len(live.window.timeline.legacyHours) > 10 {
 		t.Fatal("uncapped legacy index")
 	}
 	if live.DetailCount() != 19 {
 		t.Fatal("wrong window")
 	}
 	// Retention breaks ties by insertion ID. UI pages also break timestamp ties by model and API.
-	ref.sortDetailIndexLocked()
-	if !slices.Equal(live.detailIndex, ref.detailIndex[len(ref.detailIndex)-19:]) {
+	ref.window.index.sortLocked()
+	if !slices.Equal(live.window.index.byTime, ref.window.index.byTime[len(ref.window.index.byTime)-19:]) {
 		t.Fatal("window is not the latest by time and ID")
 	}
 	if page := live.Details(DetailQuery{Limit: 50}); page.Total != 19 || len(page.Items) != 19 {
@@ -166,7 +166,7 @@ func TestWindowIdleExpirationAndCredentialRemoval(t *testing.T) {
 	}
 	s.sweepMemory(at.Add(24*time.Hour + time.Nanosecond))
 	checkWindow(t, s, 0)
-	if len(s.stringPool) != 0 || len(s.auths) != 0 || len(s.apis) != 0 || s.DetailCount() != 0 || s.Meta().TotalTokens != 550 {
+	if len(s.window.index.strings) != 0 || len(s.window.auths) != 0 || len(s.window.apis) != 0 || s.DetailCount() != 0 || s.Meta().TotalTokens != 550 {
 		t.Fatal("idle eviction kept references or lost totals")
 	}
 	if s.archive == nil || len(s.archive.hours) != 1 {
@@ -322,7 +322,7 @@ func TestWindowConcurrentQueriesAndIngestion(t *testing.T) {
 	if s.Meta().TotalRequests != 2000 || s.Meta().TotalTokens != 84000 {
 		t.Fatalf("lost concurrent updates %+v", s.Meta())
 	}
-	if !slices.IsSortedFunc(s.detailIndex, detailRefCompare) {
+	if !slices.IsSortedFunc(s.window.index.byTime, detailRefCompare) {
 		t.Fatal("invalid sort")
 	}
 }
@@ -369,16 +369,16 @@ func TestWindowStringInternBudget(t *testing.T) {
 	s := NewRequestStatistics()
 	for i := range maxInternStrings + 3 {
 		str := fmt.Sprintf("k-%d", i)
-		if got := s.internStringLocked(str); got != str {
+		if got := s.window.index.internStringLocked(str); got != str {
 			t.Fatal("bypassed string mutated")
 		}
 	}
-	if len(s.stringPool) != maxInternStrings {
+	if len(s.window.index.strings) != maxInternStrings {
 		t.Fatal("uncapped string table")
 	}
-	s.releaseStringsLocked("k-1", "k-2", &RequestDetail{})
-	s.internStringLocked(strings.Repeat("v", maxInternStringBytes+1))
-	if len(s.stringPool) != maxInternStrings-2 {
+	s.window.index.releaseStringsLocked("k-1", "k-2", &RequestDetail{})
+	s.window.index.internStringLocked(strings.Repeat("v", maxInternStringBytes+1))
+	if len(s.window.index.strings) != maxInternStrings-2 {
 		t.Fatal("released strings still pinned or long string interned")
 	}
 }

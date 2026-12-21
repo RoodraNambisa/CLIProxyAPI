@@ -48,20 +48,20 @@ func TestRealtimeAggregateRetentionLayers(t *testing.T) {
 
 	stats.mu.RLock()
 	defer stats.mu.RUnlock()
-	if _, ok := stats.minuteBuckets[recent.Truncate(time.Minute).Unix()]; !ok {
+	if _, ok := stats.window.timeline.minutes[recent.Truncate(time.Minute).Unix()]; !ok {
 		t.Fatal("recent minute bucket missing")
 	}
-	if _, ok := stats.minuteBuckets[oldMinute.Truncate(time.Minute).Unix()]; ok {
+	if _, ok := stats.window.timeline.minutes[oldMinute.Truncate(time.Minute).Unix()]; ok {
 		t.Fatal("minute bucket older than eight days was retained")
 	}
-	if _, ok := stats.hourBuckets[oldMinute.Truncate(time.Hour).Unix()]; !ok {
+	if _, ok := stats.window.timeline.hours[oldMinute.Truncate(time.Hour).Unix()]; !ok {
 		t.Fatal("hour bucket within 400 days missing")
 	}
-	if _, ok := stats.hourBuckets[oldHour.Truncate(time.Hour).Unix()]; ok {
+	if _, ok := stats.window.timeline.hours[oldHour.Truncate(time.Hour).Unix()]; ok {
 		t.Fatal("hour bucket older than 400 days was retained")
 	}
 	for _, timestamp := range []time.Time{recent, oldMinute, oldHour} {
-		if _, ok := stats.dayBuckets[truncateAggregateTime(timestamp, 24*time.Hour).Unix()]; !ok {
+		if _, ok := stats.window.timeline.days[truncateAggregateTime(timestamp, 24*time.Hour).Unix()]; !ok {
 			t.Fatalf("day bucket missing for %s", timestamp)
 		}
 	}
@@ -74,13 +74,13 @@ func TestFutureUsageOnlyEntersPermanentDayAggregation(t *testing.T) {
 
 	stats.mu.RLock()
 	defer stats.mu.RUnlock()
-	if _, ok := stats.minuteBuckets[timestamp.Truncate(time.Minute).Unix()]; ok {
+	if _, ok := stats.window.timeline.minutes[timestamp.Truncate(time.Minute).Unix()]; ok {
 		t.Fatal("future request was retained in minute aggregation")
 	}
-	if _, ok := stats.hourBuckets[timestamp.Truncate(time.Hour).Unix()]; ok {
+	if _, ok := stats.window.timeline.hours[timestamp.Truncate(time.Hour).Unix()]; ok {
 		t.Fatal("future request was retained in hour aggregation")
 	}
-	if _, ok := stats.dayBuckets[truncateAggregateTime(timestamp, 24*time.Hour).Unix()]; !ok {
+	if _, ok := stats.window.timeline.days[truncateAggregateTime(timestamp, 24*time.Hour).Unix()]; !ok {
 		t.Fatal("future request missing from permanent day aggregation")
 	}
 }
@@ -106,7 +106,7 @@ func TestFutureUsageQueriesFallBackToPermanentDayAggregation(t *testing.T) {
 	}
 
 	stats.mu.RLock()
-	_, stepAfterClockCatchup := stats.bucketsForRangeLocked(TimeRange{
+	_, stepAfterClockCatchup := stats.window.timeline.bucketsForRangeLocked(TimeRange{
 		From: future.Truncate(time.Minute),
 		To:   future.Truncate(time.Minute).Add(time.Minute),
 	}, future.Add(time.Hour))
@@ -132,16 +132,16 @@ func TestAggregateReadPrunesExpiredHighResolutionBuckets(t *testing.T) {
 	stats := NewRequestStatistics()
 	now := time.Now().UTC()
 	stats.mu.Lock()
-	stats.minuteBuckets[now.Add(-usageMinuteRetention-time.Hour).Truncate(time.Minute).Unix()] = newUsageAggregateBucket()
-	stats.hourBuckets[now.Add(-usageHourRetention-time.Hour).Truncate(time.Hour).Unix()] = newUsageAggregateBucket()
-	stats.lastPrunedMinute = 0
+	stats.window.timeline.minutes[now.Add(-usageMinuteRetention-time.Hour).Truncate(time.Minute).Unix()] = newUsageAggregateBucket()
+	stats.window.timeline.hours[now.Add(-usageHourRetention-time.Hour).Truncate(time.Hour).Unix()] = newUsageAggregateBucket()
+	stats.window.timeline.lastPrunedMinute = 0
 	stats.mu.Unlock()
 
 	_ = stats.Summary()
 	stats.mu.RLock()
 	defer stats.mu.RUnlock()
-	if len(stats.minuteBuckets) != 0 || len(stats.hourBuckets) != 0 {
-		t.Fatalf("expired buckets remain after read: minute=%d hour=%d", len(stats.minuteBuckets), len(stats.hourBuckets))
+	if len(stats.window.timeline.minutes) != 0 || len(stats.window.timeline.hours) != 0 {
+		t.Fatalf("expired buckets remain after read: minute=%d hour=%d", len(stats.window.timeline.minutes), len(stats.window.timeline.hours))
 	}
 }
 
@@ -151,7 +151,7 @@ func TestAggregateReadSortsOutOfOrderDetailIndexOnce(t *testing.T) {
 	recordAggregateTestUsage(stats, base.Add(2*time.Minute), "api-a", "model-a", "auth-a", "source-a", 20, false)
 	recordAggregateTestUsage(stats, base.Add(time.Minute), "api-a", "model-a", "auth-a", "source-a", 10, false)
 	stats.mu.RLock()
-	dirtyBeforeRead := stats.detailIndexDirty
+	dirtyBeforeRead := stats.window.index.dirty
 	stats.mu.RUnlock()
 	if !dirtyBeforeRead {
 		t.Fatal("out-of-order detail index was not marked dirty")
@@ -163,8 +163,8 @@ func TestAggregateReadSortsOutOfOrderDetailIndexOnce(t *testing.T) {
 	}
 	stats.mu.RLock()
 	defer stats.mu.RUnlock()
-	if stats.detailIndexDirty || stats.detailIndex[0].Timestamp.After(stats.detailIndex[1].Timestamp) {
-		t.Fatalf("detail index was not sorted before aggregate read: %+v", stats.detailIndex)
+	if stats.window.index.dirty || stats.window.index.byTime[0].Timestamp.After(stats.window.index.byTime[1].Timestamp) {
+		t.Fatalf("detail index was not sorted before aggregate read: %+v", stats.window.index.byTime)
 	}
 }
 
@@ -205,17 +205,17 @@ func TestMergeSnapshotRebuildsRealtimeAggregatesAndIndex(t *testing.T) {
 
 	stats.mu.RLock()
 	defer stats.mu.RUnlock()
-	if len(stats.detailIndex) != 1 {
-		t.Fatalf("detail index = %+v", stats.detailIndex)
+	if len(stats.window.index.byTime) != 1 {
+		t.Fatalf("detail index = %+v", stats.window.index.byTime)
 	}
-	location, ok := stats.detailLocations[stats.detailIndex[0].ID]
+	location, ok := stats.window.index.locations[stats.window.index.byTime[0].ID]
 	if !ok || location.API != "api-a" || location.Model != "model-a" {
 		t.Fatalf("detail location = %+v, %t", location, ok)
 	}
-	if stats.tokens.InputTokens != 7 || stats.models["model-a"].TotalTokens != 7 || stats.sources["source-a"].TotalRequests != 1 {
-		t.Fatalf("all-time aggregates not rebuilt: tokens=%+v models=%+v sources=%+v", stats.tokens, stats.models, stats.sources)
+	if stats.window.tokens.InputTokens != 7 || stats.window.models["model-a"].TotalTokens != 7 || stats.window.sources["source-a"].TotalRequests != 1 {
+		t.Fatalf("all-time aggregates not rebuilt: tokens=%+v models=%+v sources=%+v", stats.window.tokens, stats.window.models, stats.window.sources)
 	}
-	hour := stats.hourBuckets[timestamp.Truncate(time.Hour).Unix()]
+	hour := stats.window.timeline.hours[timestamp.Truncate(time.Hour).Unix()]
 	if hour == nil || hour.Auths["auth-a"].TotalRequests != 1 || hour.APIModels["api-a"]["model-a"].TotalTokens != 7 {
 		t.Fatalf("hour aggregate = %+v", hour)
 	}
@@ -228,7 +228,7 @@ func TestAlignedSummaryUsesRealtimeBuckets(t *testing.T) {
 	recordAggregateTestUsage(stats, base.Add(time.Minute+10*time.Second), "api-a", "model-a", "auth-a", "source-a", 20, true)
 
 	stats.mu.Lock()
-	stats.detailIndex = nil
+	stats.window.index.byTime = nil
 	stats.mu.Unlock()
 	result := stats.SummaryForRange(TimeRange{From: base, To: base.Add(2 * time.Minute)})
 	if result.TotalRequests != 2 || result.SuccessCount != 1 || result.FailureCount != 1 || result.TotalTokens != 30 {
@@ -248,7 +248,7 @@ func TestLegacyRangeSummaryPreservesLocalDayAndHourBeyondHourlyRetention(t *test
 	recordAggregateTestUsage(stats, timestamp, "api-a", "model-a", "auth-a", "source-a", 17, false)
 
 	stats.mu.Lock()
-	stats.detailIndex = nil
+	stats.window.index.byTime = nil
 	stats.mu.Unlock()
 	result := stats.SummaryForRange(TimeRange{
 		From: timestamp.Add(-time.Minute),

@@ -10,10 +10,21 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/fillorder"
 )
+
+type fillOrderState struct {
+	store    *fillorder.Store
+	ready    atomic.Bool
+	mutation sync.Mutex
+	deleted  sync.Map
+}
+
+func (o *fillOrderState) enabled() bool { return o.store != nil && o.ready.Load() }
 
 // ConfigureFillOrder must run before the manager starts accepting mutations.
 func (m *Manager) ConfigureFillOrder(configPath string) error {
@@ -25,20 +36,20 @@ func (m *Manager) ConfigureFillOrder(configPath string) error {
 	if err != nil {
 		return err
 	}
-	if m.fillOrder != nil {
+	if m.order.store != nil {
 		_ = s.Close()
 		return errors.New("fill order already configured")
 	}
-	m.fillOrder = s
+	m.order.store = s
 	return nil
 }
 func (m *Manager) InitializeFillOrder() error {
-	if m == nil || m.fillOrder == nil {
+	if m == nil || m.order.store == nil {
 		return nil
 	}
-	m.fillOrderMutation.Lock()
-	defer m.fillOrderMutation.Unlock()
-	unlock, errBarrier := m.lockPersistBarrierWrite(context.Background())
+	m.order.mutation.Lock()
+	defer m.order.mutation.Unlock()
+	unlock, errBarrier := m.writes.exclusive(context.Background())
 	if errBarrier != nil {
 		return errBarrier
 	}
@@ -48,18 +59,18 @@ func (m *Manager) InitializeFillOrder() error {
 	for _, a := range auths {
 		inputs = append(inputs, m.fillOrderInput(a))
 	}
-	if err := m.fillOrder.Reconcile(inputs); err != nil {
+	if err := m.order.store.Reconcile(inputs); err != nil {
 		return err
 	}
-	m.fillOrderReady.Store(true)
+	m.order.ready.Store(true)
 	m.applyFillOrderRecords()
-	return m.fillOrder.Compact()
+	return m.order.store.Compact()
 }
 func (m *Manager) CloseFillOrder() error {
-	if m == nil || m.fillOrder == nil {
+	if m == nil || m.order.store == nil {
 		return nil
 	}
-	return errors.Join(m.fillOrder.Compact(), m.fillOrder.Close())
+	return errors.Join(m.order.store.Compact(), m.order.store.Close())
 }
 func (m *Manager) fillOrderInput(a *Auth) fillorder.Input {
 	base := strings.TrimRight(chatGPTWebIdentityMetadataString(a.Metadata, "base_url"), "/")
@@ -124,31 +135,31 @@ func fillOrderIdentity(a *Auth, upstream ...string) string {
 type trustedFillRefreshKey struct{}
 
 func (m *Manager) trackFillOrder(ctx context.Context, previous, a *Auth) error {
-	if m == nil || m.fillOrder == nil || !m.fillOrderReady.Load() || a == nil {
+	if m == nil || !m.order.enabled() || a == nil {
 		return nil
 	}
 	trusted, _ := ctx.Value(trustedFillRefreshKey{}).(bool)
-	r, err := m.fillOrder.Upsert(m.fillOrderInput(a), trusted && fillOrderRefreshCompatible(previous, a))
+	r, err := m.order.store.Upsert(m.fillOrderInput(a), trusted && fillOrderRefreshCompatible(previous, a))
 	if err != nil {
 		return fmt.Errorf("update fill order: %w", err)
 	}
 	a.fillOrderRecord = &r
 	return nil
 }
-func (m *Manager) forgetFillOrder(id string) error {
-	if m == nil || m.fillOrder == nil || !m.fillOrderReady.Load() {
+func (o *fillOrderState) forget(id string) error {
+	if o == nil || o.store == nil || !o.ready.Load() {
 		return nil
 	}
-	return m.fillOrder.Delete(id)
+	return o.store.Delete(id)
 }
 func (m *Manager) FillOrderSupported() bool {
-	return m != nil && m.fillOrder != nil && m.fillOrderReady.Load()
+	return m != nil && m.order.enabled()
 }
 func (m *Manager) FillOrderRevision() string {
 	if !m.FillOrderSupported() {
 		return ""
 	}
-	return m.fillOrder.Revision()
+	return m.order.store.Revision()
 }
 
 func (a *Auth) FillOrderRank() uint64 {
@@ -167,7 +178,7 @@ func (m *Manager) PreviewFillOrder(move fillorder.Move) (fillorder.Preview, erro
 	if !m.FillOrderSupported() {
 		return fillorder.Preview{}, errors.New("fill order unavailable")
 	}
-	return m.fillOrder.Preview(move)
+	return m.order.store.Preview(move)
 }
 func (m *Manager) MoveFillOrder(ctx context.Context, move fillorder.Move) (fillorder.Preview, error) {
 	if !m.FillOrderSupported() {
@@ -176,14 +187,14 @@ func (m *Manager) MoveFillOrder(ctx context.Context, move fillorder.Move) (fillo
 	if err := ctx.Err(); err != nil {
 		return fillorder.Preview{}, err
 	}
-	m.fillOrderMutation.Lock()
-	defer m.fillOrderMutation.Unlock()
-	unlock, errBarrier := m.lockPersistBarrierWrite(ctx)
+	m.order.mutation.Lock()
+	defer m.order.mutation.Unlock()
+	unlock, errBarrier := m.writes.exclusive(ctx)
 	if errBarrier != nil {
 		return fillorder.Preview{}, errBarrier
 	}
 	defer unlock()
-	p, err := m.fillOrder.Move(move)
+	p, err := m.order.store.Move(move)
 	if err != nil {
 		return p, err
 	}
@@ -192,20 +203,24 @@ func (m *Manager) MoveFillOrder(ctx context.Context, move fillorder.Move) (fillo
 }
 func (m *Manager) applyFillOrderRecords() {
 	m.mu.Lock()
-	for id, a := range m.auths {
-		if r, ok := m.fillOrder.Lookup(id); ok {
+	m.credentials.applyFillOrderLocked(m.order.store)
+	m.mu.Unlock()
+	m.updateSchedulerFillOrder()
+}
+
+func (d *credentialDirectory) applyFillOrderLocked(order *fillorder.Store) {
+	for id, a := range d.records {
+		if r, ok := order.Lookup(id); ok {
 			if a.fillOrderRecord != nil && *a.fillOrderRecord == r {
 				continue
 			}
 			next := a.Clone()
 			next.fillOrderRecord = &r
-			m.auths[id] = next
-			m.updateManagementAuthCatalogLocked(next)
+			d.records[id] = next
+			d.updateManagementAuthCatalogLocked(next)
 		}
 	}
-	m.authIndexRevision++
-	m.mu.Unlock()
-	m.updateSchedulerFillOrder()
+	d.revision++
 }
 
 func (m *Manager) persistWithoutLock(ctx context.Context, a *Auth, syncHash bool) error {
@@ -234,11 +249,11 @@ func (m *Manager) persistWithFillOrder(ctx context.Context, a *Auth, save func()
 		}
 		return errors.Join(cause, m.store.Delete(ctx, a.ID))
 	}
-	if _, pending := m.fillOrderDeleted.Load(a.ID); pending {
-		if err := m.fillOrder.Delete(a.ID); err != nil {
+	if _, pending := m.order.deleted.Load(a.ID); pending {
+		if err := m.order.store.Delete(a.ID); err != nil {
 			return rollback(err)
 		}
-		m.fillOrderDeleted.Delete(a.ID)
+		m.order.deleted.Delete(a.ID)
 	}
 	if err := m.trackFillOrder(ctx, previous, a); err != nil {
 		return rollback(err)
@@ -251,10 +266,10 @@ func (m *Manager) forgetFillOrderAfterDelete(id string) error {
 	if !m.FillOrderSupported() {
 		return nil
 	}
-	m.fillOrderDeleted.Store(id, true)
-	err := m.forgetFillOrder(id)
+	m.order.deleted.Store(id, true)
+	err := m.order.forget(id)
 	if err == nil {
-		m.fillOrderDeleted.Delete(id)
+		m.order.deleted.Delete(id)
 	}
 	return err
 }
@@ -265,7 +280,7 @@ func (m *Manager) updateSchedulerFillOrder() {
 	if s == nil {
 		return
 	}
-	records := m.fillOrder.Records()
+	records := m.order.store.Records()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, provider := range s.providers {
@@ -319,7 +334,7 @@ func (m *Manager) FillOrderSummary(a *Auth) map[string]string {
 	if !m.FillOrderSupported() || a == nil {
 		return nil
 	}
-	r, ok := m.fillOrder.Lookup(a.ID)
+	r, ok := m.order.store.Lookup(a.ID)
 	if !ok {
 		return nil
 	}

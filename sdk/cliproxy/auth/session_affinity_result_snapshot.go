@@ -130,8 +130,8 @@ func (m *Manager) releaseNotFoundSessionBinding(ctx context.Context, result exec
 	// Keep retirement and replacement atomic with the conditional cache removal.
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	current := m.auths[result.AuthID]
-	if current != nil && current.instanceID == result.authInstanceID && !m.sessionCleanupPendingLocked(result.AuthID) {
+	current := m.credentials.get(result.AuthID)
+	if current != nil && current.instanceID == result.authInstanceID && !m.credentials.sessionCleanupPendingLocked(result.AuthID) {
 		snapshot.release(result.AuthID)
 	}
 }

@@ -40,9 +40,8 @@ const (
 	WebAuthnOrigin                  = "https://auth.openai.com"
 )
 
-// WebAuthnCredential is the persisted software authenticator produced by
-// go_registrar2.0. PrivateKeyPKCS8 is sensitive and must never be exposed by
-// status, task, or diagnostic APIs.
+// WebAuthnCredential stores a software authenticator. PrivateKeyPKCS8 must
+// never be exposed by status, task, or diagnostic APIs.
 type WebAuthnCredential struct {
 	Version         int      `json:"version"`
 	CredentialID    string   `json:"credential_id"`

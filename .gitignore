@@ -6,6 +6,14 @@ cli-proxy-api
 config.yaml
 .env
 
+# Local data
+.env.*
+!.env.example
+*.har
+*.p12
+*.pfx
+*.key
+
 # Generated content
 bin/*
 logs/*
@@ -25,12 +33,6 @@ static/*
 # Authentication data
 auths/*
 !auths/.gitkeep
-
-# Documentation
-docs/*
-AGENTS.md
-CLAUDE.md
-GEMINI.md
 
 # Tooling metadata
 .vscode/*

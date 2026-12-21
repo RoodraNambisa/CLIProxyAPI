@@ -34,7 +34,7 @@ func TestUsageSearchSnapshotExclusions(t *testing.T) {
 				Method: "POST", Path: "/v1/needle",
 			})
 			for i, id := range []string{"oldest", "older", "middle"} {
-				h.usageStats.Record(ctx, coreusage.Record{
+				h.usage.stats.Record(ctx, coreusage.Record{
 					APIKey: "fixture-client", Model: "plain", RequestID: id,
 					RequestedAt: base.Add(time.Duration(i) * time.Minute),
 				})
@@ -57,7 +57,7 @@ func TestUsageSearchSnapshotExclusions(t *testing.T) {
 					top.AuthIndex = auth.Index
 				}
 			}
-			h.usageStats.Record(t.Context(), top)
+			h.usage.stats.Record(t.Context(), top)
 			query := "limit=1" + tc.filter
 			first := getSearchDetails(t, h, query, tc.term)
 			first.checkRows(t, 4, "top")
@@ -68,7 +68,7 @@ func TestUsageSearchSnapshotExclusions(t *testing.T) {
 
 			// Even a new caller whose masked suffix matches the method is
 			// outside the original insertion boundary.
-			h.usageStats.Record(ctx, coreusage.Record{
+			h.usage.stats.Record(ctx, coreusage.Record{
 				APIKey: "new-client-post", Model: "plain", RequestID: "late", RequestedAt: base.Add(4 * time.Minute),
 			})
 			control := getSearchDetails(t, h, next, tc.term)
@@ -90,9 +90,9 @@ func TestUsageSearchSnapshotExclusions(t *testing.T) {
 					t.Fatal("expected an API key at the same index")
 				}
 			case tc.legacy:
-				h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{route}}})
+				h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{route}}})
 			default:
-				h.usageStats.Record(t.Context(), coreusage.Record{
+				h.usage.stats.Record(t.Context(), coreusage.Record{
 					APIKey: historical, RequestID: "new-caller", RequestedAt: base.Add(5 * time.Minute),
 				})
 			}
@@ -117,7 +117,7 @@ func TestUsageSearchUnicodeLabelsAndModels(t *testing.T) {
 	h := newUsageIdentityHandler(t, &config.Config{SDKConfig: config.SDKConfig{
 		APIKeyGroups: []config.APIKeyGroup{{APIKey: caller, Name: "İSTANBUL"}},
 	}})
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: caller, Model: "x-Kelvin", RequestID: "row"})
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: caller, Model: "x-Kelvin", RequestID: "row"})
 	for _, term := range []string{"İSTANBUL", "istanbul"} {
 		getSearchDetails(t, h, "", term).checkRows(t, 1, "row")
 		var page searchFacetPage

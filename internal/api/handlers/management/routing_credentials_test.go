@@ -21,7 +21,7 @@ func TestRoutingCredentialOptionsAreProviderNeutralAndSecretFree(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h := &Handler{authManager: m, cfg: &config.Config{}}
+	h := &Handler{authManager: m, settings: configurationStore{draft: &config.Config{}}}
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest("GET", "/routing/credential-options", nil)

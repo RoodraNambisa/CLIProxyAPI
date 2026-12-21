@@ -86,8 +86,8 @@ func TestCodexImageGenerationChannelEndpoints(t *testing.T) {
 	if _, err := synthesizer.PrepareManagedCredentials(cfg); err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: cfg, configFilePath: writeTestConfigFile(t)}
-	if err := config.SaveConfigPreserveComments(h.configFilePath, cfg); err != nil {
+	h := &Handler{settings: configurationStore{draft: cfg, path: writeTestConfigFile(t)}}
+	if err := config.SaveConfigPreserveComments(h.settings.path, cfg); err != nil {
 		t.Fatal(err)
 	}
 	var applied *config.DisableImageGenerationMode
@@ -115,7 +115,7 @@ func TestCodexImageGenerationChannelEndpoints(t *testing.T) {
 	endpoint := "/provider-credentials/" + id
 	for _, path := range []string{endpoint, "/codex-api-key"} {
 		for _, value := range []string{"true", "false", `"chat"`, `"passthrough"`, "null", "7"} {
-			rev := h.cfg.APICredentialRefs()[0].Revision()
+			rev := h.settings.draft.APICredentialRefs()[0].Revision()
 			body := `{"revision":"` + rev + `","values":{"disable-image-generation":` + value + "}}"
 			if path != endpoint {
 				body = `{"index":0,"value":{"disable-image-generation":` + value + "}}"
@@ -130,11 +130,11 @@ func TestCodexImageGenerationChannelEndpoints(t *testing.T) {
 			if w.Code != 200 {
 				t.Fatalf("%s %d %s", path, w.Code, w.Body.String())
 			}
-			reloaded, err := config.LoadConfig(h.configFilePath)
+			reloaded, err := config.LoadConfig(h.settings.path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, v := range []*config.DisableImageGenerationMode{applied, h.cfg.CodexKey[0].DisableImageGeneration, reloaded.CodexKey[0].DisableImageGeneration} {
+			for _, v := range []*config.DisableImageGenerationMode{applied, h.settings.draft.CodexKey[0].DisableImageGeneration, reloaded.CodexKey[0].DisableImageGeneration} {
 				raw, _ := json.Marshal(v)
 				if string(raw) != value {
 					t.Fatalf("saved/applied %s, want %s", raw, value)

@@ -85,7 +85,7 @@ func TestServiceTierPreviewFile(t *testing.T) {
 	saves := store.saveCalls
 	resolver := &codexPlanRefreshProxyResolver{}
 	manager.SetProxyResolver(resolver)
-	h := &Handler{cfg: cfg, authManager: manager}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: manager}
 	before, _ := manager.GetByID(a.ID)
 	const base = `{"name":"sample.json","model":"upstream(high)"`
 	wantLayers := []coreauth.ServiceTierLayer{
@@ -158,7 +158,7 @@ func TestServiceTierPreviewChannels(t *testing.T) {
 	}, {
 		APIManagement: config.APIManagement{CredentialID: "standalone"},
 	}}
-	h := &Handler{cfg: cfg}
+	h := &Handler{settings: configurationStore{draft: cfg}}
 	snapshot := h.currentConfig()
 	before, err := json.Marshal(snapshot)
 	if err != nil {
@@ -204,7 +204,7 @@ func TestServiceTierPreviewLegacyAndCapabilities(t *testing.T) {
 	cfg.Routing.ServiceTierPolicy = "inherit"
 	cfg.Codex.AllowClientServiceTier = true
 	cfg.Payload.Override = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: map[string]any{"service_tier": "flex"}}}
-	h := &Handler{cfg: cfg}
+	h := &Handler{settings: configurationStore{draft: cfg}}
 	got := requestTierPreview(t, h, `{"config_id":"key","model":"m","service_tier":"priority"}`, 200)
 	if got.OutboundStatus != "unknown" || got.Reason != "legacy-payload" || !strings.Contains(got.Message, "Payload") ||
 		got.Source != "inherit" || got.Policy != "inherit" || len(got.Layers) != 4 {
@@ -233,7 +233,7 @@ func TestServiceTierPreviewErrors(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h := &Handler{cfg: cfg, authManager: manager}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: manager}
 	for _, body := range []string{
 		`null`, `[]`, `{`, `{} {}`, `{"model":"m"}`, `{"name":"sample.json","config_id":"key","model":"m"}`,
 		`{"name":"sample.json"}`, `{"name":"sample.json","model":"*"}`, `{"name":"sample.json","model":"(high)"}`,
@@ -249,7 +249,7 @@ func TestServiceTierPreviewErrors(t *testing.T) {
 		`{"name":"runtime.json","model":"m"}`, `{"name":"configured.json","model":"m"}`} {
 		requestTierPreview(t, h, body, 404)
 	}
-	requestTierPreview(t, &Handler{cfg: cfg}, `{"name":"sample.json","model":"m"}`, 503)
+	requestTierPreview(t, &Handler{settings: configurationStore{draft: cfg}}, `{"name":"sample.json","model":"m"}`, 503)
 	requestTierPreview(t, &Handler{}, `{"config_id":"id","model":"m"}`, 503)
 }
 
@@ -307,7 +307,7 @@ func TestServiceTierPreviewBaseModelLength(t *testing.T) {
 	if err := cfg.ValidateCodexServiceTiers(); err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: cfg}
+	h := &Handler{settings: configurationStore{draft: cfg}}
 	const body = `{"config_id":"key","model":%q,"requested_model":%q,"service_tier":"fast"}`
 	got := requestTierPreview(t, h, fmt.Sprintf(body, model+"(high)", public+"(low)"), 200)
 	if got.Source != "model" || got.OutboundTier != "priority" || got.Reason != "client" {
@@ -339,7 +339,7 @@ func TestServiceTierPreviewUnresolvedModelAgreement(t *testing.T) {
 			if err := cfg.ValidateCodexServiceTiers(); err != nil {
 				t.Fatal(err)
 			}
-			h := &Handler{cfg: cfg}
+			h := &Handler{settings: configurationStore{draft: cfg}}
 			for _, requested := range []string{"", "auto", "auto(high)"} {
 				got := requestTierPreview(t, h, fmt.Sprintf(`{"config_id":"key","model":"a","requested_model":%q,"service_tier":"FAST"}`, requested), 200)
 				if got.OutboundStatus != tc.status || got.Reason != tc.reason || got.OutboundTier != tc.tier {
@@ -408,7 +408,7 @@ func BenchmarkServiceTierPreviewUnresolved(b *testing.B) {
 }
 
 func TestServiceTierPreviewUnavailableInSolverMode(t *testing.T) {
-	h := &Handler{cfg: &config.Config{}, sentinelOnly: true}
+	h := &Handler{settings: configurationStore{draft: &config.Config{}}, sentinelOnly: true}
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/v0/management/config", nil)

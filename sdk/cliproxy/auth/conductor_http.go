@@ -22,46 +22,8 @@ func (m *Manager) executorFor(provider string) ProviderExecutor {
 // roundTripperContextKey is an unexported context key type to avoid collisions.
 type roundTripperContextKey struct{}
 
-// roundTripperFor retrieves an HTTP RoundTripper for the given auth if a provider is registered.
 func (m *Manager) roundTripperFor(auth *Auth) http.RoundTripper {
-	m.rtProviderMu.RLock()
-	defer m.rtProviderMu.RUnlock()
-	if m.rtProviderClosed || !m.authInstallationCurrent(auth) {
-		return nil
-	}
-	m.mu.RLock()
-	p := m.rtProvider
-	m.mu.RUnlock()
-	if p == nil || auth == nil {
-		return nil
-	}
-	return p.RoundTripperFor(auth)
-}
-
-func (m *Manager) evictRoundTripperForAuth(authID string) {
-	m.rtProviderMu.Lock()
-	defer m.rtProviderMu.Unlock()
-	m.mu.RLock()
-	provider := m.rtProvider
-	m.mu.RUnlock()
-	if evicter, ok := provider.(interface{ EvictAuth(string) }); ok && evicter != nil {
-		evicter.EvictAuth(authID)
-	}
-}
-
-func (m *Manager) closeRoundTripperProvider() {
-	m.rtProviderMu.Lock()
-	defer m.rtProviderMu.Unlock()
-	if m.rtProviderClosed {
-		return
-	}
-	m.rtProviderClosed = true
-	m.mu.RLock()
-	provider := m.rtProvider
-	m.mu.RUnlock()
-	if closer, ok := provider.(interface{ CloseIdleConnections() }); ok && closer != nil {
-		closer.CloseIdleConnections()
-	}
+	return m.transports.forAuth(auth, m.readCredentials().authInstallationCurrent)
 }
 
 // RoundTripperProvider defines a minimal provider of per-auth HTTP transports.
@@ -161,7 +123,7 @@ func (m *Manager) beginCurrentAuthExecution(ctx context.Context, auth *Auth, exe
 		return ctx, func() bool { return false }, false
 	}
 	m.mu.RLock()
-	current := m.auths[auth.ID]
+	current := m.credentials.get(auth.ID)
 	managedInstance := current != nil || auth.instanceID != ""
 	if managedInstance && (current == nil || current.instanceID != auth.instanceID || current.instanceState != auth.instanceState || m.authExecutionBlockedLocked(ctx, current)) {
 		m.mu.RUnlock()
@@ -185,7 +147,7 @@ func (m *Manager) InjectCredentials(req *http.Request, authID string) error {
 		return &Error{Code: "auth_not_found", Message: "auth id is empty"}
 	}
 	m.mu.RLock()
-	a := m.auths[authID]
+	a := m.credentials.get(authID)
 	var exec ProviderExecutor
 	if a != nil {
 		exec = m.executors[executorKeyFromAuth(a)]

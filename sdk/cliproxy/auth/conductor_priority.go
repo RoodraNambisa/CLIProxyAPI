@@ -9,7 +9,6 @@ import (
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -67,7 +66,7 @@ func (m *Manager) pickBoundAcrossPriorities(ctx context.Context, auths []*Auth, 
 	}
 	// A State outage may move a session to a lower priority. Keep its healthy
 	// binding after recovery instead of forcing that session back to the old tier.
-	if !selector.acrossPriorities && !registry.GetGlobalRegistry().ModelHasAvailabilityGate(canonicalModelKey(model)) {
+	if !selector.acrossPriorities && !m.models.ModelHasAvailabilityGate(canonicalModelKey(model)) {
 		return nil, false, nil
 	}
 	preferred := selector.cachedAuthID(provider, model, opts, ctx)
@@ -524,20 +523,20 @@ func setSelectionAttemptMetadata(opts cliproxyexecutor.Options, selectionAttempt
 // prefixes and OAuth aliases. It does not select, reserve or authorize a request.
 func (m *Manager) AuthSupportsRouteModel(auth *Auth, routeModel string) bool {
 	return m != nil && auth != nil && strings.TrimSpace(routeModel) != "" &&
-		m.authSupportsRouteModel(registry.GetGlobalRegistry(), auth, routeModel)
+		m.authSupportsRouteModel(auth, routeModel)
 }
 
-func (m *Manager) authSupportsRouteModel(registryRef *registry.ModelRegistry, auth *Auth, routeModel string) bool {
-	if registryRef == nil || auth == nil {
-		return true
+func (m *Manager) authSupportsRouteModel(auth *Auth, routeModel string) bool {
+	if m == nil || m.models == nil || auth == nil {
+		return false
 	}
 	routeKey := canonicalModelKey(routeModel)
 	if routeKey == "" {
 		return true
 	}
-	if registryRef.ClientSupportsModel(auth.ID, routeKey) {
+	if m.models.ClientSupportsModel(auth.ID, routeKey) {
 		return true
 	}
 	selectionKey := m.selectionModelKeyForAuth(auth, routeModel)
-	return selectionKey != "" && selectionKey != routeKey && registryRef.ClientSupportsModel(auth.ID, selectionKey)
+	return selectionKey != "" && selectionKey != routeKey && m.models.ClientSupportsModel(auth.ID, selectionKey)
 }

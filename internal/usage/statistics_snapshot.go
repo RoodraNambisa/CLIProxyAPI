@@ -51,13 +51,19 @@ func (s *RequestStatistics) SnapshotWithState() (StatisticsSnapshot, uint64, uin
 
 	s.mu.RLock()
 	result = s.snapshotLocked()
-	version, persisted := s.changeCount, s.persistedCount
+	version, persisted := s.history.version, s.history.saved
 	s.mu.RUnlock()
 	result.Archive.sort()
 	return result, version, persisted
 }
 
 func (s *RequestStatistics) snapshotLocked() StatisticsSnapshot {
+	result := s.window.snapshotLocked()
+	s.finishSnapshotLocked(&result)
+	return result
+}
+
+func (s *retainedWindow) snapshotLocked() StatisticsSnapshot {
 	result := StatisticsSnapshot{}
 	result.TotalRequests = s.totalRequests
 	result.SuccessCount = s.successCount
@@ -85,29 +91,28 @@ func (s *RequestStatistics) snapshotLocked() StatisticsSnapshot {
 		result.APIs[apiName] = apiSnapshot
 	}
 
-	result.RequestsByDay = make(map[string]int64, len(s.requestsByDay))
-	for k, v := range s.requestsByDay {
+	result.RequestsByDay = make(map[string]int64, len(s.timeline.requestsByDay))
+	for k, v := range s.timeline.requestsByDay {
 		result.RequestsByDay[k] = v
 	}
 
-	result.RequestsByHour = make(map[string]int64, len(s.requestsByHour))
-	for hour, v := range s.requestsByHour {
+	result.RequestsByHour = make(map[string]int64, len(s.timeline.requestsByHour))
+	for hour, v := range s.timeline.requestsByHour {
 		key := formatHour(hour)
 		result.RequestsByHour[key] = v
 	}
 
-	result.TokensByDay = make(map[string]int64, len(s.tokensByDay))
-	for k, v := range s.tokensByDay {
+	result.TokensByDay = make(map[string]int64, len(s.timeline.tokensByDay))
+	for k, v := range s.timeline.tokensByDay {
 		result.TokensByDay[k] = v
 	}
 
-	result.TokensByHour = make(map[string]int64, len(s.tokensByHour))
-	for hour, v := range s.tokensByHour {
+	result.TokensByHour = make(map[string]int64, len(s.timeline.tokensByHour))
+	for hour, v := range s.timeline.tokensByHour {
 		key := formatHour(hour)
 		result.TokensByHour[key] = v
 	}
 
-	s.finishSnapshotLocked(&result)
 	return result
 }
 

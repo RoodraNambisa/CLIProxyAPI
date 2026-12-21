@@ -176,7 +176,7 @@ func TestManager_RefreshSchedulerRoute_CoalescesSaturatedPickFailures(t *testing
 	manager.RefreshSchedulerEntry(auth.ID)
 
 	var observed atomic.Int32
-	manager.schedulerRouteRefreshObserved = func(_ string, refreshed int) {
+	manager.routeRepairs.observed = func(_ string, refreshed int) {
 		if refreshed != 0 {
 			t.Errorf("refreshed entries = %d, want 0", refreshed)
 		}
@@ -204,7 +204,7 @@ func TestManager_RefreshSchedulerRoute_SkipsUnknownModelsWithoutCaching(t *testi
 		t.Fatal(errRegister)
 	}
 	var observed atomic.Int32
-	manager.schedulerRouteRefreshObserved = func(string, int) {
+	manager.routeRepairs.observed = func(string, int) {
 		observed.Add(1)
 	}
 
@@ -214,7 +214,7 @@ func TestManager_RefreshSchedulerRoute_SkipsUnknownModelsWithoutCaching(t *testi
 	if got := observed.Load(); got != 0 {
 		t.Fatalf("unknown model route scans = %d, want 0", got)
 	}
-	if got := len(manager.schedulerRouteRefreshedAt); got != 0 {
+	if got := len(manager.routeRepairs.recent); got != 0 {
 		t.Fatalf("unknown model cache entries = %d, want 0", got)
 	}
 }
@@ -222,12 +222,12 @@ func TestManager_RefreshSchedulerRoute_SkipsUnknownModelsWithoutCaching(t *testi
 func TestManager_RememberSchedulerRouteRefreshBoundsCache(t *testing.T) {
 	manager := NewManager(nil, &RoundRobinSelector{}, nil)
 	now := time.Now()
-	manager.schedulerRouteRefreshMu.Lock()
+	manager.routeRepairs.mu.Lock()
 	for index := 0; index < schedulerRouteRefreshMaxEntries+100; index++ {
-		manager.rememberSchedulerRouteRefreshLocked(fmt.Sprintf("route-%d", index), now.Add(time.Duration(index)*time.Nanosecond))
+		manager.routeRepairs.recordLocked(fmt.Sprintf("route-%d", index), now.Add(time.Duration(index)*time.Nanosecond))
 	}
-	got := len(manager.schedulerRouteRefreshedAt)
-	manager.schedulerRouteRefreshMu.Unlock()
+	got := len(manager.routeRepairs.recent)
+	manager.routeRepairs.mu.Unlock()
 	if got != schedulerRouteRefreshMaxEntries {
 		t.Fatalf("route refresh cache entries = %d, want %d", got, schedulerRouteRefreshMaxEntries)
 	}

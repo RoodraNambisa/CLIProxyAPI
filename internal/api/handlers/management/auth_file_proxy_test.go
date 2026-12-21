@@ -16,7 +16,7 @@ import (
 func TestAuthFileProxyRoutePrecedenceAndSafeDisplay(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.ProxyURL = "socks5h://global-user:global-secret@global.example:1080"
-	h := &Handler{cfg: cfg}
+	h := &Handler{settings: configurationStore{draft: cfg}}
 	for _, test := range []struct{ raw, source, mode, address string }{
 		{"", "global", "proxy", "socks5h://global.example:1080"},
 		{"http://credential-user:credential-secret@127.0.0.1:9999", "auth", "proxy", "http://127.0.0.1:9999"},
@@ -57,7 +57,7 @@ func TestAuthFileProxyCheckUsesCredentialRouteWithoutAccountHeadersAndInvalidate
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: cfg, authManager: manager}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: manager}
 	before := h.authFileProxyRoute(auth, authFileRuntimeSummary{})
 	if calls.Load() != 0 {
 		t.Fatal("display checked the network")
@@ -107,7 +107,7 @@ func TestAuthFileProxyCheckRefusesChangedRouteDuringProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: cfg, authManager: manager}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: manager}
 	previous := proxyTraceURL
 	proxyTraceURL = "http://egress-check.invalid/trace"
 	t.Cleanup(func() { proxyTraceURL = previous })

@@ -19,7 +19,7 @@ import (
 
 func TestRefreshAuthFilesOperator(t *testing.T) {
 	m := auth.NewManager(nil, nil, nil)
-	h := &Handler{authManager: m, cfg: &config.Config{AuthDir: t.TempDir()}}
+	h := &Handler{authManager: m, settings: configurationStore{draft: &config.Config{AuthDir: t.TempDir()}}}
 	var calls atomic.Int32
 	m.RegisterExecutor(codexPlanRefreshTestExecutor{refreshFn: func(a *auth.Auth) (*auth.Auth, error) {
 		if a.EffectiveProxyURL() != "http://proxy.example.test" {
@@ -123,7 +123,7 @@ func TestVerifiedInferenceRecovery(t *testing.T) {
 				fail(model)
 			}
 			before, _ := m.GetByID(id)
-			h := &Handler{authManager: m, cfg: cfg}
+			h := &Handler{authManager: m, settings: configurationStore{draft: cfg}}
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
 			c.Request = httptest.NewRequest("POST", "/", strings.NewReader(`{"name":"operator-fixture.json","model":"grok-4.6","prompt":"custom","upstream":"https://untrusted.example.test"}`))

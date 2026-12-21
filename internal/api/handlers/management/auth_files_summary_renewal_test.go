@@ -81,7 +81,7 @@ func TestCodexRecoveryRetryKeepsInstallationTimeInLists(t *testing.T) {
 	}
 	state := startRecovery(t, h, `{"name":"fixture-recovery.json"}`, nil)
 	submitRecovery(t, h, state, "relogin", 200)
-	h.cleanupWG.Wait()
+	h.lifetime.workers.Wait()
 	if result := recoveryStatus(t, h, state); result["status"] != "ok" || result["renewal_verified"] != false || result["renewal_verified_at"] != nil {
 		t.Fatal("new login inherited an earlier renewal")
 	}

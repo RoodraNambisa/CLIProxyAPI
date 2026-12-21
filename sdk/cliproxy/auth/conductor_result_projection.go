@@ -3,8 +3,6 @@ package auth
 import (
 	"context"
 	"time"
-
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
 type resultModels struct {
@@ -16,8 +14,8 @@ func (models resultModels) supports(model string) bool {
 	_, ok := models.execution[canonicalModelKey(model)]
 	return ok
 }
-func loadResultModels(authID string) resultModels {
-	registeredModels := registry.GetGlobalRegistry().GetModelsForClient(authID)
+func loadResultModels(catalog clientModels, authID string) resultModels {
+	registeredModels := catalog.GetModelsForClient(authID)
 	registeredExecutionModels := make(map[string]struct{}, len(registeredModels)*2)
 	for _, registeredModel := range registeredModels {
 		if registeredModel == nil {
@@ -43,31 +41,31 @@ type resultRegistryChanges struct {
 	imageQuotaSuspendModels        []string
 }
 
-func (changes *resultRegistryChanges) apply(authID, modelKey string) {
+func (changes *resultRegistryChanges) apply(status modelUpdates, authID, modelKey string) {
 	if changes.resumeModel {
-		registry.GetGlobalRegistry().ClearModelQuotaExceeded(authID, modelKey)
-		registry.GetGlobalRegistry().ResumeClientModel(authID, modelKey)
+		status.ClearModelQuotaExceeded(authID, modelKey)
+		status.ResumeClientModel(authID, modelKey)
 	} else if changes.suspendReason != "" {
 		if changes.setModelQuota {
-			registry.GetGlobalRegistry().SetModelQuotaExceeded(authID, modelKey)
+			status.SetModelQuotaExceeded(authID, modelKey)
 		}
-		registry.GetGlobalRegistry().SuspendClientModel(authID, modelKey, changes.suspendReason)
+		status.SuspendClientModel(authID, modelKey, changes.suspendReason)
 	}
 	for _, additionalModel := range changes.additionalSuccessModelsApplied {
-		registry.GetGlobalRegistry().ClearModelQuotaExceeded(authID, additionalModel)
-		registry.GetGlobalRegistry().ResumeClientModel(authID, additionalModel)
+		status.ClearModelQuotaExceeded(authID, additionalModel)
+		status.ResumeClientModel(authID, additionalModel)
 	}
 	for _, imageModel := range changes.imageQuotaSuspendModels {
-		registry.GetGlobalRegistry().SetModelQuotaExceeded(authID, imageModel)
-		registry.GetGlobalRegistry().SuspendClientModel(authID, imageModel, "chatgpt_web_image_quota")
+		status.SetModelQuotaExceeded(authID, imageModel)
+		status.SuspendClientModel(authID, imageModel, "chatgpt_web_image_quota")
 	}
 }
 
-func (m *Manager) resultInstanceCurrent(id, instance string) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	current := m.auths[id]
-	return current != nil && current.instanceID == instance && !m.sessionCleanupPendingLocked(id)
+func (view credentialReader) resultInstanceCurrent(id, instance string) bool {
+	view.guard.RLock()
+	defer view.guard.RUnlock()
+	current := view.directory.get(id)
+	return current != nil && current.instanceID == instance && !view.directory.sessionCleanupPendingLocked(id)
 }
 
 func (m *Manager) projectImageResult(ctx context.Context, outcome executionResult, asyncResultPersistence bool) bool {
@@ -76,7 +74,7 @@ func (m *Manager) projectImageResult(ctx context.Context, outcome executionResul
 	var effects resultRegistryChanges
 	newlyExhausted := false
 	m.mu.Lock()
-	if auth, ok := m.auths[result.AuthID]; ok && auth != nil &&
+	if auth, ok := m.credentials.lookup(result.AuthID); ok && auth != nil &&
 		(authInstanceID == "" || authInstanceID == auth.instanceID) {
 		knownQuota := metadataInt(auth.Metadata["image_quota_remaining"]) != nil
 		effects.imageQuotaSuspendModels, newlyExhausted = projectChatGPTWebImageSuccess(
@@ -95,9 +93,9 @@ func (m *Manager) projectImageResult(ctx context.Context, outcome executionResul
 	}
 	m.upsertCurrentResultAuthState(authSnapshot)
 
-	if persistAuth == nil || authInstanceID != "" && !m.resultInstanceCurrent(result.AuthID, authInstanceID) {
+	if persistAuth == nil || authInstanceID != "" && !m.readCredentials().resultInstanceCurrent(result.AuthID, authInstanceID) {
 		return false
 	}
-	effects.apply(result.AuthID, "")
+	effects.apply(m.modelStatus, result.AuthID, "")
 	return newlyExhausted
 }

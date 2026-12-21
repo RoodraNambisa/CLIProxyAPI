@@ -32,16 +32,16 @@ func TestConfigWritePreservesNewerPublication(t *testing.T) {
 				group := r.Group(configFieldPrefix, h.Middleware(), h.ConfigMutationMiddleware())
 				group.PATCH("/api-keys", h.PatchAPIKeys)
 				group.PATCH("/proxy-pools/:name", h.PatchProxyPool)
-				manager, err := proxypool.NewManager(h.configFilePath, h.currentConfig())
+				manager, err := proxypool.NewManager(h.settings.path, h.currentConfig())
 				if err != nil {
 					t.Fatal(err)
 				}
 				h.SetProxyPoolManager(manager)
-				start := h.configWriteEpoch()
+				start := h.settings.configWriteEpoch()
 				calls := 0
 				h.SetRuntimeConfigApplier(func(_ context.Context, candidate *config.Config) (config.RuntimeApplyResult, error) {
 					calls++
-					if !h.configWriteInProgress() || h.configWriteEpoch() != start+1 {
+					if !h.settings.configWriteInProgress() || h.settings.configWriteEpoch() != start+1 {
 						t.Fatal("write epoch did not span application and rollback")
 					}
 					if phase == "rollback" && calls == 1 {
@@ -50,10 +50,10 @@ func TestConfigWritePreservesNewerPublication(t *testing.T) {
 						}
 						return config.RuntimeApplyResult{}, errors.New("fixture failed before rollback")
 					}
-					if err := os.WriteFile(h.configFilePath, external, 0600); err != nil {
+					if err := os.WriteFile(h.settings.path, external, 0600); err != nil {
 						t.Fatal(err)
 					}
-					fresh, err := config.LoadConfig(h.configFilePath)
+					fresh, err := config.LoadConfig(h.settings.path)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -74,17 +74,17 @@ func TestConfigWritePreservesNewerPublication(t *testing.T) {
 					wantCalls = 2
 				}
 				requireConfigFieldStatus(t, w, want)
-				if calls != wantCalls || h.configWriteInProgress() || h.configWriteEpoch() != start+2 {
-					t.Fatalf("calls=%d epoch delta=%d", calls, h.configWriteEpoch()-start)
+				if calls != wantCalls || h.settings.configWriteInProgress() || h.settings.configWriteEpoch() != start+2 {
+					t.Fatalf("calls=%d epoch delta=%d", calls, h.settings.configWriteEpoch()-start)
 				}
 				tag := config.SourceETag(external)
 				if phase == "success" && w.Header().Get("ETag") != tag {
 					t.Fatal("conflict did not identify the current stream")
 				}
-				if disk, err := os.ReadFile(h.configFilePath); err != nil || !bytes.Equal(disk, external) {
+				if disk, err := os.ReadFile(h.settings.path); err != nil || !bytes.Equal(disk, external) {
 					t.Fatal("the late transaction replaced the external stream")
 				}
-				for _, cfg := range []*config.Config{h.currentConfig(), h.cfg} {
+				for _, cfg := range []*config.Config{h.currentConfig(), h.settings.draft} {
 					if cfg.RequestRetry != 6 || cfg.SourceETag != tag || len(cfg.APIKeys) != 1 || cfg.APIKeys[0] != "fixture-external" ||
 						len(cfg.ProxyPools) != 1 || cfg.ProxyPools[0].Name != "external" {
 						t.Fatal("edited or published snapshot reverted a newer publication")
@@ -102,10 +102,10 @@ func TestConfigWritePreservesNewerPublication(t *testing.T) {
 
 func TestConfigWriteEpochOwnership(t *testing.T) {
 	h, r := configFieldRouter(t, "debug: false\n", false)
-	start := h.configWriteEpoch()
+	start := h.settings.configWriteEpoch()
 	requireConfigFieldStatus(t, configFieldRequest(r, "GET", "/config/debug", ""), 200)
 	requireConfigFieldStatus(t, configFieldRequest(r, "PUT", "/config/debug", "true", `"other"`), 412)
-	if h.configWriteInProgress() || h.configWriteEpoch() != start {
+	if h.settings.configWriteInProgress() || h.settings.configWriteEpoch() != start {
 		t.Fatal("read or rejected precondition marked a mutation")
 	}
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -120,16 +120,16 @@ func TestConfigWriteEpochOwnership(t *testing.T) {
 		t.Fatal("nested transaction rejected")
 	}
 	release()
-	if !h.configWriteInProgress() || h.configWriteEpoch() != start+1 {
+	if !h.settings.configWriteInProgress() || h.settings.configWriteEpoch() != start+1 {
 		unlock()
 		t.Fatal("inner transaction ended the epoch")
 	}
 	unlock()
-	if h.configWriteInProgress() || h.configWriteEpoch() != start+2 {
+	if h.settings.configWriteInProgress() || h.settings.configWriteEpoch() != start+2 {
 		t.Fatal("epoch leaked beyond owner")
 	}
 	requireConfigFieldStatus(t, configFieldRequest(r, "PUT", "/config/debug", `"bad"`), 422)
-	if h.configWriteInProgress() || h.configWriteEpoch() != start+4 {
+	if h.settings.configWriteInProgress() || h.settings.configWriteEpoch() != start+4 {
 		t.Fatal("validation failure leaked the writer")
 	}
 }
@@ -170,7 +170,7 @@ func TestConfigFieldEmptyParentsRetainVersionAndDefaults(t *testing.T) {
 			}
 			after := configFieldRequest(r, "GET", "/config/routing/strategy", "")
 			requireConfigFieldStatus(t, after, 404)
-			disk, err := os.ReadFile(h.configFilePath)
+			disk, err := os.ReadFile(h.settings.path)
 			if err != nil || !bytes.HasSuffix(disk, []byte(configFieldTail)) || after.Header().Get("ETag") != config.SourceETag(disk) {
 				t.Fatal("deletion lost the archive or the version")
 			}
@@ -201,7 +201,7 @@ func TestConfigFieldKeepsResolvedAuthDirectory(t *testing.T) {
 			})
 			// The disk can be ahead of the watcher after a comment-only save.
 			edited := []byte("# editor\n" + source + "debug: false\n" + configFieldTail)
-			if err = os.WriteFile(h.configFilePath, edited, 0600); err != nil {
+			if err = os.WriteFile(h.settings.path, edited, 0600); err != nil {
 				t.Fatal(err)
 			}
 			first := configFieldRequest(r, "PUT", "/config/routing/strategy", `"fill-first"`, config.SourceETag(edited))
@@ -216,8 +216,8 @@ func TestConfigFieldKeepsResolvedAuthDirectory(t *testing.T) {
 			} {
 				resp := configFieldRequest(r, step.method, step.endpoint, step.value, h.currentConfig().SourceETag)
 				requireConfigFieldStatus(t, resp, 200)
-				data, err := os.ReadFile(h.configFilePath)
-				if err != nil || h.currentConfig().AuthDir != active || h.cfg.AuthDir != active ||
+				data, err := os.ReadFile(h.settings.path)
+				if err != nil || h.currentConfig().AuthDir != active || h.settings.draft.AuthDir != active ||
 					strings.Contains(resp.Body.String(), "restart_required") || bytes.Contains(data, []byte(active)) ||
 					!bytes.Contains(data, []byte(source)) || !bytes.HasSuffix(data, []byte(configFieldTail)) {
 					t.Fatal("ordinary edit changed the effective or stored auth directory")
@@ -254,7 +254,7 @@ func TestConfigFieldDuplicateCredentialsAndSafeGroupErrors(t *testing.T) {
 		} {
 			resp := configFieldRequest(r, step.method, step.path, step.payload, h.currentConfig().SourceETag)
 			requireConfigFieldStatus(t, resp, 200)
-			stored, err := config.ReadConfigFile(h.configFilePath)
+			stored, err := config.ReadConfigFile(h.settings.path)
 			if err != nil || !bytes.Contains(stored, []byte("extension: keep")) || !bytes.HasSuffix(stored, []byte(configFieldTail)) {
 				t.Fatalf("%s lost the dormant entry or archive", step.path)
 			}
@@ -273,7 +273,7 @@ func TestConfigWriteSpecializedExternalEditWithoutPublication(t *testing.T) {
 		external := []byte("request-retry: 8\n---\narchive: latest\n")
 		h.SetRuntimeConfigApplier(func(_ context.Context, candidate *config.Config) (config.RuntimeApplyResult, error) {
 			if candidate.RequestRetry == 3 {
-				if err := os.WriteFile(h.configFilePath, external, 0600); err != nil {
+				if err := os.WriteFile(h.settings.path, external, 0600); err != nil {
 					t.Fatal(err)
 				}
 				if fail {
@@ -294,7 +294,7 @@ func TestConfigWriteSpecializedExternalEditWithoutPublication(t *testing.T) {
 				t.Fatal("published an unaccepted version")
 			}
 		}
-		data, err := os.ReadFile(h.configFilePath)
+		data, err := os.ReadFile(h.settings.path)
 		if err != nil || !bytes.Equal(data, external) {
 			t.Fatal("overwrote an intervening external edit")
 		}
@@ -322,8 +322,8 @@ func TestConfigWriteRuntimeRestoresBeforeReturningFailure(t *testing.T) {
 		})
 		resp := configFieldRequest(r, "PATCH", request.path, request.value, original.SourceETag)
 		requireConfigFieldStatus(t, resp, 500)
-		data, err := config.ReadConfigFile(h.configFilePath)
-		if calls != 1 || err != nil || string(data) != source || h.cfg.RequestRetry != 1 || h.currentConfig().RequestRetry != 1 ||
+		data, err := config.ReadConfigFile(h.settings.path)
+		if calls != 1 || err != nil || string(data) != source || h.settings.draft.RequestRetry != 1 || h.currentConfig().RequestRetry != 1 ||
 			resp.Header().Get("ETag") != original.SourceETag || !strings.Contains(resp.Body.String(), "runtime_update_failed") {
 			t.Fatal("did not restore the source or re-applied an already restored runtime")
 		}
@@ -337,7 +337,7 @@ func TestConfigWriteChecksDiskAgainAfterRollbackCallback(t *testing.T) {
 		if cfg.RequestRetry == 5 {
 			return config.RuntimeApplyResult{}, errors.New("sensitive-fixture")
 		}
-		return config.RuntimeApplyResult{Applied: true}, os.WriteFile(h.configFilePath, newer, 0600)
+		return config.RuntimeApplyResult{Applied: true}, os.WriteFile(h.settings.path, newer, 0600)
 	})
 	resp := configFieldRequest(r, "PATCH", "/request-retry", `{"value":5}`, h.currentConfig().SourceETag)
 	requireConfigFieldStatus(t, resp, 500)
@@ -366,7 +366,7 @@ func TestConfigWriteReportsIncompleteRuntimeCompensation(t *testing.T) {
 		})
 		resp := configFieldRequest(r, "PUT", "/config.yaml", "request-retry: 2\n"+configFieldTail, original.SourceETag)
 		requireConfigFieldStatus(t, resp, 500)
-		data, err := config.ReadConfigFile(h.configFilePath)
+		data, err := config.ReadConfigFile(h.settings.path)
 		if err != nil || string(data) != source || calls != 1 || !strings.Contains(resp.Body.String(), "rollback_failed") {
 			t.Fatal("an old snapshot concealed a failed runtime compensation")
 		}
@@ -382,8 +382,8 @@ func TestConfigWriteRetainsEffectiveSettingsPublishedByCallback(t *testing.T) {
 	})
 	resp := configFieldRequest(r, "PATCH", "/request-retry", `{"value":2}`, h.currentConfig().SourceETag)
 	requireConfigFieldStatus(t, resp, 200)
-	onDisk, err := config.LoadConfig(h.configFilePath)
-	if err != nil || onDisk.AuthDir != "relative" || h.cfg.AuthDir != resolved || h.currentConfig().AuthDir != resolved ||
+	onDisk, err := config.LoadConfig(h.settings.path)
+	if err != nil || onDisk.AuthDir != "relative" || h.settings.draft.AuthDir != resolved || h.currentConfig().AuthDir != resolved ||
 		h.currentConfig().SourceETag != onDisk.SourceETag || h.currentConfig().RequestRetry != 2 {
 		t.Fatal("late publication replaced the callback's resolved setting for the same version")
 	}

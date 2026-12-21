@@ -55,40 +55,40 @@ func (h *Handler) PatchChatGPTWebBrowserRegion(c *gin.Context) {
 		c.JSON(503, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	h.mu.Lock()
-	if h.cfg == nil {
-		h.mu.Unlock()
+	h.settings.mu.Lock()
+	if h.settings.draft == nil {
+		h.settings.mu.Unlock()
 		c.JSON(503, gin.H{"error": "configuration unavailable"})
 		return
 	}
 	for _, key := range []string{"lookup-url", "lookup-timeout-seconds", "cache-ttl-seconds", "route-cache-size", "ip-cache-size", "ip-cache-ttl-seconds"} {
 		if _, ok := fields[key]; ok {
-			h.mu.Unlock()
+			h.settings.mu.Unlock()
 			c.JSON(409, gin.H{"error": "shared_proxy_ip_settings", "message": "Edit common settings in proxy/IP management."})
 			return
 		}
 	}
-	previous := h.cfg.ChatGPTWeb
+	previous := h.settings.draft.ChatGPTWeb
 	candidate := previous
 	if err := applyBrowserRegionPatch(&candidate, fields); err != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
 	if err := candidate.Validate(); err != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	h.cfg.ChatGPTWeb = candidate
+	h.settings.draft.ChatGPTWeb = candidate
 	if !h.persistLocked(c) {
-		h.cfg.ChatGPTWeb = previous
-		h.mu.Unlock()
+		h.settings.draft.ChatGPTWeb = previous
+		h.settings.mu.Unlock()
 		return
 	}
-	applied := h.configSnapshot.Load()
-	manager := h.authManager
-	h.mu.Unlock()
+	applied := h.settings.published.Load()
+	manager := h.coreAuthRuntimeManager()
+	h.settings.mu.Unlock()
 	if manager != nil {
 		if registered, ok := manager.Executor(chatgptwebauth.Provider); ok {
 			if updater, ok := registered.(chatGPTWebSentinelConfigUpdater); ok {
@@ -182,9 +182,7 @@ func (h *Handler) browserRegionPreview(c *gin.Context, refresh bool) {
 		c.JSON(503, gin.H{"error": "runtime unavailable"})
 		return
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager == nil {
 		c.JSON(503, gin.H{"error": "runtime unavailable"})
 		return

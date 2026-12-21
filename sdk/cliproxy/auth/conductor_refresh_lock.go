@@ -4,9 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 )
@@ -23,18 +23,34 @@ func chatGPTWebRequestRefreshOutcome(err error) string {
 	return ""
 }
 
-func (m *Manager) acquireRequestRefreshLock(id string) *authRequestRefreshLock {
-	if m == nil || strings.TrimSpace(id) == "" {
+type authRequestRefreshLocksContextKey struct{}
+
+type authRequestRefreshLocksContext struct {
+	owner    *refreshKeys
+	locks    map[string]*authRequestRefreshLock
+	released atomic.Bool
+}
+
+func (k *refreshKeys) rememberIfActive(id string, previous, next *Auth) {
+	if value, ok := k.byID.Load(id); ok {
+		if lock, _ := value.(*authRequestRefreshLock); lock != nil {
+			lock.remember(next.Provider, previous, next)
+		}
+	}
+}
+
+func (k *refreshKeys) retain(id string) *authRequestRefreshLock {
+	if k == nil || strings.TrimSpace(id) == "" {
 		return nil
 	}
-	m.requestRefreshLocksMu.Lock()
-	defer m.requestRefreshLocksMu.Unlock()
-	lockValue, ok := m.requestRefreshLocks.Load(id)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	lockValue, ok := k.byID.Load(id)
 	lock, _ := lockValue.(*authRequestRefreshLock)
 	if !ok || lock == nil || lock.semaphore == nil {
 		lock = &authRequestRefreshLock{semaphore: make(chan struct{}, 1)}
 		lock.semaphore <- struct{}{}
-		m.requestRefreshLocks.Store(id, lock)
+		k.byID.Store(id, lock)
 	}
 	lock.active++
 	return lock
@@ -52,28 +68,21 @@ func (m *Manager) LockCredentialRefresh(ctx context.Context, id string) (func(),
 // LockCredentialRefreshes serializes an identity-discovery refresh with
 // request-time refreshes for all supplied auth IDs.
 func (m *Manager) LockCredentialRefreshes(ctx context.Context, ids []string) (func(), error) {
-	_, release, errLock := m.lockCredentialRefreshesContext(ctx, ids)
+	if m == nil {
+		return func() {}, nil
+	}
+	_, release, errLock := m.refresh.keys.lock(ctx, ids)
 	return release, errLock
 }
 
-func (m *Manager) lockCredentialRefreshesContext(ctx context.Context, ids []string) (context.Context, func(), error) {
-	if m == nil {
+func (k *refreshKeys) lock(ctx context.Context, ids []string) (context.Context, func(), error) {
+	if k == nil {
 		return ctx, func() {}, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	unique := make(map[string]struct{}, len(ids))
-	for _, rawID := range ids {
-		if id := strings.TrimSpace(rawID); id != "" {
-			unique[id] = struct{}{}
-		}
-	}
-	ordered := make([]string, 0, len(unique))
-	for id := range unique {
-		ordered = append(ordered, id)
-	}
-	sort.Strings(ordered)
+	ordered := orderedIdentityKeys(ids)
 	type heldRefreshLock struct {
 		id   string
 		lock *authRequestRefreshLock
@@ -82,18 +91,18 @@ func (m *Manager) lockCredentialRefreshesContext(ctx context.Context, ids []stri
 	releaseHeld := func() {
 		for index := len(held) - 1; index >= 0; index-- {
 			held[index].lock.semaphore <- struct{}{}
-			m.releaseRequestRefreshLock(held[index].id, held[index].lock)
+			k.release(held[index].id, held[index].lock)
 		}
 	}
 	for _, id := range ordered {
-		lock := m.acquireRequestRefreshLock(id)
+		lock := k.retain(id)
 		if lock == nil || lock.semaphore == nil {
 			releaseHeld()
 			return ctx, nil, errors.New("invalid auth refresh lock")
 		}
 		select {
 		case <-ctx.Done():
-			m.releaseRequestRefreshLock(id, lock)
+			k.release(id, lock)
 			releaseHeld()
 			return ctx, nil, ctx.Err()
 		case <-lock.semaphore:
@@ -104,11 +113,16 @@ func (m *Manager) lockCredentialRefreshesContext(ctx context.Context, ids []stri
 	for _, item := range held {
 		locks[item.id] = item.lock
 	}
-	lockedCtx := context.WithValue(ctx, authRequestRefreshLocksContextKey{}, &authRequestRefreshLocksContext{manager: m, locks: locks})
-	var once sync.Once
-	return lockedCtx, func() {
-		once.Do(releaseHeld)
-	}, nil
+	if err := ctx.Err(); err != nil {
+		releaseHeld()
+		return ctx, nil, err
+	}
+	heldKeys := &authRequestRefreshLocksContext{owner: k, locks: locks}
+	lockedCtx := context.WithValue(ctx, authRequestRefreshLocksContextKey{}, heldKeys)
+	return lockedCtx, sync.OnceFunc(func() {
+		heldKeys.released.Store(true)
+		releaseHeld()
+	}), nil
 }
 
 func authRequestRefreshLockFromContext(ctx context.Context, manager *Manager, id string) (*authRequestRefreshLock, bool) {
@@ -116,27 +130,27 @@ func authRequestRefreshLockFromContext(ctx context.Context, manager *Manager, id
 		return nil, false
 	}
 	held, _ := ctx.Value(authRequestRefreshLocksContextKey{}).(*authRequestRefreshLocksContext)
-	if held == nil || held.manager != manager {
+	if held == nil || held.owner != &manager.refresh.keys || held.released.Load() {
 		return nil, false
 	}
 	lock := held.locks[strings.TrimSpace(id)]
 	return lock, lock != nil && lock.semaphore != nil
 }
 
-func (m *Manager) releaseRequestRefreshLock(id string, lock *authRequestRefreshLock) {
-	if m == nil || lock == nil {
+func (k *refreshKeys) release(id string, lock *authRequestRefreshLock) {
+	if k == nil || lock == nil {
 		return
 	}
-	m.requestRefreshLocksMu.Lock()
+	k.mu.Lock()
 	if lock.active > 0 {
 		lock.active--
 	}
 	if lock.active == 0 {
-		if current, ok := m.requestRefreshLocks.Load(id); ok && current == lock {
-			m.requestRefreshLocks.Delete(id)
+		if current, ok := k.byID.Load(id); ok && current == lock {
+			k.byID.Delete(id)
 		}
 	}
-	m.requestRefreshLocksMu.Unlock()
+	k.mu.Unlock()
 }
 
 func (lock *authRequestRefreshLock) remember(provider string, source, result *Auth) {
@@ -327,27 +341,27 @@ func (*chatGPTWebRefreshStateUnavailableError) PersistAuthUpdateOnError() bool {
 	return true
 }
 
-func (m *Manager) concurrentRequestRefreshResult(lock *authRequestRefreshLock, source *Auth, id, provider, failedAccessToken string, updated *Auth, allowSameTokenCandidate bool) (*Auth, bool) {
+func (view credentialReader) concurrentRequestRefreshResult(lock *authRequestRefreshLock, source *Auth, id, provider, failedAccessToken string, updated *Auth, allowSameTokenCandidate bool) (*Auth, bool) {
 	refreshedToken := authAccessToken(updated)
-	if m == nil || updated == nil || refreshedToken == "" || (!allowSameTokenCandidate && refreshedToken == failedAccessToken) {
+	if view.directory == nil || updated == nil || refreshedToken == "" || (!allowSameTokenCandidate && refreshedToken == failedAccessToken) {
 		return nil, false
 	}
-	m.mu.RLock()
-	current := m.auths[id]
+	view.guard.RLock()
+	current := view.directory.get(id)
 	if current == nil || current.Disabled || current.Status == StatusDisabled ||
 		!strings.EqualFold(strings.TrimSpace(current.Provider), provider) ||
 		authAccessToken(current) != refreshedToken {
-		m.mu.RUnlock()
+		view.guard.RUnlock()
 		return nil, false
 	}
 	if strings.EqualFold(provider, "chatgpt-web") {
 		if !chatGPTWebRequestRefreshResultReusable(lock, provider, source, current) {
-			m.mu.RUnlock()
+			view.guard.RUnlock()
 			return nil, false
 		}
 	}
 	snapshot := current.Clone()
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return snapshot, true
 }
 

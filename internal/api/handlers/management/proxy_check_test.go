@@ -34,7 +34,7 @@ func TestGetProxyURLCheckUsesConfiguredProxyURL(t *testing.T) {
 		proxyTraceTimeout = originalTimeout
 	})
 
-	h := &Handler{cfg: &config.Config{SDKConfig: sdkconfig.SDKConfig{ProxyURL: "direct"}}}
+	h := &Handler{settings: configurationStore{draft: &config.Config{SDKConfig: sdkconfig.SDKConfig{ProxyURL: "direct"}}}}
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodGet, "/v0/management/proxy-url/check", nil)
@@ -80,7 +80,7 @@ func TestPostProxyURLCheckDoesNotPersistProxyURL(t *testing.T) {
 		proxyTraceTimeout = originalTimeout
 	})
 
-	h := &Handler{cfg: &config.Config{SDKConfig: sdkconfig.SDKConfig{ProxyURL: "http://saved-proxy.example.com:8080"}}}
+	h := &Handler{settings: configurationStore{draft: &config.Config{SDKConfig: sdkconfig.SDKConfig{ProxyURL: "http://saved-proxy.example.com:8080"}}}}
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v0/management/proxy-url/check", bytes.NewBufferString(`{"proxy-url":"direct"}`))
@@ -91,8 +91,8 @@ func TestPostProxyURLCheckDoesNotPersistProxyURL(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	if h.cfg.ProxyURL != "http://saved-proxy.example.com:8080" {
-		t.Fatalf("proxy-url persisted = %q, want original", h.cfg.ProxyURL)
+	if h.settings.draft.ProxyURL != "http://saved-proxy.example.com:8080" {
+		t.Fatalf("proxy-url persisted = %q, want original", h.settings.draft.ProxyURL)
 	}
 	var resp proxyCheckResponse
 	if errDecode := json.Unmarshal(rec.Body.Bytes(), &resp); errDecode != nil {

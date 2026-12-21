@@ -11,10 +11,10 @@ import (
 
 func TestUsageCallerNoteSearchSurvivesOldestEviction(t *testing.T) {
 	h := newDetailSearchHandler()
-	h.usageStats.SetMemoryRetention(4, 0)
+	h.usage.stats.SetMemoryRetention(4, 0)
 	base := time.Now().UTC().Add(-time.Hour)
 	add := func(i int) {
-		h.usageStats.Record(t.Context(), coreusage.Record{
+		h.usage.stats.Record(t.Context(), coreusage.Record{
 			APIKey: searchCaller, Model: "fixture", RequestID: strconv.Itoa(i),
 			RequestedAt: base.Add(time.Duration(i) * time.Minute),
 		})

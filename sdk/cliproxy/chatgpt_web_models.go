@@ -32,11 +32,6 @@ type chatGPTWebModelCatalogCacheEntry struct {
 	Models              []*registry.ModelInfo
 }
 
-type chatGPTWebModelFetchLockEntry struct {
-	semaphore  chan struct{}
-	references int
-}
-
 type chatGPTWebRegistryStateAction uint8
 
 const (
@@ -395,7 +390,7 @@ func (s *Service) reconcileChatGPTWebAuthState(ctx context.Context, auth *coreau
 	if s == nil || auth == nil {
 		return
 	}
-	unlockTransition, errTransition := s.lockAuthModelTransitionContext(ctx, auth.ID)
+	unlockTransition, errTransition := s.modelTransitions.acquire(ctx, auth.ID)
 	if errTransition != nil {
 		return
 	}
@@ -492,7 +487,7 @@ func (s *Service) syncChatGPTWebModels(ctx context.Context, source *coreauth.Aut
 	if s == nil || source == nil {
 		return
 	}
-	rawUnlockFetch, errFetchLock := s.lockChatGPTWebModelFetchContext(ctx, source.ID)
+	rawUnlockFetch, errFetchLock := s.catalogFetches.acquire(ctx, source.ID)
 	if errFetchLock != nil {
 		return
 	}
@@ -502,7 +497,7 @@ func (s *Service) syncChatGPTWebModels(ctx context.Context, source *coreauth.Aut
 	}
 	defer unlockFetch()
 
-	unlockTransition, errTransition := s.lockAuthModelTransitionContext(ctx, source.ID)
+	unlockTransition, errTransition := s.modelTransitions.acquire(ctx, source.ID)
 	if errTransition != nil {
 		return
 	}
@@ -539,7 +534,7 @@ func (s *Service) syncChatGPTWebModels(ctx context.Context, source *coreauth.Aut
 		return
 	}
 
-	unlockTransition, errTransition = s.lockAuthModelTransitionContext(ctx, current.ID)
+	unlockTransition, errTransition = s.modelTransitions.acquire(ctx, current.ID)
 	if errTransition != nil {
 		return
 	}
@@ -588,7 +583,7 @@ func (s *Service) refreshChatGPTWebModelRegistration(ctx context.Context, source
 	if s == nil || source == nil {
 		return
 	}
-	unlockTransition, errTransition := s.lockAuthModelTransitionContext(ctx, source.ID)
+	unlockTransition, errTransition := s.modelTransitions.acquire(ctx, source.ID)
 	if errTransition != nil {
 		return
 	}
@@ -620,7 +615,7 @@ func (s *Service) restoreChatGPTWebImportModelIntents(ctx context.Context) {
 			continue
 		}
 		s.refreshChatGPTWebModelRegistration(ctx, auth)
-		s.enqueueImportModelSyncTaskForInstallation(auth.ID, auth.RuntimeInstallationID(), true)
+		s.modelSync.enqueueImport(auth.ID, auth.RuntimeInstallationID(), true)
 	}
 }
 
@@ -645,93 +640,6 @@ func (s *Service) runChatGPTWebCatalogSyncInline(ctx context.Context, auth *core
 	s.syncAuthModelsInline(ctx, auth.ID)
 }
 
-func (s *Service) lockChatGPTWebModelFetch(authID string) func() {
-	unlock, err := s.lockChatGPTWebModelFetchContext(context.Background(), authID)
-	if err != nil || unlock == nil {
-		return func() {}
-	}
-	return unlock
-}
-
-func (s *Service) lockChatGPTWebModelFetchContext(ctx context.Context, authID string) (func(), error) {
-	if s == nil {
-		return func() {}, nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	authID = strings.TrimSpace(authID)
-	if authID == "" {
-		return func() {}, nil
-	}
-	s.chatGPTWebModelFetchMu.Lock()
-	if s.chatGPTWebModelFetchLocks == nil {
-		s.chatGPTWebModelFetchLocks = make(map[string]*chatGPTWebModelFetchLockEntry)
-	}
-	entry := s.chatGPTWebModelFetchLocks[authID]
-	if entry == nil {
-		entry = &chatGPTWebModelFetchLockEntry{semaphore: make(chan struct{}, 1)}
-		entry.semaphore <- struct{}{}
-		s.chatGPTWebModelFetchLocks[authID] = entry
-	} else if entry.semaphore == nil {
-		entry.semaphore = make(chan struct{}, 1)
-		entry.semaphore <- struct{}{}
-	}
-	entry.references++
-	s.chatGPTWebModelFetchMu.Unlock()
-
-	select {
-	case <-ctx.Done():
-		s.releaseChatGPTWebModelFetchReference(authID, entry)
-		return nil, ctx.Err()
-	case <-entry.semaphore:
-	}
-	if errContext := ctx.Err(); errContext != nil {
-		entry.semaphore <- struct{}{}
-		s.releaseChatGPTWebModelFetchReference(authID, entry)
-		return nil, errContext
-	}
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			entry.semaphore <- struct{}{}
-			s.releaseChatGPTWebModelFetchReference(authID, entry)
-		})
-	}, nil
-}
-
-func (s *Service) releaseChatGPTWebModelFetchReference(authID string, entry *chatGPTWebModelFetchLockEntry) {
-	if s == nil || entry == nil {
-		return
-	}
-	s.chatGPTWebModelFetchMu.Lock()
-	defer s.chatGPTWebModelFetchMu.Unlock()
-	entry.references--
-	if entry.references == 0 && s.chatGPTWebModelFetchLocks[authID] == entry {
-		delete(s.chatGPTWebModelFetchLocks, authID)
-	}
-}
-
-func (s *Service) retireChatGPTWebModelFetchLock(authID string) {
-	if s == nil {
-		return
-	}
-	authID = strings.TrimSpace(authID)
-	if authID == "" {
-		return
-	}
-	s.chatGPTWebModelFetchMu.Lock()
-	defer s.chatGPTWebModelFetchMu.Unlock()
-	entry := s.chatGPTWebModelFetchLocks[authID]
-	if entry == nil {
-		return
-	}
-	if entry.references == 0 {
-		delete(s.chatGPTWebModelFetchLocks, authID)
-	}
-}
-
 func (s *Service) cleanupChatGPTWebModelResourcesAfterDelete(ctx context.Context, authID, removedRuntimeInstanceID string) {
 	if s == nil {
 		return
@@ -741,9 +649,9 @@ func (s *Service) cleanupChatGPTWebModelResourcesAfterDelete(ctx context.Context
 		return
 	}
 
-	unlockTransition, errTransition := s.lockAuthModelTransitionContext(ctx, authID)
+	unlockTransition, errTransition := s.modelTransitions.acquire(ctx, authID)
 	if errTransition != nil {
-		s.enqueueModelSyncTaskForInstallation(authID, "", true)
+		s.modelSync.enqueue(authID, "", true)
 		return
 	}
 	defer unlockTransition()
@@ -754,7 +662,7 @@ func (s *Service) cleanupChatGPTWebModelResourcesAfterDelete(ctx context.Context
 		}
 	}
 	s.chatGPTWebModelCatalog.Delete(authID)
-	s.retireChatGPTWebModelFetchLock(authID)
+	s.catalogFetches.retire(authID)
 	GlobalModelRegistry().UnregisterClient(authID)
 }
 

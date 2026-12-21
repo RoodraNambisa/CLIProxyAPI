@@ -82,7 +82,11 @@ type authFileFieldPatchFailure struct {
 
 // PatchAuthFileFields updates editable fields of one or more auth files.
 func (h *Handler) PatchAuthFileFields(c *gin.Context) {
-	if h.authManager == nil {
+	h.credentialOperation().patchAuthFileFields(c)
+}
+
+func (op credentialOperation) patchAuthFileFields(c *gin.Context) {
+	if op.owner.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
@@ -94,24 +98,24 @@ func (h *Handler) PatchAuthFileFields(c *gin.Context) {
 	}
 
 	if len(req.Fields) > 0 {
-		h.patchAuthFileFieldsBatch(c, &req)
+		op.patchAuthFileFieldsBatch(c, &req)
 		return
 	}
 	if len(req.Names) > 0 {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "fields is required"})
 		return
 	}
-	h.patchAuthFileFieldsLegacy(c, &req)
+	op.patchAuthFileFieldsLegacy(c, &req)
 }
 
-func (h *Handler) patchAuthFileFieldsLegacy(c *gin.Context, req *patchAuthFileFieldsRequest) {
+func (op credentialOperation) patchAuthFileFieldsLegacy(c *gin.Context, req *patchAuthFileFieldsRequest) {
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
 		return
 	}
 
-	targetAuth, status, message := h.resolveAuthFileFieldPatchTarget(name)
+	targetAuth, status, message := op.resolveAuthFileFieldPatchTarget(name)
 	if targetAuth == nil {
 		c.JSON(status, gin.H{"error": message})
 		return
@@ -204,7 +208,7 @@ func (h *Handler) patchAuthFileFieldsLegacy(c *gin.Context, req *patchAuthFileFi
 		return
 	}
 
-	updated, status, message := h.updateAuthFileFields(c.Request.Context(), targetAuth, values)
+	updated, status, message := op.updateAuthFileFields(c.Request.Context(), targetAuth, values)
 	if updated == nil {
 		c.JSON(status, gin.H{"error": message})
 		return
@@ -212,7 +216,7 @@ func (h *Handler) patchAuthFileFieldsLegacy(c *gin.Context, req *patchAuthFileFi
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})
 }
 
-func (h *Handler) patchAuthFileFieldsBatch(c *gin.Context, req *patchAuthFileFieldsRequest) {
+func (op credentialOperation) patchAuthFileFieldsBatch(c *gin.Context, req *patchAuthFileFieldsRequest) {
 	values, errDecode := decodeAuthFileFieldValues(req.Fields)
 	if errDecode != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errDecode.Error()})
@@ -230,7 +234,7 @@ func (h *Handler) patchAuthFileFieldsBatch(c *gin.Context, req *patchAuthFileFie
 	failed := make([]authFileFieldPatchFailure, 0)
 	matched := 0
 	for _, name := range names {
-		targetAuth, status, message := h.resolveAuthFileFieldPatchTarget(name)
+		targetAuth, status, message := op.resolveAuthFileFieldPatchTarget(name)
 		if targetAuth == nil {
 			failed = append(failed, authFileFieldPatchFailure{Name: name, Status: status, Error: message})
 			continue
@@ -240,7 +244,7 @@ func (h *Handler) patchAuthFileFieldsBatch(c *gin.Context, req *patchAuthFileFie
 			failed = append(failed, authFileFieldPatchFailure{Name: name, Status: http.StatusBadRequest, Error: errValidate.Error()})
 			continue
 		}
-		updated, status, message := h.updateAuthFileFields(ctx, targetAuth, values)
+		updated, status, message := op.updateAuthFileFields(ctx, targetAuth, values)
 		if updated == nil {
 			failed = append(failed, authFileFieldPatchFailure{Name: name, Status: status, Error: message})
 			continue

@@ -32,7 +32,7 @@ func configFieldRouter(t *testing.T, body string, solver bool) (*Handler, *gin.E
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: cfg, configFilePath: path, envSecret: "fixture-manager", failedAttempts: map[string]*attemptInfo{}, sentinelOnly: solver}
+	h := &Handler{settings: configurationStore{draft: cfg, path: path}, access: managementAccess{envSecret: "fixture-manager", failed: map[string]*attemptInfo{}}, sentinelOnly: solver}
 	if err = h.publishConfigSnapshot(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -103,12 +103,12 @@ func TestConfigFieldFlatMappingAndLifecycle(t *testing.T) {
 		t.Helper()
 		w := configFieldRequest(r, method, path, body, tag)
 		requireConfigFieldStatus(t, w, 200)
-		disk, err := config.ReadConfigFile(h.configFilePath)
+		disk, err := config.ReadConfigFile(h.settings.path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		tag = config.SourceETag(disk)
-		if tag != w.Header().Get("ETag") || h.currentConfig().SourceETag != tag || h.cfg.SourceETag != tag || !bytes.HasSuffix(disk, []byte(configFieldTail)) || !bytes.Contains(disk, []byte("9007199254740993")) || !bytes.Contains(disk, []byte("# top")) {
+		if tag != w.Header().Get("ETag") || h.currentConfig().SourceETag != tag || h.settings.draft.SourceETag != tag || !bytes.HasSuffix(disk, []byte(configFieldTail)) || !bytes.Contains(disk, []byte("9007199254740993")) || !bytes.Contains(disk, []byte("# top")) {
 			t.Fatalf("changed outside target or stale ETag: %s", disk)
 		}
 		return string(disk)
@@ -229,8 +229,8 @@ func TestConfigFieldScopeAndValidation(t *testing.T) {
 		t.Run(tc.method+tc.path, func(t *testing.T) {
 			w := configFieldRequest(r, tc.method, tc.path, tc.body)
 			requireConfigFieldStatus(t, w, tc.want)
-			disk, err := os.ReadFile(h.configFilePath)
-			if err != nil || string(disk) != source || !h.cfg.Debug || !h.currentConfig().Debug {
+			disk, err := os.ReadFile(h.settings.path)
+			if err != nil || string(disk) != source || !h.settings.draft.Debug || !h.currentConfig().Debug {
 				t.Fatal("rejected request changed configuration")
 			}
 		})
@@ -294,8 +294,8 @@ func TestConfigFieldConditionalWritesAndRollback(t *testing.T) {
 	})
 	w := configFieldRequest(r, "PATCH", "/config/request-retry", "2", tag)
 	requireConfigFieldStatus(t, w, 500)
-	disk, err := os.ReadFile(h.configFilePath)
-	if err != nil || string(disk) != source || h.currentConfig().RequestRetry != 1 || h.cfg.RequestRetry != 1 || h.currentConfig().SourceETag != tag {
+	disk, err := os.ReadFile(h.settings.path)
+	if err != nil || string(disk) != source || h.currentConfig().RequestRetry != 1 || h.settings.draft.RequestRetry != 1 || h.currentConfig().SourceETag != tag {
 		t.Fatal("runtime rollback lost the previous version")
 	}
 	w = configFieldRequest(r, "PUT", "/config/request-retry", "3", `"other,tag"`, tag)
@@ -307,7 +307,7 @@ func TestConfigFieldConditionalWritesAndRollback(t *testing.T) {
 	newer := []byte("# external\nrequest-retry: 6\n" + configFieldTail)
 	h.SetRuntimeConfigApplier(func(_ context.Context, cfg *config.Config) (config.RuntimeApplyResult, error) {
 		if cfg.RequestRetry == 4 {
-			if err := os.WriteFile(h.configFilePath, newer, 0600); err != nil {
+			if err := os.WriteFile(h.settings.path, newer, 0600); err != nil {
 				t.Fatal(err)
 			}
 			return config.RuntimeApplyResult{}, errors.New("sensitive-fixture")
@@ -316,7 +316,7 @@ func TestConfigFieldConditionalWritesAndRollback(t *testing.T) {
 	})
 	w = configFieldRequest(r, "PUT", "/config/request-retry", "4", "*")
 	requireConfigFieldStatus(t, w, 500)
-	if current, errRead := os.ReadFile(h.configFilePath); errRead != nil || !bytes.Equal(current, newer) || h.currentConfig().RequestRetry != 3 || !strings.Contains(w.Body.String(), "rollback_failed") {
+	if current, errRead := os.ReadFile(h.settings.path); errRead != nil || !bytes.Equal(current, newer) || h.currentConfig().RequestRetry != 3 || !strings.Contains(w.Body.String(), "rollback_failed") {
 		t.Fatal("rollback overwrote another editor")
 	}
 }
@@ -373,7 +373,7 @@ func TestConfigFieldConcurrentWritersAndCanceledReader(t *testing.T) {
 	for range 6 {
 		requireConfigFieldStatus(t, <-results, 200)
 	}
-	cfg, err := config.LoadConfig(h.configFilePath)
+	cfg, err := config.LoadConfig(h.settings.path)
 	if err != nil || len(cfg.ModelLevelCooling) != 6 || !bytes.Equal([]byte(cfg.SourceETag), []byte(h.currentConfig().SourceETag)) {
 		t.Fatal("unconditional updates were lost")
 	}
@@ -418,7 +418,7 @@ func TestConfigFieldSpecializedWritesPreserveUnrelatedSettings(t *testing.T) {
 	h, r := configFieldRouter(t, first+configFieldTail, false)
 	w := configFieldRequest(r, "PATCH", "/request-retry", `{"value":0}`)
 	requireConfigFieldStatus(t, w, 200)
-	got, err := os.ReadFile(h.configFilePath)
+	got, err := os.ReadFile(h.settings.path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,10 +441,10 @@ func TestConfigFieldExternalPublicationDuringApply(t *testing.T) {
 			calls := 0
 			h.SetRuntimeConfigApplier(func(_ context.Context, candidate *config.Config) (config.RuntimeApplyResult, error) {
 				calls++
-				if err := os.WriteFile(h.configFilePath, external, 0600); err != nil {
+				if err := os.WriteFile(h.settings.path, external, 0600); err != nil {
 					t.Fatal(err)
 				}
-				fresh, err := config.LoadConfig(h.configFilePath)
+				fresh, err := config.LoadConfig(h.settings.path)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -462,8 +462,8 @@ func TestConfigFieldExternalPublicationDuringApply(t *testing.T) {
 				want = 500
 			}
 			requireConfigFieldStatus(t, w, want)
-			data, err := os.ReadFile(h.configFilePath)
-			if err != nil || !bytes.Equal(data, external) || h.cfg.RequestRetry != 6 || h.currentConfig().SourceETag != config.SourceETag(external) || calls != 1 {
+			data, err := os.ReadFile(h.settings.path)
+			if err != nil || !bytes.Equal(data, external) || h.settings.draft.RequestRetry != 6 || h.currentConfig().SourceETag != config.SourceETag(external) || calls != 1 {
 				t.Fatal("a late transaction replaced a newer watcher publication")
 			}
 		})
@@ -475,7 +475,7 @@ func TestConfigFieldPreparationRetainsInactiveEntries(t *testing.T) {
 	const body = "codex-api-key:\n  - api-key: dormant\n    future-data: preserve\n  - api-key: synthetic\n    base-url: ' https://example.invalid ' # retain formatting\n    weight: 0\n    future-option: keep\nopenai-compatibility:\n  - name: synthetic\n    base-url: https://example.invalid\n    api-key-entries:\n      - api-key: fake\n        nested: keep\n"
 	w := configFieldRequest(r, "PUT", "/config.yaml", body+configFieldTail)
 	requireConfigFieldStatus(t, w, 200)
-	data, err := config.ReadConfigFile(h.configFilePath)
+	data, err := config.ReadConfigFile(h.settings.path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -502,10 +502,10 @@ func TestConfigFieldLocalUpdateAndConflict(t *testing.T) {
 		t.Fatal("local update not applied")
 	}
 	for _, conditional := range []bool{false, true} {
-		if err := os.WriteFile(h.configFilePath, []byte(initialYAML), 0600); err != nil {
+		if err := os.WriteFile(h.settings.path, []byte(initialYAML), 0600); err != nil {
 			t.Fatal(err)
 		}
-		reader := &versionEditReader{Reader: bytes.NewReader([]byte("3")), path: h.configFilePath}
+		reader := &versionEditReader{Reader: bytes.NewReader([]byte("3")), path: h.settings.path}
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest("PUT", "/config/request-retry", reader)
@@ -517,7 +517,7 @@ func TestConfigFieldLocalUpdateAndConflict(t *testing.T) {
 		}
 		h.ConfigField(c)
 		requireConfigFieldStatus(t, rec, want)
-		disk, err := os.ReadFile(h.configFilePath)
+		disk, err := os.ReadFile(h.settings.path)
 		if err != nil || string(disk) != "# external\n"+initialYAML || rec.Header().Get("ETag") != config.SourceETag(disk) {
 			t.Fatal("changed version overwritten")
 		}
@@ -530,7 +530,7 @@ func TestConfigFieldSpecializedClearAndInvalidStream(t *testing.T) {
 	r.PATCH(configFieldPrefix+"/routing/priority-overrides", h.Middleware(), h.ConfigMutationMiddleware(), h.PutRoutingPriorityOverrides)
 	w := configFieldRequest(r, "PATCH", "/routing/priority-overrides", `{"value":[]}`)
 	requireConfigFieldStatus(t, w, 200)
-	disk, err := os.ReadFile(h.configFilePath)
+	disk, err := os.ReadFile(h.settings.path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -539,13 +539,13 @@ func TestConfigFieldSpecializedClearAndInvalidStream(t *testing.T) {
 		t.Errorf("specialized clear ignored: %s", disk)
 	}
 	bad := append(bytes.Clone(disk), []byte("\n---\ninvalid: [\n")...)
-	if err = os.WriteFile(h.configFilePath, bad, 0600); err != nil {
+	if err = os.WriteFile(h.settings.path, bad, 0600); err != nil {
 		t.Fatal(err)
 	}
 	for _, op := range [][3]string{{"PATCH", "/request-retry", `{"value":5}`}, {"PUT", "/config/request-retry", "7"}, {"DELETE", "/config/request-retry", ""}} {
 		w = configFieldRequest(r, op[0], op[1], op[2])
-		current, errRead := os.ReadFile(h.configFilePath)
-		if w.Code < 400 || errRead != nil || !bytes.Equal(current, bad) || h.cfg.RequestRetry != 1 || h.currentConfig().RequestRetry != 1 {
+		current, errRead := os.ReadFile(h.settings.path)
+		if w.Code < 400 || errRead != nil || !bytes.Equal(current, bad) || h.settings.draft.RequestRetry != 1 || h.currentConfig().RequestRetry != 1 {
 			t.Errorf("%s %s allowed an invalid suffix or left a dirty draft, status %d", op[0], op[1], w.Code)
 		}
 	}
@@ -572,7 +572,7 @@ func TestConfigFieldExternalEditAfterCommit(t *testing.T) {
 			edited := []byte("request-retry: 9\n---\nexternal: true\n")
 			h.SetRuntimeConfigApplier(func(_ context.Context, candidate *config.Config) (config.RuntimeApplyResult, error) {
 				appliedTag = candidate.SourceETag
-				if err := os.WriteFile(h.configFilePath, edited, 0600); err != nil {
+				if err := os.WriteFile(h.settings.path, edited, 0600); err != nil {
 					t.Fatal(err)
 				}
 				return config.RuntimeApplyResult{Applied: true}, nil
@@ -585,7 +585,7 @@ func TestConfigFieldExternalEditAfterCommit(t *testing.T) {
 			}
 			resp := configFieldRequest(r, "PUT", "/config/request-retry", "2", tags...)
 			requireConfigFieldStatus(t, resp, status)
-			disk, err := os.ReadFile(h.configFilePath)
+			disk, err := os.ReadFile(h.settings.path)
 			if err != nil || !bytes.Equal(disk, edited) || resp.Header().Get("ETag") != config.SourceETag(edited) || h.currentConfig().RequestRetry != 2 || h.currentConfig().SourceETag != appliedTag {
 				t.Fatal("external edit was lost or paired with an unapplied snapshot")
 			}
@@ -645,7 +645,7 @@ func TestConfigFieldProtectedAliasReadAndWrite(t *testing.T) {
 		rec := configFieldRequest(r, "PUT", "/config.yaml", shared+configFieldTail)
 		requireConfigFieldStatus(t, rec, 422)
 	}
-	if data, err := os.ReadFile(h.configFilePath); err != nil || string(data) != source {
+	if data, err := os.ReadFile(h.settings.path); err != nil || string(data) != source {
 		t.Fatal("read projection or rejected upload changed stored YAML")
 	}
 }

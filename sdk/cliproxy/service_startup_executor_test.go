@@ -199,7 +199,7 @@ func TestBootstrapRegistersBaseModelsBeforeBackgroundModelSync(t *testing.T) {
 	service.startModelSyncLoop(t.Context())
 	t.Cleanup(func() {
 		close(release)
-		service.stopModelSyncLoop()
+		service.modelSync.stop()
 		GlobalModelRegistry().UnregisterClient(auth.ID)
 		if err := manager.CloseExecutors(); err != nil {
 			t.Error(err)

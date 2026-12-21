@@ -93,9 +93,7 @@ func (h *Handler) GetChatGPTWebUsageCache(c *gin.Context) {
 	if response.ImageUsage.ModelProfiles == nil {
 		response.ImageUsage.ModelProfiles = map[string]string{}
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager != nil {
 		if registered, ok := manager.Executor(chatgptwebauth.Provider); ok {
 			if snapshotter, okSnapshotter := registered.(chatGPTWebUsageCacheSnapshotter); okSnapshotter {
@@ -134,13 +132,13 @@ func (h *Handler) updateChatGPTWebUsageCache(c *gin.Context, replace bool) {
 		return
 	}
 
-	h.mu.Lock()
-	if h.cfg == nil {
-		h.mu.Unlock()
+	h.settings.mu.Lock()
+	if h.settings.draft == nil {
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	previous := h.cfg.ChatGPTWeb
+	previous := h.settings.draft.ChatGPTWeb
 	candidate := previous
 	if replace {
 		orphanRetentionMinutes := candidate.UsageCache.OrphanRetentionMinutes
@@ -153,32 +151,32 @@ func (h *Handler) updateChatGPTWebUsageCache(c *gin.Context, replace bool) {
 		}
 	}
 	if errApply := request.apply(&candidate, replace); errApply != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errApply.Error()})
 		return
 	}
 	if errValidate := candidate.Validate(); errValidate != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
 		return
 	}
-	if errProfiles := candidate.ImageUsage.ValidateModelProfiles(h.cfg.Images); errProfiles != nil {
-		h.mu.Unlock()
+	if errProfiles := candidate.ImageUsage.ValidateModelProfiles(h.settings.draft.Images); errProfiles != nil {
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errProfiles.Error()})
 		return
 	}
 	candidate.ImageUsage.ModelProfiles = candidate.ImageUsage.ResolvedModelProfiles()
-	h.cfg.ChatGPTWeb = candidate
+	h.settings.draft.ChatGPTWeb = candidate
 	if !h.persistLocked(c) {
-		if h.cfg != nil {
-			h.cfg.ChatGPTWeb = previous
+		if h.settings.draft != nil {
+			h.settings.draft.ChatGPTWeb = previous
 		}
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		return
 	}
-	manager := h.authManager
-	appliedConfig := h.configSnapshot.Load()
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
+	appliedConfig := h.settings.published.Load()
+	h.settings.mu.Unlock()
 	if manager != nil {
 		if registered, ok := manager.Executor(chatgptwebauth.Provider); ok {
 			if updater, okUpdater := registered.(chatGPTWebSentinelConfigUpdater); okUpdater {

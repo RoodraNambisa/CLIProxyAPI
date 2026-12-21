@@ -2,7 +2,6 @@ package management
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -19,13 +18,11 @@ import (
 // NewSentinelOnlyHandler avoids token stores, journals and business task managers.
 func NewSentinelOnlyHandler(cfg *config.Config, path string) (*Handler, error) {
 	secret := strings.TrimSpace(os.Getenv("MANAGEMENT_PASSWORD"))
-	h := &Handler{cfg: cfg, configFilePath: path, failedAttempts: map[string]*attemptInfo{}, envSecret: secret, allowRemoteOverride: secret != "", sentinelOnly: true}
+	h := &Handler{settings: configurationStore{draft: cfg, path: path}, access: managementAccess{failed: map[string]*attemptInfo{}, envSecret: secret, allowRemoteOverride: secret != ""}, sentinelOnly: true}
 	if err := h.publishConfigSnapshot(cfg); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	h.cleanupCancel = cancel
-	h.startAttemptCleanup(ctx)
+	h.startAttemptCleanup()
 	return h, nil
 }
 
@@ -73,19 +70,19 @@ func (h *Handler) PatchSentinelSolver(c *gin.Context) {
 	// Old clients may still submit the retired listener settings, including null.
 	delete(fields, "listen")
 	delete(fields, "tls")
-	h.mu.Lock()
-	if h.cfg == nil {
-		h.mu.Unlock()
+	h.settings.mu.Lock()
+	if h.settings.draft == nil {
+		h.settings.mu.Unlock()
 		c.JSON(503, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	before := h.cfg.SentinelSolver
+	before := h.settings.draft.SentinelSolver
 	data, _ := json.Marshal(before)
 	var merged map[string]json.RawMessage
 	_ = json.Unmarshal(data, &merged)
 	for key, value := range fields {
 		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			h.mu.Unlock()
+			h.settings.mu.Unlock()
 			c.JSON(400, gin.H{"error": "null settings are not allowed"})
 			return
 		}
@@ -96,22 +93,22 @@ func (h *Handler) PatchSentinelSolver(c *gin.Context) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err = decoder.Decode(&candidate); err != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(400, gin.H{"error": "invalid solver settings"})
 		return
 	}
-	validationConfig := *h.cfg
+	validationConfig := *h.settings.draft
 	validationConfig.SentinelSolver = candidate
 	if err = validationConfig.ValidateSentinelSolver(); err != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	h.cfg.SentinelSolver = candidate
+	h.settings.draft.SentinelSolver = candidate
 	if !h.persistLocked(c) {
-		h.cfg.SentinelSolver = before
+		h.settings.draft.SentinelSolver = before
 	}
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 }
 
 func (h *Handler) TestSentinelNode(c *gin.Context) {

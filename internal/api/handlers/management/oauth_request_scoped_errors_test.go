@@ -15,7 +15,7 @@ import (
 )
 
 func TestOAuthRequestScopedErrorCRUDAndRollback(t *testing.T) {
-	h := &Handler{cfg: &config.Config{}, configFilePath: writeTestConfigFile(t)}
+	h := &Handler{settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)}}
 	r := gin.New()
 	r.GET("/rules", h.GetOAuthRequestScopedErrors)
 	r.PUT("/rules", h.PutOAuthRequestScopedErrors)
@@ -34,13 +34,13 @@ func TestOAuthRequestScopedErrorCRUDAndRollback(t *testing.T) {
 	call(http.MethodGet, "/rules", "", 200)
 	call(http.MethodPut, "/rules", `{" CoDeX ":[{"status":400,"match":[" x "],"action":"stop"}],"claude":[{"status":500,"match":["temporary"],"action":"continue"}]}`, 200)
 	call(http.MethodPatch, "/rules", `{"provider":"codex","rules":[{"status":400,"match":["changed"],"action":"stop-and-cooldown"}]}`, 200)
-	if len(h.cfg.OAuthRequestScopedErrors) != 2 || h.cfg.OAuthRequestScopedErrors[" CoDeX "][0].Action != "stop-and-cooldown" {
+	if len(h.settings.draft.OAuthRequestScopedErrors) != 2 || h.settings.draft.OAuthRequestScopedErrors[" CoDeX "][0].Action != "stop-and-cooldown" {
 		t.Fatal("patch lost provider spelling or unrelated channel")
 	}
-	before, _ := os.ReadFile(h.configFilePath)
+	before, _ := os.ReadFile(h.settings.path)
 	for _, body := range []string{`{"channel":"codex"}`, `{"channel":"codex","rules":[{"status":400,"match-regexr":["["],"action":"stop"}]}`} {
 		call(http.MethodPatch, "/rules", body, 400)
-		after, _ := os.ReadFile(h.configFilePath)
+		after, _ := os.ReadFile(h.settings.path)
 		if !bytes.Equal(before, after) {
 			t.Fatal("invalid patch changed disk")
 		}
@@ -54,21 +54,21 @@ func TestOAuthRequestScopedErrorCRUDAndRollback(t *testing.T) {
 		return config.RuntimeApplyResult{Applied: true}, nil
 	}
 	call(http.MethodDelete, "/rules?channel=CODEX", "", 500)
-	after, _ := os.ReadFile(h.configFilePath)
-	if !bytes.Equal(before, after) || len(h.cfg.OAuthRequestScopedErrors) != 2 {
+	after, _ := os.ReadFile(h.settings.path)
+	if !bytes.Equal(before, after) || len(h.settings.draft.OAuthRequestScopedErrors) != 2 {
 		t.Fatal("failed apply did not restore rules")
 	}
 	fail = false
 	call(http.MethodDelete, "/rules?channel=CODEX", "", 200)
 	call(http.MethodDelete, "/rules?provider=codex", "", 404)
 	call(http.MethodPatch, "/rules", `{"channel":"claude","rules":null}`, 200)
-	loaded, err := config.LoadConfig(h.configFilePath)
+	loaded, err := config.LoadConfig(h.settings.path)
 	if err != nil || len(loaded.OAuthRequestScopedErrors) != 0 {
 		t.Fatal("deleting final provider did not persist")
 	}
 	call(http.MethodPut, "/rules", `{"items":{"codex":[{"status":400,"match":["fixture"],"action":"stop"}]}}`, 200)
 	call(http.MethodPut, "/rules", `{"items":null}`, 200)
-	if len(h.cfg.OAuthRequestScopedErrors) != 0 {
+	if len(h.settings.draft.OAuthRequestScopedErrors) != 0 {
 		t.Fatal("null wrapper did not clear rules")
 	}
 	call(http.MethodPut, "/rules", "null", 200)

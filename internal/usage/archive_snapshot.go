@@ -147,7 +147,7 @@ func (s *RequestStatistics) mergeArchiveLocked(snap *UsageArchiveSnapshot, now t
 	}
 	s.archive.mergeSnapshot(snap, now)
 	s.restoreArchiveBoundsLocked()
-	s.markChangedLocked()
+	s.history.changed()
 }
 
 // Saving is incremental. Collect only the aggregate contribution of rows

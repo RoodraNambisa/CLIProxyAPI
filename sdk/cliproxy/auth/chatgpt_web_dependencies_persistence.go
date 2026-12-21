@@ -48,7 +48,7 @@ func (m *Manager) PersistedAuthSnapshot(ctx context.Context) ([]*Auth, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if auths, complete := m.persistedAuthIndexSnapshot(); complete {
+	if auths, complete := m.readCredentials().persistedAuthIndexSnapshot(); complete {
 		return auths, nil
 	}
 	// A store enumeration can be comparatively expensive for large file-backed
@@ -64,12 +64,12 @@ func (m *Manager) PersistedAuthSnapshot(ctx context.Context) ([]*Auth, error) {
 	unlockBarrier := func() {}
 	if authMutationTokenForManager(ctx, m) == nil {
 		var errBarrier error
-		unlockBarrier, errBarrier = m.lockPersistBarrierWrite(ctx)
+		unlockBarrier, errBarrier = m.writes.exclusive(ctx)
 		if errBarrier != nil {
 			return nil, errBarrier
 		}
 		defer unlockBarrier()
-		if auths, complete := m.persistedAuthIndexSnapshot(); complete {
+		if auths, complete := m.readCredentials().persistedAuthIndexSnapshot(); complete {
 			return auths, nil
 		}
 	}
@@ -78,12 +78,12 @@ func (m *Manager) PersistedAuthSnapshot(ctx context.Context) ([]*Auth, error) {
 	}
 	defer m.persistedSnapshotRefresh.unlock()
 	for {
-		if auths, complete := m.persistedAuthIndexSnapshot(); complete {
+		if auths, complete := m.readCredentials().persistedAuthIndexSnapshot(); complete {
 			return auths, nil
 		}
 		m.mu.RLock()
 		store := m.store
-		persistedRevision := m.persistedAuthRevision
+		persistedRevision := m.credentials.persistedRevision
 		storeRevision := m.storeRevision
 		m.mu.RUnlock()
 		if store == nil {
@@ -101,12 +101,11 @@ func (m *Manager) PersistedAuthSnapshot(ctx context.Context) ([]*Auth, error) {
 			}
 		}
 		m.mu.Lock()
-		stable := m.persistedAuthRevision == persistedRevision && m.storeRevision == storeRevision
+		stable := m.credentials.persistedRevision == persistedRevision && m.storeRevision == storeRevision
 		if stable {
 			m.rebuildAuthIndexesLocked(auths, true)
 		} else {
-			m.indexes.relations.complete = false
-			m.indexes.relations.identitiesComplete = false
+			m.credentials.invalidateSnapshotLocked()
 		}
 		m.mu.Unlock()
 		if stable {
@@ -184,7 +183,7 @@ func (m *Manager) UpdatePersistedIfCurrentSourceHash(ctx context.Context, expect
 	}
 	defer unlockPersist()
 	m.mu.RLock()
-	runtimeCurrent := m.auths[expected.ID]
+	runtimeCurrent := m.credentials.get(expected.ID)
 	m.mu.RUnlock()
 	if runtimeCurrent != nil {
 		return nil, false, nil
@@ -194,7 +193,7 @@ func (m *Manager) UpdatePersistedIfCurrentSourceHash(ctx context.Context, expect
 		return nil, false, errPersist
 	}
 	m.mu.Lock()
-	m.installPersistedDependencyAuthLocked(updated)
+	m.credentials.installPersistedDependencyAuthLocked(updated)
 	m.mu.Unlock()
 	return updated.Clone(), true, nil
 }
@@ -254,7 +253,7 @@ func (m *Manager) DeleteIfCurrentSourceHash(ctx context.Context, expected *Auth)
 		return false, errLock
 	}
 	m.mu.RLock()
-	currentRuntime := m.auths[expected.ID]
+	currentRuntime := m.credentials.get(expected.ID)
 	var removed *Auth
 	if currentRuntime != nil {
 		removed = currentRuntime.Clone()
@@ -277,13 +276,13 @@ func (m *Manager) DeleteIfCurrentSourceHash(ctx context.Context, expected *Auth)
 	removedRuntime := false
 	m.mu.Lock()
 	if currentRuntime != nil {
-		if m.auths[expected.ID] == currentRuntime {
+		if m.credentials.get(expected.ID) == currentRuntime {
 			m.beginAuthInstanceCleanupLocked(expected.ID)
 			m.removeAuthLocked(expected.ID)
 			removedRuntime = true
 		}
 	}
-	m.recordPersistedAuthDeleteLocked(expected.ID)
+	m.credentials.recordPersistedAuthDeleteLocked(expected.ID)
 	m.mu.Unlock()
 	orderErr := m.forgetFillOrderAfterDelete(expected.ID)
 	if removedRuntime {

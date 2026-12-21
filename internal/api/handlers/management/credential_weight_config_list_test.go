@@ -21,9 +21,9 @@ func TestCredentialWeightListReplacementRejectsBeforePersistence(t *testing.T) {
 		{"ClaudeKey", (*Handler).PutClaudeKeys}, {"CodexKey", (*Handler).PutCodexKeys}, {"VertexCompatAPIKey", (*Handler).PutVertexCompatKeys},
 	} {
 		t.Run(tc.family, func(t *testing.T) {
-			h := &Handler{cfg: &config.Config{}, configFilePath: writeTestConfigFile(t)}
+			h := &Handler{settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)}}
 			for _, value := range []string{"0", "1000001"} {
-				before, err := os.ReadFile(h.configFilePath)
+				before, err := os.ReadFile(h.settings.path)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -36,12 +36,12 @@ func TestCredentialWeightListReplacementRejectsBeforePersistence(t *testing.T) {
 						t.Fatal("zero weight replacement failed")
 					}
 				} else {
-					after, err := os.ReadFile(h.configFilePath)
+					after, err := os.ReadFile(h.settings.path)
 					if err != nil || recorder.Code != http.StatusBadRequest || string(after) != string(before) {
 						t.Fatal("invalid replacement changed saved config")
 					}
 				}
-				field := reflect.ValueOf(h.cfg).Elem().FieldByName(tc.family)
+				field := reflect.ValueOf(h.settings.draft).Elem().FieldByName(tc.family)
 				if field.Len() != 1 || field.Index(0).FieldByName("Weight").IsNil() || field.Index(0).FieldByName("Weight").Elem().Int() != 0 {
 					t.Fatal("invalid replacement changed the in-memory credential")
 				}
@@ -51,9 +51,9 @@ func TestCredentialWeightListReplacementRejectsBeforePersistence(t *testing.T) {
 }
 
 func TestCredentialWeightOpenAICompatEntriesPatchAndRollback(t *testing.T) {
-	h := &Handler{cfg: &config.Config{OpenAICompatibility: []config.OpenAICompatibility{{Name: "compat", BaseURL: "https://example.test"}}}, configFilePath: writeTestConfigFile(t)}
+	h := &Handler{settings: configurationStore{draft: &config.Config{OpenAICompatibility: []config.OpenAICompatibility{{Name: "compat", BaseURL: "https://example.test"}}}, path: writeTestConfigFile(t)}}
 	for _, value := range []string{"0", "null", "1000001"} {
-		before, err := os.ReadFile(h.configFilePath)
+		before, err := os.ReadFile(h.settings.path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -63,8 +63,8 @@ func TestCredentialWeightOpenAICompatEntriesPatchAndRollback(t *testing.T) {
 		c.Request.Header.Set("Content-Type", "application/json")
 		h.PatchOpenAICompat(c)
 		if value == "1000001" {
-			after, err := os.ReadFile(h.configFilePath)
-			if err != nil || recorder.Code != http.StatusBadRequest || string(after) != string(before) || h.cfg.OpenAICompatibility[0].APIKeyEntries[0].Weight != nil {
+			after, err := os.ReadFile(h.settings.path)
+			if err != nil || recorder.Code != http.StatusBadRequest || string(after) != string(before) || h.settings.draft.OpenAICompatibility[0].APIKeyEntries[0].Weight != nil {
 				t.Fatal("invalid compatibility weight replaced current config")
 			}
 			continue
@@ -72,7 +72,7 @@ func TestCredentialWeightOpenAICompatEntriesPatchAndRollback(t *testing.T) {
 		if recorder.Code != http.StatusOK {
 			t.Fatal("valid compatibility weight patch failed")
 		}
-		reloaded, err := config.LoadConfig(h.configFilePath)
+		reloaded, err := config.LoadConfig(h.settings.path)
 		if err != nil {
 			t.Fatal(err)
 		}

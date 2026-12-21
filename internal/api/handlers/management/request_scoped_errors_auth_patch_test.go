@@ -116,7 +116,7 @@ func TestAuthFileErrorRulesPatchPreservesCurrentTokensAndPersists(t *testing.T) 
 		t.Fatal(err)
 	}
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: dir}, manager)
-	updated, status, _ := h.updateAuthFileFields(t.Context(), stale, values)
+	updated, status, _ := h.credentialOperation().updateAuthFileFields(t.Context(), stale, values)
 	if status != http.StatusOK || updated == nil {
 		t.Fatalf("update status %d", status)
 	}
@@ -137,7 +137,7 @@ func TestAuthFileErrorRulesPatchPreservesCurrentTokensAndPersists(t *testing.T) 
 	}
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, status, _ = h.updateAuthFileFields(cancelled, updated, clear)
+	_, status, _ = h.credentialOperation().updateAuthFileFields(cancelled, updated, clear)
 	unlock()
 	if status != http.StatusRequestTimeout {
 		t.Fatalf("cancelled status %d", status)
@@ -146,7 +146,7 @@ func TestAuthFileErrorRulesPatchPreservesCurrentTokensAndPersists(t *testing.T) 
 	if err != nil || string(afterCancel) != string(data) {
 		t.Fatal("cancelled update changed persisted rules")
 	}
-	if _, status, _ := h.updateAuthFileFields(t.Context(), updated, clear); status != http.StatusOK {
+	if _, status, _ := h.credentialOperation().updateAuthFileFields(t.Context(), updated, clear); status != http.StatusOK {
 		t.Fatalf("clear status %d", status)
 	}
 	cleared, err := os.ReadFile(filepath.Join(dir, stale.FileName))

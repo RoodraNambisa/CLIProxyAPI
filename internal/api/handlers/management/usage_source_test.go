@@ -18,7 +18,7 @@ func TestUsageSourceWithheldByCatalog(t *testing.T) {
 	const source = "team+" + secret + "@example.invalid"
 	m := coreauth.NewManager(nil, nil, nil)
 	t.Cleanup(m.TrafficController().Close)
-	h := &Handler{authManager: m, usageStats: usage.NewRequestStatistics()}
+	h := &Handler{authManager: m, usage: usageManagement{stats: usage.NewRequestStatistics()}}
 	ctx := coreauth.WithSkipPersist(t.Context())
 	register := func(id, email, key string) {
 		t.Helper()
@@ -34,7 +34,7 @@ func TestUsageSourceWithheldByCatalog(t *testing.T) {
 	register("z-channel", source, secret)
 	// Include a record written before the account marker was corrected.
 	for _, marked := range []bool{true, false} {
-		h.usageStats.Record(ctx, coreusage.Record{
+		h.usage.stats.Record(ctx, coreusage.Record{
 			APIKey: caller, AuthIndex: index, Model: "fixture-model", Source: source, SourceIsAccount: marked,
 		})
 	}
@@ -47,9 +47,9 @@ func TestUsageSourceWithheldByCatalog(t *testing.T) {
 		// A blocked value must not occupy the only slot or contribute to the
 		// public count. Also cover a retained caller embedded in another name.
 		sibling := "other-auth"
-		h.usageStats.Record(ctx, coreusage.Record{APIKey: caller, AuthIndex: sibling, Source: "visible@example.invalid", Model: "other"})
-		h.usageStats.Record(ctx, coreusage.Record{APIKey: caller, AuthIndex: sibling, Source: "tenant+" + caller + "@example.invalid", Model: "other"})
-		defer h.usageStats.RemoveAuthIndexes([]string{sibling})
+		h.usage.stats.Record(ctx, coreusage.Record{APIKey: caller, AuthIndex: sibling, Source: "visible@example.invalid", Model: "other"})
+		h.usage.stats.Record(ctx, coreusage.Record{APIKey: caller, AuthIndex: sibling, Source: "tenant+" + caller + "@example.invalid", Model: "other"})
+		defer h.usage.stats.RemoveAuthIndexes([]string{sibling})
 		for _, tc := range []struct {
 			term  string
 			total int
@@ -111,8 +111,8 @@ func TestUsageSourceWithheldByCatalog(t *testing.T) {
 func TestUsageSourceCannotExposeEmbeddedCallerAfterAccountRemoval(t *testing.T) {
 	const key = "fixture-retired-4937"
 	h := newDetailSearchHandler()
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: key, Model: "first"})
-	h.usageStats.Record(t.Context(), coreusage.Record{
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: key, Model: "first"})
+	h.usage.stats.Record(t.Context(), coreusage.Record{
 		APIKey: searchOther, AuthIndex: "removed", SourceIsAccount: true, Model: "second",
 		Source: "former+" + key + "@example.invalid",
 	})
@@ -130,7 +130,7 @@ func TestUsageSourcePolicyFollowsCatalogRevision(t *testing.T) {
 	const marker, source = "synthetic-orchid", "demo+synthetic-orchid@example.invalid"
 	m := coreauth.NewManager(nil, nil, nil)
 	t.Cleanup(m.TrafficController().Close)
-	h := &Handler{authManager: m, usageStats: usage.NewRequestStatistics()}
+	h := &Handler{authManager: m, usage: usageManagement{stats: usage.NewRequestStatistics()}}
 	ctx := coreauth.WithSkipPersist(t.Context())
 	a, err := m.Register(ctx, &coreauth.Auth{
 		ID: "fixture", Provider: "copilot", Metadata: map[string]any{"access_token": "unrelated"},
@@ -138,7 +138,7 @@ func TestUsageSourcePolicyFollowsCatalogRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.usageStats.Record(ctx, coreusage.Record{
+	h.usage.stats.Record(ctx, coreusage.Record{
 		APIKey: "synthetic-caller", AuthIndex: a.Index, Model: "test-model", Source: source, SourceIsAccount: true,
 	})
 	// An absent username does not disprove an older account marker.

@@ -30,16 +30,20 @@ func CredentialRoutingAlias(auth *Auth) string {
 // ResolveCredentialTarget refuses ambiguous aliases instead of choosing one.
 // Only the selected record is cloned; bulk credential metadata is not copied.
 func (m *Manager) ResolveCredentialTarget(selector string) (*Auth, error) {
+	return m.readCredentials().resolveCredentialTarget(selector)
+}
+
+func (view credentialReader) resolveCredentialTarget(selector string) (*Auth, error) {
 	selector, err := sdkaccess.NormalizeCredentialTarget(selector)
 	if err != nil {
 		return nil, &Error{Code: "invalid_credential_target", Message: err.Error(), HTTPStatus: http.StatusBadRequest}
 	}
-	if m == nil {
+	if view.directory == nil {
 		return nil, &Error{Code: "credential_target_unavailable", Message: "Credential targeting is unavailable", HTTPStatus: http.StatusServiceUnavailable}
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	selected, ambiguous := m.credentialTargetLocked(selector)
+	view.guard.RLock()
+	defer view.guard.RUnlock()
+	selected, ambiguous := view.directory.credentialTargetLocked(selector)
 	if ambiguous {
 		return nil, &Error{Code: "credential_target_ambiguous", Message: "Credential alias is ambiguous; use its credential ID", HTTPStatus: http.StatusConflict}
 	}

@@ -41,7 +41,7 @@ func TestCodexIdentityPreviewMatchesFinalRequest(t *testing.T) {
 	}}}
 	m := auth.NewManager(nil, nil, nil)
 	m.SetConfig(cfg)
-	h := &Handler{cfg: cfg, authManager: m}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: m}
 	exec := executor.NewCodexExecutor(cfg)
 	const body = `{"model":"gpt-5.4","prompt_cache_key":"stable","client_metadata":{"session_id":"pinned","thread_id":"client","x-codex-window-id":"client:3"},"input":"hello"}`
 	for _, priority := range []string{"5", "1"} {

@@ -262,9 +262,9 @@ func (m *Manager) PreviewRouting(ctx context.Context, q RoutingPreviewQuery, now
 	if err := p.loadConditions(); err != nil {
 		return nil, err
 	}
-	p.availability = registry.GetGlobalRegistry().RoutingAvailability()
+	p.availability = m.models.RoutingAvailability()
 	p.Model = p.query.Model
-	p.Models = registry.GetGlobalRegistry().RoutingModelIDs(q.Provider, 512)
+	p.Models = m.models.RoutingModelIDs(q.Provider, 512)
 	p.ClientTier = cfg.Codex.AllowClientServiceTier
 	if p.query.Model != "" {
 		p.images = map[string]bool{}

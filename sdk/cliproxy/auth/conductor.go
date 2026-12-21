@@ -11,9 +11,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/fillorder"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
-	"golang.org/x/sync/singleflight"
 )
 
 // ProviderExecutor defines the contract required by Manager to execute provider calls.
@@ -202,40 +200,26 @@ type hookState struct {
 
 // Manager orchestrates auth lifecycle, selection, execution, and persistence.
 type Manager struct {
-	cooldowns          atomic.Pointer[cooldownFiles]
-	fillOrder          *fillorder.Store
-	fillOrderReady     atomic.Bool
-	fillOrderMutation  sync.Mutex
-	fillOrderDeleted   sync.Map
-	admission          *admission.Controller
-	responseModelStats responseModelStats
-	errorHistory       map[string]*authErrorHistory
-	store              Store
-	executors          map[string]ProviderExecutor
-	selector           Selector
-	hookValue          atomic.Value
-	loadMu             sync.Mutex
-	mu                 sync.RWMutex
-	auths              map[string]*Auth
-	// indexes and auths are replaced under the same mu. Secondary state
-	// is never assembled in a second, partially initialized Manager.
-	indexes              credentialIndexes
-	authIndexRevision    uint64
+	models               modelQueries
+	modelStatus          modelUpdates
+	cooldowns            atomic.Pointer[cooldownFiles]
+	order                fillOrderState
+	admission            *admission.Controller
+	outcomes             resultPipeline
+	store                Store
+	executors            map[string]ProviderExecutor
+	selector             Selector
+	hookValue            atomic.Value
+	loadMu               sync.Mutex
+	mu                   sync.RWMutex
+	credentials          credentialDirectory
 	publishingSelections atomic.Int64
-	// persistedAuthRevision changes only when the authoritative store view is
-	// mutated or invalidated. Runtime-only status updates must not force an
-	// expensive full-store refresh of the ChatGPT Web identity index.
-	persistedAuthRevision uint64
-	storeRevision         uint64
-	scheduler             *authScheduler
-	executionMetrics      *cliproxyexecutor.RequestExecutionMetrics
-	executorLife          executorLifecycle
-	cleanups              sessionCleanups
-	maintenanceAuths      map[string]*authMaintenanceState
-	libraryCleanup        *LibraryCleanupManager
-	// providerOffsets tracks per-model provider rotation state for multi-provider routing.
-	providerOffsets map[string]int
-
+	storeRevision        uint64
+	scheduler            *authScheduler
+	executionMetrics     *cliproxyexecutor.RequestExecutionMetrics
+	executorLife         executorLifecycle
+	maintenanceAuths     map[string]*authMaintenanceState
+	libraryCleanup       *LibraryCleanupManager
 	// Retry settings are published together and captured at request entry.
 	retryConfig atomic.Pointer[retrySettingsSnapshot]
 
@@ -245,8 +229,7 @@ type Manager struct {
 	// apiKeyModelRouting publishes aliases and capabilities from one config.
 	apiKeyModelRouting atomic.Pointer[apiKeyModelRoutingSnapshot]
 
-	// modelPoolOffsets tracks per-auth alias pool rotation state.
-	modelPoolOffsets map[string]int
+	rotation modelPoolRotation
 
 	// runtimeConfig stores the latest application config for request-time decisions.
 	// It is initialized in NewManager; never Load() before first Store().
@@ -256,59 +239,26 @@ type Manager struct {
 	routingEpoch        atomic.Uint64
 	routingPublications atomic.Int32
 
-	// Optional HTTP RoundTripper provider injected by host.
-	rtProviderMu     sync.RWMutex
-	rtProvider       RoundTripperProvider
-	rtProviderClosed bool
-	// Optional structured proxy resolver injected by the host service.
-	proxyResolver ProxyResolver
+	transports    authTransports
+	proxyResolver atomic.Pointer[resolverBinding]
 
-	// Auto refresh state
-	refreshCancel      context.CancelFunc
-	refreshLoop        *authAutoRefreshLoop
-	refreshExecutions  map[*authInstanceState]map[chan struct{}]struct{}
-	refreshCleanupWait time.Duration
-	// requestRefreshLocks serializes request-time provider refreshes by auth ID.
-	requestRefreshLocksMu           sync.Mutex
-	requestRefreshLocks             sync.Map
-	requestRefreshFlights           singleflight.Group
-	requestPrepareFlights           singleflight.Group
-	chatGPTWebRefreshMu             sync.Mutex
-	chatGPTWebRefreshes             map[string]*chatGPTWebRequestRefreshFlight
-	chatGPTWebRequestRefreshMetrics chatGPTWebRequestRefreshMetrics
-
-	// persistLocks serializes store operations per auth ID.
-	persistBarrier              sync.RWMutex
-	persistBarrierTurnstileOnce sync.Once
-	persistBarrierTurnstile     chan struct{}
-	// persistBarrierReadObserved is used by concurrency tests to observe reader intent.
-	persistBarrierReadObserved   func()
-	persistLocks                 sync.Map
+	refresh                      refreshCoordinatorState
+	writes                       persistenceGate
 	chatGPTWebDependencyMutation contextMutex
 	// persistedSnapshotRefresh serializes authoritative store enumeration. The
 	// first waiter refreshes the incremental indexes; later waiters reuse them.
 	persistedSnapshotRefresh contextMutex
-	// refreshApplyObserved is used by refresh tests to pause before durable commit.
-	refreshApplyObserved func(string)
-	// refreshCommitAttemptTimeout and refreshCommitMaxAttempts override commit policy in tests.
-	refreshCommitAttemptTimeout time.Duration
-	refreshCommitMaxAttempts    int
-	// refreshCommitRetryObserved is used by tests to observe a failed commit attempt.
-	refreshCommitRetryObserved func(string, int)
-	refreshPersistence         atomic.Pointer[refreshPersistenceCoordinator]
-	resultPersistence          *resultPersistenceCoordinator
-	resultMutationLocks        [resultPersistenceLockStripes]sync.Mutex
-	producers                  resultProducerGroup
-	// schedulerRouteRefreshMu coalesces the rare registry/scheduler repair path.
-	schedulerRouteRefreshMu       sync.Mutex
-	schedulerRouteRefreshedAt     map[string]time.Time
-	schedulerRouteRefreshObserved func(string, int)
+	routeRepairs             routeRepairCache
 	// prioritySelectors stores built-in legacy selectors used by per-priority overrides.
 	prioritySelectors sync.Map
 }
 
 // NewManager constructs a manager with optional custom selector and hook.
 func NewManager(store Store, selector Selector, hook Hook) *Manager {
+	return newManagerWithRegistry(store, selector, hook, defaultModelRegistry())
+}
+
+func newManagerWithRegistry(store Store, selector Selector, hook Hook, models managerRegistry) *Manager {
 	if selector == nil {
 		selector = &RoundRobinSelector{}
 	}
@@ -316,32 +266,27 @@ func NewManager(store Store, selector Selector, hook Hook) *Manager {
 		hook = NoopHook{}
 	}
 	manager := &Manager{
-		store:                       store,
-		executors:                   make(map[string]ProviderExecutor),
-		selector:                    selector,
-		auths:                       make(map[string]*Auth),
-		indexes:                     newCredentialIndexes(),
-		storeRevision:               1,
-		refreshExecutions:           make(map[*authInstanceState]map[chan struct{}]struct{}),
-		refreshCleanupWait:          refreshShutdownTimeout,
-		refreshCommitAttemptTimeout: refreshCommitTimeout,
-		refreshCommitMaxAttempts:    refreshCommitAttempts,
-		schedulerRouteRefreshedAt:   make(map[string]time.Time),
-		providerOffsets:             make(map[string]int),
-		modelPoolOffsets:            make(map[string]int),
+		models:        models,
+		modelStatus:   models,
+		store:         store,
+		executors:     make(map[string]ProviderExecutor),
+		selector:      selector,
+		credentials:   newCredentialDirectory(),
+		storeRevision: 1,
+		refresh:       refreshCoordinatorState{commit: refreshCommitPolicy{attemptTimeout: refreshCommitTimeout, maxAttempts: refreshCommitAttempts}},
 	}
 	manager.hookValue.Store(hookState{hook: hook})
 	// atomic.Value requires non-nil initial value.
 	manager.runtimeConfig.Store(&internalconfig.Config{})
 	manager.routingPolicy.Store(newRoutingRequestPolicy(manager, selector, internalconfig.RoutingConfig{FillFirstRange: fillFirstRangeFromSelector(selector)}))
 	manager.apiKeyModelRouting.Store(&apiKeyModelRoutingSnapshot{config: manager.currentConfig()})
-	manager.scheduler = newAuthScheduler(selector)
+	manager.scheduler = newAuthScheduler(models, selector)
 	manager.admission = admission.NewController()
 	manager.scheduler.requestLimiter.traffic = manager.admission
 	manager.executionMetrics = &cliproxyexecutor.RequestExecutionMetrics{}
-	manager.responseModelStats.since = time.Now().UTC()
-	manager.refreshPersistence.Store(newRefreshPersistenceCoordinator(store))
-	manager.resultPersistence = newResultPersistenceCoordinator(manager)
+	manager.outcomes.models.since = time.Now().UTC()
+	manager.refresh.persistence.Store(newRefreshPersistenceCoordinator(store))
+	manager.outcomes.writer = newResultPersistenceCoordinator(manager)
 	return manager
 }
 
@@ -466,18 +411,18 @@ func (m *Manager) AddHook(hook Hook) {
 
 // SetStore swaps the underlying persistence store.
 func (m *Manager) SetStore(store Store) {
-	unlockBarrier, errBarrier := m.lockPersistBarrierWrite(context.Background())
+	unlockBarrier, errBarrier := m.writes.exclusive(context.Background())
 	if errBarrier != nil {
 		return
 	}
 	defer unlockBarrier()
 	m.mu.Lock()
 	m.store = store
-	previousCoordinator := m.refreshPersistence.Swap(newRefreshPersistenceCoordinator(store))
+	previousCoordinator := m.refresh.persistence.Swap(newRefreshPersistenceCoordinator(store))
 	m.storeRevision++
 	// Switching the credential store invalidates positive observations, even
 	// if the next store loads a byte-for-byte copy. Never unblock a spent grant.
-	for _, auth := range m.auths {
+	for _, auth := range m.credentials.all {
 		if auth != nil && strings.EqualFold(auth.Provider, "codex") {
 			if !auth.codexRefreshBlocked() {
 				auth.codexRenewal = nil
@@ -492,10 +437,5 @@ func (m *Manager) SetStore(store Store) {
 
 // SetRoundTripperProvider register a provider that returns a per-auth RoundTripper.
 func (m *Manager) SetRoundTripperProvider(p RoundTripperProvider) {
-	m.rtProviderMu.Lock()
-	defer m.rtProviderMu.Unlock()
-	m.mu.Lock()
-	m.rtProvider = p
-	m.rtProviderClosed = false
-	m.mu.Unlock()
+	m.transports.set(p)
 }

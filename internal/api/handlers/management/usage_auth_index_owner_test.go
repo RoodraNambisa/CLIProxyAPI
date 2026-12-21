@@ -16,8 +16,8 @@ func TestUsageAuthIndexOwnerAfterRedaction(t *testing.T) {
 	const index, material = "0123456789abcdef", "synthetic-private-cascade"
 	m := coreauth.NewManager(nil, nil, nil)
 	t.Cleanup(m.TrafficController().Close)
-	h := &Handler{authManager: m, usageStats: usage.NewRequestStatistics()}
-	h.usageStats.Record(t.Context(), coreusage.Record{
+	h := &Handler{authManager: m, usage: usageManagement{stats: usage.NewRequestStatistics()}}
+	h.usage.stats.Record(t.Context(), coreusage.Record{
 		AuthIndex: index, APIKey: "fixture-caller", Model: "fixture-model", RequestID: "fixture-request",
 	})
 	checkSearch := func(term string, want int) {

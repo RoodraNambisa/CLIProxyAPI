@@ -68,11 +68,11 @@ func (idx *imageQuotaSchedule) compact() {
 	idx.queue = compacted
 }
 
-func (m *Manager) refreshChatGPTWebImageQuotaCheckLocked(auth *Auth, now time.Time) {
-	if m == nil || auth == nil {
+func (d *credentialDirectory) refreshChatGPTWebImageQuotaCheckLocked(auth *Auth, now time.Time) {
+	if d == nil || auth == nil {
 		return
 	}
-	m.indexes.images.refresh(auth, now, m.sessionCleanupPendingLocked(auth.ID))
+	d.indexes.images.refresh(auth, now, d.sessionCleanupPendingLocked(auth.ID))
 }
 
 func (idx *imageQuotaSchedule) drop(id string) {
@@ -143,13 +143,13 @@ func chatGPTWebImageMayBeBlocked(auth *Auth, now time.Time) bool {
 	return false
 }
 
-func (m *Manager) claimDueChatGPTWebImageQuotaChecks(now time.Time, pinnedAuthID string) []*Auth {
-	if m == nil {
+func (view credentialWriter) claimDueChatGPTWebImageQuotaChecks(now time.Time, pinnedAuthID string) []*Auth {
+	if view.directory == nil {
 		return nil
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.indexes.images.claim(now, strings.TrimSpace(pinnedAuthID), m.auths)
+	view.guard.Lock()
+	defer view.guard.Unlock()
+	return view.directory.claimImageChecksLocked(now, strings.TrimSpace(pinnedAuthID))
 }
 
 // Both pinned and pooled requests reserve the exact installed instance until
@@ -197,26 +197,30 @@ func (idx *imageQuotaSchedule) claim(now time.Time, pinnedAuthID string, auths m
 	return claimed
 }
 
-func (m *Manager) requeueChatGPTWebImageQuotaCheck(auth *Auth, notBefore time.Time) {
-	if m == nil || auth == nil || strings.TrimSpace(auth.ID) == "" {
+func (view credentialWriter) requeueChatGPTWebImageQuotaCheck(auth *Auth, notBefore time.Time) {
+	if view.directory == nil || auth == nil || strings.TrimSpace(auth.ID) == "" {
 		return
 	}
+	view.guard.Lock()
+	defer view.guard.Unlock()
 	now := time.Now()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	current := m.auths[auth.ID]
-	if current == nil || current.RuntimeInstanceID() != auth.RuntimeInstanceID() || m.sessionCleanupPendingLocked(auth.ID) {
+	view.directory.requeueImageCheckLocked(auth, notBefore, now)
+}
+
+func (d *credentialDirectory) requeueImageCheckLocked(auth *Auth, notBefore, now time.Time) {
+	current := d.get(auth.ID)
+	if current == nil || current.RuntimeInstanceID() != auth.RuntimeInstanceID() || d.sessionCleanupPendingLocked(auth.ID) {
 		return
 	}
 	dueAt, ok := chatGPTWebImageQuotaRefreshDueAt(current, now)
 	if !ok {
-		m.indexes.images.unschedule(auth.ID)
+		d.indexes.images.unschedule(auth.ID)
 		return
 	}
 	if notBefore.After(dueAt) {
 		dueAt = notBefore
 	}
-	m.indexes.images.schedule(auth.ID, current.RuntimeInstanceID(), dueAt)
+	d.indexes.images.schedule(auth.ID, current.RuntimeInstanceID(), dueAt)
 }
 
 func metadataString(value any) string {

@@ -293,10 +293,10 @@ func (a *usageArchive) visitAuthCells(r TimeRange, older bool, selected string, 
 
 func (s *RequestStatistics) restoreArchiveBoundsLocked() {
 	if a := s.archive; a != nil && !a.total.empty() {
-		if s.oldestAt.IsZero() || !a.total.First.IsZero() && a.total.First.Before(s.oldestAt) {
-			s.oldestAt = a.total.First
+		if s.window.timeline.oldestAt.IsZero() || !a.total.First.IsZero() && a.total.First.Before(s.window.timeline.oldestAt) {
+			s.window.timeline.oldestAt = a.total.First
 		}
-		touchTime(&s.newestAt, a.total.LastUsedAt)
+		touchTime(&s.window.timeline.newestAt, a.total.LastUsedAt)
 	}
 }
 

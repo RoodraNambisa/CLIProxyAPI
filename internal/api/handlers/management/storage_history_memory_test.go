@@ -78,7 +78,7 @@ func TestObservabilityDefaultsAndStorageEndpoints(t *testing.T) {
 			logs.Get("request_retention_days").Raw != strconv.Itoa(requestDays) || logs.Get("request_max_total_size_mb").Raw != strconv.Itoa(requestMB) {
 			t.Fatal("inconsistent log limits")
 		}
-		cfg, err := config.LoadConfig(h.configFilePath)
+		cfg, err := config.LoadConfig(h.settings.path)
 		if err != nil || cfg.SourceETag != h.currentConfig().SourceETag || cfg.RequestLogRetention != h.currentConfig().RequestLogRetention ||
 			cfg.UsageStatisticsPersistence() != enabled || cfg.UsageStatisticsMaxStorageMB != usageMB || cfg.UsageStatisticsDetailRetentionDays != usageDays ||
 			cfg.LogsMaxTotalSizeMB != logMB || cfg.LogsRetentionDays != logDays {
@@ -136,7 +136,7 @@ func TestUsageMemoryManagementReadWrite(t *testing.T) {
 	}
 	echo := configFieldRequest(router, "GET", "/usage/storage-config", "")
 	requireConfigFieldStatus(t, configFieldRequest(router, "PUT", "/usage/storage-config", echo.Body.String()), http.StatusOK)
-	if data, err := os.ReadFile(h.configFilePath); err != nil || bytes.Contains(data, []byte("usage-statistics-memory-")) {
+	if data, err := os.ReadFile(h.settings.path); err != nil || bytes.Contains(data, []byte("usage-statistics-memory-")) {
 		t.Fatal("round-trip wrote implicit memory defaults")
 	}
 	var applied *config.Config
@@ -157,7 +157,7 @@ func TestUsageMemoryManagementReadWrite(t *testing.T) {
 		applied = nil
 		resp := configFieldRequest(router, tc.method, tc.path, tc.body, h.currentConfig().SourceETag)
 		requireConfigFieldStatus(t, resp, http.StatusOK)
-		data, err := os.ReadFile(h.configFilePath)
+		data, err := os.ReadFile(h.settings.path)
 		if err != nil || !bytes.HasSuffix(data, []byte(configFieldTail)) || !bytes.Contains(data, []byte("14 # disk")) || !bytes.Contains(data, []byte("future: keep")) {
 			t.Fatalf("lost unrelated configuration: %v\n%s", err, data)
 		}
@@ -196,7 +196,7 @@ func TestUsageMemoryManagementRejectsInvalidUpdates(t *testing.T) {
 		requireConfigFieldStatus(t, configFieldRequest(router, "PATCH", "/config", body), http.StatusUnprocessableEntity)
 	}
 	requireConfigFieldStatus(t, configFieldRequest(router, "PUT", "/config.yaml", "usage-statistics-memory-retention-days: 1.5\n"), http.StatusUnprocessableEntity)
-	if data, err := os.ReadFile(h.configFilePath); err != nil || string(data) != source || !h.cfg.UsageStatisticsPersistence() || h.cfg.UsageStatisticsMemoryMaxDetails != 42 || h.cfg.UsageStatisticsMemoryRetentionDays != 3 {
+	if data, err := os.ReadFile(h.settings.path); err != nil || string(data) != source || !h.settings.draft.UsageStatisticsPersistence() || h.settings.draft.UsageStatisticsMemoryMaxDetails != 42 || h.settings.draft.UsageStatisticsMemoryRetentionDays != 3 {
 		t.Fatal("rejected update modified storage settings")
 	}
 }
@@ -214,7 +214,7 @@ func TestUsageMemoryManagementRollback(t *testing.T) {
 	})
 	resp := configFieldRequest(router, "PUT", "/usage/storage-config", `{"usage-statistics-memory-max-details":11}`)
 	requireConfigFieldStatus(t, resp, http.StatusInternalServerError)
-	if data, err := os.ReadFile(h.configFilePath); err != nil || string(data) != source || rows != 22 || h.currentConfig().UsageStatisticsMemoryMaxDetails != 22 || h.cfg.UsageStatisticsMemoryMaxDetails != 22 {
+	if data, err := os.ReadFile(h.settings.path); err != nil || string(data) != source || rows != 22 || h.currentConfig().UsageStatisticsMemoryMaxDetails != 22 || h.settings.draft.UsageStatisticsMemoryMaxDetails != 22 {
 		t.Fatal("failed apply did not restore memory limits and original YAML")
 	}
 }

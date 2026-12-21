@@ -17,9 +17,7 @@ import (
 
 func (h *Handler) GetXAIOptions(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager == nil {
 		c.JSON(503, gin.H{"error": "credential manager unavailable"})
 		return
@@ -91,9 +89,7 @@ func (h *Handler) PreviewXAIHeaders(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "unsupported preview protocol"})
 		return
 	}
-	h.mu.Lock()
-	manager := h.authManager
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
 	if manager == nil {
 		c.JSON(503, gin.H{"error": "credential manager unavailable"})
 		return

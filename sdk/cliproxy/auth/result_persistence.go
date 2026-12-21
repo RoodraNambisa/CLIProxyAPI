@@ -9,6 +9,23 @@ import (
 	"time"
 )
 
+// resultPipeline tracks pending outcomes until shutdown and serializes
+// mutations per credential. Failure history is protected by Manager.mu.
+type resultPipeline struct {
+	writer    *resultPersistenceCoordinator
+	locks     [resultPersistenceLockStripes]sync.Mutex
+	producers resultProducerGroup
+	models    responseModelStats
+	failures  map[string]*authErrorHistory
+}
+
+func (p *resultPipeline) removeLocked(id string) {
+	delete(p.failures, id)
+	p.models.mu.Lock()
+	delete(p.models.auths, id)
+	p.models.mu.Unlock()
+}
+
 const (
 	resultPersistenceWorkers     = 32
 	resultPersistenceQueueLimit  = 4096
@@ -294,7 +311,7 @@ func (coordinator *resultPersistenceCoordinator) persist(work *resultPersistence
 		return
 	}
 	for {
-		admission := coordinator.manager.refreshPersistence.Load()
+		admission := coordinator.manager.refresh.persistence.Load()
 		reservation, errReserve := admission.acquireContext(
 			coordinator.ctx,
 			RefreshPersistencePriorityMaintenance,
@@ -315,7 +332,7 @@ func (coordinator *resultPersistenceCoordinator) persist(work *resultPersistence
 			return
 		}
 
-		retryAdmission := coordinator.manager.refreshPersistence.Load() != admission
+		retryAdmission := coordinator.manager.refresh.persistence.Load() != admission
 		var (
 			persisted  bool
 			terminal   bool
@@ -337,13 +354,12 @@ func (coordinator *resultPersistenceCoordinator) persist(work *resultPersistence
 					if coordinator.manager.SupportsSourceConditionalSave() {
 						saveCtx = WithSourceHashSavePrecondition(saveCtx, expectedSourceHash)
 					}
-					errPersist = coordinator.manager.persistWithoutLock(saveCtx, snapshot, false)
+					errPersist = coordinator.manager.persistWithoutLock(saveCtx, snapshot, true)
 					elapsed := max(time.Since(started), 0)
 					coordinator.mu.Lock()
 					coordinator.persistenceNanos += uint64(elapsed)
 					coordinator.mu.Unlock()
 					if errPersist == nil {
-						coordinator.manager.syncResultPersistenceSourceHash(snapshot, expectedSourceHash)
 						persisted = true
 					}
 				}
@@ -568,7 +584,7 @@ func (coordinator *resultPersistenceCoordinator) snapshot() ResultPersistenceMet
 	}
 	var producers producerCounts
 	if coordinator.manager != nil {
-		producers = coordinator.manager.producers.snapshot()
+		producers = coordinator.manager.outcomes.producers.snapshot()
 	}
 	coordinator.mu.Lock()
 	defer coordinator.mu.Unlock()
@@ -610,8 +626,8 @@ func (coordinator *resultPersistenceCoordinator) snapshot() ResultPersistenceMet
 	}
 }
 
-func (m *Manager) lockResultMutation(authID string) func() {
-	if m == nil {
+func (p *resultPipeline) lockMutation(authID string) func() {
+	if p == nil {
 		return func() {}
 	}
 	var hash uint32 = 2166136261
@@ -619,17 +635,17 @@ func (m *Manager) lockResultMutation(authID string) func() {
 		hash ^= uint32(authID[index])
 		hash *= 16777619
 	}
-	lock := &m.resultMutationLocks[hash%resultPersistenceLockStripes]
+	lock := &p.locks[hash%resultPersistenceLockStripes]
 	lock.Lock()
 	return lock.Unlock
 }
 
 func (m *Manager) canPersistResultAsynchronously(result Result) bool {
-	if m == nil || m.resultPersistence == nil || strings.TrimSpace(result.AuthID) == "" {
+	if m == nil || m.outcomes.writer == nil || strings.TrimSpace(result.AuthID) == "" {
 		return false
 	}
 	m.mu.RLock()
-	current := m.auths[result.AuthID]
+	current := m.credentials.get(result.AuthID)
 	_, conditional := m.store.(SourceConditionalSaveStore)
 	eligible := current != nil &&
 		isNativeChatGPTWebCredentialAuth(current) &&
@@ -647,14 +663,14 @@ func (m *Manager) snapshotResultStateForPersistence(ctx context.Context, authID 
 	m.syncCooldownStatus(authID)
 	if asynchronous {
 		m.mu.RLock()
-		current := m.auths[authID]
+		current := m.credentials.get(authID)
 		var snapshot *Auth
 		if current != nil {
 			snapshot = current.Clone()
 		}
 		m.mu.RUnlock()
-		if snapshot != nil && m.resultPersistence != nil {
-			m.resultPersistence.enqueue(authID)
+		if snapshot != nil && m.outcomes.writer != nil {
+			m.outcomes.writer.enqueue(authID)
 		}
 		return snapshot
 	}
@@ -669,32 +685,10 @@ func (m *Manager) currentResultPersistenceSnapshot(authID string) *Auth {
 	if m == nil {
 		return nil
 	}
-	unlockResult := m.lockResultMutation(authID)
+	unlockResult := m.outcomes.lockMutation(authID)
 	defer unlockResult()
-	m.mu.RLock()
-	current := m.auths[authID]
-	var snapshot *Auth
-	if current != nil {
-		snapshot = current.Clone()
-	}
-	m.mu.RUnlock()
+	snapshot, _ := m.GetByID(authID)
 	return snapshot
-}
-
-func (m *Manager) syncResultPersistenceSourceHash(persisted *Auth, expectedSourceHash string) {
-	if m == nil || persisted == nil || authSourceHash(persisted) == "" {
-		return
-	}
-	m.mu.Lock()
-	current := m.auths[persisted.ID]
-	if current != nil && current.instanceID == persisted.instanceID && current.instanceState == persisted.instanceState &&
-		authSourceHash(current) == expectedSourceHash {
-		if current.Attributes == nil {
-			current.Attributes = make(map[string]string)
-		}
-		current.Attributes[SourceHashAttributeKey] = authSourceHash(persisted)
-	}
-	m.mu.Unlock()
 }
 
 func (m *Manager) upsertCurrentResultAuthState(snapshot *Auth) {
@@ -702,7 +696,7 @@ func (m *Manager) upsertCurrentResultAuthState(snapshot *Auth) {
 		return
 	}
 	m.mu.RLock()
-	current := m.auths[snapshot.ID]
+	current := m.credentials.get(snapshot.ID)
 	currentSnapshot := current != nil &&
 		current.installationID == snapshot.installationID && current.routingMetadataVersion == snapshot.routingMetadataVersion &&
 		current.instanceID == snapshot.instanceID &&
@@ -719,8 +713,8 @@ func (m *Manager) dirtyResultPersistenceAuthIDs(limit int, tracked map[string]st
 		return nil, false
 	}
 	m.mu.RLock()
-	ids := make([]string, 0, len(m.auths))
-	for authID, auth := range m.auths {
+	ids := make([]string, 0, m.credentials.count())
+	for authID, auth := range m.credentials.all {
 		if auth != nil && isNativeChatGPTWebCredentialAuth(auth) && authSourceHash(auth) != "" {
 			ids = append(ids, authID)
 		}

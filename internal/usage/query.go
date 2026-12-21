@@ -145,12 +145,12 @@ func (s *RequestStatistics) summary(includeSources bool) SummarySnapshot {
 	if s.archive == nil {
 		result = s.summaryAllTimeLocked(includeSources)
 	} else {
-		result = summarySnapshotFromAggregate(s.changeCount, s.aggregateProjectedRangeLocked(TimeRange{}, summaryAggregateProjection(includeSources)), includeSources)
+		result = summarySnapshotFromAggregate(s.history.version, s.aggregateProjectedRangeLocked(TimeRange{}, summaryAggregateProjection(includeSources)), includeSources)
 	}
-	result.RequestsByDay = cloneStringIntMap(s.requestsByDay)
-	result.RequestsByHour = cloneHourIntMap(s.requestsByHour)
-	result.TokensByDay = cloneStringIntMap(s.tokensByDay)
-	result.TokensByHour = cloneHourIntMap(s.tokensByHour)
+	result.RequestsByDay = cloneStringIntMap(s.window.timeline.requestsByDay)
+	result.RequestsByHour = cloneHourIntMap(s.window.timeline.requestsByHour)
+	result.TokensByDay = cloneStringIntMap(s.window.timeline.tokensByDay)
+	result.TokensByHour = cloneHourIntMap(s.window.timeline.tokensByHour)
 	s.addArchiveCalendarLocked(&result, TimeRange{})
 	return result
 }
@@ -177,31 +177,31 @@ func (s *RequestStatistics) summaryForRange(timeRange TimeRange, includeSources 
 	s.flushPending()
 
 	s.lockAggregatesForRead(time.Now().UTC())
-	result = summarySnapshotFromAggregate(s.changeCount, s.aggregateProjectedRangeLocked(timeRange, summaryAggregateProjection(includeSources)), includeSources)
-	s.fillLegacyRangeMapsLocked(&result, timeRange)
+	result = summarySnapshotFromAggregate(s.history.version, s.aggregateProjectedRangeLocked(timeRange, summaryAggregateProjection(includeSources)), includeSources)
+	s.window.fillLegacyRangeMapsLocked(&result, timeRange)
 	s.addArchiveCalendarLocked(&result, timeRange)
 	s.mu.RUnlock()
 	return result
 }
 
-func (s *RequestStatistics) fillLegacyRangeMapsLocked(result *SummarySnapshot, timeRange TimeRange) {
-	if result == nil || s.oldestAt.IsZero() || s.newestAt.IsZero() {
+func (s *retainedWindow) fillLegacyRangeMapsLocked(result *SummarySnapshot, timeRange TimeRange) {
+	if result == nil || s.timeline.oldestAt.IsZero() || s.timeline.newestAt.IsZero() {
 		return
 	}
-	if (timeRange.From.IsZero() || !timeRange.From.After(s.oldestAt)) &&
-		(timeRange.To.IsZero() || timeRange.To.After(s.newestAt)) {
-		result.RequestsByDay = cloneStringIntMap(s.requestsByDay)
-		result.RequestsByHour = cloneHourIntMap(s.requestsByHour)
-		result.TokensByDay = cloneStringIntMap(s.tokensByDay)
-		result.TokensByHour = cloneHourIntMap(s.tokensByHour)
+	if (timeRange.From.IsZero() || !timeRange.From.After(s.timeline.oldestAt)) &&
+		(timeRange.To.IsZero() || timeRange.To.After(s.timeline.newestAt)) {
+		result.RequestsByDay = cloneStringIntMap(s.timeline.requestsByDay)
+		result.RequestsByHour = cloneHourIntMap(s.timeline.requestsByHour)
+		result.TokensByDay = cloneStringIntMap(s.timeline.tokensByDay)
+		result.TokensByHour = cloneHourIntMap(s.timeline.tokensByHour)
 		return
 	}
-	effective := clampUsageRangeToBounds(timeRange, s.oldestAt, s.newestAt)
+	effective := clampUsageRangeToBounds(timeRange, s.timeline.oldestAt, s.timeline.newestAt)
 	if effective.From.IsZero() || effective.To.IsZero() || !effective.From.Before(effective.To) {
 		return
 	}
 	var partial bool
-	for key, stats := range s.legacyHourBuckets {
+	for key, stats := range s.timeline.legacyHours {
 		if stats == nil {
 			continue
 		}
@@ -330,14 +330,14 @@ func summarySnapshotFromAggregate(version uint64, aggregate *usageAggregateBucke
 }
 
 func (s *RequestStatistics) summaryAllTimeLocked(includeSources bool) SummarySnapshot {
-	result := newSummarySnapshot(s.changeCount)
-	result.TotalRequests = s.totalRequests
-	result.SuccessCount = s.successCount
-	result.FailureCount = s.failureCount
-	result.TotalTokens = s.totalTokens
-	result.Tokens = s.tokens
+	result := newSummarySnapshot(s.history.version)
+	result.TotalRequests = s.window.totalRequests
+	result.SuccessCount = s.window.successCount
+	result.FailureCount = s.window.failureCount
+	result.TotalTokens = s.window.totalTokens
+	result.Tokens = s.window.tokens
 	var totals performanceTotals
-	for apiName, stats := range s.apis {
+	for apiName, stats := range s.window.apis {
 		if stats == nil {
 			continue
 		}
@@ -369,13 +369,13 @@ func (s *RequestStatistics) summaryAllTimeLocked(includeSources bool) SummarySna
 		result.APIs[apiName] = apiSnapshot
 	}
 	result.Performance = totals.summary()
-	for modelName, stats := range s.models {
+	for modelName, stats := range s.window.models {
 		if stats != nil {
 			result.Models[modelName] = modelSummarySnapshotFromAggregate(stats)
 		}
 	}
 	if includeSources {
-		for source, stats := range s.sources {
+		for source, stats := range s.window.sources {
 			if stats != nil {
 				result.Sources[source] = modelSummarySnapshotFromAggregate(stats)
 			}

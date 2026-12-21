@@ -13,50 +13,11 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher/synthesizer"
 )
 
-// persist saves the current in-memory config to disk.
-func (h *Handler) persist(c *gin.Context) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.persistLocked(c)
-}
-
 // persistLocked saves the current in-memory config to disk.
-// It expects the caller to hold h.mu.
+// It expects the caller to hold h.settings.mu.
 func (h *Handler) persistLocked(c *gin.Context) bool {
-	if errMeta := h.cfg.ValidateMetaKeys(); errMeta != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errMeta.Error()})
-		return false
-	}
-	if errKeys := h.cfg.ValidateXAIKeys(); errKeys != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errKeys.Error()})
-		return false
-	}
-	if errNetwork := h.cfg.ValidateNetwork(); errNetwork != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errNetwork.Error()})
-		return false
-	}
-	if errWeight := h.cfg.ValidateCredentialWeights(); errWeight != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errWeight.Error()})
-		return false
-	}
-	if errRetry := h.cfg.ValidateCredentialRequestRetries(); errRetry != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errRetry.Error()})
-		return false
-	}
-	if errRules := h.cfg.ValidateRequestScopedErrorRules(); errRules != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errRules.Error()})
-		return false
-	}
-	if errModels := h.cfg.ValidateModelContextLengths(); errModels != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errModels.Error()})
-		return false
-	}
-	if errThinking := h.cfg.ValidateModelThinking(); errThinking != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errThinking.Error()})
-		return false
-	}
-	if errModalities := h.cfg.ValidateModelInputModalities(); errModalities != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errModalities.Error()})
+	if err := validateConfigDraft(h.settings.draft); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return false
 	}
 	return h.persistConfigDraftLocked(c, nil)
@@ -66,17 +27,17 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 // another snapshot owns the draft, the HTTP error is final and callers must
 // not write any of their previous field values into that newer snapshot.
 func (h *Handler) persistConfigDraftLocked(c *gin.Context, rename *configPoolRename) bool {
-	before := h.configSnapshot.Load()
-	previousBody, previousExisted, errPreviousBody := h.readPersistedConfigBodyLocked()
+	before := h.settings.published.Load()
+	previousBody, previousExisted, errPreviousBody := h.settings.readPersistedConfigBodyLocked()
 	if errPreviousBody != nil {
 		configReadFailure(c, errPreviousBody)
 		return false
 	}
 	if !configSourceUnchanged(c, previousBody, previousExisted, before) {
-		h.resetConfigDraftLocked()
+		h.settings.resetConfigDraftLocked()
 		return false
 	}
-	candidate, errCandidate := config.Clone(h.cfg)
+	candidate, errCandidate := config.Clone(h.settings.draft)
 	if errCandidate != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to snapshot runtime configuration"})
 		return false
@@ -118,24 +79,24 @@ func (h *Handler) persistConfigDraftLocked(c *gin.Context, rename *configPoolRen
 		return false
 	}
 	// Preserve comments when writing.
-	if !h.saveConfigDraftLocked(c, candidate, previousBody) {
+	if !h.settings.saveConfigDraftLocked(c, candidate, previousBody) {
 		return false
 	}
 	savedTag := candidate.SourceETag
 	publishedCandidate.SourceETag = savedTag
 	localCandidate.SourceETag = savedTag
 
-	// Release the handler lock before any runtime callback, including
+	// Release the draft lock before any runtime callback, including
 	// proxy binding migration and compensation.
 	save := configPublication{
 		before: before, fallback: previousCfg, source: previousBody,
 		published: publishedCandidate, editable: localCandidate, rename: rename,
 	}
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 	result, ok := h.applyConfigSave(c, candidate, save)
-	h.mu.Lock()
+	h.settings.mu.Lock()
 	if !ok {
-		return h.configSnapshot.Load() != before
+		return h.settings.published.Load() != before
 	}
 	response := gin.H{"status": "ok", "applied": result.Applied}
 	if savedTag != "" && strings.HasSuffix(c.FullPath(), "/routing/credentials") {
@@ -164,7 +125,7 @@ func (h *Handler) applyRuntimeConfig(ctx context.Context, candidate *config.Conf
 	applier := h.runtimeConfigApplier
 	proxyPoolManager := h.proxyPoolManager
 	authManager := h.authManager
-	mutationTasks := h.chatGPTWebMutationTasks
+	mutationTasks := h.tasks.ready().mutations
 	h.mu.Unlock()
 	if applier != nil {
 		return applier(ctx, candidate)
@@ -183,11 +144,11 @@ func (h *Handler) applyRuntimeConfig(ctx context.Context, candidate *config.Conf
 	return config.RuntimeApplyResult{Applied: true}, nil
 }
 
-func (h *Handler) readPersistedConfigBodyLocked() ([]byte, bool, error) {
-	if h == nil {
+func (store *configurationStore) readPersistedConfigBodyLocked() ([]byte, bool, error) {
+	if store == nil {
 		return nil, false, nil
 	}
-	body, errRead := config.ReadConfigFile(h.configFilePath)
+	body, errRead := config.ReadConfigFile(store.path)
 	if errRead == nil {
 		return body, true, nil
 	}
@@ -197,69 +158,55 @@ func (h *Handler) readPersistedConfigBodyLocked() ([]byte, bool, error) {
 	return nil, false, errRead
 }
 
-func (h *Handler) restorePersistedConfigFileLocked(previousBody []byte, previousExisted bool) error {
-	if h == nil {
+func (store *configurationStore) restorePersistedConfigFileLocked(previousBody []byte, previousExisted bool) error {
+	if store == nil {
 		return nil
 	}
 	// Legacy rollback callers must still own an identified draft. Never
 	// turn the latest bytes on disk into an unconditional undo operation.
-	if h.cfg == nil || h.cfg.SourceETag == "" {
+	if store.draft == nil || store.draft.SourceETag == "" {
 		return config.ErrConfigSourceChanged
 	}
 	if !previousExisted {
 		previousBody = nil
 	}
-	return h.restoreConfigSource(configPublication{source: previousBody, published: h.cfg})
+	return store.restoreConfigSource(configPublication{source: previousBody, published: store.draft})
 }
 
-// Helper methods for simple types
-func (h *Handler) updateBoolField(c *gin.Context, set func(bool)) {
+// Decode before taking the lock. The setter only sees the draft belonging
+// to this edit, never a pointer captured before another reload.
+func writeScalar[T bool | int | string](h *Handler, c *gin.Context, set func(*config.Config, T)) {
 	var body struct {
-		Value *bool `json:"value"`
+		Value *T `json:"value"`
 	}
 	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	set(*body.Value)
-	h.persistLocked(c)
+	h.editDraft(c, func(draft *config.Config) string {
+		set(draft, *body.Value)
+		return ""
+	})
 }
 
-func (h *Handler) updateIntField(c *gin.Context, set func(int)) {
-	h.updateIntFieldNormalized(c, nil, set)
-}
-
-func (h *Handler) updateIntFieldNormalized(c *gin.Context, normalize func(int) int, set func(int)) {
-	var body struct {
-		Value *int `json:"value"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+// The write token serializes management edits. The draft lock also excludes
+// SetConfig, including hot reloads initiated outside the HTTP middleware.
+func (h *Handler) editDraft(c *gin.Context, edit func(*config.Config) string) {
+	release, ok := h.beginConfigWrite(c)
+	if !ok {
 		return
 	}
-	value := *body.Value
-	if normalize != nil {
-		value = normalize(value)
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	set(value)
-	h.persistLocked(c)
-}
-
-func (h *Handler) updateStringField(c *gin.Context, set func(string)) {
-	var body struct {
-		Value *string `json:"value"`
-	}
-	if err := c.ShouldBindJSON(&body); err != nil || body.Value == nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+	defer release()
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if h.settings.draft == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	set(*body.Value)
+	if missing := edit(h.settings.draft); missing != "" {
+		c.JSON(http.StatusNotFound, gin.H{"error": missing})
+		return
+	}
 	h.persistLocked(c)
 }
 
@@ -268,6 +215,20 @@ func (h *Handler) updateStringField(c *gin.Context, set func(string)) {
 func (h *Handler) SavedTrustedProxies() []string {
 	if cfg := h.currentConfig(); cfg != nil {
 		return slices.Clone(cfg.TrustedProxies)
+	}
+	return nil
+}
+
+func validateConfigDraft(cfg *config.Config) error {
+	for _, check := range []func() error{
+		cfg.ValidateMetaKeys, cfg.ValidateXAIKeys, cfg.ValidateNetwork,
+		cfg.ValidateCredentialWeights, cfg.ValidateCredentialRequestRetries,
+		cfg.ValidateRequestScopedErrorRules, cfg.ValidateModelContextLengths,
+		cfg.ValidateModelThinking, cfg.ValidateModelInputModalities,
+	} {
+		if err := check(); err != nil {
+			return err
+		}
 	}
 	return nil
 }

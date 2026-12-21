@@ -20,7 +20,7 @@ func TestIndexRebuildUsesRuntimeOwnerForReusedID(t *testing.T) {
 	live := &Auth{ID: "shared", Provider: "codex", Index: "new-index", Status: StatusActive}
 	m.mu.Lock()
 	m.replaceAuthsLocked(map[string]*Auth{"shared": live}, []*Auth{persisted}, true)
-	owners := len(m.indexes.relations.identityOwners["email:old@example.invalid"])
+	owners := len(m.credentials.indexes.relations.identityOwners["email:old@example.invalid"])
 	m.mu.Unlock()
 	if owners != 0 {
 		t.Fatal("the persisted email still belongs to the replacement runtime credential")
@@ -59,11 +59,11 @@ func TestImageScheduleHonorsNestedSessionCleanupDuringIndexRebuild(t *testing.T)
 			m.rebuildAuthIndexesLocked(nil, true)
 			m.mu.Unlock()
 			m.endSessionCleanup(a.ID)
-			if requests := m.claimDueChatGPTWebImageQuotaChecks(time.Now(), selector); len(requests) != 0 {
+			if requests := m.editCredentials().claimDueChatGPTWebImageQuotaChecks(time.Now(), selector); len(requests) != 0 {
 				t.Fatal("a credential being cleaned up was requeued by the index rebuild")
 			}
 			m.endSessionCleanup(a.ID)
-			if requests := m.claimDueChatGPTWebImageQuotaChecks(time.Now(), selector); len(requests) != 1 || requests[0].ID != a.ID {
+			if requests := m.editCredentials().claimDueChatGPTWebImageQuotaChecks(time.Now(), selector); len(requests) != 1 || requests[0].ID != a.ID {
 				t.Fatal("the current installation was not rescheduled after the final cleanup")
 			}
 		})
@@ -91,14 +91,14 @@ func TestCredentialIndexesIncrementalAndRebuiltAgree(t *testing.T) {
 	defer m.mu.Unlock()
 	cfg := &config.Config{AuthDir: root}
 	m.runtimeConfig.Store(cfg)
-	m.rebuildBackingPathIndexLocked(cfg)
+	m.credentials.rebuildBackingPathIndexLocked(cfg)
 	for i := range 180 {
 		id := fmt.Sprintf("id-%02d", rng.IntN(12))
 		switch {
 		case i%17 == 0:
 			cfg = &config.Config{AuthDir: filepath.Join(root, id)}
 			m.runtimeConfig.Store(cfg)
-			m.rebuildBackingPathIndexLocked(cfg)
+			m.credentials.rebuildBackingPathIndexLocked(cfg)
 		case i%4 == 0:
 			m.removeAuthLocked(id)
 		default:
@@ -113,10 +113,10 @@ func TestCredentialIndexesIncrementalAndRebuiltAgree(t *testing.T) {
 			}
 			m.installAuthLocked(id, a)
 		}
-		next := buildManagerAuthIndexState(m.auths, nil, false, cfg)
+		next := buildManagerAuthIndexState(m.credentials.records, nil, false, cfg)
 		// Revisions and pending route rechecks track publication history.
 		// Compare only the materialized views, including reverse lookups.
-		current := m.indexes
+		current := m.credentials.indexes
 		for name, views := range map[string][2]any{
 			"files": {current.files, next.files}, "providers": {current.providers, next.providers},
 			"auth-index": {current.byIndex, next.byIndex}, "auth-id": {current.byID, next.byID},

@@ -17,7 +17,7 @@ func legacyFailureSummary(s *RequestStatistics, query FailureSummaryQuery) Failu
 	codes, stages, models, sources, hours := map[string]int64{}, map[string]int64{}, map[string]int64{}, map[string]int64{}, map[string]int64{}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for api, a := range s.apis {
+	for api, a := range s.window.apis {
 		if query.API != "" && api != query.API {
 			continue
 		}
@@ -85,7 +85,7 @@ func TestUsageFailureQueryCancelsDimensionMergeAndSort(t *testing.T) {
 
 func assertFailureQueryParity(t *testing.T, s *RequestStatistics) {
 	t.Helper()
-	for _, q := range []FailureSummaryQuery{{}, {API: "api-1"}, {Model: "model-1"}, {Source: "source-1"}, {TimeRange: TimeRange{From: s.oldestAt.Add(time.Millisecond), To: s.newestAt}}, {API: "api-1", Model: "model-1", TimeRange: TimeRange{From: s.oldestAt, To: s.oldestAt.Add(time.Second)}}} {
+	for _, q := range []FailureSummaryQuery{{}, {API: "api-1"}, {Model: "model-1"}, {Source: "source-1"}, {TimeRange: TimeRange{From: s.window.timeline.oldestAt.Add(time.Millisecond), To: s.window.timeline.newestAt}}, {API: "api-1", Model: "model-1", TimeRange: TimeRange{From: s.window.timeline.oldestAt, To: s.window.timeline.oldestAt.Add(time.Second)}}} {
 		got := s.FailureSummary(q)
 		got.AsOf = time.Time{}
 		if want := legacyFailureSummary(s, q); !reflect.DeepEqual(got, want) {
@@ -104,7 +104,7 @@ func TestUsageFailureBucketsAndCacheFollowHistoryMutations(t *testing.T) {
 	assertFailureQueryParity(t, s)
 	s.PruneOldest(50)
 	assertFailureQueryParity(t, s)
-	s.PruneBefore(s.oldestAt.Add(time.Second))
+	s.PruneBefore(s.window.timeline.oldestAt.Add(time.Second))
 	assertFailureQueryParity(t, s)
 	s.Clear()
 	assertFailureQueryParity(t, s)
@@ -114,11 +114,11 @@ func TestUsageFailureBucketsAndCacheFollowHistoryMutations(t *testing.T) {
 	}
 	assertFailureQueryParity(t, s)
 	for i := 0; i < 100; i++ {
-		s.FailureSummary(FailureSummaryQuery{TimeRange: TimeRange{From: s.oldestAt.Add(time.Duration(i) * time.Millisecond)}})
+		s.FailureSummary(FailureSummaryQuery{TimeRange: TimeRange{From: s.window.timeline.oldestAt.Add(time.Duration(i) * time.Millisecond)}})
 	}
-	s.failureQueries.mu.Lock()
-	defer s.failureQueries.mu.Unlock()
-	if len(s.failureQueries.entries) > usageFailureQueryCacheLimit {
+	s.queries.failures.mu.Lock()
+	defer s.queries.failures.mu.Unlock()
+	if len(s.queries.failures.entries) > usageFailureQueryCacheLimit {
 		t.Fatal("unbounded cache")
 	}
 }
@@ -173,22 +173,22 @@ func (c *cancelQueryAfterChecks) Err() error {
 func TestUsageIndexCancellationPreservesEveryRecord(t *testing.T) {
 	s := queryPerformanceFixture(5000)
 	s.mu.Lock()
-	slices.Reverse(s.detailIndex)
-	s.detailIndexDirty = true
-	s.detailIndexSorted = 0
+	slices.Reverse(s.window.index.byTime)
+	s.window.index.dirty = true
+	s.window.index.sorted = 0
 	ctx := &cancelQueryAfterChecks{Context: context.Background()}
 	ctx.remaining.Store(9)
-	if err := s.sortDetailIndexContextLocked(ctx); !errors.Is(err, context.Canceled) {
+	if err := s.window.index.sortContextLocked(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("error=%v", err)
 	}
 	seen := map[uint64]bool{}
-	for _, ref := range s.detailIndex {
+	for _, ref := range s.window.index.byTime {
 		if seen[ref.ID] {
 			t.Fatal("duplicate index ID")
 		}
 		seen[ref.ID] = true
 	}
-	if len(seen) != len(s.detailLocations) {
+	if len(seen) != len(s.window.index.locations) {
 		t.Fatal("record lost during canceled merge")
 	}
 	s.mu.Unlock()

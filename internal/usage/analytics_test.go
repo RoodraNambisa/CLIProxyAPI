@@ -34,7 +34,7 @@ func TestHealthFiltersAndGroupsAuthIndexes(t *testing.T) {
 	recordAggregateTestUsage(stats, base.Add(time.Minute), "api-a", "model-a", "auth-a", "source-a", 10, false)
 	recordAggregateTestUsage(stats, base.Add(2*time.Minute), "api-a", "model-a", "auth-b", "source-b", 20, true)
 	stats.mu.Lock()
-	stats.detailIndex = nil
+	stats.window.index.byTime = nil
 	stats.mu.Unlock()
 
 	result := stats.healthAt(HealthQuery{

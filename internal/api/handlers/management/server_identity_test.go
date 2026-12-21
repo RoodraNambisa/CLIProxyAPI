@@ -40,7 +40,7 @@ func TestServerIdentityConcurrentCreationAndReload(t *testing.T) {
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	for index := range all {
-		h := &Handler{configFilePath: path}
+		h := &Handler{settings: configurationStore{path: path}}
 		all[index] = h
 		for range 4 {
 			wg.Go(func() { <-start; results <- h.activeServerIdentity() })
@@ -98,7 +98,7 @@ func TestServerIdentityRefusesCorruptOrUnsafeRecords(t *testing.T) {
 		if errWrite := os.WriteFile(record, []byte(value), 0o600); errWrite != nil {
 			t.Fatal(errWrite)
 		}
-		h := &Handler{configFilePath: filepath.Join(dir, "config.yaml")}
+		h := &Handler{settings: configurationStore{path: filepath.Join(dir, "config.yaml")}}
 		checkServerIdentity(t, h.activeServerIdentity(), false)
 		if raw, errRead := os.ReadFile(record); errRead != nil || string(raw) != value {
 			t.Fatal("overwrote corrupt identity", errRead)
@@ -182,7 +182,7 @@ func TestServerIdentityAuthorizedSnapshotAndPrecondition(t *testing.T) {
 	}
 	cfg := &config.Config{}
 	cfg.RemoteManagement.SecretKey = string(hash)
-	h := &Handler{cfg: cfg, configFilePath: filepath.Join(dir, "cfg.yaml"), envSecret: "fixture-env", localPassword: "fixture-local", failedAttempts: map[string]*attemptInfo{}}
+	h := &Handler{settings: configurationStore{draft: cfg, path: filepath.Join(dir, "cfg.yaml")}, access: managementAccess{envSecret: "fixture-env", localPassword: "fixture-local", failed: map[string]*attemptInfo{}}}
 	engine := gin.New()
 	g := engine.Group("/console/v0/management", h.Middleware())
 	g.GET("/server/server-id", h.GetServerID)
@@ -310,7 +310,7 @@ func TestServerIdentityConcurrentProcesses(t *testing.T) {
 }
 
 func TestServerIdentityTemporarySnapshot(t *testing.T) {
-	h := &Handler{cfg: &config.Config{}, envSecret: "temporary-fixture"}
+	h := &Handler{settings: configurationStore{draft: &config.Config{}}, access: managementAccess{envSecret: "temporary-fixture"}}
 	engine := gin.New()
 	engine.GET("/v0/management/server/server-id", h.Middleware(), h.GetServerID)
 	for range 2 {

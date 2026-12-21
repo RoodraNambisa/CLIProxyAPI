@@ -241,7 +241,7 @@ func (m *Manager) clearRefreshPendingJob(job authRefreshJob) {
 		return
 	}
 	m.mu.Lock()
-	cleared := clearRefreshPendingMarker(m.auths[job.authID], job.pendingUntil)
+	cleared := clearRefreshPendingMarker(m.credentials.get(job.authID), job.pendingUntil)
 	m.mu.Unlock()
 	if cleared {
 		m.queueRefreshReschedule(job.authID)

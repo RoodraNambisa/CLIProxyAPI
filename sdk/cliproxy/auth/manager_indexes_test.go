@@ -1038,7 +1038,7 @@ func assertManagerAuthIndexesConsistent(t *testing.T, manager *Manager) {
 	expectedIdentityKeys := make(map[string][]string)
 	expectedManagementCatalog := make(map[string]*Auth)
 	expectedUsageCatalog := make(map[string]UsageAuthInfo)
-	for id, auth := range manager.auths {
+	for id, auth := range manager.credentials.records {
 		if index := strings.TrimSpace(auth.Index); index != "" {
 			expectedAuthIndexes[id] = index
 			addIDToDependencySet(expectedIDsByIndex, index, id)
@@ -1092,10 +1092,10 @@ func assertManagerAuthIndexesConsistent(t *testing.T, manager *Manager) {
 				ids[id] = struct{}{}
 			}
 		}
-		if _, scheduled := chatGPTWebImageQuotaRefreshDueAt(auth, time.Now()); scheduled && !manager.sessionCleanupPendingLocked(id) {
+		if _, scheduled := chatGPTWebImageQuotaRefreshDueAt(auth, time.Now()); scheduled && !manager.credentials.sessionCleanupPendingLocked(id) {
 			expectedQuotaChecks[id] = auth.RuntimeInstanceID()
 		}
-		if chatGPTWebImageMayBeBlocked(auth, time.Now()) && !manager.sessionCleanupPendingLocked(id) {
+		if chatGPTWebImageMayBeBlocked(auth, time.Now()) && !manager.credentials.sessionCleanupPendingLocked(id) {
 			expectedImageBlockedIDs[id] = auth.RuntimeInstanceID()
 		}
 		if key := authBackingPathKey(auth, manager.currentConfig()); key != "" {
@@ -1117,71 +1117,71 @@ func assertManagerAuthIndexesConsistent(t *testing.T, manager *Manager) {
 		expectedManagementCatalog[id] = managementAuthCatalogSummary(auth, planType)
 		expectedUsageCatalog[id] = usageAuthInfoLocked(auth, strings.TrimSpace(auth.Index))
 	}
-	if !reflect.DeepEqual(manager.indexes.files.byPath, expectedPaths) || !reflect.DeepEqual(manager.indexes.files.pathByID, expectedByID) {
-		t.Fatalf("backing path index is inconsistent: paths=%v byID=%v", manager.indexes.files.byPath, manager.indexes.files.pathByID)
+	if !reflect.DeepEqual(manager.credentials.indexes.files.byPath, expectedPaths) || !reflect.DeepEqual(manager.credentials.indexes.files.pathByID, expectedByID) {
+		t.Fatalf("backing path index is inconsistent: paths=%v byID=%v", manager.credentials.indexes.files.byPath, manager.credentials.indexes.files.pathByID)
 	}
 	actualProviderByID := map[string]string{}
-	for id, entry := range manager.indexes.providers.entries {
+	for id, entry := range manager.credentials.indexes.providers.entries {
 		actualProviderByID[id] = entry.provider
 	}
-	if !reflect.DeepEqual(manager.indexes.providers.ids, expectedProviders) || !reflect.DeepEqual(actualProviderByID, expectedProviderByID) {
-		t.Fatalf("provider index is inconsistent: providers=%v byID=%v", manager.indexes.providers.ids, actualProviderByID)
+	if !reflect.DeepEqual(manager.credentials.indexes.providers.ids, expectedProviders) || !reflect.DeepEqual(actualProviderByID, expectedProviderByID) {
+		t.Fatalf("provider index is inconsistent: providers=%v byID=%v", manager.credentials.indexes.providers.ids, actualProviderByID)
 	}
-	if !reflect.DeepEqual(manager.indexes.providers.prefixed, expectedProviderPrefixed) {
-		t.Fatalf("provider prefix index is inconsistent: got=%v want=%v", manager.indexes.providers.prefixed, expectedProviderPrefixed)
+	if !reflect.DeepEqual(manager.credentials.indexes.providers.prefixed, expectedProviderPrefixed) {
+		t.Fatalf("provider prefix index is inconsistent: got=%v want=%v", manager.credentials.indexes.providers.prefixed, expectedProviderPrefixed)
 	}
-	if !reflect.DeepEqual(manager.indexes.providers.entries, expectedProviderRetryByID) ||
-		!reflect.DeepEqual(manager.indexes.providers.retries, expectedProviderRetryAggregates) {
-		t.Fatalf("provider retry indexes are inconsistent: byID=%v aggregates=%v", manager.indexes.providers.entries, manager.indexes.providers.retries)
+	if !reflect.DeepEqual(manager.credentials.indexes.providers.entries, expectedProviderRetryByID) ||
+		!reflect.DeepEqual(manager.credentials.indexes.providers.retries, expectedProviderRetryAggregates) {
+		t.Fatalf("provider retry indexes are inconsistent: byID=%v aggregates=%v", manager.credentials.indexes.providers.entries, manager.credentials.indexes.providers.retries)
 	}
-	if !reflect.DeepEqual(manager.indexes.images.blocked, expectedImageBlockedIDs) {
-		t.Fatalf("image blocked index is inconsistent: got=%v want=%v", manager.indexes.images.blocked, expectedImageBlockedIDs)
+	if !reflect.DeepEqual(manager.credentials.indexes.images.blocked, expectedImageBlockedIDs) {
+		t.Fatalf("image blocked index is inconsistent: got=%v want=%v", manager.credentials.indexes.images.blocked, expectedImageBlockedIDs)
 	}
-	if len(manager.indexes.images.checks) != len(expectedQuotaChecks) {
-		t.Fatalf("image quota schedule size = %d, want %d", len(manager.indexes.images.checks), len(expectedQuotaChecks))
+	if len(manager.credentials.indexes.images.checks) != len(expectedQuotaChecks) {
+		t.Fatalf("image quota schedule size = %d, want %d", len(manager.credentials.indexes.images.checks), len(expectedQuotaChecks))
 	}
 	for id, instanceID := range expectedQuotaChecks {
-		check, ok := manager.indexes.images.checks[id]
+		check, ok := manager.credentials.indexes.images.checks[id]
 		if !ok || check.instanceID != instanceID {
 			t.Fatalf("image quota schedule for %q = %+v, %t; want instance %q", id, check, ok, instanceID)
 		}
 	}
-	if !reflect.DeepEqual(manager.indexes.byID, expectedAuthIndexes) {
-		t.Fatalf("auth index map is inconsistent: got=%v want=%v", manager.indexes.byID, expectedAuthIndexes)
+	if !reflect.DeepEqual(manager.credentials.indexes.byID, expectedAuthIndexes) {
+		t.Fatalf("auth index map is inconsistent: got=%v want=%v", manager.credentials.indexes.byID, expectedAuthIndexes)
 	}
-	if !reflect.DeepEqual(manager.indexes.byIndex, expectedIDsByIndex) {
-		t.Fatalf("reverse auth index is inconsistent: got=%v want=%v", manager.indexes.byIndex, expectedIDsByIndex)
+	if !reflect.DeepEqual(manager.credentials.indexes.byIndex, expectedIDsByIndex) {
+		t.Fatalf("reverse auth index is inconsistent: got=%v want=%v", manager.credentials.indexes.byIndex, expectedIDsByIndex)
 	}
-	if !reflect.DeepEqual(manager.indexes.files.byName, expectedManagedFiles) || !reflect.DeepEqual(manager.indexes.files.namesByID, expectedManagedKeysByID) {
-		t.Fatalf("managed filename index is inconsistent: files=%v keys=%v", manager.indexes.files.byName, manager.indexes.files.namesByID)
+	if !reflect.DeepEqual(manager.credentials.indexes.files.byName, expectedManagedFiles) || !reflect.DeepEqual(manager.credentials.indexes.files.namesByID, expectedManagedKeysByID) {
+		t.Fatalf("managed filename index is inconsistent: files=%v keys=%v", manager.credentials.indexes.files.byName, manager.credentials.indexes.files.namesByID)
 	}
-	if !reflect.DeepEqual(manager.indexes.plans, expectedPlanTypes) {
-		t.Fatalf("auth plan type map is inconsistent: got=%v want=%v", manager.indexes.plans, expectedPlanTypes)
+	if !reflect.DeepEqual(manager.credentials.indexes.plans, expectedPlanTypes) {
+		t.Fatalf("auth plan type map is inconsistent: got=%v want=%v", manager.credentials.indexes.plans, expectedPlanTypes)
 	}
-	if !reflect.DeepEqual(manager.indexes.management, expectedManagementCatalog) {
-		t.Fatalf("management catalog is inconsistent: got=%v want=%v", manager.indexes.management, expectedManagementCatalog)
+	if !reflect.DeepEqual(manager.credentials.indexes.management, expectedManagementCatalog) {
+		t.Fatalf("management catalog is inconsistent: got=%v want=%v", manager.credentials.indexes.management, expectedManagementCatalog)
 	}
-	if !reflect.DeepEqual(manager.indexes.usage, expectedUsageCatalog) {
-		t.Fatalf("usage catalog is inconsistent: got=%v want=%v", manager.indexes.usage, expectedUsageCatalog)
+	if !reflect.DeepEqual(manager.credentials.indexes.usage, expectedUsageCatalog) {
+		t.Fatalf("usage catalog is inconsistent: got=%v want=%v", manager.credentials.indexes.usage, expectedUsageCatalog)
 	}
 	for id, auth := range expectedDependencies {
-		indexed := manager.indexes.relations.records[id]
+		indexed := manager.credentials.indexes.relations.records[id]
 		if indexed == nil || indexed.Provider != auth.Provider || ChatGPTWebCredentialUID(indexed) != ChatGPTWebCredentialUID(auth) || ChatGPTWebLinkedSourceUID(indexed) != ChatGPTWebLinkedSourceUID(auth) {
 			t.Fatalf("dependency index entry %q = %#v, want %#v", id, indexed, auth)
 		}
 	}
-	for id := range manager.indexes.relations.records {
-		if manager.auths[id] != nil && expectedDependencies[id] == nil {
+	for id := range manager.credentials.indexes.relations.records {
+		if manager.credentials.records[id] != nil && expectedDependencies[id] == nil {
 			t.Fatalf("unexpected runtime dependency index entry %q", id)
 		}
 	}
 	for id, keys := range expectedIdentityKeys {
-		if !reflect.DeepEqual(manager.indexes.relations.identityKeys[id], keys) {
-			t.Fatalf("identity keys for %q = %v, want %v", id, manager.indexes.relations.identityKeys[id], keys)
+		if !reflect.DeepEqual(manager.credentials.indexes.relations.identityKeys[id], keys) {
+			t.Fatalf("identity keys for %q = %v, want %v", id, manager.credentials.indexes.relations.identityKeys[id], keys)
 		}
 	}
-	for id := range manager.indexes.relations.identityKeys {
-		if expectedIdentityKeys[id] == nil && manager.indexes.relations.persisted[id] == nil {
+	for id := range manager.credentials.indexes.relations.identityKeys {
+		if expectedIdentityKeys[id] == nil && manager.credentials.indexes.relations.persisted[id] == nil {
 			t.Fatalf("unexpected identity index entry %q", id)
 		}
 	}

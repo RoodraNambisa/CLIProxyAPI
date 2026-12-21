@@ -31,7 +31,7 @@ func TestSubscriptionIndexOriginalOrderAndSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := &Manager{scheduler: newAuthScheduler(&RoundRobinSelector{})}
+	m := &Manager{scheduler: newAuthScheduler(defaultModelRegistry(), &RoundRobinSelector{})}
 	m.scheduler.setRoutingConfig(config.RoutingConfig{PriorityOverrides: overrides})
 	check := func(want RequestLimitSummary) {
 		t.Helper()
@@ -95,7 +95,7 @@ func TestSubscriptionIndexMatchesRawRules(t *testing.T) {
 }
 
 func TestSubscriptionIndexReusesRulesAndRestoresWindow(t *testing.T) {
-	s := newAuthScheduler(&RoundRobinSelector{})
+	s := newAuthScheduler(defaultModelRegistry(), &RoundRobinSelector{})
 	a := &Auth{ID: "sample", Provider: "codex", Attributes: map[string]string{"plan_type": "team"}}
 	makeRouting := func() config.RoutingConfig {
 		return config.RoutingConfig{PriorityOverrides: []config.RoutingPriorityOverride{
@@ -159,7 +159,7 @@ func TestSubscriptionIndexReusesRulesAndRestoresWindow(t *testing.T) {
 }
 
 func TestSubscriptionIndexConcurrentPublishAndRead(t *testing.T) {
-	s := newAuthScheduler(&RoundRobinSelector{})
+	s := newAuthScheduler(defaultModelRegistry(), &RoundRobinSelector{})
 	m := &Manager{scheduler: s}
 	a := &Auth{ID: "sample", Index: "other", Provider: "codex"}
 	left := config.RoutingConfig{PerAuthRequestWindowMinutes: 2, PriorityOverrides: []config.RoutingPriorityOverride{{
@@ -213,7 +213,7 @@ func TestSubscriptionIndexAllocationAndScopeSharing(t *testing.T) {
 		Credentials: []string{"first", "second", "third"}, Providers: []string{"codex", "other"},
 		PlanTypes: []string{"pro", "team", "custom-plan"}, PerAuthConcurrency: new(2),
 	}}
-	s := newAuthScheduler(&RoundRobinSelector{})
+	s := newAuthScheduler(defaultModelRegistry(), &RoundRobinSelector{})
 	s.setRoutingPriorityOverrides([]config.RoutingPriorityOverride{{SubscriptionOverrides: rules}})
 	keys := s.prioritySubscriptionRules[0].byCredential
 	if len(keys) != 3 || keys["first"] != keys["second"] || keys["first"] != keys["third"] {
@@ -239,7 +239,7 @@ func TestSubscriptionIndexAllocationAndScopeSharing(t *testing.T) {
 }
 
 func TestSubscriptionIndexLimitOnlyPublication(t *testing.T) {
-	s := newAuthScheduler(&RoundRobinSelector{})
+	s := newAuthScheduler(defaultModelRegistry(), &RoundRobinSelector{})
 	a := &Auth{ID: "a", Provider: "codex"}
 	rules := []config.RoutingSubscriptionOverride{
 		{Credentials: []string{"a", "b"}, PerAuthConcurrency: new(3)},
@@ -282,7 +282,7 @@ func TestSubscriptionIndexGenericScopeIntersectionAndOrder(t *testing.T) {
 		{Providers: []string{"third"}, PlanTypes: []string{"pro"}, PerAuthRequestLimit: new(2)},
 		{Providers: []string{"fourth", "codex"}, PlanTypes: []string{"plus"}, PerAuthRequestLimit: new(3)},
 	}
-	s := newAuthScheduler(&RoundRobinSelector{})
+	s := newAuthScheduler(defaultModelRegistry(), &RoundRobinSelector{})
 	m := &Manager{scheduler: s}
 	publish := func() {
 		s.setRoutingPriorityOverrides([]config.RoutingPriorityOverride{{SubscriptionOverrides: rules}})

@@ -53,9 +53,9 @@ func (files *credentialFiles) relocate(auths map[string]*Auth, cfg *internalconf
 	}
 }
 
-func (m *Manager) rebuildBackingPathIndexLocked(cfg *internalconfig.Config) {
-	m.indexes.files.relocate(m.auths, cfg)
-	m.authIndexRevision++
+func (d *credentialDirectory) rebuildBackingPathIndexLocked(cfg *internalconfig.Config) {
+	d.indexes.files.relocate(d.records, cfg)
+	d.revision++
 }
 
 func authBackingPathKey(auth *Auth, cfg *internalconfig.Config) string {
