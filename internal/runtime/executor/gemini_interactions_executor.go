@@ -90,7 +90,7 @@ func translateGeminiInteractionsRequestBody(ctx context.Context, cfg *config.Con
 	if opts.SourceFormat == "" || opts.SourceFormat == sdktranslator.FormatInteractions {
 		return bytes.Clone(payload), nil
 	}
-	return helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, cfg, opts.SourceFormat, sdktranslator.FormatInteractions, model, payload, stream, isCompat...)
+	return helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, cfg, opts.SourceFormat, sdktranslator.FormatInteractions, model, payload, stream, sdktranslator.RequestOptions{PreserveThinking: len(isCompat) > 0 && isCompat[0]})
 }
 
 func geminiInteractionsPayloadConfigSource(ctx context.Context, cfg *config.Config, model string, payload []byte, opts cliproxyexecutor.Options, stream bool, isCompat ...bool) ([]byte, error) {
@@ -119,7 +119,7 @@ func (e *GeminiExecutor) buildInteractionsBody(ctx context.Context, req cliproxy
 		body, _ = sjson.SetBytes(body, "model", targetName)
 	}
 
-	if _, bound := cliproxyauth.ResolvedAPIKeyModelInfo(req); bound {
+	if _, bound := cliproxyauth.ResolvedAPIKeyModelInfo(req); bound || cliproxyauth.ScopedModelInfo(req) != nil {
 		body, err = helps.ApplyRequestThinking(body, req, opts, opts.SourceFormat.String(), sdktranslator.FormatInteractions.String(), "gemini")
 	} else {
 		summary := helps.RequestSummaryConfig(body, req, opts, opts.SourceFormat.String(), sdktranslator.FormatInteractions.String())

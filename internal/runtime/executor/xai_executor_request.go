@@ -128,7 +128,7 @@ func (e *XAIExecutor) prepareResponsesRequestTo(ctx context.Context, auth *clipr
 	if caps.ThinkingKnown && caps.Thinking == nil {
 		body, _ = sjson.DeleteBytes(body, "reasoning.effort")
 	}
-	body = sanitizeXAIResponsesBody(body, baseModel, req)
+	body = sanitizeXAIResponsesBody(auth, body, baseModel, req)
 
 	sessionID, errSession := xaiResolveComposerSessionID(ctx, req, opts, baseModel)
 	if errSession != nil {

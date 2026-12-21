@@ -14,7 +14,6 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	antigravityclaude "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/antigravity/claude"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -274,7 +273,7 @@ func (e *AntigravityExecutor) resolveWebSearchGroundingURLs(ctx context.Context,
 }
 
 func prepareAntigravityWebSearchTranslationPayload(auth *cliproxyauth.Auth, model string, payload []byte) []byte {
-	supported := auth != nil && registry.GetGlobalRegistry().ClientSupportsWebSearch(auth.ID, model)
+	supported := auth != nil && auth.ModelCatalog().ClientSupportsWebSearch(auth.ID, model)
 	return antigravityclaude.WithAntigravityWebSearchCapability(payload, supported)
 }
 

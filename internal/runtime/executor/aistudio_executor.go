@@ -393,15 +393,16 @@ func (e *AIStudioExecutor) translateRequest(ctx context.Context, req cliproxyexe
 		originalPayloadSource = opts.OriginalRequest
 	}
 	originalPayload := originalPayloadSource
-	originalTranslated, err := helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, e.cfg, from, to, baseModel, originalPayload, stream)
+	translationOptions := helps.TranslationOptions(req)
+	originalTranslated, err := helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, e.cfg, from, to, baseModel, originalPayload, stream, translationOptions)
 	if err != nil {
 		return nil, translatedPayload{}, err
 	}
-	payload, err := helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, e.cfg, from, to, baseModel, req.Payload, stream)
+	payload, err := helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, e.cfg, from, to, baseModel, req.Payload, stream, translationOptions)
 	if err != nil {
 		return nil, translatedPayload{}, err
 	}
-	payload, err = helps.ApplyThinkingWithSourcePayload(payload, req.Payload, opts.OriginalRequest, req.Model, from.String(), to.String(), e.Identifier())
+	payload, err = helps.ApplyRequestThinking(payload, req, opts, from.String(), to.String(), e.Identifier())
 	if err != nil {
 		return nil, translatedPayload{}, err
 	}

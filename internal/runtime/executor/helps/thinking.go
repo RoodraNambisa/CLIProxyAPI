@@ -18,13 +18,6 @@ func RequestSummaryConfig(body []byte, req core.Request, opts core.Options, from
 	return translatedRequestSummaryConfig(body, req.Payload, original, req.Model, fromFormat, toFormat)
 }
 
-// ApplyThinkingWithSourcePayload retains visibility that could not be expressed
-// until the model-aware pass, while respecting normalized target fields.
-func ApplyThinkingWithSourcePayload(body, currentSource, originalSource []byte, model, fromFormat, toFormat, provider string) ([]byte, error) {
-	summary := translatedRequestSummaryConfig(body, currentSource, originalSource, model, fromFormat, toFormat)
-	return thinking.ApplyThinkingWithSummary(body, model, fromFormat, toFormat, provider, summary)
-}
-
 func translatedRequestSummaryConfig(body, currentSource, originalSource []byte, model, fromFormat, toFormat string) thinking.SummaryConfig {
 	from, to := sdktranslator.FromString(fromFormat), sdktranslator.FromString(toFormat)
 	fromFormat = strings.ToLower(strings.TrimSpace(fromFormat))

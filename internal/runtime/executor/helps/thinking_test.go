@@ -48,7 +48,7 @@ func TestThinkingSourceSummaryRespectsFinalTargetAndOriginalFallback(t *testing.
 		{"native default format", "", "openai", `{"reasoning_effort":"high"}`, `{"reasoning_effort":"high"}`, `{"reasoning_effort":"high"}`, "openrouter", "reasoning.exclude", "false"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out, err := helps.ApplyThinkingWithSourcePayload([]byte(tc.target), []byte(tc.current), []byte(tc.original), "source-summary-fixture", tc.from, tc.to, tc.provider)
+			out, err := helps.ApplyRequestThinking([]byte(tc.target), core.Request{Model: "source-summary-fixture", Payload: []byte(tc.current)}, core.Options{OriginalRequest: []byte(tc.original)}, tc.from, tc.to, tc.provider)
 			if err != nil || gjson.GetBytes(out, tc.path).Raw != tc.want {
 				t.Fatalf("unexpected final summary: %s; %v", out, err)
 			}
@@ -63,7 +63,7 @@ func TestThinkingSourceSummaryDoesNotMixMissingRoute(t *testing.T) {
 			t.Fatal("fixture requires a missing request conversion")
 		}
 		for _, current := range []string{`{}`, `{"reasoning":{"summary":"auto"}}`} {
-			out, err := helps.ApplyThinkingWithSourcePayload([]byte(current), []byte(current), []byte(`{"reasoning":{"summary":"auto"}}`), "source-summary-fixture", from.String(), to.String(), "gemini")
+			out, err := helps.ApplyRequestThinking([]byte(current), core.Request{Model: "source-summary-fixture", Payload: []byte(current)}, core.Options{OriginalRequest: []byte(`{"reasoning":{"summary":"auto"}}`)}, from.String(), to.String(), "gemini")
 			if err != nil || gjson.GetBytes(out, "generationConfig").Exists() {
 				t.Fatalf("fallback gained target summary fields: %s; %v", out, err)
 			}
@@ -72,7 +72,7 @@ func TestThinkingSourceSummaryDoesNotMixMissingRoute(t *testing.T) {
 }
 
 func TestThinkingSourceSummarySurvivesDeferredClaudeDisplay(t *testing.T) {
-	out, err := helps.ApplyThinkingWithSourcePayload([]byte(`{"thinking":{"type":"disabled"}}`), []byte(`{"reasoning":{"summary":null}}`), []byte(`{"reasoning":{"summary":null}}`), "source-summary-fixture(high)", "openai-response", "claude", "claude")
+	out, err := helps.ApplyRequestThinking([]byte(`{"thinking":{"type":"disabled"}}`), core.Request{Model: "source-summary-fixture(high)", Payload: []byte(`{"reasoning":{"summary":null}}`)}, core.Options{OriginalRequest: []byte(`{"reasoning":{"summary":null}}`)}, "openai-response", "claude", "claude")
 	if err != nil || gjson.GetBytes(out, "thinking.display").String() != "omitted" {
 		t.Fatalf("suffix lost unrepresentable hidden summary: %s; %v", out, err)
 	}

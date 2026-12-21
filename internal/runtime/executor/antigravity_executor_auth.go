@@ -109,9 +109,9 @@ func (e *AntigravityExecutor) CountTokens(ctx context.Context, auth *cliproxyaut
 	}
 
 	// Prepare payload once (doesn't depend on baseURL)
-	payload := sdktranslator.TranslateRequest(from, to, baseModel, req.Payload, false)
+	payload := sdktranslator.Default().TranslateRequestWithOptions(from, to, baseModel, req.Payload, false, helps.TranslationOptions(req))
 
-	payload, err := helps.ApplyThinkingWithSourcePayload(payload, req.Payload, opts.OriginalRequest, req.Model, from.String(), to.String(), e.Identifier())
+	payload, err := helps.ApplyRequestThinking(payload, req, opts, from.String(), to.String(), e.Identifier())
 	if err != nil {
 		return cliproxyexecutor.Response{}, err
 	}

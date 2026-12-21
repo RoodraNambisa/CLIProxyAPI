@@ -90,12 +90,12 @@ func TestModelCompatibilityDoesNotBypassOpaqueHistoryOrCancellation(t *testing.T
 	raw := []byte(`{"input":[{"type":"agent_message","content":[{"type":"encrypted_content","encrypted_content":"opaque-fixture"}]}]}`)
 	for _, target := range []translator.Format{translator.FormatGemini, translator.FormatInteractions, translator.FormatClaude} {
 		for _, compat := range []bool{false, true} {
-			if _, err := TranslateRequestWithCodexMultiAgentV2(t.Context(), headers, cfg, translator.FormatOpenAIResponse, target, "fixture", raw, false, compat); err == nil {
+			if _, err := TranslateRequestWithCodexMultiAgentV2(t.Context(), headers, cfg, translator.FormatOpenAIResponse, target, "fixture", raw, false, translator.RequestOptions{PreserveThinking: compat}); err == nil {
 				t.Fatal("compatibility bypassed the encrypted history guard")
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			if _, err := TranslateRequestWithCodexMultiAgentV2(ctx, headers, cfg, translator.FormatOpenAIResponse, target, "fixture", raw, false, compat); !errors.Is(err, context.Canceled) {
+			if _, err := TranslateRequestWithCodexMultiAgentV2(ctx, headers, cfg, translator.FormatOpenAIResponse, target, "fixture", raw, false, translator.RequestOptions{PreserveThinking: compat}); !errors.Is(err, context.Canceled) {
 				t.Fatal("compatibility lost cancellation precedence")
 			}
 		}

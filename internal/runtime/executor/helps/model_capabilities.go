@@ -41,5 +41,5 @@ func ApplyRequestThinking(body []byte, req core.Request, opts core.Options, from
 			return thinking.ApplyCodexCatalogThinking(body, req.Model, fromFormat, toFormat, info, summary)
 		}
 	}
-	return thinking.ApplyThinkingWithSummary(body, req.Model, fromFormat, toFormat, provider, summary)
+	return thinking.ApplyCatalogThinking(body, req.Model, fromFormat, toFormat, provider, cliproxyauth.ScopedModelInfo(req), summary)
 }

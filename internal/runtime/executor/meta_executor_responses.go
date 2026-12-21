@@ -35,7 +35,7 @@ type metaAttempt struct {
 	response       *http.Response
 }
 
-func (e *MetaExecutor) prepareMeta(req x.Request, opts x.Options) (*metaAttempt, error) {
+func (e *MetaExecutor) prepareMeta(a *auth.Auth, req x.Request, opts x.Options) (*metaAttempt, error) {
 	if opts.Alt == "responses/compact" {
 		return nil, statusErr{code: 501, msg: "/responses/compact not supported"}
 	}
@@ -75,7 +75,7 @@ func (e *MetaExecutor) prepareMeta(req x.Request, opts x.Options) (*metaAttempt,
 			return nil, err
 		}
 	}
-	info := registry.LookupModelInfo(model, "meta")
+	info := a.ModelCatalog().LookupModelInfo(model, "meta")
 	if info == nil {
 		for _, m := range registry.GetMetaModels() {
 			if m.ID == model {
@@ -95,7 +95,7 @@ func (e *MetaExecutor) prepareMeta(req x.Request, opts x.Options) (*metaAttempt,
 }
 
 func (e *MetaExecutor) openMeta(ctx context.Context, a *auth.Auth, req x.Request, opts x.Options, stream bool) (*metaAttempt, error) {
-	p, err := e.prepareMeta(req, opts)
+	p, err := e.prepareMeta(a, req, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -311,8 +311,8 @@ func (e *MetaExecutor) readMeta(ctx context.Context, p *metaAttempt, out chan<- 
 	return nil, statusErr{code: 502, msg: "meta: upstream stream closed before terminal event"}
 }
 
-func (e *MetaExecutor) CountTokens(_ context.Context, _ *auth.Auth, req x.Request, opts x.Options) (x.Response, error) {
-	p, err := e.prepareMeta(req, opts)
+func (e *MetaExecutor) CountTokens(_ context.Context, a *auth.Auth, req x.Request, opts x.Options) (x.Response, error) {
+	p, err := e.prepareMeta(a, req, opts)
 	if err != nil {
 		return x.Response{}, err
 	}

@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	internalsignature "github.com/router-for-me/CLIProxyAPI/v6/internal/signature"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
@@ -56,7 +55,7 @@ func (e *DevinExecutor) prepareDevinHTTPRequest(ctx context.Context, auth *clipr
 	sessionID, cascadeID := resolveDevinSessionAndCascadeIDs(ctx, in.sessionID, in.cascadeID, opts)
 
 	baseModel := thinking.ParseSuffix(req.Model).ModelName
-	if modelInfo := registry.LookupModelInfo(baseModel, "devin"); modelInfo != nil && modelInfo.MaxCompletionTokens > 0 {
+	if modelInfo := auth.ModelCatalog().LookupModelInfo(baseModel, "devin"); modelInfo != nil && modelInfo.MaxCompletionTokens > 0 {
 		if in.maxTokens > modelInfo.MaxCompletionTokens || in.maxTokens <= 0 {
 			in.maxTokens = modelInfo.MaxCompletionTokens
 		}

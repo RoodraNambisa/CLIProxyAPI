@@ -156,7 +156,8 @@ func (e *OpenAICompatExecutor) preparePayload(ctx context.Context, auth *cliprox
 		}
 	}
 	// Both views use the same registered SDK transform, including overrides.
-	body, err = helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, e.cfg, from, target.format, baseModel, req.Payload, stream)
+	translationOptions := helps.TranslationOptions(req)
+	body, err = helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, e.cfg, from, target.format, baseModel, req.Payload, stream, translationOptions)
 	if err != nil {
 		return target, nil, nil, err
 	}
@@ -164,7 +165,7 @@ func (e *OpenAICompatExecutor) preparePayload(ctx context.Context, auth *cliprox
 	// read-only translation when both views refer to the same input bytes.
 	baseline = body
 	if distinct {
-		baseline, err = helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, e.cfg, from, target.format, baseModel, original, stream)
+		baseline, err = helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, e.cfg, from, target.format, baseModel, original, stream, translationOptions)
 		if err != nil {
 			return target, nil, nil, err
 		}
@@ -586,7 +587,7 @@ func (e *OpenAICompatExecutor) CountTokens(ctx context.Context, auth *cliproxyau
 
 	from := opts.SourceFormat
 	to := sdktranslator.FromString("openai")
-	translated, err := helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, e.cfg, from, to, baseModel, req.Payload, false)
+	translated, err := helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, e.cfg, from, to, baseModel, req.Payload, false, helps.TranslationOptions(req))
 	if err != nil {
 		return cliproxyexecutor.Response{}, err
 	}

@@ -10,7 +10,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
@@ -901,7 +900,7 @@ func injectSystemCacheControl(payload []byte) []byte {
 	return payload
 }
 
-func ensureModelMaxTokens(body []byte, modelID string) []byte {
+func ensureModelMaxTokens(auth *cliproxyauth.Auth, body []byte, modelID string) []byte {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return body
 	}
@@ -910,10 +909,10 @@ func ensureModelMaxTokens(body []byte, modelID string) []byte {
 		return body
 	}
 
-	for _, provider := range registry.GetGlobalRegistry().GetModelProviders(strings.TrimSpace(modelID)) {
+	for _, provider := range auth.ModelCatalog().GetModelProviders(strings.TrimSpace(modelID)) {
 		if strings.EqualFold(provider, "claude") {
 			maxTokens := defaultModelMaxTokens
-			if info := registry.GetGlobalRegistry().GetModelInfo(strings.TrimSpace(modelID), "claude"); info != nil && info.MaxCompletionTokens > 0 {
+			if info := auth.ModelCatalog().GetModelInfo(strings.TrimSpace(modelID), "claude"); info != nil && info.MaxCompletionTokens > 0 {
 				maxTokens = info.MaxCompletionTokens
 			}
 			body, _ = sjson.SetBytes(body, "max_tokens", maxTokens)

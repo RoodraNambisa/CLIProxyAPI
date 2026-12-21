@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/signature"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
@@ -22,16 +21,8 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-func sanitizeXAIResponsesBody(body []byte, model string, requests ...cliproxyexecutor.Request) []byte {
-	supports := xaiSupportsReasoningEffort(model)
-	if len(requests) > 0 {
-		if caps, ok := helps.XAIRequestCapabilitySnapshot(requests[0]); ok {
-			supports = !caps.ThinkingKnown || (caps.Thinking != nil && len(caps.Thinking.Levels) > 0)
-		} else if info, ok := cliproxyauth.ResolvedAPIKeyModelInfo(requests[0]); ok && info != nil {
-			supports = info.Thinking != nil && len(info.Thinking.Levels) > 0
-		}
-	}
-	if !supports {
+func sanitizeXAIResponsesBody(auth *cliproxyauth.Auth, body []byte, model string, req cliproxyexecutor.Request) []byte {
+	if !xaiSupportsReasoningEffort(auth, req, model) {
 		if gjson.GetBytes(body, "reasoning.effort").Exists() {
 			log.Debugf("xai: stripping reasoning.effort for model %s (no thinking levels in model registry)", model)
 		}
@@ -455,7 +446,13 @@ func removeXAIEncryptedReasoningInclude(body []byte) []byte {
 // xaiSupportsReasoningEffort reports whether the model accepts Responses API
 // reasoning.effort. Capability comes from model registry thinking metadata
 // (static models.json and dynamic registrations), not a hard-coded name allowlist.
-func xaiSupportsReasoningEffort(model string) bool {
+func xaiSupportsReasoningEffort(auth *cliproxyauth.Auth, req cliproxyexecutor.Request, model string) bool {
+	if caps, ok := helps.XAIRequestCapabilitySnapshot(req); ok {
+		return !caps.ThinkingKnown || (caps.Thinking != nil && len(caps.Thinking.Levels) > 0)
+	}
+	if info, ok := cliproxyauth.ResolvedAPIKeyModelInfo(req); ok && info != nil {
+		return info.Thinking != nil && len(info.Thinking.Levels) > 0
+	}
 	name := strings.ToLower(strings.TrimSpace(thinking.ParseSuffix(model).ModelName))
 	if idx := strings.LastIndex(name, "/"); idx >= 0 {
 		name = name[idx+1:]
@@ -463,7 +460,7 @@ func xaiSupportsReasoningEffort(model string) bool {
 	if name == "" {
 		return false
 	}
-	info := registry.LookupModelInfo(name, "xai")
+	info := auth.ModelCatalog().LookupModelInfo(name, "xai")
 	if info == nil || info.Thinking == nil {
 		return false
 	}

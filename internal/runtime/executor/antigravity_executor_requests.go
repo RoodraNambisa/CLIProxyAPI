@@ -235,8 +235,9 @@ func (e *AntigravityExecutor) prepareAntigravityPayload(ctx context.Context, aut
 	}
 	// Both inputs are the validated, normalized original. Keep the pre-thinking
 	// translation for default payload rules without running the translator twice.
-	originalTranslated := sdktranslator.TranslateRequest(from, to, baseModel, originalPayload, stream)
-	translated, err := helps.ApplyThinkingWithSourcePayload(originalTranslated, originalPayload, opts.OriginalRequest, req.Model, from.String(), to.String(), e.Identifier())
+	originalTranslated := sdktranslator.Default().TranslateRequestWithOptions(from, to, baseModel, originalPayload, stream, helps.TranslationOptions(req))
+	req.Payload = originalPayload
+	translated, err := helps.ApplyRequestThinking(originalTranslated, req, opts, from.String(), to.String(), e.Identifier())
 	if err != nil {
 		return "", nil, nil, nil, err
 	}

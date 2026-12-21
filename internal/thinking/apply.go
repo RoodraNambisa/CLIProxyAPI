@@ -95,9 +95,15 @@ func ApplyThinkingWithSummary(body []byte, model, fromFormat, toFormat, provider
 	return applyThinking(body, nil, model, fromFormat, toFormat, providerKey, nil, false, summary)
 }
 
+// ApplyCatalogThinking uses an implicit, attempt-local model without enabling
+// normalization rules reserved for explicitly configured models.
+func ApplyCatalogThinking(body []byte, model, fromFormat, toFormat, provider string, info *registry.ModelInfo, summary SummaryConfig) ([]byte, error) {
+	return applyThinking(body, nil, model, fromFormat, toFormat, provider, info, false, summary)
+}
+
 // ApplyCodexCatalogThinking preserves legacy compact behavior for implicit models.
 func ApplyCodexCatalogThinking(body []byte, model, fromFormat, toFormat string, info *registry.ModelInfo, summary SummaryConfig) ([]byte, error) {
-	return applyThinking(body, nil, model, fromFormat, toFormat, "codex", info, false, summary)
+	return ApplyCatalogThinking(body, model, fromFormat, toFormat, "codex", info, summary)
 }
 
 // ApplyThinkingWithModelInfo uses the capability snapshot selected for this

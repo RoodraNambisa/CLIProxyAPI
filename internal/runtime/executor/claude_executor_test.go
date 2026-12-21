@@ -1274,7 +1274,7 @@ func TestEnsureModelMaxTokens_UsesRegisteredMaxCompletionTokens(t *testing.T) {
 	defer reg.UnregisterClient(clientID)
 
 	input := []byte(`{"model":"test-claude-max-completion-tokens-model","messages":[{"role":"user","content":"hi"}]}`)
-	out := ensureModelMaxTokens(input, modelID)
+	out := ensureModelMaxTokens(nil, input, modelID)
 
 	if got := gjson.GetBytes(out, "max_tokens").Int(); got != 4096 {
 		t.Fatalf("max_tokens = %d, want %d", got, 4096)
@@ -1296,7 +1296,7 @@ func TestEnsureModelMaxTokens_DefaultsMissingValue(t *testing.T) {
 	defer reg.UnregisterClient(clientID)
 
 	input := []byte(`{"model":"test-claude-default-max-tokens-model","messages":[{"role":"user","content":"hi"}]}`)
-	out := ensureModelMaxTokens(input, modelID)
+	out := ensureModelMaxTokens(nil, input, modelID)
 
 	if got := gjson.GetBytes(out, "max_tokens").Int(); got != defaultModelMaxTokens {
 		t.Fatalf("max_tokens = %d, want %d", got, defaultModelMaxTokens)
@@ -1319,7 +1319,7 @@ func TestEnsureModelMaxTokens_PreservesExplicitValue(t *testing.T) {
 	defer reg.UnregisterClient(clientID)
 
 	input := []byte(`{"model":"test-claude-preserve-max-tokens-model","max_tokens":2048,"messages":[{"role":"user","content":"hi"}]}`)
-	out := ensureModelMaxTokens(input, modelID)
+	out := ensureModelMaxTokens(nil, input, modelID)
 
 	if got := gjson.GetBytes(out, "max_tokens").Int(); got != 2048 {
 		t.Fatalf("max_tokens = %d, want %d", got, 2048)
@@ -1328,7 +1328,7 @@ func TestEnsureModelMaxTokens_PreservesExplicitValue(t *testing.T) {
 
 func TestEnsureModelMaxTokens_SkipsUnregisteredModel(t *testing.T) {
 	input := []byte(`{"model":"test-claude-unregistered-model","messages":[{"role":"user","content":"hi"}]}`)
-	out := ensureModelMaxTokens(input, "test-claude-unregistered-model")
+	out := ensureModelMaxTokens(nil, input, "test-claude-unregistered-model")
 
 	if gjson.GetBytes(out, "max_tokens").Exists() {
 		t.Fatalf("max_tokens should remain unset, got %s", gjson.GetBytes(out, "max_tokens").Raw)

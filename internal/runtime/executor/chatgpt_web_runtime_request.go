@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -38,14 +37,14 @@ func (e *ChatGPTWebExecutor) prepareRuntimeRequest(ctx context.Context, auth *cl
 		if policy.ResolvedReasoningMode() == config.ChatGPTWebImageReasoningInstant {
 			prepared.imageUpstreamModel = ""
 			if auth != nil {
-				prepared.imageUpstreamModel = registry.GetGlobalRegistry().ChatGPTWebInstantModelForClient(auth.ID)
+				prepared.imageUpstreamModel = auth.ModelCatalog().ChatGPTWebInstantModelForClient(auth.ID)
 			}
 			if prepared.imageUpstreamModel == "" {
 				prepared.imageUpstreamModel = config.DefaultChatGPTWebImageInstantModel
 			}
 		} else if mode := policy.ResolvedReasoningMode(); mode != config.ChatGPTWebImageReasoningAuto {
 			if auth != nil {
-				prepared.imageUpstreamModel, prepared.imageThinkingEffort = registry.GetGlobalRegistry().ChatGPTWebImageThinkingModel(auth.ID, policy.ResolvedUpstreamModel(), mode)
+				prepared.imageUpstreamModel, prepared.imageThinkingEffort = auth.ModelCatalog().ChatGPTWebImageThinkingModel(auth.ID, policy.ResolvedUpstreamModel(), mode)
 			}
 			if prepared.imageThinkingEffort == "" {
 				err = statusErr{code: http.StatusBadRequest, msg: fmt.Sprintf(`{"error":{"type":"invalid_request_error","code":"chatgpt_web_image_reasoning_unsupported","message":"The selected credential's cached model catalog does not support Web image reasoning mode %s for the configured carrier."}}`, mode), skipAuthResult: true, retryOtherAuth: true, localPolicy: "chatgpt_web_image_reasoning_unsupported"}
