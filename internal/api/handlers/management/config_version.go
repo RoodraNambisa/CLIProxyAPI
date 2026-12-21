@@ -244,7 +244,7 @@ func (store *configurationStore) resetConfigDraftLocked() {
 	}
 }
 
-func (store *configurationStore) saveConfigDraftLocked(c *gin.Context, candidate *config.Config, source []byte) bool {
+func (store *configurationStore) saveConfigDraftLocked(c *gin.Context, candidate *config.Config, intent config.CredentialEditIntent, source []byte) bool {
 	published := store.published.Load()
 	if published != nil && candidate.SourceETag == "" {
 		candidate.SourceETag = published.SourceETag
@@ -252,7 +252,7 @@ func (store *configurationStore) saveConfigDraftLocked(c *gin.Context, candidate
 	if published != nil && published.SourceETag == "" {
 		published = nil
 	}
-	err := config.SavePreparedConfigChangesFromSnapshot(store.path, candidate, published, store.draft, source)
+	err := config.SavePreparedConfigChangesFromSnapshot(store.path, candidate, published, intent, source)
 	if errors.Is(err, config.ErrConfigSourceChanged) {
 		store.resetConfigDraftLocked()
 		current, _ := store.diskConfigETag()
@@ -262,6 +262,8 @@ func (store *configurationStore) saveConfigDraftLocked(c *gin.Context, candidate
 	if err != nil {
 		store.resetConfigDraftLocked()
 		switch {
+		case errors.Is(err, config.ErrInactiveCredentialChange):
+			configFailure(c, http.StatusBadRequest, "inactive_credential_conflict", "This edit could activate a hidden credential. Review inactive or duplicate entries in the YAML configuration.")
 		case errors.Is(err, config.ErrInvalidRenderedConfig):
 			// An accepted typed edit produced an invalid serialization.
 			// Keep the legacy server-error contract without writing it.

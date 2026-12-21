@@ -135,10 +135,15 @@ func TestCodexImageGenerationChannelEndpoints(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, v := range []*config.DisableImageGenerationMode{applied, h.settings.draft.CodexKey[0].DisableImageGeneration, reloaded.CodexKey[0].DisableImageGeneration} {
+			for stage, v := range map[string]*config.DisableImageGenerationMode{
+				"runtime":   applied,
+				"editable":  h.settings.draft.CodexKey[0].DisableImageGeneration,
+				"disk":      reloaded.CodexKey[0].DisableImageGeneration,
+				"published": h.currentConfig().CodexKey[0].DisableImageGeneration,
+			} {
 				raw, _ := json.Marshal(v)
 				if string(raw) != value {
-					t.Fatalf("saved/applied %s, want %s", raw, value)
+					t.Fatalf("patch %s: %s has %s, want %s", path, stage, raw, value)
 				}
 			}
 			w = call("GET", endpoint, "")

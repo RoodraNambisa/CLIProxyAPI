@@ -49,6 +49,9 @@ func (h *Handler) commitConfigCandidateLocked(c *gin.Context, candidate *config.
 		h.settings.resetConfigDraftLocked()
 		return false
 	}
+	// Only this candidate owns the requested changes. The compatibility
+	// editor's shared draft may still represent the previous generation.
+	intent := config.CaptureCredentialEdits(before, candidate)
 	// The checked snapshot is already a rollback baseline. Parse the old
 	// stream separately only for unbound embedders or legacy inputs that
 	// need to borrow management metadata, keeping those pointers private.
@@ -89,7 +92,7 @@ func (h *Handler) commitConfigCandidateLocked(c *gin.Context, candidate *config.
 		return false
 	}
 	// Preserve comments when writing.
-	if !h.settings.saveConfigDraftLocked(c, candidate, previousBody) {
+	if !h.settings.saveConfigDraftLocked(c, candidate, intent, previousBody) {
 		return false
 	}
 	savedTag := candidate.SourceETag

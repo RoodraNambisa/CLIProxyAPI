@@ -23,7 +23,7 @@ func hashSecret(secret string) (string, error) {
 // SaveConfigPreserveComments writes the config back to YAML while preserving existing comments
 // and key ordering by loading the original file into a yaml.Node tree and updating values in-place.
 func SaveConfigPreserveComments(configFile string, cfg *Config) error {
-	return saveConfigPreserveComments(configFile, cfg, nil, nil, nil)
+	return saveConfigPreserveComments(configFile, cfg, nil, CredentialEditIntent{}, nil)
 }
 
 // ErrConfigSourceChanged means the source changed while preparing a write.
@@ -48,20 +48,20 @@ func SaveConfigPreserveCommentsFromSnapshot(configFile string, cfg *Config, sour
 // changed relative to its published snapshot. A nil baseline requests the
 // existing complete typed save used by embedders and credential migration.
 func SaveConfigChangesFromSnapshot(configFile string, cfg, previous *Config, source []byte) error {
-	return SavePreparedConfigChangesFromSnapshot(configFile, cfg, previous, nil, source)
+	return SavePreparedConfigChangesFromSnapshot(configFile, cfg, previous, CredentialEditIntent{}, source)
 }
 
-// SavePreparedConfigChangesFromSnapshot also takes the draft as it was before
-// credential synthesis. This distinguishes user edits from generated metadata.
-func SavePreparedConfigChangesFromSnapshot(configFile string, cfg, previous, draft *Config, source []byte) error {
+// SavePreparedConfigChangesFromSnapshot applies a normalized candidate using
+// the edit intent recorded before credential synthesis.
+func SavePreparedConfigChangesFromSnapshot(configFile string, cfg, previous *Config, intent CredentialEditIntent, source []byte) error {
 	tag := SourceETag(source)
 	if cfg != nil && cfg.SourceETag != "" && cfg.SourceETag != tag || previous != nil && previous.SourceETag != tag {
 		return ErrConfigSourceChanged
 	}
-	return saveConfigPreserveComments(configFile, cfg, previous, draft, &source)
+	return saveConfigPreserveComments(configFile, cfg, previous, intent, &source)
 }
 
-func saveConfigPreserveComments(configFile string, cfg, previous, draft *Config, source *[]byte) error {
+func saveConfigPreserveComments(configFile string, cfg, previous *Config, intent CredentialEditIntent, source *[]byte) error {
 	if cfg != nil {
 		if errReplace := cfg.validatePayloadReplacements(); errReplace != nil {
 			return errReplace
@@ -222,7 +222,7 @@ func saveConfigPreserveComments(configFile string, cfg, previous, draft *Config,
 		}
 	}
 	if previous != nil {
-		if err = mergeChangedConfig(root, previous, cfg, &persistCfg, draft); err != nil {
+		if err = mergeChangedConfig(root, previous, cfg, &persistCfg, intent); err != nil {
 			return err
 		}
 	} else if err = mergeTypedConfig(root, &persistCfg, nil); err != nil {

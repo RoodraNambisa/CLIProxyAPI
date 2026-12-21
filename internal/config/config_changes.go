@@ -80,7 +80,29 @@ func (e *configEdits) collect(before, after reflect.Value, path []string) error 
 	return nil
 }
 
-func mergeChangedConfig(root *yaml.Node, previous, next, persist, draft *Config) error {
+// CredentialEditIntent distinguishes requested list edits from generated
+// metadata. The zero value treats every changed section as an explicit edit.
+type CredentialEditIntent struct {
+	metadataOnly map[string]bool
+}
+
+// CaptureCredentialEdits freezes the comparison before synthesis changes
+// the candidate in place. No draft pointers or key material are retained.
+func CaptureCredentialEdits(previous, requested *Config) CredentialEditIntent {
+	if previous == nil || requested == nil || previous.SourceETag == "" {
+		return CredentialEditIntent{}
+	}
+	original := managedCredentialSections(previous)
+	intent := CredentialEditIntent{metadataOnly: make(map[string]bool, len(original))}
+	for i, section := range managedCredentialSections(requested) {
+		if reflect.DeepEqual(original[i].entries, section.entries) {
+			intent.metadataOnly[section.name] = true
+		}
+	}
+	return intent
+}
+
+func mergeChangedConfig(root *yaml.Node, previous, next, persist *Config, intent CredentialEditIntent) error {
 	edits := configEdits{sections: make(map[string]bool)}
 	if err := edits.collect(reflect.ValueOf(previous).Elem(), reflect.ValueOf(next).Elem(), nil); err != nil {
 		return err
@@ -88,10 +110,9 @@ func mergeChangedConfig(root *yaml.Node, previous, next, persist, draft *Config)
 	// Preparing a previously unmanaged list must not turn a simple setting
 	// change into a list replacement. Inactive entries and their extensions
 	// are absent from both typed versions but still belong to the user.
-	if draft != nil && len(edits.sections) != 0 {
-		original, requested := managedCredentialSections(previous), managedCredentialSections(draft)
-		for i, section := range managedCredentialSections(next) {
-			if !edits.sections[section.name] || !reflect.DeepEqual(original[i].entries, requested[i].entries) {
+	if len(intent.metadataOnly) != 0 && len(edits.sections) != 0 {
+		for _, section := range managedCredentialSections(next) {
+			if !edits.sections[section.name] || !intent.metadataOnly[section.name] {
 				continue
 			}
 			if err := section.mergeMetadata(root); err != nil {
@@ -99,6 +120,10 @@ func mergeChangedConfig(root *yaml.Node, previous, next, persist, draft *Config)
 			}
 			delete(edits.sections, section.name)
 		}
+	}
+	hidden, err := edits.separateInactive(root, previous)
+	if err != nil {
+		return err
 	}
 	// Some dedicated cleanup requests remove legacy fields already absent
 	// from both typed snapshots. Keep their historical cleanup semantics.
@@ -144,6 +169,11 @@ func mergeChangedConfig(root *yaml.Node, previous, next, persist, draft *Config)
 			}
 		}
 		if err := editConfigMapping(root, root, edit.path, edit.node, false); err != nil {
+			return err
+		}
+	}
+	for _, rows := range hidden {
+		if err := rows.restore(root); err != nil {
 			return err
 		}
 	}
