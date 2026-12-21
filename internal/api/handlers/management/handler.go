@@ -226,7 +226,7 @@ func (h *Handler) currentConfig() *config.Config {
 		return nil
 	}
 	h.settings.bindConfigSource(snapshot)
-	h.publishCaptureAwareConfig(snapshot)
+	h.publishRuntimeSnapshot(snapshot)
 	return snapshot
 }
 
@@ -241,7 +241,7 @@ func (h *Handler) publishConfigSnapshot(cfg *config.Config) error {
 		return errClone
 	}
 	h.settings.bindConfigSource(snapshot)
-	h.publishCaptureAwareConfig(snapshot)
+	h.publishRuntimeSnapshot(snapshot)
 	return nil
 }
 
@@ -309,7 +309,7 @@ func (h *Handler) SetConfig(cfg *config.Config) error {
 	}
 	h.settings.mu.Lock()
 	h.settings.draft = snapshot
-	h.publishCaptureAwareConfig(published)
+	h.publishRuntimeSnapshot(published)
 	h.settings.mu.Unlock()
 	mutationTasks.updateWorkerLimit(workers)
 	return nil

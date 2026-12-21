@@ -436,7 +436,7 @@ func TestRestorePersistedConfigFileReportsFailure(t *testing.T) {
 	h.settings.draft = &config.Config{}
 	tx := configTransaction{store: &h.settings, apply: func(context.Context, *config.Config) (config.RuntimeApplyResult, error) {
 		return config.RuntimeApplyResult{}, nil
-	}, publish: h.publishCaptureAwareConfig}
+	}, publish: h.publishRuntimeSnapshot}
 	result := tx.rollback(t.Context(), configPublication{
 		before: previous, fallback: previous, source: []byte("proxy-pools: []\n"),
 		published: &config.Config{SourceETag: "candidate"},

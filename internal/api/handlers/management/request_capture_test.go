@@ -219,21 +219,21 @@ func TestCapturePendingAccessPathSurvivesReload(t *testing.T) {
 	h := new(Handler)
 	defer h.captures.Close()
 	cfg := new(config.Config)
-	h.publishCaptureAwareConfig(cfg)
+	h.publishRuntimeSnapshot(cfg)
 	key := strings.Repeat("ab", 32)
 	if _, err := h.captures.Start(key, requestcapture.Options{}, cfg.RemoteManagement.RequestCapture); err != nil {
 		t.Fatal(err)
 	}
 	pending := *cfg
 	pending.RemoteManagement.AccessPath = "/pending"
-	h.publishCaptureAwareConfig(&pending)
-	h.publishCaptureAwareConfig(cfg)
+	h.publishRuntimeSnapshot(&pending)
+	h.publishRuntimeSnapshot(cfg)
 	if h.captures.Active() == nil {
 		t.Fatal("pending access path cleared active capture")
 	}
 	secret := *cfg
 	secret.RemoteManagement.SecretKey = "new-test-config"
-	h.publishCaptureAwareConfig(&secret)
+	h.publishRuntimeSnapshot(&secret)
 	if _, info := h.captures.Current(key); info != nil {
 		t.Fatal("auth change kept old capture")
 	}

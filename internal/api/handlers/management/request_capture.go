@@ -19,35 +19,19 @@ const captureKeyHeader = "X-CPA-Capture-Key"
 
 func (h *Handler) CaptureStore() *requestcapture.Store { return &h.captures }
 
-// All snapshot writers serialize through the existing config lock. A reduced
-// permission takes effect even if the management URL itself is being removed.
-func (h *Handler) publishCaptureAwareConfig(next *config.Config) {
-	old := h.settings.published.Swap(next)
-	if old != nil && (next == nil || old.AuthDir != next.AuthDir) {
-		h.credentialResources().routing.reset()
-		h.oauth.cancelPending(false)
-	}
-	if next == nil {
-		h.captures.Reset()
-		return
-	}
-	if old == nil {
-		return
-	}
-	a, b := old.RemoteManagement, next.RemoteManagement
-	x, y := a.RequestCapture.Resolved(), b.RequestCapture.Resolved()
-	tighter := func(before, after int) bool { return after > 0 && (before == 0 || after < before) }
-	// The Gin access path is fixed at boot. Persisted edits are staged until
-	// restart and alternate with the active path on subsequent reloads.
-	if a.SecretKey != b.SecretKey || a.AllowRemote != b.AllowRemote ||
-		!y.Enabled() || x.MaxMemoryMiB > y.MaxMemoryMiB || x.MaxDurationSeconds > y.MaxDurationSeconds ||
-		x.MaxRetentionSeconds > y.MaxRetentionSeconds || x.MaxRecords > y.MaxRecords ||
-		tighter(x.MaxRecordKiB, y.MaxRecordKiB) || tighter(x.MaxInFlight, y.MaxInFlight) {
-		h.captures.Reset()
-	}
+type captureEndpoints struct {
+	captures      *requestcapture.Store
+	sentinelOnly  bool
+	currentConfig func() *config.Config
+	start         func(*config.Config, string, requestcapture.Options) error
 }
 
 func (h *Handler) RegisterRequestCaptureRoutes(m *gin.RouterGroup) {
+	routes := captureEndpoints{captures: h.CaptureStore(), currentConfig: h.currentConfig, sentinelOnly: h.sentinelOnly, start: h.beginCapture}
+	routes.register(m)
+}
+
+func (h *captureEndpoints) register(m *gin.RouterGroup) {
 	g := m.Group("/request-captures", func(c *gin.Context) {
 		if h.sentinelOnly {
 			captureError(c, requestcapture.ErrForbidden)
@@ -83,6 +67,7 @@ func (h *Handler) RegisterRequestCaptureRoutes(m *gin.RouterGroup) {
 	g.GET("/:session/records/:id/parts/:part", h.captureOwner(capturePart))
 	g.GET("/:session/records/:id/export", h.captureOwner(downloadCapture))
 }
+
 func captureError(c *gin.Context, err error) {
 	status := http.StatusBadRequest
 	switch err {
@@ -99,7 +84,8 @@ func captureError(c *gin.Context, err error) {
 	}
 	c.AbortWithStatusJSON(status, gin.H{"error": err.Error()})
 }
-func (h *Handler) captureOwner(next func(*gin.Context, *requestcapture.Session)) gin.HandlerFunc {
+
+func (h *captureEndpoints) captureOwner(next func(*gin.Context, *requestcapture.Session)) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		cfg := h.currentConfig()
 		if cfg == nil || !cfg.RemoteManagement.RequestCapture.Enabled() {
@@ -130,7 +116,8 @@ func (h *Handler) captureOwner(next func(*gin.Context, *requestcapture.Session))
 		next(c, s)
 	}
 }
-func (h *Handler) captureStatus(c *gin.Context) {
+
+func (h *captureEndpoints) captureStatus(c *gin.Context) {
 	cfg := h.currentConfig()
 	if cfg == nil {
 		captureError(c, requestcapture.ErrForbidden)
@@ -142,7 +129,8 @@ func (h *Handler) captureStatus(c *gin.Context) {
 		"limits": gin.H{"max_duration_seconds": lim.MaxDurationSeconds, "max_retention_seconds": lim.MaxRetentionSeconds,
 			"max_records": lim.MaxRecords, "max_memory_mib": lim.MaxMemoryMiB, "max_record_kib": lim.MaxRecordKiB, "max_in_flight": lim.MaxInFlight}})
 }
-func (h *Handler) startCapture(c *gin.Context) {
+
+func (h *captureEndpoints) startCapture(c *gin.Context) {
 	var opt requestcapture.Options
 	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10))
 	decoder.DisallowUnknownFields()
@@ -155,15 +143,7 @@ func (h *Handler) startCapture(c *gin.Context) {
 		captureError(c, requestcapture.ErrForbidden)
 		return
 	}
-	h.settings.mu.Lock()
-	// A concurrent config publication may have invalidated the permission.
-	if h.settings.published.Load() != cfg {
-		h.settings.mu.Unlock()
-		captureError(c, requestcapture.ErrConflict)
-		return
-	}
-	_, err := h.captures.Start(c.GetHeader(captureKeyHeader), opt, cfg.RemoteManagement.RequestCapture)
-	h.settings.mu.Unlock()
+	err := h.start(cfg, c.GetHeader(captureKeyHeader), opt)
 	if err != nil {
 		captureError(c, err)
 		return
@@ -180,6 +160,7 @@ func captureQuery(c *gin.Context) (requestcapture.Query, error) {
 	}
 	return requestcapture.Query{Limit: limit, Offset: offset, Failed: failed, Search: c.Query("q"), RequestID: c.Query("request_id")}, nil
 }
+
 func listCaptures(c *gin.Context, s *requestcapture.Session) {
 	q, err := captureQuery(c)
 	if err != nil {
@@ -195,6 +176,7 @@ func listCaptures(c *gin.Context, s *requestcapture.Session) {
 		c.JSON(http.StatusOK, v)
 	}
 }
+
 func capturePart(c *gin.Context, s *requestcapture.Session) {
 	offset, e1 := strconv.ParseInt(c.DefaultQuery("offset", "0"), 10, 64)
 	limit, e2 := strconv.Atoi(c.DefaultQuery("limit", "65536"))

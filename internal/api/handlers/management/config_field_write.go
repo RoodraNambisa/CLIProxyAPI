@@ -195,7 +195,7 @@ func (h *Handler) commitConfigDocument(c *gin.Context, source, body []byte, uplo
 
 // Keep HTTP status, headers and diagnostics outside the file/runtime transaction.
 func (h *Handler) applyConfigSave(c *gin.Context, candidate *config.Config, save configPublication) (config.RuntimeApplyResult, bool) {
-	tx := configTransaction{store: &h.settings, apply: h.configApplier(), publish: h.publishCaptureAwareConfig}
+	tx := configTransaction{store: &h.settings, apply: h.configApplier(), publish: h.publishRuntimeSnapshot}
 	outcome := tx.run(c.Request.Context(), candidate, save)
 	if outcome.tag != "" {
 		setConfigETag(c, outcome.tag)
