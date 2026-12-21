@@ -21,10 +21,33 @@ type ownershipRule struct {
 }
 
 var ownershipRules = map[string]ownershipRule{
-	"sdk/cliproxy":                     {"Service", []string{"modelSyncQueue", "maintenanceQueue", "modelOperationLocks", "usageWriterLoop", "usageRestoreState"}},
-	"sdk/cliproxy/auth":                {"Manager", []string{"credentialDirectory", "credentialChange", "credentialReader", "credentialWriter", "authTransports", "refreshCoordinatorState", "persistenceGate", "resultPipeline", "schedulerAttempt", "candidateRules"}},
-	"internal/usage":                   {"RequestStatistics", []string{"detailLookup", "retainedWindow", "usageTimeline", "usageQueries", "historyState"}},
-	"internal/api/handlers/management": {"Handler", []string{"configurationStore", "managementAccess", "managementTasks", "managementLifetime", "providerListSnapshot", "usageHistoryOperation", "planRefreshController", "credentialHookStore", "usageManagement"}},
+	"sdk/cliproxy": {"Service", []string{
+		"modelSyncQueue", "maintenanceQueue", "modelOperationLocks", "usageWriterLoop", "usageRestoreState", "serviceLifetime",
+	}},
+	"sdk/cliproxy/auth": {"Manager", []string{
+		"credentialDirectory", "credentialChange", "credentialReader", "credentialWriter", "authTransports",
+		"executorDirectory", "executorLifecycle", "executorRetirement", "providerDispatch", "responseSummaries",
+		"refreshCoordinatorState", "refreshScheduleSource", "authAutoRefreshLoop", "persistenceGate", "resultPipeline",
+		"requestRounds", "authScheduler", "schedulerAttempt", "candidateRules", "prioritySelection", "weightedRequestReservation",
+		"modelLookup", "modelResolver", "previewInputs", "previewScope", "providerPolicy", "outcomePolicy",
+	}},
+	"internal/usage": {"RequestStatistics", []string{"detailLookup", "retainedWindow", "usageTimeline", "usageQueries", "historyState"}},
+	"internal/api/handlers/management": {"Handler", []string{
+		"configurationStore", "configTransaction", "configPublication", "SettingsEndpoints", "ProviderKeysEndpoints",
+		"managementAccess", "managementTasks", "managementLifetime", "providerListSnapshot", "planRefreshController",
+		"credentialHookStore", "credentialOperation", "credentialEdit", "credentialView", "credentialViewCache", "accountDisclosure",
+		"webCredentialWork", "webMutationBatch", "identityConversion", "loginOwner", "captureEndpoints", "LogEndpoints", "logResources",
+		"usageManagement", "usageHistoryOperation", "usageReport", "UsageReports", "usageDirectory", "usageQueryCaches",
+	}},
+}
+
+// These types carry mutable state for one service or one request. Check
+// package variables only. Local values, types and factory signatures are fine.
+var scopedRuntimeTypes = map[string][]string{
+	"sdk/cliproxy/auth":                {"executorDirectory", "responseSummaries", "authScheduler", "credentialDirectory", "authTransports", "resultPipeline"},
+	"sdk/api/handlers/openai":          {"websocketToolPairRegistry", "websocketToolPairState"},
+	"internal/runtime/executor":        {"SessionRuntime", "codexWebsocketSessionStore", "xaiWebsocketIDStateStore", "codexTurnStateOriginTracker"},
+	"internal/api/handlers/management": {"usageQueryCaches", "credentialViewCache", "managementTasks", "logResources", "managementAccess", "credentialResources"},
 }
 
 // Keep this scan source-based like the existing structure checks. It inspects
@@ -34,7 +57,8 @@ func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) 
 	dir := path.Dir(file)
 	rule, checkOwner := ownershipRules[dir]
 	core := dir == "internal/credentialedit" || dir == "internal/usage" || dir == "internal/registry" || dir == "sdk/cliproxy/auth" || dir == "sdk/cliproxy/usage"
-	if !checkOwner && !core {
+	scoped := scopedRuntimeTypes[dir]
+	if !checkOwner && !core && len(scoped) == 0 {
 		return
 	}
 	add := func(reason string, pos token.Pos) {
@@ -67,6 +91,7 @@ func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) 
 		}
 	}
 	for _, decl := range f.Decls {
+		checkScopedVariables(scoped, decl, add)
 		if registryName != "" && !defaultRegistryConstructor(decl) {
 			ast.Inspect(decl, func(n ast.Node) bool {
 				sel, ok := n.(*ast.SelectorExpr)
@@ -146,4 +171,42 @@ func dependsOn(node ast.Expr, name string) bool {
 		return !found
 	})
 	return found
+}
+
+// Catch explicit types, composite literals, new(T) and the conventional
+// newT() constructor. A function literal's locals belong to its invocation.
+func checkScopedVariables(names []string, decl ast.Decl, add func(string, token.Pos)) {
+	vars, ok := decl.(*ast.GenDecl)
+	if !ok || vars.Tok != token.VAR || len(names) == 0 {
+		return
+	}
+	for _, spec := range vars.Specs {
+		item, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		check := func(expr ast.Expr) {
+			if expr == nil {
+				return
+			}
+			ast.Inspect(expr, func(n ast.Node) bool {
+				switch v := n.(type) {
+				case *ast.FuncLit, *ast.FuncType, *ast.SelectorExpr:
+					return false
+				case *ast.Ident:
+					for _, typ := range names {
+						if v.Name == typ || v.Name == "new"+strings.ToUpper(typ[:1])+typ[1:] {
+							add(typ+" needs an explicit runtime owner", v.Pos())
+							return false
+						}
+					}
+				}
+				return true
+			})
+		}
+		check(item.Type)
+		for _, value := range item.Values {
+			check(value)
+		}
+	}
 }
