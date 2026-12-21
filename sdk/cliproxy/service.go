@@ -135,17 +135,10 @@ type Service struct {
 	// modelSyncAuthLoadedObserved observes the auth snapshot loaded before mutation serialization.
 	modelSyncAuthLoadedObserved func(*coreauth.Auth)
 
-	// authModelTransitionMu protects per-auth model transition lock lifecycle.
-	authModelTransitionMu sync.Mutex
-
-	// authModelTransitionLocks serializes registry transitions for each auth ID.
-	authModelTransitionLocks map[string]*authModelTransitionLockEntry
-
-	// chatGPTWebModelFetchMu protects per-auth catalog fetch lock lifecycle.
-	chatGPTWebModelFetchMu sync.Mutex
-
-	// chatGPTWebModelFetchLocks serializes catalog fetches for each auth ID.
-	chatGPTWebModelFetchLocks map[string]*chatGPTWebModelFetchLockEntry
+	// Fetch and publication serialize independently. No network request
+	// holds a registry transition lock.
+	modelTransitions modelOperationLocks
+	catalogFetches   modelOperationLocks
 
 	// usagePersistenceMu protects the periodic persistence loop lifecycle.
 	usagePersistenceMu sync.Mutex
@@ -281,9 +274,4 @@ type authMaintenanceCandidate struct {
 	Generation    uint64
 	Attempts      int
 	NextAttemptAt time.Time
-}
-
-type authModelTransitionLockEntry struct {
-	semaphore  chan struct{}
-	references int
 }

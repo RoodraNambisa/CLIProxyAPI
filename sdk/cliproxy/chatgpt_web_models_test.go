@@ -1084,7 +1084,7 @@ func TestServiceSyncChatGPTWebCatalogRefreshesSchedulerBeforeStatePersistence(t 
 
 	transitionLockDone := make(chan struct{})
 	go func() {
-		unlockTransition := service.lockAuthModelTransition(auth.ID)
+		unlockTransition := service.modelTransitions.lock(auth.ID)
 		unlockTransition()
 		close(transitionLockDone)
 	}()
@@ -1436,7 +1436,7 @@ func TestServiceRetiredChatGPTWebFetchLockSerializesImmediateReuse(t *testing.T)
 		service.syncAuthModels(context.Background(), auth.ID)
 	}()
 	<-executor.started
-	service.retireChatGPTWebModelFetchLock(auth.ID)
+	service.catalogFetches.retire(auth.ID)
 	go func() {
 		defer workers.Done()
 		service.syncAuthModels(context.Background(), auth.ID)
@@ -1450,9 +1450,9 @@ func TestServiceRetiredChatGPTWebFetchLockSerializesImmediateReuse(t *testing.T)
 	close(executor.release)
 	workers.Wait()
 
-	service.chatGPTWebModelFetchMu.Lock()
-	_, retained := service.chatGPTWebModelFetchLocks[auth.ID]
-	service.chatGPTWebModelFetchMu.Unlock()
+	service.catalogFetches.mu.Lock()
+	_, retained := service.catalogFetches.entries[auth.ID]
+	service.catalogFetches.mu.Unlock()
 	if retained {
 		t.Fatal("retired idle fetch lock remained cached")
 	}
@@ -1462,13 +1462,13 @@ func TestServiceRetiredChatGPTWebFetchLockCreatedAfterRetirementIsRemoved(t *tes
 	service := &Service{}
 	const authID = "chatgpt-web-retired-before-lock"
 
-	service.retireChatGPTWebModelFetchLock(authID)
-	unlock := service.lockChatGPTWebModelFetch(authID)
+	service.catalogFetches.retire(authID)
+	unlock := service.catalogFetches.lock(authID)
 	unlock()
 
-	service.chatGPTWebModelFetchMu.Lock()
-	_, retained := service.chatGPTWebModelFetchLocks[authID]
-	service.chatGPTWebModelFetchMu.Unlock()
+	service.catalogFetches.mu.Lock()
+	_, retained := service.catalogFetches.entries[authID]
+	service.catalogFetches.mu.Unlock()
 	if retained {
 		t.Fatal("fetch lock created after retirement remained cached")
 	}
@@ -1491,7 +1491,7 @@ func TestServiceReconcileStaleChatGPTWebCatalogRemovesPostDeleteRegistration(t *
 		t.Fatalf("delete auth: %v", err)
 	}
 
-	unlockTransition := service.lockAuthModelTransition(auth.ID)
+	unlockTransition := service.modelTransitions.lock(auth.ID)
 	service.reconcileStaleChatGPTWebCatalogLocked(context.Background(), auth.ID, nil)
 	unlockTransition()
 
@@ -1513,7 +1513,7 @@ func TestServiceReconcileStaleChatGPTWebCatalogQueuesOverflowWhenQueueFull(t *te
 	service.modelSync.queue <- "occupied"
 	service.modelSync.pending = make(map[string]modelSyncTaskState)
 
-	unlockTransition := service.lockAuthModelTransition(auth.ID)
+	unlockTransition := service.modelTransitions.lock(auth.ID)
 	expected, action, syncInline := service.reconcileStaleChatGPTWebCatalogLocked(ctx, auth.ID, auth)
 	unlockTransition()
 	if syncInline {
@@ -1659,7 +1659,7 @@ func TestServiceChatGPTWebDeleteCleanupKeepsReplacementGenerationResources(t *te
 		Models:            []*registry.ModelInfo{chatGPTWebTextModelInfo("replacement-model", "", 0, "")},
 	}
 	service.chatGPTWebModelCatalog.Store(auth.ID, replacementEntry)
-	service.chatGPTWebModelFetchLocks = map[string]*chatGPTWebModelFetchLockEntry{
+	service.catalogFetches.entries = map[string]*modelOperationEntry{
 		auth.ID: {},
 	}
 	GlobalModelRegistry().RegisterClient(auth.ID, chatgptwebauth.Provider, replacementEntry.Models)
@@ -1670,7 +1670,7 @@ func TestServiceChatGPTWebDeleteCleanupKeepsReplacementGenerationResources(t *te
 	if !exists || cached != replacementEntry {
 		t.Fatalf("replacement model catalog was removed: %#v", cached)
 	}
-	if _, exists := service.chatGPTWebModelFetchLocks[auth.ID]; !exists {
+	if _, exists := service.catalogFetches.entries[auth.ID]; !exists {
 		t.Fatal("replacement model fetch lock was retired")
 	}
 	if models := registry.GetGlobalRegistry().GetModelsForClient(auth.ID); !containsRegisteredModel(models, "replacement-model") {
@@ -1684,7 +1684,7 @@ func TestServiceMissingAuthSyncKeepsConcurrentReplacementResources(t *testing.T)
 	authID := "chatgpt-web-missing-sync-replacement"
 	t.Cleanup(func() { GlobalModelRegistry().UnregisterClient(authID) })
 
-	unlockTransition := service.lockAuthModelTransition(authID)
+	unlockTransition := service.modelTransitions.lock(authID)
 	syncDone := make(chan struct{})
 	go func() {
 		defer close(syncDone)
@@ -1693,10 +1693,10 @@ func TestServiceMissingAuthSyncKeepsConcurrentReplacementResources(t *testing.T)
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		service.authModelTransitionMu.Lock()
-		entry := service.authModelTransitionLocks[authID]
+		service.modelTransitions.mu.Lock()
+		entry := service.modelTransitions.entries[authID]
 		waiting := entry != nil && entry.references >= 2
-		service.authModelTransitionMu.Unlock()
+		service.modelTransitions.mu.Unlock()
 		if waiting {
 			break
 		}
@@ -1755,7 +1755,7 @@ func TestServiceChatGPTWebDeleteCleanupRemovesStaleGenerationWithoutReplacement(
 		Models:            []*registry.ModelInfo{chatGPTWebTextModelInfo("stale-model", "", 0, "")},
 	}
 	service.chatGPTWebModelCatalog.Store(authID, entry)
-	service.chatGPTWebModelFetchLocks = map[string]*chatGPTWebModelFetchLockEntry{
+	service.catalogFetches.entries = map[string]*modelOperationEntry{
 		authID: {},
 	}
 	GlobalModelRegistry().RegisterClient(authID, chatgptwebauth.Provider, entry.Models)
@@ -1766,7 +1766,7 @@ func TestServiceChatGPTWebDeleteCleanupRemovesStaleGenerationWithoutReplacement(
 	if _, exists := service.chatGPTWebModelCatalog.Load(authID); exists {
 		t.Fatal("stale model catalog was retained after auth deletion")
 	}
-	if _, exists := service.chatGPTWebModelFetchLocks[authID]; exists {
+	if _, exists := service.catalogFetches.entries[authID]; exists {
 		t.Fatal("stale model fetch lock was retained after auth deletion")
 	}
 	if models := registry.GetGlobalRegistry().GetModelsForClient(authID); len(models) != 0 {
@@ -2135,7 +2135,7 @@ func TestServiceRefreshChatGPTWebModelCatalogsQueuesOnlyActiveNativeAuths(t *tes
 
 func TestServiceRefreshChatGPTWebModelRegistrationUsesAuthTransitionLock(t *testing.T) {
 	service, auth, _ := newChatGPTWebCatalogTestService(t)
-	unlockTransition := service.lockAuthModelTransition(auth.ID)
+	unlockTransition := service.modelTransitions.lock(auth.ID)
 	started := make(chan struct{})
 	done := make(chan struct{})
 	go func() {

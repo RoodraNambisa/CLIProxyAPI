@@ -61,7 +61,7 @@ func (h authMaintenanceHook) handleAuthChange(ctx context.Context, auth *coreaut
 		}
 		return
 	}
-	unlockTransition, errTransition := h.service.lockAuthModelTransitionContext(ctx, auth.ID)
+	unlockTransition, errTransition := h.service.modelTransitions.acquire(ctx, auth.ID)
 	if errTransition != nil {
 		if h.service.coreManager != nil {
 			if current, ok := h.service.coreManager.CurrentAuthInstallation(auth); ok {

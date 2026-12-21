@@ -371,7 +371,7 @@ func (s *Service) applyCoreAuthAddOrUpdate(ctx context.Context, auth *coreauth.A
 		log.Debugf("ignoring stale auth file update for %s", auth.ID)
 		return
 	}
-	unlockTransition, errTransition := s.lockAuthModelTransitionContext(ctx, auth.ID)
+	unlockTransition, errTransition := s.modelTransitions.acquire(ctx, auth.ID)
 	if errTransition != nil {
 		log.Errorf("failed to lock auth model transition %s: %v", auth.ID, errTransition)
 		return

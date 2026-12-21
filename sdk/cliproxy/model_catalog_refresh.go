@@ -113,7 +113,7 @@ func (s *Service) refreshCatalogRegistration(ctx context.Context, current *corea
 		return false, err
 	}
 	defer unlockMutation()
-	unlockTransition, err := s.lockAuthModelTransitionContext(lockedCtx, current.ID)
+	unlockTransition, err := s.modelTransitions.acquire(lockedCtx, current.ID)
 	if err != nil {
 		return false, err
 	}

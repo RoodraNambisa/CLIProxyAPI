@@ -3,76 +3,10 @@ package cliproxy
 import (
 	"context"
 	"strings"
-	"sync"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
-
-func (s *Service) lockAuthModelTransition(authID string) func() {
-	unlock, err := s.lockAuthModelTransitionContext(context.Background(), authID)
-	if err != nil || unlock == nil {
-		return func() {}
-	}
-	return unlock
-}
-
-func (s *Service) lockAuthModelTransitionContext(ctx context.Context, authID string) (func(), error) {
-	if s == nil {
-		return func() {}, nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	authID = strings.TrimSpace(authID)
-	if authID == "" {
-		return func() {}, nil
-	}
-	s.authModelTransitionMu.Lock()
-	if s.authModelTransitionLocks == nil {
-		s.authModelTransitionLocks = make(map[string]*authModelTransitionLockEntry)
-	}
-	entry := s.authModelTransitionLocks[authID]
-	if entry == nil {
-		entry = &authModelTransitionLockEntry{semaphore: make(chan struct{}, 1)}
-		entry.semaphore <- struct{}{}
-		s.authModelTransitionLocks[authID] = entry
-	}
-	entry.references++
-	s.authModelTransitionMu.Unlock()
-
-	select {
-	case <-ctx.Done():
-		s.releaseAuthModelTransitionReference(authID, entry)
-		return nil, ctx.Err()
-	case <-entry.semaphore:
-	}
-	if errContext := ctx.Err(); errContext != nil {
-		entry.semaphore <- struct{}{}
-		s.releaseAuthModelTransitionReference(authID, entry)
-		return nil, errContext
-	}
-
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			entry.semaphore <- struct{}{}
-			s.releaseAuthModelTransitionReference(authID, entry)
-		})
-	}, nil
-}
-
-func (s *Service) releaseAuthModelTransitionReference(authID string, entry *authModelTransitionLockEntry) {
-	if s == nil || entry == nil {
-		return
-	}
-	s.authModelTransitionMu.Lock()
-	defer s.authModelTransitionMu.Unlock()
-	entry.references--
-	if entry.references == 0 && s.authModelTransitionLocks[authID] == entry {
-		delete(s.authModelTransitionLocks, authID)
-	}
-}
 
 func (s *Service) stopAuthUpdateQueue(ctx context.Context) error {
 	if s == nil {
@@ -121,7 +55,7 @@ func (s *Service) syncAuthModels(ctx context.Context, authID string) {
 	}
 	current, ok := s.coreManager.GetByID(authID)
 	if !ok || current == nil {
-		unlockTransition, errTransition := s.lockAuthModelTransitionContext(ctx, authID)
+		unlockTransition, errTransition := s.modelTransitions.acquire(ctx, authID)
 		if errTransition != nil {
 			return
 		}
@@ -155,7 +89,7 @@ func (s *Service) syncAuthModels(ctx context.Context, authID string) {
 	if s.modelSyncMutationLockedObserved != nil {
 		s.modelSyncMutationLockedObserved(current.Clone())
 	}
-	unlockTransition, errTransition := s.lockAuthModelTransitionContext(lockedCtx, authID)
+	unlockTransition, errTransition := s.modelTransitions.acquire(lockedCtx, authID)
 	if errTransition != nil {
 		unlockMutation()
 		return
@@ -214,7 +148,7 @@ func (s *Service) syncAuthModels(ctx context.Context, authID string) {
 	if errMutation != nil {
 		return
 	}
-	unlockTransition, errTransition = s.lockAuthModelTransitionContext(lockedCtx, authID)
+	unlockTransition, errTransition = s.modelTransitions.acquire(lockedCtx, authID)
 	if errTransition != nil {
 		unlockMutation()
 		return

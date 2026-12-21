@@ -289,7 +289,7 @@ func (r *copilotCatalogRefresher) fetch(job *copilotCatalogJob) error {
 }
 
 func (s *Service) publishCopilotModels(ctx context.Context, expected *coreauth.Auth) {
-	unlock, err := s.lockAuthModelTransitionContext(ctx, expected.ID)
+	unlock, err := s.modelTransitions.acquire(ctx, expected.ID)
 	if err != nil {
 		return
 	}
