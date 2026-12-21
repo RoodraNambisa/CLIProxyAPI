@@ -51,7 +51,7 @@ func TestCredentialUsageCostConfigField(t *testing.T) {
 }
 
 func newCredentialCostHandler() *Handler {
-	return &Handler{authManager: coreauth.NewManager(nil, nil, nil), usageStats: usage.NewRequestStatistics()}
+	return &Handler{authManager: coreauth.NewManager(nil, nil, nil), usage: usageManagement{stats: usage.NewRequestStatistics()}}
 }
 
 type credentialCostResponse struct {
@@ -85,7 +85,7 @@ func TestCredentialUsageCostBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	record := func(index, model string) {
-		h.usageStats.Record(t.Context(), coreusage.Record{
+		h.usage.stats.Record(t.Context(), coreusage.Record{
 			AuthIndex: index, Model: model, APIKey: "test", RequestedAt: time.Now().UTC(),
 			Detail: coreusage.Detail{InputTokens: 1000, TotalTokens: 1000},
 		})
@@ -123,13 +123,13 @@ func TestCredentialUsageCostBatch(t *testing.T) {
 			t.Errorf("row %d: %s cost %s, want %+v", i, row.AuthIndex, row.Cost, want)
 		}
 	}
-	if removed := h.usageStats.SetMemoryRetention(1, 0); removed != 5 {
+	if removed := h.usage.stats.SetMemoryRetention(1, 0); removed != 5 {
 		t.Fatalf("removed %d details, want 5", removed)
 	}
 	if after := requestCredentialCosts(t, h, query+"&include_cost=true"); !reflect.DeepEqual(after, result) {
 		t.Fatalf("cumulative response changed after detail eviction: before=%+v after=%+v", result, after)
 	}
-	if h.usageAuthCatalog.infos != nil {
+	if h.usage.catalog.infos != nil {
 		t.Fatal("explicit cost query populated the full auth catalog")
 	}
 }
@@ -142,7 +142,7 @@ func TestCredentialUsageCostRequiresExplicitAllTimeBatch(t *testing.T) {
 	}
 	index := registerUsageAuthForTest(t, h.authManager, "listed", "listed.json", "codex", "Listed", "")
 	now := time.Now().UTC()
-	h.usageStats.Record(t.Context(), coreusage.Record{
+	h.usage.stats.Record(t.Context(), coreusage.Record{
 		AuthIndex: index, Model: "fixture-unknown", RequestedAt: now,
 		Detail: coreusage.Detail{InputTokens: 10, TotalTokens: 10},
 	})
@@ -158,7 +158,7 @@ func TestCredentialUsageCostRequiresExplicitAllTimeBatch(t *testing.T) {
 			t.Errorf("unexpected response for %q: %+v", suffix, result)
 		}
 	}
-	if h.usageAuthCatalog.infos != nil {
+	if h.usage.catalog.infos != nil {
 		t.Fatal("explicit usage queries populated the full auth catalog")
 	}
 	for _, query := range []string{"include_cost=true", "include_cost=true&auth_index=,,", "include_cost=true&paged=true"} {
@@ -173,7 +173,7 @@ func TestCredentialUsageCostPagedPriceChange(t *testing.T) {
 	h := newCredentialCostHandler()
 	used := registerUsageAuthForTest(t, h.authManager, "used", "used.json", "codex", "Used", "")
 	unused := registerUsageAuthForTest(t, h.authManager, "unused", "unused.json", "codex", "Unused", "")
-	h.usageStats.Record(t.Context(), coreusage.Record{
+	h.usage.stats.Record(t.Context(), coreusage.Record{
 		AuthIndex: used, Model: "fixture-paid", RequestedAt: time.Now().UTC(),
 		Detail: coreusage.Detail{InputTokens: 1000, TotalTokens: 1000},
 	})
@@ -201,7 +201,7 @@ func TestCredentialUsageCostPagedPriceChange(t *testing.T) {
 			t.Fatalf("price %d returned cost %s, %v", price, result.Auths[0].Cost, err)
 		}
 	}
-	if h.usageAuthCatalog.infos != nil {
+	if h.usage.catalog.infos != nil {
 		t.Fatal("paged batch populated the full auth catalog")
 	}
 }

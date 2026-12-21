@@ -628,9 +628,9 @@ func TestUsageAuthCatalogCacheIgnoresOpaqueRotationAndRefreshesVisibleFields(t *
 	if info := infos[authIndex]; info.Label != "Cached" || info.Email != "cached@example.com" {
 		t.Fatalf("initial usage info = %#v", info)
 	}
-	handler.usageAuthCatalog.mu.Lock()
-	revision := handler.usageAuthCatalog.revision
-	handler.usageAuthCatalog.mu.Unlock()
+	handler.usage.catalog.mu.Lock()
+	revision := handler.usage.catalog.revision
+	handler.usage.catalog.mu.Unlock()
 
 	auth, ok := manager.GetByAuthIndex(authIndex)
 	if !ok {
@@ -648,11 +648,11 @@ func TestUsageAuthCatalogCacheIgnoresOpaqueRotationAndRefreshesVisibleFields(t *
 		t.Fatalf("opaque rotation changed usage catalog revision from %d to %d", revision, got)
 	}
 	infos = handler.usageAuthInfoByIndex()
-	handler.usageAuthCatalog.mu.Lock()
-	if handler.usageAuthCatalog.revision != revision {
-		t.Fatalf("opaque rotation rebuilt usage catalog at revision %d", handler.usageAuthCatalog.revision)
+	handler.usage.catalog.mu.Lock()
+	if handler.usage.catalog.revision != revision {
+		t.Fatalf("opaque rotation rebuilt usage catalog at revision %d", handler.usage.catalog.revision)
 	}
-	handler.usageAuthCatalog.mu.Unlock()
+	handler.usage.catalog.mu.Unlock()
 	if info := infos[authIndex]; info.Label != "Cached" {
 		t.Fatalf("opaque rotation changed visible info = %#v", info)
 	}
@@ -666,11 +666,11 @@ func TestUsageAuthCatalogCacheIgnoresOpaqueRotationAndRefreshesVisibleFields(t *
 	if info := infos[authIndex]; info.Label != "Updated" {
 		t.Fatalf("visible update not reflected = %#v", info)
 	}
-	handler.usageAuthCatalog.mu.Lock()
-	if handler.usageAuthCatalog.revision <= revision {
-		t.Fatalf("visible update did not advance cache revision: before=%d after=%d", revision, handler.usageAuthCatalog.revision)
+	handler.usage.catalog.mu.Lock()
+	if handler.usage.catalog.revision <= revision {
+		t.Fatalf("visible update did not advance cache revision: before=%d after=%d", revision, handler.usage.catalog.revision)
 	}
-	handler.usageAuthCatalog.mu.Unlock()
+	handler.usage.catalog.mu.Unlock()
 }
 
 func TestUsageAuthPaginationCacheReusesPagesAndInvalidatesOnUsageChange(t *testing.T) {
@@ -697,21 +697,21 @@ func TestUsageAuthPaginationCacheReusesPagesAndInvalidatesOnUsageChange(t *testi
 	}
 
 	requestPage(1, "")
-	handler.usageAuthPagination.mu.Lock()
-	if handler.usageAuthPagination.lru == nil || handler.usageAuthPagination.lru.Len() != 1 {
-		handler.usageAuthPagination.mu.Unlock()
+	handler.usage.pagination.mu.Lock()
+	if handler.usage.pagination.lru == nil || handler.usage.pagination.lru.Len() != 1 {
+		handler.usage.pagination.mu.Unlock()
 		t.Fatal("initial usage query was not cached")
 	}
-	version := handler.usageAuthPagination.usageVersion
-	revision := handler.usageAuthPagination.catalogRevision
-	handler.usageAuthPagination.mu.Unlock()
+	version := handler.usage.pagination.usageVersion
+	revision := handler.usage.pagination.catalogRevision
+	handler.usage.pagination.mu.Unlock()
 
 	requestPage(2, "")
-	handler.usageAuthPagination.mu.Lock()
-	if handler.usageAuthPagination.lru.Len() != 1 || handler.usageAuthPagination.usageVersion != version {
-		t.Fatalf("page change rebuilt usage query: queries=%d version=%d", handler.usageAuthPagination.lru.Len(), handler.usageAuthPagination.usageVersion)
+	handler.usage.pagination.mu.Lock()
+	if handler.usage.pagination.lru.Len() != 1 || handler.usage.pagination.usageVersion != version {
+		t.Fatalf("page change rebuilt usage query: queries=%d version=%d", handler.usage.pagination.lru.Len(), handler.usage.pagination.usageVersion)
 	}
-	handler.usageAuthPagination.mu.Unlock()
+	handler.usage.pagination.mu.Unlock()
 
 	auth, ok := manager.GetByAuthIndex(firstIndex)
 	if !ok {
@@ -725,11 +725,11 @@ func TestUsageAuthPaginationCacheReusesPagesAndInvalidatesOnUsageChange(t *testi
 		t.Fatal(errUpdate)
 	}
 	requestPage(1, "")
-	handler.usageAuthPagination.mu.Lock()
-	if handler.usageAuthPagination.catalogRevision != revision || handler.usageAuthPagination.lru.Len() != 1 {
-		t.Fatalf("opaque rotation invalidated usage query: revision=%d queries=%d", handler.usageAuthPagination.catalogRevision, handler.usageAuthPagination.lru.Len())
+	handler.usage.pagination.mu.Lock()
+	if handler.usage.pagination.catalogRevision != revision || handler.usage.pagination.lru.Len() != 1 {
+		t.Fatalf("opaque rotation invalidated usage query: revision=%d queries=%d", handler.usage.pagination.catalogRevision, handler.usage.pagination.lru.Len())
 	}
-	handler.usageAuthPagination.mu.Unlock()
+	handler.usage.pagination.mu.Unlock()
 
 	stats.Record(t.Context(), coreusage.Record{
 		APIKey:      "api-a",
@@ -742,20 +742,20 @@ func TestUsageAuthPaginationCacheReusesPagesAndInvalidatesOnUsageChange(t *testi
 	if !strings.Contains(updated.Body.String(), `"total_tokens":30`) {
 		t.Fatalf("usage change not reflected: %s", updated.Body.String())
 	}
-	handler.usageAuthPagination.mu.Lock()
-	if handler.usageAuthPagination.usageVersion <= version || handler.usageAuthPagination.lru.Len() != 1 {
-		t.Fatalf("usage change did not replace cache: before=%d after=%d queries=%d", version, handler.usageAuthPagination.usageVersion, handler.usageAuthPagination.lru.Len())
+	handler.usage.pagination.mu.Lock()
+	if handler.usage.pagination.usageVersion <= version || handler.usage.pagination.lru.Len() != 1 {
+		t.Fatalf("usage change did not replace cache: before=%d after=%d queries=%d", version, handler.usage.pagination.usageVersion, handler.usage.pagination.lru.Len())
 	}
-	handler.usageAuthPagination.mu.Unlock()
+	handler.usage.pagination.mu.Unlock()
 
 	for index := 0; index < maxUsageAuthQueryCache+8; index++ {
 		requestPage(1, "query-"+strconv.Itoa(index))
 	}
-	handler.usageAuthPagination.mu.Lock()
-	if got := handler.usageAuthPagination.lru.Len(); got != maxUsageAuthQueryCache {
+	handler.usage.pagination.mu.Lock()
+	if got := handler.usage.pagination.lru.Len(); got != maxUsageAuthQueryCache {
 		t.Fatalf("usage query LRU size=%d want=%d", got, maxUsageAuthQueryCache)
 	}
-	handler.usageAuthPagination.mu.Unlock()
+	handler.usage.pagination.mu.Unlock()
 }
 
 func TestUsageAuthSummariesServerPaginationFilteringAndSorting(t *testing.T) {

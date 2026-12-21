@@ -24,7 +24,7 @@ func newUsageIdentityHandler(t *testing.T, cfg *config.Config) *Handler {
 	t.Helper()
 	manager := coreauth.NewManager(nil, nil, nil)
 	t.Cleanup(manager.TrafficController().Close)
-	h := &Handler{usageStats: usage.NewRequestStatistics(), authManager: manager}
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}, authManager: manager}
 	h.settings.published.Store(cfg)
 	return h
 }
@@ -92,7 +92,7 @@ func TestUsageSearchIdentityDetailsAndCandidates(t *testing.T) {
 	})
 	for _, a := range []*coreauth.Auth{first, second, file} {
 		// No search term is copied into the historical source or model.
-		h.usageStats.Record(t.Context(), coreusage.Record{APIKey: "fixture-caller", AuthIndex: a.Index, Model: "fixture-model"})
+		h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: "fixture-caller", AuthIndex: a.Index, Model: "fixture-model"})
 	}
 
 	for _, tc := range []struct {
@@ -166,7 +166,7 @@ func TestUsageSearchIdentitySnapshotExpiresOnRename(t *testing.T) {
 			} {
 				row.Model = "fixture-model"
 				row.RequestedAt = base.Add(time.Duration(i) * time.Minute)
-				h.usageStats.Record(t.Context(), row)
+				h.usage.stats.Record(t.Context(), row)
 			}
 			params := url.Values{"limit": {"1"}, "sort_order": {"desc"}, "image_aggregation_role": {"delivery"}}
 			page := readUsageIdentityPage(t, h, term, params)

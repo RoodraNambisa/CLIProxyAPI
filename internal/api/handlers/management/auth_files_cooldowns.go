@@ -333,7 +333,7 @@ func (op credentialOperation) clearCurrentAuthCooldown(ctx context.Context, auth
 	}
 	op.owner.manager.RefreshSchedulerEntry(updated.ID)
 	unlock()
-	if hook := h.authStatusHookSnapshot(); hook != nil {
+	if hook := h.credentialHooks().statusChanged; hook != nil {
 		hook(ctx, updated.Clone())
 	}
 	return true, nil

@@ -118,7 +118,7 @@ func (op credentialOperation) putAuthFileContent(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "credential changed; reopen the editor and retry"})
 		return
 	}
-	if hook := h.authStatusHookSnapshot(); hook != nil {
+	if hook := h.credentialHooks().statusChanged; hook != nil {
 		hook(ctx, installed.Clone())
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})

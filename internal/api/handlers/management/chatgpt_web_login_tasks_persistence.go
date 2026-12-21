@@ -156,7 +156,7 @@ func (h *Handler) persistChatGPTWebCredentialLocked(ctx context.Context, manager
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	if hook := h.postAuthHookSnapshot(); hook != nil {
+	if hook := h.credentialHooks().postAuth; hook != nil {
 		if errHook := hook(ctx, record); errHook != nil {
 			return nil, "", fmt.Errorf("post-auth hook failed: %w", errHook)
 		}

@@ -73,18 +73,12 @@ type Handler struct {
 	plans                   planRefreshController
 	access                  managementAccess
 	authManager             *coreauth.Manager
-	usageStats              *usage.RequestStatistics
+	usage                   usageManagement
 	tokenStoreMu            sync.Mutex
 	tokenStore              coreauth.Store
 	logDir                  string
-	postAuthHook            coreauth.PostAuthHook
-	authStatusHook          coreauth.AuthStatusHook
-	authDeleteHook          func(context.Context, []*coreauth.Auth)
-	dependencyReconcileHook func(context.Context, string) ([]string, error)
-	deadAuthDeleteCount     func() uint64
-	usageRestoreStatus      func() usage.RestoreRuntimeSnapshot
+	hooks                   credentialHookStore
 	usagePruneTasks         *usagePruneTaskManager
-	usagePruneRunner        usagePruneRunner
 	proxyPoolManager        *proxypool.Manager
 	authProxyChecks         authFileProxyChecks
 	runtimeConfigApplier    func(context.Context, *config.Config) (config.RuntimeApplyResult, error)
@@ -97,8 +91,6 @@ type Handler struct {
 	lifetime                managementLifetime
 	cleanupStopOnce         sync.Once
 	authFilesPagination     authFilesPaginationCache
-	usageAuthCatalog        usageAuthCatalogCache
-	usageAuthPagination     usageAuthPaginationCache
 }
 
 // ConfigMutationMiddleware serializes management writes that replace runtime
@@ -183,7 +175,7 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 		settings:                configurationStore{draft: cfg, path: configFilePath},
 		access:                  managementAccess{failed: make(map[string]*attemptInfo), allowRemoteOverride: envSecret != "", envSecret: envSecret},
 		authManager:             manager,
-		usageStats:              usage.GetRequestStatistics(),
+		usage:                   usageManagement{stats: usage.GetRequestStatistics()},
 		tokenStore:              sdkAuth.GetTokenStore(),
 		chatGPTWebTasks:         loginTasks,
 		chatGPTWebMutationTasks: mutationTasks,
@@ -358,27 +350,6 @@ func (h *Handler) SetProxyPoolManager(manager *proxypool.Manager) {
 	}
 }
 
-// SetUsageStatistics allows replacing the usage statistics reference.
-func (h *Handler) SetUsageStatistics(stats *usage.RequestStatistics) {
-	if h == nil {
-		return
-	}
-	h.mu.Lock()
-	h.usageStats = stats
-	h.mu.Unlock()
-}
-
-func (h *Handler) usageStatisticsFilePath() string {
-	if h == nil {
-		return usage.StatisticsFilePath(nil)
-	}
-	authDir := ""
-	if cfg := h.currentConfig(); cfg != nil {
-		authDir = cfg.AuthDir
-	}
-	return usage.StatisticsFilePath(&config.Config{AuthDir: authDir})
-}
-
 // SetLocalPassword configures the runtime-local password accepted for localhost requests.
 func (h *Handler) SetLocalPassword(password string) {
 	if h == nil {
@@ -400,119 +371,4 @@ func (h *Handler) SetLogDirectory(dir string) {
 	h.mu.Lock()
 	h.logDir = dir
 	h.mu.Unlock()
-}
-
-// SetPostAuthHook registers a hook to be called after auth record creation but before persistence.
-func (h *Handler) SetPostAuthHook(hook coreauth.PostAuthHook) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.postAuthHook = hook
-}
-
-// SetAuthStatusHook registers a hook to be called after auth status changes.
-func (h *Handler) SetAuthStatusHook(hook coreauth.AuthStatusHook) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.authStatusHook = hook
-}
-
-// SetAuthDeleteHook registers service-owned cleanup after managed credentials are deleted.
-func (h *Handler) SetAuthDeleteHook(hook func(context.Context, []*coreauth.Auth)) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.authDeleteHook = hook
-}
-
-// SetChatGPTWebDependencyReconcileHook registers the service-level dependency cleanup hook.
-func (h *Handler) SetChatGPTWebDependencyReconcileHook(hook func(context.Context, string) ([]string, error)) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.dependencyReconcileHook = hook
-}
-
-// SetChatGPTWebDeadAuthDeleteCountProvider registers the process-local deletion count provider.
-func (h *Handler) SetChatGPTWebDeadAuthDeleteCountProvider(provider func() uint64) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.deadAuthDeleteCount = provider
-}
-
-// SetUsageRestoreStatusProvider registers the service-owned restore snapshot provider.
-func (h *Handler) SetUsageRestoreStatusProvider(provider func() usage.RestoreRuntimeSnapshot) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.usageRestoreStatus = provider
-}
-
-func (h *Handler) usageRestoreStatusSnapshot() usage.RestoreRuntimeSnapshot {
-	if h == nil {
-		return usage.RestoreRuntimeSnapshot{Status: "unavailable"}
-	}
-	h.mu.Lock()
-	provider := h.usageRestoreStatus
-	h.mu.Unlock()
-	if provider == nil {
-		return usage.RestoreRuntimeSnapshot{Status: "unavailable"}
-	}
-	return provider()
-}
-
-func (h *Handler) usageStatisticsSnapshot() *usage.RequestStatistics {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	stats := h.usageStats
-	h.mu.Unlock()
-	return stats
-}
-
-func (h *Handler) postAuthHookSnapshot() coreauth.PostAuthHook {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	hook := h.postAuthHook
-	h.mu.Unlock()
-	return hook
-}
-
-func (h *Handler) authStatusHookSnapshot() coreauth.AuthStatusHook {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	hook := h.authStatusHook
-	h.mu.Unlock()
-	return hook
-}
-
-func (h *Handler) authDeleteHookSnapshot() func(context.Context, []*coreauth.Auth) {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	hook := h.authDeleteHook
-	h.mu.Unlock()
-	return hook
-}
-
-func (h *Handler) dependencyReconcileHookSnapshot() func(context.Context, string) ([]string, error) {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	hook := h.dependencyReconcileHook
-	h.mu.Unlock()
-	return hook
-}
-
-func (h *Handler) deadAuthDeleteCountSnapshot() func() uint64 {
-	if h == nil {
-		return nil
-	}
-	h.mu.Lock()
-	provider := h.deadAuthDeleteCount
-	h.mu.Unlock()
-	return provider
 }

@@ -154,7 +154,7 @@ func (op credentialOperation) patchAuthFileStatus(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "auth file changed while status was being updated"})
 		return
 	}
-	if hook := h.authStatusHookSnapshot(); hook != nil {
+	if hook := h.credentialHooks().statusChanged; hook != nil {
 		hook(ctx, updated.Clone())
 	}
 

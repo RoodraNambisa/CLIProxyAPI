@@ -23,12 +23,12 @@ func TestUsageIdentityRedactorInputs(t *testing.T) {
 	h := newUsageIdentityHandler(t, cfg)
 	at := time.Now().UTC().Add(-time.Hour)
 	for i, key := range []string{"archived-lily", "retained-rose", "auxiliary-willow", route} {
-		h.usageStats.Record(t.Context(), coreusage.Record{
+		h.usage.stats.Record(t.Context(), coreusage.Record{
 			RequestedAt: at.Add(time.Duration(i) * time.Minute), APIKey: key, Model: "model", Auxiliary: i == 2,
 		})
 	}
-	h.usageStats.SetMemoryRetention(3, 0)
-	r, err := h.usageIdentityRedactor(t.Context(), h.usageStats)
+	h.usage.stats.SetMemoryRetention(3, 0)
+	r, err := h.usageIdentityRedactor(t.Context(), h.usage.stats)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestUsageIdentityRedactorInputs(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := h.usageIdentityRedactor(ctx, h.usageStats); !errors.Is(err, context.Canceled) {
+	if _, err := h.usageIdentityRedactor(ctx, h.usage.stats); !errors.Is(err, context.Canceled) {
 		t.Fatal("caller matcher ignored cancellation")
 	}
 }
@@ -63,8 +63,8 @@ func TestUsageIdentityRedactionAcrossCatalogAndRetries(t *testing.T) {
 	if err := json.Unmarshal([]byte(`[{"number":1,"auth_index":"`+a.Index+`","outcome":"failed"},{"number":2,"auth_index":"aaaaaaaaaaaaaaaa","outcome":"success"}]`), &history); err != nil {
 		t.Fatal(err)
 	}
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: "another-caller", AuthIndex: "aaaaaaaaaaaaaaaa", Model: "fixture-model", AttemptDetails: &history})
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: "another-caller", AuthIndex: a.Index, Source: "user+" + key + "@example.invalid", SourceIsAccount: true, Model: "fixture-model"})
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: "another-caller", AuthIndex: "aaaaaaaaaaaaaaaa", Model: "fixture-model", AttemptDetails: &history})
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: "another-caller", AuthIndex: a.Index, Source: "user+" + key + "@example.invalid", SourceIsAccount: true, Model: "fixture-model"})
 
 	search := func(want int) {
 		t.Helper()
@@ -125,12 +125,12 @@ func TestUsageIdentityRedactionOnOrdinaryDetails(t *testing.T) {
 	cfg := &config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{key, routeKey}}}
 	h := newUsageIdentityHandler(t, cfg)
 	for _, api := range []string{key, routeKey, route} {
-		h.usageStats.Record(t.Context(), coreusage.Record{APIKey: api, Model: "sample", Source: api})
+		h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: api, Model: "sample", Source: api})
 	}
 	a := registerUsageIdentity(t, h, &coreauth.Auth{
 		ID: "upstream", Provider: "fixture", Attributes: map[string]string{"api_key": upstream},
 	})
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: key, Model: "upstream-model", Source: upstream, AuthIndex: a.Index})
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: key, Model: "upstream-model", Source: upstream, AuthIndex: a.Index})
 	c, w := newUsageRequestContext("/usage/details")
 	h.GetUsageDetails(c)
 	var page searchDetailPage
@@ -168,7 +168,7 @@ func TestUsageIdentityRedactionDCARetry(t *testing.T) {
 	if err := json.Unmarshal([]byte(`[{"number":1,"auth_index":"`+a.Index+`","outcome":"failed"},{"number":2,"auth_index":"aaaaaaaaaaaaaaaa","outcome":"success"}]`), &history); err != nil {
 		t.Fatal(err)
 	}
-	h.usageStats.Record(t.Context(), coreusage.Record{
+	h.usage.stats.Record(t.Context(), coreusage.Record{
 		APIKey: "synthetic-client", Model: "fixture", AuthIndex: "aaaaaaaaaaaaaaaa", AttemptDetails: &history,
 	})
 	if got := catalogSafetyPage(t, h, "fixture-orchid", token); got.Total != 0 {

@@ -368,7 +368,7 @@ func (h *Handler) prepareTokenRecord(ctx context.Context, record *coreauth.Auth)
 		return fmt.Errorf("token record is nil")
 	}
 	h.applyLoginProxy(ctx, record)
-	if hook := h.postAuthHookSnapshot(); hook != nil {
+	if hook := h.credentialHooks().postAuth; hook != nil {
 		if err := hook(ctx, record); err != nil {
 			return fmt.Errorf("post-auth hook failed: %w", err)
 		}

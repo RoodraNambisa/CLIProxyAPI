@@ -220,7 +220,7 @@ func TestCompleteDevinOAuthFailures(t *testing.T) {
 				}
 			}
 			if test.saveErr {
-				h.postAuthHook = func(context.Context, *coreauth.Auth) error { return errors.New("save failed") }
+				h.hooks.value.postAuth = func(context.Context, *coreauth.Auth) error { return errors.New("save failed") }
 			}
 			h.completeDevinOAuth(context.Background(), authDir, state, "verifier", service)
 			_, status, ok := GetOAuthSession(state)
@@ -272,7 +272,7 @@ func TestDevinOAuthSlowSaveSurvivesSessionWatcher(t *testing.T) {
 			exchange = ctx
 			return "eyJ.test.token", nil
 		}}
-		h.postAuthHook = func(ctx context.Context, record *coreauth.Auth) error {
+		h.hooks.value.postAuth = func(ctx context.Context, record *coreauth.Auth) error {
 			if CancelOAuthSession(state) {
 				t.Fatal("cancel accepted after save began")
 			}

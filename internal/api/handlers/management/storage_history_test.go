@@ -136,7 +136,7 @@ func TestUsagePruneTaskRejectsConcurrentSubmissionAndRemainsQueryable(t *testing
 	handler.SetUsageStatistics(usage.NewRequestStatistics())
 	started := make(chan struct{})
 	release := make(chan struct{})
-	handler.usagePruneRunner = func(ctx context.Context, _ usagePrunePolicy) usagePruneOutcome {
+	handler.usage.pruneRunner = func(ctx context.Context, _ usagePrunePolicy) usagePruneOutcome {
 		close(started)
 		select {
 		case <-release:

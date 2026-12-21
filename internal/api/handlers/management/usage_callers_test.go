@@ -96,7 +96,7 @@ func TestUsageCallerFacetsRetainedRangeAndSearch(t *testing.T) {
 		removed = "fixture-retired-X5W4"
 		idle    = "fixture-no-requests-0000"
 	)
-	h := &Handler{usageStats: usage.NewRequestStatistics()}
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}}
 	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 		APIKeys: []string{first, second, unnamed, idle},
 		APIKeyGroups: []config.APIKeyGroup{
@@ -109,21 +109,21 @@ func TestUsageCallerFacetsRetainedRangeAndSearch(t *testing.T) {
 	r := usage.TimeRange{From: start, To: start.Add(20 * time.Minute)}
 	for api, count := range map[string]int{first: 3, second: 4, unnamed: 1, removed: 2} {
 		for i := range count {
-			h.usageStats.Record(t.Context(), coreusage.Record{
+			h.usage.stats.Record(t.Context(), coreusage.Record{
 				APIKey: api, Model: "fixture", RequestedAt: start.Add(time.Duration(i) * time.Minute), Failed: i == 1,
 			})
 		}
 	}
 	for _, at := range []time.Time{start.Add(-time.Second), r.To} {
-		h.usageStats.Record(t.Context(), coreusage.Record{APIKey: idle, Model: "fixture", RequestedAt: at})
+		h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: idle, Model: "fixture", RequestedAt: at})
 	}
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: idle, Model: "fixture", RequestedAt: start, Auxiliary: true})
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: idle, Model: "fixture", RequestedAt: start, Auxiliary: true})
 
 	all := requestCallerFacets(t, h, r, "", 100)
 	if all.Total != 4 || len(all.Items) != 4 {
 		t.Fatal("range boundaries or auxiliary requests affected the caller list")
 	}
-	labels, err := h.usageCallerLabelsContext(t.Context(), h.usageStats)
+	labels, err := h.usageCallerLabelsContext(t.Context(), h.usage.stats)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,14 +169,14 @@ func TestUsageCallerFacetsNumberOnlyCollisions(t *testing.T) {
 		named   = "fixture-named-9012"
 		idle    = "fixture-idle-9012"
 	)
-	h := &Handler{usageStats: usage.NewRequestStatistics()}
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}}
 	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 		APIKeys:      []string{current, named, idle},
 		APIKeyGroups: []config.APIKeyGroup{{APIKey: named, Name: "Named"}},
 	}})
 	start := time.Now().UTC().Truncate(time.Minute).Add(-time.Hour)
 	for api, at := range map[string]time.Time{current: start, named: start.Add(5 * time.Minute), removed: start.Add(30 * time.Minute)} {
-		h.usageStats.Record(t.Context(), coreusage.Record{APIKey: api, Model: "fixture", RequestedAt: at})
+		h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: api, Model: "fixture", RequestedAt: at})
 	}
 	// A sparse window excludes the retired caller. An idle key or a named
 	// caller with the same suffix must not force an ID into the visible label.
@@ -185,7 +185,7 @@ func TestUsageCallerFacetsNumberOnlyCollisions(t *testing.T) {
 	if unique.Total != 2 || len(unique.Items) != 2 || unique.Items[0].Label != "Named · ••••9012" || unique.Items[1].Label != "••••9012" {
 		t.Fatal("unique visible labels should have no ID suffix")
 	}
-	labels, err := h.usageCallerLabelsContext(t.Context(), h.usageStats)
+	labels, err := h.usageCallerLabelsContext(t.Context(), h.usage.stats)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,9 +203,9 @@ func TestUsageCallerFacetsNumberOnlyCollisions(t *testing.T) {
 
 func TestUsageCallerFacetsRedactNotesAndRefreshSnapshot(t *testing.T) {
 	const first, other = "fixture-private-first-4321", "fixture-private-other-8765"
-	h := &Handler{usageStats: usage.NewRequestStatistics()}
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}}
 	for _, api := range []string{first, other} {
-		h.usageStats.Record(t.Context(), coreusage.Record{APIKey: api, Model: "fixture"})
+		h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: api, Model: "fixture"})
 	}
 	store := func(name string) {
 		h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
@@ -236,7 +236,7 @@ func TestUsageCallerNoteWithUpstreamKey(t *testing.T) {
 	registerUsageIdentity(t, h, &coreauth.Auth{
 		ID: "unrelated-channel", Provider: "fixture", Attributes: map[string]string{"api_key": "  " + key + " "},
 	})
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: caller, Source: caller, Model: "orchid-model"})
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: caller, Source: caller, Model: "orchid-model"})
 	for _, tc := range []struct{ name, note string }{
 		{"exact", key},
 		{"whitespace", "　 " + key + "  "},
@@ -284,7 +284,7 @@ func TestUsageCallerNoteFollowsUpstreamRotation(t *testing.T) {
 	a := registerUsageIdentity(t, h, &coreauth.Auth{
 		ID: "channel", Provider: "fixture", Metadata: map[string]any{"api_key": "unrelated"},
 	})
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: caller, Model: "fixture-model"})
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: caller, Model: "fixture-model"})
 	check := func(want int) {
 		t.Helper()
 		if requestCallerFacets(t, h, usage.TimeRange{}, note, 1).Total != want ||
@@ -307,14 +307,14 @@ func TestUsageCallerNoteFollowsUpstreamRotation(t *testing.T) {
 
 func TestUsageCallerFacetsRedactRetiredKeyOutsideSelectedRange(t *testing.T) {
 	const current, retired = "fixture-current-Q234", "fixture-retired-K123"
-	h := &Handler{usageStats: usage.NewRequestStatistics()}
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}}
 	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 		APIKeys:      []string{current},
 		APIKeyGroups: []config.APIKeyGroup{{APIKey: current, Name: "Team " + retired}},
 	}})
 	start := time.Now().UTC().Truncate(time.Minute).Add(-time.Hour)
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: retired, Model: "fixture", RequestedAt: start.Add(-time.Minute)})
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: current, Model: "fixture", RequestedAt: start})
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: retired, Model: "fixture", RequestedAt: start.Add(-time.Minute)})
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: current, Model: "fixture", RequestedAt: start})
 	page := requestCallerFacets(t, h, usage.TimeRange{From: start}, "team", 100)
 	if page.Total != 1 || len(page.Items) != 1 || strings.Contains(page.Items[0].Label, retired) {
 		t.Fatal("narrowing the time range must not unmask a retired key in a note")
@@ -323,10 +323,10 @@ func TestUsageCallerFacetsRedactRetiredKeyOutsideSelectedRange(t *testing.T) {
 
 func TestUsageCallerFacetSelectsRetiredCallerDetails(t *testing.T) {
 	const current, retired = "fixture-active-T123", "fixture-retired-T123"
-	h := &Handler{usageStats: usage.NewRequestStatistics()}
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}}
 	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{current}}})
 	for _, api := range []string{current, retired} {
-		h.usageStats.Record(t.Context(), coreusage.Record{APIKey: api, Source: api, Model: "fixture"})
+		h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: api, Source: api, Model: "fixture"})
 	}
 	facets := requestCallerFacets(t, h, usage.TimeRange{}, admission.KeyID(retired), 1)
 	if facets.Total != 1 || len(facets.Items) != 1 || facets.Items[0].Value != admission.KeyID(retired) {
@@ -360,7 +360,7 @@ func TestUsageCallerSnapshotAfterHistoryClear(t *testing.T) {
 		for _, term := range []string{"", model} {
 			h := newDetailSearchHandler()
 			for _, id := range []string{"first", "second"} {
-				h.usageStats.Record(t.Context(), coreusage.Record{APIKey: api, Model: model, RequestID: id})
+				h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: api, Model: model, RequestID: id})
 			}
 			var headers []string
 			if term != "" {
@@ -374,8 +374,8 @@ func TestUsageCallerSnapshotAfterHistoryClear(t *testing.T) {
 			if next := getSearchDetails(t, h, query+cursor, term); len(next.Items) != 1 {
 				t.Fatal("missing second page before clear")
 			}
-			h.usageStats.Clear()
-			h.usageStats.Record(t.Context(), coreusage.Record{APIKey: searchCaller, Model: model, RequestID: "unrelated"})
+			h.usage.stats.Clear()
+			h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: searchCaller, Model: model, RequestID: "unrelated"})
 			for suffix, expected := range map[string]int{
 				cursor:                         http.StatusConflict,
 				"&offset=1&snapshot=malformed": http.StatusBadRequest,
@@ -394,13 +394,13 @@ func TestUsageCallerSnapshotAfterHistoryClear(t *testing.T) {
 
 func TestUsageCallerFilterDoesNotIncludeSameNamedProvider(t *testing.T) {
 	const name = "codex"
-	h := &Handler{usageStats: usage.NewRequestStatistics()}
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}}
 	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 		APIKeys:      []string{name},
 		APIKeyGroups: []config.APIKeyGroup{{APIKey: name, Name: "Orbit group"}},
 	}})
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: name, Provider: name, RequestID: "actual", Model: "fixture"})
-	h.usageStats.Record(t.Context(), coreusage.Record{Provider: name, Source: name, RequestID: "fallback", Model: "fixture"})
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: name, Provider: name, RequestID: "actual", Model: "fixture"})
+	h.usage.stats.Record(t.Context(), coreusage.Record{Provider: name, Source: name, RequestID: "fallback", Model: "fixture"})
 	getSearchDetails(t, h, "caller_id="+admission.KeyID(name), "").checkRows(t, 1, "actual")
 	getSearchDetails(t, h, "", "Orbit group").checkRows(t, 1, "actual")
 	fallback := getSearchDetails(t, h, "", "fallback")
@@ -423,7 +423,7 @@ func TestUsageCallerFacetsWithoutStatistics(t *testing.T) {
 func TestUsageCallerNoteRedactionSurvivesEviction(t *testing.T) {
 	const active, past, auxiliary = "fixture-active-Q234", "fixture-past-hidden-K123", "fixture-aux-only-A123"
 	const note = "Team " + past + " / " + auxiliary
-	h := &Handler{usageStats: usage.NewRequestStatistics()}
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}}
 	// A shorter configured prefix must not leave the end of the retired key in a note.
 	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 		APIKeys:      []string{active, "fixture-past"},
@@ -431,17 +431,17 @@ func TestUsageCallerNoteRedactionSurvivesEviction(t *testing.T) {
 	}})
 	start := time.Now().UTC().Truncate(time.Minute).Add(-time.Hour)
 	for i, api := range []string{past, auxiliary, active} {
-		h.usageStats.Record(t.Context(), coreusage.Record{APIKey: api, Model: "fixture", RequestedAt: start.Add(time.Duration(i) * time.Minute), Auxiliary: api == auxiliary})
+		h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: api, Model: "fixture", RequestedAt: start.Add(time.Duration(i) * time.Minute), Auxiliary: api == auxiliary})
 	}
 	const want = "Team … / … · ••••Q234"
 	if before := requestCallerFacets(t, h, usage.TimeRange{}, "team", 1); len(before.Items) != 1 || before.Items[0].Label != want {
 		t.Fatal("retained keys in a note should be redacted")
 	}
-	if n := h.usageStats.SetMemoryRetention(2, 0); n != 1 {
+	if n := h.usage.stats.SetMemoryRetention(2, 0); n != 1 {
 		t.Fatalf("evicted %d rows, want 1", n)
 	}
 	check := func(t *testing.T) {
-		labels, err := h.usageCallerLabelsContext(t.Context(), h.usageStats)
+		labels, err := h.usageCallerLabelsContext(t.Context(), h.usage.stats)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -476,7 +476,7 @@ func TestUsageCallerNoteRedactionSurvivesEviction(t *testing.T) {
 		}
 	}
 	t.Run("evicted", check)
-	snapshot := h.usageStats.Snapshot()
+	snapshot := h.usage.stats.Snapshot()
 	if snapshot.Archive == nil {
 		t.Fatal("expected an archive")
 	}
@@ -484,21 +484,21 @@ func TestUsageCallerNoteRedactionSurvivesEviction(t *testing.T) {
 	if _, err := restored.ImportSnapshot(snapshot); err != nil {
 		t.Fatal(err)
 	}
-	h.usageStats = restored
+	h.usage.stats = restored
 	t.Run("restored", check)
 }
 
 func TestUsageCallerLegacyRoutesRequireConfiguredKey(t *testing.T) {
 	const route, configured, grouped, ordinary = "POST /v1/responses", "GET /v1/configured", "POST /v1/grouped", "POST not-a-path"
-	h := &Handler{usageStats: usage.NewRequestStatistics()}
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}}
 	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 		APIKeys:      []string{configured},
 		APIKeyGroups: []config.APIKeyGroup{{APIKey: grouped, Name: "group"}},
 	}})
 	for _, api := range []string{route, configured, grouped, ordinary} {
-		h.usageStats.Record(t.Context(), coreusage.Record{APIKey: api, Model: "fixture"})
+		h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: api, Model: "fixture"})
 	}
-	labels, err := h.usageCallerLabelsContext(t.Context(), h.usageStats)
+	labels, err := h.usageCallerLabelsContext(t.Context(), h.usage.stats)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,8 +521,8 @@ func TestUsageCallerLegacyRoutesRequireConfiguredKey(t *testing.T) {
 }
 
 func TestUsageCallerLabelsUseQueryStore(t *testing.T) {
-	h := &Handler{usageStats: usage.NewRequestStatistics()}
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: "fixture-replacement", Model: "fixture"})
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}}
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: "fixture-replacement", Model: "fixture"})
 	stats := usage.NewRequestStatistics()
 	stats.Record(t.Context(), coreusage.Record{APIKey: "fixture-original", Model: "fixture"})
 	labels, err := h.usageCallerLabelsContext(t.Context(), stats)
@@ -532,11 +532,11 @@ func TestUsageCallerLabelsUseQueryStore(t *testing.T) {
 }
 
 func TestUsageCallerCancellation(t *testing.T) {
-	h := &Handler{usageStats: usage.NewRequestStatistics()}
-	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: "fixture-active", Model: "fixture"})
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}}
+	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: "fixture-active", Model: "fixture"})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	labels, err := h.usageCallerLabelsContext(ctx, h.usageStats)
+	labels, err := h.usageCallerLabelsContext(ctx, h.usage.stats)
 	if !errors.Is(err, context.Canceled) || labels != nil {
 		t.Fatal("cancelled label query returned partial data")
 	}

@@ -93,7 +93,7 @@ func (op credentialOperation) updateAuthFileFields(ctx context.Context, auth *co
 	if !currentMatch || updated == nil {
 		return nil, http.StatusConflict, "auth file changed while fields were being updated"
 	}
-	if hook := h.authStatusHookSnapshot(); hook != nil {
+	if hook := h.credentialHooks().statusChanged; hook != nil {
 		hook(ctx, updated.Clone())
 	}
 	return updated, http.StatusOK, ""

@@ -449,7 +449,7 @@ func (op credentialOperation) deleteAuthFileByNameAtRootExpected(ctx context.Con
 }
 
 func (h *Handler) notifyManagedAuthDeleted(ctx context.Context, authsByID map[string]*coreauth.Auth) {
-	hook := h.authDeleteHookSnapshot()
+	hook := h.credentialHooks().deleted
 	if hook == nil || len(authsByID) == 0 {
 		return
 	}

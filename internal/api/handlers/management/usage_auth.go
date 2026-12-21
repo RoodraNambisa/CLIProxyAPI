@@ -143,7 +143,7 @@ func (h *Handler) usageAuthInfoByIndex() map[string]usageAuthInfo {
 		return map[string]usageAuthInfo{}
 	}
 	revision := manager.ManagementAuthCatalogRevision()
-	cache := &h.usageAuthCatalog
+	cache := &h.usage.catalog
 	cache.mu.Lock()
 	if cache.manager == manager && cache.revision == revision && cache.infos != nil {
 		infos := cache.infos

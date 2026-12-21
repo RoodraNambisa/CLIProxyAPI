@@ -11,7 +11,7 @@ import (
 )
 
 func TestUsageQueryHandlersPropagateCancellation(t *testing.T) {
-	h := &Handler{usageStats: usage.NewRequestStatistics()}
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}}
 	for _, test := range []struct {
 		path   string
 		handle func(*gin.Context)

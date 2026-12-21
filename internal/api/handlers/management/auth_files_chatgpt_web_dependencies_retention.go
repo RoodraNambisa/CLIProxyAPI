@@ -255,7 +255,7 @@ func (op credentialOperation) reconcileChatGPTWebDependencies(ctx context.Contex
 	if h == nil || op.owner.manager == nil {
 		return nil, nil
 	}
-	if hook := h.dependencyReconcileHookSnapshot(); hook != nil {
+	if hook := h.credentialHooks().reconcile; hook != nil {
 		return hook(ctx, reason)
 	}
 	return op.owner.manager.ReconcileChatGPTWebDependencies(ctx)

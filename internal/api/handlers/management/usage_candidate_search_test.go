@@ -13,9 +13,9 @@ import (
 )
 
 func TestUsageCandidateSearchApplied(t *testing.T) {
-	h := &Handler{usageStats: usage.NewRequestStatistics()}
+	h := &Handler{usage: usageManagement{stats: usage.NewRequestStatistics()}}
 	for _, suffix := range []string{"a7d2", "b8e3"} {
-		h.usageStats.Record(t.Context(), coreusage.Record{
+		h.usage.stats.Record(t.Context(), coreusage.Record{
 			APIKey: "fixture-" + suffix, AuthIndex: "index-" + suffix, Source: "source-" + suffix,
 		})
 	}

@@ -110,7 +110,7 @@ func (h *Handler) usageCallers(ctx context.Context, stats *usage.RequestStatisti
 	}
 	var upstream func(string) bool
 	if maxNameBytes > 0 {
-		upstream, err = h.usageAuthCatalog.sources.Matcher(ctx, h.routingSnapshot().manager)
+		upstream, err = h.usage.catalog.sources.Matcher(ctx, h.routingSnapshot().manager)
 		if err != nil {
 			return nil, nil, err
 		}

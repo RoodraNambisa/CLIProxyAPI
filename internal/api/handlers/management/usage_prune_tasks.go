@@ -244,9 +244,9 @@ func (h *Handler) usagePruneRunnerSnapshot() usagePruneRunner {
 	if h == nil {
 		return nil
 	}
-	h.mu.Lock()
-	runner := h.usagePruneRunner
-	h.mu.Unlock()
+	h.usage.mu.RLock()
+	runner := h.usage.pruneRunner
+	h.usage.mu.RUnlock()
 	if runner != nil {
 		return runner
 	}
