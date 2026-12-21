@@ -295,15 +295,14 @@ func sortedPrioritySet(prioritySet map[int]struct{}) []int {
 
 // pickReadyAtPriorityLocked selects the next ready auth from a specific priority bucket.
 // The caller must ensure expired entries are already promoted when needed.
-func (m *modelScheduler) pickReadyAtPriorityLocked(preferWebsocket bool, priority int, strategy schedulerStrategy, fillFirstRange int, fillFirstPerAuthRPM int, rpmLimiter *fillFirstMinuteLimiter, requestLimitForAuth func(*Auth) authRequestLimitPolicy, requestLimiter *authRequestWindowLimiter, membershipPredicate func(*scheduledAuth) bool, pickPredicate func(*scheduledAuth) bool, groupMember ...func(*scheduledAuth) bool) (*Auth, bool, authRequestLimitBlock) {
+func (m *modelScheduler) pickReadyAtPriorityLocked(preferWebsocket bool, priority int, tier tierSelection, rules candidateRules, limits selectionLimiters) (*Auth, bool, authRequestLimitBlock) {
 	if m == nil {
 		return nil, false, authRequestLimitBlock{}
 	}
-	if strategy == schedulerStrategyFillFirst &&
-		(normalizeFillFirstRangeValue(fillFirstRange) > 1 ||
-			normalizeFillFirstPerAuthRPMValue(fillFirstPerAuthRPM) > 0) {
-		return m.pickFillFirstAtPriorityLocked(preferWebsocket, priority, fillFirstRange, fillFirstPerAuthRPM, rpmLimiter, requestLimitForAuth, requestLimiter, membershipPredicate, pickPredicate, groupMember...)
+	if tier.strategy == schedulerStrategyFillFirst && tier.grouped() {
+		return m.pickFillFirstAtPriorityLocked(preferWebsocket, priority, tier, rules, limits)
 	}
+	strategy := tier.strategy
 	bucket := m.readyByPriority[priority]
 	if bucket == nil {
 		return nil, false, authRequestLimitBlock{}
@@ -318,17 +317,18 @@ func (m *modelScheduler) pickReadyAtPriorityLocked(preferWebsocket bool, priorit
 			view = &bucket.fillWS
 		}
 	}
-	picked, requestBlock := view.pickWithRequestLimit(strategy, pickPredicate, requestLimitForAuth, requestLimiter)
+	picked, requestBlock := view.pickWithRequestLimit(strategy, rules.allowed, rules.policy, limits.requests)
 	if picked == nil || picked.auth == nil {
 		return nil, false, requestBlock
 	}
 	return picked.auth, false, authRequestLimitBlock{}
 }
 
-func (m *modelScheduler) pickFillFirstAtPriorityLocked(preferWebsocket bool, priority int, fillFirstRange int, fillFirstPerAuthRPM int, rpmLimiter *fillFirstMinuteLimiter, requestLimitForAuth func(*Auth) authRequestLimitPolicy, requestLimiter *authRequestWindowLimiter, membershipPredicate func(*scheduledAuth) bool, pickPredicate func(*scheduledAuth) bool, groupMember ...func(*scheduledAuth) bool) (*Auth, bool, authRequestLimitBlock) {
+func (m *modelScheduler) pickFillFirstAtPriorityLocked(preferWebsocket bool, priority int, tier tierSelection, rules candidateRules, limits selectionLimiters) (*Auth, bool, authRequestLimitBlock) {
 	if m == nil {
 		return nil, false, authRequestLimitBlock{}
 	}
+	requestLimiter := limits.requests
 	var capacityView *readyView
 	if bucket := m.readyByPriority[priority]; bucket != nil {
 		capacityView = &bucket.fill
@@ -338,18 +338,18 @@ func (m *modelScheduler) pickFillFirstAtPriorityLocked(preferWebsocket bool, pri
 		if capacityView.limited != nil {
 			index := capacityView.requestLimitIndex(requestLimiter, requestLimiter.nowTime())
 			if len(index.available) == 0 {
-				return nil, false, index.earliestBlock(pickPredicate, requestLimiter.nowTime())
+				return nil, false, index.earliestBlock(rules.allowed, requestLimiter.nowTime())
 			}
 		}
 	}
-	if capacityView != nil && normalizeFillFirstRangeValue(fillFirstRange) == 1 && normalizeFillFirstPerAuthRPMValue(fillFirstPerAuthRPM) == 0 {
-		entry, block := capacityView.pickWithRequestLimit(schedulerStrategyFillFirst, pickPredicate, requestLimitForAuth, requestLimiter)
+	if capacityView != nil && !tier.grouped() {
+		entry, block := capacityView.pickWithRequestLimit(schedulerStrategyFillFirst, rules.allowed, rules.policy, requestLimiter)
 		if entry != nil {
 			return entry.auth, false, authRequestLimitBlock{}
 		}
 		return nil, false, block
 	}
-	a, _, rpmLimited, block := pickOrderedFillGroup([]string{""}, []*modelScheduler{m}, priority, preferWebsocket, fillFirstRange, fillFirstPerAuthRPM, rpmLimiter, requestLimitForAuth, requestLimiter, membershipPredicate, pickPredicate, groupMember...)
+	a, _, rpmLimited, block := pickOrderedFillGroup([]string{""}, []*modelScheduler{m}, priority, preferWebsocket, tier, rules, limits)
 	return a, rpmLimited, block
 }
 

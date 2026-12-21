@@ -76,6 +76,7 @@ GOBIN="$tools_dir" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 | 关注点 | 负责组件 | 主要不变量 |
 | --- | --- | --- |
 | 凭证与模型 | [凭证目录](../sdk/cliproxy/auth/credential_directory.go)、[模型依赖](../sdk/cliproxy/auth/model_catalog.go) | 主记录与索引在同一事务内更新。选择、预览和恢复使用同一目录，不同管理器可以持有不同目录 |
+| 调度与重试 | [单次选择](../sdk/cliproxy/auth/scheduler_attempt.go)、[单提供商](../sdk/cliproxy/auth/scheduler_pick.go)、[混合提供商](../sdk/cliproxy/auth/scheduler_mixed.go) | 在获取所需提供商的锁后检查到期和冷却。路由配置快照属于逻辑请求，实际可用性与限流按当次选择判断。已尝试的凭证仍参与分组，不能在同轮重复选中。临时筛选函数不得存入长期索引或限流器 |
 | 任务与配置 | [管理任务](../internal/api/handlers/management/task_owners.go)、[配置版本](../internal/api/handlers/management/config_version.go) | 热更新只发布完整配置。关闭后不再接收新任务。外部回调在释放锁后调用 |
 | 模型同步与凭证维护 | [同步队列](../sdk/cliproxy/service_model_sync.go)、[维护队列](../sdk/cliproxy/maintenance_queue_state.go) | 取消后释放队列项。迟到的任务不得删除或覆盖新一代凭证 |
 | 使用统计 | [明细与索引](../internal/usage/retained_window.go)、[恢复与写盘](../sdk/cliproxy/usage_workers.go) | 只把已验证的恢复数据移交给当前实例。明细与索引同时转移，归档累计量和后台任务独立管理 |

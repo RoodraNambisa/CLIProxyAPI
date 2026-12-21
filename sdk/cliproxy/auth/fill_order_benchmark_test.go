@@ -30,10 +30,12 @@ func BenchmarkFillCapacity(b *testing.B) {
 							}
 						}
 						shard.rebuildIndexesLocked()
+						tier := tierSelection{strategy: schedulerStrategyFillFirst, width: width}
+						limits := selectionLimiters{requests: limiter}
 						// One cold pass populates exclusions. Repeated measurements exercise the hot path.
 						slot := &core.AuthRequestSlot{}
 						policy := func(*Auth) authRequestLimitPolicy { return authRequestLimitPolicy{concurrency: 1, requestSlot: slot} }
-						shard.pickFillFirstAtPriorityLocked(false, 0, width, 0, nil, policy, limiter, nil, nil)
+						shard.pickFillFirstAtPriorityLocked(false, 0, tier, candidateRules{policy: policy}, limits)
 						slot.FinishReservation()()
 						var mu sync.Mutex
 						latencies := make([]int64, 0, workers*b.N)
@@ -50,7 +52,7 @@ func BenchmarkFillCapacity(b *testing.B) {
 									start := time.Now()
 									mu.Lock()
 									waits += time.Since(start).Nanoseconds()
-									a, _, _ := shard.pickFillFirstAtPriorityLocked(false, 0, width, 0, nil, policy, limiter, nil, nil)
+									a, _, _ := shard.pickFillFirstAtPriorityLocked(false, 0, tier, candidateRules{policy: policy}, limits)
 									if (a != nil) != (ready > 0) {
 										b.Error("incorrect capacity")
 									}

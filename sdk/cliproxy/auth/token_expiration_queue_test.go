@@ -139,7 +139,8 @@ func TestLargeWebPoolDoesNotScanEveryCredentialForSelection(t *testing.T) {
 	for _, strategy := range []schedulerStrategy{schedulerStrategyRoundRobin, schedulerStrategyRandom} {
 		calls := 0
 		predicate := func(*scheduledAuth) bool { calls++; return true }
-		got, err := shard.pickReadyLocked(false, func(int) schedulerStrategy { return strategy }, nil, nil, nil, nil, nil, 0, predicate, predicate, "chatgpt-web", "")
+		attempt := schedulerAttempt{routing: &routingRequestPolicy{strategy: strategy}}
+		got, err := shard.pickReadyLocked("chatgpt-web", "", false, &attempt, candidateRules{member: predicate, allowed: predicate})
 		if err != nil || got == nil || shard.entries[got.ID].state != scheduledStateReady {
 			t.Fatalf("large pool selection failed: %v", err)
 		}
