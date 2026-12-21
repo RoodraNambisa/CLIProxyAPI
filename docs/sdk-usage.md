@@ -56,6 +56,22 @@ func main() {
 
 `config.LoadConfig` applies [retention defaults](config-fields_CN.md#日志与历史存储默认值) to omitted fields. Zero disk limits in a manually constructed `config.Config` mean unlimited. Use `config.DefaultObservability()` for the defaults. To collect and persist usage, set `cfg.UsageStatisticsEnabled = true` and `cfg.UsageStatisticsPersistenceEnabled = new(true)` before building. Persistence is off by default.
 
+## Choosing a service boundary
+
+Use `cliproxy.NewIsolatedBuilder()` for independent servers in one process. In the example above, replace `cliproxy.NewBuilder()` with that constructor. Give each server its own listener, configuration file, credential directory and writable state directories.
+
+| Resource | `NewBuilder()` | `NewIsolatedBuilder()` |
+| --- | --- | --- |
+| Default credentials | A new file store per service, or an explicitly registered non-file store | A new file store rooted at `auth-dir` |
+| Active model registrations, cooldowns and Codex State | Shared directory | Service directory exposed by `svc.ModelRegistry()` |
+| Usage statistics and plugins | Shared unless `WithIsolatedUsage` is set | Private by default |
+| HTTP access logs and management log stream | Host logging configuration | Private stream and `.cli-proxy-api/logs/<config filename>/` beside the configuration file |
+| Management and profiling | The host can enable `MANAGEMENT_PASSWORD` and pprof | Configure the management key per service. The host owns profiling, so enabling `pprof.enable` fails validation |
+
+The builder copies the configuration. `WithCoreAuthManager`, `WithRequestAccessManager` and custom loaders use the objects you supply. Give each running service its own mutable managers. Sharing a store or an extension remains an explicit host decision. The service shuts down its executors, including those on an injected core manager.
+
+Built-in model definitions, host-registered translators and process logging remain host resources. An isolated service leaves process log levels and background catalog updates to the host. Use separate processes and separate writable state for untrusted tenants. See the [two-service example test](../sdk/cliproxy/embedded_runtime_test.go).
+
 ## Server options and hooks
 
 Pass options from `sdk/api` to `WithServerOptions`. The example adds a response header and a public liveness route. That route reports that the HTTP listener responds. Check startup status separately before sending model requests. Protect any route that exposes private data.
@@ -86,15 +102,15 @@ func Build(cfg *config.Config, path string, hooks cliproxy.Hooks) (*cliproxy.Ser
 
 `api.WithEngineConfigurator` customizes the Gin engine early. `api.WithRequestLoggerFactory` supplies a request logger. Review the [logging policy](log-management_CN.md) before writing request bodies. Use `cliproxy.Hooks.OnBeforeStart` for configuration and `OnAfterStart` for post-start work.
 
-When using the built-in manager, changes to routing in `OnBeforeStart` take effect before the listener starts. An injected core manager keeps its own selector at startup. At runtime, changing effective selector settings creates a new selector. Unrelated changes retain live bindings. See [routing and lifecycle](engineering_CN.md#状态边界).
+When using the built-in manager, changes to routing in `OnBeforeStart` take effect before the listener starts. An injected core manager keeps its own selector at startup. At runtime, changing effective selector settings creates a new selector. Unrelated changes retain live bindings. See [routing and lifecycle](engineering_CN.md#状态边界). `OnBeforeStart` receives a configuration copy. Complete any adjustments before returning. Changing `auth-dir` requires rebuilding the service.
 
 ## Management API
 
-Management uses `/v0/management` on the service port. Include `remote-management.access-path` when configured. For YAML-based access, set `remote-management.secret-key` and enable `remote-management.allow-remote` only when remote access is intended. A nonempty `MANAGEMENT_PASSWORD` environment value also enables remote management. Keep it out of logs and shared configurations. Review [the management API](management-console_CN.md) before exposing the listener.
+Management uses `/v0/management` on the service port. Include `remote-management.access-path` when configured. For YAML-based access, set `remote-management.secret-key` and enable `remote-management.allow-remote` only when remote access is intended. With `NewBuilder()`, a nonempty `MANAGEMENT_PASSWORD` environment value also enables remote management. Keep it out of logs and shared configurations. Review [the management API](management-console_CN.md) before exposing the listener.
 
 ## Core authentication and execution
 
-The core manager selects upstream credentials, runs executors and schedules refreshes. Use `sdk/auth.NewFileTokenStore` with `SetBaseDir` for file storage. Supply the manager through `WithCoreAuthManager`. The builder installs a default transport provider, so set a custom `RoundTripperProvider` on the manager after `Build` and before `Run`.
+The core manager selects upstream credentials, runs executors and schedules refreshes. Use `sdk/auth.NewFileTokenStore` with `SetBaseDir` for file storage. Supply the manager through `WithCoreAuthManager`. The builder supplies a transport provider only when one is missing. An existing `RoundTripperProvider` remains in effect. `WithAuthManager` is retained for source compatibility only. For standalone login, call the login manager directly.
 
 ```go
 package embed
@@ -145,11 +161,11 @@ func ReadStream(ctx context.Context, m *core.Manager, req executor.Request, opts
 
 Use `Manager.Execute` for a single response. For streaming, check both the error from `ExecuteStream` and each `StreamChunk.Err`. The returned `*executor.StreamResult` has `Headers` and `Chunks`. The service wires its built-in executors during startup. When using a manager alone, register your executors, credentials and models explicitly.
 
-If services in one process use the same credential IDs with different models, replace the constructor in the example with `core.NewManagerWithIsolatedModels(store, nil, nil)`. Give each service its own manager and store. Use `m.ModelDirectory()` to register, inspect and remove models. Registrations, model cooldowns, Codex State and automatic cookies are scoped to that manager. Built-in definitions, process-wide extensions and default usage tracking remain shared. Use separate processes and storage for full tenant isolation.
+If services in one process use the same credential IDs with different models, replace the constructor in the example with `core.NewManagerWithIsolatedModels(store, nil, nil)`. Give each service its own manager and store. Use `m.ModelDirectory()` to register, inspect and remove models. Registrations, model cooldowns, Codex State and automatic cookies are scoped to that manager. This constructor scopes the model directory. Built-in definitions and host extensions remain shared. The service builder selects the usage scope. Use separate processes and storage for full tenant isolation.
 
 ## Per-service usage
 
-The server executable keeps the existing log directory for snapshots and owns its usage queue, statistics and plugins. The SDK keeps process-wide usage by default. To isolate usage in an embedded service, give each service a separate credential manager and a separate snapshot directory. In the example, `plugin` implements [usage.Plugin](../sdk/cliproxy/usage/manager.go). Omit the registration line if you only need the built-in statistics.
+The server executable keeps the existing log directory for snapshots and owns its usage queue, statistics and plugins. `NewBuilder()` uses process-wide statistics by default. `NewIsolatedBuilder()` already enables per-service usage. To isolate usage in an embedded service, give each service a separate credential manager and a separate snapshot directory. In the example, `plugin` implements [usage.Plugin](../sdk/cliproxy/usage/manager.go). Omit the registration line if you only need the built-in statistics.
 
 ```go
 svc, err := cliproxy.NewBuilder().
@@ -174,4 +190,4 @@ An empty directory selects `.cli-proxy-api/usage/<config filename>/` beside the 
 
 Use `WithTokenClientProvider` or `WithAPIKeyClientProvider` to replace a loader. Both take a provider with a `Load` method. The [provider contracts](../sdk/cliproxy/types.go) describe the corresponding `TokenClientResult` and `APIKeyClientResult`. Reporting a count alone does not register a credential.
 
-The [watcher](sdk-watcher.md) tracks the configured file and credential directory. Cancel the parent context to stop the service. `Run` performs shutdown on exit. For explicit shutdown, call `svc.Shutdown(ctx)` with a separate, bounded context and check the returned error.
+The [watcher](sdk-watcher.md) tracks the configured file and credential directory. Cancel the parent context to stop the service. `Run` performs shutdown on exit. For explicit shutdown, call `svc.Shutdown(ctx)` with a separate, bounded context and check the returned error. Each `Service` can run once. A wait timeout leaves cleanup running. Call `Shutdown` with a fresh context to wait for the same cleanup, and build another service to restart.

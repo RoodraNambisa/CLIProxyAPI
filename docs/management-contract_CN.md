@@ -18,6 +18,20 @@
 
 写入 YAML 前，服务端记录本次草稿修改了哪些凭证列表。自动补齐索引和标识时只合并管理字段。编辑可见凭证会保留同一列表内未参与加载的条目。若改动会使重复凭证被重新加载，接口返回 HTTP 400 和 `inactive_credential_conflict`，原文件保持不变。请先核对 YAML 中的重复项。验证编辑时同时检查运行时、对外快照、编辑草稿和从磁盘重新加载的配置。
 
+## 文件凭证的条件更新
+
+`GET /auth-files` 和 `GET /auth-files/selection` 可在文件行中返回 `credential_revision`。新客户端保留用户选中该行时的值。它只用来确认是同一凭证，不能代替文件内容比对，也不能代替渠道配置的版本号。
+
+| 操作 | 传入条件 | 失败时的处理 |
+| --- | --- | --- |
+| 修改状态、字段或文件内容 | `PATCH /auth-files/status`、`PATCH /auth-files/fields` 或 `PUT /auth-files/content` 的顶层传 `credential_revision`。整文件仍需 `original` 与 `content` | 目标变化返回 409。保留草稿，重新读取并确认目标 |
+| 批量修改字段 | 在 `names`、`fields` 旁传 `credential_revisions`，按完整文件名映射到版本 | 207 逐项检查 `failed`，只处理未成功的目标 |
+| 按名称删除 | `DELETE /auth-files` 使用 JSON 请求体同时携带 `names` 和 `credential_revisions`。单文件也可用 `name` 和 `credential_revision` | 处理依赖前先核对整批选择，实际删除时再检查。单项冲突返回 409，多项失败查看 207 的逐项状态。并发下可能部分完成 |
+
+版本映射必须覆盖全部所选文件且没有多余项。不可同时传两种条件，也不可和 `all=true` 合用。经过代理时要确保删除请求的 JSON 请求体能到达服务端。旧版没有版本字段时可按原协议操作，保护范围仅限服务端本次读取与写入之间。同名替换后需重新选择，不能把冲突重试为无条件写入。参见[请求示例与断言](../internal/api/handlers/management/credential_edit_revision_test.go)。
+
+用量归档上传期间切换统计库会返回 409，原库和新库均不合并该归档。若错误为 `usage_archive_overlap`，先核对归档是否重复。两种情况下都应先核对目标和已导入内容。
+
 ## 契约入口
 
 | 场景 | 文档 |

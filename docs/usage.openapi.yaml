@@ -555,7 +555,8 @@ paths:
       operationId: importUsageHistory
       summary: Merge a previously exported snapshot into memory
       description: Legacy versions 0 and 1 and archive version 2 are accepted. Conflicting archive ranges return
-        usage_archive_overlap.
+        usage_archive_overlap. If the statistics store changes while reading the archive, the server
+        rejects the merge with 409. Verify the current store before starting another import.
       requestBody:
         required: true
         content:

@@ -8,6 +8,8 @@
 
 执行器处理指定提供商的请求。翻译器将客户端格式转换为上游格式，再将响应转回。模型注册表把模型 ID 与凭证关联，用于选路和 `/v1/models`。注册模型不会自动创建执行器或授予上游使用权限。
 
+执行器的 `Identifier()` 去除首尾空白并转为小写后作为目录键。注册、备用绑定和注销使用同一个键。替换后旧执行器会收到清理回调。执行器只关闭自己创建的资源，跨替换保留的会话由服务在关停时回收。详见[执行器目录](../sdk/cliproxy/auth/executor_directory.go)。
+
 ## 1) 实现 Provider 执行器
 
 [执行器接口](../sdk/cliproxy/auth/conductor.go)要求实现六个方法。示例通过编译期断言检查方法是否完整、返回类型是否匹配。示例使用固定响应，对未实现的操作明确报错。
@@ -84,6 +86,8 @@ func RegisterTranslations() {
 
 需要读取目标模型能力或处理思考历史时，用 `tr.Default().RegisterWithOptions` 注册接收 `tr.RequestOptions` 的转换函数。用 `options.Model(name, provider)` 读取本轮模型声明，按 `options.PreserveThinking` 判断是否保留兼容历史。把快照当作只读数据，避免将内部选项写入请求 JSON。只有旧调用没有提供快照时才查共享目录。执行回调前会释放注册表锁。正在执行的转换继续使用已取得的函数。
 
+需要调用上下文的转换器通过 `RegisterWithContext` 注册，执行时使用 `TranslateRequestContext`。将当前请求的上下文沿调用链传入，避免在共享转换器中保存账号、会话或请求体。原有 `Register` 和 `RegisterWithOptions` 仍可使用。
+
 ## 3) 注册模型
 
 注册上游凭证后，使用同一个管理器的模型目录。提供商名称应与 `Identifier()` 一致，移除凭证时要同步注销模型。`core.NewManager` 沿用共享目录，`core.NewManagerWithIsolatedModels` 创建独立目录。两种方式都能使用以下代码。
@@ -109,9 +113,11 @@ func RegisterModels(manager *core.Manager, authID string) func() {
 
 ## 凭证与传输
 
-内嵌服务用 `WithCoreAuthManager` 注入核心管理器。构建器安装默认传输提供器后，可调用 `Manager.SetRoundTripperProvider` 按凭证指定 `RoundTripperProvider`。执行器如需预处理原始请求，实现 `RequestPreparer.PrepareRequest`，通过 `Manager.InjectCredentials(req, authID)` 调用。写入凭证前应先确认请求目标。
+内嵌服务用 `WithCoreAuthManager` 注入核心管理器。用 `Manager.SetRoundTripperProvider` 按凭证指定 `RoundTripperProvider`。在 `Build` 前注入的实现优先于默认值。执行器如需预处理原始请求，实现 `RequestPreparer.PrepareRequest`，通过 `Manager.InjectCredentials(req, authID)` 调用。写入凭证前应先确认请求目标。
 
 自定义存储实现 [Store](../sdk/cliproxy/auth/store.go) 即可。启用填充顺序时，管理器先保存凭证，再提交排序记录。支持 `SaveRollbackStore` 的存储可以复用一次写入中读取的原始数据。补偿动作只在第二步失败时运行，必须拒绝覆盖后来的写入。[文件存储](../sdk/auth/filestore_rollback.go)按原始字节恢复。其他存储使用已知的持久化记录，索引不完整时可能需要调用 `List`。外部并发写入还需要存储端的版本条件保护。
+
+若异步操作可能遇到存储切换，在接收操作时用 `store, revision := manager.CredentialStoreSnapshot()` 记录目标。向管理器提交凭证时传入 `manager.WithCredentialStoreRevision(ctx, revision)` 返回的上下文。管理器在拿到写锁后检查版本，失效时返回 `core.ErrCredentialStoreChanged`。请重新加载目标再决定是否提交。绕过管理器直接写入 `store` 时仍须自行控制并发。
 
 多个服务共用进程时，各自使用独立的存储和核心管理器。注入文件存储前，将根目录设为该服务的 `auth-dir`。管理端保存和删除凭证时优先使用管理器绑定的存储。独立处理器和未绑定存储的管理器仍使用处理器的兼容存储。重载策略不会改变进程级凭证目录。统计隔离见[按服务隔离使用统计](sdk-usage_CN.md#按服务隔离使用统计)。
 

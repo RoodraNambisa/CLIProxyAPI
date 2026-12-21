@@ -8,6 +8,8 @@ Use the `/v6` imports and the Go toolchain in [.go-version](../.go-version). Fol
 
 An executor handles one provider. A translator maps an incoming format to a provider format and converts responses back. The model registry associates model IDs with credentials for routing and `/v1/models`. Registering a model does not create an executor or grant upstream access.
 
+The executor directory trims and lowercases `Identifier()` for registration, fallback binding and removal. Replaced executors receive cleanup callbacks. Close only resources owned by that executor. The service releases sessions shared across replacements at shutdown. See the [executor directory](../sdk/cliproxy/auth/executor_directory.go).
+
 ## 1) Implement a Provider Executor
 
 The [executor interface](../sdk/cliproxy/auth/conductor.go) requires six methods. The compile-time assertion catches a missing method or an incorrect return type. The example returns a fixed response and explicitly rejects unsupported operations.
@@ -84,6 +86,8 @@ Call `RegisterTranslations()` once during initialization. Use the [translator re
 
 For model-aware conversion, use `tr.Default().RegisterWithOptions` to register a transform accepting `tr.RequestOptions`. Read this attempt's capabilities with `options.Model(name, provider)` and use `options.PreserveThinking` for compatible history. Treat the snapshot as read-only and keep internal options out of the wire JSON. The lookup falls back to the shared directory when the caller supplies no snapshot. Callbacks run after the registry lock is released. A running conversion retains the function it selected.
 
+Use `RegisterWithContext` and `TranslateRequestContext` if a transform needs the execution context. Pass the request context through the call chain. Keep account, session and payload state out of shared translators. `Register` and `RegisterWithOptions` remain available.
+
 ## 3) Register Models
 
 After registering an upstream credential, use the same manager's directory. Match the provider name to `Identifier()` and remove the registration when retiring the credential. `core.NewManager` uses the shared directory. `core.NewManagerWithIsolatedModels` creates a private directory. This code works with either constructor.
@@ -109,9 +113,11 @@ To observe registrations in a private directory, call `manager.ModelDirectory().
 
 ## Credentials and transports
 
-For an embedded service, pass your core manager through `WithCoreAuthManager`. Set a per-credential `RoundTripperProvider` using `Manager.SetRoundTripperProvider` after the builder installs its default. If the executor supports raw request preparation, implement `RequestPreparer.PrepareRequest` and use `Manager.InjectCredentials(req, authID)`. Verify the request destination before adding credentials.
+For an embedded service, pass your core manager through `WithCoreAuthManager`. Use `Manager.SetRoundTripperProvider` for a custom per-credential `RoundTripperProvider`. A provider configured before `Build` takes precedence over the default. If the executor supports raw request preparation, implement `RequestPreparer.PrepareRequest` and use `Manager.InjectCredentials(req, authID)`. Verify the request destination before adding credentials.
 
 Custom stores can implement the basic [Store](../sdk/cliproxy/auth/store.go) interface. When fill order is enabled, the manager saves the credential before committing its position. Stores implementing `SaveRollbackStore` can reuse the original data read during that write. Compensation runs only if the second step fails and must reject intervening writes. The [file store](../sdk/auth/filestore_rollback.go) restores the original bytes. Other stores use the known persisted record and may need a `List` call when the index is incomplete. Concurrent external writers also require version checks in the store.
+
+For pending operations that can outlive a store change, capture `store, revision := manager.CredentialStoreSnapshot()` at admission. Pass the context from `manager.WithCredentialStoreRevision(ctx, revision)` when submitting a credential mutation to the manager. The manager checks the revision under the write lock and reports `core.ErrCredentialStoreChanged` on a mismatch. Reload the target before deciding whether to submit again. Direct writes to `store` still need their own concurrency controls.
 
 For multiple services, create a separate store and core manager for each service. Configure the file store's base directory to match that service's `auth-dir` before injection. Management saves and deletions use the manager's store when available. Standalone handlers and managers without storage retain the handler's compatibility store. A policy reload does not change the process-wide credential directory. For separate statistics, see [per-service usage](sdk-usage.md#per-service-usage).
 

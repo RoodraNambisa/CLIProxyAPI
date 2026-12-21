@@ -6,6 +6,10 @@
 
 [命令入口](../cmd/server/service.go)和 SDK 通过 [Builder](../sdk/cliproxy/builder.go)组装服务依赖。[Service](../sdk/cliproxy/service_lifecycle.go)负责启动、就绪、配置切换与关停。协议、调度和统计分别有自己的状态与生命周期。
 
+[启动与关停](../sdk/cliproxy/service_lifetime.go)只管理一次运行。启动时先准备并验证配置副本，再启动依赖。关闭时停止接收新工作，取消仍在注册的资源，等待已接收的任务退出。宿主可在启动钩子中发起关闭。启动和停止交错的行为见[生命周期测试](../sdk/cliproxy/service_lifetime_test.go)。
+
+`auth.Manager` 负责协调一次操作，`management.Handler` 负责组装管理接口。增加功能时，先找到负责数据的组件，再从协调器取得最小输入。比如查询凭证列表用只读的 `credentialView`，需要修改文件时用 `credentialOperation`，修改已列出的凭证还要核对 `credentialEdit` 的目标版本。已有路径和新增功能遵循相同边界。
+
 | 流程 | 责任交接 | 扩展时保留的边界 |
 | --- | --- | --- |
 | 请求进入 | [访问规则](../internal/access/reconcile.go) → [入站鉴权](../sdk/access/manager.go) → [协议入口](../sdk/api/handlers/handlers.go) | 调用密钥决定可见范围。上游凭证由调度器选择。鉴权扩展可共享，配置密钥、权限和最近使用时间属于各自的访问管理器 |
@@ -20,6 +24,7 @@
 - 增加模型能力时，先区分[内置目录](model-catalog_CN.md)、[凭证注册](../sdk/cliproxy/service_registration.go)和单次尝试的覆盖。目录刷新只通知涉及的提供商。执行器从本次尝试读取能力，管理接口按当前请求的管理器查询。不同凭证共用同一模型名时，分别测试协议转换和展示。
 - 增加异步任务时，说明谁发起、如何拒绝过期结果、谁停止接收和等待退出。例如[目录变更订阅](../internal/registry/model_refresh.go)把通知送到各个服务。关停只注销本实例并等待在途回调，不能在占用配置锁或凭证锁时等待。
 - 依赖方向变化时，优先把所需的只读能力传给消费方。只有存在独立生命周期、需要隔离的可变状态或多种实现时，才引入专门的边界。重要取舍和回归用例与实现一起更新。
+- 需要保存新状态时，明确归属到进程、服务、凭证安装、会话或单次请求。共享只读定义和宿主注册的扩展可以放在进程范围。会话数据、可写索引、网络连接和并发配额由使用它们的实例管理。若为旧 SDK 保留默认实现，要验证显式注入优先，并说明关停时谁释放资源。
 
 ## 修改入口
 
@@ -86,14 +91,19 @@
 | 关注点 | 负责组件 | 主要不变量 |
 | --- | --- | --- |
 | 凭证与模型 | [凭证目录](../sdk/cliproxy/auth/credential_directory.go)、[目录写入](../sdk/cliproxy/auth/credential_writer.go)、[模型依赖](../sdk/cliproxy/auth/model_catalog.go) | 主记录与索引在同一事务内更新。文件保存结束时核对凭证实例、安装版本与保存前的来源标记。选择、预览和恢复使用同一目录，不同管理器可以持有不同目录 |
+| 执行器与连接 | [执行器目录](../sdk/cliproxy/auth/executor_directory.go)、[退出与回收](../sdk/cliproxy/auth/executor_lifecycle.go)、[连接池](../sdk/proxyutil/transport_pool.go) | 名称归一后注册。目录切换与凭证写入使用独立的锁。目录发布后只读，遍历时不要修改。替换、注销、关停不能重复关闭同一个实现。清理回调和网络等待在锁外执行 |
+| 会话与缓存 | [服务会话](../internal/runtime/executor/session_runtime.go)、[调用方历史](../internal/runtime/executor/helps/client_sessions.go)、[工具配对](../sdk/api/handlers/openai/responses_tool_registry.go) | 同一服务替换执行器时保留会话，由服务结束时释放。测试两个实例使用相同凭证名与会话 ID，确认内容、取消与资源回收互不影响 |
 | 凭证写入 | [注册和更新](../sdk/cliproxy/auth/conductor_registration.go)、[持久化](../sdk/cliproxy/auth/conductor_persistence.go)、[发布](../sdk/cliproxy/auth/credential_publication.go) | 先按身份串行化并核对版本，再写入凭证和填充顺序。两步都完成后才在同一把锁内更新主表与索引。释放写锁后才能调用外部钩子。删除重建、过期回调和第二步失败都要单独测试 |
 | 调度与重试 | [单次选择](../sdk/cliproxy/auth/scheduler_attempt.go)、[单提供商](../sdk/cliproxy/auth/scheduler_pick.go)、[混合提供商](../sdk/cliproxy/auth/scheduler_mixed.go) | 在获取所需提供商的锁后检查到期和冷却。路由配置快照属于逻辑请求，实际可用性与限流按当次选择判断。已尝试的凭证仍参与分组，不能在同轮重复选中。临时筛选函数不得存入长期索引或限流器 |
-| 渠道编辑 | [渠道规则](../internal/credentialedit)、[HTTP 适配](../internal/api/handlers/management/provider_credentials.go)、[配置提交](../internal/api/handlers/management/handler_persistence.go) | 规则层只修改私有候选配置。按 ID 和版本核对子密钥，替换集合后重建索引。响应基于同一份规范化候选配置。新增字段要同时测试省略、清空和重排 |
-| 任务与配置 | [管理任务](../internal/api/handlers/management/task_owners.go)、[配置版本](../internal/api/handlers/management/config_version.go) | 热更新只发布完整配置。关闭后不再接收新任务。外部回调在释放锁后调用 |
+| 渠道编辑 | [渠道规则](../internal/credentialedit)、[HTTP 适配](../internal/api/handlers/management/provider_credentials.go)、[配置提交](../internal/api/handlers/management/config_commit.go) | 规则层只修改私有候选配置。按 ID 和版本核对子密钥，替换集合后重建索引。响应基于同一份规范化候选配置。新增字段要同时测试省略、清空和重排 |
+| 管理配置 | [字段入口](../internal/api/handlers/management/config_settings.go)、[密钥入口](../internal/api/handlers/management/provider_keys.go)、[提交与补偿](../internal/api/handlers/management/config_commit.go) | 一次修改绑定同一存储及应用回调。提交失败或回调异常时，使用原目标恢复，不能把补偿发送给新目标 |
+| 凭证读取与修改 | [读取视图](../internal/api/handlers/management/credential_view.go)、[操作范围](../internal/api/handlers/management/credential_operation.go)、[编辑条件](../internal/api/handlers/management/credential_edit.go) | 列表、代理状态与摘要使用同一目录和配置。写入锁内再核对目标。核对的是选中账号的身份，整文件编辑还要核对原内容。见[同名替换用例](../internal/api/handlers/management/credential_edit_revision_test.go) |
+| 管理任务 | [任务所有者](../internal/api/handlers/management/task_owners.go)、[导入与转换](../internal/api/handlers/management/web_credential_work.go) | 上传前确定目标，读取后、等待写锁后和持久化前复核。切换后再切回也视为目标变化。任务进入提交阶段后，由服务负责收尾。见[切换用例](../internal/api/handlers/management/credential_tasks_owner_test.go) |
+| 诊断与报表 | [账号诊断](../internal/api/handlers/management/account_diagnostics.go)、[日志入口](../internal/api/handlers/management/logs_endpoints.go)、[用量查询](../internal/api/handlers/management/usage_reports.go) | 报表在每次请求开始时绑定目录、统计库和脱敏规则。源变更后废弃对应缓存。完整账号诊断需要读取前后都允许。日志游标只能在签发它的实例使用 |
 | 模型同步与凭证维护 | [同步队列](../sdk/cliproxy/service_model_sync.go)、[维护队列](../sdk/cliproxy/maintenance_queue_state.go) | 取消后释放队列项。迟到的任务不得删除或覆盖新一代凭证 |
 | 使用统计 | [实例与队列](../internal/usage/runtime.go)、[明细与索引](../internal/usage/retained_window.go)、[恢复与写盘](../sdk/cliproxy/usage_workers.go) | [服务实例](sdk-usage_CN.md#按服务隔离使用统计)统一管理采集、查询、清空和快照。异步交付和重试继承原请求的队列。清空和裁剪在受理时确定统计对象、队列、文件路径和恢复状态提供者。只接收校验通过的恢复数据，明细与索引同时转移。关闭前先排空分发和聚合队列，SDK 共享队列由进程管理 |
 
-[边界检查](../tools/structure/ownership.go)验证直接导入、显式字段和方法类型。渠道编辑规则不得依赖 HTTP 层、持久化实现或运行服务。凭证变更和用量历史任务只持有各自需要的数据，避免把整个管理器或处理器传入后台。类型别名、闭包捕获以及锁顺序仍需人工审查和竞态测试。
+[边界检查](../tools/structure/ownership.go)验证直接导入、显式字段和方法类型，也检查特定的服务状态是否被声明为包级变量。渠道编辑规则不得依赖 HTTP 层、持久化实现或运行服务。凭证变更和用量历史任务只持有各自需要的数据，避免把整个管理器或处理器传入后台。类型别名、闭包捕获以及锁顺序仍需人工审查和竞态测试。
 
 ## 公开文档和提交规范
 

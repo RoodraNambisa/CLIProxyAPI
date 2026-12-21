@@ -16,6 +16,14 @@
 
 跨轮次的 `requestRounds` 只维护重试决策需要的信息。单轮的 `credentialRound` 引用该轮请求和选项，`mixedCredential` 持有当前凭证和模型路由。不要把一次请求的输入、连接或回调存入全局调度器。检查请求体是否可重放与释放凭证执行权是两个独立步骤。
 
+### 热更新与并发
+
+[路由策略](../sdk/cliproxy/auth/routing_snapshot.go)在逻辑请求开始时固定选择、重试、服务档位及错误处理选项。执行器和[模型解析](../sdk/cliproxy/auth/model_resolution.go)按尝试绑定，模型池轮转只能由实际执行推进。预览只读取模型和候选状态。凭证是否退役、模型是否可用、实时容量和额度许可仍需在使用时检查。已经撤销的额度许可不能靠重新开启设置恢复。
+
+[就绪索引](../sdk/cliproxy/auth/scheduler_model.go)按优先级降序维护。只在持有对应渠道锁时借用优先级切片，避免原地修改或在解锁后保留。临时冷却仍参与重试层级，永久阻塞不参与。只有仍有可选 WebSocket 凭证时才限制传输方式。修改这一逻辑时对照[组合筛选测试](../sdk/cliproxy/auth/scheduler_priorities_test.go)。
+
+[执行分派](../sdk/cliproxy/auth/provider_dispatch.go)在普通、流式和额度回退路径中共用图片与摘要规则。需要新增协议参数时，检查请求体释放、上游刷新、模型池重试和流结束后的清理。调度耗时通过管理器的 `SelectionMetricsSnapshot()` 按实例读取，同名包函数保留 SDK 的进程累计值。
+
 ## 增加一条重试规则
 
 先区分规则作用于整轮、单个凭证还是单个模型。整轮的等待和预算在 `afterFailure` 中处理。仅跟某个提供商有关的协议错误在该执行器中分类，再由调度层按已有错误类型决定是否换号。对于需要兼容所有入口的改动，先在[共同用例](../sdk/cliproxy/auth/conductor_mixed_contract_test.go)里覆盖执行、计数与流式三种情况。

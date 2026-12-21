@@ -56,6 +56,22 @@ func main() {
 
 `config.LoadConfig` 为缺省字段应用[保留策略默认值](config-fields_CN.md#日志与历史存储默认值)。手动构造 `config.Config` 时，磁盘限制为零表示不限。可用 `config.DefaultObservability()` 查询默认值。若要同时收集和持久化用量，请在构建前设置 `cfg.UsageStatisticsEnabled = true` 和 `cfg.UsageStatisticsPersistenceEnabled = new(true)`。持久化默认关闭。
 
+## 选择服务边界
+
+同一进程中需要运行多个独立服务时，把上例的 `cliproxy.NewBuilder()` 换成 `cliproxy.NewIsolatedBuilder()`。每个服务使用独立的监听地址、配置文件、凭证目录和可写状态目录。
+
+| 资源 | `NewBuilder()` | `NewIsolatedBuilder()` |
+| --- | --- | --- |
+| 默认凭证存储 | 各服务分别创建文件存储，也可使用显式注册的非文件存储 | 在 `auth-dir` 下创建独立文件存储 |
+| 模型注册、冷却和 Codex State | 共享目录 | 独立目录，通过 `svc.ModelRegistry()` 访问 |
+| 使用统计与插件 | 默认共享，可用 `WithIsolatedUsage` 隔离 | 默认独立 |
+| HTTP 访问日志与管理日志流 | 使用宿主日志配置 | 日志流独立，目录为配置文件旁的 `.cli-proxy-api/logs/<config filename>/` |
+| 管理鉴权与性能分析 | 宿主可启用 `MANAGEMENT_PASSWORD` 和 pprof | 每个服务单独配置管理密钥。性能分析由宿主管理，开启 `pprof.enable` 会导致配置校验失败 |
+
+构建器会复制配置。`WithCoreAuthManager`、`WithRequestAccessManager` 和自定义加载器使用调用方提供的对象。每个运行中的服务应使用自己的管理器。是否共享存储或扩展由宿主决定。服务关闭时会停止执行器，包括通过核心管理器注入的执行器。
+
+内置模型定义、宿主注册的转换器和进程日志仍由宿主管理。隔离服务把进程日志级别与后台模型目录更新留给宿主。相互不信任的租户应使用独立进程与独立可写存储。参见[双服务示例测试](../sdk/cliproxy/embedded_runtime_test.go)。
+
 ## 服务器选项与启动钩子
 
 通过 `WithServerOptions` 传入 `sdk/api` 的选项。示例添加响应头和公开的存活检查路由。该路由仅说明 HTTP 监听器能响应。发送模型请求前仍需检查启动状态。会返回私有数据的路由要单独鉴权。
@@ -86,15 +102,15 @@ func Build(cfg *config.Config, path string, hooks cliproxy.Hooks) (*cliproxy.Ser
 
 `api.WithEngineConfigurator` 用于在早期配置 Gin 引擎。`api.WithRequestLoggerFactory` 可提供自定义请求日志记录器。写入请求体前请核对[日志策略](log-management_CN.md)。在 `cliproxy.Hooks.OnBeforeStart` 中处理启动前配置，在 `OnAfterStart` 中执行启动后的操作。
 
-使用内置管理器时，`OnBeforeStart` 对路由策略的修改在开始监听前生效。注入的核心管理器在启动时保留自身的选择器。运行中修改生效的选择器配置会创建新选择器，无关配置变更会保留已有绑定。参见[路由与生命周期](engineering_CN.md#状态边界)。
+使用内置管理器时，`OnBeforeStart` 对路由策略的修改在开始监听前生效。注入的核心管理器在启动时保留自身的选择器。运行中修改生效的选择器配置会创建新选择器，无关配置变更会保留已有绑定。参见[路由与生命周期](engineering_CN.md#状态边界)。`OnBeforeStart` 收到的是配置副本，请在回调返回前完成调整。变更 `auth-dir` 需要重新构建服务。
 
 ## 管理 API
 
-管理接口使用服务端口上的 `/v0/management`。配置了 `remote-management.access-path` 时要加上前缀。用 YAML 管理时设置 `remote-management.secret-key`，需要远程访问才开启 `remote-management.allow-remote`。环境变量 `MANAGEMENT_PASSWORD` 非空时也会允许远程管理，请避免写入日志或共享配置。开放端口前请查看[管理接口说明](management-console_CN.md)。
+管理接口使用服务端口上的 `/v0/management`。配置了 `remote-management.access-path` 时要加上前缀。用 YAML 管理时设置 `remote-management.secret-key`，需要远程访问才开启 `remote-management.allow-remote`。使用 `NewBuilder()` 时，环境变量 `MANAGEMENT_PASSWORD` 非空也会允许远程管理，请避免写入日志或共享配置。开放端口前请查看[管理接口说明](management-console_CN.md)。
 
 ## 核心鉴权与请求执行
 
-核心管理器负责选择上游凭证、调用执行器并安排刷新。使用文件存储时，调用 `sdk/auth.NewFileTokenStore` 并用 `SetBaseDir` 指定目录，通过 `WithCoreAuthManager` 注入管理器。构建器会安装默认传输提供器。要自定义 `RoundTripperProvider`，在 `Build` 完成后、`Run` 之前设置。
+核心管理器负责选择上游凭证、调用执行器并安排刷新。使用文件存储时，调用 `sdk/auth.NewFileTokenStore` 并用 `SetBaseDir` 指定目录，通过 `WithCoreAuthManager` 注入管理器。构建器只补充缺失的传输提供器，已注入的 `RoundTripperProvider` 保持有效。`WithAuthManager` 仅保留旧版调用签名。独立登录可直接使用登录管理器。
 
 ```go
 package embed
@@ -145,11 +161,11 @@ func ReadStream(ctx context.Context, m *core.Manager, req executor.Request, opts
 
 非流式请求调用 `Manager.Execute`。流式请求既要处理 `ExecuteStream` 返回的错误，也要检查每个 `StreamChunk.Err`。返回的 `*executor.StreamResult` 包含 `Headers` 和 `Chunks`。服务启动时会接入内置执行器。独立使用管理器时，需要显式注册执行器、凭证和模型。
 
-同一进程中若要允许不同的服务使用相同的凭证 ID 和不同的模型列表，将示例中的构造函数换为 `core.NewManagerWithIsolatedModels(store, nil, nil)`，每个服务分别构造管理器和存储。使用 `m.ModelDirectory()` 注册、查看和注销模型。注册、冷却、Codex State 及自动 Cookie 随各自的管理器隔离。内置模型定义、进程级扩展和默认 Usage 仍然共享。需要完整的租户隔离时使用独立进程和存储。
+同一进程中若要允许不同的服务使用相同的凭证 ID 和不同的模型列表，将示例中的构造函数换为 `core.NewManagerWithIsolatedModels(store, nil, nil)`，每个服务分别构造管理器和存储。使用 `m.ModelDirectory()` 注册、查看和注销模型。注册、冷却、Codex State 及自动 Cookie 随各自的管理器隔离。内置模型定义与宿主扩展仍在进程内共享。使用统计的作用范围由服务构建器决定。需要完整的租户隔离时使用独立进程和存储。
 
 ## 按服务隔离使用统计
 
-服务端程序沿用原日志目录保存快照，每个服务独立管理用量队列、统计和插件。SDK 默认共享进程级统计。嵌入多个服务时，为每个服务分别提供凭证管理器和快照目录。示例中的 `plugin` 需要实现 [usage.Plugin](../sdk/cliproxy/usage/manager.go)。只使用内置统计时可以省略注册插件的代码。
+服务端程序沿用原日志目录保存快照，每个服务独立管理用量队列、统计和插件。`NewBuilder()` 默认共享进程级统计，`NewIsolatedBuilder()` 默认启用独立统计。嵌入多个服务时，为每个服务分别提供凭证管理器和快照目录。示例中的 `plugin` 需要实现 [usage.Plugin](../sdk/cliproxy/usage/manager.go)。只使用内置统计时可以省略注册插件的代码。
 
 ```go
 svc, err := cliproxy.NewBuilder().
@@ -174,5 +190,5 @@ return svc.Run(ctx)
 
 用 `WithTokenClientProvider` 或 `WithAPIKeyClientProvider` 替换加载器。两种提供器都需实现 `Load`。对应的 `TokenClientResult` 和 `APIKeyClientResult` 见[接口定义](../sdk/cliproxy/types.go)。只返回计数不会自动注册凭证。
 
-[文件监听器](sdk-watcher_CN.md)跟踪配置文件和凭证目录。取消父上下文即可停止服务，`Run` 在退出时执行清理。需要主动关闭时，用单独设置了时限的上下文调用 `svc.Shutdown(ctx)` 并检查返回的错误。
+[文件监听器](sdk-watcher_CN.md)跟踪配置文件和凭证目录。取消父上下文即可停止服务，`Run` 在退出时执行清理。需要主动关闭时，用单独设置了时限的上下文调用 `svc.Shutdown(ctx)` 并检查返回的错误。每个 `Service` 只能启动一次。等待超时后，服务会继续清理，可用新上下文再次调用 `Shutdown` 等待同一次清理结束。重启时构建新的服务。
 

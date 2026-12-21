@@ -4,6 +4,8 @@
 
 ## 修改边界
 
+已有实现和新增功能都遵循[状态边界](docs/engineering_CN.md#状态边界)。新增可变状态时明确它属于哪个实例、何时失效、由谁释放。
+
 - 保持 SDK 接口签名、存储格式、配置默认值和协议行为兼容。涉及管理面板时，按[管理接口契约](docs/management-contract_CN.md)核对两端变化。
 - 在同一把锁的保护下更新凭证和关联索引。完成 I/O 后，先确认凭证身份和版本仍然有效，再写回结果。使用注入的模型目录，按[更新流程](docs/model-catalog_CN.md)同步上游数据。
 - 保持[请求生命周期](docs/execution_CN.md)和[流式恢复](docs/websocket-recovery_CN.md)的语义。调整超时前先核对相应阶段的网络时限。
