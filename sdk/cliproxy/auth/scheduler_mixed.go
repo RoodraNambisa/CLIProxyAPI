@@ -117,7 +117,6 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 
 	candidateShards := make([]*modelScheduler, len(normalized))
 	prioritySet := make(map[int]struct{})
-	now := time.Now()
 	lockStarted = time.Now()
 	lockedProviders := lockProviderSchedulers(providerStates)
 	observeSelectionTime(&selectionRuntime.providerLockWait, lockStarted)
@@ -125,6 +124,9 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 	if err := schedulerContextError(ctx); err != nil {
 		return nil, "", err
 	}
+	// Token and cooldown deadlines can pass while waiting for a provider.
+	// Evaluate all shards against one instant after the last lock is held.
+	now := time.Now()
 	for providerIndex, providerKey := range normalized {
 		providerState := providerStates[providerKey]
 		if providerState == nil {
