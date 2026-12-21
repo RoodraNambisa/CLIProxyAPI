@@ -2,6 +2,10 @@
 
 This repository contains the CPA server and SDK. Start with the [maintenance guide](docs/engineering_CN.md) for ownership, validation and rollback. Use the toolchain in [.go-version](.go-version).
 
+## Maintaining these instructions
+
+Track shared instructions in Git at the root and in the directories they govern. Put project-wide rules here. Use a nested AGENTS.md only for additional local constraints, link to the owning guide or check, and review it with the code it describes. Keep private notes in local excludes and secrets outside documentation.
+
 ## Repositories and scope
 
 - Deliver to [RoodraNambisa/CLIProxyAPI](https://github.com/RoodraNambisa/CLIProxyAPI). Use [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) for upstream comparisons. Confirm the remote and working tree before publishing.

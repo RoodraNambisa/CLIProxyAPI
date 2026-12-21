@@ -26,13 +26,6 @@ static/*
 auths/*
 !auths/.gitkeep
 
-# Documentation
-docs/*
-AGENTS.md
-!/AGENTS.md
-CLAUDE.md
-GEMINI.md
-
 # Tooling metadata
 .vscode/*
 .worktrees/
