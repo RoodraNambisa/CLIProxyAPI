@@ -200,43 +200,44 @@ func (b *Builder) Build() (*Service, error) {
 		accessManager = sdkaccess.NewManager()
 	}
 
-	if _, err := access.ApplyAccessProviders(accessManager, nil, b.cfg); err != nil {
-		return nil, fmt.Errorf("cliproxy: configure client access: %w", err)
+	// Prepare resources before publishing any policy to caller-owned managers.
+	// A corrupt binding or fill-order file must leave the same builder reusable.
+	providers, _, _, _, errAccess := access.ReconcileProviders(nil, b.cfg, accessManager.Providers())
+	if errAccess != nil {
+		return nil, fmt.Errorf("cliproxy: configure client access: %w", errAccess)
+	}
+	proxyPoolManager, errProxyPool := proxypool.NewManager(b.configPath, b.cfg)
+	if errProxyPool != nil {
+		return nil, fmt.Errorf("cliproxy: initialize proxy pools: %w", errProxyPool)
 	}
 
 	var initialSelector *routingSelectorSettings
+	var directory interface{ SetBaseDir(string) }
 	coreManager := b.coreManager
 	if coreManager == nil {
 		tokenStore := sdkAuth.GetTokenStore()
-		if dirSetter, ok := tokenStore.(interface{ SetBaseDir(string) }); ok && b.cfg != nil {
-			dirSetter.SetBaseDir(b.cfg.AuthDir)
-		}
-
+		directory, _ = tokenStore.(interface{ SetBaseDir(string) })
 		settings := routingSelectorSettingsForConfig(b.cfg)
 		initialSelector = &settings
 		coreManager = coreauth.NewManager(tokenStore, settings.build(), nil)
-
 	}
-	// Attach a default RoundTripper provider so providers can opt-in per-auth transports.
-	coreManager.SetRoundTripperProvider(newDefaultRoundTripperProvider())
-	coreManager.SetConfig(b.cfg)
-	coreManager.SetOAuthModelAlias(b.cfg.OAuthModelAlias)
 	if errOrder := coreManager.ConfigureFillOrder(b.configPath); errOrder != nil {
+		proxyPoolManager.Stop()
 		if initialSelector != nil {
 			coreManager.StopAutoRefresh()
 		}
 		return nil, fmt.Errorf("cliproxy: initialize fill order: %w", errOrder)
 	}
-	proxyPoolManager, errProxyPool := proxypool.NewManager(b.configPath, b.cfg)
-	if errProxyPool != nil {
-		if initialSelector != nil {
-			coreManager.StopAutoRefresh()
-		}
-		_ = coreManager.CloseFillOrder()
-		return nil, fmt.Errorf("cliproxy: initialize proxy pools: %w", errProxyPool)
+
+	if directory != nil {
+		directory.SetBaseDir(b.cfg.AuthDir)
 	}
+	coreManager.SetRoundTripperProvider(newDefaultRoundTripperProvider())
+	coreManager.SetConfig(b.cfg)
+	coreManager.SetOAuthModelAlias(b.cfg.OAuthModelAlias)
 	proxyPoolManager.SetAuthSource(coreManager)
 	coreManager.SetProxyResolver(proxyPoolManager)
+	accessManager.SetProviders(providers)
 
 	service := &Service{
 		cfg:              b.cfg,
