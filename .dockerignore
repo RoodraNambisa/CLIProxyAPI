@@ -1,15 +1,32 @@
-# Keep the build context limited to server sources and runtime inputs.
-*
+# Send only server sources, embedded resources and runtime inputs.
+**
 !go.mod
 !go.sum
-!cmd/
-!internal/
-!sdk/
+!cmd/server/*.go
+!internal/**/*.go
+!sdk/**/*.go
 !config.example.yaml
 !docker-entrypoint.sh
-!third_party/fastschema-qjs/
 
-# Exclude local metadata and test fixtures even below a source directory.
+# Embedded files are named explicitly so local data beside them stays out.
+!internal/auth/chatgptweb/sentinel_sdk_runtime.js
+!internal/auth/copilot/compat.json
+!internal/misc/claude_code_instructions.txt
+!internal/registry/legacy_models.json
+!internal/registry/models/models.json
+!internal/registry/models/devin_models.json
+!internal/registry/models/codex_client_models.json
+!internal/runtime/executor/helps/copilot_fusion/critic.system.txt
+!internal/runtime/executor/helps/copilot_fusion/judge.system.txt
+!internal/runtime/executor/helps/copilot_fusion/phases.tmpl
+!internal/runtime/executor/helps/copilot_fusion/unavailable.json
+
+!third_party/fastschema-qjs/LICENSE
+!third_party/fastschema-qjs/LICENSE.quickjs-ng
+!third_party/fastschema-qjs/LICENSE.wazero
+!third_party/fastschema-qjs/NOTICE.wazero
+!third_party/fastschema-qjs/SOURCE.md
+
 **/.*
 **/*_test.go
 **/testdata
