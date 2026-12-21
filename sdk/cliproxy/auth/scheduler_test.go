@@ -697,7 +697,7 @@ func TestManagerPickLegacyFillFirstRangeAuth_SessionAffinityUsesPerAuthRPM(t *te
 	}
 
 	for index, wantID := range []string{"a", "b"} {
-		got, handled, errPick := manager.pickLegacyFillFirstRangeAuth(context.Background(), "gemini", "", opts, candidates, nil)
+		got, handled, errPick := testLegacyFillFirstRangeAuth(manager, context.Background(), "gemini", "", opts, candidates, nil)
 		if errPick != nil {
 			t.Fatalf("pickLegacyFillFirstRangeAuth() #%d error = %v", index, errPick)
 		}
@@ -737,7 +737,7 @@ func TestManagerPickLegacyFillFirstRangeAuth_SessionAffinityUsesSubscriptionLimi
 	}
 	sessionSelector.BindSession(context.Background(), "gemini", "", opts, "b")
 
-	got, handled, errPick := manager.pickLegacyFillFirstRangeAuth(context.Background(), "gemini", "", opts, candidates, nil)
+	got, handled, errPick := testLegacyFillFirstRangeAuth(manager, context.Background(), "gemini", "", opts, candidates, nil)
 	if errPick != nil {
 		t.Fatalf("pickLegacyFillFirstRangeAuth() error = %v", errPick)
 	}
@@ -763,7 +763,7 @@ func TestManagerPickLegacyFillFirstRangeAuth_FallsBackToHTTPWhenWebsocketRPMFull
 	ctx := cliproxyexecutor.WithDownstreamWebsocket(context.Background())
 
 	for index, wantID := range []string{"codex-ws", "codex-http"} {
-		got, handled, errPick := manager.pickLegacyFillFirstRangeAuth(ctx, "codex", "", cliproxyexecutor.Options{}, candidates, nil)
+		got, handled, errPick := testLegacyFillFirstRangeAuth(manager, ctx, "codex", "", cliproxyexecutor.Options{}, candidates, nil)
 		if errPick != nil {
 			t.Fatalf("pickLegacyFillFirstRangeAuth() #%d error = %v", index, errPick)
 		}
@@ -797,7 +797,7 @@ func TestManagerPickLegacyFillFirstRangeAuth_UsesPerPriorityRPMOnFallback(t *tes
 	}
 
 	for index, wantID := range []string{"high", "low", "low"} {
-		got, handled, errPick := manager.pickLegacyFillFirstRangeAuth(context.Background(), "gemini", "", cliproxyexecutor.Options{}, candidates, nil)
+		got, handled, errPick := testLegacyFillFirstRangeAuth(manager, context.Background(), "gemini", "", cliproxyexecutor.Options{}, candidates, nil)
 		if errPick != nil {
 			t.Fatalf("pickLegacyFillFirstRangeAuth() #%d error = %v", index, errPick)
 		}
@@ -864,7 +864,7 @@ func TestManagerPickLegacyFillFirstRangeAuth_SessionAffinityUsesFixedGroups(t *t
 		Headers: http.Header{"Session-Id": {"range-session"}},
 	}
 
-	got, handled, errPick := manager.pickLegacyFillFirstRangeAuth(context.Background(), "gemini", model, opts, candidates, nil)
+	got, handled, errPick := testLegacyFillFirstRangeAuth(manager, context.Background(), "gemini", model, opts, candidates, nil)
 	if errPick != nil {
 		t.Fatalf("pickLegacyFillFirstRangeAuth() error = %v", errPick)
 	}
@@ -1631,4 +1631,12 @@ func TestManager_SchedulerPreservesSupportedModelsAcrossMarkResult(t *testing.T)
 	if got == nil || got.ID != authID {
 		t.Fatalf("pickSingle() after state-only update auth = %v, want %s", got, authID)
 	}
+}
+
+func testLegacyFillFirstRangeAuth(m *Manager, ctx context.Context, provider, routeModel string, opts cliproxyexecutor.Options, candidates []*Auth, pickAllowed func(*Auth) bool) (*Auth, bool, error) {
+	auth, handled, bind, err := m.compatibilitySelection(ctx).pickLegacyFillFirstRangeAuthWithDeferredBinding(ctx, provider, routeModel, opts, candidates, pickAllowed)
+	if err == nil && bind != nil {
+		bind()
+	}
+	return auth, handled, err
 }

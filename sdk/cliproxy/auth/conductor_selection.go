@@ -104,13 +104,14 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		return nil, nil, &Error{Code: "executor_not_found", Message: "executor not registered"}
 	}
 	route := legacyRoute{provider: provider, model: model, opts: opts, tried: tried, pin: pinnedAuthID, trackPin: trackPin}
+	selection := m.compatibilitySelection(ctx)
 	candidates := m.legacyCandidatesLocked(ctx, &route, nil)
 	m.mu.RUnlock()
-	selected, err := m.selectLegacyCandidate(ctx, candidates, &route)
+	selected, err := selection.selectLegacyCandidate(ctx, candidates, &route)
 	if err != nil {
 		return nil, nil, err
 	}
-	return selected, executor, nil
+	return m.copySelectedAuth(selected), executor, nil
 }
 
 func (m *Manager) pickNextImmediate(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, error) {
@@ -185,9 +186,10 @@ func (m *Manager) pickMixedWithPin(ctx context.Context, providers []string, mode
 		}
 		providerSet[key] = bindings[key]
 	}
+	selection := m.compatibilitySelection(ctx)
 	candidates := m.legacyCandidatesLocked(ctx, &route, providerSet)
 	m.mu.RUnlock()
-	selected, err := m.selectLegacyCandidate(ctx, candidates, &route)
+	selected, err := selection.selectLegacyCandidate(ctx, candidates, &route)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -196,7 +198,7 @@ func (m *Manager) pickMixedWithPin(ctx context.Context, providers []string, mode
 	if executor == nil {
 		return nil, nil, "", &Error{Code: "executor_not_found", Message: "executor not registered"}
 	}
-	return selected, executor, provider, nil
+	return m.copySelectedAuth(selected), executor, provider, nil
 }
 
 func (m *Manager) pickNextMixedImmediate(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, pickAllowed ...func(*Auth) bool) (*Auth, ProviderExecutor, string, error) {

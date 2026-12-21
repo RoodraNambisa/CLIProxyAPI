@@ -261,7 +261,7 @@ func TestWebsocketRecoveryPoolLiveIndex(t *testing.T) {
 	}
 	m.credentials.indexes.providers.ids["codex"] = ids
 	seen := 0
-	for id := range m.websocketRecoveryIDs([]string{"codex"}) {
+	for id := range m.readCredentials().recoveryIDs(m.scheduler.recoverySources([]string{"codex"})) {
 		if !m.mu.TryLock() {
 			t.Fatal("manager lock held across preview")
 		}
@@ -286,7 +286,7 @@ func BenchmarkWebsocketRecoveryFirstCandidate(b *testing.B) {
 			providers := []string{"codex"}
 			b.ReportAllocs()
 			for b.Loop() {
-				for range m.websocketRecoveryIDs(providers) {
+				for range m.readCredentials().recoveryIDs(m.scheduler.recoverySources(providers)) {
 					break
 				}
 			}

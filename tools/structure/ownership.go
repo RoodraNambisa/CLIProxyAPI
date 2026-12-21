@@ -28,7 +28,7 @@ var ownershipRules = map[string]ownershipRule{
 		"credentialDirectory", "credentialStorage", "credentialChange", "credentialUpdate", "credentialRemoval", "removalPlan", "retainedSource", "updatePublication", "lifecycleHooks", "hookList", "credentialReader", "credentialWriter", "authTransports",
 		"executorDirectory", "executorLifecycle", "executorRetirement", "providerDispatch", "responseSummaries",
 		"refreshCoordinatorState", "refreshScheduleSource", "authAutoRefreshLoop", "persistenceGate", "resultPipeline",
-		"requestRounds", "authScheduler", "schedulerAttempt", "candidateRules", "prioritySelection", "weightedRequestReservation",
+		"requestRounds", "authScheduler", "schedulerAttempt", "candidateRules", "prioritySelection", "compatibilitySelection", "recoveryPreview", "weightedRequestReservation",
 		"modelLookup", "modelResolver", "previewInputs", "previewScope", "providerPolicy", "outcomePolicy",
 	}},
 	"internal/usage": {"RequestStatistics", []string{"detailLookup", "retainedWindow", "usageTimeline", "usageQueries", "historyState"}},

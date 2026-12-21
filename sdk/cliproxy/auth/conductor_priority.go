@@ -11,85 +11,6 @@ import (
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
-func (m *Manager) availableAuthsForRouteModel(auths []*Auth, provider, routeModel string, opts cliproxyexecutor.Options, now time.Time) ([]*Auth, error) {
-	auths = m.weightedEligibleAuths(auths)
-	return selectAvailableAuthsForAttempt(auths, provider, routeModel, now, selectionAttemptFromMetadata(opts.Metadata), func(auth *Auth) string {
-		return m.modelResolver().selectionModelForAuth(auth, routeModel)
-	})
-}
-
-func (m *Manager) availableAuthsForRouteModelFiltered(auths []*Auth, provider, routeModel string, opts cliproxyexecutor.Options, now time.Time, pickAllowed func(*Auth) bool) ([]*Auth, error) {
-	auths = m.weightedEligibleAuths(auths)
-	return selectAvailableAuthsForAttemptFiltered(auths, provider, routeModel, now, selectionAttemptFromMetadata(opts.Metadata), func(auth *Auth) string {
-		return m.modelResolver().selectionModelForAuth(auth, routeModel)
-	}, pickAllowed)
-}
-
-func (m *Manager) availableAuthsForRouteModelFilteredForContext(ctx context.Context, auths []*Auth, provider, routeModel string, opts cliproxyexecutor.Options, now time.Time, pickAllowed func(*Auth) bool) ([]*Auth, error) {
-	return m.availableAuthsForRouteModelWithPreference(ctx, auths, provider, routeModel, opts, now, pickAllowed, "")
-}
-
-func (m *Manager) availableAuthsForRouteModelWithPreference(ctx context.Context, auths []*Auth, provider, routeModel string, opts cliproxyexecutor.Options, now time.Time, pickAllowed func(*Auth) bool, preferred string) ([]*Auth, error) {
-	auths = m.weightedEligibleAuths(auths, ctx)
-	if shouldPreferCodexWebsocket(ctx, provider) {
-		websocketAuths := make([]*Auth, 0, len(auths))
-		hasReadyWebsocket := false
-		for _, auth := range auths {
-			if !authWebsocketsEnabled(auth) {
-				continue
-			}
-			websocketAuths = append(websocketAuths, auth)
-			checkModel := m.modelResolver().selectionModelForAuth(auth, routeModel)
-			blocked, _, _ := isAuthBlockedForModel(auth, checkModel, now)
-			if !blocked && (pickAllowed == nil || pickAllowed(auth)) {
-				hasReadyWebsocket = true
-			}
-		}
-		if hasReadyWebsocket {
-			return selectAvailableAuthsForAttemptFilteredWithPriority(websocketAuths, provider, routeModel, now, selectionAttemptFromMetadata(opts.Metadata), func(auth *Auth) string {
-				return m.modelResolver().selectionModelForAuth(auth, routeModel)
-			}, pickAllowed, false, preferred)
-		}
-	}
-	return selectAvailableAuthsForAttemptFilteredWithPriority(auths, provider, routeModel, now, selectionAttemptFromMetadata(opts.Metadata), func(auth *Auth) string {
-		return m.modelResolver().selectionModelForAuth(auth, routeModel)
-	}, pickAllowed, true, preferred)
-}
-
-// Keep bound selection separate from fallback tier selection. A bound auth can
-// have different routing and limiter rules than the tier used after failover.
-func (m *Manager) pickBoundAcrossPriorities(ctx context.Context, auths []*Auth, provider, model string, opts cliproxyexecutor.Options, now time.Time, pickAllowed func(*Auth) bool) (*Auth, bool, error) {
-	selector, ok := m.selectorForContext(ctx).(*SessionAffinitySelector)
-	if !ok || selector == nil {
-		return nil, false, nil
-	}
-	// A State outage may move a session to a lower priority. Keep its healthy
-	// binding after recovery instead of forcing that session back to the old tier.
-	if !selector.acrossPriorities && !m.models.ModelHasAvailabilityGate(canonicalModelKey(model)) {
-		return nil, false, nil
-	}
-	preferred := selector.cachedAuthID(provider, model, opts, ctx)
-	if preferred == "" {
-		return nil, false, nil
-	}
-	available, err := m.availableAuthsForRouteModelWithPreference(ctx, auths, provider, model, opts, now, pickAllowed, preferred)
-	if err != nil || len(available) != 1 || available[0].ID != preferred {
-		return nil, false, nil
-	}
-	bound := available[0]
-	priority := authPriority(bound)
-	if m.routingStrategyForPriority(priority, ctx) == schedulerStrategyFillFirst && m.routingAuthRequestLimitPolicyForAuth(bound).limit == 0 {
-		rpm := m.routingFillFirstPerAuthRPMForPriority(priority, ctx)
-		if rpm > 0 && !m.fillFirstLimiter().tryAcquireAt(bound.ID, rpm, now) {
-			if !selector.failover && selector.cachedStrictAuthID(ctx, provider, model, opts) == bound.ID {
-				return nil, true, newAuthRPMLimitedError(fillFirstRPMRetryAfterAt(m.fillFirstLimiter(), now), authPriority(bound))
-			}
-			return nil, false, nil
-		}
-	}
-	return bound, true, nil
-}
-
 func selectionArgForSelector(selector Selector, routeModel string) string {
 	if isBuiltInSelector(selector) {
 		return ""
@@ -226,78 +147,6 @@ func (m *Manager) routingStrategyForPriority(priority int, contexts ...context.C
 	return m.priorityPolicy(contexts...).strategyForPriority(priority)
 }
 
-func (m *Manager) pickLegacyFillFirstRangeAuth(ctx context.Context, provider, routeModel string, opts cliproxyexecutor.Options, candidates []*Auth, pickAllowed func(*Auth) bool) (*Auth, bool, error) {
-	auth, handled, bind, err := m.pickLegacyFillFirstRangeAuthWithDeferredBinding(ctx, provider, routeModel, opts, candidates, pickAllowed)
-	if err == nil && bind != nil {
-		bind()
-	}
-	return auth, handled, err
-}
-
-func (m *Manager) pickLegacyFillFirstRangeAuthWithDeferredBinding(ctx context.Context, provider, routeModel string, opts cliproxyexecutor.Options, candidates []*Auth, pickAllowed func(*Auth) bool) (*Auth, bool, func(), error) {
-	if len(candidates) == 0 || m == nil {
-		return nil, false, nil, nil
-	}
-	sessionSelector, hasSessionSelector := m.selectorForContext(ctx).(*SessionAffinitySelector)
-	if !isBuiltInSelector(m.selectorForContext(ctx)) && !hasSessionSelector {
-		return nil, false, nil, nil
-	}
-	available, errAvailable := m.availableAuthsForRouteModelFilteredForContext(ctx, candidates, provider, routeModel, opts, time.Now(), pickAllowed)
-	if errAvailable != nil {
-		return nil, true, nil, errAvailable
-	}
-	if len(available) == 0 {
-		return nil, true, nil, &Error{Code: "auth_not_found", Message: "no auth available"}
-	}
-	priority := authPriority(available[0])
-	strategy := m.routingStrategyForPriority(priority, ctx)
-	if strategy != schedulerStrategyFillFirst {
-		return nil, false, nil, nil
-	}
-	fillFirstRange := m.routingFillFirstRangeForPriority(priority, ctx)
-	fillFirstPerAuthRPM := m.routingFillFirstPerAuthRPMForPriority(priority, ctx)
-	if fillFirstRange <= 1 && fillFirstPerAuthRPM <= 0 {
-		return nil, false, nil, nil
-	}
-	fillFirstRangeForPriority := func(priority int) int {
-		if m.routingStrategyForPriority(priority, ctx) != schedulerStrategyFillFirst {
-			return 1
-		}
-		return m.routingFillFirstRangeForPriority(priority, ctx)
-	}
-	fillFirstPerAuthRPMForPriority := func(priority int) int {
-		if m.routingStrategyForPriority(priority, ctx) != schedulerStrategyFillFirst {
-			return 0
-		}
-		return m.routingFillFirstPerAuthRPMForPriority(priority, ctx)
-	}
-	pickFallback := func() (*Auth, error) {
-		return selectFillFirstAuthsForContextWithPolicy(ctx, candidates, provider, routeModel, time.Now(), selectionAttemptFromMetadata(opts.Metadata), fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, m.fillFirstLimiter(), func(auth *Auth) bool {
-			return m.routingAuthRequestLimitPolicyForAuth(auth).limit > 0
-		}, func(auth *Auth) string {
-			return m.modelResolver().selectionModelForAuth(auth, routeModel)
-		}, pickAllowed)
-	}
-	useSessionSelector := hasSessionSelector && sessionSelector != nil
-	if useSessionSelector && fillFirstPerAuthRPM > 0 {
-		if cachedAuthID := sessionSelector.cachedAuthID(provider, routeModel, opts, ctx); cachedAuthID != "" {
-			cachedAuth := authFromListByID(available, cachedAuthID)
-			if cachedAuth == nil || m.routingAuthRequestLimitPolicyForAuth(cachedAuth).limit == 0 {
-				useSessionSelector = false
-			}
-		}
-	}
-	if useSessionSelector {
-		selected, bind, errPick := sessionSelector.pickWithPreparedFallbackDeferredBinding(ctx, provider, routeModel, opts, available, pickFallback)
-		if errPick == nil && selected != nil && fillFirstPerAuthRPM > 0 && m.routingAuthRequestLimitPolicyForAuth(selected).limit == 0 {
-			bind = nil
-		}
-		return selected, true, bind, errPick
-	}
-	selected, errPick := pickFallback()
-	return selected, true, nil, errPick
-}
-
 func authFromListByID(auths []*Auth, authID string) *Auth {
 	if authID == "" {
 		return nil
@@ -338,13 +187,11 @@ func (m *Manager) authSupportsRouteModel(auth *Auth, routeModel string) bool {
 	if m == nil || m.models == nil || auth == nil {
 		return false
 	}
-	routeKey := canonicalModelKey(routeModel)
-	if routeKey == "" {
-		return true
-	}
-	if m.models.ClientSupportsModel(auth.ID, routeKey) {
-		return true
-	}
-	selectionKey := m.modelResolver().selectionModelKeyForAuth(auth, routeModel)
-	return selectionKey != "" && selectionKey != routeKey && m.models.ClientSupportsModel(auth.ID, selectionKey)
+	return supportsModelKeys(m.models, auth.ID, canonicalModelKey(routeModel), m.modelResolver().selectionModelKeyForAuth(auth, routeModel))
+}
+
+// routeKey is the requested public model and selected is its resolved alias.
+func supportsModelKeys(models modelMembership, id, routeKey, selected string) bool {
+	return routeKey == "" || models.ClientSupportsModel(id, routeKey) ||
+		selected != "" && selected != routeKey && models.ClientSupportsModel(id, selected)
 }

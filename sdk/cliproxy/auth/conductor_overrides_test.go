@@ -827,7 +827,7 @@ func TestManager_AvailableAuthsForRouteModelUsesOAuthModelAliasForCooldown(t *te
 		t.Fatalf("register auth: %v", errRegister)
 	}
 
-	_, errAvailable := m.availableAuthsForRouteModel([]*Auth{auth}, "kimi", routeModel, cliproxyexecutor.Options{}, time.Now())
+	_, errAvailable := m.compatibilitySelection(t.Context()).availableAuthsForRouteModelFiltered([]*Auth{auth}, "kimi", routeModel, cliproxyexecutor.Options{}, time.Now(), nil)
 	if errAvailable == nil {
 		t.Fatal("availableAuthsForRouteModel() error = nil, want cooldown error")
 	}
@@ -865,7 +865,7 @@ func TestAvailableAuthsForRouteModel_SortsSelectedPriorityDeterministically(t *t
 		{ID: "z-low", Provider: "claude", Attributes: map[string]string{"priority": "1"}},
 	}
 
-	available, err := m.availableAuthsForRouteModel(auths, "claude", "", cliproxyexecutor.Options{}, time.Now())
+	available, err := m.compatibilitySelection(t.Context()).availableAuthsForRouteModelFiltered(auths, "claude", "", cliproxyexecutor.Options{}, time.Now(), nil)
 	if err != nil {
 		t.Fatalf("availableAuthsForRouteModel() error = %v", err)
 	}

@@ -88,7 +88,7 @@ func TestParentCapacityFailureDoesNotLockAConcurrentlyDifferentChildBinding(t *t
 		t.Fatal("fixture capacity was unavailable")
 	}
 	auths := []*Auth{{ID: "a", Provider: "test"}, {ID: "b", Provider: "test"}}
-	_, handled, err := m.pickBoundAcrossPriorities(ctx, auths, "test", "", child, now, func(auth *Auth) bool {
+	_, handled, err := m.compatibilitySelection(ctx).pickBoundAcrossPriorities(ctx, auths, "test", "", child, now, func(auth *Auth) bool {
 		if auth.ID == "b" {
 			s.BindSession(ctx, "test", "", child, "a")
 		}

@@ -51,10 +51,10 @@ func TestPriorityRetryLimitSnapshotKeepsZeroInheritanceAndFirstRule(t *testing.T
 	ctx := manager.WithRoutingPolicySnapshot(t.Context())
 	manager.SetConfig(&config.Config{})
 	for priority, want := range map[int]int{3: 0, 4: 0, 5: 7, 6: 7} {
-		if got := manager.maxRetryCredentialsForPriority(priority, 7, ctx); got != want {
+		if got := manager.selectionPolicy(ctx).maxRetryCredentialsForPriority(priority, 7); got != want {
 			t.Fatalf("priority=%d limit=%d want=%d", priority, got, want)
 		}
-		if got := manager.maxRetryCredentialsForPriority(priority, 7); got != 7 {
+		if got := manager.selectionPolicy().maxRetryCredentialsForPriority(priority, 7); got != 7 {
 			t.Fatal("new request retained a removed override")
 		}
 	}

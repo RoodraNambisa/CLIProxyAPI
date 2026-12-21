@@ -19,18 +19,24 @@ type executorDirectory struct {
 	fallbacks map[string]bool
 }
 
-func (d *executorDirectory) snapshot() executorSet {
+func (d *executorDirectory) snapshot() executorSet { return *d.version() }
+
+func (set executorSet) has(provider string) bool {
+	return set[provider] != nil || set[providerName(provider)] != nil
+}
+
+func (d *executorDirectory) version() *executorSet {
 	if active := d.published.Load(); active != nil {
-		return *active
+		return active
 	}
 	d.life.mu.Lock()
 	defer d.life.mu.Unlock()
 	if active := d.published.Load(); active != nil {
-		return *active
+		return active
 	}
 	snapshot := d.bindings
 	d.published.Store(&snapshot)
-	return snapshot
+	return &snapshot
 }
 
 func (d *executorDirectory) writableLocked() executorSet {

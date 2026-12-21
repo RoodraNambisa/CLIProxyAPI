@@ -12,8 +12,8 @@ import (
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
-func (m *Manager) maxRetryCredentialsForPriority(priority int, globalMaxRetryCredentials int, contexts ...context.Context) int {
-	if policy := m.selectionPolicy(contexts...); policy != nil {
+func (policy *routingRequestPolicy) maxRetryCredentialsForPriority(priority int, globalMaxRetryCredentials int) int {
+	if policy != nil {
 		if value, exists := policy.priorityMaxRetries[priority]; exists {
 			return value
 		}
@@ -22,6 +22,10 @@ func (m *Manager) maxRetryCredentialsForPriority(priority int, globalMaxRetryCre
 }
 
 func (m *Manager) roundPickAllowed(roundState *requestRoundState, globalMaxRetryCredentials int, contexts ...context.Context) func(*Auth) bool {
+	return m.selectionPolicy(contexts...).roundPickAllowed(roundState, globalMaxRetryCredentials)
+}
+
+func (p *routingRequestPolicy) roundPickAllowed(roundState *requestRoundState, globalMaxRetryCredentials int) func(*Auth) bool {
 	return func(auth *Auth) bool {
 		if auth == nil || auth.RuntimeInstanceRetired() {
 			return false
@@ -30,7 +34,7 @@ func (m *Manager) roundPickAllowed(roundState *requestRoundState, globalMaxRetry
 			return false
 		}
 		priority := authPriority(auth)
-		maxRetryCredentials := m.maxRetryCredentialsForPriority(priority, globalMaxRetryCredentials, contexts...)
+		maxRetryCredentials := p.maxRetryCredentialsForPriority(priority, globalMaxRetryCredentials)
 		if maxRetryCredentials <= 0 {
 			return true
 		}

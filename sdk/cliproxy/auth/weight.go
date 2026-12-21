@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -88,10 +87,10 @@ func authWeight(auth *Auth) int64 {
 	return credentialweight.Default
 }
 
-func (m *Manager) weightedEligibleAuths(auths []*Auth, contexts ...context.Context) []*Auth {
+func (policy *routingRequestPolicy) weightedEligibleAuths(auths []*Auth) []*Auth {
 	var eligible []*Auth
 	for index, candidate := range auths {
-		excluded := candidate != nil && m.routingStrategyForPriority(authPriority(candidate), contexts...) == schedulerStrategyWeightedRoundRobin && authWeight(candidate) <= 0
+		excluded := candidate != nil && policy.strategyForPriority(authPriority(candidate)) == schedulerStrategyWeightedRoundRobin && authWeight(candidate) <= 0
 		if excluded {
 			if eligible == nil {
 				eligible = make([]*Auth, 0, len(auths))

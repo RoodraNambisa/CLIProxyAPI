@@ -182,11 +182,11 @@ func (m *Manager) authAdmissionQueue(priority int) config.AdmissionQueue {
 	return q
 }
 
-func (m *Manager) reserveTargetConcurrency(a *Auth, opts core.Options) error {
-	p := m.routingAuthRequestLimitPolicyForAuth(a)
+func (s *authScheduler) reserveTargetConcurrency(a *Auth, opts core.Options) error {
+	p := s.requestLimitPolicyForAuth(a)
 	p.limit = 0
 	p.requestSlot = opts.AuthRequestSlot
-	l := m.authRequestLimiter()
+	l := s.requestLimiter
 	ok, block := l.tryAcquireAt(a.ID, p, l.nowTime())
 	if !ok {
 		return newAuthRequestLimitedError(block)

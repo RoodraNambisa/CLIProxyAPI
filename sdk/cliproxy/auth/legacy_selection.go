@@ -57,20 +57,21 @@ func (m *Manager) legacyCandidatesLocked(ctx context.Context, route *legacyRoute
 
 // Both single-provider and mixed compatibility routes must use the same
 // target, affinity, weight and capacity accounting, including policy retries.
-func (m *Manager) selectLegacyCandidate(ctx context.Context, candidates []*Auth, route *legacyRoute) (*Auth, error) {
+func (p compatibilitySelection) selectLegacyCandidate(ctx context.Context, candidates []*Auth, route *legacyRoute) (*Auth, error) {
 	selectorProvider, model, opts := route.provider, route.model, route.opts
 	target := authenticatedModelTarget(ctx, opts)
-	if canonicalModelKey(model) != "" {
-		registryRef := m.models
+	if routeKey := canonicalModelKey(model); routeKey != "" {
+		registryRef := p.models
 		filtered := candidates[:0]
 		for _, candidate := range candidates {
-			if target == candidate.ID || (m.authSupportsRouteModel(candidate, model) && registryRef.ClientModelAvailable(candidate.ID, m.modelResolver().selectionModelForAuth(candidate, model))) {
+			resolved := p.routes.selectionModelForAuth(candidate, model)
+			if target == candidate.ID || supportsModelKeys(registryRef, candidate.ID, routeKey, canonicalModelKey(resolved)) && registryRef.ClientModelAvailable(candidate.ID, resolved) {
 				filtered = append(filtered, candidate)
 			}
 		}
 		candidates = filtered
 	}
-	candidates = m.weightedEligibleAuths(candidates, ctx)
+	candidates = p.policy.weightedEligibleAuths(candidates)
 	var pinPool []*Auth
 	if route.trackPin {
 		pinPool = candidates
@@ -84,17 +85,17 @@ func (m *Manager) selectLegacyCandidate(ctx context.Context, candidates []*Auth,
 	}
 
 	if target != "" && !sdkaccess.CredentialTargetRespectsRequestLimit(ctx) {
-		available, err := m.availableAuthsForRouteModelFiltered(candidates, selectorProvider, model, opts, time.Now(), route.allowed)
+		available, err := p.availableAuthsForRouteModelFiltered(candidates, selectorProvider, model, opts, time.Now(), route.allowed)
 		if err != nil {
 			return nil, err
 		}
-		if err = m.reserveTargetConcurrency(available[0], opts); err != nil {
+		if err = p.scheduler.reserveTargetConcurrency(available[0], opts); err != nil {
 			return nil, err
 		}
-		return m.selectionCounters().cloneSelectedAuth(available[0]), nil
+		return available[0], nil
 	}
-	requestLimiter := m.authRequestLimiter()
-	selector := m.selectorForContext(ctx)
+	requestLimiter := p.scheduler.requestLimiter
+	selector := p.selector
 	strictBoundAuthID := ""
 	if sessionSelector, ok := selector.(*SessionAffinitySelector); ok && sessionSelector != nil && !sessionSelector.failover {
 		strictBoundAuthID = sessionSelector.cachedStrictAuthID(ctx, selectorProvider, selectionArgForSelector(selector, model), opts)
@@ -112,10 +113,10 @@ func (m *Manager) selectLegacyCandidate(ctx context.Context, candidates []*Auth,
 				continue
 			}
 			now := requestLimiter.nowTime()
-			if blocked, _, _ := isAuthBlockedForModel(candidate, m.modelResolver().selectionModelForAuth(candidate, model), now); blocked {
+			if blocked, _, _ := isAuthBlockedForModel(candidate, p.routes.selectionModelForAuth(candidate, model), now); blocked {
 				break
 			}
-			policy := m.routingAuthRequestLimitPolicyForAuth(candidate)
+			policy := p.scheduler.requestLimitPolicyForAuth(candidate)
 			if available, block := requestLimiter.availableAt(candidate.ID, policy, now); !available {
 				return nil, newAuthRequestLimitedError(block)
 			}
@@ -123,19 +124,19 @@ func (m *Manager) selectLegacyCandidate(ctx context.Context, candidates []*Auth,
 		}
 	}
 
-	return m.reserveLegacyCandidate(ctx, candidates, pinPool, route, strictBoundAuthID, requestLimiter)
+	return p.reserveLegacyCandidate(ctx, candidates, pinPool, route, strictBoundAuthID, requestLimiter)
 }
 
-func (m *Manager) reserveLegacyCandidate(ctx context.Context, candidates, pinPool []*Auth, route *legacyRoute, strictBoundAuthID string, requestLimiter *authRequestWindowLimiter) (*Auth, error) {
+func (p compatibilitySelection) reserveLegacyCandidate(ctx context.Context, candidates, pinPool []*Auth, route *legacyRoute, strictBoundAuthID string, requestLimiter *authRequestWindowLimiter) (*Auth, error) {
 	selectorProvider, model, opts := route.provider, route.model, route.opts
 	tried, pickAllowed := route.tried, route.allowed
 	requestBlocked := authRequestLimitBlock{}
-	selection := m.prioritySelection(ctx)
-	routes := m.modelResolver().modelLookup
+	selection := p.prioritySelection
+	routes := p.routes
 	dynamicallyLimited := make(map[string]struct{})
 	for {
 		now := requestLimiter.nowTime()
-		reservation := weightedRequestReservation{scheduler: m.scheduler, options: opts, now: now, blocked: &requestBlocked, rejected: dynamicallyLimited}
+		reservation := weightedRequestReservation{scheduler: p.scheduler, options: opts, now: now, blocked: &requestBlocked, rejected: dynamicallyLimited}
 		pickAllowedForSelection := func(auth *Auth) bool {
 			if auth == nil {
 				return false
@@ -153,11 +154,11 @@ func (m *Manager) reserveLegacyCandidate(ctx context.Context, candidates, pinPoo
 				return true
 			}
 			if strictBoundAuthID != "" {
-				if blocked, _, _ := isAuthBlockedForModel(auth, m.modelResolver().selectionModelForAuth(auth, model), now); blocked {
+				if blocked, _, _ := isAuthBlockedForModel(auth, p.routes.selectionModelForAuth(auth, model), now); blocked {
 					return true
 				}
 			}
-			policy := m.routingAuthRequestLimitPolicyForAuth(auth)
+			policy := p.scheduler.requestLimitPolicyForAuth(auth)
 			available, block := requestLimiter.availableAt(auth.ID, policy, now)
 			if !available {
 				requestBlocked = earlierAuthRequestLimitBlock(requestBlocked, block)
@@ -166,25 +167,25 @@ func (m *Manager) reserveLegacyCandidate(ctx context.Context, candidates, pinPoo
 		}
 
 		var selected *Auth
-		if bound, handled, errPick := m.pickBoundAcrossPriorities(ctx, candidates, selectorProvider, model, opts, now, pickAllowedForSelection); handled {
+		if bound, handled, errPick := p.pickBoundAcrossPriorities(ctx, candidates, selectorProvider, model, opts, now, pickAllowedForSelection); handled {
 			if errPick != nil {
 				return nil, preferAuthRequestLimitError(errPick, requestBlocked)
 			}
 			selected = bound
 			reservation.chargeAcross(ctx, selection, routes, selectorProvider, model, bound, candidates, pickAllowedForSelection)
-		} else if picked, handled, _, errPick := m.pickLegacyFillFirstRangeAuthWithDeferredBinding(ctx, selectorProvider, model, opts, candidates, pickAllowedForSelection); handled {
+		} else if picked, handled, _, errPick := p.pickLegacyFillFirstRangeAuthWithDeferredBinding(ctx, selectorProvider, model, opts, candidates, pickAllowedForSelection); handled {
 			if errPick != nil {
 				return nil, preferAuthRequestLimitError(errPick, requestBlocked)
 			}
 			selected = picked
 		} else {
-			available, errAvailable := m.availableAuthsForRouteModelFilteredForContext(ctx, candidates, selectorProvider, model, opts, now, pickAllowedForSelection)
+			available, errAvailable := p.availableAuthsForRouteModelFilteredForContext(ctx, candidates, selectorProvider, model, opts, now, pickAllowedForSelection)
 			if errAvailable != nil {
 				return nil, preferAuthRequestLimitError(errAvailable, requestBlocked)
 			}
 			var errPick error
 			selected, errPick = reservation.pick(ctx, selection, selectorProvider, model, available)
-			if isBuiltInSelector(m.selectorForContext(ctx)) {
+			if isBuiltInSelector(p.selector) {
 				errPick = restoreModelCooldownErrorModel(errPick, model)
 			}
 			if reservation.stalePolicy {
@@ -217,7 +218,7 @@ func (m *Manager) reserveLegacyCandidate(ctx context.Context, candidates, pinPoo
 			continue
 		}
 
-		return m.copySelectedAuth(selected), nil
+		return selected, nil
 	}
 }
 

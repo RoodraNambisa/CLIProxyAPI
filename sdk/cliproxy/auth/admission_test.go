@@ -166,10 +166,10 @@ func TestAdmissionTargetBypassOnlySkipsRPM(t *testing.T) {
 	m, _ := admissionTestManager(t, false)
 	a := &Auth{ID: "a", Provider: "test"}
 	opts := core.Options{AuthRequestSlot: &core.AuthRequestSlot{}}
-	if err := m.reserveTargetConcurrency(a, opts); err != nil {
+	if err := m.scheduler.reserveTargetConcurrency(a, opts); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.reserveTargetConcurrency(a, core.Options{AuthRequestSlot: &core.AuthRequestSlot{}}); !isAuthRequestLimitedError(err) {
+	if err := m.scheduler.reserveTargetConcurrency(a, core.Options{AuthRequestSlot: &core.AuthRequestSlot{}}); !isAuthRequestLimitedError(err) {
 		t.Fatalf("target bypassed concurrency: %v", err)
 	}
 	opts.AuthRequestSlot.FinishReservation()()
@@ -177,7 +177,7 @@ func TestAdmissionTargetBypassOnlySkipsRPM(t *testing.T) {
 func TestAdmissionConcurrentReleaseIsIdempotent(t *testing.T) {
 	m, _ := admissionTestManager(t, false)
 	slot := &core.AuthRequestSlot{}
-	if err := m.reserveTargetConcurrency(&Auth{ID: "a", Provider: "test"}, core.Options{AuthRequestSlot: slot}); err != nil {
+	if err := m.scheduler.reserveTargetConcurrency(&Auth{ID: "a", Provider: "test"}, core.Options{AuthRequestSlot: slot}); err != nil {
 		t.Fatal(err)
 	}
 	slot.Commit()
