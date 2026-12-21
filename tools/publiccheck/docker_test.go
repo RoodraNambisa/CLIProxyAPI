@@ -24,9 +24,7 @@ func TestServerDockerInputs(t *testing.T) {
 		"go.mod": true, "go.sum": true,
 		"cmd/server/*.go": true, "internal/**/*.go": true, "sdk/**/*.go": true,
 		"config.example.yaml": true, "docker-entrypoint.sh": true,
-	}
-	for _, name := range []string{"LICENSE", "LICENSE.quickjs-ng", "LICENSE.wazero", "NOTICE.wazero", "SOURCE.md"} {
-		required["third_party/fastschema-qjs/"+name] = true
+		"LICENSE": true,
 	}
 	// Use the release target even when the host uses a different OS or cgo.
 	const inputs = "{{if and .Module .Module.Main}}{{range .EmbedFiles}}{{$.Dir}}/{{.}}{{\"\\n\"}}{{end}}{{end}}"

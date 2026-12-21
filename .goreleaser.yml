@@ -47,8 +47,6 @@ archives:
         info: *source_info
       - src: config.example.yaml
         info: *source_info
-      - src: third_party/fastschema-qjs/*
-        info: *source_info
 
 checksum:
   name_template: 'checksums.txt'

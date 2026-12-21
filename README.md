@@ -108,4 +108,4 @@ OAuth 转为 Agent Identity 后会保留原有 access/refresh token，便于以�
 
 ## 许可证
 
-本项目采用 [MIT 许可证](LICENSE)。第三方组件的来源、许可证和声明见 [third_party](third_party)。
+本项目采用 [MIT 许可证](LICENSE)。

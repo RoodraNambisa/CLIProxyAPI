@@ -21,11 +21,7 @@
 !internal/runtime/executor/helps/copilot_fusion/phases.tmpl
 !internal/runtime/executor/helps/copilot_fusion/unavailable.json
 
-!third_party/fastschema-qjs/LICENSE
-!third_party/fastschema-qjs/LICENSE.quickjs-ng
-!third_party/fastschema-qjs/LICENSE.wazero
-!third_party/fastschema-qjs/NOTICE.wazero
-!third_party/fastschema-qjs/SOURCE.md
+!LICENSE
 
 **/.*
 **/*_test.go
