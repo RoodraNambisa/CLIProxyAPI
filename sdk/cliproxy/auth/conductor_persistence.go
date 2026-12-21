@@ -9,18 +9,6 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-func (m *Manager) persist(ctx context.Context, auth *Auth) error {
-	if m == nil || auth == nil {
-		return nil
-	}
-	unlockPersist, errLock := m.lockAuthIDMutationContext(ctx, auth.ID)
-	if errLock != nil {
-		return errLock
-	}
-	defer unlockPersist()
-	return m.persistWithoutLock(ctx, auth, true)
-}
-
 func (m *Manager) shouldPersistAuth(ctx context.Context, auth *Auth) bool {
 	if m == nil || m.store == nil || auth == nil {
 		return false
@@ -54,6 +42,10 @@ func (m *Manager) persistAuthWithoutLock(ctx context.Context, auth *Auth, syncCu
 	if !m.shouldPersistAuth(ctx, auth) {
 		return nil
 	}
+	var before savedSource
+	if syncCurrentHash {
+		before = sourceBeforeSave(auth)
+	}
 	_, err := m.store.Save(authfileguard.WithManagerOwnedPersistence(ctx), auth)
 	if err != nil {
 		outcome, explicit := SaveOutcomeFromError(err)
@@ -66,10 +58,7 @@ func (m *Manager) persistAuthWithoutLock(ctx context.Context, auth *Auth, syncCu
 			return err
 		}
 	}
-	if syncCurrentHash {
-		m.syncRuntimeSourceHash(auth)
-	}
-	m.recordPersistedAuthSave(auth)
+	m.editCredentials().saved(auth, before)
 	return nil
 }
 
@@ -89,13 +78,13 @@ func (m *Manager) persistNewAuthWithoutLock(ctx context.Context, auth *Auth) err
 	}
 	_, err := store.SaveIfAbsent(authfileguard.WithManagerOwnedPersistence(ctx), auth)
 	if err == nil {
-		m.recordPersistedAuthSave(auth)
+		m.editCredentials().saved(auth, savedSource{})
 		return nil
 	}
 	if outcome, explicit := SaveOutcomeFromError(err); explicit {
 		if outcome == SaveOutcomeCommitted {
 			log.WithField("auth_id", auth.ID).Warn("auth create committed with cleanup warning")
-			m.recordPersistedAuthSave(auth)
+			m.editCredentials().saved(auth, savedSource{})
 			return nil
 		}
 		if outcome == SaveOutcomeUncertain || persistedAuthIndexConflict(err) {
@@ -136,14 +125,10 @@ func (m *Manager) snapshotCurrentAuthForPersistenceLocked(ctx context.Context, c
 	if id == "" {
 		return nil, nil
 	}
-	m.mu.RLock()
-	latest, ok := m.credentials.lookup(id)
-	if !ok || latest == nil {
-		m.mu.RUnlock()
+	snapshot, ok := m.GetByID(id)
+	if !ok || snapshot == nil {
 		return nil, nil
 	}
-	snapshot := latest.Clone()
-	m.mu.RUnlock()
 
 	persistCtx := ctx
 	if expectedSourceHash := authSourceHash(snapshot); expectedSourceHash != "" && m.SupportsSourceConditionalSave() {

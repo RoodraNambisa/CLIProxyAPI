@@ -72,19 +72,6 @@ func (idx *credentialRelations) store(auth *Auth) {
 	idx.persisted[strings.TrimSpace(auth.ID)] = auth.Clone()
 }
 
-// recordPersistedAuthSave updates the indexed store view after a successful
-// save. Runtime records remain authoritative for dependency and identity
-// lookups, while persisted-only records must update those indexes immediately.
-func (m *Manager) recordPersistedAuthSave(auth *Auth) {
-	if m == nil || auth == nil || strings.TrimSpace(auth.ID) == "" {
-		return
-	}
-	id := strings.TrimSpace(auth.ID)
-	m.mu.Lock()
-	m.credentials.savedLocked(id, auth)
-	m.mu.Unlock()
-}
-
 func (idx *credentialRelations) removeStored(id string) {
 	if idx == nil {
 		return

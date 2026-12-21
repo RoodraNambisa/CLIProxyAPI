@@ -354,13 +354,12 @@ func (coordinator *resultPersistenceCoordinator) persist(work *resultPersistence
 					if coordinator.manager.SupportsSourceConditionalSave() {
 						saveCtx = WithSourceHashSavePrecondition(saveCtx, expectedSourceHash)
 					}
-					errPersist = coordinator.manager.persistWithoutLock(saveCtx, snapshot, false)
+					errPersist = coordinator.manager.persistWithoutLock(saveCtx, snapshot, true)
 					elapsed := max(time.Since(started), 0)
 					coordinator.mu.Lock()
 					coordinator.persistenceNanos += uint64(elapsed)
 					coordinator.mu.Unlock()
 					if errPersist == nil {
-						coordinator.manager.syncResultPersistenceSourceHash(snapshot, expectedSourceHash)
 						persisted = true
 					}
 				}
@@ -688,30 +687,8 @@ func (m *Manager) currentResultPersistenceSnapshot(authID string) *Auth {
 	}
 	unlockResult := m.outcomes.lockMutation(authID)
 	defer unlockResult()
-	m.mu.RLock()
-	current := m.credentials.get(authID)
-	var snapshot *Auth
-	if current != nil {
-		snapshot = current.Clone()
-	}
-	m.mu.RUnlock()
+	snapshot, _ := m.GetByID(authID)
 	return snapshot
-}
-
-func (m *Manager) syncResultPersistenceSourceHash(persisted *Auth, expectedSourceHash string) {
-	if m == nil || persisted == nil || authSourceHash(persisted) == "" {
-		return
-	}
-	m.mu.Lock()
-	current := m.credentials.get(persisted.ID)
-	if current != nil && current.instanceID == persisted.instanceID && current.instanceState == persisted.instanceState &&
-		authSourceHash(current) == expectedSourceHash {
-		if current.Attributes == nil {
-			current.Attributes = make(map[string]string)
-		}
-		current.Attributes[SourceHashAttributeKey] = authSourceHash(persisted)
-	}
-	m.mu.Unlock()
 }
 
 func (m *Manager) upsertCurrentResultAuthState(snapshot *Auth) {

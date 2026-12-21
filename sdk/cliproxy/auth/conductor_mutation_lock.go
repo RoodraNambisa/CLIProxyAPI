@@ -197,27 +197,3 @@ func (m *Manager) lockPersistKeysContext(ctx context.Context, ids ...string) (fu
 	}
 	return unlock, nil
 }
-
-func (m *Manager) syncRuntimeSourceHash(auth *Auth) {
-	if m == nil || auth == nil {
-		return
-	}
-	hash := authSourceHash(auth)
-	if hash == "" {
-		return
-	}
-	id := strings.TrimSpace(auth.ID)
-	if id == "" {
-		return
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	current, ok := m.credentials.lookup(id)
-	if !ok || current == nil {
-		return
-	}
-	if current.Attributes == nil {
-		current.Attributes = make(map[string]string)
-	}
-	current.Attributes[SourceHashAttributeKey] = hash
-}
