@@ -21,15 +21,15 @@ func TestXAIPKCEManualCallbackBindingAndSingleConsumption(t *testing.T) {
 	RegisterOAuthSession(state, "xai")
 	defer CompleteOAuthSession(state)
 	pending := &xaiPKCEPending{flow: &xaiauth.PKCEFlow{RedirectURI: "http://127.0.0.1:56121/callback"}, callback: make(chan oauthCallbackFilePayload, 1)}
-	h := &Handler{xaiPKCE: map[string]*xaiPKCEPending{state: pending}}
+	h := &Handler{xaiLogin: xaiPendingLogins{pending: map[string]*xaiPKCEPending{state: pending}}}
 	wrong := "http://127.0.0.1:9999/callback?state=" + state + "&code=fixture"
-	if h.submitXAIPKCECallback(state, "fixture", "", wrong) == nil {
+	if h.xaiLogin.submit(state, "fixture", "", wrong) == nil {
 		t.Fatal("wrong redirect accepted")
 	}
-	if h.submitXAIPKCECallback(state, "fixture", "", "") != nil {
+	if h.xaiLogin.submit(state, "fixture", "", "") != nil {
 		t.Fatal("valid callback rejected")
 	}
-	if h.submitXAIPKCECallback(state, "fixture", "", "") == nil {
+	if h.xaiLogin.submit(state, "fixture", "", "") == nil {
 		t.Fatal("duplicate callback accepted")
 	}
 	if callback := <-pending.callback; callback.Code != "fixture" {

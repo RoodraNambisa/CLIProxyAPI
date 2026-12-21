@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,6 +19,32 @@ import (
 )
 
 const xaiPKCETTL = 10 * time.Minute
+
+type xaiPendingLogins struct {
+	mu      sync.Mutex
+	pending map[string]*xaiPKCEPending
+}
+
+func (logins *xaiPendingLogins) add(state string, pending *xaiPKCEPending) bool {
+	logins.mu.Lock()
+	defer logins.mu.Unlock()
+	if len(logins.pending) >= 32 || logins.pending[state] != nil {
+		return false
+	}
+	if logins.pending == nil {
+		logins.pending = make(map[string]*xaiPKCEPending)
+	}
+	logins.pending[state] = pending
+	return true
+}
+
+func (logins *xaiPendingLogins) remove(state string, pending *xaiPKCEPending) {
+	logins.mu.Lock()
+	defer logins.mu.Unlock()
+	if logins.pending[state] == pending {
+		delete(logins.pending, state)
+	}
+}
 
 type xaiPKCEPending struct {
 	flow     *xaiauth.PKCEFlow
@@ -52,17 +79,10 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 		return
 	}
 	pending := &xaiPKCEPending{flow: flow, callback: make(chan oauthCallbackFilePayload, 1)}
-	h.xaiPKCEMu.Lock()
-	if len(h.xaiPKCE) >= 32 {
-		h.xaiPKCEMu.Unlock()
+	if !h.xaiLogin.add(flow.State, pending) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many pending Grok logins"})
 		return
 	}
-	if h.xaiPKCE == nil {
-		h.xaiPKCE = make(map[string]*xaiPKCEPending)
-	}
-	h.xaiPKCE[flow.State] = pending
-	h.xaiPKCEMu.Unlock()
 	RegisterOAuthSession(flow.State, "xai")
 	ctx, cancel := context.WithTimeout(PopulateAuthContext(context.Background(), c), xaiPKCETTL)
 	mux := http.NewServeMux()
@@ -72,7 +92,7 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 			http.Error(w, "Invalid OAuth callback", http.StatusBadRequest)
 			return
 		}
-		errSubmit := h.submitXAIPKCECallback(flow.State, r.URL.Query().Get("code"), r.URL.Query().Get("error"), "")
+		errSubmit := h.xaiLogin.submit(flow.State, r.URL.Query().Get("code"), r.URL.Query().Get("error"), "")
 		if errSubmit != nil {
 			http.Error(w, errSubmit.Error(), http.StatusConflict)
 			return
@@ -94,7 +114,7 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 				log.WithError(errClose).Warn("close Grok callback server")
 			}
 		}()
-		defer func() { h.xaiPKCEMu.Lock(); delete(h.xaiPKCE, flow.State); h.xaiPKCEMu.Unlock() }()
+		defer h.xaiLogin.remove(flow.State, pending)
 		go watchOAuthSessionCancel(ctx, cancel, flow.State, "xai")
 		select {
 		case <-ctx.Done():
@@ -119,11 +139,11 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "url": flow.URL, "state": flow.State, "flow": "pkce", "redirect_uri": flow.RedirectURI, "expires_in": int(xaiPKCETTL / time.Second)})
 }
 
-// submitXAIPKCECallback binds manual and loopback callbacks to the same flow.
-func (h *Handler) submitXAIPKCECallback(state, code, errorMessage, rawRedirect string) error {
-	h.xaiPKCEMu.Lock()
-	defer h.xaiPKCEMu.Unlock()
-	pending := h.xaiPKCE[state]
+// submit binds manual and loopback callbacks to the same flow.
+func (logins *xaiPendingLogins) submit(state, code, errorMessage, rawRedirect string) error {
+	logins.mu.Lock()
+	defer logins.mu.Unlock()
+	pending := logins.pending[state]
 	if pending == nil || pending.consumed || !IsOAuthSessionPending(state, "xai") {
 		return fmt.Errorf("Grok PKCE callback is not pending")
 	}

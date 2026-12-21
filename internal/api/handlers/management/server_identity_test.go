@@ -182,7 +182,7 @@ func TestServerIdentityAuthorizedSnapshotAndPrecondition(t *testing.T) {
 	}
 	cfg := &config.Config{}
 	cfg.RemoteManagement.SecretKey = string(hash)
-	h := &Handler{cfg: cfg, configFilePath: filepath.Join(dir, "cfg.yaml"), envSecret: "fixture-env", localPassword: "fixture-local", failedAttempts: map[string]*attemptInfo{}}
+	h := &Handler{cfg: cfg, configFilePath: filepath.Join(dir, "cfg.yaml"), access: managementAccess{envSecret: "fixture-env", localPassword: "fixture-local", failed: map[string]*attemptInfo{}}}
 	engine := gin.New()
 	g := engine.Group("/console/v0/management", h.Middleware())
 	g.GET("/server/server-id", h.GetServerID)
@@ -310,7 +310,7 @@ func TestServerIdentityConcurrentProcesses(t *testing.T) {
 }
 
 func TestServerIdentityTemporarySnapshot(t *testing.T) {
-	h := &Handler{cfg: &config.Config{}, envSecret: "temporary-fixture"}
+	h := &Handler{cfg: &config.Config{}, access: managementAccess{envSecret: "temporary-fixture"}}
 	engine := gin.New()
 	engine.GET("/v0/management/server/server-id", h.Middleware(), h.GetServerID)
 	for range 2 {

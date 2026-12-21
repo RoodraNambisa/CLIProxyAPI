@@ -24,12 +24,6 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-type attemptInfo struct {
-	count        int
-	blockedUntil time.Time
-	lastActivity time.Time // track last activity for cleanup
-}
-
 type managementContextMutex struct {
 	once      sync.Once
 	semaphore chan struct{}
@@ -79,21 +73,15 @@ type Handler struct {
 	configSnapshot          atomic.Pointer[config.Config]
 	configFilePath          string
 	mu                      sync.Mutex
-	xaiPKCEMu               sync.Mutex
-	xaiPKCE                 map[string]*xaiPKCEPending
+	xaiLogin                xaiPendingLogins
 	setConfigMu             sync.Mutex
 	codexPlanRefreshMu      sync.Mutex
 	codexPlanRefresh        codexPlanTypeRefreshTask
-	keyProof                atomic.Pointer[managementKeyProof]
-	attemptsMu              sync.Mutex
-	failedAttempts          map[string]*attemptInfo // keyed by client IP
+	access                  managementAccess
 	authManager             *coreauth.Manager
 	usageStats              *usage.RequestStatistics
 	tokenStoreMu            sync.Mutex
 	tokenStore              coreauth.Store
-	localPassword           string
-	allowRemoteOverride     bool
-	envSecret               string
 	logDir                  string
 	postAuthHook            coreauth.PostAuthHook
 	authStatusHook          coreauth.AuthStatusHook
@@ -204,12 +192,10 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 		startupCommercialMode:   &bootCommercial,
 		cfg:                     cfg,
 		configFilePath:          configFilePath,
-		failedAttempts:          make(map[string]*attemptInfo),
+		access:                  managementAccess{failed: make(map[string]*attemptInfo), allowRemoteOverride: envSecret != "", envSecret: envSecret},
 		authManager:             manager,
 		usageStats:              usage.GetRequestStatistics(),
 		tokenStore:              sdkAuth.GetTokenStore(),
-		allowRemoteOverride:     envSecret != "",
-		envSecret:               envSecret,
 		chatGPTWebTasks:         loginTasks,
 		chatGPTWebMutationTasks: mutationTasks,
 		agentIdentityTasks:      newCodexAgentIdentityTaskManager(),
@@ -278,7 +264,7 @@ func (h *Handler) startAttemptCleanup(ctx context.Context) {
 		for {
 			select {
 			case <-ticker.C:
-				h.purgeStaleAttempts()
+				h.access.purgeStaleAttempts(time.Now())
 				h.mu.Lock()
 				taskManager := h.chatGPTWebTasks
 				h.mu.Unlock()
@@ -356,24 +342,6 @@ func (h *Handler) Shutdown(ctx context.Context) error {
 		shutdownErr = errors.Join(shutdownErr, (<-results).err)
 	}
 	return shutdownErr
-}
-
-// purgeStaleAttempts removes IP entries that have been idle beyond attemptMaxIdleTime
-// and whose ban (if any) has expired.
-func (h *Handler) purgeStaleAttempts() {
-	now := time.Now()
-	h.attemptsMu.Lock()
-	defer h.attemptsMu.Unlock()
-	for ip, ai := range h.failedAttempts {
-		// Skip if still banned
-		if !ai.blockedUntil.IsZero() && now.Before(ai.blockedUntil) {
-			continue
-		}
-		// Remove if idle too long
-		if now.Sub(ai.lastActivity) > attemptMaxIdleTime {
-			delete(h.failedAttempts, ip)
-		}
-	}
 }
 
 // NewHandler creates a new management handler instance.
@@ -487,9 +455,7 @@ func (h *Handler) SetLocalPassword(password string) {
 	if h == nil {
 		return
 	}
-	h.mu.Lock()
-	h.localPassword = password
-	h.mu.Unlock()
+	h.access.setLocal(password)
 }
 
 // SetLogDirectory updates the directory where main.log should be looked up.

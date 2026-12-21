@@ -29,32 +29,32 @@ func TestManagementProofScopeAndExpiration(t *testing.T) {
 	first := managementProofConfig(t, key)
 	h := &Handler{cfg: first}
 	cfg := h.currentConfig()
-	if h.matchesManagementKey(cfg, "different") || h.keyProof.Load() != nil {
+	if h.matchesManagementKey(cfg, "different") || h.access.proof.Load() != nil {
 		t.Fatal("failed verification was retained")
 	}
 	before := time.Now()
 	if !h.matchesManagementKey(cfg, key) {
 		t.Fatal("initial comparison")
 	}
-	proof := h.keyProof.Load()
+	proof := h.access.proof.Load()
 	if proof == nil || proof.expires.Before(before.Add(managementProofLifetime)) || proof.expires.After(time.Now().Add(managementProofLifetime)) {
 		t.Fatal("missing or unbounded lifetime")
 	}
-	if h.matchesManagementKey(cfg, " "+key) || h.matchesManagementKey(cfg, "") || !h.matchesManagementKey(cfg, key) || h.keyProof.Load() != proof {
+	if h.matchesManagementKey(cfg, " "+key) || h.matchesManagementKey(cfg, "") || !h.matchesManagementKey(cfg, key) || h.access.proof.Load() != proof {
 		t.Fatal("a miss or hit replaced the proof")
 	}
 	expired := *proof
 	expired.expires = time.Now().Add(-time.Second)
-	h.keyProof.Store(&expired)
-	if !h.matchesManagementKey(cfg, key) || h.keyProof.Load() == &expired {
+	h.access.proof.Store(&expired)
+	if !h.matchesManagementKey(cfg, key) || h.access.proof.Load() == &expired {
 		t.Fatal("expired comparison was reused")
 	}
-	current := h.keyProof.Load()
+	current := h.access.proof.Load()
 	// A new salted hash for the same password requires its own check.
 	if err := h.SetConfig(managementProofConfig(t, key)); err != nil {
 		t.Fatal(err)
 	}
-	if !h.matchesManagementKey(h.currentConfig(), key) || h.keyProof.Load() == current {
+	if !h.matchesManagementKey(h.currentConfig(), key) || h.access.proof.Load() == current {
 		t.Fatal("changed hash reused its predecessor")
 	}
 	if err := h.SetConfig(managementProofConfig(t, "replacement")); err != nil {
@@ -64,15 +64,15 @@ func TestManagementProofScopeAndExpiration(t *testing.T) {
 	if h.matchesManagementKey(next, key) || !h.matchesManagementKey(next, "replacement") {
 		t.Fatal("rotation not applied")
 	}
-	fresh := h.keyProof.Load()
-	if !h.matchesManagementKey(cfg, key) || h.keyProof.Load() != fresh {
+	fresh := h.access.proof.Load()
+	if !h.matchesManagementKey(cfg, key) || h.access.proof.Load() != fresh {
 		t.Fatal("an older request displaced current proof")
 	}
 	if h.matchesManagementKey(&config.Config{}, "replacement") {
 		t.Fatal("missing configuration allowed a cached success")
 	}
 	other := &Handler{cfg: next}
-	if other.keyProof.Load() != nil || !other.matchesManagementKey(other.currentConfig(), "replacement") || other.keyProof.Load() == fresh {
+	if other.access.proof.Load() != nil || !other.matchesManagementKey(other.currentConfig(), "replacement") || other.access.proof.Load() == fresh {
 		t.Fatal("handler proof not isolated")
 	}
 }
@@ -81,7 +81,7 @@ func TestManagementProofRetainsAccessChecks(t *testing.T) {
 	const remote = "192.0.2.1"
 	const key = "fixture-access"
 	cfg := managementProofConfig(t, key)
-	h := &Handler{cfg: cfg, configFilePath: filepath.Join(t.TempDir(), "config.yaml"), failedAttempts: map[string]*attemptInfo{}, localPassword: "fixture-local", envSecret: "fixture-env"}
+	h := &Handler{cfg: cfg, configFilePath: filepath.Join(t.TempDir(), "config.yaml"), access: managementAccess{failed: map[string]*attemptInfo{}, localPassword: "fixture-local", envSecret: "fixture-env"}}
 	router := gin.New()
 	calls := 0
 	router.PATCH("/debug", h.Middleware(), func(c *gin.Context) { calls++; c.Status(http.StatusNoContent) })
@@ -101,18 +101,18 @@ func TestManagementProofRetainsAccessChecks(t *testing.T) {
 	}
 	send("127.0.0.1", "Authorization", "Bearer fixture-local", "", 204)
 	send(remote, "X-Management-Key", "fixture-env", "", 204)
-	if h.keyProof.Load() != nil {
+	if h.access.proof.Load() != nil {
 		t.Fatal("local and environment comparisons must remain independent")
 	}
 	send(remote, "Authorization", "Bearer "+key, "", 204)
-	proof := h.keyProof.Load()
+	proof := h.access.proof.Load()
 	if proof == nil {
 		t.Fatal("no proof")
 	}
 	send(remote, "X-Management-Key", key, "another-instance", 409)
 	send(remote, "Authorization", "fixture-local", "", 401)
 	send(remote, "X-Management-Key", key, "", 204)
-	if a := h.failedAttempts[remote]; a == nil || a.count != 0 {
+	if a := h.access.failed[remote]; a == nil || a.count != 0 {
 		t.Fatal("successful verification failed to clear the counter")
 	}
 	for range 5 {
@@ -125,7 +125,7 @@ func TestManagementProofRetainsAccessChecks(t *testing.T) {
 	}
 	send("192.0.2.2", "Authorization", key, "", 403)
 	send("127.0.0.1", "Authorization", key, "", 204)
-	if calls != 5 || h.keyProof.Load() != proof {
+	if calls != 5 || h.access.proof.Load() != proof {
 		t.Fatalf("unexpected mutation count %d or proof change", calls)
 	}
 }
@@ -148,7 +148,7 @@ func TestManagementBlockedResponseReportsRemainingTime(t *testing.T) {
 	const peer = "192.0.2.50"
 	expiry := time.Now().Add(153 * time.Second)
 	state := &attemptInfo{blockedUntil: expiry}
-	h := &Handler{failedAttempts: map[string]*attemptInfo{peer: state}}
+	h := &Handler{access: managementAccess{failed: map[string]*attemptInfo{peer: state}}}
 	router := gin.New()
 	router.GET("/fixture", h.Middleware(), func(c *gin.Context) { t.Fatal("blocked request reached the handler") })
 	req := httptest.NewRequest(http.MethodGet, "/fixture", nil)
