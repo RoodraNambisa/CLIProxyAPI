@@ -6,9 +6,13 @@ This repository contains the CPA server and SDK. Start with the [maintenance gui
 
 Track shared instructions in Git at the root and in the directories they govern. Put project-wide rules here. Use a nested AGENTS.md only for additional local constraints, link to the owning guide or check, and review it with the code it describes. Keep private notes in local excludes and secrets outside documentation.
 
+## Public changes
+
+Write for project users and maintainers. Keep examples reproducible with synthetic data. Exclude private hostnames, emails, machine paths, request data, credentials, personal preferences and task journals. Use `type(scope): summary` for a focused commit. Explain rationale, compatibility and verification in the body for substantive changes. Review the staged patch, all outgoing commits, author identity and release assets using the [publication checklist](docs/engineering_CN.md#公开文档和提交规范).
+
 ## Repositories and scope
 
-- Deliver to [RoodraNambisa/CLIProxyAPI](https://github.com/RoodraNambisa/CLIProxyAPI). Use [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) for upstream comparisons. Confirm the remote and working tree before publishing.
+- The project repository is [RoodraNambisa/CLIProxyAPI](https://github.com/RoodraNambisa/CLIProxyAPI). Use [router-for-me/CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) for upstream comparisons. Confirm the remote and working tree before publishing.
 - The [management panel](https://github.com/RoodraNambisa/Cli-Proxy-API-Management-Center) has its own build, release tag and AGENTS.md. Follow the [management contract](docs/management-contract_CN.md). Update the panel's pinned server commit after the coordinated server changes are published.
 - Preserve SDK signatures, configuration compatibility, stored snapshots and wire behavior. Document migration and rollback for intentional changes. Releasing a version and deploying a service are separate operations.
 
@@ -33,9 +37,9 @@ bash tools/verify.sh --ci
 go test -mod=readonly -race -count=1 -p 2 ./...
 ```
 
-[Verification](tools/verify.sh) includes module integrity, formatting, structure, vet, full tests, performance budgets, production build and native [restart drill](docs/recovery_CN.md). The CI flag adds races for key shared-state packages. Run the full race command for cross-cutting concurrency changes. Use task-local caches for large builds and remove only those caches at completion.
+[Verification](tools/verify.sh) includes module integrity, formatting, structure, vet, full tests, performance budgets, production build and native [restart drill](docs/recovery_CN.md). The CI flag adds races for key shared-state packages. Run the full race command for cross-cutting concurrency changes.
 
-Local development uses `go run ./cmd/server`. Configuration and auth directories can load credentials and .env settings. Use an isolated checkout, configuration and home for integration tests. Server tags may publish binaries and container images. Push a server tag only for a requested server release.
+Local development uses `go run ./cmd/server`. Configuration and auth directories can load credentials and .env settings. Use an isolated checkout, configuration and home for integration tests. Server tags may publish binaries and container images. Use server tags for server releases.
 
 ## Architecture
 - `cmd/server/` — Server entrypoint

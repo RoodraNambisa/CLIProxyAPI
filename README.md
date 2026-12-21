@@ -128,6 +128,8 @@ curl http://127.0.0.1:8317/v1/images/generations \
   }'
 ```
 
+如使用 ChatGPT Web 凭证，请参阅[图像请求链路与排障](reverse-records/请求链路.md)和[地区与时区设置](reverse-records/chatgpt-web-browser-region.md)。
+
 ## Codex 自定义模型
 
 如果 Codex 上游新增模型但远程模型列表还没更新，可以用 `codex-custom-models` 临时追加到 OAuth / 文件凭证的可用模型里，并按账号计划类型控制可见范围：
@@ -196,13 +198,7 @@ OAuth 转为 Agent Identity 后会保留原有 access/refresh token，便于以�
 
 [开发与验证](docs/engineering_CN.md) · [目录同步](docs/model-catalog_CN.md) · [管理契约](docs/management-contract_CN.md) · [升级与恢复](docs/recovery_CN.md)
 
-欢迎贡献，欢迎提交 Pull Request。
-
-1. Fork 仓库
-2. 创建功能分支：`git checkout -b feature/amazing-feature`
-3. 提交更改：`git commit -m 'Add some amazing feature'`
-4. 推送分支：`git push origin feature/amazing-feature`
-5. 打开 Pull Request
+提交 Pull Request 前，请阅读[公开文档和提交规范](docs/engineering_CN.md#公开文档和提交规范)。在独立分支上完成变更，附最小复现步骤和回归测试。请使用合成数据展示配置和问题现象。
 
 ## 谁与我们在一起
 
