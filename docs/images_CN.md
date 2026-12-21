@@ -8,7 +8,7 @@
 | --- | --- |
 | Codex 的图片工具 | 默认走 Responses 的 `image_generation` 工具。`images.codex-model` 指定调用工具的外层模型。`images.image-model` 指定客户端省略 `model` 时的图片模型，默认 `gpt-image-2` |
 | Codex 原生生成或编辑 | `images.native.generations.enabled` 和 `images.native.edits.enabled` 默认关闭，分别控制生成和编辑。两个接口的 `models` 和 `param-rules` 各自生效 |
-| ChatGPT Web | 使用独立的模型别名、[推理模式](chatgpt-web-image-reasoning.md)和聚合配置。启用 Codex 原生转发后，匹配的 Web 凭证仍可参与调度 |
+| ChatGPT Web | 使用独立的模型别名、[推理模式](chatgpt-web-image-reasoning_CN.md)和聚合配置。启用 Codex 原生转发后，匹配的 Web 凭证仍可参与调度 |
 
 工具方式默认提供 `gpt-image-2`，以及 `gpt-image-2.5` 和 `gpt-image-2.6` 两个系列。后两个系列均包含基础名、`-flare` 和 `-sunburst`。原生接口的默认名单另含 `gpt-image-1.5`。这些名称决定 CPA 可以选择哪些路由，账号能否使用由上游决定。完整默认值见[图片模型目录](../internal/config/images_models.go)。
 
@@ -33,4 +33,4 @@
 1. 模型不可用时，检查实际凭证类型、路由资格和对应接口的名单。
 2. 参数错误时，先发送单图请求，并检查错误中涉及的字段。`images.unsupported-status-code` 控制工具路径不支持参数时的状态码。原生路径按各接口配置返回模型不匹配的错误。
 3. 需要检查转发差异时，在[日志与诊断](log-management_CN.md)中短时抓取合成请求。出现超时或断流时先核对已交付的事件和用量，避免重复生成。
-4. Web 上传受限时，区分存储空间和速率限制。使用[资料库清理](chatgpt-web-library-cleanup.md)前先备份账号中的文件。清理不会撤销已发生的消耗。
+4. Web 上传受限时，区分存储空间和速率限制。使用[资料库清理](chatgpt-web-library-cleanup_CN.md)前先备份账号中的文件。清理不会撤销已发生的消耗。

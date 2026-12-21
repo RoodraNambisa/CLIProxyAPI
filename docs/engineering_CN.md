@@ -69,7 +69,7 @@ GOBIN="$tools_dir" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
 | 管理 API 与工具 | 管理 API 调用和 `cmd/fetch_antigravity_models` 保留各自的超时 |
 | 图片 | `images.codex-request-timeout-seconds` 和 `images.chatgpt-web.request-timeout-seconds` 默认关闭。启用后在一次逻辑请求内由重试、多图聚合共享，取消操作只影响请求自身 |
 | Web 图片准备 | `images.chatgpt-web.bootstrap-timeout-seconds` 只约束首页 GET 的准备、重定向及响应读取，包含在逻辑预算内。该阶段使用独立连接，不可触发图片重复提交 |
-| 计算服务 | [Sentinel](sentinel-compute.md) 的远程 RPC 按一次计算共享预算。维护和退出可设等待上限，保持官方连接行为 |
+| 计算服务 | [Sentinel](sentinel-compute_CN.md) 的远程 RPC 按一次计算共享预算。维护和退出可设等待上限，保持官方连接行为 |
 
 ## 状态边界
 

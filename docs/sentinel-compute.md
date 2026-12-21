@@ -1,5 +1,7 @@
 # Sentinel computation service
 
+[简体中文](sentinel-compute_CN.md)
+
 The default is local computation. Remote computation is opt-in and independent
 of image generation, polling, downloads, credentials and official HTTP requests.
 Never expose the computation endpoint without authentication. Use HTTPS across
@@ -17,7 +19,7 @@ remote-management:
   secret-key: "replace-with-management-secret"
 sentinel-solver:
   enabled: true
-  access-path: "/afhkajf/Sentinel"
+  access-path: "/compute/Sentinel"
   api-keys: ["replace-with-solver-secret"]
   sdk-fallback-enabled: false
   memory-budget-mib: 512
@@ -31,7 +33,7 @@ Management and computation share the main `host`, `port` and TLS settings. There
 is no additional solver listener or certificate configuration. An existing HTTPS
 reverse proxy can terminate TLS for both surfaces. The management page is
 `/management.html`; the example solver health endpoint is
-`/afhkajf/Sentinel/health` and requires its own Bearer solver key. A private-looking
+`/compute/Sentinel/health` and requires its own Bearer solver key. A private-looking
 path is not encryption and does not replace authentication or HTTPS. Dedicated
 mode skips PG/git/object token stores, auth scanning, login/refresh workers,
 model updates and proxy routes, even if storage environment variables exist.
@@ -55,10 +57,10 @@ chatgpt-web:
       budget-seconds: 30
       nodes:
         - name: primary
-          url: "https://solver.example.com/afhkajf/Sentinel"
+          url: "https://solver.example.com/compute/Sentinel"
           api-key: "replace-with-solver-secret"
         - name: secondary
-          url: "https://solver-2.example.com/afhkajf/Sentinel"
+          url: "https://solver-2.example.com/compute/Sentinel"
           api-key: "replace-with-other-solver-secret"
 ```
 
@@ -67,7 +69,8 @@ no path uses `/v1/sentinel`; do not append that default path to a custom endpoin
 The server's `access-path` is independent of `remote-management.access-path`.
 Supported scopes are `images`, `chat`, and `login`. Omitting scopes selects only
 images; an explicit empty list selects none. Ordinary chat with an input image
-is not image generation. The RPC budget is cumulative per challenge round,
+is not image generation. Set `budget-seconds` between 1 and 3,600 seconds (default 30).
+The RPC budget is cumulative per challenge round,
 including retries, and excludes official HTTP waiting. A shorter parent request
 budget always wins. SDK fallback is never attempted after parent cancellation.
 

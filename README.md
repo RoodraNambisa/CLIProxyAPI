@@ -14,6 +14,7 @@ CLIProxyAPI 为命令行工具、应用和 SDK 提供兼容 OpenAI、Gemini、Cl
 | 选择上游 | [路由预览](docs/routing-preview_CN.md)显示选用凭证和优先级。`routing.strategy: random` 在同优先级的可用账号间随机选择 |
 | 使用流式响应 | 支持 HTTP SSE 和 WebSocket。请求明细可查看[增量传输、凭证切换与恢复](docs/websocket-recovery_CN.md) |
 | 使用多媒体 | [视频理解与实时会话](docs/media_CN.md)介绍短视频上传、WebRTC 和实时接口。上传和实时会话需要单独开启 |
+| 部署独立计算节点 | [Sentinel 计算服务](docs/sentinel-compute_CN.md)介绍节点配置、鉴权、容量和滚动更新 |
 | 查看用量 | `usage-statistics-enabled` 控制统计。默认最多保留 [100 万条明细](docs/management-console_CN.md#内存明细与累计费用)，淘汰时保留累计量。历史恢复和写盘默认关闭，由 `usage-statistics-persistence-enabled` 控制 |
 | 核对费用和排查请求 | [模型价格](docs/usage-model-prices_CN.md)说明分类计费与估算。可用[临时请求抓取](docs/log-management_CN.md)排查转发，不需要开启文件日志 |
 
@@ -40,7 +41,7 @@ curl http://127.0.0.1:8317/v1/images/generations \
   }'
 ```
 
-默认返回 `b64_json`。多图聚合、返回格式和参数覆盖见[图片配置](config.example.yaml)与[图片接口说明](docs/images_CN.md)。使用 ChatGPT Web 凭证时，请先了解[图片推理模式](docs/chatgpt-web-image-reasoning.md)和[资料库清理范围](docs/chatgpt-web-library-cleanup.md)。清理会删除账号中符合条件的文件，包括手动上传的文件。
+默认返回 `b64_json`。多图聚合、返回格式和参数覆盖见[图片配置](config.example.yaml)与[图片接口说明](docs/images_CN.md)。使用 ChatGPT Web 凭证时，请先了解[图片推理模式](docs/chatgpt-web-image-reasoning_CN.md)和[资料库清理范围](docs/chatgpt-web-library-cleanup_CN.md)。清理会删除账号中符合条件的文件，包括手动上传的文件。
 
 ## Codex 自定义模型
 

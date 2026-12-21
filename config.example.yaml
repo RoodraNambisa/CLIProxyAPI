@@ -306,7 +306,7 @@ chatgpt-web:
 # This service never loads account credentials or calls authenticated official APIs.
 sentinel-solver:
   enabled: false
-  access-path: "/v1/sentinel" # Custom endpoint, e.g. /afhkajf/Sentinel. Restart to change the path. Not a replacement for authentication or HTTPS.
+  access-path: "/v1/sentinel" # Custom endpoint, e.g. /compute/Sentinel. Restart to change the path. Keep authentication and HTTPS enabled.
   api-keys: [] # Separate from management credentials; required when enabled.
   sdk-fallback-enabled: false
   go-vm-compatibility:

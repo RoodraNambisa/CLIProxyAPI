@@ -1,5 +1,7 @@
 # ChatGPT Web Library Cleanup
 
+[简体中文](chatgpt-web-library-cleanup_CN.md)
+
 The Auth Files page provides a manual **Web library cleanup** action. Select
 ChatGPT Web credentials, or explicitly select all Web credentials regardless of
 page filters, choose concurrency (1-32), and confirm deletion. Automatic cleanup
@@ -31,7 +33,7 @@ requested library file and contain `success: true`. Missing or ambiguous results
 fail the credential without replaying the deletion. Partial results are retained.
 Explicit per-file failures are classified using their `status_code` and safe
 error categories. Transient or unspecified rejections retry only the failed
-subset, at most twice with cancelable 1/2-second waits. Permission, not-found and
+subset, at most twice with cancelable waits of 1 and 2 seconds. Permission, not-found and
 invalid-request errors are not retried. Storage usage is read before and after
 the operation; the upstream capacity counter can lag behind successful deletion.
 
