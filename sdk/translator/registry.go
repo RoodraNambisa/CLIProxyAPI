@@ -13,14 +13,14 @@ import (
 // Registry manages translation functions across schemas.
 type Registry struct {
 	mu        sync.RWMutex
-	requests  map[Format]map[Format]RequestTransformWithOptions
+	requests  map[Format]map[Format]RequestTransformWithContext
 	responses map[Format]map[Format]ResponseTransform
 }
 
 // NewRegistry constructs an empty translator registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		requests:  make(map[Format]map[Format]RequestTransformWithOptions),
+		requests:  make(map[Format]map[Format]RequestTransformWithContext),
 		responses: make(map[Format]map[Format]ResponseTransform),
 	}
 }
@@ -39,11 +39,24 @@ func (r *Registry) Register(from, to Format, request RequestTransform, response 
 // RegisterWithOptions installs a request transform that accepts the selected
 // model and history policy. A nil request preserves any existing transform.
 func (r *Registry) RegisterWithOptions(from, to Format, request RequestTransformWithOptions, response ResponseTransform) {
+
+	var adapted RequestTransformWithContext
+	if request != nil {
+		adapted = func(_ context.Context, m string, body []byte, stream bool, o RequestOptions) []byte {
+			return request(m, body, stream, o)
+		}
+	}
+	r.RegisterWithContext(from, to, adapted, response)
+}
+
+// RegisterWithContext installs a translator that accepts request-scoped state.
+// A nil request leaves the existing request transform unchanged.
+func (r *Registry) RegisterWithContext(from, to Format, request RequestTransformWithContext, response ResponseTransform) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if _, ok := r.requests[from]; !ok {
-		r.requests[from] = make(map[Format]RequestTransformWithOptions)
+		r.requests[from] = make(map[Format]RequestTransformWithContext)
 	}
 	if request != nil {
 		r.requests[from][to] = request
@@ -66,10 +79,10 @@ func (r *Registry) TranslateRequest(from, to Format, model string, rawJSON []byt
 // TranslateRequestChecked converts a payload and reports retired formats as an
 // explicit error. TranslateRequest retains its legacy byte-only signature.
 func (r *Registry) TranslateRequestChecked(from, to Format, model string, rawJSON []byte, stream bool) ([]byte, error) {
-	return r.translateRequest(from, to, model, rawJSON, stream, RequestOptions{})
+	return r.translateRequest(context.Background(), from, to, model, rawJSON, stream, RequestOptions{})
 }
 
-func (r *Registry) translateRequest(from, to Format, model string, rawJSON []byte, stream bool, options RequestOptions) ([]byte, error) {
+func (r *Registry) translateRequest(ctx context.Context, from, to Format, model string, rawJSON []byte, stream bool, options RequestOptions) ([]byte, error) {
 	if usesRetiredGeminiCLIFormat(from, to) {
 		return nil, ErrGeminiCLIFormatNotSupported
 	}
@@ -80,7 +93,7 @@ func (r *Registry) translateRequest(from, to Format, model string, rawJSON []byt
 	r.mu.RUnlock()
 	if fn != nil {
 		summary := thinking.ExtractSummaryConfig(rawJSON, from.String())
-		body := fn(model, rawJSON, stream, options)
+		body := fn(ctx, model, rawJSON, stream, options)
 		return thinking.ApplySummaryConfigWithModelInfo(body, to.String(), model, options.ModelInfo, summary), nil
 	}
 	if model != "" && gjson.GetBytes(rawJSON, "model").String() != model {

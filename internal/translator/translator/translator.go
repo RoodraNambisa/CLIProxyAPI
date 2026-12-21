@@ -34,6 +34,11 @@ func RegisterWithOptions(from, to string, request sdktranslator.RequestTransform
 	registry.RegisterWithOptions(sdktranslator.FromString(from), sdktranslator.FromString(to), request, response)
 }
 
+// RegisterWithContext binds a request-scoped transform to built-in formats.
+func RegisterWithContext(from, to string, request sdktranslator.RequestTransformWithContext, response interfaces.TranslateResponse) {
+	registry.RegisterWithContext(sdktranslator.FromString(from), sdktranslator.FromString(to), request, response)
+}
+
 // Request translates a request from one API format to another.
 //
 // Parameters:

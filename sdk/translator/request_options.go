@@ -1,6 +1,10 @@
 package translator
 
-import "github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+import (
+	"context"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+)
 
 // ModelInfo describes the target model for one translation.
 type ModelInfo = registry.ModelInfo
@@ -26,7 +30,20 @@ type RequestTransformWithOptions func(model string, rawJSON []byte, stream bool,
 
 // TranslateRequestWithOptions retains the byte-only fallback of TranslateRequest.
 func (r *Registry) TranslateRequestWithOptions(from, to Format, model string, rawJSON []byte, stream bool, options RequestOptions) []byte {
-	body, err := r.translateRequest(from, to, model, rawJSON, stream, options)
+	return r.TranslateRequestContext(context.Background(), from, to, model, rawJSON, stream, options)
+}
+
+// RequestTransformWithContext receives the same operation context used for
+// response translation. Callbacks should only keep the data needed per turn.
+type RequestTransformWithContext func(ctx context.Context, model string, rawJSON []byte, stream bool, options RequestOptions) []byte
+
+// TranslateRequestContext forwards request-local state without adding it to
+// the wire payload or the application-wide registry.
+func (r *Registry) TranslateRequestContext(ctx context.Context, from, to Format, model string, rawJSON []byte, stream bool, options RequestOptions) []byte {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	body, err := r.translateRequest(ctx, from, to, model, rawJSON, stream, options)
 	if err != nil {
 		return rawJSON
 	}
