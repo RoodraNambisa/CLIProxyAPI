@@ -102,7 +102,7 @@ func TestChatGPTWebRefreshCommitReacquiresAdmissionAfterStoreReplacement(t *test
 	}
 	t.Cleanup(releasePersistBarrierRead)
 	var observedPersistBarrierRead atomic.Bool
-	manager.persistBarrierReadObserved = func() {
+	manager.writes.readObserved = func() {
 		if observedPersistBarrierRead.CompareAndSwap(false, true) {
 			close(persistBarrierRead)
 			<-continuePersistBarrierRead

@@ -64,7 +64,7 @@ func (m *Manager) PersistedAuthSnapshot(ctx context.Context) ([]*Auth, error) {
 	unlockBarrier := func() {}
 	if authMutationTokenForManager(ctx, m) == nil {
 		var errBarrier error
-		unlockBarrier, errBarrier = m.lockPersistBarrierWrite(ctx)
+		unlockBarrier, errBarrier = m.writes.exclusive(ctx)
 		if errBarrier != nil {
 			return nil, errBarrier
 		}

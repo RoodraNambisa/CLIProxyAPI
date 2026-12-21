@@ -267,13 +267,7 @@ type Manager struct {
 	chatGPTWebRefreshes             map[string]*chatGPTWebRequestRefreshFlight
 	chatGPTWebRequestRefreshMetrics chatGPTWebRequestRefreshMetrics
 
-	// persistLocks serializes store operations per auth ID.
-	persistBarrier              sync.RWMutex
-	persistBarrierTurnstileOnce sync.Once
-	persistBarrierTurnstile     chan struct{}
-	// persistBarrierReadObserved is used by concurrency tests to observe reader intent.
-	persistBarrierReadObserved   func()
-	persistLocks                 sync.Map
+	writes                       persistenceGate
 	chatGPTWebDependencyMutation contextMutex
 	// persistedSnapshotRefresh serializes authoritative store enumeration. The
 	// first waiter refreshes the incremental indexes; later waiters reuse them.
@@ -460,7 +454,7 @@ func (m *Manager) AddHook(hook Hook) {
 
 // SetStore swaps the underlying persistence store.
 func (m *Manager) SetStore(store Store) {
-	unlockBarrier, errBarrier := m.lockPersistBarrierWrite(context.Background())
+	unlockBarrier, errBarrier := m.writes.exclusive(context.Background())
 	if errBarrier != nil {
 		return
 	}

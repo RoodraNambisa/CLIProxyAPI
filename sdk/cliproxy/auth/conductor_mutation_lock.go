@@ -2,19 +2,12 @@ package auth
 
 import (
 	"context"
-	"errors"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/google/uuid"
 )
-
-type authPersistLock struct {
-	semaphore chan struct{}
-}
 
 type authMutationLockContextKey struct{}
 
@@ -82,12 +75,6 @@ func (token *authMutationLockToken) unlock() {
 			token.nested <- struct{}{}
 		}
 	})
-}
-
-func newAuthPersistLock() *authPersistLock {
-	lock := &authPersistLock{semaphore: make(chan struct{}, 1)}
-	lock.semaphore <- struct{}{}
-	return lock
 }
 
 // LockAuthMutation serializes an auth update by ChatGPT Web email and auth ID.
@@ -200,181 +187,15 @@ func (m *Manager) lockPersistKeysContext(ctx context.Context, ids ...string) (fu
 	if m == nil {
 		return func() {}, nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	unique := make(map[string]struct{}, len(ids))
-	keys := make([]string, 0, len(ids))
-	for _, id := range ids {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
-		}
-		if _, exists := unique[id]; exists {
-			continue
-		}
-		unique[id] = struct{}{}
-		keys = append(keys, id)
-	}
-	sort.Strings(keys)
-	if err := m.lockPersistBarrierRead(ctx); err != nil {
-		return nil, err
-	}
-	locks := make([]*authPersistLock, 0, len(keys))
-	for _, key := range keys {
-		raw, _ := m.persistLocks.LoadOrStore(key, newAuthPersistLock())
-		lock, ok := raw.(*authPersistLock)
-		if !ok || lock == nil || lock.semaphore == nil {
-			m.persistBarrier.RUnlock()
-			return nil, errors.New("invalid auth persistence lock")
-		}
-		locks = append(locks, lock)
-	}
-	acquired := 0
-	for _, lock := range locks {
-		select {
-		case <-ctx.Done():
-			for index := acquired - 1; index >= 0; index-- {
-				locks[index].semaphore <- struct{}{}
-			}
-			m.persistBarrier.RUnlock()
-			return nil, ctx.Err()
-		case <-lock.semaphore:
-			acquired++
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		for index := len(locks) - 1; index >= 0; index-- {
-			locks[index].semaphore <- struct{}{}
-		}
-		m.persistBarrier.RUnlock()
+	unlock, err := m.writes.acquire(ctx, ids)
+	if err != nil {
 		return nil, err
 	}
 	if !m.refreshPersistenceCoordinatorMatchesContext(ctx) {
-		for index := len(locks) - 1; index >= 0; index-- {
-			locks[index].semaphore <- struct{}{}
-		}
-		m.persistBarrier.RUnlock()
+		unlock()
 		return nil, errRefreshPersistenceStoreChanged
 	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			for index := len(locks) - 1; index >= 0; index-- {
-				locks[index].semaphore <- struct{}{}
-			}
-			m.persistBarrier.RUnlock()
-		})
-	}, nil
-}
-
-func (m *Manager) lockPersistBarrierRead(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if m.persistBarrierReadObserved != nil {
-		m.persistBarrierReadObserved()
-	}
-	unlockTurnstile, errTurnstile := m.lockPersistBarrierTurnstile(ctx)
-	if errTurnstile != nil {
-		return errTurnstile
-	}
-	defer unlockTurnstile()
-	if errContext := ctx.Err(); errContext != nil {
-		return errContext
-	}
-	if ctx.Done() == nil {
-		m.persistBarrier.RLock()
-		return nil
-	}
-	for {
-		if m.persistBarrier.TryRLock() {
-			if errContext := ctx.Err(); errContext != nil {
-				m.persistBarrier.RUnlock()
-				return errContext
-			}
-			return nil
-		}
-		timer := time.NewTimer(5 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-}
-
-func (m *Manager) lockPersistBarrierWrite(ctx context.Context) (func(), error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	unlockTurnstile, errTurnstile := m.lockPersistBarrierTurnstile(ctx)
-	if errTurnstile != nil {
-		return nil, errTurnstile
-	}
-	if ctx.Done() == nil {
-		m.persistBarrier.Lock()
-		return m.persistBarrierWriteUnlock(unlockTurnstile), nil
-	}
-	for {
-		if m.persistBarrier.TryLock() {
-			if errContext := ctx.Err(); errContext != nil {
-				m.persistBarrier.Unlock()
-				unlockTurnstile()
-				return nil, errContext
-			}
-			return m.persistBarrierWriteUnlock(unlockTurnstile), nil
-		}
-		timer := time.NewTimer(5 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			unlockTurnstile()
-			return nil, ctx.Err()
-		case <-timer.C:
-		}
-	}
-}
-
-func (m *Manager) lockPersistBarrierTurnstile(ctx context.Context) (func(), error) {
-	if m == nil {
-		return func() {}, nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	m.persistBarrierTurnstileOnce.Do(func() {
-		m.persistBarrierTurnstile = make(chan struct{}, 1)
-		m.persistBarrierTurnstile <- struct{}{}
-	})
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-m.persistBarrierTurnstile:
-	}
-	if errContext := ctx.Err(); errContext != nil {
-		m.persistBarrierTurnstile <- struct{}{}
-		return nil, errContext
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			m.persistBarrierTurnstile <- struct{}{}
-		})
-	}, nil
-}
-
-func (m *Manager) persistBarrierWriteUnlock(unlockTurnstile func()) func() {
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			m.persistBarrier.Unlock()
-			if unlockTurnstile != nil {
-				unlockTurnstile()
-			}
-		})
-	}
+	return unlock, nil
 }
 
 func (m *Manager) syncRuntimeSourceHash(auth *Auth) {

@@ -59,7 +59,7 @@ func (m *Manager) loadAndPublish(ctx context.Context) (loadRetirements, StoreLoa
 		return loadRetirements{}, report, errLock
 	}
 	defer m.chatGPTWebDependencyMutation.unlock()
-	unlockBarrier, errBarrier := m.lockPersistBarrierWrite(ctx)
+	unlockBarrier, errBarrier := m.writes.exclusive(ctx)
 	if errBarrier != nil {
 		return loadRetirements{}, report, errBarrier
 	}

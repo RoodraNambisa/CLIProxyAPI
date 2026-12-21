@@ -38,7 +38,7 @@ func (m *Manager) InitializeFillOrder() error {
 	}
 	m.fillOrderMutation.Lock()
 	defer m.fillOrderMutation.Unlock()
-	unlock, errBarrier := m.lockPersistBarrierWrite(context.Background())
+	unlock, errBarrier := m.writes.exclusive(context.Background())
 	if errBarrier != nil {
 		return errBarrier
 	}
@@ -178,7 +178,7 @@ func (m *Manager) MoveFillOrder(ctx context.Context, move fillorder.Move) (fillo
 	}
 	m.fillOrderMutation.Lock()
 	defer m.fillOrderMutation.Unlock()
-	unlock, errBarrier := m.lockPersistBarrierWrite(ctx)
+	unlock, errBarrier := m.writes.exclusive(ctx)
 	if errBarrier != nil {
 		return fillorder.Preview{}, errBarrier
 	}

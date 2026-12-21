@@ -149,7 +149,7 @@ func TestManagerLoadReleasesDependencyLockWhenPersistBarrierWaitIsCanceled(t *te
 	persistLocked = false
 	writerCtx, cancelWriter := context.WithTimeout(t.Context(), time.Second)
 	defer cancelWriter()
-	unlockWriter, errWriter := manager.lockPersistBarrierWrite(writerCtx)
+	unlockWriter, errWriter := manager.writes.exclusive(writerCtx)
 	if errWriter != nil {
 		t.Fatalf("persist barrier remained held after Load cancellation: %v", errWriter)
 	}
@@ -213,7 +213,7 @@ func TestApplyRefreshedAuthHonorsCanceledPersistLockWait(t *testing.T) {
 	persistLocked = false
 	writerCtx, cancelWriter := context.WithTimeout(t.Context(), time.Second)
 	defer cancelWriter()
-	unlockWriter, errWriter := manager.lockPersistBarrierWrite(writerCtx)
+	unlockWriter, errWriter := manager.writes.exclusive(writerCtx)
 	if errWriter != nil {
 		t.Fatalf("persist barrier remained held after apply cancellation: %v", errWriter)
 	}
@@ -222,7 +222,7 @@ func TestApplyRefreshedAuthHonorsCanceledPersistLockWait(t *testing.T) {
 
 func TestPersistBarrierWriterIntentBlocksNewReaders(t *testing.T) {
 	manager := NewManager(nil, nil, nil)
-	unlockInitializedTurnstile, errInitialize := manager.lockPersistBarrierTurnstile(t.Context())
+	unlockInitializedTurnstile, errInitialize := manager.writes.enterTurnstile(t.Context())
 	if errInitialize != nil {
 		t.Fatal(errInitialize)
 	}
@@ -239,11 +239,11 @@ func TestPersistBarrierWriterIntentBlocksNewReaders(t *testing.T) {
 	}
 	writerAcquired := make(chan writerResult, 1)
 	go func() {
-		unlock, errLock := manager.lockPersistBarrierWrite(t.Context())
+		unlock, errLock := manager.writes.exclusive(t.Context())
 		writerAcquired <- writerResult{unlock: unlock, err: errLock}
 	}()
 	deadline := time.Now().Add(time.Second)
-	for len(manager.persistBarrierTurnstile) != 0 {
+	for len(manager.writes.turnstile) != 0 {
 		if time.Now().After(deadline) {
 			unlockFirstReader()
 			t.Fatal("writer did not acquire the persistence turnstile")
@@ -252,7 +252,7 @@ func TestPersistBarrierWriterIntentBlocksNewReaders(t *testing.T) {
 	}
 
 	lateReaderWaiting := make(chan struct{}, 1)
-	manager.persistBarrierReadObserved = func() {
+	manager.writes.readObserved = func() {
 		select {
 		case lateReaderWaiting <- struct{}{}:
 		default:
@@ -308,7 +308,7 @@ func TestPersistBarrierWriterIntentBlocksNewReaders(t *testing.T) {
 
 func TestPersistBarrierReadWaitHonorsCancellation(t *testing.T) {
 	manager := NewManager(nil, nil, nil)
-	unlockWriter, errWriter := manager.lockPersistBarrierWrite(t.Context())
+	unlockWriter, errWriter := manager.writes.exclusive(t.Context())
 	if errWriter != nil {
 		t.Fatal(errWriter)
 	}
@@ -317,10 +317,10 @@ func TestPersistBarrierReadWaitHonorsCancellation(t *testing.T) {
 	readCtx, cancelRead := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancelRead()
 	startedAt := time.Now()
-	errRead := manager.lockPersistBarrierRead(readCtx)
+	errRead := manager.writes.enterReader(readCtx)
 	if !errors.Is(errRead, context.DeadlineExceeded) {
 		if errRead == nil {
-			manager.persistBarrier.RUnlock()
+			manager.writes.barrier.RUnlock()
 		}
 		t.Fatalf("persist barrier read error = %v, want deadline exceeded", errRead)
 	}
