@@ -32,7 +32,7 @@ func TestOpenAICompatibilityAuthIndexUsesRuntimeProviderName(t *testing.T) {
 	}
 	h := NewHandlerWithoutConfigFilePath(cfg, manager)
 
-	entries := h.openAICompatibilityWithAuthIndex()
+	entries := h.providerList(nil).openAICompatibilityWithAuthIndex()
 	if len(entries) != 1 || len(entries[0].APIKeyEntries) != 1 {
 		t.Fatalf("compatibility entries = %#v", entries)
 	}
@@ -66,7 +66,7 @@ func TestOpenAICompatibilityAuthIndexSkipsDisabledIDGeneration(t *testing.T) {
 		t.Fatal(errRegister)
 	}
 
-	entries := NewHandlerWithoutConfigFilePath(cfg, manager).openAICompatibilityWithAuthIndex()
+	entries := NewHandlerWithoutConfigFilePath(cfg, manager).providerList(nil).openAICompatibilityWithAuthIndex()
 	if len(entries) != 2 || len(entries[0].APIKeyEntries) != 1 || len(entries[1].APIKeyEntries) != 1 {
 		t.Fatalf("compatibility entries = %#v", entries)
 	}

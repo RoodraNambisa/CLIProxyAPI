@@ -27,6 +27,18 @@ func (h *Handler) persistLocked(c *gin.Context) bool {
 // another snapshot owns the draft, the HTTP error is final and callers must
 // not write any of their previous field values into that newer snapshot.
 func (h *Handler) persistConfigDraftLocked(c *gin.Context, rename *configPoolRename) bool {
+	candidate, err := config.Clone(h.settings.draft)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to snapshot runtime configuration"})
+		return false
+	}
+	return h.commitConfigCandidateLocked(c, candidate, rename, nil)
+}
+
+// commitConfigCandidateLocked takes ownership of a validated private draft.
+// prepared can derive response fields from the exact normalized configuration
+// before saving. No candidate becomes visible until the runtime accepts it.
+func (h *Handler) commitConfigCandidateLocked(c *gin.Context, candidate *config.Config, rename *configPoolRename, prepared func(*config.Config) bool) bool {
 	before := h.settings.published.Load()
 	previousBody, previousExisted, errPreviousBody := h.settings.readPersistedConfigBodyLocked()
 	if errPreviousBody != nil {
@@ -35,11 +47,6 @@ func (h *Handler) persistConfigDraftLocked(c *gin.Context, rename *configPoolRen
 	}
 	if !configSourceUnchanged(c, previousBody, previousExisted, before) {
 		h.settings.resetConfigDraftLocked()
-		return false
-	}
-	candidate, errCandidate := config.Clone(h.settings.draft)
-	if errCandidate != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to snapshot runtime configuration"})
 		return false
 	}
 	// The checked snapshot is already a rollback baseline. Parse the old
@@ -66,6 +73,9 @@ func (h *Handler) persistConfigDraftLocked(c *gin.Context, rename *configPoolRen
 	}
 	if _, errPrepare := synthesizer.PrepareManagedCredentials(candidate); errPrepare != nil {
 		configFailure(c, http.StatusBadRequest, "invalid_config", "Cannot prepare configuration credentials.")
+		return false
+	}
+	if prepared != nil && !prepared(candidate) {
 		return false
 	}
 	publishedCandidate, errPublishedCandidate := config.Clone(candidate)

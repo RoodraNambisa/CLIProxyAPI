@@ -23,7 +23,7 @@ func normalizeXAIKey(entry *config.XAIKey) {
 
 // xai-api-key: []XAIKey
 func (h *Handler) GetXAIKeys(c *gin.Context) {
-	c.JSON(200, gin.H{"xai-api-key": h.xaiKeysWithAuthIndex()})
+	c.JSON(200, gin.H{"xai-api-key": h.providerList(c).xaiKeysWithAuthIndex()})
 }
 func (h *Handler) PutXAIKeys(c *gin.Context) {
 	data, err := c.GetRawData()

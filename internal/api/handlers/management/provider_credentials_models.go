@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/constant"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialedit"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher/synthesizer"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -34,7 +35,7 @@ func (h *Handler) DiscoverProviderCredentialModels(c *gin.Context) {
 	ref := config.APICredentialRef{Kind: input.Kind, Management: &config.APIManagement{}}
 	ok := input.Values != nil
 	if id := c.Param("id"); id != "" {
-		ref, ok = findProviderCredential(h.currentConfig(), id)
+		ref, ok = credentialedit.Find(h.currentConfig(), id)
 	}
 	if !ok {
 		c.JSON(404, gin.H{"error": "API credential not found"})

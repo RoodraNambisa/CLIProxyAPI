@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialedit"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher/synthesizer"
 )
 
@@ -50,7 +51,7 @@ func TestAPIConnectionPoolConfigAndPatch(t *testing.T) {
 	check("0:0")
 	patch := func(raw string) {
 		t.Helper()
-		if err := applyProviderCredentialValues(cfg.APICredentialRefs()[2], map[string]json.RawMessage{"connection-pool": json.RawMessage(raw)}); err != nil {
+		if err := credentialedit.ApplyFields(cfg.APICredentialRefs()[2], map[string]json.RawMessage{"connection-pool": json.RawMessage(raw)}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	codexauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialedit"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	auth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/tidwall/gjson"
@@ -60,17 +61,17 @@ func TestServiceTierPatchCompatibleKey(t *testing.T) {
 	cfg.OpenAICompatibility[0].ServiceTierPolicy = "allow-client"
 	cfg.OpenAICompatibility[0].ServiceTierModels = map[string]string{"m": "force-fast"}
 	key := cfg.APICredentialRefs()[1]
-	if err := applyProviderCredentialValues(key, map[string]json.RawMessage{"service-tier-policy": []byte(`"force-fast"`), "service-tier-models": []byte(`{"m":"force-standard"}`)}); err != nil {
+	if err := credentialedit.ApplyFields(key, map[string]json.RawMessage{"service-tier-policy": []byte(`"force-fast"`), "service-tier-models": []byte(`{"m":"force-standard"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	list := NewHandlerWithoutConfigFilePath(cfg, nil).openAICompatibilityWithAuthIndex()
+	list := NewHandlerWithoutConfigFilePath(cfg, nil).providerList(nil).openAICompatibilityWithAuthIndex()
 	if len(list) != 1 || list[0].ServiceTierPolicy != "allow-client" || list[0].ServiceTierModels["m"] != "force-fast" || list[0].APIKeyEntries[0].ServiceTierModels["m"] != "force-standard" {
 		t.Fatal("provider editor lost channel or child settings")
 	}
 	if key.TierSettings().ServiceTierModels["m"] != "force-standard" {
 		t.Fatal(key.TierSettings())
 	}
-	if err := applyProviderCredentialValues(key, map[string]json.RawMessage{"service-tier-policy": []byte("null"), "service-tier-models": []byte("null")}); err != nil {
+	if err := credentialedit.ApplyFields(key, map[string]json.RawMessage{"service-tier-policy": []byte("null"), "service-tier-models": []byte("null")}); err != nil {
 		t.Fatal(err)
 	}
 	if key.TierSettings().ServiceTierPolicy != "" || key.TierSettings().ServiceTierModels != nil {

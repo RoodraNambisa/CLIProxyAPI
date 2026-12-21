@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher/synthesizer"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
@@ -74,13 +75,24 @@ func (h *Handler) liveAuthIndexByID() map[string]string {
 	return manager.AuthIndexSnapshot()
 }
 
-func (h *Handler) geminiKeysWithAuthIndex() []geminiKeyWithAuthIndex {
-	if h == nil {
-		return nil
-	}
-	liveIndexByID := h.liveAuthIndexByID()
+// providerListSnapshot pairs the collection with the version it was
+// actually derived from. A newer file on disk cannot bless an older list.
+type providerListSnapshot struct {
+	cfg  *config.Config
+	live map[string]string
+}
 
+func (h *Handler) providerList(c *gin.Context) providerListSnapshot {
 	cfg := h.currentConfig()
+	if cfg != nil && c != nil {
+		c.Header("Cache-Control", "no-store")
+		setConfigETag(c, cfg.SourceETag)
+	}
+	return providerListSnapshot{cfg: cfg, live: h.liveAuthIndexByID()}
+}
+
+func (view providerListSnapshot) geminiKeysWithAuthIndex() []geminiKeyWithAuthIndex {
+	cfg, liveIndexByID := view.cfg, view.live
 	if cfg == nil {
 		return nil
 	}
@@ -107,13 +119,8 @@ func (h *Handler) geminiKeysWithAuthIndex() []geminiKeyWithAuthIndex {
 	return out
 }
 
-func (h *Handler) interactionsKeysWithAuthIndex() []geminiKeyWithAuthIndex {
-	if h == nil {
-		return nil
-	}
-	liveIndexByID := h.liveAuthIndexByID()
-
-	cfg := h.currentConfig()
+func (view providerListSnapshot) interactionsKeysWithAuthIndex() []geminiKeyWithAuthIndex {
+	cfg, liveIndexByID := view.cfg, view.live
 	if cfg == nil {
 		return nil
 	}
@@ -140,13 +147,8 @@ func (h *Handler) interactionsKeysWithAuthIndex() []geminiKeyWithAuthIndex {
 	return out
 }
 
-func (h *Handler) claudeKeysWithAuthIndex() []claudeKeyWithAuthIndex {
-	if h == nil {
-		return nil
-	}
-	liveIndexByID := h.liveAuthIndexByID()
-
-	cfg := h.currentConfig()
+func (view providerListSnapshot) claudeKeysWithAuthIndex() []claudeKeyWithAuthIndex {
+	cfg, liveIndexByID := view.cfg, view.live
 	if cfg == nil {
 		return nil
 	}
@@ -173,13 +175,8 @@ func (h *Handler) claudeKeysWithAuthIndex() []claudeKeyWithAuthIndex {
 	return out
 }
 
-func (h *Handler) codexKeysWithAuthIndex() []codexKeyWithAuthIndex {
-	if h == nil {
-		return nil
-	}
-	liveIndexByID := h.liveAuthIndexByID()
-
-	cfg := h.currentConfig()
+func (view providerListSnapshot) codexKeysWithAuthIndex() []codexKeyWithAuthIndex {
+	cfg, liveIndexByID := view.cfg, view.live
 	if cfg == nil {
 		return nil
 	}
@@ -206,13 +203,8 @@ func (h *Handler) codexKeysWithAuthIndex() []codexKeyWithAuthIndex {
 	return out
 }
 
-func (h *Handler) vertexCompatKeysWithAuthIndex() []vertexCompatKeyWithAuthIndex {
-	if h == nil {
-		return nil
-	}
-	liveIndexByID := h.liveAuthIndexByID()
-
-	cfg := h.currentConfig()
+func (view providerListSnapshot) vertexCompatKeysWithAuthIndex() []vertexCompatKeyWithAuthIndex {
+	cfg, liveIndexByID := view.cfg, view.live
 	if cfg == nil {
 		return nil
 	}
@@ -236,17 +228,13 @@ func (h *Handler) vertexCompatKeysWithAuthIndex() []vertexCompatKeyWithAuthIndex
 	return out
 }
 
-func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAuthIndex {
-	if h == nil {
-		return nil
-	}
-	liveIndexByID := h.liveAuthIndexByID()
-
-	cfg := h.currentConfig()
+func (view providerListSnapshot) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAuthIndex {
+	cfg, liveIndexByID := view.cfg, view.live
 	if cfg == nil {
 		return nil
 	}
 
+	var revisions config.APIRevisionBatch
 	normalized := normalizedOpenAICompatibilityEntries(cfg.OpenAICompatibility)
 	out := make([]openAICompatibilityWithAuthIndex, len(normalized))
 	idGen := synthesizer.NewStableIDGenerator()
@@ -293,7 +281,7 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
 					}
 				}
 				response.APIKeyEntries[j] = openAICompatibilityAPIKeyWithAuthIndex{
-					Revision:                  config.APICredentialRef{Value: &cfg.OpenAICompatibility[i].APIKeyEntries[j], Parent: &cfg.OpenAICompatibility[i], KeyPosition: j}.Revision(),
+					Revision:                  revisions.Revision(config.APICredentialRef{Value: &cfg.OpenAICompatibility[i].APIKeyEntries[j], Parent: &cfg.OpenAICompatibility[i], KeyPosition: j}),
 					OpenAICompatibilityAPIKey: apiKeyEntry,
 					AuthIndex:                 authIndex,
 				}
@@ -304,13 +292,8 @@ func (h *Handler) openAICompatibilityWithAuthIndex() []openAICompatibilityWithAu
 	return out
 }
 
-func (h *Handler) xaiKeysWithAuthIndex() []xaiKeyWithAuthIndex {
-	if h == nil {
-		return nil
-	}
-	liveIndexByID := h.liveAuthIndexByID()
-
-	cfg := h.currentConfig()
+func (view providerListSnapshot) xaiKeysWithAuthIndex() []xaiKeyWithAuthIndex {
+	cfg, liveIndexByID := view.cfg, view.live
 	if cfg == nil {
 		return nil
 	}

@@ -12,7 +12,7 @@ import (
 
 // gemini-api-key: []GeminiKey
 func (h *Handler) GetGeminiKeys(c *gin.Context) {
-	c.JSON(200, gin.H{"gemini-api-key": h.geminiKeysWithAuthIndex()})
+	c.JSON(200, gin.H{"gemini-api-key": h.providerList(c).geminiKeysWithAuthIndex()})
 }
 func (h *Handler) PutGeminiKeys(c *gin.Context) {
 	data, err := c.GetRawData()
@@ -216,7 +216,7 @@ func (h *Handler) DeleteGeminiKey(c *gin.Context) {
 
 // interactions-api-key: []GeminiKey
 func (h *Handler) GetInteractionsKeys(c *gin.Context) {
-	c.JSON(200, gin.H{"interactions-api-key": h.interactionsKeysWithAuthIndex()})
+	c.JSON(200, gin.H{"interactions-api-key": h.providerList(c).interactionsKeysWithAuthIndex()})
 }
 
 func (h *Handler) PutInteractionsKeys(c *gin.Context) {
@@ -426,7 +426,7 @@ func (h *Handler) DeleteInteractionsKey(c *gin.Context) {
 
 // claude-api-key: []ClaudeKey
 func (h *Handler) GetClaudeKeys(c *gin.Context) {
-	c.JSON(200, gin.H{"claude-api-key": h.claudeKeysWithAuthIndex()})
+	c.JSON(200, gin.H{"claude-api-key": h.providerList(c).claudeKeysWithAuthIndex()})
 }
 func (h *Handler) PutClaudeKeys(c *gin.Context) {
 	data, err := c.GetRawData()

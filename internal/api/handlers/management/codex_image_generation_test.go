@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	codexauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialedit"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher/synthesizer"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	auth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -149,7 +150,7 @@ func TestCodexImageGenerationChannelEndpoints(t *testing.T) {
 			}
 		}
 	}
-	if applyProviderCredentialValues(config.APICredentialRef{Kind: "gemini", Value: &config.GeminiKey{}}, map[string]json.RawMessage{"disable-image-generation": []byte("true")}) == nil {
+	if credentialedit.ApplyFields(config.APICredentialRef{Kind: "gemini", Value: &config.GeminiKey{}}, map[string]json.RawMessage{"disable-image-generation": []byte("true")}) == nil {
 		t.Fatal("non-Codex channel accepted")
 	}
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialedit"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher/synthesizer"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
@@ -123,7 +124,7 @@ func TestProviderCredentialInheritanceAndParentKeyIdentity(t *testing.T) {
 	}
 	refs := cfg.APICredentialRefs()
 	parent, child := refs[0], refs[1]
-	if err := applyProviderCredentialValues(child, map[string]json.RawMessage{"priority": []byte("null"), "models": []byte("null"), "models-mode": []byte("null")}); err != nil {
+	if err := credentialedit.ApplyFields(child, map[string]json.RawMessage{"priority": []byte("null"), "models": []byte("null"), "models-mode": []byte("null")}); err != nil {
 		t.Fatal(err)
 	}
 	key := child.Value.(*config.OpenAICompatibilityAPIKey)
@@ -133,7 +134,7 @@ func TestProviderCredentialInheritanceAndParentKeyIdentity(t *testing.T) {
 	}
 	id, index := key.CredentialID, key.CredentialIndex
 	payload, _ := json.Marshal([]map[string]any{{"credential-id": id, "credential-index": "tampered", "api-key": "rotated", "priority": 0}})
-	if err := applyProviderCredentialValues(parent, map[string]json.RawMessage{"api-key-entries": payload}); err != nil {
+	if err := credentialedit.ApplyFields(parent, map[string]json.RawMessage{"api-key-entries": payload}); err != nil {
 		t.Fatal(err)
 	}
 	key = &parent.Parent.APIKeyEntries[0]
@@ -141,7 +142,7 @@ func TestProviderCredentialInheritanceAndParentKeyIdentity(t *testing.T) {
 		t.Fatal("parent edit lost key identity or explicit zero")
 	}
 	forged, _ := json.Marshal([]map[string]any{{"credential-id": "foreign-id", "api-key": "secret"}})
-	if err := applyProviderCredentialValues(parent, map[string]json.RawMessage{"api-key-entries": forged}); err == nil {
+	if err := credentialedit.ApplyFields(parent, map[string]json.RawMessage{"api-key-entries": forged}); err == nil {
 		t.Fatal("foreign child identity accepted")
 	}
 }
@@ -194,7 +195,7 @@ func TestChannelPatchConnectionPoolsFollowKeyIdentity(t *testing.T) {
   {"credential-id":"c","connection-pool":{}},
   {"api-key":"fixture-new"}
  ]`)
-	if err := applyProviderCredentialValues(parent, map[string]json.RawMessage{"api-key-entries": raw}); err != nil {
+	if err := credentialedit.ApplyFields(parent, map[string]json.RawMessage{"api-key-entries": raw}); err != nil {
 		t.Fatal(err)
 	}
 	got := parent.Parent.APIKeyEntries

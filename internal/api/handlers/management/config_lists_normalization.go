@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialedit"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
 )
 
@@ -27,17 +28,7 @@ func normalizeOpenAICompatibilityEntry(entry *config.OpenAICompatibility) {
 }
 
 func applyProxyURLPatch(current string, incoming *string, replaceMasked bool) (string, error) {
-	if incoming == nil {
-		return current, nil
-	}
-	value := strings.TrimSpace(*incoming)
-	if replaceMasked || !isMaskedProxyURL(value) {
-		return value, nil
-	}
-	if !proxyutil.MaskedProxyURLMatches(value, current) {
-		return "", fmt.Errorf("proxy-url must contain the complete proxy credential")
-	}
-	return current, nil
+	return credentialedit.ProxyURL(current, incoming, replaceMasked)
 }
 
 func sliceContainsMaskedProxyURL[T any](entries []T, proxyURL func(T) string) bool {
