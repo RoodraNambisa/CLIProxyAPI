@@ -18,11 +18,11 @@ import (
 func TestProviderCredentialListPaginationAndSecretRedaction(t *testing.T) {
 	h, m, dir := newAuthFilesPaginationTestHandler(t, true)
 	registerAuthFilesPaginationTestAuth(t, m, dir, "oauth.json", "codex", false, "", 5, true, "plus")
-	h.cfg.CodexKey = []config.CodexKey{{APIKey: "super-secret-marker", BaseURL: "https://example.invalid", Priority: 3, APIManagement: config.APIManagement{ChannelName: "Primary channel"}}}
-	if _, err := synthesizer.PrepareManagedCredentials(h.cfg); err != nil {
+	h.settings.draft.CodexKey = []config.CodexKey{{APIKey: "super-secret-marker", BaseURL: "https://example.invalid", Priority: 3, APIManagement: config.APIManagement{ChannelName: "Primary channel"}}}
+	if _, err := synthesizer.PrepareManagedCredentials(h.settings.draft); err != nil {
 		t.Fatal(err)
 	}
-	auths, err := synthesizer.NewConfigSynthesizer().Synthesize(&synthesizer.SynthesisContext{Config: h.cfg, Now: time.Now(), IDGenerator: synthesizer.NewStableIDGenerator()})
+	auths, err := synthesizer.NewConfigSynthesizer().Synthesize(&synthesizer.SynthesisContext{Config: h.settings.draft, Now: time.Now(), IDGenerator: synthesizer.NewStableIDGenerator()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestProviderCredentialPatchRotationAndConflict(t *testing.T) {
 	if err := config.SaveConfigPreserveComments(path, cfg); err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: cfg, configFilePath: path}
+	h := &Handler{settings: configurationStore{draft: cfg, path: path}}
 	h.SetRuntimeConfigApplier(func(context.Context, *config.Config) (config.RuntimeApplyResult, error) {
 		return config.RuntimeApplyResult{Applied: true}, nil
 	})
@@ -101,7 +101,7 @@ func TestProviderCredentialDiscoveryUsesSelectedKey(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":[{"id":"model-a"}]}`))
 	}))
 	defer upstream.Close()
-	h := &Handler{cfg: &config.Config{}}
+	h := &Handler{settings: configurationStore{draft: &config.Config{}}}
 	r := gin.New()
 	r.POST("/provider-credentials/models", h.DiscoverProviderCredentialModels)
 	b, _ := json.Marshal(map[string]any{"kind": "codex", "values": map[string]any{"base-url": upstream.URL, "api-key": "draft-key"}})
@@ -148,7 +148,7 @@ func TestProviderCredentialInheritanceAndParentKeyIdentity(t *testing.T) {
 
 func TestProviderCredentialYAMLUploadPreparesStableCards(t *testing.T) {
 	path := writeTestConfigFile(t)
-	h := &Handler{cfg: &config.Config{}, configFilePath: path}
+	h := &Handler{settings: configurationStore{draft: &config.Config{}, path: path}}
 	h.SetRuntimeConfigApplier(func(_ context.Context, cfg *config.Config) (config.RuntimeApplyResult, error) {
 		if len(cfg.CodexKey) != 1 || cfg.CodexKey[0].CredentialID == "" {
 			t.Error("unprepared API credentials published")

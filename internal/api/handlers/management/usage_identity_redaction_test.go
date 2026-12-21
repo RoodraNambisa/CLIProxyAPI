@@ -40,7 +40,7 @@ func TestUsageIdentityRedactorInputs(t *testing.T) {
 	if r.contains(route) || r.contains("fixture … team") || (*usageIdentityRedactor)(nil).contains("safe") {
 		t.Fatal("safe metadata was withheld")
 	}
-	h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{route}}})
+	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{route}}})
 	if next, err := h.usageIdentityRedactor(t.Context(), nil); err != nil || !next.contains("prefix "+route) {
 		t.Fatal("configured route-like key was not protected")
 	}
@@ -79,7 +79,7 @@ func TestUsageIdentityRedactionAcrossCatalogAndRetries(t *testing.T) {
 	}
 	search(1)
 	// Only the key configuration changes. Both catalog caches are warm.
-	h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{key}}})
+	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{key}}})
 	search(0)
 	for _, term := range []string{key, "private-garden"} {
 		if page := readUsageIdentityPage(t, h, term, nil); page.Total != 0 {
@@ -110,7 +110,7 @@ func TestUsageIdentityRedactionAcrossCatalogAndRetries(t *testing.T) {
 		t.Fatal("safe retry lookup lost or protected fallback name exposed")
 	}
 	// Do not overwrite the manager's immutable catalog when projecting a response.
-	h.configSnapshot.Store(&config.Config{})
+	h.settings.published.Store(&config.Config{})
 	search(1)
 	if page := readUsageIdentityPage(t, h, "private-garden", nil); page.Total != 2 || page.AttemptAuthLabels[a.Index] != a.Label {
 		t.Fatal("private projection mutated the underlying credential")

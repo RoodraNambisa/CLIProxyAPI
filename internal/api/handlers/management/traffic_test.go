@@ -104,19 +104,19 @@ func TestTrafficOverviewBoundsPointsAndValidatesWindow(t *testing.T) {
 }
 func TestPatchKeyAdmissionRetainsUnrelatedAccessFields(t *testing.T) {
 	cfg := &config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{"fixture"}, APIKeyGroups: []config.APIKeyGroup{{APIKey: "fixture", Name: "named", Providers: []string{"codex"}}}}}
-	h := &Handler{cfg: cfg, configFilePath: writeTestConfigFile(t)}
+	h := &Handler{settings: configurationStore{draft: cfg, path: writeTestConfigFile(t)}}
 	ctx, w := newUsagePricingRequest(http.MethodPatch, `{"api-key":"fixture","concurrency-limit":2,"rpm-limit":10,"queue":{"enabled":true,"max-waiting":3,"wait-timeout-seconds":0}}`)
 	h.PatchAPIKeyGroups(ctx)
 	if w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
-	group := h.cfg.APIKeyGroups[0]
+	group := h.settings.draft.APIKeyGroups[0]
 	if group.Name != "named" || len(group.Providers) != 1 || group.ConcurrencyLimit != 2 || group.RPMLimit != 10 || !group.Queue.Enabled {
 		t.Fatalf("lost config: %+v", group)
 	}
 	ctx, w = newUsagePricingRequest(http.MethodPatch, `{"api-key":"fixture","concurrency-limit":-1}`)
 	h.PatchAPIKeyGroups(ctx)
-	if w.Code != 400 || h.cfg.APIKeyGroups[0].ConcurrencyLimit != 2 {
+	if w.Code != 400 || h.settings.draft.APIKeyGroups[0].ConcurrencyLimit != 2 {
 		t.Fatal("invalid config mutated active limits")
 	}
 }

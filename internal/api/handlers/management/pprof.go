@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
 const (
@@ -65,7 +66,7 @@ func (h *Handler) GetPprofEnable(c *gin.Context) {
 }
 
 func (h *Handler) PutPprofEnable(c *gin.Context) {
-	h.updateBoolField(c, func(v bool) { h.cfg.Pprof.Enable = v })
+	writeScalar(h, c, func(draft *config.Config, v bool) { draft.Pprof.Enable = v })
 }
 
 func (h *Handler) GetPprofAddr(c *gin.Context) {
@@ -78,7 +79,7 @@ func (h *Handler) GetPprofAddr(c *gin.Context) {
 }
 
 func (h *Handler) PutPprofAddr(c *gin.Context) {
-	h.updateStringField(c, func(v string) { h.cfg.Pprof.Addr = strings.TrimSpace(v) })
+	writeScalar(h, c, func(draft *config.Config, v string) { draft.Pprof.Addr = strings.TrimSpace(v) })
 }
 
 // GetPprofProfile collects a profile and optionally renders it through go tool pprof.

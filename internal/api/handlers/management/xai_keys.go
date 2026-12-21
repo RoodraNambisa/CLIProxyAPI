@@ -48,19 +48,19 @@ func (h *Handler) PutXAIKeys(c *gin.Context) {
 		normalizeXAIKey(&entry)
 		filtered = append(filtered, entry)
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if errRestore := restoreMaskedProxyURLs(filtered, h.cfg.XAIKey,
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if errRestore := restoreMaskedProxyURLs(filtered, h.settings.draft.XAIKey,
 		func(entry config.XAIKey) string { return entry.APIKey + "\x00" + entry.BaseURL },
 		func(entry *config.XAIKey) *string { return &entry.ProxyURL }, replaceMaskedProxyRequested(c)); errRestore != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errRestore.Error()})
 		return
 	}
-	previous := append([]config.XAIKey(nil), h.cfg.XAIKey...)
-	h.cfg.XAIKey = filtered
-	h.cfg.SanitizeXAIKeys()
+	previous := append([]config.XAIKey(nil), h.settings.draft.XAIKey...)
+	h.settings.draft.XAIKey = filtered
+	h.settings.draft.SanitizeXAIKeys()
 	if !h.persistLocked(c) {
-		h.cfg.XAIKey = previous
+		h.settings.draft.XAIKey = previous
 	}
 }
 func (h *Handler) PatchXAIKey(c *gin.Context) {
@@ -88,17 +88,17 @@ func (h *Handler) PatchXAIKey(c *gin.Context) {
 		return
 	}
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
 	targetIndex := -1
-	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.cfg.XAIKey) {
+	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.settings.draft.XAIKey) {
 		targetIndex = *body.Index
 	}
 	if targetIndex == -1 && body.Match != nil {
 		match := strings.TrimSpace(*body.Match)
 		matchCount := 0
-		for i := range h.cfg.XAIKey {
-			if h.cfg.XAIKey[i].APIKey == match {
+		for i := range h.settings.draft.XAIKey {
+			if h.settings.draft.XAIKey[i].APIKey == match {
 				matchCount++
 				targetIndex = i
 			}
@@ -113,8 +113,8 @@ func (h *Handler) PatchXAIKey(c *gin.Context) {
 		return
 	}
 
-	previous := append([]config.XAIKey(nil), h.cfg.XAIKey...)
-	entry := h.cfg.XAIKey[targetIndex]
+	previous := append([]config.XAIKey(nil), h.settings.draft.XAIKey...)
+	entry := h.settings.draft.XAIKey[targetIndex]
 	if body.Value.Priority != nil {
 		entry.Priority = *body.Value.Priority
 	}
@@ -157,41 +157,41 @@ func (h *Handler) PatchXAIKey(c *gin.Context) {
 		entry.ExcludedModels = config.NormalizeExcludedModels(*body.Value.ExcludedModels)
 	}
 	normalizeXAIKey(&entry)
-	h.cfg.XAIKey[targetIndex] = entry
-	h.cfg.SanitizeXAIKeys()
+	h.settings.draft.XAIKey[targetIndex] = entry
+	h.settings.draft.SanitizeXAIKeys()
 	if !h.persistLocked(c) {
-		h.cfg.XAIKey = previous
+		h.settings.draft.XAIKey = previous
 	}
 }
 
 func (h *Handler) DeleteXAIKey(c *gin.Context) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	previous := append([]config.XAIKey(nil), h.cfg.XAIKey...)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	previous := append([]config.XAIKey(nil), h.settings.draft.XAIKey...)
 	if val := strings.TrimSpace(c.Query("api-key")); val != "" {
 		if baseRaw, okBase := c.GetQuery("base-url"); okBase {
 			selector := config.XAIKey{BaseURL: baseRaw}
 			normalizeXAIKey(&selector)
 			base := selector.BaseURL
-			out := make([]config.XAIKey, 0, len(h.cfg.XAIKey))
-			for _, v := range h.cfg.XAIKey {
+			out := make([]config.XAIKey, 0, len(h.settings.draft.XAIKey))
+			for _, v := range h.settings.draft.XAIKey {
 				if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
 					continue
 				}
 				out = append(out, v)
 			}
-			h.cfg.XAIKey = out
-			h.cfg.SanitizeXAIKeys()
+			h.settings.draft.XAIKey = out
+			h.settings.draft.SanitizeXAIKeys()
 			if !h.persistLocked(c) {
-				h.cfg.XAIKey = previous
+				h.settings.draft.XAIKey = previous
 			}
 			return
 		}
 
 		matchIndex := -1
 		matchCount := 0
-		for i := range h.cfg.XAIKey {
-			if strings.TrimSpace(h.cfg.XAIKey[i].APIKey) == val {
+		for i := range h.settings.draft.XAIKey {
+			if strings.TrimSpace(h.settings.draft.XAIKey[i].APIKey) == val {
 				matchCount++
 				if matchIndex == -1 {
 					matchIndex = i
@@ -203,22 +203,22 @@ func (h *Handler) DeleteXAIKey(c *gin.Context) {
 			return
 		}
 		if matchIndex != -1 {
-			h.cfg.XAIKey = append(h.cfg.XAIKey[:matchIndex], h.cfg.XAIKey[matchIndex+1:]...)
+			h.settings.draft.XAIKey = append(h.settings.draft.XAIKey[:matchIndex], h.settings.draft.XAIKey[matchIndex+1:]...)
 		}
-		h.cfg.SanitizeXAIKeys()
+		h.settings.draft.SanitizeXAIKeys()
 		if !h.persistLocked(c) {
-			h.cfg.XAIKey = previous
+			h.settings.draft.XAIKey = previous
 		}
 		return
 	}
 	if idxStr := c.Query("index"); idxStr != "" {
 		var idx int
 		_, err := fmt.Sscanf(idxStr, "%d", &idx)
-		if err == nil && idx >= 0 && idx < len(h.cfg.XAIKey) {
-			h.cfg.XAIKey = append(h.cfg.XAIKey[:idx], h.cfg.XAIKey[idx+1:]...)
-			h.cfg.SanitizeXAIKeys()
+		if err == nil && idx >= 0 && idx < len(h.settings.draft.XAIKey) {
+			h.settings.draft.XAIKey = append(h.settings.draft.XAIKey[:idx], h.settings.draft.XAIKey[idx+1:]...)
+			h.settings.draft.SanitizeXAIKeys()
 			if !h.persistLocked(c) {
-				h.cfg.XAIKey = previous
+				h.settings.draft.XAIKey = previous
 			}
 			return
 		}

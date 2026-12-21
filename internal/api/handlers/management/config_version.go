@@ -6,17 +6,34 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
+// configurationStore owns the editable draft, published snapshot and file
+// identity. The transaction spans I/O and runtime apply. The draft mutex
+// must be released around callbacks, which may publish a new configuration.
+// Runtime services have a separate lock. Never acquire this mutex while
+// holding the service lock.
+type configurationStore struct {
+	mu        sync.Mutex
+	draft     *config.Config
+	published atomic.Pointer[config.Config]
+	path      string
+	reload    sync.Mutex
+	edits     managementContextMutex
+	epoch     atomic.Uint64
+}
+
 const configWriteVersionKey = "management_config_write_version"
 
-// The marker is scoped to the owning handler and live Gin request. A context
+// The marker is scoped to the owning configuration store and live Gin request. A context
 // copy or a later operation must never inherit a released write lock.
 type configWriteToken struct {
-	handler *Handler
+	store   *configurationStore
 	request *gin.Context
 	tag     string
 }
@@ -38,14 +55,14 @@ func configETag(data []byte) string {
 
 // Embedders can construct a config without loading a file. Bind that initial
 // copy at publication time. A loaded config already owns its source version.
-func (h *Handler) bindConfigSource(snapshot *config.Config) {
-	if snapshot != nil && snapshot.SourceETag == "" && h.configFilePath != "" {
-		snapshot.SourceETag, _ = h.diskConfigETag()
+func (store *configurationStore) bindConfigSource(snapshot *config.Config) {
+	if snapshot != nil && snapshot.SourceETag == "" && store.path != "" {
+		snapshot.SourceETag, _ = store.diskConfigETag()
 	}
 }
 
-func (h *Handler) diskConfigETag() (string, error) {
-	tag, err := config.FileSourceETag(h.configFilePath)
+func (store *configurationStore) diskConfigETag() (string, error) {
+	tag, err := config.FileSourceETag(store.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
@@ -55,15 +72,15 @@ func (h *Handler) diskConfigETag() (string, error) {
 	return tag, nil
 }
 
-func (h *Handler) lockConfigRead(c *gin.Context) (func(), bool) {
-	if owner := configWriteOwner(c); owner != nil && owner.handler == h {
+func (store *configurationStore) lockConfigRead(c *gin.Context) (func(), bool) {
+	if owner := configWriteOwner(c); owner != nil && owner.store == store {
 		return func() {}, true
 	}
 	ctx := context.Background()
 	if c.Request != nil {
 		ctx = c.Request.Context()
 	}
-	unlock, err := h.configMutationMu.lock(ctx)
+	unlock, err := store.edits.lock(ctx)
 	if err != nil {
 		configFailure(c, http.StatusRequestTimeout, "read_canceled", "Configuration read canceled.")
 		return nil, false
@@ -147,30 +164,30 @@ func configWriteConflict(c *gin.Context, current string) {
 // configWriteEpoch is odd from draft editing through publication or rollback.
 // Readers that cannot hold the mutation lock must check the same even epoch
 // before and after constructing their result, including cache hits.
-func (h *Handler) configWriteEpoch() uint64 {
-	if h == nil {
+func (store *configurationStore) configWriteEpoch() uint64 {
+	if store == nil {
 		return 0
 	}
-	return h.configMutationEpoch.Load()
+	return store.epoch.Load()
 }
 
-func (h *Handler) configWriteInProgress() bool {
-	return h.configWriteEpoch()&1 != 0
+func (store *configurationStore) configWriteInProgress() bool {
+	return store.configWriteEpoch()&1 != 0
 }
 
 // Check before any handler mutates its editable copy. Keep the existing
 // transaction lock through runtime application and any rollback. Direct YAML
 // users also enter this path when not mounted behind the middleware.
 func (h *Handler) beginConfigWrite(c *gin.Context) (func(), bool) {
-	if owner := configWriteOwner(c); owner != nil && owner.handler == h {
+	if owner := configWriteOwner(c); owner != nil && owner.store == &h.settings {
 		return func() {}, true
 	}
-	unlock, err := h.configMutationMu.lock(c.Request.Context())
+	unlock, err := h.settings.edits.lock(c.Request.Context())
 	if err != nil {
 		configFailure(c, http.StatusRequestTimeout, "update_canceled", "Configuration update canceled.")
 		return nil, false
 	}
-	tag, err := h.diskConfigETag()
+	tag, err := h.settings.diskConfigETag()
 	if err != nil {
 		unlock()
 		configReadFailure(c, err)
@@ -181,19 +198,19 @@ func (h *Handler) beginConfigWrite(c *gin.Context) (func(), bool) {
 		configWriteConflict(c, tag)
 		return nil, false
 	}
-	h.configMutationEpoch.Add(1)
-	c.Set(configWriteVersionKey, &configWriteToken{handler: h, request: c, tag: tag})
+	h.settings.epoch.Add(1)
+	c.Set(configWriteVersionKey, &configWriteToken{store: &h.settings, request: c, tag: tag})
 	return func() {
 		defer unlock()
-		defer h.configMutationEpoch.Add(1)
+		defer h.settings.epoch.Add(1)
 		defer c.Set(configWriteVersionKey, nil)
 		// Legacy handlers edit the private draft before persistLocked reads
 		// and parses the source. Discard failed edits even when that read
 		// fails before reaching saveConfigDraftLocked.
 		if c.Writer.Status() >= http.StatusBadRequest {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			h.resetConfigDraftLocked()
+			h.settings.mu.Lock()
+			defer h.settings.mu.Unlock()
+			h.settings.resetConfigDraftLocked()
 		}
 	}, true
 }
@@ -215,35 +232,35 @@ func configSourceUnchanged(c *gin.Context, body []byte, exists bool, baseline *c
 
 // Roll back only the editable copy after a failed precondition. Published
 // snapshots and the runtime were never changed by this transaction.
-func (h *Handler) resetConfigDraftLocked() {
-	if previous := h.configSnapshot.Load(); previous != nil {
+func (store *configurationStore) resetConfigDraftLocked() {
+	if previous := store.published.Load(); previous != nil {
 		if editable, err := config.Clone(previous); err == nil {
-			if h.cfg == nil {
-				h.cfg = editable
+			if store.draft == nil {
+				store.draft = editable
 			} else {
-				*h.cfg = *editable
+				*store.draft = *editable
 			}
 		}
 	}
 }
 
-func (h *Handler) saveConfigDraftLocked(c *gin.Context, candidate *config.Config, source []byte) bool {
-	published := h.configSnapshot.Load()
+func (store *configurationStore) saveConfigDraftLocked(c *gin.Context, candidate *config.Config, source []byte) bool {
+	published := store.published.Load()
 	if published != nil && candidate.SourceETag == "" {
 		candidate.SourceETag = published.SourceETag
 	}
 	if published != nil && published.SourceETag == "" {
 		published = nil
 	}
-	err := config.SavePreparedConfigChangesFromSnapshot(h.configFilePath, candidate, published, h.cfg, source)
+	err := config.SavePreparedConfigChangesFromSnapshot(store.path, candidate, published, store.draft, source)
 	if errors.Is(err, config.ErrConfigSourceChanged) {
-		h.resetConfigDraftLocked()
-		current, _ := h.diskConfigETag()
+		store.resetConfigDraftLocked()
+		current, _ := store.diskConfigETag()
 		configWriteConflict(c, current)
 		return false
 	}
 	if err != nil {
-		h.resetConfigDraftLocked()
+		store.resetConfigDraftLocked()
 		switch {
 		case errors.Is(err, config.ErrInvalidRenderedConfig):
 			// An accepted typed edit produced an invalid serialization.

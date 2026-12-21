@@ -204,9 +204,9 @@ func TestPersistLockedRollsBackDiskMemoryAndRuntimeOnProxyUpdateFailure(t *testi
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Request = httptest.NewRequest(http.MethodPatch, "/proxy-pools", nil)
-	h.mu.Lock()
+	h.settings.mu.Lock()
 	saved := h.persistLocked(ctx)
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 	if saved {
 		t.Fatal("persist() succeeded for invalid proxy runtime configuration")
 	}
@@ -251,9 +251,9 @@ func TestSetConfigKeepsPreviousHandlerConfigWhenProxyRuntimeRejectsUpdate(t *tes
 
 	h.SetConfig(invalid)
 
-	h.mu.Lock()
-	got := h.cfg
-	h.mu.Unlock()
+	h.settings.mu.Lock()
+	got := h.settings.draft
+	h.settings.mu.Unlock()
 	if got != previous {
 		t.Fatal("handler replaced its config after proxy runtime rejected update")
 	}
@@ -427,15 +427,15 @@ func TestRestorePersistedConfigFileReportsFailure(t *testing.T) {
 	if errMkdir := os.Mkdir(directory, 0o700); errMkdir != nil {
 		t.Fatalf("create config path directory: %v", errMkdir)
 	}
-	h := &Handler{configFilePath: directory}
-	if errRestore := h.restorePersistedConfigFileLocked([]byte("proxy-pools: []\n"), true); errRestore == nil {
+	h := &Handler{settings: configurationStore{path: directory}}
+	if errRestore := h.settings.restorePersistedConfigFileLocked([]byte("proxy-pools: []\n"), true); errRestore == nil {
 		t.Fatal("restorePersistedConfigFileLocked() error = nil, want rollback failure")
 	}
 	previous := &config.Config{}
-	if errRollback := h.rollbackConfigYAMLLocked([]byte("proxy-pools: []\n"), true, previous); errRollback == nil {
+	if errRollback := h.settings.rollbackConfigYAMLLocked([]byte("proxy-pools: []\n"), true, previous); errRollback == nil {
 		t.Fatal("rollbackConfigYAMLLocked() error = nil, want rollback failure")
 	}
-	if h.cfg != previous {
+	if h.settings.draft != previous {
 		t.Fatal("rollbackConfigYAMLLocked() did not restore the in-memory config")
 	}
 }

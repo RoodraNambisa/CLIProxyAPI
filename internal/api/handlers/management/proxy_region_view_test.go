@@ -29,7 +29,7 @@ func TestProxyRegionApplicationSeparatesPolicyAndSavedProxyValues(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: cfg, authManager: authManager, proxyPoolManager: manager}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: authManager, proxyPoolManager: manager}
 	var queries atomic.Int32
 	manager.IPRegions().SetObservationDemand(func(proxyregion.Route) { queries.Add(1) })
 	view := h.proxyRegionApplication(t.Context(), auth, "")
@@ -80,7 +80,7 @@ func TestProxyRegionBindingPageUsesNodeSourcesAndGuardsChangedBindings(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: cfg, authManager: authManager, proxyPoolManager: manager}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: authManager, proxyPoolManager: manager}
 	view := h.proxyRegionApplication(t.Context(), auth, binding.BindingID)
 	if view.Timezone.Value != "Europe/Paris" || view.Timezone.Source != "proxy_node" || view.Language.State != "not_applicable" {
 		t.Fatalf("node view: %+v", view)
@@ -175,7 +175,7 @@ func TestProxyRegionCodexDisabledFixedAndFallback(t *testing.T) {
 	manager.SetAuthSource(authManager)
 	authManager.SetProxyResolver(manager)
 	auth := registerProxyRuntimeAuth(t, authManager, "codex")
-	h := &Handler{cfg: cfg, authManager: authManager, proxyPoolManager: manager}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: authManager, proxyPoolManager: manager}
 	view := h.proxyRegionApplication(t.Context(), auth, "")
 	if view.Timezone.State != "disabled" || view.Timezone.Value != "" {
 		t.Fatal(view)

@@ -188,7 +188,7 @@ func TestGetChatGPTWebAccountInfoReturnsDefaultsAndRuntime(t *testing.T) {
 		},
 	}}
 	manager.RegisterExecutor(executor)
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 	ctx, recorder := newChatGPTWebAccountInfoRequest(http.MethodGet, "")
 	handler.GetChatGPTWebAccountInfo(ctx)
 
@@ -246,7 +246,7 @@ func TestGetAndClearChatGPTWebAccountInfoRawQuotaResponses(t *testing.T) {
 	}}
 	manager := coreauth.NewManager(nil, nil, nil)
 	manager.RegisterExecutor(executor)
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 
 	ctx, recorder := newChatGPTWebAccountInfoRequest(http.MethodGet, "")
 	handler.GetChatGPTWebAccountInfoRawQuotaResponses(ctx)
@@ -347,7 +347,7 @@ func TestGetAndClearChatGPTWebAccountInfoDiagnostics(t *testing.T) {
 	}}
 	manager := coreauth.NewManager(nil, nil, nil)
 	manager.RegisterExecutor(executor)
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 
 	ctx, recorder := newChatGPTWebAccountInfoRequest(http.MethodGet, "")
 	handler.GetChatGPTWebAccountInfoDiagnostics(ctx)
@@ -395,7 +395,7 @@ func TestPatchAndStartChatGPTWebAccountInfoRefresh(t *testing.T) {
 	if errRegister != nil {
 		t.Fatalf("register auth: %v", errRegister)
 	}
-	handler := &Handler{cfg: &config.Config{}, configFilePath: configPath, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}, path: configPath}, authManager: manager}
 
 	ctx, recorder := newChatGPTWebAccountInfoRequest(
 		http.MethodPatch,
@@ -405,7 +405,7 @@ func TestPatchAndStartChatGPTWebAccountInfoRefresh(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("PATCH status = %d: %s", recorder.Code, recorder.Body.String())
 	}
-	resolved := handler.cfg.ChatGPTWeb.AccountInfo.Resolved()
+	resolved := handler.settings.draft.ChatGPTWeb.AccountInfo.Resolved()
 	if resolved.AutoRefreshEnabled || !resolved.DiagnosticsEnabled || !resolved.RawQuotaResponseEnabled ||
 		resolved.RefreshWorkers != 6 || resolved.PeriodicRefreshMinutes != 60 ||
 		resolved.MaxRetries != 1 || resolved.RefreshQueueSize != 256 {
@@ -439,7 +439,7 @@ func TestPutChatGPTWebAccountInfoAcceptsLegacyPayloadWithoutAutoRefresh(t *testi
 	manager := coreauth.NewManager(nil, nil, nil)
 	executor := &accountInfoControllerTestExecutor{}
 	manager.RegisterExecutor(executor)
-	handler := &Handler{cfg: &config.Config{}, configFilePath: configPath, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}, path: configPath}, authManager: manager}
 
 	ctx, recorder := newChatGPTWebAccountInfoRequest(
 		http.MethodPut,
@@ -449,7 +449,7 @@ func TestPutChatGPTWebAccountInfoAcceptsLegacyPayloadWithoutAutoRefresh(t *testi
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d: %s", recorder.Code, recorder.Body.String())
 	}
-	resolved := handler.cfg.ChatGPTWeb.AccountInfo.Resolved()
+	resolved := handler.settings.draft.ChatGPTWeb.AccountInfo.Resolved()
 	if !resolved.AutoRefreshEnabled || !resolved.AutomaticRefreshEnabled() {
 		t.Fatalf("legacy PUT disabled automatic refresh: %+v", resolved)
 	}
@@ -467,7 +467,7 @@ func TestPutChatGPTWebAccountInfoAcceptsLegacyPayloadWithoutAutoRefresh(t *testi
 func TestPatchChatGPTWebAccountInfoRejectsNullDiagnostics(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
 	manager.RegisterExecutor(&accountInfoControllerTestExecutor{})
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 	ctx, recorder := newChatGPTWebAccountInfoRequest(
 		http.MethodPatch,
 		`{"diagnostics-enabled":null}`,
@@ -484,7 +484,7 @@ func TestPatchChatGPTWebAccountInfoRejectsNullDiagnostics(t *testing.T) {
 func TestPatchChatGPTWebAccountInfoRejectsNullRawQuotaResponse(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
 	manager.RegisterExecutor(&accountInfoControllerTestExecutor{})
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 	ctx, recorder := newChatGPTWebAccountInfoRequest(
 		http.MethodPatch,
 		`{"raw-quota-response-enabled":null}`,
@@ -501,7 +501,7 @@ func TestPatchChatGPTWebAccountInfoRejectsNullRawQuotaResponse(t *testing.T) {
 func TestPatchChatGPTWebAccountInfoRejectsNullPeriodicRefresh(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
 	manager.RegisterExecutor(&accountInfoControllerTestExecutor{})
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 	ctx, recorder := newChatGPTWebAccountInfoRequest(
 		http.MethodPatch,
 		`{"periodic-refresh-minutes":null}`,
@@ -522,14 +522,13 @@ func TestPatchChatGPTWebAccountInfoRollsBackOnPersistFailure(t *testing.T) {
 	executor := &accountInfoControllerTestExecutor{}
 	manager.RegisterExecutor(executor)
 	handler := &Handler{
-		cfg: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{
+		settings: configurationStore{draft: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{
 			AccountInfo: config.ChatGPTWebAccountInfoConfig{
 				DiagnosticsEnabled:     &diagnostics,
 				PeriodicRefreshMinutes: &periodic,
 			},
-		}},
-		configFilePath: filepath.Join(t.TempDir(), "missing", "config.yaml"),
-		authManager:    manager,
+		}}, path: filepath.Join(t.TempDir(), "missing", "config.yaml")},
+		authManager: manager,
 	}
 	ctx, recorder := newChatGPTWebAccountInfoRequest(
 		http.MethodPatch,
@@ -541,10 +540,10 @@ func TestPatchChatGPTWebAccountInfoRollsBackOnPersistFailure(t *testing.T) {
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d body = %s", recorder.Code, recorder.Body.String())
 	}
-	if got := handler.cfg.ChatGPTWeb.AccountInfo.Resolved().PeriodicRefreshMinutes; got != periodic {
+	if got := handler.settings.draft.ChatGPTWeb.AccountInfo.Resolved().PeriodicRefreshMinutes; got != periodic {
 		t.Fatalf("periodic refresh after persistence failure = %d, want %d", got, periodic)
 	}
-	if handler.cfg.ChatGPTWeb.AccountInfo.Resolved().DiagnosticsEnabled {
+	if handler.settings.draft.ChatGPTWeb.AccountInfo.Resolved().DiagnosticsEnabled {
 		t.Fatal("diagnostics remained enabled after persistence failure")
 	}
 	executor.mu.Lock()
@@ -569,7 +568,7 @@ func TestChatGPTWebAccountInfoAutoRefreshDisabledReturnsConflict(t *testing.T) {
 	}); errRegister != nil {
 		t.Fatalf("register auth: %v", errRegister)
 	}
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 	ctx, recorder := newChatGPTWebAccountInfoRequest(http.MethodPost, `{"names":["web.json"]}`)
 
 	handler.StartChatGPTWebAccountInfoRefreshTask(ctx)
@@ -583,7 +582,7 @@ func TestChatGPTWebAccountInfoAutoRefreshDisabledReturnsConflict(t *testing.T) {
 func TestChatGPTWebAccountInfoRejectsTooManyTargetsBeforeLookup(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
 	manager.RegisterExecutor(&accountInfoControllerTestExecutor{})
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 	names := make([]string, chatgptwebauth.AccountInfoMaxTargets+1)
 	for index := range names {
 		names[index] = fmt.Sprintf("missing-%03d.json", index)
@@ -614,7 +613,7 @@ func TestChatGPTWebAccountInfoTaskLimitReturnsTooManyRequests(t *testing.T) {
 	}); errRegister != nil {
 		t.Fatalf("register auth: %v", errRegister)
 	}
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 	ctx, recorder := newChatGPTWebAccountInfoRequest(http.MethodPost, `{"names":["web.json"]}`)
 
 	handler.StartChatGPTWebAccountInfoRefreshTask(ctx)
@@ -653,7 +652,7 @@ func TestChatGPTWebAccountInfoBatchKeepsValidTargetsWhenOthersAreUnavailable(t *
 	}); errRegister != nil {
 		t.Fatalf("register wrong-provider auth: %v", errRegister)
 	}
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 
 	ctx, recorder := newChatGPTWebAccountInfoRequest(
 		http.MethodPost,
@@ -727,7 +726,7 @@ func TestChatGPTWebAccountInfoManagerReplacementIsSynchronized(t *testing.T) {
 			t.Fatalf("register auth: %v", errRegister)
 		}
 	}
-	handler := &Handler{cfg: &config.Config{}, authManager: first}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: first}
 	var workers sync.WaitGroup
 	workers.Add(2)
 	go func() {
@@ -793,7 +792,7 @@ func TestChatGPTWebAccountInfoRejectsMalformedOrOutOfRangeConfig(t *testing.T) {
 		`{"refresh-workers":2} {}`,
 	} {
 		t.Run(body, func(t *testing.T) {
-			handler := &Handler{cfg: &config.Config{}, configFilePath: writeTestConfigFile(t)}
+			handler := &Handler{settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)}}
 			ctx, recorder := newChatGPTWebAccountInfoRequest(http.MethodPatch, body)
 			handler.PatchChatGPTWebAccountInfo(ctx)
 			if recorder.Code != http.StatusBadRequest {
@@ -805,7 +804,7 @@ func TestChatGPTWebAccountInfoRejectsMalformedOrOutOfRangeConfig(t *testing.T) {
 
 func TestChatGPTWebAccountInfoRejectsOversizedConfigAndTaskBodies(t *testing.T) {
 	configBody := `{"refresh-workers":` + strings.Repeat(" ", chatGPTWebAccountInfoMaxRequestBytes) + `6}`
-	handler := &Handler{cfg: &config.Config{}, configFilePath: writeTestConfigFile(t)}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)}}
 	ctx, recorder := newChatGPTWebAccountInfoRequest(http.MethodPatch, configBody)
 	handler.PatchChatGPTWebAccountInfo(ctx)
 	if recorder.Code != http.StatusRequestEntityTooLarge {
@@ -815,7 +814,7 @@ func TestChatGPTWebAccountInfoRejectsOversizedConfigAndTaskBodies(t *testing.T) 
 	manager := coreauth.NewManager(nil, nil, nil)
 	executor := &accountInfoControllerTestExecutor{}
 	manager.RegisterExecutor(executor)
-	handler = &Handler{cfg: &config.Config{}, authManager: manager}
+	handler = &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 	taskBody := `{"names":["` + strings.Repeat("a", chatGPTWebAccountInfoMaxRequestBytes) + `"]}`
 	ctx, recorder = newChatGPTWebAccountInfoRequest(http.MethodPost, taskBody)
 	handler.StartChatGPTWebAccountInfoRefreshTask(ctx)
@@ -824,7 +823,7 @@ func TestChatGPTWebAccountInfoRejectsOversizedConfigAndTaskBodies(t *testing.T) 
 	}
 
 	trailing := `{"refresh-workers":6}` + strings.Repeat(" ", chatGPTWebAccountInfoMaxRequestBytes)
-	handler = &Handler{cfg: &config.Config{}, configFilePath: writeTestConfigFile(t)}
+	handler = &Handler{settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)}}
 	ctx, recorder = newChatGPTWebAccountInfoRequest(http.MethodPatch, trailing)
 	handler.PatchChatGPTWebAccountInfo(ctx)
 	if recorder.Code != http.StatusRequestEntityTooLarge {
@@ -834,7 +833,7 @@ func TestChatGPTWebAccountInfoRejectsOversizedConfigAndTaskBodies(t *testing.T) 
 	trailing = `{"names":["web.json"]}` + strings.Repeat(" ", chatGPTWebAccountInfoMaxRequestBytes)
 	manager = coreauth.NewManager(nil, nil, nil)
 	manager.RegisterExecutor(&accountInfoControllerTestExecutor{})
-	handler = &Handler{cfg: &config.Config{}, authManager: manager}
+	handler = &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 	ctx, recorder = newChatGPTWebAccountInfoRequest(http.MethodPost, trailing)
 	handler.StartChatGPTWebAccountInfoRefreshTask(ctx)
 	if recorder.Code != http.StatusRequestEntityTooLarge {
@@ -985,7 +984,7 @@ func TestGetAuthFileModelsShowsExpiredReasonOwnedChatGPTWebQuotaCooldown(t *test
 	t.Cleanup(func() {
 		registry.GetGlobalRegistry().UnregisterClient(auth.ID)
 	})
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 
 	models := requestAuthModels(t, handler, auth.ID, 1)
 	imageModel := models[chatgptwebauth.ImageModel]
@@ -1026,7 +1025,7 @@ func TestGetAuthFileModelsMarksChatGPTWebImageQuotaModelAliases(t *testing.T) {
 	t.Cleanup(func() {
 		registry.GetGlobalRegistry().UnregisterClient(auth.ID)
 	})
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 
 	models := requestAuthModels(t, handler, auth.ID, 5)
 	for _, modelID := range []string{

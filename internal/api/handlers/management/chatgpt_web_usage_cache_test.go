@@ -45,7 +45,7 @@ func TestGetChatGPTWebUsageCacheReturnsDefaultsAndRuntimeStats(t *testing.T) {
 		SuccessfulCalculations: 3,
 	}}
 	manager.RegisterExecutor(executor)
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 	ctx, recorder := newChatGPTWebUsageCacheRequest(http.MethodGet, "")
 	handler.GetChatGPTWebUsageCache(ctx)
 
@@ -80,7 +80,7 @@ func TestPatchChatGPTWebUsageCachePersistsAndUpdatesRuntime(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
 	executor := &chatGPTWebUsageCacheTestExecutor{}
 	manager.RegisterExecutor(executor)
-	handler := &Handler{cfg: &config.Config{}, configFilePath: configPath, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}, path: configPath}, authManager: manager}
 	body := `{
 		"estimate-token-usage":false,
 		"usage-cache":{
@@ -136,7 +136,7 @@ func TestPatchChatGPTWebUsageCachePersistsAndUpdatesRuntime(t *testing.T) {
 }
 
 func TestPatchChatGPTWebImageFallbackUsageIsPartialAndStrict(t *testing.T) {
-	handler := &Handler{cfg: &config.Config{}, configFilePath: writeTestConfigFile(t)}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)}}
 	ctx, recorder := newChatGPTWebUsageCacheRequest(http.MethodPatch, `{
 		"image-usage":{"fallback-usage":{"enabled":true,"output-image-tokens":2500}}
 	}`)
@@ -144,7 +144,7 @@ func TestPatchChatGPTWebImageFallbackUsageIsPartialAndStrict(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("PATCH status = %d, want 200: %s", recorder.Code, recorder.Body.String())
 	}
-	fallback := handler.cfg.ChatGPTWeb.ImageUsage.FallbackUsage.Resolved()
+	fallback := handler.settings.draft.ChatGPTWeb.ImageUsage.FallbackUsage.Resolved()
 	if !fallback.Enabled || fallback.OutputImageTokens != 2500 ||
 		fallback.InputTextTokens != 0 || fallback.InputImageTokens != 0 || fallback.OutputTextTokens != 0 {
 		t.Fatalf("fallback = %#v", fallback)
@@ -157,7 +157,7 @@ func TestPatchChatGPTWebImageFallbackUsageIsPartialAndStrict(t *testing.T) {
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("strict PATCH status = %d, want 400: %s", recorder.Code, recorder.Body.String())
 	}
-	if got := handler.cfg.ChatGPTWeb.ImageUsage.FallbackUsage.Resolved(); got != fallback {
+	if got := handler.settings.draft.ChatGPTWeb.ImageUsage.FallbackUsage.Resolved(); got != fallback {
 		t.Fatalf("fallback mutated after rejection: %#v", got)
 	}
 }
@@ -166,24 +166,24 @@ func TestChatGPTWebUsageCacheRejectsInvalidThresholdWithoutMutation(t *testing.T
 	threshold := int64(2)
 	maximum := int64(16)
 	enabled := true
-	handler := &Handler{cfg: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{
+	handler := &Handler{settings: configurationStore{draft: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{
 		UsageCache: config.ChatGPTWebUsageCacheConfig{
 			Enabled: &enabled, DiskThresholdMB: &threshold, MaxDiskSizeMB: &maximum,
 		},
-	}}}
+	}}}}
 	ctx, recorder := newChatGPTWebUsageCacheRequest(http.MethodPatch, `{"usage-cache":{"disk-threshold-mb":32}}`)
 	handler.PatchChatGPTWebUsageCache(ctx)
 
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("PATCH status = %d, want 400: %s", recorder.Code, recorder.Body.String())
 	}
-	if got := handler.cfg.ChatGPTWeb.UsageCache.Resolved(); got.DiskThresholdMB != 2 || got.MaxDiskSizeMB != 16 {
+	if got := handler.settings.draft.ChatGPTWeb.UsageCache.Resolved(); got.DiskThresholdMB != 2 || got.MaxDiskSizeMB != 16 {
 		t.Fatalf("config mutated after rejection: %#v", got)
 	}
 }
 
 func TestPutChatGPTWebUsageCacheRequiresCompleteBody(t *testing.T) {
-	handler := &Handler{cfg: &config.Config{}}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}}
 	ctx, recorder := newChatGPTWebUsageCacheRequest(http.MethodPut, `{"estimate-token-usage":true}`)
 	handler.PutChatGPTWebUsageCache(ctx)
 	if recorder.Code != http.StatusBadRequest {
@@ -195,12 +195,11 @@ func TestPutChatGPTWebUsageCacheOldSchemaPreservesOrphanRetention(t *testing.T) 
 	configPath := writeTestConfigFile(t)
 	retention := 60
 	handler := &Handler{
-		cfg: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{
+		settings: configurationStore{draft: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{
 			UsageCache: config.ChatGPTWebUsageCacheConfig{
 				OrphanRetentionMinutes: &retention,
 			},
-		}},
-		configFilePath: configPath,
+		}}, path: configPath},
 	}
 	body := `{
 		"estimate-token-usage":true,
@@ -217,7 +216,7 @@ func TestPutChatGPTWebUsageCacheOldSchemaPreservesOrphanRetention(t *testing.T) 
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d, want 200: %s", recorder.Code, recorder.Body.String())
 	}
-	if got := handler.cfg.ChatGPTWeb.UsageCache.Resolved().OrphanRetentionMinutes; got != retention {
+	if got := handler.settings.draft.ChatGPTWeb.UsageCache.Resolved().OrphanRetentionMinutes; got != retention {
 		t.Fatalf("orphan retention = %d, want %d", got, retention)
 	}
 }

@@ -355,7 +355,7 @@ func TestChatGPTWebImportTaskQueuesConfiguredAccountInfoRefresh(t *testing.T) {
 	}
 	h, _, _ := newChatGPTWebManagementTestHandler(t, executor)
 	enabled := true
-	h.cfg.ChatGPTWeb.Import.RefreshAccountInfoAfterUpload = &enabled
+	h.settings.draft.ChatGPTWeb.Import.RefreshAccountInfoAfterUpload = &enabled
 	router := chatGPTWebManagementTestRouter(h)
 	task := startChatGPTWebImportTask(t, router, []chatGPTWebImportTestFile{{
 		field: "files",
@@ -389,7 +389,7 @@ func TestChatGPTWebImportTaskReportsReusedAccountInfoRefresh(t *testing.T) {
 	executor.accountInfoStateFn = func(string, bool) string { return "reused" }
 	h, _, _ := newChatGPTWebManagementTestHandler(t, executor)
 	enabled := true
-	h.cfg.ChatGPTWeb.Import.RefreshAccountInfoAfterUpload = &enabled
+	h.settings.draft.ChatGPTWeb.Import.RefreshAccountInfoAfterUpload = &enabled
 	task := startChatGPTWebImportTask(t, chatGPTWebManagementTestRouter(h), []chatGPTWebImportTestFile{{
 		field: "files",
 		name:  "reused-quota.json",
@@ -410,7 +410,7 @@ func TestChatGPTWebImportTaskDefersAccountInfoRefreshUntilSessionRefresh(t *test
 	}
 	h, manager, _ := newChatGPTWebManagementTestHandler(t, executor)
 	enabled := true
-	h.cfg.ChatGPTWeb.Import.RefreshAccountInfoAfterUpload = &enabled
+	h.settings.draft.ChatGPTWeb.Import.RefreshAccountInfoAfterUpload = &enabled
 	task := startChatGPTWebImportTask(t, chatGPTWebManagementTestRouter(h), []chatGPTWebImportTestFile{{
 		field: "files",
 		name:  "session-priority.json",
@@ -671,7 +671,7 @@ func TestChatGPTWebImportTaskDoesNotProbeOpaqueValidAccessToken(t *testing.T) {
 	}
 	h, manager, _ := newChatGPTWebManagementTestHandler(t, executor)
 	forceRefresh := false
-	h.cfg.ChatGPTWeb.ForceSessionRefreshOnImport = &forceRefresh
+	h.settings.draft.ChatGPTWeb.ForceSessionRefreshOnImport = &forceRefresh
 	task := startChatGPTWebImportTask(t, chatGPTWebManagementTestRouter(h), []chatGPTWebImportTestFile{{
 		field: "files", name: "opaque.json",
 		data: `{"email":"opaque@example.com","access_token":"opaque-access","session_cookie":"session-secret"}`,

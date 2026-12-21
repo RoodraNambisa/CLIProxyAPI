@@ -90,7 +90,7 @@ func TestUsageSearchSnapshotExclusions(t *testing.T) {
 					t.Fatal("expected an API key at the same index")
 				}
 			case tc.legacy:
-				h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{route}}})
+				h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{route}}})
 			default:
 				h.usageStats.Record(t.Context(), coreusage.Record{
 					APIKey: historical, RequestID: "new-caller", RequestedAt: base.Add(5 * time.Minute),

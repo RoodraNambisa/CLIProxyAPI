@@ -9,7 +9,7 @@ import (
 )
 
 func TestChatGPTWebUsageProfilesManagement(t *testing.T) {
-	h := &Handler{cfg: &config.Config{}, configFilePath: writeTestConfigFile(t)}
+	h := &Handler{settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)}}
 	patch := func(body string, want int) {
 		t.Helper()
 		ctx, w := newChatGPTWebUsageCacheRequest(http.MethodPatch, body)
@@ -27,9 +27,9 @@ func TestChatGPTWebUsageProfilesManagement(t *testing.T) {
 	}
 	patch(`{"image-usage":{"estimation-profile":"gpt-image-2"}}`, 200)
 	for _, bad := range []string{`{"estimation-profile":false}`, `{"estimation-profile":null}`, `{"estimation-profile":"bad"}`, `{"model-profiles":null}`, `{"model-profiles":[]}`, `{"model-profiles":{"missing":"gpt-image-2"}}`, `{"model-profiles":{"gpt-image-2":"by-model"}}`, `{"model-profiles":{"gpt-image-2":"gpt-image-2"," GPT-IMAGE-2 ":"gpt-image-2.6"}}`} {
-		before := h.cfg.ChatGPTWeb.ImageUsage
+		before := h.settings.draft.ChatGPTWeb.ImageUsage
 		patch(`{"image-usage":`+bad+`}`, 400)
-		if !reflect.DeepEqual(before, h.cfg.ChatGPTWeb.ImageUsage) {
+		if !reflect.DeepEqual(before, h.settings.draft.ChatGPTWeb.ImageUsage) {
 			t.Fatal("invalid request mutated state")
 		}
 	}
@@ -39,18 +39,18 @@ func TestChatGPTWebUsageProfilesManagement(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("old PUT: %d %s", w.Code, w.Body.String())
 	}
-	if h.cfg.ChatGPTWeb.ImageUsage.EstimationProfile != "gpt-image-2" || h.cfg.ChatGPTWeb.ImageUsage.ModelProfiles["gpt-image-2.5"] != "gpt-image-2.6" {
+	if h.settings.draft.ChatGPTWeb.ImageUsage.EstimationProfile != "gpt-image-2" || h.settings.draft.ChatGPTWeb.ImageUsage.ModelProfiles["gpt-image-2.5"] != "gpt-image-2.6" {
 		t.Fatal("old client cleared profile")
 	}
 	patch(`{"image-usage":{"model-profiles":{}}}`, 200)
-	loaded, err := config.LoadConfig(h.configFilePath)
+	loaded, err := config.LoadConfig(h.settings.path)
 	if err != nil || len(loaded.ChatGPTWeb.ImageUsage.ModelProfiles) != 0 {
 		t.Fatalf("clear failed: %v", err)
 	}
-	before := h.cfg.ChatGPTWeb.ImageUsage
-	h.configFilePath = t.TempDir()
+	before := h.settings.draft.ChatGPTWeb.ImageUsage
+	h.settings.path = t.TempDir()
 	patch(`{"image-usage":{"estimation-profile":"gpt-image-2.5","model-profiles":{"gpt-image-2":"gpt-image-2.6"}}}`, 500)
-	if !reflect.DeepEqual(before, h.cfg.ChatGPTWeb.ImageUsage) {
+	if !reflect.DeepEqual(before, h.settings.draft.ChatGPTWeb.ImageUsage) {
 		t.Fatal("failed persistence retained mutation")
 	}
 }

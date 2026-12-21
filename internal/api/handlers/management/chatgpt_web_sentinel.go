@@ -162,13 +162,13 @@ func (h *Handler) updateChatGPTWebSentinel(c *gin.Context, replace bool) {
 		return
 	}
 
-	h.mu.Lock()
-	if h.cfg == nil {
-		h.mu.Unlock()
+	h.settings.mu.Lock()
+	if h.settings.draft == nil {
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	previous := h.cfg.ChatGPTWeb.Sentinel
+	previous := h.settings.draft.ChatGPTWeb.Sentinel
 	candidate := previous
 	if replace {
 		candidate = config.ChatGPTWebSentinelConfig{}
@@ -177,26 +177,26 @@ func (h *Handler) updateChatGPTWebSentinel(c *gin.Context, replace bool) {
 		candidate.GoVMCompatibility = previous.GoVMCompatibility
 	}
 	if errApply := request.apply(&candidate); errApply != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errApply.Error()})
 		return
 	}
 	if errValidate := candidate.Validate(); errValidate != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
 		return
 	}
-	h.cfg.ChatGPTWeb.Sentinel = candidate
+	h.settings.draft.ChatGPTWeb.Sentinel = candidate
 	if !h.persistLocked(c) {
-		if h.cfg != nil {
-			h.cfg.ChatGPTWeb.Sentinel = previous
+		if h.settings.draft != nil {
+			h.settings.draft.ChatGPTWeb.Sentinel = previous
 		}
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		return
 	}
-	manager := h.authManager
-	appliedConfig := h.configSnapshot.Load()
-	h.mu.Unlock()
+	manager := h.coreAuthRuntimeManager()
+	appliedConfig := h.settings.published.Load()
+	h.settings.mu.Unlock()
 	if manager != nil {
 		if registered, ok := manager.Executor(chatgptwebauth.Provider); ok {
 			if updater, okUpdater := registered.(chatGPTWebSentinelConfigUpdater); okUpdater {

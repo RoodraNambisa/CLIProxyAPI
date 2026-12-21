@@ -38,7 +38,7 @@ func (h *Handler) PutOAuthExcludedModels(c *gin.Context) {
 	}
 	dropRetiredGeminiCLIConfigKey(entries)
 	normalized := config.NormalizeOAuthExcludedModels(entries)
-	h.editOAuthModels(c, func(draft *config.Config) string {
+	h.editDraft(c, func(draft *config.Config) string {
 		draft.OAuthExcludedModels = normalized
 		return ""
 	})
@@ -76,7 +76,7 @@ func (h *Handler) DeleteOAuthExcludedModels(c *gin.Context) {
 }
 
 func (h *Handler) updateOAuthExcludedModels(c *gin.Context, provider string, entries []string) {
-	h.editOAuthModels(c, func(draft *config.Config) string {
+	h.editDraft(c, func(draft *config.Config) string {
 		if provider == "gemini-cli" {
 			draft.OAuthExcludedModels = config.NormalizeOAuthExcludedModels(draft.OAuthExcludedModels)
 		} else if !setOAuthEntries(&draft.OAuthExcludedModels, provider, entries) {
@@ -115,7 +115,7 @@ func (h *Handler) PutOAuthModelAlias(c *gin.Context) {
 	}
 	dropRetiredGeminiCLIConfigKey(entries)
 	normalized := sanitizedOAuthModelAlias(entries)
-	h.editOAuthModels(c, func(draft *config.Config) string {
+	h.editDraft(c, func(draft *config.Config) string {
 		draft.OAuthModelAlias = normalized
 		return ""
 	})
@@ -165,7 +165,7 @@ func (h *Handler) DeleteOAuthModelAlias(c *gin.Context) {
 }
 
 func (h *Handler) updateOAuthModelAlias(c *gin.Context, channel string, entries []config.OAuthModelAlias) {
-	h.editOAuthModels(c, func(draft *config.Config) string {
+	h.editDraft(c, func(draft *config.Config) string {
 		if channel == "gemini-cli" {
 			draft.OAuthModelAlias = sanitizedOAuthModelAlias(draft.OAuthModelAlias)
 		} else if !setOAuthEntries(&draft.OAuthModelAlias, channel, entries) {
@@ -192,25 +192,4 @@ func setOAuthEntries[T any](all *map[string][]T, name string, entries []T) bool 
 	}
 	(*all)[name] = entries
 	return true
-}
-
-// The write token serializes management edits. The draft lock also excludes
-// SetConfig, including hot reloads initiated outside the HTTP middleware.
-func (h *Handler) editOAuthModels(c *gin.Context, edit func(*config.Config) string) {
-	release, ok := h.beginConfigWrite(c)
-	if !ok {
-		return
-	}
-	defer release()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.cfg == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
-		return
-	}
-	if missing := edit(h.cfg); missing != "" {
-		c.JSON(http.StatusNotFound, gin.H{"error": missing})
-		return
-	}
-	h.persistLocked(c)
 }

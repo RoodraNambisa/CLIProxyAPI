@@ -50,14 +50,15 @@ func (h *Handler) chatGPTWebMutationTaskManager() *chatGPTWebMutationTaskManager
 	if h == nil {
 		return nil
 	}
+	snapshot := h.currentConfig()
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.chatGPTWebMutationTasks == nil {
 		h.chatGPTWebMutationTasks = newChatGPTWebMutationTaskManager()
 	}
 	workers := config.DefaultChatGPTWebImportWorkers
-	if h.cfg != nil {
-		workers = h.cfg.ChatGPTWeb.Import.Resolved().Workers
+	if snapshot != nil {
+		workers = snapshot.ChatGPTWeb.Import.Resolved().Workers
 	}
 	h.chatGPTWebMutationTasks.updateWorkerLimit(workers)
 	return h.chatGPTWebMutationTasks
@@ -528,16 +529,16 @@ func (h *Handler) chatGPTWebImportMaintenancePlan(credential *chatgptwebauth.Cre
 	if credential == nil {
 		return chatGPTWebImportMaintenancePlan{}
 	}
-	h.mu.Lock()
+	h.settings.mu.Lock()
 	forceSessionRefresh := true
 	importConfig := config.ResolvedChatGPTWebImportConfig{Workers: config.DefaultChatGPTWebImportWorkers}
 	autoAccountInfo := true
-	if h.cfg != nil {
-		forceSessionRefresh = h.cfg.ChatGPTWeb.ForceSessionRefreshOnImportEnabled()
-		importConfig = h.cfg.ChatGPTWeb.Import.Resolved()
-		autoAccountInfo = h.cfg.ChatGPTWeb.AccountInfo.Resolved().AutomaticRefreshEnabled()
+	if h.settings.draft != nil {
+		forceSessionRefresh = h.settings.draft.ChatGPTWeb.ForceSessionRefreshOnImportEnabled()
+		importConfig = h.settings.draft.ChatGPTWeb.Import.Resolved()
+		autoAccountInfo = h.settings.draft.ChatGPTWeb.AccountInfo.Resolved().AutomaticRefreshEnabled()
 	}
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 	return chatGPTWebImportMaintenancePlan{
 		refreshSession: needsInitialRefresh || credential.RefreshStrategy == chatgptwebauth.RefreshStrategyChatGPTSession && forceSessionRefresh,
 		validateModels: importConfig.ValidateModelsAfterUpload,

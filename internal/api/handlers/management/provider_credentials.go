@@ -223,9 +223,9 @@ func (h *Handler) mutateProviderCredential(c *gin.Context, remove bool) {
 		c.JSON(400, gin.H{"error": "revision is required"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	candidate, err := config.Clone(h.cfg)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	candidate, err := config.Clone(h.settings.draft)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "unable to snapshot configuration"})
 		return
@@ -255,10 +255,10 @@ func (h *Handler) mutateProviderCredential(c *gin.Context, remove bool) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	previous := h.cfg
-	h.cfg = candidate
+	previous := h.settings.draft
+	h.settings.draft = candidate
 	if !h.persistLocked(c) {
-		h.cfg = previous
+		h.settings.draft = previous
 	}
 }
 
@@ -305,9 +305,9 @@ func (h *Handler) CreateProviderCredential(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "kind and values are required"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	candidate, err := config.Clone(h.cfg)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	candidate, err := config.Clone(h.settings.draft)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "unable to snapshot configuration"})
 		return
@@ -372,10 +372,10 @@ func (h *Handler) CreateProviderCredential(c *gin.Context) {
 	}
 	ref, _ = findProviderCredential(candidate, m.CredentialID)
 	c.Set(managementResponseFieldsKey, gin.H{"id": m.CredentialID, "revision": ref.Revision()})
-	previous := h.cfg
-	h.cfg = candidate
+	previous := h.settings.draft
+	h.settings.draft = candidate
 	if !h.persistLocked(c) {
-		h.cfg = previous
+		h.settings.draft = previous
 	}
 }
 

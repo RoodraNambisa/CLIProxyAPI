@@ -71,7 +71,7 @@ func TestConfigETagProtectsYAMLAndFieldUpdates(t *testing.T) {
 	first := read()
 	for _, tag := range []string{"", "W/" + first, strings.Trim(first, `"`), `"other"`, "*," + `"other"`} {
 		w := versionRequest(router, "PATCH", "/request-retry", `{"value":4}`, tag)
-		if w.Code != 412 || w.Header().Get("ETag") != first || h.cfg.RequestRetry != 1 || h.currentConfig().RequestRetry != 1 {
+		if w.Code != 412 || w.Header().Get("ETag") != first || h.settings.draft.RequestRetry != 1 || h.currentConfig().RequestRetry != 1 {
 			t.Fatalf("precondition %q failed: %d", tag, w.Code)
 		}
 	}
@@ -89,10 +89,10 @@ func TestConfigETagProtectsYAMLAndFieldUpdates(t *testing.T) {
 		t.Fatalf("YAML round trip changed content: %s", w.Body)
 	}
 	w = versionRequest(router, "PUT", "/config.yaml", initialYAML)
-	if w.Code != 200 || read() != first || h.cfg.RequestRetry != 1 {
+	if w.Code != 200 || read() != first || h.settings.draft.RequestRetry != 1 {
 		t.Fatal("legacy unconditional save failed")
 	}
-	if err := os.WriteFile(h.configFilePath, []byte("# changed\n"+initialYAML), 0600); err != nil {
+	if err := os.WriteFile(h.settings.path, []byte("# changed\n"+initialYAML), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if w := versionRequest(router, "PUT", "/config.yaml", updated, first); w.Code != 412 || w.Header().Get("ETag") == first {
@@ -119,7 +119,7 @@ func TestConfigETagConcurrentEditors(t *testing.T) {
 	if a.Code != 200 || b.Code != 412 || a.Header().Get("ETag") != b.Header().Get("ETag") {
 		t.Fatalf("got %d and %d", a.Code, b.Code)
 	}
-	persisted, err := config.LoadConfig(h.configFilePath)
+	persisted, err := config.LoadConfig(h.settings.path)
 	if err != nil || persisted.RequestRetry != h.currentConfig().RequestRetry || persisted.RequestRetry == 1 {
 		t.Fatal("runtime/file diverged")
 	}
@@ -139,12 +139,12 @@ func TestConfigETagRollbackAndDirectYAML(t *testing.T) {
 		t.Fatal("rollback changed original version")
 	}
 	for _, conditional := range []bool{false, true} {
-		if err := os.WriteFile(h.configFilePath, []byte(initialYAML), 0600); err != nil {
+		if err := os.WriteFile(h.settings.path, []byte(initialYAML), 0600); err != nil {
 			t.Fatal(err)
 		}
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
-		reader := &versionEditReader{Reader: bytes.NewReader([]byte("request-retry: 4\n")), path: h.configFilePath}
+		reader := &versionEditReader{Reader: bytes.NewReader([]byte("request-retry: 4\n")), path: h.settings.path}
 		c.Request = httptest.NewRequest("PUT", "/config.yaml", reader)
 		want := 409
 		if conditional {
@@ -152,7 +152,7 @@ func TestConfigETagRollbackAndDirectYAML(t *testing.T) {
 			c.Request.Header.Set("If-Match", first)
 		}
 		h.PutConfigYAML(c)
-		got, _ := os.ReadFile(h.configFilePath)
+		got, _ := os.ReadFile(h.settings.path)
 		if rec.Code != want || string(got) != "# external\n"+initialYAML || rec.Header().Get("ETag") != configETag(got) {
 			t.Fatalf("changed during upload: %d", rec.Code)
 		}
@@ -164,7 +164,7 @@ func TestConfigETagFailedApplyKeepsExternalEdit(t *testing.T) {
 	external := []byte("# external edit\nrequest-retry: 7\n")
 	h.SetRuntimeConfigApplier(func(_ context.Context, cfg *config.Config) (config.RuntimeApplyResult, error) {
 		if cfg.RequestRetry == 2 {
-			if err := os.WriteFile(h.configFilePath, external, 0600); err != nil {
+			if err := os.WriteFile(h.settings.path, external, 0600); err != nil {
 				t.Fatal(err)
 			}
 			return config.RuntimeApplyResult{}, errors.New("failed apply")
@@ -172,7 +172,7 @@ func TestConfigETagFailedApplyKeepsExternalEdit(t *testing.T) {
 		return config.RuntimeApplyResult{Applied: true}, nil
 	})
 	w := versionRequest(router, "PUT", "/config.yaml", "request-retry: 2\n", configETag([]byte(initialYAML)))
-	actual, _ := os.ReadFile(h.configFilePath)
+	actual, _ := os.ReadFile(h.settings.path)
 	if w.Code != 500 || !bytes.Equal(actual, external) || h.currentConfig().RequestRetry != 1 {
 		t.Fatal("rollback replaced newer config")
 	}
@@ -197,7 +197,7 @@ func TestConfigETagExternalEditBeforeRefresh(t *testing.T) {
 	h, router := versionRouter(t)
 	previousTag := configETag([]byte(initialYAML))
 	edited := []byte("debug: true\n" + initialYAML)
-	if err := os.WriteFile(h.configFilePath, edited, 0600); err != nil {
+	if err := os.WriteFile(h.settings.path, edited, 0600); err != nil {
 		t.Fatal(err)
 	}
 	disk := versionRequest(router, "GET", "/config.yaml", "")
@@ -218,14 +218,14 @@ func TestConfigETagExternalEditBeforeRefresh(t *testing.T) {
 		if w.Code != want || w.Header().Get("ETag") != diskTag {
 			t.Fatalf("stale draft write returned %d, want %d", w.Code, want)
 		}
-		if h.cfg.RequestRetry != 1 || h.currentConfig().RequestRetry != 1 {
+		if h.settings.draft.RequestRetry != 1 || h.currentConfig().RequestRetry != 1 {
 			t.Fatal("rejected update leaked into editable or published state")
 		}
 	}
-	if current, err := os.ReadFile(h.configFilePath); err != nil || !bytes.Equal(edited, current) {
+	if current, err := os.ReadFile(h.settings.path); err != nil || !bytes.Equal(edited, current) {
 		t.Fatal("field update overwrote an external edit")
 	}
-	reloaded, err := config.LoadConfig(h.configFilePath)
+	reloaded, err := config.LoadConfig(h.settings.path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestConfigETagExternalEditBeforeRefresh(t *testing.T) {
 			t.Fatal("field save did not advance the published version")
 		}
 	}
-	saved, err := config.LoadConfig(h.configFilePath)
+	saved, err := config.LoadConfig(h.settings.path)
 	if err != nil || !saved.Debug || saved.RequestRetry != 5 {
 		t.Fatal("field updates after reload did not preserve the external edit")
 	}
@@ -251,15 +251,15 @@ func TestConfigETagExternalEditBeforeRefresh(t *testing.T) {
 func TestConfigETagDelayedReloadSnapshot(t *testing.T) {
 	h, router := versionRouter(t)
 	intermediate := []byte("debug: true\n" + initialYAML)
-	if err := os.WriteFile(h.configFilePath, intermediate, 0600); err != nil {
+	if err := os.WriteFile(h.settings.path, intermediate, 0600); err != nil {
 		t.Fatal(err)
 	}
-	stale, err := config.LoadConfig(h.configFilePath)
+	stale, err := config.LoadConfig(h.settings.path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	newer := []byte("# newer\nrequest-retry: 9\n")
-	if err = os.WriteFile(h.configFilePath, newer, 0600); err != nil {
+	if err = os.WriteFile(h.settings.path, newer, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err = h.SetConfig(stale); err != nil {

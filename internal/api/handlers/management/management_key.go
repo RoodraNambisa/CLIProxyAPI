@@ -64,7 +64,7 @@ func (h *Handler) matchesManagementKey(cfg *config.Config, provided string) bool
 		return false
 	}
 	// Never let a slow verifier replace a newer proof or extend a hit.
-	if h.configSnapshot.Load() == cfg {
+	if h.settings.published.Load() == cfg {
 		h.access.proof.CompareAndSwap(previous, &managementKeyProof{tag: tag, expires: time.Now().Add(managementProofLifetime)})
 	}
 	return true

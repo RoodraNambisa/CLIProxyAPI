@@ -15,7 +15,7 @@ import (
 )
 
 func TestUsageBillingEditsIndependentAndConflict(t *testing.T) {
-	h := &Handler{cfg: &config.Config{UsagePricing: config.UsagePricingConfig{Models: map[string]config.UsageModelPrice{"free": {}}}}, configFilePath: writeTestConfigFile(t)}
+	h := &Handler{settings: configurationStore{draft: &config.Config{UsagePricing: config.UsagePricingConfig{Models: map[string]config.UsageModelPrice{"free": {}}}}, path: writeTestConfigFile(t)}}
 	c, w := newUsagePricingRequest("GET", "")
 	h.GetUsagePrices(c)
 	get := gjson.ParseBytes(w.Body.Bytes())
@@ -46,7 +46,7 @@ func TestUsageBillingEditsIndependentAndConflict(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}
-	reloaded, err := config.LoadConfig(h.configFilePath)
+	reloaded, err := config.LoadConfig(h.settings.path)
 	if err != nil {
 		t.Fatal(err)
 	}

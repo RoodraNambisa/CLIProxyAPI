@@ -39,7 +39,7 @@ func TestCredentialUsageCostConfigField(t *testing.T) {
 		requireConfigFieldStatus(t, put, http.StatusOK)
 		tag = checkConfig(value)
 	}
-	saved, err := os.ReadFile(h.configFilePath)
+	saved, err := os.ReadFile(h.settings.path)
 	if err != nil || !strings.Contains(string(saved), "credential-usage-cost: false") ||
 		!strings.Contains(string(saved), "false # keep") || !strings.Contains(string(saved), "future: keep") ||
 		!strings.HasSuffix(string(saved), configFieldTail) {

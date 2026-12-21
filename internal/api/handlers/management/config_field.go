@@ -25,7 +25,7 @@ var (
 // middleware as GetConfig. Mount PATCH /config here as well as /config/*path.
 func (h *Handler) ConfigField(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	if h == nil || h.configFilePath == "" {
+	if h == nil || h.settings.path == "" {
 		configFailure(c, http.StatusServiceUnavailable, "config_unavailable", "Configuration is unavailable.")
 		return
 	}
@@ -47,7 +47,7 @@ func (h *Handler) ConfigField(c *gin.Context) {
 			configFieldError(c, errField)
 			return
 		}
-		h.getConfigField(c, path, field)
+		h.settings.getConfigField(c, path, field)
 		return
 	}
 	// DELETE is not in the legacy middleware's list. beginConfigWrite also
@@ -73,10 +73,10 @@ const maxConfigFieldBody = 16 << 20
 // UpdateConfigField lets authenticated management routes submit a local edit
 // after decoding their own request shape. It owns the write lock and response.
 // Pass nil to delete, a bare JSON value to replace, or merge=true to patch.
-// Do not call while holding h.mu.
+// Do not call while holding h.settings.mu.
 func (h *Handler) UpdateConfigField(c *gin.Context, path []string, body json.RawMessage, merge bool) {
 	c.Header("Cache-Control", "no-store")
-	if h == nil || h.configFilePath == "" {
+	if h == nil || h.settings.path == "" {
 		configFailure(c, http.StatusServiceUnavailable, "config_unavailable", "Configuration is unavailable.")
 		return
 	}
@@ -110,7 +110,7 @@ func (h *Handler) UpdateConfigField(c *gin.Context, path []string, body json.Raw
 			return
 		}
 	}
-	source, ok := h.configWriteSource(c, false)
+	source, ok := h.settings.configWriteSource(c, false)
 	if !ok {
 		return
 	}
@@ -170,12 +170,12 @@ func validConfigKey(key string) bool {
 		utf8.ValidString(key) && strings.TrimSpace(key) == key && strings.IndexFunc(key, unicode.IsControl) < 0
 }
 
-func (h *Handler) getConfigField(c *gin.Context, path []string, field configFieldSpec) {
-	unlock, ok := h.lockConfigRead(c)
+func (store *configurationStore) getConfigField(c *gin.Context, path []string, field configFieldSpec) {
+	unlock, ok := store.lockConfigRead(c)
 	if !ok {
 		return
 	}
-	data, err := config.ReadConfigFile(h.configFilePath)
+	data, err := config.ReadConfigFile(store.path)
 	unlock()
 	if errors.Is(err, os.ErrNotExist) {
 		configFieldError(c, config.ErrConfigFieldNotFound)

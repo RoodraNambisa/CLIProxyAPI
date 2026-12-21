@@ -25,7 +25,7 @@ func TestXAIHeadersPreviewIsOfflineAndUsesUnsavedConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: cfg, authManager: manager}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: manager}
 	draft := config.XAIConfig{RequestCompression: "auto", DynamicHeaders: true, SpoofSessionIdentity: true, SessionIdentityPoolSize: 4, HeaderDefaults: config.XAIHeaderDefaults{ClientVersion: "1.0.52"}, Headers: map[string]string{"X-Override": "global-secret", "X-Dynamic": "$X-Example", "X-Missing": "$X-Absent"}}
 	for _, purpose := range []string{"inference", "quota", "models", "device-login", "token-exchange"} {
 		body, _ := json.Marshal(helps.XAIHeaderPreviewInput{Name: auth.FileName, Model: "grok-4.7", Purpose: purpose, Config: &draft, ClientHeaders: http.Header{"X-Example": {"client-secret"}}})
@@ -90,7 +90,7 @@ func TestXAIProbeIncludesSafeFinalHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, result := runModelProbe(t, &Handler{cfg: cfg, authManager: manager}, t.Context(), modelProbeRequest{Name: "grok.json", Model: "grok-4.6", Protocol: "responses", Stream: true})
+	code, result := runModelProbe(t, &Handler{settings: configurationStore{draft: cfg}, authManager: manager}, t.Context(), modelProbeRequest{Name: "grok.json", Model: "grok-4.6", Protocol: "responses", Stream: true})
 	if code != 200 || !result.Success || len(result.XAIDiagnostics) != 1 || result.XAIDiagnostics[0].Status != 200 {
 		t.Fatalf("probe %+v", result)
 	}

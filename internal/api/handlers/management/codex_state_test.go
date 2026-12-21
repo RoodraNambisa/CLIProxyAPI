@@ -32,7 +32,7 @@ func TestCodexStateManualAcquisitionUsesBackendPolicyAndAlias(t *testing.T) {
 	defer r.UnregisterClient(a.ID)
 	codexstate.Default.Sync(cfg.Codex.StateOverride, helps.ManagedStateModels(cfg, a))
 	defer codexstate.Default.Sync(config.CodexStateOverrideConfig{}, nil)
-	h := &Handler{cfg: cfg, authManager: m}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: m}
 	run := func(model string) (int, map[string]json.RawMessage) {
 		body, _ := json.Marshal(map[string]string{"name": a.FileName, "model": model, "action": "acquire"})
 		w := httptest.NewRecorder()
@@ -108,7 +108,7 @@ func TestCodexStateDiagnosticAcquisitionOutsideScope(t *testing.T) {
 	defer r.UnregisterClient(a.ID)
 	codexstate.Diagnostic.Sync(cfg.Codex.StateOverride, nil, helps.StateCredential(a, ""))
 	defer codexstate.Diagnostic.Sync(config.CodexStateOverrideConfig{}, nil)
-	h := &Handler{cfg: cfg, authManager: m}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: m}
 	for _, tc := range []struct {
 		model      string
 		diagnostic bool

@@ -27,7 +27,7 @@ func managementProofConfig(t testing.TB, secret string) *config.Config {
 func TestManagementProofScopeAndExpiration(t *testing.T) {
 	const key = "unit-fixture"
 	first := managementProofConfig(t, key)
-	h := &Handler{cfg: first}
+	h := &Handler{settings: configurationStore{draft: first}}
 	cfg := h.currentConfig()
 	if h.matchesManagementKey(cfg, "different") || h.access.proof.Load() != nil {
 		t.Fatal("failed verification was retained")
@@ -71,7 +71,7 @@ func TestManagementProofScopeAndExpiration(t *testing.T) {
 	if h.matchesManagementKey(&config.Config{}, "replacement") {
 		t.Fatal("missing configuration allowed a cached success")
 	}
-	other := &Handler{cfg: next}
+	other := &Handler{settings: configurationStore{draft: next}}
 	if other.access.proof.Load() != nil || !other.matchesManagementKey(other.currentConfig(), "replacement") || other.access.proof.Load() == fresh {
 		t.Fatal("handler proof not isolated")
 	}
@@ -81,7 +81,7 @@ func TestManagementProofRetainsAccessChecks(t *testing.T) {
 	const remote = "192.0.2.1"
 	const key = "fixture-access"
 	cfg := managementProofConfig(t, key)
-	h := &Handler{cfg: cfg, configFilePath: filepath.Join(t.TempDir(), "config.yaml"), access: managementAccess{failed: map[string]*attemptInfo{}, localPassword: "fixture-local", envSecret: "fixture-env"}}
+	h := &Handler{settings: configurationStore{draft: cfg, path: filepath.Join(t.TempDir(), "config.yaml")}, access: managementAccess{failed: map[string]*attemptInfo{}, localPassword: "fixture-local", envSecret: "fixture-env"}}
 	router := gin.New()
 	calls := 0
 	router.PATCH("/debug", h.Middleware(), func(c *gin.Context) { calls++; c.Status(http.StatusNoContent) })
@@ -131,7 +131,7 @@ func TestManagementProofRetainsAccessChecks(t *testing.T) {
 }
 
 func BenchmarkManagementVerifiedRequest(b *testing.B) {
-	h := &Handler{cfg: managementProofConfig(b, "benchmark")}
+	h := &Handler{settings: configurationStore{draft: managementProofConfig(b, "benchmark")}}
 	cfg := h.currentConfig()
 	if !h.matchesManagementKey(cfg, "benchmark") {
 		b.Fatal("initial comparison failed")

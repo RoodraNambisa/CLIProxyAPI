@@ -67,10 +67,10 @@ func TestBrowserRegionManagementPersistenceAndValidation(t *testing.T) {
 	}
 }
 func TestBrowserRegionManagementRollback(t *testing.T) {
-	h := &Handler{cfg: &config.Config{}, configFilePath: filepath.Join(t.TempDir(), "missing", "config.yaml")}
+	h := &Handler{settings: configurationStore{draft: &config.Config{}, path: filepath.Join(t.TempDir(), "missing", "config.yaml")}}
 	ctx, w := newChatGPTWebLoginProxyRequest(http.MethodPatch, `{"auto-timezone":true}`)
 	h.PatchChatGPTWebBrowserRegion(ctx)
-	if w.Code != 500 || h.cfg.ChatGPTWeb.BrowserRegion.AutoTimezone {
+	if w.Code != 500 || h.settings.draft.ChatGPTWeb.BrowserRegion.AutoTimezone {
 		t.Fatal("failed persistence changed runtime settings")
 	}
 }
@@ -82,7 +82,7 @@ func TestBrowserRegionManagementPreviewAndRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: &config.Config{}, authManager: manager}
+	h := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 	ctx, w := newChatGPTWebLoginProxyRequest(http.MethodGet, "")
 	ctx.Request.URL.RawQuery = "auth_index=" + auth.EnsureIndex()
 	h.GetChatGPTWebBrowserRegionPreview(ctx)

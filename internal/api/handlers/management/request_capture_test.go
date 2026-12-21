@@ -159,7 +159,7 @@ func TestCaptureConfigPublicationAndFieldAPI(t *testing.T) {
 	if !data.Get("request-capture-supported").Bool() || data.Get("remote-management.request-capture.allowed").Bool() || data.Get("request-error-log").Bool() || data.Get("request-log-retention.days").Int() != 10 {
 		t.Fatal("config mismatch")
 	}
-	raw, err := os.ReadFile(h.configFilePath)
+	raw, err := os.ReadFile(h.settings.path)
 	if err != nil || strings.Contains(string(raw), key) || strings.Contains(string(raw), id) || !strings.Contains(string(raw), "# preserve") {
 		t.Fatal("unexpected configuration persistence")
 	}

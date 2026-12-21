@@ -75,7 +75,7 @@ func recoveryFixture(t *testing.T, meta map[string]any) (*Handler, *coreauth.Man
 	if err = manager.Load(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{authManager: manager, tokenStore: store, cfg: cfg}
+	h := &Handler{authManager: manager, tokenStore: store, settings: configurationStore{draft: cfg}}
 	t.Cleanup(func() {
 		if errShutdown := h.Shutdown(context.Background()); errShutdown != nil {
 			t.Error(errShutdown)
@@ -305,7 +305,7 @@ func TestCodexRecoveryConcurrentCallbacks(t *testing.T) {
 	var accepted atomic.Int32
 	for i := 0; i < 12; i++ {
 		wg.Go(func() {
-			_, err := WriteOAuthCallbackFileForPendingSession(h.cfg.AuthDir, "codex", first, "first", "")
+			_, err := WriteOAuthCallbackFileForPendingSession(h.settings.draft.AuthDir, "codex", first, "first", "")
 			if err == nil {
 				accepted.Add(1)
 			} else if !errors.Is(err, errOAuthSessionNotPending) {
@@ -553,7 +553,7 @@ func TestCodexRecoveryCancellationAndFailures(t *testing.T) {
 			if err != nil || !bytes.Equal(before, after) || a.Metadata["access_token"] != "fake-access-old" {
 				t.Fatal("failed flow changed credential")
 			}
-			if files, _ := filepath.Glob(filepath.Join(h.cfg.AuthDir, "*.oauth")); len(files) > 0 {
+			if files, _ := filepath.Glob(filepath.Join(h.settings.draft.AuthDir, "*.oauth")); len(files) > 0 {
 				t.Fatal("callback written to disk")
 			}
 		})

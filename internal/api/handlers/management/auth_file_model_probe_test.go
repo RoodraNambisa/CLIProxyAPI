@@ -88,7 +88,7 @@ func TestAuthFileModelProbeRoutesPinningAndOverrides(t *testing.T) {
 					if provider == "xai" {
 						input.Upstream = server.URL + "/override"
 					}
-					h := &Handler{cfg: cfg, authManager: manager}
+					h := &Handler{settings: configurationStore{draft: cfg}, authManager: manager}
 					status, result := runModelProbe(t, h, t.Context(), input)
 					if provider == "codex" && protocol == "chat-direct" {
 						if status != 400 || calls.Load() != 0 {
@@ -140,7 +140,7 @@ func TestAuthFileModelProbeFailureAndCancellation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			h := &Handler{cfg: &config.Config{}, authManager: manager}
+			h := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 			started := time.Now()
 			_, result := runModelProbe(t, h, ctx, modelProbeRequest{Name: "chosen.json", Model: "grok-4.6", Stream: true})
 			if result.Success || result.Error == "" || calls.Load() != 1 || strings.Contains(result.Error, "chosen-token") {
@@ -177,7 +177,7 @@ func TestAuthFileModelProbeAliasAndPersistentIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: cfg, authManager: manager}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: manager}
 	for range 2 {
 		_, result := runModelProbe(t, h, t.Context(), modelProbeRequest{Name: "alias.json", Model: "friendly"})
 		if !result.Success || result.UpstreamModel != "grok-4.6" {

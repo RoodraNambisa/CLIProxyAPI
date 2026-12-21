@@ -19,7 +19,7 @@ func TestCodexUserAgentConfigValidationDoesNotPersistInvalidValue(t *testing.T) 
 	if err := os.WriteFile(path, original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: &config.Config{}, configFilePath: path}
+	h := &Handler{settings: configurationStore{draft: &config.Config{}, path: path}}
 	for _, body := range []string{`codex-header-defaults: {user-agent: "codex-tui/0.153.4 bad\u0000"}`, `codex-header-defaults: {user-agent: "codex-tui/0.153.4 bad\u007f"}`, `codex-header-defaults: {user-agent: "\ncodex-tui/0.153.4"}`} {
 		rr := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rr)

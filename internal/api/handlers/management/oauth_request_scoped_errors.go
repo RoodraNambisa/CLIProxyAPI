@@ -48,8 +48,8 @@ func (h *Handler) PutOAuthRequestScopedErrors(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
 	h.persistOAuthRequestScopedErrorsLocked(c, entries)
 }
 
@@ -74,9 +74,9 @@ func (h *Handler) PatchOAuthRequestScopedErrors(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid channel"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	entries := maps.Clone(h.cfg.OAuthRequestScopedErrors)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	entries := maps.Clone(h.settings.draft.OAuthRequestScopedErrors)
 	key, exists := oauthRequestScopedErrorKey(entries, channel)
 	if len(body.Rules.value) == 0 {
 		if !exists {
@@ -103,9 +103,9 @@ func (h *Handler) DeleteOAuthRequestScopedErrors(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "missing channel"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	entries := maps.Clone(h.cfg.OAuthRequestScopedErrors)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	entries := maps.Clone(h.settings.draft.OAuthRequestScopedErrors)
 	key, exists := oauthRequestScopedErrorKey(entries, channel)
 	if !exists {
 		c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
@@ -125,12 +125,12 @@ func oauthRequestScopedErrorKey(entries map[string][]config.RequestScopedErrorRu
 }
 
 func (h *Handler) persistOAuthRequestScopedErrorsLocked(c *gin.Context, entries map[string][]config.RequestScopedErrorRule) {
-	previous := h.cfg.OAuthRequestScopedErrors
+	previous := h.settings.draft.OAuthRequestScopedErrors
 	if len(entries) == 0 {
 		entries = nil
 	}
-	h.cfg.OAuthRequestScopedErrors = entries
+	h.settings.draft.OAuthRequestScopedErrors = entries
 	if !h.persistLocked(c) {
-		h.cfg.OAuthRequestScopedErrors = previous
+		h.settings.draft.OAuthRequestScopedErrors = previous
 	}
 }

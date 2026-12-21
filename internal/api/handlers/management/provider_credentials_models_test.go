@@ -64,7 +64,7 @@ func TestProviderCredentialDiscoveryProxyRoutes(t *testing.T) {
 			pm := newProxyRuntimeTestManager(t, cfg)
 			am := coreauth.NewManager(nil, nil, nil)
 			am.SetProxyResolver(pm)
-			h := &Handler{cfg: cfg, authManager: am, proxyPoolManager: pm}
+			h := &Handler{settings: configurationStore{draft: cfg}, authManager: am, proxyPoolManager: pm}
 			r := gin.New()
 			r.POST("/models", h.DiscoverProviderCredentialModels)
 			priority := -5
@@ -165,7 +165,7 @@ func TestProviderCatalogEditKeepsRuntimeBindingAndClearsSavedProxy(t *testing.T)
 	}
 	am := coreauth.NewManager(nil, nil, nil)
 	am.SetProxyResolver(pm)
-	h := &Handler{cfg: cfg, authManager: am}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: am}
 	r := gin.New()
 	r.POST("/credentials/:id/models", h.DiscoverProviderCredentialModels)
 	w := performProxyRuntimeRequest(t, r, http.MethodPost, "/credentials/catalog-card/models", `{"values":{"priority":-5,"proxy-url":""}}`)

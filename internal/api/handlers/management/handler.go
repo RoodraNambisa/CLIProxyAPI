@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -68,12 +67,9 @@ type Handler struct {
 	routingBoard            routingBoardCache
 	sentinelSolver          *sentinelservice.Service
 	sentinelOnly            bool
-	cfg                     *config.Config
-	configSnapshot          atomic.Pointer[config.Config]
-	configFilePath          string
+	settings                configurationStore
 	mu                      sync.Mutex
 	xaiLogin                xaiPendingLogins
-	setConfigMu             sync.Mutex
 	plans                   planRefreshController
 	access                  managementAccess
 	authManager             *coreauth.Manager
@@ -97,8 +93,6 @@ type Handler struct {
 	libraryCleanupTasks     *libraryCleanupTaskManager
 	agentIdentityTasks      *codexAgentIdentityTaskManager
 	agentIdentityBaseURL    string
-	configMutationMu        managementContextMutex
-	configMutationEpoch     atomic.Uint64
 	chatGPTWebDependencyMu  managementContextMutex
 	lifetime                managementLifetime
 	cleanupStopOnce         sync.Once
@@ -186,8 +180,7 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 	bootCommercial := cfg != nil && cfg.CommercialMode
 	h := &Handler{
 		startupCommercialMode:   &bootCommercial,
-		cfg:                     cfg,
-		configFilePath:          configFilePath,
+		settings:                configurationStore{draft: cfg, path: configFilePath},
 		access:                  managementAccess{failed: make(map[string]*attemptInfo), allowRemoteOverride: envSecret != "", envSecret: envSecret},
 		authManager:             manager,
 		usageStats:              usage.GetRequestStatistics(),
@@ -210,23 +203,23 @@ func (h *Handler) currentConfig() *config.Config {
 	if h == nil {
 		return nil
 	}
-	if snapshot := h.configSnapshot.Load(); snapshot != nil {
+	if snapshot := h.settings.published.Load(); snapshot != nil {
 		return snapshot
 	}
 	// A few embedders construct Handler values directly. Lazily publish their
 	// initial mutable configuration so those readers receive the same immutable
 	// snapshot as handlers created through NewHandler.
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if snapshot := h.configSnapshot.Load(); snapshot != nil {
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	if snapshot := h.settings.published.Load(); snapshot != nil {
 		return snapshot
 	}
-	snapshot, errClone := config.Clone(h.cfg)
+	snapshot, errClone := config.Clone(h.settings.draft)
 	if errClone != nil {
 		log.WithError(errClone).Error("failed to create management configuration snapshot")
 		return nil
 	}
-	h.bindConfigSource(snapshot)
+	h.settings.bindConfigSource(snapshot)
 	h.publishCaptureAwareConfig(snapshot)
 	return snapshot
 }
@@ -241,7 +234,7 @@ func (h *Handler) publishConfigSnapshot(cfg *config.Config) error {
 	if errClone != nil {
 		return errClone
 	}
-	h.bindConfigSource(snapshot)
+	h.settings.bindConfigSource(snapshot)
 	h.publishCaptureAwareConfig(snapshot)
 	return nil
 }
@@ -290,13 +283,13 @@ func (h *Handler) SetConfig(cfg *config.Config) error {
 	if h == nil {
 		return nil
 	}
-	h.setConfigMu.Lock()
-	defer h.setConfigMu.Unlock()
+	h.settings.reload.Lock()
+	defer h.settings.reload.Unlock()
 	snapshot, errClone := config.Clone(cfg)
 	if errClone != nil {
 		return errClone
 	}
-	h.bindConfigSource(snapshot)
+	h.settings.bindConfigSource(snapshot)
 	published, errPublished := config.Clone(snapshot)
 	if errPublished != nil {
 		return errPublished
@@ -314,10 +307,10 @@ func (h *Handler) SetConfig(cfg *config.Config) error {
 			return errProxyConfig
 		}
 	}
-	h.mu.Lock()
-	h.cfg = snapshot
+	h.settings.mu.Lock()
+	h.settings.draft = snapshot
 	h.publishCaptureAwareConfig(published)
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 	if mutationTasks != nil {
 		mutationTasks.updateWorkerLimit(workers)
 	}

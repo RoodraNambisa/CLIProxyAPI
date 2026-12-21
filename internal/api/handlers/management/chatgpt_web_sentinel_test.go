@@ -67,7 +67,7 @@ func (executor sentinelSnapshotTestExecutor) SentinelSnapshot() chatgptwebauth.S
 }
 
 func TestGetChatGPTWebSentinelReturnsDefaultsWithoutExecutor(t *testing.T) {
-	handler := &Handler{cfg: &config.Config{}}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}}
 	ctx, recorder := newChatGPTWebSentinelRequest(http.MethodGet, "")
 	handler.GetChatGPTWebSentinel(ctx)
 
@@ -125,7 +125,7 @@ func TestGetChatGPTWebSentinelReturnsRuntimeSnapshot(t *testing.T) {
 			Cloudflare403:        2,
 		}},
 	}})
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 	ctx, recorder := newChatGPTWebSentinelRequest(http.MethodGet, "")
 	handler.GetChatGPTWebSentinel(ctx)
 
@@ -215,7 +215,7 @@ func TestGetChatGPTWebSentinelUsesRuntimeConfigDuringHotReloadGap(t *testing.T) 
 		WorkerLimit:       2,
 	}})
 	handler := &Handler{
-		cfg:         &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{Sentinel: explicitSentinelConfig(false, 6, 12, 5)}},
+		settings:    configurationStore{draft: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{Sentinel: explicitSentinelConfig(false, 6, 12, 5)}}},
 		authManager: manager,
 	}
 	ctx, recorder := newChatGPTWebSentinelRequest(http.MethodGet, "")
@@ -240,7 +240,7 @@ func TestPutChatGPTWebSentinelReplacesAllFields(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d, want 200: %s", recorder.Code, recorder.Body.String())
 	}
-	assertResolvedSentinelConfig(t, handler.cfg.ChatGPTWeb.Sentinel.Resolved(), false, 4, 0, 5)
+	assertResolvedSentinelConfig(t, handler.settings.draft.ChatGPTWeb.Sentinel.Resolved(), false, 4, 0, 5)
 	loaded, errLoad := config.LoadConfig(configPath)
 	if errLoad != nil {
 		t.Fatalf("LoadConfig() error = %v", errLoad)
@@ -257,7 +257,7 @@ func TestPatchChatGPTWebSentinelPreservesUnsubmittedFields(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("PATCH status = %d, want 200: %s", recorder.Code, recorder.Body.String())
 	}
-	assertResolvedSentinelConfig(t, handler.cfg.ChatGPTWeb.Sentinel.Resolved(), true, 64, 9, 4)
+	assertResolvedSentinelConfig(t, handler.settings.draft.ChatGPTWeb.Sentinel.Resolved(), true, 64, 9, 4)
 	loaded, errLoad := config.LoadConfig(configPath)
 	if errLoad != nil {
 		t.Fatalf("LoadConfig() error = %v", errLoad)
@@ -312,7 +312,7 @@ func TestChatGPTWebSentinelRejectsInvalidValuesWithoutMutation(t *testing.T) {
 			if recorder.Code != http.StatusBadRequest {
 				t.Fatalf("PATCH status = %d, want 400: %s", recorder.Code, recorder.Body.String())
 			}
-			assertResolvedSentinelConfig(t, handler.cfg.ChatGPTWeb.Sentinel.Resolved(), true, 2, 9, 4)
+			assertResolvedSentinelConfig(t, handler.settings.draft.ChatGPTWeb.Sentinel.Resolved(), true, 2, 9, 4)
 			after, errRead := os.ReadFile(configPath)
 			if errRead != nil {
 				t.Fatalf("ReadFile() after request error = %v", errRead)
@@ -352,7 +352,7 @@ func TestChatGPTWebSentinelRejectsMalformedBodies(t *testing.T) {
 			if recorder.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400: %s", recorder.Code, recorder.Body.String())
 			}
-			assertResolvedSentinelConfig(t, handler.cfg.ChatGPTWeb.Sentinel.Resolved(), true, 2, 9, 4)
+			assertResolvedSentinelConfig(t, handler.settings.draft.ChatGPTWeb.Sentinel.Resolved(), true, 2, 9, 4)
 			after, errRead := os.ReadFile(configPath)
 			if errRead != nil {
 				t.Fatalf("ReadFile() after request error = %v", errRead)
@@ -366,21 +366,21 @@ func TestChatGPTWebSentinelRejectsMalformedBodies(t *testing.T) {
 
 func TestChatGPTWebSentinelRollsBackAfterPersistFailure(t *testing.T) {
 	initial := explicitSentinelConfig(true, 2, 9, 4)
-	handler := &Handler{cfg: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{Sentinel: initial}}, configFilePath: filepath.Join(t.TempDir(), "missing", "config.yaml")}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{Sentinel: initial}}, path: filepath.Join(t.TempDir(), "missing", "config.yaml")}}
 	ctx, recorder := newChatGPTWebSentinelRequest(http.MethodPatch, `{"sdk-workers":6}`)
 	handler.PatchChatGPTWebSentinel(ctx)
 
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("PATCH status = %d, want 500: %s", recorder.Code, recorder.Body.String())
 	}
-	assertResolvedSentinelConfig(t, handler.cfg.ChatGPTWeb.Sentinel.Resolved(), true, 2, 9, 4)
+	assertResolvedSentinelConfig(t, handler.settings.draft.ChatGPTWeb.Sentinel.Resolved(), true, 2, 9, 4)
 }
 
 func newPersistedChatGPTWebSentinelHandler(t *testing.T, sentinel config.ChatGPTWebSentinelConfig) (*Handler, string) {
 	t.Helper()
 	configPath := writeTestConfigFile(t)
 	cfg := &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{Sentinel: sentinel}}
-	return &Handler{cfg: cfg, configFilePath: configPath}, configPath
+	return &Handler{settings: configurationStore{draft: cfg, path: configPath}}, configPath
 }
 
 func newChatGPTWebSentinelRequest(method, body string) (*gin.Context, *httptest.ResponseRecorder) {

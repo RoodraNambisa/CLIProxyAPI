@@ -34,7 +34,7 @@ var temporaryServerID = sync.OnceValue(uuid.NewString)
 // change the active identity on a YAML write, reload, or transient I/O failure.
 func (h *Handler) activeServerIdentity() serverIdentity {
 	h.serverIdentityOnce.Do(func() {
-		h.serverIdentity = loadServerIdentity(h.configFilePath)
+		h.serverIdentity = loadServerIdentity(h.settings.path)
 	})
 	return h.serverIdentity
 }

@@ -40,11 +40,11 @@ func TestCopilotDeviceLogin(t *testing.T) {
 		t.Run(scenario, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				store := &copilotLoginStore{}
-				h := &Handler{cfg: &config.Config{}, tokenStore: store}
+				h := &Handler{settings: configurationStore{draft: &config.Config{}}, tokenStore: store}
 				const id = "copilot-73.json"
 				if scenario == "disk" {
 					dir := t.TempDir()
-					h.cfg.AuthDir = dir
+					h.settings.draft.AuthDir = dir
 					fileStore := sdkAuth.NewFileTokenStore()
 					fileStore.SetBaseDir(dir)
 					h.tokenStore = fileStore
@@ -126,7 +126,7 @@ func TestCopilotDeviceLogin(t *testing.T) {
 				synctest.Wait()
 				_, status, ok := GetOAuthSession(state)
 				if scenario == "disk" {
-					raw, err := os.ReadFile(filepath.Join(h.cfg.AuthDir, id))
+					raw, err := os.ReadFile(filepath.Join(h.settings.draft.AuthDir, id))
 					if ok || err != nil || !gjson.GetBytes(raw, "disabled").Bool() || gjson.GetBytes(raw, "prefix").Str != "ops" || gjson.GetBytes(raw, "proxy_url").Str != "direct" {
 						t.Fatalf("device re-login lost disk settings: %s %v", status, err)
 					}

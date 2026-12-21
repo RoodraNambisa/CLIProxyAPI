@@ -22,7 +22,7 @@ func (h *Handler) CaptureStore() *requestcapture.Store { return &h.captures }
 // All snapshot writers serialize through the existing config lock. A reduced
 // permission takes effect even if the management URL itself is being removed.
 func (h *Handler) publishCaptureAwareConfig(next *config.Config) {
-	old := h.configSnapshot.Swap(next)
+	old := h.settings.published.Swap(next)
 	if next == nil {
 		h.captures.Reset()
 		return
@@ -151,15 +151,15 @@ func (h *Handler) startCapture(c *gin.Context) {
 		captureError(c, requestcapture.ErrForbidden)
 		return
 	}
-	h.mu.Lock()
+	h.settings.mu.Lock()
 	// A concurrent config publication may have invalidated the permission.
-	if h.configSnapshot.Load() != cfg {
-		h.mu.Unlock()
+	if h.settings.published.Load() != cfg {
+		h.settings.mu.Unlock()
 		captureError(c, requestcapture.ErrConflict)
 		return
 	}
 	_, err := h.captures.Start(c.GetHeader(captureKeyHeader), opt, cfg.RemoteManagement.RequestCapture)
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 	if err != nil {
 		captureError(c, err)
 		return

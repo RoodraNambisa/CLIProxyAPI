@@ -134,9 +134,9 @@ func (h *Handler) PatchGoogleUltra(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid Google AI Ultra settings"})
 		return
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	candidate, err := config.Clone(h.cfg)
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
+	candidate, err := config.Clone(h.settings.draft)
 	if err != nil || candidate == nil {
 		c.JSON(500, gin.H{"error": "configuration unavailable"})
 		return
@@ -151,9 +151,9 @@ func (h *Handler) PatchGoogleUltra(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	previous := h.cfg
-	h.cfg = candidate
+	previous := h.settings.draft
+	h.settings.draft = candidate
 	if !h.persistLocked(c) {
-		h.cfg = previous
+		h.settings.draft = previous
 	}
 }

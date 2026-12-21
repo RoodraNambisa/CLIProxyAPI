@@ -569,7 +569,7 @@ func (h *Handler) deleteCustomAuthFileDurably(ctx context.Context, store coreaut
 		expectedHash = coreauth.SourceHashFromBytes(original.data)
 	}
 	generation := authfileguard.NewDeleteGeneration(expectedHash)
-	if errPersist := watcher.PersistAuthDeleteQuarantine(h.configFilePath, authDir, targetPath, generation); errPersist != nil {
+	if errPersist := watcher.PersistAuthDeleteQuarantine(h.settings.path, authDir, targetPath, generation); errPersist != nil {
 		return coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeRolledBack, fmt.Errorf("persist custom store delete quarantine: %w", errPersist))
 	}
 
@@ -581,7 +581,7 @@ func (h *Handler) deleteCustomAuthFileDurably(ctx context.Context, store coreaut
 			return errDelete
 		}
 		if outcome == coreauth.DeleteOutcomeRolledBack {
-			if errClear := watcher.ClearAuthDeleteQuarantine(h.configFilePath, authDir, targetPath, generation); errClear != nil {
+			if errClear := watcher.ClearAuthDeleteQuarantine(h.settings.path, authDir, targetPath, generation); errClear != nil {
 				return coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeUncertain, errors.Join(errDelete, fmt.Errorf("clear rolled-back custom store delete quarantine: %w", errClear)))
 			}
 			return errDelete
@@ -595,7 +595,7 @@ func (h *Handler) deleteCustomAuthFileDurably(ctx context.Context, store coreaut
 		}
 		return coreauth.NewDeleteOutcomeError(outcome, errors.Join(errDelete, errRemove))
 	}
-	if errClear := watcher.ClearAuthDeleteQuarantine(h.configFilePath, authDir, targetPath, generation); errClear != nil {
+	if errClear := watcher.ClearAuthDeleteQuarantine(h.settings.path, authDir, targetPath, generation); errClear != nil {
 		return coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeCommitted, errors.Join(errDelete, fmt.Errorf("clear committed custom store delete quarantine: %w", errClear)))
 	}
 	return errDelete
@@ -613,7 +613,7 @@ func (h *Handler) deleteLocalAuthFileDurably(ctx context.Context, store *sdkAuth
 		}
 		generation := authfileguard.NewDeleteGeneration(coreauth.SourceHashFromBytes(data))
 		path := filepath.Join(authDir, name)
-		if errPersist := watcher.PersistAuthDeleteQuarantine(h.configFilePath, authDir, path, generation); errPersist != nil {
+		if errPersist := watcher.PersistAuthDeleteQuarantine(h.settings.path, authDir, path, generation); errPersist != nil {
 			return errPersist
 		}
 		preparedPath = path
@@ -623,7 +623,7 @@ func (h *Handler) deleteLocalAuthFileDurably(ctx context.Context, store *sdkAuth
 	if errDelete != nil || preparedPath == "" {
 		return errDelete
 	}
-	if errClear := watcher.ClearAuthDeleteQuarantine(h.configFilePath, authDir, preparedPath, deleteGeneration); errClear != nil {
+	if errClear := watcher.ClearAuthDeleteQuarantine(h.settings.path, authDir, preparedPath, deleteGeneration); errClear != nil {
 		return coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeCommitted, fmt.Errorf("clear local auth deletion quarantine: %w", errClear))
 	}
 	return nil

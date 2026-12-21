@@ -21,7 +21,7 @@ func TestCooldownSidecarManagementClearSurvivesRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return &Handler{cfg: cfg, authManager: m}
+		return &Handler{settings: configurationStore{draft: cfg}, authManager: m}
 	}
 	h := restart()
 	delay := time.Hour

@@ -25,7 +25,7 @@ func newUsageIdentityHandler(t *testing.T, cfg *config.Config) *Handler {
 	manager := coreauth.NewManager(nil, nil, nil)
 	t.Cleanup(manager.TrafficController().Close)
 	h := &Handler{usageStats: usage.NewRequestStatistics(), authManager: manager}
-	h.configSnapshot.Store(cfg)
+	h.settings.published.Store(cfg)
 	return h
 }
 
@@ -184,7 +184,7 @@ func TestUsageSearchIdentitySnapshotExpiresOnRename(t *testing.T) {
 
 			// Only the catalog changes. Reusing the old offset would repeat the middle row.
 			if by == "caller note" {
-				h.configSnapshot.Store(callers("Quartz second team"))
+				h.settings.published.Store(callers("Quartz second team"))
 			} else {
 				renamed := second.Clone()
 				renamed.Label = "Quartz credential"

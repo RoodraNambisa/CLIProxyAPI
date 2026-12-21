@@ -57,7 +57,7 @@ func TestXAIModelRefreshKeepsCredentialDirectoryOnFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: cfg, authManager: manager}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: manager}
 	for _, failure := range []bool{false, true} {
 		fail.Store(failure)
 		w := httptest.NewRecorder()
@@ -92,7 +92,7 @@ func TestXAIReloginKeepsSettingsAndSeparatesChangedAccounts(t *testing.T) {
 			state := "grok-relogin-" + subject
 			RegisterOAuthSession(state, "xai")
 			defer CompleteOAuthSession(state)
-			h := &Handler{cfg: &config.Config{}, authManager: manager}
+			h := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 			h.saveXAIAuthBundle(t.Context(), state, xaiauth.NewXAIAuth(nil), &xaiauth.AuthBundle{TokenData: xaiauth.TokenData{AccessToken: "new-fixture-token", RefreshToken: "new-refresh-fixture", Email: "fixture@x.ai", Subject: subject}})
 			current, _ := manager.GetByID(file)
 			if current.Metadata["access_token"] != "new-fixture-token" || current.Metadata["using_api"] != true || current.Metadata["websockets"] != true || current.Attributes["header:X-Keep"] != "keep" || current.ProxyURL != "http://proxy.invalid" || current.Metadata["base_url"] != "https://eu-west-1.api.x.ai/v1" || current.Attributes["base_url"] != "https://eu-west-1.api.x.ai/v1" {
@@ -139,7 +139,7 @@ func TestXAIMultipleCatalogsRefreshPartialFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: cfg, authManager: manager}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: manager}
 	var apiTime string
 	for _, fail := range []bool{false, true} {
 		failAPI.Store(fail)

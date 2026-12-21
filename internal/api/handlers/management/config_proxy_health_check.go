@@ -57,8 +57,8 @@ func (h *Handler) PatchProxyHealthCheck(c *gin.Context) {
 		return
 	}
 
-	h.mu.Lock()
-	previous := h.cfg.ProxyHealthCheck
+	h.settings.mu.Lock()
+	previous := h.settings.draft.ProxyHealthCheck
 	candidate := previous
 	if body.Concurrency != nil {
 		candidate.Concurrency = *body.Concurrency
@@ -74,15 +74,15 @@ func (h *Handler) PatchProxyHealthCheck(c *gin.Context) {
 	}
 	normalized, errNormalize := config.NormalizeProxyHealthCheckConfiguration(candidate)
 	if errNormalize != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
 		return
 	}
-	h.cfg.ProxyHealthCheck = normalized
+	h.settings.draft.ProxyHealthCheck = normalized
 	if !h.persistLocked(c) {
-		h.cfg.ProxyHealthCheck = previous
+		h.settings.draft.ProxyHealthCheck = previous
 	}
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 }
 
 // PostProxyHealthCheckTest verifies configured endpoints without exposing response bodies.

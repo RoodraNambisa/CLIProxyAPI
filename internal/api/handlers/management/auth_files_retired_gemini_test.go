@@ -222,7 +222,7 @@ func TestGeminiAPIKeyFileIsNotMarkedRetired(t *testing.T) {
 		t.Fatalf("parsed metadata = %#v", metadata)
 	}
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: t.TempDir()}, coreauth.NewManager(nil, nil, nil))
-	auth, errBuild := h.credentialOperation().buildAuthFromFileData(filepath.Join(h.cfg.AuthDir, "gemini-key.json"), []byte(`{"type":"gemini","api_key":"active-key"}`))
+	auth, errBuild := h.credentialOperation().buildAuthFromFileData(filepath.Join(h.settings.draft.AuthDir, "gemini-key.json"), []byte(`{"type":"gemini","api_key":"active-key"}`))
 	if errBuild != nil {
 		t.Fatalf("buildAuthFromFileData() error = %v", errBuild)
 	}

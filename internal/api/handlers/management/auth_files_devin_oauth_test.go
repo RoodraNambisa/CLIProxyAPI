@@ -261,7 +261,7 @@ func TestDevinOAuthSlowSaveSurvivesSessionWatcher(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const state = "devin-slow-save"
 		dir := t.TempDir()
-		h := &Handler{cfg: &config.Config{AuthDir: dir}, tokenStore: sdkAuth.NewFileTokenStore()}
+		h := &Handler{settings: configurationStore{draft: &config.Config{AuthDir: dir}}, tokenStore: sdkAuth.NewFileTokenStore()}
 		RegisterOAuthSession(state, "devin")
 		defer CompleteOAuthSession(state)
 		if _, err := WriteOAuthCallbackFileForPendingSession(dir, "devin", state, "fixture", ""); err != nil {

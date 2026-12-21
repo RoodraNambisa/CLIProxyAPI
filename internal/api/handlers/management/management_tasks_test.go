@@ -51,7 +51,7 @@ func TestManagementTaskAccountSnapshotsAndErrors(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
 	executor := &accountInfoControllerTestExecutor{}
 	manager.RegisterExecutor(executor)
-	handler := &Handler{cfg: &config.Config{}, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
 	router := gin.New()
 	router.POST("/tasks", handler.StartChatGPTWebAccountInfoRefreshTask)
 	router.GET("/tasks/:id", handler.GetChatGPTWebAccountInfoRefreshTask)

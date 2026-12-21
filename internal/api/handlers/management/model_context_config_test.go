@@ -36,8 +36,8 @@ func TestModelContextLengthManagementSaveReadAndRollback(t *testing.T) {
 				if err := json.Unmarshal([]byte(`{"`+family.key+`": [`+entry("131072")+`]}`), &cfg); err != nil {
 					t.Fatal(err)
 				}
-				h := &Handler{cfg: &cfg, configFilePath: writeTestConfigFile(t)}
-				if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); err != nil {
+				h := &Handler{settings: configurationStore{draft: &cfg, path: writeTestConfigFile(t)}}
+				if err := config.SaveConfigPreserveComments(h.settings.path, h.settings.draft); err != nil {
 					t.Fatal(err)
 				}
 				calls := 0
@@ -52,11 +52,11 @@ func TestModelContextLengthManagementSaveReadAndRollback(t *testing.T) {
 					{"1048576", true}, {"-1", false}, {"2147483648", false}, {"1.5", false}, {`"1048576"`, false},
 					{"9223372036854775808", false}, {"0", true}, {"null", true},
 				} {
-					before, err := os.ReadFile(h.configFilePath)
+					before, err := os.ReadFile(h.settings.path)
 					if err != nil {
 						t.Fatal(err)
 					}
-					beforeConfig, err := json.Marshal(h.cfg)
+					beforeConfig, err := json.Marshal(h.settings.draft)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -82,8 +82,8 @@ func TestModelContextLengthManagementSaveReadAndRollback(t *testing.T) {
 						t.Fatalf("value %s: status = %d, want %d", step.value, recorder.Code, want)
 					}
 					if !step.valid {
-						after, _ := os.ReadFile(h.configFilePath)
-						afterConfig, _ := json.Marshal(h.cfg)
+						after, _ := os.ReadFile(h.settings.path)
+						afterConfig, _ := json.Marshal(h.settings.draft)
 						if calls != callsBefore || !bytes.Equal(before, after) || !bytes.Equal(beforeConfig, afterConfig) {
 							t.Fatal("rejected model override changed disk or runtime")
 						}
@@ -92,7 +92,7 @@ func TestModelContextLengthManagementSaveReadAndRollback(t *testing.T) {
 					if calls <= callsBefore {
 						t.Fatal("valid model override did not apply")
 					}
-					loaded, err := config.LoadConfig(h.configFilePath)
+					loaded, err := config.LoadConfig(h.settings.path)
 					if err != nil {
 						t.Fatal(err)
 					}

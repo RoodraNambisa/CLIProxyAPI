@@ -16,7 +16,7 @@ import (
 
 func TestGetChatGPTWebImportReturnsDefaultsAndRuntime(t *testing.T) {
 	handler := &Handler{
-		cfg:                     &config.Config{},
+		settings:                configurationStore{draft: &config.Config{}},
 		chatGPTWebMutationTasks: newChatGPTWebMutationTaskManager(),
 	}
 	t.Cleanup(func() { shutdownChatGPTWebMutationTasks(t, handler.chatGPTWebMutationTasks) })
@@ -44,8 +44,7 @@ func TestPatchChatGPTWebImportPersistsAndHotUpdates(t *testing.T) {
 	manager.RegisterExecutor(executor)
 	tasks := newChatGPTWebMutationTaskManager()
 	handler := &Handler{
-		cfg:                     &config.Config{},
-		configFilePath:          writeTestConfigFile(t),
+		settings:                configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)},
 		authManager:             manager,
 		chatGPTWebMutationTasks: tasks,
 	}
@@ -56,7 +55,7 @@ func TestPatchChatGPTWebImportPersistsAndHotUpdates(t *testing.T) {
 	if recorder.Code != http.StatusOK || recorder.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("PATCH status = %d cache-control = %q body = %s", recorder.Code, recorder.Header().Get("Cache-Control"), recorder.Body.String())
 	}
-	resolved := handler.cfg.ChatGPTWeb.Import.Resolved()
+	resolved := handler.settings.draft.ChatGPTWeb.Import.Resolved()
 	if resolved.Workers != 7 || !resolved.ValidateModelsAfterUpload || resolved.RefreshAccountInfoAfterUpload {
 		t.Fatalf("in-memory config = %+v", resolved)
 	}
@@ -69,7 +68,7 @@ func TestPatchChatGPTWebImportPersistsAndHotUpdates(t *testing.T) {
 	if updates != 1 {
 		t.Fatalf("runtime updates = %d, want 1", updates)
 	}
-	persisted, errLoad := config.LoadConfig(handler.configFilePath)
+	persisted, errLoad := config.LoadConfig(handler.settings.path)
 	if errLoad != nil {
 		t.Fatal(errLoad)
 	}
@@ -90,7 +89,7 @@ func TestPutChatGPTWebImportStrictValidation(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			handler := &Handler{cfg: &config.Config{}, configFilePath: writeTestConfigFile(t)}
+			handler := &Handler{settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)}}
 			ctx, recorder := newChatGPTWebImportConfigRequest(http.MethodPut, test.body)
 			handler.PutChatGPTWebImport(ctx)
 			if recorder.Code != http.StatusBadRequest {
@@ -119,10 +118,9 @@ func TestPatchChatGPTWebImportPersistenceFailureRollsBack(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
 	manager.RegisterExecutor(executor)
 	handler := &Handler{
-		cfg: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{Import: config.ChatGPTWebImportConfig{
+		settings: configurationStore{draft: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{Import: config.ChatGPTWebImportConfig{
 			Workers: &workers,
-		}}},
-		configFilePath:          t.TempDir() + "/missing/config.yaml",
+		}}}, path: t.TempDir() + "/missing/config.yaml"},
 		authManager:             manager,
 		chatGPTWebMutationTasks: tasks,
 	}
@@ -133,7 +131,7 @@ func TestPatchChatGPTWebImportPersistenceFailureRollsBack(t *testing.T) {
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("PATCH status = %d body = %s", recorder.Code, recorder.Body.String())
 	}
-	if got := handler.cfg.ChatGPTWeb.Import.Resolved().Workers; got != workers {
+	if got := handler.settings.draft.ChatGPTWeb.Import.Resolved().Workers; got != workers {
 		t.Fatalf("rolled-back workers = %d, want %d", got, workers)
 	}
 	if got := tasks.importRuntimeSnapshot().WorkerLimit; got != workers {

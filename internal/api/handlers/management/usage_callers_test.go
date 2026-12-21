@@ -97,7 +97,7 @@ func TestUsageCallerFacetsRetainedRangeAndSearch(t *testing.T) {
 		idle    = "fixture-no-requests-0000"
 	)
 	h := &Handler{usageStats: usage.NewRequestStatistics()}
-	h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{
+	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 		APIKeys: []string{first, second, unnamed, idle},
 		APIKeyGroups: []config.APIKeyGroup{
 			{APIKey: first, Name: "研发 Team"},
@@ -170,7 +170,7 @@ func TestUsageCallerFacetsNumberOnlyCollisions(t *testing.T) {
 		idle    = "fixture-idle-9012"
 	)
 	h := &Handler{usageStats: usage.NewRequestStatistics()}
-	h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{
+	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 		APIKeys:      []string{current, named, idle},
 		APIKeyGroups: []config.APIKeyGroup{{APIKey: named, Name: "Named"}},
 	}})
@@ -208,7 +208,7 @@ func TestUsageCallerFacetsRedactNotesAndRefreshSnapshot(t *testing.T) {
 		h.usageStats.Record(t.Context(), coreusage.Record{APIKey: api, Model: "fixture"})
 	}
 	store := func(name string) {
-		h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{
+		h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 			APIKeys:      []string{first, other},
 			APIKeyGroups: []config.APIKeyGroup{{APIKey: first, Name: name}, {APIKey: other, Name: "Zulu"}},
 		}})
@@ -246,7 +246,7 @@ func TestUsageCallerNoteWithUpstreamKey(t *testing.T) {
 		{"long", strings.Repeat("甲", config.MaxAPIKeyNameLength-utf8.RuneCountInString(key)) + key},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{
+			h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 				APIKeys:      []string{caller},
 				APIKeyGroups: []config.APIKeyGroup{{APIKey: caller, Name: tc.note}},
 			}})
@@ -308,7 +308,7 @@ func TestUsageCallerNoteFollowsUpstreamRotation(t *testing.T) {
 func TestUsageCallerFacetsRedactRetiredKeyOutsideSelectedRange(t *testing.T) {
 	const current, retired = "fixture-current-Q234", "fixture-retired-K123"
 	h := &Handler{usageStats: usage.NewRequestStatistics()}
-	h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{
+	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 		APIKeys:      []string{current},
 		APIKeyGroups: []config.APIKeyGroup{{APIKey: current, Name: "Team " + retired}},
 	}})
@@ -324,7 +324,7 @@ func TestUsageCallerFacetsRedactRetiredKeyOutsideSelectedRange(t *testing.T) {
 func TestUsageCallerFacetSelectsRetiredCallerDetails(t *testing.T) {
 	const current, retired = "fixture-active-T123", "fixture-retired-T123"
 	h := &Handler{usageStats: usage.NewRequestStatistics()}
-	h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{current}}})
+	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{current}}})
 	for _, api := range []string{current, retired} {
 		h.usageStats.Record(t.Context(), coreusage.Record{APIKey: api, Source: api, Model: "fixture"})
 	}
@@ -395,7 +395,7 @@ func TestUsageCallerSnapshotAfterHistoryClear(t *testing.T) {
 func TestUsageCallerFilterDoesNotIncludeSameNamedProvider(t *testing.T) {
 	const name = "codex"
 	h := &Handler{usageStats: usage.NewRequestStatistics()}
-	h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{
+	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 		APIKeys:      []string{name},
 		APIKeyGroups: []config.APIKeyGroup{{APIKey: name, Name: "Orbit group"}},
 	}})
@@ -425,7 +425,7 @@ func TestUsageCallerNoteRedactionSurvivesEviction(t *testing.T) {
 	const note = "Team " + past + " / " + auxiliary
 	h := &Handler{usageStats: usage.NewRequestStatistics()}
 	// A shorter configured prefix must not leave the end of the retired key in a note.
-	h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{
+	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 		APIKeys:      []string{active, "fixture-past"},
 		APIKeyGroups: []config.APIKeyGroup{{APIKey: active, Name: note}},
 	}})
@@ -491,7 +491,7 @@ func TestUsageCallerNoteRedactionSurvivesEviction(t *testing.T) {
 func TestUsageCallerLegacyRoutesRequireConfiguredKey(t *testing.T) {
 	const route, configured, grouped, ordinary = "POST /v1/responses", "GET /v1/configured", "POST /v1/grouped", "POST not-a-path"
 	h := &Handler{usageStats: usage.NewRequestStatistics()}
-	h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{
+	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 		APIKeys:      []string{configured},
 		APIKeyGroups: []config.APIKeyGroup{{APIKey: grouped, Name: "group"}},
 	}})

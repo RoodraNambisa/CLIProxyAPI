@@ -62,7 +62,7 @@ func TestRefreshAuthFilesRedactedIdentity(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			h := &Handler{authManager: m, cfg: &config.Config{AuthDir: t.TempDir()}}
+			h := &Handler{authManager: m, settings: configurationStore{draft: &config.Config{AuthDir: t.TempDir()}}}
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
 			c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/auth-files/refresh", strings.NewReader(tc.body))

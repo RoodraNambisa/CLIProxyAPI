@@ -68,7 +68,7 @@ type searchFacetPage struct {
 
 func newDetailSearchHandler() *Handler {
 	h := &Handler{usageStats: usage.NewRequestStatistics()}
-	h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{
+	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{
 		APIKeys: []string{searchCaller, searchOther},
 		APIKeyGroups: []config.APIKeyGroup{
 			{APIKey: searchCaller, Name: searchNote},
@@ -483,7 +483,7 @@ func TestUsageDetailSearchUnregisteredSourceNeedsEvidence(t *testing.T) {
 func TestUsageDetailSearchConfiguredKeyNeverBecomesARoute(t *testing.T) {
 	const key = "POST /v1/private-fixture"
 	h := newDetailSearchHandler()
-	h.configSnapshot.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{key}}})
+	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{key}}})
 	h.usageStats.Record(t.Context(), coreusage.Record{APIKey: key, Model: "fixture", RequestID: "raw"})
 	getSearchDetails(t, h, "request_path=private-fixture", "").checkRows(t, 0)
 	getSearchDetails(t, h, "", "private-fixture").checkRows(t, 0)

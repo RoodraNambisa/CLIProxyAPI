@@ -39,15 +39,15 @@ func (h *Handler) PutAPIKeys(c *gin.Context) {
 		return
 	}
 
-	h.mu.Lock()
-	groups, errNormalize := config.PruneAPIKeyGroups(h.cfg.APIKeyGroups, keys)
+	h.settings.mu.Lock()
+	groups, errNormalize := config.PruneAPIKeyGroups(h.settings.draft.APIKeyGroups, keys)
 	if errNormalize != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
 		return
 	}
 	h.persistAPIKeyAccessLocked(c, keys, groups)
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 }
 
 // PatchAPIKeys updates one client API key and migrates its provider group mapping.
@@ -63,9 +63,9 @@ func (h *Handler) PatchAPIKeys(c *gin.Context) {
 		return
 	}
 
-	h.mu.Lock()
-	keys := append([]string(nil), h.cfg.APIKeys...)
-	groups := cloneAPIKeyGroups(h.cfg.APIKeyGroups)
+	h.settings.mu.Lock()
+	keys := append([]string(nil), h.settings.draft.APIKeys...)
+	groups := cloneAPIKeyGroups(h.settings.draft.APIKeyGroups)
 	oldKey := ""
 	newKey := ""
 	replacementIndex := -1
@@ -78,7 +78,7 @@ func (h *Handler) PatchAPIKeys(c *gin.Context) {
 		lookupKey := strings.TrimSpace(*body.Old)
 		newKey = strings.TrimSpace(*body.New)
 		if lookupKey == "" || newKey == "" {
-			h.mu.Unlock()
+			h.settings.mu.Unlock()
 			c.JSON(http.StatusBadRequest, gin.H{"error": "api key cannot be empty"})
 			return
 		}
@@ -91,22 +91,22 @@ func (h *Handler) PatchAPIKeys(c *gin.Context) {
 			break
 		}
 		if replacementIndex == -1 {
-			h.mu.Unlock()
+			h.settings.mu.Unlock()
 			c.JSON(http.StatusNotFound, gin.H{"error": "api key not found"})
 			return
 		}
 	default:
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": "missing fields"})
 		return
 	}
 	if newKey == "" {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": "api key cannot be empty"})
 		return
 	}
 	if containsAPIKeyExcept(keys, newKey, replacementIndex) {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": "api key already exists"})
 		return
 	}
@@ -119,25 +119,25 @@ func (h *Handler) PatchAPIKeys(c *gin.Context) {
 			groups, errMigrate = migrateAPIKeyGroup(groups, oldKey, newKey)
 		}
 		if errMigrate != nil {
-			h.mu.Unlock()
+			h.settings.mu.Unlock()
 			c.JSON(http.StatusConflict, gin.H{"error": "api key group already exists for the replacement key"})
 			return
 		}
 	}
 	groups, errNormalize := config.PruneAPIKeyGroups(groups, keys)
 	if errNormalize != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
 		return
 	}
 	h.persistAPIKeyAccessLocked(c, keys, groups)
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 }
 
 // DeleteAPIKeys removes client API keys and their orphaned provider group mappings.
 func (h *Handler) DeleteAPIKeys(c *gin.Context) {
-	h.mu.Lock()
-	keys := append([]string(nil), h.cfg.APIKeys...)
+	h.settings.mu.Lock()
+	keys := append([]string(nil), h.settings.draft.APIKeys...)
 	deleted := false
 	if indexText := c.Query("index"); indexText != "" {
 		if index, errIndex := strconv.Atoi(indexText); errIndex == nil && index >= 0 && index < len(keys) {
@@ -159,18 +159,18 @@ func (h *Handler) DeleteAPIKeys(c *gin.Context) {
 		}
 	}
 	if !deleted {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": "missing index or value"})
 		return
 	}
-	groups, errNormalize := config.PruneAPIKeyGroups(h.cfg.APIKeyGroups, keys)
+	groups, errNormalize := config.PruneAPIKeyGroups(h.settings.draft.APIKeyGroups, keys)
 	if errNormalize != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
 		return
 	}
 	h.persistAPIKeyAccessLocked(c, keys, groups)
-	h.mu.Unlock()
+	h.settings.mu.Unlock()
 }
 
 // GetAPIKeyGroups returns access restrictions and known credential priorities.
@@ -198,15 +198,15 @@ func (h *Handler) PutAPIKeyGroups(c *gin.Context) {
 	if !ok {
 		return
 	}
-	h.mu.Lock()
-	normalized, errNormalize := config.NormalizeAPIKeyGroups(groups, h.cfg.APIKeys)
+	h.settings.mu.Lock()
+	normalized, errNormalize := config.NormalizeAPIKeyGroups(groups, h.settings.draft.APIKeys)
 	if errNormalize != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
 		return
 	}
-	h.persistAPIKeyAccessLocked(c, h.cfg.APIKeys, normalized)
-	h.mu.Unlock()
+	h.persistAPIKeyAccessLocked(c, h.settings.draft.APIKeys, normalized)
+	h.settings.mu.Unlock()
 }
 
 // PatchAPIKeyGroups updates only the supplied access restriction fields.
@@ -231,15 +231,15 @@ func (h *Handler) PatchAPIKeyGroups(c *gin.Context) {
 		return
 	}
 
-	h.mu.Lock()
+	h.settings.mu.Lock()
 	key := strings.TrimSpace(patch.APIKey)
-	if !containsAPIKey(h.cfg.APIKeys, key) {
-		h.mu.Unlock()
+	if !containsAPIKey(h.settings.draft.APIKeys, key) {
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusNotFound, gin.H{"error": "api key not found"})
 		return
 	}
 	group := config.APIKeyGroup{APIKey: key}
-	for _, existing := range cloneAPIKeyGroups(h.cfg.APIKeyGroups) {
+	for _, existing := range cloneAPIKeyGroups(h.settings.draft.APIKeyGroups) {
 		if strings.TrimSpace(existing.APIKey) == key {
 			group = existing
 			break
@@ -257,7 +257,7 @@ func (h *Handler) PatchAPIKeyGroups(c *gin.Context) {
 	if patch.Name != nil {
 		group.Name = ""
 		if err := json.Unmarshal(patch.Name, &group.Name); err != nil {
-			h.mu.Unlock()
+			h.settings.mu.Unlock()
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid API key name"})
 			return
 		}
@@ -290,24 +290,24 @@ func (h *Handler) PatchAPIKeyGroups(c *gin.Context) {
 	} {
 		if field.raw != nil {
 			if err := json.Unmarshal(field.raw, field.target); err != nil {
-				h.mu.Unlock()
+				h.settings.mu.Unlock()
 				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid API key restriction: " + err.Error()})
 				return
 			}
 		}
 	}
-	normalized, errNormalize := config.NormalizeAPIKeyGroups([]config.APIKeyGroup{group}, h.cfg.APIKeys)
+	normalized, errNormalize := config.NormalizeAPIKeyGroups([]config.APIKeyGroup{group}, h.settings.draft.APIKeys)
 	if errNormalize != nil {
-		h.mu.Unlock()
+		h.settings.mu.Unlock()
 		c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
 		return
 	}
-	groups := deleteAPIKeyGroup(h.cfg.APIKeyGroups, key)
+	groups := deleteAPIKeyGroup(h.settings.draft.APIKeyGroups, key)
 	if len(normalized) > 0 {
 		groups = append(groups, normalized[0])
 	}
-	h.persistAPIKeyAccessLocked(c, h.cfg.APIKeys, groups)
-	h.mu.Unlock()
+	h.persistAPIKeyAccessLocked(c, h.settings.draft.APIKeys, groups)
+	h.settings.mu.Unlock()
 }
 
 // DeleteAPIKeyGroups clears one client API key's access restrictions.
@@ -317,21 +317,21 @@ func (h *Handler) DeleteAPIKeyGroups(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "api-key is required"})
 		return
 	}
-	h.mu.Lock()
-	h.persistAPIKeyAccessLocked(c, h.cfg.APIKeys, deleteAPIKeyGroup(h.cfg.APIKeyGroups, key))
-	h.mu.Unlock()
+	h.settings.mu.Lock()
+	h.persistAPIKeyAccessLocked(c, h.settings.draft.APIKeys, deleteAPIKeyGroup(h.settings.draft.APIKeyGroups, key))
+	h.settings.mu.Unlock()
 }
 
 // persistAPIKeyAccessLocked prevents rejected changes from leaking into a later save.
-// The caller holds h.mu; management middleware serializes complete mutations.
+// The caller holds h.settings.mu; management middleware serializes complete mutations.
 func (h *Handler) persistAPIKeyAccessLocked(c *gin.Context, keys []string, groups []config.APIKeyGroup) {
-	previousKeys := slices.Clone(h.cfg.APIKeys)
-	previousGroups := cloneAPIKeyGroups(h.cfg.APIKeyGroups)
-	h.cfg.APIKeys = slices.Clone(keys)
-	h.cfg.APIKeyGroups = cloneAPIKeyGroups(groups)
+	previousKeys := slices.Clone(h.settings.draft.APIKeys)
+	previousGroups := cloneAPIKeyGroups(h.settings.draft.APIKeyGroups)
+	h.settings.draft.APIKeys = slices.Clone(keys)
+	h.settings.draft.APIKeyGroups = cloneAPIKeyGroups(groups)
 	if !h.persistLocked(c) {
-		h.cfg.APIKeys = previousKeys
-		h.cfg.APIKeyGroups = previousGroups
+		h.settings.draft.APIKeys = previousKeys
+		h.settings.draft.APIKeyGroups = previousGroups
 	}
 }
 

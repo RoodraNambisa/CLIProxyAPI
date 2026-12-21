@@ -39,8 +39,8 @@ func TestRequestScopedErrorCredentialPatchAndReadback(t *testing.T) {
 				name.SetString("compat")
 			}
 			entry.FieldByName("BaseURL").SetString("https://example.test")
-			h := &Handler{cfg: cfg, configFilePath: writeTestConfigFile(t)}
-			if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); err != nil {
+			h := &Handler{settings: configurationStore{draft: cfg, path: writeTestConfigFile(t)}}
+			if err := config.SaveConfigPreserveComments(h.settings.path, h.settings.draft); err != nil {
 				t.Fatal(err)
 			}
 			for _, step := range []struct {
@@ -58,7 +58,7 @@ func TestRequestScopedErrorCredentialPatchAndReadback(t *testing.T) {
 				{`{"request-scoped-errors":null}`, 0, true},
 				{`{"request-scoped-errors":[]}`, 0, true},
 			} {
-				before, err := os.ReadFile(h.configFilePath)
+				before, err := os.ReadFile(h.settings.path)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -74,11 +74,11 @@ func TestRequestScopedErrorCredentialPatchAndReadback(t *testing.T) {
 				if w.Code != want || strings.Contains(w.Body.String(), "private-pattern") {
 					t.Fatalf("patch status=%d want=%d", w.Code, want)
 				}
-				loaded, err := config.LoadConfig(h.configFilePath)
+				loaded, err := config.LoadConfig(h.settings.path)
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, current := range []*config.Config{h.cfg, loaded} {
+				for _, current := range []*config.Config{h.settings.draft, loaded} {
 					item := reflect.ValueOf(current).Elem().FieldByName(family.field).Index(0)
 					if item.FieldByName("RequestScopedErrors").Len() != step.count {
 						t.Fatal("patch lost rules, missing-field inheritance or clearing")
@@ -88,7 +88,7 @@ func TestRequestScopedErrorCredentialPatchAndReadback(t *testing.T) {
 					}
 				}
 				if !step.valid {
-					after, _ := os.ReadFile(h.configFilePath)
+					after, _ := os.ReadFile(h.settings.path)
 					if !bytes.Equal(before, after) {
 						t.Fatal("rejected rules changed disk")
 					}
@@ -106,11 +106,11 @@ func TestRequestScopedErrorCredentialPatchAndReadback(t *testing.T) {
 }
 
 func TestRequestScopedErrorInvalidReplacementDoesNotPublish(t *testing.T) {
-	h := &Handler{cfg: &config.Config{CodexKey: []config.CodexKey{{APIKey: "original", BaseURL: "https://example.test"}}}, configFilePath: writeTestConfigFile(t)}
-	if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); err != nil {
+	h := &Handler{settings: configurationStore{draft: &config.Config{CodexKey: []config.CodexKey{{APIKey: "original", BaseURL: "https://example.test"}}}, path: writeTestConfigFile(t)}}
+	if err := config.SaveConfigPreserveComments(h.settings.path, h.settings.draft); err != nil {
 		t.Fatal(err)
 	}
-	before, _ := os.ReadFile(h.configFilePath)
+	before, _ := os.ReadFile(h.settings.path)
 	calls := 0
 	h.runtimeConfigApplier = func(context.Context, *config.Config) (config.RuntimeApplyResult, error) {
 		calls++
@@ -120,8 +120,8 @@ func TestRequestScopedErrorInvalidReplacementDoesNotPublish(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPut, "/codex-api-key", strings.NewReader(`[{"api-key":"replacement","base-url":"https://example.test","request-scoped-errors":[{"status":400,"match-regexr":["["],"action":"stop"}]}]`))
 	h.PutCodexKeys(c)
-	after, _ := os.ReadFile(h.configFilePath)
-	if w.Code != http.StatusBadRequest || calls != 0 || !bytes.Equal(before, after) || h.cfg.CodexKey[0].APIKey != "original" {
+	after, _ := os.ReadFile(h.settings.path)
+	if w.Code != http.StatusBadRequest || calls != 0 || !bytes.Equal(before, after) || h.settings.draft.CodexKey[0].APIKey != "original" {
 		t.Fatal("invalid replacement persisted or published")
 	}
 }

@@ -31,7 +31,7 @@ func TestStateRulePreviewAndManualAcquisitionUseSamePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &config.Config{Codex: config.CodexConfig{StateOverride: policy}}
-	handler := &Handler{cfg: cfg, authManager: manager}
+	handler := &Handler{settings: configurationStore{draft: cfg}, authManager: manager}
 	codexstate.Default.Sync(config.CodexStateOverrideConfig{}, nil)
 	t.Cleanup(func() { codexstate.Default.Sync(config.CodexStateOverrideConfig{}, nil); codexstate.Default.Wait() })
 	body, _ := json.Marshal(map[string]any{"name": credential.Index, "model": "alias", "config": policy})
@@ -96,7 +96,7 @@ func TestStateModelOverridePreviewMatchesAcquisition(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"enabled":true,"max-retry-rounds":2,"rules":[{"id":"main","priorities":[3],"models":["sol"],"settings":{"acquisition":"manual","retry-round-interval-minutes":60},"model-overrides":[{"id":"sol","models":["sol"],"settings":{"match-model":false,"invalidate-on-model-mismatch":false,"max-retry-rounds":0}}]}]}`), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	h := &Handler{cfg: &config.Config{Codex: config.CodexConfig{StateOverride: cfg}}, authManager: m}
+	h := &Handler{settings: configurationStore{draft: &config.Config{Codex: config.CodexConfig{StateOverride: cfg}}}, authManager: m}
 	body, _ := json.Marshal(map[string]any{"name": a.ID, "model": "alias", "config": cfg})
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)

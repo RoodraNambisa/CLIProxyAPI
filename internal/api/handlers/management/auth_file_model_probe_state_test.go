@@ -63,7 +63,7 @@ func TestModelProbeCodexStateModesAndAccountModelIsolation(t *testing.T) {
 		return codexstate.Result{State: manual, Model: c.Model, Completed: true}, nil
 	})
 	codexstate.Diagnostic.Wait()
-	h := &Handler{cfg: cfg, authManager: m}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: m}
 	for _, stream := range []bool{false, true} {
 		for _, mode := range []string{"auto", "configured", "managed", "acquired", "none", "custom"} {
 			t.Run(mode+map[bool]string{false: "/http", true: "/sse"}[stream], func(t *testing.T) {

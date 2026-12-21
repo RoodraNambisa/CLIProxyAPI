@@ -938,7 +938,7 @@ func newCodexPlanRefreshTestHandler(t *testing.T, metadata map[string]any) (*Han
 func addCodexPlanRefreshTestAuth(t *testing.T, h *Handler, manager *coreauth.Manager, fileName string, metadata map[string]any) (string, string) {
 	t.Helper()
 
-	authDir := h.cfg.AuthDir
+	authDir := h.settings.draft.AuthDir
 	path := filepath.Join(authDir, fileName)
 	data, err := json.Marshal(metadata)
 	if err != nil {

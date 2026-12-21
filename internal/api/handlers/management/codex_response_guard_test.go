@@ -25,7 +25,7 @@ func TestResponseGuardPreviewWithoutManagedResources(t *testing.T) {
 	}
 	registry.GetGlobalRegistry().RegisterClient(a.ID, "codex", []*registry.ModelInfo{{ID: "sol"}})
 	defer registry.GetGlobalRegistry().UnregisterClient(a.ID)
-	h := &Handler{cfg: cfg, authManager: m}
+	h := &Handler{settings: configurationStore{draft: cfg}, authManager: m}
 	for _, length := range []int{292, 312} {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)

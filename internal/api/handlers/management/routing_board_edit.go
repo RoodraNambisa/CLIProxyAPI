@@ -86,13 +86,13 @@ func (h *Handler) ChangeRoutingCredentials(c *gin.Context) {
 }
 
 func (h *Handler) changeAPIChannelRoutes(c *gin.Context, changes []coreauth.RoutingChange, targets []*coreauth.Auth, owner routingOwner) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.settings.mu.Lock()
+	defer h.settings.mu.Unlock()
 	if h.routingBoard.generation.Load() != owner.generation {
 		routingBoardError(c, 409, "changed", "The credential manager changed.")
 		return
 	}
-	cfg, err := config.Clone(h.cfg)
+	cfg, err := config.Clone(h.settings.draft)
 	if err != nil || cfg == nil {
 		routingBoardError(c, 500, "config", "Unable to prepare configuration.")
 		return
@@ -113,10 +113,10 @@ func (h *Handler) changeAPIChannelRoutes(c *gin.Context, changes []coreauth.Rout
 		routingBoardError(c, 400, "invalid_changes", "Invalid channel routing configuration.")
 		return
 	}
-	previous := h.cfg
-	h.cfg = cfg
+	previous := h.settings.draft
+	h.settings.draft = cfg
 	if !h.persistLocked(c) {
-		h.cfg = previous
+		h.settings.draft = previous
 	}
 }
 

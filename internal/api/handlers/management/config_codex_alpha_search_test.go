@@ -18,8 +18,8 @@ import (
 func TestCodexAlphaSearchManagementSaveAndReload(t *testing.T) {
 	for _, method := range []string{http.MethodPut, http.MethodPatch} {
 		t.Run(method, func(t *testing.T) {
-			h := &Handler{cfg: &config.Config{CodexKey: []config.CodexKey{{APIKey: "fixture", BaseURL: "https://example.invalid/v1", Websockets: true}}}, configFilePath: writeTestConfigFile(t)}
-			if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); err != nil {
+			h := &Handler{settings: configurationStore{draft: &config.Config{CodexKey: []config.CodexKey{{APIKey: "fixture", BaseURL: "https://example.invalid/v1", Websockets: true}}}, path: writeTestConfigFile(t)}}
+			if err := config.SaveConfigPreserveComments(h.settings.path, h.settings.draft); err != nil {
 				t.Fatal(err)
 			}
 			calls, applied := 0, false
@@ -29,11 +29,11 @@ func TestCodexAlphaSearchManagementSaveAndReload(t *testing.T) {
 				return config.RuntimeApplyResult{Applied: true}, nil
 			}
 			for _, value := range []string{"true", "false", "true", "[]", `"true"`, "1", "null", "", "false"} {
-				before, err := os.ReadFile(h.configFilePath)
+				before, err := os.ReadFile(h.settings.path)
 				if err != nil {
 					t.Fatal(err)
 				}
-				wasEnabled, callsBefore := h.cfg.CodexKey[0].AlphaSearch, calls
+				wasEnabled, callsBefore := h.settings.draft.CodexKey[0].AlphaSearch, calls
 				field := ""
 				if value != "" {
 					field = `,"alpha-search":` + value
@@ -52,8 +52,8 @@ func TestCodexAlphaSearchManagementSaveAndReload(t *testing.T) {
 				}
 				invalid := value == "[]" || value == `"true"` || value == "1"
 				if invalid {
-					after, _ := os.ReadFile(h.configFilePath)
-					if w.Code != http.StatusBadRequest || calls != callsBefore || h.cfg.CodexKey[0].AlphaSearch != wasEnabled || !bytes.Equal(before, after) {
+					after, _ := os.ReadFile(h.settings.path)
+					if w.Code != http.StatusBadRequest || calls != callsBefore || h.settings.draft.CodexKey[0].AlphaSearch != wasEnabled || !bytes.Equal(before, after) {
 						t.Fatalf("invalid %q changed configuration", value)
 					}
 					continue
@@ -62,10 +62,10 @@ func TestCodexAlphaSearchManagementSaveAndReload(t *testing.T) {
 				if method == http.MethodPatch && (value == "null" || value == "") {
 					want = wasEnabled
 				}
-				if w.Code != http.StatusOK || calls == callsBefore || applied != want || h.cfg.CodexKey[0].AlphaSearch != want {
+				if w.Code != http.StatusOK || calls == callsBefore || applied != want || h.settings.draft.CodexKey[0].AlphaSearch != want {
 					t.Fatalf("value %q was not applied", value)
 				}
-				loaded, err := config.LoadConfig(h.configFilePath)
+				loaded, err := config.LoadConfig(h.settings.path)
 				if err != nil || len(loaded.CodexKey) != 1 || loaded.CodexKey[0].AlphaSearch != want || loaded.CodexKey[0].APIKey != "fixture" || !loaded.CodexKey[0].Websockets {
 					t.Fatalf("saved configuration lost a field: %v", err)
 				}
@@ -82,11 +82,11 @@ func TestCodexAlphaSearchManagementSaveAndReload(t *testing.T) {
 }
 
 func TestCodexAlphaSearchManagementRollsBackRejectedRuntime(t *testing.T) {
-	h := &Handler{cfg: &config.Config{CodexKey: []config.CodexKey{{APIKey: "fixture", BaseURL: "https://example.invalid/v1"}}}, configFilePath: writeTestConfigFile(t)}
-	if err := config.SaveConfigPreserveComments(h.configFilePath, h.cfg); err != nil {
+	h := &Handler{settings: configurationStore{draft: &config.Config{CodexKey: []config.CodexKey{{APIKey: "fixture", BaseURL: "https://example.invalid/v1"}}}, path: writeTestConfigFile(t)}}
+	if err := config.SaveConfigPreserveComments(h.settings.path, h.settings.draft); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadFile(h.configFilePath)
+	before, err := os.ReadFile(h.settings.path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,8 +100,8 @@ func TestCodexAlphaSearchManagementRollsBackRejectedRuntime(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPatch, "/codex-api-key", strings.NewReader(`{"index":0,"value":{"alpha-search":true}}`))
 	h.PatchCodexKey(c)
-	after, err := os.ReadFile(h.configFilePath)
-	if err != nil || w.Code != http.StatusInternalServerError || h.cfg.CodexKey[0].AlphaSearch || !bytes.Equal(before, after) {
+	after, err := os.ReadFile(h.settings.path)
+	if err != nil || w.Code != http.StatusInternalServerError || h.settings.draft.CodexKey[0].AlphaSearch || !bytes.Equal(before, after) {
 		t.Fatal("runtime rejection left the capability enabled or reported success")
 	}
 }

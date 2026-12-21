@@ -12,7 +12,7 @@ import (
 )
 
 func TestAuthImagePriorityConfigAPI(t *testing.T) {
-	h := &Handler{cfg: &config.Config{}, configFilePath: writeTestConfigFile(t)}
+	h := &Handler{settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)}}
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/auth-model-exclusions",
@@ -22,7 +22,7 @@ func TestAuthImagePriorityConfigAPI(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
-	reloaded, err := config.LoadConfig(h.configFilePath)
+	reloaded, err := config.LoadConfig(h.settings.path)
 	if err != nil {
 		t.Fatal(err)
 	}
