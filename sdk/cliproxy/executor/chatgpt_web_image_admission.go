@@ -48,16 +48,6 @@ const (
 	ImagePhaseResponseWriteOperation = "route_response_write_operation"
 )
 
-var (
-	defaultChatGPTWebImageExecutionAdmission = newImageExecutionAdmission()
-	defaultChatGPTWebImageFinalizerAdmission = newImageExecutionAdmission()
-	defaultChatGPTWebImagePollAdmission      = newConfiguredImageExecutionAdmission(64, 128)
-	defaultChatGPTWebImagePollStallBreaker   = newImagePollStallBreaker(time.Now)
-	defaultChatGPTWebImageMemoryFinalizer    = newConfiguredImageExecutionAdmission(1, 64)
-	globalImageRequestPhaseObserver          = newImageRequestPhaseObserver()
-	globalImageRequestPhaseRollingSampler    = newImageRequestPhaseRollingSampler(time.Minute, 128)
-)
-
 // ImageExecutionCapacityError reports bounded local overload before the first
 // ChatGPT Web image upstream request.
 type ImageExecutionCapacityError struct {
@@ -170,110 +160,76 @@ func newConfiguredImageExecutionAdmission(limit, queueLimit int) *imageExecution
 // ConfigureChatGPTWebImageAdmissions applies the current process-wide policy.
 // Existing holders remain valid when a limit is lowered.
 func ConfigureChatGPTWebImageAdmissions(maxInFlight, queueLimit, maxFinalizers int) {
-	defaultChatGPTWebImageExecutionAdmission.configure(maxInFlight, queueLimit)
-	activeExecution := defaultChatGPTWebImageExecutionAdmission.snapshot().Active
-	finalizerQueueLimit := max(maxInFlight, activeExecution)
-	defaultChatGPTWebImageFinalizerAdmission.configure(maxFinalizers, finalizerQueueLimit)
+	defaultImageAdmissions.Configure(maxInFlight, queueLimit, maxFinalizers)
 }
 
 // ConfigureChatGPTWebImageRuntimeAdmissions applies hot-reloadable limits to
 // poll HTTP requests and memory-heavy finalization. Existing holders survive a
 // shrink; new grants resume after active work falls below the new limit.
 func ConfigureChatGPTWebImageRuntimeAdmissions(maxInFlight, pollConcurrency, memoryFinalizerConcurrency int) {
-	activeExecution := defaultChatGPTWebImageExecutionAdmission.snapshot().Active
-	queueLimit := max(maxInFlight, activeExecution)
-	pollQueueLimit := queueLimit
-	if queueLimit <= int(^uint(0)>>1)/2 {
-		pollQueueLimit = queueLimit * 2
-	} else {
-		pollQueueLimit = int(^uint(0) >> 1)
-	}
-	defaultChatGPTWebImagePollAdmission.configure(pollConcurrency, pollQueueLimit)
-	defaultChatGPTWebImageMemoryFinalizer.configure(memoryFinalizerConcurrency, queueLimit)
+	defaultImageAdmissions.ConfigureRuntime(maxInFlight, pollConcurrency, memoryFinalizerConcurrency)
 }
 
 // ConfigureChatGPTWebImagePollStallBreaker applies the current process-wide
 // transport stagnation policy without changing in-flight requests.
 func ConfigureChatGPTWebImagePollStallBreaker(enabled bool, stallDuration time.Duration) {
-	defaultChatGPTWebImagePollStallBreaker.configure(enabled, stallDuration)
+	defaultImageAdmissions.ConfigurePollBreaker(enabled, stallDuration)
 }
 
 // AcquireChatGPTWebImageExecution bounds the complete selected Web image
 // attempt, including sleeping task polls.
 func AcquireChatGPTWebImageExecution(ctx context.Context, wait time.Duration) (func(), error) {
-	if defaultChatGPTWebImagePollStallBreaker.reject(defaultChatGPTWebImagePollAdmission.snapshot()) {
-		return nil, &ImagePollStallError{}
-	}
-	release, err := defaultChatGPTWebImageExecutionAdmission.acquire(ctx, wait)
-	if err != nil {
-		return nil, err
-	}
-	if defaultChatGPTWebImagePollStallBreaker.reject(defaultChatGPTWebImagePollAdmission.snapshot()) {
-		release()
-		return nil, &ImagePollStallError{}
-	}
-	return release, nil
+	return defaultImageAdmissions.AcquireExecution(ctx, wait)
 }
 
 // AcquireChatGPTWebImageFinalizer bounds settled tasks admitted to finalizer
 // staging. It waits only for request cancellation and never adds an upstream timeout.
 func AcquireChatGPTWebImageFinalizer(ctx context.Context) (func(), error) {
-	return defaultChatGPTWebImageFinalizerAdmission.acquire(ctx, -1)
+	return defaultImageAdmissions.AcquireFinalizer(ctx)
 }
 
 // AcquireChatGPTWebImagePoll bounds one actual poll HTTP exchange. Sleeping
 // intervals between polls do not retain this admission.
 func AcquireChatGPTWebImagePoll(ctx context.Context) (func(), error) {
-	release, err := defaultChatGPTWebImagePollAdmission.acquire(ctx, -1)
-	if err != nil {
-		return nil, err
-	}
-	defaultChatGPTWebImagePollStallBreaker.observeAdmission(defaultChatGPTWebImagePollAdmission.snapshot())
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			release()
-			defaultChatGPTWebImagePollStallBreaker.observeAdmission(defaultChatGPTWebImagePollAdmission.snapshot())
-		})
-	}, nil
+	return defaultImageAdmissions.AcquirePoll(ctx)
 }
 
 // ObserveChatGPTWebImagePollCompletion records one completed poll exchange.
 // Canceled exchanges release capacity but do not prove that upstream transport
 // progress has resumed.
 func ObserveChatGPTWebImagePollCompletion(canceled bool) {
-	defaultChatGPTWebImagePollStallBreaker.observeCompletion(canceled, defaultChatGPTWebImagePollAdmission.snapshot())
+	defaultImageAdmissions.ObservePollCompletion(canceled)
 }
 
 // AcquireChatGPTWebImageMemoryFinalizer bounds disk-spooled download, decode,
 // encode, and response materialization work.
 func AcquireChatGPTWebImageMemoryFinalizer(ctx context.Context) (func(), error) {
-	return defaultChatGPTWebImageMemoryFinalizer.acquire(ctx, -1)
+	return defaultImageAdmissions.AcquireMemoryFinalizer(ctx)
 }
 
 // ChatGPTWebImageExecutionAdmissionSnapshot returns process-wide lifecycle metrics.
 func ChatGPTWebImageExecutionAdmissionSnapshot() ImageExecutionAdmissionSnapshot {
-	return defaultChatGPTWebImageExecutionAdmission.snapshot()
+	return defaultImageAdmissions.ExecutionSnapshot()
 }
 
 // ChatGPTWebImageFinalizerAdmissionSnapshot returns process-wide finalizer metrics.
 func ChatGPTWebImageFinalizerAdmissionSnapshot() ImageExecutionAdmissionSnapshot {
-	return defaultChatGPTWebImageFinalizerAdmission.snapshot()
+	return defaultImageAdmissions.FinalizerSnapshot()
 }
 
 // ChatGPTWebImagePollAdmissionSnapshot returns actual poll HTTP concurrency metrics.
 func ChatGPTWebImagePollAdmissionSnapshot() ImageExecutionAdmissionSnapshot {
-	return defaultChatGPTWebImagePollAdmission.snapshot()
+	return defaultImageAdmissions.PollSnapshot()
 }
 
 // ChatGPTWebImagePollStallBreakerSnapshot returns process-wide breaker metrics.
 func ChatGPTWebImagePollStallBreakerSnapshot() ImagePollStallBreakerSnapshot {
-	return defaultChatGPTWebImagePollStallBreaker.snapshot(defaultChatGPTWebImagePollAdmission.snapshot())
+	return defaultImageAdmissions.PollBreakerSnapshot()
 }
 
 // ChatGPTWebImageMemoryFinalizerAdmissionSnapshot returns memory-heavy finalizer metrics.
 func ChatGPTWebImageMemoryFinalizerAdmissionSnapshot() ImageExecutionAdmissionSnapshot {
-	return defaultChatGPTWebImageMemoryFinalizer.snapshot()
+	return defaultImageAdmissions.MemoryFinalizerSnapshot()
 }
 
 func (admission *imageExecutionAdmission) configure(limit, queueLimit int) {
@@ -488,7 +444,7 @@ type requestPhaseObserverContextKey struct{}
 
 // GlobalImageRequestPhaseObserver returns the process-wide safe phase observer.
 func GlobalImageRequestPhaseObserver() RequestPhaseObserver {
-	return globalImageRequestPhaseObserver
+	return defaultImageAdmissions.PhaseObserver()
 }
 
 // WithRequestPhaseObserver attaches an observer without exposing request data.
@@ -655,28 +611,13 @@ func (observer *imageRequestPhaseObserver) ObserveRequestPhase(name string, dura
 // ImageRequestPhaseSnapshot returns fixed-name aggregate metrics for the
 // all-provider handler phases and ChatGPT Web executor phases.
 func ImageRequestPhaseSnapshot() map[string]ImageRequestPhaseMetricSnapshot {
-	snapshot := make(map[string]ImageRequestPhaseMetricSnapshot, len(globalImageRequestPhaseObserver.metrics))
-	for name, metric := range globalImageRequestPhaseObserver.metrics {
-		value := ImageRequestPhaseMetricSnapshot{
-			Count:                   metric.count.Load(),
-			TotalNanos:              metric.totalNanos.Load(),
-			MaxNanos:                metric.maxNanos.Load(),
-			UpTo1Millisecond:        metric.buckets[0].Load(),
-			Over1To10Milliseconds:   metric.buckets[1].Load(),
-			Over10To100Milliseconds: metric.buckets[2].Load(),
-			Over100MillisecondsTo1S: metric.buckets[3].Load(),
-			Over1To10Seconds:        metric.buckets[4].Load(),
-			Over10Seconds:           metric.buckets[5].Load(),
-		}
-		snapshot[name] = value
-	}
-	return snapshot
+	return defaultImageAdmissions.PhaseSnapshot()
 }
 
 // ImageRequestPhaseRollingWindowSnapshot samples cumulative counters on demand.
 // Request hot paths remain lock-free; the management poll owns the small history.
 func ImageRequestPhaseRollingWindowSnapshot() ImageRequestPhaseRollingSnapshot {
-	return globalImageRequestPhaseRollingSampler.observe(time.Now(), ImageRequestPhaseSnapshot())
+	return defaultImageAdmissions.RollingPhaseSnapshot()
 }
 
 func newImageRequestPhaseRollingSampler(window time.Duration, maxSamples int) *imageRequestPhaseRollingSampler {

@@ -102,7 +102,7 @@ func TestChatGPTWebRuntimeAdmissionsHotResizeWithoutRevokingHolders(t *testing.T
 			err     error
 		}{release: release, err: errAcquire}
 	}()
-	waitForImageAdmissionSnapshot(t, defaultChatGPTWebImagePollAdmission, func(snapshot ImageExecutionAdmissionSnapshot) bool {
+	waitForImageAdmissionSnapshot(t, defaultImageAdmissions.poll, func(snapshot ImageExecutionAdmissionSnapshot) bool {
 		return snapshot.Queued == 1
 	})
 	releasePollA()
@@ -383,7 +383,7 @@ func TestChatGPTWebFinalizerWaitsWhenExecutionQueueDisabled(t *testing.T) {
 			err     error
 		}{release: release, err: errAcquire}
 	}()
-	waitForImageAdmissionSnapshot(t, defaultChatGPTWebImageFinalizerAdmission, func(snapshot ImageExecutionAdmissionSnapshot) bool {
+	waitForImageAdmissionSnapshot(t, defaultImageAdmissions.finalizer, func(snapshot ImageExecutionAdmissionSnapshot) bool {
 		return snapshot.Active == 1 && snapshot.Queued == 1 && snapshot.QueueLimit == 2
 	})
 	first()
