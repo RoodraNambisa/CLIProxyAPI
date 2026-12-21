@@ -38,12 +38,11 @@ func TestXAIReasoningReplayCacheStoresClonesAndExpires(t *testing.T) {
 		t.Fatal("cached item was not cloned")
 	}
 
-	key := xaiReasoningReplayCacheKey("grok-4", "session-1")
-	xaiReasoningReplayMu.Lock()
-	entry := xaiReasoningReplayEntries[key]
-	entry.Timestamp = time.Now().Add(-XAIReasoningReplayCacheTTL - time.Second)
-	xaiReasoningReplayEntries[key] = entry
-	xaiReasoningReplayMu.Unlock()
+	key := sessionKeyFor("grok-4", "session-1")
+	window := standalone.xai
+	window.mu.Lock()
+	window.entries[key].Value.(*replayItem[[][]byte]).used = time.Now().Add(-XAIReasoningReplayCacheTTL - time.Second)
+	window.mu.Unlock()
 	if _, ok = GetXAIReasoningReplayItem("grok-4", "session-1"); ok {
 		t.Fatal("expired replay entry remained available")
 	}
@@ -53,25 +52,15 @@ func TestXAIReasoningReplayCacheEvictsOldestAtCapacity(t *testing.T) {
 	ClearXAIReasoningReplayCache()
 	t.Cleanup(ClearXAIReasoningReplayCache)
 
-	now := time.Now()
-	xaiReasoningReplayMu.Lock()
-	for i := 0; i < XAIReasoningReplayCacheMaxEntries; i++ {
-		key := fmt.Sprintf("entry-%05d", i)
-		item := []byte(`{"type":"function_call","call_id":"c","name":"f","arguments":"{}"}`)
-		xaiReasoningReplayEntries[key] = xaiReasoningReplayEntry{
-			Items:     [][]byte{item},
-			Timestamp: now.Add(time.Duration(i) * time.Nanosecond),
-			Size:      int64(len(item)),
-		}
-		xaiReasoningReplayBytes += int64(len(item))
+	window := standalone.xai
+	for i := range XAIReasoningReplayCacheMaxEntries + 1 {
+		window.store(sessionKeyFor("m", fmt.Sprint(i)), [][]byte{{1}}, 1)
 	}
-	xaiReasoningReplayEntries["newest"] = xaiReasoningReplayEntry{Timestamp: now.Add(time.Hour), Size: 1}
-	xaiReasoningReplayBytes++
-	evictOldestXAIReasoningReplayEntriesLocked(len(xaiReasoningReplayEntries) - XAIReasoningReplayCacheMaxEntries)
-	_, oldestExists := xaiReasoningReplayEntries["entry-00000"]
-	_, newestExists := xaiReasoningReplayEntries["newest"]
-	size := len(xaiReasoningReplayEntries)
-	xaiReasoningReplayMu.Unlock()
+	_, oldestExists := window.load(sessionKeyFor("m", "0"))
+	_, newestExists := window.load(sessionKeyFor("m", fmt.Sprint(XAIReasoningReplayCacheMaxEntries)))
+	window.mu.Lock()
+	size := len(window.entries)
+	window.mu.Unlock()
 
 	if oldestExists || !newestExists || size != XAIReasoningReplayCacheMaxEntries {
 		t.Fatalf("eviction oldest=%v newest=%v size=%d", oldestExists, newestExists, size)
@@ -100,16 +89,15 @@ func TestXAIReasoningReplayCacheEnforcesTotalBytes(t *testing.T) {
 	ClearXAIReasoningReplayCache()
 	t.Cleanup(ClearXAIReasoningReplayCache)
 
-	now := time.Now()
-	xaiReasoningReplayMu.Lock()
-	xaiReasoningReplayEntries["oldest"] = xaiReasoningReplayEntry{Timestamp: now, Size: XAIReasoningReplayCacheMaxTotalBytes}
-	xaiReasoningReplayEntries["newest"] = xaiReasoningReplayEntry{Timestamp: now.Add(time.Second), Size: 1}
-	xaiReasoningReplayBytes = XAIReasoningReplayCacheMaxTotalBytes + 1
-	enforceXAIReasoningReplayLimitsLocked()
-	_, oldestExists := xaiReasoningReplayEntries["oldest"]
-	_, newestExists := xaiReasoningReplayEntries["newest"]
-	totalBytes := xaiReasoningReplayBytes
-	xaiReasoningReplayMu.Unlock()
+	window := standalone.xai
+	oldest, newest := sessionKeyFor("m", "old"), sessionKeyFor("m", "new")
+	window.store(oldest, [][]byte{{1}}, XAIReasoningReplayCacheMaxTotalBytes)
+	window.store(newest, [][]byte{{2}}, 1)
+	_, oldestExists := window.load(oldest)
+	_, newestExists := window.load(newest)
+	window.mu.Lock()
+	totalBytes := window.bytes
+	window.mu.Unlock()
 
 	if oldestExists || !newestExists || totalBytes != 1 {
 		t.Fatalf("total limit oldest=%v newest=%v bytes=%d", oldestExists, newestExists, totalBytes)

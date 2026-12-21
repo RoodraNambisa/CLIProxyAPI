@@ -24,12 +24,11 @@ func TestAntigravityReasoningReplayCacheStoresClonesAndExpires(t *testing.T) {
 		t.Fatal("cache returned mutable internal storage")
 	}
 
-	key := antigravityReasoningReplayCacheKey("gemini-3-flash", "session-1")
-	antigravityReasoningReplayMu.Lock()
-	entry := antigravityReasoningReplayEntries[key]
-	entry.Timestamp = time.Now().Add(-AntigravityReasoningReplayCacheTTL - time.Second)
-	antigravityReasoningReplayEntries[key] = entry
-	antigravityReasoningReplayMu.Unlock()
+	key := sessionKeyFor("gemini-3-flash", "session-1")
+	window := standalone.antigravity
+	window.mu.Lock()
+	window.entries[key].Value.(*replayItem[[][]byte]).used = time.Now().Add(-AntigravityReasoningReplayCacheTTL - time.Second)
+	window.mu.Unlock()
 	if _, ok = GetAntigravityReasoningReplayItem("gemini-3-flash", "session-1"); ok {
 		t.Fatal("expired replay entry remained available")
 	}
@@ -58,16 +57,15 @@ func TestAntigravityReasoningReplayCacheEnforcesTotalBytes(t *testing.T) {
 	ClearAntigravityReasoningReplayCache()
 	t.Cleanup(ClearAntigravityReasoningReplayCache)
 
-	now := time.Now()
-	antigravityReasoningReplayMu.Lock()
-	antigravityReasoningReplayEntries["oldest"] = antigravityReasoningReplayEntry{Timestamp: now, Size: AntigravityReasoningReplayCacheMaxTotalBytes}
-	antigravityReasoningReplayEntries["newest"] = antigravityReasoningReplayEntry{Timestamp: now.Add(time.Second), Size: 1}
-	antigravityReasoningReplayBytes = AntigravityReasoningReplayCacheMaxTotalBytes + 1
-	enforceAntigravityReasoningReplayLimitsLocked()
-	_, oldestExists := antigravityReasoningReplayEntries["oldest"]
-	_, newestExists := antigravityReasoningReplayEntries["newest"]
-	totalBytes := antigravityReasoningReplayBytes
-	antigravityReasoningReplayMu.Unlock()
+	window := standalone.antigravity
+	oldest, newest := sessionKeyFor("m", "old"), sessionKeyFor("m", "new")
+	window.store(oldest, [][]byte{{1}}, AntigravityReasoningReplayCacheMaxTotalBytes)
+	window.store(newest, [][]byte{{2}}, 1)
+	_, oldestExists := window.load(oldest)
+	_, newestExists := window.load(newest)
+	window.mu.Lock()
+	totalBytes := window.bytes
+	window.mu.Unlock()
 
 	if oldestExists || !newestExists || totalBytes != 1 {
 		t.Fatalf("limit enforcement: oldest=%v newest=%v bytes=%d", oldestExists, newestExists, totalBytes)

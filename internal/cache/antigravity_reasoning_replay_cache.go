@@ -2,9 +2,7 @@ package cache
 
 import (
 	"context"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/tidwall/gjson"
@@ -16,7 +14,7 @@ const (
 	// items stay in process memory.
 	AntigravityReasoningReplayCacheTTL = 1 * time.Hour
 
-	// AntigravityReasoningReplayCacheMaxEntries bounds process memory for replay
+	// AntigravityReasoningReplayCacheMaxEntries bounds per-service payload memory for replay
 	// continuity. Oldest entries are evicted first.
 	AntigravityReasoningReplayCacheMaxEntries = 10240
 
@@ -24,18 +22,6 @@ const (
 	AntigravityReasoningReplayCacheMaxTotalBytes = 256 << 20
 
 	minAntigravityThoughtSignatureReplayLen = 16
-)
-
-type antigravityReasoningReplayEntry struct {
-	Items     [][]byte
-	Timestamp time.Time
-	Size      int64
-}
-
-var (
-	antigravityReasoningReplayMu      sync.Mutex
-	antigravityReasoningReplayEntries = make(map[string]antigravityReasoningReplayEntry)
-	antigravityReasoningReplayBytes   int64
 )
 
 // CacheAntigravityReasoningReplayItem stores one Antigravity reasoning item for
@@ -51,9 +37,9 @@ func CacheAntigravityReasoningReplayItems(modelName, sessionKey string, items []
 }
 
 // CacheAntigravityReasoningReplayItemsBestEffort stores replay items for completed response paths.
-func CacheAntigravityReasoningReplayItemsBestEffort(_ context.Context, modelName, sessionKey string, items [][]byte) bool {
-	key := antigravityReasoningReplayCacheKey(modelName, sessionKey)
-	if key == "" {
+func CacheAntigravityReasoningReplayItemsBestEffort(ctx context.Context, modelName, sessionKey string, items [][]byte) bool {
+	key := sessionKeyFor(modelName, sessionKey)
+	if key.group == "" || key.scope == "" {
 		return false
 	}
 	normalized, ok := normalizeAntigravityReasoningReplayItems(items)
@@ -65,21 +51,7 @@ func CacheAntigravityReasoningReplayItemsBestEffort(_ context.Context, modelName
 		return false
 	}
 
-	cacheCleanupOnce.Do(startCacheCleanup)
-	now := time.Now()
-	antigravityReasoningReplayMu.Lock()
-	if previous, exists := antigravityReasoningReplayEntries[key]; exists {
-		antigravityReasoningReplayBytes -= previous.Size
-	}
-	antigravityReasoningReplayEntries[key] = antigravityReasoningReplayEntry{
-		Items:     normalized,
-		Timestamp: now,
-		Size:      size,
-	}
-	antigravityReasoningReplayBytes += size
-	enforceAntigravityReasoningReplayLimitsLocked()
-	antigravityReasoningReplayMu.Unlock()
-	return true
+	return FromContext(ctx).antigravity.store(key, normalized, size)
 }
 
 // GetAntigravityReasoningReplayItem retrieves a normalized reasoning replay item.
@@ -101,28 +73,15 @@ func GetAntigravityReasoningReplayItems(modelName, sessionKey string) ([][]byte,
 }
 
 // GetAntigravityReasoningReplayItemsRequired retrieves replay items for request-time paths.
-func GetAntigravityReasoningReplayItemsRequired(_ context.Context, modelName, sessionKey string) ([][]byte, bool, error) {
-	key := antigravityReasoningReplayCacheKey(modelName, sessionKey)
-	if key == "" {
+func GetAntigravityReasoningReplayItemsRequired(ctx context.Context, modelName, sessionKey string) ([][]byte, bool, error) {
+	key := sessionKeyFor(modelName, sessionKey)
+	if key.group == "" || key.scope == "" {
 		return nil, false, nil
 	}
-	cacheCleanupOnce.Do(startCacheCleanup)
-	now := time.Now()
-	antigravityReasoningReplayMu.Lock()
-	entry, ok := antigravityReasoningReplayEntries[key]
+	items, ok := FromContext(ctx).antigravity.load(key)
 	if !ok {
-		antigravityReasoningReplayMu.Unlock()
 		return nil, false, nil
 	}
-	if now.Sub(entry.Timestamp) > AntigravityReasoningReplayCacheTTL {
-		deleteAntigravityReasoningReplayEntryLocked(key)
-		antigravityReasoningReplayMu.Unlock()
-		return nil, false, nil
-	}
-	entry.Timestamp = now
-	antigravityReasoningReplayEntries[key] = entry
-	items := entry.Items
-	antigravityReasoningReplayMu.Unlock()
 	return cloneAntigravityReasoningReplayItems(items), true, nil
 }
 
@@ -135,34 +94,18 @@ func DeleteAntigravityReasoningReplayItem(modelName, sessionKey string) {
 }
 
 // DeleteAntigravityReasoningReplayItemRequired removes one replay item for request-time paths.
-func DeleteAntigravityReasoningReplayItemRequired(_ context.Context, modelName, sessionKey string) error {
-	key := antigravityReasoningReplayCacheKey(modelName, sessionKey)
-	if key == "" {
+func DeleteAntigravityReasoningReplayItemRequired(ctx context.Context, modelName, sessionKey string) error {
+	key := sessionKeyFor(modelName, sessionKey)
+	if key.group == "" || key.scope == "" {
 		return nil
 	}
-	antigravityReasoningReplayMu.Lock()
-	deleteAntigravityReasoningReplayEntryLocked(key)
-	antigravityReasoningReplayMu.Unlock()
+	FromContext(ctx).antigravity.delete(key)
 	return nil
 }
 
-// ClearAntigravityReasoningReplayCache clears all Antigravity reasoning replay state.
+// ClearAntigravityReasoningReplayCache clears standalone Antigravity reasoning replay state.
 func ClearAntigravityReasoningReplayCache() {
-	antigravityReasoningReplayMu.Lock()
-	antigravityReasoningReplayEntries = make(map[string]antigravityReasoningReplayEntry)
-	antigravityReasoningReplayBytes = 0
-	antigravityReasoningReplayMu.Unlock()
-}
-
-func antigravityReasoningReplayCacheKey(modelName, sessionKey string) string {
-	modelName = strings.TrimSpace(modelName)
-	sessionKey = strings.TrimSpace(sessionKey)
-	if modelName == "" || sessionKey == "" {
-		return ""
-	}
-	// The session key is the continuity boundary. Keep this independent from
-	// the selected Antigravity credential so auth failover can preserve replay.
-	return strings.Join([]string{"antigravity-reasoning-replay", modelName, sessionKey}, "\x00")
+	standalone.antigravity.reset(false)
 }
 
 func normalizeAntigravityReasoningReplayItems(items [][]byte) ([][]byte, bool) {
@@ -268,54 +211,4 @@ func antigravityReasoningReplayItemsSize(items [][]byte) int64 {
 		size += int64(len(item))
 	}
 	return size
-}
-
-func deleteAntigravityReasoningReplayEntryLocked(key string) {
-	entry, ok := antigravityReasoningReplayEntries[key]
-	if !ok {
-		return
-	}
-	delete(antigravityReasoningReplayEntries, key)
-	antigravityReasoningReplayBytes -= entry.Size
-	if antigravityReasoningReplayBytes < 0 {
-		antigravityReasoningReplayBytes = 0
-	}
-}
-
-func enforceAntigravityReasoningReplayLimitsLocked() {
-	if len(antigravityReasoningReplayEntries) <= AntigravityReasoningReplayCacheMaxEntries && antigravityReasoningReplayBytes <= AntigravityReasoningReplayCacheMaxTotalBytes {
-		return
-	}
-	for _, candidate := range antigravityReasoningReplayEvictionCandidatesLocked() {
-		if len(antigravityReasoningReplayEntries) <= AntigravityReasoningReplayCacheMaxEntries && antigravityReasoningReplayBytes <= AntigravityReasoningReplayCacheMaxTotalBytes {
-			break
-		}
-		deleteAntigravityReasoningReplayEntryLocked(candidate.key)
-	}
-}
-
-type antigravityReasoningReplayEvictionCandidate struct {
-	key       string
-	timestamp time.Time
-}
-
-func antigravityReasoningReplayEvictionCandidatesLocked() []antigravityReasoningReplayEvictionCandidate {
-	candidates := make([]antigravityReasoningReplayEvictionCandidate, 0, len(antigravityReasoningReplayEntries))
-	for key, entry := range antigravityReasoningReplayEntries {
-		candidates = append(candidates, antigravityReasoningReplayEvictionCandidate{key: key, timestamp: entry.Timestamp})
-	}
-	sort.Slice(candidates, func(i, j int) bool {
-		return candidates[i].timestamp.Before(candidates[j].timestamp)
-	})
-	return candidates
-}
-
-func purgeExpiredAntigravityReasoningReplayCache(now time.Time) {
-	antigravityReasoningReplayMu.Lock()
-	for key, entry := range antigravityReasoningReplayEntries {
-		if now.Sub(entry.Timestamp) > AntigravityReasoningReplayCacheTTL {
-			deleteAntigravityReasoningReplayEntryLocked(key)
-		}
-	}
-	antigravityReasoningReplayMu.Unlock()
 }
