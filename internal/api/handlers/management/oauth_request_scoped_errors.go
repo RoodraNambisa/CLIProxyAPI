@@ -2,7 +2,6 @@ package management
 
 import (
 	"encoding/json"
-	"maps"
 	"net/http"
 	"strings"
 
@@ -10,7 +9,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
-func (h *Handler) GetOAuthRequestScopedErrors(c *gin.Context) {
+func (h SettingsEndpoints) GetOAuthRequestScopedErrors(c *gin.Context) {
 	rules := map[string][]config.RequestScopedErrorRule{}
 	if cfg := h.currentConfig(); cfg != nil && cfg.OAuthRequestScopedErrors != nil {
 		rules = cfg.OAuthRequestScopedErrors
@@ -18,7 +17,7 @@ func (h *Handler) GetOAuthRequestScopedErrors(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"oauth-request-scoped-errors": rules})
 }
 
-func (h *Handler) PutOAuthRequestScopedErrors(c *gin.Context) {
+func (h SettingsEndpoints) PutOAuthRequestScopedErrors(c *gin.Context) {
 	data, err := c.GetRawData()
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "failed to read body"})
@@ -48,12 +47,15 @@ func (h *Handler) PutOAuthRequestScopedErrors(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	h.persistOAuthRequestScopedErrorsLocked(c, entries)
+	h.set(c, func(candidate *config.Config) {
+		if len(entries) == 0 {
+			entries = nil
+		}
+		candidate.OAuthRequestScopedErrors = entries
+	})
 }
 
-func (h *Handler) PatchOAuthRequestScopedErrors(c *gin.Context) {
+func (h SettingsEndpoints) PatchOAuthRequestScopedErrors(c *gin.Context) {
 	var body struct {
 		Provider *string                  `json:"provider"`
 		Channel  *string                  `json:"channel"`
@@ -74,26 +76,30 @@ func (h *Handler) PatchOAuthRequestScopedErrors(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid channel"})
 		return
 	}
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	entries := maps.Clone(h.settings.draft.OAuthRequestScopedErrors)
-	key, exists := oauthRequestScopedErrorKey(entries, channel)
-	if len(body.Rules.value) == 0 {
-		if !exists {
-			c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
-			return
+	h.change(c, func(candidate *config.Config) bool {
+		entries := candidate.OAuthRequestScopedErrors
+		key, exists := oauthRequestScopedErrorKey(entries, channel)
+		if len(body.Rules.value) == 0 {
+			if !exists {
+				c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
+				return false
+			}
+			delete(entries, key)
+		} else {
+			if entries == nil {
+				entries = make(map[string][]config.RequestScopedErrorRule)
+			}
+			entries[key] = body.Rules.value
 		}
-		delete(entries, key)
-	} else {
-		if entries == nil {
-			entries = make(map[string][]config.RequestScopedErrorRule)
+		if len(entries) == 0 {
+			entries = nil
 		}
-		entries[key] = body.Rules.value
-	}
-	h.persistOAuthRequestScopedErrorsLocked(c, entries)
+		candidate.OAuthRequestScopedErrors = entries
+		return true
+	})
 }
 
-func (h *Handler) DeleteOAuthRequestScopedErrors(c *gin.Context) {
+func (h SettingsEndpoints) DeleteOAuthRequestScopedErrors(c *gin.Context) {
 	channel := strings.TrimSpace(c.Query("channel"))
 	if channel == "" {
 		channel = c.Query("provider")
@@ -103,16 +109,20 @@ func (h *Handler) DeleteOAuthRequestScopedErrors(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "missing channel"})
 		return
 	}
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	entries := maps.Clone(h.settings.draft.OAuthRequestScopedErrors)
-	key, exists := oauthRequestScopedErrorKey(entries, channel)
-	if !exists {
-		c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
-		return
-	}
-	delete(entries, key)
-	h.persistOAuthRequestScopedErrorsLocked(c, entries)
+	h.change(c, func(candidate *config.Config) bool {
+		entries := candidate.OAuthRequestScopedErrors
+		key, exists := oauthRequestScopedErrorKey(entries, channel)
+		if !exists {
+			c.JSON(http.StatusNotFound, gin.H{"error": "channel not found"})
+			return false
+		}
+		delete(entries, key)
+		if len(entries) == 0 {
+			entries = nil
+		}
+		candidate.OAuthRequestScopedErrors = entries
+		return true
+	})
 }
 
 func oauthRequestScopedErrorKey(entries map[string][]config.RequestScopedErrorRule, channel string) (string, bool) {
@@ -122,15 +132,4 @@ func oauthRequestScopedErrorKey(entries map[string][]config.RequestScopedErrorRu
 		}
 	}
 	return channel, false
-}
-
-func (h *Handler) persistOAuthRequestScopedErrorsLocked(c *gin.Context, entries map[string][]config.RequestScopedErrorRule) {
-	previous := h.settings.draft.OAuthRequestScopedErrors
-	if len(entries) == 0 {
-		entries = nil
-	}
-	h.settings.draft.OAuthRequestScopedErrors = entries
-	if !h.persistLocked(c) {
-		h.settings.draft.OAuthRequestScopedErrors = previous
-	}
 }

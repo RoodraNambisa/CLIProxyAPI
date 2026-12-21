@@ -31,7 +31,7 @@ func usagePriceResponse(cfg *config.Config) gin.H {
 
 // PutUsageBilling replaces only the billing rules. Editing custom prices
 // and editing policy cannot clobber each other.
-func (h *Handler) PutUsageBilling(c *gin.Context) {
+func (h SettingsEndpoints) PutUsageBilling(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	var req struct {
 		Billing  *config.UsageBillingConfig `json:"billing"`
@@ -47,22 +47,15 @@ func (h *Handler) PutUsageBilling(c *gin.Context) {
 		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	if h.settings.draft == nil {
-		c.JSON(503, gin.H{"error": "configuration unavailable"})
-		return
-	}
-	previous := h.settings.draft.UsageBilling
-	if billingRevision(previous) != req.Revision {
-		c.JSON(http.StatusConflict, gin.H{"error": "usage_billing_changed"})
-		return
-	}
-	h.settings.draft.UsageBilling = *req.Billing
-	c.Set(managementResponseFieldsKey, usagePriceResponse(h.settings.draft))
-	if !h.persistLocked(c) {
-		h.settings.draft.UsageBilling = previous
-	}
+	h.change(c, func(candidate *config.Config) bool {
+		if billingRevision(candidate.UsageBilling) != req.Revision {
+			c.JSON(http.StatusConflict, gin.H{"error": "usage_billing_changed"})
+			return false
+		}
+		candidate.UsageBilling = *req.Billing
+		c.Set(managementResponseFieldsKey, usagePriceResponse(candidate))
+		return true
+	})
 }
 
 // The report caches resolved flags per credential outside the statistics

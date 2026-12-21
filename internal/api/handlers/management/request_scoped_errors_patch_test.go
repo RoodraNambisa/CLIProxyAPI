@@ -18,14 +18,14 @@ import (
 func TestRequestScopedErrorCredentialPatchAndReadback(t *testing.T) {
 	for _, family := range []struct {
 		field, key string
-		patch, get func(*Handler, *gin.Context)
+		patch, get func(ProviderKeysEndpoints, *gin.Context)
 	}{
-		{"GeminiKey", "gemini-api-key", (*Handler).PatchGeminiKey, (*Handler).GetGeminiKeys},
-		{"InteractionsKey", "interactions-api-key", (*Handler).PatchInteractionsKey, (*Handler).GetInteractionsKeys},
-		{"ClaudeKey", "claude-api-key", (*Handler).PatchClaudeKey, (*Handler).GetClaudeKeys},
-		{"CodexKey", "codex-api-key", (*Handler).PatchCodexKey, (*Handler).GetCodexKeys},
-		{"VertexCompatAPIKey", "vertex-api-key", (*Handler).PatchVertexCompatKey, (*Handler).GetVertexCompatKeys},
-		{"OpenAICompatibility", "openai-compatibility", (*Handler).PatchOpenAICompat, (*Handler).GetOpenAICompat},
+		{"GeminiKey", "gemini-api-key", ProviderKeysEndpoints.PatchGeminiKey, ProviderKeysEndpoints.GetGeminiKeys},
+		{"InteractionsKey", "interactions-api-key", ProviderKeysEndpoints.PatchInteractionsKey, ProviderKeysEndpoints.GetInteractionsKeys},
+		{"ClaudeKey", "claude-api-key", ProviderKeysEndpoints.PatchClaudeKey, ProviderKeysEndpoints.GetClaudeKeys},
+		{"CodexKey", "codex-api-key", ProviderKeysEndpoints.PatchCodexKey, ProviderKeysEndpoints.GetCodexKeys},
+		{"VertexCompatAPIKey", "vertex-api-key", ProviderKeysEndpoints.PatchVertexCompatKey, ProviderKeysEndpoints.GetVertexCompatKeys},
+		{"OpenAICompatibility", "openai-compatibility", ProviderKeysEndpoints.PatchOpenAICompat, ProviderKeysEndpoints.GetOpenAICompat},
 	} {
 		t.Run(family.key, func(t *testing.T) {
 			cfg := &config.Config{}
@@ -66,7 +66,7 @@ func TestRequestScopedErrorCredentialPatchAndReadback(t *testing.T) {
 				c, _ := gin.CreateTestContext(w)
 				c.Request = httptest.NewRequest(http.MethodPatch, "/"+family.key, strings.NewReader(`{"index":0,"value":`+step.value+`}`))
 				c.Request.Header.Set("Content-Type", "application/json")
-				family.patch(h, c)
+				family.patch(h.ProviderKeys(), c)
 				want := http.StatusOK
 				if !step.valid {
 					want = http.StatusBadRequest
@@ -96,7 +96,7 @@ func TestRequestScopedErrorCredentialPatchAndReadback(t *testing.T) {
 				read := httptest.NewRecorder()
 				getCtx, _ := gin.CreateTestContext(read)
 				getCtx.Request = httptest.NewRequest(http.MethodGet, "/"+family.key, nil)
-				family.get(h, getCtx)
+				family.get(h.ProviderKeys(), getCtx)
 				if read.Code != http.StatusOK || len(gjson.GetBytes(read.Body.Bytes(), family.key+".0.request-scoped-errors").Array()) != step.count {
 					t.Fatal("GET rules differed from saved configuration")
 				}
@@ -119,7 +119,7 @@ func TestRequestScopedErrorInvalidReplacementDoesNotPublish(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPut, "/codex-api-key", strings.NewReader(`[{"api-key":"replacement","base-url":"https://example.test","request-scoped-errors":[{"status":400,"match-regexr":["["],"action":"stop"}]}]`))
-	h.PutCodexKeys(c)
+	h.ProviderKeys().PutCodexKeys(c)
 	after, _ := os.ReadFile(h.settings.path)
 	if w.Code != http.StatusBadRequest || calls != 0 || !bytes.Equal(before, after) || h.settings.draft.CodexKey[0].APIKey != "original" {
 		t.Fatal("invalid replacement persisted or published")

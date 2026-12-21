@@ -901,7 +901,7 @@ func TestProviderPatchRejectsAmbiguousMatch(t *testing.T) {
 	cfg := &config.Config{ClaudeKey: []config.ClaudeKey{{APIKey: "key"}, {APIKey: "key"}}}
 	h := NewHandlerWithoutConfigFilePath(cfg, nil)
 	router := gin.New()
-	router.PATCH("/claude", h.PatchClaudeKey)
+	router.PATCH("/claude", h.ProviderKeys().PatchClaudeKey)
 	response := performProxyConfigRequest(router, http.MethodPatch, "/claude", `{"match":"key","value":{"prefix":"changed"}}`)
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "multiple") {
 		t.Fatalf("status = %d, want ambiguous 400; body=%s", response.Code, response.Body.String())
@@ -918,7 +918,7 @@ func TestOpenAICompatibilityDeleteRejectsAmbiguousName(t *testing.T) {
 	}}
 	h := NewHandlerWithoutConfigFilePath(cfg, nil)
 	router := gin.New()
-	router.DELETE("/openai", h.DeleteOpenAICompat)
+	router.DELETE("/openai", h.ProviderKeys().DeleteOpenAICompat)
 	response := performProxyConfigRequest(router, http.MethodDelete, "/openai?name=duplicate", "")
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "multiple") {
 		t.Fatalf("status = %d, want ambiguous 400; body=%s", response.Code, response.Body.String())
@@ -938,9 +938,9 @@ func TestProviderProxyPasswordIsMaskedAndMaskedPatchIsPreserved(t *testing.T) {
 	}}}
 	h := NewHandler(cfg, configPath, nil)
 	router := gin.New()
-	router.GET("/gemini", h.GetGeminiKeys)
-	router.PATCH("/gemini", h.PatchGeminiKey)
-	router.PUT("/gemini", h.PutGeminiKeys)
+	router.GET("/gemini", h.ProviderKeys().GetGeminiKeys)
+	router.PATCH("/gemini", h.ProviderKeys().PatchGeminiKey)
+	router.PUT("/gemini", h.ProviderKeys().PutGeminiKeys)
 
 	get := performProxyConfigRequest(router, http.MethodGet, "/gemini", "")
 	if strings.Contains(get.Body.String(), "secret") || !strings.Contains(get.Body.String(), "********") {
@@ -982,7 +982,7 @@ func TestProviderProxyMutationsRollBackOnPersistenceFailure(t *testing.T) {
 		}}}
 		h := NewHandler(cfg, filepath.Join(t.TempDir(), "missing", "config.yaml"), nil)
 		router := gin.New()
-		router.PUT("/gemini", h.PutGeminiKeys)
+		router.PUT("/gemini", h.ProviderKeys().PutGeminiKeys)
 
 		response := performProxyConfigRequest(router, http.MethodPut, "/gemini", `[{"api-key":"new-key"}]`)
 		if response.Code != http.StatusInternalServerError {
@@ -1003,7 +1003,7 @@ func TestProviderProxyMutationsRollBackOnPersistenceFailure(t *testing.T) {
 		}}}
 		h := NewHandler(cfg, filepath.Join(t.TempDir(), "missing", "config.yaml"), nil)
 		router := gin.New()
-		router.PATCH("/openai", h.PatchOpenAICompat)
+		router.PATCH("/openai", h.ProviderKeys().PatchOpenAICompat)
 
 		response := performProxyConfigRequest(router, http.MethodPatch, "/openai", `{
 			"index":0,
@@ -1022,7 +1022,7 @@ func TestProviderProxyMutationsRollBackOnPersistenceFailure(t *testing.T) {
 		cfg := &config.Config{GeminiKey: []config.GeminiKey{{APIKey: "key"}}}
 		h := NewHandler(cfg, filepath.Join(t.TempDir(), "missing", "config.yaml"), nil)
 		router := gin.New()
-		router.DELETE("/gemini", h.DeleteGeminiKey)
+		router.DELETE("/gemini", h.ProviderKeys().DeleteGeminiKey)
 
 		response := performProxyConfigRequest(router, http.MethodDelete, "/gemini?index=0", "")
 		if response.Code != http.StatusInternalServerError {
@@ -1045,7 +1045,7 @@ func TestProviderMaskedProxyRestoreRejectsAmbiguousCredentials(t *testing.T) {
 	}}
 	h := NewHandler(cfg, configPath, nil)
 	router := gin.New()
-	router.PUT("/gemini", h.PutGeminiKeys)
+	router.PUT("/gemini", h.ProviderKeys().PutGeminiKeys)
 
 	response := performProxyConfigRequest(router, http.MethodPut, "/gemini", `[
 		{"api-key":"key","proxy-url":"http://user:********@proxy.example:8080"},

@@ -17,10 +17,10 @@ import (
 func TestOAuthRequestScopedErrorCRUDAndRollback(t *testing.T) {
 	h := &Handler{settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)}}
 	r := gin.New()
-	r.GET("/rules", h.GetOAuthRequestScopedErrors)
-	r.PUT("/rules", h.PutOAuthRequestScopedErrors)
-	r.PATCH("/rules", h.PatchOAuthRequestScopedErrors)
-	r.DELETE("/rules", h.DeleteOAuthRequestScopedErrors)
+	r.GET("/rules", h.Settings().GetOAuthRequestScopedErrors)
+	r.PUT("/rules", h.Settings().PutOAuthRequestScopedErrors)
+	r.PATCH("/rules", h.Settings().PatchOAuthRequestScopedErrors)
+	r.DELETE("/rules", h.Settings().DeleteOAuthRequestScopedErrors)
 	call := func(method, url, body string, want int) {
 		t.Helper()
 		w := httptest.NewRecorder()

@@ -30,7 +30,7 @@ func TestCredentialRequestRetryInvalidReplacementDoesNotPersistOrPublish(t *test
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPut, "/codex-api-key", strings.NewReader(`[{"api-key":"replacement","base-url":"https://example.test","request-retry":2147483648}]`))
-	h.PutCodexKeys(c)
+	h.ProviderKeys().PutCodexKeys(c)
 	after, err := os.ReadFile(h.settings.path)
 	if err != nil || recorder.Code != http.StatusBadRequest || string(before) != string(after) || calls != 0 || h.settings.draft.CodexKey[0].APIKey != "original" || *h.settings.draft.CodexKey[0].RequestRetry != 1 {
 		t.Fatalf("invalid replacement changed state or response: status=%d callbacks=%d", recorder.Code, calls)

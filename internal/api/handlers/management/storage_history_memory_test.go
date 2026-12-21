@@ -19,9 +19,9 @@ func usageMemoryRouter(t *testing.T, source string) (*Handler, http.Handler) {
 	t.Setenv("WRITABLE_PATH", t.TempDir())
 	h, router := configFieldRouter(t, source, false)
 	group := router.Group(configFieldPrefix, h.Middleware(), h.ConfigMutationMiddleware())
-	group.GET("/usage/storage-config", h.GetUsageStorageConfig)
-	group.PUT("/usage/storage-config", h.PutUsageStorageConfig)
-	group.PATCH("/usage/storage-config", h.PutUsageStorageConfig)
+	group.GET("/usage/storage-config", h.Settings().GetUsageStorageConfig)
+	group.PUT("/usage/storage-config", h.Settings().PutUsageStorageConfig)
+	group.PATCH("/usage/storage-config", h.Settings().PutUsageStorageConfig)
 	group.GET("/storage/history", h.GetStorageHistory)
 	return h, router
 }

@@ -29,7 +29,7 @@ func TestGeminiPatchUpdatesModelsAndPreservesOmittedFields(t *testing.T) {
 		c, _ := gin.CreateTestContext(recorder)
 		c.Request = httptest.NewRequest(http.MethodPatch, "/gemini-api-key", strings.NewReader(`{"index":0,"value":`+step.body+`}`))
 		c.Request.Header.Set("Content-Type", "application/json")
-		h.PatchGeminiKey(c)
+		h.ProviderKeys().PatchGeminiKey(c)
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("patch status = %d", recorder.Code)
 		}

@@ -47,7 +47,7 @@ func (p *usageMemoryLimitPatch) UnmarshalJSON(data []byte) error {
 }
 
 // GetUsageStorageConfig returns effective memory limits and separate snapshot settings.
-func (h *Handler) GetUsageStorageConfig(c *gin.Context) {
+func (h SettingsEndpoints) GetUsageStorageConfig(c *gin.Context) {
 	cfg := h.currentConfig()
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
@@ -65,7 +65,7 @@ func (h *Handler) GetUsageStorageConfig(c *gin.Context) {
 }
 
 // PutUsageStorageConfig updates only the supplied memory and snapshot settings.
-func (h *Handler) PutUsageStorageConfig(c *gin.Context) {
+func (h SettingsEndpoints) PutUsageStorageConfig(c *gin.Context) {
 	var request usageStorageConfigRequest
 	if errBind := c.ShouldBindJSON(&request); errBind != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
@@ -86,34 +86,29 @@ func (h *Handler) PutUsageStorageConfig(c *gin.Context) {
 			return
 		}
 	}
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	if h.settings.draft == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
-		return
-	}
-	// A client can echo the effective default returned for a missing YAML key.
-	maxDetails, _ := h.settings.draft.UsageMemoryLimits()
-	if request.MemoryMaxDetails.set && request.MemoryMaxDetails.value != maxDetails {
-		h.settings.draft.UsageStatisticsMemoryMaxDetails = request.MemoryMaxDetails.value
-	}
-	if request.MemoryRetentionDays.set {
-		h.settings.draft.UsageStatisticsMemoryRetentionDays = request.MemoryRetentionDays.value
-	}
-	if request.PersistenceEnabled != nil {
-		value := *request.PersistenceEnabled
-		h.settings.draft.UsageStatisticsPersistenceEnabled = &value
-	}
-	if request.PersistInterval != nil {
-		h.settings.draft.UsageStatisticsPersistIntervalSeconds = *request.PersistInterval
-	}
-	if request.DetailRetentionDays != nil {
-		h.settings.draft.UsageStatisticsDetailRetentionDays = *request.DetailRetentionDays
-	}
-	if request.MaxStorageMegabytes != nil {
-		h.settings.draft.UsageStatisticsMaxStorageMB = *request.MaxStorageMegabytes
-	}
-	h.persistLocked(c)
+	h.set(c, func(candidate *config.Config) {
+		// A client can echo the effective default returned for a missing YAML key.
+		maxDetails, _ := candidate.UsageMemoryLimits()
+		if request.MemoryMaxDetails.set && request.MemoryMaxDetails.value != maxDetails {
+			candidate.UsageStatisticsMemoryMaxDetails = request.MemoryMaxDetails.value
+		}
+		if request.MemoryRetentionDays.set {
+			candidate.UsageStatisticsMemoryRetentionDays = request.MemoryRetentionDays.value
+		}
+		if request.PersistenceEnabled != nil {
+			value := *request.PersistenceEnabled
+			candidate.UsageStatisticsPersistenceEnabled = &value
+		}
+		if request.PersistInterval != nil {
+			candidate.UsageStatisticsPersistIntervalSeconds = *request.PersistInterval
+		}
+		if request.DetailRetentionDays != nil {
+			candidate.UsageStatisticsDetailRetentionDays = *request.DetailRetentionDays
+		}
+		if request.MaxStorageMegabytes != nil {
+			candidate.UsageStatisticsMaxStorageMB = *request.MaxStorageMegabytes
+		}
+	})
 }
 
 // GetStorageHistory returns safe aggregate storage and restore information.

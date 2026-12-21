@@ -11,10 +11,10 @@ import (
 )
 
 // openai-compatibility: []OpenAICompatibility
-func (h *Handler) GetOpenAICompat(c *gin.Context) {
+func (h ProviderKeysEndpoints) GetOpenAICompat(c *gin.Context) {
 	c.JSON(200, gin.H{"openai-compatibility": h.providerList(c).openAICompatibilityWithAuthIndex()})
 }
-func (h *Handler) PutOpenAICompat(c *gin.Context) {
+func (h ProviderKeysEndpoints) PutOpenAICompat(c *gin.Context) {
 	data, err := c.GetRawData()
 	if err != nil {
 		c.JSON(400, gin.H{"error": "failed to read body"})
@@ -38,20 +38,17 @@ func (h *Handler) PutOpenAICompat(c *gin.Context) {
 			filtered = append(filtered, arr[i])
 		}
 	}
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	if errRestore := restoreMaskedOpenAICompatibilityProxyURLs(filtered, h.settings.draft.OpenAICompatibility, replaceMaskedProxyRequested(c)); errRestore != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errRestore.Error()})
-		return
-	}
-	previous := cloneOpenAICompatibilityEntries(h.settings.draft.OpenAICompatibility)
-	h.settings.draft.OpenAICompatibility = filtered
-	h.settings.draft.SanitizeOpenAICompatibility()
-	if !h.persistLocked(c) {
-		h.settings.draft.OpenAICompatibility = previous
-	}
+	h.change(c, func(candidate *config.Config) bool {
+		if errRestore := restoreMaskedOpenAICompatibilityProxyURLs(filtered, candidate.OpenAICompatibility, replaceMaskedProxyRequested(c)); errRestore != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errRestore.Error()})
+			return false
+		}
+		candidate.OpenAICompatibility = filtered
+		candidate.SanitizeOpenAICompatibility()
+		return true
+	})
 }
-func (h *Handler) PatchOpenAICompat(c *gin.Context) {
+func (h ProviderKeysEndpoints) PatchOpenAICompat(c *gin.Context) {
 	type openAICompatPatch struct {
 		tierPatch
 		RequestRetry        credentialRequestRetryPatch         `json:"request-retry"`
@@ -74,143 +71,131 @@ func (h *Handler) PatchOpenAICompat(c *gin.Context) {
 		return
 	}
 
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	targetIndex := -1
-	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.settings.draft.OpenAICompatibility) {
-		targetIndex = *body.Index
-	}
-	if targetIndex == -1 && body.Name != nil {
-		match := strings.TrimSpace(*body.Name)
-		matchCount := 0
-		for i := range h.settings.draft.OpenAICompatibility {
-			if h.settings.draft.OpenAICompatibility[i].Name == match {
-				matchCount++
-				targetIndex = i
+	h.change(c, func(candidate *config.Config) bool {
+		targetIndex := -1
+		if body.Index != nil && *body.Index >= 0 && *body.Index < len(candidate.OpenAICompatibility) {
+			targetIndex = *body.Index
+		}
+		if targetIndex == -1 && body.Name != nil {
+			match := strings.TrimSpace(*body.Name)
+			matchCount := 0
+			for i := range candidate.OpenAICompatibility {
+				if candidate.OpenAICompatibility[i].Name == match {
+					matchCount++
+					targetIndex = i
+				}
+			}
+			if matchCount > 1 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "multiple items match name; index is required"})
+				return false
 			}
 		}
-		if matchCount > 1 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "multiple items match name; index is required"})
-			return
+		if targetIndex == -1 {
+			c.JSON(404, gin.H{"error": "item not found"})
+			return false
 		}
-	}
-	if targetIndex == -1 {
-		c.JSON(404, gin.H{"error": "item not found"})
-		return
-	}
 
-	previous := cloneOpenAICompatibilityEntries(h.settings.draft.OpenAICompatibility)
-	entry := h.settings.draft.OpenAICompatibility[targetIndex]
-	if err := body.Value.tierPatch.merge(&entry.ServiceTierSettings); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	if body.Value.RequestRetry.set {
-		entry.RequestRetry = body.Value.RequestRetry.value
-	}
-	if body.Value.RequestScopedErrors.set {
-		entry.RequestScopedErrors = body.Value.RequestScopedErrors.value
-	}
-	if body.Value.Name != nil {
-		entry.Name = strings.TrimSpace(*body.Value.Name)
-	}
-	if body.Value.Prefix != nil {
-		entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
-	}
-	if body.Value.Disabled != nil {
-		entry.Disabled = *body.Value.Disabled
-	}
-	if body.Value.BaseURL != nil {
-		trimmed := strings.TrimSpace(*body.Value.BaseURL)
-		if trimmed == "" {
-			h.settings.draft.OpenAICompatibility = append(h.settings.draft.OpenAICompatibility[:targetIndex], h.settings.draft.OpenAICompatibility[targetIndex+1:]...)
-			h.settings.draft.SanitizeOpenAICompatibility()
-			if !h.persistLocked(c) {
-				h.settings.draft.OpenAICompatibility = previous
+		entry := candidate.OpenAICompatibility[targetIndex]
+		if err := body.Value.tierPatch.merge(&entry.ServiceTierSettings); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return false
+		}
+		if body.Value.RequestRetry.set {
+			entry.RequestRetry = body.Value.RequestRetry.value
+		}
+		if body.Value.RequestScopedErrors.set {
+			entry.RequestScopedErrors = body.Value.RequestScopedErrors.value
+		}
+		if body.Value.Name != nil {
+			entry.Name = strings.TrimSpace(*body.Value.Name)
+		}
+		if body.Value.Prefix != nil {
+			entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
+		}
+		if body.Value.Disabled != nil {
+			entry.Disabled = *body.Value.Disabled
+		}
+		if body.Value.BaseURL != nil {
+			trimmed := strings.TrimSpace(*body.Value.BaseURL)
+			if trimmed == "" {
+				candidate.OpenAICompatibility = append(candidate.OpenAICompatibility[:targetIndex], candidate.OpenAICompatibility[targetIndex+1:]...)
+				candidate.SanitizeOpenAICompatibility()
+				return true
 			}
-			return
+			entry.BaseURL = trimmed
 		}
-		entry.BaseURL = trimmed
-	}
-	if body.Value.APIKeyEntries != nil {
-		patchedEntries := append([]config.OpenAICompatibilityAPIKey(nil), (*body.Value.APIKeyEntries)...)
-		if errRestore := restoreMaskedProxyURLs(
-			patchedEntries,
-			entry.APIKeyEntries,
-			func(key config.OpenAICompatibilityAPIKey) string { return key.APIKey },
-			func(key *config.OpenAICompatibilityAPIKey) *string { return &key.ProxyURL },
-			replaceMaskedProxyRequested(c),
-		); errRestore != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": errRestore.Error()})
-			return
+		if body.Value.APIKeyEntries != nil {
+			patchedEntries := append([]config.OpenAICompatibilityAPIKey(nil), (*body.Value.APIKeyEntries)...)
+			if errRestore := restoreMaskedProxyURLs(
+				patchedEntries,
+				entry.APIKeyEntries,
+				func(key config.OpenAICompatibilityAPIKey) string { return key.APIKey },
+				func(key *config.OpenAICompatibilityAPIKey) *string { return &key.ProxyURL },
+				replaceMaskedProxyRequested(c),
+			); errRestore != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": errRestore.Error()})
+				return false
+			}
+			entry.APIKeyEntries = patchedEntries
 		}
-		entry.APIKeyEntries = patchedEntries
-	}
-	if body.Value.Models != nil {
-		entry.Models = append([]config.OpenAICompatibilityModel(nil), (*body.Value.Models)...)
-	}
-	if body.Value.Headers != nil {
-		entry.Headers = config.NormalizeHeaders(*body.Value.Headers)
-	}
-	normalizeOpenAICompatibilityEntry(&entry)
-	h.settings.draft.OpenAICompatibility[targetIndex] = entry
-	h.settings.draft.SanitizeOpenAICompatibility()
-	if !h.persistLocked(c) {
-		h.settings.draft.OpenAICompatibility = previous
-	}
+		if body.Value.Models != nil {
+			entry.Models = append([]config.OpenAICompatibilityModel(nil), (*body.Value.Models)...)
+		}
+		if body.Value.Headers != nil {
+			entry.Headers = config.NormalizeHeaders(*body.Value.Headers)
+		}
+		normalizeOpenAICompatibilityEntry(&entry)
+		candidate.OpenAICompatibility[targetIndex] = entry
+		candidate.SanitizeOpenAICompatibility()
+		return true
+	})
 }
 
-func (h *Handler) DeleteOpenAICompat(c *gin.Context) {
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	previous := cloneOpenAICompatibilityEntries(h.settings.draft.OpenAICompatibility)
-	if name := c.Query("name"); name != "" {
-		matchCount := 0
-		matchIndex := -1
-		for index := range h.settings.draft.OpenAICompatibility {
-			if h.settings.draft.OpenAICompatibility[index].Name == name {
-				matchCount++
-				matchIndex = index
+func (h ProviderKeysEndpoints) DeleteOpenAICompat(c *gin.Context) {
+	h.change(c, func(candidate *config.Config) bool {
+		if name := c.Query("name"); name != "" {
+			matchCount := 0
+			matchIndex := -1
+			for index := range candidate.OpenAICompatibility {
+				if candidate.OpenAICompatibility[index].Name == name {
+					matchCount++
+					matchIndex = index
+				}
+			}
+			if matchCount == 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": "item not found"})
+				return false
+			}
+			if matchCount > 1 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "multiple items match name; index is required"})
+				return false
+			}
+			out := make([]config.OpenAICompatibility, 0, len(candidate.OpenAICompatibility))
+			out = append(out, candidate.OpenAICompatibility[:matchIndex]...)
+			out = append(out, candidate.OpenAICompatibility[matchIndex+1:]...)
+			candidate.OpenAICompatibility = out
+			candidate.SanitizeOpenAICompatibility()
+			return true
+		}
+		if idxStr := c.Query("index"); idxStr != "" {
+			var idx int
+			_, err := fmt.Sscanf(idxStr, "%d", &idx)
+			if err == nil && idx >= 0 && idx < len(candidate.OpenAICompatibility) {
+				candidate.OpenAICompatibility = append(candidate.OpenAICompatibility[:idx], candidate.OpenAICompatibility[idx+1:]...)
+				candidate.SanitizeOpenAICompatibility()
+				return true
 			}
 		}
-		if matchCount == 0 {
-			c.JSON(http.StatusNotFound, gin.H{"error": "item not found"})
-			return
-		}
-		if matchCount > 1 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "multiple items match name; index is required"})
-			return
-		}
-		out := make([]config.OpenAICompatibility, 0, len(h.settings.draft.OpenAICompatibility))
-		out = append(out, h.settings.draft.OpenAICompatibility[:matchIndex]...)
-		out = append(out, h.settings.draft.OpenAICompatibility[matchIndex+1:]...)
-		h.settings.draft.OpenAICompatibility = out
-		h.settings.draft.SanitizeOpenAICompatibility()
-		if !h.persistLocked(c) {
-			h.settings.draft.OpenAICompatibility = previous
-		}
-		return
-	}
-	if idxStr := c.Query("index"); idxStr != "" {
-		var idx int
-		_, err := fmt.Sscanf(idxStr, "%d", &idx)
-		if err == nil && idx >= 0 && idx < len(h.settings.draft.OpenAICompatibility) {
-			h.settings.draft.OpenAICompatibility = append(h.settings.draft.OpenAICompatibility[:idx], h.settings.draft.OpenAICompatibility[idx+1:]...)
-			h.settings.draft.SanitizeOpenAICompatibility()
-			if !h.persistLocked(c) {
-				h.settings.draft.OpenAICompatibility = previous
-			}
-			return
-		}
-	}
-	c.JSON(400, gin.H{"error": "missing name or index"})
+		c.JSON(400, gin.H{"error": "missing name or index"})
+		return false
+	})
 }
 
 // vertex-api-key: []VertexCompatKey
-func (h *Handler) GetVertexCompatKeys(c *gin.Context) {
+func (h ProviderKeysEndpoints) GetVertexCompatKeys(c *gin.Context) {
 	c.JSON(200, gin.H{"vertex-api-key": h.providerList(c).vertexCompatKeysWithAuthIndex()})
 }
-func (h *Handler) PutVertexCompatKeys(c *gin.Context) {
+func (h ProviderKeysEndpoints) PutVertexCompatKeys(c *gin.Context) {
 	data, err := c.GetRawData()
 	if err != nil {
 		c.JSON(400, gin.H{"error": "failed to read body"})
@@ -234,22 +219,19 @@ func (h *Handler) PutVertexCompatKeys(c *gin.Context) {
 			return
 		}
 	}
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	if errRestore := restoreMaskedProxyURLs(arr, h.settings.draft.VertexCompatAPIKey,
-		func(entry config.VertexCompatKey) string { return entry.APIKey + "\x00" + entry.BaseURL },
-		func(entry *config.VertexCompatKey) *string { return &entry.ProxyURL }, replaceMaskedProxyRequested(c)); errRestore != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errRestore.Error()})
-		return
-	}
-	previous := append([]config.VertexCompatKey(nil), h.settings.draft.VertexCompatAPIKey...)
-	h.settings.draft.VertexCompatAPIKey = append([]config.VertexCompatKey(nil), arr...)
-	h.settings.draft.SanitizeVertexCompatKeys()
-	if !h.persistLocked(c) {
-		h.settings.draft.VertexCompatAPIKey = previous
-	}
+	h.change(c, func(candidate *config.Config) bool {
+		if errRestore := restoreMaskedProxyURLs(arr, candidate.VertexCompatAPIKey,
+			func(entry config.VertexCompatKey) string { return entry.APIKey + "\x00" + entry.BaseURL },
+			func(entry *config.VertexCompatKey) *string { return &entry.ProxyURL }, replaceMaskedProxyRequested(c)); errRestore != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errRestore.Error()})
+			return false
+		}
+		candidate.VertexCompatAPIKey = append([]config.VertexCompatKey(nil), arr...)
+		candidate.SanitizeVertexCompatKeys()
+		return true
+	})
 }
-func (h *Handler) PatchVertexCompatKey(c *gin.Context) {
+func (h ProviderKeysEndpoints) PatchVertexCompatKey(c *gin.Context) {
 	type vertexCompatPatch struct {
 		StreamFunctionCallArguments *bool                       `json:"stream-function-call-arguments"`
 		Weight                      credentialWeightPatch       `json:"weight"`
@@ -273,155 +255,137 @@ func (h *Handler) PatchVertexCompatKey(c *gin.Context) {
 		return
 	}
 
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	targetIndex := -1
-	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.settings.draft.VertexCompatAPIKey) {
-		targetIndex = *body.Index
-	}
-	if targetIndex == -1 && body.Match != nil {
-		match := strings.TrimSpace(*body.Match)
-		if match != "" {
+	h.change(c, func(candidate *config.Config) bool {
+		targetIndex := -1
+		if body.Index != nil && *body.Index >= 0 && *body.Index < len(candidate.VertexCompatAPIKey) {
+			targetIndex = *body.Index
+		}
+		if targetIndex == -1 && body.Match != nil {
+			match := strings.TrimSpace(*body.Match)
+			if match != "" {
+				matchCount := 0
+				for i := range candidate.VertexCompatAPIKey {
+					if candidate.VertexCompatAPIKey[i].APIKey == match {
+						matchCount++
+						targetIndex = i
+					}
+				}
+				if matchCount > 1 {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "multiple items match api-key; index is required"})
+					return false
+				}
+			}
+		}
+		if targetIndex == -1 {
+			c.JSON(404, gin.H{"error": "item not found"})
+			return false
+		}
+
+		entry := candidate.VertexCompatAPIKey[targetIndex]
+		if body.Value.Weight.set {
+			entry.Weight = body.Value.Weight.value
+		}
+		if body.Value.RequestRetry.set {
+			entry.RequestRetry = body.Value.RequestRetry.value
+		}
+		if body.Value.RequestScopedErrors.set {
+			entry.RequestScopedErrors = body.Value.RequestScopedErrors.value
+		}
+		if body.Value.StreamFunctionCallArguments != nil {
+			entry.StreamFunctionCallArguments = *body.Value.StreamFunctionCallArguments
+		}
+		if body.Value.APIKey != nil {
+			trimmed := strings.TrimSpace(*body.Value.APIKey)
+			if trimmed == "" {
+				candidate.VertexCompatAPIKey = append(candidate.VertexCompatAPIKey[:targetIndex], candidate.VertexCompatAPIKey[targetIndex+1:]...)
+				candidate.SanitizeVertexCompatKeys()
+				return true
+			}
+			entry.APIKey = trimmed
+		}
+		if body.Value.Prefix != nil {
+			entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
+		}
+		if body.Value.BaseURL != nil {
+			trimmed := strings.TrimSpace(*body.Value.BaseURL)
+			if trimmed == "" {
+				candidate.VertexCompatAPIKey = append(candidate.VertexCompatAPIKey[:targetIndex], candidate.VertexCompatAPIKey[targetIndex+1:]...)
+				candidate.SanitizeVertexCompatKeys()
+				return true
+			}
+			entry.BaseURL = trimmed
+		}
+		if body.Value.ProxyURL != nil {
+			proxyURL, errProxy := applyProxyURLPatch(entry.ProxyURL, body.Value.ProxyURL, replaceMaskedProxyRequested(c))
+			if errProxy != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": errProxy.Error()})
+				return false
+			}
+			entry.ProxyURL = proxyURL
+		}
+		if body.Value.Headers != nil {
+			entry.Headers = config.NormalizeHeaders(*body.Value.Headers)
+		}
+		if body.Value.Models != nil {
+			entry.Models = append([]config.VertexCompatModel(nil), (*body.Value.Models)...)
+		}
+		if body.Value.ExcludedModels != nil {
+			entry.ExcludedModels = config.NormalizeExcludedModels(*body.Value.ExcludedModels)
+		}
+		normalizeVertexCompatKey(&entry)
+		candidate.VertexCompatAPIKey[targetIndex] = entry
+		candidate.SanitizeVertexCompatKeys()
+		return true
+	})
+}
+
+func (h ProviderKeysEndpoints) DeleteVertexCompatKey(c *gin.Context) {
+	h.change(c, func(candidate *config.Config) bool {
+		if val := strings.TrimSpace(c.Query("api-key")); val != "" {
+			if baseRaw, okBase := c.GetQuery("base-url"); okBase {
+				base := strings.TrimSpace(baseRaw)
+				out := make([]config.VertexCompatKey, 0, len(candidate.VertexCompatAPIKey))
+				for _, v := range candidate.VertexCompatAPIKey {
+					if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
+						continue
+					}
+					out = append(out, v)
+				}
+				candidate.VertexCompatAPIKey = out
+				candidate.SanitizeVertexCompatKeys()
+				return true
+			}
+
+			matchIndex := -1
 			matchCount := 0
-			for i := range h.settings.draft.VertexCompatAPIKey {
-				if h.settings.draft.VertexCompatAPIKey[i].APIKey == match {
+			for i := range candidate.VertexCompatAPIKey {
+				if strings.TrimSpace(candidate.VertexCompatAPIKey[i].APIKey) == val {
 					matchCount++
-					targetIndex = i
+					if matchIndex == -1 {
+						matchIndex = i
+					}
 				}
 			}
 			if matchCount > 1 {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "multiple items match api-key; index is required"})
-				return
+				c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
+				return false
+			}
+			if matchIndex != -1 {
+				candidate.VertexCompatAPIKey = append(candidate.VertexCompatAPIKey[:matchIndex], candidate.VertexCompatAPIKey[matchIndex+1:]...)
+			}
+			candidate.SanitizeVertexCompatKeys()
+			return true
+		}
+		if idxStr := c.Query("index"); idxStr != "" {
+			var idx int
+			_, errScan := fmt.Sscanf(idxStr, "%d", &idx)
+			if errScan == nil && idx >= 0 && idx < len(candidate.VertexCompatAPIKey) {
+				candidate.VertexCompatAPIKey = append(candidate.VertexCompatAPIKey[:idx], candidate.VertexCompatAPIKey[idx+1:]...)
+				candidate.SanitizeVertexCompatKeys()
+				return true
 			}
 		}
-	}
-	if targetIndex == -1 {
-		c.JSON(404, gin.H{"error": "item not found"})
-		return
-	}
-
-	previous := append([]config.VertexCompatKey(nil), h.settings.draft.VertexCompatAPIKey...)
-	entry := h.settings.draft.VertexCompatAPIKey[targetIndex]
-	if body.Value.Weight.set {
-		entry.Weight = body.Value.Weight.value
-	}
-	if body.Value.RequestRetry.set {
-		entry.RequestRetry = body.Value.RequestRetry.value
-	}
-	if body.Value.RequestScopedErrors.set {
-		entry.RequestScopedErrors = body.Value.RequestScopedErrors.value
-	}
-	if body.Value.StreamFunctionCallArguments != nil {
-		entry.StreamFunctionCallArguments = *body.Value.StreamFunctionCallArguments
-	}
-	if body.Value.APIKey != nil {
-		trimmed := strings.TrimSpace(*body.Value.APIKey)
-		if trimmed == "" {
-			h.settings.draft.VertexCompatAPIKey = append(h.settings.draft.VertexCompatAPIKey[:targetIndex], h.settings.draft.VertexCompatAPIKey[targetIndex+1:]...)
-			h.settings.draft.SanitizeVertexCompatKeys()
-			if !h.persistLocked(c) {
-				h.settings.draft.VertexCompatAPIKey = previous
-			}
-			return
-		}
-		entry.APIKey = trimmed
-	}
-	if body.Value.Prefix != nil {
-		entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
-	}
-	if body.Value.BaseURL != nil {
-		trimmed := strings.TrimSpace(*body.Value.BaseURL)
-		if trimmed == "" {
-			h.settings.draft.VertexCompatAPIKey = append(h.settings.draft.VertexCompatAPIKey[:targetIndex], h.settings.draft.VertexCompatAPIKey[targetIndex+1:]...)
-			h.settings.draft.SanitizeVertexCompatKeys()
-			if !h.persistLocked(c) {
-				h.settings.draft.VertexCompatAPIKey = previous
-			}
-			return
-		}
-		entry.BaseURL = trimmed
-	}
-	if body.Value.ProxyURL != nil {
-		proxyURL, errProxy := applyProxyURLPatch(entry.ProxyURL, body.Value.ProxyURL, replaceMaskedProxyRequested(c))
-		if errProxy != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": errProxy.Error()})
-			return
-		}
-		entry.ProxyURL = proxyURL
-	}
-	if body.Value.Headers != nil {
-		entry.Headers = config.NormalizeHeaders(*body.Value.Headers)
-	}
-	if body.Value.Models != nil {
-		entry.Models = append([]config.VertexCompatModel(nil), (*body.Value.Models)...)
-	}
-	if body.Value.ExcludedModels != nil {
-		entry.ExcludedModels = config.NormalizeExcludedModels(*body.Value.ExcludedModels)
-	}
-	normalizeVertexCompatKey(&entry)
-	h.settings.draft.VertexCompatAPIKey[targetIndex] = entry
-	h.settings.draft.SanitizeVertexCompatKeys()
-	if !h.persistLocked(c) {
-		h.settings.draft.VertexCompatAPIKey = previous
-	}
-}
-
-func (h *Handler) DeleteVertexCompatKey(c *gin.Context) {
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	previous := append([]config.VertexCompatKey(nil), h.settings.draft.VertexCompatAPIKey...)
-	if val := strings.TrimSpace(c.Query("api-key")); val != "" {
-		if baseRaw, okBase := c.GetQuery("base-url"); okBase {
-			base := strings.TrimSpace(baseRaw)
-			out := make([]config.VertexCompatKey, 0, len(h.settings.draft.VertexCompatAPIKey))
-			for _, v := range h.settings.draft.VertexCompatAPIKey {
-				if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
-					continue
-				}
-				out = append(out, v)
-			}
-			h.settings.draft.VertexCompatAPIKey = out
-			h.settings.draft.SanitizeVertexCompatKeys()
-			if !h.persistLocked(c) {
-				h.settings.draft.VertexCompatAPIKey = previous
-			}
-			return
-		}
-
-		matchIndex := -1
-		matchCount := 0
-		for i := range h.settings.draft.VertexCompatAPIKey {
-			if strings.TrimSpace(h.settings.draft.VertexCompatAPIKey[i].APIKey) == val {
-				matchCount++
-				if matchIndex == -1 {
-					matchIndex = i
-				}
-			}
-		}
-		if matchCount > 1 {
-			c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
-			return
-		}
-		if matchIndex != -1 {
-			h.settings.draft.VertexCompatAPIKey = append(h.settings.draft.VertexCompatAPIKey[:matchIndex], h.settings.draft.VertexCompatAPIKey[matchIndex+1:]...)
-		}
-		h.settings.draft.SanitizeVertexCompatKeys()
-		if !h.persistLocked(c) {
-			h.settings.draft.VertexCompatAPIKey = previous
-		}
-		return
-	}
-	if idxStr := c.Query("index"); idxStr != "" {
-		var idx int
-		_, errScan := fmt.Sscanf(idxStr, "%d", &idx)
-		if errScan == nil && idx >= 0 && idx < len(h.settings.draft.VertexCompatAPIKey) {
-			h.settings.draft.VertexCompatAPIKey = append(h.settings.draft.VertexCompatAPIKey[:idx], h.settings.draft.VertexCompatAPIKey[idx+1:]...)
-			h.settings.draft.SanitizeVertexCompatKeys()
-			if !h.persistLocked(c) {
-				h.settings.draft.VertexCompatAPIKey = previous
-			}
-			return
-		}
-	}
-	c.JSON(400, gin.H{"error": "missing api-key or index"})
+		c.JSON(400, gin.H{"error": "missing api-key or index"})
+		return false
+	})
 }

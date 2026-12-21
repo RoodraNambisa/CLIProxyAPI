@@ -22,10 +22,10 @@ func normalizeXAIKey(entry *config.XAIKey) {
 }
 
 // xai-api-key: []XAIKey
-func (h *Handler) GetXAIKeys(c *gin.Context) {
+func (h ProviderKeysEndpoints) GetXAIKeys(c *gin.Context) {
 	c.JSON(200, gin.H{"xai-api-key": h.providerList(c).xaiKeysWithAuthIndex()})
 }
-func (h *Handler) PutXAIKeys(c *gin.Context) {
+func (h ProviderKeysEndpoints) PutXAIKeys(c *gin.Context) {
 	data, err := c.GetRawData()
 	if err != nil {
 		c.JSON(400, gin.H{"error": "failed to read body"})
@@ -48,22 +48,19 @@ func (h *Handler) PutXAIKeys(c *gin.Context) {
 		normalizeXAIKey(&entry)
 		filtered = append(filtered, entry)
 	}
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	if errRestore := restoreMaskedProxyURLs(filtered, h.settings.draft.XAIKey,
-		func(entry config.XAIKey) string { return entry.APIKey + "\x00" + entry.BaseURL },
-		func(entry *config.XAIKey) *string { return &entry.ProxyURL }, replaceMaskedProxyRequested(c)); errRestore != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errRestore.Error()})
-		return
-	}
-	previous := append([]config.XAIKey(nil), h.settings.draft.XAIKey...)
-	h.settings.draft.XAIKey = filtered
-	h.settings.draft.SanitizeXAIKeys()
-	if !h.persistLocked(c) {
-		h.settings.draft.XAIKey = previous
-	}
+	h.change(c, func(candidate *config.Config) bool {
+		if errRestore := restoreMaskedProxyURLs(filtered, candidate.XAIKey,
+			func(entry config.XAIKey) string { return entry.APIKey + "\x00" + entry.BaseURL },
+			func(entry *config.XAIKey) *string { return &entry.ProxyURL }, replaceMaskedProxyRequested(c)); errRestore != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errRestore.Error()})
+			return false
+		}
+		candidate.XAIKey = filtered
+		candidate.SanitizeXAIKeys()
+		return true
+	})
 }
-func (h *Handler) PatchXAIKey(c *gin.Context) {
+func (h ProviderKeysEndpoints) PatchXAIKey(c *gin.Context) {
 	type xaiKeyPatch struct {
 		Priority            *int                        `json:"priority"`
 		Websockets          *bool                       `json:"websockets"`
@@ -88,140 +85,128 @@ func (h *Handler) PatchXAIKey(c *gin.Context) {
 		return
 	}
 
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	targetIndex := -1
-	if body.Index != nil && *body.Index >= 0 && *body.Index < len(h.settings.draft.XAIKey) {
-		targetIndex = *body.Index
-	}
-	if targetIndex == -1 && body.Match != nil {
-		match := strings.TrimSpace(*body.Match)
-		matchCount := 0
-		for i := range h.settings.draft.XAIKey {
-			if h.settings.draft.XAIKey[i].APIKey == match {
-				matchCount++
-				targetIndex = i
+	h.change(c, func(candidate *config.Config) bool {
+		targetIndex := -1
+		if body.Index != nil && *body.Index >= 0 && *body.Index < len(candidate.XAIKey) {
+			targetIndex = *body.Index
+		}
+		if targetIndex == -1 && body.Match != nil {
+			match := strings.TrimSpace(*body.Match)
+			matchCount := 0
+			for i := range candidate.XAIKey {
+				if candidate.XAIKey[i].APIKey == match {
+					matchCount++
+					targetIndex = i
+				}
+			}
+			if matchCount > 1 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "multiple items match api-key; index is required"})
+				return false
 			}
 		}
-		if matchCount > 1 {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "multiple items match api-key; index is required"})
-			return
+		if targetIndex == -1 {
+			c.JSON(404, gin.H{"error": "item not found"})
+			return false
 		}
-	}
-	if targetIndex == -1 {
-		c.JSON(404, gin.H{"error": "item not found"})
-		return
-	}
 
-	previous := append([]config.XAIKey(nil), h.settings.draft.XAIKey...)
-	entry := h.settings.draft.XAIKey[targetIndex]
-	if body.Value.Priority != nil {
-		entry.Priority = *body.Value.Priority
-	}
-	if body.Value.Websockets != nil {
-		entry.Websockets = *body.Value.Websockets
-	}
-	if body.Value.Weight.set {
-		entry.Weight = body.Value.Weight.value
-	}
-	if body.Value.RequestRetry.set {
-		entry.RequestRetry = body.Value.RequestRetry.value
-	}
-	if body.Value.RequestScopedErrors.set {
-		entry.RequestScopedErrors = body.Value.RequestScopedErrors.value
-	}
-	if body.Value.APIKey != nil {
-		entry.APIKey = strings.TrimSpace(*body.Value.APIKey)
-	}
-	if body.Value.Prefix != nil {
-		entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
-	}
-	if body.Value.BaseURL != nil {
-		entry.BaseURL = strings.TrimSpace(*body.Value.BaseURL)
-	}
-	if body.Value.ProxyURL != nil {
-		proxyURL, errProxy := applyProxyURLPatch(entry.ProxyURL, body.Value.ProxyURL, replaceMaskedProxyRequested(c))
-		if errProxy != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": errProxy.Error()})
-			return
+		entry := candidate.XAIKey[targetIndex]
+		if body.Value.Priority != nil {
+			entry.Priority = *body.Value.Priority
 		}
-		entry.ProxyURL = proxyURL
-	}
-	if body.Value.Models != nil {
-		entry.Models = append([]config.CodexModel(nil), (*body.Value.Models)...)
-	}
-	if body.Value.Headers != nil {
-		entry.Headers = config.NormalizeHeaders(*body.Value.Headers)
-	}
-	if body.Value.ExcludedModels != nil {
-		entry.ExcludedModels = config.NormalizeExcludedModels(*body.Value.ExcludedModels)
-	}
-	normalizeXAIKey(&entry)
-	h.settings.draft.XAIKey[targetIndex] = entry
-	h.settings.draft.SanitizeXAIKeys()
-	if !h.persistLocked(c) {
-		h.settings.draft.XAIKey = previous
-	}
+		if body.Value.Websockets != nil {
+			entry.Websockets = *body.Value.Websockets
+		}
+		if body.Value.Weight.set {
+			entry.Weight = body.Value.Weight.value
+		}
+		if body.Value.RequestRetry.set {
+			entry.RequestRetry = body.Value.RequestRetry.value
+		}
+		if body.Value.RequestScopedErrors.set {
+			entry.RequestScopedErrors = body.Value.RequestScopedErrors.value
+		}
+		if body.Value.APIKey != nil {
+			entry.APIKey = strings.TrimSpace(*body.Value.APIKey)
+		}
+		if body.Value.Prefix != nil {
+			entry.Prefix = strings.TrimSpace(*body.Value.Prefix)
+		}
+		if body.Value.BaseURL != nil {
+			entry.BaseURL = strings.TrimSpace(*body.Value.BaseURL)
+		}
+		if body.Value.ProxyURL != nil {
+			proxyURL, errProxy := applyProxyURLPatch(entry.ProxyURL, body.Value.ProxyURL, replaceMaskedProxyRequested(c))
+			if errProxy != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": errProxy.Error()})
+				return false
+			}
+			entry.ProxyURL = proxyURL
+		}
+		if body.Value.Models != nil {
+			entry.Models = append([]config.CodexModel(nil), (*body.Value.Models)...)
+		}
+		if body.Value.Headers != nil {
+			entry.Headers = config.NormalizeHeaders(*body.Value.Headers)
+		}
+		if body.Value.ExcludedModels != nil {
+			entry.ExcludedModels = config.NormalizeExcludedModels(*body.Value.ExcludedModels)
+		}
+		normalizeXAIKey(&entry)
+		candidate.XAIKey[targetIndex] = entry
+		candidate.SanitizeXAIKeys()
+		return true
+	})
 }
 
-func (h *Handler) DeleteXAIKey(c *gin.Context) {
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	previous := append([]config.XAIKey(nil), h.settings.draft.XAIKey...)
-	if val := strings.TrimSpace(c.Query("api-key")); val != "" {
-		if baseRaw, okBase := c.GetQuery("base-url"); okBase {
-			selector := config.XAIKey{BaseURL: baseRaw}
-			normalizeXAIKey(&selector)
-			base := selector.BaseURL
-			out := make([]config.XAIKey, 0, len(h.settings.draft.XAIKey))
-			for _, v := range h.settings.draft.XAIKey {
-				if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
-					continue
+func (h ProviderKeysEndpoints) DeleteXAIKey(c *gin.Context) {
+	h.change(c, func(candidate *config.Config) bool {
+		if val := strings.TrimSpace(c.Query("api-key")); val != "" {
+			if baseRaw, okBase := c.GetQuery("base-url"); okBase {
+				selector := config.XAIKey{BaseURL: baseRaw}
+				normalizeXAIKey(&selector)
+				base := selector.BaseURL
+				out := make([]config.XAIKey, 0, len(candidate.XAIKey))
+				for _, v := range candidate.XAIKey {
+					if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
+						continue
+					}
+					out = append(out, v)
 				}
-				out = append(out, v)
+				candidate.XAIKey = out
+				candidate.SanitizeXAIKeys()
+				return true
 			}
-			h.settings.draft.XAIKey = out
-			h.settings.draft.SanitizeXAIKeys()
-			if !h.persistLocked(c) {
-				h.settings.draft.XAIKey = previous
-			}
-			return
-		}
 
-		matchIndex := -1
-		matchCount := 0
-		for i := range h.settings.draft.XAIKey {
-			if strings.TrimSpace(h.settings.draft.XAIKey[i].APIKey) == val {
-				matchCount++
-				if matchIndex == -1 {
-					matchIndex = i
+			matchIndex := -1
+			matchCount := 0
+			for i := range candidate.XAIKey {
+				if strings.TrimSpace(candidate.XAIKey[i].APIKey) == val {
+					matchCount++
+					if matchIndex == -1 {
+						matchIndex = i
+					}
 				}
 			}
-		}
-		if matchCount > 1 {
-			c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
-			return
-		}
-		if matchIndex != -1 {
-			h.settings.draft.XAIKey = append(h.settings.draft.XAIKey[:matchIndex], h.settings.draft.XAIKey[matchIndex+1:]...)
-		}
-		h.settings.draft.SanitizeXAIKeys()
-		if !h.persistLocked(c) {
-			h.settings.draft.XAIKey = previous
-		}
-		return
-	}
-	if idxStr := c.Query("index"); idxStr != "" {
-		var idx int
-		_, err := fmt.Sscanf(idxStr, "%d", &idx)
-		if err == nil && idx >= 0 && idx < len(h.settings.draft.XAIKey) {
-			h.settings.draft.XAIKey = append(h.settings.draft.XAIKey[:idx], h.settings.draft.XAIKey[idx+1:]...)
-			h.settings.draft.SanitizeXAIKeys()
-			if !h.persistLocked(c) {
-				h.settings.draft.XAIKey = previous
+			if matchCount > 1 {
+				c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
+				return false
 			}
-			return
+			if matchIndex != -1 {
+				candidate.XAIKey = append(candidate.XAIKey[:matchIndex], candidate.XAIKey[matchIndex+1:]...)
+			}
+			candidate.SanitizeXAIKeys()
+			return true
 		}
-	}
-	c.JSON(400, gin.H{"error": "missing api-key or index"})
+		if idxStr := c.Query("index"); idxStr != "" {
+			var idx int
+			_, err := fmt.Sscanf(idxStr, "%d", &idx)
+			if err == nil && idx >= 0 && idx < len(candidate.XAIKey) {
+				candidate.XAIKey = append(candidate.XAIKey[:idx], candidate.XAIKey[idx+1:]...)
+				candidate.SanitizeXAIKeys()
+				return true
+			}
+		}
+		c.JSON(400, gin.H{"error": "missing api-key or index"})
+		return false
+	})
 }

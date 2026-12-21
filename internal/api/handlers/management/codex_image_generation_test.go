@@ -100,7 +100,7 @@ func TestCodexImageGenerationChannelEndpoints(t *testing.T) {
 	r.Use(h.ConfigMutationMiddleware())
 	r.PATCH("/provider-credentials/:id", h.PatchProviderCredential)
 	r.GET("/provider-credentials/:id", h.GetProviderCredential)
-	r.PATCH("/codex-api-key", h.PatchCodexKey)
+	r.PATCH("/codex-api-key", h.ProviderKeys().PatchCodexKey)
 	r.GET("/config", h.GetConfig)
 	call := func(method, path, body string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()

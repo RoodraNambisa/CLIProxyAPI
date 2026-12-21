@@ -114,6 +114,7 @@ func (s *Server) registerManagementRoutes() {
 }
 
 func (s *Server) registerManagementStatusAndUsage(mgmt *gin.RouterGroup) {
+	settings := s.mgmt.Settings()
 	mgmt.GET("/server/server-id", s.mgmt.GetServerID)
 	mgmt.GET("/startup/status", s.getStartupStatus)
 	mgmt.GET("/network/client-ip", s.managementClientIP)
@@ -145,19 +146,19 @@ func (s *Server) registerManagementStatusAndUsage(mgmt *gin.RouterGroup) {
 	mgmt.POST("/api-keys/traffic", s.mgmt.GetKeyTraffic)
 	mgmt.GET("/usage/tokens", s.mgmt.GetUsageTokens)
 	mgmt.GET("/usage/costs", s.mgmt.GetUsageCosts)
-	mgmt.GET("/usage/prices", s.mgmt.GetUsagePrices)
-	mgmt.PUT("/usage/billing", s.mgmt.PutUsageBilling)
-	mgmt.PUT("/usage/prices", s.mgmt.PutUsagePrices)
-	mgmt.PATCH("/usage/prices", s.mgmt.PatchUsagePrices)
-	mgmt.DELETE("/usage/prices", s.mgmt.DeleteUsagePrices)
-	mgmt.DELETE("/usage/prices/*model", s.mgmt.DeleteUsagePrice)
+	mgmt.GET("/usage/prices", settings.GetUsagePrices)
+	mgmt.PUT("/usage/billing", settings.PutUsageBilling)
+	mgmt.PUT("/usage/prices", settings.PutUsagePrices)
+	mgmt.PATCH("/usage/prices", settings.PatchUsagePrices)
+	mgmt.DELETE("/usage/prices", settings.DeleteUsagePrices)
+	mgmt.DELETE("/usage/prices/*model", settings.DeleteUsagePrice)
 	mgmt.GET("/usage/auths/:auth_index/models", s.mgmt.GetUsageAuthModelSummaries)
 	mgmt.GET("/usage/auths/:auth_index", s.mgmt.GetUsageAuthSummary)
 	mgmt.GET("/usage/export", s.mgmt.ExportUsageStatistics)
 	mgmt.POST("/usage/import", s.mgmt.ImportUsageStatistics)
-	mgmt.GET("/usage/storage-config", s.mgmt.GetUsageStorageConfig)
-	mgmt.PUT("/usage/storage-config", s.mgmt.PutUsageStorageConfig)
-	mgmt.PATCH("/usage/storage-config", s.mgmt.PutUsageStorageConfig)
+	mgmt.GET("/usage/storage-config", settings.GetUsageStorageConfig)
+	mgmt.PUT("/usage/storage-config", settings.PutUsageStorageConfig)
+	mgmt.PATCH("/usage/storage-config", settings.PutUsageStorageConfig)
 }
 
 func (s *Server) registerManagementServerSettings(mgmt *gin.RouterGroup) {
@@ -262,6 +263,7 @@ func (s *Server) registerManagementNetworkAndQuota(mgmt *gin.RouterGroup) {
 }
 
 func (s *Server) registerManagementAccessKeys(mgmt *gin.RouterGroup) {
+	keys := s.mgmt.ProviderKeys()
 	mgmt.GET("/api-keys", s.mgmt.GetAPIKeys)
 	mgmt.PUT("/api-keys", s.mgmt.PutAPIKeys)
 	mgmt.PATCH("/api-keys", s.mgmt.PatchAPIKeys)
@@ -271,15 +273,15 @@ func (s *Server) registerManagementAccessKeys(mgmt *gin.RouterGroup) {
 	mgmt.PATCH("/api-key-groups", s.mgmt.PatchAPIKeyGroups)
 	mgmt.DELETE("/api-key-groups", s.mgmt.DeleteAPIKeyGroups)
 
-	mgmt.GET("/gemini-api-key", s.mgmt.GetGeminiKeys)
-	mgmt.PUT("/gemini-api-key", s.mgmt.PutGeminiKeys)
-	mgmt.PATCH("/gemini-api-key", s.mgmt.PatchGeminiKey)
-	mgmt.DELETE("/gemini-api-key", s.mgmt.DeleteGeminiKey)
+	mgmt.GET("/gemini-api-key", keys.GetGeminiKeys)
+	mgmt.PUT("/gemini-api-key", keys.PutGeminiKeys)
+	mgmt.PATCH("/gemini-api-key", keys.PatchGeminiKey)
+	mgmt.DELETE("/gemini-api-key", keys.DeleteGeminiKey)
 
-	mgmt.GET("/interactions-api-key", s.mgmt.GetInteractionsKeys)
-	mgmt.PUT("/interactions-api-key", s.mgmt.PutInteractionsKeys)
-	mgmt.PATCH("/interactions-api-key", s.mgmt.PatchInteractionsKey)
-	mgmt.DELETE("/interactions-api-key", s.mgmt.DeleteInteractionsKey)
+	mgmt.GET("/interactions-api-key", keys.GetInteractionsKeys)
+	mgmt.PUT("/interactions-api-key", keys.PutInteractionsKeys)
+	mgmt.PATCH("/interactions-api-key", keys.PatchInteractionsKey)
+	mgmt.DELETE("/interactions-api-key", keys.DeleteInteractionsKey)
 }
 
 func (s *Server) registerManagementLogs(mgmt *gin.RouterGroup) {
@@ -355,39 +357,40 @@ func (s *Server) registerManagementRouting(mgmt *gin.RouterGroup) {
 
 func (s *Server) registerManagementProviders(mgmt *gin.RouterGroup) {
 	settings := s.mgmt.Settings()
-	mgmt.GET("/claude-api-key", s.mgmt.GetClaudeKeys)
-	mgmt.PUT("/claude-api-key", s.mgmt.PutClaudeKeys)
-	mgmt.PATCH("/claude-api-key", s.mgmt.PatchClaudeKey)
-	mgmt.DELETE("/claude-api-key", s.mgmt.DeleteClaudeKey)
+	keys := s.mgmt.ProviderKeys()
+	mgmt.GET("/claude-api-key", keys.GetClaudeKeys)
+	mgmt.PUT("/claude-api-key", keys.PutClaudeKeys)
+	mgmt.PATCH("/claude-api-key", keys.PatchClaudeKey)
+	mgmt.DELETE("/claude-api-key", keys.DeleteClaudeKey)
 
-	mgmt.GET("/xai-api-key", s.mgmt.GetXAIKeys)
-	mgmt.PUT("/xai-api-key", s.mgmt.PutXAIKeys)
-	mgmt.PATCH("/xai-api-key", s.mgmt.PatchXAIKey)
-	mgmt.DELETE("/xai-api-key", s.mgmt.DeleteXAIKey)
-	mgmt.GET("/codex-api-key", s.mgmt.GetCodexKeys)
-	mgmt.PUT("/codex-api-key", s.mgmt.PutCodexKeys)
-	mgmt.PATCH("/codex-api-key", s.mgmt.PatchCodexKey)
-	mgmt.DELETE("/codex-api-key", s.mgmt.DeleteCodexKey)
+	mgmt.GET("/xai-api-key", keys.GetXAIKeys)
+	mgmt.PUT("/xai-api-key", keys.PutXAIKeys)
+	mgmt.PATCH("/xai-api-key", keys.PatchXAIKey)
+	mgmt.DELETE("/xai-api-key", keys.DeleteXAIKey)
+	mgmt.GET("/codex-api-key", keys.GetCodexKeys)
+	mgmt.PUT("/codex-api-key", keys.PutCodexKeys)
+	mgmt.PATCH("/codex-api-key", keys.PatchCodexKey)
+	mgmt.DELETE("/codex-api-key", keys.DeleteCodexKey)
 
-	mgmt.GET("/openai-compatibility", s.mgmt.GetOpenAICompat)
-	mgmt.PUT("/openai-compatibility", s.mgmt.PutOpenAICompat)
-	mgmt.PATCH("/openai-compatibility", s.mgmt.PatchOpenAICompat)
-	mgmt.DELETE("/openai-compatibility", s.mgmt.DeleteOpenAICompat)
+	mgmt.GET("/openai-compatibility", keys.GetOpenAICompat)
+	mgmt.PUT("/openai-compatibility", keys.PutOpenAICompat)
+	mgmt.PATCH("/openai-compatibility", keys.PatchOpenAICompat)
+	mgmt.DELETE("/openai-compatibility", keys.DeleteOpenAICompat)
 
-	mgmt.GET("/vertex-api-key", s.mgmt.GetVertexCompatKeys)
-	mgmt.PUT("/vertex-api-key", s.mgmt.PutVertexCompatKeys)
-	mgmt.PATCH("/vertex-api-key", s.mgmt.PatchVertexCompatKey)
-	mgmt.DELETE("/vertex-api-key", s.mgmt.DeleteVertexCompatKey)
+	mgmt.GET("/vertex-api-key", keys.GetVertexCompatKeys)
+	mgmt.PUT("/vertex-api-key", keys.PutVertexCompatKeys)
+	mgmt.PATCH("/vertex-api-key", keys.PatchVertexCompatKey)
+	mgmt.DELETE("/vertex-api-key", keys.DeleteVertexCompatKey)
 
 	mgmt.GET("/oauth-excluded-models", settings.GetOAuthExcludedModels)
 	mgmt.PUT("/oauth-excluded-models", settings.PutOAuthExcludedModels)
 	mgmt.PATCH("/oauth-excluded-models", settings.PatchOAuthExcludedModels)
 	mgmt.DELETE("/oauth-excluded-models", settings.DeleteOAuthExcludedModels)
 
-	mgmt.GET("/oauth-request-scoped-errors", s.mgmt.GetOAuthRequestScopedErrors)
-	mgmt.PUT("/oauth-request-scoped-errors", s.mgmt.PutOAuthRequestScopedErrors)
-	mgmt.PATCH("/oauth-request-scoped-errors", s.mgmt.PatchOAuthRequestScopedErrors)
-	mgmt.DELETE("/oauth-request-scoped-errors", s.mgmt.DeleteOAuthRequestScopedErrors)
+	mgmt.GET("/oauth-request-scoped-errors", settings.GetOAuthRequestScopedErrors)
+	mgmt.PUT("/oauth-request-scoped-errors", settings.PutOAuthRequestScopedErrors)
+	mgmt.PATCH("/oauth-request-scoped-errors", settings.PatchOAuthRequestScopedErrors)
+	mgmt.DELETE("/oauth-request-scoped-errors", settings.DeleteOAuthRequestScopedErrors)
 
 	mgmt.GET("/oauth-model-alias", settings.GetOAuthModelAlias)
 	mgmt.PUT("/oauth-model-alias", settings.PutOAuthModelAlias)
@@ -494,12 +497,13 @@ func (s *Server) registerManagementWebAccounts(mgmt *gin.RouterGroup) {
 }
 
 func (s *Server) registerManagementOAuth(mgmt *gin.RouterGroup) {
+	settings := s.mgmt.Settings()
 	mgmt.GET("/anthropic-auth-url", s.mgmt.RequestAnthropicToken)
 	mgmt.POST("/anthropic-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestAnthropicToken))
 	mgmt.GET("/gemini-cli-auth-url", s.mgmt.RequestGeminiCLIToken)
 	mgmt.GET("/codex-auth-url", s.mgmt.RequestCodexToken)
 	mgmt.POST("/codex-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestCodexToken))
-	mgmt.PATCH("/google-ultra", s.mgmt.PatchGoogleUltra)
+	mgmt.PATCH("/google-ultra", settings.PatchGoogleUltra)
 	mgmt.GET("/google-ultra-auth-url", s.mgmt.RequestGoogleUltraToken)
 	mgmt.POST("/google-ultra-auth-url", managementHandlers.WithOAuthLoginProxy(s.mgmt.RequestGoogleUltraToken))
 	mgmt.GET("/antigravity-auth-url", s.mgmt.RequestAntigravityToken)

@@ -82,7 +82,7 @@ func TestGoogleUltraSettingsSecret(t *testing.T) {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest("PATCH", "/google-ultra", strings.NewReader(raw))
-		h.PatchGoogleUltra(c)
+		h.Settings().PatchGoogleUltra(c)
 		if strings.Contains(w.Body.String(), "test-secret") {
 			t.Fatal("secret echoed")
 		}

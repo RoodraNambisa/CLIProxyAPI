@@ -46,9 +46,9 @@ func TestCodexAlphaSearchManagementSaveAndReload(t *testing.T) {
 				c, _ := gin.CreateTestContext(w)
 				c.Request = httptest.NewRequest(method, "/codex-api-key", strings.NewReader(body))
 				if method == http.MethodPatch {
-					h.PatchCodexKey(c)
+					h.ProviderKeys().PatchCodexKey(c)
 				} else {
-					h.PutCodexKeys(c)
+					h.ProviderKeys().PutCodexKeys(c)
 				}
 				invalid := value == "[]" || value == `"true"` || value == "1"
 				if invalid {
@@ -72,7 +72,7 @@ func TestCodexAlphaSearchManagementSaveAndReload(t *testing.T) {
 				read := httptest.NewRecorder()
 				readCtx, _ := gin.CreateTestContext(read)
 				readCtx.Request = httptest.NewRequest(http.MethodGet, "/codex-api-key", nil)
-				h.GetCodexKeys(readCtx)
+				h.ProviderKeys().GetCodexKeys(readCtx)
 				if gjson.GetBytes(read.Body.Bytes(), "codex-api-key.0.alpha-search").Bool() != want {
 					t.Fatal("GET did not reflect saved capability")
 				}
@@ -99,7 +99,7 @@ func TestCodexAlphaSearchManagementRollsBackRejectedRuntime(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPatch, "/codex-api-key", strings.NewReader(`{"index":0,"value":{"alpha-search":true}}`))
-	h.PatchCodexKey(c)
+	h.ProviderKeys().PatchCodexKey(c)
 	after, err := os.ReadFile(h.settings.path)
 	if err != nil || w.Code != http.StatusInternalServerError || h.settings.draft.CodexKey[0].AlphaSearch || !bytes.Equal(before, after) {
 		t.Fatal("runtime rejection left the capability enabled or reported success")

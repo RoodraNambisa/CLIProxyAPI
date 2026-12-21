@@ -13,7 +13,7 @@ import (
 func TestUsageMediaPricesAndDetailEvidence(t *testing.T) {
 	h, stats, _ := newUsageHandlerForTest(t)
 	ctx, w := newUsagePricingRequest(http.MethodGet, "")
-	h.GetUsagePrices(ctx)
+	h.Settings().GetUsagePrices(ctx)
 	var catalog struct {
 		Media  map[string]config.UsageMediaPrice `json:"media_defaults"`
 		AsOf   string                            `json:"media_defaults_as_of"`

@@ -17,8 +17,8 @@ import (
 func TestCredentialWeightConfigPatchRoundTripAndRejectedSave(t *testing.T) {
 	for _, tc := range []struct {
 		family string
-		patch  func(*Handler, *gin.Context)
-	}{{"GeminiKey", (*Handler).PatchGeminiKey}, {"InteractionsKey", (*Handler).PatchInteractionsKey}, {"ClaudeKey", (*Handler).PatchClaudeKey}, {"CodexKey", (*Handler).PatchCodexKey}, {"VertexCompatAPIKey", (*Handler).PatchVertexCompatKey}} {
+		patch  func(ProviderKeysEndpoints, *gin.Context)
+	}{{"GeminiKey", ProviderKeysEndpoints.PatchGeminiKey}, {"InteractionsKey", ProviderKeysEndpoints.PatchInteractionsKey}, {"ClaudeKey", ProviderKeysEndpoints.PatchClaudeKey}, {"CodexKey", ProviderKeysEndpoints.PatchCodexKey}, {"VertexCompatAPIKey", ProviderKeysEndpoints.PatchVertexCompatKey}} {
 		t.Run(tc.family, func(t *testing.T) {
 			cfg := &config.Config{}
 			field := reflect.ValueOf(cfg).Elem().FieldByName(tc.family)
@@ -36,7 +36,7 @@ func TestCredentialWeightConfigPatchRoundTripAndRejectedSave(t *testing.T) {
 				}
 				c.Request = httptest.NewRequest(http.MethodPatch, "/weight", strings.NewReader(body))
 				c.Request.Header.Set("Content-Type", "application/json")
-				tc.patch(h, c)
+				tc.patch(h.ProviderKeys(), c)
 				if rec.Code != http.StatusOK {
 					t.Fatalf("valid weight rejected: status %d", rec.Code)
 				}
@@ -65,7 +65,7 @@ func TestCredentialWeightConfigPatchRoundTripAndRejectedSave(t *testing.T) {
 				c, _ := gin.CreateTestContext(rec)
 				c.Request = httptest.NewRequest(http.MethodPatch, "/weight", strings.NewReader(`{"index":0,"value":{"weight":`+value+`}}`))
 				c.Request.Header.Set("Content-Type", "application/json")
-				tc.patch(h, c)
+				tc.patch(h.ProviderKeys(), c)
 				after, err := os.ReadFile(h.settings.path)
 				if err != nil || rec.Code != http.StatusBadRequest || string(before) != string(after) {
 					t.Fatal("invalid weight changed the saved config")

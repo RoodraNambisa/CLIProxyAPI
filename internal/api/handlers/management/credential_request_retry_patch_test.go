@@ -19,14 +19,14 @@ import (
 func TestCredentialRequestRetryConfigPatchAndReadback(t *testing.T) {
 	for _, family := range []struct {
 		field, key string
-		patch, get func(*Handler, *gin.Context)
+		patch, get func(ProviderKeysEndpoints, *gin.Context)
 	}{
-		{"GeminiKey", "gemini-api-key", (*Handler).PatchGeminiKey, (*Handler).GetGeminiKeys},
-		{"InteractionsKey", "interactions-api-key", (*Handler).PatchInteractionsKey, (*Handler).GetInteractionsKeys},
-		{"ClaudeKey", "claude-api-key", (*Handler).PatchClaudeKey, (*Handler).GetClaudeKeys},
-		{"CodexKey", "codex-api-key", (*Handler).PatchCodexKey, (*Handler).GetCodexKeys},
-		{"VertexCompatAPIKey", "vertex-api-key", (*Handler).PatchVertexCompatKey, (*Handler).GetVertexCompatKeys},
-		{"OpenAICompatibility", "openai-compatibility", (*Handler).PatchOpenAICompat, (*Handler).GetOpenAICompat},
+		{"GeminiKey", "gemini-api-key", ProviderKeysEndpoints.PatchGeminiKey, ProviderKeysEndpoints.GetGeminiKeys},
+		{"InteractionsKey", "interactions-api-key", ProviderKeysEndpoints.PatchInteractionsKey, ProviderKeysEndpoints.GetInteractionsKeys},
+		{"ClaudeKey", "claude-api-key", ProviderKeysEndpoints.PatchClaudeKey, ProviderKeysEndpoints.GetClaudeKeys},
+		{"CodexKey", "codex-api-key", ProviderKeysEndpoints.PatchCodexKey, ProviderKeysEndpoints.GetCodexKeys},
+		{"VertexCompatAPIKey", "vertex-api-key", ProviderKeysEndpoints.PatchVertexCompatKey, ProviderKeysEndpoints.GetVertexCompatKeys},
+		{"OpenAICompatibility", "openai-compatibility", ProviderKeysEndpoints.PatchOpenAICompat, ProviderKeysEndpoints.GetOpenAICompat},
 	} {
 		t.Run(family.key, func(t *testing.T) {
 			cfg := &config.Config{}
@@ -62,7 +62,7 @@ func TestCredentialRequestRetryConfigPatchAndReadback(t *testing.T) {
 				c, _ := gin.CreateTestContext(recorder)
 				c.Request = httptest.NewRequest(http.MethodPatch, "/"+family.key, strings.NewReader(`{"index":0,"value":`+row.value+`}`))
 				c.Request.Header.Set("Content-Type", "application/json")
-				family.patch(h, c)
+				family.patch(h.ProviderKeys(), c)
 				wantStatus := http.StatusOK
 				if !row.valid {
 					wantStatus = http.StatusBadRequest
@@ -93,7 +93,7 @@ func TestCredentialRequestRetryConfigPatchAndReadback(t *testing.T) {
 				reader := httptest.NewRecorder()
 				getCtx, _ := gin.CreateTestContext(reader)
 				getCtx.Request = httptest.NewRequest(http.MethodGet, "/"+family.key, nil)
-				family.get(h, getCtx)
+				family.get(h.ProviderKeys(), getCtx)
 				got := gjson.GetBytes(reader.Body.Bytes(), family.key+".0.request-retry")
 				if reader.Code != http.StatusOK || (row.want == nil && got.Exists()) || (row.want != nil && (!got.Exists() || got.Int() != int64(*row.want))) {
 					t.Fatal("GET did not report the saved retry override")
@@ -141,7 +141,7 @@ func TestCredentialRequestRetryPatchRuntimeFailureRollsBackClear(t *testing.T) {
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPatch, "/codex-api-key", strings.NewReader(`{"index":0,"value":{"request-retry":null}}`))
 	c.Request.Header.Set("Content-Type", "application/json")
-	h.PatchCodexKey(c)
+	h.ProviderKeys().PatchCodexKey(c)
 	after, err := os.ReadFile(h.settings.path)
 	if err != nil || recorder.Code != 500 || gjson.GetBytes(recorder.Body.Bytes(), "error").String() != "runtime_update_failed" || attempts != 1 || rollbacks != 1 || string(before) != string(after) || h.settings.draft.CodexKey[0].RequestRetry == nil || *h.settings.draft.CodexKey[0].RequestRetry != 2 {
 		t.Fatal("runtime rejection reported success or failed to restore the retry override")

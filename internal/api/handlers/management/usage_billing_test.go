@@ -17,7 +17,7 @@ import (
 func TestUsageBillingEditsIndependentAndConflict(t *testing.T) {
 	h := &Handler{settings: configurationStore{draft: &config.Config{UsagePricing: config.UsagePricingConfig{Models: map[string]config.UsageModelPrice{"free": {}}}}, path: writeTestConfigFile(t)}}
 	c, w := newUsagePricingRequest("GET", "")
-	h.GetUsagePrices(c)
+	h.Settings().GetUsagePrices(c)
 	get := gjson.ParseBytes(w.Body.Bytes())
 	rev := get.Get("billing_revision").String()
 	if rev == "" || !get.Get("billing.long-context").Bool() || get.Get("billing.accelerated").Bool() || !get.Get("billing.accelerated").Exists() {
@@ -27,7 +27,7 @@ func TestUsageBillingEditsIndependentAndConflict(t *testing.T) {
 		t.Helper()
 		c, w := newUsagePricingRequest(http.MethodPut, fmt.Sprintf(`{"billing_revision":%q,"billing":%s}`, revision, body))
 		c.Request.URL.Path = "/v0/management/usage/billing"
-		h.PutUsageBilling(c)
+		h.Settings().PutUsageBilling(c)
 		if w.Code != status {
 			t.Fatalf("got %d want %d %s", w.Code, status, w.Body.String())
 		}
@@ -42,7 +42,7 @@ func TestUsageBillingEditsIndependentAndConflict(t *testing.T) {
 	}
 	save(rev, `{"long-context":true,"accelerated":false}`, 409)
 	c, w = newUsagePricingRequest("DELETE", "")
-	h.DeleteUsagePrices(c)
+	h.Settings().DeleteUsagePrices(c)
 	if w.Code != 200 {
 		t.Fatal(w.Body.String())
 	}

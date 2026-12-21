@@ -22,7 +22,7 @@ func TestPutInteractionsKeysNormalizesEntries(t *testing.T) {
 	]`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutInteractionsKeys(c)
+	h.ProviderKeys().PutInteractionsKeys(c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -53,7 +53,7 @@ func TestPatchInteractionsKeyByMatch(t *testing.T) {
 	}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PatchInteractionsKey(c)
+	h.ProviderKeys().PatchInteractionsKey(c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -78,7 +78,7 @@ func TestPutInteractionsKeysAcceptsEmptyItems(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPut, "/v0/management/interactions-api-key", strings.NewReader(`{"items":[]}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PutInteractionsKeys(c)
+	h.ProviderKeys().PutInteractionsKeys(c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
@@ -105,7 +105,7 @@ func TestPatchInteractionsKeyRejectsAmbiguousMatch(t *testing.T) {
 	}`))
 	c.Request.Header.Set("Content-Type", "application/json")
 
-	h.PatchInteractionsKey(c)
+	h.ProviderKeys().PatchInteractionsKey(c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
@@ -130,7 +130,7 @@ func TestDeleteInteractionsKeyRequiresBaseURLWhenAPIKeyDuplicated(t *testing.T) 
 	c, _ := gin.CreateTestContext(rec)
 	c.Request = httptest.NewRequest(http.MethodDelete, "/v0/management/interactions-api-key?api-key=shared-key", nil)
 
-	h.DeleteInteractionsKey(c)
+	h.ProviderKeys().DeleteInteractionsKey(c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())

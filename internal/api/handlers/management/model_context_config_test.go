@@ -18,14 +18,14 @@ import (
 func TestModelContextLengthManagementSaveReadAndRollback(t *testing.T) {
 	for _, family := range []struct {
 		key             string
-		put, patch, get func(*Handler, *gin.Context)
+		put, patch, get func(ProviderKeysEndpoints, *gin.Context)
 	}{
-		{"gemini-api-key", (*Handler).PutGeminiKeys, (*Handler).PatchGeminiKey, (*Handler).GetGeminiKeys},
-		{"interactions-api-key", (*Handler).PutInteractionsKeys, (*Handler).PatchInteractionsKey, (*Handler).GetInteractionsKeys},
-		{"claude-api-key", (*Handler).PutClaudeKeys, (*Handler).PatchClaudeKey, (*Handler).GetClaudeKeys},
-		{"codex-api-key", (*Handler).PutCodexKeys, (*Handler).PatchCodexKey, (*Handler).GetCodexKeys},
-		{"vertex-api-key", (*Handler).PutVertexCompatKeys, (*Handler).PatchVertexCompatKey, (*Handler).GetVertexCompatKeys},
-		{"openai-compatibility", (*Handler).PutOpenAICompat, (*Handler).PatchOpenAICompat, (*Handler).GetOpenAICompat},
+		{"gemini-api-key", ProviderKeysEndpoints.PutGeminiKeys, ProviderKeysEndpoints.PatchGeminiKey, ProviderKeysEndpoints.GetGeminiKeys},
+		{"interactions-api-key", ProviderKeysEndpoints.PutInteractionsKeys, ProviderKeysEndpoints.PatchInteractionsKey, ProviderKeysEndpoints.GetInteractionsKeys},
+		{"claude-api-key", ProviderKeysEndpoints.PutClaudeKeys, ProviderKeysEndpoints.PatchClaudeKey, ProviderKeysEndpoints.GetClaudeKeys},
+		{"codex-api-key", ProviderKeysEndpoints.PutCodexKeys, ProviderKeysEndpoints.PatchCodexKey, ProviderKeysEndpoints.GetCodexKeys},
+		{"vertex-api-key", ProviderKeysEndpoints.PutVertexCompatKeys, ProviderKeysEndpoints.PatchVertexCompatKey, ProviderKeysEndpoints.GetVertexCompatKeys},
+		{"openai-compatibility", ProviderKeysEndpoints.PutOpenAICompat, ProviderKeysEndpoints.PatchOpenAICompat, ProviderKeysEndpoints.GetOpenAICompat},
 	} {
 		for _, method := range []string{http.MethodPatch, http.MethodPut} {
 			t.Run(family.key+"/"+method, func(t *testing.T) {
@@ -70,9 +70,9 @@ func TestModelContextLengthManagementSaveReadAndRollback(t *testing.T) {
 					c.Request = httptest.NewRequest(method, "/"+family.key, strings.NewReader(body))
 					c.Request.Header.Set("Content-Type", "application/json")
 					if method == http.MethodPatch {
-						family.patch(h, c)
+						family.patch(h.ProviderKeys(), c)
 					} else {
-						family.put(h, c)
+						family.put(h.ProviderKeys(), c)
 					}
 					want := http.StatusOK
 					if !step.valid {
@@ -105,7 +105,7 @@ func TestModelContextLengthManagementSaveReadAndRollback(t *testing.T) {
 					read := httptest.NewRecorder()
 					readCtx, _ := gin.CreateTestContext(read)
 					readCtx.Request = httptest.NewRequest(http.MethodGet, "/"+family.key, nil)
-					family.get(h, readCtx)
+					family.get(h.ProviderKeys(), readCtx)
 					for source, data := range [][]byte{loadedJSON, read.Body.Bytes()} {
 						if gjson.GetBytes(data, path+"max-context-length").Int() != wantLimit || gjson.GetBytes(data, path+"display-name").String() != "Label" || !gjson.GetBytes(data, path+"force-mapping").Bool() {
 							t.Fatalf("source %d value %s: context=%d, label=%q, force=%v", source, step.value, gjson.GetBytes(data, path+"max-context-length").Int(), gjson.GetBytes(data, path+"display-name").String(), gjson.GetBytes(data, path+"force-mapping").Bool())

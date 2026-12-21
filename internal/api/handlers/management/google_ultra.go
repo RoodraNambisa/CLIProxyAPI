@@ -123,7 +123,7 @@ func (h *Handler) RequestGoogleUltraToken(c *gin.Context) {
 
 // PatchGoogleUltra accepts a write-only secret. Reusing it is allowed only
 // when the OAuth client ID is unchanged.
-func (h *Handler) PatchGoogleUltra(c *gin.Context) {
+func (h SettingsEndpoints) PatchGoogleUltra(c *gin.Context) {
 	var patch struct {
 		ClientID     string `json:"client-id"`
 		ClientSecret string `json:"client-secret"`
@@ -133,26 +133,17 @@ func (h *Handler) PatchGoogleUltra(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid Google AI Ultra settings"})
 		return
 	}
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	candidate, err := config.Clone(h.settings.draft)
-	if err != nil || candidate == nil {
-		c.JSON(500, gin.H{"error": "configuration unavailable"})
-		return
-	}
-	current := candidate.GoogleUltra
-	next := config.GoogleUltraConfig{ClientID: strings.TrimSpace(patch.ClientID), ClientSecret: strings.TrimSpace(patch.ClientSecret), ClientVersion: strings.TrimSpace(patch.Version)}
-	if next.ClientID == current.ClientID && next.ClientSecret == "" {
-		next.ClientSecret = current.ClientSecret
-	}
-	candidate.GoogleUltra = next
-	if _, err := googleultra.ResolveClientSettings(candidate); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
-		return
-	}
-	previous := h.settings.draft
-	h.settings.draft = candidate
-	if !h.persistLocked(c) {
-		h.settings.draft = previous
-	}
+	h.change(c, func(candidate *config.Config) bool {
+		current := candidate.GoogleUltra
+		next := config.GoogleUltraConfig{ClientID: strings.TrimSpace(patch.ClientID), ClientSecret: strings.TrimSpace(patch.ClientSecret), ClientVersion: strings.TrimSpace(patch.Version)}
+		if next.ClientID == current.ClientID && next.ClientSecret == "" {
+			next.ClientSecret = current.ClientSecret
+		}
+		candidate.GoogleUltra = next
+		if _, err := googleultra.ResolveClientSettings(candidate); err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return false
+		}
+		return true
+	})
 }

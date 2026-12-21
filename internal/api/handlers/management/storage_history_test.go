@@ -327,7 +327,7 @@ func TestPutUsageStorageConfigPersistsIndependentSettings(t *testing.T) {
 		"usage-statistics-max-storage-megabytes": 256
 	}`)
 	ctx, recorder := newStorageHistoryContext(http.MethodPut, "/v0/management/usage/storage-config", body)
-	handler.PutUsageStorageConfig(ctx)
+	handler.Settings().PutUsageStorageConfig(ctx)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
 	}
@@ -355,7 +355,7 @@ func TestPutUsageStorageConfigRejectsNegativeValueWithoutMutation(t *testing.T) 
 	t.Cleanup(func() { _ = handler.Shutdown(t.Context()) })
 
 	ctx, recorder := newStorageHistoryContext(http.MethodPut, "/v0/management/usage/storage-config", []byte(`{"usage-statistics-detail-retention-days":-1}`))
-	handler.PutUsageStorageConfig(ctx)
+	handler.Settings().PutUsageStorageConfig(ctx)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
 	}

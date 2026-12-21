@@ -15,10 +15,10 @@ import (
 func TestCredentialWeightListReplacementRejectsBeforePersistence(t *testing.T) {
 	for _, tc := range []struct {
 		family string
-		put    func(*Handler, *gin.Context)
+		put    func(ProviderKeysEndpoints, *gin.Context)
 	}{
-		{"GeminiKey", (*Handler).PutGeminiKeys}, {"InteractionsKey", (*Handler).PutInteractionsKeys},
-		{"ClaudeKey", (*Handler).PutClaudeKeys}, {"CodexKey", (*Handler).PutCodexKeys}, {"VertexCompatAPIKey", (*Handler).PutVertexCompatKeys},
+		{"GeminiKey", ProviderKeysEndpoints.PutGeminiKeys}, {"InteractionsKey", ProviderKeysEndpoints.PutInteractionsKeys},
+		{"ClaudeKey", ProviderKeysEndpoints.PutClaudeKeys}, {"CodexKey", ProviderKeysEndpoints.PutCodexKeys}, {"VertexCompatAPIKey", ProviderKeysEndpoints.PutVertexCompatKeys},
 	} {
 		t.Run(tc.family, func(t *testing.T) {
 			h := &Handler{settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)}}
@@ -30,7 +30,7 @@ func TestCredentialWeightListReplacementRejectsBeforePersistence(t *testing.T) {
 				recorder := httptest.NewRecorder()
 				c, _ := gin.CreateTestContext(recorder)
 				c.Request = httptest.NewRequest(http.MethodPut, "/weight", strings.NewReader(`[{"api-key":"test","base-url":"https://example.test","weight":`+value+`}]`))
-				tc.put(h, c)
+				tc.put(h.ProviderKeys(), c)
 				if value == "0" {
 					if recorder.Code != http.StatusOK {
 						t.Fatal("zero weight replacement failed")
@@ -61,7 +61,7 @@ func TestCredentialWeightOpenAICompatEntriesPatchAndRollback(t *testing.T) {
 		c, _ := gin.CreateTestContext(recorder)
 		c.Request = httptest.NewRequest(http.MethodPatch, "/weight", strings.NewReader(`{"index":0,"value":{"api-key-entries":[{"api-key":"test","weight":`+value+`}]}}`))
 		c.Request.Header.Set("Content-Type", "application/json")
-		h.PatchOpenAICompat(c)
+		h.ProviderKeys().PatchOpenAICompat(c)
 		if value == "1000001" {
 			after, err := os.ReadFile(h.settings.path)
 			if err != nil || recorder.Code != http.StatusBadRequest || string(after) != string(before) || h.settings.draft.OpenAICompatibility[0].APIKeyEntries[0].Weight != nil {

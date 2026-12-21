@@ -31,17 +31,17 @@ func TestProviderListsBindPreconditionsToPublishedData(t *testing.T) {
 	r := gin.New()
 	r.Use(h.ConfigMutationMiddleware())
 	lists := map[string]gin.HandlerFunc{
-		"/gemini-api-key": h.GetGeminiKeys, "/interactions-api-key": h.GetInteractionsKeys,
-		"/codex-api-key": h.GetCodexKeys, "/claude-api-key": h.GetClaudeKeys,
-		"/xai-api-key": h.GetXAIKeys, "/vertex-api-key": h.GetVertexCompatKeys,
-		"/openai-compatibility": h.GetOpenAICompat,
+		"/gemini-api-key": h.ProviderKeys().GetGeminiKeys, "/interactions-api-key": h.ProviderKeys().GetInteractionsKeys,
+		"/codex-api-key": h.ProviderKeys().GetCodexKeys, "/claude-api-key": h.ProviderKeys().GetClaudeKeys,
+		"/xai-api-key": h.ProviderKeys().GetXAIKeys, "/vertex-api-key": h.ProviderKeys().GetVertexCompatKeys,
+		"/openai-compatibility": h.ProviderKeys().GetOpenAICompat,
 	}
 	for path, get := range lists {
 		r.GET(path, get)
 	}
-	r.PUT("/codex-api-key", h.PutCodexKeys)
-	r.PATCH("/codex-api-key", h.PatchCodexKey)
-	r.DELETE("/codex-api-key", h.DeleteCodexKey)
+	r.PUT("/codex-api-key", h.ProviderKeys().PutCodexKeys)
+	r.PATCH("/codex-api-key", h.ProviderKeys().PatchCodexKey)
+	r.DELETE("/codex-api-key", h.ProviderKeys().DeleteCodexKey)
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

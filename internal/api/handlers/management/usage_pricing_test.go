@@ -16,7 +16,7 @@ func TestPutAndPatchUsagePrices(t *testing.T) {
 	handler := &Handler{settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)}}
 
 	ctx, recorder := newUsagePricingRequest(http.MethodPut, `{"models":{" GPT-5.4 ":{"input-per-million":1.25,"output-per-million":10,"cached-input-per-million":0.125}}}`)
-	handler.PutUsagePrices(ctx)
+	handler.Settings().PutUsagePrices(ctx)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d, want 200: %s", recorder.Code, recorder.Body.String())
 	}
@@ -25,7 +25,7 @@ func TestPutAndPatchUsagePrices(t *testing.T) {
 	}
 
 	ctx, recorder = newUsagePricingRequest(http.MethodPatch, `{"models":{"gpt-5.5":{"input-per-million":2}}}`)
-	handler.PatchUsagePrices(ctx)
+	handler.Settings().PatchUsagePrices(ctx)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("PATCH status = %d, want 200: %s", recorder.Code, recorder.Body.String())
 	}
@@ -49,7 +49,7 @@ func TestPutUsagePricesRejectsInvalidPriceWithoutMutation(t *testing.T) {
 		}}}, path: writeTestConfigFile(t)},
 	}
 	ctx, recorder := newUsagePricingRequest(http.MethodPut, `{"models":{"model-b":{"output-per-million":-1}}}`)
-	handler.PutUsagePrices(ctx)
+	handler.Settings().PutUsagePrices(ctx)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400: %s", recorder.Code, recorder.Body.String())
 	}
@@ -78,7 +78,7 @@ func TestPutUsagePricesRequiresExplicitModelsObject(t *testing.T) {
 				}}}, path: writeTestConfigFile(t)},
 			}
 			ctx, recorder := newUsagePricingRequest(http.MethodPut, body)
-			handler.PutUsagePrices(ctx)
+			handler.Settings().PutUsagePrices(ctx)
 			if recorder.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400: %s", recorder.Code, recorder.Body.String())
 			}
@@ -100,7 +100,7 @@ func TestPatchUsagePricesUpdatesOnlyProvidedFields(t *testing.T) {
 		}}}, path: writeTestConfigFile(t)},
 	}
 	ctx, recorder := newUsagePricingRequest(http.MethodPatch, `{"models":{"model-a":{"input-per-million":2}}}`)
-	handler.PatchUsagePrices(ctx)
+	handler.Settings().PatchUsagePrices(ctx)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
 	}
@@ -117,7 +117,7 @@ func TestPutUsagePricesAllowsExplicitEmptyModels(t *testing.T) {
 		}}}, path: writeTestConfigFile(t)},
 	}
 	ctx, recorder := newUsagePricingRequest(http.MethodPut, `{"models":{}}`)
-	handler.PutUsagePrices(ctx)
+	handler.Settings().PutUsagePrices(ctx)
 	if recorder.Code != http.StatusOK || len(handler.settings.draft.UsagePricing.Models) != 0 {
 		t.Fatalf("status=%d models=%#v body=%s", recorder.Code, handler.settings.draft.UsagePricing.Models, recorder.Body.String())
 	}
@@ -126,13 +126,13 @@ func TestPutUsagePricesAllowsExplicitEmptyModels(t *testing.T) {
 func TestPutUsagePricesReplacesPersistedModels(t *testing.T) {
 	handler := &Handler{settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)}}
 	ctx, recorder := newUsagePricingRequest(http.MethodPut, `{"models":{"model-a":{"input-per-million":1},"model-b":{"output-per-million":2}}}`)
-	handler.PutUsagePrices(ctx)
+	handler.Settings().PutUsagePrices(ctx)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("first PUT status = %d, want 200: %s", recorder.Code, recorder.Body.String())
 	}
 
 	ctx, recorder = newUsagePricingRequest(http.MethodPut, `{"models":{"model-c":{"cached-input-per-million":3}}}`)
-	handler.PutUsagePrices(ctx)
+	handler.Settings().PutUsagePrices(ctx)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("replacement PUT status = %d, want 200: %s", recorder.Code, recorder.Body.String())
 	}
@@ -153,7 +153,7 @@ func TestPutUsagePricesRollsBackOnPersistenceFailure(t *testing.T) {
 		settings: configurationStore{draft: &config.Config{UsagePricing: previous}, path: filepath.Join(t.TempDir(), "missing", "config.yaml")},
 	}
 	ctx, recorder := newUsagePricingRequest(http.MethodPut, `{"models":{"model-b":{"input-per-million":2}}}`)
-	handler.PutUsagePrices(ctx)
+	handler.Settings().PutUsagePrices(ctx)
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500: %s", recorder.Code, recorder.Body.String())
 	}
@@ -187,7 +187,7 @@ func TestUsagePriceMutationsRollBackOnPersistenceFailure(t *testing.T) {
 	t.Run("patch", func(t *testing.T) {
 		handler := newHandler(t)
 		ctx, recorder := newUsagePricingRequest(http.MethodPatch, `{"models":{"model-a":{"input-per-million":3}}}`)
-		handler.PatchUsagePrices(ctx)
+		handler.Settings().PatchUsagePrices(ctx)
 		assertUnchanged(t, handler, recorder)
 	})
 
@@ -195,14 +195,14 @@ func TestUsagePriceMutationsRollBackOnPersistenceFailure(t *testing.T) {
 		handler := newHandler(t)
 		ctx, recorder := newUsagePricingRequest(http.MethodDelete, "")
 		ctx.Params = gin.Params{{Key: "model", Value: "/model-a"}}
-		handler.DeleteUsagePrice(ctx)
+		handler.Settings().DeleteUsagePrice(ctx)
 		assertUnchanged(t, handler, recorder)
 	})
 
 	t.Run("delete all", func(t *testing.T) {
 		handler := newHandler(t)
 		ctx, recorder := newUsagePricingRequest(http.MethodDelete, "")
-		handler.DeleteUsagePrices(ctx)
+		handler.Settings().DeleteUsagePrices(ctx)
 		assertUnchanged(t, handler, recorder)
 	})
 }
@@ -217,7 +217,7 @@ func TestDeleteUsagePrices(t *testing.T) {
 
 	ctx, recorder := newUsagePricingRequest(http.MethodDelete, "")
 	ctx.Params = gin.Params{{Key: "model", Value: "/provider/model-a"}}
-	handler.DeleteUsagePrice(ctx)
+	handler.Settings().DeleteUsagePrice(ctx)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("DELETE model status = %d, want 200: %s", recorder.Code, recorder.Body.String())
 	}
@@ -233,7 +233,7 @@ func TestDeleteUsagePrices(t *testing.T) {
 	}
 
 	ctx, recorder = newUsagePricingRequest(http.MethodDelete, "")
-	handler.DeleteUsagePrices(ctx)
+	handler.Settings().DeleteUsagePrices(ctx)
 	if recorder.Code != http.StatusOK || len(handler.settings.draft.UsagePricing.Models) != 0 {
 		t.Fatalf("DELETE all status=%d models=%#v body=%s", recorder.Code, handler.settings.draft.UsagePricing.Models, recorder.Body.String())
 	}
@@ -249,7 +249,7 @@ func TestDeleteUsagePrices(t *testing.T) {
 func TestDeleteUsagePriceRejectsEmptyModel(t *testing.T) {
 	handler := &Handler{settings: configurationStore{draft: &config.Config{}}}
 	ctx, recorder := newUsagePricingRequest(http.MethodDelete, "")
-	handler.DeleteUsagePrice(ctx)
+	handler.Settings().DeleteUsagePrice(ctx)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400: %s", recorder.Code, recorder.Body.String())
 	}
@@ -258,7 +258,7 @@ func TestDeleteUsagePriceRejectsEmptyModel(t *testing.T) {
 func TestGetUsagePricesReturnsStableEmptyMap(t *testing.T) {
 	handler := &Handler{settings: configurationStore{draft: &config.Config{}}}
 	ctx, recorder := newUsageRequestContext("/v0/management/usage/prices")
-	handler.GetUsagePrices(ctx)
+	handler.Settings().GetUsagePrices(ctx)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
 	}
@@ -290,7 +290,7 @@ func TestUsagePricesOfficialFallbackAndCustomZero(t *testing.T) {
 			t.Fatalf("effective price %+v", p)
 		}
 		c, r := newUsagePricingRequest("GET", "")
-		h.GetUsagePrices(c)
+		h.Settings().GetUsagePrices(c)
 		var v struct {
 			Models   map[string]config.UsageModelPrice       `json:"models"`
 			Defaults map[string]config.UsageModelPrice       `json:"defaults"`
@@ -310,13 +310,13 @@ func TestUsagePricesOfficialFallbackAndCustomZero(t *testing.T) {
 	}
 	check(8, 40, .4, 0)
 	c, r := newUsagePricingRequest(http.MethodPatch, `{"models":{"GPT-6.3-ASTRA":{"input-per-million":0}}}`)
-	h.PatchUsagePrices(c)
+	h.Settings().PatchUsagePrices(c)
 	if r.Code != 200 {
 		t.Fatal(r.Body.String())
 	}
 	check(0, 40, .4, 1)
 	c, r = newUsagePricingRequest(http.MethodPut, `{"models":{"gpt-6.3-astra":{"input-per-million":0,"output-per-million":0,"cached-input-per-million":0}}}`)
-	h.PutUsagePrices(c)
+	h.Settings().PutUsagePrices(c)
 	if r.Code != 200 {
 		t.Fatal(r.Body.String())
 	}
@@ -327,7 +327,7 @@ func TestUsagePricesOfficialFallbackAndCustomZero(t *testing.T) {
 	}
 	c, r = newUsagePricingRequest(http.MethodDelete, "")
 	c.Params = gin.Params{{Key: "model", Value: model}}
-	h.DeleteUsagePrice(c)
+	h.Settings().DeleteUsagePrice(c)
 	if r.Code != 200 {
 		t.Fatal(r.Body.String())
 	}
@@ -344,7 +344,7 @@ func TestInitialUsagePriceImportProtectsNewerChanges(t *testing.T) {
 		body := []string{`{"models":{"gpt-6.3-astra":{"input-per-million":2}}}`, `{"models":{"gpt-6.3-astra":{"input-per-million":0}}}`}
 		c, r := newUsagePricingRequest(http.MethodPatch, body[n])
 		c.Request.Header.Set("If-None-Match", "*")
-		h.PatchUsagePrices(c)
+		h.Settings().PatchUsagePrices(c)
 		if r.Code != status {
 			t.Fatalf("request %d: %d %s", n, r.Code, r.Body.String())
 		}
