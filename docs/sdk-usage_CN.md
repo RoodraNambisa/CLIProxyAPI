@@ -145,6 +145,8 @@ func ReadStream(ctx context.Context, m *core.Manager, req executor.Request, opts
 
 非流式请求调用 `Manager.Execute`。流式请求既要处理 `ExecuteStream` 返回的错误，也要检查每个 `StreamChunk.Err`。返回的 `*executor.StreamResult` 包含 `Headers` 和 `Chunks`。服务启动时会接入内置执行器。独立使用管理器时，需要显式注册执行器、凭证和模型。
 
+同一进程中若要允许不同的服务使用相同的凭证 ID 和不同的模型列表，将示例中的构造函数换为 `core.NewManagerWithIsolatedModels(store, nil, nil)`，每个服务分别构造管理器和存储。使用 `m.ModelDirectory()` 注册、查看和注销模型。注册、冷却、Codex State 及自动 Cookie 随各自的管理器隔离。内置模型定义、进程级扩展和默认 Usage 仍然共享。需要完整的租户隔离时使用独立进程和存储。
+
 ## 自定义来源与关闭
 
 用 `WithTokenClientProvider` 或 `WithAPIKeyClientProvider` 替换加载器。两种提供器都需实现 `Load`。对应的 `TokenClientResult` 和 `APIKeyClientResult` 见[接口定义](../sdk/cliproxy/types.go)。只返回计数不会自动注册凭证。

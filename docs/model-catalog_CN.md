@@ -2,6 +2,14 @@
 
 内置目录来自 [router-for-me/models](https://github.com/router-for-me/models)。[版本清单](../internal/registry/models/catalog.lock.json)记录上游提交、上游文件摘要和本项目实际打包的摘要。读模型时用名称和渠道识别，摘要只用于构建校验。
 
+## 运行时作用范围
+
+内置定义与运行时加载的来源由进程共享。[发布目录](../internal/registry/catalog_sources.go)完成后，[刷新订阅](../internal/registry/model_refresh.go)通知每个活跃服务重新登记受影响的模型。各服务分别管理订阅。停止一个服务后，其余订阅继续工作。Codex 目录更新会保留仍然有效的冷却状态，并清理移除路线对应的状态。
+
+动态注册属于核心管理器选用的目录。默认管理器沿用共享目录。需要同名凭证独立注册时，参考 [SDK 注册示例](sdk-advanced_CN.md#3-注册模型)，并为不同服务分别指定存储、配置和监听地址。独立目录不会隔离进程级日志、默认插件、默认用量管理器或内置定义来源。
+
+排查“列表有模型但请求不可用”时，按顺序核对目标服务的动态注册、调用密钥的可见范围、凭证当前的可用性和协议入口。管理端汇总与受限密钥看到的列表可能不同。对照[双实例刷新](../sdk/cliproxy/codex_catalog_refresh_test.go)、[指定凭证与后缀解析](../sdk/api/handlers/internal/modelroute/route_test.go)及[尝试期间模型能力变化](../internal/runtime/executor/helps/model_scope_test.go)。
+
 ## 更新与核对
 
 准备一个独立的上游模型仓库副本。从 CPA 仓库根目录运行以下命令。

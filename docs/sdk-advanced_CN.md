@@ -80,23 +80,30 @@ func RegisterTranslations() {
 
 初始化时调用一次 `RegisterTranslations()`。在执行路径中使用[翻译器注册表](../sdk/translator/registry.go)。请求从 `tr.FormatOpenAI` 转到 `myprov`，响应方向相反。流式转换可为每个事件返回零个或多个字节切片。`param` 中的状态只应在当前流中使用。
 
+需要读取目标模型能力或处理思考历史时，用 `tr.Default().RegisterWithOptions` 注册接收 `tr.RequestOptions` 的转换函数。用 `options.Model(name, provider)` 读取本轮模型声明，按 `options.PreserveThinking` 判断是否保留兼容历史。把快照当作只读数据，避免将内部选项写入请求 JSON。只有旧调用没有提供快照时才查共享目录。执行回调前会释放注册表锁。正在执行的转换继续使用已取得的函数。
+
 ## 3) 注册模型
 
-注册上游凭证后，将其 ID 传给注册表。默认 SDK 管理器使用共享注册表。提供商名称应与 `Identifier()` 一致，移除凭证时要同步注销模型。
+注册上游凭证后，使用同一个管理器的模型目录。提供商名称应与 `Identifier()` 一致，移除凭证时要同步注销模型。`core.NewManager` 沿用共享目录，`core.NewManagerWithIsolatedModels` 创建独立目录。两种方式都能使用以下代码。
 
 ```go
 package myprov
 
-import "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy"
+import (
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+)
 
-func RegisterModels(authID string) func() {
-	models := cliproxy.GlobalModelRegistry()
+func RegisterModels(manager *core.Manager, authID string) func() {
+	models := manager.ModelDirectory()
 	models.RegisterClient(authID, "myprov", []*cliproxy.ModelInfo{
 		{ID: "myprov-pro-1", Object: "model", Type: "myprov", DisplayName: "MyProv Pro 1"},
 	})
 	return func() { models.UnregisterClient(authID) }
 }
 ```
+
+使用独立目录时，通过 `manager.ModelDirectory().SetHook` 观察本实例的注册变化。`cliproxy.GlobalModelRegistry()` 和 `cliproxy.SetGlobalModelRegistryHook` 仍只作用于共享目录。详见[目录刷新及作用范围](model-catalog_CN.md#运行时作用范围)。
 
 ## 凭证与传输
 

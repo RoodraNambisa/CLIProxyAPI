@@ -145,6 +145,8 @@ func ReadStream(ctx context.Context, m *core.Manager, req executor.Request, opts
 
 Use `Manager.Execute` for a single response. For streaming, check both the error from `ExecuteStream` and each `StreamChunk.Err`. The returned `*executor.StreamResult` has `Headers` and `Chunks`. The service wires its built-in executors during startup. When using a manager alone, register your executors, credentials and models explicitly.
 
+If services in one process use the same credential IDs with different models, replace the constructor in the example with `core.NewManagerWithIsolatedModels(store, nil, nil)`. Give each service its own manager and store. Use `m.ModelDirectory()` to register, inspect and remove models. Registrations, model cooldowns, Codex State and automatic cookies are scoped to that manager. Built-in definitions, process-wide extensions and default usage tracking remain shared. Use separate processes and storage for full tenant isolation.
+
 ## Custom sources and shutdown
 
 Use `WithTokenClientProvider` or `WithAPIKeyClientProvider` to replace a loader. Both take a provider with a `Load` method. The [provider contracts](../sdk/cliproxy/types.go) describe the corresponding `TokenClientResult` and `APIKeyClientResult`. Reporting a count alone does not register a credential.

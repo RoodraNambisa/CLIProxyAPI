@@ -2,6 +2,24 @@
 
 一次改动先找持有状态的模块，写出能观察到行为变化的测试，再调整实现。要增加管理功能时，同时核对[管理契约](management-contract_CN.md)及管理面板。增加模型时请先读[目录更新流程](model-catalog_CN.md)。
 
+## 服务端架构
+
+[命令入口](../cmd/server/service.go)和 SDK 通过 [Builder](../sdk/cliproxy/builder.go)组装服务依赖。[Service](../sdk/cliproxy/service_lifecycle.go)负责启动、就绪、配置切换与关停。协议、调度和统计分别有自己的状态与生命周期。
+
+| 流程 | 责任交接 | 扩展时保留的边界 |
+| --- | --- | --- |
+| 请求进入 | [访问规则](../internal/access/reconcile.go) → [入站鉴权](../sdk/access/manager.go) → [协议入口](../sdk/api/handlers/handlers.go) | 调用密钥决定可见范围。上游凭证由调度器选择。鉴权扩展可共享，配置密钥、权限和最近使用时间属于各自的访问管理器 |
+| 模型定位 | [路由解析](../sdk/api/handlers/internal/modelroute/route.go) → [模型目录](../sdk/cliproxy/auth/model_catalog.go) → [候选选择](../sdk/cliproxy/auth/conductor_selection.go) | HTTP 与 WebSocket 统一解析后缀和 `auto`。指定凭证时只在目标内解析。模型已注册、当前可调度、上游实际支持分别验证 |
+| 一次尝试 | [模型能力绑定](../sdk/cliproxy/auth/api_key_model_capabilities.go) → [执行器](../internal/runtime/executor) → [转换器](../sdk/translator/registry.go) | 选中凭证后绑定能力。同一尝试沿用快照，切换凭证重新绑定。转换器只接收所需的模型声明和协议选项，不回查整个服务 |
+| 响应与完成 | [流转发](../sdk/api/handlers/stream_forwarder.go) → [结果处理](../sdk/cliproxy/auth/conductor_result.go)和[统计](../internal/usage) | 区分上游终态、客户端交付、取消和配额反馈。后台统计不持有请求体。重试边界见[请求调度与流式交付](execution_CN.md) |
+
+### 改动应放在哪里
+
+- 增加路由策略时，在[策略构造](../sdk/cliproxy/routing_selector.go)中解析有效设置。启动钩子、[热更新与回退](../sdk/cliproxy/service_reload.go)共用这些设置。无关配置变化保留选择器及会话绑定。构建依赖失败时，调用方应能用原管理器重试，见[启动失败用例](../sdk/cliproxy/builder_ownership_test.go)。
+- 增加模型能力时，先区分[内置目录](model-catalog_CN.md)、[凭证注册](../sdk/cliproxy/service_registration.go)和单次尝试的覆盖。目录刷新只通知涉及的提供商。执行器从本次尝试读取能力，管理接口按当前请求的管理器查询。不同凭证共用同一模型名时，分别测试协议转换和展示。
+- 增加异步任务时，说明谁发起、如何拒绝过期结果、谁停止接收和等待退出。例如[目录变更订阅](../internal/registry/model_refresh.go)把通知送到各个服务。关停只注销本实例并等待在途回调，不能在占用配置锁或凭证锁时等待。
+- 依赖方向变化时，优先把所需的只读能力传给消费方。只有存在独立生命周期、需要隔离的可变状态或多种实现时，才引入专门的边界。重要取舍和回归用例与实现一起更新。
+
 ## 修改入口
 
 | 要改变的行为 | 负责的位置 | 评审时验证 |

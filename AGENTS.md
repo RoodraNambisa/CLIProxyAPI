@@ -1,6 +1,6 @@
 # CPA 服务端与 SDK 开发指南
 
-修改前先查[工程指南](docs/engineering_CN.md)，确认哪个模块负责相关数据和行为。提交和推送前查阅[仓库治理与安全发布规范](docs/governance_CN.md)。
+修改前先查[服务端架构](docs/engineering_CN.md#服务端架构)与[修改入口](docs/engineering_CN.md#修改入口)，确认哪个模块负责相关数据和行为。提交和推送前查阅[仓库治理与安全发布规范](docs/governance_CN.md)。
 
 ## 修改边界
 

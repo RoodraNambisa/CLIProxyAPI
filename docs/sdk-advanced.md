@@ -80,23 +80,30 @@ func RegisterTranslations() {
 
 Call `RegisterTranslations()` once during initialization. Use the [translator registry](../sdk/translator/registry.go) in the execution path. For requests, pass `tr.FormatOpenAI` as the source and `myprov` as the destination. For responses, reverse them. A streaming converter may emit zero or more byte slices per event. Keep its `param` state local to the stream.
 
+For model-aware conversion, use `tr.Default().RegisterWithOptions` to register a transform accepting `tr.RequestOptions`. Read this attempt's capabilities with `options.Model(name, provider)` and use `options.PreserveThinking` for compatible history. Treat the snapshot as read-only and keep internal options out of the wire JSON. The lookup falls back to the shared directory when the caller supplies no snapshot. Callbacks run after the registry lock is released. A running conversion retains the function it selected.
+
 ## 3) Register Models
 
-After registering the upstream credential, pass its ID to the registry. The default SDK manager uses the shared registry. Match the provider name to `Identifier()` and remove the registration when retiring the credential.
+After registering an upstream credential, use the same manager's directory. Match the provider name to `Identifier()` and remove the registration when retiring the credential. `core.NewManager` uses the shared directory. `core.NewManagerWithIsolatedModels` creates a private directory. This code works with either constructor.
 
 ```go
 package myprov
 
-import "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy"
+import (
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy"
+	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+)
 
-func RegisterModels(authID string) func() {
-	models := cliproxy.GlobalModelRegistry()
+func RegisterModels(manager *core.Manager, authID string) func() {
+	models := manager.ModelDirectory()
 	models.RegisterClient(authID, "myprov", []*cliproxy.ModelInfo{
 		{ID: "myprov-pro-1", Object: "model", Type: "myprov", DisplayName: "MyProv Pro 1"},
 	})
 	return func() { models.UnregisterClient(authID) }
 }
 ```
+
+To observe registrations in a private directory, call `manager.ModelDirectory().SetHook`. `cliproxy.GlobalModelRegistry()` and `cliproxy.SetGlobalModelRegistryHook` still work on the shared directory only. See [catalog updates and scope](model-catalog_CN.md#运行时作用范围).
 
 ## Credentials and transports
 
