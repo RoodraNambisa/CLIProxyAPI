@@ -37,14 +37,14 @@ func (h *Handler) GetStaticModelDefinitions(c *gin.Context) {
 }
 
 func (h *Handler) ModelCatalogStatus(c *gin.Context) {
-	if h.hostOwnsCatalog {
+	if h.isolated {
 		c.JSON(http.StatusOK, map[string]registry.CatalogStatus{})
 		return
 	}
 	c.JSON(http.StatusOK, registry.ModelCatalogStatus())
 }
 func (h *Handler) RefreshModelCatalogs(c *gin.Context) {
-	if h.hostOwnsCatalog {
+	if h.isolated {
 		c.JSON(http.StatusConflict, gin.H{"error": "the host owns catalog refresh"})
 		return
 	}

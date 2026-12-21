@@ -54,7 +54,7 @@ func (s *Server) updateClientsWithCommit(cfg *config.Config, pending *func()) er
 		return errClone
 	}
 
-	if errValidate := runtimeCfg.ValidateRuntimeUpdate(); errValidate != nil {
+	if errValidate := runtimeCfg.ValidateServiceUpdate(s.isolated != nil); errValidate != nil {
 		return errValidate
 	}
 	oldCfg := s.reloadBaseline

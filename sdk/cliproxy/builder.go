@@ -192,7 +192,7 @@ func (b *Builder) Build() (*Service, error) {
 	if b.configPath == "" {
 		return nil, fmt.Errorf("cliproxy: configuration path is required")
 	}
-	if err := b.cfg.ValidateRuntimeUpdate(); err != nil {
+	if err := b.cfg.ValidateServiceUpdate(b.isolated); err != nil {
 		return nil, err
 	}
 	prepared := *b

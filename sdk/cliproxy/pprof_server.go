@@ -25,7 +25,7 @@ func newPprofServer() *pprofServer {
 }
 
 func (s *Service) applyPprofConfig(cfg *config.Config) {
-	if s == nil || cfg == nil {
+	if s == nil || s.isolated || cfg == nil {
 		return
 	}
 	if s.pprofServer == nil {

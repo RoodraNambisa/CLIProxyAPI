@@ -43,7 +43,7 @@ func (h SettingsEndpoints) GetPprofConfig(c *gin.Context) {
 	_, dotErr := pprofLookPath("dot")
 	c.JSON(http.StatusOK, gin.H{
 		"pprof": gin.H{
-			"enable": cfg.Pprof.Enable,
+			"enable": !h.isolated && cfg.Pprof.Enable,
 			"addr":   cfg.Pprof.Addr,
 			"management": gin.H{
 				"profiles":           []string{"profile", "heap", "allocs", "goroutine", "block", "mutex", "threadcreate", "trace"},
@@ -62,7 +62,7 @@ func (h SettingsEndpoints) GetPprofEnable(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "config is not available"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"enable": cfg.Pprof.Enable})
+	c.JSON(http.StatusOK, gin.H{"enable": !h.isolated && cfg.Pprof.Enable})
 }
 
 func (h SettingsEndpoints) PutPprofEnable(c *gin.Context) {
@@ -89,7 +89,7 @@ func (h SettingsEndpoints) GetPprofProfile(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "config is not available"})
 		return
 	}
-	if !cfg.Pprof.Enable {
+	if h.isolated || !cfg.Pprof.Enable {
 		c.JSON(http.StatusForbidden, gin.H{"error": "pprof is disabled"})
 		return
 	}

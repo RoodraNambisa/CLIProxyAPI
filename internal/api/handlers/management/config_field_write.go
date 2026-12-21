@@ -129,7 +129,7 @@ func (h *Handler) commitConfigDocument(c *gin.Context, source, body []byte, uplo
 		}
 	}
 	body, candidate := h.prepareConfigDocument(c, body, previous)
-	if candidate == nil {
+	if candidate == nil || !h.acceptServiceSettings(c, candidate) {
 		return
 	}
 	// Startup may expand "~" or redirect auth files into a store mirror.

@@ -158,6 +158,9 @@ func (h *Handler) editConfig(c *gin.Context, edit func(*config.Config, *configSa
 	if !edit(candidate, &opts) {
 		return false
 	}
+	if !h.acceptServiceSettings(c, candidate) {
+		return false
+	}
 	if err := validateConfigDraft(candidate); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return false
@@ -186,4 +189,13 @@ func validateConfigDraft(cfg *config.Config) error {
 		}
 	}
 	return nil
+}
+
+// Reject incompatible settings before persisting either a typed edit or YAML.
+func (h *Handler) acceptServiceSettings(c *gin.Context, candidate *config.Config) bool {
+	if h.isolated && candidate.ValidateServiceUpdate(true) != nil {
+		invalidConfig(c)
+		return false
+	}
+	return true
 }

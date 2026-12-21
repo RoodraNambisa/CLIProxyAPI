@@ -109,8 +109,7 @@ type Service struct {
 	modelSync modelSyncQueue
 
 	// chatGPTWebImportModelsEnabled tracks the last model-validation setting
-	// applied by the Service. Management endpoints mutate the shared config
-	// before the file watcher reloads it, so pointer comparison is insufficient.
+	// applied by the service across management and file updates.
 	chatGPTWebImportModelsEnabled atomic.Bool
 
 	// modelSyncMutationLockedObserved is used by concurrency tests to observe

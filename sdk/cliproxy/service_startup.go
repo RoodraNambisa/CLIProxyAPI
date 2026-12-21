@@ -42,7 +42,9 @@ func (s *Service) prepareStartupCredentials() error {
 			return fmt.Errorf("persist API credential identities: %w", errSave)
 		}
 	}
+	s.cfgMu.Lock()
 	s.cfg = prepared
+	s.cfgMu.Unlock()
 	if s.coreManager != nil {
 		s.coreManager.ApplyServiceConfig(s.cfg, nil)
 	}

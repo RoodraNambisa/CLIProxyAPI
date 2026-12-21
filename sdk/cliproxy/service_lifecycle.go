@@ -22,10 +22,6 @@ func (s *Service) prepareAPIServer() error {
 		s.startupState = api.NewStartupState()
 	}
 
-	// Management login must be available before the first ChatGPT Web
-	// credential exists, including on a fresh installation.
-	s.ensureChatGPTWebExecutor(false)
-
 	// Snapshot the effective policy only after the host has applied its overrides.
 	if errBeforeStart := s.applyBeforeStartConfig(); errBeforeStart != nil {
 		return errBeforeStart
@@ -268,38 +264,6 @@ func (s *Service) shutdownOnRunExit(timeout time.Duration) error {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), timeout)
 	defer shutdownCancel()
 	return s.Shutdown(shutdownCtx)
-}
-
-func (s *Service) applyBeforeStartConfig() error {
-	if s.hooks.OnBeforeStart != nil {
-		s.hooks.OnBeforeStart(s.cfg)
-	}
-	if err := s.cfg.ValidateRuntimeUpdate(); err != nil {
-		return err
-	}
-	s.ensureChatGPTWebExecutor(true)
-	if s.proxyPoolManager != nil {
-		if errProxyConfig := s.proxyPoolManager.UpdateConfig(s.cfg); errProxyConfig != nil {
-			return fmt.Errorf("cliproxy: apply proxy configuration after before-start hook: %w", errProxyConfig)
-		}
-	}
-	if s.coreManager != nil {
-		if s.initialSelector != nil {
-			if next := routingSelectorSettingsForConfig(s.cfg); next != *s.initialSelector {
-				s.coreManager.ApplyServiceConfig(s.cfg, next.build())
-			}
-			s.initialSelector = nil
-		}
-		if s.hooks.OnBeforeStart != nil {
-			s.coreManager.SetOAuthModelAlias(s.cfg.OAuthModelAlias)
-		}
-	}
-	s.chatGPTWebImportModelsEnabled.Store(s.cfg.ChatGPTWeb.Import.Resolved().ValidateModelsAfterUpload)
-	if s.usageRuntime != nil {
-		s.usageRuntime.SetEnabled(s.cfg.UsageStatisticsEnabled)
-	}
-	s.usageStatisticsStore().SetMemoryRetention(s.cfg.UsageMemoryLimits())
-	return nil
 }
 
 // Shutdown gracefully stops background workers and the HTTP server.

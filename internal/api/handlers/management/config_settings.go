@@ -11,12 +11,13 @@ import (
 // dependencies. It reads immutable publications and edits private candidates.
 // File writes, live application and compensation belong to the config owner.
 type SettingsEndpoints struct {
+	isolated      bool
 	currentConfig func() *config.Config
 	change        func(*gin.Context, func(*config.Config) bool) bool
 }
 
 func (h *Handler) Settings() SettingsEndpoints {
-	return SettingsEndpoints{currentConfig: h.currentConfig, change: h.changeSetting}
+	return SettingsEndpoints{isolated: h != nil && h.isolated, currentConfig: h.currentConfig, change: h.changeSetting}
 }
 
 func (h SettingsEndpoints) set(c *gin.Context, apply func(*config.Config)) {

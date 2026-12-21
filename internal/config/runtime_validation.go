@@ -1,5 +1,15 @@
 package config
 
+import "errors"
+
+// ValidateServiceUpdate checks process ownership as well as runtime values.
+func (cfg *Config) ValidateServiceUpdate(isolated bool) error {
+	if isolated && cfg != nil && cfg.Pprof.Enable {
+		return errors.New("pprof observes the entire process and must be managed by the host in isolated mode")
+	}
+	return cfg.ValidateRuntimeUpdate()
+}
+
 // ValidateRoutingSnapshot contains the policies that an auth manager must
 // accept together. Standalone managers have no listener or storage settings.
 // A nil pointer is the SDK's reset-to-defaults operation.

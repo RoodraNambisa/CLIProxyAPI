@@ -94,7 +94,7 @@ func (s *Service) ApplyRuntimeConfig(ctx context.Context, requested *config.Conf
 	if errClone != nil {
 		return result, errClone
 	}
-	if err := requestedSnapshot.ValidateRuntimeUpdate(); err != nil {
+	if err := requestedSnapshot.ValidateServiceUpdate(s.isolated); err != nil {
 		return result, err
 	}
 	s.runtimeConfigApplyMu.Lock()

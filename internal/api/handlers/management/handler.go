@@ -63,7 +63,7 @@ const managementResponseFieldsKey = "management_response_fields"
 // Handler aggregates config reference, persistence path and helpers.
 type Handler struct {
 	liveLogs              *logging.LiveLogBroker
-	hostOwnsCatalog       bool
+	isolated              bool
 	tasks                 managementTasks
 	captures              requestcapture.Store
 	startupCommercialMode *bool
@@ -166,14 +166,14 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 // NewIsolatedHandler binds management to a single service. Environment
 // credentials, process catalog changes and process logs belong to its host.
 func NewIsolatedHandler(cfg *config.Config, path string, manager *coreauth.Manager, broker *logging.LiveLogBroker) *Handler {
-	return newHandler(cfg, path, manager, managementBindings{store: sdkAuth.NewFileTokenStore(), logs: broker, hostOwnsCatalog: true})
+	return newHandler(cfg, path, manager, managementBindings{store: sdkAuth.NewFileTokenStore(), logs: broker, isolated: true})
 }
 
 type managementBindings struct {
-	secret          string
-	store           coreauth.Store
-	logs            *logging.LiveLogBroker
-	hostOwnsCatalog bool
+	secret   string
+	store    coreauth.Store
+	logs     *logging.LiveLogBroker
+	isolated bool
 }
 
 func newHandler(cfg *config.Config, configFilePath string, manager *coreauth.Manager, bindings managementBindings) *Handler {
@@ -186,7 +186,7 @@ func newHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 		authManager:           manager,
 		usage:                 usageManagement{stats: usage.GetRequestStatistics()},
 		tokenStore:            bindings.store,
-		liveLogs:              bindings.logs, hostOwnsCatalog: bindings.hostOwnsCatalog,
+		liveLogs:              bindings.logs, isolated: bindings.isolated,
 	}
 	tasks := h.tasks.ready()
 	if cfg != nil {
@@ -278,6 +278,11 @@ func NewHandlerWithoutConfigFilePath(cfg *config.Config, manager *coreauth.Manag
 func (h *Handler) SetConfig(cfg *config.Config) error {
 	if h == nil {
 		return nil
+	}
+	if h.isolated {
+		if err := cfg.ValidateServiceUpdate(true); err != nil {
+			return err
+		}
 	}
 	h.settings.reload.Lock()
 	defer h.settings.reload.Unlock()
