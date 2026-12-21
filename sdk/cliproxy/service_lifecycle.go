@@ -70,47 +70,75 @@ func (s *Service) prepareAPIServer() error {
 }
 
 func (s *Service) configureModelRefreshCallback() {
-	registry.SetModelRefreshCallback(func(changedProviders []string) {
-		if s == nil || s.coreManager == nil || len(changedProviders) == 0 {
+	if s == nil || s.coreManager == nil {
+		return
+	}
+	s.cfgMu.Lock()
+	if s.runtimeConfigClosed.Load() || s.modelRefresh != nil {
+		s.cfgMu.Unlock()
+		return
+	}
+	sub := registry.NewModelRefreshSubscription(s.refreshChangedProviders)
+	s.modelRefresh = sub
+	s.cfgMu.Unlock()
+	sub.Start()
+}
+
+func (s *Service) stopModelRefresh() {
+	s.cfgMu.Lock()
+	sub := s.modelRefresh
+	s.modelRefresh = nil
+	s.cfgMu.Unlock()
+	sub.Stop()
+}
+
+func (s *Service) refreshChangedProviders(ctx context.Context, changedProviders []string) {
+	// Apply against one committed configuration. Do not interleave a refresh
+	// with a routing-policy reload or its rollback.
+	s.runtimeConfigApplyMu.Lock()
+	defer s.runtimeConfigApplyMu.Unlock()
+	if ctx.Err() != nil || s.runtimeConfigClosed.Load() || len(changedProviders) == 0 {
+		return
+	}
+
+	providerSet := make(map[string]bool, len(changedProviders))
+	for _, p := range changedProviders {
+		providerSet[strings.ToLower(strings.TrimSpace(p))] = true
+	}
+
+	auths := s.coreManager.AuthsForProviders(changedProviders...)
+	refreshed := 0
+	for _, item := range auths {
+		if ctx.Err() != nil {
 			return
 		}
-
-		providerSet := make(map[string]bool, len(changedProviders))
-		for _, p := range changedProviders {
-			providerSet[strings.ToLower(strings.TrimSpace(p))] = true
+		if item == nil || item.ID == "" {
+			continue
 		}
-
-		auths := s.coreManager.AuthsForProviders(changedProviders...)
-		refreshed := 0
-		for _, item := range auths {
-			if item == nil || item.ID == "" {
-				continue
-			}
-			auth, ok := s.coreManager.GetByID(item.ID)
-			if !ok || auth == nil || auth.Disabled {
-				continue
-			}
-			provider := strings.ToLower(strings.TrimSpace(auth.Provider))
-			if !providerSet[provider] {
-				continue
-			}
-			if provider == "codex" {
-				// Client effort updates share the ordinary Codex catalog callback.
-				applied, err := s.refreshCatalogRegistration(context.Background(), auth, true)
-				if err != nil {
-					log.WithError(err).Warn("failed to refresh Codex catalog registration")
-				} else if applied {
-					refreshed++
-				}
-			} else if s.refreshModelRegistrationForAuth(auth) {
+		auth, ok := s.coreManager.GetByID(item.ID)
+		if !ok || auth == nil || auth.Disabled {
+			continue
+		}
+		provider := strings.ToLower(strings.TrimSpace(auth.Provider))
+		if !providerSet[provider] {
+			continue
+		}
+		if provider == "codex" {
+			// Client effort updates share the ordinary Codex catalog callback.
+			applied, err := s.refreshCatalogRegistration(ctx, auth, true)
+			if err != nil {
+				log.WithError(err).Warn("failed to refresh Codex catalog registration")
+			} else if applied {
 				refreshed++
 			}
+		} else if s.refreshModelRegistrationForAuth(auth) {
+			refreshed++
 		}
+	}
 
-		if refreshed > 0 {
-			log.Infof("re-registered models for %d auth(s) due to model catalog changes: %v", refreshed, changedProviders)
-		}
-	})
+	if refreshed > 0 {
+		log.Infof("re-registered models for %d auth(s) due to model catalog changes: %v", refreshed, changedProviders)
+	}
 }
 
 func (s *Service) startAPIListener() error {

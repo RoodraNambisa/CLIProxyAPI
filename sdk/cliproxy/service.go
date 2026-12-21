@@ -13,6 +13,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor"
 	internalusage "github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher"
@@ -32,6 +33,7 @@ type Service struct {
 	cfg *config.Config
 
 	copilotCatalogs   *copilotCatalogRefresher
+	modelRefresh      *registry.ModelRefreshSubscription
 	xaiVersionCancel  context.CancelFunc
 	xaiVersionWG      sync.WaitGroup
 	codexStateCancel  context.CancelFunc

@@ -75,14 +75,26 @@ func TestCodexCatalogRefreshProtectsActiveCooldown(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.configureModelRefreshCallback()
+	secondManager := auth.NewManagerWithIsolatedModels(nil, nil, nil)
+	second := &Service{cfg: cfg, coreManager: secondManager}
+	secondAuth, err := secondManager.Register(ctx, &auth.Auth{ID: t.Name() + "-", Provider: "codex", Status: auth.StatusActive, Attributes: map[string]string{"plan_type": "plus"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.registerModelsForAuth(secondAuth)
+	second.configureModelRefreshCallback()
 	t.Cleanup(func() {
 		registry.ConfigureModelCatalogs(registry.CatalogSources{}, "", true)
 		registry.RefreshModelCatalogs(context.Background(), "codex-catalog")
-		registry.SetModelRefreshCallback(nil)
+		second.stopModelRefresh()
+		s.stopModelRefresh()
 		registry.ConfigureModelCatalogs(registry.CatalogSources{}, "", false)
 	})
 	registry.ConfigureModelCatalogs(registry.CatalogSources{Codex: path}, "", true)
 	registry.RefreshModelCatalogs(ctx, "codex-catalog")
+	if info := secondManager.ModelDirectory().CodexCatalogForAttempt(secondAuth.ID).Model(changed, changed); info == nil || !info.SupportConfigurationUpdate {
+		t.Fatal("secondary service missed the catalog refresh")
+	}
 	for _, a := range before {
 		route := changed
 		if a.Prefix != "" {

@@ -42,35 +42,6 @@ var modelsCatalogStore = &modelStore{}
 
 var updaterOnce sync.Once
 
-// ModelRefreshCallback is invoked when startup or periodic model refresh detects changes.
-// changedProviders contains the provider names whose model definitions changed.
-type ModelRefreshCallback func(changedProviders []string)
-
-var (
-	refreshCallbackMu     sync.Mutex
-	refreshDispatchMu     sync.Mutex
-	refreshCallback       ModelRefreshCallback
-	pendingRefreshChanges []string
-)
-
-// SetModelRefreshCallback registers a callback that is invoked when startup or
-// periodic model refresh detects changes. Only one callback is supported;
-// subsequent calls replace the previous callback.
-func SetModelRefreshCallback(cb ModelRefreshCallback) {
-	refreshCallbackMu.Lock()
-	refreshCallback = cb
-	var pending []string
-	if cb != nil && len(pendingRefreshChanges) > 0 {
-		pending = append([]string(nil), pendingRefreshChanges...)
-		pendingRefreshChanges = nil
-	}
-	refreshCallbackMu.Unlock()
-
-	if cb != nil && len(pending) > 0 {
-		dispatchModelRefresh(cb, pending)
-	}
-}
-
 func init() {
 	// Load embedded data as fallback on startup.
 	if err := loadModelsFromBytes(embeddedModelsJSON, "embed"); err != nil {
@@ -213,30 +184,6 @@ func modelSectionChanged(a, b []*ModelInfo) bool {
 		return true
 	}
 	return string(aj) != string(bj)
-}
-
-func notifyModelRefresh(changedProviders []string) {
-	if len(changedProviders) == 0 {
-		return
-	}
-
-	refreshCallbackMu.Lock()
-	cb := refreshCallback
-	if cb == nil {
-		pendingRefreshChanges = mergeProviderNames(pendingRefreshChanges, changedProviders)
-		refreshCallbackMu.Unlock()
-		return
-	}
-	refreshCallbackMu.Unlock()
-	dispatchModelRefresh(cb, changedProviders)
-}
-
-// Catalogs can finish concurrently. An older registration must never finish
-// after a newer one. Run callbacks outside the catalog and subscription locks.
-func dispatchModelRefresh(cb ModelRefreshCallback, providers []string) {
-	refreshDispatchMu.Lock()
-	defer refreshDispatchMu.Unlock()
-	cb(providers)
 }
 
 func mergeProviderNames(existing, incoming []string) []string {

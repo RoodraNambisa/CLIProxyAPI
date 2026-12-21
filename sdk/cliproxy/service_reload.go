@@ -81,6 +81,7 @@ var errServiceShuttingDown = errors.New("cliproxy: service is shutting down")
 // Never hold this lock while joining a watcher, dispatcher or request handler.
 func (s *Service) stopRuntimeConfig() {
 	s.runtimeConfigClosed.Store(true)
+	s.stopModelRefresh()
 	s.runtimeConfigApplyMu.Lock()
 	s.runtimeConfigApplyMu.Unlock()
 }

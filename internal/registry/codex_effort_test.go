@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,18 +12,20 @@ import (
 	"testing"
 )
 
-func isolateEffortRefresh(t *testing.T, callback ModelRefreshCallback) {
+func isolateEffortRefresh(t *testing.T, callback func([]string)) {
 	t.Helper()
-	refreshCallbackMu.Lock()
-	old, pending := refreshCallback, pendingRefreshChanges
-	refreshCallback, pendingRefreshChanges = nil, nil
-	refreshCallbackMu.Unlock()
+	modelRefreshes.mu.Lock()
+	pending := modelRefreshes.pending
+	modelRefreshes.pending = nil
+	modelRefreshes.mu.Unlock()
+	sub := NewModelRefreshSubscription(func(_ context.Context, providers []string) { callback(providers) })
 	t.Cleanup(func() {
-		refreshCallbackMu.Lock()
-		refreshCallback, pendingRefreshChanges = old, pending
-		refreshCallbackMu.Unlock()
+		sub.Stop()
+		modelRefreshes.mu.Lock()
+		modelRefreshes.pending = pending
+		modelRefreshes.mu.Unlock()
 	})
-	SetModelRefreshCallback(callback)
+	sub.Start()
 }
 
 func TestCodexEffortUpdatesFollowClientCatalog(t *testing.T) {
@@ -210,7 +213,7 @@ func TestCodexEffortRefreshSerializesCallbacks(t *testing.T) {
 	})
 	var wg sync.WaitGroup
 	for range 8 {
-		wg.Go(func() { notifyModelRefresh([]string{"codex"}) })
+		wg.Go(func() { modelRefreshes.notify([]string{"codex"}) })
 	}
 	wg.Wait()
 	if calls.Load() != 8 {

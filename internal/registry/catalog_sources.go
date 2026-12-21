@@ -235,7 +235,7 @@ func (m *catalogController) refresh(ctx context.Context, index int, label string
 		changed := status.Providers
 		m.Unlock()
 		if len(changed) > 0 {
-			notifyModelRefresh(changed)
+			modelRefreshes.notify(changed)
 		}
 		return
 	}
