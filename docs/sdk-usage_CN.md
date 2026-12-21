@@ -147,6 +147,29 @@ func ReadStream(ctx context.Context, m *core.Manager, req executor.Request, opts
 
 同一进程中若要允许不同的服务使用相同的凭证 ID 和不同的模型列表，将示例中的构造函数换为 `core.NewManagerWithIsolatedModels(store, nil, nil)`，每个服务分别构造管理器和存储。使用 `m.ModelDirectory()` 注册、查看和注销模型。注册、冷却、Codex State 及自动 Cookie 随各自的管理器隔离。内置模型定义、进程级扩展和默认 Usage 仍然共享。需要完整的租户隔离时使用独立进程和存储。
 
+## 按服务隔离使用统计
+
+服务端程序沿用原日志目录保存快照，每个服务独立管理用量队列、统计和插件。SDK 默认共享进程级统计。嵌入多个服务时，为每个服务分别提供凭证管理器和快照目录。示例中的 `plugin` 需要实现 [usage.Plugin](../sdk/cliproxy/usage/manager.go)。只使用内置统计时可以省略注册插件的代码。
+
+```go
+svc, err := cliproxy.NewBuilder().
+	WithConfig(cfg).
+	WithConfigPath(path).
+	WithIsolatedUsage("").
+	Build()
+if err != nil {
+	return err
+}
+svc.RegisterUsagePlugin(plugin)
+return svc.Run(ctx)
+```
+
+目录传空字符串时，在配置文件旁使用 `.cli-proxy-api/usage/<配置文件名>/`。指定目录时，构建服务会将它解析为绝对路径。共用配置路径的服务需分别指定目录。要沿用已有的 `usage-statistics.snapshot`，将它所在的目录交给一个服务独占。修改目录需要重新构建服务，历史数据不会自动迁移。
+
+- 发布记录时，使用执行上下文调用 `usage.PublishRecord(ctx, record)`。异步回调需要脱离原请求时，用 `usage.InheritManager(target, ctx)` 仅继承队列归属。直接使用新的后台上下文会进入共享队列。
+- 启动前通过 `svc.RegisterUsagePlugin` 注册插件。统计开关控制内置采集，关闭后插件仍可收到记录。
+- 服务关闭时先处理已接收的记录，开启持久化时再保存最终快照。共享队列继续服务其他实例，仅由进程所有者调用 `usage.StopDefault()`。插件可以发起关闭，需先从回调返回，再由其他调用方等待关闭完成。
+
 ## 自定义来源与关闭
 
 用 `WithTokenClientProvider` 或 `WithAPIKeyClientProvider` 替换加载器。两种提供器都需实现 `Load`。对应的 `TokenClientResult` 和 `APIKeyClientResult` 见[接口定义](../sdk/cliproxy/types.go)。只返回计数不会自动注册凭证。

@@ -57,9 +57,9 @@ func TestEmbeddedLogRetentionFollowsEffectivePolicy(t *testing.T) {
 	cfg := &config.Config{Host: "127.0.0.1", AuthDir: root, LoggingToFile: true}
 	cfg.RemoteManagement.DisableControlPanel = true
 	s := &Service{
-		cfg:        cfg,
-		configPath: filepath.Join(root, "config.yaml"),
-		usageStats: internalusage.NewRequestStatistics(),
+		cfg:          cfg,
+		configPath:   filepath.Join(root, "config.yaml"),
+		usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics()),
 		hooks: Hooks{OnBeforeStart: func(cfg *config.Config) {
 			cfg.RequestLogRetention.Days = 1
 			cfg.LogsRetentionDays = 5

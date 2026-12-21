@@ -16,8 +16,8 @@ func TestUsagePersistenceReenable(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("WRITABLE_PATH", t.TempDir())
 			s := &Service{
-				cfg:        &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistIntervalSeconds: 3600},
-				usageStats: internalusage.NewRequestStatistics(),
+				cfg:          &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistIntervalSeconds: 3600},
+				usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics()),
 			}
 			path := s.usageStatisticsFilePath()
 			t.Cleanup(s.usageWriter.stop)
@@ -45,12 +45,12 @@ func TestUsagePersistenceReenable(t *testing.T) {
 				toggle(true)
 				toggle(false)
 			}
-			record(s.usageStats, 20)
+			record(s.usageStatisticsStore(), 20)
 			file := path
 			if strings.HasPrefix(mode, "manual") {
 				// The manual operation owns the new file even though collection
 				// has not yet enabled automatic persistence.
-				r, err := internalusage.PruneAndPersistRequestStatistics(path, s.usageStats, internalusage.PersistencePolicy{DetailRetentionDays: 1})
+				r, err := internalusage.PruneAndPersistRequestStatistics(path, s.usageStatisticsStore(), internalusage.PersistencePolicy{DetailRetentionDays: 1})
 				if err != nil || !r.Saved {
 					t.Fatalf("manual checkpoint: %+v, %v", r, err)
 				}
@@ -71,7 +71,7 @@ func TestUsagePersistenceReenable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			record(s.usageStats, 5)
+			record(s.usageStatisticsStore(), 5)
 			if conflict {
 				next := *s.currentConfig()
 				next.UsageStatisticsPersistenceEnabled = new(true)
@@ -79,7 +79,7 @@ func TestUsagePersistenceReenable(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), "usage history changed") || result.Applied || s.usagePersistenceSettings().enabled {
 					t.Fatalf("accepted conflicting history: %+v, %v", result, err)
 				}
-				if err := s.shutdownUsage(coreusage.NewManager(1)); err != nil {
+				if err := s.shutdownUsage(s.usageRuntime.Drain); err != nil {
 					t.Fatal(err)
 				}
 				after, err := os.ReadFile(file)
@@ -98,7 +98,7 @@ func TestUsagePersistenceReenable(t *testing.T) {
 				want += 10
 			}
 			got, err := internalusage.LoadSnapshotFile(path)
-			if err != nil || !state.Applied || state.NeedsSidecar || got.TotalTokens != want || s.usageStats.Meta().TotalTokens != want {
+			if err != nil || !state.Applied || state.NeedsSidecar || got.TotalTokens != want || s.usageStatisticsStore().Meta().TotalTokens != want {
 				t.Fatalf("tokens=%d want=%d restore=%+v err=%v", got.TotalTokens, want, state, err)
 			}
 		})

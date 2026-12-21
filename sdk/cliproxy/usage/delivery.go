@@ -106,7 +106,7 @@ func StreamSuccessPublisher(ctx context.Context, primary Record, auxiliary []Rec
 	}
 
 	// Never retain the request, Gin writer or cancellation tree while waiting.
-	snapshot := context.Background()
+	snapshot := InheritManager(context.Background(), ctx)
 	if meta, ok := RequestMetadataFromContext(ctx); ok {
 		snapshot = WithRequestMetadata(snapshot, RequestMetadata{
 			APIIdentifier: strings.Clone(meta.APIIdentifier), ClientIP: strings.Clone(meta.ClientIP),

@@ -1225,9 +1225,9 @@ func TestManagementAuthDeleteCleansExactServiceState(t *testing.T) {
 	stats := internalusage.NewRequestStatistics()
 	authDir := t.TempDir()
 	service := &Service{
-		cfg:         &config.Config{AuthDir: authDir, UsageStatisticsEnabled: true},
-		coreManager: manager,
-		usageStats:  stats,
+		cfg:          &config.Config{AuthDir: authDir, UsageStatisticsEnabled: true},
+		coreManager:  manager,
+		usageRuntime: internalusage.NewRuntime(stats),
 		modelSync: modelSyncQueue{pending: map[string]modelSyncTaskState{
 			"deleted": {epoch: 1},
 		}},

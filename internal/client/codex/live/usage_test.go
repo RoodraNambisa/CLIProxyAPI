@@ -11,6 +11,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
 
@@ -424,4 +426,26 @@ func BenchmarkSessionUsageFrames(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestSessionUsageKeepsServiceDispatcherAfterSignalingEnds(t *testing.T) {
+	queue := usage.NewManager(3)
+	sink := &usageSink{manager: queue, records: make(chan usage.Record, 3), t: t}
+	queue.Register(sink)
+	handler := NewHandlerWithUsage(&config.Config{}, nil, queue)
+	defer handler.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	session := handler.newSessionUsage(ctx, &auth.Auth{ID: "local", Provider: "codex"}, "example", usage.TransportWebSocket, false)
+	cancel()
+	if usage.ManagerFromContext(session.ctx) != queue || session.ctx.Err() != nil {
+		t.Fatal("session retained the signaling context or lost its owner")
+	}
+	session.observe([]byte(realtimeDone))
+	session.finish()
+	if err := queue.StopAndDrain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.records) != 1 || (<-sink.records).Detail.TotalTokens != 75 {
+		t.Fatal("incorrect session usage")
+	}
 }

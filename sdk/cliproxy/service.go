@@ -145,8 +145,8 @@ type Service struct {
 	usageRestore usageRestoreState
 	usageWriter  usageWriterLoop
 
-	// usageStats optionally overrides the shared usage statistics store for tests.
-	usageStats *internalusage.RequestStatistics
+	// A nil runtime selects the SDK's shared compatibility scope.
+	usageRuntime *internalusage.Runtime
 
 	// authManager handles legacy authentication operations.
 	authManager *sdkAuth.Manager
@@ -185,13 +185,17 @@ type Service struct {
 	chatGPTWebDeadAuthDeletedCount atomic.Uint64
 }
 
-// RegisterUsagePlugin registers a usage plugin on the global usage manager.
+// RegisterUsagePlugin registers a usage plugin with this service's dispatcher.
 // This allows external code to monitor API usage and token consumption.
 //
 // Parameters:
 //   - plugin: The usage plugin to register
 func (s *Service) RegisterUsagePlugin(plugin sdkusage.Plugin) {
-	sdkusage.RegisterPlugin(plugin)
+	if s == nil {
+		sdkusage.RegisterPlugin(plugin)
+		return
+	}
+	s.usageRuntime.Dispatcher().Register(plugin)
 }
 
 // newDefaultAuthManager creates a default authentication manager with all supported providers.

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -252,7 +253,14 @@ func runCodexStreamMatrix(t *testing.T, transport string, trust bool, profile st
 		retries = 1
 	}
 	stats := &socketUsage{id: register("ok", "0"), events: make(chan usage.Record, 3)}
-	usage.RegisterPlugin(stats)
+	dispatcher := usage.NewManager(8)
+	dispatcher.Register(stats)
+	manager.SetUsageManager(dispatcher)
+	t.Cleanup(func() {
+		if err := dispatcher.StopAndDrain(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
 
 	h := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&cfg.SDKConfig, manager))
 	router := gin.New()
@@ -303,7 +311,7 @@ func runCodexStreamMatrix(t *testing.T, transport string, trust bool, profile st
 				turn+1, r.Failed, r.Stream, r.Detail.TotalTokens, r.UpstreamTransport, r.Execution.Attempts, attempts)
 		}
 	}
-	if err := usage.DefaultManager().Barrier(t.Context()); err != nil {
+	if err := dispatcher.Barrier(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if len(stats.events) != 0 {

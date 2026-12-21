@@ -41,6 +41,9 @@ func (s *Service) prepareAPIServer() error {
 	serverOpts = append(serverOpts, api.WithProxyPoolManager(s.proxyPoolManager))
 	serverOpts = append(serverOpts, api.WithRuntimeConfigApply(s.ApplyRuntimeConfig))
 	serverOpts = append(serverOpts, api.WithStartupState(s.startupState))
+	if s.usageRuntime != nil {
+		serverOpts = append(serverOpts, api.WithUsageRuntime(s.usageRuntime))
+	}
 	serverOpts = append(serverOpts, api.WithUsageRestoreStatusProvider(s.usageRestoreRuntimeSnapshot))
 	s.server = api.NewServer(s.cfg, s.coreManager, s.accessManager, s.configPath, serverOpts...)
 
@@ -180,7 +183,7 @@ func (s *Service) Run(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	sdkusage.StartDefault(ctx)
+	s.usageRuntime.Start(ctx)
 
 	defer func() {
 		if err := s.shutdownOnRunExit(s.runExitTimeout()); err != nil {
@@ -284,6 +287,9 @@ func (s *Service) applyBeforeStartConfig() error {
 		}
 	}
 	s.chatGPTWebImportModelsEnabled.Store(s.cfg.ChatGPTWeb.Import.Resolved().ValidateModelsAfterUpload)
+	if s.usageRuntime != nil {
+		s.usageRuntime.SetEnabled(s.cfg.UsageStatisticsEnabled)
+	}
 	s.usageStatisticsStore().SetMemoryRetention(s.cfg.UsageMemoryLimits())
 	return nil
 }
@@ -312,7 +318,7 @@ func (s *Service) Shutdown(ctx context.Context) error {
 	})
 	// A plugin can initiate shutdown, but the shared drain must wait for
 	// that plugin to return before it can complete.
-	if sdkusage.DefaultManager().InPluginCallback() {
+	if s.usageRuntime.Dispatcher().InPluginCallback() {
 		select {
 		case <-s.shutdownDone:
 			return s.shutdownErr
@@ -425,7 +431,7 @@ func (s *Service) runShutdown() {
 		}
 	}
 
-	if errUsage := s.shutdownUsage(sdkusage.DefaultManager()); errUsage != nil {
+	if errUsage := s.shutdownUsage(s.usageRuntime.Drain); errUsage != nil {
 		log.WithError(errUsage).Error("failed to finalize usage statistics during shutdown")
 		shutdownErr = errors.Join(shutdownErr, errUsage)
 	}

@@ -438,6 +438,7 @@ func (h *BaseAPIHandler) GetContextWithCancel(handler interfaces.APIHandler, c *
 			parentCtx = logging.WithRequestID(parentCtx, requestID)
 		}
 	}
+	parentCtx = coreusage.InheritManager(parentCtx, requestCtx)
 	parentCtx = coreauth.InheritClientRequest(parentCtx, requestCtx)
 	parentCtx = logging.WithRequestCredentialFrom(parentCtx, requestCtx)
 	parentCtx = requestcapture.Inherit(parentCtx, requestCtx)

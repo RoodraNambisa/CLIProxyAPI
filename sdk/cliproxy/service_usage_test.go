@@ -19,9 +19,9 @@ import (
 func TestServiceReconcileUsageStatistics_PreservesDisabledRuntimeOnlyAuthRecords(t *testing.T) {
 	stats := internalusage.NewRequestStatistics()
 	service := &Service{
-		cfg:         &config.Config{UsageStatisticsEnabled: true},
-		coreManager: coreauth.NewManager(nil, nil, nil),
-		usageStats:  stats,
+		cfg:          &config.Config{UsageStatisticsEnabled: true},
+		coreManager:  coreauth.NewManager(nil, nil, nil),
+		usageRuntime: internalusage.NewRuntime(stats),
 	}
 
 	auth := &coreauth.Auth{
@@ -62,9 +62,9 @@ func TestServiceReconcileUsageStatistics_PreservesDisabledRuntimeOnlyAuthRecords
 func TestServiceReconcileUsageStatistics_PreservesFileBackedAuthDuringMissingMirrorWindow(t *testing.T) {
 	stats := internalusage.NewRequestStatistics()
 	service := &Service{
-		cfg:         &config.Config{UsageStatisticsEnabled: true},
-		coreManager: coreauth.NewManager(nil, nil, nil),
-		usageStats:  stats,
+		cfg:          &config.Config{UsageStatisticsEnabled: true},
+		coreManager:  coreauth.NewManager(nil, nil, nil),
+		usageRuntime: internalusage.NewRuntime(stats),
 	}
 
 	auth := &coreauth.Auth{
@@ -106,9 +106,9 @@ func TestServiceHandleAuthUpdateDelete_RemovesRuntimeAuthAndUsage(t *testing.T) 
 	stats := internalusage.NewRequestStatistics()
 	authDir := t.TempDir()
 	service := &Service{
-		cfg:         &config.Config{UsageStatisticsEnabled: true, AuthDir: authDir},
-		coreManager: coreauth.NewManager(nil, nil, nil),
-		usageStats:  stats,
+		cfg:          &config.Config{UsageStatisticsEnabled: true, AuthDir: authDir},
+		coreManager:  coreauth.NewManager(nil, nil, nil),
+		usageRuntime: internalusage.NewRuntime(stats),
 	}
 
 	auth := &coreauth.Auth{
@@ -155,7 +155,7 @@ func TestServicePersistUsageStatistics_PersistenceDisabledDoesNotWriteFinalSnaps
 			UsageStatisticsEnabled:                false,
 			UsageStatisticsPersistIntervalSeconds: 0,
 		},
-		usageStats: stats,
+		usageRuntime: internalusage.NewRuntime(stats),
 	}
 
 	stats.Record(context.Background(), coreusage.Record{
@@ -189,7 +189,7 @@ func TestServicePersistUsageStatistics_ZeroIntervalWritesOnShutdown(t *testing.T
 			UsageStatisticsEnabled:            true,
 			UsageStatisticsPersistenceEnabled: new(true),
 		},
-		usageStats: stats,
+		usageRuntime: internalusage.NewRuntime(stats),
 	}
 	stats.Record(context.Background(), coreusage.Record{
 		APIKey:      "shutdown-key",
@@ -222,7 +222,7 @@ func TestServicePersistUsageStatistics_DisabledTickWithoutSnapshotDoesNotCreateF
 			UsageStatisticsEnabled:                false,
 			UsageStatisticsPersistIntervalSeconds: 0,
 		},
-		usageStats: stats,
+		usageRuntime: internalusage.NewRuntime(stats),
 	}
 
 	stats.Record(context.Background(), coreusage.Record{
@@ -254,7 +254,7 @@ func TestServicePersistUsageStatistics_DisabledAutoPathsDoNotRewriteExistingSnap
 			UsageStatisticsPersistenceEnabled:     &persistenceEnabled,
 			UsageStatisticsPersistIntervalSeconds: 0,
 		},
-		usageStats: stats,
+		usageRuntime: internalusage.NewRuntime(stats),
 	}
 
 	path := service.usageStatisticsFilePath()
@@ -305,14 +305,14 @@ func TestServiceBackgroundUsageRestoreAppliesHistoryWithoutDroppingLiveRecords(t
 			UsageStatisticsEnabled:            true,
 			UsageStatisticsPersistenceEnabled: &persistenceEnabled,
 		},
-		usageStats: internalusage.NewRequestStatistics(),
+		usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics()),
 	}
 	if errSave := internalusage.SaveSnapshotFile(service.usageStatisticsFilePath(), historical.Snapshot()); errSave != nil {
 		t.Fatalf("SaveSnapshotFile() error = %v", errSave)
 	}
 
 	service.startUsageRestore()
-	service.usageStats.Record(context.Background(), coreusage.Record{
+	service.usageStatisticsStore().Record(context.Background(), coreusage.Record{
 		APIKey:      "live-key",
 		Model:       "gpt-5.4",
 		RequestedAt: time.Date(2026, time.August, 17, 1, 0, 0, 0, time.UTC),
@@ -329,7 +329,7 @@ func TestServiceBackgroundUsageRestoreAppliesHistoryWithoutDroppingLiveRecords(t
 	case <-time.After(5 * time.Second):
 		t.Fatal("background usage restore did not finish")
 	}
-	if meta := service.usageStats.Meta(); meta.TotalRequests != 2 || meta.TotalTokens != 30 {
+	if meta := service.usageStatisticsStore().Meta(); meta.TotalRequests != 2 || meta.TotalTokens != 30 {
 		t.Fatalf("restored usage meta = %+v", meta)
 	}
 }
@@ -343,7 +343,7 @@ func TestServicePersistenceDisabledIgnoresExistingUsageSnapshot(t *testing.T) {
 			UsageStatisticsEnabled:            true,
 			UsageStatisticsPersistenceEnabled: &persistenceEnabled,
 		},
-		usageStats: internalusage.NewRequestStatistics(),
+		usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics()),
 	}
 	if errSave := internalusage.SaveSnapshotFile(service.usageStatisticsFilePath(), internalusage.StatisticsSnapshot{TotalRequests: 99}); errSave != nil {
 		t.Fatalf("SaveSnapshotFile() error = %v", errSave)
@@ -355,7 +355,7 @@ func TestServicePersistenceDisabledIgnoresExistingUsageSnapshot(t *testing.T) {
 	if done != nil {
 		t.Fatal("persistence-disabled service started snapshot restore")
 	}
-	if got := service.usageStats.Meta().TotalRequests; got != 0 {
+	if got := service.usageStatisticsStore().Meta().TotalRequests; got != 0 {
 		t.Fatalf("ignored snapshot restored %d requests", got)
 	}
 }
@@ -371,7 +371,7 @@ func TestServiceUsageDefaultSkipsRestoreAndWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Service{cfg: cfg, usageStats: internalusage.NewRequestStatistics()}
+	s := &Service{cfg: cfg, usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics())}
 	if settings := s.usagePersistenceSettings(); settings.enabled || settings.maxBytes != 512<<20 || settings.retentionDays != 0 || settings.interval != time.Second {
 		t.Fatalf("unexpected snapshot settings: %+v", settings)
 	}
@@ -389,14 +389,14 @@ func TestServiceUsageDefaultSkipsRestoreAndWrites(t *testing.T) {
 	if s.usageWriter.done != nil || s.usageRestore.done != nil || s.usageRestoreRuntimeSnapshot().Status != "disabled" {
 		t.Fatal("omitted persistence flag started automatic snapshot workers")
 	}
-	s.usageStats.Record(t.Context(), coreusage.Record{APIKey: "test", Model: "model", Detail: coreusage.Detail{TotalTokens: 12}})
+	s.usageStatisticsStore().Record(t.Context(), coreusage.Record{APIKey: "test", Model: "model", Detail: coreusage.Detail{TotalTokens: 12}})
 	if err := s.persistUsageStatistics("periodic"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.shutdownUsage(coreusage.NewManager(1)); err != nil {
+	if err := s.shutdownUsage(s.usageRuntime.Drain); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.usageStats.Meta(); got.TotalRequests != 1 || got.TotalTokens != 12 {
+	if got := s.usageStatisticsStore().Meta(); got.TotalRequests != 1 || got.TotalTokens != 12 {
 		t.Fatalf("memory statistics = %+v", got)
 	}
 	after, err := os.ReadFile(file)
@@ -424,7 +424,7 @@ func TestServiceUsageRestoreRunsOnceAcrossPersistenceToggle(t *testing.T) {
 			UsageStatisticsEnabled:            true,
 			UsageStatisticsPersistenceEnabled: &persistenceEnabled,
 		},
-		usageStats: internalusage.NewRequestStatistics(),
+		usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics()),
 	}
 	if errSave := internalusage.SaveSnapshotFile(service.usageStatisticsFilePath(), historical.Snapshot()); errSave != nil {
 		t.Fatalf("SaveSnapshotFile() error = %v", errSave)
@@ -439,7 +439,7 @@ func TestServiceUsageRestoreRunsOnceAcrossPersistenceToggle(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("initial restore did not finish")
 	}
-	if got := service.usageStats.Meta().TotalRequests; got != 1 {
+	if got := service.usageStatisticsStore().Meta().TotalRequests; got != 1 {
 		t.Fatalf("initial restored requests = %d, want 1", got)
 	}
 
@@ -455,7 +455,7 @@ func TestServiceUsageRestoreRunsOnceAcrossPersistenceToggle(t *testing.T) {
 	if !applied {
 		t.Fatal("completed snapshot restore lost applied state")
 	}
-	if got := service.usageStats.Meta().TotalRequests; got != 1 {
+	if got := service.usageStatisticsStore().Meta().TotalRequests; got != 1 {
 		t.Fatalf("restored snapshot was duplicated, requests=%d", got)
 	}
 }
@@ -473,7 +473,7 @@ func TestServiceUsageMemoryLimitsWithoutPersistence(t *testing.T) {
 		hooks: Hooks{OnBeforeStart: func(cfg *config.Config) {
 			cfg.UsageStatisticsMemoryMaxDetails = 3
 		}},
-		usageStats: stats,
+		usageRuntime: internalusage.NewRuntime(stats),
 	}
 	if err := service.applyBeforeStartConfig(); err != nil {
 		t.Fatal(err)
@@ -525,13 +525,13 @@ func TestServiceUsageMemoryLimitsWithoutPersistence(t *testing.T) {
 }
 
 func TestServiceUsageMemoryRejectsInvalidOrUncommittedLimits(t *testing.T) {
-	service := &Service{cfg: &config.Config{UsageStatisticsMemoryMaxDetails: -1}, usageStats: internalusage.NewRequestStatistics()}
+	service := &Service{cfg: &config.Config{UsageStatisticsMemoryMaxDetails: -1}, usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics())}
 	if err := service.applyBeforeStartConfig(); err == nil {
 		t.Fatal("accepted a negative startup limit")
 	}
 	service.cfg = &config.Config{UsageStatisticsEnabled: true}
 	for range 2 {
-		service.usageStats.Record(t.Context(), coreusage.Record{APIKey: "test", Model: "model"})
+		service.usageStatisticsStore().Record(t.Context(), coreusage.Record{APIKey: "test", Model: "model"})
 	}
 	next := *service.cfg
 	next.UsageStatisticsMemoryRetentionDays = 36501
@@ -554,14 +554,14 @@ func TestServiceUsageMemoryRejectsInvalidOrUncommittedLimits(t *testing.T) {
 	if _, err := service.ApplyRuntimeConfig(t.Context(), &next); !errors.Is(err, failed) {
 		t.Fatalf("reload error = %v, want %v", err, failed)
 	}
-	if got := service.usageStats.DetailCount(); got != 2 {
+	if got := service.usageStatisticsStore().DetailCount(); got != 2 {
 		t.Fatalf("failed reload left %d details, want 2", got)
 	}
 }
 
 func TestServiceUsageMemoryLimitsOnBackgroundRestore(t *testing.T) {
 	t.Setenv("WRITABLE_PATH", t.TempDir())
-	service := &Service{cfg: &config.Config{}, usageStats: internalusage.NewRequestStatistics()}
+	service := &Service{cfg: &config.Config{}, usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics())}
 	history := internalusage.NewRequestStatistics()
 	now := time.Now().UTC()
 	for _, age := range []time.Duration{30 * time.Hour, 2 * time.Hour, time.Hour} {
@@ -591,7 +591,7 @@ func TestServiceUsageMemoryLimitsOnBackgroundRestore(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("background restore did not complete")
 	}
-	stats := service.usageStats
+	stats := service.usageStatisticsStore()
 	if meta := stats.Meta(); meta.TotalRequests != 3 || meta.TotalTokens != 30 || stats.DetailCount() != 2 {
 		t.Fatalf("restored meta = %+v, details = %d", meta, stats.DetailCount())
 	}
@@ -626,14 +626,14 @@ func TestServiceUsageShutdownDrainsBeforeSaving(t *testing.T) {
 						UsageStatisticsEnabled:            true,
 						UsageStatisticsPersistenceEnabled: &persist,
 					},
-					usageStats:   internalusage.NewRequestStatistics(),
+					usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics()),
 					usageRestore: usageRestoreState{needsSidecar: mode == "pending"},
 				}
 				manager := coreusage.NewManager(2)
 				release := make(chan struct{})
 				manager.Register(serviceUsagePlugin(func(ctx context.Context, record coreusage.Record) {
 					<-release
-					service.usageStats.Record(ctx, record)
+					service.usageStatisticsStore().Record(ctx, record)
 				}))
 				for i := range 2 {
 					manager.Publish(t.Context(), coreusage.Record{
@@ -642,7 +642,7 @@ func TestServiceUsageShutdownDrainsBeforeSaving(t *testing.T) {
 					})
 				}
 				done := make(chan error, 1)
-				go func() { done <- service.shutdownUsage(manager) }()
+				go func() { done <- service.shutdownUsage(manager.StopAndDrain) }()
 				synctest.Wait()
 				if len(done) != 0 {
 					t.Error("shutdown completed before the queue drained")
@@ -654,7 +654,7 @@ func TestServiceUsageShutdownDrainsBeforeSaving(t *testing.T) {
 				if err := <-done; err != nil {
 					t.Fatal(err)
 				}
-				if service.usageStats.DetailCount() != 2 || manager.TryPublish(t.Context(), coreusage.Record{}) {
+				if service.usageStatisticsStore().DetailCount() != 2 || manager.TryPublish(t.Context(), coreusage.Record{}) {
 					t.Fatal("shutdown did not drain and close the dispatcher")
 				}
 				path := service.usageStatisticsFilePath()
@@ -678,7 +678,7 @@ func TestServiceUsageShutdownDrainsBeforeSaving(t *testing.T) {
 func TestServiceUsageShutdownJoinsPluginStop(t *testing.T) {
 	t.Setenv("WRITABLE_PATH", t.TempDir())
 	synctest.Test(t, func(t *testing.T) {
-		s := &Service{cfg: &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true)}, usageStats: internalusage.NewRequestStatistics()}
+		s := &Service{cfg: &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true)}, usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics())}
 		manager := coreusage.NewManager(1)
 		stop, release := make(chan struct{}), make(chan struct{})
 		manager.Register(serviceUsagePlugin(func(ctx context.Context, r coreusage.Record) {
@@ -687,7 +687,7 @@ func TestServiceUsageShutdownJoinsPluginStop(t *testing.T) {
 				manager.Stop()
 				<-release
 			}
-			s.usageStats.Record(ctx, r)
+			s.usageStatisticsStore().Record(ctx, r)
 		}))
 		for _, tokens := range []int64{10, 20} {
 			manager.Publish(t.Context(), coreusage.Record{
@@ -699,7 +699,7 @@ func TestServiceUsageShutdownJoinsPluginStop(t *testing.T) {
 		close(stop)
 		synctest.Wait()
 		done := make(chan error, 1)
-		go func() { done <- s.shutdownUsage(manager) }()
+		go func() { done <- s.shutdownUsage(manager.StopAndDrain) }()
 		synctest.Wait()
 		if len(done) != 0 {
 			t.Error("shutdown skipped callbacks after an earlier Stop")
@@ -720,8 +720,8 @@ func TestServiceUsageProtectsUnappliedHistory(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("WRITABLE_PATH", t.TempDir())
 			s := &Service{
-				cfg:        &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true), UsageStatisticsPersistIntervalSeconds: 1},
-				usageStats: internalusage.NewRequestStatistics(),
+				cfg:          &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true), UsageStatisticsPersistIntervalSeconds: 1},
+				usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics()),
 			}
 			path := s.usageStatisticsFilePath()
 			pending := internalusage.PendingStatisticsFilePath(path)
@@ -754,13 +754,13 @@ func TestServiceUsageProtectsUnappliedHistory(t *testing.T) {
 					t.Fatal("failed restore lost pending state")
 				}
 			}
-			s.usageStats.Record(t.Context(), coreusage.Record{APIKey: "live", Model: "model", Detail: coreusage.Detail{TotalTokens: 20}})
+			s.usageStatisticsStore().Record(t.Context(), coreusage.Record{APIKey: "live", Model: "model", Detail: coreusage.Detail{TotalTokens: 20}})
 			for _, reason := range []string{"periodic", "auth-delete", "auth-maintenance-checkpoint"} {
 				if errSave := s.persistUsageStatistics(reason); errSave != nil {
 					t.Fatal(errSave)
 				}
 			}
-			errShutdown := s.shutdownUsage(coreusage.NewManager(1))
+			errShutdown := s.shutdownUsage(s.usageRuntime.Drain)
 			after, err := os.ReadFile(path)
 			if err != nil || string(after) != string(before) {
 				t.Fatalf("unapplied main file changed, read error=%v", err)
@@ -784,7 +784,7 @@ func TestServiceUsageProtectsUnappliedHistory(t *testing.T) {
 					t.Fatal(errRepair)
 				}
 			}
-			restarted := &Service{cfg: s.cfg, usageStats: internalusage.NewRequestStatistics()}
+			restarted := &Service{cfg: s.cfg, usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics())}
 			restarted.startUsageRestore()
 			<-restarted.usageRestore.done
 			if errSave := restarted.persistUsageStatistics("periodic"); errSave != nil {
@@ -805,14 +805,14 @@ func TestServiceUsageShutdownReportsMainWriteFailure(t *testing.T) {
 	t.Setenv("WRITABLE_PATH", t.TempDir())
 	s := &Service{
 		cfg:          &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true)},
-		usageStats:   internalusage.NewRequestStatistics(),
+		usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics()),
 		usageRestore: usageRestoreState{applied: true},
 	}
-	s.usageStats.Record(t.Context(), coreusage.Record{APIKey: "synthetic", Model: "model"})
+	s.usageStatisticsStore().Record(t.Context(), coreusage.Record{APIKey: "synthetic", Model: "model"})
 	if err := os.MkdirAll(s.usageStatisticsFilePath(), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.shutdownUsage(coreusage.NewManager(1)); err == nil || !s.usageStats.HasPendingPersistence() {
+	if err := s.shutdownUsage(s.usageRuntime.Drain); err == nil || !s.usageStatisticsStore().HasPendingPersistence() {
 		t.Fatalf("shutdown lost the main write failure or marked it persisted: %v", err)
 	}
 }
@@ -823,12 +823,12 @@ func TestServiceUsageShutdownSerializesWithReload(t *testing.T) {
 			t.Setenv("WRITABLE_PATH", t.TempDir())
 			enabled := mode == "rollback"
 			s := &Service{
-				cfg:        &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: &enabled},
-				usageStats: internalusage.NewRequestStatistics(),
+				cfg:          &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: &enabled},
+				usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics()),
 			}
 			t.Cleanup(s.usageWriter.stop)
 			t.Cleanup(func() { s.usageRestore.stop() })
-			s.usageStats.Record(t.Context(), coreusage.Record{APIKey: "synthetic", Model: "model", Detail: coreusage.Detail{TotalTokens: 20}})
+			s.usageStatisticsStore().Record(t.Context(), coreusage.Record{APIKey: "synthetic", Model: "model", Detail: coreusage.Detail{TotalTokens: 20}})
 			next := *s.cfg
 			nextEnabled := !enabled
 			next.UsageStatisticsPersistenceEnabled = &nextEnabled
@@ -862,7 +862,7 @@ func TestServiceUsageShutdownSerializesWithReload(t *testing.T) {
 				t.Error("usage observed an uncommitted setting")
 			}
 			shutdown := make(chan error, 1)
-			go func() { shutdown <- s.shutdownUsage(coreusage.NewManager(1)) }()
+			go func() { shutdown <- s.shutdownUsage(s.usageRuntime.Drain) }()
 			select {
 			case err := <-shutdown:
 				close(release)

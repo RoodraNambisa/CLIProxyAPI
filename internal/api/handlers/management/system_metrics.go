@@ -76,7 +76,7 @@ func (h *Handler) GetSystemMetrics(c *gin.Context) {
 		CollectedAt:                time.Now().UTC(),
 		Runtime:                    systemmetrics.CollectRuntime(),
 		RequestBodyAudit:           middleware.RequestBodyAuditSnapshot(),
-		UsageBatch:                 usage.BatchRuntimeSnapshot(),
+		UsageBatch:                 h.usageStatisticsSnapshot().BatchRuntimeSnapshot(),
 		ImageProcessing:            imageMemory,
 		ImageRequestMemory:         imageMemory,
 		ChatGPTWebImageInFlight:    coreexecutor.ChatGPTWebImageExecutionAdmissionSnapshot(),

@@ -674,6 +674,7 @@ func TestRequestStatisticsPruneAuthIndexesRemovesStaleEntries(t *testing.T) {
 
 func TestRequestStatisticsAsyncRecordFlushesBeforeRead(t *testing.T) {
 	stats := newRequestStatistics(true)
+	t.Cleanup(func() { _ = stats.batch.stop(context.Background()) })
 	stats.Record(context.Background(), coreusage.Record{
 		APIKey:      "test-key",
 		Model:       "gpt-5.4",

@@ -7,16 +7,12 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	coreusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
 
-var statisticsEnabled atomic.Bool
-
 func init() {
-	statisticsEnabled.Store(true)
 	coreusage.RegisterDefaultPluginWithContextFilter(NewLoggerPlugin(), compactUsageContext)
 }
 
@@ -39,9 +35,6 @@ func NewLoggerPlugin() *LoggerPlugin { return &LoggerPlugin{stats: defaultReques
 //   - ctx: The context for the usage record
 //   - record: The usage record to aggregate
 func (p *LoggerPlugin) HandleUsage(ctx context.Context, record coreusage.Record) {
-	if !statisticsEnabled.Load() {
-		return
-	}
 	if p == nil || p.stats == nil {
 		return
 	}
@@ -51,18 +44,18 @@ func (p *LoggerPlugin) HandleUsage(ctx context.Context, record coreusage.Record)
 	p.stats.Record(ctx, record)
 }
 
-// SetStatisticsEnabled toggles whether in-memory statistics are recorded.
-func SetStatisticsEnabled(enabled bool) { statisticsEnabled.Store(enabled) }
+// SetStatisticsEnabled controls only the process-wide SDK statistics store.
+func SetStatisticsEnabled(enabled bool) { defaultRequestStatistics.disabled.Store(!enabled) }
 
-// StatisticsEnabled reports the current recording state.
-func StatisticsEnabled() bool { return statisticsEnabled.Load() }
+// StatisticsEnabled reports the recording state of the shared SDK store.
+func StatisticsEnabled() bool { return defaultRequestStatistics.Enabled() }
+
+// Enabled reports collection state for this store only.
+func (s *RequestStatistics) Enabled() bool { return s != nil && !s.disabled.Load() }
 
 // Record ingests a new usage record and updates the aggregates.
 func (s *RequestStatistics) Record(ctx context.Context, record coreusage.Record) {
-	if s == nil {
-		return
-	}
-	if !statisticsEnabled.Load() {
+	if !s.Enabled() {
 		return
 	}
 	timestamp := record.RequestedAt

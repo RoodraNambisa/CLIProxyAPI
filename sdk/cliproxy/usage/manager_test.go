@@ -224,8 +224,22 @@ func (f managerPluginFunc) HandleUsage(ctx context.Context, record Record) { f(c
 
 func TestManagerNonPositiveBufferUsesDefaultCapacity(t *testing.T) {
 	for _, size := range []int{0, -1} {
-		if manager := NewManager(size); len(manager.queue) != defaultQueueCapacity {
+		manager := NewManager(size)
+		manager.Start(t.Context())
+		if manager.queue != nil {
+			t.Fatal("an idle dispatcher allocated the queue")
+		}
+		if !manager.TryPublish(t.Context(), Record{Model: "first"}) {
+			t.Fatal("initial non-blocking publish failed")
+		}
+		if err := manager.Barrier(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if len(manager.queue) != defaultQueueCapacity {
 			t.Fatalf("NewManager(%d) capacity = %d, want %d", size, len(manager.queue), defaultQueueCapacity)
+		}
+		if err := manager.StopAndDrain(t.Context()); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -719,5 +733,13 @@ func BenchmarkManagerPublish(b *testing.B) {
 				b.Fatal(err)
 			}
 		})
+	}
+}
+
+func BenchmarkIdleUsageManager(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		m := NewManager(0)
+		m.Stop()
 	}
 }

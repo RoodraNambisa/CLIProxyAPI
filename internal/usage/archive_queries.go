@@ -134,7 +134,7 @@ func (s *RequestStatistics) finishSnapshotLocked(result *StatisticsSnapshot) {
 }
 
 func (s *RequestStatistics) metaLocked(now time.Time) MetaSnapshot {
-	m := MetaSnapshot{Version: s.history.version, Enabled: StatisticsEnabled(), Available: true, AsOf: now, OldestAt: usageTimePointer(s.window.timeline.oldestAt), NewestAt: usageTimePointer(s.window.timeline.newestAt), TotalRequests: s.window.totalRequests, SuccessCount: s.window.successCount, FailureCount: s.window.failureCount, TotalTokens: s.window.totalTokens}
+	m := MetaSnapshot{Version: s.history.version, Enabled: s.Enabled(), Available: true, AsOf: now, OldestAt: usageTimePointer(s.window.timeline.oldestAt), NewestAt: usageTimePointer(s.window.timeline.newestAt), TotalRequests: s.window.totalRequests, SuccessCount: s.window.successCount, FailureCount: s.window.failureCount, TotalTokens: s.window.totalTokens}
 	if a := s.archive; a != nil {
 		m.TotalRequests = saturatingAddInt64(m.TotalRequests, a.total.TotalRequests)
 		m.SuccessCount = saturatingAddInt64(m.SuccessCount, a.total.SuccessCount)

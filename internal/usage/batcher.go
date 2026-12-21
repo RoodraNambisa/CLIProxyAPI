@@ -2,6 +2,7 @@ package usage
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -23,8 +24,13 @@ type usageBatchItem struct {
 }
 
 type usageBatcher struct {
-	owner *RequestStatistics
-	queue chan usageBatchItem
+	gate    sync.RWMutex
+	launch  sync.Once
+	started atomic.Bool
+	closed  bool
+	done    chan struct{}
+	owner   *RequestStatistics
+	queue   chan usageBatchItem
 
 	queuedRecords  atomic.Int64
 	processed      atomic.Uint64
@@ -44,18 +50,71 @@ type UsageBatchRuntimeSnapshot struct {
 }
 
 func newUsageBatcher(owner *RequestStatistics) *usageBatcher {
-	batcher := &usageBatcher{
+	return &usageBatcher{
 		owner: owner,
-		queue: make(chan usageBatchItem, usageBatchQueueCapacity),
+		done:  make(chan struct{}),
 	}
-	go batcher.run()
-	return batcher
+}
+
+// Lazy admission avoids allocating the aggregation ring for unused stores.
+func (b *usageBatcher) startLocked() {
+	if b.done == nil {
+		return
+	}
+	b.launch.Do(func() {
+		b.queue = make(chan usageBatchItem, usageBatchQueueCapacity)
+		b.started.Store(true)
+		go b.run()
+	})
+}
+
+func (b *usageBatcher) start() {
+	b.gate.RLock()
+	defer b.gate.RUnlock()
+	if !b.closed {
+		b.startLocked()
+	}
+}
+
+func (b *usageBatcher) stop(ctx context.Context) error {
+	if b == nil || b.done == nil {
+		return nil
+	}
+	b.gate.Lock()
+	if !b.closed {
+		b.closed = true
+		if b.queue != nil {
+			close(b.queue)
+		} else {
+			close(b.done)
+		}
+	}
+	b.gate.Unlock()
+	return b.awaitExit(ctx)
+}
+
+func (b *usageBatcher) awaitExit(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-b.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (b *usageBatcher) enqueue(record preparedUsageRecord) {
 	if b == nil {
 		return
 	}
+	b.gate.RLock()
+	defer b.gate.RUnlock()
+	if b.closed {
+		return
+	}
+	b.startLocked()
 	b.queuedRecords.Add(1)
 	b.queue <- usageBatchItem{record: record}
 }
@@ -68,12 +127,23 @@ func (b *usageBatcher) flushContext(ctx context.Context) error {
 	if b == nil {
 		return ctx.Err()
 	}
+	b.gate.RLock()
+	if b.closed {
+		b.gate.RUnlock()
+		return b.awaitExit(ctx)
+	}
+	if b.done != nil && !b.started.Load() {
+		b.gate.RUnlock()
+		return ctx.Err()
+	}
 	startedAt := time.Now()
 	done := make(chan struct{})
 	select {
 	case <-ctx.Done():
+		b.gate.RUnlock()
 		return ctx.Err()
 	case b.queue <- usageBatchItem{barrier: done}:
+		b.gate.RUnlock()
 	}
 	select {
 	case <-ctx.Done():
@@ -91,7 +161,7 @@ func (b *usageBatcher) snapshot() UsageBatchRuntimeSnapshot {
 	}
 	return UsageBatchRuntimeSnapshot{
 		QueueDepth:       b.queuedRecords.Load(),
-		QueueCapacity:    cap(b.queue),
+		QueueCapacity:    usageBatchQueueCapacity,
 		ProcessedRecords: b.processed.Load(),
 		Batches:          b.batches.Load(),
 		Flushes:          b.flushes.Load(),
@@ -100,13 +170,23 @@ func (b *usageBatcher) snapshot() UsageBatchRuntimeSnapshot {
 }
 
 func (b *usageBatcher) run() {
+	defer func() {
+		b.gate.Lock()
+		b.queue = nil
+		b.gate.Unlock()
+		close(b.done)
+	}()
 	batch := make([]preparedUsageRecord, 0, usageBatchMaxRecords)
 	sweep := time.NewTicker(time.Minute)
 	defer sweep.Stop()
 	for {
 		var item usageBatchItem
+		var ok bool
 		select {
-		case item = <-b.queue:
+		case item, ok = <-b.queue:
+			if !ok {
+				return
+			}
 		case now := <-sweep.C:
 			b.owner.sweepMemory(now.UTC())
 			continue
@@ -120,7 +200,10 @@ func (b *usageBatcher) run() {
 	collect:
 		for len(batch) < usageBatchMaxRecords {
 			select {
-			case next := <-b.queue:
+			case next, ok := <-b.queue:
+				if !ok {
+					break collect
+				}
 				if next.barrier != nil {
 					barrier = next.barrier
 					break collect
@@ -149,8 +232,13 @@ func (s *RequestStatistics) flushPending() {
 
 // BatchRuntimeSnapshot returns bounded queue metrics for the shared store.
 func BatchRuntimeSnapshot() UsageBatchRuntimeSnapshot {
-	if defaultRequestStatistics == nil || defaultRequestStatistics.batch == nil {
+	return defaultRequestStatistics.BatchRuntimeSnapshot()
+}
+
+// BatchRuntimeSnapshot returns the aggregation metrics of one store.
+func (s *RequestStatistics) BatchRuntimeSnapshot() UsageBatchRuntimeSnapshot {
+	if s == nil || s.batch == nil {
 		return UsageBatchRuntimeSnapshot{}
 	}
-	return defaultRequestStatistics.batch.snapshot()
+	return s.batch.snapshot()
 }

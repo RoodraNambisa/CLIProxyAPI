@@ -12,7 +12,18 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
 
+// SetUsageManager binds direct SDK execution to the same usage owner as HTTP.
+// In-flight attempts keep the dispatcher captured before the first selection.
+func (m *Manager) SetUsageManager(owner *usage.Manager) {
+	if m != nil {
+		m.usageManager.Store(owner)
+	}
+}
+
 func (m *Manager) withUsageMetadata(ctx context.Context, req core.Request, opts core.Options) context.Context {
+	if m != nil {
+		ctx = usage.WithManager(ctx, m.usageManager.Load())
+	}
 	if turn := core.WebsocketTurnFromContext(ctx); turn != nil && len(turn.InitialSteer) > 0 {
 		// The idle routing envelope has no client identifiers of its own.
 		opts.OriginalRequest = turn.InitialSteer

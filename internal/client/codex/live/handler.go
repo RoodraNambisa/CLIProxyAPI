@@ -52,10 +52,19 @@ type Handler struct {
 }
 
 func NewHandler(cfg *config.Config, manager *auth.Manager) *Handler {
+	return NewHandlerWithUsage(cfg, manager, usage.DefaultManager())
+}
+
+// NewHandlerWithUsage keeps accounting alive beyond the HTTP signaling
+// request without retaining its context or relying on a process default.
+func NewHandlerWithUsage(cfg *config.Config, manager *auth.Manager, dispatcher *usage.Manager) *Handler {
+	if dispatcher == nil {
+		dispatcher = usage.DefaultManager()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &Handler{
 		manager:          manager,
-		usageManager:     usage.DefaultManager(),
+		usageManager:     dispatcher,
 		root:             ctx,
 		shutdown:         cancel,
 		websocketBaseURL: "wss://api.openai.com/v1",

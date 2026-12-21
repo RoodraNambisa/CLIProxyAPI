@@ -147,6 +147,29 @@ Use `Manager.Execute` for a single response. For streaming, check both the error
 
 If services in one process use the same credential IDs with different models, replace the constructor in the example with `core.NewManagerWithIsolatedModels(store, nil, nil)`. Give each service its own manager and store. Use `m.ModelDirectory()` to register, inspect and remove models. Registrations, model cooldowns, Codex State and automatic cookies are scoped to that manager. Built-in definitions, process-wide extensions and default usage tracking remain shared. Use separate processes and storage for full tenant isolation.
 
+## Per-service usage
+
+The server executable keeps the existing log directory for snapshots and owns its usage queue, statistics and plugins. The SDK keeps process-wide usage by default. To isolate usage in an embedded service, give each service a separate credential manager and a separate snapshot directory. In the example, `plugin` implements [usage.Plugin](../sdk/cliproxy/usage/manager.go). Omit the registration line if you only need the built-in statistics.
+
+```go
+svc, err := cliproxy.NewBuilder().
+	WithConfig(cfg).
+	WithConfigPath(path).
+	WithIsolatedUsage("").
+	Build()
+if err != nil {
+	return err
+}
+svc.RegisterUsagePlugin(plugin)
+return svc.Run(ctx)
+```
+
+An empty directory selects `.cli-proxy-api/usage/<config filename>/` beside the configuration file. An explicit directory is resolved at build time. Use a distinct directory when configurations share the same path. To continue using an existing `usage-statistics.snapshot`, pass its directory to one service only. Changing the directory does not migrate history. Rebuild the service to change it.
+
+- Publish with `usage.PublishRecord(ctx, record)` using the execution context. For a detached callback, use `usage.InheritManager(target, ctx)` to copy only the dispatcher binding. A fresh background context uses the shared dispatcher.
+- Register plugins through `svc.RegisterUsagePlugin` before starting. The statistics switch controls built-in collection. Plugins can still receive records while collection is off.
+- Shutdown drains accepted records before saving the final snapshot when persistence is enabled. The shared dispatcher stays open for other services. Only its process owner should call `usage.StopDefault()`. A plugin can initiate shutdown but must return before another caller waits for completion.
+
 ## Custom sources and shutdown
 
 Use `WithTokenClientProvider` or `WithAPIKeyClientProvider` to replace a loader. Both take a provider with a `Load` method. The [provider contracts](../sdk/cliproxy/types.go) describe the corresponding `TokenClientResult` and `APIKeyClientResult`. Reporting a count alone does not register a credential.

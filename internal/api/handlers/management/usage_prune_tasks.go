@@ -11,7 +11,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
-	coreusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -270,12 +269,12 @@ func (h *Handler) executeUsagePrune(ctx context.Context, policy usagePrunePolicy
 		outcome.SafeErrorCode = "usage_restore_in_progress"
 		return outcome
 	}
-	stats := h.usageStatisticsSnapshot()
+	stats, dispatcher := h.usageSnapshot()
 	if stats == nil {
 		outcome.SafeErrorCode = "usage_statistics_unavailable"
 		return outcome
 	}
-	if errBarrier := coreusage.DefaultManager().Barrier(ctx); errBarrier != nil {
+	if errBarrier := dispatcher.Barrier(ctx); errBarrier != nil {
 		if errors.Is(errBarrier, context.Canceled) || errors.Is(errBarrier, context.DeadlineExceeded) {
 			outcome.SafeErrorCode = "usage_prune_canceled"
 		} else {

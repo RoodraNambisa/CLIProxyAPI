@@ -12,7 +12,6 @@ import (
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	internalusage "github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
-	sdkusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 	log "github.com/sirupsen/logrus"
 )
@@ -88,14 +87,14 @@ func (s *Service) usageStatisticsFilePath() string {
 	if cfg == nil {
 		return ""
 	}
-	return internalusage.StatisticsFilePath(cfg)
+	return s.usageRuntime.FilePath(cfg)
 }
 
 func (s *Service) usageStatisticsStore() *internalusage.RequestStatistics {
-	if s != nil && s.usageStats != nil {
-		return s.usageStats
+	if s == nil {
+		return nil
 	}
-	return internalusage.GetRequestStatistics()
+	return s.usageRuntime.Statistics()
 }
 
 func (s *Service) startUsageWorkers() {
@@ -124,7 +123,7 @@ func (s *Service) validateUsageResume(previous, next *config.Config) error {
 	if !applied && !s.usageStatisticsStore().HasSnapshotCheckpoint() {
 		return nil
 	}
-	source, owned, err := s.usageStatisticsStore().InspectRestoreSource(internalusage.StatisticsFilePath(next))
+	source, owned, err := s.usageStatisticsStore().InspectRestoreSource(s.usageRuntime.FilePath(next))
 	if err != nil && !errors.Is(err, internalusage.ErrUsageHistoryChanged) {
 		return fmt.Errorf("inspect usage history before resuming persistence: %w", err)
 	}
@@ -140,7 +139,7 @@ func (s *Service) startUsageRestore() {
 	if cfg == nil || !cfg.UsageStatisticsEnabled || !settings.enabled {
 		return
 	}
-	path := internalusage.StatisticsFilePath(cfg)
+	path := s.usageRuntime.FilePath(cfg)
 	if strings.TrimSpace(path) == "" {
 		return
 	}
@@ -246,7 +245,7 @@ func (s *Service) persistUsageStatistics(reason string) error {
 	if active || (!shutdown && (!applied || pending)) {
 		return nil
 	}
-	path := internalusage.StatisticsFilePath(cfg)
+	path := s.usageRuntime.FilePath(cfg)
 	if strings.TrimSpace(path) == "" {
 		return nil
 	}
@@ -367,6 +366,9 @@ func (s *Service) applyUsageConfigChange(previousCfg, newCfg *config.Config) {
 	if s == nil || newCfg == nil {
 		return
 	}
+	if s.usageRuntime != nil {
+		s.usageRuntime.SetEnabled(newCfg.UsageStatisticsEnabled)
+	}
 	previousMax, previousDays := previousCfg.UsageMemoryLimits()
 	maxDetails, retentionDays := newCfg.UsageMemoryLimits()
 	if previousCfg == nil || previousMax != maxDetails || previousDays != retentionDays {
@@ -393,14 +395,14 @@ func (s *Service) applyUsageConfigChange(previousCfg, newCfg *config.Config) {
 	}
 }
 
-func (s *Service) shutdownUsage(manager *sdkusage.Manager) error {
+func (s *Service) shutdownUsage(drain func(context.Context) error) error {
 	s.stopRuntimeConfig()
 	s.usageWriter.stop()
 	s.usageRestore.stop()
 
 	// Shutdown callers can stop waiting without canceling the shared drain.
-	// No producer can slip a record between the drain boundary and the save.
-	if errDrain := manager.StopAndDrain(context.Background()); errDrain != nil {
+	// Private runtimes close both admission and aggregation before saving.
+	if errDrain := drain(context.Background()); errDrain != nil {
 		return fmt.Errorf("drain usage dispatcher: %w", errDrain)
 	}
 	return s.persistUsageStatistics("shutdown")
@@ -433,6 +435,11 @@ func (s *Service) reconcileUsageStatistics(reason string) int {
 		return 0
 	}
 	valid := s.buildValidUsageAuthIndexes()
+	// An unavailable directory provides no proof of deletion. A loaded
+	// directory with zero entries, in contrast, is authoritative.
+	if valid == nil {
+		return 0
+	}
 	removed := s.usageStatisticsStore().PruneAuthIndexes(valid)
 	if removed > 0 {
 		log.Infof("usage statistics reconciled (%s): removed %d stale records", reason, removed)

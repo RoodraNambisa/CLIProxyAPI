@@ -12,7 +12,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
-	coreusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
 
 type usageExportPayload struct {
@@ -52,7 +51,7 @@ func (h *Handler) GetUsageMeta(c *gin.Context) {
 
 // ClearUsageStatistics removes all request usage statistics and persists the empty state.
 func (h *Handler) ClearUsageStatistics(c *gin.Context) {
-	stats := h.usageStatisticsSnapshot()
+	stats, dispatcher := h.usageSnapshot()
 	if stats == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "usage statistics unavailable"})
 		return
@@ -65,7 +64,7 @@ func (h *Handler) ClearUsageStatistics(c *gin.Context) {
 		})
 		return
 	}
-	if err := coreusage.DefaultManager().Barrier(c.Request.Context()); err != nil {
+	if err := dispatcher.Barrier(c.Request.Context()); err != nil {
 		status, message := usageBarrierErrorResponse(err)
 		c.JSON(status, gin.H{"error": message})
 		return

@@ -56,7 +56,7 @@ type responseKey struct {
 }
 
 func (h *Handler) newSessionUsage(ctx context.Context, selected *auth.Auth, model string, transport usage.Transport, project bool) *sessionUsage {
-	lifetime := context.Background()
+	lifetime := usage.WithManager(context.Background(), h.usageManager)
 	if meta, ok := usage.RequestMetadataFromContext(ctx); ok {
 		lifetime = usage.WithRequestMetadata(lifetime, meta)
 	}

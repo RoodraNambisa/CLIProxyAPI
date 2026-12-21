@@ -33,6 +33,7 @@ import (
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api/handlers"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+	coreusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -41,6 +42,7 @@ const oauthCallbackSuccessHTML = `<html><head><meta charset="utf-8"><title>Authe
 type requestLoggerFactory = func(*config.Config, string) logging.RequestLogger
 
 type serverOptionConfig struct {
+	usageRuntime         *usage.Runtime
 	extraMiddleware      []gin.HandlerFunc
 	engineConfigurator   func(*gin.Engine)
 	routerConfigurator   func(*gin.Engine, *handlers.BaseAPIHandler, *config.Config)
@@ -190,6 +192,12 @@ func WithStartupState(state *StartupState) ServerOption {
 	}
 }
 
+// WithUsageRuntime binds request accounting, management operations, Live
+// sessions and reloads to one runtime owned by the calling service.
+func WithUsageRuntime(runtime *usage.Runtime) ServerOption {
+	return func(cfg *serverOptionConfig) { cfg.usageRuntime = runtime }
+}
+
 // WithUsageRestoreStatusProvider exposes safe background Usage restore state.
 func WithUsageRestoreStatusProvider(provider func() usage.RestoreRuntimeSnapshot) ServerOption {
 	return func(cfg *serverOptionConfig) {
@@ -212,8 +220,9 @@ type Server struct {
 	server *http.Server
 
 	// handlers contains the API handlers for processing requests.
-	handlers  *handlers.BaseAPIHandler
-	codexLive *codexlive.Handler
+	handlers     *handlers.BaseAPIHandler
+	codexLive    *codexlive.Handler
+	usageRuntime *usage.Runtime
 
 	// cfg holds the current server configuration.
 	configMu sync.RWMutex
@@ -331,6 +340,16 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 
 	// Add middleware
 	var serverRef *Server
+	if owner := optionState.usageRuntime; owner != nil {
+		owner.SetEnabled(cfg.UsageStatisticsEnabled)
+		dispatcher := owner.Dispatcher()
+		engine.Use(func(c *gin.Context) {
+			// Direct Gin invocation bypasses http.Server.BaseContext.
+			if coreusage.ManagerFromContext(c.Request.Context()) != dispatcher {
+				c.Request = c.Request.WithContext(coreusage.WithManager(c.Request.Context(), dispatcher))
+			}
+		})
+	}
 	engine.Use(logging.GinLogrusLogger())
 	engine.Use(logging.GinLogrusRecovery())
 	engine.Use(func(c *gin.Context) {
@@ -410,7 +429,8 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		engine:                 engine,
 		startupProxyTrust:      trust,
 		handlers:               handlers.NewBaseAPIHandlers(sdkHandlerConfig(cfg), authManager),
-		codexLive:              codexlive.NewHandler(cfg, authManager),
+		codexLive:              codexlive.NewHandlerWithUsage(cfg, authManager, optionState.usageRuntime.Dispatcher()),
+		usageRuntime:           optionState.usageRuntime,
 		cfg:                    cfg,
 		accessManager:          accessManager,
 		logDir:                 logDir,
@@ -450,6 +470,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		managementCfg = cfg
 	}
 	s.mgmt = managementHandlers.NewHandler(managementCfg, configFilePath, authManager)
+	s.mgmt.SetUsageRuntime(s.usageRuntime)
 	s.mgmt.SetAPIKeyUsageProvider(func(keys []string) map[string]string {
 		return configaccess.APIKeyLastUsed(accessManager, keys)
 	})
@@ -518,6 +539,11 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 	s.server = &http.Server{
 		Addr:    fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
 		Handler: engine,
+	}
+	if s.usageRuntime != nil {
+		// Bind the immutable owner once rather than copying each HTTP request.
+		base := coreusage.WithManager(context.Background(), s.usageRuntime.Dispatcher())
+		s.server.BaseContext = func(net.Listener) context.Context { return base }
 	}
 	if s.sentinelSolver != nil {
 		s.server.Handler = s.sentinelSolver.Handler(engine, s.limitSolverBody)

@@ -15,8 +15,8 @@ import (
 func TestUsageSnapshotImportDuringRestore(t *testing.T) {
 	t.Setenv("WRITABLE_PATH", t.TempDir())
 	s := &Service{
-		cfg:        &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true)},
-		usageStats: internalusage.NewRequestStatistics(),
+		cfg:          &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true)},
+		usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics()),
 	}
 	path := s.usageStatisticsFilePath()
 	record := func(key string, tokens int64) internalusage.StatisticsSnapshot {
@@ -29,12 +29,12 @@ func TestUsageSnapshotImportDuringRestore(t *testing.T) {
 	}
 	incoming := record("import", 20)
 	s.startUsageRestore()
-	if result, err := s.usageStats.ImportSnapshot(incoming); err != nil || result.Added != 1 {
+	if result, err := s.usageStatisticsStore().ImportSnapshot(incoming); err != nil || result.Added != 1 {
 		t.Fatalf("import: %+v err=%v", result, err)
 	}
 	<-s.usageRestore.done
 	state := s.usageRestoreRuntimeSnapshot()
-	if err := s.shutdownUsage(coreusage.NewManager(1)); err != nil {
+	if err := s.shutdownUsage(s.usageRuntime.Drain); err != nil {
 		t.Fatal(err)
 	}
 	// Both orders must recover the same total. An import that invalidates
@@ -53,8 +53,8 @@ func TestUsageSnapshotChangedDuringResume(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("WRITABLE_PATH", t.TempDir())
 			s := &Service{
-				cfg:        &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true), UsageStatisticsPersistIntervalSeconds: 3600},
-				usageStats: internalusage.NewRequestStatistics(),
+				cfg:          &config.Config{UsageStatisticsEnabled: true, UsageStatisticsPersistenceEnabled: new(true), UsageStatisticsPersistIntervalSeconds: 3600},
+				usageRuntime: internalusage.NewRuntime(internalusage.NewRequestStatistics()),
 			}
 			t.Cleanup(s.usageWriter.stop)
 			t.Cleanup(func() { s.usageRestore.stop() })
@@ -66,7 +66,7 @@ func TestUsageSnapshotChangedDuringResume(t *testing.T) {
 			}
 			s.startUsageRestore()
 			<-s.usageRestore.done
-			if !s.usageRestoreRuntimeSnapshot().Applied || s.usageStats.Meta().TotalTokens != 10 {
+			if !s.usageRestoreRuntimeSnapshot().Applied || s.usageStatisticsStore().Meta().TotalTokens != 10 {
 				t.Fatal("initial restore did not apply")
 			}
 			next := *s.currentConfig()
@@ -74,7 +74,7 @@ func TestUsageSnapshotChangedDuringResume(t *testing.T) {
 			if _, err := s.ApplyRuntimeConfig(t.Context(), &next); err != nil {
 				t.Fatal(err)
 			}
-			s.usageStats.Record(t.Context(), coreusage.Record{APIKey: "live", Model: "model", Detail: coreusage.Detail{TotalTokens: 20}})
+			s.usageStatisticsStore().Record(t.Context(), coreusage.Record{APIKey: "live", Model: "model", Detail: coreusage.Detail{TotalTokens: 20}})
 			// Simulate a new file after resume validation but before publication.
 			file := path
 			if mode == "pending" {
@@ -98,11 +98,11 @@ func TestUsageSnapshotChangedDuringResume(t *testing.T) {
 			if err := s.persistUsageStatistics("periodic"); !errors.Is(err, internalusage.ErrUsageHistoryChanged) {
 				t.Errorf("periodic checkpoint error = %v", err)
 			}
-			if err := s.shutdownUsage(coreusage.NewManager(1)); !errors.Is(err, internalusage.ErrUsageHistoryChanged) {
+			if err := s.shutdownUsage(s.usageRuntime.Drain); !errors.Is(err, internalusage.ErrUsageHistoryChanged) {
 				t.Errorf("shutdown error = %v", err)
 			}
 			got, err := os.ReadFile(file)
-			if err != nil || !bytes.Equal(got, before) || !s.usageStats.HasPendingPersistence() {
+			if err != nil || !bytes.Equal(got, before) || !s.usageStatisticsStore().HasPendingPersistence() {
 				t.Fatalf("unapplied %s changed or live data marked persisted: %v", mode, err)
 			}
 		})

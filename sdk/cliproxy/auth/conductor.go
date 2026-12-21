@@ -13,6 +13,7 @@ import (
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
+	coreusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
 )
 
 // ProviderExecutor defines the contract required by Manager to execute provider calls.
@@ -201,6 +202,8 @@ type hookState struct {
 
 // Manager orchestrates auth lifecycle, selection, execution, and persistence.
 type Manager struct {
+	usageManager atomic.Pointer[coreusage.Manager]
+
 	modelBindings
 	cooldowns            atomic.Pointer[cooldownFiles]
 	order                fillOrderState

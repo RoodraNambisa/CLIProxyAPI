@@ -5,10 +5,12 @@ package cliproxy
 
 import (
 	"fmt"
+	"path/filepath"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/access"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
+	internalusage "github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -19,6 +21,9 @@ import (
 // It provides a fluent interface for configuring all aspects of the service
 // including authentication, file watching, HTTP server options, and lifecycle hooks.
 type Builder struct {
+	isolatedUsage  bool
+	usageDirectory string
+
 	// cfg holds the application configuration.
 	cfg *config.Config
 
@@ -138,6 +143,16 @@ func (b *Builder) WithCoreAuthManager(mgr *coreauth.Manager) *Builder {
 	return b
 }
 
+// WithIsolatedUsage gives each service its own dispatcher, plugins,
+// statistics and shutdown boundary. Use a different history directory for
+// each service. An empty directory selects a path local to the config file.
+// Omitting this option retains the SDK's shared process-wide usage scope.
+func (b *Builder) WithIsolatedUsage(directory string) *Builder {
+	b.isolatedUsage = true
+	b.usageDirectory = directory
+	return b
+}
+
 // WithServerOptions appends server configuration options used during construction.
 func (b *Builder) WithServerOptions(opts ...api.ServerOption) *Builder {
 	b.serverOptions = append(b.serverOptions, opts...)
@@ -175,6 +190,17 @@ func (b *Builder) Build() (*Service, error) {
 		return nil, err
 	}
 
+	usageDir := b.usageDirectory
+	if b.isolatedUsage {
+		if usageDir == "" {
+			usageDir = filepath.Join(filepath.Dir(b.configPath), ".cli-proxy-api", "usage", filepath.Base(b.configPath))
+		}
+		var err error
+		usageDir, err = filepath.Abs(usageDir)
+		if err != nil {
+			return nil, fmt.Errorf("cliproxy: resolve usage directory: %w", err)
+		}
+	}
 	tokenProvider := b.tokenProvider
 	if tokenProvider == nil {
 		tokenProvider = NewFileTokenClientProvider()
@@ -253,6 +279,11 @@ func (b *Builder) Build() (*Service, error) {
 		proxyPoolManager: proxyPoolManager,
 		serverOptions:    append([]api.ServerOption(nil), b.serverOptions...),
 		startupState:     api.NewStartupState(),
+	}
+	if b.isolatedUsage {
+		service.usageRuntime = internalusage.NewServiceRuntime(usageDir)
+		service.usageRuntime.SetEnabled(b.cfg.UsageStatisticsEnabled)
+		coreManager.SetUsageManager(service.usageRuntime.Dispatcher())
 	}
 	return service, nil
 }

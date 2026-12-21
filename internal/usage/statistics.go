@@ -3,6 +3,7 @@ package usage
 import (
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	coreusage "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/usage"
@@ -10,6 +11,7 @@ import (
 
 // RequestStatistics maintains aggregated request metrics in memory.
 type RequestStatistics struct {
+	disabled    atomic.Bool
 	retentionMu sync.Mutex
 	mu          sync.RWMutex
 

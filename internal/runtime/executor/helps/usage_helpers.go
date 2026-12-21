@@ -17,6 +17,7 @@ import (
 )
 
 type UsageReporter struct {
+	manager              *usage.Manager
 	correlation          usage.CorrelationIDs
 	requestID            string
 	provider             string
@@ -88,6 +89,7 @@ func NewUsageReporter(ctx context.Context, provider, model string, auth *cliprox
 	apiKey := APIKeyFromContext(ctx)
 	source, sourceIsAccount := resolveUsageSource(auth, apiKey)
 	reporter := &UsageReporter{
+		manager:              usage.ManagerFromContext(ctx),
 		correlation:          usage.CorrelationFromContext(ctx),
 		requestID:            logging.GetRequestID(ctx),
 		provider:             provider,
@@ -266,7 +268,7 @@ func (r *UsageReporter) PublishAdditionalModel(ctx context.Context, model string
 	if !ok {
 		return
 	}
-	usage.PublishRecord(ctx, record)
+	usage.PublishRecord(usage.WithManager(ctx, r.manager), record)
 }
 
 // ObserveAdditionalModel stages secondary-model usage until the primary
@@ -333,6 +335,7 @@ func (r *UsageReporter) publishWithOutcome(ctx context.Context, detail usage.Det
 	if r == nil {
 		return
 	}
+	ctx = usage.WithManager(ctx, r.manager)
 	detail = normalizeUsageDetailTotal(detail)
 	r.mu.Lock()
 	if r.published {

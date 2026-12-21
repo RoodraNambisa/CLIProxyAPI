@@ -10,7 +10,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementasset"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -150,7 +149,7 @@ func (s *Server) applyRequestLogPolicy(oldCfg, runtimeCfg *config.Config) {
 // this step to updates that can be undone by applying the previous snapshot.
 func (s *Server) applyClientChanges(oldCfg, runtimeCfg *config.Config) error {
 	if oldCfg == nil || oldCfg.UsageStatisticsEnabled != runtimeCfg.UsageStatisticsEnabled {
-		usage.SetStatisticsEnabled(runtimeCfg.UsageStatisticsEnabled)
+		s.usageRuntime.SetEnabled(runtimeCfg.UsageStatisticsEnabled)
 	}
 
 	if oldCfg == nil || oldCfg.DisableCooling != runtimeCfg.DisableCooling {

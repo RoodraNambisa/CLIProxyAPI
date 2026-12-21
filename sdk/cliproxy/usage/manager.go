@@ -150,6 +150,7 @@ type Manager struct {
 	contextFilter func(context.Context) context.Context
 
 	// Only the worker removes records. The in-flight record is outside the ring.
+	capacity       int
 	queue          []queueItem
 	head           int
 	size           int
@@ -170,7 +171,7 @@ func NewManager(buffer int) *Manager {
 	if buffer <= 0 {
 		buffer = defaultQueueCapacity
 	}
-	m := &Manager{queue: make([]queueItem, buffer), drained: make(chan struct{})}
+	m := &Manager{capacity: buffer, drained: make(chan struct{})}
 	m.ready = sync.NewCond(&m.mu)
 	m.space = sync.NewCond(&m.mu)
 	return m
@@ -295,7 +296,7 @@ func (m *Manager) TryPublish(ctx context.Context, record Record) bool {
 }
 
 func (m *Manager) fullLocked() bool {
-	return m.size == len(m.queue) || m.waiting > 0
+	return m.size == m.capacity || m.waiting > 0
 }
 
 func (m *Manager) enqueue(ctx context.Context, record *Record, wait bool) bool {
@@ -361,6 +362,11 @@ func (m *Manager) enqueue(ctx context.Context, record *Record, wait bool) bool {
 	}
 	defer m.mu.Unlock()
 	m.startLocked()
+	// An unused SDK default or an idle service should not retain a ring of
+	// large records. Capacity and admission are fixed before allocation.
+	if m.queue == nil {
+		m.queue = make([]queueItem, m.capacity)
+	}
 
 	// Each plugin may retain the flag past slot reuse. Allocate independent
 	// flags in small batches and never recycle a published pointer.
@@ -565,7 +571,7 @@ func RegisterDefaultPluginWithContextFilter(plugin Plugin, filter func(context.C
 
 // PublishRecord publishes a record using the default manager.
 func PublishRecord(ctx context.Context, record Record) {
-	DefaultManager().Publish(ctx, annotateImageAggregation(ctx, record))
+	ManagerFromContext(ctx).Publish(ctx, annotateImageAggregation(ctx, record))
 }
 
 // StartDefault starts the default manager's dispatcher.
