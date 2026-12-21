@@ -1583,15 +1583,48 @@ func TestChatGPTWebGETWithoutPollBudget(t *testing.T) {
 }
 
 func TestChatGPTWebSuccessfulResponseBodyIsBounded(t *testing.T) {
-	response := &fhttp.Response{
-		StatusCode: http.StatusOK,
-		Body:       io.NopCloser(strings.NewReader("12345")),
+	const limit = 4
+	for _, tc := range []struct {
+		name   string
+		length int64
+		input  string
+		read   int
+		tooBig bool
+	}{
+		{"exact", limit, "1234", limit, false},
+		{"exact-stream", -1, "1234", limit, false},
+		{"declared-overflow", limit + 1, "12345", 0, true},
+		{"stream-overflow", -1, "12345678", limit + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := strings.NewReader(tc.input)
+			body := &chatGPTWebTrackedBody{Reader: reader}
+			response := &fhttp.Response{StatusCode: http.StatusOK, ContentLength: tc.length, Body: body}
+			payload, err := readChatGPTWebResponseBody(response, limit)
+			if n := len(tc.input) - reader.Len(); n != tc.read || !body.closed.Load() {
+				t.Fatalf("read %d bytes, closed=%v, want %d bytes and closed", n, body.closed.Load(), tc.read)
+			}
+			if !tc.tooBig {
+				if err != nil || string(payload) != tc.input {
+					t.Fatalf("exact limit: payload=%q err=%v", payload, err)
+				}
+				return
+			}
+			if payload != nil || err == nil || !strings.Contains(err.Error(), "response body exceeds") {
+				t.Fatalf("expected size error without partial payload, got %q, %v", payload, err)
+			}
+			assertChatGPTWebNonAuthNonRetryError(t, err)
+		})
 	}
-	_, err := readChatGPTWebResponseBody(response, 4)
-	if err == nil {
-		t.Fatal("expected successful response body limit error")
+}
+
+func TestChatGPTWebSuccessfulResponseBodyPreservesReadFailure(t *testing.T) {
+	body := &chatGPTWebTrackedBody{Reader: chatGPTWebBrokenErrorBody{}}
+	response := &fhttp.Response{StatusCode: http.StatusOK, ContentLength: -1, Body: body}
+	payload, err := readChatGPTWebResponseBody(response, 4)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || payload != nil || !body.closed.Load() {
+		t.Fatalf("unexpected partial response: payload=%q err=%v closed=%v", payload, err, body.closed.Load())
 	}
-	assertChatGPTWebNonAuthNonRetryError(t, err)
 }
 
 func TestChatGPTWebPollResponsesUsePerResponseBudgetAndOmitSnapshotsFromLogs(t *testing.T) {

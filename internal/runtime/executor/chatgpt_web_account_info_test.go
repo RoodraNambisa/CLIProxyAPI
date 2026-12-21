@@ -4546,6 +4546,13 @@ func TestChatGPTWebAccountInfoRejectsOversizedResponses(t *testing.T) {
 		for _, transfer := range []string{"content-length", "chunked"} {
 			t.Run(target+"/"+transfer, func(t *testing.T) {
 				server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+					// Closing a non-persistent connection with unread POST data can
+					// reset the stream before the client sees the oversized response.
+					if _, err := io.Copy(io.Discard, request.Body); err != nil {
+						t.Errorf("read account info request: %v", err)
+						writer.WriteHeader(http.StatusBadRequest)
+						return
+					}
 					oversized := (target == "profile" && request.URL.Path == chatgptwebauth.AccountCheckPath) ||
 						(target == "quota" && request.URL.Path == chatgptwebauth.ConversationInitPath)
 					if oversized {
