@@ -2,12 +2,12 @@ package management
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialedit"
 )
 
 func normalizeXAIKey(entry *config.XAIKey) {
@@ -159,54 +159,18 @@ func (h ProviderKeysEndpoints) PatchXAIKey(c *gin.Context) {
 }
 
 func (h ProviderKeysEndpoints) DeleteXAIKey(c *gin.Context) {
+	target := providerKeyTarget(c)
+	if target.BaseURL != nil {
+		selector := config.XAIKey{BaseURL: *target.BaseURL}
+		normalizeXAIKey(&selector)
+		target.BaseURL = &selector.BaseURL
+	}
 	h.change(c, func(candidate *config.Config) bool {
-		if val := strings.TrimSpace(c.Query("api-key")); val != "" {
-			if baseRaw, okBase := c.GetQuery("base-url"); okBase {
-				selector := config.XAIKey{BaseURL: baseRaw}
-				normalizeXAIKey(&selector)
-				base := selector.BaseURL
-				out := make([]config.XAIKey, 0, len(candidate.XAIKey))
-				for _, v := range candidate.XAIKey {
-					if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
-						continue
-					}
-					out = append(out, v)
-				}
-				candidate.XAIKey = out
-				candidate.SanitizeXAIKeys()
-				return true
-			}
-
-			matchIndex := -1
-			matchCount := 0
-			for i := range candidate.XAIKey {
-				if strings.TrimSpace(candidate.XAIKey[i].APIKey) == val {
-					matchCount++
-					if matchIndex == -1 {
-						matchIndex = i
-					}
-				}
-			}
-			if matchCount > 1 {
-				c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
-				return false
-			}
-			if matchIndex != -1 {
-				candidate.XAIKey = append(candidate.XAIKey[:matchIndex], candidate.XAIKey[matchIndex+1:]...)
-			}
-			candidate.SanitizeXAIKeys()
-			return true
+		err := credentialedit.RemoveKey(&candidate.XAIKey, target, func(item *config.XAIKey) (string, string) { return item.APIKey, item.BaseURL })
+		if !allowProviderDelete(c, err, ignoreMissingKey) {
+			return false
 		}
-		if idxStr := c.Query("index"); idxStr != "" {
-			var idx int
-			_, err := fmt.Sscanf(idxStr, "%d", &idx)
-			if err == nil && idx >= 0 && idx < len(candidate.XAIKey) {
-				candidate.XAIKey = append(candidate.XAIKey[:idx], candidate.XAIKey[idx+1:]...)
-				candidate.SanitizeXAIKeys()
-				return true
-			}
-		}
-		c.JSON(400, gin.H{"error": "missing api-key or index"})
-		return false
+		candidate.SanitizeXAIKeys()
+		return true
 	})
 }

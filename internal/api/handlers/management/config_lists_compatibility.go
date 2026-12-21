@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialedit"
 )
 
 // openai-compatibility: []OpenAICompatibility
@@ -178,9 +179,8 @@ func (h ProviderKeysEndpoints) DeleteOpenAICompat(c *gin.Context) {
 			return true
 		}
 		if idxStr := c.Query("index"); idxStr != "" {
-			var idx int
-			_, err := fmt.Sscanf(idxStr, "%d", &idx)
-			if err == nil && idx >= 0 && idx < len(candidate.OpenAICompatibility) {
+			idx, err := credentialedit.ListIndex(idxStr, len(candidate.OpenAICompatibility))
+			if err == nil {
 				candidate.OpenAICompatibility = append(candidate.OpenAICompatibility[:idx], candidate.OpenAICompatibility[idx+1:]...)
 				candidate.SanitizeOpenAICompatibility()
 				return true
@@ -340,52 +340,13 @@ func (h ProviderKeysEndpoints) PatchVertexCompatKey(c *gin.Context) {
 }
 
 func (h ProviderKeysEndpoints) DeleteVertexCompatKey(c *gin.Context) {
+	target := providerKeyTarget(c)
 	h.change(c, func(candidate *config.Config) bool {
-		if val := strings.TrimSpace(c.Query("api-key")); val != "" {
-			if baseRaw, okBase := c.GetQuery("base-url"); okBase {
-				base := strings.TrimSpace(baseRaw)
-				out := make([]config.VertexCompatKey, 0, len(candidate.VertexCompatAPIKey))
-				for _, v := range candidate.VertexCompatAPIKey {
-					if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
-						continue
-					}
-					out = append(out, v)
-				}
-				candidate.VertexCompatAPIKey = out
-				candidate.SanitizeVertexCompatKeys()
-				return true
-			}
-
-			matchIndex := -1
-			matchCount := 0
-			for i := range candidate.VertexCompatAPIKey {
-				if strings.TrimSpace(candidate.VertexCompatAPIKey[i].APIKey) == val {
-					matchCount++
-					if matchIndex == -1 {
-						matchIndex = i
-					}
-				}
-			}
-			if matchCount > 1 {
-				c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
-				return false
-			}
-			if matchIndex != -1 {
-				candidate.VertexCompatAPIKey = append(candidate.VertexCompatAPIKey[:matchIndex], candidate.VertexCompatAPIKey[matchIndex+1:]...)
-			}
-			candidate.SanitizeVertexCompatKeys()
-			return true
+		err := credentialedit.RemoveKey(&candidate.VertexCompatAPIKey, target, func(item *config.VertexCompatKey) (string, string) { return item.APIKey, item.BaseURL })
+		if !allowProviderDelete(c, err, ignoreMissingKey) {
+			return false
 		}
-		if idxStr := c.Query("index"); idxStr != "" {
-			var idx int
-			_, errScan := fmt.Sscanf(idxStr, "%d", &idx)
-			if errScan == nil && idx >= 0 && idx < len(candidate.VertexCompatAPIKey) {
-				candidate.VertexCompatAPIKey = append(candidate.VertexCompatAPIKey[:idx], candidate.VertexCompatAPIKey[idx+1:]...)
-				candidate.SanitizeVertexCompatKeys()
-				return true
-			}
-		}
-		c.JSON(400, gin.H{"error": "missing api-key or index"})
-		return false
+		candidate.SanitizeVertexCompatKeys()
+		return true
 	})
 }

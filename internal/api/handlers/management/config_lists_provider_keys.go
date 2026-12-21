@@ -2,12 +2,12 @@ package management
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialedit"
 )
 
 // gemini-api-key: []GeminiKey
@@ -141,59 +141,14 @@ func (h ProviderKeysEndpoints) PatchGeminiKey(c *gin.Context) {
 }
 
 func (h ProviderKeysEndpoints) DeleteGeminiKey(c *gin.Context) {
+	target := providerKeyTarget(c)
 	h.change(c, func(candidate *config.Config) bool {
-		if val := strings.TrimSpace(c.Query("api-key")); val != "" {
-			if baseRaw, okBase := c.GetQuery("base-url"); okBase {
-				base := strings.TrimSpace(baseRaw)
-				out := make([]config.GeminiKey, 0, len(candidate.GeminiKey))
-				for _, v := range candidate.GeminiKey {
-					if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
-						continue
-					}
-					out = append(out, v)
-				}
-				if len(out) != len(candidate.GeminiKey) {
-					candidate.GeminiKey = out
-					candidate.SanitizeGeminiKeys()
-					return true
-				} else {
-					c.JSON(404, gin.H{"error": "item not found"})
-				}
-				return false
-			}
-
-			matchIndex := -1
-			matchCount := 0
-			for i := range candidate.GeminiKey {
-				if strings.TrimSpace(candidate.GeminiKey[i].APIKey) == val {
-					matchCount++
-					if matchIndex == -1 {
-						matchIndex = i
-					}
-				}
-			}
-			if matchCount == 0 {
-				c.JSON(404, gin.H{"error": "item not found"})
-				return false
-			}
-			if matchCount > 1 {
-				c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
-				return false
-			}
-			candidate.GeminiKey = append(candidate.GeminiKey[:matchIndex], candidate.GeminiKey[matchIndex+1:]...)
-			candidate.SanitizeGeminiKeys()
-			return true
+		err := credentialedit.RemoveKey(&candidate.GeminiKey, target, func(item *config.GeminiKey) (string, string) { return item.APIKey, item.BaseURL })
+		if !allowProviderDelete(c, err, rejectMissingKey) {
+			return false
 		}
-		if idxStr := c.Query("index"); idxStr != "" {
-			var idx int
-			if _, err := fmt.Sscanf(idxStr, "%d", &idx); err == nil && idx >= 0 && idx < len(candidate.GeminiKey) {
-				candidate.GeminiKey = append(candidate.GeminiKey[:idx], candidate.GeminiKey[idx+1:]...)
-				candidate.SanitizeGeminiKeys()
-				return true
-			}
-		}
-		c.JSON(400, gin.H{"error": "missing api-key or index"})
-		return false
+		candidate.SanitizeGeminiKeys()
+		return true
 	})
 }
 
@@ -334,59 +289,14 @@ func (h ProviderKeysEndpoints) PatchInteractionsKey(c *gin.Context) {
 }
 
 func (h ProviderKeysEndpoints) DeleteInteractionsKey(c *gin.Context) {
+	target := providerKeyTarget(c)
 	h.change(c, func(candidate *config.Config) bool {
-		if val := strings.TrimSpace(c.Query("api-key")); val != "" {
-			if baseRaw, okBase := c.GetQuery("base-url"); okBase {
-				base := strings.TrimSpace(baseRaw)
-				out := make([]config.GeminiKey, 0, len(candidate.InteractionsKey))
-				for _, entry := range candidate.InteractionsKey {
-					if strings.TrimSpace(entry.APIKey) == val && strings.TrimSpace(entry.BaseURL) == base {
-						continue
-					}
-					out = append(out, entry)
-				}
-				if len(out) != len(candidate.InteractionsKey) {
-					candidate.InteractionsKey = out
-					candidate.SanitizeInteractionsKeys()
-					return true
-				} else {
-					c.JSON(404, gin.H{"error": "item not found"})
-				}
-				return false
-			}
-
-			matchIndex := -1
-			matchCount := 0
-			for i := range candidate.InteractionsKey {
-				if strings.TrimSpace(candidate.InteractionsKey[i].APIKey) == val {
-					matchCount++
-					if matchIndex == -1 {
-						matchIndex = i
-					}
-				}
-			}
-			if matchCount == 0 {
-				c.JSON(404, gin.H{"error": "item not found"})
-				return false
-			}
-			if matchCount > 1 {
-				c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
-				return false
-			}
-			candidate.InteractionsKey = append(candidate.InteractionsKey[:matchIndex], candidate.InteractionsKey[matchIndex+1:]...)
-			candidate.SanitizeInteractionsKeys()
-			return true
+		err := credentialedit.RemoveKey(&candidate.InteractionsKey, target, func(item *config.GeminiKey) (string, string) { return item.APIKey, item.BaseURL })
+		if !allowProviderDelete(c, err, rejectMissingKey) {
+			return false
 		}
-		if idxStr := c.Query("index"); idxStr != "" {
-			var idx int
-			if _, errScan := fmt.Sscanf(idxStr, "%d", &idx); errScan == nil && idx >= 0 && idx < len(candidate.InteractionsKey) {
-				candidate.InteractionsKey = append(candidate.InteractionsKey[:idx], candidate.InteractionsKey[idx+1:]...)
-				candidate.SanitizeInteractionsKeys()
-				return true
-			}
-		}
-		c.JSON(400, gin.H{"error": "missing api-key or index"})
-		return false
+		candidate.SanitizeInteractionsKeys()
+		return true
 	})
 }
 
@@ -517,52 +427,13 @@ func (h ProviderKeysEndpoints) PatchClaudeKey(c *gin.Context) {
 }
 
 func (h ProviderKeysEndpoints) DeleteClaudeKey(c *gin.Context) {
+	target := providerKeyTarget(c)
 	h.change(c, func(candidate *config.Config) bool {
-		if val := strings.TrimSpace(c.Query("api-key")); val != "" {
-			if baseRaw, okBase := c.GetQuery("base-url"); okBase {
-				base := strings.TrimSpace(baseRaw)
-				out := make([]config.ClaudeKey, 0, len(candidate.ClaudeKey))
-				for _, v := range candidate.ClaudeKey {
-					if strings.TrimSpace(v.APIKey) == val && strings.TrimSpace(v.BaseURL) == base {
-						continue
-					}
-					out = append(out, v)
-				}
-				candidate.ClaudeKey = out
-				candidate.SanitizeClaudeKeys()
-				return true
-			}
-
-			matchIndex := -1
-			matchCount := 0
-			for i := range candidate.ClaudeKey {
-				if strings.TrimSpace(candidate.ClaudeKey[i].APIKey) == val {
-					matchCount++
-					if matchIndex == -1 {
-						matchIndex = i
-					}
-				}
-			}
-			if matchCount > 1 {
-				c.JSON(400, gin.H{"error": "multiple items match api-key; base-url is required"})
-				return false
-			}
-			if matchIndex != -1 {
-				candidate.ClaudeKey = append(candidate.ClaudeKey[:matchIndex], candidate.ClaudeKey[matchIndex+1:]...)
-			}
-			candidate.SanitizeClaudeKeys()
-			return true
+		err := credentialedit.RemoveKey(&candidate.ClaudeKey, target, func(item *config.ClaudeKey) (string, string) { return item.APIKey, item.BaseURL })
+		if !allowProviderDelete(c, err, ignoreMissingKey) {
+			return false
 		}
-		if idxStr := c.Query("index"); idxStr != "" {
-			var idx int
-			_, err := fmt.Sscanf(idxStr, "%d", &idx)
-			if err == nil && idx >= 0 && idx < len(candidate.ClaudeKey) {
-				candidate.ClaudeKey = append(candidate.ClaudeKey[:idx], candidate.ClaudeKey[idx+1:]...)
-				candidate.SanitizeClaudeKeys()
-				return true
-			}
-		}
-		c.JSON(400, gin.H{"error": "missing api-key or index"})
-		return false
+		candidate.SanitizeClaudeKeys()
+		return true
 	})
 }
