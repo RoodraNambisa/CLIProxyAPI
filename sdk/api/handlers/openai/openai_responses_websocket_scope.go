@@ -45,6 +45,7 @@ const (
 // Conversation histories stay local to a connection. Only committed tool pairs
 // may be shared by authenticated callers with the same original thread and kind.
 type responsesWebsocketConversations struct {
+	pairs         *websocketToolPairRegistry
 	states        map[string]*responsesWebsocketConversation
 	order         []string
 	lastScope     helps.CodexRequestScope
@@ -86,15 +87,16 @@ func (states *responsesWebsocketConversations) selectTurn(c *gin.Context, payloa
 	if state == nil {
 		if len(states.order) >= responsesWebsocketConversationLimit {
 			oldKey := states.order[0]
-			releaseResponsesWebsocketToolPairState(states.states[oldKey].sharedKey)
+			old := states.states[oldKey]
+			states.pairs.release(old.sharedKey, old.tools)
 			delete(states.states, oldKey)
 			states.order = states.order[1:]
 		}
 		sharedKey := ""
-		if scope.ThreadID != "" || scope.SessionID != "" {
+		if states.pairs != nil && (scope.ThreadID != "" || scope.SessionID != "") {
 			sharedKey = websocketToolPairScopeKey(c, key)
 		}
-		state = &responsesWebsocketConversation{scope: scope, sharedKey: sharedKey, tools: acquireResponsesWebsocketToolPairState(sharedKey), lastResponseOutput: []byte("[]")}
+		state = &responsesWebsocketConversation{scope: scope, sharedKey: sharedKey, tools: states.pairs.acquire(sharedKey), lastResponseOutput: []byte("[]")}
 		states.states[key] = state
 		states.order = append(states.order, key)
 	}
@@ -260,7 +262,7 @@ func (states *responsesWebsocketConversations) trimHistory(current *responsesWeb
 
 func (states *responsesWebsocketConversations) close() {
 	for _, state := range states.states {
-		releaseResponsesWebsocketToolPairState(state.sharedKey)
+		states.pairs.release(state.sharedKey, state.tools)
 	}
 	states.states = nil
 	states.order = nil

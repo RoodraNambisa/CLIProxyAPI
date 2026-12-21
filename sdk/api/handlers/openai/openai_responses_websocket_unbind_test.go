@@ -116,12 +116,13 @@ func TestWebsocketManualUnbindInFlight(t *testing.T) {
 func TestWebsocketManualUnbindSteering(t *testing.T) {
 	pin := new(session.BindingSignal)
 	owner := &responsesWebsocketConversation{affinity: pin, pinnedAuthID: "a", lastResponseID: "r1", lastRequest: []byte(`{"model":"m","input":[]}`), responseAuthID: "a"}
+	var pairs websocketToolPairRegistry
 	owner.sharedKey = "manual-unbind-steered-test"
-	owner.tools = acquireResponsesWebsocketToolPairState(owner.sharedKey)
-	sibling := acquireResponsesWebsocketToolPairState(owner.sharedKey)
-	defer releaseResponsesWebsocketToolPairState(owner.sharedKey)
+	owner.tools = pairs.acquire(owner.sharedKey)
+	sibling := pairs.acquire(owner.sharedKey)
+	defer pairs.release(owner.sharedKey, sibling)
 	sibling.recordCall("old", []byte(`{"type":"function_call","call_id":"old"}`))
-	states := &responsesWebsocketConversations{states: map[string]*responsesWebsocketConversation{"scope": owner}}
+	states := &responsesWebsocketConversations{pairs: &pairs, states: map[string]*responsesWebsocketConversation{"scope": owner}}
 	s := &responsesSocket{steering: true, bound: core.WebsocketBinding{AuthID: "a"}, scope: "scope", model: "m", waiting: "r1"}
 	s.releaseUnboundControl(states)
 	if s.bound.AuthID != "a" || s.waiting != "r1" {

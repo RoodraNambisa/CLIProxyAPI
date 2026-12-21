@@ -1866,8 +1866,9 @@ func TestResponsesWebsocketDownstreamSessionKeyAcceptsHyphenCodexSessionID(t *te
 	req := httptest.NewRequest(http.MethodGet, "/v1/responses/ws", nil)
 	req.Header.Set("Session-Id", "codex-session-hyphen")
 
-	if got := websocketDownstreamSessionKey(req); got != "codex-session-hyphen" {
-		t.Fatalf("websocketDownstreamSessionKey() = %q, want codex-session-hyphen", got)
+	var conversations responsesWebsocketConversations
+	if got := conversations.requestScope(nil, req.Header, "").SessionID; got != "codex-session-hyphen" {
+		t.Fatalf("downstream session = %q, want codex-session-hyphen", got)
 	}
 }
 

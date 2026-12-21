@@ -109,7 +109,7 @@ func (s *responsesSocket) releaseUnboundControl(states *responsesWebsocketConver
 	owner.resetReferences()
 	// Drop this reference only. Other authenticated connections may still
 	// need the shared pairs to finish their own turns.
-	releaseResponsesWebsocketToolPairState(owner.sharedKey)
+	states.pairs.release(owner.sharedKey, owner.tools)
 	owner.sharedKey, owner.tools = "", newWebsocketToolPairState()
 	s.bound = core.WebsocketBinding{}
 	states.resume = nil

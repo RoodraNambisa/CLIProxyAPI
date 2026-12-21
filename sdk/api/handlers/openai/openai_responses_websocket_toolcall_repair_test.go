@@ -5,19 +5,9 @@ import "testing"
 func TestResponsesWebsocketToolPairStateLifecycle(t *testing.T) {
 	sessionKey := "test-tool-pair-lifecycle"
 
-	defaultWebsocketToolPairStates.delete(sessionKey)
-	defaultWebsocketToolPairRefs.mu.Lock()
-	delete(defaultWebsocketToolPairRefs.counts, sessionKey)
-	defaultWebsocketToolPairRefs.mu.Unlock()
-	t.Cleanup(func() {
-		defaultWebsocketToolPairStates.delete(sessionKey)
-		defaultWebsocketToolPairRefs.mu.Lock()
-		delete(defaultWebsocketToolPairRefs.counts, sessionKey)
-		defaultWebsocketToolPairRefs.mu.Unlock()
-	})
-
-	state1 := acquireResponsesWebsocketToolPairState(sessionKey)
-	state2 := acquireResponsesWebsocketToolPairState(sessionKey)
+	var pairs websocketToolPairRegistry
+	state1 := pairs.acquire(sessionKey)
+	state2 := pairs.acquire(sessionKey)
 	if state1 == nil || state2 == nil {
 		t.Fatalf("expected shared websocket tool pair state to be created")
 	}
@@ -30,41 +20,21 @@ func TestResponsesWebsocketToolPairStateLifecycle(t *testing.T) {
 		t.Fatalf("expected recorded call to be visible across shared state")
 	}
 
-	releaseResponsesWebsocketToolPairState(sessionKey)
-
-	defaultWebsocketToolPairRefs.mu.Lock()
-	countAfterFirstRelease, hasCountAfterFirstRelease := defaultWebsocketToolPairRefs.counts[sessionKey]
-	defaultWebsocketToolPairRefs.mu.Unlock()
-	if !hasCountAfterFirstRelease || countAfterFirstRelease != 1 {
-		t.Fatalf("refcount after first release = %d, want 1", countAfterFirstRelease)
+	pairs.release(sessionKey, state1)
+	if current := pairs.entries[sessionKey]; current.refs != 1 || current.state != state2 {
+		t.Fatal("sibling lost its lease")
 	}
-
-	defaultWebsocketToolPairStates.mu.Lock()
-	_, stateStillPresent := defaultWebsocketToolPairStates.states[sessionKey]
-	defaultWebsocketToolPairStates.mu.Unlock()
-	if !stateStillPresent {
-		t.Fatalf("expected shared state to remain until final release")
+	pairs.release(sessionKey, state2)
+	if len(pairs.entries) != 0 {
+		t.Fatal("last lease did not remove tool state and count")
 	}
-
-	releaseResponsesWebsocketToolPairState(sessionKey)
-
-	defaultWebsocketToolPairRefs.mu.Lock()
-	_, hasCountAfterFinalRelease := defaultWebsocketToolPairRefs.counts[sessionKey]
-	defaultWebsocketToolPairRefs.mu.Unlock()
-	if hasCountAfterFinalRelease {
-		t.Fatalf("expected refcount entry to be removed after final release")
-	}
-
-	defaultWebsocketToolPairStates.mu.Lock()
-	_, statePresentAfterFinalRelease := defaultWebsocketToolPairStates.states[sessionKey]
-	defaultWebsocketToolPairStates.mu.Unlock()
-	if statePresentAfterFinalRelease {
-		t.Fatalf("expected shared state to be deleted after final release")
-	}
-
-	state3 := acquireResponsesWebsocketToolPairState(sessionKey)
+	state3 := pairs.acquire(sessionKey)
 	if got, ok := state3.getCall("call-1"); ok || len(got) != 0 {
 		t.Fatalf("expected state to be reset after cleanup")
 	}
-	releaseResponsesWebsocketToolPairState(sessionKey)
+	pairs.release(sessionKey, state1)
+	if current := pairs.entries[sessionKey]; current.state != state3 || current.refs != 1 {
+		t.Fatal("late release affected new generation")
+	}
+	pairs.release(sessionKey, state3)
 }

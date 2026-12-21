@@ -12,14 +12,15 @@ import (
 )
 
 func TestResponsesWebsocketToolCacheScopesTrustedCallerAndPermissions(t *testing.T) {
+	var pairs websocketToolPairRegistry
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 	c.Request.Header.Set("Authorization", "Bearer untrusted-header")
 	if websocketToolPairScopeKey(c, "same-session") != "" || websocketToolPairScopeKey(nil, "same-session") != "" {
 		t.Fatal("unverified identities were allowed to share state")
 	}
-	privateOne := acquireResponsesWebsocketToolPairState(websocketToolPairScopeKey(c, "same-session"))
-	privateTwo := acquireResponsesWebsocketToolPairState(websocketToolPairScopeKey(c, "same-session"))
+	privateOne := pairs.acquire(websocketToolPairScopeKey(c, "same-session"))
+	privateTwo := pairs.acquire(websocketToolPairScopeKey(c, "same-session"))
 	if privateOne == privateTwo {
 		t.Fatal("anonymous connections shared a cache")
 	}
@@ -49,6 +50,7 @@ func TestResponsesWebsocketToolCacheScopesTrustedCallerAndPermissions(t *testing
 }
 
 func TestResponsesWebsocketToolCacheConcurrentLifecycle(t *testing.T) {
+	var pairs websocketToolPairRegistry
 	key := t.Name()
 	var activeMu sync.Mutex
 	active := make(map[*websocketToolPairState]int)
@@ -56,7 +58,7 @@ func TestResponsesWebsocketToolCacheConcurrentLifecycle(t *testing.T) {
 	for range 8 {
 		work.Go(func() {
 			for range 200 {
-				state := acquireResponsesWebsocketToolPairState(key)
+				state := pairs.acquire(key)
 				activeMu.Lock()
 				for other, count := range active {
 					if count > 0 && other != state {
@@ -72,18 +74,12 @@ func TestResponsesWebsocketToolCacheConcurrentLifecycle(t *testing.T) {
 					delete(active, state)
 				}
 				activeMu.Unlock()
-				releaseResponsesWebsocketToolPairState(key)
+				pairs.release(key, state)
 			}
 		})
 	}
 	work.Wait()
-	defaultWebsocketToolPairStates.mu.Lock()
-	_, hasState := defaultWebsocketToolPairStates.states[key]
-	defaultWebsocketToolPairStates.mu.Unlock()
-	defaultWebsocketToolPairRefs.mu.Lock()
-	_, hasRefs := defaultWebsocketToolPairRefs.counts[key]
-	defaultWebsocketToolPairRefs.mu.Unlock()
-	if hasState || hasRefs {
+	if len(pairs.entries) != 0 {
 		t.Fatal("final release retained a state or reference count")
 	}
 }

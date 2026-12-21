@@ -15,7 +15,9 @@ func TestResponsesWebsocketConversationScopesOriginalThreadAndKind(t *testing.T)
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 	c.Request.Header.Set("Session-Id", "same-session")
 	c.Set("apiKey", "same-caller")
-	var first, second responsesWebsocketConversations
+	var pairs websocketToolPairRegistry
+	first := responsesWebsocketConversations{pairs: &pairs}
+	second := responsesWebsocketConversations{pairs: &pairs}
 	defer first.close()
 	defer second.close()
 	body := func(thread, kind string) []byte {
@@ -71,15 +73,16 @@ func TestResponsesWebsocketConversationScopeEvictionReleasesReferences(t *testin
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
 	c.Set("apiKey", t.Name())
-	var states responsesWebsocketConversations
+	states := responsesWebsocketConversations{pairs: &websocketToolPairRegistry{}}
 	defer states.close()
 	first, _ := states.selectRequest(c, []byte(`{"client_metadata":{"thread_id":"first"}}`))
 	for i := 0; i < responsesWebsocketConversationLimit; i++ {
 		states.selectRequest(c, []byte(fmt.Sprintf(`{"client_metadata":{"thread_id":"thread-%d"}}`, i)))
 	}
-	defaultWebsocketToolPairStates.mu.Lock()
-	_, retained := defaultWebsocketToolPairStates.states[first.sharedKey]
-	defaultWebsocketToolPairStates.mu.Unlock()
+	_, retained := states.pairs.entries[first.sharedKey]
+	if len(states.pairs.entries) != responsesWebsocketConversationLimit {
+		t.Fatal("tool cache lease count differs from active scopes")
+	}
 	if retained || len(states.states) != responsesWebsocketConversationLimit {
 		t.Fatal("scope eviction retained tool state")
 	}

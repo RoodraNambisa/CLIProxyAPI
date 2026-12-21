@@ -93,7 +93,8 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		socket.steering = cfg.CodexResponseSteering
 	}
 	session := responsesWebsocketConnection{
-		id: uuid.NewString(), writer: writer, socket: socket, epoch: &inputEpoch,
+		conversations: responsesWebsocketConversations{pairs: &h.toolPairs},
+		id:            uuid.NewString(), writer: writer, socket: socket, epoch: &inputEpoch,
 	}
 	defer session.conversations.close()
 	log.Infof("responses websocket: client connected id=%s remote=%s", executorhelps.CodexWebsocketSessionLogID(session.id), websocketClientAddress(c))

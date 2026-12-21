@@ -518,6 +518,7 @@ func responsesSSENeedsLineBreak(pending, chunk []byte) bool {
 // OpenAIResponsesAPIHandler contains the handlers for OpenAIResponses API endpoints.
 // It holds a pool of clients to interact with the backend service.
 type OpenAIResponsesAPIHandler struct {
+	toolPairs       websocketToolPairRegistry
 	videos          *codexvideo.Store
 	CaptureStore    *requestcapture.Store
 	WebsocketAccess *access.Manager

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync"
 
@@ -14,10 +13,6 @@ import (
 )
 
 const websocketToolPairStateMaxEntries = 256
-
-var defaultWebsocketToolPairStates = newWebsocketToolPairStateRegistry()
-var defaultWebsocketToolPairRefs = newWebsocketToolPairRefCounter()
-var websocketToolPairLifecycleMu sync.Mutex
 
 type websocketToolPairState struct {
 	mu          sync.RWMutex
@@ -28,80 +23,11 @@ type websocketToolPairState struct {
 	deliveries  map[*websocketToolPairState]chan struct{}
 }
 
-type websocketToolPairStateRegistry struct {
-	mu     sync.Mutex
-	states map[string]*websocketToolPairState
-}
-
-type websocketToolPairRefCounter struct {
-	mu     sync.Mutex
-	counts map[string]int
-}
-
 func newWebsocketToolPairState() *websocketToolPairState {
 	return &websocketToolPairState{
 		outputs: make(map[string]json.RawMessage),
 		calls:   make(map[string]json.RawMessage),
 	}
-}
-
-func newWebsocketToolPairStateRegistry() *websocketToolPairStateRegistry {
-	return &websocketToolPairStateRegistry{states: make(map[string]*websocketToolPairState)}
-}
-
-func newWebsocketToolPairRefCounter() *websocketToolPairRefCounter {
-	return &websocketToolPairRefCounter{counts: make(map[string]int)}
-}
-
-func (r *websocketToolPairStateRegistry) getOrCreate(sessionKey string) *websocketToolPairState {
-	sessionKey = strings.TrimSpace(sessionKey)
-	if sessionKey == "" || r == nil {
-		return newWebsocketToolPairState()
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if state, ok := r.states[sessionKey]; ok && state != nil {
-		return state
-	}
-	state := newWebsocketToolPairState()
-	r.states[sessionKey] = state
-	return state
-}
-
-func (r *websocketToolPairStateRegistry) delete(sessionKey string) {
-	sessionKey = strings.TrimSpace(sessionKey)
-	if sessionKey == "" || r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.states, sessionKey)
-}
-
-func (c *websocketToolPairRefCounter) acquire(sessionKey string) {
-	sessionKey = strings.TrimSpace(sessionKey)
-	if sessionKey == "" || c == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.counts[sessionKey]++
-}
-
-func (c *websocketToolPairRefCounter) release(sessionKey string) bool {
-	sessionKey = strings.TrimSpace(sessionKey)
-	if sessionKey == "" || c == nil {
-		return false
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	count := c.counts[sessionKey]
-	if count <= 1 {
-		delete(c.counts, sessionKey)
-		return true
-	}
-	c.counts[sessionKey] = count - 1
-	return false
 }
 
 func (s *websocketToolPairState) recordOutput(callID string, item json.RawMessage) {
@@ -172,51 +98,6 @@ func recordWebsocketToolPairItem(store map[string]json.RawMessage, order *[]stri
 		*order = (*order)[1:]
 		delete(store, evict)
 	}
-}
-
-func websocketDownstreamSessionKey(req *http.Request) string {
-	if req == nil {
-		return ""
-	}
-	if requestID := strings.TrimSpace(req.Header.Get("X-Client-Request-Id")); requestID != "" {
-		return requestID
-	}
-	if raw := strings.TrimSpace(req.Header.Get("X-Codex-Turn-Metadata")); raw != "" {
-		if sessionID := strings.TrimSpace(gjson.Get(raw, "session_id").String()); sessionID != "" {
-			return sessionID
-		}
-	}
-	if sessionID := strings.TrimSpace(req.Header.Get("Session-Id")); sessionID != "" {
-		return sessionID
-	}
-	if sessionID := strings.TrimSpace(req.Header.Get("Session_id")); sessionID != "" {
-		return sessionID
-	}
-	return ""
-}
-
-func acquireResponsesWebsocketToolPairState(sessionKey string) *websocketToolPairState {
-	sessionKey = strings.TrimSpace(sessionKey)
-	if sessionKey == "" {
-		return newWebsocketToolPairState()
-	}
-	websocketToolPairLifecycleMu.Lock()
-	defer websocketToolPairLifecycleMu.Unlock()
-	defaultWebsocketToolPairRefs.acquire(sessionKey)
-	return defaultWebsocketToolPairStates.getOrCreate(sessionKey)
-}
-
-func releaseResponsesWebsocketToolPairState(sessionKey string) {
-	sessionKey = strings.TrimSpace(sessionKey)
-	if sessionKey == "" {
-		return
-	}
-	websocketToolPairLifecycleMu.Lock()
-	defer websocketToolPairLifecycleMu.Unlock()
-	if !defaultWebsocketToolPairRefs.release(sessionKey) {
-		return
-	}
-	defaultWebsocketToolPairStates.delete(sessionKey)
 }
 
 // websocketToolPairScopeKey uses trusted authentication context, never a client

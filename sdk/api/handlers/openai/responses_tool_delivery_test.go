@@ -20,8 +20,9 @@ import (
 // downstream. A peer can receive that terminal before cleanup gets scheduled.
 func TestResponsesSharedToolDelivery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		state := acquireResponsesWebsocketToolPairState(t.Name())
-		defer releaseResponsesWebsocketToolPairState(t.Name())
+		var pairs websocketToolPairRegistry
+		state := pairs.acquire(t.Name())
+		defer pairs.release(t.Name(), state)
 		h := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil))
 		prepare := func(ctx context.Context, payload string) (string, *responsesWebsocketToolCacheTurn) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
