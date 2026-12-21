@@ -119,13 +119,16 @@ func NewProxyAwareHTTPClient(ctx context.Context, cfg *config.Config, auth *clip
 // NewProxyAwareHTTP1Client creates an HTTP client with the same proxy priority
 // as NewProxyAwareHTTPClient, but disables HTTP/2 on transports it controls.
 func NewProxyAwareHTTP1Client(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, timeout time.Duration) *http.Client {
-	return NewProxyAwareHTTP1ClientWithDefault(ctx, cfg, auth, timeout, nil)
+	return newProxyAwareHTTP1Client(ctx, cfg, auth, timeout, false)
 }
 
-// NewProxyAwareHTTP1ClientWithDefault preserves a provider's direct HTTP/1.1
-// transport while sharing the normal credential, proxy and environment pools.
-func NewProxyAwareHTTP1ClientWithDefault(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, timeout time.Duration, direct *http.Transport) *http.Client {
+// NewStrictHTTP1Client also constrains an injected *http.Transport. A custom
+// RoundTripper retains control of its own protocol and lifetime.
+func NewStrictHTTP1Client(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, timeout time.Duration) *http.Client {
+	return newProxyAwareHTTP1Client(ctx, cfg, auth, timeout, true)
+}
 
+func newProxyAwareHTTP1Client(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, timeout time.Duration, forceInjectedHTTP1 bool) *http.Client {
 	contextTransport := roundTripperFromContext(ctx)
 
 	var proxyURL string
@@ -155,17 +158,17 @@ func NewProxyAwareHTTP1ClientWithDefault(ctx context.Context, cfg *config.Config
 	}
 
 	if contextTransport != nil {
-		if tr, ok := contextTransport.(*http.Transport); direct != nil && ok && tr != nil {
-			return newProxyHTTPClient(cloneTransportWithHTTP1(tr), timeout)
+		if tr, ok := contextTransport.(*http.Transport); forceInjectedHTTP1 && ok && tr != nil {
+			// A one-off clone has no owner to reclaim its idle connections.
+			oneShot := cloneTransportWithHTTP1(tr)
+			oneShot.DisableKeepAlives = true
+			return newProxyHTTPClient(oneShot, timeout)
 		}
 		return newProxyHTTPClient(contextTransport, timeout)
 	}
 
 	if environmentProxyConfigured() {
 		return newProxyHTTPClient(newEnvironmentProxyHTTP1Transport(poolFor(auth)), timeout)
-	}
-	if direct != nil {
-		return newProxyHTTPClient(direct, timeout)
 	}
 	return newProxyHTTPClient(sharedTransport(poolFor(auth), "direct-h1", "", NewDirectHTTP1Transport), timeout)
 }

@@ -54,7 +54,7 @@ func (r *antigravityRefreshRoundTripper) RoundTrip(req *http.Request) (*http.Res
 	}, nil
 }
 
-func useAntigravityRefreshTestTransport(t *testing.T, targetHost string) {
+func antigravityRefreshTestContext(t *testing.T, targetHost string) context.Context {
 	t.Helper()
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
@@ -63,13 +63,8 @@ func useAntigravityRefreshTestTransport(t *testing.T, targetHost string) {
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // test server only
 		ForceAttemptHTTP2: false,
 	}
-	antigravityTransport = transport
-	antigravityTransportOnce = sync.Once{}
-	antigravityTransportOnce.Do(func() {})
-	t.Cleanup(func() {
-		antigravityTransport = nil
-		antigravityTransportOnce = sync.Once{}
-	})
+	t.Cleanup(transport.CloseIdleConnections)
+	return context.WithValue(t.Context(), "cliproxy.roundtripper", http.RoundTripper(transport))
 }
 
 func TestAntigravityRefreshDeduplicatesConcurrentRefresh(t *testing.T) {
@@ -95,7 +90,7 @@ func TestAntigravityRefreshDeduplicatesConcurrentRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse test server URL: %v", err)
 	}
-	useAntigravityRefreshTestTransport(t, serverURL.Host)
+	ctx := antigravityRefreshTestContext(t, serverURL.Host)
 
 	executor := &AntigravityExecutor{}
 	newAuth := func(id string) *cliproxyauth.Auth {
@@ -108,7 +103,7 @@ func TestAntigravityRefreshDeduplicatesConcurrentRefresh(t *testing.T) {
 	results := make(chan *cliproxyauth.Auth, 2)
 	errs := make(chan error, 2)
 	runRefresh := func(auth *cliproxyauth.Auth) {
-		updated, errRefresh := executor.Refresh(context.Background(), auth)
+		updated, errRefresh := executor.Refresh(ctx, auth)
 		results <- updated
 		errs <- errRefresh
 	}
@@ -423,9 +418,9 @@ func TestAntigravityRefreshPreservesRetryAfterHeader(t *testing.T) {
 	if errURL != nil {
 		t.Fatalf("parse test server URL: %v", errURL)
 	}
-	useAntigravityRefreshTestTransport(t, serverURL.Host)
+	ctx := antigravityRefreshTestContext(t, serverURL.Host)
 
-	_, errRefresh := (&AntigravityExecutor{}).Refresh(t.Context(), &cliproxyauth.Auth{
+	_, errRefresh := (&AntigravityExecutor{}).Refresh(ctx, &cliproxyauth.Auth{
 		ID:       "retry-after-refresh",
 		Provider: "antigravity",
 		Metadata: map[string]any{"refresh_token": "retry-after-refresh-token", "project_id": "project"},
@@ -442,7 +437,7 @@ func TestAntigravityHTTP1ReusesDirectAndProxyTransports(t *testing.T) {
 	}
 	ctx := t.Context()
 	direct := newAntigravityHTTPClient(ctx, nil, nil, 0)
-	if direct.Transport != antigravityTransport || direct.Transport != newAntigravityHTTPClient(ctx, nil, nil, 0).Transport {
+	if direct.Transport == nil || direct.Transport != newAntigravityHTTPClient(ctx, nil, nil, 0).Transport {
 		t.Fatal("missing shared provider HTTP/1.1 transport")
 	}
 	auth := &cliproxyauth.Auth{ID: "antigravity-pool", ProxyURL: "http://127.0.0.1:10234"}

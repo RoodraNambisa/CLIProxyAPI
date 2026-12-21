@@ -140,25 +140,10 @@ func (e *AntigravityExecutor) Close() error {
 	return nil
 }
 
-// antigravityTransport is a singleton HTTP/1.1 transport shared by all Antigravity requests.
-// It is initialized once via antigravityTransportOnce to avoid leaking a new connection pool
-// (and the goroutines managing it) on every request.
-var (
-	antigravityTransport     *http.Transport
-	antigravityTransportOnce sync.Once
-)
-
-func initAntigravityTransport() {
-	antigravityTransport = helps.NewDirectHTTP1Transport()
-}
-
-// newAntigravityHTTPClient creates an HTTP client specifically for Antigravity,
-// enforcing HTTP/1.1 by disabling HTTP/2 to perfectly mimic Node.js https defaults.
-// The underlying Transport is a singleton to avoid leaking connection pools.
+// Keep HTTP/1.1 for both managed and one-off requests. The credential's
+// transport pool, including its shutdown boundary, belongs to the service.
 func newAntigravityHTTPClient(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth, timeout time.Duration) *http.Client {
-	antigravityTransportOnce.Do(initAntigravityTransport)
-
-	return helps.NewProxyAwareHTTP1ClientWithDefault(ctx, cfg, auth, timeout, antigravityTransport)
+	return helps.NewStrictHTTP1Client(ctx, cfg, auth, timeout)
 }
 
 func (e *AntigravityExecutor) translationContext(ctx context.Context) context.Context {
