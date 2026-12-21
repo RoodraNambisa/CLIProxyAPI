@@ -83,7 +83,7 @@ func TestDevinRemoteOAuthFlow(t *testing.T) {
 	if errDecode := json.Unmarshal(w.Body.Bytes(), &start); errDecode != nil {
 		t.Fatal(errDecode)
 	}
-	t.Cleanup(func() { CancelOAuthSession(start.State) })
+	t.Cleanup(func() { h.oauth.Cancel(start.State) })
 	u, errParse := url.Parse(start.URL)
 	if errParse != nil {
 		t.Fatal(errParse)
@@ -100,8 +100,8 @@ func TestDevinRemoteOAuthFlow(t *testing.T) {
 	}
 
 	secondState := start.State + "-second"
-	RegisterOAuthSession(secondState, "devin")
-	defer CancelOAuthSession(secondState)
+	h.oauth.Register(secondState, "devin")
+	defer h.oauth.Cancel(secondState)
 	w = httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/get-auth-status?state="+start.State, nil))
 	if !strings.Contains(w.Body.String(), `"status":"wait"`) {
@@ -151,7 +151,7 @@ func TestDevinRemoteOAuthFlow(t *testing.T) {
 		case <-ticker.C:
 		}
 	}
-	if !IsOAuthSessionPending(secondState, "devin") {
+	if !h.oauth.IsPending(secondState, "devin") {
 		t.Fatal("completed another login session")
 	}
 	data, errRead := os.ReadFile(filepath.Join(authDir, "devin-test.json"))
@@ -196,8 +196,8 @@ func TestCompleteDevinOAuthFailures(t *testing.T) {
 			const state = "test-state"
 			authDir := t.TempDir()
 			h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, nil)
-			RegisterOAuthSession(state, "devin")
-			defer CompleteOAuthSession(state)
+			h.oauth.Register(state, "devin")
+			defer h.oauth.Complete(state)
 			payload := test.payload
 			if payload == "" {
 				payload = `{"state":"test-state","code":"code"}`
@@ -215,7 +215,7 @@ func TestCompleteDevinOAuthFailures(t *testing.T) {
 			}
 			if test.cancelDuringCreate {
 				service.create = func(context.Context, string) (*coreauth.Auth, error) {
-					CancelOAuthSession(state)
+					h.oauth.Cancel(state)
 					return &coreauth.Auth{}, nil
 				}
 			}
@@ -223,7 +223,7 @@ func TestCompleteDevinOAuthFailures(t *testing.T) {
 				h.hooks.value.postAuth = func(context.Context, *coreauth.Auth) error { return errors.New("save failed") }
 			}
 			h.completeDevinOAuth(context.Background(), authDir, state, "verifier", service)
-			_, status, ok := GetOAuthSession(state)
+			_, status, ok := h.oauth.lookup(state)
 			if test.cancelDuringCreate {
 				if !ok || status != oauthSessionCancelledStatus {
 					t.Fatal("cancelled session lost its status")
@@ -246,12 +246,13 @@ func TestCompleteDevinOAuthFailures(t *testing.T) {
 }
 
 func TestWaitDevinOAuthCallbackExpiredContext(t *testing.T) {
+	h := &Handler{}
 	const state = "devin-expired-context"
-	RegisterOAuthSession(state, "devin")
-	defer CompleteOAuthSession(state)
+	h.oauth.Register(state, "devin")
+	defer h.oauth.Complete(state)
 	ctx, cancel := context.WithDeadline(context.Background(), time.Unix(1, 0))
 	defer cancel()
-	_, errWait := waitDevinOAuthCallback(ctx, filepath.Join(t.TempDir(), "missing.oauth"), state)
+	_, errWait := h.oauth.waitDevinCallback(ctx, filepath.Join(t.TempDir(), "missing.oauth"), state)
 	if errWait == nil || errWait.Error() != "Timeout waiting for OAuth callback" {
 		t.Fatalf("error = %v", errWait)
 	}
@@ -262,9 +263,9 @@ func TestDevinOAuthSlowSaveSurvivesSessionWatcher(t *testing.T) {
 		const state = "devin-slow-save"
 		dir := t.TempDir()
 		h := &Handler{settings: configurationStore{draft: &config.Config{AuthDir: dir}}, tokenStore: sdkAuth.NewFileTokenStore()}
-		RegisterOAuthSession(state, "devin")
-		defer CompleteOAuthSession(state)
-		if _, err := WriteOAuthCallbackFileForPendingSession(dir, "devin", state, "fixture", ""); err != nil {
+		h.oauth.Register(state, "devin")
+		defer h.oauth.Complete(state)
+		if _, err := h.oauth.submitCallback(dir, "devin", state, "fixture", ""); err != nil {
 			t.Fatal(err)
 		}
 		var exchange context.Context
@@ -273,7 +274,7 @@ func TestDevinOAuthSlowSaveSurvivesSessionWatcher(t *testing.T) {
 			return "eyJ.test.token", nil
 		}}
 		h.hooks.value.postAuth = func(ctx context.Context, record *coreauth.Auth) error {
-			if CancelOAuthSession(state) {
+			if h.oauth.Cancel(state) {
 				t.Fatal("cancel accepted after save began")
 			}
 			// Simulate a write delayed beyond a polling interval.
@@ -286,7 +287,7 @@ func TestDevinOAuthSlowSaveSurvivesSessionWatcher(t *testing.T) {
 		}
 		ctx := context.WithValue(t.Context(), loginProxyKey{}, loginProxy{URL: "direct", Save: true})
 		h.completeDevinOAuth(ctx, dir, state, "verifier", service)
-		if _, status, ok := GetOAuthSession(state); ok {
+		if _, status, ok := h.oauth.lookup(state); ok {
 			t.Fatalf("session did not complete: %s", status)
 		}
 		var saved map[string]any

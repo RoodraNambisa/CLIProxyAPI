@@ -251,7 +251,7 @@ func (h *Handler) saveCodexRecovery(ctx context.Context, state string, target *c
 	if !matched {
 		return nil, nil, errCodexRecoveryMismatch
 	}
-	if ctx.Err() != nil || beginOAuthSessionSave(state, "codex") != nil {
+	if ctx.Err() != nil || h.oauth.beginSave(state, "codex") != nil {
 		return nil, nil, errCodexRecoveryExpired
 	}
 	commit := coreauth.WithForceRuntimeReplacement(context.WithoutCancel(locked))

@@ -110,11 +110,11 @@ func TestCopilotDeviceLogin(t *testing.T) {
 				}
 				resp := gjson.Parse(w.Body.String())
 				state := resp.Get("state").String()
-				defer CompleteOAuthSession(state)
-				if w.Code != 200 || !IsOAuthSessionPending(state, "copilot") || resp.Get("user_code").String() != "ABC-1" || strings.Contains(w.Body.String(), "private-code") {
+				defer h.oauth.Complete(state)
+				if w.Code != 200 || !h.oauth.IsPending(state, "copilot") || resp.Get("user_code").String() != "ABC-1" || strings.Contains(w.Body.String(), "private-code") {
 					t.Fatal(w.Body.String())
 				}
-				if scenario == "cancel" && !CancelOAuthSession(state) {
+				if scenario == "cancel" && !h.oauth.Cancel(state) {
 					t.Fatal("cancel")
 				}
 				time.Sleep(7 * time.Second)
@@ -124,7 +124,7 @@ func TestCopilotDeviceLogin(t *testing.T) {
 				}
 				time.Sleep(3 * time.Second)
 				synctest.Wait()
-				_, status, ok := GetOAuthSession(state)
+				_, status, ok := h.oauth.lookup(state)
 				if scenario == "disk" {
 					raw, err := os.ReadFile(filepath.Join(h.settings.draft.AuthDir, id))
 					if ok || err != nil || !gjson.GetBytes(raw, "disabled").Bool() || gjson.GetBytes(raw, "prefix").Str != "ops" || gjson.GetBytes(raw, "proxy_url").Str != "direct" {

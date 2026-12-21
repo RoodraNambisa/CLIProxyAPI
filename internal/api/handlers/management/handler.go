@@ -73,7 +73,7 @@ type Handler struct {
 	sentinelOnly           bool
 	settings               configurationStore
 	mu                     sync.Mutex
-	xaiLogin               xaiPendingLogins
+	oauth                  oauthSessionStore
 	plans                  planRefreshController
 	access                 managementAccess
 	authManager            *coreauth.Manager
@@ -304,8 +304,12 @@ func (h *Handler) SetConfig(cfg *config.Config) error {
 		}
 	}
 	h.settings.mu.Lock()
+	previous := h.settings.draft
 	h.settings.draft = snapshot
 	h.publishCaptureAwareConfig(published)
+	if previous != nil && (snapshot == nil || previous.AuthDir != snapshot.AuthDir) {
+		h.oauth.cancelPending(false)
+	}
 	h.settings.mu.Unlock()
 	mutationTasks.updateWorkerLimit(workers)
 	return nil
@@ -332,6 +336,7 @@ func (h *Handler) SetAuthManager(manager *coreauth.Manager) {
 		h.libraryCleanupTasks = nil
 		h.authManager = manager
 		h.routingBoard.reset()
+		h.oauth.cancelPending(false)
 	}
 	h.mu.Unlock()
 }

@@ -128,7 +128,7 @@ func startRecovery(t *testing.T, h *Handler, body string, exchange codexOAuthExc
 	if err != nil || state == "" || u.Query().Get("state") != state || result["status"] != "ok" || u.Query().Get("code_challenge") == "" {
 		t.Fatal("invalid PKCE response")
 	}
-	t.Cleanup(func() { CancelOAuthSession(state); CompleteOAuthSession(state) })
+	t.Cleanup(func() { h.oauth.Cancel(state); h.oauth.Complete(state) })
 	return state
 }
 
@@ -305,7 +305,7 @@ func TestCodexRecoveryConcurrentCallbacks(t *testing.T) {
 	var accepted atomic.Int32
 	for i := 0; i < 12; i++ {
 		wg.Go(func() {
-			_, err := WriteOAuthCallbackFileForPendingSession(h.settings.draft.AuthDir, "codex", first, "first", "")
+			_, err := h.oauth.submitCallback(h.settings.draft.AuthDir, "codex", first, "first", "")
 			if err == nil {
 				accepted.Add(1)
 			} else if !errors.Is(err, errOAuthSessionNotPending) {
@@ -534,7 +534,7 @@ func TestCodexRecoveryCancellationAndFailures(t *testing.T) {
 				body := fmt.Sprintf(`{"provider":"codex","state":%q,"redirect_url":"http://localhost/callback?state=other&code=fake-code-bad"}`, state)
 				recoveryRequest(t, "POST", "oauth-callback", body, h.PostOAuthCallback, 400)
 			case "expired":
-				CompleteOAuthSession(state)
+				h.oauth.Complete(state)
 			}
 			if mode == "pending" || mode == "exchange" || mode == "ambiguous" {
 				cancelled := recoveryRequest(t, "DELETE", "oauth-session?state="+state, "", h.CancelAuthSession, 200)
@@ -600,7 +600,7 @@ func TestCodexRecoveryConditionalSaveRace(t *testing.T) {
 	submitRecovery(t, h, state, "new", 200)
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		session, _ := oauthSessions.Get(state)
+		session, _ := h.oauth.Get(state)
 		if session.Phase == oauthSessionPhaseSaving {
 			break
 		}
@@ -609,7 +609,7 @@ func TestCodexRecoveryConditionalSaveRace(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if CancelOAuthSession(state) {
+	if h.oauth.Cancel(state) {
 		t.Fatal("cancel reported success after commit began")
 	}
 	newer := []byte(`{"type":"codex","refresh_token":"fake-refresh-external","note":"new generation"}`)
@@ -689,7 +689,7 @@ func TestCodexRecoveryPollSeparatesSaveFromProbe(t *testing.T) {
 		t.Fatal("probe did not start")
 	}
 	status := recoveryStatus(t, h, state)
-	if status["saved"] != true || status["adopted"] != true || status["status"] != "wait" || status["verification_status"] != "verifying" || status["inference_verified"] != false || CancelOAuthSession(state) {
+	if status["saved"] != true || status["adopted"] != true || status["status"] != "wait" || status["verification_status"] != "verifying" || status["inference_verified"] != false || h.oauth.Cancel(state) {
 		t.Fatal(status)
 	}
 	finish()
@@ -773,7 +773,7 @@ func startOrdinaryCodexLogin(t *testing.T, h *Handler, suffix string) string {
 	if state == "" || isCodexRecoveryState(state) {
 		t.Fatal("missing ordinary OAuth state")
 	}
-	t.Cleanup(func() { CancelOAuthSession(state); CompleteOAuthSession(state) })
+	t.Cleanup(func() { h.oauth.Cancel(state); h.oauth.Complete(state) })
 	return state
 }
 

@@ -88,6 +88,7 @@ func (h *Handler) Shutdown(ctx context.Context) error {
 	}
 	drained := h.lifetime.stop()
 	h.cleanupStopOnce.Do(func() {
+		h.oauth.cancelPending(true)
 		h.captures.Close()
 		h.routingBoard.close()
 	})

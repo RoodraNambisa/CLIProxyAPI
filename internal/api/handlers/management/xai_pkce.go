@@ -79,18 +79,18 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 		return
 	}
 	pending := &xaiPKCEPending{flow: flow, callback: make(chan oauthCallbackFilePayload, 1)}
-	if !h.xaiLogin.add(flow.State, pending) {
+	if !h.oauth.xai.add(flow.State, pending) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many pending Grok logins"})
 		return
 	}
 	parent, available := h.lifetime.begin()
 	if !available {
-		h.xaiLogin.remove(flow.State, pending)
+		h.oauth.xai.remove(flow.State, pending)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "login service unavailable"})
 		return
 	}
-	RegisterOAuthSession(flow.State, "xai")
-	ctx, cancel := context.WithTimeout(PopulateAuthContext(parent, c), xaiPKCETTL)
+	ctx, cancel := context.WithTimeout(h.loginContext(parent, c), xaiPKCETTL)
+	h.oauth.register(flow.State, "xai", cancel)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -98,7 +98,7 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 			http.Error(w, "Invalid OAuth callback", http.StatusBadRequest)
 			return
 		}
-		errSubmit := h.xaiLogin.submit(flow.State, r.URL.Query().Get("code"), r.URL.Query().Get("error"), "")
+		errSubmit := h.oauth.submitXAI(flow.State, r.URL.Query().Get("code"), r.URL.Query().Get("error"), "")
 		if errSubmit != nil {
 			http.Error(w, errSubmit.Error(), http.StatusConflict)
 			return
@@ -111,7 +111,7 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 	go func() {
 		defer close(served)
 		if errServe := server.Serve(listener); errServe != nil && !errors.Is(errServe, http.ErrServerClosed) {
-			SetOAuthSessionError(flow.State, "Grok callback listener stopped")
+			h.oauth.SetError(flow.State, "Grok callback listener stopped")
 			cancel()
 		}
 	}()
@@ -124,25 +124,24 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 			}
 			<-served
 		}()
-		defer h.xaiLogin.remove(flow.State, pending)
-		go watchOAuthSessionCancel(ctx, cancel, flow.State, "xai")
+		defer h.oauth.xai.remove(flow.State, pending)
 		select {
 		case <-ctx.Done():
-			SetOAuthSessionError(flow.State, "Grok login expired or cancelled")
+			h.oauth.SetError(flow.State, "Grok login expired or cancelled")
 			return
 		case callback := <-pending.callback:
 			if callback.Error != "" {
-				SetOAuthSessionError(flow.State, "Grok authorization was denied")
+				h.oauth.SetError(flow.State, "Grok authorization was denied")
 				return
 			}
 			bundle, errExchange := authSvc.ExchangePKCE(ctx, flow, callback.Code)
 			if errExchange != nil {
 				log.WithError(loginProxyError(ctx, errExchange)).Warn("Grok PKCE exchange failed")
-				SetOAuthSessionError(flow.State, "Grok token exchange failed")
+				h.oauth.SetError(flow.State, "Grok token exchange failed")
 				return
 			}
-			if IsOAuthSessionPending(flow.State, "xai") {
-				h.saveXAIAuthBundle(ctx, flow.State, authSvc, bundle)
+			if h.oauth.IsPending(flow.State, "xai") {
+				h.saveXAIAuthBundle(context.WithoutCancel(ctx), flow.State, authSvc, bundle)
 			}
 		}
 	}()
@@ -150,11 +149,12 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 }
 
 // submit binds manual and loopback callbacks to the same flow.
-func (logins *xaiPendingLogins) submit(state, code, errorMessage, rawRedirect string) error {
+func (sessions *oauthSessionStore) submitXAI(state, code, errorMessage, rawRedirect string) error {
+	logins := &sessions.xai
 	logins.mu.Lock()
 	defer logins.mu.Unlock()
 	pending := logins.pending[state]
-	if pending == nil || pending.consumed || !IsOAuthSessionPending(state, "xai") {
+	if pending == nil || pending.consumed || !sessions.IsPending(state, "xai") {
 		return fmt.Errorf("Grok PKCE callback is not pending")
 	}
 	if code == "" && errorMessage == "" {
@@ -176,7 +176,7 @@ func (h *Handler) saveXAIAuthBundle(ctx context.Context, state string, authSvc *
 	tokenStorage := authSvc.CreateTokenStorage(bundle)
 	if tokenStorage == nil || strings.TrimSpace(tokenStorage.AccessToken) == "" {
 		log.Error("xAI token exchange returned empty access token")
-		SetOAuthSessionError(state, "Failed to exchange token")
+		h.oauth.SetError(state, "Failed to exchange token")
 		return
 	}
 
@@ -226,7 +226,7 @@ func (h *Handler) saveXAIAuthBundle(ctx context.Context, state string, authSvc *
 	existing := h.findManagedAuthWithManager(fileName, manager)
 	replacesAccount := false
 	if existing != nil && !strings.EqualFold(existing.Provider, "xai") {
-		SetOAuthSessionError(state, "Credential filename belongs to another provider")
+		h.oauth.SetError(state, "Credential filename belongs to another provider")
 		return
 	}
 	if existing != nil && strings.EqualFold(existing.Provider, "xai") {
@@ -260,7 +260,11 @@ func (h *Handler) saveXAIAuthBundle(ctx context.Context, state string, authSvc *
 		delete(merged.Attributes, "api_key")
 		record = merged
 	}
-	if errGuard := beginOAuthSessionSave(state, "xai"); errGuard != nil {
+	if err := h.validateLoginOwner(ctx); err != nil {
+		h.oauth.SetError(state, err.Error())
+		return
+	}
+	if errGuard := h.oauth.beginSave(state, "xai"); errGuard != nil {
 		return
 	}
 	if existing != nil {
@@ -270,21 +274,21 @@ func (h *Handler) saveXAIAuthBundle(ctx context.Context, state string, authSvc *
 		}
 		_, installed, errUpdate := manager.UpdateIfCurrent(ctx, existing, record)
 		if errUpdate != nil || !installed {
-			SetOAuthSessionError(state, "Credential changed during login or could not be saved; retry login")
+			h.oauth.SetError(state, "Credential changed during login or could not be saved; retry login")
 			return
 		}
-		CompleteOAuthSession(state)
+		h.oauth.Complete(state)
 		log.Info("Grok login updated the existing credential")
 		return
 	}
 	savedPath, errSave := h.saveTokenRecord(ctx, record)
 	if errSave != nil {
 		log.Errorf("Failed to save xAI token to file: %v", loginProxyError(ctx, errSave))
-		SetOAuthSessionError(state, "Failed to save token to file")
+		h.oauth.SetError(state, "Failed to save token to file")
 		return
 	}
 
-	CompleteOAuthSession(state)
+	h.oauth.Complete(state)
 	fmt.Printf("Authentication successful! Token saved to %s\n", savedPath)
 	fmt.Println("You can now use xAI services through this CLI")
 }

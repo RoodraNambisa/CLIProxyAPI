@@ -14,6 +14,9 @@ func (h *Handler) commitAccountLogin(ctx context.Context, manager *auth.Manager,
 	if err := h.prepareTokenRecord(ctx, record); err != nil {
 		return "", err
 	}
+	if err := h.validateLoginOwner(ctx); err != nil {
+		return "", err
+	}
 	dir := h.configuredAuthDirSnapshot()
 	record.Metadata = auth.MetadataWithDisabled(record)
 	if record.Prefix != "" {

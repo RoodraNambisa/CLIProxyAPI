@@ -382,6 +382,9 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 	owner := h.routingSnapshot()
 	owned, revision := owner.manager.CredentialStoreSnapshot()
 	dir := h.configuredAuthDirSnapshot()
+	if err := h.validateLoginOwner(ctx); err != nil {
+		return "", err
+	}
 	if err := h.prepareTokenRecord(ctx, record); err != nil {
 		return "", err
 	}

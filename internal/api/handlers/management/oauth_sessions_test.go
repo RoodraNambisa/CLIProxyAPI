@@ -38,26 +38,39 @@ func TestOAuthSessionStoreCancelPreservesTerminalStatus(t *testing.T) {
 	}
 }
 
+func newOAuthSessionStore(ttl time.Duration) *oauthSessionStore {
+	if ttl <= 0 {
+		ttl = oauthSessionTTL
+	}
+	return &oauthSessionStore{
+		ttl:      ttl,
+		sessions: make(map[string]oauthSession),
+	}
+}
+
+func (s *oauthSessionStore) Register(state, provider string) {
+	s.register(state, provider, nil)
+}
+
 func TestOAuthSessionBeginSaveExcludesCancellation(t *testing.T) {
 	store := newOAuthSessionStore(time.Minute)
-	replaceOAuthSessionStoreForTest(t, store)
 	store.Register("xai-save", "xai")
 
-	if errBegin := beginOAuthSessionSave("xai-save", "xai"); errBegin != nil {
+	if errBegin := store.beginSave("xai-save", "xai"); errBegin != nil {
 		t.Fatalf("begin save error = %v", errBegin)
 	}
-	if CancelOAuthSession("xai-save") {
-		t.Fatal("CancelOAuthSession() = true after save began")
+	if store.Cancel("xai-save") {
+		t.Fatal("store.Cancel() = true after save began")
 	}
-	if errBegin := beginOAuthSessionSave("xai-save", "xai"); !errors.Is(errBegin, errOAuthSessionNotPending) {
+	if errBegin := store.beginSave("xai-save", "xai"); !errors.Is(errBegin, errOAuthSessionNotPending) {
 		t.Fatalf("second begin error = %v, want %v", errBegin, errOAuthSessionNotPending)
 	}
 
 	store.Register("xai-cancel", "xai")
-	if !CancelOAuthSession("xai-cancel") {
-		t.Fatal("CancelOAuthSession() = false, want true")
+	if !store.Cancel("xai-cancel") {
+		t.Fatal("store.Cancel() = false, want true")
 	}
-	if errBegin := beginOAuthSessionSave("xai-cancel", "xai"); !errors.Is(errBegin, errOAuthSessionNotPending) {
+	if errBegin := store.beginSave("xai-cancel", "xai"); !errors.Is(errBegin, errOAuthSessionNotPending) {
 		t.Fatalf("cancelled begin error = %v, want %v", errBegin, errOAuthSessionNotPending)
 	}
 }
@@ -92,11 +105,10 @@ func TestOAuthSessionErrorDoesNotOverwriteTerminalState(t *testing.T) {
 }
 
 func TestCancelAuthSessionHandler(t *testing.T) {
-	store := newOAuthSessionStore(time.Minute)
-	replaceOAuthSessionStoreForTest(t, store)
+	handler := &Handler{}
+	store := &handler.oauth
 	store.Register("device-state", "xai")
 
-	handler := &Handler{}
 	router := gin.New()
 	router.DELETE("/oauth-session", handler.CancelAuthSession)
 
@@ -107,14 +119,13 @@ func TestCancelAuthSessionHandler(t *testing.T) {
 }
 
 func TestGetAuthStatusReportsCancelledSession(t *testing.T) {
-	store := newOAuthSessionStore(time.Minute)
-	replaceOAuthSessionStoreForTest(t, store)
+	handler := &Handler{}
+	store := &handler.oauth
 	store.Register("cancelled-state", "xai")
 	if !store.Cancel("cancelled-state") {
 		t.Fatal("Cancel() = false, want true")
 	}
 
-	handler := &Handler{}
 	router := gin.New()
 	router.GET("/auth-status", handler.GetAuthStatus)
 	req := httptest.NewRequest(http.MethodGet, "/auth-status?state=cancelled-state", nil)
@@ -185,19 +196,11 @@ func assertCancelResponse(t *testing.T, router http.Handler, path string, wantSt
 	}
 }
 
-func replaceOAuthSessionStoreForTest(t *testing.T, store *oauthSessionStore) {
-	t.Helper()
-	original := oauthSessions
-	oauthSessions = store
-	t.Cleanup(func() {
-		oauthSessions = original
-	})
-}
-
 func TestOAuthCallbackPublishedAsCompletePrivateFile(t *testing.T) {
+	store := newOAuthSessionStore(time.Minute)
 	dir := t.TempDir()
 	const state = "callback-publish-fixture"
-	path, err := WriteOAuthCallbackFile(dir, "codex", state, "first", "")
+	path, err := store.writeCallback(dir, "codex", state, "first", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +211,7 @@ func TestOAuthCallbackPublishedAsCompletePrivateFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = WriteOAuthCallbackFile(dir, "codex", state, "second", ""); err != nil {
+	if _, err = store.writeCallback(dir, "codex", state, "second", ""); err != nil {
 		t.Fatal(err)
 	}
 	next, err := os.Stat(path)
@@ -232,7 +235,7 @@ func TestOAuthCallbackPublishedAsCompletePrivateFile(t *testing.T) {
 	if err = os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = WriteOAuthCallbackFile(dir, "codex", state, "third", ""); err == nil {
+	if _, err = store.writeCallback(dir, "codex", state, "third", ""); err == nil {
 		t.Fatal("publish failure was ignored")
 	}
 	entries, err := os.ReadDir(dir)

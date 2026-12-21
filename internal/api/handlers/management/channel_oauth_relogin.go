@@ -27,6 +27,9 @@ func (h *Handler) saveChannelOAuthRecord(ctx context.Context, record *auth.Auth)
 		return "", errors.New("invalid channel login record")
 	}
 	manager := h.coreAuthRuntimeManager()
+	if err := h.validateLoginOwner(ctx); err != nil {
+		return "", err
+	}
 	var previous *auth.Auth
 	if manager != nil {
 		locked, unlock, err := manager.LockAuthMutation(ctx, record)

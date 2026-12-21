@@ -13,8 +13,6 @@ import (
 )
 
 func (h *Handler) RequestMetaToken(c *gin.Context) {
-	ctx := context.Background()
-	ctx = PopulateAuthContext(ctx, c)
 
 	cfg := h.oauthLoginConfig(c)
 	if cfg == nil {
@@ -38,7 +36,6 @@ func (h *Handler) RequestMetaToken(c *gin.Context) {
 		authURL = strings.TrimSpace(deviceFlow.VerificationURI)
 	}
 
-	RegisterOAuthSession(state, "meta")
 	response := gin.H{"status": "ok", "url": authURL, "state": state, "flow": "device"}
 	if userCode := strings.TrimSpace(deviceFlow.UserCode); userCode != "" {
 		response["user_code"] = userCode
@@ -49,41 +46,41 @@ func (h *Handler) RequestMetaToken(c *gin.Context) {
 		response["expires_in"] = int(metaauth.MaxPollDuration / time.Second)
 	}
 
-	go func() {
-		pollCtx, cancelPoll := context.WithCancel(ctx)
-		defer cancelPoll()
-		go watchOAuthSessionCancel(pollCtx, cancelPoll, state, "meta")
+	if !h.startDeviceLogin(c, state, "meta", func(pollCtx context.Context) {
+		ctx := context.WithoutCancel(pollCtx)
 
 		bundle, errWaitForAuthorization := authSvc.WaitForAuthorization(pollCtx, deviceFlow)
 		if errWaitForAuthorization != nil {
-			if !IsOAuthSessionPending(state, "meta") {
+			if !h.oauth.IsPending(state, "meta") {
 				return
 			}
 
-			SetOAuthSessionError(state, "Authentication failed")
+			h.oauth.SetError(state, "Authentication failed")
 			return
 		}
-		if !IsOAuthSessionPending(state, "meta") {
+		if !h.oauth.IsPending(state, "meta") {
 			return
 		}
 
 		tokenStorage := authSvc.CreateTokenStorage(bundle)
 		if tokenStorage == nil || strings.TrimSpace(tokenStorage.AccessToken) == "" {
 
-			SetOAuthSessionError(state, "Failed to exchange token")
+			h.oauth.SetError(state, "Failed to exchange token")
 			return
 		}
 
 		record := sdkAuth.MetaAuthRecord(bundle, tokenStorage)
-		if beginOAuthSessionSave(state, "meta") != nil {
+		if h.oauth.beginSave(state, "meta") != nil {
 			return
 		}
 		if _, errSave := h.saveChannelOAuthRecord(ctx, record); errSave != nil {
-			SetOAuthSessionError(state, "Failed to save authentication tokens")
+			h.oauth.SetError(state, "Failed to save authentication tokens")
 			return
 		}
-		CompleteOAuthSession(state)
-	}()
+		h.oauth.Complete(state)
+	}) {
+		return
+	}
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, response)
 }

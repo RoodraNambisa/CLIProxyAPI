@@ -18,18 +18,19 @@ import (
 
 func TestXAIPKCEManualCallbackBindingAndSingleConsumption(t *testing.T) {
 	state := "xai-pkce-fixture"
-	RegisterOAuthSession(state, "xai")
-	defer CompleteOAuthSession(state)
 	pending := &xaiPKCEPending{flow: &xaiauth.PKCEFlow{RedirectURI: "http://127.0.0.1:56121/callback"}, callback: make(chan oauthCallbackFilePayload, 1)}
-	h := &Handler{xaiLogin: xaiPendingLogins{pending: map[string]*xaiPKCEPending{state: pending}}}
+	h := &Handler{}
+	h.oauth.xai.add(state, pending)
+	h.oauth.Register(state, "xai")
+	defer h.oauth.Complete(state)
 	wrong := "http://127.0.0.1:9999/callback?state=" + state + "&code=fixture"
-	if h.xaiLogin.submit(state, "fixture", "", wrong) == nil {
+	if h.oauth.submitXAI(state, "fixture", "", wrong) == nil {
 		t.Fatal("wrong redirect accepted")
 	}
-	if h.xaiLogin.submit(state, "fixture", "", "") != nil {
+	if h.oauth.submitXAI(state, "fixture", "", "") != nil {
 		t.Fatal("valid callback rejected")
 	}
-	if h.xaiLogin.submit(state, "fixture", "", "") == nil {
+	if h.oauth.submitXAI(state, "fixture", "", "") == nil {
 		t.Fatal("duplicate callback accepted")
 	}
 	if callback := <-pending.callback; callback.Code != "fixture" {
@@ -90,9 +91,9 @@ func TestXAIReloginKeepsSettingsAndSeparatesChangedAccounts(t *testing.T) {
 				t.Fatal(err)
 			}
 			state := "grok-relogin-" + subject
-			RegisterOAuthSession(state, "xai")
-			defer CompleteOAuthSession(state)
 			h := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
+			h.oauth.Register(state, "xai")
+			defer h.oauth.Complete(state)
 			h.saveXAIAuthBundle(t.Context(), state, xaiauth.NewXAIAuth(nil), &xaiauth.AuthBundle{TokenData: xaiauth.TokenData{AccessToken: "new-fixture-token", RefreshToken: "new-refresh-fixture", Email: "fixture@x.ai", Subject: subject}})
 			current, _ := manager.GetByID(file)
 			if current.Metadata["access_token"] != "new-fixture-token" || current.Metadata["using_api"] != true || current.Metadata["websockets"] != true || current.Attributes["header:X-Keep"] != "keep" || current.ProxyURL != "http://proxy.invalid" || current.Metadata["base_url"] != "https://eu-west-1.api.x.ai/v1" || current.Attributes["base_url"] != "https://eu-west-1.api.x.ai/v1" {

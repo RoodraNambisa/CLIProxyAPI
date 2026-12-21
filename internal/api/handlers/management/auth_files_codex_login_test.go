@@ -28,7 +28,7 @@ func completeFixtureLogin(t *testing.T, h *Handler, target bool, bundle *codex.C
 			h.startCodexOAuth(c, nil, "", exchange)
 		}, 200)
 		state = start["state"].(string)
-		t.Cleanup(func() { CompleteOAuthSession(state) })
+		t.Cleanup(func() { h.oauth.Complete(state) })
 	}
 	submitRecovery(t, h, state, "fixture", 200)
 	h.lifetime.workers.Wait()

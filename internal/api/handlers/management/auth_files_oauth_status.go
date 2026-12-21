@@ -4,30 +4,10 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
-
-func watchOAuthSessionCancel(pollCtx context.Context, cancel context.CancelFunc, state, provider string) {
-	if cancel == nil {
-		return
-	}
-	ticker := time.NewTicker(2 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-pollCtx.Done():
-			return
-		case <-ticker.C:
-			if !IsOAuthSessionPending(state, provider) {
-				cancel()
-				return
-			}
-		}
-	}
-}
 
 // CancelAuthSession cancels a pending OAuth session identified by state.
 func (h *Handler) CancelAuthSession(c *gin.Context) {
@@ -41,7 +21,7 @@ func (h *Handler) CancelAuthSession(c *gin.Context) {
 		writeOAuthFailure(c, http.StatusBadRequest, "invalid_oauth_state", "invalid state", false)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "ok", "cancelled": CancelOAuthSession(state)})
+	c.JSON(http.StatusOK, gin.H{"status": "ok", "cancelled": h.oauth.Cancel(state)})
 }
 
 func (h *Handler) GetAuthStatus(c *gin.Context) {
@@ -56,7 +36,7 @@ func (h *Handler) GetAuthStatus(c *gin.Context) {
 		return
 	}
 
-	session, ok := oauthSessions.Get(state)
+	session, ok := h.oauth.Get(state)
 	if isCodexRecoveryState(state) || ok && (session.recovery != nil || session.Provider == "codex") {
 		switch {
 		case !ok:

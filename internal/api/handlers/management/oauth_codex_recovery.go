@@ -119,8 +119,8 @@ func (s *oauthSessionStore) submitCodexRecoveryCallback(state, provider, code, m
 	return nil
 }
 
-func waitCodexRecoveryCallback(ctx context.Context, state string) (map[string]string, bool) {
-	session, ok := oauthSessions.Get(state)
+func (sessions *oauthSessionStore) waitCodexRecovery(ctx context.Context, state string) (map[string]string, bool) {
+	session, ok := sessions.Get(state)
 	if !ok || session.callback == nil {
 		return nil, false
 	}

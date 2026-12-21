@@ -63,23 +63,21 @@ func (h *Handler) RequestDevinToken(c *gin.Context) {
 	cfg := h.oauthLoginConfig(c)
 	authSvc := newDevinOAuthService(cfg)
 	authURL := authSvc.BuildAuthorizationURL(redirectURI, pkceCodes.CodeChallenge, state)
-	RegisterOAuthSession(state, "devin")
 	respPayload := gin.H{"status": "ok", "url": authURL, "state": state}
 	c.Header("Cache-Control", "no-store")
-	// Do not inherit the HTTP request cancellation: login continues after returning the URL.
-	ctx := PopulateAuthContext(context.Background(), c)
 	authDir := ""
 	if cfg != nil {
 		authDir = cfg.AuthDir
 	}
-	go h.completeDevinOAuth(ctx, authDir, state, pkceCodes.CodeVerifier, authSvc)
+	if !h.startDeviceLogin(c, state, "devin", func(ctx context.Context) { h.completeDevinOAuth(ctx, authDir, state, pkceCodes.CodeVerifier, authSvc) }) {
+		return
+	}
 	c.JSON(http.StatusOK, respPayload)
 }
 
 func (h *Handler) completeDevinOAuth(saveCtx context.Context, authDir, state, codeVerifier string, authSvc devinOAuthService) {
 	ctx, cancel := context.WithTimeout(saveCtx, 5*time.Minute)
 	defer cancel()
-	go watchOAuthSessionCancel(ctx, cancel, state, "devin")
 
 	waitFile := filepath.Join(authDir, fmt.Sprintf(".oauth-devin-%s.oauth", state))
 	defer func() {
@@ -87,70 +85,70 @@ func (h *Handler) completeDevinOAuth(saveCtx context.Context, authDir, state, co
 			log.Warn("failed to remove Devin OAuth callback file")
 		}
 	}()
-	result, errWait := waitDevinOAuthCallback(ctx, waitFile, state)
+	result, errWait := h.oauth.waitDevinCallback(ctx, waitFile, state)
 	if errWait != nil {
-		if IsOAuthSessionPending(state, "devin") {
-			SetOAuthSessionError(state, errWait.Error())
+		if h.oauth.IsPending(state, "devin") {
+			h.oauth.SetError(state, errWait.Error())
 		}
 		return
 	}
-	if !IsOAuthSessionPending(state, "devin") {
+	if !h.oauth.IsPending(state, "devin") {
 		return
 	}
 	if result.State != state {
-		SetOAuthSessionError(state, "State code error")
+		h.oauth.SetError(state, "State code error")
 		return
 	}
 	if result.Error != "" {
-		SetOAuthSessionError(state, "Devin authorization denied")
+		h.oauth.SetError(state, "Devin authorization denied")
 		return
 	}
 	if strings.TrimSpace(result.Code) == "" {
-		SetOAuthSessionError(state, "Missing authorization code")
+		h.oauth.SetError(state, "Missing authorization code")
 		return
 	}
 
 	token, errExchange := authSvc.ExchangeCodeForToken(ctx, result.Code, codeVerifier)
 	if errExchange != nil || strings.TrimSpace(token) == "" {
 		// Upstream errors can contain tokens or authorization codes; never expose them.
-		if IsOAuthSessionPending(state, "devin") {
-			SetOAuthSessionError(state, "Failed to exchange authorization code for tokens")
+		if h.oauth.IsPending(state, "devin") {
+			h.oauth.SetError(state, "Failed to exchange authorization code for tokens")
 		}
 		return
 	}
-	if !IsOAuthSessionPending(state, "devin") {
+	if !h.oauth.IsPending(state, "devin") {
 		return
 	}
 	record, errRecord := authSvc.CreateAuthRecord(ctx, token)
 	if errRecord != nil {
-		if IsOAuthSessionPending(state, "devin") {
-			SetOAuthSessionError(state, "Failed to create Devin authentication record")
+		if h.oauth.IsPending(state, "devin") {
+			h.oauth.SetError(state, "Failed to create Devin authentication record")
 		}
 		return
 	}
 	if ctx.Err() != nil {
-		SetOAuthSessionError(state, "Devin login expired or cancelled")
+		h.oauth.SetError(state, "Devin login expired or cancelled")
 		return
 	}
-	if beginOAuthSessionSave(state, "devin") != nil {
+	if h.oauth.beginSave(state, "devin") != nil {
 		return
 	}
-	// Saving is no longer pending. Stop the watcher before waiting for the
+	// Saving is no longer pending. End the exchange before waiting for the
 	// credential lock and keep the original login proxy on the save context.
 	cancel()
-	if _, errSave := h.saveChannelOAuthRecord(saveCtx, record); errSave != nil {
-		SetOAuthSessionError(state, "Failed to save authentication tokens")
+	if _, errSave := h.saveChannelOAuthRecord(context.WithoutCancel(saveCtx), record); errSave != nil {
+		h.oauth.SetError(state, "Failed to save authentication tokens")
 		return
 	}
-	CompleteOAuthSession(state)
+	h.oauth.Complete(state)
 	log.Info("Devin authentication successful")
 }
 
-func waitDevinOAuthCallback(ctx context.Context, path, state string) (*oauthCallbackFilePayload, error) {
+func (sessions *oauthSessionStore) waitDevinCallback(ctx context.Context, path, state string) (*oauthCallbackFilePayload, error) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
-		if !IsOAuthSessionPending(state, "devin") {
+		if !sessions.IsPending(state, "devin") {
 			return nil, errOAuthSessionNotPending
 		}
 		if ctx.Err() != nil {

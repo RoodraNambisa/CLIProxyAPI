@@ -105,10 +105,10 @@ func TestOAuthLoginProxyValidationAndCancel(t *testing.T) {
 	if json.Unmarshal(w.Body.Bytes(), &result) != nil || result.State == "" || strings.Contains(w.Body.String(), "secret") {
 		t.Fatal("authorization URL leaked proxy data")
 	}
-	if !CancelOAuthSession(result.State) || beginOAuthSessionSave(result.State, "codex") == nil {
+	if !h.oauth.Cancel(result.State) || h.oauth.beginSave(result.State, "codex") == nil {
 		t.Fatal("canceled session permitted save")
 	}
-	CompleteOAuthSession(result.State)
+	h.oauth.Complete(result.State)
 }
 
 func TestOAuthLoginProxyCancelDuringExchange(t *testing.T) {
@@ -139,7 +139,7 @@ func TestOAuthLoginProxyCancelDuringExchange(t *testing.T) {
 			if json.Unmarshal(w.Body.Bytes(), &res) != nil || res.State == "" {
 				t.Fatal("missing state")
 			}
-			defer CompleteOAuthSession(res.State)
+			defer h.oauth.Complete(res.State)
 			body, err := json.Marshal(oauthCallbackFilePayload{Code: "fixture", State: res.State})
 			if err != nil {
 				t.Fatal(err)
@@ -172,7 +172,7 @@ func TestOAuthLoginProxyCancelDuringExchange(t *testing.T) {
 				t.Fatal("proxy CONNECT survived cancellation")
 			}
 			h.lifetime.workers.Wait()
-			if _, status, _ := GetOAuthSession(res.State); status != oauthSessionCancelledStatus || beginOAuthSessionSave(res.State, provider) == nil {
+			if _, status, _ := h.oauth.lookup(res.State); status != oauthSessionCancelledStatus || h.oauth.beginSave(res.State, provider) == nil {
 				t.Fatal("cancelled login allowed save")
 			}
 		})
@@ -188,18 +188,18 @@ func TestOAuthCodeLoginShutdownAndSaveBoundary(t *testing.T) {
 		if !h.startOAuthCodeLogin(c, "codex", state, 0, nil, func(ctx context.Context) { started <- ctx; <-ctx.Done() }) {
 			t.Fatal("login failed")
 		}
-		t.Cleanup(func() { CompleteOAuthSession(state) })
+		t.Cleanup(func() { h.oauth.Complete(state) })
 		return <-started
 	}
 	saving := start("login-saving")
 	pending := start("login-pending")
-	if beginOAuthSessionSave("login-saving", "codex") != nil || CancelOAuthSession("login-saving") || saving.Err() != nil {
+	if h.oauth.beginSave("login-saving", "codex") != nil || h.oauth.Cancel("login-saving") || saving.Err() != nil {
 		t.Fatal("save boundary did not exclude cancellation")
 	}
 	if err := h.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if pending.Err() == nil || IsOAuthSessionPending("login-pending", "codex") {
+	if pending.Err() == nil || h.oauth.IsPending("login-pending", "codex") {
 		t.Fatal("shutdown did not retire pending login")
 	}
 }

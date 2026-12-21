@@ -85,7 +85,7 @@ func (h *Handler) PostOAuthCallback(c *gin.Context) {
 		return
 	}
 
-	sessionProvider, sessionStatus, ok := GetOAuthSession(state)
+	sessionProvider, sessionStatus, ok := h.oauth.lookup(state)
 	if !ok {
 		writeOAuthFailure(c, http.StatusNotFound, "oauth_session_expired", "unknown or expired state", true)
 		return
@@ -99,7 +99,7 @@ func (h *Handler) PostOAuthCallback(c *gin.Context) {
 		return
 	}
 	if canonicalProvider == "xai" {
-		if errCallback := h.xaiLogin.submit(state, code, errMsg, req.RedirectURL); errCallback != nil {
+		if errCallback := h.oauth.submitXAI(state, code, errMsg, req.RedirectURL); errCallback != nil {
 			c.JSON(http.StatusConflict, gin.H{"status": "error", "error": errCallback.Error()})
 			return
 		}
@@ -107,7 +107,7 @@ func (h *Handler) PostOAuthCallback(c *gin.Context) {
 		return
 	}
 
-	if _, errWrite := WriteOAuthCallbackFileForPendingSession(cfg.AuthDir, canonicalProvider, state, code, errMsg); errWrite != nil {
+	if _, errWrite := h.oauth.submitCallback(cfg.AuthDir, canonicalProvider, state, code, errMsg); errWrite != nil {
 		if errors.Is(errWrite, errInvalidOAuthState) {
 			writeOAuthFailure(c, http.StatusBadRequest, "invalid_oauth_callback", "Invalid callback.", false)
 			return

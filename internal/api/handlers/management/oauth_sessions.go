@@ -52,19 +52,11 @@ func (s *oauthSession) stopLogin() {
 }
 
 type oauthSessionStore struct {
+	xai      xaiPendingLogins
+	closed   bool
 	mu       sync.RWMutex
 	ttl      time.Duration
 	sessions map[string]oauthSession
-}
-
-func newOAuthSessionStore(ttl time.Duration) *oauthSessionStore {
-	if ttl <= 0 {
-		ttl = oauthSessionTTL
-	}
-	return &oauthSessionStore{
-		ttl:      ttl,
-		sessions: make(map[string]oauthSession),
-	}
 }
 
 func (s *oauthSessionStore) purgeExpiredLocked(now time.Time) {
@@ -74,10 +66,6 @@ func (s *oauthSessionStore) purgeExpiredLocked(now time.Time) {
 			delete(s.sessions, state)
 		}
 	}
-}
-
-func (s *oauthSessionStore) Register(state, provider string) {
-	s.register(state, provider, nil)
 }
 
 func (s *oauthSessionStore) register(state, provider string, cancel context.CancelFunc) {
@@ -92,6 +80,18 @@ func (s *oauthSessionStore) register(state, provider string, cancel context.Canc
 	defer s.mu.Unlock()
 
 	s.purgeExpiredLocked(now)
+	if s.closed {
+		if cancel != nil {
+			cancel()
+		}
+		return
+	}
+	if s.sessions == nil {
+		s.sessions = make(map[string]oauthSession)
+	}
+	if s.ttl <= 0 {
+		s.ttl = oauthSessionTTL
+	}
 	if old, ok := s.sessions[state]; ok {
 		old.stopLogin()
 	}
@@ -233,36 +233,16 @@ func (s *oauthSessionStore) Cancel(state string) bool {
 	return true
 }
 
-var oauthSessions = newOAuthSessionStore(oauthSessionTTL)
-
-func RegisterOAuthSession(state, provider string) { oauthSessions.Register(state, provider) }
-
-func SetOAuthSessionError(state, message string) { oauthSessions.SetError(state, message) }
-
-func CompleteOAuthSession(state string) { oauthSessions.Complete(state) }
-
-func GetOAuthSession(state string) (provider string, status string, ok bool) {
-	session, ok := oauthSessions.Get(state)
-	if !ok {
-		return "", "", false
-	}
-	return session.Provider, session.Status, true
+func (s *oauthSessionStore) lookup(state string) (provider, status string, ok bool) {
+	session, ok := s.Get(state)
+	return session.Provider, session.Status, ok
 }
 
-func IsOAuthSessionPending(state, provider string) bool {
-	return oauthSessions.IsPending(state, provider)
-}
-
-func beginOAuthSessionSave(state, provider string) error {
-	if oauthSessions.BeginSave(state, provider) {
+func (s *oauthSessionStore) beginSave(state, provider string) error {
+	if s.BeginSave(state, provider) {
 		return nil
 	}
 	return errOAuthSessionNotPending
-}
-
-// CancelOAuthSession cancels a pending OAuth session by state.
-func CancelOAuthSession(state string) bool {
-	return oauthSessions.Cancel(state)
 }
 
 func oauthSessionErrorWithCause(message string, cause error) string {
@@ -334,7 +314,7 @@ type oauthCallbackFilePayload struct {
 	Error string `json:"error"`
 }
 
-func WriteOAuthCallbackFile(authDir, provider, state, code, errorMessage string) (string, error) {
+func (s *oauthSessionStore) writeCallback(authDir, provider, state, code, errorMessage string) (string, error) {
 	if strings.TrimSpace(authDir) == "" {
 		return "", fmt.Errorf("auth dir is empty")
 	}
@@ -348,7 +328,7 @@ func WriteOAuthCallbackFile(authDir, provider, state, code, errorMessage string)
 
 	state = strings.TrimSpace(state)
 	if isCodexRecoveryState(state) {
-		return "", oauthSessions.submitCodexRecoveryCallback(state, canonicalProvider, code, errorMessage)
+		return "", s.submitCodexRecoveryCallback(state, canonicalProvider, code, errorMessage)
 	}
 	fileName := fmt.Sprintf(".oauth-%s-%s.oauth", canonicalProvider, state)
 	filePath := filepath.Join(authDir, fileName)
@@ -380,13 +360,41 @@ func WriteOAuthCallbackFile(authDir, provider, state, code, errorMessage string)
 	return filePath, nil
 }
 
-func WriteOAuthCallbackFileForPendingSession(authDir, provider, state, code, errorMessage string) (string, error) {
+func (s *oauthSessionStore) submitCallback(authDir, provider, state, code, errorMessage string) (string, error) {
 	canonicalProvider, err := NormalizeOAuthProvider(provider)
 	if err != nil {
 		return "", err
 	}
-	if !IsOAuthSessionPending(state, canonicalProvider) {
+	if !s.IsPending(state, canonicalProvider) {
 		return "", errOAuthSessionNotPending
 	}
-	return WriteOAuthCallbackFile(authDir, canonicalProvider, state, code, errorMessage)
+	return s.writeCallback(authDir, canonicalProvider, state, code, errorMessage)
+}
+
+func (s *oauthSessionStore) cancelPending(shutdown bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = s.closed || shutdown
+	for state, session := range s.sessions {
+		// Recovery compares its exact installation before exchanging the code
+		// and reports a target conflict to the caller. Keep that status contract.
+		if !shutdown && isCodexRecoveryState(state) && session.Provider == "codex" {
+			continue
+		}
+		if session.Phase != oauthSessionPhasePending || session.Status != "" {
+			continue
+		}
+		session.stopLogin()
+		session.Status = oauthSessionCancelledStatus
+		s.sessions[state] = session
+	}
+}
+
+// SubmitOAuthCallback accepts callbacks only for this server's pending flow.
+func (h *Handler) SubmitOAuthCallback(provider, state, code, message string) (string, error) {
+	cfg := h.currentConfig()
+	if cfg == nil {
+		return "", errOAuthSessionNotPending
+	}
+	return h.oauth.submitCallback(cfg.AuthDir, provider, state, code, message)
 }

@@ -58,8 +58,8 @@ func TestChannelOAuthReloginPreservesPolicy(t *testing.T) {
 				}
 				if provider == "devin" {
 					state := "devin-relogin-" + mode
-					RegisterOAuthSession(state, provider)
-					t.Cleanup(func() { CancelOAuthSession(state) })
+					h.oauth.Register(state, provider)
+					t.Cleanup(func() { h.oauth.Cancel(state) })
 					cb := filepath.Join(dir, ".oauth-devin-"+state+".oauth")
 					if err := os.WriteFile(cb, mustChannelJSON(t, map[string]any{"state": state, "code": "demo"}), 0600); err != nil {
 						t.Fatal(err)

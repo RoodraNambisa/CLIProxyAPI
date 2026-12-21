@@ -42,38 +42,38 @@ func (h *Handler) startCopilotDeviceLogin(c *gin.Context, client *http.Client) {
 	}
 
 	device.ExpiresIn = min(device.ExpiresIn, int(oauthSessionTTL/time.Second))
-	RegisterOAuthSession(state, copilot.Provider)
+
 	response := gin.H{
 		"status": "ok", "state": state, "flow": "device",
 		"url": device.VerificationURI, "user_code": device.UserCode, "expires_in": device.ExpiresIn,
 	}
 	c.Header("Cache-Control", "no-store")
-	ctx := PopulateAuthContext(context.Background(), c)
-	go func() {
-		pollCtx, cancelPoll := context.WithCancel(ctx)
-		defer cancelPoll()
-		go watchOAuthSessionCancel(pollCtx, cancelPoll, state, copilot.Provider)
+
+	if !h.startDeviceLogin(c, state, copilot.Provider, func(pollCtx context.Context) {
+		ctx := context.WithoutCancel(pollCtx)
 
 		record, errLogin := sdkAuth.CompleteCopilotDeviceLogin(pollCtx, client, device)
 		if errLogin != nil {
-			if IsOAuthSessionPending(state, copilot.Provider) {
+			if h.oauth.IsPending(state, copilot.Provider) {
 
-				SetOAuthSessionError(state, "Authentication failed")
+				h.oauth.SetError(state, "Authentication failed")
 			}
 			return
 		}
-		if err := beginOAuthSessionSave(state, copilot.Provider); err != nil {
+		if err := h.oauth.beginSave(state, copilot.Provider); err != nil {
 			return
 		}
 		if _, errSave := h.saveChannelOAuthRecord(ctx, record); errSave != nil {
 			if errors.Is(errSave, errChannelLoginIdentity) {
-				SetOAuthSessionError(state, "Conflicting credential file")
+				h.oauth.SetError(state, "Conflicting credential file")
 			} else {
-				SetOAuthSessionError(state, "Failed to save authentication tokens")
+				h.oauth.SetError(state, "Failed to save authentication tokens")
 			}
 			return
 		}
-		CompleteOAuthSession(state)
-	}()
+		h.oauth.Complete(state)
+	}) {
+		return
+	}
 	c.JSON(http.StatusOK, response)
 }

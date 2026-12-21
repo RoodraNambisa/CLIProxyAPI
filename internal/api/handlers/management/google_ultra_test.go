@@ -43,33 +43,33 @@ func TestGoogleUltraLoginAndCancellation(t *testing.T) {
 			t.Fatalf("start: %d", w.Code)
 		}
 		u, err := url.Parse(res.URL)
-		if err != nil || u.Query().Get("state") != res.State || u.Query().Get("nonce") == "" || u.Query().Get("code_challenge") == "" || !strings.Contains(u.Query().Get("scope"), googleultra.PlanScope) || !IsOAuthSessionPending(res.State, "google-ultra") {
+		if err != nil || u.Query().Get("state") != res.State || u.Query().Get("nonce") == "" || u.Query().Get("code_challenge") == "" || !strings.Contains(u.Query().Get("scope"), googleultra.PlanScope) || !h.oauth.IsPending(res.State, "google-ultra") {
 			t.Fatal("invalid authorization request")
 		}
 		return res.State
 	}
 	state := start()
-	if _, err := WriteOAuthCallbackFileForPendingSession(cfg.AuthDir, "antigravity", state, "code", ""); err == nil {
+	if _, err := h.oauth.submitCallback(cfg.AuthDir, "antigravity", state, "code", ""); err == nil {
 		t.Fatal("provider mismatch accepted")
 	}
-	if !CancelOAuthSession(state) {
+	if !h.oauth.Cancel(state) {
 		t.Fatal("session not canceled")
 	}
-	if _, err := WriteOAuthCallbackFileForPendingSession(cfg.AuthDir, "google-ultra", state, "code", ""); err == nil {
+	if _, err := h.oauth.submitCallback(cfg.AuthDir, "google-ultra", state, "code", ""); err == nil {
 		t.Fatal("stale callback accepted")
 	}
 	state = start()
-	if _, err := WriteOAuthCallbackFileForPendingSession(cfg.AuthDir, "google-ultra", state, "", "access_denied"); err != nil {
+	if _, err := h.oauth.submitCallback(cfg.AuthDir, "google-ultra", state, "", "access_denied"); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for IsOAuthSessionPending(state, "google-ultra") && time.Now().Before(deadline) {
+	for h.oauth.IsPending(state, "google-ultra") && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if _, status, ok := GetOAuthSession(state); !ok || status == "" {
+	if _, status, ok := h.oauth.lookup(state); !ok || status == "" {
 		t.Fatal("denied callback did not fail")
 	}
-	CompleteOAuthSession(state)
+	h.oauth.Complete(state)
 }
 
 func TestGoogleUltraSettingsSecret(t *testing.T) {

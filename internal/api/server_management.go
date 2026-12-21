@@ -74,8 +74,8 @@ func (s *Server) oauthCallbackHandler(provider string) gin.HandlerFunc {
 		if errStr == "" {
 			errStr = c.Query("error_description")
 		}
-		if current := s.currentConfig(); state != "" && current != nil {
-			_, _ = managementHandlers.WriteOAuthCallbackFileForPendingSession(current.AuthDir, provider, state, code, errStr)
+		if state != "" && s.mgmt != nil {
+			_, _ = s.mgmt.SubmitOAuthCallback(provider, state, code, errStr)
 		}
 		c.Header("Content-Type", "text/html; charset=utf-8")
 		c.String(http.StatusOK, oauthCallbackSuccessHTML)

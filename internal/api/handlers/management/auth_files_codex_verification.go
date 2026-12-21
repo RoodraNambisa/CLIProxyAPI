@@ -17,7 +17,7 @@ import (
 func (h *Handler) completeCodexRecovery(ctx context.Context, state string, target *codexRecoveryTarget, token *codex.CodexTokenStorage) {
 	previous, installed, failure := h.saveCodexRecovery(ctx, state, target, token)
 	result := codexRecoveryResult{failure: failure}
-	defer func() { oauthSessions.publishCodexRecovery(state, result) }()
+	defer func() { h.oauth.publishCodexRecovery(state, result) }()
 	if failure != nil {
 		return
 	}
@@ -31,7 +31,7 @@ func (h *Handler) completeCodexRecovery(ctx context.Context, state string, targe
 			result.verification = "disabled"
 		} else if service != nil {
 			status := installed.CodexLifecycleAt(time.Now())
-			oauthSessions.publishCodexRecovery(state, codexRecoveryResult{
+			h.oauth.publishCodexRecovery(state, codexRecoveryResult{
 				saved: true, adopted: status.Adopted, stage: status.RecoveryStage,
 				renewal: status.RenewalState, verification: "verifying",
 			})
