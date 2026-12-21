@@ -53,7 +53,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -124,6 +123,10 @@ func hasEmptyClaudeSignature(sig string) bool {
 }
 
 func ValidateClaudeBypassSignatures(inputRawJSON []byte) error {
+	return PolicyFromContext(nil).ValidateClaudeBypassSignatures(inputRawJSON)
+}
+
+func (policy SignaturePolicy) ValidateClaudeBypassSignatures(inputRawJSON []byte) error {
 	messages := gjson.GetBytes(inputRawJSON, "messages")
 	if !messages.IsArray() {
 		return nil
@@ -147,7 +150,7 @@ func ValidateClaudeBypassSignatures(inputRawJSON []byte) error {
 				return fmt.Errorf("messages[%d].content[%d]: missing thinking signature", i, j)
 			}
 
-			if _, err := normalizeClaudeBypassSignature(rawSignature); err != nil {
+			if _, err := policy.normalizeClaudeBypassSignature(rawSignature); err != nil {
 				return fmt.Errorf("messages[%d].content[%d]: %w", i, j, err)
 			}
 		}
@@ -156,7 +159,7 @@ func ValidateClaudeBypassSignatures(inputRawJSON []byte) error {
 	return nil
 }
 
-func normalizeClaudeBypassSignature(rawSignature string) (string, error) {
+func (policy SignaturePolicy) normalizeClaudeBypassSignature(rawSignature string) (string, error) {
 	sig := strings.TrimSpace(rawSignature)
 	if sig == "" {
 		return "", fmt.Errorf("empty signature")
@@ -176,12 +179,12 @@ func normalizeClaudeBypassSignature(rawSignature string) (string, error) {
 
 	switch sig[0] {
 	case 'R':
-		if err := validateDoubleLayerSignature(sig); err != nil {
+		if err := policy.validateDoubleLayerSignature(sig); err != nil {
 			return "", err
 		}
 		return sig, nil
 	case 'E':
-		if err := validateSingleLayerSignature(sig); err != nil {
+		if err := policy.validateSingleLayerSignature(sig); err != nil {
 			return "", err
 		}
 		return base64.StdEncoding.EncodeToString([]byte(sig)), nil
@@ -190,7 +193,7 @@ func normalizeClaudeBypassSignature(rawSignature string) (string, error) {
 	}
 }
 
-func validateDoubleLayerSignature(sig string) error {
+func (policy SignaturePolicy) validateDoubleLayerSignature(sig string) error {
 	decoded, err := base64.StdEncoding.DecodeString(sig)
 	if err != nil {
 		return fmt.Errorf("invalid double-layer signature: base64 decode failed: %w", err)
@@ -201,14 +204,14 @@ func validateDoubleLayerSignature(sig string) error {
 	if decoded[0] != 'E' {
 		return fmt.Errorf("invalid double-layer signature: inner does not start with 'E', got 0x%02x", decoded[0])
 	}
-	return validateSingleLayerSignatureContent(string(decoded), 2)
+	return policy.validateSingleLayerSignatureContent(string(decoded), 2)
 }
 
-func validateSingleLayerSignature(sig string) error {
-	return validateSingleLayerSignatureContent(sig, 1)
+func (policy SignaturePolicy) validateSingleLayerSignature(sig string) error {
+	return policy.validateSingleLayerSignatureContent(sig, 1)
 }
 
-func validateSingleLayerSignatureContent(sig string, encodingLayers int) error {
+func (policy SignaturePolicy) validateSingleLayerSignatureContent(sig string, encodingLayers int) error {
 	decoded, err := base64.StdEncoding.DecodeString(sig)
 	if err != nil {
 		return fmt.Errorf("invalid single-layer signature: base64 decode failed: %w", err)
@@ -219,7 +222,7 @@ func validateSingleLayerSignatureContent(sig string, encodingLayers int) error {
 	if decoded[0] != 0x12 {
 		return fmt.Errorf("invalid Claude signature: expected first byte 0x12, got 0x%02x", decoded[0])
 	}
-	if !cache.SignatureBypassStrictMode() {
+	if !policy.Strict {
 		return nil
 	}
 	_, err = inspectClaudeSignaturePayload(decoded, encodingLayers)

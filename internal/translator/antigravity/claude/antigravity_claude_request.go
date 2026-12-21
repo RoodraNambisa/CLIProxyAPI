@@ -19,24 +19,24 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-func resolveThinkingSignature(modelName, thinkingText, rawSignature string) string {
+func (policy SignaturePolicy) resolveThinkingSignature(modelName, thinkingText, rawSignature string) string {
 	targetProvider := sigcompat.SignatureProviderFromModelName(modelName)
 	if targetProvider == sigcompat.SignatureProviderGemini {
 		return resolveProviderCompatibleSignature(targetProvider, rawSignature, sigcompat.SignatureBlockKindGeminiModelPart)
 	}
-	if cache.SignatureCacheEnabled() {
-		return resolveCacheModeSignature(modelName, thinkingText, rawSignature)
+	if policy.Enabled {
+		return policy.resolveCacheModeSignature(modelName, thinkingText, rawSignature)
 	}
 	if signature := resolveProviderCompatibleSignature(targetProvider, rawSignature, sigcompat.SignatureBlockKindUnknown); signature != "" {
 		return signature
 	}
-	return resolveBypassModeSignatureForProvider(targetProvider, rawSignature)
+	return policy.resolveBypassModeSignatureForProvider(targetProvider, rawSignature)
 }
 
-func resolveCacheModeSignature(modelName, thinkingText, rawSignature string) string {
+func (policy SignaturePolicy) resolveCacheModeSignature(modelName, thinkingText, rawSignature string) string {
 	targetProvider := sigcompat.SignatureProviderFromModelName(modelName)
 	if thinkingText != "" {
-		if cachedSig := cache.GetCachedSignature(modelName, thinkingText); cachedSig != "" {
+		if cachedSig := policy.store.GetCachedSignature(policy.caller, modelName, thinkingText); cachedSig != "" {
 			if targetProvider == sigcompat.SignatureProviderClaude {
 				signature, ok := sigcompat.CompatibleAntigravityClaudeThinkingSignature(cachedSig)
 				if !ok {
@@ -74,10 +74,10 @@ func resolveCacheModeSignature(modelName, thinkingText, rawSignature string) str
 }
 
 func resolveBypassModeSignature(rawSignature string) string {
-	return resolveBypassModeSignatureForProvider(sigcompat.SignatureProviderClaude, rawSignature)
+	return PolicyFromContext(nil).resolveBypassModeSignatureForProvider(sigcompat.SignatureProviderClaude, rawSignature)
 }
 
-func resolveBypassModeSignatureForProvider(targetProvider sigcompat.SignatureProvider, rawSignature string) string {
+func (policy SignaturePolicy) resolveBypassModeSignatureForProvider(targetProvider sigcompat.SignatureProvider, rawSignature string) string {
 	if rawSignature == "" {
 		return ""
 	}
@@ -91,14 +91,14 @@ func resolveBypassModeSignatureForProvider(targetProvider sigcompat.SignaturePro
 		}
 		return signature
 	}
-	normalized, err := normalizeClaudeBypassSignature(rawSignature)
+	normalized, err := policy.normalizeClaudeBypassSignature(rawSignature)
 	if err != nil {
 		return ""
 	}
 	return normalized
 }
 
-func hasResolvedThinkingSignature(modelName, signature string) bool {
+func (policy SignaturePolicy) hasResolvedThinkingSignature(modelName, signature string) bool {
 	targetProvider := sigcompat.SignatureProviderFromModelName(modelName)
 	if targetProvider == sigcompat.SignatureProviderClaude {
 		_, ok := sigcompat.CompatibleAntigravityClaudeThinkingSignature(signature)
@@ -107,7 +107,7 @@ func hasResolvedThinkingSignature(modelName, signature string) bool {
 	if _, ok := sigcompat.CompatibleSignatureForProvider(targetProvider, signature); ok {
 		return true
 	}
-	if cache.SignatureCacheEnabled() {
+	if policy.Enabled {
 		return cache.HasValidSignature(modelName, signature)
 	}
 	return signature != ""
@@ -255,12 +255,16 @@ func logDroppedAntigravityToolUseSignature(modelName string, messageIndex, conte
 // Returns:
 //   - []byte: The transformed request data in Antigravity API format
 func ConvertClaudeRequestToAntigravity(modelName string, inputRawJSON []byte, _ bool) []byte {
+	return PolicyFromContext(nil).translateRequest(modelName, inputRawJSON)
+}
+
+func (policy SignaturePolicy) translateRequest(modelName string, inputRawJSON []byte) []byte {
 	rawJSON := inputRawJSON
 	if shouldBuildAntigravityWebSearchRequest(modelName, rawJSON) {
 		return buildAntigravityWebSearchRequest(modelName, rawJSON)
 	}
 	systemInstructionJSON, hasSystemInstruction := claudeSystemInstruction(rawJSON)
-	contentsJSON, hasContents, enableThoughtTranslate := claudeMessageContents(modelName, rawJSON)
+	contentsJSON, hasContents, enableThoughtTranslate := policy.claudeMessageContents(modelName, rawJSON)
 	toolsJSON, toolDeclCount, removedTypedToolNames := claudeFunctionTools(rawJSON)
 	// Build output Antigravity request JSON
 	out := []byte(`{"model":"","request":{"contents":[]}}`)
@@ -340,7 +344,7 @@ func claudeSystemInstruction(rawJSON []byte) ([]byte, bool) {
 
 // Message order determines how tool replies are paired with earlier calls.
 // The thinking decision belongs to this transcript and is used during assembly.
-func claudeMessageContents(modelName string, rawJSON []byte) ([]byte, bool, bool) {
+func (policy SignaturePolicy) claudeMessageContents(modelName string, rawJSON []byte) ([]byte, bool, bool) {
 	enableThoughtTranslate := true
 	contentsJSON := []byte(`[]`)
 	hasContents := false
@@ -389,10 +393,10 @@ func claudeMessageContents(modelName string, rawJSON []byte) ([]byte, bool, bool
 						// Use GetThinkingText to handle wrapped thinking objects
 						thinkingText := thinking.GetThinkingText(contentResult)
 						signatureResult := contentResult.Get("signature")
-						signature := resolveThinkingSignature(modelName, thinkingText, signatureResult.String())
+						signature := policy.resolveThinkingSignature(modelName, thinkingText, signatureResult.String())
 
 						// Skip unsigned thinking blocks instead of converting them to text.
-						isUnsigned := !hasResolvedThinkingSignature(modelName, signature)
+						isUnsigned := !policy.hasResolvedThinkingSignature(modelName, signature)
 
 						// If unsigned, skip entirely (don't convert to text)
 						// Claude requires assistant messages to start with thinking blocks when thinking is enabled

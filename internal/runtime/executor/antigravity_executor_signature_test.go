@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
@@ -65,7 +66,20 @@ func TestAntigravityExecutor_StrictBypassRejectsInvalidSignature(t *testing.T) {
 		cache.SetSignatureCacheEnabled(previousCache)
 		cache.SetSignatureBypassStrictMode(previousStrict)
 	})
+	exerciseStrictValidation(t, NewAntigravityExecutor(nil))
+}
 
+func TestAntigravityServiceValidationIgnoresStandaloneSettings(t *testing.T) {
+	var owner SessionRuntime
+	defer owner.Close()
+	on, off := true, false
+	isolated := owner.Antigravity(&config.Config{AntigravitySignatureCacheEnabled: &off, AntigravitySignatureBypassStrict: &on})
+	exerciseStrictValidation(t, isolated)
+}
+
+func exerciseStrictValidation(t *testing.T, executor *AntigravityExecutor) {
+	t.Helper()
+	defer executor.Close()
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -74,7 +88,6 @@ func TestAntigravityExecutor_StrictBypassRejectsInvalidSignature(t *testing.T) {
 	}))
 	defer server.Close()
 
-	executor := NewAntigravityExecutor(nil)
 	auth := testAntigravityAuth(server.URL)
 	payload := invalidClaudeThinkingPayload()
 	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("claude"), OriginalRequest: payload}
@@ -142,7 +155,7 @@ func TestAntigravityExecutor_NonStrictBypassSkipsPrecheck(t *testing.T) {
 	payload := invalidClaudeThinkingPayload()
 	from := sdktranslator.FromString("claude")
 
-	_, err := validateAntigravityRequestSignatures(from, payload)
+	_, err := validateAntigravityRequestSignatures(nil, from, payload)
 	if err != nil {
 		t.Fatalf("non-strict bypass should skip precheck, got: %v", err)
 	}
@@ -158,7 +171,7 @@ func TestAntigravityExecutor_CacheModeSkipsPrecheck(t *testing.T) {
 	payload := invalidClaudeThinkingPayload()
 	from := sdktranslator.FromString("claude")
 
-	_, err := validateAntigravityRequestSignatures(from, payload)
+	_, err := validateAntigravityRequestSignatures(nil, from, payload)
 	if err != nil {
 		t.Fatalf("cache mode should skip precheck, got: %v", err)
 	}

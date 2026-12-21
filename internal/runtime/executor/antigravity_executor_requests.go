@@ -142,6 +142,7 @@ func shouldForcePermanentDisableCredits(body []byte) bool {
 
 // Execute performs a non-streaming request to the Antigravity API.
 func (e *AntigravityExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+	ctx = e.translationContext(ctx)
 	if opts.Alt == "responses/compact" {
 		return resp, statusErr{code: http.StatusNotImplemented, msg: "/responses/compact not supported"}
 	}
@@ -217,7 +218,7 @@ func (e *AntigravityExecutor) prepareAntigravityPayload(ctx context.Context, aut
 		originalPayloadSource = opts.OriginalRequest
 	}
 	originalPayload := originalPayloadSource
-	originalPayload, errValidate := validateAntigravityRequestSignatures(from, originalPayload)
+	originalPayload, errValidate := validateAntigravityRequestSignatures(ctx, from, originalPayload)
 	if errValidate != nil {
 		return "", nil, nil, nil, errValidate
 	}
@@ -235,7 +236,7 @@ func (e *AntigravityExecutor) prepareAntigravityPayload(ctx context.Context, aut
 	}
 	// Both inputs are the validated, normalized original. Keep the pre-thinking
 	// translation for default payload rules without running the translator twice.
-	originalTranslated := sdktranslator.Default().TranslateRequestWithOptions(from, to, baseModel, originalPayload, stream, helps.TranslationOptions(req))
+	originalTranslated := sdktranslator.Default().TranslateRequestContext(ctx, from, to, baseModel, originalPayload, stream, helps.TranslationOptions(req))
 	req.Payload = originalPayload
 	translated, err := helps.ApplyRequestThinking(originalTranslated, req, opts, from.String(), to.String(), e.Identifier())
 	if err != nil {

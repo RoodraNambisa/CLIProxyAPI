@@ -41,8 +41,8 @@ func decodeSignature(signature string) string {
 	return signature
 }
 
-func formatClaudeSignatureValue(modelName, signature string) string {
-	if cache.SignatureCacheEnabled() {
+func (policy SignaturePolicy) formatClaudeSignatureValue(modelName, signature string) string {
+	if policy.Enabled {
 		return fmt.Sprintf("%s#%s", cache.GetModelGroup(modelName), signature)
 	}
 	if cache.GetModelGroup(modelName) == "claude" {
@@ -55,6 +55,7 @@ func formatClaudeSignatureValue(modelName, signature string) string {
 // This structure tracks the current state of the response translation process to ensure
 // proper sequencing of SSE events and transitions between different content types.
 type Params struct {
+	signaturePolicy      SignaturePolicy
 	HasFirstResponse     bool   // Indicates if the initial message_start event has been sent
 	ResponseType         int    // Current response type: 0=none, 1=content, 2=thinking, 3=function
 	ResponseIndex        int    // Index counter for content blocks in the streaming response
@@ -104,9 +105,10 @@ var toolUseIDCounter uint64
 //
 // Returns:
 //   - [][]byte: A slice of bytes, each containing a Claude Code-compatible SSE payload.
-func ConvertAntigravityResponseToClaude(_ context.Context, _ string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
+func ConvertAntigravityResponseToClaude(ctx context.Context, _ string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
 	if *param == nil {
 		*param = &Params{
+			signaturePolicy:  PolicyFromContext(ctx),
 			HasFirstResponse: false,
 			ResponseType:     0,
 			ResponseIndex:    0,
@@ -251,10 +253,12 @@ func (params *Params) appendThinkingSignature(signature string, appendEvent func
 		return
 	}
 	if params.CurrentThinkingText.Len() > 0 {
-		cache.CacheSignature(modelName, params.CurrentThinkingText.String(), signature)
+		if params.signaturePolicy.Enabled && params.signaturePolicy.store != nil {
+			params.signaturePolicy.store.CacheSignature(params.signaturePolicy.caller, modelName, params.CurrentThinkingText.String(), signature)
+		}
 		params.CurrentThinkingText.Reset()
 	}
-	sigValue := formatClaudeSignatureValue(modelName, signature)
+	sigValue := params.signaturePolicy.formatClaudeSignatureValue(modelName, signature)
 	data, _ := sjson.SetBytes([]byte(fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":{"type":"signature_delta","signature":""}}`, params.ResponseIndex)), "delta.signature", sigValue)
 	appendEvent("content_block_delta", string(data))
 	params.HasContent = true
@@ -383,7 +387,7 @@ func resolveStopReason(params *Params) string {
 //
 // Returns:
 //   - []byte: A Claude-compatible JSON response.
-func ConvertAntigravityResponseToClaudeNonStream(_ context.Context, _ string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, _ *any) []byte {
+func ConvertAntigravityResponseToClaudeNonStream(ctx context.Context, _ string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, _ *any) []byte {
 	toolNameMap := util.SanitizedToolNameMap(originalRequestRawJSON)
 	modelName := gjson.GetBytes(requestRawJSON, "model").String()
 
@@ -465,7 +469,7 @@ func ConvertAntigravityResponseToClaudeNonStream(_ context.Context, _ string, or
 		block := []byte(`{"type":"thinking","thinking":""}`)
 		block, _ = sjson.SetBytes(block, "thinking", thinkingBuilder.String())
 		if thinkingSignature != "" {
-			sigValue := formatClaudeSignatureValue(modelName, thinkingSignature)
+			sigValue := PolicyFromContext(ctx).formatClaudeSignatureValue(modelName, thinkingSignature)
 			block, _ = sjson.SetBytes(block, "signature", sigValue)
 		}
 		responseJSON, _ = sjson.SetRawBytes(responseJSON, "content.-1", block)

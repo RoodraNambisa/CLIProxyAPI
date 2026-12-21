@@ -29,23 +29,24 @@ func hashText(text string) string {
 
 // CacheSignature records a value in the standalone translator scope.
 func CacheSignature(modelName, text, signature string) {
-	standalone.CacheSignature(modelName, text, signature)
+	standalone.CacheSignature("", modelName, text, signature)
 }
 
-func (c *Conversations) CacheSignature(modelName, text, signature string) {
+func (c *Conversations) CacheSignature(caller, modelName, text, signature string) {
 	if text == "" || len(signature) < MinValidSignatureLen || int64(len(signature)) > c.signatures.budget {
 		return
 	}
-	c.signatures.store(replayKey{cacheKeyPart(GetModelGroup(modelName)), hashText(text)}, strings.Clone(signature), int64(len(signature)))
+	c.signatures.store(replayKey{cacheKeyPart(GetModelGroup(modelName)), caller + "\x00" + hashText(text)}, strings.Clone(signature), int64(len(signature)))
 }
 
 func GetCachedSignature(modelName, text string) string {
-	return standalone.GetCachedSignature(modelName, text)
+	return standalone.GetCachedSignature("", modelName, text)
 }
-func (c *Conversations) GetCachedSignature(modelName, text string) string {
+
+func (c *Conversations) GetCachedSignature(caller, modelName, text string) string {
 	group := GetModelGroup(modelName)
 	if text != "" {
-		if signature, ok := c.signatures.load(replayKey{cacheKeyPart(group), hashText(text)}); ok {
+		if signature, ok := c.signatures.load(replayKey{cacheKeyPart(group), caller + "\x00" + hashText(text)}); ok {
 			return signature
 		}
 	}

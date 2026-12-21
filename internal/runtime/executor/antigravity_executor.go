@@ -161,21 +161,31 @@ func newAntigravityHTTPClient(ctx context.Context, cfg *config.Config, auth *cli
 	return helps.NewProxyAwareHTTP1ClientWithDefault(ctx, cfg, auth, timeout, antigravityTransport)
 }
 
-func validateAntigravityRequestSignatures(from sdktranslator.Format, rawJSON []byte) ([]byte, error) {
+func (e *AntigravityExecutor) translationContext(ctx context.Context) context.Context {
+	if e.conversations == nil {
+		return ctx
+	}
+	ctx = cache.WithConversations(ctx, e.conversations)
+	enabled, strict := e.cfg.AntigravitySignaturePolicy()
+	return antigravityclaude.WithSignaturePolicy(ctx, helps.ReasoningReplayNamespace(ctx, e.Identifier(), ""), enabled, strict)
+}
+
+func validateAntigravityRequestSignatures(ctx context.Context, from sdktranslator.Format, rawJSON []byte) ([]byte, error) {
 	if from.String() != "claude" {
 		return rawJSON, nil
 	}
 	// Always strip thinking blocks with empty signatures (proxy-generated).
 	rawJSON = antigravityclaude.StripEmptySignatureThinkingBlocks(rawJSON)
-	if cache.SignatureCacheEnabled() {
+	policy := antigravityclaude.PolicyFromContext(ctx)
+	if policy.Enabled {
 		return rawJSON, nil
 	}
-	if !cache.SignatureBypassStrictMode() {
+	if !policy.Strict {
 		// Non-strict bypass: let the translator handle invalid signatures
 		// by dropping unsigned thinking blocks silently (no 400).
 		return rawJSON, nil
 	}
-	if err := antigravityclaude.ValidateClaudeBypassSignatures(rawJSON); err != nil {
+	if err := policy.ValidateClaudeBypassSignatures(rawJSON); err != nil {
 		return rawJSON, statusErr{code: http.StatusBadRequest, msg: err.Error()}
 	}
 	return rawJSON, nil
