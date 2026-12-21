@@ -35,12 +35,13 @@ func newReplayWindow[T any](ttl time.Duration, limit int, budget int64) *replayW
 }
 
 func (w *replayWindow[T]) store(key replayKey, value T, size int64) bool {
-	if size < 1 || size > w.budget || w.limit < 1 {
-		return false
-	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed {
+	return w.storeLocked(key, value, size, time.Now())
+}
+
+func (w *replayWindow[T]) storeLocked(key replayKey, value T, size int64, now time.Time) bool {
+	if w.closed || size < 1 || size > w.budget || w.limit < 1 {
 		return false
 	}
 	if w.entries == nil {
@@ -49,7 +50,7 @@ func (w *replayWindow[T]) store(key replayKey, value T, size int64) bool {
 	if old := w.entries[key]; old != nil {
 		item := old.Value.(*replayItem[T])
 		w.bytes -= item.bytes
-		item.bytes, item.value, item.used = size, value, time.Now()
+		item.bytes, item.value, item.used = size, value, now
 		w.order.MoveToBack(old)
 	} else {
 		// Do not pin an entire request buffer via a short substring.
@@ -62,7 +63,7 @@ func (w *replayWindow[T]) store(key replayKey, value T, size int64) bool {
 	for len(w.entries) > w.limit || w.bytes > w.budget {
 		w.removeLocked(w.order.Front())
 	}
-	if w.timer == nil {
+	if w.timer == nil && w.ttl > 0 {
 		w.armLocked(w.ttl)
 	}
 	return true
@@ -71,19 +72,24 @@ func (w *replayWindow[T]) store(key replayKey, value T, size int64) bool {
 func (w *replayWindow[T]) load(key replayKey) (T, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.currentLocked(key, time.Now(), true)
+}
+
+func (w *replayWindow[T]) currentLocked(key replayKey, now time.Time, renew bool) (T, bool) {
 	var zero T
 	element := w.entries[key]
 	if element == nil {
 		return zero, false
 	}
 	item := element.Value.(*replayItem[T])
-	now := time.Now()
-	if now.Sub(item.used) >= w.ttl {
+	if w.ttl > 0 && now.Sub(item.used) >= w.ttl {
 		w.removeLocked(element)
 		return zero, false
 	}
-	item.used = now
-	w.order.MoveToBack(element)
+	if renew {
+		item.used = now
+		w.order.MoveToBack(element)
+	}
 	return item.value, true
 }
 
