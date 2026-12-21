@@ -1,5 +1,5 @@
 ---
-name: Bug report
+name: "🐛 Bug report (English)"
 about: Report a reproducible problem using synthetic data
 title: ''
 labels: ''
