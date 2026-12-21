@@ -1,8 +1,8 @@
 # ChatGPT Web Library Cleanup
 
-[简体中文](chatgpt-web-library-cleanup_CN.md)
+[简体中文](chatgpt-web-library-cleanup_CN.md) · [Image generation and editing (Chinese)](images_CN.md)
 
-The Auth Files page provides a manual **Web library cleanup** action. Select
+Open **Web library cleanup** on the **Credentials** page. Select
 ChatGPT Web credentials, or explicitly select all Web credentials regardless of
 page filters, choose concurrency (1-32), and confirm deletion. Automatic cleanup
 is a separate, destructive opt-in and is disabled by default.

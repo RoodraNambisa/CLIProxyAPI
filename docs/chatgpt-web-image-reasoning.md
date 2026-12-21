@@ -1,6 +1,6 @@
 # ChatGPT Web Image Reasoning Modes
 
-[简体中文](chatgpt-web-image-reasoning_CN.md)
+[简体中文](chatgpt-web-image-reasoning_CN.md) · [Image generation and editing (Chinese)](images_CN.md)
 
 `images.chatgpt-web.reasoning-mode` controls the conversation model that invokes
 the image tool. It does not select an image engine, change image quality, disable

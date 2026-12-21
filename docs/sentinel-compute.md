@@ -1,16 +1,16 @@
 # Sentinel computation service
 
-[简体中文](sentinel-compute_CN.md)
+[简体中文](sentinel-compute_CN.md) · [Sample configuration](../config.example.yaml)
 
 The default is local computation. Remote computation is opt-in and independent
 of image generation, polling, downloads, credentials and official HTTP requests.
 Never expose the computation endpoint without authentication. Use HTTPS across
-public networks; cleartext HTTP is accepted only for explicit private IPs and
-localhost. Keep management keys separate from solver keys.
+public networks. Cleartext HTTP is accepted only for explicit private IPs and
+`localhost`. Keep management keys separate from solver keys.
 
 ## Dedicated node
 
-Start a second CPA process with its own local configuration:
+Save the node settings in a separate configuration file and start the dedicated process using that file.
 
 ```yaml
 host: 127.0.0.1
@@ -67,7 +67,7 @@ chatgpt-web:
 Node URLs contain the complete solver endpoint, with case preserved. A URL with
 no path uses `/v1/sentinel`; do not append that default path to a custom endpoint.
 The server's `access-path` is independent of `remote-management.access-path`.
-Supported scopes are `images`, `chat`, and `login`. Omitting scopes selects only
+Supported values of `scopes` are `images`, `chat`, and `login`. Omitting scopes selects only
 images; an explicit empty list selects none. Ordinary chat with an input image
 is not image generation. Set `budget-seconds` between 1 and 3,600 seconds (default 30).
 The RPC budget is cumulative per challenge round,
@@ -102,7 +102,7 @@ require a caller upgrade.
 Memory admission reserves 128 MiB per retained session and 96 MiB per active RPC
 for bounded VM/input/result/SDK and JSON buffer headroom. Creation reserves both
 atomically to avoid exhausting intake capacity before a session can start.
-The configured budget must be at least 256 MiB. `max-sessions` is also enforced, but
+Set `memory-budget-mib` to at least 256 MiB. `max-sessions` is also enforced, but
 does not override the memory budget. This reservation is not a hard RSS cap;
 leave room for the Go runtime and enforce a container/cgroup memory limit when
 needed. Every program also retains its existing steps, values and heap limits.
