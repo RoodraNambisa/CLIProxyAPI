@@ -1,6 +1,7 @@
 package management
 
 import (
+	"crypto/subtle"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +19,8 @@ type managementAccess struct {
 	localPassword       string
 	allowRemoteOverride bool
 	envSecret           string
+	proofKeyOnce        sync.Once
+	proofKey            []byte
 	proof               atomic.Pointer[managementKeyProof]
 	attemptsMu          sync.Mutex
 	failed              map[string]*attemptInfo
@@ -99,4 +102,65 @@ func (a *managementAccess) purgeStaleAttempts(now time.Time) {
 			delete(a.failed, ip)
 		}
 	}
+}
+
+// accessPolicy is a snapshot for one decision. A delayed password check can
+// only populate the fast path for the snapshot it authenticated.
+type accessPolicy struct {
+	allowRemote bool
+	secretHash  string
+	isCurrent   func() bool
+}
+
+type accessAttempt struct {
+	ip       string
+	local    bool
+	provided string
+}
+
+type accessDecision uint8
+
+const (
+	accessDenied accessDecision = iota
+	accessAllowed
+	accessBlocked
+	accessRemoteDisabled
+	accessUnconfigured
+	accessKeyMissing
+)
+
+func (a *managementAccess) authorize(policy accessPolicy, req accessAttempt) (accessDecision, time.Duration) {
+	if !req.local {
+		if left := a.blockedFor(req.ip, time.Now()); left > 0 {
+			return accessBlocked, left
+		}
+		if !policy.allowRemote && !a.allowRemoteOverride {
+			return accessRemoteDisabled, 0
+		}
+	}
+	if policy.secretHash == "" && a.envSecret == "" {
+		return accessUnconfigured, 0
+	}
+	if req.provided != "" {
+		if req.local && sameManagementSecret(a.local(), req.provided) {
+			return accessAllowed, 0
+		}
+		if sameManagementSecret(a.envSecret, req.provided) || a.matchesManagementKey(policy, req.provided) {
+			if !req.local {
+				a.success(req.ip)
+			}
+			return accessAllowed, 0
+		}
+	}
+	if !req.local {
+		a.failure(req.ip, time.Now())
+	}
+	if req.provided == "" {
+		return accessKeyMissing, 0
+	}
+	return accessDenied, 0
+}
+
+func sameManagementSecret(configured, provided string) bool {
+	return configured != "" && subtle.ConstantTimeCompare([]byte(configured), []byte(provided)) == 1
 }

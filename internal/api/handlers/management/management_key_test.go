@@ -29,24 +29,24 @@ func TestManagementProofScopeAndExpiration(t *testing.T) {
 	first := managementProofConfig(t, key)
 	h := &Handler{settings: configurationStore{draft: first}}
 	cfg := h.currentConfig()
-	if h.matchesManagementKey(cfg, "different") || h.access.proof.Load() != nil {
+	if h.access.matchesManagementKey(h.accessPolicy(cfg), "different") || h.access.proof.Load() != nil {
 		t.Fatal("failed verification was retained")
 	}
 	before := time.Now()
-	if !h.matchesManagementKey(cfg, key) {
+	if !h.access.matchesManagementKey(h.accessPolicy(cfg), key) {
 		t.Fatal("initial comparison")
 	}
 	proof := h.access.proof.Load()
 	if proof == nil || proof.expires.Before(before.Add(managementProofLifetime)) || proof.expires.After(time.Now().Add(managementProofLifetime)) {
 		t.Fatal("missing or unbounded lifetime")
 	}
-	if h.matchesManagementKey(cfg, " "+key) || h.matchesManagementKey(cfg, "") || !h.matchesManagementKey(cfg, key) || h.access.proof.Load() != proof {
+	if h.access.matchesManagementKey(h.accessPolicy(cfg), " "+key) || h.access.matchesManagementKey(h.accessPolicy(cfg), "") || !h.access.matchesManagementKey(h.accessPolicy(cfg), key) || h.access.proof.Load() != proof {
 		t.Fatal("a miss or hit replaced the proof")
 	}
 	expired := *proof
 	expired.expires = time.Now().Add(-time.Second)
 	h.access.proof.Store(&expired)
-	if !h.matchesManagementKey(cfg, key) || h.access.proof.Load() == &expired {
+	if !h.access.matchesManagementKey(h.accessPolicy(cfg), key) || h.access.proof.Load() == &expired {
 		t.Fatal("expired comparison was reused")
 	}
 	current := h.access.proof.Load()
@@ -54,25 +54,25 @@ func TestManagementProofScopeAndExpiration(t *testing.T) {
 	if err := h.SetConfig(managementProofConfig(t, key)); err != nil {
 		t.Fatal(err)
 	}
-	if !h.matchesManagementKey(h.currentConfig(), key) || h.access.proof.Load() == current {
+	if !h.access.matchesManagementKey(h.accessPolicy(h.currentConfig()), key) || h.access.proof.Load() == current {
 		t.Fatal("changed hash reused its predecessor")
 	}
 	if err := h.SetConfig(managementProofConfig(t, "replacement")); err != nil {
 		t.Fatal(err)
 	}
 	next := h.currentConfig()
-	if h.matchesManagementKey(next, key) || !h.matchesManagementKey(next, "replacement") {
+	if h.access.matchesManagementKey(h.accessPolicy(next), key) || !h.access.matchesManagementKey(h.accessPolicy(next), "replacement") {
 		t.Fatal("rotation not applied")
 	}
 	fresh := h.access.proof.Load()
-	if !h.matchesManagementKey(cfg, key) || h.access.proof.Load() != fresh {
+	if !h.access.matchesManagementKey(h.accessPolicy(cfg), key) || h.access.proof.Load() != fresh {
 		t.Fatal("an older request displaced current proof")
 	}
-	if h.matchesManagementKey(&config.Config{}, "replacement") {
+	if h.access.matchesManagementKey(h.accessPolicy(&config.Config{}), "replacement") {
 		t.Fatal("missing configuration allowed a cached success")
 	}
 	other := &Handler{settings: configurationStore{draft: next}}
-	if other.access.proof.Load() != nil || !other.matchesManagementKey(other.currentConfig(), "replacement") || other.access.proof.Load() == fresh {
+	if other.access.proof.Load() != nil || !other.access.matchesManagementKey(other.accessPolicy(other.currentConfig()), "replacement") || other.access.proof.Load() == fresh {
 		t.Fatal("handler proof not isolated")
 	}
 }
@@ -133,12 +133,12 @@ func TestManagementProofRetainsAccessChecks(t *testing.T) {
 func BenchmarkManagementVerifiedRequest(b *testing.B) {
 	h := &Handler{settings: configurationStore{draft: managementProofConfig(b, "benchmark")}}
 	cfg := h.currentConfig()
-	if !h.matchesManagementKey(cfg, "benchmark") {
+	if !h.access.matchesManagementKey(h.accessPolicy(cfg), "benchmark") {
 		b.Fatal("initial comparison failed")
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		if !h.matchesManagementKey(cfg, "benchmark") {
+		if !h.access.matchesManagementKey(h.accessPolicy(cfg), "benchmark") {
 			b.Fatal("comparison failed")
 		}
 	}

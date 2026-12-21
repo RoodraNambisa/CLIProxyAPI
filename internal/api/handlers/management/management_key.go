@@ -6,10 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"io"
-	"sync"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -22,15 +20,16 @@ type managementKeyProof struct {
 
 const managementProofLifetime = 20 * time.Second
 
-// The process-private key is used only for this comparison. The proof does
-// not retain the configured hash, request headers or supplied password.
-var managementProofKey = sync.OnceValue(func() []byte {
-	key := make([]byte, sha256.Size)
-	if _, err := io.ReadFull(rand.Reader, key); err != nil {
-		return nil
-	}
-	return key
-})
+// Each access controller owns the key for its short-lived proofs.
+func (a *managementAccess) keyForProof() []byte {
+	a.proofKeyOnce.Do(func() {
+		key := make([]byte, sha256.Size)
+		if _, err := io.ReadFull(rand.Reader, key); err == nil {
+			a.proofKey = key
+		}
+	})
+	return a.proofKey
+}
 
 func managementProofTag(key []byte, hash, provided string) (tag [sha256.Size]byte) {
 	mac := hmac.New(sha256.New, key)
@@ -43,19 +42,19 @@ func managementProofTag(key []byte, hash, provided string) (tag [sha256.Size]byt
 	return tag
 }
 
-func (h *Handler) matchesManagementKey(cfg *config.Config, provided string) bool {
-	if cfg == nil || cfg.RemoteManagement.SecretKey == "" || provided == "" {
+func (a *managementAccess) matchesManagementKey(policy accessPolicy, provided string) bool {
+	if policy.secretHash == "" || provided == "" {
 		return false
 	}
-	hash := cfg.RemoteManagement.SecretKey
-	key := managementProofKey()
+	hash := policy.secretHash
+	key := a.keyForProof()
 	// Keep oversized inputs on the original checker, without retaining a proof.
 	if key == nil || len(provided) > 72 || len(hash) > 128 {
 		return bcrypt.CompareHashAndPassword([]byte(hash), []byte(provided)) == nil
 	}
 	// Bind the proof to the full hash from this request's immutable snapshot.
 	// A changed hash invalidates a hit immediately, even during a hot reload.
-	previous := h.access.proof.Load()
+	previous := a.proof.Load()
 	tag := managementProofTag(key, hash, provided)
 	if previous != nil && time.Now().Before(previous.expires) && hmac.Equal(previous.tag[:], tag[:]) {
 		return true
@@ -64,8 +63,8 @@ func (h *Handler) matchesManagementKey(cfg *config.Config, provided string) bool
 		return false
 	}
 	// Never let a slow verifier replace a newer proof or extend a hit.
-	if h.settings.published.Load() == cfg {
-		h.access.proof.CompareAndSwap(previous, &managementKeyProof{tag: tag, expires: time.Now().Add(managementProofLifetime)})
+	if policy.isCurrent != nil && policy.isCurrent() {
+		a.proof.CompareAndSwap(previous, &managementKeyProof{tag: tag, expires: time.Now().Add(managementProofLifetime)})
 	}
 	return true
 }
