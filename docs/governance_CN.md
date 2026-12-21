@@ -74,4 +74,10 @@ go run -mod=readonly ./tools/publiccheck -base origin/main
 
 本仓库为 [CLIProxyAPI 服务端](https://github.com/RoodraNambisa/CLIProxyAPI)。[上游项目](https://github.com/router-for-me/CLIProxyAPI)用于对照实现和更新来源。协议翻译目录的 PR 受[路径规则](../.github/workflows/pr-path-guard.yml)约束。
 
-服务端与[管理面板](https://github.com/RoodraNambisa/Cli-Proxy-API-Management-Center)独立发布。服务端版本标签会触发[二进制归档](../.github/workflows/release.yaml)和[容器镜像流程](../.github/workflows/docker-image.yml)。只更新面板时无需创建服务端标签。服务端发布前检查模型目录锁、目标平台、第三方声明和镜像目标，发布后核对校验和及各架构摘要。恢复配置与快照见[升级与恢复](recovery_CN.md)。
+服务端与[管理面板](https://github.com/RoodraNambisa/Cli-Proxy-API-Management-Center)独立发布。服务端版本标签通过验证后触发[二进制归档](../.github/workflows/release.yaml)。只更新面板时无需创建服务端标签。发布前检查模型目录锁、目标平台与第三方声明，发布后核对校验和。恢复配置与快照见[升级与恢复](recovery_CN.md)。
+
+### 容器镜像
+
+1. 从干净检出构建。[构建上下文](../.dockerignore)默认排除全部文件，只接收服务端 Go 源码、内嵌资源、启动配置和第三方声明。增加内嵌资源时按文件名添加例外，运行 `go test ./tools/publiccheck` 和本地镜像构建。避免向构建器发送整个源目录中的数据文件。参见 [Docker 构建上下文规则](https://docs.docker.com/build/building/context/)。
+2. 确认需要向 Docker Hub 分发镜像后，在 Actions 变量 `CPA_DOCKERHUB_REPO` 中配置有权发布的 `namespace/repository`，同时检查组织级变量的继承范围。将 `DOCKERHUB_USERNAME`、`DOCKERHUB_TOKEN` 保存为发布密钥，令牌权限限于目标仓库。不要把令牌放进变量、构建参数或源码。参见 [GitHub Actions 变量说明](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#vars-context)。
+3. 目标为空时跳过[镜像任务](../.github/workflows/docker-image.yml)。启用后，工作流在登录前检查仓库名和版本格式，为 amd64 和 arm64 分别构建。两个摘要都通过校验后，发布版本标签并更新 `latest`。发布后逐架构核对清单摘要。运行时的 `CLI_PROXY_IMAGE` 单独设置，不会改变发布目标。

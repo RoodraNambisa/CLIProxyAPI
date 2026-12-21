@@ -2,6 +2,10 @@ name: docker-image
 
 on:
   workflow_call:
+    inputs:
+      repository:
+        required: true
+        type: string
     secrets:
       DOCKERHUB_USERNAME:
         required: true
@@ -12,7 +16,7 @@ permissions:
   contents: read
 
 env:
-  DOCKERHUB_REPO: eceasy/cli-proxy-api
+  DOCKERHUB_REPO: ${{ inputs.repository }}
 
 jobs:
   build:
@@ -25,6 +29,15 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
+      - name: Validate the Docker Hub destination and version before login
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$DOCKERHUB_REPO" =~ ^[a-z0-9]+([_-][a-z0-9]+)*/[a-z0-9]+([._-]+[a-z0-9]+)*$ ]] || {
+            echo 'Expected a Docker Hub namespace/repository without registry, tag or digest.' >&2
+            exit 1
+          }
+          [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[a-zA-Z0-9_.-]{1,127}$ ]]
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
