@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -298,8 +297,8 @@ func (m *Manager) pickAntigravityCreditsCandidate(ctx context.Context, routeMode
 	return nil, earliestBlocker
 }
 
-func shouldAttemptAntigravityCreditsFallback(m *Manager, lastErr error, providers []string) bool {
-	if m == nil || lastErr == nil {
+func shouldAttemptAntigravityCreditsFallback(permit *creditsPermission, lastErr error, providers []string) bool {
+	if !permit.active() || lastErr == nil {
 		return false
 	}
 	if isAuthRequestLimitedError(lastErr) {
@@ -313,10 +312,6 @@ func shouldAttemptAntigravityCreditsFallback(m *Manager, lastErr error, provider
 		}
 	}
 	if !hasAntigravity {
-		return false
-	}
-	cfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
-	if cfg == nil || !cfg.QuotaExceeded.AntigravityCredits {
 		return false
 	}
 	switch statusCodeFromError(lastErr) {

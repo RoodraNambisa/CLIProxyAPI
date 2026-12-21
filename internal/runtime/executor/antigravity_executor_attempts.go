@@ -42,7 +42,7 @@ type antigravityAttempt struct {
 
 func (e *AntigravityExecutor) prepareAntigravityAttempt(ctx context.Context, r *antigravityRequest, useCredits bool) (antigravityAttempt, error) {
 	a := antigravityAttempt{payload: r.translated.Bytes()}
-	if antigravityShouldUseCreditsDirect(e.cfg, r.auth, r.model, useCredits, time.Now()) {
+	if cliproxyauth.AntigravityCreditsAllowed(ctx) && antigravityShouldUseCreditsDirect(e.cfg, r.auth, r.model, useCredits, time.Now()) {
 		if body := injectEnabledCreditTypes(a.payload); len(body) > 0 {
 			a.payload, a.directCredits = body, true
 		}
@@ -87,6 +87,12 @@ rounds:
 			req, errReq := e.buildRequest(ctx, r.auth, r.token, r.model, a.payload, r.mode != antigravityJSON, r.opts.Alt, baseURL)
 			if errReq != nil {
 				return antigravityAttempt{}, errReq
+			}
+			if (a.directCredits || useCredits) && !cliproxyauth.AntigravityCreditsAllowed(ctx) {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return antigravityAttempt{}, statusErr{code: http.StatusConflict, msg: "credits permission changed before dispatch", skipAuthResult: true}
 			}
 			resp, errDo := helps.DoUpstreamHTTPRequest(client, req)
 			hasNext := index+1 < len(baseURLs)

@@ -52,6 +52,7 @@ func (m *Manager) publishRoutingConfig(cfg *internalconfig.Config, selector Sele
 	if serviceRetry {
 		retry = retrySettingsFor(cfg.RequestRetry, time.Duration(cfg.MaxRetryInterval)*time.Second, cfg.MaxRetryCredentials)
 	}
+	permission := policy.credits
 	policy.outcomePolicy = compileOutcomePolicy(cfg, retry)
 	if m.admission != nil {
 		m.admission.Configure(cfg)
@@ -68,6 +69,7 @@ func (m *Manager) publishRoutingConfig(cfg *internalconfig.Config, selector Sele
 	if !m.credentials.hasBackingRoot(strings.TrimSpace(cfg.AuthDir)) {
 		m.credentials.rebuildBackingPathIndexLocked(cfg)
 	}
+	policy.credits = permission.publish(cfg.QuotaExceeded.AntigravityCredits)
 	m.routingPolicy.Store(policy)
 	m.mu.Unlock()
 	m.configureCooldownFiles(cfg)

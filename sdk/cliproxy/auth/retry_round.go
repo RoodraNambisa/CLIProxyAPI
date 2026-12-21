@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -39,7 +40,8 @@ func emptyCredentialRetryRound(state *requestRoundState, err error) bool {
 // requestRounds is scoped to one logical request. It holds the retry policy
 // and the current round, but never retains the original request bytes.
 type requestRounds struct {
-	manager                             *Manager
+	errorRules                          []config.NonRetryableErrorRule
+	credits                             *creditsPermission
 	providers                           []string
 	operation                           core.RequestOperation
 	strict                              bool
@@ -52,9 +54,16 @@ type requestRounds struct {
 
 func (m *Manager) requestRounds(ctx context.Context, providers []string, req core.Request, opts core.Options, op core.RequestOperation) requestRounds {
 	strict := m.strictSessionAffinityForRequest(ctx, req, opts)
-	defaultRetry, maxCredentials, maxWait := m.retrySettings(ctx)
+	var policy outcomePolicy
+	if p := m.selectionPolicy(ctx); p != nil {
+		policy = p.outcomePolicy
+	} else {
+		policy = compileOutcomePolicy(nil, retrySettingsSnapshot{})
+	}
+	defaultRetry, maxCredentials, maxWait := policy.retry.retries, policy.retry.credentials, policy.retry.wait
 	return requestRounds{
-		manager: m, providers: providers, operation: op, strict: strict,
+		errorRules: policy.errorRules, credits: policy.credits,
+		providers: providers, operation: op, strict: strict,
 		defaultRetry: defaultRetry, maxCredentials: maxCredentials, maxWait: maxWait,
 		limit: m.maxRequestRetryForProviders(providers, defaultRetry), state: newRequestRoundState(),
 	}
@@ -83,7 +92,7 @@ func (r *requestRounds) afterFailure(ctx context.Context, opts core.Options, err
 	}
 	if r.strict || !requestBodyReplayable(ctx, opts) ||
 		(r.operation != core.RequestOperationCount && isResponsesCompactRequestFaultError(opts, err)) ||
-		!shouldRetryRequestRound(err, r.manager.requestNonRetryableErrorRules(ctx)) || r.attempt >= r.limit {
+		!shouldRetryRequestRound(err, r.errorRules) || r.attempt >= r.limit {
 		return false, nil
 	}
 	if wait, ok := retryAfterWaitFromError(err, r.maxWait); ok {
@@ -100,5 +109,5 @@ func (r *requestRounds) afterFailure(ctx context.Context, opts core.Options, err
 }
 
 func (r *requestRounds) allowCreditsFallback(ctx context.Context, opts core.Options) bool {
-	return !core.SingleAttempt(ctx) && requestBodyReplayable(ctx, opts) && !r.strict && videoRoute(opts) == nil && shouldAttemptAntigravityCreditsFallback(r.manager, r.lastErr, r.providers)
+	return !core.SingleAttempt(ctx) && requestBodyReplayable(ctx, opts) && !r.strict && videoRoute(opts) == nil && shouldAttemptAntigravityCreditsFallback(r.credits, r.lastErr, r.providers)
 }

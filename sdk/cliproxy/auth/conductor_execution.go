@@ -68,7 +68,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 	}
 	rounds := m.requestRounds(ctx, normalized, req, opts, cliproxyexecutor.RequestOperationExecute)
 	for {
-		resp, failure := rounds.executeMixedOnce(ctx, req, opts)
+		resp, failure := executeMixedOnce(ctx, m, &rounds, req, opts)
 		if failure == nil {
 			return resp, nil
 		}
@@ -150,7 +150,7 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 	}
 	rounds := m.requestRounds(ctx, normalized, req, opts, cliproxyexecutor.RequestOperationCount)
 	for {
-		resp, failure := rounds.executeMixedOnce(ctx, req, opts)
+		resp, failure := executeMixedOnce(ctx, m, &rounds, req, opts)
 		if failure == nil {
 			return resp, nil
 		}
@@ -247,7 +247,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 	}
 	rounds := m.requestRounds(ctx, normalized, req, opts, cliproxyexecutor.RequestOperationStream)
 	for {
-		result, failure := rounds.executeStreamMixedOnce(ctx, req, opts)
+		result, failure := executeStreamMixedOnce(ctx, m, &rounds, req, opts)
 		if failure == nil {
 			return result, nil
 		}

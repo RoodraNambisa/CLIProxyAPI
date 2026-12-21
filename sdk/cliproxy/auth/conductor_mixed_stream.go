@@ -8,8 +8,8 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-func (plan *requestRounds) executeStreamMixedOnce(ctx context.Context, req core.Request, opts core.Options) (*core.StreamResult, error) {
-	round := plan.newCredentialRound(ctx, &req, &opts)
+func executeStreamMixedOnce(ctx context.Context, m *Manager, plan *requestRounds, req core.Request, opts core.Options) (*core.StreamResult, error) {
+	round := m.newCredentialRound(ctx, plan, &req, &opts)
 	defer opts.AuthRequestSlot.AbandonReservation()
 	defer core.RegisterRequestBodyReleaseCleanup(ctx, &req, &opts)()
 	for {

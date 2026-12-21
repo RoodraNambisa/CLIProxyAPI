@@ -47,8 +47,8 @@ func (c *mixedCredential) adopt(auth *Auth, opts *core.Options) {
 	*opts = withSelectedAuthInstanceMetadata(*opts, auth)
 }
 
-func (plan *requestRounds) newCredentialRound(ctx context.Context, req *core.Request, opts *core.Options) credentialRound {
-	m, op, providers, attempt, state := plan.manager, plan.operation, plan.providers, plan.attempt, plan.state
+func (m *Manager) newCredentialRound(ctx context.Context, plan *requestRounds, req *core.Request, opts *core.Options) credentialRound {
+	op, providers, attempt, state := plan.operation, plan.providers, plan.attempt, plan.state
 	*opts = ensureRequestedModelMetadata(*opts, req.Model)
 	*opts = setSelectionAttemptMetadata(*opts, attempt)
 	var video *codexVideoRoute

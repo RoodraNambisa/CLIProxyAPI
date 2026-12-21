@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	credits "github.com/router-for-me/CLIProxyAPI/v6/internal/antigravitycredits"
@@ -132,4 +133,32 @@ func (a *Auth) AntigravityCreditsHint() (AntigravityCreditsHint, bool) {
 		return legacy, true
 	}
 	return AntigravityCreditsHint{}, false
+}
+
+// One uninterrupted period of explicit permission. Disabling credits revokes
+// pending fallbacks. Re-enabling must never grant them to older requests.
+type creditsPermission struct{ revoked atomic.Bool }
+
+func (permit *creditsPermission) active() bool {
+	return permit != nil && !permit.revoked.Load()
+}
+
+func (permit *creditsPermission) publish(enabled bool) *creditsPermission {
+	if !enabled {
+		if permit != nil {
+			permit.revoked.Store(true)
+		}
+		return nil
+	}
+	if permit.active() {
+		return permit
+	}
+	return &creditsPermission{}
+}
+
+// AntigravityCreditsAllowed checks the logical request's permission. A
+// standalone executor still applies its own configuration in all cases.
+func AntigravityCreditsAllowed(ctx context.Context) bool {
+	policy := routingPolicyFromContext(ctx)
+	return policy == nil || !policy.configured || policy.credits.active()
 }

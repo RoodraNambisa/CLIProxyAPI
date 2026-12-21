@@ -43,6 +43,7 @@ func (rules cooldownRulesSnapshot) disabledFor(a *Auth) bool {
 // Compile once per configuration publication. Logical requests and their retries
 // can then share all rule collections without touching a live configuration.
 type outcomePolicy struct {
+	credits       *creditsPermission
 	configured    bool
 	retry         retrySettingsSnapshot
 	errorRules    []config.NonRetryableErrorRule

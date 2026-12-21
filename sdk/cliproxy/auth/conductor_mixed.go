@@ -10,8 +10,8 @@ import (
 
 // Execute and CountTokens share the model pool and retry policy. A stream has
 // different ownership rules after bootstrap and uses executeStreamMixedOnce.
-func (plan *requestRounds) executeMixedOnce(ctx context.Context, req core.Request, opts core.Options) (core.Response, error) {
-	round := plan.newCredentialRound(ctx, &req, &opts)
+func executeMixedOnce(ctx context.Context, m *Manager, plan *requestRounds, req core.Request, opts core.Options) (core.Response, error) {
+	round := m.newCredentialRound(ctx, plan, &req, &opts)
 	defer opts.AuthRequestSlot.AbandonReservation()
 	defer core.RegisterRequestBodyReleaseCleanup(ctx, &req, &opts)()
 	for {

@@ -29,7 +29,7 @@ func (e *AntigravityExecutor) attemptCreditsFallback(
 	baseURL string,
 	originalBody []byte,
 ) (*http.Response, bool) {
-	if cliproxyexecutor.SingleAttempt(ctx) || !antigravityCreditsRetryEnabled(e.cfg) {
+	if cliproxyexecutor.SingleAttempt(ctx) || !antigravityCreditsRetryEnabled(e.cfg) || !cliproxyauth.AntigravityCreditsAllowed(ctx) {
 		return nil, false
 	}
 	if decideAntigravity429(originalBody).kind != antigravity429DecisionFullQuotaExhausted {
@@ -62,6 +62,12 @@ func (e *AntigravityExecutor) attemptCreditsFallback(
 		clearAntigravityPreferCredits(auth, modelName)
 		recordAntigravityCreditsFailure(auth, now)
 		return nil, true
+	}
+	if !cliproxyauth.AntigravityCreditsAllowed(ctx) {
+		if httpReq.Body != nil {
+			_ = httpReq.Body.Close()
+		}
+		return nil, false
 	}
 	httpResp, errDo := helps.DoUpstreamHTTPRequest(httpClient, httpReq)
 	if errDo != nil {
