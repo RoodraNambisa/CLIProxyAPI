@@ -421,7 +421,7 @@ func (s *Service) reconcileChatGPTWebAuthStateLocked(_ context.Context, auth *co
 	}
 	if auth.Disabled || auth.Status == coreauth.StatusDisabled {
 		s.chatGPTWebModelCatalog.Delete(auth.ID)
-		GlobalModelRegistry().UnregisterClient(auth.ID)
+		s.modelDirectory().UnregisterClient(auth.ID)
 		return chatGPTWebRegistryStateRefresh
 	}
 	if cached, ok := s.chatGPTWebModelCatalog.Load(auth.ID); ok {
@@ -445,11 +445,11 @@ func (s *Service) reconcileChatGPTWebAuthStateLocked(_ context.Context, auth *co
 			})
 		}
 	}
-	registeredProvider := registry.GetGlobalRegistry().GetProviderForClient(auth.ID)
+	registeredProvider := s.modelDirectory().GetProviderForClient(auth.ID)
 	if registeredProvider != "" && !strings.EqualFold(registeredProvider, chatgptwebauth.Provider) {
 		force = true
 	}
-	if !auth.LifecycleSelectable() || len(registry.GetGlobalRegistry().GetModelsForClient(auth.ID)) == 0 {
+	if !auth.LifecycleSelectable() || len(s.modelDirectory().GetModelsForClient(auth.ID)) == 0 {
 		force = true
 	}
 	if !force {
@@ -507,7 +507,7 @@ func (s *Service) syncChatGPTWebModels(ctx context.Context, source *coreauth.Aut
 		expected := source
 		if current == nil {
 			s.chatGPTWebModelCatalog.Delete(source.ID)
-			GlobalModelRegistry().UnregisterClient(source.ID)
+			s.modelDirectory().UnregisterClient(source.ID)
 		} else {
 			expected = current
 			action = s.reconcileChatGPTWebAuthStateLocked(ctx, current, true, false)
@@ -622,7 +622,7 @@ func (s *Service) restoreChatGPTWebImportModelIntents(ctx context.Context) {
 func (s *Service) reconcileStaleChatGPTWebCatalogLocked(ctx context.Context, authID string, latest *coreauth.Auth) (*coreauth.Auth, chatGPTWebRegistryStateAction, bool) {
 	if latest == nil {
 		s.chatGPTWebModelCatalog.Delete(authID)
-		GlobalModelRegistry().UnregisterClient(authID)
+		s.modelDirectory().UnregisterClient(authID)
 		return nil, chatGPTWebRegistryStateNone, false
 	}
 	action := s.reconcileChatGPTWebAuthStateLocked(ctx, latest, true, false)
@@ -663,7 +663,7 @@ func (s *Service) cleanupChatGPTWebModelResourcesAfterDelete(ctx context.Context
 	}
 	s.chatGPTWebModelCatalog.Delete(authID)
 	s.catalogFetches.retire(authID)
-	GlobalModelRegistry().UnregisterClient(authID)
+	s.modelDirectory().UnregisterClient(authID)
 }
 
 func isNativeChatGPTWebAuth(auth *coreauth.Auth) bool {

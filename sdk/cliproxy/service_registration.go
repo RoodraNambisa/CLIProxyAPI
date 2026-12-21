@@ -14,7 +14,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 )
 
-// registerModelsForAuth (re)binds provider models in the global registry using the core auth ID as client identifier.
+// registerModelsForAuth (re)binds provider models in the service registry using the core auth ID as client identifier.
 func (s *Service) registerModelsForAuth(a *coreauth.Auth) {
 	s.registerModelsForAuthWithState(a, false)
 }
@@ -28,7 +28,7 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 		return
 	}
 	if a.Disabled {
-		GlobalModelRegistry().UnregisterClient(a.ID)
+		s.modelDirectory().UnregisterClient(a.ID)
 		return
 	}
 	authKind := strings.ToLower(strings.TrimSpace(a.Attributes["auth_kind"]))
@@ -41,7 +41,7 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 	if a.Runtime != nil {
 		if idGetter, ok := a.Runtime.(interface{ GetClientID() string }); ok {
 			if rid := idGetter.GetClientID(); rid != "" && rid != a.ID {
-				GlobalModelRegistry().UnregisterClient(rid)
+				s.modelDirectory().UnregisterClient(rid)
 			}
 		}
 	}
@@ -74,7 +74,7 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 		models = applyExcludedModels(models, excluded)
 	case "google-ultra":
 		if !googleultra.IsConfigured(s.currentConfig()) {
-			GlobalModelRegistry().UnregisterClient(a.ID)
+			s.modelDirectory().UnregisterClient(a.ID)
 			return
 		}
 		models = applyExcludedModels(registry.GetGoogleUltraModels(), excluded)
@@ -193,7 +193,7 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 		return
 	}
 
-	GlobalModelRegistry().UnregisterClient(a.ID)
+	s.modelDirectory().UnregisterClient(a.ID)
 }
 
 func (s *Service) codexRegistrationModels(a *coreauth.Auth, authKind string, excluded []string, aliases []config.OAuthModelAlias) []*ModelInfo {
@@ -333,14 +333,14 @@ func (s *Service) registerCompatibilityCatalog(a *coreauth.Auth, provider, compa
 					s.registerRoutingCatalog(a, providerKey, ms, preserveTransientState)
 				} else {
 					// Ensure stale registrations are cleared when model list becomes empty.
-					GlobalModelRegistry().UnregisterClient(a.ID)
+					s.modelDirectory().UnregisterClient(a.ID)
 				}
 				return true
 			}
 		}
 		if isCompatAuth {
 			// No matching provider found or models removed entirely; drop any prior registration.
-			GlobalModelRegistry().UnregisterClient(a.ID)
+			s.modelDirectory().UnregisterClient(a.ID)
 			return true
 		}
 	}
@@ -375,7 +375,7 @@ func (s *Service) registerRoutingCatalog(a *coreauth.Auth, provider string, mode
 			hidden = append(hidden, model)
 		}
 	}
-	registry.GetGlobalRegistry().RegisterFilteredClient(a.ID, provider, visible, applyModelPrefixes(hidden, a.Prefix, force), preserve)
+	s.modelDirectory().RegisterFilteredClient(a.ID, provider, visible, applyModelPrefixes(hidden, a.Prefix, force), preserve)
 }
 
 // refreshModelRegistrationForAuth re-applies the latest model registration for
@@ -398,7 +398,7 @@ func (s *Service) refreshModelRegistrationForAuth(current *coreauth.Auth) bool {
 
 	latest, ok := s.latestAuthForModelRegistration(current.ID)
 	if !ok || latest.Disabled {
-		GlobalModelRegistry().UnregisterClient(current.ID)
+		s.modelDirectory().UnregisterClient(current.ID)
 		s.coreManager.RefreshSchedulerEntry(current.ID)
 		return false
 	}
@@ -415,7 +415,7 @@ func (s *Service) refreshModelRegistrationForAuth(current *coreauth.Auth) bool {
 
 // latestAuthForModelRegistration returns the latest auth snapshot regardless of
 // provider membership. Callers use this after a registration attempt to restore
-// whichever state currently owns the client ID in the global registry.
+// the registration belonging to the current owner of the client ID.
 func (s *Service) latestAuthForModelRegistration(authID string) (*coreauth.Auth, bool) {
 	if s == nil || s.coreManager == nil || authID == "" {
 		return nil, false

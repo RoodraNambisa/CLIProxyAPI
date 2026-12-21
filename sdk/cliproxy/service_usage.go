@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexcookie"
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	internalusage "github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -507,7 +506,7 @@ func (s *Service) handleManagementAuthDelete(ctx context.Context, auths []*corea
 			unlockMutation()
 			continue
 		}
-		codexcookie.Default.Forget(deleted.ID)
+		s.coreManager.CodexState().Cookies.Forget(deleted.ID)
 		s.modelSync.cancelTask(deleted.ID)
 		executorhelps.CloseProxyTransportCachesForAuth(deleted.ID)
 		s.antigravityModelCapabilities.Delete(deleted.ID)

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -317,14 +316,14 @@ func (op credentialOperation) clearCurrentAuthCooldown(ctx context.Context, auth
 				disabledModels[strings.ToLower(strings.TrimSpace(stateModel))] = true
 			}
 		}
-		for _, model := range registry.GetGlobalRegistry().GetModelsForClient(updated.ID) {
+		for _, model := range op.owner.manager.ModelDirectory().GetModelsForClient(updated.ID) {
 			key := strings.ToLower(strings.TrimSpace(model.ID))
 			if _, selected := models[key]; (!clearAll && !selected) || disabledModels[key] {
 				continue
 			}
 			resumeModels = append(resumeModels, model.ID)
 		}
-		if registry.GetGlobalRegistry().ClearClientModelCooldowns(updated.ID, resumeModels) {
+		if op.owner.manager.ModelDirectory().ClearClientModelCooldowns(updated.ID, resumeModels) {
 			changed = true
 		}
 	}

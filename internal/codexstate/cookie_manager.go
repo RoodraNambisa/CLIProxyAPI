@@ -111,7 +111,7 @@ func (m *Manager) syncCookiesLocked() {
 			if g != nil && g.work.cancel != nil {
 				g.work.cancel()
 			}
-			acquireCredential, acquirePolicy := CookieAcquisition(m.cfg, selected.credential, selected.policy)
+			acquireCredential, acquirePolicy := m.CookieAcquisition(m.cfg, selected.credential, selected.policy)
 			m.cookies[id] = &cookieGroup{ruleOrder: firstRule.RuleIndex, pool: CookiePool(selected.credential, selected.policy), acquireCredential: acquireCredential, acquirePolicy: acquirePolicy, owner: selected.credential.Owner, backupTarget: target, work: &entry{credential: selected.credential, policy: selected.policy, Snapshot: Snapshot{Model: selected.Model, Status: "missing"}}}
 			continue
 		}
@@ -133,7 +133,7 @@ func (m *Manager) syncCookiesLocked() {
 				break
 			}
 		}
-		acquireCredential, acquirePolicy := CookieAcquisition(m.cfg, selected.credential, selected.policy)
+		acquireCredential, acquirePolicy := m.CookieAcquisition(m.cfg, selected.credential, selected.policy)
 		if w.credential.Instance != selected.credential.Instance || w.Model != selected.Model || !reflect.DeepEqual(w.policy, selected.policy) || g.acquireCredential.Model != acquireCredential.Model || !reflect.DeepEqual(g.acquirePolicy, acquirePolicy) {
 			if w.cancel != nil {
 				w.cancel()
@@ -272,7 +272,7 @@ func (m *Manager) cookieActionLocked(id, model, action string) (bool, uint64) {
 					w.credential = e.credential
 					w.Model = model
 					w.policy = e.policy
-					g.acquireCredential, g.acquirePolicy = CookieAcquisition(m.cfg, e.credential, e.policy)
+					g.acquireCredential, g.acquirePolicy = m.CookieAcquisition(m.cfg, e.credential, e.policy)
 				}
 				break
 			}
@@ -390,7 +390,7 @@ func (m *Manager) tickCookiesLocked(ctx context.Context, now time.Time, probe Pr
 		w.credential = selected.credential
 		w.Model = selected.Model
 		w.policy = selected.policy
-		g.acquireCredential, g.acquirePolicy = CookieAcquisition(m.cfg, selected.credential, selected.policy)
+		g.acquireCredential, g.acquirePolicy = m.CookieAcquisition(m.cfg, selected.credential, selected.policy)
 		w.ManualOnly = selected.ManualOnly
 		w.RuleID = selected.RuleID
 		w.RuleName = selected.RuleName
@@ -652,7 +652,7 @@ func (m *Manager) QueueManualStrategy(c Credential, strategy string) (bool, uint
 	g.work.credential = c
 	g.work.Model = c.Model
 	g.work.policy = e.policy
-	g.acquireCredential, g.acquirePolicy = CookieAcquisition(m.cfg, c, e.policy)
+	g.acquireCredential, g.acquirePolicy = m.CookieAcquisition(m.cfg, c, e.policy)
 	g.work.ManualOnly = true
 	g.work.manual = true
 	g.work.paused = false

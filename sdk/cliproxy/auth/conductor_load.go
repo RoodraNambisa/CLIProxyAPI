@@ -215,7 +215,7 @@ func (m *Manager) prepareLoadedAuth(auth *Auth, previous map[string]loadAuthInst
 		loadedAuth.instanceID = uuid.NewString()
 	}
 	if loadedAuth.instanceState == nil {
-		loadedAuth.instanceState = &authInstanceState{imageCatalog: m.models}
+		loadedAuth.instanceState = &authInstanceState{scope: m.scope}
 	}
 
 	return loadedAuth

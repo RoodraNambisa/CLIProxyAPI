@@ -259,6 +259,11 @@ func (r *ModelRegistry) invalidateAvailableModelsCacheLocked() {
 
 // LookupModelInfo searches dynamic registry (provider-specific > global) then static definitions.
 func LookupModelInfo(modelID string, provider ...string) *ModelInfo {
+	return GetGlobalRegistry().LookupModelInfo(modelID, provider...)
+}
+
+// LookupModelInfo prioritizes this directory's routes before static definitions.
+func (r *ModelRegistry) LookupModelInfo(modelID string, provider ...string) *ModelInfo {
 	modelID = strings.TrimSpace(modelID)
 	if modelID == "" {
 		return nil
@@ -269,7 +274,7 @@ func LookupModelInfo(modelID string, provider ...string) *ModelInfo {
 		p = strings.ToLower(strings.TrimSpace(provider[0]))
 	}
 
-	if info := GetGlobalRegistry().GetModelInfo(modelID, p); info != nil {
+	if info := r.GetModelInfo(modelID, p); info != nil {
 		return info
 	}
 	info := LookupStaticModelInfoForProvider(modelID, p)

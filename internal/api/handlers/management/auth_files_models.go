@@ -7,7 +7,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 )
 
@@ -43,7 +42,7 @@ func (h *Handler) GetAuthFileModels(c *gin.Context) {
 	}
 
 	// Get models from registry
-	reg := registry.GetGlobalRegistry()
+	reg := manager.ModelDirectory()
 	models := reg.GetSelectableModelsForClient(authID)
 
 	result := make([]gin.H, 0, len(models))

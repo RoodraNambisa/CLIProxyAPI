@@ -8,7 +8,6 @@ import (
 	"github.com/gin-gonic/gin"
 	xaiauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/xai"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	runtimeexecutor "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
@@ -32,7 +31,7 @@ func (h *Handler) GetXAIOptions(c *gin.Context) {
 			name = auth.ID
 		}
 		models := []string{}
-		for _, model := range registry.GetGlobalRegistry().GetModelsForClient(auth.ID) {
+		for _, model := range manager.ModelDirectory().GetModelsForClient(auth.ID) {
 			if model != nil {
 				models = append(models, model.ID)
 			}

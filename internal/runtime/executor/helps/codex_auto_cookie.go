@@ -35,7 +35,7 @@ func automaticCookieStore(ctx context.Context, cfg *config.Config, a *auth.Auth)
 		return nil
 	}
 	c := StateCredential(a, "")
-	return codexcookie.Default.Acquire(c.ID, c.Owner)
+	return a.CodexState().Cookies.Acquire(c.ID, c.Owner)
 }
 
 func cookieHeaderPresent(headers http.Header) bool {

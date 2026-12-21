@@ -18,6 +18,7 @@ import (
 // One application owns the mutable headers and its diagnostic provenance.
 // Credential selections stay in the existing request-scoped retry cache.
 type managedStateRequest struct {
+	state               codexstate.Runtime
 	headers             http.Header
 	mode, source        string
 	targetRespectsState bool
@@ -42,10 +43,10 @@ func (r *managedStateRequest) applyAcquired(ctx context.Context, cfg *config.Con
 	c := StateCredential(a, model)
 	policy, _ := codexstate.DiagnosticPolicy(cfg.Codex.ManagedStateConfig(), c)
 	choice := core.RefreshCodexStateForRequest(ctx, "diagnostic:"+codexStateRequestKey(c), func(previous core.CodexStateChoice) bool {
-		return codexstate.Diagnostic.StateSelectionValid(c, previous.Value, previous.Version, previous.ExpiresAt, time.Now(), policy)
+		return r.state.Diagnostic.StateSelectionValid(c, previous.Value, previous.Version, previous.ExpiresAt, time.Now(), policy)
 	}, func() core.CodexStateChoice {
-		value, missing, version, eligible := codexstate.Diagnostic.PickVersionForPolicy(c, "", time.Now(), policy)
-		return core.CodexStateChoice{Value: value, Policy: missing, Version: version, Eligible: eligible, ExpiresAt: codexstate.Diagnostic.StateExpiry(c, version), Observation: stateObservationPolicy(policy)}
+		value, missing, version, eligible := r.state.Diagnostic.PickVersionForPolicy(c, "", time.Now(), policy)
+		return core.CodexStateChoice{Value: value, Policy: missing, Version: version, Eligible: eligible, ExpiresAt: r.state.Diagnostic.StateExpiry(c, version), Observation: stateObservationPolicy(policy)}
 	})
 	if !choice.Eligible || choice.Value == "" {
 		return errors.New("no valid manually acquired State is available for this credential and upstream model")
@@ -74,7 +75,7 @@ func (r *managedStateRequest) inScope(cfg *config.Config, a *auth.Auth, c codexs
 	}
 	// Fixed tests may request unregistered models. Opt-in State rules still
 	// apply to the matching credential/model without registering it for routing.
-	return r.mode == "managed" && codexstate.Default.HasManual(c) || r.targetRespectsState && StateTextModel(c.Model)
+	return r.mode == "managed" && r.state.Managed.HasManual(c) || r.targetRespectsState && StateTextModel(c.Model)
 }
 
 func managedStatePolicy(cfg *config.Config, c codexstate.Credential) config.CodexStateOverrideConfig {
@@ -100,9 +101,9 @@ func (r *managedStateRequest) applyCookie(ctx context.Context, cfg *config.Confi
 	}
 	codexstate.StripManagedCookies(headers)
 	choice := core.RefreshCodexStateForRequest(ctx, codexStateRequestKey(c), func(previous core.CodexStateChoice) bool {
-		return previous.Cookie != nil && previous.Cookie.URL == targetURL && codexstate.Default.CookieSelectionValid(c, *previous.Cookie, time.Now(), resolved)
+		return previous.Cookie != nil && previous.Cookie.URL == targetURL && r.state.Managed.CookieSelectionValid(c, *previous.Cookie, time.Now(), resolved)
 	}, func() core.CodexStateChoice {
-		selection, missing, eligible := codexstate.Default.PickCookie(c, targetURL, time.Now(), resolved)
+		selection, missing, eligible := r.state.Managed.PickCookie(c, targetURL, time.Now(), resolved)
 		return core.CodexStateChoice{Policy: missing, Eligible: eligible, Version: selection.Version, Cookie: &selection, Observation: stateObservationPolicy(resolved)}
 	})
 	if choice.Cookie != nil && choice.Cookie.Header != "" {
@@ -138,18 +139,18 @@ func (r *managedStateRequest) applyState(ctx context.Context, a *auth.Auth, c co
 	key := codexStateRequestKey(c)
 	// A retry may reuse its mutable header map. Remove a retired managed value
 	// before the missing-only mode considers it an explicit client value.
-	if previous, ok := core.CodexStateChoiceForRequest(ctx, key); ok && previous.Version != 0 && previous.Value != "" && headers.Get("X-Codex-Turn-State") == previous.Value && !codexstate.Default.StateSelectionValid(c, previous.Value, previous.Version, previous.ExpiresAt, time.Now(), resolved) {
+	if previous, ok := core.CodexStateChoiceForRequest(ctx, key); ok && previous.Version != 0 && previous.Value != "" && headers.Get("X-Codex-Turn-State") == previous.Value && !r.state.Managed.StateSelectionValid(c, previous.Value, previous.Version, previous.ExpiresAt, time.Now(), resolved) {
 		r.setState("")
 	}
 	choice := core.RefreshCodexStateForRequest(ctx, key, func(previous core.CodexStateChoice) bool {
-		return codexstate.Default.StateSelectionValid(c, previous.Value, previous.Version, previous.ExpiresAt, time.Now(), resolved)
+		return r.state.Managed.StateSelectionValid(c, previous.Value, previous.Version, previous.ExpiresAt, time.Now(), resolved)
 	}, func() core.CodexStateChoice {
 		clientState := headers.Get("X-Codex-Turn-State")
 		if r.mode == "managed" {
 			clientState = ""
 		}
-		value, policy, version, eligible := codexstate.Default.PickVersionForPolicy(c, clientState, time.Now(), resolved)
-		return core.CodexStateChoice{Value: value, Policy: policy, Version: version, Eligible: eligible, ExpiresAt: codexstate.Default.StateExpiry(c, version), Observation: stateObservationPolicy(resolved)}
+		value, policy, version, eligible := r.state.Managed.PickVersionForPolicy(c, clientState, time.Now(), resolved)
+		return core.CodexStateChoice{Value: value, Policy: policy, Version: version, Eligible: eligible, ExpiresAt: r.state.Managed.StateExpiry(c, version), Observation: stateObservationPolicy(resolved)}
 	})
 	state, policy, eligible := choice.Value, choice.Policy, choice.Eligible
 	if !eligible && r.targetRespectsState {

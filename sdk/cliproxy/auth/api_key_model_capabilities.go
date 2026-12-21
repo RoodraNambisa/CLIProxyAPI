@@ -46,6 +46,7 @@ func (s *apiKeyModelRoutingSnapshot) withCodexCatalog(catalog *registry.CodexAtt
 }
 
 type resolvedAPIKeyModelInfo struct {
+	fallback  *registry.ModelInfo
 	info      *registry.ModelInfo
 	xaiImages *config.XAIImageCapabilities
 }
@@ -122,7 +123,34 @@ func ResolvedCodexCatalogModel(req cliproxyexecutor.Request) *registry.ModelInfo
 	return bound.info
 }
 
-func attachResolvedAPIKeyModelInfo(models attemptCatalog, routing *apiKeyModelRoutingSnapshot, req cliproxyexecutor.Request, auth *Auth, routeModel, upstreamModel string) cliproxyexecutor.Request {
+// An isolated directory must not retry a missing lookup against a foreign
+// registry. An unknown model keeps the legacy user-defined behavior.
+type scopedModelBinding struct{ info *registry.ModelInfo }
+
+func (scope *modelScope) implicitModel(a *Auth, model string) *registry.ModelInfo {
+	if a == nil || scope == nil || !scope.isolated {
+		return nil
+	}
+	name := thinking.ParseSuffix(model).ModelName
+	if info := scope.directory.LookupModelInfo(name, a.Provider); info != nil {
+		return info
+	}
+	return &registry.ModelInfo{ID: name, UserDefined: true}
+}
+
+// ScopedModelInfo returns a read-only implicit capability snapshot. An
+// implicit model is not an explicit API-key declaration or modality override.
+func ScopedModelInfo(req cliproxyexecutor.Request) *registry.ModelInfo {
+	switch bound := req.Metadata[resolvedAPIKeyModelInfoMetadataKey].(type) {
+	case scopedModelBinding:
+		return bound.info
+	case resolvedAPIKeyModelInfo:
+		return bound.fallback
+	}
+	return nil
+}
+
+func attachResolvedAPIKeyModelInfo(scope *modelScope, routing *apiKeyModelRoutingSnapshot, req cliproxyexecutor.Request, auth *Auth, routeModel, upstreamModel string) cliproxyexecutor.Request {
 	info, ok := lookupAPIKeyModelCapability(routing, auth, routeModel, upstreamModel)
 	_, previouslyBound := req.Metadata[resolvedAPIKeyModelInfoMetadataKey]
 	compatAttempt := isOpenAICompatAPIKeyAuth(auth)
@@ -132,12 +160,16 @@ func attachResolvedAPIKeyModelInfo(models attemptCatalog, routing *apiKeyModelRo
 		if routing != nil {
 			snapshot = routing.codexCatalog
 		}
-		if snapshot == nil {
-			snapshot = captureCodexCatalog(models, auth)
+		if snapshot == nil && scope != nil {
+			snapshot = captureCodexCatalog(scope.directory, auth)
 		}
 		catalog = snapshot.Model(thinking.ParseSuffix(routeModel).ModelName, thinking.ParseSuffix(upstreamModel).ModelName)
 	}
-	if !ok && !previouslyBound && !compatAttempt && catalog == nil {
+	var fallback *registry.ModelInfo
+	if info == nil && catalog == nil {
+		fallback = scope.implicitModel(auth, upstreamModel)
+	}
+	if !ok && !previouslyBound && !compatAttempt && catalog == nil && fallback == nil {
 		return req
 	}
 	metadata := make(map[string]any, len(req.Metadata)+1)
@@ -157,7 +189,9 @@ func attachResolvedAPIKeyModelInfo(models attemptCatalog, routing *apiKeyModelRo
 				}
 			}
 		}
-		metadata[resolvedAPIKeyModelInfoMetadataKey] = resolvedAPIKeyModelInfo{info: info, xaiImages: images}
+		metadata[resolvedAPIKeyModelInfoMetadataKey] = resolvedAPIKeyModelInfo{info: info, xaiImages: images, fallback: fallback}
+	} else if fallback != nil {
+		metadata[resolvedAPIKeyModelInfoMetadataKey] = scopedModelBinding{info: fallback}
 	}
 	req.Metadata = metadata
 	return req

@@ -17,6 +17,35 @@ func TestUninitializedManagerDoesNotAdvertiseModels(t *testing.T) {
 	}
 }
 
+func TestPreviewRetiresForeignAttemptSnapshot(t *testing.T) {
+	const id, model = "preview-scope", "preview-alias"
+	raw := &Auth{ID: id, Provider: "claude", Status: StatusActive}
+	req := core.Request{Model: model}
+	for _, limit := range []int{16, 64} {
+		m := NewManagerWithIsolatedModels(nil, nil, nil)
+		m.ModelDirectory().RegisterClient(id, "claude", []*registry.ModelInfo{{ID: model, MaxCompletionTokens: limit}})
+		next, err := m.PreviewCredentialRequest(raw, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info := ScopedModelInfo(next); info == nil || info.MaxCompletionTokens != limit {
+			t.Fatalf("missing scoped limit %d", limit)
+		}
+		if _, bound := ResolvedModelInputModalities(next); bound {
+			t.Fatal("implicit catalog created an explicit modality rule")
+		}
+		req = next
+	}
+	shared := NewManager(nil, nil, nil)
+	cleared, err := shared.PreviewCredentialRequest(raw, req)
+	if err != nil || ScopedModelInfo(cleared) != nil {
+		t.Fatalf("retained private snapshot, err=%v", err)
+	}
+	if info := ScopedModelInfo(req); info == nil || info.MaxCompletionTokens != 64 {
+		t.Fatal("rewrote another request's metadata")
+	}
+}
+
 func TestManagerCatalogIsolation(t *testing.T) {
 	for _, local := range []string{"east-model", "west-model"} {
 		t.Run(local, func(t *testing.T) {
@@ -27,12 +56,12 @@ func TestManagerCatalogIsolation(t *testing.T) {
 			if local == foreign {
 				foreign = "east-model"
 			}
-			directory := registry.NewModelRegistry()
+			m := NewManagerWithIsolatedModels(nil, &RoundRobinSelector{}, nil)
+			directory := m.ModelDirectory()
 			directory.RegisterClient(id, "codex", []*registry.ModelInfo{{ID: local}, {ID: shared}})
 			directory.SetClientModelAvailability(func() registry.ClientModelAvailability {
 				return registry.ClientModelAvailability{id: {shared: {}}}
 			})
-			m := newManagerWithRegistry(nil, &RoundRobinSelector{}, nil, directory)
 			ctx := WithSkipPersist(t.Context())
 			a, err := m.Register(ctx, &Auth{ID: id, Provider: "codex", Status: StatusActive})
 			if err != nil {

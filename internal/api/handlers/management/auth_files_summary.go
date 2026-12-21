@@ -8,7 +8,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexstate"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementdiag"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -83,7 +82,7 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 	applyAuthCooldownStatus(entry, summarizeAuthCooldown(auth, now))
 	entry["proxy_route"] = h.authFileProxyRoute(auth, runtimeSummary)
 	if auth.ExecutionProvider() == "codex" {
-		entry["codex_state"] = gin.H{"enabled": h.currentConfig() != nil && h.currentConfig().Codex.StateOverride.Enabled, "models": codexstate.Default.Snapshots(auth.ID, now), "cookie": codexstate.Default.CookieSnapshot(auth.ID, now), "cookies": codexstate.Default.CookieSnapshots(auth.ID, now)}
+		entry["codex_state"] = gin.H{"enabled": h.currentConfig() != nil && h.currentConfig().Codex.StateOverride.Enabled, "models": auth.CodexState().Managed.Snapshots(auth.ID, now), "cookie": auth.CodexState().Managed.CookieSnapshot(auth.ID, now), "cookies": auth.CodexState().Managed.CookieSnapshots(auth.ID, now)}
 	}
 	if manager := h.coreAuthRuntimeManager(); manager != nil {
 		entry["request_limit"] = manager.AuthRequestLimitSummary(auth)

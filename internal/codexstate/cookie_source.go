@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 )
 
@@ -41,14 +40,14 @@ func cookiePoolKey(id, source string) string {
 // CookieAcquisition keeps scheduling and business policy on the triggering
 // model, while resolving the probe model's own acceptance rules independently.
 // Explicit source selection does not enable that model for business routing.
-func CookieAcquisition(cfg config.CodexStateOverrideConfig, c Credential, p config.CodexStateOverrideConfig) (Credential, config.CodexStateOverrideConfig) {
+func (m *Manager) CookieAcquisition(cfg config.CodexStateOverrideConfig, c Credential, p config.CodexStateOverrideConfig) (Credential, config.CodexStateOverrideConfig) {
 	if !p.CookieOnly() || p.CookieAcquisitionModel == "" {
 		return c, p
 	}
 	c.Route = p.CookieAcquisitionModel
 	c.Model = thinking.ParseSuffix(c.Route).ModelName
 	c.Aliases = []string{c.Route}
-	for _, model := range registry.GetGlobalRegistry().GetModelsForClient(c.ID) {
+	for _, model := range m.directory.GetModelsForClient(c.ID) {
 		if model != nil && thinking.ParseSuffix(model.ID).ModelName == c.Model {
 			if model.UpstreamID != "" {
 				c.Model = thinking.ParseSuffix(model.UpstreamID).ModelName

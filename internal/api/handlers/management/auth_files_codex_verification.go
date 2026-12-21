@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
@@ -78,7 +77,7 @@ func codexRecoveryModel(manager *coreauth.Manager, auth *coreauth.Auth, requeste
 		return ""
 	}
 	fallback := ""
-	for _, model := range registry.GetGlobalRegistry().GetModelsForClient(auth.ID) {
+	for _, model := range manager.ModelDirectory().GetModelsForClient(auth.ID) {
 		if model == nil || !codexTextModel(model.ID) || !manager.AuthSupportsRouteModel(auth, model.ID) {
 			continue
 		}

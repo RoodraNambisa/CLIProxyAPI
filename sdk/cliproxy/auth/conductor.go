@@ -11,6 +11,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -200,8 +201,7 @@ type hookState struct {
 
 // Manager orchestrates auth lifecycle, selection, execution, and persistence.
 type Manager struct {
-	models               modelQueries
-	modelStatus          modelUpdates
+	modelBindings
 	cooldowns            atomic.Pointer[cooldownFiles]
 	order                fillOrderState
 	admission            *admission.Controller
@@ -258,7 +258,14 @@ func NewManager(store Store, selector Selector, hook Hook) *Manager {
 	return newManagerWithRegistry(store, selector, hook, defaultModelRegistry())
 }
 
-func newManagerWithRegistry(store Store, selector Selector, hook Hook, models managerRegistry) *Manager {
+// NewManagerWithIsolatedModels creates a manager with an empty, private model
+// directory. Register models on its ModelDirectory instead of the global one.
+// Token storage, usage plugins and provider-specific settings are separate concerns.
+func NewManagerWithIsolatedModels(store Store, selector Selector, hook Hook) *Manager {
+	return newManagerWithRegistry(store, selector, hook, registry.NewModelRegistry())
+}
+
+func newManagerWithRegistry(store Store, selector Selector, hook Hook, models *ModelDirectory) *Manager {
 	if selector == nil {
 		selector = &RoundRobinSelector{}
 	}
@@ -266,8 +273,7 @@ func newManagerWithRegistry(store Store, selector Selector, hook Hook, models ma
 		hook = NoopHook{}
 	}
 	manager := &Manager{
-		models:        models,
-		modelStatus:   models,
+		modelBindings: bindModels(models),
 		store:         store,
 		executors:     make(map[string]ProviderExecutor),
 		selector:      selector,

@@ -6,8 +6,6 @@ import (
 	"strings"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexcookie"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
@@ -31,9 +29,9 @@ func (h authMaintenanceHook) handleAuthChange(ctx context.Context, auth *coreaut
 	if h.service.coreManager != nil {
 		if current, ok := h.service.coreManager.CurrentAuthInstallation(auth); ok {
 			if current.ExecutionProvider() == "codex" && current.Attributes["api_key"] == "" {
-				codexcookie.Default.IdentityChanged(current.ID, executorhelps.StateCredential(current, "").Owner)
+				current.CodexState().Cookies.IdentityChanged(current.ID, executorhelps.StateCredential(current, "").Owner)
 			} else {
-				codexcookie.Default.Forget(current.ID)
+				current.CodexState().Cookies.Forget(current.ID)
 			}
 		}
 	}
@@ -98,7 +96,7 @@ func (h authMaintenanceHook) handleAuthChange(ctx context.Context, auth *coreaut
 	}
 	provider := strings.ToLower(strings.TrimSpace(auth.Provider))
 	nativeChatGPTWeb := isNativeChatGPTWebAuth(auth)
-	registeredProvider := registry.GetGlobalRegistry().GetProviderForClient(auth.ID)
+	registeredProvider := h.service.modelDirectory().GetProviderForClient(auth.ID)
 	if nativeChatGPTWeb {
 		h.service.ensureExecutorsForAuth(auth)
 		if auth.Disabled || auth.Status == coreauth.StatusDisabled || !auth.LifecycleSelectable() ||
@@ -117,7 +115,7 @@ func (h authMaintenanceHook) handleAuthChange(ctx context.Context, auth *coreaut
 	}
 	if auth.Disabled || auth.Status == coreauth.StatusDisabled {
 		h.service.chatGPTWebModelCatalog.Delete(auth.ID)
-		GlobalModelRegistry().UnregisterClient(auth.ID)
+		h.service.modelDirectory().UnregisterClient(auth.ID)
 		if provider == "antigravity" {
 			h.service.antigravityModelCapabilities.Delete(auth.ID)
 		}
@@ -154,7 +152,7 @@ func (h authMaintenanceHook) handleAuthChange(ctx context.Context, auth *coreaut
 	} else {
 		antigravityProviderChanged = registeredProvider != "" && !strings.EqualFold(registeredProvider, provider)
 		if antigravityProviderChanged {
-			GlobalModelRegistry().UnregisterClient(auth.ID)
+			h.service.modelDirectory().UnregisterClient(auth.ID)
 		}
 		if registeredProvider == "" && h.service.coreManager != nil {
 			// Base routing must not wait for the background capability queue.

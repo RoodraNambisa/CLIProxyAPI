@@ -8,9 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexstate"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 )
 
 func (h *Handler) GetCodexState(c *gin.Context) {
@@ -19,15 +17,15 @@ func (h *Handler) GetCodexState(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "credential not found"})
 		return
 	}
-	manager := codexstate.Default
+	manager := a.CodexState().Managed
 	if c.Query("diagnostic") == "true" {
 		if !helps.StateCredentialAvailable(a) {
 			c.JSON(400, gin.H{"error": "manual State acquisition requires an enabled Codex OAuth credential"})
 			return
 		}
-		manager = codexstate.Diagnostic
+		manager = a.CodexState().Diagnostic
 	}
-	c.JSON(200, gin.H{"models": manager.Snapshots(a.ID, time.Now()), "cookie": manager.CookieSnapshot(a.ID, time.Now(), helps.ResolveStateModel(a.ID, c.Query("model"))), "cookies": manager.CookieSnapshots(a.ID, time.Now())})
+	c.JSON(200, gin.H{"models": manager.Snapshots(a.ID, time.Now()), "cookie": manager.CookieSnapshot(a.ID, time.Now(), helps.ResolveStateModel(a, c.Query("model"))), "cookies": manager.CookieSnapshots(a.ID, time.Now())})
 }
 
 func (h *Handler) CodexStateAction(c *gin.Context) {
@@ -62,25 +60,25 @@ func (h *Handler) CodexStateAction(c *gin.Context) {
 			c.JSON(400, gin.H{"error": "manual State acquisition requires an enabled Codex OAuth credential and the acquire action"})
 			return
 		}
-		model := helps.ResolveStateModel(a.ID, input.Model)
+		model := helps.ResolveStateModel(a, input.Model)
 		if !helps.StateTextModel(model) || len(model) > 256 || strings.ContainsAny(model, "\r\n\x00") {
 			c.JSON(400, gin.H{"error": "manual State acquisition requires a text model"})
 			return
 		}
-		for _, info := range registry.GetGlobalRegistry().GetModelsForClient(a.ID) {
-			if info != nil && helps.ResolveStateModel(a.ID, info.ID) == model && len(info.SupportedOutputModalities) > 0 && !slices.ContainsFunc(info.SupportedOutputModalities, func(value string) bool { return strings.EqualFold(value, "text") }) {
+		for _, info := range a.ModelCatalog().GetModelsForClient(a.ID) {
+			if info != nil && helps.ResolveStateModel(a, info.ID) == model && len(info.SupportedOutputModalities) > 0 && !slices.ContainsFunc(info.SupportedOutputModalities, func(value string) bool { return strings.EqualFold(value, "text") }) {
 				c.JSON(400, gin.H{"error": "manual State acquisition requires a text model"})
 				return
 			}
 		}
 		credential := helps.StateCredential(a, model)
 		credential.Route = strings.TrimSpace(input.Model)
-		matched, previous := codexstate.Diagnostic.QueueManualStrategy(credential, input.Strategy)
+		matched, previous := a.CodexState().Diagnostic.QueueManualStrategy(credential, input.Strategy)
 		if !matched {
 			c.JSON(409, gin.H{"error": "State runtime is not ready or the manual model limit was reached"})
 			return
 		}
-		c.JSON(200, gin.H{"diagnostic": true, "model": model, "previous_acquired": previous, "models": codexstate.Diagnostic.Snapshots(a.ID, time.Now()), "cookie": codexstate.Diagnostic.CookieSnapshot(a.ID, time.Now(), model), "cookies": codexstate.Diagnostic.CookieSnapshots(a.ID, time.Now())})
+		c.JSON(200, gin.H{"diagnostic": true, "model": model, "previous_acquired": previous, "models": a.CodexState().Diagnostic.Snapshots(a.ID, time.Now()), "cookie": a.CodexState().Diagnostic.CookieSnapshot(a.ID, time.Now(), model), "cookies": a.CodexState().Diagnostic.CookieSnapshots(a.ID, time.Now())})
 		return
 	}
 	if !helps.ManagedStateCredentialEligible(cfg, a) {
@@ -88,7 +86,7 @@ func (h *Handler) CodexStateAction(c *gin.Context) {
 		return
 	}
 	if input.Strategy == "cookie-only" {
-		model := helps.ResolveStateModel(a.ID, input.Model)
+		model := helps.ResolveStateModel(a, input.Model)
 		if input.Model == "" {
 			model = ""
 		}
@@ -96,17 +94,17 @@ func (h *Handler) CodexStateAction(c *gin.Context) {
 		if input.CookiePool != nil {
 			pools = append(pools, *input.CookiePool)
 		}
-		matched, previous := codexstate.Default.CookieAction(a.ID, model, input.Action, pools...)
+		matched, previous := a.CodexState().Managed.CookieAction(a.ID, model, input.Action, pools...)
 		if !matched {
 			c.JSON(409, gin.H{"error": "Cookie runtime is not ready or model is outside scope"})
 			return
 		}
-		c.JSON(200, gin.H{"strategy": "cookie-only", "previous_acquired": previous, "models": codexstate.Default.Snapshots(a.ID, time.Now()), "cookie": codexstate.Default.CookieSnapshot(a.ID, time.Now(), model), "cookies": codexstate.Default.CookieSnapshots(a.ID, time.Now())})
+		c.JSON(200, gin.H{"strategy": "cookie-only", "previous_acquired": previous, "models": a.CodexState().Managed.Snapshots(a.ID, time.Now()), "cookie": a.CodexState().Managed.CookieSnapshot(a.ID, time.Now(), model), "cookies": a.CodexState().Managed.CookieSnapshots(a.ID, time.Now())})
 		return
 	}
 	allowed := helps.ManagedStateModels(cfg, a)
 	// Explicit card actions also include diagnostic pairs already visible there.
-	for _, snapshot := range codexstate.Default.Snapshots(a.ID, time.Now()) {
+	for _, snapshot := range a.CodexState().Managed.Snapshots(a.ID, time.Now()) {
 		if !snapshot.ManualOnly || !helps.ManagedStatePairAllowed(cfg, helps.StateCredential(a, snapshot.Model)) {
 			continue
 		}
@@ -124,9 +122,8 @@ func (h *Handler) CodexStateAction(c *gin.Context) {
 	input.Model = strings.TrimSpace(input.Model)
 	resolvedModel := ""
 	if input.Model != "" {
-		resolvedModel = resolveManagedStateActionModel(a.ID, input.Model, allowed)
-		if resolvedModel == "" {
-			resolvedModel = helps.ResolveStateModel(a.ID, input.Model)
+		resolvedModel = helps.ResolveStateModel(a, input.Model)
+		if !slices.ContainsFunc(allowed, func(candidate codexstate.Credential) bool { return candidate.Model == resolvedModel }) {
 			if !helps.StateTextModel(resolvedModel) || len(resolvedModel) > 256 || strings.ContainsAny(resolvedModel, "\r\n\x00") || !helps.ManagedStatePairAllowed(cfg, helps.StateCredential(a, resolvedModel)) {
 				c.JSON(400, gin.H{"error": "model is outside the configured State model scope"})
 				return
@@ -136,15 +133,15 @@ func (h *Handler) CodexStateAction(c *gin.Context) {
 			var matched bool
 			var previous uint64
 			if input.Action == "acquire" {
-				matched, previous = codexstate.Default.QueueManual(credential)
-			} else if codexstate.Default.HasManual(credential) {
-				matched, previous = codexstate.Default.ActionWithBaseline(a.ID, resolvedModel, input.Action)
+				matched, previous = a.CodexState().Managed.QueueManual(credential)
+			} else if a.CodexState().Managed.HasManual(credential) {
+				matched, previous = a.CodexState().Managed.ActionWithBaseline(a.ID, resolvedModel, input.Action)
 			}
 			if !matched {
 				c.JSON(409, gin.H{"error": "State runtime is not ready or the manual model limit was reached"})
 				return
 			}
-			c.JSON(200, gin.H{"model": resolvedModel, "previous_acquired": previous, "models": codexstate.Default.Snapshots(a.ID, time.Now())})
+			c.JSON(200, gin.H{"model": resolvedModel, "previous_acquired": previous, "models": a.CodexState().Managed.Snapshots(a.ID, time.Now())})
 			return
 		}
 	}
@@ -152,7 +149,7 @@ func (h *Handler) CodexStateAction(c *gin.Context) {
 	matched := false
 	for _, candidate := range allowed {
 		if resolvedModel == "" || candidate.Model == resolvedModel {
-			acted, baseline := codexstate.Default.ActionWithBaseline(a.ID, candidate.Model, input.Action)
+			acted, baseline := a.CodexState().Managed.ActionWithBaseline(a.ID, candidate.Model, input.Action)
 			matched = acted || matched
 			previousAcquired += baseline
 		}
@@ -161,24 +158,5 @@ func (h *Handler) CodexStateAction(c *gin.Context) {
 		c.JSON(409, gin.H{"error": "state runtime is not ready or model is outside scope"})
 		return
 	}
-	c.JSON(200, gin.H{"model": resolvedModel, "previous_acquired": previousAcquired, "models": codexstate.Default.Snapshots(a.ID, time.Now())})
-}
-
-// Resolve aliases against the registered catalog before checking the current scope.
-func resolveManagedStateActionModel(authID, requested string, allowed []codexstate.Credential) string {
-	upstream := thinking.ParseSuffix(requested).ModelName
-	for _, info := range registry.GetGlobalRegistry().GetModelsForClient(authID) {
-		if info != nil && thinking.ParseSuffix(info.ID).ModelName == upstream {
-			if info.UpstreamID != "" {
-				upstream = thinking.ParseSuffix(info.UpstreamID).ModelName
-			}
-			break
-		}
-	}
-	for _, candidate := range allowed {
-		if candidate.Model == upstream {
-			return upstream
-		}
-	}
-	return ""
+	c.JSON(200, gin.H{"model": resolvedModel, "previous_acquired": previousAcquired, "models": a.CodexState().Managed.Snapshots(a.ID, time.Now())})
 }

@@ -369,7 +369,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 		updatedClone.instanceState = current.instanceState
 	} else {
 		updatedClone.instanceID = uuid.NewString()
-		updatedClone.instanceState = &authInstanceState{imageCatalog: m.models}
+		updatedClone.instanceState = &authInstanceState{scope: m.scope}
 		updatedClone.bindExecutorOwner(m.executors[executorKeyFromAuth(updatedClone)])
 	}
 	if credentialChanged {

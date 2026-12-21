@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -70,7 +69,7 @@ func (s *Service) syncAuthModels(ctx context.Context, authID string) {
 		}
 		s.antigravityModelCapabilities.Delete(authID)
 		s.chatGPTWebModelCatalog.Delete(authID)
-		GlobalModelRegistry().UnregisterClient(authID)
+		s.modelDirectory().UnregisterClient(authID)
 		unlockTransition()
 		return
 	}
@@ -120,7 +119,7 @@ func (s *Service) syncAuthModels(ctx context.Context, authID string) {
 	}
 	s.chatGPTWebModelCatalog.Delete(authID)
 	preserveTransientState := provider != "antigravity" &&
-		registry.GetGlobalRegistry().GetProviderForClient(current.ID) != "" &&
+		s.modelDirectory().GetProviderForClient(current.ID) != "" &&
 		authHasTransientState(current)
 	if preserveTransientState {
 		s.registerModelsForAuthPreservingState(current)
@@ -227,7 +226,7 @@ func (s *Service) handleManagementAuthStatusChange(ctx context.Context, auth *co
 		s.antigravityModelCapabilities.Delete(auth.ID)
 		if isNativeChatGPTWebAuth(auth) {
 			s.chatGPTWebModelCatalog.Delete(auth.ID)
-			GlobalModelRegistry().UnregisterClient(auth.ID)
+			s.modelDirectory().UnregisterClient(auth.ID)
 			if s.coreManager != nil {
 				s.coreManager.RefreshSchedulerEntry(auth.ID)
 			}

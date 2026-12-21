@@ -231,7 +231,7 @@ func chatGPTWebRegisteredImageModel(auth *coreauth.Auth, model string) bool {
 	if strings.EqualFold(model, chatgptwebauth.ImageModel) {
 		return true
 	}
-	for _, info := range registry.GetGlobalRegistry().GetModelsForClient(auth.ID) {
+	for _, info := range auth.ModelCatalog().GetModelsForClient(auth.ID) {
 		if info != nil &&
 			info.Type == registry.OpenAIImageModelType &&
 			strings.EqualFold(strings.TrimSpace(info.ID), model) {

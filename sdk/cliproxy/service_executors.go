@@ -160,14 +160,14 @@ func (s *Service) registerResolvedModelsForAuthWithState(a *coreauth.Auth, provi
 		return
 	}
 	if len(models) == 0 {
-		GlobalModelRegistry().UnregisterClient(a.ID)
+		s.modelDirectory().UnregisterClient(a.ID)
 		return
 	}
 	if preserveTransientState {
-		registry.GetGlobalRegistry().RegisterClientPreservingState(a.ID, providerKey, models)
+		s.modelDirectory().RegisterClientPreservingState(a.ID, providerKey, models)
 		return
 	}
-	GlobalModelRegistry().RegisterClient(a.ID, providerKey, models)
+	s.modelDirectory().RegisterClient(a.ID, providerKey, models)
 }
 
 // rebindExecutors refreshes provider executors so they observe the latest configuration.

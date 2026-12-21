@@ -78,7 +78,7 @@ func (m *Manager) ProbeCredential(ctx context.Context, expected *Auth, executor 
 	}
 	requested := req.Model
 	req.Model = models[0]
-	req = attachResolvedAPIKeyModelInfo(m.models, routing, req, auth, requested, req.Model)
+	req = attachResolvedAPIKeyModelInfo(m.scope, routing, req, auth, requested, req.Model)
 	opts = withSelectedAuthInstanceMetadata(opts, auth)
 	if opts.Metadata != nil {
 		opts.Metadata[core.SelectedAuthMetadataKey] = auth.ID
@@ -109,5 +109,5 @@ func (m *Manager) PreviewCredentialRequest(auth *Auth, req core.Request) (core.R
 	}
 	requested := req.Model
 	req.Model = models[0]
-	return attachResolvedAPIKeyModelInfo(m.models, routing, req, auth, requested, req.Model), nil
+	return attachResolvedAPIKeyModelInfo(m.scope, routing, req, auth, requested, req.Model), nil
 }

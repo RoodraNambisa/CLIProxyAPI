@@ -1,6 +1,9 @@
 package cliproxy
 
-import "github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+import (
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+)
 
 // ModelInfo re-exports the registry model info structure.
 type ModelInfo = registry.ModelInfo
@@ -17,6 +20,14 @@ type ModelRegistry interface {
 	ClientSupportsModel(clientID, modelID string) bool
 	GetAvailableModels(handlerType string) []map[string]any
 	GetAvailableModelsByProvider(provider string) []*ModelInfo
+}
+
+// Bind registration, filtering and removal to the manager used for selection.
+func (s *Service) modelDirectory() *coreauth.ModelDirectory {
+	if s == nil {
+		return registry.GetGlobalRegistry()
+	}
+	return s.coreManager.ModelDirectory()
 }
 
 // GlobalModelRegistry returns the shared registry instance.

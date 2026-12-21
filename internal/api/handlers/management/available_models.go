@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
 // GetAvailableModels exposes the live registry through management auth. A
@@ -17,7 +16,7 @@ func (h *Handler) GetAvailableModels(c *gin.Context) {
 		c.Status(http.StatusNotFound)
 		return
 	}
-	models := registry.GetGlobalRegistry().GetAvailableModels("openai")
+	models := h.coreAuthRuntimeManager().ModelDirectory().GetAvailableModels("openai")
 	ids := make([]string, 0, len(models))
 	for _, m := range models {
 		if id, ok := m["id"].(string); ok && strings.TrimSpace(id) != "" {

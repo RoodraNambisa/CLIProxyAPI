@@ -9,7 +9,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexstate"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	auth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -95,7 +94,7 @@ func (h *Handler) getCodexStateOptions(c *gin.Context, guard bool) {
 		for _, model := range helps.ManagedStateModels(policy, a) {
 			allowed[model.Model] = true
 		}
-		for _, info := range registry.GetGlobalRegistry().GetModelsForClient(a.ID) {
+		for _, info := range manager.ModelDirectory().GetModelsForClient(a.ID) {
 			if info == nil {
 				continue
 			}

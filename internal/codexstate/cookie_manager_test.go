@@ -34,7 +34,7 @@ func installCookie(m *Manager, c Credential, r Result, now time.Time) {
 	g := m.cookies[pool]
 	g.work.Model = c.Model
 	g.work.credential = c
-	g.acquireCredential, g.acquirePolicy = CookieAcquisition(m.cfg, c, g.work.policy)
+	g.acquireCredential, g.acquirePolicy = m.CookieAcquisition(m.cfg, c, g.work.policy)
 	m.running++
 	g.work.busy = true
 	m.finishCookie(pool, g, g.work, nil, r, nil, now)

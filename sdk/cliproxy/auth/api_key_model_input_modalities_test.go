@@ -22,7 +22,7 @@ func TestModelInputModalitiesAttemptMatchesExactModelAndDoesNotInheritCatalog(t 
 	}{
 		{"kimi-k2", nil}, {"gpt-5.5", []string{"text"}}, {"gpt-5.5(high)", []string{"text", "image"}}, {"gpt-5.5(low)", []string{"text"}}, {"unknown", nil},
 	} {
-		bound := attachResolvedAPIKeyModelInfo(defaultModelRegistry(), routing, core.Request{Model: tc.upstream}, auth, "tenant/shared", tc.upstream)
+		bound := attachResolvedAPIKeyModelInfo(bindModels(defaultModelRegistry()).scope, routing, core.Request{Model: tc.upstream}, auth, "tenant/shared", tc.upstream)
 		got, known := ResolvedModelInputModalities(bound)
 		if !known || !reflect.DeepEqual(got, tc.want) {
 			t.Fatalf("upstream %s has modalities %v, known=%t", tc.upstream, got, known)
@@ -40,7 +40,7 @@ func TestModelInputModalitiesAttemptMatchesExactModelAndDoesNotInheritCatalog(t 
 		if retained, _ := ResolvedModelInputModalities(bound); !reflect.DeepEqual(retained, tc.want) {
 			t.Fatal("a config edit changed an already selected attempt")
 		}
-		cleared := attachResolvedAPIKeyModelInfo(defaultModelRegistry(), routing, bound, nil, "shared", tc.upstream)
+		cleared := attachResolvedAPIKeyModelInfo(bindModels(defaultModelRegistry()).scope, routing, bound, nil, "shared", tc.upstream)
 		if _, known := ResolvedModelInputModalities(cleared); known {
 			t.Fatal("a new unrelated attempt inherited the previous model declaration")
 		}

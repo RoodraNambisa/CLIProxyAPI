@@ -315,7 +315,7 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 		m.beginAuthInstanceCleanupLocked(id)
 		replaced = current.Clone()
 		candidate.instanceID = uuid.NewString()
-		candidate.instanceState = &authInstanceState{imageCatalog: m.models}
+		candidate.instanceState = &authInstanceState{scope: m.scope}
 		candidate.instanceState.bindExecutorOwner(m.executors[executorKeyFromAuth(candidate)])
 		candidate.requestRefreshFamilyID = uuid.NewString()
 	} else {

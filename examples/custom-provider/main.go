@@ -191,7 +191,7 @@ func main() {
 			models := []*cliproxy.ModelInfo{{ID: "myprov-pro-1", Object: "model", Type: providerKey, DisplayName: "MyProv Pro 1"}}
 			for _, a := range core.List() {
 				if strings.EqualFold(a.Provider, providerKey) {
-					cliproxy.GlobalModelRegistry().RegisterClient(a.ID, providerKey, models)
+					core.ModelDirectory().RegisterClient(a.ID, providerKey, models)
 				}
 			}
 		},

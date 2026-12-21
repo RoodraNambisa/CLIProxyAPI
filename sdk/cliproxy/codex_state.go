@@ -11,11 +11,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexcookie"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexstate"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementdiag"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -41,13 +39,8 @@ func (s *Service) startCodexState(ctx context.Context) {
 func (s *Service) runCodexState(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	defer func() {
-		codexcookie.Default.Sync(false, nil)
-		codexstate.Default.Sync(internalconfig.CodexStateOverrideConfig{}, nil)
-		codexstate.Diagnostic.Sync(internalconfig.CodexStateOverrideConfig{}, nil)
-		codexstate.Default.Wait()
-		codexstate.Diagnostic.Wait()
-	}()
+	state := s.coreManager.CodexState()
+	defer state.Stop()
 	for {
 		s.cfgMu.RLock()
 		s.syncCodexState(s.cfg)
@@ -56,8 +49,8 @@ func (s *Service) runCodexState(ctx context.Context) {
 			capacity = s.cfg.Codex.StateOverride.Resolved().Concurrency
 		}
 		s.cfgMu.RUnlock()
-		codexstate.Diagnostic.TickWithCapacity(ctx, time.Now(), s.acquireCodexState, capacity-codexstate.Default.Running())
-		codexstate.Default.TickWithCapacity(ctx, time.Now(), s.acquireCodexState, capacity-codexstate.Diagnostic.Running())
+		state.Diagnostic.TickWithCapacity(ctx, time.Now(), s.acquireCodexState, capacity-state.Managed.Running())
+		state.Managed.TickWithCapacity(ctx, time.Now(), s.acquireCodexState, capacity-state.Diagnostic.Running())
 		select {
 		case <-ctx.Done():
 			return
@@ -70,6 +63,7 @@ func (s *Service) syncCodexState(cfg *internalconfig.Config) {
 	if cfg == nil || s.coreManager == nil {
 		return
 	}
+	state := s.coreManager.CodexState()
 	owners := map[string]string{}
 	var credentials []codexstate.Credential
 	var manualScopes []codexstate.Credential
@@ -88,12 +82,12 @@ func (s *Service) syncCodexState(cfg *internalconfig.Config) {
 			}
 		}
 	}
-	codexcookie.Default.Sync(cfg.Codex.AutoCookie, owners)
-	codexstate.Default.Sync(cfg.Codex.ManagedStateConfig(), credentials, manualScopes...)
-	codexstate.Diagnostic.Sync(cfg.Codex.ManagedStateConfig(), nil, diagnosticScopes...)
+	state.Cookies.Sync(cfg.Codex.AutoCookie, owners)
+	state.Managed.Sync(cfg.Codex.ManagedStateConfig(), credentials, manualScopes...)
+	state.Diagnostic.Sync(cfg.Codex.ManagedStateConfig(), nil, diagnosticScopes...)
 	if cfg.Codex.AutoCookie {
-		codexstate.Default.DiscardCookieOnly()
-		codexstate.Diagnostic.DiscardCookieOnly()
+		state.Managed.DiscardCookieOnly()
+		state.Diagnostic.DiscardCookieOnly()
 	}
 }
 
@@ -126,7 +120,7 @@ func (s *Service) acquireCodexState(ctx context.Context, credential codexstate.C
 			result.FailureReason = "cookie_acquisition_requires_text_model"
 			return result, fmt.Errorf("Cookie acquisition requires a text model")
 		}
-		for _, info := range registry.GetGlobalRegistry().GetModelsForClient(a.ID) {
+		for _, info := range s.modelDirectory().GetModelsForClient(a.ID) {
 			if info != nil && (info.ID == credential.Route || info.ID == credential.Model || info.UpstreamID == credential.Model) && len(info.SupportedOutputModalities) > 0 && !slices.ContainsFunc(info.SupportedOutputModalities, func(value string) bool { return strings.EqualFold(value, "text") }) {
 				result.FailureReason = "cookie_acquisition_requires_text_model"
 				return result, fmt.Errorf("Cookie acquisition requires a text model")

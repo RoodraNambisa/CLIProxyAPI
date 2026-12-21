@@ -96,6 +96,7 @@ type entry struct {
 	cancel               context.CancelFunc
 }
 type Manager struct {
+	directory        *registry.ModelRegistry
 	mu               sync.Mutex
 	diagnostic       bool
 	wg               sync.WaitGroup
@@ -110,7 +111,12 @@ type Manager struct {
 
 var Default = New()
 
-func New() *Manager           { return &Manager{entries: make(map[string]*entry)} }
+func New() *Manager { return newManager(registry.GetGlobalRegistry()) }
+
+func newManager(directory *registry.ModelRegistry) *Manager {
+	return &Manager{directory: directory, entries: make(map[string]*entry)}
+}
+
 func key(c Credential) string { return c.ID + "\x00" + c.Owner + "\x00" + c.Model }
 
 // Sync retires removed/replaced credentials and cancels obsolete acquisition tasks.

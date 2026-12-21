@@ -59,12 +59,12 @@ func applyCookieDiagnostic(ctx context.Context, cfg *config.Config, a *auth.Auth
 	c := StateCredential(a, model)
 	var selected codexstate.CookieSelection
 	if d.mode == "candidate" {
-		selected = codexstate.Default.CookieCandidate(c, target, time.Now(), p)
+		selected = a.CodexState().Managed.CookieCandidate(c, target, time.Now(), p)
 		if selected.Header == "" {
-			selected, _, _ = codexstate.Diagnostic.PickCookie(c, target, time.Now(), p)
+			selected, _, _ = a.CodexState().Diagnostic.PickCookie(c, target, time.Now(), p)
 		}
 	} else {
-		selected, _, _ = codexstate.Default.PickCookie(c, target, time.Now(), p)
+		selected, _, _ = a.CodexState().Managed.PickCookie(c, target, time.Now(), p)
 	}
 	if d.observe != nil {
 		d.observe(d.mode, selected)

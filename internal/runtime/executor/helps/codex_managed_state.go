@@ -10,7 +10,6 @@ import (
 	codexauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexstate"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 	auth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -75,7 +74,7 @@ func StateCredential(a *auth.Auth, model string) codexstate.Credential {
 	}
 	c := codexstate.Credential{ID: a.ID, Name: a.FileName, Owner: owner, Instance: a.RuntimeInstanceID(), Model: thinking.ParseSuffix(model).ModelName, Plan: config.NormalizeCodexStatePlanType(plan), ShortID: a.Index, Priority: StateCredentialPriority(a)}
 	if c.Model != "" {
-		for _, info := range registry.GetGlobalRegistry().GetModelsForClient(a.ID) {
+		for _, info := range a.ModelCatalog().GetModelsForClient(a.ID) {
 			if info == nil {
 				continue
 			}
@@ -125,7 +124,7 @@ func ManagedStateModels(cfg *config.Config, a *auth.Auth) []codexstate.Credentia
 	c := cfg.Codex.StateOverride
 	result := []codexstate.Credential{}
 	seen := map[string]bool{}
-	for _, info := range registry.GetGlobalRegistry().GetModelsForClient(a.ID) {
+	for _, info := range a.ModelCatalog().GetModelsForClient(a.ID) {
 		if info == nil {
 			continue
 		}
@@ -231,7 +230,7 @@ func ApplyManagedState(ctx context.Context, cfg *config.Config, a *auth.Auth, mo
 	if diagnostic == nil && sdkaccess.CredentialTargetAuthID(ctx) != "" && !targetRespectsState {
 		diagnostic = &codexStateDiagnostic{mode: "auto"}
 	}
-	request := managedStateRequest{headers: headers, source: "none", targetRespectsState: targetRespectsState}
+	request := managedStateRequest{state: a.CodexState(), headers: headers, source: "none", targetRespectsState: targetRespectsState}
 	if headers.Get("X-Codex-Turn-State") != "" {
 		request.source = "configured"
 	}
@@ -295,10 +294,10 @@ func ApplyManagedState(ctx context.Context, cfg *config.Config, a *auth.Auth, mo
 // ObserveManagedStateCompletion counts only requests that actually sent a managed value.
 func ObserveManagedStateCompletion(ctx context.Context, a *auth.Auth, model string, headers http.Header) {
 	if !IsStateProbe(ctx) && headers.Get("X-Codex-Turn-State") != "" {
-		manager := codexstate.Default
+		manager := a.CodexState().Managed
 		if ctx != nil {
 			if diagnostic, _ := ctx.Value(codexStateDiagnosticKey{}).(*codexStateDiagnostic); diagnostic != nil && diagnostic.mode == "acquired" {
-				manager = codexstate.Diagnostic
+				manager = a.CodexState().Diagnostic
 			}
 		}
 		manager.Complete(StateCredential(a, model), headers.Get("X-Codex-Turn-State"))
@@ -310,9 +309,14 @@ func ManagedStatePairAllowed(cfg *config.Config, c codexstate.Credential) bool {
 	_, _, ok := cfg.Codex.ManagedStateConfig().PolicyFor(c.Scope())
 	return ok
 }
-func ResolveStateModel(authID, requested string) string {
+
+// ResolveStateModel maps a route against the original credential's catalog.
+func ResolveStateModel(a *auth.Auth, requested string) string {
 	model := thinking.ParseSuffix(strings.TrimSpace(requested)).ModelName
-	for _, info := range registry.GetGlobalRegistry().GetModelsForClient(authID) {
+	if a == nil {
+		return model
+	}
+	for _, info := range a.ModelCatalog().GetModelsForClient(a.ID) {
 		if info != nil && thinking.ParseSuffix(info.ID).ModelName == model {
 			if info.UpstreamID != "" {
 				return thinking.ParseSuffix(info.UpstreamID).ModelName

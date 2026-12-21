@@ -4,7 +4,6 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -27,7 +26,7 @@ func applyProviderCredentialSummary(entry gin.H, a *coreauth.Auth) {
 	}
 	entry["config_ref"] = ref
 	count, _ := strconv.Atoi(a.Attributes["config_models_count"])
-	if registered, ok := registry.GetGlobalRegistry().ClientModelCount(a.ID); ok {
+	if registered, ok := a.ModelCatalog().ClientModelCount(a.ID); ok {
 		count = registered
 	}
 	entry["models_count"] = count

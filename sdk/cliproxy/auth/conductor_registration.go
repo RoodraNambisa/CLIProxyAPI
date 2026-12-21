@@ -173,7 +173,7 @@ func (m *Manager) register(ctx context.Context, auth *Auth, requireAbsent bool) 
 		instanceID = uuid.NewString()
 	}
 	if instanceState == nil {
-		instanceState = &authInstanceState{imageCatalog: m.models}
+		instanceState = &authInstanceState{scope: m.scope}
 		instanceState.bindExecutorOwner(m.executors[executorKeyFromAuth(auth)])
 	}
 	auth.EnsureIndex()
@@ -412,7 +412,7 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
 		instanceID = uuid.NewString()
 	}
 	if instanceState == nil {
-		instanceState = &authInstanceState{imageCatalog: m.models}
+		instanceState = &authInstanceState{scope: m.scope}
 		instanceState.bindExecutorOwner(m.executors[executorKeyFromAuth(auth)])
 	}
 	auth.EnsureIndex()

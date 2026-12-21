@@ -227,7 +227,7 @@ func ChatGPTWebImageModelIDs(auth *Auth) []string {
 	if auth == nil {
 		return chatGPTWebImageModelIDs(nil)
 	}
-	return chatGPTWebImageModelIDs(imageCatalogFor(auth).GetModelsForClient(auth.ID))
+	return chatGPTWebImageModelIDs(auth.ModelCatalog().GetModelsForClient(auth.ID))
 }
 
 func chatGPTWebImageModelIDs(registeredModels []*registry.ModelInfo) []string {

@@ -57,9 +57,9 @@ func ManagedStateUse(ctx context.Context, a *auth.Auth, model string, headers ht
 		return CodexManagedStateUse{}
 	}
 	c := StateCredential(a, model)
-	manager, requestKey := codexstate.Default, codexStateRequestKey(c)
+	manager, requestKey := a.CodexState().Managed, codexStateRequestKey(c)
 	if diagnostic, _ := ctx.Value(codexStateDiagnosticKey{}).(*codexStateDiagnostic); diagnostic != nil && diagnostic.mode == "acquired" {
-		manager, requestKey = codexstate.Diagnostic, "diagnostic:"+requestKey
+		manager, requestKey = a.CodexState().Diagnostic, "diagnostic:"+requestKey
 	}
 	choice, ok := core.CodexStateChoiceForRequest(ctx, requestKey)
 	if !ok || choice.Version == 0 {

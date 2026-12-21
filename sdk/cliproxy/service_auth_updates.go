@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexcookie"
 	executorhelps "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/wsrelay"
@@ -419,7 +418,7 @@ func (s *Service) applyCoreAuthAddOrUpdate(ctx context.Context, auth *coreauth.A
 		log.Errorf("failed to %s auth %s: %v", op, auth.ID, err)
 		current, ok := s.coreManager.GetByID(auth.ID)
 		if !ok || current.Disabled {
-			GlobalModelRegistry().UnregisterClient(auth.ID)
+			s.modelDirectory().UnregisterClient(auth.ID)
 			return
 		}
 		auth = current
@@ -507,7 +506,7 @@ func (s *Service) deleteCoreAuth(ctx context.Context, id string) error {
 		log.Errorf("failed to delete auth %s: %v", id, errDelete)
 		return errDelete
 	}
-	codexcookie.Default.Forget(id)
+	s.coreManager.CodexState().Cookies.Forget(id)
 	s.modelSync.cancelIfEpoch(id, modelSyncEpoch)
 	executorhelps.CloseProxyTransportCachesForAuth(id)
 	s.antigravityModelCapabilities.Delete(id)
@@ -589,7 +588,7 @@ func (s *Service) applyCoreAuthRemovalWithReason(ctx context.Context, id string,
 	executorhelps.CloseProxyTransportCachesForAuth(id)
 	s.antigravityModelCapabilities.Delete(id)
 	s.chatGPTWebModelCatalog.Delete(id)
-	GlobalModelRegistry().UnregisterClient(id)
+	s.modelDirectory().UnregisterClient(id)
 	if strings.EqualFold(strings.TrimSpace(existing.Provider), "codex") {
 		s.ensureExecutorsForAuth(existing)
 	}
