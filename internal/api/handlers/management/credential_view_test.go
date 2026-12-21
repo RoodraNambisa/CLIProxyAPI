@@ -33,6 +33,17 @@ func TestCredentialViewDoesNotReusePeerProxyCheck(t *testing.T) {
 	}
 }
 
+func TestCredentialRouteTracksOnlyInheritedEnvironment(t *testing.T) {
+	var checks authFileProxyChecks
+	t.Setenv("NO_PROXY", "first.example.invalid")
+	explicit := checks.routeID(false, "fixture", "direct")
+	inherited := checks.routeID(true, "fixture", "inherit")
+	t.Setenv("NO_PROXY", "second.example.invalid")
+	if checks.routeID(false, "fixture", "direct") != explicit || checks.routeID(true, "fixture", "inherit") == inherited {
+		t.Error("environment change invalidated the wrong route")
+	}
+}
+
 func TestCredentialViewReleasesResultsOnReplacement(t *testing.T) {
 	h, manager, register := editFixture(t)
 	defer h.Shutdown(t.Context())

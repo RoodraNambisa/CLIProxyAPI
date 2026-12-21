@@ -32,19 +32,40 @@ type authFileProxyRoute struct {
 }
 
 type authFileProxyChecks struct {
-	mu      sync.Mutex
-	salt    string
-	results map[string]authFileProxyRoute
+	mu       sync.Mutex
+	saltOnce sync.Once
+	salt     []byte
+	results  map[string]authFileProxyRoute
 }
 
-func (checks *authFileProxyChecks) routeID(identity string) string {
-	checks.mu.Lock()
-	defer checks.mu.Unlock()
-	if checks.salt == "" {
-		checks.salt = rand.Text()
+// Encode the route once, even when all environment overrides are inherited.
+// Keep proxy data transient and never serialize concurrent readers on the cache.
+func (checks *authFileProxyChecks) routeID(inherit bool, fields ...string) string {
+	checks.saltOnce.Do(func() { checks.salt = []byte(rand.Text()) })
+	size := len(fields)
+	for _, value := range fields {
+		size += len(value)
 	}
-	mac := hmac.New(sha256.New, []byte(checks.salt))
-	_, _ = mac.Write([]byte(identity))
+	if inherit {
+		size += 128
+	}
+	data := make([]byte, 0, size)
+	for i, field := range fields {
+		if i != 0 {
+			data = append(data, 0)
+		}
+		data = append(data, field...)
+	}
+	if inherit {
+		for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
+			data = append(data, 0)
+			data = append(data, key...)
+			data = append(data, '=')
+			data = append(data, os.Getenv(key)...)
+		}
+	}
+	mac := hmac.New(sha256.New, checks.salt)
+	_, _ = mac.Write(data)
 	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
@@ -102,13 +123,7 @@ func (view credentialView) authFileProxyRouteAndURL(auth *coreauth.Auth, summary
 		// Userinfo, paths and query strings can contain proxy credentials.
 		result.Address = parsed.Scheme + "://" + parsed.Host
 	}
-	identity := auth.ID + "\x00" + revision + "\x00" + coreauth.ChatGPTWebCredentialUID(auth) + "\x00" + preview.URL + "\x00" + preview.BindingID + "\x00" + preview.Source
-	if result.Mode == "inherit" {
-		for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
-			identity += "\x00" + key + "=" + os.Getenv(key)
-		}
-	}
-	result.ID = view.cache.checks.routeID(identity)
+	result.ID = view.cache.checks.routeID(result.Mode == "inherit", auth.ID, revision, coreauth.ChatGPTWebCredentialUID(auth), preview.URL, preview.BindingID, preview.Source)
 	if binding := summary.proxyBinding; binding != nil && preview.BindingID != "" && binding.BindingID == preview.BindingID {
 		result.Pool = binding.Pool
 		result.IP, result.Location = binding.IP, binding.Location
