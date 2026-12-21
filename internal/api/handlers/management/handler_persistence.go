@@ -13,50 +13,11 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher/synthesizer"
 )
 
-// persist saves the current in-memory config to disk.
-func (h *Handler) persist(c *gin.Context) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.persistLocked(c)
-}
-
 // persistLocked saves the current in-memory config to disk.
 // It expects the caller to hold h.mu.
 func (h *Handler) persistLocked(c *gin.Context) bool {
-	if errMeta := h.cfg.ValidateMetaKeys(); errMeta != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errMeta.Error()})
-		return false
-	}
-	if errKeys := h.cfg.ValidateXAIKeys(); errKeys != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errKeys.Error()})
-		return false
-	}
-	if errNetwork := h.cfg.ValidateNetwork(); errNetwork != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errNetwork.Error()})
-		return false
-	}
-	if errWeight := h.cfg.ValidateCredentialWeights(); errWeight != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errWeight.Error()})
-		return false
-	}
-	if errRetry := h.cfg.ValidateCredentialRequestRetries(); errRetry != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errRetry.Error()})
-		return false
-	}
-	if errRules := h.cfg.ValidateRequestScopedErrorRules(); errRules != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errRules.Error()})
-		return false
-	}
-	if errModels := h.cfg.ValidateModelContextLengths(); errModels != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errModels.Error()})
-		return false
-	}
-	if errThinking := h.cfg.ValidateModelThinking(); errThinking != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errThinking.Error()})
-		return false
-	}
-	if errModalities := h.cfg.ValidateModelInputModalities(); errModalities != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errModalities.Error()})
+	if err := validateConfigDraft(h.cfg); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return false
 	}
 	return h.persistConfigDraftLocked(c, nil)
@@ -268,6 +229,20 @@ func (h *Handler) updateStringField(c *gin.Context, set func(string)) {
 func (h *Handler) SavedTrustedProxies() []string {
 	if cfg := h.currentConfig(); cfg != nil {
 		return slices.Clone(cfg.TrustedProxies)
+	}
+	return nil
+}
+
+func validateConfigDraft(cfg *config.Config) error {
+	for _, check := range []func() error{
+		cfg.ValidateMetaKeys, cfg.ValidateXAIKeys, cfg.ValidateNetwork,
+		cfg.ValidateCredentialWeights, cfg.ValidateCredentialRequestRetries,
+		cfg.ValidateRequestScopedErrorRules, cfg.ValidateModelContextLengths,
+		cfg.ValidateModelThinking, cfg.ValidateModelInputModalities,
+	} {
+		if err := check(); err != nil {
+			return err
+		}
 	}
 	return nil
 }

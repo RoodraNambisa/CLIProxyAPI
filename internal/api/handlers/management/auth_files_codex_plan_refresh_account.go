@@ -497,8 +497,10 @@ func (h *Handler) codexPlanTypeRefreshSoftwareIdentity(auth *coreauth.Auth) inte
 			break
 		}
 	}
-	if !internalcodex.ValidSoftwareIdentityUserAgent(candidate) && h != nil && h.cfg != nil {
-		candidate = h.cfg.CodexHeaderDefaults.UserAgent
+	if !internalcodex.ValidSoftwareIdentityUserAgent(candidate) {
+		if snapshot := h.currentConfig(); snapshot != nil {
+			candidate = snapshot.CodexHeaderDefaults.UserAgent
+		}
 	}
 	return internalcodex.ResolveSoftwareIdentity(candidate)
 }

@@ -204,7 +204,10 @@ func TestPersistLockedRollsBackDiskMemoryAndRuntimeOnProxyUpdateFailure(t *testi
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Request = httptest.NewRequest(http.MethodPatch, "/proxy-pools", nil)
-	if h.persist(ctx) {
+	h.mu.Lock()
+	saved := h.persistLocked(ctx)
+	h.mu.Unlock()
+	if saved {
 		t.Fatal("persist() succeeded for invalid proxy runtime configuration")
 	}
 	if recorder.Code != http.StatusInternalServerError {
