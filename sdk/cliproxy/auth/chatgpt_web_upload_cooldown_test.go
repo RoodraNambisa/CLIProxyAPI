@@ -220,7 +220,7 @@ func BenchmarkChatGPTWebUploadScheduler100K(b *testing.B) {
 	}
 	p.auths["ready"] = buildScheduledAuthMetaWithSupportedModels(&Auth{ID: "ready", Provider: "chatgpt-web", Metadata: map[string]any{"lifecycle_state": "active"}}, nil)
 	p.ensureModelLocked("", now, true)
-	s := newAuthScheduler(&RoundRobinSelector{})
+	s := newAuthScheduler(defaultModelRegistry(), &RoundRobinSelector{})
 	s.providers["chatgpt-web"] = p
 	b.ResetTimer()
 	for b.Loop() {

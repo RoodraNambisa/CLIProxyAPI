@@ -202,7 +202,7 @@ func (m *Manager) deleteWithOperation(ctx context.Context, id string, operation 
 				restored.installationID = uuid.NewString()
 				restored.requestRefreshFamilyID = uuid.NewString()
 				restored.instanceID = uuid.NewString()
-				restored.instanceState = &authInstanceState{}
+				restored.instanceState = &authInstanceState{imageCatalog: m.models}
 				restored.bindExecutorOwner(m.executors[executorKeyFromAuth(restored)])
 				m.installAuthLocked(id, restored)
 			}

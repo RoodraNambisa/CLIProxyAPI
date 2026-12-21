@@ -256,6 +256,8 @@ type Auth struct {
 }
 
 type authInstanceState struct {
+	// Installed before publication and never changed during the instance lifetime.
+	imageCatalog    clientModels
 	draining        bool
 	mu              sync.Mutex
 	retired         atomic.Bool

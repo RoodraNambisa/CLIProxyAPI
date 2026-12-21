@@ -411,7 +411,7 @@ func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *s
 	}
 	blocked, reason, next := isAuthBlockedForModelWithExpiry(a, selected, p.AsOf, meta.accessTokenExpiresAt, meta.hasAccessTokenExpiry)
 	switch {
-	case model != "" && !credentialSupportsModelFormat(a, translator.FormatOpenAI, model):
+	case model != "" && !credentialSupportsModelFormat(p.manager.models, a, translator.FormatOpenAI, model):
 		r.Reason = "format"
 	case model != "" && !p.availability.Available(a.ID, selected, p.AsOf):
 		r.Reason = "state"

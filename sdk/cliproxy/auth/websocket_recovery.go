@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -22,7 +21,7 @@ func (m *Manager) WebsocketRouteReady(a *Auth, model string) bool {
 	}
 	selected := m.selectionModelForAuth(a, model)
 	blocked, _, _ := isAuthBlockedForModel(a, canonicalModelKey(selected), time.Now())
-	return !blocked && registry.GetGlobalRegistry().ClientModelAvailable(a.ID, selected)
+	return !blocked && m.models.ClientModelAvailable(a.ID, selected)
 }
 
 // A full response.create may reuse the connection, but the old credential
@@ -161,7 +160,7 @@ func (m *Manager) websocketRecoveryPool(ctx context.Context, providers []string,
 		round.markAttempted(owner.auth)
 	}
 	allowed := m.roundPickAllowed(&round, maxCredentials, ctx)
-	reg := registry.GetGlobalRegistry()
+	reg := m.models
 	gates := reg.RoutingAvailability()
 	route := canonicalModelKey(model)
 	preview := previewScope{RoutingPreview: &RoutingPreview{AsOf: now}, manager: m, ctx: ctx, cfg: m.currentConfig()}
@@ -175,7 +174,7 @@ func (m *Manager) websocketRecoveryPool(ctx context.Context, providers []string,
 		meta, missing := m.scheduler.previewMeta(id)
 		a := meta.auth
 		if missing != "" || a == nil || a.RuntimeInstanceRetired() || !clientKeyPriorityAllowed(ctx, a) ||
-			!credentialSupportsModelFormat(a, opts.SourceFormat, model) ||
+			!credentialSupportsModelFormat(m.models, a, opts.SourceFormat, model) ||
 			(policy.strategyForPriority(meta.priority) == schedulerStrategyWeightedRoundRobin && authWeight(a) <= 0) {
 			continue
 		}
@@ -188,7 +187,7 @@ func (m *Manager) websocketRecoveryPool(ctx context.Context, providers []string,
 		live := current != nil && current.installationID == a.installationID && current.routingMetadataVersion == a.routingMetadataVersion &&
 			m.executors[provider] != nil && !m.authSelectionBlockedLocked(id)
 		m.mu.RUnlock()
-		if !live || !m.authSupportsRouteModel(reg, a, model) {
+		if !live || !m.authSupportsRouteModel(a, model) {
 			continue
 		}
 		selected := m.selectionModelKeyForAuth(a, model)

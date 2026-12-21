@@ -229,7 +229,7 @@ func TestAuthSchedulerRoutingDiagnosticsDoesNotCreateMissingModelShards(t *testi
 func TestAuthSchedulerRoutingDiagnosticsUsesEphemeralSupportedModelShard(t *testing.T) {
 	now := time.Date(2026, time.August, 14, 12, 34, 56, 0, time.UTC)
 	auth := routingDiagnosticsTestAuth("multi-model-auth", "test", 0)
-	scheduler := newAuthScheduler(&RoundRobinSelector{})
+	scheduler := newAuthScheduler(defaultModelRegistry(), &RoundRobinSelector{})
 	providerState := &providerScheduler{
 		providerKey: "test",
 		auths:       make(map[string]*scheduledAuthMeta, 1),
@@ -274,7 +274,7 @@ func routingDiagnosticsTestAuth(id, provider string, priority int) *Auth {
 }
 
 func newRoutingDiagnosticsTestScheduler(provider, model string, now time.Time, auths []*Auth) *authScheduler {
-	scheduler := newAuthScheduler(&RoundRobinSelector{})
+	scheduler := newAuthScheduler(defaultModelRegistry(), &RoundRobinSelector{})
 	providerKey := provider
 	modelKey := canonicalModelKey(model)
 	providerState := &providerScheduler{

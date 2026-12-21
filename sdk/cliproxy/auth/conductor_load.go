@@ -173,6 +173,10 @@ func (m *Manager) prepareLoadedAuth(auth *Auth, previous map[string]loadAuthInst
 		loadedAuth = auth.CloneWithoutRuntimeInstance()
 	} else {
 		loadedAuth = auth.Clone()
+		// Stores can return a live clone from another manager. Only the
+		// equivalence check below may reconnect it to a local instance.
+		loadedAuth.instanceState = nil
+		loadedAuth.instanceID = ""
 	}
 	normalizeModelStates(loadedAuth)
 	if errRules := prepareAuthSettings(loadedAuth); errRules != nil {
@@ -212,7 +216,7 @@ func (m *Manager) prepareLoadedAuth(auth *Auth, previous map[string]loadAuthInst
 		loadedAuth.instanceID = uuid.NewString()
 	}
 	if loadedAuth.instanceState == nil {
-		loadedAuth.instanceState = &authInstanceState{}
+		loadedAuth.instanceState = &authInstanceState{imageCatalog: m.models}
 	}
 
 	return loadedAuth

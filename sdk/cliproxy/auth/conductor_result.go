@@ -220,7 +220,7 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 
 	var models resultModels
 	if webResult {
-		models = loadResultModels(result.AuthID)
+		models = loadResultModels(m.models, result.AuthID)
 	}
 	var effects resultRegistryChanges
 	var persistAuth *Auth
@@ -250,7 +250,7 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 	auth := m.auths[result.AuthID]
 	if !webResult && auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
 		m.mu.Unlock()
-		models = loadResultModels(result.AuthID)
+		models = loadResultModels(m.models, result.AuthID)
 		m.mu.Lock()
 		auth = m.auths[result.AuthID]
 	}
@@ -280,7 +280,7 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 	}
 	m.mu.Unlock()
 	if beforeDynamicModelResult != nil {
-		stillSupported := clientRegistrySupportsExecutionModel(result.AuthID, result.Model)
+		stillSupported := clientRegistrySupportsExecutionModel(m.models, result.AuthID, result.Model)
 		m.mu.Lock()
 		auth := m.auths[result.AuthID]
 		if auth != nil && auth.instanceID == authInstanceID {
@@ -301,7 +301,7 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 
 	stillCurrent := authInstanceID == "" || m.resultInstanceCurrent(result.AuthID, authInstanceID)
 	if stillCurrent {
-		effects.apply(result.AuthID, modelKey)
+		effects.apply(m.modelStatus, result.AuthID, modelKey)
 	}
 	unlockResultMutation()
 	// The hook runs without the per-credential mutation lock. Recheck the

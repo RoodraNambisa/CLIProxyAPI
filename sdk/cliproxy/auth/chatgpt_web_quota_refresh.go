@@ -5,7 +5,6 @@ import (
 	"time"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -40,7 +39,6 @@ func (m *Manager) preferChatGPTWebImageQuotaErrorForCandidates(
 		}
 	}
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
-	registryRef := registry.GetGlobalRegistry()
 	cfg := m.currentConfig()
 	now := time.Now()
 	confirmedExhaustedCount := 0
@@ -98,7 +96,7 @@ func (m *Manager) preferChatGPTWebImageQuotaErrorForCandidates(
 			continue
 		}
 		provider := strings.ToLower(strings.TrimSpace(candidate.Provider))
-		if strings.TrimSpace(model) != "" && !m.authSupportsRouteModel(registryRef, candidate, model) {
+		if strings.TrimSpace(model) != "" && !m.authSupportsRouteModel(candidate, model) {
 			continue
 		}
 		if candidate.Unavailable && strings.EqualFold(strings.TrimSpace(candidate.CooldownScope), cooldownScopeAuth) && candidate.NextRetryAfter.After(now) {
@@ -232,7 +230,6 @@ func (m *Manager) triggerDueChatGPTWebImageQuotaRefreshes(
 	}
 
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
-	registryRef := registry.GetGlobalRegistry()
 	now := time.Now()
 	authCandidates := m.claimDueChatGPTWebImageQuotaChecks(now, pinnedAuthID)
 	if len(authCandidates) == 0 {
@@ -249,7 +246,7 @@ func (m *Manager) triggerDueChatGPTWebImageQuotaRefreshes(
 			m.requeueChatGPTWebImageQuotaCheck(candidate, now.Add(chatGPTWebQuotaTriggerRetryDelay))
 			continue
 		}
-		if strings.TrimSpace(model) != "" && !m.authSupportsRouteModel(registryRef, candidate, model) {
+		if strings.TrimSpace(model) != "" && !m.authSupportsRouteModel(candidate, model) {
 			m.requeueChatGPTWebImageQuotaCheck(candidate, now.Add(chatGPTWebQuotaTriggerRetryDelay))
 			continue
 		}

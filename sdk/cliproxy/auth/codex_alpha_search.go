@@ -10,13 +10,13 @@ const CodexAlphaSearchAttributeKey = "codex_alpha_search"
 
 // Protocol capabilities are pool membership constraints, evaluated before
 // priority, affinity, cooldown waiting and request-capacity reservations.
-func credentialSupportsExecutionFormat(auth *Auth, format translator.Format) bool {
+func credentialSupportsExecutionFormat(models protocolModels, auth *Auth, format translator.Format) bool {
 	if format.String() == "openai-speech" {
 		return auth != nil && auth.Provider == "xai"
 	}
 	switch format {
 	case "muse-code":
-		return supportsMuseCode(auth)
+		return supportsMuseCode(models, auth)
 	case translator.FormatCodexAlphaSearch:
 		return SupportsCodexAlphaSearch(auth)
 	case openAILiveFormat:

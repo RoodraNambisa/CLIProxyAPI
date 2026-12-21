@@ -4,8 +4,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
 // upsertAuthLocked updates one auth in-place while the scheduler mutex is held.
@@ -53,7 +51,7 @@ func (s *authScheduler) upsertAuthLocked(auth *Auth, now time.Time, refreshSuppo
 	}
 	supportedModelSet := preservedModelSet
 	if refreshSupportedModels || !preservedSupportedModels {
-		supportedModelSet = supportedModelSetForAuth(authID)
+		supportedModelSet = supportedModelSetForAuth(s.models, authID)
 	}
 	meta := buildScheduledAuthMetaWithSupportedModels(auth, supportedModelSet)
 	providerState.upsertAuthLocked(meta, now)
@@ -85,6 +83,7 @@ func (s *authScheduler) ensureProviderLocked(providerKey string) *providerSchedu
 	providerState := s.providers[providerKey]
 	if providerState == nil {
 		providerState = &providerScheduler{
+			membership:  s.models,
 			providerKey: providerKey,
 			auths:       make(map[string]*scheduledAuthMeta),
 			modelShards: make(map[string]*modelScheduler),
@@ -119,11 +118,6 @@ func unlockProviderSchedulers(providerStates []*providerScheduler) {
 	}
 }
 
-// buildScheduledAuthMeta extracts the scheduling metadata needed for shard bookkeeping.
-func buildScheduledAuthMeta(auth *Auth) *scheduledAuthMeta {
-	return buildScheduledAuthMetaWithSupportedModels(auth, supportedModelSetForAuth(auth.ID))
-}
-
 func buildScheduledAuthMetaWithSupportedModels(auth *Auth, supportedModelSet map[string]struct{}) *scheduledAuthMeta {
 	providerKey := strings.ToLower(strings.TrimSpace(auth.Provider))
 	expires, hasExpiry := routingAccessTokenExpiration(auth)
@@ -140,12 +134,12 @@ func buildScheduledAuthMetaWithSupportedModels(auth *Auth, supportedModelSet map
 }
 
 // supportedModelSetForAuth snapshots the registry models currently registered for an auth.
-func supportedModelSetForAuth(authID string) map[string]struct{} {
+func supportedModelSetForAuth(modelsForClient clientModels, authID string) map[string]struct{} {
 	authID = strings.TrimSpace(authID)
 	if authID == "" {
 		return nil
 	}
-	models := registry.GetGlobalRegistry().GetModelsForClient(authID)
+	models := modelsForClient.GetModelsForClient(authID)
 	if len(models) == 0 {
 		return nil
 	}
@@ -175,7 +169,7 @@ func (p *providerScheduler) upsertAuthLocked(meta *scheduledAuthMeta, now time.T
 			continue
 		}
 		if !meta.supportsModel(shard.modelKey) {
-			if (added || shard.entries[meta.auth.ID] != nil) && shard.sessionCatalogVersion != 0 && registry.GetGlobalRegistry().ClientSupportsModel(meta.auth.ID, shard.modelKey) {
+			if (added || shard.entries[meta.auth.ID] != nil) && shard.sessionCatalogVersion != 0 && p.membership.ClientSupportsModel(meta.auth.ID, shard.modelKey) {
 				shard.sessionCatalogVersion = 0
 			}
 			shard.removeEntryLocked(meta.auth.ID)

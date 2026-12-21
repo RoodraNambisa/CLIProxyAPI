@@ -18,7 +18,7 @@ func TestXAIImageDeclarationsAreBoundAndRemainPrivate(t *testing.T) {
 	compileConfiguredModelCapabilities(byRoute, models, "xai")
 	auth := &Auth{ID: "one", Provider: "xai", Attributes: map[string]string{"api_key": "fixture"}}
 	snapshot := &apiKeyModelRoutingSnapshot{capabilities: apiKeyModelCapabilityTable{"one": byRoute}}
-	req := attachResolvedAPIKeyModelInfo(snapshot, cliproxyexecutor.Request{Model: models[0].Name}, auth, "image", models[0].Name)
+	req := attachResolvedAPIKeyModelInfo(defaultModelRegistry(), snapshot, cliproxyexecutor.Request{Model: models[0].Name}, auth, "image", models[0].Name)
 	values[0] = "changed"
 	n = 9
 	got := ResolvedXAIImageCapabilities(req)
@@ -30,7 +30,7 @@ func TestXAIImageDeclarationsAreBoundAndRemainPrivate(t *testing.T) {
 	if *ResolvedXAIImageCapabilities(req).MaxEditImages != 2 || (*ResolvedXAIImageCapabilities(req).QualityValues)[0] != "medium" {
 		t.Fatal("mutable snapshot leaked")
 	}
-	other := attachResolvedAPIKeyModelInfo(snapshot, req, &Auth{ID: "two", Provider: "xai", Attributes: map[string]string{"api_key": "other"}}, "image", models[0].Name)
+	other := attachResolvedAPIKeyModelInfo(defaultModelRegistry(), snapshot, req, &Auth{ID: "two", Provider: "xai", Attributes: map[string]string{"api_key": "other"}}, "image", models[0].Name)
 	if ResolvedXAIImageCapabilities(other) != nil {
 		t.Fatal("another credential borrowed declaration")
 	}
@@ -87,7 +87,7 @@ func TestConfiguredModelCapabilityRoutesAreExactAndPrivate(t *testing.T) {
 		t.Fatal("empty declaration became inheritance")
 	}
 	source := cliproxyexecutor.Request{Model: "upstream(low)", Metadata: map[string]any{"keep": "value"}}
-	bound := attachResolvedAPIKeyModelInfo(snapshot, source, auth, "shared", source.Model)
+	bound := attachResolvedAPIKeyModelInfo(defaultModelRegistry(), snapshot, source, auth, "shared", source.Model)
 	if len(source.Metadata) != 1 || bound.Metadata["keep"] != "value" {
 		t.Fatal("attachment mutated incoming metadata")
 	}
@@ -114,7 +114,7 @@ func TestConfiguredModelCapabilityRoutesAreExactAndPrivate(t *testing.T) {
 	if _, ok := ResolvedAPIKeyModelInfo(source); ok {
 		t.Fatal("unbound source gained capabilities")
 	}
-	cleared := attachResolvedAPIKeyModelInfo(snapshot, bound, nil, "shared", source.Model)
+	cleared := attachResolvedAPIKeyModelInfo(defaultModelRegistry(), snapshot, bound, nil, "shared", source.Model)
 	if _, ok := ResolvedAPIKeyModelInfo(cleared); ok {
 		t.Fatal("unmatched attempt retained another credential's binding")
 	}
@@ -177,9 +177,9 @@ func TestCodexEffortUpdatesRespectSelectedModelAndAlias(t *testing.T) {
 	info := registry.LookupStaticModelInfo(upstream)
 	info.ID, info.UpstreamID = alias, upstream
 	r.RegisterClient(selected.ID, "codex", []*registry.ModelInfo{info})
-	snapshot := (&apiKeyModelRoutingSnapshot{}).withCodexCatalog(captureCodexCatalog(selected))
+	snapshot := (&apiKeyModelRoutingSnapshot{}).withCodexCatalog(captureCodexCatalog(defaultModelRegistry(), selected))
 	request := cliproxyexecutor.Request{Model: upstream + "(high)"}
-	implicit := attachResolvedAPIKeyModelInfo(snapshot, request, selected, alias+"(high)", request.Model)
+	implicit := attachResolvedAPIKeyModelInfo(defaultModelRegistry(), snapshot, request, selected, alias+"(high)", request.Model)
 	if m := ResolvedCodexCatalogModel(implicit); m == nil || !m.SupportConfigurationUpdate || m.UpstreamID != upstream {
 		t.Fatal("default model lost the upstream capability behind a prefixed alias")
 	}
@@ -198,7 +198,7 @@ func TestCodexEffortUpdatesRespectSelectedModelAndAlias(t *testing.T) {
 		byRoute := make(map[string][]apiKeyModelCapabilityRoute)
 		compileConfiguredModelCapabilities(byRoute, []config.CodexModel{{Name: tc.name, Alias: tc.alias, SupportConfigurationUpdate: tc.enabled}}, tc.provider)
 		routing := &apiKeyModelRoutingSnapshot{capabilities: apiKeyModelCapabilityTable{a.ID: byRoute}, codexCatalog: snapshot.codexCatalog}
-		bound := attachResolvedAPIKeyModelInfo(routing, implicit, &a, "tenant/"+tc.alias+"(high)", tc.name+"(high)")
+		bound := attachResolvedAPIKeyModelInfo(defaultModelRegistry(), routing, implicit, &a, "tenant/"+tc.alias+"(high)", tc.name+"(high)")
 		got, ok := ResolvedAPIKeyModelInfo(bound)
 		if !ok || got.SupportConfigurationUpdate != tc.want || ResolvedCodexCatalogModel(bound) != nil {
 			t.Errorf("wrong binding for %+v: %+v", tc, got)

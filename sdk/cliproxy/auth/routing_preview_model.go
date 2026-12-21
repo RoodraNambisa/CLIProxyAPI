@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
 // acceptsModel uses the published membership for ordinary reads. A priority
@@ -21,9 +20,9 @@ func (p *previewScope) acceptsModel(a *Auth, meta *scheduledAuthMeta, r *Routing
 	if known && !moved {
 		return true
 	}
-	upstream, wasFiltered := registry.GetGlobalRegistry().RoutingModelSource(a.ID, key)
+	upstream, wasFiltered := p.manager.models.RoutingModelSource(a.ID, key)
 	if !known && !wasFiltered && selected != "" && selected != key {
-		if alt, ok := registry.GetGlobalRegistry().RoutingModelSource(a.ID, selected); ok {
+		if alt, ok := p.manager.models.RoutingModelSource(a.ID, selected); ok {
 			key, upstream, wasFiltered = selected, alt, true
 		}
 	}

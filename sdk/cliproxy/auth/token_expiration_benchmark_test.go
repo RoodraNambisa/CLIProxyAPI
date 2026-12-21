@@ -49,7 +49,7 @@ func BenchmarkChatGPTWebTokenExpiry(b *testing.B) {
 					}
 				})
 				b.Run(name+"IndexedScheduler", func(b *testing.B) {
-					scheduler := newAuthScheduler(&RoundRobinSelector{})
+					scheduler := newAuthScheduler(defaultModelRegistry(), &RoundRobinSelector{})
 					scheduler.strategy = strategy
 					provider := scheduler.ensureProviderLocked("chatgpt-web")
 					provider.modelShards[""] = shard

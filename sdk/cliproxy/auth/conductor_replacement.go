@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -56,7 +55,7 @@ func (m *Manager) cleanupRemovedAuthRuntimeStateAfterQuarantine(id string) {
 	if m == nil || id == "" {
 		return
 	}
-	registry.GetGlobalRegistry().UnregisterClient(id)
+	m.modelStatus.UnregisterClient(id)
 	if m.scheduler != nil {
 		m.scheduler.removeAuth(id)
 	}

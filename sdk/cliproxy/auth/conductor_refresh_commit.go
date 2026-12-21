@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
 func (m *Manager) applyRefreshedAuthDurably(
@@ -370,7 +369,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 		updatedClone.instanceState = current.instanceState
 	} else {
 		updatedClone.instanceID = uuid.NewString()
-		updatedClone.instanceState = &authInstanceState{}
+		updatedClone.instanceState = &authInstanceState{imageCatalog: m.models}
 		updatedClone.bindExecutorOwner(m.executors[executorKeyFromAuth(updatedClone)])
 	}
 	if credentialChanged {
@@ -400,7 +399,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 		m.scheduler.upsertAuth(updatedClone)
 	}
 	for _, model := range modelsToResume {
-		registry.GetGlobalRegistry().ResumeClientModel(id, model)
+		m.modelStatus.ResumeClientModel(id, model)
 	}
 	result := updatedClone.Clone()
 	unlockPersist()

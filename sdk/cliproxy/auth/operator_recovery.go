@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -249,7 +248,7 @@ func (m *Manager) CompleteInferenceVerification(ctx context.Context, expected *A
 	snapshot := a.Clone()
 	m.mu.Unlock()
 	m.syncCooldownStatus(snapshot.ID)
-	reg := registry.GetGlobalRegistry()
+	reg := m.modelStatus
 	for _, model := range []string{key, canonicalModelKey(route)} {
 		reg.ClearModelQuotaExceeded(snapshot.ID, model)
 		reg.ResumeClientModel(snapshot.ID, model)

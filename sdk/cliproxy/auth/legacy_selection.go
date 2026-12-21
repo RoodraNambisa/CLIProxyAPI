@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
@@ -36,7 +35,7 @@ func (m *Manager) legacyCandidatesLocked(ctx context.Context, route *legacyRoute
 		} else if executors[provider] == nil {
 			return false
 		}
-		return credentialSupportsModelFormat(candidate, route.opts.SourceFormat, route.model) && clientKeyPriorityAllowed(ctx, candidate) &&
+		return credentialSupportsModelFormat(m.models, candidate, route.opts.SourceFormat, route.model) && clientKeyPriorityAllowed(ctx, candidate) &&
 			(route.video == nil || route.video.allows(candidate, m.currentConfig()))
 	}
 	// Only the weighted selector needs all eligible credentials for debt accounting.
@@ -62,10 +61,10 @@ func (m *Manager) selectLegacyCandidate(ctx context.Context, candidates []*Auth,
 	selectorProvider, model, opts := route.provider, route.model, route.opts
 	target := authenticatedModelTarget(ctx, opts)
 	if canonicalModelKey(model) != "" {
-		registryRef := registry.GetGlobalRegistry()
+		registryRef := m.models
 		filtered := candidates[:0]
 		for _, candidate := range candidates {
-			if target == candidate.ID || (m.authSupportsRouteModel(registryRef, candidate, model) && registryRef.ClientModelAvailable(candidate.ID, m.selectionModelForAuth(candidate, model))) {
+			if target == candidate.ID || (m.authSupportsRouteModel(candidate, model) && registryRef.ClientModelAvailable(candidate.ID, m.selectionModelForAuth(candidate, model))) {
 				filtered = append(filtered, candidate)
 			}
 		}

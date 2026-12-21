@@ -202,6 +202,8 @@ type hookState struct {
 
 // Manager orchestrates auth lifecycle, selection, execution, and persistence.
 type Manager struct {
+	models             modelQueries
+	modelStatus        modelUpdates
 	cooldowns          atomic.Pointer[cooldownFiles]
 	fillOrder          *fillorder.Store
 	fillOrderReady     atomic.Bool
@@ -309,6 +311,10 @@ type Manager struct {
 
 // NewManager constructs a manager with optional custom selector and hook.
 func NewManager(store Store, selector Selector, hook Hook) *Manager {
+	return newManagerWithRegistry(store, selector, hook, defaultModelRegistry())
+}
+
+func newManagerWithRegistry(store Store, selector Selector, hook Hook, models managerRegistry) *Manager {
 	if selector == nil {
 		selector = &RoundRobinSelector{}
 	}
@@ -316,6 +322,8 @@ func NewManager(store Store, selector Selector, hook Hook) *Manager {
 		hook = NoopHook{}
 	}
 	manager := &Manager{
+		models:                      models,
+		modelStatus:                 models,
 		store:                       store,
 		executors:                   make(map[string]ProviderExecutor),
 		selector:                    selector,
@@ -335,7 +343,7 @@ func NewManager(store Store, selector Selector, hook Hook) *Manager {
 	manager.runtimeConfig.Store(&internalconfig.Config{})
 	manager.routingPolicy.Store(newRoutingRequestPolicy(manager, selector, internalconfig.RoutingConfig{FillFirstRange: fillFirstRangeFromSelector(selector)}))
 	manager.apiKeyModelRouting.Store(&apiKeyModelRoutingSnapshot{config: manager.currentConfig()})
-	manager.scheduler = newAuthScheduler(selector)
+	manager.scheduler = newAuthScheduler(models, selector)
 	manager.admission = admission.NewController()
 	manager.scheduler.requestLimiter.traffic = manager.admission
 	manager.executionMetrics = &cliproxyexecutor.RequestExecutionMetrics{}

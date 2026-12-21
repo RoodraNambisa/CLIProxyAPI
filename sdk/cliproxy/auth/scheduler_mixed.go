@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -71,8 +70,8 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 		}
 		auth := entry.auth
 		return clientKeyPriorityAllowed(ctx, auth) &&
-			registry.GetGlobalRegistry().ClientModelAvailable(auth.ID, modelKey) &&
-			credentialSupportsModelFormat(auth, opts.SourceFormat, modelKey) &&
+			s.models.ClientModelAvailable(auth.ID, modelKey) &&
+			credentialSupportsModelFormat(s.models, auth, opts.SourceFormat, modelKey) &&
 			(strategyForPriority(authPriority(auth)) != schedulerStrategyWeightedRoundRobin || authWeight(auth) > 0)
 	}
 	basePickPredicate := triedPredicate(tried, authAllowed...)
@@ -102,7 +101,7 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 			}
 			return selected, providerKey, nil
 		}
-		if picked, errPick := shard.pickReadyLocked(false, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, fillFirstLimiter, requestLimitForAuth, requestLimiter, selectionAttempt, priorityPredicate, pickPredicate, "mixed", model, realtimeFillMember(opts.SourceFormat, modelKey, authAllowed)); errPick != nil {
+		if picked, errPick := shard.pickReadyLocked(false, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, fillFirstLimiter, requestLimitForAuth, requestLimiter, selectionAttempt, priorityPredicate, pickPredicate, "mixed", model, realtimeFillMember(s.models, opts.SourceFormat, modelKey, authAllowed)); errPick != nil {
 			return nil, "", errPick
 		} else if picked != nil {
 			return picked, providerKey, nil
@@ -167,7 +166,7 @@ func (s *authScheduler) pickMixed(ctx context.Context, providers []string, model
 			var block authRequestLimitBlock
 			picked, provider, limited, block = pickMixedFillFirstAtPriorityLocked(normalized, candidateShards, priority,
 				fillFirstRangeForPriority(priority), fillFirstPerAuthRPMForPriority(priority), fillFirstLimiter,
-				requestLimitForAuth, requestLimiter, priorityPredicate, pickPredicate, realtimeFillMember(opts.SourceFormat, modelKey, authAllowed))
+				requestLimitForAuth, requestLimiter, priorityPredicate, pickPredicate, realtimeFillMember(s.models, opts.SourceFormat, modelKey, authAllowed))
 			rpmLimited = rpmLimited || limited
 			round.noteBlock(block)
 		default:

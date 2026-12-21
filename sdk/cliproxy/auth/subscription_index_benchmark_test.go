@@ -48,7 +48,7 @@ func BenchmarkSubscriptionPolicy(b *testing.B) {
 		{"hit_10k_plan", 10000, true, true},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
-			s := newAuthScheduler(&RoundRobinSelector{})
+			s := newAuthScheduler(defaultModelRegistry(), &RoundRobinSelector{})
 			s.setRoutingConfig(benchmarkSubscriptionRouting(b, tc.targets, 3, tc.plan))
 			auths := make([]Auth, 10000)
 			for i := range auths {
@@ -93,7 +93,7 @@ func BenchmarkSubscriptionPublish(b *testing.B) {
 	first := benchmarkSubscriptionRouting(b, 10000, 1, false)
 	for _, change := range []string{"unchanged", "limits", "targets"} {
 		b.Run(change, func(b *testing.B) {
-			s := newAuthScheduler(&RoundRobinSelector{})
+			s := newAuthScheduler(defaultModelRegistry(), &RoundRobinSelector{})
 			s.setRoutingConfig(first)
 			current, next := first, benchmarkSubscriptionRouting(b, 10000, 1, false)
 			rules := next.PriorityOverrides[0].SubscriptionOverrides

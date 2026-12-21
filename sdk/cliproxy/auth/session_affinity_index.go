@@ -5,13 +5,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
 // indexedSession has no ownership of the binding. Execution still commits it
 // with the request's versioned snapshot after a successful attempt.
 type indexedSession struct {
+	models                                     schedulingModels
 	policy                                     *routingRequestPolicy
 	selector                                   *SessionAffinitySelector
 	provider, model, primary, secondary, bound string
@@ -42,7 +42,7 @@ func (m *Manager) tryIndexedSession(ctx context.Context, providers []string, mod
 			return nil, nil, "", nil, false
 		}
 	}
-	session := indexedSession{selector: sticky, policy: policy, provider: provider, model: canonicalModelKey(model), primary: primary, secondary: secondary}
+	session := indexedSession{models: m.models, selector: sticky, policy: policy, provider: provider, model: canonicalModelKey(model), primary: primary, secondary: secondary}
 	selected, err := m.scheduler.pickSingleWithSession(ctx, provider, model, opts, tried, &session, allowed)
 	if selected == nil {
 		if err != nil && (isAuthRequestLimitedError(err) || isModelCooldownError(err) || ctx.Err() != nil) {
@@ -72,7 +72,7 @@ func (m *Manager) tryIndexedSession(ctx context.Context, providers []string, mod
 // entry and the ready tier indexes. The request slot owns the winning lease.
 func (q *indexedSession) pickLocked(ctx context.Context, shard *modelScheduler, preferWS bool, allowed func(*scheduledAuth) bool, limit func(*Auth) authRequestLimitPolicy, limiter *authRequestWindowLimiter) (*Auth, error) {
 	accepts := func(e *scheduledAuth) bool {
-		return e != nil && e.auth != nil && e.auth.ExecutionProvider() == q.provider && allowed(e) && (q.model == "" || registry.GetGlobalRegistry().ClientSupportsModel(e.auth.ID, q.model))
+		return e != nil && e.auth != nil && e.auth.ExecutionProvider() == q.provider && allowed(e) && (q.model == "" || q.models.ClientSupportsModel(e.auth.ID, q.model))
 	}
 	// Waiting for a cold shard can take longer than a manual rebind.
 	// Resolve the binding only after acquiring the provider lock.
@@ -87,7 +87,7 @@ func (q *indexedSession) pickLocked(ctx context.Context, shard *modelScheduler, 
 	}
 	var bound *scheduledAuth
 	if q.bound != "" {
-		q.across = q.selector.acrossPriorities || registry.GetGlobalRegistry().ModelHasAvailabilityGate(q.model)
+		q.across = q.selector.acrossPriorities || q.models.ModelHasAvailabilityGate(q.model)
 		bound = shard.entries[q.bound]
 		if bound == nil || !accepts(bound) {
 			return nil, nil
@@ -278,7 +278,7 @@ func (p *providerScheduler) sessionCatalogMatches(shard *modelScheduler) bool {
 	if shard.modelKey == "" {
 		return true
 	}
-	reg := registry.GetGlobalRegistry()
+	reg := p.membership
 	next, ids, reset := reg.ClientModelChanges(shard.sessionCatalogVersion)
 	if shard.sessionCatalogVersion == next {
 		return true

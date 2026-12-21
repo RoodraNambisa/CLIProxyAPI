@@ -195,11 +195,11 @@ func (v *readyView) firstFillGroupAvailable(policy func(*Auth) authRequestLimitP
 // Realtime transports share a model shard but have different eligible members.
 // Project selection also supplies its per-key model and delegation policy.
 // Capacity and attempted credentials must not change the fixed group boundaries.
-func realtimeFillMember(format translator.Format, model string, allowed []func(*Auth) bool) func(*scheduledAuth) bool {
+func realtimeFillMember(models protocolModels, format translator.Format, model string, allowed []func(*Auth) bool) func(*scheduledAuth) bool {
 	switch format {
 	case codexWebRTC, codexWebSocket, openAILiveFormat, translator.FormatCodexLive:
 		return func(e *scheduledAuth) bool {
-			return credentialSupportsModelFormat(e.auth, format, model) &&
+			return credentialSupportsModelFormat(models, e.auth, format, model) &&
 				(format != openAILiveFormat || len(allowed) == 0 || allowed[0] == nil || allowed[0](e.auth))
 		}
 	default:

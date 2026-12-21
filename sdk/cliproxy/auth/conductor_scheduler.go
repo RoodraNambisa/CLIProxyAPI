@@ -5,8 +5,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
 // RoutingDiagnostics returns a read-only availability snapshot for one
@@ -65,7 +63,7 @@ func (m *Manager) refreshSchedulerRoute(providers []string, model string) {
 	}
 	sort.Strings(providerKeys)
 	key := strings.Join(providerKeys, ",") + ":" + modelKey
-	registryRef := registry.GetGlobalRegistry()
+	registryRef := m.models
 	registeredProviders := registryRef.GetModelProviders(modelKey)
 	registeredProviderSet := make(map[string]struct{}, len(registeredProviders))
 	for _, providerKey := range registeredProviders {
@@ -219,8 +217,8 @@ func (m *Manager) ClearModelCooldownByReason(ctx context.Context, authID, model,
 	if m.scheduler != nil && snapshot != nil {
 		m.RefreshSchedulerEntry(snapshot.ID)
 	}
-	registry.GetGlobalRegistry().ClearModelQuotaExceeded(authID, model)
-	registry.GetGlobalRegistry().ResumeClientModel(authID, model)
+	m.modelStatus.ClearModelQuotaExceeded(authID, model)
+	m.modelStatus.ResumeClientModel(authID, model)
 	return true
 }
 
@@ -285,7 +283,7 @@ func (m *Manager) reconcileRegistryModelStates(ctx context.Context, authID strin
 		return false
 	}
 
-	supportedModels := registry.GetGlobalRegistry().GetModelsForClient(authID)
+	supportedModels := m.models.GetModelsForClient(authID)
 	// A prefixed or aliased Codex route may record cooldowns under its upstream ID.
 	keepCodexUpstreams := !resetSupported && expected != nil && strings.EqualFold(strings.TrimSpace(expected.Provider), "codex")
 	supported := make(map[string]struct{}, len(supportedModels))

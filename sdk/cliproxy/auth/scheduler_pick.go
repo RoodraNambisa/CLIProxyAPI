@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -77,7 +76,7 @@ func (s *authScheduler) pickSingleWithSession(ctx context.Context, provider, mod
 		if entry == nil || entry.auth == nil {
 			return false
 		}
-		if !credentialSupportsModelFormat(entry.auth, opts.SourceFormat, modelKey) || !clientKeyPriorityAllowed(ctx, entry.auth) || !registry.GetGlobalRegistry().ClientModelAvailable(entry.auth.ID, modelKey) {
+		if !credentialSupportsModelFormat(s.models, entry.auth, opts.SourceFormat, modelKey) || !clientKeyPriorityAllowed(ctx, entry.auth) || !s.models.ClientModelAvailable(entry.auth.ID, modelKey) {
 			return false
 		}
 		if strategyForPriority(authPriority(entry.auth)) == schedulerStrategyWeightedRoundRobin && authWeight(entry.auth) <= 0 {
@@ -113,7 +112,7 @@ func (s *authScheduler) pickSingleWithSession(ctx context.Context, provider, mod
 		}
 		return session.pickLocked(ctx, shard, preferWebsocket, pickPredicate, requestLimitForAuth, requestLimiter)
 	}
-	if picked, errPick := shard.pickReadyLocked(preferWebsocket, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, fillFirstLimiter, requestLimitForAuth, requestLimiter, selectionAttempt, priorityPredicate, pickPredicate, provider, model, realtimeFillMember(opts.SourceFormat, modelKey, authAllowed)); errPick != nil {
+	if picked, errPick := shard.pickReadyLocked(preferWebsocket, strategyForPriority, fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, fillFirstLimiter, requestLimitForAuth, requestLimiter, selectionAttempt, priorityPredicate, pickPredicate, provider, model, realtimeFillMember(s.models, opts.SourceFormat, modelKey, authAllowed)); errPick != nil {
 		return nil, errPick
 	} else if picked != nil {
 		return picked, nil

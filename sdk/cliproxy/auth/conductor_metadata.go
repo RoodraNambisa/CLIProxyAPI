@@ -7,7 +7,6 @@ import (
 	"time"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 )
 
 // UpdateRuntimeMetadataIfCurrent persists selected runtime metadata without
@@ -214,12 +213,12 @@ func (m *Manager) mutateRuntimeMetadataIfCurrent(
 		m.syncCooldownStatus(id)
 	}
 	for _, model := range clearedModels {
-		registry.GetGlobalRegistry().ClearModelQuotaExceeded(id, model)
-		registry.GetGlobalRegistry().ResumeClientModel(id, model)
+		m.modelStatus.ClearModelQuotaExceeded(id, model)
+		m.modelStatus.ResumeClientModel(id, model)
 	}
 	for _, model := range clearedFreshImageRateLimits {
-		registry.GetGlobalRegistry().ClearModelQuotaExceeded(id, model)
-		registry.GetGlobalRegistry().ResumeClientModel(id, model)
+		m.modelStatus.ClearModelQuotaExceeded(id, model)
+		m.modelStatus.ResumeClientModel(id, model)
 	}
 	return snapshot, true, nil
 }

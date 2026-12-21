@@ -131,14 +131,14 @@ func (m *Manager) acquireLive(ctx, lifetime context.Context, model string, opts 
 		return nil, withAuthErrorResponseSource(errPrepare, selected, provider)
 	}
 	carryRuntimeProxy(resolved, prepared)
-	if !credentialSupportsExecutionFormat(prepared, opts.SourceFormat) || (public != nil && !public.allows(prepared)) {
+	if !credentialSupportsExecutionFormat(m.models, prepared, opts.SourceFormat) || (public != nil && !public.allows(prepared)) {
 		return nil, &Error{Code: "auth_not_found", Message: "selected realtime credential is unavailable", HTTPStatus: http.StatusServiceUnavailable}
 	}
 	var models []string
 	if format == codexWebSocket || format == codexWebRTC {
 		// Read the actual published source again after auth preparation.
 		// Reverse aliases may point to excluded or shadowed models.
-		upstream, errModel := nativeRealtimeModel(prepared.ID, model, format)
+		upstream, errModel := nativeRealtimeModel(m.models, prepared.ID, model, format)
 		if errModel != nil {
 			return nil, errModel
 		}

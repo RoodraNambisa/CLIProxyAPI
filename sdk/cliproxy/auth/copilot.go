@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
@@ -111,40 +110,39 @@ func (m *Manager) copilotRequestOptions(ctx context.Context, providers []string,
 	return opts, nil
 }
 
-func copilotSource(a *Auth, model string) (string, bool) {
-	reg := registry.GetGlobalRegistry()
+func copilotSource(models protocolModels, a *Auth, model string) (string, bool) {
 	base := canonicalModelKey(model)
-	source, decisions := reg.ClientRoute(a.ID, base)
+	source, decisions := models.ClientRoute(a.ID, base)
 	if source == "" && a.Prefix != "" {
-		source, decisions = reg.ClientRoute(a.ID, a.Prefix+"/"+base)
+		source, decisions = models.ClientRoute(a.ID, a.Prefix+"/"+base)
 	}
 	return source, decisions
 }
 
 // A public alias can mean different protocols for two credentials. The
 // credential's own published source wins over global alias table ordering.
-func credentialSupportsModelFormat(a *Auth, format translator.Format, model string) bool {
+func credentialSupportsModelFormat(models protocolModels, a *Auth, format translator.Format, model string) bool {
 	switch format {
 	case codexWebRTC, codexWebSocket:
 		if !SupportsCodexLive(a) {
 			return false
 		}
-		_, err := nativeRealtimeModel(a.ID, model, format)
+		_, err := nativeRealtimeModel(models, a.ID, model, format)
 		return err == nil
 	case openAILiveFormat, translator.FormatCodexLive:
-		return credentialSupportsExecutionFormat(a, format)
+		return credentialSupportsExecutionFormat(models, a, format)
 	default:
-		if a != nil && registry.GetGlobalRegistry().ClientUsesRealtime(a.ID, model) {
+		if a != nil && models.ClientUsesRealtime(a.ID, model) {
 			return false
 		}
 	}
 	if a == nil || a.Provider != copilot.Provider {
-		return format != translator.FormatOpenAIDecisions && credentialSupportsExecutionFormat(a, format)
+		return format != translator.FormatOpenAIDecisions && credentialSupportsExecutionFormat(models, a, format)
 	}
-	if !credentialSupportsExecutionFormat(a, format) {
+	if !credentialSupportsExecutionFormat(models, a, format) {
 		return false
 	}
-	source, decisions := copilotSource(a, model)
+	source, decisions := copilotSource(models, a, model)
 	if decisions != (format == translator.FormatOpenAIDecisions) {
 		return false
 	}
@@ -183,7 +181,7 @@ func (m *Manager) DecisionsModels(ctx context.Context, target string) map[string
 		if catalog == nil {
 			continue
 		}
-		for name, source := range registry.GetGlobalRegistry().ClientDecisionsRoutes(id) {
+		for name, source := range m.models.ClientDecisionsRoutes(id) {
 			if !catalog.AdvertisesDecisions(strings.TrimPrefix(source, copilot.ModelPrefix)) {
 				continue
 			}

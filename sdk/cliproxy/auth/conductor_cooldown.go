@@ -7,7 +7,6 @@ import (
 	"time"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/tidwall/gjson"
 )
 
@@ -88,12 +87,12 @@ func fixedErrorCooldownMatchText(err *Error) string {
 	return message
 }
 
-func clientRegistrySupportsExecutionModel(authID, model string) bool {
+func clientRegistrySupportsExecutionModel(catalog clientModels, authID, model string) bool {
 	target := canonicalModelKey(model)
 	if strings.TrimSpace(authID) == "" || target == "" {
 		return false
 	}
-	for _, registered := range registry.GetGlobalRegistry().GetModelsForClient(authID) {
+	for _, registered := range catalog.GetModelsForClient(authID) {
 		if registered == nil {
 			continue
 		}
