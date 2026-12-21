@@ -75,10 +75,14 @@ func (p *previewScope) findBinding() (string, bool) {
 	if model != "" && p.query.Model == "" {
 		p.query.Model = model
 	}
-	p.manager.mu.RLock()
-	index := p.manager.credentials.indexFor(id)
-	unique := p.manager.credentials.uniqueOwnerLocked(index, id)
-	p.manager.mu.RUnlock()
+	return p.manager.readCredentials().bindingIndex(id)
+}
+
+func (v credentialReader) bindingIndex(id string) (string, bool) {
+	v.guard.RLock()
+	defer v.guard.RUnlock()
+	index := v.directory.indexFor(id)
+	unique := v.directory.uniqueOwnerLocked(index, id)
 	return index, index != "" && unique
 }
 
