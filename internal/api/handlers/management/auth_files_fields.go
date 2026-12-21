@@ -13,6 +13,8 @@ import (
 )
 
 type patchAuthFileFieldsRequest struct {
+	CredentialRevision          credentialRevision        `json:"credential_revision"`
+	CredentialRevisions         credentialRevisions       `json:"credential_revisions"`
 	StreamFunctionCallArguments *bool                     `json:"stream_function_call_arguments"`
 	ModelAliases                json.RawMessage           `json:"model_aliases"`
 	LegacyModelAliases          json.RawMessage           `json:"model-aliases"`
@@ -40,6 +42,7 @@ type patchAuthFileFieldsRequest struct {
 }
 
 type authFileFieldValues struct {
+	credentialRevision          string
 	routingOwner                routingOwner
 	routingRevision             string
 	streamFunctionCallArguments *bool
@@ -97,6 +100,10 @@ func (op credentialOperation) patchAuthFileFields(c *gin.Context) {
 		return
 	}
 
+	if (len(req.Fields) > 0 && req.CredentialRevision != "") || (len(req.Fields) == 0 && req.CredentialRevisions != nil) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid credential revision"})
+		return
+	}
 	if len(req.Fields) > 0 {
 		op.patchAuthFileFieldsBatch(c, &req)
 		return
@@ -203,6 +210,7 @@ func (op credentialOperation) patchAuthFileFieldsLegacy(c *gin.Context, req *pat
 		c.JSON(http.StatusBadRequest, gin.H{"error": "no fields to update"})
 		return
 	}
+	values.credentialRevision = string(req.CredentialRevision)
 	if errValidate := validateBatchAuthFileFields(targetAuth, values); errValidate != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
 		return
@@ -230,6 +238,10 @@ func (op credentialOperation) patchAuthFileFieldsBatch(c *gin.Context, req *patc
 	}
 
 	ctx := c.Request.Context()
+	if !req.CredentialRevisions.covers(names) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "credential revisions must match all names"})
+		return
+	}
 	files := make([]string, 0, len(names))
 	failed := make([]authFileFieldPatchFailure, 0)
 	matched := 0
@@ -244,6 +256,7 @@ func (op credentialOperation) patchAuthFileFieldsBatch(c *gin.Context, req *patc
 			failed = append(failed, authFileFieldPatchFailure{Name: name, Status: http.StatusBadRequest, Error: errValidate.Error()})
 			continue
 		}
+		values.credentialRevision = req.CredentialRevisions[name]
 		updated, status, message := op.updateAuthFileFields(ctx, targetAuth, values)
 		if updated == nil {
 			failed = append(failed, authFileFieldPatchFailure{Name: name, Status: status, Error: message})

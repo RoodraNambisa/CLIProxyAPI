@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -20,17 +21,20 @@ func (h *Handler) PutAuthFileContent(c *gin.Context) {
 	h.credentialOperation().putAuthFileContent(c)
 }
 
+type credentialContent struct {
+	Name               string             `json:"name"`
+	CredentialRevision credentialRevision `json:"credential_revision"`
+	Original           json.RawMessage    `json:"original"`
+	Content            json.RawMessage    `json:"content"`
+}
+
 func (op credentialOperation) putAuthFileContent(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	if op.owner.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
-	var body struct {
-		Name     string          `json:"name"`
-		Original json.RawMessage `json:"original"`
-		Content  json.RawMessage `json:"content"`
-	}
+	var body credentialContent
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<20)
 	if c.ShouldBindJSON(&body) != nil || strings.TrimSpace(body.Name) == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "name, original and content JSON objects are required"})
@@ -56,37 +60,38 @@ func (op credentialOperation) putAuthFileContent(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	unlockDependency, errDependency := op.resources.dependencies.lock(ctx)
-	if errDependency != nil {
-		c.JSON(http.StatusRequestTimeout, gin.H{"error": "credential update canceled"})
+	installed, status, message := op.saveCredentialContent(ctx, auth, name, body, metadata)
+	if installed == nil {
+		c.JSON(status, gin.H{"error": message})
 		return
 	}
-	defer unlockDependency()
-	lockedCtx, unlockAuth, errLock := op.owner.manager.LockAuthMutation(ctx, auth)
-	if errLock != nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "credential changed; reopen the editor and retry"})
-		return
+	if hook := op.hooks.statusChanged; hook != nil {
+		hook(ctx, installed.Clone())
 	}
-	defer unlockAuth()
-	current, exists := op.owner.manager.GetByID(auth.ID)
-	if !exists || current == nil || coreauth.ChatGPTWebAuthRetainedForDependents(current) {
-		c.JSON(http.StatusConflict, gin.H{"error": "credential changed; reopen the editor and retry"})
-		return
+	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+}
+
+func (op credentialOperation) saveCredentialContent(ctx context.Context, auth *coreauth.Auth, name string, body credentialContent, metadata map[string]any) (*coreauth.Auth, int, string) {
+	edit, status, message := op.beginCredentialEdit(ctx, auth, string(body.CredentialRevision))
+	if edit == nil {
+		return nil, status, message
+	}
+	defer edit.close()
+	current := edit.current
+	if coreauth.ChatGPTWebAuthRetainedForDependents(current) {
+		return nil, http.StatusConflict, editConflict
 	}
 	file, status, errRead := op.readDownloadAuthFile(name)
 	if errRead != nil {
-		c.JSON(status, gin.H{"error": "unable to read credential file"})
-		return
+		return nil, status, "unable to read credential file"
 	}
 	expectedHash, _ := coreauth.CanonicalSourceHashFromBytes(body.Original)
 	if !coreauth.SourceHashMatchesBytes(expectedHash, file.Data) ||
 		!coreauth.SourceHashMatchesBytes(current.Attributes[coreauth.SourceHashAttributeKey], file.Data) {
-		c.JSON(http.StatusConflict, gin.H{"error": "credential changed; reopen the editor and retry"})
-		return
+		return nil, http.StatusConflict, editConflict
 	}
 	if errValidate := op.validateAuthFileContent(current, metadata, body.Content); errValidate != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
-		return
+		return nil, http.StatusBadRequest, errValidate.Error()
 	}
 	updated := current.Clone()
 	updated.Metadata = metadata
@@ -96,18 +101,13 @@ func (op credentialOperation) putAuthFileContent(c *gin.Context) {
 	if errProjection := coreauth.ApplyFileAuthProjection(updated, coreauth.FileAuthProjectionOptions{
 		Config: op.config, Path: current.Attributes["path"], Now: updated.UpdatedAt,
 	}); errProjection != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid credential metadata"})
-		return
+		return nil, http.StatusBadRequest, "invalid credential metadata"
 	}
 	if !op.current() {
-		unlockAuth()
-		unlockDependency()
-		c.JSON(http.StatusConflict, gin.H{"error": errCredentialOwnerChanged.Error()})
-		return
+		return nil, http.StatusConflict, errCredentialOwnerChanged.Error()
 	}
-	installed, matched, errUpdate := op.owner.manager.UpdateIfCurrentSourceHash(lockedCtx, current, updated)
-	unlockAuth()
-	unlockDependency()
+	installed, matched, errUpdate := op.owner.manager.UpdateIfCurrentSourceHash(edit.ctx, current, updated)
+	edit.close()
 	if errUpdate != nil {
 		status := http.StatusInternalServerError
 		message := "failed to save credential JSON"
@@ -116,17 +116,13 @@ func (op credentialOperation) putAuthFileContent(c *gin.Context) {
 		} else if errors.Is(errUpdate, coreauth.ErrChatGPTWebEmailImmutable) || errors.Is(errUpdate, coreauth.ErrChatGPTWebEmailAlreadyExists) {
 			status, message = http.StatusBadRequest, "ChatGPT Web credential email cannot be changed"
 		}
-		c.JSON(status, gin.H{"error": message})
-		return
+		return nil, status, message
 	}
 	if !matched || installed == nil {
-		c.JSON(http.StatusConflict, gin.H{"error": "credential changed; reopen the editor and retry"})
-		return
+		return nil, http.StatusConflict, editConflict
 	}
-	if hook := op.hooks.statusChanged; hook != nil {
-		hook(ctx, installed.Clone())
-	}
-	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+
+	return installed, http.StatusOK, ""
 }
 
 func (op credentialOperation) validateAuthFileContent(current *coreauth.Auth, metadata map[string]any, raw []byte) error {

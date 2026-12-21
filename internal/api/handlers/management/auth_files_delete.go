@@ -1,12 +1,9 @@
 package management
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -47,33 +44,37 @@ func (op credentialOperation) deleteAuthFile(c *gin.Context) {
 		return
 	}
 	defer closeManagedAuthRoot(root)
-	var names []string
+	plan, errPlan := requestedDeletePlan(c, all, action == "cascade")
+	if errPlan != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": errPlan.Error()})
+		return
+	}
 	if all {
 		var err error
-		names, err = listAllManageableAuthFileNamesAtRoot(root, authDir)
+		plan.names, err = listAllManageableAuthFileNamesAtRoot(root, authDir)
 		if err != nil {
 			c.JSON(500, gin.H{"error": fmt.Sprintf("failed to read auth dir: %v", err)})
 			return
 		}
 	} else {
-		var errNames error
-		names, errNames = requestedAuthFileNamesForDelete(c)
-		if errNames != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": errNames.Error()})
-			return
-		}
-		if len(names) == 0 {
+		if len(plan.names) == 0 {
 			c.JSON(400, gin.H{"error": "invalid name"})
 			return
 		}
-		names, errNames = op.canonicalAuthFileNamesAtRoot(root, lexicalAuthDir, authDir, names)
+		var errNames error
+		plan.names, errNames = op.canonicalAuthFileNamesAtRoot(root, lexicalAuthDir, authDir, plan.names)
 		if errNames != nil {
 			c.JSON(managedAuthPathErrorStatus(errNames), gin.H{"error": errNames.Error()})
 			return
 		}
 	}
 
-	result := op.deleteAuthFilesWithDependencies(ctx, root, lexicalAuthDir, authDir, names, action == "cascade", all)
+	if !plan.revisions.covers(plan.names) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "credential revisions must match managed file names"})
+		return
+	}
+	names := plan.names
+	result := op.deleteAuthFilesWithDependencies(ctx, root, lexicalAuthDir, authDir, plan)
 	if len(names) == 1 && len(result.failed) == 1 && len(result.deleted) == 0 && len(result.retained) == 0 {
 		status, _ := result.failed[0]["status"].(int)
 		message, _ := result.failed[0]["error"].(string)
@@ -109,47 +110,6 @@ func (op credentialOperation) deleteAuthFile(c *gin.Context) {
 		payload["failed"] = result.failed
 	}
 	c.JSON(status, payload)
-}
-
-func requestedAuthFileNamesForDelete(c *gin.Context) ([]string, error) {
-	if c == nil {
-		return nil, nil
-	}
-	names := uniqueAuthFileNames(c.QueryArray("name"))
-	if len(names) > 0 {
-		return names, nil
-	}
-
-	body, err := io.ReadAll(c.Request.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read body")
-	}
-	body = bytes.TrimSpace(body)
-	if len(body) == 0 {
-		return nil, nil
-	}
-
-	var objectBody struct {
-		Name  string   `json:"name"`
-		Names []string `json:"names"`
-	}
-	if body[0] == '[' {
-		var arrayBody []string
-		if err := json.Unmarshal(body, &arrayBody); err != nil {
-			return nil, fmt.Errorf("invalid request body")
-		}
-		return uniqueAuthFileNames(arrayBody), nil
-	}
-	if err := json.Unmarshal(body, &objectBody); err != nil {
-		return nil, fmt.Errorf("invalid request body")
-	}
-
-	out := make([]string, 0, len(objectBody.Names)+1)
-	if strings.TrimSpace(objectBody.Name) != "" {
-		out = append(out, objectBody.Name)
-	}
-	out = append(out, objectBody.Names...)
-	return uniqueAuthFileNames(out), nil
 }
 
 func uniqueAuthFileNames(names []string) []string {
@@ -312,6 +272,12 @@ func (op credentialOperation) deleteAuthFileByNameAtRootExpected(ctx context.Con
 	defer unlockAuthMutation()
 	if !op.current() {
 		return displayName, http.StatusConflict, errCredentialOwnerChanged
+	}
+	if revision := targetAuth.ManagementEditRevision(); revision != "" {
+		current, ok := op.owner.manager.GetByID(targetAuth.ID)
+		if !ok || !matchesEditTarget(current, revision, "") {
+			return displayName, http.StatusConflict, errEditConflict
+		}
 	}
 	unlockOperation, errOperationLock := lockManagedAuthFileOperationContext(lockedCtx, targetPath)
 	if errOperationLock != nil {

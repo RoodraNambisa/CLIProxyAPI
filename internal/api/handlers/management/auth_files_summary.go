@@ -64,6 +64,9 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 		"source":         "memory",
 		"size":           int64(0),
 	}
+	if revision := auth.ManagementEditRevision(); revision != "" && !runtimeOnly {
+		entry["credential_revision"] = revision
+	}
 	applyProviderCredentialSummary(entry, auth)
 	if auth.Provider == "meta" {
 		for _, k := range []string{"subs_tier_name", "subs_tier_id", "is_subs_active", "dca_expired"} {

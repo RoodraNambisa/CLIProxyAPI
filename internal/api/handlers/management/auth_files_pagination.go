@@ -868,6 +868,9 @@ func buildAuthFileSelectionEntry(record *authFileListRecord, graph *coreauth.Cha
 		"disabled":       auth.Disabled,
 		"runtime_only":   false,
 	}
+	if revision := auth.ManagementEditRevision(); revision != "" {
+		entry["credential_revision"] = revision
+	}
 	if record.problem {
 		entry["status_message"] = "problem"
 	}

@@ -22,30 +22,19 @@ func (op credentialOperation) updateAuthFileFields(ctx context.Context, auth *co
 	if owner.manager == nil || values.routingOwner.manager != nil && owner != values.routingOwner {
 		return nil, 409, "credential manager changed"
 	}
-	unlockDependency, errDependencyLock := op.resources.dependencies.lock(ctx)
-	if errDependencyLock != nil {
-		return nil, http.StatusRequestTimeout, fmt.Sprintf("failed to lock credential dependencies: %v", errDependencyLock)
+	edit, status, message := op.beginCredentialEdit(ctx, auth, values.credentialRevision)
+	if edit == nil {
+		return nil, status, message
 	}
-	defer unlockDependency()
-	lockedCtx, unlockAuth, errLock := owner.manager.LockAuthMutation(ctx, auth)
-	if errLock != nil {
-		return nil, http.StatusInternalServerError, fmt.Sprintf("failed to lock auth: %v", errLock)
-	}
-	current, exists := owner.manager.GetByID(auth.ID)
-	if !exists || current == nil {
-		unlockAuth()
-		return nil, http.StatusNotFound, "auth file not found"
-	}
+	defer edit.close()
+	current := edit.current
 	if values.routingRevision != "" && (!op.current() || coreauth.RoutingRevision(current) != values.routingRevision || current.Index != auth.Index || current.Attributes["config_id"] != "") {
-		unlockAuth()
 		return nil, http.StatusConflict, "credential routing changed"
 	}
 	if errValidate := validateBatchAuthFileFields(current, values); errValidate != nil {
-		unlockAuth()
 		return nil, http.StatusBadRequest, errValidate.Error()
 	}
 	if coreauth.ChatGPTWebAuthRetainedForDependents(current) {
-		unlockAuth()
 		return nil, http.StatusConflict, "credential is retained for Web dependents; restore it before editing"
 	}
 	if values.routingAlias != nil {
@@ -55,7 +44,6 @@ func (op credentialOperation) updateAuthFileFields(ctx context.Context, auth *co
 			var targetError *coreauth.Error
 			missing := errors.As(errTarget, &targetError) && targetError.Code == "credential_target_not_found"
 			if !missing && (found == nil || found.ID != current.ID) {
-				unlockAuth()
 				return nil, http.StatusConflict, "routing alias is already in use"
 			}
 		}
@@ -64,22 +52,7 @@ func (op credentialOperation) updateAuthFileFields(ctx context.Context, auth *co
 	op.applyAuthFileFieldValues(updatedCandidate, values)
 	updatedCandidate.UpdatedAt = time.Now()
 
-	var (
-		updated      *coreauth.Auth
-		currentMatch bool
-		errUpdate    error
-	)
-	if !op.current() {
-		unlockAuth()
-		return nil, 409, "credential manager changed"
-	}
-	if strings.TrimSpace(current.Attributes[coreauth.SourceHashAttributeKey]) != "" && owner.manager.SupportsSourceConditionalSave() {
-		updated, currentMatch, errUpdate = owner.manager.UpdateIfCurrentSourceHash(lockedCtx, current, updatedCandidate)
-	} else {
-		updated, currentMatch, errUpdate = owner.manager.UpdateIfCurrent(lockedCtx, current, updatedCandidate)
-	}
-	unlockAuth()
-	unlockDependency()
+	updated, currentMatch, errUpdate := op.commitCredentialEdit(edit, updatedCandidate)
 	if errUpdate != nil {
 		if errors.Is(errUpdate, coreauth.ErrRetiredGeminiCLIAuthReadOnly) {
 			return nil, http.StatusGone, errGeminiCLIAuthGone.Error()

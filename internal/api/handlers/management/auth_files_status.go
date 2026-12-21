@@ -26,8 +26,9 @@ func (op credentialOperation) patchAuthFileStatus(c *gin.Context) {
 	}
 
 	var req struct {
-		Name     string `json:"name"`
-		Disabled *bool  `json:"disabled"`
+		CredentialRevision credentialRevision `json:"credential_revision"`
+		Name               string             `json:"name"`
+		Disabled           *bool              `json:"disabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
@@ -55,25 +56,15 @@ func (op credentialOperation) patchAuthFileStatus(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
 		return
 	}
-	unlockDependency, errDependencyLock := op.resources.dependencies.lock(ctx)
-	if errDependencyLock != nil {
-		c.JSON(http.StatusRequestTimeout, gin.H{"error": fmt.Sprintf("failed to lock credential dependencies: %v", errDependencyLock)})
+	edit, status, message := op.beginCredentialEdit(ctx, targetAuth, string(req.CredentialRevision))
+	if edit == nil {
+		c.JSON(status, gin.H{"error": message})
 		return
 	}
-	defer unlockDependency()
-	lockedCtx, unlockAuth, errLock := op.owner.manager.LockAuthMutation(ctx, targetAuth)
-	if errLock != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to lock auth: %v", errLock)})
-		return
-	}
-	current, currentExists := op.owner.manager.GetByID(targetAuth.ID)
-	if !currentExists || current == nil {
-		unlockAuth()
-		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
-		return
-	}
+	defer edit.close()
+	current := edit.current
 	if coreauth.ChatGPTWebAuthRetainedForDependents(current) {
-		unlockAuth()
+		edit.close()
 		c.JSON(http.StatusConflict, gin.H{"error": "credential is retained for Web dependents; use /auth-files/restore"})
 		return
 	}
@@ -124,25 +115,8 @@ func (op credentialOperation) patchAuthFileStatus(c *gin.Context) {
 	}
 	targetAuth.UpdatedAt = time.Now()
 
-	if !op.current() {
-		unlockAuth()
-		unlockDependency()
-		c.JSON(http.StatusConflict, gin.H{"error": errCredentialOwnerChanged.Error()})
-		return
-	}
-	updateCtx := coreauth.WithSkipStateCarryForward(lockedCtx)
-	var (
-		updated      *coreauth.Auth
-		currentMatch bool
-		errUpdate    error
-	)
-	if strings.TrimSpace(targetAuth.Attributes[coreauth.SourceHashAttributeKey]) != "" && op.owner.manager.SupportsSourceConditionalSave() {
-		updated, currentMatch, errUpdate = op.owner.manager.UpdateIfCurrentSourceHash(updateCtx, current, targetAuth)
-	} else {
-		updated, currentMatch, errUpdate = op.owner.manager.UpdateIfCurrent(updateCtx, current, targetAuth)
-	}
-	unlockAuth()
-	unlockDependency()
+	edit.ctx = coreauth.WithSkipStateCarryForward(edit.ctx)
+	updated, currentMatch, errUpdate := op.commitCredentialEdit(edit, targetAuth)
 	if errUpdate != nil {
 		if errors.Is(errUpdate, coreauth.ErrRetiredGeminiCLIAuthReadOnly) {
 			c.JSON(http.StatusGone, gin.H{"error": errGeminiCLIAuthGone.Error()})

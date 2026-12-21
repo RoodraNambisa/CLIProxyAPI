@@ -29,6 +29,7 @@ type authDependencyDeleteResult struct {
 }
 
 type authDependencyDeleteContext struct {
+	revisions               credentialRevisions
 	files                   credentialOperation
 	ctx                     context.Context
 	root                    *os.Root
@@ -56,18 +57,20 @@ type authDependencyDeleteContext struct {
 	deletedAuthsByID        map[string]*coreauth.Auth
 }
 
-func (op credentialOperation) deleteAuthFilesWithDependencies(ctx context.Context, root *os.Root, lexicalAuthDir, authDir string, names []string, forceCascade, ignoreMissing bool) authDependencyDeleteResult {
+func (op credentialOperation) deleteAuthFilesWithDependencies(ctx context.Context, root *os.Root, lexicalAuthDir, authDir string, plan authFileDeletePlan) authDependencyDeleteResult {
+	names := plan.names
 	operation := &authDependencyDeleteContext{
+		revisions:         plan.revisions,
 		files:             op,
 		ctx:               ctx,
 		root:              root,
 		lexicalAuthDir:    lexicalAuthDir,
 		authDir:           authDir,
 		requested:         make(map[string]struct{}, len(names)),
-		forceCascade:      forceCascade,
+		forceCascade:      plan.cascade,
 		suppressCleanup:   make(map[string]struct{}),
 		processed:         make(map[string]struct{}),
-		ignoreMissingFile: ignoreMissing,
+		ignoreMissingFile: plan.all,
 		deletedAuthsByID:  make(map[string]*coreauth.Auth),
 	}
 	if op.resources != nil {
@@ -77,6 +80,9 @@ func (op credentialOperation) deleteAuthFilesWithDependencies(ctx context.Contex
 	}
 	run := func(lockedCtx context.Context) error {
 		operation.ctx = lockedCtx
+		if !operation.selectionCurrent(names) {
+			return nil
+		}
 		for _, name := range names {
 			operation.requested[managedAuthNameKey(name)] = struct{}{}
 			if auth := operation.managedAuth(name); auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
@@ -409,6 +415,12 @@ func (operation *authDependencyDeleteContext) deletePhysicalExpected(name string
 	targetAuth := operation.currentRuntimeAuth(name)
 	if targetAuth == nil {
 		targetAuth = auth
+	}
+	if !operation.checkDeleteTarget(name, auth, targetAuth) {
+		return
+	}
+	if operation.revisions[name] != "" && expectedSourceHash == "" {
+		expectedSourceHash = dependencySourceHash(targetAuth)
 	}
 	if currentLinkedSourceUID := coreauth.ChatGPTWebLinkedSourceUID(targetAuth); currentLinkedSourceUID != linkedSourceUID {
 		operation.fail(name, http.StatusConflict, errors.New("ChatGPT Web credential dependency changed during deletion"))

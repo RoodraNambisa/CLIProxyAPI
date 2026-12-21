@@ -82,7 +82,7 @@ func TestDeleteAuthFileRetainsLinkedCodexSourceAndRestoreReactivatesIt(t *testin
 
 func TestDeleteAuthFilesWithDependenciesRejectsNilHandler(t *testing.T) {
 	var h *Handler
-	result := h.credentialOperation().deleteAuthFilesWithDependencies(t.Context(), nil, "", "", []string{"auth.json"}, false, false)
+	result := h.credentialOperation().deleteAuthFilesWithDependencies(t.Context(), nil, "", "", authFileDeletePlan{names: []string{"auth.json"}})
 	if len(result.failed) != 1 {
 		t.Fatalf("failed = %#v, want one failure", result.failed)
 	}
