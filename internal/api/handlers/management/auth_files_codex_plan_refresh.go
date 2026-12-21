@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -54,6 +55,7 @@ type codexPlanTypeRefreshResult struct {
 }
 
 type codexPlanTypeRefreshTask struct {
+	TaskID      string                       `json:"task_id,omitempty"`
 	State       string                       `json:"state"`
 	Running     bool                         `json:"running"`
 	Paused      bool                         `json:"paused,omitempty"`
@@ -80,6 +82,14 @@ type codexPlanTypeRefreshStartRequest struct {
 
 type codexPlanTypeRefreshControlRequest struct {
 	Action string `json:"action"`
+}
+
+func requestedPlan(c *gin.Context) planCondition {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	if err != nil {
+		return planCondition{}
+	}
+	return query["task_id"]
 }
 
 func (h *Handler) StartCodexPlanTypeRefresh(c *gin.Context) {
@@ -109,7 +119,7 @@ func (h *Handler) StartCodexPlanTypeRefresh(c *gin.Context) {
 		return
 	}
 	plans := &d.binding.plans
-	snapshot, done, accepted := plans.start(mode, startedAt)
+	snapshot, done, accepted := plans.start(mode, startedAt, requestedPlan(c))
 	if done == nil {
 		h.lifetime.workers.Done()
 		if !accepted {
@@ -133,6 +143,7 @@ func (h *Handler) ControlCodexPlanTypeRefresh(c *gin.Context) {
 		return
 	}
 
+	d := h.diagnostics()
 	var req codexPlanTypeRefreshControlRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
@@ -140,7 +151,10 @@ func (h *Handler) ControlCodexPlanTypeRefresh(c *gin.Context) {
 	}
 	action := strings.ToLower(strings.TrimSpace(req.Action))
 
-	snapshot, accepted := h.credentialView().binding.plans.control(action)
+	if !d.check(c) {
+		return
+	}
+	snapshot, accepted := d.binding.plans.control(action, requestedPlan(c))
 	if !accepted {
 		if snapshot.State == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid action"})
@@ -158,7 +172,7 @@ func (h *Handler) ClearCodexPlanTypeRefresh(c *gin.Context) {
 		return
 	}
 
-	snapshot, accepted := h.credentialView().binding.plans.clear()
+	snapshot, accepted := h.credentialView().binding.plans.clear(requestedPlan(c))
 	if !accepted {
 		c.JSON(http.StatusConflict, snapshot)
 		return

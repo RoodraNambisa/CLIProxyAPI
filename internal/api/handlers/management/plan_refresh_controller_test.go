@@ -10,11 +10,11 @@ import (
 func TestPlanRefreshStopsWhilePaused(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var ctrl planRefreshController
-		_, done, ok := ctrl.start(codexPlanTypeRefreshModeAll, time.Now())
+		_, done, ok := ctrl.start(codexPlanTypeRefreshModeAll, time.Now(), nil)
 		if !ok || done == nil {
 			t.Fatal("start failed")
 		}
-		if _, accepted := ctrl.control(codexPlanTypeRefreshActionPause); !accepted {
+		if _, accepted := ctrl.control(codexPlanTypeRefreshActionPause, nil); !accepted {
 			t.Fatal("pause rejected")
 		}
 		ctx, cancel := context.WithCancel(t.Context())
@@ -29,7 +29,7 @@ func TestPlanRefreshStopsWhilePaused(t *testing.T) {
 		if !ctrl.snapshot().Paused {
 			t.Fatal("did not pause")
 		}
-		if _, ch, ok := ctrl.start(codexPlanTypeRefreshModeAll, time.Now()); ok || ch != nil {
+		if _, ch, ok := ctrl.start(codexPlanTypeRefreshModeAll, time.Now(), nil); ok || ch != nil {
 			t.Fatal("overlapping run accepted")
 		}
 		cancel()
@@ -42,7 +42,7 @@ func TestPlanRefreshStopsWhilePaused(t *testing.T) {
 
 func TestPlanRefreshSnapshotsDetachResults(t *testing.T) {
 	var ctrl planRefreshController
-	_, done, _ := ctrl.start(codexPlanTypeRefreshModeAll, time.Now())
+	_, done, _ := ctrl.start(codexPlanTypeRefreshModeAll, time.Now(), nil)
 	ctrl.record(codexPlanTypeRefreshResult{Name: "fixture", AuthID: "entry", revision: "first", Status: codexPlanTypeRefreshStatusFailed})
 	ctrl.finish(codexPlanTypeRefreshStateCompletedWithErrors)
 	close(done)

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -17,10 +18,18 @@ type planRefreshController struct {
 	task codexPlanTypeRefreshTask
 }
 
-func (ctrl *planRefreshController) start(mode string, startedAt time.Time) (codexPlanTypeRefreshTask, chan struct{}, bool) {
+// A command and its precondition are evaluated under the same task lock.
+// Old clients omit the condition. Invalid or repeated values never match.
+type planCondition []string
+
+func (requested planCondition) matches(id string) bool {
+	return requested == nil || (len(requested) == 1 && id != "" && requested[0] == id)
+}
+
+func (ctrl *planRefreshController) start(mode string, startedAt time.Time, requested planCondition) (codexPlanTypeRefreshTask, chan struct{}, bool) {
 	ctrl.mu.Lock()
 	defer ctrl.mu.Unlock()
-	if ctrl.task.Running {
+	if !requested.matches(ctrl.task.TaskID) || ctrl.task.Running {
 		return ctrl.snapshotLocked(), nil, false
 	}
 	var targets []planRefreshTarget
@@ -32,17 +41,17 @@ func (ctrl *planRefreshController) start(mode string, startedAt time.Time) (code
 	}
 	done := make(chan struct{})
 	ctrl.task = codexPlanTypeRefreshTask{
-		State: codexPlanTypeRefreshStateRunning, Running: true, Mode: mode, StartedAt: startedAt,
+		TaskID: uuid.NewString(), State: codexPlanTypeRefreshStateRunning, Running: true, Mode: mode, StartedAt: startedAt,
 		Results: make([]codexPlanTypeRefreshResult, 0), cancelCh: make(chan struct{}), doneCh: done,
 		retryTargets: targets,
 	}
 	return ctrl.snapshotLocked(), done, true
 }
 
-func (ctrl *planRefreshController) control(action string) (codexPlanTypeRefreshTask, bool) {
+func (ctrl *planRefreshController) control(action string, requested planCondition) (codexPlanTypeRefreshTask, bool) {
 	ctrl.mu.Lock()
 	defer ctrl.mu.Unlock()
-	if !ctrl.task.Running || ctrl.task.cancelRequested {
+	if !requested.matches(ctrl.task.TaskID) || !ctrl.task.Running || ctrl.task.cancelRequested {
 		return ctrl.snapshotLocked(), false
 	}
 	if action == codexPlanTypeRefreshActionPause {
@@ -61,8 +70,13 @@ func (ctrl *planRefreshController) control(action string) (codexPlanTypeRefreshT
 	return ctrl.snapshotLocked(), true
 }
 
-func (ctrl *planRefreshController) clear() (codexPlanTypeRefreshTask, bool) {
+func (ctrl *planRefreshController) clear(requested planCondition) (codexPlanTypeRefreshTask, bool) {
 	ctrl.mu.Lock()
+	if !requested.matches(ctrl.task.TaskID) {
+		snapshot := ctrl.snapshotLocked()
+		ctrl.mu.Unlock()
+		return snapshot, false
+	}
 	if ctrl.task.Running {
 		if !ctrl.task.Paused || ctrl.task.PauseWanted {
 			snapshot := ctrl.snapshotLocked()
