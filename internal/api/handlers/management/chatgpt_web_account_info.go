@@ -12,7 +12,6 @@ import (
 	"github.com/gin-gonic/gin"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementdiag"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -69,13 +68,14 @@ func (h *Handler) GetChatGPTWebAccountInfo(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	cfg := h.currentConfig()
+	view := h.credentialView()
+	cfg := view.config
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
 	resolved := cfg.ChatGPTWeb.AccountInfo.Resolved()
-	manager := h.coreAuthRuntimeManager()
+	manager := view.manager
 	var snapshot chatgptwebauth.AccountInfoRuntimeSnapshot
 	if controller, ok := chatGPTWebAccountInfoControllerForManager(manager); ok {
 		snapshot = controller.AccountInfoSnapshot()
@@ -115,135 +115,22 @@ func (h *Handler) PatchChatGPTWebAccountInfo(c *gin.Context) {
 
 // GetChatGPTWebAccountInfoDiagnostics returns the bounded in-memory failures.
 func (h *Handler) GetChatGPTWebAccountInfoDiagnostics(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
-	controller, ok := h.chatGPTWebAccountInfoController()
-	if !ok {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "chatgpt web account info diagnostics are unavailable"})
-		return
-	}
-	c.JSON(http.StatusOK, h.managementAccountInfoDiagnosticsSnapshot(controller.AccountInfoDiagnosticsSnapshot()))
-}
-
-// Resolve once per distinct reference in this read. Do not add account names
-// to stored errors or bypass the diagnostic detail policy through a second API.
-func (h *Handler) accountDiagnosticNames(level string) func(string) string {
-	m := h.routingSnapshot().manager
-	names := make(map[string]string)
-	return func(index string) string {
-		if index == "" || m == nil {
-			return ""
-		}
-		if name, seen := names[index]; seen {
-			return name
-		}
-		name := ""
-		if d, ok := m.CredentialDisplayByIndex(index); ok {
-			name = d.Name
-			if level != managementdiag.DetailLevelFull {
-				if strings.Contains(name, "@") {
-					name = ""
-				} else {
-					name, _ = managementdiag.ProcessText(name, level, 512)
-				}
-			}
-			if d.Position != "" {
-				if name == "" {
-					name = d.Provider
-				}
-				name += " · #" + d.Position
-			}
-		}
-		names[index] = name
-		return name
-	}
-}
-
-func (h *Handler) managementAccountInfoDiagnosticsSnapshot(snapshot chatgptwebauth.AccountInfoDiagnosticsSnapshot) chatgptwebauth.AccountInfoDiagnosticsSnapshot {
-	detailLevel := managementdiag.DetailLevelSafe
-	if h != nil {
-		if cfg := h.currentConfig(); cfg != nil {
-			detailLevel = cfg.RemoteManagement.Diagnostics.ResolvedDetailLevel()
-		}
-	}
-	records := make([]chatgptwebauth.AccountInfoDiagnosticRecord, len(snapshot.Records))
-	copy(records, snapshot.Records)
-	snapshot.Records = records
-	nameFor := h.accountDiagnosticNames(detailLevel)
-	for index := range snapshot.Records {
-		record := &snapshot.Records[index]
-		record.LastAuthName = nameFor(record.LastAuthIndex)
-		record.ErrorMessage, _ = managementdiag.ProcessText(record.ErrorMessage, detailLevel, 4096)
-		body, truncated := managementdiag.ProcessResponseBody(record.ResponseBody, detailLevel, 4096)
-		record.ResponseBody = body
-		record.ResponseBodyTruncated = record.ResponseBodyTruncated || truncated
-	}
-	return snapshot
+	h.accountDiagnostics(c, false)
 }
 
 // ClearChatGPTWebAccountInfoDiagnostics removes all in-memory failures.
 func (h *Handler) ClearChatGPTWebAccountInfoDiagnostics(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
-	controller, ok := h.chatGPTWebAccountInfoController()
-	if !ok {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "chatgpt web account info diagnostics are unavailable"})
-		return
-	}
-	c.JSON(http.StatusOK, h.managementAccountInfoDiagnosticsSnapshot(controller.ClearAccountInfoDiagnostics()))
+	h.accountDiagnostics(c, true)
 }
 
 // GetChatGPTWebAccountInfoRawQuotaResponses returns bounded in-memory conversation/init bodies.
 func (h *Handler) GetChatGPTWebAccountInfoRawQuotaResponses(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
-	controller, ok := h.chatGPTWebAccountInfoController()
-	if !ok {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "chatgpt web raw quota responses are unavailable"})
-		return
-	}
-	rawController, ok := controller.(chatGPTWebAccountInfoRawQuotaController)
-	if !ok {
-		c.JSON(http.StatusNotImplemented, gin.H{"error": "chatgpt web raw quota responses are unsupported"})
-		return
-	}
-	c.JSON(http.StatusOK, h.managementRawQuotaSnapshot(rawController.AccountInfoRawQuotaResponsesSnapshot()))
-}
-
-func (h *Handler) managementRawQuotaSnapshot(snapshot chatgptwebauth.AccountInfoRawQuotaResponsesSnapshot) chatgptwebauth.AccountInfoRawQuotaResponsesSnapshot {
-	detailLevel := managementdiag.DetailLevelSafe
-	if h != nil {
-		if cfg := h.currentConfig(); cfg != nil {
-			detailLevel = cfg.RemoteManagement.Diagnostics.ResolvedDetailLevel()
-		}
-	}
-	records := make([]chatgptwebauth.AccountInfoRawQuotaResponseRecord, len(snapshot.Records))
-	copy(records, snapshot.Records)
-	snapshot.Records = records
-	nameFor := h.accountDiagnosticNames(detailLevel)
-	for index := range snapshot.Records {
-		record := &snapshot.Records[index]
-		record.AuthName = nameFor(record.AuthIndex)
-		body, truncated := managementdiag.ProcessResponseBody(record.Body, detailLevel, chatgptwebauth.AccountInfoRawQuotaResponseMaxBytes)
-		record.Body = body
-		record.Truncated = record.Truncated || truncated
-		parseError, _ := managementdiag.ProcessText(record.ParseError, detailLevel, 1024)
-		record.ParseError = parseError
-	}
-	return snapshot
+	h.accountQuotaResponses(c, false)
 }
 
 // ClearChatGPTWebAccountInfoRawQuotaResponses removes captured conversation/init bodies.
 func (h *Handler) ClearChatGPTWebAccountInfoRawQuotaResponses(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
-	controller, ok := h.chatGPTWebAccountInfoController()
-	if !ok {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "chatgpt web raw quota responses are unavailable"})
-		return
-	}
-	rawController, ok := controller.(chatGPTWebAccountInfoRawQuotaController)
-	if !ok {
-		c.JSON(http.StatusNotImplemented, gin.H{"error": "chatgpt web raw quota responses are unsupported"})
-		return
-	}
-	c.JSON(http.StatusOK, h.managementRawQuotaSnapshot(rawController.ClearAccountInfoRawQuotaResponses()))
+	h.accountQuotaResponses(c, true)
 }
 
 func (h *Handler) updateChatGPTWebAccountInfo(c *gin.Context, replace bool) {
@@ -287,8 +174,8 @@ func (h *Handler) StartChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
 		return
 	}
-	manager := h.coreAuthRuntimeManager()
-	controller, ok := chatGPTWebAccountInfoControllerForManager(manager)
+	op := h.credentialOperation()
+	controller, ok := chatGPTWebAccountInfoControllerForManager(op.owner.manager)
 	if !ok {
 		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
 		return
@@ -304,9 +191,12 @@ func (h *Handler) StartChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
 		c.JSON(status, taskRequestError(code, errRequest.Error()))
 		return
 	}
-	targets, errTargets := h.resolveChatGPTWebAccountInfoTargets(request.Names, manager)
+	targets, errTargets := op.resolveChatGPTWebAccountInfoTargets(request.Names)
 	if errTargets != nil {
 		c.JSON(http.StatusBadRequest, taskRequestError("account_info_invalid_targets", errTargets.Error()))
+		return
+	}
+	if !acceptCredentialTask(c, &op) {
 		return
 	}
 	task, errStart := controller.StartAccountInfoRefreshTask(targets, request.Force)
@@ -361,7 +251,7 @@ func (h *Handler) CancelChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
 	c.JSON(http.StatusOK, accountInfoTaskResponse(task))
 }
 
-func (h *Handler) resolveChatGPTWebAccountInfoTargets(names []string, manager *coreauth.Manager) ([]chatgptwebauth.AccountInfoRefreshTarget, error) {
+func (op credentialOperation) resolveChatGPTWebAccountInfoTargets(names []string) ([]chatgptwebauth.AccountInfoRefreshTarget, error) {
 	seen := make(map[string]struct{}, len(names))
 	uniqueNames := make([]string, 0, len(names))
 	for _, name := range names {
@@ -385,7 +275,7 @@ func (h *Handler) resolveChatGPTWebAccountInfoTargets(names []string, manager *c
 	targets := make([]chatgptwebauth.AccountInfoRefreshTarget, 0, len(uniqueNames))
 	for _, name := range uniqueNames {
 		target := chatgptwebauth.AccountInfoRefreshTarget{Name: name}
-		auth := h.credentialFiles().findManagedAuthWithManager(name, manager)
+		auth := op.findManagedAuthWithManager(name, op.owner.manager)
 		if auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
 			target.AuthID = auth.ID
 			target.AuthInstanceID = auth.RuntimeInstanceID()
