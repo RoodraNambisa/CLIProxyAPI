@@ -14,6 +14,7 @@ if [[ -n "$unformatted" ]]; then
   exit 1
 fi
 
+go run -mod=readonly ./tools/publiccheck
 go mod verify
 go mod tidy -diff
 go run -mod=readonly ./tools/structure -check

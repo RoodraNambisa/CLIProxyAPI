@@ -2,27 +2,26 @@ name: translator-path-guard
 
 on:
   pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
+
+permissions:
+  contents: read
 
 jobs:
   ensure-no-translator-changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Detect internal/translator changes
-        id: changed-files
-        uses: tj-actions/changed-files@v45
-        with:
-          files: |
-            internal/translator/**
-      - name: Fail when restricted paths change
-        if: steps.changed-files.outputs.any_changed == 'true'
+          persist-credentials: false
+      - name: Check the translator boundary
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          TIP: ${{ github.event.pull_request.head.sha }}
         run: |
-          echo "Changes under internal/translator are not allowed in pull requests."
-          echo "You need to create an issue for our maintenance team to make the necessary changes."
-          exit 1
+          set -euo pipefail
+          if ! git diff --no-ext-diff --no-renames --quiet "$BASE...$TIP" -- internal/translator/; then
+            echo "::error::The translator directory is maintained separately. Report protocol changes with a synthetic example."
+            exit 1
+          fi
