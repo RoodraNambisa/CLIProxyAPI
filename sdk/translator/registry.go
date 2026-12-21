@@ -61,15 +61,15 @@ func (r *Registry) TranslateRequestChecked(from, to Format, model string, rawJSO
 	if usesRetiredGeminiCLIFormat(from, to) {
 		return nil, ErrGeminiCLIFormatNotSupported
 	}
+	// An extension may register another transform. Snapshot just the callback
+	// under the lock and run parsing, translation and user code after release.
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	if byTarget, ok := r.requests[from]; ok {
-		if fn, isOk := byTarget[to]; isOk && fn != nil {
-			summary := thinking.ExtractSummaryConfig(rawJSON, from.String())
-			body := fn(model, rawJSON, stream)
-			return thinking.ApplySummaryConfigForModel(body, to.String(), model, summary), nil
-		}
+	fn := r.requests[from][to]
+	r.mu.RUnlock()
+	if fn != nil {
+		summary := thinking.ExtractSummaryConfig(rawJSON, from.String())
+		body := fn(model, rawJSON, stream)
+		return thinking.ApplySummaryConfigForModel(body, to.String(), model, summary), nil
 	}
 	if model != "" && gjson.GetBytes(rawJSON, "model").String() != model {
 		if updated, err := sjson.SetBytes(rawJSON, "model", model); err != nil {
@@ -113,12 +113,10 @@ func (r *Registry) TranslateStream(ctx context.Context, from, to Format, model s
 		return [][]byte{rawJSON}
 	}
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	if byTarget, ok := r.responses[to]; ok {
-		if fn, isOk := byTarget[from]; isOk && fn.Stream != nil {
-			return fn.Stream(ctx, model, originalRequestRawJSON, requestRawJSON, rawJSON, param)
-		}
+	fn := r.responses[to][from].Stream
+	r.mu.RUnlock()
+	if fn != nil {
+		return fn(ctx, model, originalRequestRawJSON, requestRawJSON, rawJSON, param)
 	}
 	return [][]byte{rawJSON}
 }
@@ -129,12 +127,10 @@ func (r *Registry) TranslateNonStream(ctx context.Context, from, to Format, mode
 		return rawJSON
 	}
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	if byTarget, ok := r.responses[to]; ok {
-		if fn, isOk := byTarget[from]; isOk && fn.NonStream != nil {
-			return fn.NonStream(ctx, model, originalRequestRawJSON, requestRawJSON, rawJSON, param)
-		}
+	fn := r.responses[to][from].NonStream
+	r.mu.RUnlock()
+	if fn != nil {
+		return fn(ctx, model, originalRequestRawJSON, requestRawJSON, rawJSON, param)
 	}
 	return rawJSON
 }
@@ -145,12 +141,10 @@ func (r *Registry) TranslateTokenCount(ctx context.Context, from, to Format, cou
 		return rawJSON
 	}
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	if byTarget, ok := r.responses[to]; ok {
-		if fn, isOk := byTarget[from]; isOk && fn.TokenCount != nil {
-			return fn.TokenCount(ctx, count)
-		}
+	fn := r.responses[to][from].TokenCount
+	r.mu.RUnlock()
+	if fn != nil {
+		return fn(ctx, count)
 	}
 	return rawJSON
 }
