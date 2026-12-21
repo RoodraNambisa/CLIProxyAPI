@@ -23,8 +23,7 @@ chatgpt-web:
 
 - Automatic timezone uses the returned IANA zone and computes its current DST
   offset when a request starts. It does not inherit a manual offset override.
-- Automatic language selects a regional default through `x/text/language`, not
-  a detected user preference. An empty manual language uses the credential.
+- Automatic language selects a regional default through `x/text/language`. An empty manual language uses the credential.
 - Metadata requests follow the already resolved route. They have no account
   authorization, cookies or device identity and never change proxy bindings.
 - A URL containing `{ip}` uses an official anonymous trace to observe the exit,
@@ -55,7 +54,7 @@ Failures use lazy exponential retry cooldown, starting at approximately 30
 seconds and capped at 30 minutes. Valid `Retry-After` values may extend it. The
 end of cooldown does not itself start work. Known identical IP lookups coalesce.
 
-Route keys hash the selected proxy identity, not the account identity. Raw proxy
+Route keys identify the selected proxy independently of the account. Raw proxy
 authentication stays private. Both LRU capacities are configurable positive
 integers; large independent active route sets may require larger caches.
 Shrinking evicts least-recently-used entries. Changing the TTL recomputes refresh
@@ -90,64 +89,21 @@ search and saved-configuration previews. It displays fresh/stale/fallback source
 age and safe error reasons. Preview reads do not apply unsaved drafts. Polling
 is bounded and can be resumed explicitly. Connection-scoped requests and aborts
 prevent late responses from overwriting another server's state. Unsupported
-backends are shown as unavailable. Other provider panels are unchanged.
+backends are shown as unavailable.
 
-## Acceptance, 2026-10-16 (Asia/Tokyo)
+## Troubleshooting
 
-Each real test used one authorized credential copy in memory, fresh request IDs
-and the ordinary executor. No browser-prepared challenge was replayed. Automatic
-timezone and language were enabled, image request/bootstrap budgets were zero,
-and SDK fallback counts were zero. A cold request snapshot remained UTC; the
-subsequent image execution used the warmed automatic region snapshot.
+| Symptom | What to check |
+| --- | --- |
+| The first request uses the manual setting | Wait for the route lookup to finish. Start a new request to use the refreshed value. |
+| A preview reports stale metadata | Check the lookup service, route availability and retry interval. A failed refresh can leave the last valid value in use. |
+| Two routes show different regions | Check which exit the lookup service observed. A rotating proxy may use a different exit for different destinations. |
+| A refresh was accepted but the preview has not changed | A 202 response means the service queued or joined a job. Reopen the saved preview after the job finishes. |
 
-| Isolated route | Effective timezone / JS offset | Language | Image elapsed (excluding initial lookup) | PNG |
-| --- | --- | --- | --- | --- |
-| Supplied US proxy | America/Los_Angeles / +420 | en-US | 25,259 ms | 1448 × 1086 |
-| Supplied JP proxy | Asia/Tokyo / −540 | ja-JP | 49,699 ms | 1448 × 1086 |
-| OVH2 native IPv4 | America/Toronto / +240 | en-CA | 30,221 ms | 1448 × 1086 |
-| OVH2 native IPv6 | America/Toronto / +240 | en-CA | 46,731 ms | 1374 × 1145 |
-
-The native-family controls used a loopback-only CONNECT forwarder that preserved
-end-to-end TLS and forced every dial to the selected family. Each reported five
-connections, zero wrong-family connections and zero dial errors. No production
-listener, configuration, stored credential, password or MFA setting changed.
-
-The tested Linux binary was built from production sources through `93151aba5`
-with an overlay adding only the acceptance entrypoint. SHA-256:
-`e2a6576479f2db02d10343ea0d37133bbf844f27a25f7ff3bcd0d219a07e624d`.
-Subsequent review changes cover TTL hot-update eligibility, shutdown release and
-rejecting a second locale pin after a fallback was frozen. They do not change the
-tested single-pin wire values. These samples do not guarantee every proxy/account.
-
-### Reproduction
-
-The committed opt-in `TestChatGPTWebBrowserRegionLive` is skipped in ordinary CI.
-Supply a private JSON file containing `metadata`, `probe_proxy` and optional
-`images`, using a separately authorized test credential. Never commit that file.
-Set `CPA_BROWSER_REGION_LIVE=1`, `CPA_VERIFY_INPUT`, `CPA_VERIFY_RESULT`,
-`CPA_VERIFY_IMAGE` and `CPA_VERIFY_EXIT_HASH` (the first 16 hex characters of the
-SHA-256 of the expected trace IP). Optional `CPA_VERIFY_NETWORK=tcp4|tcp6` selects
-a native-family control; `CPA_VERIFY_METADATA_ONLY=1` skips image submission.
+Use the [region lifecycle tests](../internal/auth/chatgptweb/browser_region_lifecycle_test.go) and [manual policy tests](../internal/auth/chatgptweb/browser_region_test.go) to check policy changes without a live account.
 
 ```sh
-go test ./internal/runtime/executor -run '^TestChatGPTWebBrowserRegionLive$' -count=1 -timeout=210s
+go test -mod=readonly ./internal/auth/chatgptweb -run 'BrowserRegion|ManualProxyRegion'
 ```
 
-The harness does not print account material. On quota, lookup or external
-failure, retain the safe result as a failed/incomplete trial rather than a pass.
-
-## Reviews and verification
-
-Per-block reviews covered transport cancellation, provider scope, cache bounds,
-credential isolation, strict management validation and frontend save coordination.
-Overall review one added regressions for hot TTL changes, shutdown release,
-late-generation results and preview-versus-capability errors. Overall review two
-cross-checked source consumers, wire/locale compatibility, staging, cancellation
-and the real-test evidence boundary; it also locked down the empty-locale fallback
-against a second, same-timezone pin.
-
-Validation includes focused repeated tests, relevant package Race, full backend
-tests, Vet, server build and diff checks; frontend full tests, Lint, type checking,
-production build and source/visual roundtrips. The final frontend suite passed
-209 files and 1509 tests. Desktop and 390-pixel fixture layouts were visually
-checked. All delivery is local; no push or deployment.
+When reporting an issue, include the selected mode, cache status and error category. Remove credentials, device identifiers, private endpoints and proxy details from examples.

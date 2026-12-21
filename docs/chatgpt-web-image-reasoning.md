@@ -41,31 +41,14 @@ ecosystem mention and `manual_send` metadata. This represents the user's request
 to invoke Create Image, instead of relying on a system hint alone. User prompt
 content and image attachments are retained.
 
-## Verification Boundaries
+## Model availability
 
-The implementation was compared with the website's conversation requests and
-model-picker source on 2026-09-25. These are private website protocols and may
-change. A Free account may expose Instant and a fixed Thinking Mini model but
-no configurable thinking efforts; selecting a higher effort does not grant paid
-capabilities. Higher-mode tests use controlled catalog fixtures when a suitable
-live account is unavailable.
+Model availability can vary by account. For example, a catalog can offer a fixed
+Thinking Mini model without allowing the caller to choose a reasoning effort.
+Select an effort only when the active model advertises it. A local setting cannot
+change the capabilities granted by the provider.
 
-Capability lookup reads only the selected credential's models under a read lock,
-not every credential. A 100,000-credential Instant lookup benchmark is included
-in `internal/registry/chatgpt_web_instant_test.go`.
-
-## Homepage Navigation
-
-The homepage bootstrap uses document-navigation headers, not backend API headers.
-It carries no Bearer token, `Origin`, `Referer`, `oai-*`, or `x-openai-target-*`
-headers. Identity cookies stay in the existing jar. Same-origin redirects keep
-this document policy; subsequent backend API calls still carry their normal
-authorization and routing headers. TLS fingerprint and transport timeouts are
-unchanged.
-
-A controlled homepage-only test on 2026-09-25 kept Chrome 146, egress and the
-identity cookie unchanged: the previous API-style headers produced 6/6 HTTP 403s
-over IPv4, while document headers produced 6/6 HTTP 200s. IPv6 isolated
-connections produced 2/3 HTTP 403s with the old headers and 3/3 HTTP 200s with
-document headers. These samples demonstrate a request-shape regression, not a
-guarantee against future Cloudflare challenges.
+CPA reads the catalog for the selected credential. The
+[request policy tests](../internal/runtime/executor/chatgpt_web_image_reasoning_test.go)
+cover unsupported settings, model selection and retries. See the
+[request guide](../reverse-records/请求链路.md) for upload and completion errors.
