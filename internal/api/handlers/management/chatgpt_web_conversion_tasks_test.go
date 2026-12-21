@@ -70,7 +70,7 @@ func TestChatGPTWebConversionClassifiesCredentialSnapshotFailure(t *testing.T) {
 	}
 	store.fail.Store(true)
 
-	result := h.webCredentialWork().executeChatGPTWebConversion(t.Context(), chatGPTWebConversionInput{name: installed.FileName}, executor, nil)
+	result := h.webCredentialWork().executeChatGPTWebConversion(t.Context(), chatGPTWebConversionInput{queuedCredential: queuedCredential{name: installed.FileName}}, executor, nil)
 	if result.ErrorCategory != "credential_lookup_failed" || result.HTTPStatus != http.StatusServiceUnavailable {
 		t.Fatalf("conversion result = %+v", result)
 	}

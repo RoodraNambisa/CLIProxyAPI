@@ -88,6 +88,30 @@ func (h *Handler) CancelChatGPTWebLoginTask(c *gin.Context) {
 	c.JSON(http.StatusOK, task)
 }
 
+const credentialRevisionHeader = "X-CPA-Credential-Revision"
+
+func (op *webCredentialWork) reloginTarget(c *gin.Context, name string) *coreauth.Auth {
+	values := c.Request.Header.Values(credentialRevisionHeader)
+	if len(values) > 1 || (len(values) == 1 && strings.TrimSpace(values[0]) == "") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid credential revision"})
+		return nil
+	}
+	auth := op.findManagedAuth(name)
+	if auth == nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
+		return nil
+	}
+	if !op.current() || !matchesEditTarget(auth, "", c.GetHeader(credentialRevisionHeader)) {
+		c.JSON(http.StatusConflict, describeCredentialProblem(errEditConflict))
+		return nil
+	}
+	if !strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "auth file is not a chatgpt web credential"})
+		return nil
+	}
+	return auth
+}
+
 // ReloginChatGPTWebAuth performs a synchronous manual re-login for one file.
 func (h *Handler) ReloginChatGPTWebAuth(c *gin.Context) {
 	if strings.EqualFold(strings.TrimSpace(c.Query("async")), "true") ||
@@ -101,13 +125,8 @@ func (h *Handler) ReloginChatGPTWebAuth(c *gin.Context) {
 		return
 	}
 	op := h.webCredentialWork()
-	auth := op.findManagedAuth(name)
+	auth := op.reloginTarget(c, name)
 	if auth == nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
-		return
-	}
-	if !strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "auth file is not a chatgpt web credential"})
 		return
 	}
 	executor, errExecutor := webTaskExecutor[chatGPTWebManagementExecutor](op, "management login")
@@ -170,9 +189,11 @@ func writeChatGPTWebManualReloginAdmissionError(c *gin.Context, errOperation err
 }
 
 func (op *webCredentialWork) executeChatGPTWebManualRelogin(ctx context.Context, auth *coreauth.Auth, executor chatGPTWebManagementExecutor) (int, gin.H, *coreauth.Auth) {
-	if !op.current() {
+	currentAuth, installed := op.owner.manager.CurrentAuthInstallation(auth)
+	if !installed || !op.current() || !matchesEditTarget(currentAuth, auth.ManagementEditRevision(), "") {
 		return http.StatusConflict, gin.H{"status": "conflict", "error_category": "credential_changed", "error": editConflict}, nil
 	}
+	auth = currentAuth
 	manager := op.owner.manager
 	loginProxy, loginProxyResolved := chatGPTWebManagementLoginProxySnapshot(executor)
 	if !loginProxyResolved || !loginProxy.Enabled {

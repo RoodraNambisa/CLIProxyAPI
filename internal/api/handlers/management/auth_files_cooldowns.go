@@ -19,9 +19,10 @@ type clearAuthCooldownRequest struct {
 }
 
 type clearAuthCooldownItem struct {
-	Name   string   `json:"name"`
-	ID     string   `json:"id"`
-	Models []string `json:"models"`
+	Revision credentialRevision `json:"credential_revision"`
+	Name     string             `json:"name"`
+	ID       string             `json:"id"`
+	Models   []string           `json:"models"`
 }
 
 type resolvedCooldownTarget struct {
@@ -66,7 +67,7 @@ func (op credentialOperation) clearAllAuthCooldowns(c *gin.Context) {
 		for _, auth := range op.owner.manager.GetByIDs(verifiedIDs[start:end]) {
 			changed, err := op.clearCurrentAuthCooldown(ctx, auth, nil, true)
 			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to update auth %s: %v", auth.ID, err)})
+				writeCooldownUpdateError(c, auth.ID, err)
 				return
 			}
 			if changed {
@@ -112,7 +113,11 @@ func (op credentialOperation) clearSelectedAuthCooldowns(c *gin.Context) {
 			return
 		}
 	}
-	targets, missing := op.resolveCooldownTargets(req)
+	targets, missing, errTargets := op.resolveCooldownTargets(req)
+	if errTargets != nil {
+		c.JSON(http.StatusConflict, describeCredentialProblem(errTargets))
+		return
+	}
 	if len(targets) == 0 {
 		c.JSON(http.StatusNotFound, gin.H{"error": "selected auths not found", "missing": missing})
 		return
@@ -140,7 +145,7 @@ func (op credentialOperation) clearSelectedAuthCooldowns(c *gin.Context) {
 	for _, target := range targets {
 		changed, err := op.clearCurrentAuthCooldown(ctx, target.auth, target.models, target.clearAll)
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to update auth %s: %v", target.auth.ID, err)})
+			writeCooldownUpdateError(c, target.auth.ID, err)
 			return
 		}
 		if changed {
@@ -154,6 +159,14 @@ func (op credentialOperation) clearSelectedAuthCooldowns(c *gin.Context) {
 		"updated": updated,
 		"missing": missing,
 	})
+}
+
+func writeCooldownUpdateError(c *gin.Context, id string, err error) {
+	if credentialSelectionChanged(err) {
+		c.JSON(http.StatusConflict, describeCredentialProblem(err))
+		return
+	}
+	c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("failed to update auth %s: %v", id, err)})
 }
 
 func (op credentialOperation) rejectRetiredCooldownReference(c *gin.Context, ref string) bool {
@@ -186,42 +199,47 @@ func (op credentialOperation) rejectRetiredCooldownReference(c *gin.Context, ref
 	return false
 }
 
-func (op credentialOperation) resolveCooldownTargets(req clearAuthCooldownRequest) (map[string]*resolvedCooldownTarget, []string) {
+func (op credentialOperation) resolveCooldownTargets(req clearAuthCooldownRequest) (map[string]*resolvedCooldownTarget, []string, error) {
 	targets := make(map[string]*resolvedCooldownTarget)
 	var missing []string
+	add := func(item clearAuthCooldownItem) error {
+		ref := strings.TrimSpace(item.ID)
+		if ref == "" {
+			ref = strings.TrimSpace(item.Name)
+		}
+		auth := op.findAuthForCooldown(ref)
+		if item.Revision != "" && !matchesEditTarget(auth, "", string(item.Revision)) {
+			return errEditConflict
+		}
+		if auth == nil {
+			missing = append(missing, ref)
+			return nil
+		}
+		target, ok := targets[auth.ID]
+		if !ok {
+			target = &resolvedCooldownTarget{auth: auth, models: make(map[string]struct{})}
+			targets[auth.ID] = target
+		} else if !matchesEditTarget(target.auth, auth.ManagementEditRevision(), string(item.Revision)) {
+			return errEditConflict
+		}
+		target.addModels(item.Models)
+		return nil
+	}
 	for _, name := range req.Names {
-		item := clearAuthCooldownItem{Name: name}
-		op.addCooldownTarget(targets, &missing, item)
+		if err := add(clearAuthCooldownItem{Name: name}); err != nil {
+			return nil, nil, err
+		}
 	}
 	for _, item := range req.Items {
-		op.addCooldownTarget(targets, &missing, item)
+		if err := add(item); err != nil {
+			return nil, nil, err
+		}
 	}
-	return targets, missing
+	return targets, missing, nil
 }
 
-func (op credentialOperation) addCooldownTarget(targets map[string]*resolvedCooldownTarget, missing *[]string, item clearAuthCooldownItem) {
-	ref := strings.TrimSpace(item.ID)
-	if ref == "" {
-		ref = strings.TrimSpace(item.Name)
-	}
-	if ref == "" {
-		*missing = append(*missing, "")
-		return
-	}
-	auth := op.findAuthForCooldown(ref)
-	if auth == nil {
-		*missing = append(*missing, ref)
-		return
-	}
-	target, ok := targets[auth.ID]
-	if !ok {
-		target = &resolvedCooldownTarget{
-			auth:   auth,
-			models: make(map[string]struct{}),
-		}
-		targets[auth.ID] = target
-	}
-	models := normalizeCooldownModels(item.Models)
+func (target *resolvedCooldownTarget) addModels(raw []string) {
+	models := normalizeCooldownModels(raw)
 	if len(models) == 0 {
 		target.clearAll = true
 		target.models = make(map[string]struct{})
@@ -275,14 +293,14 @@ func (op credentialOperation) clearCurrentAuthCooldown(ctx context.Context, auth
 	if op.resources == nil || op.owner.manager == nil || auth == nil {
 		return false, nil
 	}
-	lockedCtx, unlock, errLock := op.owner.manager.LockAuthMutation(ctx, auth)
+	lockedCtx, unlock, errLock := op.owner.manager.LockAuthMutation(op.writeContext(ctx), auth)
 	if errLock != nil {
 		return false, errLock
 	}
 	defer unlock()
 	current, ok := op.owner.manager.CurrentAuthInstallation(auth)
-	if !ok {
-		return false, errors.New("auth changed while clearing cooldown; retry with the current credential")
+	if !ok || !op.current() || !matchesEditTarget(current, auth.ManagementEditRevision(), "") {
+		return false, staleCredentialEdit("auth changed while clearing cooldown; retry with the current credential")
 	}
 	updated := current.Clone()
 	now := time.Now()
@@ -299,7 +317,7 @@ func (op credentialOperation) clearCurrentAuthCooldown(ctx context.Context, auth
 			return false, errUpdate
 		}
 		if !ok || updated == nil {
-			return false, errors.New("auth changed while clearing cooldown; retry with the current credential")
+			return false, staleCredentialEdit("auth changed while clearing cooldown; retry with the current credential")
 		}
 	}
 	// Registry suspension is independent of Auth.ModelStates. Repair it even

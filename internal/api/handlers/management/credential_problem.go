@@ -23,10 +23,14 @@ type credentialItemFailure struct {
 	credentialProblem
 }
 
+func credentialSelectionChanged(err error) bool {
+	var stale staleCredentialEdit
+	return errors.As(err, &stale) || credentialOwnerChanged(err) || errors.Is(err, authfileguard.ErrPersistGenerationStale)
+}
+
 func describeCredentialProblem(err error) credentialProblem {
 	reason := credentialProblem{Message: err.Error()}
-	var stale staleCredentialEdit
-	if errors.As(err, &stale) || credentialOwnerChanged(err) || errors.Is(err, authfileguard.ErrPersistGenerationStale) {
+	if credentialSelectionChanged(err) {
 		reason.Category = "credential_changed"
 	}
 	return reason

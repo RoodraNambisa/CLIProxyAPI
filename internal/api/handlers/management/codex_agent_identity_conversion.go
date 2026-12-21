@@ -26,14 +26,15 @@ const (
 var errAgentIdentitySourceChanged = errors.New("source credential changed while conversion was running")
 
 type codexAgentIdentityConversionRequest struct {
-	AccessTokens []string `json:"access_tokens"`
-	Names        []string `json:"names"`
-	TargetMode   string   `json:"target_mode"`
+	Revisions    credentialRevisions `json:"credential_revisions"`
+	AccessTokens []string            `json:"access_tokens"`
+	Names        []string            `json:"names"`
+	TargetMode   string              `json:"target_mode"`
 }
 
 type codexAgentIdentityConversionInput struct {
 	sourceName string
-	name       string
+	queuedCredential
 	targetMode string
 	token      []byte
 	metadata   map[string]any
@@ -68,6 +69,7 @@ func (h *Handler) StartCodexAgentIdentityConversionTask(c *gin.Context) {
 	}
 	results := make([]codexAgentIdentityTaskResult, len(inputs))
 	for index := range inputs {
+		inputs[index].bind(&op.credentialOperation)
 		results[index] = codexAgentIdentityTaskResult{
 			SourceName: inputs[index].sourceName,
 			TargetMode: inputs[index].targetMode,
@@ -164,6 +166,9 @@ func readCodexAgentIdentityConversionInputs(c *gin.Context) ([]codexAgentIdentit
 	if errMode != nil {
 		return nil, errMode
 	}
+	if len(request.AccessTokens) > 0 && request.Revisions != nil {
+		return nil, errors.New("credential revisions require file names")
+	}
 	if len(request.AccessTokens) > 0 && targetMode != codexauth.AgentIdentityAuthMode {
 		return nil, errors.New("access_tokens only supports target_mode agentIdentity")
 	}
@@ -188,22 +193,13 @@ func readCodexAgentIdentityConversionInputs(c *gin.Context) ([]codexAgentIdentit
 		}
 		return inputs, nil
 	}
-	seen := make(map[string]struct{}, len(request.Names))
-	inputs := make([]codexAgentIdentityConversionInput, 0, len(request.Names))
-	for _, rawName := range request.Names {
-		name := strings.TrimSpace(rawName)
-		if name == "" || isUnsafeAuthFileName(name) || !strings.EqualFold(filepath.Ext(name), ".json") {
-			return nil, errors.New("names contains an invalid auth file name")
-		}
-		key := managedAuthNameKey(name)
-		if _, duplicate := seen[key]; duplicate {
-			continue
-		}
-		seen[key] = struct{}{}
-		inputs = append(inputs, codexAgentIdentityConversionInput{sourceName: name, name: name, targetMode: targetMode})
+	sources, err := conversionSources(request.Names, request.Revisions, true)
+	if err != nil {
+		return nil, err
 	}
-	if len(inputs) == 0 {
-		return nil, errors.New("at least one source name is required")
+	inputs := make([]codexAgentIdentityConversionInput, len(sources))
+	for i, source := range sources {
+		inputs[i] = codexAgentIdentityConversionInput{sourceName: source.name, queuedCredential: source, targetMode: targetMode}
 	}
 	return inputs, nil
 }
@@ -417,6 +413,9 @@ func (op *identityConversion) convertCodexAgentIdentity(ctx context.Context, tas
 		source = op.credentialFiles.findManagedFileAuthWithManager(input.name, manager)
 		if source == nil {
 			return failedAgentIdentityResult(result, "source_not_found", "source credential does not exist")
+		}
+		if !input.matches(source) {
+			return failedAgentIdentityResult(result, "source_changed", editConflict)
 		}
 		if !strings.EqualFold(strings.TrimSpace(source.Provider), "codex") {
 			return failedAgentIdentityResult(result, "source_provider_invalid", "source credential is not a Codex credential")

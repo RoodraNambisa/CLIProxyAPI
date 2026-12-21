@@ -29,6 +29,9 @@ func (op *webCredentialWork) prepareWebConversionSource(ctx context.Context, inp
 		result.HTTPStatus = http.StatusNotFound
 		return nil, result
 	}
+	if !input.matches(source) {
+		return nil, changedChatGPTWebConversionSourceResult(result)
+	}
 	if strings.TrimSpace(source.Attributes[coreauth.SourceHashAttributeKey]) == "" {
 		result.ErrorCategory = "source_not_managed"
 		result.Error = "source credential has no managed source generation"

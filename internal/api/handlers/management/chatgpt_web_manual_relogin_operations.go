@@ -683,19 +683,25 @@ func (h *Handler) StartChatGPTWebReloginOperation(c *gin.Context) {
 				c.JSON(http.StatusConflict, gin.H{"error": "idempotency key belongs to another credential", "error_category": "idempotency_conflict"})
 				return
 			}
+			if len(c.Request.Header.Values(credentialRevisionHeader)) != 0 {
+				op := h.webCredentialWork()
+				auth := op.reloginTarget(c, name)
+				if auth == nil {
+					return
+				}
+				if existing.IdentityFingerprint != chatGPTWebManualReloginIdentityFingerprint(auth, name) {
+					c.JSON(http.StatusConflict, describeCredentialProblem(errEditConflict))
+					return
+				}
+			}
 			c.Header("Location", chatGPTWebManualReloginOperationLocation(c, existing.OperationID))
 			c.JSON(http.StatusAccepted, gin.H{"operation": existing, "reused": true})
 			return
 		}
 	}
 	op := h.webCredentialWork()
-	auth := op.findManagedAuth(name)
+	auth := op.reloginTarget(c, name)
 	if auth == nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
-		return
-	}
-	if !strings.EqualFold(strings.TrimSpace(auth.Provider), "chatgpt-web") {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "auth file is not a chatgpt web credential"})
 		return
 	}
 	executor, errExecutor := webTaskExecutor[chatGPTWebManagementExecutor](op, "management login")

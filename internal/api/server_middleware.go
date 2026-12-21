@@ -25,7 +25,7 @@ func corsMiddleware() gin.HandlerFunc {
 			// Authorization is not covered by the CORS wildcard. Keep the
 			// existing allowance for custom management headers as well.
 			if strings.Contains(c.Request.URL.Path, "/v0/management/") {
-				c.Header("Access-Control-Allow-Headers", "*, Authorization, X-Management-Key, X-CPA-Expected-Server-ID, X-CPA-Usage-Session, X-CPA-Usage-Search, X-CPA-Usage-Source, X-CPA-Usage-Request-ID, X-CPA-Capture-Key, Content-Type, If-Match, If-None-Match")
+				c.Header("Access-Control-Allow-Headers", "*, Authorization, X-Management-Key, X-CPA-Expected-Server-ID, X-CPA-Usage-Session, X-CPA-Usage-Search, X-CPA-Usage-Source, X-CPA-Usage-Request-ID, X-CPA-Capture-Key, X-CPA-Credential-Revision, Content-Type, If-Match, If-None-Match")
 			}
 			c.AbortWithStatus(http.StatusNoContent)
 			return

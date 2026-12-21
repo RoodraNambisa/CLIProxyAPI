@@ -41,7 +41,7 @@ func TestServerIdentityCORSAndPublicEndpoints(t *testing.T) {
 		}
 		if tc.method == "OPTIONS" {
 			allow := w.Header().Get("Access-Control-Allow-Headers")
-			for _, name := range []string{"Authorization", management.ExpectedServerIDHeader, "If-Match"} {
+			for _, name := range []string{"Authorization", management.ExpectedServerIDHeader, "X-CPA-Credential-Revision", "If-Match"} {
 				if !strings.Contains(allow, name) {
 					t.Fatalf("preflight did not permit %s", name)
 				}

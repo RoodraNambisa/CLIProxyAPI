@@ -118,7 +118,8 @@ func (h *Handler) RestoreAuthFile(c *gin.Context) {
 func (op credentialOperation) restoreAuthFile(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	var request struct {
-		Name string `json:"name"`
+		Revision credentialRevision `json:"credential_revision"`
+		Name     string             `json:"name"`
 	}
 	if errBind := c.ShouldBindJSON(&request); errBind != nil {
 		var maxBytesError *http.MaxBytesError
@@ -164,9 +165,16 @@ func (op credentialOperation) restoreAuthFile(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
 		return
 	}
-	installed, status, errRestore := op.restoreCodexAuthAtRoot(c.Request.Context(), root, authDir, name, auth)
+	if !op.current() || !matchesEditTarget(auth, "", string(request.Revision)) {
+		c.JSON(http.StatusConflict, describeCredentialProblem(errEditConflict))
+		return
+	}
+	installed, status, errRestore := op.restoreCodexAuthAtRoot(op.writeContext(c.Request.Context()), root, authDir, name, auth)
 	if errRestore != nil {
-		c.JSON(status, gin.H{"error": errRestore.Error()})
+		if credentialOwnerChanged(errRestore) {
+			status = http.StatusConflict
+		}
+		c.JSON(status, describeCredentialProblem(errRestore))
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok", "name": name, "disabled": installed.Disabled})
@@ -188,6 +196,11 @@ func (op credentialOperation) restoreCodexAuthAtRoot(ctx context.Context, root *
 		return nil, http.StatusInternalServerError, errLockAuth
 	}
 	defer unlockAuthMutation()
+	currentAuth, installedNow := op.owner.manager.CurrentAuthInstallation(expected)
+	if !installedNow || !op.current() || !matchesEditTarget(currentAuth, expected.ManagementEditRevision(), "") {
+		return nil, http.StatusConflict, errEditConflict
+	}
+	expected = currentAuth
 	unlockOperation, errOperationLock := lockManagedAuthFileOperationContext(lockedCtx, targetPath)
 	if errOperationLock != nil {
 		return nil, http.StatusRequestTimeout, errOperationLock
@@ -207,7 +220,7 @@ func (op credentialOperation) restoreCodexAuthAtRoot(ctx context.Context, root *
 		return nil, http.StatusConflict, errors.New("credential is not retained for Web dependents")
 	}
 	if expectedHash := strings.TrimSpace(expected.Attributes[coreauth.SourceHashAttributeKey]); expectedHash != "" && !coreauth.SourceHashMatchesBytes(expectedHash, snapshot.data) {
-		return nil, http.StatusConflict, errors.New("credential changed before restore")
+		return nil, http.StatusConflict, staleCredentialEdit("credential changed before restore")
 	}
 	updated, retained := coreauth.RestoreCodexAuthFromChatGPTWebRetention(expected, time.Now().UTC())
 	if !retained {
@@ -216,12 +229,12 @@ func (op credentialOperation) restoreCodexAuthAtRoot(ctx context.Context, root *
 	installed, current, errUpdate := op.owner.manager.UpdateIfCurrentSourceHash(coreauth.WithSkipStateCarryForward(lockedCtx), expected, updated)
 	if errUpdate != nil {
 		if errors.Is(errUpdate, authfileguard.ErrPersistGenerationStale) {
-			return nil, http.StatusConflict, errors.New("credential changed before restore")
+			return nil, http.StatusConflict, staleCredentialEdit("credential changed before restore")
 		}
 		return nil, http.StatusInternalServerError, errUpdate
 	}
 	if !current || installed == nil {
-		return nil, http.StatusConflict, errors.New("credential changed before restore")
+		return nil, http.StatusConflict, staleCredentialEdit("credential changed before restore")
 	}
 	return installed, http.StatusOK, nil
 }

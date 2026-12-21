@@ -26,14 +26,15 @@ var errChatGPTWebConversionSourceChanged = errors.New("source credential changed
 const chatGPTWebDependencyReservationRenewInterval = 5 * time.Minute
 
 type chatGPTWebConversionRequest struct {
-	Names          []string `json:"names"`
-	TargetProvider string   `json:"target_provider"`
-	Mode           string   `json:"mode"`
-	Validate       *bool    `json:"validate"`
+	Revisions      credentialRevisions `json:"credential_revisions"`
+	Names          []string            `json:"names"`
+	TargetProvider string              `json:"target_provider"`
+	Mode           string              `json:"mode"`
+	Validate       *bool               `json:"validate"`
 }
 
 type chatGPTWebConversionInput struct {
-	name     string
+	queuedCredential
 	validate bool
 }
 
@@ -57,6 +58,7 @@ func (h *Handler) StartChatGPTWebConversionTask(c *gin.Context) {
 	}
 	results := make([]chatGPTWebMutationTaskResult, len(inputs))
 	for index := range inputs {
+		inputs[index].bind(&op.credentialOperation)
 		results[index] = chatGPTWebMutationTaskResult{SourceName: inputs[index].name, Status: chatGPTWebLoginResultQueued}
 	}
 	if !acceptCredentialTask(c, &op.credentialOperation) {
@@ -146,25 +148,16 @@ func readChatGPTWebConversionInputs(c *gin.Context) ([]chatGPTWebConversionInput
 	if !validate {
 		return nil, errors.New("validate must be true")
 	}
-	seen := make(map[string]struct{}, len(request.Names))
-	inputs := make([]chatGPTWebConversionInput, 0, len(request.Names))
-	for _, name := range request.Names {
-		name = strings.TrimSpace(name)
-		if name == "" || isUnsafeAuthFileName(name) {
-			return nil, errors.New("names contains an invalid auth file name")
-		}
-		key := managedAuthNameKey(name)
-		if _, duplicate := seen[key]; duplicate {
-			continue
-		}
-		seen[key] = struct{}{}
-		inputs = append(inputs, chatGPTWebConversionInput{name: name, validate: validate})
+	sources, err := conversionSources(request.Names, request.Revisions, false)
+	if err != nil {
+		return nil, err
 	}
-	if len(inputs) == 0 {
-		return nil, errors.New("at least one source name is required")
-	}
-	if len(inputs) > chatGPTWebImportMaxFiles {
+	if len(sources) > chatGPTWebImportMaxFiles {
 		return nil, fmt.Errorf("at most %d source names are allowed", chatGPTWebImportMaxFiles)
+	}
+	inputs := make([]chatGPTWebConversionInput, len(sources))
+	for i, source := range sources {
+		inputs[i] = chatGPTWebConversionInput{queuedCredential: source, validate: validate}
 	}
 	return inputs, nil
 }

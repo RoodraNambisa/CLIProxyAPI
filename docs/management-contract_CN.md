@@ -27,6 +27,9 @@
 | 修改状态、字段或文件内容 | `PATCH /auth-files/status`、`PATCH /auth-files/fields` 或 `PUT /auth-files/content` 的顶层传 `credential_revision`。整文件仍需 `original` 与 `content` | 目标变化返回 409。保留草稿，重新读取并确认目标 |
 | 批量修改字段 | 在 `names`、`fields` 旁传 `credential_revisions`，按完整文件名映射到版本 | 207 逐项检查 `failed`，只处理未成功的目标 |
 | 按名称删除 | `DELETE /auth-files` 使用 JSON 请求体同时携带 `names` 和 `credential_revisions`。单文件也可用 `name` 和 `credential_revision` | 处理依赖前先核对整批选择，实际删除时再检查。单项冲突返回 409，多项失败查看 207 的逐项状态。并发下可能部分完成 |
+| 恢复、清除冷却 | `POST /auth-files/restore` 与 `name` 同级传 `credential_revision`。清除选定冷却时在 `items` 的每一项里传入对应版本 | 在执行前核对。若在后续写入期间目标变化，先刷新列表确认已经完成的操作 |
+| 重新登录 | `POST /chatgpt-web/auth-files/{name}/relogin` 用 `X-CPA-Credential-Revision` 请求头携带版本，同步和异步请求均适用 | 保留该请求头，发生冲突后重新选择 |
+| 文件转换任务 | 按名称提交时附带 `credential_revisions`，详见[任务说明](management-tasks_CN.md) | 逐条检查任务结果，跳过已被替换的源文件 |
 
 单项冲突或批量操作的失败项返回 409 且 `error_category` 为 `credential_changed` 时，需要刷新列表并重新选择凭证。别名占用、依赖保留等冲突可能同样返回 409，应按具体原因处理。
 
