@@ -175,28 +175,28 @@ func (s *SessionAffinitySelector) pickWeighted(ctx context.Context, provider, mo
 	return selected, err
 }
 
-func (r *weightedRequestReservation) weightedSelector(ctx context.Context, priority int) *WeightedRoundRobinSelector {
-	if _, ok := r.manager.selectorForContext(ctx).(*SessionAffinitySelector); !ok || r.manager.routingStrategyForPriority(priority, ctx) != schedulerStrategyWeightedRoundRobin {
+func (p prioritySelection) weightedSelector(priority int) *WeightedRoundRobinSelector {
+	if _, ok := p.selector.(*SessionAffinitySelector); !ok || p.policy.strategyForPriority(priority) != schedulerStrategyWeightedRoundRobin {
 		return nil
 	}
-	weighted, _ := r.manager.legacyPrioritySelector(priority, schedulerStrategyWeightedRoundRobin, 1, ctx).(*WeightedRoundRobinSelector)
+	weighted, _ := p.pool.choose(p.selector, priority, schedulerStrategyWeightedRoundRobin, 1).(*WeightedRoundRobinSelector)
 	return weighted
 }
-func (r *weightedRequestReservation) pick(ctx context.Context, provider, model string, available []*Auth) (*Auth, error) {
-	selector := r.manager.selectorForContext(ctx)
+func (r *weightedRequestReservation) pick(ctx context.Context, p prioritySelection, provider, model string, available []*Auth) (*Auth, error) {
+	selector := p.selector
 	if len(available) > 0 {
-		if weighted := r.weightedSelector(ctx, authPriority(available[0])); weighted != nil {
+		if weighted := p.weightedSelector(authPriority(available[0])); weighted != nil {
 			selected, _, debit, err := selector.(*SessionAffinitySelector).weightedSelection(ctx, provider, model, r.options, available, weighted)
 			r.debit = debit
 			return selected, err
 		}
 	}
-	return r.manager.pickAvailableAuthWithPriorityPolicy(ctx, provider, selectionArgForSelector(selector, model), r.options, available, r.acquire)
+	return p.pick(ctx, provider, selectionArgForSelector(selector, model), r.options, available, r.acquire)
 }
 
-func (r *weightedRequestReservation) chargeAcross(ctx context.Context, provider, model string, bound *Auth, candidates []*Auth, allowed func(*Auth) bool) {
+func (r *weightedRequestReservation) chargeAcross(ctx context.Context, p prioritySelection, routes modelLookup, provider, model string, bound *Auth, candidates []*Auth, allowed func(*Auth) bool) {
 	priority := authPriority(bound)
-	weighted := r.weightedSelector(ctx, priority)
+	weighted := p.weightedSelector(priority)
 	if weighted == nil {
 		return
 	}
@@ -205,7 +205,7 @@ func (r *weightedRequestReservation) chargeAcross(ctx context.Context, provider,
 		if authPriority(a) != priority || authWeight(a) <= 0 || !allowed(a) || shouldPreferCodexWebsocket(ctx, provider) && authWebsocketsEnabled(a) != authWebsocketsEnabled(bound) {
 			continue
 		}
-		if blocked, _, _ := isAuthBlockedForModel(a, r.manager.modelResolver().selectionModelForAuth(a, model), r.now); !blocked {
+		if blocked, _, _ := isAuthBlockedForModel(a, routes.selectionModelForAuth(a, model), r.now); !blocked {
 			pool = append(pool, a)
 		}
 	}

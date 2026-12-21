@@ -136,8 +136,8 @@ func TestWeightedLegacyReservationCommitsExactlyOnce(t *testing.T) {
 			t.Fatal("failed to simulate another request taking the first slot")
 		}
 		blocked := authRequestLimitBlock{}
-		reservation := weightedRequestReservation{manager: m, now: fixed, blocked: &blocked, rejected: make(map[string]struct{})}
-		picked, err := m.pickAvailableAuthWithPriorityPolicy(t.Context(), "codex", "", core.Options{}, pool, reservation.acquire)
+		reservation := weightedRequestReservation{scheduler: m.scheduler, now: fixed, blocked: &blocked, rejected: make(map[string]struct{})}
+		picked, err := m.prioritySelection(t.Context()).pick(t.Context(), "codex", "", core.Options{}, pool, reservation.acquire)
 		if err != nil || picked.ID != "b" || !reservation.acquire(picked) {
 			t.Fatal("weighted selection did not reserve the available credential exactly once")
 		}

@@ -10,7 +10,7 @@ import (
 // A bound session may bypass the selector, so the caller also checks the result.
 type weightedRequestReservation struct {
 	debit       *weightedDebit
-	manager     *Manager
+	scheduler   *authScheduler
 	options     core.Options
 	now         time.Time
 	blocked     *authRequestLimitBlock
@@ -26,10 +26,14 @@ func (r *weightedRequestReservation) acquire(auth *Auth) bool {
 	if r.acquiredID != "" {
 		return r.acquiredID == auth.ID
 	}
-	policy := r.manager.routingAuthRequestLimitPolicyForAuth(auth)
+	policy := r.scheduler.requestLimitPolicyForAuth(auth)
 	policy.requestSlot = r.options.AuthRequestSlot
 	policy.debit = r.debit
-	acquired, block := r.manager.authRequestLimiter().tryAcquireAt(auth.ID, policy, r.now)
+	var limits *authRequestWindowLimiter
+	if r.scheduler != nil {
+		limits = r.scheduler.requestLimiter
+	}
+	acquired, block := limits.tryAcquireAt(auth.ID, policy, r.now)
 	if acquired {
 		r.acquiredID = auth.ID
 		return true

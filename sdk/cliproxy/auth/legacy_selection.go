@@ -130,10 +130,12 @@ func (m *Manager) reserveLegacyCandidate(ctx context.Context, candidates, pinPoo
 	selectorProvider, model, opts := route.provider, route.model, route.opts
 	tried, pickAllowed := route.tried, route.allowed
 	requestBlocked := authRequestLimitBlock{}
+	selection := m.prioritySelection(ctx)
+	routes := m.modelResolver().modelLookup
 	dynamicallyLimited := make(map[string]struct{})
 	for {
 		now := requestLimiter.nowTime()
-		reservation := weightedRequestReservation{manager: m, options: opts, now: now, blocked: &requestBlocked, rejected: dynamicallyLimited}
+		reservation := weightedRequestReservation{scheduler: m.scheduler, options: opts, now: now, blocked: &requestBlocked, rejected: dynamicallyLimited}
 		pickAllowedForSelection := func(auth *Auth) bool {
 			if auth == nil {
 				return false
@@ -169,7 +171,7 @@ func (m *Manager) reserveLegacyCandidate(ctx context.Context, candidates, pinPoo
 				return nil, preferAuthRequestLimitError(errPick, requestBlocked)
 			}
 			selected = bound
-			reservation.chargeAcross(ctx, selectorProvider, model, bound, candidates, pickAllowedForSelection)
+			reservation.chargeAcross(ctx, selection, routes, selectorProvider, model, bound, candidates, pickAllowedForSelection)
 		} else if picked, handled, _, errPick := m.pickLegacyFillFirstRangeAuthWithDeferredBinding(ctx, selectorProvider, model, opts, candidates, pickAllowedForSelection); handled {
 			if errPick != nil {
 				return nil, preferAuthRequestLimitError(errPick, requestBlocked)
@@ -181,7 +183,7 @@ func (m *Manager) reserveLegacyCandidate(ctx context.Context, candidates, pinPoo
 				return nil, preferAuthRequestLimitError(errAvailable, requestBlocked)
 			}
 			var errPick error
-			selected, errPick = reservation.pick(ctx, selectorProvider, model, available)
+			selected, errPick = reservation.pick(ctx, selection, selectorProvider, model, available)
 			if isBuiltInSelector(m.selectorForContext(ctx)) {
 				errPick = restoreModelCooldownErrorModel(errPick, model)
 			}
@@ -204,7 +206,7 @@ func (m *Manager) reserveLegacyCandidate(ctx context.Context, candidates, pinPoo
 			return nil, preferAuthRequestLimitError(&Error{Code: "auth_not_found", Message: "selector returned no auth"}, requestBlocked)
 		}
 		if len(pinPool) > 1 {
-			reservation.chargeAcross(ctx, selectorProvider, model, selected, pinPool, pickAllowedForSelection)
+			reservation.chargeAcross(ctx, selection, routes, selectorProvider, model, selected, pinPool, pickAllowedForSelection)
 		}
 		if !reservation.acquire(selected) {
 			if reservation.stalePolicy {

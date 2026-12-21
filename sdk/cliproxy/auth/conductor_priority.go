@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -98,94 +97,11 @@ func selectionArgForSelector(selector Selector, routeModel string) string {
 	return routeModel
 }
 
-func (m *Manager) routingStrategyOverrideForPriority(priority int, contexts ...context.Context) (schedulerStrategy, bool) {
-	if p := m.selectionPolicy(contexts...); p != nil {
-		strategy, ok := p.strategies[priority]
-		return strategy, ok
-	}
-	if m == nil {
-		return schedulerStrategyRoundRobin, false
-	}
-	cfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
-	if cfg == nil {
-		return schedulerStrategyRoundRobin, false
-	}
-	for _, override := range cfg.Routing.PriorityOverrides {
-		if override.Priority != priority || strings.TrimSpace(override.Strategy) == "" {
-			continue
-		}
-		strategy, ok := schedulerStrategyFromName(override.Strategy)
-		return strategy, ok
-	}
-	return schedulerStrategyRoundRobin, false
-}
-
-func (m *Manager) routingFillFirstRangeOverrideForPriority(priority int) (int, bool) {
-	if m == nil {
-		return 1, false
-	}
-	cfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
-	if cfg == nil {
-		return 1, false
-	}
-	for _, override := range cfg.Routing.PriorityOverrides {
-		if override.Priority != priority || override.FillFirstRange == nil {
-			continue
-		}
-		return normalizeFillFirstRangeValue(*override.FillFirstRange), true
-	}
-	return 1, false
-}
-
 func (m *Manager) routingFillFirstRangeForPriority(priority int, contexts ...context.Context) int {
-	if p := m.selectionPolicy(contexts...); p != nil {
-		return p.rangeForPriority(priority)
-	}
-	if m == nil {
-		return 1
-	}
-	if value, ok := m.routingFillFirstRangeOverrideForPriority(priority); ok {
-		return value
-	}
-	cfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
-	if cfg == nil {
-		return 1
-	}
-	return normalizeFillFirstRangeValue(cfg.Routing.FillFirstRange)
+	return m.priorityPolicy(contexts...).rangeForPriority(priority)
 }
-
-func (m *Manager) routingFillFirstPerAuthRPMOverrideForPriority(priority int) (int, bool) {
-	if m == nil {
-		return 0, false
-	}
-	cfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
-	if cfg == nil {
-		return 0, false
-	}
-	for _, override := range cfg.Routing.PriorityOverrides {
-		if override.Priority != priority || override.FillFirstPerAuthRPM == nil {
-			continue
-		}
-		return normalizeFillFirstPerAuthRPMValue(*override.FillFirstPerAuthRPM), true
-	}
-	return 0, false
-}
-
 func (m *Manager) routingFillFirstPerAuthRPMForPriority(priority int, contexts ...context.Context) int {
-	if p := m.selectionPolicy(contexts...); p != nil {
-		return p.rpmForPriority(priority)
-	}
-	if m == nil {
-		return 0
-	}
-	if value, ok := m.routingFillFirstPerAuthRPMOverrideForPriority(priority); ok {
-		return value
-	}
-	cfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
-	if cfg == nil {
-		return 0
-	}
-	return normalizeFillFirstPerAuthRPMValue(cfg.Routing.FillFirstPerAuthRPM)
+	return m.priorityPolicy(contexts...).rpmForPriority(priority)
 }
 
 func (m *Manager) fillFirstLimiter() *fillFirstMinuteLimiter {
@@ -307,85 +223,7 @@ func (m *Manager) preferEarlierRoundAvailabilityError(selectionErr error, roundS
 }
 
 func (m *Manager) routingStrategyForPriority(priority int, contexts ...context.Context) schedulerStrategy {
-	if strategy, ok := m.routingStrategyOverrideForPriority(priority, contexts...); ok {
-		return strategy
-	}
-	if m == nil {
-		return schedulerStrategyRoundRobin
-	}
-	return selectorStrategy(m.selectorForContext(contexts...))
-}
-
-func (m *Manager) legacyPrioritySelector(priority int, strategy schedulerStrategy, fillFirstRange int, contexts ...context.Context) Selector {
-	if m == nil {
-		return &RoundRobinSelector{}
-	}
-	return m.prioritySelectors.choose(m.selectorForContext(contexts...), priority, strategy, fillFirstRange)
-}
-
-type prioritySelectorCache struct{ entries sync.Map }
-type prioritySelectorKey struct {
-	priority  int
-	strategy  schedulerStrategy
-	fillRange int
-}
-
-func (c *prioritySelectorCache) choose(selected Selector, priority int, strategy schedulerStrategy, fillFirstRange int) Selector {
-	fillFirstRange = normalizeFillFirstRangeValue(fillFirstRange)
-	base := baseSelector(selected)
-	if selectorStrategy(base) == strategy && (strategy != schedulerStrategyFillFirst || fillFirstRangeFromSelector(base) == fillFirstRange) {
-		return base
-	}
-	key := prioritySelectorKey{priority, strategy, fillFirstRange}
-	if cached, ok := c.entries.Load(key); ok {
-		if selector, okSelector := cached.(Selector); okSelector && selector != nil {
-			return selector
-		}
-	}
-	var selector Selector
-	switch strategy {
-	case schedulerStrategyFillFirst:
-		selector = &FillFirstSelector{Range: fillFirstRange}
-	case schedulerStrategyRandom:
-		selector = &RandomSelector{}
-	case schedulerStrategyWeightedRoundRobin:
-		selector = &WeightedRoundRobinSelector{}
-	default:
-		selector = &RoundRobinSelector{}
-	}
-	actual, _ := c.entries.LoadOrStore(key, selector)
-	if stored, ok := actual.(Selector); ok && stored != nil {
-		return stored
-	}
-	return selector
-}
-
-func (m *Manager) prioritySelectorForAvailable(available []*Auth, contexts ...context.Context) (Selector, bool) {
-	if len(available) == 0 {
-		return nil, false
-	}
-	priority := authPriority(available[0])
-	strategy, ok := m.routingStrategyOverrideForPriority(priority, contexts...)
-	fillFirstRange := m.routingFillFirstRangeForPriority(priority, contexts...)
-	fillFirstPerAuthRPM := m.routingFillFirstPerAuthRPMForPriority(priority, contexts...)
-	if !ok {
-		strategy = selectorStrategy(m.selectorForContext(contexts...))
-		if strategy != schedulerStrategyFillFirst || (fillFirstRange <= 1 && fillFirstPerAuthRPM <= 0) {
-			return nil, false
-		}
-		if fillFirstPerAuthRPM > 0 {
-			return nil, false
-		}
-		return m.legacyPrioritySelector(priority, strategy, fillFirstRange, contexts...), true
-	}
-	if strategy != schedulerStrategyFillFirst {
-		fillFirstRange = 1
-		fillFirstPerAuthRPM = 0
-	}
-	if fillFirstPerAuthRPM > 0 {
-		return nil, false
-	}
-	return m.legacyPrioritySelector(priority, strategy, fillFirstRange, contexts...), true
+	return m.priorityPolicy(contexts...).strategyForPriority(priority)
 }
 
 func (m *Manager) pickLegacyFillFirstRangeAuth(ctx context.Context, provider, routeModel string, opts cliproxyexecutor.Options, candidates []*Auth, pickAllowed func(*Auth) bool) (*Auth, bool, error) {
@@ -458,47 +296,6 @@ func (m *Manager) pickLegacyFillFirstRangeAuthWithDeferredBinding(ctx context.Co
 	}
 	selected, errPick := pickFallback()
 	return selected, true, nil, errPick
-}
-
-func (m *Manager) pickAvailableAuthWithPriorityPolicy(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, available []*Auth, acceptors ...func(*Auth) bool) (*Auth, error) {
-	if len(available) == 0 {
-		return nil, &Error{Code: "auth_not_found", Message: "no auth available"}
-	}
-	if m == nil {
-		return nil, &Error{Code: "auth_not_found", Message: "no auth available"}
-	}
-	var accept func(*Auth) bool
-	if len(acceptors) > 0 {
-		accept = acceptors[0]
-	}
-	pick := func(selector Selector) (*Auth, error) {
-		candidates := available
-		if model == "" && isBuiltInSelector(selector) {
-			candidates = preparedAuthsForEmptyModelSelection(available)
-		}
-		if weighted, ok := selector.(*WeightedRoundRobinSelector); ok {
-			return weighted.pickAccepted(ctx, provider, model, opts, candidates, accept)
-		}
-		return selector.Pick(ctx, provider, model, opts, candidates)
-	}
-	if selector, ok := m.selectorForContext(ctx).(*SessionAffinitySelector); ok && selector != nil {
-		fallback, hasOverride := m.prioritySelectorForAvailable(available, ctx)
-		if !hasOverride {
-			fallback = selector.fallback
-		}
-		selected, _, err := selector.pickWithPreparedFallbackDeferredBinding(ctx, provider, model, opts, available, func() (*Auth, error) {
-			return pick(fallback)
-		})
-		return selected, err
-	}
-	if !isBuiltInSelector(m.selectorForContext(ctx)) {
-		return pick(m.selectorForContext(ctx))
-	}
-	selector, hasOverride := m.prioritySelectorForAvailable(available, ctx)
-	if !hasOverride {
-		selector = m.selectorForContext(ctx)
-	}
-	return pick(selector)
 }
 
 func authFromListByID(auths []*Auth, authID string) *Auth {

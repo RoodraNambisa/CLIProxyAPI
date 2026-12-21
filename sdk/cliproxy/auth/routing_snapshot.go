@@ -233,7 +233,11 @@ func (m *Manager) selectionPolicy(contexts ...context.Context) *routingRequestPo
 }
 
 func (m *Manager) selectorForContext(contexts ...context.Context) Selector {
-	if p := m.selectionPolicy(contexts...); p != nil {
+	return m.selectionPolicy(contexts...).requestSelector(contexts...)
+}
+
+func (p *routingRequestPolicy) requestSelector(contexts ...context.Context) Selector {
+	if p != nil {
 		if len(contexts) > 0 && sdkaccess.CredentialTargetAuthID(contexts[0]) != "" {
 			// Explicit diagnostics must not follow or alter a normal session's binding.
 			return baseSelector(p.selector)

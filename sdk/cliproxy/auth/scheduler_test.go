@@ -823,7 +823,7 @@ func TestManagerPrioritySelectorForAvailable_UsesSessionAffinityFallbackFillFirs
 		},
 	})
 
-	selector, ok := manager.prioritySelectorForAvailable([]*Auth{
+	selector, ok := manager.prioritySelection(t.Context()).forAvailable([]*Auth{
 		{ID: "a", Attributes: map[string]string{"priority": "0"}},
 	})
 	if !ok {

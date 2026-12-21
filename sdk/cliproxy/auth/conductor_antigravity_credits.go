@@ -163,7 +163,7 @@ func (m *Manager) pickAntigravityCreditsAtPriority(ctx context.Context, opts cli
 	dynamicallyLimited := make(map[string]struct{})
 	for {
 		now := requestLimiter.nowTime()
-		reservation := weightedRequestReservation{manager: m, options: opts, now: now, blocked: &requestBlocked, rejected: dynamicallyLimited}
+		reservation := weightedRequestReservation{scheduler: m.scheduler, options: opts, now: now, blocked: &requestBlocked, rejected: dynamicallyLimited}
 		combinedAllowed := func(auth *Auth) bool {
 			if auth == nil || (pickAllowed != nil && !pickAllowed(auth)) {
 				return false
@@ -205,7 +205,7 @@ func (m *Manager) pickAntigravityCreditsAtPriority(ctx context.Context, opts cli
 			}
 			selector := baseSelector(m.selectorForContext(ctx))
 			if strategy != schedulerStrategyCustom {
-				selector = m.legacyPrioritySelector(priority, strategy, m.routingFillFirstRangeForPriority(priority, ctx), ctx)
+				selector = m.prioritySelectors.choose(selector, priority, strategy, m.routingFillFirstRangeForPriority(priority, ctx))
 			}
 			if selector == nil {
 				selector = &RoundRobinSelector{}
