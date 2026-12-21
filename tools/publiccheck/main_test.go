@@ -10,12 +10,12 @@ import (
 )
 
 func TestFilesAndMessages(t *testing.T) {
-	for _, path := range []string{"logs/request.log", "auths/account.json", "session.har", ".env.local", "config.yaml", ".scratch/log.md"} {
+	for _, path := range []string{"logs/request.log", "auths/account.json", "session.har", ".env.local", "config.yaml", ".scratch/log.md", ".notes/record.json", "internal/.env.local", "key.pem"} {
 		if !runtimeFile(path) {
 			t.Errorf("allowed %q", path)
 		}
 	}
-	for _, path := range []string{".env.example", "AGENTS.md", "src/foo/AGENTS.md", "config.example.yaml", ".github/ISSUE_TEMPLATE/bug_report.md", "auths/.gitkeep"} {
+	for _, path := range []string{".env.example", "docs/AGENTS.md", "AGENTS.md", "src/foo/AGENTS.md", "config.example.yaml", ".github/ISSUE_TEMPLATE/bug_report.md", "auths/.gitkeep"} {
 		if runtimeFile(path) {
 			t.Errorf("blocked %q", path)
 		}
@@ -24,6 +24,9 @@ func TestFilesAndMessages(t *testing.T) {
 		if !sensitive(s) {
 			t.Error("missed a synthetic marker")
 		}
+	}
+	if !sensitive("example 75% complete\n%2FUsers%2Fexample%2Fcheckout") {
+		t.Fatal("missed escaped path after a literal percent")
 	}
 	if sensitive("fix(config): validate an example key") {
 		t.Fatal("rejected a normal subject")
@@ -81,5 +84,27 @@ func TestCheckReadsIndexAndEntireOutgoingMessageRange(t *testing.T) {
 	}
 	if err := r.check(base, &result); err == nil || !strings.Contains(err.Error(), "message") || strings.Contains(err.Error(), marker) || strings.Contains(result.String(), marker) {
 		t.Fatalf("expected a redacted finding for an intermediate commit")
+	}
+
+	for _, tc := range []struct{ file, content, category string }{
+		{"docs/mixed guide.md", "draft " + marker, "documentation"},
+		{"docs/double.md", "75% done\n%2FUsers%2Fexample%2Fnotes", "documentation"},
+		{".notes/capture.json", "{}", "filenames"},
+		{"docs/source.har", "{}", "filenames"},
+	} {
+		base := git("rev-parse", "HEAD")
+		write(tc.file, tc.content)
+		git("add", "--", tc.file)
+		git("commit", "-qm", "docs: add fixture")
+		added := git("rev-parse", "HEAD")
+		git("rm", "-q", "--", tc.file)
+		git("commit", "-qm", "docs: remove fixture")
+		if err := r.check("", io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		err := r.check(base, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), tc.category) || !strings.Contains(err.Error(), added[:12]) || strings.Contains(err.Error(), tc.file) || strings.Contains(err.Error(), marker) {
+			t.Errorf("expected redacted %s finding for removed fixture", tc.category)
+		}
 	}
 }

@@ -1,5 +1,5 @@
-// Command publiccheck checks the Git index and outgoing commit messages.
-// It reads staged blobs, never untracked notes or the raw working directory.
+// Command publiccheck checks the Git index and outgoing changes.
+// It reads Git objects, never untracked notes or the raw working directory.
 package main
 
 import (
@@ -52,7 +52,7 @@ func (r repository) staged() (index, error) {
 		if runtimeFile(name) || sensitive(name) {
 			return index{}, errors.New("review staged filenames for local data or sensitive information (name withheld)")
 		}
-		if strings.HasPrefix(parts[0], "100") && strings.HasSuffix(strings.ToLower(name), ".md") {
+		if strings.HasPrefix(parts[0], "100") && markdown(name) {
 			ix.files[name] = parts[1]
 		}
 		for item := name; !ix.paths[item]; item = path.Dir(item) {
@@ -67,17 +67,18 @@ func (r repository) staged() (index, error) {
 
 func runtimeFile(name string) bool {
 	root, _, nested := strings.Cut(name, "/")
-	if nested && strings.HasPrefix(root, ".") && root != ".github" && strings.HasSuffix(strings.ToLower(name), ".md") {
+	if nested && strings.HasPrefix(root, ".") && root != ".github" && name != ".vscode/extensions.json" {
 		return true
 	}
-	if name == "config.yaml" || name == ".env" || strings.HasPrefix(name, ".env.") && name != ".env.example" {
+	base := strings.ToLower(path.Base(name))
+	if name == "config.yaml" || base == ".env" || strings.HasPrefix(base, ".env.") && base != ".env.example" {
 		return true
 	}
 	if root == "auths" || root == "logs" {
 		return name != root+"/.gitkeep"
 	}
 	switch strings.ToLower(path.Ext(name)) {
-	case ".har", ".p12", ".pfx", ".key", ".log":
+	case ".har", ".p12", ".pfx", ".key", ".pem", ".log":
 		return true
 	}
 	return false
@@ -87,7 +88,22 @@ func runtimeFile(name string) bool {
 // scanner and a human review of source, binaries, screenshots and examples.
 var sensitiveText = regexp.MustCompile(`(?i)(?:/(?:Users/[^/\s]+/|var/folders/)|[a-z]:\\Users\\[^\\\s]+\\|-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|sk-(?:proj-)?)[a-zA-Z0-9_-]{28,}|https?://[^\s/@:]+:[^\s/@]+@)`)
 
-func sensitive(s string) bool { return sensitiveText.MatchString(s) }
+func sensitive(s string) bool {
+	if sensitiveText.MatchString(s) {
+		return true
+	}
+	if !strings.Contains(s, "%") {
+		return false
+	}
+	// Decode one escape at a time. A literal percentage elsewhere in the
+	// document must not mask a percent-encoded workstation path or credential.
+	return sensitiveText.MatchString(escapedByte.ReplaceAllStringFunc(s, func(part string) string {
+		b, _ := url.PathUnescape(part)
+		return b
+	}))
+}
+
+var escapedByte = regexp.MustCompile("%[0-9a-fA-F]{2}")
 
 var inlineLink = regexp.MustCompile(`\[[^]\n]*\]\(([^)\s]+)`)
 
@@ -141,7 +157,11 @@ func (r repository) messages(base string) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		args = append(args, strings.TrimSpace(string(id))+"..HEAD")
+		revisions := strings.TrimSpace(string(id)) + "..HEAD"
+		if err = r.history(revisions); err != nil {
+			return 0, err
+		}
+		args = append(args, revisions)
 	} else {
 		args = append(args, "-1", "HEAD")
 	}
@@ -186,7 +206,7 @@ func (r repository) check(base string, out io.Writer) error {
 
 func main() {
 	root := flag.String("repo", ".", "repository checkout")
-	base := flag.String("base", "", "review messages since this ref (default HEAD only)")
+	base := flag.String("base", "", "check introduced paths, Markdown revisions and messages since this ref (default latest message)")
 	flag.Parse()
 	if err := repository(*root).check(*base, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)

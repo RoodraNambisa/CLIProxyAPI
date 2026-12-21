@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+          fetch-depth: 0
       - name: Verify release tag and main branch ancestry
         if: github.ref_type == 'tag'
         run: |
@@ -29,4 +29,6 @@ jobs:
           go-version-file: .go-version
           cache: true
       - name: Verify server and shared state under the race detector
+        env:
+          PUBLICCHECK_BASE: ${{ github.event.pull_request.base.sha || (github.event_name == 'push' && github.ref_type == 'branch' && !github.event.created && github.event.before) || '' }}
         run: bash tools/verify.sh --ci
