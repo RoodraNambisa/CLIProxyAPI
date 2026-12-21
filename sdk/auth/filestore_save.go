@@ -167,6 +167,7 @@ func (s *FileTokenStore) save(ctx context.Context, auth *cliproxyauth.Auth, requ
 	defer closeParent()
 
 	initialSnapshot, errExisting := captureFileTokenSnapshot(parentRoot, leaf)
+	defer initialSnapshot.release()
 	if errCheck := validateFileTokenSaveSnapshot(initialSnapshot, errExisting, path, requireAbsent, expectedSourceHash); errCheck != nil {
 		return "", errCheck
 	}
@@ -383,7 +384,7 @@ func fileTokenRootHasChatGPTWebCredentialConflict(ctx context.Context, root *os.
 		if sameFileTokenRelativePath(root, relativePath, skipRelativePath) {
 			return nil
 		}
-		snapshot, errSnapshot := captureFileTokenSnapshot(root, relativePath)
+		snapshot, errSnapshot := readFileTokenSnapshot(root, relativePath)
 		if errSnapshot != nil {
 			return errSnapshot
 		}

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -177,69 +176,10 @@ func (s *FileTokenStore) readAuthFile(ctx context.Context, path, baseDir string)
 	return s.readAuthFileFromRoot(ctx, root, relativePath, path, baseDir)
 }
 
-type fileAuthSnapshot struct {
-	data []byte
-	info fs.FileInfo
-}
-
-func captureFileAuthSnapshot(root *os.Root, relativePath string) (snapshot *fileAuthSnapshot, err error) {
-	parentRoot, leaf, closeParent, errParent := openFileTokenParent(root, relativePath)
-	if errParent != nil {
-		return nil, errParent
-	}
-	defer closeParent()
-	before, errBefore := parentRoot.Lstat(leaf)
-	if errBefore != nil {
-		return nil, errBefore
-	}
-	if errValidate := validateFileAuthSnapshotInfo(before); errValidate != nil {
-		return nil, errValidate
-	}
-	file, errOpen := openFileTokenSnapshotFile(parentRoot, leaf)
-	if errOpen != nil {
-		return nil, errOpen
-	}
-	defer func() {
-		if errClose := file.Close(); errClose != nil {
-			err = errors.Join(err, fmt.Errorf("close auth file: %w", errClose))
-		}
-	}()
-	opened, errOpened := file.Stat()
-	after, errAfter := parentRoot.Lstat(leaf)
-	if errOpened != nil || errAfter != nil {
-		return nil, errors.Join(errOpened, errAfter)
-	}
-	if errValidate := validateFileAuthSnapshotInfo(opened); errValidate != nil {
-		return nil, errValidate
-	}
-	if errValidate := validateFileAuthSnapshotInfo(after); errValidate != nil {
-		return nil, errValidate
-	}
-	if !os.SameFile(before, opened) || !os.SameFile(after, opened) {
-		return nil, errors.New("auth filestore: auth path changed while opening")
-	}
-	data, errRead := io.ReadAll(file)
-	if errRead != nil {
-		return nil, errRead
-	}
-	opened, errOpened = authfileguard.HardenChatGPTWebCredentialFile(file, opened, data)
-	if errOpened != nil {
-		return nil, errOpened
-	}
-	return &fileAuthSnapshot{data: data, info: opened}, nil
-}
-
-func validateFileAuthSnapshotInfo(info fs.FileInfo) error {
-	if info == nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return errors.New("auth filestore: auth path is not a regular file")
-	}
-	return nil
-}
-
-func captureLockedFileAuthSnapshot(root *os.Root, relativePath, path string) (*fileAuthSnapshot, error) {
+func captureLockedFileAuthSnapshot(root *os.Root, relativePath, path string) (*fileTokenSnapshot, error) {
 	unlockPath := authfileguard.Lock(path)
 	defer unlockPath()
-	snapshot, err := captureFileAuthSnapshot(root, relativePath)
+	snapshot, err := openFileAuthSnapshot(root, relativePath)
 	if err != nil {
 		return nil, fmt.Errorf("read file: %w", err)
 	}
@@ -249,7 +189,7 @@ func captureLockedFileAuthSnapshot(root *os.Root, relativePath, path string) (*f
 	return snapshot, nil
 }
 
-func fileAuthSnapshotIsCurrent(root *os.Root, relativePath, path string, snapshot *fileAuthSnapshot) (bool, error) {
+func fileAuthSnapshotIsCurrent(root *os.Root, relativePath, path string, snapshot *fileTokenSnapshot) (bool, error) {
 	unlockPath := authfileguard.Lock(path)
 	defer unlockPath()
 	current, err := captureFileAuthSnapshot(root, relativePath)
@@ -267,6 +207,7 @@ func (s *FileTokenStore) readAuthFileFromRoot(ctx context.Context, root *os.Root
 	if err != nil {
 		return nil, err
 	}
+	defer snapshot.release()
 	if len(snapshot.data) == 0 {
 		return nil, nil
 	}

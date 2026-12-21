@@ -230,7 +230,7 @@ func (s *FileTokenStore) Delete(ctx context.Context, id string) (resultErr error
 			fmt.Errorf("auth filestore: auth parent changed before deletion: %w", errParentIdentity),
 		)
 	}
-	currentSnapshot, errSnapshot := captureFileAuthSnapshot(parentRoot, leaf)
+	currentSnapshot, errSnapshot := openFileAuthSnapshot(parentRoot, leaf)
 	if errSnapshot != nil {
 		if errors.Is(errSnapshot, fs.ErrNotExist) {
 			authfileguard.ClearRetiredSnapshot(retiredSnapshot)
@@ -241,6 +241,7 @@ func (s *FileTokenStore) Delete(ctx context.Context, id string) (resultErr error
 			fmt.Errorf("auth filestore: read auth before deletion: %w", errSnapshot),
 		)
 	}
+	defer currentSnapshot.release()
 	errRemove := removePreparedFileAuthSnapshot(parentRoot, leaf, *currentSnapshot, s.syncRootDirectory)
 	errParentIdentity := revalidateFileTokenParent(root, relativePath, parentRoot)
 	if errRemove != nil || errParentIdentity != nil {
@@ -405,13 +406,14 @@ func (s *FileTokenStore) DeleteAuthFileAtRootPreparedContext(ctx context.Context
 		)
 	}
 	prepared := false
-	var preparedSnapshot *fileAuthSnapshot
+	var preparedSnapshot *fileTokenSnapshot
 	if prepare != nil {
-		snapshot, errRead := captureFileAuthSnapshot(parentRoot, leaf)
+		snapshot, errRead := openFileAuthSnapshot(parentRoot, leaf)
 		if errRead != nil && !errors.Is(errRead, fs.ErrNotExist) {
 			return cliproxyauth.NewDeleteOutcomeError(cliproxyauth.DeleteOutcomeRolledBack, fmt.Errorf("auth filestore: read auth before deletion: %w", errRead))
 		}
 		if errRead == nil {
+			defer snapshot.release()
 			if errPrepare := prepare(guardPath, snapshot.data); errPrepare != nil {
 				return cliproxyauth.NewDeleteOutcomeError(cliproxyauth.DeleteOutcomeRolledBack, fmt.Errorf("auth filestore: prepare deletion: %w", errPrepare))
 			}
@@ -463,7 +465,7 @@ func (s *FileTokenStore) DeleteAuthFileAtRootPreparedContext(ctx context.Context
 	return nil
 }
 
-func removePreparedFileAuthSnapshot(root *os.Root, relativePath string, expected fileAuthSnapshot, syncDirectory func(*os.Root, string) error) error {
+func removePreparedFileAuthSnapshot(root *os.Root, relativePath string, expected fileTokenSnapshot, syncDirectory func(*os.Root, string) error) error {
 	displacedPath := filepath.Join(filepath.Dir(relativePath), ".auth-delete-"+uuid.NewString())
 	if errMove := root.Rename(relativePath, displacedPath); errMove != nil {
 		return fmt.Errorf("auth filestore: move prepared auth for deletion: %w", errMove)

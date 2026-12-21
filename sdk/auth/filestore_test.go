@@ -450,6 +450,7 @@ func TestWriteRootFileAtomicallyForSnapshotRejectsConcurrentReplacement(t *testi
 	defer root.Close()
 
 	expected, errSnapshot := captureFileTokenSnapshot(root, fileName)
+	defer expected.release()
 	if errSnapshot != nil {
 		t.Fatalf("captureFileTokenSnapshot() error = %v", errSnapshot)
 	}
@@ -499,6 +500,7 @@ func TestFileTokenSnapshotRejectsSameContentReplacement(t *testing.T) {
 	}
 	defer root.Close()
 	snapshot, errSnapshot := captureFileTokenSnapshot(root, fileName)
+	defer snapshot.release()
 	if errSnapshot != nil {
 		t.Fatalf("captureFileTokenSnapshot() error = %v", errSnapshot)
 	}
@@ -1236,6 +1238,7 @@ func TestWriteRootFileAtomicallyKeepsInstalledDataAfterUncertainSync(t *testing.
 	}
 	defer root.Close()
 	snapshot, errSnapshot := captureFileTokenSnapshot(root, fileName)
+	defer snapshot.release()
 	if errSnapshot != nil {
 		t.Fatal(errSnapshot)
 	}
@@ -1285,6 +1288,7 @@ func TestWriteRootFileAtomicallyPreservesConcurrentReplacementOnSyncFailure(t *t
 	}
 	defer root.Close()
 	snapshot, errSnapshot := captureFileTokenSnapshot(root, fileName)
+	defer snapshot.release()
 	if errSnapshot != nil {
 		t.Fatal(errSnapshot)
 	}
@@ -1328,6 +1332,7 @@ func TestWriteRootFileAtomicallyPreservesConcurrentModeChangeOnSyncFailure(t *te
 	}
 	defer root.Close()
 	snapshot, errSnapshot := captureFileTokenSnapshot(root, fileName)
+	defer snapshot.release()
 	if errSnapshot != nil {
 		t.Fatal(errSnapshot)
 	}
@@ -1376,6 +1381,7 @@ func TestWriteRootFileAtomicallyDetectsParentReplacementDuringDirectorySync(t *t
 	}
 	defer root.Close()
 	snapshot, errSnapshot := captureFileTokenSnapshot(root, fileName)
+	defer snapshot.release()
 	if errSnapshot != nil {
 		t.Fatalf("capture snapshot: %v", errSnapshot)
 	}
@@ -1430,6 +1436,7 @@ func TestWriteRootFileAtomicallyDetectsParentReplacementWhenDirectorySyncFails(t
 	}
 	defer root.Close()
 	snapshot, errSnapshot := captureFileTokenSnapshot(root, fileName)
+	defer snapshot.release()
 	if errSnapshot != nil {
 		t.Fatalf("capture snapshot: %v", errSnapshot)
 	}

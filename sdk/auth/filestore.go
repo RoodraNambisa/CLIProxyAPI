@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -29,13 +28,6 @@ type FileTokenStore struct {
 	lastResolvedBaseDir string
 	syncDirectory       func(*os.Root, string) error
 	lockTarget          func(context.Context, *os.Root, string) (func() error, error)
-}
-
-type fileTokenSnapshot struct {
-	data   []byte
-	mode   fs.FileMode
-	info   fs.FileInfo
-	exists bool
 }
 
 var fetchAntigravityProjectID = FetchAntigravityProjectID
@@ -214,6 +206,7 @@ func writeRootFileAtomicallyForSnapshotTargetLocked(ctx context.Context, root *o
 	if errStaged != nil {
 		return fmt.Errorf("inspect staged auth file: %w", errStaged)
 	}
+	defer stagedSnapshot.release()
 	if expected != nil {
 		if errValidate := expected.validate(root, relativePath, absolutePath); errValidate != nil {
 			return errValidate
@@ -258,7 +251,7 @@ func writeRootFileAtomicallyForSnapshotTargetLocked(ctx context.Context, root *o
 	} else {
 		stagingOwned = false
 	}
-	installedSnapshot, errInstalled := captureFileTokenSnapshot(root, relativePath)
+	installedSnapshot, errInstalled := readFileTokenSnapshot(root, relativePath)
 	if errInstalled != nil || !sameFileTokenGeneration(installedSnapshot, stagedSnapshot) {
 		return cliproxyauth.NewSaveOutcomeError(
 			cliproxyauth.SaveOutcomeUncertain,
@@ -404,7 +397,7 @@ func exchangeExpectedFileTokenSnapshot(root *os.Root, stagedPath, targetPath str
 	if errExchange != nil {
 		return displacedPath, errExchange
 	}
-	displaced, errDisplaced := captureFileTokenSnapshot(root, displacedPath)
+	displaced, errDisplaced := readFileTokenSnapshot(root, displacedPath)
 	if errDisplaced == nil && sameFileTokenGeneration(displaced, expected) {
 		return displacedPath, nil
 	}
@@ -441,7 +434,7 @@ func discardFileTokenSnapshot(root *os.Root, relativePath string, syncDirectory 
 }
 
 func (s fileTokenSnapshot) validate(root *os.Root, leaf, absolutePath string) error {
-	current, errRead := captureFileTokenSnapshot(root, leaf)
+	current, errRead := readFileTokenSnapshot(root, leaf)
 	currentExists := current.exists
 	if errRead != nil && !os.IsNotExist(errRead) {
 		return errRead
@@ -452,13 +445,7 @@ func (s fileTokenSnapshot) validate(root *os.Root, leaf, absolutePath string) er
 			return errRetired
 		}
 	}
-	if currentExists != s.exists || !bytes.Equal(current.data, s.data) {
-		return authfileguard.ErrPersistGenerationStale
-	}
-	if currentExists && (current.info == nil || s.info == nil || !os.SameFile(current.info, s.info)) {
-		return authfileguard.ErrPersistGenerationStale
-	}
-	if currentExists && current.mode.Perm() != s.mode.Perm() {
+	if !sameFileTokenGeneration(current, s) {
 		return authfileguard.ErrPersistGenerationStale
 	}
 	return nil
@@ -525,41 +512,8 @@ func openFileTokenParent(root *os.Root, relativePath string) (*os.Root, string, 
 }
 
 func readFileTokenData(root *os.Root, leaf string) ([]byte, error) {
-	snapshot, errSnapshot := captureFileTokenSnapshot(root, leaf)
+	snapshot, errSnapshot := readFileTokenSnapshot(root, leaf)
 	return snapshot.data, errSnapshot
-}
-
-func captureFileTokenSnapshot(root *os.Root, leaf string) (fileTokenSnapshot, error) {
-	before, errBefore := root.Lstat(leaf)
-	if errBefore != nil {
-		return fileTokenSnapshot{}, errBefore
-	}
-	if before.Mode()&os.ModeSymlink != 0 || !before.Mode().IsRegular() {
-		return fileTokenSnapshot{}, fmt.Errorf("auth filestore: auth path is not a regular file")
-	}
-	file, errOpen := openFileTokenSnapshotFile(root, leaf)
-	if errOpen != nil {
-		return fileTokenSnapshot{}, errOpen
-	}
-	defer func() {
-		if errClose := file.Close(); errClose != nil {
-			logrus.WithError(errClose).Error("auth filestore: close auth file failed")
-		}
-	}()
-	opened, errOpened := file.Stat()
-	after, errAfter := root.Lstat(leaf)
-	if errOpened != nil || errAfter != nil || after.Mode()&os.ModeSymlink != 0 || !after.Mode().IsRegular() || !os.SameFile(before, opened) || !os.SameFile(after, opened) {
-		return fileTokenSnapshot{}, errors.Join(errOpened, errAfter, fmt.Errorf("auth filestore: auth path changed while opening"))
-	}
-	data, errRead := io.ReadAll(file)
-	if errRead != nil {
-		return fileTokenSnapshot{}, errRead
-	}
-	opened, errOpened = authfileguard.HardenChatGPTWebCredentialFile(file, opened, data)
-	if errOpened != nil {
-		return fileTokenSnapshot{}, errOpened
-	}
-	return fileTokenSnapshot{data: data, mode: opened.Mode().Perm(), info: opened, exists: true}, nil
 }
 
 // ReadAuthFileSnapshot reads an auth file through a stable parent and file
