@@ -34,6 +34,7 @@ type mainLogCursor struct {
 }
 
 type mainLogPage struct {
+	cursors                   *logCursorSigner
 	pos                       mainLogCursor
 	lines                     []string
 	limit, total, oldest      int
@@ -45,14 +46,14 @@ type mainLogPage struct {
 
 // GetLogs supports old timestamp clients and byte-accurate consumers. On the
 // first read limit means tail, on subsequent reads it means the next N lines.
-func (h *Handler) GetLogs(c *gin.Context) {
+func (h *LogEndpoints) GetLogs(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	cfg := h.currentConfig()
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	dir := h.logDirectory()
+	dir := h.directory(cfg)
 	if strings.TrimSpace(dir) == "" {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "log directory unavailable"})
 		return
@@ -65,10 +66,10 @@ func (h *Handler) GetLogs(c *gin.Context) {
 	if limit == 0 || limit > mainPageLines {
 		limit = mainPageLines
 	}
-	page := mainLogPage{lines: make([]string, 0, min(limit, 256)), limit: limit, budget: mainPageBytes}
+	page := mainLogPage{cursors: &h.cursors, lines: make([]string, 0, min(limit, 256)), limit: limit, budget: mainPageBytes}
 	scope := "main\x00" + dir
 	if raw := c.Query("cursor"); raw != "" {
-		if !decodeLogCursor(scope, raw, &page.pos) {
+		if !h.cursors.decode(scope, raw, &page.pos) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log cursor", "gap": true})
 			return
 		}
@@ -128,7 +129,7 @@ func (h *Handler) GetLogs(c *gin.Context) {
 		}
 		page.lines[i] = cleanMainLine(s)
 	}
-	out := gin.H{"lines": page.lines, "line-count": page.total, "latest-timestamp": page.pos.Latest, "cursor": encodeLogCursor(scope, page.pos)}
+	out := gin.H{"lines": page.lines, "line-count": page.total, "latest-timestamp": page.pos.Latest, "cursor": h.cursors.encode(scope, page.pos)}
 	if page.gap || partial {
 		out["gap"] = true
 	}
@@ -178,7 +179,7 @@ func (p *mainLogPage) start(files []logging.LogFile, indexing bool) (int, int64)
 
 // The content anchor detects in-place truncation followed by regrowth between
 // polls, even when inode, length and the timestamp of the last line coincide.
-func mainAnchor(file *os.File, offset int64) string {
+func (p *mainLogPage) mainAnchor(file *os.File, offset int64) string {
 	if offset == 0 {
 		return ""
 	}
@@ -187,12 +188,12 @@ func mainAnchor(file *os.File, offset int64) string {
 	if _, err := file.ReadAt(anchor[:n], offset-n); err != nil {
 		return ""
 	}
-	return base64.RawURLEncoding.EncodeToString(logDigest("anchor", anchor[:n]))
+	return base64.RawURLEncoding.EncodeToString(p.cursors.digest("anchor", anchor[:n]))
 }
 
 func (p *mainLogPage) consume(file *os.File, f logging.LogFile, offset int64) bool {
 	if p.incremental && p.pos.Generation == f.Generation() {
-		if offset > f.Size || offset > 0 && (p.pos.Anchor == "" || p.pos.Anchor != mainAnchor(file, offset)) {
+		if offset > f.Size || offset > 0 && (p.pos.Anchor == "" || p.pos.Anchor != p.mainAnchor(file, offset)) {
 			p.gap, p.reset = true, true
 			p.pos.Skipping = false
 			offset = 0
@@ -208,7 +209,7 @@ func (p *mainLogPage) consume(file *os.File, f logging.LogFile, offset int64) bo
 	p.pos.Generation = f.Generation()
 	defer func() {
 		p.pos.Offset = offset
-		p.pos.Anchor = mainAnchor(file, offset)
+		p.pos.Anchor = p.mainAnchor(file, offset)
 	}()
 	remaining := min(p.budget, f.Size-offset)
 	if remaining == 0 {

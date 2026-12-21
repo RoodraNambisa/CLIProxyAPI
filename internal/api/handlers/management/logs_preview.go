@@ -80,11 +80,22 @@ type storedPreviewSlot struct {
 // expire even when idle; a hit never extends the lifetime of business data.
 type storedPreviewCache struct {
 	sync.Mutex
-	loads singleflight.Group
-	slots [2]storedPreviewSlot
+	loads  singleflight.Group
+	slots  [2]storedPreviewSlot
+	closed bool
 }
 
-var storedPreviews storedPreviewCache
+func (cache *storedPreviewCache) close() {
+	cache.Lock()
+	defer cache.Unlock()
+	cache.closed = true
+	for i := range cache.slots {
+		if t := cache.slots[i].timer; t != nil {
+			t.Stop()
+		}
+		cache.slots[i] = storedPreviewSlot{}
+	}
+}
 
 func (cache *storedPreviewCache) get(id string) *storedPreview {
 	cache.Lock()
@@ -104,6 +115,9 @@ func (cache *storedPreviewCache) put(id string, preview *storedPreview) {
 	}
 	cache.Lock()
 	defer cache.Unlock()
+	if cache.closed {
+		return
+	}
 	slot := &cache.slots[0]
 	for i := range cache.slots {
 		if cache.slots[i].expires.Before(slot.expires) {
@@ -126,7 +140,7 @@ func (cache *storedPreviewCache) put(id string, preview *storedPreview) {
 
 // The offset always refers to a redacted representation. A partial source is
 // only ever passed to Legacy with truncated=true. No handler serves raw bytes.
-func readStoredPreview(dir string, item logging.LogFile, browse bool) (*storedPreview, error) {
+func (cache *storedPreviewCache) read(dir string, item logging.LogFile, browse bool) (*storedPreview, error) {
 	// Always re-open, including on cache hits, to check current permissions,
 	// file identity, link count and version before returning any content.
 	file, err := logging.OpenLogFile(dir, item)
@@ -137,15 +151,15 @@ func readStoredPreview(dir string, item logging.LogFile, browse bool) (*storedPr
 	if !browse || item.Size < storedPreviewChunk {
 		return cleanStoredRequest(file, item, browse)
 	}
-	value, err, _ := storedPreviews.loads.Do(item.ID, func() (any, error) {
-		if cached := storedPreviews.get(item.ID); cached != nil {
+	value, err, _ := cache.loads.Do(item.ID, func() (any, error) {
+		if cached := cache.get(item.ID); cached != nil {
 			return cached, nil
 		}
 		preview, errRead := cleanStoredRequest(file, item, true)
 		if errRead != nil {
 			return nil, errRead
 		}
-		storedPreviews.put(item.ID, preview)
+		cache.put(item.ID, preview)
 		return preview, nil
 	})
 	if err != nil || !item.Unchanged(file) {
@@ -178,13 +192,15 @@ func cleanStoredRequest(file *os.File, item logging.LogFile, browse bool) (*stor
 	return preview, nil
 }
 
-func (h *Handler) GetStoredRequestLog(c *gin.Context)     { h.serveStoredRequest(c, "detail") }
-func (h *Handler) GetStoredRequestPart(c *gin.Context)    { h.serveStoredRequest(c, "part") }
-func (h *Handler) ExportStoredRequestLog(c *gin.Context)  { h.serveStoredRequest(c, "export") }
-func (h *Handler) GetRequestLogByID(c *gin.Context)       { h.serveStoredRequest(c, "legacy-id") }
-func (h *Handler) DownloadRequestErrorLog(c *gin.Context) { h.serveStoredRequest(c, "legacy-error") }
+func (h *LogEndpoints) GetStoredRequestLog(c *gin.Context)    { h.serveStoredRequest(c, "detail") }
+func (h *LogEndpoints) GetStoredRequestPart(c *gin.Context)   { h.serveStoredRequest(c, "part") }
+func (h *LogEndpoints) ExportStoredRequestLog(c *gin.Context) { h.serveStoredRequest(c, "export") }
+func (h *LogEndpoints) GetRequestLogByID(c *gin.Context)      { h.serveStoredRequest(c, "legacy-id") }
+func (h *LogEndpoints) DownloadRequestErrorLog(c *gin.Context) {
+	h.serveStoredRequest(c, "legacy-error")
+}
 
-func (h *Handler) serveStoredRequest(c *gin.Context, operation string) {
+func (h *LogEndpoints) serveStoredRequest(c *gin.Context, operation string) {
 	c.Header("Cache-Control", "no-store")
 	id := strings.TrimSpace(c.Param("id"))
 	legacy := operation == "legacy-id" || operation == "legacy-error"
@@ -220,7 +236,7 @@ func (h *Handler) serveStoredRequest(c *gin.Context, operation string) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "log preview busy"})
 		return
 	}
-	idx := h.storedLogIndex(c)
+	idx := h.storedLogIndex(c, h.currentConfig())
 	if idx == nil {
 		return
 	}
@@ -267,7 +283,7 @@ func (h *Handler) serveStoredRequest(c *gin.Context, operation string) {
 	if operation == "detail" {
 		item = idx.InspectRequest(item)
 	}
-	preview, err := readStoredPreview(idx.Directory(), item, operation == "detail" || operation == "part")
+	preview, err := h.previews.read(idx.Directory(), item, operation == "detail" || operation == "part")
 	if err != nil {
 		code := http.StatusGone
 		if legacy {
@@ -324,8 +340,8 @@ func (p *storedPreview) writePart(c *gin.Context, part, offset, limit int) {
 // bookmarked names still resolve by exact match against classified files.
 func errorDownloadName(f logging.LogFile) string { return "error-" + f.ID + "-" + f.RequestID + ".log" }
 
-func (h *Handler) GetRequestErrorLogs(c *gin.Context) {
-	idx := h.storedLogIndex(c)
+func (h *LogEndpoints) GetRequestErrorLogs(c *gin.Context) {
+	idx := h.storedLogIndex(c, h.currentConfig())
 	if idx == nil {
 		return
 	}

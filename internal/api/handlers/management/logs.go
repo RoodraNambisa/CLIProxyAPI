@@ -17,7 +17,7 @@ import (
 const defaultLogFileName = logging.MainLogName
 
 // StreamLogs streams filtered, redacted in-memory log events over SSE.
-func (h *Handler) StreamLogs(c *gin.Context) {
+func (h *LogEndpoints) StreamLogs(c *gin.Context) {
 	if h == nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
 		return
@@ -164,7 +164,7 @@ func writeLiveLogFrame(c *gin.Context, frame logging.LiveLogFrame) error {
 }
 
 // DeleteLogs removes all rotated log files and truncates the active log.
-func (h *Handler) DeleteLogs(c *gin.Context) {
+func (h *LogEndpoints) DeleteLogs(c *gin.Context) {
 	if h == nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "handler unavailable"})
 		return
@@ -179,7 +179,7 @@ func (h *Handler) DeleteLogs(c *gin.Context) {
 		return
 	}
 
-	dir := h.logDirectory()
+	dir := h.directory(cfg)
 	if strings.TrimSpace(dir) == "" {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "log directory not configured"})
 		return
@@ -201,19 +201,6 @@ func (h *Handler) DeleteLogs(c *gin.Context) {
 		"message": "Logs cleared successfully",
 		"removed": removed,
 	})
-}
-
-func (h *Handler) logDirectory() string {
-	if h == nil {
-		return ""
-	}
-	h.mu.Lock()
-	logDir := h.logDir
-	h.mu.Unlock()
-	if logDir != "" {
-		return logDir
-	}
-	return logging.ResolveLogDirectory(h.currentConfig())
 }
 
 func parseCutoff(raw string) int64 {

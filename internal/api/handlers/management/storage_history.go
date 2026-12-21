@@ -132,7 +132,7 @@ func (h *Handler) GetStorageHistory(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to inspect usage storage"})
 		return
 	}
-	logDir := h.logDirectory()
+	logDir := h.logs.directory(cfg)
 	protectedPath := ""
 	if cfg.LoggingToFile && strings.TrimSpace(logDir) != "" {
 		protectedPath = filepath.Join(logDir, defaultLogFileName)
@@ -213,11 +213,11 @@ func (h *Handler) PruneUsageHistory(c *gin.Context) {
 }
 
 // PreviewLogPrune and PruneLogHistory share validation and policy normalization.
-func (h *Handler) PreviewLogPrune(c *gin.Context) { h.handleLogPrune(c, true) }
+func (h *LogEndpoints) PreviewLogPrune(c *gin.Context) { h.handleLogPrune(c, true) }
 
-func (h *Handler) PruneLogHistory(c *gin.Context) { h.handleLogPrune(c, false) }
+func (h *LogEndpoints) PruneLogHistory(c *gin.Context) { h.handleLogPrune(c, false) }
 
-func (h *Handler) handleLogPrune(c *gin.Context, preview bool) {
+func (h *LogEndpoints) handleLogPrune(c *gin.Context, preview bool) {
 	c.Header("Cache-Control", "no-store")
 	cfg := h.currentConfig()
 	if cfg == nil {
@@ -260,7 +260,7 @@ func (h *Handler) handleLogPrune(c *gin.Context, preview bool) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid retention policy"})
 		return
 	}
-	dir := h.logDirectory()
+	dir := h.directory(cfg)
 	protected := ""
 	if cfg.LoggingToFile && strings.TrimSpace(dir) != "" {
 		protected = filepath.Join(dir, defaultLogFileName)

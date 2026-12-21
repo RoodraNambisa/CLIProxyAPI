@@ -22,7 +22,7 @@ func TestStreamLogsDisabledAndInvalidFilter(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	context, _ := gin.CreateTestContext(recorder)
 	context.Request = httptest.NewRequest(http.MethodGet, "/logs/stream", nil)
-	handler.StreamLogs(context)
+	handler.Logs().StreamLogs(context)
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("disabled status = %d, body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -30,7 +30,7 @@ func TestStreamLogsDisabledAndInvalidFilter(t *testing.T) {
 	recorder = httptest.NewRecorder()
 	context, _ = gin.CreateTestContext(recorder)
 	context.Request = httptest.NewRequest(http.MethodGet, "/logs/stream?status=secret", nil)
-	handler.StreamLogs(context)
+	handler.Logs().StreamLogs(context)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("invalid filter status = %d, body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -53,7 +53,7 @@ func TestStreamLogsReplaysFilteredSafeEvent(t *testing.T) {
 
 	handler := NewHandlerWithoutConfigFilePath(&config.Config{}, nil)
 	router := gin.New()
-	router.GET("/logs/stream", handler.StreamLogs)
+	router.GET("/logs/stream", handler.Logs().StreamLogs)
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/logs/stream?request_id="+requestID, nil)
 	requestContext, cancel := context.WithCancel(request.Context())

@@ -1,10 +1,6 @@
 package management
 
 import (
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -13,50 +9,18 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/systemmetrics"
 )
 
-// A cursor cannot be moved to another instance, directory, filter or endpoint.
-// In particular, a caller cannot manufacture an offset inside an unredacted line.
-var logCursorKey = func() []byte {
-	key := make([]byte, 32)
-	_, _ = rand.Read(key)
-	return key
-}()
-
-func logDigest(scope string, data []byte) []byte {
-	mac := hmac.New(sha256.New, logCursorKey)
-	_, _ = mac.Write([]byte(scope))
-	_, _ = mac.Write([]byte{0})
-	_, _ = mac.Write(data)
-	return mac.Sum(nil)[:16]
-}
-
-func encodeLogCursor(scope string, position any) string {
-	data, _ := json.Marshal(position)
-	return base64.RawURLEncoding.EncodeToString(append(data, logDigest(scope, data)...))
-}
-
-func decodeLogCursor(scope, raw string, out any) bool {
-	if len(raw) > 1024 {
-		return false
-	}
-	data, err := base64.RawURLEncoding.Strict().DecodeString(raw)
-	if err != nil || len(data) <= 16 {
-		return false
-	}
-	payload, tag := data[:len(data)-16], data[len(data)-16:]
-	return hmac.Equal(tag, logDigest(scope, payload)) && json.Unmarshal(payload, out) == nil
-}
-
-func (h *Handler) storedLogIndex(c *gin.Context) *logging.LogIndex {
+func (h *LogEndpoints) storedLogIndex(c *gin.Context, cfg *config.Config) *logging.LogIndex {
 	c.Header("Cache-Control", "no-store")
-	if h.currentConfig() == nil {
+	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return nil
 	}
-	dir := h.logDirectory()
+	dir := h.directory(cfg)
 	if strings.TrimSpace(dir) == "" {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "log directory unavailable"})
 		return nil
@@ -69,13 +33,16 @@ func (h *Handler) storedLogIndex(c *gin.Context) *logging.LogIndex {
 	return idx
 }
 
-func (h *Handler) GetLogsStatus(c *gin.Context) {
-	idx := h.storedLogIndex(c)
+func (h *LogEndpoints) GetLogsStatus(c *gin.Context) {
+	cfg := h.currentConfig()
+	idx := h.storedLogIndex(c, cfg)
 	if idx == nil {
 		return
 	}
-	cfg := h.currentConfig()
-	commercial := h.activeCommercialMode()
+	commercial := cfg.CommercialMode
+	if h.commercialAtStart != nil {
+		commercial = *h.commercialAtStart
+	}
 	mode := "off"
 	if !commercial {
 		if cfg.RequestLog {
@@ -175,8 +142,8 @@ func (q requestLogFilter) matches(f logging.LogFile, partial *bool) bool {
 }
 
 // ListRequestLogs uses a descending (timestamp, ID) key, never a mutable offset.
-func (h *Handler) ListRequestLogs(c *gin.Context) {
-	idx := h.storedLogIndex(c)
+func (h *LogEndpoints) ListRequestLogs(c *gin.Context) {
+	idx := h.storedLogIndex(c, h.currentConfig())
 	if idx == nil {
 		return
 	}
@@ -184,7 +151,7 @@ func (h *Handler) ListRequestLogs(c *gin.Context) {
 	filterJSON, _ := json.Marshal(q)
 	scope := "requests\x00" + idx.Directory() + "\x00" + string(filterJSON)
 	var before requestLogPosition
-	if raw := c.Query("cursor"); !ok || raw != "" && !decodeLogCursor(scope, raw, &before) {
+	if raw := c.Query("cursor"); !ok || raw != "" && !h.cursors.decode(scope, raw, &before) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid log filter or cursor"})
 		return
 	}
@@ -221,7 +188,7 @@ func (h *Handler) ListRequestLogs(c *gin.Context) {
 	if len(page) > limit {
 		page = page[:limit]
 		last := page[len(page)-1]
-		out["next_cursor"] = encodeLogCursor(scope, requestLogPosition{last.Timestamp, last.ID})
+		out["next_cursor"] = h.cursors.encode(scope, requestLogPosition{last.Timestamp, last.ID})
 	}
 	out["items"] = page
 	c.JSON(http.StatusOK, out)

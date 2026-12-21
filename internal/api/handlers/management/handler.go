@@ -6,7 +6,6 @@ import (
 	"context"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,7 +61,7 @@ const managementResponseFieldsKey = "management_response_fields"
 
 // Handler aggregates config reference, persistence path and helpers.
 type Handler struct {
-	liveLogs              *logging.LiveLogBroker
+	logs                  logResources
 	isolated              bool
 	tasks                 managementTasks
 	captures              requestcapture.Store
@@ -80,7 +79,6 @@ type Handler struct {
 	authManager           *coreauth.Manager
 	usage                 usageManagement
 	tokenStore            coreauth.Store
-	logDir                string
 	hooks                 credentialHookStore
 	proxyPoolManager      *proxypool.Manager
 	authProxyChecks       authFileProxyChecks
@@ -186,8 +184,9 @@ func newHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 		authManager:           manager,
 		usage:                 usageManagement{stats: usage.GetRequestStatistics()},
 		tokenStore:            bindings.store,
-		liveLogs:              bindings.logs, isolated: bindings.isolated,
+		isolated:              bindings.isolated,
 	}
+	h.logs.liveLogs = bindings.logs
 	tasks := h.tasks.ready()
 	if cfg != nil {
 		tasks.mutations.updateWorkerLimit(cfg.ChatGPTWeb.Import.Resolved().Workers)
@@ -365,19 +364,4 @@ func (h *Handler) SetLocalPassword(password string) {
 		return
 	}
 	h.access.setLocal(password)
-}
-
-// SetLogDirectory updates the directory where main.log should be looked up.
-func (h *Handler) SetLogDirectory(dir string) {
-	if dir == "" {
-		return
-	}
-	if !filepath.IsAbs(dir) {
-		if abs, err := filepath.Abs(dir); err == nil {
-			dir = abs
-		}
-	}
-	h.mu.Lock()
-	h.logDir = dir
-	h.mu.Unlock()
 }

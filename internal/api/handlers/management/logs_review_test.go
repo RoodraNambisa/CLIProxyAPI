@@ -24,7 +24,7 @@ func TestDiskLogsPublishedFilesVisibleOnFirstRead(t *testing.T) {
 		diskWrite(t, dir, fmt.Sprintf("other-%03d", i), "x")
 	}
 	deadline := time.Now().Add(3 * time.Second)
-	for diskJSON(t, h.GetLogsStatus, "/", "").Get("indexing").Bool() {
+	for diskJSON(t, h.Logs().GetLogsStatus, "/", "").Get("indexing").Bool() {
 		if time.Now().After(deadline) {
 			t.Fatal("initial walk did not finish")
 		}
@@ -45,28 +45,28 @@ func TestDiskLogsPublishedFilesVisibleOnFirstRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		page := diskJSON(t, h.ListRequestLogs, "/?kind="+kind+"&request_id="+id, "")
+		page := diskJSON(t, h.Logs().ListRequestLogs, "/?kind="+kind+"&request_id="+id, "")
 		row := page.Get("items.0")
 		if page.Get("total").Int() != 1 || row.Get("status").Int() != int64(status) || row.Get("model").String() != "demo" ||
 			row.Get("started_at").String() != stamp.Format(time.RFC3339Nano) || row.Get("path").String() != "/v1/responses" {
 			t.Fatalf("first read missed publication: %s", page.Raw)
 		}
 		size += row.Get("bytes").Int()
-		detail := diskJSON(t, h.GetStoredRequestLog, "/", "", "id", row.Get("id").String())
+		detail := diskJSON(t, h.Logs().GetStoredRequestLog, "/", "", "id", row.Get("id").String())
 		if detail.Get("parts.#").Int() < 3 {
 			t.Fatal(detail.Raw)
 		}
-		w := diskCall(t, h.GetRequestLogByID, "/", "", "id", id)
+		w := diskCall(t, h.Logs().GetRequestLogByID, "/", "", "id", id)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "sample") {
 			t.Fatalf("registered file unavailable: %d", w.Code)
 		}
 	}
-	status := diskJSON(t, h.GetLogsStatus, "/", "")
+	status := diskJSON(t, h.Logs().GetLogsStatus, "/", "")
 	if status.Get("total_bytes").Int() != size+260 || status.Get("groups.request.count").Int() != 1 ||
 		status.Get("groups.error.count").Int() != 1 || status.Get("groups.temporary.count").Int() != 0 {
 		t.Fatal(status.Raw)
 	}
-	preview := diskJSON(t, h.PreviewLogPrune, "/", `{"kind":"error","all":true}`)
+	preview := diskJSON(t, h.Logs().PreviewLogPrune, "/", `{"kind":"error","all":true}`)
 	if preview.Get("matched_files").Int() != 1 || preview.Get("matched_bytes").Int() != status.Get("groups.error.bytes").Int() {
 		t.Fatal(preview.Raw)
 	}
@@ -77,15 +77,15 @@ func TestDiskLogsLargePreviewReuseAndRevalidation(t *testing.T) {
 	const name = "v1-responses-2026-12-14T120000-abcdeabc.log"
 	body := strings.Replace(diskFixture, "hello-世界", strings.Repeat("hello 世界 ", 24000), 1)
 	path := diskWrite(t, dir, name, body)
-	id := diskJSON(t, h.ListRequestLogs, "/", "").Get("items.0.id").String()
+	id := diskJSON(t, h.Logs().ListRequestLogs, "/", "").Get("items.0.id").String()
 	for _, query := range []string{"offset=-1", "limit=0", "limit=262145", "offset=invalid"} {
-		w := diskCall(t, h.GetStoredRequestPart, "/?"+query, "", "id", id, "part", "2")
-		if w.Code != http.StatusBadRequest || storedPreviews.get(id) != nil {
+		w := diskCall(t, h.Logs().GetStoredRequestPart, "/?"+query, "", "id", id, "part", "2")
+		if w.Code != http.StatusBadRequest || h.logs.previews.get(id) != nil {
 			t.Fatalf("invalid range triggered preview load: %s", query)
 		}
 	}
-	detail := diskJSON(t, h.GetStoredRequestLog, "/", "", "id", id)
-	preview := storedPreviews.get(id)
+	detail := diskJSON(t, h.Logs().GetStoredRequestLog, "/", "", "id", id)
+	preview := h.logs.previews.get(id)
 	if preview == nil || cap(preview.clean) > maxStoredPreviewBytes || bytes.Contains(preview.clean, []byte("-private")) ||
 		detail.Get("item.model").String() != "demo-m" || detail.Get("item.status").Int() != 429 {
 		t.Fatalf("invalid preview: cached=%t model=%q status=%d", preview != nil, detail.Get("item.model").String(), detail.Get("item.status").Int())
@@ -96,9 +96,9 @@ func TestDiskLogsLargePreviewReuseAndRevalidation(t *testing.T) {
 	}
 	var combined strings.Builder
 	for {
-		resp := diskJSON(t, h.GetStoredRequestPart, "/?offset="+strconv.Itoa(combined.Len()), "", "id", id, "part", part.Get("id").String())
+		resp := diskJSON(t, h.Logs().GetStoredRequestPart, "/?offset="+strconv.Itoa(combined.Len()), "", "id", id, "part", part.Get("id").String())
 		text := resp.Get("text").String()
-		if !utf8.ValidString(text) || len(text) > storedPreviewChunk || storedPreviews.get(id) != preview {
+		if !utf8.ValidString(text) || len(text) > storedPreviewChunk || h.logs.previews.get(id) != preview {
 			t.Fatal("invalid chunk or preview recomputed")
 		}
 		combined.WriteString(text)
@@ -123,14 +123,14 @@ func TestDiskLogsLargePreviewReuseAndRevalidation(t *testing.T) {
 	if err = os.Chtimes(path, old.ModTime(), old.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	w := diskCall(t, h.GetStoredRequestPart, "/", "", "id", id, "part", "2")
+	w := diskCall(t, h.Logs().GetStoredRequestPart, "/", "", "id", id, "part", "2")
 	if w.Code != http.StatusNotFound && w.Code != http.StatusGone {
 		t.Fatal("replaced file was served from cache", w.Code)
 	}
 }
 
 func TestDiskLogsPreviewBoundedSlotsAndParallelReads(t *testing.T) {
-	_, dir := diskTestHandler(t)
+	h, dir := diskTestHandler(t)
 	for i := range 3 {
 		diskWrite(t, dir, fmt.Sprintf("v1-responses-2026-12-14T12000%d-abcdef01.log", i), diskFixture+strings.Repeat(" ", storedPreviewChunk))
 	}
@@ -144,7 +144,7 @@ func TestDiskLogsPreviewBoundedSlotsAndParallelReads(t *testing.T) {
 	for i := range results {
 		readers.Go(func() {
 			var err error
-			results[i], err = readStoredPreview(dir, items[0], true)
+			results[i], err = h.logs.previews.read(dir, items[0], true)
 			if err != nil {
 				t.Error(err)
 			}
@@ -157,29 +157,29 @@ func TestDiskLogsPreviewBoundedSlotsAndParallelReads(t *testing.T) {
 		}
 	}
 	for _, item := range items[1:] {
-		if _, err := readStoredPreview(dir, item, true); err != nil {
+		if _, err := h.logs.previews.read(dir, item, true); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if storedPreviews.get(items[0].ID) != nil || storedPreviews.get(items[1].ID) == nil || storedPreviews.get(items[2].ID) == nil {
+	if h.logs.previews.get(items[0].ID) != nil || h.logs.previews.get(items[1].ID) == nil || h.logs.previews.get(items[2].ID) == nil {
 		t.Fatal("preview cache exceeded its slot bound or evicted the wrong entry")
 	}
 	if err := os.Remove(filepath.Join(dir, items[2].Name)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readStoredPreview(dir, items[2], true); !os.IsNotExist(err) {
+	if _, err := h.logs.previews.read(dir, items[2], true); !os.IsNotExist(err) {
 		t.Fatal("removed file still available", err)
 	}
 }
 
 func TestDiskLogsCompressedRotationCursorMakesProgress(t *testing.T) {
 	h, dir := diskTestHandler(t)
-	page := diskJSON(t, h.GetLogs, "/", "")
+	page := diskJSON(t, h.Logs().GetLogs, "/", "")
 	for i := 1; i <= mainPageFiles+1; i++ {
 		diskWrite(t, dir, fmt.Sprintf("main.log.%d.gz", i), "compressed-private")
 	}
 	diskWrite(t, dir, "main.log", "latest\n")
-	next := func() { page = diskJSON(t, h.GetLogs, "/?cursor="+page.Get("cursor").String(), "") }
+	next := func() { page = diskJSON(t, h.Logs().GetLogs, "/?cursor="+page.Get("cursor").String(), "") }
 	next()
 	if !page.Get("gap").Bool() || page.Get("lines.#").Int() != 0 {
 		t.Fatal(page.Raw)
@@ -197,15 +197,15 @@ func TestDiskLogsCompressedRotationCursorMakesProgress(t *testing.T) {
 func TestDiskLogsMainReadBoundaryAndRing(t *testing.T) {
 	h, dir := diskTestHandler(t)
 	const ts = "[2026-12-14 12:00:00] "
-	start := diskJSON(t, h.GetLogs, "/", "")
+	start := diskJSON(t, h.Logs().GetLogs, "/", "")
 	data := ts + "one\n" + strings.Repeat("x", mainLineBytes) + "\n" + ts + "two\n" + ts + "three\n" + ts + "four\n"
 	path := diskWrite(t, dir, "main.log", data)
-	page := diskJSON(t, h.GetLogs, "/?cursor="+start.Get("cursor").String()+"&limit=1", "")
+	page := diskJSON(t, h.Logs().GetLogs, "/?cursor="+start.Get("cursor").String()+"&limit=1", "")
 	if page.Get("lines.0").String() != ts+"one" || page.Get("gap").Bool() {
 		t.Fatal("first incremental line missed")
 	}
 	var cursor mainLogCursor
-	if !decodeLogCursor("main\x00"+dir, page.Get("cursor").String(), &cursor) || cursor.Offset != int64(len(ts)+4) {
+	if !h.logs.cursors.decode("main\x00"+dir, page.Get("cursor").String(), &cursor) || cursor.Offset != int64(len(ts)+4) {
 		t.Fatal("cursor advanced past read-ahead")
 	}
 	idx := logging.DirectoryIndex(dir)
@@ -215,7 +215,7 @@ func TestDiskLogsMainReadBoundaryAndRing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	partial := mainLogPage{pos: cursor, budget: 32000, limit: 1, incremental: true}
+	partial := mainLogPage{cursors: &h.logs.cursors, pos: cursor, budget: 32000, limit: 1, incremental: true}
 	if partial.consume(file, files[0], cursor.Offset) || partial.pos.Offset != cursor.Offset || len(partial.lines) != 0 || partial.gap {
 		t.Fatal("budget boundary committed a partial line")
 	}
@@ -223,7 +223,7 @@ func TestDiskLogsMainReadBoundaryAndRing(t *testing.T) {
 	if partial.consume(file, files[0], cursor.Offset) || len(partial.lines) != 1 || len(partial.lines[0]) != mainLineBytes || partial.gap {
 		t.Fatal("bounded full line was skipped")
 	}
-	page = diskJSON(t, h.GetLogs, "/?limit=2", "")
+	page = diskJSON(t, h.Logs().GetLogs, "/?limit=2", "")
 	if page.Get("line-count").Int() != 5 || page.Get("lines.0").String() != ts+"three" || page.Get("lines.1").String() != ts+"four" {
 		t.Fatal("tail ring order incorrect")
 	}
@@ -242,16 +242,16 @@ func TestDiskLogsReaderLimits(t *testing.T) {
 					<-slots
 				}
 			}()
-			fn := h.GetLogs
+			fn := h.Logs().GetLogs
 			if slots == storedPreviewReaders {
-				fn = h.GetStoredRequestLog
+				fn = h.Logs().GetStoredRequestLog
 			}
 			if w := diskCall(t, fn, "/", "", "id", "abcdef12"); w.Code != http.StatusTooManyRequests {
 				t.Fatal(w.Code)
 			}
 		}()
 	}
-	if diskJSON(t, h.GetLogs, "/", "").Get("lines.0").String() != "available" {
+	if diskJSON(t, h.Logs().GetLogs, "/", "").Get("lines.0").String() != "available" {
 		t.Fatal("reader slots did not recover")
 	}
 }
@@ -263,16 +263,16 @@ func TestDiskLogsPreviewPrefixOmissionAndTruncation(t *testing.T) {
 	if err := os.Truncate(path, maxStoredPreviewBytes+1000); err != nil {
 		t.Fatal(err)
 	}
-	id := diskJSON(t, h.ListRequestLogs, "/", "").Get("items.0.id").String()
-	detail := diskJSON(t, h.GetStoredRequestLog, "/", "", "id", id)
-	preview := storedPreviews.get(id)
+	id := diskJSON(t, h.Logs().ListRequestLogs, "/", "").Get("items.0.id").String()
+	detail := diskJSON(t, h.Logs().GetStoredRequestLog, "/", "", "id", id)
+	preview := h.logs.previews.get(id)
 	if preview == nil || preview.reason != "truncated" || detail.Get("parts.0.label").String() != "SUMMARY" {
 		t.Fatal("prefix gap or source truncation was lost")
 	}
 	var all strings.Builder
 	for _, part := range detail.Get("parts").Array() {
-		chunk := diskJSON(t, h.GetStoredRequestPart, "/", "", "id", id, "part", part.Get("id").String())
-		if !chunk.Get("truncated").Bool() || chunk.Get("omitted_reason").String() != "truncated" || storedPreviews.get(id) != preview {
+		chunk := diskJSON(t, h.Logs().GetStoredRequestPart, "/", "", "id", id, "part", part.Get("id").String())
+		if !chunk.Get("truncated").Bool() || chunk.Get("omitted_reason").String() != "truncated" || h.logs.previews.get(id) != preview {
 			t.Fatal("truncation or cached preview changed between chunks")
 		}
 		all.WriteString(chunk.Get("text").String())

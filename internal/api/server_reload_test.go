@@ -204,7 +204,7 @@ func TestUpdateClientsKeepsStartupLogDirectory(t *testing.T) {
 				recorder := httptest.NewRecorder()
 				c, _ := gin.CreateTestContext(recorder)
 				c.Request = httptest.NewRequest(http.MethodGet, "/request-error-logs", nil)
-				server.mgmt.GetRequestErrorLogs(c)
+				server.mgmt.Logs().GetRequestErrorLogs(c)
 				if recorder.Code != http.StatusOK {
 					t.Fatalf("list request logs: %d %s", recorder.Code, recorder.Body)
 				}

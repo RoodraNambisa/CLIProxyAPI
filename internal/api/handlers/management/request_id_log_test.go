@@ -23,7 +23,7 @@ func TestRequestLogDownloadByFullAndLegacyID(t *testing.T) {
 	}
 	for _, key := range []string{id, id[:8]} {
 		c, w := newUsageRequestContext("/v0/management/request-log-by-id?id=" + key)
-		h.GetRequestLogByID(c)
+		h.Logs().GetRequestLogByID(c)
 		if w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Content-Disposition"), key+".log") || !strings.Contains(w.Body.String(), "fixture-"+key+`"`) || strings.Contains(w.Body.String(), "-private") {
 			t.Fatal("log download did not preserve the exact ID", key, w.Code)
 		}

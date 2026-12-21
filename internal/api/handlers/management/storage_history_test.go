@@ -292,7 +292,7 @@ func TestPruneLogHistoryProtectsActiveLog(t *testing.T) {
 	}
 	handler := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: root, LoggingToFile: true}, nil)
 	ctx, recorder := newStorageHistoryContext(http.MethodPost, "/v0/management/logs/prune", []byte(`{"older_than_days":2}`))
-	handler.PruneLogHistory(ctx)
+	handler.Logs().PruneLogHistory(ctx)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
 	}

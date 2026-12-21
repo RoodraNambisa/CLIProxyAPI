@@ -58,7 +58,7 @@ func TestObservabilityDefaultsAndStorageEndpoints(t *testing.T) {
 			t.Fatal("effective request or collection switches changed")
 		}
 		storage, history := get("/usage/storage-config"), get("/storage/history")
-		logs := diskJSON(t, h.GetLogsStatus, "/logs/status", "")
+		logs := diskJSON(t, h.Logs().GetLogsStatus, "/logs/status", "")
 		for _, body := range []gjson.Result{snapshot, storage} {
 			if body.Get("usage-statistics-persistence-enabled").Raw != strconv.FormatBool(enabled) ||
 				body.Get("usage-statistics-detail-retention-days").Raw != strconv.Itoa(usageDays) ||
