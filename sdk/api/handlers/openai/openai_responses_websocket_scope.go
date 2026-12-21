@@ -96,9 +96,12 @@ func (states *responsesWebsocketConversations) selectTurn(c *gin.Context, payloa
 		if states.pairs != nil && (scope.ThreadID != "" || scope.SessionID != "") {
 			sharedKey = websocketToolPairScopeKey(c, key)
 		}
-		state = &responsesWebsocketConversation{scope: scope, sharedKey: sharedKey, tools: states.pairs.acquire(sharedKey), lastResponseOutput: []byte("[]")}
+		state = &responsesWebsocketConversation{scope: scope, sharedKey: sharedKey, lastResponseOutput: []byte("[]")}
 		states.states[key] = state
 		states.order = append(states.order, key)
+	}
+	if state.tools == nil {
+		state.tools = states.pairs.acquire(state.sharedKey)
 	}
 	resuming := states.resume != nil && previous == states.resume.id
 	modelField := gjson.GetBytes(payload, "model")
@@ -241,6 +244,7 @@ func carryResponsesWebsocketScope(payload []byte, headers http.Header, scope hel
 // Bound histories retained while one socket alternates between background and
 // user threads. Eviction requires a full replay instead of borrowing another scope.
 func (states *responsesWebsocketConversations) trimHistory(current *responsesWebsocketConversation, limit int) {
+	states.trimToolPairs(current, limit)
 	total := 0
 	for _, state := range states.states {
 		total += len(state.lastRequest) + len(state.lastResponseOutput)

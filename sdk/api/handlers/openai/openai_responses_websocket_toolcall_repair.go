@@ -15,6 +15,7 @@ import (
 const websocketToolPairStateMaxEntries = 256
 
 type websocketToolPairState struct {
+	used, limit int
 	mu          sync.RWMutex
 	outputs     map[string]json.RawMessage
 	outputOrder []string
@@ -24,7 +25,7 @@ type websocketToolPairState struct {
 }
 
 func newWebsocketToolPairState() *websocketToolPairState {
-	return &websocketToolPairState{
+	return &websocketToolPairState{limit: responsesWebsocketHistoryBytesLimit,
 		outputs: make(map[string]json.RawMessage),
 		calls:   make(map[string]json.RawMessage),
 	}
@@ -45,15 +46,17 @@ func (s *websocketToolPairState) recordItem(callID, raw string, call bool) {
 	}
 	// Both the ID and item can borrow an entire request. Detach them once
 	// before publication, including when staging a turn for a later commit.
+	if 2*len(callID) > s.limit {
+		return
+	}
 	callID = strings.Clone(callID)
-	item := json.RawMessage(raw)
+	var item json.RawMessage
+	if len(raw) <= s.limit-2*len(callID) {
+		item = json.RawMessage(raw)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if call {
-		recordWebsocketToolPairItem(s.calls, &s.callOrder, callID, item)
-	} else {
-		recordWebsocketToolPairItem(s.outputs, &s.outputOrder, callID, item)
-	}
+	s.remember(callID, item, call)
 }
 
 func (s *websocketToolPairState) getOutput(callID string) (json.RawMessage, bool) {
@@ -80,24 +83,6 @@ func (s *websocketToolPairState) getCall(callID string) (json.RawMessage, bool) 
 		return nil, false
 	}
 	return append(json.RawMessage(nil), item...), true
-}
-
-// The caller holds the lock and supplies an owned, immutable item. A commit
-// can publish the staged item directly, even while another turn reads it.
-func recordWebsocketToolPairItem(store map[string]json.RawMessage, order *[]string, callID string, item json.RawMessage) {
-	callID = strings.TrimSpace(callID)
-	if callID == "" || store == nil || order == nil || len(item) == 0 {
-		return
-	}
-	if _, exists := store[callID]; !exists {
-		*order = append(*order, callID)
-	}
-	store[callID] = item
-	for len(*order) > websocketToolPairStateMaxEntries {
-		evict := (*order)[0]
-		*order = (*order)[1:]
-		delete(store, evict)
-	}
 }
 
 // websocketToolPairScopeKey uses trusted authentication context, never a client
@@ -287,7 +272,11 @@ type responsesWebsocketToolCacheTurn struct {
 }
 
 func newResponsesWebsocketToolCacheTurn(state *websocketToolPairState) *responsesWebsocketToolCacheTurn {
-	return &responsesWebsocketToolCacheTurn{target: state, pending: newWebsocketToolPairState()}
+	pending := newWebsocketToolPairState()
+	if state != nil {
+		pending.limit = state.limit
+	}
+	return &responsesWebsocketToolCacheTurn{target: state, pending: pending}
 }
 
 func (t *responsesWebsocketToolCacheTurn) repairRequest(ctx context.Context, payload []byte) []byte {
@@ -318,10 +307,10 @@ func (t *responsesWebsocketToolCacheTurn) commit() {
 	t.target.mu.Lock()
 	defer t.target.mu.Unlock()
 	for _, key := range t.pending.callOrder {
-		recordWebsocketToolPairItem(t.target.calls, &t.target.callOrder, key, t.pending.calls[key])
+		t.target.remember(key, t.pending.calls[key], true)
 	}
 	for _, key := range t.pending.outputOrder {
-		recordWebsocketToolPairItem(t.target.outputs, &t.target.outputOrder, key, t.pending.outputs[key])
+		t.target.remember(key, t.pending.outputs[key], false)
 	}
 	t.succeeded = false
 }
