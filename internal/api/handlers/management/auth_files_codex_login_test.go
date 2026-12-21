@@ -124,7 +124,7 @@ func TestCodexLoginResetsScheduleWithoutVerifyingRenewal(t *testing.T) {
 	if err != nil || json.Unmarshal(saved, &fields) != nil {
 		t.Fatal("cannot read login result")
 	}
-	row := h.buildAuthFileEntry(current)
+	row := h.credentialView().buildAuthFileEntry(current)
 	stamp := current.LastRefreshedAt
 	if stamp.Before(start) || stamp.After(time.Now()) || !current.NextRefreshAfter.IsZero() ||
 		row["last_refresh"] != stamp || fields["last_refresh"] != stamp.Format(time.RFC3339) || fields["last_refresh"] != current.Metadata["last_refresh"] {

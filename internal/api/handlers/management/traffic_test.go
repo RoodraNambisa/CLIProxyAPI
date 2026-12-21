@@ -69,7 +69,7 @@ func TestAuthFileLimitSummaryIncludesConcurrencyWithoutTraffic(t *testing.T) {
 	h := NewHandlerWithoutConfigFilePath(cfg, m)
 	a := &coreauth.Auth{ID: "idle", Provider: "codex", Status: coreauth.StatusActive,
 		Attributes: map[string]string{"runtime_only": "true", "priority": "5"}}
-	entry := h.buildAuthFileEntry(a)
+	entry := h.credentialView().buildAuthFileEntry(a)
 	if entry == nil {
 		t.Fatal("missing idle credential")
 	}

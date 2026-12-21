@@ -181,7 +181,7 @@ func TestCredentialEditsBindSubmittedChangesToTheListedRecord(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			h, m, register := editFixture(t)
 			old := register("editor.json", "first")
-			revision, _ := h.buildAuthFileEntry(old)["credential_revision"].(string)
+			revision, _ := h.credentialView().buildAuthFileEntry(old)["credential_revision"].(string)
 			if revision == "" {
 				t.Error("missing revision on file entry")
 				revision = "previous"
@@ -198,7 +198,7 @@ func TestCredentialEditsBindSubmittedChangesToTheListedRecord(t *testing.T) {
 				w = submitCredentialChange(t, h.DeleteAuthFile, http.MethodDelete, map[string]any{"names": []string{old.ID}, "credential_revisions": map[string]string{old.ID: revision}})
 			case "batch":
 				other := register("other.json", "other")
-				r := h.buildAuthFileEntry(other)["credential_revision"]
+				r := h.credentialView().buildAuthFileEntry(other)["credential_revision"]
 				w = submitCredentialChange(t, h.PatchAuthFileFields, http.MethodPatch, map[string]any{"names": []string{old.ID, other.ID}, "credential_revisions": map[string]any{old.ID: revision, other.ID: r}, "fields": map[string]any{"note": "batch"}})
 				expected = http.StatusMultiStatus
 				if actual, _ := m.GetByID(other.ID); actual == nil || actual.Metadata["note"] != "batch" {

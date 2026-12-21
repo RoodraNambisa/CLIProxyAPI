@@ -68,7 +68,7 @@ func TestXAICredentialBaseURLPersistsAndCanReturnToGlobal(t *testing.T) {
 			t.Fatalf("persisted endpoint differs after reload: %#v vs %#v", got, resolved)
 		}
 		entry := gin.H{}
-		h.applyXAIUpstreamInfo(entry, auth)
+		h.credentialView().applyXAIUpstreamInfo(entry, auth)
 		if entry["upstream_source"] != tc.source || entry["upstream_base_url"] != tc.wantURL {
 			t.Fatalf("management routing state = %#v", entry)
 		}

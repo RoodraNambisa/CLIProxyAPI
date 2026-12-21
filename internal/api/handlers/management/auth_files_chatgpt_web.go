@@ -16,31 +16,19 @@ type authFileRuntimeSummary struct {
 	accountInfo  *chatgptwebauth.AccountInfoAuthRuntimeState
 }
 
-func (h *Handler) authFileRuntimeSummaries() map[string]authFileRuntimeSummary {
-	if h == nil {
-		return make(map[string]authFileRuntimeSummary)
+func (view credentialView) authFileRuntimeSummaries() map[string]authFileRuntimeSummary {
+	if view.manager == nil {
+		return view.authFileRuntimeSummariesForAuths(nil)
 	}
-	authManager := h.coreAuthRuntimeManager()
-	return h.authFileRuntimeSummariesForManager(authManager)
-}
-
-func (h *Handler) authFileRuntimeSummariesForManager(authManager *coreauth.Manager) map[string]authFileRuntimeSummary {
-	if authManager == nil {
-		return h.authFileRuntimeSummariesForAuths(nil, nil)
-	}
-	return h.authFileRuntimeSummariesForAuths(authManager, authManager.AuthsForProviders(chatgptwebauth.Provider))
+	return view.authFileRuntimeSummariesForAuths(view.manager.AuthsForProviders(chatgptwebauth.Provider))
 }
 
 // authFileRuntimeSummariesForAuths collects account-info state only for the supplied
 // auths while retaining proxy bindings for dependency resolution across the full pool.
-func (h *Handler) authFileRuntimeSummariesForAuths(authManager *coreauth.Manager, auths []*coreauth.Auth) map[string]authFileRuntimeSummary {
+func (view credentialView) authFileRuntimeSummariesForAuths(auths []*coreauth.Auth) map[string]authFileRuntimeSummary {
 	summaries := make(map[string]authFileRuntimeSummary)
-	if h == nil {
-		return summaries
-	}
-	h.mu.Lock()
-	proxyManager := h.proxyPoolManager
-	h.mu.Unlock()
+	authManager := view.manager
+	proxyManager := view.proxies
 	if proxyManager != nil {
 		for _, status := range proxyManager.BindingStatuses() {
 			statusCopy := status
@@ -66,8 +54,8 @@ func (h *Handler) authFileRuntimeSummariesForAuths(authManager *coreauth.Manager
 	return summaries
 }
 
-func (h *Handler) authFileRuntimeSummary(authID string) authFileRuntimeSummary {
-	return h.authFileRuntimeSummaries()[strings.TrimSpace(authID)]
+func (view credentialView) authFileRuntimeSummary(auth *coreauth.Auth) authFileRuntimeSummary {
+	return view.authFileRuntimeSummariesForAuths([]*coreauth.Auth{auth})[strings.TrimSpace(auth.ID)]
 }
 
 func authFileRuntimeSummaryForAuth(auth *coreauth.Auth, graph *coreauth.ChatGPTWebDependencyGraph, summaries map[string]authFileRuntimeSummary) authFileRuntimeSummary {

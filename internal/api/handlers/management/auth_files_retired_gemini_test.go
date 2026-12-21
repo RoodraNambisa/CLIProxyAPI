@@ -1147,7 +1147,7 @@ func TestSameManagedAuthFileUsesFilesystemIdentity(t *testing.T) {
 		t.Skipf("hard links are unavailable: %v", errLink)
 	}
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, nil)
-	if !h.sameManagedAuthFile(firstName, secondName) {
+	if !h.credentialFiles().sameManagedAuthFile(firstName, secondName) {
 		t.Fatal("sameManagedAuthFile() = false for two names of the same file")
 	}
 }

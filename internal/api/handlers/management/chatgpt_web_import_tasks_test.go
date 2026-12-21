@@ -101,7 +101,7 @@ func TestChatGPTWebImportTaskPersistsWebAuthnV1AndConfirmsCapability(t *testing.
 	if errParse != nil || credential.WebAuthn == nil || credential.WebAuthn.PrivateKeyPKCS8 != privateKey {
 		t.Fatalf("persisted credential = %#v error=%v", credential, errParse)
 	}
-	listEntry, errMarshalEntry := json.Marshal(h.buildAuthFileEntry(installed))
+	listEntry, errMarshalEntry := json.Marshal(h.credentialView().buildAuthFileEntry(installed))
 	if errMarshalEntry != nil {
 		t.Fatal(errMarshalEntry)
 	}
@@ -235,7 +235,7 @@ func TestChatGPTWebImportTaskPersistsAPI798LoginAndConfirmsCapability(t *testing
 	if errParse != nil || credential.LoginMethod != chatgptwebauth.LoginMethodAPI798 || credential.API798URL != rawURL {
 		t.Fatalf("persisted credential = %#v error=%v", credential, errParse)
 	}
-	listEntry, errMarshalEntry := json.Marshal(h.buildAuthFileEntry(installed))
+	listEntry, errMarshalEntry := json.Marshal(h.credentialView().buildAuthFileEntry(installed))
 	if errMarshalEntry != nil {
 		t.Fatal(errMarshalEntry)
 	}

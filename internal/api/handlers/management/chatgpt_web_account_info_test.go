@@ -744,7 +744,7 @@ func TestChatGPTWebAccountInfoManagerReplacementIsSynchronized(t *testing.T) {
 		for index := 0; index < 200; index++ {
 			ctx, _ := newChatGPTWebAccountInfoRequest(http.MethodGet, "")
 			handler.GetChatGPTWebAccountInfo(ctx)
-			_ = handler.authFileRuntimeSummaries()
+			_ = handler.credentialView().authFileRuntimeSummaries()
 			listRecorder := httptest.NewRecorder()
 			listContext, _ := gin.CreateTestContext(listRecorder)
 			listContext.Request = httptest.NewRequest(http.MethodGet, "/v0/management/auth-files", nil)

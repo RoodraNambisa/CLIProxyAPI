@@ -322,17 +322,18 @@ func TestAuthFilesPaginationReusesQueriesAndIgnoresOpaqueCredentialRotation(t *t
 	if first.Code != http.StatusOK {
 		t.Fatalf("first page status=%d body=%s", first.Code, first.Body.String())
 	}
-	h.authFilesPagination.mu.Lock()
-	if h.authFilesPagination.lru == nil {
-		h.authFilesPagination.mu.Unlock()
+	cache := &h.credentialView().cache.pages
+	cache.mu.Lock()
+	if cache.lru == nil {
+		cache.mu.Unlock()
 		t.Fatal("pagination query cache was not initialized")
 	}
-	queryCount := h.authFilesPagination.lru.Len()
-	recordCount := len(h.authFilesPagination.records)
-	records := h.authFilesPagination.records
-	retiredRecords := h.authFilesPagination.retiredRecords
-	revision := h.authFilesPagination.revision
-	h.authFilesPagination.mu.Unlock()
+	queryCount := cache.lru.Len()
+	recordCount := len(cache.records)
+	records := cache.records
+	retiredRecords := cache.retiredRecords
+	revision := cache.revision
+	cache.mu.Unlock()
 	if queryCount != 1 || recordCount != 3 || len(retiredRecords) != 1 {
 		t.Fatalf("initial cache queries=%d records=%d", queryCount, recordCount)
 	}
@@ -341,11 +342,11 @@ func TestAuthFilesPaginationReusesQueriesAndIgnoresOpaqueCredentialRotation(t *t
 	if second.Code != http.StatusOK {
 		t.Fatalf("second page status=%d body=%s", second.Code, second.Body.String())
 	}
-	h.authFilesPagination.mu.Lock()
-	if h.authFilesPagination.lru.Len() != 1 || &h.authFilesPagination.records[0] != &records[0] {
-		t.Fatalf("page change rebuilt cached query: queries=%d", h.authFilesPagination.lru.Len())
+	cache.mu.Lock()
+	if cache.lru.Len() != 1 || &cache.records[0] != &records[0] {
+		t.Fatalf("page change rebuilt cached query: queries=%d", cache.lru.Len())
 	}
-	h.authFilesPagination.mu.Unlock()
+	cache.mu.Unlock()
 
 	alpha, ok := manager.GetByID("alpha.json")
 	if !ok {
@@ -370,11 +371,11 @@ func TestAuthFilesPaginationReusesQueriesAndIgnoresOpaqueCredentialRotation(t *t
 	if rotated.Code != http.StatusOK {
 		t.Fatalf("rotated page status=%d body=%s", rotated.Code, rotated.Body.String())
 	}
-	h.authFilesPagination.mu.Lock()
-	if &h.authFilesPagination.records[0] != &records[0] {
+	cache.mu.Lock()
+	if &cache.records[0] != &records[0] {
 		t.Fatal("opaque credential rotation rebuilt the pagination directory")
 	}
-	h.authFilesPagination.mu.Unlock()
+	cache.mu.Unlock()
 
 	if errWrite := os.WriteFile(retiredPath, []byte(`{"type":"gemini","email":"updated-legacy@example.com"}`), 0o600); errWrite != nil {
 		t.Fatal(errWrite)
@@ -384,13 +385,13 @@ func TestAuthFilesPaginationReusesQueriesAndIgnoresOpaqueCredentialRotation(t *t
 	if retiredUpdated.Code != http.StatusOK || !strings.Contains(retiredUpdated.Body.String(), "updated-legacy@example.com") {
 		t.Fatalf("retired update was not reflected: status=%d body=%s", retiredUpdated.Code, retiredUpdated.Body.String())
 	}
-	h.authFilesPagination.mu.Lock()
-	if len(h.authFilesPagination.retiredRecords) != 1 || h.authFilesPagination.retiredRecords[0] == retiredRecords[0] {
-		h.authFilesPagination.mu.Unlock()
+	cache.mu.Lock()
+	if len(cache.retiredRecords) != 1 || cache.retiredRecords[0] == retiredRecords[0] {
+		cache.mu.Unlock()
 		t.Fatal("retired credential rewrite did not rebuild the retired catalog")
 	}
-	retiredRecords = h.authFilesPagination.retiredRecords
-	h.authFilesPagination.mu.Unlock()
+	retiredRecords = cache.retiredRecords
+	cache.mu.Unlock()
 
 	alpha, _ = manager.GetByID("alpha.json")
 	alpha.StatusMessage = "temporary failure"
@@ -401,14 +402,14 @@ func TestAuthFilesPaginationReusesQueriesAndIgnoresOpaqueCredentialRotation(t *t
 	if problem.Code != http.StatusOK || !strings.Contains(problem.Body.String(), "alpha.json") {
 		t.Fatalf("visible update was not reflected: status=%d body=%s", problem.Code, problem.Body.String())
 	}
-	h.authFilesPagination.mu.Lock()
-	if h.authFilesPagination.revision != manager.ManagementAuthCatalogRevision() || h.authFilesPagination.revision == revision {
-		t.Fatalf("visible update did not invalidate cache: cache=%d manager=%d", h.authFilesPagination.revision, manager.ManagementAuthCatalogRevision())
+	cache.mu.Lock()
+	if cache.revision != manager.ManagementAuthCatalogRevision() || cache.revision == revision {
+		t.Fatalf("visible update did not invalidate cache: cache=%d manager=%d", cache.revision, manager.ManagementAuthCatalogRevision())
 	}
-	if len(h.authFilesPagination.retiredRecords) != 1 || h.authFilesPagination.retiredRecords[0] != retiredRecords[0] {
+	if len(cache.retiredRecords) != 1 || cache.retiredRecords[0] != retiredRecords[0] {
 		t.Fatal("visible runtime update rescanned the retired credential directory")
 	}
-	h.authFilesPagination.mu.Unlock()
+	cache.mu.Unlock()
 
 	for index := 0; index < maxAuthFilesQueryCache+8; index++ {
 		response := performAuthFilesPaginationRequest(router, "/auth-files?paged=true&page=1&page_size=1&search=query-"+strconv.Itoa(index))
@@ -416,11 +417,11 @@ func TestAuthFilesPaginationReusesQueriesAndIgnoresOpaqueCredentialRotation(t *t
 			t.Fatalf("query %d status=%d body=%s", index, response.Code, response.Body.String())
 		}
 	}
-	h.authFilesPagination.mu.Lock()
-	if got := h.authFilesPagination.lru.Len(); got != maxAuthFilesQueryCache {
+	cache.mu.Lock()
+	if got := cache.lru.Len(); got != maxAuthFilesQueryCache {
 		t.Fatalf("query LRU size=%d want=%d", got, maxAuthFilesQueryCache)
 	}
-	h.authFilesPagination.mu.Unlock()
+	cache.mu.Unlock()
 }
 
 func BenchmarkAuthFilesPaginationFilterAndSort10000(b *testing.B) {

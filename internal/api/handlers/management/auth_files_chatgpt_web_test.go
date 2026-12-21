@@ -432,7 +432,7 @@ func TestApplyChatGPTWebAuthFileSummarySanitizesLastError(t *testing.T) {
 	}
 
 	h := NewHandlerWithoutConfigFilePath(&config.Config{}, nil)
-	entry = h.buildAuthFileEntryAtWithRuntime(auth, time.Now(), authFileRuntimeSummary{})
+	entry = h.credentialView().buildAuthFileEntryAtWithRuntime(auth, time.Now(), authFileRuntimeSummary{})
 
 	if entry["status_message"] != "account_deleted" {
 		t.Fatalf("status_message = %v", entry["status_message"])

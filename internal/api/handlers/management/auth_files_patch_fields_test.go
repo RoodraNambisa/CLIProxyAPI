@@ -312,7 +312,7 @@ func TestPatchAuthFileFields_CodexFingerprintMode(t *testing.T) {
 	if got := updated.Attributes["codex_fingerprint_mode"]; got != "session" {
 		t.Fatalf("attribute codex_fingerprint_mode = %q, want session", got)
 	}
-	entry := h.buildAuthFileEntry(updated)
+	entry := h.credentialView().buildAuthFileEntry(updated)
 	if got := entry["codex_fingerprint_mode"]; got != codexauth.FingerprintModeSession {
 		t.Fatalf("entry.codex_fingerprint_mode = %#v, want session", got)
 	}
@@ -918,7 +918,7 @@ func TestBuildAuthFileEntry_XAIEffectiveBooleanDefaults(t *testing.T) {
 			for key, value := range tt.attributes {
 				attributes[key] = value
 			}
-			entry := h.buildAuthFileEntry(&coreauth.Auth{
+			entry := h.credentialView().buildAuthFileEntry(&coreauth.Auth{
 				ID:         "xai.json",
 				FileName:   "xai.json",
 				Provider:   "xai",

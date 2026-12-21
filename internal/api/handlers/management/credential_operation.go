@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
@@ -18,6 +19,7 @@ var errCredentialOwnerChanged = errors.New("credential owner changed")
 type credentialResources struct {
 	dependencies managementContextMutex
 	routing      routingBoardCache
+	views        atomic.Pointer[credentialViewCache]
 	tokenWrites  sync.Mutex
 }
 

@@ -8,8 +8,8 @@ import (
 
 // applyXAIUpstreamInfo exposes routing state without writing resolved global
 // defaults into the credential itself.
-func (h *Handler) applyXAIUpstreamInfo(entry gin.H, auth *coreauth.Auth) {
-	upstream := helps.ResolveXAIUpstream(auth, h.currentConfig())
+func (view credentialView) applyXAIUpstreamInfo(entry gin.H, auth *coreauth.Auth) {
+	upstream := helps.ResolveXAIUpstream(auth, view.config)
 	entry["base_url"] = ""
 	if upstream.Source == "credential" {
 		entry["base_url"] = upstream.BaseURL

@@ -78,7 +78,7 @@ func TestCodexBaseURLCredentialPatchPersistsAndClears(t *testing.T) {
 				}
 			}
 			entry := gin.H{}
-			h.applyCodexUpstreamInfo(entry, current)
+			h.credentialView().applyCodexUpstreamInfo(entry, current)
 			if entry["upstream_source"] != source || entry["upstream_base_url"] != want {
 				t.Fatal("incorrect management routing state")
 			}

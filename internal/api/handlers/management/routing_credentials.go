@@ -71,7 +71,8 @@ func (h *Handler) LookupRoutingCredentials(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "provide indexes or a paged search"})
 		return
 	}
-	manager := h.routingSnapshot().manager
+	view := h.credentialView()
+	manager := view.manager
 	if manager == nil {
 		c.JSON(503, gin.H{"error": "credential manager unavailable"})
 		return
@@ -93,7 +94,7 @@ func (h *Handler) LookupRoutingCredentials(c *gin.Context) {
 		return
 	}
 	// Share the credential page's bounded catalog cache. Never return raw file records.
-	entries := h.cachedAuthFileRecords(manager, authFilesListQuery{
+	entries := view.cachedAuthFileRecords(authFilesListQuery{
 		includeConfig: true, source: credentialDirectorySource, search: strings.ToLower(strings.TrimSpace(q.Search)),
 	}).matched
 	keys := make([]string, 0, q.Size)

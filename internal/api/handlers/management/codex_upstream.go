@@ -6,8 +6,8 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
-func (h *Handler) applyCodexUpstreamInfo(entry gin.H, auth *coreauth.Auth) {
-	upstream := helps.ResolveCodexUpstream(auth, h.currentConfig())
+func (view credentialView) applyCodexUpstreamInfo(entry gin.H, auth *coreauth.Auth) {
+	upstream := helps.ResolveCodexUpstream(auth, view.config)
 	entry["base_url"] = ""
 	if upstream.Source == "credential" {
 		entry["base_url"] = upstream.BaseURL

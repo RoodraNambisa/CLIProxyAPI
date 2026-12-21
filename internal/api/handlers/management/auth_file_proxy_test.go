@@ -24,7 +24,7 @@ func TestAuthFileProxyRoutePrecedenceAndSafeDisplay(t *testing.T) {
 		{"unsupported://username:password@invalid.example", "auth", "invalid", ""},
 	} {
 		auth := &coreauth.Auth{ID: "test.json", ProxyURL: test.raw}
-		got := h.authFileProxyRoute(auth, authFileRuntimeSummary{})
+		got := h.credentialView().authFileProxyRoute(auth, authFileRuntimeSummary{})
 		if got.Source != test.source || got.Mode != test.mode || got.Address != test.address || got.IP != "" || got.CheckedAt != nil {
 			t.Fatalf("incorrect route: %+v", got)
 		}
@@ -58,7 +58,7 @@ func TestAuthFileProxyCheckUsesCredentialRouteWithoutAccountHeadersAndInvalidate
 		t.Fatal(err)
 	}
 	h := &Handler{settings: configurationStore{draft: cfg}, authManager: manager}
-	before := h.authFileProxyRoute(auth, authFileRuntimeSummary{})
+	before := h.credentialView().authFileProxyRoute(auth, authFileRuntimeSummary{})
 	if calls.Load() != 0 {
 		t.Fatal("display checked the network")
 	}
@@ -76,7 +76,7 @@ func TestAuthFileProxyCheckUsesCredentialRouteWithoutAccountHeadersAndInvalidate
 	if w.Code != 200 || result.Route.IP != "203.0.113.7" || result.Route.OK == nil || !*result.Route.OK || calls.Load() != 1 {
 		t.Fatalf("check failed or wrong route: %d %s calls=%d", w.Code, w.Body.String(), calls.Load())
 	}
-	current := h.authFileProxyRoute(auth, authFileRuntimeSummary{})
+	current := h.credentialView().authFileProxyRoute(auth, authFileRuntimeSummary{})
 	if current.IP != result.Route.IP || current.ID != before.ID || calls.Load() != 1 {
 		t.Fatal("check was not retained without reprobe")
 	}
@@ -85,7 +85,7 @@ func TestAuthFileProxyCheckUsesCredentialRouteWithoutAccountHeadersAndInvalidate
 	if _, err := manager.Update(coreauth.WithSkipPersist(t.Context()), changed); err != nil {
 		t.Fatal(err)
 	}
-	current = h.authFileProxyRoute(changed, authFileRuntimeSummary{})
+	current = h.credentialView().authFileProxyRoute(changed, authFileRuntimeSummary{})
 	if current.IP != "" || current.ID == before.ID {
 		t.Fatal("old proxy IP survived a route change")
 	}
@@ -115,7 +115,7 @@ func TestAuthFileProxyCheckRefusesChangedRouteDuringProbe(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodPost, "/auth-files/proxy/check", strings.NewReader(`{"name":"chosen.json"}`))
 	h.CheckAuthFileProxy(c)
-	if w.Code != 409 || len(h.authProxyChecks.results) != 0 {
+	if w.Code != 409 || len(h.credentialView().cache.checks.results) != 0 {
 		t.Fatalf("stale check was accepted: %s", w.Body.String())
 	}
 }

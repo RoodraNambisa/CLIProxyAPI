@@ -14,7 +14,7 @@ func (h *Handler) publishRuntimeSnapshot(next *config.Config) {
 	}
 	h.settings.published.Store(next)
 	if old != nil && (next == nil || old.AuthDir != next.AuthDir) {
-		h.credentialResources().routing.reset()
+		h.credentialResources().resetDirectory()
 		h.oauth.cancelPending(false)
 	}
 }

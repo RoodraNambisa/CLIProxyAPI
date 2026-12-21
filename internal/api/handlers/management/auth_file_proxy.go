@@ -77,21 +77,21 @@ func (checks *authFileProxyChecks) store(result authFileProxyRoute) {
 	checks.results[result.ID] = result
 }
 
-func (h *Handler) authFileProxyRoute(auth *coreauth.Auth, summary authFileRuntimeSummary) authFileProxyRoute {
-	result, _ := h.authFileProxyRouteAndURL(auth, summary)
+func (view credentialView) authFileProxyRoute(auth *coreauth.Auth, summary authFileRuntimeSummary) authFileProxyRoute {
+	result, _ := view.authFileProxyRouteAndURL(auth, summary, auth.ManagementEditRevision())
 	return result
 }
 
-func (h *Handler) authFileProxyRouteAndURL(auth *coreauth.Auth, summary authFileRuntimeSummary) (authFileProxyRoute, string) {
+func (view credentialView) authFileProxyRouteAndURL(auth *coreauth.Auth, summary authFileRuntimeSummary, revision string) (authFileProxyRoute, string) {
 	preview := coreauth.ProxyPreview{ResolvedProxy: coreauth.ResolvedProxy{URL: auth.ProxyURL, Source: "auth"}}
-	manager := h.coreAuthRuntimeManager()
+	manager := view.manager
 	var err error
 	if manager != nil {
 		preview, err = manager.PreviewProxyAuth(auth)
 	}
 	if preview.URL == "" && !preview.Pending && preview.Source != "relay" && err == nil {
 		preview.Source = "inherit"
-		if cfg := h.currentConfig(); cfg != nil && strings.TrimSpace(cfg.ProxyURL) != "" {
+		if cfg := view.config; cfg != nil && strings.TrimSpace(cfg.ProxyURL) != "" {
 			preview.URL, preview.Source = strings.TrimSpace(cfg.ProxyURL), "global"
 		}
 	}
@@ -102,13 +102,13 @@ func (h *Handler) authFileProxyRouteAndURL(auth *coreauth.Auth, summary authFile
 		// Userinfo, paths and query strings can contain proxy credentials.
 		result.Address = parsed.Scheme + "://" + parsed.Host
 	}
-	identity := auth.ID + "\x00" + coreauth.ChatGPTWebCredentialUID(auth) + "\x00" + preview.URL + "\x00" + preview.BindingID + "\x00" + preview.Source
+	identity := auth.ID + "\x00" + revision + "\x00" + coreauth.ChatGPTWebCredentialUID(auth) + "\x00" + preview.URL + "\x00" + preview.BindingID + "\x00" + preview.Source
 	if result.Mode == "inherit" {
 		for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"} {
 			identity += "\x00" + key + "=" + os.Getenv(key)
 		}
 	}
-	result.ID = h.authProxyChecks.routeID(identity)
+	result.ID = view.cache.checks.routeID(identity)
 	if binding := summary.proxyBinding; binding != nil && preview.BindingID != "" && binding.BindingID == preview.BindingID {
 		result.Pool = binding.Pool
 		result.IP, result.Location = binding.IP, binding.Location
@@ -117,7 +117,7 @@ func (h *Handler) authFileProxyRouteAndURL(auth *coreauth.Auth, summary authFile
 			result.Error = "check_failed"
 		}
 	}
-	if cached, found := h.authProxyChecks.load(result.ID); found && result.Error != "proxy_unavailable" && (result.CheckedAt == nil || cached.CheckedAt.After(*result.CheckedAt)) {
+	if cached, found := view.cache.checks.load(result.ID); found && result.Error != "proxy_unavailable" && (result.CheckedAt == nil || cached.CheckedAt.After(*result.CheckedAt)) {
 		result.IP, result.Location, result.CheckedAt, result.OK, result.Error = cached.IP, cached.Location, cached.CheckedAt, cached.OK, cached.Error
 	}
 	return result, preview.URL
@@ -135,12 +135,13 @@ func (h *Handler) CheckAuthFileProxy(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "credential name is required"})
 		return
 	}
-	manager := h.coreAuthRuntimeManager()
+	view := h.credentialView()
+	manager := view.manager
 	if manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "credential manager unavailable"})
 		return
 	}
-	auth := h.credentialFiles().findManagedAuthWithManager(body.Name, manager)
+	auth := view.findManagedAuthWithManager(body.Name, manager)
 	if auth == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "credential not found"})
 		return
@@ -151,13 +152,13 @@ func (h *Handler) CheckAuthFileProxy(c *gin.Context) {
 	}
 	resolved, err := manager.ResolveProxyAuth(c.Request.Context(), auth)
 	if err != nil {
-		route := h.authFileProxyRoute(auth, h.authFileRuntimeSummary(auth.ID))
+		route := view.authFileProxyRoute(auth, view.authFileRuntimeSummary(auth))
 		failed := false
 		route.OK, route.Error, route.IP = &failed, "proxy_unavailable", ""
 		c.JSON(http.StatusOK, gin.H{"proxy_route": route})
 		return
 	}
-	route, raw := h.authFileProxyRouteAndURL(auth, h.authFileRuntimeSummary(auth.ID))
+	route, raw := view.authFileProxyRouteAndURL(auth, view.authFileRuntimeSummary(auth), auth.ManagementEditRevision())
 	if route.Mode == "invalid" {
 		failed := false
 		route.OK, route.Error = &failed, "invalid_proxy"
@@ -174,13 +175,14 @@ func (h *Handler) CheckAuthFileProxy(c *gin.Context) {
 		return
 	}
 	current, ok := manager.CurrentAuthInstallation(auth)
-	if !ok || h.authFileProxyRoute(current, h.authFileRuntimeSummary(current.ID)).ID != route.ID {
+	latest := h.credentialView()
+	if !ok || latest.cache != view.cache || latest.authFileProxyRoute(current, latest.authFileRuntimeSummary(current)).ID != route.ID {
 		c.JSON(http.StatusConflict, gin.H{"error": "credential or proxy route changed; refresh and retry"})
 		return
 	}
 	now := time.Now().UTC()
 	route.IP, route.Location, route.CheckedAt, route.OK = trace.IP, trace.Location, &now, &trace.OK
 	route.Error = trace.Error
-	h.authProxyChecks.store(route)
+	view.cache.checks.store(route)
 	c.JSON(http.StatusOK, gin.H{"proxy_route": route})
 }

@@ -28,9 +28,7 @@ const (
 
 type authFilesPaginationCache struct {
 	mu              sync.Mutex
-	manager         *coreauth.Manager
 	revision        uint64
-	authDir         string
 	retiredRevision uint64
 	records         []*authFileListRecord
 	retiredRecords  []*authFileListRecord
@@ -109,10 +107,8 @@ func authFilesQueryCacheKey(query authFilesListQuery) string {
 	}, "\x00")
 }
 
-func (cache *authFilesPaginationCache) resetLocked(manager *coreauth.Manager, revision uint64, authDir string, retiredRevision uint64, records, retiredRecords []*authFileListRecord, managedNames map[string]struct{}) {
-	cache.manager = manager
+func (cache *authFilesPaginationCache) resetLocked(revision uint64, retiredRevision uint64, records, retiredRecords []*authFileListRecord, managedNames map[string]struct{}) {
 	cache.revision = revision
-	cache.authDir = authDir
 	cache.retiredRevision = retiredRevision
 	cache.records = records
 	cache.retiredRecords = retiredRecords
@@ -161,22 +157,18 @@ func buildAuthFilesCachedQuery(records []*authFileListRecord, query authFilesLis
 	return result
 }
 
-func (h *Handler) cachedAuthFileRecords(manager *coreauth.Manager, query authFilesListQuery) authFilesCachedQuery {
-	if h == nil || manager == nil {
+func (view credentialView) cachedAuthFileRecords(query authFilesListQuery) authFilesCachedQuery {
+	manager := view.manager
+	if manager == nil {
 		return authFilesCachedQuery{}
 	}
-	cache := &h.authFilesPagination
+	cache := &view.cache.pages
 	for attempt := 0; attempt < 3; attempt++ {
-		cfg := h.currentConfig()
-		authDir := ""
-		if cfg != nil {
-			authDir = strings.TrimSpace(cfg.AuthDir)
-		}
 		retiredRevision := authfileguard.RetiredRevision()
 		revision := manager.ManagementAuthCatalogRevision()
 
 		cache.mu.Lock()
-		if cache.manager == manager && cache.revision == revision && cache.authDir == authDir && cache.retiredRevision == retiredRevision && cache.retiredRecords != nil {
+		if cache.revision == revision && cache.retiredRevision == retiredRevision && cache.retiredRecords != nil {
 			result := cache.queryLocked(query)
 			cache.mu.Unlock()
 			return result
@@ -184,23 +176,18 @@ func (h *Handler) cachedAuthFileRecords(manager *coreauth.Manager, query authFil
 		cache.mu.Unlock()
 
 		revision, summaries := manager.ManagementAuthCatalogSnapshot()
-		records, managedNames := h.authFileListRecordsFromSummaries(summaries)
+		records, managedNames := view.authFileListRecordsFromSummaries(summaries)
 		var retiredRecords []*authFileListRecord
 		cache.mu.Lock()
-		if cache.authDir == authDir && cache.retiredRevision == retiredRevision && authFilesNameSetsEqual(cache.managedNames, managedNames) && cache.retiredRecords != nil {
+		if cache.retiredRevision == retiredRevision && authFilesNameSetsEqual(cache.managedNames, managedNames) && cache.retiredRecords != nil {
 			retiredRecords = cache.retiredRecords
 		}
 		cache.mu.Unlock()
 		if retiredRecords == nil {
-			retiredRecords = h.retiredAuthFileListRecords(managedNames)
+			retiredRecords = view.retiredAuthFileListRecords(managedNames)
 		}
 		records = append(records, retiredRecords...)
-		latestCfg := h.currentConfig()
-		latestAuthDir := ""
-		if latestCfg != nil {
-			latestAuthDir = strings.TrimSpace(latestCfg.AuthDir)
-		}
-		if latestAuthDir != authDir || manager.ManagementAuthCatalogRevision() != revision || authfileguard.RetiredRevision() != retiredRevision {
+		if manager.ManagementAuthCatalogRevision() != revision || authfileguard.RetiredRevision() != retiredRevision {
 			if attempt < 2 {
 				continue
 			}
@@ -208,13 +195,13 @@ func (h *Handler) cachedAuthFileRecords(manager *coreauth.Manager, query authFil
 		}
 
 		cache.mu.Lock()
-		if cache.manager == manager && cache.revision > revision && cache.authDir == authDir && cache.retiredRevision == retiredRevision && cache.retiredRecords != nil {
+		if cache.revision > revision && cache.retiredRevision == retiredRevision && cache.retiredRecords != nil {
 			result := cache.queryLocked(query)
 			cache.mu.Unlock()
 			return result
 		}
-		if cache.manager != manager || cache.revision <= revision || cache.authDir != authDir || cache.retiredRevision != retiredRevision {
-			cache.resetLocked(manager, revision, authDir, retiredRevision, records, retiredRecords, managedNames)
+		if cache.revision <= revision || cache.retiredRevision != retiredRevision {
+			cache.resetLocked(revision, retiredRevision, records, retiredRecords, managedNames)
 		}
 		result := cache.queryLocked(query)
 		cache.mu.Unlock()
@@ -432,13 +419,9 @@ func authFilesFilterValue(value, fallback string) string {
 	return value
 }
 
-func (h *Handler) listAuthFilesPaged(c *gin.Context, manager *coreauth.Manager) {
-	query, errQuery := parseAuthFilesListQuery(c, true)
-	if errQuery != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": errQuery.Error()})
-		return
-	}
-	cached := h.cachedAuthFileRecords(manager, query)
+func (view credentialView) listAuthFilesPaged(c *gin.Context, query authFilesListQuery) {
+	manager := view.manager
+	cached := view.cachedAuthFileRecords(query)
 	matched := cached.matched
 	matched = filterAuthFileRecordsByAccountInfoRecoveryState(manager, matched, query.recoveryState)
 
@@ -465,7 +448,7 @@ func (h *Handler) listAuthFilesPaged(c *gin.Context, manager *coreauth.Manager) 
 	for _, auth := range pageAuths {
 		pageAuthByID[auth.ID] = auth
 	}
-	runtimeSummaries := h.authFileRuntimeSummariesForAuths(manager, pageAuths)
+	runtimeSummaries := view.authFileRuntimeSummariesForAuths(pageAuths)
 	now := time.Now()
 	files := make([]gin.H, 0, len(pageRecords))
 	for _, record := range pageRecords {
@@ -477,7 +460,7 @@ func (h *Handler) listAuthFilesPaged(c *gin.Context, manager *coreauth.Manager) 
 			continue
 		}
 		runtimeSummary := authFileRuntimeSummaryForAuth(auth, graph, runtimeSummaries)
-		entry := h.buildAuthFileEntryAtWithRuntime(auth, now, runtimeSummary)
+		entry := view.buildAuthFileEntryAtWithRuntime(auth, now, runtimeSummary)
 		if entry == nil {
 			continue
 		}
@@ -513,12 +496,13 @@ func (h *Handler) ListAuthFileSelection(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errQuery.Error()})
 		return
 	}
-	manager := h.coreAuthRuntimeManager()
+	view := h.credentialView()
+	manager := view.manager
 	if manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth manager is unavailable"})
 		return
 	}
-	cached := h.cachedAuthFileRecords(manager, query)
+	cached := view.cachedAuthFileRecords(query)
 	matched := cached.matched
 	matched = filterAuthFileRecordsByAccountInfoRecoveryState(manager, matched, query.recoveryState)
 	files := make([]gin.H, 0, len(matched))
@@ -549,11 +533,11 @@ func (h *Handler) ListAuthFileSelection(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"files": files, "total": len(files)})
 }
 
-func (h *Handler) authFileListRecordsFromSummaries(auths []*coreauth.Auth) ([]*authFileListRecord, map[string]struct{}) {
+func (view credentialView) authFileListRecordsFromSummaries(auths []*coreauth.Auth) ([]*authFileListRecord, map[string]struct{}) {
 	records := make([]*authFileListRecord, 0, len(auths))
 	managedNames := make(map[string]struct{}, len(auths))
 
-	root, lexicalAuthDir, authDir, errRoot := h.credentialFiles().openManagedAuthRootSnapshot()
+	root, lexicalAuthDir, authDir, errRoot := view.openManagedAuthRootSnapshot()
 	if errRoot == nil {
 		defer closeManagedAuthRoot(root)
 	}
@@ -597,8 +581,8 @@ func (h *Handler) authFileListRecordsFromSummaries(auths []*coreauth.Auth) ([]*a
 	return records, managedNames
 }
 
-func (h *Handler) retiredAuthFileListRecords(managedNames map[string]struct{}) []*authFileListRecord {
-	entries, errRetired := h.credentialFiles().listRetiredGeminiCLIAuthFilesExcluding(managedNames)
+func (view credentialView) retiredAuthFileListRecords(managedNames map[string]struct{}) []*authFileListRecord {
+	entries, errRetired := view.listRetiredGeminiCLIAuthFilesExcluding(managedNames)
 	if errRetired != nil {
 		return nil
 	}

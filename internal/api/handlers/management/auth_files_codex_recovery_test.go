@@ -705,7 +705,7 @@ func TestCodexRecoveryDiskOnlyAndLegacyRedaction(t *testing.T) {
 	a, _ := m.GetByID(recoveryName)
 	a.LastError = &coreauth.Error{HTTPStatus: 401, Message: "fake-access-old oauth_code=fake-code-x", Diagnostic: &coreauth.ErrorDiagnostic{ResponseBody: "fake-sensitive"}}
 	a.StatusMessage = "https://example.test/callback?state=fake-state-secret&code=fake-code-x"
-	row := h.buildAuthFileEntry(a)
+	row := h.credentialView().buildAuthFileEntry(a)
 	raw, err := json.Marshal(row)
 	if err != nil {
 		t.Fatal(err)
@@ -728,7 +728,7 @@ func TestCodexRecoveryRenewalTimestampOnlyAfterInstallation(t *testing.T) {
 	meta["renewal_verified"] = true
 	h, manager, _ := recoveryFixture(t, meta)
 	current, _ := manager.GetByID(recoveryName)
-	if row := h.buildAuthFileEntry(current); row["renewal_verified_at"] != nil || row["renewal_verified"] != false {
+	if row := h.credentialView().buildAuthFileEntry(current); row["renewal_verified_at"] != nil || row["renewal_verified"] != false {
 		t.Fatal("disk metadata was reported as runtime evidence")
 	}
 	manager.RegisterExecutor(codexPlanRefreshTestExecutor{refreshFn: func(a *coreauth.Auth) (*coreauth.Auth, error) {

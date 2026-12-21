@@ -137,8 +137,11 @@ func (h *Handler) ReloginChatGPTWebAuth(c *gin.Context) {
 	}
 	defer releaseOperation()
 	status, response, updated := op.executeChatGPTWebManualRelogin(operationCtx, auth, executor)
-	if updated != nil && op.current() {
-		response["auth"] = h.buildAuthFileEntry(updated)
+	if updated != nil {
+		view := h.credentialView()
+		if op.current() {
+			response["auth"] = view.buildAuthFileEntry(updated)
+		}
 	}
 	c.JSON(status, response)
 }

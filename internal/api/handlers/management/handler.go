@@ -81,14 +81,12 @@ type Handler struct {
 	tokenStore            coreauth.Store
 	hooks                 credentialHookStore
 	proxyPoolManager      *proxypool.Manager
-	authProxyChecks       authFileProxyChecks
 	runtimeConfigApplier  configApplier
 	clientConfigUpdater   func(*config.Config) error
 	libraryCleanupTasks   *libraryCleanupTaskManager
 	agentIdentityBaseURL  string
 	lifetime              managementLifetime
 	cleanupStopOnce       sync.Once
-	authFilesPagination   authFilesPaginationCache
 }
 
 // ConfigMutationMiddleware serializes management writes that replace runtime
@@ -337,7 +335,7 @@ func (h *Handler) SetAuthManager(manager *coreauth.Manager) {
 		h.libraryCleanupTasks = nil
 		h.authManager = manager
 		h.usage.rebindDirectory()
-		h.credentialResources().routing.reset()
+		h.credentialResources().resetDirectory()
 		h.oauth.cancelPending(false)
 	}
 	h.mu.Unlock()
@@ -349,6 +347,9 @@ func (h *Handler) SetProxyPoolManager(manager *proxypool.Manager) {
 		return
 	}
 	h.mu.Lock()
+	if h.proxyPoolManager != manager {
+		h.credentialResources().views.Store(nil)
+	}
 	h.proxyPoolManager = manager
 	h.mu.Unlock()
 	cfg := h.currentConfig()

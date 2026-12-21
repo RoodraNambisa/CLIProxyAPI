@@ -171,7 +171,7 @@ func TestCodexAgentIdentityDirectTokensForSameAccountShareCredential(t *testing.
 
 func TestCodexAPIKeyAuthDoesNotExposeOAuthMode(t *testing.T) {
 	handler, _, _ := newCodexAgentIdentityManagementFixture(t)
-	entry := handler.buildAuthFileEntry(&coreauth.Auth{
+	entry := handler.credentialView().buildAuthFileEntry(&coreauth.Auth{
 		ID:       "codex-api-key",
 		Provider: "codex",
 		FileName: "codex-api-key",
@@ -482,7 +482,7 @@ func TestCodexAgentIdentityConversionSwitchesBackToOAuthInPlace(t *testing.T) {
 		t.Fatalf("manager auth count = %d, want one credential", got)
 	}
 
-	entry := handler.buildAuthFileEntry(converted)
+	entry := handler.credentialView().buildAuthFileEntry(converted)
 	if entry["auth_mode_label"] != "OAuth" || entry["can_convert_to_oauth"] != false || entry["can_convert_to_agent_identity"] != true {
 		t.Fatalf("OAuth list capabilities = %#v", entry)
 	}
@@ -571,7 +571,7 @@ func TestCodexAgentIdentityConversionRejectsOAuthWithoutRetainedToken(t *testing
 	if task.Status != agentIdentityTaskCompletedWithErrors || task.Results[0].ErrorCategory != "oauth_material_missing" {
 		t.Fatalf("conversion task = %#v, want OAuth material error", task)
 	}
-	entry := handler.buildAuthFileEntry(handler.credentialOperation().findManagedFileAuth("agent-only.json"))
+	entry := handler.credentialView().buildAuthFileEntry(handler.credentialOperation().findManagedFileAuth("agent-only.json"))
 	if entry["can_convert_to_oauth"] != false {
 		t.Fatalf("Agent-only list capabilities = %#v", entry)
 	}

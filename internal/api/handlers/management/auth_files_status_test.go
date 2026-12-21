@@ -375,7 +375,7 @@ func TestBuildAuthFileEntry_ExposesLastErrorStatusCode(t *testing.T) {
 		StatusMessage: "authentication token has been invalidated",
 	}
 
-	entry := h.buildAuthFileEntry(auth)
+	entry := h.credentialView().buildAuthFileEntry(auth)
 	if entry == nil {
 		t.Fatal("expected auth file entry")
 	}

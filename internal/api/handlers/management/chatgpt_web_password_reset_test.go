@@ -61,7 +61,7 @@ func TestManualReloginVerificationReasonsSurviveJournalAndAuthSummary(t *testing
 			if !exists || current.Disabled || current.LifecycleSelectable() || chatgptwebauth.DeadLifecycleDeletionAllowed(current.Metadata) {
 				t.Fatal("manual verification deleted, disabled or activated the credential")
 			}
-			entry := h.buildAuthFileEntry(current)
+			entry := h.credentialView().buildAuthFileEntry(current)
 			if entry["lifecycle_reason"] != test.code || entry["reason"] != test.code {
 				t.Fatal("auth summary lost the verification reason")
 			}

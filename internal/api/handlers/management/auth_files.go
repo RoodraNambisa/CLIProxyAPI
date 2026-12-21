@@ -136,22 +136,25 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errPaged.Error()})
 		return
 	}
+	var query authFilesListQuery
 	if paged {
-		if _, errQuery := parseAuthFilesListQuery(c, true); errQuery != nil {
+		var errQuery error
+		if query, errQuery = parseAuthFilesListQuery(c, true); errQuery != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": errQuery.Error()})
 			return
 		}
 	}
-	manager := h.coreAuthRuntimeManager()
-	storage := h.credentialFiles()
+	view := h.credentialView()
+	manager := view.manager
+	storage := view.credentialFiles
 	cfg := storage.config
 	paginationEnabled := cfg != nil && cfg.RemoteManagement.AuthFilesPagination.Enabled
 	if paged && paginationEnabled && manager != nil {
-		h.listAuthFilesPaged(c, manager)
+		view.listAuthFilesPaged(c, query)
 		return
 	}
 	if manager == nil {
-		h.listAuthFilesFromDisk(c, manager, storage)
+		view.listAuthFilesFromDisk(c)
 		return
 	}
 	auths := manager.List()
@@ -159,7 +162,7 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 	files := make([]gin.H, 0, len(auths))
 	managedEntryIndexes := make(map[string]int, len(auths))
 	managedEntryNames := make(map[string]int, len(auths))
-	runtimeSummaries := h.authFileRuntimeSummariesForManager(manager)
+	runtimeSummaries := view.authFileRuntimeSummariesForAuths(auths)
 	now := time.Now()
 	for _, auth := range auths {
 		if auth.Attributes["config_id"] != "" && (c.Query("include_config") != "true" && (!isRuntimeOnlyAuth(auth) || auth.Disabled) || c.Query("source") == "file") || auth.Attributes["config_id"] == "" && c.Query("source") == "api" {
@@ -170,7 +173,7 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 			continue
 		}
 		runtimeSummary := authFileRuntimeSummaryForAuth(auth, dependencyGraph, runtimeSummaries)
-		if entry := h.buildAuthFileEntryAtWithRuntime(auth, now, runtimeSummary); entry != nil {
+		if entry := view.buildAuthFileEntryAtWithRuntime(auth, now, runtimeSummary); entry != nil {
 			applyChatGPTWebDependencySummary(entry, auth, dependencyGraph)
 			if auth.Attributes["config_id"] != "" && c.Query("include_config") != "true" {
 				entry["runtime_only"] = true
@@ -191,7 +194,7 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 			index, exists := managedEntryIndexes[managedAuthNameKey(name)]
 			if !exists {
 				for managedName, managedIndex := range managedEntryNames {
-					if h.sameManagedAuthFile(managedName, name) {
+					if storage.sameManagedAuthFile(managedName, name) {
 						index = managedIndex
 						exists = true
 						break
@@ -272,7 +275,8 @@ func (storage credentialFiles) listRetiredGeminiCLIAuthFilesExcluding(managedNam
 }
 
 // List auth files from disk when the auth manager is unavailable.
-func (h *Handler) listAuthFilesFromDisk(c *gin.Context, manager *coreauth.Manager, storage credentialFiles) {
+func (view credentialView) listAuthFilesFromDisk(c *gin.Context) {
+	storage := view.credentialFiles
 	diskFiles, err := storage.listAuthJSONDiskFiles()
 	if err != nil {
 		c.JSON(500, gin.H{"error": fmt.Sprintf("failed to read auth dir: %v", err)})
@@ -281,7 +285,7 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, manager *coreauth.Manage
 	files := make([]gin.H, 0)
 	dependencyAuths := make([]*coreauth.Auth, 0)
 	dependencyAuthsByName := make(map[string]*coreauth.Auth)
-	runtimeSummaries := h.authFileRuntimeSummariesForManager(manager)
+	runtimeSummaries := view.authFileRuntimeSummaries()
 	now := time.Now()
 	for _, diskFile := range diskFiles {
 		fileData := gin.H{
@@ -325,7 +329,7 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, manager *coreauth.Manage
 				fileData["websockets"] = jsonBoolField(data, "websockets")
 				var metadata map[string]any
 				if json.Unmarshal(data, &metadata) == nil {
-					h.applyXAIUpstreamInfo(fileData, &coreauth.Auth{Provider: "xai", Metadata: metadata})
+					view.applyXAIUpstreamInfo(fileData, &coreauth.Auth{Provider: "xai", Metadata: metadata})
 				}
 			}
 			if strings.EqualFold(strings.TrimSpace(typeValue), "codex") {
@@ -333,7 +337,7 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, manager *coreauth.Manage
 				applyCodexCredentialLifecycle(fileData, diskAuth, now, false, nil)
 				applyServiceTierSummary(fileData, diskAuth)
 				applyCodexImageGenerationSummary(fileData, diskAuth)
-				h.applyCodexUpstreamInfo(fileData, diskAuth)
+				view.applyCodexUpstreamInfo(fileData, diskAuth)
 			}
 			if strings.EqualFold(strings.TrimSpace(typeValue), "chatgpt-web") {
 				if dependencyMetadata != nil {

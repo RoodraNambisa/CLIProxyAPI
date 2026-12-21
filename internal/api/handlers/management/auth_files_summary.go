@@ -15,18 +15,18 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-func (h *Handler) buildAuthFileEntry(auth *coreauth.Auth) gin.H {
-	return h.buildAuthFileEntryAt(auth, time.Now())
+func (view credentialView) buildAuthFileEntry(auth *coreauth.Auth) gin.H {
+	return view.buildAuthFileEntryAt(auth, time.Now())
 }
 
-func (h *Handler) buildAuthFileEntryAt(auth *coreauth.Auth, now time.Time) gin.H {
+func (view credentialView) buildAuthFileEntryAt(auth *coreauth.Auth, now time.Time) gin.H {
 	if auth == nil {
 		return nil
 	}
-	return h.buildAuthFileEntryAtWithRuntime(auth, now, h.authFileRuntimeSummary(auth.ID))
+	return view.buildAuthFileEntryAtWithRuntime(auth, now, view.authFileRuntimeSummary(auth))
 }
 
-func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.Time, runtimeSummary authFileRuntimeSummary) gin.H {
+func (view credentialView) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.Time, runtimeSummary authFileRuntimeSummary) gin.H {
 	if auth == nil {
 		return nil
 	}
@@ -41,7 +41,7 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 		return nil
 	}
 	name := strings.TrimSpace(auth.FileName)
-	managedName, managedPath := h.credentialFiles().managedAuthFileName(path)
+	managedName, managedPath := view.managedAuthFileName(path)
 	if managedPath {
 		name = managedName
 	}
@@ -64,7 +64,8 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 		"source":         "memory",
 		"size":           int64(0),
 	}
-	if revision := auth.ManagementEditRevision(); revision != "" && !runtimeOnly {
+	revision := auth.ManagementEditRevision()
+	if revision != "" && !runtimeOnly {
 		entry["credential_revision"] = revision
 	}
 	applyProviderCredentialSummary(entry, auth)
@@ -83,11 +84,11 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 		}
 	}
 	applyAuthCooldownStatus(entry, summarizeAuthCooldown(auth, now))
-	entry["proxy_route"] = h.authFileProxyRoute(auth, runtimeSummary)
+	entry["proxy_route"], _ = view.authFileProxyRouteAndURL(auth, runtimeSummary, revision)
 	if auth.ExecutionProvider() == "codex" {
-		entry["codex_state"] = gin.H{"enabled": h.currentConfig() != nil && h.currentConfig().Codex.StateOverride.Enabled, "models": auth.CodexState().Managed.Snapshots(auth.ID, now), "cookie": auth.CodexState().Managed.CookieSnapshot(auth.ID, now), "cookies": auth.CodexState().Managed.CookieSnapshots(auth.ID, now)}
+		entry["codex_state"] = gin.H{"enabled": view.config != nil && view.config.Codex.StateOverride.Enabled, "models": auth.CodexState().Managed.Snapshots(auth.ID, now), "cookie": auth.CodexState().Managed.CookieSnapshot(auth.ID, now), "cookies": auth.CodexState().Managed.CookieSnapshots(auth.ID, now)}
 	}
-	if manager := h.coreAuthRuntimeManager(); manager != nil {
+	if manager := view.manager; manager != nil {
 		entry["request_limit"] = manager.AuthRequestLimitSummary(auth)
 		if order := manager.FillOrderSummary(auth); order != nil {
 			entry["fill_order"] = order
@@ -103,8 +104,8 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 		entry["plan_type"] = planType
 	}
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
-		h.applyCodexUpstreamInfo(entry, auth)
-		cfg := h.currentConfig()
+		view.applyCodexUpstreamInfo(entry, auth)
+		cfg := view.config
 		enabled := cfg != nil && cfg.Codex.ObserveQuota
 		entry["quota_observation_enabled"] = enabled
 		if version := auth.CodexQuotaVersion(enabled); version != "" {
@@ -120,7 +121,7 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 	}
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "xai") {
 		entry["using_api"] = effectiveXAIUsingAPI(auth)
-		h.applyXAIUpstreamInfo(entry, auth)
+		view.applyXAIUpstreamInfo(entry, auth)
 		entry["websockets"] = authBooleanValue(auth, "websockets")
 	}
 	if runtimeSummary.proxyBinding != nil {
@@ -154,7 +155,7 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 		}
 	}
 	detailLevel := config.ManagementDiagnosticsDetailSafe
-	if cfg := h.currentConfig(); cfg != nil {
+	if cfg := view.config; cfg != nil {
 		detailLevel = cfg.RemoteManagement.Diagnostics.ResolvedDetailLevel()
 	}
 	applyChatGPTWebAuthFileSummaryWithDetail(entry, auth, now, detailLevel, runtimeSummary)
@@ -180,7 +181,7 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 		}
 	}
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
-		applyCodexCredentialLifecycle(entry, auth, now, managedPath && regularFile, h.coreAuthRuntimeManager())
+		applyCodexCredentialLifecycle(entry, auth, now, managedPath && regularFile, view.manager)
 	}
 	if claims := extractCodexIDTokenClaims(auth); claims != nil {
 		entry["id_token"] = claims

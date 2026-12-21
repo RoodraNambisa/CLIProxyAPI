@@ -157,11 +157,11 @@ func managedAuthNameKeyForOS(name, goos string) string {
 	return name
 }
 
-func (h *Handler) sameManagedAuthFile(a, b string) bool {
+func (files credentialFiles) sameManagedAuthFile(a, b string) bool {
 	if managedAuthNameEqual(a, b) {
 		return true
 	}
-	root, _, authDir, errRoot := h.credentialFiles().openManagedAuthRootSnapshot()
+	root, _, authDir, errRoot := files.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		return false
 	}
