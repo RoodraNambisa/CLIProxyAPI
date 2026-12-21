@@ -106,7 +106,7 @@ func TestAuthFilesPaginationNegotiationFilteringAndSelection(t *testing.T) {
 	if !ok {
 		t.Fatal("bravo auth not found")
 	}
-	bravo.Metadata["email"] = "refill-curio-76@icloud.com"
+	bravo.Metadata["email"] = "bravo-fixture@example.com"
 	if _, errUpdate := manager.Update(coreauth.WithSkipPersist(t.Context()), bravo); errUpdate != nil {
 		t.Fatal(errUpdate)
 	}
@@ -167,10 +167,10 @@ func TestAuthFilesPaginationNegotiationFilteringAndSelection(t *testing.T) {
 		t.Fatalf("facets = %#v", pagedBody.Facets)
 	}
 
-	emailSearch := performAuthFilesPaginationRequest(router, "/auth-files?paged=true&page=1&page_size=10&search=refill-curio-76%40icloud.com")
+	emailSearch := performAuthFilesPaginationRequest(router, "/auth-files?paged=true&page=1&page_size=10&search=bravo-fixture%40example.com")
 	decodeAuthFilesPaginationResponse(t, emailSearch, &pagedBody)
 	if pagedBody.Total != 1 || strings.Join(authFilesPaginationNames(pagedBody.Files), ",") != "bravo.json" ||
-		pagedBody.Files[0]["email"] != "refill-curio-76@icloud.com" {
+		pagedBody.Files[0]["email"] != "bravo-fixture@example.com" {
 		t.Fatalf("email search response = %#v", pagedBody)
 	}
 	recoveryController := &accountInfoControllerTestExecutor{authStates: map[string]chatgptwebauth.AccountInfoAuthRuntimeState{
