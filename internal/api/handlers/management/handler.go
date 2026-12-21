@@ -336,6 +336,7 @@ func (h *Handler) SetAuthManager(manager *coreauth.Manager) {
 	if h.authManager != manager {
 		h.libraryCleanupTasks = nil
 		h.authManager = manager
+		h.usage.rebindDirectory()
 		h.credentialResources().routing.reset()
 		h.oauth.cancelPending(false)
 	}

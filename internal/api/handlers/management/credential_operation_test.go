@@ -73,7 +73,7 @@ func TestCredentialOperationConcurrentReplacement(t *testing.T) {
 						return
 					}
 				}
-				h.usageAuthInfoByIndex()
+				h.usageReport().usageAuthInfoByIndex()
 			}
 		})
 	}

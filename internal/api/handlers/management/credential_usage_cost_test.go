@@ -65,7 +65,7 @@ type credentialCostResponse struct {
 func requestCredentialCosts(t *testing.T, h *Handler, query string) credentialCostResponse {
 	t.Helper()
 	ctx, recorder := newUsageRequestContext("/v0/management/usage/auths?" + query)
-	h.GetUsageAuthSummaries(ctx)
+	h.UsageReports().GetUsageAuthSummaries(ctx)
 	var result credentialCostResponse
 	decodeUsageResponse(t, recorder, &result)
 	return result
@@ -129,7 +129,7 @@ func TestCredentialUsageCostBatch(t *testing.T) {
 	if after := requestCredentialCosts(t, h, query+"&include_cost=true"); !reflect.DeepEqual(after, result) {
 		t.Fatalf("cumulative response changed after detail eviction: before=%+v after=%+v", result, after)
 	}
-	if h.usage.catalog.infos != nil {
+	if h.usage.views.catalog.infos != nil {
 		t.Fatal("explicit cost query populated the full auth catalog")
 	}
 }
@@ -158,7 +158,7 @@ func TestCredentialUsageCostRequiresExplicitAllTimeBatch(t *testing.T) {
 			t.Errorf("unexpected response for %q: %+v", suffix, result)
 		}
 	}
-	if h.usage.catalog.infos != nil {
+	if h.usage.views.catalog.infos != nil {
 		t.Fatal("explicit usage queries populated the full auth catalog")
 	}
 	for _, query := range []string{"include_cost=true", "include_cost=true&auth_index=,,", "include_cost=true&paged=true"} {
@@ -201,7 +201,7 @@ func TestCredentialUsageCostPagedPriceChange(t *testing.T) {
 			t.Fatalf("price %d returned cost %s, %v", price, result.Auths[0].Cost, err)
 		}
 	}
-	if h.usage.catalog.infos != nil {
+	if h.usage.views.catalog.infos != nil {
 		t.Fatal("paged batch populated the full auth catalog")
 	}
 }

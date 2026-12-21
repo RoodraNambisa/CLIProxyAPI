@@ -20,15 +20,18 @@ type usageExportPayload struct {
 	Usage      usage.StatisticsSnapshot `json:"usage"`
 }
 
+var errUsageStoreChanged = errors.New("usage store changed during import")
+
 type usageImportPayload struct {
 	Version int                      `json:"version"`
 	Usage   usage.StatisticsSnapshot `json:"usage"`
 }
 
 // GetUsageStatistics returns the in-memory request statistics snapshot.
-func (h *Handler) GetUsageStatistics(c *gin.Context) {
+func (reports UsageReports) GetUsageStatistics(c *gin.Context) {
+	h := reports.open()
 	var snapshot usage.StatisticsSnapshot
-	if stats := h.usageStatisticsSnapshot(); stats != nil {
+	if stats := h.stats; stats != nil {
 		snapshot = stats.Snapshot()
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -38,9 +41,10 @@ func (h *Handler) GetUsageStatistics(c *gin.Context) {
 }
 
 // GetUsageMeta returns the smallest usage statistics view for frontend refresh checks.
-func (h *Handler) GetUsageMeta(c *gin.Context) {
+func (reports UsageReports) GetUsageMeta(c *gin.Context) {
+	h := reports.open()
 	var meta usage.MetaSnapshot
-	if stats := h.usageStatisticsSnapshot(); stats != nil {
+	if stats := h.stats; stats != nil {
 		meta = stats.Meta()
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -104,7 +108,8 @@ func usageBarrierErrorResponse(err error) (int, string) {
 }
 
 // GetUsageSummary returns aggregated usage statistics without request details.
-func (h *Handler) GetUsageSummary(c *gin.Context) {
+func (reports UsageReports) GetUsageSummary(c *gin.Context) {
+	h := reports.open()
 	timeRange, ok := parseUsageTimeRange(c)
 	if !ok {
 		return
@@ -119,7 +124,7 @@ func (h *Handler) GetUsageSummary(c *gin.Context) {
 		}
 	}
 	var summary usage.SummarySnapshot
-	if stats := h.usageStatisticsSnapshot(); stats != nil {
+	if stats := h.stats; stats != nil {
 		if timeRange.IsZero() {
 			if includeSources {
 				summary = stats.Summary()
@@ -141,7 +146,8 @@ func (h *Handler) GetUsageSummary(c *gin.Context) {
 }
 
 // GetUsageFacets returns bounded remote suggestions for high-cardinality usage filters.
-func (h *Handler) GetUsageFacets(c *gin.Context) {
+func (reports UsageReports) GetUsageFacets(c *gin.Context) {
+	h := reports.open()
 	c.Header("Cache-Control", "no-store")
 	params, err := url.ParseQuery(c.Request.URL.RawQuery)
 	if err != nil || len(params["kind"]) > 1 || len(params["limit"]) > 1 || len(params["q"]) > 1 {
@@ -193,8 +199,8 @@ func (h *Handler) GetUsageFacets(c *gin.Context) {
 	writeUsageCandidates(c, gin.H{"kind": kind, "items": items, "total": total}, query != "")
 }
 
-func (h *Handler) usageSourceFacets(ctx context.Context, r usage.TimeRange, query string, limit int) ([]usage.SourceFacet, int, error) {
-	stats := h.usageStatisticsSnapshot()
+func (h usageReport) usageSourceFacets(ctx context.Context, r usage.TimeRange, query string, limit int) ([]usage.SourceFacet, int, error) {
+	stats := h.stats
 	if stats == nil {
 		return []usage.SourceFacet{}, 0, nil
 	}
@@ -224,13 +230,14 @@ func writeUsageCandidates(c *gin.Context, response gin.H, filteredBySearch bool)
 }
 
 // GetUsageSeries returns grouped time-series usage aggregates.
-func (h *Handler) GetUsageSeries(c *gin.Context) {
+func (reports UsageReports) GetUsageSeries(c *gin.Context) {
+	h := reports.open()
 	query, ok := parseUsageSeriesQuery(c)
 	if !ok {
 		return
 	}
 	var result usage.SeriesResult
-	if stats := h.usageStatisticsSnapshot(); stats != nil {
+	if stats := h.stats; stats != nil {
 		result = stats.Series(query)
 	} else {
 		result = usage.SeriesResult{
@@ -243,13 +250,14 @@ func (h *Handler) GetUsageSeries(c *gin.Context) {
 }
 
 // GetUsageHealth returns continuous service-health buckets without request details.
-func (h *Handler) GetUsageHealth(c *gin.Context) {
+func (reports UsageReports) GetUsageHealth(c *gin.Context) {
+	h := reports.open()
 	query, ok := parseUsageHealthQuery(c)
 	if !ok {
 		return
 	}
 	var result usage.HealthResult
-	if stats := h.usageStatisticsSnapshot(); stats != nil {
+	if stats := h.stats; stats != nil {
 		result = stats.Health(query)
 	} else {
 		result = usage.HealthResult{
@@ -265,13 +273,14 @@ func (h *Handler) GetUsageHealth(c *gin.Context) {
 }
 
 // GetUsageRates returns trailing RPM/TPM and output speed, plus a minute sparkline.
-func (h *Handler) GetUsageRates(c *gin.Context) {
+func (reports UsageReports) GetUsageRates(c *gin.Context) {
+	h := reports.open()
 	query, ok := parseUsageRatesQuery(c)
 	if !ok {
 		return
 	}
 	var result usage.RatesResult
-	if stats := h.usageStatisticsSnapshot(); stats != nil {
+	if stats := h.stats; stats != nil {
 		result = stats.Rates(query)
 	} else {
 		result = usage.RatesResult{
@@ -285,13 +294,14 @@ func (h *Handler) GetUsageRates(c *gin.Context) {
 }
 
 // GetUsageTokens returns token breakdowns grouped into time buckets.
-func (h *Handler) GetUsageTokens(c *gin.Context) {
+func (reports UsageReports) GetUsageTokens(c *gin.Context) {
+	h := reports.open()
 	query, ok := parseUsageTokenQuery(c)
 	if !ok {
 		return
 	}
 	var result usage.TokenResult
-	if stats := h.usageStatisticsSnapshot(); stats != nil {
+	if stats := h.stats; stats != nil {
 		result = stats.TokensForQuery(query)
 	} else {
 		result = usage.TokenResult{
@@ -305,14 +315,15 @@ func (h *Handler) GetUsageTokens(c *gin.Context) {
 }
 
 // GetUsageCosts returns server-side cost totals and breakdowns using shared prices.
-func (h *Handler) GetUsageCosts(c *gin.Context) {
+func (reports UsageReports) GetUsageCosts(c *gin.Context) {
+	h := reports.open()
 	query, ok := parseUsageCostQuery(c)
 	if !ok {
 		return
 	}
 	query.Prices, query.Billing = h.usageBilling()
 	var result usage.CostResult
-	if stats := h.usageStatisticsSnapshot(); stats != nil {
+	if stats := h.stats; stats != nil {
 		result = stats.Costs(query)
 	} else {
 		result = usage.CostResult{
@@ -330,9 +341,10 @@ func (h *Handler) GetUsageCosts(c *gin.Context) {
 }
 
 // ExportUsageStatistics returns a complete usage snapshot for backup/migration.
-func (h *Handler) ExportUsageStatistics(c *gin.Context) {
+func (reports UsageReports) ExportUsageStatistics(c *gin.Context) {
+	h := reports.open()
 	var snapshot usage.StatisticsSnapshot
-	if stats := h.usageStatisticsSnapshot(); stats != nil {
+	if stats := h.stats; stats != nil {
 		snapshot = stats.Snapshot()
 	}
 	version := 1
@@ -348,7 +360,8 @@ func (h *Handler) ExportUsageStatistics(c *gin.Context) {
 
 // ImportUsageStatistics merges a previously exported usage snapshot into memory.
 func (h *Handler) ImportUsageStatistics(c *gin.Context) {
-	stats := h.usageStatisticsSnapshot()
+	target := h.usage.importTarget()
+	stats := target.stats
 	if stats == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "usage statistics unavailable"})
 		return
@@ -370,7 +383,11 @@ func (h *Handler) ImportUsageStatistics(c *gin.Context) {
 		return
 	}
 
-	result, err := stats.ImportSnapshot(payload.Usage)
+	result, err := h.usage.importArchive(target, payload.Usage)
+	if errors.Is(err, errUsageStoreChanged) {
+		c.JSON(http.StatusConflict, gin.H{"error": "usage store changed during import"})
+		return
+	}
 	if errors.Is(err, usage.ErrUsageArchiveOverlap) {
 		c.JSON(http.StatusConflict, gin.H{"error": "usage_archive_overlap"})
 		return

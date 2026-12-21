@@ -58,7 +58,7 @@ func TestUsageSourceWithheldByCatalog(t *testing.T) {
 			if tc.term != "" {
 				c.Request.Header.Set(usageSearchHeader, detailSearchHeader(tc.term))
 			}
-			h.GetUsageFacets(c)
+			h.UsageReports().GetUsageFacets(c)
 			var result struct {
 				Total   int                 `json:"total"`
 				Items   []usage.SourceFacet `json:"items"`
@@ -82,7 +82,7 @@ func TestUsageSourceWithheldByCatalog(t *testing.T) {
 			if tc.header != "" {
 				c.Request.Header.Set(tc.header, detailSearchHeader(tc.value))
 			}
-			h.GetUsageDetails(c)
+			h.UsageReports().GetUsageDetails(c)
 			var page usage.DetailPage
 			if w.Code != http.StatusOK || strings.Contains(w.Body.String(), secret) || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != 2 {
 				t.Fatal("protected source returned or rows lost")
@@ -96,8 +96,8 @@ func TestUsageSourceWithheldByCatalog(t *testing.T) {
 	}
 	// A visible owner must not re-enable the old marker of a sibling.
 	register("a-channel", "safe@example.invalid", "different-key")
-	direct, ok := h.usageAuthInfoByAuthIndex(index)
-	if !ok || !direct.SourceWithheld || direct.ID != "a-channel" || h.usageAuthInfoByIndex()[index] != direct {
+	direct, ok := h.usageReport().usageAuthInfoByAuthIndex(index)
+	if !ok || !direct.SourceWithheld || direct.ID != "a-channel" || h.usageReport().usageAuthInfoByIndex()[index] != direct {
 		t.Fatal("single and cached source policies disagree on shared ownership")
 	}
 	if page := catalogSafetyPage(t, h, secret, secret); page.Total != 0 {

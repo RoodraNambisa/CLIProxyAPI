@@ -41,18 +41,18 @@ func usageCallerLabel(api, name string) string {
 }
 
 // Use the same statistics store as the detail query, even during a reload.
-func (h *Handler) usageCallerLabelsContext(ctx context.Context, stats *usage.RequestStatistics) (map[string]string, error) {
+func (h usageReport) usageCallerLabelsContext(ctx context.Context, stats *usage.RequestStatistics) (map[string]string, error) {
 	_, labels, err := h.usageCallers(ctx, stats, usage.TimeRange{})
 	return labels, err
 }
 
-func (h *Handler) usageCallers(ctx context.Context, stats *usage.RequestStatistics, r usage.TimeRange) (map[string]int64, map[string]string, error) {
+func (h usageReport) usageCallers(ctx context.Context, stats *usage.RequestStatistics, r usage.TimeRange) (map[string]int64, map[string]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
 	labels := make(map[string]string)
 	maxNameBytes := 0
-	if cfg := h.currentConfig(); cfg != nil {
+	if cfg := h.config; cfg != nil {
 		for _, key := range cfg.APIKeys {
 			if err := ctx.Err(); err != nil {
 				return nil, nil, err
@@ -110,7 +110,7 @@ func (h *Handler) usageCallers(ctx context.Context, stats *usage.RequestStatisti
 	}
 	var upstream func(string) bool
 	if maxNameBytes > 0 {
-		upstream, err = h.usage.catalog.sources.Matcher(ctx, h.routingSnapshot().manager)
+		upstream, err = h.sourceMatcher(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -213,13 +213,13 @@ func compareUsageCallers(a, b usageCallerFacet) int {
 	return strings.Compare(a.Value, b.Value)
 }
 
-func (h *Handler) usageCallerFacets(c *gin.Context, r usage.TimeRange, query string, limit int) {
+func (h usageReport) usageCallerFacets(c *gin.Context, r usage.TimeRange, query string, limit int) {
 	ctx := c.Request.Context()
 	if ctx.Err() != nil {
 		c.Status(http.StatusRequestTimeout)
 		return
 	}
-	counts, labels, err := h.usageCallers(ctx, h.usageStatisticsSnapshot(), r)
+	counts, labels, err := h.usageCallers(ctx, h.stats, r)
 	if err != nil {
 		c.Status(http.StatusRequestTimeout)
 		return

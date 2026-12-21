@@ -15,7 +15,7 @@ func TestUsageQueryHandlersPropagateCancellation(t *testing.T) {
 	for _, test := range []struct {
 		path   string
 		handle func(*gin.Context)
-	}{{"/usage/details", h.GetUsageDetails}, {"/usage/failures/summary", h.GetUsageFailureSummary}} {
+	}{{"/usage/details", h.UsageReports().GetUsageDetails}, {"/usage/failures/summary", h.UsageReports().GetUsageFailureSummary}} {
 		t.Run(test.path, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()

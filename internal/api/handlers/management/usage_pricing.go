@@ -137,8 +137,8 @@ func (h SettingsEndpoints) DeleteUsagePrice(c *gin.Context) {
 }
 
 // Cost callers only read these tables. The common case needs no per-page copy.
-func (h *Handler) usageCostPrices() map[string]usage.ModelPrice {
-	return effectiveCostPrices(h.currentConfig())
+func (h usageReport) usageCostPrices() map[string]usage.ModelPrice {
+	return effectiveCostPrices(h.config)
 }
 
 func effectiveCostPrices(cfg *config.Config) map[string]usage.ModelPrice {

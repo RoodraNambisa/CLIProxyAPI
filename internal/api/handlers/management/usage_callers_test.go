@@ -69,7 +69,7 @@ func requestCallerFacets(t *testing.T, h *Handler, r usage.TimeRange, query stri
 	if query != "" {
 		c.Request.Header.Set("X-CPA-Usage-Search", base64.RawURLEncoding.EncodeToString([]byte(query)))
 	}
-	h.GetUsageFacets(c)
+	h.UsageReports().GetUsageFacets(c)
 	if recorder.Code != http.StatusOK || recorder.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("expected an uncached success response")
 	}
@@ -123,7 +123,7 @@ func TestUsageCallerFacetsRetainedRangeAndSearch(t *testing.T) {
 	if all.Total != 4 || len(all.Items) != 4 {
 		t.Fatal("range boundaries or auxiliary requests affected the caller list")
 	}
-	labels, err := h.usageCallerLabelsContext(t.Context(), h.usage.stats)
+	labels, err := h.usageReport().usageCallerLabelsContext(t.Context(), h.usage.stats)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestUsageCallerFacetsNumberOnlyCollisions(t *testing.T) {
 	if unique.Total != 2 || len(unique.Items) != 2 || unique.Items[0].Label != "Named · ••••9012" || unique.Items[1].Label != "••••9012" {
 		t.Fatal("unique visible labels should have no ID suffix")
 	}
-	labels, err := h.usageCallerLabelsContext(t.Context(), h.usage.stats)
+	labels, err := h.usageReport().usageCallerLabelsContext(t.Context(), h.usage.stats)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +342,7 @@ func TestUsageCallerFacetSelectsRetiredCallerDetails(t *testing.T) {
 		if !byID {
 			c.Request.Header.Set("X-CPA-Usage-Search", base64.RawURLEncoding.EncodeToString([]byte(item.Label)))
 		}
-		h.GetUsageDetails(c)
+		h.UsageReports().GetUsageDetails(c)
 		if recorder.Code != http.StatusOK || strings.Contains(recorder.Body.String(), current) || strings.Contains(recorder.Body.String(), retired) {
 			t.Fatal("detail selection failed or exposed a caller key")
 		}
@@ -441,7 +441,7 @@ func TestUsageCallerNoteRedactionSurvivesEviction(t *testing.T) {
 		t.Fatalf("evicted %d rows, want 1", n)
 	}
 	check := func(t *testing.T) {
-		labels, err := h.usageCallerLabelsContext(t.Context(), h.usage.stats)
+		labels, err := h.usageReport().usageCallerLabelsContext(t.Context(), h.usage.stats)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -463,13 +463,13 @@ func TestUsageCallerNoteRedactionSurvivesEviction(t *testing.T) {
 			}
 		}
 		c, rec := newUsageRequestContext("/v0/management/usage/details?caller_id=" + admission.KeyID(active))
-		h.GetUsageDetails(c)
+		h.UsageReports().GetUsageDetails(c)
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) || strings.Contains(rec.Body.String(), past) || strings.Contains(rec.Body.String(), auxiliary) {
 			t.Fatal("caller-filtered detail did not use the redacted note")
 		}
 		c, rec = newUsageRequestContext("/v0/management/usage/details")
 		c.Request.Header.Set("X-CPA-Usage-Search", base64.RawURLEncoding.EncodeToString([]byte("hidden")))
-		h.GetUsageDetails(c)
+		h.UsageReports().GetUsageDetails(c)
 		var page usage.DetailPage
 		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &page) != nil || !page.SearchApplied || page.Total != 0 {
 			t.Fatal("detail search matched the protected part of the note")
@@ -498,7 +498,7 @@ func TestUsageCallerLegacyRoutesRequireConfiguredKey(t *testing.T) {
 	for _, api := range []string{route, configured, grouped, ordinary} {
 		h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: api, Model: "fixture"})
 	}
-	labels, err := h.usageCallerLabelsContext(t.Context(), h.usage.stats)
+	labels, err := h.usageReport().usageCallerLabelsContext(t.Context(), h.usage.stats)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +525,7 @@ func TestUsageCallerLabelsUseQueryStore(t *testing.T) {
 	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: "fixture-replacement", Model: "fixture"})
 	stats := usage.NewRequestStatistics()
 	stats.Record(t.Context(), coreusage.Record{APIKey: "fixture-original", Model: "fixture"})
-	labels, err := h.usageCallerLabelsContext(t.Context(), stats)
+	labels, err := h.usageReport().usageCallerLabelsContext(t.Context(), stats)
 	if err != nil || len(labels) != 1 || labels["fixture-original"] == "" {
 		t.Fatal("labels came from another statistics store")
 	}
@@ -536,13 +536,13 @@ func TestUsageCallerCancellation(t *testing.T) {
 	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: "fixture-active", Model: "fixture"})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	labels, err := h.usageCallerLabelsContext(ctx, h.usage.stats)
+	labels, err := h.usageReport().usageCallerLabelsContext(ctx, h.usage.stats)
 	if !errors.Is(err, context.Canceled) || labels != nil {
 		t.Fatal("cancelled label query returned partial data")
 	}
 	c, rec := newUsageRequestContext("/v0/management/usage/facets?kind=caller")
 	c.Request = c.Request.WithContext(ctx)
-	h.GetUsageFacets(c)
+	h.UsageReports().GetUsageFacets(c)
 	c.Writer.WriteHeaderNow()
 	if rec.Code != http.StatusRequestTimeout || rec.Body.Len() != 0 {
 		t.Fatalf("cancelled facet query returned %d with %d bytes", rec.Code, rec.Body.Len())

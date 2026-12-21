@@ -284,7 +284,7 @@ func TestUsagePricesOfficialFallbackAndCustomZero(t *testing.T) {
 	h := &Handler{settings: configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)}}
 	check := func(input, output, cache float64, custom int) {
 		t.Helper()
-		prices := h.usageCostPrices()
+		prices := h.usageReport().usageCostPrices()
 		p, ok := prices[model]
 		if !ok || p.InputPerMillion != input || p.OutputPerMillion != output || p.CachedInputPerMillion != cache {
 			t.Fatalf("effective price %+v", p)
@@ -349,7 +349,7 @@ func TestInitialUsagePriceImportProtectsNewerChanges(t *testing.T) {
 			t.Fatalf("request %d: %d %s", n, r.Code, r.Body.String())
 		}
 	}
-	if got := h.usageCostPrices()["gpt-6.3-astra"]; got.InputPerMillion != 2 || got.OutputPerMillion != 40 {
+	if got := h.usageReport().usageCostPrices()["gpt-6.3-astra"]; got.InputPerMillion != 2 || got.OutputPerMillion != 40 {
 		t.Fatalf("changed a newer price: %+v", got)
 	}
 }

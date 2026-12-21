@@ -17,7 +17,7 @@ func catalogSafetyPage(t *testing.T, h *Handler, term, forbidden string) usage.D
 	t.Helper()
 	c, rec := newUsageRequestContext("/v0/management/usage/details")
 	c.Request.Header.Set("X-CPA-Usage-Search", base64.RawURLEncoding.EncodeToString([]byte(term)))
-	h.GetUsageDetails(c)
+	h.UsageReports().GetUsageDetails(c)
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), forbidden) {
 		t.Fatal("unexpected status or private value in the detail response")
 	}
@@ -80,7 +80,7 @@ func TestUsageCatalogSafetyAuxiliaryCaller(t *testing.T) {
 	h.usage.stats.Record(t.Context(), coreusage.Record{
 		APIKey: active, Source: aux, SourceIsAccount: true, Model: "primary-model",
 	})
-	labels, err := h.usageCallerLabelsContext(t.Context(), h.usage.stats)
+	labels, err := h.usageReport().usageCallerLabelsContext(t.Context(), h.usage.stats)
 	if err != nil || labels[aux] != "••••alid" || labels[active] != "••••alid" {
 		t.Fatal("expected masked labels without a phantom caller collision")
 	}

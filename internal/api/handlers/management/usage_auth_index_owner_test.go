@@ -24,7 +24,7 @@ func TestUsageAuthIndexOwnerAfterRedaction(t *testing.T) {
 		t.Helper()
 		c, w := newUsageRequestContext("/v0/management/usage/details")
 		c.Request.Header.Set("X-CPA-Usage-Search", base64.RawURLEncoding.EncodeToString([]byte(term)))
-		h.GetUsageDetails(c)
+		h.UsageReports().GetUsageDetails(c)
 		var page usage.DetailPage
 		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), material) || json.Unmarshal(w.Body.Bytes(), &page) != nil {
 			t.Fatal("invalid or unredacted details response")
@@ -49,8 +49,8 @@ func TestUsageAuthIndexOwnerAfterRedaction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		direct, ok := h.usageAuthInfoByAuthIndex(index)
-		if !ok || direct.Label != row.label || h.usageAuthInfoByIndex()[index] != direct {
+		direct, ok := h.usageReport().usageAuthInfoByAuthIndex(index)
+		if !ok || direct.Label != row.label || h.usageReport().usageAuthInfoByIndex()[index] != direct {
 			t.Fatal("single and cached lookups must select the lowest runtime ID")
 		}
 		checkSearch(row.label, 1)
@@ -60,7 +60,7 @@ func TestUsageAuthIndexOwnerAfterRedaction(t *testing.T) {
 		}
 		previous = row.label
 		c, w := newUsageRequestContext("/v0/management/usage/auths")
-		h.GetUsageAuthSummaries(c)
+		h.UsageReports().GetUsageAuthSummaries(c)
 		var body struct{ Auths []struct{ Label string } }
 		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), material) || json.Unmarshal(w.Body.Bytes(), &body) != nil {
 			t.Fatal("invalid or unredacted usage summaries")

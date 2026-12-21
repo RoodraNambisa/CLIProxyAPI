@@ -24,7 +24,7 @@ func TestUsageDetailsRequestIDExact(t *testing.T) {
 	get := func(id string, want int) {
 		t.Helper()
 		c, w := newUsageRequestContext(executionDetailsPath + "?request_id=" + id)
-		h.GetUsageDetails(c)
+		h.UsageReports().GetUsageDetails(c)
 		var page usage.DetailPage
 		decodeUsageResponse(t, w, &page)
 		if w.Header().Get("Cache-Control") != "no-store" || !strings.Contains(w.Body.String(), "\"request_id_supported\":true") ||
@@ -44,7 +44,7 @@ func TestUsageDetailsRequestIDExact(t *testing.T) {
 	}
 	for _, raw := range []string{"", "%20", "%00", "%ff", "%ZZ", short + "%09", "%20" + short, short + "&request_id=" + full, strings.Repeat("x", maxUsageRequestIDBytes+1)} {
 		c, w := newUsageRequestContext(executionDetailsPath + "?request_id=" + raw)
-		h.GetUsageDetails(c)
+		h.UsageReports().GetUsageDetails(c)
 		if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), short) {
 			t.Fatalf("malformed request_id returned %d: %s", w.Code, w.Body)
 		}
@@ -82,7 +82,7 @@ func TestUsageDetailsRequestIDPages(t *testing.T) {
 		t.Helper()
 		c, w := newUsageRequestContext(path + extra)
 		c.Request.Header.Set(usageSessionHeader, encodeUsageSession("session"))
-		h.GetUsageDetails(c)
+		h.UsageReports().GetUsageDetails(c)
 		if w.Code != status {
 			t.Fatalf("status = %d, want %d", w.Code, status)
 		}

@@ -12,13 +12,14 @@ import (
 // caches synchronize their own snapshots. Neither callbacks nor statistics
 // queries run under mu.
 type usageManagement struct {
+	imports       sync.Mutex
 	owner         *usage.Runtime
 	mu            sync.RWMutex
 	stats         *usage.RequestStatistics
 	restoreStatus func() usage.RestoreRuntimeSnapshot
 	pruneRunner   usagePruneRunner
-	catalog       usageAuthCatalogCache
-	pagination    usageAuthPaginationCache
+	views         *usageQueryCaches
+	generation    uint64
 }
 
 // SetUsageRuntime atomically binds a statistics store and its input queue.
@@ -26,7 +27,10 @@ func (h *Handler) SetUsageRuntime(owner *usage.Runtime) {
 	if h == nil {
 		return
 	}
+	h.usage.imports.Lock()
+	defer h.usage.imports.Unlock()
 	h.usage.mu.Lock()
+	h.usage.invalidateSourceLocked()
 	h.usage.stats = owner.Statistics()
 	h.usage.owner = owner
 	h.usage.mu.Unlock()
@@ -38,7 +42,10 @@ func (h *Handler) SetUsageStatistics(stats *usage.RequestStatistics) {
 	if h == nil {
 		return
 	}
+	h.usage.imports.Lock()
+	defer h.usage.imports.Unlock()
 	h.usage.mu.Lock()
+	h.usage.invalidateSourceLocked()
 	h.usage.stats = stats
 	h.usage.owner = nil
 	h.usage.mu.Unlock()
@@ -92,4 +99,37 @@ func (op usageHistoryOperation) restore() usage.RestoreRuntimeSnapshot {
 		return usage.RestoreRuntimeSnapshot{Status: "unavailable"}
 	}
 	return op.restoreStatus()
+}
+
+func (u *usageManagement) invalidateSourceLocked() {
+	u.generation++
+	u.views = nil
+}
+
+func (u *usageManagement) rebindDirectory() {
+	u.mu.Lock()
+	u.views = nil
+	u.mu.Unlock()
+}
+
+type usageImportTarget struct {
+	stats      *usage.RequestStatistics
+	generation uint64
+}
+
+func (u *usageManagement) importTarget() usageImportTarget {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	return usageImportTarget{u.stats, u.generation}
+}
+
+// The client upload and decoding happen before this check. Prevent a store
+// transition during the in-memory merge. No file or network I/O is involved.
+func (u *usageManagement) importArchive(target usageImportTarget, rows usage.StatisticsSnapshot) (usage.MergeResult, error) {
+	u.imports.Lock()
+	defer u.imports.Unlock()
+	if u.importTarget() != target {
+		return usage.MergeResult{}, errUsageStoreChanged
+	}
+	return target.stats.ImportSnapshot(rows)
 }

@@ -41,7 +41,7 @@ func registerUsageIdentity(t *testing.T, h *Handler, auth *coreauth.Auth) *corea
 func usageIdentityDetails(h *Handler, term string, params url.Values) *httptest.ResponseRecorder {
 	c, w := newUsageRequestContext("/v0/management/usage/details?" + params.Encode())
 	c.Request.Header.Set("X-CPA-Usage-Search", base64.RawURLEncoding.EncodeToString([]byte(term)))
-	h.GetUsageDetails(c)
+	h.UsageReports().GetUsageDetails(c)
 	return w
 }
 
@@ -126,7 +126,7 @@ func TestUsageSearchIdentityDetailsAndCandidates(t *testing.T) {
 		t.Run(tc.name+"/auths", func(t *testing.T) {
 			params := url.Values{"paged": {"true"}, "page": {"1"}, "page_size": {"50"}, "q": {tc.term}}
 			c, w := newUsageRequestContext("/v0/management/usage/auths?" + params.Encode())
-			h.GetUsageAuthSummaries(c)
+			h.UsageReports().GetUsageAuthSummaries(c)
 			var page struct {
 				Total int `json:"total"`
 				Auths []struct {

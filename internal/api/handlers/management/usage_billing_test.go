@@ -90,7 +90,7 @@ func TestUsageBillingOutboundOnlyRepricesHistory(t *testing.T) {
 		if err = h.SetConfig(cfg); err != nil {
 			t.Fatal(err)
 		}
-		prices, flags := h.usageBilling()
+		prices, flags := h.usageReport().usageBilling()
 		_, amounts := stats.AuthSummariesWithBilling([]string{a, b, c}, prices, flags)
 		for id, want := range map[string]int64{a: ca, b: cb, c: cc} {
 			if got := amounts[id]; got.AmountMicros != want || got.Status != "complete" {
@@ -98,7 +98,7 @@ func TestUsageBillingOutboundOnlyRepricesHistory(t *testing.T) {
 			}
 		}
 		ctx, w := newUsageRequestContext("/v0/management/usage/costs?bucket=hour")
-		h.GetUsageCosts(ctx)
+		h.UsageReports().GetUsageCosts(ctx)
 		var report usage.CostResult
 		decodeUsageResponse(t, w, &report)
 		want := ca + cb + cc

@@ -27,7 +27,7 @@ func TestManagementOutputTPS(t *testing.T) {
 			Detail: coreusage.Detail{OutputTokens: row.output, ReasoningTokens: row.output / 2}})
 	}
 	ctx, rec := newUsageRequestContext("/usage/summary?include_sources=false")
-	h.GetUsageSummary(ctx)
+	h.UsageReports().GetUsageSummary(ctx)
 	var summary struct {
 		Usage usage.SummarySnapshot `json:"usage"`
 	}
@@ -36,7 +36,7 @@ func TestManagementOutputTPS(t *testing.T) {
 		t.Fatalf("summary rates: %+v", summary)
 	}
 	ctx, rec = newUsageRequestContext("/usage/details?limit=2")
-	h.GetUsageDetails(ctx)
+	h.UsageReports().GetUsageDetails(ctx)
 	var page usage.DetailPage
 	decodeUsageResponse(t, rec, &page)
 	if len(page.Items) != 2 || page.Items[1].TPS == nil || *page.Items[1].TPS != 200 || len(page.Details) != 2 || page.Details[0].TPS == nil || *page.Details[0].TPS != 12 {
@@ -44,7 +44,7 @@ func TestManagementOutputTPS(t *testing.T) {
 	}
 	for _, order := range []string{"asc", "desc"} {
 		ctx, rec = newUsageRequestContext("/usage/auths?paged=true&sort_by=tps&sort_order=" + order)
-		h.GetUsageAuthSummaries(ctx)
+		h.UsageReports().GetUsageAuthSummaries(ctx)
 		var rows struct {
 			Auths []usage.AuthUsageSnapshot `json:"auths"`
 		}
@@ -59,7 +59,7 @@ func TestManagementOutputTPS(t *testing.T) {
 	}
 	ctx, rec = newUsageRequestContext("/usage/auths/" + slow + "/models?from=" + now.Add(-3*time.Minute).Format(time.RFC3339) + "&to=" + now.Format(time.RFC3339))
 	ctx.Params = append(ctx.Params, gin.Param{Key: "auth_index", Value: slow})
-	h.GetUsageAuthModelSummaries(ctx)
+	h.UsageReports().GetUsageAuthModelSummaries(ctx)
 	var detail struct {
 		Auth           usage.AuthUsageSnapshot        `json:"auth"`
 		Models         []usage.AuthModelUsageSnapshot `json:"models"`
@@ -71,7 +71,7 @@ func TestManagementOutputTPS(t *testing.T) {
 	}
 	ctx, rec = newUsageRequestContext("/usage/auths/" + slow + "/models?from=bad")
 	ctx.Params = append(ctx.Params, gin.Param{Key: "auth_index", Value: slow})
-	h.GetUsageAuthModelSummaries(ctx)
+	h.UsageReports().GetUsageAuthModelSummaries(ctx)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad range returned %d", rec.Code)
 	}

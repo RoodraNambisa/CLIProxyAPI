@@ -90,9 +90,9 @@ func runUsageSearch(t *testing.T, h *Handler, target string, headers ...string) 
 	}
 	switch c.Request.URL.Path {
 	case searchDetailsURL:
-		h.GetUsageDetails(c)
+		h.UsageReports().GetUsageDetails(c)
 	case searchFacetsURL:
-		h.GetUsageFacets(c)
+		h.UsageReports().GetUsageFacets(c)
 	default:
 		t.Fatal("unexpected search route")
 	}
@@ -503,7 +503,7 @@ func TestUsagePrivateSourceAndPickerSearch(t *testing.T) {
 	c, w := newUsageRequestContext(searchDetailsURL)
 	c.Request.Header.Set("X-CPA-Usage-Source", detailSearchHeader(email))
 	c.Request.Header.Set("X-CPA-Usage-Search", detailSearchHeader("fixture"))
-	h.GetUsageDetails(c)
+	h.UsageReports().GetUsageDetails(c)
 	var page usage.DetailPage
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || !page.SourceHeaderSupported || !page.SourceHeaderApplied || !page.SearchApplied || page.Total != 1 || page.Items[0].Source != email {
 		t.Fatal("private source and term did not intersect")
@@ -523,7 +523,7 @@ func TestUsagePrivateSourceAndPickerSearch(t *testing.T) {
 		case "too-long":
 			c.Request.Header.Set("X-CPA-Usage-Source", detailSearchHeader(strings.Repeat("x", 2049)))
 		}
-		h.GetUsageDetails(c)
+		h.UsageReports().GetUsageDetails(c)
 		if w.Code != 400 || strings.Contains(w.Body.String(), email) {
 			t.Fatalf("unsafe source response for %s", kind)
 		}

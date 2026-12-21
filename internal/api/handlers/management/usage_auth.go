@@ -14,14 +14,14 @@ type usageAuthInfo coreauth.UsageAuthInfo
 
 type usageAuthCatalogCache struct {
 	mu       sync.Mutex
-	manager  *coreauth.Manager
 	revision uint64
 	infos    map[string]usageAuthInfo
 	sources  coreauth.UsageSourceCache
 }
 
 // GetUsageAuthSummaries returns per-auth usage summaries enriched with current auth metadata.
-func (h *Handler) GetUsageAuthSummaries(c *gin.Context) {
+func (reports UsageReports) GetUsageAuthSummaries(c *gin.Context) {
+	h := reports.open()
 	timeRange, ok := parseUsageTimeRange(c)
 	if !ok {
 		return
@@ -43,7 +43,7 @@ func (h *Handler) GetUsageAuthSummaries(c *gin.Context) {
 		rows, err = h.cachedUsageAuthRows(c.Request.Context(), timeRange, authIndexes, pageQuery)
 	} else {
 		query := usage.AuthUsageQuery{TimeRange: timeRange, AuthIndexes: authIndexes}
-		rows, costs, err = h.queryUsageAuthRows(c.Request.Context(), h.usageStatisticsSnapshot(), query, pageQuery, includeCost)
+		rows, costs, err = h.queryUsageAuthRows(c.Request.Context(), h.stats, query, pageQuery, includeCost)
 	}
 	if err != nil {
 		c.Status(http.StatusRequestTimeout)
@@ -76,13 +76,14 @@ func (h *Handler) GetUsageAuthSummaries(c *gin.Context) {
 }
 
 // GetUsageAuthSummary returns one auth usage summary by auth_index.
-func (h *Handler) GetUsageAuthSummary(c *gin.Context) {
+func (reports UsageReports) GetUsageAuthSummary(c *gin.Context) {
+	h := reports.open()
 	authIndex := strings.TrimSpace(c.Param("auth_index"))
 	if authIndex == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "auth_index is required"})
 		return
 	}
-	stats := h.usageStatisticsSnapshot()
+	stats := h.stats
 	info, current, err := h.usageAuthForResponse(c.Request.Context(), stats, authIndex)
 	if err != nil {
 		c.Status(http.StatusRequestTimeout)
@@ -100,7 +101,8 @@ func (h *Handler) GetUsageAuthSummary(c *gin.Context) {
 }
 
 // GetUsageAuthModelSummaries returns per-model usage summaries for one auth index.
-func (h *Handler) GetUsageAuthModelSummaries(c *gin.Context) {
+func (reports UsageReports) GetUsageAuthModelSummaries(c *gin.Context) {
+	h := reports.open()
 	authIndex := strings.TrimSpace(c.Param("auth_index"))
 	if authIndex == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "auth_index is required"})
@@ -110,7 +112,7 @@ func (h *Handler) GetUsageAuthModelSummaries(c *gin.Context) {
 	if !ok {
 		return
 	}
-	stats := h.usageStatisticsSnapshot()
+	stats := h.stats
 	info, current, err := h.usageAuthForResponse(c.Request.Context(), stats, authIndex)
 	if err != nil {
 		c.Status(http.StatusRequestTimeout)
@@ -137,15 +139,15 @@ func (h *Handler) GetUsageAuthModelSummaries(c *gin.Context) {
 	})
 }
 
-func (h *Handler) usageAuthInfoByIndex() map[string]usageAuthInfo {
-	manager := h.coreAuthRuntimeManager()
+func (h usageReport) usageAuthInfoByIndex() map[string]usageAuthInfo {
+	manager := h.directory
 	if manager == nil {
 		return map[string]usageAuthInfo{}
 	}
 	revision := manager.ManagementAuthCatalogRevision()
-	cache := &h.usage.catalog
+	cache := &h.caches.catalog
 	cache.mu.Lock()
-	if cache.manager == manager && cache.revision == revision && cache.infos != nil {
+	if cache.revision == revision && cache.infos != nil {
 		infos := cache.infos
 		cache.mu.Unlock()
 		return infos
@@ -168,8 +170,7 @@ func (h *Handler) usageAuthInfoByIndex() map[string]usageAuthInfo {
 	}
 
 	cache.mu.Lock()
-	if cache.manager != manager || cache.revision <= revision || cache.infos == nil {
-		cache.manager = manager
+	if cache.revision <= revision || cache.infos == nil {
 		cache.revision = revision
 		cache.infos = infos
 	}
@@ -178,11 +179,11 @@ func (h *Handler) usageAuthInfoByIndex() map[string]usageAuthInfo {
 	return infos
 }
 
-func (h *Handler) usageAuthInfoByAuthIndex(authIndex string) (usageAuthInfo, bool) {
-	return usageAuthInfoForManager(h.coreAuthRuntimeManager(), authIndex)
+func (h usageReport) usageAuthInfoByAuthIndex(authIndex string) (usageAuthInfo, bool) {
+	return usageAuthInfoForManager(h.directory, authIndex)
 }
 
-func usageAuthInfoForManager(manager *coreauth.Manager, authIndex string) (usageAuthInfo, bool) {
+func usageAuthInfoForManager(manager usageDirectory, authIndex string) (usageAuthInfo, bool) {
 	if manager == nil {
 		return usageAuthInfo{}, false
 	}

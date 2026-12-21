@@ -33,14 +33,14 @@ func TestUsageSourceProtectsUpstreamKeyAcrossIndexes(t *testing.T) {
 			}
 			// Warm the directory before installing the key. The first entry
 			// must keep its identity even when it shares an index.
-			_ = h.usageAuthInfoByIndex()
+			_ = h.usageReport().usageAuthInfoByIndex()
 			channel := registerUsageIdentity(t, h, &coreauth.Auth{
 				ID: "z-channel", Provider: "fixture", Label: "Sunset", Attributes: attrs,
 			})
 			if shared {
-				info, ok := h.usageAuthInfoByAuthIndex(owner.Index)
+				info, ok := h.usageReport().usageAuthInfoByAuthIndex(owner.Index)
 				if channel.Index != owner.Index || !ok || info.ID != owner.ID ||
-					info != h.usageAuthInfoByIndex()[owner.Index] || !info.SourceWithheld {
+					info != h.usageReport().usageAuthInfoByIndex()[owner.Index] || !info.SourceWithheld {
 					t.Error("direct and cached lookups must protect a shared index without replacing its owner")
 				}
 			}
@@ -76,7 +76,7 @@ func TestUsageSourceProtectsUpstreamKeyAcrossIndexes(t *testing.T) {
 					if mode.header != "" {
 						c.Request.Header.Set(mode.header, detailSearchHeader(mode.value))
 					}
-					h.GetUsageDetails(c)
+					h.UsageReports().GetUsageDetails(c)
 					var page usage.DetailPage
 					if w.Code != http.StatusOK || strings.Contains(w.Body.String(), key) ||
 						json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != 2 {
@@ -121,7 +121,7 @@ func TestUsageSourceKeyRotationAndDisplayNames(t *testing.T) {
 		}
 		c, w := newUsageRequestContext("/usage/auths?paged=true")
 		c.Request.Header.Set(usageSearchHeader, detailSearchHeader("shared-team"))
-		h.GetUsageAuthSummaries(c)
+		h.UsageReports().GetUsageAuthSummaries(c)
 		var result struct{ Total int }
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil ||
 			(result.Total > 0) != visible || strings.Contains(w.Body.String(), source) != visible {

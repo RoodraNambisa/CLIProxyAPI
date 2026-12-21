@@ -60,8 +60,8 @@ func (h SettingsEndpoints) PutUsageBilling(c *gin.Context) {
 
 // The report caches resolved flags per credential outside the statistics
 // lock. Keep the resolver stateless and skip priority lookups when possible.
-func (h *Handler) usageBilling() (map[string]usage.ModelPrice, usage.BillingOptions) {
-	cfg := h.currentConfig()
+func (h usageReport) usageBilling() (map[string]usage.ModelPrice, usage.BillingOptions) {
+	cfg := h.config
 	prices := effectiveCostPrices(cfg)
 	if cfg == nil {
 		return prices, usage.BillingOptions{}
@@ -77,8 +77,11 @@ func (h *Handler) usageBilling() (map[string]usage.ModelPrice, usage.BillingOpti
 	if len(b.Priorities) == 0 {
 		return prices, usage.BillingOptions{Resolve: func(id string) (bool, bool) { return b.Resolve(id, 0, false) }}
 	}
-	manager := h.routingSnapshot().manager
+	manager := h.directory
 	return prices, usage.BillingOptions{Resolve: func(id string) (bool, bool) {
+		if manager == nil {
+			return b.Resolve(id, 0, false)
+		}
 		p, ok := manager.CredentialPriorityByIndex(id)
 		return b.Resolve(id, p, ok)
 	}}

@@ -30,7 +30,7 @@ func TestUsageDetailsHandlerStablePaginationAcrossTiedRows(t *testing.T) {
 	get := func(offset int) usage.DetailPage {
 		t.Helper()
 		ctx, w := newUsageRequestContext(fmt.Sprintf("%s&offset=%d", path, offset))
-		handler.GetUsageDetails(ctx)
+		handler.UsageReports().GetUsageDetails(ctx)
 		var page usage.DetailPage
 		decodeUsageResponse(t, w, &page)
 		if page.Total != total || page.Offset != offset || len(page.Items) != min(200, total-offset) {
@@ -71,7 +71,7 @@ func TestUsageDetailsSnapshotHandlesLateCompletions(t *testing.T) {
 	get := func(query string, status int) usage.DetailPage {
 		t.Helper()
 		ctx, w := newUsageRequestContext(path + query)
-		handler.GetUsageDetails(ctx)
+		handler.UsageReports().GetUsageDetails(ctx)
 		if w.Code != status {
 			t.Fatalf("status=%d, want %d", w.Code, status)
 		}

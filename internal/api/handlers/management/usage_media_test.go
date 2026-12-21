@@ -28,7 +28,7 @@ func TestUsageMediaPricesAndDetailEvidence(t *testing.T) {
 	stats.Record(t.Context(), core.Record{APIKey: "fixture", Model: "gpt-live-1.2", RequestedAt: now.Add(-time.Second), Media: &core.MediaUsage{Kind: "live", Status: "unknown"}})
 	stats.Record(t.Context(), core.Record{APIKey: "fixture", Model: "gpt-6.3-astra", RequestedAt: now.Add(-2 * time.Second), Detail: core.Detail{InputTokens: 10}})
 	c, rec := newUsageRequestContext(executionDetailsPath)
-	h.GetUsageDetails(c)
+	h.UsageReports().GetUsageDetails(c)
 	var page usage.DetailPage
 	decodeUsageResponse(t, rec, &page)
 	for _, entries := range [][]usage.DetailEntry{page.Items, page.Details} {
@@ -47,7 +47,7 @@ func TestUsageMediaPricesAndDetailEvidence(t *testing.T) {
 		}
 	}
 	c, rec = newUsageRequestContext("/v0/management/usage/costs")
-	h.GetUsageCosts(c)
+	h.UsageReports().GetUsageCosts(c)
 	var costs usage.CostResult
 	decodeUsageResponse(t, rec, &costs)
 	if costs.Total.AmountMicros != 7120 || !costs.Coverage.Estimated || costs.Coverage.CalculatedRequests != 2 || costs.Coverage.TotalTokens != 10 {

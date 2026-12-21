@@ -8,7 +8,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
-	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
 // A search may contain an email address or a correlation ID. Keep it out of
@@ -30,7 +29,7 @@ type detailFilters struct {
 	privateSource  bool
 	labels         map[string]string
 	auths          map[string]usageAuthInfo
-	sourceManager  *coreauth.Manager
+	sourceManager  usageDirectory
 	redactor       *usageIdentityRedactor
 }
 
@@ -46,8 +45,8 @@ func validUsageCaller(id string) bool {
 	return true
 }
 
-func (h *Handler) prepareDetailSearch(c *gin.Context, q *usage.DetailQuery) (detailFilters, bool) {
-	f := detailFilters{stats: h.usageStatisticsSnapshot()}
+func (h usageReport) prepareDetailSearch(c *gin.Context, q *usage.DetailQuery) (detailFilters, bool) {
+	f := detailFilters{stats: h.stats}
 	text, ok := usageSearchText(c)
 	if !ok {
 		return f, false
@@ -69,7 +68,7 @@ func (h *Handler) prepareDetailSearch(c *gin.Context, q *usage.DetailQuery) (det
 	}
 	if !f.search && !supplied && !f.privateSource {
 		// Ordinary pages only need the indexes that occur in the result.
-		f.sourceManager = h.routingSnapshot().manager
+		f.sourceManager = h.directory
 		if q.RequestPath != "" {
 			f.labels = h.routeShapedCallerKeys()
 			q.CallerLabels = f.labels
@@ -122,8 +121,8 @@ func (h *Handler) prepareDetailSearch(c *gin.Context, q *usage.DetailQuery) (det
 
 // Most path filters do not need the caller catalog. Only configured keys
 // indistinguishable from the old "METHOD /route" fallback need an exception.
-func (h *Handler) routeShapedCallerKeys() map[string]string {
-	cfg := h.currentConfig()
+func (h usageReport) routeShapedCallerKeys() map[string]string {
+	cfg := h.config
 	if cfg == nil {
 		return nil
 	}

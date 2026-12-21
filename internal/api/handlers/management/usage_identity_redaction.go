@@ -20,7 +20,7 @@ type usageIdentityRedactor struct {
 
 // Build before taking a statistics read lock. Archive-only and auxiliary
 // callers protect text even when they have no selectable requests.
-func (h *Handler) usageIdentityRedactor(ctx context.Context, stats *usage.RequestStatistics) (*usageIdentityRedactor, error) {
+func (h usageReport) usageIdentityRedactor(ctx context.Context, stats *usage.RequestStatistics) (*usageIdentityRedactor, error) {
 	retained, keys, err := stats.RetainedCallerKeysContext(ctx, math.MaxInt)
 	if err != nil {
 		return nil, err
@@ -54,7 +54,7 @@ func (h *Handler) usageIdentityRedactor(ctx context.Context, stats *usage.Reques
 		}
 	}
 	// A configured key wins over a route-shaped historical API dimension.
-	if cfg := h.currentConfig(); cfg != nil {
+	if cfg := h.config; cfg != nil {
 		for _, key := range cfg.APIKeys {
 			if err := ctx.Err(); err != nil {
 				return nil, err
@@ -68,7 +68,7 @@ func (h *Handler) usageIdentityRedactor(ctx context.Context, stats *usage.Reques
 			add(strings.TrimSpace(cfg.APIKeyGroups[i].APIKey))
 		}
 	}
-	upstream, err := h.usage.catalog.sources.Matcher(ctx, h.routingSnapshot().manager)
+	upstream, err := h.sourceMatcher(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +132,7 @@ func (r *usageIdentityRedactor) redact(info *usageAuthInfo) {
 	}
 }
 
-func (h *Handler) usageAuthForResponse(ctx context.Context, stats *usage.RequestStatistics, index string) (usageAuthInfo, bool, error) {
+func (h usageReport) usageAuthForResponse(ctx context.Context, stats *usage.RequestStatistics, index string) (usageAuthInfo, bool, error) {
 	info, current := h.usageAuthInfoByAuthIndex(index)
 	if !current {
 		return usageAuthInfo{}, false, nil

@@ -12,7 +12,8 @@ import (
 )
 
 // GetUsageDetails returns filtered request usage details with offset pagination.
-func (h *Handler) GetUsageDetails(c *gin.Context) {
+func (reports UsageReports) GetUsageDetails(c *gin.Context) {
+	h := reports.open()
 	// The same URL may address different sessions. Never cache these pages.
 	c.Header("Cache-Control", "no-store")
 	// URL.Query silently discards malformed pairs, which could widen the result.
@@ -84,8 +85,8 @@ func (h *Handler) GetUsageDetails(c *gin.Context) {
 // Resolve each safe index at most once on this page. The upstream model call
 // does not fetch labels or carry names into retained history. A removed
 // credential is still identifiable by its recorded index.
-func (h *Handler) attemptAuthLabels(rows []usage.DetailEntry, redactor *usageIdentityRedactor) map[string]string {
-	manager := h.coreAuthRuntimeManager()
+func (h usageReport) attemptAuthLabels(rows []usage.DetailEntry, redactor *usageIdentityRedactor) map[string]string {
+	manager := h.directory
 	if manager == nil {
 		return nil
 	}
@@ -161,7 +162,8 @@ func writeUsageDetailPage(c *gin.Context, page usage.DetailPage) {
 }
 
 // GetUsageFailureSummary returns safe failure aggregates without raw error bodies.
-func (h *Handler) GetUsageFailureSummary(c *gin.Context) {
+func (reports UsageReports) GetUsageFailureSummary(c *gin.Context) {
+	h := reports.open()
 	timeRange, ok := parseUsageTimeRange(c)
 	if !ok {
 		return
@@ -173,7 +175,7 @@ func (h *Handler) GetUsageFailureSummary(c *gin.Context) {
 		TimeRange: timeRange,
 	}
 	var summary usage.FailureSummary
-	if stats := h.usageStatisticsSnapshot(); stats != nil {
+	if stats := h.stats; stats != nil {
 		var err error
 		summary, err = stats.FailureSummaryContext(c.Request.Context(), query)
 		if err != nil {

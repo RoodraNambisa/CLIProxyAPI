@@ -31,7 +31,7 @@ func TestUsageMetaAndSummaryHandlers(t *testing.T) {
 	})
 
 	ctx, recorder := newUsageRequestContext("/v0/management/usage/meta")
-	handler.GetUsageMeta(ctx)
+	handler.UsageReports().GetUsageMeta(ctx)
 	var metaBody struct {
 		Usage          usage.MetaSnapshot `json:"usage"`
 		FailedRequests int64              `json:"failed_requests"`
@@ -48,7 +48,7 @@ func TestUsageMetaAndSummaryHandlers(t *testing.T) {
 	}
 
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/summary")
-	handler.GetUsageSummary(ctx)
+	handler.UsageReports().GetUsageSummary(ctx)
 	if strings.Contains(recorder.Body.String(), "details") {
 		t.Fatalf("summary response contains details: %s", recorder.Body.String())
 	}
@@ -79,7 +79,7 @@ func TestUsageSummaryOmitsSourcesAndProvidesRemoteFacets(t *testing.T) {
 	}
 
 	ctx, recorder := newUsageRequestContext("/v0/management/usage/summary?include_sources=false")
-	handler.GetUsageSummary(ctx)
+	handler.UsageReports().GetUsageSummary(ctx)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("summary status = %d: %s", recorder.Code, recorder.Body.String())
 	}
@@ -95,7 +95,7 @@ func TestUsageSummaryOmitsSourcesAndProvidesRemoteFacets(t *testing.T) {
 	}
 
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/facets?kind=source&q=alpha&limit=10")
-	handler.GetUsageFacets(ctx)
+	handler.UsageReports().GetUsageFacets(ctx)
 	var facets struct {
 		Kind  string              `json:"kind"`
 		Items []usage.SourceFacet `json:"items"`
@@ -116,9 +116,9 @@ func TestUsageSummaryOmitsSourcesAndProvidesRemoteFacets(t *testing.T) {
 	} {
 		ctx, recorder = newUsageRequestContext(target)
 		if strings.Contains(target, "/facets") {
-			handler.GetUsageFacets(ctx)
+			handler.UsageReports().GetUsageFacets(ctx)
 		} else {
-			handler.GetUsageSummary(ctx)
+			handler.UsageReports().GetUsageSummary(ctx)
 		}
 		if recorder.Code != http.StatusBadRequest {
 			t.Fatalf("%s status = %d, want 400: %s", target, recorder.Code, recorder.Body.String())
@@ -157,7 +157,7 @@ func TestUsageHealthRatesAndTokensHandlers(t *testing.T) {
 	from := base.Format(time.RFC3339)
 	to := base.Add(time.Hour).Format(time.RFC3339)
 	ctx, recorder := newUsageRequestContext("/v0/management/usage/health?from=" + from + "&to=" + to + "&bucket=15m&group_by=none")
-	handler.GetUsageHealth(ctx)
+	handler.UsageReports().GetUsageHealth(ctx)
 	var health usage.HealthResult
 	decodeUsageResponse(t, recorder, &health)
 	if len(health.Items) != 4 || health.Items[0].State != usage.HealthStateHealthy || health.Items[1].State != usage.HealthStateNoData {
@@ -165,7 +165,7 @@ func TestUsageHealthRatesAndTokensHandlers(t *testing.T) {
 	}
 
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/rates?window_minutes=30&sparkline_minutes=60")
-	handler.GetUsageRates(ctx)
+	handler.UsageReports().GetUsageRates(ctx)
 	var rates usage.RatesResult
 	decodeUsageResponse(t, recorder, &rates)
 	if rates.WindowMinutes != 30 || rates.SparklineMinutes != 60 || len(rates.Items) != 60 || rates.RequestCount < 1 || rates.TokenCount < 60 || rates.RPM <= 0 || rates.TPM <= 0 {
@@ -173,7 +173,7 @@ func TestUsageHealthRatesAndTokensHandlers(t *testing.T) {
 	}
 
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/tokens?from=" + from + "&to=" + to + "&bucket=hour&group_by=model")
-	handler.GetUsageTokens(ctx)
+	handler.UsageReports().GetUsageTokens(ctx)
 	var tokens usage.TokenResult
 	decodeUsageResponse(t, recorder, &tokens)
 	if len(tokens.Items) != 1 || tokens.TotalTokens != 24 || tokens.Items[0].Group != "model-a" || tokens.Items[0].Tokens.CacheCreationTokens != 4 {
@@ -181,14 +181,14 @@ func TestUsageHealthRatesAndTokensHandlers(t *testing.T) {
 	}
 
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/health?from=" + from + "&to=" + to + "&bucket=15m&group_by=auth_index&auth_index=auth-a,missing")
-	handler.GetUsageHealth(ctx)
+	handler.UsageReports().GetUsageHealth(ctx)
 	decodeUsageResponse(t, recorder, &health)
 	if len(health.Items) != 8 || health.Items[0].Group != "auth-a" || health.Items[1].Group != "missing" {
 		t.Fatalf("grouped health response = %+v", health)
 	}
 
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/health?from=" + from + "&to=" + to + "&bucket=15m&group_by=source&source=source-a,missing")
-	handler.GetUsageHealth(ctx)
+	handler.UsageReports().GetUsageHealth(ctx)
 	decodeUsageResponse(t, recorder, &health)
 	if len(health.Items) != 8 || health.Items[0].Group != "missing" || health.Items[1].Group != "source-a" {
 		t.Fatalf("source health response = %+v", health)
@@ -227,7 +227,7 @@ func TestUsageCostsHandlerUsesSharedPrices(t *testing.T) {
 	from := base.Format(time.RFC3339)
 	to := base.Add(time.Hour).Format(time.RFC3339)
 	ctx, recorder := newUsageRequestContext("/v0/management/usage/costs?from=" + from + "&to=" + to + "&bucket=hour")
-	handler.GetUsageCosts(ctx)
+	handler.UsageReports().GetUsageCosts(ctx)
 	var result usage.CostResult
 	decodeUsageResponse(t, recorder, &result)
 	if result.Total.AmountMicros != 6700 || len(result.ByModel) != 1 || len(result.ByAPI) != 1 || len(result.Series) != 1 {
@@ -241,13 +241,13 @@ func TestUsageAnalyticsHandlersRejectInvalidParameters(t *testing.T) {
 		target string
 		call   func(*gin.Context)
 	}{
-		{target: "/v0/management/usage/health?bucket=minute", call: handler.GetUsageHealth},
-		{target: "/v0/management/usage/health?group_by=model", call: handler.GetUsageHealth},
-		{target: "/v0/management/usage/rates?window_minutes=0", call: handler.GetUsageRates},
-		{target: "/v0/management/usage/rates?sparkline_minutes=1441", call: handler.GetUsageRates},
-		{target: "/v0/management/usage/tokens?bucket=minute", call: handler.GetUsageTokens},
-		{target: "/v0/management/usage/tokens?group_by=source", call: handler.GetUsageTokens},
-		{target: "/v0/management/usage/costs?bucket=minute", call: handler.GetUsageCosts},
+		{target: "/v0/management/usage/health?bucket=minute", call: handler.UsageReports().GetUsageHealth},
+		{target: "/v0/management/usage/health?group_by=model", call: handler.UsageReports().GetUsageHealth},
+		{target: "/v0/management/usage/rates?window_minutes=0", call: handler.UsageReports().GetUsageRates},
+		{target: "/v0/management/usage/rates?sparkline_minutes=1441", call: handler.UsageReports().GetUsageRates},
+		{target: "/v0/management/usage/tokens?bucket=minute", call: handler.UsageReports().GetUsageTokens},
+		{target: "/v0/management/usage/tokens?group_by=source", call: handler.UsageReports().GetUsageTokens},
+		{target: "/v0/management/usage/costs?bucket=minute", call: handler.UsageReports().GetUsageCosts},
 	}
 	for _, test := range tests {
 		t.Run(test.target, func(t *testing.T) {
@@ -267,20 +267,20 @@ func TestUsageHealthRejectsOversizedFilterLists(t *testing.T) {
 		values[index] = "auth-" + strconv.Itoa(index)
 	}
 	ctx, recorder := newUsageRequestContext("/v0/management/usage/health?auth_index=" + strings.Join(values, ","))
-	handler.GetUsageHealth(ctx)
+	handler.UsageReports().GetUsageHealth(ctx)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("oversized auth filter status = %d, want 400: %s", recorder.Code, recorder.Body.String())
 	}
 
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/health?source=" + strings.Repeat("x", maxUsageHealthFilterBytes+1))
-	handler.GetUsageHealth(ctx)
+	handler.UsageReports().GetUsageHealth(ctx)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("oversized source filter status = %d, want 400: %s", recorder.Code, recorder.Body.String())
 	}
 
 	values = values[:15]
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/health?group_by=auth_index&auth_index=" + strings.Join(values, ","))
-	handler.GetUsageHealth(ctx)
+	handler.UsageReports().GetUsageHealth(ctx)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("oversized health matrix status = %d, want 400: %s", recorder.Code, recorder.Body.String())
 	}
@@ -340,7 +340,7 @@ func TestUsageDetailsHandlerFiltersAndPaginates(t *testing.T) {
 	})
 
 	ctx, recorder := newUsageRequestContext("/v0/management/usage/details?auth_index=auth-a&limit=1")
-	handler.GetUsageDetails(ctx)
+	handler.UsageReports().GetUsageDetails(ctx)
 	var page usage.DetailPage
 	decodeUsageResponse(t, recorder, &page)
 	if page.TotalMatched != 2 || !page.HasMore || page.NextOffset != 1 || len(page.Details) != 1 {
@@ -358,7 +358,7 @@ func TestUsageDetailsHandlerFiltersRequestPath(t *testing.T) {
 		stats.Record(ctx, coreusage.Record{APIKey: "fixture-key", Model: "same-model"})
 	}
 	ctx, recorder := newUsageRequestContext("/v0/management/usage/details?request_path=%2Falpha%2Fsearch&limit=1")
-	handler.GetUsageDetails(ctx)
+	handler.UsageReports().GetUsageDetails(ctx)
 	var page usage.DetailPage
 	decodeUsageResponse(t, recorder, &page)
 	if !page.RequestPathSupported || page.TotalMatched != 2 || !page.HasMore || len(page.Items) != 1 || page.Items[0].RequestMethod != "POST" || !strings.Contains(page.Items[0].RequestPath, "/alpha/search") {
@@ -599,7 +599,7 @@ func TestUsageAuthSummariesIncludesCurrentZeroUsageAndStale(t *testing.T) {
 	})
 
 	ctx, recorder := newUsageRequestContext("/v0/management/usage/auths")
-	handler.GetUsageAuthSummaries(ctx)
+	handler.UsageReports().GetUsageAuthSummaries(ctx)
 	var body struct {
 		Auths []usageAuthSummaryForTest `json:"auths"`
 	}
@@ -624,13 +624,13 @@ func TestUsageAuthCatalogCacheIgnoresOpaqueRotationAndRefreshesVisibleFields(t *
 	handler, _, manager := newUsageHandlerForTest(t)
 	authIndex := registerUsageAuthForTest(t, manager, "cached-auth", "cached.json", "codex", "Cached", "cached@example.com")
 
-	infos := handler.usageAuthInfoByIndex()
+	infos := handler.usageReport().usageAuthInfoByIndex()
 	if info := infos[authIndex]; info.Label != "Cached" || info.Email != "cached@example.com" {
 		t.Fatalf("initial usage info = %#v", info)
 	}
-	handler.usage.catalog.mu.Lock()
-	revision := handler.usage.catalog.revision
-	handler.usage.catalog.mu.Unlock()
+	handler.usage.views.catalog.mu.Lock()
+	revision := handler.usage.views.catalog.revision
+	handler.usage.views.catalog.mu.Unlock()
 
 	auth, ok := manager.GetByAuthIndex(authIndex)
 	if !ok {
@@ -647,12 +647,12 @@ func TestUsageAuthCatalogCacheIgnoresOpaqueRotationAndRefreshesVisibleFields(t *
 	if got := manager.ManagementAuthCatalogRevision(); got != revision {
 		t.Fatalf("opaque rotation changed usage catalog revision from %d to %d", revision, got)
 	}
-	infos = handler.usageAuthInfoByIndex()
-	handler.usage.catalog.mu.Lock()
-	if handler.usage.catalog.revision != revision {
-		t.Fatalf("opaque rotation rebuilt usage catalog at revision %d", handler.usage.catalog.revision)
+	infos = handler.usageReport().usageAuthInfoByIndex()
+	handler.usage.views.catalog.mu.Lock()
+	if handler.usage.views.catalog.revision != revision {
+		t.Fatalf("opaque rotation rebuilt usage catalog at revision %d", handler.usage.views.catalog.revision)
 	}
-	handler.usage.catalog.mu.Unlock()
+	handler.usage.views.catalog.mu.Unlock()
 	if info := infos[authIndex]; info.Label != "Cached" {
 		t.Fatalf("opaque rotation changed visible info = %#v", info)
 	}
@@ -662,15 +662,15 @@ func TestUsageAuthCatalogCacheIgnoresOpaqueRotationAndRefreshesVisibleFields(t *
 	if _, errUpdate := manager.Update(coreauth.WithSkipPersist(t.Context()), auth); errUpdate != nil {
 		t.Fatal(errUpdate)
 	}
-	infos = handler.usageAuthInfoByIndex()
+	infos = handler.usageReport().usageAuthInfoByIndex()
 	if info := infos[authIndex]; info.Label != "Updated" {
 		t.Fatalf("visible update not reflected = %#v", info)
 	}
-	handler.usage.catalog.mu.Lock()
-	if handler.usage.catalog.revision <= revision {
-		t.Fatalf("visible update did not advance cache revision: before=%d after=%d", revision, handler.usage.catalog.revision)
+	handler.usage.views.catalog.mu.Lock()
+	if handler.usage.views.catalog.revision <= revision {
+		t.Fatalf("visible update did not advance cache revision: before=%d after=%d", revision, handler.usage.views.catalog.revision)
 	}
-	handler.usage.catalog.mu.Unlock()
+	handler.usage.views.catalog.mu.Unlock()
 }
 
 func TestUsageAuthPaginationCacheReusesPagesAndInvalidatesOnUsageChange(t *testing.T) {
@@ -689,7 +689,7 @@ func TestUsageAuthPaginationCacheReusesPagesAndInvalidatesOnUsageChange(t *testi
 		t.Helper()
 		target := "/v0/management/usage/auths?paged=true&page=" + strconv.Itoa(page) + "&page_size=1&sort_by=total_tokens&sort_order=desc&q=" + search
 		ctx, recorder := newUsageRequestContext(target)
-		handler.GetUsageAuthSummaries(ctx)
+		handler.UsageReports().GetUsageAuthSummaries(ctx)
 		if recorder.Code != http.StatusOK {
 			t.Fatalf("usage page status=%d body=%s", recorder.Code, recorder.Body.String())
 		}
@@ -697,21 +697,21 @@ func TestUsageAuthPaginationCacheReusesPagesAndInvalidatesOnUsageChange(t *testi
 	}
 
 	requestPage(1, "")
-	handler.usage.pagination.mu.Lock()
-	if handler.usage.pagination.lru == nil || handler.usage.pagination.lru.Len() != 1 {
-		handler.usage.pagination.mu.Unlock()
+	handler.usage.views.pagination.mu.Lock()
+	if handler.usage.views.pagination.lru == nil || handler.usage.views.pagination.lru.Len() != 1 {
+		handler.usage.views.pagination.mu.Unlock()
 		t.Fatal("initial usage query was not cached")
 	}
-	version := handler.usage.pagination.usageVersion
-	revision := handler.usage.pagination.catalogRevision
-	handler.usage.pagination.mu.Unlock()
+	version := handler.usage.views.pagination.usageVersion
+	revision := handler.usage.views.pagination.catalogRevision
+	handler.usage.views.pagination.mu.Unlock()
 
 	requestPage(2, "")
-	handler.usage.pagination.mu.Lock()
-	if handler.usage.pagination.lru.Len() != 1 || handler.usage.pagination.usageVersion != version {
-		t.Fatalf("page change rebuilt usage query: queries=%d version=%d", handler.usage.pagination.lru.Len(), handler.usage.pagination.usageVersion)
+	handler.usage.views.pagination.mu.Lock()
+	if handler.usage.views.pagination.lru.Len() != 1 || handler.usage.views.pagination.usageVersion != version {
+		t.Fatalf("page change rebuilt usage query: queries=%d version=%d", handler.usage.views.pagination.lru.Len(), handler.usage.views.pagination.usageVersion)
 	}
-	handler.usage.pagination.mu.Unlock()
+	handler.usage.views.pagination.mu.Unlock()
 
 	auth, ok := manager.GetByAuthIndex(firstIndex)
 	if !ok {
@@ -725,11 +725,11 @@ func TestUsageAuthPaginationCacheReusesPagesAndInvalidatesOnUsageChange(t *testi
 		t.Fatal(errUpdate)
 	}
 	requestPage(1, "")
-	handler.usage.pagination.mu.Lock()
-	if handler.usage.pagination.catalogRevision != revision || handler.usage.pagination.lru.Len() != 1 {
-		t.Fatalf("opaque rotation invalidated usage query: revision=%d queries=%d", handler.usage.pagination.catalogRevision, handler.usage.pagination.lru.Len())
+	handler.usage.views.pagination.mu.Lock()
+	if handler.usage.views.pagination.catalogRevision != revision || handler.usage.views.pagination.lru.Len() != 1 {
+		t.Fatalf("opaque rotation invalidated usage query: revision=%d queries=%d", handler.usage.views.pagination.catalogRevision, handler.usage.views.pagination.lru.Len())
 	}
-	handler.usage.pagination.mu.Unlock()
+	handler.usage.views.pagination.mu.Unlock()
 
 	stats.Record(t.Context(), coreusage.Record{
 		APIKey:      "api-a",
@@ -742,20 +742,20 @@ func TestUsageAuthPaginationCacheReusesPagesAndInvalidatesOnUsageChange(t *testi
 	if !strings.Contains(updated.Body.String(), `"total_tokens":30`) {
 		t.Fatalf("usage change not reflected: %s", updated.Body.String())
 	}
-	handler.usage.pagination.mu.Lock()
-	if handler.usage.pagination.usageVersion <= version || handler.usage.pagination.lru.Len() != 1 {
-		t.Fatalf("usage change did not replace cache: before=%d after=%d queries=%d", version, handler.usage.pagination.usageVersion, handler.usage.pagination.lru.Len())
+	handler.usage.views.pagination.mu.Lock()
+	if handler.usage.views.pagination.usageVersion <= version || handler.usage.views.pagination.lru.Len() != 1 {
+		t.Fatalf("usage change did not replace cache: before=%d after=%d queries=%d", version, handler.usage.views.pagination.usageVersion, handler.usage.views.pagination.lru.Len())
 	}
-	handler.usage.pagination.mu.Unlock()
+	handler.usage.views.pagination.mu.Unlock()
 
 	for index := 0; index < maxUsageAuthQueryCache+8; index++ {
 		requestPage(1, "query-"+strconv.Itoa(index))
 	}
-	handler.usage.pagination.mu.Lock()
-	if got := handler.usage.pagination.lru.Len(); got != maxUsageAuthQueryCache {
+	handler.usage.views.pagination.mu.Lock()
+	if got := handler.usage.views.pagination.lru.Len(); got != maxUsageAuthQueryCache {
 		t.Fatalf("usage query LRU size=%d want=%d", got, maxUsageAuthQueryCache)
 	}
-	handler.usage.pagination.mu.Unlock()
+	handler.usage.views.pagination.mu.Unlock()
 }
 
 func TestUsageAuthSummariesServerPaginationFilteringAndSorting(t *testing.T) {
@@ -790,7 +790,7 @@ func TestUsageAuthSummariesServerPaginationFilteringAndSorting(t *testing.T) {
 
 	target := "/v0/management/usage/auths?paged=true&page=1&page_size=2&sort_by=total_tokens&sort_order=desc"
 	ctx, recorder := newUsageRequestContext(target)
-	handler.GetUsageAuthSummaries(ctx)
+	handler.UsageReports().GetUsageAuthSummaries(ctx)
 	var page struct {
 		Auths      []usageAuthSummaryForTest `json:"auths"`
 		Total      int                       `json:"total"`
@@ -813,14 +813,14 @@ func TestUsageAuthSummariesServerPaginationFilteringAndSorting(t *testing.T) {
 	}
 
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/auths?paged=true&page=99&page_size=1&provider=codex&sort_by=auth_index")
-	handler.GetUsageAuthSummaries(ctx)
+	handler.UsageReports().GetUsageAuthSummaries(ctx)
 	decodeUsageResponse(t, recorder, &page)
 	if page.Total != 2 || page.Pagination.Page != 2 || len(page.Auths) != 1 {
 		t.Fatalf("clamped provider page = %+v auths=%+v", page.Pagination, page.Auths)
 	}
 
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/auths?paged=true&q=second%40example.com&status=disabled")
-	handler.GetUsageAuthSummaries(ctx)
+	handler.UsageReports().GetUsageAuthSummaries(ctx)
 	decodeUsageResponse(t, recorder, &page)
 	if page.Total != 1 || len(page.Auths) != 1 || page.Auths[0].AuthIndex != secondIndex || !page.Auths[0].Disabled {
 		t.Fatalf("filtered auths = %+v, want disabled second auth", page.Auths)
@@ -834,7 +834,7 @@ func TestUsageAuthSummariesServerPaginationFilteringAndSorting(t *testing.T) {
 		"/v0/management/usage/auths?paged=true&sort_order=unknown",
 	} {
 		ctx, recorder = newUsageRequestContext(invalid)
-		handler.GetUsageAuthSummaries(ctx)
+		handler.UsageReports().GetUsageAuthSummaries(ctx)
 		if recorder.Code != http.StatusBadRequest {
 			t.Fatalf("%s status = %d, want 400: %s", invalid, recorder.Code, recorder.Body.String())
 		}
@@ -846,7 +846,7 @@ func TestUsageAuthSummaryNotFound(t *testing.T) {
 	ctx, recorder := newUsageRequestContext("/v0/management/usage/auths/missing")
 	ctx.Params = gin.Params{{Key: "auth_index", Value: "missing"}}
 
-	handler.GetUsageAuthSummary(ctx)
+	handler.UsageReports().GetUsageAuthSummary(ctx)
 	if recorder.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404; body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -873,7 +873,7 @@ func TestUsageAuthModelSummaries(t *testing.T) {
 
 	ctx, recorder := newUsageRequestContext("/v0/management/usage/auths/" + authIndex + "/models")
 	ctx.Params = gin.Params{{Key: "auth_index", Value: authIndex}}
-	handler.GetUsageAuthModelSummaries(ctx)
+	handler.UsageReports().GetUsageAuthModelSummaries(ctx)
 
 	var body struct {
 		Auth   usageAuthSummaryForTest        `json:"auth"`
@@ -915,7 +915,7 @@ func TestUsageSummaryHandlerFiltersTimeRangeAndRejectsInvalid(t *testing.T) {
 
 	target := "/v0/management/usage/summary?from=" + base.Add(30*time.Minute).Format(time.RFC3339) + "&to=" + base.Add(2*time.Hour).Format(time.RFC3339)
 	ctx, recorder := newUsageRequestContext(target)
-	handler.GetUsageSummary(ctx)
+	handler.UsageReports().GetUsageSummary(ctx)
 	var body struct {
 		Usage usage.SummarySnapshot `json:"usage"`
 	}
@@ -925,7 +925,7 @@ func TestUsageSummaryHandlerFiltersTimeRangeAndRejectsInvalid(t *testing.T) {
 	}
 
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/summary?from=not-time")
-	handler.GetUsageSummary(ctx)
+	handler.UsageReports().GetUsageSummary(ctx)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("invalid from status = %d, want 400", recorder.Code)
 	}
@@ -950,7 +950,7 @@ func TestUsageDetailsHandlerAliasesAndSortValidation(t *testing.T) {
 	})
 
 	ctx, recorder := newUsageRequestContext("/v0/management/usage/details?sort_by=tokens&sort_order=asc&limit=1")
-	handler.GetUsageDetails(ctx)
+	handler.UsageReports().GetUsageDetails(ctx)
 	var page usage.DetailPage
 	decodeUsageResponse(t, recorder, &page)
 	if page.Total != 2 || page.TotalMatched != 2 || !page.HasMore || page.NextOffset != 1 {
@@ -961,12 +961,12 @@ func TestUsageDetailsHandlerAliasesAndSortValidation(t *testing.T) {
 	}
 
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/details?sort_by=bad")
-	handler.GetUsageDetails(ctx)
+	handler.UsageReports().GetUsageDetails(ctx)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("invalid sort_by status = %d, want 400", recorder.Code)
 	}
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/details?sort_order=bad")
-	handler.GetUsageDetails(ctx)
+	handler.UsageReports().GetUsageDetails(ctx)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("invalid sort_order status = %d, want 400", recorder.Code)
 	}
@@ -1002,7 +1002,7 @@ func TestUsageAuthSummariesBatchFilter(t *testing.T) {
 
 	target := "/v0/management/usage/auths?auth_index=" + usedIndex + "," + zeroIndex + ",stale-auth,missing"
 	ctx, recorder := newUsageRequestContext(target)
-	handler.GetUsageAuthSummaries(ctx)
+	handler.UsageReports().GetUsageAuthSummaries(ctx)
 	var body struct {
 		Auths []usageAuthSummaryForTest `json:"auths"`
 	}
@@ -1044,7 +1044,7 @@ func TestUsageSeriesHandlerDefaultsAndValidation(t *testing.T) {
 	})
 
 	ctx, recorder := newUsageRequestContext("/v0/management/usage/series")
-	handler.GetUsageSeries(ctx)
+	handler.UsageReports().GetUsageSeries(ctx)
 	var result usage.SeriesResult
 	decodeUsageResponse(t, recorder, &result)
 	if result.Bucket != usage.BucketHour || result.GroupBy != usage.GroupByModel {
@@ -1055,12 +1055,12 @@ func TestUsageSeriesHandlerDefaultsAndValidation(t *testing.T) {
 	}
 
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/series?bucket=bad")
-	handler.GetUsageSeries(ctx)
+	handler.UsageReports().GetUsageSeries(ctx)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("invalid bucket status = %d, want 400", recorder.Code)
 	}
 	ctx, recorder = newUsageRequestContext("/v0/management/usage/series?group_by=bad")
-	handler.GetUsageSeries(ctx)
+	handler.UsageReports().GetUsageSeries(ctx)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("invalid group_by status = %d, want 400", recorder.Code)
 	}
@@ -1159,7 +1159,7 @@ func BenchmarkUsageAuthSummariesPaged10000(b *testing.B) {
 	b.ResetTimer()
 	for index := 0; index < b.N; index++ {
 		ctx, recorder := newUsageRequestContext("/v0/management/usage/auths?paged=true&page=1&page_size=50")
-		handler.GetUsageAuthSummaries(ctx)
+		handler.UsageReports().GetUsageAuthSummaries(ctx)
 		if recorder.Code != http.StatusOK {
 			b.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
 		}

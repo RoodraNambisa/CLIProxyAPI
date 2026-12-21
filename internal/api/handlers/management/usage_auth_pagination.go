@@ -10,10 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"weak"
 
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
@@ -44,13 +42,8 @@ type usageAuthPageQuery struct {
 }
 
 type usageAuthPaginationCache struct {
-	mu sync.Mutex
-	// A key-only reload changes which names are visible. Do not keep the
-	// superseded configuration alive for the lifetime of cached rows.
-	config          weak.Pointer[config.Config]
-	manager         *coreauth.Manager
+	mu              sync.Mutex
 	catalogRevision uint64
-	stats           *usage.RequestStatistics
 	usageVersion    uint64
 	queries         map[string]*list.Element
 	lru             *list.List
@@ -87,10 +80,8 @@ func sortedUsageAuthFilterValues(values map[string]struct{}) []string {
 	return result
 }
 
-func (cache *usageAuthPaginationCache) resetLocked(manager *coreauth.Manager, catalogRevision uint64, stats *usage.RequestStatistics, usageVersion uint64) {
-	cache.manager = manager
+func (cache *usageAuthPaginationCache) resetLocked(catalogRevision uint64, usageVersion uint64) {
 	cache.catalogRevision = catalogRevision
-	cache.stats = stats
 	cache.usageVersion = usageVersion
 	cache.queries = make(map[string]*list.Element)
 	cache.lru = list.New()
@@ -119,7 +110,7 @@ func (cache *usageAuthPaginationCache) storeLocked(key string, rows []usageAuthR
 	}
 }
 
-func (h *Handler) queryUsageAuthRows(ctx context.Context, stats *usage.RequestStatistics, query usage.AuthUsageQuery, page usageAuthPageQuery, includeCost bool) ([]usageAuthRow, map[string]usage.AuthCost, error) {
+func (h usageReport) queryUsageAuthRows(ctx context.Context, stats *usage.RequestStatistics, query usage.AuthUsageQuery, page usageAuthPageQuery, includeCost bool) ([]usageAuthRow, map[string]usage.AuthCost, error) {
 	var snapshots []usage.AuthUsageSnapshot
 	var costs map[string]usage.AuthCost
 	if stats != nil {
@@ -155,16 +146,15 @@ func (h *Handler) queryUsageAuthRows(ctx context.Context, stats *usage.RequestSt
 	return rows, costs, nil
 }
 
-func (h *Handler) cachedUsageAuthRows(ctx context.Context, timeRange usage.TimeRange, authIndexes []string, query usageAuthPageQuery) ([]usageAuthRow, error) {
-	if h == nil {
+func (h usageReport) cachedUsageAuthRows(ctx context.Context, timeRange usage.TimeRange, authIndexes []string, query usageAuthPageQuery) ([]usageAuthRow, error) {
+	if h.caches == nil {
 		return nil, nil
 	}
-	manager := h.routingSnapshot().manager
-	stats := h.usageStatisticsSnapshot()
-	cache := &h.usage.pagination
+	manager := h.directory
+	stats := h.stats
+	cache := &h.caches.pagination
 	key := usageAuthQueryCacheKey(query, timeRange, authIndexes)
 	for attempt := 0; attempt < 3; attempt++ {
-		cfg := weak.Make(h.currentConfig())
 		catalogRevision := uint64(0)
 		if manager != nil {
 			catalogRevision = manager.ManagementAuthCatalogRevision()
@@ -175,7 +165,7 @@ func (h *Handler) cachedUsageAuthRows(ctx context.Context, timeRange usage.TimeR
 		}
 
 		cache.mu.Lock()
-		if cache.config == cfg && cache.manager == manager && cache.catalogRevision == catalogRevision && cache.stats == stats && cache.usageVersion == usageVersion {
+		if cache.catalogRevision == catalogRevision && cache.usageVersion == usageVersion {
 			if rows, ok := cache.lookupLocked(key); ok {
 				cache.mu.Unlock()
 				return rows, nil
@@ -193,13 +183,7 @@ func (h *Handler) cachedUsageAuthRows(ctx context.Context, timeRange usage.TimeR
 		if manager != nil {
 			latestCatalogRevision = manager.ManagementAuthCatalogRevision()
 		}
-		latestStats := h.usageStatisticsSnapshot()
-		latestUsageVersion := uint64(0)
-		if latestStats != nil {
-			latestUsageVersion = latestStats.Meta().Version
-		}
-		if weak.Make(h.currentConfig()) != cfg || latestCatalogRevision != catalogRevision || latestStats != stats || latestUsageVersion != usageVersion {
-			stats = latestStats
+		if latestCatalogRevision != catalogRevision || (stats != nil && stats.Meta().Version != usageVersion) {
 			if attempt < 2 {
 				continue
 			}
@@ -207,8 +191,7 @@ func (h *Handler) cachedUsageAuthRows(ctx context.Context, timeRange usage.TimeR
 		}
 
 		cache.mu.Lock()
-		if cache.config == cfg && cache.manager == manager && cache.stats == stats &&
-			(cache.catalogRevision > catalogRevision || cache.usageVersion > usageVersion) {
+		if cache.catalogRevision > catalogRevision || cache.usageVersion > usageVersion {
 			if cached, ok := cache.lookupLocked(key); ok {
 				cache.mu.Unlock()
 				return cached, nil
@@ -216,9 +199,8 @@ func (h *Handler) cachedUsageAuthRows(ctx context.Context, timeRange usage.TimeR
 			cache.mu.Unlock()
 			return rows, nil
 		}
-		if cache.config != cfg || cache.manager != manager || cache.catalogRevision != catalogRevision || cache.stats != stats || cache.usageVersion != usageVersion {
-			cache.resetLocked(manager, catalogRevision, stats, usageVersion)
-			cache.config = cfg
+		if cache.queries == nil || cache.catalogRevision != catalogRevision || cache.usageVersion != usageVersion {
+			cache.resetLocked(catalogRevision, usageVersion)
 		}
 		if cached, ok := cache.lookupLocked(key); ok {
 			cache.mu.Unlock()
@@ -304,10 +286,10 @@ func usageAuthFilterSet(raw string) map[string]struct{} {
 	return values
 }
 
-func (h *Handler) mergeUsageAuthRows(authIndexes []string, summaries map[string]usage.AuthUsageSnapshot) []usageAuthRow {
+func (h usageReport) mergeUsageAuthRows(authIndexes []string, summaries map[string]usage.AuthUsageSnapshot) []usageAuthRow {
 	if len(authIndexes) > 0 {
 		// Resolve only the requested indexes from the manager's lightweight usage catalog.
-		manager := h.routingSnapshot().manager
+		manager := h.directory
 		rows := make([]usageAuthRow, 0, len(authIndexes))
 		for _, authIndex := range authIndexes {
 			summary, hasUsage := summaries[authIndex]

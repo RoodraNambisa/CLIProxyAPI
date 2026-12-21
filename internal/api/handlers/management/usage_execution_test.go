@@ -61,7 +61,7 @@ func TestUsageDetailsExecutionSessionSnapshot(t *testing.T) {
 		t.Helper()
 		c, w := newUsageRequestContext(path + extra)
 		c.Request.Header.Set("X-CPA-Usage-Session", encodeUsageSession(session))
-		h.GetUsageDetails(c)
+		h.UsageReports().GetUsageDetails(c)
 		var page usage.DetailPage
 		decodeUsageResponse(t, w, &page)
 		if w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Body.String(), encodeUsageSession(session)) {
@@ -107,7 +107,7 @@ func TestUsageDetailsSessionValidation(t *testing.T) {
 	for _, id := range []string{masked, maxID, strings.ToUpper(masked), masked[7:], "fixture-log"} {
 		c, w := newUsageRequestContext(executionDetailsPath)
 		c.Request.Header.Set("X-CPA-Usage-Session", encodeUsageSession(id))
-		h.GetUsageDetails(c)
+		h.UsageReports().GetUsageDetails(c)
 		var page usage.DetailPage
 		decodeUsageResponse(t, w, &page)
 		if id == masked || id == maxID {
@@ -128,21 +128,21 @@ func TestUsageDetailsSessionValidation(t *testing.T) {
 		for _, value := range values {
 			c.Request.Header.Add("X-CPA-Usage-Session", value)
 		}
-		h.GetUsageDetails(c)
+		h.UsageReports().GetUsageDetails(c)
 		if w.Code != http.StatusBadRequest || w.Body.String() != `{"error":"invalid usage session filter"}` {
 			t.Fatalf("malformed session header: unexpected status or error payload (status %d)", w.Code)
 		}
 	}
 	for _, query := range []string{"?session_id=", "?execution_filter=%ZZ", "?execution_filter=issues;extra", "?execution_filter=invalid", "?execution_filter=all&execution_filter=issues"} {
 		c, w := newUsageRequestContext(executionDetailsPath + query)
-		h.GetUsageDetails(c)
+		h.UsageReports().GetUsageDetails(c)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("invalid query accepted: %s", query)
 		}
 	}
 	c, w := newUsageRequestContext("/v0/management/usage/summary")
 	c.Request.Header.Set("X-CPA-Usage-Session", "%%%")
-	h.GetUsageSummary(c)
+	h.UsageReports().GetUsageSummary(c)
 	if w.Code != http.StatusOK {
 		t.Fatal("session filter applied to another endpoint")
 	}
@@ -157,7 +157,7 @@ func TestUsageDetailsPreserveOversizedImportedID(t *testing.T) {
 	original.Record(t.Context(), core.Record{CorrelationIDs: core.CorrelationIDs{SessionID: id}, RequestID: "test-import"})
 	stats.MergeSnapshot(original.Snapshot())
 	c, w := newUsageRequestContext(executionDetailsPath)
-	h.GetUsageDetails(c)
+	h.UsageReports().GetUsageDetails(c)
 	var page usage.DetailPage
 	decodeUsageResponse(t, w, &page)
 	if len(page.Items) != 1 || page.Items[0].SessionID != id {
@@ -165,7 +165,7 @@ func TestUsageDetailsPreserveOversizedImportedID(t *testing.T) {
 	}
 	c, w = newUsageRequestContext(executionDetailsPath)
 	c.Request.Header.Set(usageSessionHeader, encodeUsageSession(id))
-	h.GetUsageDetails(c)
+	h.UsageReports().GetUsageDetails(c)
 	if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), id) {
 		t.Fatalf("invalid historical filter status %d", w.Code)
 	}
@@ -177,7 +177,7 @@ func TestUsageDetailsExecutionEmptyCapabilities(t *testing.T) {
 		h.SetUsageStatistics(stats)
 		for _, filter := range []string{"all", "persistent", "updates", "changed", "retried", "issues", "switched", "unreported", "compatibility", "echoed"} {
 			c, w := newUsageRequestContext(executionDetailsPath + "?execution_filter=" + filter)
-			h.GetUsageDetails(c)
+			h.UsageReports().GetUsageDetails(c)
 			var page struct {
 				Supported bool              `json:"execution_filters_supported"`
 				Items     []json.RawMessage `json:"items"`
@@ -215,7 +215,7 @@ func TestUsageDetailsExecutionJSONAndImportExport(t *testing.T) {
 		Detail: core.Detail{TotalTokens: 4},
 	})
 	c, w := newUsageRequestContext("/v0/management/usage/export")
-	h.ExportUsageStatistics(c)
+	h.UsageReports().ExportUsageStatistics(c)
 	if w.Code != http.StatusOK {
 		t.Fatal("export failed")
 	}
@@ -228,7 +228,7 @@ func TestUsageDetailsExecutionJSONAndImportExport(t *testing.T) {
 		t.Fatalf("unexpected import totals: %+v", meta)
 	}
 	c, w = newUsageRequestContext(executionDetailsPath + "?execution_filter=persistent")
-	h.GetUsageDetails(c)
+	h.UsageReports().GetUsageDetails(c)
 	var page struct {
 		Items, Details []map[string]any
 	}
@@ -318,7 +318,7 @@ func TestAttemptNamesAreResolvedOnDemand(t *testing.T) {
 	}
 	store.Record(t.Context(), core.Record{RequestID: "trace", Model: "m", Execution: core.ExecutionInfo{Attempts: 2}, AttemptDetails: history})
 	c, w := newUsageRequestContext(executionDetailsPath)
-	h.GetUsageDetails(c)
+	h.UsageReports().GetUsageDetails(c)
 	var page usage.DetailPage
 	decodeUsageResponse(t, w, &page)
 	if len(page.AttemptAuthLabels) != 1 || page.AttemptAuthLabels[index] != "Studio A" || len(page.Items) != 1 || page.Items[0].AttemptDetails.Len() != 2 {
@@ -333,7 +333,7 @@ func TestAttemptNamesAreResolvedOnDemand(t *testing.T) {
 	}
 	store.Record(t.Context(), core.Record{RequestID: "ordinary", Model: "m", Execution: core.ExecutionInfo{Attempts: 1}})
 	c, w = newUsageRequestContext(executionDetailsPath + "?limit=1")
-	h.GetUsageDetails(c)
+	h.UsageReports().GetUsageDetails(c)
 	if bytes.Contains(w.Body.Bytes(), []byte("attempt_details")) || bytes.Contains(w.Body.Bytes(), []byte("attempt_auth_labels")) {
 		t.Fatal("ordinary request gained a retry trace")
 	}

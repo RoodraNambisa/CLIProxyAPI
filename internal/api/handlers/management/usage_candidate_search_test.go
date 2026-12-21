@@ -23,9 +23,9 @@ func TestUsageCandidateSearchApplied(t *testing.T) {
 		name, target, rows string
 		handle             func(*gin.Context)
 	}{
-		{"auth", "/usage/auths?paged=true", "auths", h.GetUsageAuthSummaries},
-		{"caller", "/usage/facets?kind=caller", "items", h.GetUsageFacets},
-		{"source", "/usage/facets?kind=source", "items", h.GetUsageFacets},
+		{"auth", "/usage/auths?paged=true", "auths", h.UsageReports().GetUsageAuthSummaries},
+		{"caller", "/usage/facets?kind=caller", "items", h.UsageReports().GetUsageFacets},
+		{"source", "/usage/facets?kind=source", "items", h.UsageReports().GetUsageFacets},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			check := func(target, term string, status, count int, applied bool) {

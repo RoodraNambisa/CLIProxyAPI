@@ -42,7 +42,7 @@ func TestUsageSearchExactHeader(t *testing.T) {
 			for _, v := range tc.headers {
 				c.Request.Header.Add(usageRequestIDHeader, v)
 			}
-			h.GetUsageDetails(c)
+			h.UsageReports().GetUsageDetails(c)
 			if tc.want < 0 {
 				if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), encoded) {
 					t.Fatal("invalid ID did not fail closed")

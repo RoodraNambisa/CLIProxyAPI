@@ -28,7 +28,7 @@ func TestUsageIdentityRedactorInputs(t *testing.T) {
 		})
 	}
 	h.usage.stats.SetMemoryRetention(3, 0)
-	r, err := h.usageIdentityRedactor(t.Context(), h.usage.stats)
+	r, err := h.usageReport().usageIdentityRedactor(t.Context(), h.usage.stats)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,12 +41,12 @@ func TestUsageIdentityRedactorInputs(t *testing.T) {
 		t.Fatal("safe metadata was withheld")
 	}
 	h.settings.published.Store(&config.Config{SDKConfig: config.SDKConfig{APIKeys: []string{route}}})
-	if next, err := h.usageIdentityRedactor(t.Context(), nil); err != nil || !next.contains("prefix "+route) {
+	if next, err := h.usageReport().usageIdentityRedactor(t.Context(), nil); err != nil || !next.contains("prefix "+route) {
 		t.Fatal("configured route-like key was not protected")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := h.usageIdentityRedactor(ctx, h.usage.stats); !errors.Is(err, context.Canceled) {
+	if _, err := h.usageReport().usageIdentityRedactor(ctx, h.usage.stats); !errors.Is(err, context.Canceled) {
 		t.Fatal("caller matcher ignored cancellation")
 	}
 }
@@ -70,7 +70,7 @@ func TestUsageIdentityRedactionAcrossCatalogAndRetries(t *testing.T) {
 		t.Helper()
 		c, w := newUsageRequestContext("/usage/auths?paged=true")
 		c.Request.Header.Set(usageSearchHeader, detailSearchHeader("private-garden"))
-		h.GetUsageAuthSummaries(c)
+		h.UsageReports().GetUsageAuthSummaries(c)
 		var page struct{ Total int }
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || page.Total != want ||
 			want == 0 && strings.Contains(w.Body.String(), key) {
@@ -90,11 +90,11 @@ func TestUsageIdentityRedactionAcrossCatalogAndRetries(t *testing.T) {
 		name, target string
 		handle       func(*gin.Context)
 	}{
-		{"list", "/usage/auths", h.GetUsageAuthSummaries},
-		{"indexes", "/usage/auths?auth_index=" + a.Index, h.GetUsageAuthSummaries},
-		{"one", "/usage/auths/" + a.Index, h.GetUsageAuthSummary},
-		{"models", "/usage/auths/" + a.Index + "/models", h.GetUsageAuthModelSummaries},
-		{"retry", "/usage/details", h.GetUsageDetails},
+		{"list", "/usage/auths", h.UsageReports().GetUsageAuthSummaries},
+		{"indexes", "/usage/auths?auth_index=" + a.Index, h.UsageReports().GetUsageAuthSummaries},
+		{"one", "/usage/auths/" + a.Index, h.UsageReports().GetUsageAuthSummary},
+		{"models", "/usage/auths/" + a.Index + "/models", h.UsageReports().GetUsageAuthModelSummaries},
+		{"retry", "/usage/details", h.UsageReports().GetUsageDetails},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, w := newUsageRequestContext(tc.target)
@@ -132,7 +132,7 @@ func TestUsageIdentityRedactionOnOrdinaryDetails(t *testing.T) {
 	})
 	h.usage.stats.Record(t.Context(), coreusage.Record{APIKey: key, Model: "upstream-model", Source: upstream, AuthIndex: a.Index})
 	c, w := newUsageRequestContext("/usage/details")
-	h.GetUsageDetails(c)
+	h.UsageReports().GetUsageDetails(c)
 	var page searchDetailPage
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Items) != 4 ||
 		strings.Contains(w.Body.String(), key) || strings.Contains(w.Body.String(), routeKey) || strings.Contains(w.Body.String(), upstream) {
