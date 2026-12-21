@@ -5,6 +5,23 @@ import (
 	"time"
 )
 
+func TestClientModelAvailabilityRechecksEmptySnapshot(t *testing.T) {
+	r := newTestModelRegistry()
+	var view ClientModelAvailability
+	r.SetClientModelAvailability(func() ClientModelAvailability { return view })
+	if !r.ClientModelAvailable("a", "m") {
+		t.Fatal("ungated route was unavailable")
+	}
+	view = ClientModelAvailability{"a": {"m": {}}}
+	if r.ClientModelAvailable("a", "m") || !r.ClientModelAvailable("b", "m") {
+		t.Fatal("new gate was missed or applied to another client")
+	}
+	view = nil
+	if !r.ClientModelAvailable("a", "m") {
+		t.Fatal("stale gate was retained after removal")
+	}
+}
+
 func TestTemporaryModelAvailabilityPreservesAcquisitionCatalog(t *testing.T) {
 	r := newTestModelRegistry()
 	r.RegisterClient("a", "codex", []*ModelInfo{{ID: "shared"}, {ID: "only-a"}})

@@ -34,7 +34,10 @@ func (r *ModelRegistry) availabilityLocked() ClientModelAvailability {
 func (r *ModelRegistry) ClientModelAvailable(clientID, modelID string) bool {
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
-	return r.availabilityLocked().Available(clientID, modelID, time.Now())
+	// An ungated route has no deadline to evaluate. Keep the reader live
+	// for each candidate so a newly published gate takes effect immediately.
+	availability := r.availabilityLocked()
+	return len(availability) == 0 || availability.Available(clientID, modelID, time.Now())
 }
 
 // RoutingAvailability returns the immutable published gate snapshot. Callers
