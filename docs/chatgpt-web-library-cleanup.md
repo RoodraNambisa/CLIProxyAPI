@@ -94,11 +94,3 @@ Progress includes credential name, stage, counts, capacity snapshots and safe
 error categories. It excludes file inventories, file content, account tokens,
 cookies and signed URLs. All upstream errors remain isolated from business
 request retry, cooling and usage accounting.
-
-## Reference uploads
-
-CPA requests temporary processing for reference images. The upload is ready
-when processing completes. A compatibility fallback can confirm the same
-file on older servers. It does not upload the file again or submit another
-image request. See [upload confirmation](../reverse-records/请求链路.md#上传确认)
-for the completion event and error handling.

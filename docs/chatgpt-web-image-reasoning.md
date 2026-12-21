@@ -36,11 +36,6 @@ Hot reload affects new logical requests only. Normal chat, image input without
 generation, Codex, polling, downloads, and existing moderation classification are
 unchanged.
 
-Image prepare and submit both include the website's explicit `picture_v2`
-ecosystem mention and `manual_send` metadata. This represents the user's request
-to invoke Create Image, instead of relying on a system hint alone. User prompt
-content and image attachments are retained.
-
 ## Model availability
 
 Model availability can vary by account. For example, a catalog can offer a fixed
@@ -50,5 +45,4 @@ change the capabilities granted by the provider.
 
 CPA reads the catalog for the selected credential. The
 [request policy tests](../internal/runtime/executor/chatgpt_web_image_reasoning_test.go)
-cover unsupported settings, model selection and retries. See the
-[request guide](../reverse-records/请求链路.md) for upload and completion errors.
+cover unsupported settings, model selection and retries.
