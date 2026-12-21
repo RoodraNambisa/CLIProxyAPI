@@ -8,10 +8,10 @@ package claude
 import (
 	"strings"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/gemini/common"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/translator"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -41,6 +41,11 @@ func ConvertClaudeRequestToGeminiWithCompat(modelName string, inputRawJSON []byt
 }
 
 func convertClaudeRequestToGemini(modelName string, inputRawJSON []byte, _ bool, preserveThinking bool) []byte {
+	return translateRequest(modelName, inputRawJSON, false, translator.RequestOptions{PreserveThinking: preserveThinking})
+}
+
+func translateRequest(modelName string, inputRawJSON []byte, stream bool, options translator.RequestOptions) []byte {
+	preserveThinking := options.PreserveThinking
 	rawJSON := inputRawJSON
 	// Build output Gemini request JSON
 	out := []byte(`{"contents":[]}`)
@@ -70,7 +75,7 @@ func convertClaudeRequestToGemini(modelName string, inputRawJSON []byte, _ bool,
 	}
 
 	out = applyClaudeTools(out, rawJSON)
-	out = applyClaudeGeneration(out, rawJSON, modelName)
+	out = applyClaudeGeneration(out, rawJSON, modelName, options)
 	out = common.AttachDefaultSafetySettings(out, "safetySettings")
 	return translatorcommon.SetRawArrayItems(out, "contents", claudeGeminiHistory(gjson.GetBytes(rawJSON, "messages"), preserveThinking))
 }
@@ -255,7 +260,7 @@ func applyClaudeTools(out, rawJSON []byte) []byte {
 	return out
 }
 
-func applyClaudeGeneration(out, rawJSON []byte, modelName string) []byte {
+func applyClaudeGeneration(out, rawJSON []byte, modelName string, options translator.RequestOptions) []byte {
 	// Map Anthropic thinking -> Gemini thinking config when enabled
 	// Translator only does format conversion, ApplyThinking handles model capability validation.
 	if t := gjson.GetBytes(rawJSON, "thinking"); t.Exists() && t.IsObject() {
@@ -278,7 +283,7 @@ func applyClaudeGeneration(out, rawJSON []byte, modelName string) []byte {
 				out, _ = sjson.SetBytes(out, "generationConfig.thinkingConfig.thinkingLevel", effort)
 			} else {
 				maxBudget := 0
-				if mi := registry.LookupModelInfo(modelName, "gemini"); mi != nil && mi.Thinking != nil {
+				if mi := options.Model(modelName, "gemini"); mi != nil && mi.Thinking != nil {
 					maxBudget = mi.Thinking.Max
 				}
 				if maxBudget > 0 {

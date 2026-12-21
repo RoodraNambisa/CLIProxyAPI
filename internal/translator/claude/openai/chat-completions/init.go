@@ -7,10 +7,10 @@ import (
 )
 
 func init() {
-	translator.Register(
+	translator.RegisterWithOptions(
 		OpenAI,
 		Claude,
-		ConvertOpenAIRequestToClaude,
+		translateRequest,
 		interfaces.TranslateResponse{
 			Stream:    ConvertClaudeResponseToOpenAI,
 			NonStream: ConvertClaudeResponseToOpenAINonStream,

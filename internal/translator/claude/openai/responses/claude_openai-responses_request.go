@@ -7,9 +7,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/translator"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -37,6 +37,11 @@ func ConvertOpenAIResponsesRequestToClaudeWithCompat(modelName string, inputRawJ
 }
 
 func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte, stream, isCompat bool) []byte {
+	return translateRequest(modelName, inputRawJSON, stream, translator.RequestOptions{PreserveThinking: isCompat})
+}
+
+func translateRequest(modelName string, inputRawJSON []byte, stream bool, options translator.RequestOptions) []byte {
+	isCompat := options.PreserveThinking
 	rawJSON := common.BridgeResponsesToolSearch(inputRawJSON)
 
 	userID := claudeTranslationIdentity()
@@ -46,7 +51,7 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 
 	root := gjson.ParseBytes(rawJSON)
 
-	out = setResponsesThinking(out, root, modelName)
+	out = setResponsesThinking(out, root, modelName, options)
 
 	// Model
 	out, _ = sjson.SetBytes(out, "model", modelName)
@@ -69,12 +74,12 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 	return out
 }
 
-func setResponsesThinking(out []byte, root gjson.Result, modelName string) []byte {
+func setResponsesThinking(out []byte, root gjson.Result, modelName string, options translator.RequestOptions) []byte {
 	// Convert OpenAI Responses reasoning.effort to Claude thinking config.
 	if v := root.Get("reasoning.effort"); v.Exists() {
 		effort := strings.ToLower(strings.TrimSpace(v.String()))
 		if effort != "" {
-			mi := registry.LookupModelInfo(modelName, "claude")
+			mi := options.Model(modelName, "claude")
 			supportsAdaptive := mi != nil && mi.Thinking != nil && len(mi.Thinking.Levels) > 0
 			supportsMax := supportsAdaptive && thinking.HasLevel(mi.Thinking.Levels, string(thinking.LevelMax))
 

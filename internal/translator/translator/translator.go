@@ -25,6 +25,15 @@ func Register(from, to string, request interfaces.TranslateRequestFunc, response
 	registry.Register(sdktranslator.FromString(from), sdktranslator.FromString(to), request, response)
 }
 
+// RequestOptions carries the selected model into built-in transforms.
+type RequestOptions = sdktranslator.RequestOptions
+
+// RegisterWithOptions installs a model-aware transform without changing the
+// signatures used by legacy integrations.
+func RegisterWithOptions(from, to string, request sdktranslator.RequestTransformWithOptions, response interfaces.TranslateResponse) {
+	registry.RegisterWithOptions(sdktranslator.FromString(from), sdktranslator.FromString(to), request, response)
+}
+
 // Request translates a request from one API format to another.
 //
 // Parameters:

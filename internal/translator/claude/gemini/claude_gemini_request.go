@@ -12,9 +12,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/translator"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -41,6 +41,10 @@ var claudeTranslationIdentity = sync.OnceValue(common.NewClaudeTranslationIdenti
 // Returns:
 //   - []byte: The transformed request data in Claude Code API format
 func ConvertGeminiRequestToClaude(modelName string, inputRawJSON []byte, stream bool) []byte {
+	return translateRequest(modelName, inputRawJSON, stream, translator.RequestOptions{})
+}
+
+func translateRequest(modelName string, inputRawJSON []byte, stream bool, options translator.RequestOptions) []byte {
 	rawJSON := inputRawJSON
 
 	userID := claudeTranslationIdentity()
@@ -56,7 +60,7 @@ func ConvertGeminiRequestToClaude(modelName string, inputRawJSON []byte, stream 
 		out, _ = sjson.SetBytes(out, "service_tier", serviceTier.String())
 	}
 
-	out = setGeminiGenerationConfig(out, root, modelName)
+	out = setGeminiGenerationConfig(out, root, modelName, options)
 
 	out = setGeminiMessages(out, root)
 
@@ -77,7 +81,7 @@ func ConvertGeminiRequestToClaude(modelName string, inputRawJSON []byte, stream 
 	return out
 }
 
-func setGeminiGenerationConfig(out []byte, root gjson.Result, modelName string) []byte {
+func setGeminiGenerationConfig(out []byte, root gjson.Result, modelName string, options translator.RequestOptions) []byte {
 	// Generation config extraction from Gemini format
 	if genConfig := root.Get("generationConfig"); genConfig.Exists() {
 		// Max output tokens configuration
@@ -102,7 +106,7 @@ func setGeminiGenerationConfig(out []byte, root gjson.Result, modelName string) 
 		// Include thoughts configuration for reasoning process visibility
 		// Translator only does format conversion, ApplyThinking handles model capability validation.
 		if thinkingConfig := genConfig.Get("thinkingConfig"); thinkingConfig.Exists() && thinkingConfig.IsObject() {
-			mi := registry.LookupModelInfo(modelName, "claude")
+			mi := options.Model(modelName, "claude")
 			supportsAdaptive := mi != nil && mi.Thinking != nil && len(mi.Thinking.Levels) > 0
 			supportsMax := supportsAdaptive && thinking.HasLevel(mi.Thinking.Levels, string(thinking.LevelMax))
 

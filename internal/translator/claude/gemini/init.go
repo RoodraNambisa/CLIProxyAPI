@@ -7,10 +7,10 @@ import (
 )
 
 func init() {
-	translator.Register(
+	translator.RegisterWithOptions(
 		Gemini,
 		Claude,
-		ConvertGeminiRequestToClaude,
+		translateRequest,
 		interfaces.TranslateResponse{
 			Stream:     ConvertClaudeResponseToGemini,
 			NonStream:  ConvertClaudeResponseToGeminiNonStream,

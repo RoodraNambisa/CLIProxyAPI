@@ -8,10 +8,10 @@ import (
 )
 
 func init() {
-	translator.Register(
+	translator.RegisterWithOptions(
 		OpenaiResponse,
 		Claude,
-		ConvertOpenAIResponsesRequestToClaude,
+		translateRequest,
 		common.WithResponsesToolSearch(interfaces.TranslateResponse{
 			Stream:    ConvertClaudeResponseToOpenAIResponses,
 			NonStream: ConvertClaudeResponseToOpenAIResponsesNonStream,

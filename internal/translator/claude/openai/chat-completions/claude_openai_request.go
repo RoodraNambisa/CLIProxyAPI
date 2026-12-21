@@ -12,9 +12,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/translator"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -49,6 +49,11 @@ func ConvertOpenAIRequestToClaudeWithCompat(modelName string, inputRawJSON []byt
 }
 
 func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream, preserveThinking bool) []byte {
+	return translateRequest(modelName, inputRawJSON, stream, translator.RequestOptions{PreserveThinking: preserveThinking})
+}
+
+func translateRequest(modelName string, inputRawJSON []byte, stream bool, options translator.RequestOptions) []byte {
+	preserveThinking := options.PreserveThinking
 	rawJSON := inputRawJSON
 
 	userID := claudeTranslationIdentity()
@@ -58,7 +63,7 @@ func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream,
 
 	root := gjson.ParseBytes(rawJSON)
 
-	out = applyChatReasoningEffort(out, root, modelName)
+	out = applyChatReasoningEffort(out, root, modelName, options)
 	// Model mapping to specify which Claude Code model to use
 	out, _ = sjson.SetBytes(out, "model", modelName)
 
@@ -98,12 +103,12 @@ func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream,
 	return applyChatMessages(out, root.Get("messages"), preserveThinking)
 }
 
-func applyChatReasoningEffort(out []byte, root gjson.Result, modelName string) []byte {
+func applyChatReasoningEffort(out []byte, root gjson.Result, modelName string, options translator.RequestOptions) []byte {
 	// Convert OpenAI reasoning_effort to Claude thinking config.
 	if v := root.Get("reasoning_effort"); v.Exists() {
 		effort := strings.ToLower(strings.TrimSpace(v.String()))
 		if effort != "" {
-			mi := registry.LookupModelInfo(modelName, "claude")
+			mi := options.Model(modelName, "claude")
 			supportsAdaptive := mi != nil && mi.Thinking != nil && len(mi.Thinking.Levels) > 0
 			supportsMax := supportsAdaptive && thinking.HasLevel(mi.Thinking.Levels, string(thinking.LevelMax))
 

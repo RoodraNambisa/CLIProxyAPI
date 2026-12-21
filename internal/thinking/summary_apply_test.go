@@ -71,7 +71,7 @@ func TestSummaryApplicationClaudeUsesExactCapabilitiesAndOutputBudget(t *testing
 				capability.Levels = append([]string(nil), info.Thinking.Levels...)
 				before.Thinking = &capability
 			}
-			out := applySummaryConfigForModel([]byte(tc.body), "claude", "claude-opus-5", info, SummaryConfig{Mode: tc.mode})
+			out := ApplySummaryConfigWithModelInfo([]byte(tc.body), "claude", "claude-opus-5", info, SummaryConfig{Mode: tc.mode})
 			if gjson.GetBytes(out, "thinking.type").String() != tc.wantType || gjson.GetBytes(out, "thinking.budget_tokens").Int() != tc.budget {
 				t.Fatalf("unexpected thinking mode: %s", out)
 			}

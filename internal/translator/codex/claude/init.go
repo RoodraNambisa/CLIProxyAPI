@@ -7,10 +7,12 @@ import (
 )
 
 func init() {
-	translator.Register(
+	translator.RegisterWithOptions(
 		Claude,
 		Codex,
-		ConvertClaudeRequestToCodex,
+		func(model string, body []byte, stream bool, options translator.RequestOptions) []byte {
+			return convertClaudeRequestToCodex(model, body, stream, options.PreserveThinking)
+		},
 		interfaces.TranslateResponse{
 			Stream:     ConvertCodexResponseToClaude,
 			NonStream:  ConvertCodexResponseToClaudeNonStream,
