@@ -404,7 +404,7 @@ func (h *Handler) resolveChatGPTWebAccountInfoTargets(names []string, manager *c
 	targets := make([]chatgptwebauth.AccountInfoRefreshTarget, 0, len(uniqueNames))
 	for _, name := range uniqueNames {
 		target := chatgptwebauth.AccountInfoRefreshTarget{Name: name}
-		auth := h.findManagedAuthWithManager(name, manager)
+		auth := h.credentialFiles().findManagedAuthWithManager(name, manager)
 		if auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
 			target.AuthID = auth.ID
 			target.AuthInstanceID = auth.RuntimeInstanceID()

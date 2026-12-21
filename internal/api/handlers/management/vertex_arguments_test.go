@@ -16,7 +16,7 @@ func TestVertexArgumentSettings(t *testing.T) {
 	if err != nil || !fields.hasFields() || validateBatchAuthFileFields(a, fields) != nil {
 		t.Fatalf("field rejected %v", err)
 	}
-	(&Handler{}).applyAuthFileFieldValues(a, fields)
+	(credentialFiles{}).applyAuthFileFieldValues(a, fields)
 	if a.Metadata["stream_function_call_arguments"] != true || validateBatchAuthFileFields(&auth.Auth{Provider: "claude"}, fields) == nil {
 		t.Fatal("bad service account scope")
 	}

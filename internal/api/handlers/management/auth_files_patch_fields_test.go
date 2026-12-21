@@ -33,7 +33,7 @@ func TestPatchAuthFileFieldsDependencyLockWaitHonorsCancellation(t *testing.T) {
 		t.Fatal(errRegister)
 	}
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: t.TempDir()}, manager)
-	unlockDependency, errLock := h.chatGPTWebDependencyMu.lock(t.Context())
+	unlockDependency, errLock := h.credentialResources().dependencies.lock(t.Context())
 	if errLock != nil {
 		t.Fatal(errLock)
 	}

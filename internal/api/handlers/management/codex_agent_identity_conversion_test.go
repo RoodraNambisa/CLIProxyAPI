@@ -211,7 +211,7 @@ func TestCodexAgentIdentityConversionAcceptsUnchangedNonCanonicalSource(t *testi
 	if task.Status != agentIdentityTaskCompleted || task.Succeeded != 1 {
 		t.Fatalf("task = %#v, want unchanged source to convert", task)
 	}
-	if _, ok := manager.GetByID(handler.authIDForPath(filepath.Join(handler.settings.draft.AuthDir, "source.json"))); !ok {
+	if _, ok := manager.GetByID(handler.credentialFiles().authIDForPath(filepath.Join(handler.settings.draft.AuthDir, "source.json"))); !ok {
 		t.Fatal("source OAuth credential was removed during conversion")
 	}
 	converted := findCodexAgentIdentityByName(t, manager, "source.json")

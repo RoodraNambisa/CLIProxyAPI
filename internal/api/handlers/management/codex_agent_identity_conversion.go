@@ -398,7 +398,7 @@ func (h *Handler) convertCodexAgentIdentity(ctx context.Context, taskID string, 
 	tasks := h.codexAgentIdentityTaskManager()
 	var source *coreauth.Auth
 	if input.name != "" {
-		source = h.findManagedFileAuthWithManager(input.name, manager)
+		source = h.credentialFiles().findManagedFileAuthWithManager(input.name, manager)
 		if source == nil {
 			return failedAgentIdentityResult(result, "source_not_found", "source credential does not exist")
 		}
@@ -717,11 +717,12 @@ func (h *Handler) persistCodexAgentIdentity(ctx context.Context, manager *coreau
 		return updated, false, errUpdate
 	}
 	fileName := agentIdentityCredentialFileName(credential)
-	path, _, errPath := h.resolveManagedAuthFilePath(fileName)
+	files := h.credentialFiles()
+	path, _, errPath := files.resolveManagedAuthFilePath(fileName)
 	if errPath != nil {
 		return nil, false, errPath
 	}
-	authID := h.authIDForPath(path)
+	authID := files.authIDForPath(path)
 	if authID == "" {
 		authID = fileName
 	}
@@ -812,7 +813,7 @@ func (h *Handler) verifyAgentIdentitySourceCurrent(manager *coreauth.Manager, ex
 	if expectedHash == "" {
 		return errAgentIdentitySourceChanged
 	}
-	data, _, _, errRead := h.readManagedAuthFile(expected.FileName)
+	data, _, _, errRead := h.credentialFiles().readManagedAuthFile(expected.FileName)
 	if errRead != nil || !coreauth.SourceHashMatchesBytes(expectedHash, data) {
 		return errAgentIdentitySourceChanged
 	}

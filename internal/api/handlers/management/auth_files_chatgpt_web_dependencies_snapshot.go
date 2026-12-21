@@ -11,7 +11,7 @@ import (
 )
 
 func (operation *authDependencyDeleteContext) dependencyGraph() (*coreauth.ChatGPTWebDependencyGraph, error) {
-	if operation == nil || operation.files.handler == nil || operation.root == nil {
+	if operation == nil || operation.files.resources == nil || operation.root == nil {
 		return nil, errors.New("managed auth root is unavailable")
 	}
 	if !operation.dependencyLoaded {
@@ -46,7 +46,7 @@ func (operation *authDependencyDeleteContext) dependencyGraph() (*coreauth.ChatG
 }
 
 func (operation *authDependencyDeleteContext) sourceByUID(uid string) (*coreauth.Auth, bool, error) {
-	if operation != nil && !operation.dependencyAuthoritative && operation.files.handler != nil && operation.files.owner.manager != nil {
+	if operation != nil && !operation.dependencyAuthoritative && operation.files.resources != nil && operation.files.owner.manager != nil {
 		source, ambiguous, complete := operation.files.owner.manager.ChatGPTWebSourceByCredentialUID(uid)
 		if complete {
 			return source, ambiguous, nil
@@ -61,7 +61,7 @@ func (operation *authDependencyDeleteContext) sourceByUID(uid string) (*coreauth
 }
 
 func (operation *authDependencyDeleteContext) dependentsForSource(source *coreauth.Auth) ([]*coreauth.Auth, bool, error) {
-	if operation != nil && !operation.dependencyAuthoritative && operation.files.handler != nil && operation.files.owner.manager != nil {
+	if operation != nil && !operation.dependencyAuthoritative && operation.files.resources != nil && operation.files.owner.manager != nil {
 		dependents, ambiguous, complete := operation.files.owner.manager.ChatGPTWebDependentsForSource(source)
 		if complete {
 			return dependents, ambiguous, nil
@@ -76,7 +76,7 @@ func (operation *authDependencyDeleteContext) dependentsForSource(source *coreau
 }
 
 func (operation *authDependencyDeleteContext) ensureAuthoritativeDependencySnapshot() error {
-	if operation == nil || operation.files.handler == nil || operation.root == nil {
+	if operation == nil || operation.files.resources == nil || operation.root == nil {
 		return errors.New("managed auth root is unavailable")
 	}
 	if !operation.dependencyLoaded || !operation.dependencyAuthoritative {
@@ -181,7 +181,7 @@ func (operation *authDependencyDeleteContext) addDependencyAuth(auth *coreauth.A
 		return
 	}
 	operation.dependencyByID[id] = auth
-	if name, managed := operation.files.handler.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, auth); managed {
+	if name, managed := operation.files.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, auth); managed {
 		operation.dependencyNameIDs[managedAuthNameKey(name)] = id
 	}
 }
@@ -258,7 +258,7 @@ func (operation *authDependencyDeleteContext) removeDependencyAuthByID(id string
 func (operation *authDependencyDeleteContext) retain(name string, source *coreauth.Auth, dependents []*coreauth.Auth) {
 	dependentNames := make([]string, 0, len(dependents))
 	for _, dependent := range dependents {
-		if dependentName, ok := operation.files.handler.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, dependent); ok {
+		if dependentName, ok := operation.files.managedAuthNameForAuthAtRoot(operation.root, operation.lexicalAuthDir, operation.authDir, dependent); ok {
 			dependentNames = append(dependentNames, dependentName)
 		} else if dependent != nil {
 			dependentNames = append(dependentNames, dependent.ID)

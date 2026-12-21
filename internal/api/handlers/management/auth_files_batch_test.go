@@ -23,7 +23,7 @@ func TestUploadAuthFileOperationLockWaitHonorsCancellation(t *testing.T) {
 	authDir := t.TempDir()
 	manager := coreauth.NewManager(nil, nil, nil)
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, manager)
-	root, _, resolvedAuthDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, _, resolvedAuthDir, errRoot := h.credentialFiles().openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		t.Fatal(errRoot)
 	}

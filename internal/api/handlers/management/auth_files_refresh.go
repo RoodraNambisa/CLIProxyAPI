@@ -77,7 +77,7 @@ func (h *Handler) RefreshAuthFiles(c *gin.Context) {
 				c.JSON(400, gin.H{"error": "invalid credential name"})
 				return
 			}
-			a := h.findManagedAuthWithManager(name, manager)
+			a := h.credentialFiles().findManagedAuthWithManager(name, manager)
 			if a == nil {
 				targets = append(targets, coreauth.OAuthRefreshTarget{Name: name})
 			} else if !seen[a.ID] {

@@ -30,7 +30,6 @@ func (h *Handler) DeleteAuthFile(c *gin.Context) {
 }
 
 func (op credentialOperation) deleteAuthFile(c *gin.Context) {
-	h := op.handler
 	ctx := c.Request.Context()
 	all := c.Query("all") == "true" || c.Query("all") == "1" || c.Query("all") == "*"
 	action, errAction := dependencyAction(c, all)
@@ -38,7 +37,7 @@ func (op credentialOperation) deleteAuthFile(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": errAction.Error()})
 		return
 	}
-	root, lexicalAuthDir, authDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, lexicalAuthDir, authDir, errRoot := op.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(errRoot, fs.ErrNotExist) {
@@ -174,8 +173,7 @@ func uniqueAuthFileNames(names []string) []string {
 }
 
 func (op credentialOperation) canonicalAuthFileNames(names []string) ([]string, error) {
-	h := op.handler
-	root, lexicalAuthDir, authDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, lexicalAuthDir, authDir, errRoot := op.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		return nil, errRoot
 	}
@@ -218,8 +216,8 @@ func (op credentialOperation) canonicalAuthFileNamesAtRoot(root *os.Root, lexica
 	return out, nil
 }
 
-func (h *Handler) managedAuthFileExists(name string) (bool, error) {
-	root, _, authDir, errRoot := h.openManagedAuthRootSnapshot()
+func (files credentialFiles) managedAuthFileExists(name string) (bool, error) {
+	root, _, authDir, errRoot := files.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		return false, errRoot
 	}
@@ -246,9 +244,8 @@ func managedAuthFileExistsAtRoot(root *os.Root, authDir, name string) (bool, err
 }
 
 func (op credentialOperation) deleteAuthFileByName(ctx context.Context, name string) (string, int, error) {
-	h := op.handler
 	name = strings.TrimSpace(name)
-	root, lexicalAuthDir, authDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, lexicalAuthDir, authDir, errRoot := op.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		if errors.Is(errRoot, fs.ErrNotExist) {
 			return "", http.StatusNotFound, errAuthFileNotFound
@@ -260,17 +257,15 @@ func (op credentialOperation) deleteAuthFileByName(ctx context.Context, name str
 }
 
 func (op credentialOperation) deleteAuthFileByNameAtRoot(ctx context.Context, root *os.Root, lexicalAuthDir, authDir, name string) (string, int, error) {
-	h := op.handler
 	deletedAuthsByID := make(map[string]*coreauth.Auth)
 	deletedName, status, errDelete := op.deleteAuthFileByNameAtRootExpected(ctx, root, lexicalAuthDir, authDir, name, nil, false, "", "", deletedAuthsByID)
 	if errDelete == nil {
-		h.notifyManagedAuthDeleted(context.WithoutCancel(ctx), deletedAuthsByID)
+		op.hooks.notifyManagedAuthDeleted(context.WithoutCancel(ctx), deletedAuthsByID)
 	}
 	return deletedName, status, errDelete
 }
 
 func (op credentialOperation) deleteAuthFileByNameAtRootExpected(ctx context.Context, root *os.Root, lexicalAuthDir, authDir, name string, targetAuth *coreauth.Auth, runtimeAuthResolved bool, expectedSourceHash, expectedSourceUID string, deletedAuthsByID map[string]*coreauth.Auth) (string, int, error) {
-	h := op.handler
 	targetPath, displayName, errResolve := resolveManagedAuthFilePathAtRoot(root, authDir, name)
 	if errResolve != nil {
 		return "", managedAuthPathErrorStatus(errResolve), errResolve
@@ -315,6 +310,9 @@ func (op credentialOperation) deleteAuthFileByNameAtRootExpected(ctx context.Con
 		}
 	}
 	defer unlockAuthMutation()
+	if !op.current() {
+		return displayName, http.StatusConflict, errCredentialOwnerChanged
+	}
 	unlockOperation, errOperationLock := lockManagedAuthFileOperationContext(lockedCtx, targetPath)
 	if errOperationLock != nil {
 		return displayName, http.StatusRequestTimeout, fmt.Errorf("lock auth deletion operation: %w", errOperationLock)
@@ -348,14 +346,17 @@ func (op credentialOperation) deleteAuthFileByNameAtRootExpected(ctx context.Con
 	}
 	storeID := targetID
 	if storeID == "" {
-		storeID = h.authIDForPath(targetPath)
+		storeID = op.authIDForPath(targetPath)
 	}
 	deleteStore := func(operationCtx context.Context) error {
 		owned, _ := op.owner.manager.CredentialStoreSnapshot()
-		return h.withTokenStore(owned, func(store coreauth.Store) error {
+		return op.tokens.use(owned, func(store coreauth.Store) error {
+			if !op.current() {
+				return errCredentialOwnerChanged
+			}
 			switch builtin := store.(type) {
 			case *sdkAuth.FileTokenStore:
-				return h.deleteLocalAuthFileDurably(operationCtx, builtin, root, authDir, filepath.FromSlash(displayName), expectedSourceHash)
+				return op.deleteLocalAuthFileDurably(operationCtx, builtin, root, authDir, filepath.FromSlash(displayName), expectedSourceHash)
 			case *internalstore.GitTokenStore:
 				if expectedSourceHash != "" {
 					return builtin.DeleteAuthFileAtRootIfSourceHashMatches(operationCtx, authDir, root, filepath.FromSlash(displayName), expectedSourceHash)
@@ -380,7 +381,7 @@ func (op credentialOperation) deleteAuthFileByNameAtRootExpected(ctx context.Con
 			if storeID == "" {
 				return coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeRolledBack, errors.New("managed auth store identifier is empty"))
 			}
-			return h.deleteCustomAuthFileDurably(operationCtx, conditionalStore, storeID, root, authDir, relativePath, targetPath, originalSnapshot, expectedSourceHash)
+			return op.deleteCustomAuthFileDurably(operationCtx, conditionalStore, storeID, root, authDir, relativePath, targetPath, originalSnapshot, expectedSourceHash)
 		})
 	}
 	var errDelete error
@@ -400,7 +401,7 @@ func (op credentialOperation) deleteAuthFileByNameAtRootExpected(ctx context.Con
 		if errors.Is(errDelete, errAuthFileNotFound) || errors.Is(errDelete, fs.ErrNotExist) {
 			return displayName, http.StatusNotFound, errAuthFileNotFound
 		}
-		if expectedSourceHash != "" && errors.Is(errDelete, authfileguard.ErrPersistGenerationStale) {
+		if errors.Is(errDelete, errCredentialOwnerChanged) || (expectedSourceHash != "" && errors.Is(errDelete, authfileguard.ErrPersistGenerationStale)) {
 			return displayName, http.StatusConflict, errDelete
 		}
 		return displayName, http.StatusInternalServerError, errDelete
@@ -447,8 +448,8 @@ func (op credentialOperation) deleteAuthFileByNameAtRootExpected(ctx context.Con
 	return displayName, http.StatusOK, nil
 }
 
-func (h *Handler) notifyManagedAuthDeleted(ctx context.Context, authsByID map[string]*coreauth.Auth) {
-	hook := h.credentialHooks().deleted
+func (callbacks credentialCallbacks) notifyManagedAuthDeleted(ctx context.Context, authsByID map[string]*coreauth.Auth) {
+	hook := callbacks.deleted
 	if hook == nil || len(authsByID) == 0 {
 		return
 	}
@@ -563,12 +564,12 @@ func joinManagedAuthRemovalUnlock(resultErr, errUnlock error) error {
 	return coreauth.NewDeleteOutcomeError(outcome, errors.Join(resultErr, fmt.Errorf("unlock auth file after store deletion: %w", errUnlock)))
 }
 
-func (h *Handler) deleteCustomAuthFileDurably(ctx context.Context, store coreauth.SourceConditionalDeleteStore, storeID string, root *os.Root, authDir, relativePath, targetPath string, original managedAuthFileSnapshot, expectedHash string) error {
+func (files credentialFiles) deleteCustomAuthFileDurably(ctx context.Context, store coreauth.SourceConditionalDeleteStore, storeID string, root *os.Root, authDir, relativePath, targetPath string, original managedAuthFileSnapshot, expectedHash string) error {
 	if expectedHash == "" {
 		expectedHash = coreauth.SourceHashFromBytes(original.data)
 	}
 	generation := authfileguard.NewDeleteGeneration(expectedHash)
-	if errPersist := watcher.PersistAuthDeleteQuarantine(h.settings.path, authDir, targetPath, generation); errPersist != nil {
+	if errPersist := watcher.PersistAuthDeleteQuarantine(files.configPath, authDir, targetPath, generation); errPersist != nil {
 		return coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeRolledBack, fmt.Errorf("persist custom store delete quarantine: %w", errPersist))
 	}
 
@@ -580,7 +581,7 @@ func (h *Handler) deleteCustomAuthFileDurably(ctx context.Context, store coreaut
 			return errDelete
 		}
 		if outcome == coreauth.DeleteOutcomeRolledBack {
-			if errClear := watcher.ClearAuthDeleteQuarantine(h.settings.path, authDir, targetPath, generation); errClear != nil {
+			if errClear := watcher.ClearAuthDeleteQuarantine(files.configPath, authDir, targetPath, generation); errClear != nil {
 				return coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeUncertain, errors.Join(errDelete, fmt.Errorf("clear rolled-back custom store delete quarantine: %w", errClear)))
 			}
 			return errDelete
@@ -594,13 +595,13 @@ func (h *Handler) deleteCustomAuthFileDurably(ctx context.Context, store coreaut
 		}
 		return coreauth.NewDeleteOutcomeError(outcome, errors.Join(errDelete, errRemove))
 	}
-	if errClear := watcher.ClearAuthDeleteQuarantine(h.settings.path, authDir, targetPath, generation); errClear != nil {
+	if errClear := watcher.ClearAuthDeleteQuarantine(files.configPath, authDir, targetPath, generation); errClear != nil {
 		return coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeCommitted, errors.Join(errDelete, fmt.Errorf("clear committed custom store delete quarantine: %w", errClear)))
 	}
 	return errDelete
 }
 
-func (h *Handler) deleteLocalAuthFileDurably(ctx context.Context, store *sdkAuth.FileTokenStore, root *os.Root, authDir, name, expectedSourceHash string) error {
+func (files credentialFiles) deleteLocalAuthFileDurably(ctx context.Context, store *sdkAuth.FileTokenStore, root *os.Root, authDir, name, expectedSourceHash string) error {
 	if store == nil {
 		return coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeRolledBack, errors.New("auth filestore is nil"))
 	}
@@ -612,7 +613,7 @@ func (h *Handler) deleteLocalAuthFileDurably(ctx context.Context, store *sdkAuth
 		}
 		generation := authfileguard.NewDeleteGeneration(coreauth.SourceHashFromBytes(data))
 		path := filepath.Join(authDir, name)
-		if errPersist := watcher.PersistAuthDeleteQuarantine(h.settings.path, authDir, path, generation); errPersist != nil {
+		if errPersist := watcher.PersistAuthDeleteQuarantine(files.configPath, authDir, path, generation); errPersist != nil {
 			return errPersist
 		}
 		preparedPath = path
@@ -622,7 +623,7 @@ func (h *Handler) deleteLocalAuthFileDurably(ctx context.Context, store *sdkAuth
 	if errDelete != nil || preparedPath == "" {
 		return errDelete
 	}
-	if errClear := watcher.ClearAuthDeleteQuarantine(h.settings.path, authDir, preparedPath, deleteGeneration); errClear != nil {
+	if errClear := watcher.ClearAuthDeleteQuarantine(files.configPath, authDir, preparedPath, deleteGeneration); errClear != nil {
 		return coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeCommitted, fmt.Errorf("clear local auth deletion quarantine: %w", errClear))
 	}
 	return nil

@@ -389,7 +389,7 @@ func TestDeleteStandaloneChatGPTWebRejectsConcurrentDependencyChange(t *testing.
 		t.Fatalf("convert standalone Web credential to linked: %v", errUpdate)
 	}
 
-	root, lexicalAuthDir, resolvedAuthDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, lexicalAuthDir, resolvedAuthDir, errRoot := h.credentialFiles().openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		t.Fatal(errRoot)
 	}
@@ -822,7 +822,7 @@ func TestListAuthFilesDiskFallbackIncludesDependencyFieldsWithoutSecrets(t *test
 	})
 	sourceName := "codex-source.json"
 	sourcePath := filepath.Join(authDir, sourceName)
-	sourceID := h.authIDForPath(sourcePath)
+	sourceID := h.credentialFiles().authIDForPath(sourcePath)
 	sourceData := map[string]any{
 		"type": "codex", "credential_uid": "uid-a", "deletion_state": coreauth.ChatGPTWebDeletionStateRetained,
 		"deletion_requested_at": "2026-07-19T00:00:00Z", "disabled": true, "refresh_token": "codex-secret",

@@ -274,7 +274,7 @@ func (h *Handler) executeChatGPTWebConversion(ctx context.Context, input chatGPT
 	if !allowed {
 		return canceledChatGPTWebConversionResult(input)
 	}
-	unlockDependency, errDependencyLock := h.chatGPTWebDependencyMu.lock(commitCtx)
+	unlockDependency, errDependencyLock := h.credentialResources().dependencies.lock(commitCtx)
 	if errDependencyLock != nil {
 		return canceledChatGPTWebConversionResult(input)
 	}

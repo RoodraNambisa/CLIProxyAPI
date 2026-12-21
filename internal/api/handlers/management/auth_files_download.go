@@ -33,8 +33,8 @@ type authFilesArchiveRequest struct {
 	Names []string `json:"names"`
 }
 
-func (h *Handler) readManagedAuthFile(name string) ([]byte, string, string, error) {
-	root, _, authDir, errRoot := h.openManagedAuthRootSnapshot()
+func (files credentialFiles) readManagedAuthFile(name string) ([]byte, string, string, error) {
+	root, _, authDir, errRoot := files.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		return nil, "", "", errRoot
 	}
@@ -165,8 +165,8 @@ func sameManagedAuthFileSnapshot(a, b managedAuthFileSnapshot) bool {
 	return a.info != nil && b.info != nil && os.SameFile(a.info, b.info) && bytes.Equal(a.data, b.data)
 }
 
-func (h *Handler) readDownloadAuthFile(name string) (*authDownloadFile, int, error) {
-	root, _, authDir, errRoot := h.openManagedAuthRootSnapshot()
+func (files credentialFiles) readDownloadAuthFile(name string) (*authDownloadFile, int, error) {
+	root, _, authDir, errRoot := files.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		if errors.Is(errRoot, fs.ErrNotExist) {
 			return nil, http.StatusNotFound, fmt.Errorf("file not found")
@@ -201,8 +201,8 @@ func validateExplicitManagedAuthFileAccess(name string, data []byte) error {
 	return errInvalidAuthFileName
 }
 
-func (h *Handler) listAllDownloadAuthFiles() ([]authDownloadFile, error) {
-	root, _, authDir, errRoot := h.openManagedAuthRootSnapshot()
+func (storage credentialFiles) listAllDownloadAuthFiles() ([]authDownloadFile, error) {
+	root, _, authDir, errRoot := storage.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		return nil, errRoot
 	}
@@ -225,8 +225,8 @@ func (h *Handler) listAllDownloadAuthFiles() ([]authDownloadFile, error) {
 	return files, nil
 }
 
-func (h *Handler) loadDownloadAuthFiles(names []string) ([]authDownloadFile, int, error) {
-	root, lexicalAuthDir, authDir, errRoot := h.openManagedAuthRootSnapshot()
+func (op credentialOperation) loadDownloadAuthFiles(names []string) ([]authDownloadFile, int, error) {
+	root, lexicalAuthDir, authDir, errRoot := op.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(errRoot, fs.ErrNotExist) {
@@ -236,7 +236,7 @@ func (h *Handler) loadDownloadAuthFiles(names []string) ([]authDownloadFile, int
 	}
 	defer closeManagedAuthRoot(root)
 	var errCanonical error
-	names, errCanonical = h.credentialOperation().canonicalAuthFileNamesAtRoot(root, lexicalAuthDir, authDir, names)
+	names, errCanonical = op.canonicalAuthFileNamesAtRoot(root, lexicalAuthDir, authDir, names)
 	if errCanonical != nil {
 		return nil, managedAuthPathErrorStatus(errCanonical), errCanonical
 	}
@@ -277,7 +277,7 @@ func buildAuthFilesArchive(files []authDownloadFile) ([]byte, error) {
 // Download single auth file by name
 func (h *Handler) DownloadAuthFile(c *gin.Context) {
 	name := strings.TrimSpace(c.Query("name"))
-	file, status, err := h.readDownloadAuthFile(name)
+	file, status, err := h.credentialFiles().readDownloadAuthFile(name)
 	if err != nil {
 		c.JSON(status, gin.H{"error": err.Error()})
 		return
@@ -307,7 +307,7 @@ func (h *Handler) DownloadAuthFilesArchive(c *gin.Context) {
 		err   error
 	)
 	if req.All {
-		files, err = h.listAllDownloadAuthFiles()
+		files, err = h.credentialFiles().listAllDownloadAuthFiles()
 		if err != nil {
 			status := http.StatusInternalServerError
 			if errors.Is(err, fs.ErrNotExist) {
@@ -318,7 +318,7 @@ func (h *Handler) DownloadAuthFilesArchive(c *gin.Context) {
 		}
 	} else {
 		var status int
-		files, status, err = h.loadDownloadAuthFiles(req.Names)
+		files, status, err = h.credentialOperation().loadDownloadAuthFiles(req.Names)
 		if err != nil {
 			c.JSON(status, gin.H{"error": err.Error()})
 			return

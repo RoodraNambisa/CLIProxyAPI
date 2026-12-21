@@ -31,7 +31,7 @@ func (h *Handler) refreshSingleCodexPlanType(ctx context.Context, manager *corea
 	auth = current
 	expected := current.Clone()
 	result.PlanTypeBefore = effectiveCodexPlanType(auth)
-	retired, errRetired := h.authBackedByRetiredGeminiCLIFile(auth)
+	retired, errRetired := h.credentialFiles().authBackedByRetiredGeminiCLIFile(auth)
 	if errRetired != nil {
 		result.Status = codexPlanTypeRefreshStatusFailed
 		result.Error = "unable to verify auth file"
@@ -246,7 +246,7 @@ func (h *Handler) persistCodexPlanTypeRefreshAuth(ctx context.Context, manager *
 	if h == nil || manager == nil || expected == nil || refreshed == nil {
 		return fmt.Errorf("core auth manager unavailable")
 	}
-	unlockDependency, errDependencyLock := h.chatGPTWebDependencyMu.lock(ctx)
+	unlockDependency, errDependencyLock := h.credentialResources().dependencies.lock(ctx)
 	if errDependencyLock != nil {
 		return errDependencyLock
 	}

@@ -140,7 +140,7 @@ func (h *Handler) CheckAuthFileProxy(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "credential manager unavailable"})
 		return
 	}
-	auth := h.findManagedAuthWithManager(body.Name, manager)
+	auth := h.credentialFiles().findManagedAuthWithManager(body.Name, manager)
 	if auth == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "credential not found"})
 		return

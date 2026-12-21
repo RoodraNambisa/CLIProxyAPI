@@ -37,17 +37,14 @@ type authDiskFile struct {
 	Info os.FileInfo
 }
 
-func (h *Handler) resolvedAuthDir() (string, error) {
-	_, resolved, err := h.authDirSnapshot()
+func (files credentialFiles) resolvedAuthDir() (string, error) {
+	_, resolved, err := files.authDirSnapshot()
 	return resolved, err
 }
 
-func (h *Handler) authDirSnapshot() (string, string, error) {
-	if h == nil {
-		return "", "", fmt.Errorf("handler not initialized")
-	}
+func (files credentialFiles) authDirSnapshot() (string, string, error) {
 	configuredAuthDir := ""
-	if cfg := h.currentConfig(); cfg != nil {
+	if cfg := files.config; cfg != nil {
 		configuredAuthDir = cfg.AuthDir
 	}
 	if strings.TrimSpace(configuredAuthDir) == "" {
@@ -74,13 +71,13 @@ func (h *Handler) authDirSnapshot() (string, string, error) {
 	return lexicalAuthDir, resolvedAuthDir, nil
 }
 
-func (h *Handler) openManagedAuthRoot() (*os.Root, string, error) {
-	root, _, authDir, errRoot := h.openManagedAuthRootSnapshot()
+func (files credentialFiles) openManagedAuthRoot() (*os.Root, string, error) {
+	root, _, authDir, errRoot := files.openManagedAuthRootSnapshot()
 	return root, authDir, errRoot
 }
 
-func (h *Handler) openManagedAuthRootSnapshot() (*os.Root, string, string, error) {
-	lexicalAuthDir, authDir, errAuthDir := h.authDirSnapshot()
+func (files credentialFiles) openManagedAuthRootSnapshot() (*os.Root, string, string, error) {
+	lexicalAuthDir, authDir, errAuthDir := files.authDirSnapshot()
 	if errAuthDir != nil {
 		return nil, "", "", errAuthDir
 	}
@@ -167,8 +164,8 @@ func hasWindowsVolumePathShape(name string) bool {
 	return first >= 'a' && first <= 'z' || first >= 'A' && first <= 'Z'
 }
 
-func (h *Handler) resolveManagedAuthFilePath(name string) (string, string, error) {
-	root, _, authDir, errRoot := h.openManagedAuthRootSnapshot()
+func (files credentialFiles) resolveManagedAuthFilePath(name string) (string, string, error) {
+	root, _, authDir, errRoot := files.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		return "", "", errRoot
 	}
@@ -258,12 +255,12 @@ func managedAuthPathErrorStatus(err error) int {
 	return http.StatusInternalServerError
 }
 
-func (h *Handler) managedAuthFileName(path string) (string, bool) {
+func (files credentialFiles) managedAuthFileName(path string) (string, bool) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return "", false
 	}
-	root, lexicalAuthDir, authDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, lexicalAuthDir, authDir, errRoot := files.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		return "", false
 	}
@@ -296,8 +293,8 @@ func managedAuthFileNameAtRoot(root *os.Root, lexicalAuthDir, authDir, path stri
 	return displayName, true
 }
 
-func (h *Handler) listAuthJSONDiskFiles() ([]authDiskFile, error) {
-	root, _, errRoot := h.openManagedAuthRoot()
+func (files credentialFiles) listAuthJSONDiskFiles() ([]authDiskFile, error) {
+	root, _, errRoot := files.openManagedAuthRoot()
 	if errRoot != nil {
 		if errors.Is(errRoot, fs.ErrNotExist) {
 			return nil, nil

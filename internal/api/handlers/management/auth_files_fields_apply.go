@@ -18,12 +18,11 @@ import (
 )
 
 func (op credentialOperation) updateAuthFileFields(ctx context.Context, auth *coreauth.Auth, values authFileFieldValues) (*coreauth.Auth, int, string) {
-	h := op.handler
 	owner := op.owner
 	if owner.manager == nil || values.routingOwner.manager != nil && owner != values.routingOwner {
 		return nil, 409, "credential manager changed"
 	}
-	unlockDependency, errDependencyLock := h.chatGPTWebDependencyMu.lock(ctx)
+	unlockDependency, errDependencyLock := op.resources.dependencies.lock(ctx)
 	if errDependencyLock != nil {
 		return nil, http.StatusRequestTimeout, fmt.Sprintf("failed to lock credential dependencies: %v", errDependencyLock)
 	}
@@ -37,7 +36,7 @@ func (op credentialOperation) updateAuthFileFields(ctx context.Context, auth *co
 		unlockAuth()
 		return nil, http.StatusNotFound, "auth file not found"
 	}
-	if values.routingRevision != "" && (owner.generation != h.routingBoard.generation.Load() || coreauth.RoutingRevision(current) != values.routingRevision || current.Index != auth.Index || current.Attributes["config_id"] != "") {
+	if values.routingRevision != "" && (!op.current() || coreauth.RoutingRevision(current) != values.routingRevision || current.Index != auth.Index || current.Attributes["config_id"] != "") {
 		unlockAuth()
 		return nil, http.StatusConflict, "credential routing changed"
 	}
@@ -62,7 +61,7 @@ func (op credentialOperation) updateAuthFileFields(ctx context.Context, auth *co
 		}
 	}
 	updatedCandidate := current.Clone()
-	h.applyAuthFileFieldValues(updatedCandidate, values)
+	op.applyAuthFileFieldValues(updatedCandidate, values)
 	updatedCandidate.UpdatedAt = time.Now()
 
 	var (
@@ -70,7 +69,7 @@ func (op credentialOperation) updateAuthFileFields(ctx context.Context, auth *co
 		currentMatch bool
 		errUpdate    error
 	)
-	if owner.generation != h.routingBoard.generation.Load() {
+	if !op.current() {
 		unlockAuth()
 		return nil, 409, "credential manager changed"
 	}
@@ -93,13 +92,13 @@ func (op credentialOperation) updateAuthFileFields(ctx context.Context, auth *co
 	if !currentMatch || updated == nil {
 		return nil, http.StatusConflict, "auth file changed while fields were being updated"
 	}
-	if hook := h.credentialHooks().statusChanged; hook != nil {
+	if hook := op.hooks.statusChanged; hook != nil {
 		hook(ctx, updated.Clone())
 	}
 	return updated, http.StatusOK, ""
 }
 
-func (h *Handler) applyAuthFileFieldValues(auth *coreauth.Auth, values authFileFieldValues) {
+func (files credentialFiles) applyAuthFileFieldValues(auth *coreauth.Auth, values authFileFieldValues) {
 	if auth.Metadata == nil {
 		auth.Metadata = make(map[string]any)
 	}
@@ -246,7 +245,7 @@ func (h *Handler) applyAuthFileFieldValues(auth *coreauth.Auth, values authFileF
 				authKind = "apikey"
 			}
 		}
-		if cfg := h.currentConfig(); cfg != nil {
+		if cfg := files.config; cfg != nil {
 			synthesizer.ApplyAuthExcludedModelsMeta(auth, cfg, models, authKind)
 		} else if len(models) > 0 {
 			auth.Attributes["excluded_models"] = strings.Join(models, ",")
@@ -399,21 +398,20 @@ func dedupeAuthFilePatchNames(names []string) []string {
 }
 
 func (op credentialOperation) resolveAuthFileFieldPatchTarget(name string) (*coreauth.Auth, int, string) {
-	h := op.handler
 	auth := op.findManagedAuth(name)
 	if auth != nil {
 		if coreauth.ChatGPTWebAuthRetainedForDependents(auth) {
 			return nil, http.StatusConflict, "credential is retained for Web dependents; restore it before editing"
 		}
 		if !isRuntimeOnlyAuth(auth) {
-			retired, errCheck := h.authBackedByRetiredGeminiCLIFile(auth)
+			retired, errCheck := op.authBackedByRetiredGeminiCLIFile(auth)
 			if errCheck != nil {
 				return nil, http.StatusServiceUnavailable, "unable to verify auth file"
 			}
 			if retired {
 				return nil, http.StatusGone, errGeminiCLIAuthGone.Error()
 			}
-			if backingName, managed := h.managedAuthBackingFileName(auth); managed && !isTopLevelManagedAuthName(backingName) {
+			if backingName, managed := op.managedAuthBackingFileName(auth); managed && !isTopLevelManagedAuthName(backingName) {
 				return nil, http.StatusBadRequest, errInvalidAuthFileName.Error()
 			}
 		}

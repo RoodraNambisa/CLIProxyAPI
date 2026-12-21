@@ -104,7 +104,7 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 	if ref, ok := cfgSource.APICredentialByID(input.Name); ok && ref.Management.RuntimeID != "" {
 		lookupName = ref.Management.RuntimeID
 	}
-	auth := h.findManagedAuthWithManager(lookupName, manager)
+	auth := h.credentialFiles().findManagedAuthWithManager(lookupName, manager)
 	if auth == nil {
 		c.JSON(404, gin.H{"error": "credential not found"})
 		return

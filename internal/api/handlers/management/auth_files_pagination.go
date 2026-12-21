@@ -553,7 +553,7 @@ func (h *Handler) authFileListRecordsFromSummaries(auths []*coreauth.Auth) ([]*a
 	records := make([]*authFileListRecord, 0, len(auths))
 	managedNames := make(map[string]struct{}, len(auths))
 
-	root, lexicalAuthDir, authDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, lexicalAuthDir, authDir, errRoot := h.credentialFiles().openManagedAuthRootSnapshot()
 	if errRoot == nil {
 		defer closeManagedAuthRoot(root)
 	}
@@ -598,7 +598,7 @@ func (h *Handler) authFileListRecordsFromSummaries(auths []*coreauth.Auth) ([]*a
 }
 
 func (h *Handler) retiredAuthFileListRecords(managedNames map[string]struct{}) []*authFileListRecord {
-	entries, errRetired := h.listRetiredGeminiCLIAuthFilesExcluding(managedNames)
+	entries, errRetired := h.credentialFiles().listRetiredGeminiCLIAuthFilesExcluding(managedNames)
 	if errRetired != nil {
 		return nil
 	}

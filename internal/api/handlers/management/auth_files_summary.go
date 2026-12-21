@@ -41,7 +41,7 @@ func (h *Handler) buildAuthFileEntryAtWithRuntime(auth *coreauth.Auth, now time.
 		return nil
 	}
 	name := strings.TrimSpace(auth.FileName)
-	managedName, managedPath := h.managedAuthFileName(path)
+	managedName, managedPath := h.credentialFiles().managedAuthFileName(path)
 	if managedPath {
 		name = managedName
 	}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -61,36 +62,34 @@ const managementResponseFieldsKey = "management_response_fields"
 
 // Handler aggregates config reference, persistence path and helpers.
 type Handler struct {
-	liveLogs               *logging.LiveLogBroker
-	hostOwnsCatalog        bool
-	tasks                  managementTasks
-	captures               requestcapture.Store
-	startupCommercialMode  *bool
-	serverIdentityOnce     sync.Once
-	serverIdentity         serverIdentity
-	routingBoard           routingBoardCache
-	sentinelSolver         *sentinelservice.Service
-	sentinelOnly           bool
-	settings               configurationStore
-	mu                     sync.Mutex
-	oauth                  oauthSessionStore
-	plans                  planRefreshController
-	access                 managementAccess
-	authManager            *coreauth.Manager
-	usage                  usageManagement
-	tokenStoreMu           sync.Mutex
-	tokenStore             coreauth.Store
-	logDir                 string
-	hooks                  credentialHookStore
-	proxyPoolManager       *proxypool.Manager
-	authProxyChecks        authFileProxyChecks
-	runtimeConfigApplier   func(context.Context, *config.Config) (config.RuntimeApplyResult, error)
-	libraryCleanupTasks    *libraryCleanupTaskManager
-	agentIdentityBaseURL   string
-	chatGPTWebDependencyMu managementContextMutex
-	lifetime               managementLifetime
-	cleanupStopOnce        sync.Once
-	authFilesPagination    authFilesPaginationCache
+	liveLogs              *logging.LiveLogBroker
+	hostOwnsCatalog       bool
+	tasks                 managementTasks
+	captures              requestcapture.Store
+	startupCommercialMode *bool
+	serverIdentityOnce    sync.Once
+	serverIdentity        serverIdentity
+	credentialState       atomic.Pointer[credentialResources]
+	sentinelSolver        *sentinelservice.Service
+	sentinelOnly          bool
+	settings              configurationStore
+	mu                    sync.Mutex
+	oauth                 oauthSessionStore
+	plans                 planRefreshController
+	access                managementAccess
+	authManager           *coreauth.Manager
+	usage                 usageManagement
+	tokenStore            coreauth.Store
+	logDir                string
+	hooks                 credentialHookStore
+	proxyPoolManager      *proxypool.Manager
+	authProxyChecks       authFileProxyChecks
+	runtimeConfigApplier  func(context.Context, *config.Config) (config.RuntimeApplyResult, error)
+	libraryCleanupTasks   *libraryCleanupTaskManager
+	agentIdentityBaseURL  string
+	lifetime              managementLifetime
+	cleanupStopOnce       sync.Once
+	authFilesPagination   authFilesPaginationCache
 }
 
 // ConfigMutationMiddleware serializes management writes that replace runtime
@@ -304,12 +303,8 @@ func (h *Handler) SetConfig(cfg *config.Config) error {
 		}
 	}
 	h.settings.mu.Lock()
-	previous := h.settings.draft
 	h.settings.draft = snapshot
 	h.publishCaptureAwareConfig(published)
-	if previous != nil && (snapshot == nil || previous.AuthDir != snapshot.AuthDir) {
-		h.oauth.cancelPending(false)
-	}
 	h.settings.mu.Unlock()
 	mutationTasks.updateWorkerLimit(workers)
 	return nil
@@ -335,7 +330,7 @@ func (h *Handler) SetAuthManager(manager *coreauth.Manager) {
 	if h.authManager != manager {
 		h.libraryCleanupTasks = nil
 		h.authManager = manager
-		h.routingBoard.reset()
+		h.credentialResources().routing.reset()
 		h.oauth.cancelPending(false)
 	}
 	h.mu.Unlock()

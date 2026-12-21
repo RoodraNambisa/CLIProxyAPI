@@ -23,6 +23,10 @@ func (h *Handler) CaptureStore() *requestcapture.Store { return &h.captures }
 // permission takes effect even if the management URL itself is being removed.
 func (h *Handler) publishCaptureAwareConfig(next *config.Config) {
 	old := h.settings.published.Swap(next)
+	if old != nil && (next == nil || old.AuthDir != next.AuthDir) {
+		h.credentialResources().routing.reset()
+		h.oauth.cancelPending(false)
+	}
 	if next == nil {
 		h.captures.Reset()
 		return

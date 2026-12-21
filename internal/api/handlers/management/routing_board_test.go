@@ -269,7 +269,7 @@ func boardWithAPIKeys(t *testing.T, cfg *config.Config) (*Handler, *gin.Engine, 
 	}
 
 	h := &Handler{settings: configurationStore{draft: cfg, path: path}, authManager: m}
-	t.Cleanup(h.routingBoard.close)
+	t.Cleanup(h.credentialResources().routing.close)
 	return h, newBoardRouter(h), path
 }
 
@@ -399,7 +399,7 @@ func TestRoutingBoardSkipsUncommittedPolicy(t *testing.T) {
 	if err = h.SetConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	defer h.routingBoard.close()
+	defer h.credentialResources().routing.close()
 	r := newBoardRouter(h)
 	r.PUT("/routing/per-auth-request-limit", h.PutRoutingPerAuthRequestLimit)
 	prior := readBoard(t, r, gin.H{"priority": 0})
@@ -510,7 +510,7 @@ func TestRoutingBoardCompareSharesGenerationAndSkipsCache(t *testing.T) {
 	if prev == nil || prev.First == nil || *prev.First != 3 || next.First == nil || *next.First != 6 || next.Snapshot != "" || prev.Snapshot != "" || prev.ConfigETag != next.ConfigETag || !next.AsOf.Equal(prev.AsOf) || prev.Keys == nil || prev.Providers == nil || prev.Models == nil {
 		t.Fatalf("incomplete comparison: %+v and %+v", prev, next)
 	}
-	if h.routingBoard.lookup(initial.Snapshot) == nil {
+	if h.credentialResources().routing.lookup(initial.Snapshot) == nil {
 		t.Fatal("review displaced draft snapshot")
 	}
 	for _, raw := range []gin.H{{"compare": true}, {"compare": true, "priority": 3, "draft": changes}, {"compare": true, "snapshot": initial.Snapshot, "priority": 3}} {

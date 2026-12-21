@@ -47,7 +47,7 @@ func (h *Handler) ChangeRoutingCredentials(c *gin.Context) {
 			return
 		}
 		if batch.Kind == "file" {
-			name, ok := h.managedAuthBackingFileName(target)
+			name, ok := h.credentialFiles().managedAuthBackingFileName(target)
 			if !ok || !isTopLevelManagedAuthName(name) || isRuntimeOnlyAuth(target) {
 				routingBoardError(c, 409, "read_only", "The selected credential is read-only.")
 				return
@@ -88,7 +88,7 @@ func (h *Handler) ChangeRoutingCredentials(c *gin.Context) {
 func (h *Handler) changeAPIChannelRoutes(c *gin.Context, changes []coreauth.RoutingChange, targets []*coreauth.Auth, owner routingOwner) {
 	h.settings.mu.Lock()
 	defer h.settings.mu.Unlock()
-	if h.routingBoard.generation.Load() != owner.generation {
+	if h.credentialResources().routing.generation.Load() != owner.generation {
 		routingBoardError(c, 409, "changed", "The credential manager changed.")
 		return
 	}

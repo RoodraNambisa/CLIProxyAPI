@@ -48,7 +48,7 @@ func (h *Handler) persistChatGPTWebLoginCredential(ctx context.Context, manager 
 }
 
 func (h *Handler) persistChatGPTWebCredential(ctx context.Context, manager *coreauth.Manager, fileName string, credential *chatgptwebauth.Credential, existing *coreauth.Auth, loginErr error, refreshAware bool) (*coreauth.Auth, error) {
-	unlockDependency, errDependencyLock := h.chatGPTWebDependencyMu.lock(ctx)
+	unlockDependency, errDependencyLock := h.credentialResources().dependencies.lock(ctx)
 	if errDependencyLock != nil {
 		return nil, errDependencyLock
 	}

@@ -19,7 +19,7 @@ func (h *Handler) GetAuthFileResponseModelRewrite(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "credential manager unavailable"})
 		return
 	}
-	auth := h.findManagedAuthWithManager(name, manager)
+	auth := h.credentialFiles().findManagedAuthWithManager(name, manager)
 	if auth == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "credential not found"})
 		return

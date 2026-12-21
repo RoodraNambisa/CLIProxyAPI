@@ -21,7 +21,6 @@ func (h *Handler) PutAuthFileContent(c *gin.Context) {
 }
 
 func (op credentialOperation) putAuthFileContent(c *gin.Context) {
-	h := op.handler
 	c.Header("Cache-Control", "no-store")
 	if op.owner.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
@@ -47,7 +46,7 @@ func (op credentialOperation) putAuthFileContent(c *gin.Context) {
 		c.JSON(status, gin.H{"error": message})
 		return
 	}
-	name, managed := h.managedAuthBackingFileName(auth)
+	name, managed := op.managedAuthBackingFileName(auth)
 	if !managed || !isTopLevelManagedAuthName(name) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "only managed credential files can be edited as JSON"})
 		return
@@ -57,7 +56,7 @@ func (op credentialOperation) putAuthFileContent(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	unlockDependency, errDependency := h.chatGPTWebDependencyMu.lock(ctx)
+	unlockDependency, errDependency := op.resources.dependencies.lock(ctx)
 	if errDependency != nil {
 		c.JSON(http.StatusRequestTimeout, gin.H{"error": "credential update canceled"})
 		return
@@ -74,7 +73,7 @@ func (op credentialOperation) putAuthFileContent(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "credential changed; reopen the editor and retry"})
 		return
 	}
-	file, status, errRead := h.readDownloadAuthFile(name)
+	file, status, errRead := op.readDownloadAuthFile(name)
 	if errRead != nil {
 		c.JSON(status, gin.H{"error": "unable to read credential file"})
 		return
@@ -95,9 +94,15 @@ func (op credentialOperation) putAuthFileContent(c *gin.Context) {
 	updated.Storage = nil
 	updated.UpdatedAt = time.Now()
 	if errProjection := coreauth.ApplyFileAuthProjection(updated, coreauth.FileAuthProjectionOptions{
-		Config: h.currentConfig(), Path: current.Attributes["path"], Now: updated.UpdatedAt,
+		Config: op.config, Path: current.Attributes["path"], Now: updated.UpdatedAt,
 	}); errProjection != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid credential metadata"})
+		return
+	}
+	if !op.current() {
+		unlockAuth()
+		unlockDependency()
+		c.JSON(http.StatusConflict, gin.H{"error": errCredentialOwnerChanged.Error()})
 		return
 	}
 	installed, matched, errUpdate := op.owner.manager.UpdateIfCurrentSourceHash(lockedCtx, current, updated)
@@ -118,7 +123,7 @@ func (op credentialOperation) putAuthFileContent(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "credential changed; reopen the editor and retry"})
 		return
 	}
-	if hook := h.credentialHooks().statusChanged; hook != nil {
+	if hook := op.hooks.statusChanged; hook != nil {
 		hook(ctx, installed.Clone())
 	}
 	c.JSON(http.StatusOK, gin.H{"status": "ok"})

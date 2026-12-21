@@ -44,7 +44,7 @@ func (h *Handler) saveChannelOAuthRecord(ctx context.Context, record *auth.Auth)
 	current := previous
 	// A file may already exist before the watcher has published it.
 	if (previous == nil || stableAccount && previous.Attributes[auth.SourceHashAttributeKey] == "") && h.configuredAuthDirSnapshot() != "" {
-		raw, _, _, err := h.readManagedAuthFile(record.ID)
+		raw, _, _, err := h.credentialFiles().readManagedAuthFile(record.ID)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", err
 		}

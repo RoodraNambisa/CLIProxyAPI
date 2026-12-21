@@ -25,13 +25,13 @@ func (h *Handler) GetAuthFileModels(c *gin.Context) {
 	manager := op.owner.manager
 
 	var authID string
-	auth := h.findManagedAuthWithManager(name, manager)
+	auth := op.findManagedAuthWithManager(name, manager)
 	if auth != nil {
 		authID = auth.ID
 	}
 
 	if authID == "" {
-		if exists, errPresence := h.managedAuthFileExists(name); errPresence != nil {
+		if exists, errPresence := op.managedAuthFileExists(name); errPresence != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": errPresence.Error()})
 			return
 		} else if exists {
@@ -58,7 +58,7 @@ func (h *Handler) GetAuthFileModels(c *gin.Context) {
 		}
 	}
 	var xaiProvenance map[string][]string
-	cfg := h.currentConfig()
+	cfg := op.config
 	if auth != nil && strings.EqualFold(auth.Provider, "xai") {
 		xaiProvenance = helps.XAIModelCatalogProvenance(auth, cfg)
 	}

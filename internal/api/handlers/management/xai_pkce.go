@@ -223,7 +223,7 @@ func (h *Handler) saveXAIAuthBundle(ctx context.Context, state string, authSvc *
 		},
 	}
 	manager := h.coreAuthRuntimeManager()
-	existing := h.findManagedAuthWithManager(fileName, manager)
+	existing := h.credentialFiles().findManagedAuthWithManager(fileName, manager)
 	replacesAccount := false
 	if existing != nil && !strings.EqualFold(existing.Provider, "xai") {
 		h.oauth.SetError(state, "Credential filename belongs to another provider")

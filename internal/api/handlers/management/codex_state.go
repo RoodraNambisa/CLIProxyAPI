@@ -12,7 +12,7 @@ import (
 )
 
 func (h *Handler) GetCodexState(c *gin.Context) {
-	a := h.findManagedAuthWithManager(c.Query("name"), h.coreAuthRuntimeManager())
+	a := h.credentialFiles().findManagedAuthWithManager(c.Query("name"), h.coreAuthRuntimeManager())
 	if a == nil {
 		c.JSON(404, gin.H{"error": "credential not found"})
 		return
@@ -45,7 +45,7 @@ func (h *Handler) CodexStateAction(c *gin.Context) {
 	if input.Strategy == "" {
 		input.Strategy = "state"
 	}
-	a := h.findManagedAuthWithManager(input.Name, h.coreAuthRuntimeManager())
+	a := h.credentialFiles().findManagedAuthWithManager(input.Name, h.coreAuthRuntimeManager())
 	if a == nil {
 		c.JSON(404, gin.H{"error": "credential not found"})
 		return

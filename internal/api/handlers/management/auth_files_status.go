@@ -20,7 +20,6 @@ func (h *Handler) PatchAuthFileStatus(c *gin.Context) {
 }
 
 func (op credentialOperation) patchAuthFileStatus(c *gin.Context) {
-	h := op.handler
 	if op.owner.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
@@ -56,7 +55,7 @@ func (op credentialOperation) patchAuthFileStatus(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "auth file not found"})
 		return
 	}
-	unlockDependency, errDependencyLock := h.chatGPTWebDependencyMu.lock(ctx)
+	unlockDependency, errDependencyLock := op.resources.dependencies.lock(ctx)
 	if errDependencyLock != nil {
 		c.JSON(http.StatusRequestTimeout, gin.H{"error": fmt.Sprintf("failed to lock credential dependencies: %v", errDependencyLock)})
 		return
@@ -125,6 +124,12 @@ func (op credentialOperation) patchAuthFileStatus(c *gin.Context) {
 	}
 	targetAuth.UpdatedAt = time.Now()
 
+	if !op.current() {
+		unlockAuth()
+		unlockDependency()
+		c.JSON(http.StatusConflict, gin.H{"error": errCredentialOwnerChanged.Error()})
+		return
+	}
 	updateCtx := coreauth.WithSkipStateCarryForward(lockedCtx)
 	var (
 		updated      *coreauth.Auth
@@ -154,7 +159,7 @@ func (op credentialOperation) patchAuthFileStatus(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "auth file changed while status was being updated"})
 		return
 	}
-	if hook := h.credentialHooks().statusChanged; hook != nil {
+	if hook := op.hooks.statusChanged; hook != nil {
 		hook(ctx, updated.Clone())
 	}
 
@@ -162,8 +167,7 @@ func (op credentialOperation) patchAuthFileStatus(c *gin.Context) {
 }
 
 func (op credentialOperation) disableAuth(ctx context.Context, id string) {
-	h := op.handler
-	if h == nil || op.owner.manager == nil {
+	if op.resources == nil || op.owner.manager == nil {
 		return
 	}
 	id = strings.TrimSpace(id)
@@ -180,7 +184,7 @@ func (op credentialOperation) disableAuth(ctx context.Context, id string) {
 		}
 		return
 	}
-	authID := h.authIDForPath(id)
+	authID := op.authIDForPath(id)
 	if authID == "" {
 		return
 	}

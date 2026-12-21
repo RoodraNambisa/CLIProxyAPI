@@ -38,8 +38,7 @@ func (h *Handler) ClearAllAuthCooldowns(c *gin.Context) {
 }
 
 func (op credentialOperation) clearAllAuthCooldowns(c *gin.Context) {
-	h := op.handler
-	if h == nil || op.owner.manager == nil {
+	if op.resources == nil || op.owner.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
@@ -50,7 +49,7 @@ func (op credentialOperation) clearAllAuthCooldowns(c *gin.Context) {
 	for start := 0; start < len(authIDs); start += cooldownAuthReadBatchSize {
 		end := min(start+cooldownAuthReadBatchSize, len(authIDs))
 		for _, auth := range op.owner.manager.GetByIDs(authIDs[start:end]) {
-			retired, errCheck := h.authBackedByRetiredGeminiCLIFile(auth)
+			retired, errCheck := op.authBackedByRetiredGeminiCLIFile(auth)
 			if errCheck != nil {
 				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to verify auth file"})
 				return
@@ -85,8 +84,7 @@ func (h *Handler) ClearSelectedAuthCooldowns(c *gin.Context) {
 }
 
 func (op credentialOperation) clearSelectedAuthCooldowns(c *gin.Context) {
-	h := op.handler
-	if h == nil || op.owner.manager == nil {
+	if op.resources == nil || op.owner.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
@@ -121,7 +119,7 @@ func (op credentialOperation) clearSelectedAuthCooldowns(c *gin.Context) {
 	}
 	for _, target := range targets {
 		if target != nil {
-			retired, errCheck := h.authBackedByRetiredGeminiCLIFile(target.auth)
+			retired, errCheck := op.authBackedByRetiredGeminiCLIFile(target.auth)
 			if errCheck != nil {
 				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to verify auth file"})
 				return
@@ -130,7 +128,7 @@ func (op credentialOperation) clearSelectedAuthCooldowns(c *gin.Context) {
 				c.JSON(http.StatusGone, gin.H{"error": errGeminiCLIAuthGone.Error()})
 				return
 			}
-			if backingName, managed := h.managedAuthBackingFileName(target.auth); managed && !isTopLevelManagedAuthName(backingName) {
+			if backingName, managed := op.managedAuthBackingFileName(target.auth); managed && !isTopLevelManagedAuthName(backingName) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": errInvalidAuthFileName.Error()})
 				return
 			}
@@ -238,8 +236,7 @@ func (op credentialOperation) addCooldownTarget(targets map[string]*resolvedCool
 }
 
 func (op credentialOperation) findAuthForCooldown(ref string) *coreauth.Auth {
-	h := op.handler
-	if h == nil || op.owner.manager == nil {
+	if op.resources == nil || op.owner.manager == nil {
 		return nil
 	}
 	ref = strings.TrimSpace(ref)
@@ -275,8 +272,7 @@ func normalizeCooldownModels(models []string) []string {
 }
 
 func (op credentialOperation) clearCurrentAuthCooldown(ctx context.Context, auth *coreauth.Auth, models map[string]struct{}, clearAll bool) (bool, error) {
-	h := op.handler
-	if h == nil || op.owner.manager == nil || auth == nil {
+	if op.resources == nil || op.owner.manager == nil || auth == nil {
 		return false, nil
 	}
 	lockedCtx, unlock, errLock := op.owner.manager.LockAuthMutation(ctx, auth)
@@ -332,7 +328,7 @@ func (op credentialOperation) clearCurrentAuthCooldown(ctx context.Context, auth
 	}
 	op.owner.manager.RefreshSchedulerEntry(updated.ID)
 	unlock()
-	if hook := h.credentialHooks().statusChanged; hook != nil {
+	if hook := op.hooks.statusChanged; hook != nil {
 		hook(ctx, updated.Clone())
 	}
 	return true, nil

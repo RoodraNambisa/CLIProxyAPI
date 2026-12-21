@@ -14,9 +14,10 @@ import (
 
 func (h *Handler) prepareWebConversionSource(ctx context.Context, input chatGPTWebConversionInput, manager *coreauth.Manager) (*chatGPTWebConversionCommit, chatGPTWebMutationTaskResult) {
 	result := chatGPTWebMutationTaskResult{SourceName: input.name, Status: "failed"}
-	source := h.findManagedFileAuthWithManager(input.name, manager)
+	storage := h.credentialFiles()
+	source := storage.findManagedFileAuthWithManager(input.name, manager)
 	if source == nil {
-		if h.findManagedAuthWithManager(input.name, manager) != nil {
+		if storage.findManagedAuthWithManager(input.name, manager) != nil {
 			result.ErrorCategory = "source_not_managed"
 			result.Error = "source credential is not backed by a managed auth file"
 			result.HTTPStatus = http.StatusUnprocessableEntity

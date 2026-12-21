@@ -30,14 +30,13 @@ func (h *Handler) UploadAuthFile(c *gin.Context) {
 }
 
 func (op credentialOperation) uploadAuthFile(c *gin.Context) {
-	h := op.handler
 	if op.owner.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
 		return
 	}
 	ctx := c.Request.Context()
 
-	fileHeaders, errMultipart := h.multipartAuthFileHeaders(c)
+	fileHeaders, errMultipart := op.multipartAuthFileHeaders(c)
 	if errMultipart != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid multipart form: %v", errMultipart)})
 		return
@@ -142,8 +141,8 @@ func (op credentialOperation) uploadAuthFile(c *gin.Context) {
 	c.JSON(200, gin.H{"status": "ok"})
 }
 
-func (h *Handler) multipartAuthFileHeaders(c *gin.Context) ([]*multipart.FileHeader, error) {
-	if h == nil || c == nil || c.ContentType() != "multipart/form-data" {
+func (files credentialFiles) multipartAuthFileHeaders(c *gin.Context) ([]*multipart.FileHeader, error) {
+	if c == nil || c.ContentType() != "multipart/form-data" {
 		return nil, nil
 	}
 	form, err := c.MultipartForm()
@@ -195,8 +194,7 @@ func (op credentialOperation) storeUploadedAuthFile(ctx context.Context, file *m
 }
 
 func (op credentialOperation) writeAuthFile(ctx context.Context, name string, data []byte) error {
-	h := op.handler
-	root, _, authDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, _, authDir, errRoot := op.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		return errRoot
 	}
@@ -216,7 +214,7 @@ func (op credentialOperation) writeAuthFile(ctx context.Context, name string, da
 	if errWeight := credentialweight.ValidateMetadataJSON(data); errWeight != nil {
 		return fmt.Errorf("%w: %v", errInvalidAuthFileData, errWeight)
 	}
-	data, errParse = h.applyCodexFingerprintUploadDefault(data, metadata)
+	data, errParse = op.applyCodexFingerprintUploadDefault(data, metadata)
 	if errParse != nil {
 		return fmt.Errorf("%w: %v", errInvalidAuthFileData, errParse)
 	}
@@ -229,7 +227,7 @@ func (op credentialOperation) writeAuthFile(ctx context.Context, name string, da
 	}
 	lockedCtx := ctx
 	unlockAuthMutation := func() {}
-	if h != nil && op.owner.manager != nil {
+	if op.resources != nil && op.owner.manager != nil {
 		var errLock error
 		lockedCtx, unlockAuthMutation, errLock = op.owner.manager.LockAuthMutation(ctx, auth)
 		if errLock != nil {
@@ -237,6 +235,9 @@ func (op credentialOperation) writeAuthFile(ctx context.Context, name string, da
 		}
 	}
 	defer unlockAuthMutation()
+	if !op.current() {
+		return coreauth.ErrAuthMutationIdentityChanged
+	}
 	unlockOperation, errOperationLock := lockManagedAuthFileOperationContext(lockedCtx, dst)
 	if errOperationLock != nil {
 		return fmt.Errorf("lock auth upload operation: %w", errOperationLock)
@@ -287,7 +288,7 @@ func (op credentialOperation) writeAuthFile(ctx context.Context, name string, da
 	return nil
 }
 
-func (h *Handler) applyCodexFingerprintUploadDefault(data []byte, metadata map[string]any) ([]byte, error) {
+func (files credentialFiles) applyCodexFingerprintUploadDefault(data []byte, metadata map[string]any) ([]byte, error) {
 	provider, _ := metadata["type"].(string)
 	if !strings.EqualFold(strings.TrimSpace(provider), "codex") {
 		return data, nil
@@ -297,7 +298,7 @@ func (h *Handler) applyCodexFingerprintUploadDefault(data []byte, metadata map[s
 	}
 
 	mode := config.DefaultCodexFingerprintMode
-	if cfg := h.currentConfig(); cfg != nil {
+	if cfg := files.config; cfg != nil {
 		mode = cfg.CodexFingerprint.ResolvedDefaultMode()
 	}
 	updated, errSet := sjson.SetBytes(data, codex.FingerprintModeMetadataKey, mode)

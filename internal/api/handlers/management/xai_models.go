@@ -34,7 +34,7 @@ func (h *Handler) RefreshXAIModels(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "credential manager unavailable"})
 		return
 	}
-	auth := h.findManagedAuthWithManager(input.Name, manager)
+	auth := h.credentialFiles().findManagedAuthWithManager(input.Name, manager)
 	if auth == nil || !strings.EqualFold(auth.Provider, "xai") {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Grok credential not found"})
 		return

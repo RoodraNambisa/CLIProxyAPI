@@ -17,7 +17,6 @@ import (
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialweight"
-	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -48,13 +47,12 @@ func parseRetiredGeminiCLIAuthFile(data []byte) (bool, map[string]any, error) {
 }
 
 func (op credentialOperation) rejectRetiredGeminiCLIAuthFileOperation(c *gin.Context, name string) bool {
-	h := op.handler
 	auth := op.findManagedAuth(name)
 	if auth != nil {
 		if isRuntimeOnlyAuth(auth) {
 			return false
 		}
-		retired, errCheck := h.authBackedByRetiredGeminiCLIFile(auth)
+		retired, errCheck := op.authBackedByRetiredGeminiCLIFile(auth)
 		if errCheck != nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to verify auth file"})
 			return true
@@ -63,7 +61,7 @@ func (op credentialOperation) rejectRetiredGeminiCLIAuthFileOperation(c *gin.Con
 			c.JSON(http.StatusGone, gin.H{"error": errGeminiCLIAuthGone.Error()})
 			return true
 		}
-		if backingName, managed := h.managedAuthBackingFileName(auth); managed && !isTopLevelManagedAuthName(backingName) {
+		if backingName, managed := op.managedAuthBackingFileName(auth); managed && !isTopLevelManagedAuthName(backingName) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": errInvalidAuthFileName.Error()})
 			return true
 		}
@@ -100,8 +98,7 @@ func (op credentialOperation) rejectRetiredGeminiCLIAuthFileOperation(c *gin.Con
 }
 
 func (op credentialOperation) isRetiredGeminiCLIManagedFile(name string) (bool, error) {
-	h := op.handler
-	data, _, _, errRead := h.readManagedAuthFile(name)
+	data, _, _, errRead := op.readManagedAuthFile(name)
 	if errRead != nil {
 		return false, errRead
 	}
@@ -112,14 +109,14 @@ func (op credentialOperation) isRetiredGeminiCLIManagedFile(name string) (bool, 
 	return retired, nil
 }
 
-func (h *Handler) authBackedByRetiredGeminiCLIFile(auth *coreauth.Auth) (bool, error) {
+func (files credentialFiles) authBackedByRetiredGeminiCLIFile(auth *coreauth.Auth) (bool, error) {
 	if auth == nil || isRuntimeOnlyAuth(auth) {
 		return false, nil
 	}
 	if isProvablyConfigBackedAuth(auth) {
 		return false, nil
 	}
-	root, lexicalAuthDir, authDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, lexicalAuthDir, authDir, errRoot := files.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		return false, errRoot
 	}
@@ -158,11 +155,11 @@ func isProvablyConfigBackedAuth(auth *coreauth.Auth) bool {
 	return openBracket > 0 && openBracket < len(sourceIdentity)-1
 }
 
-func (h *Handler) managedAuthBackingFileName(auth *coreauth.Auth) (string, bool) {
+func (files credentialFiles) managedAuthBackingFileName(auth *coreauth.Auth) (string, bool) {
 	if auth == nil || isRuntimeOnlyAuth(auth) {
 		return "", false
 	}
-	root, lexicalAuthDir, authDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, lexicalAuthDir, authDir, errRoot := files.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		return "", false
 	}
@@ -192,7 +189,6 @@ func managedAuthBackingFileNameAtRoot(root *os.Root, lexicalAuthDir, authDir str
 }
 
 func (op credentialOperation) buildAuthFromFileData(path string, data []byte) (*coreauth.Auth, error) {
-	h := op.handler
 	if path == "" {
 		return nil, fmt.Errorf("auth path is empty")
 	}
@@ -228,7 +224,7 @@ func (op credentialOperation) buildAuthFromFileData(path string, data []byte) (*
 	}
 	lastRefresh, hasLastRefresh := extractLastRefreshTimestamp(metadata)
 
-	authID := h.authIDForPath(path)
+	authID := op.authIDForPath(path)
 	if authID == "" {
 		authID = path
 	}
@@ -298,7 +294,7 @@ func (op credentialOperation) buildAuthFromFileData(path string, data []byte) (*
 	if errAliases := coreauth.PrepareCredentialAliases(auth); errAliases != nil {
 		return nil, fmt.Errorf("%w: %v", errInvalidAuthFileData, errAliases)
 	}
-	if h != nil && op.owner.manager != nil {
+	if op.resources != nil && op.owner.manager != nil {
 		if existing, ok := op.owner.manager.GetByID(authID); ok {
 			auth.CreatedAt = existing.CreatedAt
 			if !hasLastRefresh {
@@ -313,8 +309,7 @@ func (op credentialOperation) buildAuthFromFileData(path string, data []byte) (*
 }
 
 func (op credentialOperation) upsertAuthRecord(ctx context.Context, auth *coreauth.Auth) error {
-	h := op.handler
-	if h == nil || op.owner.manager == nil || auth == nil {
+	if op.resources == nil || op.owner.manager == nil || auth == nil {
 		return nil
 	}
 	if existing, ok := op.owner.manager.GetByID(auth.ID); ok {
@@ -342,29 +337,6 @@ func setFallbackStoreDirectory(store, owned coreauth.Store, baseDir string) {
 	}
 }
 
-func (h *Handler) withTokenStore(owned coreauth.Store, operation func(coreauth.Store) error) error {
-	if h == nil || operation == nil {
-		return fmt.Errorf("token store unavailable")
-	}
-	h.tokenStoreMu.Lock()
-	defer h.tokenStoreMu.Unlock()
-	if owned != nil {
-		return operation(owned)
-	}
-
-	h.mu.Lock()
-	store := h.tokenStore
-	if store == nil {
-		store = sdkAuth.ServiceTokenStore("")
-		h.tokenStore = store
-	}
-	h.mu.Unlock()
-	if store == nil {
-		return fmt.Errorf("token store unavailable")
-	}
-	return operation(store)
-}
-
 func (h *Handler) prepareTokenRecord(ctx context.Context, record *coreauth.Auth) error {
 	if record == nil {
 		return fmt.Errorf("token record is nil")
@@ -389,7 +361,7 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 		return "", err
 	}
 	var savedPath string
-	errSave := h.withTokenStore(owned, func(store coreauth.Store) error {
+	errSave := h.tokenDestination().use(owned, func(store coreauth.Store) error {
 		_, current := owner.manager.CredentialStoreSnapshot()
 		if h.routingSnapshot() != owner || current != revision || h.configuredAuthDirSnapshot() != dir {
 			return errors.New("credential owner changed before save")

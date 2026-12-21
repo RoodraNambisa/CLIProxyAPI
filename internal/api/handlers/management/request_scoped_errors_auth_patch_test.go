@@ -131,7 +131,7 @@ func TestAuthFileErrorRulesPatchPreservesCurrentTokensAndPersists(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	unlock, err := h.chatGPTWebDependencyMu.lock(t.Context())
+	unlock, err := h.credentialResources().dependencies.lock(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

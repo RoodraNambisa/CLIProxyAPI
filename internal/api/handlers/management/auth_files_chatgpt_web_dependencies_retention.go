@@ -71,8 +71,7 @@ func (op credentialOperation) retainCodexAuthAtRoot(ctx context.Context, root *o
 }
 
 func (op credentialOperation) managedAuthForNameAtRoot(root *os.Root, lexicalAuthDir, authDir, name string) *coreauth.Auth {
-	h := op.handler
-	if h == nil {
+	if op.resources == nil {
 		return nil
 	}
 	if op.owner.manager != nil {
@@ -103,7 +102,7 @@ func (op credentialOperation) managedAuthForNameAtRoot(root *os.Root, lexicalAut
 	return nil
 }
 
-func (h *Handler) managedAuthNameForAuthAtRoot(root *os.Root, lexicalAuthDir, authDir string, auth *coreauth.Auth) (string, bool) {
+func (files credentialFiles) managedAuthNameForAuthAtRoot(root *os.Root, lexicalAuthDir, authDir string, auth *coreauth.Auth) (string, bool) {
 	if auth == nil || isRuntimeOnlyAuth(auth) {
 		return "", false
 	}
@@ -117,7 +116,6 @@ func (h *Handler) RestoreAuthFile(c *gin.Context) {
 }
 
 func (op credentialOperation) restoreAuthFile(c *gin.Context) {
-	h := op.handler
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	var request struct {
 		Name string `json:"name"`
@@ -135,17 +133,17 @@ func (op credentialOperation) restoreAuthFile(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
 		return
 	}
-	if h == nil || op.owner.manager == nil {
+	if op.resources == nil || op.owner.manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "auth manager unavailable"})
 		return
 	}
-	unlockDependency, errDependencyLock := h.chatGPTWebDependencyMu.lock(c.Request.Context())
+	unlockDependency, errDependencyLock := op.resources.dependencies.lock(c.Request.Context())
 	if errDependencyLock != nil {
 		c.JSON(http.StatusRequestTimeout, gin.H{"error": fmt.Sprintf("failed to lock credential dependencies: %v", errDependencyLock)})
 		return
 	}
 	defer unlockDependency()
-	root, lexicalAuthDir, authDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, lexicalAuthDir, authDir, errRoot := op.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(errRoot, fs.ErrNotExist) {
@@ -229,12 +227,11 @@ func (op credentialOperation) restoreCodexAuthAtRoot(ctx context.Context, root *
 }
 
 func (op credentialOperation) cleanupRetainedCodexSource(ctx context.Context, sourceUID string) {
-	h := op.handler
 	sourceUID = strings.TrimSpace(sourceUID)
-	if h == nil || op.owner.manager == nil || sourceUID == "" {
+	if op.resources == nil || op.owner.manager == nil || sourceUID == "" {
 		return
 	}
-	unlockDependency, errDependencyLock := h.chatGPTWebDependencyMu.lock(ctx)
+	unlockDependency, errDependencyLock := op.resources.dependencies.lock(ctx)
 	if errDependencyLock != nil {
 		log.WithError(errDependencyLock).WithField("source_uid", sourceUID).Debug("credential dependency cleanup canceled")
 		return
@@ -251,11 +248,10 @@ func (op credentialOperation) cleanupRetainedCodexSource(ctx context.Context, so
 }
 
 func (op credentialOperation) reconcileChatGPTWebDependencies(ctx context.Context, reason string) ([]string, error) {
-	h := op.handler
-	if h == nil || op.owner.manager == nil {
+	if op.resources == nil || op.owner.manager == nil {
 		return nil, nil
 	}
-	if hook := h.credentialHooks().reconcile; hook != nil {
+	if hook := op.hooks.reconcile; hook != nil {
 		return hook(ctx, reason)
 	}
 	return op.owner.manager.ReconcileChatGPTWebDependencies(ctx)

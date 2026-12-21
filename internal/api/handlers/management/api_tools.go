@@ -193,7 +193,7 @@ func (h *Handler) resolveAPICallRoute(c *gin.Context, body apiCallRequest, draft
 			c.JSON(http.StatusConflict, gin.H{"error": "credential is retained for Web dependents"})
 			return nil, nil, false
 		}
-		retiredFile, errCheck := h.authBackedByRetiredGeminiCLIFile(auth)
+		retiredFile, errCheck := h.credentialFiles().authBackedByRetiredGeminiCLIFile(auth)
 		if errCheck != nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to verify auth file"})
 			return nil, nil, false

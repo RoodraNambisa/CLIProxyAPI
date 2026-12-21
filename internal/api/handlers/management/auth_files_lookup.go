@@ -31,19 +31,18 @@ func authBackedByManagedPath(auth *coreauth.Auth, targetPath, authDir string) bo
 }
 
 func (op credentialOperation) findManagedFileAuth(name string) *coreauth.Auth {
-	h := op.handler
-	if h == nil {
+	if op.resources == nil {
 		return nil
 	}
 	manager := op.owner.manager
-	return h.findManagedFileAuthWithManager(name, manager)
+	return op.findManagedFileAuthWithManager(name, manager)
 }
 
-func (h *Handler) findManagedFileAuthWithManager(name string, manager *coreauth.Manager) *coreauth.Auth {
-	if h == nil || manager == nil {
+func (files credentialFiles) findManagedFileAuthWithManager(name string, manager *coreauth.Manager) *coreauth.Auth {
+	if manager == nil {
 		return nil
 	}
-	root, lexicalAuthDir, authDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, lexicalAuthDir, authDir, errRoot := files.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		return nil
 	}
@@ -69,16 +68,15 @@ func (h *Handler) findManagedFileAuthWithManager(name string, manager *coreauth.
 }
 
 func (op credentialOperation) findManagedAuth(name string) *coreauth.Auth {
-	h := op.handler
-	if h == nil {
+	if op.resources == nil {
 		return nil
 	}
 	manager := op.owner.manager
-	return h.findManagedAuthWithManager(name, manager)
+	return op.findManagedAuthWithManager(name, manager)
 }
 
-func (h *Handler) findManagedAuthWithManager(name string, manager *coreauth.Manager) *coreauth.Auth {
-	if h == nil || manager == nil {
+func (files credentialFiles) findManagedAuthWithManager(name string, manager *coreauth.Manager) *coreauth.Auth {
+	if manager == nil {
 		return nil
 	}
 	name = strings.TrimSpace(name)
@@ -95,8 +93,8 @@ func (h *Handler) findManagedAuthWithManager(name string, manager *coreauth.Mana
 			return exactAuth
 		}
 	}
-	if exists, errPresence := h.managedAuthFileExists(name); errPresence == nil && exists {
-		return h.findManagedFileAuthWithManager(name, manager)
+	if exists, errPresence := files.managedAuthFileExists(name); errPresence == nil && exists {
+		return files.findManagedFileAuthWithManager(name, manager)
 	}
 	if exactAuth != nil {
 		return exactAuth
@@ -128,7 +126,7 @@ func (h *Handler) findManagedAuthWithManager(name string, manager *coreauth.Mana
 		if managedAuthNameEqual(filepath.ToSlash(strings.TrimSpace(auth.ID)), normalizedName) {
 			return auth
 		}
-		managedName, managed := h.managedAuthBackingFileName(auth)
+		managedName, managed := files.managedAuthBackingFileName(auth)
 		if managed && managedAuthNameEqual(managedName, normalizedName) {
 			return auth
 		}
@@ -163,7 +161,7 @@ func (h *Handler) sameManagedAuthFile(a, b string) bool {
 	if managedAuthNameEqual(a, b) {
 		return true
 	}
-	root, _, authDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, _, authDir, errRoot := h.credentialFiles().openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		return false
 	}
@@ -178,7 +176,7 @@ func (h *Handler) sameManagedAuthFile(a, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
-func (h *Handler) authIDForPath(path string) string {
+func (files credentialFiles) authIDForPath(path string) string {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return ""
@@ -205,8 +203,8 @@ func (h *Handler) authIDForPath(path string) string {
 		}
 		return false
 	}
-	if authDir, errAuthDir := h.resolvedAuthDir(); errAuthDir == nil {
-		if cfg := h.currentConfig(); !setRelativeID(authDir, resolvedPath) && cfg != nil {
+	if authDir, errAuthDir := files.resolvedAuthDir(); errAuthDir == nil {
+		if cfg := files.config; !setRelativeID(authDir, resolvedPath) && cfg != nil {
 			if lexicalAuthDir, errResolve := util.ResolveAuthDir(strings.TrimSpace(cfg.AuthDir)); errResolve == nil && lexicalAuthDir != "" {
 				if !filepath.IsAbs(lexicalAuthDir) {
 					if abs, errAbs := filepath.Abs(lexicalAuthDir); errAbs == nil {

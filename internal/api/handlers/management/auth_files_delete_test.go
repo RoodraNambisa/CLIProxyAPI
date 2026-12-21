@@ -865,7 +865,7 @@ func TestDeleteLocalAuthFileDurablyClearsPriorQuarantineWhenFileIsMissing(t *tes
 	}
 	defer root.Close()
 	h := NewHandler(&config.Config{AuthDir: authDir}, configPath, nil)
-	if errDelete := h.deleteLocalAuthFileDurably(t.Context(), sdkAuth.NewFileTokenStore(), root, authDir, fileName, ""); errDelete != nil {
+	if errDelete := h.credentialFiles().deleteLocalAuthFileDurably(t.Context(), sdkAuth.NewFileTokenStore(), root, authDir, fileName, ""); errDelete != nil {
 		t.Fatalf("deleteLocalAuthFileDurably() error = %v", errDelete)
 	}
 	if authfileguard.IsQuarantined(path) {
@@ -1343,7 +1343,7 @@ func TestDeleteOrdinaryAuthUsesPathIndexWithTenThousandCredentials(t *testing.T)
 		}
 	})
 
-	root, lexicalAuthDir, resolvedAuthDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, lexicalAuthDir, resolvedAuthDir, errRoot := h.credentialFiles().openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		t.Fatal(errRoot)
 	}

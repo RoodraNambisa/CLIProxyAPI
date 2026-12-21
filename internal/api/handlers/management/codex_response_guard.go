@@ -31,7 +31,7 @@ func (h *Handler) PreviewCodexResponseGuard(c *gin.Context) {
 		c.JSON(503, gin.H{"error": "credential manager unavailable"})
 		return
 	}
-	a := h.findManagedAuthWithManager(input.Name, manager)
+	a := h.credentialFiles().findManagedAuthWithManager(input.Name, manager)
 	if a == nil {
 		for _, candidate := range manager.List() {
 			if candidate.Index == input.Name {

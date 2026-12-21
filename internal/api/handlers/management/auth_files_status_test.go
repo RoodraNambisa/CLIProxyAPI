@@ -395,7 +395,7 @@ func TestUpsertAuthRecord_PreservesCooldownStateForSameSourceRewrite(t *testing.
 
 	path := filepath.Join(authDir, "managed.json")
 	data := []byte(`{"type":"antigravity","email":"same@example.com"}`)
-	authID := h.authIDForPath(path)
+	authID := h.credentialFiles().authIDForPath(path)
 	retryAt := time.Now().Add(5 * time.Minute).UTC()
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatalf("write auth file: %v", err)

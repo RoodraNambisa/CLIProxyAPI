@@ -109,7 +109,7 @@ func (h *Handler) reauthorizeCodexCredential(c *gin.Context, exchange codexOAuth
 			writeOAuthFailure(c, http.StatusBadRequest, "invalid_credential_name", "Invalid credential name.", false)
 			return
 		}
-		auth = h.findManagedFileAuthWithManager(name, manager)
+		auth = h.credentialFiles().findManagedFileAuthWithManager(name, manager)
 	}
 	if auth == nil {
 		writeOAuthFailure(c, http.StatusNotFound, "credential_not_found", "Credential not found.", false)
@@ -159,7 +159,7 @@ func (h *Handler) codexRecoveryTarget(manager *coreauth.Manager, auth *coreauth.
 	if !validIdentity {
 		return nil, errCodexRecoveryIdentity
 	}
-	root, lexical, dir, err := h.openManagedAuthRootSnapshot()
+	root, lexical, dir, err := h.credentialFiles().openManagedAuthRootSnapshot()
 	if err != nil {
 		return nil, errCodexRecoveryChanged
 	}
@@ -302,7 +302,7 @@ func (h *Handler) createCodexLogin(ctx context.Context, manager *coreauth.Manage
 	if !persistent {
 		// Standalone handlers have no manager store. Require atomic creation
 		// here as well, including for a disk-only or remote credential.
-		err = h.withTokenStore(nil, func(store coreauth.Store) error {
+		err = h.tokenDestination().use(nil, func(store coreauth.Store) error {
 			setFallbackStoreDirectory(store, nil, dir)
 			creator, ok := store.(coreauth.ConditionalCreateStore)
 			if !ok {

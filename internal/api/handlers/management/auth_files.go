@@ -143,14 +143,15 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 		}
 	}
 	manager := h.coreAuthRuntimeManager()
-	cfg := h.currentConfig()
+	storage := h.credentialFiles()
+	cfg := storage.config
 	paginationEnabled := cfg != nil && cfg.RemoteManagement.AuthFilesPagination.Enabled
 	if paged && paginationEnabled && manager != nil {
 		h.listAuthFilesPaged(c, manager)
 		return
 	}
 	if manager == nil {
-		h.listAuthFilesFromDisk(c, manager)
+		h.listAuthFilesFromDisk(c, manager, storage)
 		return
 	}
 	auths := manager.List()
@@ -164,7 +165,7 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 		if auth.Attributes["config_id"] != "" && (c.Query("include_config") != "true" && (!isRuntimeOnlyAuth(auth) || auth.Disabled) || c.Query("source") == "file") || auth.Attributes["config_id"] == "" && c.Query("source") == "api" {
 			continue
 		}
-		managedName, managed := h.managedAuthBackingFileName(auth)
+		managedName, managed := storage.managedAuthBackingFileName(auth)
 		if managed && !isTopLevelManagedAuthName(managedName) {
 			continue
 		}
@@ -181,7 +182,7 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 			}
 		}
 	}
-	retiredFiles, errRetired := h.listRetiredGeminiCLIAuthFiles()
+	retiredFiles, errRetired := storage.listRetiredGeminiCLIAuthFilesExcluding(nil)
 	if errRetired != nil {
 		log.WithError(errRetired).Warn("failed to list retired Gemini CLI auth files")
 	} else {
@@ -212,20 +213,13 @@ func (h *Handler) ListAuthFiles(c *gin.Context) {
 	writeLegacyAuthFilesResponse(c, files, paged)
 }
 
-func (h *Handler) listRetiredGeminiCLIAuthFiles() ([]gin.H, error) {
-	return h.listRetiredGeminiCLIAuthFilesExcluding(nil)
-}
-
-func (h *Handler) listRetiredGeminiCLIAuthFilesExcluding(managedNames map[string]struct{}) ([]gin.H, error) {
-	if h == nil {
-		return nil, nil
-	}
-	cfg := h.currentConfig()
+func (storage credentialFiles) listRetiredGeminiCLIAuthFilesExcluding(managedNames map[string]struct{}) ([]gin.H, error) {
+	cfg := storage.config
 	hasAuthDir := cfg != nil && strings.TrimSpace(cfg.AuthDir) != ""
 	if !hasAuthDir {
 		return nil, nil
 	}
-	root, _, authDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, _, authDir, errRoot := storage.openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		if errors.Is(errRoot, fs.ErrNotExist) {
 			return nil, nil
@@ -278,8 +272,8 @@ func (h *Handler) listRetiredGeminiCLIAuthFilesExcluding(managedNames map[string
 }
 
 // List auth files from disk when the auth manager is unavailable.
-func (h *Handler) listAuthFilesFromDisk(c *gin.Context, manager *coreauth.Manager) {
-	diskFiles, err := h.listAuthJSONDiskFiles()
+func (h *Handler) listAuthFilesFromDisk(c *gin.Context, manager *coreauth.Manager, storage credentialFiles) {
+	diskFiles, err := storage.listAuthJSONDiskFiles()
 	if err != nil {
 		c.JSON(500, gin.H{"error": fmt.Sprintf("failed to read auth dir: %v", err)})
 		return
@@ -299,10 +293,10 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, manager *coreauth.Manage
 		}
 
 		// Read file to get type field
-		path, _, errPath := h.resolveManagedAuthFilePath(diskFile.Name)
+		path, _, errPath := storage.resolveManagedAuthFilePath(diskFile.Name)
 		if errPath == nil {
 			unlockPath := authfileguard.Lock(path)
-			data, _, _, errRead := h.readManagedAuthFile(diskFile.Name)
+			data, _, _, errRead := storage.readManagedAuthFile(diskFile.Name)
 			if errRead != nil {
 				unlockPath()
 				files = append(files, fileData)
@@ -373,7 +367,7 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, manager *coreauth.Manage
 			}
 			if dependencyMetadata != nil {
 				dependencyAuth := &coreauth.Auth{
-					ID: h.authIDForPath(path), Provider: typeValue, FileName: diskFile.Name, Metadata: dependencyMetadata,
+					ID: storage.authIDForPath(path), Provider: typeValue, FileName: diskFile.Name, Metadata: dependencyMetadata,
 				}
 				dependencyAuths = append(dependencyAuths, dependencyAuth)
 				dependencyAuthsByName[managedAuthNameKey(diskFile.Name)] = dependencyAuth
@@ -398,7 +392,7 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context, manager *coreauth.Manage
 					fileData["note"] = trimmed
 				}
 			}
-			if summary := runtimeSummaries[h.authIDForPath(path)]; summary.proxyBinding != nil {
+			if summary := runtimeSummaries[storage.authIDForPath(path)]; summary.proxyBinding != nil {
 				fileData["proxy_binding"] = *summary.proxyBinding
 			}
 			unlockPath()

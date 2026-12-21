@@ -93,7 +93,7 @@ func (h *Handler) PreviewXAIHeaders(c *gin.Context) {
 		c.JSON(503, gin.H{"error": "credential manager unavailable"})
 		return
 	}
-	auth := h.findManagedAuthWithManager(input.Name, manager)
+	auth := h.credentialFiles().findManagedAuthWithManager(input.Name, manager)
 	if auth == nil || auth.ExecutionProvider() != "xai" {
 		c.JSON(404, gin.H{"error": "Grok credential not found"})
 		return

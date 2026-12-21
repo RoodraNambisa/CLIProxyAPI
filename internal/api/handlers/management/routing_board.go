@@ -156,7 +156,7 @@ func (h *Handler) routingSnapshot() routingOwner {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return routingOwner{h.authManager, h.routingBoard.generation.Load()}
+	return routingOwner{h.authManager, h.credentialResources().routing.generation.Load()}
 }
 
 func (cache *routingBoardCache) reset() {
@@ -244,7 +244,7 @@ func (h *Handler) PreviewRouting(c *gin.Context) {
 		routingBoardError(c, 503, "unavailable", "Routing is unavailable on this instance.")
 		return
 	}
-	cache := &h.routingBoard
+	cache := &h.credentialResources().routing
 	if q.Snapshot != "" {
 		view := cache.lookup(q.Snapshot)
 		if view == nil {

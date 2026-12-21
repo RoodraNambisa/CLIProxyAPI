@@ -109,7 +109,7 @@ func (h *Handler) PreviewServiceTier(c *gin.Context) {
 			previewError(c, http.StatusServiceUnavailable, "manager_unavailable", "credential manager unavailable")
 			return
 		}
-		a = h.findManagedAuthWithManager(name, manager)
+		a = h.credentialFiles().findManagedAuthWithManager(name, manager)
 		if a == nil || isRuntimeOnlyAuth(a) || a.Attributes["config_id"] != "" {
 			previewError(c, http.StatusNotFound, "file_not_found", "file credential not found")
 			return

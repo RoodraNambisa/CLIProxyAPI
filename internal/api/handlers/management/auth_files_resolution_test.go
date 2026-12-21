@@ -194,7 +194,7 @@ func TestExternalAuthPathDoesNotFallBackToManagedFileName(t *testing.T) {
 
 	h := NewHandlerWithoutConfigFilePath(&config.Config{AuthDir: authDir}, manager)
 	h.tokenStore = &memoryAuthStore{}
-	if name, managed := h.managedAuthBackingFileName(mustGetAuthByID(t, manager, authID)); managed || name != "" {
+	if name, managed := h.credentialFiles().managedAuthBackingFileName(mustGetAuthByID(t, manager, authID)); managed || name != "" {
 		t.Fatalf("managedAuthBackingFileName() = (%q, %t), want external", name, managed)
 	}
 
@@ -318,7 +318,7 @@ func TestBatchDownloadHelpersKeepSingleAuthRootSnapshot(t *testing.T) {
 	}
 	cfg := &config.Config{AuthDir: firstDir}
 	h := NewHandlerWithoutConfigFilePath(cfg, coreauth.NewManager(nil, nil, nil))
-	root, lexicalAuthDir, authDir, errRoot := h.openManagedAuthRootSnapshot()
+	root, lexicalAuthDir, authDir, errRoot := h.credentialFiles().openManagedAuthRootSnapshot()
 	if errRoot != nil {
 		t.Fatalf("openManagedAuthRootSnapshot() error = %v", errRoot)
 	}

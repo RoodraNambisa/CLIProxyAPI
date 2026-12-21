@@ -585,7 +585,7 @@ func (h *Handler) persistImportedChatGPTWebCredential(ctx context.Context, manag
 	dependencyLocked := expected != nil || credential.RefreshStrategy == chatgptwebauth.RefreshStrategyCodexSource
 	if dependencyLocked {
 		var errDependencyLock error
-		unlockDependency, errDependencyLock = h.chatGPTWebDependencyMu.lock(ctx)
+		unlockDependency, errDependencyLock = h.credentialResources().dependencies.lock(ctx)
 		if errDependencyLock != nil {
 			return nil, "", false, errDependencyLock
 		}

@@ -83,7 +83,7 @@ func (h *Handler) StartChatGPTWebLibraryCleanup(c *gin.Context) {
 	names := map[string]string{}
 	if !request.All {
 		for _, name := range request.Names {
-			auth := h.findManagedAuthWithManager(name, manager)
+			auth := h.credentialFiles().findManagedAuthWithManager(name, manager)
 			if auth == nil || !strings.EqualFold(auth.Provider, chatgptwebauth.Provider) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "selection contains a missing or non-ChatGPT Web credential"})
 				return
