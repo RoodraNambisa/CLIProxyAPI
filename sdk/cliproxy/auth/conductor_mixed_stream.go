@@ -87,7 +87,7 @@ func (r *credentialRound) openStream(ctx, execCtx context.Context, c *mixedCrede
 
 func (r *credentialRound) streamFailure(ctx, execCtx context.Context, c *mixedCredential, err error, report bool) (*core.StreamResult, error, bool) {
 	if report && !skipAuthResultForError(err) {
-		model := r.manager.stateModelForExecution(c.auth, r.req.Model, c.models[0], c.pooled)
+		model := r.manager.modelResolver(c.routing).stateModelForExecution(c.auth, r.req.Model, c.models[0], c.pooled)
 		result := resultForAuth(c.auth, c.provider, executionResultModelForError(model, err), false)
 		result.Error = executionResultError(c.auth, err)
 		result.Error.Code = executionResultErrorCode(err)

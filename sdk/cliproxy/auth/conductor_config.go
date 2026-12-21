@@ -8,7 +8,7 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// SetConfig updates request rules and keeps explicit SDK retry settings.
+// SetConfig updates request rules and keeps SDK-managed retry settings and OAuth aliases.
 func (m *Manager) SetConfig(cfg *internalconfig.Config) {
 	m.publishRoutingConfig(cfg, nil, false)
 }
@@ -21,13 +21,13 @@ func (m *Manager) SetConfigAndSelector(cfg *internalconfig.Config, selector Sele
 	m.publishRoutingConfig(cfg, selector, false)
 }
 
-// ApplyServiceConfig publishes routing, provider, cooldown and retry rules
+// ApplyServiceConfig publishes routing, OAuth aliases, provider, cooldown and retry rules
 // together. A nil selector keeps active bindings for unrelated reloads.
 func (m *Manager) ApplyServiceConfig(cfg *internalconfig.Config, selector Selector) {
 	m.publishRoutingConfig(cfg, selector, true)
 }
 
-func (m *Manager) publishRoutingConfig(cfg *internalconfig.Config, selector Selector, serviceRetry bool) {
+func (m *Manager) publishRoutingConfig(cfg *internalconfig.Config, selector Selector, serviceConfig bool) {
 	if m == nil || !validRoutingConfig(cfg) {
 		return
 	}
@@ -48,8 +48,12 @@ func (m *Manager) publishRoutingConfig(cfg *internalconfig.Config, selector Sele
 	}
 	policy := m.policyForSelector(selected, cfg.Routing)
 	policy.providerPolicy = compileProviderPolicy(cfg)
+	var serviceAliases *oauthModelAliasTable
+	if serviceConfig {
+		serviceAliases = compileOAuthModelAliasTable(cfg.OAuthModelAlias)
+	}
 	retry := policy.retry
-	if serviceRetry {
+	if serviceConfig {
 		retry = retrySettingsFor(cfg.RequestRetry, time.Duration(cfg.MaxRetryInterval)*time.Second, cfg.MaxRetryCredentials)
 	}
 	permission := policy.credits
@@ -65,7 +69,13 @@ func (m *Manager) publishRoutingConfig(cfg *internalconfig.Config, selector Sele
 	}
 	m.mu.Lock()
 	m.runtimeConfig.Store(cfg)
-	m.rebuildAPIKeyModelAliasLocked(cfg)
+	routes := m.credentials.routingSnapshotLocked(cfg)
+	if serviceConfig {
+		routes.oauth = serviceAliases
+		m.modelRoutes.Store(routes)
+	} else {
+		m.publishCredentialModelsLocked(routes)
+	}
 	if !m.credentials.hasBackingRoot(strings.TrimSpace(cfg.AuthDir)) {
 		m.credentials.rebuildBackingPathIndexLocked(cfg)
 	}

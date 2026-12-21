@@ -159,7 +159,7 @@ func TestRoutingPreviewParityPool(t *testing.T) {
 	}
 	m.RefreshSchedulerEntry(a.ID)
 	v := previewTestView(t, m, RoutingPreviewQuery{Model: alias}, time.Now())
-	models, pooled := m.preparedExecutionModels(a, alias, core.Options{})
+	models, pooled := m.modelResolver().preparedExecutionModels(a, alias, core.Options{})
 	if !pooled || len(models) != 0 {
 		t.Fatal("fixture", models)
 	}

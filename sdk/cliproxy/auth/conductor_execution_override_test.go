@@ -19,14 +19,14 @@ func TestPreparedExecutionModels_UsesExecutionModelOverride(t *testing.T) {
 		},
 	}
 
-	models, pooled := manager.preparedExecutionModels(auth, "gpt-image-2", opts)
+	models, pooled := manager.modelResolver().preparedExecutionModels(auth, "gpt-image-2", opts)
 	if pooled {
 		t.Fatal("expected non-pooled execution model list")
 	}
 	if len(models) != 1 || models[0] != "gpt-5.4-mini" {
 		t.Fatalf("preparedExecutionModels() = %v, want [gpt-5.4-mini]", models)
 	}
-	if got := manager.stateModelForExecution(auth, "gpt-image-2", models[0], pooled); got != "gpt-image-2" {
+	if got := manager.modelResolver().stateModelForExecution(auth, "gpt-image-2", models[0], pooled); got != "gpt-image-2" {
 		t.Fatalf("stateModelForExecution() = %q, want gpt-image-2", got)
 	}
 }

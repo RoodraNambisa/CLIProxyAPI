@@ -30,16 +30,15 @@ type OAuthModelAliasResult struct {
 	OriginalAlias string
 }
 
-func (m *Manager) oauthModelAliasMayRewrite(provider, requestedModel string) bool {
-	if m == nil {
+func (m modelResolver) oauthModelAliasMayRewrite(provider, requestedModel string) bool {
+	if m.snapshot == nil {
 		return false
 	}
 	channel := OAuthModelAliasChannel(provider, "")
 	if channel == "" {
 		return false
 	}
-	raw := m.oauthModelAlias.Load()
-	table, _ := raw.(*oauthModelAliasTable)
+	table := m.snapshot.oauth
 	if table == nil || table.reverse == nil {
 		return false
 	}
@@ -106,16 +105,17 @@ func (m *Manager) SetOAuthModelAlias(aliases map[string][]internalconfig.OAuthMo
 		return
 	}
 	table := compileOAuthModelAliasTable(aliases)
-	// atomic.Value requires non-nil store values.
-	if table == nil {
-		table = &oauthModelAliasTable{}
-	}
-	m.oauthModelAlias.Store(table)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	next := *m.loadModelRouting()
+	next.oauth = table
+	m.modelRoutes.Store(&next)
 }
 
 // applyOAuthModelAlias resolves the upstream model from OAuth model alias.
 // If an alias exists, the returned model is the upstream model.
-func (m *Manager) applyOAuthModelAlias(auth *Auth, requestedModel string) string {
+func (m modelResolver) applyOAuthModelAlias(auth *Auth, requestedModel string) string {
 	upstreamModel := m.resolveOAuthUpstreamModel(auth, requestedModel)
 	if upstreamModel == "" {
 		return requestedModel
@@ -277,11 +277,11 @@ func resolveModelAliasResultFromConfigModels(requestedModel string, models []mod
 // If the requested model contains a thinking suffix (e.g., "gemini-2.5-pro(8192)"),
 // the suffix is preserved in the returned model name. However, if the alias's
 // original name already contains a suffix, the config suffix takes priority.
-func (m *Manager) resolveOAuthUpstreamModel(auth *Auth, requestedModel string) string {
+func (m modelResolver) resolveOAuthUpstreamModel(auth *Auth, requestedModel string) string {
 	return m.resolveOAuthModelAliasWithResult(auth, requestedModel).UpstreamModel
 }
 
-func (m *Manager) applyOAuthModelAliasWithResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
+func (m modelResolver) applyOAuthModelAliasWithResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
 	result := m.resolveOAuthModelAliasWithResult(auth, requestedModel)
 	if result.UpstreamModel == "" {
 		return OAuthModelAliasResult{UpstreamModel: requestedModel}
@@ -289,9 +289,9 @@ func (m *Manager) applyOAuthModelAliasWithResult(auth *Auth, requestedModel stri
 	return result
 }
 
-func (m *Manager) resolveOAuthModelAliasWithResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
-	result := resolveUpstreamModelFromAliasTable(m, auth, requestedModel, modelAliasChannel(auth))
-	if auth != nil && auth.Provider == "copilot" {
+func (m modelResolver) resolveOAuthModelAliasWithResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
+	result := resolveUpstreamModelFromAliasTable(m.snapshot.oauth, auth, requestedModel, modelAliasChannel(auth))
+	if auth != nil && auth.Provider == "copilot" && m.models != nil {
 		if src, _ := copilotSource(m.models, auth, requestedModel); src != "" {
 			result.UpstreamModel = preserveRequestedModelSuffix(requestedModel, src)
 		}
@@ -299,8 +299,8 @@ func (m *Manager) resolveOAuthModelAliasWithResult(auth *Auth, requestedModel st
 	return result
 }
 
-func resolveUpstreamModelFromAliasTable(m *Manager, auth *Auth, requestedModel, channel string) OAuthModelAliasResult {
-	if m == nil || auth == nil {
+func resolveUpstreamModelFromAliasTable(table *oauthModelAliasTable, auth *Auth, requestedModel, channel string) OAuthModelAliasResult {
+	if auth == nil {
 		return OAuthModelAliasResult{}
 	}
 	if channel == "" {
@@ -313,7 +313,6 @@ func resolveUpstreamModelFromAliasTable(m *Manager, auth *Auth, requestedModel, 
 			return result
 		}
 	}
-	table, _ := m.oauthModelAlias.Load().(*oauthModelAliasTable)
 	if table == nil || table.reverse == nil {
 		return OAuthModelAliasResult{}
 	}

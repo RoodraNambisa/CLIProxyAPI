@@ -67,7 +67,7 @@ func (m *Manager) preferChatGPTWebImageQuotaErrorForCandidates(
 		imageModels := ChatGPTWebImageModelIDs(candidate)
 		if !imageTool &&
 			(!strings.EqualFold(provider, chatgptwebauth.Provider) ||
-				!chatGPTWebImageModelProjectionForModels(candidate, m.selectionModelKeyForAuth(candidate, model), imageModels)) {
+				!chatGPTWebImageModelProjectionForModels(candidate, m.modelResolver().selectionModelKeyForAuth(candidate, model), imageModels)) {
 			preferOriginal = true
 			continue
 		}
@@ -250,7 +250,7 @@ func (m *Manager) triggerDueChatGPTWebImageQuotaRefreshes(
 			continue
 		}
 		imageModels := ChatGPTWebImageModelIDs(candidate)
-		if !imageTool && !chatGPTWebImageModelProjectionForModels(candidate, m.selectionModelKeyForAuth(candidate, model), imageModels) {
+		if !imageTool && !chatGPTWebImageModelProjectionForModels(candidate, m.modelResolver().selectionModelKeyForAuth(candidate, model), imageModels) {
 			writer.requeueChatGPTWebImageQuotaCheck(candidate, now.Add(chatGPTWebQuotaTriggerRetryDelay))
 			continue
 		}

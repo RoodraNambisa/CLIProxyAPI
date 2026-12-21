@@ -57,7 +57,7 @@ func (m *Manager) collectAntigravityCreditsCandidateAuths(routeModel string, opt
 		if !ok {
 			continue
 		}
-		checkModel := m.selectionModelForAuth(auth, routeModel)
+		checkModel := m.modelResolver().selectionModelForAuth(auth, routeModel)
 		eligible := true
 		if blocked, _, _ := isAuthBlockedForModel(auth, checkModel, now); blocked && !antigravityCreditsQuotaCooldown(auth, checkModel, now) {
 			eligible = false

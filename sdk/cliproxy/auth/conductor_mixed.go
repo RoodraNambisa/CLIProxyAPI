@@ -49,7 +49,7 @@ models:
 				break
 			}
 		}
-		resultModel := m.stateModelForExecution(c.auth, r.req.Model, model, c.pooled)
+		resultModel := m.modelResolver(c.routing).stateModelForExecution(c.auth, r.req.Model, model, c.pooled)
 		req := base
 		req.Model = model
 		req = attachResolvedAPIKeyModelInfo(r.manager.scope, c.routing, req, c.auth, effectiveExecutionRouteModel(r.req.Model, *opts), model)

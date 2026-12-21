@@ -108,7 +108,7 @@ func (d *credentialDirectory) claimImageChecksLocked(now time.Time, pinned strin
 	return d.indexes.images.claim(now, pinned, d.records)
 }
 
-func (d *credentialDirectory) routingSnapshotLocked(cfg *config.Config) *apiKeyModelRoutingSnapshot {
+func (d *credentialDirectory) routingSnapshotLocked(cfg *config.Config) *modelRoutingSnapshot {
 	return buildAPIKeyModelRoutingSnapshot(d.records, cfg)
 }
 

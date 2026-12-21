@@ -97,15 +97,15 @@ func rotateStrings(values []string, offset int) []string {
 	return out
 }
 
-func (m *Manager) resolveOpenAICompatUpstreamModelPool(auth *Auth, requestedModel string, snapshots ...*apiKeyModelRoutingSnapshot) []string {
-	if m == nil || !isOpenAICompatAPIKeyAuth(auth) {
+func (m modelResolver) resolveOpenAICompatUpstreamModelPool(auth *Auth, requestedModel string) []string {
+	if m.snapshot == nil || !isOpenAICompatAPIKeyAuth(auth) {
 		return nil
 	}
 	requestedModel = strings.TrimSpace(requestedModel)
 	if requestedModel == "" {
 		return nil
 	}
-	return resolveModelAliasPoolFromConfigModels(requestedModel, openAICompatModels(m.modelRoutingForAttempt(snapshots).config, auth))
+	return resolveModelAliasPoolFromConfigModels(requestedModel, openAICompatModels(m.snapshot.config, auth))
 }
 
 func openAICompatModels(cfg *internalconfig.Config, auth *Auth) []internalconfig.OpenAICompatibilityModel {
@@ -129,15 +129,14 @@ func preserveRequestedModelSuffix(requestedModel, resolved string) string {
 	return preserveResolvedModelSuffix(resolved, thinking.ParseSuffix(requestedModel))
 }
 
-func (m *Manager) executionModelCandidates(auth *Auth, executionRouteModel string, snapshots ...*apiKeyModelRoutingSnapshot) []string {
-	return m.modelCandidatesForProtocol(auth, executionRouteModel, false, snapshots...)
+func (m modelResolver) executionModelCandidates(auth *Auth, executionRouteModel string) []string {
+	return m.modelCandidatesForProtocol(auth, executionRouteModel, false)
 }
 
-func (m *Manager) modelCandidatesForProtocol(auth *Auth, executionRouteModel string, projectLive bool, snapshots ...*apiKeyModelRoutingSnapshot) []string {
-	routing := m.modelRoutingForAttempt(snapshots)
+func (m modelResolver) modelCandidatesForProtocol(auth *Auth, executionRouteModel string, projectLive bool) []string {
 	requestedModel := rewriteModelForAuth(executionRouteModel, auth)
 	requestedModel = m.applyOAuthModelAlias(auth, requestedModel)
-	if pool := m.resolveOpenAICompatUpstreamModelPool(auth, requestedModel, routing); len(pool) > 0 {
+	if pool := m.resolveOpenAICompatUpstreamModelPool(auth, requestedModel); len(pool) > 0 {
 		// Filter the fresh candidate slice before rotation. A shared alias
 		// must never forward chat or a chat retry to a native audio model.
 		if !projectLive {
@@ -153,14 +152,14 @@ func (m *Manager) modelCandidatesForProtocol(auth *Auth, executionRouteModel str
 		offset := m.rotation.next(openAICompatModelPoolKey(auth, requestedModel), len(pool))
 		return rotateStrings(pool, offset)
 	}
-	resolved := m.applyAPIKeyModelAlias(auth, requestedModel, routing)
+	resolved := m.applyAPIKeyModelAlias(auth, requestedModel)
 	if strings.TrimSpace(resolved) == "" {
 		resolved = requestedModel
 	}
 	return []string{resolved}
 }
 
-func (m *Manager) selectionModelForAuth(auth *Auth, routeModel string) string {
+func (m modelResolver) selectionModelForAuth(auth *Auth, routeModel string) string {
 	requestedModel := rewriteModelForAuth(routeModel, auth)
 	if strings.TrimSpace(requestedModel) == "" {
 		requestedModel = strings.TrimSpace(routeModel)
@@ -172,11 +171,11 @@ func (m *Manager) selectionModelForAuth(auth *Auth, routeModel string) string {
 	return resolvedModel
 }
 
-func (m *Manager) selectionModelKeyForAuth(auth *Auth, routeModel string) string {
+func (m modelResolver) selectionModelKeyForAuth(auth *Auth, routeModel string) string {
 	return canonicalModelKey(m.selectionModelForAuth(auth, routeModel))
 }
 
-func (m *Manager) stateModelForExecution(auth *Auth, routeModel, upstreamModel string, pooled bool) string {
+func (m modelResolver) stateModelForExecution(auth *Auth, routeModel, upstreamModel string, pooled bool) string {
 	stateModel := executionResultModel(routeModel, upstreamModel, pooled)
 	selectionModel := m.selectionModelForAuth(auth, routeModel)
 	if canonicalModelKey(selectionModel) == canonicalModelKey(upstreamModel) && strings.TrimSpace(selectionModel) != "" {
@@ -197,7 +196,7 @@ func executionResultModel(routeModel, upstreamModel string, pooled bool) string 
 	return strings.TrimSpace(upstreamModel)
 }
 
-func (m *Manager) filterExecutionModels(auth *Auth, routeModel string, candidates []string, pooled bool) []string {
+func (m modelResolver) filterExecutionModels(auth *Auth, routeModel string, candidates []string, pooled bool) []string {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -214,30 +213,30 @@ func (m *Manager) filterExecutionModels(auth *Auth, routeModel string, candidate
 	return out
 }
 
-func (m *Manager) preparedExecutionModels(auth *Auth, routeModel string, opts cliproxyexecutor.Options) ([]string, bool) {
+func (m modelResolver) preparedExecutionModels(auth *Auth, routeModel string, opts cliproxyexecutor.Options) ([]string, bool) {
 	candidates := m.modelCandidatesForProtocol(auth, effectiveExecutionRouteModel(routeModel, opts), opts.SourceFormat == openAILiveFormat)
 	pooled := len(candidates) > 1
 	return m.filterExecutionModels(auth, routeModel, candidates, pooled), pooled
 }
 
-func (m *Manager) preparedExecutionModelsWithAlias(auth *Auth, routeModel string, opts cliproxyexecutor.Options) ([]string, bool, OAuthModelAliasResult, *apiKeyModelRoutingSnapshot) {
-	routing := m.loadAPIKeyModelRouting()
+func (m modelResolver) preparedExecutionModelsWithAlias(auth *Auth, routeModel string, opts cliproxyexecutor.Options) ([]string, bool, OAuthModelAliasResult, *modelRoutingSnapshot) {
+	routing := m.snapshot
 	executionRouteModel := effectiveExecutionRouteModel(routeModel, opts)
-	candidates := m.executionModelCandidates(auth, executionRouteModel, routing)
+	candidates := m.executionModelCandidates(auth, executionRouteModel)
 	pooled := len(candidates) > 1
 	models := m.filterExecutionModels(auth, routeModel, candidates, pooled)
-	return models, pooled, m.resolveExecutionAliasResult(auth, executionRouteModel, routing), routing
+	return models, pooled, m.resolveExecutionAliasResult(auth, executionRouteModel), routing
 }
 
-func (m *Manager) resolveExecutionAliasResult(auth *Auth, executionRouteModel string, snapshots ...*apiKeyModelRoutingSnapshot) OAuthModelAliasResult {
+func (m modelResolver) resolveExecutionAliasResult(auth *Auth, executionRouteModel string) OAuthModelAliasResult {
 	requestedModel := rewriteModelForAuth(executionRouteModel, auth)
 	if isAPIKeyAuth(auth) {
-		return m.resolveAPIKeyModelAliasWithResult(auth, requestedModel, snapshots...)
+		return m.resolveAPIKeyModelAliasWithResult(auth, requestedModel)
 	}
 	return m.applyOAuthModelAliasWithResult(auth, requestedModel)
 }
 
-func (m *Manager) prepareExecutionModels(auth *Auth, routeModel string, opts cliproxyexecutor.Options) []string {
+func (m modelResolver) prepareExecutionModels(auth *Auth, routeModel string, opts cliproxyexecutor.Options) []string {
 	models, _ := m.preparedExecutionModels(auth, routeModel, opts)
 	return models
 }

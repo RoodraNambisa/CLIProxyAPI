@@ -348,11 +348,11 @@ func (p *previewScope) evaluate(r *RoutingRow, l *RoutingLayer, a *Auth, meta *s
 	model := p.query.Model
 	selected := model
 	if model != "" {
-		selected = p.manager.selectionModelKeyForAuth(a, model)
+		selected = p.routes.selectionModelKeyForAuth(a, model)
 	}
 	if isCodexProvider(a, "") || a.Attributes["config_kind"] == "openai" || a.Attributes["compat_name"] != "" || a.Provider == "openai-compatibility" {
 		upstream := selected
-		if alias := p.manager.lookupAPIKeyUpstreamModel(a.ID, selected); alias != "" {
+		if alias := p.routes.lookupAPIKeyUpstreamModel(a.ID, selected); alias != "" {
 			upstream = canonicalModelKey(alias)
 		}
 		r.Tier, r.TierSource = ResolveServiceTierPolicy(p.ctx, p.cfg, a, upstream)

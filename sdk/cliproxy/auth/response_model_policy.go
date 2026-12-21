@@ -25,7 +25,7 @@ func (m *Manager) PreviewResponseModelName(a *Auth, requested, original string) 
 	if rewrite := m.responseModelRewriteOptions(context.Background(), a, opts, false); rewrite != nil && original != "" {
 		return rewrite.RewriteModel
 	}
-	if alias := m.resolveExecutionAliasResult(a, requested); original != "" && alias.ForceMapping && alias.OriginalAlias != "" {
+	if alias := m.modelResolver().resolveExecutionAliasResult(a, requested); original != "" && alias.ForceMapping && alias.OriginalAlias != "" {
 		return alias.OriginalAlias
 	}
 	return original
@@ -33,7 +33,7 @@ func (m *Manager) PreviewResponseModelName(a *Auth, requested, original string) 
 
 // PreviewUpstreamModel performs alias resolution without rotating a model pool.
 func (m *Manager) PreviewUpstreamModel(a *Auth, requested string) string {
-	if alias := m.resolveExecutionAliasResult(a, requested); alias.UpstreamModel != "" {
+	if alias := m.modelResolver().resolveExecutionAliasResult(a, requested); alias.UpstreamModel != "" {
 		return thinking.ParseSuffix(alias.UpstreamModel).ModelName
 	}
 	return thinking.ParseSuffix(rewriteModelForAuth(requested, a)).ModelName

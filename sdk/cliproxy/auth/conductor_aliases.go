@@ -7,8 +7,8 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 )
 
-func (m *Manager) lookupAPIKeyUpstreamModel(authID, requestedModel string, snapshots ...*apiKeyModelRoutingSnapshot) string {
-	if m == nil {
+func (m modelResolver) lookupAPIKeyUpstreamModel(authID, requestedModel string) string {
+	if m.snapshot == nil {
 		return ""
 	}
 	authID = strings.TrimSpace(authID)
@@ -19,7 +19,7 @@ func (m *Manager) lookupAPIKeyUpstreamModel(authID, requestedModel string, snaps
 	if requestedModel == "" {
 		return ""
 	}
-	table := m.modelRoutingForAttempt(snapshots).aliases
+	table := m.snapshot.aliases
 	if table == nil {
 		return ""
 	}
@@ -55,7 +55,7 @@ func (m *Manager) rebuildAPIKeyModelAliasLocked(cfg *internalconfig.Config) {
 	if m == nil {
 		return
 	}
-	m.apiKeyModelRouting.Store(m.credentials.routingSnapshotLocked(cfg))
+	m.publishCredentialModelsLocked(m.credentials.routingSnapshotLocked(cfg))
 }
 
 func buildAPIKeyModelAliasTable(auths map[string]*Auth, cfg *internalconfig.Config) apiKeyModelAliasTable {
@@ -130,7 +130,7 @@ func (m *Manager) removeAPIKeyModelAliasForAuthLocked(auth *Auth) {
 	if !strings.EqualFold(strings.TrimSpace(kind), "api_key") {
 		return
 	}
-	current := m.loadAPIKeyModelRouting()
+	current := m.loadModelRouting()
 	if len(current.aliases) == 0 && len(current.capabilities) == 0 {
 		return
 	}
@@ -146,7 +146,7 @@ func (m *Manager) removeAPIKeyModelAliasForAuthLocked(auth *Auth) {
 			capabilities[id] = models
 		}
 	}
-	m.apiKeyModelRouting.Store(&apiKeyModelRoutingSnapshot{config: current.config, aliases: next, capabilities: capabilities})
+	m.modelRoutes.Store(&modelRoutingSnapshot{oauth: current.oauth, config: current.config, aliases: next, capabilities: capabilities})
 }
 
 func compileAPIKeyModelAliasForModels[T interface {
@@ -210,8 +210,8 @@ func rewriteModelForAuth(model string, auth *Auth) string {
 	return strings.TrimPrefix(model, needle)
 }
 
-func (m *Manager) applyAPIKeyModelAlias(auth *Auth, requestedModel string, snapshots ...*apiKeyModelRoutingSnapshot) string {
-	if m == nil || auth == nil {
+func (m modelResolver) applyAPIKeyModelAlias(auth *Auth, requestedModel string) string {
+	if m.snapshot == nil || auth == nil {
 		return requestedModel
 	}
 
@@ -226,8 +226,8 @@ func (m *Manager) applyAPIKeyModelAlias(auth *Auth, requestedModel string, snaps
 	}
 
 	// Fast path: lookup per-auth mapping table (keyed by auth.ID).
-	routing := m.modelRoutingForAttempt(snapshots)
-	if resolved := m.lookupAPIKeyUpstreamModel(auth.ID, requestedModel, routing); resolved != "" {
+	routing := m.snapshot
+	if resolved := m.lookupAPIKeyUpstreamModel(auth.ID, requestedModel); resolved != "" {
 		return resolved
 	}
 
@@ -270,15 +270,15 @@ func (m *Manager) applyAPIKeyModelAlias(auth *Auth, requestedModel string, snaps
 	return requestedModel
 }
 
-func (m *Manager) resolveAPIKeyModelAliasWithResult(auth *Auth, requestedModel string, snapshots ...*apiKeyModelRoutingSnapshot) OAuthModelAliasResult {
-	if m == nil || auth == nil {
+func (m modelResolver) resolveAPIKeyModelAliasWithResult(auth *Auth, requestedModel string) OAuthModelAliasResult {
+	if m.snapshot == nil || auth == nil {
 		return OAuthModelAliasResult{}
 	}
 	requestedModel = strings.TrimSpace(requestedModel)
 	if requestedModel == "" {
 		return OAuthModelAliasResult{}
 	}
-	cfg := m.modelRoutingForAttempt(snapshots).config
+	cfg := m.snapshot.config
 	if cfg == nil {
 		cfg = &internalconfig.Config{}
 	}

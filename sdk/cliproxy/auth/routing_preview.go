@@ -144,6 +144,7 @@ type RoutingRow struct {
 }
 
 type previewScope struct {
+	routes       modelResolver
 	availability registry.ClientModelAvailability
 	sharedQueues map[int]int
 	*RoutingPreview
@@ -255,10 +256,11 @@ func (m *Manager) PreviewRouting(ctx context.Context, q RoutingPreviewQuery, now
 	m.mu.RLock()
 	cfg := m.currentConfig()
 	policy := m.routingPolicy.Load()
+	routes := m.modelResolver()
 	m.mu.RUnlock()
 	ctx = context.WithValue(ctx, routingRequestPolicyKey{}, policy)
 	p := &previewScope{RoutingPreview: &RoutingPreview{AsOf: now.UTC(), Strategy: strategyLabel(policy.strategy),
-		Priorities: []*RoutingLayer{}, Keys: []RoutingKeyOption{}}, manager: m, cfg: cfg, policy: policy, ctx: ctx, query: q, layers: map[int]*RoutingLayer{}, groups: map[string]struct{}{}}
+		Priorities: []*RoutingLayer{}, Keys: []RoutingKeyOption{}}, manager: m, routes: routes, cfg: cfg, policy: policy, ctx: ctx, query: q, layers: map[int]*RoutingLayer{}, groups: map[string]struct{}{}}
 	if err := p.loadConditions(); err != nil {
 		return nil, err
 	}
@@ -308,7 +310,7 @@ func (m *Manager) PreviewRouting(ctx context.Context, q RoutingPreviewQuery, now
 	if err = p.finish(true); err != nil {
 		return nil, err
 	}
-	if m.routingPolicy.Load() != policy || m.routingPublications.Load() != 0 || epoch != m.routingEpoch.Load() {
+	if m.modelRoutes.Load() != routes.snapshot || m.routingPolicy.Load() != policy || m.routingPublications.Load() != 0 || epoch != m.routingEpoch.Load() {
 		return nil, ErrRoutingChanged
 	}
 	return p.RoutingPreview, ctx.Err()

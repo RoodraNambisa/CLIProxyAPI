@@ -189,7 +189,7 @@ func (m *Manager) CompleteInferenceVerification(ctx context.Context, expected *A
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	key := m.selectionModelKeyForAuth(expected, route)
+	key := m.modelResolver().selectionModelKeyForAuth(expected, route)
 	if key == "" || upstream == "" || !m.AuthSupportsRouteModel(expected, route) {
 		return false, ErrVerificationConflict
 	}

@@ -104,7 +104,7 @@ func (m *Manager) loadAndPublish(ctx context.Context) (loadRetirements, StoreLoa
 			}
 		}
 		m.credentials.publishLocked(loaded, indexState)
-		m.apiKeyModelRouting.Store(modelRouting)
+		m.publishCredentialModelsLocked(modelRouting)
 		m.mu.Unlock()
 		m.syncSchedulerFromSnapshot(schedulerAuths)
 		for id := range retired.removed {

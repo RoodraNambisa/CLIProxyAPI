@@ -135,7 +135,7 @@ func TestResolveOAuthUpstreamModel_SuffixPreservation(t *testing.T) {
 			mgr.SetOAuthModelAlias(tt.aliases)
 
 			auth := createAuthForChannel(tt.channel)
-			got := mgr.resolveOAuthUpstreamModel(auth, tt.input)
+			got := mgr.modelResolver().resolveOAuthUpstreamModel(auth, tt.input)
 			if got != tt.want {
 				t.Errorf("resolveOAuthUpstreamModel(%q) = %q, want %q", tt.input, got, tt.want)
 			}
@@ -202,7 +202,7 @@ func TestApplyOAuthModelAlias_SuffixPreservation(t *testing.T) {
 
 	auth := &Auth{ID: "test-auth-id", Provider: "antigravity"}
 
-	resolvedModel := mgr.applyOAuthModelAlias(auth, "gemini-2.5-pro(8192)")
+	resolvedModel := mgr.modelResolver().applyOAuthModelAlias(auth, "gemini-2.5-pro(8192)")
 	if resolvedModel != "gemini-2.5-pro-exp-03-25(8192)" {
 		t.Errorf("applyOAuthModelAlias() model = %q, want %q", resolvedModel, "gemini-2.5-pro-exp-03-25(8192)")
 	}
@@ -218,7 +218,7 @@ func TestApplyOAuthModelAliasWithResult_ForceMapping(t *testing.T) {
 	mgr.SetConfig(&internalconfig.Config{})
 	mgr.SetOAuthModelAlias(aliases)
 
-	result := mgr.applyOAuthModelAliasWithResult(createAuthForChannel("codex"), "gpt-5.5-public")
+	result := mgr.modelResolver().applyOAuthModelAliasWithResult(createAuthForChannel("codex"), "gpt-5.5-public")
 	if result.UpstreamModel != "gpt-5.5-upstream" {
 		t.Fatalf("UpstreamModel = %q, want gpt-5.5-upstream", result.UpstreamModel)
 	}

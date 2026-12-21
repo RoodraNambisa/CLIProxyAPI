@@ -21,7 +21,8 @@ type apiKeyModelCapabilityRoute struct {
 type apiKeyModelCapabilityTable map[string]map[string][]apiKeyModelCapabilityRoute
 
 // The published maps contain model definitions, never live credential instances.
-type apiKeyModelRoutingSnapshot struct {
+type modelRoutingSnapshot struct {
+	oauth        *oauthModelAliasTable
 	config       *config.Config
 	aliases      apiKeyModelAliasTable
 	capabilities apiKeyModelCapabilityTable
@@ -36,7 +37,7 @@ func captureCodexCatalog(models attemptCatalog, a *Auth) *registry.CodexAttemptC
 }
 
 // Only the attempt owns this copy. Never mutate the manager's published routing.
-func (s *apiKeyModelRoutingSnapshot) withCodexCatalog(catalog *registry.CodexAttemptCatalog) *apiKeyModelRoutingSnapshot {
+func (s *modelRoutingSnapshot) withCodexCatalog(catalog *registry.CodexAttemptCatalog) *modelRoutingSnapshot {
 	if catalog == nil {
 		return s
 	}
@@ -56,23 +57,23 @@ func ResolvedXAIImageCapabilities(req cliproxyexecutor.Request) *config.XAIImage
 	return bound.xaiImages.Clone()
 }
 
-func (m *Manager) loadAPIKeyModelRouting() *apiKeyModelRoutingSnapshot {
+func (m *Manager) loadModelRouting() *modelRoutingSnapshot {
 	if m != nil {
-		if snapshot := m.apiKeyModelRouting.Load(); snapshot != nil {
+		if snapshot := m.modelRoutes.Load(); snapshot != nil {
 			return snapshot
 		}
 	}
-	return &apiKeyModelRoutingSnapshot{config: &config.Config{}}
+	return &modelRoutingSnapshot{config: &config.Config{}}
 }
 
-func (m *Manager) modelRoutingForAttempt(snapshots []*apiKeyModelRoutingSnapshot) *apiKeyModelRoutingSnapshot {
+func (m *Manager) modelRoutingForAttempt(snapshots []*modelRoutingSnapshot) *modelRoutingSnapshot {
 	if len(snapshots) > 0 && snapshots[0] != nil {
 		return snapshots[0]
 	}
-	return m.loadAPIKeyModelRouting()
+	return m.loadModelRouting()
 }
 
-func buildAPIKeyModelRoutingSnapshot(auths map[string]*Auth, cfg *config.Config) *apiKeyModelRoutingSnapshot {
+func buildAPIKeyModelRoutingSnapshot(auths map[string]*Auth, cfg *config.Config) *modelRoutingSnapshot {
 	cfg = copyAPIKeyModelRoutingConfig(cfg)
 	capabilities := make(apiKeyModelCapabilityTable)
 	for id, auth := range auths {
@@ -80,7 +81,7 @@ func buildAPIKeyModelRoutingSnapshot(auths map[string]*Auth, cfg *config.Config)
 			capabilities[id] = models
 		}
 	}
-	return &apiKeyModelRoutingSnapshot{config: cfg, aliases: buildAPIKeyModelAliasTable(auths, cfg), capabilities: capabilities}
+	return &modelRoutingSnapshot{config: cfg, aliases: buildAPIKeyModelAliasTable(auths, cfg), capabilities: capabilities}
 }
 
 // ResolvedAPIKeyModelInfo returns a private copy of this attempt's capabilities.
@@ -150,7 +151,7 @@ func ScopedModelInfo(req cliproxyexecutor.Request) *registry.ModelInfo {
 	return nil
 }
 
-func attachResolvedAPIKeyModelInfo(scope *modelScope, routing *apiKeyModelRoutingSnapshot, req cliproxyexecutor.Request, auth *Auth, routeModel, upstreamModel string) cliproxyexecutor.Request {
+func attachResolvedAPIKeyModelInfo(scope *modelScope, routing *modelRoutingSnapshot, req cliproxyexecutor.Request, auth *Auth, routeModel, upstreamModel string) cliproxyexecutor.Request {
 	info, ok := lookupAPIKeyModelCapability(routing, auth, routeModel, upstreamModel)
 	_, previouslyBound := req.Metadata[resolvedAPIKeyModelInfoMetadataKey]
 	compatAttempt := isOpenAICompatAPIKeyAuth(auth)
@@ -197,7 +198,7 @@ func attachResolvedAPIKeyModelInfo(scope *modelScope, routing *apiKeyModelRoutin
 	return req
 }
 
-func lookupAPIKeyModelCapability(routing *apiKeyModelRoutingSnapshot, auth *Auth, routeModel, upstreamModel string) (*registry.ModelInfo, bool) {
+func lookupAPIKeyModelCapability(routing *modelRoutingSnapshot, auth *Auth, routeModel, upstreamModel string) (*registry.ModelInfo, bool) {
 	if routing == nil || !isAPIKeyAuth(auth) {
 		return nil, false
 	}

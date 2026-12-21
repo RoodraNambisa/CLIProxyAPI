@@ -58,7 +58,7 @@ func TestLookupAPIKeyUpstreamModel(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resolved := mgr.lookupAPIKeyUpstreamModel(tt.authID, tt.input)
+			resolved := mgr.modelResolver().lookupAPIKeyUpstreamModel(tt.authID, tt.input)
 			if resolved != tt.want {
 				t.Errorf("lookupAPIKeyUpstreamModel(%q, %q) = %q, want %q", tt.authID, tt.input, resolved, tt.want)
 			}
@@ -86,7 +86,7 @@ func TestDeleteUpdatesAPIKeyModelAliasIncrementally(t *testing.T) {
 		t.Fatal(errRegister)
 	}
 
-	snapshot := *manager.loadAPIKeyModelRouting()
+	snapshot := *manager.loadModelRouting()
 	table := snapshot.aliases
 	withSentinel := make(apiKeyModelAliasTable, len(table)+1)
 	for id, aliases := range table {
@@ -94,12 +94,12 @@ func TestDeleteUpdatesAPIKeyModelAliasIncrementally(t *testing.T) {
 	}
 	withSentinel["sentinel"] = map[string]string{"sentinel": "sentinel"}
 	snapshot.aliases = withSentinel
-	manager.apiKeyModelRouting.Store(&snapshot)
+	manager.modelRoutes.Store(&snapshot)
 
 	if errDelete := manager.Delete(WithSkipPersist(t.Context()), "oauth-auth"); errDelete != nil {
 		t.Fatal(errDelete)
 	}
-	afterOAuth := manager.loadAPIKeyModelRouting().aliases
+	afterOAuth := manager.loadModelRouting().aliases
 	if afterOAuth["sentinel"] == nil || afterOAuth["api-key-auth"] == nil {
 		t.Fatalf("non-API-key deletion rebuilt aliases: %#v", afterOAuth)
 	}
@@ -107,7 +107,7 @@ func TestDeleteUpdatesAPIKeyModelAliasIncrementally(t *testing.T) {
 	if errDelete := manager.Delete(WithSkipPersist(t.Context()), "api-key-auth"); errDelete != nil {
 		t.Fatal(errDelete)
 	}
-	afterAPIKey := manager.loadAPIKeyModelRouting().aliases
+	afterAPIKey := manager.loadModelRouting().aliases
 	if afterAPIKey["sentinel"] == nil {
 		t.Fatalf("API-key deletion rebuilt the full alias table: %#v", afterAPIKey)
 	}
@@ -143,7 +143,7 @@ func TestLookupAPIKeyUpstreamModelInteractionsKey(t *testing.T) {
 		},
 	})
 
-	if resolved := mgr.lookupAPIKeyUpstreamModel("interactions-auth", "native-flash"); resolved != "gemini-2.5-flash" {
+	if resolved := mgr.modelResolver().lookupAPIKeyUpstreamModel("interactions-auth", "native-flash"); resolved != "gemini-2.5-flash" {
 		t.Fatalf("lookupAPIKeyUpstreamModel() = %q, want gemini-2.5-flash", resolved)
 	}
 }
@@ -165,7 +165,7 @@ func TestAPIKeyModelAlias_ConfigHotReload(t *testing.T) {
 	_, _ = mgr.Register(ctx, &Auth{ID: "a1", Provider: "gemini", Attributes: map[string]string{"api_key": "k"}})
 
 	// Initial alias
-	if resolved := mgr.lookupAPIKeyUpstreamModel("a1", "g25p"); resolved != "gemini-2.5-pro-exp-03-25" {
+	if resolved := mgr.modelResolver().lookupAPIKeyUpstreamModel("a1", "g25p"); resolved != "gemini-2.5-pro-exp-03-25" {
 		t.Fatalf("before reload: got %q, want %q", resolved, "gemini-2.5-pro-exp-03-25")
 	}
 
@@ -180,7 +180,7 @@ func TestAPIKeyModelAlias_ConfigHotReload(t *testing.T) {
 	})
 
 	// New alias should take effect
-	if resolved := mgr.lookupAPIKeyUpstreamModel("a1", "g25p"); resolved != "gemini-2.5-flash" {
+	if resolved := mgr.modelResolver().lookupAPIKeyUpstreamModel("a1", "g25p"); resolved != "gemini-2.5-flash" {
 		t.Fatalf("after reload: got %q, want %q", resolved, "gemini-2.5-flash")
 	}
 }
@@ -209,7 +209,7 @@ func TestAPIKeyModelAlias_MultipleProviders(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		if resolved := mgr.lookupAPIKeyUpstreamModel(tt.authID, tt.input); resolved != tt.want {
+		if resolved := mgr.modelResolver().lookupAPIKeyUpstreamModel(tt.authID, tt.input); resolved != tt.want {
 			t.Errorf("lookupAPIKeyUpstreamModel(%q, %q) = %q, want %q", tt.authID, tt.input, resolved, tt.want)
 		}
 	}
@@ -252,7 +252,7 @@ func TestApplyAPIKeyModelAlias(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			resolvedModel := mgr.applyAPIKeyModelAlias(tt.auth, tt.inputModel)
+			resolvedModel := mgr.modelResolver().applyAPIKeyModelAlias(tt.auth, tt.inputModel)
 
 			if resolvedModel != tt.wantModel {
 				t.Errorf("model = %q, want %q", resolvedModel, tt.wantModel)

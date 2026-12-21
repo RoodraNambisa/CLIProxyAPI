@@ -32,7 +32,7 @@ type mixedCredential struct {
 	models    []string
 	pooled    bool
 	alias     OAuthModelAliasResult
-	routing   *apiKeyModelRoutingSnapshot
+	routing   *modelRoutingSnapshot
 	refreshed bool
 }
 
@@ -151,7 +151,7 @@ func (r *credentialRound) next(ctx context.Context) (context.Context, mixedCrede
 		}
 		candidate.adopt(prepared, opts)
 		candidate.refreshed = refreshed
-		candidate.models, candidate.pooled, candidate.alias, candidate.routing = m.preparedExecutionModelsWithAlias(prepared, model, *opts)
+		candidate.models, candidate.pooled, candidate.alias, candidate.routing = m.modelResolver().preparedExecutionModelsWithAlias(prepared, model, *opts)
 		candidate.routing = candidate.routing.withCodexCatalog(catalog)
 		if len(candidate.models) > 0 {
 			return execCtx, candidate, nil

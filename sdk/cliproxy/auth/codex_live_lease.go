@@ -142,9 +142,9 @@ func (m *Manager) acquireLive(ctx, lifetime context.Context, model string, opts 
 		if errModel != nil {
 			return nil, errModel
 		}
-		models = m.filterExecutionModels(prepared, model, []string{upstream}, false)
+		models = m.modelResolver().filterExecutionModels(prepared, model, []string{upstream}, false)
 	} else {
-		models, _ = m.preparedExecutionModels(prepared, model, opts)
+		models, _ = m.modelResolver().preparedExecutionModels(prepared, model, opts)
 	}
 	if len(models) == 0 || (public != nil && !public.supportsModel(prepared, models[0])) {
 		return nil, &Error{Code: "auth_not_found", Message: "selected realtime credential has no executable model", HTTPStatus: http.StatusServiceUnavailable}

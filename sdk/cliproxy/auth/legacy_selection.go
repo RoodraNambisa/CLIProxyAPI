@@ -64,7 +64,7 @@ func (m *Manager) selectLegacyCandidate(ctx context.Context, candidates []*Auth,
 		registryRef := m.models
 		filtered := candidates[:0]
 		for _, candidate := range candidates {
-			if target == candidate.ID || (m.authSupportsRouteModel(candidate, model) && registryRef.ClientModelAvailable(candidate.ID, m.selectionModelForAuth(candidate, model))) {
+			if target == candidate.ID || (m.authSupportsRouteModel(candidate, model) && registryRef.ClientModelAvailable(candidate.ID, m.modelResolver().selectionModelForAuth(candidate, model))) {
 				filtered = append(filtered, candidate)
 			}
 		}
@@ -112,7 +112,7 @@ func (m *Manager) selectLegacyCandidate(ctx context.Context, candidates []*Auth,
 				continue
 			}
 			now := requestLimiter.nowTime()
-			if blocked, _, _ := isAuthBlockedForModel(candidate, m.selectionModelForAuth(candidate, model), now); blocked {
+			if blocked, _, _ := isAuthBlockedForModel(candidate, m.modelResolver().selectionModelForAuth(candidate, model), now); blocked {
 				break
 			}
 			policy := m.routingAuthRequestLimitPolicyForAuth(candidate)
@@ -151,7 +151,7 @@ func (m *Manager) reserveLegacyCandidate(ctx context.Context, candidates, pinPoo
 				return true
 			}
 			if strictBoundAuthID != "" {
-				if blocked, _, _ := isAuthBlockedForModel(auth, m.selectionModelForAuth(auth, model), now); blocked {
+				if blocked, _, _ := isAuthBlockedForModel(auth, m.modelResolver().selectionModelForAuth(auth, model), now); blocked {
 					return true
 				}
 			}

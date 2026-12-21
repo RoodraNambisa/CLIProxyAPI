@@ -160,10 +160,10 @@ func (s *spilloverAttempt) eligible(ctx context.Context, m *Manager, a *Auth) bo
 	if m.routingStrategyForPriority(authPriority(a), ctx) == schedulerStrategyWeightedRoundRobin && authWeight(a) <= 0 {
 		return false
 	}
-	if blocked, _, _ := isAuthBlockedForModel(a, m.selectionModelForAuth(a, s.model), time.Now()); blocked {
+	if blocked, _, _ := isAuthBlockedForModel(a, m.modelResolver().selectionModelForAuth(a, s.model), time.Now()); blocked {
 		return false
 	}
-	return s.model == "" || m.AuthSupportsRouteModel(a, s.model) && m.models.ClientModelAvailable(a.ID, m.selectionModelForAuth(a, s.model))
+	return s.model == "" || m.AuthSupportsRouteModel(a, s.model) && m.models.ClientModelAvailable(a.ID, m.modelResolver().selectionModelForAuth(a, s.model))
 
 }
 

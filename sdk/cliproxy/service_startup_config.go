@@ -69,7 +69,6 @@ func (s *Service) applyBeforeStartConfig() error {
 		// Retry and provider rules can change independently of the selector.
 		if selector != nil || cfg != before {
 			s.coreManager.ApplyServiceConfig(cfg, selector)
-			s.coreManager.SetOAuthModelAlias(cfg.OAuthModelAlias)
 		}
 	}
 	s.chatGPTWebImportModelsEnabled.Store(cfg.ChatGPTWeb.Import.Resolved().ValidateModelsAfterUpload)

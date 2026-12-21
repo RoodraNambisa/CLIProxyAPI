@@ -215,11 +215,8 @@ type Manager struct {
 	maintenanceAuths     map[string]*authMaintenanceState
 	libraryCleanup       *LibraryCleanupManager
 
-	// oauthModelAlias stores global OAuth model alias mappings (alias -> upstream name) keyed by channel.
-	oauthModelAlias atomic.Value
-
-	// apiKeyModelRouting publishes aliases and capabilities from one config.
-	apiKeyModelRouting atomic.Pointer[apiKeyModelRoutingSnapshot]
+	// Model aliases and capabilities are published as one immutable version.
+	modelRoutes atomic.Pointer[modelRoutingSnapshot]
 
 	rotation modelPoolRotation
 
@@ -277,7 +274,7 @@ func newManagerWithRegistry(store Store, selector Selector, hook Hook, models *M
 	// atomic.Value requires non-nil initial value.
 	manager.runtimeConfig.Store(&internalconfig.Config{})
 	manager.routingPolicy.Store(manager.policyForSelector(selector, internalconfig.RoutingConfig{FillFirstRange: fillFirstRangeFromSelector(selector)}))
-	manager.apiKeyModelRouting.Store(&apiKeyModelRoutingSnapshot{config: manager.currentConfig()})
+	manager.modelRoutes.Store(&modelRoutingSnapshot{config: manager.currentConfig()})
 	manager.scheduler = newAuthScheduler(models, selector)
 	manager.scheduler.owner = manager.routingPolicy.Load().owner
 	manager.admission = admission.NewController()

@@ -17,7 +17,7 @@ func TestXAIImageDeclarationsAreBoundAndRemainPrivate(t *testing.T) {
 	byRoute := make(map[string][]apiKeyModelCapabilityRoute)
 	compileConfiguredModelCapabilities(byRoute, models, "xai")
 	auth := &Auth{ID: "one", Provider: "xai", Attributes: map[string]string{"api_key": "fixture"}}
-	snapshot := &apiKeyModelRoutingSnapshot{capabilities: apiKeyModelCapabilityTable{"one": byRoute}}
+	snapshot := &modelRoutingSnapshot{capabilities: apiKeyModelCapabilityTable{"one": byRoute}}
 	req := attachResolvedAPIKeyModelInfo(bindModels(defaultModelRegistry()).scope, snapshot, cliproxyexecutor.Request{Model: models[0].Name}, auth, "image", models[0].Name)
 	values[0] = "changed"
 	n = 9
@@ -49,7 +49,7 @@ func TestConfiguredModelCapabilityRoutesAreExactAndPrivate(t *testing.T) {
 	byRoute := make(map[string][]apiKeyModelCapabilityRoute)
 	compileConfiguredModelCapabilities(byRoute, models, "codex")
 	auth := &Auth{ID: "one", Provider: "codex", Prefix: "tenant", Attributes: map[string]string{"api_key": "fixture"}}
-	snapshot := &apiKeyModelRoutingSnapshot{capabilities: apiKeyModelCapabilityTable{"one": byRoute}}
+	snapshot := &modelRoutingSnapshot{capabilities: apiKeyModelCapabilityTable{"one": byRoute}}
 	for _, tc := range []struct{ route, upstream, level string }{
 		{"tenant/SHARED(high)", "upstream(high)", "high"},
 		{"shared", "upstream(low)", "low"},
@@ -177,7 +177,7 @@ func TestCodexEffortUpdatesRespectSelectedModelAndAlias(t *testing.T) {
 	info := registry.LookupStaticModelInfo(upstream)
 	info.ID, info.UpstreamID = alias, upstream
 	r.RegisterClient(selected.ID, "codex", []*registry.ModelInfo{info})
-	snapshot := (&apiKeyModelRoutingSnapshot{}).withCodexCatalog(captureCodexCatalog(defaultModelRegistry(), selected))
+	snapshot := (&modelRoutingSnapshot{}).withCodexCatalog(captureCodexCatalog(defaultModelRegistry(), selected))
 	request := cliproxyexecutor.Request{Model: upstream + "(high)"}
 	implicit := attachResolvedAPIKeyModelInfo(bindModels(defaultModelRegistry()).scope, snapshot, request, selected, alias+"(high)", request.Model)
 	if m := ResolvedCodexCatalogModel(implicit); m == nil || !m.SupportConfigurationUpdate || m.UpstreamID != upstream {
@@ -197,7 +197,7 @@ func TestCodexEffortUpdatesRespectSelectedModelAndAlias(t *testing.T) {
 		a.Provider = tc.provider
 		byRoute := make(map[string][]apiKeyModelCapabilityRoute)
 		compileConfiguredModelCapabilities(byRoute, []config.CodexModel{{Name: tc.name, Alias: tc.alias, SupportConfigurationUpdate: tc.enabled}}, tc.provider)
-		routing := &apiKeyModelRoutingSnapshot{capabilities: apiKeyModelCapabilityTable{a.ID: byRoute}, codexCatalog: snapshot.codexCatalog}
+		routing := &modelRoutingSnapshot{capabilities: apiKeyModelCapabilityTable{a.ID: byRoute}, codexCatalog: snapshot.codexCatalog}
 		bound := attachResolvedAPIKeyModelInfo(bindModels(defaultModelRegistry()).scope, routing, implicit, &a, "tenant/"+tc.alias+"(high)", tc.name+"(high)")
 		got, ok := ResolvedAPIKeyModelInfo(bound)
 		if !ok || got.SupportConfigurationUpdate != tc.want || ResolvedCodexCatalogModel(bound) != nil {

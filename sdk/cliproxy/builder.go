@@ -278,7 +278,6 @@ func (b *Builder) buildService() (*Service, error) {
 	}
 	coreManager.InstallTransportDefaults(newDefaultRoundTripperProvider(), proxyPoolManager)
 	coreManager.ApplyServiceConfig(b.cfg, nil)
-	coreManager.SetOAuthModelAlias(b.cfg.OAuthModelAlias)
 	proxyPoolManager.SetAuthSource(coreManager)
 	accessManager.SetProviders(providers)
 

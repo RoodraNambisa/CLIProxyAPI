@@ -15,14 +15,14 @@ import (
 func (m *Manager) availableAuthsForRouteModel(auths []*Auth, provider, routeModel string, opts cliproxyexecutor.Options, now time.Time) ([]*Auth, error) {
 	auths = m.weightedEligibleAuths(auths)
 	return selectAvailableAuthsForAttempt(auths, provider, routeModel, now, selectionAttemptFromMetadata(opts.Metadata), func(auth *Auth) string {
-		return m.selectionModelForAuth(auth, routeModel)
+		return m.modelResolver().selectionModelForAuth(auth, routeModel)
 	})
 }
 
 func (m *Manager) availableAuthsForRouteModelFiltered(auths []*Auth, provider, routeModel string, opts cliproxyexecutor.Options, now time.Time, pickAllowed func(*Auth) bool) ([]*Auth, error) {
 	auths = m.weightedEligibleAuths(auths)
 	return selectAvailableAuthsForAttemptFiltered(auths, provider, routeModel, now, selectionAttemptFromMetadata(opts.Metadata), func(auth *Auth) string {
-		return m.selectionModelForAuth(auth, routeModel)
+		return m.modelResolver().selectionModelForAuth(auth, routeModel)
 	}, pickAllowed)
 }
 
@@ -40,7 +40,7 @@ func (m *Manager) availableAuthsForRouteModelWithPreference(ctx context.Context,
 				continue
 			}
 			websocketAuths = append(websocketAuths, auth)
-			checkModel := m.selectionModelForAuth(auth, routeModel)
+			checkModel := m.modelResolver().selectionModelForAuth(auth, routeModel)
 			blocked, _, _ := isAuthBlockedForModel(auth, checkModel, now)
 			if !blocked && (pickAllowed == nil || pickAllowed(auth)) {
 				hasReadyWebsocket = true
@@ -48,12 +48,12 @@ func (m *Manager) availableAuthsForRouteModelWithPreference(ctx context.Context,
 		}
 		if hasReadyWebsocket {
 			return selectAvailableAuthsForAttemptFilteredWithPriority(websocketAuths, provider, routeModel, now, selectionAttemptFromMetadata(opts.Metadata), func(auth *Auth) string {
-				return m.selectionModelForAuth(auth, routeModel)
+				return m.modelResolver().selectionModelForAuth(auth, routeModel)
 			}, pickAllowed, false, preferred)
 		}
 	}
 	return selectAvailableAuthsForAttemptFilteredWithPriority(auths, provider, routeModel, now, selectionAttemptFromMetadata(opts.Metadata), func(auth *Auth) string {
-		return m.selectionModelForAuth(auth, routeModel)
+		return m.modelResolver().selectionModelForAuth(auth, routeModel)
 	}, pickAllowed, true, preferred)
 }
 
@@ -437,7 +437,7 @@ func (m *Manager) pickLegacyFillFirstRangeAuthWithDeferredBinding(ctx context.Co
 		return selectFillFirstAuthsForContextWithPolicy(ctx, candidates, provider, routeModel, time.Now(), selectionAttemptFromMetadata(opts.Metadata), fillFirstRangeForPriority, fillFirstPerAuthRPMForPriority, m.fillFirstLimiter(), func(auth *Auth) bool {
 			return m.routingAuthRequestLimitPolicyForAuth(auth).limit > 0
 		}, func(auth *Auth) string {
-			return m.selectionModelForAuth(auth, routeModel)
+			return m.modelResolver().selectionModelForAuth(auth, routeModel)
 		}, pickAllowed)
 	}
 	useSessionSelector := hasSessionSelector && sessionSelector != nil
@@ -548,6 +548,6 @@ func (m *Manager) authSupportsRouteModel(auth *Auth, routeModel string) bool {
 	if m.models.ClientSupportsModel(auth.ID, routeKey) {
 		return true
 	}
-	selectionKey := m.selectionModelKeyForAuth(auth, routeModel)
+	selectionKey := m.modelResolver().selectionModelKeyForAuth(auth, routeModel)
 	return selectionKey != "" && selectionKey != routeKey && m.models.ClientSupportsModel(auth.ID, selectionKey)
 }

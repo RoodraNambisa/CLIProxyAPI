@@ -32,7 +32,7 @@ func TestConfiguredModelAttemptKeepsOneMappingAndCapabilitySnapshot(t *testing.T
 				t.Fatal(errRegister)
 			}
 			opts := cliproxyexecutor.Options{Metadata: map[string]any{cliproxyexecutor.ExecutionModelOverrideMetadataKey: "tenant/shared(xhigh)"}}
-			models, pooled, alias, snapshot := m.preparedExecutionModelsWithAlias(auth, "gpt-image-2", opts)
+			models, pooled, alias, snapshot := m.modelResolver().preparedExecutionModelsWithAlias(auth, "gpt-image-2", opts)
 			if pooled != (provider == "compat") || !alias.ForceMapping || alias.OriginalAlias != "shared" || alias.UpstreamModel != "old-first(xhigh)" {
 				t.Fatalf("unexpected prepared alias: %v", alias)
 			}
@@ -50,23 +50,23 @@ func TestConfiguredModelAttemptKeepsOneMappingAndCapabilitySnapshot(t *testing.T
 					t.Fatal("image override or delayed capability lookup used a newer snapshot")
 				}
 			}
-			if got := m.applyAPIKeyModelAlias(auth, "shared(xhigh)", snapshot); got != "old-first(xhigh)" {
+			if got := m.modelResolver(snapshot).applyAPIKeyModelAlias(auth, "shared(xhigh)"); got != "old-first(xhigh)" {
 				t.Fatalf("fast lookup drifted: %s", got)
 			}
 			unregistered := auth.Clone()
 			unregistered.ID = "unregistered"
-			if got := m.applyAPIKeyModelAlias(unregistered, "shared(xhigh)", snapshot); got != "old-first(xhigh)" {
+			if got := m.modelResolver(snapshot).applyAPIKeyModelAlias(unregistered, "shared(xhigh)"); got != "old-first(xhigh)" {
 				t.Fatalf("config fallback drifted: %s", got)
 			}
-			for _, model := range m.executionModelCandidates(auth, "tenant/shared(xhigh)", snapshot) {
+			for _, model := range m.modelResolver(snapshot).executionModelCandidates(auth, "tenant/shared(xhigh)") {
 				if !strings.HasPrefix(model, "old-") {
 					t.Fatal("model pool drifted after hot reload")
 				}
 			}
-			if got := m.resolveExecutionAliasResult(auth, "tenant/shared(xhigh)", snapshot); !got.ForceMapping || got.UpstreamModel != alias.UpstreamModel {
+			if got := m.modelResolver(snapshot).resolveExecutionAliasResult(auth, "tenant/shared(xhigh)"); !got.ForceMapping || got.UpstreamModel != alias.UpstreamModel {
 				t.Fatal("response rewriting used newer configuration")
 			}
-			fresh, _, freshAlias, _ := m.preparedExecutionModelsWithAlias(auth, "gpt-image-2", opts)
+			fresh, _, freshAlias, _ := m.modelResolver().preparedExecutionModelsWithAlias(auth, "gpt-image-2", opts)
 			if len(fresh) == 0 || !strings.HasPrefix(fresh[0], "new-") || freshAlias.ForceMapping {
 				t.Fatal("next attempt failed to see new configuration")
 			}
@@ -85,7 +85,7 @@ func TestConfiguredModelAttemptSelectionDuringHotReload(t *testing.T) {
 	for range 4 {
 		readers.Go(func() {
 			for range 50 {
-				models, pooled, alias, snapshot := m.preparedExecutionModelsWithAlias(auth, "shared", cliproxyexecutor.Options{})
+				models, pooled, alias, snapshot := m.modelResolver().preparedExecutionModelsWithAlias(auth, "shared", cliproxyexecutor.Options{})
 				definition := snapshot.config.OpenAICompatibility[0].Models[0]
 				if !pooled || len(models) != 2 || alias.UpstreamModel != definition.Name || alias.ForceMapping != definition.ForceMapping {
 					t.Error("model pool and force mapping came from different versions")

@@ -37,7 +37,7 @@ func (m *Manager) routeAwareSelectionRequired(auth *Auth, routeModel string) boo
 	if auth == nil || strings.TrimSpace(routeModel) == "" {
 		return false
 	}
-	return m.selectionModelKeyForAuth(auth, routeModel) != canonicalModelKey(routeModel)
+	return m.modelResolver().selectionModelKeyForAuth(auth, routeModel) != canonicalModelKey(routeModel)
 }
 
 func (m *Manager) routeAwareSelectionRequiredForProviders(providers []string, routeModel string, tried map[string]struct{}) bool {
@@ -51,7 +51,7 @@ func (m *Manager) routeAwareSelectionRequiredForProviders(providers []string, ro
 			continue
 		}
 		providerSet[provider] = struct{}{}
-		if m.oauthModelAliasMayRewrite(provider, routeModel) {
+		if m.modelResolver().oauthModelAliasMayRewrite(provider, routeModel) {
 			return true
 		}
 	}
@@ -299,7 +299,7 @@ func (m *Manager) pickNextMixedWithImageToolFallback(ctx context.Context, provid
 			return false
 		}
 		if strings.EqualFold(strings.TrimSpace(auth.Provider), "chatgpt-web") {
-			return chatGPTWebImageModelProjection(auth, m.selectionModelKeyForAuth(auth, model)) || explicitImageTool
+			return chatGPTWebImageModelProjection(auth, m.modelResolver().selectionModelKeyForAuth(auth, model)) || explicitImageTool
 		}
 		if !isCodexProvider(auth, auth.Provider) {
 			return false

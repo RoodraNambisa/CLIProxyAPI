@@ -19,8 +19,8 @@ func TestAPIKeyModelRoutingPublishesCoherentSnapshots(t *testing.T) {
 	if errRegister != nil {
 		t.Fatal(errRegister)
 	}
-	old := m.loadAPIKeyModelRouting()
-	check := func(snapshot *apiKeyModelRoutingSnapshot) {
+	old := m.loadModelRouting()
+	check := func(snapshot *modelRoutingSnapshot) {
 		name := snapshot.config.CodexKey[0].Models[0].Name
 		info, ok := lookupAPIKeyModelCapability(snapshot, auth, "local", name)
 		if !ok || snapshot.aliases[auth.ID]["local"] != name || info.Thinking.Levels[0] != name || info.IsCompat != (name == "high") {
@@ -31,7 +31,7 @@ func TestAPIKeyModelRoutingPublishesCoherentSnapshots(t *testing.T) {
 	for range 4 {
 		workers.Go(func() {
 			for range 100 {
-				check(m.loadAPIKeyModelRouting())
+				check(m.loadModelRouting())
 			}
 		})
 	}
@@ -47,10 +47,10 @@ func TestAPIKeyModelRoutingPublishesCoherentSnapshots(t *testing.T) {
 	if old.config.CodexKey[0].Models[0].Name != "low" {
 		t.Fatal("old attempt snapshot changed")
 	}
-	before := m.loadAPIKeyModelRouting()
+	before := m.loadModelRouting()
 	bad := modelRoutingFixture("unknown")
 	m.SetConfig(bad)
-	if m.loadAPIKeyModelRouting() != before {
+	if m.loadModelRouting() != before {
 		t.Fatal("invalid configuration published partial model routing")
 	}
 }
@@ -66,14 +66,14 @@ func TestAPIKeyModelRoutingLoadDeleteAndReregister(t *testing.T) {
 	if errLoad := m.Load(t.Context()); errLoad != nil {
 		t.Fatal(errLoad)
 	}
-	old := m.loadAPIKeyModelRouting()
+	old := m.loadModelRouting()
 	if _, ok := lookupAPIKeyModelCapability(old, auth, "local", "low"); !ok {
 		t.Fatal("store load omitted configured capability publication")
 	}
 	if errDelete := m.Delete(WithSkipPersist(t.Context()), auth.ID); errDelete != nil {
 		t.Fatal(errDelete)
 	}
-	deleted := m.loadAPIKeyModelRouting()
+	deleted := m.loadModelRouting()
 	if len(deleted.aliases) != 0 || len(deleted.capabilities) != 0 || len(old.capabilities) != 1 {
 		t.Fatal("deletion retained current entries or modified an old attempt")
 	}
@@ -81,14 +81,14 @@ func TestAPIKeyModelRoutingLoadDeleteAndReregister(t *testing.T) {
 	if _, errRegister := m.Register(WithSkipPersist(t.Context()), auth); errRegister != nil {
 		t.Fatal(errRegister)
 	}
-	if _, ok := lookupAPIKeyModelCapability(m.loadAPIKeyModelRouting(), auth, "local", "high"); !ok {
+	if _, ok := lookupAPIKeyModelCapability(m.loadModelRouting(), auth, "local", "high"); !ok {
 		t.Fatal("re-registration reused removed capability data")
 	}
 	if _, ok := lookupAPIKeyModelCapability(old, auth, "local", "low"); !ok {
 		t.Fatal("re-registration overwrote old snapshot")
 	}
 	m.SetConfig(nil)
-	if len(m.loadAPIKeyModelRouting().capabilities) != 0 {
+	if len(m.loadModelRouting().capabilities) != 0 {
 		t.Fatal("configuration reset retained model capabilities")
 	}
 }
@@ -106,7 +106,7 @@ func TestAPIKeyModelRoutingCredentialReplacementPublishesTogether(t *testing.T) 
 			for range 200 {
 				m.mu.RLock()
 				current := m.credentials.records["one"].Clone()
-				snapshot := m.loadAPIKeyModelRouting()
+				snapshot := m.loadModelRouting()
 				m.mu.RUnlock()
 				if current == nil {
 					continue

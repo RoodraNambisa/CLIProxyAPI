@@ -71,8 +71,8 @@ func (m *Manager) ProbeCredential(ctx context.Context, expected *Auth, executor 
 	if err != nil {
 		return err
 	}
-	routing := m.loadAPIKeyModelRouting().withCodexCatalog(selectedCatalog)
-	models := m.executionModelCandidates(auth, req.Model, routing)
+	routing := m.loadModelRouting().withCodexCatalog(selectedCatalog)
+	models := m.modelResolver(routing).executionModelCandidates(auth, req.Model)
 	if len(models) == 0 {
 		return fmt.Errorf("credential has no upstream model mapping")
 	}
@@ -102,8 +102,8 @@ func (m *Manager) PreviewCredentialRequest(auth *Auth, req core.Request) (core.R
 	if m == nil || auth == nil {
 		return req, fmt.Errorf("credential preview unavailable")
 	}
-	routing := m.loadAPIKeyModelRouting()
-	models := m.executionModelCandidates(auth, req.Model, routing)
+	routing := m.loadModelRouting()
+	models := m.modelResolver(routing).executionModelCandidates(auth, req.Model)
 	if len(models) == 0 {
 		return req, fmt.Errorf("credential has no upstream model mapping")
 	}

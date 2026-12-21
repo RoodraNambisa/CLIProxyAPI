@@ -19,7 +19,7 @@ func (m *Manager) WebsocketRouteReady(a *Auth, model string) bool {
 	if !m.AuthSupportsRouteModel(a, model) {
 		return false
 	}
-	selected := m.selectionModelForAuth(a, model)
+	selected := m.modelResolver().selectionModelForAuth(a, model)
 	blocked, _, _ := isAuthBlockedForModel(a, canonicalModelKey(selected), time.Now())
 	return !blocked && m.models.ClientModelAvailable(a.ID, selected)
 }
@@ -163,7 +163,7 @@ func (m *Manager) websocketRecoveryPool(ctx context.Context, providers []string,
 	reg := m.models
 	gates := reg.RoutingAvailability()
 	route := canonicalModelKey(model)
-	preview := previewScope{RoutingPreview: &RoutingPreview{AsOf: now}, manager: m, ctx: ctx, cfg: m.currentConfig()}
+	preview := previewScope{RoutingPreview: &RoutingPreview{AsOf: now}, manager: m, routes: m.modelResolver(), ctx: ctx, cfg: m.currentConfig()}
 	var earliest time.Time
 	needsImage := slices.Contains(providers, "chatgpt-web") && (opts.Metadata[core.ImageGenerationResultStateMetadataKey] != nil ||
 		requestHasImageGenerationToolForFallback(core.Request{}, opts))
@@ -190,7 +190,7 @@ func (m *Manager) websocketRecoveryPool(ctx context.Context, providers []string,
 		if !live || !m.authSupportsRouteModel(a, model) {
 			continue
 		}
-		selected := m.selectionModelKeyForAuth(a, model)
+		selected := preview.routes.selectionModelKeyForAuth(a, model)
 		blocked, reason, next := isAuthBlockedForModelWithExpiry(a, selected, now, meta.accessTokenExpiresAt, meta.hasAccessTokenExpiry)
 		if core.ChatGPTWebUploadRequired(opts) {
 			blocked, _, next = withChatGPTWebUploadBlock(blocked, reason, next, meta.uploadCooldownUntil, now)

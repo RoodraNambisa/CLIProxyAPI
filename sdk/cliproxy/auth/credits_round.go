@@ -16,6 +16,7 @@ type creditRound struct {
 	lastPrepareErr error
 }
 type creditAttempt struct {
+	routes modelResolver
 	creditsCandidateEntry
 	opts   cliproxyexecutor.Options
 	models []string
@@ -80,11 +81,12 @@ func (r *creditRound) next(ctx context.Context, m *Manager, opts cliproxyexecuto
 		c.auth = preparedAuth
 		publishSelectedAuthMetadata(creditsCtx, creditsOpts.Metadata, c.auth, c.provider)
 		creditsOpts = withSelectedAuthInstanceMetadata(creditsOpts, c.auth)
-		models := m.executionModelCandidates(c.auth, r.model)
+		routes := m.modelResolver()
+		models := routes.executionModelCandidates(c.auth, r.model)
 		if len(models) == 0 {
 			continue
 		}
-		return creditsCtx, creditAttempt{creditsCandidateEntry: c, opts: creditsOpts, models: models}, nil
+		return creditsCtx, creditAttempt{routes: routes, creditsCandidateEntry: c, opts: creditsOpts, models: models}, nil
 	}
 }
 
@@ -102,7 +104,7 @@ func (m *Manager) tryAntigravityCreditsExecute(ctx context.Context, req cliproxy
 		if c.auth == nil {
 			return cliproxyexecutor.Response{}, false, stop
 		}
-		creditsOpts, models := c.opts, c.models
+		routes, creditsOpts, models := c.routes, c.opts, c.models
 		pooled := len(models) > 1
 		for modelIndex, upstreamModel := range models {
 			if !AntigravityCreditsAllowed(creditsCtx) || !requestBodyReplayable(creditsCtx, creditsOpts) {
@@ -113,7 +115,7 @@ func (m *Manager) tryAntigravityCreditsExecute(ctx context.Context, req cliproxy
 					return cliproxyexecutor.Response{}, false, errLimit
 				}
 			}
-			resultModel := m.stateModelForExecution(c.auth, routeModel, upstreamModel, pooled)
+			resultModel := routes.stateModelForExecution(c.auth, routeModel, upstreamModel, pooled)
 			execReq := req
 			execReq.Model = upstreamModel
 			c.auth.bindExecutorOwner(c.executor)
@@ -167,15 +169,15 @@ func (m *Manager) tryAntigravityCreditsExecuteStream(ctx context.Context, req cl
 		if c.auth == nil {
 			return nil, false, stop
 		}
-		creditsOpts, models := c.opts, c.models
-		aliasResult := m.resolveExecutionAliasResult(c.auth, effectiveExecutionRouteModel(routeModel, creditsOpts))
+		routes, creditsOpts, models := c.routes, c.opts, c.models
+		aliasResult := routes.resolveExecutionAliasResult(c.auth, effectiveExecutionRouteModel(routeModel, creditsOpts))
 		c.auth.bindExecutorOwner(c.executor)
 		runtimeCtx, releaseExecution, active := c.auth.BeginRuntimeExecution(creditsCtx)
 		if !active {
 			continue
 		}
 		round.lastPrepareErr = nil
-		result, errStream := m.executeStreamWithModelPool(runtimeCtx, creditsCtx, c.executor, c.auth, []string{c.provider}, c.provider, req, creditsOpts, routeModel, models, len(models) > 1, aliasResult, releaseExecution)
+		result, errStream := m.executeStreamWithModelPool(runtimeCtx, creditsCtx, c.executor, c.auth, []string{c.provider}, c.provider, req, creditsOpts, routeModel, models, len(models) > 1, aliasResult, releaseExecution, routes.snapshot)
 		if errStream != nil {
 			releaseExecution()
 			continue

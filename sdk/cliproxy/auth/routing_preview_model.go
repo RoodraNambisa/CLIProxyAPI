@@ -93,7 +93,7 @@ func (p *previewScope) poolAvailable(a *Auth, meta *scheduledAuthMeta, r *Routin
 	}
 	var first time.Time
 	for _, name := range pool {
-		state := p.manager.stateModelForExecution(a, model, name, len(pool) > 1)
+		state := p.routes.stateModelForExecution(a, model, name, len(pool) > 1)
 		blocked, _, next := isAuthBlockedForModelWithExpiry(a, state, p.AsOf, meta.accessTokenExpiresAt, meta.hasAccessTokenExpiry)
 		if blocked {
 			if !next.IsZero() && (first.IsZero() || next.Before(first)) {

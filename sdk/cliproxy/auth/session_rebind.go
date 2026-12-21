@@ -88,7 +88,7 @@ func (m *Manager) withRebindPolicy(ctx context.Context, providers []string, mode
 			now := time.Now()
 			if hasActiveAuthWideCooldown(a, now) {
 				g.transient.Store(transientAffinityFailure(a.LastError))
-			} else if state := a.ModelStates[m.selectionModelKeyForAuth(a, model)]; state != nil && state.Unavailable && state.NextRetryAfter.After(now) {
+			} else if state := a.ModelStates[m.modelResolver().selectionModelKeyForAuth(a, model)]; state != nil && state.Unavailable && state.NextRetryAfter.After(now) {
 				g.transient.Store(transientAffinityFailure(state.LastError))
 			}
 		}

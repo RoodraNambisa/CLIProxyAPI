@@ -205,7 +205,7 @@ func (r *weightedRequestReservation) chargeAcross(ctx context.Context, provider,
 		if authPriority(a) != priority || authWeight(a) <= 0 || !allowed(a) || shouldPreferCodexWebsocket(ctx, provider) && authWebsocketsEnabled(a) != authWebsocketsEnabled(bound) {
 			continue
 		}
-		if blocked, _, _ := isAuthBlockedForModel(a, r.manager.selectionModelForAuth(a, model), r.now); !blocked {
+		if blocked, _, _ := isAuthBlockedForModel(a, r.manager.modelResolver().selectionModelForAuth(a, model), r.now); !blocked {
 			pool = append(pool, a)
 		}
 	}
