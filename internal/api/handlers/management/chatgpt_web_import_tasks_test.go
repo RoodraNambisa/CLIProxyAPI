@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -844,9 +845,20 @@ func TestChatGPTWebImportTaskReportsUnchangedAndPreservesLocalFieldsOnUpdate(t *
 	}
 }
 
+func blockChatGPTWebImportSave(t *testing.T, store *countingChatGPTWebAuthStore) func() {
+	t.Helper()
+	store.block.Store(true)
+	release := sync.OnceFunc(func() {
+		close(store.release)
+		store.block.Store(false)
+	})
+	t.Cleanup(release)
+	return release
+}
+
 func TestChatGPTWebImportTaskSerializesConcurrentCreatesForSameIdentity(t *testing.T) {
 	h, manager, store := newChatGPTWebManagementCountingTestHandler(t, &chatGPTWebManagementTestExecutor{})
-	store.block.Store(true)
+	release := blockChatGPTWebImportSave(t, store)
 	router := chatGPTWebManagementTestRouter(h)
 	first := startChatGPTWebImportTask(t, router, []chatGPTWebImportTestFile{{
 		field: "files", name: "first.json", data: `{"email":"same-concurrent@example.com","access_token":"first-access"}`,
@@ -859,10 +871,11 @@ func TestChatGPTWebImportTaskSerializesConcurrentCreatesForSameIdentity(t *testi
 	second := startChatGPTWebImportTask(t, router, []chatGPTWebImportTestFile{{
 		field: "files", name: "second.json", data: `{"email":"same-concurrent@example.com","access_token":"second-access"}`,
 	}})
-	close(store.release)
-	store.block.Store(false)
-	firstResult := waitForChatGPTWebMutationTask(t, router, chatGPTWebMutationTaskImport, first.ID)
+	// A 202 only queues the task. Hold the first reservation until the
+	// second worker has actually attempted the conflicting import.
 	secondResult := waitForChatGPTWebMutationTask(t, router, chatGPTWebMutationTaskImport, second.ID)
+	release()
+	firstResult := waitForChatGPTWebMutationTask(t, router, chatGPTWebMutationTaskImport, first.ID)
 	if firstResult.Succeeded != 1 {
 		t.Fatalf("first task = %+v", firstResult)
 	}
@@ -880,7 +893,7 @@ func TestChatGPTWebImportTaskSerializesConcurrentCreatesForSameIdentity(t *testi
 
 func TestChatGPTWebImportTaskReservesStrongIdentityAcrossDistinctNames(t *testing.T) {
 	h, manager, store := newChatGPTWebManagementCountingTestHandler(t, &chatGPTWebManagementTestExecutor{})
-	store.block.Store(true)
+	release := blockChatGPTWebImportSave(t, store)
 	router := chatGPTWebManagementTestRouter(h)
 	first := startChatGPTWebImportTaskWithNames(t, router, []chatGPTWebImportTestFile{{
 		field: "files", name: "first.json",
@@ -901,8 +914,7 @@ func TestChatGPTWebImportTaskReservesStrongIdentityAcrossDistinctNames(t *testin
 		t.Fatalf("second task = %+v", secondResult)
 	}
 
-	close(store.release)
-	store.block.Store(false)
+	release()
 	firstResult := waitForChatGPTWebMutationTask(t, router, chatGPTWebMutationTaskImport, first.ID)
 	if firstResult.Succeeded != 1 {
 		t.Fatalf("first task = %+v", firstResult)
