@@ -41,7 +41,7 @@ func (m *Manager) syncScheduler() {
 	if m == nil || m.scheduler == nil {
 		return
 	}
-	m.syncSchedulerFromSnapshot(m.snapshotAuths())
+	m.syncSchedulerFromSnapshot(m.List())
 }
 
 const (
@@ -151,16 +151,6 @@ func (c *routeRepairCache) recordLocked(key string, now time.Time) {
 		delete(c.recent, oldestKey)
 	}
 	c.recent[key] = now
-}
-
-func (m *Manager) snapshotAuths() []*Auth {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	out := make([]*Auth, 0, m.credentials.count())
-	for _, a := range m.credentials.all {
-		out = append(out, a.Clone())
-	}
-	return out
 }
 
 // RefreshSchedulerEntry re-upserts a single auth into the scheduler so that its

@@ -53,13 +53,17 @@ func (d *credentialDirectory) uniqueAuthLocked(index string) *Auth {
 // CredentialDisplayByIndex reads only the requested credential. Do not clone
 // the credential pool or run text processing with the manager lock held.
 func (m *Manager) CredentialDisplayByIndex(index string) (CredentialDisplay, bool) {
-	if m == nil {
+	return m.readCredentials().credentialDisplayByIndex(index)
+}
+
+func (view credentialReader) credentialDisplayByIndex(index string) (CredentialDisplay, bool) {
+	if view.directory == nil {
 		return CredentialDisplay{}, false
 	}
-	m.mu.RLock()
-	a := m.credentials.uniqueAuthLocked(index)
+	view.guard.RLock()
+	a := view.directory.uniqueAuthLocked(index)
 	if a == nil || IsRetiredGeminiCLIAuth(a) || ChatGPTWebAuthRetainedForDependents(a) {
-		m.mu.RUnlock()
+		view.guard.RUnlock()
 		return CredentialDisplay{}, false
 	}
 	d := CredentialDisplay{Provider: a.Provider, Priority: authPriority(a), Disabled: a.Disabled || a.Status == StatusDisabled}
@@ -87,7 +91,7 @@ func (m *Manager) CredentialDisplayByIndex(index string) (CredentialDisplay, boo
 			d.Name = d.File
 		}
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	clean := func(s string) string {
 		if s == "" {
 			return ""
@@ -112,12 +116,16 @@ func (m *Manager) CredentialDisplayByIndex(index string) (CredentialDisplay, boo
 // CredentialPriorityByIndex avoids copying names or secret-bearing credential
 // objects during cost queries. Missing or ambiguous references have no priority.
 func (m *Manager) CredentialPriorityByIndex(index string) (int, bool) {
-	if m == nil || index == "" {
+	return m.readCredentials().credentialPriorityByIndex(index)
+}
+
+func (view credentialReader) credentialPriorityByIndex(index string) (int, bool) {
+	if view.directory == nil || index == "" {
 		return 0, false
 	}
-	m.mu.RLock()
-	a := m.credentials.uniqueAuthLocked(index)
+	view.guard.RLock()
+	a := view.directory.uniqueAuthLocked(index)
 	p := authPriority(a)
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return p, a != nil
 }

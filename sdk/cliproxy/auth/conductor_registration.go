@@ -206,7 +206,7 @@ func (m *Manager) register(ctx context.Context, auth *Auth, requireAbsent bool) 
 		hookCtx = withChatGPTWebCredentialReplacement(hookCtx)
 	}
 	notifyRegistered := func() {
-		if !m.authInstallationCurrent(authClone) {
+		if !m.readCredentials().authInstallationCurrent(authClone) {
 			return
 		}
 		m.Hook().OnAuthRegistered(hookCtx, installed.Clone())
@@ -445,7 +445,7 @@ func (m *Manager) Update(ctx context.Context, auth *Auth) (*Auth, error) {
 		hookCtx = withChatGPTWebCredentialReplacement(hookCtx)
 	}
 	notifyUpdated := func() {
-		if !m.authInstallationCurrent(authClone) {
+		if !m.readCredentials().authInstallationCurrent(authClone) {
 			return
 		}
 		m.Hook().OnAuthUpdated(hookCtx, installed.Clone())

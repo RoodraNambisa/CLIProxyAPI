@@ -60,9 +60,13 @@ func RoutingWeightEditable(a *Auth) bool {
 
 // RoutingTarget refuses ambiguous handles instead of silently editing the first match.
 func (m *Manager) RoutingTarget(index string) (*Auth, bool) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if a := m.credentials.uniqueAuthLocked(index); a != nil {
+	return m.readCredentials().routingTarget(index)
+}
+
+func (view credentialReader) routingTarget(index string) (*Auth, bool) {
+	view.guard.RLock()
+	defer view.guard.RUnlock()
+	if a := view.directory.uniqueAuthLocked(index); a != nil {
 		return a.Clone(), true
 	}
 	return nil, false
@@ -85,18 +89,18 @@ func (d *credentialDirectory) previewRefsLocked() []previewRef {
 
 // The catalog replaces entries rather than mutating them in place. Copy only
 // references while holding the manager lock. No live auth or token is cached.
-func (m *Manager) previewRefs() []previewRef {
-	m.mu.RLock()
-	refs := m.credentials.previewRefsLocked()
-	m.mu.RUnlock()
+func (view credentialReader) previewRefs() []previewRef {
+	view.guard.RLock()
+	refs := view.directory.previewRefsLocked()
+	view.guard.RUnlock()
 	// Bound the read lock while looking up sparse index buckets. This allows a
 	// concurrent auth update to progress even on a six-figure inventory.
 	for start := 0; start < len(refs); start += 128 {
-		m.mu.RLock()
+		view.guard.RLock()
 		for i := start; i < min(start+128, len(refs)); i++ {
-			refs[i].ambiguous = !m.credentials.uniqueOwnerLocked(refs[i].catalog.Index, refs[i].catalog.ID)
+			refs[i].ambiguous = !view.directory.uniqueOwnerLocked(refs[i].catalog.Index, refs[i].catalog.ID)
 		}
-		m.mu.RUnlock()
+		view.guard.RUnlock()
 	}
 	return refs
 }
@@ -123,7 +127,7 @@ func (s *authScheduler) previewMeta(id string) (scheduledAuthMeta, string) {
 }
 
 func (p *previewScope) loadRows(changes map[string]RoutingChange, baseline *previewScope) error {
-	refs := p.manager.previewRefs()
+	refs := p.manager.readCredentials().previewRefs()
 	// Use a single row arena and sort light pointers. Growing per-layer struct
 	// slices repeatedly copies the entire board on large installations.
 	size := len(refs)

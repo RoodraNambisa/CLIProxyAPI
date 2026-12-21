@@ -406,7 +406,7 @@ func (m *Manager) applyRefreshedAuth(ctx context.Context, expected, refreshBasel
 		hookCtx = withChatGPTWebCredentialRefresh(hookCtx)
 	}
 	notifyUpdated := func() {
-		if !m.authInstallationCurrent(updatedClone) {
+		if !m.readCredentials().authInstallationCurrent(updatedClone) {
 			return
 		}
 		m.Hook().OnAuthUpdated(hookCtx, result.Clone())

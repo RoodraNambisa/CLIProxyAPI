@@ -79,7 +79,7 @@ func (m *Manager) ResolveProxyAuth(ctx context.Context, auth *Auth) (*Auth, erro
 		return auth, err
 	}
 	resolver := m.currentResolver()
-	resolverAuth, bindingOwner, linkedErr := m.linkedProxySourceAuth(auth)
+	resolverAuth, bindingOwner, linkedErr := m.readCredentials().linkedProxySourceAuth(auth)
 	if linkedErr != nil {
 		if missing, ok := linkedErr.(*linkedSourceProxyError); ok && missing.sourceMissing {
 			if existingResolver, supported := resolver.(credentialProxyBindingResolver); supported {
@@ -175,8 +175,8 @@ func linkedSourceProxySnapshot(auth *Auth) (string, bool) {
 	return strings.TrimSpace(proxyURL), true
 }
 
-func (m *Manager) linkedProxySourceAuth(auth *Auth) (*Auth, string, error) {
-	if m == nil || auth == nil || !strings.EqualFold(strings.TrimSpace(auth.Provider), "chatgpt-web") ||
+func (view credentialReader) linkedProxySourceAuth(auth *Auth) (*Auth, string, error) {
+	if view.directory == nil || auth == nil || !strings.EqualFold(strings.TrimSpace(auth.Provider), "chatgpt-web") ||
 		!strings.EqualFold(chatGPTWebIdentityMetadataString(auth.Metadata, "refresh_strategy"), "codex_source") {
 		return auth, "", nil
 	}
@@ -185,12 +185,12 @@ func (m *Manager) linkedProxySourceAuth(auth *Auth) (*Auth, string, error) {
 	if sourceID == "" || sourceUID == "" {
 		return nil, sourceID, &linkedSourceProxyError{code: "source_auth_missing", sourceMissing: true}
 	}
-	m.mu.RLock()
-	source := m.credentials.get(sourceID)
+	view.guard.RLock()
+	source := view.directory.get(sourceID)
 	if source != nil {
 		source = source.Clone()
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	if source == nil {
 		return nil, sourceID, &linkedSourceProxyError{code: "source_auth_missing", sourceMissing: true}
 	}

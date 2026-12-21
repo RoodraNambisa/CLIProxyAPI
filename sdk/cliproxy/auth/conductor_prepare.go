@@ -354,11 +354,11 @@ func (m *Manager) installPreparedRequestAuthWithRuntimeMetadata(
 		}
 		hookAuth := installed.Clone()
 		go m.finishAuthSessionCleanup(id, replaced, cleanupReason, func() {
-			if m.authInstallationCurrent(installedAuth) {
+			if m.readCredentials().authInstallationCurrent(installedAuth) {
 				m.Hook().OnAuthUpdated(hookCtx, hookAuth.Clone())
 			}
 		})
-	} else if m.authInstallationCurrent(installedAuth) {
+	} else if m.readCredentials().authInstallationCurrent(installedAuth) {
 		m.Hook().OnAuthUpdated(withoutChatGPTWebCredentialUpdateMarkers(ctx), installed.Clone())
 	}
 	return installed, nil

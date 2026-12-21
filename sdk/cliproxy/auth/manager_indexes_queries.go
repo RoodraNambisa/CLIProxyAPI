@@ -10,18 +10,22 @@ import (
 // ChatGPTWebDependencyIndexSnapshot returns the current dependency graph and
 // whether it includes a successful complete persistence-store enumeration.
 func (m *Manager) ChatGPTWebDependencyIndexSnapshot() (*ChatGPTWebDependencyGraph, bool) {
-	if m == nil {
+	return m.readCredentials().chatGPTWebDependencyIndexSnapshot()
+}
+
+func (view credentialReader) chatGPTWebDependencyIndexSnapshot() (*ChatGPTWebDependencyGraph, bool) {
+	if view.directory == nil {
 		return BuildChatGPTWebDependencyGraph(nil), false
 	}
-	m.mu.RLock()
-	auths := make([]*Auth, 0, len(m.credentials.indexes.relations.records))
-	for _, auth := range m.credentials.indexes.relations.records {
+	view.guard.RLock()
+	auths := make([]*Auth, 0, len(view.directory.indexes.relations.records))
+	for _, auth := range view.directory.indexes.relations.records {
 		if auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}
-	complete := m.credentials.indexes.relations.complete
-	m.mu.RUnlock()
+	complete := view.directory.indexes.relations.complete
+	view.guard.RUnlock()
 	return BuildChatGPTWebDependencyGraph(auths), complete
 }
 
@@ -29,7 +33,11 @@ func (m *Manager) ChatGPTWebDependencyIndexSnapshot() (*ChatGPTWebDependencyGrap
 // render the supplied auths without cloning unrelated credentials. The cost is
 // proportional to the targets and their linked sources or dependents.
 func (m *Manager) ChatGPTWebDependencyGraphForAuths(auths []*Auth) (*ChatGPTWebDependencyGraph, bool) {
-	if m == nil || len(auths) == 0 {
+	return m.readCredentials().chatGPTWebDependencyGraphForAuths(auths)
+}
+
+func (view credentialReader) chatGPTWebDependencyGraphForAuths(auths []*Auth) (*ChatGPTWebDependencyGraph, bool) {
+	if view.directory == nil || len(auths) == 0 {
 		return BuildChatGPTWebDependencyGraph(nil), false
 	}
 	targets := make(map[string]*Auth, len(auths))
@@ -42,18 +50,18 @@ func (m *Manager) ChatGPTWebDependencyGraphForAuths(auths []*Auth) (*ChatGPTWebD
 		targets[id] = auth
 		neededIDs[id] = struct{}{}
 	}
-	m.mu.RLock()
+	view.guard.RLock()
 	for _, auth := range targets {
 		if uid := ChatGPTWebCredentialUID(auth); uid != "" && strings.EqualFold(strings.TrimSpace(auth.Provider), "codex") {
-			for id := range m.credentials.indexes.relations.sources[uid] {
+			for id := range view.directory.indexes.relations.sources[uid] {
 				neededIDs[id] = struct{}{}
 			}
-			for id := range m.credentials.indexes.relations.dependents[uid] {
+			for id := range view.directory.indexes.relations.dependents[uid] {
 				neededIDs[id] = struct{}{}
 			}
 		}
 		if uid := ChatGPTWebLinkedSourceUID(auth); uid != "" {
-			for id := range m.credentials.indexes.relations.sources[uid] {
+			for id := range view.directory.indexes.relations.sources[uid] {
 				neededIDs[id] = struct{}{}
 			}
 		}
@@ -69,54 +77,62 @@ func (m *Manager) ChatGPTWebDependencyGraphForAuths(auths []*Auth) (*ChatGPTWebD
 			graphAuths = append(graphAuths, target.Clone())
 			continue
 		}
-		if indexed := m.credentials.indexes.relations.records[id]; indexed != nil {
+		if indexed := view.directory.indexes.relations.records[id]; indexed != nil {
 			graphAuths = append(graphAuths, indexed.Clone())
 		}
 	}
-	complete := m.credentials.indexes.relations.complete
-	m.mu.RUnlock()
+	complete := view.directory.indexes.relations.complete
+	view.guard.RUnlock()
 	return BuildChatGPTWebDependencyGraph(graphAuths), complete
 }
 
 // ChatGPTWebSourceByCredentialUID resolves one Codex source directly from the
 // incremental dependency index. Duplicate UIDs are reported as ambiguous.
 func (m *Manager) ChatGPTWebSourceByCredentialUID(uid string) (*Auth, bool, bool) {
-	if m == nil || strings.TrimSpace(uid) == "" {
+	return m.readCredentials().chatGPTWebSourceByCredentialUID(uid)
+}
+
+func (view credentialReader) chatGPTWebSourceByCredentialUID(uid string) (*Auth, bool, bool) {
+	if view.directory == nil || strings.TrimSpace(uid) == "" {
 		return nil, false, false
 	}
 	uid = strings.TrimSpace(uid)
-	m.mu.RLock()
-	ids := m.credentials.indexes.relations.sources[uid]
-	complete := m.credentials.indexes.relations.complete
+	view.guard.RLock()
+	ids := view.directory.indexes.relations.sources[uid]
+	complete := view.directory.indexes.relations.complete
 	if len(ids) != 1 {
 		ambiguous := len(ids) > 1
-		m.mu.RUnlock()
+		view.guard.RUnlock()
 		return nil, ambiguous, complete
 	}
 	var source *Auth
 	for id := range ids {
-		if indexed := m.credentials.indexes.relations.records[id]; indexed != nil {
+		if indexed := view.directory.indexes.relations.records[id]; indexed != nil {
 			source = indexed.Clone()
 		}
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return source, false, complete
 }
 
 // ChatGPTWebDependentsForSource resolves linked Web credentials in time
 // proportional to the number of dependents for this source UID.
 func (m *Manager) ChatGPTWebDependentsForSource(source *Auth) ([]*Auth, bool, bool) {
+	return m.readCredentials().chatGPTWebDependentsForSource(source)
+}
+
+func (view credentialReader) chatGPTWebDependentsForSource(source *Auth) ([]*Auth, bool, bool) {
 	uid := ChatGPTWebCredentialUID(source)
-	if m == nil || uid == "" {
+	if view.directory == nil || uid == "" {
 		return nil, false, false
 	}
-	m.mu.RLock()
-	complete := m.credentials.indexes.relations.complete
-	if len(m.credentials.indexes.relations.sources[uid]) > 1 {
-		m.mu.RUnlock()
+	view.guard.RLock()
+	complete := view.directory.indexes.relations.complete
+	if len(view.directory.indexes.relations.sources[uid]) > 1 {
+		view.guard.RUnlock()
 		return nil, true, complete
 	}
-	ids := m.credentials.indexes.relations.dependents[uid]
+	ids := view.directory.indexes.relations.dependents[uid]
 	ordered := make([]string, 0, len(ids))
 	for id := range ids {
 		ordered = append(ordered, id)
@@ -124,12 +140,12 @@ func (m *Manager) ChatGPTWebDependentsForSource(source *Auth) ([]*Auth, bool, bo
 	sort.Strings(ordered)
 	dependents := make([]*Auth, 0, len(ordered))
 	for _, id := range ordered {
-		indexed := m.credentials.indexes.relations.records[id]
+		indexed := view.directory.indexes.relations.records[id]
 		if indexed != nil && ChatGPTWebLinkedSourceMatches(indexed, source) {
 			dependents = append(dependents, indexed.Clone())
 		}
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return dependents, false, complete
 }
 
@@ -137,12 +153,16 @@ func (m *Manager) ChatGPTWebDependentsForSource(source *Auth) ([]*Auth, bool, bo
 // from the incremental dependency index when the caller already has the stable
 // Codex credential UID.
 func (m *Manager) ChatGPTWebDependentsBySourceUID(uid string) ([]*Auth, bool) {
-	if m == nil || strings.TrimSpace(uid) == "" {
+	return m.readCredentials().chatGPTWebDependentsBySourceUID(uid)
+}
+
+func (view credentialReader) chatGPTWebDependentsBySourceUID(uid string) ([]*Auth, bool) {
+	if view.directory == nil || strings.TrimSpace(uid) == "" {
 		return nil, false
 	}
 	uid = strings.TrimSpace(uid)
-	m.mu.RLock()
-	ids := m.credentials.indexes.relations.dependents[uid]
+	view.guard.RLock()
+	ids := view.directory.indexes.relations.dependents[uid]
 	ordered := make([]string, 0, len(ids))
 	for id := range ids {
 		ordered = append(ordered, id)
@@ -150,13 +170,13 @@ func (m *Manager) ChatGPTWebDependentsBySourceUID(uid string) ([]*Auth, bool) {
 	sort.Strings(ordered)
 	dependents := make([]*Auth, 0, len(ordered))
 	for _, id := range ordered {
-		indexed := m.credentials.indexes.relations.records[id]
+		indexed := view.directory.indexes.relations.records[id]
 		if indexed != nil && ChatGPTWebLinkedSourceUID(indexed) == uid {
 			dependents = append(dependents, indexed.Clone())
 		}
 	}
-	complete := m.credentials.indexes.relations.complete
-	m.mu.RUnlock()
+	complete := view.directory.indexes.relations.complete
+	view.guard.RUnlock()
 	return dependents, complete
 }
 
@@ -184,34 +204,38 @@ func (m *Manager) MarkChatGPTWebDependencyIndexDirty() {
 // email. The completeness flag is false when a persisted-only candidate exists
 // or the persistence index is stale.
 func (m *Manager) ChatGPTWebAuthsByEmail(email string) ([]*Auth, bool) {
-	if m == nil {
+	return m.readCredentials().chatGPTWebAuthsByEmail(email)
+}
+
+func (view credentialReader) chatGPTWebAuthsByEmail(email string) ([]*Auth, bool) {
+	if view.directory == nil {
 		return nil, false
 	}
 	email = strings.ToLower(strings.TrimSpace(email))
 	if email == "" {
-		m.mu.RLock()
-		complete := m.credentials.indexes.relations.identitiesComplete
-		m.mu.RUnlock()
+		view.guard.RLock()
+		complete := view.directory.indexes.relations.identitiesComplete
+		view.guard.RUnlock()
 		return nil, complete
 	}
-	m.mu.RLock()
-	ids := m.credentials.indexes.relations.identityOwners["email:"+email]
+	view.guard.RLock()
+	ids := view.directory.indexes.relations.identityOwners["email:"+email]
 	ordered := make([]string, 0, len(ids))
-	complete := m.credentials.indexes.relations.identitiesComplete
+	complete := view.directory.indexes.relations.identitiesComplete
 	for id := range ids {
 		ordered = append(ordered, id)
-		if m.credentials.get(id) == nil {
+		if view.directory.get(id) == nil {
 			complete = false
 		}
 	}
 	sort.Strings(ordered)
 	auths := make([]*Auth, 0, len(ordered))
 	for _, id := range ordered {
-		if auth := m.credentials.get(id); auth != nil {
+		if auth := view.directory.get(id); auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return auths, complete
 }
 
@@ -219,58 +243,66 @@ func (m *Manager) ChatGPTWebAuthsByEmail(email string) ([]*Auth, bool) {
 // index without cloning unrelated records. The completeness flag is false
 // after an external mutation has invalidated the index.
 func (m *Manager) PersistedAuthByID(id string) (*Auth, bool) {
-	if m == nil || strings.TrimSpace(id) == "" {
+	return m.readCredentials().persistedAuthByID(id)
+}
+
+func (view credentialReader) persistedAuthByID(id string) (*Auth, bool) {
+	if view.directory == nil || strings.TrimSpace(id) == "" {
 		return nil, false
 	}
 	id = strings.TrimSpace(id)
-	m.mu.RLock()
-	auth := m.credentials.indexes.relations.persisted[id]
-	complete := m.credentials.indexes.relations.identitiesComplete
+	view.guard.RLock()
+	auth := view.directory.indexes.relations.persisted[id]
+	complete := view.directory.indexes.relations.identitiesComplete
 	if auth != nil {
 		auth = auth.Clone()
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return auth, complete
 }
 
-func (m *Manager) persistedAuthIndexSnapshot() ([]*Auth, bool) {
-	if m == nil {
+func (view credentialReader) persistedAuthIndexSnapshot() ([]*Auth, bool) {
+	if view.directory == nil {
 		return nil, false
 	}
-	m.mu.RLock()
-	complete := m.credentials.indexes.relations.identitiesComplete && m.credentials.indexes.relations.complete
-	ids := make([]string, 0, len(m.credentials.indexes.relations.persisted))
-	for id := range m.credentials.indexes.relations.persisted {
+	view.guard.RLock()
+	complete := view.directory.indexes.relations.identitiesComplete && view.directory.indexes.relations.complete
+	ids := make([]string, 0, len(view.directory.indexes.relations.persisted))
+	for id := range view.directory.indexes.relations.persisted {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	auths := make([]*Auth, 0, len(ids))
 	for _, id := range ids {
-		if auth := m.credentials.indexes.relations.persisted[id]; auth != nil {
+		if auth := view.directory.indexes.relations.persisted[id]; auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return auths, complete
 }
 
 // ChatGPTWebIdentityConflicts returns runtime candidates that represent the
 // same account as incoming. It avoids cloning unrelated credentials.
 func (m *Manager) ChatGPTWebIdentityConflicts(incoming *Auth, excludedID string) ([]*Auth, bool) {
-	if m == nil || incoming == nil {
+	return m.readCredentials().chatGPTWebIdentityConflicts(incoming, excludedID)
+}
+
+func (view credentialReader) chatGPTWebIdentityConflicts(incoming *Auth, excludedID string) ([]*Auth, bool) {
+	if view.directory == nil || incoming == nil {
 		return nil, false
 	}
 	keys := chatGPTWebIdentityIndexKeys(incoming)
-	m.mu.RLock()
+	view.guard.RLock()
 	candidateIDs := make(map[string]struct{})
-	complete := m.credentials.indexes.relations.identitiesComplete
+	complete := view.directory.indexes.relations.identitiesComplete
 	for _, key := range keys {
-		for id := range m.credentials.indexes.relations.identityOwners[key] {
+		for id := range view.directory.indexes.relations.identityOwners[key] {
 			if id == excludedID {
 				continue
 			}
 			candidateIDs[id] = struct{}{}
-			if m.credentials.get(id) == nil {
+			if view.directory.get(id) == nil {
 				complete = false
 			}
 		}
@@ -282,11 +314,11 @@ func (m *Manager) ChatGPTWebIdentityConflicts(incoming *Auth, excludedID string)
 	sort.Strings(ordered)
 	conflicts := make([]*Auth, 0, len(ordered))
 	for _, id := range ordered {
-		if candidate := m.credentials.get(id); candidate != nil && ChatGPTWebCredentialIdentityConflict(candidate, incoming) {
+		if candidate := view.directory.get(id); candidate != nil && ChatGPTWebCredentialIdentityConflict(candidate, incoming) {
 			conflicts = append(conflicts, candidate.Clone())
 		}
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return conflicts, complete
 }
 
@@ -312,14 +344,18 @@ func (m *Manager) ChatGPTWebAuths() []*Auth {
 // AuthsForProviders returns runtime credentials for the requested providers in
 // stable ID order without cloning unrelated credentials.
 func (m *Manager) AuthsForProviders(providers ...string) []*Auth {
-	if m == nil {
+	return m.readCredentials().authsForProviders(providers...)
+}
+
+func (view credentialReader) authsForProviders(providers ...string) []*Auth {
+	if view.directory == nil {
 		return nil
 	}
-	m.mu.RLock()
+	view.guard.RLock()
 	uniqueIDs := make(map[string]struct{})
 	for _, provider := range providers {
 		providerKey := strings.ToLower(strings.TrimSpace(provider))
-		for id := range m.credentials.indexes.providers.ids[providerKey] {
+		for id := range view.directory.indexes.providers.ids[providerKey] {
 			uniqueIDs[id] = struct{}{}
 		}
 	}
@@ -330,24 +366,28 @@ func (m *Manager) AuthsForProviders(providers ...string) []*Auth {
 	sort.Strings(ids)
 	auths := make([]*Auth, 0, len(ids))
 	for _, id := range ids {
-		if auth := m.credentials.get(id); auth != nil {
+		if auth := view.directory.get(id); auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return auths
 }
 
 // AuthIDsForProviders returns stable runtime IDs without cloning credentials.
 func (m *Manager) AuthIDsForProviders(providers ...string) []string {
-	if m == nil {
+	return m.readCredentials().authIDsForProviders(providers...)
+}
+
+func (view credentialReader) authIDsForProviders(providers ...string) []string {
+	if view.directory == nil {
 		return nil
 	}
-	m.mu.RLock()
+	view.guard.RLock()
 	uniqueIDs := make(map[string]struct{})
 	for _, provider := range providers {
 		providerKey := strings.ToLower(strings.TrimSpace(provider))
-		for id := range m.credentials.indexes.providers.ids[providerKey] {
+		for id := range view.directory.indexes.providers.ids[providerKey] {
 			uniqueIDs[id] = struct{}{}
 		}
 	}
@@ -355,83 +395,104 @@ func (m *Manager) AuthIDsForProviders(providers ...string) []string {
 	for id := range uniqueIDs {
 		ids = append(ids, id)
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	sort.Strings(ids)
 	return ids
 }
 
 // AuthIDs returns all runtime IDs in stable order without cloning credentials.
 func (m *Manager) AuthIDs() []string {
-	if m == nil {
+	return m.readCredentials().authIDs()
+}
+
+func (view credentialReader) authIDs() []string {
+	if view.directory == nil {
 		return nil
 	}
-	m.mu.RLock()
-	ids := make([]string, 0, m.credentials.count())
-	for id := range m.credentials.all {
+	view.guard.RLock()
+	ids := make([]string, 0, view.directory.count())
+	for id := range view.directory.all {
 		ids = append(ids, id)
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	sort.Strings(ids)
 	return ids
 }
 
 // ManagementAuthCatalogRevision returns the revision of list-visible auth fields.
 func (m *Manager) ManagementAuthCatalogRevision() uint64 {
-	if m == nil {
+	return m.readCredentials().managementAuthCatalogRevision()
+}
+
+func (view credentialReader) managementAuthCatalogRevision() uint64 {
+	if view.directory == nil {
 		return 0
 	}
-	m.mu.RLock()
-	revision := m.credentials.indexes.revision
-	m.mu.RUnlock()
+	view.guard.RLock()
+	revision := view.directory.indexes.revision
+	view.guard.RUnlock()
 	return revision
 }
 
 // ManagementAuthCatalogSnapshot returns non-sensitive auth summaries for list filtering.
 func (m *Manager) ManagementAuthCatalogSnapshot() (uint64, []*Auth) {
-	if m == nil {
+	return m.readCredentials().managementAuthCatalogSnapshot()
+}
+
+func (view credentialReader) managementAuthCatalogSnapshot() (uint64, []*Auth) {
+	if view.directory == nil {
 		return 0, nil
 	}
-	m.mu.RLock()
-	revision := m.credentials.indexes.revision
-	ids := make([]string, 0, len(m.credentials.indexes.management))
-	for id := range m.credentials.indexes.management {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	auths := make([]*Auth, 0, len(ids))
-	for _, id := range ids {
-		if auth := m.credentials.indexes.management[id]; auth != nil {
-			auths = append(auths, auth.Clone())
+	view.guard.RLock()
+	revision := view.directory.indexes.revision
+	// The directory replaces whole summaries. Capture the generation and
+	// references together, then release writers before sorting or cloning.
+	auths := make([]*Auth, 0, len(view.directory.indexes.management))
+	for _, auth := range view.directory.indexes.management {
+		if auth != nil {
+			auths = append(auths, auth)
 		}
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
+	sort.Slice(auths, func(i, j int) bool { return auths[i].ID < auths[j].ID })
+	for i, auth := range auths {
+		auths[i] = auth.Clone()
+	}
 	return revision, auths
 }
 
 // GetByIDs clones only the requested runtime credentials in request order.
 func (m *Manager) GetByIDs(ids []string) []*Auth {
-	if m == nil || len(ids) == 0 {
+	return m.readCredentials().getByIDs(ids)
+}
+
+func (view credentialReader) getByIDs(ids []string) []*Auth {
+	if view.directory == nil || len(ids) == 0 {
 		return nil
 	}
-	m.mu.RLock()
+	view.guard.RLock()
 	auths := make([]*Auth, 0, len(ids))
 	for _, id := range ids {
-		if auth := m.credentials.get(strings.TrimSpace(id)); auth != nil {
+		if auth := view.directory.get(strings.TrimSpace(id)); auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return auths
 }
 
 // GetByAuthIndex returns the first stable runtime credential for an auth index.
 func (m *Manager) GetByAuthIndex(index string) (*Auth, bool) {
-	if m == nil || strings.TrimSpace(index) == "" {
+	return m.readCredentials().getByAuthIndex(index)
+}
+
+func (view credentialReader) getByAuthIndex(index string) (*Auth, bool) {
+	if view.directory == nil || strings.TrimSpace(index) == "" {
 		return nil, false
 	}
 	index = strings.TrimSpace(index)
-	m.mu.RLock()
-	ids := m.credentials.indexes.byIndex[index]
+	view.guard.RLock()
+	ids := view.directory.indexes.byIndex[index]
 	ordered := make([]string, 0, len(ids))
 	for id := range ids {
 		ordered = append(ordered, id)
@@ -439,55 +500,63 @@ func (m *Manager) GetByAuthIndex(index string) (*Auth, bool) {
 	sort.Strings(ordered)
 	var auth *Auth
 	for _, id := range ordered {
-		if current := m.credentials.get(id); current != nil {
+		if current := view.directory.get(id); current != nil {
 			auth = current.Clone()
 			break
 		}
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return auth, auth != nil
 }
 
 // GetByAuthIndexes resolves the first stable runtime credential for each index.
 func (m *Manager) GetByAuthIndexes(indexes []string) map[string]*Auth {
+	return m.readCredentials().getByAuthIndexes(indexes)
+}
+
+func (view credentialReader) getByAuthIndexes(indexes []string) map[string]*Auth {
 	result := make(map[string]*Auth, len(indexes))
-	if m == nil || len(indexes) == 0 {
+	if view.directory == nil || len(indexes) == 0 {
 		return result
 	}
-	m.mu.RLock()
+	view.guard.RLock()
 	for _, rawIndex := range indexes {
 		index := strings.TrimSpace(rawIndex)
 		if index == "" || result[index] != nil {
 			continue
 		}
-		ids := m.credentials.indexes.byIndex[index]
+		ids := view.directory.indexes.byIndex[index]
 		ordered := make([]string, 0, len(ids))
 		for id := range ids {
 			ordered = append(ordered, id)
 		}
 		sort.Strings(ordered)
 		for _, id := range ordered {
-			if auth := m.credentials.get(id); auth != nil {
+			if auth := view.directory.get(id); auth != nil {
 				result[index] = auth.Clone()
 				break
 			}
 		}
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return result
 }
 
 // AuthsForManagedFileName returns indexed filename candidates in stable ID order.
 func (m *Manager) AuthsForManagedFileName(name string) []*Auth {
-	if m == nil {
+	return m.readCredentials().authsForManagedFileName(name)
+}
+
+func (view credentialReader) authsForManagedFileName(name string) []*Auth {
+	if view.directory == nil {
 		return nil
 	}
 	key := managedFileLookupKey(name)
 	if key == "" {
 		return nil
 	}
-	m.mu.RLock()
-	ids := m.credentials.indexes.files.byName[key]
+	view.guard.RLock()
+	ids := view.directory.indexes.files.byName[key]
 	ordered := make([]string, 0, len(ids))
 	for id := range ids {
 		ordered = append(ordered, id)
@@ -495,25 +564,29 @@ func (m *Manager) AuthsForManagedFileName(name string) []*Auth {
 	sort.Strings(ordered)
 	auths := make([]*Auth, 0, len(ordered))
 	for _, id := range ordered {
-		if auth := m.credentials.get(id); auth != nil {
+		if auth := view.directory.get(id); auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return auths
 }
 
 // AuthIndexSnapshot returns the immutable public auth indexes without cloning
 // credential metadata.
 func (m *Manager) AuthIndexSnapshot() map[string]string {
-	if m == nil {
+	return m.readCredentials().authIndexSnapshot()
+}
+
+func (view credentialReader) authIndexSnapshot() map[string]string {
+	if view.directory == nil {
 		return map[string]string{}
 	}
-	m.mu.RLock()
-	indexes := make(map[string]string, len(m.credentials.indexes.byID))
-	for id, index := range m.credentials.indexes.byID {
+	view.guard.RLock()
+	indexes := make(map[string]string, len(view.directory.indexes.byID))
+	for id, index := range view.directory.indexes.byID {
 		indexes[id] = index
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return indexes
 }

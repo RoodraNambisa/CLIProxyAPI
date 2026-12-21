@@ -7,6 +7,25 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
+// credentialReader is a short-lived read projection. It cannot schedule work,
+// publish to the store, read transport credentials from an executor or
+// acquire the manager's write lock. No extra lock or full-directory copy is
+// needed. The existing Manager API delegates reads here for SDK compatibility.
+type credentialReader struct {
+	guard interface {
+		RLock()
+		RUnlock()
+	}
+	directory *credentialDirectory
+}
+
+func (m *Manager) readCredentials() credentialReader {
+	if m == nil {
+		return credentialReader{}
+	}
+	return credentialReader{guard: &m.mu, directory: &m.credentials}
+}
+
 // credentialDirectory owns live membership, derived indexes and invalidation.
 // Manager.mu also protects the scheduling and lifecycle changes that have to
 // commit alongside this directory. A directory operation never acquires the

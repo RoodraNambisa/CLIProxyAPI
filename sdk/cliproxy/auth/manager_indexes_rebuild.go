@@ -165,15 +165,19 @@ func (m *Manager) replaceAuthsLocked(auths map[string]*Auth, persisted []*Auth, 
 // AuthsForBackingPath returns current runtime auth snapshots associated with a
 // normalized backing file path. Multiple auths are returned in stable ID order.
 func (m *Manager) AuthsForBackingPath(path string) []*Auth {
-	if m == nil || strings.TrimSpace(path) == "" {
+	return m.readCredentials().authsForBackingPath(path)
+}
+
+func (view credentialReader) authsForBackingPath(path string) []*Auth {
+	if view.directory == nil || strings.TrimSpace(path) == "" {
 		return nil
 	}
 	key := authfileguard.PathIdentity(path)
 	if key == "" {
 		return nil
 	}
-	m.mu.RLock()
-	ids := m.credentials.indexes.files.byPath[key]
+	view.guard.RLock()
+	ids := view.directory.indexes.files.byPath[key]
 	ordered := make([]string, 0, len(ids))
 	for id := range ids {
 		ordered = append(ordered, id)
@@ -181,10 +185,10 @@ func (m *Manager) AuthsForBackingPath(path string) []*Auth {
 	sort.Strings(ordered)
 	auths := make([]*Auth, 0, len(ordered))
 	for _, id := range ordered {
-		if auth := m.credentials.get(id); auth != nil {
+		if auth := view.directory.get(id); auth != nil {
 			auths = append(auths, auth.Clone())
 		}
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return auths
 }

@@ -23,7 +23,7 @@ func (m *Manager) executorFor(provider string) ProviderExecutor {
 type roundTripperContextKey struct{}
 
 func (m *Manager) roundTripperFor(auth *Auth) http.RoundTripper {
-	return m.transports.forAuth(auth, m.authInstallationCurrent)
+	return m.transports.forAuth(auth, m.readCredentials().authInstallationCurrent)
 }
 
 // RoundTripperProvider defines a minimal provider of per-auth HTTP transports.

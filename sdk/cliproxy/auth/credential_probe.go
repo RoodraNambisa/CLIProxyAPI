@@ -35,7 +35,7 @@ func (m *Manager) ProbeCredential(ctx context.Context, expected *Auth, executor 
 		return err
 	}
 	defer releaseProducer()
-	if !m.authInstallationCurrent(expected) || expected.RuntimeInstanceRetired() {
+	if !m.readCredentials().authInstallationCurrent(expected) || expected.RuntimeInstanceRetired() {
 		return runtimeAuthInstanceRetiredError()
 	}
 	selectedCatalog := captureCodexCatalog(m.models, expected)

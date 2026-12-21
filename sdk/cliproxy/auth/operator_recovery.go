@@ -170,7 +170,7 @@ func (m *Manager) ReserveVerificationAttempt(ctx context.Context, a *Auth, execu
 	if err := checkOperatorCredential(a); err != nil {
 		return nil, err
 	}
-	if !m.authInstallationCurrent(a) {
+	if !m.readCredentials().authInstallationCurrent(a) {
 		return nil, ErrVerificationConflict
 	}
 	slot := newAuthRequestSlot(nil, m.executionMetrics)

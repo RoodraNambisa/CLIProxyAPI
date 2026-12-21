@@ -61,11 +61,11 @@ func (changes *resultRegistryChanges) apply(status modelUpdates, authID, modelKe
 	}
 }
 
-func (m *Manager) resultInstanceCurrent(id, instance string) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	current := m.credentials.get(id)
-	return current != nil && current.instanceID == instance && !m.credentials.sessionCleanupPendingLocked(id)
+func (view credentialReader) resultInstanceCurrent(id, instance string) bool {
+	view.guard.RLock()
+	defer view.guard.RUnlock()
+	current := view.directory.get(id)
+	return current != nil && current.instanceID == instance && !view.directory.sessionCleanupPendingLocked(id)
 }
 
 func (m *Manager) projectImageResult(ctx context.Context, outcome executionResult, asyncResultPersistence bool) bool {
@@ -93,7 +93,7 @@ func (m *Manager) projectImageResult(ctx context.Context, outcome executionResul
 	}
 	m.upsertCurrentResultAuthState(authSnapshot)
 
-	if persistAuth == nil || authInstanceID != "" && !m.resultInstanceCurrent(result.AuthID, authInstanceID) {
+	if persistAuth == nil || authInstanceID != "" && !m.readCredentials().resultInstanceCurrent(result.AuthID, authInstanceID) {
 		return false
 	}
 	effects.apply(m.modelStatus, result.AuthID, "")

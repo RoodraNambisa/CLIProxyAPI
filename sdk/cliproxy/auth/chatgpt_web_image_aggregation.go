@@ -54,10 +54,14 @@ func (m *Manager) pickWebImageAggregation(ctx context.Context, providers []strin
 // HasProviderCredentials conservatively includes disabled credentials when
 // deciding whether a request can enter the Web-only aggregation path.
 func (m *Manager) HasProviderCredentials(provider string) bool {
-	if m == nil {
+	return m.readCredentials().hasProviderCredentials(provider)
+}
+
+func (view credentialReader) hasProviderCredentials(provider string) bool {
+	if view.directory == nil {
 		return false
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return len(m.credentials.providerIDs(strings.ToLower(strings.TrimSpace(provider)))) > 0
+	view.guard.RLock()
+	defer view.guard.RUnlock()
+	return len(view.directory.providerIDs(strings.ToLower(strings.TrimSpace(provider)))) > 0
 }

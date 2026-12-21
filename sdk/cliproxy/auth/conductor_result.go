@@ -299,14 +299,14 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 	}
 	m.upsertCurrentResultAuthState(authSnapshot)
 
-	stillCurrent := authInstanceID == "" || m.resultInstanceCurrent(result.AuthID, authInstanceID)
+	stillCurrent := authInstanceID == "" || m.readCredentials().resultInstanceCurrent(result.AuthID, authInstanceID)
 	if stillCurrent {
 		effects.apply(m.modelStatus, result.AuthID, modelKey)
 	}
 	unlockResultMutation()
 	// The hook runs without the per-credential mutation lock. Recheck the
 	// instance after releasing it in case a replacement is already pending.
-	if !stillCurrent || authInstanceID != "" && !m.resultInstanceCurrent(result.AuthID, authInstanceID) {
+	if !stillCurrent || authInstanceID != "" && !m.readCredentials().resultInstanceCurrent(result.AuthID, authInstanceID) {
 		return
 	}
 	if imageQuotaEvidenceRefresh {

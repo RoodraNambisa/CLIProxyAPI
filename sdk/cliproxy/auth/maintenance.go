@@ -21,14 +21,18 @@ type AuthMaintenanceTarget struct {
 // SnapshotMaintenanceTargets retains no credential secrets for queued work.
 // A nil ID list selects all runtime credentials for the provider.
 func (m *Manager) SnapshotMaintenanceTargets(provider string, ids []string) []AuthMaintenanceTarget {
-	if m == nil {
+	return m.readCredentials().snapshotMaintenanceTargets(provider, ids)
+}
+
+func (view credentialReader) snapshotMaintenanceTargets(provider string, ids []string) []AuthMaintenanceTarget {
+	if view.directory == nil {
 		return nil
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	view.guard.RLock()
+	defer view.guard.RUnlock()
 	if ids == nil {
-		ids = make([]string, 0, m.credentials.count())
-		for id, a := range m.credentials.all {
+		ids = make([]string, 0, view.directory.count())
+		for id, a := range view.directory.all {
 			if a != nil && strings.EqualFold(a.Provider, provider) {
 				ids = append(ids, id)
 			}
@@ -38,11 +42,11 @@ func (m *Manager) SnapshotMaintenanceTargets(provider string, ids []string) []Au
 	seen := map[string]bool{}
 	var result []AuthMaintenanceTarget
 	for _, id := range ids {
-		a := m.credentials.get(id)
+		a := view.directory.get(id)
 		if a == nil || seen[id] || !strings.EqualFold(a.Provider, provider) {
 			continue
 		}
-		for _, member := range m.credentials.maintenanceGroupLocked(a) {
+		for _, member := range view.directory.maintenanceGroupLocked(a) {
 			seen[member.ID] = true
 		}
 		name := a.FileName

@@ -19,7 +19,7 @@ func detachCodexRefreshStorage(a *Auth) *codex.CodexTokenStorage {
 		return nil
 	}
 	copyStorage := *storage
-	copyStorage.Metadata = cloneCodexMetadataValue(storage.Metadata).(map[string]any)
+	copyStorage.Metadata = cloneMetadataValue(storage.Metadata).(map[string]any)
 	a.Storage = &copyStorage
 	return &copyStorage
 }

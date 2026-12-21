@@ -202,7 +202,7 @@ func (m *Manager) runRequestRefresh(ctx, refreshCtx context.Context, request req
 // during durable commit. Both paths must apply the same validation policy.
 func (m *Manager) reuseConcurrentRefresh(ctx context.Context, request requestRefresh, attempt *credentialRefresh, updated *Auth, conflict error) (*Auth, error) {
 	lock, auth, provider := request.lock, attempt.current, request.provider
-	current, ok := m.concurrentRequestRefreshResult(lock, auth, auth.ID, provider, request.failedToken, updated, request.unauthorized)
+	current, ok := m.readCredentials().concurrentRequestRefreshResult(lock, auth, auth.ID, provider, request.failedToken, updated, request.unauthorized)
 	if !ok {
 		return nil, conflict
 	}

@@ -90,13 +90,13 @@ func (m *Manager) finishAuthSessionCleanup(id string, removed *Auth, reason stri
 	m.runSessionCleanupCallback(id, reason, "auth_hook", afterClose)
 }
 
-func (m *Manager) authInstallationCurrent(installed *Auth) bool {
-	if m == nil || installed == nil || installed.ID == "" {
+func (view credentialReader) authInstallationCurrent(installed *Auth) bool {
+	if view.directory == nil || installed == nil || installed.ID == "" {
 		return false
 	}
-	m.mu.RLock()
-	current := m.credentials.get(installed.ID)
-	m.mu.RUnlock()
+	view.guard.RLock()
+	current := view.directory.get(installed.ID)
+	view.guard.RUnlock()
 	if current == nil {
 		return false
 	}
@@ -109,19 +109,23 @@ func (m *Manager) authInstallationCurrent(installed *Auth) bool {
 // CurrentAuthInstallation returns the current auth only when expected still
 // identifies the installed generation for its auth ID.
 func (m *Manager) CurrentAuthInstallation(expected *Auth) (*Auth, bool) {
-	if m == nil || expected == nil || expected.ID == "" {
+	return m.readCredentials().currentAuthInstallation(expected)
+}
+
+func (view credentialReader) currentAuthInstallation(expected *Auth) (*Auth, bool) {
+	if view.directory == nil || expected == nil || expected.ID == "" {
 		return nil, false
 	}
-	m.mu.RLock()
-	current := m.credentials.get(expected.ID)
+	view.guard.RLock()
+	current := view.directory.get(expected.ID)
 	if current == nil ||
 		(expected.installationID != "" && current.installationID != expected.installationID) ||
 		(expected.installationID == "" && expected.instanceID != "" && current.instanceID != expected.instanceID) {
-		m.mu.RUnlock()
+		view.guard.RUnlock()
 		return nil, false
 	}
 	snapshot := current.Clone()
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return snapshot, true
 }
 

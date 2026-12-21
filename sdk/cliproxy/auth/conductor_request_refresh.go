@@ -241,7 +241,7 @@ func refreshExecutorCredential(ctx context.Context, executor ProviderExecutor, a
 			auth.Metadata = make(map[string]any)
 		} else {
 			for key, value := range auth.Metadata {
-				auth.Metadata[key] = cloneCodexMetadataValue(value)
+				auth.Metadata[key] = cloneMetadataValue(value)
 			}
 		}
 		detachCodexRefreshStorage(auth)

@@ -43,41 +43,49 @@ func (m *Manager) ListUsageAuthInfos() []UsageAuthInfo {
 // UsageAuthCatalogSnapshot returns summaries ordered by runtime ID. The first
 // entry for an index owns it, even if its display ID has been withheld.
 func (m *Manager) UsageAuthCatalogSnapshot() (uint64, []UsageAuthInfo) {
-	if m == nil {
+	return m.readCredentials().usageAuthCatalogSnapshot()
+}
+
+func (view credentialReader) usageAuthCatalogSnapshot() (uint64, []UsageAuthInfo) {
+	if view.directory == nil {
 		return 0, nil
 	}
-	m.mu.RLock()
-	revision := m.credentials.indexes.revision
-	ids := make([]string, 0, len(m.credentials.indexes.usage))
-	for id := range m.credentials.indexes.usage {
+	view.guard.RLock()
+	revision := view.directory.indexes.revision
+	ids := make([]string, 0, len(view.directory.indexes.usage))
+	for id := range view.directory.indexes.usage {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
 	items := make([]UsageAuthInfo, 0, len(ids))
 	for _, id := range ids {
-		items = append(items, m.credentials.indexes.usage[id])
+		items = append(items, view.directory.indexes.usage[id])
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return revision, items
 }
 
 // UsageAuthInfoByIndex returns one lightweight runtime credential summary.
 func (m *Manager) UsageAuthInfoByIndex(authIndex string) (UsageAuthInfo, bool) {
-	if m == nil {
+	return m.readCredentials().usageAuthInfoByIndex(authIndex)
+}
+
+func (view credentialReader) usageAuthInfoByIndex(authIndex string) (UsageAuthInfo, bool) {
+	if view.directory == nil {
 		return UsageAuthInfo{}, false
 	}
 	authIndex = strings.TrimSpace(authIndex)
 	if authIndex == "" {
 		return UsageAuthInfo{}, false
 	}
-	m.mu.RLock()
+	view.guard.RLock()
 	var result UsageAuthInfo
 	var selectedID string
 	var withheld bool
 	found := false
-	ids := m.credentials.indexes.byIndex[authIndex]
+	ids := view.directory.indexes.byIndex[authIndex]
 	for id := range ids {
-		info, ok := m.credentials.indexes.usage[id]
+		info, ok := view.directory.indexes.usage[id]
 		if !ok {
 			continue
 		}
@@ -89,7 +97,7 @@ func (m *Manager) UsageAuthInfoByIndex(authIndex string) (UsageAuthInfo, bool) {
 			found = true
 		}
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	result.SourceWithheld = withheld
 	return result, found
 }
@@ -112,19 +120,23 @@ func (a *Auth) OAuthRefreshTarget(name string) OAuthRefreshTarget {
 // SnapshotOAuthRefreshTargets keeps one target per runtime ID, including
 // credentials sharing an index. Workers load the full auth only when needed.
 func (m *Manager) SnapshotOAuthRefreshTargets() []OAuthRefreshTarget {
-	if m == nil {
+	return m.readCredentials().oauthRefreshTargets()
+}
+
+func (view credentialReader) oauthRefreshTargets() []OAuthRefreshTarget {
+	if view.directory == nil {
 		return nil
 	}
-	m.mu.RLock()
-	targets := make([]OAuthRefreshTarget, 0, len(m.credentials.indexes.usage))
-	for id, info := range m.credentials.indexes.usage {
-		a := m.credentials.get(id)
+	view.guard.RLock()
+	targets := make([]OAuthRefreshTarget, 0, len(view.directory.indexes.usage))
+	for id, info := range view.directory.indexes.usage {
+		a := view.directory.get(id)
 		if a == nil || info.AccountType == "api_key" || strings.TrimSpace(a.Provider) == "chatgpt-web" {
 			continue
 		}
 		targets = append(targets, OAuthRefreshTarget{ID: id, InstanceID: a.RuntimeInstanceID(), Name: info.Name})
 	}
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	slices.SortFunc(targets, func(a, b OAuthRefreshTarget) int { return cmp.Compare(a.ID, b.ID) })
 	return targets
 }

@@ -48,7 +48,7 @@ func (m *Manager) PersistedAuthSnapshot(ctx context.Context) ([]*Auth, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if auths, complete := m.persistedAuthIndexSnapshot(); complete {
+	if auths, complete := m.readCredentials().persistedAuthIndexSnapshot(); complete {
 		return auths, nil
 	}
 	// A store enumeration can be comparatively expensive for large file-backed
@@ -69,7 +69,7 @@ func (m *Manager) PersistedAuthSnapshot(ctx context.Context) ([]*Auth, error) {
 			return nil, errBarrier
 		}
 		defer unlockBarrier()
-		if auths, complete := m.persistedAuthIndexSnapshot(); complete {
+		if auths, complete := m.readCredentials().persistedAuthIndexSnapshot(); complete {
 			return auths, nil
 		}
 	}
@@ -78,7 +78,7 @@ func (m *Manager) PersistedAuthSnapshot(ctx context.Context) ([]*Auth, error) {
 	}
 	defer m.persistedSnapshotRefresh.unlock()
 	for {
-		if auths, complete := m.persistedAuthIndexSnapshot(); complete {
+		if auths, complete := m.readCredentials().persistedAuthIndexSnapshot(); complete {
 			return auths, nil
 		}
 		m.mu.RLock()

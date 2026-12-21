@@ -341,27 +341,27 @@ func (*chatGPTWebRefreshStateUnavailableError) PersistAuthUpdateOnError() bool {
 	return true
 }
 
-func (m *Manager) concurrentRequestRefreshResult(lock *authRequestRefreshLock, source *Auth, id, provider, failedAccessToken string, updated *Auth, allowSameTokenCandidate bool) (*Auth, bool) {
+func (view credentialReader) concurrentRequestRefreshResult(lock *authRequestRefreshLock, source *Auth, id, provider, failedAccessToken string, updated *Auth, allowSameTokenCandidate bool) (*Auth, bool) {
 	refreshedToken := authAccessToken(updated)
-	if m == nil || updated == nil || refreshedToken == "" || (!allowSameTokenCandidate && refreshedToken == failedAccessToken) {
+	if view.directory == nil || updated == nil || refreshedToken == "" || (!allowSameTokenCandidate && refreshedToken == failedAccessToken) {
 		return nil, false
 	}
-	m.mu.RLock()
-	current := m.credentials.get(id)
+	view.guard.RLock()
+	current := view.directory.get(id)
 	if current == nil || current.Disabled || current.Status == StatusDisabled ||
 		!strings.EqualFold(strings.TrimSpace(current.Provider), provider) ||
 		authAccessToken(current) != refreshedToken {
-		m.mu.RUnlock()
+		view.guard.RUnlock()
 		return nil, false
 	}
 	if strings.EqualFold(provider, "chatgpt-web") {
 		if !chatGPTWebRequestRefreshResultReusable(lock, provider, source, current) {
-			m.mu.RUnlock()
+			view.guard.RUnlock()
 			return nil, false
 		}
 	}
 	snapshot := current.Clone()
-	m.mu.RUnlock()
+	view.guard.RUnlock()
 	return snapshot, true
 }
 
