@@ -37,9 +37,7 @@ func (h *Handler) GetChatGPTWebImport(c *gin.Context) {
 		return
 	}
 	resolved := cfg.ChatGPTWeb.Import.Resolved()
-	h.mu.Lock()
-	tasks := h.chatGPTWebMutationTasks
-	h.mu.Unlock()
+	tasks := h.tasks.ready().mutations
 	var runtime chatGPTWebImportRuntimeSnapshot
 	if tasks != nil {
 		runtime = tasks.importRuntimeSnapshot()
@@ -110,7 +108,7 @@ func (h *Handler) updateChatGPTWebImport(c *gin.Context, replace bool) {
 		return
 	}
 	h.mu.Lock()
-	tasks := h.chatGPTWebMutationTasks
+	tasks := h.tasks.ready().mutations
 	manager := h.authManager
 	h.mu.Unlock()
 	h.settings.mu.Unlock()

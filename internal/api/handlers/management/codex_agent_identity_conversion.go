@@ -123,12 +123,7 @@ func (h *Handler) codexAgentIdentityTaskManager() *codexAgentIdentityTaskManager
 	if h == nil {
 		return nil
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.agentIdentityTasks == nil {
-		h.agentIdentityTasks = newCodexAgentIdentityTaskManager()
-	}
-	return h.agentIdentityTasks
+	return h.tasks.ready().identities
 }
 
 func readCodexAgentIdentityConversionInputs(c *gin.Context) ([]codexAgentIdentityConversionInput, error) {

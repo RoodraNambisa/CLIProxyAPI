@@ -60,37 +60,34 @@ const managementResponseFieldsKey = "management_response_fields"
 
 // Handler aggregates config reference, persistence path and helpers.
 type Handler struct {
-	captures                requestcapture.Store
-	startupCommercialMode   *bool
-	serverIdentityOnce      sync.Once
-	serverIdentity          serverIdentity
-	routingBoard            routingBoardCache
-	sentinelSolver          *sentinelservice.Service
-	sentinelOnly            bool
-	settings                configurationStore
-	mu                      sync.Mutex
-	xaiLogin                xaiPendingLogins
-	plans                   planRefreshController
-	access                  managementAccess
-	authManager             *coreauth.Manager
-	usage                   usageManagement
-	tokenStoreMu            sync.Mutex
-	tokenStore              coreauth.Store
-	logDir                  string
-	hooks                   credentialHookStore
-	usagePruneTasks         *usagePruneTaskManager
-	proxyPoolManager        *proxypool.Manager
-	authProxyChecks         authFileProxyChecks
-	runtimeConfigApplier    func(context.Context, *config.Config) (config.RuntimeApplyResult, error)
-	chatGPTWebTasks         *chatGPTWebLoginTaskManager
-	chatGPTWebMutationTasks *chatGPTWebMutationTaskManager
-	libraryCleanupTasks     *libraryCleanupTaskManager
-	agentIdentityTasks      *codexAgentIdentityTaskManager
-	agentIdentityBaseURL    string
-	chatGPTWebDependencyMu  managementContextMutex
-	lifetime                managementLifetime
-	cleanupStopOnce         sync.Once
-	authFilesPagination     authFilesPaginationCache
+	tasks                  managementTasks
+	captures               requestcapture.Store
+	startupCommercialMode  *bool
+	serverIdentityOnce     sync.Once
+	serverIdentity         serverIdentity
+	routingBoard           routingBoardCache
+	sentinelSolver         *sentinelservice.Service
+	sentinelOnly           bool
+	settings               configurationStore
+	mu                     sync.Mutex
+	xaiLogin               xaiPendingLogins
+	plans                  planRefreshController
+	access                 managementAccess
+	authManager            *coreauth.Manager
+	usage                  usageManagement
+	tokenStoreMu           sync.Mutex
+	tokenStore             coreauth.Store
+	logDir                 string
+	hooks                  credentialHookStore
+	proxyPoolManager       *proxypool.Manager
+	authProxyChecks        authFileProxyChecks
+	runtimeConfigApplier   func(context.Context, *config.Config) (config.RuntimeApplyResult, error)
+	libraryCleanupTasks    *libraryCleanupTaskManager
+	agentIdentityBaseURL   string
+	chatGPTWebDependencyMu managementContextMutex
+	lifetime               managementLifetime
+	cleanupStopOnce        sync.Once
+	authFilesPagination    authFilesPaginationCache
 }
 
 // ConfigMutationMiddleware serializes management writes that replace runtime
@@ -159,28 +156,23 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 	envSecret, _ := os.LookupEnv("MANAGEMENT_PASSWORD")
 	envSecret = strings.TrimSpace(envSecret)
 
-	mutationTasks := newChatGPTWebMutationTaskManager()
-	if cfg != nil {
-		mutationTasks.updateWorkerLimit(cfg.ChatGPTWeb.Import.Resolved().Workers)
+	bootCommercial := cfg != nil && cfg.CommercialMode
+	h := &Handler{
+		startupCommercialMode: &bootCommercial,
+		settings:              configurationStore{draft: cfg, path: configFilePath},
+		access:                managementAccess{failed: make(map[string]*attemptInfo), allowRemoteOverride: envSecret != "", envSecret: envSecret},
+		authManager:           manager,
+		usage:                 usageManagement{stats: usage.GetRequestStatistics()},
+		tokenStore:            sdkAuth.GetTokenStore(),
 	}
-	loginTasks := newChatGPTWebLoginTaskManager()
-	if errJournal := loginTasks.configureManualReloginJournal(
+	tasks := h.tasks.ready()
+	if cfg != nil {
+		tasks.mutations.updateWorkerLimit(cfg.ChatGPTWeb.Import.Resolved().Workers)
+	}
+	if errJournal := tasks.logins.configureManualReloginJournal(
 		chatGPTWebManualReloginJournalPath(configFilePath),
 	); errJournal != nil {
 		log.WithError(errJournal).Warn("failed to initialize manual ChatGPT Web re-login operation journal")
-	}
-	bootCommercial := cfg != nil && cfg.CommercialMode
-	h := &Handler{
-		startupCommercialMode:   &bootCommercial,
-		settings:                configurationStore{draft: cfg, path: configFilePath},
-		access:                  managementAccess{failed: make(map[string]*attemptInfo), allowRemoteOverride: envSecret != "", envSecret: envSecret},
-		authManager:             manager,
-		usage:                   usageManagement{stats: usage.GetRequestStatistics()},
-		tokenStore:              sdkAuth.GetTokenStore(),
-		chatGPTWebTasks:         loginTasks,
-		chatGPTWebMutationTasks: mutationTasks,
-		agentIdentityTasks:      newCodexAgentIdentityTaskManager(),
-		usagePruneTasks:         newUsagePruneTaskManager(),
 	}
 	if errSnapshot := h.publishConfigSnapshot(cfg); errSnapshot != nil {
 		log.WithError(errSnapshot).Error("failed to initialize management configuration snapshot")
@@ -246,18 +238,7 @@ func (h *Handler) startAttemptCleanup() {
 			select {
 			case <-ticker.C:
 				h.access.purgeStaleAttempts(time.Now())
-				h.mu.Lock()
-				login, mutation, identity := h.chatGPTWebTasks, h.chatGPTWebMutationTasks, h.agentIdentityTasks
-				h.mu.Unlock()
-				if login != nil {
-					login.prune()
-				}
-				if mutation != nil {
-					mutation.prune()
-				}
-				if identity != nil {
-					identity.prune()
-				}
+				h.tasks.prune()
 			case <-ctx.Done():
 				return
 			}
@@ -288,12 +269,12 @@ func (h *Handler) SetConfig(cfg *config.Config) error {
 	}
 	h.mu.Lock()
 	proxyPoolManager := h.proxyPoolManager
-	mutationTasks := h.chatGPTWebMutationTasks
+	h.mu.Unlock()
+	mutationTasks := h.tasks.ready().mutations
 	workers := config.DefaultChatGPTWebImportWorkers
 	if snapshot != nil {
 		workers = snapshot.ChatGPTWeb.Import.Resolved().Workers
 	}
-	h.mu.Unlock()
 	if proxyPoolManager != nil {
 		if errProxyConfig := proxyPoolManager.UpdateConfig(snapshot); errProxyConfig != nil {
 			return errProxyConfig
@@ -303,9 +284,7 @@ func (h *Handler) SetConfig(cfg *config.Config) error {
 	h.settings.draft = snapshot
 	h.publishCaptureAwareConfig(published)
 	h.settings.mu.Unlock()
-	if mutationTasks != nil {
-		mutationTasks.updateWorkerLimit(workers)
-	}
+	mutationTasks.updateWorkerLimit(workers)
 	return nil
 }
 

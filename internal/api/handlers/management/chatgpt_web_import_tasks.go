@@ -51,17 +51,13 @@ func (h *Handler) chatGPTWebMutationTaskManager() *chatGPTWebMutationTaskManager
 		return nil
 	}
 	snapshot := h.currentConfig()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.chatGPTWebMutationTasks == nil {
-		h.chatGPTWebMutationTasks = newChatGPTWebMutationTaskManager()
-	}
+	tasks := h.tasks.ready().mutations
 	workers := config.DefaultChatGPTWebImportWorkers
 	if snapshot != nil {
 		workers = snapshot.ChatGPTWeb.Import.Resolved().Workers
 	}
-	h.chatGPTWebMutationTasks.updateWorkerLimit(workers)
-	return h.chatGPTWebMutationTasks
+	tasks.updateWorkerLimit(workers)
+	return tasks
 }
 
 // StartChatGPTWebImportTask starts a bounded Web credential import task.

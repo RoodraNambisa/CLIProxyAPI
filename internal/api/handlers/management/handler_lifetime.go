@@ -59,26 +59,21 @@ func (l *managementLifetime) stop() <-chan struct{} {
 	return done
 }
 
-// Capture task owners under the handler lock, but never call their shutdown
-// methods while holding it. Every task owner gets the same shutdown budget.
+func (l *managementLifetime) stopping() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.drained != nil
+}
+
 func (h *Handler) taskShutdowns() []func(context.Context) error {
+	calls := h.tasks.shutdowns()
+	// Library cleanup belongs to the current credential manager. Do not
+	// initialize its SDK-owned worker just to shut down an idle handler.
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	var calls []func(context.Context) error
-	if tasks := h.chatGPTWebTasks; tasks != nil {
-		calls = append(calls, tasks.shutdown)
-	}
-	if tasks := h.chatGPTWebMutationTasks; tasks != nil {
-		calls = append(calls, tasks.shutdown)
-	}
-	if tasks := h.agentIdentityTasks; tasks != nil {
-		calls = append(calls, tasks.shutdown)
-	}
-	if tasks := h.usagePruneTasks; tasks != nil {
-		calls = append(calls, tasks.shutdown)
-	}
-	if tasks := h.libraryCleanupTasks; tasks != nil {
-		calls = append(calls, tasks.Shutdown)
+	library := h.libraryCleanupTasks
+	h.mu.Unlock()
+	if library != nil {
+		calls = append(calls, library.Shutdown)
 	}
 	return calls
 }

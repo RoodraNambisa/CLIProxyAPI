@@ -296,7 +296,7 @@ func (h *Handler) ReconcileChatGPTWebManualReloginOperations() error {
 		return nil
 	}
 	h.mu.Lock()
-	taskManager := h.chatGPTWebTasks
+	taskManager := h.tasks.ready().logins
 	authManager := h.authManager
 	h.mu.Unlock()
 	if taskManager == nil || authManager == nil {

@@ -125,7 +125,7 @@ func (h *Handler) applyRuntimeConfig(ctx context.Context, candidate *config.Conf
 	applier := h.runtimeConfigApplier
 	proxyPoolManager := h.proxyPoolManager
 	authManager := h.authManager
-	mutationTasks := h.chatGPTWebMutationTasks
+	mutationTasks := h.tasks.ready().mutations
 	h.mu.Unlock()
 	if applier != nil {
 		return applier(ctx, candidate)

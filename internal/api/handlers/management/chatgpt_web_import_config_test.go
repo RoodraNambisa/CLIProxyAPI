@@ -16,10 +16,10 @@ import (
 
 func TestGetChatGPTWebImportReturnsDefaultsAndRuntime(t *testing.T) {
 	handler := &Handler{
-		settings:                configurationStore{draft: &config.Config{}},
-		chatGPTWebMutationTasks: newChatGPTWebMutationTaskManager(),
+		settings: configurationStore{draft: &config.Config{}},
+		tasks:    managementTasks{mutations: newChatGPTWebMutationTaskManager()},
 	}
-	t.Cleanup(func() { shutdownChatGPTWebMutationTasks(t, handler.chatGPTWebMutationTasks) })
+	t.Cleanup(func() { shutdownChatGPTWebMutationTasks(t, handler.tasks.mutations) })
 
 	ctx, recorder := newChatGPTWebImportConfigRequest(http.MethodGet, "")
 	handler.GetChatGPTWebImport(ctx)
@@ -44,9 +44,9 @@ func TestPatchChatGPTWebImportPersistsAndHotUpdates(t *testing.T) {
 	manager.RegisterExecutor(executor)
 	tasks := newChatGPTWebMutationTaskManager()
 	handler := &Handler{
-		settings:                configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)},
-		authManager:             manager,
-		chatGPTWebMutationTasks: tasks,
+		settings:    configurationStore{draft: &config.Config{}, path: writeTestConfigFile(t)},
+		authManager: manager,
+		tasks:       managementTasks{mutations: tasks},
 	}
 	t.Cleanup(func() { shutdownChatGPTWebMutationTasks(t, tasks) })
 
@@ -121,8 +121,8 @@ func TestPatchChatGPTWebImportPersistenceFailureRollsBack(t *testing.T) {
 		settings: configurationStore{draft: &config.Config{ChatGPTWeb: config.ChatGPTWebConfig{Import: config.ChatGPTWebImportConfig{
 			Workers: &workers,
 		}}}, path: t.TempDir() + "/missing/config.yaml"},
-		authManager:             manager,
-		chatGPTWebMutationTasks: tasks,
+		authManager: manager,
+		tasks:       managementTasks{mutations: tasks},
 	}
 	t.Cleanup(func() { shutdownChatGPTWebMutationTasks(t, tasks) })
 
@@ -254,7 +254,7 @@ func TestHandlerSetConfigHotUpdatesChatGPTWebImportWorkers(t *testing.T) {
 	handler.SetConfig(&config.Config{ChatGPTWeb: config.ChatGPTWebConfig{
 		Import: config.ChatGPTWebImportConfig{Workers: &workers},
 	}})
-	if snapshot := handler.chatGPTWebMutationTasks.importRuntimeSnapshot(); snapshot.WorkerLimit != workers {
+	if snapshot := handler.tasks.mutations.importRuntimeSnapshot(); snapshot.WorkerLimit != workers {
 		t.Fatalf("runtime snapshot = %+v", snapshot)
 	}
 }

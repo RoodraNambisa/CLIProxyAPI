@@ -232,12 +232,7 @@ func (h *Handler) usagePruneTaskManagerSnapshot() *usagePruneTaskManager {
 	if h == nil {
 		return nil
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.usagePruneTasks == nil {
-		h.usagePruneTasks = newUsagePruneTaskManager()
-	}
-	return h.usagePruneTasks
+	return h.tasks.ready().pruning
 }
 
 func (h *Handler) usagePruneRunnerSnapshot() usagePruneRunner {

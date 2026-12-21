@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,7 +22,12 @@ func (h *Handler) libraryTaskDependencies() (*libraryCleanupTaskManager, *coreau
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.libraryCleanupTasks == nil {
-		if h.authManager != nil {
+		if h.lifetime.stopping() {
+			// A late request must not start work or close a shared SDK manager.
+			closed := &coreauth.LibraryCleanupManager{}
+			_ = closed.Shutdown(context.Background())
+			h.libraryCleanupTasks = closed
+		} else if h.authManager != nil {
 			h.libraryCleanupTasks = h.authManager.LibraryCleanup()
 		} else {
 			h.libraryCleanupTasks = &coreauth.LibraryCleanupManager{}
