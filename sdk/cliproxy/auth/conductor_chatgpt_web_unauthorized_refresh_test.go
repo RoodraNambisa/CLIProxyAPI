@@ -462,17 +462,28 @@ func TestChatGPTWebUnauthorizedReturnsWithoutWaitingForBackgroundRefresh(t *test
 				t.Fatalf("request refresh blocks = %d, want exactly one while refresh is active", blocks)
 			}
 
+			// A new token is visible before routing is unblocked. Capture the
+			// existing flight while its executor is paused and wait for both.
+			web := &manager.refresh.web
+			web.mu.Lock()
+			active := len(web.active)
+			var done <-chan struct{}
+			for _, flight := range web.active {
+				done = flight.done
+			}
+			web.mu.Unlock()
 			close(releaseRefresh)
-			deadline := time.Now().Add(5 * time.Second)
-			for {
-				current, ok = manager.GetByID(primary.ID)
-				if ok && authAccessToken(current) == "fresh" && !current.Unavailable {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("background refresh did not restore credential: %#v", current)
-				}
-				time.Sleep(time.Millisecond)
+			if active != 1 || done == nil {
+				t.Fatalf("active refresh flights = %d, want exactly one", active)
+			}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("background refresh did not finish")
+			}
+			current, ok = manager.GetByID(primary.ID)
+			if !ok || current == nil || authAccessToken(current) != "fresh" || current.Unavailable {
+				t.Fatal("background refresh did not restore the credential")
 			}
 			if executor.refreshCalls != 1 {
 				t.Fatalf("refresh calls = %d, want 1", executor.refreshCalls)
