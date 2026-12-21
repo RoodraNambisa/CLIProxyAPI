@@ -36,9 +36,20 @@ type chatGPTWebReloginExecutionGate struct {
 	changed chan struct{}
 }
 
-var sharedChatGPTWebReloginExecutionGate = &chatGPTWebReloginExecutionGate{
-	limit:   config.DefaultChatGPTWebAutoReloginWorkers,
-	changed: make(chan struct{}),
+// Executor generations created by one coordinator share a gate. A different
+// service cannot resize it, even when the two use the same worker count.
+func (owner *ChatGPTWebLoginCoordinator) capacityGate() *chatGPTWebReloginExecutionGate {
+	if owner == nil {
+		owner = NewChatGPTWebLoginCoordinator()
+	}
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	if owner.capacity == nil {
+		owner.capacity = &chatGPTWebReloginExecutionGate{
+			limit: config.DefaultChatGPTWebAutoReloginWorkers, changed: make(chan struct{}),
+		}
+	}
+	return owner.capacity
 }
 
 func (gate *chatGPTWebReloginExecutionGate) resize(limit int) {
@@ -138,6 +149,7 @@ func (h *chatGPTWebReloginTaskHeap) Pop() any {
 }
 
 type chatGPTWebReloginQueue struct {
+	capacity *chatGPTWebReloginExecutionGate
 	executor *ChatGPTWebExecutor
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -186,6 +198,7 @@ func newChatGPTWebReloginQueue(executor *ChatGPTWebExecutor, parent context.Cont
 	}
 	ctx, cancel := context.WithCancel(parent)
 	queue := &chatGPTWebReloginQueue{
+		capacity:    executor.loginCoordinator.capacityGate(),
 		executor:    executor,
 		ctx:         ctx,
 		cancel:      cancel,
@@ -246,12 +259,12 @@ func (q *chatGPTWebReloginQueue) setConfig(enabled bool, workers, queueLimit int
 	if queueLimit < 1 {
 		queueLimit = config.DefaultChatGPTWebAutoReloginQueueSize
 	}
-	sharedChatGPTWebReloginExecutionGate.resize(workers)
 	q.mu.Lock()
 	if q.closed {
 		q.mu.Unlock()
 		return
 	}
+	q.capacity.resize(workers)
 	changed := q.enabled != enabled
 	q.enabled = enabled
 	previousQueueLimit := q.queueLimit
@@ -575,7 +588,7 @@ func (q *chatGPTWebReloginQueue) worker() {
 				cancel()
 				continue
 			}
-			releaseCapacity, acquired := sharedChatGPTWebReloginExecutionGate.acquire(ctx)
+			releaseCapacity, acquired := q.capacity.acquire(ctx)
 			if !acquired {
 				cancel()
 				q.finish(task, false)

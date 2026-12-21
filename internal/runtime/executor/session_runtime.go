@@ -6,12 +6,14 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
+	"golang.org/x/sync/singleflight"
 )
 
 // SessionRuntime belongs to one service. Replacing an executor changes the
 // transport configuration, but leaves ongoing conversations with their owner.
 // Call Close only when that owner stops. A zero value is ready to use.
 type SessionRuntime struct {
+	metaRefresh      singleflight.Group
 	clients          helps.ClientSessions
 	codex            codexWebsocketSessionStore
 	xai              codexWebsocketSessionStore
@@ -47,6 +49,11 @@ func (r *SessionRuntime) Antigravity(cfg *config.Config) *AntigravityExecutor {
 	e := NewAntigravityExecutor(cfg)
 	e.conversations = r.conversationCache()
 	return e
+}
+
+// Meta coalesces refreshes only among executors owned by this service.
+func (r *SessionRuntime) Meta(cfg *config.Config) *MetaExecutor {
+	return &MetaExecutor{cfg: cfg, refresh: &r.metaRefresh}
 }
 
 // Devin keeps a per-caller turn counter when an executor is reconfigured.

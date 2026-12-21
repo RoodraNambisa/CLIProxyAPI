@@ -134,7 +134,7 @@ func (s *Service) bindProviderExecutor(target providerBinding, authID string, fo
 	case "kimi":
 		s.coreManager.RegisterExecutor(executor.NewKimiExecutor(cfg))
 	case "meta":
-		s.coreManager.RegisterExecutor(executor.NewMetaExecutor(cfg))
+		s.coreManager.RegisterExecutor(s.providerSessions.Meta(cfg))
 	case "xai":
 		s.coreManager.RegisterExecutor(s.providerSessions.XAI(cfg))
 	default:

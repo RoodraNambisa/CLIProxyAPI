@@ -41,8 +41,10 @@ type chatGPTWebLoginGate struct {
 // ChatGPTWebLoginCoordinator serializes account login transactions across
 // executor replacements owned by one service.
 type ChatGPTWebLoginCoordinator struct {
-	mu    sync.Mutex
-	gates map[string]*chatGPTWebLoginGate
+	capacity *chatGPTWebReloginExecutionGate
+	direct   chan struct{}
+	mu       sync.Mutex
+	gates    map[string]*chatGPTWebLoginGate
 }
 
 // NewChatGPTWebLoginCoordinator creates an account login coordinator.
@@ -56,6 +58,8 @@ const (
 	chatGPTWebBackgroundReloginMaxBackoff  = 5 * time.Minute
 )
 
+// Standalone executors created without a service coordinator retain the
+// fixed process limit. This channel is never resized by service settings.
 var chatGPTWebBackgroundReloginSlots = make(chan struct{}, chatGPTWebBackgroundReloginConcurrency)
 
 type chatGPTWebReloginQueueWorkerContextKey struct{}
@@ -126,7 +130,14 @@ func NewChatGPTWebExecutor(cfg *config.Config, manager *cliproxyauth.Manager) *C
 func NewChatGPTWebExecutorWithLoginCoordinator(cfg *config.Config, manager *cliproxyauth.Manager, coordinator *ChatGPTWebLoginCoordinator) *ChatGPTWebExecutor {
 	if coordinator == nil {
 		coordinator = NewChatGPTWebLoginCoordinator()
+		coordinator.direct = chatGPTWebBackgroundReloginSlots
 	}
+	coordinator.mu.Lock()
+	if coordinator.direct == nil {
+		coordinator.direct = make(chan struct{}, chatGPTWebBackgroundReloginConcurrency)
+	}
+	slots := coordinator.direct
+	coordinator.mu.Unlock()
 	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
 	var regions *proxyregion.Service
 	if manager != nil {
@@ -151,7 +162,7 @@ func NewChatGPTWebExecutorWithLoginCoordinator(cfg *config.Config, manager *clip
 		accountInfoTimeout: chatgptwebauth.DefaultAcquisitionTimeout,
 		now:                time.Now,
 		reloginBackoff:     chatGPTWebBackgroundReloginBackoff,
-		reloginSlots:       chatGPTWebBackgroundReloginSlots,
+		reloginSlots:       slots,
 		reloginFlights:     make(map[string]*chatGPTWebReloginFlight),
 		loginCoordinator:   coordinator,
 		sentinelRuntime:    helps.NewChatGPTWebSentinelRuntime(chatGPTWebSentinelRuntimeConfig(cfg)),

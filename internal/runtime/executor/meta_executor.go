@@ -23,8 +23,6 @@ var (
 	_ cliproxyauth.RequestAuthPreparer = (*MetaExecutor)(nil)
 )
 
-var metaRefreshGroup singleflight.Group
-
 // Captured from Muse Code 1.4.14-R7309.1 (build dec7d7497fecdad135ec5835a8161dbc92e55b58)
 // on linux-x86_64. Header parity alone does not satisfy subscription-key
 // attestation for tool-bearing requests; see helps.EnsureMetaMuseToolNamespace.
@@ -51,12 +49,13 @@ func metaUserAgent() string {
 
 // MetaExecutor implements the cliproxyauth.ProviderExecutor for Meta Muse models (api.meta.ai).
 type MetaExecutor struct {
-	cfg *config.Config
+	refresh *singleflight.Group
+	cfg     *config.Config
 }
 
 // NewMetaExecutor constructs a new Meta executor.
 func NewMetaExecutor(cfg *config.Config) *MetaExecutor {
-	return &MetaExecutor{cfg: cfg}
+	return &MetaExecutor{cfg: cfg, refresh: new(singleflight.Group)}
 }
 
 // Identifier returns the provider identifier "meta".
@@ -128,7 +127,11 @@ func (e *MetaExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*c
 		}
 	}
 
-	mintRes, err, _ := metaRefreshGroup.Do(auth.ID+"\x00"+auth.EffectiveProxyURL()+"\x00"+dcaToken, func() (any, error) {
+	group := e.refresh
+	if group == nil {
+		group = new(singleflight.Group)
+	}
+	mintRes, err, _ := group.Do(auth.ID+"\x00"+auth.EffectiveProxyURL()+"\x00"+dcaToken, func() (any, error) {
 		authSvc := metaauth.NewMetaAuthWithClient(helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 30*time.Second))
 		return authSvc.MintAPIKey(ctx, dcaToken)
 	})
