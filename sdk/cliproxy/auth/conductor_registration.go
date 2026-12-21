@@ -104,7 +104,7 @@ func (m *Manager) persistAndInstall(ctx context.Context, a *Auth, op credentialO
 	}
 	defer releaseMutation()
 	if canonical && op == registerCredential {
-		if _, ok := m.store.(ConditionalCreateStore); ok {
+		if _, ok := m.storage.backend.(ConditionalCreateStore); ok {
 			op = createCredential
 		}
 	}
@@ -241,7 +241,7 @@ func (d *credentialDirectory) chatGPTWebCredentialConflictLocked(authID string, 
 }
 
 func (m *Manager) chatGPTWebStoredCredentialConflict(ctx context.Context, authID string, auth *Auth) (bool, error) {
-	if m == nil || m.store == nil || auth == nil {
+	if m == nil || m.storage.backend == nil || auth == nil {
 		return false, nil
 	}
 	auths, errList := m.PersistedAuthSnapshot(ctx)

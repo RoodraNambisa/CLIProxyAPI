@@ -400,7 +400,7 @@ func (m *Manager) RefreshPersistenceMetrics() RefreshPersistenceMetricsSnapshot 
 		snapshot.ResultPersistence = m.outcomes.writer.snapshot(m.outcomes.producers.snapshot())
 	}
 	m.mu.RLock()
-	store := m.store
+	store := m.storage.backend
 	m.mu.RUnlock()
 	if metricsStore, ok := store.(RefreshPersistenceMetricsStore); ok && metricsStore != nil {
 		storeSnapshot := metricsStore.RefreshPersistenceStoreMetrics()

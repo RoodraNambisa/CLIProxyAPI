@@ -38,3 +38,18 @@ func TestCredentialStoreConditionChecksInsideMutationBarrier(t *testing.T) {
 		t.Fatalf("ordinary update: %v", err)
 	}
 }
+
+func TestStoreLifetimeRetiresOnlyTheReplacedOwner(t *testing.T) {
+	a, b := NewManager(nil, nil, nil), NewManager(nil, nil, nil)
+	ctx, version := a.CredentialStoreLifetime()
+	peer, _ := b.CredentialStoreLifetime()
+	store, expected := a.CredentialStoreSnapshot()
+	if version != expected || ctx.Err() != nil {
+		t.Fatal("store lease did not match revision")
+	}
+	a.SetStore(store)
+	next, revision := a.CredentialStoreLifetime()
+	if ctx.Err() == nil || next.Err() != nil || peer.Err() != nil || next == ctx || revision == version {
+		t.Fatal("store rebind did not release only its previous observers")
+	}
+}

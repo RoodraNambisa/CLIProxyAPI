@@ -89,7 +89,7 @@ func (m *Manager) canPersistResultAsynchronously(result Result) bool {
 	}
 	m.mu.RLock()
 	current := m.credentials.get(result.AuthID)
-	_, conditional := m.store.(SourceConditionalSaveStore)
+	_, conditional := m.storage.backend.(SourceConditionalSaveStore)
 	eligible := current != nil &&
 		isNativeChatGPTWebCredentialAuth(current) &&
 		strings.EqualFold(strings.TrimSpace(result.Provider), "chatgpt-web") &&

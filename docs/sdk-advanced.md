@@ -119,6 +119,8 @@ Custom stores can implement the basic [Store](../sdk/cliproxy/auth/store.go) int
 
 For pending operations that can outlive a store change, capture `store, revision := manager.CredentialStoreSnapshot()` at admission. Pass the context from `manager.WithCredentialStoreRevision(ctx, revision)` when submitting a credential mutation to the manager. The manager checks the revision under the write lock and reports `core.ErrCredentialStoreChanged` on a mismatch. Reload the target before deciding whether to submit again. Direct writes to `store` still need their own concurrency controls.
 
+For a long-running query, use `lifetime, revision := manager.CredentialStoreLifetime()`. Derive a cancellable context from the caller and register its cancel function with `context.AfterFunc(lifetime, cancel)`. Stop that registration when the query finishes. Calling `SetStore` cancels the previous lifetime, even when reinstalling the same backend. Check `manager.OwnsManagementSelection(selected)` before returning delayed results. When writing, still pass the captured revision to `manager.WithCredentialStoreRevision(ctx, revision)`.
+
 For multiple services, create a separate store and core manager for each service. Configure the file store's base directory to match that service's `auth-dir` before injection. Management saves and deletions use the manager's store when available. Standalone handlers and managers without storage retain the handler's compatibility store. A policy reload does not change the process-wide credential directory. For separate statistics, see [per-service usage](sdk-usage.md#per-service-usage).
 
 ## Credential observers

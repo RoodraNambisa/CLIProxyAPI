@@ -88,7 +88,7 @@ func (m *Manager) CodexRecoverySource(expected *Auth) (Store, uint64, bool) {
 		len(m.credentials.owners(expected.Index)) != 1 || current.RuntimeInstanceRetired() {
 		return nil, 0, false
 	}
-	return m.store, m.storeRevision, true
+	return m.storage.backend, m.storage.revision, true
 }
 
 // CodexLoginStoreVersion pins ordinary login creation to the original store.
@@ -111,8 +111,8 @@ func (m *Manager) codexRefreshContextLocked(ctx context.Context, a *Auth) contex
 	if a == nil || !strings.EqualFold(a.Provider, "codex") {
 		return ctx
 	}
-	return context.WithValue(codex.WithRefreshStore(ctx, m.store), codexStoreRevisionKey{}, codexRefreshBinding{
-		revision: m.storeRevision, instance: a.instanceState,
+	return context.WithValue(codex.WithRefreshStore(ctx, m.storage.backend), codexStoreRevisionKey{}, codexRefreshBinding{
+		revision: m.storage.revision, instance: a.instanceState,
 	})
 }
 
@@ -121,7 +121,7 @@ func (m *Manager) codexRefreshCurrentLocked(ctx context.Context, current, baseli
 		return true
 	}
 	binding, pinned := ctx.Value(codexStoreRevisionKey{}).(codexRefreshBinding)
-	return !pinned || binding.revision == m.storeRevision && current != nil &&
+	return !pinned || binding.revision == m.storage.revision && current != nil &&
 		binding.instance != nil && binding.instance == current.instanceState &&
 		current.CodexRefreshGrant() == baseline.CodexRefreshGrant() && authAccessToken(current) == authAccessToken(baseline) &&
 		sameCodexIdentityFields(current, baseline)

@@ -66,16 +66,16 @@ func (m *Manager) deleteIf(ctx context.Context, id string, predicate func(*Auth)
 		return false, nil
 	}
 
-	shouldPersistDelete := m.store != nil && !shouldSkipPersist(ctx)
+	shouldPersistDelete := m.storage.backend != nil && !shouldSkipPersist(ctx)
 	if shouldPersistDelete && authIsRuntimeOnly(deleted) {
 		shouldPersistDelete = false
 	}
 	var deleteErr error
 	cleanupReason := "auth_removed"
 	if shouldPersistDelete {
-		deleteStore := m.store.Delete
+		deleteStore := m.storage.backend.Delete
 		if generation := authfileguard.DeleteGenerationFromContext(ctx); generation != nil && strings.TrimSpace(generation.ExpectedHash()) != "" {
-			conditionalStore, ok := m.store.(SourceConditionalDeleteStore)
+			conditionalStore, ok := m.storage.backend.(SourceConditionalDeleteStore)
 			if !ok || conditionalStore == nil {
 				unlockPersist()
 				return false, NewDeleteOutcomeError(DeleteOutcomeRolledBack, errors.New("auth store does not support source-conditional deletion"))

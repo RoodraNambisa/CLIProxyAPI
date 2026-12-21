@@ -86,7 +86,7 @@ func (m *Manager) loadAndPublish(ctx context.Context) (loadRetirements, StoreLoa
 		indexState := buildManagerAuthIndexState(loaded, items, true, cfg)
 		modelRouting := buildAPIKeyModelRoutingSnapshot(loaded, cfg)
 		m.mu.Lock()
-		if m.storeRevision != storeRevision {
+		if m.storage.revision != storeRevision {
 			m.mu.Unlock()
 			return loadRetirements{}, report, errors.New("auth store changed during load")
 		}
@@ -121,8 +121,8 @@ func (m *Manager) loadAndPublish(ctx context.Context) (loadRetirements, StoreLoa
 
 func (m *Manager) snapshotLoadSource() (Store, uint64, map[string]loadAuthInstanceSummary) {
 	m.mu.RLock()
-	store := m.store
-	storeRevision := m.storeRevision
+	store := m.storage.backend
+	storeRevision := m.storage.revision
 	previous := make(map[string]loadAuthInstanceSummary, m.credentials.count())
 	for id, auth := range m.credentials.all {
 		previous[id] = snapshotLoadAuthInstance(auth)

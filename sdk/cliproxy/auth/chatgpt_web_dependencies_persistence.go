@@ -82,9 +82,9 @@ func (m *Manager) PersistedAuthSnapshot(ctx context.Context) ([]*Auth, error) {
 			return auths, nil
 		}
 		m.mu.RLock()
-		store := m.store
+		store := m.storage.backend
 		persistedRevision := m.credentials.persistedRevision
-		storeRevision := m.storeRevision
+		storeRevision := m.storage.revision
 		m.mu.RUnlock()
 		if store == nil {
 			return nil, nil
@@ -101,7 +101,7 @@ func (m *Manager) PersistedAuthSnapshot(ctx context.Context) ([]*Auth, error) {
 			}
 		}
 		m.mu.Lock()
-		stable := m.credentials.persistedRevision == persistedRevision && m.storeRevision == storeRevision
+		stable := m.credentials.persistedRevision == persistedRevision && m.storage.revision == storeRevision
 		if stable {
 			m.rebuildAuthIndexesLocked(auths, true)
 		} else {
@@ -202,7 +202,7 @@ func (m *Manager) SupportsSourceConditionalSave() bool {
 		return false
 	}
 	m.mu.RLock()
-	_, supported := m.store.(SourceConditionalSaveStore)
+	_, supported := m.storage.backend.(SourceConditionalSaveStore)
 	m.mu.RUnlock()
 	return supported
 }
@@ -214,7 +214,7 @@ func (m *Manager) SupportsSourceConditionalDelete() bool {
 		return false
 	}
 	m.mu.RLock()
-	_, supported := m.store.(SourceConditionalDeleteStore)
+	_, supported := m.storage.backend.(SourceConditionalDeleteStore)
 	m.mu.RUnlock()
 	return supported
 }
@@ -243,7 +243,7 @@ func (m *Manager) DeleteIfCurrentSourceHash(ctx context.Context, expected *Auth)
 		unlockDependency()
 		return false, errLock
 	}
-	store, ok := m.store.(SourceConditionalDeleteStore)
+	store, ok := m.storage.backend.(SourceConditionalDeleteStore)
 	if !ok || store == nil {
 		unlockPersist()
 		unlockDependency()

@@ -107,6 +107,39 @@ func SaveOutcomeFromError(err error) (SaveOutcome, bool) {
 	return outcomeErr.Outcome, true
 }
 
+// credentialStorage binds persistence to one installation of a store.
+// Manager.mu publishes the tuple under the exclusive write barrier. Blocking
+// provider work observes the lifetime without holding either lock.
+type credentialStorage struct {
+	backend  Store
+	revision uint64
+	lifetime context.Context
+	retire   context.CancelFunc
+}
+
+func newCredentialStorage(backend Store, revision uint64) credentialStorage {
+	ctx, cancel := context.WithCancel(context.Background())
+	return credentialStorage{backend: backend, revision: revision, lifetime: ctx, retire: cancel}
+}
+
+// CredentialStoreLifetime returns a cancellation signal and the corresponding
+// store revision from one snapshot. SetStore ends the previous lifetime even
+// when reinstalling the same backend. Derived work also needs its own caller
+// cancellation. For writes, use WithCredentialStoreRevision to close the race
+// between checking cancellation and acquiring the mutation barrier.
+func (m *Manager) CredentialStoreLifetime() (context.Context, uint64) {
+	if m == nil {
+		return context.Background(), 0
+	}
+	m.mu.RLock()
+	scope, revision := m.storage.lifetime, m.storage.revision
+	m.mu.RUnlock()
+	if scope == nil {
+		scope = context.Background()
+	}
+	return scope, revision
+}
+
 // CredentialStoreSnapshot pairs an injected backend with its current generation.
 // Management adapters can check for a store replacement after running a hook.
 // It does not acquire a mutation lock or transfer ownership of the backend.
@@ -116,7 +149,7 @@ func (m *Manager) CredentialStoreSnapshot() (Store, uint64) {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.store, m.storeRevision
+	return m.storage.backend, m.storage.revision
 }
 
 // Store abstracts persistence of Auth state across restarts.
@@ -288,7 +321,7 @@ func (m *Manager) WithCredentialStoreRevision(ctx context.Context, revision uint
 
 func (m *Manager) checkStoreCondition(ctx context.Context) error {
 	if ctx != nil {
-		if condition, ok := ctx.Value(credentialStoreKey{}).(credentialStoreCondition); ok && (condition.manager.Value() != m || condition.revision != m.storeRevision) {
+		if condition, ok := ctx.Value(credentialStoreKey{}).(credentialStoreCondition); ok && (condition.manager.Value() != m || condition.revision != m.storage.revision) {
 			return ErrCredentialStoreChanged
 		}
 	}

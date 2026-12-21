@@ -176,14 +176,13 @@ type Manager struct {
 	order                fillOrderState
 	admission            *admission.Controller
 	outcomes             resultPipeline
-	store                Store
+	storage              credentialStorage
 	executors            executorDirectory
 	hooks                lifecycleHooks
 	loadMu               sync.Mutex
 	mu                   sync.RWMutex
 	credentials          credentialDirectory
 	publishingSelections atomic.Int64
-	storeRevision        uint64
 	scheduler            *authScheduler
 	executionMetrics     *cliproxyexecutor.RequestExecutionMetrics
 	libraryCleanup       *LibraryCleanupManager
@@ -237,9 +236,8 @@ func newManagerWithRegistry(store Store, selector Selector, hook Hook, models *M
 	manager := &Manager{
 		modelBindings: bindModels(models),
 		transports:    newAuthTransports(),
-		store:         store,
+		storage:       newCredentialStorage(store, 1),
 		credentials:   newCredentialDirectory(),
-		storeRevision: 1,
 		refresh:       refreshCoordinatorState{commit: refreshCommitPolicy{attemptTimeout: refreshCommitTimeout, maxAttempts: refreshCommitAttempts}},
 	}
 	manager.SetHook(hook)
@@ -302,9 +300,9 @@ func (m *Manager) SetStore(store Store) {
 	}
 	defer unlockBarrier()
 	m.mu.Lock()
-	m.store = store
+	previousStorage := m.storage
+	m.storage = newCredentialStorage(store, previousStorage.revision+1)
 	previousCoordinator := m.refresh.persistence.Swap(newRefreshPersistenceCoordinator(store))
-	m.storeRevision++
 	// Switching the credential store invalidates positive observations, even
 	// if the next store loads a byte-for-byte copy. Never unblock a spent grant.
 	for _, auth := range m.credentials.all {
@@ -317,6 +315,9 @@ func (m *Manager) SetStore(store Store) {
 	}
 	m.rebuildAuthIndexesLocked(nil, false)
 	m.mu.Unlock()
+	if previousStorage.retire != nil {
+		previousStorage.retire()
+	}
 	previousCoordinator.close()
 }
 

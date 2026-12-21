@@ -11,7 +11,7 @@ import (
 )
 
 func (m *Manager) shouldPersistAuth(ctx context.Context, auth *Auth) bool {
-	if m == nil || m.store == nil || auth == nil {
+	if m == nil || m.storage.backend == nil || auth == nil {
 		return false
 	}
 	if shouldSkipPersist(ctx) {
@@ -75,7 +75,7 @@ func (m *Manager) writeCredentialStore(ctx context.Context, a *Auth, createOnly 
 		if trusted, _ := ctx.Value(trustedFillRefreshKey{}).(bool); trusted {
 			previous, _ = m.GetByID(a.ID)
 		}
-		if store, ok := m.store.(SaveRollbackStore); persist && ok {
+		if store, ok := m.storage.backend.(SaveRollbackStore); persist && ok {
 			saveCtx, rollback = store.WithSaveRollback(ctx)
 		} else if persist && !createOnly {
 			var err error
@@ -129,7 +129,7 @@ func (m *Manager) credentialRollbackRecord(ctx context.Context, id string) (*Aut
 	}
 	// An invalidated index cannot prove absence. A mutation may already hold
 	// the store barrier in shared mode, so never upgrade it for this lookup.
-	records, err := m.store.List(ctx)
+	records, err := m.storage.backend.List(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -144,9 +144,9 @@ func (m *Manager) credentialRollbackRecord(ctx context.Context, id string) (*Aut
 // Store adapters distinguish a durable write with a cleanup warning from
 // a failed write. Only uncertain results and conflicts invalidate the index.
 func (m *Manager) saveRecord(ctx context.Context, a *Auth, createOnly bool) error {
-	save := m.store.Save
+	save := m.storage.backend.Save
 	if createOnly {
-		store, ok := m.store.(ConditionalCreateStore)
+		store, ok := m.storage.backend.(ConditionalCreateStore)
 		if !ok {
 			return errors.New("auth store does not support conditional create")
 		}
@@ -184,10 +184,10 @@ func (m *Manager) rollbackCredential(ctx context.Context, written, previous *Aut
 			m.editCredentials().saved(previous, before)
 		}
 	} else {
-		if store, ok := m.store.(SourceConditionalDeleteStore); ok && hash != "" {
+		if store, ok := m.storage.backend.(SourceConditionalDeleteStore); ok && hash != "" {
 			err = store.DeleteIfSourceHashMatches(ctx, written.ID, hash)
 		} else {
-			err = m.store.Delete(ctx, written.ID)
+			err = m.storage.backend.Delete(ctx, written.ID)
 		}
 		if outcome, known := DeleteOutcomeFromError(err); known && outcome == DeleteOutcomeCommitted {
 			err = nil

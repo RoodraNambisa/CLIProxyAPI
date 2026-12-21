@@ -190,12 +190,12 @@ func (m *Manager) deleteRetainedCodexSourceIfOrphan(ctx context.Context, sourceI
 		unlockDependency()
 		return false, nil
 	}
-	if m.store == nil {
+	if m.storage.backend == nil {
 		unlockPersist()
 		unlockDependency()
 		return false, errors.New("auth store is unavailable")
 	}
-	persistedAuths, errList := m.store.List(ctx)
+	persistedAuths, errList := m.storage.backend.List(ctx)
 	if errList != nil {
 		unlockPersist()
 		unlockDependency()
@@ -240,7 +240,7 @@ func (m *Manager) deleteRetainedCodexSourceIfOrphan(ctx context.Context, sourceI
 		unlockDependency()
 		return false, nil
 	}
-	store, ok := m.store.(SourceConditionalDeleteStore)
+	store, ok := m.storage.backend.(SourceConditionalDeleteStore)
 	if !ok || store == nil {
 		unlockPersist()
 		unlockDependency()

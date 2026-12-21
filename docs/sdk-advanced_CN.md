@@ -119,6 +119,8 @@ func RegisterModels(manager *core.Manager, authID string) func() {
 
 若异步操作可能遇到存储切换，在接收操作时用 `store, revision := manager.CredentialStoreSnapshot()` 记录目标。向管理器提交凭证时传入 `manager.WithCredentialStoreRevision(ctx, revision)` 返回的上下文。管理器在拿到写锁后检查版本，失效时返回 `core.ErrCredentialStoreChanged`。请重新加载目标再决定是否提交。绕过管理器直接写入 `store` 时仍须自行控制并发。
 
+耗时查询可用 `lifetime, revision := manager.CredentialStoreLifetime()` 取得存储的生命周期和版本。从调用方上下文派生可取消的上下文，用 `context.AfterFunc(lifetime, cancel)` 注册取消函数，查询结束时解除注册。`SetStore` 会取消上一个生命周期，即使重新安装同一存储也会生效。返回延迟到达的结果前，通过 `manager.OwnsManagementSelection(selected)` 核对所选凭证。写入时仍要用 `manager.WithCredentialStoreRevision(ctx, revision)` 传入原版本。
+
 多个服务共用进程时，各自使用独立的存储和核心管理器。注入文件存储前，将根目录设为该服务的 `auth-dir`。管理端保存和删除凭证时优先使用管理器绑定的存储。独立处理器和未绑定存储的管理器仍使用处理器的兼容存储。重载策略不会改变进程级凭证目录。统计隔离见[按服务隔离使用统计](sdk-usage_CN.md#按服务隔离使用统计)。
 
 ## 凭证观察者
