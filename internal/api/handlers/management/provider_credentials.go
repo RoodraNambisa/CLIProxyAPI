@@ -80,42 +80,32 @@ func (h *Handler) writeProviderCredential(c *gin.Context, op credentialedit.Oper
 		c.JSON(http.StatusBadRequest, gin.H{"error": "revision is required"})
 		return
 	}
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	candidate, err := config.Clone(h.settings.draft)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to snapshot configuration"})
-		return
-	}
-	created, err := credentialedit.Apply(candidate, op, c.Param("id"), body)
-	if err != nil {
-		status := http.StatusBadRequest
-		switch {
-		case errors.Is(err, credentialedit.ErrNotFound):
-			status = http.StatusNotFound
-		case errors.Is(err, credentialedit.ErrChanged), errors.Is(err, credentialedit.ErrParentChanged):
-			status = http.StatusConflict
-		case errors.Is(err, credentialedit.ErrInvalidDraft):
-			status = http.StatusInternalServerError
-		}
-		c.JSON(status, gin.H{"error": err.Error()})
-		return
-	}
-	if err := validateConfigDraft(candidate); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	var prepared func(*config.Config) bool
-	if created != "" {
-		prepared = func(cfg *config.Config) bool {
-			ref, ok := credentialedit.Find(cfg, created)
-			if !ok {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to locate prepared credential"})
-				return false
+	h.editConfig(c, func(draft *config.Config, opts *configSaveOptions) bool {
+		created, err := credentialedit.Apply(draft, op, c.Param("id"), body)
+		if err != nil {
+			status := http.StatusBadRequest
+			switch {
+			case errors.Is(err, credentialedit.ErrNotFound):
+				status = http.StatusNotFound
+			case errors.Is(err, credentialedit.ErrChanged), errors.Is(err, credentialedit.ErrParentChanged):
+				status = http.StatusConflict
+			case errors.Is(err, credentialedit.ErrInvalidDraft):
+				status = http.StatusInternalServerError
 			}
-			c.Set(managementResponseFieldsKey, gin.H{"id": created, "revision": ref.Revision()})
-			return true
+			c.JSON(status, gin.H{"error": err.Error()})
+			return false
 		}
-	}
-	h.commitConfigCandidateLocked(c, candidate, nil, prepared)
+		if created != "" {
+			opts.prepared = func(cfg *config.Config) bool {
+				ref, ok := credentialedit.Find(cfg, created)
+				if !ok {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to locate prepared credential"})
+					return false
+				}
+				c.Set(managementResponseFieldsKey, gin.H{"id": created, "revision": ref.Revision()})
+				return true
+			}
+		}
+		return true
+	})
 }

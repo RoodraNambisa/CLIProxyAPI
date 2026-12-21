@@ -1,7 +1,6 @@
 package management
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -13,26 +12,9 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/watcher/synthesizer"
 )
 
-// persistLocked saves the current in-memory config to disk.
-// It expects the caller to hold h.settings.mu.
-func (h *Handler) persistLocked(c *gin.Context) bool {
-	if err := validateConfigDraft(h.settings.draft); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return false
-	}
-	return h.persistConfigDraftLocked(c, nil)
-}
-
-// A false return allows legacy callers to undo the field they edited. Once
-// another snapshot owns the draft, the HTTP error is final and callers must
-// not write any of their previous field values into that newer snapshot.
-func (h *Handler) persistConfigDraftLocked(c *gin.Context, rename *configPoolRename) bool {
-	candidate, err := config.Clone(h.settings.draft)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to snapshot runtime configuration"})
-		return false
-	}
-	return h.commitConfigCandidateLocked(c, candidate, rename, nil)
+type configSaveOptions struct {
+	rename   *configPoolRename
+	prepared func(*config.Config) bool
 }
 
 // commitConfigCandidateLocked takes ownership of a validated private draft.
@@ -46,7 +28,6 @@ func (h *Handler) commitConfigCandidateLocked(c *gin.Context, candidate *config.
 		return false
 	}
 	if !configSourceUnchanged(c, previousBody, previousExisted, before) {
-		h.settings.resetConfigDraftLocked()
 		return false
 	}
 	// Only this candidate owns the requested changes. The compatibility
@@ -111,7 +92,7 @@ func (h *Handler) commitConfigCandidateLocked(c *gin.Context, candidate *config.
 		return h.applyConfigSave(c, candidate, save)
 	}()
 	if !ok {
-		return h.settings.published.Load() != before
+		return false
 	}
 	response := gin.H{"status": "ok", "applied": result.Applied}
 	if savedTag != "" && strings.HasSuffix(c.FullPath(), "/routing/credentials") {
@@ -132,35 +113,6 @@ func (h *Handler) commitConfigCandidateLocked(c *gin.Context, candidate *config.
 	return true
 }
 
-func (h *Handler) configApplier() configApplier {
-	h.mu.Lock()
-	applier := h.runtimeConfigApplier
-	proxyPoolManager := h.proxyPoolManager
-	authManager := h.authManager
-	mutationTasks := h.tasks.ready().mutations
-	h.mu.Unlock()
-	if applier != nil {
-		return applier
-	}
-	return func(ctx context.Context, candidate *config.Config) (config.RuntimeApplyResult, error) {
-		if candidate == nil {
-			return config.RuntimeApplyResult{}, errors.New("runtime configuration is unavailable")
-		}
-		if proxyPoolManager != nil {
-			if errProxyConfig := proxyPoolManager.UpdateConfig(candidate); errProxyConfig != nil {
-				return config.RuntimeApplyResult{}, errProxyConfig
-			}
-		}
-		if authManager != nil {
-			authManager.ApplyServiceConfig(candidate, nil)
-		}
-		if mutationTasks != nil {
-			mutationTasks.updateWorkerLimit(candidate.ChatGPTWeb.Import.Resolved().Workers)
-		}
-		return config.RuntimeApplyResult{Applied: true}, nil
-	}
-}
-
 func (store *configurationStore) readPersistedConfigBodyLocked() ([]byte, bool, error) {
 	if store == nil {
 		return nil, false, nil
@@ -175,24 +127,13 @@ func (store *configurationStore) readPersistedConfigBodyLocked() ([]byte, bool, 
 	return nil, false, errRead
 }
 
-func (store *configurationStore) restorePersistedConfigFileLocked(previousBody []byte, previousExisted bool) error {
-	if store == nil {
-		return nil
-	}
-	// Legacy rollback callers must still own an identified draft. Never
-	// turn the latest bytes on disk into an unconditional undo operation.
-	if store.draft == nil || store.draft.SourceETag == "" {
-		return config.ErrConfigSourceChanged
-	}
-	if !previousExisted {
-		previousBody = nil
-	}
-	return store.restoreConfigSource(configPublication{source: previousBody, published: store.draft})
-}
-
 // Use the same version check with or without the management middleware.
 // A rejected edit never touches the editable or published configuration.
 func (h *Handler) changeSetting(c *gin.Context, edit func(*config.Config) bool) bool {
+	return h.editConfig(c, func(cfg *config.Config, _ *configSaveOptions) bool { return edit(cfg) })
+}
+
+func (h *Handler) editConfig(c *gin.Context, edit func(*config.Config, *configSaveOptions) bool) bool {
 	release, ok := h.beginConfigWrite(c)
 	if !ok {
 		return false
@@ -200,23 +141,28 @@ func (h *Handler) changeSetting(c *gin.Context, edit func(*config.Config) bool) 
 	defer release()
 	h.settings.mu.Lock()
 	defer h.settings.mu.Unlock()
-	if h.settings.draft == nil {
+	source := h.settings.published.Load()
+	if source == nil {
+		source = h.settings.draft
+	}
+	if source == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return false
 	}
-	candidate, err := config.Clone(h.settings.draft)
+	candidate, err := config.Clone(source)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to snapshot runtime configuration"})
 		return false
 	}
-	if !edit(candidate) {
+	var opts configSaveOptions
+	if !edit(candidate, &opts) {
 		return false
 	}
 	if err := validateConfigDraft(candidate); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return false
 	}
-	return h.commitConfigCandidateLocked(c, candidate, nil, nil)
+	return h.commitConfigCandidateLocked(c, candidate, opts.rename, opts.prepared)
 }
 
 // SavedTrustedProxies returns the administrator's current settings, which

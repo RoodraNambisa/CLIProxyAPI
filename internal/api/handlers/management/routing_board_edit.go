@@ -86,38 +86,29 @@ func (h *Handler) ChangeRoutingCredentials(c *gin.Context) {
 }
 
 func (h *Handler) changeAPIChannelRoutes(c *gin.Context, changes []coreauth.RoutingChange, targets []*coreauth.Auth, owner routingOwner) {
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	if h.credentialResources().routing.generation.Load() != owner.generation {
-		routingBoardError(c, 409, "changed", "The credential manager changed.")
-		return
-	}
-	cfg, err := config.Clone(h.settings.draft)
-	if err != nil || cfg == nil {
-		routingBoardError(c, 500, "config", "Unable to prepare configuration.")
-		return
-	}
-	cfg.IndexAPICredentials()
-	for i, edit := range changes {
-		ref, ok := cfg.APICredentialByID(targets[i].Attributes["config_id"])
-		if !ok || ref.IsParent() || ref.Revision() != edit.Revision {
-			routingBoardError(c, 409, "changed", "Channel settings changed. Refresh and review the changes.")
-			return
+	h.changeSetting(c, func(draft *config.Config) bool {
+		if h.credentialResources().routing.generation.Load() != owner.generation {
+			routingBoardError(c, 409, "changed", "The credential manager changed.")
+			return false
 		}
-		if !updateChannelRoute(ref, edit) {
-			routingBoardError(c, 400, "unsupported_change", "This channel does not support the requested fields.")
-			return
+
+		for i, edit := range changes {
+			ref, ok := draft.APICredentialByID(targets[i].Attributes["config_id"])
+			if !ok || ref.IsParent() || ref.Revision() != edit.Revision {
+				routingBoardError(c, 409, "changed", "Channel settings changed. Refresh and review the changes.")
+				return false
+			}
+			if !updateChannelRoute(ref, edit) {
+				routingBoardError(c, 400, "unsupported_change", "This channel does not support the requested fields.")
+				return false
+			}
 		}
-	}
-	if cfg.ValidateAPICredentials() != nil {
-		routingBoardError(c, 400, "invalid_changes", "Invalid channel routing configuration.")
-		return
-	}
-	previous := h.settings.draft
-	h.settings.draft = cfg
-	if !h.persistLocked(c) {
-		h.settings.draft = previous
-	}
+		if draft.ValidateAPICredentials() != nil {
+			routingBoardError(c, 400, "invalid_changes", "Invalid channel routing configuration.")
+			return false
+		}
+		return true
+	})
 }
 
 // Update fields directly. A JSON round trip could drop an omitted secret,

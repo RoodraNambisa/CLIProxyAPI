@@ -56,33 +56,29 @@ func (h *Handler) PatchProxyHealthCheck(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "at least one endpoint is required"})
 		return
 	}
-
-	h.settings.mu.Lock()
-	previous := h.settings.draft.ProxyHealthCheck
-	candidate := previous
-	if body.Concurrency != nil {
-		candidate.Concurrency = *body.Concurrency
-	}
-	if body.EndpointTimeoutSeconds != nil {
-		candidate.EndpointTimeoutSeconds = *body.EndpointTimeoutSeconds
-	}
-	if body.FailureThreshold != nil {
-		candidate.FailureThreshold = *body.FailureThreshold
-	}
-	if body.Endpoints != nil {
-		candidate.Endpoints = append([]config.ProxyHealthCheckEndpointConfig(nil), (*body.Endpoints)...)
-	}
-	normalized, errNormalize := config.NormalizeProxyHealthCheckConfiguration(candidate)
-	if errNormalize != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
-		return
-	}
-	h.settings.draft.ProxyHealthCheck = normalized
-	if !h.persistLocked(c) {
-		h.settings.draft.ProxyHealthCheck = previous
-	}
-	h.settings.mu.Unlock()
+	h.changeSetting(c, func(draft *config.Config) bool {
+		previous := draft.ProxyHealthCheck
+		candidate := previous
+		if body.Concurrency != nil {
+			candidate.Concurrency = *body.Concurrency
+		}
+		if body.EndpointTimeoutSeconds != nil {
+			candidate.EndpointTimeoutSeconds = *body.EndpointTimeoutSeconds
+		}
+		if body.FailureThreshold != nil {
+			candidate.FailureThreshold = *body.FailureThreshold
+		}
+		if body.Endpoints != nil {
+			candidate.Endpoints = append([]config.ProxyHealthCheckEndpointConfig(nil), (*body.Endpoints)...)
+		}
+		normalized, errNormalize := config.NormalizeProxyHealthCheckConfiguration(candidate)
+		if errNormalize != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
+			return false
+		}
+		draft.ProxyHealthCheck = normalized
+		return true
+	})
 }
 
 // PostProxyHealthCheckTest verifies configured endpoints without exposing response bodies.

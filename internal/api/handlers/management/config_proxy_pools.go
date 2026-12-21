@@ -31,31 +31,23 @@ func (h *Handler) PostProxyPool(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "url-template must contain the complete proxy credential"})
 		return
 	}
-
-	h.settings.mu.Lock()
-	previousPools := h.settings.draft.ProxyPools
-	previousRules := h.settings.draft.ProxyRules
-	for _, existing := range h.settings.draft.ProxyPools {
-		if strings.EqualFold(strings.TrimSpace(existing.Name), strings.TrimSpace(pool.Name)) {
-			h.settings.mu.Unlock()
-			c.JSON(http.StatusConflict, gin.H{"error": "proxy pool already exists"})
-			return
+	h.changeSetting(c, func(draft *config.Config) bool {
+		for _, existing := range draft.ProxyPools {
+			if strings.EqualFold(strings.TrimSpace(existing.Name), strings.TrimSpace(pool.Name)) {
+				c.JSON(http.StatusConflict, gin.H{"error": "proxy pool already exists"})
+				return false
+			}
 		}
-	}
-	pools := append(cloneProxyPools(h.settings.draft.ProxyPools), pool)
-	normalizedPools, normalizedRules, errNormalize := config.NormalizeProxyConfiguration(pools, h.settings.draft.ProxyRules)
-	if errNormalize != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
-		return
-	}
-	h.settings.draft.ProxyPools = normalizedPools
-	h.settings.draft.ProxyRules = normalizedRules
-	if !h.persistLocked(c) {
-		h.settings.draft.ProxyPools = previousPools
-		h.settings.draft.ProxyRules = previousRules
-	}
-	h.settings.mu.Unlock()
+		pools := append(draft.ProxyPools, pool)
+		normalizedPools, normalizedRules, errNormalize := config.NormalizeProxyConfiguration(pools, draft.ProxyRules)
+		if errNormalize != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
+			return false
+		}
+		draft.ProxyPools = normalizedPools
+		draft.ProxyRules = normalizedRules
+		return true
+	})
 }
 
 // PatchProxyPool updates one structured proxy pool.
@@ -79,114 +71,101 @@ func (h *Handler) PatchProxyPool(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
-
-	h.settings.mu.Lock()
-	pools := cloneProxyPools(h.settings.draft.ProxyPools)
-	index := findProxyPool(pools, c.Param("name"))
-	if index < 0 {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusNotFound, gin.H{"error": "proxy pool not found"})
-		return
-	}
-	oldName := pools[index].Name
-	if body.Name != nil {
-		for otherIndex := range pools {
-			if otherIndex != index && strings.EqualFold(strings.TrimSpace(pools[otherIndex].Name), strings.TrimSpace(*body.Name)) {
-				h.settings.mu.Unlock()
-				c.JSON(http.StatusConflict, gin.H{"error": "proxy pool already exists"})
-				return
-			}
+	h.editConfig(c, func(draft *config.Config, opts *configSaveOptions) bool {
+		pools := draft.ProxyPools
+		index := findProxyPool(pools, c.Param("name"))
+		if index < 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": "proxy pool not found"})
+			return false
 		}
-		pools[index].Name = *body.Name
-	}
-	if body.PlaceholderCharset != nil {
-		pools[index].PlaceholderCharset = *body.PlaceholderCharset
-	}
-	if body.Region != nil {
-		pools[index].Region = *body.Region
-	}
-	if body.CheckIntervalSeconds != nil {
-		pools[index].CheckIntervalSeconds = *body.CheckIntervalSeconds
-	}
-	if body.BindAttempts != nil {
-		pools[index].BindAttempts = *body.BindAttempts
-	}
-	if body.SpreadBindings != nil {
-		pools[index].SpreadBindings = *body.SpreadBindings
-	}
-	if body.Entries != nil {
-		entries := append([]config.ProxyPoolEntryConfig(nil), pools[index].Entries...)
-		for _, patch := range *body.Entries {
-			existingIndex := findProxyPoolEntry(entries, patch.ID)
-			entry := config.ProxyPoolEntryConfig{ID: patch.ID}
-			if existingIndex >= 0 {
-				entry = entries[existingIndex]
+		oldName := pools[index].Name
+		if body.Name != nil {
+			for otherIndex := range pools {
+				if otherIndex != index && strings.EqualFold(strings.TrimSpace(pools[otherIndex].Name), strings.TrimSpace(*body.Name)) {
+					c.JSON(http.StatusConflict, gin.H{"error": "proxy pool already exists"})
+					return false
+				}
 			}
-			if patch.URLTemplate != nil {
-				candidate := strings.TrimSpace(*patch.URLTemplate)
-				if isMaskedProxyURL(candidate) && !replaceMaskedProxyRequested(c) {
-					if existingIndex < 0 || !proxyutil.MaskedProxyURLMatches(candidate, entry.URLTemplate) {
-						h.settings.mu.Unlock()
-						c.JSON(http.StatusBadRequest, gin.H{"error": "url-template must contain the complete proxy credential"})
-						return
+			pools[index].Name = *body.Name
+		}
+		if body.PlaceholderCharset != nil {
+			pools[index].PlaceholderCharset = *body.PlaceholderCharset
+		}
+		if body.Region != nil {
+			pools[index].Region = *body.Region
+		}
+		if body.CheckIntervalSeconds != nil {
+			pools[index].CheckIntervalSeconds = *body.CheckIntervalSeconds
+		}
+		if body.BindAttempts != nil {
+			pools[index].BindAttempts = *body.BindAttempts
+		}
+		if body.SpreadBindings != nil {
+			pools[index].SpreadBindings = *body.SpreadBindings
+		}
+		if body.Entries != nil {
+			entries := append([]config.ProxyPoolEntryConfig(nil), pools[index].Entries...)
+			for _, patch := range *body.Entries {
+				existingIndex := findProxyPoolEntry(entries, patch.ID)
+				entry := config.ProxyPoolEntryConfig{ID: patch.ID}
+				if existingIndex >= 0 {
+					entry = entries[existingIndex]
+				}
+				if patch.URLTemplate != nil {
+					candidate := strings.TrimSpace(*patch.URLTemplate)
+					if isMaskedProxyURL(candidate) && !replaceMaskedProxyRequested(c) {
+						if existingIndex < 0 || !proxyutil.MaskedProxyURLMatches(candidate, entry.URLTemplate) {
+							c.JSON(http.StatusBadRequest, gin.H{"error": "url-template must contain the complete proxy credential"})
+							return false
+						}
+					} else {
+						entry.URLTemplate = candidate
 					}
+				}
+				if patch.Ports != nil {
+					entry.Ports = *patch.Ports
+				}
+				if existingIndex >= 0 {
+					entries[existingIndex] = entry
 				} else {
-					entry.URLTemplate = candidate
+					entries = append(entries, entry)
 				}
 			}
-			if patch.Ports != nil {
-				entry.Ports = *patch.Ports
-			}
-			if existingIndex >= 0 {
-				entries[existingIndex] = entry
-			} else {
-				entries = append(entries, entry)
+			pools[index].Entries = entries
+		}
+		for _, entryID := range body.DeleteEntryIDs {
+			if entryIndex := findProxyPoolEntry(pools[index].Entries, entryID); entryIndex >= 0 {
+				pools[index].Entries = append(pools[index].Entries[:entryIndex], pools[index].Entries[entryIndex+1:]...)
 			}
 		}
-		pools[index].Entries = entries
-	}
-	for _, entryID := range body.DeleteEntryIDs {
-		if entryIndex := findProxyPoolEntry(pools[index].Entries, entryID); entryIndex >= 0 {
-			pools[index].Entries = append(pools[index].Entries[:entryIndex], pools[index].Entries[entryIndex+1:]...)
-		}
-	}
-	rules := cloneProxyRules(h.settings.draft.ProxyRules)
-	if body.Name != nil && !strings.EqualFold(strings.TrimSpace(oldName), strings.TrimSpace(*body.Name)) {
-		for ruleIndex := range rules {
-			for targetIndex := range rules[ruleIndex].Targets {
-				if strings.EqualFold(strings.TrimSpace(rules[ruleIndex].Targets[targetIndex].Pool), strings.TrimSpace(oldName)) {
-					rules[ruleIndex].Targets[targetIndex].Pool = *body.Name
+		rules := draft.ProxyRules
+		if body.Name != nil && !strings.EqualFold(strings.TrimSpace(oldName), strings.TrimSpace(*body.Name)) {
+			for ruleIndex := range rules {
+				for targetIndex := range rules[ruleIndex].Targets {
+					if strings.EqualFold(strings.TrimSpace(rules[ruleIndex].Targets[targetIndex].Pool), strings.TrimSpace(oldName)) {
+						rules[ruleIndex].Targets[targetIndex].Pool = *body.Name
+					}
+				}
+				if strings.EqualFold(strings.TrimSpace(rules[ruleIndex].Pool), strings.TrimSpace(oldName)) {
+					rules[ruleIndex].Pool = *body.Name
 				}
 			}
-			if strings.EqualFold(strings.TrimSpace(rules[ruleIndex].Pool), strings.TrimSpace(oldName)) {
-				rules[ruleIndex].Pool = *body.Name
+		}
+		normalizedPools, normalizedRules, errNormalize := config.NormalizeProxyConfiguration(pools, rules)
+		if errNormalize != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
+			return false
+		}
+		draft.ProxyPools = normalizedPools
+		draft.ProxyRules = normalizedRules
+		renamed := body.Name != nil && !strings.EqualFold(strings.TrimSpace(oldName), strings.TrimSpace(*body.Name))
+		if manager := h.proxyPoolRuntimeManager(); renamed && manager != nil {
+			opts.rename = &configPoolRename{
+				update: manager.UpdateConfigWithPoolRename, from: oldName, to: *body.Name,
 			}
 		}
-	}
-	normalizedPools, normalizedRules, errNormalize := config.NormalizeProxyConfiguration(pools, rules)
-	if errNormalize != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
-		return
-	}
-	previousPools := h.settings.draft.ProxyPools
-	previousRules := h.settings.draft.ProxyRules
-	h.settings.draft.ProxyPools = normalizedPools
-	h.settings.draft.ProxyRules = normalizedRules
-	renamed := body.Name != nil && !strings.EqualFold(strings.TrimSpace(oldName), strings.TrimSpace(*body.Name))
-	var saved bool
-	if manager := h.proxyPoolRuntimeManager(); renamed && manager != nil {
-		saved = h.persistConfigDraftLocked(c, &configPoolRename{
-			update: manager.UpdateConfigWithPoolRename, from: oldName, to: *body.Name,
-		})
-	} else {
-		saved = h.persistLocked(c)
-	}
-	if !saved {
-		h.settings.draft.ProxyPools = previousPools
-		h.settings.draft.ProxyRules = previousRules
-	}
-	h.settings.mu.Unlock()
+		return true
+	})
 }
 
 // Keep the same manager and binding names for both sides of a transaction.
@@ -197,27 +176,22 @@ type configPoolRename struct {
 
 // DeleteProxyPool removes an unreferenced structured proxy pool.
 func (h *Handler) DeleteProxyPool(c *gin.Context) {
-	h.settings.mu.Lock()
-	index := findProxyPool(h.settings.draft.ProxyPools, c.Param("name"))
-	if index < 0 {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusNotFound, gin.H{"error": "proxy pool not found"})
-		return
-	}
-	poolName := h.settings.draft.ProxyPools[index].Name
-	for _, rule := range h.settings.draft.ProxyRules {
-		if proxyRuleReferencesPool(rule, poolName) {
-			h.settings.mu.Unlock()
-			c.JSON(http.StatusConflict, gin.H{"error": "proxy pool is referenced by a proxy rule"})
-			return
+	h.changeSetting(c, func(draft *config.Config) bool {
+		index := findProxyPool(draft.ProxyPools, c.Param("name"))
+		if index < 0 {
+			c.JSON(http.StatusNotFound, gin.H{"error": "proxy pool not found"})
+			return false
 		}
-	}
-	previousPools := cloneProxyPools(h.settings.draft.ProxyPools)
-	h.settings.draft.ProxyPools = append(h.settings.draft.ProxyPools[:index], h.settings.draft.ProxyPools[index+1:]...)
-	if !h.persistLocked(c) {
-		h.settings.draft.ProxyPools = previousPools
-	}
-	h.settings.mu.Unlock()
+		poolName := draft.ProxyPools[index].Name
+		for _, rule := range draft.ProxyRules {
+			if proxyRuleReferencesPool(rule, poolName) {
+				c.JSON(http.StatusConflict, gin.H{"error": "proxy pool is referenced by a proxy rule"})
+				return false
+			}
+		}
+		draft.ProxyPools = append(draft.ProxyPools[:index], draft.ProxyPools[index+1:]...)
+		return true
+	})
 }
 
 // GetProxyRules returns ordered proxy routing rules.
@@ -235,26 +209,20 @@ func (h *Handler) PutProxyRules(c *gin.Context) {
 	if !ok {
 		return
 	}
-	h.settings.mu.Lock()
-	normalizedPools, normalizedRules, errNormalize := config.NormalizeProxyConfiguration(h.settings.draft.ProxyPools, rules)
-	if errNormalize != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
-		return
-	}
-	previousPools := h.settings.draft.ProxyPools
-	previousRules := h.settings.draft.ProxyRules
-	h.settings.draft.ProxyPools = normalizedPools
-	h.settings.draft.ProxyRules = normalizedRules
-	c.Set(managementResponseFieldsKey, gin.H{
-		"schema_version": 2,
-		"proxy-rules":    cloneProxyRules(normalizedRules),
+	h.changeSetting(c, func(draft *config.Config) bool {
+		normalizedPools, normalizedRules, errNormalize := config.NormalizeProxyConfiguration(draft.ProxyPools, rules)
+		if errNormalize != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errNormalize.Error()})
+			return false
+		}
+		draft.ProxyPools = normalizedPools
+		draft.ProxyRules = normalizedRules
+		c.Set(managementResponseFieldsKey, gin.H{
+			"schema_version": 2,
+			"proxy-rules":    cloneProxyRules(normalizedRules),
+		})
+		return true
 	})
-	if !h.persistLocked(c) {
-		h.settings.draft.ProxyPools = previousPools
-		h.settings.draft.ProxyRules = previousRules
-	}
-	h.settings.mu.Unlock()
 }
 
 func parseProxyPoolBody(c *gin.Context) (config.ProxyPoolConfig, bool) {

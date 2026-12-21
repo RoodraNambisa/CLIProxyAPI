@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
@@ -63,49 +62,23 @@ func (h *Handler) updateChatGPTWebLoginProxy(c *gin.Context, replace bool) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-
-	var updater chatGPTWebSentinelConfigUpdater
-	manager := h.coreAuthRuntimeManager()
-	if manager != nil {
-		if registered, ok := manager.Executor(chatgptwebauth.Provider); ok {
-			updater, _ = registered.(chatGPTWebSentinelConfigUpdater)
+	h.changeSetting(c, func(draft *config.Config) bool {
+		previous := draft.ChatGPTWeb.LoginProxy
+		candidate := previous
+		if replace {
+			candidate = config.ChatGPTWebLoginProxyConfig{}
 		}
-	}
-
-	h.settings.mu.Lock()
-	if h.settings.draft == nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
-		return
-	}
-	previous := h.settings.draft.ChatGPTWeb.LoginProxy
-	candidate := previous
-	if replace {
-		candidate = config.ChatGPTWebLoginProxyConfig{}
-	}
-	if errApply := request.apply(&candidate); errApply != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errApply.Error()})
-		return
-	}
-	if errValidate := candidate.Validate(); errValidate != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
-		return
-	}
-	h.settings.draft.ChatGPTWeb.LoginProxy = candidate
-	if !h.persistLocked(c) {
-		if h.settings.draft != nil {
-			h.settings.draft.ChatGPTWeb.LoginProxy = previous
+		if errApply := request.apply(&candidate); errApply != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errApply.Error()})
+			return false
 		}
-		h.settings.mu.Unlock()
-		return
-	}
-	appliedConfig := h.settings.published.Load()
-	h.settings.mu.Unlock()
-	if updater != nil {
-		updater.UpdateConfig(appliedConfig)
-	}
+		if errValidate := candidate.Validate(); errValidate != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
+			return false
+		}
+		draft.ChatGPTWeb.LoginProxy = candidate
+		return true
+	})
 }
 
 func decodeChatGPTWebLoginProxyRequest(c *gin.Context) (chatGPTWebLoginProxyRequest, error) {

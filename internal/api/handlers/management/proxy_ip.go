@@ -33,69 +33,58 @@ func (h *Handler) PatchProxyIP(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid proxy IP settings"})
 		return
 	}
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	if h.settings.draft == nil {
-		c.JSON(503, gin.H{"error": "configuration unavailable"})
-		return
-	}
-	candidate := h.settings.draft.EffectiveProxyIP()
-	region := h.settings.draft.ProxyRegion
-	if raw, ok := fields["proxy-region"]; ok {
-		if err := strictRegionJSON(raw, &region); err != nil {
-			c.JSON(400, gin.H{"error": err.Error()})
-			return
-		}
-		if err := region.Validate(); err != nil {
-			c.JSON(400, gin.H{"error": err.Error()})
-			return
-		}
-		delete(fields, "proxy-region")
-	}
-
-	health := h.settings.draft.EffectiveProxyHealthCheck()
-	for _, key := range []string{"temporary-route-check-interval-seconds", "temporary-route-cache-size"} {
-		if raw, ok := fields[key]; ok {
-			value, err := decodeSentinelInt(raw)
-			if err != nil {
+	h.changeSetting(c, func(draft *config.Config) bool {
+		candidate := draft.EffectiveProxyIP()
+		region := draft.ProxyRegion
+		if raw, ok := fields["proxy-region"]; ok {
+			if err := strictRegionJSON(raw, &region); err != nil {
 				c.JSON(400, gin.H{"error": err.Error()})
-				return
+				return false
 			}
-			if key == "temporary-route-cache-size" {
-				health.TemporaryRouteCacheSize = &value
-			} else {
-				health.TemporaryRouteCheckIntervalSeconds = &value
+			if err := region.Validate(); err != nil {
+				c.JSON(400, gin.H{"error": err.Error()})
+				return false
 			}
-			delete(fields, key)
+			delete(fields, "proxy-region")
 		}
-	}
-	var errHealth error
-	health, errHealth = config.NormalizeProxyHealthCheckConfiguration(health)
-	if errHealth != nil {
-		c.JSON(400, gin.H{"error": errHealth.Error()})
-		return
-	}
-	// Decode into the existing configuration to preserve unspecified fields.
-	b, _ := json.Marshal(fields)
-	if err := strictRegionJSON(b, &candidate); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
-		return
-	}
-	if err := candidate.Validate(); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
-		return
-	}
-	previousRegion := h.settings.draft.ProxyRegion
-	h.settings.draft.ProxyRegion = region
-	previous := h.settings.draft.ProxyIP
-	previousHealth := h.settings.draft.ProxyHealthCheck
-	h.settings.draft.ProxyHealthCheck = health
-	h.settings.draft.ProxyIP = &candidate
-	if !h.persistLocked(c) {
-		h.settings.draft.ProxyIP = previous
-		h.settings.draft.ProxyRegion = previousRegion
-		h.settings.draft.ProxyHealthCheck = previousHealth
-	}
+
+		health := draft.EffectiveProxyHealthCheck()
+		for _, key := range []string{"temporary-route-check-interval-seconds", "temporary-route-cache-size"} {
+			if raw, ok := fields[key]; ok {
+				value, err := decodeSentinelInt(raw)
+				if err != nil {
+					c.JSON(400, gin.H{"error": err.Error()})
+					return false
+				}
+				if key == "temporary-route-cache-size" {
+					health.TemporaryRouteCacheSize = &value
+				} else {
+					health.TemporaryRouteCheckIntervalSeconds = &value
+				}
+				delete(fields, key)
+			}
+		}
+		var errHealth error
+		health, errHealth = config.NormalizeProxyHealthCheckConfiguration(health)
+		if errHealth != nil {
+			c.JSON(400, gin.H{"error": errHealth.Error()})
+			return false
+		}
+		// Decode into the existing configuration to preserve unspecified fields.
+		b, _ := json.Marshal(fields)
+		if err := strictRegionJSON(b, &candidate); err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return false
+		}
+		if err := candidate.Validate(); err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return false
+		}
+		draft.ProxyRegion = region
+		draft.ProxyHealthCheck = health
+		draft.ProxyIP = &candidate
+		return true
+	})
 }
 func (h *Handler) GetProxyIPStatus(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
@@ -206,31 +195,24 @@ func (h *Handler) PatchCodexTimeContext(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid time context configuration"})
 		return
 	}
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	if h.settings.draft == nil {
-		c.JSON(503, gin.H{"error": "configuration unavailable"})
-		return
-	}
-	candidate := h.settings.draft.Codex.TimeContext
-	b, _ := json.Marshal(fields)
-	if err := strictRegionJSON(b, &candidate); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
-		return
-	}
-	if candidate.Mode == "inherit" || candidate.Mode == "off" {
-		c.JSON(400, gin.H{"error": "global mode must be proxy or manual"})
-		return
-	}
-	if err := candidate.Validate(); err != nil {
-		c.JSON(400, gin.H{"error": err.Error()})
-		return
-	}
-	previous := h.settings.draft.Codex.TimeContext
-	h.settings.draft.Codex.TimeContext = candidate
-	if !h.persistLocked(c) {
-		h.settings.draft.Codex.TimeContext = previous
-	}
+	h.changeSetting(c, func(draft *config.Config) bool {
+		candidate := draft.Codex.TimeContext
+		b, _ := json.Marshal(fields)
+		if err := strictRegionJSON(b, &candidate); err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return false
+		}
+		if candidate.Mode == "inherit" || candidate.Mode == "off" {
+			c.JSON(400, gin.H{"error": "global mode must be proxy or manual"})
+			return false
+		}
+		if err := candidate.Validate(); err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return false
+		}
+		draft.Codex.TimeContext = candidate
+		return true
+	})
 }
 func strictRegionJSON(data []byte, target any) error {
 	// Reject null patches: silently treating null as zero would erase explicit settings.

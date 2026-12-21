@@ -261,42 +261,23 @@ func (h *Handler) updateChatGPTWebAccountInfo(c *gin.Context, replace bool) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-
-	h.settings.mu.Lock()
-	if h.settings.draft == nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
-		return
-	}
-	previous := h.settings.draft.ChatGPTWeb.AccountInfo
-	candidate := previous
-	if replace {
-		candidate = config.ChatGPTWebAccountInfoConfig{}
-	}
-	if errApply := request.apply(&candidate); errApply != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errApply.Error()})
-		return
-	}
-	if errValidate := candidate.Validate(); errValidate != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
-		return
-	}
-	h.settings.draft.ChatGPTWeb.AccountInfo = candidate
-	if !h.persistLocked(c) {
-		if h.settings.draft != nil {
-			h.settings.draft.ChatGPTWeb.AccountInfo = previous
+	h.changeSetting(c, func(draft *config.Config) bool {
+		previous := draft.ChatGPTWeb.AccountInfo
+		candidate := previous
+		if replace {
+			candidate = config.ChatGPTWebAccountInfoConfig{}
 		}
-		h.settings.mu.Unlock()
-		return
-	}
-	manager := h.coreAuthRuntimeManager()
-	appliedConfig := h.settings.published.Load()
-	h.settings.mu.Unlock()
-	if controller, ok := chatGPTWebAccountInfoControllerForManager(manager); ok {
-		controller.UpdateConfig(appliedConfig)
-	}
+		if errApply := request.apply(&candidate); errApply != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errApply.Error()})
+			return false
+		}
+		if errValidate := candidate.Validate(); errValidate != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
+			return false
+		}
+		draft.ChatGPTWeb.AccountInfo = candidate
+		return true
+	})
 }
 
 // StartChatGPTWebAccountInfoRefreshTask queues bounded profile and quota refreshes.

@@ -71,85 +71,23 @@ func (h *Handler) updateChatGPTWebImport(c *gin.Context, replace bool) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	h.settings.mu.Lock()
-	if h.settings.draft == nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
-		return
-	}
-	previous := h.settings.draft.ChatGPTWeb.Import
-	candidate := previous
-	if replace {
-		candidate = config.ChatGPTWebImportConfig{}
-	}
-	if errApply := request.apply(&candidate); errApply != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errApply.Error()})
-		return
-	}
-	if errValidate := candidate.Validate(); errValidate != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
-		return
-	}
-	h.settings.draft.ChatGPTWeb.Import = candidate
-	updatedConfig, errSnapshot := cloneChatGPTWebImportRuntimeConfig(h.settings.draft)
-	if errSnapshot != nil {
-		h.settings.draft.ChatGPTWeb.Import = previous
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to snapshot runtime configuration"})
-		return
-	}
-	if !h.persistLocked(c) {
-		if h.settings.draft != nil {
-			h.settings.draft.ChatGPTWeb.Import = previous
+	h.changeSetting(c, func(draft *config.Config) bool {
+		previous := draft.ChatGPTWeb.Import
+		candidate := previous
+		if replace {
+			candidate = config.ChatGPTWebImportConfig{}
 		}
-		h.settings.mu.Unlock()
-		return
-	}
-	h.mu.Lock()
-	tasks := h.tasks.ready().mutations
-	manager := h.authManager
-	h.mu.Unlock()
-	h.settings.mu.Unlock()
-	if tasks != nil {
-		tasks.updateWorkerLimit(candidate.Resolved().Workers)
-	}
-	if controller, ok := chatGPTWebAccountInfoControllerForManager(manager); ok {
-		controller.UpdateConfig(updatedConfig)
-	}
-}
-
-func cloneChatGPTWebImportRuntimeConfig(input *config.Config) (*config.Config, error) {
-	data, errMarshal := json.Marshal(input)
-	if errMarshal != nil {
-		return nil, errMarshal
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	var snapshot config.Config
-	if errDecode := decoder.Decode(&snapshot); errDecode != nil {
-		return nil, errDecode
-	}
-	cloneChatGPTWebImportPayloadRules(snapshot.Payload.DefaultRaw, input.Payload.DefaultRaw)
-	cloneChatGPTWebImportPayloadRules(snapshot.Payload.OverrideRaw, input.Payload.OverrideRaw)
-	return &snapshot, nil
-}
-
-func cloneChatGPTWebImportPayloadRules(snapshot, source []config.PayloadRule) {
-	for ruleIndex := range source {
-		if ruleIndex >= len(snapshot) || snapshot[ruleIndex].Params == nil {
-			continue
+		if errApply := request.apply(&candidate); errApply != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errApply.Error()})
+			return false
 		}
-		for key, value := range source[ruleIndex].Params {
-			switch typed := value.(type) {
-			case json.RawMessage:
-				snapshot[ruleIndex].Params[key] = append(json.RawMessage(nil), typed...)
-			case []byte:
-				snapshot[ruleIndex].Params[key] = append([]byte(nil), typed...)
-			}
+		if errValidate := candidate.Validate(); errValidate != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
+			return false
 		}
-	}
+		draft.ChatGPTWeb.Import = candidate
+		return true
+	})
 }
 
 func decodeChatGPTWebImportConfigRequest(c *gin.Context) (chatGPTWebImportConfigRequest, error) {

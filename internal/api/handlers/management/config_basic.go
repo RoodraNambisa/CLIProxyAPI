@@ -274,12 +274,6 @@ func (h *Handler) PutConfigYAML(c *gin.Context) {
 	h.commitConfigDocument(c, previous, body, true)
 }
 
-func (store *configurationStore) rollbackConfigYAMLLocked(previousBody []byte, previousExisted bool, previousCfg *config.Config) error {
-	err := store.restorePersistedConfigFileLocked(previousBody, previousExisted)
-	store.draft = previousCfg
-	return err
-}
-
 // GetConfigYAML returns the raw config.yaml file bytes without re-encoding.
 // It preserves comments and original formatting/styles.
 func (h *Handler) GetConfigYAML(c *gin.Context) {

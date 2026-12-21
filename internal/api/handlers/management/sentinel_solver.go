@@ -70,45 +70,35 @@ func (h *Handler) PatchSentinelSolver(c *gin.Context) {
 	// Old clients may still submit the retired listener settings, including null.
 	delete(fields, "listen")
 	delete(fields, "tls")
-	h.settings.mu.Lock()
-	if h.settings.draft == nil {
-		h.settings.mu.Unlock()
-		c.JSON(503, gin.H{"error": "configuration unavailable"})
-		return
-	}
-	before := h.settings.draft.SentinelSolver
-	data, _ := json.Marshal(before)
-	var merged map[string]json.RawMessage
-	_ = json.Unmarshal(data, &merged)
-	for key, value := range fields {
-		if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-			h.settings.mu.Unlock()
-			c.JSON(400, gin.H{"error": "null settings are not allowed"})
-			return
+	h.changeSetting(c, func(draft *config.Config) bool {
+		before := draft.SentinelSolver
+		data, _ := json.Marshal(before)
+		var merged map[string]json.RawMessage
+		_ = json.Unmarshal(data, &merged)
+		for key, value := range fields {
+			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+				c.JSON(400, gin.H{"error": "null settings are not allowed"})
+				return false
+			}
+			merged[key] = value
 		}
-		merged[key] = value
-	}
-	data, _ = json.Marshal(merged)
-	var candidate sentinelconfig.Server
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&candidate); err != nil {
-		h.settings.mu.Unlock()
-		c.JSON(400, gin.H{"error": "invalid solver settings"})
-		return
-	}
-	validationConfig := *h.settings.draft
-	validationConfig.SentinelSolver = candidate
-	if err = validationConfig.ValidateSentinelSolver(); err != nil {
-		h.settings.mu.Unlock()
-		c.JSON(400, gin.H{"error": err.Error()})
-		return
-	}
-	h.settings.draft.SentinelSolver = candidate
-	if !h.persistLocked(c) {
-		h.settings.draft.SentinelSolver = before
-	}
-	h.settings.mu.Unlock()
+		data, _ = json.Marshal(merged)
+		var candidate sentinelconfig.Server
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.DisallowUnknownFields()
+		if err = decoder.Decode(&candidate); err != nil {
+			c.JSON(400, gin.H{"error": "invalid solver settings"})
+			return false
+		}
+		validationConfig := *draft
+		validationConfig.SentinelSolver = candidate
+		if err = validationConfig.ValidateSentinelSolver(); err != nil {
+			c.JSON(400, gin.H{"error": err.Error()})
+			return false
+		}
+		draft.SentinelSolver = candidate
+		return true
+	})
 }
 
 func (h *Handler) TestSentinelNode(c *gin.Context) {

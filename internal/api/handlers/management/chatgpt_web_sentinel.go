@@ -18,10 +18,6 @@ type chatGPTWebSentinelSnapshotter interface {
 	SentinelSnapshot() chatgptwebauth.SentinelRuntimeSnapshot
 }
 
-type chatGPTWebSentinelConfigUpdater interface {
-	UpdateConfig(*config.Config)
-}
-
 type chatGPTWebSentinelRequest struct {
 	Mode              json.RawMessage `json:"mode"`
 	Remote            json.RawMessage `json:"remote"`
@@ -161,49 +157,26 @@ func (h *Handler) updateChatGPTWebSentinel(c *gin.Context, replace bool) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-
-	h.settings.mu.Lock()
-	if h.settings.draft == nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
-		return
-	}
-	previous := h.settings.draft.ChatGPTWeb.Sentinel
-	candidate := previous
-	if replace {
-		candidate = config.ChatGPTWebSentinelConfig{}
-		candidate.Mode = previous.Mode
-		candidate.Remote = previous.Remote
-		candidate.GoVMCompatibility = previous.GoVMCompatibility
-	}
-	if errApply := request.apply(&candidate); errApply != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errApply.Error()})
-		return
-	}
-	if errValidate := candidate.Validate(); errValidate != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
-		return
-	}
-	h.settings.draft.ChatGPTWeb.Sentinel = candidate
-	if !h.persistLocked(c) {
-		if h.settings.draft != nil {
-			h.settings.draft.ChatGPTWeb.Sentinel = previous
+	h.changeSetting(c, func(draft *config.Config) bool {
+		previous := draft.ChatGPTWeb.Sentinel
+		candidate := previous
+		if replace {
+			candidate = config.ChatGPTWebSentinelConfig{}
+			candidate.Mode = previous.Mode
+			candidate.Remote = previous.Remote
+			candidate.GoVMCompatibility = previous.GoVMCompatibility
 		}
-		h.settings.mu.Unlock()
-		return
-	}
-	manager := h.coreAuthRuntimeManager()
-	appliedConfig := h.settings.published.Load()
-	h.settings.mu.Unlock()
-	if manager != nil {
-		if registered, ok := manager.Executor(chatgptwebauth.Provider); ok {
-			if updater, okUpdater := registered.(chatGPTWebSentinelConfigUpdater); okUpdater {
-				updater.UpdateConfig(appliedConfig)
-			}
+		if errApply := request.apply(&candidate); errApply != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errApply.Error()})
+			return false
 		}
-	}
+		if errValidate := candidate.Validate(); errValidate != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
+			return false
+		}
+		draft.ChatGPTWeb.Sentinel = candidate
+		return true
+	})
 }
 
 func decodeChatGPTWebSentinelRequest(c *gin.Context) (chatGPTWebSentinelRequest, error) {

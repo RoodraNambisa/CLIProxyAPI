@@ -131,59 +131,35 @@ func (h *Handler) updateChatGPTWebUsageCache(c *gin.Context, replace bool) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-
-	h.settings.mu.Lock()
-	if h.settings.draft == nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
-		return
-	}
-	previous := h.settings.draft.ChatGPTWeb
-	candidate := previous
-	if replace {
-		orphanRetentionMinutes := candidate.UsageCache.OrphanRetentionMinutes
-		candidate.EstimateTokenUsage = nil
-		candidate.UsageCache = config.ChatGPTWebUsageCacheConfig{}
-		candidate.UsageCache.OrphanRetentionMinutes = orphanRetentionMinutes
-		candidate.ImageUsage = config.ChatGPTWebImageUsageConfig{
-			EstimationProfile: previous.ImageUsage.EstimationProfile,
-			ModelProfiles:     previous.ImageUsage.ModelProfiles,
-		}
-	}
-	if errApply := request.apply(&candidate, replace); errApply != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errApply.Error()})
-		return
-	}
-	if errValidate := candidate.Validate(); errValidate != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
-		return
-	}
-	if errProfiles := candidate.ImageUsage.ValidateModelProfiles(h.settings.draft.Images); errProfiles != nil {
-		h.settings.mu.Unlock()
-		c.JSON(http.StatusBadRequest, gin.H{"error": errProfiles.Error()})
-		return
-	}
-	candidate.ImageUsage.ModelProfiles = candidate.ImageUsage.ResolvedModelProfiles()
-	h.settings.draft.ChatGPTWeb = candidate
-	if !h.persistLocked(c) {
-		if h.settings.draft != nil {
-			h.settings.draft.ChatGPTWeb = previous
-		}
-		h.settings.mu.Unlock()
-		return
-	}
-	manager := h.coreAuthRuntimeManager()
-	appliedConfig := h.settings.published.Load()
-	h.settings.mu.Unlock()
-	if manager != nil {
-		if registered, ok := manager.Executor(chatgptwebauth.Provider); ok {
-			if updater, okUpdater := registered.(chatGPTWebSentinelConfigUpdater); okUpdater {
-				updater.UpdateConfig(appliedConfig)
+	h.changeSetting(c, func(draft *config.Config) bool {
+		previous := draft.ChatGPTWeb
+		candidate := previous
+		if replace {
+			orphanRetentionMinutes := candidate.UsageCache.OrphanRetentionMinutes
+			candidate.EstimateTokenUsage = nil
+			candidate.UsageCache = config.ChatGPTWebUsageCacheConfig{}
+			candidate.UsageCache.OrphanRetentionMinutes = orphanRetentionMinutes
+			candidate.ImageUsage = config.ChatGPTWebImageUsageConfig{
+				EstimationProfile: previous.ImageUsage.EstimationProfile,
+				ModelProfiles:     previous.ImageUsage.ModelProfiles,
 			}
 		}
-	}
+		if errApply := request.apply(&candidate, replace); errApply != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errApply.Error()})
+			return false
+		}
+		if errValidate := candidate.Validate(); errValidate != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errValidate.Error()})
+			return false
+		}
+		if errProfiles := candidate.ImageUsage.ValidateModelProfiles(draft.Images); errProfiles != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": errProfiles.Error()})
+			return false
+		}
+		candidate.ImageUsage.ModelProfiles = candidate.ImageUsage.ResolvedModelProfiles()
+		draft.ChatGPTWeb = candidate
+		return true
+	})
 }
 
 func decodeChatGPTWebUsageCacheRequest(c *gin.Context) (chatGPTWebUsageCacheRequest, error) {

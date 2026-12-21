@@ -525,16 +525,14 @@ func (h *Handler) chatGPTWebImportMaintenancePlan(credential *chatgptwebauth.Cre
 	if credential == nil {
 		return chatGPTWebImportMaintenancePlan{}
 	}
-	h.settings.mu.Lock()
 	forceSessionRefresh := true
 	importConfig := config.ResolvedChatGPTWebImportConfig{Workers: config.DefaultChatGPTWebImportWorkers}
 	autoAccountInfo := true
-	if h.settings.draft != nil {
-		forceSessionRefresh = h.settings.draft.ChatGPTWeb.ForceSessionRefreshOnImportEnabled()
-		importConfig = h.settings.draft.ChatGPTWeb.Import.Resolved()
-		autoAccountInfo = h.settings.draft.ChatGPTWeb.AccountInfo.Resolved().AutomaticRefreshEnabled()
+	if cfg := h.currentConfig(); cfg != nil {
+		forceSessionRefresh = cfg.ChatGPTWeb.ForceSessionRefreshOnImportEnabled()
+		importConfig = cfg.ChatGPTWeb.Import.Resolved()
+		autoAccountInfo = cfg.ChatGPTWeb.AccountInfo.Resolved().AutomaticRefreshEnabled()
 	}
-	h.settings.mu.Unlock()
 	return chatGPTWebImportMaintenancePlan{
 		refreshSession: needsInitialRefresh || credential.RefreshStrategy == chatgptwebauth.RefreshStrategyChatGPTSession && forceSessionRefresh,
 		validateModels: importConfig.ValidateModelsAfterUpload,

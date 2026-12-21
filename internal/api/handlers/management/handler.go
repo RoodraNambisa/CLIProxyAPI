@@ -84,7 +84,8 @@ type Handler struct {
 	hooks                 credentialHookStore
 	proxyPoolManager      *proxypool.Manager
 	authProxyChecks       authFileProxyChecks
-	runtimeConfigApplier  func(context.Context, *config.Config) (config.RuntimeApplyResult, error)
+	runtimeConfigApplier  configApplier
+	clientConfigUpdater   func(*config.Config) error
 	libraryCleanupTasks   *libraryCleanupTaskManager
 	agentIdentityBaseURL  string
 	lifetime              managementLifetime
@@ -317,6 +318,7 @@ func (h *Handler) SetRuntimeConfigApplier(apply func(context.Context, *config.Co
 		return
 	}
 	h.mu.Lock()
+	h.clientConfigUpdater = nil
 	h.runtimeConfigApplier = apply
 	h.mu.Unlock()
 }

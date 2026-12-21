@@ -1,7 +1,9 @@
 package management
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -192,7 +194,7 @@ func TestPersistLockedRollsBackDiskMemoryAndRuntimeOnProxyUpdateFailure(t *testi
 	}
 	h := NewHandler(cfg, configPath, nil)
 	h.SetProxyPoolManager(proxyRuntime)
-	cfg.ProxyPools = []config.ProxyPoolConfig{{
+	invalidPools := []config.ProxyPoolConfig{{
 		Name: "invalid",
 		Entries: []config.ProxyPoolEntryConfig{{
 			ID:          "node",
@@ -204,9 +206,10 @@ func TestPersistLockedRollsBackDiskMemoryAndRuntimeOnProxyUpdateFailure(t *testi
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Request = httptest.NewRequest(http.MethodPatch, "/proxy-pools", nil)
-	h.settings.mu.Lock()
-	saved := h.persistLocked(ctx)
-	h.settings.mu.Unlock()
+	saved := h.changeSetting(ctx, func(candidate *config.Config) bool {
+		candidate.ProxyPools = invalidPools
+		return true
+	})
 	if saved {
 		t.Fatal("persist() succeeded for invalid proxy runtime configuration")
 	}
@@ -428,15 +431,21 @@ func TestRestorePersistedConfigFileReportsFailure(t *testing.T) {
 		t.Fatalf("create config path directory: %v", errMkdir)
 	}
 	h := &Handler{settings: configurationStore{path: directory}}
-	if errRestore := h.settings.restorePersistedConfigFileLocked([]byte("proxy-pools: []\n"), true); errRestore == nil {
-		t.Fatal("restorePersistedConfigFileLocked() error = nil, want rollback failure")
+	previous := &config.Config{RequestRetry: 2}
+	h.settings.published.Store(previous)
+	h.settings.draft = &config.Config{}
+	tx := configTransaction{store: &h.settings, apply: func(context.Context, *config.Config) (config.RuntimeApplyResult, error) {
+		return config.RuntimeApplyResult{}, nil
+	}, publish: h.publishCaptureAwareConfig}
+	result := tx.rollback(t.Context(), configPublication{
+		before: previous, fallback: previous, source: []byte("proxy-pools: []\n"),
+		published: &config.Config{SourceETag: "candidate"},
+	}, errConfigCallback)
+	if !errors.Is(result.err, errConfigCompensation) {
+		t.Fatalf("expected failed compensation, got %v", result.err)
 	}
-	previous := &config.Config{}
-	if errRollback := h.settings.rollbackConfigYAMLLocked([]byte("proxy-pools: []\n"), true, previous); errRollback == nil {
-		t.Fatal("rollbackConfigYAMLLocked() error = nil, want rollback failure")
-	}
-	if h.settings.draft != previous {
-		t.Fatal("rollbackConfigYAMLLocked() did not restore the in-memory config")
+	if h.settings.draft.RequestRetry != 2 || h.currentConfig() != previous {
+		t.Fatal("failed file recovery did not restore the previous runtime view")
 	}
 }
 

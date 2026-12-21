@@ -13,8 +13,10 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
-// configurationStore owns the editable draft, published snapshot and file
-// identity. The transaction spans I/O and runtime apply. The draft mutex
+// configurationStore owns the published snapshot and file identity.
+// draft mirrors successful writes for older embedders and supplies the
+// initial config to handlers built without a constructor. Each edit clones
+// its own candidate from the publication. The mutex
 // must be released around callbacks, which may publish a new configuration.
 // Runtime services have a separate lock. Never acquire this mutex while
 // holding the service lock.
@@ -204,14 +206,6 @@ func (h *Handler) beginConfigWrite(c *gin.Context) (func(), bool) {
 		defer unlock()
 		defer h.settings.epoch.Add(1)
 		defer c.Set(configWriteVersionKey, nil)
-		// Legacy handlers edit the private draft before persistLocked reads
-		// and parses the source. Discard failed edits even when that read
-		// fails before reaching saveConfigDraftLocked.
-		if c.Writer.Status() >= http.StatusBadRequest {
-			h.settings.mu.Lock()
-			defer h.settings.mu.Unlock()
-			h.settings.resetConfigDraftLocked()
-		}
 	}, true
 }
 
@@ -230,20 +224,6 @@ func configSourceUnchanged(c *gin.Context, body []byte, exists bool, baseline *c
 	return true
 }
 
-// Roll back only the editable copy after a failed precondition. Published
-// snapshots and the runtime were never changed by this transaction.
-func (store *configurationStore) resetConfigDraftLocked() {
-	if previous := store.published.Load(); previous != nil {
-		if editable, err := config.Clone(previous); err == nil {
-			if store.draft == nil {
-				store.draft = editable
-			} else {
-				*store.draft = *editable
-			}
-		}
-	}
-}
-
 func (store *configurationStore) saveConfigDraftLocked(c *gin.Context, candidate *config.Config, intent config.CredentialEditIntent, source []byte) bool {
 	published := store.published.Load()
 	if published != nil && candidate.SourceETag == "" {
@@ -254,13 +234,11 @@ func (store *configurationStore) saveConfigDraftLocked(c *gin.Context, candidate
 	}
 	err := config.SavePreparedConfigChangesFromSnapshot(store.path, candidate, published, intent, source)
 	if errors.Is(err, config.ErrConfigSourceChanged) {
-		store.resetConfigDraftLocked()
 		current, _ := store.diskConfigETag()
 		configWriteConflict(c, current)
 		return false
 	}
 	if err != nil {
-		store.resetConfigDraftLocked()
 		switch {
 		case errors.Is(err, config.ErrInactiveCredentialChange):
 			configFailure(c, http.StatusBadRequest, "inactive_credential_conflict", "This edit could activate a hidden credential. Review inactive or duplicate entries in the YAML configuration.")

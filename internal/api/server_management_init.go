@@ -1,8 +1,6 @@
 package api
 
 import (
-	"context"
-
 	configaccess "github.com/router-for-me/CLIProxyAPI/v6/internal/access/config_access"
 	managementHandlers "github.com/router-for-me/CLIProxyAPI/v6/internal/api/handlers/management"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -39,16 +37,11 @@ func (s *Server) initializeManagement(cfg *config.Config, optionState *serverOpt
 		s.mgmt.SetSentinelSolver(s.sentinelSolver)
 	}
 	s.mgmt.SetProxyPoolManager(optionState.proxyPoolManager)
-	runtimeConfigApply := optionState.runtimeConfigApply
-	if runtimeConfigApply == nil {
-		runtimeConfigApply = func(_ context.Context, candidate *config.Config) (config.RuntimeApplyResult, error) {
-			if errUpdate := s.UpdateClients(candidate); errUpdate != nil {
-				return config.RuntimeApplyResult{}, errUpdate
-			}
-			return config.RuntimeApplyResult{Applied: true}, nil
-		}
+	if optionState.runtimeConfigApply != nil {
+		s.mgmt.SetRuntimeConfigApplier(optionState.runtimeConfigApply)
+	} else {
+		s.mgmt.SetClientConfigUpdater(s.UpdateClients)
 	}
-	s.mgmt.SetRuntimeConfigApplier(runtimeConfigApply)
 	if optionState.localPassword != "" {
 		s.mgmt.SetLocalPassword(optionState.localPassword)
 	}

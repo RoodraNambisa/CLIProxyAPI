@@ -357,6 +357,9 @@ func TestChatGPTWebImportTaskQueuesConfiguredAccountInfoRefresh(t *testing.T) {
 	h, _, _ := newChatGPTWebManagementTestHandler(t, executor)
 	enabled := true
 	h.settings.draft.ChatGPTWeb.Import.RefreshAccountInfoAfterUpload = &enabled
+	if errConfig := h.SetConfig(h.settings.draft); errConfig != nil {
+		t.Fatal(errConfig)
+	}
 	router := chatGPTWebManagementTestRouter(h)
 	task := startChatGPTWebImportTask(t, router, []chatGPTWebImportTestFile{{
 		field: "files",
@@ -391,6 +394,9 @@ func TestChatGPTWebImportTaskReportsReusedAccountInfoRefresh(t *testing.T) {
 	h, _, _ := newChatGPTWebManagementTestHandler(t, executor)
 	enabled := true
 	h.settings.draft.ChatGPTWeb.Import.RefreshAccountInfoAfterUpload = &enabled
+	if errConfig := h.SetConfig(h.settings.draft); errConfig != nil {
+		t.Fatal(errConfig)
+	}
 	task := startChatGPTWebImportTask(t, chatGPTWebManagementTestRouter(h), []chatGPTWebImportTestFile{{
 		field: "files",
 		name:  "reused-quota.json",
@@ -412,6 +418,9 @@ func TestChatGPTWebImportTaskDefersAccountInfoRefreshUntilSessionRefresh(t *test
 	h, manager, _ := newChatGPTWebManagementTestHandler(t, executor)
 	enabled := true
 	h.settings.draft.ChatGPTWeb.Import.RefreshAccountInfoAfterUpload = &enabled
+	if errConfig := h.SetConfig(h.settings.draft); errConfig != nil {
+		t.Fatal(errConfig)
+	}
 	task := startChatGPTWebImportTask(t, chatGPTWebManagementTestRouter(h), []chatGPTWebImportTestFile{{
 		field: "files",
 		name:  "session-priority.json",
@@ -673,6 +682,9 @@ func TestChatGPTWebImportTaskDoesNotProbeOpaqueValidAccessToken(t *testing.T) {
 	h, manager, _ := newChatGPTWebManagementTestHandler(t, executor)
 	forceRefresh := false
 	h.settings.draft.ChatGPTWeb.ForceSessionRefreshOnImport = &forceRefresh
+	if errConfig := h.SetConfig(h.settings.draft); errConfig != nil {
+		t.Fatal(errConfig)
+	}
 	task := startChatGPTWebImportTask(t, chatGPTWebManagementTestRouter(h), []chatGPTWebImportTestFile{{
 		field: "files", name: "opaque.json",
 		data: `{"email":"opaque@example.com","access_token":"opaque-access","session_cookie":"session-secret"}`,
