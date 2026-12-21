@@ -238,8 +238,8 @@ func (s *RequestStatistics) FailureSummaryContext(ctx context.Context, query Fai
 		if err := lockUsageQuery(ctx, s.mu.TryRLock); err != nil {
 			return empty, err
 		}
-		key := failureQueryKey{query: query, version: s.changeCount, generation: s.queryGeneration}
-		flight, leader := s.failureQueries.begin(key)
+		key := failureQueryKey{query: query, version: s.history.version, generation: s.queries.generation}
+		flight, leader := s.queries.failures.begin(key)
 		if !leader {
 			s.mu.RUnlock()
 			select {
@@ -252,16 +252,16 @@ func (s *RequestStatistics) FailureSummaryContext(ctx context.Context, query Fai
 			}
 			return cloneFailureSummary(flight.result), nil
 		}
-		result, err := s.failureSummaryLocked(ctx, query)
+		result, err := s.window.failureSummaryLocked(ctx, query)
 		s.mu.RUnlock()
-		s.failureQueries.finish(key, flight, result, err)
+		s.queries.failures.finish(key, flight, result, err)
 		return cloneFailureSummary(result), err
 	}
 }
 
-func (s *RequestStatistics) failureSummaryLocked(ctx context.Context, query FailureSummaryQuery) (FailureSummary, error) {
+func (s *retainedWindow) failureSummaryLocked(ctx context.Context, query FailureSummaryQuery) (FailureSummary, error) {
 	var counts usageFailureCounts
-	buckets, step := s.bucketsForRangeLocked(query.TimeRange, time.Now().UTC())
+	buckets, step := s.timeline.bucketsForRangeLocked(query.TimeRange, time.Now().UTC())
 	unfiltered := query.API == "" && query.Model == "" && query.Source == ""
 	scanned := 0
 	for key, bucket := range buckets {

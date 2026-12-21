@@ -19,9 +19,9 @@ func visitSearchWithWriter(t *testing.T, ctx context.Context, s *RequestStatisti
 	lock := detailReadScope{stats: s, held: true}
 	defer lock.release()
 	q := normalizeDetailQuery(DetailQuery{Search: NewDetailSearch("model"), TimeRange: TimeRange{From: from}})
-	start, end := s.queryIndexBoundsLocked(q.TimeRange)
+	start, end := s.window.index.queryIndexBoundsLocked(q.TimeRange)
 	var visited []uint64
-	err := lock.visitSearch(ctx, &q, s.nextDetailID, start, end, func(id uint64) bool {
+	err := lock.visitSearch(ctx, &q, s.window.index.nextID, start, end, func(id uint64) bool {
 		visited = append(visited, id)
 		if len(visited) == usageQueryBatchSize {
 			done := make(chan struct{})
@@ -59,8 +59,8 @@ func searchWindowRow(at time.Time) preparedUsageRecord {
 
 func TestSearchRecomputesLowerBoundWithUnmovedCursor(t *testing.T) {
 	s := queryPerformanceFixture(usageQueryBatchSize + 2)
-	s.SetMemoryRetention(len(s.detailIndex), 0)
-	first, lower := s.detailIndex[0], s.detailIndex[1]
+	s.SetMemoryRetention(len(s.window.index.byTime), 0)
+	first, lower := s.window.index.byTime[0], s.window.index.byTime[1]
 	// An insertion before the window and one just inside it evict the
 	// first two rows after sorting. The cursor stays put, but lower moves
 	// from position 1 to 0. The new row inside the window is above high.
@@ -80,8 +80,8 @@ func TestSearchRecomputesLowerBoundWithUnmovedCursor(t *testing.T) {
 
 func TestSearchExpiresWhenEvictionReachesCountedCursor(t *testing.T) {
 	s := queryPerformanceFixture(usageQueryBatchSize + 1)
-	s.SetMemoryRetention(len(s.detailIndex), 0)
-	latest := s.newestAt
+	s.SetMemoryRetention(len(s.window.index.byTime), 0)
+	latest := s.window.timeline.newestAt
 	// Evict both the one unvisited row and the last row already counted.
 	// A successful scan would otherwise report a total from neither window.
 	_, err := visitSearchWithWriter(t, t.Context(), s, time.Time{}, func() {
@@ -105,7 +105,7 @@ type cancelOnDetailMerge struct {
 }
 
 func (c cancelOnDetailMerge) Err() error {
-	if c.stats.detailIndex[0].ID > c.high {
+	if c.stats.window.index.byTime[0].ID > c.high {
 		c.cancel()
 	}
 	return c.Context.Err()
@@ -113,7 +113,7 @@ func (c cancelOnDetailMerge) Err() error {
 
 func TestSearchRejectsStalePrefixAfterCanceledMerge(t *testing.T) {
 	s := queryPerformanceFixture(usageQueryBatchSize + 1)
-	high, oldest := s.nextDetailID, s.detailIndex[0]
+	high, oldest := s.window.index.nextID, s.window.index.byTime[0]
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	visited, err := visitSearchWithWriter(t, t.Context(), s, time.Time{}, func() {
@@ -123,12 +123,12 @@ func TestSearchRejectsStalePrefixAfterCanceledMerge(t *testing.T) {
 		for i := usageQueryBatchSize + 1; i > 0; i-- {
 			s.recordPreparedLocked(searchWindowRow(oldest.Timestamp.Add(-time.Duration(i)*time.Millisecond)), now)
 		}
-		sortErr := s.sortDetailIndexContextLocked(cancelOnDetailMerge{ctx, cancel, s, high})
+		sortErr := s.window.index.sortContextLocked(cancelOnDetailMerge{ctx, cancel, s, high})
 		if !errors.Is(sortErr, context.Canceled) {
 			t.Errorf("overlapping merge did not observe cancellation: %v", sortErr)
 		}
 		// If a prefix is still advertised, every pre-merge ID must be in it.
-		if n := s.detailIndexSorted; n > 0 && slices.ContainsFunc(s.detailIndex[n:], func(ref usageDetailRef) bool {
+		if n := s.window.index.sorted; n > 0 && slices.ContainsFunc(s.window.index.byTime[n:], func(ref usageDetailRef) bool {
 			return ref.ID <= high
 		}) {
 			t.Errorf("canceled merge left original rows outside the searchable prefix of %d", n)

@@ -62,7 +62,7 @@ func (s *RequestStatistics) AuthSummariesForQuery(query AuthUsageQuery) []AuthUs
 	}
 	s.flushPending()
 	s.mu.RLock()
-	if s.coversHistoryLocked(query.TimeRange) {
+	if s.window.timeline.coversHistoryLocked(query.TimeRange) {
 		out := s.authSummariesLocked(authSet)
 		s.mu.RUnlock()
 		sortAuthSummaries(out)
@@ -129,7 +129,7 @@ func (s *RequestStatistics) AuthModelSummariesForRange(authIndex string, r TimeR
 		s.lockAggregatesForRead(time.Now().UTC())
 	}
 	defer s.mu.RUnlock()
-	if !s.coversHistoryLocked(r) {
+	if !s.window.timeline.coversHistoryLocked(r) {
 		bucket := s.aggregateProjectedRangeLocked(r, authAggregateProjection(authIndex))
 		models := bucket.AuthModels[authIndex]
 		summary = authUsageSnapshotFromAggregate(authIndex, bucket.Auths[authIndex], models)
@@ -143,7 +143,7 @@ func (s *RequestStatistics) AuthModelSummariesForRange(authIndex string, r TimeR
 			})
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Model < out[j].Model })
-		return summary, out, len(out) > 0 || s.auths[authIndex] != nil || s.archive != nil && len(s.archive.byAuth[authIndex]) > 0
+		return summary, out, len(out) > 0 || s.window.auths[authIndex] != nil || s.archive != nil && len(s.archive.byAuth[authIndex]) > 0
 	}
 	stats := s.combineAuthLocked(authIndex)
 	if stats == nil {
@@ -202,7 +202,7 @@ func authUsageSnapshotFromAggregate(authIndex string, stats *aggregateStats, mod
 	}
 }
 
-func (s *RequestStatistics) updateAuthStats(model string, detail *RequestDetail, timing performanceTotals) {
+func (s *retainedWindow) updateAuthStats(model string, detail *RequestDetail, timing performanceTotals) {
 	auths := s.auths
 	if auths == nil {
 		return

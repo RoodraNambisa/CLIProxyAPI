@@ -86,7 +86,7 @@ func TestCostsLongContextFullHoursUseAggregates(t *testing.T) {
 	}
 	// Clamping to the first and last timestamps must not turn complete hours into detail scans.
 	s.mu.Lock()
-	s.detailIndex = nil
+	s.window.index.byTime = nil
 	s.mu.Unlock()
 	got := s.Costs(astraCostQuery(t))
 	if len(got.Series) != 2 {
@@ -448,7 +448,7 @@ func TestCostsLongContextCredentialRemoval(t *testing.T) {
 		got.ByModel[0].Cost != got.Total || got.Series[0].Cost != got.Total || got.Coverage.Estimated {
 		t.Fatalf("remaining cost = %d, want %d", got.Total.AmountMicros, long+short)
 	}
-	for _, b := range s.dayBuckets {
+	for _, b := range s.window.timeline.days {
 		if b.billing != nil {
 			t.Fatal("empty live tier retained after deletion")
 		}

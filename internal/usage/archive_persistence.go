@@ -21,7 +21,7 @@ func (s *RequestStatistics) retirePersistedRecord(api, model string, d RequestDe
 	d.normalizeMedia(model, "")
 	s.archive.add(normalizeUsageDimension(api), normalizeUsageDimension(model), d, now)
 	s.restoreArchiveBoundsLocked()
-	s.markChangedLocked()
+	s.history.changed()
 }
 
 func (s *RequestStatistics) mergePersistedArchive(r *archiveRow, now time.Time) {
@@ -30,7 +30,7 @@ func (s *RequestStatistics) mergePersistedArchive(r *archiveRow, now time.Time) 
 	}
 	s.archive.addRow(r, now)
 	s.restoreArchiveBoundsLocked()
-	s.markChangedLocked()
+	s.history.changed()
 }
 
 // The spool starts with time-ordered details. Aggregate records follow them,
@@ -172,16 +172,16 @@ func beginStatisticsCapture(s *RequestStatistics) (*statisticsCapture, error) {
 	if s.spooling != nil {
 		return nil, fmt.Errorf("usage: snapshot already in progress")
 	}
-	s.sortDetailIndexLocked()
-	s.spooling = &archiveCapture{high: s.nextDetailID}
-	s.disk.capturing = true
+	s.window.index.sortLocked()
+	s.spooling = &archiveCapture{high: s.window.index.nextID}
+	s.history.disk.capturing = true
 	return &statisticsCapture{
 		archiveCapture:   s.spooling,
 		source:           s,
 		archive:          s.archive.snapshot(),
-		version:          s.changeCount,
-		persistedVersion: s.persistedCount,
-		consumedPending:  s.consumedPending,
+		version:          s.history.version,
+		persistedVersion: s.history.saved,
+		consumedPending:  s.history.consumedPending,
 	}, nil
 }
 
@@ -199,8 +199,8 @@ func (c *statisticsCapture) end() bool {
 		return false
 	}
 	s.spooling = nil
-	valid := s.disk.capturing
-	s.disk.capturing = false
+	valid := s.history.disk.capturing
+	s.history.disk.capturing = false
 	return valid
 }
 

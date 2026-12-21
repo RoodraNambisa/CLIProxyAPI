@@ -40,7 +40,7 @@ func (p *searchTimeWindow) flush(ctx context.Context, page *[]usageQueryCandidat
 	}
 	if len(ids) > 1 {
 		key := func(id uint64) usageQueryCandidate {
-			d, l := p.stats.lookupDetailLocked(id)
+			d, l := p.stats.window.lookupDetailLocked(id)
 			if d == nil {
 				return usageQueryCandidate{id: id}
 			}

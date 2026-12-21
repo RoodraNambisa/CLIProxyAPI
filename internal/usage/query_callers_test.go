@@ -41,7 +41,7 @@ func TestCallerCountsContextRange(t *testing.T) {
 			} {
 				s.Record(t.Context(), r)
 			}
-			if !s.detailIndexDirty {
+			if !s.window.index.dirty {
 				t.Fatal("expected an unsorted history")
 			}
 			for _, q := range []struct {
@@ -59,7 +59,7 @@ func TestCallerCountsContextRange(t *testing.T) {
 					t.Fatalf("range %v: counts %v, extra %d, error %v", q.r, got, len(extra), err)
 				}
 			}
-			if !s.detailIndexDirty {
+			if !s.window.index.dirty {
 				t.Fatal("caller counts sorted the global detail index")
 			}
 		})
@@ -179,8 +179,8 @@ func TestCallerCountsContextNarrowWindowIncludesLateArrivals(t *testing.T) {
 			}
 		}
 		got, _, err := s.CallerCountsContext(t.Context(), r, 0)
-		if err != nil || !maps.Equal(got, want) || s.detailIndexDirty == sorted {
-			t.Fatalf("sorted=%t counts=%v dirty=%t err=%v", sorted, got, s.detailIndexDirty, err)
+		if err != nil || !maps.Equal(got, want) || s.window.index.dirty == sorted {
+			t.Fatalf("sorted=%t counts=%v dirty=%t err=%v", sorted, got, s.window.index.dirty, err)
 		}
 	}
 }

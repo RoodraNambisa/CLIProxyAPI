@@ -94,7 +94,7 @@ func savePendingStatistics(path, pendingPath string, stats *RequestStatistics, a
 	var age time.Duration
 	live, err := spoolRequestStatisticsWithCapture(pendingPath, stats, func() {
 		stats.mu.RLock()
-		consumed = stats.consumedPending
+		consumed = stats.history.consumedPending
 		limit, age = stats.memory.limit, stats.memory.age
 		stats.mu.RUnlock()
 		if afterCapture != nil {
@@ -127,7 +127,7 @@ func savePendingStatistics(path, pendingPath string, stats *RequestStatistics, a
 		if _, _, err = decodeStatisticsFile(ctx, previous, prior, time.Time{}, false, &index); err != nil {
 			return err
 		}
-		if prior.changeCount != 0 {
+		if prior.history.version != 0 {
 			base, err = spoolRequestStatistics(pendingPath, prior)
 			if err != nil {
 				return err

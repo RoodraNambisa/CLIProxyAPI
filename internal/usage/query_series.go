@@ -49,12 +49,12 @@ func (s *RequestStatistics) Series(query SeriesQuery) SeriesResult {
 	s.lockAggregatesForRead(time.Now().UTC())
 	timeRange := query.TimeRange
 	if timeRange.From.IsZero() {
-		timeRange.From = s.oldestAt
+		timeRange.From = s.window.timeline.oldestAt
 	}
-	if timeRange.To.IsZero() && !s.newestAt.IsZero() {
-		timeRange.To = s.newestAt.Add(time.Nanosecond)
+	if timeRange.To.IsZero() && !s.window.timeline.newestAt.IsZero() {
+		timeRange.To = s.window.timeline.newestAt.Add(time.Nanosecond)
 	}
-	timeRange = clampUsageRangeToBounds(timeRange, s.oldestAt, s.newestAt)
+	timeRange = clampUsageRangeToBounds(timeRange, s.window.timeline.oldestAt, s.window.timeline.newestAt)
 	if timeRange.From.IsZero() || timeRange.To.IsZero() || !timeRange.From.Before(timeRange.To) {
 		s.mu.RUnlock()
 		return result

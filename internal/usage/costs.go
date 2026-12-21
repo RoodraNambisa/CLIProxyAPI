@@ -154,7 +154,7 @@ func (s *RequestStatistics) Costs(query CostQuery) CostResult {
 	s.flushPending()
 
 	s.lockAggregatesForRead(result.AsOf)
-	timeRange := clampUsageRangeToBounds(query.TimeRange, s.oldestAt, s.newestAt)
+	timeRange := clampUsageRangeToBounds(query.TimeRange, s.window.timeline.oldestAt, s.window.timeline.newestAt)
 	if timeRange.IsZero() {
 		s.mu.RUnlock()
 		return result
@@ -163,7 +163,7 @@ func (s *RequestStatistics) Costs(query CostQuery) CostResult {
 	seriesRange, limited := limitUsageRangeBuckets(timeRange, step, maxUsageCostBuckets)
 	// The chart has a finite bucket budget; cumulative totals must not
 	// change when the first detail moves to the archive.
-	includeHistory := timeRange.From.Equal(s.oldestAt)
+	includeHistory := timeRange.From.Equal(s.window.timeline.oldestAt)
 	if !includeHistory {
 		timeRange = seriesRange
 	}
@@ -418,18 +418,18 @@ func (a *costRangeAggregate) merge(bucket *usageAggregateBucket) {
 func (s *RequestStatistics) aggregateCostRangeLocked(timeRange TimeRange, includeAPIs, resolveBilling bool) *costRangeAggregate {
 	result := newCostRangeAggregate(includeAPIs)
 	result.resolveBilling = resolveBilling
-	if s.coversHistoryLocked(timeRange) {
-		for _, bucket := range s.dayBuckets {
+	if s.window.timeline.coversHistoryLocked(timeRange) {
+		for _, bucket := range s.window.timeline.days {
 			result.merge(bucket)
 		}
 		return result
 	}
-	if s.oldestAt.IsZero() || s.newestAt.IsZero() {
+	if s.window.timeline.oldestAt.IsZero() || s.window.timeline.newestAt.IsZero() {
 		return result
 	}
 	now := time.Now().UTC()
-	buckets, step := s.bucketsForRangeLocked(timeRange, now)
-	timeRange = clampUsageRangeToBucketBounds(timeRange, s.oldestAt, s.newestAt, step)
+	buckets, step := s.window.timeline.bucketsForRangeLocked(timeRange, now)
+	timeRange = clampUsageRangeToBucketBounds(timeRange, s.window.timeline.oldestAt, s.window.timeline.newestAt, step)
 	if timeRange.From.IsZero() || timeRange.To.IsZero() || !timeRange.From.Before(timeRange.To) {
 		return result
 	}
@@ -437,17 +437,17 @@ func (s *RequestStatistics) aggregateCostRangeLocked(timeRange TimeRange, includ
 	to := timeRange.To.UTC()
 	// The bounds of stored data may fall inside a bucket. If the query
 	// covers that entire edge, its aggregate is already exact.
-	if !from.After(s.oldestAt) {
+	if !from.After(s.window.timeline.oldestAt) {
 		from = truncateAggregateTime(from, step)
 	}
-	if to.After(s.newestAt) {
+	if to.After(s.window.timeline.newestAt) {
 		to = ceilAggregateTime(to, step)
 	}
 	timeRange = TimeRange{From: from, To: to}
 	fullFrom := ceilAggregateTime(from, step)
 	fullTo := truncateAggregateTime(to, step)
 	if !fullFrom.Before(fullTo) {
-		s.addIndexedCostDetailsLocked(result, timeRange)
+		s.window.addIndexedCostDetailsLocked(result, timeRange)
 		return result
 	}
 	if from.Before(fullFrom) {
@@ -455,7 +455,7 @@ func (s *RequestStatistics) aggregateCostRangeLocked(timeRange TimeRange, includ
 		if to.Before(edgeTo) {
 			edgeTo = to
 		}
-		s.addIndexedCostDetailsLocked(result, TimeRange{From: from, To: edgeTo})
+		s.window.addIndexedCostDetailsLocked(result, TimeRange{From: from, To: edgeTo})
 	}
 	s.mergeCostBucketsLocked(result, buckets, fullFrom, fullTo, step)
 	if fullTo.Before(to) {
@@ -463,12 +463,12 @@ func (s *RequestStatistics) aggregateCostRangeLocked(timeRange TimeRange, includ
 		if edgeFrom.Before(from) {
 			edgeFrom = from
 		}
-		s.addIndexedCostDetailsLocked(result, TimeRange{From: edgeFrom, To: to})
+		s.window.addIndexedCostDetailsLocked(result, TimeRange{From: edgeFrom, To: to})
 	}
 	return result
 }
 
-func (s *RequestStatistics) addIndexedCostDetailsLocked(target *costRangeAggregate, timeRange TimeRange) {
+func (s *retainedWindow) addIndexedCostDetailsLocked(target *costRangeAggregate, timeRange TimeRange) {
 	s.forEachIndexedDetailLocked(timeRange, func(apiName, modelName string, detail RequestDetail) {
 		target.add(apiName, modelName, detail)
 	})

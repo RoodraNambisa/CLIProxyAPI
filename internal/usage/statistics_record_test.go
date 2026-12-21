@@ -71,7 +71,7 @@ func TestUsageRecordPathsAgree(t *testing.T) {
 				if gotCost := candidate.Costs(query); gotCost.Total != wantCost.Total || !reflect.DeepEqual(gotCost.Coverage, wantCost.Coverage) {
 					t.Errorf("%s: cost or coverage differs", phase)
 				}
-				if !reflect.DeepEqual(candidate.stringPool, live.stringPool) {
+				if !reflect.DeepEqual(candidate.window.index.strings, live.window.index.strings) {
 					t.Errorf("%s: interned strings or reference counts differ", phase)
 				}
 			}

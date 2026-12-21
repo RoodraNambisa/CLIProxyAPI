@@ -277,14 +277,14 @@ func (s *RequestStatistics) TokensForQuery(query TokenQuery) TokenResult {
 	s.lockAggregatesForRead(result.AsOf)
 	timeRange := query.TimeRange
 	if timeRange.From.IsZero() {
-		timeRange.From = s.oldestAt
+		timeRange.From = s.window.timeline.oldestAt
 	}
-	if timeRange.To.IsZero() && !s.newestAt.IsZero() {
-		timeRange.To = s.newestAt.Add(time.Nanosecond)
+	if timeRange.To.IsZero() && !s.window.timeline.newestAt.IsZero() {
+		timeRange.To = s.window.timeline.newestAt.Add(time.Nanosecond)
 	}
-	timeRange = clampUsageRangeToBounds(timeRange, s.oldestAt, s.newestAt)
+	timeRange = clampUsageRangeToBounds(timeRange, s.window.timeline.oldestAt, s.window.timeline.newestAt)
 	step := usageBucketDuration(query.Bucket)
-	lifetime := s.coversHistoryLocked(timeRange)
+	lifetime := s.window.timeline.coversHistoryLocked(timeRange)
 	timeRange, result.Truncated = limitUsageRangeBuckets(timeRange, step, MaxUsageAnalyticsBuckets)
 	result.From = usageTimePointer(timeRange.From)
 	result.To = usageTimePointer(timeRange.To)

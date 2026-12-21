@@ -5,25 +5,25 @@ import (
 	"time"
 )
 
-func (s *RequestStatistics) coversHistoryLocked(r TimeRange) bool {
+func (s *usageTimeline) coversHistoryLocked(r TimeRange) bool {
 	return r.IsZero() || !s.oldestAt.IsZero() && r.contains(s.oldestAt) && r.contains(s.newestAt)
 }
 
 func (s *RequestStatistics) aggregateRangeLocked(timeRange TimeRange) *usageAggregateBucket {
 	var result *usageAggregateBucket
-	if s.coversHistoryLocked(timeRange) {
-		result = s.allTimeAggregateLocked()
+	if s.window.timeline.coversHistoryLocked(timeRange) {
+		result = s.window.timeline.allTimeAggregateLocked()
 		s.archive.visit(timeRange, result.addArchive)
 		return result
 	}
 	result = newUsageAggregateBucket()
 	s.archive.visit(timeRange, result.addArchive)
-	if s.oldestAt.IsZero() || s.newestAt.IsZero() {
+	if s.window.timeline.oldestAt.IsZero() || s.window.timeline.newestAt.IsZero() {
 		return result
 	}
 	now := time.Now().UTC()
-	buckets, step := s.bucketsForRangeLocked(timeRange, now)
-	timeRange = clampUsageRangeToBucketBounds(timeRange, s.oldestAt, s.newestAt, step)
+	buckets, step := s.window.timeline.bucketsForRangeLocked(timeRange, now)
+	timeRange = clampUsageRangeToBucketBounds(timeRange, s.window.timeline.oldestAt, s.window.timeline.newestAt, step)
 	if timeRange.From.IsZero() || timeRange.To.IsZero() || !timeRange.From.Before(timeRange.To) {
 		return result
 	}
@@ -39,7 +39,7 @@ func (s *RequestStatistics) aggregateRangeLocked(timeRange TimeRange) *usageAggr
 		fullTo = truncateAggregateTime(to, step)
 	}
 	if !from.IsZero() && !to.IsZero() && !fullFrom.Before(fullTo) {
-		s.addIndexedDetailsLocked(result, timeRange, nil)
+		s.window.addIndexedDetailsLocked(result, timeRange, nil)
 		return result
 	}
 
@@ -48,7 +48,7 @@ func (s *RequestStatistics) aggregateRangeLocked(timeRange TimeRange) *usageAggr
 		if !to.IsZero() && to.Before(edgeTo) {
 			edgeTo = to
 		}
-		s.addIndexedDetailsLocked(result, TimeRange{From: from, To: edgeTo}, nil)
+		s.window.addIndexedDetailsLocked(result, TimeRange{From: from, To: edgeTo}, nil)
 	}
 	s.mergeAggregateBucketsLocked(result, buckets, fullFrom, fullTo, step)
 	if !to.IsZero() && fullTo.Before(to) {
@@ -56,7 +56,7 @@ func (s *RequestStatistics) aggregateRangeLocked(timeRange TimeRange) *usageAggr
 		if !from.IsZero() && edgeFrom.Before(from) {
 			edgeFrom = from
 		}
-		s.addIndexedDetailsLocked(result, TimeRange{From: edgeFrom, To: to}, nil)
+		s.window.addIndexedDetailsLocked(result, TimeRange{From: edgeFrom, To: to}, nil)
 	}
 	return result
 }
@@ -82,18 +82,18 @@ func (s *RequestStatistics) aggregateProjectedRangeLocked(timeRange TimeRange, p
 		}
 		result.partial = s.archive.visitAuth(timeRange, projection.authIndex, onPartial, func(k archiveSeries, v *archiveValue) { projection.archive(result, k, v) })
 	}
-	if s.coversHistoryLocked(timeRange) {
-		for _, bucket := range s.dayBuckets {
+	if s.window.timeline.coversHistoryLocked(timeRange) {
+		for _, bucket := range s.window.timeline.days {
 			projection.merge(result, bucket)
 		}
 		return result
 	}
-	if s.oldestAt.IsZero() || s.newestAt.IsZero() {
+	if s.window.timeline.oldestAt.IsZero() || s.window.timeline.newestAt.IsZero() {
 		return result
 	}
 	now := time.Now().UTC()
-	buckets, step := s.bucketsForRangeLocked(timeRange, now)
-	timeRange = clampUsageRangeToBucketBounds(timeRange, s.oldestAt, s.newestAt, step)
+	buckets, step := s.window.timeline.bucketsForRangeLocked(timeRange, now)
+	timeRange = clampUsageRangeToBucketBounds(timeRange, s.window.timeline.oldestAt, s.window.timeline.newestAt, step)
 	if timeRange.From.IsZero() || timeRange.To.IsZero() || !timeRange.From.Before(timeRange.To) {
 		return result
 	}
@@ -102,7 +102,7 @@ func (s *RequestStatistics) aggregateProjectedRangeLocked(timeRange TimeRange, p
 	fullFrom := ceilAggregateTime(from, step)
 	fullTo := truncateAggregateTime(to, step)
 	if !fullFrom.Before(fullTo) {
-		s.addIndexedDetailsProjectedLocked(result, timeRange, projection)
+		s.window.addIndexedDetailsProjectedLocked(result, timeRange, projection)
 		return result
 	}
 	if from.Before(fullFrom) {
@@ -110,7 +110,7 @@ func (s *RequestStatistics) aggregateProjectedRangeLocked(timeRange TimeRange, p
 		if to.Before(edgeTo) {
 			edgeTo = to
 		}
-		s.addIndexedDetailsProjectedLocked(result, TimeRange{From: from, To: edgeTo}, projection)
+		s.window.addIndexedDetailsProjectedLocked(result, TimeRange{From: from, To: edgeTo}, projection)
 	}
 	s.mergeAggregateBucketsProjectedLocked(result, buckets, fullFrom, fullTo, step, projection)
 	if fullTo.Before(to) {
@@ -118,7 +118,7 @@ func (s *RequestStatistics) aggregateProjectedRangeLocked(timeRange TimeRange, p
 		if edgeFrom.Before(from) {
 			edgeFrom = from
 		}
-		s.addIndexedDetailsProjectedLocked(result, TimeRange{From: edgeFrom, To: to}, projection)
+		s.window.addIndexedDetailsProjectedLocked(result, TimeRange{From: edgeFrom, To: to}, projection)
 	}
 	return result
 }
@@ -143,7 +143,7 @@ func (s *RequestStatistics) mergeAggregateBucketsProjectedLocked(result *usageAg
 	}
 }
 
-func (s *RequestStatistics) addIndexedDetailsProjectedLocked(target *usageAggregateBucket, timeRange TimeRange, projection usageAggregateProjection) {
+func (s *retainedWindow) addIndexedDetailsProjectedLocked(target *usageAggregateBucket, timeRange TimeRange, projection usageAggregateProjection) {
 	s.forEachIndexedDetailLocked(timeRange, func(apiName, modelName string, detail RequestDetail) {
 		projection.add(target, apiName, modelName, detail)
 	})
@@ -284,7 +284,7 @@ func clampUsageRangeToBucketBounds(timeRange TimeRange, oldest, newest time.Time
 	return result
 }
 
-func (s *RequestStatistics) bucketsForRangeLocked(timeRange TimeRange, now time.Time) (map[int64]*usageAggregateBucket, time.Duration) {
+func (s *usageTimeline) bucketsForRangeLocked(timeRange TimeRange, now time.Time) (map[int64]*usageAggregateBucket, time.Duration) {
 	actualFrom := timeRange.From
 	if actualFrom.IsZero() || actualFrom.Before(s.oldestAt) {
 		actualFrom = s.oldestAt
@@ -298,19 +298,19 @@ func (s *RequestStatistics) bucketsForRangeLocked(timeRange TimeRange, now time.
 		actualTo.After(s.dayOnlyFutureOldest) &&
 		!actualFrom.After(s.dayOnlyFutureNewest)
 	if actualTo.After(now.Add(usageFutureTolerance)) || intersectsDayOnlyFuture {
-		return s.dayBuckets, 24 * time.Hour
+		return s.days, 24 * time.Hour
 	}
 	from := timeRange.From.UTC()
 	if !from.IsZero() && !from.Before(now.Add(-usageMinuteRetention).Truncate(time.Minute)) {
-		return s.minuteBuckets, time.Minute
+		return s.minutes, time.Minute
 	}
 	if !from.IsZero() && !from.Before(now.Add(-usageHourRetention).Truncate(time.Hour)) {
-		return s.hourBuckets, time.Hour
+		return s.hours, time.Hour
 	}
-	return s.dayBuckets, 24 * time.Hour
+	return s.days, 24 * time.Hour
 }
 
-func (s *RequestStatistics) addIndexedDetailsLocked(target *usageAggregateBucket, timeRange TimeRange, include func(string, string, RequestDetail) bool) {
+func (s *retainedWindow) addIndexedDetailsLocked(target *usageAggregateBucket, timeRange TimeRange, include func(string, string, RequestDetail) bool) {
 	s.forEachIndexedDetailLocked(timeRange, func(apiName, modelName string, detail RequestDetail) {
 		if include == nil || include(apiName, modelName, detail) {
 			target.add(apiName, modelName, detail)
@@ -318,9 +318,9 @@ func (s *RequestStatistics) addIndexedDetailsLocked(target *usageAggregateBucket
 	})
 }
 
-func (s *RequestStatistics) allTimeAggregateLocked() *usageAggregateBucket {
+func (s *usageTimeline) allTimeAggregateLocked() *usageAggregateBucket {
 	result := newUsageAggregateBucket()
-	for _, bucket := range s.dayBuckets {
+	for _, bucket := range s.days {
 		result.merge(bucket)
 	}
 	return result

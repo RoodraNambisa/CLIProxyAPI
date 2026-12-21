@@ -19,33 +19,33 @@ type internEntry struct {
 	refs  uint64
 }
 
-func (s *RequestStatistics) internStringLocked(v string) string {
+func (s *detailLookup) internStringLocked(v string) string {
 	if v == "" || len(v) > maxInternStringBytes {
 		return v
 	}
-	entry, ok := s.stringPool[v]
+	entry, ok := s.strings[v]
 	if !ok {
-		if len(s.stringPool) >= maxInternStrings {
+		if len(s.strings) >= maxInternStrings {
 			return v
 		}
 		entry.value = strings.Clone(v)
 	}
 	entry.refs++
-	s.stringPool[entry.value] = entry
+	s.strings[entry.value] = entry
 	return entry.value
 }
 
-func (s *RequestStatistics) releaseStringsLocked(api, model string, d *RequestDetail) {
+func (s *detailLookup) releaseStringsLocked(api, model string, d *RequestDetail) {
 	for _, v := range [...]string{api, model, d.Source, d.ClientIP, d.RequestMethod, d.RequestPath, d.AuthIndex, d.RequestServiceTier, d.ServiceTierSource, d.EffectiveServiceTier, d.ResponseModel, d.ResponseServiceTier} {
 		if v == "" || len(v) > maxInternStringBytes {
 			continue
 		}
-		if entry, ok := s.stringPool[v]; ok {
+		if entry, ok := s.strings[v]; ok {
 			entry.refs--
 			if entry.refs == 0 {
-				delete(s.stringPool, v)
+				delete(s.strings, v)
 			} else {
-				s.stringPool[entry.value] = entry
+				s.strings[entry.value] = entry
 			}
 		}
 	}
@@ -71,47 +71,47 @@ func requestIDBucket(id string) uint16 {
 	return uint16(maphash.String(requestIDSeed, id))
 }
 
-func (s *RequestStatistics) indexLocationLocked(api, model string, offset int, id uint64) {
+func (s *retainedWindow) indexLocationLocked(api, model string, offset int, id uint64) {
 	d := &s.apis[api].Models[model].Details[offset]
 	loc := usageDetailLocation{API: api, Model: model, Offset: uint32(offset)}
 	if key := strings.TrimSpace(d.AuthIndex); key != "" {
-		loc.positions[authSlot] = uint32(len(s.authDetailIDs[key]))
-		s.authDetailIDs[key] = append(s.authDetailIDs[key], id)
+		loc.positions[authSlot] = uint32(len(s.index.byAuth[key]))
+		s.index.byAuth[key] = append(s.index.byAuth[key], id)
 	}
 	if d.RequestID != "" {
-		if s.requestDetailIDs == nil {
-			s.requestDetailIDs = make(map[uint16][]uint64)
+		if s.index.byRequest == nil {
+			s.index.byRequest = make(map[uint16][]uint64)
 		}
 		key := requestIDBucket(d.RequestID)
-		ids := s.requestDetailIDs[key]
+		ids := s.index.byRequest[key]
 		loc.positions[requestSlot] = uint32(len(ids))
-		s.requestDetailIDs[key] = append(ids, id)
+		s.index.byRequest[key] = append(ids, id)
 	}
-	for i, b := range s.timeBucketsLocked(d.Timestamp) {
+	for i, b := range s.timeline.bucketsAtLocked(d.Timestamp) {
 		if b != nil && len(b.detailIDs) > 0 && b.detailIDs[len(b.detailIDs)-1] == id {
 			loc.positions[minuteSlot+i] = uint32(len(b.detailIDs) - 1)
 		}
 	}
-	s.detailLocations[id] = loc
+	s.index.locations[id] = loc
 }
 
-func (s *RequestStatistics) timeBucketsLocked(at time.Time) [3]*usageAggregateBucket {
+func (s *usageTimeline) bucketsAtLocked(at time.Time) [3]*usageAggregateBucket {
 	return [3]*usageAggregateBucket{
-		s.minuteBuckets[truncateAggregateTime(at, time.Minute).Unix()],
-		s.hourBuckets[truncateAggregateTime(at, time.Hour).Unix()],
-		s.dayBuckets[truncateAggregateTime(at, 24*time.Hour).Unix()],
+		s.minutes[truncateAggregateTime(at, time.Minute).Unix()],
+		s.hours[truncateAggregateTime(at, time.Hour).Unix()],
+		s.days[truncateAggregateTime(at, 24*time.Hour).Unix()],
 	}
 }
 
-func (s *RequestStatistics) unlinkTimeIDsLocked(d *RequestDetail, loc usageDetailLocation) {
-	for i, b := range s.timeBucketsLocked(d.Timestamp) {
+func (s *retainedWindow) unlinkTimeIDsLocked(d *RequestDetail, loc usageDetailLocation) {
+	for i, b := range s.timeline.bucketsAtLocked(d.Timestamp) {
 		if b != nil {
-			b.detailIDs = s.unlinkIDLocked(b.detailIDs, loc, minuteSlot+i, d.internalID)
+			b.detailIDs = s.index.unlinkIDLocked(b.detailIDs, loc, minuteSlot+i, d.internalID)
 		}
 	}
 }
 
-func (s *RequestStatistics) unlinkIDLocked(ids []uint64, loc usageDetailLocation, slot int, id uint64) []uint64 {
+func (s *detailLookup) unlinkIDLocked(ids []uint64, loc usageDetailLocation, slot int, id uint64) []uint64 {
 	pos := int(loc.positions[slot])
 	if pos >= len(ids) || ids[pos] != id {
 		return ids
@@ -120,9 +120,9 @@ func (s *RequestStatistics) unlinkIDLocked(ids []uint64, loc usageDetailLocation
 	if pos != last {
 		other := ids[last]
 		ids[pos] = other
-		moved := s.detailLocations[other]
+		moved := s.locations[other]
 		moved.positions[slot] = uint32(pos)
-		s.detailLocations[other] = moved
+		s.locations[other] = moved
 	}
 	return shrinkHistorySlice(ids[:last])
 }
@@ -137,8 +137,8 @@ func shrinkHistorySlice[T any](v []T) []T {
 	return v
 }
 
-func (s *RequestStatistics) invalidateFailuresLocked() {
-	c := &s.failureQueries
+func (s *usageQueries) invalidateFailuresLocked() {
+	c := &s.failures
 	c.mu.Lock()
 	c.entries = nil
 	c.order = nil

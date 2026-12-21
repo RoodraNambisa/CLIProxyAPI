@@ -24,12 +24,12 @@ func (s *RequestStatistics) SourceFacets(r TimeRange, query string, limit int) (
 // A source is one exact filter value across all credentials. When any
 // credential withheld that value, exposing it under a sibling would reveal
 // the same string. Day buckets retain these associations with the details.
-func (s *RequestStatistics) withheldSourcesLocked(ctx context.Context, indexes map[string]struct{}) (map[string]bool, error) {
+func (s *usageTimeline) withheldSourcesLocked(ctx context.Context, indexes map[string]struct{}) (map[string]bool, error) {
 	if len(indexes) == 0 {
 		return nil, nil
 	}
 	blocked := make(map[string]bool)
-	for _, bucket := range s.dayBuckets {
+	for _, bucket := range s.days {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -72,11 +72,11 @@ func (s *RequestStatistics) VisibleSourceFacets(ctx context.Context, r TimeRange
 	}
 	s.lockAggregatesForRead(time.Now().UTC())
 	defer s.mu.RUnlock()
-	blocked, err := s.withheldSourcesLocked(ctx, policy.Withheld)
+	blocked, err := s.window.timeline.withheldSourcesLocked(ctx, policy.Withheld)
 	if err != nil {
 		return nil, 0, err
 	}
-	sources := s.sources
+	sources := s.window.sources
 	if !r.IsZero() {
 		sources = s.aggregateProjectedRangeLocked(r, sourceAggregateProjection()).Sources
 	}

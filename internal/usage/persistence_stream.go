@@ -152,11 +152,11 @@ func persistenceRecordBatchAfter(stats *RequestStatistics, cursor statisticsPers
 	}
 	stats.mu.Lock()
 	defer stats.mu.Unlock()
-	stats.sortDetailIndexLocked()
+	stats.window.index.sortLocked()
 	start := 0
 	if cursor.valid {
-		start = sort.Search(len(stats.detailIndex), func(index int) bool {
-			ref := stats.detailIndex[index]
+		start = sort.Search(len(stats.window.index.byTime), func(index int) bool {
+			ref := stats.window.index.byTime[index]
 			if !ref.Timestamp.Equal(cursor.timestamp) {
 				return ref.Timestamp.After(cursor.timestamp)
 			}
@@ -166,17 +166,17 @@ func persistenceRecordBatchAfter(stats *RequestStatistics, cursor statisticsPers
 	records := make([]persistedUsageRecord, 0, batchSize)
 	nextCursor := cursor
 	index := start
-	for ; index < len(stats.detailIndex); index++ {
-		ref := stats.detailIndex[index]
+	for ; index < len(stats.window.index.byTime); index++ {
+		ref := stats.window.index.byTime[index]
 		nextCursor = statisticsPersistenceCursor{timestamp: ref.Timestamp, id: ref.ID, valid: true}
 		if ref.ID > highWaterID {
 			continue
 		}
-		location, ok := stats.detailLocations[ref.ID]
+		location, ok := stats.window.index.locations[ref.ID]
 		if !ok {
 			continue
 		}
-		apiValue := stats.apis[location.API]
+		apiValue := stats.window.apis[location.API]
 		if apiValue == nil {
 			continue
 		}
@@ -201,7 +201,7 @@ func persistenceRecordBatchAfter(stats *RequestStatistics, cursor statisticsPers
 	if stats.spooling != nil && stats.spooling.high == highWaterID {
 		stats.spooling.cursor = nextCursor
 	}
-	return records, nextCursor, index >= len(stats.detailIndex)
+	return records, nextCursor, index >= len(stats.window.index.byTime)
 }
 
 func installStatisticsStream(path string, spool *statisticsRecordSpool, trim statisticsStreamTrim) error {

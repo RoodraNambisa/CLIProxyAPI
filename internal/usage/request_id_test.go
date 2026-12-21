@@ -28,23 +28,23 @@ func checkRequestIDIndex(t *testing.T, s *RequestStatistics) {
 	t.Helper()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for bucket, ids := range s.requestDetailIDs {
+	for bucket, ids := range s.window.index.byRequest {
 		if len(ids) == 0 {
 			t.Fatal("empty request bucket retained")
 		}
 		for pos, id := range ids {
-			d, loc := s.lookupDetailLocked(id)
+			d, loc := s.window.lookupDetailLocked(id)
 			if d == nil || d.RequestID == "" || requestIDBucket(d.RequestID) != bucket || int(loc.positions[requestSlot]) != pos {
 				t.Fatalf("stale request index entry for row %d", id)
 			}
 		}
 	}
-	for id, loc := range s.detailLocations {
-		d, _ := s.lookupDetailLocked(id)
+	for id, loc := range s.window.index.locations {
+		d, _ := s.window.lookupDetailLocked(id)
 		if d.RequestID == "" {
 			continue
 		}
-		ids := s.requestDetailIDs[requestIDBucket(d.RequestID)]
+		ids := s.window.index.byRequest[requestIDBucket(d.RequestID)]
 		pos := int(loc.positions[requestSlot])
 		if pos >= len(ids) || ids[pos] != id {
 			t.Fatalf("missing request index entry for row %d", id)
@@ -58,7 +58,7 @@ func TestUsageRequestIDCollisionAndRetention(t *testing.T) {
 	s.SetMemoryRetention(128, 1)
 	base := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
 	// A live slice position is independent of a long-running store's row ID.
-	s.nextDetailID = 1 << 32
+	s.window.index.nextID = 1 << 32
 	for i := range 256 {
 		d := RequestDetail{
 			RequestID: []string{a, b, a, ""}[i%4],
@@ -88,7 +88,7 @@ func TestUsageRequestIDCollisionAndRetention(t *testing.T) {
 	}
 	check()
 	s.mu.Lock()
-	s.sortDetailIndexLocked()
+	s.window.index.sortLocked()
 	s.mu.Unlock()
 	check()
 	if s.Details(DetailQuery{RequestID: a}).Total != 64 || s.Details(DetailQuery{RequestID: b}).Total != 32 || s.Meta().TotalTokens != 256 {
@@ -104,7 +104,7 @@ func TestUsageRequestIDCollisionAndRetention(t *testing.T) {
 	totals := s.Meta()
 	s.sweepMemory(base.Add(25 * time.Hour))
 	check()
-	if len(s.requestDetailIDs) != 0 || s.DetailCount() != 0 || s.Meta().TotalTokens != totals.TotalTokens || s.Meta().TotalRequests != totals.TotalRequests {
+	if len(s.window.index.byRequest) != 0 || s.DetailCount() != 0 || s.Meta().TotalTokens != totals.TotalTokens || s.Meta().TotalRequests != totals.TotalRequests {
 		t.Fatal("expiration kept request references or changed lifetime totals")
 	}
 }
@@ -144,7 +144,7 @@ func TestUsageRequestIDRebuildRestoreAndClear(t *testing.T) {
 	}
 	check()
 	live.mu.Lock()
-	live.rebuildDetailIndexLocked()
+	live.window.rebuildDetailIndexLocked()
 	live.mu.Unlock()
 	check()
 	live.Clear()
@@ -163,7 +163,7 @@ func TestUsageRequestIDLookupSkipsHistorySortAndCancels(t *testing.T) {
 	}
 	addWindowSample(s, now.Add(-time.Second), "target", false)
 	q := DetailQuery{RequestID: "target", Limit: 1}
-	if p := s.Details(q); p.Total != 1 || len(p.Items) != 1 || !s.detailIndexDirty {
+	if p := s.Details(q); p.Total != 1 || len(p.Items) != 1 || !s.window.index.dirty {
 		t.Fatal("exact lookup missed a late insertion or sorted the entire history")
 	}
 	ctx := &cancelQueryAfterChecks{Context: t.Context()}
@@ -209,7 +209,7 @@ func BenchmarkUsageRequestID(b *testing.B) {
 	for _, n := range []int{100_000, 1_000_000} {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
 			s := NewRequestStatistics()
-			s.apis["fixture"] = &apiStats{Models: map[string]*modelStats{"model": {Details: make([]RequestDetail, 0, n)}}}
+			s.window.apis["fixture"] = &apiStats{Models: map[string]*modelStats{"model": {Details: make([]RequestDetail, 0, n)}}}
 			now := time.Now().UTC()
 			base := now.Add(-time.Hour)
 			id := func(i int) string { return fmt.Sprintf("12345678-1234-4abc-9988-%012x", i) }
@@ -246,7 +246,7 @@ func BenchmarkUsageRequestID(b *testing.B) {
 					q := DetailQuery{RequestID: hit[i%len(hit)]}
 					count := 0
 					s.mu.RLock()
-					err := s.visitFilteredDetailsLocked(b.Context(), &q, s.nextDetailID, func(d *RequestDetail, _, _ string) bool {
+					err := s.window.visitFilteredDetailsLocked(b.Context(), &q, s.window.index.nextID, func(d *RequestDetail, _, _ string) bool {
 						if detailMatchesQuery(d, &q) {
 							count++
 						}

@@ -265,23 +265,23 @@ func TestRecordSaturatesTopLevelAndLegacyCounters(t *testing.T) {
 	dayKey := timestamp.Format("2006-01-02")
 	hourKey := timestamp.Hour()
 	legacyKey := legacyHourKey{StartUnix: timestamp.Truncate(time.Hour).Unix(), Day: dayKey, Hour: hourKey}
-	stats.totalRequests = math.MaxInt64
-	stats.successCount = math.MaxInt64
-	stats.totalTokens = math.MaxInt64 - 1
-	stats.requestsByDay[dayKey] = math.MaxInt64
-	stats.requestsByHour[hourKey] = math.MaxInt64
-	stats.tokensByDay[dayKey] = math.MaxInt64 - 1
-	stats.tokensByHour[hourKey] = math.MaxInt64 - 1
-	stats.legacyHourBuckets[legacyKey] = &legacyHourStats{Requests: math.MaxInt64, Tokens: math.MaxInt64 - 1}
+	stats.window.totalRequests = math.MaxInt64
+	stats.window.successCount = math.MaxInt64
+	stats.window.totalTokens = math.MaxInt64 - 1
+	stats.window.timeline.requestsByDay[dayKey] = math.MaxInt64
+	stats.window.timeline.requestsByHour[hourKey] = math.MaxInt64
+	stats.window.timeline.tokensByDay[dayKey] = math.MaxInt64 - 1
+	stats.window.timeline.tokensByHour[hourKey] = math.MaxInt64 - 1
+	stats.window.timeline.legacyHours[legacyKey] = &legacyHourStats{Requests: math.MaxInt64, Tokens: math.MaxInt64 - 1}
 
 	recordCostTestUsage(stats, timestamp, "api-a", "model-a", false, TokenStats{InputTokens: 10, TotalTokens: 10})
-	if stats.totalRequests != math.MaxInt64 || stats.successCount != math.MaxInt64 || stats.totalTokens != math.MaxInt64 {
-		t.Fatalf("top-level counters requests=%d success=%d tokens=%d", stats.totalRequests, stats.successCount, stats.totalTokens)
+	if stats.window.totalRequests != math.MaxInt64 || stats.window.successCount != math.MaxInt64 || stats.window.totalTokens != math.MaxInt64 {
+		t.Fatalf("top-level counters requests=%d success=%d tokens=%d", stats.window.totalRequests, stats.window.successCount, stats.window.totalTokens)
 	}
-	if stats.requestsByDay[dayKey] != math.MaxInt64 || stats.requestsByHour[hourKey] != math.MaxInt64 || stats.tokensByDay[dayKey] != math.MaxInt64 || stats.tokensByHour[hourKey] != math.MaxInt64 {
-		t.Fatalf("time counters requests=%v/%v tokens=%v/%v", stats.requestsByDay, stats.requestsByHour, stats.tokensByDay, stats.tokensByHour)
+	if stats.window.timeline.requestsByDay[dayKey] != math.MaxInt64 || stats.window.timeline.requestsByHour[hourKey] != math.MaxInt64 || stats.window.timeline.tokensByDay[dayKey] != math.MaxInt64 || stats.window.timeline.tokensByHour[hourKey] != math.MaxInt64 {
+		t.Fatalf("time counters requests=%v/%v tokens=%v/%v", stats.window.timeline.requestsByDay, stats.window.timeline.requestsByHour, stats.window.timeline.tokensByDay, stats.window.timeline.tokensByHour)
 	}
-	if bucket := stats.legacyHourBuckets[legacyKey]; bucket.Requests != math.MaxInt64 || bucket.Tokens != math.MaxInt64 {
+	if bucket := stats.window.timeline.legacyHours[legacyKey]; bucket.Requests != math.MaxInt64 || bucket.Tokens != math.MaxInt64 {
 		t.Fatalf("legacy bucket = %+v", bucket)
 	}
 }

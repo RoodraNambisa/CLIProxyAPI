@@ -57,8 +57,8 @@ func TestDiskWindowAfterSizeTrim(t *testing.T) {
 	if err != nil || !first.Saved || first.Pruned == 0 || first.DetailCount == 0 {
 		t.Fatalf("initial trim=%+v error=%v", first, err)
 	}
-	if want := at.Add(time.Duration(first.Pruned) * time.Minute); !s.disk.first.Equal(want) {
-		t.Fatalf("first retained=%v want=%v", s.disk.first, want)
+	if want := at.Add(time.Duration(first.Pruned) * time.Minute); !s.history.disk.first.Equal(want) {
+		t.Fatalf("first retained=%v want=%v", s.history.disk.first, want)
 	}
 	if got, errSave := PersistRequestStatisticsWithPolicy(path, s, policy); errSave != nil || got.Saved {
 		t.Fatalf("repeated byte trim=%+v error=%v", got, errSave)

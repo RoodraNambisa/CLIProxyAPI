@@ -18,61 +18,32 @@ type RequestStatistics struct {
 	archive  *usageArchive
 	spooling *archiveCapture
 
-	totalRequests  int64
-	successCount   int64
-	failureCount   int64
-	totalTokens    int64
-	tokens         TokenStats
-	changeCount    uint64
-	persistedCount uint64
-	// historyGeneration advances on destructive history mutations so a
-	// background restore cannot resurrect data cleared or pruned after it began.
-	historyGeneration uint64
-	consumedPending   string
-	disk              diskWindowState
-	restoreRemovals   map[string]struct{}
+	window  retainedWindow
+	history historyState
+	queries usageQueries
+}
 
-	apis map[string]*apiStats
+// These counters and receipts belong to the store, not a set of rows.
+// Advancing generation prevents a late restore from undoing destructive
+// history changes made since loading began.
+type historyState struct {
+	version, saved  uint64
+	generation      uint64
+	consumedPending string
+	disk            diskWindowState
+	restoreRemovals map[string]struct{}
+}
 
-	auths   map[string]*authStats
-	models  map[string]*aggregateStats
-	sources map[string]*aggregateStats
+// Pages are scoped to a particular store and view of its data. Never move a
+// page generation or the cache mutex between stores.
+type usageQueries struct {
+	generation uint64
+	failures   failureQueryCache
+}
 
-	oldestAt            time.Time
-	newestAt            time.Time
-	dayOnlyFutureOldest time.Time
-	dayOnlyFutureNewest time.Time
-
-	requestsByDay   map[string]int64
-	requestsByHour  map[int]int64
-	tokensByDay     map[string]int64
-	tokensByHour    map[int]int64
-	tokenRowsByDay  map[string]int64
-	tokenRowsByHour map[int]int64
-
-	minuteBuckets     map[int64]*usageAggregateBucket
-	hourBuckets       map[int64]*usageAggregateBucket
-	dayBuckets        map[int64]*usageAggregateBucket
-	detailIndex       []usageDetailRef
-	detailIndexDirty  bool
-	detailIndexSorted int
-	// Sparse companion to detailIndex for the management UI's default
-	// delivery view. No extra storage for ordinary requests.
-	imageAttempts         []usageDetailRef
-	imageAttemptsSorted   int
-	queryGeneration       uint64
-	failureQueries        failureQueryCache
-	detailLocations       map[uint64]usageDetailLocation
-	detailIndexTombstones int
-	nextDetailID          uint64
-	authDetailIDs         map[string][]uint64
-	requestDetailIDs      map[uint16][]uint64
-	stringPool            map[string]internEntry
-	lastPrunedMinute      int64
-	legacyHourBuckets     map[legacyHourKey]*legacyHourStats
-	// The sparse attempt index already excludes deleted attempts from
-	// delivery counts. Keep the other deletion times only until compaction.
-	removedDeliveries []time.Time
+func (q *usageQueries) resetLocked() {
+	q.generation++
+	q.invalidateFailuresLocked()
 }
 
 type legacyHourKey struct {
@@ -220,25 +191,9 @@ func NewRequestStatistics() *RequestStatistics {
 func newRequestStatistics(async bool) *RequestStatistics {
 	statistics := &RequestStatistics{
 		memory: defaultMemoryRetention(),
-		// Page boundaries belong to this store, including across process restarts.
-		queryGeneration:   rand.Uint64(),
-		apis:              make(map[string]*apiStats),
-		auths:             make(map[string]*authStats),
-		models:            make(map[string]*aggregateStats),
-		sources:           make(map[string]*aggregateStats),
-		requestsByDay:     make(map[string]int64),
-		requestsByHour:    make(map[int]int64),
-		tokensByDay:       make(map[string]int64),
-		tokensByHour:      make(map[int]int64),
-		tokenRowsByDay:    make(map[string]int64),
-		tokenRowsByHour:   make(map[int]int64),
-		minuteBuckets:     make(map[int64]*usageAggregateBucket),
-		hourBuckets:       make(map[int64]*usageAggregateBucket),
-		dayBuckets:        make(map[int64]*usageAggregateBucket),
-		legacyHourBuckets: make(map[legacyHourKey]*legacyHourStats),
-		authDetailIDs:     make(map[string][]uint64),
-		detailLocations:   make(map[uint64]usageDetailLocation),
-		stringPool:        make(map[string]internEntry),
+		window: newRetainedWindow(nil),
+		// Page boundaries belong to this store, including across restarts.
+		queries: usageQueries{generation: rand.Uint64()},
 	}
 	if async {
 		statistics.batch = newUsageBatcher(statistics)
@@ -246,6 +201,6 @@ func newRequestStatistics(async bool) *RequestStatistics {
 	return statistics
 }
 
-func (s *RequestStatistics) markChangedLocked() {
-	s.changeCount++
+func (s *historyState) changed() {
+	s.version++
 }

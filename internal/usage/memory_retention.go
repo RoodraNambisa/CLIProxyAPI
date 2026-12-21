@@ -14,7 +14,6 @@ const memoryResizeChunk = 512
 type memoryRetention struct {
 	offsetVersion uint64
 	resizing      bool
-	tailMin       usageDetailRef
 	limit         int
 	age           time.Duration
 	nextExpiry    time.Time
@@ -26,9 +25,16 @@ func defaultMemoryRetention() memoryRetention {
 }
 
 func (m *memoryRetention) resetWindow() {
-	m.tailMin = usageDetailRef{}
 	m.peak = 0
 	m.nextExpiry = time.Time{}
+}
+
+func (m *memoryRetention) observeLocked(at time.Time) {
+	if m.age > 0 && !m.nextExpiry.IsZero() {
+		if expiry := at.Add(m.age); expiry.Before(m.nextExpiry) {
+			m.nextExpiry = expiry
+		}
+	}
 }
 
 // SetMemoryRetention applies a new window immediately, independently of disk
@@ -68,7 +74,7 @@ func (s *RequestStatistics) SetMemoryRetention(maxDetails, retentionDays int) in
 func (s *RequestStatistics) sweepMemory(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.pruneTimeBucketsLocked(now)
+	s.window.timeline.pruneLocked(now)
 	s.retainDetailsLocked(now)
 	if s.archive != nil {
 		cells := s.archive.cells
@@ -76,14 +82,14 @@ func (s *RequestStatistics) sweepMemory(now time.Time) {
 		// Coalescing old hours can change a ranged query even when no new
 		// request was recorded. Invalidate versioned credential pages.
 		if s.archive.cells != cells {
-			s.markChangedLocked()
+			s.history.changed()
 		}
 	}
 }
 
 func (s *RequestStatistics) retainDetailsLocked(now time.Time) int {
 	m := &s.memory
-	count := len(s.detailLocations)
+	count := len(s.window.index.locations)
 	m.peak = max(m.peak, count)
 	if m.limit <= 0 {
 		m.limit = config.DefaultUsageMemoryMaxDetails
@@ -103,105 +109,128 @@ func (s *RequestStatistics) retainDetailsLocked(now time.Time) int {
 }
 
 func (s *RequestStatistics) trimWindowLocked(now time.Time, limit int, cutoff time.Time, budget int) int {
-	count := len(s.detailLocations)
-	m := &s.memory
+	idx := &s.window.index
+	count := len(idx.locations)
+	idx.prepareEvictionLocked(max(count-limit, 0), cutoff)
+	n := 0
+	for n < idx.sorted && n < budget {
+		ref := idx.byTime[n]
+		if len(idx.locations) <= limit && (cutoff.IsZero() || !ref.Timestamp.Before(cutoff)) {
+			break
+		}
+		if d, loc := s.window.lookupDetailLocked(ref.ID); d != nil {
+			s.retireRowLocked(loc, d, now)
+		}
+		n++
+	}
+	if n > 0 {
+		s.memory.offsetVersion++
+		if idx.removePrefixLocked(n) {
+			s.queries.generation++
+		}
+		s.queries.invalidateFailuresLocked()
+		s.history.changed()
+		if !s.memory.resizing {
+			s.maybeReleaseHistoryCapacityLocked()
+		}
+	}
+	s.memory.scheduleExpiryLocked(idx)
+	return count - len(idx.locations)
+}
+
+func (idx *detailLookup) prepareEvictionLocked(need int, cutoff time.Time) {
 	// Deletions by credential leave sparse tombstones. Resolve them once before
 	// switching back to prefix eviction so page counts remain exact.
-	if s.detailIndexTombstones > 0 {
-		s.detailIndex = s.compactRefsLocked(s.detailIndex)
-		s.imageAttempts = s.compactRefsLocked(s.imageAttempts)
-		s.detailIndexTombstones = 0
-		s.removedDeliveries = nil
-		if s.detailIndexDirty {
-			s.detailIndexSorted = 0
-			s.imageAttemptsSorted = 0
+	if idx.tombstones > 0 {
+		idx.byTime = idx.compactRefsLocked(idx.byTime)
+		idx.attempts = idx.compactRefsLocked(idx.attempts)
+		idx.tombstones = 0
+		idx.removedDeliveries = nil
+		if idx.dirty {
+			idx.sorted = 0
+			idx.attemptsSorted = 0
 		} else {
-			s.detailIndexSorted = len(s.detailIndex)
-			s.imageAttemptsSorted = len(s.imageAttempts)
+			idx.sorted = len(idx.byTime)
+			idx.attemptsSorted = len(idx.attempts)
 		}
 	}
 	// A completion that arrived out of order normally overlaps only the
 	// newest few seconds. Retire the sorted prefix without merging that tail
 	// on every write. Query readers still get a fully ordered index.
-	if s.detailIndexDirty {
-		need := max(count-limit, 0)
-		if m.tailMin.ID == 0 || need >= s.detailIndexSorted ||
-			(need > 0 && detailRefCompare(s.detailIndex[need-1], m.tailMin) > 0) ||
-			(!cutoff.IsZero() && m.tailMin.Timestamp.Before(cutoff)) {
-			s.sortDetailIndexLocked()
-		}
+	if idx.dirty && (idx.tailMin.ID == 0 || need >= idx.sorted ||
+		(need > 0 && detailRefCompare(idx.byTime[need-1], idx.tailMin) > 0) ||
+		(!cutoff.IsZero() && idx.tailMin.Timestamp.Before(cutoff))) {
+		idx.sortLocked()
 	}
-	n := 0
-	for n < s.detailIndexSorted && n < budget {
-		ref := s.detailIndex[n]
-		if len(s.detailLocations) <= limit && (cutoff.IsZero() || !ref.Timestamp.Before(cutoff)) {
-			break
-		}
-		if d, loc := s.lookupDetailLocked(ref.ID); d != nil {
-			s.retireRowLocked(loc, *d, now)
-		}
-		n++
+}
+
+func (idx *detailLookup) removePrefixLocked(n int) bool {
+	last := idx.byTime[n-1]
+	// Sorting ties in a page also considers API, model, and credential. A
+	// split timestamp group may change offsets even in newest-first order.
+	split := n < len(idx.byTime) && (idx.byTime[n].Timestamp.Equal(last.Timestamp) ||
+		(idx.dirty && idx.tailMin.Timestamp.Equal(last.Timestamp)))
+	clear(idx.byTime[:n])
+	idx.byTime = shrinkHistorySlice(idx.byTime[n:])
+	idx.sorted -= n
+	removedAttempts := 0
+	for removedAttempts < idx.attemptsSorted && detailRefCompare(idx.attempts[removedAttempts], last) <= 0 {
+		removedAttempts++
 	}
-	if n > 0 {
-		last := s.detailIndex[n-1]
-		m.offsetVersion++
-		// Sorting ties in a page also considers API, model, and credential. A
-		// split timestamp group may change offsets even in newest-first order.
-		if n < len(s.detailIndex) && (s.detailIndex[n].Timestamp.Equal(last.Timestamp) ||
-			(s.detailIndexDirty && m.tailMin.Timestamp.Equal(last.Timestamp))) {
-			s.queryGeneration++
-		}
-		clear(s.detailIndex[:n])
-		s.detailIndex = shrinkHistorySlice(s.detailIndex[n:])
-		s.detailIndexSorted -= n
-		removedAttempts := 0
-		for removedAttempts < s.imageAttemptsSorted && detailRefCompare(s.imageAttempts[removedAttempts], last) <= 0 {
-			removedAttempts++
-		}
-		clear(s.imageAttempts[:removedAttempts])
-		s.imageAttempts = shrinkHistorySlice(s.imageAttempts[removedAttempts:])
-		s.imageAttemptsSorted -= removedAttempts
-		s.invalidateFailuresLocked()
-		s.markChangedLocked()
-		if !m.resizing {
-			s.maybeReleaseHistoryCapacityLocked()
-		}
-	}
-	if m.age > 0 && len(s.detailIndex) > 0 {
-		first := s.detailIndex[0].Timestamp
-		if s.detailIndexDirty && (s.detailIndexSorted == 0 || m.tailMin.Timestamp.Before(first)) {
-			first = m.tailMin.Timestamp
+	clear(idx.attempts[:removedAttempts])
+	idx.attempts = shrinkHistorySlice(idx.attempts[removedAttempts:])
+	idx.attemptsSorted -= removedAttempts
+
+	return split
+}
+
+func (m *memoryRetention) scheduleExpiryLocked(idx *detailLookup) {
+	if m.age > 0 && len(idx.byTime) > 0 {
+		first := idx.byTime[0].Timestamp
+		if idx.dirty && (idx.sorted == 0 || idx.tailMin.Timestamp.Before(first)) {
+			first = idx.tailMin.Timestamp
 		}
 		m.nextExpiry = first.Add(m.age)
 	} else {
 		m.nextExpiry = time.Time{}
 	}
-	return count - len(s.detailLocations)
 }
 
 // A large live limit reduction can leave sparse maps at their old high water.
 func (s *RequestStatistics) maybeReleaseHistoryCapacityLocked() {
-	if s.memory.peak < 1024 || len(s.detailLocations) > s.memory.peak/4 {
+	if s.memory.peak < 1024 || len(s.window.index.locations) > s.memory.peak/4 {
 		return
 	}
-	s.memory.peak = len(s.detailLocations)
-	// A short suffix may pin a large backing array despite reporting a small cap.
-	s.detailIndex = slices.Clone(s.detailIndex)
-	s.imageAttempts = slices.Clone(s.imageAttempts)
-	s.detailLocations = repackMap(s.detailLocations)
-	s.authDetailIDs = repackMap(s.authDetailIDs)
-	if len(s.requestDetailIDs) > 0 {
-		s.requestDetailIDs = repackMap(s.requestDetailIDs)
-	}
-	s.stringPool = repackMap(s.stringPool)
+	s.memory.peak = len(s.window.index.locations)
+	s.window.repackLocked()
+}
+
+func (s *retainedWindow) repackLocked() {
+	s.index.repackLocked()
+	s.timeline.repackLocked()
 	s.apis = repackMap(s.apis)
 	s.auths = repackMap(s.auths)
 	s.models = repackMap(s.models)
 	s.sources = repackMap(s.sources)
-	s.dayBuckets = repackTimeBuckets(s.dayBuckets)
-	s.hourBuckets = repackTimeBuckets(s.hourBuckets)
-	s.minuteBuckets = repackTimeBuckets(s.minuteBuckets)
-	s.legacyHourBuckets = repackMap(s.legacyHourBuckets)
+}
+
+func (s *detailLookup) repackLocked() {
+	// A short suffix may pin a large backing array despite reporting a small cap.
+	s.byTime = slices.Clone(s.byTime)
+	s.attempts = slices.Clone(s.attempts)
+	s.locations = repackMap(s.locations)
+	s.byAuth = repackMap(s.byAuth)
+	if s.byRequest != nil {
+		s.byRequest = repackMap(s.byRequest)
+	}
+	s.strings = repackMap(s.strings)
+}
+
+func (s *usageTimeline) repackLocked() {
+	s.days = repackTimeBuckets(s.days)
+	s.hours = repackTimeBuckets(s.hours)
+	s.minutes = repackTimeBuckets(s.minutes)
+	s.legacyHours = repackMap(s.legacyHours)
 }
 
 func repackTimeBuckets(buckets map[int64]*usageAggregateBucket) map[int64]*usageAggregateBucket {
@@ -223,39 +252,43 @@ func repackMap[K comparable, V any](old map[K]V) map[K]V {
 	return fresh
 }
 
-func (s *RequestStatistics) retireRowLocked(loc usageDetailLocation, d RequestDetail, now time.Time) {
+func (s *RequestStatistics) retireRowLocked(loc usageDetailLocation, d *RequestDetail, now time.Time) {
 	if s.archive == nil {
 		s.archive = newUsageArchive()
 	}
-	s.archive.add(loc.API, loc.Model, d, now)
+	s.archive.add(loc.API, loc.Model, *d, now)
 	if s.spooling != nil {
-		s.spooling.retire(loc, d, now)
+		s.spooling.retire(loc, *d, now)
 	}
-	s.unlinkTimeIDsLocked(&d, loc)
+	s.window.retireLocked(loc, d)
+}
+
+func (s *retainedWindow) retireLocked(loc usageDetailLocation, d *RequestDetail) {
+	s.unlinkTimeIDsLocked(d, loc)
 	if key := strings.TrimSpace(d.AuthIndex); key != "" {
-		ids := s.unlinkIDLocked(s.authDetailIDs[key], loc, authSlot, d.internalID)
+		ids := s.index.unlinkIDLocked(s.index.byAuth[key], loc, authSlot, d.internalID)
 		if len(ids) == 0 {
-			delete(s.authDetailIDs, key)
+			delete(s.index.byAuth, key)
 			delete(s.auths, key)
 		} else {
-			s.authDetailIDs[key] = ids
+			s.index.byAuth[key] = ids
 			a := s.auths[key]
 			a.Rows--
 			a.Timing.remove(d.performance())
-			subtractUsageAggregate(&a.TotalRequests, &a.SuccessCount, &a.FailureCount, &a.TotalTokens, &a.Tokens, &d)
+			subtractUsageAggregate(&a.TotalRequests, &a.SuccessCount, &a.FailureCount, &a.TotalTokens, &a.Tokens, d)
 			model := a.Models[loc.Model]
 			model.Rows--
 			if model.Rows == 0 {
 				delete(a.Models, loc.Model)
 			} else {
-				model.removeDetail(loc.Model, d)
+				model.removeDetail(loc.Model, *d)
 			}
 		}
 	}
 	a := s.apis[loc.API]
 	model := a.Models[loc.Model]
-	s.removeDetailAggregatesLocked(loc.API, loc.Model, a, model, d, true)
-	s.dropRowLocked(model, loc, d.internalID)
+	s.removeDetailAggregatesLocked(loc.API, loc.Model, a, model, *d, true)
+	s.index.dropRowLocked(model, loc, d.internalID)
 	if len(model.Details) == 0 {
 		delete(a.Models, loc.Model)
 		if len(a.Models) == 0 {

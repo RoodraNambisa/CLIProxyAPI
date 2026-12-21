@@ -155,7 +155,7 @@ func TestUsageExecutionQueryCancellationAndFastPath(t *testing.T) {
 			if !errors.Is(err, context.Canceled) || len(page.Items) != 0 {
 				t.Fatalf("filtered scan ignored cancellation: %v", err)
 			}
-		} else if err != nil || page.Total != len(s.detailIndex) || len(page.Items) != 1 {
+		} else if err != nil || page.Total != len(s.window.index.byTime) || len(page.Items) != 1 {
 			t.Fatalf("unfiltered first page scanned history: total=%d err=%v", page.Total, err)
 		}
 	}
@@ -163,7 +163,7 @@ func TestUsageExecutionQueryCancellationAndFastPath(t *testing.T) {
 
 func TestExecutionFilterBroadWindowsMatchTimeIndex(t *testing.T) {
 	stats := queryPerformanceFixture(480)
-	for _, api := range stats.apis {
+	for _, api := range stats.window.apis {
 		for _, series := range api.Models {
 			for i := range series.Details {
 				row := &series.Details[i]
@@ -187,7 +187,7 @@ func TestExecutionFilterBroadWindowsMatchTimeIndex(t *testing.T) {
 	for _, sortBy := range []string{SortByCreatedAt, SortByTokens, SortByModel, SortByAPI, SortByAuthIndex} {
 		for _, order := range []string{SortOrderAsc, SortOrderDesc} {
 			q.SortBy, q.SortOrder = sortBy, order
-			for _, window := range []TimeRange{{}, {From: stats.newestAt.Add(-370 * time.Millisecond)}, {From: stats.newestAt.Add(-100 * time.Millisecond)}} {
+			for _, window := range []TimeRange{{}, {From: stats.window.timeline.newestAt.Add(-370 * time.Millisecond)}, {From: stats.window.timeline.newestAt.Add(-100 * time.Millisecond)}} {
 				q.TimeRange = window
 				want := legacyQueryDetails(stats, q)
 				token := stats.Details(q).Snapshot
@@ -200,7 +200,7 @@ func TestExecutionFilterBroadWindowsMatchTimeIndex(t *testing.T) {
 			}
 		}
 	}
-	late := stats.newestAt.Add(-5 * time.Millisecond)
+	late := stats.window.timeline.newestAt.Add(-5 * time.Millisecond)
 	stats.Record(t.Context(), core.Record{RequestedAt: late, RequestID: "late", CorrelationIDs: core.CorrelationIDs{SessionID: "thread"}, Execution: core.ExecutionInfo{Attempts: 2}})
 	for _, tc := range samples {
 		got := stats.Details(tc.q)
@@ -286,7 +286,7 @@ func BenchmarkUsageExecutionDetailPageJSON(b *testing.B) {
 
 func BenchmarkUsageExecutionQuery(b *testing.B) {
 	s := queryPerformanceFixture(100000)
-	for _, api := range s.apis {
+	for _, api := range s.window.apis {
 		for _, model := range api.Models {
 			for i := range model.Details {
 				row := &model.Details[i]
@@ -302,7 +302,7 @@ func BenchmarkUsageExecutionQuery(b *testing.B) {
 		"retried":   {ExecutionFilter: "retried"},
 		"session":   {SessionID: "fixture"},
 		"auth":      {SessionID: "fixture", ExecutionFilter: "retried", AuthIndex: "auth-3"},
-		"auth-time": {SessionID: "fixture", ExecutionFilter: "retried", AuthIndex: "auth-3", TimeRange: TimeRange{From: s.newestAt.Add(-time.Second)}},
+		"auth-time": {SessionID: "fixture", ExecutionFilter: "retried", AuthIndex: "auth-3", TimeRange: TimeRange{From: s.window.timeline.newestAt.Add(-time.Second)}},
 	} {
 		b.Run(name, func(b *testing.B) {
 			q.Limit = 50
@@ -324,7 +324,7 @@ func BenchmarkUsageDeliveredPage(b *testing.B) {
 		query := DetailQuery{Limit: 200, ImageAggregationRole: "delivery", Snapshot: "new"}
 		for _, mixed := range []bool{false, true} {
 			if mixed {
-				for _, api := range s.apis {
+				for _, api := range s.window.apis {
 					for _, model := range api.Models {
 						for i := range model.Details {
 							d := &model.Details[i]
@@ -334,7 +334,7 @@ func BenchmarkUsageDeliveredPage(b *testing.B) {
 						}
 					}
 				}
-				s.rebuildDetailIndexLocked()
+				s.window.rebuildDetailIndexLocked()
 			}
 			b.Run(fmt.Sprintf("n=%d/mixed=%t", n, mixed), func(b *testing.B) {
 				want := n
@@ -474,7 +474,7 @@ func TestDeliveredIndexLifecycle(t *testing.T) {
 	}
 	check(copy, 33)
 	copy.mu.Lock()
-	copy.rebuildDetailIndexLocked()
+	copy.window.rebuildDetailIndexLocked()
 	copy.mu.Unlock()
 	check(copy, 33)
 	copy.Clear()
@@ -552,7 +552,7 @@ func TestDeliveryWindowWithHoles(t *testing.T) {
 		}
 		s.Record(t.Context(), r)
 	}
-	if s.RemoveAuthIndexes([]string{"remove"}) == 0 || s.detailIndexTombstones == 0 {
+	if s.RemoveAuthIndexes([]string{"remove"}) == 0 || s.window.index.tombstones == 0 {
 		t.Fatal("expected holes")
 	}
 	check := func() {

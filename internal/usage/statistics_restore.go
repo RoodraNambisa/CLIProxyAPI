@@ -34,10 +34,10 @@ func (s *RequestStatistics) mergeSnapshotContext(ctx context.Context, snapshot S
 	s.flushPending()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cleanBeforeMerge := s.changeCount == s.persistedCount
+	cleanBeforeMerge := s.history.version == s.history.saved
 	result, errMerge := s.mergeSnapshotLocked(ctx, snapshot, deduplicate)
 	if errMerge == nil && markPersistedIfClean && cleanBeforeMerge {
-		s.persistedCount = s.changeCount
+		s.history.saved = s.history.version
 	}
 	return result, errMerge
 }
@@ -51,16 +51,16 @@ func (s *RequestStatistics) mergeSnapshot(snapshot StatisticsSnapshot, markPersi
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cleanBeforeMerge := s.changeCount == s.persistedCount
+	cleanBeforeMerge := s.history.version == s.history.saved
 	result, err := s.mergeSnapshotLocked(context.Background(), snapshot, true)
 	if err != nil {
 		return result, err
 	}
 	if advanceHistory && result.Added > 0 {
-		s.historyGeneration++
+		s.history.generation++
 	}
 	if markPersistedIfClean && cleanBeforeMerge {
-		s.persistedCount = s.changeCount
+		s.history.saved = s.history.version
 	}
 	return result, nil
 }
@@ -85,8 +85,8 @@ func (s *RequestStatistics) mergeSnapshotLocked(ctx context.Context, snapshot St
 		if err != nil {
 			return MergeResult{}, err
 		}
-		seen = make(map[[sha256.Size]byte]struct{}, len(s.detailLocations))
-		for apiName, stats := range s.apis {
+		seen = make(map[[sha256.Size]byte]struct{}, len(s.window.index.locations))
+		for apiName, stats := range s.window.apis {
 			if stats == nil {
 				continue
 			}
@@ -148,8 +148,8 @@ func (s *RequestStatistics) mergeSnapshotLocked(ctx context.Context, snapshot St
 		}
 	}
 	if result.Added > 0 {
-		s.sortDetailIndexLocked()
-		s.pruneTimeBucketsLocked(now)
+		s.window.index.sortLocked()
+		s.window.timeline.pruneLocked(now)
 		s.retainDetailsLocked(now)
 	}
 	select {
@@ -163,6 +163,8 @@ func (s *RequestStatistics) mergeSnapshotLocked(ctx context.Context, snapshot St
 // ApplyPreparedRestore atomically installs a fully built persisted store and
 // replays the small live window collected while it was loading. A destructive
 // mutation after expectedHistoryGeneration makes the restore stale.
+// A successful transfer empties the staging store without copying its rows.
+// A rejected transfer leaves it intact. The staging store must be detached.
 func (s *RequestStatistics) ApplyPreparedRestore(prepared *RequestStatistics, expectedHistoryGeneration uint64) (MergeResult, bool) {
 	if s == nil || prepared == nil || s == prepared {
 		return MergeResult{}, false
@@ -174,33 +176,31 @@ func (s *RequestStatistics) ApplyPreparedRestore(prepared *RequestStatistics, ex
 	defer prepared.mu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.historyGeneration != expectedHistoryGeneration {
+	if s.history.generation != expectedHistoryGeneration {
 		return MergeResult{}, false
 	}
 
-	if len(s.restoreRemovals) > 0 {
-		if prepared.removeAuthIndexesLocked(s.restoreRemovals) > 0 {
-			prepared.markChangedLocked()
+	if len(s.history.restoreRemovals) > 0 {
+		if prepared.removeAuthIndexesLocked(s.history.restoreRemovals) > 0 {
+			prepared.history.changed()
 		}
 	}
 	// Preserve (timestamp, insertion ID) order independently of per-model
 	// slice swaps. Borrow the detached live store instead of copying its payloads.
-	s.sortDetailIndexLocked()
-	live := RequestStatistics{apis: s.apis, detailLocations: s.detailLocations, detailIndex: s.detailIndex, archive: s.archive}
-	liveChangeCount := s.changeCount
-	historyGeneration := s.historyGeneration
+	s.window.index.sortLocked()
+	live, oldArchive := s.window, s.archive
+	liveChangeCount := s.history.version
 	s.adoptPreparedLocked(prepared)
-	if s.changeCount < liveChangeCount {
-		s.changeCount = liveChangeCount
+	if s.history.version < liveChangeCount {
+		s.history.version = liveChangeCount
 	}
-	if s.persistedCount > s.changeCount {
-		s.persistedCount = s.changeCount
+	if s.history.saved > s.history.version {
+		s.history.saved = s.history.version
 	}
-	s.historyGeneration = historyGeneration
 	now := time.Now().UTC()
-	s.mergeArchiveLocked(live.archive.snapshot(), now)
+	s.mergeArchiveLocked(oldArchive.snapshot(), now)
 	result := MergeResult{}
-	for _, ref := range live.detailIndex {
+	for _, ref := range live.index.byTime {
 		d, loc := live.lookupDetailLocked(ref.ID)
 		if d == nil {
 			continue
@@ -212,56 +212,26 @@ func (s *RequestStatistics) ApplyPreparedRestore(prepared *RequestStatistics, ex
 		}
 	}
 	s.retainDetailsLocked(now)
-	s.pruneTimeBucketsLocked(now)
+	s.window.timeline.pruneLocked(now)
 	return result, true
 }
 
 func (s *RequestStatistics) adoptPreparedLocked(prepared *RequestStatistics) {
-	s.queryGeneration++
-	s.totalRequests = prepared.totalRequests
-	s.successCount = prepared.successCount
-	s.failureCount = prepared.failureCount
-	s.totalTokens = prepared.totalTokens
-	s.tokens = prepared.tokens
-	s.changeCount = prepared.changeCount
-	s.persistedCount = prepared.persistedCount
-	s.apis = prepared.apis
-	s.auths = prepared.auths
-	s.models = prepared.models
-	s.sources = prepared.sources
-	s.oldestAt = prepared.oldestAt
-	s.newestAt = prepared.newestAt
-	s.dayOnlyFutureOldest = prepared.dayOnlyFutureOldest
-	s.dayOnlyFutureNewest = prepared.dayOnlyFutureNewest
-	s.requestsByDay = prepared.requestsByDay
-	s.requestsByHour = prepared.requestsByHour
-	s.tokensByDay = prepared.tokensByDay
-	s.tokensByHour = prepared.tokensByHour
-	s.tokenRowsByDay = prepared.tokenRowsByDay
-	s.tokenRowsByHour = prepared.tokenRowsByHour
-	s.minuteBuckets = prepared.minuteBuckets
-	s.hourBuckets = prepared.hourBuckets
-	s.dayBuckets = prepared.dayBuckets
-	s.detailIndex = prepared.detailIndex
-	s.detailIndexDirty = prepared.detailIndexDirty
-	s.detailIndexSorted = prepared.detailIndexSorted
-	s.imageAttempts = prepared.imageAttempts
-	s.imageAttemptsSorted = prepared.imageAttemptsSorted
-	s.detailLocations = prepared.detailLocations
-	s.detailIndexTombstones = prepared.detailIndexTombstones
-	s.removedDeliveries = prepared.removedDeliveries
-	s.nextDetailID = prepared.nextDetailID
-	s.authDetailIDs = prepared.authDetailIDs
-	s.requestDetailIDs = prepared.requestDetailIDs
-	s.stringPool = prepared.stringPool
-	s.lastPrunedMinute = prepared.lastPrunedMinute
-	s.legacyHourBuckets = prepared.legacyHourBuckets
+	s.window = prepared.window
 	s.archive = prepared.archive
-	s.consumedPending = prepared.consumedPending
-	s.disk = diskWindowState{}
-	s.invalidateFailuresLocked()
+	s.history.version = prepared.history.version
+	s.history.saved = prepared.history.saved
+	s.history.consumedPending = prepared.history.consumedPending
+	s.history.disk = diskWindowState{}
+	s.queries.resetLocked()
 	s.memory.resetWindow()
-	s.memory.tailMin = prepared.memory.tailMin
+
+	// The staging lock cannot protect writes to the installed window. Detach
+	// every row, index and archive before either store becomes accessible.
+	prepared.resetLocked()
+	prepared.history.generation++
+	prepared.history.changed()
+	prepared.history.saved = prepared.history.version
 }
 
 func dedupKey(apiName, modelName string, detail RequestDetail) [sha256.Size]byte {

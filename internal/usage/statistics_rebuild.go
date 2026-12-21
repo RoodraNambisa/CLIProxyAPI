@@ -4,13 +4,13 @@ import (
 	"time"
 )
 
-func (s *RequestStatistics) restoreAffectedAggregateTimesLocked(
+func (s *retainedWindow) restoreAffectedAggregateTimesLocked(
 	affectedAPIs map[string]struct{}, affectedSeries map[usageSeriesKey]struct{}, affectedModels, affectedSources map[string]struct{},
 	affectedMinuteBuckets, affectedHourBuckets, affectedDayBuckets map[int64]struct{},
 ) {
-	s.restoreAffectedBucketTimesLocked(s.minuteBuckets, affectedMinuteBuckets)
-	s.restoreAffectedBucketTimesLocked(s.hourBuckets, affectedHourBuckets)
-	s.restoreAffectedBucketTimesLocked(s.dayBuckets, affectedDayBuckets)
+	s.restoreAffectedBucketTimesLocked(s.timeline.minutes, affectedMinuteBuckets)
+	s.restoreAffectedBucketTimesLocked(s.timeline.hours, affectedHourBuckets)
+	s.restoreAffectedBucketTimesLocked(s.timeline.days, affectedDayBuckets)
 	for series := range affectedSeries {
 		stats := s.apis[series.API]
 		if stats == nil {
@@ -20,7 +20,7 @@ func (s *RequestStatistics) restoreAffectedAggregateTimesLocked(
 		if modelStatsValue == nil || !modelStatsValue.LastUsedAt.IsZero() {
 			continue
 		}
-		for _, bucket := range s.dayBuckets {
+		for _, bucket := range s.timeline.days {
 			if bucket == nil || bucket.APIModels[series.API] == nil {
 				continue
 			}
@@ -47,7 +47,7 @@ func (s *RequestStatistics) restoreAffectedAggregateTimesLocked(
 		if aggregate == nil || !aggregate.LastUsedAt.IsZero() {
 			continue
 		}
-		for _, bucket := range s.dayBuckets {
+		for _, bucket := range s.timeline.days {
 			if bucket == nil {
 				continue
 			}
@@ -61,7 +61,7 @@ func (s *RequestStatistics) restoreAffectedAggregateTimesLocked(
 		if aggregate == nil || !aggregate.LastUsedAt.IsZero() {
 			continue
 		}
-		for _, bucket := range s.dayBuckets {
+		for _, bucket := range s.timeline.days {
 			if bucket == nil {
 				continue
 			}
@@ -72,7 +72,7 @@ func (s *RequestStatistics) restoreAffectedAggregateTimesLocked(
 	}
 }
 
-func (s *RequestStatistics) restoreAffectedBucketTimesLocked(buckets map[int64]*usageAggregateBucket, affected map[int64]struct{}) {
+func (s *retainedWindow) restoreAffectedBucketTimesLocked(buckets map[int64]*usageAggregateBucket, affected map[int64]struct{}) {
 	for key := range affected {
 		bucket := buckets[key]
 		if bucket == nil {
@@ -122,35 +122,35 @@ func touchBucketTimeForDetail(bucket *usageAggregateBucket, apiName, modelName s
 	touchNestedAggregateMapTime(bucket.AuthSources, authIndex, source, detail.Timestamp)
 }
 
-func (s *RequestStatistics) restoreDetailRangeTimesLocked(restoreExtremes, restoreFutureExtremes bool) {
+func (s *retainedWindow) restoreDetailRangeTimesLocked(restoreExtremes, restoreFutureExtremes bool) {
 	if restoreExtremes {
-		s.oldestAt = time.Time{}
-		s.newestAt = time.Time{}
+		s.timeline.oldestAt = time.Time{}
+		s.timeline.newestAt = time.Time{}
 	}
 	if restoreFutureExtremes {
-		s.dayOnlyFutureOldest = time.Time{}
-		s.dayOnlyFutureNewest = time.Time{}
+		s.timeline.dayOnlyFutureOldest = time.Time{}
+		s.timeline.dayOnlyFutureNewest = time.Time{}
 	}
 	if !restoreExtremes && !restoreFutureExtremes {
 		return
 	}
 	if restoreExtremes {
-		oldestKey, newestKey, ok := aggregateBucketKeyBounds(s.dayBuckets, func(bucket *usageAggregateBucket) bool {
+		oldestKey, newestKey, ok := aggregateBucketKeyBounds(s.timeline.days, func(bucket *usageAggregateBucket) bool {
 			return bucket != nil && !bucket.Total.LastUsedAt.IsZero()
 		})
 		if ok {
-			s.scanBucketDetailTimesLocked(s.dayBuckets[oldestKey], time.Time{}, &s.oldestAt, nil)
-			s.scanBucketDetailTimesLocked(s.dayBuckets[newestKey], time.Time{}, nil, &s.newestAt)
+			s.scanBucketDetailTimesLocked(s.timeline.days[oldestKey], time.Time{}, &s.timeline.oldestAt, nil)
+			s.scanBucketDetailTimesLocked(s.timeline.days[newestKey], time.Time{}, nil, &s.timeline.newestAt)
 		}
 	}
 	if restoreFutureExtremes {
 		cutoff := time.Now().UTC().Add(usageFutureTolerance)
-		oldestKey, newestKey, ok := aggregateBucketKeyBounds(s.dayBuckets, func(bucket *usageAggregateBucket) bool {
+		oldestKey, newestKey, ok := aggregateBucketKeyBounds(s.timeline.days, func(bucket *usageAggregateBucket) bool {
 			return bucket != nil && bucket.Total.LastUsedAt.After(cutoff)
 		})
 		if ok {
-			s.scanBucketDetailTimesLocked(s.dayBuckets[oldestKey], cutoff, &s.dayOnlyFutureOldest, nil)
-			s.scanBucketDetailTimesLocked(s.dayBuckets[newestKey], cutoff, nil, &s.dayOnlyFutureNewest)
+			s.scanBucketDetailTimesLocked(s.timeline.days[oldestKey], cutoff, &s.timeline.dayOnlyFutureOldest, nil)
+			s.scanBucketDetailTimesLocked(s.timeline.days[newestKey], cutoff, nil, &s.timeline.dayOnlyFutureNewest)
 		}
 	}
 }
@@ -173,7 +173,7 @@ func aggregateBucketKeyBounds(buckets map[int64]*usageAggregateBucket, include f
 	return oldest, newest, found
 }
 
-func (s *RequestStatistics) scanBucketDetailTimesLocked(bucket *usageAggregateBucket, after time.Time, oldest, newest *time.Time) {
+func (s *retainedWindow) scanBucketDetailTimesLocked(bucket *usageAggregateBucket, after time.Time, oldest, newest *time.Time) {
 	if bucket == nil {
 		return
 	}
@@ -223,15 +223,15 @@ func touchNestedAggregateMapTime(values map[string]map[string]*aggregateStats, f
 	}
 }
 
-func (s *RequestStatistics) removeLegacyHourEntryLocked(detail RequestDetail) {
+func (s *usageTimeline) removeLegacyHourEntryLocked(detail RequestDetail) {
 	key := localHourKey(detail.Timestamp)
-	stats := s.legacyHourBuckets[key]
+	stats := s.legacyHours[key]
 	if stats == nil {
 		return
 	}
 	stats.Rows--
 	if stats.Rows <= 0 {
-		delete(s.legacyHourBuckets, key)
+		delete(s.legacyHours, key)
 		return
 	}
 	if detail.countsAsRequest() {
@@ -240,7 +240,7 @@ func (s *RequestStatistics) removeLegacyHourEntryLocked(detail RequestDetail) {
 	stats.Tokens = subtractNonNegativeInt64(stats.Tokens, detail.Tokens.TotalTokens)
 }
 
-func (s *RequestStatistics) removeFromTimeBucketLocked(buckets map[int64]*usageAggregateBucket, step time.Duration, apiName, modelName string, detail RequestDetail) {
+func (s *retainedWindow) removeFromTimeBucketLocked(buckets map[int64]*usageAggregateBucket, step time.Duration, apiName, modelName string, detail RequestDetail) {
 	// Only the day index covers every retained row, including future ones.
 	// Both retention and explicit deletion remove each row here once.
 	if step == 24*time.Hour && (detail.APIFallback || !detail.countsAsRequest()) {
@@ -274,47 +274,13 @@ func subtractUsageAggregate(totalRequests, successCount, failureCount, totalToke
 
 func (s *RequestStatistics) rebuildLocked() {
 	s.memory.resetWindow()
-	s.invalidateFailuresLocked()
-	s.queryGeneration++
-	s.totalRequests = 0
-	s.successCount = 0
-	s.failureCount = 0
-	s.totalTokens = 0
-	s.tokens = TokenStats{}
-	s.requestsByDay = make(map[string]int64)
-	s.requestsByHour = make(map[int]int64)
-	s.tokensByDay = make(map[string]int64)
-	s.tokensByHour = make(map[int]int64)
-	s.tokenRowsByDay = make(map[string]int64)
-	s.tokenRowsByHour = make(map[int]int64)
-	s.auths = make(map[string]*authStats)
-	s.models = make(map[string]*aggregateStats)
-	s.sources = make(map[string]*aggregateStats)
-	s.oldestAt = time.Time{}
-	s.newestAt = time.Time{}
-	s.dayOnlyFutureOldest = time.Time{}
-	s.dayOnlyFutureNewest = time.Time{}
-	s.minuteBuckets = make(map[int64]*usageAggregateBucket)
-	s.hourBuckets = make(map[int64]*usageAggregateBucket)
-	s.dayBuckets = make(map[int64]*usageAggregateBucket)
-	s.legacyHourBuckets = make(map[legacyHourKey]*legacyHourStats)
-	s.detailIndex = nil
-	s.imageAttempts = nil
-	s.imageAttemptsSorted = 0
-	s.detailIndexDirty = false
-	s.detailIndexSorted = 0
-	s.detailLocations = make(map[uint64]usageDetailLocation)
-	s.detailIndexTombstones = 0
-	s.removedDeliveries = nil
-	s.nextDetailID = 0
-	s.authDetailIDs = make(map[string][]uint64)
-	s.stringPool = make(map[string]internEntry)
-	s.lastPrunedMinute = 0
+	s.queries.resetLocked()
+	s.window = newRetainedWindow(s.window.apis)
 	now := time.Now().UTC()
 
-	for apiName, stats := range s.apis {
+	for apiName, stats := range s.window.apis {
 		if stats == nil {
-			delete(s.apis, apiName)
+			delete(s.window.apis, apiName)
 			continue
 		}
 		stats.TotalRequests = 0
@@ -343,7 +309,7 @@ func (s *RequestStatistics) rebuildLocked() {
 			modelStatsValue.LastUsedAt = time.Time{}
 			for idx, detail := range modelStatsValue.Details {
 				detail.normalizeImportedEvidence()
-				s.internDetailLocked(&detail)
+				s.window.index.internDetailLocked(&detail)
 				detail.Tokens = normaliseTokenStats(detail.Tokens)
 				if detail.LatencyMs < 0 {
 					detail.LatencyMs = 0
@@ -352,19 +318,19 @@ func (s *RequestStatistics) rebuildLocked() {
 					detail.Timestamp = time.Now()
 				}
 				detail.normalizeMedia(modelName, "")
-				detail.internalID = s.allocateDetailIDLocked()
+				detail.internalID = s.window.index.allocateIDLocked()
 				modelStatsValue.Details[idx] = detail
 
-				s.aggregateDetailLocked(apiName, modelName, stats, modelStatsValue, &detail, now)
-				s.internStringLocked(apiName)
-				s.internStringLocked(modelName)
+				s.window.aggregateDetailLocked(apiName, modelName, stats, modelStatsValue, &detail, now)
+				s.window.index.internStringLocked(apiName)
+				s.window.index.internStringLocked(modelName)
 			}
 		}
 		if len(stats.Models) == 0 {
-			delete(s.apis, apiName)
+			delete(s.window.apis, apiName)
 		}
 	}
-	s.rebuildDetailIndexLocked()
+	s.window.rebuildDetailIndexLocked()
 	s.restoreArchiveBoundsLocked()
-	s.pruneTimeBucketsLocked(now)
+	s.window.timeline.pruneLocked(now)
 }

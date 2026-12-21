@@ -60,19 +60,19 @@ func (s *RequestStatistics) rememberDiskWindow(d diskWindowState) {
 	// A write can finish with newer in-memory records already pending.
 	// Its file still belongs to this store, but its cached window is stale.
 	if d.checkpoint != nil {
-		s.disk.checkpoint = d.checkpoint
+		s.history.disk.checkpoint = d.checkpoint
 	} else {
-		d.checkpoint = s.disk.checkpoint
+		d.checkpoint = s.history.disk.checkpoint
 	}
-	if s.changeCount == d.version && s.persistedCount == d.version {
-		s.disk = d
+	if s.history.version == d.version && s.history.saved == d.version {
+		s.history.disk = d
 	}
 }
 
 func (s *RequestStatistics) rememberClearedSnapshot(path string) {
 	info, _ := os.Stat(path)
 	s.mu.Lock()
-	s.disk.checkpoint = info
+	s.history.disk.checkpoint = info
 	s.mu.Unlock()
 }
 
@@ -80,14 +80,14 @@ func (s *RequestStatistics) rememberClearedSnapshot(path string) {
 func (s *RequestStatistics) HasSnapshotCheckpoint() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.disk.checkpoint != nil
+	return s.history.disk.checkpoint != nil
 }
 
 // MatchesSnapshot compares against the latest checkpoint or, before the
 // first save, the files actually restored. A new pending file needs a merge.
 func (s *RequestStatistics) MatchesSnapshot(storage, restored StatisticsStorageSnapshot) bool {
 	s.mu.RLock()
-	checkpoint := s.disk.checkpoint
+	checkpoint := s.history.disk.checkpoint
 	s.mu.RUnlock()
 	if checkpoint != nil {
 		return !storage.Pending.Exists && sameSnapshotFile(checkpoint, storage.Main.info)

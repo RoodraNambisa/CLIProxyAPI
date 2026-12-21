@@ -26,17 +26,17 @@ func (s *RequestStatistics) RemoveAuthIndexes(indexes []string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	removed := s.removeAuthIndexesLocked(indexSet)
-	if s.restoreRemovals != nil {
+	if s.history.restoreRemovals != nil {
 		for id := range indexSet {
-			s.restoreRemovals[id] = struct{}{}
+			s.history.restoreRemovals[id] = struct{}{}
 		}
 	} else {
-		s.historyGeneration++
+		s.history.generation++
 	}
 	if removed == 0 {
 		return 0
 	}
-	s.markChangedLocked()
+	s.history.changed()
 	return removed
 }
 
@@ -51,7 +51,7 @@ func (s *RequestStatistics) PruneAuthIndexes(valid map[string]struct{}) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stale := make(map[string]struct{})
-	for authIndex := range s.authDetailIDs {
+	for authIndex := range s.window.index.byAuth {
 		if _, ok := valid[authIndex]; !ok {
 			stale[authIndex] = struct{}{}
 		}
@@ -67,8 +67,8 @@ func (s *RequestStatistics) PruneAuthIndexes(valid map[string]struct{}) int {
 	if removed == 0 {
 		return 0
 	}
-	s.historyGeneration++
-	s.markChangedLocked()
+	s.history.generation++
+	s.history.changed()
 	return removed
 }
 
@@ -84,12 +84,12 @@ func (s *RequestStatistics) removeAuthIndexesLocked(indexSet map[string]struct{}
 	extremeRemoved := removed > 0
 	futureExtremeRemoved := removed > 0
 	for authIndex := range indexSet {
-		for _, detailID := range s.authDetailIDs[authIndex] {
-			detail, location, ok := s.detailForIDLocked(detailID)
+		for _, detailID := range s.window.index.byAuth[authIndex] {
+			detail, location, ok := s.window.detailForIDLocked(detailID)
 			if !ok || normalizeUsageDimension(detail.AuthIndex) != authIndex {
 				continue
 			}
-			stats := s.apis[location.API]
+			stats := s.window.apis[location.API]
 			modelStatsValue := stats.Models[location.Model]
 			affectedAPIs[location.API] = struct{}{}
 			affectedSeries[usageSeriesKey{API: location.API, Model: location.Model}] = struct{}{}
@@ -99,20 +99,20 @@ func (s *RequestStatistics) removeAuthIndexesLocked(indexSet map[string]struct{}
 			affectedMinuteBuckets[truncateAggregateTime(detail.Timestamp, time.Minute).Unix()] = struct{}{}
 			affectedHourBuckets[truncateAggregateTime(detail.Timestamp, time.Hour).Unix()] = struct{}{}
 			affectedDayBuckets[truncateAggregateTime(detail.Timestamp, 24*time.Hour).Unix()] = struct{}{}
-			if detail.Timestamp.Equal(s.oldestAt) || detail.Timestamp.Equal(s.newestAt) {
+			if detail.Timestamp.Equal(s.window.timeline.oldestAt) || detail.Timestamp.Equal(s.window.timeline.newestAt) {
 				extremeRemoved = true
 			}
-			if detail.Timestamp.Equal(s.dayOnlyFutureOldest) || detail.Timestamp.Equal(s.dayOnlyFutureNewest) {
+			if detail.Timestamp.Equal(s.window.timeline.dayOnlyFutureOldest) || detail.Timestamp.Equal(s.window.timeline.dayOnlyFutureNewest) {
 				futureExtremeRemoved = true
 			}
-			s.unlinkTimeIDsLocked(&detail, location)
-			s.removeDetailAggregatesLocked(location.API, location.Model, stats, modelStatsValue, detail, false)
-			s.removeDetailAtLocked(modelStatsValue, location, detailID)
+			s.window.unlinkTimeIDsLocked(&detail, location)
+			s.window.removeDetailAggregatesLocked(location.API, location.Model, stats, modelStatsValue, detail, false)
+			s.window.index.removeDetailAtLocked(modelStatsValue, location, detailID)
 			if len(modelStatsValue.Details) == 0 {
 				delete(stats.Models, location.Model)
 			}
 			if len(stats.Models) == 0 {
-				delete(s.apis, location.API)
+				delete(s.window.apis, location.API)
 			}
 			removed++
 		}
@@ -121,46 +121,46 @@ func (s *RequestStatistics) removeAuthIndexesLocked(indexSet map[string]struct{}
 		return 0
 	}
 	for authIndex := range indexSet {
-		delete(s.authDetailIDs, authIndex)
-		delete(s.auths, authIndex)
+		delete(s.window.index.byAuth, authIndex)
+		delete(s.window.auths, authIndex)
 	}
-	s.restoreAffectedAggregateTimesLocked(affectedAPIs, affectedSeries, affectedModels, affectedSources, affectedMinuteBuckets, affectedHourBuckets, affectedDayBuckets)
+	s.window.restoreAffectedAggregateTimesLocked(affectedAPIs, affectedSeries, affectedModels, affectedSources, affectedMinuteBuckets, affectedHourBuckets, affectedDayBuckets)
 	if extremeRemoved || futureExtremeRemoved {
-		s.restoreDetailRangeTimesLocked(extremeRemoved, futureExtremeRemoved)
+		s.window.restoreDetailRangeTimesLocked(extremeRemoved, futureExtremeRemoved)
 	}
-	s.compactDetailIndexLocked()
+	s.window.index.compactLocked()
 	s.maybeReleaseHistoryCapacityLocked()
 	s.restoreArchiveBoundsLocked()
-	s.invalidateFailuresLocked()
+	s.queries.invalidateFailuresLocked()
 	return removed
 }
 
-func (s *RequestStatistics) removeDetailAtLocked(modelStatsValue *modelStats, location usageDetailLocation, detailID uint64) {
+func (s *detailLookup) removeDetailAtLocked(modelStatsValue *modelStats, location usageDetailLocation, detailID uint64) {
 	if modelStatsValue == nil || location.Offset >= uint32(len(modelStatsValue.Details)) {
 		return
 	}
 	// A large batch is compacted before releasing the write lock.
-	if s.detailIndexTombstones < usageDetailCompactionThreshold {
+	if s.tombstones < usageDetailCompactionThreshold {
 		if row := &modelStatsValue.Details[location.Offset]; row.ImageAggregation.Role != "attempt" {
 			s.removedDeliveries = append(s.removedDeliveries, row.Timestamp)
 		}
 	}
 	s.dropRowLocked(modelStatsValue, location, detailID)
-	s.detailIndexTombstones++
+	s.tombstones++
 }
 
-func (s *RequestStatistics) dropRowLocked(modelStatsValue *modelStats, location usageDetailLocation, detailID uint64) {
+func (s *detailLookup) dropRowLocked(modelStatsValue *modelStats, location usageDetailLocation, detailID uint64) {
 	row := &modelStatsValue.Details[location.Offset]
 	if row.RequestID != "" {
 		key := requestIDBucket(row.RequestID)
-		ids := s.unlinkIDLocked(s.requestDetailIDs[key], location, requestSlot, detailID)
+		ids := s.unlinkIDLocked(s.byRequest[key], location, requestSlot, detailID)
 		if len(ids) == 0 {
-			delete(s.requestDetailIDs, key)
-			if len(s.requestDetailIDs) == 0 {
-				s.requestDetailIDs = nil
+			delete(s.byRequest, key)
+			if len(s.byRequest) == 0 {
+				s.byRequest = nil
 			}
 		} else {
-			s.requestDetailIDs[key] = ids
+			s.byRequest[key] = ids
 		}
 	}
 	s.releaseStringsLocked(location.API, location.Model, row)
@@ -168,18 +168,18 @@ func (s *RequestStatistics) dropRowLocked(modelStatsValue *modelStats, location 
 	if int(location.Offset) != lastOffset {
 		moved := modelStatsValue.Details[lastOffset]
 		modelStatsValue.Details[location.Offset] = moved
-		if movedLocation, ok := s.detailLocations[moved.internalID]; ok {
+		if movedLocation, ok := s.locations[moved.internalID]; ok {
 			movedLocation.Offset = location.Offset
-			s.detailLocations[moved.internalID] = movedLocation
+			s.locations[moved.internalID] = movedLocation
 		}
 	}
 	modelStatsValue.Details[lastOffset] = RequestDetail{}
 	modelStatsValue.Details = modelStatsValue.Details[:lastOffset]
-	delete(s.detailLocations, detailID)
+	delete(s.locations, detailID)
 	modelStatsValue.Details = shrinkHistorySlice(modelStatsValue.Details)
 }
 
-func (s *RequestStatistics) removeDetailAggregatesLocked(apiName, modelName string, stats *apiStats, modelStatsValue *modelStats, detail RequestDetail, oldest bool) {
+func (s *retainedWindow) removeDetailAggregatesLocked(apiName, modelName string, stats *apiStats, modelStatsValue *modelStats, detail RequestDetail, oldest bool) {
 	timing := detail.performance()
 	stats.Timing.remove(timing)
 	modelStatsValue.Timing.remove(timing)
@@ -214,19 +214,19 @@ func (s *RequestStatistics) removeDetailAggregatesLocked(apiName, modelName stri
 			delete(s.sources, source)
 		}
 	}
-	s.removeFromTimeBucketLocked(s.dayBuckets, 24*time.Hour, apiName, modelName, detail)
-	s.removeFromTimeBucketLocked(s.hourBuckets, time.Hour, apiName, modelName, detail)
-	s.removeFromTimeBucketLocked(s.minuteBuckets, time.Minute, apiName, modelName, detail)
+	s.removeFromTimeBucketLocked(s.timeline.days, 24*time.Hour, apiName, modelName, detail)
+	s.removeFromTimeBucketLocked(s.timeline.hours, time.Hour, apiName, modelName, detail)
+	s.removeFromTimeBucketLocked(s.timeline.minutes, time.Minute, apiName, modelName, detail)
 	dayKey := detail.Timestamp.Format("2006-01-02")
 	hourKey := detail.Timestamp.Hour()
 	if detail.countsAsRequest() {
-		subtractStringCounter(s.requestsByDay, dayKey, 1)
-		subtractIntCounter(s.requestsByHour, hourKey, 1)
+		subtractStringCounter(s.timeline.requestsByDay, dayKey, 1)
+		subtractIntCounter(s.timeline.requestsByHour, hourKey, 1)
 	}
 	totalTokens := nonNegativeInt64(detail.Tokens.TotalTokens)
-	subtractTokenStringCounter(s.tokensByDay, s.tokenRowsByDay, dayKey, totalTokens)
-	subtractTokenIntCounter(s.tokensByHour, s.tokenRowsByHour, hourKey, totalTokens)
-	s.removeLegacyHourEntryLocked(detail)
+	subtractTokenStringCounter(s.timeline.tokensByDay, s.timeline.tokenRowsByDay, dayKey, totalTokens)
+	subtractTokenIntCounter(s.timeline.tokensByHour, s.timeline.tokenRowsByHour, hourKey, totalTokens)
+	s.timeline.removeLegacyHourEntryLocked(detail)
 }
 
 func subtractStringCounter(values map[string]int64, key string, decrement int64) {
