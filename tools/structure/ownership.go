@@ -22,9 +22,9 @@ type ownershipRule struct {
 
 var ownershipRules = map[string]ownershipRule{
 	"sdk/cliproxy":                     {"Service", []string{"modelSyncQueue", "maintenanceQueue", "modelOperationLocks", "usageWriterLoop", "usageRestoreState"}},
-	"sdk/cliproxy/auth":                {"Manager", []string{"credentialDirectory", "credentialReader", "credentialWriter", "authTransports", "refreshCoordinatorState", "persistenceGate", "resultPipeline", "schedulerAttempt", "candidateRules"}},
+	"sdk/cliproxy/auth":                {"Manager", []string{"credentialDirectory", "credentialChange", "credentialReader", "credentialWriter", "authTransports", "refreshCoordinatorState", "persistenceGate", "resultPipeline", "schedulerAttempt", "candidateRules"}},
 	"internal/usage":                   {"RequestStatistics", []string{"detailLookup", "retainedWindow", "usageTimeline", "usageQueries", "historyState"}},
-	"internal/api/handlers/management": {"Handler", []string{"configurationStore", "managementAccess", "managementTasks", "managementLifetime", "planRefreshController", "credentialHookStore", "usageManagement"}},
+	"internal/api/handlers/management": {"Handler", []string{"configurationStore", "managementAccess", "managementTasks", "managementLifetime", "providerListSnapshot", "usageHistoryOperation", "planRefreshController", "credentialHookStore", "usageManagement"}},
 }
 
 // Keep this scan source-based like the existing structure checks. It inspects
@@ -33,7 +33,7 @@ var ownershipRules = map[string]ownershipRule{
 func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) int) {
 	dir := path.Dir(file)
 	rule, checkOwner := ownershipRules[dir]
-	core := dir == "internal/usage" || dir == "internal/registry" || dir == "sdk/cliproxy/auth" || dir == "sdk/cliproxy/usage"
+	core := dir == "internal/credentialedit" || dir == "internal/usage" || dir == "internal/registry" || dir == "sdk/cliproxy/auth" || dir == "sdk/cliproxy/usage"
 	if !checkOwner && !core {
 		return
 	}
@@ -48,6 +48,10 @@ func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) 
 		}
 		if core && transportImport(id) {
 			add("core imports "+id, imp.Pos())
+		}
+		if dir == "internal/credentialedit" && (id == "net/http" || id == "github.com/gin-gonic/gin" ||
+			moduleImport(id, "internal/store") || moduleImport(id, "sdk/cliproxy")) {
+			add("credential edits must not depend on transport, persistence or service state", imp.Pos())
 		}
 		if dir == "internal/usage" && id == "github.com/gin-gonic/gin" && path.Base(file) != "request_metadata.go" {
 			add("read HTTP metadata in request_metadata.go", imp.Pos())
@@ -80,9 +84,13 @@ func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) 
 	}
 }
 
+func moduleImport(id, prefix string) bool {
+	return id == modulePrefix+prefix || strings.HasPrefix(id, modulePrefix+prefix+"/")
+}
+
 func transportImport(id string) bool {
 	for _, prefix := range []string{"internal/api", "sdk/api", "internal/runtime/executor"} {
-		if id == modulePrefix+prefix || strings.HasPrefix(id, modulePrefix+prefix+"/") {
+		if moduleImport(id, prefix) {
 			return true
 		}
 	}

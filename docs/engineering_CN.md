@@ -91,9 +91,9 @@
 | 渠道编辑 | [渠道规则](../internal/credentialedit)、[HTTP 适配](../internal/api/handlers/management/provider_credentials.go)、[配置提交](../internal/api/handlers/management/handler_persistence.go) | 规则层只修改私有候选配置。按 ID 和版本核对子密钥，替换集合后重建索引。响应基于同一份规范化候选配置。新增字段要同时测试省略、清空和重排 |
 | 任务与配置 | [管理任务](../internal/api/handlers/management/task_owners.go)、[配置版本](../internal/api/handlers/management/config_version.go) | 热更新只发布完整配置。关闭后不再接收新任务。外部回调在释放锁后调用 |
 | 模型同步与凭证维护 | [同步队列](../sdk/cliproxy/service_model_sync.go)、[维护队列](../sdk/cliproxy/maintenance_queue_state.go) | 取消后释放队列项。迟到的任务不得删除或覆盖新一代凭证 |
-| 使用统计 | [实例与队列](../internal/usage/runtime.go)、[明细与索引](../internal/usage/retained_window.go)、[恢复与写盘](../sdk/cliproxy/usage_workers.go) | [服务实例](sdk-usage_CN.md#按服务隔离使用统计)统一管理采集、查询、清空和快照。异步交付和重试继承原请求的队列。只接收校验通过的恢复数据，明细与索引同时转移。关闭前先排空分发和聚合队列，SDK 共享队列由进程管理 |
+| 使用统计 | [实例与队列](../internal/usage/runtime.go)、[明细与索引](../internal/usage/retained_window.go)、[恢复与写盘](../sdk/cliproxy/usage_workers.go) | [服务实例](sdk-usage_CN.md#按服务隔离使用统计)统一管理采集、查询、清空和快照。异步交付和重试继承原请求的队列。清空和裁剪在受理时确定统计对象、队列、文件路径和恢复状态提供者。只接收校验通过的恢复数据，明细与索引同时转移。关闭前先排空分发和聚合队列，SDK 共享队列由进程管理 |
 
-[边界检查](../tools/structure/ownership.go)验证直接导入、显式字段和方法类型。类型别名、闭包捕获以及锁顺序仍需人工审查和竞态测试。
+[边界检查](../tools/structure/ownership.go)验证直接导入、显式字段和方法类型。渠道编辑规则不得依赖 HTTP 层、持久化实现或运行服务。凭证变更和用量历史任务只持有各自需要的数据，避免把整个管理器或处理器传入后台。类型别名、闭包捕获以及锁顺序仍需人工审查和竞态测试。
 
 ## 公开文档和提交规范
 
