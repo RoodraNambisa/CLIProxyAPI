@@ -12,6 +12,7 @@ func TestModuleBoundaries(t *testing.T) {
 		{"global access through dot import", "sdk/cliproxy/auth", "import . \"" + reg + "\"", 1},
 		{"allowed SDK wiring", "sdk/cliproxy/auth", "import r \"" + reg + "\"\nfunc defaultModelRegistry() any {return r.GetGlobalRegistry()}", 0},
 		{"unrelated selector", "sdk/cliproxy/auth", "func resolve(other Client){other.GetGlobalRegistry()}", 0},
+		{"scheduler parent", "sdk/cliproxy/auth", "type schedulerAttempt struct{ owner *Manager }", 1},
 		{"credential parent", "sdk/cliproxy/auth", "type credentialDirectory struct{ owner *Manager }", 1},
 		{"method dependency", "sdk/cliproxy", "func(q *modelSyncQueue)run(fn func(*Service)){}", 1},
 		{"value receiver", "sdk/cliproxy", "func(q maintenanceQueue)lease() map[string]Service{return nil}", 1},

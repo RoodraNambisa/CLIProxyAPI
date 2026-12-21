@@ -12,7 +12,7 @@ function fail(name, reason) {
 }
 
 BEGIN {
-  limit("BenchmarkManagerPickNext1000", 3072, 28)
+  limit("BenchmarkManagerPickNext1000", 2048, 20)
   search = "BenchmarkUsageDetailSearch/10000/"
   limit(search "default", 262144, 12)
   limit(search "miss",     49152, 10)

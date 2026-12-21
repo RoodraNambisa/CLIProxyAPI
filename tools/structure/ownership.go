@@ -22,7 +22,7 @@ type ownershipRule struct {
 
 var ownershipRules = map[string]ownershipRule{
 	"sdk/cliproxy":                     {"Service", []string{"modelSyncQueue", "maintenanceQueue", "modelOperationLocks", "usageWriterLoop", "usageRestoreState"}},
-	"sdk/cliproxy/auth":                {"Manager", []string{"credentialDirectory", "credentialReader", "authTransports", "refreshCoordinatorState", "persistenceGate", "resultPipeline"}},
+	"sdk/cliproxy/auth":                {"Manager", []string{"credentialDirectory", "credentialReader", "authTransports", "refreshCoordinatorState", "persistenceGate", "resultPipeline", "schedulerAttempt", "candidateRules"}},
 	"internal/usage":                   {"RequestStatistics", []string{"detailLookup", "retainedWindow", "usageTimeline", "usageQueries", "historyState"}},
 	"internal/api/handlers/management": {"Handler", []string{"configurationStore", "managementAccess", "managementTasks", "managementLifetime", "planRefreshController", "credentialHookStore", "usageManagement"}},
 }
