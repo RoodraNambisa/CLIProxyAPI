@@ -33,6 +33,8 @@
 | 重新登录 | `POST /chatgpt-web/auth-files/{name}/relogin` 用 `X-CPA-Credential-Revision` 请求头携带版本，同步和异步请求均适用 | 保留该请求头，发生冲突后重新选择 |
 | 文件转换任务 | 按名称提交时附带 `credential_revisions`，详见[任务说明](management-tasks_CN.md) | 逐条检查任务结果，跳过已被替换的源文件 |
 
+模型探测、推理验证、API 代调、渠道模型查询和 Grok 目录刷新都按请求开始时的实例处理。等待期间切换凭证管理器、目录或存储，或用新账号替换所选文件时，接口以 409 和 `credential_changed` 拒绝旧结果。已发出的请求可能产生用量，客户端应重新选择目标后再决定是否重试。同一文件的正常凭证续期可以保留查询结果。
+
 单项冲突或批量操作的失败项返回 409 且 `error_category` 为 `credential_changed` 时，需要刷新列表并重新选择凭证。别名占用、依赖保留等冲突可能同样返回 409，应按具体原因处理。
 
 版本映射必须覆盖全部所选文件且没有多余项。不可同时传两种条件，也不可和 `all=true` 合用。经过代理时要确保删除请求的 JSON 请求体能到达服务端。旧版没有版本字段时可按原协议操作，保护范围仅限服务端本次读取与写入之间。同名替换后需重新选择，不能把冲突重试为无条件写入。参见[请求示例与断言](../internal/api/handlers/management/credential_edit_revision_test.go)。

@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -22,6 +23,7 @@ type xaiCatalogRefreshSource struct {
 // RefreshXAIModels stores one snapshot per configured node. A partial failure
 // preserves that node's last success without erasing other directories.
 func (h *Handler) RefreshXAIModels(c *gin.Context) {
+	d := h.diagnostics()
 	var input struct {
 		Name string `json:"name"`
 	}
@@ -29,17 +31,21 @@ func (h *Handler) RefreshXAIModels(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "name is required"})
 		return
 	}
-	manager := h.coreAuthRuntimeManager()
+	if !d.check(c) {
+		return
+	}
+	manager := d.manager
 	if manager == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "credential manager unavailable"})
 		return
 	}
-	auth := h.credentialFiles().findManagedAuthWithManager(input.Name, manager)
+	auth := d.findManagedAuthWithManager(input.Name, manager)
 	if auth == nil || !strings.EqualFold(auth.Provider, "xai") {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Grok credential not found"})
 		return
 	}
-	cfg := h.currentConfig()
+	d.selectAuth(auth)
+	cfg := d.config
 	endpoints, err := helps.XAICatalogEndpoints(auth, cfg)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -48,7 +54,10 @@ func (h *Handler) RefreshXAIModels(c *gin.Context) {
 	fresh := make(map[string]*helps.XAIModelCatalog)
 	sources := make([]xaiCatalogRefreshSource, 0, len(endpoints))
 	for _, endpoint := range endpoints {
-		catalog, refreshedAuth, errRefresh := fetchXAIModelCatalog(c, manager, auth, endpoint)
+		catalog, refreshedAuth, errRefresh := d.fetchXAIModelCatalog(c.Request.Context(), auth, endpoint)
+		if !d.check(c) {
+			return
+		}
 		auth = refreshedAuth
 		if c.Request.Context().Err() != nil {
 			return
@@ -62,7 +71,7 @@ func (h *Handler) RefreshXAIModels(c *gin.Context) {
 		sources = append(sources, source)
 	}
 	if len(fresh) > 0 {
-		updated, installed, errSave := manager.MutateRuntimeMetadataIfCurrent(c.Request.Context(), auth, func(current *coreauth.Auth) {
+		updated, installed, errSave := manager.MutateRuntimeMetadataIfCurrent(d.writeContext(c.Request.Context()), auth, func(current *coreauth.Auth) {
 			active := helps.MergeXAIModelCatalogs(current, fresh, endpoints)
 			if current.Metadata == nil {
 				current.Metadata = make(map[string]any)
@@ -73,12 +82,15 @@ func (h *Handler) RefreshXAIModels(c *gin.Context) {
 				current.Metadata[helps.XAIModelCatalogKey] = active[0]
 			}
 		})
+		if !d.check(c) {
+			return
+		}
 		if errSave != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save Grok model catalogs"})
 			return
 		}
 		if !installed {
-			c.JSON(http.StatusConflict, gin.H{"error": "credential changed during model refresh; retry with the current credential"})
+			d.writeConflict(c)
 			return
 		}
 		auth = updated
@@ -105,14 +117,14 @@ func (h *Handler) RefreshXAIModels(c *gin.Context) {
 	})
 }
 
-func fetchXAIModelCatalog(c *gin.Context, manager *coreauth.Manager, auth *coreauth.Auth, endpoint string) (*helps.XAIModelCatalog, *coreauth.Auth, error) {
-	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, endpoint, nil)
+func (d *credentialDiagnostics) fetchXAIModelCatalog(ctx context.Context, auth *coreauth.Auth, endpoint string) (*helps.XAIModelCatalog, *coreauth.Auth, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, auth, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, body, auth, err := readXAIResourceQuery(c.Request.Context(), manager, auth, 1024*1024+1, func(current *coreauth.Auth) (*http.Response, error) {
-		return manager.HttpRequest(c.Request.Context(), current, req.Clone(c.Request.Context()))
+	resp, body, auth, err := d.readXAIResourceQuery(ctx, auth, 1024*1024+1, func(current *coreauth.Auth) (*http.Response, error) {
+		return d.manager.HttpRequest(ctx, current, req.Clone(ctx))
 	})
 	if err != nil {
 		return nil, auth, err

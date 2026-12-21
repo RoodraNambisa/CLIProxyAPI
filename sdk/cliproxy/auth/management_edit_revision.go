@@ -34,3 +34,23 @@ func (a *Auth) ManagementEditRevision() string {
 	sum := sha256.Sum256(buf)
 	return hex.EncodeToString(sum[:16])
 }
+
+// OwnsManagementSelection checks a read-only selection without cloning its
+// model state or metadata. File credentials allow renewal by the same owner.
+// Channels without a file revision require the exact installed generation.
+func (m *Manager) OwnsManagementSelection(expected *Auth) bool {
+	return m.readCredentials().ownsManagementSelection(expected)
+}
+
+func (v credentialReader) ownsManagementSelection(expected *Auth) bool {
+	if v.directory == nil || expected == nil || expected.ID == "" {
+		return false
+	}
+	revision := expected.ManagementEditRevision()
+	if revision == "" {
+		return v.authInstallationCurrent(expected)
+	}
+	v.guard.RLock()
+	defer v.guard.RUnlock()
+	return v.directory.get(expected.ID).ManagementEditRevision() == revision
+}

@@ -47,7 +47,12 @@ func (h *Handler) credentialView() credentialView {
 		}
 		if cached == nil || cached.generation != generation || cached.root != root || cached.storeRevision != version {
 			next := &credentialViewCache{generation: generation, storeRevision: version, root: root}
-			if !state.views.CompareAndSwap(cached, next) {
+			// On the first load both views can be nil while a proxy pool is
+			// replaced. Publish only the pool and manager captured together.
+			h.mu.Lock()
+			installed := h.proxyPoolManager == view.proxies && h.authManager == view.manager && state.routing.generation.Load() == generation && state.views.CompareAndSwap(cached, next)
+			h.mu.Unlock()
+			if !installed {
 				continue
 			}
 			cached = next

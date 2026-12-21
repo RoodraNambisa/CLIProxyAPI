@@ -79,6 +79,7 @@ func (h *Handler) VerifyAuthFileInference(c *gin.Context) {
 }
 
 func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
+	d := h.diagnostics()
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128*1024)
 	var input modelProbeRequest
 	if c.ShouldBindJSON(&input) != nil {
@@ -94,8 +95,11 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 		c.JSON(400, gin.H{"error": "probe prompt/body is too large or output token limit is outside 1–32768"})
 		return
 	}
-	manager := h.coreAuthRuntimeManager()
-	cfgSource := h.currentConfig()
+	if !d.check(c) {
+		return
+	}
+	manager := d.manager
+	cfgSource := d.config
 	if manager == nil {
 		c.JSON(503, gin.H{"error": "credential manager unavailable"})
 		return
@@ -104,10 +108,14 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 	if ref, ok := cfgSource.APICredentialByID(input.Name); ok && ref.Management.RuntimeID != "" {
 		lookupName = ref.Management.RuntimeID
 	}
-	auth := h.credentialFiles().findManagedAuthWithManager(lookupName, manager)
+	auth := d.findManagedAuthWithManager(lookupName, manager)
 	if auth == nil {
 		c.JSON(404, gin.H{"error": "credential not found"})
 		return
+	}
+	d.selectAuth(auth)
+	if auth.Attributes["config_id"] != "" {
+		d.publication = &h.settings.published
 	}
 	if verify {
 		if auth.Disabled || auth.Status == coreauth.StatusDisabled || !auth.LifecycleSelectable() || !manager.AuthSupportsRouteModel(auth, input.Model) {
@@ -192,8 +200,14 @@ func (h *Handler) runAuthFileProbe(c *gin.Context, verify bool) {
 	if input.CodexResponseGuard != "" {
 		ctx = core.WithResponseGuardMode(ctx, input.CodexResponseGuard)
 	}
-	err = manager.ProbeCredential(ctx, auth, executor, core.Request{Model: input.Model, Payload: payload}, opts, attempt.execute)
+	if !d.check(c) {
+		return
+	}
+	err = manager.ProbeCredential(d.writeContext(ctx), auth, executor, core.Request{Model: input.Model, Payload: payload}, opts, attempt.execute)
 	c.Header("Cache-Control", "no-store")
+	if !d.check(c) {
+		return
+	}
 	if verify {
 		attempt.writeVerification(c, ctx, err)
 		return

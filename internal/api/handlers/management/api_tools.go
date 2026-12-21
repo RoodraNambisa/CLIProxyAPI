@@ -28,7 +28,7 @@ const (
 	antigravityOAuthClientSecret = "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"
 )
 
-var antigravityOAuthTokenURL = "https://oauth2.googleapis.com/token"
+const antigravityOAuthTokenURL = "https://oauth2.googleapis.com/token"
 
 type apiCallRequest struct {
 	ProviderHeaders bool              `json:"provider_headers"`
@@ -98,16 +98,20 @@ type apiCallResponse struct {
 //	  -H "Content-Type: application/json" \
 //	  -d '{"auth_index":"<AUTH_INDEX>","method":"POST","url":"https://api.example.com/v1/fetchAvailableModels","header":{"Authorization":"Bearer $TOKEN$","Content-Type":"application/json","User-Agent":"cliproxyapi"},"data":"{}"}'
 func (h *Handler) APICall(c *gin.Context) {
+	d := h.diagnostics()
 	var body apiCallRequest
 	if errBindJSON := c.ShouldBindJSON(&body); errBindJSON != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
 		return
 	}
 
-	h.executeAPICall(c, body, nil)
+	d.executeAPICall(c, body, nil)
 }
 
-func (h *Handler) executeAPICall(c *gin.Context, body apiCallRequest, draft *coreauth.Auth) {
+func (d *credentialDiagnostics) executeAPICall(c *gin.Context, body apiCallRequest, draft *coreauth.Auth) {
+	if !d.check(c) {
+		return
+	}
 	method := strings.ToUpper(strings.TrimSpace(body.Method))
 	if method == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "missing method"})
@@ -125,7 +129,7 @@ func (h *Handler) executeAPICall(c *gin.Context, body apiCallRequest, draft *cor
 		return
 	}
 
-	auth, catalogTransport, ok := h.resolveAPICallRoute(c, body, draft)
+	auth, catalogTransport, ok := d.resolveAPICallRoute(c, body, draft)
 	if !ok {
 		return
 	}
@@ -143,11 +147,14 @@ func (h *Handler) executeAPICall(c *gin.Context, body apiCallRequest, draft *cor
 		return
 	}
 
-	headers, ok := h.applyAPICallHeaders(c, req, body.Header, auth, draft)
+	headers, ok := d.applyAPICallHeaders(c, req, body.Header, auth, draft)
 	if !ok {
 		return
 	}
-	requestConfig := h.currentConfig()
+	if !d.check(c) {
+		return
+	}
+	requestConfig := d.config
 	if body.ProviderHeaders {
 		host := strings.ToLower(parsedURL.Hostname())
 		if auth == nil || auth.Provider != "xai" || parsedURL.Scheme != "https" ||
@@ -172,28 +179,29 @@ func (h *Handler) executeAPICall(c *gin.Context, body apiCallRequest, draft *cor
 	if catalogTransport != nil {
 		httpClient.Transport = catalogTransport
 	} else {
-		httpClient.Transport = h.apiCallTransport(auth)
+		httpClient.Transport = apiCallTransportFor(d.config, auth)
 		defer httpClient.CloseIdleConnections()
 	}
 	// Only a credential-owned read can be repeated with refreshed headers.
 	if body.ProviderHeaders && method == http.MethodGet && body.Data == "" && headers.credentialHeader != "" && req.Header.Get("Authorization") == headers.credentialHeader {
-		h.queryGrokResource(c, req, auth, httpClient, headers.templates, requestConfig)
+		d.queryGrokResource(c, req, auth, httpClient, headers.templates, requestConfig)
 		return
 	}
-	h.sendAPICall(c, req, auth, httpClient)
+	d.sendAPICall(c, req, auth, httpClient)
 }
 
-func (h *Handler) resolveAPICallRoute(c *gin.Context, body apiCallRequest, draft *coreauth.Auth) (*coreauth.Auth, *http.Transport, bool) {
+func (d *credentialDiagnostics) resolveAPICallRoute(c *gin.Context, body apiCallRequest, draft *coreauth.Auth) (*coreauth.Auth, *http.Transport, bool) {
 	auth := draft
 	if auth == nil {
-		auth = h.authByIndex(firstNonEmptyString(body.AuthIndexSnake, body.AuthIndexCamel, body.AuthIndexPascal))
+		auth = d.authByIndex(firstNonEmptyString(body.AuthIndexSnake, body.AuthIndexCamel, body.AuthIndexPascal))
+		d.selectAuth(auth)
 	}
 	if auth != nil {
 		if coreauth.ChatGPTWebAuthRetainedForDependents(auth) {
 			c.JSON(http.StatusConflict, gin.H{"error": "credential is retained for Web dependents"})
 			return nil, nil, false
 		}
-		retiredFile, errCheck := h.credentialFiles().authBackedByRetiredGeminiCLIFile(auth)
+		retiredFile, errCheck := d.authBackedByRetiredGeminiCLIFile(auth)
 		if errCheck != nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "unable to verify auth file"})
 			return nil, nil, false
@@ -207,9 +215,15 @@ func (h *Handler) resolveAPICallRoute(c *gin.Context, body apiCallRequest, draft
 	var catalogTransport *http.Transport
 	var errProxy error
 	if draft != nil {
-		catalogTransport, errProxy = h.providerCatalogTransport(c.Request.Context(), draft)
-	} else if manager := h.coreAuthRuntimeManager(); auth != nil && manager != nil {
+		catalogTransport, errProxy = d.providerCatalogTransport(c.Request.Context(), draft)
+	} else if manager := d.manager; auth != nil && manager != nil {
 		auth, errProxy = manager.ResolveProxyAuth(c.Request.Context(), auth)
+	}
+	if !d.check(c) {
+		if catalogTransport != nil {
+			catalogTransport.CloseIdleConnections()
+		}
+		return nil, nil, false
 	}
 	if errProxy != nil {
 		if writeManagementProxyError(c, errProxy) {
@@ -235,7 +249,7 @@ type apiCallHeaders struct {
 
 // Interpolate only into the outgoing request. A caller can reuse the template
 // with another credential, including when the first attempt fails.
-func (h *Handler) applyAPICallHeaders(c *gin.Context, req *http.Request, original map[string]string, auth, draft *coreauth.Auth) (apiCallHeaders, bool) {
+func (d *credentialDiagnostics) applyAPICallHeaders(c *gin.Context, req *http.Request, original map[string]string, auth, draft *coreauth.Auth) (apiCallHeaders, bool) {
 	var headers apiCallHeaders
 	var token string
 	for key, value := range original {
@@ -245,7 +259,14 @@ func (h *Handler) applyAPICallHeaders(c *gin.Context, req *http.Request, origina
 				if draft != nil {
 					token = tokenValueForAuth(draft)
 				} else {
-					token, err = h.resolveTokenForAuth(c.Request.Context(), auth)
+					token, err = d.resolveTokenForAuth(c.Request.Context(), auth)
+				}
+				if !d.check(c) {
+					return apiCallHeaders{}, false
+				}
+				if credentialSelectionChanged(err) {
+					d.writeConflict(c)
+					return apiCallHeaders{}, false
 				}
 				if auth != nil && token == "" {
 					if err == nil {
@@ -277,10 +298,9 @@ func (h *Handler) applyAPICallHeaders(c *gin.Context, req *http.Request, origina
 	return headers, true
 }
 
-func (h *Handler) queryGrokResource(c *gin.Context, req *http.Request, auth *coreauth.Auth, httpClient *http.Client, tokenHeaders map[string]string, requestConfig *config.Config) {
+func (d *credentialDiagnostics) queryGrokResource(c *gin.Context, req *http.Request, auth *coreauth.Auth, httpClient *http.Client, tokenHeaders map[string]string, requestConfig *config.Config) {
 	ctx := c.Request.Context()
-	manager := h.coreAuthRuntimeManager()
-	resp, data, current, errQuery := readXAIResourceQuery(ctx, manager, auth, 0, func(current *coreauth.Auth) (*http.Response, error) {
+	resp, data, current, errQuery := d.readXAIResourceQuery(ctx, auth, 0, func(current *coreauth.Auth) (*http.Response, error) {
 		query := req.Clone(ctx)
 		for key, template := range tokenHeaders {
 			query.Header.Set(key, strings.ReplaceAll(template, "$TOKEN$", tokenValueForAuth(current)))
@@ -290,12 +310,15 @@ func (h *Handler) queryGrokResource(c *gin.Context, req *http.Request, auth *cor
 			return httpClient.Do(query)
 		}
 		client := *httpClient
-		client.Transport = h.apiCallTransport(current)
+		client.Transport = apiCallTransportFor(d.config, current)
 		defer client.CloseIdleConnections()
 		return client.Do(query)
 	})
+	if !d.check(c) {
+		return
+	}
 	if errQuery != nil {
-		errQuery = h.reportManagementProxyFailure(ctx, current, errQuery)
+		errQuery = d.reportManagementProxyFailure(ctx, current, errQuery)
 		if writeManagementProxyError(c, errQuery) {
 			return
 		}
@@ -310,10 +333,13 @@ func (h *Handler) queryGrokResource(c *gin.Context, req *http.Request, auth *cor
 
 }
 
-func (h *Handler) sendAPICall(c *gin.Context, req *http.Request, auth *coreauth.Auth, httpClient *http.Client) {
+func (d *credentialDiagnostics) sendAPICall(c *gin.Context, req *http.Request, auth *coreauth.Auth, httpClient *http.Client) {
 	resp, errDo := httpClient.Do(req)
 	if errDo != nil {
-		errDo = h.reportManagementProxyFailure(c.Request.Context(), auth, errDo)
+		if !d.check(c) {
+			return
+		}
+		errDo = d.reportManagementProxyFailure(c.Request.Context(), auth, errDo)
 		log.WithError(errDo).Debug("management APICall request failed")
 		if writeManagementProxyError(c, errDo) {
 			return
@@ -328,8 +354,11 @@ func (h *Handler) sendAPICall(c *gin.Context, req *http.Request, auth *coreauth.
 	}()
 
 	respBody, errReadAll := io.ReadAll(resp.Body)
+	if !d.check(c) {
+		return
+	}
 	if errReadAll != nil {
-		errReadAll = h.reportManagementProxyFailure(c.Request.Context(), auth, errReadAll)
+		errReadAll = d.reportManagementProxyFailure(c.Request.Context(), auth, errReadAll)
 		if writeManagementProxyError(c, errReadAll) {
 			return
 		}
@@ -371,20 +400,20 @@ func tokenValueForAuth(auth *coreauth.Auth) string {
 	return ""
 }
 
-func (h *Handler) resolveTokenForAuth(ctx context.Context, auth *coreauth.Auth) (string, error) {
+func (d *credentialDiagnostics) resolveTokenForAuth(ctx context.Context, auth *coreauth.Auth) (string, error) {
 	if auth == nil {
 		return "", nil
 	}
 
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "antigravity") {
-		token, errToken := h.refreshAntigravityOAuthAccessToken(ctx, auth)
+		token, errToken := d.refreshAntigravityOAuthAccessToken(ctx, auth, antigravityOAuthTokenURL)
 		return token, errToken
 	}
 
 	return tokenValueForAuth(auth), nil
 }
 
-func (h *Handler) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *coreauth.Auth) (string, error) {
+func (d *credentialDiagnostics) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *coreauth.Auth, endpoint string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -407,7 +436,10 @@ func (h *Handler) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *
 		return "", fmt.Errorf("antigravity refresh token missing")
 	}
 
-	tokenURL := strings.TrimSpace(antigravityOAuthTokenURL)
+	if !d.current() {
+		return "", errDiagnosticChanged
+	}
+	tokenURL := strings.TrimSpace(endpoint)
 	if tokenURL == "" {
 		tokenURL = "https://oauth2.googleapis.com/token"
 	}
@@ -425,12 +457,12 @@ func (h *Handler) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *
 
 	httpClient := &http.Client{
 		Timeout:   defaultAPICallTimeout,
-		Transport: h.apiCallTransport(auth),
+		Transport: apiCallTransportFor(d.config, auth),
 	}
 	defer httpClient.CloseIdleConnections()
 	resp, errDo := httpClient.Do(req)
 	if errDo != nil {
-		return "", h.reportManagementProxyFailure(ctx, auth, errDo)
+		return "", d.reportManagementProxyFailure(ctx, auth, errDo)
 	}
 	defer func() {
 		if errClose := resp.Body.Close(); errClose != nil {
@@ -463,6 +495,11 @@ func (h *Handler) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *
 	if auth.Metadata == nil {
 		auth.Metadata = make(map[string]any)
 	}
+	if !d.current() {
+		return "", errDiagnosticChanged
+	}
+	expected := auth
+	auth = expected.Clone()
 	now := time.Now()
 	auth.Metadata["access_token"] = strings.TrimSpace(tokenResp.AccessToken)
 	if strings.TrimSpace(tokenResp.RefreshToken) != "" {
@@ -475,10 +512,14 @@ func (h *Handler) refreshAntigravityOAuthAccessToken(ctx context.Context, auth *
 	}
 	auth.Metadata["type"] = "antigravity"
 
-	if manager := h.coreAuthRuntimeManager(); manager != nil {
+	if manager := d.manager; manager != nil {
 		auth.LastRefreshedAt = now
 		auth.UpdatedAt = now
-		if _, err := manager.Update(ctx, auth); err != nil {
+		_, installed, err := manager.UpdateRefreshedIfCurrent(d.writeContext(ctx), expected, auth)
+		if credentialOwnerChanged(err) || !installed && err == nil {
+			return "", errDiagnosticChanged
+		}
+		if err != nil {
 			log.Errorf("failed to persist refreshed antigravity auth %s: %v", auth.ID, err)
 		}
 	}
@@ -596,9 +637,9 @@ func tokenValueFromMetadata(metadata map[string]any) string {
 	return ""
 }
 
-func (h *Handler) authByIndex(authIndex string) *coreauth.Auth {
+func (d *credentialDiagnostics) authByIndex(authIndex string) *coreauth.Auth {
 	authIndex = strings.TrimSpace(authIndex)
-	manager := h.coreAuthRuntimeManager()
+	manager := d.manager
 	if authIndex == "" || manager == nil {
 		return nil
 	}

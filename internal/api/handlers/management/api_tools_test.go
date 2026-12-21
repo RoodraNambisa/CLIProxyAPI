@@ -624,7 +624,8 @@ func TestAuthByIndexDistinguishesSharedAPIKeysAcrossProviders(t *testing.T) {
 
 	h := &Handler{authManager: manager}
 
-	gotGemini := h.authByIndex(geminiIndex)
+	d := h.diagnostics()
+	gotGemini := d.authByIndex(geminiIndex)
 	if gotGemini == nil {
 		t.Fatal("expected gemini auth by index")
 	}
@@ -632,7 +633,7 @@ func TestAuthByIndexDistinguishesSharedAPIKeysAcrossProviders(t *testing.T) {
 		t.Fatalf("authByIndex(gemini) returned %q, want %q", gotGemini.ID, geminiAuth.ID)
 	}
 
-	gotCompat := h.authByIndex(compatIndex)
+	gotCompat := d.authByIndex(compatIndex)
 	if gotCompat == nil {
 		t.Fatal("expected compat auth by index")
 	}
@@ -656,7 +657,8 @@ func TestAPICallDoesNotRetainCredentialsInInputHeaders(t *testing.T) {
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(http.MethodPost, "/api-call", nil)
 		draft := &coreauth.Auth{Provider: "codex", ID: "fixture", Attributes: map[string]string{"source": "config:codex[fixture]", "api_key": key}}
-		h.executeAPICall(c, body, draft)
+		d := h.diagnostics()
+		d.executeAPICall(c, body, draft)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("unexpected status %d", rec.Code)
 		}

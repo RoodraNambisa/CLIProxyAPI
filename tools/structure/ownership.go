@@ -35,7 +35,7 @@ var ownershipRules = map[string]ownershipRule{
 	"internal/api/handlers/management": {"Handler", []string{
 		"configurationStore", "configTransaction", "configPublication", "SettingsEndpoints", "ProviderKeysEndpoints",
 		"managementAccess", "managementTasks", "managementLifetime", "providerListSnapshot", "planRefreshController",
-		"credentialHookStore", "credentialOperation", "credentialEdit", "credentialView", "credentialViewCache", "accountDisclosure",
+		"credentialHookStore", "credentialOperation", "credentialEdit", "credentialView", "credentialDiagnostics", "credentialViewCache", "accountDisclosure",
 		"webCredentialWork", "webMutationBatch", "identityConversion", "loginOwner", "captureEndpoints", "LogEndpoints", "logResources", "logReaderSlots", "queuedCredential",
 		"usageManagement", "usageHistoryOperation", "usageReport", "UsageReports", "usageDirectory", "usageQueryCaches",
 	}},

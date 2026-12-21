@@ -39,6 +39,12 @@ func preparedUpdate(ctx context.Context, kind updateKind, expected, updated *Aut
 	}
 	if kind == updateRenewal {
 		u.stamp, _ = ctx.Value(operatorRefreshTimeKey{}).(time.Time)
+		// Operators supply an explicit timestamp. Other OAuth providers can
+		// advance their own renewal time without issuing a Codex receipt or
+		// changing the Web session clock.
+		if u.stamp.IsZero() && !strings.EqualFold(expected.Provider, "codex") && !isNativeChatGPTWebCredentialAuth(expected) && updated.LastRefreshedAt.After(expected.LastRefreshedAt) {
+			u.stamp = updated.LastRefreshedAt
+		}
 	} else if u.forceReplacement && IsCodexOAuthCredential(updated) && updated.CodexRefreshGrant() != "" && updated.CodexRefreshGrant() != expected.CodexRefreshGrant() {
 		// A new login sets the refresh clock without attesting a renewal.
 		u.stamp = updated.LastRefreshedAt

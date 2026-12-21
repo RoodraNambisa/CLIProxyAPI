@@ -22,6 +22,7 @@ import (
 
 // DiscoverProviderCredentialModels delegates transport and cancellation to APICall.
 func (h *Handler) DiscoverProviderCredentialModels(c *gin.Context) {
+	d := h.diagnostics()
 	var input struct {
 		Kind      string                     `json:"kind"`
 		Values    map[string]json.RawMessage `json:"values"`
@@ -35,7 +36,8 @@ func (h *Handler) DiscoverProviderCredentialModels(c *gin.Context) {
 	ref := config.APICredentialRef{Kind: input.Kind, Management: &config.APIManagement{}}
 	ok := input.Values != nil
 	if id := c.Param("id"); id != "" {
-		ref, ok = credentialedit.Find(h.currentConfig(), id)
+		d.publication = &h.settings.published
+		ref, ok = credentialedit.Find(d.config, id)
 	}
 	if !ok {
 		c.JSON(404, gin.H{"error": "API credential not found"})
@@ -135,7 +137,7 @@ func (h *Handler) DiscoverProviderCredentialModels(c *gin.Context) {
 			headers["Authorization"] = "Bearer $TOKEN$"
 		}
 	}
-	h.executeAPICall(c, apiCallRequest{Method: http.MethodGet, URL: u.String(), Header: headers}, auth)
+	d.executeAPICall(c, apiCallRequest{Method: http.MethodGet, URL: u.String(), Header: headers}, auth)
 }
 
 type catalogFields struct {
@@ -232,19 +234,19 @@ func providerCatalogDraft(ref config.APICredentialRef, values map[string]json.Ra
 	return fields, auth, nil
 }
 
-func (h *Handler) providerCatalogTransport(ctx context.Context, auth *coreauth.Auth) (*http.Transport, error) {
+func (d *credentialDiagnostics) providerCatalogTransport(ctx context.Context, auth *coreauth.Auth) (*http.Transport, error) {
 	var route coreauth.ResolvedProxy
 	var err error
-	if pool := h.proxyPoolRuntimeManager(); pool != nil {
+	if pool := d.proxies; pool != nil {
 		route, err = pool.ResolveForProbe(ctx, auth)
 	} else {
-		route, err = h.coreAuthRuntimeManager().ResolveProxyForProbe(ctx, auth)
+		route, err = d.manager.ResolveProxyForProbe(ctx, auth)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if route.URL == "" && route.Source == "" {
-		if cfg := h.currentConfig(); cfg != nil {
+		if cfg := d.config; cfg != nil {
 			priority, _ := strconv.Atoi(auth.Attributes["priority"])
 			if _, matched := config.MatchProxyRuleTargets(cfg.ProxyRules, auth.Provider, priority); matched {
 				return nil, &proxypool.UnavailableError{}

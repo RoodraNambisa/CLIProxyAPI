@@ -14,8 +14,12 @@ import (
 
 // readXAIResourceQuery retries one read-only query after OAuth token rejection.
 // Close the previous response before rotating its credential runtime instance.
-func readXAIResourceQuery(ctx context.Context, manager *coreauth.Manager, auth *coreauth.Auth, limit int64, query func(*coreauth.Auth) (*http.Response, error)) (*http.Response, []byte, *coreauth.Auth, error) {
+func (d *credentialDiagnostics) readXAIResourceQuery(ctx context.Context, auth *coreauth.Auth, limit int64, query func(*coreauth.Auth) (*http.Response, error)) (*http.Response, []byte, *coreauth.Auth, error) {
+	manager := d.manager
 	for attempt := 0; ; attempt++ {
+		if !d.current() {
+			return nil, nil, auth, errDiagnosticChanged
+		}
 		resp, err := query(auth)
 		if err != nil || resp == nil || resp.Body == nil {
 			if resp != nil && resp.Body != nil {
@@ -43,7 +47,10 @@ func readXAIResourceQuery(ctx context.Context, manager *coreauth.Manager, auth *
 			strings.TrimSpace(auth.Attributes["api_key"]) != "" || stringValue(auth.Metadata, "refresh_token") == "" {
 			return resp, body, auth, nil
 		}
-		refreshed, errRefresh := manager.RefreshXAIAfterUnauthorized(ctx, auth)
+		if !d.current() {
+			return nil, nil, auth, errDiagnosticChanged
+		}
+		refreshed, errRefresh := manager.RefreshXAIAfterUnauthorized(d.writeContext(ctx), auth)
 		if errRefresh != nil {
 			if ctx.Err() != nil {
 				return resp, body, auth, ctx.Err()

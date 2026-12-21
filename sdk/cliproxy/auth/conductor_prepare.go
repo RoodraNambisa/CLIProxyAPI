@@ -173,9 +173,9 @@ func (m *Manager) prepareRequestAuthSynchronized(ctx context.Context, executor P
 }
 
 func (m *Manager) installPreparedRequestAuthDurably(ctx context.Context, expected, updated *Auth, refreshAware bool) (*Auth, error) {
-	// Codex has its own grant journal. A local write failure must not apply
-	// the ChatGPT Web re-login policy to a still-usable Codex access token.
-	if !refreshAware || expected != nil && strings.EqualFold(expected.Provider, "codex") {
+	// Only ChatGPT Web owns this persistence queue and re-login policy.
+	// Other providers handle their own write failures and refresh receipts.
+	if !refreshAware || !isNativeChatGPTWebCredentialAuth(expected) {
 		return m.installPreparedRequestAuth(ctx, expected, updated, refreshAware)
 	}
 	return m.commitChatGPTWebRefreshDurably(ctx, expected, updated, time.Time{}, func(commitCtx context.Context) (*Auth, error) {
