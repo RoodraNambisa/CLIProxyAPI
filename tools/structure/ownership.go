@@ -58,7 +58,7 @@ func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) 
 	rule, checkOwner := ownershipRules[dir]
 	core := dir == "internal/credentialedit" || dir == "internal/usage" || dir == "internal/registry" || dir == "sdk/cliproxy/auth" || dir == "sdk/cliproxy/usage"
 	scoped := scopedRuntimeTypes[dir]
-	if !checkOwner && !core && len(scoped) == 0 {
+	if !checkOwner && !core && len(scoped) == 0 && dir != "internal/pathlock" {
 		return
 	}
 	add := func(reason string, pos token.Pos) {
@@ -69,6 +69,9 @@ func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) 
 		id, err := strconv.Unquote(imp.Path.Value)
 		if err != nil {
 			continue
+		}
+		if dir == "internal/pathlock" && strings.HasPrefix(id, modulePrefix) {
+			add("file coordination must remain independent of application packages", imp.Pos())
 		}
 		if core && transportImport(id) {
 			add("core imports "+id, imp.Pos())

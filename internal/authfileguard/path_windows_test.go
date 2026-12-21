@@ -19,8 +19,8 @@ func TestNormalizePathKeyFoldsWindowsAliases(t *testing.T) {
 		{left: `\\?\UNC\Server\Share\auth.json`, right: `\\server\share\AUTH.JSON`},
 	}
 	for _, test := range tests {
-		if left, right := normalizePathKey(test.left), normalizePathKey(test.right); left != right {
-			t.Fatalf("normalizePathKey(%q) = %q, normalizePathKey(%q) = %q", test.left, left, test.right, right)
+		if left, right := PathIdentity(test.left), PathIdentity(test.right); left != right {
+			t.Fatalf("PathIdentity(%q) = %q, PathIdentity(%q) = %q", test.left, left, test.right, right)
 		}
 	}
 }
@@ -61,7 +61,7 @@ func testWindowsRetiredAliasLifecycle(t *testing.T, createAlias func(string, str
 		ClearRetired(realPathB)
 	})
 
-	if aliasKey, realKey := normalizePathKey(aliasPath), normalizePathKey(realPathA); aliasKey != realKey {
+	if aliasKey, realKey := PathIdentity(aliasPath), PathIdentity(realPathA); aliasKey != realKey {
 		t.Fatalf("filesystem alias keys differ: alias=%q real=%q", aliasKey, realKey)
 	}
 	MarkRetired(aliasPath)

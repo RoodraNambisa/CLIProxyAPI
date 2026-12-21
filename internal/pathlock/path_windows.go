@@ -1,6 +1,6 @@
 //go:build windows
 
-package authfileguard
+package pathlock
 
 import (
 	"path/filepath"

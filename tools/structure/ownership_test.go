@@ -21,6 +21,8 @@ func TestModuleBoundaries(t *testing.T) {
 		{"draft adapter coupling", "internal/credentialedit", "import \"" + modulePrefix + "internal/api\"", 1},
 		{"draft storage coupling", "internal/credentialedit", "import s \"" + modulePrefix + "internal/store\"", 1},
 		{"draft manager coupling", "internal/credentialedit", "import c \"" + modulePrefix + "sdk/cliproxy/auth\"", 1},
+		{"paths independent of usage", "internal/pathlock", "import _ \"" + modulePrefix + "internal/usage\"", 1},
+		{"path utilities", "internal/pathlock", "import _ \"path/filepath\"", 0},
 		{"draft model", "internal/credentialedit", "import \"" + modulePrefix + "internal/config\"", 0},
 		{"retained history handler", "internal/api/handlers/management", "type usageHistoryOperation struct{owner *Handler}", 1},
 		{"list snapshot handler", "internal/api/handlers/management", "type providerListSnapshot struct{owner *Handler}", 1},
