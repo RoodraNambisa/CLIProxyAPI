@@ -3,10 +3,8 @@ package executor
 import (
 	"context"
 	"crypto/sha256"
-	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -38,42 +36,20 @@ type codexIdentityReplacement struct {
 }
 
 func (e *CodexExecutor) cacheHelper(ctx context.Context, from sdktranslator.Format, url string, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, userPayload []byte, rawJSON []byte, allowIdentityConfuse bool) (*http.Request, []byte, codexIdentityConfuseState, error) {
-	var cache helps.CodexCache
-	if from == "claude" {
-		userIDResult := gjson.GetBytes(req.Payload, "metadata.user_id")
-		if userIDResult.Exists() {
-			key := fmt.Sprintf("%s-%s", req.Model, userIDResult.String())
-			var errCache error
-			cache, errCache = codexPromptCacheIdentity(key)
-			if errCache != nil {
-				return nil, nil, codexIdentityConfuseState{}, errCache
-			}
-		}
-	} else if from == "openai-response" {
-		promptCacheKey := gjson.GetBytes(req.Payload, "prompt_cache_key")
-		if promptCacheKey.Exists() {
-			cache.ID = promptCacheKey.String()
-		}
-	} else if from == "openai" {
-		if apiKey := strings.TrimSpace(helps.APIKeyFromContext(ctx)); apiKey != "" {
-			var errCache error
-			cache, errCache = codexPromptCacheIdentity(codexPromptCacheLookupKey("openai", apiKey))
-			if errCache != nil {
-				return nil, nil, codexIdentityConfuseState{}, errCache
-			}
-		}
+	cacheID, err := e.clients.PromptCacheID(ctx, from, req, opts)
+	if err != nil {
+		return nil, nil, codexIdentityConfuseState{}, err
 	}
-
 	prepared := e.codexPreparedSessionIdentity(ctx, req, opts).forAuth(auth)
 	if prepared.Policy.ConfuseEffective && prepared.OriginalChatIdentity != nil && prepared.OriginalChatIdentity.CacheKey != "" {
-		cache.ID = prepared.OriginalChatIdentity.CacheKey
+		cacheID = prepared.OriginalChatIdentity.CacheKey
 	}
-	if cache.ID != "" {
-		rawJSON, _ = helps.SetStringIfDifferent(rawJSON, "prompt_cache_key", cache.ID)
+	if cacheID != "" {
+		rawJSON, _ = helps.SetStringIfDifferent(rawJSON, "prompt_cache_key", cacheID)
 	}
 	sessionHeaderID := ""
-	if _, errParse := uuid.Parse(strings.TrimSpace(cache.ID)); errParse == nil {
-		sessionHeaderID = cache.ID
+	if _, errParse := uuid.Parse(strings.TrimSpace(cacheID)); errParse == nil {
+		sessionHeaderID = cacheID
 	}
 	var identityState codexIdentityConfuseState
 	if allowIdentityConfuse {
@@ -91,26 +67,6 @@ func (e *CodexExecutor) cacheHelper(ctx context.Context, from sdktranslator.Form
 		httpReq.Header.Set("Session-Id", sessionHeaderID)
 	}
 	return httpReq, rawJSON, identityState, nil
-}
-
-func codexPromptCacheIdentity(key string) (helps.CodexCache, error) {
-	if cached, ok := helps.GetCodexCache(key); ok {
-		if parsed, err := uuid.Parse(strings.TrimSpace(cached.ID)); err == nil && parsed.Version() == 7 {
-			return cached, nil
-		}
-	}
-	id, err := helps.NewCodexUUIDv7()
-	if err != nil {
-		return helps.CodexCache{}, err
-	}
-	cache := helps.CodexCache{ID: id, Expire: time.Now().Add(time.Hour)}
-	helps.SetCodexCache(key, cache)
-	return cache, nil
-}
-
-func codexPromptCacheLookupKey(namespace, value string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(value)))
-	return fmt.Sprintf("%s:%x", strings.TrimSpace(namespace), sum)
 }
 
 func applyCodexIdentityConfuseBody(cfg *config.Config, auth *cliproxyauth.Auth, userPayload []byte, rawJSON []byte, turnIDBase ...string) ([]byte, codexIdentityConfuseState) {

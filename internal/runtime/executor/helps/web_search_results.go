@@ -26,9 +26,8 @@ const (
 	maxSearchTurnBytes   = 4 << 20
 )
 
-var webSearchResults sessionValueCache
-
 type WebSearchReplay struct {
+	cache   *sessionValueCache
 	scope   [32]byte
 	ttl     time.Duration
 	limit   int
@@ -60,7 +59,7 @@ func originalHeaders(ctx context.Context) http.Header {
 
 // NewWebSearchReplay uses the original client session, before any upstream
 // identity projection. No content fingerprints or process-wide fallback.
-func NewWebSearchReplay(ctx context.Context, cfg *config.Config, cred *auth.Auth, req core.Request, opts core.Options) *WebSearchReplay {
+func (s *ClientSessions) NewWebSearchReplay(ctx context.Context, cfg *config.Config, cred *auth.Auth, req core.Request, opts core.Options) *WebSearchReplay {
 	if cfg == nil || !cfg.Client.Codex.WebSearchResultCache.Enabled || cred == nil || cred.ID == "" || (opts.SourceFormat != translator.FormatOpenAIResponse && opts.SourceFormat != translator.FormatCodex) {
 		return nil
 	}
@@ -81,7 +80,7 @@ func NewWebSearchReplay(ctx context.Context, cfg *config.Config, cred *auth.Auth
 		return nil
 	}
 	identity, _ := json.Marshal([]string{explicitCaller(ctx, req, opts), cred.Provider, cred.ID, cred.RuntimeInstanceID(), req.Model, scope.SessionID, scope.ThreadID})
-	return &WebSearchReplay{scope: sha256.Sum256(identity), ttl: ttl, limit: limit}
+	return &WebSearchReplay{cache: &s.owner().results, scope: sha256.Sum256(identity), ttl: ttl, limit: limit}
 }
 
 func (r *WebSearchReplay) key(item gjson.Result) [32]byte {
@@ -130,7 +129,7 @@ func (r *WebSearchReplay) Restore(body []byte) []byte {
 		if results.Exists() && results.Type != gjson.Null && !(results.IsArray() && results.Get("#").Int() == 0) {
 			continue
 		}
-		value := webSearchResults.load(r.key(item), "", false, time.Now(), r.ttl, r.limit, maxSearchCacheBytes)
+		value := r.cache.load(r.key(item), "", false, time.Now(), r.ttl, r.limit, maxSearchCacheBytes)
 		if value == "" || total+len(value) > maxSearchTurnBytes {
 			continue
 		}
@@ -208,7 +207,7 @@ func (r *WebSearchReplay) Observe(ctx context.Context, data []byte) {
 	}
 	root.Get("output").ForEach(func(_, item gjson.Result) bool { r.collect(item); return true })
 	for key, value := range r.pending {
-		webSearchResults.load(key, value, true, time.Now(), r.ttl, r.limit, maxSearchCacheBytes)
+		r.cache.load(key, value, true, time.Now(), r.ttl, r.limit, maxSearchCacheBytes)
 	}
 	r.pending = nil
 	r.size = 0

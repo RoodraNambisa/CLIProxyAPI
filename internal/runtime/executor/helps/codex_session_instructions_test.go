@@ -26,7 +26,7 @@ func TestSessionInstructionsBoundaries(t *testing.T) {
 	prepare := func(raw string, status int) ([]byte, CodexInstructionTurn) {
 		t.Helper()
 		body := []byte(raw)
-		got, turn, err := PrepareCodexSessionInstructions(t.Context(), cfg, cred, core.Request{Model: "m", Payload: body}, opts, body, true)
+		got, turn, err := standaloneClients.PrepareCodexSessionInstructions(t.Context(), cfg, cred, core.Request{Model: "m", Payload: body}, opts, body, true)
 		if !bytes.Equal(body, []byte(raw)) {
 			t.Fatal("source mutation")
 		}
@@ -91,7 +91,7 @@ func TestSessionInstructionsBoundaries(t *testing.T) {
 	if child.Bind(&chain, &websocket.Conn{}) == nil || child.Bind(&chain, conn) != nil || child.Bind(&chain, conn) == nil {
 		t.Fatal("connection proof was reused")
 	}
-	sessionInstructions.load(turn.key, "", false, time.Now().Add(instructionLifetime), instructionLifetime, instructionSessions, instructionSessions*instructionMaxBytes)
+	standaloneClients.instructions.load(turn.key, "", false, time.Now().Add(instructionLifetime), instructionLifetime, instructionSessions, instructionSessions*instructionMaxBytes)
 	prepare(reuse, 409)
 	prepare(start, 0)
 }
@@ -104,7 +104,7 @@ func TestSessionInstructionsConcurrentFirstWriter(t *testing.T) {
 	for i := range 32 {
 		wg.Go(func() {
 			raw := []byte(fmt.Sprintf(`{"client_metadata":{"cpa_session_instructions":"start"},"instructions":"candidate%d","input":[]}`, i))
-			out, _, err := PrepareCodexSessionInstructions(t.Context(), nil, cred, core.Request{Payload: raw}, opts, raw, false)
+			out, _, err := standaloneClients.PrepareCodexSessionInstructions(t.Context(), nil, cred, core.Request{Payload: raw}, opts, raw, false)
 			if err != nil {
 				t.Error(err)
 				return
@@ -131,7 +131,7 @@ func TestSessionInstructionsIsolateFrameScope(t *testing.T) {
 	}
 	prepare := func(meta, mode, text string) (string, error) {
 		raw := []byte(fmt.Sprintf(`{"client_metadata":{"cpa_session_instructions":%q,%s},"instructions":%q,"input":[]}`, mode, meta, text))
-		out, _, err := PrepareCodexSessionInstructions(t.Context(), nil, cred, core.Request{Model: "m", Payload: raw}, opts, raw, true)
+		out, _, err := standaloneClients.PrepareCodexSessionInstructions(t.Context(), nil, cred, core.Request{Model: "m", Payload: raw}, opts, raw, true)
 		return gjson.GetBytes(out, "input.0.content.0.text").Str, err
 	}
 	const main = `"session_id":"A","thread_id":"main"`

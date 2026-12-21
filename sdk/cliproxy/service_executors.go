@@ -117,7 +117,7 @@ func (s *Service) bindProviderExecutor(target providerBinding, authID string, fo
 	case "antigravity":
 		s.coreManager.RegisterExecutor(s.providerSessions.Antigravity(cfg))
 	case "claude":
-		s.coreManager.RegisterExecutor(executor.NewClaudeExecutor(cfg))
+		s.coreManager.RegisterExecutor(s.providerSessions.Claude(cfg))
 	case "copilot":
 		if existing, ok := s.coreManager.Executor("copilot"); ok {
 			if prior, ok := existing.(*executor.CopilotExecutor); ok {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -16,18 +15,6 @@ import (
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 	"github.com/tidwall/gjson"
 )
-
-func TestCodexPromptCacheLookupKeyDoesNotRetainAPIKey(t *testing.T) {
-	const apiKey = "secret-downstream-api-key"
-	first := codexPromptCacheLookupKey("openai", apiKey)
-	second := codexPromptCacheLookupKey("openai", apiKey)
-	if first != second {
-		t.Fatalf("lookup keys differ: %q != %q", first, second)
-	}
-	if strings.Contains(first, apiKey) {
-		t.Fatalf("lookup key retains plaintext API key: %q", first)
-	}
-}
 
 func TestCodexExecutorCacheHelper_OpenAIChatCompletions_StablePromptCacheKeyFromAPIKey(t *testing.T) {
 	recorder := httptest.NewRecorder()

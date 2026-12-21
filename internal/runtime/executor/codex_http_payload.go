@@ -87,11 +87,11 @@ func (e *CodexExecutor) prepareCodexHTTPPayload(
 	reporter.ObserveCodexThinking(req.Model, beforeThinking, body)
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	body = normalizeCodexOutputLimit(body, auth)
-	body, instructions, err := helps.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, false)
+	body, instructions, err := e.clients.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, false)
 	if err != nil {
 		return codexHTTPPayload{}, err
 	}
-	search := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
+	search := e.clients.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
 	body = search.Restore(body)
 	if opts.Alt != "responses/compact" {
 		body = search.RequestResults(body)

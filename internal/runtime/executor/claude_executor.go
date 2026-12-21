@@ -23,7 +23,8 @@ import (
 // ClaudeExecutor is a stateless executor for Anthropic Claude over the messages API.
 // If api_key is unavailable on auth, it falls back to legacy via ClientAdapter.
 type ClaudeExecutor struct {
-	cfg *config.Config
+	clients *helps.ClientSessions
+	cfg     *config.Config
 }
 
 // claudeToolPrefix is empty to match real Claude Code behavior (no tool name prefix).
@@ -139,7 +140,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		originalPayloadSource = opts.OriginalRequest
 	}
 	originalPayload := originalPayloadSource
-	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
+	searchReplay := e.clients.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
 	req.Payload = searchReplay.Restore(req.Payload)
 	translationOptions := helps.TranslationOptions(req)
 	originalTranslated, err := helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, e.cfg, from, to, baseModel, originalPayload, stream, translationOptions)
@@ -332,7 +333,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 		originalPayloadSource = opts.OriginalRequest
 	}
 	originalPayload := originalPayloadSource
-	searchReplay := helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
+	searchReplay := e.clients.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
 	req.Payload = searchReplay.Restore(req.Payload)
 	translationOptions := helps.TranslationOptions(req)
 	originalTranslated, err := helps.TranslateRequestWithCodexMultiAgentV2(ctx, opts.Headers, e.cfg, from, to, baseModel, originalPayload, true, translationOptions)

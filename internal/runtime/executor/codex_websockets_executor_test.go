@@ -1171,7 +1171,7 @@ func TestApplyCodexWebsocketHeadersPreservesExplicitAPIKeyUserAgent(t *testing.T
 func TestApplyCodexPromptCacheHeadersKeepsOpaquePromptCacheOutOfSessionHeaders(t *testing.T) {
 	req := cliproxyexecutor.Request{Model: "gpt-5-codex", Payload: []byte(`{"prompt_cache_key":"cache-1"}`)}
 
-	_, headers, err := applyCodexPromptCacheHeaders(t.Context(), "openai-response", req, []byte(`{"model":"gpt-5-codex"}`))
+	_, headers, err := (&CodexExecutor{}).applyCodexPromptCacheHeaders(t.Context(), "openai-response", req, cliproxyexecutor.Options{}, []byte(`{"model":"gpt-5-codex"}`))
 	if err != nil {
 		t.Fatalf("applyCodexPromptCacheHeaders() error = %v", err)
 	}
@@ -1216,7 +1216,7 @@ func TestApplyCodexWebsocketHeadersIdentityConfuseRemapsPromptCacheKey(t *testin
 	if errTurn != nil {
 		t.Fatalf("generate turn ID: %v", errTurn)
 	}
-	body, headers, err := applyCodexPromptCacheHeaders(t.Context(), "openai-response", req, []byte(`{"model":"gpt-5-codex"}`))
+	body, headers, err := (&CodexExecutor{}).applyCodexPromptCacheHeaders(t.Context(), "openai-response", req, cliproxyexecutor.Options{}, []byte(`{"model":"gpt-5-codex"}`))
 	if err != nil {
 		t.Fatalf("applyCodexPromptCacheHeaders() error = %v", err)
 	}

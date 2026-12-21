@@ -18,7 +18,7 @@ func TestSearchReplayBoundsAndIsolation(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Client.Codex.WebSearchResultCache = config.WebSearchResultCacheConfig{Enabled: true, Limit: 2}
 	scope := func(id, caller, session, thread string) *WebSearchReplay {
-		return NewWebSearchReplay(t.Context(), cfg, &auth.Auth{ID: id, Provider: "codex"}, core.Request{Model: "m"}, core.Options{SourceFormat: translator.FormatOpenAIResponse, Headers: http.Header{"Session-Id": {session}, "Thread-Id": {thread}}, Metadata: map[string]any{core.CallerScopeMetadataKey: caller}})
+		return standaloneClients.NewWebSearchReplay(t.Context(), cfg, &auth.Auth{ID: id, Provider: "codex"}, core.Request{Model: "m"}, core.Options{SourceFormat: translator.FormatOpenAIResponse, Headers: http.Header{"Session-Id": {session}, "Thread-Id": {thread}}, Metadata: map[string]any{core.CallerScopeMetadataKey: caller}})
 	}
 	r := scope("a", "client", "s", "thread")
 	body := []byte(`{"input":[{"type":"web_search_call","id":"same","results":[]},{"type":"web_search_call","id":"same","results":[{"url":"own"}]},{"type":"web_search_call","id":"same"}]}`)
@@ -53,6 +53,7 @@ func TestSearchReplayBoundsAndIsolation(t *testing.T) {
 		t.Fatal("oldest result not evicted")
 	}
 	var cache sessionValueCache
+	defer cache.close()
 	now := time.Now()
 	key := [32]byte{1}
 	cache.load(key, "value", false, now, time.Minute, 3, 8)

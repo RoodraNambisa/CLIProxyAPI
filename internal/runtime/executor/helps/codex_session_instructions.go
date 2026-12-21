@@ -27,8 +27,6 @@ const (
 	instructionSessions      = 512
 )
 
-var sessionInstructions sessionValueCache
-
 type instructionError struct {
 	status  int
 	message string
@@ -122,6 +120,7 @@ func instructionPrefix(item gjson.Result, digest [32]byte) bool {
 // A turn keeps only request-local proof. No cached prompt is retained by a
 // socket, copied into a log, or used to fill another credential's requests.
 type CodexInstructionTurn struct {
+	window           *sessionValueCache
 	key, digest      [32]byte
 	parent, created  string
 	managed, invalid bool
@@ -138,7 +137,7 @@ func mayHaveInstructions(body []byte) bool {
 	return util.ContainsRequestToken(body, `"`+sessionInstructionMarker+`"`) || util.ContainsRequestToken(body, `\u`)
 }
 
-func PrepareCodexSessionInstructions(ctx context.Context, cfg *config.Config, credential *auth.Auth, req core.Request, opts core.Options, body []byte, ws bool) ([]byte, CodexInstructionTurn, error) {
+func (s *ClientSessions) PrepareCodexSessionInstructions(ctx context.Context, cfg *config.Config, credential *auth.Auth, req core.Request, opts core.Options, body []byte, ws bool) ([]byte, CodexInstructionTurn, error) {
 	var turn CodexInstructionTurn
 	if opts.SourceFormat != translator.FormatOpenAIResponse && opts.SourceFormat != translator.FormatCodex {
 		return body, turn, nil
@@ -163,6 +162,7 @@ func PrepareCodexSessionInstructions(ctx context.Context, cfg *config.Config, cr
 		return body, turn, invalid
 	}
 	turn.parent = strings.Clone(parent)
+	turn.window = &s.owner().instructions
 	turn.key = instructionKey(ctx, credential, req, opts)
 	if !marker.Exists() {
 		return body, turn, nil
@@ -201,7 +201,7 @@ func PrepareCodexSessionInstructions(ctx context.Context, cfg *config.Config, cr
 	if marker.Str == "start" && parent == "" {
 		candidate = value.Str
 	}
-	baseline := sessionInstructions.load(turn.key, candidate, false, time.Now(), instructionLifetime, instructionSessions, instructionSessions*instructionMaxBytes)
+	baseline := turn.window.load(turn.key, candidate, false, time.Now(), instructionLifetime, instructionSessions, instructionSessions*instructionMaxBytes)
 	if baseline == "" {
 		if marker.Str == "start" {
 			return body, turn, instructionError{400, "Start requires non-empty session instructions."}
@@ -259,7 +259,10 @@ func (t *CodexInstructionTurn) Bind(chain *CodexInstructionChain, conn *websocke
 			return core.NewUpstreamWebsocketReplayRequiredError()
 		}
 		if chain.last.managed {
-			value := sessionInstructions.load(t.key, "", false, time.Now(), instructionLifetime, instructionSessions, instructionSessions*instructionMaxBytes)
+			if t.window == nil {
+				return core.NewUpstreamWebsocketReplayRequiredError()
+			}
+			value := t.window.load(t.key, "", false, time.Now(), instructionLifetime, instructionSessions, instructionSessions*instructionMaxBytes)
 			if value == "" || sha256.Sum256([]byte(value)) != chain.last.digest {
 				return core.NewUpstreamWebsocketReplayRequiredError()
 			}
@@ -298,6 +301,7 @@ func (t *CodexInstructionTurn) Observe(chain *CodexInstructionChain, conn *webso
 	}
 	if status := gjson.GetBytes(event, "response.status").Str; id == t.created && (status == "" || status == "completed") && gjson.GetBytes(event, "response.error").Type == gjson.Null {
 		chain.last = *t
+		chain.last.window = nil
 		chain.conn = conn
 	}
 }

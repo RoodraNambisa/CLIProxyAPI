@@ -18,45 +18,23 @@ import (
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
-	"github.com/tidwall/gjson"
 )
 
-func applyCodexPromptCacheHeaders(ctx context.Context, from sdktranslator.Format, req cliproxyexecutor.Request, rawJSON []byte) ([]byte, http.Header, error) {
+func (e *CodexExecutor) applyCodexPromptCacheHeaders(ctx context.Context, from sdktranslator.Format, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, rawJSON []byte) ([]byte, http.Header, error) {
 	headers := http.Header{}
 	if len(rawJSON) == 0 {
 		return rawJSON, headers, nil
 	}
 
-	var cache helps.CodexCache
-	if from == "claude" {
-		userIDResult := gjson.GetBytes(req.Payload, "metadata.user_id")
-		if userIDResult.Exists() {
-			key := fmt.Sprintf("%s-%s", req.Model, userIDResult.String())
-			var errCache error
-			cache, errCache = codexPromptCacheIdentity(key)
-			if errCache != nil {
-				return nil, nil, errCache
-			}
-		}
-	} else if from == "openai-response" {
-		if promptCacheKey := gjson.GetBytes(req.Payload, "prompt_cache_key"); promptCacheKey.Exists() {
-			cache.ID = promptCacheKey.String()
-		}
-	} else if from == "openai" {
-		if apiKey := strings.TrimSpace(helps.APIKeyFromContext(ctx)); apiKey != "" {
-			var errCache error
-			cache, errCache = codexPromptCacheIdentity(codexPromptCacheLookupKey("openai", apiKey))
-			if errCache != nil {
-				return nil, nil, errCache
-			}
-		}
+	cacheID, err := e.clients.PromptCacheID(ctx, from, req, opts)
+	if err != nil {
+		return nil, nil, err
 	}
-
-	if cache.ID != "" {
-		rawJSON, _ = helps.SetStringIfDifferent(rawJSON, "prompt_cache_key", cache.ID)
-		if _, errParse := uuid.Parse(strings.TrimSpace(cache.ID)); errParse == nil {
-			setHeaderCasePreserved(headers, "session_id", cache.ID)
-			headers.Set("Conversation_id", cache.ID)
+	if cacheID != "" {
+		rawJSON, _ = helps.SetStringIfDifferent(rawJSON, "prompt_cache_key", cacheID)
+		if _, errParse := uuid.Parse(strings.TrimSpace(cacheID)); errParse == nil {
+			setHeaderCasePreserved(headers, "session_id", cacheID)
+			headers.Set("Conversation_id", cacheID)
 		}
 	}
 

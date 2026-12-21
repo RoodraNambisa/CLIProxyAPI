@@ -24,7 +24,10 @@ func TestReplayTimerRenewalAndRelease(t *testing.T) {
 		}
 		time.Sleep(30 * time.Minute)
 		synctest.Wait()
-		if len(w.entries) != 2 || w.bytes != 3 || w.timer == nil {
+		w.mu.Lock()
+		valid := len(w.entries) == 2 && w.bytes == 3 && w.timer != nil
+		w.mu.Unlock()
+		if !valid {
 			t.Fatal("expired a renewed entry")
 		}
 		w.store(k1, 4, 2)

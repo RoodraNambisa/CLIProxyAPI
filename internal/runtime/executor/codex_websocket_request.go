@@ -96,7 +96,7 @@ func (x *codexWSExchange) prepare(ctx context.Context, req *cliproxyexecutor.Req
 	if err != nil {
 		return ctx, err
 	}
-	clientBody, headers, err := applyCodexPromptCacheHeaders(ctx, q.from, *req, body)
+	clientBody, headers, err := e.applyCodexPromptCacheHeaders(ctx, q.from, *req, *opts, body)
 	if err != nil {
 		return ctx, err
 	}
@@ -154,11 +154,11 @@ func (x *codexWSExchange) prepareBody(ctx context.Context, req cliproxyexecutor.
 		body = helps.DefaultCodexParallelToolCalls(body)
 	}
 	body = normalizeCodexOutputLimit(body, auth)
-	body, q.instructions, err = helps.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, true)
+	body, q.instructions, err = e.clients.PrepareCodexSessionInstructions(ctx, e.cfg, auth, req, opts, body, true)
 	if err != nil {
 		return nil, nil, err
 	}
-	q.search = helps.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
+	q.search = e.clients.NewWebSearchReplay(ctx, e.cfg, auth, req, opts)
 	body = q.search.Restore(body)
 	body = q.search.RequestResults(body)
 	payloadConfigSource := translated

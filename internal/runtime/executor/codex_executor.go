@@ -25,9 +25,10 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// CodexExecutor is a stateless executor for Codex (OpenAI Responses API entrypoint).
+// CodexExecutor is an executor for Codex (OpenAI Responses API entrypoint).
 // If api_key is unavailable on auth, it falls back to legacy via ClientAdapter.
 type CodexExecutor struct {
+	clients                 *helps.ClientSessions
 	turnOrigins             *codexTurnStateOriginTracker
 	deadlines               helps.ResponseDeadlines
 	identityPolicyOnce      sync.Once

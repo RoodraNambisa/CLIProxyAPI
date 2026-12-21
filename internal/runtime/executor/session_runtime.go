@@ -5,12 +5,14 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 )
 
 // SessionRuntime belongs to one service. Replacing an executor changes the
 // transport configuration, but leaves ongoing conversations with their owner.
 // Call Close only when that owner stops. A zero value is ready to use.
 type SessionRuntime struct {
+	clients          helps.ClientSessions
 	codex            codexWebsocketSessionStore
 	xai              codexWebsocketSessionStore
 	xaiIDs           xaiWebsocketIDStateStore
@@ -27,12 +29,19 @@ func (r *SessionRuntime) turnOrigins() *codexTurnStateOriginTracker {
 
 // Codex binds both transports to the same account history.
 func (r *SessionRuntime) Codex(cfg *config.Config) *CodexAutoExecutor {
-	return newCodexAutoExecutor(&CodexExecutor{cfg: cfg, turnOrigins: r.turnOrigins()}, &r.codex, true)
+	return newCodexAutoExecutor(&CodexExecutor{cfg: cfg, clients: &r.clients, turnOrigins: r.turnOrigins()}, &r.codex, true)
 }
 
 func (r *SessionRuntime) conversationCache() *cache.Conversations {
 	r.conversationOnce.Do(func() { r.conversations = cache.NewConversations() })
 	return r.conversations
+}
+
+// Claude uses the same service-owned search history as Responses.
+func (r *SessionRuntime) Claude(cfg *config.Config) *ClaudeExecutor {
+	e := NewClaudeExecutor(cfg)
+	e.clients = &r.clients
+	return e
 }
 
 // Antigravity preserves the caller's tool replay across upstream failover.
@@ -56,6 +65,7 @@ func (r *SessionRuntime) XAI(cfg *config.Config) *XAIAutoExecutor {
 // Close seals the stores before closing individual sockets. Delayed dials
 // and queued turns cannot repopulate the maps via an old executor.
 func (r *SessionRuntime) Close() {
+	r.clients.Close()
 	r.conversationCache().Close()
 	codex := r.codex.detachAll(nil, true)
 	xai := r.xai.detachAll(&r.xaiIDs, true)
