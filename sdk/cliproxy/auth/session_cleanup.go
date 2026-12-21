@@ -84,7 +84,7 @@ func (m *Manager) endSessionCleanup(id string) {
 	if current != nil {
 		m.queueRefreshReschedule(id)
 	} else {
-		m.evictRoundTripperForAuth(id)
+		m.transports.evict(id)
 	}
 }
 

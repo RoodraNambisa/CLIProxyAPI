@@ -227,11 +227,11 @@ func (m *Manager) reconcileLoadedOrder(loaded map[string]*Auth) error {
 		for _, a := range loaded {
 			inputs = append(inputs, m.fillOrderInput(a))
 		}
-		if errOrder := m.fillOrder.Reconcile(inputs); errOrder != nil {
+		if errOrder := m.order.store.Reconcile(inputs); errOrder != nil {
 			return errOrder
 		}
 		for id, a := range loaded {
-			if r, ok := m.fillOrder.Lookup(id); ok {
+			if r, ok := m.order.store.Lookup(id); ok {
 				a.fillOrderRecord = &r
 			}
 		}

@@ -38,9 +38,16 @@ func (m *Manager) SetProxyResolver(resolver ProxyResolver) {
 	if m == nil {
 		return
 	}
-	m.mu.Lock()
-	m.proxyResolver = resolver
-	m.mu.Unlock()
+	m.proxyResolver.Store(&resolverBinding{resolver})
+}
+
+type resolverBinding struct{ resolver ProxyResolver }
+
+func (m *Manager) currentResolver() ProxyResolver {
+	if binding := m.proxyResolver.Load(); binding != nil {
+		return binding.resolver
+	}
+	return nil
 }
 
 // ResolveProxyForProbe resolves a draft using the installed proxy policy.
@@ -49,9 +56,7 @@ func (m *Manager) ResolveProxyForProbe(ctx context.Context, auth *Auth) (Resolve
 		return ResolvedProxy{}, nil
 	}
 	if m != nil {
-		m.mu.RLock()
-		resolver := m.proxyResolver
-		m.mu.RUnlock()
+		resolver := m.currentResolver()
 		if probe, ok := resolver.(interface {
 			ResolveForProbe(context.Context, *Auth) (ResolvedProxy, error)
 		}); ok {
@@ -73,9 +78,7 @@ func (m *Manager) ResolveProxyAuth(ctx context.Context, auth *Auth) (*Auth, erro
 	if err := executor.ImageRequestBudgetFromContext(ctx).Select(auth.Provider); err != nil {
 		return auth, err
 	}
-	m.mu.RLock()
-	resolver := m.proxyResolver
-	m.mu.RUnlock()
+	resolver := m.currentResolver()
 	resolverAuth, bindingOwner, linkedErr := m.linkedProxySourceAuth(auth)
 	if linkedErr != nil {
 		if missing, ok := linkedErr.(*linkedSourceProxyError); ok && missing.sourceMissing {
@@ -234,9 +237,7 @@ func (m *Manager) HoldProxyBinding(authID string) func() {
 	if m == nil {
 		return func() {}
 	}
-	m.mu.RLock()
-	resolver := m.proxyResolver
-	m.mu.RUnlock()
+	resolver := m.currentResolver()
 	leaser, ok := resolver.(ProxyBindingLeaser)
 	if !ok || leaser == nil {
 		return func() {}
@@ -255,9 +256,7 @@ func (m *Manager) reportProxyFailure(ctx context.Context, auth *Auth, err error)
 	if m == nil || auth == nil || err == nil || auth.EffectiveProxyBindingID() == "" {
 		return err
 	}
-	m.mu.RLock()
-	resolver := m.proxyResolver
-	m.mu.RUnlock()
+	resolver := m.currentResolver()
 	if resolver == nil {
 		return err
 	}
@@ -295,9 +294,7 @@ func (m *Manager) IPRegions() *proxyregion.Service {
 	if m == nil {
 		return nil
 	}
-	m.mu.RLock()
-	r := m.proxyResolver
-	m.mu.RUnlock()
+	r := m.currentResolver()
 	if owner, ok := r.(interface{ IPRegions() *proxyregion.Service }); ok {
 		return owner.IPRegions()
 	}
@@ -309,9 +306,7 @@ func (m *Manager) NotifyRegionConsumer(id string) {
 	if m == nil {
 		return
 	}
-	m.mu.RLock()
-	r := m.proxyResolver
-	m.mu.RUnlock()
+	r := m.currentResolver()
 	if notify, ok := r.(interface{ NotifyRegionConsumer(string) }); ok {
 		notify.NotifyRegionConsumer(id)
 	}

@@ -166,7 +166,7 @@ func TestManagerFillOrderConcurrentMovesAndUpdates(t *testing.T) {
 	wg.Wait()
 	seen := map[string]bool{}
 	for _, a := range m.List() {
-		r, _ := m.fillOrder.Lookup(a.ID)
+		r, _ := m.order.store.Lookup(a.ID)
 		if seen[r.ID] || a.fillOrderRecord.ID != r.ID || a.fillOrderRecord.Rank != r.Rank {
 			t.Error("stale ordering", a.ID)
 		}

@@ -198,7 +198,7 @@ func (m *Manager) CompleteInferenceVerification(ctx context.Context, expected *A
 		return false, err
 	}
 	defer unlock()
-	release := m.lockResultMutation(expected.ID)
+	release := m.outcomes.lockMutation(expected.ID)
 	defer release()
 	now := time.Now()
 	m.mu.Lock()

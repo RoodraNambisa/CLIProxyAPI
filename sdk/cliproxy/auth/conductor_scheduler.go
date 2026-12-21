@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -80,10 +81,10 @@ func (m *Manager) refreshSchedulerRoute(providers []string, model string) {
 		return
 	}
 
-	m.schedulerRouteRefreshMu.Lock()
-	defer m.schedulerRouteRefreshMu.Unlock()
+	m.routeRepairs.mu.Lock()
+	defer m.routeRepairs.mu.Unlock()
 	now := time.Now()
-	if refreshedAt := m.schedulerRouteRefreshedAt[key]; !refreshedAt.IsZero() && now.Sub(refreshedAt) < schedulerRouteRefreshInterval {
+	if refreshedAt := m.routeRepairs.recent[key]; !refreshedAt.IsZero() && now.Sub(refreshedAt) < schedulerRouteRefreshInterval {
 		return
 	}
 
@@ -116,33 +117,40 @@ func (m *Manager) refreshSchedulerRoute(providers []string, model string) {
 			}
 		}
 	}
-	m.rememberSchedulerRouteRefreshLocked(key, now)
-	if m.schedulerRouteRefreshObserved != nil {
-		m.schedulerRouteRefreshObserved(key, refreshed)
+	m.routeRepairs.recordLocked(key, now)
+	if m.routeRepairs.observed != nil {
+		m.routeRepairs.observed(key, refreshed)
 	}
 }
 
-func (m *Manager) rememberSchedulerRouteRefreshLocked(key string, now time.Time) {
-	if m.schedulerRouteRefreshedAt == nil {
-		m.schedulerRouteRefreshedAt = make(map[string]time.Time)
+// Locking covers the repair itself so concurrent misses share the result.
+type routeRepairCache struct {
+	mu       sync.Mutex
+	recent   map[string]time.Time
+	observed func(string, int)
+}
+
+func (c *routeRepairCache) recordLocked(key string, now time.Time) {
+	if c.recent == nil {
+		c.recent = make(map[string]time.Time)
 	}
-	for cachedKey, refreshedAt := range m.schedulerRouteRefreshedAt {
+	for cachedKey, refreshedAt := range c.recent {
 		if refreshedAt.IsZero() || now.Sub(refreshedAt) >= schedulerRouteRefreshInterval {
-			delete(m.schedulerRouteRefreshedAt, cachedKey)
+			delete(c.recent, cachedKey)
 		}
 	}
-	if _, exists := m.schedulerRouteRefreshedAt[key]; !exists && len(m.schedulerRouteRefreshedAt) >= schedulerRouteRefreshMaxEntries {
+	if _, exists := c.recent[key]; !exists && len(c.recent) >= schedulerRouteRefreshMaxEntries {
 		oldestKey := ""
 		var oldestAt time.Time
-		for cachedKey, refreshedAt := range m.schedulerRouteRefreshedAt {
+		for cachedKey, refreshedAt := range c.recent {
 			if oldestKey == "" || refreshedAt.Before(oldestAt) {
 				oldestKey = cachedKey
 				oldestAt = refreshedAt
 			}
 		}
-		delete(m.schedulerRouteRefreshedAt, oldestKey)
+		delete(c.recent, oldestKey)
 	}
-	m.schedulerRouteRefreshedAt[key] = now
+	c.recent[key] = now
 }
 
 func (m *Manager) snapshotAuths() []*Auth {

@@ -214,8 +214,8 @@ func (m *Manager) installAuthLocked(id string, auth *Auth) {
 	if id == "" {
 		return
 	}
-	if m.fillOrder != nil && m.fillOrderReady.Load() {
-		if record, ok := m.fillOrder.Lookup(id); ok {
+	if m.order.enabled() {
+		if record, ok := m.order.store.Lookup(id); ok {
 			auth.fillOrderRecord = &record
 		}
 	}
@@ -238,10 +238,7 @@ func (m *Manager) removeAuthLocked(id string) {
 		return
 	}
 	removed := m.credentials.removeLocked(id)
-	delete(m.errorHistory, id)
-	m.responseModelStats.mu.Lock()
-	delete(m.responseModelStats.auths, id)
-	m.responseModelStats.mu.Unlock()
+	m.outcomes.removeLocked(id)
 	m.removeAPIKeyModelAliasForAuthLocked(removed)
 }
 

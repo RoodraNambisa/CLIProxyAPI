@@ -437,7 +437,7 @@ func (m *Manager) markChatGPTWebUnauthorizedRefreshBackpressure(expected *Auth, 
 		failure = cloneError(authErr)
 	}
 
-	unblockResult := m.lockResultMutation(expected.ID)
+	unblockResult := m.outcomes.lockMutation(expected.ID)
 	var snapshot *Auth
 	m.mu.Lock()
 	current := m.credentials.get(expected.ID)
@@ -458,8 +458,8 @@ func (m *Manager) markChatGPTWebUnauthorizedRefreshBackpressure(expected *Auth, 
 		snapshot = current.Clone()
 	}
 	m.mu.Unlock()
-	if snapshot != nil && m.resultPersistence != nil && m.SupportsSourceConditionalSave() {
-		m.resultPersistence.enqueue(snapshot.ID)
+	if snapshot != nil && m.outcomes.writer != nil && m.SupportsSourceConditionalSave() {
+		m.outcomes.writer.enqueue(snapshot.ID)
 	}
 	unblockResult()
 	if snapshot == nil {
@@ -513,7 +513,7 @@ func (m *Manager) markChatGPTWebTerminalLifecycle(expected *Auth, lifecycle *cha
 	if status == 0 {
 		status = http.StatusForbidden
 	}
-	unlockResult := m.lockResultMutation(expected.ID)
+	unlockResult := m.outcomes.lockMutation(expected.ID)
 	var snapshot *Auth
 	m.mu.Lock()
 	current := m.credentials.get(expected.ID)
@@ -538,8 +538,8 @@ func (m *Manager) markChatGPTWebTerminalLifecycle(expected *Auth, lifecycle *cha
 		snapshot = current.Clone()
 	}
 	m.mu.Unlock()
-	if snapshot != nil && m.resultPersistence != nil && authSourceHash(snapshot) != "" && m.SupportsSourceConditionalSave() {
-		m.resultPersistence.enqueue(snapshot.ID)
+	if snapshot != nil && m.outcomes.writer != nil && authSourceHash(snapshot) != "" && m.SupportsSourceConditionalSave() {
+		m.outcomes.writer.enqueue(snapshot.ID)
 	}
 	unlockResult()
 	if snapshot == nil {

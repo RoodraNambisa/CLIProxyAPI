@@ -73,7 +73,7 @@ func (r *timeoutProxyResolver) ReportFailure(_ context.Context, _ *Auth, err err
 func TestImageRequestTimeoutDoesNotFaultProxy(t *testing.T) {
 	m := NewManager(nil, nil, nil)
 	resolver := &timeoutProxyResolver{}
-	m.proxyResolver = resolver
+	m.SetProxyResolver(resolver)
 	err := &core.ImageRequestTimeoutError{Limit: time.Second}
 	got := m.reportProxyFailure(t.Context(), &Auth{ID: "timeout-auth", RuntimeProxyBindingID: "fixture"}, err)
 	if got != err || resolver.reported {

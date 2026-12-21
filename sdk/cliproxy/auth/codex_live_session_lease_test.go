@@ -108,14 +108,14 @@ func TestCodexLiveSessionLeaseManagerShutdownCancelsPersistentProducer(t *testin
 	}
 	defer lease.Close()
 	cancelSetup()
-	m.producers.waitTimeout = time.Millisecond
-	m.producers.cancelWait = time.Second
-	m.producers.seal()
-	m.producers.drain()
+	m.outcomes.producers.waitTimeout = time.Millisecond
+	m.outcomes.producers.cancelWait = time.Second
+	m.outcomes.producers.seal()
+	m.outcomes.producers.drain()
 	if lease.Context().Err() == nil {
 		t.Fatal("manager shutdown left the persistent lease alive")
 	}
-	counters := m.producers.snapshot()
+	counters := m.outcomes.producers.snapshot()
 	remaining, abandoned := counters.active, counters.abandoned
 	if remaining != 0 || abandoned != 0 {
 		t.Fatal("persistent lease required forced abandonment")

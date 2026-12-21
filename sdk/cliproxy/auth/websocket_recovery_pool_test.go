@@ -186,8 +186,8 @@ func TestWebsocketRecoveryPoolAliasDoesNotRotate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ok, retry := m.websocketRecoveryPool(t.Context(), []string{"pool"}, model, core.Options{}, "failed")
-	if ok || !retry.Equal(until) || len(m.modelPoolOffsets) != 0 {
-		t.Fatalf("empty pool or cursor changed: ready=%t retry=%v offsets=%v", ok, retry, m.modelPoolOffsets)
+	if ok || !retry.Equal(until) || len(m.rotation.offsets) != 0 {
+		t.Fatalf("empty pool or cursor changed: ready=%t retry=%v offsets=%v", ok, retry, m.rotation.offsets)
 	}
 }
 

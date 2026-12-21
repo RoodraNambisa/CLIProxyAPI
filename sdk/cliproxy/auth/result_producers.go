@@ -45,7 +45,7 @@ func (m *Manager) beginResultPersistenceProducer(ctx context.Context) (context.C
 		return ctx, nil, func() {}, errors.New("auth manager is nil")
 	}
 
-	return m.producers.begin(ctx)
+	return m.outcomes.producers.begin(ctx)
 }
 
 func (g *resultProducerGroup) begin(ctx context.Context) (context.Context, *resultPersistenceProducer, func(), error) {

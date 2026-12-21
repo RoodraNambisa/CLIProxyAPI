@@ -135,7 +135,7 @@ func (m *Manager) recordResponseGuard(a *Auth, r core.ResponseGuardRecord, previ
 	if current == nil || current.RuntimeInstanceID() != a.RuntimeInstanceID() {
 		return
 	}
-	stats := &m.responseModelStats
+	stats := &m.outcomes.models
 	stats.mu.Lock()
 	defer stats.mu.Unlock()
 	if stats.auths == nil {

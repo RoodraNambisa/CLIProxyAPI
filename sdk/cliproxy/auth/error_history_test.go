@@ -93,7 +93,7 @@ func TestAuthErrorHistoryIgnoresRetiredResultsAndCleansRemoval(t *testing.T) {
 	}
 	m.mu.Lock()
 	m.removeAuthLocked(a.ID)
-	_, retained := m.errorHistory[a.ID]
+	_, retained := m.outcomes.failures[a.ID]
 	m.mu.Unlock()
 	if retained || m.AuthErrorHistory(a.ID, true).Total != 0 {
 		t.Fatal("deleted credential retained errors")

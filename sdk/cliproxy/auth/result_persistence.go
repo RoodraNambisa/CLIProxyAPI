@@ -9,6 +9,23 @@ import (
 	"time"
 )
 
+// resultPipeline tracks pending outcomes until shutdown and serializes
+// mutations per credential. Failure history is protected by Manager.mu.
+type resultPipeline struct {
+	writer    *resultPersistenceCoordinator
+	locks     [resultPersistenceLockStripes]sync.Mutex
+	producers resultProducerGroup
+	models    responseModelStats
+	failures  map[string]*authErrorHistory
+}
+
+func (p *resultPipeline) removeLocked(id string) {
+	delete(p.failures, id)
+	p.models.mu.Lock()
+	delete(p.models.auths, id)
+	p.models.mu.Unlock()
+}
+
 const (
 	resultPersistenceWorkers     = 32
 	resultPersistenceQueueLimit  = 4096
@@ -568,7 +585,7 @@ func (coordinator *resultPersistenceCoordinator) snapshot() ResultPersistenceMet
 	}
 	var producers producerCounts
 	if coordinator.manager != nil {
-		producers = coordinator.manager.producers.snapshot()
+		producers = coordinator.manager.outcomes.producers.snapshot()
 	}
 	coordinator.mu.Lock()
 	defer coordinator.mu.Unlock()
@@ -610,8 +627,8 @@ func (coordinator *resultPersistenceCoordinator) snapshot() ResultPersistenceMet
 	}
 }
 
-func (m *Manager) lockResultMutation(authID string) func() {
-	if m == nil {
+func (p *resultPipeline) lockMutation(authID string) func() {
+	if p == nil {
 		return func() {}
 	}
 	var hash uint32 = 2166136261
@@ -619,13 +636,13 @@ func (m *Manager) lockResultMutation(authID string) func() {
 		hash ^= uint32(authID[index])
 		hash *= 16777619
 	}
-	lock := &m.resultMutationLocks[hash%resultPersistenceLockStripes]
+	lock := &p.locks[hash%resultPersistenceLockStripes]
 	lock.Lock()
 	return lock.Unlock
 }
 
 func (m *Manager) canPersistResultAsynchronously(result Result) bool {
-	if m == nil || m.resultPersistence == nil || strings.TrimSpace(result.AuthID) == "" {
+	if m == nil || m.outcomes.writer == nil || strings.TrimSpace(result.AuthID) == "" {
 		return false
 	}
 	m.mu.RLock()
@@ -653,8 +670,8 @@ func (m *Manager) snapshotResultStateForPersistence(ctx context.Context, authID 
 			snapshot = current.Clone()
 		}
 		m.mu.RUnlock()
-		if snapshot != nil && m.resultPersistence != nil {
-			m.resultPersistence.enqueue(authID)
+		if snapshot != nil && m.outcomes.writer != nil {
+			m.outcomes.writer.enqueue(authID)
 		}
 		return snapshot
 	}
@@ -669,7 +686,7 @@ func (m *Manager) currentResultPersistenceSnapshot(authID string) *Auth {
 	if m == nil {
 		return nil
 	}
-	unlockResult := m.lockResultMutation(authID)
+	unlockResult := m.outcomes.lockMutation(authID)
 	defer unlockResult()
 	m.mu.RLock()
 	current := m.credentials.get(authID)

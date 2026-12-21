@@ -155,9 +155,9 @@ func (m *Manager) replaceAuthsLocked(auths map[string]*Auth, persisted []*Auth, 
 		auths = make(map[string]*Auth)
 	}
 	m.credentials.publishLocked(auths, buildManagerAuthIndexState(auths, persisted, complete, m.currentConfig()))
-	for id := range m.errorHistory {
+	for id := range m.outcomes.failures {
 		if auths[id] == nil {
-			delete(m.errorHistory, id)
+			delete(m.outcomes.failures, id)
 		}
 	}
 }

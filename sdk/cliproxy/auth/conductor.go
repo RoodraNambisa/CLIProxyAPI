@@ -11,7 +11,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/admission"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/fillorder"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
@@ -204,13 +203,9 @@ type Manager struct {
 	models               modelQueries
 	modelStatus          modelUpdates
 	cooldowns            atomic.Pointer[cooldownFiles]
-	fillOrder            *fillorder.Store
-	fillOrderReady       atomic.Bool
-	fillOrderMutation    sync.Mutex
-	fillOrderDeleted     sync.Map
+	order                fillOrderState
 	admission            *admission.Controller
-	responseModelStats   responseModelStats
-	errorHistory         map[string]*authErrorHistory
+	outcomes             resultPipeline
 	store                Store
 	executors            map[string]ProviderExecutor
 	selector             Selector
@@ -234,8 +229,7 @@ type Manager struct {
 	// apiKeyModelRouting publishes aliases and capabilities from one config.
 	apiKeyModelRouting atomic.Pointer[apiKeyModelRoutingSnapshot]
 
-	// modelPoolOffsets tracks per-auth alias pool rotation state.
-	modelPoolOffsets map[string]int
+	rotation modelPoolRotation
 
 	// runtimeConfig stores the latest application config for request-time decisions.
 	// It is initialized in NewManager; never Load() before first Store().
@@ -245,12 +239,8 @@ type Manager struct {
 	routingEpoch        atomic.Uint64
 	routingPublications atomic.Int32
 
-	// Optional HTTP RoundTripper provider injected by host.
-	rtProviderMu     sync.RWMutex
-	rtProvider       RoundTripperProvider
-	rtProviderClosed bool
-	// Optional structured proxy resolver injected by the host service.
-	proxyResolver ProxyResolver
+	transports    authTransports
+	proxyResolver atomic.Pointer[resolverBinding]
 
 	refresh                      refreshCoordinatorState
 	writes                       persistenceGate
@@ -258,13 +248,7 @@ type Manager struct {
 	// persistedSnapshotRefresh serializes authoritative store enumeration. The
 	// first waiter refreshes the incremental indexes; later waiters reuse them.
 	persistedSnapshotRefresh contextMutex
-	resultPersistence        *resultPersistenceCoordinator
-	resultMutationLocks      [resultPersistenceLockStripes]sync.Mutex
-	producers                resultProducerGroup
-	// schedulerRouteRefreshMu coalesces the rare registry/scheduler repair path.
-	schedulerRouteRefreshMu       sync.Mutex
-	schedulerRouteRefreshedAt     map[string]time.Time
-	schedulerRouteRefreshObserved func(string, int)
+	routeRepairs             routeRepairCache
 	// prioritySelectors stores built-in legacy selectors used by per-priority overrides.
 	prioritySelectors sync.Map
 }
@@ -282,16 +266,14 @@ func newManagerWithRegistry(store Store, selector Selector, hook Hook, models ma
 		hook = NoopHook{}
 	}
 	manager := &Manager{
-		models:                    models,
-		modelStatus:               models,
-		store:                     store,
-		executors:                 make(map[string]ProviderExecutor),
-		selector:                  selector,
-		credentials:               newCredentialDirectory(),
-		storeRevision:             1,
-		refresh:                   refreshCoordinatorState{commit: refreshCommitPolicy{attemptTimeout: refreshCommitTimeout, maxAttempts: refreshCommitAttempts}},
-		schedulerRouteRefreshedAt: make(map[string]time.Time),
-		modelPoolOffsets:          make(map[string]int),
+		models:        models,
+		modelStatus:   models,
+		store:         store,
+		executors:     make(map[string]ProviderExecutor),
+		selector:      selector,
+		credentials:   newCredentialDirectory(),
+		storeRevision: 1,
+		refresh:       refreshCoordinatorState{commit: refreshCommitPolicy{attemptTimeout: refreshCommitTimeout, maxAttempts: refreshCommitAttempts}},
 	}
 	manager.hookValue.Store(hookState{hook: hook})
 	// atomic.Value requires non-nil initial value.
@@ -302,9 +284,9 @@ func newManagerWithRegistry(store Store, selector Selector, hook Hook, models ma
 	manager.admission = admission.NewController()
 	manager.scheduler.requestLimiter.traffic = manager.admission
 	manager.executionMetrics = &cliproxyexecutor.RequestExecutionMetrics{}
-	manager.responseModelStats.since = time.Now().UTC()
+	manager.outcomes.models.since = time.Now().UTC()
 	manager.refresh.persistence.Store(newRefreshPersistenceCoordinator(store))
-	manager.resultPersistence = newResultPersistenceCoordinator(manager)
+	manager.outcomes.writer = newResultPersistenceCoordinator(manager)
 	return manager
 }
 
@@ -455,10 +437,5 @@ func (m *Manager) SetStore(store Store) {
 
 // SetRoundTripperProvider register a provider that returns a per-auth RoundTripper.
 func (m *Manager) SetRoundTripperProvider(p RoundTripperProvider) {
-	m.rtProviderMu.Lock()
-	defer m.rtProviderMu.Unlock()
-	m.mu.Lock()
-	m.rtProvider = p
-	m.rtProviderClosed = false
-	m.mu.Unlock()
+	m.transports.set(p)
 }

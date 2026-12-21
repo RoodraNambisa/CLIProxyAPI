@@ -23,9 +23,7 @@ func (m *Manager) PreviewProxyAuth(auth *Auth) (ProxyPreview, error) {
 	if strings.EqualFold(strings.TrimSpace(auth.Provider), "aistudio") {
 		return ProxyPreview{ResolvedProxy: ResolvedProxy{Source: "relay"}}, nil
 	}
-	m.mu.RLock()
-	resolver := m.proxyResolver
-	m.mu.RUnlock()
+	resolver := m.currentResolver()
 	previewer, supported := resolver.(proxyPreviewer)
 	source, owner, err := m.linkedProxySourceAuth(auth)
 	if err != nil {

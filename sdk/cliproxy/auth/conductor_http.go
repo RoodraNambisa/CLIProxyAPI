@@ -22,46 +22,8 @@ func (m *Manager) executorFor(provider string) ProviderExecutor {
 // roundTripperContextKey is an unexported context key type to avoid collisions.
 type roundTripperContextKey struct{}
 
-// roundTripperFor retrieves an HTTP RoundTripper for the given auth if a provider is registered.
 func (m *Manager) roundTripperFor(auth *Auth) http.RoundTripper {
-	m.rtProviderMu.RLock()
-	defer m.rtProviderMu.RUnlock()
-	if m.rtProviderClosed || !m.authInstallationCurrent(auth) {
-		return nil
-	}
-	m.mu.RLock()
-	p := m.rtProvider
-	m.mu.RUnlock()
-	if p == nil || auth == nil {
-		return nil
-	}
-	return p.RoundTripperFor(auth)
-}
-
-func (m *Manager) evictRoundTripperForAuth(authID string) {
-	m.rtProviderMu.Lock()
-	defer m.rtProviderMu.Unlock()
-	m.mu.RLock()
-	provider := m.rtProvider
-	m.mu.RUnlock()
-	if evicter, ok := provider.(interface{ EvictAuth(string) }); ok && evicter != nil {
-		evicter.EvictAuth(authID)
-	}
-}
-
-func (m *Manager) closeRoundTripperProvider() {
-	m.rtProviderMu.Lock()
-	defer m.rtProviderMu.Unlock()
-	if m.rtProviderClosed {
-		return
-	}
-	m.rtProviderClosed = true
-	m.mu.RLock()
-	provider := m.rtProvider
-	m.mu.RUnlock()
-	if closer, ok := provider.(interface{ CloseIdleConnections() }); ok && closer != nil {
-		closer.CloseIdleConnections()
-	}
+	return m.transports.forAuth(auth, m.authInstallationCurrent)
 }
 
 // RoundTripperProvider defines a minimal provider of per-auth HTTP transports.

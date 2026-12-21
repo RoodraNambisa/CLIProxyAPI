@@ -191,7 +191,7 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 	asyncResultPersistence := webResult && m.canPersistResultAsynchronously(result)
 	var unlockMutation func()
 	if asyncResultPersistence {
-		unlockMutation = m.lockResultMutation(result.AuthID)
+		unlockMutation = m.outcomes.lockMutation(result.AuthID)
 	} else {
 		var errLock error
 		unlockMutation, errLock = m.lockAuthIDMutationContext(context.WithoutCancel(ctx), result.AuthID)
@@ -256,7 +256,7 @@ func (m *Manager) markResult(ctx context.Context, outcome executionResult, obser
 	}
 	if auth != nil && (authInstanceID == "" || authInstanceID == auth.instanceID) {
 		now = time.Now()
-		m.recordAuthErrorLocked(result.AuthID, errorRecord, now)
+		m.outcomes.recordErrorLocked(result.AuthID, errorRecord, now)
 
 		if !auth.InferenceVerifiedAt.IsZero() && !result.Success && !outcome.availabilityNeutral && !isCredentialNeutralFailure(result.Error) {
 			auth.InferenceVerifiedAt = time.Time{}

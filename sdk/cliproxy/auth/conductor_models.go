@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -56,27 +57,27 @@ func openAICompatModelPoolKey(auth *Auth, requestedModel string) string {
 	return strings.ToLower(strings.TrimSpace(auth.ID)) + "|" + openAICompatProviderKey(auth) + "|" + strings.ToLower(base)
 }
 
-func (m *Manager) nextModelPoolOffset(key string, size int) int {
-	if m == nil || size <= 1 {
-		return 0
-	}
+// Pool rotation has no dependency on credential mutation or admission.
+type modelPoolRotation struct {
+	mu      sync.Mutex
+	offsets map[string]int
+}
+
+func (r *modelPoolRotation) next(key string, size int) int {
 	key = strings.TrimSpace(key)
-	if key == "" {
+	if key == "" || size <= 1 {
 		return 0
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.modelPoolOffsets == nil {
-		m.modelPoolOffsets = make(map[string]int)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.offsets == nil {
+		r.offsets = make(map[string]int)
 	}
-	offset := m.modelPoolOffsets[key]
+	offset := r.offsets[key]
 	if offset >= 2_147_483_640 {
 		offset = 0
 	}
-	m.modelPoolOffsets[key] = offset + 1
-	if size <= 0 {
-		return 0
-	}
+	r.offsets[key] = offset + 1
 	return offset % size
 }
 
@@ -149,7 +150,7 @@ func (m *Manager) modelCandidatesForProtocol(auth *Auth, executionRouteModel str
 		if len(pool) <= 1 {
 			return pool
 		}
-		offset := m.nextModelPoolOffset(openAICompatModelPoolKey(auth, requestedModel), len(pool))
+		offset := m.rotation.next(openAICompatModelPoolKey(auth, requestedModel), len(pool))
 		return rotateStrings(pool, offset)
 	}
 	resolved := m.applyAPIKeyModelAlias(auth, requestedModel, routing)
