@@ -351,7 +351,8 @@ func (op credentialOperation) deleteAuthFileByNameAtRootExpected(ctx context.Con
 		storeID = h.authIDForPath(targetPath)
 	}
 	deleteStore := func(operationCtx context.Context) error {
-		return h.withTokenStore(func(store coreauth.Store) error {
+		owned, _ := op.owner.manager.CredentialStoreSnapshot()
+		return h.withTokenStore(owned, func(store coreauth.Store) error {
 			switch builtin := store.(type) {
 			case *sdkAuth.FileTokenStore:
 				return h.deleteLocalAuthFileDurably(operationCtx, builtin, root, authDir, filepath.FromSlash(displayName), expectedSourceHash)
@@ -371,9 +372,7 @@ func (op credentialOperation) deleteAuthFileByNameAtRootExpected(ctx context.Con
 				}
 				return builtin.DeleteAuthFileAtRoot(operationCtx, root, filepath.FromSlash(displayName))
 			}
-			if dirSetter, ok := store.(interface{ SetBaseDir(string) }); ok {
-				dirSetter.SetBaseDir(lexicalAuthDir)
-			}
+			setFallbackStoreDirectory(store, owned, lexicalAuthDir)
 			conditionalStore, supportsConditionalDelete := store.(coreauth.SourceConditionalDeleteStore)
 			if !supportsConditionalDelete {
 				return coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeRolledBack, errors.New("custom auth store does not support source-conditional deletion"))

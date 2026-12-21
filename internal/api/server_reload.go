@@ -11,7 +11,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementasset"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
-	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -128,7 +127,7 @@ func (s *Server) commitClientPolicy(next *config.Config, commitLogs func()) {
 	if s.codexLive != nil {
 		s.codexLive.UpdateConfig(next)
 	}
-	s.updateClientSources(next)
+	s.reportClientSources(next)
 }
 
 func (s *Server) applyRequestLogPolicy(oldCfg, runtimeCfg *config.Config) {
@@ -224,12 +223,9 @@ func (s *Server) publishManagementAvailability(runtimeCfg *config.Config) {
 	}
 }
 
-func (s *Server) updateClientSources(runtimeCfg *config.Config) {
-	// Count client sources from configuration and auth store.
-	tokenStore := sdkAuth.GetTokenStore()
-	if dirSetter, ok := tokenStore.(interface{ SetBaseDir(string) }); ok {
-		dirSetter.SetBaseDir(runtimeCfg.AuthDir)
-	}
+func (s *Server) reportClientSources(runtimeCfg *config.Config) {
+	// The builder owns the credential directory. Reporting a policy reload
+	// must not redirect the process-wide store used by other services.
 	authEntries := 0
 	if s.handlers != nil && s.handlers.AuthManager != nil {
 		authEntries = s.handlers.AuthManager.Count()

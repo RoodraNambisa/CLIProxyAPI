@@ -106,6 +106,18 @@ func SaveOutcomeFromError(err error) (SaveOutcome, bool) {
 	return outcomeErr.Outcome, true
 }
 
+// CredentialStoreSnapshot pairs an injected backend with its current generation.
+// Management adapters can check for a store replacement after running a hook.
+// It does not acquire a mutation lock or transfer ownership of the backend.
+func (m *Manager) CredentialStoreSnapshot() (Store, uint64) {
+	if m == nil {
+		return nil, 0
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.store, m.storeRevision
+}
+
 // Store abstracts persistence of Auth state across restarts.
 type Store interface {
 	// List returns all auth records stored in the backend.

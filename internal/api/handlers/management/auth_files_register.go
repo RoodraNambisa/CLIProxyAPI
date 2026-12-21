@@ -334,21 +334,23 @@ func (h *Handler) configuredAuthDirSnapshot() string {
 	return cfg.AuthDir
 }
 
-func (h *Handler) withTokenStoreBaseDir(baseDir string, operation func(coreauth.Store) error) error {
-	return h.withTokenStore(func(store coreauth.Store) error {
-		if dirSetter, ok := store.(interface{ SetBaseDir(string) }); ok {
-			dirSetter.SetBaseDir(baseDir)
-		}
-		return operation(store)
-	})
+// Only the compatibility store takes its base path from the handler. A
+// manager-owned store is configured by its caller and may use a different root.
+func setFallbackStoreDirectory(store, owned coreauth.Store, baseDir string) {
+	if dirSetter, ok := store.(interface{ SetBaseDir(string) }); ok && owned == nil {
+		dirSetter.SetBaseDir(baseDir)
+	}
 }
 
-func (h *Handler) withTokenStore(operation func(coreauth.Store) error) error {
+func (h *Handler) withTokenStore(owned coreauth.Store, operation func(coreauth.Store) error) error {
 	if h == nil || operation == nil {
 		return fmt.Errorf("token store unavailable")
 	}
 	h.tokenStoreMu.Lock()
 	defer h.tokenStoreMu.Unlock()
+	if owned != nil {
+		return operation(owned)
+	}
 
 	h.mu.Lock()
 	store := h.tokenStore
@@ -377,11 +379,19 @@ func (h *Handler) prepareTokenRecord(ctx context.Context, record *coreauth.Auth)
 }
 
 func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (string, error) {
+	owner := h.routingSnapshot()
+	owned, revision := owner.manager.CredentialStoreSnapshot()
+	dir := h.configuredAuthDirSnapshot()
 	if err := h.prepareTokenRecord(ctx, record); err != nil {
 		return "", err
 	}
 	var savedPath string
-	errSave := h.withTokenStoreBaseDir(h.configuredAuthDirSnapshot(), func(store coreauth.Store) error {
+	errSave := h.withTokenStore(owned, func(store coreauth.Store) error {
+		_, current := owner.manager.CredentialStoreSnapshot()
+		if h.routingSnapshot() != owner || current != revision || h.configuredAuthDirSnapshot() != dir {
+			return errors.New("credential owner changed before save")
+		}
+		setFallbackStoreDirectory(store, owned, dir)
 		var err error
 		savedPath, err = store.Save(ctx, record)
 		return err

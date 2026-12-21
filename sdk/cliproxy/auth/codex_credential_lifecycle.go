@@ -94,12 +94,8 @@ func (m *Manager) CodexRecoverySource(expected *Auth) (Store, uint64, bool) {
 // CodexLoginStoreVersion pins ordinary login creation to the original store.
 // An in-memory manager can still be paired with a handler-owned token store.
 func (m *Manager) CodexLoginStoreVersion() (revision uint64, persistent bool) {
-	if m == nil {
-		return 0, false
-	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.storeRevision, m.store != nil
+	store, revision := m.CredentialStoreSnapshot()
+	return revision, store != nil
 }
 
 type codexStoreRevisionKey struct{}

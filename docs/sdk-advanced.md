@@ -111,6 +111,8 @@ For an embedded service, pass your core manager through `WithCoreAuthManager`. S
 
 Custom stores can implement the basic [Store](../sdk/cliproxy/auth/store.go) interface. When fill order is enabled, the manager saves the credential before committing its position. Stores implementing `SaveRollbackStore` can reuse the original data read during that write. Compensation runs only if the second step fails and must reject intervening writes. The [file store](../sdk/auth/filestore_rollback.go) restores the original bytes. Other stores use the known persisted record and may need a `List` call when the index is incomplete. Concurrent external writers also require version checks in the store.
 
+For multiple services, create a separate store and core manager for each service. Configure the file store's base directory to match that service's `auth-dir` before injection. Management saves and deletions use the manager's store when available. Standalone handlers and managers without storage retain the handler's compatibility store. A policy reload does not change the process-wide credential directory. For separate statistics, see [per-service usage](sdk-usage.md#per-service-usage).
+
 ## Testing tips
 
 Test non-streaming and streaming payloads, cancellation, malformed events and removal of a credential. Use synthetic data for diagnostics. Check `GET /v0/management/debug` and `GET /v0/management/request-log` before changing settings. See [logging and diagnostics](log-management_CN.md) for disk retention and temporary capture.

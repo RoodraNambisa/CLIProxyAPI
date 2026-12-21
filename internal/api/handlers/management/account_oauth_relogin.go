@@ -32,7 +32,9 @@ func (h *Handler) commitAccountLogin(ctx context.Context, manager *auth.Manager,
 	// the configured token store. Publish only after a successful write.
 	if manager == nil || !manager.SupportsSourceConditionalSave() || current != nil && !existingFile {
 		var saved string
-		err := h.withTokenStoreBaseDir(dir, func(store auth.Store) error {
+		owned, _ := manager.CredentialStoreSnapshot()
+		err := h.withTokenStore(owned, func(store auth.Store) error {
+			setFallbackStoreDirectory(store, owned, dir)
 			var err error
 			if creator, ok := store.(auth.ConditionalCreateStore); ok && !existingFile {
 				saved, err = creator.SaveIfAbsent(ctx, record)

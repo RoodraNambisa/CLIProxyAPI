@@ -16,6 +16,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
+	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 )
@@ -342,4 +343,28 @@ func TestStagedPolicyWaitsForCommitAndDiscardsSupersededUpdates(t *testing.T) {
 	}
 	commit()
 	check(false, 2)
+}
+
+type reloadTestStore struct {
+	sdkAuth.FileTokenStore
+	changed bool
+}
+
+func (s *reloadTestStore) SetBaseDir(string) { s.changed = true }
+
+func TestReloadDoesNotRebindTheSharedCredentialDirectory(t *testing.T) {
+	before := sdkAuth.GetTokenStore()
+	testStore := &reloadTestStore{}
+	sdkAuth.RegisterTokenStore(testStore)
+	t.Cleanup(func() { sdkAuth.RegisterTokenStore(before) })
+	s := newTestServer(t)
+	testStore.changed = false
+	changed := cloneReloadBaseline(t, s)
+	changed.RequestRetry++
+	if err := s.UpdateClients(changed); err != nil {
+		t.Fatal(err)
+	}
+	if testStore.changed {
+		t.Fatal("a policy reload changed the process token directory")
+	}
 }

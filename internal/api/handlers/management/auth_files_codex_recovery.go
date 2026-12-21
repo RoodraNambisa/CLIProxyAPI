@@ -302,7 +302,8 @@ func (h *Handler) createCodexLogin(ctx context.Context, manager *coreauth.Manage
 	if !persistent {
 		// Standalone handlers have no manager store. Require atomic creation
 		// here as well, including for a disk-only or remote credential.
-		err = h.withTokenStoreBaseDir(dir, func(store coreauth.Store) error {
+		err = h.withTokenStore(nil, func(store coreauth.Store) error {
+			setFallbackStoreDirectory(store, nil, dir)
 			creator, ok := store.(coreauth.ConditionalCreateStore)
 			if !ok {
 				return errors.New("conditional credential creation unavailable")

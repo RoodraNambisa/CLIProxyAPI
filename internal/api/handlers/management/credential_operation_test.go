@@ -1,6 +1,7 @@
 package management
 
 import (
+	"context"
 	"net/http"
 	"sync"
 	"testing"
@@ -72,4 +73,62 @@ func TestCredentialOperationConcurrentReplacement(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+type ownedTestStore struct {
+	memoryAuthStore
+	rebound int
+}
+
+func (s *ownedTestStore) SetBaseDir(string) { s.rebound++ }
+
+func TestManagementCredentialSaveUsesInjectedOwner(t *testing.T) {
+	fallback := &memoryAuthStore{}
+	left, right := &ownedTestStore{}, &ownedTestStore{}
+	manager := coreauth.NewManager(left, nil, nil)
+	other := coreauth.NewManager(right, nil, nil)
+	t.Cleanup(manager.StopAutoRefresh)
+	t.Cleanup(other.StopAutoRefresh)
+	h := &Handler{authManager: manager, tokenStore: fallback}
+	save := func(label string) error {
+		_, err := h.saveTokenRecord(t.Context(), &coreauth.Auth{ID: "same", Label: label, Provider: "example"})
+		return err
+	}
+	if err := save("left"); err != nil {
+		t.Fatal(err)
+	}
+	h.SetAuthManager(other)
+	if err := save("right"); err != nil {
+		t.Fatal(err)
+	}
+	if len(fallback.items) != 0 || left.items["same"] == nil || right.items["same"] == nil ||
+		left.items["same"].Label != "left" || right.items["same"].Label != "right" {
+		t.Fatal("credential was saved to a different service's store")
+	}
+	if left.rebound != 0 || right.rebound != 0 {
+		t.Fatal("the handler changed the directory of an injected store")
+	}
+	h.SetPostAuthHook(func(context.Context, *coreauth.Auth) error {
+		h.SetAuthManager(manager)
+		h.SetAuthManager(other)
+		return nil
+	})
+	if err := save("late"); err == nil {
+		t.Fatal("accepted after an owner change")
+	}
+	h.SetPostAuthHook(func(context.Context, *coreauth.Auth) error {
+		other.SetStore(left)
+		return nil
+	})
+	if err := save("stale"); err == nil {
+		t.Fatal("accepted after a store switch")
+	}
+	if len(fallback.items) != 0 || left.items["same"].Label != "left" || right.items["same"].Label != "right" {
+		t.Fatal("rejected operation changed a credential")
+	}
+	h.SetPostAuthHook(nil)
+	h.SetAuthManager(nil)
+	if err := save("standalone"); err != nil || fallback.items["same"] == nil {
+		t.Fatal("standalone handler lost its configured store")
+	}
 }

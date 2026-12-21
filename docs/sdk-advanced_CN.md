@@ -111,6 +111,8 @@ func RegisterModels(manager *core.Manager, authID string) func() {
 
 自定义存储实现 [Store](../sdk/cliproxy/auth/store.go) 即可。启用填充顺序时，管理器先保存凭证，再提交排序记录。支持 `SaveRollbackStore` 的存储可以复用一次写入中读取的原始数据。补偿动作只在第二步失败时运行，必须拒绝覆盖后来的写入。[文件存储](../sdk/auth/filestore_rollback.go)按原始字节恢复。其他存储使用已知的持久化记录，索引不完整时可能需要调用 `List`。外部并发写入还需要存储端的版本条件保护。
 
+多个服务共用进程时，各自使用独立的存储和核心管理器。注入文件存储前，将根目录设为该服务的 `auth-dir`。管理端保存和删除凭证时优先使用管理器绑定的存储。独立处理器和未绑定存储的管理器仍使用处理器的兼容存储。重载策略不会改变进程级凭证目录。统计隔离见[按服务隔离使用统计](sdk-usage_CN.md#按服务隔离使用统计)。
+
 ## 测试建议
 
 覆盖非流式和流式报文、取消、异常事件及凭证移除。使用合成数据排查问题。调整设置前先查看 `GET /v0/management/debug` 和 `GET /v0/management/request-log`。磁盘保留和临时抓取见[日志与诊断](log-management_CN.md)。
