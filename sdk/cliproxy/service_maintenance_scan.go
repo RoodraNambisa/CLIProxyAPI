@@ -190,8 +190,8 @@ func (s *Service) reconcilePersistedChatGPTWebDeadMaintenanceCandidates(ctx cont
 			}
 			continue
 		}
-		if !s.authMaintenanceCandidateQueued(candidate) {
-			s.enqueueAuthMaintenanceCandidate(candidate)
+		if !s.maintenance.candidateQueued(candidate) {
+			s.maintenance.enqueueCandidate(candidate)
 		}
 	}
 	return retry
@@ -243,7 +243,7 @@ func (s *Service) processDirtyAuthMaintenanceIDs(cfg config.AuthMaintenanceConfi
 	if s == nil || s.coreManager == nil {
 		return 0
 	}
-	ids := s.takeAuthMaintenanceDirtyIDs(limit)
+	ids := s.maintenance.takeDirtyIDs(limit)
 	for _, id := range ids {
 		auth, ok := s.coreManager.GetByID(id)
 		if !ok || auth == nil {
@@ -262,7 +262,7 @@ func (s *Service) processDirtyAuthMaintenanceIDs(cfg config.AuthMaintenanceConfi
 				s.disableAuthMaintenanceCandidate(context.Background(), candidate, false)
 				continue
 			}
-			if s.authMaintenanceCandidateQueuedForEnabledPolicy(candidate, cfg.Enable, webPolicy.enabled) {
+			if s.maintenance.candidateQueuedForEnabledPolicy(candidate, cfg.Enable, webPolicy.enabled) {
 				continue
 			}
 			if !s.disableAuthMaintenanceCandidate(context.Background(), candidate, true) {
@@ -274,7 +274,7 @@ func (s *Service) processDirtyAuthMaintenanceIDs(cfg config.AuthMaintenanceConfi
 					continue
 				}
 			}
-			if s.enqueueAuthMaintenanceCandidate(candidate) {
+			if s.maintenance.enqueueCandidate(candidate) {
 				log.Debugf("auth maintenance queued %s (%s)", candidate.Path, candidate.Reason)
 			}
 			continue

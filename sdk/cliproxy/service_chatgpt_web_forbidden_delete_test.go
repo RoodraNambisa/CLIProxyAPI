@@ -69,8 +69,8 @@ func TestChatGPTWebDeadDeleteRequiresPreservedFailureEvidence(t *testing.T) {
 			service.handleAuthMaintenanceResult(t.Context(), coreauth.Result{
 				AuthID: auth.ID, Provider: auth.Provider, Error: &coreauth.Error{Code: tc.original, HTTPStatus: 403},
 			})
-			if (len(service.maintenanceQueue) == 1) != tc.wantQueue {
-				t.Fatalf("event queue = %d, want queue=%v", len(service.maintenanceQueue), tc.wantQueue)
+			if (len(service.maintenance.queue) == 1) != tc.wantQueue {
+				t.Fatalf("event queue = %d, want queue=%v", len(service.maintenance.queue), tc.wantQueue)
 			}
 			current, _ := service.coreManager.GetByID(auth.ID)
 			if current.LifecycleSelectable() {

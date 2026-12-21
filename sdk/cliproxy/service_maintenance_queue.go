@@ -16,13 +16,13 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-func (s *Service) wakeAuthMaintenance() {
-	if s == nil {
+func (q *maintenanceQueue) notify() {
+	if q == nil {
 		return
 	}
-	s.ensureAuthMaintenanceQueue()
+	q.ensure()
 	select {
-	case s.maintenanceWake <- struct{}{}:
+	case q.wake <- struct{}{}:
 	default:
 	}
 }
@@ -35,68 +35,68 @@ func (s *Service) markAuthMaintenanceChange(authID string) {
 	if cfg == nil || (!cfg.AuthMaintenance.Enable && !cfg.ChatGPTWeb.AutoDeleteDeadAuths) {
 		return
 	}
-	s.markAuthMaintenanceDirty(authID)
+	s.maintenance.markDirty(authID)
 }
 
-func (s *Service) markAuthMaintenanceDirty(authID string) bool {
-	if s == nil {
+func (q *maintenanceQueue) markDirty(authID string) bool {
+	if q == nil {
 		return false
 	}
 	authID = strings.TrimSpace(authID)
 	if authID == "" {
 		return false
 	}
-	s.ensureAuthMaintenanceQueue()
-	s.maintenanceMu.Lock()
-	if _, exists := s.maintenanceDirtySet[authID]; exists {
-		s.maintenanceMu.Unlock()
+	q.ensure()
+	q.mu.Lock()
+	if _, exists := q.dirtySet[authID]; exists {
+		q.mu.Unlock()
 		return false
 	}
-	if len(s.maintenanceDirtyQueue) >= authMaintenanceDirtyQueueLimit {
-		s.maintenanceRescanNeeded = true
-		s.maintenanceBackpressure++
-		s.maintenanceMu.Unlock()
-		s.wakeAuthMaintenance()
+	if len(q.dirtyQueue) >= authMaintenanceDirtyQueueLimit {
+		q.rescanNeeded = true
+		q.backpressure++
+		q.mu.Unlock()
+		q.notify()
 		return false
 	}
-	s.maintenanceDirtySet[authID] = struct{}{}
-	s.maintenanceDirtyQueue = append(s.maintenanceDirtyQueue, authID)
-	s.maintenanceMu.Unlock()
-	s.wakeAuthMaintenance()
+	q.dirtySet[authID] = struct{}{}
+	q.dirtyQueue = append(q.dirtyQueue, authID)
+	q.mu.Unlock()
+	q.notify()
 	return true
 }
 
-func (s *Service) takeAuthMaintenanceDirtyIDs(limit int) []string {
-	if s == nil || limit <= 0 {
+func (q *maintenanceQueue) takeDirtyIDs(limit int) []string {
+	if q == nil || limit <= 0 {
 		return nil
 	}
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	if len(s.maintenanceDirtyQueue) == 0 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.dirtyQueue) == 0 {
 		return nil
 	}
-	if limit > len(s.maintenanceDirtyQueue) {
-		limit = len(s.maintenanceDirtyQueue)
+	if limit > len(q.dirtyQueue) {
+		limit = len(q.dirtyQueue)
 	}
-	ids := append([]string(nil), s.maintenanceDirtyQueue[:limit]...)
-	clear(s.maintenanceDirtyQueue[:limit])
-	s.maintenanceDirtyQueue = s.maintenanceDirtyQueue[limit:]
-	if len(s.maintenanceDirtyQueue) == 0 {
-		s.maintenanceDirtyQueue = nil
+	ids := append([]string(nil), q.dirtyQueue[:limit]...)
+	clear(q.dirtyQueue[:limit])
+	q.dirtyQueue = q.dirtyQueue[limit:]
+	if len(q.dirtyQueue) == 0 {
+		q.dirtyQueue = nil
 	}
 	for _, id := range ids {
-		delete(s.maintenanceDirtySet, id)
+		delete(q.dirtySet, id)
 	}
 	return ids
 }
 
-func (s *Service) hasAuthMaintenanceDirtyIDs() bool {
-	if s == nil {
+func (q *maintenanceQueue) hasDirtyIDs() bool {
+	if q == nil {
 		return false
 	}
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	return len(s.maintenanceDirtyQueue) > 0
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.dirtyQueue) > 0
 }
 
 func (s *Service) installAuthMaintenanceHook(ctx context.Context) int64 {
@@ -208,60 +208,60 @@ func (s *Service) syncChatGPTWebAccountInfoRecovery(auth *coreauth.Auth) {
 	chatGPTWebExecutor.SyncAccountInfoRecovery(auth)
 }
 
-func (s *Service) enqueueAuthMaintenanceCandidate(candidate authMaintenanceCandidate) bool {
-	if s == nil {
+func (q *maintenanceQueue) enqueueCandidate(candidate authMaintenanceCandidate) bool {
+	if q == nil {
 		return false
 	}
 	key := strings.TrimSpace(candidate.Key)
 	if key == "" || len(candidate.IDs) == 0 {
 		return false
 	}
-	s.ensureAuthMaintenanceQueue()
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	if _, exists := s.maintenancePending[key]; exists {
+	q.ensure()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if _, exists := q.pending[key]; exists {
 		return false
 	}
-	if len(s.maintenanceQueue) >= authMaintenanceQueueLimit {
-		s.maintenanceRescanNeeded = true
-		s.maintenanceBackpressure++
+	if len(q.queue) >= authMaintenanceQueueLimit {
+		q.rescanNeeded = true
+		q.backpressure++
 		return false
 	}
-	candidate.Generation = s.maintenanceGeneration[key]
-	s.maintenancePending[key] = struct{}{}
-	s.maintenanceQueue = append(s.maintenanceQueue, candidate)
+	candidate.Generation = q.generation[key]
+	q.pending[key] = struct{}{}
+	q.queue = append(q.queue, candidate)
 	return true
 }
 
-func (s *Service) dequeueAuthMaintenanceCandidate() (authMaintenanceCandidate, bool) {
-	if s == nil {
+func (q *maintenanceQueue) dequeueCandidate() (authMaintenanceCandidate, bool) {
+	if q == nil {
 		return authMaintenanceCandidate{}, false
 	}
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	if len(s.maintenanceQueue) == 0 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.queue) == 0 {
 		return authMaintenanceCandidate{}, false
 	}
-	candidate := s.maintenanceQueue[0]
-	s.maintenanceQueue[0] = authMaintenanceCandidate{}
-	s.maintenanceQueue = s.maintenanceQueue[1:]
-	if len(s.maintenanceQueue) == 0 {
-		s.maintenanceQueue = nil
+	candidate := q.queue[0]
+	q.queue[0] = authMaintenanceCandidate{}
+	q.queue = q.queue[1:]
+	if len(q.queue) == 0 {
+		q.queue = nil
 	}
-	delete(s.maintenancePending, strings.TrimSpace(candidate.Key))
+	delete(q.pending, strings.TrimSpace(candidate.Key))
 	return candidate, true
 }
 
-func (s *Service) consumeAuthMaintenanceRescanNeeded() bool {
-	if s == nil {
+func (q *maintenanceQueue) consumeRescanNeeded() bool {
+	if q == nil {
 		return false
 	}
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	if !s.maintenanceRescanNeeded || len(s.maintenanceQueue) > authMaintenanceQueueLimit/2 || len(s.maintenanceDirtyQueue) > authMaintenanceDirtyQueueLimit/2 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.rescanNeeded || len(q.queue) > authMaintenanceQueueLimit/2 || len(q.dirtyQueue) > authMaintenanceDirtyQueueLimit/2 {
 		return false
 	}
-	s.maintenanceRescanNeeded = false
+	q.rescanNeeded = false
 	return true
 }
 
@@ -276,15 +276,15 @@ func isChatGPTWebDeadMaintenanceCandidate(candidate authMaintenanceCandidate) bo
 	return strings.HasPrefix(strings.TrimSpace(candidate.Reason), "chatgpt_web_dead_")
 }
 
-func (s *Service) dequeueProcessableAuthMaintenanceCandidate(genericEnabled bool) (authMaintenanceCandidate, bool) {
-	if s == nil {
+func (q *maintenanceQueue) dequeueProcessableCandidate(genericEnabled bool) (authMaintenanceCandidate, bool) {
+	if q == nil {
 		return authMaintenanceCandidate{}, false
 	}
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
+	q.mu.Lock()
+	defer q.mu.Unlock()
 	now := time.Now()
 	selected := -1
-	for index, candidate := range s.maintenanceQueue {
+	for index, candidate := range q.queue {
 		if !candidate.NextAttemptAt.IsZero() && now.Before(candidate.NextAttemptAt) {
 			continue
 		}
@@ -299,20 +299,20 @@ func (s *Service) dequeueProcessableAuthMaintenanceCandidate(genericEnabled bool
 	if selected < 0 {
 		return authMaintenanceCandidate{}, false
 	}
-	candidate := s.maintenanceQueue[selected]
-	s.maintenanceQueue = append(s.maintenanceQueue[:selected], s.maintenanceQueue[selected+1:]...)
-	delete(s.maintenancePending, strings.TrimSpace(candidate.Key))
+	candidate := q.queue[selected]
+	q.queue = append(q.queue[:selected], q.queue[selected+1:]...)
+	delete(q.pending, strings.TrimSpace(candidate.Key))
 	return candidate, true
 }
 
-func (s *Service) nextAuthMaintenanceRetryDelay(genericEnabled, webDeadEnabled bool, now time.Time) (time.Duration, bool) {
-	if s == nil {
+func (q *maintenanceQueue) nextRetryDelay(genericEnabled, webDeadEnabled bool, now time.Time) (time.Duration, bool) {
+	if q == nil {
 		return 0, false
 	}
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
+	q.mu.Lock()
+	defer q.mu.Unlock()
 	var earliest time.Time
-	for _, candidate := range s.maintenanceQueue {
+	for _, candidate := range q.queue {
 		if !authMaintenanceCandidateEnabled(candidate, genericEnabled, webDeadEnabled) || candidate.NextAttemptAt.IsZero() || !now.Before(candidate.NextAttemptAt) {
 			continue
 		}
@@ -337,49 +337,49 @@ func authMaintenanceDeleteRetryDelay(attempt int) time.Duration {
 	return authMaintenanceDeleteRetryDelays[index]
 }
 
-func (s *Service) requeueAuthMaintenanceCandidate(candidate authMaintenanceCandidate) bool {
+func (q *maintenanceQueue) requeueCandidate(candidate authMaintenanceCandidate) bool {
 	candidate.Attempts++
 	candidate.NextAttemptAt = time.Now().Add(authMaintenanceDeleteRetryDelay(candidate.Attempts))
-	return s.enqueueAuthMaintenanceCandidate(candidate)
+	return q.enqueueCandidate(candidate)
 }
 
-func (s *Service) setAuthMaintenanceDependencyReconcilePending(pending bool) {
-	if s == nil {
+func (q *maintenanceQueue) setDependencyReconcilePending(pending bool) {
+	if q == nil {
 		return
 	}
-	s.maintenanceMu.Lock()
-	s.maintenanceDependencyReconcilePending = pending
-	s.maintenanceMu.Unlock()
+	q.mu.Lock()
+	q.dependencyReconcilePending = pending
+	q.mu.Unlock()
 	if pending {
-		s.wakeAuthMaintenance()
+		q.notify()
 	}
 }
 
-func (s *Service) authMaintenanceDependencyReconcileRequired() bool {
-	if s == nil {
+func (q *maintenanceQueue) dependencyReconcileRequired() bool {
+	if q == nil {
 		return false
 	}
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	return s.maintenanceDependencyReconcilePending
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.dependencyReconcilePending
 }
 
-func (s *Service) hasQueuedAuthMaintenanceCandidates() bool {
-	if s == nil {
+func (q *maintenanceQueue) hasQueuedCandidates() bool {
+	if q == nil {
 		return false
 	}
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	return len(s.maintenanceQueue) > 0
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.queue) > 0
 }
 
-func (s *Service) hasEnabledAuthMaintenanceCandidates(genericEnabled, webDeadEnabled bool) bool {
-	if s == nil {
+func (q *maintenanceQueue) hasEnabledCandidates(genericEnabled, webDeadEnabled bool) bool {
+	if q == nil {
 		return false
 	}
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	for _, candidate := range s.maintenanceQueue {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, candidate := range q.queue {
 		if authMaintenanceCandidateEnabled(candidate, genericEnabled, webDeadEnabled) {
 			return true
 		}
@@ -387,13 +387,13 @@ func (s *Service) hasEnabledAuthMaintenanceCandidates(genericEnabled, webDeadEna
 	return false
 }
 
-func (s *Service) hasReadyAuthMaintenanceCandidates(genericEnabled, webDeadEnabled bool, now time.Time) bool {
-	if s == nil {
+func (q *maintenanceQueue) hasReadyCandidates(genericEnabled, webDeadEnabled bool, now time.Time) bool {
+	if q == nil {
 		return false
 	}
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	for _, candidate := range s.maintenanceQueue {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, candidate := range q.queue {
 		if !authMaintenanceCandidateEnabled(candidate, genericEnabled, webDeadEnabled) {
 			continue
 		}
@@ -409,62 +409,62 @@ func (s *Service) runAuthMaintenanceCheckpoint(ctx context.Context, reason strin
 		return
 	}
 	if _, errReconcile := s.reconcileChatGPTWebDependencies(ctx, reason); errReconcile != nil {
-		s.setAuthMaintenanceDependencyReconcilePending(true)
+		s.maintenance.setDependencyReconcilePending(true)
 	} else {
-		s.setAuthMaintenanceDependencyReconcilePending(false)
+		s.maintenance.setDependencyReconcilePending(false)
 	}
 	if s.reconcileUsageStatistics(reason) > 0 {
 		s.persistUsageStatistics("auth-maintenance-checkpoint")
 	}
 }
 
-func (s *Service) authMaintenanceCandidateQueued(candidate authMaintenanceCandidate) bool {
-	if s == nil {
+func (q *maintenanceQueue) candidateQueued(candidate authMaintenanceCandidate) bool {
+	if q == nil {
 		return false
 	}
 	key := strings.TrimSpace(candidate.Key)
 	if key == "" {
 		return false
 	}
-	s.ensureAuthMaintenanceQueue()
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	_, exists := s.maintenancePending[key]
+	q.ensure()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	_, exists := q.pending[key]
 	return exists
 }
 
-func (s *Service) authMaintenanceCandidateQueuedForEnabledPolicy(candidate authMaintenanceCandidate, genericEnabled, webDeadEnabled bool) bool {
-	if s == nil {
+func (q *maintenanceQueue) candidateQueuedForEnabledPolicy(candidate authMaintenanceCandidate, genericEnabled, webDeadEnabled bool) bool {
+	if q == nil {
 		return false
 	}
 	key := strings.TrimSpace(candidate.Key)
 	if key == "" {
 		return false
 	}
-	s.ensureAuthMaintenanceQueue()
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	for index, queued := range s.maintenanceQueue {
+	q.ensure()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for index, queued := range q.queue {
 		if strings.TrimSpace(queued.Key) != key {
 			continue
 		}
 		if isChatGPTWebDeadMaintenanceCandidate(candidate) && !isChatGPTWebDeadMaintenanceCandidate(queued) {
-			s.maintenanceQueue = append(s.maintenanceQueue[:index], s.maintenanceQueue[index+1:]...)
-			delete(s.maintenancePending, key)
-			s.maintenanceGeneration[key]++
+			q.queue = append(q.queue[:index], q.queue[index+1:]...)
+			delete(q.pending, key)
+			q.generation[key]++
 			return false
 		}
 		if authMaintenanceCandidateEnabled(queued, genericEnabled, webDeadEnabled) {
 			return true
 		}
-		s.maintenanceQueue = append(s.maintenanceQueue[:index], s.maintenanceQueue[index+1:]...)
-		delete(s.maintenancePending, key)
-		s.maintenanceGeneration[key]++
+		q.queue = append(q.queue[:index], q.queue[index+1:]...)
+		delete(q.pending, key)
+		q.generation[key]++
 		return false
 	}
-	_, exists := s.maintenancePending[key]
+	_, exists := q.pending[key]
 	if !exists && isChatGPTWebDeadMaintenanceCandidate(candidate) {
-		s.maintenanceGeneration[key]++
+		q.generation[key]++
 	}
 	return exists
 }
@@ -481,14 +481,14 @@ func (s *Service) cancelAuthMaintenanceKey(key string) bool {
 	if key == "" {
 		return false
 	}
-	s.ensureAuthMaintenanceQueue()
-	s.maintenanceMu.Lock()
+	s.maintenance.ensure()
+	s.maintenance.mu.Lock()
 
 	removed := false
 	var canceled authMaintenanceCandidate
 	queued := false
-	filtered := s.maintenanceQueue[:0]
-	for _, candidate := range s.maintenanceQueue {
+	filtered := s.maintenance.queue[:0]
+	for _, candidate := range s.maintenance.queue {
 		if strings.TrimSpace(candidate.Key) == key {
 			removed = true
 			canceled = candidate
@@ -497,33 +497,33 @@ func (s *Service) cancelAuthMaintenanceKey(key string) bool {
 		}
 		filtered = append(filtered, candidate)
 	}
-	s.maintenanceQueue = filtered
-	if _, exists := s.maintenancePending[key]; exists {
-		delete(s.maintenancePending, key)
+	s.maintenance.queue = filtered
+	if _, exists := s.maintenance.pending[key]; exists {
+		delete(s.maintenance.pending, key)
 		removed = true
 	}
-	s.maintenanceGeneration[key]++
-	generation := s.maintenanceDeleteGenerations[key]
+	s.maintenance.generation[key]++
+	generation := s.maintenance.deleteGenerations[key]
 	if generation != nil && queued {
-		delete(s.maintenanceDeleteGenerations, key)
-		s.maintenanceDeleteClearing[key] = generation
+		delete(s.maintenance.deleteGenerations, key)
+		s.maintenance.deleteClearing[key] = generation
 	}
-	s.maintenanceMu.Unlock()
+	s.maintenance.mu.Unlock()
 	// A queued retry is not mutating persistence, so its quarantine can be
 	// cleared immediately. An in-flight delete owns its generation until it
 	// observes cancellation or finishes, preventing a crash-recovery gap.
 	if generation != nil && queued {
 		canceled.Key = key
 		errClear := s.clearAuthMaintenanceDeleteQuarantine(canceled, generation)
-		s.maintenanceMu.Lock()
-		if s.maintenanceDeleteClearing[key] == generation {
-			delete(s.maintenanceDeleteClearing, key)
-			if errClear != nil && s.maintenanceDeleteGenerations[key] == nil {
-				s.maintenanceDeleteGenerations[key] = generation
+		s.maintenance.mu.Lock()
+		if s.maintenance.deleteClearing[key] == generation {
+			delete(s.maintenance.deleteClearing, key)
+			if errClear != nil && s.maintenance.deleteGenerations[key] == nil {
+				s.maintenance.deleteGenerations[key] = generation
 			}
 		}
-		s.maintenanceMu.Unlock()
-		s.wakeAuthMaintenance()
+		s.maintenance.mu.Unlock()
+		s.maintenance.notify()
 		if errClear != nil {
 			log.WithError(errClear).Warnf("failed to clear canceled auth maintenance quarantine for %s", canceled.Path)
 		}
@@ -531,21 +531,21 @@ func (s *Service) cancelAuthMaintenanceKey(key string) bool {
 	return removed
 }
 
-func (s *Service) authMaintenanceCandidateCanceled(candidate authMaintenanceCandidate) bool {
-	if s == nil {
+func (q *maintenanceQueue) candidateCanceled(candidate authMaintenanceCandidate) bool {
+	if q == nil {
 		return false
 	}
 	key := strings.TrimSpace(candidate.Key)
 	if key == "" {
 		return false
 	}
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	return s.maintenanceGeneration[key] != candidate.Generation
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.generation[key] != candidate.Generation
 }
 
-func (s *Service) authMaintenanceDeleteGeneration(candidate authMaintenanceCandidate, expectedHash string) (*authfileguard.DeleteGeneration, bool, error) {
-	if s == nil {
+func (q *maintenanceQueue) deleteGeneration(candidate authMaintenanceCandidate, expectedHash string) (*authfileguard.DeleteGeneration, bool, error) {
+	if q == nil {
 		return nil, false, errors.New("auth maintenance service is unavailable")
 	}
 	key := strings.TrimSpace(candidate.Key)
@@ -553,33 +553,33 @@ func (s *Service) authMaintenanceDeleteGeneration(candidate authMaintenanceCandi
 	if key == "" || expectedHash == "" {
 		return nil, false, errors.New("auth maintenance deletion identity is incomplete")
 	}
-	s.ensureAuthMaintenanceQueue()
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	if s.maintenanceDeleteClearing[key] != nil {
+	q.ensure()
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.deleteClearing[key] != nil {
 		return nil, false, authfileguard.ErrDeleteGenerationUncertain
 	}
-	if generation := s.maintenanceDeleteGenerations[key]; generation != nil {
+	if generation := q.deleteGenerations[key]; generation != nil {
 		if generation.ExpectedHash() != expectedHash {
 			return nil, false, authfileguard.ErrPersistGenerationStale
 		}
 		return generation, false, nil
 	}
 	generation := authfileguard.NewDeleteGeneration(expectedHash)
-	s.maintenanceDeleteGenerations[key] = generation
+	q.deleteGenerations[key] = generation
 	return generation, true, nil
 }
 
-func (s *Service) forgetAuthMaintenanceDeleteGeneration(candidate authMaintenanceCandidate, generation *authfileguard.DeleteGeneration) {
-	if s == nil || generation == nil {
+func (q *maintenanceQueue) forgetDeleteGeneration(candidate authMaintenanceCandidate, generation *authfileguard.DeleteGeneration) {
+	if q == nil || generation == nil {
 		return
 	}
 	key := strings.TrimSpace(candidate.Key)
-	s.maintenanceMu.Lock()
-	if s.maintenanceDeleteGenerations[key] == generation {
-		delete(s.maintenanceDeleteGenerations, key)
+	q.mu.Lock()
+	if q.deleteGenerations[key] == generation {
+		delete(q.deleteGenerations, key)
 	}
-	s.maintenanceMu.Unlock()
+	q.mu.Unlock()
 }
 
 func (s *Service) clearAuthMaintenanceDeleteQuarantine(candidate authMaintenanceCandidate, generation *authfileguard.DeleteGeneration) error {
@@ -593,7 +593,7 @@ func (s *Service) clearAuthMaintenanceDeleteQuarantine(candidate authMaintenance
 	if errClear := watcher.ClearAuthDeleteQuarantine(s.configPath, authDir, candidate.Path, generation); errClear != nil {
 		return errClear
 	}
-	s.forgetAuthMaintenanceDeleteGeneration(candidate, generation)
+	s.maintenance.forgetDeleteGeneration(candidate, generation)
 	return nil
 }
 
@@ -604,41 +604,41 @@ func authMaintenanceExpectedSourceHash(contents []byte) string {
 	return coreauth.SourceHashFromBytes(contents)
 }
 
-func (s *Service) markAuthMaintenanceStagedPath(path string) {
-	if s == nil {
+func (q *maintenanceQueue) markStagedPath(path string) {
+	if q == nil {
 		return
 	}
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return
 	}
-	s.ensureAuthMaintenanceQueue()
-	s.maintenanceMu.Lock()
-	s.maintenanceStaged[path]++
-	s.maintenanceMu.Unlock()
+	q.ensure()
+	q.mu.Lock()
+	q.staged[path]++
+	q.mu.Unlock()
 }
 
-func (s *Service) unmarkAuthMaintenanceStagedPath(path string) {
-	if s == nil {
+func (q *maintenanceQueue) unmarkStagedPath(path string) {
+	if q == nil {
 		return
 	}
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return
 	}
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	if count, ok := s.maintenanceStaged[path]; ok {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if count, ok := q.staged[path]; ok {
 		if count <= 1 {
-			delete(s.maintenanceStaged, path)
+			delete(q.staged, path)
 			return
 		}
-		s.maintenanceStaged[path] = count - 1
+		q.staged[path] = count - 1
 	}
 }
 
-func (s *Service) releaseAuthMaintenanceStagedPath(path string) {
-	if s == nil {
+func (q *maintenanceQueue) releaseStagedPath(path string) {
+	if q == nil {
 		return
 	}
 	path = strings.TrimSpace(path)
@@ -646,21 +646,21 @@ func (s *Service) releaseAuthMaintenanceStagedPath(path string) {
 		return
 	}
 	time.AfterFunc(authMaintenanceStagedIgnoreWindow, func() {
-		s.unmarkAuthMaintenanceStagedPath(path)
+		q.unmarkStagedPath(path)
 	})
 }
 
-func (s *Service) authMaintenancePathStaged(path string) bool {
-	if s == nil {
+func (q *maintenanceQueue) pathStaged(path string) bool {
+	if q == nil {
 		return false
 	}
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return false
 	}
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	return s.maintenanceStaged[path] > 0
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.staged[path] > 0
 }
 
 func authMaintenancePathsEqual(first, second string) bool {

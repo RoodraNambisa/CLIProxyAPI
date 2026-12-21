@@ -127,7 +127,7 @@ func (s *Service) syncAuthModels(ctx context.Context, authID string) {
 		}
 		if replacement, exists := s.coreManager.GetByID(authID); exists && replacement != nil {
 			unlockTransition()
-			s.enqueueModelSyncTaskForInstallation(
+			s.modelSync.enqueue(
 				replacement.ID,
 				replacement.RuntimeInstallationID(),
 				true,
@@ -166,7 +166,7 @@ func (s *Service) syncAuthModels(ctx context.Context, authID string) {
 		unlockTransition()
 		unlockMutation()
 		if exists && replacement != nil {
-			s.enqueueModelSyncTaskForInstallation(
+			s.modelSync.enqueue(
 				replacement.ID,
 				replacement.RuntimeInstallationID(),
 				true,
@@ -263,20 +263,20 @@ func (s *Service) syncAuthModelsForGeneration(ctx context.Context, authID string
 	if s == nil {
 		return
 	}
-	epoch, importOnly, ok := s.beginModelSyncTaskWithKind(authID, generation)
+	epoch, importOnly, ok := s.modelSync.beginWithKind(authID, generation)
 	if !ok {
 		return
 	}
 	if importOnly {
 		cfg := s.currentConfig()
 		if cfg == nil || !cfg.ChatGPTWeb.Import.Resolved().ValidateModelsAfterUpload {
-			s.completeModelSyncTask(authID, epoch, generation, false)
+			s.modelSync.complete(authID, epoch, generation, false)
 			return
 		}
 	}
 	for attempt := 0; attempt < 2; attempt++ {
 		s.syncAuthModels(ctx, authID)
-		if !s.completeModelSyncTask(authID, epoch, generation, attempt == 0) {
+		if !s.modelSync.complete(authID, epoch, generation, attempt == 0) {
 			return
 		}
 	}

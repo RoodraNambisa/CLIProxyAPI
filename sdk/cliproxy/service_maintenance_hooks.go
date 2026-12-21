@@ -78,7 +78,7 @@ func (h authMaintenanceHook) handleAuthChange(ctx context.Context, auth *coreaut
 				}
 				if !isNativeChatGPTWebAuth(current) ||
 					(current.LifecycleSelectable() && !coreauth.ChatGPTWebImportIntent(current, coreauth.ChatGPTWebImportSessionIntent)) {
-					h.service.enqueueModelSyncTaskForInstallation(
+					h.service.modelSync.enqueue(
 						current.ID,
 						current.RuntimeInstallationID(),
 						true,
@@ -174,13 +174,13 @@ func (h authMaintenanceHook) handleAuthChange(ctx context.Context, auth *coreaut
 		(auth.LifecycleSelectable() && !coreauth.ChatGPTWebImportIntent(auth, coreauth.ChatGPTWebImportSessionIntent))
 	if modelSyncReady && (!imported || importPolicy.ValidateModels) {
 		if imported {
-			h.service.enqueueImportModelSyncTaskForInstallation(
+			h.service.modelSync.enqueueImport(
 				auth.ID,
 				auth.RuntimeInstallationID(),
 				true,
 			)
 		} else {
-			h.service.enqueueModelSyncTaskForInstallation(
+			h.service.modelSync.enqueue(
 				auth.ID,
 				auth.RuntimeInstallationID(),
 				true,
@@ -196,7 +196,7 @@ func (s *Service) cancelChatGPTWebBackgroundMaintenance(auth *coreauth.Auth, rea
 	if s == nil || auth == nil || strings.TrimSpace(auth.ID) == "" {
 		return
 	}
-	s.cancelModelSyncTask(auth.ID)
+	s.modelSync.cancelTask(auth.ID)
 	if s.coreManager == nil {
 		return
 	}

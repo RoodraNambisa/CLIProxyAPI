@@ -56,10 +56,10 @@ func waitForModelSyncTaskRunning(t *testing.T, service *Service, authID string) 
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for {
-		service.modelSyncMu.Lock()
-		state, ok := service.modelSyncPending[authID]
+		service.modelSync.mu.Lock()
+		state, ok := service.modelSync.pending[authID]
 		running := ok && state.running
-		service.modelSyncMu.Unlock()
+		service.modelSync.mu.Unlock()
 		if running {
 			return
 		}
@@ -243,7 +243,7 @@ func TestServiceApplyCoreAuthAddOrUpdate_ModelSyncWorkerEventuallyRegistersModel
 		coreManager: coreauth.NewManager(nil, nil, nil),
 	}
 	service.startModelSyncLoop(context.Background())
-	defer service.stopModelSyncLoop()
+	defer service.modelSync.stop()
 
 	authID := "service-async-model-sync-auth"
 	t.Cleanup(func() {
@@ -290,7 +290,7 @@ func TestModelSyncLoopDrainsTaskAcceptedBeforeStartup(t *testing.T) {
 	}
 
 	service.startModelSyncLoop(t.Context())
-	defer service.stopModelSyncLoop()
+	defer service.modelSync.stop()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		if models := registry.GetGlobalRegistry().GetModelsForClient(authID); len(models) > 0 {
@@ -308,26 +308,21 @@ func TestModelSyncStopPreservesTasksFromNewGeneration(t *testing.T) {
 	done := make(chan struct{})
 	close(done)
 	service := &Service{
-		modelSyncCancel:     cancel,
-		modelSyncDone:       done,
-		modelSyncQueue:      make(chan string, 1),
-		modelSyncPending:    map[string]modelSyncTaskState{"same": {epoch: 1, running: true}},
-		modelSyncGeneration: 1,
-		modelSyncNextEpoch:  1,
+		modelSync: modelSyncQueue{cancel: cancel, done: done, queue: make(chan string, 1), pending: map[string]modelSyncTaskState{"same": {epoch: 1, running: true}}, generation: 1, nextEpoch: 1},
 	}
 
-	service.stopModelSyncLoop()
-	service.cancelModelSyncTask("same")
+	service.modelSync.stop()
+	service.modelSync.cancelTask("same")
 	if !service.enqueueModelSyncTask("same", true) {
 		t.Fatal("new task was not retained while the pool was stopped")
 	}
-	if service.completeModelSyncTask("same", 1, 1, true) {
+	if service.modelSync.complete("same", 1, 1, true) {
 		t.Fatal("stopped worker generation requested another sync")
 	}
 
-	service.modelSyncMu.Lock()
-	state, pending := service.modelSyncPending["same"]
-	service.modelSyncMu.Unlock()
+	service.modelSync.mu.Lock()
+	state, pending := service.modelSync.pending["same"]
+	service.modelSync.mu.Unlock()
 	if !pending {
 		t.Fatal("stopped worker generation removed a newly retained task")
 	}
@@ -362,7 +357,7 @@ func TestModelSyncStopCancelsTransitionWait(t *testing.T) {
 
 	stopped := make(chan struct{})
 	go func() {
-		service.stopModelSyncLoop()
+		service.modelSync.stop()
 		close(stopped)
 	}()
 	select {
@@ -558,7 +553,7 @@ func TestServiceFieldUpdateHookReusesOuterMutationLockDuringModelStateCleanup(t 
 	if persisted == nil || persisted.Attributes["priority"] != "0" || len(persisted.ModelStates) != 0 {
 		t.Fatalf("persisted auth = %#v, want priority 0 without stale model states", persisted)
 	}
-	if _, pending := service.modelSyncPending[authID]; pending {
+	if _, pending := service.modelSync.pending[authID]; pending {
 		t.Fatal("non-Antigravity field update unexpectedly queued model synchronization")
 	}
 }
@@ -585,7 +580,7 @@ func TestAuthHookRetainsModelSyncWhenTransitionWaitIsCanceled(t *testing.T) {
 	}
 	manager.SetHook(authMaintenanceHook{service: service})
 	service.startModelSyncLoop(t.Context())
-	defer service.stopModelSyncLoop()
+	defer service.modelSync.stop()
 
 	unlockTransition := service.lockAuthModelTransition(authID)
 	transitionLocked := true
@@ -699,9 +694,9 @@ func TestAuthHookCancellationResumesReloginWithoutStaleModelSync(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("canceled model transition lost ChatGPT Web re-login scheduling")
 	}
-	service.modelSyncMu.Lock()
-	state, queued := service.modelSyncPending[authID]
-	service.modelSyncMu.Unlock()
+	service.modelSync.mu.Lock()
+	state, queued := service.modelSync.pending[authID]
+	service.modelSync.mu.Unlock()
 	if queued {
 		t.Fatalf("re-login pending auth retained stale model sync: %#v", state)
 	}
@@ -823,16 +818,14 @@ func TestModelSyncStopKeepsStoppingGenerationPublishedUntilWorkersExit(t *testin
 	}
 	oldQueue := make(chan string, 1)
 	service := &Service{
-		modelSyncCancel: func() {
+		modelSync: modelSyncQueue{cancel: func() {
 			cancelOnce.Do(func() { close(canceled) })
-		},
-		modelSyncDone:  oldDone,
-		modelSyncQueue: oldQueue,
+		}, done: oldDone, queue: oldQueue},
 	}
 
 	stopped := make(chan struct{})
 	go func() {
-		service.stopModelSyncLoop()
+		service.modelSync.stop()
 		close(stopped)
 	}()
 	t.Cleanup(func() {
@@ -842,7 +835,7 @@ func TestModelSyncStopKeepsStoppingGenerationPublishedUntilWorkersExit(t *testin
 		case <-time.After(time.Second):
 			t.Errorf("model sync stop did not finish during test cleanup")
 		}
-		service.stopModelSyncLoop()
+		service.modelSync.stop()
 	})
 	select {
 	case <-canceled:
@@ -851,10 +844,10 @@ func TestModelSyncStopKeepsStoppingGenerationPublishedUntilWorkersExit(t *testin
 	}
 
 	service.startModelSyncLoop(t.Context())
-	service.modelSyncMu.Lock()
-	activeDone := service.modelSyncDone
-	activeQueue := service.modelSyncQueue
-	service.modelSyncMu.Unlock()
+	service.modelSync.mu.Lock()
+	activeDone := service.modelSync.done
+	activeQueue := service.modelSync.queue
+	service.modelSync.mu.Unlock()
 	if activeDone != oldDone || activeQueue != oldQueue {
 		releaseOldGeneration()
 		select {
@@ -872,14 +865,14 @@ func TestModelSyncStopKeepsStoppingGenerationPublishedUntilWorkersExit(t *testin
 	}
 
 	service.startModelSyncLoop(t.Context())
-	service.modelSyncMu.Lock()
-	replacementDone := service.modelSyncDone
-	replacementQueue := service.modelSyncQueue
-	service.modelSyncMu.Unlock()
+	service.modelSync.mu.Lock()
+	replacementDone := service.modelSync.done
+	replacementQueue := service.modelSync.queue
+	service.modelSync.mu.Unlock()
 	if replacementDone == nil || replacementDone == oldDone || replacementQueue == nil || replacementQueue == oldQueue {
 		t.Fatal("model sync generation did not restart after the old workers exited")
 	}
-	service.stopModelSyncLoop()
+	service.modelSync.stop()
 }
 
 func TestModelSyncStopCancelsChatGPTWebFetchLockWait(t *testing.T) {
@@ -912,7 +905,7 @@ func TestModelSyncStopCancelsChatGPTWebFetchLockWait(t *testing.T) {
 
 	stopped := make(chan struct{})
 	go func() {
-		service.stopModelSyncLoop()
+		service.modelSync.stop()
 		close(stopped)
 	}()
 	select {
@@ -959,13 +952,13 @@ func TestDeleteCoreAuthCancelsPendingModelSync(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
 	service := &Service{
 		coreManager: manager,
-		modelSyncPending: map[string]modelSyncTaskState{
+		modelSync: modelSyncQueue{pending: map[string]modelSyncTaskState{
 			"deleted": {epoch: 1, queued: true},
 			"kept":    {epoch: 2, queued: true},
-		},
-		modelSyncOverflow:    []string{"deleted", "kept"},
-		modelSyncOverflowSet: map[string]struct{}{"deleted": {}, "kept": {}},
+		}},
 	}
+	service.modelSync.overflow.push("deleted")
+	service.modelSync.overflow.push("kept")
 	if _, errRegister := manager.Register(coreauth.WithSkipPersist(t.Context()), &coreauth.Auth{
 		ID:       "deleted",
 		Provider: "claude",
@@ -978,17 +971,17 @@ func TestDeleteCoreAuthCancelsPendingModelSync(t *testing.T) {
 		t.Fatal(errDelete)
 	}
 
-	service.modelSyncMu.Lock()
-	defer service.modelSyncMu.Unlock()
-	if _, pending := service.modelSyncPending["deleted"]; pending {
+	service.modelSync.mu.Lock()
+	defer service.modelSync.mu.Unlock()
+	if _, pending := service.modelSync.pending["deleted"]; pending {
 		t.Fatal("deleted auth remained in pending model sync tasks")
 	}
-	for _, authID := range service.modelSyncOverflow {
+	for authID := range service.modelSync.overflow.links {
 		if authID == "deleted" {
 			t.Fatal("deleted auth remained in model sync overflow")
 		}
 	}
-	if _, pending := service.modelSyncPending["kept"]; !pending {
+	if _, pending := service.modelSync.pending["kept"]; !pending {
 		t.Fatal("unrelated pending model sync task was removed")
 	}
 }
@@ -997,37 +990,37 @@ func TestCanceledModelSyncOverflowEntryCanRepresentRequeuedTask(t *testing.T) {
 	service := &Service{}
 	_, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service.modelSyncCancel = cancel
-	service.modelSyncQueue = make(chan string, 1)
-	service.modelSyncQueue <- "busy"
-	service.modelSyncPending = map[string]modelSyncTaskState{
+	service.modelSync.cancel = cancel
+	service.modelSync.queue = make(chan string, 1)
+	service.modelSync.queue <- "busy"
+	service.modelSync.pending = map[string]modelSyncTaskState{
 		"older":  {epoch: 1, queued: true},
 		"reused": {epoch: 2, queued: true},
 	}
-	service.modelSyncOverflow = []string{"older", "reused"}
-	service.modelSyncOverflowSet = map[string]struct{}{"older": {}, "reused": {}}
+	service.modelSync.overflow.push("older")
+	service.modelSync.overflow.push("reused")
 
-	service.cancelModelSyncTaskIfEpoch("reused", 2)
+	service.modelSync.cancelIfEpoch("reused", 2)
 	if !service.enqueueModelSync("reused") {
 		t.Fatal("requeued task was rejected")
 	}
-	if _, active := service.modelSyncOverflowSet["reused"]; !active {
+	if _, active := service.modelSync.overflow.links["reused"]; !active {
 		t.Fatal("requeued task is not represented by an active overflow generation")
 	}
 
-	if queued := <-service.modelSyncQueue; queued != "busy" {
+	if queued := <-service.modelSync.queue; queued != "busy" {
 		t.Fatalf("queued task = %q, want busy", queued)
 	}
-	service.modelSyncMu.Lock()
-	service.promoteModelSyncOverflowLocked()
-	service.modelSyncMu.Unlock()
-	if queued := <-service.modelSyncQueue; queued != "older" {
+	service.modelSync.mu.Lock()
+	service.modelSync.promoteOverflowLocked()
+	service.modelSync.mu.Unlock()
+	if queued := <-service.modelSync.queue; queued != "older" {
 		t.Fatalf("first promoted task = %q, want older", queued)
 	}
-	service.modelSyncMu.Lock()
-	service.promoteModelSyncOverflowLocked()
-	service.modelSyncMu.Unlock()
-	if queued := <-service.modelSyncQueue; queued != "reused" {
+	service.modelSync.mu.Lock()
+	service.modelSync.promoteOverflowLocked()
+	service.modelSync.mu.Unlock()
+	if queued := <-service.modelSync.queue; queued != "reused" {
 		t.Fatalf("second promoted task = %q, want reused", queued)
 	}
 }
@@ -1036,48 +1029,46 @@ func TestCanceledModelSyncOverflowDoesNotDuplicateDirectRequeue(t *testing.T) {
 	service := &Service{}
 	_, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service.modelSyncCancel = cancel
-	service.modelSyncQueue = make(chan string, 1)
-	service.modelSyncQueue <- "busy"
-	service.modelSyncPending = map[string]modelSyncTaskState{
+	service.modelSync.cancel = cancel
+	service.modelSync.queue = make(chan string, 1)
+	service.modelSync.queue <- "busy"
+	service.modelSync.pending = map[string]modelSyncTaskState{
 		"reused": {epoch: 1, queued: true},
 	}
-	service.modelSyncOverflow = []string{"reused"}
-	service.modelSyncOverflowSet = map[string]struct{}{"reused": {}}
+	service.modelSync.overflow.push("reused")
 
-	service.cancelModelSyncTaskIfEpoch("reused", 1)
-	if queued := <-service.modelSyncQueue; queued != "busy" {
+	service.modelSync.cancelIfEpoch("reused", 1)
+	if queued := <-service.modelSync.queue; queued != "busy" {
 		t.Fatalf("queued task = %q, want busy", queued)
 	}
 	if !service.enqueueModelSync("reused") {
 		t.Fatal("requeued task was rejected")
 	}
-	queued := <-service.modelSyncQueue
+	queued := <-service.modelSync.queue
 	if queued != "reused" {
 		t.Fatalf("queued task = %q, want reused", queued)
 	}
-	if _, ok := service.beginModelSyncTask(queued, service.modelSyncGeneration); !ok {
+	if _, ok := service.modelSync.begin(queued, service.modelSync.generation); !ok {
 		t.Fatal("requeued task could not start")
 	}
-	service.modelSyncMu.Lock()
-	service.promoteModelSyncOverflowLocked()
-	overflow := len(service.modelSyncOverflow)
-	service.modelSyncMu.Unlock()
-	if overflow != 0 || len(service.modelSyncQueue) != 0 {
-		t.Fatalf("stale overflow duplicated direct requeue: overflow=%d queued=%d", overflow, len(service.modelSyncQueue))
+	service.modelSync.mu.Lock()
+	service.modelSync.promoteOverflowLocked()
+	overflow := len(service.modelSync.overflow.links)
+	service.modelSync.mu.Unlock()
+	if overflow != 0 || len(service.modelSync.queue) != 0 {
+		t.Fatalf("stale overflow duplicated direct requeue: overflow=%d queued=%d", overflow, len(service.modelSync.queue))
 	}
 }
 
 func TestChatGPTWebImportPolicyRegistersBuiltinModelsWithoutRemoteSync(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
 	service := &Service{
-		cfg:              &config.Config{},
-		coreManager:      manager,
-		modelSyncQueue:   make(chan string, 1),
-		modelSyncPending: make(map[string]modelSyncTaskState),
+		cfg:         &config.Config{},
+		coreManager: manager,
+		modelSync:   modelSyncQueue{queue: make(chan string, 1), pending: make(map[string]modelSyncTaskState)},
 	}
 	_, cancel := context.WithCancel(context.Background())
-	service.modelSyncCancel = cancel
+	service.modelSync.cancel = cancel
 	defer cancel()
 	authID := "chatgpt-web-import-builtins"
 	t.Cleanup(func() { GlobalModelRegistry().UnregisterClient(authID) })
@@ -1094,10 +1085,10 @@ func TestChatGPTWebImportPolicyRegistersBuiltinModelsWithoutRemoteSync(t *testin
 	if models := registry.GetGlobalRegistry().GetModelsForClient(authID); !containsRegisteredModel(models, "gpt-image-2") {
 		t.Fatalf("registered models = %v, want builtin image model", models)
 	}
-	service.modelSyncMu.Lock()
-	_, pending := service.modelSyncPending[authID]
-	service.modelSyncMu.Unlock()
-	if pending || len(service.modelSyncQueue) != 0 {
+	service.modelSync.mu.Lock()
+	_, pending := service.modelSync.pending[authID]
+	service.modelSync.mu.Unlock()
+	if pending || len(service.modelSync.queue) != 0 {
 		t.Fatal("import with model validation disabled queued remote model synchronization")
 	}
 }
@@ -1105,13 +1096,12 @@ func TestChatGPTWebImportPolicyRegistersBuiltinModelsWithoutRemoteSync(t *testin
 func TestChatGPTWebImportPolicyQueuesOneRemoteModelSyncWhenEnabled(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
 	service := &Service{
-		cfg:              &config.Config{},
-		coreManager:      manager,
-		modelSyncQueue:   make(chan string, 2),
-		modelSyncPending: make(map[string]modelSyncTaskState),
+		cfg:         &config.Config{},
+		coreManager: manager,
+		modelSync:   modelSyncQueue{queue: make(chan string, 2), pending: make(map[string]modelSyncTaskState)},
 	}
 	_, cancel := context.WithCancel(context.Background())
-	service.modelSyncCancel = cancel
+	service.modelSync.cancel = cancel
 	defer cancel()
 	authID := "chatgpt-web-import-remote-models"
 	t.Cleanup(func() { GlobalModelRegistry().UnregisterClient(authID) })
@@ -1127,12 +1117,12 @@ func TestChatGPTWebImportPolicyQueuesOneRemoteModelSyncWhenEnabled(t *testing.T)
 	ctx := coreauth.WithChatGPTWebImportPolicy(t.Context(), coreauth.ChatGPTWebImportPolicy{ValidateModels: true})
 	hook.OnAuthRegistered(ctx, installed)
 	hook.OnAuthUpdated(ctx, installed)
-	if got := len(service.modelSyncQueue); got != 1 {
+	if got := len(service.modelSync.queue); got != 1 {
 		t.Fatalf("queued model sync entries = %d, want 1", got)
 	}
-	service.modelSyncMu.Lock()
-	state, pending := service.modelSyncPending[authID]
-	service.modelSyncMu.Unlock()
+	service.modelSync.mu.Lock()
+	state, pending := service.modelSync.pending[authID]
+	service.modelSync.mu.Unlock()
 	if !pending || !state.queued || !state.importOnly {
 		t.Fatalf("model sync state = %#v, pending=%v", state, pending)
 	}
@@ -1140,23 +1130,20 @@ func TestChatGPTWebImportPolicyQueuesOneRemoteModelSyncWhenEnabled(t *testing.T)
 
 func TestDisablingImportModelValidationCancelsOnlyQueuedImportTasks(t *testing.T) {
 	service := &Service{
-		modelSyncQueue: make(chan string, 4),
-		modelSyncPending: map[string]modelSyncTaskState{
+		modelSync: modelSyncQueue{queue: make(chan string, 4), pending: map[string]modelSyncTaskState{
 			"import":  {epoch: 1, queued: true, importOnly: true},
 			"regular": {epoch: 2, queued: true},
-		},
-		modelSyncOverflowSet:   make(map[string]struct{}),
-		modelSyncOverflowToken: make(map[string]uint64),
+		}},
 	}
-	service.enqueueModelSyncOverflowLocked("import")
-	service.enqueueModelSyncOverflowLocked("regular")
+	service.modelSync.overflow.push("import")
+	service.modelSync.overflow.push("regular")
 
-	service.cancelQueuedImportModelSyncTasks()
+	service.modelSync.cancelQueuedImports()
 
-	service.modelSyncMu.Lock()
-	_, importPending := service.modelSyncPending["import"]
-	regular, regularPending := service.modelSyncPending["regular"]
-	service.modelSyncMu.Unlock()
+	service.modelSync.mu.Lock()
+	_, importPending := service.modelSync.pending["import"]
+	regular, regularPending := service.modelSync.pending["regular"]
+	service.modelSync.mu.Unlock()
 	if importPending {
 		t.Fatal("disabled upload model validation retained its queued task")
 	}
@@ -1171,13 +1158,12 @@ func TestImportModelValidationTransitionDoesNotDependOnSharedConfigPointer(t *te
 	cfg.ChatGPTWeb.Import.ValidateModelsAfterUpload = &enabled
 	manager := coreauth.NewManager(nil, nil, nil)
 	service := &Service{
-		cfg:              cfg,
-		coreManager:      manager,
-		modelSyncQueue:   make(chan string, 2),
-		modelSyncPending: make(map[string]modelSyncTaskState),
+		cfg:         cfg,
+		coreManager: manager,
+		modelSync:   modelSyncQueue{queue: make(chan string, 2), pending: make(map[string]modelSyncTaskState)},
 	}
 	_, cancel := context.WithCancel(context.Background())
-	service.modelSyncCancel = cancel
+	service.modelSync.cancel = cancel
 	defer cancel()
 	installed, errRegister := manager.Register(coreauth.WithSkipPersist(t.Context()), &coreauth.Auth{
 		ID:       "shared-config-import-models",
@@ -1194,18 +1180,18 @@ func TestImportModelValidationTransitionDoesNotDependOnSharedConfigPointer(t *te
 	}
 
 	service.applyChatGPTWebImportModelValidationConfig(t.Context(), true)
-	service.modelSyncMu.Lock()
-	state, pending := service.modelSyncPending[installed.ID]
-	service.modelSyncMu.Unlock()
+	service.modelSync.mu.Lock()
+	state, pending := service.modelSync.pending[installed.ID]
+	service.modelSync.mu.Unlock()
 	if !pending || !state.queued || !state.importOnly {
 		t.Fatalf("enabled transition did not restore import intent: state=%#v pending=%v", state, pending)
 	}
 
 	enabled = false
 	service.applyChatGPTWebImportModelValidationConfig(t.Context(), false)
-	service.modelSyncMu.Lock()
-	_, pending = service.modelSyncPending[installed.ID]
-	service.modelSyncMu.Unlock()
+	service.modelSync.mu.Lock()
+	_, pending = service.modelSync.pending[installed.ID]
+	service.modelSync.mu.Unlock()
 	if pending {
 		t.Fatal("disabled transition retained restored import-only work")
 	}
@@ -1213,11 +1199,10 @@ func TestImportModelValidationTransitionDoesNotDependOnSharedConfigPointer(t *te
 
 func TestDisabledImportModelValidationSkipsRetainedTaskBeforeNetwork(t *testing.T) {
 	service := &Service{
-		cfg:                 &config.Config{},
-		modelSyncGeneration: 1,
-		modelSyncPending: map[string]modelSyncTaskState{
+		cfg: &config.Config{},
+		modelSync: modelSyncQueue{generation: 1, pending: map[string]modelSyncTaskState{
 			"import": {epoch: 1, queued: true, importOnly: true},
-		},
+		}},
 	}
 	loaded := false
 	service.modelSyncAuthLoadedObserved = func(*coreauth.Auth) { loaded = true }
@@ -1227,9 +1212,9 @@ func TestDisabledImportModelValidationSkipsRetainedTaskBeforeNetwork(t *testing.
 	if loaded {
 		t.Fatal("disabled upload model validation reached the remote model sync path")
 	}
-	service.modelSyncMu.Lock()
-	_, pending := service.modelSyncPending["import"]
-	service.modelSyncMu.Unlock()
+	service.modelSync.mu.Lock()
+	_, pending := service.modelSync.pending["import"]
+	service.modelSync.mu.Unlock()
 	if pending {
 		t.Fatal("skipped upload model validation remained pending")
 	}
@@ -1243,9 +1228,9 @@ func TestManagementAuthDeleteCleansExactServiceState(t *testing.T) {
 		cfg:         &config.Config{AuthDir: authDir, UsageStatisticsEnabled: true},
 		coreManager: manager,
 		usageStats:  stats,
-		modelSyncPending: map[string]modelSyncTaskState{
+		modelSync: modelSyncQueue{pending: map[string]modelSyncTaskState{
 			"deleted": {epoch: 1},
-		},
+		}},
 	}
 	installed, errRegister := manager.Register(coreauth.WithSkipPersist(t.Context()), &coreauth.Auth{
 		ID:       "deleted",
@@ -1268,9 +1253,9 @@ func TestManagementAuthDeleteCleansExactServiceState(t *testing.T) {
 
 	service.handleManagementAuthDelete(t.Context(), []*coreauth.Auth{installed})
 
-	service.modelSyncMu.Lock()
-	_, pending := service.modelSyncPending[installed.ID]
-	service.modelSyncMu.Unlock()
+	service.modelSync.mu.Lock()
+	_, pending := service.modelSync.pending[installed.ID]
+	service.modelSync.mu.Unlock()
 	if pending {
 		t.Fatal("deleted auth remained in pending model sync tasks")
 	}
@@ -1287,9 +1272,9 @@ func TestManagementAuthDeleteDoesNotCleanReplacementState(t *testing.T) {
 	service := &Service{
 		cfg:         &config.Config{},
 		coreManager: manager,
-		modelSyncPending: map[string]modelSyncTaskState{
+		modelSync: modelSyncQueue{pending: map[string]modelSyncTaskState{
 			"shared-id": {epoch: 1},
-		},
+		}},
 	}
 	removed, errRegister := manager.Register(coreauth.WithSkipPersist(t.Context()), &coreauth.Auth{
 		ID:       "shared-id",
@@ -1313,9 +1298,9 @@ func TestManagementAuthDeleteDoesNotCleanReplacementState(t *testing.T) {
 
 	service.handleManagementAuthDelete(t.Context(), []*coreauth.Auth{removed})
 
-	service.modelSyncMu.Lock()
-	_, pending := service.modelSyncPending[removed.ID]
-	service.modelSyncMu.Unlock()
+	service.modelSync.mu.Lock()
+	_, pending := service.modelSync.pending[removed.ID]
+	service.modelSync.mu.Unlock()
 	if !pending {
 		t.Fatal("replacement model sync task was removed by stale delete cleanup")
 	}
@@ -1335,7 +1320,7 @@ func TestModelSyncWorkersAutomaticallyDrainOverflow(t *testing.T) {
 	}
 	blockersReleased := false
 	service.startModelSyncLoop(t.Context())
-	defer service.stopModelSyncLoop()
+	defer service.modelSync.stop()
 	defer func() {
 		if blockersReleased {
 			return
@@ -1350,7 +1335,7 @@ func TestModelSyncWorkersAutomaticallyDrainOverflow(t *testing.T) {
 		}
 	}
 	deadline := time.Now().Add(time.Second)
-	for len(service.modelSyncQueue) != 0 {
+	for len(service.modelSync.queue) != 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("workers did not take the blocking tasks")
 		}
@@ -1376,9 +1361,9 @@ func TestModelSyncWorkersAutomaticallyDrainOverflow(t *testing.T) {
 	if !service.enqueueModelSync(authID) {
 		t.Fatal("overflow model sync task was not accepted")
 	}
-	service.modelSyncMu.Lock()
-	overflowed := len(service.modelSyncOverflow) > 0
-	service.modelSyncMu.Unlock()
+	service.modelSync.mu.Lock()
+	overflowed := len(service.modelSync.overflow.links) > 0
+	service.modelSync.mu.Unlock()
 	if !overflowed {
 		t.Fatal("target model sync task did not enter overflow")
 	}
@@ -1389,10 +1374,10 @@ func TestModelSyncWorkersAutomaticallyDrainOverflow(t *testing.T) {
 
 	deadline = time.Now().Add(3 * time.Second)
 	for {
-		service.modelSyncMu.Lock()
-		pending := len(service.modelSyncPending)
-		overflow := len(service.modelSyncOverflow)
-		service.modelSyncMu.Unlock()
+		service.modelSync.mu.Lock()
+		pending := len(service.modelSync.pending)
+		overflow := len(service.modelSync.overflow.links)
+		service.modelSync.mu.Unlock()
 		models := registry.GetGlobalRegistry().GetModelsForClient(authID)
 		if len(models) > 0 && pending == 0 && overflow == 0 {
 			return
@@ -1412,10 +1397,10 @@ func TestServiceApplyCoreAuthAddOrUpdate_QueuesOverflowWhenQueueIsFull(t *testin
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	service.modelSyncCancel = cancel
-	service.modelSyncQueue = make(chan string, 1)
-	service.modelSyncQueue <- "busy"
-	service.modelSyncPending = make(map[string]modelSyncTaskState)
+	service.modelSync.cancel = cancel
+	service.modelSync.queue = make(chan string, 1)
+	service.modelSync.queue <- "busy"
+	service.modelSync.pending = make(map[string]modelSyncTaskState)
 
 	authID := "service-inline-model-sync-auth"
 	t.Cleanup(func() {
@@ -1431,11 +1416,11 @@ func TestServiceApplyCoreAuthAddOrUpdate_QueuesOverflowWhenQueueIsFull(t *testin
 	if models := registry.GetGlobalRegistry().GetModelsForClient(authID); len(models) != 0 {
 		t.Fatalf("queue-full update unexpectedly synchronized models inline for %q", authID)
 	}
-	if _, exists := service.modelSyncPending[authID]; !exists {
+	if _, exists := service.modelSync.pending[authID]; !exists {
 		t.Fatalf("queue-full update did not retain pending state for %q", authID)
 	}
-	if len(service.modelSyncOverflow) != 1 || service.modelSyncOverflow[0] != authID {
-		t.Fatalf("model sync overflow = %v, want [%q]", service.modelSyncOverflow, authID)
+	if len(service.modelSync.overflow.links) != 1 || service.modelSync.overflow.first != authID {
+		t.Fatalf("model sync overflow = %v, want [%q]", service.modelSync.overflow, authID)
 	}
 }
 
@@ -1443,25 +1428,25 @@ func TestEnqueueModelSyncPromotesOlderOverflowBeforeNewTask(t *testing.T) {
 	service := &Service{}
 	_, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service.modelSyncCancel = cancel
-	service.modelSyncQueue = make(chan string, 1)
-	service.modelSyncQueue <- "busy"
-	service.modelSyncPending = make(map[string]modelSyncTaskState)
+	service.modelSync.cancel = cancel
+	service.modelSync.queue = make(chan string, 1)
+	service.modelSync.queue <- "busy"
+	service.modelSync.pending = make(map[string]modelSyncTaskState)
 
 	if !service.enqueueModelSync("older") {
 		t.Fatal("older task was not accepted")
 	}
-	if queued := <-service.modelSyncQueue; queued != "busy" {
+	if queued := <-service.modelSync.queue; queued != "busy" {
 		t.Fatalf("queued task = %q, want busy", queued)
 	}
 	if !service.enqueueModelSync("newer") {
 		t.Fatal("newer task was not accepted")
 	}
-	if queued := <-service.modelSyncQueue; queued != "older" {
+	if queued := <-service.modelSync.queue; queued != "older" {
 		t.Fatalf("promoted task = %q, want older", queued)
 	}
-	if len(service.modelSyncOverflow) != 1 || service.modelSyncOverflow[0] != "newer" {
-		t.Fatalf("overflow = %v, want [newer]", service.modelSyncOverflow)
+	if len(service.modelSync.overflow.links) != 1 || service.modelSync.overflow.first != "newer" {
+		t.Fatalf("overflow = %v, want [newer]", service.modelSync.overflow)
 	}
 }
 
@@ -1469,9 +1454,9 @@ func TestAuthMaintenanceHookQueuesAntigravityModelSyncAfterAuthUpdate(t *testing
 	service := &Service{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service.modelSyncCancel = cancel
-	service.modelSyncQueue = make(chan string, 1)
-	service.modelSyncPending = make(map[string]modelSyncTaskState)
+	service.modelSync.cancel = cancel
+	service.modelSync.queue = make(chan string, 1)
+	service.modelSync.pending = make(map[string]modelSyncTaskState)
 	hook := authMaintenanceHook{service: service}
 
 	hook.OnAuthUpdated(ctx, &coreauth.Auth{
@@ -1481,7 +1466,7 @@ func TestAuthMaintenanceHookQueuesAntigravityModelSyncAfterAuthUpdate(t *testing
 	})
 
 	select {
-	case authID := <-service.modelSyncQueue:
+	case authID := <-service.modelSync.queue:
 		if authID != "service-antigravity-refresh-resync" {
 			t.Fatalf("queued auth ID = %q", authID)
 		}
@@ -1497,10 +1482,10 @@ func TestAuthMaintenanceHookQueuesOverflowWhenModelSyncQueueIsFull(t *testing.T)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service.modelSyncCancel = cancel
-	service.modelSyncQueue = make(chan string, 1)
-	service.modelSyncQueue <- "busy"
-	service.modelSyncPending = make(map[string]modelSyncTaskState)
+	service.modelSync.cancel = cancel
+	service.modelSync.queue = make(chan string, 1)
+	service.modelSync.queue <- "busy"
+	service.modelSync.pending = make(map[string]modelSyncTaskState)
 	service.modelSyncAuthLoadedObserved = func(*coreauth.Auth) {
 		t.Error("queue-full hook ran background capability sync inline")
 	}
@@ -1512,11 +1497,11 @@ func TestAuthMaintenanceHookQueuesOverflowWhenModelSyncQueueIsFull(t *testing.T)
 
 	authMaintenanceHook{service: service}.OnAuthUpdated(ctx, auth)
 
-	if _, pending := service.modelSyncPending[auth.ID]; !pending {
+	if _, pending := service.modelSync.pending[auth.ID]; !pending {
 		t.Fatal("queue-full hook did not retain pending task")
 	}
-	if len(service.modelSyncOverflow) != 1 || service.modelSyncOverflow[0] != auth.ID {
-		t.Fatalf("model sync overflow = %v, want [%q]", service.modelSyncOverflow, auth.ID)
+	if len(service.modelSync.overflow.links) != 1 || service.modelSync.overflow.first != auth.ID {
+		t.Fatalf("model sync overflow = %v, want [%q]", service.modelSync.overflow, auth.ID)
 	}
 	if models := registry.GetGlobalRegistry().GetModelsForClient(auth.ID); len(models) == 0 {
 		t.Fatal("queue-full hook did not publish base models")
@@ -1527,9 +1512,9 @@ func TestAuthMaintenanceHookSkipsSuppressedModelSync(t *testing.T) {
 	service := &Service{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service.modelSyncCancel = cancel
-	service.modelSyncQueue = make(chan string, 1)
-	service.modelSyncPending = make(map[string]modelSyncTaskState)
+	service.modelSync.cancel = cancel
+	service.modelSync.queue = make(chan string, 1)
+	service.modelSync.pending = make(map[string]modelSyncTaskState)
 	hook := authMaintenanceHook{service: service}
 	refreshCtx := context.WithValue(ctx, modelSyncHookSuppressedContextKey{}, true)
 
@@ -1540,7 +1525,7 @@ func TestAuthMaintenanceHookSkipsSuppressedModelSync(t *testing.T) {
 	})
 
 	select {
-	case authID := <-service.modelSyncQueue:
+	case authID := <-service.modelSync.queue:
 		t.Fatalf("capability refresh unexpectedly queued a second sync for %q", authID)
 	default:
 	}
@@ -1791,7 +1776,7 @@ func TestServiceSyncAuthModelsRequeuesReplacementAfterMutationWait(t *testing.T)
 		}
 	}()
 	service.startModelSyncLoop(t.Context())
-	defer service.stopModelSyncLoop()
+	defer service.modelSync.stop()
 	if !service.enqueueModelSync(authID) {
 		t.Fatal("model sync task was not accepted")
 	}
@@ -1832,11 +1817,9 @@ func TestAuthMaintenanceHookClearsChatGPTWebRegistryBeforeAntigravitySync(t *tes
 	_, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	service := &Service{
-		cfg:              &config.Config{},
-		coreManager:      manager,
-		modelSyncCancel:  cancel,
-		modelSyncQueue:   make(chan string, 1),
-		modelSyncPending: make(map[string]modelSyncTaskState),
+		cfg:         &config.Config{},
+		coreManager: manager,
+		modelSync:   modelSyncQueue{cancel: cancel, queue: make(chan string, 1), pending: make(map[string]modelSyncTaskState)},
 	}
 	authID := "service-chatgpt-web-to-antigravity"
 	auth, err := manager.Register(context.Background(), &coreauth.Auth{
@@ -1871,7 +1854,7 @@ func TestAuthMaintenanceHookClearsChatGPTWebRegistryBeforeAntigravitySync(t *tes
 		t.Fatalf("stale ChatGPT Web models remained: %v", models)
 	}
 	select {
-	case queuedID := <-service.modelSyncQueue:
+	case queuedID := <-service.modelSync.queue:
 		if queuedID != authID {
 			t.Fatalf("queued auth ID = %q, want %q", queuedID, authID)
 		}
@@ -1884,14 +1867,13 @@ func TestServiceConcurrentSameAccountUpdatesReplaceChatGPTWebRuntimeOnce(t *test
 	hook := &serviceChatGPTWebReplacementHook{updated: make(chan struct{}, 2)}
 	manager := coreauth.NewManager(nil, nil, hook)
 	service := &Service{
-		cfg:              &config.Config{},
-		coreManager:      manager,
-		modelSyncQueue:   make(chan string, 4),
-		modelSyncPending: make(map[string]modelSyncTaskState),
+		cfg:         &config.Config{},
+		coreManager: manager,
+		modelSync:   modelSyncQueue{queue: make(chan string, 4), pending: make(map[string]modelSyncTaskState)},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service.modelSyncCancel = cancel
+	service.modelSync.cancel = cancel
 	authID := "service-concurrent-same-chatgpt-web-account"
 	oldAuth, err := manager.Register(context.Background(), &coreauth.Auth{
 		ID:       authID,
@@ -1951,9 +1933,9 @@ func TestServiceApplyCoreAuthAddOrUpdateQueuesAntigravitySyncOnce(t *testing.T) 
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service.modelSyncCancel = cancel
-	service.modelSyncQueue = make(chan string, 2)
-	service.modelSyncPending = make(map[string]modelSyncTaskState)
+	service.modelSync.cancel = cancel
+	service.modelSync.queue = make(chan string, 2)
+	service.modelSync.pending = make(map[string]modelSyncTaskState)
 	service.coreManager.AddHook(authMaintenanceHook{service: service})
 	authID := "service-antigravity-single-sync"
 	t.Cleanup(func() { GlobalModelRegistry().UnregisterClient(authID) })
@@ -1965,7 +1947,7 @@ func TestServiceApplyCoreAuthAddOrUpdateQueuesAntigravitySyncOnce(t *testing.T) 
 	})
 
 	select {
-	case queuedID := <-service.modelSyncQueue:
+	case queuedID := <-service.modelSync.queue:
 		if queuedID != authID {
 			t.Fatalf("queued auth ID = %q, want %q", queuedID, authID)
 		}
@@ -1973,11 +1955,11 @@ func TestServiceApplyCoreAuthAddOrUpdateQueuesAntigravitySyncOnce(t *testing.T) 
 		t.Fatal("expected Antigravity model sync to be queued")
 	}
 	select {
-	case queuedID := <-service.modelSyncQueue:
+	case queuedID := <-service.modelSync.queue:
 		t.Fatalf("duplicate model sync queued for %q", queuedID)
 	default:
 	}
-	state, ok := service.modelSyncPending[authID]
+	state, ok := service.modelSync.pending[authID]
 	if !ok {
 		t.Fatal("expected queued Antigravity sync to remain pending")
 	}
@@ -1991,24 +1973,21 @@ func TestModelSyncQueuedUpdatesCoalesceWithoutDirty(t *testing.T) {
 	defer cancel()
 	const authID = "queued-model-sync"
 	service := &Service{
-		modelSyncCancel:     cancel,
-		modelSyncQueue:      make(chan string, 2),
-		modelSyncPending:    make(map[string]modelSyncTaskState),
-		modelSyncGeneration: 1,
+		modelSync: modelSyncQueue{cancel: cancel, queue: make(chan string, 2), pending: make(map[string]modelSyncTaskState), generation: 1},
 	}
 
 	if !service.enqueueModelSync(authID) || !service.enqueueModelSync(authID) {
 		t.Fatal("queued model sync update was not accepted")
 	}
-	if queuedID := <-service.modelSyncQueue; queuedID != authID {
+	if queuedID := <-service.modelSync.queue; queuedID != authID {
 		t.Fatalf("queued auth ID = %q, want %q", queuedID, authID)
 	}
 	select {
-	case duplicate := <-service.modelSyncQueue:
+	case duplicate := <-service.modelSync.queue:
 		t.Fatalf("queued update added duplicate task %q", duplicate)
 	default:
 	}
-	state := service.modelSyncPending[authID]
+	state := service.modelSync.pending[authID]
 	if !state.queued || state.running || state.dirty {
 		t.Fatalf("queued task state = %#v", state)
 	}
@@ -2019,33 +1998,30 @@ func TestModelSyncRunningUpdatesRetryOnceThenRequeue(t *testing.T) {
 	defer cancel()
 	const authID = "running-model-sync"
 	service := &Service{
-		modelSyncCancel:     cancel,
-		modelSyncQueue:      make(chan string, 2),
-		modelSyncPending:    make(map[string]modelSyncTaskState),
-		modelSyncGeneration: 1,
+		modelSync: modelSyncQueue{cancel: cancel, queue: make(chan string, 2), pending: make(map[string]modelSyncTaskState), generation: 1},
 	}
 	if !service.enqueueModelSync(authID) {
 		t.Fatal("model sync task was not accepted")
 	}
-	<-service.modelSyncQueue
-	epoch, ok := service.beginModelSyncTask(authID, 1)
+	<-service.modelSync.queue
+	epoch, ok := service.modelSync.begin(authID, 1)
 	if !ok {
 		t.Fatal("queued task did not begin")
 	}
 
 	service.enqueueModelSync(authID)
-	if !service.completeModelSyncTask(authID, epoch, 1, true) {
+	if !service.modelSync.complete(authID, epoch, 1, true) {
 		t.Fatal("running update did not receive one immediate retry")
 	}
 	service.enqueueModelSync(authID)
-	if service.completeModelSyncTask(authID, epoch, 1, false) {
+	if service.modelSync.complete(authID, epoch, 1, false) {
 		t.Fatal("second running update incorrectly retained the worker")
 	}
 
-	if queuedID := <-service.modelSyncQueue; queuedID != authID {
+	if queuedID := <-service.modelSync.queue; queuedID != authID {
 		t.Fatalf("requeued auth ID = %q, want %q", queuedID, authID)
 	}
-	state := service.modelSyncPending[authID]
+	state := service.modelSync.pending[authID]
 	if state.epoch != epoch || !state.queued || state.running || state.dirty {
 		t.Fatalf("requeued task state = %#v", state)
 	}
@@ -2062,38 +2038,35 @@ func TestImportModelSyncReusesRunningTask(t *testing.T) {
 			defer cancel()
 			const authID = "running-import-model-sync"
 			service := &Service{
-				modelSyncCancel:     cancel,
-				modelSyncQueue:      make(chan string, 2),
-				modelSyncPending:    make(map[string]modelSyncTaskState),
-				modelSyncGeneration: 1,
+				modelSync: modelSyncQueue{cancel: cancel, queue: make(chan string, 2), pending: make(map[string]modelSyncTaskState), generation: 1},
 			}
-			enqueue := service.enqueueModelSyncTaskForInstallation
+			enqueue := service.modelSync.enqueue
 			if existingImportOnly {
-				enqueue = service.enqueueImportModelSyncTaskForInstallation
+				enqueue = service.modelSync.enqueueImport
 			}
 			if !enqueue(authID, "installation", false) {
 				t.Fatal("initial model sync was not accepted")
 			}
-			<-service.modelSyncQueue
-			epoch, _, ok := service.beginModelSyncTaskWithKind(authID, 1)
+			<-service.modelSync.queue
+			epoch, _, ok := service.modelSync.beginWithKind(authID, 1)
 			if !ok {
 				t.Fatal("initial model sync did not begin")
 			}
 
-			if !service.enqueueImportModelSyncTaskForInstallation(authID, "installation", false) {
+			if !service.modelSync.enqueueImport(authID, "installation", false) {
 				t.Fatal("duplicate import model sync was not reused")
 			}
-			if state := service.modelSyncPending[authID]; state.dirty {
+			if state := service.modelSync.pending[authID]; state.dirty {
 				t.Fatalf("duplicate import model sync marked running work dirty: %#v", state)
 			}
-			if service.completeModelSyncTask(authID, epoch, 1, true) {
+			if service.modelSync.complete(authID, epoch, 1, true) {
 				t.Fatal("duplicate import model sync requested an inline retry")
 			}
-			if _, pending := service.modelSyncPending[authID]; pending {
+			if _, pending := service.modelSync.pending[authID]; pending {
 				t.Fatal("completed reused import model sync remained pending")
 			}
 			select {
-			case duplicate := <-service.modelSyncQueue:
+			case duplicate := <-service.modelSync.queue:
 				t.Fatalf("duplicate import model sync queued another request for %q", duplicate)
 			default:
 			}
@@ -2106,28 +2079,25 @@ func TestModelSyncTaskEpochRejectsDeletedAuthCompletion(t *testing.T) {
 	defer cancel()
 	const authID = "recreated-model-sync"
 	service := &Service{
-		modelSyncCancel:     cancel,
-		modelSyncQueue:      make(chan string, 2),
-		modelSyncPending:    make(map[string]modelSyncTaskState),
-		modelSyncGeneration: 1,
+		modelSync: modelSyncQueue{cancel: cancel, queue: make(chan string, 2), pending: make(map[string]modelSyncTaskState), generation: 1},
 	}
 	service.enqueueModelSync(authID)
-	<-service.modelSyncQueue
-	oldEpoch, ok := service.beginModelSyncTask(authID, 1)
+	<-service.modelSync.queue
+	oldEpoch, ok := service.modelSync.begin(authID, 1)
 	if !ok {
 		t.Fatal("old task did not begin")
 	}
-	service.cancelModelSyncTask(authID)
+	service.modelSync.cancelTask(authID)
 	service.enqueueModelSync(authID)
-	newState := service.modelSyncPending[authID]
+	newState := service.modelSync.pending[authID]
 	if newState.epoch == oldEpoch {
 		t.Fatal("recreated auth reused the old task epoch")
 	}
 
-	if service.completeModelSyncTask(authID, oldEpoch, 1, true) {
+	if service.modelSync.complete(authID, oldEpoch, 1, true) {
 		t.Fatal("old task completion was accepted for recreated auth")
 	}
-	current := service.modelSyncPending[authID]
+	current := service.modelSync.pending[authID]
 	if current.epoch != newState.epoch || !current.queued {
 		t.Fatalf("old completion changed recreated task: %#v", current)
 	}
@@ -2138,22 +2108,19 @@ func TestModelSyncConditionalCancelPreservesRecreatedTask(t *testing.T) {
 	defer cancel()
 	const authID = "conditionally-canceled-model-sync"
 	service := &Service{
-		modelSyncCancel:     cancel,
-		modelSyncQueue:      make(chan string, 2),
-		modelSyncPending:    make(map[string]modelSyncTaskState),
-		modelSyncGeneration: 1,
+		modelSync: modelSyncQueue{cancel: cancel, queue: make(chan string, 2), pending: make(map[string]modelSyncTaskState), generation: 1},
 	}
 	service.enqueueModelSync(authID)
-	oldEpoch := service.modelSyncTaskEpoch(authID)
-	service.cancelModelSyncTaskIfEpoch(authID, oldEpoch)
+	oldEpoch := service.modelSync.taskEpoch(authID)
+	service.modelSync.cancelIfEpoch(authID, oldEpoch)
 	service.enqueueModelSync(authID)
-	newEpoch := service.modelSyncTaskEpoch(authID)
+	newEpoch := service.modelSync.taskEpoch(authID)
 	if newEpoch == oldEpoch {
 		t.Fatal("recreated task reused old epoch")
 	}
 
-	service.cancelModelSyncTaskIfEpoch(authID, oldEpoch)
-	if currentEpoch := service.modelSyncTaskEpoch(authID); currentEpoch != newEpoch {
+	service.modelSync.cancelIfEpoch(authID, oldEpoch)
+	if currentEpoch := service.modelSync.taskEpoch(authID); currentEpoch != newEpoch {
 		t.Fatalf("old conditional cancel removed epoch %d, current = %d", newEpoch, currentEpoch)
 	}
 }
@@ -2169,30 +2136,27 @@ func TestModelSyncRecreatedInstallationSupersedesQueuedOrRunningTask(t *testing.
 			defer cancel()
 			const authID = "recreated-installation-model-sync"
 			service := &Service{
-				modelSyncCancel:     cancel,
-				modelSyncQueue:      make(chan string, 2),
-				modelSyncPending:    make(map[string]modelSyncTaskState),
-				modelSyncGeneration: 1,
+				modelSync: modelSyncQueue{cancel: cancel, queue: make(chan string, 2), pending: make(map[string]modelSyncTaskState), generation: 1},
 			}
-			if !service.enqueueModelSyncTaskForInstallation(authID, "old-installation", false) {
+			if !service.modelSync.enqueue(authID, "old-installation", false) {
 				t.Fatal("old installation task was not accepted")
 			}
-			oldEpoch := service.modelSyncTaskEpoch(authID)
+			oldEpoch := service.modelSync.taskEpoch(authID)
 			if running {
-				queuedID := <-service.modelSyncQueue
+				queuedID := <-service.modelSync.queue
 				if queuedID != authID {
 					t.Fatalf("queued auth ID = %q, want %q", queuedID, authID)
 				}
-				if _, ok := service.beginModelSyncTask(authID, 1); !ok {
+				if _, ok := service.modelSync.begin(authID, 1); !ok {
 					t.Fatal("old installation task did not begin")
 				}
 			}
 
-			if !service.enqueueModelSyncTaskForInstallation(authID, "new-installation", false) {
+			if !service.modelSync.enqueue(authID, "new-installation", false) {
 				t.Fatal("new installation task was not accepted")
 			}
-			newState := service.modelSyncPending[authID]
-			newEpoch := service.modelSyncTaskEpoch(authID)
+			newState := service.modelSync.pending[authID]
+			newEpoch := service.modelSync.taskEpoch(authID)
 			if newEpoch == oldEpoch {
 				t.Fatal("new installation reused the old task epoch")
 			}
@@ -2204,7 +2168,7 @@ func TestModelSyncRecreatedInstallationSupersedesQueuedOrRunningTask(t *testing.
 					t.Fatalf("running installation successor state = %#v", newState)
 				}
 				select {
-				case duplicate := <-service.modelSyncQueue:
+				case duplicate := <-service.modelSync.queue:
 					t.Fatalf("new installation was dispatched while old task was running: %q", duplicate)
 				default:
 				}
@@ -2212,20 +2176,20 @@ func TestModelSyncRecreatedInstallationSupersedesQueuedOrRunningTask(t *testing.
 				t.Fatalf("queued installation state = %#v", newState)
 			}
 
-			service.cancelModelSyncTaskIfEpoch(authID, oldEpoch)
-			current := service.modelSyncPending[authID]
-			if service.modelSyncTaskEpoch(authID) != newEpoch {
+			service.modelSync.cancelIfEpoch(authID, oldEpoch)
+			current := service.modelSync.pending[authID]
+			if service.modelSync.taskEpoch(authID) != newEpoch {
 				t.Fatalf("old conditional cancel changed new installation task: %#v", current)
 			}
 			if running {
-				if service.completeModelSyncTask(authID, oldEpoch, 1, true) {
+				if service.modelSync.complete(authID, oldEpoch, 1, true) {
 					t.Fatal("superseded running task requested an inline retry")
 				}
-				queuedID := <-service.modelSyncQueue
+				queuedID := <-service.modelSync.queue
 				if queuedID != authID {
 					t.Fatalf("successor queued auth ID = %q, want %q", queuedID, authID)
 				}
-				current = service.modelSyncPending[authID]
+				current = service.modelSync.pending[authID]
 				if current.epoch != newEpoch ||
 					current.installationID != "new-installation" ||
 					!current.queued ||
@@ -2243,22 +2207,19 @@ func TestModelSyncCanceledQueuedTaskPromotesOverflow(t *testing.T) {
 	_, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	service := &Service{
-		modelSyncCancel:     cancel,
-		modelSyncQueue:      make(chan string, 1),
-		modelSyncPending:    make(map[string]modelSyncTaskState),
-		modelSyncGeneration: 1,
+		modelSync: modelSyncQueue{cancel: cancel, queue: make(chan string, 1), pending: make(map[string]modelSyncTaskState), generation: 1},
 	}
 	if !service.enqueueModelSync("canceled") || !service.enqueueModelSync("waiting") {
 		t.Fatal("model sync tasks were not accepted")
 	}
-	service.cancelModelSyncTask("canceled")
-	if queuedID := <-service.modelSyncQueue; queuedID != "canceled" {
+	service.modelSync.cancelTask("canceled")
+	if queuedID := <-service.modelSync.queue; queuedID != "canceled" {
 		t.Fatalf("queued auth ID = %q, want canceled", queuedID)
 	}
-	if _, ok := service.beginModelSyncTask("canceled", 1); ok {
+	if _, ok := service.modelSync.begin("canceled", 1); ok {
 		t.Fatal("canceled channel entry unexpectedly began")
 	}
-	if queuedID := <-service.modelSyncQueue; queuedID != "waiting" {
+	if queuedID := <-service.modelSync.queue; queuedID != "waiting" {
 		t.Fatalf("promoted auth ID = %q, want waiting", queuedID)
 	}
 }
@@ -2271,14 +2232,14 @@ func TestServiceApplyCoreAuthAddOrUpdateQueuesChatGPTWebSyncBeforeRelogin(t *tes
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service.modelSyncCancel = cancel
-	service.modelSyncQueue = make(chan string, 1)
-	service.modelSyncPending = make(map[string]modelSyncTaskState)
+	service.modelSync.cancel = cancel
+	service.modelSync.queue = make(chan string, 1)
+	service.modelSync.pending = make(map[string]modelSyncTaskState)
 	reloginObserved := make(chan bool, 1)
 	service.chatGPTWebReloginObserved = func(auth *coreauth.Auth) {
-		service.modelSyncMu.Lock()
-		_, queued := service.modelSyncPending[auth.ID]
-		service.modelSyncMu.Unlock()
+		service.modelSync.mu.Lock()
+		_, queued := service.modelSync.pending[auth.ID]
+		service.modelSync.mu.Unlock()
 		reloginObserved <- queued
 	}
 	service.coreManager.AddHook(authMaintenanceHook{service: service})
@@ -2306,7 +2267,7 @@ func TestServiceApplyCoreAuthAddOrUpdateQueuesChatGPTWebSyncBeforeRelogin(t *tes
 		t.Fatal("re-login scheduling was not observed")
 	}
 	select {
-	case queuedID := <-service.modelSyncQueue:
+	case queuedID := <-service.modelSync.queue:
 		if queuedID != authID {
 			t.Fatalf("queued auth ID = %q, want %q", queuedID, authID)
 		}
@@ -2465,9 +2426,9 @@ func TestServiceHandleManagementAuthStatusChangeReusesQueuedAntigravitySync(t *t
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service.modelSyncCancel = cancel
-	service.modelSyncQueue = make(chan string, 2)
-	service.modelSyncPending = make(map[string]modelSyncTaskState)
+	service.modelSync.cancel = cancel
+	service.modelSync.queue = make(chan string, 2)
+	service.modelSync.pending = make(map[string]modelSyncTaskState)
 	service.coreManager.AddHook(authMaintenanceHook{service: service})
 	auth := &coreauth.Auth{
 		ID:       "service-management-antigravity-single-sync",
@@ -2483,7 +2444,7 @@ func TestServiceHandleManagementAuthStatusChangeReusesQueuedAntigravitySync(t *t
 	service.handleManagementAuthStatusChange(ctx, installed)
 
 	select {
-	case queuedID := <-service.modelSyncQueue:
+	case queuedID := <-service.modelSync.queue:
 		if queuedID != auth.ID {
 			t.Fatalf("queued auth ID = %q, want %q", queuedID, auth.ID)
 		}
@@ -2491,11 +2452,11 @@ func TestServiceHandleManagementAuthStatusChangeReusesQueuedAntigravitySync(t *t
 		t.Fatal("expected manager hook to queue Antigravity model sync")
 	}
 	select {
-	case queuedID := <-service.modelSyncQueue:
+	case queuedID := <-service.modelSync.queue:
 		t.Fatalf("management status callback queued duplicate sync for %q", queuedID)
 	default:
 	}
-	state, ok := service.modelSyncPending[auth.ID]
+	state, ok := service.modelSync.pending[auth.ID]
 	if !ok {
 		t.Fatal("expected queued Antigravity sync to remain pending")
 	}
@@ -2898,9 +2859,9 @@ func TestServiceHandleAuthMaintenanceResult_DisablesStatusCodeWithoutDeletingFil
 	if disabled, _ := metadata["disabled"].(bool); !disabled {
 		t.Fatalf("persisted disabled = %#v, want true", metadata["disabled"])
 	}
-	service.maintenanceMu.Lock()
-	queueLen := len(service.maintenanceQueue)
-	service.maintenanceMu.Unlock()
+	service.maintenance.mu.Lock()
+	queueLen := len(service.maintenance.queue)
+	service.maintenance.mu.Unlock()
 	if queueLen != 0 {
 		t.Fatalf("maintenance queue length = %d, want 0", queueLen)
 	}
@@ -3018,9 +2979,9 @@ func TestServiceAuthMaintenance_DeleteStatusCodeTakesPrecedenceOverDisable(t *te
 	if got, _ := current.Metadata[authMaintenanceActionMetadataKey].(string); got != authMaintenanceDeleteAction {
 		t.Fatalf("maintenance action = %q, want %q", got, authMaintenanceDeleteAction)
 	}
-	service.maintenanceMu.Lock()
-	queueLen := len(service.maintenanceQueue)
-	service.maintenanceMu.Unlock()
+	service.maintenance.mu.Lock()
+	queueLen := len(service.maintenance.queue)
+	service.maintenance.mu.Unlock()
 	if queueLen != 1 {
 		t.Fatalf("maintenance queue length = %d, want 1", queueLen)
 	}
@@ -3071,8 +3032,8 @@ func TestServiceStartAuthMaintenance_QueuesDeleteOnlyAfterPendingDeletePersists(
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	service.startAuthMaintenance(ctx)
-	defer service.stopAuthMaintenance()
-	service.wakeAuthMaintenance()
+	defer service.maintenance.stop()
+	service.maintenance.notify()
 
 	deadline := time.Now().Add(2 * time.Second)
 	for store.saveCount.Load() <= 1 && time.Now().Before(deadline) {
@@ -3082,10 +3043,10 @@ func TestServiceStartAuthMaintenance_QueuesDeleteOnlyAfterPendingDeletePersists(
 		t.Fatalf("expected maintenance disable to attempt persistence, save count = %d", got)
 	}
 
-	service.maintenanceMu.Lock()
-	queueLen := len(service.maintenanceQueue)
-	_, pending := service.maintenancePending[path]
-	service.maintenanceMu.Unlock()
+	service.maintenance.mu.Lock()
+	queueLen := len(service.maintenance.queue)
+	_, pending := service.maintenance.pending[path]
+	service.maintenance.mu.Unlock()
 	if queueLen != 0 {
 		t.Fatalf("expected failed pending-delete save not to queue maintenance delete, got %d items", queueLen)
 	}
@@ -3160,10 +3121,10 @@ func TestServiceHandleAuthMaintenanceResult_QueuesDeleteOnlyAfterPendingDeletePe
 		t.Fatalf("expected result-driven pending-delete path to attempt persistence, save count = %d", got)
 	}
 
-	service.maintenanceMu.Lock()
-	queueLen := len(service.maintenanceQueue)
-	_, pending := service.maintenancePending[path]
-	service.maintenanceMu.Unlock()
+	service.maintenance.mu.Lock()
+	queueLen := len(service.maintenance.queue)
+	_, pending := service.maintenance.pending[path]
+	service.maintenance.mu.Unlock()
 	if queueLen != 0 {
 		t.Fatalf("expected failed pending-delete save not to queue result-driven maintenance delete, got %d items", queueLen)
 	}
@@ -3332,17 +3293,17 @@ func TestServiceHandleManagementAuthStatusChange_CancelsMaintenanceDelete(t *tes
 	if !ok {
 		t.Fatal("expected auth maintenance candidate")
 	}
-	if !service.enqueueAuthMaintenanceCandidate(candidate) {
+	if !service.maintenance.enqueueCandidate(candidate) {
 		t.Fatal("expected candidate to be enqueued")
 	}
-	dequeued, ok := service.dequeueAuthMaintenanceCandidate()
+	dequeued, ok := service.maintenance.dequeueCandidate()
 	if !ok {
 		t.Fatal("expected candidate to be dequeued")
 	}
 
 	service.handleManagementAuthStatusChange(context.Background(), auth)
 
-	if !service.authMaintenanceCandidateCanceled(dequeued) {
+	if !service.maintenance.candidateCanceled(dequeued) {
 		t.Fatal("expected dequeued maintenance candidate to be canceled after manual re-enable")
 	}
 
@@ -3350,20 +3311,20 @@ func TestServiceHandleManagementAuthStatusChange_CancelsMaintenanceDelete(t *tes
 	if !ok {
 		t.Fatal("expected queued auth maintenance candidate")
 	}
-	if !service.enqueueAuthMaintenanceCandidate(queuedCandidate) {
+	if !service.maintenance.enqueueCandidate(queuedCandidate) {
 		t.Fatal("expected queued candidate to be enqueued")
 	}
 	service.handleManagementAuthStatusChange(context.Background(), auth)
 
-	service.maintenanceMu.Lock()
-	defer service.maintenanceMu.Unlock()
-	if len(service.maintenanceQueue) != 0 {
-		t.Fatalf("expected maintenance queue to be empty, got %d items", len(service.maintenanceQueue))
+	service.maintenance.mu.Lock()
+	defer service.maintenance.mu.Unlock()
+	if len(service.maintenance.queue) != 0 {
+		t.Fatalf("expected maintenance queue to be empty, got %d items", len(service.maintenance.queue))
 	}
-	if _, exists := service.maintenancePending[candidate.Key]; exists {
+	if _, exists := service.maintenance.pending[candidate.Key]; exists {
 		t.Fatal("expected pending maintenance entry to be removed")
 	}
-	if service.maintenanceGeneration[candidate.Key] == 0 {
+	if service.maintenance.generation[candidate.Key] == 0 {
 		t.Fatal("expected maintenance generation to advance after cancellation")
 	}
 }
@@ -3390,10 +3351,10 @@ func TestServiceHandleAuthUpdate_AddCancelsMaintenanceDelete(t *testing.T) {
 	if !ok {
 		t.Fatal("expected auth maintenance candidate")
 	}
-	if !service.enqueueAuthMaintenanceCandidate(candidate) {
+	if !service.maintenance.enqueueCandidate(candidate) {
 		t.Fatal("expected candidate to be enqueued")
 	}
-	dequeued, ok := service.dequeueAuthMaintenanceCandidate()
+	dequeued, ok := service.maintenance.dequeueCandidate()
 	if !ok {
 		t.Fatal("expected candidate to be dequeued")
 	}
@@ -3406,11 +3367,11 @@ func TestServiceHandleAuthUpdate_AddCancelsMaintenanceDelete(t *testing.T) {
 		Auth:   reloaded,
 	})
 
-	if !service.authMaintenanceCandidateCanceled(dequeued) {
+	if !service.maintenance.candidateCanceled(dequeued) {
 		t.Fatal("expected dequeued maintenance candidate to be canceled after auth reload")
 	}
 
-	if !service.enqueueAuthMaintenanceCandidate(candidate) {
+	if !service.maintenance.enqueueCandidate(candidate) {
 		t.Fatal("expected candidate to be enqueued again")
 	}
 	service.handleAuthUpdate(context.Background(), watcher.AuthUpdate{
@@ -3419,15 +3380,15 @@ func TestServiceHandleAuthUpdate_AddCancelsMaintenanceDelete(t *testing.T) {
 		Auth:   reloaded,
 	})
 
-	service.maintenanceMu.Lock()
-	defer service.maintenanceMu.Unlock()
-	if len(service.maintenanceQueue) != 0 {
-		t.Fatalf("expected maintenance queue to be empty, got %d items", len(service.maintenanceQueue))
+	service.maintenance.mu.Lock()
+	defer service.maintenance.mu.Unlock()
+	if len(service.maintenance.queue) != 0 {
+		t.Fatalf("expected maintenance queue to be empty, got %d items", len(service.maintenance.queue))
 	}
-	if _, exists := service.maintenancePending[candidate.Key]; exists {
+	if _, exists := service.maintenance.pending[candidate.Key]; exists {
 		t.Fatal("expected pending maintenance entry to be removed")
 	}
-	if service.maintenanceGeneration[candidate.Key] == 0 {
+	if service.maintenance.generation[candidate.Key] == 0 {
 		t.Fatal("expected maintenance generation to advance after auth reload cancellation")
 	}
 }
@@ -3457,7 +3418,7 @@ func TestServiceHandleAuthUpdate_MaintenanceRewriteKeepsDeleteQueued(t *testing.
 	if !ok {
 		t.Fatal("expected auth maintenance candidate")
 	}
-	if !service.enqueueAuthMaintenanceCandidate(candidate) {
+	if !service.maintenance.enqueueCandidate(candidate) {
 		t.Fatal("expected candidate to be enqueued")
 	}
 
@@ -3467,12 +3428,12 @@ func TestServiceHandleAuthUpdate_MaintenanceRewriteKeepsDeleteQueued(t *testing.
 		Auth:   auth.Clone(),
 	})
 
-	service.maintenanceMu.Lock()
-	defer service.maintenanceMu.Unlock()
-	if len(service.maintenanceQueue) != 1 {
-		t.Fatalf("expected maintenance queue to keep pending delete candidate, got %d items", len(service.maintenanceQueue))
+	service.maintenance.mu.Lock()
+	defer service.maintenance.mu.Unlock()
+	if len(service.maintenance.queue) != 1 {
+		t.Fatalf("expected maintenance queue to keep pending delete candidate, got %d items", len(service.maintenance.queue))
 	}
-	if _, exists := service.maintenancePending[candidate.Key]; !exists {
+	if _, exists := service.maintenance.pending[candidate.Key]; !exists {
 		t.Fatal("expected pending maintenance entry to remain after maintenance rewrite")
 	}
 }
@@ -3547,10 +3508,10 @@ func TestServiceDeleteAuthMaintenanceCandidate_CanceledCandidateDoesNotDelete(t 
 	if !ok {
 		t.Fatal("expected auth maintenance candidate")
 	}
-	if !service.enqueueAuthMaintenanceCandidate(candidate) {
+	if !service.maintenance.enqueueCandidate(candidate) {
 		t.Fatal("expected candidate to be enqueued")
 	}
-	dequeued, ok := service.dequeueAuthMaintenanceCandidate()
+	dequeued, ok := service.maintenance.dequeueCandidate()
 	if !ok {
 		t.Fatal("expected candidate to be dequeued")
 	}
@@ -3626,7 +3587,7 @@ func TestServiceDeleteAuthMaintenanceCandidate_CancelAfterStartRestoresFile(t *t
 
 	<-started
 	service.cancelAuthMaintenanceCandidate(candidate)
-	if !service.authMaintenanceCandidateCanceled(candidate) {
+	if !service.maintenance.candidateCanceled(candidate) {
 		t.Fatal("expected cancel to advance maintenance generation after delete started")
 	}
 	close(releaseRead)

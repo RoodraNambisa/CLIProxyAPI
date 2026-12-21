@@ -1208,9 +1208,9 @@ func TestServiceSyncChatGPTWebCatalogRejectsStaleAuthGeneration(t *testing.T) {
 	// Keep the replacement queued so this test cannot fetch a real remote catalog.
 	_, cancelModelSync := context.WithCancel(t.Context())
 	defer cancelModelSync()
-	service.modelSyncCancel = cancelModelSync
-	service.modelSyncQueue = make(chan string, 1)
-	service.modelSyncPending = make(map[string]modelSyncTaskState)
+	service.modelSync.cancel = cancelModelSync
+	service.modelSync.queue = make(chan string, 1)
+	service.modelSync.pending = make(map[string]modelSyncTaskState)
 
 	done := make(chan struct{})
 	go func() {
@@ -1271,11 +1271,9 @@ func TestServiceAuthReplacementWaitsForValidatedChatGPTWebCatalogCommit(t *testi
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	service := &Service{
-		cfg:              &config.Config{},
-		coreManager:      manager,
-		modelSyncCancel:  cancel,
-		modelSyncQueue:   make(chan string, 1),
-		modelSyncPending: make(map[string]modelSyncTaskState),
+		cfg:         &config.Config{},
+		coreManager: manager,
+		modelSync:   modelSyncQueue{cancel: cancel, queue: make(chan string, 1), pending: make(map[string]modelSyncTaskState)},
 	}
 	auth := registerChatGPTWebCatalogTestAuth(t, manager, "chatgpt-web-atomic-catalog-replacement")
 	t.Cleanup(func() { GlobalModelRegistry().UnregisterClient(auth.ID) })
@@ -1510,10 +1508,10 @@ func TestServiceReconcileStaleChatGPTWebCatalogQueuesOverflowWhenQueueFull(t *te
 	executor.set([]chatgptwebauth.CatalogModel{{Slug: "remote-after-stale"}}, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service.modelSyncCancel = cancel
-	service.modelSyncQueue = make(chan string, 1)
-	service.modelSyncQueue <- "occupied"
-	service.modelSyncPending = make(map[string]modelSyncTaskState)
+	service.modelSync.cancel = cancel
+	service.modelSync.queue = make(chan string, 1)
+	service.modelSync.queue <- "occupied"
+	service.modelSync.pending = make(map[string]modelSyncTaskState)
 
 	unlockTransition := service.lockAuthModelTransition(auth.ID)
 	expected, action, syncInline := service.reconcileStaleChatGPTWebCatalogLocked(ctx, auth.ID, auth)
@@ -1528,13 +1526,13 @@ func TestServiceReconcileStaleChatGPTWebCatalogQueuesOverflowWhenQueueFull(t *te
 	if containsRegisteredModel(models, "remote-after-stale") {
 		t.Fatalf("models unexpectedly synchronized inline = %v", registeredModelIDs(models))
 	}
-	if queuedID := <-service.modelSyncQueue; queuedID != "occupied" {
+	if queuedID := <-service.modelSync.queue; queuedID != "occupied" {
 		t.Fatalf("queued auth ID = %q, want occupied", queuedID)
 	}
-	service.modelSyncMu.Lock()
-	service.promoteModelSyncOverflowLocked()
-	service.modelSyncMu.Unlock()
-	if queuedID := <-service.modelSyncQueue; queuedID != auth.ID {
+	service.modelSync.mu.Lock()
+	service.modelSync.promoteOverflowLocked()
+	service.modelSync.mu.Unlock()
+	if queuedID := <-service.modelSync.queue; queuedID != auth.ID {
 		t.Fatalf("promoted auth ID = %q, want %q", queuedID, auth.ID)
 	}
 	service.syncAuthModelsInline(ctx, auth.ID)
@@ -1551,10 +1549,10 @@ func TestServiceStaleChatGPTWebFetchFallsBackInlineWithoutFetchLockDeadlock(t *t
 	executor.set([]chatgptwebauth.CatalogModel{{Slug: "remote-after-replacement"}}, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service.modelSyncCancel = cancel
-	service.modelSyncQueue = make(chan string, 1)
-	service.modelSyncQueue <- "occupied"
-	service.modelSyncPending = make(map[string]modelSyncTaskState)
+	service.modelSync.cancel = cancel
+	service.modelSync.queue = make(chan string, 1)
+	service.modelSync.queue <- "occupied"
+	service.modelSync.pending = make(map[string]modelSyncTaskState)
 
 	syncDone := make(chan struct{})
 	go func() {
@@ -1585,7 +1583,7 @@ func TestServiceStaleChatGPTWebFetchFallsBackInlineWithoutFetchLockDeadlock(t *t
 	if !containsRegisteredModel(models, "remote-after-replacement") {
 		t.Fatalf("models after stale fetch fallback = %v", registeredModelIDs(models))
 	}
-	if queuedID := <-service.modelSyncQueue; queuedID != "occupied" {
+	if queuedID := <-service.modelSync.queue; queuedID != "occupied" {
 		t.Fatalf("queued auth ID = %q, want occupied", queuedID)
 	}
 }
@@ -1781,11 +1779,9 @@ func TestApplyCoreAuthUpdateRebuildsModelsOnChatGPTWebProviderChange(t *testing.
 	_, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	service := &Service{
-		cfg:              &config.Config{},
-		coreManager:      manager,
-		modelSyncCancel:  cancel,
-		modelSyncQueue:   make(chan string, 1),
-		modelSyncPending: make(map[string]modelSyncTaskState),
+		cfg:         &config.Config{},
+		coreManager: manager,
+		modelSync:   modelSyncQueue{cancel: cancel, queue: make(chan string, 1), pending: make(map[string]modelSyncTaskState)},
 	}
 	auth := registerChatGPTWebCatalogTestAuth(t, manager, "chatgpt-web-provider-change")
 	t.Cleanup(func() { GlobalModelRegistry().UnregisterClient(auth.ID) })
@@ -1815,10 +1811,9 @@ func TestApplyCoreAuthUpdateRebuildsModelsOnChatGPTWebProviderChange(t *testing.
 func TestApplyCoreAuthUpdateClearsDisabledChatGPTWebCatalog(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
 	service := &Service{
-		cfg:              &config.Config{},
-		coreManager:      manager,
-		modelSyncQueue:   make(chan string, 1),
-		modelSyncPending: make(map[string]modelSyncTaskState),
+		cfg:         &config.Config{},
+		coreManager: manager,
+		modelSync:   modelSyncQueue{queue: make(chan string, 1), pending: make(map[string]modelSyncTaskState)},
 	}
 	auth := registerChatGPTWebCatalogTestAuth(t, manager, "chatgpt-web-watcher-disabled")
 	t.Cleanup(func() { GlobalModelRegistry().UnregisterClient(auth.ID) })
@@ -1847,9 +1842,9 @@ func TestAuthMaintenanceHookQueuesChatGPTWebModelSync(t *testing.T) {
 	service := &Service{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service.modelSyncCancel = cancel
-	service.modelSyncQueue = make(chan string, 1)
-	service.modelSyncPending = make(map[string]modelSyncTaskState)
+	service.modelSync.cancel = cancel
+	service.modelSync.queue = make(chan string, 1)
+	service.modelSync.pending = make(map[string]modelSyncTaskState)
 
 	authMaintenanceHook{service: service}.OnAuthUpdated(ctx, &coreauth.Auth{
 		ID:       "chatgpt-web-model-sync-hook",
@@ -1859,7 +1854,7 @@ func TestAuthMaintenanceHookQueuesChatGPTWebModelSync(t *testing.T) {
 	})
 
 	select {
-	case authID := <-service.modelSyncQueue:
+	case authID := <-service.modelSync.queue:
 		if authID != "chatgpt-web-model-sync-hook" {
 			t.Fatalf("queued auth ID = %q", authID)
 		}
@@ -1886,11 +1881,9 @@ func TestInstallAuthMaintenanceHookSyncsLoadedChatGPTWebModels(t *testing.T) {
 	}
 	_, cancel := context.WithCancel(t.Context())
 	service := &Service{
-		cfg:              &config.Config{},
-		coreManager:      manager,
-		modelSyncCancel:  cancel,
-		modelSyncQueue:   make(chan string, 1),
-		modelSyncPending: make(map[string]modelSyncTaskState),
+		cfg:         &config.Config{},
+		coreManager: manager,
+		modelSync:   modelSyncQueue{cancel: cancel, queue: make(chan string, 1), pending: make(map[string]modelSyncTaskState)},
 	}
 	t.Cleanup(func() {
 		cancel()
@@ -1909,7 +1902,7 @@ func TestInstallAuthMaintenanceHookSyncsLoadedChatGPTWebModels(t *testing.T) {
 		t.Fatalf("loaded auth models = %v", registeredModelIDs(models))
 	}
 	select {
-	case queuedID := <-service.modelSyncQueue:
+	case queuedID := <-service.modelSync.queue:
 		if queuedID != authID {
 			t.Fatalf("queued auth ID = %q, want %q", queuedID, authID)
 		}
@@ -1952,11 +1945,9 @@ func TestAuthMaintenanceHookRebuildsDirectProviderChanges(t *testing.T) {
 	_, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	service := &Service{
-		cfg:              &config.Config{},
-		coreManager:      manager,
-		modelSyncCancel:  cancel,
-		modelSyncQueue:   make(chan string, 2),
-		modelSyncPending: make(map[string]modelSyncTaskState),
+		cfg:         &config.Config{},
+		coreManager: manager,
+		modelSync:   modelSyncQueue{cancel: cancel, queue: make(chan string, 2), pending: make(map[string]modelSyncTaskState)},
 	}
 	manager.AddHook(authMaintenanceHook{service: service})
 	auth, err := manager.Register(context.Background(), &coreauth.Auth{
@@ -2096,9 +2087,9 @@ func TestServiceRefreshChatGPTWebModelCatalogsQueuesOnlyActiveNativeAuths(t *tes
 	service := &Service{cfg: &config.Config{}, coreManager: manager}
 	_, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	service.modelSyncCancel = cancel
-	service.modelSyncQueue = make(chan string, 4)
-	service.modelSyncPending = make(map[string]modelSyncTaskState)
+	service.modelSync.cancel = cancel
+	service.modelSync.queue = make(chan string, 4)
+	service.modelSync.pending = make(map[string]modelSyncTaskState)
 
 	active := registerChatGPTWebCatalogTestAuth(t, manager, "chatgpt-web-config-reload")
 	if _, err := manager.Register(context.Background(), &coreauth.Auth{
@@ -2128,7 +2119,7 @@ func TestServiceRefreshChatGPTWebModelCatalogsQueuesOnlyActiveNativeAuths(t *tes
 	service.refreshChatGPTWebModelCatalogs(context.Background())
 
 	select {
-	case authID := <-service.modelSyncQueue:
+	case authID := <-service.modelSync.queue:
 		if authID != active.ID {
 			t.Fatalf("queued auth ID = %q, want %q", authID, active.ID)
 		}
@@ -2136,7 +2127,7 @@ func TestServiceRefreshChatGPTWebModelCatalogsQueuesOnlyActiveNativeAuths(t *tes
 		t.Fatal("active native ChatGPT Web auth was not queued after config reload")
 	}
 	select {
-	case authID := <-service.modelSyncQueue:
+	case authID := <-service.modelSync.queue:
 		t.Fatalf("unexpected extra catalog sync for %q", authID)
 	default:
 	}

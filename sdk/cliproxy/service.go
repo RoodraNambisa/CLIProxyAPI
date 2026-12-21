@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor"
 	internalusage "github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
@@ -106,34 +105,7 @@ type Service struct {
 	// authQueueStoppedObserved is used by shutdown tests to observe a completed join.
 	authQueueStoppedObserved func()
 
-	// modelSyncMu protects the background model sync worker pool state.
-	modelSyncMu sync.Mutex
-
-	// modelSyncCancel stops the optional background model sync workers.
-	modelSyncCancel context.CancelFunc
-
-	// modelSyncDone is closed when the model sync workers exit.
-	modelSyncDone chan struct{}
-
-	// modelSyncGeneration prevents workers from a stopped pool from completing
-	// tasks retained for a newer pool.
-	modelSyncGeneration uint64
-
-	// modelSyncNextEpoch assigns a unique lifecycle to each auth sync task.
-	modelSyncNextEpoch uint64
-
-	// modelSyncQueue carries auth IDs that need registry and scheduler resync.
-	modelSyncQueue chan string
-
-	// modelSyncPending deduplicates queued or running auth sync tasks.
-	modelSyncPending map[string]modelSyncTaskState
-
-	// modelSyncOverflow retains deduplicated tasks while modelSyncQueue is full.
-	modelSyncOverflow          []string
-	modelSyncOverflowTokens    []uint64
-	modelSyncOverflowSet       map[string]struct{}
-	modelSyncOverflowToken     map[string]uint64
-	modelSyncOverflowNextToken uint64
+	modelSync modelSyncQueue
 
 	// chatGPTWebImportModelsEnabled tracks the last model-validation setting
 	// applied by the Service. Management endpoints mutate the shared config
@@ -232,49 +204,7 @@ type Service struct {
 	// wsGateway manages websocket Gemini providers.
 	wsGateway *wsrelay.Manager
 
-	// maintenanceMu protects auth maintenance queue state.
-	maintenanceMu sync.Mutex
-
-	// maintenanceCancel stops the optional auth maintenance worker.
-	maintenanceCancel context.CancelFunc
-
-	// maintenanceDone is closed when the maintenance worker exits.
-	maintenanceDone chan struct{}
-
-	// maintenanceQueue stores pending auth file deletions.
-	maintenanceQueue []authMaintenanceCandidate
-
-	// maintenancePending deduplicates queued auth files by canonical path.
-	maintenancePending map[string]struct{}
-
-	// maintenanceGeneration tracks cancellation generations for auth maintenance keys.
-	maintenanceGeneration map[string]uint64
-
-	// maintenanceStaged tracks paths whose watcher events belong to maintenance deletion.
-	maintenanceStaged map[string]int
-
-	// maintenanceDeleteGenerations retains durable deletion identities across safe retries.
-	maintenanceDeleteGenerations map[string]*authfileguard.DeleteGeneration
-
-	// maintenanceDeleteClearing prevents a replacement delete generation from
-	// starting while a canceled queued generation clears its durable quarantine.
-	maintenanceDeleteClearing map[string]*authfileguard.DeleteGeneration
-
-	// maintenanceWake nudges the maintenance worker to wake early.
-	maintenanceWake chan struct{}
-
-	// maintenanceDirtyQueue stores changed auth IDs that need an indexed policy check.
-	maintenanceDirtyQueue []string
-
-	// maintenanceDirtySet deduplicates changed auth IDs waiting for policy checks.
-	maintenanceDirtySet map[string]struct{}
-
-	// maintenanceRescanNeeded preserves work rejected by bounded queues.
-	maintenanceRescanNeeded bool
-	maintenanceBackpressure uint64
-
-	// maintenanceDependencyReconcilePending retries retained Codex cleanup after a transient failure.
-	maintenanceDependencyReconcilePending bool
+	maintenance maintenanceQueue
 
 	// chatGPTWebDeadAuthDeletedCount tracks successful automatic dead credential deletions for this process.
 	chatGPTWebDeadAuthDeletedCount atomic.Uint64
@@ -351,18 +281,6 @@ type authMaintenanceCandidate struct {
 	Generation    uint64
 	Attempts      int
 	NextAttemptAt time.Time
-}
-
-type modelSyncTaskState struct {
-	epoch              uint64
-	installationID     string
-	importOnly         bool
-	nextEpoch          uint64
-	nextInstallationID string
-	nextImportOnly     bool
-	queued             bool
-	running            bool
-	dirty              bool
 }
 
 type authModelTransitionLockEntry struct {

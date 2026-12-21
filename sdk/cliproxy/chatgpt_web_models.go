@@ -620,7 +620,7 @@ func (s *Service) restoreChatGPTWebImportModelIntents(ctx context.Context) {
 			continue
 		}
 		s.refreshChatGPTWebModelRegistration(ctx, auth)
-		s.enqueueImportModelSyncTaskForInstallation(auth.ID, auth.RuntimeInstallationID(), true)
+		s.modelSync.enqueueImport(auth.ID, auth.RuntimeInstallationID(), true)
 	}
 }
 
@@ -743,7 +743,7 @@ func (s *Service) cleanupChatGPTWebModelResourcesAfterDelete(ctx context.Context
 
 	unlockTransition, errTransition := s.lockAuthModelTransitionContext(ctx, authID)
 	if errTransition != nil {
-		s.enqueueModelSyncTaskForInstallation(authID, "", true)
+		s.modelSync.enqueue(authID, "", true)
 		return
 	}
 	defer unlockTransition()

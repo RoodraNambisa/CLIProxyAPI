@@ -620,7 +620,7 @@ func (s *Service) handleManagementAuthDelete(ctx context.Context, auths []*corea
 			continue
 		}
 		codexcookie.Default.Forget(deleted.ID)
-		s.cancelModelSyncTask(deleted.ID)
+		s.modelSync.cancelTask(deleted.ID)
 		executorhelps.CloseProxyTransportCachesForAuth(deleted.ID)
 		s.antigravityModelCapabilities.Delete(deleted.ID)
 		s.cleanupChatGPTWebModelResourcesAfterDelete(lockedCtx, deleted.ID, deleted.RuntimeInstanceID())

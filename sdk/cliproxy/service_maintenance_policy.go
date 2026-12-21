@@ -317,31 +317,31 @@ func authEligibleForMaintenanceDisable(auth *coreauth.Auth, result *coreauth.Res
 	return "", false
 }
 
-func (s *Service) ensureAuthMaintenanceQueue() {
-	if s == nil {
+func (q *maintenanceQueue) ensure() {
+	if q == nil {
 		return
 	}
-	s.maintenanceMu.Lock()
-	defer s.maintenanceMu.Unlock()
-	if s.maintenancePending == nil {
-		s.maintenancePending = make(map[string]struct{})
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.pending == nil {
+		q.pending = make(map[string]struct{})
 	}
-	if s.maintenanceGeneration == nil {
-		s.maintenanceGeneration = make(map[string]uint64)
+	if q.generation == nil {
+		q.generation = make(map[string]uint64)
 	}
-	if s.maintenanceStaged == nil {
-		s.maintenanceStaged = make(map[string]int)
+	if q.staged == nil {
+		q.staged = make(map[string]int)
 	}
-	if s.maintenanceDeleteGenerations == nil {
-		s.maintenanceDeleteGenerations = make(map[string]*authfileguard.DeleteGeneration)
+	if q.deleteGenerations == nil {
+		q.deleteGenerations = make(map[string]*authfileguard.DeleteGeneration)
 	}
-	if s.maintenanceDeleteClearing == nil {
-		s.maintenanceDeleteClearing = make(map[string]*authfileguard.DeleteGeneration)
+	if q.deleteClearing == nil {
+		q.deleteClearing = make(map[string]*authfileguard.DeleteGeneration)
 	}
-	if s.maintenanceWake == nil {
-		s.maintenanceWake = make(chan struct{}, 1)
+	if q.wake == nil {
+		q.wake = make(chan struct{}, 1)
 	}
-	if s.maintenanceDirtySet == nil {
-		s.maintenanceDirtySet = make(map[string]struct{})
+	if q.dirtySet == nil {
+		q.dirtySet = make(map[string]struct{})
 	}
 }

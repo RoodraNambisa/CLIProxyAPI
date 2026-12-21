@@ -19,9 +19,7 @@ func newServiceStaleStateTestService() *Service {
 		// These tests verify account-state replacement, not upstream discovery.
 		// Executor rebinding replaces the mock, so retain discovery in an idle
 		// queue instead of allowing inline requests with fixture credentials.
-		modelSyncCancel:  func() {},
-		modelSyncQueue:   make(chan string, 8),
-		modelSyncPending: make(map[string]modelSyncTaskState),
+		modelSync: modelSyncQueue{cancel: func() {}, queue: make(chan string, 8), pending: make(map[string]modelSyncTaskState)},
 	}
 }
 
@@ -202,11 +200,9 @@ func TestAuthMaintenanceHookResetsRegistryStateAfterChatGPTWebAccountReplacement
 	_, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	service := &Service{
-		cfg:              &config.Config{},
-		coreManager:      manager,
-		modelSyncCancel:  cancel,
-		modelSyncQueue:   make(chan string, 1),
-		modelSyncPending: make(map[string]modelSyncTaskState),
+		cfg:         &config.Config{},
+		coreManager: manager,
+		modelSync:   modelSyncQueue{cancel: cancel, queue: make(chan string, 1), pending: make(map[string]modelSyncTaskState)},
 	}
 	authID := "chatgpt-web-hook-account-replacement"
 	modelID := "gpt-image-2"

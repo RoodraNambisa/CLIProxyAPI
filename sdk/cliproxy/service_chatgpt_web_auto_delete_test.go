@@ -184,7 +184,7 @@ func TestServiceHandleResultQueuesMatchingChatGPTWebDeadAuth(t *testing.T) {
 		t.Fatalf("register auth: %v", err)
 	}
 	genericCandidate, ok := service.authMaintenanceCandidateForAuth(dead, authDir, "http_401")
-	if !ok || !service.enqueueAuthMaintenanceCandidate(genericCandidate) {
+	if !ok || !service.maintenance.enqueueCandidate(genericCandidate) {
 		t.Fatal("enqueue generic candidate")
 	}
 
@@ -197,13 +197,13 @@ func TestServiceHandleResultQueuesMatchingChatGPTWebDeadAuth(t *testing.T) {
 	if !ok || current == nil || !authMaintenancePendingDelete(current) {
 		t.Fatalf("current auth = %#v, want pending delete", current)
 	}
-	service.maintenanceMu.Lock()
-	queueLength := len(service.maintenanceQueue)
+	service.maintenance.mu.Lock()
+	queueLength := len(service.maintenance.queue)
 	queuedReason := ""
 	if queueLength == 1 {
-		queuedReason = service.maintenanceQueue[0].Reason
+		queuedReason = service.maintenance.queue[0].Reason
 	}
-	service.maintenanceMu.Unlock()
+	service.maintenance.mu.Unlock()
 	if queueLength != 1 {
 		t.Fatalf("maintenance queue length = %d, want 1", queueLength)
 	}
@@ -220,18 +220,18 @@ func TestServiceDequeueEnabledAuthMaintenanceCandidateKeepsDisabledGenericPolicy
 		IDs:    []string{"web-dead"},
 		Reason: "chatgpt_web_dead_account_deleted",
 	}
-	if !service.enqueueAuthMaintenanceCandidate(generic) || !service.enqueueAuthMaintenanceCandidate(webDead) {
+	if !service.maintenance.enqueueCandidate(generic) || !service.maintenance.enqueueCandidate(webDead) {
 		t.Fatal("failed to enqueue test candidates")
 	}
 
-	got, ok := service.dequeueProcessableAuthMaintenanceCandidate(false)
+	got, ok := service.maintenance.dequeueProcessableCandidate(false)
 	if !ok || got.Key != webDead.Key {
 		t.Fatalf("dequeueProcessableAuthMaintenanceCandidate() = %#v, %v; want Web dead candidate", got, ok)
 	}
-	service.maintenanceMu.Lock()
-	defer service.maintenanceMu.Unlock()
-	if len(service.maintenanceQueue) != 1 || service.maintenanceQueue[0].Key != generic.Key {
-		t.Fatalf("remaining queue = %#v, want generic candidate", service.maintenanceQueue)
+	service.maintenance.mu.Lock()
+	defer service.maintenance.mu.Unlock()
+	if len(service.maintenance.queue) != 1 || service.maintenance.queue[0].Key != generic.Key {
+		t.Fatalf("remaining queue = %#v, want generic candidate", service.maintenance.queue)
 	}
 }
 
@@ -243,18 +243,18 @@ func TestServiceDequeueAuthMaintenanceCandidatePrioritizesWebDeadDeletion(t *tes
 		IDs:    []string{"web-dead"},
 		Reason: "chatgpt_web_dead_account_deleted",
 	}
-	if !service.enqueueAuthMaintenanceCandidate(generic) || !service.enqueueAuthMaintenanceCandidate(webDead) {
+	if !service.maintenance.enqueueCandidate(generic) || !service.maintenance.enqueueCandidate(webDead) {
 		t.Fatal("failed to enqueue test candidates")
 	}
 
-	got, ok := service.dequeueProcessableAuthMaintenanceCandidate(true)
+	got, ok := service.maintenance.dequeueProcessableCandidate(true)
 	if !ok || got.Key != webDead.Key {
 		t.Fatalf("dequeueProcessableAuthMaintenanceCandidate() = %#v, %v; want Web dead candidate", got, ok)
 	}
-	service.maintenanceMu.Lock()
-	defer service.maintenanceMu.Unlock()
-	if len(service.maintenanceQueue) != 1 || service.maintenanceQueue[0].Key != generic.Key {
-		t.Fatalf("remaining queue = %#v, want generic candidate", service.maintenanceQueue)
+	service.maintenance.mu.Lock()
+	defer service.maintenance.mu.Unlock()
+	if len(service.maintenance.queue) != 1 || service.maintenance.queue[0].Key != generic.Key {
+		t.Fatalf("remaining queue = %#v, want generic candidate", service.maintenance.queue)
 	}
 }
 
@@ -266,38 +266,38 @@ func TestServiceAuthMaintenanceRetryUsesBackoffAndRetainsDeleteGeneration(t *tes
 		IDs:    []string{"retry.json"},
 		Reason: "chatgpt_web_dead_account_deleted",
 	}
-	if !service.enqueueAuthMaintenanceCandidate(candidate) {
+	if !service.maintenance.enqueueCandidate(candidate) {
 		t.Fatal("enqueue initial candidate")
 	}
-	dequeued, ok := service.dequeueProcessableAuthMaintenanceCandidate(false)
+	dequeued, ok := service.maintenance.dequeueProcessableCandidate(false)
 	if !ok {
 		t.Fatal("dequeue initial candidate")
 	}
-	generation, created, errGeneration := service.authMaintenanceDeleteGeneration(dequeued, "source-hash")
+	generation, created, errGeneration := service.maintenance.deleteGeneration(dequeued, "source-hash")
 	if errGeneration != nil {
 		t.Fatal(errGeneration)
 	}
 	if !created {
 		t.Fatal("initial delete generation was not reported as new")
 	}
-	if !service.requeueAuthMaintenanceCandidate(dequeued) {
+	if !service.maintenance.requeueCandidate(dequeued) {
 		t.Fatal("requeue failed candidate")
 	}
-	if _, ok = service.dequeueProcessableAuthMaintenanceCandidate(false); ok {
+	if _, ok = service.maintenance.dequeueProcessableCandidate(false); ok {
 		t.Fatal("retry became runnable before its one-second backoff")
 	}
-	service.maintenanceMu.Lock()
-	if len(service.maintenanceQueue) != 1 {
-		service.maintenanceMu.Unlock()
-		t.Fatalf("retry queue length = %d, want 1", len(service.maintenanceQueue))
+	service.maintenance.mu.Lock()
+	if len(service.maintenance.queue) != 1 {
+		service.maintenance.mu.Unlock()
+		t.Fatalf("retry queue length = %d, want 1", len(service.maintenance.queue))
 	}
-	service.maintenanceQueue[0].NextAttemptAt = time.Now().Add(-time.Millisecond)
-	service.maintenanceMu.Unlock()
-	retry, ok := service.dequeueProcessableAuthMaintenanceCandidate(false)
+	service.maintenance.queue[0].NextAttemptAt = time.Now().Add(-time.Millisecond)
+	service.maintenance.mu.Unlock()
+	retry, ok := service.maintenance.dequeueProcessableCandidate(false)
 	if !ok || retry.Attempts != 1 {
 		t.Fatalf("retry candidate = %#v, ok=%v", retry, ok)
 	}
-	reused, created, errGeneration := service.authMaintenanceDeleteGeneration(retry, "source-hash")
+	reused, created, errGeneration := service.maintenance.deleteGeneration(retry, "source-hash")
 	if errGeneration != nil || reused != generation || created {
 		t.Fatalf("retry generation = %p, want %p, created=%v, err=%v", reused, generation, created, errGeneration)
 	}
@@ -346,9 +346,9 @@ func TestServiceAuthMaintenanceRolledBackDeleteStartsRetryWithFreshGeneration(t 
 	if deleted || errDelete == nil {
 		t.Fatalf("first delete = (%v, %v), want rolled back", deleted, errDelete)
 	}
-	service.maintenanceMu.Lock()
-	retainedGeneration := service.maintenanceDeleteGenerations[candidate.Key]
-	service.maintenanceMu.Unlock()
+	service.maintenance.mu.Lock()
+	retainedGeneration := service.maintenance.deleteGenerations[candidate.Key]
+	service.maintenance.mu.Unlock()
 	if retainedGeneration != nil || authfileguard.IsQuarantined(path) {
 		t.Fatal("rolled-back delete retained its quarantine generation")
 	}
@@ -378,7 +378,7 @@ func TestServiceCancelDoesNotClearInFlightDeleteQuarantine(t *testing.T) {
 	}
 	service := &Service{cfg: &config.Config{AuthDir: authDir}, configPath: filepath.Join(root, "config.yaml")}
 	candidate := authMaintenanceCandidate{Key: path, Path: path, IDs: []string{"in-flight"}}
-	generation, created, errGeneration := service.authMaintenanceDeleteGeneration(candidate, "source-hash")
+	generation, created, errGeneration := service.maintenance.deleteGeneration(candidate, "source-hash")
 	if errGeneration != nil || !created {
 		t.Fatalf("create generation: created=%v err=%v", created, errGeneration)
 	}
@@ -386,20 +386,20 @@ func TestServiceCancelDoesNotClearInFlightDeleteQuarantine(t *testing.T) {
 		t.Fatal(errPersist)
 	}
 	service.cancelAuthMaintenanceCandidate(candidate)
-	service.maintenanceMu.Lock()
-	retained := service.maintenanceDeleteGenerations[candidate.Key]
-	service.maintenanceMu.Unlock()
+	service.maintenance.mu.Lock()
+	retained := service.maintenance.deleteGenerations[candidate.Key]
+	service.maintenance.mu.Unlock()
 	if retained != generation || !authfileguard.IsQuarantined(path) {
 		t.Fatal("cancel cleared an in-flight delete quarantine")
 	}
 
-	if !service.enqueueAuthMaintenanceCandidate(candidate) {
+	if !service.maintenance.enqueueCandidate(candidate) {
 		t.Fatal("enqueue retry candidate")
 	}
 	service.cancelAuthMaintenanceCandidate(candidate)
-	service.maintenanceMu.Lock()
-	retained = service.maintenanceDeleteGenerations[candidate.Key]
-	service.maintenanceMu.Unlock()
+	service.maintenance.mu.Lock()
+	retained = service.maintenance.deleteGenerations[candidate.Key]
+	service.maintenance.mu.Unlock()
 	if retained != nil || authfileguard.IsQuarantined(path) {
 		t.Fatal("cancel did not clear an idle queued retry quarantine")
 	}
@@ -409,12 +409,12 @@ func TestServiceDeleteGenerationWaitsForCanceledQuarantineClear(t *testing.T) {
 	service := &Service{}
 	candidate := authMaintenanceCandidate{Key: "clearing", Path: "clearing.json"}
 	generation := authfileguard.NewDeleteGeneration("source-hash")
-	service.ensureAuthMaintenanceQueue()
-	service.maintenanceMu.Lock()
-	service.maintenanceDeleteClearing[candidate.Key] = generation
-	service.maintenanceMu.Unlock()
+	service.maintenance.ensure()
+	service.maintenance.mu.Lock()
+	service.maintenance.deleteClearing[candidate.Key] = generation
+	service.maintenance.mu.Unlock()
 
-	got, created, errGeneration := service.authMaintenanceDeleteGeneration(candidate, "source-hash")
+	got, created, errGeneration := service.maintenance.deleteGeneration(candidate, "source-hash")
 	if got != nil || created || !errors.Is(errGeneration, authfileguard.ErrDeleteGenerationUncertain) {
 		t.Fatalf("delete generation while clearing = (%p, %v, %v)", got, created, errGeneration)
 	}
@@ -486,7 +486,7 @@ func TestServiceAuthMaintenanceWorkerClearsQueuedWebDeleteAfterPolicyDisabled(t 
 		t.Fatal("failed to stage dead auth candidate")
 	}
 	candidate = snapshotChatGPTWebAutoDeleteCandidate(t, service, candidate, authDir)
-	if !service.enqueueAuthMaintenanceCandidate(candidate) {
+	if !service.maintenance.enqueueCandidate(candidate) {
 		t.Fatal("failed to enqueue dead auth candidate")
 	}
 
@@ -494,9 +494,9 @@ func TestServiceAuthMaintenanceWorkerClearsQueuedWebDeleteAfterPolicyDisabled(t 
 	service.startAuthMaintenance(ctx)
 	defer func() {
 		cancel()
-		service.stopAuthMaintenance()
+		service.maintenance.stop()
 	}()
-	service.wakeAuthMaintenance()
+	service.maintenance.notify()
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -538,7 +538,7 @@ func TestServiceAuthMaintenanceWorkerCountsSuccessfulWebDeadDeletes(t *testing.T
 		t.Fatal("failed to stage dead auth candidate")
 	}
 	candidate = snapshotChatGPTWebAutoDeleteCandidate(t, service, candidate, authDir)
-	if !service.enqueueAuthMaintenanceCandidate(candidate) {
+	if !service.maintenance.enqueueCandidate(candidate) {
 		t.Fatal("failed to enqueue dead auth candidate")
 	}
 
@@ -546,9 +546,9 @@ func TestServiceAuthMaintenanceWorkerCountsSuccessfulWebDeadDeletes(t *testing.T
 	service.startAuthMaintenance(ctx)
 	defer func() {
 		cancel()
-		service.stopAuthMaintenance()
+		service.maintenance.stop()
 	}()
-	service.wakeAuthMaintenance()
+	service.maintenance.notify()
 
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -596,7 +596,7 @@ func TestServiceAuthMaintenanceWorkerDeletesWebDeadQueueWithoutGenericInterval(t
 			t.Fatalf("stage candidate %d", index)
 		}
 		candidate = snapshotChatGPTWebAutoDeleteCandidate(t, service, candidate, authDir)
-		if !service.enqueueAuthMaintenanceCandidate(candidate) {
+		if !service.maintenance.enqueueCandidate(candidate) {
 			t.Fatalf("enqueue candidate %d", index)
 		}
 	}
@@ -605,13 +605,13 @@ func TestServiceAuthMaintenanceWorkerDeletesWebDeadQueueWithoutGenericInterval(t
 	service.startAuthMaintenance(ctx)
 	defer func() {
 		cancel()
-		service.stopAuthMaintenance()
+		service.maintenance.stop()
 	}()
-	service.wakeAuthMaintenance()
+	service.maintenance.notify()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if service.chatGPTWebDeadAuthDeletedCount.Load() == candidateCount {
-			if service.hasEnabledAuthMaintenanceCandidates(false, true) {
+			if service.maintenance.hasEnabledCandidates(false, true) {
 				t.Fatal("delete count completed while Web candidates remained queued")
 			}
 			return
@@ -672,7 +672,7 @@ func TestServiceAuthMaintenanceWorkerRetainsUncertainDeleteQuarantineWithoutRese
 	if !service.chatGPTWebDeadMaintenanceCandidateStillEligible(candidate, service.snapshotChatGPTWebDeadAuthDeletePolicy(), authDir) {
 		t.Fatalf("shared uncertain candidate is not eligible: candidate=%#v auths=%#v", candidate, service.coreManager.AuthsForBackingPath(dead.FileName))
 	}
-	if !service.enqueueAuthMaintenanceCandidate(candidate) {
+	if !service.maintenance.enqueueCandidate(candidate) {
 		t.Fatal("enqueue uncertain delete candidate")
 	}
 
@@ -680,16 +680,16 @@ func TestServiceAuthMaintenanceWorkerRetainsUncertainDeleteQuarantineWithoutRese
 	service.startAuthMaintenance(ctx)
 	defer func() {
 		cancel()
-		service.stopAuthMaintenance()
-		service.maintenanceMu.Lock()
-		generation := service.maintenanceDeleteGenerations[candidate.Key]
-		service.maintenanceMu.Unlock()
+		service.maintenance.stop()
+		service.maintenance.mu.Lock()
+		generation := service.maintenance.deleteGenerations[candidate.Key]
+		service.maintenance.mu.Unlock()
 		if generation != nil {
 			_ = watcher.ClearAuthDeleteQuarantine(service.configPath, authDir, candidate.Path, generation)
 		}
 		authfileguard.ClearQuarantined(candidate.Path)
 	}()
-	service.wakeAuthMaintenance()
+	service.maintenance.notify()
 
 	deadline := time.Now().Add(2 * time.Second)
 	for store.conditionalDeleteCalls.Load() == 0 && time.Now().Before(deadline) {
@@ -872,16 +872,16 @@ func TestServiceWebDeadCandidateReplacesDisabledQueuedPolicyForSamePath(t *testi
 				IDs:    []string{"auth"},
 				Reason: "chatgpt_web_dead_account_deleted",
 			}
-			if !service.enqueueAuthMaintenanceCandidate(generic) {
+			if !service.maintenance.enqueueCandidate(generic) {
 				t.Fatal("failed to enqueue generic candidate")
 			}
-			if service.authMaintenanceCandidateQueuedForEnabledPolicy(webDead, genericEnabled, true) {
+			if service.maintenance.candidateQueuedForEnabledPolicy(webDead, genericEnabled, true) {
 				t.Fatal("generic candidate blocked enabled Web candidate")
 			}
-			if !service.enqueueAuthMaintenanceCandidate(webDead) {
+			if !service.maintenance.enqueueCandidate(webDead) {
 				t.Fatal("failed to enqueue replacement Web candidate")
 			}
-			got, ok := service.dequeueProcessableAuthMaintenanceCandidate(genericEnabled)
+			got, ok := service.maintenance.dequeueProcessableCandidate(genericEnabled)
 			if !ok || got.Reason != webDead.Reason {
 				t.Fatalf("dequeued candidate = %#v, %v; want Web dead candidate", got, ok)
 			}
@@ -892,10 +892,10 @@ func TestServiceWebDeadCandidateReplacesDisabledQueuedPolicyForSamePath(t *testi
 func TestServiceWebDeadCandidateCancelsDequeuedGenericCandidate(t *testing.T) {
 	service := &Service{}
 	generic := authMaintenanceCandidate{Key: "same-path", IDs: []string{"auth"}, Reason: "http_401"}
-	if !service.enqueueAuthMaintenanceCandidate(generic) {
+	if !service.maintenance.enqueueCandidate(generic) {
 		t.Fatal("failed to enqueue generic candidate")
 	}
-	inFlight, ok := service.dequeueProcessableAuthMaintenanceCandidate(true)
+	inFlight, ok := service.maintenance.dequeueProcessableCandidate(true)
 	if !ok {
 		t.Fatal("failed to dequeue generic candidate")
 	}
@@ -905,18 +905,18 @@ func TestServiceWebDeadCandidateCancelsDequeuedGenericCandidate(t *testing.T) {
 		IDs:    []string{"auth"},
 		Reason: "chatgpt_web_dead_account_deleted",
 	}
-	if service.authMaintenanceCandidateQueuedForEnabledPolicy(webDead, true, true) {
+	if service.maintenance.candidateQueuedForEnabledPolicy(webDead, true, true) {
 		t.Fatal("dequeued generic candidate blocked Web candidate")
 	}
-	if !service.enqueueAuthMaintenanceCandidate(webDead) {
+	if !service.maintenance.enqueueCandidate(webDead) {
 		t.Fatal("failed to enqueue Web candidate")
 	}
-	if !service.authMaintenanceCandidateCanceled(inFlight) {
+	if !service.maintenance.candidateCanceled(inFlight) {
 		t.Fatal("in-flight generic candidate was not canceled")
 	}
-	next, ok := service.dequeueProcessableAuthMaintenanceCandidate(true)
-	if !ok || next.Reason != webDead.Reason || service.authMaintenanceCandidateCanceled(next) {
-		t.Fatalf("replacement candidate = %#v, ok=%v, canceled=%v", next, ok, service.authMaintenanceCandidateCanceled(next))
+	next, ok := service.maintenance.dequeueProcessableCandidate(true)
+	if !ok || next.Reason != webDead.Reason || service.maintenance.candidateCanceled(next) {
+		t.Fatalf("replacement candidate = %#v, ok=%v, canceled=%v", next, ok, service.maintenance.candidateCanceled(next))
 	}
 }
 
@@ -940,12 +940,12 @@ func TestServiceWebDeadCandidateReplacementPreservesOriginalDisabledState(t *tes
 		t.Fatal("failed to stage generic candidate")
 	}
 	generic = snapshotChatGPTWebAutoDeleteCandidate(t, service, generic, authDir)
-	if !service.enqueueAuthMaintenanceCandidate(generic) {
+	if !service.maintenance.enqueueCandidate(generic) {
 		t.Fatal("failed to enqueue generic candidate")
 	}
 	webDead := generic
 	webDead.Reason = "chatgpt_web_dead_account_deactivated"
-	if service.authMaintenanceCandidateQueuedForEnabledPolicy(webDead, false, true) {
+	if service.maintenance.candidateQueuedForEnabledPolicy(webDead, false, true) {
 		t.Fatal("generic candidate blocked Web candidate")
 	}
 	if !service.disableAuthMaintenanceCandidate(context.Background(), webDead, true) {
@@ -971,12 +971,12 @@ func TestServiceWebDeadCandidateReplacementPreservesOriginalDisabledState(t *tes
 
 func TestServiceAuthMaintenanceDependencyReconcilePendingState(t *testing.T) {
 	service := &Service{}
-	service.setAuthMaintenanceDependencyReconcilePending(true)
-	if !service.authMaintenanceDependencyReconcileRequired() {
+	service.maintenance.setDependencyReconcilePending(true)
+	if !service.maintenance.dependencyReconcileRequired() {
 		t.Fatal("dependency reconcile retry was not recorded")
 	}
-	service.setAuthMaintenanceDependencyReconcilePending(false)
-	if service.authMaintenanceDependencyReconcileRequired() {
+	service.maintenance.setDependencyReconcilePending(false)
+	if service.maintenance.dependencyReconcileRequired() {
 		t.Fatal("dependency reconcile retry was not cleared")
 	}
 }

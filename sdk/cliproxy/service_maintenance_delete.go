@@ -163,8 +163,8 @@ func (s *Service) deleteAuthMaintenanceCandidateUnchecked(ctx context.Context, c
 	if path == "" {
 		return false, nil
 	}
-	s.ensureAuthMaintenanceQueue()
-	if s.authMaintenanceCandidateCanceled(candidate) {
+	s.maintenance.ensure()
+	if s.maintenance.candidateCanceled(candidate) {
 		return false, nil
 	}
 
@@ -192,7 +192,7 @@ func (s *Service) deleteAuthMaintenanceCandidateUnchecked(ctx context.Context, c
 	if !unchanged {
 		return false, nil
 	}
-	if s.authMaintenanceCandidateCanceled(candidate) {
+	if s.maintenance.candidateCanceled(candidate) {
 		return false, nil
 	}
 	if s.coreManager == nil || !s.coreManager.SupportsSourceConditionalDelete() {
@@ -209,14 +209,14 @@ func (s *Service) deleteAuthMaintenanceCandidateUnchecked(ctx context.Context, c
 			}
 		}
 	}
-	generation, generationCreated, errGeneration := s.authMaintenanceDeleteGeneration(candidate, expectedHash)
+	generation, generationCreated, errGeneration := s.maintenance.deleteGeneration(candidate, expectedHash)
 	if errGeneration != nil {
 		return false, errGeneration
 	}
 	clearQuarantine := func() error {
 		return s.clearAuthMaintenanceDeleteQuarantine(candidate, generation)
 	}
-	if s.authMaintenanceCandidateCanceled(candidate) {
+	if s.maintenance.candidateCanceled(candidate) {
 		if errClear := clearQuarantine(); errClear != nil {
 			return false, coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeUncertain, fmt.Errorf("clear canceled auth maintenance quarantine: %w", errClear))
 		}
@@ -233,9 +233,9 @@ func (s *Service) deleteAuthMaintenanceCandidateUnchecked(ctx context.Context, c
 		return false, fmt.Errorf("persist auth maintenance delete quarantine: %w", errPersist)
 	}
 
-	s.markAuthMaintenanceStagedPath(path)
-	defer s.releaseAuthMaintenanceStagedPath(path)
-	if s.authMaintenanceCandidateCanceled(candidate) {
+	s.maintenance.markStagedPath(path)
+	defer s.maintenance.releaseStagedPath(path)
+	if s.maintenance.candidateCanceled(candidate) {
 		if errClear := clearQuarantine(); errClear != nil {
 			return false, coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeUncertain, fmt.Errorf("clear canceled auth maintenance quarantine: %w", errClear))
 		}
