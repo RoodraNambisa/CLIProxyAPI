@@ -48,7 +48,7 @@ func TestImageRequestTimeoutWebReleasesLifecycle(t *testing.T) {
 	if s := core.ChatGPTWebImageExecutionAdmissionSnapshot(); s.Active != 0 || s.Queued != 0 {
 		t.Fatalf("admission leaked: %#v", s)
 	}
-	if s := ChatGPTWebImageTasksSnapshot(); s.Active != 0 {
+	if s := e.ChatGPTWebImageTasksSnapshot(); s.Active != 0 {
 		t.Fatalf("task leaked: %#v", s)
 	}
 }

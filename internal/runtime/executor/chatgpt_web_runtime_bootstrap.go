@@ -15,6 +15,7 @@ import (
 	fhttp "github.com/bogdanfinn/fhttp"
 	fhttptrace "github.com/bogdanfinn/fhttp/httptrace"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
@@ -27,7 +28,7 @@ func (e *ChatGPTWebExecutor) fetchChatGPTWebImageBootstrap(ctx context.Context, 
 			return nil, nil, cliproxyexecutor.ImageRequestContextError(ctx, context.Cause(ctx))
 		}
 		if attempt > 0 {
-			setChatGPTWebImageTaskStage(ctx, cliproxyexecutor.ImagePhaseBootstrapRetryWait)
+			imagetasks.SetStage(ctx, cliproxyexecutor.ImagePhaseBootstrapRetryWait)
 			started := time.Now()
 			timer := time.NewTimer(helps.ChatGPTWebBootstrapRetryDelay(attempt))
 			select {
@@ -43,8 +44,8 @@ func (e *ChatGPTWebExecutor) fetchChatGPTWebImageBootstrap(ctx context.Context, 
 			return nil, nil, cliproxyexecutor.ImageRequestContextError(ctx, context.Cause(ctx))
 		}
 		cliproxyexecutor.ObserveImageBootstrapAttempt(attempt > 0)
-		if handle := chatGPTWebImageTaskHandleFromContext(ctx); handle != nil {
-			handle.setBootstrapAttempt(attempt+1, policy.Retries+1)
+		if handle := imagetasks.FromContext(ctx); handle != nil {
+			handle.SetBootstrapAttempt(attempt+1, policy.Retries+1)
 		}
 		response, body, err, timedOut := func() (*fhttp.Response, []byte, error, bool) {
 			attemptCtx := ctx
@@ -65,7 +66,7 @@ func (e *ChatGPTWebExecutor) fetchChatGPTWebImageBootstrap(ctx context.Context, 
 			response, errRequest := e.doChatGPTWebBootstrapRequest(attemptCtx, attemptClient, credential, target, headers, true)
 			var body []byte
 			if errRequest == nil {
-				setChatGPTWebImageTaskStage(ctx, cliproxyexecutor.ImagePhaseBootstrapBody)
+				imagetasks.SetStage(ctx, cliproxyexecutor.ImagePhaseBootstrapBody)
 				started := time.Now()
 				body, errRequest = readChatGPTWebResponseBody(response, chatGPTWebMaxHTMLBodyBytes)
 				cliproxyexecutor.ObserveRequestPhaseContext(ctx, cliproxyexecutor.ImagePhaseBootstrapBody, started)
@@ -122,7 +123,7 @@ func (e *ChatGPTWebExecutor) doChatGPTWebBootstrapRequest(
 	for redirects := 0; ; redirects++ {
 		started := time.Now()
 		if observe {
-			setChatGPTWebImageTaskStage(ctx, cliproxyexecutor.ImagePhaseBootstrapHTTP)
+			imagetasks.SetStage(ctx, cliproxyexecutor.ImagePhaseBootstrapHTTP)
 		}
 		e.recordChatGPTWebRequest(ctx, credential, http.MethodGet, currentURL.String(), headers, nil)
 		response, errRequest := client.DoNoRedirectStream(ctx, http.MethodGet, currentURL.String(), headers, nil)
@@ -150,7 +151,7 @@ func (e *ChatGPTWebExecutor) doChatGPTWebBootstrapRequest(
 		}
 		started = time.Now()
 		if observe {
-			setChatGPTWebImageTaskStage(ctx, cliproxyexecutor.ImagePhaseBootstrapBody)
+			imagetasks.SetStage(ctx, cliproxyexecutor.ImagePhaseBootstrapBody)
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, chatGPTWebMaxErrorBodyBytes))
 		if observe {

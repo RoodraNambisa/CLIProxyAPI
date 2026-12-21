@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
@@ -38,7 +39,7 @@ func (e *ChatGPTWebExecutor) finishChatGPTWebImage(ctx context.Context, client *
 	}
 	imageRequest := prepared.request.Image
 	response := execution.response
-	setChatGPTWebImageTaskStage(ctx, "settling_stream")
+	imagetasks.SetStage(ctx, "settling_stream")
 	pollBudget := newChatGPTWebPollResponseBudget(chatGPTWebPollResponseMaxBytes)
 	accumulator, errStream := e.consumeChatGPTWebImageStreamWithTaskPollingForTurn(ctx, client, credential, response, execution.turn, pollBudget)
 	if errClose := response.Body.Close(); errClose != nil {
@@ -113,7 +114,7 @@ func (e *ChatGPTWebExecutor) finishChatGPTWebImage(ctx context.Context, client *
 	cliproxyexecutor.ObserveRequestPhaseContext(ctx, cliproxyexecutor.ImagePhaseStreamSettle, settleStarted)
 	settleObserved = true
 	finalizerStarted := time.Now()
-	setChatGPTWebImageTaskStage(ctx, "waiting_finalizer")
+	imagetasks.SetStage(ctx, "waiting_finalizer")
 	releaseFinalizer, errFinalizer := cliproxyexecutor.AcquireChatGPTWebImageFinalizer(ctx)
 	if errFinalizer != nil {
 		cliproxyexecutor.ObserveRequestPhaseContext(ctx, cliproxyexecutor.ImagePhaseFinalizerWait, finalizerStarted)
@@ -127,7 +128,7 @@ func (e *ChatGPTWebExecutor) finishChatGPTWebImage(ctx context.Context, client *
 	}
 	defer releaseMemoryFinalizer()
 	failureStage = "download"
-	setChatGPTWebImageTaskStage(ctx, "downloading")
+	imagetasks.SetStage(ctx, "downloading")
 	parallelMemoryFinalization := cliproxyexecutor.ChatGPTWebImageMemoryFinalizerAdmissionSnapshot().Limit > 1
 	if prepared.imageMemoryLeases != nil && !parallelMemoryFinalization {
 		releaseCompletionTurn, errFinalization := prepared.imageMemoryLeases.BeginFinalization(ctx)
@@ -172,7 +173,7 @@ func (e *ChatGPTWebExecutor) finishChatGPTWebImage(ctx context.Context, client *
 		outputCompression = 100
 	}
 	encodeStarted := time.Now()
-	setChatGPTWebImageTaskStage(ctx, "encoding")
+	imagetasks.SetStage(ctx, "encoding")
 	// The frozen accounting profile does not change the upstream engine or response alias.
 	outputImages, err := prepareChatGPTWebImageOutputsWithContextAndCompression(
 		ctx,

@@ -17,6 +17,7 @@ import (
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxyregion"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcompat"
@@ -68,6 +69,8 @@ var (
 // ChatGPTWebExecutor manages ChatGPT Web credential refresh and re-login.
 // Request protocol support is added separately from the credential lifecycle.
 type ChatGPTWebExecutor struct {
+	imageTasksOnce            sync.Once
+	imageTasks                *imagetasks.Registry
 	cfg                       atomic.Pointer[config.Config]
 	configUpdateMu            sync.Mutex
 	manager                   *cliproxyauth.Manager
@@ -182,6 +185,7 @@ func (e *ChatGPTWebExecutor) Close() error {
 		}
 	}
 	e.backgroundMu.Unlock()
+	e.imageTaskRegistry().Close()
 	if e.browserRegion != nil {
 		e.browserRegion.Close()
 	}

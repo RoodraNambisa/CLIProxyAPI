@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxyregion"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcompat"
@@ -327,7 +328,7 @@ func (e *ChatGPTWebExecutor) chatGPTWebRequirements(ctx context.Context, client 
 		}
 		phase = name
 		phaseStarted = time.Now()
-		setChatGPTWebImageTaskStage(ctx, name)
+		imagetasks.SetStage(ctx, name)
 	}
 	defer func() { cliproxyexecutor.ObserveRequestPhaseContext(ctx, phase, phaseStarted) }()
 	setPhase(cliproxyexecutor.ImagePhaseRequirementsBootstrap)

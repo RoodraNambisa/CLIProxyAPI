@@ -12,6 +12,7 @@ import (
 	fhttp "github.com/bogdanfinn/fhttp"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcompat"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -319,25 +320,25 @@ func (e *ChatGPTWebExecutor) executeRuntime(ctx context.Context, auth *cliproxya
 	reporter.SetRequestUsageOutcome(opts.UsageOutcome)
 	reporter.SetTranslatedReasoningEffort(prepared.canonicalBody, e.Identifier())
 	var releaseImageLifecycle func()
-	var imageTask *chatGPTWebImageTaskHandle
+	var imageTask *imagetasks.Handle
 	if prepared.request.Image != nil {
 		releaseImageLifecycle, err = e.acquireChatGPTWebImageLifecycle(ctx, prepared)
 		if err != nil {
 			return resp, err
 		}
 		defer releaseImageLifecycle()
-		ctx, imageTask = beginChatGPTWebImageTask(ctx, auth.ID)
-		defer imageTask.finish()
+		ctx, imageTask = e.imageTaskRegistry().Begin(ctx, auth.ID)
+		defer imageTask.Finish()
 		defer func() { err = normalizeChatGPTWebImageTaskCancellation(ctx, err) }()
 	}
 	if hasRemoteImages {
-		setChatGPTWebImageTaskStage(ctx, "materializing_inputs")
+		imagetasks.SetStage(ctx, "materializing_inputs")
 		if err = e.materializeChatGPTWebRemoteImages(ctx, auth, prepared); err != nil {
 			return resp, err
 		}
 	}
 
-	setChatGPTWebImageTaskStage(ctx, "creating_client")
+	imagetasks.SetStage(ctx, "creating_client")
 	client, credential, err := e.newRuntimeClientForRequest(ctx, auth)
 	if err != nil {
 		return resp, err
@@ -417,19 +418,19 @@ func (e *ChatGPTWebExecutor) executeRuntimeStream(ctx context.Context, auth *cli
 			prepared.discardUsageProjection()
 			return nil, err
 		}
-		var imageTask *chatGPTWebImageTaskHandle
-		ctx, imageTask = beginChatGPTWebImageTask(ctx, auth.ID)
+		var imageTask *imagetasks.Handle
+		ctx, imageTask = e.imageTaskRegistry().Begin(ctx, auth.ID)
 		defer func() { err = normalizeChatGPTWebImageTaskCancellation(ctx, err) }()
 		var cleanupOnce sync.Once
 		releaseImageWork = func() {
 			cleanupOnce.Do(func() {
-				imageTask.finish()
+				imageTask.Finish()
 				releaseImageLifecycle()
 			})
 		}
 	}
 	if hasRemoteImages {
-		setChatGPTWebImageTaskStage(ctx, "materializing_inputs")
+		imagetasks.SetStage(ctx, "materializing_inputs")
 		if err = e.materializeChatGPTWebRemoteImages(ctx, auth, prepared); err != nil {
 			if releaseImageWork != nil {
 				releaseImageWork()
@@ -438,7 +439,7 @@ func (e *ChatGPTWebExecutor) executeRuntimeStream(ctx context.Context, auth *cli
 			return nil, err
 		}
 	}
-	setChatGPTWebImageTaskStage(ctx, "creating_client")
+	imagetasks.SetStage(ctx, "creating_client")
 	client, credential, err := e.newRuntimeClientForRequest(ctx, auth)
 	if err != nil {
 		if releaseImageWork != nil {

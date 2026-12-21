@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	authcore "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
@@ -49,9 +50,9 @@ func TestImageBootstrapTimeoutsReleaseConnections(t *testing.T) {
 			}
 			defer client.CloseIdleConnections()
 			ctx := core.WithImageBootstrapPolicy(t.Context(), core.ImageBootstrapPolicy{Timeout: 150 * time.Millisecond, Retries: 1})
-			registry := newChatGPTWebImageTaskRegistry(time.Now)
-			ctx, task := registry.begin(ctx, "test")
-			defer task.finish()
+			registry := imagetasks.NewRegistry(time.Now)
+			ctx, task := registry.Begin(ctx, "test")
+			defer task.Finish()
 			started := time.Now()
 			_, _, err = e.fetchChatGPTWebImageBootstrap(ctx, client, credential, server.URL+"/", nil)
 			var timeout *core.ImageBootstrapError
@@ -71,7 +72,7 @@ func TestImageBootstrapTimeoutsReleaseConnections(t *testing.T) {
 					t.Fatal("socket leaked")
 				}
 			}
-			if got := registry.snapshot().Tasks[0]; got.BootstrapAttempt != 2 || got.BootstrapMaxAttempts != 2 {
+			if got := registry.Snapshot().Tasks[0]; got.BootstrapAttempt != 2 || got.BootstrapMaxAttempts != 2 {
 				t.Fatalf("attempt state = %+v", got)
 			}
 		})

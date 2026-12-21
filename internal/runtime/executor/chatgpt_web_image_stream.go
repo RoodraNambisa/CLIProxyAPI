@@ -11,6 +11,7 @@ import (
 	"time"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
@@ -366,11 +367,11 @@ func newChatGPTWebImageTaskPollContext(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	taskHandle := chatGPTWebImageTaskHandleFromContext(ctx)
+	taskHandle := imagetasks.FromContext(ctx)
 	base := context.Context(chatGPTWebImageTaskPollContext{Context: ctx})
 	base = cliproxyexecutor.WithRequestPhaseObserver(base, cliproxyexecutor.RequestPhaseObserverFromContext(ctx))
 	base = helps.WithChatGPTWebImageMemoryLeaseSet(base, helps.ChatGPTWebImageMemoryLeaseSetFromContext(ctx))
-	base = withChatGPTWebImageTaskHandle(base, taskHandle)
+	base = imagetasks.WithHandle(base, taskHandle)
 	if registry, _ := ctx.Value(chatGPTWebImageExactStreamContextKey{}).(*chatGPTWebImageExactStreamRegistry); registry != nil {
 		base = context.WithValue(base, chatGPTWebImageExactStreamContextKey{}, registry)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
@@ -206,7 +207,7 @@ func (e *ChatGPTWebExecutor) beginChatGPTWebImage(ctx context.Context, client *c
 	uploads := make([]chatGPTWebUploadedImage, 0, len(imageInputs))
 	inputIDs := make(map[string]struct{}, len(imageInputs))
 	uploadStarted := time.Now()
-	setChatGPTWebImageTaskStage(ctx, "uploading_inputs")
+	imagetasks.SetStage(ctx, "uploading_inputs")
 	var uploadObserved sync.Once
 	finishUploadObservation := func() {
 		uploadObserved.Do(func() {
@@ -229,7 +230,7 @@ func (e *ChatGPTWebExecutor) beginChatGPTWebImage(ctx context.Context, client *c
 	finishUploadObservation()
 
 	requirementsStarted := time.Now()
-	setChatGPTWebImageTaskStage(ctx, "fetching_requirements")
+	imagetasks.SetStage(ctx, "fetching_requirements")
 	bootstrapCtx := cliproxyexecutor.WithImageBootstrapPolicy(ctx, prepared.bootstrapPolicy)
 	requirements, err := e.chatGPTWebRequirements(chatgptwebauth.WithSentinelComputeScope(bootstrapCtx, "images"), client, credential, prepared.sentinelPolicy)
 	cliproxyexecutor.ObserveRequestPhaseContext(ctx, cliproxyexecutor.ImagePhaseRequirements, requirementsStarted)
@@ -241,14 +242,14 @@ func (e *ChatGPTWebExecutor) beginChatGPTWebImage(ctx context.Context, client *c
 		upstreamModel = e.chatGPTWebImageUpstreamModel()
 	}
 	prepareStarted := time.Now()
-	setChatGPTWebImageTaskStage(ctx, "preparing_conversation")
+	imagetasks.SetStage(ctx, "preparing_conversation")
 	conduit, err := e.prepareChatGPTWebImageConversation(ctx, client, credential, requirements, upstreamModel, prepared.imageThinkingEffort, upstreamPrompt)
 	cliproxyexecutor.ObserveRequestPhaseContext(ctx, cliproxyexecutor.ImagePhaseConversationPrepare, prepareStarted)
 	if err != nil {
 		return nil, err
 	}
 	upstreamStarted := time.Now()
-	setChatGPTWebImageTaskStage(ctx, "starting_generation")
+	imagetasks.SetStage(ctx, "starting_generation")
 	response, turn, err := e.openChatGPTWebImageConversation(ctx, client, credential, requirements, upstreamModel, prepared.imageThinkingEffort, conduit, upstreamPrompt, uploads)
 	cliproxyexecutor.ObserveRequestPhaseContext(ctx, cliproxyexecutor.ImagePhaseUpstreamInitial, upstreamStarted)
 	if err != nil {
@@ -709,7 +710,7 @@ func (e *ChatGPTWebExecutor) consumeChatGPTWebExactImageTaskStream(ctx context.C
 		return nil, errPoll
 	}
 	defer releasePoll()
-	finishTaskPoll := beginChatGPTWebImageTaskPoll(ctx)
+	finishTaskPoll := imagetasks.BeginPoll(ctx)
 	defer func() {
 		canceled := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 		if ctx != nil && ctx.Err() != nil {

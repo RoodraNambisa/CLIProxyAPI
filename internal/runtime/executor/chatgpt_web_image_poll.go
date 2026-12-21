@@ -13,6 +13,7 @@ import (
 
 	fhttp "github.com/bogdanfinn/fhttp"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
@@ -657,13 +658,13 @@ func waitForChatGPTWebPoll(ctx context.Context, delay time.Duration) error {
 }
 
 func (e *ChatGPTWebExecutor) doChatGPTWebPollGET(ctx context.Context, client *chatgptwebauth.Client, credential *chatgptwebauth.Credential, path string, extra map[string]string, budget *chatGPTWebPollResponseBudget) (*fhttp.Response, []byte, func(), error) {
-	setChatGPTWebImageTaskStage(ctx, "poll_slot_wait")
+	imagetasks.SetStage(ctx, "poll_slot_wait")
 	releasePoll, errPoll := acquireChatGPTWebImagePollSlot(ctx)
 	if errPoll != nil {
 		return nil, nil, nil, errPoll
 	}
 	defer releasePoll()
-	finishTaskPoll := beginChatGPTWebImageTaskPoll(ctx)
+	finishTaskPoll := imagetasks.BeginPoll(ctx)
 	started := time.Now()
 	response, payload, release, err := e.doChatGPTWebGETWithBudget(ctx, client, credential, path, extra, budget, false, true)
 	canceled := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)

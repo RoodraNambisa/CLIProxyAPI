@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
@@ -94,9 +95,9 @@ func TestChatGPTWebRequirementsTracksBlockedBodyAndCancellation(t *testing.T) {
 	observer := &chatGPTWebImagePhaseTestObserver{}
 	ctx, cancel := context.WithCancel(cliproxyexecutor.WithRequestPhaseObserver(t.Context(), observer))
 	defer cancel()
-	registry := newChatGPTWebImageTaskRegistry(time.Now)
-	ctx, handle := registry.begin(ctx, "test-auth")
-	defer handle.finish()
+	registry := imagetasks.NewRegistry(time.Now)
+	ctx, handle := registry.Begin(ctx, "test-auth")
+	defer handle.Finish()
 	finished := make(chan error, 1)
 	go func() {
 		_, err := executor.chatGPTWebRequirements(ctx, client, credential)
@@ -107,7 +108,7 @@ func TestChatGPTWebRequirementsTracksBlockedBodyAndCancellation(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("bootstrap did not reach response body")
 	}
-	snapshot := registry.snapshot()
+	snapshot := registry.Snapshot()
 	if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].Stage != cliproxyexecutor.ImagePhaseRequirementsBootstrap {
 		t.Fatalf("blocked task stage = %+v", snapshot.Tasks)
 	}

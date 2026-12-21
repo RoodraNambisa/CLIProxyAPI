@@ -12,6 +12,7 @@ import (
 
 	fhttp "github.com/bogdanfinn/fhttp"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
@@ -551,7 +552,7 @@ func chatGPTWebCommittedRequestError(ctx context.Context, err error) (committedE
 	defer func() {
 		committedError = preserveChatGPTWebFailureStage(err, committedError)
 	}()
-	if ctx != nil && errors.Is(context.Cause(ctx), errChatGPTWebImageTaskCanceledByAdmin) {
+	if ctx != nil && errors.Is(context.Cause(ctx), imagetasks.ErrCanceledByAdmin) {
 		return normalizeChatGPTWebImageTaskCancellation(ctx, err)
 	}
 	if ctx != nil && ctx.Err() != nil {
