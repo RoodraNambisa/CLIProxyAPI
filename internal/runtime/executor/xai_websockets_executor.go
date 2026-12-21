@@ -58,13 +58,7 @@ type XAIWebsocketsExecutor struct {
 var _ cliproxyauth.AuthExecutionSessionCloser = (*XAIWebsocketsExecutor)(nil)
 var _ cliproxyauth.AuthInstanceExecutionSessionCloser = (*XAIWebsocketsExecutor)(nil)
 
-var globalXAIWebsocketSessionStore = &codexWebsocketSessionStore{
-	sessions: make(map[string]*codexWebsocketSession),
-}
-
 const xaiWebsocketIDStateIdleTTL = 24 * time.Hour
-
-var globalXAIWebsocketIDStates = &xaiWebsocketIDStateStore{}
 
 func selectedAuthInstanceRetired(opts cliproxyexecutor.Options) bool {
 	if len(opts.Metadata) == 0 {
@@ -86,6 +80,7 @@ func writeCurrentXAIWebsocketMessage(ctx context.Context, auth *cliproxyauth.Aut
 }
 
 type xaiWebsocketIDStateStore struct {
+	closed   bool
 	mu       sync.Mutex
 	sessions map[string]*xaiWebsocketIDState
 	idle     list.List // Only idle, reusable states, oldest release first.
@@ -152,8 +147,8 @@ type xaiWebsocketRequestIDMapper struct {
 func NewXAIWebsocketsExecutor(cfg *config.Config) *XAIWebsocketsExecutor {
 	return &XAIWebsocketsExecutor{
 		XAIExecutor: NewXAIExecutor(cfg),
-		store:       globalXAIWebsocketSessionStore,
-		idStore:     globalXAIWebsocketIDStates,
+		store:       &codexWebsocketSessionStore{},
+		idStore:     &xaiWebsocketIDStateStore{},
 	}
 }
 
@@ -201,6 +196,9 @@ func (s *xaiWebsocketIDStateStore) acquire(sessionID string, persistent bool) *x
 }
 
 func (s *xaiWebsocketIDStateStore) acquireLocked(sessionID string, persistent bool) *xaiWebsocketIDState {
+	if s.closed {
+		return nil
+	}
 	if s.sessions == nil {
 		s.sessions = make(map[string]*xaiWebsocketIDState)
 	}
@@ -247,14 +245,7 @@ func (s *xaiWebsocketIDStateStore) release(state *xaiWebsocketIDState) {
 }
 
 func (e *XAIWebsocketsExecutor) sessionStores() (*codexWebsocketSessionStore, *xaiWebsocketIDStateStore) {
-	store, ids := e.store, e.idStore
-	if store == nil {
-		store = globalXAIWebsocketSessionStore
-	}
-	if ids == nil {
-		ids = globalXAIWebsocketIDStates
-	}
-	return store, ids
+	return e.store, e.idStore
 }
 
 func (e *XAIWebsocketsExecutor) requiresConnection(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) bool {
@@ -308,6 +299,9 @@ func (e *XAIWebsocketsExecutor) acquireWebsocketTurn(ctx context.Context, sessio
 			}
 		} else {
 			sess = e.getOrCreateSession(sessionID)
+			if sess == nil {
+				return nil, nil, nil, errXAIWebsocketSessionTerminated
+			}
 		}
 		sess.reqMu.Lock()
 		if !xaiAuthExecutionCurrent(auth) {
@@ -340,6 +334,9 @@ func (e *XAIWebsocketsExecutor) acquireWebsocketTurn(ctx context.Context, sessio
 			id = strings.TrimSpace(gjson.GetBytes(req.Payload, "prompt_cache_key").String())
 		}
 		state = ids.acquire(id, persistent)
+		if id != "" && state == nil {
+			return nil, nil, nil, errXAIWebsocketSessionTerminated
+		}
 	}
 	release := func() {
 		ids.release(state)

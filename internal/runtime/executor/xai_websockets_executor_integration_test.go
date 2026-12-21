@@ -1064,7 +1064,7 @@ func TestXAIWebsocketSessionReconnectsWhenAuthChanges(t *testing.T) {
 		t.Fatalf("first ExecuteStream() error = %v", err)
 	}
 	drainXAIStream(t, resultA)
-	state := getXAIWebsocketIDState(globalXAIWebsocketIDStates, "xai-auth-switch")
+	state := getXAIWebsocketIDState(exec.wsExec.idStore, "xai-auth-switch")
 	state.mapDownstreamToUpstream("downstream-prev", "upstream-from-auth-a")
 	requestB := xaiStreamRequest()
 	requestB.Payload, _ = sjson.SetBytes(requestB.Payload, "previous_response_id", "downstream-prev")
@@ -1132,7 +1132,7 @@ func TestXAIWebsocketCompactionTriggerUsesHTTPCompact(t *testing.T) {
 	}}
 	req := cliproxyexecutor.Request{Model: "grok-4.3", Payload: []byte(`{"model":"grok-4.3","input":[{"role":"user","content":"hello"},{"type":"compaction_trigger"}]}`)}
 	ctx := cliproxyexecutor.WithDownstreamWebsocket(context.Background())
-	state := getXAIWebsocketIDState(globalXAIWebsocketIDStates, "compact-session")
+	state := getXAIWebsocketIDState(exec.wsExec.idStore, "compact-session")
 	state.replaceTranscriptWithItems([]byte(`{"role":"user","content":"hello"}`))
 	t.Cleanup(func() { exec.CloseExecutionSession("compact-session") })
 	result, err := exec.ExecuteStream(ctx, auth, req, cliproxyexecutor.Options{

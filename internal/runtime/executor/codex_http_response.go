@@ -51,7 +51,7 @@ func (e *CodexExecutor) executeCodexTurn(ctx context.Context, auth *cliproxyauth
 		helps.CacheCodexReasoningReplayFromCompleted(exchange.replayScope, completed, ctx)
 	}
 	exchange.output.identity.transform.ObserveReturned(out)
-	return cliproxyexecutor.Response{Payload: out, Headers: codexSuccessfulResponseHeaders(auth, exchange.response.Header)}, nil
+	return cliproxyexecutor.Response{Payload: out, Headers: e.successfulResponseHeaders(auth, exchange.response.Header)}, nil
 }
 
 // Buffered calls must drain the upstream even after the first terminal event.
@@ -185,7 +185,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	reporter.EnsurePublished(ctx)
 	out := exchange.output.translate(ctx, sdktranslator.FormatOpenAIResponse, data)
 	exchange.output.identity.transform.ObserveReturned(out)
-	return cliproxyexecutor.Response{Payload: out, Headers: codexSuccessfulResponseHeaders(auth, exchange.response.Header)}, nil
+	return cliproxyexecutor.Response{Payload: out, Headers: e.successfulResponseHeaders(auth, exchange.response.Header)}, nil
 }
 
 func (o *codexHTTPOutput) translate(ctx context.Context, upstream sdktranslator.Format, data []byte) []byte {

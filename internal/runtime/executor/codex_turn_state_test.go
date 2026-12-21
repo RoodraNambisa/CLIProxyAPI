@@ -83,14 +83,14 @@ func TestGuardCodexTurnStateHeaderUsesRuntimePolicyAndSkipsAPIKeys(t *testing.T)
 	oauth := &cliproxyauth.Auth{ID: "oauth", Provider: "codex"}
 	stripCfg := &config.Config{Codex: config.CodexConfig{TurnStatePolicy: config.CodexTurnStatePolicyStrip}}
 	oauthHeaders := http.Header{codexTurnStateHeader: []string{"client-state"}}
-	guardCodexTurnStateHeader(stripCfg, oauth, oauthHeaders)
+	NewCodexExecutor(stripCfg).guardTurnState(stripCfg.Codex.ResolvedTurnStatePolicy(), oauth, oauthHeaders)
 	if got := oauthHeaders.Get(codexTurnStateHeader); got != "" {
 		t.Fatalf("OAuth turn state = %q, want stripped", got)
 	}
 
 	apiKey := &cliproxyauth.Auth{ID: "key", Provider: "codex", Attributes: map[string]string{"api_key": "secret"}}
 	apiKeyHeaders := http.Header{codexTurnStateHeader: []string{"client-state"}}
-	guardCodexTurnStateHeader(stripCfg, apiKey, apiKeyHeaders)
+	NewCodexExecutor(stripCfg).guardTurnState(stripCfg.Codex.ResolvedTurnStatePolicy(), apiKey, apiKeyHeaders)
 	if got := apiKeyHeaders.Get(codexTurnStateHeader); got != "client-state" {
 		t.Fatalf("API-key turn state = %q, want passthrough", got)
 	}

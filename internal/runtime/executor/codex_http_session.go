@@ -72,7 +72,7 @@ func (e *CodexExecutor) applyCodexHTTPSessionIdentity(
 		httpReq.Body = bodyReader
 		httpReq.ContentLength = int64(bodyReader.Len())
 	}
-	guardCodexTurnStatePolicy(prepared.Policy.TurnStatePolicy, auth, httpReq.Header)
+	e.guardTurnState(prepared.Policy.TurnStatePolicy, auth, httpReq.Header)
 	if errState := helps.ApplyManagedState(ctx, e.cfg, auth, req.Model, httpReq.Header, httpReq.URL.String()); errState != nil {
 		closeCodexRequestBody(httpReq)
 		return nil, errState

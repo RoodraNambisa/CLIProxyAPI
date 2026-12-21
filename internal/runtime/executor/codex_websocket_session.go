@@ -18,12 +18,9 @@ import (
 )
 
 type codexWebsocketSessionStore struct {
+	closed   bool
 	mu       sync.Mutex
 	sessions map[string]*codexWebsocketSession
-}
-
-var globalCodexWebsocketSessionStore = &codexWebsocketSessionStore{
-	sessions: make(map[string]*codexWebsocketSession),
 }
 
 type codexWebsocketSession struct {
@@ -348,12 +345,18 @@ func (e *CodexWebsocketsExecutor) getOrCreateSession(sessionID string) *codexWeb
 	if e == nil {
 		return nil
 	}
-	store := e.store
+	return e.store.session(sessionID)
+}
+
+func (store *codexWebsocketSessionStore) session(sessionID string) *codexWebsocketSession {
 	if store == nil {
-		store = globalCodexWebsocketSessionStore
+		return nil
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
+	if store.closed {
+		return nil
+	}
 	if store.sessions == nil {
 		store.sessions = make(map[string]*codexWebsocketSession)
 	}

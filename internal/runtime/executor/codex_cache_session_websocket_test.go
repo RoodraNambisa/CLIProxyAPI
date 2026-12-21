@@ -56,7 +56,9 @@ func TestCodexCacheSessionWebsocketReuseFollowsOriginalAndFinalIdentity(t *testi
 		t.Run(fmt.Sprint(stream), func(t *testing.T) {
 			server, frames := newCacheSessionWebsocketUpstream(t)
 			session := t.Name()
-			base := NewCodexWebsocketsExecutor(&config.Config{})
+			var owner SessionRuntime
+			t.Cleanup(owner.Close)
+			base := owner.Codex(&config.Config{}).wsExec
 			t.Cleanup(func() { base.CloseExecutionSession(session); server.Close() })
 			auth := &coreauth.Auth{ID: session, Provider: "codex", ProxyURL: "direct", Attributes: map[string]string{"api_key": "fixture", "base_url": server.URL}}
 			for _, turn := range []struct {
@@ -74,7 +76,7 @@ func TestCodexCacheSessionWebsocketReuseFollowsOriginalAndFinalIdentity(t *testi
 				{false, "legacy-d", "legacy-d", 6},
 			} {
 				// A fresh executor models hot reload while the session store is retained.
-				executor := NewCodexWebsocketsExecutor(&config.Config{Codex: config.CodexConfig{PassthroughPromptCacheKey: turn.enabled}})
+				executor := owner.Codex(&config.Config{Codex: config.CodexConfig{PassthroughPromptCacheKey: turn.enabled}}).wsExec
 				payload, _ := json.Marshal(map[string]any{"model": "gpt-5.4", "input": "fixture", "prompt_cache_key": turn.key, "client_metadata": map[string]string{"session_id": turn.session}})
 				req := core.Request{Model: "gpt-5.4", Payload: payload}
 				opts := core.Options{SourceFormat: translator.FormatCodex, Stream: stream, Metadata: map[string]any{core.ExecutionSessionMetadataKey: session}}

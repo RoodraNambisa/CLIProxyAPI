@@ -158,6 +158,9 @@ type Service struct {
 	// coreManager handles core authentication and execution.
 	coreManager *coreauth.Manager
 
+	// Conversations survive executor replacement within this service only.
+	providerSessions executor.SessionRuntime
+
 	// Only a selector created by Builder can be replaced by a startup hook.
 	initialSelector *routingSelectorSettings
 

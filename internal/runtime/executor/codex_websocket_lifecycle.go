@@ -152,15 +152,18 @@ func (e *CodexWebsocketsExecutor) CloseExecutionSession(sessionID string) {
 		return
 	}
 	if sessionID == cliproxyauth.CloseAllExecutionSessionsID {
-		// Executor replacement can happen during hot reload (config/credential changes).
-		// Do not force-close upstream websocket sessions here, otherwise in-flight
-		// downstream websocket requests get interrupted.
+		// A hot reload retires the wrapper, not the service-owned sockets.
+		if !e.sharedSessions && e.store != nil {
+			for _, sess := range e.store.detachAll(nil, false) {
+				closeCodexWebsocketSession(sess, "executor_shutdown")
+			}
+		}
 		return
 	}
 
 	store := e.store
 	if store == nil {
-		store = globalCodexWebsocketSessionStore
+		return
 	}
 	store.mu.Lock()
 	sess := store.sessions[sessionID]
@@ -174,7 +177,7 @@ func (e *CodexWebsocketsExecutor) CloseExecutionSession(sessionID string) {
 func (e *CodexWebsocketsExecutor) CloseAuthExecutionSessions(authID string, reason string) {
 	store := e.store
 	if store == nil {
-		store = globalCodexWebsocketSessionStore
+		return
 	}
 	closeCodexWebsocketSessionsForAuth(store, authID, "", reason)
 }
@@ -183,33 +186,9 @@ func (e *CodexWebsocketsExecutor) CloseAuthExecutionSessions(authID string, reas
 func (e *CodexWebsocketsExecutor) CloseAuthInstanceExecutionSessions(authID string, authInstanceID string, reason string) {
 	store := e.store
 	if store == nil {
-		store = globalCodexWebsocketSessionStore
-	}
-	closeCodexWebsocketSessionsForAuth(store, authID, authInstanceID, reason)
-}
-
-func (e *CodexWebsocketsExecutor) closeAllExecutionSessions(reason string) {
-	if e == nil {
 		return
 	}
-
-	store := e.store
-	if store == nil {
-		store = globalCodexWebsocketSessionStore
-	}
-	store.mu.Lock()
-	sessions := make([]*codexWebsocketSession, 0, len(store.sessions))
-	for sessionID, sess := range store.sessions {
-		delete(store.sessions, sessionID)
-		if sess != nil {
-			sessions = append(sessions, sess)
-		}
-	}
-	store.mu.Unlock()
-
-	for i := range sessions {
-		e.closeExecutionSession(sessions[i], reason)
-	}
+	closeCodexWebsocketSessionsForAuth(store, authID, authInstanceID, reason)
 }
 
 func (e *CodexWebsocketsExecutor) closeExecutionSession(sess *codexWebsocketSession, reason string) {
@@ -285,12 +264,6 @@ func logCodexWebsocketDisconnected(sessionID string, authID string, wsURL string
 		return
 	}
 	log.Infof("codex websockets: upstream disconnected session=%s auth=%s url=%s reason=%s", sessionID, authID, wsURL, reason)
-}
-
-// CloseCodexWebsocketSessionsForAuthID closes all active Codex upstream websocket sessions
-// associated with the supplied auth ID.
-func CloseCodexWebsocketSessionsForAuthID(authID string, reason string) {
-	closeCodexWebsocketSessionsForAuth(globalCodexWebsocketSessionStore, authID, "", reason)
 }
 
 func closeCodexWebsocketSessionsForAuth(store *codexWebsocketSessionStore, authID string, authInstanceID string, reason string) {

@@ -30,13 +30,14 @@ var errCodexWebsocketSessionTerminated = errors.New("codex websockets executor: 
 type CodexWebsocketsExecutor struct {
 	*CodexExecutor
 
-	store *codexWebsocketSessionStore
+	store          *codexWebsocketSessionStore
+	sharedSessions bool
 }
 
 func NewCodexWebsocketsExecutor(cfg *config.Config) *CodexWebsocketsExecutor {
 	return &CodexWebsocketsExecutor{
 		CodexExecutor: NewCodexExecutor(cfg),
-		store:         globalCodexWebsocketSessionStore,
+		store:         &codexWebsocketSessionStore{},
 	}
 }
 
@@ -78,7 +79,9 @@ func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyaut
 		return resp, err
 	}
 	defer x.bodies.release()
-	x.lockSession()
+	if !x.lockSession() {
+		return resp, errCodexWebsocketSessionTerminated
+	}
 	defer x.unlockSession()
 	if err = x.open(wireCtx, &req, &opts); err != nil {
 		return resp, err
@@ -136,7 +139,10 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if err != nil {
 		return nil, err
 	}
-	x.lockSession()
+	if !x.lockSession() {
+		x.bodies.release()
+		return nil, errCodexWebsocketSessionTerminated
+	}
 	gate := x.bootstrapGate()
 	if gate != nil {
 		defer x.finishBootstrap(gate)
@@ -164,7 +170,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 		return nil, err
 	}
 	stream.bindControls(wireCtx)
-	headers := codexSuccessfulResponseHeaders(auth, x.upstreamHeaders)
+	headers := e.successfulResponseHeaders(auth, x.upstreamHeaders)
 	go stream.run(wireCtx)
 	return &cliproxyexecutor.StreamResult{Headers: headers, Chunks: stream.out}, nil
 }

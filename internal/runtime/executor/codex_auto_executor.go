@@ -26,10 +26,13 @@ type CodexAutoExecutor struct {
 }
 
 func NewCodexAutoExecutor(cfg *config.Config) *CodexAutoExecutor {
-	return &CodexAutoExecutor{
-		httpExec: NewCodexExecutor(cfg),
-		wsExec:   NewCodexWebsocketsExecutor(cfg),
-	}
+	return newCodexAutoExecutor(NewCodexExecutor(cfg), &codexWebsocketSessionStore{}, false)
+}
+
+func newCodexAutoExecutor(http *CodexExecutor, store *codexWebsocketSessionStore, shared bool) *CodexAutoExecutor {
+	return &CodexAutoExecutor{httpExec: http, wsExec: &CodexWebsocketsExecutor{
+		CodexExecutor: http, store: store, sharedSessions: shared,
+	}}
 }
 
 func (e *CodexAutoExecutor) Identifier() string { return "codex" }
@@ -191,7 +194,6 @@ func codexWebsocketsEnabled(auth *cliproxyauth.Auth) bool {
 
 func (e *CodexAutoExecutor) SetIPRegionService(service *proxyregion.Service) {
 	e.httpExec.SetIPRegionService(service)
-	e.wsExec.SetIPRegionService(service)
 }
 
 // SupportsCodexClientTools reports client search and freeform patch support.

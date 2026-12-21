@@ -170,7 +170,7 @@ func (e *CodexExecutor) executeOpenAIImage(ctx context.Context, auth *cliproxyau
 	reporter.EnsurePublished(ctx)
 	clientData := applyCodexIdentityExposeResponsePayload(upstreamData, identityState)
 	identityState.transform.ObserveReturned(clientData)
-	return cliproxyexecutor.Response{Payload: clientData, Headers: codexSuccessfulResponseHeaders(auth, httpResp.Header)}, nil
+	return cliproxyexecutor.Response{Payload: clientData, Headers: e.successfulResponseHeaders(auth, httpResp.Header)}, nil
 }
 
 func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
@@ -380,7 +380,7 @@ func (e *CodexExecutor) executeOpenAIImageStream(ctx context.Context, auth *clip
 			return
 		}
 	}()
-	return &cliproxyexecutor.StreamResult{Headers: codexSuccessfulResponseHeaders(auth, httpResp.Header), Chunks: out}, nil
+	return &cliproxyexecutor.StreamResult{Headers: e.successfulResponseHeaders(auth, httpResp.Header), Chunks: out}, nil
 }
 
 func emitCodexOpenAIImageStreamChunk(ctx context.Context, out chan<- cliproxyexecutor.StreamChunk, chunk cliproxyexecutor.StreamChunk) bool {

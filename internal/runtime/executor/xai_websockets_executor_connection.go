@@ -72,21 +72,7 @@ func (e *XAIWebsocketsExecutor) getOrCreateSession(sessionID string) *codexWebso
 	if sessionID == "" || e == nil {
 		return nil
 	}
-	store, _ := e.sessionStores()
-	store.mu.Lock()
-	defer store.mu.Unlock()
-	if store.sessions == nil {
-		store.sessions = make(map[string]*codexWebsocketSession)
-	}
-	if sess, ok := store.sessions[sessionID]; ok && sess != nil {
-		return sess
-	}
-	sess := &codexWebsocketSession{
-		sessionID:            sessionID,
-		upstreamDisconnectCh: make(chan error, 1),
-	}
-	store.sessions[sessionID] = sess
-	return sess
+	return e.store.session(sessionID)
 }
 
 func (e *XAIWebsocketsExecutor) UpstreamDisconnectChan(sessionID string) <-chan error {

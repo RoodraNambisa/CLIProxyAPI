@@ -28,6 +28,7 @@ import (
 // CodexExecutor is a stateless executor for Codex (OpenAI Responses API entrypoint).
 // If api_key is unavailable on auth, it falls back to legacy via ClientAdapter.
 type CodexExecutor struct {
+	turnOrigins             *codexTurnStateOriginTracker
 	deadlines               helps.ResponseDeadlines
 	identityPolicyOnce      sync.Once
 	identityPolicies        *config.CodexIdentityPolicySet
@@ -37,7 +38,9 @@ type CodexExecutor struct {
 	agentIdentityHTTPClient func(context.Context, *cliproxyauth.Auth) *http.Client
 }
 
-func NewCodexExecutor(cfg *config.Config) *CodexExecutor { return &CodexExecutor{cfg: cfg} }
+func NewCodexExecutor(cfg *config.Config) *CodexExecutor {
+	return &CodexExecutor{cfg: cfg, turnOrigins: newCodexTurnStateOriginTracker(codexTurnStateOriginLimit, codexTurnStateOriginTTL)}
+}
 
 func (e *CodexExecutor) Identifier() string { return "codex" }
 
@@ -166,7 +169,7 @@ func (e *CodexExecutor) executeStream(ctx context.Context, auth *cliproxyauth.Au
 		terminalMarker: metadataBool(opts.Metadata, cliproxyexecutor.StreamTerminalMarkerMetadataKey),
 	}
 	go stream.run(ctx, policy.ClaudeInputTokensEstimate)
-	return &cliproxyexecutor.StreamResult{Headers: codexSuccessfulResponseHeaders(auth, exchange.response.Header), Chunks: out}, nil
+	return &cliproxyexecutor.StreamResult{Headers: e.successfulResponseHeaders(auth, exchange.response.Header), Chunks: out}, nil
 }
 
 // PrepareRequest injects Codex credentials into the outgoing HTTP request.

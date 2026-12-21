@@ -186,8 +186,10 @@ func TestXAIWebsocketIDStateConcurrentCloseAll(t *testing.T) {
 
 func TestXAIWebsocketSharedSessionSurvivesManagerReplacement(t *testing.T) {
 	manager := cliproxyauth.NewManager(nil, nil, nil)
-	first := NewXAIAutoExecutor(&config.Config{})
-	next := NewXAIAutoExecutor(&config.Config{})
+	var owner SessionRuntime
+	t.Cleanup(owner.Close)
+	first := owner.XAI(&config.Config{})
+	next := owner.XAI(&config.Config{})
 	manager.RegisterExecutor(first)
 	id := t.Name()
 	t.Cleanup(func() { next.CloseExecutionSession(id) })

@@ -195,5 +195,5 @@ func (x *codexWSExchange) translateCollected(ctx context.Context, payload []byte
 		helps.CacheCodexReasoningReplayFromCompleted(q.replay, payload, ctx)
 	}
 	q.identity.transform.ObserveReturned(out)
-	return cliproxyexecutor.Response{Payload: out, Headers: codexSuccessfulResponseHeaders(x.auth, x.upstreamHeaders)}, nil
+	return cliproxyexecutor.Response{Payload: out, Headers: x.executor.successfulResponseHeaders(x.auth, x.upstreamHeaders)}, nil
 }

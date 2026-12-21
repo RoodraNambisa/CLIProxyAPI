@@ -50,13 +50,15 @@ func (e *CodexWebsocketsExecutor) newWebsocketExchange(ctx context.Context, auth
 		request: codexWSRequest{model: req.Model, baseModel: baseModel, from: opts.SourceFormat, to: sdktranslator.FormatCodex}}
 }
 
-func (x *codexWSExchange) lockSession() {
+func (x *codexWSExchange) lockSession() bool {
 	if id := executionSessionIDFromOptions(x.opts); id != "" {
 		x.session = x.executor.getOrCreateSession(id)
-		if x.session != nil {
-			x.session.reqMu.Lock()
+		if x.session == nil {
+			return false
 		}
+		x.session.reqMu.Lock()
 	}
+	return true
 }
 
 func (x *codexWSExchange) unlockSession() {

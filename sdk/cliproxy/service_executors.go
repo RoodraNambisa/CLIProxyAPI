@@ -85,7 +85,7 @@ func (s *Service) bindProviderExecutor(target providerBinding, authID string, fo
 				}
 			}
 		}
-		next := executor.NewCodexAutoExecutor(cfg)
+		next := s.providerSessions.Codex(cfg)
 		next.SetIPRegionService(s.coreManager.IPRegions())
 		if forceReplace {
 			s.coreManager.RegisterExecutor(next)
@@ -136,7 +136,7 @@ func (s *Service) bindProviderExecutor(target providerBinding, authID string, fo
 	case "meta":
 		s.coreManager.RegisterExecutor(executor.NewMetaExecutor(cfg))
 	case "xai":
-		s.coreManager.RegisterExecutor(executor.NewXAIAutoExecutor(cfg))
+		s.coreManager.RegisterExecutor(s.providerSessions.XAI(cfg))
 	default:
 		s.coreManager.RegisterFallbackExecutor(executor.NewOpenAICompatExecutor(target.name, cfg))
 	}

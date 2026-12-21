@@ -43,17 +43,16 @@ func TestCodexWebsocketOldConnectionCannotClearNewActiveChannel(t *testing.T) {
 func TestCodexWebsocketsExecutor_SessionStoreSurvivesExecutorReplacement(t *testing.T) {
 	sessionID := "test-session-store-survives-replace"
 
-	globalCodexWebsocketSessionStore.mu.Lock()
-	delete(globalCodexWebsocketSessionStore.sessions, sessionID)
-	globalCodexWebsocketSessionStore.mu.Unlock()
-
-	exec1 := NewCodexWebsocketsExecutor(nil)
+	var runtime SessionRuntime
+	t.Cleanup(runtime.Close)
+	store := &runtime.codex
+	exec1 := runtime.Codex(nil).wsExec
 	sess1 := exec1.getOrCreateSession(sessionID)
 	if sess1 == nil {
 		t.Fatalf("expected session to be created")
 	}
 
-	exec2 := NewCodexWebsocketsExecutor(nil)
+	exec2 := runtime.Codex(nil).wsExec
 	sess2 := exec2.getOrCreateSession(sessionID)
 	if sess2 == nil {
 		t.Fatalf("expected session to be available across executors")
@@ -64,18 +63,18 @@ func TestCodexWebsocketsExecutor_SessionStoreSurvivesExecutorReplacement(t *test
 
 	exec1.CloseExecutionSession(cliproxyauth.CloseAllExecutionSessionsID)
 
-	globalCodexWebsocketSessionStore.mu.Lock()
-	_, stillPresent := globalCodexWebsocketSessionStore.sessions[sessionID]
-	globalCodexWebsocketSessionStore.mu.Unlock()
+	store.mu.Lock()
+	_, stillPresent := store.sessions[sessionID]
+	store.mu.Unlock()
 	if !stillPresent {
 		t.Fatalf("expected session to remain after executor replacement close marker")
 	}
 
 	exec2.CloseExecutionSession(sessionID)
 
-	globalCodexWebsocketSessionStore.mu.Lock()
-	_, presentAfterClose := globalCodexWebsocketSessionStore.sessions[sessionID]
-	globalCodexWebsocketSessionStore.mu.Unlock()
+	store.mu.Lock()
+	_, presentAfterClose := store.sessions[sessionID]
+	store.mu.Unlock()
 	if presentAfterClose {
 		t.Fatalf("expected session to be removed after explicit close")
 	}
@@ -92,22 +91,16 @@ func TestCloseCodexWebsocketSessionsMatchesPendingDial(t *testing.T) {
 		dialGeneration:       1,
 		upstreamDisconnectCh: make(chan error, 1),
 	}
-	globalCodexWebsocketSessionStore.mu.Lock()
-	globalCodexWebsocketSessionStore.sessions[sessionID] = sess
-	globalCodexWebsocketSessionStore.mu.Unlock()
-	t.Cleanup(func() {
-		globalCodexWebsocketSessionStore.mu.Lock()
-		delete(globalCodexWebsocketSessionStore.sessions, sessionID)
-		globalCodexWebsocketSessionStore.mu.Unlock()
-	})
+	store := &codexWebsocketSessionStore{sessions: map[string]*codexWebsocketSession{sessionID: sess}}
+	exec := NewCodexWebsocketsExecutor(nil)
+	exec.store = store
+	exec.CloseAuthExecutionSessions(authID, "auth_replaced")
 
-	CloseCodexWebsocketSessionsForAuthID(authID, "auth_replaced")
-
-	globalCodexWebsocketSessionStore.mu.Lock()
-	_, present := globalCodexWebsocketSessionStore.sessions[sessionID]
-	globalCodexWebsocketSessionStore.mu.Unlock()
+	store.mu.Lock()
+	_, present := store.sessions[sessionID]
+	store.mu.Unlock()
 	if present {
-		t.Fatal("pending auth session remained in global store")
+		t.Fatal("pending auth session remained in session store")
 	}
 	sess.connMu.Lock()
 	terminated := sess.terminated

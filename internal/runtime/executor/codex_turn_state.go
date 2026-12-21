@@ -39,8 +39,6 @@ const (
 	codexTurnStateOtherAccount
 )
 
-var globalCodexTurnStateOrigins = newCodexTurnStateOriginTracker(codexTurnStateOriginLimit, codexTurnStateOriginTTL)
-
 func newCodexTurnStateOriginTracker(limit int, ttl time.Duration) *codexTurnStateOriginTracker {
 	if limit < 1 {
 		limit = 1
@@ -55,18 +53,10 @@ func newCodexTurnStateOriginTracker(limit int, ttl time.Duration) *codexTurnStat
 	}
 }
 
-func guardCodexTurnStateHeader(cfg *config.Config, auth *cliproxyauth.Auth, headers http.Header) {
-	policy := config.CodexTurnStatePolicyGuardCrossAccount
-	if cfg != nil {
-		policy = cfg.Codex.ResolvedTurnStatePolicy()
-	}
-	guardCodexTurnStatePolicy(policy, auth, headers)
-}
-
-func guardCodexTurnStatePolicy(policy config.CodexTurnStatePolicy, auth *cliproxyauth.Auth, headers http.Header) {
+func (e *CodexExecutor) guardTurnState(policy config.CodexTurnStatePolicy, auth *cliproxyauth.Auth, headers http.Header) {
 	owner := codexTurnStateOwner(auth)
 	if owner != "" && headers != nil {
-		globalCodexTurnStateOrigins.apply(policy, owner, headers, time.Now())
+		e.turnOrigins.apply(policy, owner, headers, time.Now())
 	}
 }
 
@@ -79,14 +69,14 @@ func ensureCodexTurnStateHeader(target, source http.Header) {
 	}
 }
 
-func codexSuccessfulResponseHeaders(auth *cliproxyauth.Auth, headers http.Header) http.Header {
+func (e *CodexExecutor) successfulResponseHeaders(auth *cliproxyauth.Auth, headers http.Header) http.Header {
 	if headers == nil {
 		return nil
 	}
 	cloned := headers.Clone()
 	owner := codexTurnStateOwner(auth)
 	if owner != "" {
-		globalCodexTurnStateOrigins.note(owner, cloned.Get(codexTurnStateHeader), time.Now())
+		e.turnOrigins.note(owner, cloned.Get(codexTurnStateHeader), time.Now())
 	}
 	return cloned
 }
@@ -113,6 +103,9 @@ func (t *codexTurnStateOriginTracker) note(owner, state string, now time.Time) {
 	digest := sha256.Sum256([]byte(state))
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.origins == nil {
+		return
+	}
 	if _, exists := t.origins[digest]; !exists && len(t.origins) >= t.limit {
 		t.evictOneLocked(now)
 	}

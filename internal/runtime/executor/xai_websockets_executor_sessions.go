@@ -24,16 +24,7 @@ func (e *XAIWebsocketsExecutor) CloseExecutionSession(sessionID string) {
 	}
 	store, idStore := e.sessionStores()
 	if sessionID == cliproxyauth.CloseAllExecutionSessionsID {
-		store.mu.Lock()
-		idStore.mu.Lock()
-		sessions := store.sessions
-		store.sessions = nil
-		for id := range idStore.sessions {
-			idStore.removeLocked(id)
-		}
-		idStore.mu.Unlock()
-		store.mu.Unlock()
-		for _, sess := range sessions {
+		for _, sess := range store.detachAll(idStore, false) {
 			closeXAIWebsocketSession(sess, "executor_shutdown")
 		}
 		return
@@ -288,12 +279,6 @@ func detachXAIWebsocketSessionForAuth(store *codexWebsocketSessionStore, idStore
 	return detached, true
 }
 
-// CloseXAIWebsocketSessionsForAuthID closes all active xAI upstream websocket sessions
-// associated with the supplied auth ID.
-func CloseXAIWebsocketSessionsForAuthID(authID string, reason string) {
-	closeXAIWebsocketSessionsForAuth(globalXAIWebsocketSessionStore, globalXAIWebsocketIDStates, authID, "", reason)
-}
-
 func closeXAIWebsocketSessionsForAuth(store *codexWebsocketSessionStore, idStore *xaiWebsocketIDStateStore, authID string, authInstanceID string, reason string) {
 	authID = strings.TrimSpace(authID)
 	if authID == "" {
@@ -344,8 +329,9 @@ func closeXAIWebsocketSessionsForAuth(store *codexWebsocketSessionStore, idStore
 // when the downstream transport is websocket and the selected auth enables
 // websockets. Non-stream requests keep using the HTTP implementation.
 type XAIAutoExecutor struct {
-	httpExec *XAIExecutor
-	wsExec   *XAIWebsocketsExecutor
+	sharedSessions bool
+	httpExec       *XAIExecutor
+	wsExec         *XAIWebsocketsExecutor
 }
 
 var _ cliproxyauth.AuthExecutionSessionCloser = (*XAIAutoExecutor)(nil)
@@ -431,7 +417,7 @@ func (e *XAIAutoExecutor) CloseExecutionSession(sessionID string) {
 	}
 	// The local manager also sends this marker to the outgoing executor on
 	// hot reload. Its replacement still owns the shared xAI sessions.
-	if strings.TrimSpace(sessionID) == cliproxyauth.CloseAllExecutionSessionsID && e.wsExec.store == globalXAIWebsocketSessionStore {
+	if strings.TrimSpace(sessionID) == cliproxyauth.CloseAllExecutionSessionsID && e.sharedSessions {
 		return
 	}
 	e.wsExec.CloseExecutionSession(sessionID)

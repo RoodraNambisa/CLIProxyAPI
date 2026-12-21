@@ -122,7 +122,7 @@ func (x *codexWSExchange) prepare(ctx context.Context, req *cliproxyexecutor.Req
 	ctx = helps.WithCodexCacheSession(ctx, resolved.PromptCacheKey)
 	ctx = helps.WithCodexRequestScope(ctx, resolved.RequestScope, gjson.GetBytes(upstream, "model").String())
 	ensureCodexTurnStateHeader(q.headers, opts.Headers)
-	guardCodexTurnStatePolicy(resolved.Policy.TurnStatePolicy, auth, q.headers)
+	x.executor.guardTurnState(resolved.Policy.TurnStatePolicy, auth, q.headers)
 	x.bodies.register(ctx, *opts, original, clientBody, upstream, fallbackPayload, fallbackOriginal)
 	dropCodexRawRequestCopies(req, opts)
 	x.opts = *opts

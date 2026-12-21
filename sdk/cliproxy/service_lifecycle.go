@@ -391,6 +391,8 @@ func (s *Service) runShutdown() {
 		s.coreManager.StopAutoRefresh()
 		s.coreManager.BeginCloseExecutors()
 	}
+	// Wake in-flight socket readers before waiting for result producers.
+	s.providerSessions.Close()
 	if s.proxyPoolManager != nil {
 		s.proxyPoolManager.Stop()
 	}
