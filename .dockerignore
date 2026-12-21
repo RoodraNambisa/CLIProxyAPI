@@ -1,38 +1,15 @@
-# Git and GitHub folders
-.git/*
-.github/*
+# Keep the build context limited to server sources and runtime inputs.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!sdk/
+!config.example.yaml
+!docker-entrypoint.sh
+!third_party/fastschema-qjs/
 
-# Docker and CI/CD related files
-docker-compose.yml
-.dockerignore
-.gitignore
-.goreleaser.yml
-Dockerfile
-
-# Documentation and license
-docs/*
-README.md
-README_CN.md
-LICENSE
-!third_party/fastschema-qjs/LICENSE
-
-# Runtime data folders (should be mounted as volumes)
-auths/*
-logs/*
-conv/*
-config.yaml
-
-# Development/editor
-bin/*
-.vscode/*
-.claude/*
-.codex/*
-.gemini/*
-.serena/*
-.agent/*
-.agents/*
-.opencode/*
-.idea/*
-.bmad/*
-_bmad/*
-_bmad-output/*
+# Exclude local metadata and test fixtures even below a source directory.
+**/.*
+**/*_test.go
+**/testdata
