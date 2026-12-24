@@ -158,6 +158,20 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 	})
 }
 
+// NewLoginHandler supports embedded token requesters. No IP tracking,
+// diagnostic subscriptions or console maintenance workers are required.
+func NewLoginHandler(cfg *config.Config, manager *coreauth.Manager) *Handler {
+	h := &Handler{
+		settings:    configurationStore{draft: cfg},
+		authManager: manager,
+		tokenStore:  sdkAuth.ServiceTokenStore(""),
+	}
+	if err := h.publishConfigSnapshot(cfg); err != nil {
+		log.WithError(err).Error("failed to initialize login configuration snapshot")
+	}
+	return h
+}
+
 // NewIsolatedHandler binds management to a single service. Environment
 // credentials, process catalog changes and process logs belong to its host.
 func NewIsolatedHandler(cfg *config.Config, path string, manager *coreauth.Manager, broker *logging.LiveLogBroker) *Handler {

@@ -123,6 +123,19 @@ func TestSavingLoginKeepsCancellationBoundary(t *testing.T) {
 	})
 }
 
+func TestEmbeddedLoginDoesNotStartConsoleMaintenance(t *testing.T) {
+	h := NewLoginHandler(&config.Config{AuthDir: t.TempDir()}, nil)
+	if h.lifetime.context() != nil || h.tasks.logins != nil || h.tasks.mutations != nil {
+		t.Error("created background console resources")
+	}
+	if err := h.ShutdownLogins(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if h.tasks.logins != nil || h.tasks.mutations != nil {
+		t.Fatal("shutdown created unused tasks")
+	}
+}
+
 func TestRetiredLoginAcknowledgesOnlyOnceWithoutWriting(t *testing.T) {
 	h, mgr, _ := recoveryFixture(t, recoveryMetadata())
 	start := recoveryRequest(t, "GET", "codex-auth-url", "", func(c *gin.Context) {

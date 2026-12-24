@@ -108,6 +108,8 @@ func Build(cfg *config.Config, path string, hooks cliproxy.Hooks) (*cliproxy.Ser
 
 管理接口使用服务端口上的 `/v0/management`。配置了 `remote-management.access-path` 时要加上前缀。用 YAML 管理时设置 `remote-management.secret-key`，需要远程访问才开启 `remote-management.allow-remote`。使用 `NewBuilder()` 时，环境变量 `MANAGEMENT_PASSWORD` 非空也会允许远程管理，请避免写入日志或共享配置。开放端口前请查看[管理接口说明](management-console_CN.md)。
 
+只嵌入登录端点时，使用 [api.NewManagementLoginService](../sdk/api/management.go)。它按需创建登录会话，不启动管理后台的定时维护。宿主负责保护自己挂载的路由，并把发起、回调、轮询和取消请求送给同一实例。退出时调用 `Shutdown(ctx)`，超时后可再次等待。原有 `NewManagementTokenRequester` 和 `ManagementTokenRequester` 保持原签名。
+
 ## 核心鉴权与请求执行
 
 核心管理器负责选择上游凭证、调用执行器并安排刷新。使用文件存储时，调用 `sdk/auth.NewFileTokenStore` 并用 `SetBaseDir` 指定目录，通过 `WithCoreAuthManager` 注入管理器。构建器只补充缺失的传输提供器，已注入的 `RoundTripperProvider` 保持有效。`WithAuthManager` 仅保留旧版调用签名。独立登录可直接使用登录管理器。

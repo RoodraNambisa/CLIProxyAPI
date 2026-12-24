@@ -108,6 +108,8 @@ When using the built-in manager, changes to routing in `OnBeforeStart` take effe
 
 Management uses `/v0/management` on the service port. Include `remote-management.access-path` when configured. For YAML-based access, set `remote-management.secret-key` and enable `remote-management.allow-remote` only when remote access is intended. With `NewBuilder()`, a nonempty `MANAGEMENT_PASSWORD` environment value also enables remote management. Keep it out of logs and shared configurations. Review [the management API](management-console_CN.md) before exposing the listener.
 
+For login endpoints alone, use [api.NewManagementLoginService](../sdk/api/management.go). It creates sessions on demand and starts no console maintenance timer. The host must protect the routes it mounts and direct starts, callbacks, polls and cancellations to the same instance. Call `Shutdown(ctx)` at exit. You can wait again if your deadline expires. The existing `NewManagementTokenRequester` and `ManagementTokenRequester` keep their signatures.
+
 ## Core authentication and execution
 
 The core manager selects upstream credentials, runs executors and schedules refreshes. Use `sdk/auth.NewFileTokenStore` with `SetBaseDir` for file storage. Supply the manager through `WithCoreAuthManager`. The builder supplies a transport provider only when one is missing. An existing `RoundTripperProvider` remains in effect. `WithAuthManager` is retained for source compatibility only. For standalone login, call the login manager directly.

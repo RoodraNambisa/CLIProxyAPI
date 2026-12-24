@@ -86,12 +86,10 @@ func (h *Handler) Shutdown(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	drained := h.lifetime.stop()
+	drained := h.stopLogins()
 	h.cleanupStopOnce.Do(func() {
-		h.oauth.cancelPending(true)
 		h.captures.Close()
 		h.logs.previews.close()
-		h.credentialResources().retireBinding()
 		h.credentialResources().routing.close()
 	})
 	calls := h.taskShutdowns()
@@ -103,15 +101,34 @@ func (h *Handler) Shutdown(ctx context.Context) error {
 	for range calls {
 		shutdownErr = errors.Join(shutdownErr, <-results)
 	}
+	return errors.Join(shutdownErr, waitForLogins(ctx, drained))
+}
+
+func (h *Handler) stopLogins() <-chan struct{} {
+	drained := h.lifetime.stop()
+	h.oauth.cancelPending(true)
+	h.credentialResources().retireBinding()
+	return drained
+}
+
+// ShutdownLogins stops a login-only endpoint without creating unused queues.
+func (h *Handler) ShutdownLogins(ctx context.Context) error {
+	return waitForLogins(ctx, h.stopLogins())
+}
+
+func waitForLogins(ctx context.Context, drained <-chan struct{}) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	select {
 	case <-drained:
-		return shutdownErr
+		return nil
 	default:
 	}
 	select {
 	case <-drained:
-		return shutdownErr
+		return nil
 	case <-ctx.Done():
-		return errors.Join(shutdownErr, ctx.Err())
+		return ctx.Err()
 	}
 }

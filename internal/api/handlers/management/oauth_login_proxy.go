@@ -55,6 +55,9 @@ func WithOAuthLoginProxy(start gin.HandlerFunc) gin.HandlerFunc {
 }
 
 func (h *Handler) oauthLoginConfig(c *gin.Context) *config.Config {
+	if h.lifetime.stopping() {
+		return nil
+	}
 	cfg := h.loginRequest(c).config
 	proxy, ok := c.Request.Context().Value(loginProxyKey{}).(loginProxy)
 	if cfg == nil || !ok {
