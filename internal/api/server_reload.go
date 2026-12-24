@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/access"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
@@ -46,6 +47,9 @@ func (s *Server) updateClientsWithCommit(cfg *config.Config, pending *func()) er
 	}
 	s.configUpdateMu.Lock()
 	defer s.configUpdateMu.Unlock()
+	if s.shutdown != nil {
+		return http.ErrServerClosed
+	}
 	if cfg == nil {
 		return errors.New("runtime configuration is unavailable")
 	}
@@ -105,7 +109,7 @@ func (s *Server) updateClientsWithCommit(cfg *config.Config, pending *func()) er
 // Called under configUpdateMu. Do not start recording, evict data, disconnect
 // gateway clients or admit a new Live session under an uncommitted policy.
 func (s *Server) commitClientPolicy(next *config.Config, commitLogs func()) {
-	if next != s.reloadBaseline || next == s.committedPolicy {
+	if s.shutdown != nil || next != s.reloadBaseline || next == s.committedPolicy {
 		return
 	}
 	old := s.committedPolicy
@@ -303,6 +307,11 @@ func (s *Server) prepareLogUpdate(old, next *config.Config) (func(), error) {
 func (s *Server) SetManagementConfig(cfg *config.Config) error {
 	if s == nil || s.mgmt == nil {
 		return nil
+	}
+	s.configUpdateMu.Lock()
+	defer s.configUpdateMu.Unlock()
+	if s.shutdown != nil {
+		return http.ErrServerClosed
 	}
 	return s.mgmt.SetConfig(cfg)
 }

@@ -287,9 +287,10 @@ func (s *Service) waitForFailedStartup(ctx context.Context, startupErr error) er
 }
 
 func (s *Service) runExitTimeout() time.Duration {
-	// Keep the existing cleanup budget after an explicitly extended HTTP drain.
-	if cfg := s.currentConfig(); cfg != nil && cfg.ShutdownTimeoutSeconds > 0 {
-		return cfg.HTTPShutdownTimeout() + 30*time.Second
+	// Reserve cleanup time after a configured drain. The default proxy-only
+	// shutdown keeps its original overall budget.
+	if cfg := s.currentConfig(); cfg != nil && (cfg.ShutdownTimeoutSeconds > 0 || cfg.SentinelSolver.Enabled) {
+		return cfg.ListenerDrainTimeout() + 30*time.Second
 	}
 	return 30 * time.Second
 }

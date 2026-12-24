@@ -82,6 +82,12 @@ func NewSentinelOnlyServer(cfg *config.Config, path, password string) (*Server, 
 func (s *Server) updateSentinelOnlyClients(cfg *config.Config) error {
 	s.configUpdateMu.Lock()
 	defer s.configUpdateMu.Unlock()
+	if s.shutdown != nil {
+		return http.ErrServerClosed
+	}
+	if cfg == nil {
+		return fmt.Errorf("runtime configuration is unavailable")
+	}
 	snapshot, err := config.Clone(cfg)
 	if err != nil {
 		return err

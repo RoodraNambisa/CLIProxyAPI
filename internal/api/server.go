@@ -233,6 +233,7 @@ type Server struct {
 	// runtime transactions already serialize their work, but the API package can
 	// also be embedded without a Service.
 	configUpdateMu sync.Mutex
+	shutdown       *serverShutdown
 
 	// The isolated snapshots coincide outside a transaction. Reversible
 	// changes may be staged while requests still use the committed policy.
@@ -482,14 +483,21 @@ func (s *Server) StartListening() (net.Addr, <-chan error, error) {
 		_ = listener.Close()
 		return nil, nil, s.sentinelInitErr
 	}
+	// Bind first. If shutdown won the race, close the newly bound socket
+	// without starting any background services or advertising readiness.
+	s.configUpdateMu.Lock()
+	if s.shutdown != nil {
+		s.configUpdateMu.Unlock()
+		_ = listener.Close()
+		return nil, nil, http.ErrServerClosed
+	}
 	if s.sentinelSolver != nil {
 		if err := s.sentinelSolver.Start(listener.Addr().String()); err != nil {
+			s.configUpdateMu.Unlock()
 			_ = listener.Close()
 			return nil, nil, err
 		}
 	}
-	// Bind first: a failed listener must not start deleting retained files.
-	s.configUpdateMu.Lock()
 	if !s.sentinelOnly && s.logCleaner == nil {
 		if s.isolated != nil {
 			s.logCleaner = logging.NewServiceLogCleaner(s.logDir)
@@ -522,70 +530,4 @@ func (s *Server) StartListening() (net.Addr, <-chan error, error) {
 		serverErr <- errServe
 	}()
 	return listener.Addr(), serverErr, nil
-}
-
-// Stop gracefully shuts down the API server without interrupting any
-// active connections.
-//
-// Parameters:
-//   - ctx: The context for graceful shutdown
-//
-// Returns:
-//   - error: An error if the server fails to stop
-func (s *Server) Stop(ctx context.Context) error {
-	if s.isolated != nil {
-		s.isolated.logs.Broker().SetEnabled(false)
-		defer s.isolated.logs.Close()
-	}
-	log.Debug("Stopping API server...")
-	s.configUpdateMu.Lock()
-	cleaner := s.logCleaner
-	s.configUpdateMu.Unlock()
-	cleaner.Stop()
-	solverDone := make(chan error, 1)
-	if s.sentinelSolver != nil {
-		go func() { solverDone <- s.sentinelSolver.Stop(ctx) }()
-	} else {
-		solverDone <- nil
-	}
-	if s.codexLive != nil {
-		s.codexLive.Close()
-	}
-
-	if s.keepAliveEnabled {
-		select {
-		case s.keepAliveStop <- struct{}{}:
-		default:
-		}
-	}
-
-	// Cancel management-owned work while the HTTP server drains active requests.
-	managementDone := make(chan error, 1)
-	if s.mgmt != nil {
-		go func() {
-			managementDone <- s.mgmt.Shutdown(ctx)
-		}()
-	} else {
-		managementDone <- nil
-	}
-	errSolver := <-solverDone
-	// Stateful solver RPCs need the shared listener until the drain completes.
-	errShutdown := s.drainHTTP(ctx)
-	errManagement := <-managementDone
-	var shutdownErrors []error
-	if errSolver != nil {
-		shutdownErrors = append(shutdownErrors, fmt.Errorf("failed to shutdown solver: %w", errSolver))
-	}
-	if errShutdown != nil {
-		shutdownErrors = append(shutdownErrors, fmt.Errorf("failed to shutdown HTTP server: %w", errShutdown))
-	}
-	if errManagement != nil {
-		shutdownErrors = append(shutdownErrors, fmt.Errorf("failed to shutdown management tasks: %w", errManagement))
-	}
-	if len(shutdownErrors) > 0 {
-		return errors.Join(shutdownErrors...)
-	}
-
-	log.Debug("API server stopped")
-	return nil
 }

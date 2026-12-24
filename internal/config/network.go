@@ -46,6 +46,16 @@ func (c *Config) HTTPShutdownTimeout() time.Duration {
 	return time.Duration(c.ShutdownTimeoutSeconds) * time.Second
 }
 
+// ListenerDrainTimeout includes both sequential phases. Existing sessions
+// still need the listener until the service starts draining HTTP requests.
+func (c *Config) ListenerDrainTimeout() time.Duration {
+	budget := c.HTTPShutdownTimeout()
+	if c != nil && c.SentinelSolver.Enabled {
+		budget += time.Duration(c.SentinelSolver.Limits().DrainTimeoutSeconds) * time.Second
+	}
+	return budget
+}
+
 func (c *Config) ValidateNetwork() error {
 	if raw := strings.TrimSpace(c.VideoResultAuthCacheTTL); raw != "" {
 		if ttl, err := time.ParseDuration(raw); err != nil || ttl <= 0 {
