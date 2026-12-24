@@ -98,7 +98,7 @@ func (e *ChatGPTWebExecutor) refreshCredential(ctx context.Context, auth *clipro
 	if !ok {
 		return nil, errors.New("chatgpt web refresh returned an invalid result"), false
 	}
-	result.credential = cloneChatGPTWebCredential(result.credential)
+	result.credential = result.credential.Clone()
 	if result.err == nil && result.credential != nil {
 		if expiresAt, known := chatGPTWebCredentialExpiry(result.credential); known && !expiresAt.After(e.currentTime()) {
 			// Retain rotated recovery material, but never publish expired output as
@@ -194,9 +194,9 @@ func (e *ChatGPTWebExecutor) refreshByStrategy(ctx context.Context, auth *clipro
 	case chatgptwebauth.RefreshStrategyCodexSource:
 		return e.refreshFromCodexSource(ctx, credential)
 	case chatgptwebauth.RefreshStrategyTokenOnly:
-		return cloneChatGPTWebCredential(credential), newChatGPTWebRefreshModeError("token_only_expired", "token-only credential requires a new access token"), true
+		return credential.Clone(), newChatGPTWebRefreshModeError("token_only_expired", "token-only credential requires a new access token"), true
 	default:
-		return cloneChatGPTWebCredential(credential), newChatGPTWebRefreshModeError("refresh_strategy_invalid", "chatgpt web refresh strategy is invalid"), true
+		return credential.Clone(), newChatGPTWebRefreshModeError("refresh_strategy_invalid", "chatgpt web refresh strategy is invalid"), true
 	}
 }
 
@@ -242,7 +242,7 @@ func classifyChatGPTWebSessionCookieRefresh(
 	promoted.Retryable = false
 	promoted.Terminal = true
 	if credential != nil {
-		credential = cloneChatGPTWebCredential(credential)
+		credential = credential.Clone()
 		credential.LifecycleState = targetState
 		credential.LifecycleReason = chatgptwebauth.SafeLifecycleReason(promoted.Code)
 	}
@@ -250,7 +250,7 @@ func classifyChatGPTWebSessionCookieRefresh(
 }
 
 func (e *ChatGPTWebExecutor) refreshFromCodexSource(ctx context.Context, credential *chatgptwebauth.Credential) (*chatgptwebauth.Credential, error, bool) {
-	result := cloneChatGPTWebCredential(credential)
+	result := credential.Clone()
 	if e == nil || e.manager == nil {
 		return result, newChatGPTWebRefreshModeError("source_auth_missing", "linked codex credential is unavailable"), true
 	}
@@ -339,23 +339,6 @@ const (
 	chatGPTWebReloginModeBackground
 )
 
-func cloneChatGPTWebCredential(credential *chatgptwebauth.Credential) *chatgptwebauth.Credential {
-	if credential == nil {
-		return nil
-	}
-	clone := *credential
-	if credential.Cookies != nil {
-		clone.Cookies = append(make([]chatgptwebauth.Cookie, 0, len(credential.Cookies)), credential.Cookies...)
-	}
-	if credential.WebAuthn != nil {
-		webAuthn := *credential.WebAuthn
-		webAuthn.Transports = append([]string(nil), credential.WebAuthn.Transports...)
-		clone.WebAuthn = &webAuthn
-	}
-	clone.AdvancedAccountSecurity = chatgptwebauth.CloneAdvancedAccountSecurityCredential(credential.AdvancedAccountSecurity)
-	return &clone
-}
-
 func cloneChatGPTWebAuth(auth *cliproxyauth.Auth) *cliproxyauth.Auth {
 	clone := auth.Clone()
 	if clone == nil || auth.Metadata == nil {
@@ -365,11 +348,7 @@ func cloneChatGPTWebAuth(auth *cliproxyauth.Auth) *cliproxyauth.Auth {
 	if err != nil {
 		return clone
 	}
-	clone.Metadata = make(map[string]any, len(auth.Metadata))
-	for key, value := range auth.Metadata {
-		clone.Metadata[key] = value
-	}
-	cloneChatGPTWebCredential(credential).ApplyToMetadata(clone.Metadata)
+	credential.ApplyToMetadata(clone.Metadata)
 	return clone
 }
 
@@ -381,7 +360,7 @@ func applyChatGPTWebCredential(auth *cliproxyauth.Auth, credential *chatgptwebau
 	if updated.Metadata == nil {
 		updated.Metadata = make(map[string]any)
 	}
-	cloneChatGPTWebCredential(credential).ApplyToMetadata(updated.Metadata)
+	credential.ApplyToMetadata(updated.Metadata)
 	return updated
 }
 

@@ -261,7 +261,7 @@ func (e *ChatGPTWebExecutor) NormalizeImportedCredential(ctx context.Context, cr
 	if e == nil || e.authService == nil || credential == nil {
 		return nil, errors.New("chatgpt web imported credential is unavailable")
 	}
-	result := cloneChatGPTWebCredential(credential)
+	result := credential.Clone()
 	var err error
 	switch result.RefreshStrategy {
 	case chatgptwebauth.RefreshStrategyWebOAuthRT:

@@ -195,7 +195,7 @@ func TestChatGPTWebTransientReloginOnlyRestoresSelectionAfterSuccess(t *testing.
 			return nil, ctx.Err()
 		case <-release:
 		}
-		updated := cloneChatGPTWebCredential(input.Credential)
+		updated := input.Credential.Clone()
 		updated.AccessToken = "recovered-token"
 		updated.LifecycleState = chatgptwebauth.LifecycleActive
 		updated.LifecycleReason = ""
@@ -237,7 +237,7 @@ func TestChatGPTWebProxiedChallengeExhaustionIsFinite(t *testing.T) {
 		if !input.LoginProxy.Enabled {
 			t.Error("login-only proxy was not enabled")
 		}
-		credential := cloneChatGPTWebCredential(input.Credential)
+		credential := input.Credential.Clone()
 		credential.LifecycleState = chatgptwebauth.LifecycleReloginPending
 		credential.LifecycleReason = "cloudflare_challenge"
 		return credential, &chatgptwebauth.AuthError{

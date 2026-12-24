@@ -45,12 +45,12 @@ func TestCredentialAdvancedAccountSecurityRoundTrip(t *testing.T) {
 
 func TestCloneCredentialDeepCopiesAdvancedAccountSecurity(t *testing.T) {
 	original := &Credential{AdvancedAccountSecurity: testAdvancedAccountSecurityCredential(t)}
-	cloned := cloneCredential(original)
+	cloned := original.Clone()
 	cloned.AdvancedAccountSecurity.Passkeys[0].Credential.SignCount++
 	cloned.AdvancedAccountSecurity.RecoveryKeys[0].RecoveryKey = "changed"
 	if original.AdvancedAccountSecurity.Passkeys[0].Credential.SignCount == cloned.AdvancedAccountSecurity.Passkeys[0].Credential.SignCount ||
 		original.AdvancedAccountSecurity.RecoveryKeys[0].RecoveryKey == "changed" {
-		t.Fatal("cloneCredential() shared advanced account security state")
+		t.Fatal("Clone() shared advanced account security state")
 	}
 }
 

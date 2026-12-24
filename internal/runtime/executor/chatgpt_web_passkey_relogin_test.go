@@ -125,7 +125,7 @@ func TestChatGPTWebExecutorReloginMergesPersistedPasskeyCounter(t *testing.T) {
 			return nil, errPersist
 		}
 
-		result := cloneChatGPTWebCredential(input.Credential)
+		result := input.Credential.Clone()
 		result.AccessToken = "fresh-passkey-access"
 		result.RefreshToken = ""
 		result.RefreshStrategy = chatgptwebauth.RefreshStrategyChatGPTSession
@@ -249,7 +249,7 @@ func TestChatGPTWebExecutorReloginMergesPersistedAdvancedSecurityState(t *testin
 			return nil, errPersist
 		}
 
-		result := cloneChatGPTWebCredential(input.Credential)
+		result := input.Credential.Clone()
 		result.AccessToken = "fresh-advanced-security-access"
 		result.RefreshToken = ""
 		result.RefreshStrategy = chatgptwebauth.RefreshStrategyChatGPTSession
@@ -500,7 +500,7 @@ func chatGPTWebPasskeyOnlyReloginAuth(t *testing.T, id string) *cliproxyauth.Aut
 }
 
 func invalidPasskeyResponseLogin(_ context.Context, input chatgptwebauth.LoginInput) (*chatgptwebauth.Credential, error) {
-	credential := cloneChatGPTWebCredential(input.Credential)
+	credential := input.Credential.Clone()
 	credential.LifecycleState = chatgptwebauth.LifecycleReauthRequired
 	credential.LifecycleReason = "passkey_verification_failed"
 	authError := invalidPasskeyResponseError()

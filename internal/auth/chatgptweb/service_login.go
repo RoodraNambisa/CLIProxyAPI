@@ -13,7 +13,10 @@ import (
 )
 
 func (service *Service) loginCredential(input LoginInput) *Credential {
-	credential := cloneCredential(input.Credential)
+	credential := input.Credential.Clone()
+	if credential == nil {
+		credential = &Credential{}
+	}
 	credential.Type = Provider
 	if strings.TrimSpace(input.Email) != "" {
 		credential.Email = strings.TrimSpace(input.Email)
@@ -32,21 +35,6 @@ func (service *Service) loginCredential(input LoginInput) *Credential {
 		credential.Cookies = []Cookie{}
 	}
 	return credential
-}
-
-func cloneCredential(source *Credential) *Credential {
-	if source == nil {
-		return &Credential{Type: Provider, Cookies: []Cookie{}}
-	}
-	clone := *source
-	clone.Cookies = append([]Cookie(nil), source.Cookies...)
-	clone.WebAuthn = cloneWebAuthnCredential(source.WebAuthn)
-	clone.AdvancedAccountSecurity = CloneAdvancedAccountSecurityCredential(source.AdvancedAccountSecurity)
-	if source.BrowserEnvironment != nil {
-		identity := *source.BrowserEnvironment
-		clone.BrowserEnvironment = &identity
-	}
-	return &clone
 }
 
 func (service *Service) loginFailure(credential *Credential, relogin bool, authError *AuthError) (*Credential, error) {

@@ -231,10 +231,14 @@ func ParseCredential(metadata map[string]any) (*Credential, error) {
 	return DecodeCredential(data)
 }
 
-func (credential *Credential) ApplyToMetadata(metadata map[string]any) {
-	if credential == nil || metadata == nil {
+// ApplyToMetadata projects onto the destination without normalizing the source
+// in place. An in-flight refresh may still be using the caller's snapshot.
+func (source *Credential) ApplyToMetadata(metadata map[string]any) {
+	if source == nil || metadata == nil {
 		return
 	}
+	snapshot := *source
+	credential := &snapshot
 	metadata["type"] = Provider
 	if credential.CredentialSchemaVersion == 0 {
 		delete(metadata, "credential_schema_version")

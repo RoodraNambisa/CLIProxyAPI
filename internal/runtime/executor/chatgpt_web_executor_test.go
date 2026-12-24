@@ -288,7 +288,7 @@ func TestChatGPTWebExecutorImportSessionRefreshCanSkipValidAccessToken(t *testin
 		t.Fatalf("valid import = %+v calls=%d", normalized, service.refreshSessionCalls.Load())
 	}
 
-	expired := cloneChatGPTWebCredential(valid)
+	expired := valid.Clone()
 	expired.Expired = now.Add(-time.Second).Format(time.RFC3339)
 	normalized, errNormalize = executor.NormalizeImportedCredential(t.Context(), expired, "")
 	if errNormalize != nil {
@@ -3115,7 +3115,7 @@ func TestChatGPTWebExecutorReloginMergesConcurrentRuntimeCookieRotation(t *testi
 	fake.loginFn = func(_ context.Context, input chatgptwebauth.LoginInput) (*chatgptwebauth.Credential, error) {
 		close(started)
 		<-release
-		result := cloneChatGPTWebCredential(input.Credential)
+		result := input.Credential.Clone()
 		result.AccessToken = "fresh-login-token"
 		result.Cookies = []chatgptwebauth.Cookie{
 			{Name: "__Secure-next-auth.session-token.0", Value: "relogin-a", Domain: ".chatgpt.com", Path: "/"},
@@ -3234,7 +3234,7 @@ func TestChatGPTWebExecutorReloginResultDoesNotShareCredentialMetadata(t *testin
 	cleanupDone := expected.RuntimeInstanceCleanupDone()
 	fake := &fakeChatGPTWebAuthService{}
 	fake.loginFn = func(_ context.Context, input chatgptwebauth.LoginInput) (*chatgptwebauth.Credential, error) {
-		credential := cloneChatGPTWebCredential(input.Credential)
+		credential := input.Credential.Clone()
 		credential.AccessToken = "fresh-token"
 		credential.Cookies = []chatgptwebauth.Cookie{{Name: "session", Value: "fresh-cookie"}}
 		credential.LifecycleState = chatgptwebauth.LifecycleActive

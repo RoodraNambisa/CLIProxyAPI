@@ -207,7 +207,7 @@ func promoteExhaustedInvalidPasskeyResponse(
 		return credential, errLogin
 	}
 
-	promotedCredential := cloneChatGPTWebCredential(credential)
+	promotedCredential := credential.Clone()
 	promotedCredential.LifecycleState = chatgptwebauth.LifecycleDead
 	promotedCredential.LifecycleReason = "invalid_passkey_response"
 	promotedCredential.LifecycleUpdatedAt = now.UTC().Format(time.RFC3339)

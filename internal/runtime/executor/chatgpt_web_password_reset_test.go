@@ -44,7 +44,7 @@ func TestChatGPTWebVerificationFailureStopsBackgroundReloginAndAllowsManualRecov
 				t.Fatal(err)
 			}
 			fake := &fakeChatGPTWebAuthService{loginFn: func(_ context.Context, input chatgptwebauth.LoginInput) (*chatgptwebauth.Credential, error) {
-				updated := cloneChatGPTWebCredential(input.Credential)
+				updated := input.Credential.Clone()
 				updated.LifecycleState, updated.LifecycleReason = test.state, test.code
 				return updated, &chatgptwebauth.AuthError{Code: test.code, State: test.state, LifecycleState: test.state, StatusCode: test.status, Terminal: true, FailureStage: test.stage}
 			}}
@@ -73,7 +73,7 @@ func TestChatGPTWebVerificationFailureStopsBackgroundReloginAndAllowsManualRecov
 				t.Fatal("manual recovery credential was not retained on disk")
 			}
 			fake.loginFn = func(_ context.Context, input chatgptwebauth.LoginInput) (*chatgptwebauth.Credential, error) {
-				updated := cloneChatGPTWebCredential(input.Credential)
+				updated := input.Credential.Clone()
 				updated.LifecycleState, updated.LifecycleReason = chatgptwebauth.LifecycleActive, ""
 				updated.AccessToken, updated.RefreshToken = "new-access", "new-refresh"
 				updated.Cookies = []chatgptwebauth.Cookie{{Name: "__Secure-next-auth.session-token", Value: "new-session", Host: "chatgpt.com", Path: "/"}}

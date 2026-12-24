@@ -10,7 +10,7 @@ import (
 )
 
 func (service *Service) Refresh(ctx context.Context, credential Credential, proxyURL string) (*Credential, error) {
-	refreshed := cloneCredential(&credential)
+	refreshed := credential.Clone()
 	refreshed.Type = Provider
 	refreshed.Persona = normalizePersona(refreshed.Persona)
 	if strings.TrimSpace(refreshed.RefreshToken) == "" {
@@ -110,7 +110,7 @@ func (service *Service) Refresh(ctx context.Context, credential Credential, prox
 // RefreshSession exchanges a persisted ChatGPT session cookie for a current
 // access token without changing the browser identity or proxy.
 func (service *Service) RefreshSession(ctx context.Context, credential Credential, proxyURL string) (*Credential, error) {
-	refreshed := cloneCredential(&credential)
+	refreshed := credential.Clone()
 	refreshed.Type = Provider
 	refreshed.RefreshStrategy = RefreshStrategyChatGPTSession
 	refreshed.CredentialMode = CredentialModeNative
