@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/vertex"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	sdkAuth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
@@ -102,9 +103,12 @@ func DoVertexImport(cfg *config.Config, keyPath string, prefix string) {
 		Metadata: metadata,
 	}
 
-	store := sdkAuth.GetTokenStore()
-	if setter, ok := store.(interface{ SetBaseDir(string) }); ok {
-		setter.SetBaseDir(cfg.AuthDir)
+	store := sdkAuth.ServiceTokenStore(cfg.AuthDir)
+	if _, local := store.(*sdkAuth.FileTokenStore); !local {
+		if err := authfileguard.BindMirror(store, cfg.AuthDir); err != nil {
+			log.WithError(err).Error("vertex-import: cannot bind credential directory")
+			return
+		}
 	}
 	path, errSave := store.Save(context.Background(), record)
 	if errSave != nil {

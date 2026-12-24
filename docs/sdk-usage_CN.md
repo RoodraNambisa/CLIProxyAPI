@@ -112,6 +112,8 @@ func Build(cfg *config.Config, path string, hooks cliproxy.Hooks) (*cliproxy.Ser
 
 核心管理器负责选择上游凭证、调用执行器并安排刷新。使用文件存储时，调用 `sdk/auth.NewFileTokenStore` 并用 `SetBaseDir` 指定目录，通过 `WithCoreAuthManager` 注入管理器。构建器只补充缺失的传输提供器，已注入的 `RoundTripperProvider` 保持有效。`WithAuthManager` 仅保留旧版调用签名。独立登录可直接使用登录管理器。
 
+`sdk/auth.Manager.Login` 在调用方取消或替换存储时结束交互等待。`SetStore` 也会使针对同一存储的旧登录失效。保存已开始时，写入仍使用原存储，调用方应先核对结果再决定是否重试。文件登录使用本次操作的目录。已绑定的远程镜像不能改到另一个目录。只实现 `SetBaseDir` 的旧存储由同一登录管理器串行使用，不要让多个管理器共用此类可变存储。
+
 ```go
 package embed
 

@@ -9,6 +9,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/access"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
 	internalusage "github.com/router-for-me/CLIProxyAPI/v6/internal/usage"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
@@ -308,18 +309,5 @@ func bindCompatibilityStore(store coreauth.Store, root string) error {
 	if _, file := store.(*sdkAuth.FileTokenStore); file {
 		return nil
 	}
-	if mirror, ok := store.(interface{ AuthDir() string }); ok {
-		if fixed := mirror.AuthDir(); fixed != "" {
-			requested, err := filepath.Abs(root)
-			actual, errMirror := filepath.Abs(fixed)
-			if root != "" && (err != nil || errMirror != nil || requested != actual) {
-				return fmt.Errorf("cliproxy: registered credential mirror belongs to another directory")
-			}
-			return nil
-		}
-	}
-	if directory, ok := store.(interface{ SetBaseDir(string) }); ok {
-		directory.SetBaseDir(root)
-	}
-	return nil
+	return authfileguard.BindMirror(store, root)
 }

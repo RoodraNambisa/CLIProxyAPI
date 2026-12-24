@@ -13,9 +13,6 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// kimiRefreshLead is the duration before token expiry when refresh should occur.
-var kimiRefreshLead = 5 * time.Minute
-
 // KimiAuthenticator implements the OAuth device flow login for Kimi (Moonshot AI).
 type KimiAuthenticator struct{}
 
@@ -32,7 +29,7 @@ func (KimiAuthenticator) Provider() string {
 // RefreshLead returns the duration before token expiry when refresh should occur.
 // Kimi tokens expire and need to be refreshed before expiry.
 func (KimiAuthenticator) RefreshLead() *time.Duration {
-	return &kimiRefreshLead
+	return new(5 * time.Minute)
 }
 
 // Login initiates the Kimi device flow authentication.

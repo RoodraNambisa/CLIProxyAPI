@@ -112,6 +112,8 @@ Management uses `/v0/management` on the service port. Include `remote-management
 
 The core manager selects upstream credentials, runs executors and schedules refreshes. Use `sdk/auth.NewFileTokenStore` with `SetBaseDir` for file storage. Supply the manager through `WithCoreAuthManager`. The builder supplies a transport provider only when one is missing. An existing `RoundTripperProvider` remains in effect. `WithAuthManager` is retained for source compatibility only. For standalone login, call the login manager directly.
 
+`sdk/auth.Manager.Login` ends an interactive wait when the caller cancels or the manager changes stores. Calling `SetStore` also retires logins for the same store. A save already in progress stays with its original store. Check its result before retrying. File logins use the directory of the current operation. A bound remote mirror cannot move to a different directory. A login manager serializes writes to legacy stores that only expose `SetBaseDir`. Keep these mutable stores private to one manager.
+
 ```go
 package embed
 

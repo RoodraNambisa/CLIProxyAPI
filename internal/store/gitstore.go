@@ -19,6 +19,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v6/plumbing/transport"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -232,6 +233,18 @@ func (s *GitTokenStore) RefreshPersistenceStoreMetrics() cliproxyauth.RefreshPer
 		snapshot.OldestWaitNanos = int64(max(now.Sub(oldest), 0))
 	}
 	return snapshot
+}
+
+// BindAuthDirectory binds an unconfigured mirror once. Concurrent login and
+// service startup must not redirect an already initialized repository.
+func (s *GitTokenStore) BindAuthDirectory(dir string) error {
+	s.bindingMu.Lock()
+	defer s.bindingMu.Unlock()
+	if current := s.baseDirSnapshot(); current != "" {
+		return authfileguard.CheckMirror(current, dir)
+	}
+	s.setBaseDirLocked(dir)
+	return nil
 }
 
 // SetBaseDir updates the default directory used for auth JSON persistence when no explicit path is provided.
