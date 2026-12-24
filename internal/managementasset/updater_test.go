@@ -74,7 +74,7 @@ func TestDownloadAssetRejectsOversizedContentLengthBeforeRead(t *testing.T) {
 func TestEnsureFallbackManagementHTMLReturnsFalseWhenFallbackDisabled(t *testing.T) {
 	dir := t.TempDir()
 	localPath := filepath.Join(dir, ManagementFileName)
-	ok := ensureFallbackManagementHTML(context.Background(), http.DefaultClient, localPath)
+	ok := (&updateTarget{}).ensureFallbackManagementHTML(context.Background(), http.DefaultClient, localPath)
 	if ok {
 		t.Fatal("expected fallback sync to be disabled")
 	}
@@ -164,7 +164,10 @@ func TestUpdateManagementHTMLForceDownloadsLatest(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	status := UpdateManagementHTML(context.Background(), dir, "", server.URL+"/repos/test/panel/releases/latest", true)
+	u := &Updater{}
+	u.configure(panelSource{dir: dir, repository: server.URL + "/repos/test/panel/releases/latest"})
+	defer u.Close()
+	status := u.Update(context.Background())
 	if status.Error != "" {
 		t.Fatalf("unexpected update error: %s", status.Error)
 	}
@@ -216,7 +219,10 @@ func TestUpdateManagementHTMLContinuesWhenLocalHashFails(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	status := UpdateManagementHTML(context.Background(), dir, "", server.URL+"/repos/test/panel/releases/latest", true)
+	u := &Updater{}
+	u.configure(panelSource{dir: dir, repository: server.URL + "/repos/test/panel/releases/latest"})
+	defer u.Close()
+	status := u.Update(context.Background())
 	if status.Error != "" {
 		t.Fatalf("unexpected update error: %s", status.Error)
 	}

@@ -39,6 +39,7 @@ const oauthCallbackSuccessHTML = `<html><head><meta charset="utf-8"><title>Authe
 type requestLoggerFactory = func(*config.Config, string) logging.RequestLogger
 
 type serverOptionConfig struct {
+	panelAutoUpdate      bool
 	isolated             *isolatedRuntime
 	loggerConfigured     bool
 	usageRuntime         *usage.Runtime
@@ -254,6 +255,7 @@ type Server struct {
 	// configFilePath is the absolute path to the YAML config file for persistence.
 	configFilePath  string
 	managementPanel managementasset.FileServer
+	panelAutoUpdate bool
 
 	// currentPath is the absolute path to the current working directory.
 	currentPath string
@@ -378,6 +380,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		s.startupState = newReadyStartupState()
 	}
 
+	s.panelAutoUpdate = optionState.panelAutoUpdate
 	s.installHTTPPipeline(cfg, optionState)
 	s.initializeRuntime(cfg, authManager)
 	s.initializeManagement(cfg, optionState)
@@ -398,7 +401,6 @@ func (s *Server) initializeRuntime(cfg *config.Config, authManager *auth.Manager
 		authManager.ApplyServiceConfig(cfg, nil)
 	}
 	if s.isolated == nil {
-		managementasset.SetCurrentConfig(cfg)
 		applySignatureCacheConfig(nil, cfg)
 	}
 }
@@ -509,6 +511,9 @@ func (s *Server) StartListening() (net.Addr, <-chan error, error) {
 		}
 	}
 	cleaner := s.logCleaner
+	if s.panelAutoUpdate {
+		s.startPanelUpdatesLocked()
+	}
 	s.configUpdateMu.Unlock()
 	serverErr := make(chan error, 1)
 	go func() {

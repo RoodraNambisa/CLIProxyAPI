@@ -27,6 +27,7 @@ func NewSentinelOnlyHandler(cfg *config.Config, path string) (*Handler, error) {
 	if err := h.publishConfigSnapshot(cfg); err != nil {
 		return nil, err
 	}
+	h.panel.Configure(path, cfg)
 	h.startAttemptCleanup()
 	return h, nil
 }

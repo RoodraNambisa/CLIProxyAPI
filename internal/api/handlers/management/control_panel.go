@@ -8,6 +8,9 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementasset"
 )
 
+// PanelUpdater serves bootstrap, periodic and manual requests for this handler.
+func (h *Handler) PanelUpdater() *managementasset.Updater { return &h.panel }
+
 func (h *Handler) GetControlPanelUpdate(c *gin.Context) {
 	cfg := h.currentConfig()
 	if cfg == nil {
@@ -48,13 +51,7 @@ func (h *Handler) PostControlPanelUpdate(c *gin.Context) {
 		})
 		return
 	}
-	status := managementasset.UpdateManagementHTML(
-		c.Request.Context(),
-		managementasset.StaticDir(h.settings.path),
-		cfg.ProxyURL,
-		cfg.RemoteManagement.PanelGitHubRepository,
-		true,
-	)
+	status := h.panel.Update(c.Request.Context())
 	status.AutoUpdateDisabled = cfg.RemoteManagement.DisableAutoUpdatePanel
 	c.JSON(http.StatusOK, status)
 }

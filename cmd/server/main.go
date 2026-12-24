@@ -16,7 +16,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/cmd"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementasset"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	_ "github.com/router-for-me/CLIProxyAPI/v6/internal/translator"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
@@ -124,7 +123,6 @@ func prepareRuntime(cfg *config.Config, skipLogging bool) error {
 		return fmt.Errorf("failed to resolve auth directory: %w", err)
 	}
 	cfg.AuthDir = authDir
-	managementasset.SetCurrentConfig(cfg)
 	return nil
 }
 

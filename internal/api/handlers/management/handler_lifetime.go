@@ -88,6 +88,7 @@ func (h *Handler) Shutdown(ctx context.Context) error {
 	}
 	drained := h.stopLogins()
 	h.cleanupStopOnce.Do(func() {
+		h.panel.Close()
 		h.captures.Close()
 		h.logs.previews.close()
 		h.credentialResources().routing.close()

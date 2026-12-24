@@ -11,7 +11,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/cmd"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementasset"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/tui"
@@ -47,7 +46,6 @@ func (opts serviceOptions) run(cfg *config.Config, configPath string) {
 	}
 	registry.StartModelsUpdater(ctx)
 	registry.StartDevinModelsUpdater(ctx)
-	managementasset.StartAutoUpdater(ctx, configPath)
 	misc.StartAntigravityVersionUpdater(ctx)
 
 	if opts.tui {

@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementasset"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelservice"
@@ -72,6 +73,7 @@ type Handler struct {
 	sentinelSolver        *sentinelservice.Service
 	sentinelOnly          bool
 	settings              configurationStore
+	panel                 managementasset.Updater
 	mu                    sync.Mutex
 	oauth                 oauthSessionStore
 	access                managementAccess
@@ -211,6 +213,7 @@ func newHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 	if errSnapshot := h.publishConfigSnapshot(cfg); errSnapshot != nil {
 		log.WithError(errSnapshot).Error("failed to initialize management configuration snapshot")
 	}
+	h.panel.Configure(configFilePath, cfg)
 	h.startAttemptCleanup()
 	return h
 }

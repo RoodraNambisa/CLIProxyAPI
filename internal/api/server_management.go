@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"os"
 	"strings"
@@ -627,9 +626,8 @@ func (s *Server) serveManagementControlPanel(c *gin.Context) {
 
 	if _, err := os.Stat(filePath); err != nil {
 		if os.IsNotExist(err) {
-			// Synchronously ensure management.html is available with a detached context.
-			// Control panel bootstrap should not be canceled by client disconnects.
-			if !managementasset.EnsureLatestManagementHTML(context.Background(), managementasset.StaticDir(s.configFilePath), cfg.ProxyURL, cfg.RemoteManagement.PanelGitHubRepository) {
+			// Bootstrap outlives a disconnected browser, but not the service.
+			if s.mgmt == nil || !s.mgmt.PanelUpdater().Ensure() {
 				c.AbortWithStatus(http.StatusNotFound)
 				return
 			}

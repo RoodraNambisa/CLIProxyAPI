@@ -9,7 +9,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementasset"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	log "github.com/sirupsen/logrus"
 )
@@ -125,6 +124,9 @@ func (s *Server) commitClientPolicy(next *config.Config, commitLogs func()) {
 	if commitLogs != nil {
 		commitLogs()
 	}
+	if s.mgmt != nil {
+		s.mgmt.PanelUpdater().Configure(s.configFilePath, next)
+	}
 	s.publishManagementAvailability(next)
 	if s.codexLive != nil {
 		s.codexLive.UpdateConfig(next)
@@ -185,9 +187,6 @@ func (s *Server) applyClientChanges(oldCfg, runtimeCfg *config.Config) error {
 
 	if errAccess := s.applyAccessConfig(oldCfg, runtimeCfg); errAccess != nil {
 		return fmt.Errorf("update access providers: %w", errAccess)
-	}
-	if s.isolated == nil {
-		managementasset.SetCurrentConfig(runtimeCfg)
 	}
 
 	s.handlers.UpdateClients(sdkHandlerConfig(runtimeCfg))

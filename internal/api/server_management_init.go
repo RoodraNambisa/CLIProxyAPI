@@ -1,6 +1,8 @@
 package api
 
 import (
+	"strings"
+
 	configaccess "github.com/router-for-me/CLIProxyAPI/v6/internal/access/config_access"
 	managementHandlers "github.com/router-for-me/CLIProxyAPI/v6/internal/api/handlers/management"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -65,4 +67,23 @@ func (s *Server) initializeManagement(cfg *config.Config, optionState *serverOpt
 		s.mgmt.SetUsageRestoreStatusProvider(optionState.usageRestoreStatus)
 	}
 	s.localPassword = optionState.localPassword
+}
+
+// WithAutomaticPanelUpdates opts a command-line listener into periodic panel
+// updates. Embedding the API alone does not start a background downloader.
+func WithAutomaticPanelUpdates() ServerOption {
+	return func(options *serverOptionConfig) { options.panelAutoUpdate = true }
+}
+
+// StartPanelUpdates enables scheduled checks for a standalone listener after binding.
+func (s *Server) StartPanelUpdates() {
+	s.configUpdateMu.Lock()
+	defer s.configUpdateMu.Unlock()
+	s.startPanelUpdatesLocked()
+}
+
+func (s *Server) startPanelUpdatesLocked() {
+	if s.shutdown == nil && s.mgmt != nil && strings.TrimSpace(s.configFilePath) != "" {
+		s.mgmt.PanelUpdater().Start()
+	}
 }

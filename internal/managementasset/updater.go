@@ -13,15 +13,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 	log "github.com/sirupsen/logrus"
-	"golang.org/x/sync/singleflight"
 )
 
 const (
@@ -36,80 +32,6 @@ const (
 
 // ManagementFileName exposes the control panel asset filename.
 const ManagementFileName = managementAssetName
-
-var (
-	lastUpdateCheckMu   sync.Mutex
-	lastUpdateCheckTime time.Time
-	currentConfigPtr    atomic.Pointer[config.Config]
-	schedulerOnce       sync.Once
-	schedulerConfigPath atomic.Value
-	sfGroup             singleflight.Group
-)
-
-// SetCurrentConfig stores the latest configuration snapshot for management asset decisions.
-func SetCurrentConfig(cfg *config.Config) {
-	if cfg == nil {
-		currentConfigPtr.Store(nil)
-		return
-	}
-	currentConfigPtr.Store(cfg)
-}
-
-// StartAutoUpdater launches a background goroutine that periodically ensures the management asset is up to date.
-// It respects the disable-control-panel flag on every iteration and supports hot-reloaded configurations.
-func StartAutoUpdater(ctx context.Context, configFilePath string) {
-	configFilePath = strings.TrimSpace(configFilePath)
-	if configFilePath == "" {
-		log.Debug("management asset auto-updater skipped: empty config path")
-		return
-	}
-
-	schedulerConfigPath.Store(configFilePath)
-
-	schedulerOnce.Do(func() {
-		go runAutoUpdater(ctx)
-	})
-}
-
-func runAutoUpdater(ctx context.Context) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-
-	ticker := time.NewTicker(updateCheckInterval)
-	defer ticker.Stop()
-
-	runOnce := func() {
-		cfg := currentConfigPtr.Load()
-		if cfg == nil {
-			log.Debug("management asset auto-updater skipped: config not yet available")
-			return
-		}
-		if cfg.RemoteManagement.DisableControlPanel {
-			log.Debug("management asset auto-updater skipped: control panel disabled")
-			return
-		}
-		if cfg.RemoteManagement.DisableAutoUpdatePanel {
-			log.Debug("management asset auto-updater skipped: disable-auto-update-panel is enabled")
-			return
-		}
-
-		configPath, _ := schedulerConfigPath.Load().(string)
-		staticDir := StaticDir(configPath)
-		EnsureLatestManagementHTML(ctx, staticDir, cfg.ProxyURL, cfg.RemoteManagement.PanelGitHubRepository)
-	}
-
-	runOnce()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			runOnce()
-		}
-	}
-}
 
 func newHTTPClient(proxyURL string) *http.Client {
 	client := &http.Client{Timeout: 15 * time.Second}
@@ -194,13 +116,6 @@ func FilePath(configFilePath string) string {
 	return filepath.Join(dir, ManagementFileName)
 }
 
-// EnsureLatestManagementHTML checks the latest management.html asset and updates the local copy when needed.
-// It coalesces concurrent sync attempts and returns whether the asset exists after the sync attempt.
-func EnsureLatestManagementHTML(ctx context.Context, staticDir string, proxyURL string, panelRepository string) bool {
-	status := UpdateManagementHTML(ctx, staticDir, proxyURL, panelRepository, false)
-	return status.LocalExists
-}
-
 // CheckManagementHTMLStatus compares the local management.html asset with the latest release metadata.
 func CheckManagementHTMLStatus(ctx context.Context, staticDir string, proxyURL string, panelRepository string) ManagementHTMLStatus {
 	if ctx == nil {
@@ -253,13 +168,11 @@ func CheckManagementHTMLStatus(ctx context.Context, staticDir string, proxyURL s
 	return status
 }
 
-// UpdateManagementHTML checks and updates the local management.html asset.
-// Set force to true for user-triggered updates that should bypass the periodic throttle.
-func UpdateManagementHTML(ctx context.Context, staticDir string, proxyURL string, panelRepository string, force bool) ManagementHTMLStatus {
-	if ctx == nil {
-		ctx = context.Background()
+func (t *updateTarget) sync(ctx context.Context, force bool) ManagementHTMLStatus {
+	staticDir, proxyURL, panelRepository := t.dir, t.proxy, t.repository
+	if t.lifetime.Err() != nil {
+		return ManagementHTMLStatus{Error: context.Canceled.Error()}
 	}
-
 	staticDir = strings.TrimSpace(staticDir)
 	if staticDir == "" {
 		return ManagementHTMLStatus{
@@ -270,12 +183,10 @@ func UpdateManagementHTML(ctx context.Context, staticDir string, proxyURL string
 	}
 	localPath := filepath.Join(staticDir, managementAssetName)
 
-	result, _, _ := sfGroup.Do(localPath, func() (interface{}, error) {
-		lastUpdateCheckMu.Lock()
+	result, _, _ := t.flight.Do(localPath, func() (interface{}, error) {
 		now := time.Now()
-		timeSinceLastAttempt := now.Sub(lastUpdateCheckTime)
-		if !force && !lastUpdateCheckTime.IsZero() && timeSinceLastAttempt < managementSyncMinInterval {
-			lastUpdateCheckMu.Unlock()
+		timeSinceLastAttempt := now.Sub(t.lastAttempt)
+		if !force && !t.lastAttempt.IsZero() && timeSinceLastAttempt < managementSyncMinInterval {
 			log.Debugf(
 				"management asset sync skipped by throttle: last attempt %v ago (interval %v)",
 				timeSinceLastAttempt.Round(time.Second),
@@ -283,8 +194,7 @@ func UpdateManagementHTML(ctx context.Context, staticDir string, proxyURL string
 			)
 			return localManagementHTMLStatus(staticDir, panelRepository), nil
 		}
-		lastUpdateCheckTime = now
-		lastUpdateCheckMu.Unlock()
+		t.lastAttempt = now
 
 		if errMkdirAll := os.MkdirAll(staticDir, 0o755); errMkdirAll != nil {
 			log.WithError(errMkdirAll).Warn("failed to prepare static directory for management asset")
@@ -299,7 +209,7 @@ func UpdateManagementHTML(ctx context.Context, staticDir string, proxyURL string
 			if status.AssetURL == "" {
 				if localFileMissing {
 					log.WithField("error", status.Error).Warn("failed to fetch latest management release information, trying fallback page")
-					if ensureFallbackManagementHTML(ctx, newHTTPClient(proxyURL), localPath) {
+					if t.ensureFallbackManagementHTML(ctx, newHTTPClient(proxyURL), localPath) {
 						fallbackStatus := localManagementHTMLStatus(staticDir, panelRepository)
 						fallbackStatus.Updated = true
 						return fallbackStatus, nil
@@ -325,7 +235,7 @@ func UpdateManagementHTML(ctx context.Context, staticDir string, proxyURL string
 		if err != nil {
 			if localFileMissing {
 				log.WithError(err).Warn("failed to download management asset, trying fallback page")
-				if ensureFallbackManagementHTML(ctx, client, localPath) {
+				if t.ensureFallbackManagementHTML(ctx, client, localPath) {
 					fallbackStatus := localManagementHTMLStatus(staticDir, panelRepository)
 					fallbackStatus.Updated = true
 					return fallbackStatus, nil
@@ -344,7 +254,7 @@ func UpdateManagementHTML(ctx context.Context, staticDir string, proxyURL string
 			return status, nil
 		}
 
-		if err = atomicWriteFile(localPath, data); err != nil {
+		if err = t.atomicWriteFile(ctx, localPath, data); err != nil {
 			log.WithError(err).Warn("failed to update management asset on disk")
 			status.Error = err.Error()
 			return status, nil
@@ -398,7 +308,7 @@ func localManagementHTMLStatus(staticDir string, panelRepository string) Managem
 	return status
 }
 
-func ensureFallbackManagementHTML(ctx context.Context, client *http.Client, localPath string) bool {
+func (t *updateTarget) ensureFallbackManagementHTML(ctx context.Context, client *http.Client, localPath string) bool {
 	if strings.TrimSpace(defaultManagementFallbackURL) == "" {
 		log.Debug("management asset fallback download skipped: no fallback URL configured")
 		return false
@@ -412,7 +322,7 @@ func ensureFallbackManagementHTML(ctx context.Context, client *http.Client, loca
 	log.Warnf("management asset downloaded from fallback URL without digest verification (hash=%s) — "+
 		"enable verified GitHub updates by keeping disable-auto-update-panel set to false", downloadedHash)
 
-	if err = atomicWriteFile(localPath, data); err != nil {
+	if err = t.atomicWriteFile(ctx, localPath, data); err != nil {
 		log.WithError(err).Warn("failed to persist fallback management control panel page")
 		return false
 	}
@@ -555,7 +465,7 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func atomicWriteFile(path string, data []byte) error {
+func (t *updateTarget) atomicWriteFile(ctx context.Context, path string, data []byte) error {
 	tmpFile, err := os.CreateTemp(filepath.Dir(path), "management-*.html")
 	if err != nil {
 		return err
@@ -579,6 +489,16 @@ func atomicWriteFile(path string, data []byte) error {
 		return err
 	}
 
+	// A download from a superseded repository must never replace the
+	// panel of the new configuration. Serialize only the final rename.
+	t.publish.Lock()
+	defer t.publish.Unlock()
+	if err := t.lifetime.Err(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err = os.Rename(tmpName, path); err != nil {
 		return err
 	}

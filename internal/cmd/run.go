@@ -30,6 +30,7 @@ func StartService(cfg *config.Config, configPath string, localPassword string) {
 		WithIsolatedUsage(logging.ResolveLogDirectory(cfg)).
 		WithConfig(cfg).
 		WithConfigPath(configPath).
+		WithServerOptions(api.WithAutomaticPanelUpdates()).
 		WithLocalManagementPassword(localPassword)
 
 	ctxSignal, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -64,6 +65,7 @@ func StartServiceBackground(cfg *config.Config, configPath string, localPassword
 		WithIsolatedUsage(logging.ResolveLogDirectory(cfg)).
 		WithConfig(cfg).
 		WithConfigPath(configPath).
+		WithServerOptions(api.WithAutomaticPanelUpdates()).
 		WithLocalManagementPassword(localPassword)
 
 	ctx, cancelFn := context.WithCancel(context.Background())

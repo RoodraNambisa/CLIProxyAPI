@@ -12,7 +12,6 @@ import (
 	"github.com/fsnotify/fsnotify"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementasset"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -44,7 +43,7 @@ func runSentinelSolverOnly(path, password string) error {
 		return err
 	}
 	log.WithField("management_address", address.String()).Info("Sentinel-only instance started")
-	managementasset.StartAutoUpdater(ctx, path)
+	server.StartPanelUpdates()
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return err

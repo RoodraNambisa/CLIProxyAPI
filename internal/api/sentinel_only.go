@@ -14,7 +14,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/api/middleware"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/managementasset"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelservice"
 )
 
@@ -75,7 +74,6 @@ func NewSentinelOnlyServer(cfg *config.Config, path, password string) (*Server, 
 		return config.RuntimeApplyResult{Applied: err == nil}, err
 	})
 	s.server = &http.Server{Addr: net.JoinHostPort(snapshot.Host, strconv.Itoa(snapshot.Port)), Handler: node.Handler(engine, s.limitSolverBody)}
-	managementasset.SetCurrentConfig(snapshot)
 	return s, nil
 }
 
@@ -110,7 +108,7 @@ func (s *Server) updateSentinelOnlyClients(cfg *config.Config) error {
 		return err
 	}
 	s.setCurrentConfig(snapshot)
-	managementasset.SetCurrentConfig(snapshot)
+	s.mgmt.PanelUpdater().Configure(s.configFilePath, snapshot)
 	s.managementRoutesEnabled.Store(s.envManagementSecret || s.localPassword != "" || snapshot.RemoteManagement.SecretKey != "")
 	return nil
 }
