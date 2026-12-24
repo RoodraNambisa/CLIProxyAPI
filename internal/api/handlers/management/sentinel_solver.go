@@ -47,7 +47,11 @@ func (h *Handler) GetRuntimeCapabilities(c *gin.Context) {
 }
 
 func (h *Handler) GetSentinelSolver(c *gin.Context) {
-	cfg := h.currentConfig()
+	c.Header("Cache-Control", "no-store")
+	cfg, ok := h.readVersionedConfig(c)
+	if !ok {
+		return
+	}
 	if cfg == nil {
 		c.JSON(503, gin.H{"error": "configuration unavailable"})
 		return

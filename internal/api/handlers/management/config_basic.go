@@ -95,16 +95,10 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		c.JSON(200, gin.H{})
 		return
 	}
-	// Read the published snapshot and version in the same transaction.
-	unlock, ok := h.settings.lockConfigRead(c)
+	cfg, ok := h.readVersionedConfig(c)
 	if !ok {
 		return
 	}
-	cfg := h.currentConfig()
-	if cfg != nil && h.settings.path != "" {
-		setConfigETag(c, cfg.SourceETag)
-	}
-	unlock()
 	if cfg == nil {
 		c.JSON(200, gin.H{})
 		return

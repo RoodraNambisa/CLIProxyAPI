@@ -255,3 +255,18 @@ func (store *configurationStore) saveConfigDraftLocked(c *gin.Context, candidate
 	}
 	return true
 }
+
+// readVersionedConfig pairs the published snapshot and its source version
+// under the configuration read lock. Runtime data can be sampled afterwards.
+func (h *Handler) readVersionedConfig(c *gin.Context) (*config.Config, bool) {
+	unlock, ok := h.settings.lockConfigRead(c)
+	if !ok {
+		return nil, false
+	}
+	defer unlock()
+	cfg := h.currentConfig()
+	if cfg != nil && h.settings.path != "" {
+		setConfigETag(c, cfg.SourceETag)
+	}
+	return cfg, true
+}

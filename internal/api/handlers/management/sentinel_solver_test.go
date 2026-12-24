@@ -49,3 +49,42 @@ func TestPatchSentinelSolverIgnoresRetiredListenerSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestSentinelSettingsRejectStaleWriter(t *testing.T) {
+	path := writeTestConfigFile(t)
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := NewSentinelOnlyHandler(cfg, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Shutdown(t.Context())
+	router := gin.New()
+	router.Use(h.ConfigMutationMiddleware())
+	router.GET("/v0/management/sentinel-solver", h.GetSentinelSolver)
+	router.PATCH("/v0/management/sentinel-solver", h.PatchSentinelSolver)
+	request := func(method, tag, body string) *httptest.ResponseRecorder {
+		out := httptest.NewRecorder()
+		req := httptest.NewRequest(method, "/v0/management/sentinel-solver", strings.NewReader(body))
+		if tag != "" {
+			req.Header.Set("If-Match", tag)
+		}
+		router.ServeHTTP(out, req)
+		return out
+	}
+	get := request("GET", "", "")
+	tag := get.Header().Get("ETag")
+	if tag == "" || get.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("expected a versioned, non-cacheable configuration")
+	}
+	first := request("PATCH", tag, `{"access-path":"/initial"}`)
+	if first.Code != 200 || first.Header().Get("ETag") == tag || first.Header().Get("ETag") == "" {
+		t.Fatalf("patch did not advance version, status %d", first.Code)
+	}
+	stale := request("PATCH", tag, `{"access-path":"/stale"}`)
+	if stale.Code != 412 || h.currentConfig().SentinelSolver.Path() != "/initial" {
+		t.Fatalf("stale update not rejected: %d", stale.Code)
+	}
+}
