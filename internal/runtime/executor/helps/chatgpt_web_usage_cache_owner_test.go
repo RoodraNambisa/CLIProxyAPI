@@ -882,29 +882,45 @@ func TestChatGPTWebUsageCacheRetiresInactivePreviousPath(t *testing.T) {
 }
 
 func TestChatGPTWebUsageCacheCustomBasePermissionsRemainUnchanged(t *testing.T) {
-	base := filepath.Join(t.TempDir(), "shared")
-	if errMkdir := os.Mkdir(base, 0o755); errMkdir != nil {
-		t.Fatal(errMkdir)
-	}
-	cache := NewChatGPTWebUsageCache()
-	t.Cleanup(cache.Close)
-	directory, errDirectory := cache.ensureOwnedUsageCacheDirectory(base, 0)
-	if errDirectory != nil {
-		t.Fatal(errDirectory)
-	}
-	resolvedBase, errResolved := filepath.EvalSymlinks(base)
-	if errResolved != nil {
-		t.Fatal(errResolved)
-	}
-	if filepath.Dir(directory) != resolvedBase {
-		t.Fatalf("owned directory = %q, want child of %q", directory, resolvedBase)
-	}
-	info, errInfo := os.Stat(base)
-	if errInfo != nil {
-		t.Fatal(errInfo)
-	}
-	if info.Mode().Perm() != 0o755 {
-		t.Fatalf("custom base permissions = %o, want 755", info.Mode().Perm())
+	for _, tc := range []struct {
+		name string
+		perm os.FileMode
+	}{{"private", 0o700}, {"shared", 0o755}} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := filepath.Join(t.TempDir(), "parent")
+			if errMkdir := os.Mkdir(base, 0o700); errMkdir != nil {
+				t.Fatal(errMkdir)
+			}
+			// Set the fixture explicitly after creation so a restrictive
+			// umask cannot silently remove the shared-directory case.
+			if errChmod := os.Chmod(base, tc.perm); errChmod != nil {
+				t.Fatal(errChmod)
+			}
+			before, errBefore := os.Stat(base)
+			if errBefore != nil {
+				t.Fatal(errBefore)
+			}
+			cache := NewChatGPTWebUsageCache()
+			t.Cleanup(cache.Close)
+			directory, errDirectory := cache.ensureOwnedUsageCacheDirectory(base, 0)
+			if errDirectory != nil {
+				t.Fatal(errDirectory)
+			}
+			resolvedBase, errResolved := filepath.EvalSymlinks(base)
+			if errResolved != nil {
+				t.Fatal(errResolved)
+			}
+			if filepath.Dir(directory) != resolvedBase {
+				t.Fatalf("owned directory = %q, want child of %q", directory, resolvedBase)
+			}
+			info, errInfo := os.Stat(base)
+			if errInfo != nil {
+				t.Fatal(errInfo)
+			}
+			if got, want := info.Mode().Perm(), before.Mode().Perm(); got != want {
+				t.Fatalf("custom base permissions = %o, want %o", got, want)
+			}
+		})
 	}
 }
 
