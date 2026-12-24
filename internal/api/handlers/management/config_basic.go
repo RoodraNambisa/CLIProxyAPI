@@ -56,6 +56,7 @@ type configResponse struct {
 	CodexWorkModesSupported                   bool   `json:"codex-work-modes-supported"`
 	PayloadReplaceSupported                   bool   `json:"payload-replace-supported"`
 	CodexCompatCompactionSupported            bool   `json:"codex-compat-compaction-supported"`
+	OAuthResultTrackingSupported              bool   `json:"oauth-result-tracking-supported"`
 	OAuthLoginProxySupported                  bool   `json:"oauth-login-proxy-supported"`
 	CredentialRecoverySupported               bool   `json:"credential-recovery-supported"`
 	CooldownPolicySupported                   bool   `json:"cooldown-policy-supported"`
@@ -144,6 +145,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		ModelCatalogManagementSupported: true, CodexWorkModesSupported: true,
 		PayloadReplaceSupported:                   true,
 		CodexCompatCompactionSupported:            true,
+		OAuthResultTrackingSupported:              !h.sentinelOnly,
 		OAuthLoginProxySupported:                  true,
 		CredentialRecoverySupported:               true,
 		CooldownPolicySupported:                   true,

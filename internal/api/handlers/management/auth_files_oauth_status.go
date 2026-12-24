@@ -25,9 +25,10 @@ func (h *Handler) CancelAuthSession(c *gin.Context) {
 }
 
 func (h *Handler) GetAuthStatus(c *gin.Context) {
+	requireKnown := c.Query("require_known") == "true"
 	c.Header("Cache-Control", "no-store")
 	state := strings.TrimSpace(c.Query("state"))
-	if state == "" {
+	if state == "" && !requireKnown {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 		return
 	}
@@ -36,7 +37,7 @@ func (h *Handler) GetAuthStatus(c *gin.Context) {
 		return
 	}
 
-	session, ok := h.oauth.Get(state)
+	session, ok := h.oauth.lookupSession(state, requireKnown)
 	if isCodexRecoveryState(state) || ok && (session.recovery != nil || session.Provider == "codex") {
 		switch {
 		case !ok:
@@ -52,8 +53,16 @@ func (h *Handler) GetAuthStatus(c *gin.Context) {
 		}
 		return
 	}
+	if ok && session.Phase == oauthSessionPhaseComplete && session.Status == "" {
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		return
+	}
 	status := session.Status
 	if !ok {
+		if requireKnown {
+			writeOAuthFailure(c, http.StatusOK, "oauth_result_unavailable", "Login result unavailable. Check the credential list before retrying.", false)
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 		return
 	}

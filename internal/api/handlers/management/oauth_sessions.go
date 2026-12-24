@@ -39,6 +39,7 @@ type oauthSession struct {
 	unwatch           func() bool
 	callback          chan oauthCallback
 	callbackSubmitted bool
+	retired           <-chan struct{}
 	recovery          *codexRecoveryResult
 }
 
@@ -61,6 +62,7 @@ func (s *oauthSession) stopLogin() {
 
 type oauthSessionStore struct {
 	forwarders callbackForwarders
+	receipts   loginReceipts
 	xai        xaiPendingLogins
 	closed     bool
 	mu         sync.RWMutex
@@ -137,6 +139,7 @@ func (s *oauthSessionStore) registerPending(state, provider string, cancel conte
 		session.owner = owner
 		session.unwatch = context.AfterFunc(owner, func() { s.retireOwner(state, owner) })
 	}
+	s.receipts.forget(state)
 	s.sessions[state] = session
 	return true
 }
@@ -218,11 +221,20 @@ func (s *oauthSessionStore) Complete(state string) {
 
 	s.purgeExpiredLocked(now)
 	session := s.sessions[state]
+	if session.Phase == oauthSessionPhaseSaving && session.Status == "" {
+		s.receipts.record(state, loginReceipt{until: now.Add(s.ttl), retired: session.retired})
+	}
 	session.stopLogin()
 	delete(s.sessions, state)
 }
 
 func (s *oauthSessionStore) Get(state string) (oauthSession, bool) {
+	return s.lookupSession(state, false)
+}
+
+// Look up both kinds of evidence atomically. Callback and cancellation
+// handlers cannot address an already completed login.
+func (s *oauthSessionStore) lookupSession(state string, includeSaved bool) (oauthSession, bool) {
 	state = strings.TrimSpace(state)
 	now := time.Now()
 
@@ -231,6 +243,9 @@ func (s *oauthSessionStore) Get(state string) (oauthSession, bool) {
 
 	s.purgeExpiredLocked(now)
 	session, ok := s.sessions[state]
+	if !ok && includeSaved && s.receipts.has(state, now) {
+		return oauthSession{Phase: oauthSessionPhaseComplete}, true
+	}
 	return session, ok
 }
 
@@ -271,6 +286,9 @@ func (s *oauthSessionStore) BeginSave(state, provider string) bool {
 	session, ok := s.sessions[state]
 	if !ok || session.Status != "" || session.Phase != oauthSessionPhasePending || !strings.EqualFold(session.Provider, provider) {
 		return false
+	}
+	if session.owner != nil {
+		session.retired = session.owner.Done()
 	}
 	session.releaseOwner()
 	session.cancel = nil
