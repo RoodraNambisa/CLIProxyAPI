@@ -38,11 +38,9 @@ func (a MetaAuthenticator) Login(ctx context.Context, cfg *config.Config, opts *
 	if cfg == nil {
 		return nil, fmt.Errorf("cliproxy auth: configuration is required")
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if opts == nil {
-		opts = &LoginOptions{}
+	ctx, opts = loginInputs(ctx, opts)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	authSvc := metaauth.NewMetaAuth(cfg)

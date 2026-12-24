@@ -9,7 +9,6 @@ import (
 	"time"
 
 	devinauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/devin"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/browser"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
@@ -45,11 +44,9 @@ func (a *DevinAuthenticator) Login(ctx context.Context, cfg *config.Config, opts
 	if cfg == nil {
 		return nil, fmt.Errorf("cliproxy auth: configuration is required")
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if opts == nil {
-		opts = &LoginOptions{}
+	ctx, opts = loginInputs(ctx, opts)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	pkceCodes, errPKCE := devinauth.GeneratePKCECodes()
@@ -64,12 +61,13 @@ func (a *DevinAuthenticator) Login(ctx context.Context, cfg *config.Config, opts
 
 	authSvc := a.AuthService
 	if authSvc == nil {
-		authSvc = devinauth.NewDevinAuthService(util.SetProxy(&cfg.SDKConfig, &http.Client{Timeout: 30 * time.Second}))
+		client := util.SetProxy(&cfg.SDKConfig, &http.Client{Timeout: 30 * time.Second})
+		if client.Transport != nil {
+			defer client.CloseIdleConnections()
+		}
+		authSvc = devinauth.NewDevinAuthService(client)
 	}
 
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	var code, pasted string
 	var err error
 	if opts.NoBrowser {
@@ -145,17 +143,7 @@ func (a *DevinAuthenticator) devinBrowserInput(ctx context.Context, opts *LoginO
 	redirectURI := fmt.Sprintf("http://127.0.0.1:%d/callback", actualPort)
 	authURL := authSvc.BuildAuthorizationURL(redirectURI, challenge, state)
 
-	fmt.Println("Opening browser for Devin authentication...")
-	if !browser.IsAvailable() {
-		log.Warn("No browser available; please open the URL manually")
-		util.PrintSSHTunnelInstructions(actualPort)
-		fmt.Printf("Visit the following URL to continue authentication:\n%s\n", authURL)
-	} else if errOpen := browser.OpenURL(authURL); errOpen != nil {
-		log.Warnf("Failed to open browser automatically: %v", errOpen)
-		util.PrintSSHTunnelInstructions(actualPort)
-		fmt.Printf("Visit the following URL to continue authentication:\n%s\n", authURL)
-	}
-
+	presentLoginURL("Devin", actualPort, authURL, false)
 	fmt.Println("Waiting for Devin authentication callback...")
 
 	return waitForDevinInput(ctx, opts.Prompt, state, oauthServer.WaitForCallbackWithContext)

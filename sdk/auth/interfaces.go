@@ -21,6 +21,18 @@ type LoginOptions struct {
 	Prompt       func(prompt string) (string, error)
 }
 
+// A caller may invoke an authenticator directly without using Manager.
+// Normalize optional arguments before any listener, prompt or network work.
+func loginInputs(ctx context.Context, opts *LoginOptions) (context.Context, *LoginOptions) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if opts == nil {
+		opts = &LoginOptions{}
+	}
+	return ctx, opts
+}
+
 // Authenticator manages login and optional refresh flows for a provider.
 type Authenticator interface {
 	Provider() string

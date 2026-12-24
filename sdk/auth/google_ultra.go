@@ -11,12 +11,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/callback"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/googleultra"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/browser"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -52,14 +51,12 @@ func (GoogleUltraAuthenticator) Login(ctx context.Context, cfg *config.Config, o
 	if cfg == nil {
 		return nil, fmt.Errorf("cliproxy auth: configuration is required")
 	}
+	ctx, opts = loginInputs(ctx, opts)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if _, errCfg := googleultra.ResolveClientSettings(cfg); errCfg != nil {
 		return nil, errCfg
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if opts == nil {
-		opts = &LoginOptions{}
 	}
 
 	callbackPort := googleultra.CallbackPort
@@ -99,88 +96,15 @@ func (GoogleUltraAuthenticator) Login(ctx context.Context, cfg *config.Config, o
 
 	fmt.Println(googleUltraSignInNote)
 	fmt.Println(googleUltraAccessNote)
-	if !opts.NoBrowser {
-		fmt.Println("Opening browser for Google AI Ultra authentication")
-		if !browser.IsAvailable() {
-			log.Warn("No browser available; please open the URL manually")
-			util.PrintSSHTunnelInstructions(port)
-			fmt.Printf("Visit the following URL to continue authentication:\n%s\n", authURL)
-		} else if errOpen := browser.OpenURL(authURL); errOpen != nil {
-			log.Warnf("Failed to open browser automatically: %v", errOpen)
-			util.PrintSSHTunnelInstructions(port)
-			fmt.Printf("Visit the following URL to continue authentication:\n%s\n", authURL)
-		}
-	} else {
-		util.PrintSSHTunnelInstructions(port)
-		fmt.Printf("Visit the following URL to continue authentication:\n%s\n", authURL)
-	}
-
+	presentLoginURL("Google AI Ultra", port, authURL, opts.NoBrowser)
 	fmt.Println("Waiting for Google AI Ultra authentication callback...")
-
-	var cbRes callbackResult
-	timeoutTimer := time.NewTimer(googleultra.SignInTimeout)
-	defer timeoutTimer.Stop()
-
-	var manualPromptTimer *time.Timer
-	var manualPromptC <-chan time.Time
-	if opts.Prompt != nil {
-		manualPromptTimer = time.NewTimer(15 * time.Second)
-		manualPromptC = manualPromptTimer.C
-		defer manualPromptTimer.Stop()
+	cbRes, errWait := (callbackWait{label: "Google AI Ultra", timeout: googleultra.SignInTimeout, checkInput: checkGoogleUltraInput}).receive(ctx, callback.Source{Results: cbChan}, opts)
+	if errors.Is(errWait, callback.ErrTimeout) {
+		return nil, fmt.Errorf("google-ultra: authentication timed out")
 	}
-
-	var manualInputCh <-chan string
-	var manualInputErrCh <-chan error
-
-waitForCallback:
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case res := <-cbChan:
-			cbRes = res
-			break waitForCallback
-		case <-manualPromptC:
-			manualPromptC = nil
-			if manualPromptTimer != nil {
-				manualPromptTimer.Stop()
-			}
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case res := <-cbChan:
-				cbRes = res
-				break waitForCallback
-			default:
-			}
-			manualInputCh, manualInputErrCh = misc.AsyncPrompt(opts.Prompt, "Paste the Google AI Ultra callback URL (or press Enter to keep waiting): ")
-			continue
-		case input := <-manualInputCh:
-			manualInputCh = nil
-			manualInputErrCh = nil
-			if isGoogleAccessBlockedURL(input) {
-				return nil, fmt.Errorf("google-ultra: %s", googleUltraAccessNote)
-			}
-			parsed, errParse := misc.ParseOAuthCallback(input)
-			if errParse != nil {
-				return nil, errParse
-			}
-			if parsed == nil {
-				continue
-			}
-			cbRes = callbackResult{
-				Code:  parsed.Code,
-				State: parsed.State,
-				Error: parsed.Error,
-			}
-			break waitForCallback
-		case errManual := <-manualInputErrCh:
-			return nil, errManual
-		case <-timeoutTimer.C:
-			return nil, fmt.Errorf("google-ultra: authentication timed out")
-		}
+	if errWait != nil {
+		return nil, errWait
 	}
-
 	if cbRes.Error != "" {
 		return nil, fmt.Errorf("google-ultra: authentication denied (%s)", cbRes.Error)
 	}
@@ -347,4 +271,11 @@ func startGoogleUltraCallbackServer(port int, expectedState string) (*http.Serve
 	}()
 
 	return srv, actualPort, resultCh, nil
+}
+
+func checkGoogleUltraInput(input string) error {
+	if isGoogleAccessBlockedURL(input) {
+		return fmt.Errorf("google-ultra: %s", googleUltraAccessNote)
+	}
+	return nil
 }

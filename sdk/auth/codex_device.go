@@ -65,6 +65,9 @@ func (a *CodexAuthenticator) loginWithDeviceFlow(ctx context.Context, cfg *confi
 	}
 
 	httpClient := util.SetProxy(&cfg.SDKConfig, &http.Client{})
+	if httpClient.Transport != nil {
+		defer httpClient.CloseIdleConnections()
+	}
 
 	userCodeResp, err := requestCodexDeviceUserCode(ctx, httpClient)
 	if err != nil {
@@ -107,6 +110,7 @@ func (a *CodexAuthenticator) loginWithDeviceFlow(ctx context.Context, cfg *confi
 	}
 
 	authSvc := codex.NewCodexAuth(cfg)
+	defer authSvc.CloseIdleConnections()
 	authBundle, err := authSvc.ExchangeCodeForTokensWithRedirect(
 		ctx,
 		authCode,

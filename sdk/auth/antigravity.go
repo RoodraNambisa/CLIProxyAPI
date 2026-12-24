@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -9,7 +10,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/antigravity"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/browser"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/callback"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
@@ -36,11 +37,9 @@ func (AntigravityAuthenticator) Login(ctx context.Context, cfg *config.Config, o
 	if cfg == nil {
 		return nil, fmt.Errorf("cliproxy auth: configuration is required")
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if opts == nil {
-		opts = &LoginOptions{}
+	ctx, opts = loginInputs(ctx, opts)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	callbackPort := antigravity.CallbackPort
@@ -49,6 +48,7 @@ func (AntigravityAuthenticator) Login(ctx context.Context, cfg *config.Config, o
 	}
 
 	authSvc := antigravity.NewAntigravityAuth(cfg, nil)
+	defer authSvc.CloseIdleConnections()
 
 	state, err := misc.GenerateRandomState()
 	if err != nil {
@@ -68,81 +68,15 @@ func (AntigravityAuthenticator) Login(ctx context.Context, cfg *config.Config, o
 	redirectURI := fmt.Sprintf("http://localhost:%d/oauth-callback", port)
 	authURL := authSvc.BuildAuthURL(state, redirectURI)
 
-	if !opts.NoBrowser {
-		fmt.Println("Opening browser for antigravity authentication")
-		if !browser.IsAvailable() {
-			log.Warn("No browser available; please open the URL manually")
-			util.PrintSSHTunnelInstructions(port)
-			fmt.Printf("Visit the following URL to continue authentication:\n%s\n", authURL)
-		} else if errOpen := browser.OpenURL(authURL); errOpen != nil {
-			log.Warnf("Failed to open browser automatically: %v", errOpen)
-			util.PrintSSHTunnelInstructions(port)
-			fmt.Printf("Visit the following URL to continue authentication:\n%s\n", authURL)
-		}
-	} else {
-		util.PrintSSHTunnelInstructions(port)
-		fmt.Printf("Visit the following URL to continue authentication:\n%s\n", authURL)
-	}
-
+	presentLoginURL("antigravity", port, authURL, opts.NoBrowser)
 	fmt.Println("Waiting for antigravity authentication callback...")
-
-	var cbRes callbackResult
-	timeoutTimer := time.NewTimer(5 * time.Minute)
-	defer timeoutTimer.Stop()
-
-	var manualPromptTimer *time.Timer
-	var manualPromptC <-chan time.Time
-	if opts.Prompt != nil {
-		manualPromptTimer = time.NewTimer(15 * time.Second)
-		manualPromptC = manualPromptTimer.C
-		defer manualPromptTimer.Stop()
+	cbRes, errWait := (callbackWait{label: "antigravity", timeout: 5 * time.Minute}).receive(ctx, callback.Source{Results: cbChan}, opts)
+	if errors.Is(errWait, callback.ErrTimeout) {
+		return nil, fmt.Errorf("antigravity: authentication timed out")
 	}
-
-	var manualInputCh <-chan string
-	var manualInputErrCh <-chan error
-
-waitForCallback:
-	for {
-		select {
-		case res := <-cbChan:
-			cbRes = res
-			break waitForCallback
-		case <-manualPromptC:
-			manualPromptC = nil
-			if manualPromptTimer != nil {
-				manualPromptTimer.Stop()
-			}
-			select {
-			case res := <-cbChan:
-				cbRes = res
-				break waitForCallback
-			default:
-			}
-			manualInputCh, manualInputErrCh = misc.AsyncPrompt(opts.Prompt, "Paste the antigravity callback URL (or press Enter to keep waiting): ")
-			continue
-		case input := <-manualInputCh:
-			manualInputCh = nil
-			manualInputErrCh = nil
-			parsed, errParse := misc.ParseOAuthCallback(input)
-			if errParse != nil {
-				return nil, errParse
-			}
-			if parsed == nil {
-				continue
-			}
-			cbRes = callbackResult{
-				Code:  parsed.Code,
-				State: parsed.State,
-				Error: parsed.Error,
-			}
-			break waitForCallback
-		case errManual := <-manualInputErrCh:
-			return nil, errManual
-		case <-timeoutTimer.C:
-			return nil, fmt.Errorf("antigravity: authentication timed out")
-		}
+	if errWait != nil {
+		return nil, errWait
 	}
-
 	if cbRes.Error != "" {
 		return nil, fmt.Errorf("antigravity: authentication failed: %s", cbRes.Error)
 	}
@@ -222,12 +156,6 @@ waitForCallback:
 	}, nil
 }
 
-type callbackResult struct {
-	Code  string
-	Error string
-	State string
-}
-
 func startAntigravityCallbackServer(port int) (*http.Server, int, <-chan callbackResult, error) {
 	if port <= 0 {
 		port = antigravity.CallbackPort
@@ -248,7 +176,10 @@ func startAntigravityCallbackServer(port int) (*http.Server, int, <-chan callbac
 			Error: strings.TrimSpace(q.Get("error")),
 			State: strings.TrimSpace(q.Get("state")),
 		}
-		resultCh <- res
+		select {
+		case resultCh <- res:
+		default:
+		}
 		if res.Code != "" && res.Error == "" {
 			_, _ = w.Write([]byte("<h1>Login successful</h1><p>You can close this window.</p>"))
 		} else {

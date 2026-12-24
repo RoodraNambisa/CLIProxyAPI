@@ -37,8 +37,9 @@ func (a KimiAuthenticator) Login(ctx context.Context, cfg *config.Config, opts *
 	if cfg == nil {
 		return nil, fmt.Errorf("cliproxy auth: configuration is required")
 	}
-	if opts == nil {
-		opts = &LoginOptions{}
+	ctx, opts = loginInputs(ctx, opts)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	authSvc := kimi.NewKimiAuth(cfg)

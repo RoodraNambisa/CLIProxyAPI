@@ -27,16 +27,20 @@ func (CopilotAuthenticator) Login(ctx context.Context, cfg *config.Config, opts 
 	if cfg == nil {
 		return nil, fmt.Errorf("copilot: configuration is required")
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	ctx, opts = loginInputs(ctx, opts)
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	client := util.SetProxy(&cfg.SDKConfig, &http.Client{Timeout: 30 * time.Second})
+	if client.Transport != nil {
+		defer client.CloseIdleConnections()
+	}
 	device, err := copilot.StartDeviceFlow(ctx, client)
 	if err != nil {
 		return nil, err
 	}
 	fmt.Printf("Open %s and enter Copilot device code: %s\n", device.VerificationURI, device.UserCode)
-	if (opts == nil || !opts.NoBrowser) && browser.IsAvailable() {
+	if !opts.NoBrowser && browser.IsAvailable() {
 		if errOpen := browser.OpenURL(device.VerificationURI); errOpen != nil {
 			log.Warn("Could not open browser; visit the Copilot device URL manually")
 		}
