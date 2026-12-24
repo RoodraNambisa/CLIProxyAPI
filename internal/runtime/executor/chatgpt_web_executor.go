@@ -1,12 +1,9 @@
 package executor
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"sort"
@@ -20,7 +17,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxyregion"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcompat"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/singleflight"
@@ -77,6 +73,7 @@ type ChatGPTWebExecutor struct {
 	imageTasks                *imagetasks.Registry
 	cfg                       atomic.Pointer[config.Config]
 	configUpdateMu            sync.Mutex
+	closeOnce                 sync.Once
 	manager                   *cliproxyauth.Manager
 	authService               chatGPTWebAuthService
 	runtimeBaseURL            string
@@ -183,45 +180,6 @@ func NewChatGPTWebExecutorWithLoginCoordinator(cfg *config.Config, manager *clip
 	return executor
 }
 
-// Close cancels provider-owned acquisition work and waits for background
-// re-login workers to exit.
-func (e *ChatGPTWebExecutor) Close() error {
-	if e == nil {
-		return nil
-	}
-	e.backgroundMu.Lock()
-	if !e.closed {
-		e.closed = true
-		if e.lifecycleCancel != nil {
-			e.lifecycleCancel()
-		}
-	}
-	e.backgroundMu.Unlock()
-	e.imageTaskRegistry().Close()
-	if e.browserRegion != nil {
-		e.browserRegion.Close()
-	}
-	if e.accountInfo != nil {
-		e.accountInfo.close()
-	}
-	e.refreshWG.Wait()
-	if e.backgroundQueue != nil {
-		e.backgroundQueue.close()
-	}
-	e.reloginWG.Wait()
-	e.loginWG.Wait()
-	if e.sentinelRuntime != nil {
-		e.sentinelRuntime.Close()
-	}
-	if e.sentinelCompute != nil {
-		e.sentinelCompute.Close()
-	}
-	if e.usageCache != nil {
-		e.usageCache.Close()
-	}
-	return nil
-}
-
 // CloseAuthInstanceExecutionSessions clears account-info work owned by a
 // removed or replaced credential runtime.
 func (e *ChatGPTWebExecutor) CloseAuthInstanceExecutionSessions(authID string, authInstanceID string, reason string) {
@@ -294,94 +252,6 @@ func (e *ChatGPTWebExecutor) BrowserRegionPreview(auth *cliproxyauth.Auth, refre
 	}
 	s := e.browserRegion.Apply(proxyregion.Route{ProxyURL: route, BindingID: routed.EffectiveProxyBindingID(), OwnerID: auth.ID, Scope: proxyregion.ScopeForTarget(e.chatGPTWebBaseURL())}, credential.Persona, &policy, false)
 	return s, code
-}
-
-// UpdateConfig replaces the immutable runtime configuration snapshot without
-// interrupting in-flight login or request operations.
-func (e *ChatGPTWebExecutor) UpdateConfig(cfg *config.Config) {
-	if e == nil {
-		return
-	}
-	e.configUpdateMu.Lock()
-	defer e.configUpdateMu.Unlock()
-	if cfg == nil {
-		e.cfg.Store(nil)
-		if e.browserRegion != nil {
-			e.browserRegion.UpdateConfig(config.ChatGPTWebConfig{})
-		}
-		e.configureImageAdmissions(config.ChatGPTWebImageConfig{}.Resolved())
-		if e.backgroundQueue != nil {
-			policy := config.ChatGPTWebConfig{}.ResolvedAutoRelogin()
-			e.backgroundQueue.setConfig(false, policy.Workers, policy.QueueSize)
-		}
-		if e.sentinelRuntime != nil {
-			e.sentinelRuntime.UpdateConfig(chatgptwebauth.SentinelRuntimeConfig{})
-		}
-		if e.sentinelCompute != nil {
-			_ = e.sentinelCompute.UpdateConfig("local", config.ChatGPTWebSentinelConfig{}.Remote, chatgptwebauth.SentinelRuntimeConfig{})
-		}
-		if e.accountInfo != nil {
-			e.accountInfo.updateConfig(nil)
-		}
-		return
-	}
-	snapshot, errClone := cloneChatGPTWebExecutorConfig(cfg)
-	if errClone != nil {
-		log.WithError(errClone).Error("chatgpt web executor: retain previous configuration after snapshot failure")
-		return
-	}
-	if errValidate := snapshot.Images.ChatGPTWeb.Validate(); errValidate != nil {
-		log.WithError(errValidate).Error("chatgpt web executor: retain previous configuration after image policy validation failure")
-		return
-	}
-	policy, errPolicy := sentinelcompat.Compile(snapshot.ChatGPTWeb.Sentinel.GoVMCompatibility)
-	if errPolicy != nil {
-		log.WithError(errPolicy).Error("chatgpt web executor: retain previous configuration after Sentinel policy validation failure")
-		return
-	}
-	if err := snapshot.ChatGPTWeb.Sentinel.Validate(); err != nil {
-		log.WithError(err).Error("chatgpt web executor: retain previous Sentinel configuration")
-		return
-	}
-	snapshot.ChatGPTWeb.Sentinel.GoVMPolicy = policy
-	if err := snapshot.ChatGPTWeb.BrowserRegion.Validate(); err != nil {
-		log.WithError(err).Error("chatgpt web executor: retain previous browser region configuration")
-		return
-	}
-	e.cfg.Store(snapshot)
-	if e.browserRegion != nil {
-		e.browserRegion.UpdateConfig(snapshot.ChatGPTWeb)
-	}
-	e.configureImageAdmissions(snapshot.Images.ChatGPTWeb.Resolved())
-	if e.backgroundQueue != nil {
-		policy := snapshot.ChatGPTWeb.ResolvedAutoRelogin()
-		e.backgroundQueue.setConfig(snapshot.ChatGPTWeb.AutoRelogin, policy.Workers, policy.QueueSize)
-		// Constructor initialization runs before account-info and service hooks are
-		// ready. Startup reconciliation is scheduled explicitly after bootstrap;
-		// subsequent hot updates can reconcile immediately.
-		if snapshot.ChatGPTWeb.AutoRelogin && e.accountInfo != nil {
-			e.scheduleBackgroundReloginReconcile(false)
-		}
-	}
-	if e.usageCache != nil {
-		usageCache := snapshot.ChatGPTWeb.UsageCache.Resolved()
-		retention := time.Duration(usageCache.OrphanRetentionMinutes) * time.Minute
-		if errPrepare := e.usageCache.Prepare(usageCache.Path, retention); errPrepare != nil {
-			log.WithError(errPrepare).Warn("chatgpt web executor: usage cache orphan cleanup failed")
-		}
-	}
-	if e.sentinelRuntime != nil {
-		e.sentinelRuntime.UpdateConfig(chatGPTWebSentinelRuntimeConfig(snapshot))
-	}
-	if e.sentinelCompute != nil {
-		if err := e.sentinelCompute.UpdateConfig(snapshot.ChatGPTWeb.Sentinel.Mode, snapshot.ChatGPTWeb.Sentinel.Remote, chatGPTWebSentinelRuntimeConfig(snapshot)); err != nil {
-			log.WithError(err).Error("chatgpt web executor: retain previous Sentinel compute configuration")
-		}
-	}
-	if e.accountInfo != nil {
-		e.accountInfo.updateConfig(snapshot)
-		e.accountInfo.restoreImportAccountInfoIntents()
-	}
 }
 
 func (e *ChatGPTWebExecutor) ImageResources() *helps.ImageResources {
@@ -590,36 +460,4 @@ func (e *ChatGPTWebExecutor) configSnapshot() *config.Config {
 		return nil
 	}
 	return e.cfg.Load()
-}
-
-func cloneChatGPTWebExecutorConfig(cfg *config.Config) (*config.Config, error) {
-	data, errMarshal := json.Marshal(cfg)
-	if errMarshal != nil {
-		return nil, fmt.Errorf("marshal configuration snapshot: %w", errMarshal)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	var snapshot config.Config
-	if errDecode := decoder.Decode(&snapshot); errDecode != nil {
-		return nil, fmt.Errorf("decode configuration snapshot: %w", errDecode)
-	}
-	restoreChatGPTWebRawPayloadBytes(snapshot.Payload.DefaultRaw, cfg.Payload.DefaultRaw)
-	restoreChatGPTWebRawPayloadBytes(snapshot.Payload.OverrideRaw, cfg.Payload.OverrideRaw)
-	return &snapshot, nil
-}
-
-func restoreChatGPTWebRawPayloadBytes(snapshot, source []config.PayloadRule) {
-	for ruleIndex := range source {
-		if ruleIndex >= len(snapshot) || snapshot[ruleIndex].Params == nil {
-			continue
-		}
-		for key, value := range source[ruleIndex].Params {
-			switch typed := value.(type) {
-			case json.RawMessage:
-				snapshot[ruleIndex].Params[key] = append(json.RawMessage(nil), typed...)
-			case []byte:
-				snapshot[ruleIndex].Params[key] = append([]byte(nil), typed...)
-			}
-		}
-	}
 }
