@@ -2,14 +2,10 @@ package management
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/googleultra"
@@ -36,72 +32,57 @@ func (h *Handler) RequestGoogleUltraToken(c *gin.Context) {
 	service := googleultra.NewGoogleUltraAuth(cfg, nil)
 	redirect := fmt.Sprintf("http://127.0.0.1:%d%s", port, googleultra.CallbackPath)
 	target := service.BuildAuthURL(state, nonce, redirect, pkce.CodeChallenge, googleultra.ShouldForceReconsent(cfg.AuthDir))
-	var forwarder *callbackForwarder
+	var forwarder *callbackLease
 	if isWebUIRequest(c) {
 		callback, err := managementCallbackURL(cfg, "/google-ultra/callback")
 		if err == nil {
-			forwarder, err = startCallbackForwarder(port, provider, callback)
+			forwarder, err = h.oauth.forwarders.acquire(port, provider, callback)
 		}
 		if err != nil {
 			c.JSON(503, gin.H{"error": "Google AI Ultra callback unavailable"})
 			return
 		}
 	}
-	if !h.launchLogin(c, state, provider, googleultra.SignInTimeout, func() { stopCallbackForwarderInstance(port, forwarder) }, func(ctx context.Context) {
-		path := filepath.Join(cfg.AuthDir, fmt.Sprintf(".oauth-google-ultra-%s.oauth", state))
-		ticker := time.NewTicker(250 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				h.oauth.SetError(state, "Google AI Ultra login expired")
-				return
-			case <-ticker.C:
-			}
-			if !h.oauth.IsPending(state, provider) {
-				return
-			}
-			data, err := os.ReadFile(path)
-			if errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			if err == nil {
-				_ = os.Remove(path)
-			}
-			var cb oauthCallbackFilePayload
-			if err != nil || json.Unmarshal(data, &cb) != nil || cb.State != state || cb.Error != "" || strings.TrimSpace(cb.Code) == "" {
-				h.oauth.SetError(state, "Invalid Google AI Ultra callback")
-				return
-			}
-			exchange, stop := context.WithTimeout(ctx, googleultra.TokenTimeout)
-			tokens, key, identity, err := service.ExchangeCode(exchange, cb.Code, pkce.CodeVerifier, redirect, nonce)
-			stop()
-			if !h.oauth.IsPending(state, provider) {
-				return
-			}
-			if err != nil {
-				if errors.Is(err, googleultra.ErrScopeMissing) || errors.Is(err, googleultra.ErrMissingRefreshToken) {
-					googleultra.MarkReconsentRequired(cfg.AuthDir)
-				}
-				h.oauth.SetError(state, "Google AI Ultra token exchange failed")
-				return
-			}
-			current := h.currentConfig()
-			if current == nil || current.AuthDir != cfg.AuthDir || current.GoogleUltra != cfg.GoogleUltra || ctx.Err() != nil {
-				h.oauth.SetError(state, "Google AI Ultra login configuration changed")
-				return
-			}
-			if h.oauth.beginSave(state, provider) != nil {
-				return
-			}
-			if _, errSave := h.saveChannelOAuthRecord(context.WithoutCancel(ctx), sdkAuth.BuildGoogleUltraLoginAuth(tokens, key, identity)); errSave != nil {
-				h.oauth.SetError(state, "Failed to save Google AI Ultra credential")
-				return
-			}
-			googleultra.ClearReconsentRequired(cfg.AuthDir)
-			h.oauth.Complete(state)
+	if !h.launchLogin(c, state, provider, googleultra.SignInTimeout, forwarder.close, func(ctx context.Context) {
+		cb, err := h.oauth.waitForCallback(ctx, cfg.AuthDir, provider, state)
+		if ctx.Err() != nil {
+			h.oauth.SetError(state, "Google AI Ultra login expired")
 			return
 		}
+		if errors.Is(err, errOAuthSessionNotPending) {
+			return
+		}
+		if err != nil || cb.State != state || cb.Error != "" || strings.TrimSpace(cb.Code) == "" {
+			h.oauth.SetError(state, "Invalid Google AI Ultra callback")
+			return
+		}
+		exchange, stop := context.WithTimeout(ctx, googleultra.TokenTimeout)
+		tokens, key, identity, err := service.ExchangeCode(exchange, cb.Code, pkce.CodeVerifier, redirect, nonce)
+		stop()
+		if !h.oauth.IsPending(state, provider) {
+			return
+		}
+		if err != nil {
+			if errors.Is(err, googleultra.ErrScopeMissing) || errors.Is(err, googleultra.ErrMissingRefreshToken) {
+				googleultra.MarkReconsentRequired(cfg.AuthDir)
+			}
+			h.oauth.SetError(state, "Google AI Ultra token exchange failed")
+			return
+		}
+		current := h.currentConfig()
+		if current == nil || current.AuthDir != cfg.AuthDir || current.GoogleUltra != cfg.GoogleUltra || ctx.Err() != nil {
+			h.oauth.SetError(state, "Google AI Ultra login configuration changed")
+			return
+		}
+		if h.oauth.beginSave(state, provider) != nil {
+			return
+		}
+		if _, errSave := h.saveChannelOAuthRecord(context.WithoutCancel(ctx), sdkAuth.BuildGoogleUltraLoginAuth(tokens, key, identity)); errSave != nil {
+			h.oauth.SetError(state, "Failed to save Google AI Ultra credential")
+			return
+		}
+		googleultra.ClearReconsentRequired(cfg.AuthDir)
+		h.oauth.Complete(state)
 	}) {
 		return
 	}

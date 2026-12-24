@@ -48,7 +48,7 @@ func (logins *xaiPendingLogins) remove(state string, pending *xaiPKCEPending) {
 
 type xaiPKCEPending struct {
 	flow     *xaiauth.PKCEFlow
-	callback chan oauthCallbackFilePayload
+	callback chan oauthCallback
 	consumed bool
 }
 
@@ -80,7 +80,7 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to start Grok PKCE login"})
 		return
 	}
-	pending := &xaiPKCEPending{flow: flow, callback: make(chan oauthCallbackFilePayload, 1)}
+	pending := &xaiPKCEPending{flow: flow, callback: make(chan oauthCallback, 1)}
 	if !h.oauth.xai.add(flow.State, pending) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many pending Grok logins"})
 		return
@@ -167,7 +167,7 @@ func (sessions *oauthSessionStore) submitXAI(state, code, errorMessage, rawRedir
 		}
 	}
 	pending.consumed = true
-	pending.callback <- oauthCallbackFilePayload{State: state, Code: code, Error: errorMessage}
+	pending.callback <- oauthCallback{State: state, Code: code, Error: errorMessage}
 	return nil
 }
 

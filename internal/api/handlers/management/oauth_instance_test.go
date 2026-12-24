@@ -39,8 +39,8 @@ func TestOAuthSessionsStayWithManagementInstance(t *testing.T) {
 		h     *Handler
 		value string
 	}{{a, "one"}, {b, "two"}} {
-		cb, ok := tc.h.oauth.waitCodexRecovery(t.Context(), state)
-		if !ok || cb["code"] != tc.value {
+		cb, ok := tc.h.oauth.waitCodeCallback(t.Context(), "", "codex", state)
+		if !ok || cb.Code != tc.value {
 			t.Fatal("callback routed across handlers")
 		}
 	}

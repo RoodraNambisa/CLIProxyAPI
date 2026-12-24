@@ -248,7 +248,7 @@ func TestWaitDevinOAuthCallbackExpiredContext(t *testing.T) {
 	defer h.oauth.Complete(state)
 	ctx, cancel := context.WithDeadline(context.Background(), time.Unix(1, 0))
 	defer cancel()
-	_, errWait := h.oauth.waitDevinCallback(ctx, filepath.Join(t.TempDir(), "missing.oauth"), state)
+	_, errWait := h.oauth.waitForCallback(ctx, t.TempDir(), "devin", state)
 	if errWait == nil || errWait.Error() != "Timeout waiting for OAuth callback" {
 		t.Fatalf("error = %v", errWait)
 	}
@@ -261,7 +261,7 @@ func TestDevinOAuthSlowSaveSurvivesSessionWatcher(t *testing.T) {
 		h := &Handler{settings: configurationStore{draft: &config.Config{AuthDir: dir}}, tokenStore: sdkAuth.NewFileTokenStore()}
 		h.oauth.Register(state, "devin")
 		defer h.oauth.Complete(state)
-		if _, err := h.oauth.submitCallback(dir, "devin", state, "fixture", ""); err != nil {
+		if err := h.oauth.submitCallback("devin", state, "fixture", ""); err != nil {
 			t.Fatal(err)
 		}
 		var exchange context.Context

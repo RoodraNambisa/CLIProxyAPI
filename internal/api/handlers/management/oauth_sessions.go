@@ -2,11 +2,8 @@ package management
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -40,7 +37,7 @@ type oauthSession struct {
 	cancel            context.CancelFunc
 	owner             context.Context
 	unwatch           func() bool
-	callback          chan oauthCallbackFilePayload
+	callback          chan oauthCallback
 	callbackSubmitted bool
 	recovery          *codexRecoveryResult
 }
@@ -63,11 +60,12 @@ func (s *oauthSession) stopLogin() {
 }
 
 type oauthSessionStore struct {
-	xai      xaiPendingLogins
-	closed   bool
-	mu       sync.RWMutex
-	ttl      time.Duration
-	sessions map[string]oauthSession
+	forwarders callbackForwarders
+	xai        xaiPendingLogins
+	closed     bool
+	mu         sync.RWMutex
+	ttl        time.Duration
+	sessions   map[string]oauthSession
 }
 
 func (s *oauthSessionStore) purgeExpiredLocked(now time.Time) {
@@ -128,8 +126,9 @@ func (s *oauthSessionStore) registerPending(state, provider string, cancel conte
 		CreatedAt: now,
 		ExpiresAt: now.Add(s.ttl),
 	}
-	if provider == "codex" && isCodexRecoveryState(state) {
-		session.callback = make(chan oauthCallbackFilePayload, 1)
+	switch provider {
+	case "codex", "anthropic", "devin", "antigravity", "google-ultra":
+		session.callback = make(chan oauthCallback, 1)
 	}
 	if owner != nil {
 		if owner.Err() != nil {
@@ -383,69 +382,6 @@ func NormalizeOAuthProvider(provider string) (string, error) {
 	}
 }
 
-type oauthCallbackFilePayload struct {
-	Code  string `json:"code"`
-	State string `json:"state"`
-	Error string `json:"error"`
-}
-
-func (s *oauthSessionStore) writeCallback(authDir, provider, state, code, errorMessage string) (string, error) {
-	if strings.TrimSpace(authDir) == "" {
-		return "", fmt.Errorf("auth dir is empty")
-	}
-	canonicalProvider, err := NormalizeOAuthProvider(provider)
-	if err != nil {
-		return "", err
-	}
-	if err := ValidateOAuthState(state); err != nil {
-		return "", err
-	}
-
-	state = strings.TrimSpace(state)
-	if isCodexRecoveryState(state) {
-		return "", s.submitCodexRecoveryCallback(state, canonicalProvider, code, errorMessage)
-	}
-	fileName := fmt.Sprintf(".oauth-%s-%s.oauth", canonicalProvider, state)
-	filePath := filepath.Join(authDir, fileName)
-	payload := oauthCallbackFilePayload{
-		Code:  strings.TrimSpace(code),
-		State: strings.TrimSpace(state),
-		Error: strings.TrimSpace(errorMessage),
-	}
-	data, err := json.Marshal(payload)
-	if err != nil {
-		return "", fmt.Errorf("marshal oauth callback payload: %w", err)
-	}
-	// The waiter consumes and removes the path as soon as it appears.
-	// Publish a closed, private file so it can never read a partial callback.
-	staged, err := os.CreateTemp(authDir, ".oauth-callback-*.tmp")
-	if err != nil {
-		return "", fmt.Errorf("create oauth callback file: %w", err)
-	}
-	name := staged.Name()
-	_, writeErr := staged.Write(data)
-	if err = errors.Join(writeErr, staged.Close()); err != nil {
-		_ = os.Remove(name)
-		return "", fmt.Errorf("write oauth callback file: %w", err)
-	}
-	if err = os.Rename(name, filePath); err != nil {
-		_ = os.Remove(name)
-		return "", fmt.Errorf("publish oauth callback file: %w", err)
-	}
-	return filePath, nil
-}
-
-func (s *oauthSessionStore) submitCallback(authDir, provider, state, code, errorMessage string) (string, error) {
-	canonicalProvider, err := NormalizeOAuthProvider(provider)
-	if err != nil {
-		return "", err
-	}
-	if !s.IsPending(state, canonicalProvider) {
-		return "", errOAuthSessionNotPending
-	}
-	return s.writeCallback(authDir, canonicalProvider, state, code, errorMessage)
-}
-
 func (s *oauthSessionStore) cancelPending(shutdown bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -471,5 +407,5 @@ func (h *Handler) SubmitOAuthCallback(provider, state, code, message string) (st
 	if cfg == nil {
 		return "", errOAuthSessionNotPending
 	}
-	return h.oauth.submitCallback(cfg.AuthDir, provider, state, code, message)
+	return "", h.oauth.submitCallback(provider, state, code, message)
 }

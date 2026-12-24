@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -30,17 +29,7 @@ const (
 	codexCallbackPort     = 1455
 )
 
-type callbackForwarder struct {
-	target   string
-	refs     int
-	provider string
-	server   *http.Server
-	done     chan struct{}
-}
-
 var (
-	callbackForwardersMu    sync.Mutex
-	callbackForwarders      = make(map[int]*callbackForwarder)
 	errAuthFileMustBeJSON   = errors.New("auth file must be .json")
 	errInvalidAuthFileData  = errors.New("invalid auth file")
 	errAuthFileNotFound     = errors.New("auth file not found")

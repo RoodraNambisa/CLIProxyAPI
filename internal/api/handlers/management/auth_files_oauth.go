@@ -2,6 +2,7 @@ package management
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -56,7 +57,7 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 	}
 
 	isWebUI := isWebUIRequest(c)
-	var forwarder *callbackForwarder
+	var forwarder *callbackLease
 	if isWebUI {
 		targetURL, errTarget := managementCallbackURL(cfg, "/anthropic/callback")
 		if errTarget != nil {
@@ -65,35 +66,35 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 			return
 		}
 		var errStart error
-		if forwarder, errStart = startCallbackForwarder(anthropicCallbackPort, "anthropic", targetURL); errStart != nil {
+		if forwarder, errStart = h.oauth.forwarders.acquire(anthropicCallbackPort, "anthropic", targetURL); errStart != nil {
 			log.WithError(errStart).Error("failed to start anthropic callback forwarder")
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start callback server"})
 			return
 		}
 	}
 
-	if !h.startOAuthCodeLogin(c, "anthropic", state, anthropicCallbackPort, forwarder, func(ctx context.Context) {
+	if !h.startOAuthCodeLogin(c, "anthropic", state, forwarder, func(ctx context.Context) {
 		defer anthropicAuth.CloseLoginConnections()
 		fmt.Println("Waiting for authentication callback...")
-		resultMap, ok := h.oauth.waitCodeCallback(ctx, cfg.AuthDir, "anthropic", state)
+		callback, ok := h.oauth.waitCodeCallback(ctx, cfg.AuthDir, "anthropic", state)
 		if !ok {
 			return
 		}
-		if errStr := resultMap["error"]; errStr != "" {
+		if errStr := callback.Error; errStr != "" {
 			oauthErr := claude.NewOAuthError(errStr, "", http.StatusBadRequest)
 			log.Error(claude.GetUserFriendlyMessage(oauthErr))
 			h.oauth.SetError(state, "Bad request")
 			return
 		}
-		if resultMap["state"] != state {
-			authErr := claude.NewAuthenticationError(claude.ErrInvalidState, fmt.Errorf("expected %s, got %s", state, resultMap["state"]))
+		if callback.State != state {
+			authErr := claude.NewAuthenticationError(claude.ErrInvalidState, errors.New("callback state mismatch"))
 			log.Error(claude.GetUserFriendlyMessage(authErr))
 			h.oauth.SetError(state, "State code error")
 			return
 		}
 
 		// Parse code (Claude may append state after '#')
-		rawCode := resultMap["code"]
+		rawCode := callback.Code
 		code := strings.Split(rawCode, "#")[0]
 
 		// Exchange code for tokens using internal auth service
@@ -187,7 +188,7 @@ func (h *Handler) startCodexOAuth(c *gin.Context, target *codexRecoveryTarget, p
 	}
 
 	isWebUI := isWebUIRequest(c)
-	var forwarder *callbackForwarder
+	var forwarder *callbackLease
 	if isWebUI {
 		targetURL, errTarget := managementCallbackURL(cfg, "/codex/callback")
 		if errTarget != nil {
@@ -196,20 +197,20 @@ func (h *Handler) startCodexOAuth(c *gin.Context, target *codexRecoveryTarget, p
 			return
 		}
 		var errStart error
-		if forwarder, errStart = startCallbackForwarder(codexCallbackPort, "codex", targetURL); errStart != nil {
+		if forwarder, errStart = h.oauth.forwarders.acquire(codexCallbackPort, "codex", targetURL); errStart != nil {
 			log.WithError(errStart).Error("failed to start codex callback forwarder")
 			writeOAuthFailure(c, http.StatusInternalServerError, "oauth_callback_unavailable", "failed to start callback server", true)
 			return
 		}
 	}
 
-	if !h.startOAuthCodeLogin(c, "codex", state, codexCallbackPort, forwarder, func(ctx context.Context) {
+	if !h.startOAuthCodeLogin(c, "codex", state, forwarder, func(ctx context.Context) {
 		defer openaiAuth.CloseIdleConnections()
-		m, ok := h.oauth.waitCodeCallback(ctx, loginDir, "codex", state)
+		callback, ok := h.oauth.waitCodeCallback(ctx, loginDir, "codex", state)
 		if !ok {
 			return
 		}
-		if m["error"] != "" || m["code"] == "" || m["state"] != state {
+		if callback.Error != "" || callback.Code == "" || callback.State != state {
 			h.oauth.SetError(state, "Invalid or denied authorization callback")
 			return
 		}
@@ -222,7 +223,7 @@ func (h *Handler) startCodexOAuth(c *gin.Context, target *codexRecoveryTarget, p
 				return
 			}
 		}
-		bundle, errExchange := exchange(ctx, m["code"], pkceCodes)
+		bundle, errExchange := exchange(ctx, callback.Code, pkceCodes)
 		if errExchange != nil || bundle == nil {
 			h.oauth.SetError(state, "Failed to exchange authorization code for tokens")
 			return
@@ -293,7 +294,7 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 	authURL := authSvc.BuildAuthURL(state, redirectURI)
 
 	isWebUI := isWebUIRequest(c)
-	var forwarder *callbackForwarder
+	var forwarder *callbackLease
 	if isWebUI {
 		targetURL, errTarget := managementCallbackURL(cfg, "/antigravity/callback")
 		if errTarget != nil {
@@ -302,30 +303,30 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 			return
 		}
 		var errStart error
-		if forwarder, errStart = startCallbackForwarder(antigravity.CallbackPort, "antigravity", targetURL); errStart != nil {
+		if forwarder, errStart = h.oauth.forwarders.acquire(antigravity.CallbackPort, "antigravity", targetURL); errStart != nil {
 			log.WithError(errStart).Error("failed to start antigravity callback forwarder")
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start callback server"})
 			return
 		}
 	}
 
-	if !h.startOAuthCodeLogin(c, "antigravity", state, antigravity.CallbackPort, forwarder, func(ctx context.Context) {
+	if !h.startOAuthCodeLogin(c, "antigravity", state, forwarder, func(ctx context.Context) {
 		defer authSvc.CloseIdleConnections()
 		payload, ok := h.oauth.waitCodeCallback(ctx, cfg.AuthDir, "antigravity", state)
 		if !ok {
 			return
 		}
-		if errStr := strings.TrimSpace(payload["error"]); errStr != "" {
+		if errStr := strings.TrimSpace(payload.Error); errStr != "" {
 			log.Errorf("Authentication failed: %s", errStr)
 			h.oauth.SetError(state, "Authentication failed")
 			return
 		}
-		if payloadState := strings.TrimSpace(payload["state"]); payloadState != "" && payloadState != state {
+		if payloadState := strings.TrimSpace(payload.State); payloadState != "" && payloadState != state {
 			log.Errorf("Authentication failed: state mismatch")
 			h.oauth.SetError(state, "Authentication failed: state mismatch")
 			return
 		}
-		authCode := strings.TrimSpace(payload["code"])
+		authCode := strings.TrimSpace(payload.Code)
 		if authCode == "" {
 			log.Error("Authentication failed: code not found")
 			h.oauth.SetError(state, "Authentication failed: code not found")

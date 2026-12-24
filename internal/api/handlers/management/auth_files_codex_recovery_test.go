@@ -305,7 +305,7 @@ func TestCodexRecoveryConcurrentCallbacks(t *testing.T) {
 	var accepted atomic.Int32
 	for i := 0; i < 12; i++ {
 		wg.Go(func() {
-			_, err := h.oauth.submitCallback(h.settings.draft.AuthDir, "codex", first, "first", "")
+			err := h.oauth.submitCallback("codex", first, "first", "")
 			if err == nil {
 				accepted.Add(1)
 			} else if !errors.Is(err, errOAuthSessionNotPending) {
@@ -562,28 +562,38 @@ func TestCodexRecoveryCancellationAndFailures(t *testing.T) {
 
 func TestCodexRecoverySharedForwarder(t *testing.T) {
 	const target = "http://127.0.0.1:55567/codex/callback"
-	first, err := startCallbackForwarder(0, "codex", target)
+	var owner, peer callbackForwarders
+	first, err := owner.acquire(0, "codex", target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stopCallbackForwarderInstance(0, first)
-	second, err := startCallbackForwarder(0, "codex", target)
+	defer first.close()
+	second, err := owner.acquire(0, "codex", target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first != second {
+	other, err := peer.acquire(0, "codex", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.close()
+	if other.callbackForwarder == first.callbackForwarder {
+		t.Fatal("shared listener across owners")
+	}
+	if first.callbackForwarder != second.callbackForwarder {
 		t.Fatal("sibling listener stolen")
 	}
-	if _, err := startCallbackForwarder(0, "codex", target+"/other"); err == nil {
+	if _, err := owner.acquire(0, "codex", target+"/other"); err == nil {
 		t.Fatal("redirect changed mid-login")
 	}
-	stopCallbackForwarderInstance(0, second)
+	second.close()
+	second.close()
 	select {
 	case <-first.done:
 		t.Fatal("listener stopped while still in use")
 	default:
 	}
-	stopCallbackForwarderInstance(0, first)
+	first.close()
 	select {
 	case <-first.done:
 	case <-time.After(time.Second):

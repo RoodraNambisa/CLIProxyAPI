@@ -75,7 +75,7 @@ func TestPendingLoginFollowsStoreLifetime(t *testing.T) {
 				var ok bool
 				switch provider {
 				case "anthropic", "codex", "antigravity", "google-ultra":
-					ok = h.startOAuthCodeLogin(c, provider, state, 0, nil, run)
+					ok = h.startOAuthCodeLogin(c, provider, state, nil, run)
 				default:
 					ok = h.startDeviceLogin(c, state, provider, run)
 				}

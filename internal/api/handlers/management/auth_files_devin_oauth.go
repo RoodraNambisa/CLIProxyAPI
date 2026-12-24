@@ -2,12 +2,8 @@ package management
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -82,13 +78,7 @@ func (h *Handler) completeDevinOAuth(saveCtx context.Context, authDir, state, co
 	ctx, cancel := context.WithTimeout(saveCtx, 5*time.Minute)
 	defer cancel()
 
-	waitFile := filepath.Join(authDir, fmt.Sprintf(".oauth-devin-%s.oauth", state))
-	defer func() {
-		if errRemove := os.Remove(waitFile); errRemove != nil && !errors.Is(errRemove, os.ErrNotExist) {
-			log.Warn("failed to remove Devin OAuth callback file")
-		}
-	}()
-	result, errWait := h.oauth.waitDevinCallback(ctx, waitFile, state)
+	result, errWait := h.oauth.waitForCallback(ctx, authDir, "devin", state)
 	if errWait != nil {
 		if h.oauth.IsPending(state, "devin") {
 			h.oauth.SetError(state, errWait.Error())
@@ -145,33 +135,4 @@ func (h *Handler) completeDevinOAuth(saveCtx context.Context, authDir, state, co
 	}
 	h.oauth.Complete(state)
 	log.Info("Devin authentication successful")
-}
-
-func (sessions *oauthSessionStore) waitDevinCallback(ctx context.Context, path, state string) (*oauthCallbackFilePayload, error) {
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if !sessions.IsPending(state, "devin") {
-			return nil, errOAuthSessionNotPending
-		}
-		if ctx.Err() != nil {
-			return nil, errors.New("Timeout waiting for OAuth callback")
-		}
-		data, errRead := os.ReadFile(path)
-		if errRead == nil {
-			var result oauthCallbackFilePayload
-			if errDecode := json.Unmarshal(data, &result); errDecode != nil {
-				return nil, errors.New("Invalid OAuth callback")
-			}
-			return &result, nil
-		}
-		if !errors.Is(errRead, os.ErrNotExist) {
-			return nil, errors.New("Failed to read OAuth callback")
-		}
-		select {
-		case <-ctx.Done():
-			return nil, errors.New("Timeout waiting for OAuth callback")
-		case <-ticker.C:
-		}
-	}
 }

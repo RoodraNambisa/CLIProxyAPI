@@ -1,7 +1,6 @@
 package management
 
 import (
-	"context"
 	"net/http"
 	"strings"
 	"time"
@@ -94,40 +93,4 @@ func (s *oauthSessionStore) publishCodexRecovery(state string, result codexRecov
 	}
 	session.ExpiresAt = time.Now().Add(s.ttl)
 	s.sessions[state] = session
-}
-
-// Both browser redirects and pasted callbacks use this same one-shot handoff.
-// Keep cancellation possible through the exchange, until BeginSave wins.
-func (s *oauthSessionStore) submitCodexRecoveryCallback(state, provider, code, message string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.purgeExpiredLocked(time.Now())
-	session, ok := s.sessions[state]
-	if !ok || provider != "codex" || session.Provider != provider || session.Status != "" ||
-		session.Phase != oauthSessionPhasePending || session.callback == nil || session.callbackSubmitted {
-		return errOAuthSessionNotPending
-	}
-	code = strings.TrimSpace(code)
-	if message != "" {
-		code, message = "", "authorization_denied"
-	} else if code == "" || len(code) > 8192 || strings.ContainsAny(code, "\r\n\x00") {
-		return errInvalidOAuthState
-	}
-	session.callbackSubmitted = true
-	s.sessions[state] = session
-	session.callback <- oauthCallbackFilePayload{State: state, Code: code, Error: message}
-	return nil
-}
-
-func (sessions *oauthSessionStore) waitCodexRecovery(ctx context.Context, state string) (map[string]string, bool) {
-	session, ok := sessions.Get(state)
-	if !ok || session.callback == nil {
-		return nil, false
-	}
-	select {
-	case <-ctx.Done():
-		return nil, false
-	case callback := <-session.callback:
-		return map[string]string{"state": callback.State, "code": callback.Code, "error": callback.Error}, ctx.Err() == nil
-	}
 }

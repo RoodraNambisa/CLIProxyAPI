@@ -49,17 +49,17 @@ func TestGoogleUltraLoginAndCancellation(t *testing.T) {
 		return res.State
 	}
 	state := start()
-	if _, err := h.oauth.submitCallback(cfg.AuthDir, "antigravity", state, "code", ""); err == nil {
+	if err := h.oauth.submitCallback("antigravity", state, "code", ""); err == nil {
 		t.Fatal("provider mismatch accepted")
 	}
 	if !h.oauth.Cancel(state) {
 		t.Fatal("session not canceled")
 	}
-	if _, err := h.oauth.submitCallback(cfg.AuthDir, "google-ultra", state, "code", ""); err == nil {
+	if err := h.oauth.submitCallback("google-ultra", state, "code", ""); err == nil {
 		t.Fatal("stale callback accepted")
 	}
 	state = start()
-	if _, err := h.oauth.submitCallback(cfg.AuthDir, "google-ultra", state, "", "access_denied"); err != nil {
+	if err := h.oauth.submitCallback("google-ultra", state, "", "access_denied"); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)

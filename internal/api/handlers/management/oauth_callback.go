@@ -111,7 +111,7 @@ func (h *Handler) PostOAuthCallback(c *gin.Context) {
 		return
 	}
 
-	if _, errWrite := h.oauth.submitCallback(cfg.AuthDir, canonicalProvider, state, code, errMsg); errWrite != nil {
+	if errWrite := h.oauth.submitCallback(canonicalProvider, state, code, errMsg); errWrite != nil {
 		if errors.Is(errWrite, errInvalidOAuthState) {
 			writeOAuthFailure(c, http.StatusBadRequest, "invalid_oauth_callback", "Invalid callback.", false)
 			return
@@ -120,7 +120,7 @@ func (h *Handler) PostOAuthCallback(c *gin.Context) {
 			writeOAuthFailure(c, http.StatusConflict, "oauth_not_pending", "oauth flow is not pending", false)
 			return
 		}
-		writeOAuthFailure(c, http.StatusInternalServerError, "oauth_callback_failed", "failed to persist oauth callback", true)
+		writeOAuthFailure(c, http.StatusInternalServerError, "oauth_callback_failed", "failed to deliver oauth callback", true)
 		return
 	}
 

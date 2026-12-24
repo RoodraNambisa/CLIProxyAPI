@@ -1,13 +1,13 @@
 package management
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -196,50 +196,30 @@ func assertCancelResponse(t *testing.T, router http.Handler, path string, wantSt
 	}
 }
 
-func TestOAuthCallbackPublishedAsCompletePrivateFile(t *testing.T) {
+// Legacy clients can still publish a complete callback in the auth directory.
+func TestLegacyOAuthCallbackConsumedAndRemoved(t *testing.T) {
 	store := newOAuthSessionStore(time.Minute)
 	dir := t.TempDir()
 	const state = "callback-publish-fixture"
-	path, err := store.writeCallback(dir, "codex", state, "first", "")
+	store.Register(state, "codex")
+	path := filepath.Join(dir, ".oauth-codex-"+state+".oauth")
+	data, err := json.Marshal(oauthCallback{Code: "example", State: state})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if path != filepath.Join(dir, ".oauth-codex-"+state+".oauth") {
-		t.Fatal("changed callback location")
-	}
-	old, err := os.Stat(path)
-	if err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.writeCallback(dir, "codex", state, "second", ""); err != nil {
-		t.Fatal(err)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	cb, ok := store.waitCodeCallback(ctx, dir, "codex", state)
+	if !ok || cb.Code != "example" || cb.State != state {
+		t.Fatal("legacy callback not consumed")
 	}
-	next, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("consumed callback file remains")
 	}
-	if os.SameFile(old, next) {
-		t.Fatal("callback file was truncated in place while visible to readers")
-	}
-	if runtime.GOOS != "windows" && next.Mode().Perm()&0o077 != 0 {
-		t.Fatal("callback is not private")
-	}
-	var body oauthCallbackFilePayload
-	raw, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(raw, &body) != nil || body.State != state || body.Code != "second" || body.Error != "" {
-		t.Fatal("callback payload was incomplete")
-	}
-	if err = os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.Mkdir(path, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = store.writeCallback(dir, "codex", state, "third", ""); err == nil {
-		t.Fatal("publish failure was ignored")
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
-		t.Fatal("failed callback left a staging file")
+	if err := store.submitCallback("codex", state, "second", ""); err == nil {
+		t.Fatal("second callback accepted after legacy file")
 	}
 }

@@ -18,7 +18,7 @@ import (
 
 func TestXAIPKCEManualCallbackBindingAndSingleConsumption(t *testing.T) {
 	state := "xai-pkce-fixture"
-	pending := &xaiPKCEPending{flow: &xaiauth.PKCEFlow{RedirectURI: "http://127.0.0.1:56121/callback"}, callback: make(chan oauthCallbackFilePayload, 1)}
+	pending := &xaiPKCEPending{flow: &xaiauth.PKCEFlow{RedirectURI: "http://127.0.0.1:56121/callback"}, callback: make(chan oauthCallback, 1)}
 	h := &Handler{}
 	h.oauth.xai.add(state, pending)
 	h.oauth.Register(state, "xai")
