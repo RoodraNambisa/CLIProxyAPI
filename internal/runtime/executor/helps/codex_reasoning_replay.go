@@ -9,9 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unsafe"
 
@@ -35,6 +33,7 @@ var codexClaudeCodeSessionSuffixPattern = regexp.MustCompile(`_session_([a-fA-F0
 
 // CodexReasoningReplayScope identifies one model/session replay boundary.
 type CodexReasoningReplayScope struct {
+	store            *codexReplayHistory
 	namespace        string
 	modelName        string
 	sessionKey       string
@@ -46,21 +45,7 @@ func (s CodexReasoningReplayScope) valid() bool {
 	return strings.TrimSpace(s.namespace) != "" && strings.TrimSpace(s.modelName) != "" && strings.TrimSpace(s.sessionKey) != ""
 }
 
-type codexReasoningReplayEntry struct {
-	items     [][]byte
-	turns     []codexReasoningReplayTurn
-	timestamp time.Time
-	size      int64
-}
-
-var codexReasoningReplayStore = struct {
-	sync.Mutex
-	entries    map[string]codexReasoningReplayEntry
-	totalBytes int64
-	lastPurge  time.Time
-}{entries: make(map[string]codexReasoningReplayEntry)}
-
-// ReasoningReplayNamespace isolates process-local replay state by downstream
+// ReasoningReplayNamespace isolates replay state by downstream
 // access identity and selected upstream credential without retaining secrets.
 func ReasoningReplayNamespace(ctx context.Context, provider, authID string, instanceIDs ...string) string {
 	provider = strings.ToLower(strings.TrimSpace(provider))
@@ -192,24 +177,32 @@ func codexMayContainReasoningType(body []byte) bool {
 // ApplyCodexReasoningReplay injects cached Claude-origin reasoning and matching
 // tool-call items into the translated Responses input.
 func ApplyCodexReasoningReplay(ctx context.Context, sourceFormat, replayNamespace, modelName string, requestPayload, body []byte, requestMetadata, optionsMetadata map[string]any, headers http.Header) ([]byte, CodexReasoningReplayScope) {
+	return standaloneClients.ApplyCodexReasoningReplay(ctx, sourceFormat, replayNamespace, modelName, requestPayload, body, requestMetadata, optionsMetadata, headers)
+}
+
+// ApplyCodexReasoningReplay pins both reads and the eventual response to
+// the same service-owned history, even when the executor is replaced.
+func (clients *ClientSessions) ApplyCodexReasoningReplay(ctx context.Context, sourceFormat, replayNamespace, modelName string, requestPayload, body []byte, requestMetadata, optionsMetadata map[string]any, headers http.Header) ([]byte, CodexReasoningReplayScope) {
 	scope := codexReasoningReplayScopeFromRequest(ctx, sourceFormat, replayNamespace, modelName, requestPayload, body, requestMetadata, optionsMetadata, headers)
 	if !scope.valid() {
 		return body, scope
 	}
+	scope.store = &clients.owner().replay
+	entry, found := scope.store.lookup(codexReasoningReplayKey(scope))
 	if input := gjson.GetBytes(body, "input"); input.IsArray() {
 		items := input.Array()
 		prefixes, fingerprint := codexReplayPrefixIndexes(items)
 		scope.requestPrefix, scope.hasRequestPrefix = fingerprint, true
-		if turns := getCodexReasoningReplayTurns(scope); len(turns) > 0 {
+		if len(entry.turns) > 0 {
+			turns := entry.cloneTurns()
 			updated, _ := insertCodexReasoningReplayTurns(body, items, prefixes, turns)
 			return updated, scope
 		}
 	}
-	items, ok := getCodexReasoningReplayItems(scope)
-	if !ok {
+	if !found {
 		return body, scope
 	}
-	items = filterCodexReasoningReplayItems(body, items)
+	items := filterCodexReasoningReplayItems(body, cloneCodexReplayItems(entry.items))
 	if len(items) == 0 {
 		return body, scope
 	}
@@ -768,119 +761,6 @@ func codexReplayMessageRole(item gjson.Result) (string, bool) {
 		return "", false
 	}
 	return role, true
-}
-
-func codexReasoningReplayKey(scope CodexReasoningReplayScope) string {
-	if !scope.valid() {
-		return ""
-	}
-	return scope.namespace + "\x00" + scope.modelName + "\x00" + scope.sessionKey
-}
-
-func setCodexReasoningReplayItems(scope CodexReasoningReplayScope, items [][]byte) bool {
-	key := codexReasoningReplayKey(scope)
-	if key == "" {
-		return false
-	}
-	size := codexReplayItemsSize(items)
-	if size == 0 || size > CodexReasoningReplayCacheMaxEntryBytes {
-		deleteCodexReasoningReplay(scope)
-		return false
-	}
-	cloned := cloneCodexReplayItems(items)
-	now := time.Now()
-	codexReasoningReplayStore.Lock()
-	publishCodexReasoningReplayEntryLocked(key, codexReasoningReplayEntry{items: cloned, size: size}, now)
-	codexReasoningReplayStore.Unlock()
-	return true
-}
-
-func publishCodexReasoningReplayEntryLocked(key string, entry codexReasoningReplayEntry, now time.Time) {
-	if codexReasoningReplayStore.lastPurge.IsZero() || now.Sub(codexReasoningReplayStore.lastPurge) >= codexReasoningReplayPurgeInterval {
-		purgeExpiredCodexReasoningReplayLocked(now)
-		codexReasoningReplayStore.lastPurge = now
-	}
-	if previous, ok := codexReasoningReplayStore.entries[key]; ok {
-		codexReasoningReplayStore.totalBytes -= previous.size
-	}
-	entry.timestamp = now
-	codexReasoningReplayStore.entries[key] = entry
-	codexReasoningReplayStore.totalBytes += entry.size
-	overEntries := len(codexReasoningReplayStore.entries) - CodexReasoningReplayCacheMaxEntries
-	overBytes := codexReasoningReplayStore.totalBytes - CodexReasoningReplayCacheMaxTotalBytes
-	if overEntries > 0 || overBytes > 0 {
-		evictOldestCodexReasoningReplayLocked(overEntries, overBytes)
-	}
-}
-
-func getCodexReasoningReplayItems(scope CodexReasoningReplayScope) ([][]byte, bool) {
-	key := codexReasoningReplayKey(scope)
-	if key == "" {
-		return nil, false
-	}
-	now := time.Now()
-	codexReasoningReplayStore.Lock()
-	entry, ok := codexReasoningReplayStore.entries[key]
-	if ok && now.Sub(entry.timestamp) > CodexReasoningReplayCacheTTL {
-		delete(codexReasoningReplayStore.entries, key)
-		codexReasoningReplayStore.totalBytes -= entry.size
-		ok = false
-	} else if ok {
-		entry.timestamp = now
-		codexReasoningReplayStore.entries[key] = entry
-	}
-	codexReasoningReplayStore.Unlock()
-	if !ok {
-		return nil, false
-	}
-	return cloneCodexReplayItems(entry.items), true
-}
-
-func deleteCodexReasoningReplay(scope CodexReasoningReplayScope) {
-	codexReasoningReplayStore.Lock()
-	key := codexReasoningReplayKey(scope)
-	if entry, ok := codexReasoningReplayStore.entries[key]; ok {
-		codexReasoningReplayStore.totalBytes -= entry.size
-		delete(codexReasoningReplayStore.entries, key)
-	}
-	codexReasoningReplayStore.Unlock()
-}
-
-func purgeExpiredCodexReasoningReplayLocked(now time.Time) {
-	for key, entry := range codexReasoningReplayStore.entries {
-		if now.Sub(entry.timestamp) > CodexReasoningReplayCacheTTL {
-			delete(codexReasoningReplayStore.entries, key)
-			codexReasoningReplayStore.totalBytes -= entry.size
-		}
-	}
-}
-
-func evictOldestCodexReasoningReplayLocked(count int, bytesToFree int64) {
-	type candidate struct {
-		key       string
-		timestamp time.Time
-	}
-	candidates := make([]candidate, 0, len(codexReasoningReplayStore.entries))
-	for key, entry := range codexReasoningReplayStore.entries {
-		candidates = append(candidates, candidate{key: key, timestamp: entry.timestamp})
-	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].timestamp.Before(candidates[j].timestamp) })
-	if count < 0 {
-		count = 0
-	}
-	if bytesToFree < 0 {
-		bytesToFree = 0
-	}
-	if count > len(candidates) {
-		count = len(candidates)
-	}
-	var freed int64
-	for index := 0; index < len(candidates) && (index < count || freed < bytesToFree); index++ {
-		entry := codexReasoningReplayStore.entries[candidates[index].key]
-		freed += entry.size
-		codexReasoningReplayStore.totalBytes -= entry.size
-		delete(codexReasoningReplayStore.entries, candidates[index].key)
-	}
 }
 
 func codexReplayItemsSize(items [][]byte) int64 {

@@ -135,7 +135,7 @@ func (e *CodexExecutor) prepareCodexHTTPPayload(
 			authID = auth.ID
 		}
 		namespace := helps.ReasoningReplayNamespace(ctx, e.Identifier(), authID, auth.RuntimeInstanceID())
-		body, scope = helps.ApplyCodexReasoningReplay(ctx, from.String(), namespace, route.baseModel, original, body, req.Metadata, opts.Metadata, opts.Headers)
+		body, scope = e.clients.ApplyCodexReasoningReplay(ctx, from.String(), namespace, route.baseModel, original, body, req.Metadata, opts.Metadata, opts.Headers)
 	}
 	return codexHTTPPayload{
 		original: original, body: body, instructions: instructions, multiAgent: multiAgent,

@@ -15,6 +15,7 @@ import (
 // be shared by successive executor configurations. A zero value is ready.
 type ClientSessions struct {
 	transient    clientHistory
+	replay       codexReplayHistory
 	prompts      sessionValueCache
 	instructions sessionValueCache
 	results      sessionValueCache
@@ -34,6 +35,7 @@ func (s *ClientSessions) Close() {
 		return
 	}
 	s.history().close()
+	s.replay.close()
 	s.prompts.close()
 	s.instructions.close()
 	s.results.close()

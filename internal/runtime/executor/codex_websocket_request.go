@@ -206,7 +206,7 @@ func (x *codexWSExchange) prepareBody(ctx context.Context, req cliproxyexecutor.
 	q.declaresTools = helps.CodexMultiAgentDeclaresTools(body)
 	body, q.tools = helps.OptimizeCodexMultiAgentV2Request(body, prepared.MultiAgentV2, helps.APIKeyModelIsCompat(req))
 	namespace := helps.ReasoningReplayNamespace(ctx, e.Identifier(), auth.ID, auth.RuntimeInstanceID())
-	body, q.replay = helps.ApplyCodexReasoningReplay(ctx, from.String(), namespace, baseModel, original, body, req.Metadata, opts.Metadata, opts.Headers)
+	body, q.replay = e.clients.ApplyCodexReasoningReplay(ctx, from.String(), namespace, baseModel, original, body, req.Metadata, opts.Metadata, opts.Headers)
 	return original, body, nil
 }
 

@@ -55,14 +55,18 @@ func appendCodexReasoningReplayTurn(scope CodexReasoningReplayScope, turn codexR
 	}
 	hasher.Sum(turn.id[:0])
 	now := time.Now()
-	codexReasoningReplayStore.Lock()
-	defer codexReasoningReplayStore.Unlock()
+	history := scope.history()
+	history.Lock()
+	defer history.Unlock()
+	if history.closed {
+		return false
+	}
 	for _, ctx := range contexts {
 		if ctx != nil && ctx.Err() != nil {
 			return false
 		}
 	}
-	previous := codexReasoningReplayStore.entries[key]
+	previous := history.entries[key]
 	var turns []codexReasoningReplayTurn
 	var size int64
 	if now.Sub(previous.timestamp) <= CodexReasoningReplayCacheTTL {
@@ -84,30 +88,11 @@ func appendCodexReasoningReplayTurn(scope CodexReasoningReplayScope, turn codexR
 		// Copy the suffix so evicted turns do not remain in the backing array.
 		turns = append([]codexReasoningReplayTurn(nil), turns[start:]...)
 	}
-	publishCodexReasoningReplayEntryLocked(key, codexReasoningReplayEntry{items: turn.items, turns: turns, size: size}, now)
+	history.publishLocked(key, codexReasoningReplayEntry{items: turn.items, turns: turns, size: size}, now)
 	return true
 }
 
-func getCodexReasoningReplayTurns(scope CodexReasoningReplayScope) []codexReasoningReplayTurn {
-	key := codexReasoningReplayKey(scope)
-	if key == "" {
-		return nil
-	}
-	now := time.Now()
-	codexReasoningReplayStore.Lock()
-	entry, ok := codexReasoningReplayStore.entries[key]
-	if ok && now.Sub(entry.timestamp) > CodexReasoningReplayCacheTTL {
-		delete(codexReasoningReplayStore.entries, key)
-		codexReasoningReplayStore.totalBytes -= entry.size
-		ok = false
-	} else if ok && len(entry.turns) > 0 {
-		entry.timestamp = now
-		codexReasoningReplayStore.entries[key] = entry
-	}
-	codexReasoningReplayStore.Unlock()
-	if !ok {
-		return nil
-	}
+func (entry codexReasoningReplayEntry) cloneTurns() []codexReasoningReplayTurn {
 	turns := make([]codexReasoningReplayTurn, len(entry.turns))
 	for index, turn := range entry.turns {
 		turns[index] = cloneCodexReasoningReplayTurn(turn)
