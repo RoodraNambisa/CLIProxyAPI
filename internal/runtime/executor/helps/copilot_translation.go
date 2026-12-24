@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot/jsondoc"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsondoc"
 	codexclaude "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/codex/claude"
 	codexgemini "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/codex/gemini"
 	codexchat "github.com/router-for-me/CLIProxyAPI/v6/internal/translator/codex/openai/chat-completions"

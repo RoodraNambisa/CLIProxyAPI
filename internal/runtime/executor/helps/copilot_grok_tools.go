@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot/jsondoc"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsondoc"
 	applypatch "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps/copilot_fusion/applypatch"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/translator/common"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
@@ -218,7 +218,7 @@ func grokSchemaConstraints(doc *jsondoc.Doc, path string, node gjson.Result) {
 		switch key.String() {
 		case "properties", "patternProperties", "$defs", "definitions", "dependentSchemas":
 			value.ForEach(func(name, schema gjson.Result) bool {
-				grokSchemaConstraints(doc, child+".:"+jsondoc.Escape(name.String()), schema)
+				grokSchemaConstraints(doc, child+".:"+gjson.Escape(name.String()), schema)
 				return true
 			})
 		case "items", "prefixItems", "allOf", "anyOf", "oneOf", "additionalProperties", "contains", "not", "if", "then", "else":

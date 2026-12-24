@@ -73,6 +73,7 @@
 - Go 代码用 `gofmt` 整理，标准库和外部导入分组。代码注释用英文，修改含其他语言注释的代码时同步整理相关注释。用户可见的文案跟随当前界面语言。各级 `AGENTS.md` 使用中文并保留固定文件名。其他通用 Markdown 使用英文，中文指南使用 `_CN.md` 文件名。
 - 入口返回带操作上下文的错误。区分不同步骤的错误变量，处理延迟关闭的错误。HTTP 处理器返回对应状态码。使用结构化日志，不把密钥、原始请求、签名地址或凭证字段写入日志。服务运行中避免 `log.Fatal` 和未处理的 panic。
 - `internal/thinking` 先解析模型后缀和请求字段，再转换为统一表示并校验，最后由各提供商应用。后缀的优先级高于请求体。执行器及其单元测试在 `internal/runtime/executor`，支持代码在 `internal/runtime/executor/helps`。
+- Copilot、Codex 视频和 Devin 共享[请求 JSON 编辑器](../internal/jsondoc/doc.go)。每次尝试单独持有文档，原请求和 `Bytes()` 返回的切片按只读处理。拼接嵌套路径时对动态字段名逐段转义，保留重试输入。
 - 修改 `internal/translator` 时先用最小合成样例说明协议差异，再验证受影响方向的请求、响应和流式事件。避免将提供商特有规则带入公共协议层。
 - 使用 `cmd/server` 启动服务前检查加载路径。测试使用隔离配置、凭证目录及数据目录。调试时可运行 `go run ./cmd/server`。服务的存储、热重载和独立管理界面分别由 `internal/store`、`internal/watcher` 和 `internal/tui` 负责。
 

@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot/jsondoc"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsondoc"
 	x "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	tr "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 	"github.com/tidwall/gjson"

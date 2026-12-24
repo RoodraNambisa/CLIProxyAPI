@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/copilot/jsondoc"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsondoc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
@@ -251,5 +251,26 @@ func TestNormalizeCopilotRequestPlainTextContent(t *testing.T) {
 				t.Fatalf("expected original content array, got %s", got.Raw)
 			}
 		})
+	}
+}
+
+func TestCopilotSchemaUsesLiteralPropertyNames(t *testing.T) {
+	const raw = `{"parameters":{"properties":{"content":{"type":"string"},"c*":{"minLength":1},"a?b":{"minLength":1},"x.y":{"minLength":1},"0":{"minLength":1},"a\\b":{"minLength":1},":key":{"minLength":1},"#":{"minLength":1},"@id":{"minLength":1},"a|b":{"minLength":1}}}}`
+	doc := jsondoc.NewDocString(raw)
+	grokSchemaConstraints(doc, "parameters", doc.Get("parameters"))
+	var count int
+	doc.Get("parameters.properties").ForEach(func(key, node gjson.Result) bool {
+		count++
+		if key.String() == "content" {
+			if node.Raw != `{"type":"string"}` {
+				t.Errorf("unrelated property changed: %s", node.Raw)
+			}
+		} else if node.Get("minLength").Exists() || node.Get("description").String() != "{minLength: 1}" {
+			t.Errorf("property %q = %s", key.String(), node.Raw)
+		}
+		return true
+	})
+	if count != 10 {
+		t.Fatalf("received %d properties", count)
 	}
 }
