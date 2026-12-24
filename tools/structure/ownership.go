@@ -20,7 +20,13 @@ type ownershipRule struct {
 	components  []string
 }
 
+var loginAndBatchState = []string{
+	"loginWorker", "oauthSession", "oauthSessionStore", "callbackForwarders", "callbackForwarder", "callbackLease",
+	"credentialTaskOperation", "credentialTaskLease", "chatGPTWebLoginTaskManager", "chatGPTWebMutationTaskManager", "codexAgentIdentityTaskManager",
+}
+
 var ownershipRules = map[string]ownershipRule{
+	"sdk/auth": {"Manager", []string{"loginTarget", "callbackWait"}},
 	"sdk/cliproxy": {"Service", []string{
 		"modelSyncQueue", "maintenanceQueue", "modelOperationLocks", "usageWriterLoop", "usageRestoreState", "serviceLifetime",
 	}},
@@ -32,22 +38,29 @@ var ownershipRules = map[string]ownershipRule{
 		"modelLookup", "modelResolver", "previewInputs", "previewScope", "providerPolicy", "outcomePolicy",
 	}},
 	"internal/usage": {"RequestStatistics", []string{"detailLookup", "retainedWindow", "usageTimeline", "usageQueries", "historyState"}},
-	"internal/api/handlers/management": {"Handler", []string{
+	"internal/api/handlers/management": {"Handler", slices.Concat(loginAndBatchState, []string{
 		"configurationStore", "configTransaction", "configPublication", "SettingsEndpoints", "ProviderKeysEndpoints",
 		"managementAccess", "managementTasks", "managementLifetime", "providerListSnapshot", "planRefreshController",
 		"credentialHookStore", "credentialOperation", "credentialEdit", "credentialView", "credentialDiagnostics", "credentialBinding", "accountDisclosure",
 		"webCredentialWork", "webMutationBatch", "identityConversion", "loginOwner", "captureEndpoints", "LogEndpoints", "logResources", "logReaderSlots", "queuedCredential",
 		"usageManagement", "usageHistoryOperation", "usageReport", "UsageReports", "usageDirectory", "usageQueryCaches",
-	}},
+	})},
 }
 
 // These types carry mutable state for one service or one request. Check
 // package variables only. Local values, types and factory signatures are fine.
 var scopedRuntimeTypes = map[string][]string{
-	"sdk/cliproxy/auth":                {"executorDirectory", "responseSummaries", "authScheduler", "credentialDirectory", "authTransports", "resultPipeline", "lifecycleHooks", "hookList"},
-	"sdk/api/handlers/openai":          {"websocketToolPairRegistry", "websocketToolPairState"},
-	"internal/runtime/executor":        {"SessionRuntime", "codexWebsocketSessionStore", "xaiWebsocketIDStateStore", "codexTurnStateOriginTracker"},
-	"internal/api/handlers/management": {"usageQueryCaches", "credentialBinding", "managementTasks", "logResources", "logReaderSlots", "serverIdentity", "managementAccess", "credentialResources"},
+	"internal/auth/callback":          {"Server", "listenerRun", "Source"},
+	"sdk/auth":                        {"Manager", "loginTarget", "callbackWait"},
+	"internal/sentinelservice":        {"Service"},
+	"internal/managementasset":        {"Updater", "updateTarget", "FileServer"},
+	"internal/runtime/executor/helps": {"codexReplayHistory"},
+	"sdk/cliproxy/auth":               {"executorDirectory", "responseSummaries", "authScheduler", "credentialDirectory", "authTransports", "resultPipeline", "lifecycleHooks", "hookList"},
+	"sdk/api/handlers/openai":         {"websocketToolPairRegistry", "websocketToolPairState"},
+	"internal/runtime/executor":       {"SessionRuntime", "codexWebsocketSessionStore", "xaiWebsocketIDStateStore", "codexTurnStateOriginTracker"},
+	"internal/api/handlers/management": slices.Concat(loginAndBatchState, []string{
+		"usageQueryCaches", "credentialBinding", "managementTasks", "logResources", "logReaderSlots", "serverIdentity", "managementAccess", "credentialResources",
+	}),
 }
 
 // Keep this scan source-based like the existing structure checks. It inspects
@@ -56,9 +69,11 @@ var scopedRuntimeTypes = map[string][]string{
 func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) int) {
 	dir := path.Dir(file)
 	rule, checkOwner := ownershipRules[dir]
+	provider := dir == "internal/auth" || strings.HasPrefix(dir, "internal/auth/")
+	independent := provider || dir == "sdk/auth" || dir == "internal/sentinelservice" || dir == "internal/managementasset"
 	core := dir == "internal/credentialedit" || dir == "internal/usage" || dir == "internal/registry" || dir == "sdk/cliproxy/auth" || dir == "sdk/cliproxy/usage"
 	scoped := scopedRuntimeTypes[dir]
-	if !checkOwner && !core && len(scoped) == 0 && dir != "internal/pathlock" {
+	if !checkOwner && !core && !independent && len(scoped) == 0 && dir != "internal/pathlock" {
 		return
 	}
 	add := func(reason string, pos token.Pos) {
@@ -72,6 +87,9 @@ func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) 
 		}
 		if dir == "internal/pathlock" && strings.HasPrefix(id, modulePrefix) {
 			add("file coordination must remain independent of application packages", imp.Pos())
+		}
+		if independent && forbiddenServiceImport(dir, id, provider) {
+			add("service-independent package imports "+id, imp.Pos())
 		}
 		if core && transportImport(id) {
 			add("core imports "+id, imp.Pos())
@@ -94,7 +112,7 @@ func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) 
 		}
 	}
 	for _, decl := range f.Decls {
-		checkScopedVariables(scoped, decl, add)
+		checkScopedVariables(dir, scoped, decl, add)
 		if registryName != "" && !defaultRegistryConstructor(decl) {
 			ast.Inspect(decl, func(n ast.Node) bool {
 				sel, ok := n.(*ast.SelectorExpr)
@@ -110,6 +128,16 @@ func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) 
 			rule.checkDeclaration(decl, add)
 		}
 	}
+}
+
+// Adapters compose these packages. Provider and callback code cannot own
+// the API, command, or service that invokes them. SDK contracts remain available.
+func forbiddenServiceImport(dir, id string, provider bool) bool {
+	if dir == "internal/auth/callback" && strings.HasPrefix(id, modulePrefix) {
+		return true
+	}
+	return transportImport(id) || moduleImport(id, "internal/cmd") || id == modulePrefix+"sdk/cliproxy" ||
+		id == "github.com/gin-gonic/gin" || (provider && moduleImport(id, "sdk/auth"))
 }
 
 func moduleImport(id, prefix string) bool {
@@ -176,9 +204,9 @@ func dependsOn(node ast.Expr, name string) bool {
 	return found
 }
 
-// Catch explicit types, composite literals, new(T) and the conventional
-// newT() constructor. A function literal's locals belong to its invocation.
-func checkScopedVariables(names []string, decl ast.Decl, add func(string, token.Pos)) {
+// Catch explicit types and constructor calls. A factory reference or
+// function literal's locals do not create an instance at package scope.
+func checkScopedVariables(dir string, names []string, decl ast.Decl, add func(string, token.Pos)) {
 	vars, ok := decl.(*ast.GenDecl)
 	if !ok || vars.Tok != token.VAR || len(names) == 0 {
 		return
@@ -196,12 +224,16 @@ func checkScopedVariables(names []string, decl ast.Decl, add func(string, token.
 				switch v := n.(type) {
 				case *ast.FuncLit, *ast.FuncType, *ast.SelectorExpr:
 					return false
+				case *ast.CallExpr:
+					fn, ok := ast.Unparen(v.Fun).(*ast.Ident)
+					if ok && scopedConstructor(dir, names, fn.Name) {
+						add(fn.Name+" needs an explicit runtime owner", fn.Pos())
+						return false
+					}
 				case *ast.Ident:
-					for _, typ := range names {
-						if v.Name == typ || v.Name == "new"+strings.ToUpper(typ[:1])+typ[1:] {
-							add(typ+" needs an explicit runtime owner", v.Pos())
-							return false
-						}
+					if slices.Contains(names, v.Name) {
+						add(v.Name+" needs an explicit runtime owner", v.Pos())
+						return false
 					}
 				}
 				return true
@@ -212,4 +244,17 @@ func checkScopedVariables(names []string, decl ast.Decl, add func(string, token.
 			check(value)
 		}
 	}
+}
+
+func scopedConstructor(dir string, types []string, name string) bool {
+	if name == "New" {
+		return dir == "internal/auth/callback" || dir == "internal/sentinelservice"
+	}
+	for _, typ := range types {
+		suffix := strings.ToUpper(typ[:1]) + typ[1:]
+		if name == "new"+suffix || name == "New"+suffix {
+			return true
+		}
+	}
+	return false
 }
