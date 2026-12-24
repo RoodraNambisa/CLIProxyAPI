@@ -19,7 +19,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
-	"golang.org/x/sync/singleflight"
 )
 
 type chatGPTWebAuthService interface {
@@ -27,25 +26,6 @@ type chatGPTWebAuthService interface {
 	LoginAcquisitionTimeout(chatgptwebauth.LoginInput) time.Duration
 	Refresh(context.Context, chatgptwebauth.Credential, string) (*chatgptwebauth.Credential, error)
 	RefreshSession(context.Context, chatgptwebauth.Credential, string) (*chatgptwebauth.Credential, error)
-}
-
-type chatGPTWebLoginGate struct {
-	signal chan struct{}
-	refs   int
-}
-
-// ChatGPTWebLoginCoordinator serializes account login transactions across
-// executor replacements owned by one service.
-type ChatGPTWebLoginCoordinator struct {
-	capacity *chatGPTWebReloginExecutionGate
-	direct   chan struct{}
-	mu       sync.Mutex
-	gates    map[string]*chatGPTWebLoginGate
-}
-
-// NewChatGPTWebLoginCoordinator creates an account login coordinator.
-func NewChatGPTWebLoginCoordinator() *ChatGPTWebLoginCoordinator {
-	return &ChatGPTWebLoginCoordinator{gates: make(map[string]*chatGPTWebLoginGate)}
 }
 
 const (
@@ -92,13 +72,9 @@ type ChatGPTWebExecutor struct {
 	reloginBackoff            func(int) time.Duration
 	reloginSlotAcquired       func()
 	reloginSlots              chan struct{}
-	refreshGroup              singleflight.Group
-	refreshWG                 sync.WaitGroup
+	work                      chatGPTWebWork
 	reloginMu                 sync.Mutex
 	reloginFlights            map[string]*chatGPTWebReloginFlight
-	reloginWG                 sync.WaitGroup
-	loginCoordinator          *ChatGPTWebLoginCoordinator
-	loginWG                   sync.WaitGroup
 	sentinelRuntime           helps.ChatGPTWebSentinelRuntime
 	sentinelCompute           *chatgptwebauth.SentinelComputePool
 	browserRegion             *chatgptwebauth.BrowserRegionResolver
@@ -107,14 +83,7 @@ type ChatGPTWebExecutor struct {
 	usageCache                *helps.ChatGPTWebUsageCache
 	accountInfo               *chatGPTWebAccountInfoRuntime
 	sentinelSDKFetcherFactory func(*chatgptwebauth.Client, *chatgptwebauth.Credential) chatgptwebauth.SentinelSDKFetcher
-	backgroundMu              sync.Mutex
 	backgroundQueue           *chatGPTWebReloginQueue
-	reloginReconcilePending   bool
-	reloginReconcileRequested bool
-	reloginReconcileFull      bool
-	lifecycleCtx              context.Context
-	lifecycleCancel           context.CancelFunc
-	closed                    bool
 }
 
 // NewChatGPTWebExecutor creates a lifecycle-aware ChatGPT Web executor.
@@ -161,19 +130,17 @@ func NewChatGPTWebExecutorWithLoginCoordinator(cfg *config.Config, manager *clip
 		reloginBackoff:     chatGPTWebBackgroundReloginBackoff,
 		reloginSlots:       slots,
 		reloginFlights:     make(map[string]*chatGPTWebReloginFlight),
-		loginCoordinator:   coordinator,
+		work:               chatGPTWebWork{ctx: lifecycleCtx, cancel: lifecycleCancel, coordinator: coordinator},
 		sentinelRuntime:    helps.NewChatGPTWebSentinelRuntime(chatGPTWebSentinelRuntimeConfig(cfg)),
 		sentinelCompute:    chatgptwebauth.NewSentinelComputePool(),
 		personaOutcomes:    make(map[string]chatgptwebauth.PersonaOutcomeSnapshot),
 		usageCache:         helps.NewChatGPTWebUsageCache(),
-		lifecycleCtx:       lifecycleCtx,
-		lifecycleCancel:    lifecycleCancel,
 	}
 	reloginPolicy := config.ChatGPTWebConfig{}.ResolvedAutoRelogin()
 	if cfg != nil {
 		reloginPolicy = cfg.ChatGPTWeb.ResolvedAutoRelogin()
 	}
-	executor.backgroundQueue = newChatGPTWebReloginQueue(executor, lifecycleCtx, reloginPolicy.Workers, reloginPolicy.QueueSize)
+	executor.backgroundQueue = newChatGPTWebReloginQueue(lifecycleCtx, executor, coordinator.capacityGate(), reloginPolicy.Workers, reloginPolicy.QueueSize)
 	executor.UpdateConfig(cfg)
 	executor.accountInfo = newChatGPTWebAccountInfoRuntime(executor, executor.configSnapshot())
 	executor.accountInfo.start()

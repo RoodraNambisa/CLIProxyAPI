@@ -16,7 +16,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxyregion"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	"golang.org/x/net/http/httpproxy"
-	"golang.org/x/sync/singleflight"
 )
 
 func (e *ChatGPTWebExecutor) refreshCredential(ctx context.Context, auth *cliproxyauth.Auth, waitForCompletion bool) (*cliproxyauth.Auth, error, bool) {
@@ -41,10 +40,8 @@ func (e *ChatGPTWebExecutor) refreshCredential(ctx context.Context, auth *clipro
 		return nil, fmt.Errorf("initialize chatgpt web browser identity: %w", errIdentity), false
 	}
 	key := chatGPTWebRefreshKey(auth)
-	if !e.beginRefreshWait() {
-		return nil, context.Canceled, false
-	}
-	resultChannel := e.refreshGroup.DoChan(key, func() (any, error) {
+	wait := waitForCompletion || credential.RefreshStrategy == chatgptwebauth.RefreshStrategyCodexSource
+	result, errWait := e.work.refresh(ctx, key, wait, func() chatGPTWebRefreshResult {
 		var acquisitionCtx context.Context
 		var cancel context.CancelFunc
 		if credential.RefreshStrategy == chatgptwebauth.RefreshStrategyCodexSource {
@@ -56,47 +53,14 @@ func (e *ChatGPTWebExecutor) refreshCredential(ctx context.Context, auth *clipro
 		acquisitionCtx = chatgptwebauth.WithTLSOptions(acquisitionCtx, e.chatGPTWebTLSOptions(ctx))
 		acquisitionCtx, release, active := auth.BeginRuntimeExecution(acquisitionCtx)
 		if !active {
-			return chatGPTWebRefreshResult{err: context.Canceled}, nil
+			return chatGPTWebRefreshResult{err: context.Canceled}
 		}
 		defer release()
 		result, errRefresh, terminal := e.refreshByStrategy(acquisitionCtx, auth, credential)
-		return chatGPTWebRefreshResult{credential: result, err: errRefresh, terminal: terminal}, nil
+		return chatGPTWebRefreshResult{credential: result, err: errRefresh, terminal: terminal}
 	})
-	trackedResult := make(chan singleflight.Result, 1)
-	go func() {
-		defer e.refreshWG.Done()
-		if result, ok := <-resultChannel; ok {
-			trackedResult <- result
-		}
-		close(trackedResult)
-	}()
-	var flightResult singleflight.Result
-	if waitForCompletion || credential.RefreshStrategy == chatgptwebauth.RefreshStrategyCodexSource {
-		result, ok := <-trackedResult
-		if !ok {
-			return nil, errors.New("chatgpt web refresh ended without a result"), false
-		}
-		flightResult = result
-	} else {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err(), false
-		case result, ok := <-trackedResult:
-			if !ok {
-				return nil, errors.New("chatgpt web refresh ended without a result"), false
-			}
-			flightResult = result
-		}
-	}
-	if errLifecycle := e.lifecycleContext().Err(); errLifecycle != nil {
-		return nil, errLifecycle, false
-	}
-	if flightResult.Err != nil {
-		return nil, flightResult.Err, false
-	}
-	result, ok := flightResult.Val.(chatGPTWebRefreshResult)
-	if !ok {
-		return nil, errors.New("chatgpt web refresh returned an invalid result"), false
+	if errWait != nil {
+		return nil, errWait, false
 	}
 	result.credential = result.credential.Clone()
 	if result.err == nil && result.credential != nil {
@@ -145,16 +109,6 @@ func (e *ChatGPTWebExecutor) refreshCredential(ctx context.Context, auth *clipro
 	result.credential.LifecycleUpdatedAt = e.currentTime().UTC().Format(time.RFC3339)
 	result.credential.RecordLifecycleFailure(result.err)
 	return applyChatGPTWebCredential(auth, result.credential), result.err, true
-}
-
-func (e *ChatGPTWebExecutor) beginRefreshWait() bool {
-	e.backgroundMu.Lock()
-	defer e.backgroundMu.Unlock()
-	if e.closed {
-		return false
-	}
-	e.refreshWG.Add(1)
-	return true
 }
 
 type chatGPTWebRefreshResult struct {
@@ -462,15 +416,7 @@ func (e *ChatGPTWebExecutor) lifecycleContext() context.Context {
 	if e == nil {
 		return context.Background()
 	}
-	e.backgroundMu.Lock()
-	defer e.backgroundMu.Unlock()
-	if e.lifecycleCtx == nil {
-		e.lifecycleCtx, e.lifecycleCancel = context.WithCancel(context.Background())
-		if e.closed {
-			e.lifecycleCancel()
-		}
-	}
-	return e.lifecycleCtx
+	return e.work.lifetime()
 }
 
 func (e *ChatGPTWebExecutor) acquisitionContext() (context.Context, context.CancelFunc) {

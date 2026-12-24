@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
@@ -318,73 +317,7 @@ func (e *ChatGPTWebExecutor) BeginLoginOperation(ctx context.Context, email stri
 		return nil, nil, errors.New("chatgpt web login email is empty")
 	}
 
-	e.backgroundMu.Lock()
-	if e.closed {
-		e.backgroundMu.Unlock()
-		return nil, nil, context.Canceled
-	}
-	if e.lifecycleCtx == nil {
-		e.lifecycleCtx, e.lifecycleCancel = context.WithCancel(context.Background())
-	}
-	lifecycleCtx := e.lifecycleCtx
-	if e.loginCoordinator == nil {
-		e.loginCoordinator = NewChatGPTWebLoginCoordinator()
-	}
-	coordinator := e.loginCoordinator
-	e.loginWG.Add(1)
-	e.backgroundMu.Unlock()
-
-	gate := coordinator.retain(key)
-
-	operationCtx, cancelOperation := context.WithCancel(ctx)
-	stopLifecycleCancel := context.AfterFunc(lifecycleCtx, cancelOperation)
-	select {
-	case gate.signal <- struct{}{}:
-	case <-operationCtx.Done():
-		stopLifecycleCancel()
-		cancelOperation()
-		coordinator.release(key, gate, false)
-		e.loginWG.Done()
-		return nil, nil, operationCtx.Err()
-	}
-
-	var once sync.Once
-	release := func() {
-		once.Do(func() {
-			stopLifecycleCancel()
-			cancelOperation()
-			coordinator.release(key, gate, true)
-			e.loginWG.Done()
-		})
-	}
-	return operationCtx, release, nil
-}
-
-func (coordinator *ChatGPTWebLoginCoordinator) retain(key string) *chatGPTWebLoginGate {
-	coordinator.mu.Lock()
-	defer coordinator.mu.Unlock()
-	if coordinator.gates == nil {
-		coordinator.gates = make(map[string]*chatGPTWebLoginGate)
-	}
-	gate := coordinator.gates[key]
-	if gate == nil {
-		gate = &chatGPTWebLoginGate{signal: make(chan struct{}, 1)}
-		coordinator.gates[key] = gate
-	}
-	gate.refs++
-	return gate
-}
-
-func (coordinator *ChatGPTWebLoginCoordinator) release(key string, gate *chatGPTWebLoginGate, acquired bool) {
-	if acquired {
-		<-gate.signal
-	}
-	coordinator.mu.Lock()
-	gate.refs--
-	if gate.refs == 0 && coordinator.gates[key] == gate {
-		delete(coordinator.gates, key)
-	}
-	coordinator.mu.Unlock()
+	return e.work.beginLogin(ctx, key)
 }
 
 // AutoReloginEnabled reports the provider-wide re-login setting.

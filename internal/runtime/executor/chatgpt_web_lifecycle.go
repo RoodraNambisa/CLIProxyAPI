@@ -23,10 +23,7 @@ func (e *ChatGPTWebExecutor) shutdown() {
 	// Wait for the current reconfiguration, then seal reload and worker
 	// admission together. Never wait for a worker while holding either lock.
 	e.configUpdateMu.Lock()
-	e.backgroundMu.Lock()
-	e.closed = true
-	cancel := e.lifecycleCancel
-	e.backgroundMu.Unlock()
+	cancel := e.work.seal()
 	e.configUpdateMu.Unlock()
 	if cancel != nil {
 		cancel()
@@ -38,12 +35,12 @@ func (e *ChatGPTWebExecutor) shutdown() {
 	if e.accountInfo != nil {
 		e.accountInfo.close()
 	}
-	e.refreshWG.Wait()
+	e.work.refreshes.Wait()
 	if e.backgroundQueue != nil {
 		e.backgroundQueue.close()
 	}
-	e.reloginWG.Wait()
-	e.loginWG.Wait()
+	e.work.relogins.Wait()
+	e.work.logins.Wait()
 	if e.sentinelRuntime != nil {
 		e.sentinelRuntime.Close()
 	}
@@ -63,7 +60,7 @@ func (e *ChatGPTWebExecutor) UpdateConfig(cfg *config.Config) {
 	}
 	e.configUpdateMu.Lock()
 	defer e.configUpdateMu.Unlock()
-	if e.closed {
+	if e.work.stopped() {
 		return
 	}
 	if cfg == nil {

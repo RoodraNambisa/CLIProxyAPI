@@ -2997,9 +2997,10 @@ func TestChatGPTWebExecutorBackgroundReloginRechecksGenerationAfterAccountGate(t
 		done <- reloginResult{auth: updated, current: current, err: errRelogin}
 	}()
 	waitForChatGPTWebCondition(t, time.Second, func() bool {
-		executor.loginCoordinator.mu.Lock()
-		defer executor.loginCoordinator.mu.Unlock()
-		gate := executor.loginCoordinator.gates[strings.ToLower(email)]
+		coordinator := executor.work.loginCoordinator()
+		coordinator.mu.Lock()
+		defer coordinator.mu.Unlock()
+		gate := coordinator.gates[strings.ToLower(email)]
 		return gate != nil && gate.refs == 2
 	})
 	select {

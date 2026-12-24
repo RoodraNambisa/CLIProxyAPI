@@ -26,7 +26,8 @@ var loginAndBatchState = []string{
 }
 
 var ownershipRules = map[string]ownershipRule{
-	"sdk/auth": {"Manager", []string{"loginTarget", "callbackWait"}},
+	"internal/runtime/executor": {"ChatGPTWebExecutor", []string{"chatGPTWebWork", "ChatGPTWebLoginCoordinator", "chatGPTWebReloginQueue", "chatGPTWebReloginTarget"}},
+	"sdk/auth":                  {"Manager", []string{"loginTarget", "callbackWait"}},
 	"sdk/cliproxy": {"Service", []string{
 		"modelSyncQueue", "maintenanceQueue", "modelOperationLocks", "usageWriterLoop", "usageRestoreState", "serviceLifetime",
 	}},
@@ -58,7 +59,7 @@ var scopedRuntimeTypes = map[string][]string{
 	"internal/runtime/executor/helps": {"codexReplayHistory"},
 	"sdk/cliproxy/auth":               {"executorDirectory", "responseSummaries", "authScheduler", "credentialDirectory", "authTransports", "resultPipeline", "lifecycleHooks", "hookList"},
 	"sdk/api/handlers/openai":         {"websocketToolPairRegistry", "websocketToolPairState"},
-	"internal/runtime/executor":       {"SessionRuntime", "codexWebsocketSessionStore", "xaiWebsocketIDStateStore", "codexTurnStateOriginTracker"},
+	"internal/runtime/executor":       {"chatGPTWebWork", "ChatGPTWebLoginCoordinator", "chatGPTWebReloginQueue", "SessionRuntime", "codexWebsocketSessionStore", "xaiWebsocketIDStateStore", "codexTurnStateOriginTracker"},
 	"internal/api/handlers/management": slices.Concat(loginAndBatchState, []string{
 		"usageQueryCaches", "credentialBinding", "managementTasks", "logResources", "logReaderSlots", "serverIdentity", "managementAccess", "credentialResources",
 	}),

@@ -15,16 +15,22 @@ import (
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
+// These queue checks deliberately have no provider or credential manager.
+type delayedQueueTarget struct{ t *testing.T }
+
+func (delayedQueueTarget) currentTime() time.Time { return time.Now() }
+func (delayedQueueTarget) backgroundReloginTaskPending(*chatGPTWebReloginQueueTask) bool {
+	return false
+}
+func (host delayedQueueTarget) executeBackgroundReloginTask(context.Context, *chatGPTWebReloginQueueTask) bool {
+	host.t.Error("a delayed task ran early")
+	return false
+}
+func (delayedQueueTarget) scheduleBackgroundReloginBackpressureReconcile() {}
+
 func TestChatGPTWebReloginQueueTenThousandDelayedTasksUseConstantGoroutines(t *testing.T) {
 	baseline := runtime.NumGoroutine()
-	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
-	executor := &ChatGPTWebExecutor{
-		now:             time.Now,
-		lifecycleCtx:    lifecycleCtx,
-		lifecycleCancel: lifecycleCancel,
-	}
-	queue := newChatGPTWebReloginQueue(executor, lifecycleCtx, chatGPTWebBackgroundReloginConcurrency)
-	executor.backgroundQueue = queue
+	queue := newChatGPTWebReloginQueue(t.Context(), delayedQueueTarget{t}, NewChatGPTWebLoginCoordinator().capacityGate(), chatGPTWebBackgroundReloginConcurrency, 0)
 	queue.setEnabled(true)
 	t.Cleanup(queue.close)
 
@@ -185,14 +191,7 @@ func TestChatGPTWebReloginQueuePromotesManualRelogin(t *testing.T) {
 }
 
 func TestChatGPTWebReloginQueueRemovalUsesAuthIndex(t *testing.T) {
-	lifecycleCtx, lifecycleCancel := context.WithCancel(context.Background())
-	executor := &ChatGPTWebExecutor{
-		now:             time.Now,
-		lifecycleCtx:    lifecycleCtx,
-		lifecycleCancel: lifecycleCancel,
-	}
-	queue := newChatGPTWebReloginQueue(executor, lifecycleCtx, 1)
-	executor.backgroundQueue = queue
+	queue := newChatGPTWebReloginQueue(t.Context(), delayedQueueTarget{t}, NewChatGPTWebLoginCoordinator().capacityGate(), 1, 0)
 	queue.setEnabled(true)
 	t.Cleanup(queue.close)
 
@@ -356,7 +355,7 @@ func TestChatGPTWebReloginQueueBackpressureRefillsOnlyAtLowWater(t *testing.T) {
 	first := &chatGPTWebReloginQueueTask{authID: "first", generationKey: "first"}
 	second := &chatGPTWebReloginQueueTask{authID: "second", generationKey: "second"}
 	queue := &chatGPTWebReloginQueue{
-		executor:   &ChatGPTWebExecutor{},
+		target:     delayedQueueTarget{t},
 		wake:       make(chan struct{}, 1),
 		enabled:    true,
 		queueLimit: 4,

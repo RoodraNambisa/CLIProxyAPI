@@ -148,9 +148,18 @@ func (h *chatGPTWebReloginTaskHeap) Pop() any {
 	return task
 }
 
+// The queue owns capacity, scheduling and cancellation. Credential lookups
+// and the actual operation remain with the executor for this generation.
+type chatGPTWebReloginTarget interface {
+	currentTime() time.Time
+	backgroundReloginTaskPending(*chatGPTWebReloginQueueTask) bool
+	executeBackgroundReloginTask(context.Context, *chatGPTWebReloginQueueTask) bool
+	scheduleBackgroundReloginBackpressureReconcile()
+}
+
 type chatGPTWebReloginQueue struct {
 	capacity *chatGPTWebReloginExecutionGate
-	executor *ChatGPTWebExecutor
+	target   chatGPTWebReloginTarget
 	ctx      context.Context
 	cancel   context.CancelFunc
 	wake     chan struct{}
@@ -185,21 +194,20 @@ type chatGPTWebReloginQueue struct {
 	wg                        sync.WaitGroup
 }
 
-func newChatGPTWebReloginQueue(executor *ChatGPTWebExecutor, parent context.Context, workers int, queueLimits ...int) *chatGPTWebReloginQueue {
+func newChatGPTWebReloginQueue(parent context.Context, target chatGPTWebReloginTarget, capacity *chatGPTWebReloginExecutionGate, workers, queueLimit int) *chatGPTWebReloginQueue {
 	if parent == nil {
 		parent = context.Background()
 	}
 	if workers <= 0 {
 		workers = config.DefaultChatGPTWebAutoReloginWorkers
 	}
-	queueLimit := config.DefaultChatGPTWebAutoReloginQueueSize
-	if len(queueLimits) > 0 && queueLimits[0] > 0 {
-		queueLimit = queueLimits[0]
+	if queueLimit < 1 {
+		queueLimit = config.DefaultChatGPTWebAutoReloginQueueSize
 	}
 	ctx, cancel := context.WithCancel(parent)
 	queue := &chatGPTWebReloginQueue{
-		capacity:    executor.loginCoordinator.capacityGate(),
-		executor:    executor,
+		capacity:    capacity,
+		target:      target,
 		ctx:         ctx,
 		cancel:      cancel,
 		wake:        make(chan struct{}, 1),
@@ -281,7 +289,7 @@ func (q *chatGPTWebReloginQueue) setConfig(enabled bool, workers, queueLimit int
 	q.mu.Unlock()
 	q.notify()
 	if enabled && queueLimit > previousQueueLimit && q.reconcileNeeded.Swap(false) {
-		q.executor.scheduleBackgroundReloginBackpressureReconcile()
+		q.target.scheduleBackgroundReloginBackpressureReconcile()
 	}
 }
 
@@ -294,7 +302,7 @@ func (q *chatGPTWebReloginQueue) enqueueAuth(auth *cliproxyauth.Auth) chatGPTWeb
 		instanceID:    strings.TrimSpace(auth.RuntimeInstanceID()),
 		generationKey: chatGPTWebReloginGenerationKey(auth),
 		attempt:       1,
-		dueAt:         q.executor.currentTime(),
+		dueAt:         q.target.currentTime(),
 		heapIndex:     -1,
 	}
 	if task.authID == "" || task.generationKey == "" {
@@ -355,10 +363,10 @@ func (q *chatGPTWebReloginQueue) promote(auth *cliproxyauth.Auth) *chatGPTWebRel
 }
 
 func (q *chatGPTWebReloginQueue) restore(task *chatGPTWebReloginQueueTask) {
-	if q == nil || task == nil || !q.executor.backgroundReloginTaskPending(task) {
+	if q == nil || task == nil || !q.target.backgroundReloginTaskPending(task) {
 		return
 	}
-	task.dueAt = q.executor.currentTime()
+	task.dueAt = q.target.currentTime()
 	task.heapIndex = -1
 	q.mu.Lock()
 	if q.closed || !q.enabled || q.tasks[task.generationKey] != nil || q.active[task.generationKey] != nil {
@@ -427,7 +435,7 @@ func (q *chatGPTWebReloginQueue) snapshot() chatgptwebauth.BackgroundReloginRunt
 	if q == nil {
 		return chatgptwebauth.BackgroundReloginRuntimeSnapshot{}
 	}
-	now := q.executor.currentTime()
+	now := q.target.currentTime()
 	snapshot := chatgptwebauth.BackgroundReloginRuntimeSnapshot{
 		Promoted:                  q.promoted.Load(),
 		Deduplicated:              q.deduplicated.Load(),
@@ -487,7 +495,7 @@ func (q *chatGPTWebReloginQueue) schedule() {
 			continue
 		}
 		task := q.delayed[0]
-		delay := task.dueAt.Sub(q.executor.currentTime())
+		delay := task.dueAt.Sub(q.target.currentTime())
 		q.mu.Unlock()
 		if delay > 0 {
 			if timer == nil {
@@ -507,7 +515,7 @@ func (q *chatGPTWebReloginQueue) schedule() {
 		}
 
 		q.mu.Lock()
-		if q.closed || !q.enabled || len(q.delayed) == 0 || q.delayed[0] != task || task.dueAt.After(q.executor.currentTime()) {
+		if q.closed || !q.enabled || len(q.delayed) == 0 || q.delayed[0] != task || task.dueAt.After(q.target.currentTime()) {
 			q.mu.Unlock()
 			continue
 		}
@@ -607,7 +615,7 @@ func (q *chatGPTWebReloginQueue) worker() {
 				cancel()
 				continue
 			}
-			retry := q.executor.executeBackgroundReloginTask(ctx, task)
+			retry := q.target.executeBackgroundReloginTask(ctx, task)
 			releaseCapacity()
 			cancel()
 			q.finish(task, retry)
@@ -730,7 +738,7 @@ func (q *chatGPTWebReloginQueue) reconcileBackpressureAfterCapacityRelease() {
 	hasCapacity := !q.closed && q.enabled && tracked <= lowWater
 	q.mu.Unlock()
 	if hasCapacity && q.reconcileNeeded.Swap(false) {
-		q.executor.scheduleBackgroundReloginBackpressureReconcile()
+		q.target.scheduleBackgroundReloginBackpressureReconcile()
 	}
 }
 

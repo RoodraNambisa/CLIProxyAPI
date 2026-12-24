@@ -31,49 +31,7 @@ func (e *ChatGPTWebExecutor) scheduleBackgroundReloginReconcile(backpressuredOnl
 	if e == nil || e.manager == nil || !e.AutoReloginEnabled() || e.backgroundQueue == nil {
 		return
 	}
-	e.backgroundMu.Lock()
-	if e.closed {
-		e.backgroundMu.Unlock()
-		return
-	}
-	e.reloginReconcileRequested = true
-	if !backpressuredOnly {
-		e.reloginReconcileFull = true
-	}
-	if e.reloginReconcilePending {
-		e.backgroundMu.Unlock()
-		return
-	}
-	e.reloginReconcilePending = true
-	e.reloginWG.Add(1)
-	e.backgroundMu.Unlock()
-	go func() {
-		defer e.reloginWG.Done()
-		for {
-			e.backgroundMu.Lock()
-			if e.closed {
-				e.reloginReconcilePending = false
-				e.reloginReconcileRequested = false
-				e.reloginReconcileFull = false
-				e.backgroundMu.Unlock()
-				return
-			}
-			full := e.reloginReconcileFull
-			e.reloginReconcileRequested = false
-			e.reloginReconcileFull = false
-			e.backgroundMu.Unlock()
-
-			e.reconcileBackgroundRelogins(!full)
-
-			e.backgroundMu.Lock()
-			if !e.reloginReconcileRequested {
-				e.reloginReconcilePending = false
-				e.backgroundMu.Unlock()
-				return
-			}
-			e.backgroundMu.Unlock()
-		}
-	}()
+	e.work.scheduleReconcile(backpressuredOnly, e.reconcileBackgroundRelogins)
 }
 
 func (e *ChatGPTWebExecutor) reconcileBackgroundRelogins(backpressuredOnly bool) {
@@ -222,11 +180,12 @@ func (e *ChatGPTWebExecutor) joinReloginFlight(ctx context.Context, expected *cl
 			e.reloginMu.Unlock()
 			return flight, nil
 		}
-		if !e.beginReloginWorker() {
+		life := e.work.admit(&e.work.relogins)
+		if life == nil {
 			e.reloginMu.Unlock()
 			return nil, context.Canceled
 		}
-		flightCtx, cancel := context.WithCancel(e.lifecycleContext())
+		flightCtx, cancel := context.WithCancel(life)
 		flightCtx = chatgptwebauth.WithTLSOptions(flightCtx, e.chatGPTWebTLSOptions(ctx))
 		flight := &chatGPTWebReloginFlight{
 			key:         key,
@@ -244,21 +203,11 @@ func (e *ChatGPTWebExecutor) joinReloginFlight(ctx context.Context, expected *cl
 		e.reloginFlights[key] = flight
 		e.reloginMu.Unlock()
 		go func() {
-			defer e.reloginWG.Done()
+			defer e.work.relogins.Done()
 			e.runReloginFlight(flightCtx, expected, flight)
 		}()
 		return flight, nil
 	}
-}
-
-func (e *ChatGPTWebExecutor) beginReloginWorker() bool {
-	e.backgroundMu.Lock()
-	defer e.backgroundMu.Unlock()
-	if e.closed {
-		return false
-	}
-	e.reloginWG.Add(1)
-	return true
 }
 
 func (e *ChatGPTWebExecutor) runReloginFlight(ctx context.Context, expected *cliproxyauth.Auth, flight *chatGPTWebReloginFlight) {

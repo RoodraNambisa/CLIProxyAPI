@@ -39,6 +39,8 @@ func TestModuleBoundaries(t *testing.T) {
 		{"task handler", "internal/api/handlers/management", "type webCredentialWork struct{open func() *Handler}", 1},
 		{"report handler", "internal/api/handlers/management", "type usageReport struct{*Handler}", 1},
 		{"capture handler", "internal/api/handlers/management", "type captureEndpoints struct{h *Handler}", 1},
+		{"web queue retains executor", "internal/runtime/executor", "type chatGPTWebReloginQueue struct{executor *ChatGPTWebExecutor}", 1},
+		{"web queue capability", "internal/runtime/executor", "type chatGPTWebReloginQueue struct{target chatGPTWebReloginTarget}", 0},
 		{"shared session aliases", "internal/cache", "var aliases = NewCodexIdentityAliases()", 1},
 		{"shared session type", "internal/runtime/executor", "var sessions map[string]*codexWebsocketSessionStore", 1},
 		{"shared runtime literal", "internal/runtime/executor", "var runtime = &SessionRuntime{}", 1},
