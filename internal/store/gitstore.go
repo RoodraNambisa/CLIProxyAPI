@@ -19,7 +19,6 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v6/plumbing/transport"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -37,6 +36,7 @@ const (
 // GitTokenStore persists token records and auth metadata using git as the backing storage.
 type GitTokenStore struct {
 	mu              sync.Mutex
+	bindingInit     sync.Mutex
 	bindingMu       sync.RWMutex
 	dirLock         sync.RWMutex
 	baseDir         string
@@ -235,16 +235,13 @@ func (s *GitTokenStore) RefreshPersistenceStoreMetrics() cliproxyauth.RefreshPer
 	return snapshot
 }
 
-// BindAuthDirectory binds an unconfigured mirror once. Concurrent login and
-// service startup must not redirect an already initialized repository.
-func (s *GitTokenStore) BindAuthDirectory(dir string) error {
-	s.bindingMu.Lock()
-	defer s.bindingMu.Unlock()
-	if current := s.baseDirSnapshot(); current != "" {
-		return authfileguard.CheckMirror(current, dir)
-	}
-	s.setBaseDirLocked(dir)
-	return nil
+// WithDirectoryBinding serializes the initial read and bind across users
+// of this mirror. The callback uses the outer store's own SetBaseDir, which
+// may also configure a wrapper. Never take bindingMu across that setter.
+func (s *GitTokenStore) WithDirectoryBinding(bind func() error) error {
+	s.bindingInit.Lock()
+	defer s.bindingInit.Unlock()
+	return bind()
 }
 
 // SetBaseDir updates the default directory used for auth JSON persistence when no explicit path is provided.

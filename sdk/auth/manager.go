@@ -133,7 +133,7 @@ func (t loginTarget) save(wait, caller context.Context, root string, hasConfig b
 			store = scoped
 		}
 	} else {
-		_, atomicBinding := store.(interface{ BindAuthDirectory(string) error })
+		_, atomicBinding := store.(interface{ WithDirectoryBinding(func() error) error })
 		if _, legacy := store.(interface{ SetBaseDir(string) }); legacy && !atomicBinding {
 			select {
 			case t.legacyWriter <- struct{}{}:

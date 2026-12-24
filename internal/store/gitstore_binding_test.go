@@ -3,6 +3,8 @@ package store
 import (
 	"sync"
 	"testing"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 )
 
 func TestGitStoreConcurrentLoginBinding(t *testing.T) {
@@ -11,7 +13,7 @@ func TestGitStoreConcurrentLoginBinding(t *testing.T) {
 	var group sync.WaitGroup
 	var result [2]error
 	for i := range roots {
-		group.Go(func() { result[i] = store.BindAuthDirectory(roots[i]) })
+		group.Go(func() { result[i] = authfileguard.BindMirror(store, roots[i]) })
 	}
 	group.Wait()
 	for i, dir := range roots {
@@ -19,10 +21,10 @@ func TestGitStoreConcurrentLoginBinding(t *testing.T) {
 			t.Fatal("concurrent login changed a bound mirror")
 		}
 	}
-	if err := store.BindAuthDirectory(""); err != nil || store.AuthDir() == "" {
+	if err := authfileguard.BindMirror(store, ""); err != nil || store.AuthDir() == "" {
 		t.Fatal("empty request lost an existing binding")
 	}
-	if err := store.BindAuthDirectory(store.AuthDir()); err != nil {
+	if err := authfileguard.BindMirror(store, store.AuthDir()); err != nil {
 		t.Fatal(err)
 	}
 }
