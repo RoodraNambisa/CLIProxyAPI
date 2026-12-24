@@ -18,7 +18,12 @@ import (
 // NewSentinelOnlyHandler avoids token stores, journals and business task managers.
 func NewSentinelOnlyHandler(cfg *config.Config, path string) (*Handler, error) {
 	secret := strings.TrimSpace(os.Getenv("MANAGEMENT_PASSWORD"))
-	h := &Handler{settings: configurationStore{draft: cfg, path: path}, access: managementAccess{failed: map[string]*attemptInfo{}, envSecret: secret, allowRemoteOverride: secret != ""}, sentinelOnly: true}
+	h := &Handler{
+		settings:     configurationStore{draft: cfg, path: path},
+		access:       managementAccess{failed: map[string]*attemptInfo{}, envSecret: secret, allowRemoteOverride: secret != ""},
+		tasks:        managementTasks{disabled: true},
+		sentinelOnly: true,
+	}
 	if err := h.publishConfigSnapshot(cfg); err != nil {
 		return nil, err
 	}

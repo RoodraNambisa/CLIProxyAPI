@@ -2,6 +2,7 @@ package sentinelservice
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -127,6 +128,27 @@ func TestSharedSolverRemoteSessionAndDrain(t *testing.T) {
 	if !s.Snapshot().Runtime.Draining {
 		t.Fatal("drain did not start")
 	}
+	if s.Snapshot().Running {
+		t.Error("draining service is still advertising readiness")
+	}
+	if err := s.Start("other"); err == nil {
+		t.Error("restart accepted during drain")
+	}
+	if err := s.UpdateConfig(cfg); err == nil {
+		t.Error("reload accepted during drain")
+	}
+	waiting, stopWaiting := context.WithCancel(t.Context())
+	stopWaiting()
+	follower := make(chan error, 1)
+	go func() { follower <- s.Stop(waiting) }()
+	select {
+	case err := <-follower:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("second wait: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Error("second wait ignored its context")
+	}
 	response, err := server.Client().Get(server.URL + "/v1/models")
 	if err != nil {
 		t.Fatal(err)
@@ -164,5 +186,33 @@ func TestSharedSolverRejectsInvalidBodyBeforeProxy(t *testing.T) {
 	}
 	if strings.Contains(out.Body.String(), "challenge") {
 		t.Fatal("private body echoed")
+	}
+}
+
+func TestListenerSettingsRetainOnlyEffectiveDrainBudget(t *testing.T) {
+	cfg := sentinelconfig.Server{DrainTimeoutSeconds: new(12)}
+	s := testSharedService(t, cfg)
+	*cfg.DrainTimeoutSeconds = 41
+	if s.settings.grace != 12*time.Second {
+		t.Fatal("caller mutated the live drain budget")
+	}
+	if err := s.UpdateConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	*cfg.DrainTimeoutSeconds = 52
+	if s.settings.grace != 41*time.Second {
+		t.Fatal("reload retained caller-owned timeout")
+	}
+	if err := s.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stop(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateConfig(cfg); err == nil {
+		t.Fatal("update after shutdown")
+	}
+	if err := s.Start("other"); err == nil {
+		t.Fatal("restart after shutdown")
 	}
 }

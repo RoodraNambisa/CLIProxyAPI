@@ -87,6 +87,8 @@ type SentinelComputeServer struct {
 	closed                          bool
 	goSuccess, sdkSuccess, failures uint64
 	cancel                          context.CancelFunc
+	reaper                          sync.WaitGroup
+	closeOnce                       sync.Once
 	handler                         http.Handler
 }
 
@@ -106,7 +108,7 @@ func NewSentinelComputeServer(cfg sentinelconfig.Server) (*SentinelComputeServer
 	s.handler = mux
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
-	go s.reap(ctx)
+	s.reaper.Go(func() { s.reap(ctx) })
 	return s, nil
 }
 
@@ -128,7 +130,11 @@ func (s *SentinelComputeServer) UpdateConfig(cfg sentinelconfig.Server) error {
 	}
 	l := cfg.Limits()
 	s.mu.Lock()
-	if s.current != nil && !s.closed {
+	if s.draining || s.closed {
+		s.mu.Unlock()
+		return errors.New("Sentinel solver is closing")
+	}
+	if s.current != nil {
 		old := s.cfg.Limits()
 		if s.current.sdk == cfg.SDKFallbackEnabled && old.SDKWorkers == l.SDKWorkers && old.SDKQueueSize == l.SDKQueueSize && old.SDKCacheVersions == l.SDKCacheVersions && reflect.DeepEqual(s.current.rules, cfg.GoVMCompatibility.Resolved()) {
 			s.cfg = cfg
@@ -141,7 +147,7 @@ func (s *SentinelComputeServer) UpdateConfig(cfg sentinelconfig.Server) error {
 	gen := &computeGeneration{rules: cfg.GoVMCompatibility.Resolved(), policy: policy, sdk: cfg.SDKFallbackEnabled}
 	gen.manager = NewSentinelRuntimeManager(SentinelRuntimeConfig{Compatibility: policy, Enabled: cfg.SDKFallbackEnabled, Workers: l.SDKWorkers, QueueSize: l.SDKQueueSize, CacheVersions: l.SDKCacheVersions})
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || s.draining {
 		s.mu.Unlock()
 		gen.manager.Close()
 		return errors.New("Sentinel solver is closed")
@@ -564,11 +570,11 @@ func (s *SentinelComputeServer) Drain(ctx context.Context) {
 	}
 }
 func (s *SentinelComputeServer) Close() {
+	s.closeOnce.Do(s.shutdown)
+}
+
+func (s *SentinelComputeServer) shutdown() {
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
 	s.closed = true
 	s.draining = true
 	all := []*computeServerSession{}
@@ -583,6 +589,7 @@ func (s *SentinelComputeServer) Close() {
 	if s.cancel != nil {
 		s.cancel()
 	}
+	s.reaper.Wait()
 	for _, session := range all {
 		s.remove(session)
 	}

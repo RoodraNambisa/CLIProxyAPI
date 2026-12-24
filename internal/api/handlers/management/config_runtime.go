@@ -27,11 +27,11 @@ func (h *Handler) configApplier() configApplier {
 	serverUpdate := h.clientConfigUpdater
 	proxyPoolManager := h.proxyPoolManager
 	authManager := h.authManager
-	mutationTasks := h.tasks.ready().mutations
 	h.mu.Unlock()
 	if applier != nil {
 		return applier
 	}
+	mutationTasks := h.tasks.ready().mutations
 	// A standalone handler has no service to rebind its executors. Capture
 	// the participant once so compensation targets the same generation.
 	var web webConfigUpdater

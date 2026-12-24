@@ -163,6 +163,7 @@ func NewHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 func NewLoginHandler(cfg *config.Config, manager *coreauth.Manager) *Handler {
 	h := &Handler{
 		settings:    configurationStore{draft: cfg},
+		tasks:       managementTasks{disabled: true},
 		authManager: manager,
 		tokenStore:  sdkAuth.ServiceTokenStore(""),
 	}

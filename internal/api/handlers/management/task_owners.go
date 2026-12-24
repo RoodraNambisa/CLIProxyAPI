@@ -13,6 +13,8 @@ import (
 // A handler always observes the same task managers, even when its first
 // operation is Shutdown. Their own admission locks arbitrate concurrent starts.
 type managementTasks struct {
+	// Limited handlers have no proxy business endpoints or queues.
+	disabled   bool
 	once       sync.Once
 	logins     *chatGPTWebLoginTaskManager
 	mutations  *chatGPTWebMutationTaskManager
@@ -21,6 +23,9 @@ type managementTasks struct {
 }
 
 func (t *managementTasks) ready() *managementTasks {
+	if t.disabled {
+		return t
+	}
 	t.once.Do(func() {
 		if t.logins == nil {
 			t.logins = newChatGPTWebLoginTaskManager()
@@ -39,6 +44,9 @@ func (t *managementTasks) ready() *managementTasks {
 }
 
 func (t *managementTasks) prune() {
+	if t.disabled {
+		return
+	}
 	t.ready()
 	t.logins.prune()
 	t.mutations.prune()
@@ -46,6 +54,9 @@ func (t *managementTasks) prune() {
 }
 
 func (t *managementTasks) shutdowns() []func(context.Context) error {
+	if t.disabled {
+		return nil
+	}
 	t.ready()
 	return []func(context.Context) error{t.logins.shutdown, t.mutations.shutdown, t.identities.shutdown, t.pruning.shutdown}
 }
