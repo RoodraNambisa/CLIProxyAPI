@@ -7,12 +7,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/jsondoc"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps/copilot_fusion/applypatch"
 	"github.com/tidwall/gjson"
 )
 
 type grokStreamCall struct {
 	kind, id    string
-	decoder     ApplyPatchInputDecoder // All freeform tools use the same single-string envelope.
+	decoder     applypatch.InputDecoder // All freeform tools use the same single-string envelope.
 	input       string
 	pendingDone bool
 	closed      bool
@@ -33,9 +34,9 @@ func (g *CopilotGrokResponses) streamCall(id, index string) *grokStreamCall {
 
 // readSnapshot returns the unsent suffix and whether the snapshot completes the input.
 func (call *grokStreamCall) readSnapshot(arguments string, allowPartial bool) (string, bool, error) {
-	var snapshot ApplyPatchInputDecoder
+	var snapshot applypatch.InputDecoder
 	input, err := snapshot.Push(arguments)
-	complete := gjson.Valid(arguments)
+	complete := snapshot.Complete()
 	if err != nil || (!complete && !allowPartial) {
 		return "", false, errGrokFreeformArguments
 	}

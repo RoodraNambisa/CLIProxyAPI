@@ -2,8 +2,6 @@ package applypatch
 
 import (
 	"encoding/json"
-	"fmt"
-	"io"
 	"strings"
 
 	"github.com/tidwall/gjson"
@@ -62,56 +60,4 @@ func WrapInput(input string) string {
 		Input string `json:"input"`
 	}{Input: input})
 	return string(body)
-}
-
-// UnwrapInput accepts only a JSON object containing one string field named input.
-func UnwrapInput(arguments string) (string, error) {
-	decoder := json.NewDecoder(strings.NewReader(arguments))
-	token, errToken := decoder.Token()
-	if errToken != nil {
-		return "", fmt.Errorf("decode apply_patch arguments object: %w", errToken)
-	}
-	if token != json.Delim('{') {
-		return "", fmt.Errorf("apply_patch arguments must be a JSON object")
-	}
-
-	token, errToken = decoder.Token()
-	if errToken != nil {
-		return "", fmt.Errorf("decode apply_patch input key: %w", errToken)
-	}
-	if token != "input" {
-		return "", fmt.Errorf("apply_patch arguments must contain the input field")
-	}
-
-	token, errToken = decoder.Token()
-	if errToken != nil {
-		return "", fmt.Errorf("decode apply_patch input value: %w", errToken)
-	}
-	input, ok := token.(string)
-	if !ok {
-		return "", fmt.Errorf("apply_patch input must be a string")
-	}
-
-	token, errToken = decoder.Token()
-	if errToken != nil {
-		return "", fmt.Errorf("decode apply_patch arguments closing brace: %w", errToken)
-	}
-	if token != json.Delim('}') {
-		return "", fmt.Errorf("apply_patch arguments must contain only one input field")
-	}
-
-	_, errToken = decoder.Token()
-	if errToken != io.EOF {
-		if errToken != nil {
-			return "", fmt.Errorf("decode apply_patch arguments end: %w", errToken)
-		}
-		return "", fmt.Errorf("apply_patch arguments must not contain trailing JSON")
-	}
-	return input, nil
-}
-
-// EscapeInputFragment encodes patch text for use inside a JSON string without quotes.
-func EscapeInputFragment(fragment string) string {
-	encoded, _ := json.Marshal(fragment)
-	return string(encoded[1 : len(encoded)-1])
 }

@@ -1,4 +1,4 @@
-package helps
+package applypatch
 
 import (
 	"encoding/json"
@@ -7,14 +7,12 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
-
-	applypatch "github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps/copilot_fusion/applypatch"
 )
 
-type applyPatchJSONPhase uint8
+type inputPhase uint8
 
 const (
-	patchBeforeObject applyPatchJSONPhase = iota
+	patchBeforeObject inputPhase = iota
 	patchBeforeKey
 	patchInKey
 	patchBeforeColon
@@ -24,36 +22,29 @@ const (
 	patchComplete
 )
 
-// ApplyPatchInputDecoder decodes the input string from streamed function arguments.
+// InputDecoder decodes the input string from streamed function arguments.
 // A decoder belongs to one call and must not be copied after use.
-type ApplyPatchInputDecoder struct {
-	phase         applyPatchJSONPhase
+type InputDecoder struct {
+	phase         inputPhase
 	keyRaw        []byte
 	escapeRaw     []byte
 	utf8Pending   []byte
 	highSurrogate uint16
 	input         strings.Builder
-	finished      bool
 	err           error
 }
 
 // Push scans each fragment once, emitting only complete, validated characters.
-func (d *ApplyPatchInputDecoder) Push(fragment string) (string, error) {
+func (d *InputDecoder) Push(fragment string) (string, error) {
 	if d.err != nil {
 		return "", d.err
-	}
-	if d.finished {
-		if fragment == "" {
-			return "", nil
-		}
-		return "", d.fail(errors.New("apply_patch arguments received after completion"))
 	}
 	start := d.input.Len()
 	for i := 0; i < len(fragment); i++ {
 		c := fragment[i]
 		switch d.phase {
 		case patchBeforeObject:
-			if applyPatchJSONSpace(c) {
+			if jsonSpace(c) {
 				continue
 			}
 			if c != '{' {
@@ -61,7 +52,7 @@ func (d *ApplyPatchInputDecoder) Push(fragment string) (string, error) {
 			}
 			d.phase = patchBeforeKey
 		case patchBeforeKey:
-			if applyPatchJSONSpace(c) {
+			if jsonSpace(c) {
 				continue
 			}
 			if c != '"' {
@@ -70,6 +61,11 @@ func (d *ApplyPatchInputDecoder) Push(fragment string) (string, error) {
 			d.keyRaw = append(d.keyRaw, c)
 			d.phase = patchInKey
 		case patchInKey:
+			// Each of the five ASCII letters may be encoded as a six-byte
+			// Unicode escape. Reject impossible keys before buffering them.
+			if len(d.keyRaw) >= 2+6*len("input") {
+				return "", d.fail(errors.New("apply_patch arguments must contain the input field"))
+			}
 			d.keyRaw = append(d.keyRaw, c)
 			if len(d.escapeRaw) != 0 {
 				d.escapeRaw = d.escapeRaw[:0]
@@ -94,7 +90,7 @@ func (d *ApplyPatchInputDecoder) Push(fragment string) (string, error) {
 				d.phase = patchBeforeColon
 			}
 		case patchBeforeColon:
-			if applyPatchJSONSpace(c) {
+			if jsonSpace(c) {
 				continue
 			}
 			if c != ':' {
@@ -102,19 +98,33 @@ func (d *ApplyPatchInputDecoder) Push(fragment string) (string, error) {
 			}
 			d.phase = patchBeforeValue
 		case patchBeforeValue:
-			if applyPatchJSONSpace(c) {
+			if jsonSpace(c) {
 				continue
 			}
 			if c != '"' {
 				return "", d.fail(errors.New("apply_patch input must be a string"))
 			}
 			d.phase = patchInValue
+			// The encoded value bounds its decoded size. Only reserve after
+			// validating the envelope and seeing the opening quote.
+			if left := len(strings.TrimRight(fragment[i+1:], " \t\r\n")); left > 0 {
+				d.input.Grow(left)
+			}
 		case patchInValue:
+			if plainByte(c) && len(d.utf8Pending) == 0 && len(d.escapeRaw) == 0 && d.highSurrogate == 0 {
+				end := i + 1
+				for end < len(fragment) && plainByte(fragment[end]) {
+					end++
+				}
+				d.input.WriteString(fragment[i:end])
+				i = end - 1
+				continue
+			}
 			if errConsumeValue := d.consumeValue(c); errConsumeValue != nil {
 				return "", d.fail(errConsumeValue)
 			}
 		case patchAfterValue:
-			if applyPatchJSONSpace(c) {
+			if jsonSpace(c) {
 				continue
 			}
 			if c != '}' {
@@ -122,7 +132,7 @@ func (d *ApplyPatchInputDecoder) Push(fragment string) (string, error) {
 			}
 			d.phase = patchComplete
 		case patchComplete:
-			if !applyPatchJSONSpace(c) {
+			if !jsonSpace(c) {
 				return "", d.fail(errors.New("apply_patch arguments must not contain trailing JSON"))
 			}
 		}
@@ -130,7 +140,11 @@ func (d *ApplyPatchInputDecoder) Push(fragment string) (string, error) {
 	return d.input.String()[start:], nil
 }
 
-func (d *ApplyPatchInputDecoder) consumeValue(c byte) error {
+func plainByte(c byte) bool {
+	return c >= ' ' && c < utf8.RuneSelf && c != '"' && c != '\\'
+}
+
+func (d *InputDecoder) consumeValue(c byte) error {
 	if len(d.utf8Pending) != 0 || c >= utf8.RuneSelf {
 		// Pending escapes and surrogate pairs cannot consume raw UTF-8.
 		if len(d.escapeRaw) != 0 || d.highSurrogate != 0 {
@@ -177,7 +191,7 @@ func (d *ApplyPatchInputDecoder) consumeValue(c byte) error {
 			d.escapeRaw = d.escapeRaw[:0]
 			return nil
 		}
-		if _, ok := applyPatchHex(c); !ok {
+		if _, ok := hexDigit(c); !ok {
 			return errors.New("invalid Unicode escape in apply_patch input")
 		}
 		if len(d.escapeRaw) < 6 {
@@ -185,7 +199,7 @@ func (d *ApplyPatchInputDecoder) consumeValue(c byte) error {
 		}
 		var code uint16
 		for _, digit := range d.escapeRaw[2:] {
-			nibble, _ := applyPatchHex(digit)
+			nibble, _ := hexDigit(digit)
 			code = code<<4 | nibble
 		}
 		d.escapeRaw = d.escapeRaw[:0]
@@ -221,56 +235,25 @@ func (d *ApplyPatchInputDecoder) consumeValue(c byte) error {
 	return nil
 }
 
-// Finish validates the final wrapper and emits only the previously unsent suffix.
-func (d *ApplyPatchInputDecoder) Finish(arguments string) (string, error) {
-	if d.err != nil {
-		return "", d.err
-	}
-	input, errUnwrapInput := applypatch.UnwrapInput(arguments)
-	if errUnwrapInput != nil {
-		return "", d.fail(errUnwrapInput)
-	}
-	// encoding/json replaces invalid UTF-8 and unpaired surrogates. The final
-	// snapshot needs the same strict character validation as streamed fragments.
-	var final ApplyPatchInputDecoder
-	if _, errPush := final.Push(arguments); errPush != nil {
-		return "", d.fail(errPush)
-	}
-	if d.finished {
-		if input != d.Input() {
-			return "", d.fail(errors.New("conflicting apply_patch arguments completion"))
-		}
-		return "", nil
-	}
-	if !strings.HasPrefix(input, d.Input()) {
-		return "", d.fail(errors.New("final apply_patch input conflicts with streamed input"))
-	}
-	tail := input[d.input.Len():]
-	d.input.WriteString(tail)
-	d.finished = true
-	d.phase = patchComplete
-	d.keyRaw = nil
-	d.escapeRaw = nil
-	d.utf8Pending = nil
-	d.highSurrogate = 0
-	return tail, nil
-}
+// Complete reports whether the entire single-field envelope has arrived.
+// A valid prefix can still lack a closing quote, split character or brace.
+func (d *InputDecoder) Complete() bool { return d.err == nil && d.phase == patchComplete }
 
 // Input returns the decoded input, preserving its original whitespace.
-func (d *ApplyPatchInputDecoder) Input() string {
+func (d *InputDecoder) Input() string {
 	return d.input.String()
 }
 
-func (d *ApplyPatchInputDecoder) fail(err error) error {
+func (d *InputDecoder) fail(err error) error {
 	d.err = err
 	return err
 }
 
-func applyPatchJSONSpace(c byte) bool {
+func jsonSpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
 }
 
-func applyPatchHex(c byte) (uint16, bool) {
+func hexDigit(c byte) (uint16, bool) {
 	switch {
 	case c >= '0' && c <= '9':
 		return uint16(c - '0'), true
