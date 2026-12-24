@@ -181,7 +181,7 @@ func TestOpenAuthSnapshotFileDoesNotBlockOnNamedPipe(t *testing.T) {
 	defer root.Close()
 	result := make(chan error, 1)
 	go func() {
-		file, errOpen := openAuthSnapshotFile(root, fileName)
+		file, errOpen := authfileguard.OpenSnapshotFile(root, fileName)
 		if file != nil {
 			errOpen = errors.Join(errOpen, file.Close())
 		}

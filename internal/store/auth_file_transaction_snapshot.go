@@ -45,7 +45,7 @@ func captureAuthFileSnapshot(root *os.Root, name string) (snapshot authFileSnaps
 		return authFileSnapshot{}, errValidate
 	}
 
-	file, errOpen := openAuthSnapshotFile(parent, leaf)
+	file, errOpen := authfileguard.OpenSnapshotFile(parent, leaf)
 	if errOpen != nil {
 		return authFileSnapshot{}, fmt.Errorf("auth store: capture auth file before persistence: open %s: %w", name, errOpen)
 	}

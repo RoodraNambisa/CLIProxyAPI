@@ -2,12 +2,8 @@ package management
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -132,31 +128,4 @@ func (s *oauthSessionStore) waitForCallback(ctx context.Context, dir, provider, 
 		case <-tick:
 		}
 	}
-}
-
-func readLegacyOAuthCallback(dir, provider, state string) (oauthCallback, error) {
-	path := filepath.Join(dir, fmt.Sprintf(".oauth-%s-%s.oauth", provider, state))
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return oauthCallback{}, os.ErrNotExist
-	}
-	if err != nil {
-		return oauthCallback{}, errors.New("Failed to read OAuth callback")
-	}
-	defer os.Remove(path)
-	defer file.Close()
-	const maxCallback = 1 << 20
-	data, err := io.ReadAll(io.LimitReader(file, maxCallback+1))
-	defer clear(data)
-	if err != nil {
-		return oauthCallback{}, errors.New("Failed to read OAuth callback")
-	}
-	var cb oauthCallback
-	if len(data) > maxCallback || json.Unmarshal(data, &cb) != nil {
-		return oauthCallback{}, errors.New("Invalid OAuth callback")
-	}
-	if cb.Error != "" {
-		cb.Code, cb.Error = "", "authorization_denied"
-	}
-	return cb, nil
 }
