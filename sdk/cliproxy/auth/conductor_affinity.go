@@ -33,7 +33,7 @@ func (m *Manager) strictSessionAffinityForRequest(ctx context.Context, req clipr
 	if len(payload) == 0 {
 		payload = req.Payload
 	}
-	return ExtractSessionID(opts.Headers, payload, opts.Metadata) != ""
+	return SessionIDFromContext(ctx, opts.Headers, payload, opts.Metadata) != ""
 }
 
 type sessionAffinityBinder interface {

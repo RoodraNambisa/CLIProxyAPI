@@ -20,7 +20,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	core "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
-	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/session"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"golang.org/x/net/http/httpguts"
@@ -65,7 +64,7 @@ func NewXAIRequestPlan(ctx context.Context, cfg *config.Config, req core.Request
 		if len(payload) == 0 {
 			payload = req.Payload
 		}
-		explicit, _ := session.ExtractGrokExplicitIdentity(opts.Headers, payload, "")
+		explicit, _ := coreauth.SessionResolver(ctx).ExtractGrokExplicitIdentity(opts.Headers, payload, "")
 		useHistory := owned.Routing.SessionAffinityUseHistory == nil || *owned.Routing.SessionAffinityUseHistory
 		p.Basis, p.Source = coreauth.ProviderSessionFingerprint(ctx, req, opts, useHistory, explicit)
 		return p, nil
@@ -81,7 +80,7 @@ func NewXAIRequestPlan(ctx context.Context, cfg *config.Config, req core.Request
 	p.Session = firstXAIValue(opts.Headers.Get("X-Grok-Session-Id"), opts.Headers.Get("Session-Id"), opts.Headers.Get("Session_id"), opts.Headers.Get("X-Session-ID"), opts.Headers.Get("X-Claude-Code-Session-Id"), xaiIdentityString(root.Get("session_id")), xaiIdentityString(root.Get("metadata.session_id")))
 	p.Conversation = firstXAIValue(opts.Headers.Get("X-Grok-Conv-Id"), xaiIdentityString(root.Get("conversation_id")))
 	p.CacheKey = xaiIdentityString(root.Get("prompt_cache_key"))
-	explicit, _ := session.ExtractGrokExplicitIdentity(opts.Headers, payload, "")
+	explicit, _ := coreauth.SessionResolver(ctx).ExtractGrokExplicitIdentity(opts.Headers, payload, "")
 	if p.Session == "" {
 		if explicit.SessionID != "" {
 			namespace, raw, _ := strings.Cut(explicit.SessionID, ":")

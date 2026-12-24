@@ -1,13 +1,13 @@
 package auth
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
 
-	identitycache "github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/session"
 	"github.com/tidwall/gjson"
@@ -36,12 +36,26 @@ func ExtractSessionID(headers http.Header, payload []byte, metadata map[string]a
 // primaryID: full hash including assistant response (stable after first turn)
 // fallbackID: short hash without assistant (used to inherit binding from first turn)
 func extractSessionIDs(headers http.Header, payload []byte, metadata map[string]any) (string, string) {
-	return extractSessionIDsWithHistory(headers, payload, metadata, true)
+	return extractSessionIDsWithHistory(nil, headers, payload, metadata, true)
 }
 
-func extractSessionIDsWithHistory(headers http.Header, payload []byte, metadata map[string]any, useHistory bool) (string, string) {
+// SessionResolver reads only aliases registered for this request's manager.
+func SessionResolver(ctx context.Context) session.Resolver {
+	if aliases := CodexAliasesFromContext(ctx); aliases != nil {
+		return session.Resolver{Aliases: aliases}
+	}
+	return session.Resolver{}
+}
+
+// SessionIDFromContext applies the same identity lookup used by the selector.
+func SessionIDFromContext(ctx context.Context, headers http.Header, payload []byte, metadata map[string]any) string {
+	primary, _ := extractSessionIDsWithHistory(ctx, headers, payload, metadata, true)
+	return primary
+}
+
+func extractSessionIDsWithHistory(ctx context.Context, headers http.Header, payload []byte, metadata map[string]any, useHistory bool) (string, string) {
 	if grok, _ := metadata[grokSessionIdentityMetadataKey].(bool); grok {
-		if identity, ok := session.ExtractGrokExplicitIdentity(headers, payload, ""); ok {
+		if identity, ok := SessionResolver(ctx).ExtractGrokExplicitIdentity(headers, payload, ""); ok {
 			return identity.SessionID, ""
 		}
 		if !useHistory {
@@ -81,10 +95,10 @@ func extractSessionIDsWithHistory(headers http.Header, payload []byte, metadata 
 	// 3. Session-Id / Session_id header (Codex)
 	if headers != nil {
 		if sid := headers.Get("Session-Id"); sid != "" {
-			return "codex:" + identitycache.CanonicalCodexSessionAlias(sid), ""
+			return "codex:" + SessionResolver(ctx).Canonical(sid), ""
 		}
 		if sid := headers.Get("Session_id"); sid != "" {
-			return "codex:" + identitycache.CanonicalCodexSessionAlias(sid), ""
+			return "codex:" + SessionResolver(ctx).Canonical(sid), ""
 		}
 	}
 
@@ -114,7 +128,7 @@ func extractSessionIDsWithHistory(headers http.Header, payload []byte, metadata 
 
 	// 7. Preserve explicit conversation identifiers ahead of the cache key.
 	if util.JSONMayContainAnyField(payload, "prompt_cache_key") {
-		if id := session.PromptCacheIdentity(payload); id != "" {
+		if id := SessionResolver(ctx).PromptCacheIdentity(payload); id != "" {
 			return id, ""
 		}
 	}

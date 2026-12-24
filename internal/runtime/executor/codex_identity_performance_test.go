@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -89,6 +90,8 @@ func TestCodexIdentityStreamingPerformanceMatrix(t *testing.T) {
 		t.Skip("opt-in streaming performance matrix")
 	}
 	const events = 1000
+	aliases := cache.NewCodexIdentityAliases()
+	t.Cleanup(aliases.Close)
 	for _, framed := range []bool{false, true} {
 		for _, restore := range []bool{false, true} {
 			for _, workers := range []int{1, 100, 500} {
@@ -100,7 +103,7 @@ func TestCodexIdentityStreamingPerformanceMatrix(t *testing.T) {
 					wg.Add(1)
 					go func(i int) {
 						defer wg.Done()
-						tr := &helps.CodexIdentityTransform{Scope: "stream-shared", Generation: "1", Restore: restore}
+						tr := &helps.CodexIdentityTransform{Aliases: aliases, Scope: "stream-shared", Generation: "1", Restore: restore}
 						id := tr.Map("session_id", "client")
 						body := []byte(`{"type":"response.metadata","response":{"session_id":"` + id + `"}}`)
 						if framed {

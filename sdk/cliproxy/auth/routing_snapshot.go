@@ -6,9 +6,26 @@ import (
 	"strings"
 	"weak"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v6/sdk/access"
 )
+
+// policyOwner identifies the publishing manager without extending its lifetime.
+// Only a control frame needs live access. A retired owner must fail closed.
+type policyOwner struct {
+	live    weak.Pointer[Manager]
+	aliases cache.CodexIdentityAliases
+}
+
+// CodexAliasesFromContext shares the request's routing owner across transports,
+// selector refreshes and retries. Unmanaged executors use their own store.
+func CodexAliasesFromContext(ctx context.Context) *cache.CodexIdentityAliases {
+	if p := routingPolicyFromContext(ctx); p != nil && p.owner != nil {
+		return &p.owner.aliases
+	}
+	return nil
+}
 
 // routingRequestPolicy freezes selection choices, not credential availability or
 // limiter generations. Retired instances and current capacity remain authoritative.

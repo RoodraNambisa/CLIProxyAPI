@@ -87,7 +87,7 @@ func applyCodexPreparedIdentityConfuseBody(cfg *config.Config, auth *cliproxyaut
 		restore = cfg == nil || cfg.Codex.IdentityConfuseRestoreResponse == nil || *cfg.Codex.IdentityConfuseRestoreResponse
 	}
 	state := codexIdentityConfuseState{enabled: true, authID: auth.ID, protectedPromptCacheKey: prepared.PromptCacheKey.Key, protectedSessionID: prepared.PromptCacheKey.SessionID,
-		transform: &helps.CodexIdentityTransform{Scope: auth.ID, Generation: auth.RuntimeInstanceID(), Restore: restore}}
+		transform: &helps.CodexIdentityTransform{Aliases: prepared.aliases, Scope: auth.ID, Generation: auth.RuntimeInstanceID(), Restore: restore}}
 	state.originalInstallationID = gjson.GetBytes(userPayload, "client_metadata.x-codex-installation-id").String()
 	state.transform.ProtectedCache = state.protectedPromptCacheKey
 	state.transform.ProtectedSession = state.protectedSessionID

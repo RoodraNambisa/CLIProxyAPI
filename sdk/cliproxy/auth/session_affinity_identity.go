@@ -36,7 +36,7 @@ func ProviderSessionFingerprint(ctx context.Context, req core.Request, opts core
 	if len(explicit) > 0 {
 		identity = explicit[0]
 	} else {
-		identity, _ = session.ExtractExplicitIdentity(opts.Headers, payload, "")
+		identity, _ = SessionResolver(ctx).ExtractExplicitIdentity(opts.Headers, payload, "")
 	}
 	if identity.SessionID != "" {
 		digest := messageTextDigest(identity.SessionID)
@@ -116,7 +116,7 @@ func (s *SessionAffinitySelector) withBasicAffinityIdentity(ctx context.Context,
 	if len(payload) == 0 {
 		payload = req.Payload
 	}
-	primary, fallback := extractSessionIDsWithHistory(headers, payload, opts.Metadata, !s.disableHistory)
+	primary, fallback := extractSessionIDsWithHistory(ctx, headers, payload, opts.Metadata, !s.disableHistory)
 	if grok, _ := opts.Metadata[grokSessionIdentityMetadataKey].(bool); grok && strings.HasPrefix(primary, "msg:") {
 		scope := util.AuthenticatedSessionScope(ctx)
 		if scope == "" {
@@ -180,9 +180,9 @@ func captureAffinityIdentityWithHistoryPolicy(ctx context.Context, req core.Requ
 	executionID, _ := opts.Metadata[core.ExecutionSessionMetadataKey].(string)
 	var identity session.Identity
 	if grok, _ := opts.Metadata[grokSessionIdentityMetadataKey].(bool); grok {
-		identity, _ = session.ExtractGrokExplicitIdentity(headers, payload, executionID)
+		identity, _ = SessionResolver(ctx).ExtractGrokExplicitIdentity(headers, payload, executionID)
 	} else {
-		identity, _ = session.ExtractExplicitIdentity(headers, payload, executionID)
+		identity, _ = SessionResolver(ctx).ExtractExplicitIdentity(headers, payload, executionID)
 	}
 	captured := affinityRequestIdentity{scope: scope, identity: identity}
 	if !useHistory {
@@ -251,7 +251,7 @@ func (s *SessionAffinitySelector) sessionIDs(ctx context.Context, opts core.Opti
 			return primary, parent
 		}
 	}
-	return extractSessionIDsWithHistory(opts.Headers, opts.OriginalRequest, opts.Metadata, s == nil || !s.disableHistory)
+	return extractSessionIDsWithHistory(ctx, opts.Headers, opts.OriginalRequest, opts.Metadata, s == nil || !s.disableHistory)
 }
 
 // An explicit parent is only a preference until the child has a binding of its

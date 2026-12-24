@@ -5,14 +5,9 @@ import (
 	"maps"
 	"slices"
 	"time"
-	"weak"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
-
-// policyOwner identifies the publishing manager without extending its lifetime.
-// Only a control frame needs live access. A retired owner must fail closed.
-type policyOwner struct{ live weak.Pointer[Manager] }
 
 type retrySettingsSnapshot struct {
 	retries, credentials int

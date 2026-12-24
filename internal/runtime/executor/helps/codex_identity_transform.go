@@ -13,8 +13,9 @@ import (
 )
 
 // CodexIdentityTransform belongs to one execution attempt. The response inverse
-// describes this request's inputs, independently of the shared alias registry.
+// describes this request's inputs, independently of the owner's alias registry.
 type CodexIdentityTransform struct {
+	Aliases                          *cache.CodexIdentityAliases
 	SessionSlot                      string
 	Scope, Generation                string
 	Restore                          bool
@@ -92,9 +93,9 @@ func (t *CodexIdentityTransform) Map(field, value string) string {
 		}
 	}
 	original := value
-	alias, known := cache.GlobalCodexIdentityAliases().Get(role, value)
+	alias, known := t.Aliases.Get(role, value)
 	if !known && role == "conversation" {
-		alias, known = cache.GlobalCodexIdentityAliases().Get("cache", value)
+		alias, known = t.Aliases.Get("cache", value)
 		if known {
 			role = alias.Role
 		}
@@ -193,7 +194,7 @@ func (t *CodexIdentityTransform) ObserveReturned(payload []byte) {
 			for _, v := range t.mappings {
 				if v.Role == role && v.Mapped == value && v.Mapped != v.Original {
 					v.SessionSlot = t.SessionSlot
-					cache.GlobalCodexIdentityAliases().Put(v)
+					t.Aliases.Put(v)
 				}
 			}
 			return value

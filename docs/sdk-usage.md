@@ -70,6 +70,8 @@ Use `cliproxy.NewIsolatedBuilder()` for independent servers in one process. In t
 
 The builder copies the configuration. `WithCoreAuthManager`, `WithRequestAccessManager` and custom loaders use the objects you supply. Give each running service its own mutable managers. Sharing a store or an extension remains an explicit host decision. The service shuts down its executors, including those on an injected core manager.
 
+Both builders scope returned Codex session aliases to one routing manager. HTTP and WebSocket share aliases across configuration reloads. Closing the executors clears them. Custom selectors can use `sdk/cliproxy/auth.SessionIDFromContext` with the request context to resolve known aliases. The context-free `sdk/cliproxy/auth.ExtractSessionID` derives identifiers from the supplied data alone. See the [session ownership tests](../sdk/cliproxy/auth/session_affinity_identity_test.go).
+
 Built-in model definitions, host-registered translators and process logging remain host resources. An isolated service leaves process log levels and background catalog updates to the host. Use separate processes and separate writable state for untrusted tenants. See the [two-service example test](../sdk/cliproxy/embedded_runtime_test.go).
 
 ## Server options and hooks

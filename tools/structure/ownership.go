@@ -50,6 +50,7 @@ var ownershipRules = map[string]ownershipRule{
 // These types carry mutable state for one service or one request. Check
 // package variables only. Local values, types and factory signatures are fine.
 var scopedRuntimeTypes = map[string][]string{
+	"internal/cache":                  {"CodexIdentityAliases"},
 	"internal/auth/callback":          {"Server", "listenerRun", "Source"},
 	"sdk/auth":                        {"Manager", "loginTarget", "callbackWait"},
 	"internal/sentinelservice":        {"Service"},

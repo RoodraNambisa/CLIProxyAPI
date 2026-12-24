@@ -21,6 +21,7 @@ import (
 )
 
 type codexPreparedSessionIdentity struct {
+	aliases                       *identitycache.CodexIdentityAliases
 	Policies                      *config.CodexIdentityPolicySet
 	Policy                        config.CodexIdentityPolicy
 	PolicyResolved                bool
@@ -92,6 +93,10 @@ func (e *CodexExecutor) PrepareProviderRequest(ctx context.Context, req cliproxy
 	var identityCapture codexIdentityCapture
 	var canonicalTarget *codexIdentityCapture
 	if policies.NeedsIdentitySource() {
+		identityCapture.aliases = cliproxyauth.CodexAliasesFromContext(ctx)
+		if identityCapture.aliases == nil {
+			identityCapture.aliases = e.aliases
+		}
 		canonicalTarget = &identityCapture
 	}
 	affinityKind, affinityDigest, tenantDigest, clientThreadID, spoofThreadID := codexPreparedRequestAffinity(ctx, opts, payload, turnID, canonicalTarget)
@@ -119,6 +124,7 @@ func (e *CodexExecutor) PrepareProviderRequest(ctx context.Context, req cliproxy
 		timePolicy = e.cfg.Codex.TimeContext
 	}
 	prepared := codexPreparedSessionIdentity{
+		aliases:  identityCapture.aliases,
 		Policies: policies, owner: e, CanonicalIdentityDigest: identityCapture.digest, ReturnedIdentityAlias: identityCapture.alias, OriginalPromptCache: helps.SnapshotCodexPromptCacheKey(payload, policies.NeedsCacheSource(), opts.Headers, incomingHeaders),
 		TimeContext:                   helps.CodexTimeContextSnapshot{Policy: timePolicy, At: time.Now()},
 		RequestScope:                  requestScope,
@@ -177,8 +183,9 @@ func (e *CodexExecutor) PrepareProviderRequest(ctx context.Context, req cliproxy
 }
 
 type codexIdentityCapture struct {
-	digest string
-	alias  *identitycache.CodexIdentityAlias
+	aliases *identitycache.CodexIdentityAliases
+	digest  string
+	alias   *identitycache.CodexIdentityAlias
 }
 
 func codexPreparedRequestAffinity(ctx context.Context, opts cliproxyexecutor.Options, payload []byte, turnID string, canonical ...*codexIdentityCapture) (string, string, string, string, string) {
@@ -207,8 +214,9 @@ func codexPreparedRequestAffinity(ctx context.Context, opts cliproxyexecutor.Opt
 		promptCacheKey = strings.TrimSpace(gjson.GetBytes(payload, "prompt_cache_key").String())
 	}
 	if len(canonical) > 0 && canonical[0] != nil {
+		aliases := canonical[0].aliases
 		for _, value := range []string{threadID, sessionID, promptCacheKey} {
-			if alias, ok := identitycache.GlobalCodexIdentityAliases().Get("conversation", value); ok && alias.Converged && alias.SessionSlot != "" {
+			if alias, ok := aliases.Get("conversation", value); ok && alias.Converged && alias.SessionSlot != "" {
 				copy := alias
 				canonical[0].alias = &copy
 				break
@@ -216,9 +224,9 @@ func codexPreparedRequestAffinity(ctx context.Context, opts cliproxyexecutor.Opt
 		}
 		// Canonicalize only known returned one-to-one aliases. Many-to-one aliases
 		// retain their value; the selected credential resolves their owned pool slot.
-		threadID = identitycache.CanonicalCodexSessionAlias(threadID)
-		sessionID = identitycache.CanonicalCodexSessionAlias(sessionID)
-		promptCacheKey = identitycache.CanonicalCodexSessionAlias(promptCacheKey)
+		threadID = aliases.Canonical(threadID)
+		sessionID = aliases.Canonical(sessionID)
+		promptCacheKey = aliases.Canonical(promptCacheKey)
 		if value := firstCodexPreparedIdentityValue(threadID, promptCacheKey, sessionID); value != "" {
 			canonical[0].digest = codexFingerprintDigest(value)
 		}

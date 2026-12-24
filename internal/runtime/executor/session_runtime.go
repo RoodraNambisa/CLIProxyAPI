@@ -15,6 +15,7 @@ import (
 type SessionRuntime struct {
 	metaRefresh      singleflight.Group
 	clients          helps.ClientSessions
+	aliases          cache.CodexIdentityAliases
 	codex            codexWebsocketSessionStore
 	xai              codexWebsocketSessionStore
 	xaiIDs           xaiWebsocketIDStateStore
@@ -31,7 +32,7 @@ func (r *SessionRuntime) turnOrigins() *codexTurnStateOriginTracker {
 
 // Codex binds both transports to the same account history.
 func (r *SessionRuntime) Codex(cfg *config.Config) *CodexAutoExecutor {
-	return newCodexAutoExecutor(&CodexExecutor{cfg: cfg, clients: &r.clients, turnOrigins: r.turnOrigins()}, &r.codex, true)
+	return newCodexAutoExecutor(&CodexExecutor{cfg: cfg, clients: &r.clients, aliases: &r.aliases, turnOrigins: r.turnOrigins()}, &r.codex, true)
 }
 
 func (r *SessionRuntime) conversationCache() *cache.Conversations {
@@ -75,6 +76,7 @@ func (r *SessionRuntime) XAI(cfg *config.Config) *XAIAutoExecutor {
 // and queued turns cannot repopulate the maps via an old executor.
 func (r *SessionRuntime) Close() {
 	r.clients.Close()
+	r.aliases.Close()
 	r.conversationCache().Close()
 	codex := r.codex.detachAll(nil, true)
 	xai := r.xai.detachAll(&r.xaiIDs, true)

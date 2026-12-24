@@ -3,7 +3,6 @@ package session
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 
 	"github.com/tidwall/gjson"
 )
@@ -11,13 +10,18 @@ import (
 // PromptCacheIdentity reads only the explicit request-envelope cache key.
 // A digest preserves exact string equality without retaining or logging the key.
 func PromptCacheIdentity(payload []byte) string {
-	return promptCacheIdentity(gjson.GetBytes(payload, "prompt_cache_key"))
+	return Resolver{}.PromptCacheIdentity(payload)
 }
 
-func promptCacheIdentity(value gjson.Result) string {
+// PromptCacheIdentity hashes the exact key after resolving known aliases.
+func (r Resolver) PromptCacheIdentity(payload []byte) string {
+	return r.promptCacheIdentity(gjson.GetBytes(payload, "prompt_cache_key"))
+}
+
+func (r Resolver) promptCacheIdentity(value gjson.Result) string {
 	if value.Type != gjson.String || value.Str == "" {
 		return ""
 	}
-	digest := sha256.Sum256([]byte(cache.CanonicalCodexSessionAlias(value.Str)))
+	digest := sha256.Sum256([]byte(r.Canonical(value.Str)))
 	return "cache:" + hex.EncodeToString(digest[:])
 }

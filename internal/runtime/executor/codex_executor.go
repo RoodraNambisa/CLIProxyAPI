@@ -10,6 +10,7 @@ import (
 	"time"
 
 	codexauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/client/grokbuild"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/codexvideo"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -28,6 +29,7 @@ import (
 // CodexExecutor is an executor for Codex (OpenAI Responses API entrypoint).
 // If api_key is unavailable on auth, it falls back to legacy via ClientAdapter.
 type CodexExecutor struct {
+	aliases                 *cache.CodexIdentityAliases
 	clients                 *helps.ClientSessions
 	turnOrigins             *codexTurnStateOriginTracker
 	deadlines               helps.ResponseDeadlines
@@ -40,7 +42,7 @@ type CodexExecutor struct {
 }
 
 func NewCodexExecutor(cfg *config.Config) *CodexExecutor {
-	return &CodexExecutor{cfg: cfg, turnOrigins: newCodexTurnStateOriginTracker(codexTurnStateOriginLimit, codexTurnStateOriginTTL)}
+	return &CodexExecutor{cfg: cfg, aliases: cache.NewCodexIdentityAliases(), turnOrigins: newCodexTurnStateOriginTracker(codexTurnStateOriginLimit, codexTurnStateOriginTTL)}
 }
 
 func (e *CodexExecutor) Identifier() string { return "codex" }

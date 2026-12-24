@@ -70,6 +70,8 @@ func main() {
 
 构建器会复制配置。`WithCoreAuthManager`、`WithRequestAccessManager` 和自定义加载器使用调用方提供的对象。每个运行中的服务应使用自己的管理器。是否共享存储或扩展由宿主决定。服务关闭时会停止执行器，包括通过核心管理器注入的执行器。
 
+两个构建器都按路由管理器保存 Codex 返回的会话别名。HTTP 和 WebSocket 共用同一实例的映射，配置重载保留映射，关闭执行器时清空。自定义选择器在请求上下文中使用 `sdk/cliproxy/auth.SessionIDFromContext` 解析已知别名。无上下文的 `sdk/cliproxy/auth.ExtractSessionID` 只根据传入的数据解析，不读取其他实例的历史。见[会话归属测试](../sdk/cliproxy/auth/session_affinity_identity_test.go)。
+
 内置模型定义、宿主注册的转换器和进程日志仍由宿主管理。隔离服务把进程日志级别与后台模型目录更新留给宿主。相互不信任的租户应使用独立进程与独立可写存储。参见[双服务示例测试](../sdk/cliproxy/embedded_runtime_test.go)。
 
 ## 服务器选项与启动钩子

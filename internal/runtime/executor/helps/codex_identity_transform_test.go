@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/tidwall/gjson"
 )
 
@@ -49,7 +50,9 @@ func TestCompleteIdentityProjection(t *testing.T) {
 	}
 }
 func TestIdentityMappingRolesAndReturnedAlias(t *testing.T) {
-	tr := &CodexIdentityTransform{Scope: "alias-test", Generation: "1"}
+	aliases := cache.NewCodexIdentityAliases()
+	t.Cleanup(aliases.Close)
+	tr := &CodexIdentityTransform{Aliases: aliases, Scope: "alias-test", Generation: "1"}
 	id := "019cd47b-9c84-732e-a18a-fc87682d7fb2"
 	mapped := tr.Map("session_id", id)
 	if mapped == tr.Map("turn_id", id) || mapped == tr.Map("context_window_id", id) {
@@ -67,11 +70,11 @@ func TestIdentityMappingRolesAndReturnedAlias(t *testing.T) {
 		t.Fatal("disabled restoration changed response")
 	}
 	tr.ObserveReturned(payload)
-	next := &CodexIdentityTransform{Scope: "alias-test", Generation: "1"}
+	next := &CodexIdentityTransform{Aliases: aliases, Scope: "alias-test", Generation: "1"}
 	if next.Map("session_id", mapped) != mapped {
 		t.Fatal("returned identity mapped twice")
 	}
-	other := &CodexIdentityTransform{Scope: "alias-other", Generation: "1"}
+	other := &CodexIdentityTransform{Aliases: aliases, Scope: "alias-other", Generation: "1"}
 	if got := other.Map("session_id", mapped); got != StableCodexIdentity("alias-other", "conversation", id) {
 		t.Fatalf("failover did not use original: %s", got)
 	}
@@ -108,10 +111,12 @@ func BenchmarkIdentityResponseDisabled(b *testing.B) {
 }
 
 func TestIdentityRestoreUsesCurrentClientAlias(t *testing.T) {
-	first := &CodexIdentityTransform{Scope: "current-alias", Generation: "1"}
+	aliases := cache.NewCodexIdentityAliases()
+	t.Cleanup(aliases.Close)
+	first := &CodexIdentityTransform{Aliases: aliases, Scope: "current-alias", Generation: "1"}
 	mapped := first.Map("session_id", "original-client")
 	first.ObserveReturned([]byte(`{"session_id":"` + mapped + `"}`))
-	second := &CodexIdentityTransform{Scope: "current-alias", Generation: "1", Restore: true}
+	second := &CodexIdentityTransform{Aliases: aliases, Scope: "current-alias", Generation: "1", Restore: true}
 	if second.Map("session_id", mapped) != mapped {
 		t.Fatal("double mapping")
 	}
@@ -121,7 +126,7 @@ func TestIdentityRestoreUsesCurrentClientAlias(t *testing.T) {
 	}
 	first.Converge("session_id", mapped, "shared-slot")
 	first.ObserveReturned([]byte(`{"session_id":"shared-slot"}`))
-	third := &CodexIdentityTransform{Scope: "current-alias", Generation: "1", Restore: true}
+	third := &CodexIdentityTransform{Aliases: aliases, Scope: "current-alias", Generation: "1", Restore: true}
 	if third.Map("session_id", "shared-slot") != "shared-slot" {
 		t.Fatal("converged alias mapped again")
 	}
@@ -142,7 +147,9 @@ func TestIdentityExplicitCacheWhitespaceIsIndependent(t *testing.T) {
 }
 
 func TestIdentityCacheSessionAliasLifecycle(t *testing.T) {
-	tr := &CodexIdentityTransform{Scope: "cache-session", Generation: "1"}
+	aliases := cache.NewCodexIdentityAliases()
+	t.Cleanup(aliases.Close)
+	tr := &CodexIdentityTransform{Aliases: aliases, Scope: "cache-session", Generation: "1"}
 	id := uuid.NewString()
 	mapped := tr.Map("prompt_cache_key", id)
 	if tr.Map("session_id", id) != mapped {
@@ -150,21 +157,23 @@ func TestIdentityCacheSessionAliasLifecycle(t *testing.T) {
 	}
 	opaque := tr.Map("prompt_cache_key", "opaque-key")
 	tr.ObserveReturned([]byte(`{"prompt_cache_key":"` + opaque + `"}`))
-	next := &CodexIdentityTransform{Scope: "cache-session", Generation: "1"}
+	next := &CodexIdentityTransform{Aliases: aliases, Scope: "cache-session", Generation: "1"}
 	if value := next.Map("session_id", opaque); value != opaque {
 		t.Fatal("returned cache alias mapped twice as session")
 	}
 }
 
 func TestIdentityWindowBuiltFromReturnedThread(t *testing.T) {
-	first := &CodexIdentityTransform{Scope: "window-alias", Generation: "1"}
+	aliases := cache.NewCodexIdentityAliases()
+	t.Cleanup(aliases.Close)
+	first := &CodexIdentityTransform{Aliases: aliases, Scope: "window-alias", Generation: "1"}
 	mapped := first.Map("thread_id", "client-thread")
 	first.ObserveReturned([]byte(`{"thread_id":"` + mapped + `"}`))
-	next := &CodexIdentityTransform{Scope: "window-alias", Generation: "1"}
+	next := &CodexIdentityTransform{Aliases: aliases, Scope: "window-alias", Generation: "1"}
 	if got := next.Map("window_id", mapped+":4"); got != mapped+":4" {
 		t.Fatalf("double-mapped returned window: %s", got)
 	}
-	other := &CodexIdentityTransform{Scope: "other-window", Generation: "1"}
+	other := &CodexIdentityTransform{Aliases: aliases, Scope: "other-window", Generation: "1"}
 	if got := other.Map("window_id", mapped+":4"); got != StableCodexIdentity("other-window", "conversation", "client-thread")+":4" {
 		t.Fatal("window failover lost original thread")
 	}

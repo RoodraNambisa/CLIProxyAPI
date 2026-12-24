@@ -39,6 +39,7 @@ func TestModuleBoundaries(t *testing.T) {
 		{"task handler", "internal/api/handlers/management", "type webCredentialWork struct{open func() *Handler}", 1},
 		{"report handler", "internal/api/handlers/management", "type usageReport struct{*Handler}", 1},
 		{"capture handler", "internal/api/handlers/management", "type captureEndpoints struct{h *Handler}", 1},
+		{"shared session aliases", "internal/cache", "var aliases = NewCodexIdentityAliases()", 1},
 		{"shared session type", "internal/runtime/executor", "var sessions map[string]*codexWebsocketSessionStore", 1},
 		{"shared runtime literal", "internal/runtime/executor", "var runtime = &SessionRuntime{}", 1},
 		{"shared summary allocation", "sdk/cliproxy/auth", "var all = new(responseSummaries)", 1},

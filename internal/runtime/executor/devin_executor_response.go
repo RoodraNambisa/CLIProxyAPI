@@ -567,7 +567,7 @@ func resolveDevinSessionAndCascadeIDs(ctx context.Context, sessionID, cascadeID 
 	if sessionID == "" {
 		if ctxSession, _ := opts.Metadata[cliproxyexecutor.ExecutionSessionMetadataKey].(string); ctxSession != "" {
 			sessionID = ctxSession
-		} else if canon := cliproxyauth.ExtractSessionID(opts.Headers, opts.OriginalRequest, opts.Metadata); canon != "" {
+		} else if canon := cliproxyauth.SessionIDFromContext(ctx, opts.Headers, opts.OriginalRequest, opts.Metadata); canon != "" {
 			sessionID = canon
 		}
 	}

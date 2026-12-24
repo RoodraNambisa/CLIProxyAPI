@@ -131,6 +131,9 @@ func (m *Manager) beginCloseExecutors() <-chan struct{} {
 	m.outcomes.producers.seal()
 	done, executors, first := m.executors.seal()
 	if first {
+		if p := m.routingPolicy.Load(); p != nil && p.owner != nil {
+			p.owner.aliases.Close()
+		}
 		go m.closeExecutors(executors)
 	}
 	return done

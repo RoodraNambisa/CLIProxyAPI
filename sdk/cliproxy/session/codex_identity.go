@@ -9,7 +9,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/cache"
 	"github.com/tidwall/gjson"
 )
 
@@ -94,10 +93,10 @@ func agentIdentityForClient(client, sessionID, agent string) string {
 // ExtractCodexIdentity reads only known protocol fields. It does not infer a
 // relationship from messages, cache keys, or arbitrary tool arguments.
 func ExtractCodexIdentity(headers http.Header, payload []byte) (Identity, bool) {
-	return extractCodexIdentity(headers, protocolRoots(payload))
+	return Resolver{}.extractCodexIdentity(headers, protocolRoots(payload))
 }
 
-func extractCodexIdentity(headers http.Header, roots []gjson.Result) (Identity, bool) {
+func (r Resolver) extractCodexIdentity(headers http.Header, roots []gjson.Result) (Identity, bool) {
 	headers = codexFrameIdentityHeaders(headers, roots)
 	sid := explicitID(headerValue(headers, "Session-Id"))
 	if sid == "" {
@@ -134,10 +133,10 @@ func extractCodexIdentity(headers http.Header, roots []gjson.Result) (Identity, 
 	if fork == "" {
 		fork = rootID(roots, "forked_from_thread_id", "forked_from_id", "metadata.forked_from_thread_id", "metadata.forked_from_id", "extra_body.forked_from_thread_id", "extra_body.forked_from_id")
 	}
-	sid = cache.CanonicalCodexSessionAlias(sid)
-	tid = cache.CanonicalCodexSessionAlias(tid)
-	parent = cache.CanonicalCodexSessionAlias(parent)
-	fork = cache.CanonicalCodexSessionAlias(fork)
+	sid = r.Canonical(sid)
+	tid = r.Canonical(tid)
+	parent = r.Canonical(parent)
+	fork = r.Canonical(fork)
 	child := tid
 	if child == "" {
 		child = sid

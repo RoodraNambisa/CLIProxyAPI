@@ -8,20 +8,44 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+// Resolver limits alias lookups to a single routing owner. Its zero value
+// reads only the explicit wire identifiers, as do the package functions.
+type Resolver struct {
+	Aliases interface{ Canonical(value string) string }
+}
+
+// Canonical preserves unknown identifiers and ambiguous aliases unchanged.
+func (r Resolver) Canonical(value string) string {
+	if value == "" || r.Aliases == nil {
+		return value
+	}
+	return r.Aliases.Canonical(value)
+}
+
 var claudeSessionSuffix = regexp.MustCompile(`_session_([a-f0-9-]+)$`)
 
 // ExtractExplicitIdentity preserves native client signals ahead of generic
 // hints. Cache keys remain a distinct role and never establish parentage.
 func ExtractExplicitIdentity(headers http.Header, payload []byte, executionID string) (Identity, bool) {
-	return extractExplicitIdentity(headers, payload, executionID, false)
+	return Resolver{}.ExtractExplicitIdentity(headers, payload, executionID)
 }
 
 // ExtractGrokExplicitIdentity excludes per-request and account-only hints.
 func ExtractGrokExplicitIdentity(headers http.Header, payload []byte, executionID string) (Identity, bool) {
-	return extractExplicitIdentity(headers, payload, executionID, true)
+	return Resolver{}.ExtractGrokExplicitIdentity(headers, payload, executionID)
 }
 
-func extractExplicitIdentity(headers http.Header, payload []byte, executionID string, grok bool) (Identity, bool) {
+// ExtractExplicitIdentity applies the owner's alias policy to protocol identifiers.
+func (r Resolver) ExtractExplicitIdentity(headers http.Header, payload []byte, executionID string) (Identity, bool) {
+	return r.extractExplicitIdentity(headers, payload, executionID, false)
+}
+
+// ExtractGrokExplicitIdentity excludes per-request and account-only hints.
+func (r Resolver) ExtractGrokExplicitIdentity(headers http.Header, payload []byte, executionID string) (Identity, bool) {
+	return r.extractExplicitIdentity(headers, payload, executionID, true)
+}
+
+func (r Resolver) extractExplicitIdentity(headers http.Header, payload []byte, executionID string, grok bool) (Identity, bool) {
 	roots := protocolRoots(payload)
 	if id := explicitID(headerValue(headers, "X-Grok-Session-Id")); id != "" {
 		return Identity{SessionID: "grok:" + id}, true
@@ -29,7 +53,7 @@ func extractExplicitIdentity(headers http.Header, payload []byte, executionID st
 	if identity, ok := extractClaudeIdentity(headers, roots); ok {
 		return identity, true
 	}
-	if identity, ok := extractCodexIdentity(headers, roots); ok {
+	if identity, ok := r.extractCodexIdentity(headers, roots); ok {
 		return identity, true
 	}
 	for _, field := range [][3]string{
@@ -62,7 +86,7 @@ func extractExplicitIdentity(headers http.Header, payload []byte, executionID st
 			return identityWithParent(field[1], id, "", roots), true
 		}
 	}
-	if id := promptCacheIdentity(roots[0].Get("prompt_cache_key")); id != "" {
+	if id := r.promptCacheIdentity(roots[0].Get("prompt_cache_key")); id != "" {
 		return Identity{SessionID: id}, true
 	}
 	if id := explicitID(headerValue(headers, "X-Grok-Conv-Id")); id != "" {

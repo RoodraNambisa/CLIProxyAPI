@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 )
 
 const codexAliasShards = 64
@@ -35,25 +36,35 @@ type codexAliasShard struct {
 	order   list.List
 	bytes   int
 }
+
+// CodexIdentityAliases belongs to a routing manager or a standalone executor.
+// The zero value allocates neither shards nor a timer until the first alias.
 type CodexIdentityAliases struct {
-	count  atomic.Int64
-	shards [codexAliasShards]codexAliasShard
-	now    func() time.Time
+	once    sync.Once
+	count   atomic.Int64
+	closed  atomic.Bool
+	shards  []codexAliasShard
+	now     func() time.Time
+	timerMu sync.Mutex
+	timer   *time.Timer
 }
 
-func NewCodexIdentityAliases() *CodexIdentityAliases {
-	c := &CodexIdentityAliases{now: time.Now}
+func NewCodexIdentityAliases() *CodexIdentityAliases { return &CodexIdentityAliases{} }
+
+func (c *CodexIdentityAliases) initialize() {
+	if c.closed.Load() {
+		return
+	}
+	if c.now == nil {
+		c.now = time.Now
+	}
+	c.shards = make([]codexAliasShard, codexAliasShards)
 	for i := range c.shards {
 		c.shards[i].count = &c.count
 	}
-	return c
 }
 
-var codexAliases = NewCodexIdentityAliases()
-var codexAliasMaintenance sync.Once
-
-func GlobalCodexIdentityAliases() *CodexIdentityAliases { return codexAliases }
-func codexAliasKey(role, value string) [32]byte         { return sha256.Sum256([]byte(role + "\x00" + value)) }
+func codexAliasKey(role, value string) [32]byte { return sha256.Sum256([]byte(role + "\x00" + value)) }
 func (s *codexAliasShard) remove(e *list.Element) {
 	item := e.Value.(*codexAliasEntry)
 	delete(s.entries, item.key)
@@ -67,21 +78,29 @@ func (s *codexAliasShard) remove(e *list.Element) {
 
 func (c *CodexIdentityAliases) Put(v CodexIdentityAlias) {
 	size := len(v.Original) + len(v.Mapped)
-	if v.Mapped == "" || size > CodexIdentityAliasMaxValue || v.Scope == "" {
+	if c == nil || c.closed.Load() || v.Mapped == "" || size > CodexIdentityAliasMaxValue || v.Scope == "" {
 		return
 	}
 	if v.Converged {
 		v.Original = ""
+	}
+	size = len(v.Original) + len(v.Mapped) + len(v.Scope) + len(v.Generation) + len(v.Role) + len(v.SessionSlot)
+	if size > CodexIdentityAliasBytes/codexAliasShards {
+		return
+	}
+	c.once.Do(c.initialize)
+	if c.closed.Load() {
+		return
 	}
 	key := codexAliasKey(v.Role, v.Mapped)
 	index := int(key[0]) % codexAliasShards
 	s := &c.shards[index]
 	s.Lock()
 	defer s.Unlock()
-	now := c.now()
-	if s.entries == nil {
-		s.entries = make(map[[32]byte]*list.Element)
+	if c.closed.Load() {
+		return
 	}
+	now := c.now()
 	if e := s.entries[key]; e != nil {
 		old := e.Value.(*codexAliasEntry)
 		if old.value.Scope == v.Scope && old.value.Generation == v.Generation && (old.value.Converged || old.value.Original != v.Original) {
@@ -98,12 +117,10 @@ func (c *CodexIdentityAliases) Put(v CodexIdentityAlias) {
 	if v.Converged {
 		v.Original = ""
 	}
-	if len(v.Original)+len(v.Mapped)+len(v.Scope)+len(v.Generation)+len(v.Role)+len(v.SessionSlot) > CodexIdentityAliasBytes/codexAliasShards {
-		return
-	}
 	v.Original = strings.Clone(v.Original)
 	v.Mapped = strings.Clone(v.Mapped)
 	v.Scope = strings.Clone(v.Scope)
+	v.Role = strings.Clone(v.Role)
 	v.Generation = strings.Clone(v.Generation)
 	v.SessionSlot = strings.Clone(v.SessionSlot)
 	size = len(v.Original) + len(v.Mapped) + len(v.Scope) + len(v.Generation) + len(v.Role) + len(v.SessionSlot)
@@ -119,23 +136,68 @@ func (c *CodexIdentityAliases) Put(v CodexIdentityAlias) {
 	}
 	e := s.order.PushFront(&codexAliasEntry{key: key, value: v, used: now, bytes: size})
 	s.entries[key] = e
-	s.count.Add(1)
 	s.bytes += size
-	if c == codexAliases {
-		codexAliasMaintenance.Do(func() {
-			go func() {
-				timer := time.NewTicker(time.Minute)
-				defer timer.Stop()
-				for range timer.C {
-					c.Prune()
-				}
-			}()
-		})
+	if c.count.Add(1) == 1 {
+		c.startExpiry()
+	}
+}
+
+// Only the first entry after an idle period starts a timer. Never hold
+// timerMu while taking a shard lock.
+func (c *CodexIdentityAliases) startExpiry() {
+	c.timerMu.Lock()
+	defer c.timerMu.Unlock()
+	if c.timer != nil || c.closed.Load() || c.count.Load() == 0 {
+		return
+	}
+	// A timer must not keep an abandoned standalone executor alive for the TTL.
+	owner := weak.Make(c)
+	c.timer = time.AfterFunc(time.Minute, func() {
+		if live := owner.Value(); live != nil {
+			live.expire()
+		}
+	})
+}
+
+func (c *CodexIdentityAliases) expire() {
+	c.Prune()
+	c.timerMu.Lock()
+	defer c.timerMu.Unlock()
+	if !c.closed.Load() && c.count.Load() > 0 {
+		c.timer.Reset(time.Minute)
+	} else {
+		c.timer = nil
+	}
+}
+
+// Close releases identifiers and prevents late responses from repopulating
+// this store. A manager can retire before its last response reaches a client.
+func (c *CodexIdentityAliases) Close() {
+	if c == nil {
+		return
+	}
+	c.closed.Store(true)
+	// Wait for any concurrent first writer without allocating an idle store.
+	c.once.Do(c.initialize)
+	c.timerMu.Lock()
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+	c.timerMu.Unlock()
+	for i := range c.shards {
+		s := &c.shards[i]
+		s.Lock()
+		c.count.Add(-int64(s.order.Len()))
+		s.entries = nil
+		s.order.Init()
+		s.bytes = 0
+		s.Unlock()
 	}
 }
 
 func (c *CodexIdentityAliases) Get(role, value string) (CodexIdentityAlias, bool) {
-	if value == "" || c.count.Load() == 0 {
+	if c == nil || value == "" || c.count.Load() == 0 || c.closed.Load() {
 		return CodexIdentityAlias{}, false
 	}
 	key := codexAliasKey(role, value)
@@ -158,6 +220,9 @@ func (c *CodexIdentityAliases) Get(role, value string) (CodexIdentityAlias, bool
 }
 
 func (c *CodexIdentityAliases) Prune() {
+	if c == nil || c.count.Load() == 0 || c.closed.Load() {
+		return
+	}
 	now := c.now()
 	for i := range c.shards {
 		s := &c.shards[i]
@@ -173,6 +238,9 @@ func (c *CodexIdentityAliases) Prune() {
 }
 
 func (c *CodexIdentityAliases) RemoveGeneration(scope, generation string) {
+	if c == nil || c.count.Load() == 0 || c.closed.Load() {
+		return
+	}
 	for i := range c.shards {
 		s := &c.shards[i]
 		s.Lock()
@@ -186,10 +254,10 @@ func (c *CodexIdentityAliases) RemoveGeneration(scope, generation string) {
 	}
 }
 
-// CanonicalCodexSessionAlias normalizes only known one-to-one session aliases.
-func CanonicalCodexSessionAlias(value string) string {
+// Canonical normalizes only known one-to-one session aliases.
+func (c *CodexIdentityAliases) Canonical(value string) string {
 	for _, role := range []string{"conversation", "cache"} {
-		if v, ok := codexAliases.Get(role, value); ok && !v.Converged {
+		if v, ok := c.Get(role, value); ok && !v.Converged {
 			return v.Original
 		}
 	}
