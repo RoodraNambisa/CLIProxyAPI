@@ -111,7 +111,10 @@ func stopForwarderInstance(port int, forwarder *callbackForwarder) {
 }
 
 func (h *Handler) managementCallbackURL(path string) (string, error) {
-	cfg := h.currentConfig()
+	return managementCallbackURL(h.currentConfig(), path)
+}
+
+func managementCallbackURL(cfg *config.Config, path string) (string, error) {
 	if cfg == nil || cfg.Port <= 0 {
 		return "", fmt.Errorf("server port is not configured")
 	}

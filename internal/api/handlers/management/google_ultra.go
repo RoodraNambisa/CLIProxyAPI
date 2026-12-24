@@ -38,7 +38,7 @@ func (h *Handler) RequestGoogleUltraToken(c *gin.Context) {
 	target := service.BuildAuthURL(state, nonce, redirect, pkce.CodeChallenge, googleultra.ShouldForceReconsent(cfg.AuthDir))
 	var forwarder *callbackForwarder
 	if isWebUIRequest(c) {
-		callback, err := h.managementCallbackURL("/google-ultra/callback")
+		callback, err := managementCallbackURL(cfg, "/google-ultra/callback")
 		if err == nil {
 			forwarder, err = startCallbackForwarder(port, provider, callback)
 		}
@@ -47,22 +47,7 @@ func (h *Handler) RequestGoogleUltraToken(c *gin.Context) {
 			return
 		}
 	}
-	parent, ok := h.lifetime.begin()
-	if !ok {
-		if forwarder != nil {
-			stopCallbackForwarderInstance(port, forwarder)
-		}
-		c.JSON(503, gin.H{"error": "login service unavailable"})
-		return
-	}
-	ctx, cancel := context.WithTimeout(h.loginContext(parent, c), googleultra.SignInTimeout)
-	h.oauth.register(state, provider, cancel)
-	go func() {
-		defer h.lifetime.workers.Done()
-		defer cancel()
-		if forwarder != nil {
-			defer stopCallbackForwarderInstance(port, forwarder)
-		}
+	if !h.launchLogin(c, state, provider, googleultra.SignInTimeout, func() { stopCallbackForwarderInstance(port, forwarder) }, func(ctx context.Context) {
 		path := filepath.Join(cfg.AuthDir, fmt.Sprintf(".oauth-google-ultra-%s.oauth", state))
 		ticker := time.NewTicker(250 * time.Millisecond)
 		defer ticker.Stop()
@@ -117,7 +102,9 @@ func (h *Handler) RequestGoogleUltraToken(c *gin.Context) {
 			h.oauth.Complete(state)
 			return
 		}
-	}()
+	}) {
+		return
+	}
 	c.JSON(200, gin.H{"status": "ok", "url": target, "state": state, "expires_in": int(googleultra.SignInTimeout.Seconds())})
 }
 

@@ -63,12 +63,8 @@ func TestDevinRemoteOAuthFlow(t *testing.T) {
 		exchanged <- verifier
 		return "eyJ.test.token", nil
 	}}
-	originalFactory := newDevinOAuthService
-	newDevinOAuthService = func(*config.Config) devinOAuthService { return service }
-	t.Cleanup(func() { newDevinOAuthService = originalFactory })
-
 	router := gin.New()
-	router.GET("/devin-auth-url", h.RequestDevinToken)
+	router.GET("/devin-auth-url", func(c *gin.Context) { h.startDevinLogin(c, func(*config.Config) devinOAuthService { return service }) })
 	router.POST("/oauth-callback", h.PostOAuthCallback)
 	router.GET("/get-auth-status", h.GetAuthStatus)
 	requestCtx, cancelRequest := context.WithCancel(context.Background())

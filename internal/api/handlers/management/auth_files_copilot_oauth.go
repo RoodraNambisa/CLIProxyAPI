@@ -34,7 +34,9 @@ func (h *Handler) startCopilotDeviceLogin(c *gin.Context, client *http.Client) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate OAuth state"})
 		return
 	}
-	device, errStart := copilot.StartDeviceFlow(c.Request.Context(), client)
+	setup, releaseSetup := h.loginSetup(c)
+	defer releaseSetup()
+	device, errStart := copilot.StartDeviceFlow(setup, client)
 	if errStart != nil {
 
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to start device authorization flow"})

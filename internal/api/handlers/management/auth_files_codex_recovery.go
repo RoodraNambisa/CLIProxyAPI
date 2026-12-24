@@ -90,13 +90,14 @@ func (h *Handler) ReauthorizeCodexCredential(c *gin.Context) {
 
 func (h *Handler) reauthorizeCodexCredential(c *gin.Context, exchange codexOAuthExchange) {
 	c.Header("Cache-Control", "no-store")
+	view := h.loginRequest(c)
 	req, valid := parseCodexRecoveryRequest(http.MaxBytesReader(c.Writer, c.Request.Body, 8192))
 	if !valid {
 		writeOAuthFailure(c, http.StatusBadRequest, "invalid_request", "Invalid reauthorization request. Select one credential by name or auth_index.", false)
 		return
 	}
-	manager := h.coreAuthRuntimeManager()
-	if manager == nil || h.currentConfig() == nil {
+	manager := view.manager
+	if manager == nil || view.config == nil {
 		writeOAuthFailure(c, http.StatusServiceUnavailable, "credential_manager_unavailable", "Credential manager unavailable.", true)
 		return
 	}
@@ -279,6 +280,9 @@ func (h *Handler) createCodexLogin(ctx context.Context, manager *coreauth.Manage
 		return record != nil && record.ID != "" && record.FileName == record.ID && filepath.Base(record.ID) == record.ID &&
 			!strings.ContainsAny(record.ID, "\\\r\n\x00") && coreauth.IsCodexOAuthCredential(record)
 	}
+	if h.validateLoginOwner(ctx) != nil {
+		return errCodexRecoveryChanged
+	}
 	if !validTarget() {
 		return errCodexRecoverySave
 	}
@@ -291,7 +295,7 @@ func (h *Handler) createCodexLogin(ctx context.Context, manager *coreauth.Manage
 	}
 	defer unlock()
 	currentRevision, persistent := manager.CodexLoginStoreVersion()
-	if h.coreAuthRuntimeManager() != manager || currentRevision != revision || h.configuredAuthDirSnapshot() != dir {
+	if h.validateLoginOwner(ctx) != nil || h.coreAuthRuntimeManager() != manager || currentRevision != revision || h.configuredAuthDirSnapshot() != dir {
 		return errCodexRecoveryChanged
 	}
 	if manager != nil {
@@ -303,7 +307,12 @@ func (h *Handler) createCodexLogin(ctx context.Context, manager *coreauth.Manage
 		// Standalone handlers have no manager store. Require atomic creation
 		// here as well, including for a disk-only or remote credential.
 		err = h.tokenDestination().use(nil, func(store coreauth.Store) error {
-			setFallbackStoreDirectory(store, nil, dir)
+			if err := h.validateLoginOwner(ctx); err != nil {
+				return err
+			}
+			if err := setFallbackStoreDirectory(store, nil, dir); err != nil {
+				return err
+			}
 			creator, ok := store.(coreauth.ConditionalCreateStore)
 			if !ok {
 				return errors.New("conditional credential creation unavailable")
@@ -321,6 +330,9 @@ func (h *Handler) createCodexLogin(ctx context.Context, manager *coreauth.Manage
 	}
 	if outcome, known := coreauth.SaveOutcomeFromError(err); known && outcome == coreauth.SaveOutcomeUncertain {
 		return errCodexRecoveryUncertain
+	}
+	if credentialOwnerChanged(err) {
+		return errCodexRecoveryChanged
 	}
 	if errors.Is(err, coreauth.ErrAuthAlreadyExists) {
 		return errCodexLoginExists

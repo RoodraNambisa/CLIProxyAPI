@@ -90,6 +90,10 @@ func (h *Handler) PostOAuthCallback(c *gin.Context) {
 		writeOAuthFailure(c, http.StatusNotFound, "oauth_session_expired", "unknown or expired state", true)
 		return
 	}
+	if sessionStatus != "" && canonicalProvider == "codex" && h.oauth.acknowledgeRetiredLogin(state) {
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		return
+	}
 	if sessionStatus != "" {
 		writeOAuthFailure(c, http.StatusConflict, "oauth_not_pending", "oauth flow is not pending", false)
 		return

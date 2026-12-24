@@ -26,7 +26,9 @@ func (h *Handler) RequestMetaToken(c *gin.Context) {
 	}
 	authSvc := metaauth.NewMetaAuth(cfg)
 
-	deviceFlow, errStartDeviceFlow := authSvc.StartDeviceFlow(c.Request.Context())
+	setup, releaseSetup := h.loginSetup(c)
+	defer releaseSetup()
+	deviceFlow, errStartDeviceFlow := authSvc.StartDeviceFlow(setup)
 	if errStartDeviceFlow != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to start device authorization flow"})
 		return

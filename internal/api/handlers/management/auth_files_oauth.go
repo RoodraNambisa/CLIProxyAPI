@@ -58,7 +58,7 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 	isWebUI := isWebUIRequest(c)
 	var forwarder *callbackForwarder
 	if isWebUI {
-		targetURL, errTarget := h.managementCallbackURL("/anthropic/callback")
+		targetURL, errTarget := managementCallbackURL(cfg, "/anthropic/callback")
 		if errTarget != nil {
 			log.WithError(errTarget).Error("failed to compute anthropic callback target")
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
@@ -170,7 +170,7 @@ func (h *Handler) startCodexOAuth(c *gin.Context, target *codexRecoveryTarget, p
 	if target != nil {
 		state = codexRecoveryStatePrefix + state
 	}
-	loginManager := h.coreAuthRuntimeManager()
+	loginManager := h.loginRequest(c).manager
 	loginStoreRevision, _ := loginManager.CodexLoginStoreVersion()
 	loginDir := cfg.AuthDir
 	openaiAuth := codex.NewCodexAuthWithProxyURL(cfg, proxyURL)
@@ -189,7 +189,7 @@ func (h *Handler) startCodexOAuth(c *gin.Context, target *codexRecoveryTarget, p
 	isWebUI := isWebUIRequest(c)
 	var forwarder *callbackForwarder
 	if isWebUI {
-		targetURL, errTarget := h.managementCallbackURL("/codex/callback")
+		targetURL, errTarget := managementCallbackURL(cfg, "/codex/callback")
 		if errTarget != nil {
 			log.WithError(errTarget).Error("failed to compute codex callback target")
 			writeOAuthFailure(c, http.StatusInternalServerError, "oauth_callback_unavailable", "callback server unavailable", true)
@@ -295,7 +295,7 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 	isWebUI := isWebUIRequest(c)
 	var forwarder *callbackForwarder
 	if isWebUI {
-		targetURL, errTarget := h.managementCallbackURL("/antigravity/callback")
+		targetURL, errTarget := managementCallbackURL(cfg, "/antigravity/callback")
 		if errTarget != nil {
 			log.WithError(errTarget).Error("failed to compute antigravity callback target")
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
@@ -445,7 +445,9 @@ func (h *Handler) RequestXAIToken(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	ctx := PopulateAuthContext(c.Request.Context(), c)
+	setup, releaseSetup := h.loginSetup(c)
+	defer releaseSetup()
+	ctx := PopulateAuthContext(setup, c)
 
 	fmt.Println("Initializing xAI authentication...")
 
@@ -507,7 +509,9 @@ func (h *Handler) RequestKimiToken(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
 		return
 	}
-	ctx := PopulateAuthContext(c.Request.Context(), c)
+	setup, releaseSetup := h.loginSetup(c)
+	defer releaseSetup()
+	ctx := PopulateAuthContext(setup, c)
 
 	fmt.Println("Initializing Kimi authentication...")
 

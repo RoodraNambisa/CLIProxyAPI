@@ -38,6 +38,9 @@ func (h *Handler) saveChannelOAuthRecord(ctx context.Context, record *auth.Auth)
 		}
 		defer unlock()
 		ctx = locked
+		if err := h.validateLoginOwner(ctx); err != nil {
+			return "", err
+		}
 		previous, _ = manager.GetByID(record.ID)
 	}
 

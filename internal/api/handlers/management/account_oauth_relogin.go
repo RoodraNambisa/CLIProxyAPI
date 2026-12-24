@@ -37,7 +37,12 @@ func (h *Handler) commitAccountLogin(ctx context.Context, manager *auth.Manager,
 		var saved string
 		owned, _ := manager.CredentialStoreSnapshot()
 		err := h.tokenDestination().use(owned, func(store auth.Store) error {
-			setFallbackStoreDirectory(store, owned, dir)
+			if err := h.validateLoginOwner(ctx); err != nil {
+				return err
+			}
+			if err := setFallbackStoreDirectory(store, owned, dir); err != nil {
+				return err
+			}
 			var err error
 			if creator, ok := store.(auth.ConditionalCreateStore); ok && !existingFile {
 				saved, err = creator.SaveIfAbsent(ctx, record)

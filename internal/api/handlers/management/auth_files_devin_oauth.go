@@ -26,7 +26,7 @@ type devinOAuthService interface {
 	CreateAuthRecord(ctx context.Context, token string) (*coreauth.Auth, error)
 }
 
-var newDevinOAuthService = func(cfg *config.Config) devinOAuthService {
+func newDevinOAuthService(cfg *config.Config) devinOAuthService {
 	client := util.SetProxy(&cfg.SDKConfig, &http.Client{Timeout: 30 * time.Second})
 	return devin.NewDevinAuthService(client)
 }
@@ -34,9 +34,8 @@ var newDevinOAuthService = func(cfg *config.Config) devinOAuthService {
 // devinCallbackURL builds the required loopback callback URL for Devin OAuth.
 // Devin's authorization page strictly validates that redirect_uri matches
 // http://127.0.0.1:<port>/callback (http protocol, 127.0.0.1 host, and /callback path).
-func (h *Handler) devinCallbackURL() (string, error) {
-	cfg := h.currentConfig()
-	if h == nil || cfg == nil || cfg.Port <= 0 {
+func devinCallbackURL(cfg *config.Config) (string, error) {
+	if cfg == nil || cfg.Port <= 0 {
 		return "", fmt.Errorf("server port is not configured")
 	}
 	return fmt.Sprintf("http://127.0.0.1:%d/callback", cfg.Port), nil
@@ -44,7 +43,12 @@ func (h *Handler) devinCallbackURL() (string, error) {
 
 // RequestDevinToken starts the same callback/status flow used by the other WebUI providers.
 func (h *Handler) RequestDevinToken(c *gin.Context) {
-	redirectURI, errRedirect := h.devinCallbackURL()
+	h.startDevinLogin(c, newDevinOAuthService)
+}
+
+func (h *Handler) startDevinLogin(c *gin.Context, factory func(*config.Config) devinOAuthService) {
+	cfg := h.oauthLoginConfig(c)
+	redirectURI, errRedirect := devinCallbackURL(cfg)
 	if errRedirect != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
 		return
@@ -60,8 +64,7 @@ func (h *Handler) RequestDevinToken(c *gin.Context) {
 		return
 	}
 
-	cfg := h.oauthLoginConfig(c)
-	authSvc := newDevinOAuthService(cfg)
+	authSvc := factory(cfg)
 	authURL := authSvc.BuildAuthorizationURL(redirectURI, pkceCodes.CodeChallenge, state)
 	respPayload := gin.H{"status": "ok", "url": authURL, "state": state}
 	c.Header("Cache-Control", "no-store")

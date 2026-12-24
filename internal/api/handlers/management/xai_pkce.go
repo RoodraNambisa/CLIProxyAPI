@@ -72,7 +72,9 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 		}
 	}()
 	authSvc := xaiauth.NewXAIAuth(cfg)
-	flow, err := authSvc.StartPKCE(c.Request.Context(), "http://"+listener.Addr().String()+"/callback")
+	setup, releaseSetup := h.loginSetup(c)
+	defer releaseSetup()
+	flow, err := authSvc.StartPKCE(setup, "http://"+listener.Addr().String()+"/callback")
 	if err != nil {
 		log.WithError(loginProxyError(c.Request.Context(), err)).Warn("start Grok PKCE login")
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to start Grok PKCE login"})
@@ -83,14 +85,12 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 		c.JSON(http.StatusTooManyRequests, gin.H{"error": "too many pending Grok logins"})
 		return
 	}
-	parent, available := h.lifetime.begin()
-	if !available {
+	worker := h.beginLogin(c, flow.State, "xai", xaiPKCETTL)
+	if worker == nil {
 		h.oauth.xai.remove(flow.State, pending)
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "login service unavailable"})
 		return
 	}
-	ctx, cancel := context.WithTimeout(h.loginContext(parent, c), xaiPKCETTL)
-	h.oauth.register(flow.State, "xai", cancel)
+	ctx := worker.Context
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -112,12 +112,11 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 		defer close(served)
 		if errServe := server.Serve(listener); errServe != nil && !errors.Is(errServe, http.ErrServerClosed) {
 			h.oauth.SetError(flow.State, "Grok callback listener stopped")
-			cancel()
+			worker.cancel()
 		}
 	}()
 	go func() {
-		defer h.lifetime.workers.Done()
-		defer cancel()
+		defer worker.finish()
 		defer func() {
 			if errClose := server.Close(); errClose != nil {
 				log.WithError(errClose).Warn("close Grok callback server")

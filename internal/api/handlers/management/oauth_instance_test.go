@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
@@ -83,7 +84,9 @@ func TestDeviceLoginTiedToLifecycleAndOriginalStore(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if mode != "new-store" && ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
 				t.Fatal("pending worker was not cancelled")
 			}
 			if mode != "shutdown" && mode != "cancel" {

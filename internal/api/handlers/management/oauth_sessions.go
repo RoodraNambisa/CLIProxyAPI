@@ -38,12 +38,23 @@ type oauthSession struct {
 	CreatedAt         time.Time
 	ExpiresAt         time.Time
 	cancel            context.CancelFunc
+	owner             context.Context
+	unwatch           func() bool
 	callback          chan oauthCallbackFilePayload
 	callbackSubmitted bool
 	recovery          *codexRecoveryResult
 }
 
+func (s *oauthSession) releaseOwner() {
+	if s.unwatch != nil {
+		s.unwatch()
+		s.unwatch = nil
+	}
+	s.owner = nil
+}
+
 func (s *oauthSession) stopLogin() {
+	s.releaseOwner()
 	s.callback = nil
 	if s.cancel != nil {
 		s.cancel()
@@ -61,18 +72,32 @@ type oauthSessionStore struct {
 
 func (s *oauthSessionStore) purgeExpiredLocked(now time.Time) {
 	for state, session := range s.sessions {
-		if !session.ExpiresAt.IsZero() && now.After(session.ExpiresAt) {
+		if session.Phase == oauthSessionPhaseSaving {
+			continue
+		}
+		if session.owner != nil && session.owner.Err() != nil {
+			s.ownerChangedLocked(state, session, now)
+			continue
+		}
+		if !session.ExpiresAt.IsZero() && !now.Before(session.ExpiresAt) {
+			if session.Status == "" && session.Phase == oauthSessionPhasePending {
+				session.stopLogin()
+				session.Status = "OAuth login expired"
+				session.ExpiresAt = now.Add(s.ttl)
+				s.sessions[state] = session
+				continue
+			}
 			session.stopLogin()
 			delete(s.sessions, state)
 		}
 	}
 }
 
-func (s *oauthSessionStore) register(state, provider string, cancel context.CancelFunc) {
+func (s *oauthSessionStore) registerPending(state, provider string, cancel context.CancelFunc, owner context.Context) bool {
 	state = strings.TrimSpace(state)
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if state == "" || provider == "" {
-		return
+		return false
 	}
 	now := time.Now()
 
@@ -84,7 +109,7 @@ func (s *oauthSessionStore) register(state, provider string, cancel context.Canc
 		if cancel != nil {
 			cancel()
 		}
-		return
+		return false
 	}
 	if s.sessions == nil {
 		s.sessions = make(map[string]oauthSession)
@@ -92,8 +117,8 @@ func (s *oauthSessionStore) register(state, provider string, cancel context.Canc
 	if s.ttl <= 0 {
 		s.ttl = oauthSessionTTL
 	}
-	if old, ok := s.sessions[state]; ok {
-		old.stopLogin()
+	if _, exists := s.sessions[state]; exists {
+		return false
 	}
 	session := oauthSession{
 		cancel:    cancel,
@@ -106,7 +131,51 @@ func (s *oauthSessionStore) register(state, provider string, cancel context.Canc
 	if provider == "codex" && isCodexRecoveryState(state) {
 		session.callback = make(chan oauthCallbackFilePayload, 1)
 	}
+	if owner != nil {
+		if owner.Err() != nil {
+			return false
+		}
+		session.owner = owner
+		session.unwatch = context.AfterFunc(owner, func() { s.retireOwner(state, owner) })
+	}
 	s.sessions[state] = session
+	return true
+}
+
+func (s *oauthSessionStore) retireOwner(state string, owner context.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if session, ok := s.sessions[state]; ok && session.owner == owner {
+		s.ownerChangedLocked(state, session, time.Now())
+	}
+}
+
+func (s *oauthSessionStore) ownerChangedLocked(state string, session oauthSession, now time.Time) {
+	if session.Provider != "codex" {
+		s.cancelLocked(state, session, now)
+		return
+	}
+	session.stopLogin()
+	session.Status = errCodexRecoveryChanged.message
+	session.recovery = &codexRecoveryResult{failure: errCodexRecoveryChanged}
+	session.Phase = oauthSessionPhaseComplete
+	session.ExpiresAt = now.Add(s.ttl)
+	s.sessions[state] = session
+}
+
+// Ordinary Codex clients post a callback and then poll for a credential
+// conflict. Acknowledge once without forwarding or retaining the stale code.
+func (s *oauthSessionStore) acknowledgeRetiredLogin(state string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.purgeExpiredLocked(time.Now())
+	session, ok := s.sessions[state]
+	if !ok || session.Provider != "codex" || isCodexRecoveryState(state) || session.callbackSubmitted || session.recovery == nil || session.recovery.failure != errCodexRecoveryChanged {
+		return false
+	}
+	session.callbackSubmitted = true
+	s.sessions[state] = session
+	return true
 }
 
 func (s *oauthSessionStore) SetError(state, message string) {
@@ -133,6 +202,7 @@ func (s *oauthSessionStore) SetError(state, message string) {
 	}
 	session.stopLogin()
 	session.Status = message
+	session.Phase = oauthSessionPhaseComplete
 	session.ExpiresAt = now.Add(s.ttl)
 	s.sessions[state] = session
 }
@@ -203,6 +273,7 @@ func (s *oauthSessionStore) BeginSave(state, provider string) bool {
 	if !ok || session.Status != "" || session.Phase != oauthSessionPhasePending || !strings.EqualFold(session.Provider, provider) {
 		return false
 	}
+	session.releaseOwner()
 	session.cancel = nil
 	session.callback = nil
 	session.Phase = oauthSessionPhaseSaving
@@ -223,7 +294,11 @@ func (s *oauthSessionStore) Cancel(state string) bool {
 
 	s.purgeExpiredLocked(now)
 	session, ok := s.sessions[state]
-	if !ok || session.Status != "" || session.Phase != oauthSessionPhasePending {
+	return ok && s.cancelLocked(state, session, now)
+}
+
+func (s *oauthSessionStore) cancelLocked(state string, session oauthSession, now time.Time) bool {
+	if session.Status != "" || session.Phase != oauthSessionPhasePending {
 		return false
 	}
 	session.stopLogin()

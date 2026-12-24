@@ -18,6 +18,12 @@ type loginProxy struct {
 	Save bool   `json:"save_proxy"`
 }
 
+// OAuthLoginProxy pins the login scope before reading a potentially slow body.
+func (h *Handler) OAuthLoginProxy(start gin.HandlerFunc) gin.HandlerFunc {
+	handler := WithOAuthLoginProxy(start)
+	return func(c *gin.Context) { h.loginRequest(c); handler(c) }
+}
+
 // WithOAuthLoginProxy is registered for POST only. Userinfo must never enter
 // the authorization URL, the state token or the management access log.
 func WithOAuthLoginProxy(start gin.HandlerFunc) gin.HandlerFunc {
@@ -49,7 +55,7 @@ func WithOAuthLoginProxy(start gin.HandlerFunc) gin.HandlerFunc {
 }
 
 func (h *Handler) oauthLoginConfig(c *gin.Context) *config.Config {
-	cfg := h.currentConfig()
+	cfg := h.loginRequest(c).config
 	proxy, ok := c.Request.Context().Value(loginProxyKey{}).(loginProxy)
 	if cfg == nil || !ok {
 		return cfg

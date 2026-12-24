@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/authfileguard"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/credentialweight"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
@@ -331,13 +332,17 @@ func (h *Handler) configuredAuthDirSnapshot() string {
 
 // Only the compatibility store takes its base path from the handler. A
 // manager-owned store is configured by its caller and may use a different root.
-func setFallbackStoreDirectory(store, owned coreauth.Store, baseDir string) {
-	if dirSetter, ok := store.(interface{ SetBaseDir(string) }); ok && owned == nil {
-		dirSetter.SetBaseDir(baseDir)
+func setFallbackStoreDirectory(store, owned coreauth.Store, baseDir string) error {
+	if owned != nil {
+		return nil
 	}
+	return authfileguard.BindMirror(store, baseDir)
 }
 
 func (h *Handler) prepareTokenRecord(ctx context.Context, record *coreauth.Auth) error {
+	if err := h.validateLoginOwner(ctx); err != nil {
+		return err
+	}
 	if record == nil {
 		return fmt.Errorf("token record is nil")
 	}
@@ -354,9 +359,6 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 	owner := h.routingSnapshot()
 	owned, revision := owner.manager.CredentialStoreSnapshot()
 	dir := h.configuredAuthDirSnapshot()
-	if err := h.validateLoginOwner(ctx); err != nil {
-		return "", err
-	}
 	if err := h.prepareTokenRecord(ctx, record); err != nil {
 		return "", err
 	}
@@ -366,7 +368,15 @@ func (h *Handler) saveTokenRecord(ctx context.Context, record *coreauth.Auth) (s
 		if h.routingSnapshot() != owner || current != revision || h.configuredAuthDirSnapshot() != dir {
 			return errors.New("credential owner changed before save")
 		}
-		setFallbackStoreDirectory(store, owned, dir)
+		if err := h.validateLoginOwner(ctx); err != nil {
+			return err
+		}
+		if err := setFallbackStoreDirectory(store, owned, dir); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var err error
 		savedPath, err = store.Save(ctx, record)
 		return err

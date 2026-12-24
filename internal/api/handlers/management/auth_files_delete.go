@@ -338,7 +338,9 @@ func (op credentialOperation) deleteAuthFileByNameAtRootExpected(ctx context.Con
 				}
 				return builtin.DeleteAuthFileAtRoot(operationCtx, root, filepath.FromSlash(displayName))
 			}
-			setFallbackStoreDirectory(store, owned, lexicalAuthDir)
+			if err := setFallbackStoreDirectory(store, owned, lexicalAuthDir); err != nil {
+				return coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeRolledBack, err)
+			}
 			conditionalStore, supportsConditionalDelete := store.(coreauth.SourceConditionalDeleteStore)
 			if !supportsConditionalDelete {
 				return coreauth.NewDeleteOutcomeError(coreauth.DeleteOutcomeRolledBack, errors.New("custom auth store does not support source-conditional deletion"))

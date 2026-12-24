@@ -1,7 +1,6 @@
 package management
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,7 +14,8 @@ import (
 
 // ImportVertexCredential handles uploading a Vertex service account JSON and saving it as an auth record.
 func (h *Handler) ImportVertexCredential(c *gin.Context) {
-	cfg := h.currentConfig()
+	view := h.credentialView()
+	cfg := view.config
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "config unavailable"})
 		return
@@ -98,9 +98,13 @@ func (h *Handler) ImportVertexCredential(c *gin.Context) {
 		Metadata: metadata,
 	}
 
-	ctx := context.Background()
-	if reqCtx := c.Request.Context(); reqCtx != nil {
-		ctx = reqCtx
+	ctx := view.loginContext(c.Request.Context())
+	if ctx.Err() != nil {
+		return
+	}
+	if !h.loginCurrent(view.binding) {
+		c.JSON(http.StatusConflict, gin.H{"error": "credential_changed"})
+		return
 	}
 	savedPath, err := h.saveTokenRecord(ctx, record)
 	if err != nil {
