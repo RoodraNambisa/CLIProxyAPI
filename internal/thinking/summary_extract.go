@@ -99,28 +99,7 @@ func ExtractSummaryConfig(body []byte, format string) SummaryConfig {
 			return config
 		}
 	case "interactions":
-		for _, path := range []string{
-			"generation_config.thinking_summaries",
-			"generation_config.thinkingSummaries",
-		} {
-			if config, ok := interactionsSummaryConfig(body, path); ok {
-				return config
-			}
-		}
-		// Existing Interactions translators accept the OpenAI-style top-level
-		// compatibility object. Keep the official generation_config selector
-		// authoritative when both are present.
-		if config, ok := interactionsSummaryConfig(body, "reasoning.summary"); ok {
-			return config
-		}
-		if config, ok := firstSummaryBoolConfig(body, []string{
-			"generation_config.thinking_config.include_thoughts",
-			"generation_config.thinking_config.includeThoughts",
-			"generation_config.thinkingConfig.include_thoughts",
-			"generation_config.thinkingConfig.includeThoughts",
-		}); ok {
-			return config
-		}
+		return interactionSummary(body, true)
 	}
 
 	return SummaryConfig{}

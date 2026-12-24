@@ -7,7 +7,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/thinking"
 	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 // Applier implements thinking.ProviderApplier for the native Interactions API.
@@ -31,129 +30,28 @@ func (a *Applier) Apply(body []byte, config thinking.ThinkingConfig, modelInfo *
 		body = []byte(`{}`)
 	}
 
-	result := stripInteractionsThinkingFields(body)
+	level, keepSummary := interactionLevel(config)
+	return thinking.ApplyInteractionsFields(body, normalizeInteractionsLevel(level, modelInfo), keepSummary), nil
+}
+
+// Preserve visibility intent for automatic or clamped amounts, including
+// explicit zero budgets. ModeNone without a minimum disables it entirely.
+func interactionLevel(config thinking.ThinkingConfig) (string, bool) {
 	switch config.Mode {
-	case thinking.ModeLevel:
-		return applyInteractionsLevel(result, body, string(config.Level), modelInfo), nil
-	case thinking.ModeBudget:
-		return applyInteractionsBudget(result, body, config.Budget, modelInfo), nil
 	case thinking.ModeAuto:
-		return setInteractionsThinkingSummaries(result, body), nil
+		return "", true
+	case thinking.ModeLevel:
+		return string(config.Level), true
 	case thinking.ModeNone:
-		return applyInteractionsNone(result, body, config, modelInfo), nil
-	default:
-		return body, nil
-	}
-}
-
-func applyInteractionsBudget(result, original []byte, budget int, modelInfo *registry.ModelInfo) []byte {
-	level, ok := thinking.ConvertBudgetToLevel(budget)
-	if !ok {
-		return setInteractionsThinkingSummaries(result, original)
-	}
-	switch level {
-	case string(thinking.LevelNone), string(thinking.LevelAuto):
-		// Thinking amount and summary visibility are independent. Interactions has
-		// no wire-level "none" thinking level, so preserve only explicit summary
-		// intent and otherwise let the target model use its documented default.
-		return setInteractionsThinkingSummaries(result, original)
-	default:
-		return applyInteractionsLevel(result, original, level, modelInfo)
-	}
-}
-
-func applyInteractionsLevel(result, original []byte, level string, modelInfo *registry.ModelInfo) []byte {
-	level = normalizeInteractionsLevel(level, modelInfo)
-	if level != "" {
-		result, _ = sjson.SetBytes(result, "generation_config.thinking_level", level)
-	}
-	return setInteractionsThinkingSummaries(result, original)
-}
-
-func applyInteractionsNone(result, original []byte, config thinking.ThinkingConfig, modelInfo *registry.ModelInfo) []byte {
-	if config.Level != "" {
-		return applyInteractionsLevel(result, original, string(config.Level), modelInfo)
-	}
-	if config.Budget > 0 {
-		return applyInteractionsBudget(result, original, config.Budget, modelInfo)
-	}
-	// With the amount fully disabled, visibility is irrelevant. Restoring
-	// thinking_summaries alone could make a default-on model reason and return a
-	// summary despite the explicit none override.
-	return result
-}
-
-func stripInteractionsThinkingFields(body []byte) []byte {
-	result := body
-	for _, path := range []string{
-		"generation_config.thinking_level",
-		"generation_config.thinkingLevel",
-		"generation_config.thinking_budget",
-		"generation_config.thinkingBudget",
-		"generation_config.thinking_summaries",
-		"generation_config.thinkingSummaries",
-		"generation_config.thinking_config",
-		"generation_config.thinkingConfig",
-		"generationConfig.thinkingLevel",
-		"generationConfig.thinking_level",
-		"generationConfig.thinkingBudget",
-		"generationConfig.thinking_budget",
-		"generationConfig.thinkingSummaries",
-		"generationConfig.thinking_summaries",
-		"generationConfig.thinkingConfig",
-	} {
-		result, _ = sjson.DeleteBytes(result, path)
-	}
-	return result
-}
-
-func setInteractionsThinkingSummaries(result, original []byte) []byte {
-	if value, okValue := originalInteractionsThinkingSummaries(original); okValue {
-		result, _ = sjson.SetBytes(result, "generation_config.thinking_summaries", value)
-		return result
-	}
-	if includeThoughts, okValue := originalInteractionsIncludeThoughts(original); okValue {
-		value := "none"
-		if includeThoughts {
-			value = "auto"
+		if config.Level != "" {
+			return string(config.Level), true
 		}
-		result, _ = sjson.SetBytes(result, "generation_config.thinking_summaries", value)
-	}
-	return result
-}
-
-func originalInteractionsThinkingSummaries(body []byte) (string, bool) {
-	for _, path := range []string{
-		"generation_config.thinking_summaries",
-		"generation_config.thinkingSummaries",
-	} {
-		value := gjson.GetBytes(body, path)
-		if value.Type != gjson.String {
-			continue
-		}
-		switch normalized := strings.ToLower(strings.TrimSpace(value.String())); normalized {
-		case "auto", "none":
-			return normalized, true
+		if config.Budget <= 0 {
+			return "", false
 		}
 	}
-	return "", false
-}
-
-func originalInteractionsIncludeThoughts(body []byte) (bool, bool) {
-	for _, path := range []string{
-		"generation_config.thinking_config.include_thoughts",
-		"generation_config.thinking_config.includeThoughts",
-		"generation_config.thinkingConfig.include_thoughts",
-		"generation_config.thinkingConfig.includeThoughts",
-	} {
-		switch value := gjson.GetBytes(body, path); value.Type {
-		case gjson.True:
-			return true, true
-		case gjson.False:
-			return false, true
-		}
-	}
-	return false, false
+	level, _ := thinking.ConvertBudgetToLevel(config.Budget)
+	return level, true
 }
 
 func normalizeInteractionsLevel(level string, modelInfo *registry.ModelInfo) string {
