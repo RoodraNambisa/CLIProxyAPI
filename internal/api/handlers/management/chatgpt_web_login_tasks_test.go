@@ -292,12 +292,12 @@ func TestParseChatGPTWebLoginInputs(t *testing.T) {
 
 func TestHandlerShutdownCancelsLoginAndMutationManagersBeforeWaiting(t *testing.T) {
 	loginTasks := newChatGPTWebLoginTaskManager()
-	_, loginCtx, errLogin := loginTasks.create([]chatGPTWebLoginInput{{Line: 1, Email: "login@example.com"}})
+	_, loginCtx, errLogin := loginTasks.create(t.Context(), []chatGPTWebLoginInput{{Line: 1, Email: "login@example.com"}})
 	if errLogin != nil {
 		t.Fatal(errLogin)
 	}
 	mutationTasks := newChatGPTWebMutationTaskManager()
-	_, mutationCtx, errMutation := mutationTasks.create(chatGPTWebMutationTaskImport, []chatGPTWebMutationTaskResult{{File: "import.json", Status: chatGPTWebLoginResultQueued}})
+	_, mutationCtx, errMutation := mutationTasks.create(t.Context(), chatGPTWebMutationTaskImport, []chatGPTWebMutationTaskResult{{File: "import.json", Status: chatGPTWebLoginResultQueued}})
 	if errMutation != nil {
 		t.Fatal(errMutation)
 	}
@@ -1262,7 +1262,7 @@ func TestChatGPTWebLoginTaskShutdownClassifiesPersistenceOutcome(t *testing.T) {
 			if errShutdown := h.Shutdown(shutdownCtx); errShutdown != nil {
 				t.Fatalf("Shutdown() error = %v", errShutdown)
 			}
-			completed, ok := h.chatGPTWebTaskManager().get(task.ID)
+			completed, ok := shutdownLoginSnapshot(h.chatGPTWebTaskManager(), task.ID)
 			if !ok || completed.State != test.wantState || completed.Canceled != test.wantCanceled || completed.Failed != test.wantFailed {
 				t.Fatalf("shutdown task = %+v, exists=%v", completed, ok)
 			}
@@ -1309,7 +1309,7 @@ func TestChatGPTWebLoginTaskShutdownRejectsCommitAfterLoginReturns(t *testing.T)
 	if errShutdown := <-shutdownDone; errShutdown != nil {
 		t.Fatalf("Shutdown() error = %v", errShutdown)
 	}
-	completed, ok := h.chatGPTWebTaskManager().get(task.ID)
+	completed, ok := shutdownLoginSnapshot(h.chatGPTWebTaskManager(), task.ID)
 	if !ok || completed.State != chatGPTWebLoginTaskCanceled || completed.Canceled != 1 {
 		t.Fatalf("shutdown task = %+v, exists=%v", completed, ok)
 	}
@@ -1382,7 +1382,7 @@ func TestChatGPTWebLoginTaskManagerShutdownCancelsActiveTask(t *testing.T) {
 	if errShutdown := h.Shutdown(shutdownCtx); errShutdown != nil {
 		t.Fatalf("Shutdown() error = %v", errShutdown)
 	}
-	completed, ok := h.chatGPTWebTaskManager().get(task.ID)
+	completed, ok := shutdownLoginSnapshot(h.chatGPTWebTaskManager(), task.ID)
 	if !ok || completed.State != chatGPTWebLoginTaskCanceled {
 		t.Fatalf("shutdown task = %+v, exists=%v", completed, ok)
 	}
@@ -1539,7 +1539,7 @@ func TestChatGPTWebManualReloginAdmissionBurstHasHardLimit(t *testing.T) {
 
 func TestChatGPTWebLoginTaskFinishCancelsTaskContext(t *testing.T) {
 	manager := newChatGPTWebLoginTaskManager()
-	task, taskCtx, errCreate := manager.create([]chatGPTWebLoginInput{{
+	task, taskCtx, errCreate := manager.create(t.Context(), []chatGPTWebLoginInput{{
 		Line:       1,
 		Email:      "finished@example.com",
 		Password:   "password",
@@ -2659,4 +2659,13 @@ func mustMarshalChatGPTWebTask(t *testing.T, task chatGPTWebLoginTask) string {
 		t.Fatal(errMarshal)
 	}
 	return string(data)
+}
+
+// A stopped handler no longer exposes results via HTTP. Inspect the private
+// final snapshot to check whether a save completed or rolled back on shutdown.
+func shutdownLoginSnapshot(m *chatGPTWebLoginTaskManager, id string) (*chatGPTWebLoginTask, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	task, ok := m.tasks[id]
+	return cloneChatGPTWebLoginTask(task), ok
 }

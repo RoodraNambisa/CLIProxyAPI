@@ -3,7 +3,6 @@ package management
 import (
 	"context"
 	"errors"
-	"sync"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 )
@@ -11,7 +10,7 @@ import (
 // Capture the file root, callbacks, executor owner and store before consuming
 // client input. Workers never look up a replacement through the HTTP handler.
 type webCredentialWork struct {
-	credentialOperation
+	credentialTaskOperation
 	logins    *chatGPTWebLoginTaskManager
 	mutations *chatGPTWebMutationTaskManager
 }
@@ -21,7 +20,7 @@ func (h *Handler) webCredentialWork() *webCredentialWork {
 		return &webCredentialWork{}
 	}
 	tasks := h.tasks.ready()
-	return &webCredentialWork{credentialOperation: h.credentialOperation(), logins: tasks.logins, mutations: tasks.mutations}
+	return &webCredentialWork{credentialTaskOperation: h.credentialTaskOperation(), logins: tasks.logins, mutations: tasks.mutations}
 }
 
 func webTaskExecutor[T any](op *webCredentialWork, capability string) (T, error) {
@@ -58,25 +57,7 @@ func (op *webCredentialWork) runBatch(ctx context.Context, id string, n int, bat
 		tasks.finish(batch.kind, id, true)
 		return
 	}
-	jobs := make(chan int)
-	var wg sync.WaitGroup
-	for range min(batch.workers, n) {
-		wg.Go(func() {
-			for index := range jobs {
-				batch.process(ctx, tasks, id, index)
-			}
-		})
-	}
-sendLoop:
-	for index := range n {
-		select {
-		case jobs <- index:
-		case <-ctx.Done():
-			break sendLoop
-		}
-	}
-	close(jobs)
-	wg.Wait()
+	dispatchCredentialBatch(ctx, n, batch.workers, func(index int) { batch.process(ctx, tasks, id, index) })
 	tasks.finish(batch.kind, id, ctx.Err() != nil)
 }
 

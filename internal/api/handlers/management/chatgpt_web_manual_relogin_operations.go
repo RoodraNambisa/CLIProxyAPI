@@ -334,28 +334,12 @@ func (m *chatGPTWebLoginTaskManager) findManualReloginOperation(idempotencyHash,
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	id := ""
+	// A filename can be reused. Never fall back to a different identity
+	// or substitute another operation for a supplied idempotency key.
 	if idempotencyHash != "" {
-		id = m.manualIdempotency[idempotencyHash]
+		return m.findManualReloginOperationLocked(idempotencyHash, "", "", activeOnly)
 	}
-	if id == "" && strings.TrimSpace(fingerprint) != "" {
-		id = m.manualLatest[chatGPTWebManualReloginLatestKey(fileName, fingerprint)]
-	}
-	if id == "" && strings.TrimSpace(fileName) != "" {
-		for candidateID, candidate := range m.manualOperations {
-			if candidate == nil || candidate.Snapshot.FileName != strings.TrimSpace(fileName) {
-				continue
-			}
-			if current := m.manualOperations[id]; current == nil || current.Snapshot.CreatedAt.Before(candidate.Snapshot.CreatedAt) {
-				id = candidateID
-			}
-		}
-	}
-	record := m.manualOperations[id]
-	if record == nil || (activeOnly && !chatGPTWebManualReloginOperationActive(record.Snapshot.Status)) {
-		return chatGPTWebManualReloginOperationSnapshot{}, false
-	}
-	return record.Snapshot, true
+	return m.findManualReloginOperationLocked("", fileName, fingerprint, activeOnly)
 }
 
 func (m *chatGPTWebLoginTaskManager) getManualReloginOperation(operationID string) (chatGPTWebManualReloginOperationSnapshot, bool) {
@@ -683,7 +667,7 @@ func (h *Handler) StartChatGPTWebReloginOperation(c *gin.Context) {
 				c.JSON(http.StatusConflict, gin.H{"error": "idempotency key belongs to another credential", "error_category": "idempotency_conflict"})
 				return
 			}
-			if len(c.Request.Header.Values(credentialRevisionHeader)) != 0 {
+			if chatGPTWebManualReloginOperationActive(existing.Status) || len(c.Request.Header.Values(credentialRevisionHeader)) != 0 {
 				op := h.webCredentialWork()
 				auth := op.reloginTarget(c, name)
 				if auth == nil {

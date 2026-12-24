@@ -54,7 +54,7 @@ type chatGPTWebMutationTask struct {
 	Canceled    int                            `json:"canceled"`
 	Results     []chatGPTWebMutationTaskResult `json:"results"`
 
-	cancel context.CancelFunc
+	credentialTaskLease
 }
 
 type chatGPTWebImportRuntimeSnapshot struct {
@@ -141,7 +141,7 @@ func (m *chatGPTWebMutationTaskManager) reserveImport(target string, auth *corea
 	}, ""
 }
 
-func (m *chatGPTWebMutationTaskManager) create(kind string, results []chatGPTWebMutationTaskResult) (*chatGPTWebMutationTask, context.Context, error) {
+func (m *chatGPTWebMutationTaskManager) create(owner context.Context, kind string, results []chatGPTWebMutationTaskResult) (*chatGPTWebMutationTask, context.Context, error) {
 	if m == nil {
 		return nil, nil, errors.New("chatgpt web task manager is unavailable")
 	}
@@ -150,6 +150,9 @@ func (m *chatGPTWebMutationTaskManager) create(kind string, results []chatGPTWeb
 	m.pruneLocked(kind)
 	if m.closed {
 		return nil, nil, errChatGPTWebLoginTaskClosed
+	}
+	if owner == nil || owner.Err() != nil {
+		return nil, nil, errCredentialOwnerChanged
 	}
 	tasks := m.tasks[kind]
 	if tasks == nil {
@@ -164,15 +167,15 @@ func (m *chatGPTWebMutationTaskManager) create(kind string, results []chatGPTWeb
 			return nil, nil, errChatGPTWebLoginTaskCapacity
 		}
 	}
-	ctx, cancel := context.WithCancel(m.rootCtx)
+	ctx, lease := newCredentialTaskLease(m.rootCtx, owner)
 	task := &chatGPTWebMutationTask{
-		ID:        uuid.NewString(),
-		Kind:      kind,
-		State:     chatGPTWebLoginTaskQueued,
-		CreatedAt: m.currentTime(),
-		Total:     len(results),
-		Results:   append([]chatGPTWebMutationTaskResult(nil), results...),
-		cancel:    cancel,
+		ID:                  uuid.NewString(),
+		Kind:                kind,
+		State:               chatGPTWebLoginTaskQueued,
+		CreatedAt:           m.currentTime(),
+		Total:               len(results),
+		Results:             append([]chatGPTWebMutationTaskResult(nil), results...),
+		credentialTaskLease: lease,
 	}
 	tasks[task.ID] = task
 	m.workers.Add(1)
@@ -195,7 +198,7 @@ func (m *chatGPTWebMutationTaskManager) start(kind, id string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task := m.taskLocked(kind, id)
-	if task == nil || task.State != chatGPTWebLoginTaskQueued {
+	if task == nil || task.expired() || task.State != chatGPTWebLoginTaskQueued {
 		return false
 	}
 	now := m.currentTime()
@@ -208,7 +211,7 @@ func (m *chatGPTWebMutationTaskManager) markRunning(kind, id string, index int) 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task := m.taskLocked(kind, id)
-	if task == nil || task.State != chatGPTWebLoginTaskRunning || index < 0 || index >= len(task.Results) || task.Results[index].Status != chatGPTWebLoginResultQueued {
+	if task == nil || task.expired() || task.State != chatGPTWebLoginTaskRunning || index < 0 || index >= len(task.Results) || task.Results[index].Status != chatGPTWebLoginResultQueued {
 		return false
 	}
 	task.Results[index].Status = chatGPTWebLoginResultRunning
@@ -219,7 +222,7 @@ func (m *chatGPTWebMutationTaskManager) beginCommit(kind, id string, index int) 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task := m.taskLocked(kind, id)
-	if m.closed || task == nil || task.State != chatGPTWebLoginTaskRunning || index < 0 || index >= len(task.Results) || task.Results[index].Status != chatGPTWebLoginResultRunning {
+	if m.closed || task == nil || task.expired() || task.State != chatGPTWebLoginTaskRunning || index < 0 || index >= len(task.Results) || task.Results[index].Status != chatGPTWebLoginResultRunning {
 		return false
 	}
 	task.Results[index].Status = chatGPTWebLoginResultCommit
@@ -290,14 +293,17 @@ func (m *chatGPTWebMutationTaskManager) get(kind, id string) (*chatGPTWebMutatio
 	defer m.mu.Unlock()
 	m.pruneLocked(kind)
 	task := m.taskLocked(kind, id)
-	return cloneChatGPTWebMutationTask(task), task != nil
+	if task == nil || task.expired() {
+		return nil, false
+	}
+	return cloneChatGPTWebMutationTask(task), true
 }
 
 func (m *chatGPTWebMutationTaskManager) cancel(kind, id string) (*chatGPTWebMutationTask, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task := m.taskLocked(kind, id)
-	if task == nil {
+	if task == nil || task.expired() {
 		return nil, false
 	}
 	if isTerminalChatGPTWebLoginTaskState(task.State) {
@@ -424,7 +430,7 @@ func (m *chatGPTWebMutationTaskManager) importRuntimeSnapshot() chatGPTWebImport
 	m.mu.Lock()
 	snapshot := chatGPTWebImportRuntimeSnapshot{}
 	for _, task := range m.tasks[chatGPTWebMutationTaskImport] {
-		if task == nil || isTerminalChatGPTWebLoginTaskState(task.State) {
+		if task == nil || task.expired() || isTerminalChatGPTWebLoginTaskState(task.State) {
 			continue
 		}
 		for index := range task.Results {
@@ -462,7 +468,7 @@ func (m *chatGPTWebMutationTaskManager) prune() {
 func (m *chatGPTWebMutationTaskManager) pruneLocked(kind string) {
 	cutoff := m.currentTime().Add(-chatGPTWebLoginTaskRetention)
 	for id, task := range m.tasks[kind] {
-		if task.CompletedAt != nil && task.CompletedAt.Before(cutoff) {
+		if task.CompletedAt != nil && (task.expired() || task.CompletedAt.Before(cutoff)) {
 			delete(m.tasks[kind], id)
 		}
 	}
@@ -527,7 +533,7 @@ func cloneChatGPTWebMutationTask(task *chatGPTWebMutationTask) *chatGPTWebMutati
 	}
 	clone := *task
 	clone.Results = append([]chatGPTWebMutationTaskResult(nil), task.Results...)
-	clone.cancel = nil
+	clone.credentialTaskLease = credentialTaskLease{}
 	return &clone
 }
 

@@ -65,7 +65,7 @@ type codexAgentIdentityTask struct {
 	ProgressPercent int                            `json:"progress_percent"`
 	Results         []codexAgentIdentityTaskResult `json:"results"`
 
-	cancel        context.CancelFunc
+	credentialTaskLease
 	progressTotal int64
 }
 
@@ -94,7 +94,7 @@ func newCodexAgentIdentityTaskManager() *codexAgentIdentityTaskManager {
 	}
 }
 
-func (m *codexAgentIdentityTaskManager) create(results []codexAgentIdentityTaskResult) (*codexAgentIdentityTask, context.Context, error) {
+func (m *codexAgentIdentityTaskManager) create(owner context.Context, results []codexAgentIdentityTaskResult) (*codexAgentIdentityTask, context.Context, error) {
 	if m == nil {
 		return nil, nil, errAgentIdentityTaskClosed
 	}
@@ -107,6 +107,9 @@ func (m *codexAgentIdentityTaskManager) create(results []codexAgentIdentityTaskR
 	if m.closed {
 		return nil, nil, errAgentIdentityTaskClosed
 	}
+	if owner == nil || owner.Err() != nil {
+		return nil, nil, errCredentialOwnerChanged
+	}
 	if m.activeCountLocked() >= agentIdentityTaskMaxActive {
 		return nil, nil, errAgentIdentityTaskCapacity
 	}
@@ -116,14 +119,14 @@ func (m *codexAgentIdentityTaskManager) create(results []codexAgentIdentityTaskR
 			return nil, nil, errAgentIdentityTaskCapacity
 		}
 	}
-	ctx, cancel := context.WithCancel(m.rootCtx)
+	ctx, lease := newCredentialTaskLease(m.rootCtx, owner)
 	task := &codexAgentIdentityTask{
-		ID:        uuid.NewString(),
-		Status:    agentIdentityTaskQueued,
-		CreatedAt: m.currentTime(),
-		Total:     len(results),
-		Results:   append([]codexAgentIdentityTaskResult(nil), results...),
-		cancel:    cancel,
+		ID:                  uuid.NewString(),
+		Status:              agentIdentityTaskQueued,
+		CreatedAt:           m.currentTime(),
+		Total:               len(results),
+		Results:             append([]codexAgentIdentityTaskResult(nil), results...),
+		credentialTaskLease: lease,
 	}
 	m.tasks[task.ID] = task
 	m.workers.Add(1)
@@ -134,7 +137,7 @@ func (m *codexAgentIdentityTaskManager) start(id string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task := m.tasks[id]
-	if task == nil || task.Status != agentIdentityTaskQueued {
+	if task == nil || task.expired() || task.Status != agentIdentityTaskQueued {
 		return false
 	}
 	now := m.currentTime()
@@ -147,7 +150,7 @@ func (m *codexAgentIdentityTaskManager) markRunning(id string, index int) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task := m.tasks[id]
-	if task == nil || task.Status != agentIdentityTaskRunning || index < 0 || index >= len(task.Results) || task.Results[index].Status != agentIdentityItemQueued {
+	if task == nil || task.expired() || task.Status != agentIdentityTaskRunning || index < 0 || index >= len(task.Results) || task.Results[index].Status != agentIdentityItemQueued {
 		return false
 	}
 	task.Results[index].Status = agentIdentityItemRunning
@@ -193,7 +196,7 @@ func (m *codexAgentIdentityTaskManager) beginCommit(id string, index int) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task := m.tasks[id]
-	if m.closed || task == nil || task.Status != agentIdentityTaskRunning || index < 0 || index >= len(task.Results) || task.Results[index].Status != agentIdentityItemRunning {
+	if m.closed || task == nil || task.expired() || task.Status != agentIdentityTaskRunning || index < 0 || index >= len(task.Results) || task.Results[index].Status != agentIdentityItemRunning {
 		return false
 	}
 	m.updateStageLocked(task, index, "persisting", 85)
@@ -287,14 +290,17 @@ func (m *codexAgentIdentityTaskManager) get(id string) (*codexAgentIdentityTask,
 	defer m.mu.Unlock()
 	m.pruneLocked()
 	task := m.tasks[id]
-	return cloneCodexAgentIdentityTask(task), task != nil
+	if task == nil || task.expired() {
+		return nil, false
+	}
+	return cloneCodexAgentIdentityTask(task), true
 }
 
 func (m *codexAgentIdentityTaskManager) cancel(id string) (*codexAgentIdentityTask, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	task := m.tasks[id]
-	if task == nil {
+	if task == nil || task.expired() {
 		return nil, false
 	}
 	if isTerminalAgentIdentityTaskStatus(task.Status) {
@@ -393,7 +399,7 @@ func (m *codexAgentIdentityTaskManager) activeCountLocked() int {
 func (m *codexAgentIdentityTaskManager) pruneLocked() {
 	cutoff := m.currentTime().Add(-agentIdentityTaskRetention)
 	for id, task := range m.tasks {
-		if task != nil && task.CompletedAt != nil && task.CompletedAt.Before(cutoff) {
+		if task != nil && task.CompletedAt != nil && (task.expired() || task.CompletedAt.Before(cutoff)) {
 			delete(m.tasks, id)
 		}
 	}
@@ -431,7 +437,7 @@ func cloneCodexAgentIdentityTask(task *codexAgentIdentityTask) *codexAgentIdenti
 	}
 	clone := *task
 	clone.Results = append([]codexAgentIdentityTaskResult(nil), task.Results...)
-	clone.cancel = nil
+	clone.credentialTaskLease = credentialTaskLease{}
 	return &clone
 }
 

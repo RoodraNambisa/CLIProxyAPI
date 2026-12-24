@@ -14,13 +14,13 @@ func TestManagementShutdownSealsUninitializedTasks(t *testing.T) {
 	if err := h.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := h.chatGPTWebTaskManager().create(nil); !errors.Is(err, errChatGPTWebLoginTaskClosed) {
+	if _, _, err := h.chatGPTWebTaskManager().create(t.Context(), nil); !errors.Is(err, errChatGPTWebLoginTaskClosed) {
 		t.Fatalf("login: %v", err)
 	}
-	if _, _, err := h.chatGPTWebMutationTaskManager().create(chatGPTWebMutationTaskImport, nil); !errors.Is(err, errChatGPTWebLoginTaskClosed) {
+	if _, _, err := h.chatGPTWebMutationTaskManager().create(t.Context(), chatGPTWebMutationTaskImport, nil); !errors.Is(err, errChatGPTWebLoginTaskClosed) {
 		t.Fatalf("mutation: %v", err)
 	}
-	if _, _, err := h.codexAgentIdentityTaskManager().create([]codexAgentIdentityTaskResult{{}}); !errors.Is(err, errAgentIdentityTaskClosed) {
+	if _, _, err := h.codexAgentIdentityTaskManager().create(t.Context(), []codexAgentIdentityTaskResult{{}}); !errors.Is(err, errAgentIdentityTaskClosed) {
 		t.Fatalf("identity: %v", err)
 	}
 	_, _, err := h.usagePruneTaskManagerSnapshot().submit(usagePrunePolicy{}, func(context.Context, usagePrunePolicy) usagePruneOutcome { return usagePruneOutcome{} })

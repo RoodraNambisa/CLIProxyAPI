@@ -94,14 +94,10 @@ func (h *Handler) StartChatGPTWebImportTask(c *gin.Context) {
 	if !acceptCredentialTask(c, &op.credentialOperation) {
 		return
 	}
-	taskManager := h.chatGPTWebMutationTaskManager()
-	task, taskCtx, errCreate := taskManager.create(chatGPTWebMutationTaskImport, results)
+	taskManager := op.mutations
+	task, taskCtx, errCreate := taskManager.create(op.lifetime, chatGPTWebMutationTaskImport, results)
 	if errCreate != nil {
-		status := http.StatusTooManyRequests
-		if errors.Is(errCreate, errChatGPTWebLoginTaskClosed) {
-			status = http.StatusServiceUnavailable
-		}
-		c.JSON(status, gin.H{"error": errCreate.Error()})
+		writeCredentialAdmissionError(c, errCreate)
 		return
 	}
 	taskCtx = PopulateAuthContext(taskCtx, c)
@@ -252,6 +248,7 @@ func (op *webCredentialWork) runChatGPTWebImportTask(ctx context.Context, taskID
 		acquire: op.mutations.acquireImportSlot, release: op.mutations.releaseImportSlot,
 		canceled: func(index int) chatGPTWebMutationTaskResult { return canceledChatGPTWebImportResult(inputs[index]) },
 		execute: func(index int, begin func() (context.Context, bool)) chatGPTWebMutationTaskResult {
+			defer clearChatGPTWebImportInputs(inputs[index : index+1])
 			result := op.executeChatGPTWebImport(ctx, inputs[index], begin)
 			if op.current() {
 				triggerChatGPTWebAccountInfoRefreshAfterImport(executor, &result)

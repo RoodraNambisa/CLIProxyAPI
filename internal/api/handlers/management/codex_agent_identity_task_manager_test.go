@@ -9,7 +9,7 @@ import (
 
 func TestCodexAgentIdentityTaskProgressIsMonotonicAndCancelable(t *testing.T) {
 	manager := newCodexAgentIdentityTaskManager()
-	task, taskCtx, errCreate := manager.create([]codexAgentIdentityTaskResult{
+	task, taskCtx, errCreate := manager.create(t.Context(), []codexAgentIdentityTaskResult{
 		{SourceName: "first", Stage: "queued", Status: agentIdentityItemQueued},
 		{SourceName: "second", Stage: "queued", Status: agentIdentityItemQueued},
 	})
@@ -52,14 +52,14 @@ func TestCodexAgentIdentityTaskCapacityAndShutdown(t *testing.T) {
 	taskIDs := make([]string, 0, agentIdentityTaskMaxActive)
 	contexts := make([]context.Context, 0, agentIdentityTaskMaxActive)
 	for index := 0; index < agentIdentityTaskMaxActive; index++ {
-		task, taskCtx, errCreate := manager.create([]codexAgentIdentityTaskResult{{SourceName: "source", Stage: "queued", Status: agentIdentityItemQueued}})
+		task, taskCtx, errCreate := manager.create(t.Context(), []codexAgentIdentityTaskResult{{SourceName: "source", Stage: "queued", Status: agentIdentityItemQueued}})
 		if errCreate != nil {
 			t.Fatalf("create(%d) error = %v", index, errCreate)
 		}
 		taskIDs = append(taskIDs, task.ID)
 		contexts = append(contexts, taskCtx)
 	}
-	if _, _, errCreate := manager.create([]codexAgentIdentityTaskResult{{SourceName: "overflow"}}); !errors.Is(errCreate, errAgentIdentityTaskCapacity) {
+	if _, _, errCreate := manager.create(t.Context(), []codexAgentIdentityTaskResult{{SourceName: "overflow"}}); !errors.Is(errCreate, errAgentIdentityTaskCapacity) {
 		t.Fatalf("overflow create error = %v, want capacity", errCreate)
 	}
 
@@ -80,7 +80,7 @@ func TestCodexAgentIdentityTaskCapacityAndShutdown(t *testing.T) {
 	if errShutdown := <-shutdownDone; errShutdown != nil {
 		t.Fatalf("shutdown() error = %v", errShutdown)
 	}
-	if _, _, errCreate := manager.create([]codexAgentIdentityTaskResult{{SourceName: "after-shutdown"}}); !errors.Is(errCreate, errAgentIdentityTaskClosed) {
+	if _, _, errCreate := manager.create(t.Context(), []codexAgentIdentityTaskResult{{SourceName: "after-shutdown"}}); !errors.Is(errCreate, errAgentIdentityTaskClosed) {
 		t.Fatalf("create after shutdown error = %v, want closed", errCreate)
 	}
 }
@@ -91,7 +91,7 @@ func TestCodexAgentIdentityTaskHasNoFixedItemLimit(t *testing.T) {
 	for index := range results {
 		results[index] = codexAgentIdentityTaskResult{SourceName: "source", Stage: "queued", Status: agentIdentityItemQueued}
 	}
-	task, _, errCreate := manager.create(results)
+	task, _, errCreate := manager.create(t.Context(), results)
 	if errCreate != nil {
 		t.Fatalf("create() error = %v", errCreate)
 	}

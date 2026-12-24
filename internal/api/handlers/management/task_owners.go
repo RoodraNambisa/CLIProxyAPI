@@ -2,6 +2,7 @@ package management
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 
@@ -55,6 +56,20 @@ func acceptCredentialTask(c *gin.Context, op *credentialOperation) bool {
 	}
 	c.JSON(http.StatusConflict, gin.H{"error": editConflict, "error_category": "credential_changed"})
 	return false
+}
+
+func writeCredentialAdmissionError(c *gin.Context, err error) {
+	status := http.StatusTooManyRequests
+	switch {
+	case errors.Is(err, errCredentialOwnerChanged):
+		c.JSON(http.StatusConflict, describeCredentialProblem(errEditConflict))
+		return
+	case errors.Is(err, errChatGPTWebLoginTaskClosed), errors.Is(err, errAgentIdentityTaskClosed):
+		status = http.StatusServiceUnavailable
+	case errors.Is(err, errChatGPTWebLoginEmailBusy):
+		status = http.StatusConflict
+	}
+	c.JSON(status, gin.H{"error": err.Error()})
 }
 
 func taskCommitContext(ctx, lifetime context.Context) context.Context {

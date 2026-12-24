@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -38,16 +37,10 @@ func (h *Handler) StartChatGPTWebLoginTask(c *gin.Context) {
 		return
 	}
 	taskManager := op.logins
-	task, taskCtx, errCreate := taskManager.create(inputs)
+	task, taskCtx, errCreate := taskManager.create(op.lifetime, inputs)
 	if errCreate != nil {
-		status := http.StatusConflict
-		switch {
-		case errors.Is(errCreate, errChatGPTWebLoginTaskClosed):
-			status = http.StatusServiceUnavailable
-		case errors.Is(errCreate, errChatGPTWebLoginTaskCapacity):
-			status = http.StatusTooManyRequests
-		}
-		c.JSON(status, gin.H{"error": errCreate.Error()})
+		clear(inputs)
+		writeCredentialAdmissionError(c, errCreate)
 		return
 	}
 	taskCtx = PopulateAuthContext(taskCtx, c)
@@ -200,12 +193,16 @@ func (op *webCredentialWork) executeChatGPTWebManualRelogin(ctx context.Context,
 		releaseProxyBinding := manager.HoldProxyBinding(auth.ID)
 		defer releaseProxyBinding()
 	}
+	// Cancel the provider call on rebinding. The durable journal still
+	// belongs to the operation and records how the call ended.
+	ctx, lease := newCredentialTaskLease(ctx, op.lifetime)
+	defer lease.cancel()
 	updated, current, errRelogin := executor.ReloginCurrent(op.writeContext(ctx), auth)
 	if updated == nil {
 		updated, _ = manager.GetByID(auth.ID)
 	}
 	response := gin.H{"status": "ok"}
-	if credentialOwnerChanged(errRelogin) || errors.Is(errRelogin, chatgptwebauth.ErrCredentialSuperseded) {
+	if !op.current() || credentialOwnerChanged(errRelogin) || errors.Is(errRelogin, chatgptwebauth.ErrCredentialSuperseded) {
 		response["status"] = "conflict"
 		response["error_category"] = "credential_changed"
 		response["error"] = "credential changed while re-login was running"
@@ -245,58 +242,35 @@ func (op *webCredentialWork) executeChatGPTWebManualRelogin(ctx context.Context,
 }
 
 func (op *webCredentialWork) runChatGPTWebLoginTask(ctx context.Context, taskID string, inputs []chatGPTWebLoginInput, executor chatGPTWebManagementExecutor) {
+	defer clear(inputs)
 	taskManager := op.logins
 	if !taskManager.start(taskID) {
 		taskManager.finish(taskID, true)
 		return
 	}
-	jobs := make(chan int)
-	var workers sync.WaitGroup
-	workerCount := min(chatGPTWebLoginTaskWorkers, len(inputs))
-	workers.Add(workerCount)
-	for range workerCount {
-		go func() {
-			defer workers.Done()
-			for index := range jobs {
-				if !taskManager.acquireSlot(ctx) {
-					taskManager.setResult(taskID, index, canceledChatGPTWebLoginTaskResult(inputs[index]))
-					continue
-				}
-				if !taskManager.markRunning(taskID, index) {
-					taskManager.releaseSlot()
-					continue
-				}
-				if errContext := ctx.Err(); errContext != nil {
-					taskManager.setResult(taskID, index, canceledChatGPTWebLoginTaskResult(inputs[index]))
-					taskManager.releaseSlot()
-					continue
-				}
-				result := op.executeChatGPTWebLogin(ctx, inputs[index], executor, func() (context.Context, bool) {
-					if !taskManager.beginCommit(taskID, index) {
-						return nil, false
-					}
-					return taskCommitContext(ctx, taskManager.lifecycleContext()), true
-				})
-				taskManager.setResult(taskID, index, result)
-				taskManager.releaseSlot()
-			}
-		}()
-	}
-
-sendLoop:
-	for index := range inputs {
-		select {
-		case jobs <- index:
-		case <-ctx.Done():
-			break sendLoop
+	dispatchCredentialBatch(ctx, len(inputs), chatGPTWebLoginTaskWorkers, func(index int) {
+		input := inputs[index]
+		inputs[index] = chatGPTWebLoginInput{}
+		if !taskManager.acquireSlot(ctx) {
+			taskManager.setResult(taskID, index, canceledChatGPTWebLoginTaskResult(input))
+			return
 		}
-	}
-	close(jobs)
-	workers.Wait()
-	for index := range inputs {
-		inputs[index].Password = ""
-		inputs[index].TOTPSecret = ""
-	}
+		defer taskManager.releaseSlot()
+		if !taskManager.markRunning(taskID, index) {
+			return
+		}
+		if ctx.Err() != nil {
+			taskManager.setResult(taskID, index, canceledChatGPTWebLoginTaskResult(input))
+			return
+		}
+		result := op.executeChatGPTWebLogin(ctx, input, executor, func() (context.Context, bool) {
+			if !taskManager.beginCommit(taskID, index) {
+				return nil, false
+			}
+			return taskCommitContext(ctx, taskManager.lifecycleContext()), true
+		})
+		taskManager.setResult(taskID, index, result)
+	})
 	taskManager.finish(taskID, ctx.Err() != nil)
 }
 

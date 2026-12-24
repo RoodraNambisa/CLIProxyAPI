@@ -13,7 +13,7 @@ func TestChatGPTWebMutationTaskManagerPrunesOldestTerminalAtCapacity(t *testing.
 
 	var oldestID string
 	for index := 0; index < chatGPTWebLoginTaskMaxRetained; index++ {
-		task, _, errCreate := manager.create(chatGPTWebMutationTaskImport, []chatGPTWebMutationTaskResult{{Status: chatGPTWebLoginResultQueued}})
+		task, _, errCreate := manager.create(t.Context(), chatGPTWebMutationTaskImport, []chatGPTWebMutationTaskResult{{Status: chatGPTWebLoginResultQueued}})
 		if errCreate != nil {
 			t.Fatalf("create task %d: %v", index, errCreate)
 		}
@@ -24,7 +24,7 @@ func TestChatGPTWebMutationTaskManagerPrunesOldestTerminalAtCapacity(t *testing.
 		now = now.Add(time.Second)
 	}
 
-	replacement, _, errCreate := manager.create(chatGPTWebMutationTaskImport, []chatGPTWebMutationTaskResult{{Status: chatGPTWebLoginResultQueued}})
+	replacement, _, errCreate := manager.create(t.Context(), chatGPTWebMutationTaskImport, []chatGPTWebMutationTaskResult{{Status: chatGPTWebLoginResultQueued}})
 	if errCreate != nil {
 		t.Fatalf("create replacement: %v", errCreate)
 	}
@@ -38,7 +38,7 @@ func TestChatGPTWebMutationTaskManagerRejectsCapacityWhenAllTasksActive(t *testi
 	manager := newChatGPTWebMutationTaskManager()
 	ids := make([]string, 0, chatGPTWebMutationTaskMaxActive)
 	for index := 0; index < chatGPTWebMutationTaskMaxActive; index++ {
-		task, _, errCreate := manager.create(chatGPTWebMutationTaskConversion, []chatGPTWebMutationTaskResult{{Status: chatGPTWebLoginResultQueued}})
+		task, _, errCreate := manager.create(t.Context(), chatGPTWebMutationTaskConversion, []chatGPTWebMutationTaskResult{{Status: chatGPTWebLoginResultQueued}})
 		if errCreate != nil {
 			t.Fatalf("create task %d: %v", index, errCreate)
 		}
@@ -50,7 +50,7 @@ func TestChatGPTWebMutationTaskManagerRejectsCapacityWhenAllTasksActive(t *testi
 		}
 	}()
 
-	_, _, errCreate := manager.create(chatGPTWebMutationTaskConversion, []chatGPTWebMutationTaskResult{{Status: chatGPTWebLoginResultQueued}})
+	_, _, errCreate := manager.create(t.Context(), chatGPTWebMutationTaskConversion, []chatGPTWebMutationTaskResult{{Status: chatGPTWebLoginResultQueued}})
 	if !errors.Is(errCreate, errChatGPTWebLoginTaskCapacity) {
 		t.Fatalf("create at active capacity error = %v, want %v", errCreate, errChatGPTWebLoginTaskCapacity)
 	}
@@ -58,7 +58,7 @@ func TestChatGPTWebMutationTaskManagerRejectsCapacityWhenAllTasksActive(t *testi
 
 func TestChatGPTWebMutationTaskFinishCancelsTaskContext(t *testing.T) {
 	manager := newChatGPTWebMutationTaskManager()
-	task, taskCtx, errCreate := manager.create(chatGPTWebMutationTaskImport, []chatGPTWebMutationTaskResult{{Status: chatGPTWebLoginResultQueued}})
+	task, taskCtx, errCreate := manager.create(t.Context(), chatGPTWebMutationTaskImport, []chatGPTWebMutationTaskResult{{Status: chatGPTWebLoginResultQueued}})
 	if errCreate != nil {
 		t.Fatal(errCreate)
 	}

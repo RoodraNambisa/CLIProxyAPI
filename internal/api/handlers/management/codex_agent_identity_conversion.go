@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -78,13 +77,9 @@ func (h *Handler) StartCodexAgentIdentityConversionTask(c *gin.Context) {
 		}
 	}
 	tasks := op.tasks
-	task, taskCtx, errCreate := tasks.create(results)
+	task, taskCtx, errCreate := tasks.create(op.lifetime, results)
 	if errCreate != nil {
-		status := http.StatusTooManyRequests
-		if errors.Is(errCreate, errAgentIdentityTaskClosed) {
-			status = http.StatusServiceUnavailable
-		}
-		c.JSON(status, gin.H{"error": errCreate.Error()})
+		writeCredentialAdmissionError(c, errCreate)
 		return
 	}
 	taskCtx = PopulateAuthContext(taskCtx, c)
@@ -344,13 +339,13 @@ func normalizeCodexAuthModeTarget(value string) (string, error) {
 }
 
 type identityConversion struct {
-	credentialOperation
+	credentialTaskOperation
 	tasks   *codexAgentIdentityTaskManager
 	baseURL string
 }
 
 func (h *Handler) identityConversion() *identityConversion {
-	return &identityConversion{credentialOperation: h.credentialOperation(), tasks: h.codexAgentIdentityTaskManager(), baseURL: h.codexAgentIdentityBaseURL()}
+	return &identityConversion{credentialTaskOperation: h.credentialTaskOperation(), tasks: h.codexAgentIdentityTaskManager(), baseURL: h.codexAgentIdentityBaseURL()}
 }
 
 func (op *identityConversion) runCodexAgentIdentityConversionTask(ctx context.Context, taskID string, inputs []codexAgentIdentityConversionInput) {
@@ -360,38 +355,19 @@ func (op *identityConversion) runCodexAgentIdentityConversionTask(ctx context.Co
 		tasks.finish(taskID, true)
 		return
 	}
-	jobs := make(chan int)
-	var workers sync.WaitGroup
-	workerCount := min(agentIdentityTaskWorkers, len(inputs))
-	workers.Add(workerCount)
-	for range workerCount {
-		go func() {
-			defer workers.Done()
-			for index := range jobs {
-				if !tasks.acquireSlot(ctx) {
-					tasks.setResult(taskID, index, canceledAgentIdentityResult(inputs[index]))
-					continue
-				}
-				if !tasks.markRunning(taskID, index) {
-					tasks.releaseSlot()
-					continue
-				}
-				result := op.convertCodexAgentIdentity(ctx, taskID, index, inputs[index])
-				tasks.setResult(taskID, index, result)
-				tasks.releaseSlot()
-			}
-		}()
-	}
-sendLoop:
-	for index := range inputs {
-		select {
-		case jobs <- index:
-		case <-ctx.Done():
-			break sendLoop
+	dispatchCredentialBatch(ctx, len(inputs), agentIdentityTaskWorkers, func(index int) {
+		defer clearCodexAgentIdentityInputs(inputs[index : index+1])
+		if !tasks.acquireSlot(ctx) {
+			tasks.setResult(taskID, index, canceledAgentIdentityResult(inputs[index]))
+			return
 		}
-	}
-	close(jobs)
-	workers.Wait()
+		defer tasks.releaseSlot()
+		if !tasks.markRunning(taskID, index) {
+			return
+		}
+		result := op.convertCodexAgentIdentity(ctx, taskID, index, inputs[index])
+		tasks.setResult(taskID, index, result)
+	})
 	tasks.finish(taskID, ctx.Err() != nil)
 }
 

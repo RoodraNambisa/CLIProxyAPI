@@ -64,14 +64,10 @@ func (h *Handler) StartChatGPTWebConversionTask(c *gin.Context) {
 	if !acceptCredentialTask(c, &op.credentialOperation) {
 		return
 	}
-	tasks := h.chatGPTWebMutationTaskManager()
-	task, taskCtx, errCreate := tasks.create(chatGPTWebMutationTaskConversion, results)
+	tasks := op.mutations
+	task, taskCtx, errCreate := tasks.create(op.lifetime, chatGPTWebMutationTaskConversion, results)
 	if errCreate != nil {
-		status := http.StatusTooManyRequests
-		if errors.Is(errCreate, errChatGPTWebLoginTaskClosed) {
-			status = http.StatusServiceUnavailable
-		}
-		c.JSON(status, gin.H{"error": errCreate.Error()})
+		writeCredentialAdmissionError(c, errCreate)
 		return
 	}
 	taskCtx = PopulateAuthContext(taskCtx, c)
