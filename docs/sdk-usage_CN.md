@@ -114,6 +114,8 @@ func Build(cfg *config.Config, path string, hooks cliproxy.Hooks) (*cliproxy.Ser
 
 `sdk/auth.Manager.Login` 在调用方取消或替换存储时结束交互等待。`SetStore` 也会使针对同一存储的旧登录失效。保存已开始时，写入仍使用原存储，调用方应先核对结果再决定是否重试。文件登录使用本次操作的目录。已绑定的远程镜像不能改到另一个目录。只实现 `SetBaseDir` 的旧存储由同一登录管理器串行使用，不要让多个管理器共用此类可变存储。
 
+命令行登录由 [LoginCommands](../internal/cmd/login.go) 选择提供商。取消登录会停止内置的回调等待和轮询。自定义 `LoginOptions.Prompt` 由宿主提供。如果它会阻塞读取，请让它随登录上下文一起结束。即使登录已取消，SDK 也不能强制中止宿主正在执行的函数。
+
 ```go
 package embed
 

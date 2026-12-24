@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/cmd"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
 type cliOptions struct {
@@ -22,7 +21,7 @@ type credentialCommand struct {
 	vertexImportPrefix string
 	noBrowser          bool
 	callbackPort       int
-	login              func(*config.Config, *cmd.LoginOptions)
+	login              *cmd.LoginCommand
 }
 
 // Use the process flag set in main so help and invalid flags keep flag's
@@ -30,18 +29,13 @@ type credentialCommand struct {
 func parseServerFlags(flags *flag.FlagSet, argv []string) (cliOptions, error) {
 	var opts cliOptions
 	credentials := &opts.credentials
-	codexLogin := flags.Bool("codex-login", false, "Login to Codex using OAuth")
-	codexDeviceLogin := flags.Bool("codex-device-login", false, "Login to Codex using device code flow")
-	claudeLogin := flags.Bool("claude-login", false, "Login to Claude using OAuth")
+	commands := cmd.LoginCommands()
+	selected := make([]bool, len(commands))
+	for i, c := range commands {
+		flags.BoolVar(&selected[i], c.Flag, false, c.Help)
+	}
 	flags.BoolVar(&credentials.noBrowser, "no-browser", false, "Don't open browser automatically for OAuth")
 	flags.IntVar(&credentials.callbackPort, "oauth-callback-port", 0, "Override OAuth callback port (defaults to provider-specific port)")
-	antigravityLogin := flags.Bool("antigravity-login", false, "Login to Antigravity using OAuth")
-	googleUltraLogin := flags.Bool("google-ultra-login", false, "Login to Google AI Ultra using OAuth")
-	kimiLogin := flags.Bool("kimi-login", false, "Login to Kimi using OAuth")
-	copilotLogin := flags.Bool("copilot-login", false, "Login to GitHub Copilot using device OAuth")
-	devinLogin := flags.Bool("devin-login", false, "Login to Devin using OAuth")
-	metaLogin := flags.Bool("meta-login", false, "Login to Meta Muse using device OAuth")
-	xaiLogin := flags.Bool("xai-login", false, "Login to xAI using OAuth")
 	flags.StringVar(&opts.configPath, "config", DefaultConfigPath, "Configure File Path")
 	flags.StringVar(&credentials.vertexImport, "vertex-import", "", "Import Vertex service account key JSON file")
 	flags.StringVar(&credentials.vertexImportPrefix, "vertex-import-prefix", "", "Prefix for Vertex model namespacing (use with -vertex-import)")
@@ -66,27 +60,11 @@ func parseServerFlags(flags *flag.FlagSet, argv []string) (cliOptions, error) {
 	if credentials.vertexImport != "" {
 		return opts, nil
 	}
-	switch {
-	case *antigravityLogin:
-		credentials.login = cmd.DoAntigravityLogin
-	case *codexLogin:
-		credentials.login = cmd.DoCodexLogin
-	case *codexDeviceLogin:
-		credentials.login = cmd.DoCodexDeviceLogin
-	case *claudeLogin:
-		credentials.login = cmd.DoClaudeLogin
-	case *googleUltraLogin:
-		credentials.login = cmd.DoGoogleUltraLogin
-	case *kimiLogin:
-		credentials.login = cmd.DoKimiLogin
-	case *copilotLogin:
-		credentials.login = cmd.DoCopilotLogin
-	case *devinLogin:
-		credentials.login = cmd.DoDevinLogin
-	case *metaLogin:
-		credentials.login = cmd.DoMetaLogin
-	case *xaiLogin:
-		credentials.login = cmd.DoXAILogin
+	for i, enabled := range selected {
+		if enabled {
+			credentials.login = &commands[i]
+			break
+		}
 	}
 	return opts, nil
 }

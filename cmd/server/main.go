@@ -2,11 +2,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/joho/godotenv"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/buildinfo"
@@ -62,12 +65,18 @@ func main() {
 		return
 	}
 
+	if code := runCommand(opts, wd); code != 0 {
+		os.Exit(code)
+	}
+}
+
+func runCommand(opts cliOptions, wd string) int {
 	stores := readStoreSettings(os.LookupEnv, util.WritablePath(), wd)
 	cloud := os.Getenv("DEPLOY") == "cloud"
 	startup, errStartup := stores.loadConfig(wd, opts.configPath, cloud)
 	if errStartup != nil {
 		log.Error(errStartup)
-		return
+		return 0
 	}
 	defer closeTokenStore(startup.tokens)
 
@@ -76,25 +85,31 @@ func main() {
 	oneShot := credentials.vertexImport != "" || credentials.login != nil
 	if errPrepare := prepareRuntime(startup.cfg, standby || oneShot || opts.service.clientOnly()); errPrepare != nil {
 		log.Error(errPrepare)
-		return
+		return 0
 	}
 
-	loginOptions := &cmd.LoginOptions{NoBrowser: credentials.noBrowser, CallbackPort: credentials.callbackPort}
 	if startup.tokens == nil {
 		startup.tokens = sdkAuth.NewFileTokenStore()
 	}
+	if oneShot {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		if credentials.vertexImport != "" {
+			cmd.DoVertexImport(ctx, startup.tokens, startup.cfg, credentials.vertexImport, credentials.vertexImportPrefix)
+			if ctx.Err() != nil {
+				return 130
+			}
+			return 0
+		}
+		return credentials.login.Run(ctx, startup.cfg, startup.tokens, credentials.noBrowser, credentials.callbackPort)
+	}
 	sdkAuth.RegisterTokenStore(startup.tokens)
-
-	switch {
-	case credentials.vertexImport != "":
-		cmd.DoVertexImport(startup.cfg, credentials.vertexImport, credentials.vertexImportPrefix)
-	case credentials.login != nil:
-		credentials.login(startup.cfg, loginOptions)
-	case standby:
+	if standby {
 		cmd.WaitForCloudDeploy()
-	default:
+	} else {
 		opts.service.run(startup.cfg, startup.path)
 	}
+	return 0
 }
 
 func prepareRuntime(cfg *config.Config, skipLogging bool) error {

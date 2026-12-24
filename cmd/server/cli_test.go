@@ -6,12 +6,8 @@ import (
 	"flag"
 	"os"
 	"os/exec"
-	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/cmd"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 )
 
 func parseTestFlags(t *testing.T, args ...string) cliOptions {
@@ -58,29 +54,14 @@ func TestServerFlagsAndHelp(t *testing.T) {
 }
 
 func TestCredentialCommandPrecedence(t *testing.T) {
-	// Compare the selected functions without executing a login or reading a file.
-	providers := []struct {
-		flag  string
-		login func(*config.Config, *cmd.LoginOptions)
-	}{
-		{"--antigravity-login", cmd.DoAntigravityLogin},
-		{"--codex-login", cmd.DoCodexLogin},
-		{"--codex-device-login", cmd.DoCodexDeviceLogin},
-		{"--claude-login", cmd.DoClaudeLogin},
-		{"--google-ultra-login", cmd.DoGoogleUltraLogin},
-		{"--kimi-login", cmd.DoKimiLogin},
-		{"--copilot-login", cmd.DoCopilotLogin},
-		{"--devin-login", cmd.DoDevinLogin},
-		{"--meta-login", cmd.DoMetaLogin},
-		{"--xai-login", cmd.DoXAILogin},
-	}
+	providers := []string{"antigravity-login", "codex-login", "codex-device-login", "claude-login", "google-ultra-login", "kimi-login", "copilot-login", "devin-login", "meta-login", "xai-login"}
 	args := []string{"--tui", "--standalone"}
 	for i := len(providers) - 1; i >= 0; i-- {
 		provider := providers[i]
-		args = append(args, provider.flag)
+		args = append(args, "--"+provider)
 		opts := parseTestFlags(t, args...)
-		if opts.credentials.login == nil || reflect.ValueOf(opts.credentials.login).Pointer() != reflect.ValueOf(provider.login).Pointer() {
-			t.Fatalf("%s did not win over lower priority flags", provider.flag)
+		if opts.credentials.login == nil || opts.credentials.login.Flag != provider {
+			t.Fatalf("%s did not win over lower priority flags", provider)
 		}
 	}
 	opts := parseTestFlags(t, append(args, "--vertex-import=fixture", "--vertex-import-prefix=team")...)

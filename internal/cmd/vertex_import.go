@@ -21,7 +21,7 @@ import (
 // DoVertexImport imports a Google Cloud service account key JSON and persists
 // it as a "vertex" provider credential. The file content is embedded in the auth
 // file to allow portable deployment across stores.
-func DoVertexImport(cfg *config.Config, keyPath string, prefix string) {
+func DoVertexImport(ctx context.Context, store coreauth.Store, cfg *config.Config, keyPath string, prefix string) {
 	if cfg == nil {
 		cfg = &config.Config{}
 	}
@@ -103,14 +103,20 @@ func DoVertexImport(cfg *config.Config, keyPath string, prefix string) {
 		Metadata: metadata,
 	}
 
-	store := sdkAuth.ServiceTokenStore(cfg.AuthDir)
-	if _, local := store.(*sdkAuth.FileTokenStore); !local {
+	if ctx.Err() != nil {
+		return
+	}
+	if _, local := store.(*sdkAuth.FileTokenStore); local || store == nil {
+		files := sdkAuth.NewFileTokenStore()
+		files.SetBaseDir(cfg.AuthDir)
+		store = files
+	} else {
 		if err := authfileguard.BindMirror(store, cfg.AuthDir); err != nil {
 			log.WithError(err).Error("vertex-import: cannot bind credential directory")
 			return
 		}
 	}
-	path, errSave := store.Save(context.Background(), record)
+	path, errSave := store.Save(ctx, record)
 	if errSave != nil {
 		log.Errorf("vertex-import: save credential failed: %v", errSave)
 		return

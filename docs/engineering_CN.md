@@ -30,6 +30,8 @@
 
 | 要改变的行为 | 负责的位置 | 评审时验证 |
 |---|---|---|
+| 命令行登录 | [参数选择](../cmd/server/cli.go)、[登录命令](../internal/cmd/login.go)、[登录管理器](../sdk/auth/manager.go) | 新增入口给出参数名、顺序、模式和认证器，保留已有优先级。只有进程入口处理信号和退出，登录命令接收显式存储。用[命令测试](../internal/cmd/login_test.go)核对实际提供商与设备模式 |
+| SDK 交互等待 | [浏览器回调](../internal/auth/callback/server.go)、[手动输入与取消](../sdk/auth/login_callback.go)、[存储测试](../sdk/auth/login_scope_test.go) | 各提供商负责状态校验和协议转换。每次监听使用独立通道，登录取消要结束等待。存储切换后不向新目录写回旧结果 |
 | 登录、文件替换与重载 | [凭证索引](../sdk/cliproxy/auth/manager_indexes.go)、[刷新锁](../sdk/cliproxy/auth/conductor_refresh_lock.go) | 同名文件替换后，旧身份、会话和额度索引失效。迟到的刷新不能覆盖新账号 |
 | 路由、重试、用量计数 | [执行流程](execution_CN.md)、[候选选择](../sdk/cliproxy/auth/conductor_selection.go) | 排队、取消、凭证容量和会话粘性都按一次逻辑请求核对。分别覆盖选中前、启动流前、交付流后退出 |
 | 转换与流式协议 | `internal/translator`、`internal/runtime/executor`、`sdk/api/handlers` | 分块、终态、工具调用、取消和重放都用实际协议样例。网络断流与上游明确返回未完成分开统计 |
