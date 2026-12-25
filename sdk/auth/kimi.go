@@ -3,10 +3,10 @@ package auth
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/kimi"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/loginrecord"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/browser"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -84,38 +84,10 @@ func (a KimiAuthenticator) Login(ctx context.Context, cfg *config.Config, opts *
 		return nil, fmt.Errorf("kimi: %w", err)
 	}
 
-	// Create the token storage
-	tokenStorage := authSvc.CreateTokenStorage(authBundle)
-
-	// Build metadata with token information
-	metadata := map[string]any{
-		"type":          "kimi",
-		"access_token":  authBundle.TokenData.AccessToken,
-		"refresh_token": authBundle.TokenData.RefreshToken,
-		"token_type":    authBundle.TokenData.TokenType,
-		"scope":         authBundle.TokenData.Scope,
-		"timestamp":     time.Now().UnixMilli(),
+	record := loginrecord.Kimi(authSvc.CreateTokenStorage(authBundle), time.Now())
+	if record == nil {
+		return nil, fmt.Errorf("kimi token storage missing access token")
 	}
-
-	if authBundle.TokenData.ExpiresAt > 0 {
-		exp := time.Unix(authBundle.TokenData.ExpiresAt, 0).UTC().Format(time.RFC3339)
-		metadata["expired"] = exp
-	}
-	if strings.TrimSpace(authBundle.DeviceID) != "" {
-		metadata["device_id"] = strings.TrimSpace(authBundle.DeviceID)
-	}
-
-	// Generate a unique filename
-	fileName := fmt.Sprintf("kimi-%d.json", time.Now().UnixMilli())
-
 	fmt.Println("\nKimi authentication successful!")
-
-	return &coreauth.Auth{
-		ID:       fileName,
-		Provider: a.Provider(),
-		FileName: fileName,
-		Label:    "Kimi User",
-		Storage:  tokenStorage,
-		Metadata: metadata,
-	}, nil
+	return record, nil
 }

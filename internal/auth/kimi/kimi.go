@@ -73,6 +73,9 @@ func (k *KimiAuth) WaitForAuthorization(ctx context.Context, deviceCode *DeviceC
 
 // CreateTokenStorage creates a new KimiTokenStorage from auth bundle.
 func (k *KimiAuth) CreateTokenStorage(bundle *KimiAuthBundle) *KimiTokenStorage {
+	if bundle == nil || bundle.TokenData == nil {
+		return nil
+	}
 	expired := ""
 	if bundle.TokenData.ExpiresAt > 0 {
 		expired = time.Unix(bundle.TokenData.ExpiresAt, 0).UTC().Format(time.RFC3339)

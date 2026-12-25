@@ -13,9 +13,9 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/claude"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/codex"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/kimi"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/loginrecord"
 	xaiauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/xai"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -106,14 +106,10 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 			return
 		}
 
-		// Create token storage
-		tokenStorage := anthropicAuth.CreateTokenStorage(bundle)
-		record := &coreauth.Auth{
-			ID:       fmt.Sprintf("claude-%s.json", tokenStorage.Email),
-			Provider: "claude",
-			FileName: fmt.Sprintf("claude-%s.json", tokenStorage.Email),
-			Storage:  tokenStorage,
-			Metadata: map[string]any{"email": tokenStorage.Email},
+		record := loginrecord.Claude(anthropicAuth.CreateTokenStorage(bundle))
+		if record == nil {
+			h.oauth.SetError(state, "Missing Claude account information")
+			return
 		}
 		if ctx.Err() != nil || h.oauth.beginSave(state, "anthropic") != nil {
 			return
@@ -360,52 +356,15 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 			return
 		}
 
-		projectID := ""
-		if accessToken != "" {
-			fetchedProjectID, errProject := authSvc.FetchProjectID(ctx, accessToken)
-			if errProject != nil {
-				log.Errorf("antigravity: failed to fetch project ID: %v", loginProxyError(ctx, errProject))
-				h.oauth.SetError(state, "Failed to fetch project ID")
-				return
-			} else {
-				projectID = strings.TrimSpace(fetchedProjectID)
-				log.Infof("antigravity: obtained project ID %s", util.HideAPIKey(projectID))
-			}
-		}
-		if projectID == "" {
-			log.Error("antigravity: project ID discovery returned empty project")
+		projectID, errProject := authSvc.FetchProjectID(ctx, accessToken)
+		if errProject != nil {
 			h.oauth.SetError(state, "Failed to fetch project ID")
 			return
 		}
-
-		now := time.Now()
-		metadata := map[string]any{
-			"type":          "antigravity",
-			"access_token":  tokenResp.AccessToken,
-			"refresh_token": tokenResp.RefreshToken,
-			"expires_in":    tokenResp.ExpiresIn,
-			"timestamp":     now.UnixMilli(),
-			"expired":       now.Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
-		}
-		if email != "" {
-			metadata["email"] = email
-		}
-		if projectID != "" {
-			metadata["project_id"] = projectID
-		}
-
-		fileName := antigravity.CredentialFileName(email)
-		label := strings.TrimSpace(email)
-		if label == "" {
-			label = "antigravity"
-		}
-
-		record := &coreauth.Auth{
-			ID:       fileName,
-			Provider: "antigravity",
-			FileName: fileName,
-			Label:    label,
-			Metadata: metadata,
+		record := loginrecord.Antigravity(tokenResp, email, projectID, time.Now())
+		if record == nil {
+			h.oauth.SetError(state, "Failed to fetch project ID")
+			return
 		}
 		if ctx.Err() != nil || h.oauth.beginSave(state, "antigravity") != nil {
 			return
@@ -419,9 +378,6 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 
 		h.oauth.Complete(state)
 		fmt.Printf("Authentication successful! Token saved to %s\n", savedPath)
-		if projectID != "" {
-			fmt.Printf("Using GCP project: %s\n", util.HideAPIKey(projectID))
-		}
 		fmt.Println("You can now use Antigravity services through this CLI")
 	}) {
 		return
@@ -550,33 +506,10 @@ func (h *Handler) RequestKimiToken(c *gin.Context) {
 			return
 		}
 
-		// Create token storage
-		tokenStorage := kimiAuth.CreateTokenStorage(authBundle)
-
-		metadata := map[string]any{
-			"type":          "kimi",
-			"access_token":  authBundle.TokenData.AccessToken,
-			"refresh_token": authBundle.TokenData.RefreshToken,
-			"token_type":    authBundle.TokenData.TokenType,
-			"scope":         authBundle.TokenData.Scope,
-			"timestamp":     time.Now().UnixMilli(),
-		}
-		if authBundle.TokenData.ExpiresAt > 0 {
-			expired := time.Unix(authBundle.TokenData.ExpiresAt, 0).UTC().Format(time.RFC3339)
-			metadata["expired"] = expired
-		}
-		if strings.TrimSpace(authBundle.DeviceID) != "" {
-			metadata["device_id"] = strings.TrimSpace(authBundle.DeviceID)
-		}
-
-		fileName := fmt.Sprintf("kimi-%d.json", time.Now().UnixMilli())
-		record := &coreauth.Auth{
-			ID:       fileName,
-			Provider: "kimi",
-			FileName: fileName,
-			Label:    "Kimi User",
-			Storage:  tokenStorage,
-			Metadata: metadata,
+		record := loginrecord.Kimi(kimiAuth.CreateTokenStorage(authBundle), time.Now())
+		if record == nil {
+			h.oauth.SetError(state, "Failed to exchange token")
+			return
 		}
 		if errGuard := h.oauth.beginSave(state, "kimi"); errGuard != nil {
 			return

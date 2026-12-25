@@ -11,6 +11,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/antigravity"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/callback"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/loginrecord"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
@@ -106,54 +107,17 @@ func (AntigravityAuthenticator) Login(ctx context.Context, cfg *config.Config, o
 		return nil, fmt.Errorf("antigravity: empty email returned from user info")
 	}
 
-	// Fetch project ID via loadCodeAssist.
-	projectID := ""
-	if accessToken != "" {
-		fetchedProjectID, errProject := authSvc.FetchProjectID(ctx, accessToken)
-		if errProject != nil {
-			return nil, fmt.Errorf("antigravity: failed to fetch project ID: %w", errProject)
-		} else {
-			projectID = fetchedProjectID
-			log.Infof("antigravity: obtained project ID %s", util.HideAPIKey(projectID))
-		}
+	projectID, errProject := authSvc.FetchProjectID(ctx, accessToken)
+	if errProject != nil {
+		return nil, fmt.Errorf("antigravity: failed to fetch project ID: %w", errProject)
 	}
-	if strings.TrimSpace(projectID) == "" {
+	record := loginrecord.Antigravity(tokenResp, email, projectID, time.Now())
+	if record == nil {
 		return nil, fmt.Errorf("antigravity: project ID discovery returned empty project")
 	}
-
-	now := time.Now()
-	metadata := map[string]any{
-		"type":          "antigravity",
-		"access_token":  tokenResp.AccessToken,
-		"refresh_token": tokenResp.RefreshToken,
-		"expires_in":    tokenResp.ExpiresIn,
-		"timestamp":     now.UnixMilli(),
-		"expired":       now.Add(time.Duration(tokenResp.ExpiresIn) * time.Second).Format(time.RFC3339),
-	}
-	if email != "" {
-		metadata["email"] = email
-	}
-	if projectID != "" {
-		metadata["project_id"] = projectID
-	}
-
-	fileName := antigravity.CredentialFileName(email)
-	label := email
-	if label == "" {
-		label = "antigravity"
-	}
-
 	fmt.Println("Antigravity authentication successful")
-	if projectID != "" {
-		fmt.Printf("Using GCP project: %s\n", util.HideAPIKey(projectID))
-	}
-	return &coreauth.Auth{
-		ID:       fileName,
-		Provider: "antigravity",
-		FileName: fileName,
-		Label:    label,
-		Metadata: metadata,
-	}, nil
+	fmt.Printf("Using GCP project: %s\n", util.HideAPIKey(projectID))
+	return record, nil
 }
 
 func startAntigravityCallbackServer(port int) (*http.Server, int, <-chan callbackResult, error) {

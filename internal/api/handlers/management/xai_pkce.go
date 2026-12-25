@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/loginrecord"
 	xaiauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/xai"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
@@ -173,56 +174,14 @@ func (sessions *oauthSessionStore) submitXAI(state, code, errorMessage, rawRedir
 
 func (h *Handler) saveXAIAuthBundle(ctx context.Context, state string, authSvc *xaiauth.XAIAuth, bundle *xaiauth.AuthBundle) {
 	tokenStorage := authSvc.CreateTokenStorage(bundle)
-	if tokenStorage == nil || strings.TrimSpace(tokenStorage.AccessToken) == "" {
+	record := loginrecord.XAI(tokenStorage)
+	if record == nil {
 		log.Error("xAI token exchange returned empty access token")
 		h.oauth.SetError(state, "Failed to exchange token")
 		return
 	}
-
-	fileName := xaiauth.CredentialFileName(tokenStorage.Email, tokenStorage.Subject)
-	label := strings.TrimSpace(tokenStorage.Email)
-	if label == "" {
-		label = "xAI"
-	}
-
-	metadata := map[string]any{
-		"type":           "xai",
-		"access_token":   tokenStorage.AccessToken,
-		"refresh_token":  tokenStorage.RefreshToken,
-		"id_token":       tokenStorage.IDToken,
-		"token_type":     tokenStorage.TokenType,
-		"expires_in":     tokenStorage.ExpiresIn,
-		"expired":        tokenStorage.Expire,
-		"last_refresh":   tokenStorage.LastRefresh,
-		"base_url":       tokenStorage.BaseURL,
-		"token_endpoint": tokenStorage.TokenEndpoint,
-		"auth_kind":      "oauth",
-		"using_api":      false,
-		"websockets":     false,
-	}
-	if tokenStorage.Email != "" {
-		metadata["email"] = tokenStorage.Email
-	}
-	if tokenStorage.Subject != "" {
-		metadata["sub"] = tokenStorage.Subject
-	}
-
-	record := &coreauth.Auth{
-		ID:       fileName,
-		Provider: "xai",
-		FileName: fileName,
-		Label:    label,
-		Storage:  tokenStorage,
-		Metadata: metadata,
-		Attributes: map[string]string{
-			"auth_kind":  "oauth",
-			"base_url":   tokenStorage.BaseURL,
-			"using_api":  "false",
-			"websockets": "false",
-		},
-	}
 	manager := h.coreAuthRuntimeManager()
-	existing := h.credentialFiles().findManagedAuthWithManager(fileName, manager)
+	existing := h.credentialFiles().findManagedAuthWithManager(record.FileName, manager)
 	replacesAccount := false
 	if existing != nil && !strings.EqualFold(existing.Provider, "xai") {
 		h.oauth.SetError(state, "Credential filename belongs to another provider")
@@ -233,7 +192,7 @@ func (h *Handler) saveXAIAuthBundle(ctx context.Context, state string, authSvc *
 		if merged.Metadata == nil {
 			merged.Metadata = make(map[string]any)
 		}
-		for key, value := range metadata {
+		for key, value := range record.Metadata {
 			if key == "base_url" || key == "using_api" || key == "websockets" {
 				if _, ok := merged.Metadata[key]; ok {
 					continue
