@@ -13,7 +13,6 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/util"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
-	log "github.com/sirupsen/logrus"
 )
 
 type devinOAuthService interface {
@@ -123,16 +122,10 @@ func (h *Handler) completeDevinOAuth(saveCtx context.Context, authDir, state, co
 		h.oauth.SetError(state, "Devin login expired or cancelled")
 		return
 	}
-	if h.oauth.beginSave(state, "devin") != nil {
-		return
-	}
-	// Saving is no longer pending. End the exchange before waiting for the
-	// credential lock and keep the original login proxy on the save context.
-	cancel()
-	if _, errSave := h.saveChannelOAuthRecord(context.WithoutCancel(saveCtx), record); errSave != nil {
-		h.oauth.SetError(state, "Failed to save authentication tokens")
-		return
-	}
-	h.oauth.Complete(state)
-	log.Info("Devin authentication successful")
+	h.oauth.commitLogin(ctx, state, "devin", func(commit context.Context) error {
+		// Stop the exchange timer before waiting for the credential lock.
+		cancel()
+		_, err := h.saveChannelOAuthRecord(commit, record)
+		return err
+	})
 }

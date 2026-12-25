@@ -69,11 +69,21 @@ func (h *Handler) oauthLoginConfig(c *gin.Context) *config.Config {
 	return &scoped
 }
 
+// Keep only stable categories. Provider and transport errors can contain
+// full responses or request URLs even when no proxy override was selected.
 func loginProxyError(ctx context.Context, err error) error {
-	if _, ok := ctx.Value(loginProxyKey{}).(loginProxy); ok && err != nil {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	}
+	if _, ok := ctx.Value(loginProxyKey{}).(loginProxy); ok {
 		return errors.New("OAuth operation failed with the selected login proxy")
 	}
-	return err
+	return errors.New("OAuth operation failed")
 }
 
 func (h *Handler) applyLoginProxy(ctx context.Context, record *coreauth.Auth) {

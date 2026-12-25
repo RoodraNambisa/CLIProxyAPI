@@ -203,3 +203,19 @@ func TestOAuthCodeLoginShutdownAndSaveBoundary(t *testing.T) {
 		t.Fatal("shutdown did not retire pending login")
 	}
 }
+
+func TestManagementLoginErrorDoesNotEchoProviderContent(t *testing.T) {
+	for _, err := range []error{
+		errors.New("synthetic-private-body"),
+		fmt.Errorf("synthetic-private-body: %w", context.Canceled),
+		fmt.Errorf("synthetic-private-body: %w", context.DeadlineExceeded),
+	} {
+		got := loginProxyError(t.Context(), err)
+		if got == nil || strings.Contains(got.Error(), "synthetic-private-body") {
+			t.Error("public login failure exposed the upstream detail")
+		}
+	}
+	if loginProxyError(t.Context(), nil) != nil {
+		t.Fatal("introduced an error on success")
+	}
+}

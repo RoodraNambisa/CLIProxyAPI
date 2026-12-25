@@ -2,7 +2,6 @@ package management
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -38,7 +37,6 @@ func (h *Handler) startCopilotDeviceLogin(c *gin.Context, client *http.Client) {
 	defer releaseSetup()
 	device, errStart := copilot.StartDeviceFlow(setup, client)
 	if errStart != nil {
-
 		c.JSON(http.StatusBadGateway, gin.H{"error": "failed to start device authorization flow"})
 		return
 	}
@@ -52,28 +50,17 @@ func (h *Handler) startCopilotDeviceLogin(c *gin.Context, client *http.Client) {
 	c.Header("Cache-Control", "no-store")
 
 	if !h.startDeviceLogin(c, state, copilot.Provider, func(pollCtx context.Context) {
-		ctx := context.WithoutCancel(pollCtx)
-
 		record, errLogin := sdkAuth.CompleteCopilotDeviceLogin(pollCtx, client, device)
 		if errLogin != nil {
 			if h.oauth.IsPending(state, copilot.Provider) {
-
 				h.oauth.SetError(state, "Authentication failed")
 			}
 			return
 		}
-		if err := h.oauth.beginSave(state, copilot.Provider); err != nil {
-			return
-		}
-		if _, errSave := h.saveChannelOAuthRecord(ctx, record); errSave != nil {
-			if errors.Is(errSave, errChannelLoginIdentity) {
-				h.oauth.SetError(state, "Conflicting credential file")
-			} else {
-				h.oauth.SetError(state, "Failed to save authentication tokens")
-			}
-			return
-		}
-		h.oauth.Complete(state)
+		h.oauth.commitLogin(pollCtx, state, copilot.Provider, func(commit context.Context) error {
+			_, err := h.saveChannelOAuthRecord(commit, record)
+			return err
+		})
 	}) {
 		return
 	}

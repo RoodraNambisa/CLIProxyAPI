@@ -74,15 +74,14 @@ func (h *Handler) RequestGoogleUltraToken(c *gin.Context) {
 			h.oauth.SetError(state, "Google AI Ultra login configuration changed")
 			return
 		}
-		if h.oauth.beginSave(state, provider) != nil {
-			return
-		}
-		if _, errSave := h.saveChannelOAuthRecord(context.WithoutCancel(ctx), sdkAuth.BuildGoogleUltraLoginAuth(tokens, key, identity)); errSave != nil {
-			h.oauth.SetError(state, "Failed to save Google AI Ultra credential")
-			return
-		}
-		googleultra.ClearReconsentRequired(cfg.AuthDir)
-		h.oauth.Complete(state)
+		record := sdkAuth.BuildGoogleUltraLoginAuth(tokens, key, identity)
+		h.oauth.commitLogin(ctx, state, provider, func(commit context.Context) error {
+			if _, err := h.saveChannelOAuthRecord(commit, record); err != nil {
+				return err
+			}
+			googleultra.ClearReconsentRequired(cfg.AuthDir)
+			return nil
+		})
 	}) {
 		return
 	}

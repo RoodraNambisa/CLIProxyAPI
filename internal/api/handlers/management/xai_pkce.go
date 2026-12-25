@@ -141,7 +141,7 @@ func (h *Handler) requestXAIPKCE(c *gin.Context) {
 				return
 			}
 			if h.oauth.IsPending(flow.State, "xai") {
-				h.saveXAIAuthBundle(context.WithoutCancel(ctx), flow.State, authSvc, bundle)
+				h.saveXAIAuthBundle(ctx, flow.State, authSvc, bundle)
 			}
 		}
 	}()
@@ -222,31 +222,19 @@ func (h *Handler) saveXAIAuthBundle(ctx context.Context, state string, authSvc *
 		h.oauth.SetError(state, err.Error())
 		return
 	}
-	if errGuard := h.oauth.beginSave(state, "xai"); errGuard != nil {
+	if existing == nil {
+		h.saveNewLogin(ctx, state, "xai", record)
 		return
 	}
-	if existing != nil {
-		h.applyLoginProxy(ctx, record)
+	h.oauth.commitLogin(ctx, state, "xai", func(commit context.Context) error {
+		h.applyLoginProxy(commit, record)
 		if replacesAccount {
-			ctx = coreauth.WithForceRuntimeReplacement(ctx)
+			commit = coreauth.WithForceRuntimeReplacement(commit)
 		}
-		_, installed, errUpdate := manager.UpdateIfCurrent(ctx, existing, record)
+		_, installed, errUpdate := manager.UpdateIfCurrent(commit, existing, record)
 		if errUpdate != nil || !installed {
-			h.oauth.SetError(state, "Credential changed during login or could not be saved; retry login")
-			return
+			return errLoginReplacement
 		}
-		h.oauth.Complete(state)
-		log.Info("Grok login updated the existing credential")
-		return
-	}
-	savedPath, errSave := h.saveTokenRecord(ctx, record)
-	if errSave != nil {
-		log.Errorf("Failed to save xAI token to file: %v", loginProxyError(ctx, errSave))
-		h.oauth.SetError(state, "Failed to save token to file")
-		return
-	}
-
-	h.oauth.Complete(state)
-	fmt.Printf("Authentication successful! Token saved to %s\n", savedPath)
-	fmt.Println("You can now use xAI services through this CLI")
+		return nil
+	})
 }

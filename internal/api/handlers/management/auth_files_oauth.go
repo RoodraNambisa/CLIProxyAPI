@@ -80,9 +80,7 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 		if !ok {
 			return
 		}
-		if errStr := callback.Error; errStr != "" {
-			oauthErr := claude.NewOAuthError(errStr, "", http.StatusBadRequest)
-			log.Error(claude.GetUserFriendlyMessage(oauthErr))
+		if callback.Error != "" {
 			h.oauth.SetError(state, "Bad request")
 			return
 		}
@@ -111,22 +109,7 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 			h.oauth.SetError(state, "Missing Claude account information")
 			return
 		}
-		if ctx.Err() != nil || h.oauth.beginSave(state, "anthropic") != nil {
-			return
-		}
-		savedPath, errSave := h.saveTokenRecord(context.WithoutCancel(ctx), record)
-		if errSave != nil {
-			log.Errorf("Failed to save authentication tokens: %v", loginProxyError(ctx, errSave))
-			h.oauth.SetError(state, "Failed to save authentication tokens")
-			return
-		}
-
-		fmt.Printf("Authentication successful! Token saved to %s\n", savedPath)
-		if bundle.APIKey != "" {
-			fmt.Println("API key obtained and saved")
-		}
-		fmt.Println("You can now use Claude services through this CLI")
-		h.oauth.Complete(state)
+		h.saveNewLogin(ctx, state, "anthropic", record)
 	}) {
 		return
 	}
@@ -313,7 +296,6 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 			return
 		}
 		if errStr := strings.TrimSpace(payload.Error); errStr != "" {
-			log.Errorf("Authentication failed: %s", errStr)
 			h.oauth.SetError(state, "Authentication failed")
 			return
 		}
@@ -366,19 +348,7 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 			h.oauth.SetError(state, "Failed to fetch project ID")
 			return
 		}
-		if ctx.Err() != nil || h.oauth.beginSave(state, "antigravity") != nil {
-			return
-		}
-		savedPath, errSave := h.saveTokenRecord(context.WithoutCancel(ctx), record)
-		if errSave != nil {
-			log.Errorf("Failed to save token to file: %v", loginProxyError(ctx, errSave))
-			h.oauth.SetError(state, "Failed to save token to file")
-			return
-		}
-
-		h.oauth.Complete(state)
-		fmt.Printf("Authentication successful! Token saved to %s\n", savedPath)
-		fmt.Println("You can now use Antigravity services through this CLI")
+		h.saveNewLogin(ctx, state, "antigravity", record)
 	}) {
 		return
 	}
@@ -426,11 +396,10 @@ func (h *Handler) RequestXAIToken(c *gin.Context) {
 		authURL = strings.TrimSpace(deviceFlow.VerificationURI)
 	}
 
-	if !h.startDeviceLogin(c, state, "xai", func(pollCtx context.Context) {
-		ctx := context.WithoutCancel(pollCtx)
+	if !h.startDeviceLogin(c, state, "xai", func(ctx context.Context) {
 
 		fmt.Println("Waiting for xAI authentication...")
-		bundle, errWaitForAuthorization := authSvc.WaitForAuthorization(pollCtx, deviceFlow)
+		bundle, errWaitForAuthorization := authSvc.WaitForAuthorization(ctx, deviceFlow)
 		if errWaitForAuthorization != nil {
 			if !h.oauth.IsPending(state, "xai") {
 				return
@@ -493,16 +462,15 @@ func (h *Handler) RequestKimiToken(c *gin.Context) {
 		authURL = deviceFlow.VerificationURI
 	}
 
-	if !h.startDeviceLogin(c, state, "kimi", func(pollCtx context.Context) {
-		ctx := context.WithoutCancel(pollCtx)
+	if !h.startDeviceLogin(c, state, "kimi", func(ctx context.Context) {
 		fmt.Println("Waiting for authentication...")
-		authBundle, errWaitForAuthorization := kimiAuth.WaitForAuthorization(pollCtx, deviceFlow)
+		authBundle, errWaitForAuthorization := kimiAuth.WaitForAuthorization(ctx, deviceFlow)
 		if !h.oauth.IsPending(state, "kimi") {
 			return
 		}
 		if errWaitForAuthorization != nil {
 			h.oauth.SetError(state, "Authentication failed")
-			fmt.Printf("Authentication failed: %v\n", loginProxyError(ctx, errWaitForAuthorization))
+			log.WithError(loginProxyError(ctx, errWaitForAuthorization)).Warn("Kimi authentication failed")
 			return
 		}
 
@@ -511,19 +479,7 @@ func (h *Handler) RequestKimiToken(c *gin.Context) {
 			h.oauth.SetError(state, "Failed to exchange token")
 			return
 		}
-		if errGuard := h.oauth.beginSave(state, "kimi"); errGuard != nil {
-			return
-		}
-		savedPath, errSave := h.saveTokenRecord(ctx, record)
-		if errSave != nil {
-			log.Errorf("Failed to save authentication tokens: %v", loginProxyError(ctx, errSave))
-			h.oauth.SetError(state, "Failed to save authentication tokens")
-			return
-		}
-
-		fmt.Printf("Authentication successful! Token saved to %s\n", savedPath)
-		fmt.Println("You can now use Kimi services through this CLI")
-		h.oauth.Complete(state)
+		h.saveNewLogin(ctx, state, "kimi", record)
 	}) {
 		return
 	}

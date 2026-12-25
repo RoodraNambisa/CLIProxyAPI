@@ -13,7 +13,6 @@ import (
 )
 
 func (h *Handler) RequestMetaToken(c *gin.Context) {
-
 	cfg := h.oauthLoginConfig(c)
 	if cfg == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "configuration unavailable"})
@@ -49,8 +48,6 @@ func (h *Handler) RequestMetaToken(c *gin.Context) {
 	}
 
 	if !h.startDeviceLogin(c, state, "meta", func(pollCtx context.Context) {
-		ctx := context.WithoutCancel(pollCtx)
-
 		bundle, errWaitForAuthorization := authSvc.WaitForAuthorization(pollCtx, deviceFlow)
 		if errWaitForAuthorization != nil {
 			if !h.oauth.IsPending(state, "meta") {
@@ -66,20 +63,15 @@ func (h *Handler) RequestMetaToken(c *gin.Context) {
 
 		tokenStorage := authSvc.CreateTokenStorage(bundle)
 		if tokenStorage == nil || strings.TrimSpace(tokenStorage.AccessToken) == "" {
-
 			h.oauth.SetError(state, "Failed to exchange token")
 			return
 		}
 
 		record := sdkAuth.MetaAuthRecord(bundle, tokenStorage)
-		if h.oauth.beginSave(state, "meta") != nil {
-			return
-		}
-		if _, errSave := h.saveChannelOAuthRecord(ctx, record); errSave != nil {
-			h.oauth.SetError(state, "Failed to save authentication tokens")
-			return
-		}
-		h.oauth.Complete(state)
+		h.oauth.commitLogin(pollCtx, state, "meta", func(commit context.Context) error {
+			_, err := h.saveChannelOAuthRecord(commit, record)
+			return err
+		})
 	}) {
 		return
 	}
