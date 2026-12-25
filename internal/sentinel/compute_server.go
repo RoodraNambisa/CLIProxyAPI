@@ -37,6 +37,7 @@ type computeServerSession struct {
 	owner      [32]byte
 	lock       chan struct{}
 	cancel     context.CancelFunc
+	active     context.CancelFunc // protected by ComputeServer.mu, at most one operation holds lock
 	state      *computeState
 	generation *computeGeneration
 	lastUsed   time.Time
@@ -390,15 +391,11 @@ func (s *ComputeServer) perform(ctx context.Context, cancel context.CancelFunc, 
 	case <-ctx.Done():
 		return 503, sentinelComputeResponse{Error: classifyComputeError(ctx.Err())}
 	}
-	defer func() { <-session.lock }()
-	// Shutdown or idle expiry can win the lock after admission. Do not
-	// start an operation on a session whose state has already been retired.
-	s.mu.Lock()
-	closing := session.closing
-	s.mu.Unlock()
-	if closing {
+	if !s.attachOperation(session, cancel) {
+		<-session.lock
 		return 404, sentinelComputeResponse{Error: computeError("session_unavailable", true, nil)}
 	}
+	defer s.detachOperation(session)
 	hash := operationHash(in, operation)
 	if cached, ok := session.cache[in.OperationID]; ok {
 		if cached.hash != hash {
@@ -409,8 +406,9 @@ func (s *ComputeServer) perform(ctx context.Context, cancel context.CancelFunc, 
 	if len(session.cache) >= 3 || create && session.phase != 0 || operation == "solve" && session.phase != 1 || operation == "snapshot" && session.phase != 2 {
 		return 409, sentinelComputeResponse{Error: computeError("operation_conflict", false, nil)}
 	}
-	stopSession := context.AfterFunc(session.state.ctx, cancel)
-	defer stopSession()
+	if session.state.ctx.Err() != nil {
+		return 404, sentinelComputeResponse{Error: computeError("session_unavailable", true, nil)}
+	}
 	stopCancellation := context.AfterFunc(ctx, session.cancel)
 	defer stopCancellation()
 	var result ComputeResult
@@ -433,7 +431,10 @@ func (s *ComputeServer) perform(ctx context.Context, cancel context.CancelFunc, 
 	default:
 		err = computeError("invalid_input", false, nil)
 	}
-	stopCancellation()
+	if !stopCancellation() {
+		// A scheduled cancellation must be visible before the next operation.
+		session.cancel()
+	}
 	out := sentinelComputeResponse{SessionID: session.id, Result: result, Rules: session.generation.rules, RulesHash: session.generation.policy.Version(), SDKURL: session.state.input.SDKURL, SDKSHA256: session.state.input.SDKSHA256}
 	status := 200
 	if err != nil {
@@ -492,15 +493,40 @@ func (s *ComputeServer) operation(w http.ResponseWriter, r *http.Request) {
 	s.rpc(w, r, operation, false)
 }
 
-func (s *ComputeServer) remove(session *computeServerSession) {
+// The caller holds session.lock. Publish cancellation atomically with the
+// retirement check so a concurrent shutdown cannot miss this operation.
+func (s *ComputeServer) attachOperation(session *computeServerSession, cancel context.CancelFunc) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if session.closing {
+		return false
+	}
+	session.active = cancel
+	return true
+}
+
+func (s *ComputeServer) detachOperation(session *computeServerSession) {
+	s.mu.Lock()
+	session.active = nil
+	s.mu.Unlock()
+	<-session.lock
+}
+
+// A nonzero sweep time must still identify an expired session under the
+// lock. A keepalive can refresh the lease after the initial scan.
+func (s *ComputeServer) retire(session *computeServerSession, sweep time.Time) {
+	s.mu.Lock()
+	if session.closing || (!sweep.IsZero() && sweep.Sub(session.lastUsed) <= session.lease) {
 		s.mu.Unlock()
 		return
 	}
 	session.closing = true
-	session.cancel()
+	active := session.active
 	s.mu.Unlock()
+	if active != nil {
+		active()
+	}
+	session.cancel()
 	go func() {
 		defer s.sessionWG.Done()
 		session.lock <- struct{}{}
@@ -524,7 +550,7 @@ func (s *ComputeServer) delete(w http.ResponseWriter, r *http.Request) {
 	session := s.sessions[r.PathValue("id")]
 	s.mu.Unlock()
 	if session != nil && session.owner == owner {
-		s.remove(session)
+		s.retire(session, time.Time{})
 	}
 	s.write(w, 200, sentinelComputeResponse{})
 }
@@ -536,16 +562,17 @@ func (s *ComputeServer) reap(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			now := time.Now()
 			s.mu.Lock()
 			expired := []*computeServerSession{}
 			for _, session := range s.sessions {
-				if time.Since(session.lastUsed) > session.lease {
+				if now.Sub(session.lastUsed) > session.lease {
 					expired = append(expired, session)
 				}
 			}
 			s.mu.Unlock()
 			for _, session := range expired {
-				s.remove(session)
+				s.retire(session, now)
 			}
 		}
 	}
@@ -593,7 +620,7 @@ func (s *ComputeServer) shutdown() {
 	}
 	s.reaper.Wait()
 	for _, session := range all {
-		s.remove(session)
+		s.retire(session, time.Time{})
 	}
 	if closeCurrent {
 		gen.close()

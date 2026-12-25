@@ -162,6 +162,52 @@ func (w *stalledComputeWriter) WriteHeader(code int) {
 	w.ResponseRecorder.WriteHeader(code)
 }
 
+func TestComputeOperationCancellationAndRenewal(t *testing.T) {
+	node, _ := computeTestServer(t)
+	sessionCtx, end := context.WithCancel(t.Context())
+	defer end()
+	now := time.Now()
+	node.mu.Lock()
+	session := &computeServerSession{
+		id: "test", lock: make(chan struct{}, 1), generation: node.current, cancel: end,
+		state: &computeState{ctx: sessionCtx}, lease: time.Minute, lastUsed: now,
+	}
+	node.current.refs++
+	node.sessions[session.id] = session
+	node.reserved += computeSessionReservation
+	node.sessionWG.Add(1)
+	node.mu.Unlock()
+	// A stale sweep must not cancel the new operation. A forced removal must
+	// stop only the current one, even while its exclusive lock is held.
+	first, cancelFirst := context.WithCancel(t.Context())
+	defer cancelFirst()
+	session.lock <- struct{}{}
+	if !node.attachOperation(session, cancelFirst) {
+		<-session.lock
+		t.Fatal("first operation refused")
+	}
+	node.detachOperation(session)
+	current, cancelCurrent := context.WithCancel(t.Context())
+	defer cancelCurrent()
+	session.lock <- struct{}{}
+	defer node.detachOperation(session)
+	if !node.attachOperation(session, cancelCurrent) {
+		t.Fatal("second operation refused")
+	}
+	node.retire(session, now)
+	if current.Err() != nil || sessionCtx.Err() != nil {
+		t.Fatal("stale expiry cancelled a renewed lease")
+	}
+	node.retire(session, time.Time{})
+	node.retire(session, time.Time{})
+	if current.Err() == nil || sessionCtx.Err() == nil || first.Err() != nil {
+		t.Fatal("incorrect operation lifetime")
+	}
+	if node.attachOperation(session, cancelFirst) {
+		t.Fatal("retired session admitted a new operation")
+	}
+}
+
 func TestComputeStopReleasesSessionBeforeHTTPWrite(t *testing.T) {
 	node, err := NewComputeServer(sentinelconfig.Server{Enabled: true, APIKeys: []string{"fixture"}})
 	if err != nil {
