@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -160,6 +161,74 @@ func (w *stalledComputeWriter) WriteHeader(code int) {
 	close(w.writing)
 	<-w.resume
 	w.ResponseRecorder.WriteHeader(code)
+}
+
+func TestComputeSessionCloseInterruptsBlockedRPC(t *testing.T) {
+	for _, stage := range []string{"solve", "snapshot"} {
+		t.Run(stage, func(t *testing.T) {
+			node, err := NewComputeServer(sentinelconfig.Server{Enabled: true, APIKeys: []string{"test-key"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer node.Close()
+			started, release := make(chan struct{}), make(chan struct{})
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/"+stage) {
+					node.ServeHTTP(w, r)
+					return
+				}
+				_, _ = io.Copy(io.Discard, r.Body)
+				if requests.Add(1) == 1 {
+					close(started)
+				}
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+			}))
+			defer server.Close()
+			defer close(release)
+			pool := computeTestPool(t, sentinelconfig.Node{Name: "blocked", URL: server.URL, APIKey: "test-key"})
+			session, err := pool.Begin(t.Context(), "images", computeTestInput(), ComputeHooks{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(session.Close)
+			if stage == "snapshot" {
+				if _, err = session.Solve(t.Context(), Challenge{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result := make(chan error, 1)
+			go func() {
+				var err error
+				if stage == "solve" {
+					_, err = session.Solve(context.Background(), Challenge{})
+				} else {
+					_, err = session.Snapshot(context.Background())
+				}
+				result <- err
+			}()
+			select {
+			case <-started:
+			case err := <-result:
+				t.Fatalf("RPC ended before reaching the node: %v", err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("RPC never started")
+			}
+			closed := make(chan struct{})
+			go func() { session.Close(); close(closed) }()
+			select {
+			case <-closed:
+			case <-time.After(3 * time.Second):
+				t.Fatal("session close blocked on RPC")
+			}
+			if err = <-result; err == nil || requests.Load() != 1 {
+				t.Errorf("canceled operation: err=%v requests=%d", err, requests.Load())
+			}
+		})
+	}
 }
 
 func TestComputeOperationCancellationAndRenewal(t *testing.T) {

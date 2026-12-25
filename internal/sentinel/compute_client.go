@@ -247,7 +247,7 @@ func (p *ComputePool) Begin(ctx context.Context, scope string, input ComputeInpu
 	for i, node := range nodes {
 		s.node = node
 		limit := s.remaining / time.Duration(len(nodes)-i)
-		_, err = s.rpc(ctx, "create", &input, nil, limit)
+		_, err = s.rpc(sessionCtx, "create", &input, nil, limit)
 		if err == nil {
 			break
 		}
@@ -279,6 +279,9 @@ func (s *ComputeSession) RequirementsToken() string {
 	return s.result.RequirementsToken
 }
 
+// Begin passes the session context. Solve and Snapshot already bind their
+// operation to the session before locking, covering both RPC and local
+// fallback. Only the remaining time budget needs a separate cancellation.
 func (s *ComputeSession) rpc(ctx context.Context, operation string, input *ComputeInput, challenge *Challenge, limit time.Duration) (ComputeResult, error) {
 	if err := ctx.Err(); err != nil {
 		return s.result, err
@@ -298,8 +301,6 @@ func (s *ComputeSession) rpc(ctx context.Context, operation string, input *Compu
 	defer func() { s.remaining -= time.Since(started) }()
 	opCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	stopSession := context.AfterFunc(s.ctx, cancel)
-	defer stopSession()
 	var last error
 	for attempt := 0; attempt < 2; attempt++ {
 		deadline, _ := opCtx.Deadline()
