@@ -51,30 +51,14 @@ func (h *Handler) RequestAnthropicToken(c *gin.Context) {
 	// Generate authorization URL (then override redirect_uri to reuse server port)
 	authURL, state, err := anthropicAuth.GenerateAuthURL(state, pkceCodes)
 	if err != nil {
+		anthropicAuth.CloseLoginConnections()
 		log.Errorf("Failed to generate authorization URL: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate authorization url"})
 		return
 	}
 
-	isWebUI := isWebUIRequest(c)
-	var forwarder *callbackLease
-	if isWebUI {
-		targetURL, errTarget := managementCallbackURL(cfg, "/anthropic/callback")
-		if errTarget != nil {
-			log.WithError(errTarget).Error("failed to compute anthropic callback target")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
-			return
-		}
-		var errStart error
-		if forwarder, errStart = h.oauth.forwarders.acquire(anthropicCallbackPort, "anthropic", targetURL); errStart != nil {
-			log.WithError(errStart).Error("failed to start anthropic callback forwarder")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start callback server"})
-			return
-		}
-	}
-
-	if !h.startOAuthCodeLogin(c, "anthropic", state, forwarder, func(ctx context.Context) {
-		defer anthropicAuth.CloseLoginConnections()
+	flow := codeLogin{provider: "anthropic", port: anthropicCallbackPort, closeClient: anthropicAuth.CloseLoginConnections}
+	if !h.startOAuthCodeLogin(c, state, flow, func(ctx context.Context) {
 		fmt.Println("Waiting for authentication callback...")
 		callback, ok := h.oauth.waitCodeCallback(ctx, cfg.AuthDir, "anthropic", state)
 		if !ok {
@@ -161,30 +145,14 @@ func (h *Handler) startCodexOAuth(c *gin.Context, target *codexRecoveryTarget, p
 	// Generate authorization URL
 	authURL, err := openaiAuth.GenerateAuthURL(state, pkceCodes)
 	if err != nil {
+		openaiAuth.CloseIdleConnections()
 		log.Errorf("Failed to generate authorization URL: %v", err)
 		writeOAuthFailure(c, http.StatusInternalServerError, "oauth_url_failed", "failed to generate authorization url", true)
 		return
 	}
 
-	isWebUI := isWebUIRequest(c)
-	var forwarder *callbackLease
-	if isWebUI {
-		targetURL, errTarget := managementCallbackURL(cfg, "/codex/callback")
-		if errTarget != nil {
-			log.WithError(errTarget).Error("failed to compute codex callback target")
-			writeOAuthFailure(c, http.StatusInternalServerError, "oauth_callback_unavailable", "callback server unavailable", true)
-			return
-		}
-		var errStart error
-		if forwarder, errStart = h.oauth.forwarders.acquire(codexCallbackPort, "codex", targetURL); errStart != nil {
-			log.WithError(errStart).Error("failed to start codex callback forwarder")
-			writeOAuthFailure(c, http.StatusInternalServerError, "oauth_callback_unavailable", "failed to start callback server", true)
-			return
-		}
-	}
-
-	if !h.startOAuthCodeLogin(c, "codex", state, forwarder, func(ctx context.Context) {
-		defer openaiAuth.CloseIdleConnections()
+	flow := codeLogin{provider: "codex", port: codexCallbackPort, closeClient: openaiAuth.CloseIdleConnections}
+	if !h.startOAuthCodeLogin(c, state, flow, func(ctx context.Context) {
 		callback, ok := h.oauth.waitCodeCallback(ctx, loginDir, "codex", state)
 		if !ok {
 			return
@@ -260,8 +228,6 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 
 	fmt.Println("Initializing Antigravity authentication...")
 
-	authSvc := antigravity.NewAntigravityAuth(cfg, nil)
-
 	state, errState := misc.GenerateRandomState()
 	if errState != nil {
 		log.Errorf("Failed to generate state parameter: %v", errState)
@@ -269,28 +235,12 @@ func (h *Handler) RequestAntigravityToken(c *gin.Context) {
 		return
 	}
 
+	authSvc := antigravity.NewAntigravityAuth(cfg, nil)
 	redirectURI := fmt.Sprintf("http://localhost:%d/oauth-callback", antigravity.CallbackPort)
 	authURL := authSvc.BuildAuthURL(state, redirectURI)
 
-	isWebUI := isWebUIRequest(c)
-	var forwarder *callbackLease
-	if isWebUI {
-		targetURL, errTarget := managementCallbackURL(cfg, "/antigravity/callback")
-		if errTarget != nil {
-			log.WithError(errTarget).Error("failed to compute antigravity callback target")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "callback server unavailable"})
-			return
-		}
-		var errStart error
-		if forwarder, errStart = h.oauth.forwarders.acquire(antigravity.CallbackPort, "antigravity", targetURL); errStart != nil {
-			log.WithError(errStart).Error("failed to start antigravity callback forwarder")
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to start callback server"})
-			return
-		}
-	}
-
-	if !h.startOAuthCodeLogin(c, "antigravity", state, forwarder, func(ctx context.Context) {
-		defer authSvc.CloseIdleConnections()
+	flow := codeLogin{provider: "antigravity", port: antigravity.CallbackPort, closeClient: authSvc.CloseIdleConnections}
+	if !h.startOAuthCodeLogin(c, state, flow, func(ctx context.Context) {
 		payload, ok := h.oauth.waitCodeCallback(ctx, cfg.AuthDir, "antigravity", state)
 		if !ok {
 			return

@@ -185,7 +185,7 @@ func TestOAuthCodeLoginShutdownAndSaveBoundary(t *testing.T) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest("GET", "/codex-auth-url", nil)
 		started := make(chan context.Context, 1)
-		if !h.startOAuthCodeLogin(c, "codex", state, nil, func(ctx context.Context) { started <- ctx; <-ctx.Done() }) {
+		if !h.startOAuthCodeLogin(c, state, codeLogin{provider: "codex"}, func(ctx context.Context) { started <- ctx; <-ctx.Done() }) {
 			t.Fatal("login failed")
 		}
 		t.Cleanup(func() { h.oauth.Complete(state) })

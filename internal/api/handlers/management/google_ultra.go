@@ -32,18 +32,8 @@ func (h *Handler) RequestGoogleUltraToken(c *gin.Context) {
 	service := googleultra.NewGoogleUltraAuth(cfg, nil)
 	redirect := fmt.Sprintf("http://127.0.0.1:%d%s", port, googleultra.CallbackPath)
 	target := service.BuildAuthURL(state, nonce, redirect, pkce.CodeChallenge, googleultra.ShouldForceReconsent(cfg.AuthDir))
-	var forwarder *callbackLease
-	if isWebUIRequest(c) {
-		callback, err := managementCallbackURL(cfg, "/google-ultra/callback")
-		if err == nil {
-			forwarder, err = h.oauth.forwarders.acquire(port, provider, callback)
-		}
-		if err != nil {
-			c.JSON(503, gin.H{"error": "Google AI Ultra callback unavailable"})
-			return
-		}
-	}
-	if !h.launchLogin(c, state, provider, googleultra.SignInTimeout, forwarder.close, func(ctx context.Context) {
+	flow := codeLogin{provider: provider, port: port, ttl: googleultra.SignInTimeout}
+	if !h.startOAuthCodeLogin(c, state, flow, func(ctx context.Context) {
 		cb, err := h.oauth.waitForCallback(ctx, cfg.AuthDir, provider, state)
 		if ctx.Err() != nil {
 			h.oauth.SetError(state, "Google AI Ultra login expired")

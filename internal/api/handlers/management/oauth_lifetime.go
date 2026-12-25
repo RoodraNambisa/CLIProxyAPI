@@ -134,7 +134,3 @@ func (h *Handler) launchLogin(c *gin.Context, state, provider string, ttl time.D
 func (h *Handler) startDeviceLogin(c *gin.Context, state, provider string, run func(context.Context)) bool {
 	return h.launchLogin(c, state, provider, oauthSessionTTL, nil, run)
 }
-
-func (h *Handler) startOAuthCodeLogin(c *gin.Context, provider, state string, forwarder *callbackLease, run func(context.Context)) bool {
-	return h.launchLogin(c, state, provider, 5*time.Minute, forwarder.close, run)
-}
