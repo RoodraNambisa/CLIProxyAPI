@@ -63,7 +63,7 @@ func (h *Handler) StartCodexAgentIdentityConversionTask(c *gin.Context) {
 			clearCodexAgentIdentityInputs(inputs)
 		}
 	}()
-	if !acceptCredentialTask(c, &op.credentialOperation) {
+	if !op.accept(c) {
 		return
 	}
 	results := make([]codexAgentIdentityTaskResult, len(inputs))

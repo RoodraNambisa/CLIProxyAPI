@@ -32,7 +32,7 @@ func (h *Handler) StartChatGPTWebLoginTask(c *gin.Context) {
 		c.JSON(status, gin.H{"error": errInput.Error()})
 		return
 	}
-	if !acceptCredentialTask(c, &op.credentialOperation) {
+	if !op.accept(c) {
 		clear(inputs)
 		return
 	}

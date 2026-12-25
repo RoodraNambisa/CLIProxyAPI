@@ -109,6 +109,10 @@ func (executor *accountInfoControllerTestExecutor) AccountInfoAuthState(authID s
 	return chatgptwebauth.AccountInfoAuthRuntimeState{}
 }
 
+func (executor *accountInfoControllerTestExecutor) AccountInfoTasksFor(context.Context) chatgptwebauth.AccountInfoTasks {
+	return executor
+}
+
 func (executor *accountInfoControllerTestExecutor) StartAccountInfoRefreshTask(targets []chatgptwebauth.AccountInfoRefreshTarget, force bool) (*chatgptwebauth.AccountInfoRefreshTask, error) {
 	executor.mu.Lock()
 	defer executor.mu.Unlock()

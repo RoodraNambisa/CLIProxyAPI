@@ -61,7 +61,7 @@ func (h *Handler) StartChatGPTWebConversionTask(c *gin.Context) {
 		inputs[index].bind(&op.credentialOperation)
 		results[index] = chatGPTWebMutationTaskResult{SourceName: inputs[index].name, Status: chatGPTWebLoginResultQueued}
 	}
-	if !acceptCredentialTask(c, &op.credentialOperation) {
+	if !op.accept(c) {
 		return
 	}
 	tasks := op.mutations

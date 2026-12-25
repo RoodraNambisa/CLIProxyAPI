@@ -61,8 +61,8 @@ func (t *managementTasks) shutdowns() []func(context.Context) error {
 	return []func(context.Context) error{t.logins.shutdown, t.mutations.shutdown, t.identities.shutdown, t.pruning.shutdown}
 }
 
-func acceptCredentialTask(c *gin.Context, op *credentialOperation) bool {
-	if op.current() {
+func (op credentialTaskOperation) accept(c *gin.Context) bool {
+	if op.lifetime != nil && op.lifetime.Err() == nil && op.current() {
 		return true
 	}
 	c.JSON(http.StatusConflict, gin.H{"error": editConflict, "error_category": "credential_changed"})

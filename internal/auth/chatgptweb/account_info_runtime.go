@@ -5,6 +5,14 @@ import (
 	"time"
 )
 
+// AccountInfoTasks grants access to the refresh tasks of one credential
+// binding. Implementations must keep the scope out of serialized task data.
+type AccountInfoTasks interface {
+	StartAccountInfoRefreshTask([]AccountInfoRefreshTarget, bool) (*AccountInfoRefreshTask, error)
+	AccountInfoRefreshTask(string) (*AccountInfoRefreshTask, bool)
+	CancelAccountInfoRefreshTask(string) (*AccountInfoRefreshTask, bool)
+}
+
 // ErrAccountInfoTaskLimitReached reports that the bounded task registry is full.
 var ErrAccountInfoTaskLimitReached = errors.New("chatgpt web account info active task limit reached")
 

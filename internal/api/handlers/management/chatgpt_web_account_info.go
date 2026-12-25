@@ -2,6 +2,7 @@ package management
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,9 +25,6 @@ type chatGPTWebAccountInfoController interface {
 	AccountInfoDiagnosticsSnapshot() chatgptwebauth.AccountInfoDiagnosticsSnapshot
 	ClearAccountInfoDiagnostics() chatgptwebauth.AccountInfoDiagnosticsSnapshot
 	AccountInfoAuthState(string) chatgptwebauth.AccountInfoAuthRuntimeState
-	StartAccountInfoRefreshTask([]chatgptwebauth.AccountInfoRefreshTarget, bool) (*chatgptwebauth.AccountInfoRefreshTask, error)
-	AccountInfoRefreshTask(string) (*chatgptwebauth.AccountInfoRefreshTask, bool)
-	CancelAccountInfoRefreshTask(string) (*chatgptwebauth.AccountInfoRefreshTask, bool)
 	UpdateConfig(*config.Config)
 }
 
@@ -174,9 +172,9 @@ func (h *Handler) StartChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
 		return
 	}
-	op := h.credentialOperation()
-	controller, ok := chatGPTWebAccountInfoControllerForManager(op.owner.manager)
-	if !ok {
+	op := h.credentialTaskOperation()
+	tasks := accountInfoTasksFor(op.owner.manager, op.lifetime)
+	if tasks == nil || h.lifetime.stopping() {
 		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
 		return
 	}
@@ -196,10 +194,13 @@ func (h *Handler) StartChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, taskRequestError("account_info_invalid_targets", errTargets.Error()))
 		return
 	}
-	if !acceptCredentialTask(c, &op) {
+	if !op.accept(c) {
 		return
 	}
-	task, errStart := controller.StartAccountInfoRefreshTask(targets, request.Force)
+	task, errStart := tasks.StartAccountInfoRefreshTask(targets, request.Force)
+	if !op.accept(c) {
+		return
+	}
 	if errStart != nil {
 		if errors.Is(errStart, chatgptwebauth.ErrAccountInfoAutoRefreshDisabled) {
 			c.JSON(http.StatusConflict, taskRequestError("account_info_auto_refresh_disabled", errStart.Error()))
@@ -221,34 +222,48 @@ func (h *Handler) StartChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
 
 // GetChatGPTWebAccountInfoRefreshTask returns one refresh task snapshot.
 func (h *Handler) GetChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
+	h.accountInfoRefreshTask(c, false)
+}
+
+// CancelChatGPTWebAccountInfoRefreshTask cancels one pending or running refresh task.
+func (h *Handler) CancelChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
+	h.accountInfoRefreshTask(c, true)
+}
+
+func (h *Handler) accountInfoRefreshTask(c *gin.Context, cancel bool) {
 	c.Header("Cache-Control", "no-store")
-	controller, ok := h.chatGPTWebAccountInfoController()
-	if !ok {
+	view := h.credentialView()
+	tasks := accountInfoTasksFor(view.manager, view.binding.lifetime)
+	if tasks == nil {
 		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
 		return
 	}
-	task, found := controller.AccountInfoRefreshTask(c.Param("id"))
-	if !found || task == nil {
+	read := tasks.AccountInfoRefreshTask
+	if cancel {
+		read = tasks.CancelAccountInfoRefreshTask
+	}
+	task, found := read(c.Param("id"))
+	if !found || task == nil || view.binding.lifetime.Err() != nil {
 		c.JSON(http.StatusNotFound, taskRequestError("account_info_task_not_found", "chatgpt web account info refresh task not found"))
 		return
 	}
 	c.JSON(http.StatusOK, accountInfoTaskResponse(task))
 }
 
-// CancelChatGPTWebAccountInfoRefreshTask cancels one pending or running refresh task.
-func (h *Handler) CancelChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
-	c.Header("Cache-Control", "no-store")
-	controller, ok := h.chatGPTWebAccountInfoController()
+// A provider that supports snapshots need not expose its task queue.
+// Never fall back to an unscoped task lookup on a shared executor.
+func accountInfoTasksFor(manager *coreauth.Manager, owner context.Context) chatgptwebauth.AccountInfoTasks {
+	if manager == nil {
+		return nil
+	}
+	registered, _ := manager.Executor(chatgptwebauth.Provider)
+	provider, ok := registered.(interface {
+		AccountInfoTasksFor(context.Context) chatgptwebauth.AccountInfoTasks
+	})
 	if !ok {
-		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
-		return
+		return nil
 	}
-	task, found := controller.CancelAccountInfoRefreshTask(c.Param("id"))
-	if !found || task == nil {
-		c.JSON(http.StatusNotFound, taskRequestError("account_info_task_not_found", "chatgpt web account info refresh task not found"))
-		return
-	}
-	c.JSON(http.StatusOK, accountInfoTaskResponse(task))
+	return provider.AccountInfoTasksFor(owner)
 }
 
 func (op credentialOperation) resolveChatGPTWebAccountInfoTargets(names []string) ([]chatgptwebauth.AccountInfoRefreshTarget, error) {
@@ -284,14 +299,6 @@ func (op credentialOperation) resolveChatGPTWebAccountInfoTargets(names []string
 		targets = append(targets, target)
 	}
 	return targets, nil
-}
-
-func (h *Handler) chatGPTWebAccountInfoController() (chatGPTWebAccountInfoController, bool) {
-	if h == nil {
-		return nil, false
-	}
-	manager := h.coreAuthRuntimeManager()
-	return chatGPTWebAccountInfoControllerForManager(manager)
 }
 
 func chatGPTWebAccountInfoControllerForManager(manager *coreauth.Manager) (chatGPTWebAccountInfoController, bool) {

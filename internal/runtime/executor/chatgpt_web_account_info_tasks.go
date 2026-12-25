@@ -12,13 +12,18 @@ import (
 )
 
 type chatGPTWebAccountInfoTaskState struct {
+	owner    <-chan struct{}
 	snapshot chatgptwebauth.AccountInfoRefreshTask
 	ctx      context.Context
 	cancel   context.CancelFunc
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) startTask(targets []chatgptwebauth.AccountInfoRefreshTarget, force bool) (*chatgptwebauth.AccountInfoRefreshTask, error) {
-	if runtime == nil {
+	return runtime.startTaskFor(context.Background(), targets, force)
+}
+
+func (runtime *chatGPTWebAccountInfoRuntime) startTaskFor(owner context.Context, targets []chatgptwebauth.AccountInfoRefreshTarget, force bool) (*chatgptwebauth.AccountInfoRefreshTask, error) {
+	if runtime == nil || owner.Err() != nil {
 		return nil, errors.New("chatgpt web account info is unavailable")
 	}
 	if len(targets) == 0 {
@@ -37,7 +42,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) startTask(targets []chatgptwebauth.
 		runtime.mu.Unlock()
 		return nil, chatgptwebauth.ErrAccountInfoAutoRefreshDisabled
 	}
-	runtime.pruneTasksLocked()
+	runtime.reserveTaskSpaceLocked()
 	if len(runtime.tasks)+runtime.taskReservations >= chatGPTWebAccountInfoTaskMaxKept {
 		runtime.mu.Unlock()
 		return nil, fmt.Errorf(
@@ -69,7 +74,13 @@ func (runtime *chatGPTWebAccountInfoRuntime) startTask(targets []chatgptwebauth.
 			runtime.targetRequiresManualLifecycleBypass(resolvedTargets[index])
 	}
 	now := runtime.currentTime()
-	taskCtx, cancel := context.WithCancel(runtime.ctx)
+	// A binding retires independently of the executor. Derive the worker
+	// context directly from it so cancellation precedes asynchronous queue cleanup.
+	parent := runtime.ctx
+	if owner.Done() != nil {
+		parent = owner
+	}
+	taskCtx, cancel := context.WithCancel(parent)
 	task := &chatGPTWebAccountInfoTaskState{
 		snapshot: chatgptwebauth.AccountInfoRefreshTask{
 			ID:        uuid.NewString(),
@@ -79,12 +90,13 @@ func (runtime *chatGPTWebAccountInfoRuntime) startTask(targets []chatgptwebauth.
 			Total:     len(targets),
 			Results:   make([]chatgptwebauth.AccountInfoRefreshResult, len(targets)),
 		},
+		owner:  owner.Done(),
 		ctx:    taskCtx,
 		cancel: cancel,
 	}
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
-	if runtime.closed {
+	if runtime.closed || taskCtx.Err() != nil {
 		runtime.taskReservations--
 		reservationHeld = false
 		cancel()
@@ -99,6 +111,13 @@ func (runtime *chatGPTWebAccountInfoRuntime) startTask(targets []chatgptwebauth.
 	runtime.taskReservations--
 	reservationHeld = false
 	runtime.tasks[task.snapshot.ID] = task
+	if task.owner != nil {
+		stop := context.AfterFunc(owner, func() { runtime.retireTask(task) })
+		task.cancel = func() {
+			stop()
+			cancel()
+		}
+	}
 	for index, target := range resolvedTargets {
 		task.snapshot.Results[index] = chatgptwebauth.AccountInfoRefreshResult{
 			Name:      target.Name,
@@ -155,32 +174,46 @@ func (runtime *chatGPTWebAccountInfoRuntime) startTask(targets []chatgptwebauth.
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) task(id string) (*chatgptwebauth.AccountInfoRefreshTask, bool) {
+	return runtime.taskFor(nil, id, false)
+}
+
+func (runtime *chatGPTWebAccountInfoRuntime) cancelTask(id string) (*chatgptwebauth.AccountInfoRefreshTask, bool) {
+	return runtime.taskFor(nil, id, true)
+}
+
+func (runtime *chatGPTWebAccountInfoRuntime) taskFor(owner <-chan struct{}, id string, cancel bool) (*chatgptwebauth.AccountInfoRefreshTask, bool) {
 	if runtime == nil {
 		return nil, false
 	}
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
-	runtime.pruneTasksLocked()
-	task := runtime.tasks[strings.TrimSpace(id)]
-	if task == nil {
+	id = strings.TrimSpace(id)
+	task := runtime.tasks[id]
+	if task == nil || task.owner != owner {
 		return nil, false
+	}
+	if task.expired(runtime.currentTime()) {
+		if task.snapshot.CompletedAt != nil {
+			delete(runtime.tasks, id)
+		}
+		return nil, false
+	}
+	if cancel && task.snapshot.CompletedAt == nil {
+		runtime.cancelTaskLocked(task)
 	}
 	return cloneChatGPTWebAccountInfoTask(&task.snapshot), true
 }
 
-func (runtime *chatGPTWebAccountInfoRuntime) cancelTask(id string) (*chatgptwebauth.AccountInfoRefreshTask, bool) {
-	if runtime == nil {
-		return nil, false
-	}
+func (runtime *chatGPTWebAccountInfoRuntime) retireTask(task *chatGPTWebAccountInfoTaskState) {
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
-	task := runtime.tasks[strings.TrimSpace(id)]
-	if task == nil {
-		return nil, false
+	if runtime.closed || runtime.tasks[task.snapshot.ID] != task || task.snapshot.CompletedAt != nil {
+		return
 	}
-	if task.snapshot.CompletedAt != nil {
-		return cloneChatGPTWebAccountInfoTask(&task.snapshot), true
-	}
+	runtime.cancelTaskLocked(task)
+}
+
+func (runtime *chatGPTWebAccountInfoRuntime) cancelTaskLocked(task *chatGPTWebAccountInfoTaskState) {
 	task.snapshot.State = chatgptwebauth.AccountInfoTaskCanceling
 	if task.cancel != nil {
 		task.cancel()
@@ -232,20 +265,25 @@ func (runtime *chatGPTWebAccountInfoRuntime) cancelTask(id string) (*chatgptweba
 	runtime.drainPendingTriggersLocked()
 	runtime.drainPeriodicPendingLocked()
 	runtime.finishTaskIfDoneLocked(task)
-	return cloneChatGPTWebAccountInfoTask(&task.snapshot), true
 }
 
-func (runtime *chatGPTWebAccountInfoRuntime) pruneTasksLocked() {
+func (task *chatGPTWebAccountInfoTaskState) expired(now time.Time) bool {
+	return channelClosed(task.owner) || (task.snapshot.CompletedAt != nil && now.Sub(*task.snapshot.CompletedAt) > chatGPTWebAccountInfoTaskRetention)
+}
+
+// Only admission can evict completed tasks to make room. Reading the last
+// available slot must not evict a result from this or another binding.
+func (runtime *chatGPTWebAccountInfoRuntime) reserveTaskSpaceLocked() {
 	now := runtime.currentTime()
 	for id, task := range runtime.tasks {
 		if task == nil || task.snapshot.CompletedAt == nil {
 			continue
 		}
-		if now.Sub(*task.snapshot.CompletedAt) > chatGPTWebAccountInfoTaskRetention {
+		if task.expired(now) {
 			delete(runtime.tasks, id)
 		}
 	}
-	for len(runtime.tasks) >= chatGPTWebAccountInfoTaskMaxKept {
+	for len(runtime.tasks)+runtime.taskReservations >= chatGPTWebAccountInfoTaskMaxKept {
 		oldestID := ""
 		var oldest time.Time
 		for id, task := range runtime.tasks {
@@ -295,7 +333,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) taskCanceledLocked(taskID string) b
 		return false
 	}
 	task := runtime.tasks[taskID]
-	return task == nil || (task.ctx != nil && task.ctx.Err() != nil)
+	return task == nil || task.snapshot.CompletedAt != nil || (task.ctx != nil && task.ctx.Err() != nil)
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) markTaskRunningLocked(work chatGPTWebAccountInfoWork) {
@@ -540,7 +578,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) completeTaskWorkLocked(work chatGPT
 		return
 	}
 	result := &task.snapshot.Results[work.index]
-	if task.ctx.Err() != nil {
+	if task.ctx != nil && task.ctx.Err() != nil {
 		outcome.status = chatgptwebauth.AccountInfoResultCanceled
 		outcome.errorCode = ""
 	}
@@ -595,4 +633,5 @@ func (runtime *chatGPTWebAccountInfoRuntime) finishTaskIfDoneLocked(task *chatGP
 		task.cancel()
 		task.cancel = nil
 	}
+	task.ctx = nil
 }

@@ -91,7 +91,7 @@ func (h *Handler) StartChatGPTWebImportTask(c *gin.Context) {
 			Status:     chatGPTWebLoginResultQueued,
 		}
 	}
-	if !acceptCredentialTask(c, &op.credentialOperation) {
+	if !op.accept(c) {
 		return
 	}
 	taskManager := op.mutations
