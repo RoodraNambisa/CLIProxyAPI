@@ -2138,7 +2138,7 @@ func TestServiceAcquisitionContextUsesShorterDeadline(t *testing.T) {
 	service := NewService(Options{AcquisitionTimeout: 50 * time.Millisecond})
 	parent, cancelParent := context.WithTimeout(context.Background(), time.Second)
 	defer cancelParent()
-	ctx, cancel := service.acquisitionContext(parent)
+	ctx, cancel := withAcquisitionTimeout(parent, service.LoginAcquisitionTimeout(LoginInput{}))
 	defer cancel()
 	deadline, ok := ctx.Deadline()
 	if !ok {
@@ -2701,8 +2701,8 @@ func TestCredentialCookieValueForURLIgnoresInvalidRawExpiry(t *testing.T) {
 }
 
 func TestOAuthValuesDoNotGenerateUnusedDeviceID(t *testing.T) {
-	service := NewService(Options{Rand: bytes.NewReader(make([]byte, 96))})
-	pkce, state, nonce, err := service.oauthValues()
+	protocol := oauthProtocol{random: bytes.NewReader(make([]byte, 96))}
+	pkce, state, nonce, err := protocol.oauthValues()
 	if err != nil {
 		t.Fatal(err)
 	}

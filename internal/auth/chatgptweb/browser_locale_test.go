@@ -54,14 +54,14 @@ func TestBrowserRegionSnapshotConsumersAndPersistence(t *testing.T) {
 
 func TestBrowserRegionLoginFlowFrozen(t *testing.T) {
 	calls := 0
-	service := NewService(Options{ResolveBrowserRegion: func(context.Context, string, Persona) BrowserRegionSnapshot {
+	region := browserRegionFlow{resolve: func(context.Context, string, Persona) BrowserRegionSnapshot {
 		calls++
 		return BrowserRegionSnapshot{Timezone: "Asia/Tokyo", OffsetMinutes: -540, Language: "ja-JP", OverrideLanguage: true}
-	}})
-	ctx := withBrowserRegionFlow(t.Context())
+	}}
+	ctx := t.Context()
 	for range 3 {
 		client := &Client{persona: DefaultPersona()}
-		if err := service.prepareBrowserRegionClient(ctx, client); err != nil {
+		if err := region.prepare(ctx, client); err != nil {
 			t.Fatal(err)
 		}
 	}

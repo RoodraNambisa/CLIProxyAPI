@@ -5,9 +5,15 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	fhttp "github.com/bogdanfinn/fhttp"
 )
+
+type verificationClient struct {
+	authURL string
+	now     func() time.Time
+}
 
 func mfaRequestID(payload map[string]any) string {
 	if payload == nil {
@@ -35,15 +41,15 @@ func isEmailOTPChallenge(pageType, continueURL string) bool {
 		strings.Contains(normalizedPage, "passwordless") || strings.Contains(normalizedURL, "/email-verification")
 }
 
-func (service *Service) verifyTOTPChallenge(ctx context.Context, client *Client, credential *Credential, deviceID string, challenge apiEnvelope) (apiEnvelope, error) {
+func (v *verificationClient) verifyTOTPChallenge(ctx context.Context, client *Client, totpSecret string, deviceID string, challenge apiEnvelope) (apiEnvelope, error) {
 	factorID, requestID := selectMFAFactor(challenge.Payload, "totp")
 	if factorID == "" {
 		return apiEnvelope{}, unsupportedMFAError(challenge.Payload)
 	}
-	if strings.TrimSpace(credential.TOTPSecret) == "" {
+	if strings.TrimSpace(totpSecret) == "" {
 		return apiEnvelope{}, newAuthError("totp_required", LifecycleInteractionRequired, 0, false, true, "authentication requires a TOTP secret", nil)
 	}
-	code, err := GenerateTOTP(credential.TOTPSecret, service.options.Now())
+	code, err := GenerateTOTP(totpSecret, v.now())
 	if err != nil {
 		return apiEnvelope{}, newAuthError("invalid_totp_secret", LifecycleReauthRequired, 0, false, true, "TOTP secret is invalid", err)
 	}
@@ -55,16 +61,16 @@ func (service *Service) verifyTOTPChallenge(ctx context.Context, client *Client,
 	if requestID != "" {
 		body["mfa_request_id"] = requestID
 	}
-	referer := resolveURL(service.options.AuthBaseURL, challenge.ContinueURL)
+	referer := resolveURL(v.authURL, challenge.ContinueURL)
 	if strings.TrimSpace(challenge.ContinueURL) == "" {
-		referer = service.options.AuthBaseURL + "/mfa-challenge/" + url.PathEscape(factorID)
+		referer = v.authURL + "/mfa-challenge/" + url.PathEscape(factorID)
 	}
-	targetURL := service.options.AuthBaseURL + "/api/accounts/mfa/verify"
+	targetURL := v.authURL + "/api/accounts/mfa/verify"
 	var response *fhttp.Response
 	var payload []byte
 	for redirects := 0; ; redirects++ {
 		response, payload, err = client.DoJSONOnce(ctx, false, http.MethodPost,
-			targetURL, service.mfaHeaders(deviceID, referer), body)
+			targetURL, v.mfaHeaders(deviceID, referer), body)
 		if err != nil {
 			return apiEnvelope{}, networkAuthError("mfa_verify_network_error", LifecycleLoginPending, err)
 		}
@@ -79,7 +85,7 @@ func (service *Service) verifyTOTPChallenge(ctx context.Context, client *Client,
 		if response.StatusCode != http.StatusTemporaryRedirect && response.StatusCode != http.StatusPermanentRedirect {
 			return apiEnvelope{ContinueURL: nextURL}, nil
 		}
-		if authError := validateOAuthContinuationOrigin(nextURL, service.options.AuthBaseURL); authError != nil {
+		if authError := validateOAuthContinuationOrigin(nextURL, v.authURL); authError != nil {
 			return apiEnvelope{ContinueURL: nextURL}, nil
 		}
 		if redirects >= 9 {
@@ -104,12 +110,12 @@ func (service *Service) verifyTOTPChallenge(ctx context.Context, client *Client,
 	return verified, nil
 }
 
-func (service *Service) mfaHeaders(deviceID, referer string) map[string]string {
+func (v *verificationClient) mfaHeaders(deviceID, referer string) map[string]string {
 	return map[string]string{
 		"accept":         "application/json",
 		"content-type":   "application/json",
 		"oai-device-id":  deviceID,
-		"origin":         service.options.AuthBaseURL,
+		"origin":         v.authURL,
 		"referer":        referer,
 		"sec-fetch-dest": "empty",
 		"sec-fetch-mode": "cors",

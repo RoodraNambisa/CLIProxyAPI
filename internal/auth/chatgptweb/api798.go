@@ -43,6 +43,9 @@ type api798Mailbox struct {
 }
 
 func newAPI798Mailbox(options Options) api798Mailbox {
+	if options.Now == nil {
+		options.Now = time.Now
+	}
 	if options.API798RequestTimeout <= 0 {
 		options.API798RequestTimeout = 15 * time.Second
 	}

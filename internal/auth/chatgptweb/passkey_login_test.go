@@ -605,11 +605,11 @@ func TestConsumePasskeyCallbackDoesNotTrustPreexistingSessionCookie(t *testing.T
 	if errCookie := client.SetCookie(sessionBase, "next-auth.session-token", "old-session"); errCookie != nil {
 		t.Fatal(errCookie)
 	}
-	service := NewService(Options{AuthBaseURL: authBase, SessionBaseURL: sessionBase})
-	if errCallback := service.consumePasskeyCallback(t.Context(), client, authBase+"/oauth/passkey/resume", LifecycleReloginPending); errCallback != nil {
+	protocol := passkeyProtocol{authURL: authBase, sessionURL: sessionBase}
+	if errCallback := protocol.consumePasskeyCallback(t.Context(), client, authBase+"/oauth/passkey/resume", LifecycleReloginPending); errCallback != nil {
 		t.Fatal(errCallback)
 	}
-	if errCallback := service.consumePasskeyCallback(t.Context(), client, authBase+"/oauth/passkey/body", LifecycleReloginPending); errCallback != nil {
+	if errCallback := protocol.consumePasskeyCallback(t.Context(), client, authBase+"/oauth/passkey/body", LifecycleReloginPending); errCallback != nil {
 		t.Fatal(errCallback)
 	}
 	if callbackCalls != 2 {

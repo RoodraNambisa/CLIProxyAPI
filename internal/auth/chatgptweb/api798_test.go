@@ -117,8 +117,8 @@ func TestAPI798MailboxResponseClassification(t *testing.T) {
 				_, _ = io.WriteString(response, test.body)
 			}))
 			defer server.Close()
-			service := NewService(Options{API798HTTPClient: newAPI798TestClient(t, server, nil)})
-			mailbox, authError := service.mailbox.open(api798TestURL, "person@example.com")
+			config := newAPI798Mailbox(Options{API798HTTPClient: newAPI798TestClient(t, server, nil)})
+			mailbox, authError := config.open(api798TestURL, "person@example.com")
 			if authError != nil {
 				t.Fatal(authError)
 			}
@@ -144,11 +144,11 @@ func TestAPI798MailboxPrepareRetriesTransientResponse(t *testing.T) {
 		_, _ = io.WriteString(response, `{"success":false}`)
 	}))
 	defer server.Close()
-	service := NewService(Options{
+	config := newAPI798Mailbox(Options{
 		API798HTTPClient:   newAPI798TestClient(t, server, nil),
 		API798PollInterval: time.Millisecond,
 	})
-	mailbox, authError := service.mailbox.open(api798TestURL, "person@example.com")
+	mailbox, authError := config.open(api798TestURL, "person@example.com")
 	if authError != nil {
 		t.Fatal(authError)
 	}
@@ -161,8 +161,8 @@ func TestAPI798MailboxPrepareRetriesTransientResponse(t *testing.T) {
 }
 
 func TestAPI798NetworkErrorDoesNotRetainSecretURL(t *testing.T) {
-	service := NewService(Options{API798HTTPClient: &http.Client{Transport: api798LeakingTransport{}}})
-	mailbox, authError := service.mailbox.open(api798TestURL, "person@example.com")
+	config := newAPI798Mailbox(Options{API798HTTPClient: &http.Client{Transport: api798LeakingTransport{}}})
+	mailbox, authError := config.open(api798TestURL, "person@example.com")
 	if authError != nil {
 		t.Fatal(authError)
 	}
@@ -208,8 +208,8 @@ func TestAPI798MailboxResponseLimitAndTimeout(t *testing.T) {
 			_, _ = io.WriteString(response, `{"success":true,"body":"`+strings.Repeat("x", int(api798ResponseLimit))+`"}`)
 		}))
 		defer server.Close()
-		service := NewService(Options{API798HTTPClient: newAPI798TestClient(t, server, nil)})
-		mailbox, _ := service.mailbox.open(api798TestURL, "person@example.com")
+		config := newAPI798Mailbox(Options{API798HTTPClient: newAPI798TestClient(t, server, nil)})
+		mailbox, _ := config.open(api798TestURL, "person@example.com")
 		_, authError := mailbox.fetch(t.Context())
 		if authError == nil || authError.Code != "api798_response_too_large" {
 			t.Fatalf("error = %#v", authError)
@@ -221,11 +221,11 @@ func TestAPI798MailboxResponseLimitAndTimeout(t *testing.T) {
 			<-request.Context().Done()
 		}))
 		defer server.Close()
-		service := NewService(Options{
+		config := newAPI798Mailbox(Options{
 			API798HTTPClient:     newAPI798TestClient(t, server, nil),
 			API798RequestTimeout: 10 * time.Millisecond,
 		})
-		mailbox, _ := service.mailbox.open(api798TestURL, "person@example.com")
+		mailbox, _ := config.open(api798TestURL, "person@example.com")
 		_, authError := mailbox.fetch(t.Context())
 		if authError == nil || authError.Code != "api798_request_timeout" {
 			t.Fatalf("error = %#v", authError)
@@ -734,18 +734,18 @@ func TestServiceLoginWithExplicitAPI798KeepsTemporaryActivationResponsesRetryabl
 }
 
 func TestAPI798ChallengeRefererPrefersTrustedContinuation(t *testing.T) {
-	service := NewService(Options{AuthBaseURL: "https://auth.openai.com"})
+	checks := verificationClient{authURL: "https://auth.openai.com"}
 
-	if got := service.api798ChallengeReferer(apiEnvelope{ContinueURL: "/passkey"}, "https://auth.openai.com/api/accounts/authorize/continue"); got != "https://auth.openai.com/passkey" {
+	if got := checks.api798ChallengeReferer(apiEnvelope{ContinueURL: "/passkey"}, "https://auth.openai.com/api/accounts/authorize/continue"); got != "https://auth.openai.com/passkey" {
 		t.Fatalf("continuation referer = %q", got)
 	}
-	if got := service.api798ChallengeReferer(apiEnvelope{ContinueURL: "https://attacker.example/passkey"}, "https://auth.openai.com/log-in/password"); got != "https://auth.openai.com/log-in/password" {
+	if got := checks.api798ChallengeReferer(apiEnvelope{ContinueURL: "https://attacker.example/passkey"}, "https://auth.openai.com/log-in/password"); got != "https://auth.openai.com/log-in/password" {
 		t.Fatalf("fallback referer = %q", got)
 	}
-	if got := service.api798ChallengeReferer(apiEnvelope{}, "https://auth.openai.com/log-in/password"); got != "https://auth.openai.com/log-in/password" {
+	if got := checks.api798ChallengeReferer(apiEnvelope{}, "https://auth.openai.com/log-in/password"); got != "https://auth.openai.com/log-in/password" {
 		t.Fatalf("empty continuation referer = %q", got)
 	}
-	if got := service.api798ChallengeReferer(apiEnvelope{ContinueURL: "https://attacker.example/passkey"}, "https://attacker.example/fallback"); got != "https://auth.openai.com/log-in" {
+	if got := checks.api798ChallengeReferer(apiEnvelope{ContinueURL: "https://attacker.example/passkey"}, "https://attacker.example/fallback"); got != "https://auth.openai.com/log-in" {
 		t.Fatalf("safe default referer = %q", got)
 	}
 }
@@ -984,8 +984,8 @@ func TestAPI798FetchPreservesRetryAfter(t *testing.T) {
 		_, _ = io.WriteString(response, `{}`)
 	}))
 	defer server.Close()
-	service := NewService(Options{API798HTTPClient: newAPI798TestClient(t, server, nil)})
-	mailbox, _ := service.mailbox.open(api798TestURL, "person@example.com")
+	config := newAPI798Mailbox(Options{API798HTTPClient: newAPI798TestClient(t, server, nil)})
+	mailbox, _ := config.open(api798TestURL, "person@example.com")
 	_, authError := mailbox.fetch(t.Context())
 	if authError == nil || authError.Code != "api798_unavailable" || authError.RetryAfter != 7*time.Second {
 		t.Fatalf("error = %#v", authError)

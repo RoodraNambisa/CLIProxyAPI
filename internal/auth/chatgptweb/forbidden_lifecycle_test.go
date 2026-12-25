@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestSessionForbiddenRequiresExplicitLifecycleEvidence(t *testing.T) {
@@ -78,15 +79,15 @@ func TestSessionForbiddenRequiresExplicitLifecycleEvidence(t *testing.T) {
 }
 
 func TestLifecycleFailureClearedOnSuccessfulRecovery(t *testing.T) {
-	service := NewService(Options{})
+	accounts := credentialLifecycle{now: time.Now}
 	credential := &Credential{Type: Provider, LifecycleState: LifecycleReauthRequired}
-	service.applyFailure(credential, newAuthError("cloudflare_challenge", LifecycleReloginPending, 403, true, false, "challenge", nil), true)
+	accounts.applyFailure(credential, newAuthError("cloudflare_challenge", LifecycleReloginPending, 403, true, false, "challenge", nil), true)
 	metadata := make(map[string]any)
 	credential.ApplyToMetadata(metadata)
 	if metadata["lifecycle_failure_code"] != "cloudflare_challenge" {
 		t.Fatal("missing original failure")
 	}
-	service.updateLifecycle(credential, LifecycleActive, "")
+	accounts.updateLifecycle(credential, LifecycleActive, "")
 	credential.ApplyToMetadata(metadata)
 	if _, exists := metadata["lifecycle_failure_code"]; exists {
 		t.Fatal("successful recovery retained stale failure classification")

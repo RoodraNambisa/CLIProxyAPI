@@ -3,32 +3,26 @@ package chatgptweb
 import (
 	"context"
 	"fmt"
-	"sync"
 )
 
-type browserRegionFlowKey struct{}
+type browserRegionResolver func(context.Context, string, Persona) BrowserRegionSnapshot
+
+// A single login owns one snapshot across its sequential attempts. A
+// refresh or another login must resolve its own region.
 type browserRegionFlow struct {
-	mu       sync.Mutex
+	resolve  browserRegionResolver
 	snapshot *BrowserRegionSnapshot
 }
 
-func withBrowserRegionFlow(ctx context.Context) context.Context {
-	return context.WithValue(ctx, browserRegionFlowKey{}, &browserRegionFlow{})
-}
-func (service *Service) prepareBrowserRegionClient(ctx context.Context, client *Client) error {
-	if service.options.ResolveBrowserRegion == nil {
+func (flow *browserRegionFlow) prepare(ctx context.Context, client *Client) error {
+	if flow.resolve == nil {
 		return nil
 	}
-	if flow, _ := ctx.Value(browserRegionFlowKey{}).(*browserRegionFlow); flow != nil {
-		flow.mu.Lock()
-		defer flow.mu.Unlock()
-		if flow.snapshot == nil {
-			value := service.options.ResolveBrowserRegion(ctx, client.ProxyURL(), client.Persona())
-			flow.snapshot = &value
-		}
-		return client.SetBrowserRegion(*flow.snapshot)
+	if flow.snapshot == nil {
+		value := flow.resolve(ctx, client.ProxyURL(), client.Persona())
+		flow.snapshot = &value
 	}
-	return client.SetBrowserRegion(service.options.ResolveBrowserRegion(ctx, client.ProxyURL(), client.Persona()))
+	return client.SetBrowserRegion(*flow.snapshot)
 }
 
 func (client *Client) SetBrowserRegion(snapshot BrowserRegionSnapshot) error {

@@ -10,7 +10,7 @@ import (
 	fhttp "github.com/bogdanfinn/fhttp"
 )
 
-func (service *Service) ensureAPI798EmailOTPChallenge(
+func (v *verificationClient) ensureAPI798EmailOTPChallenge(
 	ctx context.Context,
 	client *Client,
 	mailbox *api798MailboxSession,
@@ -31,13 +31,13 @@ func (service *Service) ensureAPI798EmailOTPChallenge(
 	if authError := mailbox.prepare(ctx); authError != nil {
 		return issuedAt, false, authError
 	}
-	referer = service.api798ChallengeReferer(envelope, referer)
+	referer = v.api798ChallengeReferer(envelope, referer)
 	headers := authorizationNavigationHeaders(referer)
-	issuedAt = service.options.Now().Add(-api798MailClockSkew)
+	issuedAt = v.now().Add(-api798MailClockSkew)
 	response, payload, errRequest := client.DoFollow(
 		ctx,
 		http.MethodGet,
-		service.options.AuthBaseURL+"/api/accounts/email-otp/send",
+		v.authURL+"/api/accounts/email-otp/send",
 		headers,
 		nil,
 	)
@@ -57,7 +57,7 @@ func (service *Service) ensureAPI798EmailOTPChallenge(
 	response, payload, errRequest = client.DoFollow(
 		ctx,
 		http.MethodGet,
-		service.options.AuthBaseURL+"/email-verification",
+		v.authURL+"/email-verification",
 		headers,
 		nil,
 	)
@@ -123,18 +123,18 @@ func isConfirmedAPI798EmailOTPUnavailable(status int, payload []byte) bool {
 	return normalized == "unavailable" || normalized == "unsupported"
 }
 
-func (service *Service) api798ChallengeReferer(envelope apiEnvelope, fallback string) string {
+func (v *verificationClient) api798ChallengeReferer(envelope apiEnvelope, fallback string) string {
 	for _, candidate := range []string{envelope.ContinueURL, fallback} {
 		if strings.TrimSpace(candidate) == "" {
 			continue
 		}
-		candidate = resolveURL(service.options.AuthBaseURL, candidate)
-		if validateOAuthContinuationOrigin(candidate, service.options.AuthBaseURL) != nil {
+		candidate = resolveURL(v.authURL, candidate)
+		if validateOAuthContinuationOrigin(candidate, v.authURL) != nil {
 			continue
 		}
 		return candidate
 	}
-	return service.options.AuthBaseURL + "/log-in"
+	return v.authURL + "/log-in"
 }
 
 func shouldStartAPI798EmailOTP(pageType, continueURL string) bool {
@@ -168,53 +168,22 @@ func responseStatusCode(response *fhttp.Response) int {
 	return response.StatusCode
 }
 
-func (service *Service) completeAPI798EmailOTP(
-	ctx context.Context,
-	client *Client,
-	sentinel loginHeaders,
-	beginObserver SentinelObserverStarter,
-	credential *Credential,
-	relogin bool,
-	pendingState LifecycleState,
-	mailbox *api798MailboxSession,
-	issuedAt time.Time,
-	deviceID string,
-	expectedState string,
-	codeVerifier string,
-) (*Credential, error) {
-	return service.completeAPI798EmailOTPAttempt(
-		ctx, client, sentinel, beginObserver, credential, relogin, pendingState,
-		mailbox, issuedAt, deviceID, expectedState, codeVerifier, DefaultAPI798OTPAttempts,
-	)
-}
-
-func (service *Service) completeAPI798EmailOTPAttempt(
-	ctx context.Context,
-	client *Client,
-	sentinel loginHeaders,
-	beginObserver SentinelObserverStarter,
-	credential *Credential,
-	relogin bool,
-	pendingState LifecycleState,
-	mailbox *api798MailboxSession,
-	issuedAt time.Time,
-	deviceID string,
-	expectedState string,
-	codeVerifier string,
-	attemptsRemaining int,
-) (*Credential, error) {
+func (f *authorizationFlow) completeAPI798EmailOTPAttempt(
+	ctx context.Context, a *loginAuthorization, issuedAt time.Time, attemptsRemaining int) (string, *AuthError) {
+	client, sentinel, beginObserver := a.client, a.sentinel, a.beginObserver
+	mailbox, deviceID, pendingState, expectedState := a.mailbox, a.deviceID, a.pending, a.state
 	if mailbox == nil {
-		return service.loginFailure(credential, relogin, api798AuthError("api798_url_missing", http.StatusBadRequest, false, true, "api798_poll", nil))
+		return "", api798AuthError("api798_url_missing", http.StatusBadRequest, false, true, "api798_poll", nil)
 	}
 	verificationCode, authError := mailbox.waitForCode(ctx, issuedAt)
 	if authError != nil {
-		return service.loginFailure(credential, relogin, authError)
+		return "", authError
 	}
 	sentinelHeaders, errSentinel := sentinel.Headers(ctx, "email_otp_validate", beginObserver)
 	if errSentinel != nil {
-		return service.loginFailure(credential, relogin, ensureAuthError(errSentinel, pendingState))
+		return "", ensureAuthError(errSentinel, pendingState)
 	}
-	headers := service.apiHeaders(deviceID, service.options.AuthBaseURL+"/email-verification", sentinelHeaders.Token)
+	headers := authHeaders(f.protocol.authURL, deviceID, f.protocol.authURL+"/email-verification", sentinelHeaders.Token)
 	if sentinelHeaders.SOToken != "" {
 		headers["openai-sentinel-so-token"] = sentinelHeaders.SOToken
 	}
@@ -222,26 +191,26 @@ func (service *Service) completeAPI798EmailOTPAttempt(
 		ctx,
 		false,
 		http.MethodPost,
-		service.options.AuthBaseURL+"/api/accounts/email-otp/validate",
+		f.protocol.authURL+"/api/accounts/email-otp/validate",
 		headers,
 		map[string]string{"code": verificationCode},
 	)
 	if errRequest != nil {
 		authError := networkAuthError("api798_email_otp_network_error", pendingState, errRequest)
 		authError.FailureStage = "email_otp_validate"
-		return service.loginFailure(credential, relogin, authError)
+		return "", authError
 	}
-	response, payload, authorizationCode, errRedirect := service.followAuthorizationRedirects(
+	response, payload, authorizationCode, errRedirect := f.protocol.followAuthorizationRedirects(
 		ctx, client, response, payload, expectedState, pendingState,
 	)
 	if errRedirect != nil {
-		return service.loginFailure(credential, relogin, ensureAuthError(errRedirect, pendingState))
+		return "", ensureAuthError(errRedirect, pendingState)
 	}
 	if authorizationCode != "" {
-		return service.finishLogin(ctx, client, credential, relogin, authorizationCode, codeVerifier)
+		return authorizationCode, nil
 	}
 	if authError := classifyPermanentAccountPayload(payload); authError != nil {
-		return service.loginFailure(credential, relogin, authError)
+		return "", authError
 	}
 	statusCode := 0
 	if response != nil {
@@ -251,48 +220,45 @@ func (service *Service) completeAPI798EmailOTPAttempt(
 	if isRejectedAPI798EmailOTP(statusCode, payload, envelope) {
 		if attemptsRemaining > 1 {
 			if authError = mailbox.prepare(ctx); authError != nil {
-				return service.loginFailure(credential, relogin, authError)
+				return "", authError
 			}
-			resentAt := service.options.Now().Add(-api798MailClockSkew)
-			if authError = service.resendAPI798EmailOTP(ctx, client, deviceID, pendingState); authError != nil {
-				return service.loginFailure(credential, relogin, authError)
+			resentAt := f.checks.now().Add(-api798MailClockSkew)
+			if authError = f.checks.resendAPI798EmailOTP(ctx, client, deviceID, pendingState); authError != nil {
+				return "", authError
 			}
-			return service.completeAPI798EmailOTPAttempt(
-				ctx, client, sentinel, beginObserver, credential, relogin, pendingState,
-				mailbox, resentAt, deviceID, expectedState, codeVerifier, attemptsRemaining-1,
-			)
+			return f.completeAPI798EmailOTPAttempt(ctx, a, resentAt, attemptsRemaining-1)
 		}
 		authError := api798AuthError("api798_email_otp_rejected", statusCode, true, false, "email_otp_validate", nil)
-		return service.loginFailure(credential, relogin, authError)
+		return "", authError
 	}
 	if authError := classifyHTTPResponse("email_otp_validate", statusCode, payload, pendingState); authError != nil {
 		authError.FailureStage = "email_otp_validate"
-		return service.loginFailure(credential, relogin, authError)
+		return "", authError
 	}
-	if code, matched, callbackError := parseOAuthCallback(responseRequestURL(response), service.options.RedirectURL, expectedState); matched {
+	if code, matched, callbackError := parseOAuthCallback(responseRequestURL(response), f.protocol.redirectURL, expectedState); matched {
 		if callbackError != nil {
-			return service.loginFailure(credential, relogin, callbackError)
+			return "", callbackError
 		}
-		return service.finishLogin(ctx, client, credential, relogin, code, codeVerifier)
+		return code, nil
 	}
 	if envelope.ContinueURL == "" {
 		authError := api798AuthError("api798_email_otp_rejected", statusCode, false, true, "email_otp_validate", nil)
-		return service.loginFailure(credential, relogin, authError)
+		return "", authError
 	}
-	code, errFollow := service.followOAuthCode(ctx, client, envelope.ContinueURL, expectedState, pendingState)
+	code, errFollow := f.protocol.followOAuthCode(ctx, client, envelope.ContinueURL, expectedState, pendingState)
 	if errFollow != nil {
-		return service.loginFailure(credential, relogin, ensureAuthError(errFollow, pendingState))
+		return "", ensureAuthError(errFollow, pendingState)
 	}
-	return service.finishLogin(ctx, client, credential, relogin, code, codeVerifier)
+	return code, nil
 }
 
-func (service *Service) resendAPI798EmailOTP(ctx context.Context, client *Client, deviceID string, pendingState LifecycleState) *AuthError {
+func (v *verificationClient) resendAPI798EmailOTP(ctx context.Context, client *Client, deviceID string, pendingState LifecycleState) *AuthError {
 	response, payload, errRequest := client.DoJSONOnce(
 		ctx,
 		false,
 		http.MethodPost,
-		service.options.AuthBaseURL+"/api/accounts/email-otp/resend",
-		service.apiHeaders(deviceID, service.options.AuthBaseURL+"/email-verification", ""),
+		v.authURL+"/api/accounts/email-otp/resend",
+		authHeaders(v.authURL, deviceID, v.authURL+"/email-verification", ""),
 		map[string]any{},
 	)
 	if errRequest != nil {
@@ -318,7 +284,7 @@ func isRejectedAPI798EmailOTP(statusCode int, payload []byte, envelope apiEnvelo
 	return isRejectedAPI798OTPStatus(statusCode, payload)
 }
 
-func (service *Service) verifyAPI798MFAEmailChallenge(
+func (v *verificationClient) verifyAPI798MFAEmailChallenge(
 	ctx context.Context,
 	client *Client,
 	mailbox *api798MailboxSession,
@@ -338,8 +304,8 @@ func (service *Service) verifyAPI798MFAEmailChallenge(
 		if authError := mailbox.prepare(ctx); authError != nil {
 			return apiEnvelope{}, authError
 		}
-		issuedAt := service.options.Now().Add(-api798MailClockSkew)
-		if authError := service.issueAPI798MFAEmailChallenge(
+		issuedAt := v.now().Add(-api798MailClockSkew)
+		if authError := v.issueAPI798MFAEmailChallenge(
 			ctx, client, deviceID, challenge, factorID, requestID, attempt > 1, pendingState,
 		); authError != nil {
 			return apiEnvelope{}, authError
@@ -348,7 +314,7 @@ func (service *Service) verifyAPI798MFAEmailChallenge(
 		if authError != nil {
 			return apiEnvelope{}, authError
 		}
-		verified, rejected, authError := service.verifyAPI798MFAEmailCode(
+		verified, rejected, authError := v.verifyAPI798MFAEmailCode(
 			ctx, client, deviceID, challenge, factorID, requestID, verificationCode, pendingState,
 		)
 		if authError != nil {
@@ -361,7 +327,7 @@ func (service *Service) verifyAPI798MFAEmailChallenge(
 	return apiEnvelope{}, api798AuthError("api798_email_otp_rejected", http.StatusBadRequest, true, false, "mfa_email_otp_verify", nil)
 }
 
-func (service *Service) issueAPI798MFAEmailChallenge(
+func (v *verificationClient) issueAPI798MFAEmailChallenge(
 	ctx context.Context,
 	client *Client,
 	deviceID string,
@@ -379,13 +345,13 @@ func (service *Service) issueAPI798MFAEmailChallenge(
 	if requestID != "" {
 		body["mfa_request_id"] = requestID
 	}
-	referer := resolveURL(service.options.AuthBaseURL, challenge.ContinueURL)
+	referer := resolveURL(v.authURL, challenge.ContinueURL)
 	response, payload, errRequest := client.DoJSONOnce(
 		ctx,
 		false,
 		http.MethodPost,
-		service.options.AuthBaseURL+"/api/accounts/mfa/issue_challenge",
-		service.mfaHeaders(deviceID, referer),
+		v.authURL+"/api/accounts/mfa/issue_challenge",
+		v.mfaHeaders(deviceID, referer),
 		body,
 	)
 	if errRequest != nil {
@@ -404,7 +370,7 @@ func (service *Service) issueAPI798MFAEmailChallenge(
 	return nil
 }
 
-func (service *Service) verifyAPI798MFAEmailCode(
+func (v *verificationClient) verifyAPI798MFAEmailCode(
 	ctx context.Context,
 	client *Client,
 	deviceID string,
@@ -418,11 +384,11 @@ func (service *Service) verifyAPI798MFAEmailCode(
 	if requestID != "" {
 		body["mfa_request_id"] = requestID
 	}
-	referer := resolveURL(service.options.AuthBaseURL, challenge.ContinueURL)
+	referer := resolveURL(v.authURL, challenge.ContinueURL)
 	if strings.TrimSpace(challenge.ContinueURL) == "" {
-		referer = service.options.AuthBaseURL + "/mfa-challenge/" + url.PathEscape(factorID)
+		referer = v.authURL + "/mfa-challenge/" + url.PathEscape(factorID)
 	}
-	targetURL := service.options.AuthBaseURL + "/api/accounts/mfa/verify"
+	targetURL := v.authURL + "/api/accounts/mfa/verify"
 	var response *fhttp.Response
 	var payload []byte
 	for redirects := 0; ; redirects++ {
@@ -432,7 +398,7 @@ func (service *Service) verifyAPI798MFAEmailCode(
 			false,
 			http.MethodPost,
 			targetURL,
-			service.mfaHeaders(deviceID, referer),
+			v.mfaHeaders(deviceID, referer),
 			body,
 		)
 		if errRequest != nil {
@@ -451,7 +417,7 @@ func (service *Service) verifyAPI798MFAEmailCode(
 		if response.StatusCode != http.StatusTemporaryRedirect && response.StatusCode != http.StatusPermanentRedirect {
 			return apiEnvelope{ContinueURL: nextURL}, false, nil
 		}
-		if authError := validateOAuthContinuationOrigin(nextURL, service.options.AuthBaseURL); authError != nil {
+		if authError := validateOAuthContinuationOrigin(nextURL, v.authURL); authError != nil {
 			return apiEnvelope{}, false, authError
 		}
 		if redirects >= 9 {

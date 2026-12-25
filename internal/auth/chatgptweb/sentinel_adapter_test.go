@@ -286,16 +286,37 @@ func TestSentinelIgnoresDisabledInteractiveChallenges(t *testing.T) {
 
 func TestComputeErrorsDoNotChangeCredentialLifecycle(t *testing.T) {
 	cause := &sentinelcore.ComputeError{Code: "unavailable", Retryable: true}
-	service := NewService(Options{})
+	accounts := credentialLifecycle{now: time.Now}
 	for _, relogin := range []bool{false, true} {
 		credential := &Credential{LifecycleState: LifecycleActive, LifecycleUpdatedAt: "previous", LifecycleReason: "keep"}
 		err := ensureAuthError(errors.Join(cause, context.DeadlineExceeded), LifecycleLoginPending)
 		if err.Code != "sentinel_compute_unavailable" || err.Terminal || err.Retryable || !errors.Is(err, cause) {
 			t.Fatalf("unexpected infrastructure status: %v", err)
 		}
-		service.applyFailure(credential, err, relogin)
+		accounts.applyFailure(credential, err, relogin)
 		if credential.LifecycleState != LifecycleActive || credential.LifecycleUpdatedAt != "previous" || credential.LifecycleReason != "keep" {
 			t.Fatal("compute failure altered account status")
+		}
+	}
+}
+
+func TestLoginComputeFailureReturnsNoAccountUpdate(t *testing.T) {
+	cause := &sentinelcore.ComputeError{Code: "unavailable", Retryable: true}
+	service := NewService(Options{Rand: zeroReader{}})
+	service.login.oauth.flow.headers = func(*Client, string, BrowserEnvironmentIdentity) (loginHeaders, error) {
+		return nil, errors.Join(cause, context.DeadlineExceeded)
+	}
+	for _, relogin := range []bool{false, true} {
+		current := &Credential{Email: "person@example.com", Password: "fixture", LifecycleState: LifecycleActive, LifecycleReason: "previous", LifecycleUpdatedAt: "original"}
+		got, err := service.Login(t.Context(), LoginInput{Credential: current, Relogin: relogin})
+		if failure, ok := AsAuthError(err); !ok || failure.Code != "sentinel_compute_unavailable" || !errors.Is(err, cause) {
+			t.Fatalf("lost infrastructure failure, relogin=%v", relogin)
+		}
+		if got != nil {
+			t.Errorf("published a %s credential on compute failure", got.LifecycleState)
+		}
+		if current.LifecycleState != LifecycleActive || current.LifecycleReason != "previous" || current.LifecycleUpdatedAt != "original" {
+			t.Fatal("input credential changed")
 		}
 	}
 }

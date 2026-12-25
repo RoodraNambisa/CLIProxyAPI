@@ -7,68 +7,13 @@ import (
 	"errors"
 	"net/url"
 	"strings"
-	"time"
 
 	fhttp "github.com/bogdanfinn/fhttp"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
-func (service *Service) loginCredential(input LoginInput) *Credential {
-	credential := input.Credential.Clone()
-	if credential == nil {
-		credential = &Credential{}
-	}
-	credential.Type = Provider
-	credential.Email, credential.Password = input.loginFields(credential)
-	if strings.TrimSpace(input.TOTPSecret) != "" {
-		credential.TOTPSecret = strings.TrimSpace(input.TOTPSecret)
-	}
-	if strings.TrimSpace(credential.Persona.Profile) == "" {
-		credential.Persona = service.options.Persona
-	}
-	credential.Persona = browserprofile.NormalizePersona(credential.Persona)
-	if credential.Cookies == nil {
-		credential.Cookies = []Cookie{}
-	}
-	return credential
-}
-
-func (service *Service) loginFailure(credential *Credential, relogin bool, authError *AuthError) (*Credential, error) {
-	service.applyFailure(credential, authError, relogin)
-	return credential, authError
-}
-
-func (service *Service) applyFailure(credential *Credential, authError *AuthError, relogin bool) {
-	if isSentinelComputeError(authError) {
-		return
-	}
-	if credential == nil || authError == nil {
-		return
-	}
-	state := authError.State
-	if relogin && state == LifecycleLoginPending {
-		state = LifecycleReloginPending
-		authError.State = state
-		authError.LifecycleState = state
-	}
-	service.updateLifecycle(credential, state, authError.Code)
-	credential.RecordLifecycleFailure(authError)
-}
-
-func (service *Service) updateLifecycle(credential *Credential, state LifecycleState, reason string) {
-	credential.LifecycleState = state
-	credential.LifecycleReason = reason
-	credential.LifecycleUpdatedAt = service.timestamp()
-	credential.RecordLifecycleFailure(nil)
-}
-
-func (service *Service) timestamp() string {
-	return service.options.Now().UTC().Format(time.RFC3339)
-}
-
 func ensureAuthError(err error, defaultState LifecycleState) *AuthError {
-	if isSentinelComputeError(err) {
-		return newAuthError("sentinel_compute_unavailable", defaultState, 0, false, false, "Sentinel computation is unavailable", err)
+	if IsLoginInfrastructureError(err) {
+		return newAuthError(computeUnavailable, defaultState, 0, false, false, "Sentinel computation is unavailable", err)
 	}
 	if authError, ok := AsAuthError(err); ok {
 		return authError

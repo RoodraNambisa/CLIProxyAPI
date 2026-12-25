@@ -7,80 +7,90 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
-func (service *Service) Refresh(ctx context.Context, credential Credential, proxyURL string) (*Credential, error) {
+type credentialRefresh struct {
+	accounts *credentialLifecycle
+	browser  loginBrowser
+	timeout  time.Duration
+	clientID string
+	session  sessionTokenClient
+}
+
+func (r *credentialRefresh) refreshToken(ctx context.Context, credential Credential, proxyURL string) (*Credential, error) {
 	refreshed := credential.Clone()
 	refreshed.Type = Provider
 	refreshed.Persona = browserprofile.NormalizePersona(refreshed.Persona)
 	if strings.TrimSpace(refreshed.RefreshToken) == "" {
 		authError := newAuthError("refresh_token_missing", LifecycleReauthRequired, 0, false, true, "refresh token is required", nil)
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
 
-	service.updateLifecycle(refreshed, LifecycleRefreshing, "")
-	if err := EnsureCredentialRuntimeIDsForURL(refreshed, service.options.Rand, service.options.AuthBaseURL); err != nil {
+	r.accounts.updateLifecycle(refreshed, LifecycleRefreshing, "")
+	if err := EnsureCredentialRuntimeIDsForURL(refreshed, r.browser.random, r.browser.authURL); err != nil {
 		authError := newAuthError("random_generation_failed", LifecycleActive, 0, false, true, "initialize browser identity", err)
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
-	acquisitionContext, cancel := service.acquisitionContext(ctx)
+	acquisitionContext, cancel := withAcquisitionTimeout(ctx, r.timeout)
 	defer cancel()
-	client, err := NewAcquisitionClient(refreshed.Persona, proxyURL, refreshed.Cookies, service.options.AcquisitionTimeout, TLSOptionsFromContext(ctx))
+	client, err := NewAcquisitionClient(refreshed.Persona, proxyURL, refreshed.Cookies, r.timeout, TLSOptionsFromContext(ctx))
 	if err != nil {
 		authError := newAuthError("client_initialization_failed", LifecycleActive, 0, true, false, "initialize browser client", err)
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
 	defer client.CloseIdleConnections()
 	defer client.CloseActiveAcquisitionConnections()
-	if err := client.SetCookie(service.options.AuthBaseURL, "oai-did", refreshed.DeviceID); err != nil {
+	if err := client.SetCookie(r.browser.authURL, "oai-did", refreshed.DeviceID); err != nil {
 		authError := newAuthError("cookie_initialization_failed", LifecycleActive, 0, false, true, "initialize device cookie", err)
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
 
-	if err := service.prepareBrowserRegionClient(acquisitionContext, client); err != nil {
+	region := browserRegionFlow{resolve: r.browser.resolve}
+	if err := region.prepare(acquisitionContext, client); err != nil {
 		return refreshed, err
 	}
 	form := url.Values{
 		"grant_type":    {"refresh_token"},
 		"refresh_token": {refreshed.RefreshToken},
-		"client_id":     {service.options.ClientID},
+		"client_id":     {r.clientID},
 	}
 	response, payload, err := client.DoNoRedirect(acquisitionContext, http.MethodPost,
-		service.options.AuthBaseURL+"/oauth/token",
+		r.browser.authURL+"/oauth/token",
 		map[string]string{
 			"accept":       "application/json",
 			"content-type": "application/x-www-form-urlencoded",
 		}, strings.NewReader(form.Encode()))
 	if err != nil {
 		authError := networkAuthError("token_refresh_network_error", LifecycleActive, err)
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
 	if isCloudflareChallenge(response, payload) {
 		authError := newAuthError("cloudflare_challenge", LifecycleActive, response.StatusCode, true, false, "Cloudflare challenge blocked token refresh", nil)
 		authError.FailureStage = "token_refresh"
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
 	if authError := classifyHTTPResponse("token_refresh", response.StatusCode, payload, LifecycleActive); authError != nil {
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
 	var tokenResponse tokenPayload
 	if err := json.Unmarshal(payload, &tokenResponse); err != nil {
 		authError := newAuthError("token_response_invalid", LifecycleActive, response.StatusCode, true, false, "refresh endpoint returned invalid JSON", err)
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
 	if strings.TrimSpace(tokenResponse.AccessToken) == "" {
 		authError := newAuthError("access_token_missing", LifecycleReauthRequired, response.StatusCode, false, true, "refresh endpoint did not return an access token", nil)
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
 	incomingIdentity := &Credential{
@@ -90,7 +100,7 @@ func (service *Service) Refresh(ctx context.Context, credential Credential, prox
 	PopulateCredentialIdentity(incomingIdentity)
 	if credentialIdentityConflicts(&credential, incomingIdentity) {
 		authError := newAuthError("identity_conflict", LifecycleReauthRequired, http.StatusConflict, false, true, "refreshed credential belongs to a different account", nil)
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
 	refreshed.AccessToken = strings.TrimSpace(tokenResponse.AccessToken)
@@ -104,53 +114,54 @@ func (service *Service) Refresh(ctx context.Context, credential Credential, prox
 	PopulateCredentialIdentity(refreshed)
 	refreshed.Cookies = client.ExportCookies()
 	refreshed.Cookies, refreshed.SessionToken = normalizeSessionCookies(refreshed.Cookies)
-	refreshed.LastRefreshAt = service.timestamp()
-	service.updateLifecycle(refreshed, LifecycleActive, "")
+	refreshed.LastRefreshAt = r.accounts.timestamp()
+	r.accounts.updateLifecycle(refreshed, LifecycleActive, "")
 	return refreshed, nil
 }
 
 // RefreshSession exchanges a persisted ChatGPT session cookie for a current
 // access token without changing the browser identity or proxy.
-func (service *Service) RefreshSession(ctx context.Context, credential Credential, proxyURL string) (*Credential, error) {
+func (r *credentialRefresh) refreshSession(ctx context.Context, credential Credential, proxyURL string) (*Credential, error) {
 	refreshed := credential.Clone()
 	refreshed.Type = Provider
 	refreshed.RefreshStrategy = RefreshStrategyChatGPTSession
 	refreshed.CredentialMode = CredentialModeNative
 	refreshed.Persona = browserprofile.NormalizePersona(refreshed.Persona)
-	refreshed.Cookies = scopeUnscopedCookiesForURL(refreshed.Cookies, service.options.SessionBaseURL)
+	refreshed.Cookies = scopeUnscopedCookiesForURL(refreshed.Cookies, r.session.baseURL)
 	refreshed.Cookies, refreshed.SessionToken = normalizeSessionCookies(refreshed.Cookies)
-	if !HasSessionCookieForURL(refreshed.Cookies, service.options.SessionBaseURL) {
+	if !HasSessionCookieForURL(refreshed.Cookies, r.session.baseURL) {
 		authError := newAuthError("session_cookie_missing", LifecycleReauthRequired, 0, false, true, "chatgpt session cookie is required", nil)
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
 
-	service.updateLifecycle(refreshed, LifecycleRefreshing, "")
-	if err := EnsureCredentialRuntimeIDsForURL(refreshed, service.options.Rand, service.options.SessionBaseURL); err != nil {
+	r.accounts.updateLifecycle(refreshed, LifecycleRefreshing, "")
+	if err := EnsureCredentialRuntimeIDsForURL(refreshed, r.browser.random, r.session.baseURL); err != nil {
 		authError := newAuthError("random_generation_failed", LifecycleActive, 0, false, true, "initialize browser identity", err)
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
-	acquisitionContext, cancel := service.acquisitionContext(ctx)
+	acquisitionContext, cancel := withAcquisitionTimeout(ctx, r.timeout)
 	defer cancel()
-	client, err := NewAcquisitionClient(refreshed.Persona, proxyURL, refreshed.Cookies, service.options.AcquisitionTimeout, TLSOptionsFromContext(ctx))
+	client, err := NewAcquisitionClient(refreshed.Persona, proxyURL, refreshed.Cookies, r.timeout, TLSOptionsFromContext(ctx))
 	if err != nil {
 		authError := newAuthError("client_initialization_failed", LifecycleActive, 0, true, false, "initialize browser client", err)
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
 	defer client.CloseIdleConnections()
 	defer client.CloseActiveAcquisitionConnections()
-	if err := service.prepareBrowserRegionClient(acquisitionContext, client); err != nil {
+	region := browserRegionFlow{resolve: r.browser.resolve}
+	if err := region.prepare(acquisitionContext, client); err != nil {
 		return refreshed, err
 	}
-	if err = client.SetCookie(service.options.SessionBaseURL, "oai-did", refreshed.DeviceID); err != nil {
+	if err = client.SetCookie(r.session.baseURL, "oai-did", refreshed.DeviceID); err != nil {
 		authError := newAuthError("cookie_initialization_failed", LifecycleActive, 0, false, true, "initialize device cookie", err)
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
 
-	session, authError := service.refreshSessionToken(acquisitionContext, client)
+	session, authError := r.session.refreshSessionToken(acquisitionContext, client)
 	incomingIdentity := &Credential{
 		Email:       strings.TrimSpace(session.User.Email),
 		AccountID:   strings.TrimSpace(session.Account.ID),
@@ -160,13 +171,13 @@ func (service *Service) RefreshSession(ctx context.Context, credential Credentia
 	PopulateCredentialIdentity(incomingIdentity)
 	if credentialIdentityConflicts(&credential, incomingIdentity) {
 		authError := newAuthError("identity_conflict", LifecycleReauthRequired, http.StatusConflict, false, true, "chatgpt session belongs to a different account", nil)
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
 	refreshed.Cookies = client.ExportCookies()
 	refreshed.Cookies, refreshed.SessionToken = normalizeSessionCookies(refreshed.Cookies)
 	if authError != nil {
-		service.applyFailure(refreshed, authError, false)
+		r.accounts.applyFailure(refreshed, authError, false)
 		return refreshed, authError
 	}
 	refreshed.AccessToken = strings.TrimSpace(session.AccessToken)
@@ -183,8 +194,8 @@ func (service *Service) RefreshSession(ctx context.Context, credential Credentia
 	if planType := strings.TrimSpace(session.Account.PlanType); planType != "" {
 		refreshed.PlanType = planType
 	}
-	refreshed.LastRefreshAt = service.timestamp()
-	service.updateLifecycle(refreshed, LifecycleActive, "")
+	refreshed.LastRefreshAt = r.accounts.timestamp()
+	r.accounts.updateLifecycle(refreshed, LifecycleActive, "")
 	return refreshed, nil
 }
 

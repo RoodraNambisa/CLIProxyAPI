@@ -13,6 +13,32 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelconfig"
 )
 
+func TestLoginUnavailableComputeNodeDiscardsPendingCopy(t *testing.T) {
+	fixture := newLoginFixture(t, http.StatusOK, "")
+	var calls atomic.Int32
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			calls.Add(1)
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer endpoint.Close()
+	pool := sentinelcore.NewComputePool()
+	defer pool.Close()
+	scopes := []string{"login"}
+	if err := pool.UpdateConfig("remote", sentinelconfig.Remote{
+		Scopes: &scopes, Nodes: []sentinelconfig.Node{{Name: "fixture", URL: endpoint.URL, APIKey: "fixture"}},
+	}, sentinelcore.RuntimeConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	s := NewService(fixture.options(time.Now()))
+	current := &Credential{Email: "person@example.com", Password: "fixture", LifecycleState: LifecycleActive}
+	got, err := s.Login(sentinelcore.WithComputePool(t.Context(), pool), LoginInput{Credential: current, Relogin: true})
+	if calls.Load() == 0 || !IsLoginInfrastructureError(err) || got != nil || current.LifecycleState != LifecycleActive {
+		t.Fatalf("calls=%d infrastructure=%v returned=%v state=%q", calls.Load(), IsLoginInfrastructureError(err), got != nil, current.LifecycleState)
+	}
+}
+
 func TestSentinelComputeAuthFlow(t *testing.T) {
 	node, err := sentinelcore.NewComputeServer(sentinelconfig.Server{Enabled: true, APIKeys: []string{"key-a"}})
 	if err != nil {

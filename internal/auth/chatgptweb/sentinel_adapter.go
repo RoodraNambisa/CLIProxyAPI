@@ -23,6 +23,15 @@ type loginHeaders interface {
 	Headers(context.Context, string, SentinelObserverStarter) (SentinelHeaders, error)
 }
 
+type loginHeaderFactory func(*Client, string, BrowserEnvironmentIdentity) (loginHeaders, error)
+
+// Bind only immutable service settings here. Browser state belongs to the attempt.
+func webLoginHeaders(baseURL, authURL string, random io.Reader, now func() time.Time) loginHeaderFactory {
+	return func(client *Client, deviceID string, identity BrowserEnvironmentIdentity) (loginHeaders, error) {
+		return NewSentinelWithEnvironment(client, baseURL, authURL, deviceID, identity, random, now)
+	}
+}
+
 type SentinelHeaders = sentinelcore.LoginHeaders
 type SentinelObserverHandle = sentinelcore.ObserverHandle
 type SentinelObserverStarter = sentinelcore.ObserverStarter
@@ -156,7 +165,18 @@ func (sentinel *sentinelTransport) SDKFetcher() sentinelcore.SDKFetcher {
 	}
 }
 
-func isSentinelComputeError(err error) bool {
+const computeUnavailable = "sentinel_compute_unavailable"
+
+// IsLoginInfrastructureError distinguishes unavailable computation from
+// evidence about an account. A wrapped timeout must not consume account
+// retries or change a credential's lifecycle.
+func IsLoginInfrastructureError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if auth, ok := AsAuthError(err); ok && auth != nil && auth.Code == computeUnavailable {
+		return true
+	}
 	var failure *sentinelcore.ComputeError
 	return errors.As(err, &failure)
 }

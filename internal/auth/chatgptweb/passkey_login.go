@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"html"
+	"io"
 	"mime"
 	"net/url"
 	"regexp"
@@ -26,36 +27,53 @@ var passkeyCallbackURLBodyPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`['"]([^'"]*code=[^'"]*state=[^'"]*)['"]`),
 }
 
-func (service *Service) loginWithPasskey(
+type passkeyLogin struct {
+	accounts *credentialLifecycle
+	protocol passkeyProtocol
+	random   io.Reader
+	headers  loginHeaderFactory
+}
+
+type passkeyProtocol struct {
+	authURL, sessionURL string
+}
+
+type passkeyCallbacks struct {
+	relogin         bool
+	persistWebAuthn func(context.Context, WebAuthnCredential) (WebAuthnCredential, error)
+	persistAdvanced func(context.Context, AdvancedAccountSecurityCredential) (AdvancedAccountSecurityCredential, error)
+}
+
+func (p *passkeyLogin) loginWithPasskey(
 	ctx context.Context,
 	client *Client,
 	credential *Credential,
-	input LoginInput,
+	callbacks passkeyCallbacks,
 	pendingState LifecycleState,
 ) (*Credential, error) {
 	if credential == nil || credential.WebAuthn == nil {
-		return service.loginFailure(credential, input.Relogin, passkeyCredentialError("passkey_credential_invalid", "Passkey credential is unavailable", nil))
+		return p.accounts.loginFailure(credential, callbacks.relogin, passkeyCredentialError("passkey_credential_invalid", "Passkey credential is unavailable", nil))
 	}
 	if errValidate := ValidateWebAuthnCredential(credential.WebAuthn); errValidate != nil {
-		return service.loginFailure(credential, input.Relogin, passkeyCredentialError("passkey_credential_invalid", "Passkey credential is invalid", errValidate))
+		return p.accounts.loginFailure(credential, callbacks.relogin, passkeyCredentialError("passkey_credential_invalid", "Passkey credential is invalid", errValidate))
 	}
 
-	challengePayload, _, errChallenge := service.beginPasskeyLogin(ctx, client, credential, pendingState)
+	challengePayload, _, errChallenge := p.beginPasskeyLogin(ctx, client, credential, pendingState)
 	if errChallenge != nil {
-		return service.loginFailure(credential, input.Relogin, ensureAuthError(errChallenge, pendingState))
+		return p.accounts.loginFailure(credential, callbacks.relogin, ensureAuthError(errChallenge, pendingState))
 	}
 	requestOptions, requestID, ok := extractPasskeyChallenge(challengePayload)
 	if !ok {
-		return service.loginFailure(credential, input.Relogin, passkeyCredentialError("passkey_challenge_unavailable", "Passkey challenge is unavailable", nil))
+		return p.accounts.loginFailure(credential, callbacks.relogin, passkeyCredentialError("passkey_challenge_unavailable", "Passkey challenge is unavailable", nil))
 	}
 	assertion, errAssertion := createWebAuthnAssertion(
 		credential.WebAuthn,
 		requestOptions,
 		func(updated WebAuthnCredential) (WebAuthnCredential, error) {
-			if input.PersistWebAuthn == nil {
+			if callbacks.persistWebAuthn == nil {
 				return WebAuthnCredential{}, errors.New("Passkey counter persistence is unavailable")
 			}
-			return input.PersistWebAuthn(ctx, updated)
+			return callbacks.persistWebAuthn(ctx, updated)
 		},
 	)
 	if errAssertion != nil {
@@ -63,7 +81,7 @@ func (service *Service) loginWithPasskey(
 		message := "Passkey assertion could not be created"
 		switch {
 		case errors.Is(errAssertion, errWebAuthnStatePersistence):
-			return service.loginFailure(credential, input.Relogin, passkeyStatePersistenceError(pendingState, "passkey_verify", errAssertion))
+			return p.accounts.loginFailure(credential, callbacks.relogin, passkeyStatePersistenceError(pendingState, "passkey_verify", errAssertion))
 		case errors.Is(errAssertion, errWebAuthnCredentialNotAllowed):
 			code = "passkey_credential_not_allowed"
 			message = "Passkey credential is not allowed by the challenge"
@@ -71,12 +89,12 @@ func (service *Service) loginWithPasskey(
 			code = "passkey_challenge_unavailable"
 			message = "Passkey challenge is invalid"
 		}
-		return service.loginFailure(credential, input.Relogin, passkeyCredentialError(code, message, errAssertion))
+		return p.accounts.loginFailure(credential, callbacks.relogin, passkeyCredentialError(code, message, errAssertion))
 	}
 
 	response, payload, errVerify := client.DoJSONOnce(ctx, false, http.MethodPost,
-		service.options.AuthBaseURL+passkeyVerifyPath,
-		service.apiHeaders(credential.DeviceID, service.options.AuthBaseURL+"/log-in/passkey", ""),
+		p.protocol.authURL+passkeyVerifyPath,
+		authHeaders(p.protocol.authURL, credential.DeviceID, p.protocol.authURL+"/log-in/passkey", ""),
 		map[string]any{
 			"mfa_request_id":             requestID,
 			"passkey_challenge_response": assertion,
@@ -85,48 +103,48 @@ func (service *Service) loginWithPasskey(
 	if errVerify != nil {
 		authError := networkAuthError("passkey_verification_failed", pendingState, errVerify)
 		authError.FailureStage = "passkey_verify"
-		return service.loginFailure(credential, input.Relogin, authError)
+		return p.accounts.loginFailure(credential, callbacks.relogin, authError)
 	}
 	if isCloudflareChallenge(response, payload) {
 		authError := newAuthError("cloudflare_challenge", pendingState, response.StatusCode, true, false, "Cloudflare challenge blocked Passkey verification", nil)
 		authError.FailureStage = "passkey_verify"
-		return service.loginFailure(credential, input.Relogin, attachPasskeyHTTPDiagnostic(authError, response, payload, service.options.AuthBaseURL+passkeyVerifyPath))
+		return p.accounts.loginFailure(credential, callbacks.relogin, attachPasskeyHTTPDiagnostic(authError, response, payload, p.protocol.authURL+passkeyVerifyPath))
 	}
 	if response.StatusCode != http.StatusOK {
-		authError := attachPasskeyHTTPDiagnostic(classifyPasskeyVerificationResponse(response.StatusCode, payload, pendingState), response, payload, service.options.AuthBaseURL+passkeyVerifyPath)
-		return service.loginFailure(credential, input.Relogin, authError)
+		authError := attachPasskeyHTTPDiagnostic(classifyPasskeyVerificationResponse(response.StatusCode, payload, pendingState), response, payload, p.protocol.authURL+passkeyVerifyPath)
+		return p.accounts.loginFailure(credential, callbacks.relogin, authError)
 	}
 	continueURL := parseAPIEnvelope(payload).ContinueURL
 	if strings.TrimSpace(continueURL) == "" {
 		authError := passkeyCredentialError("passkey_verification_failed", "Passkey verification did not return a callback", nil)
-		return service.loginFailure(credential, input.Relogin, attachPasskeyHTTPDiagnostic(authError, response, payload, service.options.AuthBaseURL+passkeyVerifyPath))
+		return p.accounts.loginFailure(credential, callbacks.relogin, attachPasskeyHTTPDiagnostic(authError, response, payload, p.protocol.authURL+passkeyVerifyPath))
 	}
-	if errCallback := service.consumePasskeyCallback(ctx, client, continueURL, pendingState); errCallback != nil {
-		return service.loginFailure(credential, input.Relogin, ensureAuthError(errCallback, pendingState))
+	if errCallback := p.protocol.consumePasskeyCallback(ctx, client, continueURL, pendingState); errCallback != nil {
+		return p.accounts.loginFailure(credential, callbacks.relogin, ensureAuthError(errCallback, pendingState))
 	}
-	return service.finishPasskeyLogin(ctx, client, credential, input, pendingState)
+	return p.finishPasskeyLogin(ctx, client, credential, callbacks, pendingState)
 }
 
-func (service *Service) beginPasskeyLogin(ctx context.Context, client *Client, credential *Credential, pendingState LifecycleState) ([]byte, string, error) {
+func (p *passkeyLogin) beginPasskeyLogin(ctx context.Context, client *Client, credential *Credential, pendingState LifecycleState) ([]byte, string, error) {
 	response, payload, errCSRF := client.DoFollow(ctx, http.MethodGet,
-		service.options.SessionBaseURL+"/api/auth/csrf",
-		service.sessionAPIHeaders(service.options.SessionBaseURL+"/"), nil)
+		p.protocol.sessionURL+"/api/auth/csrf",
+		sessionAPIHeaders(p.protocol.sessionURL, p.protocol.sessionURL+"/"), nil)
 	if errCSRF != nil {
 		return nil, "", networkAuthError("passkey_challenge_unavailable", pendingState, errCSRF)
 	}
 	if isCloudflareChallenge(response, payload) {
 		authError := newAuthError("cloudflare_challenge", pendingState, response.StatusCode, true, false, "Cloudflare challenge blocked Passkey login", nil)
 		authError.FailureStage = "passkey_challenge"
-		return nil, "", attachPasskeyHTTPDiagnostic(authError, response, payload, service.options.SessionBaseURL+"/api/auth/csrf")
+		return nil, "", attachPasskeyHTTPDiagnostic(authError, response, payload, p.protocol.sessionURL+"/api/auth/csrf")
 	}
 	if authError := classifyPasskeyChallengeResponse(response.StatusCode, payload, pendingState); authError != nil {
-		return nil, "", attachPasskeyHTTPDiagnostic(authError, response, payload, service.options.SessionBaseURL+"/api/auth/csrf")
+		return nil, "", attachPasskeyHTTPDiagnostic(authError, response, payload, p.protocol.sessionURL+"/api/auth/csrf")
 	}
-	csrfToken := passkeyCSRFToken(payload, client.ExportCookies(), service.options.SessionBaseURL)
+	csrfToken := passkeyCSRFToken(payload, client.ExportCookies(), p.protocol.sessionURL)
 	if csrfToken == "" {
 		return nil, "", passkeyCredentialError("passkey_challenge_unavailable", "Passkey login CSRF token is unavailable", nil)
 	}
-	authSessionID, errSessionID := browserprofile.GenerateDeviceID(service.options.Rand)
+	authSessionID, errSessionID := browserprofile.GenerateDeviceID(p.random)
 	if errSessionID != nil {
 		return nil, "", newAuthError("random_generation_failed", pendingState, 0, false, true, "initialize Passkey login session", errSessionID)
 	}
@@ -143,10 +161,10 @@ func (service *Service) beginPasskeyLogin(ctx context.Context, client *Client, c
 		"callbackUrl": {"/"},
 		"json":        {"true"},
 	}
-	headers := service.sessionAPIHeaders(service.options.SessionBaseURL + "/auth/login")
+	headers := sessionAPIHeaders(p.protocol.sessionURL, p.protocol.sessionURL+"/auth/login")
 	headers["content-type"] = "application/x-www-form-urlencoded"
 	response, payload, errSignin := client.DoFollow(ctx, http.MethodPost,
-		service.options.SessionBaseURL+"/api/auth/signin/openai?"+query.Encode(),
+		p.protocol.sessionURL+"/api/auth/signin/openai?"+query.Encode(),
 		headers, strings.NewReader(form.Encode()))
 	if errSignin != nil {
 		return nil, "", networkAuthError("passkey_challenge_unavailable", pendingState, errSignin)
@@ -154,22 +172,22 @@ func (service *Service) beginPasskeyLogin(ctx context.Context, client *Client, c
 	if isCloudflareChallenge(response, payload) {
 		authError := newAuthError("cloudflare_challenge", pendingState, response.StatusCode, true, false, "Cloudflare challenge blocked Passkey login", nil)
 		authError.FailureStage = "passkey_challenge"
-		return nil, "", attachPasskeyHTTPDiagnostic(authError, response, payload, service.options.SessionBaseURL+"/api/auth/signin/openai")
+		return nil, "", attachPasskeyHTTPDiagnostic(authError, response, payload, p.protocol.sessionURL+"/api/auth/signin/openai")
 	}
 	if authError := classifyPasskeyChallengeResponse(response.StatusCode, payload, pendingState); authError != nil {
-		return nil, "", attachPasskeyHTTPDiagnostic(authError, response, payload, service.options.SessionBaseURL+"/api/auth/signin/openai")
+		return nil, "", attachPasskeyHTTPDiagnostic(authError, response, payload, p.protocol.sessionURL+"/api/auth/signin/openai")
 	}
 	var signin map[string]any
 	if errDecode := json.Unmarshal(payload, &signin); errDecode != nil {
 		return nil, "", passkeyCredentialError("passkey_challenge_unavailable", "Passkey sign-in response is invalid", errDecode)
 	}
 	authURL := strings.TrimSpace(stringValue(signin["url"]))
-	if authURL == "" || validateOAuthContinuationOrigin(authURL, service.options.AuthBaseURL) != nil {
+	if authURL == "" || validateOAuthContinuationOrigin(authURL, p.protocol.authURL) != nil {
 		return nil, "", passkeyCredentialError("passkey_challenge_unavailable", "Passkey sign-in response did not contain a trusted authorization URL", nil)
 	}
 	response, payload, errEntry := client.DoFollow(ctx, http.MethodGet, authURL, map[string]string{
 		"accept":                    "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-		"referer":                   service.options.SessionBaseURL + "/auth/login",
+		"referer":                   p.protocol.sessionURL + "/auth/login",
 		"sec-fetch-dest":            "document",
 		"sec-fetch-mode":            "navigate",
 		"sec-fetch-site":            "cross-site",
@@ -191,9 +209,9 @@ func (service *Service) beginPasskeyLogin(ctx context.Context, client *Client, c
 	if authError := classifyPasskeyChallengeResponse(response.StatusCode, payload, pendingState); authError != nil {
 		return nil, "", attachPasskeyHTTPDiagnostic(authError, response, payload, authURL)
 	}
-	if deviceID, errCookie := credentialCookieValueForURL(client.ExportCookies(), service.options.AuthBaseURL, "oai-did"); errCookie == nil && strings.TrimSpace(deviceID) != "" {
+	if deviceID, errCookie := credentialCookieValueForURL(client.ExportCookies(), p.protocol.authURL, "oai-did"); errCookie == nil && strings.TrimSpace(deviceID) != "" {
 		credential.DeviceID = strings.TrimSpace(deviceID)
-		if errSet := client.SetCookie(service.options.SessionBaseURL, "oai-did", credential.DeviceID); errSet != nil {
+		if errSet := client.SetCookie(p.protocol.sessionURL, "oai-did", credential.DeviceID); errSet != nil {
 			authError := newAuthError("cookie_initialization_failed", pendingState, 0, false, true, "synchronize Passkey device cookie", errSet)
 			authError.FailureStage = "passkey_challenge"
 			return nil, "", authError
@@ -203,15 +221,7 @@ func (service *Service) beginPasskeyLogin(ctx context.Context, client *Client, c
 		return payload, responseRequestURL(response), nil
 	}
 
-	sentinel, errSentinel := NewSentinelWithEnvironment(
-		client,
-		service.options.SentinelBaseURL,
-		service.options.AuthBaseURL,
-		credential.DeviceID,
-		ResolveCredentialBrowserEnvironment(credential, ""),
-		service.options.Rand,
-		service.options.Now,
-	)
+	sentinel, errSentinel := p.headers(client, credential.DeviceID, ResolveCredentialBrowserEnvironment(credential, ""))
 	if errSentinel != nil {
 		return nil, "", newAuthError("sentinel_initialization_failed", pendingState, 0, false, true, "initialize Passkey login sentinel", errSentinel)
 	}
@@ -220,8 +230,8 @@ func (service *Service) beginPasskeyLogin(ctx context.Context, client *Client, c
 		return nil, "", ensureAuthError(errToken, pendingState)
 	}
 	response, payload, errContinue := client.DoJSON(ctx, true, http.MethodPost,
-		service.options.AuthBaseURL+"/api/accounts/authorize/continue",
-		service.apiHeaders(credential.DeviceID, service.options.AuthBaseURL+"/sign-in", authorizeSentinel),
+		p.protocol.authURL+"/api/accounts/authorize/continue",
+		authHeaders(p.protocol.authURL, credential.DeviceID, p.protocol.authURL+"/sign-in", authorizeSentinel),
 		map[string]any{
 			"username":    map[string]string{"value": credential.Email, "kind": "email"},
 			"screen_hint": "login",
@@ -232,22 +242,22 @@ func (service *Service) beginPasskeyLogin(ctx context.Context, client *Client, c
 	if isCloudflareChallenge(response, payload) {
 		authError := newAuthError("cloudflare_challenge", pendingState, response.StatusCode, true, false, "Cloudflare challenge blocked Passkey login", nil)
 		authError.FailureStage = "passkey_challenge"
-		return nil, "", attachPasskeyHTTPDiagnostic(authError, response, payload, service.options.AuthBaseURL+"/api/accounts/authorize/continue")
+		return nil, "", attachPasskeyHTTPDiagnostic(authError, response, payload, p.protocol.authURL+"/api/accounts/authorize/continue")
 	}
 	if authError := classifyPasskeyChallengeResponse(response.StatusCode, payload, pendingState); authError != nil {
-		return nil, "", attachPasskeyHTTPDiagnostic(authError, response, payload, service.options.AuthBaseURL+"/api/accounts/authorize/continue")
+		return nil, "", attachPasskeyHTTPDiagnostic(authError, response, payload, p.protocol.authURL+"/api/accounts/authorize/continue")
 	}
 	return payload, responseRequestURL(response), nil
 }
 
-func (service *Service) consumePasskeyCallback(ctx context.Context, client *Client, rawURL string, pendingState LifecycleState) error {
-	authBase, errAuth := url.Parse(service.options.AuthBaseURL)
-	sessionBase, errSession := url.Parse(service.options.SessionBaseURL)
-	targetURL := resolveURL(service.options.AuthBaseURL+"/", rawURL)
+func (p *passkeyProtocol) consumePasskeyCallback(ctx context.Context, client *Client, rawURL string, pendingState LifecycleState) error {
+	authBase, errAuth := url.Parse(p.authURL)
+	sessionBase, errSession := url.Parse(p.sessionURL)
+	targetURL := resolveURL(p.authURL+"/", rawURL)
 	if errAuth != nil || errSession != nil || !passkeyCallbackURLAllowed(targetURL, authBase, sessionBase) {
 		return passkeyCallbackError("Passkey verification returned an untrusted callback")
 	}
-	referer := service.options.AuthBaseURL + "/log-in/passkey"
+	referer := p.authURL + "/log-in/passkey"
 	callbackSeen := false
 	for range 14 {
 		parsedTarget, _ := url.Parse(targetURL)
@@ -357,17 +367,17 @@ func passkeyCallbackURLAllowed(rawURL string, authBase, sessionBase *url.URL) bo
 
 type passkeySessionStatePersist func(context.Context, string) *AuthError
 
-func (service *Service) finishPasskeyLogin(ctx context.Context, client *Client, credential *Credential, input LoginInput, pendingState LifecycleState) (*Credential, error) {
-	return service.finishPasskeySession(ctx, client, credential, input, pendingState, func(ctx context.Context, lastUsedAt string) *AuthError {
+func (p *passkeyLogin) finishPasskeyLogin(ctx context.Context, client *Client, credential *Credential, callbacks passkeyCallbacks, pendingState LifecycleState) (*Credential, error) {
+	return p.finishPasskeySession(ctx, client, credential, callbacks, pendingState, func(ctx context.Context, lastUsedAt string) *AuthError {
 		updatedWebAuthn := cloneWebAuthnCredential(credential.WebAuthn)
 		if CompareWebAuthnLastUsedAt(updatedWebAuthn.LastUsedAt, lastUsedAt) > 0 {
 			lastUsedAt = updatedWebAuthn.LastUsedAt
 		}
 		updatedWebAuthn.LastUsedAt = lastUsedAt
-		if input.PersistWebAuthn == nil {
+		if callbacks.persistWebAuthn == nil {
 			return passkeyStatePersistenceError(pendingState, "passkey_session", nil)
 		}
-		persisted, errPersist := input.PersistWebAuthn(ctx, *updatedWebAuthn)
+		persisted, errPersist := callbacks.persistWebAuthn(ctx, *updatedWebAuthn)
 		if errPersist != nil {
 			return passkeyStatePersistenceError(pendingState, "passkey_session", errPersist)
 		}
@@ -382,15 +392,15 @@ func (service *Service) finishPasskeyLogin(ctx context.Context, client *Client, 
 	})
 }
 
-func (service *Service) finishAdvancedSecurityLogin(
+func (p *passkeyLogin) finishAdvancedSecurityLogin(
 	ctx context.Context,
 	client *Client,
 	credential *Credential,
-	input LoginInput,
+	callbacks passkeyCallbacks,
 	keyIndex int,
 	pendingState LifecycleState,
 ) (*Credential, error) {
-	return service.finishPasskeySession(ctx, client, credential, input, pendingState, func(ctx context.Context, lastUsedAt string) *AuthError {
+	return p.finishPasskeySession(ctx, client, credential, callbacks, pendingState, func(ctx context.Context, lastUsedAt string) *AuthError {
 		if credential.AdvancedAccountSecurity == nil || keyIndex < 0 || keyIndex >= len(credential.AdvancedAccountSecurity.Passkeys) {
 			return advancedSecurityCredentialError("advanced_security_credential_invalid", "Advanced account security credential is unavailable", nil)
 		}
@@ -400,10 +410,10 @@ func (service *Service) finishAdvancedSecurityLogin(
 			lastUsedAt = updatedKey.LastUsedAt
 		}
 		updatedKey.LastUsedAt = lastUsedAt
-		if input.PersistAdvancedAccountSecurity == nil {
+		if callbacks.persistAdvanced == nil {
 			return advancedSecurityStatePersistenceError(pendingState, "advanced_security_session", nil)
 		}
-		persisted, errPersist := input.PersistAdvancedAccountSecurity(ctx, *updatedAAS)
+		persisted, errPersist := callbacks.persistAdvanced(ctx, *updatedAAS)
 		if errPersist != nil {
 			return advancedSecurityStatePersistenceError(pendingState, "advanced_security_session", errPersist)
 		}
@@ -420,33 +430,33 @@ func (service *Service) finishAdvancedSecurityLogin(
 	})
 }
 
-func (service *Service) finishPasskeySession(ctx context.Context, client *Client, credential *Credential, input LoginInput, pendingState LifecycleState, persist passkeySessionStatePersist) (*Credential, error) {
+func (p *passkeyLogin) finishPasskeySession(ctx context.Context, client *Client, credential *Credential, callbacks passkeyCallbacks, pendingState LifecycleState, persist passkeySessionStatePersist) (*Credential, error) {
 	response, payload, errSession := client.DoNoRedirect(ctx, http.MethodGet,
-		service.options.SessionBaseURL+"/api/auth/session?refresh=true",
-		service.sessionAPIHeaders(service.options.SessionBaseURL+"/"), nil)
+		p.protocol.sessionURL+"/api/auth/session?refresh=true",
+		sessionAPIHeaders(p.protocol.sessionURL, p.protocol.sessionURL+"/"), nil)
 	if errSession != nil {
 		authError := networkAuthError("passkey_session_invalid", pendingState, errSession)
 		authError.FailureStage = "passkey_session"
-		return service.loginFailure(credential, input.Relogin, authError)
+		return p.accounts.loginFailure(credential, callbacks.relogin, authError)
 	}
 	if isCloudflareChallenge(response, payload) {
 		authError := newAuthError("cloudflare_challenge", pendingState, response.StatusCode, true, false, "Cloudflare challenge blocked Passkey session", nil)
 		authError.FailureStage = "passkey_session"
-		return service.loginFailure(credential, input.Relogin, attachPasskeyHTTPDiagnostic(authError, response, payload, service.options.SessionBaseURL+"/api/auth/session"))
+		return p.accounts.loginFailure(credential, callbacks.relogin, attachPasskeyHTTPDiagnostic(authError, response, payload, p.protocol.sessionURL+"/api/auth/session"))
 	}
 	if response.StatusCode != http.StatusOK {
-		return service.loginFailure(credential, input.Relogin, attachPasskeyHTTPDiagnostic(classifyPasskeyProtocolResponse(
+		return p.accounts.loginFailure(credential, callbacks.relogin, attachPasskeyHTTPDiagnostic(classifyPasskeyProtocolResponse(
 			"passkey_session",
 			"passkey_session_invalid",
 			"Passkey session is invalid",
 			response.StatusCode,
 			payload,
 			pendingState,
-		), response, payload, service.options.SessionBaseURL+"/api/auth/session"))
+		), response, payload, p.protocol.sessionURL+"/api/auth/session"))
 	}
 	var session sessionPayload
 	if errDecode := json.Unmarshal(payload, &session); errDecode != nil || strings.TrimSpace(session.AccessToken) == "" {
-		return service.loginFailure(credential, input.Relogin, passkeyCredentialError("passkey_session_invalid", "Passkey session did not return an access token", errDecode))
+		return p.accounts.loginFailure(credential, callbacks.relogin, passkeyCredentialError("passkey_session_invalid", "Passkey session did not return an access token", errDecode))
 	}
 	incoming := &Credential{
 		Email:       strings.TrimSpace(session.User.Email),
@@ -457,19 +467,19 @@ func (service *Service) finishPasskeySession(ctx context.Context, client *Client
 	PopulateCredentialIdentity(credential)
 	PopulateCredentialIdentity(incoming)
 	if !passkeySessionIdentityMatches(credential, incoming) {
-		return service.loginFailure(credential, input.Relogin, passkeyCredentialError("passkey_session_invalid", "Passkey session identity could not be verified", nil))
+		return p.accounts.loginFailure(credential, callbacks.relogin, passkeyCredentialError("passkey_session_invalid", "Passkey session identity could not be verified", nil))
 	}
 	cookies := client.ExportCookies()
 	cookies, sessionToken := normalizeSessionCookies(cookies)
-	if !HasSessionCookieForURL(cookies, service.options.SessionBaseURL) {
-		return service.loginFailure(credential, input.Relogin, passkeyCredentialError("passkey_session_invalid", "Passkey session cookie is unavailable", nil))
+	if !HasSessionCookieForURL(cookies, p.protocol.sessionURL) {
+		return p.accounts.loginFailure(credential, callbacks.relogin, passkeyCredentialError("passkey_session_invalid", "Passkey session cookie is unavailable", nil))
 	}
 
 	if persist == nil {
-		return service.loginFailure(credential, input.Relogin, passkeyStatePersistenceError(pendingState, "passkey_session", nil))
+		return p.accounts.loginFailure(credential, callbacks.relogin, passkeyStatePersistenceError(pendingState, "passkey_session", nil))
 	}
-	if authError := persist(ctx, service.timestamp()); authError != nil {
-		return service.loginFailure(credential, input.Relogin, authError)
+	if authError := persist(ctx, p.accounts.timestamp()); authError != nil {
+		return p.accounts.loginFailure(credential, callbacks.relogin, authError)
 	}
 	credential.AccessToken = strings.TrimSpace(session.AccessToken)
 	credential.RefreshToken = ""
@@ -496,12 +506,12 @@ func (service *Service) finishPasskeySession(ctx context.Context, client *Client
 	credential.Cookies = cookies
 	credential.SessionToken = sessionToken
 	credential.Persona = client.Persona()
-	now := service.timestamp()
+	now := p.accounts.timestamp()
 	credential.LastLoginAt = now
-	if input.Relogin {
+	if callbacks.relogin {
 		credential.LastReloginAt = now
 	}
-	service.updateLifecycle(credential, LifecycleActive, "")
+	p.accounts.updateLifecycle(credential, LifecycleActive, "")
 	return credential, nil
 }
 
@@ -588,10 +598,10 @@ func passkeyCSRFToken(payload []byte, cookies []Cookie, rawURL string) string {
 	return result
 }
 
-func (service *Service) sessionAPIHeaders(referer string) map[string]string {
+func sessionAPIHeaders(sessionURL, referer string) map[string]string {
 	return map[string]string{
 		"accept":         "application/json",
-		"origin":         service.options.SessionBaseURL,
+		"origin":         sessionURL,
 		"referer":        referer,
 		"sec-fetch-dest": "empty",
 		"sec-fetch-mode": "cors",

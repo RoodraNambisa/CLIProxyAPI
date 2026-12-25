@@ -17,37 +17,37 @@ const (
 	advancedSecurityPostAuthFinalizePath = "/api/accounts/post-auth/finalize"
 )
 
-func (service *Service) loginWithAdvancedSecurityPasskey(
+func (p *passkeyLogin) loginWithAdvancedSecurityPasskey(
 	ctx context.Context,
 	client *Client,
 	credential *Credential,
-	input LoginInput,
+	callbacks passkeyCallbacks,
 	pendingState LifecycleState,
 ) (*Credential, error) {
 	if credential == nil || ValidateAdvancedAccountSecurityCredential(credential.AdvancedAccountSecurity) != nil {
-		return service.loginFailure(credential, input.Relogin, advancedSecurityCredentialError("advanced_security_credential_invalid", "Advanced account security credential is unavailable", nil))
+		return p.accounts.loginFailure(credential, callbacks.relogin, advancedSecurityCredentialError("advanced_security_credential_invalid", "Advanced account security credential is unavailable", nil))
 	}
-	if input.PersistAdvancedAccountSecurity == nil {
-		return service.loginFailure(credential, input.Relogin, advancedSecurityStatePersistenceError(pendingState, "advanced_security_challenge", nil))
+	if callbacks.persistAdvanced == nil {
+		return p.accounts.loginFailure(credential, callbacks.relogin, advancedSecurityStatePersistenceError(pendingState, "advanced_security_challenge", nil))
 	}
 
-	entryPayload, entryURL, errEntry := service.beginPasskeyLogin(ctx, client, credential, pendingState)
+	entryPayload, entryURL, errEntry := p.beginPasskeyLogin(ctx, client, credential, pendingState)
 	if errEntry != nil {
-		return service.loginFailure(credential, input.Relogin, ensureAuthError(errEntry, pendingState))
+		return p.accounts.loginFailure(credential, callbacks.relogin, ensureAuthError(errEntry, pendingState))
 	}
 	if !isAdvancedSecurityAuthChallenge(entryPayload, entryURL) {
-		return service.loginFailure(credential, input.Relogin, advancedSecurityChallengeUnavailableError("Advanced account security challenge is unavailable", nil))
+		return p.accounts.loginFailure(credential, callbacks.relogin, advancedSecurityChallengeUnavailableError("Advanced account security challenge is unavailable", nil))
 	}
-	if authError := service.issueAdvancedSecurityPasskeyChallenge(ctx, client, credential, pendingState); authError != nil {
-		return service.loginFailure(credential, input.Relogin, authError)
+	if authError := p.protocol.issueAdvancedSecurityPasskeyChallenge(ctx, client, credential.DeviceID, pendingState); authError != nil {
+		return p.accounts.loginFailure(credential, callbacks.relogin, authError)
 	}
-	requestOptions, requestID, authError := service.fetchAdvancedSecurityPasskeyChallenge(ctx, client, credential, pendingState)
+	requestOptions, requestID, authError := p.protocol.fetchAdvancedSecurityPasskeyChallenge(ctx, client, credential.DeviceID, pendingState)
 	if authError != nil {
-		return service.loginFailure(credential, input.Relogin, authError)
+		return p.accounts.loginFailure(credential, callbacks.relogin, authError)
 	}
 	keyIndex, errSelect := selectAdvancedSecurityPasskey(credential.AdvancedAccountSecurity, requestOptions)
 	if errSelect != nil {
-		return service.loginFailure(credential, input.Relogin, advancedSecurityCredentialError("advanced_security_credential_not_allowed", "Advanced account security challenge did not allow a persisted credential", errSelect))
+		return p.accounts.loginFailure(credential, callbacks.relogin, advancedSecurityCredentialError("advanced_security_credential_not_allowed", "Advanced account security challenge did not allow a persisted credential", errSelect))
 	}
 	selectedAuthenticator := cloneWebAuthnCredential(&credential.AdvancedAccountSecurity.Passkeys[keyIndex].Credential)
 
@@ -58,7 +58,7 @@ func (service *Service) loginWithAdvancedSecurityPasskey(
 		func(updated WebAuthnCredential) (WebAuthnCredential, error) {
 			candidate := CloneAdvancedAccountSecurityCredential(credential.AdvancedAccountSecurity)
 			candidate.Passkeys[keyIndex].Credential = *cloneWebAuthnCredential(&updated)
-			persisted, errPersist := input.PersistAdvancedAccountSecurity(ctx, *candidate)
+			persisted, errPersist := callbacks.persistAdvanced(ctx, *candidate)
 			if errPersist != nil {
 				return WebAuthnCredential{}, errPersist
 			}
@@ -75,50 +75,50 @@ func (service *Service) loginWithAdvancedSecurityPasskey(
 	)
 	if errAssertion != nil {
 		if errors.Is(errAssertion, errWebAuthnStatePersistence) {
-			return service.loginFailure(credential, input.Relogin, advancedSecurityStatePersistenceError(pendingState, "advanced_security_verify", errAssertion))
+			return p.accounts.loginFailure(credential, callbacks.relogin, advancedSecurityStatePersistenceError(pendingState, "advanced_security_verify", errAssertion))
 		}
-		return service.loginFailure(credential, input.Relogin, advancedSecurityCredentialError("advanced_security_assertion_invalid", "Advanced account security assertion could not be created", errAssertion))
+		return p.accounts.loginFailure(credential, callbacks.relogin, advancedSecurityCredentialError("advanced_security_assertion_invalid", "Advanced account security assertion could not be created", errAssertion))
 	}
 	if persistedAAS == nil {
-		return service.loginFailure(credential, input.Relogin, advancedSecurityStatePersistenceError(pendingState, "advanced_security_verify", nil))
+		return p.accounts.loginFailure(credential, callbacks.relogin, advancedSecurityStatePersistenceError(pendingState, "advanced_security_verify", nil))
 	}
 	credential.AdvancedAccountSecurity = persistedAAS
 	keyIndex = findAdvancedSecurityAuthenticator(persistedAAS, selectedAuthenticator)
 	if keyIndex < 0 {
-		return service.loginFailure(credential, input.Relogin, advancedSecurityCredentialError("advanced_security_credential_invalid", "Persisted advanced account security credential is unavailable", nil))
+		return p.accounts.loginFailure(credential, callbacks.relogin, advancedSecurityCredentialError("advanced_security_credential_invalid", "Persisted advanced account security credential is unavailable", nil))
 	}
 
-	continueURL, authError := service.verifyAdvancedSecurityPasskeyChallenge(ctx, client, credential, requestID, assertion, pendingState)
+	continueURL, authError := p.protocol.verifyAdvancedSecurityPasskeyChallenge(ctx, client, credential.DeviceID, requestID, assertion, pendingState)
 	if authError != nil {
-		return service.loginFailure(credential, input.Relogin, authError)
+		return p.accounts.loginFailure(credential, callbacks.relogin, authError)
 	}
-	if !service.isAdvancedSecurityCallbackURL(continueURL) {
-		continueURL, authError = service.finalizeAdvancedSecurityLogin(ctx, client, credential, pendingState)
+	if !p.protocol.isAdvancedSecurityCallbackURL(continueURL) {
+		continueURL, authError = p.protocol.finalizeAdvancedSecurityLogin(ctx, client, credential.DeviceID, pendingState)
 		if authError != nil {
-			return service.loginFailure(credential, input.Relogin, authError)
+			return p.accounts.loginFailure(credential, callbacks.relogin, authError)
 		}
 	}
-	if !service.isAdvancedSecurityCallbackURL(continueURL) {
-		return service.loginFailure(credential, input.Relogin, advancedSecurityCredentialError("advanced_security_finalize_failed", "Advanced account security login did not return a callback", nil))
+	if !p.protocol.isAdvancedSecurityCallbackURL(continueURL) {
+		return p.accounts.loginFailure(credential, callbacks.relogin, advancedSecurityCredentialError("advanced_security_finalize_failed", "Advanced account security login did not return a callback", nil))
 	}
-	if errCallback := service.consumePasskeyCallback(ctx, client, continueURL, pendingState); errCallback != nil {
-		return service.loginFailure(credential, input.Relogin, ensureAuthError(errCallback, pendingState))
+	if errCallback := p.protocol.consumePasskeyCallback(ctx, client, continueURL, pendingState); errCallback != nil {
+		return p.accounts.loginFailure(credential, callbacks.relogin, ensureAuthError(errCallback, pendingState))
 	}
-	return service.finishAdvancedSecurityLogin(ctx, client, credential, input, keyIndex, pendingState)
+	return p.finishAdvancedSecurityLogin(ctx, client, credential, callbacks, keyIndex, pendingState)
 }
 
-func (service *Service) issueAdvancedSecurityPasskeyChallenge(ctx context.Context, client *Client, credential *Credential, pendingState LifecycleState) *AuthError {
-	endpoint := service.options.AuthBaseURL + advancedSecurityChallengeIssuePath
+func (p *passkeyProtocol) issueAdvancedSecurityPasskeyChallenge(ctx context.Context, client *Client, deviceID string, pendingState LifecycleState) *AuthError {
+	endpoint := p.authURL + advancedSecurityChallengeIssuePath
 	response, payload, errRequest := client.DoJSON(ctx, true, http.MethodPost, endpoint,
-		service.apiHeaders(credential.DeviceID, service.options.AuthBaseURL+"/auth-challenge", ""),
+		authHeaders(p.authURL, deviceID, p.authURL+"/auth-challenge", ""),
 		map[string]string{"method_id": "passkey"})
 	return classifyAdvancedSecurityProtocolResponse(response, payload, errRequest, pendingState, "advanced_security_challenge", "advanced_security_challenge_unavailable", endpoint)
 }
 
-func (service *Service) fetchAdvancedSecurityPasskeyChallenge(ctx context.Context, client *Client, credential *Credential, pendingState LifecycleState) (map[string]any, string, *AuthError) {
-	endpoint := service.options.AuthBaseURL + advancedSecuritySessionDumpPath
+func (p *passkeyProtocol) fetchAdvancedSecurityPasskeyChallenge(ctx context.Context, client *Client, deviceID string, pendingState LifecycleState) (map[string]any, string, *AuthError) {
+	endpoint := p.authURL + advancedSecuritySessionDumpPath
 	response, payload, errRequest := client.DoFollow(ctx, http.MethodGet, endpoint,
-		service.apiHeaders(credential.DeviceID, service.options.AuthBaseURL+"/advanced-account-security/secure-methods", ""), nil)
+		authHeaders(p.authURL, deviceID, p.authURL+"/advanced-account-security/secure-methods", ""), nil)
 	if authError := classifyAdvancedSecurityProtocolResponse(response, payload, errRequest, pendingState, "advanced_security_challenge", "advanced_security_challenge_unavailable", endpoint); authError != nil {
 		return nil, "", authError
 	}
@@ -134,10 +134,10 @@ func (service *Service) fetchAdvancedSecurityPasskeyChallenge(ctx context.Contex
 	return options, requestID, nil
 }
 
-func (service *Service) verifyAdvancedSecurityPasskeyChallenge(ctx context.Context, client *Client, credential *Credential, requestID string, assertion map[string]any, pendingState LifecycleState) (string, *AuthError) {
-	endpoint := service.options.AuthBaseURL + advancedSecurityChallengeVerifyPath
+func (p *passkeyProtocol) verifyAdvancedSecurityPasskeyChallenge(ctx context.Context, client *Client, deviceID string, requestID string, assertion map[string]any, pendingState LifecycleState) (string, *AuthError) {
+	endpoint := p.authURL + advancedSecurityChallengeVerifyPath
 	response, payload, errRequest := client.DoJSONOnce(ctx, false, http.MethodPost, endpoint,
-		service.apiHeaders(credential.DeviceID, service.options.AuthBaseURL+"/auth-challenge", ""),
+		authHeaders(p.authURL, deviceID, p.authURL+"/auth-challenge", ""),
 		map[string]any{
 			"method_id": "passkey",
 			"passkey_challenge_response": map[string]any{
@@ -146,8 +146,8 @@ func (service *Service) verifyAdvancedSecurityPasskeyChallenge(ctx context.Conte
 			},
 		})
 	if shouldRecoverAdvancedSecurityVerify(ctx, response, errRequest) {
-		continueURL, recoveryError := service.finalizeAdvancedSecurityLogin(ctx, client, credential, pendingState)
-		if recoveryError == nil && service.isAdvancedSecurityCallbackURL(continueURL) {
+		continueURL, recoveryError := p.finalizeAdvancedSecurityLogin(ctx, client, deviceID, pendingState)
+		if recoveryError == nil && p.isAdvancedSecurityCallbackURL(continueURL) {
 			return continueURL, nil
 		}
 	}
@@ -175,10 +175,10 @@ func shouldRecoverAdvancedSecurityVerify(ctx context.Context, response *http.Res
 	return response != nil && response.StatusCode >= http.StatusInternalServerError
 }
 
-func (service *Service) finalizeAdvancedSecurityLogin(ctx context.Context, client *Client, credential *Credential, pendingState LifecycleState) (string, *AuthError) {
-	endpoint := service.options.AuthBaseURL + advancedSecurityPostAuthFinalizePath
+func (p *passkeyProtocol) finalizeAdvancedSecurityLogin(ctx context.Context, client *Client, deviceID string, pendingState LifecycleState) (string, *AuthError) {
+	endpoint := p.authURL + advancedSecurityPostAuthFinalizePath
 	response, payload, errRequest := client.DoFollowOnce(ctx, http.MethodPost, endpoint,
-		service.apiHeaders(credential.DeviceID, service.options.AuthBaseURL+"/advanced-account-security/enrolled", ""), nil)
+		authHeaders(p.authURL, deviceID, p.authURL+"/advanced-account-security/enrolled", ""), nil)
 	if authError := classifyAdvancedSecurityProtocolResponse(response, payload, errRequest, pendingState, "advanced_security_finalize", "advanced_security_finalize_failed", endpoint); authError != nil {
 		return "", authError
 	}
@@ -259,13 +259,13 @@ func isAdvancedSecurityAuthChallenge(payload []byte, rawURL string) bool {
 	return strings.Contains(combined, "advanced_account_security") || strings.Contains(combined, "auth_challenge") || strings.Contains(combined, "auth-challenge")
 }
 
-func (service *Service) isAdvancedSecurityCallbackURL(rawURL string) bool {
-	target := resolveURL(service.options.AuthBaseURL+"/", rawURL)
+func (p *passkeyProtocol) isAdvancedSecurityCallbackURL(rawURL string) bool {
+	target := resolveURL(p.authURL+"/", rawURL)
 	parsed, errParse := url.Parse(target)
 	if errParse != nil {
 		return false
 	}
-	sessionBase, errSession := url.Parse(service.options.SessionBaseURL)
+	sessionBase, errSession := url.Parse(p.sessionURL)
 	return errSession == nil && sameOAuthEndpointOrigin(parsed, sessionBase) && isPasskeyCallbackPath(parsed.Path)
 }
 

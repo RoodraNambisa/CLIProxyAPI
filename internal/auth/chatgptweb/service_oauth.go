@@ -8,33 +8,13 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	fhttp "github.com/bogdanfinn/fhttp"
 )
 
-func (service *Service) finishLogin(ctx context.Context, client *Client, credential *Credential, relogin bool, code, verifier string) (*Credential, error) {
-	tokens, authError := service.exchangeCode(ctx, client, code, verifier)
-	if authError != nil {
-		return service.loginFailure(credential, relogin, authError)
-	}
-	credential.AccessToken = tokens.AccessToken
-	credential.RefreshToken = tokens.RefreshToken
-	credential.IDToken = tokens.IDToken
-	credential.RefreshStrategy = RefreshStrategyWebOAuthRT
-	credential.CredentialMode = CredentialModeNative
-	credential.Expired = tokenExpiryString(tokens.AccessToken, tokens.IDToken)
-	PopulateCredentialIdentity(credential)
-	credential.Cookies = client.ExportCookies()
-	credential.Cookies, credential.SessionToken = normalizeSessionCookies(credential.Cookies)
-	credential.Persona = client.Persona()
-	now := service.timestamp()
-	credential.LastLoginAt = now
-	if relogin {
-		credential.LastReloginAt = now
-	}
-	service.updateLifecycle(credential, LifecycleActive, "")
-	return credential, nil
+type oauthProtocol struct {
+	authURL, redirectURL, clientID, audience string
+	random                                   io.Reader
 }
 
 type tokenPayload struct {
@@ -58,24 +38,24 @@ type sessionPayload struct {
 	} `json:"account"`
 }
 
-func (service *Service) exchangeCode(ctx context.Context, client *Client, code, verifier string) (tokenPayload, *AuthError) {
+func (p *oauthProtocol) exchangeCode(ctx context.Context, client *Client, code, verifier string) (tokenPayload, *AuthError) {
 	response, payload, err := client.DoJSONOnce(ctx, false, http.MethodPost,
-		service.options.AuthBaseURL+"/api/accounts/oauth/token",
+		p.authURL+"/api/accounts/oauth/token",
 		map[string]string{
 			"accept":         "application/json",
 			"auth0-client":   auth0Client,
 			"content-type":   "application/json",
-			"origin":         redirectOrigin(service.options.RedirectURL),
-			"referer":        redirectOrigin(service.options.RedirectURL) + "/",
+			"origin":         redirectOrigin(p.redirectURL),
+			"referer":        redirectOrigin(p.redirectURL) + "/",
 			"sec-fetch-dest": "empty",
 			"sec-fetch-mode": "cors",
 			"sec-fetch-site": "same-site",
 		}, map[string]string{
-			"client_id":     service.options.ClientID,
+			"client_id":     p.clientID,
 			"code_verifier": verifier,
 			"grant_type":    "authorization_code",
 			"code":          code,
-			"redirect_uri":  service.options.RedirectURL,
+			"redirect_uri":  p.redirectURL,
 		})
 	if err != nil {
 		return tokenPayload{}, networkAuthError("token_exchange_network_error", LifecycleLoginPending, err)
@@ -96,20 +76,20 @@ func (service *Service) exchangeCode(ctx context.Context, client *Client, code, 
 	return tokens, nil
 }
 
-func (service *Service) followOAuthCode(ctx context.Context, client *Client, startURL, expectedState string, transientState LifecycleState) (string, error) {
-	currentURL := resolveURL(service.options.AuthBaseURL, startURL)
+func (p *oauthProtocol) followOAuthCode(ctx context.Context, client *Client, startURL, expectedState string, transientState LifecycleState) (string, error) {
+	currentURL := resolveURL(p.authURL, startURL)
 	for range 10 {
-		if code, matched, authError := parseOAuthCallback(currentURL, service.options.RedirectURL, expectedState); matched {
+		if code, matched, authError := parseOAuthCallback(currentURL, p.redirectURL, expectedState); matched {
 			if authError != nil {
 				return "", authError
 			}
 			return code, nil
 		}
-		if authError := classifyOAuthContinuationURL(currentURL, service.options.AuthBaseURL); authError != nil {
+		if authError := classifyOAuthContinuationURL(currentURL, p.authURL); authError != nil {
 			return "", authError
 		}
 		response, payload, err := client.DoNoRedirect(ctx, http.MethodGet, currentURL,
-			authorizationNavigationHeaders(service.options.AuthBaseURL+"/log-in/password"), nil)
+			authorizationNavigationHeaders(p.authURL+"/log-in/password"), nil)
 		if err != nil {
 			return "", networkAuthError("oauth_redirect_network_error", transientState, err)
 		}
@@ -136,26 +116,26 @@ func (service *Service) followOAuthCode(ctx context.Context, client *Client, sta
 	return "", newAuthError("oauth_redirect_limit", transientState, 0, true, false, "OAuth redirect limit exceeded", nil)
 }
 
-func (service *Service) openAuthorizationPage(ctx context.Context, client *Client, startURL, expectedState string, transientState LifecycleState) (*fhttp.Response, []byte, string, error) {
-	targetURL := resolveURL(service.options.AuthBaseURL, startURL)
-	if code, matched, authError := parseOAuthCallback(targetURL, service.options.RedirectURL, expectedState); matched {
+func (p *oauthProtocol) openAuthorizationPage(ctx context.Context, client *Client, startURL, expectedState string, transientState LifecycleState) (*fhttp.Response, []byte, string, error) {
+	targetURL := resolveURL(p.authURL, startURL)
+	if code, matched, authError := parseOAuthCallback(targetURL, p.redirectURL, expectedState); matched {
 		if authError != nil {
 			return nil, nil, "", authError
 		}
 		return nil, nil, code, nil
 	}
-	if authError := validateOAuthContinuationOrigin(targetURL, service.options.AuthBaseURL); authError != nil {
+	if authError := validateOAuthContinuationOrigin(targetURL, p.authURL); authError != nil {
 		return nil, nil, "", authError
 	}
 	response, payload, err := client.DoNoRedirect(ctx, http.MethodGet, targetURL,
-		authorizationNavigationHeaders(service.options.AuthBaseURL+"/sign-in"), nil)
+		authorizationNavigationHeaders(p.authURL+"/sign-in"), nil)
 	if err != nil {
 		return nil, nil, "", networkAuthError("authorize_redirect_network_error", transientState, err)
 	}
-	return service.followAuthorizationRedirects(ctx, client, response, payload, expectedState, transientState)
+	return p.followAuthorizationRedirects(ctx, client, response, payload, expectedState, transientState)
 }
 
-func (service *Service) selectPasswordLoginPage(
+func (p *oauthProtocol) selectPasswordLoginPage(
 	ctx context.Context,
 	client *Client,
 	loginMethod LoginMethod,
@@ -180,29 +160,29 @@ func (service *Service) selectPasswordLoginPage(
 
 	referer := responseRequestURL(response)
 	if referer != "" {
-		if authError := validateOAuthContinuationOrigin(referer, service.options.AuthBaseURL); authError != nil {
+		if authError := validateOAuthContinuationOrigin(referer, p.authURL); authError != nil {
 			return response, payload, envelope, "", authError
 		}
 	}
 	if strings.TrimSpace(envelope.ContinueURL) != "" {
-		challengeURL := resolveURL(service.options.AuthBaseURL, envelope.ContinueURL)
-		if authError := validateOAuthContinuationOrigin(challengeURL, service.options.AuthBaseURL); authError != nil {
+		challengeURL := resolveURL(p.authURL, envelope.ContinueURL)
+		if authError := validateOAuthContinuationOrigin(challengeURL, p.authURL); authError != nil {
 			return response, payload, envelope, "", authError
 		}
 		referer = challengeURL
 	}
 	if strings.TrimSpace(referer) == "" {
-		referer = service.options.AuthBaseURL + "/email-verification"
+		referer = p.authURL + "/email-verification"
 	}
 
-	passwordURL := service.options.AuthBaseURL + "/log-in/password"
+	passwordURL := p.authURL + "/log-in/password"
 	selectedResponse, selectedPayload, errSelection = client.DoNoRedirect(
 		ctx, http.MethodGet, passwordURL, authorizationNavigationHeaders(referer), nil,
 	)
 	if errSelection != nil {
 		return response, payload, envelope, "", networkAuthError("authorize_redirect_network_error", transientState, errSelection)
 	}
-	selectedResponse, selectedPayload, authorizationCode, errSelection = service.followAuthorizationRedirects(
+	selectedResponse, selectedPayload, authorizationCode, errSelection = p.followAuthorizationRedirects(
 		ctx, client, selectedResponse, selectedPayload, expectedState, transientState,
 	)
 	if errSelection != nil || authorizationCode != "" {
@@ -216,14 +196,14 @@ func (service *Service) selectPasswordLoginPage(
 	}
 	selectedEnvelope = parseAuthorizationEnvelope(selectedResponse, selectedPayload)
 	if selectedEnvelope.ContinueURL != "" {
-		continueURL := resolveURL(service.options.AuthBaseURL, selectedEnvelope.ContinueURL)
-		if code, matched, authError := parseOAuthCallback(continueURL, service.options.RedirectURL, expectedState); matched {
+		continueURL := resolveURL(p.authURL, selectedEnvelope.ContinueURL)
+		if code, matched, authError := parseOAuthCallback(continueURL, p.redirectURL, expectedState); matched {
 			if authError != nil {
 				return selectedResponse, selectedPayload, selectedEnvelope, "", authError
 			}
 			return selectedResponse, selectedPayload, selectedEnvelope, code, nil
 		}
-		if authError := validateOAuthContinuationOrigin(continueURL, service.options.AuthBaseURL); authError != nil {
+		if authError := validateOAuthContinuationOrigin(continueURL, p.authURL); authError != nil {
 			return selectedResponse, selectedPayload, selectedEnvelope, "", authError
 		}
 	}
@@ -231,7 +211,7 @@ func (service *Service) selectPasswordLoginPage(
 		return selectedResponse, selectedPayload, selectedEnvelope, "", nil
 	}
 	if selectedEnvelope.ContinueURL != "" {
-		if authError := classifyOAuthContinuationURL(resolveURL(service.options.AuthBaseURL, selectedEnvelope.ContinueURL), service.options.AuthBaseURL); authError != nil {
+		if authError := classifyOAuthContinuationURL(resolveURL(p.authURL, selectedEnvelope.ContinueURL), p.authURL); authError != nil {
 			return selectedResponse, selectedPayload, selectedEnvelope, "", authError
 		}
 	}
@@ -247,13 +227,13 @@ func (service *Service) selectPasswordLoginPage(
 		)
 	}
 	// The selected document is already open; avoid fetching its own continuation again.
-	if resolveURL(service.options.AuthBaseURL, selectedEnvelope.ContinueURL) == selectedURL {
+	if resolveURL(p.authURL, selectedEnvelope.ContinueURL) == selectedURL {
 		selectedEnvelope.ContinueURL = ""
 	}
 	return selectedResponse, selectedPayload, selectedEnvelope, "", nil
 }
 
-func (service *Service) followAuthorizationRedirects(ctx context.Context, client *Client, response *fhttp.Response, payload []byte, expectedState string, transientState LifecycleState) (*fhttp.Response, []byte, string, error) {
+func (p *oauthProtocol) followAuthorizationRedirects(ctx context.Context, client *Client, response *fhttp.Response, payload []byte, expectedState string, transientState LifecycleState) (*fhttp.Response, []byte, string, error) {
 	var replayBody []byte
 	hasReplayBody := false
 	for redirects := 0; response != nil && isChatGPTWebRedirectStatus(response.StatusCode); redirects++ {
@@ -266,13 +246,13 @@ func (service *Service) followAuthorizationRedirects(ctx context.Context, client
 			return response, payload, "", authorizationCompletionError("authorize_redirect", response.StatusCode, "authorization redirect did not provide a destination")
 		}
 		nextURL := resolveURL(currentURL, location)
-		if code, matched, authError := parseOAuthCallback(nextURL, service.options.RedirectURL, expectedState); matched {
+		if code, matched, authError := parseOAuthCallback(nextURL, p.redirectURL, expectedState); matched {
 			if authError != nil {
 				return response, payload, "", authError
 			}
 			return response, payload, code, nil
 		}
-		if authError := validateOAuthContinuationOrigin(nextURL, service.options.AuthBaseURL); authError != nil {
+		if authError := validateOAuthContinuationOrigin(nextURL, p.authURL); authError != nil {
 			return response, payload, "", authError
 		}
 		method := http.MethodGet
@@ -332,7 +312,7 @@ func authorizationReplayHeaders(source fhttp.Header, referer string) map[string]
 	return headers
 }
 
-func (service *Service) followPasswordRedirects(
+func (p *oauthProtocol) followPasswordRedirects(
 	ctx context.Context,
 	client *Client,
 	response *fhttp.Response,
@@ -351,13 +331,13 @@ func (service *Service) followPasswordRedirects(
 			return response, payload, "", authorizationCompletionError("password_verify", response.StatusCode, "password redirect did not provide a destination")
 		}
 		nextURL := resolveURL(currentURL, location)
-		if code, matched, callbackError := parseOAuthCallback(nextURL, service.options.RedirectURL, expectedState); matched {
+		if code, matched, callbackError := parseOAuthCallback(nextURL, p.redirectURL, expectedState); matched {
 			if callbackError != nil {
 				return response, payload, "", callbackError
 			}
 			return response, payload, code, nil
 		}
-		if authError := validateOAuthContinuationOrigin(nextURL, service.options.AuthBaseURL); authError != nil {
+		if authError := validateOAuthContinuationOrigin(nextURL, p.authURL); authError != nil {
 			return response, payload, "", authError
 		}
 
@@ -367,7 +347,7 @@ func (service *Service) followPasswordRedirects(
 		var err error
 		if method == http.MethodPost {
 			response, payload, err = client.DoJSON(ctx, false, http.MethodPost, nextURL,
-				service.apiHeaders(deviceID, currentURL, sentinelToken),
+				authHeaders(p.authURL, deviceID, currentURL, sentinelToken),
 				map[string]string{"password": password})
 		} else {
 			response, payload, err = client.DoNoRedirect(ctx, http.MethodGet, nextURL,
@@ -380,12 +360,12 @@ func (service *Service) followPasswordRedirects(
 	return response, payload, "", nil
 }
 
-func (service *Service) authorizeURL(email, deviceID, state, nonce, challenge string) string {
+func (p *oauthProtocol) authorizeURL(email, deviceID, state, nonce, challenge string) string {
 	parameters := url.Values{
-		"issuer":                {service.options.AuthBaseURL},
-		"client_id":             {service.options.ClientID},
-		"audience":              {service.options.Audience},
-		"redirect_uri":          {service.options.RedirectURL},
+		"issuer":                {p.authURL},
+		"client_id":             {p.clientID},
+		"audience":              {p.audience},
+		"redirect_uri":          {p.redirectURL},
 		"device_id":             {deviceID},
 		"screen_hint":           {"login_or_signup"},
 		"max_age":               {"0"},
@@ -399,16 +379,16 @@ func (service *Service) authorizeURL(email, deviceID, state, nonce, challenge st
 		"code_challenge_method": {"S256"},
 		"auth0Client":           {auth0Client},
 	}
-	return service.options.AuthBaseURL + "/api/accounts/authorize?" + parameters.Encode()
+	return p.authURL + "/api/accounts/authorize?" + parameters.Encode()
 }
 
-func (service *Service) apiHeaders(deviceID, referer, sentinelToken string) map[string]string {
+func authHeaders(authURL, deviceID, referer, sentinelToken string) map[string]string {
 	return map[string]string{
 		"accept":                "application/json",
 		"content-type":          "application/json",
 		"oai-device-id":         deviceID,
 		"openai-sentinel-token": sentinelToken,
-		"origin":                service.options.AuthBaseURL,
+		"origin":                authURL,
 		"referer":               referer,
 		"sec-fetch-dest":        "empty",
 		"sec-fetch-mode":        "cors",
@@ -416,32 +396,18 @@ func (service *Service) apiHeaders(deviceID, referer, sentinelToken string) map[
 	}
 }
 
-func (service *Service) oauthValues() (PKCE, string, string, error) {
-	pkce, err := GeneratePKCE(service.options.Rand)
+func (p *oauthProtocol) oauthValues() (PKCE, string, string, error) {
+	pkce, err := GeneratePKCE(p.random)
 	if err != nil {
 		return PKCE{}, "", "", err
 	}
-	state, err := GenerateState(service.options.Rand)
+	state, err := GenerateState(p.random)
 	if err != nil {
 		return PKCE{}, "", "", err
 	}
-	nonce, err := GenerateNonce(service.options.Rand)
+	nonce, err := GenerateNonce(p.random)
 	if err != nil {
 		return PKCE{}, "", "", err
 	}
 	return pkce, state, nonce, nil
-}
-
-func (service *Service) acquisitionContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return service.acquisitionContextWithTimeout(ctx, service.options.AcquisitionTimeout)
-}
-
-func (service *Service) acquisitionContextWithTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if timeout <= 0 {
-		return context.WithCancel(ctx)
-	}
-	return context.WithTimeout(ctx, timeout)
 }
