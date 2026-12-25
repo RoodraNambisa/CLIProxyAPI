@@ -12,6 +12,7 @@ import (
 // session feedback out of chunk delivery. The attempt context may be retired
 // before feedback finishes on the caller's result context.
 type streamAttempt struct {
+	bodies                            *streamBodies
 	ctx                               context.Context
 	resultCtx                         context.Context
 	auth                              *Auth

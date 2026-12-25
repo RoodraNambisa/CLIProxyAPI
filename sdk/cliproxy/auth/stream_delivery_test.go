@@ -45,7 +45,14 @@ func TestStreamDeliveryHasOneTerminalOutcome(t *testing.T) {
 			}
 			close(remaining)
 			var calls atomic.Int32
-			out := m.wrapStreamResult(ctx, t.Context(), auth, nil, auth.Provider, "fixture", "fixture", core.Options{}, nil, buffered, remaining, OAuthModelAliasResult{}, func() bool {
+			out := m.wrapStreamResult(&streamAttempt{
+				ctx:         ctx,
+				resultCtx:   t.Context(),
+				auth:        auth,
+				provider:    auth.Provider,
+				routeModel:  "fixture",
+				resultModel: "fixture",
+			}, nil, buffered, remaining, OAuthModelAliasResult{}, func() bool {
 				calls.Add(1)
 				cancel(timeout)
 				return false
@@ -98,7 +105,15 @@ func TestStreamDeliveryFreesSlotAtImageDeadlineWithSlowReader(t *testing.T) {
 		if !slot.Commit() {
 			t.Fatal("reservation was not committed")
 		}
-		out := m.wrapStreamResult(ctx, t.Context(), auth, nil, auth.Provider, "fixture", "fixture", core.Options{AuthRequestSlot: slot}, nil, chunks, remaining, OAuthModelAliasResult{}, func() bool { calls.Add(1); return false })
+		out := m.wrapStreamResult(&streamAttempt{
+			ctx:         ctx,
+			resultCtx:   t.Context(),
+			auth:        auth,
+			provider:    auth.Provider,
+			routeModel:  "fixture",
+			resultModel: "fixture",
+			opts:        core.Options{AuthRequestSlot: slot},
+		}, nil, chunks, remaining, OAuthModelAliasResult{}, func() bool { calls.Add(1); return false })
 		synctest.Wait()
 		if !entity.Busy(1) || len(out.Chunks) != cap(out.Chunks) || calls.Load() != 0 {
 			t.Fatal("test did not create backpressure")
@@ -152,7 +167,14 @@ func BenchmarkStreamDelivery(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				result := m.wrapStreamResult(ctx, ctx, auth, nil, auth.Provider, "fixture", "fixture", core.Options{}, nil, buffered, remaining, OAuthModelAliasResult{}, nil)
+				result := m.wrapStreamResult(&streamAttempt{
+					ctx:         ctx,
+					resultCtx:   ctx,
+					auth:        auth,
+					provider:    auth.Provider,
+					routeModel:  "fixture",
+					resultModel: "fixture",
+				}, nil, buffered, remaining, OAuthModelAliasResult{}, nil)
 				n := 0
 				for chunk := range result.Chunks {
 					if chunk.Err != nil || len(chunk.Payload) != len(payload) || &chunk.Payload[0] != &payload[0] {
@@ -188,7 +210,14 @@ func TestStreamDeliveryAbandonedReaderDoesNotHoldLocalInterruption(t *testing.T)
 				for i := range buffered {
 					buffered[i].Payload = []byte("data")
 				}
-				out := m.wrapStreamResult(ctx, t.Context(), auth, nil, auth.Provider, "fixture", "fixture", core.Options{}, nil, buffered, remaining, OAuthModelAliasResult{}, nil)
+				out := m.wrapStreamResult(&streamAttempt{
+					ctx:         ctx,
+					resultCtx:   t.Context(),
+					auth:        auth,
+					provider:    auth.Provider,
+					routeModel:  "fixture",
+					resultModel: "fixture",
+				}, nil, buffered, remaining, OAuthModelAliasResult{}, nil)
 				synctest.Wait()
 				cancel(test.cause)
 				synctest.Wait()

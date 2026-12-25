@@ -70,18 +70,15 @@ func ConsumeRequestRetryBudget(ctx context.Context) bool {
 	return budget.consume()
 }
 
-func requestBodyReplayable(ctx context.Context, opts cliproxyexecutor.Options) bool {
+func requestReleaseController(ctx context.Context, opts cliproxyexecutor.Options) *cliproxyexecutor.RequestBodyReleaseController {
 	if ctrl := cliproxyexecutor.RequestBodyReleaseControllerFromOptions(opts); ctrl != nil {
-		return ctrl.Replayable()
+		return ctrl
 	}
-	if ctrl := cliproxyexecutor.RequestBodyReleaseControllerFromContext(ctx); ctrl != nil {
-		return ctrl.Replayable()
-	}
-	return true
+	return cliproxyexecutor.RequestBodyReleaseControllerFromContext(ctx)
 }
 
-func registerRequestBodyReleaseCallback(ctx context.Context, opts cliproxyexecutor.Options, callback func([]byte)) func() {
-	return cliproxyexecutor.RegisterRequestBodyReleaseCallback(ctx, opts, callback)
+func requestBodyReplayable(ctx context.Context, opts cliproxyexecutor.Options) bool {
+	return requestReleaseController(ctx, opts).Replayable()
 }
 
 func (m *Manager) withRequestRetryBudget(ctx context.Context, providers []string, bootstrapRetries int) context.Context {

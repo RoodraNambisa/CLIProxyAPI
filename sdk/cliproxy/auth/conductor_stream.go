@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
@@ -239,6 +238,14 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 	if executor == nil {
 		return nil, &Error{Code: "executor_not_found", Message: "executor not registered"}
 	}
+	bodies := holdStreamBodies(ctx, &req, &opts)
+	if bodies != nil {
+		defer func() {
+			if bodies != nil {
+				bodies.close()
+			}
+		}()
+	}
 	routing := m.modelRoutingForAttempt(snapshots)
 	var lastErr error
 	for idx, execModel := range execModels {
@@ -254,27 +261,16 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 			}
 		}
 		resultModel := m.modelResolver(routing).stateModelForExecution(auth, routeModel, execModel, pooled)
-		execReq := req
-		execReq.Model = execModel
-		execReq = attachResolvedAPIKeyModelInfo(m.scope, routing, execReq, auth, effectiveExecutionRouteModel(routeModel, opts), execModel)
-		releaseMu := sync.Mutex{}
-		execOpts := opts
-		replayOpts := cliproxyexecutor.Options{Alt: opts.Alt, Metadata: opts.Metadata}
-		unregisterRelease := registerRequestBodyReleaseCallback(ctx, opts, func([]byte) {
-			releaseMu.Lock()
-			defer releaseMu.Unlock()
-			req.Payload = nil
-			execReq.Payload = nil
-			opts.OriginalRequest = nil
-			execOpts.OriginalRequest = nil
-		})
-		if !requestBodyReplayable(ctx, replayOpts) {
-			unregisterRelease()
+		execReq, execOpts := req, opts
+		if bodies != nil && !bodies.load(&execReq, &execOpts) {
 			if lastErr != nil {
 				return nil, lastErr
 			}
 			return nil, &Error{Code: "request_body_released", Message: "request body released; retry disabled"}
 		}
+		execReq.Model = execModel
+		execReq = attachResolvedAPIKeyModelInfo(m.scope, routing, execReq, auth, effectiveExecutionRouteModel(routeModel, opts), execModel)
+		replayOpts := cliproxyexecutor.Options{Alt: opts.Alt, Metadata: opts.Metadata}
 		attemptCtx, usageAttempt := cliproxyexecutor.WithRequestUsageAttempt(ctx)
 		attemptCtx = cliproxyexecutor.WithUpstreamAttemptSlot(attemptCtx, execOpts.AuthRequestSlot)
 		execOpts = m.withResponseGuardAttempt(attemptCtx, auth, execReq, execOpts)
@@ -290,11 +286,11 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 		}
 		attemptCtx, captureAttempt := requestcapture.WithAttempt(attemptCtx, auth.Index, auth.Provider, execReq.Model)
 		streamResult, errStream := m.dispatch.stream(attemptCtx, executor, auth, execReq, execOpts)
+		execReq.Payload, execOpts.OriginalRequest = nil, nil
 		streamResult, errStream = validateStreamResult(streamResult, errStream)
 		captureAttempt.End(errStream)
 		errStream = recordExecutionAttemptError(attemptCtx, auth, provider, errStream)
 		if errStream != nil {
-			unregisterRelease()
 			if videoRoute(opts).stopped(ctx, errStream) {
 				return nil, errStream
 			}
@@ -331,10 +327,6 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 		buffered, closed, bootstrapErr := readStreamBootstrap(ctx, streamResult.Chunks)
 		requestcapture.StreamFailed(attemptCtx, bootstrapErr)
 		bootstrapErr = recordExecutionAttemptError(attemptCtx, auth, provider, bootstrapErr, streamResult.Headers)
-		unregisterRelease()
-		releaseMu.Lock()
-		wrapOpts := opts
-		releaseMu.Unlock()
 		if bootstrapErr != nil {
 			if videoRoute(opts).stopped(ctx, bootstrapErr) {
 				discardStreamChunks(ctx, streamResult.Chunks)
@@ -413,7 +405,15 @@ func (m *Manager) executeStreamWithModelPool(ctx, resultCtx context.Context, exe
 			remaining = closedCh
 		}
 		opts.UsageOutcome.AcceptStreamAttempt(usageAttempt)
-		return m.wrapStreamResult(attemptCtx, resultCtx, auth.Clone(), affinityProviders, provider, routeModel, resultModel, wrapOpts, streamResult.Headers, buffered, remaining, aliasResult, onDone), nil
+		accepted := &streamAttempt{
+			ctx: attemptCtx, resultCtx: resultCtx, auth: auth.Clone(), affinityProviders: affinityProviders,
+			provider: provider, routeModel: routeModel, resultModel: resultModel, opts: opts,
+		}
+		if bodies != nil {
+			bodies.payload.Release()
+			accepted.bodies, bodies = bodies, nil
+		}
+		return m.wrapStreamResult(accepted, streamResult.Headers, buffered, remaining, aliasResult, onDone), nil
 	}
 	if lastErr == nil {
 		lastErr = &Error{Code: "auth_not_found", Message: "no upstream model available"}

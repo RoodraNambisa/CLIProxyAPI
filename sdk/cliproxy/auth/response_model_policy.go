@@ -156,11 +156,14 @@ func (m *Manager) responseModelRewriteOptions(ctx context.Context, auth *Auth, o
 		}) {
 			continue
 		}
+		// Retain only the guard used by the asynchronous callback. In
+		// particular, a rewriter must not retain the original request body.
+		guard := opts.ResponseGuard
 		var once sync.Once
 		return &StreamRewriteOptions{RewriteModel: requested, StrictModelFields: true, OnRewrite: func(original string) {
 			once.Do(func() {
-				if _, active := opts.ResponseGuard.Snapshot(); active {
-					opts.ResponseGuard.SetClientModel(requested, true, i+1)
+				if _, active := guard.Snapshot(); active {
+					guard.SetClientModel(requested, true, i+1)
 					return
 				}
 				m.recordResponseModelRewrite(auth, ResponseModelRewriteRecord{

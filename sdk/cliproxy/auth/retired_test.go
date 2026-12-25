@@ -1030,7 +1030,15 @@ func TestWrapStreamResultReportsRuntimeRetirement(t *testing.T) {
 	}
 	remaining := make(chan cliproxyexecutor.StreamChunk)
 	defer close(remaining)
-	result := manager.wrapStreamResult(runtimeCtx, t.Context(), selected, []string{"xai"}, "xai", "model", "model", cliproxyexecutor.Options{}, nil, []cliproxyexecutor.StreamChunk{{Payload: []byte("first")}}, remaining, OAuthModelAliasResult{}, releaseExecution)
+	result := manager.wrapStreamResult(&streamAttempt{
+		ctx:               runtimeCtx,
+		resultCtx:         t.Context(),
+		auth:              selected,
+		affinityProviders: []string{"xai"},
+		provider:          "xai",
+		routeModel:        "model",
+		resultModel:       "model",
+	}, nil, []cliproxyexecutor.StreamChunk{{Payload: []byte("first")}}, remaining, OAuthModelAliasResult{}, releaseExecution)
 	first := <-result.Chunks
 	if string(first.Payload) != "first" || first.Err != nil {
 		t.Fatalf("first stream chunk = %#v", first)
@@ -1064,7 +1072,15 @@ func TestWrapStreamResultNormalizesProducerCancellationAfterRetirement(t *testin
 		t.Fatal("new runtime instance rejected stream lease")
 	}
 	remaining := make(chan cliproxyexecutor.StreamChunk, 1)
-	result := manager.wrapStreamResult(runtimeCtx, t.Context(), selected, []string{"xai"}, "xai", "model", "model", cliproxyexecutor.Options{}, nil, nil, remaining, OAuthModelAliasResult{}, releaseExecution)
+	result := manager.wrapStreamResult(&streamAttempt{
+		ctx:               runtimeCtx,
+		resultCtx:         t.Context(),
+		auth:              selected,
+		affinityProviders: []string{"xai"},
+		provider:          "xai",
+		routeModel:        "model",
+		resultModel:       "model",
+	}, nil, nil, remaining, OAuthModelAliasResult{}, releaseExecution)
 	if _, errUpdate := manager.Update(t.Context(), &Auth{ID: authID, Provider: "codex", Metadata: map[string]any{"type": "codex"}}); errUpdate != nil {
 		t.Fatalf("Update() error = %v", errUpdate)
 	}
@@ -1085,15 +1101,14 @@ func TestWrapStreamResultPreservesBootstrapCommitMarker(t *testing.T) {
 	auth := &Auth{ID: "bootstrap-marker-auth", Provider: "xai", Status: StatusActive}
 	remaining := make(chan cliproxyexecutor.StreamChunk)
 	close(remaining)
-	result := manager.wrapStreamResult(
-		t.Context(),
-		t.Context(),
-		auth,
-		nil,
-		"xai",
-		"model",
-		"model",
-		cliproxyexecutor.Options{},
+	result := manager.wrapStreamResult(&streamAttempt{
+		ctx:         t.Context(),
+		resultCtx:   t.Context(),
+		auth:        auth,
+		provider:    "xai",
+		routeModel:  "model",
+		resultModel: "model",
+	},
 		nil,
 		[]cliproxyexecutor.StreamChunk{
 			{Payload: []byte(": pending\n\n")},
@@ -1154,7 +1169,14 @@ func TestWrapStreamResultDoesNotAppendRetirementAfterSuccessfulTerminal(t *testi
 		t.Fatal("new runtime instance rejected stream lease")
 	}
 	remaining := make(chan cliproxyexecutor.StreamChunk)
-	result := manager.wrapStreamResult(runtimeCtx, t.Context(), selected, nil, "xai", "model", "model", cliproxyexecutor.Options{}, nil, []cliproxyexecutor.StreamChunk{{Payload: []byte("completed")}, cliproxyexecutor.SuccessfulStreamTerminalChunk()}, remaining, OAuthModelAliasResult{}, releaseExecution)
+	result := manager.wrapStreamResult(&streamAttempt{
+		ctx:         runtimeCtx,
+		resultCtx:   t.Context(),
+		auth:        selected,
+		provider:    "xai",
+		routeModel:  "model",
+		resultModel: "model",
+	}, nil, []cliproxyexecutor.StreamChunk{{Payload: []byte("completed")}, cliproxyexecutor.SuccessfulStreamTerminalChunk()}, remaining, OAuthModelAliasResult{}, releaseExecution)
 	terminal := <-result.Chunks
 	if string(terminal.Payload) != "completed" || terminal.Err != nil {
 		t.Fatalf("successful terminal chunk = %#v", terminal)
@@ -1179,7 +1201,14 @@ func TestWrapStreamResultStopsAfterFirstTerminal(t *testing.T) {
 	remaining <- cliproxyexecutor.StreamChunk{Payload: []byte("late")}
 	close(remaining)
 
-	result := manager.wrapStreamResult(t.Context(), t.Context(), auth, nil, "xai", "model", "model", cliproxyexecutor.Options{}, nil, nil, remaining, OAuthModelAliasResult{}, nil)
+	result := manager.wrapStreamResult(&streamAttempt{
+		ctx:         t.Context(),
+		resultCtx:   t.Context(),
+		auth:        auth,
+		provider:    "xai",
+		routeModel:  "model",
+		resultModel: "model",
+	}, nil, nil, remaining, OAuthModelAliasResult{}, nil)
 	chunks := make([]cliproxyexecutor.StreamChunk, 0, 1)
 	for chunk := range result.Chunks {
 		chunks = append(chunks, chunk)
@@ -1198,7 +1227,14 @@ func TestWrapStreamResultStopsAfterFirstError(t *testing.T) {
 	remaining <- cliproxyexecutor.StreamChunk{Payload: []byte("late")}
 	close(remaining)
 
-	result := manager.wrapStreamResult(t.Context(), t.Context(), auth, nil, "xai", "model", "model", cliproxyexecutor.Options{}, nil, nil, remaining, OAuthModelAliasResult{}, nil)
+	result := manager.wrapStreamResult(&streamAttempt{
+		ctx:         t.Context(),
+		resultCtx:   t.Context(),
+		auth:        auth,
+		provider:    "xai",
+		routeModel:  "model",
+		resultModel: "model",
+	}, nil, nil, remaining, OAuthModelAliasResult{}, nil)
 	chunks := make([]cliproxyexecutor.StreamChunk, 0, 1)
 	for chunk := range result.Chunks {
 		chunks = append(chunks, chunk)
@@ -1386,7 +1422,14 @@ func TestWrapStreamResultRecordsSuccessWithRequestContext(t *testing.T) {
 	}
 	remaining := make(chan cliproxyexecutor.StreamChunk)
 	close(remaining)
-	result := manager.wrapStreamResult(runtimeCtx, t.Context(), selected, nil, "xai", "model", "model", cliproxyexecutor.Options{}, nil, []cliproxyexecutor.StreamChunk{{Payload: []byte("ok")}}, remaining, OAuthModelAliasResult{}, releaseExecution)
+	result := manager.wrapStreamResult(&streamAttempt{
+		ctx:         runtimeCtx,
+		resultCtx:   t.Context(),
+		auth:        selected,
+		provider:    "xai",
+		routeModel:  "model",
+		resultModel: "model",
+	}, nil, []cliproxyexecutor.StreamChunk{{Payload: []byte("ok")}}, remaining, OAuthModelAliasResult{}, releaseExecution)
 	for range result.Chunks {
 	}
 	select {

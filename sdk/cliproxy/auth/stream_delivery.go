@@ -20,27 +20,26 @@ const (
 // A single goroutine owns the delivery state. Upstream termination and lease
 // release are separate events: cleanup must never append a second outcome.
 type streamDelivery struct {
-	attempt     *streamAttempt
-	feedback    streamFeedback
-	output      chan core.StreamChunk
-	runtimeDone <-chan struct{}
-	rewriter    *StreamRewriter
-	observer    *StreamRewriter
-	end         streamEnd
-	failure     core.StreamChunk
+	attempt        *streamAttempt
+	feedback       streamFeedback
+	output         chan core.StreamChunk
+	runtimeDone    <-chan struct{}
+	hasImageBudget bool
+	rewriter       *StreamRewriter
+	observer       *StreamRewriter
+	end            streamEnd
+	failure        core.StreamChunk
 }
 
 func (m *Manager) wrapStreamResult(
-	ctx, resultCtx context.Context, auth *Auth, affinityProviders []string,
-	provider, routeModel, resultModel string, opts core.Options, headers http.Header,
-	buffered []core.StreamChunk, remaining <-chan core.StreamChunk,
+	a *streamAttempt, headers http.Header, buffered []core.StreamChunk, remaining <-chan core.StreamChunk,
 	alias OAuthModelAliasResult, onDone func() bool,
 ) *core.StreamResult {
-	if resultCtx == nil {
-		resultCtx = context.Background()
+	if a.resultCtx == nil {
+		a.resultCtx = context.Background()
 	}
-	a := &streamAttempt{ctx: ctx, resultCtx: resultCtx, auth: auth, affinityProviders: affinityProviders, provider: provider, routeModel: routeModel, resultModel: resultModel, opts: opts}
-	finishReservation := opts.AuthRequestSlot.TransferReservation()
+	resultCtx := a.resultCtx
+	finishReservation := a.opts.AuthRequestSlot.TransferReservation()
 	releaseLogical := retainLogicalStream(resultCtx)
 	out := make(chan core.StreamChunk, core.StreamBufferSize)
 	releaseProducer := claimResultPersistenceProducer(resultCtx)
@@ -56,8 +55,12 @@ func (m *Manager) wrapStreamResult(
 		defer releaseProducer()
 		defer close(out)
 		d := streamDelivery{attempt: a, feedback: m, output: out}
-		if ctx != nil {
-			d.runtimeDone = ctx.Done()
+		if a.ctx != nil {
+			d.runtimeDone = a.ctx.Done()
+			d.hasImageBudget = core.ImageRequestBudgetFromContext(a.ctx) != nil
+		}
+		if a.bodies != nil {
+			defer a.bodies.close()
 		}
 		d.rewriter = m.streamRewriter(a, alias)
 		if guard := a.opts.ResponseGuard; guard != nil {
@@ -66,7 +69,11 @@ func (m *Manager) wrapStreamResult(
 			}
 		}
 		d.forward(buffered, remaining)
+		if a.bodies != nil {
+			a.opts.OriginalRequest = a.bodies.feedbackBody()
+		}
 		terminal := d.finish(onDone)
+		a.opts.OriginalRequest = nil
 		if terminal.Err == nil {
 			return
 		}
@@ -133,7 +140,11 @@ func (d *streamDelivery) receive(in <-chan core.StreamChunk) (chunk core.StreamC
 }
 
 func (d *streamDelivery) emit(chunk core.StreamChunk) bool {
-	chunk.Err = core.ImageRequestContextError(d.attempt.ctx, chunk.Err)
+	// The budget binding is immutable for this attempt. A text stream
+	// only needs the cancellation cause once the runtime context is done.
+	if d.hasImageBudget || (d.attempt.ctx != nil && d.attempt.ctx.Err() != nil) {
+		chunk.Err = core.ImageRequestContextError(d.attempt.ctx, chunk.Err)
+	}
 	if chunk.Err != nil {
 		d.end, d.failure = streamFailed, chunk
 		return false

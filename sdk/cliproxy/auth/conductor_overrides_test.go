@@ -1252,7 +1252,14 @@ func TestWrapStreamResultPreservesPostBootstrapRetryAfter(t *testing.T) {
 		retryAfter: retryAfter,
 	}}
 	close(remaining)
-	result := manager.wrapStreamResult(context.Background(), context.Background(), auth, nil, "xai", "grok-4.5", "grok-4.5", cliproxyexecutor.Options{}, nil, nil, remaining, OAuthModelAliasResult{}, nil)
+	result := manager.wrapStreamResult(&streamAttempt{
+		ctx:         context.Background(),
+		resultCtx:   context.Background(),
+		auth:        auth,
+		provider:    "xai",
+		routeModel:  "grok-4.5",
+		resultModel: "grok-4.5",
+	}, nil, nil, remaining, OAuthModelAliasResult{}, nil)
 	for range result.Chunks {
 	}
 
