@@ -16,22 +16,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/logging"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/misc"
 	sdkauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/auth"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
-	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
-	log "github.com/sirupsen/logrus"
-	"github.com/tidwall/gjson"
 )
 
 const (
@@ -41,12 +36,6 @@ const (
 	antigravityModelsPath          = "/v1internal:fetchAvailableModels"
 )
 
-func init() {
-	logging.SetupBaseLogger()
-	log.SetLevel(log.InfoLevel)
-}
-
-// modelOutput wraps the fetched model list with fetch metadata.
 type modelOutput struct {
 	Models []modelEntry `json:"models"`
 }
@@ -65,212 +54,96 @@ type modelEntry struct {
 }
 
 func main() {
-	var authsDir string
-	var outputPath string
-	var pretty bool
-
-	flag.StringVar(&authsDir, "auths-dir", "auths", "Directory containing auth JSON files")
-	flag.StringVar(&outputPath, "output", "antigravity_models.json", "Output JSON file path")
-	flag.BoolVar(&pretty, "pretty", true, "Pretty-print the output JSON")
+	authsDir := flag.String("auths-dir", "auths", "Directory containing auth JSON files")
+	outputPath := flag.String("output", "antigravity_models.json", "Output JSON file path")
+	pretty := flag.Bool("pretty", true, "Pretty-print the output JSON")
 	flag.Parse()
+	if err := run(*authsDir, *outputPath, *pretty); err != nil {
+		fmt.Fprintln(os.Stderr, "Model export failed:", err)
+		os.Exit(1)
+	}
+}
 
-	// Resolve relative paths against the working directory.
-	wd, err := os.Getwd()
+func run(authsDir, outputPath string, pretty bool) error {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	store := sdkauth.NewFileTokenStore()
+	store.SetBaseDir(authsDir)
+	auths, err := store.List(ctx)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: cannot get working directory: %v\n", err)
-		os.Exit(1)
+		return errors.New("cannot read credential directory")
 	}
-	if !filepath.IsAbs(authsDir) {
-		authsDir = filepath.Join(wd, authsDir)
-	}
-	if !filepath.IsAbs(outputPath) {
-		outputPath = filepath.Join(wd, outputPath)
-	}
-
-	fmt.Printf("Scanning auth files in: %s\n", authsDir)
-
-	// Load all auth records from the directory.
-	fileStore := sdkauth.NewFileTokenStore()
-	fileStore.SetBaseDir(authsDir)
-
-	ctx := context.Background()
-	auths, err := fileStore.List(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: failed to list auth files: %v\n", err)
-		os.Exit(1)
-	}
-	if len(auths) == 0 {
-		fmt.Fprintf(os.Stderr, "error: no auth files found in %s\n", authsDir)
-		os.Exit(1)
-	}
-
-	// Find the first enabled antigravity auth.
-	var chosen *coreauth.Auth
 	for _, a := range auths {
-		if a == nil || a.Disabled {
+		if a == nil || a.Disabled || !strings.EqualFold(strings.TrimSpace(a.Provider), "antigravity") {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(a.Provider), "antigravity") {
-			chosen = a
-			break
+		fetchCtx, stop := context.WithTimeout(ctx, 30*time.Second)
+		defer stop()
+		sources := []string{antigravityBaseURLProd, antigravityBaseURLDaily, antigravitySandboxBaseURLDaily}
+		n, err := exportModels(fetchCtx, a, sources, outputPath, pretty)
+		if err != nil {
+			return err
 		}
+		fmt.Printf("Exported %d models.\n", n)
+		return nil
 	}
-	if chosen == nil {
-		fmt.Fprintf(os.Stderr, "error: no enabled antigravity auth found in %s\n", authsDir)
-		os.Exit(1)
+	return errors.New("no enabled Antigravity credential")
+}
+
+func exportModels(ctx context.Context, a *coreauth.Auth, sources []string, path string, pretty bool) (int, error) {
+	models, err := fetchModels(ctx, a, sources)
+	if err != nil {
+		return 0, err
 	}
-
-	fmt.Printf("Using auth: id=%s label=%s\n", chosen.ID, chosen.Label)
-
-	// Fetch models from the upstream Antigravity API.
-	fmt.Println("Fetching Antigravity model list from upstream...")
-
-	fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-
-	models := fetchModels(fetchCtx, chosen)
-	if len(models) == 0 {
-		fmt.Fprintln(os.Stderr, "warning: no models returned (API may be unavailable or token expired)")
-	} else {
-		fmt.Printf("Fetched %d models.\n", len(models))
-	}
-
-	// Build the output payload.
-	out := modelOutput{
-		Models: models,
-	}
-
-	// Marshal to JSON.
 	var raw []byte
+	out := modelOutput{Models: models}
 	if pretty {
 		raw, err = json.MarshalIndent(out, "", "  ")
 	} else {
 		raw, err = json.Marshal(out)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "error: failed to marshal JSON: %v\n", err)
-		os.Exit(1)
+		return 0, err
 	}
-
-	if err = os.WriteFile(outputPath, raw, 0o644); err != nil {
-		fmt.Fprintf(os.Stderr, "error: failed to write output file %s: %v\n", outputPath, err)
-		os.Exit(1)
+	if err := installCatalog(ctx, path, raw); err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, errors.New("cannot replace output file")
 	}
-
-	fmt.Printf("Model list saved to: %s\n", outputPath)
+	return len(models), nil
 }
 
-func fetchModels(ctx context.Context, auth *coreauth.Auth) []modelEntry {
-	accessToken := metaStringValue(auth.Metadata, "access_token")
-	if accessToken == "" {
-		fmt.Fprintln(os.Stderr, "error: no access token found in auth")
-		return nil
+// Stage the entire file alongside its destination. Failed requests, writes
+// and cancellation before the rename leave the previous export in place.
+func installCatalog(ctx context.Context, path string, data []byte) error {
+	info, err := os.Lstat(path)
+	if err == nil && !info.Mode().IsRegular() {
+		return errors.New("output must be a regular file")
 	}
-
-	baseURLs := []string{antigravityBaseURLProd, antigravityBaseURLDaily, antigravitySandboxBaseURLDaily}
-
-	for _, baseURL := range baseURLs {
-		modelsURL := baseURL + antigravityModelsPath
-
-		var payload []byte
-		if auth != nil && auth.Metadata != nil {
-			if pid, ok := auth.Metadata["project_id"].(string); ok && strings.TrimSpace(pid) != "" {
-				payload = []byte(fmt.Sprintf(`{"project": "%s"}`, strings.TrimSpace(pid)))
-			}
-		}
-		if len(payload) == 0 {
-			payload = []byte(`{}`)
-		}
-
-		httpReq, errReq := http.NewRequestWithContext(ctx, http.MethodPost, modelsURL, strings.NewReader(string(payload)))
-		if errReq != nil {
-			continue
-		}
-		httpReq.Close = true
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("Authorization", "Bearer "+accessToken)
-		httpReq.Header.Set("User-Agent", misc.AntigravityUserAgent())
-
-		httpClient := &http.Client{Timeout: 30 * time.Second}
-		if transport, _, errProxy := proxyutil.BuildHTTPTransport(auth.ProxyURL); errProxy == nil && transport != nil {
-			httpClient.Transport = transport
-		}
-		httpResp, errDo := httpClient.Do(httpReq)
-		if errDo != nil {
-			continue
-		}
-
-		bodyBytes, errRead := io.ReadAll(httpResp.Body)
-		httpResp.Body.Close()
-		if errRead != nil {
-			continue
-		}
-
-		if httpResp.StatusCode < http.StatusOK || httpResp.StatusCode >= http.StatusMultipleChoices {
-			continue
-		}
-
-		result := gjson.GetBytes(bodyBytes, "models")
-		if !result.Exists() {
-			continue
-		}
-
-		var models []modelEntry
-
-		for originalName, modelData := range result.Map() {
-			modelID := strings.TrimSpace(originalName)
-			if modelID == "" {
-				continue
-			}
-			// Skip internal/experimental models
-			switch modelID {
-			case "chat_20706", "chat_23310", "tab_flash_lite_preview", "tab_jump_flash_lite_preview", "gemini-2.5-flash-thinking", "gemini-2.5-pro":
-				continue
-			}
-
-			displayName := modelData.Get("displayName").String()
-			if displayName == "" {
-				displayName = modelID
-			}
-
-			entry := modelEntry{
-				ID:          modelID,
-				Object:      "model",
-				OwnedBy:     "antigravity",
-				Type:        "antigravity",
-				DisplayName: displayName,
-				Name:        modelID,
-				Description: displayName,
-			}
-
-			if maxTok := modelData.Get("maxTokens").Int(); maxTok > 0 {
-				entry.ContextLength = int(maxTok)
-			}
-			if maxOut := modelData.Get("maxOutputTokens").Int(); maxOut > 0 {
-				entry.MaxCompletionTokens = int(maxOut)
-			}
-
-			models = append(models, entry)
-		}
-
-		return models
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-
-	return nil
-}
-
-func metaStringValue(m map[string]interface{}, key string) string {
-	if m == nil {
-		return ""
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".model-export-*")
+	if err != nil {
+		return err
 	}
-	v, ok := m[key]
-	if !ok {
-		return ""
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(data); err == nil && info != nil {
+		err = tmp.Chmod(info.Mode().Perm())
 	}
-	switch val := v.(type) {
-	case string:
-		return val
-	default:
-		return ""
+	if err == nil {
+		err = tmp.Sync()
 	}
+	closeErr := tmp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
