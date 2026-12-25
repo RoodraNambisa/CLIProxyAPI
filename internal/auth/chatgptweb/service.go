@@ -72,8 +72,8 @@ func NewService(options Options) *Service {
 		checks: verificationClient{authURL: browser.authURL, now: options.Now},
 	}
 	passkeys := passkeyLogin{
-		protocol: passkeyProtocol{authURL: browser.authURL, sessionURL: browser.sessionURL},
-		accounts: accounts, headers: headers, random: options.Rand,
+		protocol: passkeyProtocol{authURL: browser.authURL, sessionURL: browser.sessionURL, random: options.Rand},
+		accounts: accounts, headers: headers,
 	}
 	return &Service{
 		login: loginCoordinator{
@@ -82,7 +82,8 @@ func NewService(options Options) *Service {
 			oauth:  oauthLogin{mailbox: newAPI798Mailbox(options), accounts: accounts, flow: flow},
 		},
 		refresh: credentialRefresh{
-			accounts: accounts, browser: browser, timeout: options.AcquisitionTimeout, clientID: options.ClientID,
+			accounts: accounts, random: options.Rand, resolve: options.ResolveBrowserRegion, timeout: options.AcquisitionTimeout,
+			token:   refreshTokenClient{baseURL: browser.authURL, clientID: options.ClientID},
 			session: sessionTokenClient{baseURL: browser.sessionURL, now: options.Now},
 		},
 	}
@@ -102,9 +103,11 @@ func (s *Service) LoginAcquisitionTimeout(input LoginInput) time.Duration {
 }
 
 func (s *Service) Refresh(ctx context.Context, credential Credential, proxyURL string) (*Credential, error) {
-	return s.refresh.refreshToken(ctx, credential, proxyURL)
+	return s.refresh.refreshToken(ctx, &credential, proxyURL)
 }
 
+// RefreshSession exchanges a persisted ChatGPT session cookie for a current
+// access token without changing the browser identity or proxy.
 func (s *Service) RefreshSession(ctx context.Context, credential Credential, proxyURL string) (*Credential, error) {
-	return s.refresh.refreshSession(ctx, credential, proxyURL)
+	return s.refresh.refreshSession(ctx, &credential, proxyURL)
 }
