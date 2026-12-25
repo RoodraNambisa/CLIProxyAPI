@@ -34,6 +34,9 @@ func (*ImageRequestTimeoutError) RetryOtherAuth() bool             { return fals
 func (*ImageRequestTimeoutError) ExecutionResultErrorCode() string { return "image_request_timeout" }
 
 func IsImageRequestTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
 	var timeout *ImageRequestTimeoutError
 	return errors.As(err, &timeout)
 }
