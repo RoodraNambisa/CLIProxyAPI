@@ -26,15 +26,6 @@ const computeSessionReservation int64 = 128 << 20
 // JSON decoding/encoding may retain several copies of the bounded wire payload.
 const computeRPCReservation int64 = 3 * sentinelComputeMaxBody
 
-type computeGeneration struct {
-	manager *SentinelRuntimeManager
-	policy  *sentinelcompat.Policy
-	rules   sentinelcompat.Config
-	sdk     bool
-	refs    int
-	retired bool
-}
-
 type computeCachedOperation struct {
 	hash     [32]byte
 	response sentinelComputeResponse
@@ -88,6 +79,7 @@ type SentinelComputeServer struct {
 	goSuccess, sdkSuccess, failures uint64
 	cancel                          context.CancelFunc
 	reaper                          sync.WaitGroup
+	sessionWG                       sync.WaitGroup
 	closeOnce                       sync.Once
 	handler                         http.Handler
 }
@@ -149,20 +141,17 @@ func (s *SentinelComputeServer) UpdateConfig(cfg sentinelconfig.Server) error {
 	s.mu.Lock()
 	if s.closed || s.draining {
 		s.mu.Unlock()
-		gen.manager.Close()
+		gen.close()
 		return errors.New("Sentinel solver is closed")
 	}
 	old := s.current
 	s.current = gen
 	s.cfg = cfg
-	if old != nil {
-		old.retired = true
-	}
-	closeOld := old != nil && old.refs == 0
+	closeOld := old.retireLocked()
 	s.signalLocked()
 	s.mu.Unlock()
 	if closeOld {
-		old.manager.Close()
+		old.close()
 	}
 	return nil
 }
@@ -370,7 +359,7 @@ func (s *SentinelComputeServer) rpc(w http.ResponseWriter, r *http.Request, oper
 			return
 		}
 		sessionCtx, sessionCancel := context.WithCancel(context.Background())
-		state, errState := newComputeState(sessionCtx, *in.Input, s.current.policy, s.current.manager, SentinelComputeHooks{}, s.current.sdk, false)
+		state, errState := s.current.newState(sessionCtx, *in.Input, s.current.policy, SentinelComputeHooks{}, false)
 		if errState != nil {
 			sessionCancel()
 			s.mu.Unlock()
@@ -380,6 +369,7 @@ func (s *SentinelComputeServer) rpc(w http.ResponseWriter, r *http.Request, oper
 		session = &computeServerSession{id: in.SessionID, owner: owner, lock: make(chan struct{}, 1), cancel: sessionCancel, state: state, generation: s.current, lastUsed: time.Now(), lease: time.Duration(l.SessionIdleSeconds) * time.Second, cache: map[string]computeCachedOperation{}}
 		s.sessions[in.SessionID] = session
 		s.current.refs++
+		s.sessionWG.Add(1)
 		retained = computeSessionReservation
 	}
 	if session == nil || session.closing {
@@ -389,29 +379,42 @@ func (s *SentinelComputeServer) rpc(w http.ResponseWriter, r *http.Request, oper
 	}
 	session.lastUsed = time.Now()
 	s.mu.Unlock()
+	status, out := s.perform(ctx, cancel, session, in, operation, create)
+	// A slow HTTP writer does not own a compute session or its worker.
+	s.write(w, status, out)
+}
+
+func (s *SentinelComputeServer) perform(ctx context.Context, cancel context.CancelFunc, session *computeServerSession, in sentinelComputeRequest, operation string, create bool) (int, sentinelComputeResponse) {
 	select {
 	case session.lock <- struct{}{}:
 	case <-ctx.Done():
-		s.write(w, 503, sentinelComputeResponse{Error: classifyComputeError(ctx.Err())})
-		return
+		return 503, sentinelComputeResponse{Error: classifyComputeError(ctx.Err())}
 	}
 	defer func() { <-session.lock }()
+	// Shutdown or idle expiry can win the lock after admission. Do not
+	// start an operation on a session whose state has already been retired.
+	s.mu.Lock()
+	closing := session.closing
+	s.mu.Unlock()
+	if closing {
+		return 404, sentinelComputeResponse{Error: computeError("session_unavailable", true, nil)}
+	}
 	hash := operationHash(in, operation)
 	if cached, ok := session.cache[in.OperationID]; ok {
 		if cached.hash != hash {
-			s.write(w, 409, sentinelComputeResponse{Error: computeError("operation_conflict", false, nil)})
-			return
+			return 409, sentinelComputeResponse{Error: computeError("operation_conflict", false, nil)}
 		}
-		s.write(w, cached.status, cached.response)
-		return
+		return cached.status, cached.response
 	}
 	if len(session.cache) >= 3 || create && session.phase != 0 || operation == "solve" && session.phase != 1 || operation == "snapshot" && session.phase != 2 {
-		s.write(w, 409, sentinelComputeResponse{Error: computeError("operation_conflict", false, nil)})
-		return
+		return 409, sentinelComputeResponse{Error: computeError("operation_conflict", false, nil)}
 	}
+	stopSession := context.AfterFunc(session.state.ctx, cancel)
+	defer stopSession()
 	stopCancellation := context.AfterFunc(ctx, session.cancel)
 	defer stopCancellation()
 	var result SentinelComputeResult
+	var err error
 	switch operation {
 	case "create":
 		result, err = session.state.requirements(ctx)
@@ -458,7 +461,7 @@ func (s *SentinelComputeServer) rpc(w http.ResponseWriter, r *http.Request, oper
 		s.goSuccess++
 	}
 	s.mu.Unlock()
-	s.write(w, status, out)
+	return status, out
 }
 
 func (s *SentinelComputeServer) create(w http.ResponseWriter, r *http.Request) {
@@ -499,19 +502,19 @@ func (s *SentinelComputeServer) remove(session *computeServerSession) {
 	session.cancel()
 	s.mu.Unlock()
 	go func() {
+		defer s.sessionWG.Done()
 		session.lock <- struct{}{}
 		session.state.close()
 		session.cache = nil
 		s.mu.Lock()
 		delete(s.sessions, session.id)
 		s.reserved -= computeSessionReservation
-		session.generation.refs--
-		closeGen := session.generation.retired && session.generation.refs == 0
+		closeGen := session.generation.releaseLocked()
 		s.signalLocked()
 		s.mu.Unlock()
 		<-session.lock
 		if closeGen {
-			session.generation.manager.Close()
+			session.generation.close()
 		}
 	}()
 }
@@ -581,8 +584,7 @@ func (s *SentinelComputeServer) shutdown() {
 	for _, v := range s.sessions {
 		all = append(all, v)
 	}
-	s.current.retired = true
-	closeCurrent := s.current.refs == 0
+	closeCurrent := s.current.retireLocked()
 	gen := s.current
 	s.signalLocked()
 	s.mu.Unlock()
@@ -594,8 +596,9 @@ func (s *SentinelComputeServer) shutdown() {
 		s.remove(session)
 	}
 	if closeCurrent {
-		gen.manager.Close()
+		gen.close()
 	}
+	s.sessionWG.Wait()
 }
 
 func decodeComputeResponse(body []byte, out *sentinelComputeResponse) error {

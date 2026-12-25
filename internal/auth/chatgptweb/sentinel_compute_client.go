@@ -82,10 +82,13 @@ type SentinelComputePool struct {
 }
 
 func NewSentinelComputePool() *SentinelComputePool {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	transport.MaxIdleConns = 64
-	transport.MaxIdleConnsPerHost = 16
+	// The host can replace http.DefaultTransport with any RoundTripper.
+	// Private RPCs must not use its proxy, TLS hooks or connection pool.
+	transport := &http.Transport{
+		MaxIdleConns: 64, MaxIdleConnsPerHost: 16,
+		IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
+		ExpectContinueTimeout: time.Second, ForceAttemptHTTP2: true,
+	}
 	dialer := &net.Dialer{KeepAlive: 30 * time.Second}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
@@ -98,7 +101,7 @@ func NewSentinelComputePool() *SentinelComputePool {
 		}
 		return dialer.DialContext(ctx, network, address)
 	}
-	return &SentinelComputePool{client: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &SentinelComputePool{client: &http.Client{Transport: transport, CheckRedirect: rejectComputeRedirect}}
 }
 
 func (p *SentinelComputePool) UpdateConfig(mode string, cfg sentinelconfig.Remote, local SentinelRuntimeConfig) error {
@@ -138,13 +141,10 @@ func (p *SentinelComputePool) UpdateConfig(mode string, cfg sentinelconfig.Remot
 		nodes = append(nodes, reused)
 	}
 	p.nodes = nodes
-	if old != nil && old != gen {
-		old.retired = true
-	}
-	closeOld := old != nil && old != gen && old.refs == 0
+	closeOld := old != gen && old.retireLocked()
 	p.mu.Unlock()
 	if closeOld {
-		old.manager.Close()
+		old.close()
 	}
 	return nil
 }
@@ -180,38 +180,36 @@ func (p *SentinelComputePool) Close() {
 	}
 	p.closed = true
 	old := p.local
-	if old != nil {
-		old.retired = true
-	}
-	closeOld := old != nil && old.refs == 0
+	closeOld := old.retireLocked()
 	p.mu.Unlock()
 	if closeOld {
-		old.manager.Close()
+		old.close()
 	}
 	p.client.CloseIdleConnections()
 }
 
 // SentinelComputeSession owns one remote session and optional reconstructed local state.
 type SentinelComputeSession struct {
-	mu         sync.Mutex
-	pool       *SentinelComputePool
-	node       *computeNode
-	instance   string
-	id         string
-	input      SentinelComputeInput
-	policy     *sentinelcompat.Policy
-	generation *computeGeneration
-	remaining  time.Duration
-	result     SentinelComputeResult
-	challenge  SentinelComputeChallenge
-	hooks      SentinelComputeHooks
-	local      *computeState
-	ctx        context.Context
-	cancel     context.CancelFunc
-	stopParent func() bool
-	closed     bool
-	solved     bool
-	operations map[string]string
+	mu             sync.Mutex
+	pool           *SentinelComputePool
+	node           *computeNode
+	instance       string
+	id             string
+	input          SentinelComputeInput
+	policy         *sentinelcompat.Policy
+	generation     *computeGeneration
+	remaining      time.Duration
+	result         SentinelComputeResult
+	challenge      SentinelComputeChallenge
+	hooks          SentinelComputeHooks
+	local          *computeState
+	ctx            context.Context
+	cancel         context.CancelFunc
+	stopParent     func() bool
+	closed         bool
+	remoteReleased bool
+	solved         bool
+	operations     map[string]string
 }
 
 func (p *SentinelComputePool) Begin(ctx context.Context, scope string, input SentinelComputeInput, hooks SentinelComputeHooks) (*SentinelComputeSession, error) {
@@ -480,7 +478,7 @@ func (s *SentinelComputeSession) fallback(ctx context.Context, cause error) erro
 	if s.local != nil {
 		return nil
 	}
-	state, err := newComputeState(s.ctx, s.input, s.policy, s.generation.manager, s.hooks, true, true)
+	state, err := s.generation.newState(s.ctx, s.input, s.policy, s.hooks, true)
 	if err != nil {
 		return err
 	}
@@ -569,28 +567,45 @@ func (s *SentinelComputeSession) Snapshot(ctx context.Context) (string, error) {
 	return result.SnapshotToken, err
 }
 
-func (s *SentinelComputeSession) maintenance(ctx context.Context, method, path string) {
-	baseURL, err := sentinelconfig.NodeBaseURL(s.node.config.URL)
+func (p *SentinelComputePool) maintain(ctx context.Context, node *computeNode, id, method, path string) {
+	// A pinned session can still issue DELETE after the owner closed the
+	// pool. Close any idle connection returned by that last RPC as well.
+	defer p.closeIdleIfRetired()
+	baseURL, err := sentinelconfig.NodeBaseURL(node.config.URL)
 	if err != nil {
 		return
 	}
-	request, err := http.NewRequestWithContext(ctx, method, baseURL+"/sessions/"+s.id+path, nil)
+	request, err := http.NewRequestWithContext(ctx, method, baseURL+"/sessions/"+id+path, nil)
 	if err != nil {
 		return
 	}
-	request.Header.Set("Authorization", "Bearer "+s.node.config.APIKey)
-	response, err := s.pool.client.Do(request)
+	request.Header.Set("Authorization", "Bearer "+node.config.APIKey)
+	response, err := p.client.Do(request)
 	if err == nil {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 		_ = response.Body.Close()
 	}
 }
+
+func (p *SentinelComputePool) closeIdleIfRetired() {
+	p.mu.Lock()
+	closed := p.closed
+	p.mu.Unlock()
+	if closed {
+		p.client.CloseIdleConnections()
+	}
+}
+
 func (s *SentinelComputeSession) cleanupRemote() {
-	if s.node == nil {
+	// Called under s.mu, or by Begin before publishing the session.
+	if s.node == nil || s.remoteReleased {
 		return
 	}
+	s.remoteReleased = true
+	// Keep only the RPC target alive, not the session's input and callbacks.
+	pool, node, id := s.pool, s.node, s.id
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	go func() { defer cancel(); s.maintenance(ctx, http.MethodDelete, "") }()
+	go func() { defer cancel(); pool.maintain(ctx, node, id, http.MethodDelete, "") }()
 }
 func (s *SentinelComputeSession) keepalive() {
 	ticker := time.NewTicker(30 * time.Second)
@@ -607,7 +622,7 @@ func (s *SentinelComputeSession) keepalive() {
 				return
 			}
 			ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
-			s.maintenance(ctx, http.MethodPost, "/keepalive")
+			s.pool.maintain(ctx, s.node, s.id, http.MethodPost, "/keepalive")
 			cancel()
 		}
 	}
@@ -632,11 +647,14 @@ func (s *SentinelComputeSession) Close() {
 	s.cleanupRemote()
 	s.mu.Unlock()
 	s.pool.mu.Lock()
-	s.generation.refs--
-	closeGen := s.generation.retired && s.generation.refs == 0
+	closeGen := s.generation.releaseLocked()
+	closed := s.pool.closed
 	s.pool.mu.Unlock()
+	if closed {
+		s.pool.client.CloseIdleConnections()
+	}
 	if closeGen {
-		s.generation.manager.Close()
+		s.generation.close()
 	}
 }
 

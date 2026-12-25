@@ -5,9 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcompat"
@@ -30,7 +27,7 @@ type computeState struct {
 	sdkOnly     bool
 }
 
-func newComputeState(ctx context.Context, input SentinelComputeInput, policy *sentinelcompat.Policy, manager *SentinelRuntimeManager, hooks SentinelComputeHooks, sdkAllowed, sdkOnly bool) (*computeState, error) {
+func (g *computeGeneration) newState(ctx context.Context, input SentinelComputeInput, policy *sentinelcompat.Policy, hooks SentinelComputeHooks, sdkOnly bool) (*computeState, error) {
 	var errNormalize error
 	input, errNormalize = input.normalized()
 	if errNormalize != nil {
@@ -43,10 +40,10 @@ func newComputeState(ctx context.Context, input SentinelComputeInput, policy *se
 		start := time.Now()
 		hooks.Now = func() time.Time { return input.Clock.Add(time.Since(start)) }
 	}
-	if hooks.Fetcher == nil {
-		hooks.Fetcher = computeSDKFetcher
+	if hooks.Fetcher == nil && g.sdk {
+		hooks.Fetcher = g.source.fetch
 	}
-	s := &computeState{input: input, ctx: ctx, env: input.Environment.native(policy), manager: manager, hooks: hooks, sdkAllowed: sdkAllowed, sdkOnly: sdkOnly, result: SentinelComputeResult{Engine: "go"}}
+	s := &computeState{input: input, ctx: ctx, env: input.Environment.native(policy), manager: g.manager, hooks: hooks, sdkAllowed: g.sdk, sdkOnly: sdkOnly, result: SentinelComputeResult{Engine: "go"}}
 	if input.Format == "auth" {
 		gen, err := NewSentinelGeneratorWithEnvironment(input.Environment.DeviceID, input.Environment.Persona, input.Environment.BrowserEnvironment, hooks.Reader, hooks.Now)
 		if err != nil {
@@ -262,33 +259,4 @@ func (s *computeState) close() {
 		s.sdkObserver.Close()
 		s.sdkObserver = nil
 	}
-}
-
-var computeSDKHTTP = &http.Client{Transport: (&http.Transport{Proxy: nil, MaxIdleConns: 16, MaxIdleConnsPerHost: 8}).Clone(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-
-func computeSDKFetcher(ctx context.Context, target string, maxBytes int64) ([]byte, string, string, error) {
-	u, err := url.Parse(target)
-	if err != nil || validateSentinelSDKURL(u) != nil {
-		return nil, "", "", computeError("invalid_input", false, nil)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return nil, "", "", err
-	}
-	response, err := computeSDKHTTP.Do(req)
-	if err != nil {
-		return nil, "", "", computeError("sdk_unavailable", true, err)
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != http.StatusOK {
-		return nil, "", "", computeError("sdk_unavailable", true, nil)
-	}
-	if maxBytes < 1 || maxBytes > sentinelSDKMaxSourceBytes {
-		maxBytes = sentinelSDKMaxSourceBytes
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxBytes+1))
-	if err == nil && int64(len(body)) > maxBytes {
-		err = computeError("safety_limit", false, nil)
-	}
-	return body, response.Header.Get("Content-Type"), target, err
 }

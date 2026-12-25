@@ -99,6 +99,11 @@ edits to other settings can also cause HTTP 412. Keep the draft and compare
 changes before reloading. Refreshing runtime status alone must leave the
 draft's version unchanged. Legacy clients may omit the condition.
 
+Each compute node and local fallback owns its SDK download connections. The
+default client is created on first use. A retired configuration releases its
+connections after its last session ends. A caller-supplied fetcher stays
+under the caller's control. Closing a node leaves other instances running.
+
 During shutdown the shared HTTP listener stays open while existing sessions
 drain. When the service is enabled, allow 1 to 3600 seconds for
 `sentinel-solver.drain-timeout-seconds` (default 120). HTTP shutdown then
