@@ -88,7 +88,7 @@ func TestTLSTrustAnchorsAuthenticationFlowsOnWire(t *testing.T) {
 				}}
 				server.StartTLS()
 				defer server.Close()
-				service := NewService(Options{AuthBaseURL: server.URL, SessionBaseURL: server.URL, AcquisitionTimeout: time.Second})
+				service := newTestWebService(Options{AuthBaseURL: server.URL, SessionBaseURL: server.URL, AcquisitionTimeout: time.Second})
 				ctx := WithTLSOptions(t.Context(), TLSOptions{TrustAnchorsEnabled: enabled})
 				credential := Credential{Email: "tls-test@example.com", Password: "test-password", TOTPSecret: "JBSWY3DPEHPK3PXP", RefreshToken: "test-refresh", Persona: DefaultPersona(), Cookies: []Cookie{{Name: "__Secure-next-auth.session-token", Value: "test-session", Path: "/", Secure: true}}}
 				if flow != "session" {

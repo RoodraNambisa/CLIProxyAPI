@@ -213,14 +213,8 @@ func (e *ChatGPTWebExecutor) loginWithRuntimeSnapshot(ctx context.Context, input
 	if cfg != nil {
 		input.AllowAutoAPI798 = cfg.ChatGPTWeb.API798AutoLoginEnabled
 	}
-	if input.BeginSentinelObserver == nil && e.sentinelRuntime != nil {
-		input.BeginSentinelObserver = func(ctx context.Context, request sentinelcore.SDKRequest) (sentinelcore.ObserverHandle, error) {
-			observer, errBegin := e.sentinelRuntime.BeginObserver(ctx, request)
-			if observer == nil {
-				return nil, errBegin
-			}
-			return observer, errBegin
-		}
+	if input.NewLoginSession == nil && e.sentinelRuntime != nil {
+		input.NewLoginSession = sentinelcore.LoginProvider(e.sentinelRuntime.BeginObserver)
 	}
 	if !input.LoginProxyResolved {
 		input.LoginProxy = chatGPTWebLoginProxySnapshot(cfg)

@@ -10,29 +10,25 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcontract"
 )
 
-// LoginTransport is provided by the account client. Compute nodes never
-// receive a browser client, credential, proxy or cookie jar.
-type LoginTransport interface {
-	Request(context.Context, map[string]any) (int, []byte, error)
-	Commit(string) error
-	TransportKey() string
-	SDKFetcher() SDKFetcher
-}
+type LoginTransport = sentinelcontract.LoginTransport
+type LoginOptions = sentinelcontract.LoginOptions
+type LoginError = sentinelcontract.LoginError
+type LoginHeaders = sentinelcontract.LoginHeaders
 
-// LoginOptions describes the immutable browser profile selected for one
-// authorization attempt. The caller retains ownership of Reader and Now.
-type LoginOptions struct {
-	BaseURL  string
-	DeviceID string
-	Persona  browserprofile.Persona
-	Identity browserprofile.EnvironmentIdentity
-	Locale   *browserprofile.Locale
-	Timezone browserprofile.Timezone
-	Reader   io.Reader
-	Now      func() time.Time
+// LoginProvider binds the observer to the executor that owns it. A new
+// LoginSession is created for each attempt. No observer enters the account layer.
+func LoginProvider(start ObserverStarter) sentinelcontract.LoginFactory {
+	return func(t LoginTransport, options LoginOptions) (sentinelcontract.LoginSession, error) {
+		session, err := NewLoginSession(t, options)
+		if err != nil {
+			return nil, err
+		}
+		session.observer = start
+		return session, nil
+	}
 }
 
 func NewLoginSession(transport LoginTransport, opts LoginOptions) (*LoginSession, error) {
@@ -57,38 +53,18 @@ func NewLoginSession(transport LoginTransport, opts LoginOptions) (*LoginSession
 	}, nil
 }
 
-// LoginError describes a rejected challenge. The account client translates
-// it into its own lifecycle and retry vocabulary.
-type LoginError struct {
-	Code        string
-	StatusCode  int
-	Retryable   bool
-	Interaction bool
-	Message     string
-	Cause       error
-}
-
-func (e *LoginError) Error() string { return e.Message }
-func (e *LoginError) Unwrap() error { return e.Cause }
 func loginError(code string, interaction bool, status int, retryable bool, message string, cause error) *LoginError {
 	return &LoginError{Code: code, Interaction: interaction, StatusCode: status, Retryable: retryable, Message: message, Cause: cause}
 }
 
 type LoginSession struct {
 	transport LoginTransport
+	observer  ObserverStarter
 	baseURL   string
 
 	deviceID        string
 	generator       *Generator
 	turnstileSolver func(context.Context, string, string, ConversationTurnstileEnvironment, io.Reader, func() time.Time) (string, error)
-}
-
-// LoginHeaders contains the authentication headers derived from one
-// LoginSession challenge. SOToken is present only when the challenge requires a
-// Session Observer.
-type LoginHeaders struct {
-	Token   string
-	SOToken string
 }
 
 func (sentinel *LoginSession) Token(ctx context.Context, flow string) (string, error) {
@@ -101,8 +77,8 @@ func (sentinel *LoginSession) Token(ctx context.Context, flow string) (string, e
 
 // Headers generates both Sentinel headers for authentication endpoints that
 // require a Session Observer. The observer runtime remains executor-owned.
-func (sentinel *LoginSession) Headers(ctx context.Context, flow string, beginObserver ObserverStarter) (LoginHeaders, error) {
-	return sentinel.generateHeaders(ctx, flow, beginObserver, true)
+func (sentinel *LoginSession) Headers(ctx context.Context, flow string) (LoginHeaders, error) {
+	return sentinel.generateHeaders(ctx, flow, sentinel.observer, true)
 }
 
 func (sentinel *LoginSession) generateHeaders(

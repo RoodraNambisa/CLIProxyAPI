@@ -635,7 +635,7 @@ func (fixture *loginFixture) options(now time.Time) Options {
 func TestServiceLogin(t *testing.T) {
 	fixedNow := time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)
 	fixture := newLoginFixture(t, http.StatusOK, "")
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	credential, err := service.Login(t.Context(), LoginInput{
 		Email:      "person@example.com",
 		Password:   "correct-password",
@@ -668,7 +668,7 @@ func TestServiceLogin(t *testing.T) {
 func TestServiceLoginAcceptsCurrentCombinedLoginPage(t *testing.T) {
 	fixture := newLoginFixture(t, http.StatusOK, "")
 	fixture.authorizePath = "/log-in-or-create-account"
-	service := NewService(fixture.options(time.Now()))
+	service := newTestWebService(fixture.options(time.Now()))
 	credential, err := service.Login(t.Context(), LoginInput{
 		Email: "person@example.com", Password: "correct-password",
 	})
@@ -695,7 +695,7 @@ func TestServiceLoginConsumesAuthorizeJSONCallback(t *testing.T) {
 			fixedNow := time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)
 			fixture := newLoginFixture(t, http.StatusOK, "")
 			test.configure(fixture)
-			service := NewService(fixture.options(fixedNow))
+			service := newTestWebService(fixture.options(fixedNow))
 			credential, err := service.Login(t.Context(), LoginInput{
 				Email:    "person@example.com",
 				Password: "correct-password",
@@ -721,7 +721,7 @@ func TestServiceLoginConsumesAuthorizeJSONCallback(t *testing.T) {
 func TestServicePasswordTOTPSelectsPasswordFromInitialEmailVerificationEnvelope(t *testing.T) {
 	fixture := newLoginFixture(t, http.StatusOK, "")
 	fixture.authorizeResponseBody = `{"continue_url":"/email-verification","page":{"type":"passwordless_login"}}`
-	service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+	service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 	credential, errLogin := service.Login(t.Context(), LoginInput{Credential: &Credential{
 		Email:       "person@example.com",
 		Password:    "correct-password",
@@ -767,7 +767,7 @@ func TestServiceLoginReportsAuthorizationCompletionStage(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newLoginFixture(t, http.StatusOK, "")
 			test.configure(fixture)
-			service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+			service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 			credential, errLogin := service.Login(t.Context(), LoginInput{
 				Email:    "person@example.com",
 				Password: "correct-password",
@@ -791,7 +791,7 @@ func TestServiceLoginStartsFreshFlowAfterOneTimeCloudflareChallenge(t *testing.T
 	proxy := newLoginConnectProxy(t, nil)
 	template := strings.Replace(proxy.URL, "http://", "http://session-{1}:secret@", 1)
 
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Email:    "person@example.com",
 		Password: "correct-password",
@@ -826,7 +826,7 @@ func TestServiceLoginReportsCloudflareAfterRequestAndFlowRetries(t *testing.T) {
 	proxy := newLoginConnectProxy(t, nil)
 	template := strings.Replace(proxy.URL, "http://", "http://session-{1}:secret@", 1)
 
-	service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+	service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Email:    "person@example.com",
 		Password: "correct-password",
@@ -859,7 +859,7 @@ func TestServiceLoginReportsCloudflareWithoutLoginProxy(t *testing.T) {
 	fixture := newLoginFixture(t, http.StatusOK, "")
 	fixture.authorizeContinueCloudflare = true
 
-	service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+	service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Email:    "person@example.com",
 		Password: "correct-password",
@@ -886,7 +886,7 @@ func TestServiceLoginReportsCloudflareFromSentinelStage(t *testing.T) {
 	proxy := newLoginConnectProxy(t, nil)
 	template := strings.Replace(proxy.URL, "http://", "http://session-{1}:secret@", 1)
 
-	service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+	service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Email:    "person@example.com",
 		Password: "correct-password",
@@ -918,7 +918,7 @@ func TestServiceLoginReportsCloudflareFromSentinelStage(t *testing.T) {
 func TestServiceReloginRestoresCookieBrowserIdentity(t *testing.T) {
 	fixedNow := time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)
 	fixture := newLoginFixture(t, http.StatusOK, "")
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	authURL, err := url.Parse(fixture.server.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -972,7 +972,7 @@ func TestServiceLoginCapturesFollowedOAuthCallbacks(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newLoginFixture(t, http.StatusOK, "")
 			test.configure(fixture)
-			service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+			service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 			credential, err := service.Login(t.Context(), LoginInput{
 				Email:    "person@example.com",
 				Password: "correct-password",
@@ -1007,7 +1007,7 @@ func TestServiceLoginDoesNotReplayPasswordAcrossOrigins(t *testing.T) {
 			fixture := newLoginFixture(t, http.StatusOK, "")
 			fixture.passwordRedirectURL = target.URL + "/capture"
 			fixture.passwordRedirectStatus = status
-			service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+			service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 			_, err := service.Login(t.Context(), LoginInput{
 				Email:    "person@example.com",
 				Password: "correct-password",
@@ -1045,7 +1045,7 @@ func TestServiceLoginFollowsSafePasswordRedirects(t *testing.T) {
 			fixture.passwordRedirectURL = fixture.server.URL + "/password-redirect"
 			fixture.passwordRedirectStatus = test.status
 			fixture.passwordRedirectMethod = test.method
-			service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+			service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 			credential, err := service.Login(t.Context(), LoginInput{
 				Email:    "person@example.com",
 				Password: "correct-password",
@@ -1071,7 +1071,7 @@ func TestServiceLoginFollowsPasswordRedirectToMFAChallenge(t *testing.T) {
 	fixture.passwordRedirectURL = fixture.server.URL + "/mfa-challenge/totp-factor?factor_type=totp&mfa_request_id=mfa-request"
 	fixture.passwordRedirectStatus = http.StatusFound
 	fixture.wantTOTP = wantTOTP
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	credential, err := service.Login(t.Context(), LoginInput{
 		Email:      "person@example.com",
 		Password:   "correct-password",
@@ -1111,7 +1111,7 @@ func TestServiceLoginPreservesMFAPOSTAcrossSameOriginRedirects(t *testing.T) {
 			fixture.mfaRedirectURL = fixture.server.URL + "/mfa-verify-follow"
 			fixture.mfaRedirectStatus = status
 			fixture.wantTOTP = wantTOTP
-			service := NewService(fixture.options(fixedNow))
+			service := newTestWebService(fixture.options(fixedNow))
 			credential, err := service.Login(t.Context(), LoginInput{
 				Email:      "person@example.com",
 				Password:   "correct-password",
@@ -1154,7 +1154,7 @@ func TestServiceLoginPreservesAuthorizedMFAResponseAtChallengeURL(t *testing.T) 
 			fixture.mfaRedirectStatus = status
 			fixture.mfaContinuationOnly = true
 			fixture.wantTOTP = wantTOTP
-			service := NewService(fixture.options(fixedNow))
+			service := newTestWebService(fixture.options(fixedNow))
 			credential, err := service.Login(t.Context(), LoginInput{
 				Email:      "person@example.com",
 				Password:   "correct-password",
@@ -1183,7 +1183,7 @@ func TestServiceLoginPreservesAuthorizePOSTAcrossSameOriginRedirects(t *testing.
 			fixture.authorizeRedirectURL = fixture.server.URL + "/authorize-follow"
 			fixture.authorizeRedirectStatus = status
 			fixture.authorizeFollowMethod = http.MethodPost
-			service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+			service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 			credential, err := service.Login(t.Context(), LoginInput{
 				Email:    "person@example.com",
 				Password: "correct-password",
@@ -1205,7 +1205,7 @@ func TestServiceLoginPreservesAuthorizePOSTAcrossConsecutiveSameOriginRedirects(
 	fixture.authorizeFollowURL = fixture.server.URL + "/authorize-follow-final"
 	fixture.authorizeFollowMethod = http.MethodPost
 	fixture.authorizeFollowStatus = http.StatusPermanentRedirect
-	service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+	service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 	credential, err := service.Login(t.Context(), LoginInput{
 		Email:    "person@example.com",
 		Password: "correct-password",
@@ -1222,7 +1222,7 @@ func TestServiceLoginSkipsAuthorizeContinueOnPasswordPage(t *testing.T) {
 	fixedNow := time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)
 	fixture := newLoginFixture(t, http.StatusOK, "")
 	fixture.authorizePath = "/log-in/password"
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	credential, err := service.Login(t.Context(), LoginInput{
 		Email:    "person@example.com",
 		Password: "correct-password",
@@ -1246,7 +1246,7 @@ func TestServiceLoginAcceptsPasswordEnvelopeFromAuthorizeAPI(t *testing.T) {
 	fixedNow := time.Date(2026, time.July, 20, 12, 0, 0, 0, time.UTC)
 	fixture := newLoginFixture(t, http.StatusOK, "")
 	fixture.authorizeResponseBody = `{"continue_url":"/log-in/password","page":{"type":"login_password","payload":{}}}`
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	credential, err := service.Login(t.Context(), LoginInput{
 		Email:    "person@example.com",
 		Password: "correct-password",
@@ -1282,7 +1282,7 @@ func TestServicePasswordTOTPSelectsPasswordFromAuthorizeVerificationPage(t *test
 	}`)
 	fixture.authorizePath = "/email-verification"
 	fixture.wantTOTP = wantTOTP
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	credential, err := service.Login(t.Context(), LoginInput{
 		Credential: &Credential{
 			Email:       "person@example.com",
@@ -1326,7 +1326,7 @@ func TestServiceLoginWithTOTPChallenge(t *testing.T) {
 		}}
 	}`)
 	fixture.wantTOTP = wantTOTP
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Email:      "person@example.com",
 		Password:   "correct-password",
@@ -1361,7 +1361,7 @@ func TestServiceLoginWithDirectTOTPChallenge(t *testing.T) {
 		}}
 	}`
 	fixture.wantTOTP = wantTOTP
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Email:      "person@example.com",
 		Password:   "correct-password",
@@ -1411,7 +1411,7 @@ func TestServiceLoginNormalizesRedirectedMFAHTML(t *testing.T) {
 			fixture := newLoginFixture(t, http.StatusOK, "")
 			test.setup(fixture)
 			fixture.wantTOTP = wantTOTP
-			service := NewService(fixture.options(fixedNow))
+			service := newTestWebService(fixture.options(fixedNow))
 			credential, errLogin := service.Login(t.Context(), LoginInput{
 				Email:      "person@example.com",
 				Password:   "correct-password",
@@ -1446,7 +1446,7 @@ func TestServiceLoginAuthorizeContinueDoesNotFollowCrossOriginRedirect(t *testin
 			fixture := newLoginFixture(t, http.StatusOK, "")
 			fixture.authorizeRedirectURL = attacker.URL + "/capture"
 			fixture.authorizeRedirectStatus = status
-			service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+			service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 			credential, errLogin := service.Login(t.Context(), LoginInput{
 				Email:    "person@example.com",
 				Password: "correct-password",
@@ -1490,7 +1490,7 @@ func TestServiceLoginKeepsEmailVerificationAfterPasswordInteractive(t *testing.T
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newLoginFixture(t, http.StatusOK, "")
 			test.setup(fixture)
-			service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+			service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 			credential, errLogin := service.Login(t.Context(), LoginInput{
 				Email:    "person@example.com",
 				Password: "correct-password",
@@ -1519,7 +1519,7 @@ func TestServiceLoginKeepsEmailVerificationAfterPasswordInteractive(t *testing.T
 func TestServiceLoginDoesNotAssumeOpaqueMFAFactorIsTOTP(t *testing.T) {
 	fixture := newLoginFixture(t, http.StatusOK, "")
 	fixture.authorizePath = "/mfa-challenge/01JY9W8K6F5N4M3P2Q1R"
-	service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+	service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Email:      "person@example.com",
 		Password:   "correct-password",
@@ -1559,7 +1559,7 @@ func TestServiceLoginWithInitialAuthorizeTOTPEnvelope(t *testing.T) {
 		}}
 	}`
 	fixture.wantTOTP = wantTOTP
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Email:      "person@example.com",
 		Password:   "correct-password",
@@ -1666,7 +1666,7 @@ func TestServiceLoginWithInitialAuthorizeRedirectToTOTPHTML(t *testing.T) {
 	fixture := newLoginFixture(t, http.StatusOK, "")
 	fixture.authorizePath = "/mfa-challenge/totp-factor?mfa_request_id=mfa-request"
 	fixture.wantTOTP = wantTOTP
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Email:      "person@example.com",
 		Password:   "correct-password",
@@ -1696,7 +1696,7 @@ func TestServiceLoginInitialAuthorizeRedirectKeepsOtherMFAInteractive(t *testing
 		t.Run(path, func(t *testing.T) {
 			fixture := newLoginFixture(t, http.StatusOK, "")
 			fixture.authorizePath = path
-			service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+			service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 			credential, errLogin := service.Login(t.Context(), LoginInput{
 				Email:      "person@example.com",
 				Password:   "correct-password",
@@ -1735,7 +1735,7 @@ func TestServiceLoginClassifiesMFAFactorBeforeRequiringTOTPSecret(t *testing.T) 
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newLoginFixture(t, http.StatusOK, "")
 			fixture.authorizePath = "/mfa-challenge/factor?factor_type=" + url.QueryEscape(test.factorType)
-			service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+			service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 			credential, errLogin := service.Login(t.Context(), LoginInput{
 				Email:    "person@example.com",
 				Password: "correct-password",
@@ -1770,7 +1770,7 @@ func TestServiceLoginPermanentAccountErrorPrecedesInitialMFA(t *testing.T) {
 			"factors":[{"factor_type":"totp","id":"totp-factor"}]
 		}}
 	}`
-	service := NewService(fixture.options(time.Date(2026, time.July, 20, 12, 0, 0, 0, time.UTC)))
+	service := newTestWebService(fixture.options(time.Date(2026, time.July, 20, 12, 0, 0, 0, time.UTC)))
 	credential, err := service.Login(t.Context(), LoginInput{
 		Email:      "person@example.com",
 		Password:   "correct-password",
@@ -1824,7 +1824,7 @@ func TestServiceLoginTOTPFailureClassifications(t *testing.T) {
 			if test.secret != "" {
 				fixture.wantTOTP, _ = GenerateTOTP(test.secret, fixedNow)
 			}
-			service := NewService(fixture.options(fixedNow))
+			service := newTestWebService(fixture.options(fixedNow))
 			credential, errLogin := service.Login(t.Context(), LoginInput{
 				Email:      "person@example.com",
 				Password:   "correct-password",
@@ -1980,7 +1980,7 @@ func TestServiceLoginClassifications(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newLoginFixture(t, test.status, test.body)
-			service := NewService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
+			service := newTestWebService(fixture.options(time.Date(2026, time.July, 16, 12, 0, 0, 0, time.UTC)))
 			credential, err := service.Login(t.Context(), LoginInput{Email: "person@example.com", Password: "correct-password"})
 			if err == nil {
 				t.Fatal("Login() succeeded, want classified error")
@@ -2135,7 +2135,7 @@ func TestSameOAuthEndpointNormalizesDefaultPorts(t *testing.T) {
 }
 
 func TestServiceAcquisitionContextUsesShorterDeadline(t *testing.T) {
-	service := NewService(Options{AcquisitionTimeout: 50 * time.Millisecond})
+	service := newTestWebService(Options{AcquisitionTimeout: 50 * time.Millisecond})
 	parent, cancelParent := context.WithTimeout(context.Background(), time.Second)
 	defer cancelParent()
 	ctx, cancel := withAcquisitionTimeout(parent, service.LoginAcquisitionTimeout(LoginInput{}))
@@ -2319,7 +2319,7 @@ func TestServiceRefreshRotation(t *testing.T) {
 				_, _ = io.WriteString(response, responseBody)
 			}))
 			defer server.Close()
-			service := NewService(Options{AuthBaseURL: server.URL, Rand: zeroReader{}, Now: func() time.Time { return fixedNow }})
+			service := newTestWebService(Options{AuthBaseURL: server.URL, Rand: zeroReader{}, Now: func() time.Time { return fixedNow }})
 			credential, err := service.Refresh(t.Context(), Credential{
 				Type:         Provider,
 				AccessToken:  "old-access",
@@ -2352,7 +2352,7 @@ func TestServiceRefreshInvalidGrant(t *testing.T) {
 		_, _ = io.WriteString(response, `{"error":"invalid_grant","error_description":"session ended"}`)
 	}))
 	defer server.Close()
-	service := NewService(Options{AuthBaseURL: server.URL})
+	service := newTestWebService(Options{AuthBaseURL: server.URL})
 	credential, err := service.Refresh(t.Context(), Credential{RefreshToken: "refresh", Persona: DefaultPersona()}, "")
 	if err == nil {
 		t.Fatal("Refresh() succeeded, want invalid_grant")
@@ -2373,7 +2373,7 @@ func TestServiceRefreshRejectsAccountSwitch(t *testing.T) {
 		_, _ = fmt.Fprintf(response, `{"access_token":%q,"refresh_token":"rotated"}`, testIdentityJWT(expiresAt, "account-b", "user-b", "other@example.com"))
 	}))
 	defer server.Close()
-	service := NewService(Options{AuthBaseURL: server.URL, Rand: zeroReader{}})
+	service := newTestWebService(Options{AuthBaseURL: server.URL, Rand: zeroReader{}})
 	credential, errRefresh := service.Refresh(t.Context(), Credential{
 		Email: "person@example.com", AccountID: "account-a", UserID: "user-a",
 		AccessToken: "old-token", RefreshToken: "refresh", Persona: DefaultPersona(), LifecycleState: LifecycleActive,
@@ -2452,7 +2452,7 @@ func TestServiceRefreshSession(t *testing.T) {
 	}
 	cookies := seedClient.ExportCookies()
 	seedClient.CloseIdleConnections()
-	service := NewService(Options{SessionBaseURL: server.URL, Rand: zeroReader{}, Now: func() time.Time { return fixedNow }})
+	service := newTestWebService(Options{SessionBaseURL: server.URL, Rand: zeroReader{}, Now: func() time.Time { return fixedNow }})
 	credential, err := service.RefreshSession(t.Context(), Credential{
 		AccessToken:     "old",
 		RefreshStrategy: RefreshStrategyChatGPTSession,
@@ -2505,7 +2505,7 @@ func TestServiceRefreshSessionDoesNotSendDirectCookieBesideChunks(t *testing.T) 
 		cookie("next-auth.session-token.1", "chunk-b"),
 		cookie("next-auth.session-token", "chunk-achunk-b"),
 	}
-	service := NewService(Options{SessionBaseURL: server.URL, Rand: zeroReader{}})
+	service := newTestWebService(Options{SessionBaseURL: server.URL, Rand: zeroReader{}})
 	credential, errRefresh := service.RefreshSession(t.Context(), Credential{
 		AccessToken:     "old",
 		RefreshStrategy: RefreshStrategyChatGPTSession,
@@ -2541,7 +2541,7 @@ func TestServiceRefreshSessionCloudflareChallengeIsTransient(t *testing.T) {
 	if errCookies != nil {
 		t.Fatal(errCookies)
 	}
-	service := NewService(Options{SessionBaseURL: server.URL, Rand: zeroReader{}})
+	service := newTestWebService(Options{SessionBaseURL: server.URL, Rand: zeroReader{}})
 	credential, errRefresh := service.RefreshSession(t.Context(), Credential{
 		AccessToken: "old-token", RefreshStrategy: RefreshStrategyChatGPTSession,
 		Persona: DefaultPersona(), Cookies: cookies, LifecycleState: LifecycleActive,
@@ -2574,7 +2574,7 @@ func TestServiceRefreshSessionForbiddenWithoutChallengeIsExpired(t *testing.T) {
 	if errCookies != nil {
 		t.Fatal(errCookies)
 	}
-	service := NewService(Options{SessionBaseURL: server.URL, Rand: zeroReader{}})
+	service := newTestWebService(Options{SessionBaseURL: server.URL, Rand: zeroReader{}})
 	credential, errRefresh := service.RefreshSession(t.Context(), Credential{
 		AccessToken: "old-token", RefreshStrategy: RefreshStrategyChatGPTSession,
 		Persona: DefaultPersona(), Cookies: cookies, LifecycleState: LifecycleActive,
@@ -2607,7 +2607,7 @@ func TestServiceRefreshSessionRejectsAccountSwitch(t *testing.T) {
 	if errCookies != nil {
 		t.Fatal(errCookies)
 	}
-	service := NewService(Options{SessionBaseURL: server.URL, Rand: zeroReader{}})
+	service := newTestWebService(Options{SessionBaseURL: server.URL, Rand: zeroReader{}})
 	credential, errRefresh := service.RefreshSession(t.Context(), Credential{
 		Email: "person@example.com", AccountID: "account-a", UserID: "user-a",
 		AccessToken: "old-token", RefreshStrategy: RefreshStrategyChatGPTSession,
@@ -2642,7 +2642,7 @@ func TestServiceRefreshMigratesBrowserIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := NewService(Options{AuthBaseURL: server.URL, Rand: zeroReader{}})
+	service := newTestWebService(Options{AuthBaseURL: server.URL, Rand: zeroReader{}})
 	credential, err := service.Refresh(t.Context(), Credential{
 		RefreshToken: "refresh",
 		Persona:      DefaultPersona(),

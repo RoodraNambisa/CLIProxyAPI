@@ -7,7 +7,7 @@ import (
 )
 
 func TestLoginPlanningRespectsOverridesAndDoesNotMutate(t *testing.T) {
-	service := NewService(Options{AcquisitionTimeout: time.Second})
+	service := newTestWebService(Options{AcquisitionTimeout: time.Second})
 	credential := &Credential{Email: "person@example.com", API798URL: api798TestURL, Cookies: []Cookie{{Name: "test"}}}
 	before := credential.Clone()
 	input := LoginInput{Credential: credential, AllowAutoAPI798: true}

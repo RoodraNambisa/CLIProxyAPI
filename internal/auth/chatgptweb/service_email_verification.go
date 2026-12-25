@@ -170,7 +170,7 @@ func responseStatusCode(response *fhttp.Response) int {
 
 func (f *authorizationFlow) completeAPI798EmailOTPAttempt(
 	ctx context.Context, a *loginAuthorization, issuedAt time.Time, attemptsRemaining int) (string, *AuthError) {
-	client, sentinel, beginObserver := a.client, a.sentinel, a.beginObserver
+	client, sentinel := a.client, a.sentinel
 	mailbox, deviceID, pendingState, expectedState := a.mailbox, a.deviceID, a.pending, a.state
 	if mailbox == nil {
 		return "", api798AuthError("api798_url_missing", http.StatusBadRequest, false, true, "api798_poll", nil)
@@ -179,7 +179,7 @@ func (f *authorizationFlow) completeAPI798EmailOTPAttempt(
 	if authError != nil {
 		return "", authError
 	}
-	sentinelHeaders, errSentinel := sentinel.Headers(ctx, "email_otp_validate", beginObserver)
+	sentinelHeaders, errSentinel := sentinel.Headers(ctx, "email_otp_validate")
 	if errSentinel != nil {
 		return "", ensureAuthError(errSentinel, pendingState)
 	}

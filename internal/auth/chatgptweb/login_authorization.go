@@ -10,7 +10,6 @@ import (
 
 type authorizationFlow struct {
 	protocol oauthProtocol
-	headers  loginHeaderFactory
 	checks   verificationClient
 }
 
@@ -24,7 +23,6 @@ type loginAuthorization struct {
 	sentinel               loginHeaders
 	password, totpSecret   string
 	mailbox                *api798MailboxSession
-	beginObserver          SentinelObserverStarter
 }
 
 type authorizationPage struct {
@@ -43,13 +41,13 @@ const (
 )
 
 // Verification and redirects have access to the state but never the verifier.
-func (f *authorizationFlow) exchange(ctx context.Context, a *loginAuthorization, identity BrowserEnvironmentIdentity) (tokenPayload, *AuthError) {
+func (f *authorizationFlow) exchange(ctx context.Context, a *loginAuthorization, identity BrowserEnvironmentIdentity, sessions *loginSessionSource) (tokenPayload, *AuthError) {
 	pkce, state, nonce, err := f.protocol.oauthValues()
 	if err != nil {
 		return tokenPayload{}, newAuthError("random_generation_failed", a.pending, 0, false, true, "initialize OAuth request", err)
 	}
 	a.state = state
-	a.sentinel, err = f.headers(a.client, a.deviceID, identity)
+	a.sentinel, err = sessions.open(a.client, a.deviceID, identity)
 	if err != nil {
 		return tokenPayload{}, newAuthError("sentinel_initialization_failed", a.pending, 0, false, true, "initialize sentinel", err)
 	}

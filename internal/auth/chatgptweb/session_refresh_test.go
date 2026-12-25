@@ -64,7 +64,7 @@ func TestSessionRefreshRejectsIneffectiveResults(t *testing.T) {
 			cookies[0].Domain = ""
 			cookies[0].Host = strings.TrimPrefix(server.URL, "http://")
 			original := Credential{AccessToken: tc.token, Cookies: cookies, Expired: now.Add(-time.Hour).Format(time.RFC3339), LastRefreshAt: "2026-09-01T00:00:00Z", LifecycleState: LifecycleActive}
-			service := NewService(Options{SessionBaseURL: server.URL, Now: func() time.Time { return now }})
+			service := newTestWebService(Options{SessionBaseURL: server.URL, Now: func() time.Time { return now }})
 			updated, errRefresh := service.RefreshSession(t.Context(), original, "")
 			if calls.Load() != tc.wantCalls {
 				t.Fatalf("requests = %d, want %d", calls.Load(), tc.wantCalls)
@@ -116,7 +116,7 @@ func TestSessionRefreshCancellationDoesNotEscalateToRelogin(t *testing.T) {
 	if errCookies != nil {
 		t.Fatal(errCookies)
 	}
-	service := NewService(Options{SessionBaseURL: server.URL})
+	service := newTestWebService(Options{SessionBaseURL: server.URL})
 	updated, err := service.RefreshSession(ctx, Credential{AccessToken: "old", Cookies: cookies, LastRefreshAt: "original"}, "")
 	if err == nil || IsTerminal(err) || updated.LastRefreshAt != "original" || calls.Load() != 1 {
 		t.Fatalf("canceled refresh: error=%v state=%s calls=%d", err, updated.LifecycleState, calls.Load())

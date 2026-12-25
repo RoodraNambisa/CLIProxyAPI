@@ -13,7 +13,7 @@ type oauthLogin struct {
 
 // Only the outer exchange can update a credential. Redirects and
 // verification return a code or a failure, never a partially written account.
-func (o *oauthLogin) run(ctx context.Context, client *Client, credential *Credential, loginMethod LoginMethod, pendingState LifecycleState, relogin bool, beginObserver SentinelObserverStarter) (*Credential, error) {
+func (o *oauthLogin) run(ctx context.Context, client *Client, credential *Credential, loginMethod LoginMethod, pendingState LifecycleState, relogin bool, sessions *loginSessionSource) (*Credential, error) {
 	deviceID := strings.TrimSpace(credential.DeviceID)
 	var api798Session *api798MailboxSession
 	if loginMethod == LoginMethodAPI798 {
@@ -32,12 +32,10 @@ func (o *oauthLogin) run(ctx context.Context, client *Client, credential *Creden
 		client: client, pending: pendingState, method: loginMethod, mailbox: api798Session, deviceID: deviceID,
 		email: credential.Email,
 	}
-	if loginMethod == LoginMethodAPI798 {
-		attempt.beginObserver = beginObserver
-	} else {
+	if loginMethod != LoginMethodAPI798 {
 		attempt.password, attempt.totpSecret = credential.Password, credential.TOTPSecret
 	}
-	tokens, failure := o.flow.exchange(ctx, &attempt, ResolveCredentialBrowserEnvironment(credential, ""))
+	tokens, failure := o.flow.exchange(ctx, &attempt, ResolveCredentialBrowserEnvironment(credential, ""), sessions)
 	if failure != nil {
 		return o.accounts.loginFailure(credential, relogin, failure)
 	}

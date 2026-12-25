@@ -114,7 +114,7 @@ func NewChatGPTWebExecutorWithLoginCoordinator(cfg *config.Config, manager *clip
 	executor := &ChatGPTWebExecutor{
 		imageResources:     helps.NewImageResources(),
 		manager:            manager,
-		authService:        chatgptwebauth.NewService(chatgptwebauth.Options{ResolveBrowserRegion: browserRegion.ResolveContext}),
+		authService:        chatgptwebauth.NewService(chatgptwebauth.Options{ResolveBrowserRegion: browserRegion.ResolveContext}, sentinelcore.LoginProvider(nil)),
 		browserRegion:      browserRegion,
 		runtimeBaseURL:     "https://chatgpt.com",
 		runtimeRand:        rand.Reader,

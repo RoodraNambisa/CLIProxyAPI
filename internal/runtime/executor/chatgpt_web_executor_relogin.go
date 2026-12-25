@@ -124,6 +124,9 @@ func (e *ChatGPTWebExecutor) reloginCurrent(ctx context.Context, expected *clipr
 		latest, _ = e.manager.GetByID(expected.ID)
 		return cloneChatGPTWebAuth(latest), false, chatgptwebauth.ErrCredentialSuperseded
 	}
+	if chatgptwebauth.IsLoginInfrastructureError(errLogin) {
+		return nil, false, errLogin
+	}
 	if errLogin != nil && chatgptwebauth.IsRetryable(errLogin) &&
 		chatGPTWebErrorCode(errLogin) != "passkey_state_persist_failed" {
 		if !loginProxyEnabled {

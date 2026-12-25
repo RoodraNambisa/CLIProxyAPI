@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcontract"
 )
 
 // Preserve the credential and client API while sharing the value types.
@@ -539,11 +540,12 @@ func normalizedCredentialLifecycleState(credential *Credential) LifecycleState {
 }
 
 type LoginInput struct {
-	Email                          string
-	Password                       string
-	TOTPSecret                     string
-	AllowAutoAPI798                bool
-	BeginSentinelObserver          SentinelObserverStarter
+	Email           string
+	Password        string
+	TOTPSecret      string
+	AllowAutoAPI798 bool
+	// NewLoginSession overrides the service provider for this login only.
+	NewLoginSession                sentinelcontract.LoginFactory
 	ProxyURL                       string
 	LoginProxy                     LoginProxyConfig
 	PersistWebAuthn                func(context.Context, WebAuthnCredential) (WebAuthnCredential, error)

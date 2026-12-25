@@ -31,7 +31,7 @@ func TestLoginUnavailableComputeNodeDiscardsPendingCopy(t *testing.T) {
 	}, sentinelcore.RuntimeConfig{}); err != nil {
 		t.Fatal(err)
 	}
-	s := NewService(fixture.options(time.Now()))
+	s := newTestWebService(fixture.options(time.Now()))
 	current := &Credential{Email: "person@example.com", Password: "fixture", LifecycleState: LifecycleActive}
 	got, err := s.Login(sentinelcore.WithComputePool(t.Context(), pool), LoginInput{Credential: current, Relogin: true})
 	if calls.Load() == 0 || !IsLoginInfrastructureError(err) || got != nil || current.LifecycleState != LifecycleActive {
@@ -68,7 +68,7 @@ func TestSentinelComputeAuthFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
-	sentinel, err := NewSentinel(client, official.URL, official.URL, "test-device", zeroReader{}, time.Now)
+	sentinel, err := newTestLoginSession(client, official.URL, official.URL, "test-device", zeroReader{}, time.Now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,10 +16,10 @@ const passkeyVerifyPath = "/api/accounts/passkey/verify"
 type passkeyLogin struct {
 	accounts *credentialLifecycle
 	protocol passkeyProtocol
-	headers  loginHeaderFactory
 }
 
 type passkeyCallbacks struct {
+	sessions        *loginSessionSource
 	relogin         bool
 	persistWebAuthn func(context.Context, WebAuthnCredential) (WebAuthnCredential, error)
 	persistAdvanced func(context.Context, AdvancedAccountSecurityCredential) (AdvancedAccountSecurityCredential, error)
@@ -39,7 +39,7 @@ func (p *passkeyLogin) loginWithPasskey(
 		return p.accounts.loginFailure(credential, callbacks.relogin, passkeyCredentialError("passkey_credential_invalid", "Passkey credential is invalid", errValidate))
 	}
 
-	challengePayload, _, errChallenge := p.beginPasskeyLogin(ctx, client, credential, pendingState)
+	challengePayload, _, errChallenge := p.beginPasskeyLogin(ctx, client, credential, pendingState, callbacks.sessions)
 	if errChallenge != nil {
 		return p.accounts.loginFailure(credential, callbacks.relogin, ensureAuthError(errChallenge, pendingState))
 	}
@@ -106,7 +106,7 @@ func (p *passkeyLogin) loginWithPasskey(
 	return p.finishPasskeyLogin(ctx, client, credential, callbacks, pendingState)
 }
 
-func (p *passkeyLogin) beginPasskeyLogin(ctx context.Context, client *Client, credential *Credential, pendingState LifecycleState) ([]byte, string, error) {
+func (p *passkeyLogin) beginPasskeyLogin(ctx context.Context, client *Client, credential *Credential, pendingState LifecycleState, sessions *loginSessionSource) ([]byte, string, error) {
 	authURL, failure := p.protocol.signInURL(ctx, client, credential.DeviceID, credential.Email, pendingState)
 	if failure != nil {
 		return nil, "", failure
@@ -134,7 +134,7 @@ func (p *passkeyLogin) beginPasskeyLogin(ctx context.Context, client *Client, cr
 		return payload, responseRequestURL(response), nil
 	}
 
-	sentinel, errSentinel := p.headers(client, credential.DeviceID, ResolveCredentialBrowserEnvironment(credential, ""))
+	sentinel, errSentinel := sessions.open(client, credential.DeviceID, ResolveCredentialBrowserEnvironment(credential, ""))
 	if errSentinel != nil {
 		return nil, "", newAuthError("sentinel_initialization_failed", pendingState, 0, false, true, "initialize Passkey login sentinel", errSentinel)
 	}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcompat"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcontract"
 )
 
 const ComputeProtocol = 1
@@ -204,6 +205,8 @@ func (e *ComputeError) Unwrap() error        { return e.Err }
 func (e *ComputeError) SkipAuthResult() bool { return true }
 func (e *ComputeError) RetryOtherAuth() bool { return false }
 func (e *ComputeError) StatusCode() int      { return 503 }
+func (e *ComputeError) Is(target error) bool { return target == sentinelcontract.ErrComputeUnavailable }
+
 func computeError(code string, retryable bool, err error) *ComputeError {
 	return &ComputeError{code, retryable, err}
 }

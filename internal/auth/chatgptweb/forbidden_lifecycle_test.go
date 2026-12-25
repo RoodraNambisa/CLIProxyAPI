@@ -47,7 +47,7 @@ func TestSessionForbiddenRequiresExplicitLifecycleEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			service := NewService(Options{SessionBaseURL: server.URL})
+			service := newTestWebService(Options{SessionBaseURL: server.URL})
 			updated, err := service.RefreshSession(t.Context(), Credential{
 				Cookies: cookies, AccessToken: "old-token", LifecycleState: LifecycleActive,
 			}, "")

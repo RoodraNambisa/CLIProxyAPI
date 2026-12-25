@@ -176,7 +176,7 @@ func TestServicePasskeyLoginCompletesDirectAndEmailChallengeFlows(t *testing.T) 
 			webAuthn := testWebAuthnCredential(t)
 			fixture := newPasskeyLoginFixture(t, webAuthn.CredentialID, test.direct)
 			fixture.intermediate = test.intermediate
-			service := NewService(fixture.options(fixedNow))
+			service := newTestWebService(fixture.options(fixedNow))
 			persistCalls := 0
 			credential, errLogin := service.Login(t.Context(), LoginInput{
 				Credential: &Credential{
@@ -226,7 +226,7 @@ func TestServicePasskeyLoginDoesNotRegressLastUsedAt(t *testing.T) {
 	webAuthn := testWebAuthnCredential(t)
 	webAuthn.LastUsedAt = "2026-08-05T12:00:00Z"
 	fixture := newPasskeyLoginFixture(t, webAuthn.CredentialID, true)
-	service := NewService(fixture.options(time.Date(2026, time.August, 5, 11, 0, 0, 0, time.UTC)))
+	service := newTestWebService(fixture.options(time.Date(2026, time.August, 5, 11, 0, 0, 0, time.UTC)))
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Credential: &Credential{
 			CredentialSchemaVersion: CredentialSchemaVersionWebAuthn,
@@ -274,7 +274,7 @@ func TestCreateWebAuthnAssertionRollsBackOnlyPersistenceFailure(t *testing.T) {
 func TestServicePasskeyLoginTreatsCounterPersistenceFailureAsTransient(t *testing.T) {
 	webAuthn := testWebAuthnCredential(t)
 	fixture := newPasskeyLoginFixture(t, webAuthn.CredentialID, true)
-	service := NewService(fixture.options(time.Now()))
+	service := newTestWebService(fixture.options(time.Now()))
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Credential: &Credential{
 			CredentialSchemaVersion: CredentialSchemaVersionWebAuthn,
@@ -457,7 +457,7 @@ func TestServicePasskeyLoginNeverFallsBackToPassword(t *testing.T) {
 	fixture := newPasskeyLoginFixture(t, webAuthn.CredentialID, true)
 	fixture.verifyStatus = http.StatusBadRequest
 	fixture.verifyCode = "invalid_passkey_response"
-	service := NewService(fixture.options(time.Now()))
+	service := newTestWebService(fixture.options(time.Now()))
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Credential: &Credential{
 			CredentialSchemaVersion: 2,
@@ -521,7 +521,7 @@ func TestServicePasskeyLoginRequiresMatchingSessionIdentity(t *testing.T) {
 			if test.existingToken != "" {
 				fixture.sessionUser = ""
 			}
-			service := NewService(fixture.options(time.Now()))
+			service := newTestWebService(fixture.options(time.Now()))
 			_, errLogin := service.Login(t.Context(), LoginInput{
 				Credential: &Credential{
 					CredentialSchemaVersion: 2,
@@ -551,7 +551,7 @@ func TestServicePasskeyLoginRejectsUntrustedCallback(t *testing.T) {
 	webAuthn := testWebAuthnCredential(t)
 	fixture := newPasskeyLoginFixture(t, webAuthn.CredentialID, true)
 	fixture.callbackURL = "https://example.com/api/auth/callback/openai"
-	service := NewService(fixture.options(time.Now()))
+	service := newTestWebService(fixture.options(time.Now()))
 	_, errLogin := service.Login(t.Context(), LoginInput{
 		Credential: &Credential{
 			CredentialSchemaVersion: 2,
@@ -626,7 +626,7 @@ func TestServicePasskeyLoginFreshFlowRetryAdvancesCounterAgain(t *testing.T) {
 	fixture := newPasskeyLoginFixture(t, webAuthn.CredentialID, true)
 	fixture.verifyFailures = 1
 	proxy := newLoginConnectProxy(t, nil)
-	service := NewService(fixture.options(time.Now()))
+	service := newTestWebService(fixture.options(time.Now()))
 	persisted := cloneWebAuthnCredential(webAuthn)
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Credential: &Credential{
@@ -669,7 +669,7 @@ func TestServicePasskeyLoginCanConfirmInvalidResponseAcrossFreshFlows(t *testing
 	fixture.verifyStatus = http.StatusBadRequest
 	fixture.verifyCode = "invalid_passkey_response"
 	proxy := newLoginConnectProxy(t, nil)
-	service := NewService(fixture.options(time.Now()))
+	service := newTestWebService(fixture.options(time.Now()))
 	persisted := cloneWebAuthnCredential(webAuthn)
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Credential: &Credential{

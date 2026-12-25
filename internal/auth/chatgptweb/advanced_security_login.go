@@ -31,7 +31,7 @@ func (p *passkeyLogin) loginWithAdvancedSecurityPasskey(
 		return p.accounts.loginFailure(credential, callbacks.relogin, advancedSecurityStatePersistenceError(pendingState, "advanced_security_challenge", nil))
 	}
 
-	entryPayload, entryURL, errEntry := p.beginPasskeyLogin(ctx, client, credential, pendingState)
+	entryPayload, entryURL, errEntry := p.beginPasskeyLogin(ctx, client, credential, pendingState, callbacks.sessions)
 	if errEntry != nil {
 		return p.accounts.loginFailure(credential, callbacks.relogin, ensureAuthError(errEntry, pendingState))
 	}

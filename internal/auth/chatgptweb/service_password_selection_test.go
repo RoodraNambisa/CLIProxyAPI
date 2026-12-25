@@ -50,7 +50,7 @@ func TestServicePasswordTOTPSelectsPasswordAfterAccountIdentification(t *testing
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"page":{"type":"login_password"},"continue_url":"/log-in/password"}`)
 			}
-			credential, errLogin := NewService(fixture.options(fixedNow)).Login(t.Context(), LoginInput{
+			credential, errLogin := newTestWebService(fixture.options(fixedNow)).Login(t.Context(), LoginInput{
 				Relogin: true,
 				Credential: &Credential{
 					Email: "person@example.com", Password: "correct-password", TOTPSecret: secret,
@@ -78,7 +78,7 @@ func TestServicePasswordTOTPSelectsPasswordAfterAccountIdentification(t *testing
 func TestServicePasswordSelectionRejectsUntrustedEmailContinuation(t *testing.T) {
 	fixture := newLoginFixture(t, http.StatusOK, "")
 	fixture.authorizeResponseBody = `{"page":{"type":"email_otp_verification"},"continue_url":"https://untrusted.invalid/email-verification"}`
-	credential, errLogin := NewService(fixture.options(time.Now())).Login(t.Context(), LoginInput{
+	credential, errLogin := newTestWebService(fixture.options(time.Now())).Login(t.Context(), LoginInput{
 		Credential: &Credential{Email: "person@example.com", Password: "correct-password", LoginMethod: LoginMethodPasswordTOTP},
 	})
 	authError, ok := AsAuthError(errLogin)
@@ -97,7 +97,7 @@ func TestServicePasswordSelectionDoesNotReplaceInitialEmailMFA(t *testing.T) {
 	fixture.authorizeResponseBody = `{"page":{"type":"mfa_challenge","payload":{
 		"mfa_request_id":"mfa-request","mfa_factors":[{"type":"email","id":"email-factor"}]
 	}},"continue_url":"/email-verification"}`
-	_, errLogin := NewService(fixture.options(time.Now())).Login(t.Context(), LoginInput{
+	_, errLogin := newTestWebService(fixture.options(time.Now())).Login(t.Context(), LoginInput{
 		Credential: &Credential{Email: "person@example.com", Password: "correct-password", LoginMethod: LoginMethodPasswordTOTP},
 	})
 	authError, ok := AsAuthError(errLogin)
@@ -146,7 +146,7 @@ func TestServicePasswordSelectionFailureDoesNotSubmitPassword(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, test.body)
 			}
-			credential, errLogin := NewService(fixture.options(time.Now())).Login(t.Context(), LoginInput{
+			credential, errLogin := newTestWebService(fixture.options(time.Now())).Login(t.Context(), LoginInput{
 				Relogin:    true,
 				Credential: &Credential{Email: "person@example.com", Password: "correct-password", LoginMethod: LoginMethodPasswordTOTP},
 			})
@@ -188,7 +188,7 @@ func TestServicePasswordSelectionCallbackChecksState(t *testing.T) {
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = fmt.Fprintf(w, `{"page":{"type":"external_url"},"continue_url":%q}`, callback)
 				}
-				credential, errLogin := NewService(fixture.options(time.Now())).Login(t.Context(), LoginInput{
+				credential, errLogin := newTestWebService(fixture.options(time.Now())).Login(t.Context(), LoginInput{
 					Credential: &Credential{Email: "person@example.com", Password: "correct-password", LoginMethod: LoginMethodPasswordTOTP},
 				})
 				if validState {
@@ -229,7 +229,7 @@ func TestServicePasswordSelectionCancellationClosesRequest(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, err := NewService(fixture.options(time.Now())).Login(ctx, LoginInput{
+		_, err := newTestWebService(fixture.options(time.Now())).Login(ctx, LoginInput{
 			Credential: &Credential{Email: "person@example.com", Password: "correct-password", LoginMethod: LoginMethodPasswordTOTP},
 		})
 		done <- err

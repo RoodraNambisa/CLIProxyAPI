@@ -12,6 +12,7 @@ import (
 	"time"
 
 	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcontract"
 )
 
 type zeroReader struct{}
@@ -63,7 +64,7 @@ func TestSentinelTokenRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
-	sentinel, err := NewSentinel(client, server.URL, server.URL, "00000000-0000-4000-8000-000000000001", zeroReader{}, time.Now)
+	sentinel, err := newTestLoginSession(client, server.URL, server.URL, "00000000-0000-4000-8000-000000000001", zeroReader{}, time.Now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,16 +108,17 @@ func TestSentinelHeadersIncludeRequiredSessionObserver(t *testing.T) {
 	}
 	defer client.CloseIdleConnections()
 	deviceID := "00000000-0000-4000-8000-000000000001"
-	sentinel, errSentinel := NewSentinel(client, server.URL, server.URL, deviceID, zeroReader{}, time.Now)
+	observer := &sentinelTestObserver{token: `{"so":"snapshot"}`}
+	var received sentinelcore.SDKRequest
+	start := func(_ context.Context, request sentinelcore.SDKRequest) (sentinelcore.ObserverHandle, error) {
+		received = request
+		return observer, nil
+	}
+	sentinel, errSentinel := newTestLoginSession(client, server.URL, server.URL, deviceID, zeroReader{}, time.Now, start)
 	if errSentinel != nil {
 		t.Fatal(errSentinel)
 	}
-	observer := &sentinelTestObserver{token: `{"so":"snapshot"}`}
-	var received sentinelcore.SDKRequest
-	headers, errHeaders := sentinel.Headers(t.Context(), "email_otp_validate", func(_ context.Context, request sentinelcore.SDKRequest) (SentinelObserverHandle, error) {
-		received = request
-		return observer, nil
-	})
+	headers, errHeaders := sentinel.Headers(t.Context(), "email_otp_validate")
 	if errHeaders != nil {
 		t.Fatal(errHeaders)
 	}
@@ -155,21 +157,15 @@ func TestSentinelHeadersRejectMalformedRequiredSessionObserver(t *testing.T) {
 		t.Fatal(errClient)
 	}
 	defer client.CloseIdleConnections()
-	sentinel, errSentinel := NewSentinel(
-		client,
-		server.URL,
-		server.URL,
-		"00000000-0000-4000-8000-000000000001",
-		zeroReader{},
-		time.Now,
-	)
+	start := func(context.Context, sentinelcore.SDKRequest) (sentinelcore.ObserverHandle, error) {
+		t.Fatal("malformed Observer challenge must not start the runtime")
+		return nil, nil
+	}
+	sentinel, errSentinel := newTestLoginSession(client, server.URL, server.URL, "00000000-0000-4000-8000-000000000001", zeroReader{}, time.Now, start)
 	if errSentinel != nil {
 		t.Fatal(errSentinel)
 	}
-	_, errHeaders := sentinel.Headers(t.Context(), "email_otp_validate", func(_ context.Context, _ sentinelcore.SDKRequest) (SentinelObserverHandle, error) {
-		t.Fatal("malformed Observer challenge must not start the runtime")
-		return nil, nil
-	})
+	_, errHeaders := sentinel.Headers(t.Context(), "email_otp_validate")
 	var authError *AuthError
 	if !errors.As(errHeaders, &authError) || authError.Code != "sentinel_session_observer_unavailable" {
 		t.Fatalf("error = %#v", errHeaders)
@@ -198,7 +194,7 @@ func TestSentinelTokenStopsUnsolvablePoWWhenContextCanceled(t *testing.T) {
 		}
 		return time.Date(2026, time.July, 16, 12, 30, 0, 0, time.UTC)
 	}
-	sentinel, err := NewSentinel(client, server.URL, server.URL, "00000000-0000-4000-8000-000000000001", zeroReader{}, now)
+	sentinel, err := newTestLoginSession(client, server.URL, server.URL, "00000000-0000-4000-8000-000000000001", zeroReader{}, now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +242,7 @@ func TestSentinelInteractiveChallenges(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.CloseIdleConnections()
-			sentinel, err := NewSentinel(client, server.URL, server.URL, "00000000-0000-4000-8000-000000000001", zeroReader{}, time.Now)
+			sentinel, err := newTestLoginSession(client, server.URL, server.URL, "00000000-0000-4000-8000-000000000001", zeroReader{}, time.Now, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -275,7 +271,7 @@ func TestSentinelIgnoresDisabledInteractiveChallenges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
-	sentinel, err := NewSentinel(client, server.URL, server.URL, "00000000-0000-4000-8000-000000000001", zeroReader{}, time.Now)
+	sentinel, err := newTestLoginSession(client, server.URL, server.URL, "00000000-0000-4000-8000-000000000001", zeroReader{}, time.Now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,10 +298,9 @@ func TestComputeErrorsDoNotChangeCredentialLifecycle(t *testing.T) {
 
 func TestLoginComputeFailureReturnsNoAccountUpdate(t *testing.T) {
 	cause := &sentinelcore.ComputeError{Code: "unavailable", Retryable: true}
-	service := NewService(Options{Rand: zeroReader{}})
-	service.login.oauth.flow.headers = func(*Client, string, BrowserEnvironmentIdentity) (loginHeaders, error) {
+	service := NewService(Options{Rand: zeroReader{}}, func(sentinelcontract.LoginTransport, sentinelcontract.LoginOptions) (sentinelcontract.LoginSession, error) {
 		return nil, errors.Join(cause, context.DeadlineExceeded)
-	}
+	})
 	for _, relogin := range []bool{false, true} {
 		current := &Credential{Email: "person@example.com", Password: "fixture", LifecycleState: LifecycleActive, LifecycleReason: "previous", LifecycleUpdatedAt: "original"}
 		got, err := service.Login(t.Context(), LoginInput{Credential: current, Relogin: relogin})

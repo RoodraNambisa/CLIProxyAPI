@@ -8,36 +8,26 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
-	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcontract"
 )
 
 const defaultSentinelBaseURL = "https://sentinel.openai.com"
 
-// Login consumes a narrow per-attempt interface. The concrete browser
-// transport and error mapping stay on this side of the package boundary.
-type loginHeaders interface {
-	Token(context.Context, string) (string, error)
-	Headers(context.Context, string, SentinelObserverStarter) (SentinelHeaders, error)
+type loginHeaders = sentinelcontract.LoginSession
+
+// A service holds one immutable default. Login takes a copy so a request
+// can supply an observer without changing another account's provider.
+type loginSessionSource struct {
+	baseURL, authURL string
+	random           io.Reader
+	now              func() time.Time
+	create           sentinelcontract.LoginFactory
 }
 
-type loginHeaderFactory func(*Client, string, BrowserEnvironmentIdentity) (loginHeaders, error)
-
-// Bind only immutable service settings here. Browser state belongs to the attempt.
-func webLoginHeaders(baseURL, authURL string, random io.Reader, now func() time.Time) loginHeaderFactory {
-	return func(client *Client, deviceID string, identity BrowserEnvironmentIdentity) (loginHeaders, error) {
-		return NewSentinelWithEnvironment(client, baseURL, authURL, deviceID, identity, random, now)
-	}
-}
-
-type SentinelHeaders = sentinelcore.LoginHeaders
-type SentinelObserverHandle = sentinelcore.ObserverHandle
-type SentinelObserverStarter = sentinelcore.ObserverStarter
-
-type Sentinel struct {
-	session *sentinelcore.LoginSession
+type loginSession struct {
+	session sentinelcontract.LoginSession
 }
 
 type sentinelTransport struct {
@@ -45,44 +35,43 @@ type sentinelTransport struct {
 	baseURL, authURL string
 }
 
-func NewSentinel(client *Client, baseURL, authURL, deviceID string, reader io.Reader, now func() time.Time) (*Sentinel, error) {
-	return NewSentinelWithEnvironment(client, baseURL, authURL, deviceID, BrowserEnvironmentIdentity{}, reader, now)
-}
-
-func NewSentinelWithEnvironment(client *Client, baseURL, authURL, deviceID string, identity BrowserEnvironmentIdentity, reader io.Reader, now func() time.Time) (*Sentinel, error) {
+func (b *loginSessionSource) open(client *Client, deviceID string, identity BrowserEnvironmentIdentity) (*loginSession, error) {
+	if b.create == nil {
+		return nil, sentinelcontract.ErrComputeUnavailable
+	}
 	if client == nil {
 		return nil, fmt.Errorf("sentinel browser client is nil")
 	}
-	if strings.TrimSpace(baseURL) == "" {
-		baseURL = defaultSentinelBaseURL
-	}
-	transport := &sentinelTransport{client: client, baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"), authURL: strings.TrimRight(strings.TrimSpace(authURL), "/")}
-	session, err := sentinelcore.NewLoginSession(transport, loginEnvironment(client, transport.baseURL, deviceID, identity, reader, now))
+	transport := &sentinelTransport{client: client, baseURL: b.baseURL, authURL: b.authURL}
+	session, err := b.create(transport, loginEnvironment(client, b.baseURL, deviceID, identity, b.random, b.now))
 	if err != nil {
 		return nil, err
 	}
-	return &Sentinel{session: session}, nil
+	if session == nil {
+		return nil, sentinelcontract.ErrComputeUnavailable
+	}
+	return &loginSession{session: session}, nil
 }
 
-func loginEnvironment(client *Client, baseURL, deviceID string, identity BrowserEnvironmentIdentity, reader io.Reader, now func() time.Time) sentinelcore.LoginOptions {
+func loginEnvironment(client *Client, baseURL, deviceID string, identity BrowserEnvironmentIdentity, reader io.Reader, now func() time.Time) sentinelcontract.LoginOptions {
 	zone, _ := client.BrowserTimezone()
-	return sentinelcore.LoginOptions{
+	return sentinelcontract.LoginOptions{
 		BaseURL: baseURL, DeviceID: deviceID, Persona: client.Persona(), Identity: identity,
 		Locale: client.BrowserLocale(), Timezone: zone, Reader: reader, Now: now,
 	}
 }
 
-func (s *Sentinel) Token(ctx context.Context, flow string) (string, error) {
+func (s *loginSession) Token(ctx context.Context, flow string) (string, error) {
 	value, err := s.session.Token(ctx, flow)
 	return value, sentinelLoginError(err)
 }
-func (s *Sentinel) Headers(ctx context.Context, flow string, begin SentinelObserverStarter) (SentinelHeaders, error) {
-	value, err := s.session.Headers(ctx, flow, begin)
+func (s *loginSession) Headers(ctx context.Context, flow string) (sentinelcontract.LoginHeaders, error) {
+	value, err := s.session.Headers(ctx, flow)
 	return value, sentinelLoginError(err)
 }
 func sentinelLoginError(err error) error {
-	failure, ok := err.(*sentinelcore.LoginError)
-	if !ok {
+	var failure *sentinelcontract.LoginError
+	if err == nil || !errors.As(err, &failure) || failure == nil {
 		return err
 	}
 	state := LifecycleLoginPending
@@ -123,7 +112,7 @@ func (sentinel *sentinelTransport) TransportKey() string {
 	return fmt.Sprintf("%x", digest[:])
 }
 
-func (sentinel *sentinelTransport) SDKFetcher() sentinelcore.SDKFetcher {
+func (sentinel *sentinelTransport) SDKFetcher() sentinelcontract.SDKFetcher {
 	return func(ctx context.Context, targetURL string, maxBytes int64) ([]byte, string, string, error) {
 		if maxBytes < 1 {
 			return nil, "", "", fmt.Errorf("Sentinel SDK response limit is invalid")
@@ -177,6 +166,5 @@ func IsLoginInfrastructureError(err error) bool {
 	if auth, ok := AsAuthError(err); ok && auth != nil && auth.Code == computeUnavailable {
 		return true
 	}
-	var failure *sentinelcore.ComputeError
-	return errors.As(err, &failure)
+	return errors.Is(err, sentinelcontract.ErrComputeUnavailable)
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb/loginflow"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcontract"
 )
 
 // Service exposes login and refresh operations. Protocol steps never hold
@@ -55,29 +56,33 @@ func normalizeServiceOptions(options Options) Options {
 	return options
 }
 
-func NewService(options Options) *Service {
+// NewService binds the default computation provider. Each call to Login
+// creates an independent session. Refreshes do not use the provider.
+func NewService(options Options, sessions sentinelcontract.LoginFactory) *Service {
 	options = normalizeServiceOptions(options)
 	accounts := &credentialLifecycle{persona: options.Persona, now: options.Now}
 	browser := loginBrowser{
 		authURL: options.AuthBaseURL, sessionURL: options.SessionBaseURL,
 		random: options.Rand, resolve: options.ResolveBrowserRegion,
 	}
-	headers := webLoginHeaders(options.SentinelBaseURL, browser.authURL, options.Rand, options.Now)
+	source := loginSessionSource{
+		baseURL: options.SentinelBaseURL, authURL: browser.authURL, random: options.Rand, now: options.Now, create: sessions,
+	}
 	protocol := oauthProtocol{
 		authURL: browser.authURL, redirectURL: options.RedirectURL, clientID: options.ClientID,
 		audience: options.Audience, random: options.Rand,
 	}
 	flow := authorizationFlow{
-		protocol: protocol, headers: headers,
-		checks: verificationClient{authURL: browser.authURL, now: options.Now},
+		protocol: protocol,
+		checks:   verificationClient{authURL: browser.authURL, now: options.Now},
 	}
 	passkeys := passkeyLogin{
 		protocol: passkeyProtocol{authURL: browser.authURL, sessionURL: browser.sessionURL, random: options.Rand},
-		accounts: accounts, headers: headers,
+		accounts: accounts,
 	}
 	return &Service{
 		login: loginCoordinator{
-			accounts: accounts, browser: browser, passkeys: passkeys,
+			accounts: accounts, browser: browser, passkeys: passkeys, sessions: source,
 			limits: loginflow.Limits{Timeout: options.AcquisitionTimeout, MailboxMinimum: options.API798AcquisitionTimeout},
 			oauth:  oauthLogin{mailbox: newAPI798Mailbox(options), accounts: accounts, flow: flow},
 		},
@@ -89,8 +94,8 @@ func NewService(options Options) *Service {
 	}
 }
 
-func NewLoginService(options Options) *LoginService {
-	return NewService(options)
+func NewLoginService(options Options, sessions sentinelcontract.LoginFactory) *LoginService {
+	return NewService(options, sessions)
 }
 
 func (s *Service) Login(ctx context.Context, input LoginInput) (*Credential, error) {

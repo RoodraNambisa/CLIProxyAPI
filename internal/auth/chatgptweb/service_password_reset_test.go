@@ -24,7 +24,7 @@ func TestServicePasswordVerificationTimeoutRemainsTransient(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	credential, errLogin := NewService(fixture.options(time.Now())).Login(ctx, LoginInput{
+	credential, errLogin := newTestWebService(fixture.options(time.Now())).Login(ctx, LoginInput{
 		Relogin: true, Credential: &Credential{Email: "person@example.com", Password: "correct-password", LoginMethod: LoginMethodPasswordTOTP},
 	})
 	select {
@@ -62,7 +62,7 @@ func TestServicePasswordSelectionPreservesVerificationFailure(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newLoginFixture(t, test.status, test.body)
 			fixture.authorizeBody = `{"page":{"type":"email_otp_verification"},"continue_url":"/email-verification"}`
-			credential, errLogin := NewService(fixture.options(time.Now())).Login(t.Context(), LoginInput{
+			credential, errLogin := newTestWebService(fixture.options(time.Now())).Login(t.Context(), LoginInput{
 				Relogin:    true,
 				Credential: &Credential{Email: "person@example.com", Password: "correct-password", TOTPSecret: "JBSWY3DPEHPK3PXP", LoginMethod: LoginMethodPasswordTOTP},
 			})
@@ -104,7 +104,7 @@ func TestServiceMFAIncorrectCodeKeepsStageAndStatus(t *testing.T) {
 	if errTOTP != nil {
 		t.Fatal(errTOTP)
 	}
-	credential, errLogin := NewService(fixture.options(now)).Login(t.Context(), LoginInput{
+	credential, errLogin := newTestWebService(fixture.options(now)).Login(t.Context(), LoginInput{
 		Relogin: true, Credential: &Credential{Email: "person@example.com", Password: "correct-password", TOTPSecret: secret, LoginMethod: LoginMethodPasswordTOTP},
 	})
 	authError, ok := AsAuthError(errLogin)

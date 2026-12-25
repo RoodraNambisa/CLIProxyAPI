@@ -14,6 +14,7 @@ import (
 
 	"github.com/fastschema/qjs"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcompat"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcontract"
 )
 
 const (
@@ -187,9 +188,7 @@ func (err *RuntimeError) Unwrap() error {
 	return err.Err
 }
 
-// SDKFetcher downloads one trusted SDK URL through the current
-// credential's transport. Implementations must not return secret headers.
-type SDKFetcher func(context.Context, string, int64) ([]byte, string, string, error)
+type SDKFetcher = sentinelcontract.SDKFetcher
 
 // SDKRequest describes one SDK-backed challenge.
 type SDKRequest struct {

@@ -181,7 +181,7 @@ func TestServiceAdvancedSecurityLoginStartsWithIsolatedCookieJar(t *testing.T) {
 	fixedNow := time.Date(2026, time.August, 14, 12, 0, 0, 0, time.UTC)
 	aas := testAdvancedAccountSecurityCredential(t)
 	fixture := newAdvancedSecurityLoginFixture(t, aas.Passkeys[0].Credential.CredentialID, false)
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	staleCookies, errCookies := ParseCookieHeader("next-auth.session-token=stale-session", fixture.server.URL)
 	if errCookies != nil {
 		t.Fatal(errCookies)
@@ -225,7 +225,7 @@ func TestServiceAdvancedSecurityLoginDoesNotRollBackCounterOrFallback(t *testing
 	fixture.verifyStatus = http.StatusServiceUnavailable
 	fixture.verifyCode = "temporarily_unavailable"
 	fixture.finalizeStatus = http.StatusServiceUnavailable
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	var lastPersisted AdvancedAccountSecurityCredential
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Credential: &Credential{
@@ -285,7 +285,7 @@ func TestServiceAdvancedSecurityLoginRecoversAmbiguousVerifyResponse(t *testing.
 			fixture.verifyStatus = testCase.verifyStatus
 			fixture.verifyCode = "temporarily_unavailable"
 			fixture.dropVerifyResponse = testCase.dropResponse
-			service := NewService(fixture.options(fixedNow))
+			service := newTestWebService(fixture.options(fixedNow))
 			persistCalls := 0
 
 			credential, errLogin := service.Login(t.Context(), LoginInput{
@@ -328,7 +328,7 @@ func TestServiceAdvancedSecurityLoginRejectsSessionIdentityMismatch(t *testing.T
 	aas := testAdvancedAccountSecurityCredential(t)
 	fixture := newAdvancedSecurityLoginFixture(t, aas.Passkeys[0].Credential.CredentialID, false)
 	fixture.sessionEmail = "other@example.com"
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	persistCalls := 0
 	_, errLogin := service.Login(t.Context(), LoginInput{
 		Credential: &Credential{
@@ -378,7 +378,7 @@ func TestServiceAdvancedSecurityLoginSelectsAllowedCredentialAndFinalizes(t *tes
 			aas := testAdvancedAccountSecurityCredential(t)
 			allowed := aas.Passkeys[1].Credential.CredentialID
 			fixture := newAdvancedSecurityLoginFixture(t, allowed, finalize)
-			service := NewService(fixture.options(fixedNow))
+			service := newTestWebService(fixture.options(fixedNow))
 			persistCalls := 0
 			credential, errLogin := service.Login(t.Context(), LoginInput{
 				Credential: &Credential{
@@ -433,7 +433,7 @@ func TestServiceAdvancedSecurityLoginRecognizesFinalURLOnlyChallenge(t *testing.
 	initialCount := aas.Passkeys[0].Credential.SignCount
 	fixture := newAdvancedSecurityLoginFixture(t, allowed, false)
 	fixture.entryURLOnly = true
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Credential: &Credential{
@@ -474,7 +474,7 @@ func TestServiceAdvancedSecurityLoginRecognizesPasskeyRequiredChallenge(t *testi
 	otherInitialCount := aas.Passkeys[1].Credential.SignCount
 	fixture := newAdvancedSecurityLoginFixture(t, allowed, false)
 	fixture.passkeyRequired = true
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 
 	credential, errLogin := service.Login(t.Context(), LoginInput{
 		Credential: &Credential{
@@ -519,7 +519,7 @@ func TestServiceAdvancedSecurityLoginRejectsNonAASPasskeySession(t *testing.T) {
 	}
 	fixture := newAdvancedSecurityLoginFixture(t, aas.Passkeys[0].Credential.CredentialID, false)
 	fixture.sessionChallenge = "mfa"
-	service := NewService(fixture.options(fixedNow))
+	service := newTestWebService(fixture.options(fixedNow))
 	persistCalls := 0
 
 	credential, errLogin := service.Login(t.Context(), LoginInput{

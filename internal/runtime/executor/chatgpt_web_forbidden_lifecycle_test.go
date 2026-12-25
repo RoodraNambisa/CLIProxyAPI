@@ -13,6 +13,7 @@ import (
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -43,7 +44,7 @@ func TestChatGPTWebSessionForbiddenLifecycleEndToEnd(t *testing.T) {
 			executor := NewChatGPTWebExecutor(&config.Config{ChatGPTWeb: config.ChatGPTWebConfig{
 				SessionCookieRefreshOnTokenFailure: true,
 			}}, manager)
-			executor.authService = chatgptwebauth.NewService(chatgptwebauth.Options{SessionBaseURL: server.URL})
+			executor.authService = chatgptwebauth.NewService(chatgptwebauth.Options{SessionBaseURL: server.URL}, sentinelcore.LoginProvider(nil))
 			manager.RegisterExecutor(executor)
 			t.Cleanup(func() { _ = manager.CloseExecutors() })
 			auth := chatGPTWebTestAuth("session-forbidden")
@@ -134,7 +135,7 @@ func TestChatGPTWebBackgroundForbiddenExhaustionKeepsQuarantine(t *testing.T) {
 			}}, manager)
 			executor.authService = chatgptwebauth.NewService(chatgptwebauth.Options{
 				AuthBaseURL: server.URL, SessionBaseURL: server.URL, SentinelBaseURL: server.URL,
-			})
+			}, sentinelcore.LoginProvider(nil))
 			if tc.name == "network" {
 				executor.authService = &fakeChatGPTWebAuthService{loginFn: func(context.Context, chatgptwebauth.LoginInput) (*chatgptwebauth.Credential, error) {
 					calls.Add(1)

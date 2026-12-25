@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcontract"
 )
 
 // A slow resolver may outlive the caller. Do not start a protocol step
@@ -30,11 +32,10 @@ func TestLoginCancellationBeforeAndDuringRegionLookup(t *testing.T) {
 				cancel()
 				return BrowserRegionSnapshot{}
 			},
-		})
-		service.login.oauth.flow.headers = func(*Client, string, BrowserEnvironmentIdentity) (loginHeaders, error) {
+		}, func(_ sentinelcontract.LoginTransport, settings sentinelcontract.LoginOptions) (sentinelcontract.LoginSession, error) {
 			headers.Add(1)
 			return nil, errors.New("unexpected login step")
-		}
+		})
 		if preCanceled {
 			cancel()
 		}
@@ -58,14 +59,13 @@ func TestLoginConcurrentRegionSnapshots(t *testing.T) {
 			lookups.Add(1)
 			return BrowserRegionSnapshot{OverrideLanguage: true, Language: ctx.Value(regionKey{}).(string)}
 		},
-	})
-	s.login.oauth.flow.headers = func(c *Client, id string, _ BrowserEnvironmentIdentity) (loginHeaders, error) {
+	}, func(_ sentinelcontract.LoginTransport, settings sentinelcontract.LoginOptions) (sentinelcontract.LoginSession, error) {
 		seen.Add(1)
-		if l := c.BrowserLocale(); l == nil || l.Language != id {
+		if l := settings.Locale; l == nil || l.Language != settings.DeviceID {
 			t.Error("browser settings came from a different login")
 		}
 		return nil, errors.New("stop before network")
-	}
+	})
 	var wg sync.WaitGroup
 	const runs = 24
 	for i := range runs {
@@ -95,9 +95,51 @@ func TestLoginConcurrentRegionSnapshots(t *testing.T) {
 func TestLoginDeadlineBeforeAcquisition(t *testing.T) {
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Minute))
 	defer cancel()
-	s := NewService(Options{})
+	s := newTestWebService(Options{})
 	_, err := s.Login(ctx, LoginInput{Email: "person@example.com", Password: "fixture"})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("lost the parent deadline: %v", err)
+	}
+}
+
+func TestLoginProviderOverrideBelongsToOneOperation(t *testing.T) {
+	base, override := errors.New("default provider"), errors.New("request provider")
+	stop := func(reason error) sentinelcontract.LoginFactory {
+		return func(sentinelcontract.LoginTransport, sentinelcontract.LoginOptions) (sentinelcontract.LoginSession, error) {
+			return nil, reason
+		}
+	}
+	s := NewService(Options{}, stop(base))
+	input := LoginInput{Email: "person@example.com", Password: "fixture"}
+	var wg sync.WaitGroup
+	for i := range 24 {
+		wg.Go(func() {
+			current := input
+			want := base
+			if i%2 == 0 {
+				current.NewLoginSession = stop(override)
+				want = override
+			}
+			_, err := s.Login(t.Context(), current)
+			if !errors.Is(err, want) {
+				t.Errorf("attempt %d did not use its own provider", i)
+			}
+		})
+	}
+	wg.Wait()
+	if _, err := s.Login(t.Context(), input); !errors.Is(err, base) {
+		t.Fatal("request changed the default provider")
+	}
+}
+
+func TestMissingLoginProviderCannotStartAnAccount(t *testing.T) {
+	for _, factory := range []sentinelcontract.LoginFactory{nil, func(sentinelcontract.LoginTransport, sentinelcontract.LoginOptions) (sentinelcontract.LoginSession, error) {
+		return nil, nil
+	}} {
+		s := NewService(Options{}, factory)
+		got, err := s.Login(t.Context(), LoginInput{Email: "person@example.com", Password: "fixture"})
+		if got != nil || !errors.Is(err, sentinelcontract.ErrComputeUnavailable) {
+			t.Fatal("missing provider did not stop the attempt")
+		}
 	}
 }

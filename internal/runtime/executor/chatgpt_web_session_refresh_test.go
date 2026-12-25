@@ -12,6 +12,7 @@ import (
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
@@ -53,7 +54,7 @@ func TestChatGPTWebFailedSessionRefreshTransitionsAfterBoundedAttempts(t *testin
 			}))
 			defer server.Close()
 			executor := NewChatGPTWebExecutor(&config.Config{ChatGPTWeb: config.ChatGPTWebConfig{AutoRelogin: enabled}}, nil)
-			executor.authService = chatgptwebauth.NewService(chatgptwebauth.Options{SessionBaseURL: server.URL})
+			executor.authService = chatgptwebauth.NewService(chatgptwebauth.Options{SessionBaseURL: server.URL}, sentinelcore.LoginProvider(nil))
 			t.Cleanup(func() { _ = executor.Close() })
 			auth := chatGPTWebTestAuth("expired-session")
 			auth.Metadata["refresh_strategy"] = string(chatgptwebauth.RefreshStrategyChatGPTSession)

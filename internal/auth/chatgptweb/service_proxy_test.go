@@ -21,7 +21,7 @@ func TestServiceLoginUsesOrdinaryProxyWithoutDedicatedLoginProxy(t *testing.T) {
 			fixture := newLoginFixture(t, http.StatusOK, "")
 			var connects atomic.Int32
 			proxy := newLoginConnectProxy(t, func(*http.Request) { connects.Add(1) })
-			service := NewService(fixture.options(time.Now()))
+			service := newTestWebService(fixture.options(time.Now()))
 			credential, err := service.Login(t.Context(), LoginInput{Email: "person@example.com", Password: "correct-password", Relogin: relogin, ProxyURL: proxy.URL})
 			if err != nil {
 				t.Fatalf("ordinary proxy login: %v", err)
@@ -88,7 +88,7 @@ func TestServiceRefreshUsesOrdinaryProxy(t *testing.T) {
 					}
 					var connects atomic.Int32
 					proxy := newLoginConnectProxy(t, func(*http.Request) { connects.Add(1) })
-					service := NewService(Options{AuthBaseURL: server.URL, SessionBaseURL: server.URL, Rand: zeroReader{}})
+					service := newTestWebService(Options{AuthBaseURL: server.URL, SessionBaseURL: server.URL, Rand: zeroReader{}})
 					input := Credential{
 						AccessToken: "previous-token", RefreshToken: "refresh", Persona: DefaultPersona(),
 						Cookies: []Cookie{{Name: "next-auth.session-token", Value: "session-value", Host: serverURL.Host, Path: "/", HTTPOnly: true}},

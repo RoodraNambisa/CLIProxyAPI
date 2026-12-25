@@ -198,7 +198,7 @@ func TestChatGPTWebExecutorAppliesDedicatedProxyOnlyToLogin(t *testing.T) {
 		t.Fatalf("Login() error = %v", errLogin)
 	}
 	if receivedLogin.ProxyURL != "" || !receivedLogin.LoginProxy.Enabled || !receivedLogin.AllowAutoAPI798 ||
-		receivedLogin.BeginSentinelObserver == nil ||
+		receivedLogin.NewLoginSession == nil ||
 		receivedLogin.LoginProxy.URLTemplate != cfg.ChatGPTWeb.LoginProxy.URLTemplate ||
 		receivedLogin.LoginProxy.RequestAttempts != requestAttempts ||
 		receivedLogin.LoginProxy.FlowAttempts != flowAttempts ||

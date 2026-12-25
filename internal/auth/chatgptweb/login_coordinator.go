@@ -10,6 +10,7 @@ import (
 )
 
 type loginCoordinator struct {
+	sessions loginSessionSource
 	accounts *credentialLifecycle
 	browser  loginBrowser
 	limits   loginflow.Limits
@@ -18,6 +19,7 @@ type loginCoordinator struct {
 }
 
 type loginRun struct {
+	sessions loginSessionSource
 	plan     loginflow.Plan
 	selector *loginProxySelector
 	region   browserRegionFlow
@@ -60,7 +62,10 @@ func (c *loginCoordinator) run(ctx context.Context, input LoginInput) (*Credenti
 		return credential, authError
 	}
 
-	run := loginRun{plan: plan, selector: selector, region: browserRegionFlow{resolve: c.browser.resolve}}
+	run := loginRun{plan: plan, selector: selector, sessions: c.sessions, region: browserRegionFlow{resolve: c.browser.resolve}}
+	if input.NewLoginSession != nil {
+		run.sessions.create = input.NewLoginSession
+	}
 	acquisitionContext, cancel := withAcquisitionTimeout(ctx, plan.Timeout)
 	defer cancel()
 	var (
@@ -143,13 +148,13 @@ func (c *loginCoordinator) loginOnce(ctx context.Context, input LoginInput, run 
 	}
 	switch method {
 	case LoginMethodAdvancedSecurityPasskey, LoginMethodPasskey:
-		callbacks := passkeyCallbacks{relogin: input.Relogin, persistWebAuthn: input.PersistWebAuthn, persistAdvanced: input.PersistAdvancedAccountSecurity}
+		callbacks := passkeyCallbacks{sessions: &run.sessions, relogin: input.Relogin, persistWebAuthn: input.PersistWebAuthn, persistAdvanced: input.PersistAdvancedAccountSecurity}
 		if method == LoginMethodAdvancedSecurityPasskey {
 			return c.passkeys.loginWithAdvancedSecurityPasskey(ctx, client, credential, callbacks, pending)
 		}
 		return c.passkeys.loginWithPasskey(ctx, client, credential, callbacks, pending)
 	default:
-		return c.oauth.run(ctx, client, credential, method, pending, input.Relogin, input.BeginSentinelObserver)
+		return c.oauth.run(ctx, client, credential, method, pending, input.Relogin, &run.sessions)
 	}
 }
 

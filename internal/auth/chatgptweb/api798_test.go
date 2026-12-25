@@ -270,15 +270,15 @@ func TestServiceLoginWithExplicitAPI798(t *testing.T) {
 		rawQueries = append(rawQueries, request.URL.RawQuery)
 		mailboxMu.Unlock()
 	})
-	service := NewService(options)
+	service := newTestWebService(options)
 	observer := &sentinelTestObserver{token: `{"so":"fixture"}`}
 	credential, errLogin := service.Login(t.Context(), LoginInput{
-		BeginSentinelObserver: func(_ context.Context, request sentinelcore.SDKRequest) (SentinelObserverHandle, error) {
+		NewLoginSession: sentinelcore.LoginProvider(func(_ context.Context, request sentinelcore.SDKRequest) (sentinelcore.ObserverHandle, error) {
 			if request.Flow != "email_otp_validate" || !sentinelcore.ObserverRequired(request.Challenge) {
 				t.Fatalf("observer request = %#v", request)
 			}
 			return observer, nil
-		},
+		}),
 		Credential: &Credential{
 			Type:        Provider,
 			Email:       "person@example.com",
@@ -342,7 +342,7 @@ func TestServiceLoginWithExplicitAPI798SelectsMFAEmailFactor(t *testing.T) {
 	options := fixture.options(fixedNow)
 	options.API798PollInterval = time.Millisecond
 	options.API798HTTPClient = newAPI798TestClient(t, mailboxServer, nil)
-	credential, errLogin := NewService(options).Login(t.Context(), LoginInput{Credential: &Credential{
+	credential, errLogin := newTestWebService(options).Login(t.Context(), LoginInput{Credential: &Credential{
 		Type:        Provider,
 		Email:       "person@example.com",
 		LoginMethod: LoginMethodAPI798,
@@ -389,7 +389,7 @@ func TestServiceLoginWithExplicitAPI798RetriesRejectedMFAEmailOTP(t *testing.T) 
 	options := fixture.options(fixedNow)
 	options.API798PollInterval = time.Millisecond
 	options.API798HTTPClient = newAPI798TestClient(t, mailboxServer, nil)
-	credential, errLogin := NewService(options).Login(t.Context(), LoginInput{Credential: &Credential{
+	credential, errLogin := newTestWebService(options).Login(t.Context(), LoginInput{Credential: &Credential{
 		Type:        Provider,
 		Email:       "person@example.com",
 		LoginMethod: LoginMethodAPI798,
@@ -436,7 +436,7 @@ func TestServiceLoginWithExplicitAPI798KeepsExhaustedMFAEmailOTPRetryable(t *tes
 	options := fixture.options(fixedNow)
 	options.API798PollInterval = time.Millisecond
 	options.API798HTTPClient = newAPI798TestClient(t, mailboxServer, nil)
-	credential, errLogin := NewService(options).Login(t.Context(), LoginInput{Credential: &Credential{
+	credential, errLogin := newTestWebService(options).Login(t.Context(), LoginInput{Credential: &Credential{
 		Type:        Provider,
 		Email:       "person@example.com",
 		LoginMethod: LoginMethodAPI798,
@@ -475,7 +475,7 @@ func TestServiceLoginWithExplicitAPI798SwitchesPasswordPageToEmailOTP(t *testing
 	options := fixture.options(fixedNow)
 	options.API798PollInterval = time.Millisecond
 	options.API798HTTPClient = newAPI798TestClient(t, mailboxServer, nil)
-	credential, errLogin := NewService(options).Login(t.Context(), LoginInput{Credential: &Credential{
+	credential, errLogin := newTestWebService(options).Login(t.Context(), LoginInput{Credential: &Credential{
 		Type:        Provider,
 		Email:       "person@example.com",
 		Password:    "correct-password",
@@ -515,7 +515,7 @@ func TestServiceLoginWithExplicitAPI798SwitchesPasskeyPageToEmailOTP(t *testing.
 	options := fixture.options(fixedNow)
 	options.API798PollInterval = time.Millisecond
 	options.API798HTTPClient = newAPI798TestClient(t, mailboxServer, nil)
-	credential, errLogin := NewService(options).Login(t.Context(), LoginInput{Credential: &Credential{
+	credential, errLogin := newTestWebService(options).Login(t.Context(), LoginInput{Credential: &Credential{
 		Type:        Provider,
 		Email:       "person@example.com",
 		LoginMethod: LoginMethodAPI798,
@@ -546,7 +546,7 @@ func TestServiceLoginWithExplicitAPI798ReportsUnavailableEmailOTPEndpoint(t *tes
 
 	options := fixture.options(time.Date(2026, time.August, 12, 12, 0, 0, 0, time.UTC))
 	options.API798HTTPClient = newAPI798TestClient(t, mailboxServer, nil)
-	_, errLogin := NewService(options).Login(t.Context(), LoginInput{Credential: &Credential{
+	_, errLogin := newTestWebService(options).Login(t.Context(), LoginInput{Credential: &Credential{
 		Type:        Provider,
 		Email:       "person@example.com",
 		LoginMethod: LoginMethodAPI798,
@@ -718,7 +718,7 @@ func TestServiceLoginWithExplicitAPI798KeepsTemporaryActivationResponsesRetryabl
 
 			options := fixture.options(time.Date(2026, time.August, 12, 12, 0, 0, 0, time.UTC))
 			options.API798HTTPClient = newAPI798TestClient(t, mailboxServer, nil)
-			_, errLogin := NewService(options).Login(t.Context(), LoginInput{Relogin: true, Credential: &Credential{
+			_, errLogin := newTestWebService(options).Login(t.Context(), LoginInput{Relogin: true, Credential: &Credential{
 				Type:        Provider,
 				Email:       "person@example.com",
 				LoginMethod: LoginMethodAPI798,
@@ -820,7 +820,7 @@ func TestServiceLoginWithExplicitAPI798ResendsRejectedEmailOTP(t *testing.T) {
 	options := fixture.options(fixedNow)
 	options.API798PollInterval = time.Millisecond
 	options.API798HTTPClient = newAPI798TestClient(t, mailboxServer, nil)
-	credential, errLogin := NewService(options).Login(t.Context(), LoginInput{Credential: &Credential{
+	credential, errLogin := newTestWebService(options).Login(t.Context(), LoginInput{Credential: &Credential{
 		Type:        Provider,
 		Email:       "person@example.com",
 		LoginMethod: LoginMethodAPI798,
@@ -864,7 +864,7 @@ func TestServiceLoginWithExplicitAPI798KeepsExhaustedEmailOTPRetryable(t *testin
 	options := fixture.options(fixedNow)
 	options.API798PollInterval = time.Millisecond
 	options.API798HTTPClient = newAPI798TestClient(t, mailboxServer, nil)
-	credential, errLogin := NewService(options).Login(t.Context(), LoginInput{Credential: &Credential{
+	credential, errLogin := newTestWebService(options).Login(t.Context(), LoginInput{Credential: &Credential{
 		Type:        Provider,
 		Email:       "person@example.com",
 		LoginMethod: LoginMethodAPI798,
@@ -907,7 +907,7 @@ func TestServiceLoginWithExplicitAPI798DoesNotResendOnUpstreamFailure(t *testing
 	options := fixture.options(fixedNow)
 	options.API798PollInterval = time.Millisecond
 	options.API798HTTPClient = newAPI798TestClient(t, mailboxServer, nil)
-	_, errLogin := NewService(options).Login(t.Context(), LoginInput{Credential: &Credential{
+	_, errLogin := newTestWebService(options).Login(t.Context(), LoginInput{Credential: &Credential{
 		Type:        Provider,
 		Email:       "person@example.com",
 		LoginMethod: LoginMethodAPI798,
@@ -925,7 +925,7 @@ func TestServiceLoginWithExplicitAPI798DoesNotResendOnUpstreamFailure(t *testing
 }
 
 func TestAPI798LoginAcquisitionTimeoutHasIndependentMinimum(t *testing.T) {
-	service := NewService(Options{
+	service := newTestWebService(Options{
 		AcquisitionTimeout:       5 * time.Second,
 		API798AcquisitionTimeout: 10 * time.Second,
 	})
