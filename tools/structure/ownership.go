@@ -26,6 +26,7 @@ var loginAndBatchState = []string{
 }
 
 var ownershipRules = map[string]ownershipRule{
+	webAuthPackage:              {"Service", webLoginComponents},
 	"internal/runtime/executor": {"ChatGPTWebExecutor", []string{"chatGPTWebWork", "ChatGPTWebLoginCoordinator", "chatGPTWebReloginQueue", "chatGPTWebReloginTarget", "chatGPTWebAccountInfoRuntime", "accountInfoAccess", "accountInfoTaskScope", "accountInfoWaitList", "accountInfoReadyQueue", "accountInfoScheduleQueue"}},
 	"sdk/auth":                  {"Manager", []string{"loginTarget", "callbackWait"}},
 	"sdk/cliproxy": {"Service", []string{
@@ -52,7 +53,7 @@ var ownershipRules = map[string]ownershipRule{
 // package variables only. Local values, types and factory signatures are fine.
 var scopedRuntimeTypes = map[string][]string{
 	"internal/sentinel":               {"ComputePool", "ComputeServer", "ComputeSession", "RuntimeManager", "computeGeneration", "computeSDKSource", "LoginSession"},
-	"internal/auth/chatgptweb":        {"Service", "Client", "Sentinel", "sentinelTransport", "loginAuthorization", "api798MailboxSession"},
+	webAuthPackage:                    slices.Concat([]string{"Service", "LoginService", "Client"}, webLoginComponents),
 	"internal/cache":                  {"CodexIdentityAliases"},
 	"internal/auth/callback":          {"Server", "listenerRun", "Source"},
 	"sdk/auth":                        {"Manager", "loginTarget", "callbackWait"},
@@ -78,13 +79,14 @@ func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) 
 	core := dir == "internal/credentialedit" || dir == "internal/usage" || dir == "internal/registry" || dir == "sdk/cliproxy/auth" || dir == "sdk/cliproxy/usage"
 	scoped := scopedRuntimeTypes[dir]
 	if !checkOwner && !core && !independent && len(scoped) == 0 && dir != "internal/pathlock" &&
-		dir != "internal/browserprofile" && dir != "internal/sentinelconfig" && dir != "internal/sentinelcompat" {
+		dir != "internal/browserprofile" && dir != "internal/sentinelconfig" && dir != "internal/sentinelcompat" && dir != "internal/sentinelcontract" {
 		return
 	}
 	add := func(reason string, pos token.Pos) {
 		r.findings = append(r.findings, finding{file, reason, boundaryMetric, line(pos), 1})
 	}
 	computeBoundary(file, f, add)
+	checkLoginBoundaries(dir, f, add)
 	registryName := ""
 	for _, imp := range f.Imports {
 		id, err := strconv.Unquote(imp.Path.Value)
