@@ -8,10 +8,7 @@ import (
 )
 
 // ChatGPTWebSentinelObserver is the request-scoped Session Observer handle.
-type ChatGPTWebSentinelObserver interface {
-	Snapshot(context.Context) (string, error)
-	Close()
-}
+type ChatGPTWebSentinelObserver = sentinelcore.ObserverHandle
 
 // ChatGPTWebSentinelRuntime isolates executor orchestration from the SDK runtime.
 type ChatGPTWebSentinelRuntime interface {
@@ -54,7 +51,12 @@ func (runtime *chatGPTWebSentinelRuntime) BeginObserver(ctx context.Context, req
 	if runtime == nil || runtime.manager == nil {
 		return nil, nil
 	}
-	return runtime.manager.BeginObserver(ctx, request)
+	observer, err := runtime.manager.BeginObserver(ctx, request)
+	// A typed nil observer would otherwise become a non-nil interface.
+	if observer == nil {
+		return nil, err
+	}
+	return observer, err
 }
 
 func (runtime *chatGPTWebSentinelRuntime) SolveTurnstile(
