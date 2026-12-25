@@ -10,7 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelconfig"
 )
 
@@ -98,18 +99,18 @@ func TestSharedSolverRemoteSessionAndDrain(t *testing.T) {
 	server := httptest.NewServer(s.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { proxyCalls.Add(1); http.NotFound(w, r) })))
 	defer server.Close()
 	node := sentinelconfig.Node{Name: "node", URL: server.URL + cfg.Path(), APIKey: "solver-key"}
-	if _, err := chatgptweb.TestSentinelComputeNode(t.Context(), node); err != nil {
+	if _, err := sentinelcore.CheckComputeNode(t.Context(), node); err != nil {
 		t.Fatal(err)
 	}
-	pool := chatgptweb.NewSentinelComputePool()
+	pool := sentinelcore.NewComputePool()
 	defer pool.Close()
-	if err := pool.UpdateConfig("remote", sentinelconfig.Remote{Nodes: []sentinelconfig.Node{node}}, chatgptweb.SentinelRuntimeConfig{}); err != nil {
+	if err := pool.UpdateConfig("remote", sentinelconfig.Remote{Nodes: []sentinelconfig.Node{node}}, sentinelcore.RuntimeConfig{}); err != nil {
 		t.Fatal(err)
 	}
-	credential := &chatgptweb.Credential{Persona: chatgptweb.DefaultPersona(), DeviceID: "fixture"}
-	chatgptweb.ResolveCredentialPersona(credential, "fixture")
-	input := chatgptweb.SentinelComputeInput{Format: "conversation", Flow: "conversation", Clock: time.Now(), Environment: chatgptweb.SentinelComputeEnvironment{Persona: credential.Persona, DeviceID: "fixture", BrowserEnvironment: chatgptweb.ResolveCredentialBrowserEnvironment(credential, "fixture"), PageStartedAt: time.Now(), Location: "https://chatgpt.com/"}}
-	session, err := pool.Begin(t.Context(), "images", input, chatgptweb.SentinelComputeHooks{})
+	persona := browserprofile.ForSeed("fixture").Persona
+	identity := browserprofile.IdentityForSeed(persona, "fixture")
+	input := sentinelcore.ComputeInput{Format: "conversation", Flow: "conversation", Clock: time.Now(), Environment: sentinelcore.WireEnvironment{Persona: persona, DeviceID: "fixture", BrowserEnvironment: identity, PageStartedAt: time.Now(), Location: "https://chatgpt.com/"}}
+	session, err := pool.Begin(t.Context(), "images", input, sentinelcore.ComputeHooks{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,7 @@ func TestSharedSolverRemoteSessionAndDrain(t *testing.T) {
 	if response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatal("new proxy requests were accepted during solver drain")
 	}
-	if _, err = session.Solve(ctx, chatgptweb.SentinelComputeChallenge{}); err != nil {
+	if _, err = session.Solve(ctx, sentinelcore.Challenge{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = session.Snapshot(ctx); err != nil {

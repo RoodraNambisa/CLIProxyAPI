@@ -556,3 +556,8 @@ func tokenExpiryString(tokens ...string) string {
 	}
 	return ""
 }
+
+func stringValue(value any) string {
+	text, _ := value.(string)
+	return strings.TrimSpace(text)
+}

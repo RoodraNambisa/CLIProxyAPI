@@ -1,7 +1,6 @@
 package chatgptweb
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -74,21 +73,6 @@ func TestPersonaCatalogV3LocalePackMatchesHeadersAndNavigator(t *testing.T) {
 		}
 		client.CloseIdleConnections()
 
-		values, _, _ := normalizeConversationTurnstileEnvironment(
-			ConversationTurnstileEnvironment{Persona: persona},
-			testTime(),
-		)
-		languages, ok := values["window.navigator.languages"].(*conversationTurnstileArray)
-		wantLanguages := browserprofile.NavigatorLanguages(persona)
-		wantValues := make([]any, len(wantLanguages))
-		for index := range wantLanguages {
-			wantValues[index] = wantLanguages[index]
-		}
-		if values["window.navigator.language"] != persona.Language || !ok ||
-			!reflect.DeepEqual(languages.items, wantValues) {
-			t.Fatalf("locale %q navigator = language:%#v languages:%#v", persona.Language,
-				values["window.navigator.language"], languages)
-		}
 	}
 	if len(seen) != 1 {
 		t.Fatalf("tested locale packs = %d, want 1", len(seen))

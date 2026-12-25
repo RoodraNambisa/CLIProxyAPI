@@ -9,7 +9,7 @@
 !docker-entrypoint.sh
 
 # Embedded files are named explicitly so local data beside them stays out.
-!internal/auth/chatgptweb/sentinel_sdk_runtime.js
+!internal/sentinel/sentinel_sdk_runtime.js
 !internal/auth/copilot/compat.json
 !internal/misc/claude_code_instructions.txt
 !internal/registry/legacy_models.json

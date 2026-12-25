@@ -1,9 +1,9 @@
 package executor
 
 import (
-	web "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,7 +23,7 @@ func (p *webRuntimeLifecycleProbe) Close() {
 	}
 	p.closes.Add(1)
 }
-func (p *webRuntimeLifecycleProbe) UpdateConfig(web.SentinelRuntimeConfig) {
+func (p *webRuntimeLifecycleProbe) UpdateConfig(sentinelcore.RuntimeConfig) {
 	if p.updates.Add(1) == 1 && p.started != nil {
 		p.active.Store(true)
 		defer p.active.Store(false)

@@ -30,7 +30,3 @@ func (client *Client) BrowserTimezone() (BrowserTimezone, bool) {
 	}
 	return BrowserTimezone{}, false
 }
-
-func (environment ConversationTurnstileEnvironment) browserTimezone() (BrowserTimezone, error) {
-	return (BrowserTimezone{Name: environment.Timezone, OffsetMinutes: environment.TimezoneOffsetMinutes}).Normalized()
-}

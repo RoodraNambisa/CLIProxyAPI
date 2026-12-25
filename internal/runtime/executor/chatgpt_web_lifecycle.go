@@ -3,8 +3,8 @@ package executor
 import (
 	"time"
 
-	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcompat"
 	log "github.com/sirupsen/logrus"
 )
@@ -74,10 +74,10 @@ func (e *ChatGPTWebExecutor) UpdateConfig(cfg *config.Config) {
 			e.backgroundQueue.setConfig(false, policy.Workers, policy.QueueSize)
 		}
 		if e.sentinelRuntime != nil {
-			e.sentinelRuntime.UpdateConfig(chatgptwebauth.SentinelRuntimeConfig{})
+			e.sentinelRuntime.UpdateConfig(sentinelcore.RuntimeConfig{})
 		}
 		if e.sentinelCompute != nil {
-			_ = e.sentinelCompute.UpdateConfig("local", config.ChatGPTWebSentinelConfig{}.Remote, chatgptwebauth.SentinelRuntimeConfig{})
+			_ = e.sentinelCompute.UpdateConfig("local", config.ChatGPTWebSentinelConfig{}.Remote, sentinelcore.RuntimeConfig{})
 		}
 		if e.accountInfo != nil {
 			e.accountInfo.updateConfig(nil)

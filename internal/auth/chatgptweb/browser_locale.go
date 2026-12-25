@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"sync"
-
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
 type browserRegionFlowKey struct{}
@@ -61,11 +59,4 @@ func (client *Client) BrowserLocale() *BrowserLocale {
 		}
 	}
 	return nil
-}
-func (environment ConversationTurnstileEnvironment) browserLanguage() (string, []string) {
-	if environment.Locale != nil {
-		return environment.Locale.Language, environment.Locale.Languages()
-	}
-	persona := browserprofile.CanonicalPersona(environment.Persona)
-	return persona.Language, browserprofile.NavigatorLanguages(persona)
 }

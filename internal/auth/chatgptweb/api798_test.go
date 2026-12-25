@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 )
 
 const api798TestURL = "http://api798.com/get_code?email=person%40example.com&auth_code=opaque%2Bvalue%252F"
@@ -271,8 +273,8 @@ func TestServiceLoginWithExplicitAPI798(t *testing.T) {
 	service := NewService(options)
 	observer := &sentinelTestObserver{token: `{"so":"fixture"}`}
 	credential, errLogin := service.Login(t.Context(), LoginInput{
-		BeginSentinelObserver: func(_ context.Context, request SentinelSDKRequest) (SentinelObserverHandle, error) {
-			if request.Flow != "email_otp_validate" || !sentinelObserverRequired(request.Challenge) {
+		BeginSentinelObserver: func(_ context.Context, request sentinelcore.SDKRequest) (SentinelObserverHandle, error) {
+			if request.Flow != "email_otp_validate" || !sentinelcore.ObserverRequired(request.Challenge) {
 				t.Fatalf("observer request = %#v", request)
 			}
 			return observer, nil

@@ -18,6 +18,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxyregion"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcompat"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
@@ -338,13 +339,13 @@ func (e *ChatGPTWebExecutor) chatGPTWebRequirements(ctx context.Context, client 
 		return chatGPTWebRequirements{}, err
 	}
 	setPhase(cliproxyexecutor.ImagePhaseRequirementsLocal)
-	sources, dataBuild := chatgptwebauth.ParseConversationPoWResources(bootstrap)
-	sdkResource := chatgptwebauth.ParseConversationSentinelSDKResource(bootstrap)
+	sources, dataBuild := sentinelcore.ParseConversationPoWResources(bootstrap)
+	sdkResource := sentinelcore.ParseConversationSentinelSDKResource(bootstrap)
 	if sdkResource.URL == "" {
-		sdkResource = chatgptwebauth.DefaultConversationSentinelSDKResource()
+		sdkResource = sentinelcore.DefaultConversationSentinelSDKResource()
 	}
 	timezone := e.chatGPTWebTimezoneForClient(client)
-	sentinelEnvironment := chatgptwebauth.ConversationTurnstileEnvironment{
+	sentinelEnvironment := sentinelcore.ConversationTurnstileEnvironment{
 		Locale:                client.BrowserLocale(),
 		Compatibility:         policy,
 		Persona:               credential.Persona,
@@ -356,25 +357,25 @@ func (e *ChatGPTWebExecutor) chatGPTWebRequirements(ctx context.Context, client 
 		Timezone:              timezone.Timezone,
 		TimezoneOffsetMinutes: timezone.OffsetMinutes,
 	}
-	var remoteCompute *chatgptwebauth.SentinelComputeSession
+	var remoteCompute *sentinelcore.ComputeSession
 	var pToken string
-	computeScope := chatgptwebauth.SentinelComputeScope(ctx)
+	computeScope := sentinelcore.ComputeScope(ctx)
 	if e.sentinelCompute.Enabled(computeScope) {
 		computeFetcher := e.chatGPTWebSentinelSDKFetcher(client, credential)
 		if e.sentinelSDKFetcherFactory != nil {
 			computeFetcher = e.sentinelSDKFetcherFactory(client, credential)
 		}
-		remoteCompute, err = e.sentinelCompute.Begin(ctx, computeScope, chatgptwebauth.SentinelComputeInput{
-			Format: "conversation", Environment: chatgptwebauth.ComputeEnvironment(sentinelEnvironment), DataBuild: dataBuild,
+		remoteCompute, err = e.sentinelCompute.Begin(ctx, computeScope, sentinelcore.ComputeInput{
+			Format: "conversation", Environment: sentinelcore.ComputeEnvironment(sentinelEnvironment), DataBuild: dataBuild,
 			Flow: "conversation", Clock: e.now(), SDKURL: sdkResource.URL, SDKSHA256: sdkResource.SHA256, SDKIntegrityRequired: sdkResource.IntegrityRequired,
-		}, chatgptwebauth.SentinelComputeHooks{Reader: e.runtimeRand, Now: e.now, Fetcher: computeFetcher})
+		}, sentinelcore.ComputeHooks{Reader: e.runtimeRand, Now: e.now, Fetcher: computeFetcher})
 		if err != nil {
 			return chatGPTWebRequirements{}, err
 		}
 		defer remoteCompute.Close()
 		pToken = remoteCompute.RequirementsToken()
 	} else {
-		pToken, err = chatgptwebauth.BuildConversationRequirementsTokenWithEnvironment(sentinelEnvironment, sources, dataBuild, e.runtimeRand, e.now)
+		pToken, err = sentinelcore.BuildConversationRequirementsTokenWithEnvironment(sentinelEnvironment, sources, dataBuild, e.runtimeRand, e.now)
 	}
 	if err != nil {
 		return chatGPTWebRequirements{}, chatGPTWebLocalProtocolError(
@@ -390,7 +391,7 @@ func (e *ChatGPTWebExecutor) chatGPTWebRequirements(ctx context.Context, client 
 	if e.sentinelSDKFetcherFactory != nil {
 		sdkFetcher = e.sentinelSDKFetcherFactory(client, credential)
 	}
-	sdkRequest := chatgptwebauth.SentinelSDKRequest{
+	sdkRequest := sentinelcore.SDKRequest{
 		BaseURL:           baseURL,
 		SDKURL:            sdkResource.URL,
 		ScriptSources:     sources,
@@ -411,7 +412,7 @@ func (e *ChatGPTWebExecutor) chatGPTWebRequirements(ctx context.Context, client 
 	turnstileToken := ""
 	if remoteCompute != nil {
 		setPhase(cliproxyexecutor.ImagePhaseRequirementsObserver)
-		computed, computeErr := remoteCompute.Solve(ctx, chatgptwebauth.ComputeChallenge(prepare, true))
+		computed, computeErr := remoteCompute.Solve(ctx, sentinelcore.ComputeChallenge(prepare, true))
 		if computeErr != nil {
 			return chatGPTWebRequirements{}, computeErr
 		}
@@ -437,7 +438,7 @@ func (e *ChatGPTWebExecutor) chatGPTWebRequirements(ctx context.Context, client 
 		if requiredJSONFlag(prepare, "proofofwork", "required") {
 			setPhase(cliproxyexecutor.ImagePhaseRequirementsProof)
 			proof, _ := prepare["proofofwork"].(map[string]any)
-			proofToken, err = chatgptwebauth.BuildConversationProofTokenWithEnvironment(
+			proofToken, err = sentinelcore.BuildConversationProofTokenWithEnvironment(
 				ctx,
 				chatGPTWebAnyString(proof["seed"]),
 				chatGPTWebAnyString(proof["difficulty"]),
@@ -462,7 +463,7 @@ func (e *ChatGPTWebExecutor) chatGPTWebRequirements(ctx context.Context, client 
 					"ChatGPT Web Turnstile challenge is missing dx",
 				)
 			}
-			goRequest := chatgptwebauth.ConversationTurnstileSolveRequest{
+			goRequest := sentinelcore.ConversationTurnstileSolveRequest{
 				DX:                dx,
 				RequirementsToken: pToken,
 				Environment:       sentinelEnvironment,
@@ -470,7 +471,7 @@ func (e *ChatGPTWebExecutor) chatGPTWebRequirements(ctx context.Context, client 
 				Now:               e.now,
 			}
 			if e.sentinelRuntime == nil {
-				turnstileToken, err = chatgptwebauth.BuildConversationTurnstileTokenWithEnvironment(
+				turnstileToken, err = sentinelcore.BuildConversationTurnstileTokenWithEnvironment(
 					ctx, dx, pToken, sentinelEnvironment, e.runtimeRand, e.now,
 				)
 			} else {
@@ -480,7 +481,7 @@ func (e *ChatGPTWebExecutor) chatGPTWebRequirements(ctx context.Context, client 
 				if ctx != nil && ctx.Err() != nil {
 					return chatGPTWebRequirements{}, ctx.Err()
 				}
-				var runtimeErr *chatgptwebauth.SentinelRuntimeError
+				var runtimeErr *sentinelcore.RuntimeError
 				if errors.As(err, &runtimeErr) {
 					return chatGPTWebRequirements{}, chatGPTWebSentinelRuntimeProtocolError(runtimeErr)
 				}
@@ -511,7 +512,7 @@ func (e *ChatGPTWebExecutor) chatGPTWebRequirements(ctx context.Context, client 
 			if observerErr != nil {
 				return chatGPTWebRequirements{}, chatGPTWebSentinelObserverProtocolError(observerErr)
 			}
-			return chatGPTWebRequirements{}, chatGPTWebSentinelObserverProtocolError(&chatgptwebauth.SentinelRuntimeError{
+			return chatGPTWebRequirements{}, chatGPTWebSentinelObserverProtocolError(&sentinelcore.RuntimeError{
 				Code: "sentinel_session_observer_unavailable",
 				Err:  errors.New("Sentinel Session Observer is unavailable"),
 			})
@@ -535,7 +536,7 @@ func (e *ChatGPTWebExecutor) readWebBootstrap(ctx context.Context, client *chatg
 	var response *fhttp.Response
 	var bootstrap []byte
 	var err error
-	if chatgptwebauth.SentinelComputeScope(ctx) == "images" {
+	if sentinelcore.ComputeScope(ctx) == "images" {
 		response, bootstrap, err = e.fetchChatGPTWebImageBootstrap(ctx, client, credential, baseURL+bootstrapPath, bootstrapHeaders)
 	} else {
 		response, err = e.doChatGPTWebBootstrapRequest(ctx, client, credential, baseURL+bootstrapPath, bootstrapHeaders)
@@ -635,7 +636,7 @@ func chatGPTWebSentinelTransportKey(client *chatgptwebauth.Client) string {
 	return fmt.Sprintf("%x", digest[:])
 }
 
-func (e *ChatGPTWebExecutor) chatGPTWebSentinelSDKFetcher(client *chatgptwebauth.Client, credential *chatgptwebauth.Credential) chatgptwebauth.SentinelSDKFetcher {
+func (e *ChatGPTWebExecutor) chatGPTWebSentinelSDKFetcher(client *chatgptwebauth.Client, credential *chatgptwebauth.Credential) sentinelcore.SDKFetcher {
 	return func(ctx context.Context, targetURL string, maxBytes int64) ([]byte, string, string, error) {
 		if client == nil {
 			return nil, "", "", errors.New("chatgpt web SDK client is nil")
@@ -689,7 +690,7 @@ func chatGPTWebSentinelRuntimeProtocolError(err error) statusErr {
 	code := "sentinel_sdk_unavailable"
 	statusCode := http.StatusServiceUnavailable
 	message := "ChatGPT Web Sentinel SDK is temporarily unavailable"
-	var runtimeErr *chatgptwebauth.SentinelRuntimeError
+	var runtimeErr *sentinelcore.RuntimeError
 	var retryAfter *time.Duration
 	if errors.As(err, &runtimeErr) {
 		if strings.TrimSpace(runtimeErr.Code) != "" {
@@ -723,7 +724,7 @@ func chatGPTWebSentinelRuntimeProtocolError(err error) statusErr {
 }
 
 func chatGPTWebSentinelObserverProtocolError(err error) statusErr {
-	var runtimeErr *chatgptwebauth.SentinelRuntimeError
+	var runtimeErr *sentinelcore.RuntimeError
 	if errors.As(err, &runtimeErr) && strings.TrimSpace(runtimeErr.Code) == "sentinel_sdk_busy" {
 		return chatGPTWebSentinelRuntimeProtocolError(err)
 	}
@@ -731,7 +732,7 @@ func chatGPTWebSentinelObserverProtocolError(err error) statusErr {
 	if runtimeErr != nil {
 		retryAfter = runtimeErr.RetryAfter
 	}
-	return chatGPTWebSentinelRuntimeProtocolError(&chatgptwebauth.SentinelRuntimeError{
+	return chatGPTWebSentinelRuntimeProtocolError(&sentinelcore.RuntimeError{
 		Code:       "sentinel_session_observer_unavailable",
 		RetryAfter: retryAfter,
 		Err:        err,

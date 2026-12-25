@@ -19,6 +19,7 @@ import (
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
@@ -36,7 +37,7 @@ return t.init=we,t.sessionObserverToken=async function(t){return null},t.token=y
 
 type fakeChatGPTWebSentinelRuntime struct {
 	mu            sync.Mutex
-	config        chatgptwebauth.SentinelRuntimeConfig
+	config        sentinelcore.RuntimeConfig
 	beginErr      error
 	snapshotErr   error
 	fallbackCount atomic.Int64
@@ -44,23 +45,23 @@ type fakeChatGPTWebSentinelRuntime struct {
 }
 
 type fakeChatGPTWebSentinelObserver struct {
-	request     chatgptwebauth.SentinelSDKRequest
+	request     sentinelcore.SDKRequest
 	snapshotErr error
 }
 
 func (runtime *fakeChatGPTWebSentinelRuntime) Close() {}
 
-func (runtime *fakeChatGPTWebSentinelRuntime) UpdateConfig(config chatgptwebauth.SentinelRuntimeConfig) {
+func (runtime *fakeChatGPTWebSentinelRuntime) UpdateConfig(config sentinelcore.RuntimeConfig) {
 	runtime.mu.Lock()
 	runtime.config = config
 	runtime.mu.Unlock()
 }
 
-func (runtime *fakeChatGPTWebSentinelRuntime) Snapshot() chatgptwebauth.SentinelRuntimeSnapshot {
+func (runtime *fakeChatGPTWebSentinelRuntime) Snapshot() sentinelcore.RuntimeSnapshot {
 	runtime.mu.Lock()
 	config := runtime.config
 	runtime.mu.Unlock()
-	return chatgptwebauth.SentinelRuntimeSnapshot{
+	return sentinelcore.RuntimeSnapshot{
 		Initialized:   runtime.initialized.Load(),
 		Available:     config.Enabled,
 		WorkerLimit:   config.Workers,
@@ -68,7 +69,7 @@ func (runtime *fakeChatGPTWebSentinelRuntime) Snapshot() chatgptwebauth.Sentinel
 	}
 }
 
-func (runtime *fakeChatGPTWebSentinelRuntime) BeginObserver(_ context.Context, request chatgptwebauth.SentinelSDKRequest) (helps.ChatGPTWebSentinelObserver, error) {
+func (runtime *fakeChatGPTWebSentinelRuntime) BeginObserver(_ context.Context, request sentinelcore.SDKRequest) (helps.ChatGPTWebSentinelObserver, error) {
 	runtime.mu.Lock()
 	config := runtime.config
 	beginErr := runtime.beginErr
@@ -81,7 +82,7 @@ func (runtime *fakeChatGPTWebSentinelRuntime) BeginObserver(_ context.Context, r
 		return nil, beginErr
 	}
 	if strings.TrimSpace(request.SDKURL) == "" {
-		return nil, &chatgptwebauth.SentinelRuntimeError{Code: "sentinel_sdk_unavailable", Err: errors.New("Sentinel SDK URL is missing")}
+		return nil, &sentinelcore.RuntimeError{Code: "sentinel_sdk_unavailable", Err: errors.New("Sentinel SDK URL is missing")}
 	}
 	runtime.initialized.Store(true)
 	return &fakeChatGPTWebSentinelObserver{request: request, snapshotErr: snapshotErr}, nil
@@ -89,8 +90,8 @@ func (runtime *fakeChatGPTWebSentinelRuntime) BeginObserver(_ context.Context, r
 
 func (runtime *fakeChatGPTWebSentinelRuntime) SolveTurnstile(
 	ctx context.Context,
-	_ chatgptwebauth.ConversationTurnstileSolveRequest,
-	request chatgptwebauth.SentinelSDKRequest,
+	_ sentinelcore.ConversationTurnstileSolveRequest,
+	request sentinelcore.SDKRequest,
 	_ helps.ChatGPTWebSentinelObserver,
 ) (string, error) {
 	runtime.mu.Lock()
@@ -220,12 +221,12 @@ func TestChatGPTWebRequirementsUsesPinnedSDKWhenBootstrapOmitsSentinelScript(t *
 	executor := NewChatGPTWebExecutor(&config.Config{}, nil)
 	executor.sentinelRuntime.Close()
 	runtime := &fakeChatGPTWebSentinelRuntime{
-		config: chatgptwebauth.SentinelRuntimeConfig{Enabled: true, Workers: 1, QueueSize: 2, CacheVersions: 3},
+		config: sentinelcore.RuntimeConfig{Enabled: true, Workers: 1, QueueSize: 2, CacheVersions: 3},
 	}
 	executor.sentinelRuntime = runtime
 	executor.runtimeBaseURL = server.URL
 	var fetchedURL string
-	executor.sentinelSDKFetcherFactory = func(*chatgptwebauth.Client, *chatgptwebauth.Credential) chatgptwebauth.SentinelSDKFetcher {
+	executor.sentinelSDKFetcherFactory = func(*chatgptwebauth.Client, *chatgptwebauth.Credential) sentinelcore.SDKFetcher {
 		return func(_ context.Context, targetURL string, _ int64) ([]byte, string, string, error) {
 			fetchedURL = targetURL
 			return []byte(chatGPTWebSentinelRuntimeTestSDK), "application/javascript", targetURL, nil
@@ -237,7 +238,7 @@ func TestChatGPTWebRequirementsUsesPinnedSDKWhenBootstrapOmitsSentinelScript(t *
 	if requirements.TurnstileToken != "sdk-turnstile-token" {
 		t.Fatalf("Turnstile token = %q", requirements.TurnstileToken)
 	}
-	resource := chatgptwebauth.DefaultConversationSentinelSDKResource()
+	resource := sentinelcore.DefaultConversationSentinelSDKResource()
 	if fetchedURL != resource.URL {
 		t.Fatalf("SDK URL = %q, want %q", fetchedURL, resource.URL)
 	}
@@ -294,7 +295,7 @@ func TestChatGPTWebRequirementsUsesFinalizeTokenWhenObserverPoolIsBusy(t *testin
 	defer func() { _ = executor.Close() }()
 	runtime := executor.sentinelRuntime.(*fakeChatGPTWebSentinelRuntime)
 	runtime.mu.Lock()
-	runtime.beginErr = &chatgptwebauth.SentinelRuntimeError{
+	runtime.beginErr = &sentinelcore.RuntimeError{
 		Code:       "sentinel_sdk_busy",
 		RetryAfter: time.Second,
 		Err:        errors.New("queue full"),
@@ -518,7 +519,7 @@ func TestChatGPTWebSentinelSDKFetcherDoesNotSendCredentialCookies(t *testing.T) 
 }
 
 func TestChatGPTWebSentinelBusyErrorDoesNotMutateAuthState(t *testing.T) {
-	err := chatGPTWebSentinelRuntimeProtocolError(&chatgptwebauth.SentinelRuntimeError{
+	err := chatGPTWebSentinelRuntimeProtocolError(&sentinelcore.RuntimeError{
 		Code:       "sentinel_sdk_busy",
 		RetryAfter: time.Second,
 		Err:        errors.New("queue full"),
@@ -532,7 +533,7 @@ func TestChatGPTWebSentinelBusyErrorDoesNotMutateAuthState(t *testing.T) {
 	if got := err.Headers().Get("Retry-After"); got != "1" {
 		t.Fatalf("Retry-After header = %q", got)
 	}
-	observerErr := chatGPTWebSentinelObserverProtocolError(&chatgptwebauth.SentinelRuntimeError{
+	observerErr := chatGPTWebSentinelObserverProtocolError(&sentinelcore.RuntimeError{
 		Code:       "sentinel_sdk_busy",
 		RetryAfter: time.Second,
 		Err:        errors.New("queue full"),
@@ -543,7 +544,7 @@ func TestChatGPTWebSentinelBusyErrorDoesNotMutateAuthState(t *testing.T) {
 }
 
 func TestChatGPTWebSentinelObserverUnavailablePreservesRetryAfter(t *testing.T) {
-	err := chatGPTWebSentinelObserverProtocolError(&chatgptwebauth.SentinelRuntimeError{
+	err := chatGPTWebSentinelObserverProtocolError(&sentinelcore.RuntimeError{
 		Code:       "sentinel_sdk_unavailable",
 		RetryAfter: 37 * time.Second,
 		Err:        errors.New("source circuit is open"),
@@ -592,7 +593,7 @@ func newChatGPTWebSentinelTestExecutor(baseURL, sdkSource string) (*ChatGPTWebEx
 	executor := NewChatGPTWebExecutor(&config.Config{}, nil)
 	executor.sentinelRuntime.Close()
 	runtime := &fakeChatGPTWebSentinelRuntime{
-		config: chatgptwebauth.SentinelRuntimeConfig{Enabled: true, Workers: 1, QueueSize: 2, CacheVersions: 3},
+		config: sentinelcore.RuntimeConfig{Enabled: true, Workers: 1, QueueSize: 2, CacheVersions: 3},
 	}
 	if strings.Contains(sdkSource, "snapshot must not run") {
 		runtime.snapshotErr = errors.New("snapshot must not run")
@@ -600,7 +601,7 @@ func newChatGPTWebSentinelTestExecutor(baseURL, sdkSource string) (*ChatGPTWebEx
 	executor.sentinelRuntime = runtime
 	executor.runtimeBaseURL = baseURL
 	var fetches atomic.Int64
-	executor.sentinelSDKFetcherFactory = func(*chatgptwebauth.Client, *chatgptwebauth.Credential) chatgptwebauth.SentinelSDKFetcher {
+	executor.sentinelSDKFetcherFactory = func(*chatgptwebauth.Client, *chatgptwebauth.Credential) sentinelcore.SDKFetcher {
 		return func(_ context.Context, targetURL string, maxBytes int64) ([]byte, string, string, error) {
 			fetches.Add(1)
 			if targetURL != "https://sentinel.openai.com/sentinel/20260721/sdk.js" {

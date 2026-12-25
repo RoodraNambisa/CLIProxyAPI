@@ -289,7 +289,7 @@ type loginAuthorization struct {
 	mailbox         *api798MailboxSession
 	deviceID, state string
 	pkce            PKCE
-	sentinel        *Sentinel
+	sentinel        loginHeaders
 	relogin         bool
 }
 

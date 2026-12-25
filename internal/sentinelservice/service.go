@@ -10,16 +10,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelconfig"
 )
 
 type Snapshot struct {
-	Running         bool                                     `json:"running"`
-	Address         string                                   `json:"address"`
-	AccessPath      string                                   `json:"access_path"`
-	RestartRequired bool                                     `json:"restart_required"`
-	Runtime         chatgptweb.SentinelComputeServerSnapshot `json:"runtime"`
+	Running         bool                               `json:"running"`
+	Address         string                             `json:"address"`
+	AccessPath      string                             `json:"access_path"`
+	RestartRequired bool                               `json:"restart_required"`
+	Runtime         sentinelcore.ComputeServerSnapshot `json:"runtime"`
 }
 
 // The HTTP listener owns its mount and graceful shutdown budget. The
@@ -38,7 +38,7 @@ type Service struct {
 	mu       sync.Mutex
 	settings listenerSettings
 	path     string
-	node     *chatgptweb.SentinelComputeServer
+	node     *sentinelcore.ComputeServer
 	address  string
 	started  bool
 	// Allocated under mu when shutdown starts. Only the first caller drains.
@@ -47,7 +47,7 @@ type Service struct {
 }
 
 func New(cfg sentinelconfig.Server) (*Service, error) {
-	node, err := chatgptweb.NewSentinelComputeServer(cfg)
+	node, err := sentinelcore.NewComputeServer(cfg)
 	if err != nil {
 		return nil, err
 	}

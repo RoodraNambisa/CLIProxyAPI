@@ -555,17 +555,6 @@ type LoginInput struct {
 	Relogin            bool
 }
 
-// SentinelObserverHandle is the request-scoped Session Observer used by
-// authentication flows that require both Sentinel headers.
-type SentinelObserverHandle interface {
-	Snapshot(context.Context) (string, error)
-	Close()
-}
-
-// SentinelObserverStarter binds authentication to the executor-owned Sentinel
-// runtime without coupling the authentication package to executor helpers.
-type SentinelObserverStarter func(context.Context, SentinelSDKRequest) (SentinelObserverHandle, error)
-
 // LoginProxyConfig configures the dynamic proxy used only during interactive login.
 type LoginProxyConfig struct {
 	Enabled            bool

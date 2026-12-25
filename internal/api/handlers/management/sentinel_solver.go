@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelconfig"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelservice"
 )
@@ -43,7 +43,7 @@ func (h *Handler) GetRuntimeCapabilities(c *gin.Context) {
 	if h.sentinelOnly {
 		role = "sentinel-solver"
 	}
-	c.JSON(http.StatusOK, gin.H{"role": role, "sentinel_solver": true, "sentinel_protocol": chatgptweb.SentinelComputeProtocol})
+	c.JSON(http.StatusOK, gin.H{"role": role, "sentinel_solver": true, "sentinel_protocol": sentinelcore.ComputeProtocol})
 }
 
 func (h *Handler) GetSentinelSolver(c *gin.Context) {
@@ -119,7 +119,7 @@ func (h *Handler) TestSentinelNode(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid node"})
 		return
 	}
-	status, err := chatgptweb.TestSentinelComputeNode(c.Request.Context(), node)
+	status, err := sentinelcore.CheckComputeNode(c.Request.Context(), node)
 	if err != nil {
 		c.JSON(502, gin.H{"error": err.Error()})
 		return

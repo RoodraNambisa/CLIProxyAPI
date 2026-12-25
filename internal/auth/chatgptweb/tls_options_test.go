@@ -63,7 +63,7 @@ func TestTLSTrustAnchorsDefaultAndContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.CloseIdleConnections()
-	if (&Sentinel{client: client}).transportKey() == (&Sentinel{client: other}).transportKey() {
+	if (&sentinelTransport{client: client}).TransportKey() == (&sentinelTransport{client: other}).TransportKey() {
 		t.Fatal("SDK transports share different TLS policies")
 	}
 	client.loginRetry = &loginClientRetry{selector: &loginProxySelector{fixed: "http://127.0.0.1:1"}, attempts: 2}

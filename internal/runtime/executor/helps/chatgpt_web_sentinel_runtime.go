@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 )
 
 // ChatGPTWebSentinelObserver is the request-scoped Session Observer handle.
@@ -16,19 +16,19 @@ type ChatGPTWebSentinelObserver interface {
 // ChatGPTWebSentinelRuntime isolates executor orchestration from the SDK runtime.
 type ChatGPTWebSentinelRuntime interface {
 	Close()
-	UpdateConfig(chatgptwebauth.SentinelRuntimeConfig)
-	Snapshot() chatgptwebauth.SentinelRuntimeSnapshot
-	BeginObserver(context.Context, chatgptwebauth.SentinelSDKRequest) (ChatGPTWebSentinelObserver, error)
-	SolveTurnstile(context.Context, chatgptwebauth.ConversationTurnstileSolveRequest, chatgptwebauth.SentinelSDKRequest, ChatGPTWebSentinelObserver) (string, error)
+	UpdateConfig(sentinelcore.RuntimeConfig)
+	Snapshot() sentinelcore.RuntimeSnapshot
+	BeginObserver(context.Context, sentinelcore.SDKRequest) (ChatGPTWebSentinelObserver, error)
+	SolveTurnstile(context.Context, sentinelcore.ConversationTurnstileSolveRequest, sentinelcore.SDKRequest, ChatGPTWebSentinelObserver) (string, error)
 }
 
 type chatGPTWebSentinelRuntime struct {
-	manager *chatgptwebauth.SentinelRuntimeManager
+	manager *sentinelcore.RuntimeManager
 }
 
 // NewChatGPTWebSentinelRuntime creates the production Sentinel runtime adapter.
-func NewChatGPTWebSentinelRuntime(config chatgptwebauth.SentinelRuntimeConfig) ChatGPTWebSentinelRuntime {
-	return &chatGPTWebSentinelRuntime{manager: chatgptwebauth.NewSentinelRuntimeManager(config)}
+func NewChatGPTWebSentinelRuntime(config sentinelcore.RuntimeConfig) ChatGPTWebSentinelRuntime {
+	return &chatGPTWebSentinelRuntime{manager: sentinelcore.NewRuntimeManager(config)}
 }
 
 func (runtime *chatGPTWebSentinelRuntime) Close() {
@@ -37,20 +37,20 @@ func (runtime *chatGPTWebSentinelRuntime) Close() {
 	}
 }
 
-func (runtime *chatGPTWebSentinelRuntime) UpdateConfig(config chatgptwebauth.SentinelRuntimeConfig) {
+func (runtime *chatGPTWebSentinelRuntime) UpdateConfig(config sentinelcore.RuntimeConfig) {
 	if runtime != nil && runtime.manager != nil {
 		runtime.manager.UpdateConfig(config)
 	}
 }
 
-func (runtime *chatGPTWebSentinelRuntime) Snapshot() chatgptwebauth.SentinelRuntimeSnapshot {
+func (runtime *chatGPTWebSentinelRuntime) Snapshot() sentinelcore.RuntimeSnapshot {
 	if runtime == nil || runtime.manager == nil {
-		return chatgptwebauth.SentinelRuntimeSnapshot{}
+		return sentinelcore.RuntimeSnapshot{}
 	}
 	return runtime.manager.Snapshot()
 }
 
-func (runtime *chatGPTWebSentinelRuntime) BeginObserver(ctx context.Context, request chatgptwebauth.SentinelSDKRequest) (ChatGPTWebSentinelObserver, error) {
+func (runtime *chatGPTWebSentinelRuntime) BeginObserver(ctx context.Context, request sentinelcore.SDKRequest) (ChatGPTWebSentinelObserver, error) {
 	if runtime == nil || runtime.manager == nil {
 		return nil, nil
 	}
@@ -59,12 +59,12 @@ func (runtime *chatGPTWebSentinelRuntime) BeginObserver(ctx context.Context, req
 
 func (runtime *chatGPTWebSentinelRuntime) SolveTurnstile(
 	ctx context.Context,
-	goRequest chatgptwebauth.ConversationTurnstileSolveRequest,
-	sdkRequest chatgptwebauth.SentinelSDKRequest,
+	goRequest sentinelcore.ConversationTurnstileSolveRequest,
+	sdkRequest sentinelcore.SDKRequest,
 	observer ChatGPTWebSentinelObserver,
 ) (string, error) {
 	if runtime == nil || runtime.manager == nil {
-		return chatgptwebauth.BuildConversationTurnstileTokenWithEnvironment(
+		return sentinelcore.BuildConversationTurnstileTokenWithEnvironment(
 			ctx,
 			goRequest.DX,
 			goRequest.RequirementsToken,
@@ -73,10 +73,10 @@ func (runtime *chatGPTWebSentinelRuntime) SolveTurnstile(
 			goRequest.Now,
 		)
 	}
-	var nativeObserver *chatgptwebauth.SentinelObserver
+	var nativeObserver *sentinelcore.Observer
 	if observer != nil {
 		var ok bool
-		nativeObserver, ok = observer.(*chatgptwebauth.SentinelObserver)
+		nativeObserver, ok = observer.(*sentinelcore.Observer)
 		if !ok {
 			return "", errors.New("invalid ChatGPT Web Sentinel observer")
 		}

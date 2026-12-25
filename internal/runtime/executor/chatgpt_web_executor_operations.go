@@ -11,6 +11,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxyregion"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
@@ -207,13 +208,13 @@ func (e *ChatGPTWebExecutor) loginWithRuntimeSnapshot(ctx context.Context, input
 		ctx = chatgptwebauth.WithBrowserRegionPolicy(ctx, cfg.ChatGPTWeb, proxyregion.Route{ProxyURL: input.ProxyURL})
 	}
 	if e.sentinelCompute != nil {
-		ctx = chatgptwebauth.WithSentinelComputePool(ctx, e.sentinelCompute)
+		ctx = sentinelcore.WithComputePool(ctx, e.sentinelCompute)
 	}
 	if cfg != nil {
 		input.AllowAutoAPI798 = cfg.ChatGPTWeb.API798AutoLoginEnabled
 	}
 	if input.BeginSentinelObserver == nil && e.sentinelRuntime != nil {
-		input.BeginSentinelObserver = func(ctx context.Context, request chatgptwebauth.SentinelSDKRequest) (chatgptwebauth.SentinelObserverHandle, error) {
+		input.BeginSentinelObserver = func(ctx context.Context, request sentinelcore.SDKRequest) (sentinelcore.ObserverHandle, error) {
 			observer, errBegin := e.sentinelRuntime.BeginObserver(ctx, request)
 			if observer == nil {
 				return nil, errBegin

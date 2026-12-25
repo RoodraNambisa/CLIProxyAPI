@@ -15,12 +15,13 @@ import (
 	"github.com/gin-gonic/gin"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
 type sentinelSnapshotTestExecutor struct {
 	coreauth.ProviderExecutor
-	snapshot chatgptwebauth.SentinelRuntimeSnapshot
+	snapshot sentinelcore.RuntimeSnapshot
 }
 
 type sentinelConfigUpdateTestExecutor struct {
@@ -33,7 +34,7 @@ type sentinelBlockingSnapshotExecutor struct {
 	coreauth.ProviderExecutor
 	started  chan struct{}
 	release  chan struct{}
-	snapshot chatgptwebauth.SentinelRuntimeSnapshot
+	snapshot sentinelcore.RuntimeSnapshot
 	once     sync.Once
 }
 
@@ -41,7 +42,7 @@ func (executor *sentinelBlockingSnapshotExecutor) Identifier() string {
 	return chatgptwebauth.Provider
 }
 
-func (executor *sentinelBlockingSnapshotExecutor) SentinelSnapshot() chatgptwebauth.SentinelRuntimeSnapshot {
+func (executor *sentinelBlockingSnapshotExecutor) SentinelSnapshot() sentinelcore.RuntimeSnapshot {
 	executor.once.Do(func() { close(executor.started) })
 	<-executor.release
 	return executor.snapshot
@@ -62,7 +63,7 @@ func (executor sentinelSnapshotTestExecutor) Identifier() string {
 	return chatgptwebauth.Provider
 }
 
-func (executor sentinelSnapshotTestExecutor) SentinelSnapshot() chatgptwebauth.SentinelRuntimeSnapshot {
+func (executor sentinelSnapshotTestExecutor) SentinelSnapshot() sentinelcore.RuntimeSnapshot {
 	return executor.snapshot
 }
 
@@ -85,7 +86,7 @@ func TestGetChatGPTWebSentinelReturnsDefaultsWithoutExecutor(t *testing.T) {
 
 func TestGetChatGPTWebSentinelReturnsRuntimeSnapshot(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
-	manager.RegisterExecutor(sentinelSnapshotTestExecutor{snapshot: chatgptwebauth.SentinelRuntimeSnapshot{
+	manager.RegisterExecutor(sentinelSnapshotTestExecutor{snapshot: sentinelcore.RuntimeSnapshot{
 		SDKRuntimeEnabled:              true,
 		SDKWorkers:                     3,
 		SDKQueueSize:                   8,
@@ -113,7 +114,7 @@ func TestGetChatGPTWebSentinelReturnsRuntimeSnapshot(t *testing.T) {
 		LastCompatibilityKind:          "unsupported_value",
 		LastCompatibilityOperationHash: strings.Repeat("a", 64),
 		LastError:                      "previous failure",
-		PersonaOutcomes: []chatgptwebauth.PersonaOutcomeSnapshot{{
+		PersonaOutcomes: []sentinelcore.PersonaOutcomeSnapshot{{
 			CatalogVersion:       "v2",
 			CatalogID:            "c146-mac-m2-1470",
 			TransportPersonaID:   "c146-mac-m2-1470",
@@ -159,7 +160,7 @@ func TestGetChatGPTWebSentinelAllowsConfigUpdateWhileRuntimeSnapshotBlocked(t *t
 	executor := &sentinelBlockingSnapshotExecutor{
 		started: make(chan struct{}),
 		release: make(chan struct{}),
-		snapshot: chatgptwebauth.SentinelRuntimeSnapshot{
+		snapshot: sentinelcore.RuntimeSnapshot{
 			SDKRuntimeEnabled: true,
 			SDKWorkers:        2,
 			SDKQueueSize:      9,
@@ -206,7 +207,7 @@ func TestGetChatGPTWebSentinelAllowsConfigUpdateWhileRuntimeSnapshotBlocked(t *t
 
 func TestGetChatGPTWebSentinelUsesRuntimeConfigDuringHotReloadGap(t *testing.T) {
 	manager := coreauth.NewManager(nil, nil, nil)
-	manager.RegisterExecutor(sentinelSnapshotTestExecutor{snapshot: chatgptwebauth.SentinelRuntimeSnapshot{
+	manager.RegisterExecutor(sentinelSnapshotTestExecutor{snapshot: sentinelcore.RuntimeSnapshot{
 		SDKRuntimeEnabled: true,
 		SDKWorkers:        2,
 		SDKQueueSize:      9,

@@ -51,6 +51,8 @@ var ownershipRules = map[string]ownershipRule{
 // These types carry mutable state for one service or one request. Check
 // package variables only. Local values, types and factory signatures are fine.
 var scopedRuntimeTypes = map[string][]string{
+	"internal/sentinel":               {"ComputePool", "ComputeServer", "ComputeSession", "RuntimeManager", "computeGeneration", "computeSDKSource", "LoginSession"},
+	"internal/auth/chatgptweb":        {"Service", "Client", "Sentinel", "sentinelTransport", "loginAuthorization", "api798MailboxSession"},
 	"internal/cache":                  {"CodexIdentityAliases"},
 	"internal/auth/callback":          {"Server", "listenerRun", "Source"},
 	"sdk/auth":                        {"Manager", "loginTarget", "callbackWait"},
@@ -75,12 +77,14 @@ func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) 
 	independent := provider || dir == "sdk/auth" || dir == "internal/sentinelservice" || dir == "internal/managementasset"
 	core := dir == "internal/credentialedit" || dir == "internal/usage" || dir == "internal/registry" || dir == "sdk/cliproxy/auth" || dir == "sdk/cliproxy/usage"
 	scoped := scopedRuntimeTypes[dir]
-	if !checkOwner && !core && !independent && len(scoped) == 0 && dir != "internal/pathlock" {
+	if !checkOwner && !core && !independent && len(scoped) == 0 && dir != "internal/pathlock" &&
+		dir != "internal/browserprofile" && dir != "internal/sentinelconfig" && dir != "internal/sentinelcompat" {
 		return
 	}
 	add := func(reason string, pos token.Pos) {
 		r.findings = append(r.findings, finding{file, reason, boundaryMetric, line(pos), 1})
 	}
+	computeBoundary(file, f, add)
 	registryName := ""
 	for _, imp := range f.Imports {
 		id, err := strconv.Unquote(imp.Path.Value)

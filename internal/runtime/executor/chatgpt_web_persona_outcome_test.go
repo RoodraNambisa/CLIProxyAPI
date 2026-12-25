@@ -6,11 +6,12 @@ import (
 	"testing"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
 
 func TestChatGPTWebPersonaOutcomesClassifyRequestResults(t *testing.T) {
-	executor := &ChatGPTWebExecutor{personaOutcomes: make(map[string]chatgptwebauth.PersonaOutcomeSnapshot)}
+	executor := &ChatGPTWebExecutor{personaOutcomes: make(map[string]sentinelcore.PersonaOutcomeSnapshot)}
 	auth := chatGPTWebTestAuth("persona-outcomes")
 
 	executor.recordPersonaOutcome(auth, chatgptwebauth.Persona{}, nil)
@@ -59,7 +60,7 @@ func TestChatGPTWebPersonaOutcomesClassifyRequestResults(t *testing.T) {
 }
 
 func TestChatGPTWebPersonaOutcomesSeparateBrowserEnvironments(t *testing.T) {
-	executor := &ChatGPTWebExecutor{personaOutcomes: make(map[string]chatgptwebauth.PersonaOutcomeSnapshot)}
+	executor := &ChatGPTWebExecutor{personaOutcomes: make(map[string]sentinelcore.PersonaOutcomeSnapshot)}
 	first := chatGPTWebTestAuth("persona-environment-one")
 	second := first.Clone()
 	second.ID = "chatgpt-web-persona-environment-two"
@@ -95,7 +96,7 @@ func TestChatGPTWebPersonaOutcomesSeparateBrowserEnvironments(t *testing.T) {
 }
 
 func TestChatGPTWebPersonaOutcomeDoesNotMutateCredential(t *testing.T) {
-	executor := &ChatGPTWebExecutor{personaOutcomes: make(map[string]chatgptwebauth.PersonaOutcomeSnapshot)}
+	executor := &ChatGPTWebExecutor{personaOutcomes: make(map[string]sentinelcore.PersonaOutcomeSnapshot)}
 	auth := chatGPTWebTestAuth("persona-outcome-stability")
 	before := auth.Clone()
 

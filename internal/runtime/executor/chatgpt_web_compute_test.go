@@ -9,13 +9,13 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelconfig"
 )
 
 func TestChatGPTWebRemoteComputePreservesOfficialHTTPFlow(t *testing.T) {
-	compute, err := chatgptweb.NewSentinelComputeServer(sentinelconfig.Server{Enabled: true, APIKeys: []string{"solver-key"}})
+	compute, err := sentinelcore.NewComputeServer(sentinelconfig.Server{Enabled: true, APIKeys: []string{"solver-key"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestChatGPTWebRemoteComputePreservesOfficialHTTPFlow(t *testing.T) {
 	defer client.CloseIdleConnections()
 	for _, scope := range []string{"images", "chat"} {
 		before := compute.Snapshot().GoSuccess
-		result, err := executor.chatGPTWebRequirements(chatgptweb.WithSentinelComputeScope(context.Background(), scope), client, credential)
+		result, err := executor.chatGPTWebRequirements(sentinelcore.WithComputeScope(context.Background(), scope), client, credential)
 		if err != nil || result.Token != "finalized" {
 			t.Fatalf("requirements: %v %q", err, result.Token)
 		}

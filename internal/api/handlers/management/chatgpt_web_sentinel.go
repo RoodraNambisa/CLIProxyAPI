@@ -11,11 +11,12 @@ import (
 	"github.com/gin-gonic/gin"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcompat"
 )
 
 type chatGPTWebSentinelSnapshotter interface {
-	SentinelSnapshot() chatgptwebauth.SentinelRuntimeSnapshot
+	SentinelSnapshot() sentinelcore.RuntimeSnapshot
 }
 
 type chatGPTWebSentinelRequest struct {
@@ -29,37 +30,37 @@ type chatGPTWebSentinelRequest struct {
 }
 
 type chatGPTWebSentinelResponse struct {
-	RemoteNodes            []chatgptwebauth.SentinelComputeNodeSnapshot `json:"remote_nodes,omitempty"`
-	GoVMRulesHash          string                                       `json:"go_vm_rules_hash"`
-	GoVMRuleCount          int                                          `json:"go_vm_rule_count"`
-	GoVMRulesAppliedAt     time.Time                                    `json:"go_vm_rules_applied_at"`
-	GoVMExtensionUses      uint64                                       `json:"go_vm_extension_uses"`
-	GoVMExtensionFallbacks uint64                                       `json:"go_vm_extension_fallbacks"`
+	RemoteNodes            []sentinelcore.ComputeNodeSnapshot `json:"remote_nodes,omitempty"`
+	GoVMRulesHash          string                             `json:"go_vm_rules_hash"`
+	GoVMRuleCount          int                                `json:"go_vm_rule_count"`
+	GoVMRulesAppliedAt     time.Time                          `json:"go_vm_rules_applied_at"`
+	GoVMExtensionUses      uint64                             `json:"go_vm_extension_uses"`
+	GoVMExtensionFallbacks uint64                             `json:"go_vm_extension_fallbacks"`
 	config.ResolvedChatGPTWebSentinelConfig
-	Initialized                    bool                                    `json:"initialized"`
-	Available                      bool                                    `json:"available"`
-	WorkerLimit                    int                                     `json:"worker_limit"`
-	Busy                           int                                     `json:"busy"`
-	Queued                         int                                     `json:"queued"`
-	SourcePending                  int                                     `json:"source_pending"`
-	SourceWaiters                  int                                     `json:"source_waiters"`
-	BytecodeWaiters                int                                     `json:"bytecode_waiters"`
-	ObserverSessions               int                                     `json:"observer_sessions"`
-	SDKVersion                     string                                  `json:"sdk_version"`
-	SDKSHA256                      string                                  `json:"sdk_sha256"`
-	SourceCacheEntries             int                                     `json:"source_cache_entries"`
-	BytecodeCacheEntries           int                                     `json:"bytecode_cache_entries"`
-	CompatibilityFallbacks         uint64                                  `json:"compatibility_fallback_count"`
-	TurnstileFallbacks             uint64                                  `json:"turnstile_compatibility_fallback_count"`
-	ObserverFallbacks              uint64                                  `json:"observer_compatibility_fallback_count"`
-	SDKPreferredHits               uint64                                  `json:"sdk_preferred_hit_count"`
-	SessionObserverCount           uint64                                  `json:"session_observer_count"`
-	FallbackCount                  uint64                                  `json:"fallback_count"`
-	LastCompatibilityProgram       string                                  `json:"last_compatibility_program"`
-	LastCompatibilityKind          string                                  `json:"last_compatibility_kind"`
-	LastCompatibilityOperationHash string                                  `json:"last_compatibility_operation_hash"`
-	LastError                      string                                  `json:"last_error"`
-	PersonaOutcomes                []chatgptwebauth.PersonaOutcomeSnapshot `json:"persona_outcomes,omitempty"`
+	Initialized                    bool                                  `json:"initialized"`
+	Available                      bool                                  `json:"available"`
+	WorkerLimit                    int                                   `json:"worker_limit"`
+	Busy                           int                                   `json:"busy"`
+	Queued                         int                                   `json:"queued"`
+	SourcePending                  int                                   `json:"source_pending"`
+	SourceWaiters                  int                                   `json:"source_waiters"`
+	BytecodeWaiters                int                                   `json:"bytecode_waiters"`
+	ObserverSessions               int                                   `json:"observer_sessions"`
+	SDKVersion                     string                                `json:"sdk_version"`
+	SDKSHA256                      string                                `json:"sdk_sha256"`
+	SourceCacheEntries             int                                   `json:"source_cache_entries"`
+	BytecodeCacheEntries           int                                   `json:"bytecode_cache_entries"`
+	CompatibilityFallbacks         uint64                                `json:"compatibility_fallback_count"`
+	TurnstileFallbacks             uint64                                `json:"turnstile_compatibility_fallback_count"`
+	ObserverFallbacks              uint64                                `json:"observer_compatibility_fallback_count"`
+	SDKPreferredHits               uint64                                `json:"sdk_preferred_hit_count"`
+	SessionObserverCount           uint64                                `json:"session_observer_count"`
+	FallbackCount                  uint64                                `json:"fallback_count"`
+	LastCompatibilityProgram       string                                `json:"last_compatibility_program"`
+	LastCompatibilityKind          string                                `json:"last_compatibility_kind"`
+	LastCompatibilityOperationHash string                                `json:"last_compatibility_operation_hash"`
+	LastError                      string                                `json:"last_error"`
+	PersonaOutcomes                []sentinelcore.PersonaOutcomeSnapshot `json:"persona_outcomes,omitempty"`
 }
 
 // GetChatGPTWebSentinel returns the effective SDK configuration and current runtime state.
@@ -74,13 +75,13 @@ func (h *Handler) GetChatGPTWebSentinel(c *gin.Context) {
 		return
 	}
 	resolved := cfg.ChatGPTWeb.Sentinel.Resolved()
-	var remoteNodes []chatgptwebauth.SentinelComputeNodeSnapshot
-	snapshot := chatgptwebauth.SentinelRuntimeSnapshot{}
+	var remoteNodes []sentinelcore.ComputeNodeSnapshot
+	snapshot := sentinelcore.RuntimeSnapshot{}
 	manager := h.coreAuthRuntimeManager()
 	if manager != nil {
 		if registered, ok := manager.Executor(chatgptwebauth.Provider); ok {
 			if reporter, ok := registered.(interface {
-				SentinelComputeSnapshot() []chatgptwebauth.SentinelComputeNodeSnapshot
+				SentinelComputeSnapshot() []sentinelcore.ComputeNodeSnapshot
 			}); ok {
 				remoteNodes = reporter.SentinelComputeSnapshot()
 			}

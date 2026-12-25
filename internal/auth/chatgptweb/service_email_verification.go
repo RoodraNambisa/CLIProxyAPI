@@ -171,7 +171,7 @@ func responseStatusCode(response *fhttp.Response) int {
 func (service *Service) completeAPI798EmailOTP(
 	ctx context.Context,
 	client *Client,
-	sentinel *Sentinel,
+	sentinel loginHeaders,
 	beginObserver SentinelObserverStarter,
 	credential *Credential,
 	relogin bool,
@@ -191,7 +191,7 @@ func (service *Service) completeAPI798EmailOTP(
 func (service *Service) completeAPI798EmailOTPAttempt(
 	ctx context.Context,
 	client *Client,
-	sentinel *Sentinel,
+	sentinel loginHeaders,
 	beginObserver SentinelObserverStarter,
 	credential *Credential,
 	relogin bool,

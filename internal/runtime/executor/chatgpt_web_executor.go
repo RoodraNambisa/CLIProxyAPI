@@ -17,6 +17,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxyregion"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 )
@@ -76,13 +77,13 @@ type ChatGPTWebExecutor struct {
 	reloginMu                 sync.Mutex
 	reloginFlights            map[string]*chatGPTWebReloginFlight
 	sentinelRuntime           helps.ChatGPTWebSentinelRuntime
-	sentinelCompute           *chatgptwebauth.SentinelComputePool
+	sentinelCompute           *sentinelcore.ComputePool
 	browserRegion             *chatgptwebauth.BrowserRegionResolver
 	personaOutcomeMu          sync.Mutex
-	personaOutcomes           map[string]chatgptwebauth.PersonaOutcomeSnapshot
+	personaOutcomes           map[string]sentinelcore.PersonaOutcomeSnapshot
 	usageCache                *helps.ChatGPTWebUsageCache
 	accountInfo               *chatGPTWebAccountInfoRuntime
-	sentinelSDKFetcherFactory func(*chatgptwebauth.Client, *chatgptwebauth.Credential) chatgptwebauth.SentinelSDKFetcher
+	sentinelSDKFetcherFactory func(*chatgptwebauth.Client, *chatgptwebauth.Credential) sentinelcore.SDKFetcher
 	backgroundQueue           *chatGPTWebReloginQueue
 }
 
@@ -132,8 +133,8 @@ func NewChatGPTWebExecutorWithLoginCoordinator(cfg *config.Config, manager *clip
 		reloginFlights:     make(map[string]*chatGPTWebReloginFlight),
 		work:               chatGPTWebWork{ctx: lifecycleCtx, cancel: lifecycleCancel, coordinator: coordinator},
 		sentinelRuntime:    helps.NewChatGPTWebSentinelRuntime(chatGPTWebSentinelRuntimeConfig(cfg)),
-		sentinelCompute:    chatgptwebauth.NewSentinelComputePool(),
-		personaOutcomes:    make(map[string]chatgptwebauth.PersonaOutcomeSnapshot),
+		sentinelCompute:    sentinelcore.NewComputePool(),
+		personaOutcomes:    make(map[string]sentinelcore.PersonaOutcomeSnapshot),
 		usageCache:         helps.NewChatGPTWebUsageCache(),
 	}
 	reloginPolicy := config.ChatGPTWebConfig{}.ResolvedAutoRelogin()
@@ -252,12 +253,12 @@ func (e *ChatGPTWebExecutor) configureImageAdmissions(resolved config.ResolvedCh
 	)
 }
 
-func chatGPTWebSentinelRuntimeConfig(cfg *config.Config) chatgptwebauth.SentinelRuntimeConfig {
+func chatGPTWebSentinelRuntimeConfig(cfg *config.Config) sentinelcore.RuntimeConfig {
 	if cfg == nil {
-		return chatgptwebauth.SentinelRuntimeConfig{}
+		return sentinelcore.RuntimeConfig{}
 	}
 	resolved := cfg.ChatGPTWeb.Sentinel.Resolved()
-	return chatgptwebauth.SentinelRuntimeConfig{
+	return sentinelcore.RuntimeConfig{
 		Compatibility: cfg.ChatGPTWeb.Sentinel.GoVMPolicy,
 		Enabled:       resolved.SDKRuntimeEnabled,
 		Workers:       resolved.SDKWorkers,
@@ -267,7 +268,7 @@ func chatGPTWebSentinelRuntimeConfig(cfg *config.Config) chatgptwebauth.Sentinel
 }
 
 // SentinelComputeSnapshot reports remote computation separately from local SDK counters.
-func (e *ChatGPTWebExecutor) SentinelComputeSnapshot() []chatgptwebauth.SentinelComputeNodeSnapshot {
+func (e *ChatGPTWebExecutor) SentinelComputeSnapshot() []sentinelcore.ComputeNodeSnapshot {
 	if e == nil {
 		return nil
 	}
@@ -275,17 +276,17 @@ func (e *ChatGPTWebExecutor) SentinelComputeSnapshot() []chatgptwebauth.Sentinel
 }
 
 // SentinelSnapshot returns the currently applied SDK runtime state.
-func (e *ChatGPTWebExecutor) SentinelSnapshot() chatgptwebauth.SentinelRuntimeSnapshot {
+func (e *ChatGPTWebExecutor) SentinelSnapshot() sentinelcore.RuntimeSnapshot {
 	if e == nil {
-		return chatgptwebauth.SentinelRuntimeSnapshot{}
+		return sentinelcore.RuntimeSnapshot{}
 	}
-	snapshot := chatgptwebauth.SentinelRuntimeSnapshot{}
+	snapshot := sentinelcore.RuntimeSnapshot{}
 	if e.sentinelRuntime != nil {
 		snapshot = e.sentinelRuntime.Snapshot()
 	}
 	e.personaOutcomeMu.Lock()
 	if len(e.personaOutcomes) > 0 {
-		snapshot.PersonaOutcomes = make([]chatgptwebauth.PersonaOutcomeSnapshot, 0, len(e.personaOutcomes))
+		snapshot.PersonaOutcomes = make([]sentinelcore.PersonaOutcomeSnapshot, 0, len(e.personaOutcomes))
 		for _, outcome := range e.personaOutcomes {
 			snapshot.PersonaOutcomes = append(snapshot.PersonaOutcomes, outcome)
 		}
@@ -327,11 +328,11 @@ func (e *ChatGPTWebExecutor) recordPersonaOutcome(auth *cliproxyauth.Auth, perso
 	key := persona.CatalogVersion + "\x00" + persona.CatalogID + "\x00" + browserEnvironment.CatalogID
 	e.personaOutcomeMu.Lock()
 	if e.personaOutcomes == nil {
-		e.personaOutcomes = make(map[string]chatgptwebauth.PersonaOutcomeSnapshot)
+		e.personaOutcomes = make(map[string]sentinelcore.PersonaOutcomeSnapshot)
 	}
 	outcome := e.personaOutcomes[key]
 	if outcome.CatalogID == "" {
-		outcome = chatgptwebauth.PersonaOutcomeSnapshot{
+		outcome = sentinelcore.PersonaOutcomeSnapshot{
 			CatalogVersion:       persona.CatalogVersion,
 			CatalogID:            persona.CatalogID,
 			TransportPersonaID:   persona.CatalogID,

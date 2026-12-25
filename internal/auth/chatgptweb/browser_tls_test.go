@@ -156,7 +156,7 @@ func TestChatGPTWebTLSProfileOnWireAndCertificateVerification(t *testing.T) {
 					}
 					if path == "sdk" {
 						request = func(ctx context.Context, _, target string, _ map[string]string, _ io.Reader) (*fhttp.Response, error) {
-							_, _, _, errFetch := (&Sentinel{client: client, baseURL: server.URL}).sdkFetcher()(ctx, target, 1024)
+							_, _, _, errFetch := (&sentinelTransport{client: client, baseURL: server.URL}).SDKFetcher()(ctx, target, 1024)
 							return nil, errFetch
 						}
 					}

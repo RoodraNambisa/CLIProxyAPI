@@ -23,6 +23,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/imagetasks"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor/helps"
+	sentinelcore "github.com/router-for-me/CLIProxyAPI/v6/internal/sentinel"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	log "github.com/sirupsen/logrus"
 	_ "golang.org/x/image/webp"
@@ -204,7 +205,7 @@ func (e *ChatGPTWebExecutor) beginChatGPTWebImage(ctx context.Context, client *c
 	requirementsStarted := time.Now()
 	imagetasks.SetStage(ctx, "fetching_requirements")
 	bootstrapCtx := cliproxyexecutor.WithImageBootstrapPolicy(ctx, prepared.bootstrapPolicy)
-	requirements, err := e.chatGPTWebRequirements(chatgptwebauth.WithSentinelComputeScope(bootstrapCtx, "images"), client, credential, prepared.sentinelPolicy)
+	requirements, err := e.chatGPTWebRequirements(sentinelcore.WithComputeScope(bootstrapCtx, "images"), client, credential, prepared.sentinelPolicy)
 	cliproxyexecutor.ObserveRequestPhaseContext(ctx, cliproxyexecutor.ImagePhaseRequirements, requirementsStarted)
 	if err != nil {
 		return nil, err
