@@ -1,57 +1,61 @@
 // Package main demonstrates how to use coreauth.Manager.HttpRequest/NewHttpRequest
 // to execute arbitrary HTTP requests with provider credentials injected.
-//
-// This example registers a minimal custom executor that injects an Authorization
-// header from auth.Attributes["api_key"], then performs two requests against
-// httpbin.org to show the injected headers.
+// It sends synthetic requests to a private loopback server.
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"time"
 
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	clipexec "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
-	log "github.com/sirupsen/logrus"
 )
 
 const providerKey = "echo"
 
 // EchoExecutor is a minimal provider implementation for demonstration purposes.
-type EchoExecutor struct{}
+type EchoExecutor struct {
+	endpoint string
+	client   *http.Client
+}
+
+var _ coreauth.ProviderExecutor = EchoExecutor{}
 
 func (EchoExecutor) Identifier() string { return providerKey }
 
-func (EchoExecutor) PrepareRequest(req *http.Request, auth *coreauth.Auth) error {
-	if req == nil || auth == nil {
-		return nil
+func (e EchoExecutor) PrepareRequest(req *http.Request, a *coreauth.Auth) error {
+	if req == nil || req.URL == nil || e.endpoint == "" || req.URL.String() != e.endpoint || (req.Host != "" && req.Host != req.URL.Host) {
+		return errors.New("echo: unexpected destination")
 	}
-	if auth.Attributes != nil {
-		if apiKey := strings.TrimSpace(auth.Attributes["api_key"]); apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+apiKey)
-		}
+	if a == nil || a.Attributes["api_key"] == "" {
+		return errors.New("echo: missing demo key")
 	}
+	if req.Header == nil {
+		req.Header = make(http.Header)
+	}
+	req.Header.Set("Authorization", "Bearer "+a.Attributes["api_key"])
 	return nil
 }
 
-func (EchoExecutor) HttpRequest(ctx context.Context, auth *coreauth.Auth, req *http.Request) (*http.Response, error) {
-	if req == nil {
-		return nil, fmt.Errorf("echo executor: request is nil")
+func (e EchoExecutor) HttpRequest(ctx context.Context, a *coreauth.Auth, req *http.Request) (*http.Response, error) {
+	if req == nil || e.client == nil {
+		return nil, errors.New("echo: missing request or client")
 	}
 	if ctx == nil {
 		ctx = req.Context()
 	}
-	httpReq := req.WithContext(ctx)
-	if errPrep := (EchoExecutor{}).PrepareRequest(httpReq, auth); errPrep != nil {
-		return nil, errPrep
+	prepared := req.Clone(ctx)
+	if err := e.PrepareRequest(prepared, a); err != nil {
+		return nil, err
 	}
-	return http.DefaultClient.Do(httpReq)
+	return e.client.Do(prepared)
 }
 
 func (EchoExecutor) Execute(context.Context, *coreauth.Auth, clipexec.Request, clipexec.Options) (clipexec.Response, error) {
@@ -70,71 +74,64 @@ func (EchoExecutor) CountTokens(context.Context, *coreauth.Auth, clipexec.Reques
 	return clipexec.Response{}, errors.New("echo executor: CountTokens not implemented")
 }
 
-func main() {
-	log.SetLevel(log.InfoLevel)
+// A local fixture verifies the header without sending credentials to an
+// external echo service or returning them in the response.
+func run(ctx context.Context, out io.Writer) error {
+	const demoKey = "demo-api-key"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+demoKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	client := server.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	manager := coreauth.NewManagerWithIsolatedModels(nil, nil, nil)
+	defer manager.StopAutoRefresh()
+	manager.RegisterExecutor(EchoExecutor{endpoint: server.URL, client: client})
+	auth := &coreauth.Auth{ID: "demo-echo", Provider: providerKey, Attributes: map[string]string{"api_key": demoKey}}
 
+	// Prepare a request for execution with the caller's HTTP client.
+	prepared, err := manager.NewHttpRequest(ctx, auth, http.MethodGet, server.URL, nil, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(prepared)
+	if err != nil {
+		return err
+	}
+	if err = report(out, prepared.Method, resp); err != nil {
+		return err
+	}
+
+	// Let the manager delegate preparation and execution to EchoExecutor.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader("{}"))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = manager.HttpRequest(ctx, auth, req)
+	if err != nil {
+		return err
+	}
+	return report(out, req.Method, resp)
+}
+
+func report(out io.Writer, method string, resp *http.Response) error {
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("%s: unexpected status %d", method, resp.StatusCode)
+	}
+	_, err := fmt.Fprintf(out, "%s %d\n", method, resp.StatusCode)
+	return err
+}
+
+func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-
-	core := coreauth.NewManager(nil, nil, nil)
-	core.RegisterExecutor(EchoExecutor{})
-
-	auth := &coreauth.Auth{
-		ID:       "demo-echo",
-		Provider: providerKey,
-		Attributes: map[string]string{
-			"api_key": "demo-api-key",
-		},
+	if err := run(ctx, os.Stdout); err != nil {
+		panic(err)
 	}
-
-	// Example 1: Build a prepared request and execute it using your own http.Client.
-	reqPrepared, errReqPrepared := core.NewHttpRequest(
-		ctx,
-		auth,
-		http.MethodGet,
-		"https://httpbin.org/anything",
-		nil,
-		http.Header{"X-Example": []string{"prepared"}},
-	)
-	if errReqPrepared != nil {
-		panic(errReqPrepared)
-	}
-	respPrepared, errDoPrepared := http.DefaultClient.Do(reqPrepared)
-	if errDoPrepared != nil {
-		panic(errDoPrepared)
-	}
-	defer func() {
-		if errClose := respPrepared.Body.Close(); errClose != nil {
-			log.Errorf("close response body error: %v", errClose)
-		}
-	}()
-	bodyPrepared, errReadPrepared := io.ReadAll(respPrepared.Body)
-	if errReadPrepared != nil {
-		panic(errReadPrepared)
-	}
-	fmt.Printf("Prepared request status: %d\n%s\n\n", respPrepared.StatusCode, bodyPrepared)
-
-	// Example 2: Execute a raw request via core.HttpRequest (auto inject + do).
-	rawBody := []byte(`{"hello":"world"}`)
-	rawReq, errRawReq := http.NewRequestWithContext(ctx, http.MethodPost, "https://httpbin.org/anything", bytes.NewReader(rawBody))
-	if errRawReq != nil {
-		panic(errRawReq)
-	}
-	rawReq.Header.Set("Content-Type", "application/json")
-	rawReq.Header.Set("X-Example", "executed")
-
-	respExec, errDoExec := core.HttpRequest(ctx, auth, rawReq)
-	if errDoExec != nil {
-		panic(errDoExec)
-	}
-	defer func() {
-		if errClose := respExec.Body.Close(); errClose != nil {
-			log.Errorf("close response body error: %v", errClose)
-		}
-	}()
-	bodyExec, errReadExec := io.ReadAll(respExec.Body)
-	if errReadExec != nil {
-		panic(errReadExec)
-	}
-	fmt.Printf("Manager HttpRequest status: %d\n%s\n", respExec.StatusCode, bodyExec)
 }

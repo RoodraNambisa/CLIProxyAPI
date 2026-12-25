@@ -122,6 +122,8 @@ func RegisterModels(manager *core.Manager, authID string) func() {
 
 使用独立目录时，通过 `manager.ModelDirectory().SetHook` 观察本实例的注册变化。`cliproxy.GlobalModelRegistry()` 和 `cliproxy.SetGlobalModelRegistryHook` 仍只作用于共享目录。详见[目录刷新及作用范围](model-catalog_CN.md#运行时作用范围)。
 
+[HTTP 示例](../examples/http-request)使用回环服务和合成凭证。运行 `go run ./examples/http-request` 可检查两种请求方式。[自定义提供商示例](../examples/custom-provider)从 `config.yaml` 启动服务。请使用独立的测试目录，将凭证文件的 `type` 设为 `myprov`，`endpoint` 填写可信的完整 HTTPS 地址，本机测试也可以使用 HTTP 回环 IP 地址。`api_key` 用于上游密钥。示例将请求体发往指定地址，拒绝重定向，沿用配置的日志策略。它支持最大 8 MiB 的非流式响应。流式接口见上文的本地示例。
+
 ## 凭证与传输
 
 内嵌服务用 `WithCoreAuthManager` 注入核心管理器。用 `Manager.SetRoundTripperProvider` 按凭证指定 `RoundTripperProvider`。在 `Build` 前注入的实现优先于默认值。执行器如需预处理原始请求，实现 `RequestPreparer.PrepareRequest`，通过 `Manager.InjectCredentials(req, authID)` 调用。写入凭证前应先确认请求目标。

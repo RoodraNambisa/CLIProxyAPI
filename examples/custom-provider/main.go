@@ -5,23 +5,19 @@
 // - Integrate the custom provider with the SDK server
 // - Register custom models in the model registry
 //
-// This example uses a simple echo service (httpbin.org) as the upstream API
-// for demonstration purposes. In a real implementation, you would replace
-// this with your actual AI service provider.
+// Configure an explicit endpoint for the non-streaming upstream.
 package main
 
 import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"io"
+	"net"
 	"net/http"
-	"net/url"
 	"os"
-	"path/filepath"
+	"os/signal"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/api"
@@ -30,7 +26,7 @@ import (
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 	clipexec "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
-	"github.com/router-for-me/CLIProxyAPI/v6/sdk/logging"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/proxyutil"
 	sdktr "github.com/router-for-me/CLIProxyAPI/v6/sdk/translator"
 )
 
@@ -39,10 +35,10 @@ const (
 	providerKey = "myprov"
 
 	// fOpenAI represents the OpenAI chat format.
-	fOpenAI = sdktr.Format("openai.chat")
+	fOpenAI = sdktr.FormatOpenAI
 
 	// fMyProv represents our custom provider's chat format.
-	fMyProv = sdktr.Format("myprov.chat")
+	fMyProv = sdktr.Format(providerKey)
 )
 
 // init registers trivial translators for demonstration purposes.
@@ -66,106 +62,116 @@ func init() {
 // It implements the Executor interface to handle requests to a custom AI provider.
 type MyExecutor struct{}
 
+var _ coreauth.ProviderExecutor = MyExecutor{}
+
 // Identifier returns the unique identifier for this executor.
 func (MyExecutor) Identifier() string { return providerKey }
 
-// PrepareRequest optionally injects credentials to raw HTTP requests.
-// This method is called before each request to allow the executor to modify
-// the HTTP request with authentication headers or other necessary modifications.
-//
-// Parameters:
-//   - req: The HTTP request to prepare
-//   - a: The authentication information
-//
-// Returns:
-//   - error: An error if request preparation fails
+// PrepareRequest only attaches credentials to the configured destination.
+// Do not trust a request URL supplied independently of the credential.
 func (MyExecutor) PrepareRequest(req *http.Request, a *coreauth.Auth) error {
-	if req == nil || a == nil {
-		return nil
+	if req == nil || req.URL == nil || a == nil {
+		return errors.New("myprov: missing request or credential")
 	}
-	if a.Attributes != nil {
-		if ak := strings.TrimSpace(a.Attributes["api_key"]); ak != "" {
-			req.Header.Set("Authorization", "Bearer "+ak)
+	target := req.URL
+	loopback := target.Scheme == "http" && net.ParseIP(target.Hostname()).IsLoopback()
+	if target.Hostname() == "" || (target.Scheme != "https" && !loopback) || target.User != nil ||
+		target.Fragment != "" || target.Opaque != "" || (req.Host != "" && req.Host != target.Host) ||
+		target.String() != setting(a, "endpoint") {
+		return errors.New("myprov: expected the configured HTTPS endpoint or a loopback address")
+	}
+	if key := setting(a, "api_key"); key != "" {
+		if req.Header == nil {
+			req.Header = make(http.Header)
 		}
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	return nil
 }
 
-func buildHTTPClient(a *coreauth.Auth) *http.Client {
-	if a == nil || strings.TrimSpace(a.ProxyURL) == "" {
-		return http.DefaultClient
+// SDK callers can supply attributes. File-backed records keep custom fields in Metadata.
+func setting(a *coreauth.Auth, name string) string {
+	if a == nil {
+		return ""
 	}
-	u, err := url.Parse(a.ProxyURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return http.DefaultClient
+	v, ok := a.Attributes[name]
+	if !ok {
+		v, _ = a.Metadata[name].(string)
 	}
-	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u)}}
+	return strings.TrimSpace(v)
 }
 
-func upstreamEndpoint(a *coreauth.Auth) string {
-	if a != nil && a.Attributes != nil {
-		if ep := strings.TrimSpace(a.Attributes["endpoint"]); ep != "" {
-			return ep
-		}
-	}
-	// Demo echo endpoint; replace with your upstream.
-	return "https://httpbin.org/post"
-}
-
-func (MyExecutor) Execute(ctx context.Context, a *coreauth.Auth, req clipexec.Request, opts clipexec.Options) (clipexec.Response, error) {
-	client := buildHTTPClient(a)
-	endpoint := upstreamEndpoint(a)
-
-	httpReq, errNew := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(req.Payload))
-	if errNew != nil {
-		return clipexec.Response{}, errNew
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	// Inject credentials via PrepareRequest hook.
-	if errPrep := (MyExecutor{}).PrepareRequest(httpReq, a); errPrep != nil {
-		return clipexec.Response{}, errPrep
-	}
-
-	resp, errDo := client.Do(httpReq)
-	if errDo != nil {
-		return clipexec.Response{}, errDo
-	}
-	defer func() {
-		if errClose := resp.Body.Close(); errClose != nil {
-			fmt.Fprintf(os.Stderr, "close response body error: %v\n", errClose)
-		}
-	}()
-	body, _ := io.ReadAll(resp.Body)
-	return clipexec.Response{Payload: body}, nil
-}
-
-func (MyExecutor) HttpRequest(ctx context.Context, a *coreauth.Auth, req *http.Request) (*http.Response, error) {
+func (e MyExecutor) HttpRequest(ctx context.Context, a *coreauth.Auth, req *http.Request) (*http.Response, error) {
 	if req == nil {
-		return nil, fmt.Errorf("myprov executor: request is nil")
+		return nil, errors.New("myprov: missing request")
 	}
 	if ctx == nil {
 		ctx = req.Context()
 	}
-	httpReq := req.WithContext(ctx)
-	if errPrep := (MyExecutor{}).PrepareRequest(httpReq, a); errPrep != nil {
-		return nil, errPrep
+	// WithContext would share the caller's header map.
+	return e.send(a, req.Clone(ctx))
+}
+
+func (e MyExecutor) send(a *coreauth.Auth, req *http.Request) (*http.Response, error) {
+	if err := e.PrepareRequest(req, a); err != nil {
+		return nil, err
 	}
-	client := buildHTTPClient(a)
-	return client.Do(httpReq)
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	transport, _, err := proxyutil.BuildHTTPTransport(a.ProxyURL)
+	if err != nil {
+		return nil, errors.New("myprov: invalid proxy configuration")
+	}
+	if transport != nil {
+		// This short example does not maintain a per-credential connection pool.
+		transport.DisableKeepAlives = true
+		client.Transport = transport
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if req.Context().Err() != nil {
+			return nil, req.Context().Err()
+		}
+		// The transport error may include a URL with sensitive parameters.
+		return nil, errors.New("myprov: upstream connection failed")
+	}
+	return resp, nil
+}
+
+func (e MyExecutor) Execute(ctx context.Context, a *coreauth.Auth, req clipexec.Request, _ clipexec.Options) (clipexec.Response, error) {
+	target := setting(a, "endpoint")
+	if target == "" {
+		return clipexec.Response{}, errors.New("myprov: configure an endpoint before sending requests")
+	}
+	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(req.Payload))
+	if err != nil {
+		return clipexec.Response{}, errors.New("myprov: invalid endpoint")
+	}
+	upstream.Header.Set("Content-Type", "application/json")
+	resp, err := e.send(a, upstream)
+	if err != nil {
+		return clipexec.Response{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return clipexec.Response{}, &coreauth.Error{HTTPStatus: resp.StatusCode, Message: "myprov: upstream request failed"}
+	}
+	const maxReply = 8 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxReply+1))
+	if err != nil {
+		return clipexec.Response{}, err
+	}
+	if len(body) > maxReply {
+		return clipexec.Response{}, errors.New("myprov: response exceeds the example's 8 MiB limit")
+	}
+	return clipexec.Response{Payload: body}, nil
 }
 
 func (MyExecutor) CountTokens(context.Context, *coreauth.Auth, clipexec.Request, clipexec.Options) (clipexec.Response, error) {
 	return clipexec.Response{}, errors.New("count tokens not implemented")
 }
 
-func (MyExecutor) ExecuteStream(ctx context.Context, a *coreauth.Auth, req clipexec.Request, opts clipexec.Options) (*clipexec.StreamResult, error) {
-	ch := make(chan clipexec.StreamChunk, 1)
-	go func() {
-		defer close(ch)
-		ch <- clipexec.StreamChunk{Payload: []byte("data: {\"ok\":true}\n\n")}
-	}()
-	return &clipexec.StreamResult{Chunks: ch}, nil
+func (MyExecutor) ExecuteStream(context.Context, *coreauth.Auth, clipexec.Request, clipexec.Options) (*clipexec.StreamResult, error) {
+	return nil, errors.New("myprov: streaming is unavailable in this example")
 }
 
 func (MyExecutor) Refresh(ctx context.Context, a *coreauth.Auth) (*coreauth.Auth, error) {
@@ -178,48 +184,30 @@ func main() {
 		panic(err)
 	}
 
-	tokenStore := sdkAuth.GetTokenStore()
-	if dirSetter, ok := tokenStore.(interface{ SetBaseDir(string) }); ok {
-		dirSetter.SetBaseDir(cfg.AuthDir)
-	}
-	core := coreauth.NewManager(tokenStore, nil, nil)
+	tokenStore := sdkAuth.NewFileTokenStore()
+	tokenStore.SetBaseDir(cfg.AuthDir)
+	core := coreauth.NewManagerWithIsolatedModels(tokenStore, nil, nil)
 	core.RegisterExecutor(MyExecutor{})
 
-	hooks := cliproxy.Hooks{
-		OnAfterStart: func(s *cliproxy.Service) {
-			// Register demo models for the custom provider so they appear in /v1/models.
-			models := []*cliproxy.ModelInfo{{ID: "myprov-pro-1", Object: "model", Type: providerKey, DisplayName: "MyProv Pro 1"}}
-			for _, a := range core.List() {
-				if strings.EqualFold(a.Provider, providerKey) {
-					core.ModelDirectory().RegisterClient(a.ID, providerKey, models)
-				}
-			}
-		},
-	}
-
-	svc, err := cliproxy.NewBuilder().
+	models := []*cliproxy.ModelInfo{{ID: "myprov-pro-1", Object: "model", Type: providerKey, DisplayName: "MyProv Pro 1"}}
+	svc, err := cliproxy.NewIsolatedBuilder().
 		WithConfig(cfg).
 		WithConfigPath("config.yaml").
 		WithCoreAuthManager(core).
 		WithServerOptions(
-			// Optional: add a simple middleware + custom request logger
+			// Keep the service's configured request logging policy.
 			api.WithMiddleware(func(c *gin.Context) { c.Header("X-Example", "custom-provider"); c.Next() }),
-			api.WithRequestLoggerFactory(func(cfg *config.Config, cfgPath string) logging.RequestLogger {
-				return logging.NewFileRequestLoggerWithOptions(true, "logs", filepath.Dir(cfgPath), cfg.ErrorLogsMaxFiles)
-			}),
 		).
-		WithHooks(hooks).
+		WithCustomProviderModels(providerKey, models).
 		Build()
 	if err != nil {
 		panic(err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 
 	if errRun := svc.Run(ctx); errRun != nil && !errors.Is(errRun, context.Canceled) {
 		panic(errRun)
 	}
-	_ = os.Stderr // keep os import used (demo only)
-	_ = time.Second
 }

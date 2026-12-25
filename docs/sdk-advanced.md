@@ -122,6 +122,8 @@ func RegisterModels(manager *core.Manager, authID string) func() {
 
 To observe registrations in a private directory, call `manager.ModelDirectory().SetHook`. `cliproxy.GlobalModelRegistry()` and `cliproxy.SetGlobalModelRegistryHook` still work on the shared directory only. See [catalog updates and scope](model-catalog_CN.md#运行时作用范围).
 
+The [HTTP example](../examples/http-request) uses a loopback server and synthetic credentials. Run `go run ./examples/http-request` to check both paths. The [custom provider example](../examples/custom-provider) starts a service from `config.yaml`. Use a separate test directory and a credential file with `type` set to `myprov`. Set `endpoint` to the complete, trusted HTTPS URL or a literal loopback IP address over HTTP. Use `api_key` for the upstream key. The example sends the request body to that address, refuses redirects and preserves the configured logging policy. It supports non-streaming responses up to 8 MiB. The local stream example above illustrates the separate streaming interface.
+
 ## Credentials and transports
 
 For an embedded service, pass your core manager through `WithCoreAuthManager`. Use `Manager.SetRoundTripperProvider` for a custom per-credential `RoundTripperProvider`. A provider configured before `Build` takes precedence over the default. If the executor supports raw request preparation, implement `RequestPreparer.PrepareRequest` and use `Manager.InjectCredentials(req, authID)`. Verify the request destination before adding credentials.
