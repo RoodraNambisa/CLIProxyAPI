@@ -386,18 +386,9 @@ func (runtime *chatGPTWebAccountInfoRuntime) queuedAccountInfoWorkCanJoinCallLoc
 		return false
 	}
 	callKey := call.key()
-	if (runtime.queuedByTarget == nil || runtime.queuedIndicesByTarget == nil) && runtime.queueLengthLocked() > 0 {
-		runtime.rebuildQueuedTargetsLocked()
-	}
 	canJoin := false
-	for index := range runtime.queuedIndicesByTarget[callKey] {
-		if index < runtime.queueHead || index >= len(runtime.queue) {
-			continue
-		}
-		work := runtime.queue[index]
-		if chatGPTWebAccountInfoTargetKey(work.target) == callKey &&
-			work.epoch == call.epoch &&
-			accountInfoCallSatisfiesWork(call, work) {
+	for work := range runtime.ready.matching(callKey) {
+		if work.epoch == call.epoch && accountInfoCallSatisfiesWork(call, *work) {
 			call.includeRetryAttempt(work.attempt)
 			canJoin = true
 		}

@@ -246,10 +246,10 @@ func channelClosed(channel <-chan struct{}) bool {
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) queueLengthLocked() int {
-	if runtime == nil || runtime.queuedCount <= 0 {
+	if runtime == nil {
 		return 0
 	}
-	return runtime.queuedCount
+	return runtime.ready.count
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) enqueueLocked(work chatGPTWebAccountInfoWork) bool {
@@ -280,163 +280,36 @@ func (runtime *chatGPTWebAccountInfoRuntime) enqueueForCurrentInstanceLocked(
 		}
 		return false, true
 	}
-	runtime.deletePeriodicPendingLocked(chatGPTWebAccountInfoTargetKey(work.target))
-	runtime.queue = append(runtime.queue, work)
-	runtime.queuedCount++
-	runtime.addQueuedTargetLocked(work, len(runtime.queue)-1)
+	key := chatGPTWebAccountInfoTargetKey(work.target)
+	runtime.deletePeriodicPendingLocked(key)
+	runtime.ready.push(key, work)
 	runtime.cond.Signal()
 	return true, true
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) queuedWorkLocked() []chatGPTWebAccountInfoWork {
-	if runtime == nil || runtime.queueHead >= len(runtime.queue) {
-		return nil
-	}
-	return runtime.queue[runtime.queueHead:]
+	return runtime.ready.active()
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) dequeueLocked() (chatGPTWebAccountInfoWork, bool) {
-	for runtime.queueHead < len(runtime.queue) {
-		work := runtime.queue[runtime.queueHead]
-		removedIndex := runtime.queueHead
-		runtime.queue[runtime.queueHead] = chatGPTWebAccountInfoWork{}
-		runtime.queueHead++
-		if chatGPTWebAccountInfoTargetKey(work.target) == "" {
-			continue
-		}
+	work, ok := runtime.ready.pop()
+	if ok {
 		runtime.assignWorkSequenceLocked(&work)
-		runtime.removeQueuedTargetLocked(work, removedIndex)
-		if runtime.queuedCount > 0 {
-			runtime.queuedCount--
-		}
-		if runtime.queueHead == len(runtime.queue) {
-			runtime.queue = nil
-			runtime.queueHead = 0
-		} else if runtime.queueHead >= 1024 && runtime.queueHead*2 >= len(runtime.queue) {
-			remaining := copy(runtime.queue, runtime.queue[runtime.queueHead:])
-			clear(runtime.queue[remaining:])
-			runtime.queue = runtime.queue[:remaining]
-			runtime.queueHead = 0
-			runtime.rebuildQueuedTargetsLocked()
-		}
-		return work, true
 	}
-	runtime.queue = nil
-	runtime.queueHead = 0
-	runtime.queuedCount = 0
-	clear(runtime.queuedByTarget)
-	clear(runtime.queuedIndicesByTarget)
-	return chatGPTWebAccountInfoWork{}, false
+	return work, ok
 }
 
-func (runtime *chatGPTWebAccountInfoRuntime) replaceQueuedWorkLocked(
-	work []chatGPTWebAccountInfoWork,
-) {
-	active := runtime.queuedWorkLocked()
-	if len(work) == 0 {
-		clear(active)
-		runtime.queue = nil
-		runtime.queueHead = 0
-		runtime.queuedCount = 0
-		clear(runtime.queuedByTarget)
-		clear(runtime.queuedIndicesByTarget)
-		runtime.pruneCompletedAccountInfoCallsLocked()
-		return
-	}
-	clear(active[len(work):])
-	runtime.queue = work
-	runtime.queueHead = 0
-	runtime.rebuildQueuedTargetsLocked()
+func (runtime *chatGPTWebAccountInfoRuntime) replaceQueuedWorkLocked(work []chatGPTWebAccountInfoWork) {
+	runtime.ready.replace(work)
 	runtime.pruneCompletedAccountInfoCallsLocked()
 }
 
-func (runtime *chatGPTWebAccountInfoRuntime) addQueuedTargetLocked(work chatGPTWebAccountInfoWork, index int) {
-	runtimeKey := chatGPTWebAccountInfoTargetKey(work.target)
-	if runtimeKey == "" {
-		return
-	}
-	if runtime.queuedByTarget == nil {
-		runtime.queuedByTarget = make(map[string]int)
-	}
-	if runtime.queuedIndicesByTarget == nil {
-		runtime.queuedIndicesByTarget = make(map[string]map[int]struct{})
-	}
-	indices := runtime.queuedIndicesByTarget[runtimeKey]
-	if indices == nil {
-		indices = make(map[int]struct{})
-		runtime.queuedIndicesByTarget[runtimeKey] = indices
-	}
-	indices[index] = struct{}{}
-	runtime.queuedByTarget[runtimeKey]++
-}
-
-func (runtime *chatGPTWebAccountInfoRuntime) removeQueuedTargetLocked(work chatGPTWebAccountInfoWork, removedIndex int) {
-	runtimeKey := chatGPTWebAccountInfoTargetKey(work.target)
-	if runtimeKey == "" || runtime.queuedByTarget == nil {
-		return
-	}
-	count := runtime.queuedByTarget[runtimeKey]
-	if indices := runtime.queuedIndicesByTarget[runtimeKey]; indices != nil {
-		delete(indices, removedIndex)
-		if len(indices) == 0 {
-			delete(runtime.queuedIndicesByTarget, runtimeKey)
-		}
-	}
-	if count <= 1 {
-		delete(runtime.queuedByTarget, runtimeKey)
-		return
-	}
-	runtime.queuedByTarget[runtimeKey] = count - 1
-}
-
-func (runtime *chatGPTWebAccountInfoRuntime) rebuildQueuedTargetsLocked() {
-	if runtime.queuedByTarget == nil {
-		runtime.queuedByTarget = make(map[string]int)
-	} else {
-		clear(runtime.queuedByTarget)
-	}
-	if runtime.queuedIndicesByTarget == nil {
-		runtime.queuedIndicesByTarget = make(map[string]map[int]struct{})
-	} else {
-		clear(runtime.queuedIndicesByTarget)
-	}
-	runtime.queuedCount = 0
-	for index := runtime.queueHead; index < len(runtime.queue); index++ {
-		if chatGPTWebAccountInfoTargetKey(runtime.queue[index].target) == "" {
-			continue
-		}
-		runtime.addQueuedTargetLocked(runtime.queue[index], index)
-		runtime.queuedCount++
-	}
-}
-
 func (runtime *chatGPTWebAccountInfoRuntime) targetQueuedLocked(runtimeKey string) bool {
-	if runtime.queuedByTarget == nil && runtime.queueLengthLocked() > 0 {
-		runtime.rebuildQueuedTargetsLocked()
-	}
-	return runtime.queuedByTarget[runtimeKey] > 0
+	return runtime.ready.first(runtimeKey) != nil
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) queuedWorkForTargetLocked(runtimeKey string) *chatGPTWebAccountInfoWork {
-	runtimeKey = strings.TrimSpace(runtimeKey)
-	if runtimeKey == "" {
-		return nil
-	}
-	if (runtime.queuedByTarget == nil || runtime.queuedIndicesByTarget == nil) && runtime.queueLengthLocked() > 0 {
-		runtime.rebuildQueuedTargetsLocked()
-	}
-	indices := runtime.queuedIndicesByTarget[runtimeKey]
-	index := -1
-	for candidate := range indices {
-		if candidate >= runtime.queueHead && candidate < len(runtime.queue) &&
-			(index < 0 || candidate < index) {
-			index = candidate
-		}
-	}
-	if index < 0 || chatGPTWebAccountInfoTargetKey(runtime.queue[index].target) != runtimeKey {
-		return nil
-	}
-	return &runtime.queue[index]
+	return runtime.ready.first(strings.TrimSpace(runtimeKey))
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) accountInfoCapacityLocked() int {

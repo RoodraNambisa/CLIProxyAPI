@@ -36,11 +36,7 @@ type chatGPTWebAccountInfoRuntime struct {
 	cond                       *sync.Cond
 	cfg                        config.ResolvedChatGPTWebAccountInfoConfig
 	importRefreshEnabled       bool
-	queue                      []chatGPTWebAccountInfoWork
-	queueHead                  int
-	queuedCount                int
-	queuedByTarget             map[string]int
-	queuedIndicesByTarget      map[string]map[int]struct{}
+	ready                      accountInfoReadyQueue
 	tasks                      map[string]*chatGPTWebAccountInfoTaskState
 	taskReservations           int
 	states                     map[string]chatgptwebauth.AccountInfoAuthRuntimeState
@@ -107,13 +103,12 @@ func newAccountInfoScheduler(access accountInfoAccess, cfg *config.Config) *chat
 	ctx, cancel := context.WithCancel(context.Background())
 	resolved := accountInfoConfigSnapshot(cfg)
 	runtime := &chatGPTWebAccountInfoRuntime{
-		access:                     access,
-		diagnostics:                helps.NewChatGPTWebAccountInfoDiagnostics(resolved.DiagnosticsEnabled),
-		rawQuotaResponses:          helps.NewChatGPTWebAccountInfoRawQuotaResponses(resolved.RawQuotaResponseEnabled),
-		tasks:                      make(map[string]*chatGPTWebAccountInfoTaskState),
-		states:                     make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		queuedByTarget:             make(map[string]int),
-		queuedIndicesByTarget:      make(map[string]map[int]struct{}),
+		access:            access,
+		diagnostics:       helps.NewChatGPTWebAccountInfoDiagnostics(resolved.DiagnosticsEnabled),
+		rawQuotaResponses: helps.NewChatGPTWebAccountInfoRawQuotaResponses(resolved.RawQuotaResponseEnabled),
+		tasks:             make(map[string]*chatGPTWebAccountInfoTaskState),
+		states:            make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+
 		inflight:                   make(map[string]int),
 		inflightForce:              make(map[string]int),
 		inflightTask:               make(map[string]int),
@@ -417,11 +412,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) close() {
 			close(stop)
 		}
 	}
-	runtime.queue = nil
-	runtime.queueHead = 0
-	runtime.queuedCount = 0
-	clear(runtime.queuedByTarget)
-	clear(runtime.queuedIndicesByTarget)
+	runtime.ready.reset()
 	runtime.periodicNextAt = time.Time{}
 	runtime.schedules = nil
 	clear(runtime.scheduled)

@@ -269,23 +269,10 @@ func (runtime *chatGPTWebAccountInfoRuntime) removeAuthInstance(authID, authInst
 			epoch = 1
 		}
 		runtime.authEpoch[runtimeKey] = epoch + 1
-		indices := runtime.queuedIndicesByTarget[runtimeKey]
-		for index := range indices {
-			if index < runtime.queueHead || index >= len(runtime.queue) {
-				continue
-			}
-			work := runtime.queue[index]
-			if chatGPTWebAccountInfoTargetKey(work.target) != runtimeKey {
-				continue
-			}
+		runtime.ready.remove(runtimeKey, func(work chatGPTWebAccountInfoWork) {
 			runtime.completeTaskWorkLocked(work, unavailable)
 			runtime.releaseWorkEpochLocked(work)
-			runtime.queue[index] = chatGPTWebAccountInfoWork{}
-			runtime.removeQueuedTargetLocked(work, index)
-			if runtime.queuedCount > 0 {
-				runtime.queuedCount--
-			}
-		}
+		})
 		scheduleKeys := make([]string, 0, len(runtime.scheduledByTarget[runtimeKey]))
 		for key := range runtime.scheduledByTarget[runtimeKey] {
 			scheduleKeys = append(scheduleKeys, key)
@@ -313,13 +300,6 @@ func (runtime *chatGPTWebAccountInfoRuntime) removeAuthInstance(authID, authInst
 		delete(runtime.inflightRecovery, runtimeKey)
 		delete(runtime.states, runtimeKey)
 		runtime.cleanupAuthEpochLocked(runtimeKey)
-	}
-	if runtime.queuedCount == 0 {
-		clear(runtime.queue[runtime.queueHead:])
-		runtime.queue = nil
-		runtime.queueHead = 0
-		clear(runtime.queuedByTarget)
-		clear(runtime.queuedIndicesByTarget)
 	}
 	if authInstanceID == "" || runtime.authInstances[authID] == authInstanceID {
 		delete(runtime.authInstances, authID)

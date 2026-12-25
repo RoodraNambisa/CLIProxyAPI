@@ -410,7 +410,7 @@ func TestChatGPTWebAccountInfoDisablingImportRefreshRemovesOnlyUploadWork(t *tes
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
 	if runtime.queueLengthLocked() != 1 || runtime.targetQueuedLocked("import-only") || !runtime.targetQueuedLocked("regular") {
-		t.Fatalf("queue after disabling import refresh = length %d targets %+v", runtime.queueLengthLocked(), runtime.queuedByTarget)
+		t.Fatalf("queue after disabling import refresh = length %d targets %+v", runtime.queueLengthLocked(), runtime.ready.byTarget)
 	}
 }
 
@@ -2463,8 +2463,8 @@ func TestChatGPTWebAccountInfoAutomaticRecheckPreservesRetrySchedule(t *testing.
 		}
 	}
 	retry := runtime.scheduled["retry:"+authID]
-	if retry == nil || !retry.due.Equal(retryAt) || !retry.work.force || len(runtime.queue) != 0 {
-		t.Fatalf("automatic recheck changed retry: entry=%+v queue=%+v", retry, runtime.queue)
+	if retry == nil || !retry.due.Equal(retryAt) || !retry.work.force || len(runtime.ready.items) != 0 {
+		t.Fatalf("automatic recheck changed retry: entry=%+v queue=%+v", retry, runtime.ready.items)
 	}
 	if state := runtime.states[authID]; !state.NextRefreshAt.Equal(retryAt) {
 		t.Fatalf("NextRefreshAt = %v, want %v", state.NextRefreshAt, retryAt)
@@ -2615,15 +2615,15 @@ func TestChatGPTWebAccountInfoForcedTriggerDoesNotBypassQueueCapacity(t *testing
 	if runtime.triggerTargetLocked(target, chatGPTWebAccountInfoTriggerForce) {
 		t.Fatal("forced trigger bypassed the bounded runnable queue")
 	}
-	if len(runtime.queue) != 0 || len(runtime.scheduled) != 0 {
-		t.Fatalf("overflow trigger created work: queue=%+v scheduled=%+v", runtime.queue, runtime.scheduled)
+	if len(runtime.ready.items) != 0 || len(runtime.scheduled) != 0 {
+		t.Fatalf("overflow trigger created work: queue=%+v scheduled=%+v", runtime.ready.items, runtime.scheduled)
 	}
 }
 
 func TestChatGPTWebAccountInfoQueueHeadPreservesFIFOAndCompacts(t *testing.T) {
 	runtime := &chatGPTWebAccountInfoRuntime{}
 	for index := 0; index < 2050; index++ {
-		runtime.queue = append(runtime.queue, chatGPTWebAccountInfoWork{
+		runtime.ready.push(fmt.Sprintf("auth-%d", index), chatGPTWebAccountInfoWork{
 			target: chatgptwebauth.AccountInfoRefreshTarget{AuthID: fmt.Sprintf("auth-%d", index)},
 		})
 	}
@@ -2633,8 +2633,8 @@ func TestChatGPTWebAccountInfoQueueHeadPreservesFIFOAndCompacts(t *testing.T) {
 			t.Fatalf("dequeue %d = (%+v, %v)", index, work, ok)
 		}
 	}
-	if runtime.queueHead != 0 || len(runtime.queue) != 1025 {
-		t.Fatalf("compacted queue = head:%d len:%d", runtime.queueHead, len(runtime.queue))
+	if runtime.ready.head != 0 || len(runtime.ready.items) != 1025 {
+		t.Fatalf("compacted queue = head:%d len:%d", runtime.ready.head, len(runtime.ready.items))
 	}
 	for index := 1025; index < 2050; index++ {
 		work, ok := runtime.dequeueLocked()
@@ -2642,8 +2642,8 @@ func TestChatGPTWebAccountInfoQueueHeadPreservesFIFOAndCompacts(t *testing.T) {
 			t.Fatalf("dequeue %d = (%+v, %v)", index, work, ok)
 		}
 	}
-	if runtime.queueHead != 0 || len(runtime.queue) != 0 {
-		t.Fatalf("drained queue = head:%d len:%d", runtime.queueHead, len(runtime.queue))
+	if runtime.ready.head != 0 || len(runtime.ready.items) != 0 {
+		t.Fatalf("drained queue = head:%d len:%d", runtime.ready.head, len(runtime.ready.items))
 	}
 }
 
@@ -2777,8 +2777,8 @@ func TestChatGPTWebAccountInfoPastResetSchedulesImmediateRecheck(t *testing.T) {
 	if !runtime.trigger("quota-reset", true) {
 		t.Fatal("scheduled recovery was not recognized as active")
 	}
-	if len(runtime.queue) != 0 {
-		t.Fatalf("scheduled recovery was duplicated in the queue: %+v", runtime.queue)
+	if len(runtime.ready.items) != 0 {
+		t.Fatalf("scheduled recovery was duplicated in the queue: %+v", runtime.ready.items)
 	}
 }
 
@@ -2948,9 +2948,9 @@ func TestChatGPTWebAccountInfoForceTriggerPromotesScheduledAndInflightWork(t *te
 	}
 	delete(runtime.inflight, "running")
 	runtime.enqueuePendingTriggerLocked("running")
-	if runtime.pendingTriggers["running"] != chatGPTWebAccountInfoTriggerNone || len(runtime.queue) != 1 ||
-		runtime.queue[0].target.AuthID != "running" || !runtime.queue[0].force {
-		t.Fatalf("pending forced follow-up = pending:%v queue:%+v", runtime.pendingTriggers, runtime.queue)
+	if runtime.pendingTriggers["running"] != chatGPTWebAccountInfoTriggerNone || len(runtime.ready.items) != 1 ||
+		runtime.ready.items[0].target.AuthID != "running" || !runtime.ready.items[0].force {
+		t.Fatalf("pending forced follow-up = pending:%v queue:%+v", runtime.pendingTriggers, runtime.ready.items)
 	}
 }
 
@@ -3052,17 +3052,17 @@ func TestChatGPTWebAccountInfoPendingForceSurvivesCapacityShrink(t *testing.T) {
 
 	runtime.enqueuePendingTriggerForTargetLocked(target)
 	if runtime.pendingTriggers[authID] != chatGPTWebAccountInfoTriggerForce ||
-		len(runtime.queue) != 0 {
-		t.Fatalf("capacity-constrained pending trigger = pending:%v queue:%+v", runtime.pendingTriggers, runtime.queue)
+		len(runtime.ready.items) != 0 {
+		t.Fatalf("capacity-constrained pending trigger = pending:%v queue:%+v", runtime.pendingTriggers, runtime.ready.items)
 	}
 
 	runtime.busy = 0
 	runtime.drainPendingTriggersLocked()
 	if runtime.pendingTriggers[authID] != chatGPTWebAccountInfoTriggerNone ||
-		len(runtime.queue) != 1 ||
-		runtime.queue[0].target.AuthID != authID ||
-		!runtime.queue[0].force {
-		t.Fatalf("drained pending trigger = pending:%v queue:%+v", runtime.pendingTriggers, runtime.queue)
+		len(runtime.ready.items) != 1 ||
+		runtime.ready.items[0].target.AuthID != authID ||
+		!runtime.ready.items[0].force {
+		t.Fatalf("drained pending trigger = pending:%v queue:%+v", runtime.pendingTriggers, runtime.ready.items)
 	}
 	if state := runtime.authState(authID); !state.Refreshing {
 		t.Fatalf("queued account-info state = %+v, want refreshing", state)
@@ -3454,7 +3454,7 @@ func TestChatGPTWebAccountInfoCanceledQueuedFollowerPrunesCompletedCall(t *testi
 		taskID: "task-a",
 		index:  0,
 	}
-	runtime.queue = []chatGPTWebAccountInfoWork{work}
+	runtime.ready.push(chatGPTWebAccountInfoTargetKey(work.target), work)
 	done := make(chan struct{})
 	close(done)
 	runtime.calls = map[string]*chatGPTWebAccountInfoCall{
@@ -3821,8 +3821,8 @@ func TestChatGPTWebAccountInfoInstanceCleanupUsesTargetedQueueIndex(t *testing.T
 	runtime.removeAuthInstance(removedTarget.AuthID, removedTarget.AuthInstanceID)
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
-	if runtime.queuedCount != 1 || runtime.queueLengthLocked() != 1 {
-		t.Fatalf("queued work count = %d/%d, want 1", runtime.queuedCount, runtime.queueLengthLocked())
+	if runtime.ready.count != 1 || runtime.queueLengthLocked() != 1 {
+		t.Fatalf("queued work count = %d/%d, want 1", runtime.ready.count, runtime.queueLengthLocked())
 	}
 	if work := runtime.queuedWorkForTargetLocked(chatGPTWebAccountInfoTargetKey(removedTarget)); work != nil {
 		t.Fatalf("removed target retained queued work: %+v", work)
@@ -4041,15 +4041,14 @@ func TestChatGPTWebAccountInfoPassiveStateUsesInstanceIndexes(t *testing.T) {
 	)
 	runtimeKey := chatGPTWebAccountInfoAuthInstanceKey(authID, instanceID)
 	runtime := &chatGPTWebAccountInfoRuntime{
-		states:                make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		inflight:              make(map[string]int),
-		pendingTriggers:       make(map[string]chatGPTWebAccountInfoTriggerMode),
-		authEpochRefs:         make(map[string]int),
-		calls:                 make(map[string]*chatGPTWebAccountInfoCall),
-		queuedByTarget:        make(map[string]int),
-		queuedIndicesByTarget: make(map[string]map[int]struct{}),
-		scheduledByTarget:     make(map[string]map[string]*chatGPTWebAccountInfoSchedule),
-		authInstances:         make(map[string]string),
+		states:          make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+		inflight:        make(map[string]int),
+		pendingTriggers: make(map[string]chatGPTWebAccountInfoTriggerMode),
+		authEpochRefs:   make(map[string]int),
+		calls:           make(map[string]*chatGPTWebAccountInfoCall),
+
+		scheduledByTarget: make(map[string]map[string]*chatGPTWebAccountInfoSchedule),
+		authInstances:     make(map[string]string),
 		runtimeKeysByAuth: map[string]map[string]struct{}{
 			authID: {runtimeKey: {}},
 		},
@@ -4058,9 +4057,7 @@ func TestChatGPTWebAccountInfoPassiveStateUsesInstanceIndexes(t *testing.T) {
 		AuthID:         authID,
 		AuthInstanceID: instanceID,
 	}}
-	runtime.queue = append(runtime.queue, work)
-	runtime.queuedCount = 1
-	runtime.addQueuedTargetLocked(work, 0)
+	runtime.ready.push(chatGPTWebAccountInfoTargetKey(work.target), work)
 
 	if !runtime.hasPassiveAuthState(authID, instanceID) {
 		t.Fatal("indexed queued work was not reported as passive state")
@@ -4069,10 +4066,7 @@ func TestChatGPTWebAccountInfoPassiveStateUsesInstanceIndexes(t *testing.T) {
 		t.Fatal("queued work matched a different runtime instance")
 	}
 
-	runtime.queue = nil
-	runtime.queuedCount = 0
-	clear(runtime.queuedByTarget)
-	clear(runtime.queuedIndicesByTarget)
+	runtime.ready.reset()
 	runtime.scheduledByTarget[runtimeKey] = map[string]*chatGPTWebAccountInfoSchedule{
 		"retry:" + runtimeKey: {key: "retry:" + runtimeKey, work: work},
 	}
@@ -4383,8 +4377,8 @@ func TestChatGPTWebAccountInfoOldInstanceCleanupPreservesNewInstanceWork(t *test
 			if _, exists := runtime.scheduled["recovery:"+newKey]; !exists {
 				t.Fatal("new instance recovery schedule was removed")
 			}
-			if len(runtime.queue) != 1 || chatGPTWebAccountInfoTargetKey(runtime.queue[0].target) != newKey {
-				t.Fatalf("new instance queue = %+v", runtime.queue)
+			if len(runtime.ready.items) != 1 || chatGPTWebAccountInfoTargetKey(runtime.ready.items[0].target) != newKey {
+				t.Fatalf("new instance queue = %+v", runtime.ready.items)
 			}
 			currentTask := runtime.tasks[task.ID]
 			if currentTask == nil || currentTask.snapshot.Processed != 0 ||
@@ -5194,7 +5188,7 @@ func TestChatGPTWebAccountInfoCancelPreservesQueuedPartialQuotaRecovery(t *testi
 		quotaResetAt:    resetAt,
 	}
 	runtime.assignWorkEpochLocked(&work)
-	runtime.queue = append(runtime.queue, work)
+	runtime.ready.push(chatGPTWebAccountInfoTargetKey(work.target), work)
 	runtime.mu.Unlock()
 
 	task, ok := runtime.cancelTask("task-queued-partial")
@@ -5498,7 +5492,7 @@ func TestChatGPTWebAccountInfoQueuedTargetIndexTracksQueueChanges(t *testing.T) 
 	}
 	if !runtime.targetQueuedLocked("first") || !runtime.targetQueuedLocked("second") {
 		runtime.mu.Unlock()
-		t.Fatalf("queued target index = %+v", runtime.queuedByTarget)
+		t.Fatalf("queued target index = %+v", runtime.ready.byTarget)
 	}
 	if _, ok := runtime.dequeueLocked(); !ok {
 		runtime.mu.Unlock()
@@ -5506,14 +5500,14 @@ func TestChatGPTWebAccountInfoQueuedTargetIndexTracksQueueChanges(t *testing.T) 
 	}
 	if runtime.targetQueuedLocked("first") || !runtime.targetQueuedLocked("second") {
 		runtime.mu.Unlock()
-		t.Fatalf("queued target index after dequeue = %+v", runtime.queuedByTarget)
+		t.Fatalf("queued target index after dequeue = %+v", runtime.ready.byTarget)
 	}
 	runtime.replaceQueuedWorkLocked([]chatGPTWebAccountInfoWork{{
 		target: chatgptwebauth.AccountInfoRefreshTarget{AuthID: "replacement"},
 	}})
 	if runtime.targetQueuedLocked("second") || !runtime.targetQueuedLocked("replacement") {
 		runtime.mu.Unlock()
-		t.Fatalf("queued target index after replace = %+v", runtime.queuedByTarget)
+		t.Fatalf("queued target index after replace = %+v", runtime.ready.byTarget)
 	}
 	runtime.mu.Unlock()
 }
@@ -5540,7 +5534,7 @@ func TestChatGPTWebAccountInfoCompletedCallUsesTargetedQueueIndex(t *testing.T) 
 		runtime.mu.Unlock()
 		t.Fatal("failed to enqueue target work")
 	}
-	targetWork = runtime.queue[len(runtime.queue)-1]
+	targetWork = runtime.ready.items[len(runtime.ready.items)-1]
 	call := &chatGPTWebAccountInfoCall{
 		authID:       "target",
 		runtimeKey:   "target",
