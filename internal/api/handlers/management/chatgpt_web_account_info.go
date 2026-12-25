@@ -38,9 +38,10 @@ type chatGPTWebAccountInfoRecoveryStateController interface {
 }
 
 type chatGPTWebAccountInfoResponse struct {
-	Config             config.ResolvedChatGPTWebAccountInfoConfig `json:"config"`
-	Runtime            chatgptwebauth.AccountInfoRuntimeSnapshot  `json:"runtime"`
-	RefreshPersistence coreauth.RefreshPersistenceMetricsSnapshot `json:"refresh_persistence"`
+	SupportsCredentialRevisions bool                                       `json:"supports_credential_revisions"`
+	Config                      config.ResolvedChatGPTWebAccountInfoConfig `json:"config"`
+	Runtime                     chatgptwebauth.AccountInfoRuntimeSnapshot  `json:"runtime"`
+	RefreshPersistence          coreauth.RefreshPersistenceMetricsSnapshot `json:"refresh_persistence"`
 }
 
 type chatGPTWebAccountInfoConfigRequest struct {
@@ -56,8 +57,9 @@ type chatGPTWebAccountInfoConfigRequest struct {
 }
 
 type chatGPTWebAccountInfoRefreshRequest struct {
-	Names []string `json:"names"`
-	Force bool     `json:"force"`
+	Revisions credentialRevisions `json:"credential_revisions,omitzero"`
+	Names     []string            `json:"names"`
+	Force     bool                `json:"force"`
 }
 
 // GetChatGPTWebAccountInfo returns the effective refresh configuration and runtime state.
@@ -95,9 +97,10 @@ func (h *Handler) GetChatGPTWebAccountInfo(c *gin.Context) {
 		persistence = manager.RefreshPersistenceMetrics()
 	}
 	c.JSON(http.StatusOK, chatGPTWebAccountInfoResponse{
-		Config:             resolved,
-		Runtime:            snapshot,
-		RefreshPersistence: persistence,
+		SupportsCredentialRevisions: true,
+		Config:                      resolved,
+		Runtime:                     snapshot,
+		RefreshPersistence:          persistence,
 	})
 }
 
@@ -189,8 +192,14 @@ func (h *Handler) StartChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
 		c.JSON(status, taskRequestError(code, errRequest.Error()))
 		return
 	}
-	targets, errTargets := op.resolveChatGPTWebAccountInfoTargets(request.Names)
+	targets, errTargets := op.resolveChatGPTWebAccountInfoTargets(request.Names, request.Revisions)
 	if errTargets != nil {
+		if credentialSelectionChanged(errTargets) {
+			failure := taskRequestError("account_info_credential_changed", editConflict)
+			failure["error_category"] = "credential_changed"
+			c.JSON(http.StatusConflict, failure)
+			return
+		}
 		c.JSON(http.StatusBadRequest, taskRequestError("account_info_invalid_targets", errTargets.Error()))
 		return
 	}
@@ -266,7 +275,7 @@ func accountInfoTasksFor(manager *coreauth.Manager, owner context.Context) chatg
 	return provider.AccountInfoTasksFor(owner)
 }
 
-func (op credentialOperation) resolveChatGPTWebAccountInfoTargets(names []string) ([]chatgptwebauth.AccountInfoRefreshTarget, error) {
+func (op credentialOperation) resolveChatGPTWebAccountInfoTargets(names []string, revisions credentialRevisions) ([]chatgptwebauth.AccountInfoRefreshTarget, error) {
 	seen := make(map[string]struct{}, len(names))
 	uniqueNames := make([]string, 0, len(names))
 	for _, name := range names {
@@ -287,11 +296,18 @@ func (op credentialOperation) resolveChatGPTWebAccountInfoTargets(names []string
 	if len(uniqueNames) == 0 {
 		return nil, errors.New("at least one auth file name is required")
 	}
+	if !revisions.covers(uniqueNames) {
+		return nil, errors.New("credential_revisions must contain one revision per selected name")
+	}
 	targets := make([]chatgptwebauth.AccountInfoRefreshTarget, 0, len(uniqueNames))
 	for _, name := range uniqueNames {
 		target := chatgptwebauth.AccountInfoRefreshTarget{Name: name}
 		auth := op.findManagedAuthWithManager(name, op.owner.manager)
-		if auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
+		isWeb := auth != nil && strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider)
+		if revisions != nil && (!isWeb || !matchesEditTarget(auth, revisions[name], "")) {
+			return nil, errEditConflict
+		}
+		if isWeb {
 			target.AuthID = auth.ID
 			target.AuthInstanceID = auth.RuntimeInstanceID()
 			target.AuthIndex = auth.EnsureIndex()

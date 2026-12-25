@@ -601,7 +601,7 @@ func TestChatGPTWebSameNameImportKeepsCurrentRefreshTarget(t *testing.T) {
 		if !exists || !current.LifecycleRefreshable() {
 			t.Fatal("import did not install an active credential")
 		}
-		targets, errTargets := h.credentialOperation().resolveChatGPTWebAccountInfoTargets([]string{"same-name.json"})
+		targets, errTargets := h.credentialOperation().resolveChatGPTWebAccountInfoTargets([]string{"same-name.json"}, nil)
 		if errTargets != nil || len(targets) != 1 || targets[0].AuthID != current.ID || targets[0].AuthInstanceID != current.RuntimeInstanceID() {
 			t.Fatalf("refresh target did not identify the imported runtime: %v", errTargets)
 		}

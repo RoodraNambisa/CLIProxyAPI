@@ -62,3 +62,58 @@ func TestChatGPTWebAccountInfoTaskBinding(t *testing.T) {
 	manager.SetStore(nil)
 	check("replaced store", owner, current, http.StatusNotFound)
 }
+
+// A selection made before an account replacement must never become an
+// unconditional refresh for the replacement, even when the file name matches.
+func TestChatGPTWebAccountInfoRefreshRevision(t *testing.T) {
+	m := coreauth.NewManagerWithIsolatedModels(nil, nil, nil)
+	provider := &accountInfoControllerTestExecutor{}
+	m.RegisterExecutor(provider)
+	h := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: m}
+	register := func(email string) string {
+		a, err := m.Register(t.Context(), &coreauth.Auth{ID: "web.json", FileName: "web.json", Provider: provider.Identifier(), Status: coreauth.StatusActive, Metadata: map[string]any{"email": email}})
+		if err != nil || a.ManagementEditRevision() == "" {
+			t.Fatalf("register: %v", err)
+		}
+		return a.ManagementEditRevision()
+	}
+	old := register("original@example.invalid")
+	fresh := register("current@example.invalid")
+	if old == fresh {
+		t.Fatal("replacement did not change the revision")
+	}
+	c, resp := newChatGPTWebAccountInfoRequest(http.MethodGet, "")
+	h.GetChatGPTWebAccountInfo(c)
+	var capability struct {
+		Supported bool `json:"supports_credential_revisions"`
+	}
+	if json.Unmarshal(resp.Body.Bytes(), &capability) != nil || !capability.Supported {
+		t.Fatal("missing conditional task support")
+	}
+	for _, test := range []struct {
+		label, body string
+		want        int
+	}{
+		{"stale", `{"names":["web.json"],"credential_revisions":{"web.json":"` + old + `"}}`, 409},
+		{"incomplete", `{"names":["web.json","other.json"],"credential_revisions":{"web.json":"` + fresh + `"}}`, 400},
+		{"missing", `{"names":["other.json"],"credential_revisions":{"other.json":"` + fresh + `"}}`, 409},
+		{"null", `{"names":["web.json"],"credential_revisions":null}`, 400},
+		{"matching", `{"names":["web.json","web.json"],"credential_revisions":{"web.json":"` + fresh + `"}}`, 202},
+		{"legacy", `{"names":["web.json"]}`, 202},
+	} {
+		t.Run(test.label, func(t *testing.T) {
+			provider.targets = nil
+			c, w := newChatGPTWebAccountInfoRequest(http.MethodPost, test.body)
+			h.StartChatGPTWebAccountInfoRefreshTask(c)
+			if w.Code != test.want || (len(provider.targets) == 1) != (w.Code == http.StatusAccepted) {
+				t.Errorf("status=%d targets=%d", w.Code, len(provider.targets))
+			}
+			if test.want == http.StatusConflict {
+				var problem credentialProblem
+				if json.Unmarshal(w.Body.Bytes(), &problem) != nil || problem.Category != "credential_changed" {
+					t.Error("missing selection hint")
+				}
+			}
+		})
+	}
+}
