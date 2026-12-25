@@ -463,7 +463,7 @@ func TestChatGPTWebAccountInfoPeriodicRefreshUpgradesUploadWork(t *testing.T) {
 	runtime.started = true
 	runtime.enqueuePeriodicTargetsLocked([]chatgptwebauth.AccountInfoRefreshTarget{{AuthID: "shared"}})
 	work := runtime.queuedWorkForTargetLocked("shared")
-	scheduled := len(runtime.scheduledByTarget["shared"])
+	scheduled := len(runtime.delayed.byTarget["shared"])
 	runtime.started = false
 	runtime.mu.Unlock()
 	if work == nil || work.importOnly || scheduled != 0 {
@@ -637,13 +637,13 @@ func TestChatGPTWebAccountInfoPeriodicScanDoesNotDuplicateExistingWork(t *testin
 	if !runtime.enqueueLocked(chatGPTWebAccountInfoWork{target: queued, attempt: 1}) {
 		t.Fatal("queue existing work")
 	}
-	dueBefore := runtime.scheduled["retry:"+chatGPTWebAccountInfoTargetKey(scheduled)].due
+	dueBefore := runtime.delayed.byKey["retry:"+chatGPTWebAccountInfoTargetKey(scheduled)].due
 	runtime.enqueuePeriodicTargetsLocked([]chatgptwebauth.AccountInfoRefreshTarget{
 		inflight, scheduled, queued, newTarget,
 	})
 	periodicPending := runtime.periodicPending.len()
 	queuedWork := append([]chatGPTWebAccountInfoWork(nil), runtime.queuedWorkLocked()...)
-	dueAfter := runtime.scheduled["retry:"+chatGPTWebAccountInfoTargetKey(scheduled)].due
+	dueAfter := runtime.delayed.byKey["retry:"+chatGPTWebAccountInfoTargetKey(scheduled)].due
 	runtime.mu.Unlock()
 
 	if periodicPending != 0 || !dueAfter.Equal(dueBefore) {
@@ -1124,7 +1124,7 @@ func TestChatGPTWebAccountInfoDisableClearsQueuedAutomaticWork(t *testing.T) {
 	}
 	runtime.mu.Lock()
 	queueLength := runtime.queueLengthLocked()
-	scheduled := len(runtime.scheduled)
+	scheduled := len(runtime.delayed.byKey)
 	runtime.mu.Unlock()
 	if queueLength != 0 || scheduled != 0 {
 		t.Fatalf("automatic work remains queued=%d scheduled=%d", queueLength, scheduled)
@@ -1175,7 +1175,7 @@ func TestChatGPTWebAccountInfoDisabledAutomaticRefreshDoesNotPollUnknownReset(t 
 
 	runtime.mu.Lock()
 	runtime.syncRecoveryScheduleForTargetLocked(target, true, time.Time{}, 0)
-	scheduled := len(runtime.scheduled)
+	scheduled := len(runtime.delayed.byKey)
 	runtime.mu.Unlock()
 	if scheduled != 0 {
 		t.Fatalf("disabled automatic refresh scheduled unknown reset polling: %d", scheduled)
@@ -2055,14 +2055,14 @@ func TestChatGPTWebAccountInfoRuntimeUsesFiniteRetries(t *testing.T) {
 			RecoveryJitterSeconds: 0,
 			MaxRetries:            3,
 		},
-		tasks:     make(map[string]*chatGPTWebAccountInfoTaskState),
-		states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		inflight:  make(map[string]int),
-		workers:   map[int]chan struct{}{0: make(chan struct{})},
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		now:       func() time.Time { return now },
-		random:    bytes.NewReader(make([]byte, 64)),
+		tasks:    make(map[string]*chatGPTWebAccountInfoTaskState),
+		states:   make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+		inflight: make(map[string]int),
+		workers:  map[int]chan struct{}{0: make(chan struct{})},
+
+		wake:   make(chan struct{}, 1),
+		now:    func() time.Time { return now },
+		random: bytes.NewReader(make([]byte, 64)),
 	}
 	work := chatGPTWebAccountInfoWork{
 		target:    chatgptwebauth.AccountInfoRefreshTarget{Name: "retry.json", AuthID: "retry"},
@@ -2076,7 +2076,7 @@ func TestChatGPTWebAccountInfoRuntimeUsesFiniteRetries(t *testing.T) {
 	}
 	for wantAttempt := 2; wantAttempt <= 4; wantAttempt++ {
 		runtime.finishWorkLocked(work, outcome)
-		entry := runtime.scheduled["retry:retry"]
+		entry := runtime.delayed.byKey["retry:retry"]
 		if entry == nil || entry.work.attempt != wantAttempt {
 			t.Fatalf("scheduled retry = %+v, want attempt %d", entry, wantAttempt)
 		}
@@ -2084,7 +2084,7 @@ func TestChatGPTWebAccountInfoRuntimeUsesFiniteRetries(t *testing.T) {
 		work = entry.work
 	}
 	runtime.finishWorkLocked(work, outcome)
-	if entry := runtime.scheduled["retry:retry"]; entry != nil {
+	if entry := runtime.delayed.byKey["retry:retry"]; entry != nil {
 		t.Fatalf("unexpected retry after max attempts: %+v", entry)
 	}
 	if runtime.retryCount != 3 || runtime.failedCount != 1 {
@@ -2105,10 +2105,10 @@ func TestChatGPTWebAccountInfoRuntimeHardCapsAutomaticRetries(t *testing.T) {
 			RecoveryJitterSeconds: 0,
 			MaxRetries:            10,
 		},
-		states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		now:       func() time.Time { return now },
+		states: make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+
+		wake: make(chan struct{}, 1),
+		now:  func() time.Time { return now },
 	}
 	work := chatGPTWebAccountInfoWork{
 		target:    chatgptwebauth.AccountInfoRefreshTarget{AuthID: "hard-cap"},
@@ -2157,8 +2157,8 @@ func TestChatGPTWebAccountInfoManualCheckStartsNewRecoveryCycle(t *testing.T) {
 		calls: map[string]*chatGPTWebAccountInfoCall{
 			"manual": {runtimeKey: "manual", completed: true, done: done},
 		},
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
+
+		wake: make(chan struct{}, 1),
 	}
 	runtime.resetRecoveryCycleLocked(chatgptwebauth.AccountInfoRefreshTarget{AuthID: "manual"})
 	state := runtime.states["manual"]
@@ -2260,10 +2260,10 @@ func TestChatGPTWebAccountInfoPartialResultSurvivesRetryFailure(t *testing.T) {
 				ctx: taskCtx,
 			},
 		},
-		states:        make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		inflight:      make(map[string]int),
-		workers:       map[int]chan struct{}{0: make(chan struct{})},
-		scheduled:     make(map[string]*chatGPTWebAccountInfoSchedule),
+		states:   make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+		inflight: make(map[string]int),
+		workers:  map[int]chan struct{}{0: make(chan struct{})},
+
 		authEpoch:     make(map[string]uint64),
 		authEpochRefs: make(map[string]int),
 		wake:          make(chan struct{}, 1),
@@ -2306,11 +2306,11 @@ func TestChatGPTWebAccountInfoRetryUsesLaterUpstreamRetryAfter(t *testing.T) {
 			RefreshQueueSize: 1,
 			MaxRetries:       1,
 		},
-		tasks:         make(map[string]*chatGPTWebAccountInfoTaskState),
-		states:        make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		inflight:      make(map[string]int),
-		workers:       map[int]chan struct{}{0: make(chan struct{})},
-		scheduled:     make(map[string]*chatGPTWebAccountInfoSchedule),
+		tasks:    make(map[string]*chatGPTWebAccountInfoTaskState),
+		states:   make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+		inflight: make(map[string]int),
+		workers:  map[int]chan struct{}{0: make(chan struct{})},
+
 		authEpoch:     make(map[string]uint64),
 		authEpochRefs: make(map[string]int),
 		wake:          make(chan struct{}, 1),
@@ -2328,7 +2328,7 @@ func TestChatGPTWebAccountInfoRetryUsesLaterUpstreamRetryAfter(t *testing.T) {
 		retryable:  true,
 		retryAfter: 2 * time.Minute,
 	})
-	entry := runtime.scheduled["retry:retry-after"]
+	entry := runtime.delayed.byKey["retry:retry-after"]
 	if entry == nil || !entry.due.Equal(now.Add(5*time.Minute)) {
 		t.Fatalf("retry due = %+v, want %v", entry, now.Add(5*time.Minute))
 	}
@@ -2393,10 +2393,10 @@ func TestChatGPTWebAccountInfoRetryAfterCapBoundsDelayedTaskSlot(t *testing.T) {
 		authEpoch:     make(map[string]uint64),
 		authEpochRefs: make(map[string]int),
 		workers:       map[int]chan struct{}{0: make(chan struct{})},
-		scheduled:     make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:          make(chan struct{}, 1),
-		now:           func() time.Time { return now },
-		random:        bytes.NewReader(make([]byte, 8)),
+
+		wake:   make(chan struct{}, 1),
+		now:    func() time.Time { return now },
+		random: bytes.NewReader(make([]byte, 8)),
 	}
 	work := chatGPTWebAccountInfoWork{
 		target: chatgptwebauth.AccountInfoRefreshTarget{
@@ -2415,13 +2415,13 @@ func TestChatGPTWebAccountInfoRetryAfterCapBoundsDelayedTaskSlot(t *testing.T) {
 		retryAfter: 24 * time.Hour,
 	})
 
-	entry := runtime.scheduled["task:task-a:0"]
+	entry := runtime.delayed.byKey["task:task-a:0"]
 	wantDue := now.Add(chatGPTWebAccountInfoMaxRetryAfter)
 	if entry == nil || !entry.due.Equal(wantDue) || entry.work.attempt != 2 {
 		t.Fatalf("bounded delayed task = %+v, want attempt 2 due %s", entry, wantDue)
 	}
-	if runtime.delayedTasks != 1 {
-		t.Fatalf("delayed task slots = %d, want 1", runtime.delayedTasks)
+	if runtime.delayed.tasks != 1 {
+		t.Fatalf("delayed task slots = %d, want 1", runtime.delayed.tasks)
 	}
 	result := runtime.tasks["task-a"].snapshot.Results[0]
 	if result.Status != chatgptwebauth.AccountInfoResultRetrying || result.Attempts != 1 {
@@ -2442,9 +2442,9 @@ func TestChatGPTWebAccountInfoAutomaticRecheckPreservesRetrySchedule(t *testing.
 		inflight:        make(map[string]int),
 		inflightForce:   make(map[string]int),
 		pendingTriggers: make(map[string]chatGPTWebAccountInfoTriggerMode),
-		scheduled:       make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:            make(chan struct{}, 1),
-		now:             func() time.Time { return now },
+
+		wake: make(chan struct{}, 1),
+		now:  func() time.Time { return now },
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 	work := chatGPTWebAccountInfoWork{
@@ -2462,7 +2462,7 @@ func TestChatGPTWebAccountInfoAutomaticRecheckPreservesRetrySchedule(t *testing.
 			t.Fatalf("automatic recheck %d was rejected", index)
 		}
 	}
-	retry := runtime.scheduled["retry:"+authID]
+	retry := runtime.delayed.byKey["retry:"+authID]
 	if retry == nil || !retry.due.Equal(retryAt) || !retry.work.force || len(runtime.ready.items) != 0 {
 		t.Fatalf("automatic recheck changed retry: entry=%+v queue=%+v", retry, runtime.ready.items)
 	}
@@ -2477,7 +2477,7 @@ func TestChatGPTWebAccountInfoAutomaticRecheckPreservesRetrySchedule(t *testing.
 	}
 	delete(runtime.inflight, authID)
 	runtime.enqueuePendingTriggerLocked(authID)
-	retry = runtime.scheduled["retry:"+authID]
+	retry = runtime.delayed.byKey["retry:"+authID]
 	if retry == nil || !retry.due.Equal(retryAt) ||
 		runtime.pendingTriggers[authID] != chatGPTWebAccountInfoTriggerNone {
 		t.Fatalf("pending automatic recheck changed retry: entry=%+v pending=%v", retry, runtime.pendingTriggers)
@@ -2486,7 +2486,7 @@ func TestChatGPTWebAccountInfoAutomaticRecheckPreservesRetrySchedule(t *testing.
 	if !runtime.trigger(authID, true) {
 		t.Fatal("explicit force trigger was rejected")
 	}
-	if retry = runtime.scheduled["retry:"+authID]; retry == nil || !retry.due.Equal(now) {
+	if retry = runtime.delayed.byKey["retry:"+authID]; retry == nil || !retry.due.Equal(now) {
 		t.Fatalf("explicit force did not promote retry: %+v", retry)
 	}
 }
@@ -2500,14 +2500,13 @@ func TestChatGPTWebAccountInfoAutomaticRecheckForcesTaskRetryWithoutPromotingIt(
 			RefreshWorkers:   1,
 			RefreshQueueSize: 1,
 		},
-		states:            make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		inflight:          make(map[string]int),
-		inflightForce:     make(map[string]int),
-		pendingTriggers:   make(map[string]chatGPTWebAccountInfoTriggerMode),
-		scheduled:         make(map[string]*chatGPTWebAccountInfoSchedule),
-		scheduledByTarget: make(map[string]map[string]*chatGPTWebAccountInfoSchedule),
-		wake:              make(chan struct{}, 1),
-		now:               func() time.Time { return now },
+		states:          make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+		inflight:        make(map[string]int),
+		inflightForce:   make(map[string]int),
+		pendingTriggers: make(map[string]chatGPTWebAccountInfoTriggerMode),
+
+		wake: make(chan struct{}, 1),
+		now:  func() time.Time { return now },
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 	work := chatGPTWebAccountInfoWork{
@@ -2523,7 +2522,7 @@ func TestChatGPTWebAccountInfoAutomaticRecheckForcesTaskRetryWithoutPromotingIt(
 	if !runtime.triggerAutomaticRecheck(authID) {
 		t.Fatal("automatic recheck was rejected")
 	}
-	retry := runtime.scheduled["task:task-a:0"]
+	retry := runtime.delayed.byKey["task:task-a:0"]
 	if retry == nil || !retry.due.Equal(retryAt) || !retry.work.force ||
 		retry.work.independentTrigger != chatGPTWebAccountInfoTriggerAutomaticRecheck {
 		t.Fatalf("automatic task retry = %+v, want original due with forced recheck", retry)
@@ -2536,10 +2535,9 @@ func TestChatGPTWebAccountInfoCloseReleasesRuntimeIndexes(t *testing.T) {
 	runtime.states["auth"] = chatgptwebauth.AccountInfoAuthRuntimeState{Refreshing: true}
 	runtime.pendingTriggers["auth"] = chatGPTWebAccountInfoTriggerForce
 	runtime.ambiguousImageRecheckAfter["auth"] = time.Now().Add(time.Minute)
-	runtime.scheduled["retry:auth"] = &chatGPTWebAccountInfoSchedule{}
-	runtime.scheduledByTarget["auth"] = map[string]*chatGPTWebAccountInfoSchedule{
-		"retry:auth": runtime.scheduled["retry:auth"],
-	}
+	runtime.delayed.put("retry:auth", "auth", time.Now(), chatGPTWebAccountInfoWork{
+		target: chatgptwebauth.AccountInfoRefreshTarget{AuthID: "auth"}, taskID: "task",
+	}, 1)
 	runtime.calls["auth"] = &chatGPTWebAccountInfoCall{}
 
 	runtime.close()
@@ -2548,15 +2546,15 @@ func TestChatGPTWebAccountInfoCloseReleasesRuntimeIndexes(t *testing.T) {
 	defer runtime.mu.Unlock()
 	if len(runtime.tasks) != 0 || len(runtime.states) != 0 || len(runtime.pendingTriggers) != 0 ||
 		len(runtime.ambiguousImageRecheckAfter) != 0 ||
-		len(runtime.scheduled) != 0 || len(runtime.scheduledByTarget) != 0 || len(runtime.calls) != 0 {
+		len(runtime.delayed.byKey) != 0 || len(runtime.delayed.byTarget) != 0 || runtime.delayed.tasks != 0 || len(runtime.calls) != 0 {
 		t.Fatalf(
 			"runtime indexes after close: tasks=%d states=%d pending=%d ambiguous=%d scheduled=%d reverse=%d calls=%d",
 			len(runtime.tasks),
 			len(runtime.states),
 			len(runtime.pendingTriggers),
 			len(runtime.ambiguousImageRecheckAfter),
-			len(runtime.scheduled),
-			len(runtime.scheduledByTarget),
+			len(runtime.delayed.byKey),
+			len(runtime.delayed.byTarget),
 			len(runtime.calls),
 		)
 	}
@@ -2568,15 +2566,15 @@ func TestChatGPTWebAccountInfoTaskReportsQueueCapacityFailure(t *testing.T) {
 			RefreshWorkers:   1,
 			RefreshQueueSize: 0,
 		},
-		tasks:     make(map[string]*chatGPTWebAccountInfoTaskState),
-		states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		inflight:  make(map[string]int),
-		workers:   map[int]chan struct{}{0: make(chan struct{})},
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		ctx:       context.Background(),
-		busy:      1,
-		now:       time.Now,
+		tasks:    make(map[string]*chatGPTWebAccountInfoTaskState),
+		states:   make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+		inflight: make(map[string]int),
+		workers:  map[int]chan struct{}{0: make(chan struct{})},
+
+		wake: make(chan struct{}, 1),
+		ctx:  context.Background(),
+		busy: 1,
+		now:  time.Now,
 	}
 
 	task, errStart := runtime.startTask([]chatgptwebauth.AccountInfoRefreshTarget{{
@@ -2604,10 +2602,10 @@ func TestChatGPTWebAccountInfoForcedTriggerDoesNotBypassQueueCapacity(t *testing
 		inflightForce:   make(map[string]int),
 		pendingTriggers: make(map[string]chatGPTWebAccountInfoTriggerMode),
 		workers:         map[int]chan struct{}{0: make(chan struct{})},
-		scheduled:       make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:            make(chan struct{}, 1),
-		busy:            1,
-		now:             time.Now,
+
+		wake: make(chan struct{}, 1),
+		busy: 1,
+		now:  time.Now,
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 	target := chatgptwebauth.AccountInfoRefreshTarget{Name: "overflow.json", AuthID: "overflow"}
@@ -2615,8 +2613,8 @@ func TestChatGPTWebAccountInfoForcedTriggerDoesNotBypassQueueCapacity(t *testing
 	if runtime.triggerTargetLocked(target, chatGPTWebAccountInfoTriggerForce) {
 		t.Fatal("forced trigger bypassed the bounded runnable queue")
 	}
-	if len(runtime.ready.items) != 0 || len(runtime.scheduled) != 0 {
-		t.Fatalf("overflow trigger created work: queue=%+v scheduled=%+v", runtime.ready.items, runtime.scheduled)
+	if len(runtime.ready.items) != 0 || len(runtime.delayed.byKey) != 0 {
+		t.Fatalf("overflow trigger created work: queue=%+v scheduled=%+v", runtime.ready.items, runtime.delayed.byKey)
 	}
 }
 
@@ -2686,13 +2684,13 @@ func TestChatGPTWebAccountInfoConcurrentStartsRespectTaskLimit(t *testing.T) {
 			RefreshWorkers:   1,
 			RefreshQueueSize: 1,
 		},
-		tasks:     make(map[string]*chatGPTWebAccountInfoTaskState, chatGPTWebAccountInfoTaskMaxKept),
-		states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		inflight:  make(map[string]int),
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		ctx:       context.Background(),
-		now:       time.Now,
+		tasks:    make(map[string]*chatGPTWebAccountInfoTaskState, chatGPTWebAccountInfoTaskMaxKept),
+		states:   make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+		inflight: make(map[string]int),
+
+		wake: make(chan struct{}, 1),
+		ctx:  context.Background(),
+		now:  time.Now,
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 	for index := 0; index < chatGPTWebAccountInfoTaskMaxKept-1; index++ {
@@ -2752,16 +2750,16 @@ func TestChatGPTWebAccountInfoPastResetSchedulesImmediateRecheck(t *testing.T) {
 		cfg: config.ResolvedChatGPTWebAccountInfoConfig{
 			RecoveryJitterSeconds: 0,
 		},
-		states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		now:       func() time.Time { return now },
+		states: make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+
+		wake: make(chan struct{}, 1),
+		now:  func() time.Time { return now },
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 
 	runtime.scheduleRecoveryLocked("quota-reset", resetAt)
 
-	entry := runtime.scheduled["recovery:quota-reset"]
+	entry := runtime.delayed.byKey["recovery:quota-reset"]
 	if entry == nil {
 		t.Fatal("past quota reset did not schedule a recovery refresh")
 	}
@@ -2788,21 +2786,21 @@ func TestChatGPTWebAccountInfoUnknownResetUsesBoundedRecoveryBackoff(t *testing.
 		cfg: config.ResolvedChatGPTWebAccountInfoConfig{
 			RecoveryJitterSeconds: 0,
 		},
-		states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		now:       func() time.Time { return now },
+		states: make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+
+		wake: make(chan struct{}, 1),
+		now:  func() time.Time { return now },
 	}
 	target := chatgptwebauth.AccountInfoRefreshTarget{Name: "unknown-reset.json", AuthID: "unknown-reset"}
 
 	runtime.syncRecoveryScheduleForTargetLocked(target, true, time.Time{}, 0)
-	entry := runtime.scheduled["recovery:unknown-reset"]
+	entry := runtime.delayed.byKey["recovery:unknown-reset"]
 	wantDue := now.Add(chatGPTWebAccountInfoExpiredRecoveryBackoff)
 	if entry == nil || !entry.due.Equal(wantDue) || !entry.work.quotaResetAt.IsZero() {
 		t.Fatalf("unknown reset recovery = %+v, want due %s", entry, wantDue)
 	}
 	runtime.syncRecoveryScheduleForTargetLocked(target, true, time.Time{}, 0)
-	if current := runtime.scheduled["recovery:unknown-reset"]; current != entry || !current.due.Equal(wantDue) {
+	if current := runtime.delayed.byKey["recovery:unknown-reset"]; current != entry || !current.due.Equal(wantDue) {
 		t.Fatalf("repeated unknown reset changed recovery = %+v", current)
 	}
 	if state := runtime.states["unknown-reset"]; !state.NextRefreshAt.Equal(wantDue) {
@@ -2821,11 +2819,11 @@ func TestChatGPTWebAccountInfoAutomaticRecoveryStopsWithoutFutureReset(t *testin
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			runtime := &chatGPTWebAccountInfoRuntime{
-				cfg:       config.ResolvedChatGPTWebAccountInfoConfig{RecoveryJitterSeconds: 0},
-				states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-				scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-				wake:      make(chan struct{}, 1),
-				now:       func() time.Time { return now },
+				cfg:    config.ResolvedChatGPTWebAccountInfoConfig{RecoveryJitterSeconds: 0},
+				states: make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+
+				wake: make(chan struct{}, 1),
+				now:  func() time.Time { return now },
 			}
 			runtime.cond = sync.NewCond(&runtime.mu)
 			target := chatgptwebauth.AccountInfoRefreshTarget{
@@ -2847,7 +2845,7 @@ func TestChatGPTWebAccountInfoAutomaticRecoveryStopsWithoutFutureReset(t *testin
 				},
 			)
 
-			if entry := runtime.scheduled["recovery:"+testCase.name]; entry != nil {
+			if entry := runtime.delayed.byKey["recovery:"+testCase.name]; entry != nil {
 				t.Fatalf("automatic recovery was rescheduled without a future reset: %+v", entry)
 			}
 			if state := runtime.states[testCase.name]; !state.NextRefreshAt.IsZero() {
@@ -2866,11 +2864,11 @@ func TestChatGPTWebAccountInfoSameRecoveryResetKeepsEarlierDue(t *testing.T) {
 		cfg: config.ResolvedChatGPTWebAccountInfoConfig{
 			RecoveryJitterSeconds: 60,
 		},
-		states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		now:       func() time.Time { return now },
-		random:    randomReader,
+		states: make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+
+		wake:   make(chan struct{}, 1),
+		now:    func() time.Time { return now },
+		random: randomReader,
 	}
 	target := chatgptwebauth.AccountInfoRefreshTarget{
 		Name:           "stable-recovery.json",
@@ -2881,7 +2879,7 @@ func TestChatGPTWebAccountInfoSameRecoveryResetKeepsEarlierDue(t *testing.T) {
 		t.Fatal("initial recovery schedule was rejected")
 	}
 	key := "recovery:" + chatGPTWebAccountInfoTargetKey(target)
-	entry := runtime.scheduled[key]
+	entry := runtime.delayed.byKey[key]
 	if entry == nil || !entry.due.Equal(resetAt) {
 		t.Fatalf("initial recovery = %+v, want due %s", entry, resetAt)
 	}
@@ -2890,7 +2888,7 @@ func TestChatGPTWebAccountInfoSameRecoveryResetKeepsEarlierDue(t *testing.T) {
 	if !runtime.scheduleRecoveryForTargetLocked(target, resetAt) {
 		t.Fatal("same-reset recovery sync was rejected")
 	}
-	if current := runtime.scheduled[key]; current != entry || !current.due.Equal(resetAt) {
+	if current := runtime.delayed.byKey[key]; current != entry || !current.due.Equal(resetAt) {
 		t.Fatalf("same-reset recovery moved from %s: %+v", resetAt, current)
 	}
 	if randomReader.Len() != remainingRandom {
@@ -2901,7 +2899,7 @@ func TestChatGPTWebAccountInfoSameRecoveryResetKeepsEarlierDue(t *testing.T) {
 	if !runtime.scheduleRecoveryForTargetLocked(target, changedResetAt) {
 		t.Fatal("changed-reset recovery sync was rejected")
 	}
-	entry = runtime.scheduled[key]
+	entry = runtime.delayed.byKey[key]
 	if entry == nil || !entry.work.quotaResetAt.Equal(changedResetAt) || !entry.due.After(changedResetAt) {
 		t.Fatalf("changed-reset recovery was not rescheduled with jitter: %+v", entry)
 	}
@@ -2918,9 +2916,9 @@ func TestChatGPTWebAccountInfoForceTriggerPromotesScheduledAndInflightWork(t *te
 		inflight:        make(map[string]int),
 		inflightForce:   make(map[string]int),
 		pendingTriggers: make(map[string]chatGPTWebAccountInfoTriggerMode),
-		scheduled:       make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:            make(chan struct{}, 1),
-		now:             func() time.Time { return now },
+
+		wake: make(chan struct{}, 1),
+		now:  func() time.Time { return now },
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 	if !runtime.scheduleRecoveryLocked("scheduled", now.Add(time.Hour)) {
@@ -2929,7 +2927,7 @@ func TestChatGPTWebAccountInfoForceTriggerPromotesScheduledAndInflightWork(t *te
 	if !runtime.trigger("scheduled", true) {
 		t.Fatal("force trigger did not promote scheduled work")
 	}
-	scheduled := runtime.scheduled["recovery:scheduled"]
+	scheduled := runtime.delayed.byKey["recovery:scheduled"]
 	if scheduled == nil || !scheduled.work.force || !scheduled.due.Equal(now) {
 		t.Fatalf("promoted schedule = %+v, want forced work due now", scheduled)
 	}
@@ -2980,7 +2978,7 @@ func TestChatGPTWebImageQuotaEvidenceRecheckReusesInstanceWork(t *testing.T) {
 		t.Fatal("quota evidence trigger did not reuse scheduled recovery")
 	}
 	runtime.mu.Lock()
-	scheduled := runtime.scheduled["recovery:"+chatGPTWebAccountInfoTargetKey(scheduledTarget)]
+	scheduled := runtime.delayed.byKey["recovery:"+chatGPTWebAccountInfoTargetKey(scheduledTarget)]
 	runtime.mu.Unlock()
 	if scheduled == nil || !scheduled.work.force || !scheduled.due.Equal(now) {
 		t.Fatalf("promoted recovery = %+v, want forced work due now", scheduled)
@@ -3042,10 +3040,10 @@ func TestChatGPTWebAccountInfoPendingForceSurvivesCapacityShrink(t *testing.T) {
 		inflight:        make(map[string]int),
 		inflightForce:   make(map[string]int),
 		pendingTriggers: map[string]chatGPTWebAccountInfoTriggerMode{authID: chatGPTWebAccountInfoTriggerForce},
-		scheduled:       make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:            make(chan struct{}, 1),
-		busy:            2,
-		now:             time.Now,
+
+		wake: make(chan struct{}, 1),
+		busy: 2,
+		now:  time.Now,
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 	target := chatgptwebauth.AccountInfoRefreshTarget{Name: authID, AuthID: authID}
@@ -3082,12 +3080,12 @@ func TestChatGPTWebAccountInfoConfigExpansionDrainsPendingTrigger(t *testing.T) 
 		pendingTriggers: make(map[string]chatGPTWebAccountInfoTriggerMode),
 		workers:         map[int]chan struct{}{1: make(chan struct{})},
 		retiringWorkers: make(map[int]struct{}),
-		scheduled:       make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:            make(chan struct{}, 1),
-		ctx:             context.Background(),
-		busy:            2,
-		started:         true,
-		now:             time.Now,
+
+		wake:    make(chan struct{}, 1),
+		ctx:     context.Background(),
+		busy:    2,
+		started: true,
+		now:     time.Now,
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 	runtime.setPendingTriggerLocked(authID, chatGPTWebAccountInfoTriggerForce)
@@ -3122,9 +3120,8 @@ func TestChatGPTWebAccountInfoPendingDrainOnlyVisitsReadyTargets(t *testing.T) {
 		inflightForce:   make(map[string]int),
 		pendingTriggers: make(map[string]chatGPTWebAccountInfoTriggerMode),
 
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		now:       time.Now,
+		wake: make(chan struct{}, 1),
+		now:  time.Now,
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 
@@ -3168,12 +3165,12 @@ func TestChatGPTWebAccountInfoForcedEarlyRecoveryStopsForManualReviewAfterRetrie
 			RecoveryJitterSeconds: 0,
 			MaxRetries:            1,
 		},
-		states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		inflight:  make(map[string]int),
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		now:       func() time.Time { return now },
-		random:    bytes.NewReader(make([]byte, 64)),
+		states:   make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+		inflight: make(map[string]int),
+
+		wake:   make(chan struct{}, 1),
+		now:    func() time.Time { return now },
+		random: bytes.NewReader(make([]byte, 64)),
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 	if !runtime.scheduleRecoveryLocked("forced-recovery", resetAt) {
@@ -3198,7 +3195,7 @@ func TestChatGPTWebAccountInfoForcedEarlyRecoveryStopsForManualReviewAfterRetrie
 	}
 	runtime.finishWorkLocked(retry.work, failure)
 
-	if restored := runtime.scheduled["recovery:forced-recovery"]; restored != nil {
+	if restored := runtime.delayed.byKey["recovery:forced-recovery"]; restored != nil {
 		t.Fatalf("exhausted recovery was scheduled again: %+v", restored)
 	}
 	state := runtime.states["forced-recovery"]
@@ -3219,11 +3216,11 @@ func TestChatGPTWebAccountInfoScheduleReplacementDoesNotConsumeRunnableCapacity(
 			RefreshWorkers:   1,
 			RefreshQueueSize: 1,
 		},
-		states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		workers:   map[int]chan struct{}{0: make(chan struct{})},
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		now:       func() time.Time { return now },
+		states:  make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+		workers: map[int]chan struct{}{0: make(chan struct{})},
+
+		wake: make(chan struct{}, 1),
+		now:  func() time.Time { return now },
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 	first := chatGPTWebAccountInfoWork{
@@ -3239,10 +3236,10 @@ func TestChatGPTWebAccountInfoScheduleReplacementDoesNotConsumeRunnableCapacity(
 	if !runtime.scheduleLocked("retry:bounded", replacementDue, replacement) {
 		t.Fatal("replacement delayed work was rejected")
 	}
-	if len(runtime.scheduled) != 1 || len(runtime.schedules) != 1 {
-		t.Fatalf("replacement grew delayed work: map=%d heap=%d", len(runtime.scheduled), len(runtime.schedules))
+	if len(runtime.delayed.byKey) != 1 || len(runtime.delayed.heap) != 1 {
+		t.Fatalf("replacement grew delayed work: map=%d heap=%d", len(runtime.delayed.byKey), len(runtime.delayed.heap))
 	}
-	entry := runtime.scheduled["retry:bounded"]
+	entry := runtime.delayed.byKey["retry:bounded"]
 	if entry == nil || entry.work.attempt != 2 || !entry.due.Equal(replacementDue) {
 		t.Fatalf("replacement entry = %+v", entry)
 	}
@@ -3262,10 +3259,10 @@ func TestChatGPTWebAccountInfoTaskRetrySchedulesAreBounded(t *testing.T) {
 			RefreshWorkers:   1,
 			RefreshQueueSize: 1,
 		},
-		states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		now:       func() time.Time { return now },
+		states: make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+
+		wake: make(chan struct{}, 1),
+		now:  func() time.Time { return now },
 	}
 	for index := 0; index < 2; index++ {
 		work := chatGPTWebAccountInfoWork{
@@ -3288,8 +3285,8 @@ func TestChatGPTWebAccountInfoTaskRetrySchedulesAreBounded(t *testing.T) {
 	}) {
 		t.Fatal("bounded task retries blocked a per-auth recovery schedule")
 	}
-	if runtime.delayedTasks != 2 {
-		t.Fatalf("delayed task count = %d, want 2", runtime.delayedTasks)
+	if runtime.delayed.tasks != 2 {
+		t.Fatalf("delayed task count = %d, want 2", runtime.delayed.tasks)
 	}
 	runtime.removeScheduleLocked("retry-0")
 	if !runtime.scheduleLocked("retry-replacement", now.Add(time.Minute), chatGPTWebAccountInfoWork{
@@ -3791,7 +3788,7 @@ func TestChatGPTWebAccountInfoRecoverySkipsDisabledAndCleansRemovedAuth(t *testi
 		t.Fatalf("removed auth retained runtime state: %+v", state)
 	}
 	executor.accountInfo.mu.Lock()
-	_, scheduled := executor.accountInfo.scheduled["recovery:"+auth.ID]
+	_, scheduled := executor.accountInfo.delayed.byKey["recovery:"+auth.ID]
 	executor.accountInfo.mu.Unlock()
 	if scheduled {
 		t.Fatal("removed auth retained recovery schedule")
@@ -3843,10 +3840,10 @@ func TestChatGPTWebAccountInfoAuthEpochReclaimedAfterOldAndNewWorkExit(t *testin
 		pendingTriggers: make(map[string]chatGPTWebAccountInfoTriggerMode),
 		authEpoch:       map[string]uint64{"same-id": 1},
 		authEpochRefs:   map[string]int{"same-id": 1},
-		scheduled:       make(map[string]*chatGPTWebAccountInfoSchedule),
-		calls:           make(map[string]*chatGPTWebAccountInfoCall),
-		wake:            make(chan struct{}, 1),
-		now:             time.Now,
+
+		calls: make(map[string]*chatGPTWebAccountInfoCall),
+		wake:  make(chan struct{}, 1),
+		now:   time.Now,
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 	oldWork := chatGPTWebAccountInfoWork{
@@ -3933,7 +3930,7 @@ func TestChatGPTWebAccountInfoReplacementCleansPassiveCurrentExecutorState(t *te
 	}
 	second.accountInfo.mu.Lock()
 	runtimeKey := chatGPTWebAccountInfoAuthInstanceKey(auth.ID, installed.RuntimeInstanceID())
-	_, scheduled := second.accountInfo.scheduled["recovery:"+runtimeKey]
+	_, scheduled := second.accountInfo.delayed.byKey["recovery:"+runtimeKey]
 	_, epochKept := second.accountInfo.authEpoch[runtimeKey]
 	second.accountInfo.mu.Unlock()
 	if scheduled || epochKept {
@@ -4047,8 +4044,7 @@ func TestChatGPTWebAccountInfoPassiveStateUsesInstanceIndexes(t *testing.T) {
 		authEpochRefs:   make(map[string]int),
 		calls:           make(map[string]*chatGPTWebAccountInfoCall),
 
-		scheduledByTarget: make(map[string]map[string]*chatGPTWebAccountInfoSchedule),
-		authInstances:     make(map[string]string),
+		authInstances: make(map[string]string),
 		runtimeKeysByAuth: map[string]map[string]struct{}{
 			authID: {runtimeKey: {}},
 		},
@@ -4067,9 +4063,7 @@ func TestChatGPTWebAccountInfoPassiveStateUsesInstanceIndexes(t *testing.T) {
 	}
 
 	runtime.ready.reset()
-	runtime.scheduledByTarget[runtimeKey] = map[string]*chatGPTWebAccountInfoSchedule{
-		"retry:" + runtimeKey: {key: "retry:" + runtimeKey, work: work},
-	}
+	runtime.delayed.put("retry:"+runtimeKey, runtimeKey, time.Now(), work, 1)
 	if !runtime.hasPassiveAuthState(authID, instanceID) {
 		t.Fatal("indexed scheduled work was not reported as passive state")
 	}
@@ -4156,7 +4150,7 @@ func TestChatGPTWebAccountInfoPersistedRecoveryCannotReviveReplacedInstance(t *t
 	if executor.accountInfo.authInstances[auth.ID] == oldInstanceID {
 		t.Fatalf("old runtime instance %q was rebound after cleanup", oldInstanceID)
 	}
-	if _, exists := executor.accountInfo.scheduled["recovery:"+oldRuntimeKey]; exists {
+	if _, exists := executor.accountInfo.delayed.byKey["recovery:"+oldRuntimeKey]; exists {
 		t.Fatal("old runtime recovery schedule was revived after replacement cleanup")
 	}
 	if _, exists := executor.accountInfo.states[oldRuntimeKey]; exists {
@@ -4231,7 +4225,7 @@ func TestChatGPTWebAccountInfoPersistedRecoveryUsesLatestSameInstanceQuota(t *te
 
 	executor.accountInfo.mu.Lock()
 	defer executor.accountInfo.mu.Unlock()
-	if entry := executor.accountInfo.scheduled["recovery:"+runtimeKey]; entry != nil {
+	if entry := executor.accountInfo.delayed.byKey["recovery:"+runtimeKey]; entry != nil {
 		t.Fatalf("stale persisted quota revived recovery schedule: %+v", entry)
 	}
 }
@@ -4273,7 +4267,7 @@ func TestChatGPTWebAccountInfoPersistedRecoveryRejectsInactiveLifecycle(t *testi
 
 			runtimeKey := chatGPTWebAccountInfoAuthInstanceKey(auth.ID, installed.RuntimeInstanceID())
 			executor.accountInfo.mu.Lock()
-			entry := executor.accountInfo.scheduled["recovery:"+runtimeKey]
+			entry := executor.accountInfo.delayed.byKey["recovery:"+runtimeKey]
 			executor.accountInfo.mu.Unlock()
 			if entry != nil {
 				t.Fatalf("inactive lifecycle retained recovery schedule: %+v", entry)
@@ -4301,12 +4295,12 @@ func TestChatGPTWebAccountInfoOldInstanceCleanupPreservesNewInstanceWork(t *test
 				authInstances:   make(map[string]string),
 				authEpoch:       make(map[string]uint64),
 				authEpochRefs:   make(map[string]int),
-				scheduled:       make(map[string]*chatGPTWebAccountInfoSchedule),
-				calls:           make(map[string]*chatGPTWebAccountInfoCall),
-				wake:            make(chan struct{}, 1),
-				ctx:             ctx,
-				now:             time.Now,
-				random:          bytes.NewReader(make([]byte, 64)),
+
+				calls:  make(map[string]*chatGPTWebAccountInfoCall),
+				wake:   make(chan struct{}, 1),
+				ctx:    ctx,
+				now:    time.Now,
+				random: bytes.NewReader(make([]byte, 64)),
 			}
 			runtime.cond = sync.NewCond(&runtime.mu)
 			executor := &ChatGPTWebExecutor{accountInfo: runtime}
@@ -4371,10 +4365,10 @@ func TestChatGPTWebAccountInfoOldInstanceCleanupPreservesNewInstanceWork(t *test
 			if state, exists := runtime.states[newKey]; !exists || state.LastError != "new" {
 				t.Fatalf("new instance state = %+v, exists=%v", state, exists)
 			}
-			if _, exists := runtime.scheduled["recovery:"+oldKey]; exists {
+			if _, exists := runtime.delayed.byKey["recovery:"+oldKey]; exists {
 				t.Fatal("old instance recovery schedule was retained")
 			}
-			if _, exists := runtime.scheduled["recovery:"+newKey]; !exists {
+			if _, exists := runtime.delayed.byKey["recovery:"+newKey]; !exists {
 				t.Fatal("new instance recovery schedule was removed")
 			}
 			if len(runtime.ready.items) != 1 || chatGPTWebAccountInfoTargetKey(runtime.ready.items[0].target) != newKey {
@@ -4667,12 +4661,12 @@ func TestChatGPTWebAccountInfoWorkerResizeDoesNotOversubscribe(t *testing.T) {
 		pendingTriggers: make(map[string]chatGPTWebAccountInfoTriggerMode),
 		workers:         make(map[int]chan struct{}),
 		retiringWorkers: make(map[int]struct{}),
-		scheduled:       make(map[string]*chatGPTWebAccountInfoSchedule),
-		calls:           make(map[string]*chatGPTWebAccountInfoCall),
-		wake:            make(chan struct{}, 1),
-		ctx:             ctx,
-		cancel:          cancel,
-		now:             time.Now,
+
+		calls:  make(map[string]*chatGPTWebAccountInfoCall),
+		wake:   make(chan struct{}, 1),
+		ctx:    ctx,
+		cancel: cancel,
+		now:    time.Now,
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 	runtime.mu.Lock()
@@ -4726,11 +4720,11 @@ func TestChatGPTWebAccountInfoCancelRemovesDelayedHeapEntry(t *testing.T) {
 				cancel: cancel,
 			},
 		},
-		states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		workers:   map[int]chan struct{}{0: make(chan struct{})},
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		now:       func() time.Time { return now },
+		states:  make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+		workers: map[int]chan struct{}{0: make(chan struct{})},
+
+		wake: make(chan struct{}, 1),
+		now:  func() time.Time { return now },
 	}
 	work := chatGPTWebAccountInfoWork{
 		target:   chatgptwebauth.AccountInfoRefreshTarget{AuthID: "cancel"},
@@ -4746,8 +4740,8 @@ func TestChatGPTWebAccountInfoCancelRemovesDelayedHeapEntry(t *testing.T) {
 	if !ok || task == nil || task.State != chatgptwebauth.AccountInfoTaskCanceled {
 		t.Fatalf("cancelTask() = %+v, %v", task, ok)
 	}
-	if len(runtime.scheduled) != 0 || len(runtime.schedules) != 0 {
-		t.Fatalf("canceled delayed work remained: map=%d heap=%d", len(runtime.scheduled), len(runtime.schedules))
+	if len(runtime.delayed.byKey) != 0 || len(runtime.delayed.heap) != 0 {
+		t.Fatalf("canceled delayed work remained: map=%d heap=%d", len(runtime.delayed.byKey), len(runtime.delayed.heap))
 	}
 }
 
@@ -4777,14 +4771,13 @@ func TestChatGPTWebAccountInfoIndependentTriggerSurvivesTaskCancellation(t *test
 						cancel: cancel,
 					},
 				},
-				states:            make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-				inflight:          make(map[string]int),
-				inflightForce:     make(map[string]int),
-				pendingTriggers:   make(map[string]chatGPTWebAccountInfoTriggerMode),
-				scheduled:         make(map[string]*chatGPTWebAccountInfoSchedule),
-				scheduledByTarget: make(map[string]map[string]*chatGPTWebAccountInfoSchedule),
-				wake:              make(chan struct{}, 1),
-				now:               func() time.Time { return now },
+				states:          make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+				inflight:        make(map[string]int),
+				inflightForce:   make(map[string]int),
+				pendingTriggers: make(map[string]chatGPTWebAccountInfoTriggerMode),
+
+				wake: make(chan struct{}, 1),
+				now:  func() time.Time { return now },
 			}
 			runtime.cond = sync.NewCond(&runtime.mu)
 			work := chatGPTWebAccountInfoWork{
@@ -4825,8 +4818,8 @@ func TestChatGPTWebAccountInfoIndependentTriggerSurvivesTaskCancellation(t *test
 			if len(runtime.pendingTriggers) != 0 {
 				t.Fatalf("pending triggers were not drained: %+v", runtime.pendingTriggers)
 			}
-			if len(runtime.scheduled) != 0 || len(runtime.schedules) != 0 {
-				t.Fatalf("canceled task schedule remained: map=%d heap=%d", len(runtime.scheduled), len(runtime.schedules))
+			if len(runtime.delayed.byKey) != 0 || len(runtime.delayed.heap) != 0 {
+				t.Fatalf("canceled task schedule remained: map=%d heap=%d", len(runtime.delayed.byKey), len(runtime.delayed.heap))
 			}
 		})
 	}
@@ -4985,14 +4978,12 @@ func newChatGPTWebAccountInfoTaskTestRuntime(
 				cancel: cancel,
 			},
 		},
-		states:            make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		inflight:          make(map[string]int),
-		inflightForce:     make(map[string]int),
-		inflightTask:      make(map[string]int),
-		inflightRecovery:  make(map[string]time.Time),
-		pendingTriggers:   make(map[string]chatGPTWebAccountInfoTriggerMode),
-		scheduled:         make(map[string]*chatGPTWebAccountInfoSchedule),
-		scheduledByTarget: make(map[string]map[string]*chatGPTWebAccountInfoSchedule),
+		states:           make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+		inflight:         make(map[string]int),
+		inflightForce:    make(map[string]int),
+		inflightTask:     make(map[string]int),
+		inflightRecovery: make(map[string]time.Time),
+		pendingTriggers:  make(map[string]chatGPTWebAccountInfoTriggerMode),
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 	return runtime
@@ -5008,15 +4999,14 @@ func TestChatGPTWebAccountInfoRecoveryDoesNotDuplicateActiveWork(t *testing.T) {
 					RefreshWorkers:   1,
 					RefreshQueueSize: 1,
 				},
-				states:            make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-				inflight:          make(map[string]int),
-				inflightForce:     make(map[string]int),
-				inflightRecovery:  make(map[string]time.Time),
-				pendingTriggers:   make(map[string]chatGPTWebAccountInfoTriggerMode),
-				scheduled:         make(map[string]*chatGPTWebAccountInfoSchedule),
-				scheduledByTarget: make(map[string]map[string]*chatGPTWebAccountInfoSchedule),
-				wake:              make(chan struct{}, 1),
-				now:               func() time.Time { return now },
+				states:           make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+				inflight:         make(map[string]int),
+				inflightForce:    make(map[string]int),
+				inflightRecovery: make(map[string]time.Time),
+				pendingTriggers:  make(map[string]chatGPTWebAccountInfoTriggerMode),
+
+				wake: make(chan struct{}, 1),
+				now:  func() time.Time { return now },
 			}
 			runtime.cond = sync.NewCond(&runtime.mu)
 			work := chatGPTWebAccountInfoWork{
@@ -5047,15 +5037,15 @@ func TestChatGPTWebAccountInfoRecoveryDoesNotDuplicateActiveWork(t *testing.T) {
 					t.Fatal("scheduleLocked() rejected recovery retry")
 				}
 			}
-			existingSchedules := len(runtime.scheduled)
+			existingSchedules := len(runtime.delayed.byKey)
 			if !runtime.scheduleRecoveryForTargetLocked(work.target, resetAt) {
 				runtime.mu.Unlock()
 				t.Fatal("matching recovery was not accepted")
 			}
-			if len(runtime.scheduled) != existingSchedules ||
-				runtime.scheduled["recovery:recovery"] != nil {
+			if len(runtime.delayed.byKey) != existingSchedules ||
+				runtime.delayed.byKey["recovery:recovery"] != nil {
 				runtime.mu.Unlock()
-				t.Fatalf("duplicate recovery was scheduled: %+v", runtime.scheduled)
+				t.Fatalf("duplicate recovery was scheduled: %+v", runtime.delayed.byKey)
 			}
 			if phase == "running" {
 				runtime.completeAccountInfoWorkLocked(work, false, chatGPTWebAccountInfoOutcome{
@@ -5131,10 +5121,10 @@ func TestChatGPTWebAccountInfoCancelPreservesPartialQuotaRecovery(t *testing.T) 
 	}
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
-	if runtime.scheduled["task:task-partial:0"] != nil {
+	if runtime.delayed.byKey["task:task-partial:0"] != nil {
 		t.Fatal("canceled task retry remained scheduled")
 	}
-	recovery := runtime.scheduled["recovery:"+runtimeKey]
+	recovery := runtime.delayed.byKey["recovery:"+runtimeKey]
 	if recovery == nil || !recovery.work.exhausted || !recovery.work.quotaResetAt.Equal(resetAt) {
 		t.Fatalf("partial quota recovery = %+v", recovery)
 	}
@@ -5200,7 +5190,7 @@ func TestChatGPTWebAccountInfoCancelPreservesQueuedPartialQuotaRecovery(t *testi
 	if runtime.queueLengthLocked() != 0 {
 		t.Fatalf("canceled queued task remained: %+v", runtime.queuedWorkLocked())
 	}
-	recovery := runtime.scheduled["recovery:"+runtimeKey]
+	recovery := runtime.delayed.byKey["recovery:"+runtimeKey]
 	if recovery == nil || !recovery.work.exhausted || !recovery.work.quotaResetAt.Equal(resetAt) {
 		t.Fatalf("queued partial quota recovery = %+v", recovery)
 	}
@@ -5232,10 +5222,10 @@ func TestChatGPTWebAccountInfoCanceledTaskCannotScheduleRetryAfterWorkerBarrier(
 		authEpoch:     make(map[string]uint64),
 		authEpochRefs: make(map[string]int),
 		workers:       map[int]chan struct{}{0: make(chan struct{})},
-		scheduled:     make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:          make(chan struct{}, 1),
-		now:           func() time.Time { return now },
-		random:        bytes.NewReader(make([]byte, 64)),
+
+		wake:   make(chan struct{}, 1),
+		now:    func() time.Time { return now },
+		random: bytes.NewReader(make([]byte, 64)),
 	}
 	work := chatGPTWebAccountInfoWork{
 		target: chatgptwebauth.AccountInfoRefreshTarget{
@@ -5283,12 +5273,12 @@ func TestChatGPTWebAccountInfoCanceledTaskCannotScheduleRetryAfterWorkerBarrier(
 		task.snapshot.Results[0].Status != chatgptwebauth.AccountInfoResultCanceled {
 		t.Fatalf("canceled task = %+v", task)
 	}
-	if len(runtime.scheduled) != 0 || len(runtime.schedules) != 0 || runtime.delayedTasks != 0 {
+	if len(runtime.delayed.byKey) != 0 || len(runtime.delayed.heap) != 0 || runtime.delayed.tasks != 0 {
 		t.Fatalf(
 			"canceled task retained delayed work: map=%d heap=%d delayed=%d",
-			len(runtime.scheduled),
-			len(runtime.schedules),
-			runtime.delayedTasks,
+			len(runtime.delayed.byKey),
+			len(runtime.delayed.heap),
+			runtime.delayed.tasks,
 		)
 	}
 }
@@ -5304,14 +5294,14 @@ func TestChatGPTWebAccountInfoExpiredRecoveryStopsAfterFiniteRetries(t *testing.
 			RecoveryJitterSeconds: 0,
 			MaxRetries:            1,
 		},
-		tasks:     make(map[string]*chatGPTWebAccountInfoTaskState),
-		states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		inflight:  make(map[string]int),
-		workers:   map[int]chan struct{}{0: make(chan struct{})},
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		now:       func() time.Time { return now },
-		random:    bytes.NewReader(make([]byte, 64)),
+		tasks:    make(map[string]*chatGPTWebAccountInfoTaskState),
+		states:   make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+		inflight: make(map[string]int),
+		workers:  map[int]chan struct{}{0: make(chan struct{})},
+
+		wake:   make(chan struct{}, 1),
+		now:    func() time.Time { return now },
+		random: bytes.NewReader(make([]byte, 64)),
 	}
 	work := chatGPTWebAccountInfoWork{
 		target:          chatgptwebauth.AccountInfoRefreshTarget{AuthID: "expired"},
@@ -5328,22 +5318,22 @@ func TestChatGPTWebAccountInfoExpiredRecoveryStopsAfterFiniteRetries(t *testing.
 		retryAfter: retryAfter,
 	}
 	runtime.finishWorkLocked(work, outcome)
-	entry := runtime.scheduled["retry:expired"]
+	entry := runtime.delayed.byKey["retry:expired"]
 	wantDue := now.Add(retryAfter)
-	if entry == nil || len(runtime.scheduled) != 1 || len(runtime.schedules) != 1 ||
+	if entry == nil || len(runtime.delayed.byKey) != 1 || len(runtime.delayed.heap) != 1 ||
 		!entry.due.Equal(wantDue) {
-		t.Fatalf("first failure did not create exactly one retry: map=%d heap=%d", len(runtime.scheduled), len(runtime.schedules))
+		t.Fatalf("first failure did not create exactly one retry: map=%d heap=%d", len(runtime.delayed.byKey), len(runtime.delayed.heap))
 	}
 	runtime.removeScheduleLocked(entry.key)
 	runtime.finishWorkLocked(entry.work, outcome)
-	if recheck := runtime.scheduled["recovery:expired"]; recheck != nil ||
-		len(runtime.scheduled) != 0 ||
-		len(runtime.schedules) != 0 {
+	if recheck := runtime.delayed.byKey["recovery:expired"]; recheck != nil ||
+		len(runtime.delayed.byKey) != 0 ||
+		len(runtime.delayed.heap) != 0 {
 		t.Fatalf(
 			"expired recovery reopened after finite retries: recovery=%+v map=%d heap=%d",
 			recheck,
-			len(runtime.scheduled),
-			len(runtime.schedules),
+			len(runtime.delayed.byKey),
+			len(runtime.delayed.heap),
 		)
 	}
 	if state := runtime.states["expired"]; !state.NextRefreshAt.IsZero() ||
@@ -5363,10 +5353,10 @@ func TestChatGPTWebAccountInfoAvailableResultCancelsOldRecoverySchedule(t *testi
 		cfg: config.ResolvedChatGPTWebAccountInfoConfig{
 			RecoveryJitterSeconds: 0,
 		},
-		states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		now:       func() time.Time { return now },
+		states: make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+
+		wake: make(chan struct{}, 1),
+		now:  func() time.Time { return now },
 	}
 	runtime.scheduleRecoveryLocked("quota-recovered", now.Add(time.Hour))
 
@@ -5377,7 +5367,7 @@ func TestChatGPTWebAccountInfoAvailableResultCancelsOldRecoverySchedule(t *testi
 		quotaStateKnown: true,
 	})
 
-	if entry := runtime.scheduled["recovery:quota-recovered"]; entry != nil {
+	if entry := runtime.delayed.byKey["recovery:quota-recovered"]; entry != nil {
 		t.Fatalf("available quota retained recovery schedule: %+v", entry)
 	}
 	if state := runtime.states["quota-recovered"]; !state.NextRefreshAt.IsZero() {
@@ -5598,10 +5588,10 @@ func TestChatGPTWebAccountInfoFailedResultPreservesOldRecoverySchedule(t *testin
 		cfg: config.ResolvedChatGPTWebAccountInfoConfig{
 			RecoveryJitterSeconds: 0,
 		},
-		states:    make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:      make(chan struct{}, 1),
-		now:       func() time.Time { return now },
+		states: make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+
+		wake: make(chan struct{}, 1),
+		now:  func() time.Time { return now },
 	}
 	runtime.scheduleRecoveryLocked("quota-stale", resetAt)
 
@@ -5612,7 +5602,7 @@ func TestChatGPTWebAccountInfoFailedResultPreservesOldRecoverySchedule(t *testin
 		errorCode: "network_error",
 	})
 
-	entry := runtime.scheduled["recovery:quota-stale"]
+	entry := runtime.delayed.byKey["recovery:quota-stale"]
 	if entry == nil || !entry.due.Equal(resetAt) {
 		t.Fatalf("failed refresh changed recovery schedule: %+v", entry)
 	}
@@ -6322,7 +6312,7 @@ func accountInfoPeriodicScheduleCountLocked(runtime *chatGPTWebAccountInfoRuntim
 		return 0
 	}
 	count := 0
-	for key := range runtime.scheduled {
+	for key := range runtime.delayed.byKey {
 		if strings.HasPrefix(key, chatGPTWebAccountInfoPeriodicSchedulePrefix) {
 			count++
 		}

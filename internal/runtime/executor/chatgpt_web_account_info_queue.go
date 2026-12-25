@@ -166,7 +166,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) beginAccountInfoWorkLocked(work cha
 	state := runtime.states[runtimeKey]
 	state.Refreshing = true
 	runtime.states[runtimeKey] = state
-	runtime.refreshNextScheduleStateForTargetLocked(work.target)
+	runtime.refreshNextScheduleStateLocked(runtimeKey)
 	runtime.markTaskRunningLocked(work)
 }
 

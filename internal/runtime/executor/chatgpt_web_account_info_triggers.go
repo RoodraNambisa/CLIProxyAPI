@@ -1,7 +1,6 @@
 package executor
 
 import (
-	"container/heap"
 	"strings"
 	"time"
 
@@ -196,7 +195,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) targetHasRefreshWorkLocked(runtimeK
 	}
 	if runtime.inflight[runtimeKey] > 0 || runtime.pendingTriggers[runtimeKey] != chatGPTWebAccountInfoTriggerNone ||
 		runtime.periodicTargetPendingLocked(runtimeKey) || runtime.targetQueuedLocked(runtimeKey) ||
-		len(runtime.scheduledByTarget[runtimeKey]) > 0 {
+		len(runtime.delayed.byTarget[runtimeKey]) > 0 {
 		return true
 	}
 	return runtime.calls[runtimeKey] != nil
@@ -268,46 +267,42 @@ func (runtime *chatGPTWebAccountInfoRuntime) handleScheduledTriggerLocked(
 	now time.Time,
 ) bool {
 	runtimeKey := chatGPTWebAccountInfoTargetKey(target)
-	scheduledForTarget := runtime.scheduledByTarget[runtimeKey]
 	if mode == chatGPTWebAccountInfoTriggerAutomaticRecheck {
-		if retry := runtime.scheduled["retry:"+runtimeKey]; retry != nil &&
-			chatGPTWebAccountInfoTargetKey(retry.work.target) == runtimeKey {
+		if retry := runtime.delayed.byKey["retry:"+runtimeKey]; retry != nil &&
+			retry.targetKey == runtimeKey {
 			retry.work.importOnly = false
 			retry.work.force = true
-			runtime.refreshNextScheduleStateForTargetLocked(target)
+			runtime.refreshNextScheduleStateLocked(runtimeKey)
 			return true
 		}
-		for _, scheduled := range scheduledForTarget {
-			if scheduled != nil && scheduled.work.taskID != "" {
-				scheduled.work.importOnly = false
-				runtime.trackIndependentTriggerLocked(&scheduled.work, mode)
-				scheduled.work.force = true
-				runtime.refreshNextScheduleStateForTargetLocked(target)
-				return true
-			}
-		}
-		for _, key := range []string{"recovery:" + runtimeKey, "force:" + runtimeKey} {
-			if scheduled := runtime.scheduled[key]; scheduled != nil &&
-				chatGPTWebAccountInfoTargetKey(scheduled.work.target) == runtimeKey {
-				scheduled.work.importOnly = false
-				runtime.promoteAccountInfoScheduleLocked(scheduled, target, now)
-				return true
-			}
-		}
-	}
-	for _, scheduled := range scheduledForTarget {
-		if scheduled != nil {
+		if scheduled := runtime.delayed.firstFor(runtimeKey, true); scheduled != nil {
 			scheduled.work.importOnly = false
 			runtime.trackIndependentTriggerLocked(&scheduled.work, mode)
-			if mode.forced() && mode != chatGPTWebAccountInfoTriggerAutomaticRecheck {
-				runtime.promoteAccountInfoScheduleLocked(scheduled, target, now)
-			} else {
-				runtime.refreshNextScheduleStateForTargetLocked(target)
-			}
+			scheduled.work.force = true
+			runtime.refreshNextScheduleStateLocked(runtimeKey)
 			return true
 		}
+		for _, key := range []string{"recovery:" + runtimeKey, "force:" + runtimeKey} {
+			if scheduled := runtime.delayed.byKey[key]; scheduled != nil &&
+				scheduled.targetKey == runtimeKey {
+				scheduled.work.importOnly = false
+				runtime.promoteAccountInfoScheduleLocked(scheduled, now)
+				return true
+			}
+		}
 	}
-	return false
+	scheduled := runtime.delayed.firstFor(runtimeKey, false)
+	if scheduled == nil {
+		return false
+	}
+	scheduled.work.importOnly = false
+	runtime.trackIndependentTriggerLocked(&scheduled.work, mode)
+	if mode.forced() && mode != chatGPTWebAccountInfoTriggerAutomaticRecheck {
+		runtime.promoteAccountInfoScheduleLocked(scheduled, now)
+	} else {
+		runtime.refreshNextScheduleStateLocked(runtimeKey)
+	}
+	return true
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) trackIndependentTriggerLocked(
@@ -337,15 +332,11 @@ func (runtime *chatGPTWebAccountInfoRuntime) retainIndependentTriggerLocked(
 
 func (runtime *chatGPTWebAccountInfoRuntime) promoteAccountInfoScheduleLocked(
 	scheduled *chatGPTWebAccountInfoSchedule,
-	target chatgptwebauth.AccountInfoRefreshTarget,
 	now time.Time,
 ) {
 	scheduled.work.force = true
-	scheduled.due = now
-	runtime.schedule++
-	scheduled.seq = runtime.schedule
-	heap.Fix(&runtime.schedules, scheduled.index)
-	runtime.refreshNextScheduleStateForTargetLocked(target)
+	runtime.delayed.move(scheduled, now)
+	runtime.refreshNextScheduleStateLocked(scheduled.targetKey)
 	runtime.signalScheduler()
 }
 

@@ -1,7 +1,6 @@
 package executor
 
 import (
-	"container/heap"
 	"sort"
 	"strings"
 	"time"
@@ -9,43 +8,6 @@ import (
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
-
-type chatGPTWebAccountInfoSchedule struct {
-	key   string
-	due   time.Time
-	work  chatGPTWebAccountInfoWork
-	seq   uint64
-	index int
-}
-
-type chatGPTWebAccountInfoScheduleHeap []*chatGPTWebAccountInfoSchedule
-
-func (h chatGPTWebAccountInfoScheduleHeap) Len() int { return len(h) }
-func (h chatGPTWebAccountInfoScheduleHeap) Less(i, j int) bool {
-	if h[i].due.Equal(h[j].due) {
-		return h[i].seq < h[j].seq
-	}
-	return h[i].due.Before(h[j].due)
-}
-func (h chatGPTWebAccountInfoScheduleHeap) Swap(i, j int) {
-	h[i], h[j] = h[j], h[i]
-	h[i].index = i
-	h[j].index = j
-}
-func (h *chatGPTWebAccountInfoScheduleHeap) Push(value any) {
-	item := value.(*chatGPTWebAccountInfoSchedule)
-	item.index = len(*h)
-	*h = append(*h, item)
-}
-func (h *chatGPTWebAccountInfoScheduleHeap) Pop() any {
-	old := *h
-	last := len(old) - 1
-	item := old[last]
-	old[last] = nil
-	*h = old[:last]
-	item.index = -1
-	return item
-}
 
 func (runtime *chatGPTWebAccountInfoRuntime) scheduleLocked(key string, due time.Time, work chatGPTWebAccountInfoWork) bool {
 	key = strings.TrimSpace(key)
@@ -63,142 +25,46 @@ func (runtime *chatGPTWebAccountInfoRuntime) scheduleLocked(key string, due time
 		}
 		return false
 	}
-	runtime.schedule++
-	if entry := runtime.scheduled[key]; entry != nil {
-		wasTask := entry.work.taskID != ""
-		isTask := work.taskID != ""
-		if !wasTask && isTask && runtime.delayedTasks >= runtime.accountInfoCapacityLocked() {
-			if acquiredEpoch {
-				runtime.releaseWorkEpochLocked(work)
-			}
-			return false
-		}
-		runtime.deletePeriodicPendingLocked(chatGPTWebAccountInfoTargetKey(work.target))
-		previousTarget := entry.work.target
-		previousWork := entry.work
-		runtime.unindexScheduleTargetLocked(entry)
-		entry.due = due
-		entry.work = work
-		entry.seq = runtime.schedule
-		runtime.indexScheduleTargetLocked(entry)
-		if wasTask != isTask {
-			if isTask {
-				runtime.delayedTasks++
-			} else {
-				runtime.delayedTasks--
-			}
-		}
-		if entry.index >= 0 && entry.index < len(runtime.schedules) {
-			heap.Fix(&runtime.schedules, entry.index)
-		} else {
-			heap.Push(&runtime.schedules, entry)
-		}
-		if chatGPTWebAccountInfoTargetKey(previousTarget) != chatGPTWebAccountInfoTargetKey(work.target) {
-			runtime.refreshNextScheduleStateForTargetLocked(previousTarget)
-		}
-		if previousWork.epochRef != work.epochRef {
-			runtime.releaseWorkEpochLocked(previousWork)
-		}
-		runtime.refreshNextScheduleStateForTargetLocked(work.target)
-		runtime.signalScheduler()
-		return true
-	}
-	if work.taskID != "" && runtime.delayedTasks >= runtime.accountInfoCapacityLocked() {
+	targetKey := chatGPTWebAccountInfoTargetKey(work.target)
+	previous, ok := runtime.delayed.put(key, targetKey, due, work, runtime.accountInfoCapacityLocked())
+	if !ok {
 		if acquiredEpoch {
 			runtime.releaseWorkEpochLocked(work)
 		}
 		return false
 	}
-	runtime.deletePeriodicPendingLocked(chatGPTWebAccountInfoTargetKey(work.target))
-	entry := &chatGPTWebAccountInfoSchedule{key: key, due: due, work: work, seq: runtime.schedule, index: -1}
-	runtime.scheduled[key] = entry
-	runtime.indexScheduleTargetLocked(entry)
-	if work.taskID != "" {
-		runtime.delayedTasks++
+	runtime.deletePeriodicPendingLocked(targetKey)
+	if previous.epochRef != nil && previous.epochRef != work.epochRef {
+		runtime.releaseWorkEpochLocked(previous)
 	}
-	heap.Push(&runtime.schedules, entry)
-	runtime.refreshNextScheduleStateForTargetLocked(work.target)
+	if previous.target.AuthID != "" && (previous.target.AuthID != work.target.AuthID || previous.target.AuthInstanceID != work.target.AuthInstanceID) {
+		runtime.refreshNextScheduleStateLocked(chatGPTWebAccountInfoTargetKey(previous.target))
+	}
+	runtime.refreshNextScheduleStateLocked(targetKey)
 	runtime.signalScheduler()
 	return true
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) removeScheduleLocked(key string) *chatGPTWebAccountInfoSchedule {
-	entry := runtime.scheduled[strings.TrimSpace(key)]
-	if entry == nil {
-		return nil
+	entry := runtime.delayed.remove(strings.TrimSpace(key))
+	if entry != nil {
+		runtime.refreshNextScheduleStateLocked(entry.targetKey)
+		runtime.signalScheduler()
 	}
-	delete(runtime.scheduled, entry.key)
-	runtime.unindexScheduleTargetLocked(entry)
-	if entry.work.taskID != "" && runtime.delayedTasks > 0 {
-		runtime.delayedTasks--
-	}
-	if entry.index >= 0 && entry.index < len(runtime.schedules) {
-		heap.Remove(&runtime.schedules, entry.index)
-	}
-	runtime.refreshNextScheduleStateForTargetLocked(entry.work.target)
-	runtime.signalScheduler()
 	return entry
 }
 
-func (runtime *chatGPTWebAccountInfoRuntime) refreshNextScheduleStateLocked(authID string) {
-	target := chatgptwebauth.AccountInfoRefreshTarget{AuthID: strings.TrimSpace(authID)}
-	target = runtime.bindCurrentTargetLocked(target)
-	runtime.refreshNextScheduleStateForTargetLocked(target)
-}
-
-func (runtime *chatGPTWebAccountInfoRuntime) refreshNextScheduleStateForTargetLocked(
-	target chatgptwebauth.AccountInfoRefreshTarget,
-) {
-	runtimeKey := chatGPTWebAccountInfoTargetKey(target)
+func (runtime *chatGPTWebAccountInfoRuntime) refreshNextScheduleStateLocked(runtimeKey string) {
 	if runtimeKey == "" {
 		return
 	}
 	var earliest time.Time
-	for _, entry := range runtime.scheduledByTarget[runtimeKey] {
-		if entry == nil {
-			continue
-		}
-		if earliest.IsZero() || entry.due.Before(earliest) {
-			earliest = entry.due
-		}
+	if first := runtime.delayed.firstFor(runtimeKey, false); first != nil {
+		earliest = first.due
 	}
 	state := runtime.states[runtimeKey]
 	state.NextRefreshAt = earliest
 	runtime.states[runtimeKey] = state
-}
-
-func (runtime *chatGPTWebAccountInfoRuntime) indexScheduleTargetLocked(entry *chatGPTWebAccountInfoSchedule) {
-	if runtime == nil || entry == nil {
-		return
-	}
-	runtimeKey := chatGPTWebAccountInfoTargetKey(entry.work.target)
-	if runtimeKey == "" {
-		return
-	}
-	if runtime.scheduledByTarget == nil {
-		runtime.scheduledByTarget = make(map[string]map[string]*chatGPTWebAccountInfoSchedule)
-	}
-	bucket := runtime.scheduledByTarget[runtimeKey]
-	if bucket == nil {
-		bucket = make(map[string]*chatGPTWebAccountInfoSchedule)
-		runtime.scheduledByTarget[runtimeKey] = bucket
-	}
-	bucket[entry.key] = entry
-}
-
-func (runtime *chatGPTWebAccountInfoRuntime) unindexScheduleTargetLocked(entry *chatGPTWebAccountInfoSchedule) {
-	if runtime == nil || entry == nil {
-		return
-	}
-	runtimeKey := chatGPTWebAccountInfoTargetKey(entry.work.target)
-	bucket := runtime.scheduledByTarget[runtimeKey]
-	if bucket == nil {
-		return
-	}
-	delete(bucket, entry.key)
-	if len(bucket) == 0 {
-		delete(runtime.scheduledByTarget, runtimeKey)
-	}
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) schedulerLoop() {
@@ -208,13 +74,13 @@ func (runtime *chatGPTWebAccountInfoRuntime) schedulerLoop() {
 	defer timer.Stop()
 	for {
 		runtime.mu.Lock()
-		next, ok := runtime.nextScheduleLocked()
+		next := runtime.delayed.peek()
 		var nextDue time.Time
-		if ok {
+		if next != nil {
 			nextDue = next.due
 		}
 		runtime.mu.Unlock()
-		if !ok {
+		if next == nil {
 			select {
 			case <-runtime.ctx.Done():
 				return
@@ -244,21 +110,12 @@ func (runtime *chatGPTWebAccountInfoRuntime) schedulerLoop() {
 		runtime.mu.Lock()
 		now := runtime.currentTime()
 		for {
-			entry, ready := runtime.nextScheduleLocked()
-			if !ready || entry.due.After(now) {
+			entry := runtime.delayed.peek()
+			if entry == nil || entry.due.After(now) {
 				break
 			}
-			heap.Pop(&runtime.schedules)
-			current := runtime.scheduled[entry.key]
-			if current != entry {
-				continue
-			}
-			delete(runtime.scheduled, entry.key)
-			runtime.unindexScheduleTargetLocked(entry)
-			if entry.work.taskID != "" && runtime.delayedTasks > 0 {
-				runtime.delayedTasks--
-			}
-			runtime.refreshNextScheduleStateForTargetLocked(entry.work.target)
+			runtime.delayed.remove(entry.key)
+			runtime.refreshNextScheduleStateLocked(entry.targetKey)
 			if !runtime.workEpochCurrentLocked(entry.work) {
 				runtime.completeTaskWorkLocked(entry.work, chatGPTWebAccountInfoOutcome{
 					status:    chatgptwebauth.AccountInfoResultFailed,
@@ -283,32 +140,12 @@ func (runtime *chatGPTWebAccountInfoRuntime) schedulerLoop() {
 				continue
 			}
 			if !enqueued {
-				entry.due = now.Add(30 * time.Second)
-				runtime.schedule++
-				entry.seq = runtime.schedule
-				entry.index = -1
-				runtime.scheduled[entry.key] = entry
-				runtime.indexScheduleTargetLocked(entry)
-				if entry.work.taskID != "" {
-					runtime.delayedTasks++
-				}
-				heap.Push(&runtime.schedules, entry)
-				runtime.refreshNextScheduleStateForTargetLocked(entry.work.target)
+				runtime.delayed.insert(entry, now.Add(30*time.Second))
+				runtime.refreshNextScheduleStateLocked(entry.targetKey)
 			}
 		}
 		runtime.mu.Unlock()
 	}
-}
-
-func (runtime *chatGPTWebAccountInfoRuntime) nextScheduleLocked() (*chatGPTWebAccountInfoSchedule, bool) {
-	for len(runtime.schedules) > 0 {
-		entry := runtime.schedules[0]
-		if runtime.scheduled[entry.key] == entry {
-			return entry, true
-		}
-		heap.Pop(&runtime.schedules)
-	}
-	return nil, false
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) signalScheduler() {
@@ -454,7 +291,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) removePeriodicSchedulesLocked() {
 		return
 	}
 	keys := make([]string, 0)
-	for key := range runtime.scheduled {
+	for key := range runtime.delayed.byKey {
 		if strings.HasPrefix(key, chatGPTWebAccountInfoPeriodicSchedulePrefix) {
 			keys = append(keys, key)
 		}
@@ -511,11 +348,9 @@ func (runtime *chatGPTWebAccountInfoRuntime) periodicTargetCoveredLocked(
 		work.importOnly = false
 		return true
 	}
-	for _, entry := range runtime.scheduledByTarget[runtimeKey] {
-		if entry != nil {
-			entry.work.importOnly = false
-			return true
-		}
+	if entry := runtime.delayed.firstFor(runtimeKey, false); entry != nil {
+		entry.work.importOnly = false
+		return true
 	}
 	return false
 }

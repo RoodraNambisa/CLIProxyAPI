@@ -129,7 +129,7 @@ func TestChatGPTWebExplicitImageQuotaErrorDoesNotRefreshWhenAutomaticRefreshDisa
 
 	runtime.mu.Lock()
 	queued := runtime.queuedWorkLocked()
-	scheduled := len(runtime.scheduled)
+	scheduled := len(runtime.delayed.byKey)
 	pending := len(runtime.pendingTriggers)
 	runtime.mu.Unlock()
 	if len(queued) != 0 || scheduled != 0 || pending != 0 {
@@ -186,9 +186,9 @@ func TestChatGPTWebExplicitImageQuotaErrorPromotesScheduledRefreshWithoutDuplica
 	)
 
 	runtime.mu.Lock()
-	retry := runtime.scheduled["retry:"+authID]
+	retry := runtime.delayed.byKey["retry:"+authID]
 	queued := runtime.queueLengthLocked()
-	scheduledCount := len(runtime.scheduledByTarget[authID])
+	scheduledCount := len(runtime.delayed.byTarget[authID])
 	runtime.mu.Unlock()
 	if retry == nil || !retry.due.Equal(now) || !retry.work.force {
 		t.Fatalf("scheduled quota refresh = %+v, want forced refresh due now", retry)
@@ -216,7 +216,7 @@ func TestChatGPTWebExplicitImageQuotaErrorReusesInflightRefresh(t *testing.T) {
 	runtime.mu.Lock()
 	queued := runtime.queueLengthLocked()
 	pending := runtime.pendingTriggers[authID]
-	scheduled := len(runtime.scheduledByTarget[authID])
+	scheduled := len(runtime.delayed.byTarget[authID])
 	runtime.mu.Unlock()
 	if queued != 0 || pending != chatGPTWebAccountInfoTriggerNone || scheduled != 0 {
 		t.Fatalf("inflight quota refresh was duplicated: queued=%d pending=%d scheduled=%d", queued, pending, scheduled)

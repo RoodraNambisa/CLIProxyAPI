@@ -284,7 +284,7 @@ func TestChatGPTWebAccountInfoCleanupReportsPendingForQueuedAndScheduledTasks(t 
 			}
 			runtime.mu.Lock()
 			defer runtime.mu.Unlock()
-			if runtime.queueLengthLocked() != 0 || len(runtime.scheduled) != 0 || len(runtime.authEpochRefs) != 0 {
+			if runtime.queueLengthLocked() != 0 || len(runtime.delayed.byKey) != 0 || len(runtime.authEpochRefs) != 0 {
 				t.Fatal("cleanup retained queued work or epoch references")
 			}
 		})

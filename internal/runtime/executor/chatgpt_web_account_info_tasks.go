@@ -241,7 +241,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) cancelTaskLocked(task *chatGPTWebAc
 	}
 	runtime.replaceQueuedWorkLocked(filtered)
 	scheduledKeys := make([]string, 0)
-	for key, entry := range runtime.scheduled {
+	for key, entry := range runtime.delayed.byKey {
 		if entry.work.taskID != task.snapshot.ID {
 			continue
 		}

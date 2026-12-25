@@ -273,8 +273,8 @@ func (runtime *chatGPTWebAccountInfoRuntime) removeAuthInstance(authID, authInst
 			runtime.completeTaskWorkLocked(work, unavailable)
 			runtime.releaseWorkEpochLocked(work)
 		})
-		scheduleKeys := make([]string, 0, len(runtime.scheduledByTarget[runtimeKey]))
-		for key := range runtime.scheduledByTarget[runtimeKey] {
+		scheduleKeys := make([]string, 0, len(runtime.delayed.byTarget[runtimeKey]))
+		for key := range runtime.delayed.byTarget[runtimeKey] {
 			scheduleKeys = append(scheduleKeys, key)
 		}
 		for _, key := range scheduleKeys {
@@ -335,7 +335,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) snapshot() chatgptwebauth.AccountIn
 	taskRetryScheduled := 0
 	transientRecoveryScheduled := 0
 	quotaRecoveryScheduled := 0
-	for key, entry := range runtime.scheduled {
+	for key, entry := range runtime.delayed.byKey {
 		switch {
 		case strings.HasPrefix(key, "recovery:"):
 			quotaRecoveryScheduled++
@@ -364,7 +364,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) snapshot() chatgptwebauth.AccountIn
 		Busy:                       runtime.busy,
 		Queued:                     queued,
 		ImmediateQueued:            immediateQueued,
-		Scheduled:                  len(runtime.scheduled),
+		Scheduled:                  len(runtime.delayed.byKey),
 		RetryScheduled:             retryScheduled,
 		TaskRetryScheduled:         taskRetryScheduled,
 		TransientRecoveryScheduled: transientRecoveryScheduled,
@@ -549,5 +549,5 @@ func (runtime *chatGPTWebAccountInfoRuntime) hasPassiveRuntimeKeyLocked(runtimeK
 		runtime.authEpochRefs[runtimeKey] > 0 ||
 		runtime.calls[runtimeKey] != nil ||
 		runtime.targetQueuedLocked(runtimeKey) ||
-		len(runtime.scheduledByTarget[runtimeKey]) > 0
+		len(runtime.delayed.byTarget[runtimeKey]) > 0
 }

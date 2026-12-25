@@ -38,9 +38,10 @@ func (runtime *chatGPTWebAccountInfoRuntime) scheduleRecoveryForTargetAtLocked(
 	if !current {
 		return false
 	}
-	scheduleKey := "recovery:" + chatGPTWebAccountInfoTargetKey(target)
+	runtimeKey := chatGPTWebAccountInfoTargetKey(target)
+	scheduleKey := "recovery:" + runtimeKey
 	if runtime.hasRecoveryWorkLocked(target, resetAt) {
-		runtime.refreshNextScheduleStateForTargetLocked(target)
+		runtime.refreshNextScheduleStateLocked(runtimeKey)
 		return true
 	}
 	now := runtime.currentTime()
@@ -88,7 +89,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) hasRecoveryWorkLocked(
 			return true
 		}
 	}
-	for _, entry := range runtime.scheduledByTarget[runtimeKey] {
+	for _, entry := range runtime.delayed.byTarget[runtimeKey] {
 		if entry != nil && chatGPTWebAccountInfoRecoveryWorkMatches(entry.work, target, resetAt) {
 			return true
 		}

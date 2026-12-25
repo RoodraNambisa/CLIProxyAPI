@@ -60,11 +60,7 @@ type chatGPTWebAccountInfoRuntime struct {
 	runtimeKeysByAuth          map[string]map[string]struct{}
 	authEpoch                  map[string]uint64
 	authEpochRefs              map[string]int
-	schedules                  chatGPTWebAccountInfoScheduleHeap
-	scheduled                  map[string]*chatGPTWebAccountInfoSchedule
-	scheduledByTarget          map[string]map[string]*chatGPTWebAccountInfoSchedule
-	delayedTasks               int
-	schedule                   uint64
+	delayed                    accountInfoScheduleQueue
 	wake                       chan struct{}
 	periodicWake               chan struct{}
 	ctx                        context.Context
@@ -118,16 +114,15 @@ func newAccountInfoScheduler(access accountInfoAccess, cfg *config.Config) *chat
 		authEpochRefs:              make(map[string]int),
 		workers:                    make(map[int]chan struct{}),
 		retiringWorkers:            make(map[int]struct{}),
-		scheduled:                  make(map[string]*chatGPTWebAccountInfoSchedule),
-		scheduledByTarget:          make(map[string]map[string]*chatGPTWebAccountInfoSchedule),
-		calls:                      make(map[string]*chatGPTWebAccountInfoCall),
-		failureCounts:              make(map[string]uint64),
-		wake:                       make(chan struct{}, 1),
-		periodicWake:               make(chan struct{}, 1),
-		ctx:                        ctx,
-		cancel:                     cancel,
-		now:                        time.Now,
-		random:                     rand.Reader,
+
+		calls:         make(map[string]*chatGPTWebAccountInfoCall),
+		failureCounts: make(map[string]uint64),
+		wake:          make(chan struct{}, 1),
+		periodicWake:  make(chan struct{}, 1),
+		ctx:           ctx,
+		cancel:        cancel,
+		now:           time.Now,
+		random:        rand.Reader,
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 	runtime.cfg = resolved
@@ -301,7 +296,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) disableImportRefreshLocked() {
 	runtime.replaceQueuedWorkLocked(filtered)
 
 	keys := make([]string, 0)
-	for key, entry := range runtime.scheduled {
+	for key, entry := range runtime.delayed.byKey {
 		if entry != nil && entry.work.importOnly {
 			keys = append(keys, key)
 		}
@@ -354,8 +349,8 @@ func (runtime *chatGPTWebAccountInfoRuntime) disableAutomaticRefreshLocked() {
 	}
 	runtime.replaceQueuedWorkLocked(filtered)
 
-	keys := make([]string, 0, len(runtime.scheduled))
-	for key, entry := range runtime.scheduled {
+	keys := make([]string, 0, len(runtime.delayed.byKey))
+	for key, entry := range runtime.delayed.byKey {
 		if entry == nil {
 			continue
 		}
@@ -409,8 +404,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) close() {
 	}
 	runtime.ready.reset()
 	runtime.periodicNextAt = time.Time{}
-	runtime.schedules = nil
-	clear(runtime.scheduled)
+	runtime.delayed.reset()
 	for _, call := range runtime.calls {
 		if call != nil && call.cancel != nil {
 			call.cancel()
@@ -436,8 +430,6 @@ func (runtime *chatGPTWebAccountInfoRuntime) close() {
 	clear(runtime.runtimeKeysByAuth)
 	clear(runtime.authEpoch)
 	clear(runtime.authEpochRefs)
-	clear(runtime.scheduled)
-	clear(runtime.scheduledByTarget)
 	clear(runtime.calls)
 	clear(runtime.workers)
 	clear(runtime.retiringWorkers)
