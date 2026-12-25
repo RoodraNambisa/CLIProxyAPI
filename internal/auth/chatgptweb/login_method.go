@@ -4,49 +4,25 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb/loginflow"
 )
 
-// LoginMethod selects the interactive authentication material used during a
-// ChatGPT Web login or re-login.
-type LoginMethod string
+// Retain the account API while keeping selection policy independent of credentials.
+type LoginMethod = loginflow.Method
+type LoginMethodResolutionError = loginflow.ResolutionError
 
 const (
-	LoginMethodAuto                    LoginMethod = "auto"
-	LoginMethodPasskey                 LoginMethod = "passkey"
-	LoginMethodPasswordTOTP            LoginMethod = "password_totp"
-	LoginMethodAPI798                  LoginMethod = "api798"
-	LoginMethodAdvancedSecurityPasskey LoginMethod = "advanced_security_passkey"
+	LoginMethodAuto                    = loginflow.Auto
+	LoginMethodPasskey                 = loginflow.Passkey
+	LoginMethodPasswordTOTP            = loginflow.PasswordTOTP
+	LoginMethodAPI798                  = loginflow.API798
+	LoginMethodAdvancedSecurityPasskey = loginflow.AdvancedSecurityPasskey
+	API798LoginFeature                 = "api798_login_v1"
 )
 
-const API798LoginFeature = "api798_login_v1"
-
-// LoginMethodResolutionError reports why an explicitly selected or automatic
-// login method cannot be used. It contains no credential material.
-type LoginMethodResolutionError struct {
-	Code    string
-	Message string
-}
-
-func (resolutionError *LoginMethodResolutionError) Error() string {
-	if resolutionError == nil {
-		return "login method is unavailable"
-	}
-	return resolutionError.Message
-}
-
-// NormalizeLoginMethod validates a persisted login method. Credentials that
-// predate the field retain the existing automatic behavior.
 func NormalizeLoginMethod(method LoginMethod) (LoginMethod, error) {
-	method = LoginMethod(strings.ToLower(strings.TrimSpace(string(method))))
-	if method == "" {
-		return LoginMethodAuto, nil
-	}
-	switch method {
-	case LoginMethodAuto, LoginMethodPasskey, LoginMethodPasswordTOTP, LoginMethodAPI798, LoginMethodAdvancedSecurityPasskey:
-		return method, nil
-	default:
-		return "", fmt.Errorf("unsupported chatgpt web login method %q", method)
-	}
+	return loginflow.Normalize(method)
 }
 
 // ResolveLoginMethod selects exactly one interactive login method. Once a
@@ -56,6 +32,33 @@ func ResolveLoginMethod(credential *Credential, allowAutoAPI798 bool) (LoginMeth
 	if credential == nil {
 		return "", &LoginMethodResolutionError{Code: "missing_credentials", Message: "chatgpt web credential is required"}
 	}
+	return resolveMethod(credential, credential.Email, credential.Password, allowAutoAPI798)
+}
+
+// Login planning reads only the method fields. Apply the same overrides as
+// loginCredential without copying cookies or any mutable credential state.
+func (input LoginInput) plannedMethod() LoginMethod {
+	current := input.Credential
+	if current == nil {
+		current = &Credential{}
+	}
+	email, password := input.loginFields(current)
+	method, _ := resolveMethod(current, email, password, input.AllowAutoAPI798)
+	return method
+}
+
+func (input LoginInput) loginFields(current *Credential) (string, string) {
+	email, password := current.Email, current.Password
+	if override := strings.TrimSpace(input.Email); override != "" {
+		email = override
+	}
+	if input.Password != "" {
+		password = input.Password
+	}
+	return email, password
+}
+
+func resolveMethod(credential *Credential, email, password string, allowAutoAPI798 bool) (LoginMethod, error) {
 	if credential.CredentialSchemaVersion == CredentialSchemaVersionAdvancedAccountSecurity {
 		if errValidate := ValidateAdvancedAccountSecurityCredential(credential.AdvancedAccountSecurity); errValidate != nil {
 			return "", &LoginMethodResolutionError{Code: "advanced_security_credential_invalid", Message: "advanced account security credential is invalid"}
@@ -66,46 +69,25 @@ func ResolveLoginMethod(credential *Credential, allowAutoAPI798 bool) (LoginMeth
 	if errNormalize != nil {
 		return "", &LoginMethodResolutionError{Code: "login_method_invalid", Message: "chatgpt web login_method is invalid"}
 	}
-	hasPasskey := credential.WebAuthn != nil
-	hasPassword := strings.TrimSpace(credential.Password) != ""
-	hasAPI798 := strings.TrimSpace(credential.API798URL) != ""
-
-	switch method {
-	case LoginMethodPasskey:
-		if !hasPasskey {
-			return "", &LoginMethodResolutionError{Code: "passkey_credential_missing", Message: "login_method passkey requires a WebAuthn credential"}
-		}
-		return method, nil
-	case LoginMethodPasswordTOTP:
-		if !hasPassword {
-			return "", &LoginMethodResolutionError{Code: "password_missing", Message: "login_method password_totp requires a password"}
-		}
-		return method, nil
-	case LoginMethodAPI798:
-		if !hasAPI798 {
-			return "", &LoginMethodResolutionError{Code: "api798_url_missing", Message: "login_method api798 requires api798_url"}
-		}
-		if errValidate := ValidateAPI798URL(credential.API798URL, credential.Email); errValidate != nil {
-			return "", &LoginMethodResolutionError{Code: "api798_url_invalid", Message: "login_method api798 has an invalid api798_url"}
-		}
-		return method, nil
-	case LoginMethodAuto:
-		switch {
-		case hasPasskey:
-			return LoginMethodPasskey, nil
-		case hasPassword:
-			return LoginMethodPasswordTOTP, nil
-		case allowAutoAPI798 && hasAPI798:
-			if errValidate := ValidateAPI798URL(credential.API798URL, credential.Email); errValidate != nil {
-				return "", &LoginMethodResolutionError{Code: "api798_url_invalid", Message: "automatic API798 login has an invalid api798_url"}
-			}
-			return LoginMethodAPI798, nil
-		default:
-			return "", &LoginMethodResolutionError{Code: "missing_credentials", Message: "email and a Passkey or password are required"}
-		}
-	default:
-		return "", &LoginMethodResolutionError{Code: "login_method_invalid", Message: "chatgpt web login_method is invalid"}
+	selected, err := loginflow.Select(method, loginflow.Available{
+		Passkey:         credential.WebAuthn != nil,
+		Password:        strings.TrimSpace(password) != "",
+		API798:          strings.TrimSpace(credential.API798URL) != "",
+		AllowAutoAPI798: allowAutoAPI798,
+	})
+	if err != nil {
+		return "", err
 	}
+	if selected == LoginMethodAPI798 {
+		if err := ValidateAPI798URL(credential.API798URL, email); err != nil {
+			msg := "login_method api798 has an invalid api798_url"
+			if method == LoginMethodAuto {
+				msg = "automatic API798 login has an invalid api798_url"
+			}
+			return "", &LoginMethodResolutionError{Code: "api798_url_invalid", Message: msg}
+		}
+	}
+	return selected, nil
 }
 
 // ValidateAPI798URL validates the persisted receive URL without rewriting it.

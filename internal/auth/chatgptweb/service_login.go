@@ -19,12 +19,7 @@ func (service *Service) loginCredential(input LoginInput) *Credential {
 		credential = &Credential{}
 	}
 	credential.Type = Provider
-	if strings.TrimSpace(input.Email) != "" {
-		credential.Email = strings.TrimSpace(input.Email)
-	}
-	if input.Password != "" {
-		credential.Password = input.Password
-	}
+	credential.Email, credential.Password = input.loginFields(credential)
 	if strings.TrimSpace(input.TOTPSecret) != "" {
 		credential.TOTPSecret = strings.TrimSpace(input.TOTPSecret)
 	}

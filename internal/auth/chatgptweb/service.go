@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb/loginflow"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 	log "github.com/sirupsen/logrus"
 )
@@ -60,11 +61,8 @@ func NewLoginService(options Options) *LoginService {
 func (service *Service) Login(ctx context.Context, input LoginInput) (*Credential, error) {
 	ctx = withBrowserRegionFlow(ctx)
 	loginProxy := input.LoginProxy
-	flowAttempts := 1
-	acquisitionTimeout := service.LoginAcquisitionTimeout(input)
-	if loginProxy.Enabled {
-		flowAttempts = max(1, loginProxy.FlowAttempts)
-	}
+	plan := service.plan(input)
+	flowAttempts, acquisitionTimeout := plan.Attempts, plan.Timeout
 	selector, errSelector := newLoginProxySelector(loginProxy, service.options.Rand)
 	if errSelector != nil {
 		credential := service.loginCredential(input)
@@ -128,16 +126,16 @@ func (service *Service) Login(ctx context.Context, input LoginInput) (*Credentia
 
 // LoginAcquisitionTimeout returns the complete-flow timeout required by input.
 func (service *Service) LoginAcquisitionTimeout(input LoginInput) time.Duration {
-	timeout := service.options.AcquisitionTimeout
-	if input.LoginProxy.Enabled && input.LoginProxy.AcquisitionTimeout > 0 {
-		timeout = input.LoginProxy.AcquisitionTimeout
+	return service.plan(input).Timeout
+}
+
+func (service *Service) plan(input LoginInput) loginflow.Plan {
+	limits := loginflow.Limits{Timeout: service.options.AcquisitionTimeout, MailboxMinimum: service.options.API798AcquisitionTimeout}
+	method := input.plannedMethod()
+	if p := input.LoginProxy; p.Enabled {
+		return limits.Plan(method, p.AcquisitionTimeout, p.FlowAttempts)
 	}
-	credential := service.loginCredential(input)
-	method, errResolve := ResolveLoginMethod(credential, input.AllowAutoAPI798)
-	if errResolve == nil && method == LoginMethodAPI798 && timeout < service.options.API798AcquisitionTimeout {
-		timeout = service.options.API798AcquisitionTimeout
-	}
-	return timeout
+	return limits.Plan(method, 0, 1)
 }
 
 func shouldRetryInvalidPasskeyResponse(input LoginInput, authError *AuthError) bool {
