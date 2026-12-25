@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -31,16 +32,47 @@ type api798Message struct {
 	Fingerprint     string
 }
 
+// api798Mailbox contains configuration only. Each attempt has its own
+// baseline and may borrow an HTTP client supplied by the caller.
+type api798Mailbox struct {
+	client         *http.Client
+	now            func() time.Time
+	requestTimeout time.Duration
+	pollInterval   time.Duration
+	undatedDelay   time.Duration
+}
+
+func newAPI798Mailbox(options Options) api798Mailbox {
+	if options.API798RequestTimeout <= 0 {
+		options.API798RequestTimeout = 15 * time.Second
+	}
+	if options.API798PollInterval <= 0 {
+		options.API798PollInterval = 2 * time.Second
+	}
+	if options.API798UndatedDelay <= 0 {
+		options.API798UndatedDelay = 30 * time.Second
+	}
+
+	return api798Mailbox{
+		client: options.API798HTTPClient, now: options.Now, requestTimeout: options.API798RequestTimeout,
+		pollInterval: options.API798PollInterval, undatedDelay: options.API798UndatedDelay,
+	}
+}
+
 type api798MailboxSession struct {
-	service             *Service
+	mailbox             api798Mailbox
+	owned               bool
 	requestURL          string
 	baselineFingerprint string
 }
 
 func newAPI798HTTPClient() *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
-	transport.MaxIdleConnsPerHost = 16
+	// Do not depend on a host process's proxy or mutable default transport.
+	transport := &http.Transport{
+		DialContext:  (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		MaxIdleConns: 100, MaxIdleConnsPerHost: 16, ForceAttemptHTTP2: true,
+		IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 10 * time.Second, ExpectContinueTimeout: time.Second,
+	}
 	return &http.Client{
 		Transport: transport,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
@@ -49,15 +81,26 @@ func newAPI798HTTPClient() *http.Client {
 	}
 }
 
-func (service *Service) newAPI798MailboxSession(credential *Credential) (*api798MailboxSession, *AuthError) {
-	if credential == nil || strings.TrimSpace(credential.API798URL) == "" {
+func (m api798Mailbox) open(rawURL, email string) (*api798MailboxSession, *AuthError) {
+	if strings.TrimSpace(rawURL) == "" {
 		return nil, api798AuthError("api798_url_missing", http.StatusBadRequest, false, true, "api798_poll", nil)
 	}
-	requestURL, errNormalize := normalizeAPI798RequestURL(credential.API798URL, credential.Email)
+	requestURL, errNormalize := normalizeAPI798RequestURL(rawURL, email)
 	if errNormalize != nil {
 		return nil, api798AuthError("api798_url_invalid", http.StatusBadRequest, false, true, "api798_poll", errNormalize)
 	}
-	return &api798MailboxSession{service: service, requestURL: requestURL}, nil
+	owned := m.client == nil
+	if owned {
+		m.client = newAPI798HTTPClient()
+	}
+	return &api798MailboxSession{mailbox: m, owned: owned, requestURL: requestURL}, nil
+}
+
+func (s *api798MailboxSession) close() {
+	if s.owned {
+		s.mailbox.client.CloseIdleConnections()
+		s.owned = false
+	}
 }
 
 func (session *api798MailboxSession) prepare(ctx context.Context) *AuthError {
@@ -73,7 +116,7 @@ func (session *api798MailboxSession) prepare(ctx context.Context) *AuthError {
 		}
 		temporaryFailures++
 		if waitError := waitAPI798Retry(ctx, api798RetryDelay(
-			session.service.options.API798PollInterval,
+			session.mailbox.pollInterval,
 			temporaryFailures,
 			authError.RetryAfter,
 		)); waitError != nil {
@@ -91,7 +134,7 @@ func (session *api798MailboxSession) waitForCode(ctx context.Context, issuedAt t
 				return "", authError
 			}
 			temporaryFailures++
-		} else if session.isFresh(message, issuedAt, session.service.options.Now()) {
+		} else if session.isFresh(message, issuedAt, session.mailbox.now()) {
 			return strings.TrimSpace(message.Code), nil
 		} else {
 			temporaryFailures = 0
@@ -101,7 +144,7 @@ func (session *api798MailboxSession) waitForCode(ctx context.Context, issuedAt t
 		if authError != nil {
 			retryAfter = authError.RetryAfter
 		}
-		if waitError := waitAPI798Retry(ctx, api798RetryDelay(session.service.options.API798PollInterval, temporaryFailures, retryAfter)); waitError != nil {
+		if waitError := waitAPI798Retry(ctx, api798RetryDelay(session.mailbox.pollInterval, temporaryFailures, retryAfter)); waitError != nil {
 			return "", waitError
 		}
 	}
@@ -154,11 +197,11 @@ func (session *api798MailboxSession) isFresh(message api798Message, issuedAt, no
 	if message.HasReliableDate {
 		return !message.Date.Before(issuedAt.Truncate(time.Second))
 	}
-	return now.Sub(issuedAt) >= session.service.options.API798UndatedDelay
+	return now.Sub(issuedAt) >= session.mailbox.undatedDelay
 }
 
 func (session *api798MailboxSession) fetch(ctx context.Context) (api798Message, *AuthError) {
-	requestCtx, cancel := context.WithTimeout(ctx, session.service.options.API798RequestTimeout)
+	requestCtx, cancel := context.WithTimeout(ctx, session.mailbox.requestTimeout)
 	defer cancel()
 	request, errRequest := http.NewRequestWithContext(requestCtx, http.MethodGet, session.requestURL, nil)
 	if errRequest != nil {
@@ -172,7 +215,7 @@ func (session *api798MailboxSession) fetch(ctx context.Context) (api798Message, 
 		)
 	}
 	request.Header.Set("accept", "application/json")
-	response, errDo := session.service.options.API798HTTPClient.Do(request)
+	response, errDo := session.mailbox.client.Do(request)
 	if errDo != nil {
 		if errors.Is(errDo, context.Canceled) && ctx.Err() != nil {
 			return api798Message{}, api798AuthError("api798_timeout", 0, true, false, "api798_poll", safeAPI798NetworkCause(ctx.Err()))
@@ -197,7 +240,7 @@ func (session *api798MailboxSession) fetch(ctx context.Context) (api798Message, 
 		return api798Message{}, api798AuthError("api798_authorization_failed", response.StatusCode, false, true, "api798_poll", nil)
 	case response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= http.StatusInternalServerError:
 		authError := api798AuthError("api798_unavailable", response.StatusCode, true, false, "api798_poll", nil)
-		authError.RetryAfter = parseAPI798RetryAfter(response.Header.Get("Retry-After"), session.service.options.Now())
+		authError.RetryAfter = parseAPI798RetryAfter(response.Header.Get("Retry-After"), session.mailbox.now())
 		return api798Message{}, authError
 	case response.StatusCode >= http.StatusBadRequest:
 		return api798Message{}, api798AuthError("api798_request_rejected", response.StatusCode, false, true, "api798_poll", nil)

@@ -12,6 +12,7 @@ import (
 
 type Service struct {
 	options Options
+	mailbox api798Mailbox
 }
 
 type LoginService = Service
@@ -41,27 +42,15 @@ func NewService(options Options) *Service {
 	if options.Now == nil {
 		options.Now = time.Now
 	}
-	if options.API798HTTPClient == nil {
-		options.API798HTTPClient = newAPI798HTTPClient()
-	}
 	if options.API798AcquisitionTimeout < DefaultAPI798AcquisitionTimeout {
 		options.API798AcquisitionTimeout = DefaultAPI798AcquisitionTimeout
-	}
-	if options.API798RequestTimeout <= 0 {
-		options.API798RequestTimeout = 15 * time.Second
-	}
-	if options.API798PollInterval <= 0 {
-		options.API798PollInterval = 2 * time.Second
-	}
-	if options.API798UndatedDelay <= 0 {
-		options.API798UndatedDelay = 30 * time.Second
 	}
 	options.Rand = randomReader(options.Rand)
 	options.Persona = browserprofile.NormalizePersona(options.Persona)
 	options.AuthBaseURL = strings.TrimRight(strings.TrimSpace(options.AuthBaseURL), "/")
 	options.SessionBaseURL = strings.TrimRight(strings.TrimSpace(options.SessionBaseURL), "/")
 	options.SentinelBaseURL = strings.TrimRight(strings.TrimSpace(options.SentinelBaseURL), "/")
-	return &Service{options: options}
+	return &Service{options: options, mailbox: newAPI798Mailbox(options)}
 }
 
 func NewLoginService(options Options) *LoginService {
@@ -243,10 +232,11 @@ func (service *Service) loginOnce(acquisitionContext context.Context, input Logi
 	var api798Session *api798MailboxSession
 	if loginMethod == LoginMethodAPI798 {
 		var authError *AuthError
-		api798Session, authError = service.newAPI798MailboxSession(credential)
+		api798Session, authError = service.mailbox.open(credential.API798URL, credential.Email)
 		if authError != nil {
 			return service.loginFailure(credential, input.Relogin, authError)
 		}
+		defer api798Session.close()
 		if authError = api798Session.prepare(acquisitionContext); authError != nil {
 			return service.loginFailure(credential, input.Relogin, authError)
 		}

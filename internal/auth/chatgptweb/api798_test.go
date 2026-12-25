@@ -74,7 +74,7 @@ func TestAPI798MailboxSessionAcceptsResentSameCode(t *testing.T) {
 	resent.Date, resent.HasReliableDate = parseAPI798Date(resent.DateRaw)
 	resent.Fingerprint = api798MessageFingerprint(resent)
 
-	session := &api798MailboxSession{baselineFingerprint: baseline.Fingerprint, service: &Service{options: Options{Now: func() time.Time { return issuedAt.Add(time.Second) }}}}
+	session := &api798MailboxSession{baselineFingerprint: baseline.Fingerprint}
 	if !session.isFresh(resent, issuedAt, issuedAt.Add(time.Second)) {
 		t.Fatal("resent message with the same code and a new mail fingerprint was rejected")
 	}
@@ -118,7 +118,7 @@ func TestAPI798MailboxResponseClassification(t *testing.T) {
 			}))
 			defer server.Close()
 			service := NewService(Options{API798HTTPClient: newAPI798TestClient(t, server, nil)})
-			mailbox, authError := service.newAPI798MailboxSession(&Credential{Email: "person@example.com", API798URL: api798TestURL})
+			mailbox, authError := service.mailbox.open(api798TestURL, "person@example.com")
 			if authError != nil {
 				t.Fatal(authError)
 			}
@@ -148,7 +148,7 @@ func TestAPI798MailboxPrepareRetriesTransientResponse(t *testing.T) {
 		API798HTTPClient:   newAPI798TestClient(t, server, nil),
 		API798PollInterval: time.Millisecond,
 	})
-	mailbox, authError := service.newAPI798MailboxSession(&Credential{Email: "person@example.com", API798URL: api798TestURL})
+	mailbox, authError := service.mailbox.open(api798TestURL, "person@example.com")
 	if authError != nil {
 		t.Fatal(authError)
 	}
@@ -162,7 +162,7 @@ func TestAPI798MailboxPrepareRetriesTransientResponse(t *testing.T) {
 
 func TestAPI798NetworkErrorDoesNotRetainSecretURL(t *testing.T) {
 	service := NewService(Options{API798HTTPClient: &http.Client{Transport: api798LeakingTransport{}}})
-	mailbox, authError := service.newAPI798MailboxSession(&Credential{Email: "person@example.com", API798URL: api798TestURL})
+	mailbox, authError := service.mailbox.open(api798TestURL, "person@example.com")
 	if authError != nil {
 		t.Fatal(authError)
 	}
@@ -209,7 +209,7 @@ func TestAPI798MailboxResponseLimitAndTimeout(t *testing.T) {
 		}))
 		defer server.Close()
 		service := NewService(Options{API798HTTPClient: newAPI798TestClient(t, server, nil)})
-		mailbox, _ := service.newAPI798MailboxSession(&Credential{Email: "person@example.com", API798URL: api798TestURL})
+		mailbox, _ := service.mailbox.open(api798TestURL, "person@example.com")
 		_, authError := mailbox.fetch(t.Context())
 		if authError == nil || authError.Code != "api798_response_too_large" {
 			t.Fatalf("error = %#v", authError)
@@ -225,7 +225,7 @@ func TestAPI798MailboxResponseLimitAndTimeout(t *testing.T) {
 			API798HTTPClient:     newAPI798TestClient(t, server, nil),
 			API798RequestTimeout: 10 * time.Millisecond,
 		})
-		mailbox, _ := service.newAPI798MailboxSession(&Credential{Email: "person@example.com", API798URL: api798TestURL})
+		mailbox, _ := service.mailbox.open(api798TestURL, "person@example.com")
 		_, authError := mailbox.fetch(t.Context())
 		if authError == nil || authError.Code != "api798_request_timeout" {
 			t.Fatalf("error = %#v", authError)
@@ -985,7 +985,7 @@ func TestAPI798FetchPreservesRetryAfter(t *testing.T) {
 	}))
 	defer server.Close()
 	service := NewService(Options{API798HTTPClient: newAPI798TestClient(t, server, nil)})
-	mailbox, _ := service.newAPI798MailboxSession(&Credential{Email: "person@example.com", API798URL: api798TestURL})
+	mailbox, _ := service.mailbox.open(api798TestURL, "person@example.com")
 	_, authError := mailbox.fetch(t.Context())
 	if authError == nil || authError.Code != "api798_unavailable" || authError.RetryAfter != 7*time.Second {
 		t.Fatalf("error = %#v", authError)
