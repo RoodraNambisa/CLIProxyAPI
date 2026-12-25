@@ -46,8 +46,7 @@ func (s *oauthSessionStore) submitCallback(provider, state, code, message string
 func (s *oauthSessionStore) deliver(state, provider string, expected chan oauthCallback, cb oauthCallback) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.purgeExpiredLocked(time.Now())
-	session, ok := s.sessions[state]
+	session, ok := s.sessionLocked(state, time.Now())
 	if !ok || session.Provider != provider || session.Status != "" || session.Phase != oauthSessionPhasePending ||
 		session.callback == nil || session.callbackSubmitted || expected != nil && session.callback != expected {
 		return errOAuthSessionNotPending

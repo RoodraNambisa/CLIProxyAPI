@@ -84,30 +84,50 @@ type oauthSessionStore struct {
 	closed     bool
 	mu         sync.RWMutex
 	ttl        time.Duration
+	nextSweep  time.Time
 	sessions   map[string]oauthSession
 }
 
-func (s *oauthSessionStore) purgeExpiredLocked(now time.Time) {
-	for state, session := range s.sessions {
-		if session.Phase == oauthSessionPhaseSaving {
-			continue
-		}
-		if session.owner != nil && session.owner.Err() != nil {
-			s.ownerChangedLocked(state, session, now)
-			continue
-		}
-		if session.expired(now) {
-			if session.Status == "" && session.Phase == oauthSessionPhasePending {
-				session.stopLogin()
-				session.Status = "OAuth login expired"
-				session.ExpiresAt = now.Add(s.ttl)
-				s.sessions[state] = session
-				continue
+// Always validate the addressed session. Reclaim idle siblings at most
+// once per minute during activity, without a timer or a worker per store.
+func (s *oauthSessionStore) sessionLocked(state string, now time.Time) (oauthSession, bool) {
+	if len(s.sessions) != 0 && !s.nextSweep.After(now) {
+		s.nextSweep = now.Add(min(s.ttl, time.Minute))
+		for key, other := range s.sessions {
+			if key != state {
+				s.expireLocked(key, other, now)
 			}
-			session.stopLogin()
-			delete(s.sessions, state)
 		}
 	}
+	session, ok := s.sessions[state]
+	if ok && s.expireLocked(state, session, now) {
+		session, ok = s.sessions[state]
+	}
+	return session, ok
+}
+
+// Return whether the entry was replaced or removed. A commit already in
+// progress must be allowed to publish its outcome even after the original TTL.
+func (s *oauthSessionStore) expireLocked(state string, session oauthSession, now time.Time) bool {
+	if session.Phase == oauthSessionPhaseSaving {
+		return false
+	}
+	if session.owner != nil && session.owner.Err() != nil {
+		s.ownerChangedLocked(state, session, now)
+		return true
+	}
+	if !session.expired(now) {
+		return false
+	}
+	session.stopLogin()
+	if session.Status == "" && session.Phase == oauthSessionPhasePending {
+		session.Status = "OAuth login expired"
+		session.ExpiresAt = now.Add(s.ttl)
+		s.sessions[state] = session
+	} else {
+		delete(s.sessions, state)
+	}
+	return true
 }
 
 func (s *oauthSessionStore) registerPending(ctx context.Context, state, provider string, cancel context.CancelFunc, owner context.Context) bool {
@@ -116,12 +136,10 @@ func (s *oauthSessionStore) registerPending(ctx context.Context, state, provider
 	if state == "" || provider == "" {
 		return false
 	}
-	now := time.Now()
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.purgeExpiredLocked(now)
+	now := time.Now()
 	if s.closed || ctx.Err() != nil {
 		if cancel != nil {
 			cancel()
@@ -134,7 +152,7 @@ func (s *oauthSessionStore) registerPending(ctx context.Context, state, provider
 	if s.ttl <= 0 {
 		s.ttl = oauthSessionTTL
 	}
-	if _, exists := s.sessions[state]; exists {
+	if _, exists := s.sessionLocked(state, now); exists {
 		return false
 	}
 	session := oauthSession{
@@ -188,8 +206,7 @@ func (s *oauthSessionStore) ownerChangedLocked(state string, session oauthSessio
 func (s *oauthSessionStore) acknowledgeRetiredLogin(state string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.purgeExpiredLocked(time.Now())
-	session, ok := s.sessions[state]
+	session, ok := s.sessionLocked(state, time.Now())
 	if !ok || session.Provider != "codex" || isCodexRecoveryState(state) || session.callbackSubmitted || session.recovery == nil || session.recovery.failure != errCodexRecoveryChanged {
 		return false
 	}
@@ -207,13 +224,11 @@ func (s *oauthSessionStore) SetError(state, message string) {
 	if message == "" {
 		message = "Authentication failed"
 	}
-	now := time.Now()
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.purgeExpiredLocked(now)
-	session, ok := s.sessions[state]
+	now := time.Now()
+	session, ok := s.sessionLocked(state, now)
 	if !ok {
 		return
 	}
@@ -232,14 +247,15 @@ func (s *oauthSessionStore) Complete(state string) {
 	if state == "" {
 		return
 	}
-	now := time.Now()
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.purgeExpiredLocked(now)
-	session := s.sessions[state]
-	if session.Phase == oauthSessionPhaseSaving && session.Status == "" {
+	now := time.Now()
+	session, ok := s.sessionLocked(state, now)
+	if !ok || session.Status != "" {
+		return
+	}
+	if session.Phase == oauthSessionPhaseSaving {
 		s.receipts.record(state, loginReceipt{until: now.Add(s.ttl), retired: session.retired})
 	}
 	session.stopLogin()
@@ -254,13 +270,11 @@ func (s *oauthSessionStore) Get(state string) (oauthSession, bool) {
 // handlers cannot address an already completed login.
 func (s *oauthSessionStore) lookupSession(state string, includeSaved bool) (oauthSession, bool) {
 	state = strings.TrimSpace(state)
-	now := time.Now()
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.purgeExpiredLocked(now)
-	session, ok := s.sessions[state]
+	now := time.Now()
+	session, ok := s.sessionLocked(state, now)
 	if !ok && includeSaved && s.receipts.has(state, now) {
 		return oauthSession{Phase: oauthSessionPhaseComplete}, true
 	}
@@ -270,13 +284,11 @@ func (s *oauthSessionStore) lookupSession(state string, includeSaved bool) (oaut
 func (s *oauthSessionStore) IsPending(state, provider string) bool {
 	state = strings.TrimSpace(state)
 	provider = strings.ToLower(strings.TrimSpace(provider))
-	now := time.Now()
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.purgeExpiredLocked(now)
-	session, ok := s.sessions[state]
+	now := time.Now()
+	session, ok := s.sessionLocked(state, now)
 	if !ok {
 		return false
 	}
@@ -295,13 +307,11 @@ func (s *oauthSessionStore) BeginSave(state, provider string) bool {
 	if state == "" || provider == "" {
 		return false
 	}
-	now := time.Now()
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.purgeExpiredLocked(now)
-	session, ok := s.sessions[state]
+	now := time.Now()
+	session, ok := s.sessionLocked(state, now)
 	if !ok || session.Status != "" || session.Phase != oauthSessionPhasePending || !strings.EqualFold(session.Provider, provider) {
 		return false
 	}
@@ -322,13 +332,11 @@ func (s *oauthSessionStore) Cancel(state string) bool {
 	if state == "" {
 		return false
 	}
-	now := time.Now()
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.purgeExpiredLocked(now)
-	session, ok := s.sessions[state]
+	now := time.Now()
+	session, ok := s.sessionLocked(state, now)
 	return ok && s.cancelLocked(state, session, now)
 }
 
