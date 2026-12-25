@@ -372,7 +372,7 @@ func (op *webCredentialWork) executeChatGPTWebLogin(ctx context.Context, input c
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(errLogin, context.DeadlineExceeded) {
 		errLogin = errors.Join(errLogin, context.DeadlineExceeded)
 	}
-	if errLogin != nil && !loginProxyEnabled && resolved.EffectiveProxyBindingID() != "" {
+	if errLogin != nil && !chatgptwebauth.IsLoginInfrastructureError(errLogin) && !loginProxyEnabled && resolved.EffectiveProxyBindingID() != "" {
 		errLogin = manager.ReportProxyFailure(ctx, resolved, errLogin)
 	}
 

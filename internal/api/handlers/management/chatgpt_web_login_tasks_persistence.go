@@ -300,7 +300,7 @@ func chatGPTWebStrongIdentityOwner(ctx context.Context, manager *coreauth.Manage
 }
 
 func shouldPersistChatGPTWebLoginCredential(credential *chatgptwebauth.Credential, errLogin error) bool {
-	if credential == nil {
+	if credential == nil || chatgptwebauth.IsLoginInfrastructureError(errLogin) {
 		return false
 	}
 	if errLogin == nil {

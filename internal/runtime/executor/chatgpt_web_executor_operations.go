@@ -229,7 +229,12 @@ func (e *ChatGPTWebExecutor) loginWithRuntimeSnapshot(ctx context.Context, input
 	if input.LoginProxy.Enabled {
 		input.ProxyURL = ""
 	}
-	return e.authService.Login(ctx, input)
+	result, err := e.authService.Login(ctx, input)
+	// An injected backend may return a partial working copy with its error.
+	if chatgptwebauth.IsLoginInfrastructureError(err) {
+		return nil, err
+	}
+	return result, err
 }
 
 // LoginProxySnapshot returns one immutable login-only proxy configuration copy.

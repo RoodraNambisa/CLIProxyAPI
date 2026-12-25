@@ -27,6 +27,17 @@ import (
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/executor"
 )
 
+func TestChatGPTWebLoginCredentialRejectsComputeFailure(t *testing.T) {
+	partial := &chatgptwebauth.Credential{LifecycleState: chatgptwebauth.LifecycleReauthRequired}
+	failure := &chatgptwebauth.AuthError{Code: "sentinel_compute_unavailable", Cause: context.DeadlineExceeded}
+	if shouldPersistChatGPTWebLoginCredential(partial, fmt.Errorf("login: %w", failure)) {
+		t.Fatal("a computation failure must not replace account state")
+	}
+	if !shouldPersistChatGPTWebLoginCredential(partial, &chatgptwebauth.AuthError{Code: "invalid_grant"}) {
+		t.Fatal("a classified credential failure must still be retained")
+	}
+}
+
 type chatGPTWebManagementCodedError string
 
 func (err chatGPTWebManagementCodedError) Error() string { return "coded chatgpt web error" }

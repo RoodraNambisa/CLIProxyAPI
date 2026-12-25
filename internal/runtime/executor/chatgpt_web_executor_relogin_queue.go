@@ -515,6 +515,9 @@ func chatGPTWebJitterDuration(delay time.Duration, percent int, source io.Reader
 }
 
 func chatGPTWebBackgroundReloginRetryable(err error) bool {
+	if chatgptwebauth.IsLoginInfrastructureError(err) {
+		return false
+	}
 	if errors.Is(err, errChatGPTWebReloginOwnershipChanged) {
 		return true
 	}

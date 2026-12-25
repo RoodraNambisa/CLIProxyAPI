@@ -81,6 +81,12 @@ retaining the original requirements token and challenge. It does not submit a
 second image request or cool down an account. Existing local Go implementations
 remain the fallback for requirements/proof; the SDK handles Turnstile/Observer.
 
+When the `login` scope is enabled and unavailable computation stops a login,
+CPA reports `sentinel_compute_unavailable`. It discards the unfinished login,
+preserves the saved account and leaves the account's background retry budget
+intact. Check the node's health and configuration before trying again. Account
+authentication errors still follow the usual login policy.
+
 ## Updates and limits
 
 The node owns immutable compatibility rule generations. New sessions see new
