@@ -12,10 +12,12 @@ import (
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
 func normalizeConversationTurnstileEnvironment(environment ConversationTurnstileEnvironment, startedAt time.Time) (map[string]any, []string, []string) {
-	persona := canonicalPersona(environment.Persona)
+	persona := browserprofile.CanonicalPersona(environment.Persona)
 	profile := resolveSentinelBrowserProfile(environment)
 	location := strings.TrimSpace(environment.Location)
 	if location == "" {

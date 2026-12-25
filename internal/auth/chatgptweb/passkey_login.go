@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	http "github.com/bogdanfinn/fhttp"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
 const (
@@ -125,7 +126,7 @@ func (service *Service) beginPasskeyLogin(ctx context.Context, client *Client, c
 	if csrfToken == "" {
 		return nil, "", passkeyCredentialError("passkey_challenge_unavailable", "Passkey login CSRF token is unavailable", nil)
 	}
-	authSessionID, errSessionID := GenerateDeviceID(service.options.Rand)
+	authSessionID, errSessionID := browserprofile.GenerateDeviceID(service.options.Rand)
 	if errSessionID != nil {
 		return nil, "", newAuthError("random_generation_failed", pendingState, 0, false, true, "initialize Passkey login session", errSessionID)
 	}

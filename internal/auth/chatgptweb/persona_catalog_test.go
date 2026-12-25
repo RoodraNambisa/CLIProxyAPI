@@ -1,24 +1,24 @@
 package chatgptweb
 
 import (
-	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	fhttp "github.com/bogdanfinn/fhttp"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
 func TestPersonaCatalogV2IsCoherent(t *testing.T) {
-	if len(personaCatalogV2) != 8 {
-		t.Fatalf("catalog entries = %d, want 8", len(personaCatalogV2))
+	if len(browserprofile.Entries(browserprofile.V2Version)) != 8 {
+		t.Fatalf("catalog entries = %d, want 8", len(browserprofile.Entries(browserprofile.V2Version)))
 	}
-	seen := make(map[string]struct{}, len(personaCatalogV2))
-	for index := range personaCatalogV2 {
-		entry := personaCatalogV2[index]
-		persona := entry.persona
-		if persona.CatalogVersion != personaCatalogV2Version || persona.CatalogID == "" {
+	seen := make(map[string]struct{}, len(browserprofile.Entries(browserprofile.V2Version)))
+	for index := range browserprofile.Entries(browserprofile.V2Version) {
+		entry := browserprofile.Entries(browserprofile.V2Version)[index]
+		persona := entry.Persona
+		if persona.CatalogVersion != browserprofile.V2Version || persona.CatalogID == "" {
 			t.Fatalf("entry %d identity = %q/%q", index, persona.CatalogVersion, persona.CatalogID)
 		}
 		if _, exists := seen[persona.CatalogID]; exists {
@@ -28,21 +28,21 @@ func TestPersonaCatalogV2IsCoherent(t *testing.T) {
 		if persona.Profile != "chrome_146" || chromeMajor(persona.UserAgent) != "146" {
 			t.Fatalf("entry %q transport/UA = %q/%q", persona.CatalogID, persona.Profile, persona.UserAgent)
 		}
-		switch entry.platform {
-		case sentinelBrowserPlatformMac:
+		switch entry.Platform {
+		case browserprofile.PlatformMac:
 			if persona.Platform != "MacIntel" || !strings.Contains(persona.UserAgent, "Macintosh") ||
-				!strings.Contains(entry.webGLRenderer, "Apple") {
+				!strings.Contains(entry.WebGLRenderer, "Apple") {
 				t.Fatalf("entry %q has incoherent macOS fields", persona.CatalogID)
 			}
-		case sentinelBrowserPlatformWindows:
+		case browserprofile.PlatformWindows:
 			if persona.Platform != "Win32" || !strings.Contains(persona.UserAgent, "Windows NT") ||
-				!strings.Contains(entry.webGLRenderer, "Direct3D11") {
+				!strings.Contains(entry.WebGLRenderer, "Direct3D11") {
 				t.Fatalf("entry %q has incoherent Windows fields", persona.CatalogID)
 			}
 		default:
-			t.Fatalf("entry %q has unsupported platform %d", persona.CatalogID, entry.platform)
+			t.Fatalf("entry %q has unsupported platform %d", persona.CatalogID, entry.Platform)
 		}
-		if entry.deviceMemory > 8 || entry.devicePixelRatio <= 0 || entry.colorDepth <= 0 {
+		if entry.DeviceMemory > 8 || entry.DevicePixelRatio <= 0 || entry.ColorDepth <= 0 {
 			t.Fatalf("entry %q has invalid browser capacity", persona.CatalogID)
 		}
 	}
@@ -50,8 +50,8 @@ func TestPersonaCatalogV2IsCoherent(t *testing.T) {
 
 func TestPersonaCatalogV3LocalePackMatchesHeadersAndNavigator(t *testing.T) {
 	seen := make(map[string]struct{})
-	for _, entry := range personaCatalogV3 {
-		persona := entry.persona
+	for _, entry := range browserprofile.Entries(browserprofile.Version) {
+		persona := entry.Persona
 		if _, exists := seen[persona.Language]; exists {
 			continue
 		}
@@ -79,7 +79,7 @@ func TestPersonaCatalogV3LocalePackMatchesHeadersAndNavigator(t *testing.T) {
 			testTime(),
 		)
 		languages, ok := values["window.navigator.languages"].(*conversationTurnstileArray)
-		wantLanguages := personaNavigatorLanguages(persona)
+		wantLanguages := browserprofile.NavigatorLanguages(persona)
 		wantValues := make([]any, len(wantLanguages))
 		for index := range wantLanguages {
 			wantValues[index] = wantLanguages[index]
@@ -96,10 +96,10 @@ func TestPersonaCatalogV3LocalePackMatchesHeadersAndNavigator(t *testing.T) {
 }
 
 func TestPersonaCatalogV3HasCoherentChrome146Personas(t *testing.T) {
-	if len(personaCatalogV3) != 8 {
-		t.Fatalf("catalog entries = %d, want 8", len(personaCatalogV3))
+	if len(browserprofile.Entries(browserprofile.Version)) != 8 {
+		t.Fatalf("catalog entries = %d, want 8", len(browserprofile.Entries(browserprofile.Version)))
 	}
-	seen := make(map[string]struct{}, len(personaCatalogV3))
+	seen := make(map[string]struct{}, len(browserprofile.Entries(browserprofile.Version)))
 	languageCounts := make(map[string]int)
 	wantLanguages := map[string]struct {
 		acceptLanguage string
@@ -107,9 +107,9 @@ func TestPersonaCatalogV3HasCoherentChrome146Personas(t *testing.T) {
 	}{
 		"en-US": {acceptLanguage: "en-US,en;q=0.9", navigator: []string{"en-US", "en"}},
 	}
-	for index, entry := range personaCatalogV3 {
-		persona := entry.persona
-		if persona.CatalogVersion != personaCatalogVersion || persona.CatalogID == "" {
+	for index, entry := range browserprofile.Entries(browserprofile.Version) {
+		persona := entry.Persona
+		if persona.CatalogVersion != browserprofile.Version || persona.CatalogID == "" {
 			t.Fatalf("entry %d identity = %q/%q", index, persona.CatalogVersion, persona.CatalogID)
 		}
 		if _, exists := seen[persona.CatalogID]; exists {
@@ -122,61 +122,32 @@ func TestPersonaCatalogV3HasCoherentChrome146Personas(t *testing.T) {
 			t.Fatalf("entry %q transport/UA = %q/%q", persona.CatalogID, persona.Profile, persona.UserAgent)
 		}
 		if !supportedLocale || persona.AcceptLanguage != locale.acceptLanguage ||
-			!slices.Equal(personaNavigatorLanguages(persona), locale.navigator) {
+			!slices.Equal(browserprofile.NavigatorLanguages(persona), locale.navigator) {
 			t.Fatalf("entry %q locale = %q/%q/%v", persona.CatalogID, persona.Language,
-				persona.AcceptLanguage, personaNavigatorLanguages(persona))
+				persona.AcceptLanguage, browserprofile.NavigatorLanguages(persona))
 		}
 		if _, ok := findTLSProfile(persona.Profile); !ok {
 			t.Fatalf("entry %q has unsupported TLS profile %q", persona.CatalogID, persona.Profile)
 		}
-		switch entry.platform {
-		case sentinelBrowserPlatformMac:
+		switch entry.Platform {
+		case browserprofile.PlatformMac:
 			if persona.Platform != "MacIntel" || !strings.Contains(persona.UserAgent, "Macintosh") ||
-				!strings.Contains(entry.webGLRenderer, "Apple") {
+				!strings.Contains(entry.WebGLRenderer, "Apple") {
 				t.Fatalf("entry %q has incoherent macOS fields", persona.CatalogID)
 			}
-		case sentinelBrowserPlatformWindows:
+		case browserprofile.PlatformWindows:
 			if persona.Platform != "Win32" || !strings.Contains(persona.UserAgent, "Windows NT") ||
-				!strings.Contains(entry.webGLRenderer, "Direct3D11") {
+				!strings.Contains(entry.WebGLRenderer, "Direct3D11") {
 				t.Fatalf("entry %q has incoherent Windows fields", persona.CatalogID)
 			}
 		default:
-			t.Fatalf("entry %q has unsupported platform %d", persona.CatalogID, entry.platform)
+			t.Fatalf("entry %q has unsupported platform %d", persona.CatalogID, entry.Platform)
 		}
 	}
 	for language := range wantLanguages {
-		if languageCounts[language] != len(personaCatalogV2) {
-			t.Fatalf("language %q entries = %d, want %d", language, languageCounts[language], len(personaCatalogV2))
+		if languageCounts[language] != len(browserprofile.Entries(browserprofile.V2Version)) {
+			t.Fatalf("language %q entries = %d, want %d", language, languageCounts[language], len(browserprofile.Entries(browserprofile.V2Version)))
 		}
-	}
-}
-
-func TestPersonaCatalogV2UsesCoherentCPUAndDisplayProfiles(t *testing.T) {
-	tests := map[string]struct {
-		width               int
-		height              int
-		hardwareConcurrency int
-		devicePixelRatio    float64
-	}{
-		"c146-mac-m2-1470":      {width: 1470, height: 956, hardwareConcurrency: 8, devicePixelRatio: 2},
-		"c146-mac-m4p-1512":     {width: 1512, height: 982, hardwareConcurrency: 14, devicePixelRatio: 2},
-		"c146-win-rtx4060-2560": {width: 2560, height: 1440, hardwareConcurrency: 16, devicePixelRatio: 1},
-	}
-	for index := range personaCatalogV2 {
-		entry := personaCatalogV2[index]
-		want, ok := tests[entry.persona.CatalogID]
-		if !ok {
-			continue
-		}
-		if entry.persona.ScreenWidth != want.width || entry.persona.ScreenHeight != want.height ||
-			entry.persona.HardwareConcurrency != want.hardwareConcurrency || entry.devicePixelRatio != want.devicePixelRatio {
-			t.Fatalf("entry %q = %dx%d HC%d DPR%g", entry.persona.CatalogID, entry.persona.ScreenWidth,
-				entry.persona.ScreenHeight, entry.persona.HardwareConcurrency, entry.devicePixelRatio)
-		}
-		delete(tests, entry.persona.CatalogID)
-	}
-	if len(tests) != 0 {
-		t.Fatalf("missing corrected catalog entries: %v", tests)
 	}
 }
 
@@ -198,38 +169,20 @@ func TestCredentialPersonaSelectionIsStable(t *testing.T) {
 			t.Fatalf("persona changed: %#v != %#v", credential.Persona, first)
 		}
 	}
-	if first.Profile != "chrome_146" || first.CatalogVersion != personaCatalogVersion {
+	if first.Profile != "chrome_146" || first.CatalogVersion != browserprofile.Version {
 		t.Fatalf("legacy persona was not migrated: %#v", first)
 	}
 }
 
 func TestCredentialPersonaPreservesPersistedV2Identity(t *testing.T) {
-	want := personaCatalogV2[3].persona
+	want := browserprofile.Entries(browserprofile.V2Version)[3].Persona
 	credential := &Credential{DeviceID: "stable-device", Persona: want}
 	resolveCredentialPersona(credential, "different-seed")
 	if credential.Persona != want {
 		t.Fatalf("persisted v2 persona changed: %#v != %#v", credential.Persona, want)
 	}
-	if languages := personaNavigatorLanguages(credential.Persona); !slices.Equal(languages, []string{"en-US"}) {
+	if languages := browserprofile.NavigatorLanguages(credential.Persona); !slices.Equal(languages, []string{"en-US"}) {
 		t.Fatalf("persisted v2 navigator languages changed: %#v", languages)
-	}
-}
-
-func TestPersonaCatalogDistribution(t *testing.T) {
-	counts := make([]int, len(personaCatalogV3))
-	for index := 0; index < 10_000; index++ {
-		entry := personaCatalogEntryForSeed(fmt.Sprintf("device-%d", index))
-		for catalogIndex := range personaCatalogV3 {
-			if personaCatalogV3[catalogIndex].persona.CatalogID == entry.persona.CatalogID {
-				counts[catalogIndex]++
-				break
-			}
-		}
-	}
-	for index, count := range counts {
-		if count < 1100 || count > 1400 {
-			t.Fatalf("catalog entry %d count = %d", index, count)
-		}
 	}
 }
 
@@ -244,7 +197,7 @@ func TestClientRejectsArbitraryPersonaByCanonicalizing(t *testing.T) {
 	}
 	defer client.CloseIdleConnections()
 	persona := client.Persona()
-	if persona.Profile != "chrome_146" || persona.CatalogVersion != personaCatalogVersion || persona.CatalogID == "" {
+	if persona.Profile != "chrome_146" || persona.CatalogVersion != browserprofile.Version || persona.CatalogID == "" {
 		t.Fatalf("client persona = %#v", persona)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	fhttp "github.com/bogdanfinn/fhttp"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
 func (service *Service) loginCredential(input LoginInput) *Credential {
@@ -30,7 +31,7 @@ func (service *Service) loginCredential(input LoginInput) *Credential {
 	if strings.TrimSpace(credential.Persona.Profile) == "" {
 		credential.Persona = service.options.Persona
 	}
-	credential.Persona = normalizePersona(credential.Persona)
+	credential.Persona = browserprofile.NormalizePersona(credential.Persona)
 	if credential.Cookies == nil {
 		credential.Cookies = []Cookie{}
 	}

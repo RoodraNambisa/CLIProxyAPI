@@ -1,24 +1,19 @@
 package chatgptweb
 
-const (
-	sentinelBrowserFingerprintVersion = browserEnvironmentCatalogVersion
-	sentinelBrowserFingerprintSlots   = browserEnvironmentVariantsPerPersona
+import (
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
-type sentinelBrowserPlatform uint8
-
 const (
-	sentinelBrowserPlatformUnknown sentinelBrowserPlatform = iota
-	sentinelBrowserPlatformMac
-	sentinelBrowserPlatformWindows
-	sentinelBrowserPlatformLinux
+	sentinelBrowserFingerprintVersion = browserprofile.EnvironmentVersion
+	sentinelBrowserFingerprintSlots   = browserprofile.VariantsPerPersona
 )
 
 type sentinelBrowserProfile struct {
 	version             string
 	catalogID           string
 	slot                int
-	platform            sentinelBrowserPlatform
+	platform            browserprofile.Platform
 	webGLVendor         string
 	webGLRenderer       string
 	screenWidth         int
@@ -94,12 +89,12 @@ var sentinelBrowserHeapProfiles = [...]float64{
 }
 
 func resolveSentinelBrowserProfile(environment ConversationTurnstileEnvironment) sentinelBrowserProfile {
-	entry, _ := personaCatalogRuntimeEntry(environment.Persona)
+	entry, _ := browserprofile.RuntimeEntry(environment.Persona)
 	identity := environment.BrowserEnvironment
-	slot, ok := browserEnvironmentSlot(entry.persona, identity)
+	slot, ok := browserprofile.Slot(entry.Persona, identity)
 	if !ok {
-		identity = browserEnvironmentIdentityForSeed(entry.persona, environment.DeviceID)
-		slot, ok = browserEnvironmentSlot(entry.persona, identity)
+		identity = browserprofile.IdentityForSeed(entry.Persona, environment.DeviceID)
+		slot, ok = browserprofile.Slot(entry.Persona, identity)
 	}
 	if !ok {
 		slot = 0
@@ -110,48 +105,48 @@ func resolveSentinelBrowserProfile(environment ConversationTurnstileEnvironment)
 // sentinelBrowserProfileForSlot is retained for deterministic browser VM tests.
 // Production requests carry the credential's persisted browser environment ID.
 func sentinelBrowserProfileForSlot(persona Persona, slot int) sentinelBrowserProfile {
-	entry, _ := personaCatalogRuntimeEntry(persona)
+	entry, _ := browserprofile.RuntimeEntry(persona)
 	return sentinelBrowserProfileForCatalogEntry(entry, slot)
 }
 
-func sentinelBrowserProfileForCatalogEntry(entry personaCatalogEntry, slot int) sentinelBrowserProfile {
-	variantCount := browserEnvironmentVariantCount(entry.persona)
+func sentinelBrowserProfileForCatalogEntry(entry browserprofile.Entry, slot int) sentinelBrowserProfile {
+	variantCount := browserprofile.VariantCount(entry.Persona)
 	slot %= variantCount
 	if slot < 0 {
 		slot += variantCount
 	}
 	layout, heap := sentinelBrowserLayoutAndHeapForSlot(slot)
-	innerWidth := scaleBrowserViewport(entry.innerWidth, layout.widthPercent, 640, entry.availWidth)
-	innerHeight := scaleBrowserViewport(entry.innerHeight, layout.heightPercent, 480, entry.availHeight)
+	innerWidth := scaleBrowserViewport(entry.InnerWidth, layout.widthPercent, 640, entry.AvailWidth)
+	innerHeight := scaleBrowserViewport(entry.InnerHeight, layout.heightPercent, 480, entry.AvailHeight)
 	outerWidth := innerWidth
-	outerHeight := innerHeight + (entry.availHeight - entry.innerHeight)
-	if outerHeight > entry.availHeight {
-		outerHeight = entry.availHeight
+	outerHeight := innerHeight + (entry.AvailHeight - entry.InnerHeight)
+	if outerHeight > entry.AvailHeight {
+		outerHeight = entry.AvailHeight
 	}
-	identity := browserEnvironmentIdentityForSlot(entry.persona, slot)
+	identity := browserprofile.IdentityForSlot(entry.Persona, slot)
 	return sentinelBrowserProfile{
 		version:             identity.CatalogVersion,
 		catalogID:           identity.CatalogID,
 		slot:                slot,
-		platform:            entry.platform,
-		webGLVendor:         entry.webGLVendor,
-		webGLRenderer:       entry.webGLRenderer,
-		screenWidth:         entry.persona.ScreenWidth,
-		screenHeight:        entry.persona.ScreenHeight,
-		hardwareConcurrency: entry.persona.HardwareConcurrency,
-		availLeft:           entry.availLeft,
-		availTop:            entry.availTop,
-		availWidth:          entry.availWidth,
-		availHeight:         entry.availHeight,
+		platform:            entry.Platform,
+		webGLVendor:         entry.WebGLVendor,
+		webGLRenderer:       entry.WebGLRenderer,
+		screenWidth:         entry.Persona.ScreenWidth,
+		screenHeight:        entry.Persona.ScreenHeight,
+		hardwareConcurrency: entry.Persona.HardwareConcurrency,
+		availLeft:           entry.AvailLeft,
+		availTop:            entry.AvailTop,
+		availWidth:          entry.AvailWidth,
+		availHeight:         entry.AvailHeight,
 		innerWidth:          innerWidth,
 		innerHeight:         innerHeight,
 		outerWidth:          outerWidth,
 		outerHeight:         outerHeight,
-		devicePixelRatio:    entry.devicePixelRatio,
-		deviceMemory:        entry.deviceMemory,
+		devicePixelRatio:    entry.DevicePixelRatio,
+		deviceMemory:        entry.DeviceMemory,
 		jsHeapSizeLimit:     heap,
-		colorDepth:          entry.colorDepth,
-		maxTouchPoints:      entry.maxTouchPoints,
+		colorDepth:          entry.ColorDepth,
+		maxTouchPoints:      entry.MaxTouchPoints,
 	}
 }
 

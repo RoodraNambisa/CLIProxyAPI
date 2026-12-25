@@ -18,6 +18,7 @@ import (
 	fhttp "github.com/bogdanfinn/fhttp"
 	tls_client "github.com/bogdanfinn/tls-client"
 	"github.com/bogdanfinn/tls-client/profiles"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
 type Client struct {
@@ -138,7 +139,7 @@ func newClientWithSessionCookiePolicy(
 	trackRequest bool,
 	options ...TLSOptions,
 ) (*Client, error) {
-	persona = canonicalPersona(persona)
+	persona = browserprofile.CanonicalPersona(persona)
 	proxyURL = strings.TrimSpace(proxyURL)
 	cookies, _ = normalizeSessionCookies(cookies)
 	tlsOptions := resolvedTLSOptions(options)

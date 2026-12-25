@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"regexp"
 	"testing"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
 func TestPKCEStateNonceAndDeviceID(t *testing.T) {
@@ -35,7 +37,7 @@ func TestPKCEStateNonceAndDeviceID(t *testing.T) {
 	if len(state) != 43 || len(nonce) != 43 {
 		t.Fatalf("state/nonce lengths = %d/%d, want 43/43", len(state), len(nonce))
 	}
-	deviceID, err := GenerateDeviceID(random)
+	deviceID, err := browserprofile.GenerateDeviceID(random)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
 type sentinelSequenceReader struct {
@@ -22,29 +24,29 @@ func (reader *sentinelSequenceReader) Read(buffer []byte) (int, error) {
 }
 
 func TestSentinelBrowserProfilesMatchEnvironmentCatalog(t *testing.T) {
-	if sentinelBrowserFingerprintSlots != browserEnvironmentVariantsPerPersona {
-		t.Fatalf("fingerprint slots = %d, environment slots = %d", sentinelBrowserFingerprintSlots, browserEnvironmentVariantsPerPersona)
+	if sentinelBrowserFingerprintSlots != browserprofile.VariantsPerPersona {
+		t.Fatalf("fingerprint slots = %d, environment slots = %d", sentinelBrowserFingerprintSlots, browserprofile.VariantsPerPersona)
 	}
-	seen := make(map[string]struct{}, len(personaCatalogV3)*browserEnvironmentVariantsPerPersona)
-	for _, entry := range personaCatalogV3 {
-		for slot := 0; slot < browserEnvironmentVariantsPerPersona; slot++ {
-			profile := sentinelBrowserProfileForSlot(entry.persona, slot)
-			if profile.version != browserEnvironmentCatalogVersion || profile.slot != slot {
-				t.Fatalf("profile %q/%d identity = %s/%s/%d", entry.persona.CatalogID, slot, profile.version, profile.catalogID, profile.slot)
+	seen := make(map[string]struct{}, len(browserprofile.Entries(browserprofile.Version))*browserprofile.VariantsPerPersona)
+	for _, entry := range browserprofile.Entries(browserprofile.Version) {
+		for slot := 0; slot < browserprofile.VariantsPerPersona; slot++ {
+			profile := sentinelBrowserProfileForSlot(entry.Persona, slot)
+			if profile.version != browserprofile.EnvironmentVersion || profile.slot != slot {
+				t.Fatalf("profile %q/%d identity = %s/%s/%d", entry.Persona.CatalogID, slot, profile.version, profile.catalogID, profile.slot)
 			}
-			if _, ok := browserEnvironmentSlot(entry.persona, BrowserEnvironmentIdentity{CatalogVersion: profile.version, CatalogID: profile.catalogID}); !ok {
-				t.Fatalf("profile %q is not valid for %q", profile.catalogID, entry.persona.CatalogID)
+			if _, ok := browserprofile.Slot(entry.Persona, BrowserEnvironmentIdentity{CatalogVersion: profile.version, CatalogID: profile.catalogID}); !ok {
+				t.Fatalf("profile %q is not valid for %q", profile.catalogID, entry.Persona.CatalogID)
 			}
 			if _, exists := seen[profile.catalogID]; exists {
 				t.Fatalf("duplicate environment profile %q", profile.catalogID)
 			}
 			seen[profile.catalogID] = struct{}{}
-			if profile.platform != entry.platform || profile.webGLVendor != entry.webGLVendor || profile.webGLRenderer != entry.webGLRenderer {
+			if profile.platform != entry.Platform || profile.webGLVendor != entry.WebGLVendor || profile.webGLRenderer != entry.WebGLRenderer {
 				t.Fatalf("profile %q crossed hardware families: %#v", profile.catalogID, profile)
 			}
-			if profile.screenWidth != entry.persona.ScreenWidth || profile.screenHeight != entry.persona.ScreenHeight ||
-				profile.hardwareConcurrency != entry.persona.HardwareConcurrency || profile.devicePixelRatio != entry.devicePixelRatio ||
-				profile.deviceMemory != entry.deviceMemory || profile.colorDepth != entry.colorDepth {
+			if profile.screenWidth != entry.Persona.ScreenWidth || profile.screenHeight != entry.Persona.ScreenHeight ||
+				profile.hardwareConcurrency != entry.Persona.HardwareConcurrency || profile.devicePixelRatio != entry.DevicePixelRatio ||
+				profile.deviceMemory != entry.DeviceMemory || profile.colorDepth != entry.ColorDepth {
 				t.Fatalf("profile %q changed fixed family attributes: %#v", profile.catalogID, profile)
 			}
 			if profile.innerWidth < 1 || profile.innerWidth > profile.availWidth || profile.innerHeight < 1 || profile.innerHeight > profile.availHeight {
@@ -62,21 +64,21 @@ func TestSentinelBrowserProfilesMatchEnvironmentCatalog(t *testing.T) {
 }
 
 func TestSentinelBrowserProfilePreservesOriginalSlots(t *testing.T) {
-	entry := personaCatalogV2[0]
-	profile := sentinelBrowserProfileForSlot(entry.persona, 17)
-	if profile.innerWidth != scaleBrowserViewport(entry.innerWidth, 92, 640, entry.availWidth) ||
-		profile.innerHeight != scaleBrowserViewport(entry.innerHeight, 96, 480, entry.availHeight) ||
+	entry := browserprofile.Entries(browserprofile.V2Version)[0]
+	profile := sentinelBrowserProfileForSlot(entry.Persona, 17)
+	if profile.innerWidth != scaleBrowserViewport(entry.InnerWidth, 92, 640, entry.AvailWidth) ||
+		profile.innerHeight != scaleBrowserViewport(entry.InnerHeight, 96, 480, entry.AvailHeight) ||
 		profile.jsHeapSizeLimit != sentinelBrowserHeapProfiles[2] {
 		t.Fatalf("persisted e17 profile changed: %#v", profile)
 	}
-	identity := BrowserEnvironmentIdentity{CatalogVersion: browserEnvironmentCatalogVersion, CatalogID: entry.persona.CatalogID + "-e17"}
-	if slot, ok := browserEnvironmentSlot(entry.persona, identity); !ok || slot != 17 {
+	identity := BrowserEnvironmentIdentity{CatalogVersion: browserprofile.EnvironmentVersion, CatalogID: entry.Persona.CatalogID + "-e17"}
+	if slot, ok := browserprofile.Slot(entry.Persona, identity); !ok || slot != 17 {
 		t.Fatalf("persisted v2 environment resolved to %d/%v", slot, ok)
 	}
 }
 
 func TestSentinelBrowserProfilePreservesFirstV3ExpansionSlots(t *testing.T) {
-	entry := personaCatalogV3[0]
+	entry := browserprofile.Entries(browserprofile.Version)[0]
 	tests := []struct {
 		slot          int
 		widthPercent  int
@@ -89,9 +91,9 @@ func TestSentinelBrowserProfilePreservesFirstV3ExpansionSlots(t *testing.T) {
 		{slot: 63, widthPercent: 66, heightPercent: 60, heapIndex: 3},
 	}
 	for _, test := range tests {
-		profile := sentinelBrowserProfileForSlot(entry.persona, test.slot)
-		if profile.innerWidth != scaleBrowserViewport(entry.innerWidth, test.widthPercent, 640, entry.availWidth) ||
-			profile.innerHeight != scaleBrowserViewport(entry.innerHeight, test.heightPercent, 480, entry.availHeight) ||
+		profile := sentinelBrowserProfileForSlot(entry.Persona, test.slot)
+		if profile.innerWidth != scaleBrowserViewport(entry.InnerWidth, test.widthPercent, 640, entry.AvailWidth) ||
+			profile.innerHeight != scaleBrowserViewport(entry.InnerHeight, test.heightPercent, 480, entry.AvailHeight) ||
 			profile.jsHeapSizeLimit != sentinelBrowserHeapProfiles[test.heapIndex] {
 			t.Fatalf("persisted e%02d profile changed: %#v", test.slot, profile)
 		}
@@ -99,10 +101,10 @@ func TestSentinelBrowserProfilePreservesFirstV3ExpansionSlots(t *testing.T) {
 }
 
 func TestSentinelBrowserProfilesAreDistinctWithinPersona(t *testing.T) {
-	entry := personaCatalogV3[0]
-	seen := make(map[[3]float64]int, browserEnvironmentVariantsPerPersona)
-	for slot := 0; slot < browserEnvironmentVariantsPerPersona; slot++ {
-		profile := sentinelBrowserProfileForSlot(entry.persona, slot)
+	entry := browserprofile.Entries(browserprofile.Version)[0]
+	seen := make(map[[3]float64]int, browserprofile.VariantsPerPersona)
+	for slot := 0; slot < browserprofile.VariantsPerPersona; slot++ {
+		profile := sentinelBrowserProfileForSlot(entry.Persona, slot)
 		signature := [3]float64{float64(profile.innerWidth), float64(profile.innerHeight), profile.jsHeapSizeLimit}
 		if previous, exists := seen[signature]; exists {
 			t.Fatalf("slots %d and %d have the same runtime environment: %#v", previous, slot, profile)
@@ -112,10 +114,10 @@ func TestSentinelBrowserProfilesAreDistinctWithinPersona(t *testing.T) {
 }
 
 func TestSentinelBrowserProfileUsesPersistedEnvironmentIdentity(t *testing.T) {
-	for _, entry := range personaCatalogV3 {
-		identity := browserEnvironmentIdentityForSlot(entry.persona, 17)
+	for _, entry := range browserprofile.Entries(browserprofile.Version) {
+		identity := browserprofile.IdentityForSlot(entry.Persona, 17)
 		environment := ConversationTurnstileEnvironment{
-			Persona:            entry.persona,
+			Persona:            entry.Persona,
 			BrowserEnvironment: identity,
 			DeviceID:           "11111111-2222-4333-8444-555555555555",
 		}
@@ -144,11 +146,11 @@ func TestSentinelBrowserEnvironmentUsesCanonicalPersona(t *testing.T) {
 	}
 	environment := ConversationTurnstileEnvironment{Persona: legacy, DeviceID: "legacy-device"}
 	profile := resolveSentinelBrowserProfile(environment)
-	if _, ok := browserEnvironmentSlot(personaCatalogV3[0].persona, BrowserEnvironmentIdentity{CatalogVersion: profile.version, CatalogID: profile.catalogID}); !ok {
+	if _, ok := browserprofile.Slot(browserprofile.Entries(browserprofile.Version)[0].Persona, BrowserEnvironmentIdentity{CatalogVersion: profile.version, CatalogID: profile.catalogID}); !ok {
 		t.Fatalf("legacy runtime profile = %q", profile.catalogID)
 	}
 	values, _, _ := normalizeConversationTurnstileEnvironment(environment, testTime())
-	want := personaCatalogV3[0].persona
+	want := browserprofile.Entries(browserprofile.Version)[0].Persona
 	if values["window.navigator.userAgent"] != want.UserAgent ||
 		values["window.navigator.platform"] != want.Platform ||
 		values["window.screen.width"] != want.ScreenWidth ||
@@ -165,10 +167,10 @@ func TestSentinelRuntimeBootstrapSharesCatalogSnapshot(t *testing.T) {
 		random: random,
 		now:    func() time.Time { return startedAt },
 	}
-	entry := personaCatalogV3[6]
-	identity := browserEnvironmentIdentityForSlot(entry.persona, 23)
+	entry := browserprofile.Entries(browserprofile.Version)[6]
+	identity := browserprofile.IdentityForSlot(entry.Persona, 23)
 	environment := ConversationTurnstileEnvironment{
-		Persona:            entry.persona,
+		Persona:            entry.Persona,
 		BrowserEnvironment: identity,
 		DeviceID:           "11111111-2222-4333-8444-555555555555",
 		PageStartedAt:      startedAt,
@@ -181,10 +183,10 @@ func TestSentinelRuntimeBootstrapSharesCatalogSnapshot(t *testing.T) {
 	profile := resolveSentinelBrowserProfile(environment)
 	for key, want := range map[string]any{
 		"device_id":           environment.DeviceID,
-		"user_agent":          entry.persona.UserAgent,
-		"language":            entry.persona.Language,
-		"platform":            entry.persona.Platform,
-		"fingerprint_version": browserEnvironmentCatalogVersion,
+		"user_agent":          entry.Persona.UserAgent,
+		"language":            entry.Persona.Language,
+		"platform":            entry.Persona.Platform,
+		"fingerprint_version": browserprofile.EnvironmentVersion,
 		"fingerprint_catalog": identity.CatalogID,
 		"fingerprint_slot":    float64(profile.slot),
 		"webgl_vendor":        profile.webGLVendor,
@@ -198,8 +200,8 @@ func TestSentinelRuntimeBootstrapSharesCatalogSnapshot(t *testing.T) {
 			t.Fatalf("bootstrap %q changed: first=%#v second=%#v want=%#v", key, first[key], second[key], want)
 		}
 	}
-	wantLanguages := make([]any, len(personaNavigatorLanguages(entry.persona)))
-	for index, language := range personaNavigatorLanguages(entry.persona) {
+	wantLanguages := make([]any, len(browserprofile.NavigatorLanguages(entry.Persona)))
+	for index, language := range browserprofile.NavigatorLanguages(entry.Persona) {
 		wantLanguages[index] = language
 	}
 	if !reflect.DeepEqual(first["languages"], wantLanguages) || !reflect.DeepEqual(second["languages"], wantLanguages) {

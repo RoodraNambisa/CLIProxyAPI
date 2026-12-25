@@ -93,7 +93,7 @@ func (vm *conversationTurnstileVM) call(target any, args []any) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return zone.dateString(vm.now()), nil
+		return zone.DateString(vm.now()), nil
 	case "window.Date.now":
 		return float64(vm.now().UnixMilli()), nil
 	case "window.performance.now":

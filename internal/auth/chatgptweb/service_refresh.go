@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
 func (service *Service) Refresh(ctx context.Context, credential Credential, proxyURL string) (*Credential, error) {
 	refreshed := credential.Clone()
 	refreshed.Type = Provider
-	refreshed.Persona = normalizePersona(refreshed.Persona)
+	refreshed.Persona = browserprofile.NormalizePersona(refreshed.Persona)
 	if strings.TrimSpace(refreshed.RefreshToken) == "" {
 		authError := newAuthError("refresh_token_missing", LifecycleReauthRequired, 0, false, true, "refresh token is required", nil)
 		service.applyFailure(refreshed, authError, false)
@@ -114,7 +116,7 @@ func (service *Service) RefreshSession(ctx context.Context, credential Credentia
 	refreshed.Type = Provider
 	refreshed.RefreshStrategy = RefreshStrategyChatGPTSession
 	refreshed.CredentialMode = CredentialModeNative
-	refreshed.Persona = normalizePersona(refreshed.Persona)
+	refreshed.Persona = browserprofile.NormalizePersona(refreshed.Persona)
 	refreshed.Cookies = scopeUnscopedCookiesForURL(refreshed.Cookies, service.options.SessionBaseURL)
 	refreshed.Cookies, refreshed.SessionToken = normalizeSessionCookies(refreshed.Cookies)
 	if !HasSessionCookieForURL(refreshed.Cookies, service.options.SessionBaseURL) {
@@ -296,13 +298,13 @@ func EnsureCredentialRuntimeIDsForURL(credential *Credential, reader io.Reader, 
 	}
 	var err error
 	if strings.TrimSpace(credential.DeviceID) == "" {
-		credential.DeviceID, err = GenerateDeviceID(reader)
+		credential.DeviceID, err = browserprofile.GenerateDeviceID(reader)
 		if err != nil {
 			return err
 		}
 	}
 	if strings.TrimSpace(credential.SessionID) == "" {
-		credential.SessionID, err = GenerateDeviceID(reader)
+		credential.SessionID, err = browserprofile.GenerateDeviceID(reader)
 		if err != nil {
 			return err
 		}

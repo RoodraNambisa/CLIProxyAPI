@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
 func TestParseConversationPoWResources(t *testing.T) {
@@ -108,12 +110,12 @@ func TestBuildConversationRequirementsTokenUsesTwentyFiveItems(t *testing.T) {
 }
 
 func TestConversationPoWUsesBrowserEnvironmentSnapshot(t *testing.T) {
-	persona := personaCatalogV2[0].persona
+	persona := browserprofile.Entries(browserprofile.V2Version)[0].Persona
 	decode := func(slot int) []any {
 		t.Helper()
 		environment := ConversationTurnstileEnvironment{
 			Persona:            persona,
-			BrowserEnvironment: browserEnvironmentIdentityForSlot(persona, slot),
+			BrowserEnvironment: browserprofile.IdentityForSlot(persona, slot),
 			DeviceID:           "stable-device",
 		}
 		token, err := BuildConversationRequirementsTokenWithEnvironment(

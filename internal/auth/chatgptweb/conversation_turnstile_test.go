@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
 func TestBuildConversationTurnstileTokenExecutesChallenge(t *testing.T) {
@@ -400,7 +402,7 @@ func TestBuildConversationTurnstileTokenSubroutineCaptureModes(t *testing.T) {
 
 func TestBuildConversationTurnstileTokenMatchesSentinelSDKFixtures(t *testing.T) {
 	requirementsToken := "fixture-requirements-token"
-	persona := personaCatalogV2[0].persona
+	persona := browserprofile.Entries(browserprofile.V2Version)[0].Persona
 	environment := ConversationTurnstileEnvironment{
 		Persona: persona,
 		ScriptSources: []string{

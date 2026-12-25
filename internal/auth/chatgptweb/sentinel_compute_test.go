@@ -16,13 +16,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcompat"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelconfig"
 )
 
 func computeTestInput() SentinelComputeInput {
-	persona := canonicalPersona(DefaultPersona())
-	return SentinelComputeInput{Format: "conversation", Environment: SentinelComputeEnvironment{Persona: persona, BrowserEnvironment: browserEnvironmentIdentityForSeed(persona, "compute-test"), DeviceID: "compute-test", PageStartedAt: time.Now(), Location: "https://chatgpt.com/", ScriptSources: []string{sentinelSDKURL}}, Flow: "conversation", Clock: time.Now(), SDKURL: sentinelSDKURL, SDKSHA256: sentinelSDKSHA256}
+	persona := browserprofile.CanonicalPersona(DefaultPersona())
+	return SentinelComputeInput{Format: "conversation", Environment: SentinelComputeEnvironment{Persona: persona, BrowserEnvironment: browserprofile.IdentityForSeed(persona, "compute-test"), DeviceID: "compute-test", PageStartedAt: time.Now(), Location: "https://chatgpt.com/", ScriptSources: []string{sentinelSDKURL}}, Flow: "conversation", Clock: time.Now(), SDKURL: sentinelSDKURL, SDKSHA256: sentinelSDKSHA256}
 }
 func computeTestServer(t testing.TB) (*SentinelComputeServer, *httptest.Server) {
 	t.Helper()

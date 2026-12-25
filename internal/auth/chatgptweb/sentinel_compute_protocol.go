@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/sentinelcompat"
 )
 
@@ -79,7 +80,7 @@ func (in SentinelComputeInput) normalized() (SentinelComputeInput, error) {
 
 func (in SentinelComputeInput) validate() error {
 	if in.Environment.Locale != nil {
-		normalized, err := in.Environment.Locale.normalized()
+		normalized, err := in.Environment.Locale.Normalized()
 		if err != nil || normalized != *in.Environment.Locale {
 			return computeError("invalid_input", false, nil)
 		}
@@ -90,11 +91,11 @@ func (in SentinelComputeInput) validate() error {
 	if len(in.Environment.DeviceID) == 0 || len(in.Environment.DeviceID) > 256 || len(in.GeneratorSID) > 256 || len(in.Flow) > 128 || len(in.DataBuild) > 4096 || in.Clock.IsZero() {
 		return computeError("invalid_input", false, nil)
 	}
-	entry, ok := personaCatalogEntryForPersona(in.Environment.Persona)
-	if !ok || entry.persona != in.Environment.Persona {
+	entry, ok := browserprofile.Lookup(in.Environment.Persona)
+	if !ok || entry.Persona != in.Environment.Persona {
 		return computeError("unsupported_profile", true, nil)
 	}
-	if _, ok = browserEnvironmentSlot(in.Environment.Persona, in.Environment.BrowserEnvironment); !ok {
+	if _, ok = browserprofile.Slot(in.Environment.Persona, in.Environment.BrowserEnvironment); !ok {
 		return computeError("unsupported_profile", true, nil)
 	}
 	if len(in.Environment.ScriptSources) > 256 || len(in.Environment.LocalStorageKeys) > 256 || len(in.Environment.Location) > 4096 {

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
 func validSentinelSDKContentType(value string) bool {
@@ -186,7 +188,7 @@ func (manager *SentinelRuntimeManager) runtimeBootstrap(request SentinelSDKReque
 	if errZone != nil {
 		return "", errZone
 	}
-	persona := canonicalPersona(request.Environment.Persona)
+	persona := browserprofile.CanonicalPersona(request.Environment.Persona)
 	profileEnvironment := request.Environment
 	if strings.TrimSpace(profileEnvironment.DeviceID) == "" {
 		profileEnvironment.DeviceID = strings.TrimSpace(request.DeviceID)
@@ -242,7 +244,7 @@ func (manager *SentinelRuntimeManager) runtimeBootstrap(request SentinelSDKReque
 		"page_started_at_ms":       float64(pageStartedAt.UnixNano()) / float64(time.Millisecond),
 		"timezone":                 zone.Name,
 		"timezone_offset_minutes":  zone.OffsetMinutes,
-		"timezone_display_name":    zone.displayName(),
+		"timezone_display_name":    zone.DisplayName(),
 		"random_b64":               base64.StdEncoding.EncodeToString(randomBytes),
 		"script_sources":           append([]string(nil), request.Environment.ScriptSources...),
 		"local_storage_keys":       append([]string(nil), request.Environment.LocalStorageKeys...),

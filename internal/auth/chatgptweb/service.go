@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -56,7 +57,7 @@ func NewService(options Options) *Service {
 		options.API798UndatedDelay = 30 * time.Second
 	}
 	options.Rand = randomReader(options.Rand)
-	options.Persona = normalizePersona(options.Persona)
+	options.Persona = browserprofile.NormalizePersona(options.Persona)
 	options.AuthBaseURL = strings.TrimRight(strings.TrimSpace(options.AuthBaseURL), "/")
 	options.SessionBaseURL = strings.TrimRight(strings.TrimSpace(options.SessionBaseURL), "/")
 	options.SentinelBaseURL = strings.TrimRight(strings.TrimSpace(options.SentinelBaseURL), "/")

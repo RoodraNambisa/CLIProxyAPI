@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
 type zeroReader struct{}
@@ -56,7 +58,7 @@ func TestSentinelRequirementsAndPoW(t *testing.T) {
 	if err := json.Unmarshal(decoded, &configuration); err != nil {
 		t.Fatal(err)
 	}
-	persona := canonicalPersona(DefaultPersona())
+	persona := browserprofile.CanonicalPersona(DefaultPersona())
 	wantScreen := fmt.Sprintf("%dx%d", persona.ScreenWidth, persona.ScreenHeight)
 	if len(configuration) != 18 || configuration[0] != wantScreen || configuration[3] != float64(1) || configuration[4] != persona.UserAgent || configuration[5] != sentinelSDKURL {
 		t.Fatalf("requirements configuration = %#v", configuration)
@@ -387,7 +389,7 @@ func TestSentinelSolvesTurnstileChallenge(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.CloseIdleConnections()
-	identity := browserEnvironmentIdentityForSlot(client.Persona(), 17)
+	identity := browserprofile.IdentityForSlot(client.Persona(), 17)
 	sentinel, err := NewSentinelWithEnvironment(client, server.URL, server.URL, deviceID, identity, zeroReader{}, time.Now)
 	if err != nil {
 		t.Fatal(err)

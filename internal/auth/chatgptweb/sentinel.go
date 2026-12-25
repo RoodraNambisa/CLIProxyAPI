@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 )
 
 const (
@@ -49,14 +51,14 @@ func NewSentinelGeneratorWithEnvironment(deviceID string, persona Persona, brows
 		return nil, fmt.Errorf("sentinel device ID is empty")
 	}
 	deviceID = strings.TrimSpace(deviceID)
-	persona = canonicalPersona(persona)
-	if _, ok := browserEnvironmentSlot(persona, browserEnvironment); !ok {
-		browserEnvironment = browserEnvironmentIdentityForSeed(persona, deviceID)
+	persona = browserprofile.CanonicalPersona(persona)
+	if _, ok := browserprofile.Slot(persona, browserEnvironment); !ok {
+		browserEnvironment = browserprofile.IdentityForSeed(persona, deviceID)
 	}
 	if now == nil {
 		now = time.Now
 	}
-	sid, err := GenerateDeviceID(reader)
+	sid, err := browserprofile.GenerateDeviceID(reader)
 	if err != nil {
 		return nil, fmt.Errorf("generate sentinel session ID: %w", err)
 	}
@@ -178,7 +180,7 @@ func (generator *SentinelGenerator) configuration() ([]any, error) {
 		hardware = randomHardware
 	}
 	now := generator.now()
-	zone, errZone := generator.timezone.normalized()
+	zone, errZone := generator.timezone.Normalized()
 	if errZone != nil {
 		return nil, errZone
 	}
@@ -188,7 +190,7 @@ func (generator *SentinelGenerator) configuration() ([]any, error) {
 	}
 	return []any{
 		fmt.Sprintf("%dx%d", profile.screenWidth, profile.screenHeight),
-		zone.dateString(now),
+		zone.DateString(now),
 		uint64(profile.jsHeapSizeLimit),
 		firstRandom,
 		generator.persona.UserAgent,

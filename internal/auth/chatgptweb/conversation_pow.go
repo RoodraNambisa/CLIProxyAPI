@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/router-for-me/CLIProxyAPI/v6/internal/browserprofile"
 	"golang.org/x/net/html"
 )
 
@@ -293,7 +294,7 @@ func buildConversationPoWConfig(environment ConversationTurnstileEnvironment, sc
 	if err != nil {
 		return nil, err
 	}
-	persona := canonicalPersona(environment.Persona)
+	persona := browserprofile.CanonicalPersona(environment.Persona)
 	browserLanguage, languages := environment.browserLanguage()
 	proofLanguages := persona.AcceptLanguage
 	if environment.Locale != nil {
@@ -340,7 +341,7 @@ func buildConversationPoWConfig(environment ConversationTurnstileEnvironment, sc
 	if err != nil {
 		return nil, err
 	}
-	sessionID, err := GenerateDeviceID(reader)
+	sessionID, err := browserprofile.GenerateDeviceID(reader)
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +358,7 @@ func buildConversationPoWConfig(environment ConversationTurnstileEnvironment, sc
 	}
 	return []any{
 		profile.screenWidth + profile.screenHeight,
-		zone.dateString(current),
+		zone.DateString(current),
 		uint64(profile.jsHeapSizeLimit),
 		1,
 		persona.UserAgent,
