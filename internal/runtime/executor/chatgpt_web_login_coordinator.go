@@ -24,9 +24,13 @@ func NewChatGPTWebLoginCoordinator() *ChatGPTWebLoginCoordinator {
 	return &ChatGPTWebLoginCoordinator{gates: make(map[string]*chatGPTWebLoginGate)}
 }
 
-// beginLogin ties account serialization to the executor that admitted
-// this caller. A canceled waiter never acquires or keeps a free account.
-func (w *chatGPTWebWork) beginLogin(ctx context.Context, key string) (context.Context, func(), error) {
+// trackLogin protects a unit of work against shutdown. It never acquires an
+// account gate. Management holds the gate across both login and persistence,
+// while direct Login calls only need the executor's cancellation and drain.
+func (w *chatGPTWebWork) trackLogin(ctx context.Context) (context.Context, func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -34,10 +38,29 @@ func (w *chatGPTWebWork) beginLogin(ctx context.Context, key string) (context.Co
 	if life == nil {
 		return nil, nil, context.Canceled
 	}
-	coordinator := w.loginCoordinator()
-	gate := coordinator.retain(key)
 	op, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(life, cancel)
+	release := func() {
+		stop()
+		cancel()
+		w.logins.Done()
+	}
+	if life.Err() != nil || w.stopped() {
+		release()
+		return nil, nil, context.Canceled
+	}
+	return op, release, nil
+}
+
+// beginLogin ties account serialization to the executor that admitted
+// this caller. A canceled waiter never acquires or keeps a free account.
+func (w *chatGPTWebWork) beginLogin(ctx context.Context, key string) (context.Context, func(), error) {
+	op, done, err := w.trackLogin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	coordinator := w.loginCoordinator()
+	gate := coordinator.retain(key)
 	acquired := false
 	select {
 	case gate.signal <- struct{}{}:
@@ -45,10 +68,8 @@ func (w *chatGPTWebWork) beginLogin(ctx context.Context, key string) (context.Co
 	case <-op.Done():
 	}
 	release := func() {
-		stop()
-		cancel()
 		coordinator.release(key, gate, acquired)
-		w.logins.Done()
+		done()
 	}
 	// Cancellation and the gate can be ready together. Shutdown can also
 	// seal admission before the asynchronous cancellation handler runs.
@@ -56,7 +77,7 @@ func (w *chatGPTWebWork) beginLogin(ctx context.Context, key string) (context.Co
 		release()
 		return nil, nil, err
 	}
-	if w.stopped() || life.Err() != nil {
+	if w.stopped() {
 		release()
 		return nil, nil, context.Canceled
 	}

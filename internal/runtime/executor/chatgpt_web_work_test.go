@@ -10,6 +10,94 @@ import (
 	web "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 )
 
+func TestChatGPTWebDirectLoginStopsWithExecutor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, interrupted, finish := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		fake := &fakeChatGPTWebAuthService{}
+		fake.loginFn = func(ctx context.Context, _ web.LoginInput) (*web.Credential, error) {
+			if fake.loginCalls.Load() != 1 {
+				return &web.Credential{}, nil
+			}
+			close(started)
+			<-ctx.Done()
+			close(interrupted)
+			<-finish
+			// A late success must not leave a closed executor.
+			return &web.Credential{LifecycleState: web.LifecycleActive}, nil
+		}
+		e := &ChatGPTWebExecutor{authService: fake}
+		parent, cancel := context.WithCancel(t.Context())
+		result := make(chan error, 1)
+		go func() {
+			got, err := e.Login(parent, web.LoginInput{Email: "test@example.com"})
+			if got != nil {
+				t.Error("a late credential escaped the closed executor")
+			}
+			result <- err
+		}()
+		<-started
+		stopped := make(chan struct{})
+		go func() { _ = e.Close(); close(stopped) }()
+		synctest.Wait()
+		select {
+		case <-interrupted:
+		default:
+			t.Error("close did not cancel a direct login")
+		}
+		select {
+		case <-stopped:
+			t.Error("close returned before login exited")
+		default:
+		}
+		cancel()
+		close(finish)
+		if err := <-result; !errors.Is(err, context.Canceled) {
+			t.Error("lost executor shutdown")
+		}
+		<-stopped
+		if _, err := e.Login(t.Context(), web.LoginInput{}); !errors.Is(err, context.Canceled) || fake.loginCalls.Load() != 1 {
+			t.Error("new login reached a closed executor")
+		}
+	})
+}
+
+func TestChatGPTWebLoginPreservesManagementGateUntilCommit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		input := web.LoginInput{Email: "test@example.com"}
+		fake := &fakeChatGPTWebAuthService{loginFn: func(context.Context, web.LoginInput) (*web.Credential, error) {
+			return &web.Credential{}, nil
+		}}
+		e := &ChatGPTWebExecutor{authService: fake}
+		defer func() { _ = e.Close() }()
+		ctx, release, err := e.BeginLoginOperation(t.Context(), input.Email)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if _, err = e.Login(ctx, input); err != nil {
+			t.Fatal(err)
+		}
+		acquired := make(chan error, 1)
+		go func() {
+			_, done, err := e.BeginLoginOperation(t.Context(), input.Email)
+			if done != nil {
+				done()
+			}
+			acquired <- err
+		}()
+		synctest.Wait()
+		select {
+		case <-acquired:
+			t.Fatal("login released the gate before persistence")
+		default:
+		}
+		release()
+		if err := <-acquired; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestChatGPTWebCanceledLoginNeverAcquiresFreeGate(t *testing.T) {
 	e := &ChatGPTWebExecutor{}
 	defer func() { _ = e.Close() }()

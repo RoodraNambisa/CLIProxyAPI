@@ -195,7 +195,16 @@ func (e *ChatGPTWebExecutor) Login(ctx context.Context, input chatgptwebauth.Log
 	if e == nil || e.authService == nil {
 		return nil, errors.New("chatgpt web authentication service is unavailable")
 	}
-	return e.loginWithRuntimeSnapshot(ctx, input, e.configSnapshot())
+	op, done, err := e.work.trackLogin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	result, err := e.loginWithRuntimeSnapshot(op, input, e.configSnapshot())
+	if e.work.stopped() || errors.Is(op.Err(), context.Canceled) {
+		return nil, context.Canceled
+	}
+	return result, err
 }
 
 func (e *ChatGPTWebExecutor) loginWithRuntimeSnapshot(ctx context.Context, input chatgptwebauth.LoginInput, cfg *config.Config) (*chatgptwebauth.Credential, error) {
@@ -308,9 +317,6 @@ func (e *ChatGPTWebExecutor) shouldRefreshImportedSessionCredential(credential *
 func (e *ChatGPTWebExecutor) BeginLoginOperation(ctx context.Context, email string) (context.Context, func(), error) {
 	if e == nil {
 		return nil, nil, errors.New("chatgpt web executor is unavailable")
-	}
-	if ctx == nil {
-		ctx = context.Background()
 	}
 	key := strings.ToLower(strings.TrimSpace(email))
 	if key == "" {
