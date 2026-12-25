@@ -92,6 +92,20 @@ disabling the service and updating keys or capacity applies without restart.
 Main listener/TLS changes also require restarting the instance. Revoke API keys
 only after callers have received the replacement key.
 
+The management endpoint `GET /sentinel-solver` returns settings and runtime
+status. If it returns an `ETag`, send that exact value in `If-Match` on
+`PATCH /sentinel-solver`. The tag covers the entire configuration file, so
+edits to other settings can also cause HTTP 412. Keep the draft and compare
+changes before reloading. Refreshing runtime status alone must leave the
+draft's version unchanged. Legacy clients may omit the condition.
+
+During shutdown the shared HTTP listener stays open while existing sessions
+drain. When the service is enabled, allow 1 to 3600 seconds for
+`sentinel-solver.drain-timeout-seconds` (default 120). HTTP shutdown then
+uses the top-level `shutdown-timeout` (0 to 3600 seconds, with 0 selecting
+the default of 30 seconds). Allow time for both phases in the process
+supervisor. An earlier external deadline can shorten the wait.
+
 For rolling updates, run at least two separate solver processes, stop routing
 new sessions to the target node, and let it drain before replacing its binary.
 Active sessions may fall back locally if a node disappears. Updating a solver

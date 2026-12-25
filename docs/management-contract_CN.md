@@ -29,6 +29,10 @@
 
 写入 YAML 前，服务端记录本次草稿修改了哪些凭证列表。自动补齐索引和标识时只合并管理字段。编辑可见凭证会保留同一列表内未参与加载的条目。若改动会使重复凭证被重新加载，接口返回 HTTP 400 和 `inactive_credential_conflict`，原文件保持不变。请先核对 YAML 中的重复项。验证编辑时同时检查运行时、对外快照、编辑草稿和从磁盘重新加载的配置。
 
+## 计算服务配置
+
+管理接口 `GET /sentinel-solver` 同时返回配置和状态。用[配置版本](sentinel-compute_CN.md#更新与重启)保护 `PATCH`，刷新运行状态时保留草稿原有的版本。测试配置文件其他段落发生变化、并发写入以及旧客户端省略条件的情况。
+
 ## 文件凭证的条件更新
 
 `GET /auth-files` 和 `GET /auth-files/selection` 可在文件行中返回 `credential_revision`。新客户端保留用户选中该行时的值。它只用来确认是同一凭证，不能代替文件内容比对，也不能代替渠道配置的版本号。
@@ -40,6 +44,7 @@
 | 按名称删除 | `DELETE /auth-files` 使用 JSON 请求体同时携带 `names` 和 `credential_revisions`。单文件也可用 `name` 和 `credential_revision` | 处理依赖前先核对整批选择，实际删除时再检查。单项冲突返回 409，多项失败查看 207 的逐项状态。并发下可能部分完成 |
 | 恢复、清除冷却 | `POST /auth-files/restore` 与 `name` 同级传 `credential_revision`。清除选定冷却时在 `items` 的每一项里传入对应版本 | 在执行前核对。若在后续写入期间目标变化，先刷新列表确认已经完成的操作 |
 | 重新登录 | `POST /chatgpt-web/auth-files/{name}/relogin` 用 `X-CPA-Credential-Revision` 请求头携带版本，同步和异步请求均适用 | 保留该请求头，发生冲突后重新选择 |
+| Web 账号信息刷新 | [支持版本检查时](management-tasks_CN.md#chatgpt-web-账号信息刷新)，在每批 `names` 旁传 `credential_revisions` | 遇到 `account_info_credential_changed` 停止后续批次。旧任务不可见时核对已生效的结果 |
 | 文件转换任务 | 按名称提交时附带 `credential_revisions`，详见[任务说明](management-tasks_CN.md) | 逐条检查任务结果，跳过已被替换的源文件 |
 
 模型探测、推理验证、API 代调、渠道模型查询和 Grok 目录刷新都按请求开始时的实例处理。等待期间切换凭证管理器、目录或存储，或用新账号替换所选文件时，接口以 409 和 `credential_changed` 拒绝旧结果。已发出的请求可能产生用量，客户端应重新选择目标后再决定是否重试。同一文件的正常凭证续期可以保留查询结果。

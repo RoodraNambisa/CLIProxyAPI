@@ -17,6 +17,13 @@
 - 清理会修改并保存使用记录。省略的限制沿用服务端设置，显式传 0 关闭该项限制。天数和容量都不能为负，至少一项生效。示例只按时间清理。
 - **仅账号刷新可取消**。`cancelable` 为 `true` 时，对该任务的 GET 路径发 DELETE。HTTP 200 返回当前快照，`canceling` 时继续查询。同一个任务已结束时，DELETE 返回终态快照。
 
+### ChatGPT Web 账号信息刷新
+
+1. 从凭证列表保存选择时的完整文件名和 `credential_revision`。当 `GET /chatgpt-web/account-info` 声明 `supports_credential_revisions: true` 时，向 `POST /chatgpt-web/account-info/refresh-tasks` 发送本批的 `names` 和 `credential_revisions`。版本映射以完整文件名为键，只包含去重后的本批目标。
+2. 版本映射为空、缺少条目或含有多余条目时返回 400。凭证已被替换或操作期间切换管理目标时返回 409，`error_category` 为 `credential_changed`。停止后续批次，重新读取列表并确认账号。不要去掉版本条件重试。目标在任务启动时切换，旧目标上的操作可能已经开始。
+3. 查询和取消都在原管理实例及存储版本下进行。切换后再切回也不会恢复旧任务的可见性。查询返回 404 或 410 时停止轮询和后续提交，先核对已完成的操作。
+4. 旧客户端可以省略映射。旧服务端未声明能力时只发送原协议字段，此时不能验证服务端收到请求前是否发生过同名替换。
+
 ### Codex 套餐刷新
 
 `/auth-files/codex/plan-type-refresh` 使用独立的[任务快照](credentials.openapi.yaml)。POST 开始刷新，GET 查询进度，PATCH 暂停或继续，DELETE 关闭已暂停或已结束的任务。暂停会等待当前账号处理完毕。
@@ -73,13 +80,14 @@ HTTP 202 表示此次提交已受理，HTTP 200 表示收到查询或取消响�
 
 ## 区分提交冲突和执行失败
 
-请求失败时读 HTTP 状态和顶层 `code`、`message`、`retryable`，原有 `error` 字符串仍保留。管理端鉴权、启动等中间件可能只返回原有字段。HTTP 409 表示本次提交被拒绝。只有下表前两项可以跟进已有任务，跟进时保留原始 409，不能将已有任务的结果记为此次提交成功。
+请求失败时读 HTTP 状态和顶层 `code`、`message`、`retryable`，原有 `error` 字符串仍保留。管理端鉴权、启动等中间件可能只返回原有字段。HTTP 409 表示提交发生冲突。只有下表前两项可以跟进已有任务，跟进时保留原始 409，不能将已有任务的结果记为此次提交成功。
 
 | HTTP | `code` | 处理 |
 | --- | --- | --- |
 | 409 | `proxy_check_task_active` | 同池检查仍在运行，使用原池名和 `task_summary.id` 查询 |
 | 409 | `usage_prune_in_progress` | 已有清理任务，按其 ID 查询。其 `task.policy` 可能与本次请求不同 |
 | 409 | `usage_restore_in_progress` | 正在恢复使用统计，没有可跟进的清理任务 |
+| 409 | `account_info_credential_changed` | 账号或管理目标已变更，重新读取并选择目标 |
 | 409 | `account_info_auto_refresh_disabled` | 自动刷新已关闭，没有可跟进的刷新任务 |
 | 400、413 | `account_info_invalid_request`、`account_info_invalid_targets`、`account_info_request_too_large`、`proxy_check_invalid_request`、`proxy_check_invalid_sample`、`usage_prune_invalid_request` | 检查请求格式、数量和限制 |
 | 404 | `account_info_task_not_found`、`proxy_check_task_not_found`、`usage_prune_task_not_found`、`proxy_pool_not_found` | 检查任务 ID 和池名 |

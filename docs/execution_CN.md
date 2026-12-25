@@ -11,10 +11,19 @@
 | 401 后刷新 | [credentialRound.prepareReplay](../sdk/cliproxy/auth/conductor_mixed_selection.go) | 同一凭证准备和执行共用刷新机会。刷新后再次检查取消、请求体和视频能力。仅清理日志副本时仍能重试 |
 | 普通执行或计数 | [executeModels 和 callUnary](../sdk/cliproxy/auth/conductor_mixed.go) | 共用模型池。计数调用 CountTokens，不套用生成的响应改写和图片费用投影 |
 | 流式执行 | [openStream](../sdk/cliproxy/auth/conductor_mixed_stream.go) | 接收前失败由当前尝试释放执行权。成功交付流后，释放责任移交给流的结束处理 |
-| 错误如何影响凭证 | [准备及执行失败](../sdk/cliproxy/auth/conductor_failure.go) | 保留状态码、来源、冷却与请求级停止策略。流式延迟报告由 streamFailure 处理 |
+| 错误如何影响凭证 | [准备及执行失败](../sdk/cliproxy/auth/conductor_failure.go) | 保留状态码、来源、冷却与请求级停止策略。首帧前的延迟报告由 `streamFailure` 处理。流被接受后，由[反馈策略](../sdk/cliproxy/auth/stream_feedback.go)更新凭证状态和会话绑定 |
 | AI Studio 事件 | [aiStudioStream](../internal/runtime/executor/aistudio_stream.go) | 分开处理 SSE 帧、完整 HTTP 返回和错误。取消时退出等待与交付。终态与用量可能分两帧到达 |
 
 跨轮次的 `requestRounds` 只维护重试决策需要的信息。单轮的 `credentialRound` 引用该轮请求和选项，`mixedCredential` 持有当前凭证和模型路由。不要把一次请求的输入、连接或回调存入全局调度器。检查请求体是否可重放与释放凭证执行权是两个独立步骤。
+
+### 首帧前后谁负责释放资源
+
+1. [模型池](../sdk/cliproxy/auth/conductor_stream.go)在分派前通过[请求体持有者](../sdk/cliproxy/auth/stream_body.go)借用只读切片。真正释放后停止重试，已发出的调用继续读取自己的快照。关闭释放或只释放日志时沿用原请求。
+2. 接受流时交出凭证的并发名额和清理责任，丢弃模型池的负载引用。释放通知持续有效，避免长流为了结束时绑定会话一直持有原文。需要会话身份时在释放前单独提取。
+3. [交付循环](../sdk/cliproxy/auth/stream_delivery.go)依次转发缓存和后续分片，区分明确的完成标记、通道耗尽、执行错误和中断。各提供商负责协议终态校验。清理过程中才到达的计时器不能再追加一次错误。
+4. 图片总时限到达或凭证退役时，先归还并发名额。若下游队列已满，只在有界时间内等待交付本地错误，保留已排队的字节。此限制不适用于普通数据传输。
+
+修改交付流程时一起检查[释放与绑定](../sdk/cliproxy/auth/stream_body_test.go)和[慢读取与终态](../sdk/cliproxy/auth/stream_delivery_test.go)。后者的基准只测分片转交，不能替代端到端网络测试。
 
 ### 热更新与并发
 
@@ -36,6 +45,6 @@
 go test ./sdk/cliproxy/auth -run 'MixedRound|CredentialRetryRound|RefreshedCredential'
 go test ./internal/runtime/executor -run 'AIStudio|GeminiStream'
 go test -race ./sdk/cliproxy/auth ./sdk/cliproxy/executor ./internal/runtime/executor
-go test ./sdk/cliproxy/auth -run '^$' -bench '^BenchmarkMixedRound$' -benchmem
+go test ./sdk/cliproxy/auth -run '^$' -bench '^Benchmark(MixedRound|StreamDelivery)$' -benchmem
 go run ./tools/structure -base main
 ```
