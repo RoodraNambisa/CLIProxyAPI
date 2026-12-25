@@ -105,7 +105,7 @@ func TestVerifiedLoginRetiresWithItsCredentialTarget(t *testing.T) {
 	h := &Handler{}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if !h.oauth.registerPending("retired", "meta", nil, ctx) || !h.oauth.BeginSave("retired", "meta") {
+	if !h.oauth.registerPending(t.Context(), "retired", "meta", nil, ctx) || !h.oauth.BeginSave("retired", "meta") {
 		t.Fatal("save rejected")
 	}
 	h.oauth.Complete("retired")

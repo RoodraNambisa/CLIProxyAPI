@@ -49,7 +49,7 @@ func newOAuthSessionStore(ttl time.Duration) *oauthSessionStore {
 }
 
 func (s *oauthSessionStore) Register(state, provider string) {
-	s.registerPending(state, provider, nil, nil)
+	s.registerPending(context.Background(), state, provider, nil, nil)
 }
 
 func TestOAuthSessionBeginSaveExcludesCancellation(t *testing.T) {

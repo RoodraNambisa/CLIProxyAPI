@@ -35,6 +35,7 @@ type oauthSession struct {
 	CreatedAt         time.Time
 	ExpiresAt         time.Time
 	cancel            context.CancelFunc
+	workerDone        <-chan struct{}
 	owner             context.Context
 	unwatch           func() bool
 	callback          chan oauthCallback
@@ -43,12 +44,28 @@ type oauthSession struct {
 	recovery          *codexRecoveryResult
 }
 
+// A provider may have a shorter exchange window than the polling status TTL.
+// Observe the worker's cancellation while holding the same lock that admits a
+// save, even if the worker has not yet returned to its deferred cleanup.
+func (s *oauthSession) expired(now time.Time) bool {
+	if !s.ExpiresAt.IsZero() && !now.Before(s.ExpiresAt) {
+		return true
+	}
+	select {
+	case <-s.workerDone:
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *oauthSession) releaseOwner() {
 	if s.unwatch != nil {
 		s.unwatch()
 		s.unwatch = nil
 	}
 	s.owner = nil
+	s.workerDone = nil
 }
 
 func (s *oauthSession) stopLogin() {
@@ -79,7 +96,7 @@ func (s *oauthSessionStore) purgeExpiredLocked(now time.Time) {
 			s.ownerChangedLocked(state, session, now)
 			continue
 		}
-		if !session.ExpiresAt.IsZero() && !now.Before(session.ExpiresAt) {
+		if session.expired(now) {
 			if session.Status == "" && session.Phase == oauthSessionPhasePending {
 				session.stopLogin()
 				session.Status = "OAuth login expired"
@@ -93,7 +110,7 @@ func (s *oauthSessionStore) purgeExpiredLocked(now time.Time) {
 	}
 }
 
-func (s *oauthSessionStore) registerPending(state, provider string, cancel context.CancelFunc, owner context.Context) bool {
+func (s *oauthSessionStore) registerPending(ctx context.Context, state, provider string, cancel context.CancelFunc, owner context.Context) bool {
 	state = strings.TrimSpace(state)
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if state == "" || provider == "" {
@@ -105,7 +122,7 @@ func (s *oauthSessionStore) registerPending(state, provider string, cancel conte
 	defer s.mu.Unlock()
 
 	s.purgeExpiredLocked(now)
-	if s.closed {
+	if s.closed || ctx.Err() != nil {
 		if cancel != nil {
 			cancel()
 		}
@@ -121,12 +138,13 @@ func (s *oauthSessionStore) registerPending(state, provider string, cancel conte
 		return false
 	}
 	session := oauthSession{
-		cancel:    cancel,
-		Provider:  provider,
-		Status:    "",
-		Phase:     oauthSessionPhasePending,
-		CreatedAt: now,
-		ExpiresAt: now.Add(s.ttl),
+		cancel:     cancel,
+		workerDone: ctx.Done(),
+		Provider:   provider,
+		Status:     "",
+		Phase:      oauthSessionPhasePending,
+		CreatedAt:  now,
+		ExpiresAt:  now.Add(s.ttl),
 	}
 	switch provider {
 	case "codex", "anthropic", "devin", "antigravity", "google-ultra":

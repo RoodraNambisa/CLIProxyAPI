@@ -86,7 +86,7 @@ func (h *Handler) beginLogin(c *gin.Context, state, provider string, ttl time.Du
 	if provider == "codex" && isCodexRecoveryState(state) {
 		owner = nil
 	}
-	if c.Request.Context().Err() != nil || !h.loginCurrent(view.binding) || !h.oauth.registerPending(state, provider, cancel, owner) {
+	if c.Request.Context().Err() != nil || !h.loginCurrent(view.binding) || !h.oauth.registerPending(ctx, state, provider, cancel, owner) {
 		cancel()
 		h.lifetime.workers.Done()
 		writeOAuthFailure(c, http.StatusConflict, "oauth_target_changed", "Login target changed. Start again.", true)

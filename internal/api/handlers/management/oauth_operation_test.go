@@ -98,7 +98,7 @@ func TestSavingLoginKeepsCancellationBoundary(t *testing.T) {
 		owner, retire := context.WithCancel(t.Context())
 		guard, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		if !s.registerPending("saving", "meta", cancel, owner) || !s.BeginSave("saving", "meta") {
+		if !s.registerPending(guard, "saving", "meta", cancel, owner) || !s.BeginSave("saving", "meta") {
 			t.Fatal("no save phase")
 		}
 		retire()
@@ -154,5 +154,46 @@ func TestRetiredLoginAcknowledgesOnlyOnceWithoutWriting(t *testing.T) {
 	}
 	if paths, _ := filepath.Glob(filepath.Join(h.configuredAuthDirSnapshot(), "*.oauth")); len(paths) > 0 {
 		t.Fatal("retained callback")
+	}
+}
+
+func TestOAuthWorkerDeadlineGuardsSave(t *testing.T) {
+	for _, provider := range []string{"anthropic", "codex", "antigravity", "google-ultra", "devin", "meta", "kimi", "xai", "copilot"} {
+		t.Run(provider, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := &Handler{settings: configurationStore{draft: &config.Config{}}}
+				defer h.Shutdown(t.Context())
+				start := func(state string) *loginWorker {
+					c, _ := gin.CreateTestContext(httptest.NewRecorder())
+					c.Request = httptest.NewRequest(http.MethodGet, "/login", nil)
+					worker := h.beginLogin(c, state, provider, time.Second)
+					if worker == nil {
+						t.Fatal("login was not admitted")
+					}
+					return worker
+				}
+
+				late, saving := start("late"), start("saving")
+				defer late.finish()
+				defer saving.finish()
+				if !h.oauth.BeginSave("saving", provider) {
+					t.Fatal("could not begin commit")
+				}
+				// Provider work may return after its deadline but before the
+				// worker's deferred cleanup publishes a terminal outcome.
+				<-late.Done()
+				<-saving.Done()
+				if h.oauth.BeginSave("late", provider) || h.oauth.IsPending("late", provider) {
+					t.Error("expired login still eligible for persistence")
+				}
+				if h.oauth.Cancel("saving") {
+					t.Error("accepted commit became cancellable")
+				}
+				h.oauth.Complete("saving")
+				if _, ok := h.oauth.lookupSession("saving", true); !ok {
+					t.Fatal("lost confirmation after worker deadline")
+				}
+			})
+		})
 	}
 }
