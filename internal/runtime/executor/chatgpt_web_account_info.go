@@ -45,12 +45,8 @@ type chatGPTWebAccountInfoRuntime struct {
 	inflightTask               map[string]int
 	inflightRecovery           map[string]time.Time
 	pendingTriggers            map[string]chatGPTWebAccountInfoTriggerMode
-	pendingTriggerQueue        []string
-	pendingTriggerQueueHead    int
-	pendingTriggerQueued       map[string]struct{}
-	periodicPendingQueue       []chatgptwebauth.AccountInfoRefreshTarget
-	periodicPendingQueueHead   int
-	periodicPendingByTarget    map[string]chatgptwebauth.AccountInfoRefreshTarget
+	triggerOrder               accountInfoWaitList[struct{}]
+	periodicPending            accountInfoWaitList[chatgptwebauth.AccountInfoRefreshTarget]
 	ambiguousImageRecheckAfter map[string]time.Time
 	periodicNextAt             time.Time
 	periodicGeneration         uint64
@@ -109,13 +105,12 @@ func newAccountInfoScheduler(access accountInfoAccess, cfg *config.Config) *chat
 		tasks:             make(map[string]*chatGPTWebAccountInfoTaskState),
 		states:            make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
 
-		inflight:                   make(map[string]int),
-		inflightForce:              make(map[string]int),
-		inflightTask:               make(map[string]int),
-		inflightRecovery:           make(map[string]time.Time),
-		pendingTriggers:            make(map[string]chatGPTWebAccountInfoTriggerMode),
-		pendingTriggerQueued:       make(map[string]struct{}),
-		periodicPendingByTarget:    make(map[string]chatgptwebauth.AccountInfoRefreshTarget),
+		inflight:         make(map[string]int),
+		inflightForce:    make(map[string]int),
+		inflightTask:     make(map[string]int),
+		inflightRecovery: make(map[string]time.Time),
+		pendingTriggers:  make(map[string]chatGPTWebAccountInfoTriggerMode),
+
 		ambiguousImageRecheckAfter: make(map[string]time.Time),
 		authInstances:              make(map[string]string),
 		runtimeKeysByAuth:          make(map[string]map[string]struct{}),

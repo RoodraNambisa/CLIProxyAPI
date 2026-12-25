@@ -364,15 +364,11 @@ func (runtime *chatGPTWebAccountInfoRuntime) enqueuePendingTriggerForTargetLocke
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) drainPendingTriggersLocked() {
-	for runtime.pendingTriggerQueueHead < len(runtime.pendingTriggerQueue) {
-		runtimeKey := runtime.pendingTriggerQueue[runtime.pendingTriggerQueueHead]
+	for runtime.triggerOrder.len() > 0 {
+		runtimeKey, _ := runtime.triggerOrder.front()
 		mode := runtime.pendingTriggers[runtimeKey]
-		if runtimeKey == "" || mode == chatGPTWebAccountInfoTriggerNone {
-			runtime.advancePendingTriggerQueueLocked()
-			continue
-		}
-		if runtime.inflight[runtimeKey] > 0 {
-			runtime.advancePendingTriggerQueueLocked()
+		if mode == chatGPTWebAccountInfoTriggerNone || runtime.inflight[runtimeKey] > 0 {
+			runtime.triggerOrder.remove(runtimeKey)
 			continue
 		}
 		authID, authInstanceID, _ := strings.Cut(runtimeKey, "\x00")
@@ -381,18 +377,12 @@ func (runtime *chatGPTWebAccountInfoRuntime) drainPendingTriggersLocked() {
 			AuthID:         authID,
 			AuthInstanceID: authInstanceID,
 		})
-		if !current {
+		if !current || runtime.triggerTargetLocked(target, mode) {
 			runtime.deletePendingTriggerLocked(runtimeKey)
-			runtime.advancePendingTriggerQueueLocked()
 			continue
 		}
-		if runtime.triggerTargetLocked(target, mode) {
-			runtime.deletePendingTriggerLocked(runtimeKey)
-			runtime.advancePendingTriggerQueueLocked()
-			continue
-		}
-		if runtime.pendingTriggers[runtimeKey] == chatGPTWebAccountInfoTriggerNone {
-			runtime.advancePendingTriggerQueueLocked()
+		// A disabled or retired trigger removes itself. A capacity wait stays first.
+		if !runtime.triggerOrder.has(runtimeKey) {
 			continue
 		}
 		break
@@ -421,6 +411,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) deletePendingTriggerLocked(runtimeK
 		return
 	}
 	delete(runtime.pendingTriggers, runtimeKey)
+	runtime.triggerOrder.remove(runtimeKey)
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) markPendingTriggerReadyLocked(runtimeKey string) {
@@ -429,39 +420,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) markPendingTriggerReadyLocked(runti
 		runtime.inflight[runtimeKey] > 0 {
 		return
 	}
-	if runtime.pendingTriggerQueued == nil {
-		runtime.pendingTriggerQueued = make(map[string]struct{})
-	}
-	if _, exists := runtime.pendingTriggerQueued[runtimeKey]; exists {
-		return
-	}
-	runtime.pendingTriggerQueued[runtimeKey] = struct{}{}
-	runtime.pendingTriggerQueue = append(runtime.pendingTriggerQueue, runtimeKey)
-}
-
-func (runtime *chatGPTWebAccountInfoRuntime) advancePendingTriggerQueueLocked() {
-	if runtime == nil || runtime.pendingTriggerQueueHead >= len(runtime.pendingTriggerQueue) {
-		return
-	}
-	runtimeKey := runtime.pendingTriggerQueue[runtime.pendingTriggerQueueHead]
-	delete(runtime.pendingTriggerQueued, runtimeKey)
-	runtime.pendingTriggerQueue[runtime.pendingTriggerQueueHead] = ""
-	runtime.pendingTriggerQueueHead++
-	if runtime.pendingTriggerQueueHead == len(runtime.pendingTriggerQueue) {
-		runtime.pendingTriggerQueue = nil
-		runtime.pendingTriggerQueueHead = 0
-		return
-	}
-	if runtime.pendingTriggerQueueHead >= 1024 &&
-		runtime.pendingTriggerQueueHead*2 >= len(runtime.pendingTriggerQueue) {
-		remaining := copy(
-			runtime.pendingTriggerQueue,
-			runtime.pendingTriggerQueue[runtime.pendingTriggerQueueHead:],
-		)
-		clear(runtime.pendingTriggerQueue[remaining:])
-		runtime.pendingTriggerQueue = runtime.pendingTriggerQueue[:remaining]
-		runtime.pendingTriggerQueueHead = 0
-	}
+	runtime.triggerOrder.add(runtimeKey, struct{}{})
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) clearPendingTriggersLocked() {
@@ -469,8 +428,5 @@ func (runtime *chatGPTWebAccountInfoRuntime) clearPendingTriggersLocked() {
 		return
 	}
 	clear(runtime.pendingTriggers)
-	clear(runtime.pendingTriggerQueue)
-	runtime.pendingTriggerQueue = nil
-	runtime.pendingTriggerQueueHead = 0
-	clear(runtime.pendingTriggerQueued)
+	runtime.triggerOrder.reset()
 }

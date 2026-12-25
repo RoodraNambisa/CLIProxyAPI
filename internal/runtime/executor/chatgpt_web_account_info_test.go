@@ -340,7 +340,7 @@ func TestChatGPTWebAccountInfoPeriodicScheduleLifecycle(t *testing.T) {
 	runtime.enqueuePeriodicTargetsLocked([]chatgptwebauth.AccountInfoRefreshTarget{{
 		AuthID: "pending-periodic", AuthInstanceID: "pending-instance",
 	}})
-	if count := len(runtime.periodicPendingByTarget); count != 1 {
+	if count := runtime.periodicPending.len(); count != 1 {
 		runtime.mu.Unlock()
 		t.Fatalf("periodic pending before disable = %d, want 1", count)
 	}
@@ -353,7 +353,7 @@ func TestChatGPTWebAccountInfoPeriodicScheduleLifecycle(t *testing.T) {
 	}})
 	runtime.mu.Lock()
 	disabledDue := runtime.periodicNextAt
-	pending := len(runtime.periodicPendingByTarget)
+	pending := runtime.periodicPending.len()
 	runtime.mu.Unlock()
 	if !disabledDue.IsZero() || pending != 0 {
 		t.Fatalf("disabled periodic state = due %s pending %d", disabledDue, pending)
@@ -543,7 +543,7 @@ func TestChatGPTWebAccountInfoPeriodicPendingUsesSingleFIFOAtScale(t *testing.T)
 	runtime.mu.Lock()
 	runtime.enqueuePeriodicTargetsLocked(targets)
 	queued := runtime.queueLengthLocked()
-	pending := len(runtime.periodicPendingByTarget)
+	pending := runtime.periodicPending.len()
 	if got := queued + pending; got != len(targets) {
 		runtime.mu.Unlock()
 		t.Fatalf("periodic work = %d, want %d", got, len(targets))
@@ -584,18 +584,18 @@ func TestChatGPTWebAccountInfoPeriodicPendingDrainsAndAcceptsPriorityUpgrade(t *
 	runtime.mu.Lock()
 	runtime.busy = runtime.accountInfoCapacityLocked()
 	runtime.enqueuePeriodicTargetsLocked([]chatgptwebauth.AccountInfoRefreshTarget{first, second})
-	if len(runtime.periodicPendingByTarget) != 2 {
+	if runtime.periodicPending.len() != 2 {
 		runtime.mu.Unlock()
-		t.Fatalf("periodic pending = %d, want 2", len(runtime.periodicPendingByTarget))
+		t.Fatalf("periodic pending = %d, want 2", runtime.periodicPending.len())
 	}
 	runtime.busy = 0
 	if !runtime.triggerTargetLocked(first, chatGPTWebAccountInfoTriggerForce) {
 		runtime.mu.Unlock()
 		t.Fatal("priority trigger did not reuse periodic pending")
 	}
-	if len(runtime.periodicPendingByTarget) != 1 || runtime.queueLengthLocked() != 1 {
+	if runtime.periodicPending.len() != 1 || runtime.queueLengthLocked() != 1 {
 		runtime.mu.Unlock()
-		t.Fatalf("after priority trigger pending/queued = %d/%d", len(runtime.periodicPendingByTarget), runtime.queueLengthLocked())
+		t.Fatalf("after priority trigger pending/queued = %d/%d", runtime.periodicPending.len(), runtime.queueLengthLocked())
 	}
 	firstWork := runtime.queuedWorkForTargetLocked(chatGPTWebAccountInfoTargetKey(first))
 	if firstWork == nil || !firstWork.force {
@@ -605,7 +605,7 @@ func TestChatGPTWebAccountInfoPeriodicPendingDrainsAndAcceptsPriorityUpgrade(t *
 	runtime.cfg.RefreshQueueSize = 1
 	runtime.drainPeriodicPendingLocked()
 	secondWork := runtime.queuedWorkForTargetLocked(chatGPTWebAccountInfoTargetKey(second))
-	pending := len(runtime.periodicPendingByTarget)
+	pending := runtime.periodicPending.len()
 	queued := runtime.queueLengthLocked()
 	runtime.mu.Unlock()
 	if secondWork == nil || secondWork.force || pending != 0 || queued != 2 {
@@ -641,7 +641,7 @@ func TestChatGPTWebAccountInfoPeriodicScanDoesNotDuplicateExistingWork(t *testin
 	runtime.enqueuePeriodicTargetsLocked([]chatgptwebauth.AccountInfoRefreshTarget{
 		inflight, scheduled, queued, newTarget,
 	})
-	periodicPending := len(runtime.periodicPendingByTarget)
+	periodicPending := runtime.periodicPending.len()
 	queuedWork := append([]chatGPTWebAccountInfoWork(nil), runtime.queuedWorkLocked()...)
 	dueAfter := runtime.scheduled["retry:"+chatGPTWebAccountInfoTargetKey(scheduled)].due
 	runtime.mu.Unlock()
@@ -675,14 +675,14 @@ func TestChatGPTWebAccountInfoPeriodicPendingDropsRetiredInstance(t *testing.T) 
 	runtime.mu.Lock()
 	runtime.busy = runtime.accountInfoCapacityLocked()
 	runtime.enqueuePeriodicTargetsLocked([]chatgptwebauth.AccountInfoRefreshTarget{target})
-	if len(runtime.periodicPendingByTarget) != 1 {
+	if runtime.periodicPending.len() != 1 {
 		runtime.mu.Unlock()
 		t.Fatal("retired target was not retained in periodic pending")
 	}
 	runtime.mu.Unlock()
 	runtime.removeAuthInstance(target.AuthID, target.AuthInstanceID)
 	runtime.mu.Lock()
-	pending := len(runtime.periodicPendingByTarget)
+	pending := runtime.periodicPending.len()
 	runtime.mu.Unlock()
 	if pending != 0 {
 		t.Fatalf("retired periodic pending = %d", pending)
@@ -3117,14 +3117,14 @@ func TestChatGPTWebAccountInfoPendingDrainOnlyVisitsReadyTargets(t *testing.T) {
 			RefreshWorkers:   1,
 			RefreshQueueSize: targetCount,
 		},
-		states:               make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
-		inflight:             make(map[string]int),
-		inflightForce:        make(map[string]int),
-		pendingTriggers:      make(map[string]chatGPTWebAccountInfoTriggerMode),
-		pendingTriggerQueued: make(map[string]struct{}),
-		scheduled:            make(map[string]*chatGPTWebAccountInfoSchedule),
-		wake:                 make(chan struct{}, 1),
-		now:                  time.Now,
+		states:          make(map[string]chatgptwebauth.AccountInfoAuthRuntimeState),
+		inflight:        make(map[string]int),
+		inflightForce:   make(map[string]int),
+		pendingTriggers: make(map[string]chatGPTWebAccountInfoTriggerMode),
+
+		scheduled: make(map[string]*chatGPTWebAccountInfoSchedule),
+		wake:      make(chan struct{}, 1),
+		now:       time.Now,
 	}
 	runtime.cond = sync.NewCond(&runtime.mu)
 
@@ -3133,8 +3133,8 @@ func TestChatGPTWebAccountInfoPendingDrainOnlyVisitsReadyTargets(t *testing.T) {
 		runtime.inflight[authID] = 1
 		runtime.setPendingTriggerLocked(authID, chatGPTWebAccountInfoTriggerForce)
 	}
-	if len(runtime.pendingTriggerQueue) != 0 {
-		t.Fatalf("in-flight pending targets entered ready queue: %d", len(runtime.pendingTriggerQueue))
+	if len(runtime.triggerOrder.items) != 0 {
+		t.Fatalf("in-flight pending targets entered ready queue: %d", len(runtime.triggerOrder.items))
 	}
 
 	const readyID = "pending-05000"
@@ -3149,11 +3149,11 @@ func TestChatGPTWebAccountInfoPendingDrainOnlyVisitsReadyTargets(t *testing.T) {
 	if len(runtime.pendingTriggers) != targetCount-1 {
 		t.Fatalf("remaining pending triggers = %d, want %d", len(runtime.pendingTriggers), targetCount-1)
 	}
-	if len(runtime.pendingTriggerQueue) != 0 || len(runtime.pendingTriggerQueued) != 0 {
+	if len(runtime.triggerOrder.items) != 0 || runtime.triggerOrder.len() != 0 {
 		t.Fatalf(
 			"ready queue after targeted drain = queue:%d index:%d",
-			len(runtime.pendingTriggerQueue),
-			len(runtime.pendingTriggerQueued),
+			len(runtime.triggerOrder.items),
+			runtime.triggerOrder.len(),
 		)
 	}
 }

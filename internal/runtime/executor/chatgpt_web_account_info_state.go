@@ -330,7 +330,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) snapshot() chatgptwebauth.AccountIn
 			immediateQueued++
 		}
 	}
-	queued := immediateQueued + len(runtime.periodicPendingByTarget)
+	queued := immediateQueued + runtime.periodicPending.len()
 	retryScheduled := 0
 	taskRetryScheduled := 0
 	transientRecoveryScheduled := 0
@@ -370,7 +370,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) snapshot() chatgptwebauth.AccountIn
 		TransientRecoveryScheduled: transientRecoveryScheduled,
 		QuotaRecoveryScheduled:     quotaRecoveryScheduled,
 		PeriodicReviewScheduled:    periodicScheduled,
-		PeriodicPending:            len(runtime.periodicPendingByTarget),
+		PeriodicPending:            runtime.periodicPending.len(),
 		PeriodicNextAt:             runtime.periodicNextAt,
 		MaxAutomaticAttempts:       runtime.maxAutomaticAttemptsLocked(),
 		Inflight:                   len(runtime.inflight),

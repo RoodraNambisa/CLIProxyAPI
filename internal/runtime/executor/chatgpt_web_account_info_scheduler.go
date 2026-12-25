@@ -530,45 +530,28 @@ func (runtime *chatGPTWebAccountInfoRuntime) addPeriodicPendingLocked(
 	if runtimeKey == "" {
 		return
 	}
-	if runtime.periodicPendingByTarget == nil {
-		runtime.periodicPendingByTarget = make(map[string]chatgptwebauth.AccountInfoRefreshTarget)
+	if runtime.periodicPending.add(runtimeKey, target) {
+		runtime.trackRuntimeTargetLocked(target)
 	}
-	if _, exists := runtime.periodicPendingByTarget[runtimeKey]; exists {
-		return
-	}
-	runtime.trackRuntimeTargetLocked(target)
-	runtime.periodicPendingByTarget[runtimeKey] = target
-	runtime.periodicPendingQueue = append(runtime.periodicPendingQueue, target)
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) periodicTargetPendingLocked(runtimeKey string) bool {
-	if runtime == nil || strings.TrimSpace(runtimeKey) == "" {
-		return false
-	}
-	_, exists := runtime.periodicPendingByTarget[strings.TrimSpace(runtimeKey)]
-	return exists
+	return runtime != nil && runtime.periodicPending.has(strings.TrimSpace(runtimeKey))
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) deletePeriodicPendingLocked(runtimeKey string) {
-	if runtime == nil || strings.TrimSpace(runtimeKey) == "" {
-		return
+	if runtime != nil {
+		runtime.periodicPending.remove(strings.TrimSpace(runtimeKey))
 	}
-	delete(runtime.periodicPendingByTarget, strings.TrimSpace(runtimeKey))
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) drainPeriodicPendingLocked() {
-	for runtime.periodicPendingQueueHead < len(runtime.periodicPendingQueue) {
+	for runtime.periodicPending.len() > 0 {
 		if !runtime.periodicEnabledLocked() || !runtime.hasAccountInfoCapacityLocked() {
 			return
 		}
-		target := runtime.periodicPendingQueue[runtime.periodicPendingQueueHead]
-		runtimeKey := chatGPTWebAccountInfoTargetKey(target)
-		stored, exists := runtime.periodicPendingByTarget[runtimeKey]
-		runtime.advancePeriodicPendingQueueLocked()
-		if !exists || chatGPTWebAccountInfoTargetKey(stored) != runtimeKey {
-			continue
-		}
-		delete(runtime.periodicPendingByTarget, runtimeKey)
+		runtimeKey, stored := runtime.periodicPending.front()
+		runtime.periodicPending.remove(runtimeKey)
 		resolved, current := runtime.resolveCurrentTargetLocked(stored)
 		if !current || runtime.automaticRecoveryBlockedLocked(runtimeKey) ||
 			runtime.periodicTargetCoveredLocked(resolved) {
@@ -587,35 +570,8 @@ func (runtime *chatGPTWebAccountInfoRuntime) drainPeriodicPendingLocked() {
 	}
 }
 
-func (runtime *chatGPTWebAccountInfoRuntime) advancePeriodicPendingQueueLocked() {
-	if runtime == nil || runtime.periodicPendingQueueHead >= len(runtime.periodicPendingQueue) {
-		return
-	}
-	runtime.periodicPendingQueue[runtime.periodicPendingQueueHead] = chatgptwebauth.AccountInfoRefreshTarget{}
-	runtime.periodicPendingQueueHead++
-	if runtime.periodicPendingQueueHead == len(runtime.periodicPendingQueue) {
-		runtime.periodicPendingQueue = nil
-		runtime.periodicPendingQueueHead = 0
-		return
-	}
-	if runtime.periodicPendingQueueHead >= 1024 &&
-		runtime.periodicPendingQueueHead*2 >= len(runtime.periodicPendingQueue) {
-		remaining := copy(
-			runtime.periodicPendingQueue,
-			runtime.periodicPendingQueue[runtime.periodicPendingQueueHead:],
-		)
-		clear(runtime.periodicPendingQueue[remaining:])
-		runtime.periodicPendingQueue = runtime.periodicPendingQueue[:remaining]
-		runtime.periodicPendingQueueHead = 0
-	}
-}
-
 func (runtime *chatGPTWebAccountInfoRuntime) clearPeriodicPendingLocked() {
-	if runtime == nil {
-		return
+	if runtime != nil {
+		runtime.periodicPending.reset()
 	}
-	clear(runtime.periodicPendingQueue)
-	runtime.periodicPendingQueue = nil
-	runtime.periodicPendingQueueHead = 0
-	clear(runtime.periodicPendingByTarget)
 }
