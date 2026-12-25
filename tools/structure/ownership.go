@@ -26,14 +26,14 @@ var loginAndBatchState = []string{
 }
 
 var ownershipRules = map[string]ownershipRule{
-	"internal/runtime/executor": {"ChatGPTWebExecutor", []string{"chatGPTWebWork", "ChatGPTWebLoginCoordinator", "chatGPTWebReloginQueue", "chatGPTWebReloginTarget", "chatGPTWebAccountInfoRuntime", "accountInfoAccess", "accountInfoTaskScope"}},
+	"internal/runtime/executor": {"ChatGPTWebExecutor", []string{"chatGPTWebWork", "ChatGPTWebLoginCoordinator", "chatGPTWebReloginQueue", "chatGPTWebReloginTarget", "chatGPTWebAccountInfoRuntime", "accountInfoAccess", "accountInfoTaskScope", "accountInfoWaitList", "accountInfoReadyQueue"}},
 	"sdk/auth":                  {"Manager", []string{"loginTarget", "callbackWait"}},
 	"sdk/cliproxy": {"Service", []string{
 		"modelSyncQueue", "maintenanceQueue", "modelOperationLocks", "usageWriterLoop", "usageRestoreState", "serviceLifetime",
 	}},
 	"sdk/cliproxy/auth": {"Manager", []string{
 		"credentialDirectory", "credentialStorage", "credentialChange", "credentialUpdate", "credentialRemoval", "removalPlan", "retainedSource", "updatePublication", "lifecycleHooks", "hookList", "credentialReader", "credentialWriter", "authTransports",
-		"executorDirectory", "executorLifecycle", "executorRetirement", "providerDispatch", "responseSummaries",
+		"executorDirectory", "executorLifecycle", "executorRetirement", "providerDispatch", "responseSummaries", "streamAttempt", "streamDelivery", "streamBodies",
 		"refreshCoordinatorState", "refreshScheduleSource", "authAutoRefreshLoop", "persistenceGate", "resultPipeline",
 		"requestRounds", "authScheduler", "schedulerAttempt", "candidateRules", "prioritySelection", "compatibilitySelection", "recoveryPreview", "weightedRequestReservation",
 		"modelLookup", "modelResolver", "previewInputs", "previewScope", "providerPolicy", "outcomePolicy",
@@ -57,9 +57,9 @@ var scopedRuntimeTypes = map[string][]string{
 	"internal/sentinelservice":        {"Service"},
 	"internal/managementasset":        {"Updater", "updateTarget", "FileServer"},
 	"internal/runtime/executor/helps": {"codexReplayHistory"},
-	"sdk/cliproxy/auth":               {"executorDirectory", "responseSummaries", "authScheduler", "credentialDirectory", "authTransports", "resultPipeline", "lifecycleHooks", "hookList"},
+	"sdk/cliproxy/auth":               {"executorDirectory", "responseSummaries", "streamDelivery", "streamAttempt", "streamBodies", "authScheduler", "credentialDirectory", "authTransports", "resultPipeline", "lifecycleHooks", "hookList"},
 	"sdk/api/handlers/openai":         {"websocketToolPairRegistry", "websocketToolPairState"},
-	"internal/runtime/executor":       {"chatGPTWebWork", "chatGPTWebAccountInfoRuntime", "accountInfoAccess", "accountInfoTaskScope", "ChatGPTWebLoginCoordinator", "chatGPTWebReloginQueue", "SessionRuntime", "codexWebsocketSessionStore", "xaiWebsocketIDStateStore", "codexTurnStateOriginTracker"},
+	"internal/runtime/executor":       {"chatGPTWebWork", "chatGPTWebAccountInfoRuntime", "accountInfoAccess", "accountInfoTaskScope", "accountInfoWaitList", "accountInfoReadyQueue", "ChatGPTWebLoginCoordinator", "chatGPTWebReloginQueue", "SessionRuntime", "codexWebsocketSessionStore", "xaiWebsocketIDStateStore", "codexTurnStateOriginTracker"},
 	"internal/api/handlers/management": slices.Concat(loginAndBatchState, []string{
 		"usageQueryCaches", "credentialBinding", "managementTasks", "logResources", "logReaderSlots", "serverIdentity", "managementAccess", "credentialResources",
 	}),
