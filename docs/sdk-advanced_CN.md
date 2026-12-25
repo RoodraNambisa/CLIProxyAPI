@@ -2,7 +2,7 @@
 
 [English](sdk-advanced.md)
 
-使用 `/v6` 导入路径和 [.go-version](../.go-version) 指定的 Go 工具链。模块接入见 [SDK 使用指南](sdk-usage_CN.md)。以下示例以 `myprov` 为提供商名称，用本地数据演示接口，不会发起上游请求。
+使用 `/v6` 导入路径和 [.go-version](../.go-version) 指定的 Go 工具链。模块接入见 [SDK 使用指南](sdk-usage_CN.md)。本页代码片段使用本地数据演示 `myprov` 接口。可运行的服务示例需要指定上游地址。
 
 ## 概念
 
@@ -56,7 +56,7 @@ func (Executor) HttpRequest(context.Context, *core.Auth, *http.Request) (*http.R
 
 执行前调用 `manager.RegisterExecutor(Executor{})`。实现真实流式请求时，读取和发送都要响应取消，`Chunks` 只关闭一次，终态错误通过 `StreamChunk.Err` 传递。调用方收到非空 HTTP 响应后应关闭响应体。
 
-SDK 扩展请使用独立的提供商名称。更新凭证或重载配置时，自定义提供商显式注册的执行器优先于 OpenAI 兼容回退实现。内置提供商名称仍由服务管理。替代实现负责自己的配置和关闭逻辑。调用 `manager.UnregisterExecutor` 注销后，后续刷新可再次自动绑定。
+SDK 扩展请使用独立的提供商名称。更新凭证或重载配置时，自定义提供商显式注册的执行器优先于 OpenAI 兼容回退实现。内置提供商名称仍由服务管理。替代实现负责自己的配置和关闭逻辑。未声明自定义模型时，调用 `manager.UnregisterExecutor` 注销后，后续刷新可再次自动绑定。
 
 ## 2) 注册翻译器
 
@@ -90,7 +90,18 @@ func RegisterTranslations() {
 
 ## 3) 注册模型
 
-注册上游凭证后，使用同一个管理器的模型目录。提供商名称应与 `Identifier()` 一致，移除凭证时要同步注销模型。`core.NewManager` 沿用共享目录，`core.NewManagerWithIsolatedModels` 创建独立目录。两种方式都能使用以下代码。
+由服务管理凭证时，在 `Build` 前通过 `WithCustomProviderModels` 声明自定义模型。HTTP 监听可能早于凭证加载完成，此时在 `OnAfterStart` 中遍历可能漏掉凭证。先将执行器注册到传给 `WithCoreAuthManager` 的管理器。
+
+```go
+manager.RegisterExecutor(Executor{})
+builder.WithCoreAuthManager(manager).WithCustomProviderModels("myprov", []*cliproxy.ModelInfo{
+    {ID: "myprov-pro-1", Object: "model", Type: "myprov", DisplayName: "MyProv Pro 1"},
+})
+```
+
+构建器复制模型定义，去除提供商名称首尾空白，匹配时忽略大小写。同一提供商再次声明会替换列表，传入空列表可为后续构建清除声明。模型 ID 去除首尾空白后忽略大小写比较，空值跳过，重复时保留首项。服务在注册凭证时应用排除规则和前缀，停用或删除凭证时移除对应模型。内置提供商和已有兼容渠道的目录优先，已停用的渠道仍占用该名称。请选择独立名称。声明的自定义提供商需要显式注册执行器，移除执行器后不会自动改用兼容实现。移除执行器前先移除对应凭证。
+
+独立使用管理器时，可逐个注册凭证。提供商名称应与 `Identifier()` 一致，移除凭证时要同步注销模型。`core.NewManager` 沿用共享目录，`core.NewManagerWithIsolatedModels` 创建独立目录。两种方式都能使用以下代码。
 
 ```go
 package myprov

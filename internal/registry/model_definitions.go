@@ -205,6 +205,16 @@ func upsertModelInfos(models []*ModelInfo, extras ...*ModelInfo) []*ModelInfo {
 	return filtered
 }
 
+// SnapshotCustomModels detaches host-owned definitions before a service can
+// reuse them for several credentials. Keep the first declaration of each ID.
+func SnapshotCustomModels(models []*ModelInfo) []*ModelInfo {
+	out := upsertModelInfos(nil, models...)
+	for _, model := range out {
+		model.ID = strings.TrimSpace(model.ID)
+	}
+	return out
+}
+
 // cloneModelInfos returns a shallow copy of the slice with each element deep-cloned.
 func cloneModelInfos(models []*ModelInfo) []*ModelInfo {
 	if len(models) == 0 {

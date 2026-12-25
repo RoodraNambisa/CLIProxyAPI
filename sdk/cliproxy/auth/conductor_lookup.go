@@ -145,6 +145,12 @@ func (m *Manager) Executor(provider string) (ProviderExecutor, bool) {
 	return executor, executor != nil
 }
 
+// HasExplicitExecutor reports whether the provider has a running
+// registration distinct from an automatic compatibility fallback.
+func (m *Manager) HasExplicitExecutor(provider string) bool {
+	return m != nil && m.executors.hasExplicit(provider)
+}
+
 // CloseExecutionSession asks all registered executors to release the supplied execution session.
 func (m *Manager) CloseExecutionSession(sessionID string) {
 	sessionID = strings.TrimSpace(sessionID)

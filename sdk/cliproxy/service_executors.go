@@ -6,6 +6,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/runtime/executor"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
+	"github.com/router-for-me/CLIProxyAPI/v6/sdk/config"
 )
 
 func openAICompatInfoFromAuth(a *coreauth.Auth) (providerKey string, compatName string, ok bool) {
@@ -72,7 +73,7 @@ func (s *Service) ensureExecutorsForAuthWithMode(a *coreauth.Auth, forceReplace 
 func (s *Service) bindProviderExecutor(target providerBinding, authID string, forceReplace bool) {
 	cfg := s.currentConfig()
 	if target.compat {
-		s.coreManager.RegisterFallbackExecutor(executor.NewOpenAICompatExecutor(target.name, cfg))
+		s.bindCompatibilityFallback(target.name, cfg)
 		return
 	}
 	if target.name == "codex" {
@@ -138,7 +139,15 @@ func (s *Service) bindProviderExecutor(target providerBinding, authID string, fo
 	case "xai":
 		s.coreManager.RegisterExecutor(s.providerSessions.XAI(cfg))
 	default:
-		s.coreManager.RegisterFallbackExecutor(executor.NewOpenAICompatExecutor(target.name, cfg))
+		s.bindCompatibilityFallback(target.name, cfg)
+	}
+}
+
+func (s *Service) bindCompatibilityFallback(name string, cfg *config.Config) {
+	// Removing a host executor must not silently redirect its credentials
+	// to the automatic HTTP implementation under the same provider key.
+	if len(s.customModels[name]) == 0 {
+		s.coreManager.RegisterFallbackExecutor(executor.NewOpenAICompatExecutor(name, cfg))
 	}
 }
 

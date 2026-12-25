@@ -51,6 +51,14 @@ func (d *executorDirectory) writableLocked() executorSet {
 
 func providerName(id string) string { return strings.ToLower(strings.TrimSpace(id)) }
 
+// Inspect the registration and its origin in the same generation.
+func (d *executorDirectory) hasExplicit(provider string) bool {
+	key := providerName(provider)
+	d.life.mu.Lock()
+	defer d.life.mu.Unlock()
+	return d.life.phase == executorsRunning && d.bindings[key] != nil && !d.fallbacks[key]
+}
+
 func (d *executorDirectory) lookup(provider string) ProviderExecutor {
 	entries := d.snapshot()
 	if exec := entries[provider]; exec != nil {

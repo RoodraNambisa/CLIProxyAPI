@@ -5,6 +5,7 @@ package cliproxy
 
 import (
 	"fmt"
+	"maps"
 	"path/filepath"
 
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/access"
@@ -50,6 +51,8 @@ type Builder struct {
 	// coreManager handles core authentication and execution.
 	coreManager *coreauth.Manager
 
+	customModels map[string][]*ModelInfo
+
 	// serverOptions contains additional server configuration options.
 	serverOptions []api.ServerOption
 }
@@ -62,8 +65,8 @@ type Hooks struct {
 	// modifications or additional setup.
 	OnBeforeStart func(*config.Config)
 
-	// OnAfterStart is called after the service has started successfully,
-	// providing access to the service instance for additional operations.
+	// OnAfterStart runs when the listener is available. Credential loading
+	// and routing bootstrap can still be pending.
 	OnAfterStart func(*Service)
 }
 
@@ -292,6 +295,7 @@ func (b *Builder) buildService() (*Service, error) {
 		isolated:         b.isolated,
 		accessManager:    accessManager,
 		coreManager:      coreManager,
+		customModels:     maps.Clone(b.customModels),
 		initialSelector:  initialSelector,
 		proxyPoolManager: proxyPoolManager,
 		serverOptions:    append([]api.ServerOption(nil), b.serverOptions...),

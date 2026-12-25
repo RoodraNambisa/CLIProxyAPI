@@ -2,7 +2,7 @@
 
 [简体中文](sdk-advanced_CN.md)
 
-Use the `/v6` imports and the Go toolchain in [.go-version](../.go-version). Follow the [SDK guide](sdk-usage.md) for module setup. These examples use the provider name `myprov`. They demonstrate interface contracts with local data and send no upstream requests.
+Use the `/v6` imports and the Go toolchain in [.go-version](../.go-version). Follow the [SDK guide](sdk-usage.md) for module setup. The snippets on this page use local data to demonstrate the `myprov` interface. The runnable service example requires an upstream address.
 
 ## Concepts
 
@@ -56,7 +56,7 @@ func (Executor) HttpRequest(context.Context, *core.Auth, *http.Request) (*http.R
 
 Use `manager.RegisterExecutor(Executor{})` before execution. For live streams, honor cancellation during reads and sends, close `Chunks` exactly once and report terminal failures through `StreamChunk.Err`. A caller receiving a non-nil HTTP response must close its body.
 
-Use a separate provider name for an SDK extension. An explicit executor for a custom provider keeps precedence over the OpenAI-compatible fallback across credential changes and configuration reloads. The service still manages its built-in provider names. A replacement owns its own configuration and shutdown work. Unregister it with `manager.UnregisterExecutor` to allow automatic binding on a later refresh.
+Use a separate provider name for an SDK extension. An explicit executor for a custom provider keeps precedence over the OpenAI-compatible fallback across credential changes and configuration reloads. The service still manages its built-in provider names. A replacement owns its own configuration and shutdown work. For a provider without a custom model declaration, `manager.UnregisterExecutor` allows automatic binding on a later refresh.
 
 ## 2) Register Translators
 
@@ -90,7 +90,18 @@ Use `RegisterWithContext` and `TranslateRequestContext` if a transform needs the
 
 ## 3) Register Models
 
-After registering an upstream credential, use the same manager's directory. Match the provider name to `Identifier()` and remove the registration when retiring the credential. `core.NewManager` uses the shared directory. `core.NewManagerWithIsolatedModels` creates a private directory. This code works with either constructor.
+When a service owns the credentials, use `WithCustomProviderModels` before `Build`. The HTTP listener can open before credentials are loaded. An enumeration in `OnAfterStart` can miss them. Register the executor on the manager passed to `WithCoreAuthManager`.
+
+```go
+manager.RegisterExecutor(Executor{})
+builder.WithCoreAuthManager(manager).WithCustomProviderModels("myprov", []*cliproxy.ModelInfo{
+    {ID: "myprov-pro-1", Object: "model", Type: "myprov", DisplayName: "MyProv Pro 1"},
+})
+```
+
+The builder copies the definitions, trims provider names and matches them case-insensitively. A new declaration replaces the previous list for that provider. An empty list clears it for future builds. Model IDs are trimmed and compared case-insensitively. The first nonempty entry wins. The service applies exclusions and prefixes during credential registration and removes models on disable or deletion. Built-in providers and configured compatibility catalogs take precedence, including disabled channels. Choose a distinct name. A declared custom provider requires an explicit executor and does not acquire a compatibility fallback when the executor is removed. Retire the credentials before removing the executor.
+
+For a standalone manager, register each credential directly in its own directory. Match the provider name to `Identifier()` and remove the registration when retiring the credential. `core.NewManager` uses the shared directory. `core.NewManagerWithIsolatedModels` creates a private directory. This code works with either constructor.
 
 ```go
 package myprov

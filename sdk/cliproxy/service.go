@@ -70,6 +70,9 @@ type Service struct {
 	// hooks provides lifecycle callbacks.
 	hooks Hooks
 
+	// Immutable model declarations for host-supplied executors.
+	customModels map[string][]*ModelInfo
+
 	// serverOptions contains additional server configuration options.
 	serverOptions []api.ServerOption
 

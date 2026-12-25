@@ -180,6 +180,10 @@ func (s *Service) registerModelsForAuthWithState(a *coreauth.Auth, preserveTrans
 		if s.registerCompatibilityCatalog(a, provider, compatProviderKey, compatDisplayName, compatDetected, preserveTransientState) {
 			return
 		}
+		if declared := s.customModels[provider]; len(declared) > 0 &&
+			a.Status != coreauth.StatusDisabled && a.LifecycleSelectable() && s.coreManager.HasExplicitExecutor(provider) {
+			models = applyExcludedModels(declared, excluded)
+		}
 	}
 	models = filterSelectedAPIModels(a, models)
 	models = applyOAuthAliasEntries(aliases, models)
@@ -289,11 +293,13 @@ func (s *Service) registerCompatibilityCatalog(a *coreauth.Auth, provider, compa
 			if !managedCandidate {
 				compat = internalconfig.EffectiveOpenAIKey(compat, a.Attributes["config_id"], a.Attributes["api_key"])
 			}
-			if compat.Disabled {
-				continue
-			}
 			if strings.EqualFold(compat.Name, compatName) {
+				// A disabled entry still owns the name. Look for another
+				// active match without falling back to a host declaration.
 				isCompatAuth = true
+				if compat.Disabled {
+					continue
+				}
 				// Convert compatibility models to registry models
 				ms := make([]*ModelInfo, 0, len(compat.Models))
 				for j := range compat.Models {

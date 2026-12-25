@@ -102,7 +102,7 @@ func Build(cfg *config.Config, path string, hooks cliproxy.Hooks) (*cliproxy.Ser
 }
 ```
 
-`api.WithEngineConfigurator` customizes the Gin engine early. `api.WithRequestLoggerFactory` supplies a request logger. Review the [logging policy](log-management_CN.md) before writing request bodies. Use `cliproxy.Hooks.OnBeforeStart` for configuration and `OnAfterStart` for post-start work.
+`api.WithEngineConfigurator` customizes the Gin engine early. `api.WithRequestLoggerFactory` supplies a request logger. Review the [logging policy](log-management_CN.md) before writing request bodies. Use `cliproxy.Hooks.OnBeforeStart` for configuration and `OnAfterStart` for listener setup. Credentials may still be loading. Use [`WithCustomProviderModels`](sdk-advanced.md#3-register-models) for models that follow credential registration.
 
 When using the built-in manager, changes to routing in `OnBeforeStart` take effect before the listener starts. An injected core manager keeps its own selector at startup. At runtime, changing effective selector settings creates a new selector. Unrelated changes retain live bindings. See [routing and lifecycle](engineering_CN.md#状态边界). `OnBeforeStart` receives a configuration copy. Complete any adjustments before returning. Changing `auth-dir` requires rebuilding the service.
 

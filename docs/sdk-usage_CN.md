@@ -102,7 +102,7 @@ func Build(cfg *config.Config, path string, hooks cliproxy.Hooks) (*cliproxy.Ser
 }
 ```
 
-`api.WithEngineConfigurator` 用于在早期配置 Gin 引擎。`api.WithRequestLoggerFactory` 可提供自定义请求日志记录器。写入请求体前请核对[日志策略](log-management_CN.md)。在 `cliproxy.Hooks.OnBeforeStart` 中处理启动前配置，在 `OnAfterStart` 中执行启动后的操作。
+`api.WithEngineConfigurator` 用于在早期配置 Gin 引擎。`api.WithRequestLoggerFactory` 可提供自定义请求日志记录器。写入请求体前请核对[日志策略](log-management_CN.md)。在 `cliproxy.Hooks.OnBeforeStart` 中处理启动前配置，在 `OnAfterStart` 中处理监听器就绪事件。此时凭证可能尚未加载。需要随凭证注册的自定义模型请使用 [`WithCustomProviderModels`](sdk-advanced_CN.md#3-注册模型)。
 
 使用内置管理器时，`OnBeforeStart` 对路由策略的修改在开始监听前生效。注入的核心管理器在启动时保留自身的选择器。运行中修改生效的选择器配置会创建新选择器，无关配置变更会保留已有绑定。参见[路由与生命周期](engineering_CN.md#状态边界)。`OnBeforeStart` 收到的是配置副本，请在回调返回前完成调整。变更 `auth-dir` 需要重新构建服务。
 
