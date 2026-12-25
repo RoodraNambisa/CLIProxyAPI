@@ -305,10 +305,10 @@ func (runtime *chatGPTWebAccountInfoRuntime) fraction(scale float64) float64 {
 func (runtime *chatGPTWebAccountInfoRuntime) currentQuotaScheduleStateLocked(
 	target chatgptwebauth.AccountInfoRefreshTarget,
 ) (chatgptwebauth.AccountInfoRefreshTarget, bool, bool, time.Time) {
-	if runtime == nil || runtime.executor == nil || runtime.executor.manager == nil {
+	if runtime == nil || runtime.access.directory == nil {
 		return target, false, false, time.Time{}
 	}
-	auth, ok := runtime.executor.manager.GetByID(strings.TrimSpace(target.AuthID))
+	auth, ok := runtime.access.directory.GetByID(strings.TrimSpace(target.AuthID))
 	if !ok || auth == nil {
 		return target, true, false, time.Time{}
 	}
@@ -333,7 +333,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) currentQuotaScheduleStateLocked(
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) restoreRecoverySchedules() {
-	if runtime == nil || runtime.executor == nil || runtime.executor.manager == nil {
+	if runtime == nil || runtime.access.directory == nil {
 		return
 	}
 	runtime.mu.Lock()
@@ -342,7 +342,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) restoreRecoverySchedules() {
 	if !enabled {
 		return
 	}
-	for _, auth := range runtime.executor.manager.ChatGPTWebAuths() {
+	for _, auth := range runtime.access.directory.ChatGPTWebAuths() {
 		runtime.syncPersistedRecovery(auth)
 	}
 }

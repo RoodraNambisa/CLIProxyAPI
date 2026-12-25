@@ -12,17 +12,18 @@ import (
 )
 
 type chatGPTWebAccountInfoTaskState struct {
-	owner    <-chan struct{}
-	snapshot chatgptwebauth.AccountInfoRefreshTask
-	ctx      context.Context
-	cancel   context.CancelFunc
+	owner         <-chan struct{}
+	storeRevision uint64
+	snapshot      chatgptwebauth.AccountInfoRefreshTask
+	ctx           context.Context
+	cancel        context.CancelFunc
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) startTask(targets []chatgptwebauth.AccountInfoRefreshTarget, force bool) (*chatgptwebauth.AccountInfoRefreshTask, error) {
-	return runtime.startTaskFor(context.Background(), targets, force)
+	return runtime.startTaskFor(context.Background(), 0, targets, force)
 }
 
-func (runtime *chatGPTWebAccountInfoRuntime) startTaskFor(owner context.Context, targets []chatgptwebauth.AccountInfoRefreshTarget, force bool) (*chatgptwebauth.AccountInfoRefreshTask, error) {
+func (runtime *chatGPTWebAccountInfoRuntime) startTaskFor(owner context.Context, storeRevision uint64, targets []chatgptwebauth.AccountInfoRefreshTarget, force bool) (*chatgptwebauth.AccountInfoRefreshTask, error) {
 	if runtime == nil || owner.Err() != nil {
 		return nil, errors.New("chatgpt web account info is unavailable")
 	}
@@ -90,9 +91,10 @@ func (runtime *chatGPTWebAccountInfoRuntime) startTaskFor(owner context.Context,
 			Total:     len(targets),
 			Results:   make([]chatgptwebauth.AccountInfoRefreshResult, len(targets)),
 		},
-		owner:  owner.Done(),
-		ctx:    taskCtx,
-		cancel: cancel,
+		owner:         owner.Done(),
+		storeRevision: storeRevision,
+		ctx:           taskCtx,
+		cancel:        cancel,
 	}
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()

@@ -105,11 +105,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) worker(id int, stop <-chan struct{}
 			continue
 		}
 		runtime.beginAccountInfoWorkLocked(work)
-		var call *chatGPTWebAccountInfoCall
-		owner := false
-		if !runtime.taskCanceledLocked(work.taskID) {
-			call, owner = runtime.acquireOrCreateAccountInfoCallLocked(work)
-		}
+		call, owner, _ := runtime.acquireOrCreateAccountInfoCallLocked(work)
 		startRegisteredCall := owner
 		beforeExecution := runtime.beforeAccountInfoExecution
 		runtime.mu.Unlock()

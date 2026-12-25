@@ -176,7 +176,7 @@ func (h *Handler) StartChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
 		return
 	}
 	op := h.credentialTaskOperation()
-	tasks := accountInfoTasksFor(op.owner.manager, op.lifetime)
+	tasks := accountInfoTasksFor(op.owner.manager, op.lifetime, op.storeRevision)
 	if tasks == nil || h.lifetime.stopping() {
 		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
 		return
@@ -192,22 +192,22 @@ func (h *Handler) StartChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
 		c.JSON(status, taskRequestError(code, errRequest.Error()))
 		return
 	}
+	if !op.currentTaskTarget() {
+		writeAccountInfoTargetChanged(c)
+		return
+	}
 	targets, errTargets := op.resolveChatGPTWebAccountInfoTargets(request.Names, request.Revisions)
+	if credentialSelectionChanged(errTargets) || !op.currentTaskTarget() {
+		writeAccountInfoTargetChanged(c)
+		return
+	}
 	if errTargets != nil {
-		if credentialSelectionChanged(errTargets) {
-			failure := taskRequestError("account_info_credential_changed", editConflict)
-			failure["error_category"] = "credential_changed"
-			c.JSON(http.StatusConflict, failure)
-			return
-		}
 		c.JSON(http.StatusBadRequest, taskRequestError("account_info_invalid_targets", errTargets.Error()))
 		return
 	}
-	if !op.accept(c) {
-		return
-	}
 	task, errStart := tasks.StartAccountInfoRefreshTask(targets, request.Force)
-	if !op.accept(c) {
+	if !op.currentTaskTarget() {
+		writeAccountInfoTargetChanged(c)
 		return
 	}
 	if errStart != nil {
@@ -229,6 +229,12 @@ func (h *Handler) StartChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
 	c.JSON(http.StatusAccepted, accountInfoTaskResponse(task))
 }
 
+func writeAccountInfoTargetChanged(c *gin.Context) {
+	failure := taskRequestError("account_info_credential_changed", editConflict)
+	failure["error_category"] = "credential_changed"
+	c.JSON(http.StatusConflict, failure)
+}
+
 // GetChatGPTWebAccountInfoRefreshTask returns one refresh task snapshot.
 func (h *Handler) GetChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
 	h.accountInfoRefreshTask(c, false)
@@ -242,7 +248,7 @@ func (h *Handler) CancelChatGPTWebAccountInfoRefreshTask(c *gin.Context) {
 func (h *Handler) accountInfoRefreshTask(c *gin.Context, cancel bool) {
 	c.Header("Cache-Control", "no-store")
 	view := h.credentialView()
-	tasks := accountInfoTasksFor(view.manager, view.binding.lifetime)
+	tasks := accountInfoTasksFor(view.manager, view.binding.lifetime, view.binding.storeRevision)
 	if tasks == nil {
 		c.JSON(http.StatusServiceUnavailable, taskRequestError("account_info_unavailable", "chatgpt web account info is unavailable"))
 		return
@@ -261,18 +267,18 @@ func (h *Handler) accountInfoRefreshTask(c *gin.Context, cancel bool) {
 
 // A provider that supports snapshots need not expose its task queue.
 // Never fall back to an unscoped task lookup on a shared executor.
-func accountInfoTasksFor(manager *coreauth.Manager, owner context.Context) chatgptwebauth.AccountInfoTasks {
+func accountInfoTasksFor(manager *coreauth.Manager, owner context.Context, storeRevision uint64) chatgptwebauth.AccountInfoTasks {
 	if manager == nil {
 		return nil
 	}
 	registered, _ := manager.Executor(chatgptwebauth.Provider)
 	provider, ok := registered.(interface {
-		AccountInfoTasksFor(context.Context) chatgptwebauth.AccountInfoTasks
+		AccountInfoTasksFor(context.Context, uint64) chatgptwebauth.AccountInfoTasks
 	})
 	if !ok {
 		return nil
 	}
-	return provider.AccountInfoTasksFor(owner)
+	return provider.AccountInfoTasksFor(owner, storeRevision)
 }
 
 func (op credentialOperation) resolveChatGPTWebAccountInfoTargets(names []string, revisions credentialRevisions) ([]chatgptwebauth.AccountInfoRefreshTarget, error) {

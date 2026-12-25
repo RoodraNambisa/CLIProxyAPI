@@ -19,8 +19,8 @@ func TestChatGPTWebAccountInfoTaskRetirement(t *testing.T) {
 		defer retire()
 		independent, stop := context.WithCancel(context.Background())
 		defer stop()
-		owner := e.AccountInfoTasksFor(active)
-		peer := e.AccountInfoTasksFor(independent)
+		owner := e.AccountInfoTasksFor(active, 0)
+		peer := e.AccountInfoTasksFor(independent, 0)
 		targets := []chatgptwebauth.AccountInfoRefreshTarget{{Name: "a.json", AuthID: "a"}}
 		queued, err := owner.StartAccountInfoRefreshTask(targets, true)
 		if err != nil || queued.State != chatgptwebauth.AccountInfoTaskQueued {

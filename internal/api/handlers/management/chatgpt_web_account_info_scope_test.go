@@ -2,6 +2,7 @@ package management
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"testing"
 
@@ -109,11 +110,26 @@ func TestChatGPTWebAccountInfoRefreshRevision(t *testing.T) {
 				t.Errorf("status=%d targets=%d", w.Code, len(provider.targets))
 			}
 			if test.want == http.StatusConflict {
+				checkTaskRequestError(t, w, test.want, "account_info_credential_changed", "")
 				var problem credentialProblem
 				if json.Unmarshal(w.Body.Bytes(), &problem) != nil || problem.Category != "credential_changed" {
 					t.Error("missing selection hint")
 				}
 			}
 		})
+	}
+}
+
+func TestChatGPTWebAccountInfoRefreshRetiredDuringUpload(t *testing.T) {
+	manager := coreauth.NewManagerWithIsolatedModels(nil, nil, nil)
+	provider := &accountInfoControllerTestExecutor{}
+	manager.RegisterExecutor(provider)
+	handler := &Handler{settings: configurationStore{draft: &config.Config{}}, authManager: manager}
+	c, w := newChatGPTWebAccountInfoRequest(http.MethodPost, `{"names":["example.json"],"force":true}`)
+	c.Request.Body = io.NopCloser(&rebindOnRead{Reader: c.Request.Body, apply: func() { manager.SetStore(nil) }})
+	handler.StartChatGPTWebAccountInfoRefreshTask(c)
+	checkTaskRequestError(t, w, http.StatusConflict, "account_info_credential_changed", "")
+	if len(provider.targets) != 0 {
+		t.Fatal("retired submission reached the queue")
 	}
 }

@@ -32,10 +32,10 @@ func (runtime *chatGPTWebAccountInfoRuntime) resolveCurrentTarget(
 	if target.AuthID == "" {
 		return target, false
 	}
-	if runtime == nil || runtime.executor == nil || runtime.executor.manager == nil {
+	if runtime == nil || runtime.access.directory == nil {
 		return target, true
 	}
-	auth, ok := runtime.executor.manager.GetByID(target.AuthID)
+	auth, ok := runtime.access.directory.GetByID(target.AuthID)
 	if !ok || auth == nil || !strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) {
 		return target, false
 	}
@@ -50,10 +50,10 @@ func (runtime *chatGPTWebAccountInfoRuntime) resolveCurrentTarget(
 func (runtime *chatGPTWebAccountInfoRuntime) targetRequiresManualLifecycleBypass(
 	target chatgptwebauth.AccountInfoRefreshTarget,
 ) bool {
-	if runtime == nil || runtime.executor == nil || runtime.executor.manager == nil {
+	if runtime == nil || runtime.access.directory == nil {
 		return false
 	}
-	auth, ok := runtime.executor.manager.GetByID(strings.TrimSpace(target.AuthID))
+	auth, ok := runtime.access.directory.GetByID(strings.TrimSpace(target.AuthID))
 	if !ok || auth == nil {
 		return false
 	}
@@ -68,10 +68,10 @@ func (runtime *chatGPTWebAccountInfoRuntime) targetRequiresManualLifecycleBypass
 
 func (runtime *chatGPTWebAccountInfoRuntime) unavailableTargetOutcome(target chatgptwebauth.AccountInfoRefreshTarget) chatGPTWebAccountInfoOutcome {
 	outcome := chatGPTWebAccountInfoOutcome{status: chatgptwebauth.AccountInfoResultFailed, errorCode: "credential_unavailable"}
-	if runtime == nil || runtime.executor == nil || runtime.executor.manager == nil || target.AuthInstanceID == "" {
+	if runtime == nil || runtime.access.directory == nil || target.AuthInstanceID == "" {
 		return outcome
 	}
-	auth, ok := runtime.executor.manager.GetByID(target.AuthID)
+	auth, ok := runtime.access.directory.GetByID(target.AuthID)
 	if ok && auth != nil && auth.RuntimeInstanceID() == target.AuthInstanceID &&
 		strings.EqualFold(strings.TrimSpace(auth.Provider), chatgptwebauth.Provider) &&
 		!auth.Disabled && auth.Status != cliproxyauth.StatusDisabled &&
@@ -406,8 +406,8 @@ func (runtime *chatGPTWebAccountInfoRuntime) snapshot() chatgptwebauth.AccountIn
 	}
 	runtime.mu.Unlock()
 
-	if runtime.executor != nil && runtime.executor.manager != nil {
-		for _, auth := range runtime.executor.manager.ChatGPTWebAuths() {
+	if runtime.access.directory != nil {
+		for _, auth := range runtime.access.directory.ChatGPTWebAuths() {
 			if auth == nil {
 				continue
 			}
@@ -461,7 +461,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) authState(authID string) chatgptweb
 
 func (runtime *chatGPTWebAccountInfoRuntime) recoveryStates() map[string]string {
 	result := make(map[string]string)
-	if runtime == nil || runtime.executor == nil || runtime.executor.manager == nil {
+	if runtime == nil || runtime.access.directory == nil {
 		return result
 	}
 	runtime.mu.Lock()
@@ -470,7 +470,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) recoveryStates() map[string]string 
 		states[runtimeKey] = state
 	}
 	runtime.mu.Unlock()
-	for _, auth := range runtime.executor.manager.ChatGPTWebAuths() {
+	for _, auth := range runtime.access.directory.ChatGPTWebAuths() {
 		if auth == nil {
 			continue
 		}
@@ -491,10 +491,10 @@ func (runtime *chatGPTWebAccountInfoRuntime) applyAuthLifecycleRecoveryState(
 	authID string,
 	state *chatgptwebauth.AccountInfoAuthRuntimeState,
 ) {
-	if runtime == nil || state == nil || runtime.executor == nil || runtime.executor.manager == nil {
+	if runtime == nil || state == nil || runtime.access.directory == nil {
 		return
 	}
-	auth, ok := runtime.executor.manager.GetByID(strings.TrimSpace(authID))
+	auth, ok := runtime.access.directory.GetByID(strings.TrimSpace(authID))
 	if !ok || auth == nil {
 		return
 	}

@@ -1653,7 +1653,9 @@ func TestChatGPTWebAccountInfoFreshFollowerConsumesCompletedCall(t *testing.T) {
 	}
 	done := make(chan struct{})
 	close(done)
+	store, _ := manager.CredentialStoreLifetime()
 	call := &chatGPTWebAccountInfoCall{
+		storeDone:  store.Done(),
 		done:       done,
 		authID:     auth.ID,
 		runtimeKey: auth.ID,
@@ -1666,10 +1668,10 @@ func TestChatGPTWebAccountInfoFreshFollowerConsumesCompletedCall(t *testing.T) {
 		force:     true,
 	}
 	runtime := &chatGPTWebAccountInfoRuntime{
-		executor: &ChatGPTWebExecutor{
+		access: (&ChatGPTWebExecutor{
 			manager: manager,
 			now:     func() time.Time { return now },
-		},
+		}).accountInfoAccess(),
 		authEpoch: map[string]uint64{auth.ID: 1},
 		calls:     map[string]*chatGPTWebAccountInfoCall{auth.ID: call},
 	}
@@ -3503,8 +3505,8 @@ func TestChatGPTWebAccountInfoCallRechecksFreshnessBeforeNetwork(t *testing.T) {
 		checkFresh: true,
 	}
 	runtime := &chatGPTWebAccountInfoRuntime{
-		executor: executor,
-		calls:    map[string]*chatGPTWebAccountInfoCall{auth.ID: call},
+		access: executor.accountInfoAccess(),
+		calls:  map[string]*chatGPTWebAccountInfoCall{auth.ID: call},
 	}
 
 	runtime.wg.Add(1)
@@ -3529,10 +3531,10 @@ func TestChatGPTWebAccountInfoRetryUsesFreshCachedResult(t *testing.T) {
 		t.Fatalf("register auth: %v", errRegister)
 	}
 	runtime := &chatGPTWebAccountInfoRuntime{
-		executor: &ChatGPTWebExecutor{
+		access: (&ChatGPTWebExecutor{
 			manager: manager,
 			now:     func() time.Time { return now },
-		},
+		}).accountInfoAccess(),
 	}
 
 	call, owner, immediate := runtime.prepareAccountInfoExecution(chatGPTWebAccountInfoWork{
@@ -3561,7 +3563,7 @@ func TestChatGPTWebAccountInfoCanceledCallBlocksReplacementUntilCompletion(t *te
 		accepting:  false,
 	}
 	runtime := &chatGPTWebAccountInfoRuntime{
-		executor:  &ChatGPTWebExecutor{},
+		access:    accountInfoAccess{source: &ChatGPTWebExecutor{}},
 		authEpoch: map[string]uint64{"shared": 1},
 		calls:     map[string]*chatGPTWebAccountInfoCall{"shared": tombstone},
 		ctx:       context.Background(),
@@ -3606,7 +3608,7 @@ func TestChatGPTWebAccountInfoRejectsStaleEpochBeforeAcquiringCall(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	runtime := &chatGPTWebAccountInfoRuntime{
-		executor:      &ChatGPTWebExecutor{},
+		access:        accountInfoAccess{source: &ChatGPTWebExecutor{}},
 		authEpoch:     map[string]uint64{"same-id": 2},
 		authEpochRefs: map[string]int{"same-id": 1},
 		calls:         make(map[string]*chatGPTWebAccountInfoCall),
@@ -3642,7 +3644,7 @@ func TestChatGPTWebAccountInfoLastCanceledWaiterKeepsWorkerUntilCallStops(t *tes
 		accepting: true,
 	}
 	runtime := &chatGPTWebAccountInfoRuntime{
-		executor: &ChatGPTWebExecutor{},
+		access: accountInfoAccess{source: &ChatGPTWebExecutor{}},
 		tasks: map[string]*chatGPTWebAccountInfoTaskState{
 			"task": {ctx: taskContext},
 		},
@@ -4314,7 +4316,7 @@ func TestChatGPTWebAccountInfoOldInstanceCleanupPreservesNewInstanceWork(t *test
 			}
 			runtime.cond = sync.NewCond(&runtime.mu)
 			executor := &ChatGPTWebExecutor{accountInfo: runtime}
-			runtime.executor = executor
+			runtime.access = executor.accountInfoAccess()
 
 			const (
 				authID      = "shared-auth"

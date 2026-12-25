@@ -109,7 +109,7 @@ func (executor *accountInfoControllerTestExecutor) AccountInfoAuthState(authID s
 	return chatgptwebauth.AccountInfoAuthRuntimeState{}
 }
 
-func (executor *accountInfoControllerTestExecutor) AccountInfoTasksFor(context.Context) chatgptwebauth.AccountInfoTasks {
+func (executor *accountInfoControllerTestExecutor) AccountInfoTasksFor(context.Context, uint64) chatgptwebauth.AccountInfoTasks {
 	return executor
 }
 

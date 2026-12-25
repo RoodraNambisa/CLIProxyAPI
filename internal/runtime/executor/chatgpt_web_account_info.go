@@ -28,7 +28,7 @@ const (
 )
 
 type chatGPTWebAccountInfoRuntime struct {
-	executor          *ChatGPTWebExecutor
+	access            accountInfoAccess
 	diagnostics       *helps.ChatGPTWebAccountInfoDiagnostics
 	rawQuotaResponses *helps.ChatGPTWebAccountInfoRawQuotaResponses
 
@@ -100,10 +100,14 @@ type chatGPTWebAccountInfoRuntime struct {
 }
 
 func newChatGPTWebAccountInfoRuntime(executor *ChatGPTWebExecutor, cfg *config.Config) *chatGPTWebAccountInfoRuntime {
+	return newAccountInfoScheduler(executor.accountInfoAccess(), cfg)
+}
+
+func newAccountInfoScheduler(access accountInfoAccess, cfg *config.Config) *chatGPTWebAccountInfoRuntime {
 	ctx, cancel := context.WithCancel(context.Background())
 	resolved := accountInfoConfigSnapshot(cfg)
 	runtime := &chatGPTWebAccountInfoRuntime{
-		executor:                   executor,
+		access:                     access,
 		diagnostics:                helps.NewChatGPTWebAccountInfoDiagnostics(resolved.DiagnosticsEnabled),
 		rawQuotaResponses:          helps.NewChatGPTWebAccountInfoRawQuotaResponses(resolved.RawQuotaResponseEnabled),
 		tasks:                      make(map[string]*chatGPTWebAccountInfoTaskState),
@@ -163,15 +167,16 @@ func (runtime *chatGPTWebAccountInfoRuntime) start() {
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) restoreImportAccountInfoIntents() {
-	if runtime == nil || runtime.executor == nil || runtime.executor.manager == nil {
+	if runtime == nil || runtime.access.directory == nil {
 		return
 	}
-	cfg := runtime.executor.configSnapshot()
-	if cfg == nil || !cfg.ChatGPTWeb.AccountInfo.Resolved().AutomaticRefreshEnabled() ||
-		!cfg.ChatGPTWeb.Import.Resolved().RefreshAccountInfoAfterUpload {
+	runtime.mu.Lock()
+	enabled := !runtime.closed && runtime.cfg.AutomaticRefreshEnabled() && runtime.importRefreshEnabled
+	runtime.mu.Unlock()
+	if !enabled {
 		return
 	}
-	for _, auth := range runtime.executor.manager.ChatGPTWebAuths() {
+	for _, auth := range runtime.access.directory.ChatGPTWebAuths() {
 		if auth == nil || auth.Disabled || auth.Status == cliproxyauth.StatusDisabled || !auth.LifecycleSelectable() ||
 			cliproxyauth.ChatGPTWebImportIntent(auth, cliproxyauth.ChatGPTWebImportSessionIntent) {
 			continue
@@ -257,8 +262,9 @@ func (runtime *chatGPTWebAccountInfoRuntime) updateConfig(cfg *config.Config) {
 	previousEnabled := runtime.cfg.AutomaticRefreshEnabled()
 	previousPeriod := runtime.cfg.PeriodicRefreshMinutes
 	previousImportRefresh := runtime.importRefreshEnabled
+	importEnabled := chatGPTWebImportAccountInfoRefreshEnabled(cfg)
 	runtime.cfg = resolved
-	runtime.importRefreshEnabled = chatGPTWebImportAccountInfoRefreshEnabled(cfg)
+	runtime.importRefreshEnabled = importEnabled
 	resolvedEnabled := resolved.AutomaticRefreshEnabled()
 	periodicChanged := previousEnabled != resolvedEnabled || previousPeriod != resolved.PeriodicRefreshMinutes
 	if previousImportRefresh && !runtime.importRefreshEnabled {
@@ -286,7 +292,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) updateConfig(cfg *config.Config) {
 		if !previousEnabled && resolvedEnabled {
 			runtime.restoreRecoverySchedules()
 		}
-		if !previousImportRefresh && runtime.importRefreshEnabled && resolvedEnabled {
+		if !previousImportRefresh && importEnabled && resolvedEnabled {
 			runtime.restoreImportAccountInfoIntents()
 		}
 	}

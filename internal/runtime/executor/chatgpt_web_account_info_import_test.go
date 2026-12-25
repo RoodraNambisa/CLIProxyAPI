@@ -237,7 +237,7 @@ func TestChatGPTWebAccountInfoOldTargetDoesNotAdoptReplacementLifecycle(t *testi
 	if errUpdate != nil || !current || replaced.RuntimeInstanceID() == installed.RuntimeInstanceID() {
 		t.Fatalf("replacement current=%t error=%v", current, errUpdate)
 	}
-	runtime := &chatGPTWebAccountInfoRuntime{executor: &ChatGPTWebExecutor{manager: manager}}
+	runtime := &chatGPTWebAccountInfoRuntime{access: accountInfoAccess{directory: manager}}
 	for _, test := range []struct{ instance, want string }{
 		{installed.RuntimeInstanceID(), "credential_unavailable"},
 		{replaced.RuntimeInstanceID(), "relogin_pending"},

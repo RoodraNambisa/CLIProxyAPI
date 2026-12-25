@@ -9,21 +9,22 @@ import (
 // The handle lives for one management operation. Finished records need
 // only the retirement signal, never a handler, manager or HTTP request.
 type accountInfoTaskScope struct {
-	runtime *chatGPTWebAccountInfoRuntime
-	owner   context.Context
+	runtime       *chatGPTWebAccountInfoRuntime
+	owner         context.Context
+	storeRevision uint64
 }
 
 // AccountInfoTasksFor binds submission and access to one credential directory.
 // The executor's direct methods use a separate, executor-local scope.
-func (e *ChatGPTWebExecutor) AccountInfoTasksFor(owner context.Context) chatgptwebauth.AccountInfoTasks {
+func (e *ChatGPTWebExecutor) AccountInfoTasksFor(owner context.Context, storeRevision uint64) chatgptwebauth.AccountInfoTasks {
 	if e == nil || e.accountInfo == nil || owner == nil || owner.Done() == nil {
 		return nil
 	}
-	return accountInfoTaskScope{runtime: e.accountInfo, owner: owner}
+	return accountInfoTaskScope{runtime: e.accountInfo, owner: owner, storeRevision: storeRevision}
 }
 
 func (scope accountInfoTaskScope) StartAccountInfoRefreshTask(targets []chatgptwebauth.AccountInfoRefreshTarget, force bool) (*chatgptwebauth.AccountInfoRefreshTask, error) {
-	return scope.runtime.startTaskFor(scope.owner, targets, force)
+	return scope.runtime.startTaskFor(scope.owner, scope.storeRevision, targets, force)
 }
 
 func (scope accountInfoTaskScope) AccountInfoRefreshTask(id string) (*chatgptwebauth.AccountInfoRefreshTask, bool) {

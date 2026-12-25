@@ -11,6 +11,7 @@ import (
 
 type chatGPTWebAccountInfoCall struct {
 	ctx                   context.Context
+	storeDone             <-chan struct{}
 	cancel                context.CancelFunc
 	done                  chan struct{}
 	authID                string
@@ -66,7 +67,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) execute(work chatGPTWebAccountInfoW
 func (runtime *chatGPTWebAccountInfoRuntime) prepareAccountInfoExecution(
 	work chatGPTWebAccountInfoWork,
 ) (*chatGPTWebAccountInfoCall, bool, *chatGPTWebAccountInfoOutcome) {
-	if runtime == nil || runtime.executor == nil {
+	if runtime == nil || runtime.access.source == nil {
 		outcome := chatGPTWebAccountInfoOutcome{status: chatgptwebauth.AccountInfoResultFailed, errorCode: "credential_unavailable"}
 		return nil, false, &outcome
 	}
@@ -79,7 +80,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) prepareAccountInfoExecution(
 		return call, false, nil
 	}
 	if !work.force {
-		if outcome, fresh := runtime.executor.cachedChatGPTWebAccountInfoOutcomeForInstance(
+		if outcome, fresh := runtime.access.source.cachedChatGPTWebAccountInfoOutcomeForInstance(
 			work.target.AuthID,
 			work.target.AuthInstanceID,
 		); fresh {
@@ -162,105 +163,69 @@ func (runtime *chatGPTWebAccountInfoRuntime) workContext(work chatGPTWebAccountI
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) acquireAccountInfoCall(work chatGPTWebAccountInfoWork) (*chatGPTWebAccountInfoCall, bool) {
-	authID := work.target.AuthID
-	if runtime == nil || strings.TrimSpace(authID) == "" {
+	if runtime == nil {
 		return nil, false
 	}
-	authID = strings.TrimSpace(authID)
-	runtimeKey := chatGPTWebAccountInfoTargetKey(work.target)
 	for {
 		runtime.mu.Lock()
-		if runtime.closed || !runtime.workEpochCurrentLocked(work) {
-			runtime.mu.Unlock()
+		call, owner, wait := runtime.acquireOrCreateAccountInfoCallLocked(work)
+		runtime.mu.Unlock()
+		if wait == nil {
+			if owner {
+				go runtime.runAccountInfoCall(call)
+			}
+			return call, owner
+		}
+		select {
+		case <-wait:
+		case <-runtime.workContext(work).Done():
 			return nil, false
 		}
-		if runtime.calls == nil {
-			runtime.calls = make(map[string]*chatGPTWebAccountInfoCall)
-		}
-		if call := runtime.calls[runtimeKey]; call != nil {
-			if call.accepting && call.epoch == work.epoch && accountInfoCallSatisfiesWork(call, work) {
-				call.force = call.force || work.force
-				call.includeRetryAttempt(work.attempt)
-				call.waiters++
-				runtime.mu.Unlock()
-				return call, false
-			}
-			if !call.completed {
-				done := call.done
-				runtime.mu.Unlock()
-				select {
-				case <-done:
-					continue
-				case <-runtime.workContext(work).Done():
-					return nil, false
-				}
-			}
-			if runtime.calls[runtimeKey] == call {
-				delete(runtime.calls, runtimeKey)
-			}
-		}
-		baseContext := runtime.ctx
-		if baseContext == nil {
-			baseContext = context.Background()
-		}
-		timeout := chatgptwebauth.DefaultAcquisitionTimeout
-		if runtime.executor != nil && runtime.executor.accountInfoTimeout > 0 {
-			timeout = runtime.executor.accountInfoTimeout
-		}
-		callContext, cancel := newChatGPTWebAccountInfoCallContext(baseContext, timeout)
-		call := &chatGPTWebAccountInfoCall{
-			ctx: callContext,
-		}
-		runtime.initializeAccountInfoCallLocked(call, work, cancel)
-		runtime.mu.Unlock()
-		go runtime.runAccountInfoCall(call)
-		return call, true
 	}
 }
 
+// A worker reserves a shared call before leaving the queue lock. A late
+// joiner uses the same admission rules and waits outside the lock when an
+// incompatible call is draining. Only the owner launches the acquisition.
 func (runtime *chatGPTWebAccountInfoRuntime) acquireOrCreateAccountInfoCallLocked(
 	work chatGPTWebAccountInfoWork,
-) (*chatGPTWebAccountInfoCall, bool) {
-	authID := strings.TrimSpace(work.target.AuthID)
-	if runtime == nil ||
-		runtime.closed ||
-		authID == "" ||
-		!runtime.workEpochCurrentLocked(work) {
-		return nil, false
+) (*chatGPTWebAccountInfoCall, bool, <-chan struct{}) {
+	if runtime == nil || runtime.closed || runtime.access.source == nil || strings.TrimSpace(work.target.AuthID) == "" ||
+		!runtime.workEpochCurrentLocked(work) || runtime.taskCanceledLocked(work.taskID) {
+		return nil, false, nil
+	}
+	store, revision := runtime.access.store()
+	if !runtime.currentTaskStoreLocked(work.taskID, revision) {
+		return nil, false, nil
 	}
 	if runtime.calls == nil {
 		runtime.calls = make(map[string]*chatGPTWebAccountInfoCall)
 	}
-	runtimeKey := chatGPTWebAccountInfoTargetKey(work.target)
-	call := runtime.calls[runtimeKey]
-	if call != nil {
-		if call.accepting &&
-			call.epoch == work.epoch &&
-			accountInfoCallSatisfiesWork(call, work) {
-			call.force = call.force || work.force
-			call.includeRetryAttempt(work.attempt)
-			call.waiters++
-			return call, false
+	key := chatGPTWebAccountInfoTargetKey(work.target)
+	if active := runtime.calls[key]; active != nil {
+		if active.accepting && active.epoch == work.epoch && active.storeDone == store.Done() && accountInfoCallSatisfiesWork(active, work) {
+			active.join(work)
+			return active, false, nil
 		}
-		if !call.completed {
-			return nil, false
-		}
-		if runtime.calls[runtimeKey] == call {
-			delete(runtime.calls, runtimeKey)
+		if !active.completed {
+			return nil, false, active.done
 		}
 	}
-	baseContext := runtime.ctx
-	if baseContext == nil {
-		baseContext = context.Background()
-	}
-	timeout := chatgptwebauth.DefaultAcquisitionTimeout
-	if runtime.executor != nil && runtime.executor.accountInfoTimeout > 0 {
-		timeout = runtime.executor.accountInfoTimeout
-	}
-	callContext, cancel := newChatGPTWebAccountInfoCallContext(baseContext, timeout)
-	call = &chatGPTWebAccountInfoCall{ctx: callContext}
+	callContext, cancel := runtime.access.acquisition(runtime.ctx, store, revision)
+	call := &chatGPTWebAccountInfoCall{ctx: callContext, storeDone: store.Done()}
 	runtime.initializeAccountInfoCallLocked(call, work, cancel)
-	return call, true
+	return call, true, nil
+}
+
+func (runtime *chatGPTWebAccountInfoRuntime) currentTaskStoreLocked(id string, revision uint64) bool {
+	task := runtime.tasks[id]
+	return task == nil || task.owner == nil || task.storeRevision == revision
+}
+
+func (call *chatGPTWebAccountInfoCall) join(work chatGPTWebAccountInfoWork) {
+	call.force = call.force || work.force
+	call.includeRetryAttempt(work.attempt)
+	call.waiters++
 }
 
 func newChatGPTWebAccountInfoCallContext(
@@ -317,22 +282,24 @@ func (runtime *chatGPTWebAccountInfoRuntime) acquireCompletedAccountInfoCall(
 	if call == nil || !call.completed {
 		return nil
 	}
-	if !call.accepting || call.epoch != work.epoch || !accountInfoCallSatisfiesWork(call, work) {
+	store, revision := runtime.access.store()
+	if !runtime.currentTaskStoreLocked(work.taskID, revision) || runtime.taskCanceledLocked(work.taskID) {
+		return nil
+	}
+	if call.storeDone != store.Done() || !call.accepting || call.epoch != work.epoch || !accountInfoCallSatisfiesWork(call, work) {
 		if call.waiters == 0 && runtime.calls[runtimeKey] == call {
 			delete(runtime.calls, runtimeKey)
 		}
 		return nil
 	}
-	call.force = call.force || work.force
-	call.includeRetryAttempt(work.attempt)
-	call.waiters++
+	call.join(work)
 	return call
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) runAccountInfoCall(call *chatGPTWebAccountInfoCall) {
 	defer runtime.wg.Done()
 	if call.checkFresh {
-		if outcome, fresh := runtime.executor.cachedChatGPTWebAccountInfoOutcomeForInstance(
+		if outcome, fresh := runtime.access.source.cachedChatGPTWebAccountInfoOutcomeForInstance(
 			call.authID,
 			call.authInstanceID,
 		); fresh {
@@ -357,7 +324,7 @@ func (runtime *chatGPTWebAccountInfoRuntime) runAccountInfoCall(call *chatGPTWeb
 			true,
 		)
 	}
-	outcome := runtime.executor.refreshChatGPTWebAccountInfoForInstance(
+	outcome := runtime.access.source.refreshChatGPTWebAccountInfoForInstance(
 		callContext,
 		call.authID,
 		call.authInstanceID,
@@ -376,6 +343,9 @@ func (runtime *chatGPTWebAccountInfoRuntime) completeAccountInfoCallLocked(
 	if call == nil || call.completed {
 		return
 	}
+	if channelClosed(call.storeDone) {
+		outcome = chatGPTWebAccountInfoOutcome{status: chatgptwebauth.AccountInfoResultCanceled, errorCode: "canceled"}
+	}
 	call.outcome = outcome
 	call.completed = true
 	callKey := call.key()
@@ -389,7 +359,7 @@ func accountInfoCallSatisfiesWork(
 	call *chatGPTWebAccountInfoCall,
 	work chatGPTWebAccountInfoWork,
 ) bool {
-	if call == nil {
+	if call == nil || channelClosed(call.storeDone) {
 		return false
 	}
 	if work.manualLifecycleBypass && !call.manualLifecycleBypass {

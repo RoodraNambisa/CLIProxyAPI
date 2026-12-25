@@ -390,10 +390,10 @@ func (runtime *chatGPTWebAccountInfoRuntime) runPeriodicScan(expected time.Time)
 }
 
 func (runtime *chatGPTWebAccountInfoRuntime) periodicRefreshTargets() []chatgptwebauth.AccountInfoRefreshTarget {
-	if runtime == nil || runtime.executor == nil || runtime.executor.manager == nil {
+	if runtime == nil || runtime.access.directory == nil {
 		return nil
 	}
-	auths := runtime.executor.manager.ChatGPTWebAuths()
+	auths := runtime.access.directory.ChatGPTWebAuths()
 	targets := make([]chatgptwebauth.AccountInfoRefreshTarget, 0, len(auths))
 	for _, auth := range auths {
 		if auth == nil || strings.TrimSpace(auth.ID) == "" ||
