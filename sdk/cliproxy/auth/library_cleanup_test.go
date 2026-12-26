@@ -78,20 +78,21 @@ func TestAutomaticLibraryCleanupSharesDrainAndDeduplicates(t *testing.T) {
 }
 
 func TestLibraryCleanupPublicProgressPagination(t *testing.T) {
-	m := &LibraryCleanupManager{task: &LibraryCleanupTask{ID: "large-job", State: "running", Results: make([]LibraryCleanupResult, 100)}}
-	for i := range m.task.Results {
-		m.task.Results[i].Stage = "completed"
-		m.task.Results[i].Deleted = i
+	job := newLibraryCleanupJob(t.Context(), context.Background(), make([]LibraryCleanupTarget, 100), 1, "manual")
+	defer job.finish()
+	m := &LibraryCleanupManager{job: job}
+	for i := range job.task.Results {
+		job.update(i, LibraryCleanupResult{LibraryCleanupProgress: chatgptweb.LibraryCleanupProgress{Stage: "completed", Deleted: i}}, true)
 	}
-	page := m.publicSnapshotLocked(2)
+	page := m.PublicSnapshot(2)
 	if page.Page != 2 || len(page.Results) != 25 || page.Results[0].Deleted != 25 || page.TotalCredentials != 100 || page.ProcessedCredentials != 100 || page.DeletedFiles != 4950 {
 		t.Fatalf("invalid page: %+v", page)
 	}
 	page.Results[0].Stage = "mutated"
-	if m.task.Results[25].Stage != "completed" {
+	if job.task.Results[25].Stage != "completed" {
 		t.Fatal("page aliases task state")
 	}
-	if got := m.publicSnapshotLocked(100); got.Page != 4 || len(got.Results) != 25 {
+	if got := m.PublicSnapshot(100); got.Page != 4 || len(got.Results) != 25 {
 		t.Fatal("out-of-range page did not clamp")
 	}
 }

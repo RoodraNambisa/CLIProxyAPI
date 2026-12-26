@@ -33,6 +33,12 @@ type executorLifecycle struct {
 	beforeRefreshWait func()
 }
 
+func (life *executorLifecycle) running() bool {
+	life.mu.Lock()
+	defer life.mu.Unlock()
+	return life.phase == executorsRunning
+}
+
 func (life *executorLifecycle) beginRefresh() (func(), error) {
 	life.mu.Lock()
 	defer life.mu.Unlock()

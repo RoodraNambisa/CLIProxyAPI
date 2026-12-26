@@ -125,6 +125,11 @@ func buildManagerAuthIndexState(auths map[string]*Auth, persisted []*Auth, compl
 // Only Manager coordinates effects on scheduling, stores and hooks.
 func (d *credentialDirectory) publishLocked(records map[string]*Auth, next credentialIndexes) {
 	d.records = records
+	d.webMembership++
+	d.publishIndexesLocked(next)
+}
+
+func (d *credentialDirectory) publishIndexesLocked(next credentialIndexes) {
 	old := &d.indexes
 	next.targets.keepPendingRechecks(old.targets, d.records)
 	// The rebuild may run outside the lock. Account cleanup can begin

@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
 )
 
@@ -50,220 +49,234 @@ type LibraryCleanupTask struct {
 	Page                 int                    `json:"page"`
 }
 
+// LibraryCleanupManager is the shared admission gate for one Manager. Reading
+// a snapshot never transfers ownership. A job owns only its own results and
+// cancellation, so a late observer cannot update a subsequent task.
 type LibraryCleanupManager struct {
-	mu        sync.Mutex
-	closed    bool
-	task      *LibraryCleanupTask
-	cancel    context.CancelFunc
-	done      chan struct{}
-	automatic map[string]time.Time
+	mu             sync.Mutex
+	bound          bool
+	closed         bool
+	job            *libraryCleanupJob
+	automatic      map[string]time.Time
+	automaticStore <-chan struct{}
 }
 
-func (m *LibraryCleanupManager) snapshotLocked() *LibraryCleanupTask {
-	if m.task == nil {
-		return nil
+func (m *Manager) LibraryCleanup() *LibraryCleanupManager {
+	if gate := m.libraryCleanup.Load(); gate != nil {
+		return gate
 	}
-	copy := *m.task
-	copy.Results = append([]LibraryCleanupResult(nil), m.task.Results...)
-	for i := range copy.Results {
-		copy.Results[i].LibraryCleanupProgress = copy.Results[i].LibraryCleanupProgress.Clone()
+	fresh := &LibraryCleanupManager{bound: true}
+	if m.libraryCleanup.CompareAndSwap(nil, fresh) {
+		return fresh
 	}
-	return &copy
+	return m.libraryCleanup.Load()
+}
+
+func webMembershipChanged(previous, next *Auth) bool {
+	if previous != nil && next != nil && previous.instanceState == next.instanceState &&
+		previous.instanceID == next.instanceID && previous.Provider == next.Provider && previous.FileName == next.FileName {
+		return false
+	}
+	return previous != nil && strings.EqualFold(previous.Provider, chatgptwebauth.Provider) ||
+		next != nil && strings.EqualFold(next.Provider, chatgptwebauth.Provider)
+}
+
+// LibraryCleanupRevision detects a changed selection while a destructive
+// request is being read. Status updates and ordinary index rebuilds do not
+// invalidate it. Take the last reading after resolving runtime instances.
+func (m *Manager) LibraryCleanupRevision() uint64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.credentials.webMembership
+}
+
+func (m *LibraryCleanupManager) currentJob() *libraryCleanupJob {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.job
 }
 
 func (m *LibraryCleanupManager) Snapshot() *LibraryCleanupTask {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.snapshotLocked()
+	return m.currentJob().snapshot(0)
 }
 
-// Public counts cover the whole job, while details are paginated.
-func (m *LibraryCleanupManager) publicSnapshotLocked(page int) *LibraryCleanupTask {
-	if m.task == nil {
-		return nil
+func (m *LibraryCleanupManager) PublicSnapshot(page int) *LibraryCleanupTask {
+	return m.currentJob().snapshot(max(1, page))
+}
+
+func (m *LibraryCleanupManager) Done() <-chan struct{} {
+	if job := m.currentJob(); job != nil {
+		return job.done
 	}
-	result := *m.task
-	result.TotalCredentials = len(m.task.Results)
-	result.ProcessedCredentials, result.DeletedFiles = 0, 0
-	for _, item := range m.task.Results {
-		if item.Stage == "completed" || item.Stage == "failed" || item.Stage == "canceled" {
-			result.ProcessedCredentials++
-		}
-		result.DeletedFiles += item.Deleted
-	}
-	page = max(1, min(page, (result.TotalCredentials+24)/25))
-	start := min((page-1)*25, result.TotalCredentials)
-	result.Page = page
-	result.Results = append([]LibraryCleanupResult(nil), m.task.Results[start:min(start+25, result.TotalCredentials)]...)
-	for i := range result.Results {
-		result.Results[i].LibraryCleanupProgress = result.Results[i].LibraryCleanupProgress.Clone()
-	}
-	return &result
+	return nil
 }
 
 func (m *LibraryCleanupManager) Start(targets []LibraryCleanupTarget, concurrency int, manager *Manager) (*LibraryCleanupTask, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.startLocked(targets, concurrency, manager, "manual")
+	task, _, err := m.StartForBinding(context.Background(), targets, concurrency, manager)
+	return task, err
 }
 
-func (m *LibraryCleanupManager) startLocked(targets []LibraryCleanupTarget, concurrency int, manager *Manager, source string) (*LibraryCleanupTask, error) {
+// StartForBinding ties an accepted manual cleanup to the originating
+// credential binding, independent of the initiating HTTP request. The returned
+// channel belongs to that job even if a different task starts immediately.
+func (m *LibraryCleanupManager) StartForBinding(binding context.Context, targets []LibraryCleanupTarget, concurrency int, manager *Manager) (*LibraryCleanupTask, <-chan struct{}, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	task, err := m.startLocked(binding, targets, concurrency, manager, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	return task, m.job.done, nil
+}
+
+func (m *LibraryCleanupManager) startLocked(binding context.Context, targets []LibraryCleanupTarget, concurrency int, manager *Manager, automaticKey string) (*LibraryCleanupTask, error) {
 	if manager == nil || len(targets) == 0 || len(targets) > LibraryCleanupMaxTargets || concurrency < 1 || concurrency > 32 {
 		return nil, errors.New("invalid library cleanup task")
 	}
 	if m.closed {
 		return nil, errors.New("library cleanup is shutting down")
 	}
-	if m.cancel != nil {
+	if m.job != nil && !m.job.finished() {
 		return nil, ErrAuthMaintenanceBusy
 	}
-	manager.mu.RLock()
+	if binding == nil || binding.Err() != nil {
+		return nil, context.Canceled
+	}
+	store, err := manager.validateCleanupTargets(binding, m, targets)
+	if err != nil {
+		return nil, err
+	}
+	if store.Err() != nil || binding.Err() != nil {
+		return nil, context.Canceled
+	}
+	source := "manual"
+	if automaticKey != "" {
+		if !m.automaticAllowedLocked(store, automaticKey) {
+			return nil, ErrAuthMaintenanceBusy
+		}
+		source = "automatic"
+	}
+	targets = append([]LibraryCleanupTarget(nil), targets...)
+	job := newLibraryCleanupJob(binding, store, targets, concurrency, source)
+	initial := job.snapshot(1)
+	if initial == nil {
+		job.finish()
+		return nil, context.Canceled
+	}
+	if automaticKey != "" {
+		if m.automatic == nil {
+			m.automatic = make(map[string]time.Time)
+		}
+		m.automatic[automaticKey] = time.Now().Add(10 * time.Minute)
+	}
+	m.job = job
+	go job.run(targets, concurrency, manager.runMaintenance)
+	return initial, nil
+}
+
+// Validate the complete selection before publishing a job. Each worker
+// rechecks the runtime instance under the reservation lock at admission.
+func (m *Manager) validateCleanupTargets(binding context.Context, gate *LibraryCleanupManager, targets []LibraryCleanupTarget) (context.Context, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if err := m.checkStoreCondition(binding); err != nil {
+		return nil, err
+	}
+	if gate.bound && m.libraryCleanup.Load() != gate {
+		return nil, errors.New("library cleanup belongs to another manager")
+	}
 	for _, target := range targets {
-		auth := manager.credentials.get(target.AuthID)
+		auth := m.credentials.get(target.AuthID)
 		if auth == nil || !strings.EqualFold(auth.Provider, chatgptwebauth.Provider) {
-			manager.mu.RUnlock()
 			return nil, errors.New("library cleanup requires ChatGPT Web credentials")
 		}
+		if target.InstanceID == "" || target.InstanceID != auth.instanceID || auth.RuntimeInstanceRetired() {
+			return nil, errors.New("credential changed before cleanup")
+		}
 	}
-	manager.mu.RUnlock()
-	targets = append([]LibraryCleanupTarget(nil), targets...)
-	ctx, cancel := context.WithCancel(context.Background())
-	m.cancel, m.done = cancel, make(chan struct{})
-	m.task = &LibraryCleanupTask{ID: uuid.NewString(), State: "running", Source: source, Concurrency: concurrency, StartedAt: time.Now(), Results: make([]LibraryCleanupResult, len(targets))}
-	for i, target := range targets {
-		m.task.Results[i] = LibraryCleanupResult{Name: target.Name, LibraryCleanupProgress: chatgptwebauth.LibraryCleanupProgress{Stage: "queued"}}
+	if !m.executors.life.running() {
+		return nil, errors.New("auth manager executors are closed")
 	}
-	go m.run(ctx, targets, concurrency, manager)
-	return m.publicSnapshotLocked(1), nil
+	// Preserve the SDK's zero-value constructor without creating a second
+	// task registry. gate.mu is held throughout admission and publication.
+	if !gate.bound {
+		if !m.libraryCleanup.CompareAndSwap(nil, gate) {
+			return nil, errors.New("use the manager's existing library cleanup gate")
+		}
+		gate.bound = true
+	}
+	if m.storage.lifetime == nil {
+		return context.Background(), nil
+	}
+	return m.storage.lifetime, nil
+}
+
+func (m *LibraryCleanupManager) Cancel(id string) (*LibraryCleanupTask, bool) {
+	job := m.currentJob()
+	if job == nil || job.task.ID != id || job.expired() {
+		return nil, false
+	}
+	job.stop()
+	snapshot := job.snapshot(1)
+	return snapshot, snapshot != nil
+}
+
+func (m *LibraryCleanupManager) Shutdown(ctx context.Context) error {
+	m.mu.Lock()
+	m.closed = true
+	job := m.job
+	m.mu.Unlock()
+	if job == nil || job.finished() {
+		return nil
+	}
+	job.stop()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-job.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // ScheduleAutomatic never waits on the current execution lease, replays a request,
 // or builds an unbounded queue. Manual and automatic jobs share the same gate.
 func (m *LibraryCleanupManager) ScheduleAutomatic(auth *Auth, requiredBytes int64, manager *Manager) bool {
-	if auth == nil || auth.Provider != "chatgpt-web" || auth.RuntimeInstanceID() == "" || requiredBytes < 0 {
+	if manager == nil || auth == nil || auth.Provider != "chatgpt-web" || auth.RuntimeInstanceID() == "" || requiredBytes < 0 {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := time.Now()
 	identity := ChatGPTWebCredentialIdentity(auth)
 	if identity == "" {
 		identity = auth.ID
-	}
-	for id, until := range m.automatic {
-		if !now.Before(until) {
-			delete(m.automatic, id)
-		}
-	}
-	if _, exists := m.automatic[identity]; exists || len(m.automatic) >= 1024 {
-		return false
 	}
 	name := auth.FileName
 	if name == "" {
 		name = auth.ID
 	}
-	_, err := m.startLocked([]LibraryCleanupTarget{{Name: name, AuthID: auth.ID, InstanceID: auth.RuntimeInstanceID(), requiredBytes: &requiredBytes}}, 1, manager, "automatic")
-	if err != nil {
-		return false
-	}
-	if m.automatic == nil {
-		m.automatic = make(map[string]time.Time)
-	}
-	m.automatic[identity] = now.Add(10 * time.Minute)
-	return true
+	target := LibraryCleanupTarget{Name: name, AuthID: auth.ID, InstanceID: auth.RuntimeInstanceID(), requiredBytes: &requiredBytes}
+	_, err := m.startLocked(context.Background(), []LibraryCleanupTarget{target}, 1, manager, identity)
+	return err == nil
 }
 
-func (m *LibraryCleanupManager) run(ctx context.Context, targets []LibraryCleanupTarget, concurrency int, manager *Manager) {
-	defer func() {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		state := "completed"
-		for i := range m.task.Results {
-			result := &m.task.Results[i]
-			if result.Stage == "queued" {
-				result.Stage = "canceled"
-			}
-			if result.Stage == "failed" {
-				state = "completed_with_errors"
-			}
-		}
-		if ctx.Err() != nil {
-			state = "canceled"
-		}
-		m.task.State = state
-		finished := time.Now()
-		m.task.FinishedAt = &finished
-		m.cancel()
-		m.cancel = nil
-		close(m.done)
-	}()
-	jobs := make(chan int)
-	var workers sync.WaitGroup
-	for range min(concurrency, len(targets)) {
-		workers.Add(1)
-		go func() {
-			defer workers.Done()
-			for index := range jobs {
-				if ctx.Err() != nil {
-					continue
-				}
-				target := targets[index]
-				update := func(progress chatgptwebauth.LibraryCleanupProgress) {
-					m.mu.Lock()
-					m.task.Results[index].LibraryCleanupProgress = progress.Clone()
-					m.mu.Unlock()
-				}
-				progress := chatgptwebauth.LibraryCleanupProgress{Stage: "waiting"}
-				update(progress)
-				err := manager.RunAuthMaintenance(ctx, target.AuthID, func(ctx context.Context, auth *Auth, executor ProviderExecutor) error {
-					if !strings.EqualFold(auth.Provider, chatgptwebauth.Provider) || auth.RuntimeInstanceID() != target.InstanceID {
-						return errors.New("credential changed before cleanup")
-					}
-					cleaner, ok := executor.(LibraryCleanupExecutor)
-					if !ok {
-						return errors.New("library cleanup is not supported")
-					}
-					var errCleanup error
-					if target.requiredBytes != nil {
-						automatic, ok := executor.(AutomaticLibraryCleanupExecutor)
-						if !ok {
-							return errors.New("automatic library cleanup is not supported")
-						}
-						progress, errCleanup = automatic.CleanupLibraryWhenFull(ctx, auth, *target.requiredBytes, update)
-					} else {
-						progress, errCleanup = cleaner.CleanupLibrary(ctx, auth, update)
-					}
-					return errCleanup
-				})
-				failureStage := ""
-				lastStage := progress.Stage
-				progress.Stage = "completed"
-				code, status := "", 0
-				if err != nil {
-					failureStage = lastStage
-					progress.Stage = "failed"
-					code, status = LibraryCleanupError(err)
-					if errors.Is(err, context.Canceled) || ctx.Err() != nil {
-						progress.Stage = "canceled"
-					}
-				}
-				m.mu.Lock()
-				m.task.Results[index] = LibraryCleanupResult{Name: target.Name, LibraryCleanupProgress: progress.Clone(), ErrorCode: code, FailureStage: failureStage, HTTPStatus: status}
-				m.mu.Unlock()
-			}
-		}()
+// Called only after validating ownership. Failed submissions must not
+// reset another manager's cooldowns, even when their store IDs differ.
+func (m *LibraryCleanupManager) automaticAllowedLocked(store context.Context, identity string) bool {
+	if m.automaticStore != store.Done() {
+		m.automatic = nil
+		m.automaticStore = store.Done()
 	}
-	for index := range targets {
-		select {
-		case <-ctx.Done():
-			close(jobs)
-			workers.Wait()
-			return
-		case jobs <- index:
+	now := time.Now()
+	for id, until := range m.automatic {
+		if !now.Before(until) {
+			delete(m.automatic, id)
 		}
 	}
-	close(jobs)
-	workers.Wait()
+	_, exists := m.automatic[identity]
+	return !exists && len(m.automatic) < 1024
 }
 
 func LibraryCleanupError(err error) (string, int) {
@@ -299,57 +312,4 @@ func LibraryCleanupError(err error) (string, int) {
 		return category, status
 	}
 	return "library_cleanup_failed", 0
-}
-
-func (m *LibraryCleanupManager) Cancel(id string) (*LibraryCleanupTask, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.task == nil || m.task.ID != id {
-		return nil, false
-	}
-	if m.cancel != nil {
-		m.task.State = "canceling"
-		m.cancel()
-	}
-	return m.publicSnapshotLocked(1), true
-}
-
-func (m *LibraryCleanupManager) Shutdown(ctx context.Context) error {
-	m.mu.Lock()
-	m.closed = true
-	done := m.done
-	if m.cancel != nil {
-		m.cancel()
-	}
-	m.mu.Unlock()
-	if done == nil {
-		return nil
-	}
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (m *Manager) LibraryCleanup() *LibraryCleanupManager {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.libraryCleanup == nil {
-		m.libraryCleanup = &LibraryCleanupManager{}
-	}
-	return m.libraryCleanup
-}
-
-func (m *LibraryCleanupManager) PublicSnapshot(page int) *LibraryCleanupTask {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.publicSnapshotLocked(page)
-}
-
-func (m *LibraryCleanupManager) Done() <-chan struct{} {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.done
 }

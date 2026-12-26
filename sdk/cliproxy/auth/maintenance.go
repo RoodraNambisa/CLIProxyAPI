@@ -106,10 +106,19 @@ func (m *Manager) AuthMaintenanceActive(id string) bool {
 // the credential, changing the store, or retiring the executor cancels the
 // operation. Completion restores only scheduling eligibility.
 func (m *Manager) RunAuthMaintenance(ctx context.Context, id string, run func(context.Context, *Auth, ProviderExecutor) error) error {
-	return m.runMaintenance(ctx, id, "", run)
+	return m.runMaintenance(ctx, maintenanceSelection{id: id}, run)
 }
 
-func (m *Manager) runMaintenance(ctx context.Context, id, instance string, run func(context.Context, *Auth, ProviderExecutor) error) error {
+// A queued operation carries the selected instance and storage generation.
+// An immediate RunAuthMaintenance call selects the current binding instead.
+type maintenanceSelection struct {
+	id, instance string
+	store        <-chan struct{}
+}
+
+type maintenanceAction func(context.Context, *Auth, ProviderExecutor) error
+
+func (m *Manager) runMaintenance(ctx context.Context, selection maintenanceSelection, run maintenanceAction) error {
 	if m == nil || run == nil {
 		return errors.New("maintenance is unavailable")
 	}
@@ -120,7 +129,7 @@ func (m *Manager) runMaintenance(ctx context.Context, id, instance string, run f
 		return err
 	}
 
-	reservation, err := m.reserveMaintenance(ctx, id, instance)
+	reservation, err := m.reserveMaintenance(ctx, selection)
 	if err != nil {
 		return err
 	}
@@ -197,9 +206,13 @@ func (r *authMaintenanceState) wait() error {
 
 // Directory and scheduler change under the same credential lock. Binding
 // admission uses a separate lifecycle lock and never invokes the provider.
-func (m *Manager) reserveMaintenance(ctx context.Context, id, instance string) (*authMaintenanceState, error) {
+func (m *Manager) reserveMaintenance(ctx context.Context, selection maintenanceSelection) (*authMaintenanceState, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if selection.store != nil && (m.storage.lifetime == nil || selection.store != m.storage.lifetime.Done()) {
+		return nil, context.Canceled
+	}
+	id, instance := selection.id, selection.instance
 	d := &m.credentials
 	current := d.get(id)
 	if current == nil || current.RuntimeInstanceRetired() || d.sessionCleanupPendingLocked(id) ||

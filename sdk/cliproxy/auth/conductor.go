@@ -185,7 +185,7 @@ type Manager struct {
 	publishingSelections atomic.Int64
 	scheduler            *authScheduler
 	executionMetrics     *cliproxyexecutor.RequestExecutionMetrics
-	libraryCleanup       *LibraryCleanupManager
+	libraryCleanup       atomic.Pointer[LibraryCleanupManager]
 
 	// Model aliases and capabilities are published as one immutable version.
 	modelRoutes atomic.Pointer[modelRoutingSnapshot]

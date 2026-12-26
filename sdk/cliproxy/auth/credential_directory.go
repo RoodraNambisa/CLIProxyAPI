@@ -31,11 +31,12 @@ func (m *Manager) readCredentials() credentialReader {
 // commit alongside this directory. A directory operation never acquires the
 // manager lock or invokes a hook, executor, storage backend or scheduler.
 type credentialDirectory struct {
-	maintenance map[string]*authMaintenanceState
-	records     map[string]*Auth
-	indexes     credentialIndexes
-	cleanups    sessionCleanups
-	revision    uint64
+	maintenance   map[string]*authMaintenanceState
+	records       map[string]*Auth
+	indexes       credentialIndexes
+	cleanups      sessionCleanups
+	revision      uint64
+	webMembership uint64 // changes only for Web target changes or a full directory replacement
 
 	// Runtime-only status changes must not invalidate the durable identity view.
 	persistedRevision uint64
@@ -63,6 +64,9 @@ func (d *credentialDirectory) all(yield func(string, *Auth) bool) {
 
 func (d *credentialDirectory) installLocked(id string, next *Auth, cfg *config.Config) *Auth {
 	previous := d.records[id]
+	if webMembershipChanged(previous, next) {
+		d.webMembership++
+	}
 	if next.Provider == "copilot" {
 		next.inheritCopilotCatalog(previous)
 	}
@@ -85,6 +89,9 @@ func (d *credentialDirectory) installLocked(id string, next *Auth, cfg *config.C
 
 func (d *credentialDirectory) removeLocked(id string) *Auth {
 	removed := d.records[id]
+	if webMembershipChanged(removed, nil) {
+		d.webMembership++
+	}
 	delete(d.records, id)
 	d.indexes.remove(id)
 	d.indexes.targets.remove(id)
@@ -102,7 +109,7 @@ func (d *credentialDirectory) savedLocked(id string, auth *Auth) {
 }
 
 func (d *credentialDirectory) rebuildLocked(persisted []*Auth, complete bool, cfg *config.Config) {
-	d.publishLocked(d.records, buildManagerAuthIndexState(d.records, persisted, complete, cfg))
+	d.publishIndexesLocked(buildManagerAuthIndexState(d.records, persisted, complete, cfg))
 }
 
 func (d *credentialDirectory) claimImageChecksLocked(now time.Time, pinned string) []*Auth {

@@ -46,11 +46,10 @@ func (d *executorDirectory) admitMaintenance(ctx context.Context, key string) (*
 func (d *executorDirectory) finishMaintenance(key string, ticket *maintenanceCall) {
 	ticket.cancel()
 	d.life.mu.Lock()
-	active := d.maintenance[key]
-	delete(active, ticket)
-	if len(active) == 0 {
-		delete(d.maintenance, key)
-	}
+	// Keep the empty set only for the lifetime of its registered executor.
+	// Retirement detaches the entire set. A late callback can delete only
+	// its own pointer, never a replacement's ticket.
+	delete(d.maintenance[key], ticket)
 	d.life.mu.Unlock()
 	close(ticket.done)
 }
