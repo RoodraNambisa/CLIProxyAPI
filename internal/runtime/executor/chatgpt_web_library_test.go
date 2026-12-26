@@ -10,6 +10,11 @@ import (
 )
 
 func TestChatGPTWebLibraryCancellationClosesOwnedBody(t *testing.T) {
+	for _, source := range []string{"request", "executor"} {
+		t.Run(source, func(t *testing.T) { testLibraryReadCancellation(t, source) })
+	}
+}
+func testLibraryReadCancellation(t *testing.T, source string) {
 	reading, disconnected := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/backend-api/files/library/storage/usage" || r.Method != http.MethodGet {
@@ -38,7 +43,20 @@ func TestChatGPTWebLibraryCancellationClosesOwnedBody(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("body read did not start")
 	}
-	cancel()
+	if source == "request" {
+		cancel()
+	} else {
+		stopped := make(chan error, 1)
+		go func() { stopped <- executor.Close() }()
+		select {
+		case err := <-stopped:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("executor failed to drain the library read")
+		}
+	}
 	select {
 	case <-disconnected:
 	case <-time.After(3 * time.Second):
@@ -49,10 +67,29 @@ func TestChatGPTWebLibraryCancellationClosesOwnedBody(t *testing.T) {
 		if err == nil {
 			t.Fatal("canceled operation succeeded")
 		}
-		if !errors.Is(err, context.Canceled) && ctx.Err() == nil {
+		if source == "request" && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
 			t.Fatal("missing cancellation")
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("body reader did not exit")
+	}
+}
+
+func TestChatGPTWebLibraryRejectsCallsAfterClose(t *testing.T) {
+	calls := make(chan struct{}, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls <- struct{}{}
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer server.Close()
+	e := NewChatGPTWebExecutor(nil, nil)
+	e.runtimeBaseURL = server.URL
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, manual := e.CleanupLibrary(t.Context(), chatGPTWebRuntimeAuth(), nil)
+	_, auto := e.CleanupLibraryWhenFull(t.Context(), chatGPTWebRuntimeAuth(), 1, nil)
+	if !errors.Is(manual, context.Canceled) || !errors.Is(auto, context.Canceled) || len(calls) != 0 {
+		t.Fatalf("retired executor made %d library requests", len(calls))
 	}
 }

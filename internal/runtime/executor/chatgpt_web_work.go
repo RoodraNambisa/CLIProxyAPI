@@ -17,7 +17,7 @@ type chatGPTWebWork struct {
 	closed                       bool
 	refreshes                    sync.WaitGroup
 	relogins                     sync.WaitGroup
-	logins                       sync.WaitGroup
+	calls                        sync.WaitGroup
 	coordinator                  *ChatGPTWebLoginCoordinator
 	sharedRefresh                singleflight.Group
 	reconciling, requested, full bool
@@ -55,6 +55,34 @@ func (w *chatGPTWebWork) admit(group *sync.WaitGroup) context.Context {
 	}
 	group.Add(1)
 	return w.contextLocked()
+}
+
+// trackCall owns a blocking provider operation. Management can hold an
+// account gate across login and persistence. Direct login and library
+// maintenance calls need only cancellation and an executor drain slot.
+func (w *chatGPTWebWork) trackCall(ctx context.Context) (context.Context, func(), error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	life := w.admit(&w.calls)
+	if life == nil {
+		return nil, nil, context.Canceled
+	}
+	op, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(life, cancel)
+	release := func() {
+		stop()
+		cancel()
+		w.calls.Done()
+	}
+	if life.Err() != nil || w.stopped() {
+		release()
+		return nil, nil, context.Canceled
+	}
+	return op, release, nil
 }
 
 // seal returns the cancel function for use after releasing the config lock.

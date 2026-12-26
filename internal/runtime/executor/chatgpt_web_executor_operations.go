@@ -195,7 +195,7 @@ func (e *ChatGPTWebExecutor) Login(ctx context.Context, input chatgptwebauth.Log
 	if e == nil || e.authService == nil {
 		return nil, errors.New("chatgpt web authentication service is unavailable")
 	}
-	op, done, err := e.work.trackLogin(ctx)
+	op, done, err := e.work.trackCall(ctx)
 	if err != nil {
 		return nil, err
 	}

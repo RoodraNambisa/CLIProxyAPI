@@ -13,21 +13,31 @@ import (
 // CleanupLibrary is invoked by a credential maintenance task.
 // Its errors do not pass through model usage accounting or credential cooling.
 func (e *ChatGPTWebExecutor) CleanupLibrary(ctx context.Context, auth *coreauth.Auth, observe func(chatgptwebauth.LibraryCleanupProgress)) (chatgptwebauth.LibraryCleanupProgress, error) {
-	request, closeClient, err := e.libraryRequestClient(ctx, auth)
-	if err != nil {
-		return chatgptwebauth.LibraryCleanupProgress{}, err
-	}
-	defer closeClient()
-	return chatgptwebauth.CleanupLibrary(ctx, request, observe)
+	return e.cleanupLibrary(ctx, auth, nil, observe)
 }
 
 func (e *ChatGPTWebExecutor) CleanupLibraryWhenFull(ctx context.Context, auth *coreauth.Auth, requiredBytes int64, observe func(chatgptwebauth.LibraryCleanupProgress)) (chatgptwebauth.LibraryCleanupProgress, error) {
-	request, closeClient, err := e.libraryRequestClient(ctx, auth)
+	return e.cleanupLibrary(ctx, auth, &requiredBytes, observe)
+}
+
+func (e *ChatGPTWebExecutor) cleanupLibrary(ctx context.Context, auth *coreauth.Auth, required *int64, observe func(chatgptwebauth.LibraryCleanupProgress)) (chatgptwebauth.LibraryCleanupProgress, error) {
+	if e == nil {
+		return chatgptwebauth.LibraryCleanupProgress{}, context.Canceled
+	}
+	op, done, err := e.work.trackCall(ctx)
+	if err != nil {
+		return chatgptwebauth.LibraryCleanupProgress{}, err
+	}
+	defer done()
+	request, closeClient, err := e.libraryRequestClient(op, auth)
 	if err != nil {
 		return chatgptwebauth.LibraryCleanupProgress{}, err
 	}
 	defer closeClient()
-	return chatgptwebauth.CleanupLibraryWhenFull(ctx, request, requiredBytes, observe)
+	if required != nil {
+		return chatgptwebauth.CleanupLibraryWhenFull(op, request, *required, observe)
+	}
+	return chatgptwebauth.CleanupLibrary(op, request, observe)
 }
 
 func chatGPTWebLibraryUploadSize(err error, size int) error {

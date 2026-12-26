@@ -24,38 +24,10 @@ func NewChatGPTWebLoginCoordinator() *ChatGPTWebLoginCoordinator {
 	return &ChatGPTWebLoginCoordinator{gates: make(map[string]*chatGPTWebLoginGate)}
 }
 
-// trackLogin protects a unit of work against shutdown. It never acquires an
-// account gate. Management holds the gate across both login and persistence,
-// while direct Login calls only need the executor's cancellation and drain.
-func (w *chatGPTWebWork) trackLogin(ctx context.Context) (context.Context, func(), error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
-	}
-	life := w.admit(&w.logins)
-	if life == nil {
-		return nil, nil, context.Canceled
-	}
-	op, cancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(life, cancel)
-	release := func() {
-		stop()
-		cancel()
-		w.logins.Done()
-	}
-	if life.Err() != nil || w.stopped() {
-		release()
-		return nil, nil, context.Canceled
-	}
-	return op, release, nil
-}
-
 // beginLogin ties account serialization to the executor that admitted
 // this caller. A canceled waiter never acquires or keeps a free account.
 func (w *chatGPTWebWork) beginLogin(ctx context.Context, key string) (context.Context, func(), error) {
-	op, done, err := w.trackLogin(ctx)
+	op, done, err := w.trackCall(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -40,7 +40,7 @@ func (e *ChatGPTWebExecutor) shutdown() {
 		e.backgroundQueue.close()
 	}
 	e.work.relogins.Wait()
-	e.work.logins.Wait()
+	e.work.calls.Wait()
 	if e.sentinelRuntime != nil {
 		e.sentinelRuntime.Close()
 	}
