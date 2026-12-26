@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 
+	"github.com/google/uuid"
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/proxypool"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v6/sdk/cliproxy/auth"
 )
@@ -20,6 +21,9 @@ type credentialView struct {
 // revision. It does not retain its manager. Retiring it cancels work and
 // detaches previous task results and caches from the next binding.
 type credentialBinding struct {
+	// Separate two bindings even when their in-memory revisions start at
+	// the same value. This identifier carries no account or path data.
+	scopeID       string
 	lifetime      context.Context
 	retire        context.CancelFunc
 	plans         planRefreshController
@@ -53,7 +57,7 @@ func (h *Handler) credentialView() credentialView {
 		}
 		if bound == nil || bound.generation != generation || bound.root != root || bound.storeRevision != version {
 			ctx, cancel := context.WithCancel(lifetime)
-			next := &credentialBinding{generation: generation, storeRevision: version, root: root, lifetime: ctx, retire: cancel}
+			next := &credentialBinding{scopeID: uuid.NewString(), generation: generation, storeRevision: version, root: root, lifetime: ctx, retire: cancel}
 			// On the first load both views can be nil while a proxy pool is
 			// replaced. Publish only the pool and manager captured together.
 			h.mu.Lock()

@@ -10,6 +10,7 @@ import (
 type credentialTaskOperation struct {
 	credentialOperation
 	lifetime context.Context
+	scopeID  string
 }
 
 func (h *Handler) credentialTaskOperation() credentialTaskOperation {
@@ -22,7 +23,7 @@ func (h *Handler) credentialTaskOperation() credentialTaskOperation {
 		b := view.binding
 		if view.manager == op.owner.manager && b.generation == op.owner.generation &&
 			b.storeRevision == op.storeRevision && b.lifetime.Err() == nil {
-			return credentialTaskOperation{credentialOperation: op, lifetime: b.lifetime}
+			return credentialTaskOperation{credentialOperation: op, lifetime: b.lifetime, scopeID: b.scopeID}
 		}
 	}
 }

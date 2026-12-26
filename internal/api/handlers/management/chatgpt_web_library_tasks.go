@@ -21,11 +21,20 @@ func (h *Handler) GetChatGPTWebLibraryCleanup(c *gin.Context) {
 		return
 	}
 	c.Header("Cache-Control", "no-store")
-	var snapshot *coreauth.LibraryCleanupTask
-	if manager := h.coreAuthRuntimeManager(); manager != nil && !h.tasks.disabled && !h.lifetime.stopping() {
-		snapshot = manager.LibraryCleanup().PublicSnapshot(page)
+	if h == nil || h.tasks.disabled || h.lifetime.stopping() {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "library cleanup is unavailable"})
+		return
 	}
-	c.JSON(http.StatusOK, gin.H{"task": snapshot})
+	view := h.credentialView()
+	if view.manager == nil {
+		c.JSON(http.StatusOK, gin.H{"task": nil})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"task":                          view.manager.LibraryCleanup().PublicSnapshot(page),
+		"supports_credential_revisions": true,
+		"selection_revision":            librarySelectionRevision(view.binding.scopeID, view.manager.LibraryCleanupRevision()),
+	})
 }
 
 func (h *Handler) CancelChatGPTWebLibraryCleanup(c *gin.Context) {
@@ -40,11 +49,19 @@ func (h *Handler) CancelChatGPTWebLibraryCleanup(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"task": task})
 }
 
+// An explicit "all" confirmation protects membership without sending every
+// name. Named selections use each listed credential's own edit revision.
+func librarySelectionRevision(scope string, revision uint64) string {
+	return scope + "." + strconv.FormatUint(revision, 10)
+}
+
 type libraryCleanupRequest struct {
-	Names       []string `json:"names"`
-	All         bool     `json:"all"`
-	Confirm     bool     `json:"confirm_delete_all_files"`
-	Concurrency int      `json:"concurrency"`
+	Revisions         credentialRevisions `json:"credential_revisions,omitzero"`
+	SelectionRevision credentialRevision  `json:"selection_revision,omitzero"`
+	Names             []string            `json:"names"`
+	All               bool                `json:"all"`
+	Confirm           bool                `json:"confirm_delete_all_files"`
+	Concurrency       int                 `json:"concurrency"`
 }
 
 func (r libraryCleanupRequest) valid() bool {
@@ -52,9 +69,9 @@ func (r libraryCleanupRequest) valid() bool {
 		return false
 	}
 	if r.All {
-		return len(r.Names) == 0
+		return len(r.Names) == 0 && r.Revisions == nil
 	}
-	return len(r.Names) > 0 && len(r.Names) <= libraryCleanupMaxTargets
+	return r.SelectionRevision == "" && len(r.Names) > 0 && len(r.Names) <= libraryCleanupMaxTargets && r.Revisions.covers(r.Names)
 }
 
 // Resolve every name using the same directory. A nil ID list is reserved
@@ -70,8 +87,15 @@ func (r libraryCleanupRequest) targets(ctx context.Context, op credentialTaskOpe
 			return nil, errCredentialOwnerChanged
 		}
 		auth := op.findManagedAuth(name)
-		if auth == nil || !strings.EqualFold(auth.Provider, chatgptwebauth.Provider) {
+		isWeb := auth != nil && strings.EqualFold(auth.Provider, chatgptwebauth.Provider)
+		if r.Revisions != nil && (!isWeb || !matchesEditTarget(auth, r.Revisions[name], "")) {
+			return nil, errEditConflict
+		}
+		if !isWeb {
 			return nil, errors.New("selection contains a missing or non-ChatGPT Web credential")
+		}
+		if _, duplicate := names[auth.ID]; duplicate && r.Revisions != nil {
+			return nil, errors.New("each conditional library target must be unique")
 		}
 		ids = append(ids, auth.ID)
 		names[auth.ID] = name
@@ -110,16 +134,17 @@ func (h *Handler) StartChatGPTWebLibraryCleanup(c *gin.Context) {
 		return
 	}
 	if !request.valid() {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "confirm deletion, choose names or all, and set concurrency to an integer from 1 to 32"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "confirm deletion, choose names or all with matching revisions, and set concurrency to an integer from 1 to 32"})
 		return
 	}
 	ctx := c.Request.Context()
-	if ctx.Err() != nil || !op.currentTaskTarget() {
+	if ctx.Err() != nil || !op.currentTaskTarget() ||
+		(request.SelectionRevision != "" && string(request.SelectionRevision) != librarySelectionRevision(op.scopeID, revision)) {
 		writeCredentialAdmissionError(c, errCredentialOwnerChanged)
 		return
 	}
 	targets, err := request.targets(ctx, op)
-	if ctx.Err() != nil || !op.currentTaskTarget() || revision != manager.LibraryCleanupRevision() {
+	if ctx.Err() != nil || !op.currentTaskTarget() || revision != manager.LibraryCleanupRevision() || credentialSelectionChanged(err) {
 		writeCredentialAdmissionError(c, errCredentialOwnerChanged)
 		return
 	}
@@ -129,7 +154,7 @@ func (h *Handler) StartChatGPTWebLibraryCleanup(c *gin.Context) {
 	}
 	task, err := op.startLibraryCleanup(&h.lifetime, targets, request.Concurrency)
 	if err != nil {
-		if credentialOwnerChanged(err) || errors.Is(err, context.Canceled) {
+		if credentialOwnerChanged(err) || errors.Is(err, context.Canceled) || !op.currentTaskTarget() || revision != manager.LibraryCleanupRevision() {
 			writeCredentialAdmissionError(c, errCredentialOwnerChanged)
 			return
 		}

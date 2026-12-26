@@ -28,6 +28,12 @@ aliases, then waits for in-flight execution leases without canceling them.
 Deletion uses the credential's own persona and configured proxy. Finishing or
 canceling maintenance never changes its persisted enabled/disabled state.
 
+The panel keeps the version of each credential when you select it. For all
+accounts, confirmation covers the Web credential list at that point in time.
+If an account was replaced under the same name or the selection changed, review
+the scope and confirm again. The panel warns when an older server cannot
+verify the selection.
+
 The complete inventory is paginated, then deleted in batches of 20. A successful
 HTTP response is insufficient: each returned file result must identify the
 requested library file and contain `success: true`. Missing or ambiguous results
@@ -43,6 +49,12 @@ but does not undo completed deletions. Request-owned connections are closed on
 cancellation. The latest progress survives page reloads, but is memory-only and
 is replaced by the next job or lost on server restart. Jobs are limited to 50,000
 runtime credentials; queued targets retain IDs, not copies of tokens or cookies.
+
+Shutting down the management handler that started a manual job or changing
+its credential binding cancels the job and retires its progress. Closing a
+handler that only read progress leaves other jobs running. Replacing the
+credential store cancels its jobs and removes their visible progress. Files
+already deleted cannot be recovered.
 
 Credentials must have usable access tokens. Authentication failures are shown
 as such; cleanup does not automatically log in, cool credentials, or change
@@ -97,3 +109,21 @@ Progress includes credential name, stage, counts, capacity snapshots and safe
 error categories. It excludes file inventories, file content, account tokens,
 cookies and signed URLs. All upstream errors remain isolated from business
 request retry, cooling and usage accounting.
+
+### Confirming the cleanup scope
+
+Read progress first. When the response includes `supports_credential_revisions: true`,
+use the matching condition below. The request body limit is 4 MiB.
+
+- For selected files, send `credential_revisions` alongside `names`. Map each
+  selected file name exactly once to the `credential_revision` listed when
+  you selected it. Keep that revision across pages.
+- For `all: true`, send the `selection_revision` from the progress response
+  at confirmation time. This avoids sending the entire list. Keep the confirmed
+  revision when polling later.
+
+Partial conditions or mixed scopes return 400. If a target changed, the server
+returns 409 with `credential_changed` and starts no job for that submission.
+Reload the credentials and confirm the scope again. After a timeout, check
+progress before resubmitting. Older clients can still omit conditions. In that
+case the server can only check for changes after it receives the request.

@@ -46,6 +46,7 @@
 | 恢复、清除冷却 | `POST /auth-files/restore` 与 `name` 同级传 `credential_revision`。清除选定冷却时在 `items` 的每一项里传入对应版本 | 在执行前核对。若在后续写入期间目标变化，先刷新列表确认已经完成的操作 |
 | 重新登录 | `POST /chatgpt-web/auth-files/{name}/relogin` 用 `X-CPA-Credential-Revision` 请求头携带版本，同步和异步请求均适用 | 保留该请求头，发生冲突后重新选择 |
 | Web 账号信息刷新 | [支持版本检查时](management-tasks_CN.md#chatgpt-web-账号信息刷新)，在每批 `names` 旁传 `credential_revisions` | 遇到 `account_info_credential_changed` 停止后续批次。旧任务不可见时核对已生效的结果 |
+| [Web 资料库清理](chatgpt-web-library-cleanup_CN.md#确认清理范围) | 进度查询声明支持版本核对时，指定凭证使用 `credential_revisions`，全部账号使用确认时的 `selection_revision` | 收到 `credential_changed` 时撤销原确认，重新选择。任务忙或请求超时先查进度 |
 | 文件转换任务 | 按名称提交时附带 `credential_revisions`，详见[任务说明](management-tasks_CN.md) | 逐条检查任务结果，跳过已被替换的源文件 |
 
 模型探测、推理验证、API 代调、渠道模型查询和 Grok 目录刷新都按请求开始时的实例处理。等待期间切换凭证管理器、目录或存储，或用新账号替换所选文件时，接口以 409 和 `credential_changed` 拒绝旧结果。已发出的请求可能产生用量，客户端应重新选择目标后再决定是否重试。同一文件的正常凭证续期可以保留查询结果。
