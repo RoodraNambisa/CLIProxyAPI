@@ -4,6 +4,7 @@ import "testing"
 
 func TestModuleBoundaries(t *testing.T) {
 	const reg = modulePrefix + "internal/registry"
+	const auth = modulePrefix + "sdk/cliproxy/auth"
 	for _, tc := range []struct {
 		name, dir, src string
 		want           int
@@ -42,6 +43,18 @@ func TestModuleBoundaries(t *testing.T) {
 		{"task handler", "internal/api/handlers/management", "type webCredentialWork struct{open func() *Handler}", 1},
 		{"report handler", "internal/api/handlers/management", "type usageReport struct{*Handler}", 1},
 		{"capture handler", "internal/api/handlers/management", "type captureEndpoints struct{h *Handler}", 1},
+		{"cleanup job retains directory owner", "sdk/cliproxy/auth", "type libraryCleanupJob struct{owner *Manager}", 1},
+		{"maintenance callback retains manager", "sdk/cliproxy/auth", "type maintenanceRunner func(*Manager)error", 1},
+		{"cleanup task holds manager at package scope", "sdk/cliproxy/auth", "var shared LibraryCleanupManager", 1},
+		{"cleanup request retains handler", "internal/api/handlers/management", "type libraryCleanupRequest struct{owner *Handler}", 1},
+		{"web login commit depends on concrete manager", "internal/runtime/executor", "import a \"" + auth + "\"\ntype webReloginCommit struct{owner *a.Manager}", 1},
+		{"web worker takes concrete manager", "internal/runtime/executor", "import \"" + auth + "\"\nfunc (chatGPTWebReloginFlights) accept(*auth.Manager){}", 1},
+		{"web worker takes credential", "internal/runtime/executor", "import \"" + auth + "\"\nfunc (chatGPTWebReloginFlights) accept(*auth.Auth){}", 0},
+		{"web executor adapter owns manager", "internal/runtime/executor", "import a \"" + auth + "\"\ntype ChatGPTWebExecutor struct{owner *a.Manager}", 0},
+		{"web login table retains executor", "internal/runtime/executor", "type chatGPTWebReloginFlights struct{owner *ChatGPTWebExecutor}", 1},
+		{"web login commit retains executor", "internal/runtime/executor", "func (webReloginCommit) save(e *ChatGPTWebExecutor){}", 1},
+		{"web login commit uses conditional writes", "internal/runtime/executor", "type webReloginCommit struct{directory webReloginDirectory}", 0},
+		{"shared login table", "internal/runtime/executor", "var shared chatGPTWebReloginFlights", 1},
 		{"web queue retains executor", "internal/runtime/executor", "type chatGPTWebReloginQueue struct{executor *ChatGPTWebExecutor}", 1},
 		{"web queue capability", "internal/runtime/executor", "type chatGPTWebReloginQueue struct{target chatGPTWebReloginTarget}", 0},
 		{"shared session aliases", "internal/cache", "var aliases = NewCodexIdentityAliases()", 1},

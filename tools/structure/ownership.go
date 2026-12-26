@@ -25,15 +25,28 @@ var loginAndBatchState = []string{
 	"credentialTaskOperation", "credentialTaskLease", "chatGPTWebLoginTaskManager", "chatGPTWebMutationTaskManager", "codexAgentIdentityTaskManager",
 }
 
+// Queue and account workers consume capabilities. Only the executor
+// adapter needs the complete credential manager.
+var webWorkerState = []string{
+	"chatGPTWebWork", "ChatGPTWebLoginCoordinator", "chatGPTWebReloginQueue",
+	"chatGPTWebReloginFlights", "chatGPTWebReloginFlight", "webReloginCommit",
+	"chatGPTWebAccountInfoRuntime", "accountInfoAccess", "accountInfoTaskScope",
+	"accountInfoWaitList", "accountInfoReadyQueue", "accountInfoScheduleQueue",
+}
+var webWorkerComponents = slices.Concat(webWorkerState, []string{
+	"chatGPTWebReloginTarget", "webReloginDirectory", "accountInfoDirectory", "accountInfoSource",
+})
+
 var ownershipRules = map[string]ownershipRule{
 	webAuthPackage:              {"Service", webLoginComponents},
-	"internal/runtime/executor": {"ChatGPTWebExecutor", []string{"chatGPTWebWork", "ChatGPTWebLoginCoordinator", "chatGPTWebReloginQueue", "chatGPTWebReloginTarget", "chatGPTWebAccountInfoRuntime", "accountInfoAccess", "accountInfoTaskScope", "accountInfoWaitList", "accountInfoReadyQueue", "accountInfoScheduleQueue"}},
+	"internal/runtime/executor": {"ChatGPTWebExecutor", webWorkerComponents},
 	"sdk/auth":                  {"Manager", []string{"loginTarget", "callbackWait"}},
 	"sdk/cliproxy": {"Service", []string{
 		"modelSyncQueue", "maintenanceQueue", "modelOperationLocks", "usageWriterLoop", "usageRestoreState", "serviceLifetime",
 	}},
 	"sdk/cliproxy/auth": {"Manager", []string{
 		"credentialDirectory", "credentialStorage", "credentialChange", "credentialUpdate", "credentialRemoval", "removalPlan", "retainedSource", "updatePublication", "lifecycleHooks", "hookList", "credentialReader", "credentialWriter", "authTransports",
+		"authMaintenanceState", "maintenanceCall", "maintenanceRunner", "libraryCleanupJob", "LibraryCleanupTarget",
 		"executorDirectory", "executorLifecycle", "executorRetirement", "providerDispatch", "responseSummaries", "streamAttempt", "streamDelivery", "streamBodies",
 		"refreshCoordinatorState", "refreshScheduleSource", "authAutoRefreshLoop", "persistenceGate", "resultPipeline",
 		"requestRounds", "authScheduler", "schedulerAttempt", "candidateRules", "prioritySelection", "compatibilitySelection", "recoveryPreview", "weightedRequestReservation",
@@ -42,7 +55,7 @@ var ownershipRules = map[string]ownershipRule{
 	"internal/usage": {"RequestStatistics", []string{"detailLookup", "retainedWindow", "usageTimeline", "usageQueries", "historyState"}},
 	"internal/api/handlers/management": {"Handler", slices.Concat(loginAndBatchState, []string{
 		"configurationStore", "configTransaction", "configPublication", "SettingsEndpoints", "ProviderKeysEndpoints",
-		"managementAccess", "managementTasks", "managementLifetime", "providerListSnapshot", "planRefreshController",
+		"managementAccess", "managementTasks", "managementLifetime", "libraryCleanupRequest", "providerListSnapshot", "planRefreshController",
 		"credentialHookStore", "credentialOperation", "credentialEdit", "credentialView", "credentialDiagnostics", "credentialBinding", "accountDisclosure",
 		"webCredentialWork", "webMutationBatch", "identityConversion", "loginOwner", "captureEndpoints", "LogEndpoints", "logResources", "logReaderSlots", "queuedCredential",
 		"usageManagement", "usageHistoryOperation", "usageReport", "UsageReports", "usageDirectory", "usageQueryCaches",
@@ -60,9 +73,9 @@ var scopedRuntimeTypes = map[string][]string{
 	"internal/sentinelservice":        {"Service"},
 	"internal/managementasset":        {"Updater", "updateTarget", "FileServer"},
 	"internal/runtime/executor/helps": {"codexReplayHistory"},
-	"sdk/cliproxy/auth":               {"executorDirectory", "responseSummaries", "streamDelivery", "streamAttempt", "streamBodies", "authScheduler", "credentialDirectory", "authTransports", "resultPipeline", "lifecycleHooks", "hookList"},
+	"sdk/cliproxy/auth":               {"executorDirectory", "authMaintenanceState", "maintenanceCall", "libraryCleanupJob", "LibraryCleanupManager", "responseSummaries", "streamDelivery", "streamAttempt", "streamBodies", "authScheduler", "credentialDirectory", "authTransports", "resultPipeline", "lifecycleHooks", "hookList"},
 	"sdk/api/handlers/openai":         {"websocketToolPairRegistry", "websocketToolPairState"},
-	"internal/runtime/executor":       {"chatGPTWebWork", "chatGPTWebAccountInfoRuntime", "accountInfoAccess", "accountInfoTaskScope", "accountInfoWaitList", "accountInfoReadyQueue", "accountInfoScheduleQueue", "ChatGPTWebLoginCoordinator", "chatGPTWebReloginQueue", "SessionRuntime", "codexWebsocketSessionStore", "xaiWebsocketIDStateStore", "codexTurnStateOriginTracker"},
+	"internal/runtime/executor":       slices.Concat(webWorkerState, []string{"SessionRuntime", "codexWebsocketSessionStore", "xaiWebsocketIDStateStore", "codexTurnStateOriginTracker"}),
 	"internal/api/handlers/management": slices.Concat(loginAndBatchState, []string{
 		"usageQueryCaches", "credentialBinding", "managementTasks", "logResources", "logReaderSlots", "serverIdentity", "managementAccess", "credentialResources",
 	}),
@@ -88,6 +101,7 @@ func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) 
 	computeBoundary(file, f, add)
 	checkLoginBoundaries(dir, f, add)
 	registryName := ""
+	var webDirectory ownershipRule
 	for _, imp := range f.Imports {
 		id, err := strconv.Unquote(imp.Path.Value)
 		if err != nil {
@@ -108,6 +122,17 @@ func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) 
 		}
 		if dir == "internal/usage" && id == "github.com/gin-gonic/gin" && path.Base(file) != "request_metadata.go" {
 			add("read HTTP metadata in request_metadata.go", imp.Pos())
+		}
+		if dir == "internal/runtime/executor" && id == modulePrefix+"sdk/cliproxy/auth" {
+			name := "auth"
+			if imp.Name != nil {
+				name = imp.Name.Name
+			}
+			if name == "." {
+				add("use a qualified credential manager import", imp.Pos())
+			} else if name != "_" {
+				webDirectory = ownershipRule{name + ".Manager", webWorkerComponents}
+			}
 		}
 		if dir == "sdk/cliproxy/auth" && id == modulePrefix+"internal/registry" {
 			registryName = "registry"
@@ -131,6 +156,9 @@ func (r *report) checkBoundaries(file string, f *ast.File, line func(token.Pos) 
 				}
 				return true
 			})
+		}
+		if webDirectory.coordinator != "" {
+			webDirectory.checkDeclaration(decl, add)
 		}
 		if checkOwner {
 			rule.checkDeclaration(decl, add)
@@ -203,6 +231,9 @@ func dependsOn(node ast.Expr, name string) bool {
 	ast.Inspect(node, func(n ast.Node) bool {
 		switch v := n.(type) {
 		case *ast.SelectorExpr:
+			if pkg, ok := ast.Unparen(v.X).(*ast.Ident); ok && name == pkg.Name+"."+v.Sel.Name {
+				found = true
+			}
 			return false
 		case *ast.Ident:
 			found = found || v.Name == name
