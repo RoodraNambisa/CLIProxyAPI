@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"testing"
 )
@@ -51,5 +52,34 @@ func TestStoreLifetimeRetiresOnlyTheReplacedOwner(t *testing.T) {
 	next, revision := a.CredentialStoreLifetime()
 	if ctx.Err() == nil || next.Err() != nil || peer.Err() != nil || next == ctx || revision == version {
 		t.Fatal("store rebind did not release only its previous observers")
+	}
+}
+
+func TestCredentialStoreLifetimeForRejectsAStaleOrForeignCaller(t *testing.T) {
+	m := NewManagerWithIsolatedModels(nil, nil, nil)
+	foreign := NewManagerWithIsolatedModels(nil, nil, nil)
+	defer func() { _ = m.CloseExecutors(); _ = foreign.CloseExecutors() }()
+	caller, cancel := context.WithCancel(t.Context())
+	owner, version, err := m.CredentialStoreLifetimeFor(caller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := m.WithCredentialStoreRevision(caller, version)
+	cancel()
+	if owner.Err() != nil {
+		t.Fatal("caller owns the lifetime")
+	}
+	if _, _, err := foreign.CredentialStoreLifetimeFor(original); !errors.Is(err, ErrCredentialStoreChanged) {
+		t.Fatal("another manager accepted the condition")
+	}
+	m.SetStore(nil)
+	if owner.Err() == nil {
+		t.Fatal("replaced store was not retired")
+	}
+	if next, _, err := m.CredentialStoreLifetimeFor(original); next != nil || !errors.Is(err, ErrCredentialStoreChanged) {
+		t.Fatal("stale condition received the new store")
+	}
+	if next, v, err := m.CredentialStoreLifetimeFor(t.Context()); err != nil || next.Err() != nil || v == version {
+		t.Fatal("new store unavailable")
 	}
 }

@@ -131,13 +131,27 @@ func (m *Manager) CredentialStoreLifetime() (context.Context, uint64) {
 	if m == nil {
 		return context.Background(), 0
 	}
-	m.mu.RLock()
-	scope, revision := m.storage.lifetime, m.storage.revision
-	m.mu.RUnlock()
-	if scope == nil {
-		scope = context.Background()
+	lifetime, revision, _ := m.CredentialStoreLifetimeFor(nil)
+	return lifetime, revision
+}
+
+// CredentialStoreLifetimeFor verifies a caller's original store before
+// starting independent work. The lifetime is owned by the storage generation,
+// not by the request. Carry the revision into conditional writes as well.
+func (m *Manager) CredentialStoreLifetimeFor(ctx context.Context) (context.Context, uint64, error) {
+	if m == nil {
+		return nil, 0, ErrCredentialStoreChanged
 	}
-	return scope, revision
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if err := m.checkStoreCondition(ctx); err != nil {
+		return nil, 0, err
+	}
+	lifetime := m.storage.lifetime
+	if lifetime == nil {
+		lifetime = context.Background()
+	}
+	return lifetime, m.storage.revision, nil
 }
 
 // CredentialStoreSnapshot pairs an injected backend with its current generation.
