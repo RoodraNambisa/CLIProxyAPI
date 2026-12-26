@@ -361,18 +361,22 @@ func (h *Handler) SetProxyPoolManager(manager *proxypool.Manager) {
 	if h == nil {
 		return
 	}
+	// Serialize installations with SetConfig. Validate and prepare the pool
+	// outside the handler lock, then switch bindings in one publication.
+	h.settings.reload.Lock()
+	defer h.settings.reload.Unlock()
+	if manager != nil {
+		if err := manager.UpdateConfig(h.currentConfig()); err != nil {
+			log.WithError(err).Error("failed to initialize proxy pool runtime configuration")
+			return
+		}
+	}
 	h.mu.Lock()
 	if h.proxyPoolManager != manager {
 		h.credentialResources().retireBinding()
+		h.proxyPoolManager = manager
 	}
-	h.proxyPoolManager = manager
 	h.mu.Unlock()
-	cfg := h.currentConfig()
-	if manager != nil {
-		if errProxyConfig := manager.UpdateConfig(cfg); errProxyConfig != nil {
-			log.WithError(errProxyConfig).Error("failed to initialize proxy pool runtime configuration")
-		}
-	}
 }
 
 // SetLocalPassword configures the runtime-local password accepted for localhost requests.
