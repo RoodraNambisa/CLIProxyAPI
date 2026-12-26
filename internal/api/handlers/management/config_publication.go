@@ -5,6 +5,24 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v6/internal/requestcapture"
 )
 
+// Constructors and lazy readers materialize the same initial draft.
+// No runtime has been replaced, so existing routing readers retain their
+// generation. Subsequent changes go through publishRuntimeSnapshot.
+func (store *configurationStore) initialize() error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.published.Load() != nil {
+		return nil
+	}
+	snapshot, err := config.Clone(store.draft)
+	if err != nil {
+		return err
+	}
+	store.bindConfigSource(snapshot)
+	store.published.Store(snapshot)
+	return nil
+}
+
 // All publication and capture starts share the configuration lock. Revoke
 // sensitive data before a caller can observe a stricter policy or a new root.
 func (h *Handler) publishRuntimeSnapshot(next *config.Config) {

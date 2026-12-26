@@ -247,3 +247,33 @@ func TestLibraryRebindingStopsOnlyTheOriginalJob(t *testing.T) {
 		})
 	}
 }
+
+func TestCredentialRootInitializationAndReplacement(t *testing.T) {
+	cfg := &config.Config{AuthDir: t.TempDir()}
+	h := &Handler{settings: configurationStore{draft: cfg}}
+	defer func() { _ = h.Shutdown(t.Context()) }()
+	initial := h.routingSnapshot()
+	view := h.credentialView()
+	if view.config.AuthDir != cfg.AuthDir || view.binding.generation != initial.generation {
+		t.Fatal("lazy initialization invalidated the routing reader")
+	}
+	if err := h.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if view.binding.lifetime.Err() != nil {
+		t.Fatal("same directory invalidated the binding")
+	}
+	if err := h.SetConfig(nil); err != nil {
+		t.Fatal(err)
+	}
+	if view.binding.lifetime.Err() == nil {
+		t.Fatal("removing the configuration retained old work")
+	}
+	empty := h.credentialView()
+	if err := h.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if empty.binding.lifetime.Err() == nil {
+		t.Fatal("installing the first directory retained unconfigured work")
+	}
+}

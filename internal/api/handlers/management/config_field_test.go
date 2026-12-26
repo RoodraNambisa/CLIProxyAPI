@@ -33,7 +33,7 @@ func configFieldRouter(t *testing.T, body string, solver bool) (*Handler, *gin.E
 		t.Fatal(err)
 	}
 	h := &Handler{settings: configurationStore{draft: cfg, path: path}, access: managementAccess{envSecret: "fixture-manager", failed: map[string]*attemptInfo{}}, sentinelOnly: solver}
-	if err = h.publishConfigSnapshot(cfg); err != nil {
+	if err = h.settings.initialize(); err != nil {
 		t.Fatal(err)
 	}
 	r := gin.New()

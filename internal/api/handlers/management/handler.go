@@ -168,7 +168,7 @@ func NewLoginHandler(cfg *config.Config, manager *coreauth.Manager) *Handler {
 		authManager: manager,
 		tokenStore:  sdkAuth.ServiceTokenStore(""),
 	}
-	if err := h.publishConfigSnapshot(cfg); err != nil {
+	if err := h.settings.initialize(); err != nil {
 		log.WithError(err).Error("failed to initialize login configuration snapshot")
 	}
 	return h
@@ -209,7 +209,7 @@ func newHandler(cfg *config.Config, configFilePath string, manager *coreauth.Man
 	); errJournal != nil {
 		log.WithError(errJournal).Warn("failed to initialize manual ChatGPT Web re-login operation journal")
 	}
-	if errSnapshot := h.publishConfigSnapshot(cfg); errSnapshot != nil {
+	if errSnapshot := h.settings.initialize(); errSnapshot != nil {
 		log.WithError(errSnapshot).Error("failed to initialize management configuration snapshot")
 	}
 	h.panel.Configure(configFilePath, cfg)
@@ -226,37 +226,11 @@ func (h *Handler) currentConfig() *config.Config {
 	if snapshot := h.settings.published.Load(); snapshot != nil {
 		return snapshot
 	}
-	// A few embedders construct Handler values directly. Lazily publish their
-	// initial mutable configuration so those readers receive the same immutable
-	// snapshot as handlers created through NewHandler.
-	h.settings.mu.Lock()
-	defer h.settings.mu.Unlock()
-	if snapshot := h.settings.published.Load(); snapshot != nil {
-		return snapshot
-	}
-	snapshot, errClone := config.Clone(h.settings.draft)
-	if errClone != nil {
-		log.WithError(errClone).Error("failed to create management configuration snapshot")
+	if err := h.settings.initialize(); err != nil {
+		log.WithError(err).Error("failed to create management configuration snapshot")
 		return nil
 	}
-	h.settings.bindConfigSource(snapshot)
-	h.publishRuntimeSnapshot(snapshot)
-	return snapshot
-}
-
-// publishConfigSnapshot clones the mutable management configuration before
-// making it visible to concurrent request readers.
-func (h *Handler) publishConfigSnapshot(cfg *config.Config) error {
-	if h == nil {
-		return nil
-	}
-	snapshot, errClone := config.Clone(cfg)
-	if errClone != nil {
-		return errClone
-	}
-	h.settings.bindConfigSource(snapshot)
-	h.publishRuntimeSnapshot(snapshot)
-	return nil
+	return h.settings.published.Load()
 }
 
 // startAttemptCleanup launches a background goroutine that periodically

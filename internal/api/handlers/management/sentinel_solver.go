@@ -24,7 +24,7 @@ func NewSentinelOnlyHandler(cfg *config.Config, path string) (*Handler, error) {
 		tasks:        managementTasks{disabled: true},
 		sentinelOnly: true,
 	}
-	if err := h.publishConfigSnapshot(cfg); err != nil {
+	if err := h.settings.initialize(); err != nil {
 		return nil, err
 	}
 	h.panel.Configure(path, cfg)
