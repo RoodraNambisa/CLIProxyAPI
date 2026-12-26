@@ -13,10 +13,11 @@ import (
 type executorSet map[string]ProviderExecutor
 
 type executorDirectory struct {
-	life      executorLifecycle
-	bindings  executorSet
-	published atomic.Pointer[executorSet]
-	fallbacks map[string]bool
+	life        executorLifecycle
+	bindings    executorSet
+	published   atomic.Pointer[executorSet]
+	fallbacks   map[string]bool
+	maintenance map[string]maintenanceCalls
 }
 
 func (d *executorDirectory) snapshot() executorSet { return *d.version() }
@@ -114,7 +115,7 @@ func (d *executorDirectory) register(provider string, next ProviderExecutor, pol
 	}
 	d.writableLocked()[provider] = next
 	if previous != nil {
-		change.retire = life.reserveCloseLocked(previous)
+		change.retire = d.retireLocked(provider, previous)
 	}
 	return change
 }
@@ -130,7 +131,7 @@ func (d *executorDirectory) unregister(provider string) executorChange {
 	delete(d.fallbacks, provider)
 	change := executorChange{previous: previous, accepted: true}
 	if d.life.phase == executorsRunning {
-		change.retire = d.life.reserveCloseLocked(previous)
+		change.retire = d.retireLocked(provider, previous)
 	}
 	return change
 }

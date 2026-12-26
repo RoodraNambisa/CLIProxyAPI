@@ -134,13 +134,17 @@ func (m *Manager) beginCloseExecutors() <-chan struct{} {
 		if p := m.routingPolicy.Load(); p != nil && p.owner != nil {
 			p.owner.aliases.Close()
 		}
-		go m.closeExecutors(executors)
+		outstanding := m.executors.stopMaintenance()
+		go m.closeExecutors(executors, outstanding)
 	}
 	return done
 }
 
-func (m *Manager) closeExecutors(executors []ProviderExecutor) {
+func (m *Manager) closeExecutors(executors []ProviderExecutor, outstanding map[string]maintenanceCalls) {
 	_ = m.LibraryCleanup().Shutdown(context.Background())
+	for _, calls := range outstanding {
+		calls.wait()
+	}
 	life := &m.executors.life
 	life.waitRefreshes()
 	var closeErr error

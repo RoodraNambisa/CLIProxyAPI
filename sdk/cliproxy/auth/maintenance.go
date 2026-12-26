@@ -9,7 +9,6 @@ import (
 
 var ErrAuthMaintenanceBusy = errors.New("credential is already in maintenance")
 
-type authMaintenanceState struct{ active bool }
 type authMaintenanceContextKey struct{}
 
 type AuthMaintenanceTarget struct {
@@ -102,11 +101,15 @@ func (m *Manager) AuthMaintenanceActive(id string) bool {
 	return m.credentials.maintenance[id] != nil
 }
 
-// RunAuthMaintenance blocks new selections atomically, drains existing leases,
-// then runs one operation using the same runtime instance and proxy binding.
-// Removal or replacement cancels the operation. Completion never re-enables a
-// credential that an operator disabled while maintenance was running.
+// RunAuthMaintenance reserves the selected credential and its related
+// identities, then drains admitted requests before invoking run. Removing
+// the credential, changing the store, or retiring the executor cancels the
+// operation. Completion restores only scheduling eligibility.
 func (m *Manager) RunAuthMaintenance(ctx context.Context, id string, run func(context.Context, *Auth, ProviderExecutor) error) error {
+	return m.runMaintenance(ctx, id, "", run)
+}
+
+func (m *Manager) runMaintenance(ctx context.Context, id, instance string, run func(context.Context, *Auth, ProviderExecutor) error) error {
 	if m == nil || run == nil {
 		return errors.New("maintenance is unavailable")
 	}
@@ -116,95 +119,20 @@ func (m *Manager) RunAuthMaintenance(ctx context.Context, id string, run func(co
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	m.mu.Lock()
-	current := m.credentials.get(id)
-	if current == nil || current.RuntimeInstanceRetired() || m.credentials.sessionCleanupPendingLocked(id) {
-		m.mu.Unlock()
-		return runtimeAuthInstanceRetiredError()
-	}
-	group := m.credentials.maintenanceGroupLocked(current)
-	for i, member := range group {
-		group[i] = member.Clone()
-	}
-	for _, member := range group {
-		if m.credentials.maintenance[member.ID] != nil || m.credentials.sessionCleanupPendingLocked(member.ID) {
-			m.mu.Unlock()
-			return ErrAuthMaintenanceBusy
-		}
-	}
-	if m.credentials.maintenance == nil {
-		m.credentials.maintenance = make(map[string]*authMaintenanceState)
-	}
-	reservation := &authMaintenanceState{active: true}
-	for _, member := range group {
-		m.credentials.maintenance[member.ID] = reservation
-		if state := member.instanceState; state != nil {
-			state.mu.Lock()
-			state.maintenance = true
-			state.mu.Unlock()
-		}
-		if m.scheduler != nil {
-			m.scheduler.blockAuth(member.ID)
-		}
-	}
-	auth := current.Clone()
-	m.mu.Unlock()
-	defer func() {
-		m.mu.Lock()
-		for _, member := range group {
-			if state := member.instanceState; state != nil {
-				state.mu.Lock()
-				state.maintenance = false
-				state.mu.Unlock()
-			}
-			if m.credentials.maintenance[member.ID] != reservation {
-				continue
-			}
-			delete(m.credentials.maintenance, member.ID)
-			if m.scheduler != nil && !m.credentials.sessionCleanupPendingLocked(member.ID) {
-				var latest *Auth
-				if a := m.credentials.get(member.ID); a != nil {
-					latest = a.Clone()
-				}
-				m.scheduler.unblockAuth(member.ID, latest)
-			}
-		}
-		m.mu.Unlock()
-		for _, member := range group {
-			m.queueRefreshReschedule(member.ID)
-		}
-	}()
-	for _, member := range group {
-		if state := member.instanceState; state != nil {
-			state.mu.Lock()
-			idle := state.executionsIdle
-			state.mu.Unlock()
-			if idle != nil {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-idle:
-				}
-			}
-		}
-	}
-	if err := ctx.Err(); err != nil {
+
+	reservation, err := m.reserveMaintenance(ctx, id, instance)
+	if err != nil {
 		return err
 	}
-	m.mu.RLock()
-	current = m.credentials.get(id)
-	if current == nil || current.instanceState != auth.instanceState || current.instanceID != auth.instanceID || current.RuntimeInstanceRetired() || m.credentials.sessionCleanupPendingLocked(id) {
-		m.mu.RUnlock()
-		return runtimeAuthInstanceRetiredError()
+	defer m.releaseMaintenance(reservation)
+	if err := reservation.wait(); err != nil {
+		return err
 	}
-	auth = current.Clone()
-	executor := m.executors.lookup(executorKeyFromAuth(auth))
-	if executor == nil {
-		m.mu.RUnlock()
-		return errors.New("maintenance executor is unavailable")
+	auth, err := m.maintenanceCredential(reservation)
+	if err != nil {
+		return err
 	}
-	leaseCtx, release, active := auth.BeginRuntimeExecution(context.WithValue(ctx, authMaintenanceContextKey{}, auth.instanceState))
-	m.mu.RUnlock()
+	leaseCtx, release, active := auth.BeginRuntimeExecution(context.WithValue(reservation.call.ctx, authMaintenanceContextKey{}, auth.instanceState))
 	if !active {
 		return runtimeAuthInstanceRetiredError()
 	}
@@ -213,5 +141,157 @@ func (m *Manager) RunAuthMaintenance(ctx context.Context, id string, run func(co
 	if err != nil {
 		return err
 	}
-	return run(leaseCtx, resolved, executor)
+	// A resolver can complete after cancellation. Never enter a provider with
+	// a retired credential, storage scope or executor after this wait.
+	if err := reservation.err(); err != nil {
+		return err
+	}
+	if err := leaseCtx.Err(); err != nil {
+		return err
+	}
+	if err := run(leaseCtx, resolved, reservation.call.executor); err != nil {
+		return err
+	}
+	if err := leaseCtx.Err(); err != nil {
+		return err
+	}
+	return reservation.err()
+}
+
+// These handles are enough to block admission and restore the latest state.
+// No credential contents are retained while waiting for the group to drain.
+type maintenanceMember struct {
+	id    string
+	state *authInstanceState
+	idle  <-chan struct{}
+}
+
+type authMaintenanceState struct {
+	id, instance, provider string
+	target                 *authInstanceState
+	members                []maintenanceMember
+	call                   *maintenanceCall
+	store                  context.Context
+	stopStore              func() bool
+}
+
+func (r *authMaintenanceState) err() error {
+	if r.store != nil && r.store.Err() != nil {
+		return context.Canceled
+	}
+	return r.call.ctx.Err()
+}
+
+func (r *authMaintenanceState) wait() error {
+	for _, member := range r.members {
+		if member.idle != nil {
+			select {
+			case <-r.call.ctx.Done():
+				return r.call.ctx.Err()
+			case <-member.idle:
+			}
+		}
+	}
+	return r.err()
+}
+
+// Directory and scheduler change under the same credential lock. Binding
+// admission uses a separate lifecycle lock and never invokes the provider.
+func (m *Manager) reserveMaintenance(ctx context.Context, id, instance string) (*authMaintenanceState, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d := &m.credentials
+	current := d.get(id)
+	if current == nil || current.RuntimeInstanceRetired() || d.sessionCleanupPendingLocked(id) ||
+		(instance != "" && current.instanceID != instance) {
+		return nil, runtimeAuthInstanceRetiredError()
+	}
+	group := d.maintenanceGroupLocked(current)
+	for _, member := range group {
+		if d.maintenance[member.ID] != nil || d.sessionCleanupPendingLocked(member.ID) {
+			return nil, ErrAuthMaintenanceBusy
+		}
+	}
+	key := executorKeyFromAuth(current)
+	call, err := m.executors.admitMaintenance(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	r := &authMaintenanceState{
+		id: current.ID, instance: current.instanceID, target: current.instanceState,
+		provider: key, call: call, store: m.storage.lifetime,
+		members: make([]maintenanceMember, 0, len(group)),
+	}
+	if r.store != nil {
+		r.stopStore = context.AfterFunc(r.store, call.cancel)
+	}
+	d.blockMaintenanceLocked(group, r, m.scheduler)
+	return r, nil
+}
+
+func (d *credentialDirectory) blockMaintenanceLocked(group []*Auth, r *authMaintenanceState, scheduler *authScheduler) {
+	if d.maintenance == nil {
+		d.maintenance = make(map[string]*authMaintenanceState)
+	}
+	for _, auth := range group {
+		member := maintenanceMember{id: auth.ID, state: auth.instanceState}
+		d.maintenance[member.id] = r
+		if state := member.state; state != nil {
+			state.mu.Lock()
+			state.maintenance = true
+			member.idle = state.executionsIdle
+			state.mu.Unlock()
+		}
+		r.members = append(r.members, member)
+		if scheduler != nil {
+			scheduler.blockAuth(member.id)
+		}
+	}
+}
+
+func (m *Manager) maintenanceCredential(r *authMaintenanceState) (*Auth, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	d := &m.credentials
+	current := d.get(r.id)
+	if current == nil || current.instanceState != r.target || current.instanceID != r.instance ||
+		current.RuntimeInstanceRetired() || d.maintenance[r.id] != r || d.sessionCleanupPendingLocked(r.id) ||
+		m.storage.lifetime != r.store || executorKeyFromAuth(current) != r.provider {
+		return nil, runtimeAuthInstanceRetiredError()
+	}
+	return current.Clone(), nil
+}
+
+func (m *Manager) releaseMaintenance(r *authMaintenanceState) {
+	if r.stopStore != nil {
+		r.stopStore()
+	}
+	m.mu.Lock()
+	m.credentials.unblockMaintenanceLocked(r, m.scheduler)
+	m.mu.Unlock()
+	for _, member := range r.members {
+		m.queueRefreshReschedule(member.id)
+	}
+	m.executors.finishMaintenance(r.provider, r.call)
+}
+
+func (d *credentialDirectory) unblockMaintenanceLocked(r *authMaintenanceState, scheduler *authScheduler) {
+	for _, member := range r.members {
+		if state := member.state; state != nil {
+			state.mu.Lock()
+			state.maintenance = false
+			state.mu.Unlock()
+		}
+		if d.maintenance[member.id] != r {
+			continue
+		}
+		delete(d.maintenance, member.id)
+		if scheduler != nil && !d.sessionCleanupPendingLocked(member.id) {
+			var latest *Auth
+			if a := d.get(member.id); a != nil {
+				latest = a.Clone()
+			}
+			scheduler.unblockAuth(member.id, latest)
+		}
+	}
 }

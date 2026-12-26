@@ -70,6 +70,7 @@ type executorRetirement struct {
 	life        *executorLifecycle
 	executor    ProviderExecutor
 	beforeDrain bool
+	maintenance maintenanceCalls
 }
 
 func (life *executorLifecycle) reserveCloseLocked(executor ProviderExecutor) *executorRetirement {
@@ -85,6 +86,21 @@ func (life *executorLifecycle) reserveCloseLocked(executor ProviderExecutor) *ex
 }
 
 func (job *executorRetirement) run(reason, provider string) {
+	if len(job.maintenance) > 0 {
+		// A maintenance callback may itself trigger registration. Do not
+		// wait for that callback on its own stack. Lifecycle shutdown joins
+		// the existing retirement job before returning.
+		job.maintenance.stop()
+		go func() {
+			job.maintenance.wait()
+			job.close(reason, provider)
+		}()
+		return
+	}
+	job.close(reason, provider)
+}
+
+func (job *executorRetirement) close(reason, provider string) {
 	var errClose error
 	defer func() { job.finish(errClose) }()
 	errClose = closeProviderExecutor(job.executor)
