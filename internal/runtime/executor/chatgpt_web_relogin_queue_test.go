@@ -157,7 +157,9 @@ func TestChatGPTWebReloginQueuePromotesManualRelogin(t *testing.T) {
 	t.Cleanup(func() { _ = executor.Close() })
 
 	queue := executor.backgroundQueue
+	lifetime, revision := manager.CredentialStoreLifetime()
 	task := &chatGPTWebReloginQueueTask{
+		storeRevision: revision,
 		authID:        expected.ID,
 		instanceID:    expected.RuntimeInstanceID(),
 		generationKey: chatGPTWebReloginGenerationKey(expected),
@@ -166,6 +168,7 @@ func TestChatGPTWebReloginQueuePromotesManualRelogin(t *testing.T) {
 		heapIndex:     -1,
 	}
 	queue.mu.Lock()
+	queue.bindStoreLocked(lifetime, revision)
 	queue.sequence++
 	task.sequence = queue.sequence
 	queue.tasks[task.generationKey] = task

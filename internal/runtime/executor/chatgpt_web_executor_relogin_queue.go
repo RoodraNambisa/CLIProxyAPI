@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
-	"strings"
 	"time"
 
 	chatgptwebauth "github.com/router-for-me/CLIProxyAPI/v6/internal/auth/chatgptweb"
@@ -35,7 +34,8 @@ func (e *ChatGPTWebExecutor) scheduleBackgroundReloginReconcile(backpressuredOnl
 }
 
 func (e *ChatGPTWebExecutor) reconcileBackgroundRelogins(backpressuredOnly bool) {
-	ctx := e.lifecycleContext()
+	_, rev := e.manager.CredentialStoreLifetime()
+	ctx := e.manager.WithCredentialStoreRevision(e.lifecycleContext(), rev)
 	auths := e.manager.ChatGPTWebAuths()
 	candidates := make([]*cliproxyauth.Auth, 0)
 	pending := make([]*cliproxyauth.Auth, 0)
@@ -105,7 +105,7 @@ func (e *ChatGPTWebExecutor) reconcileBackgroundRelogins(backpressuredOnly bool)
 		if ctx.Err() != nil {
 			return
 		}
-		if e.triggerBackgroundRelogin(auth) == chatGPTWebReloginEnqueueBackpressured {
+		if e.triggerBackgroundRelogin(ctx, auth) == chatGPTWebReloginEnqueueBackpressured {
 			return
 		}
 	}
@@ -114,10 +114,10 @@ func (e *ChatGPTWebExecutor) reconcileBackgroundRelogins(backpressuredOnly bool)
 // ReloginCurrent performs a synchronous re-login and conditionally installs
 // the result. It is used by management actions and background re-login.
 func (e *ChatGPTWebExecutor) ReloginCurrent(ctx context.Context, expected *cliproxyauth.Auth) (*cliproxyauth.Auth, bool, error) {
-	return e.reloginCurrentWithMode(ctx, expected, false)
+	return e.reloginCurrentWithMode(ctx, expected, reloginManual)
 }
 
-func (e *ChatGPTWebExecutor) reloginCurrentWithMode(ctx context.Context, expected *cliproxyauth.Auth, background bool) (*cliproxyauth.Auth, bool, error) {
+func (e *ChatGPTWebExecutor) reloginCurrentWithMode(ctx context.Context, expected *cliproxyauth.Auth, origin reloginOrigin) (*cliproxyauth.Auth, bool, error) {
 	if e == nil || e.manager == nil || e.authService == nil || expected == nil {
 		return nil, false, errors.New("chatgpt web re-login is unavailable")
 	}
@@ -127,87 +127,43 @@ func (e *ChatGPTWebExecutor) reloginCurrentWithMode(ctx context.Context, expecte
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
+	store, rev, err := e.manager.CredentialStoreLifetimeFor(ctx)
+	if err != nil {
+		return nil, false, err
+	}
 	var promoted *chatGPTWebReloginQueueTask
-	if !background && e.backgroundQueue != nil {
-		promoted = e.backgroundQueue.promote(expected)
+	if origin == reloginManual && e.backgroundQueue != nil {
+		promoted = e.backgroundQueue.promote(expected, rev)
 		if promoted != nil {
 			defer e.backgroundQueue.restore(promoted)
 		}
 	}
-	expected = cloneChatGPTWebAuth(expected)
-	flight, errFlight := e.joinReloginFlight(ctx, expected, background)
-	if errFlight != nil {
-		return nil, false, errFlight
+	key := reloginKey{generation: chatGPTWebReloginGenerationKey(expected), store: rev}
+	flight, owner, err := e.relogins.join(ctx, &e.work, key, origin)
+	if err != nil {
+		return nil, false, err
 	}
-	select {
-	case <-flight.done:
-		e.releaseReloginWaiter(flight, background)
-	case <-ctx.Done():
-		if e.releaseReloginWaiter(flight, background) {
+	if owner != nil {
+		// Copy only the originator's credential. A caller can stop waiting
+		// without retiring an attempt shared with another waiter.
+		target := cloneChatGPTWebAuth(expected)
+		owner = e.manager.WithCredentialStoreRevision(owner, rev)
+		owner = chatgptwebauth.WithTLSOptions(owner, e.chatGPTWebTLSOptions(ctx))
+		stopStore := context.AfterFunc(store, flight.cancel)
+		if store.Err() != nil {
 			flight.cancel()
 		}
-		return nil, false, ctx.Err()
-	}
-	result := flight.result
-	return cloneChatGPTWebAuth(result.auth), result.current, result.err
-}
-
-func (e *ChatGPTWebExecutor) joinReloginFlight(ctx context.Context, expected *cliproxyauth.Auth, background bool) (*chatGPTWebReloginFlight, error) {
-	key := chatGPTWebReloginGenerationKey(expected)
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		e.reloginMu.Lock()
-		if flight := e.reloginFlights[key]; flight != nil {
-			if flight.canceling {
-				done := flight.done
-				e.reloginMu.Unlock()
-				select {
-				case <-done:
-					continue
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-e.lifecycleContext().Done():
-					return nil, context.Canceled
-				}
-			}
-			flight.waiters++
-			if !background {
-				flight.manualWaiters++
-				signalReloginModeChange(flight)
-			}
-			e.reloginMu.Unlock()
-			return flight, nil
-		}
-		life := e.work.admit(&e.work.relogins)
-		if life == nil {
-			e.reloginMu.Unlock()
-			return nil, context.Canceled
-		}
-		flightCtx, cancel := context.WithCancel(life)
-		flightCtx = chatgptwebauth.WithTLSOptions(flightCtx, e.chatGPTWebTLSOptions(ctx))
-		flight := &chatGPTWebReloginFlight{
-			key:         key,
-			done:        make(chan struct{}),
-			cancel:      cancel,
-			waiters:     1,
-			modeChanged: make(chan struct{}, 1),
-		}
-		if !background {
-			flight.manualWaiters = 1
-		}
-		if e.reloginFlights == nil {
-			e.reloginFlights = make(map[string]*chatGPTWebReloginFlight)
-		}
-		e.reloginFlights[key] = flight
-		e.reloginMu.Unlock()
 		go func() {
 			defer e.work.relogins.Done()
-			e.runReloginFlight(flightCtx, expected, flight)
+			defer stopStore()
+			e.runReloginFlight(owner, target, flight)
 		}()
-		return flight, nil
 	}
+	result := e.relogins.wait(ctx, flight, origin)
+	if store.Err() != nil {
+		return nil, false, cliproxyauth.ErrCredentialStoreChanged
+	}
+	return cloneChatGPTWebAuth(result.auth), result.current, result.err
 }
 
 func (e *ChatGPTWebExecutor) runReloginFlight(ctx context.Context, expected *cliproxyauth.Auth, flight *chatGPTWebReloginFlight) {
@@ -226,91 +182,17 @@ func (e *ChatGPTWebExecutor) runReloginFlight(ctx context.Context, expected *cli
 		}
 	}
 
-	e.reloginMu.Lock()
-	if flight.restartBackground && errors.Is(result.err, context.Canceled) {
-		result.err = errChatGPTWebReloginOwnershipChanged
-	}
-	flight.result = result
-	flight.completed = true
-	if flight.waiters == 0 && e.reloginFlights[flight.key] == flight {
-		delete(e.reloginFlights, flight.key)
-	}
-	close(flight.done)
-	e.reloginMu.Unlock()
-}
-
-// releaseReloginWaiter reports whether the released waiter was the final
-// owner of a still-running acquisition.
-func (e *ChatGPTWebExecutor) releaseReloginWaiter(flight *chatGPTWebReloginFlight, background bool) bool {
-	e.reloginMu.Lock()
-	defer e.reloginMu.Unlock()
-	if flight == nil || flight.waiters == 0 {
-		return false
-	}
-	flight.waiters--
-	if !background && flight.manualWaiters > 0 {
-		flight.manualWaiters--
-		signalReloginModeChange(flight)
-	}
-	lastWaiter := flight.waiters == 0 && !flight.completed
-	manualOwnerReleased := !flight.completed && flight.waiters > 0 &&
-		flight.manualWaiters == 0 && flight.mode == chatGPTWebReloginModeManual
-	shouldCancel := lastWaiter || manualOwnerReleased
-	if shouldCancel {
-		flight.canceling = true
-		flight.restartBackground = manualOwnerReleased
-	}
-	if flight.waiters == 0 && flight.completed && e.reloginFlights[flight.key] == flight {
-		delete(e.reloginFlights, flight.key)
-	}
-	return shouldCancel
-}
-
-func signalReloginModeChange(flight *chatGPTWebReloginFlight) {
-	if flight == nil || flight.modeChanged == nil {
-		return
-	}
-	select {
-	case flight.modeChanged <- struct{}{}:
-	default:
-	}
-}
-
-func (e *ChatGPTWebExecutor) runBackgroundRelogin(expected *cliproxyauth.Auth) {
-	if e == nil || expected == nil {
-		return
-	}
-	task := &chatGPTWebReloginQueueTask{
-		authID:        strings.TrimSpace(expected.ID),
-		instanceID:    strings.TrimSpace(expected.RuntimeInstanceID()),
-		generationKey: chatGPTWebReloginGenerationKey(expected),
-		attempt:       1,
-		dueAt:         e.currentTime(),
-		heapIndex:     -1,
-	}
-	if task.authID == "" || task.generationKey == "" {
-		return
-	}
-	ctx := e.lifecycleContext()
-	for {
-		if !e.executeBackgroundReloginTask(ctx, task) {
-			return
-		}
-		delay := task.dueAt.Sub(e.currentTime())
-		if delay <= 0 {
-			continue
-		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			stopChatGPTWebReloginTimer(timer)
-			return
-		case <-timer.C:
-		}
-	}
+	e.relogins.complete(flight, result)
 }
 
 func (e *ChatGPTWebExecutor) executeBackgroundReloginTask(ctx context.Context, task *chatGPTWebReloginQueueTask) bool {
+	if e.manager == nil || task == nil {
+		return false
+	}
+	return e.attemptBackgroundRelogin(e.manager.WithCredentialStoreRevision(ctx, task.storeRevision), task, e.relogins.queueOrigin)
+}
+
+func (e *ChatGPTWebExecutor) attemptBackgroundRelogin(ctx context.Context, task *chatGPTWebReloginQueueTask, origin reloginOrigin) bool {
 	current, pending := e.backgroundReloginTaskCurrent(task)
 	if !pending {
 		return false
@@ -319,7 +201,10 @@ func (e *ChatGPTWebExecutor) executeBackgroundReloginTask(ctx context.Context, t
 	if errCredential != nil || !e.credentialCanRelogin(credential) {
 		return false
 	}
-	_, _, errRelogin := e.reloginCurrentWithMode(ctx, current, true)
+	_, _, errRelogin := e.reloginCurrentWithMode(ctx, current, origin)
+	if errors.Is(errRelogin, cliproxyauth.ErrCredentialStoreChanged) || ctx.Err() != nil {
+		return false
+	}
 	if errRelogin == nil {
 		if e.backgroundQueue != nil {
 			e.backgroundQueue.succeeded.Add(1)
@@ -409,61 +294,6 @@ func (e *ChatGPTWebExecutor) markBackgroundReloginExhausted(ctx context.Context,
 			"auth_id":    expected.ID,
 			"error_code": "auto_relogin_exhausted",
 		}).Warn("chatgpt web auto re-login retries exhausted")
-	}
-}
-
-func (e *ChatGPTWebExecutor) acquireReloginExecution(ctx context.Context, expected *cliproxyauth.Auth, flight *chatGPTWebReloginFlight) (background bool, release func(), ready bool) {
-	slots := e.reloginSlots
-	if slots == nil {
-		slots = chatGPTWebBackgroundReloginSlots
-	}
-	for {
-		e.reloginMu.Lock()
-		if flight == nil || flight.canceling || flight.completed {
-			e.reloginMu.Unlock()
-			return false, nil, false
-		}
-		if flight.manualWaiters > 0 {
-			flight.mode = chatGPTWebReloginModeManual
-			e.reloginMu.Unlock()
-			return false, nil, true
-		}
-		if queueWorker, _ := ctx.Value(chatGPTWebReloginQueueWorkerContextKey{}).(bool); queueWorker {
-			flight.mode = chatGPTWebReloginModeBackground
-			e.reloginMu.Unlock()
-			if e.reloginSlotAcquired != nil {
-				e.reloginSlotAcquired()
-			}
-			return true, func() {}, true
-		}
-		e.reloginMu.Unlock()
-		if !e.backgroundReloginPending(expected) {
-			return false, nil, false
-		}
-		select {
-		case slots <- struct{}{}:
-			e.reloginMu.Lock()
-			if flight.canceling || flight.completed {
-				e.reloginMu.Unlock()
-				<-slots
-				return false, nil, false
-			}
-			if flight.manualWaiters > 0 {
-				flight.mode = chatGPTWebReloginModeManual
-				e.reloginMu.Unlock()
-				<-slots
-				return false, nil, true
-			}
-			flight.mode = chatGPTWebReloginModeBackground
-			e.reloginMu.Unlock()
-			if e.reloginSlotAcquired != nil {
-				e.reloginSlotAcquired()
-			}
-			return true, func() { <-slots }, true
-		case <-ctx.Done():
-			return false, nil, false
-		case <-flight.modeChanged:
-		}
 	}
 }
 

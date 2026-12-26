@@ -357,12 +357,16 @@ func (e *ChatGPTWebExecutor) credentialCanRelogin(credential *chatgptwebauth.Cre
 // TriggerBackgroundRelogin enqueues a bounded re-login task for the current
 // auth generation. Duplicate triggers share one lightweight queue entry.
 func (e *ChatGPTWebExecutor) TriggerBackgroundRelogin(expected *cliproxyauth.Auth) bool {
-	result := e.triggerBackgroundRelogin(expected)
+	result := e.triggerBackgroundRelogin(context.Background(), expected)
 	return result == chatGPTWebReloginEnqueueAccepted || result == chatGPTWebReloginEnqueueDeduplicated
 }
 
-func (e *ChatGPTWebExecutor) triggerBackgroundRelogin(expected *cliproxyauth.Auth) chatGPTWebReloginEnqueueResult {
+func (e *ChatGPTWebExecutor) triggerBackgroundRelogin(ctx context.Context, expected *cliproxyauth.Auth) chatGPTWebReloginEnqueueResult {
 	if e == nil || e.manager == nil || !e.AutoReloginEnabled() || expected == nil {
+		return chatGPTWebReloginEnqueueRejected
+	}
+	store, rev, err := e.manager.CredentialStoreLifetimeFor(ctx)
+	if err != nil || ctx.Err() != nil {
 		return chatGPTWebReloginEnqueueRejected
 	}
 	current, ok := e.manager.GetByID(expected.ID)
@@ -376,10 +380,10 @@ func (e *ChatGPTWebExecutor) triggerBackgroundRelogin(expected *cliproxyauth.Aut
 		return chatGPTWebReloginEnqueueRejected
 	}
 	if e.backgroundQueue != nil {
-		result := e.backgroundQueue.enqueueAuth(expected)
+		result := e.backgroundQueue.enqueueAuth(expected, store, rev)
 		switch result {
 		case chatGPTWebReloginEnqueueBackpressured:
-			e.markBackgroundReloginBackpressure(expected)
+			e.markBackgroundReloginBackpressure(e.manager.WithCredentialStoreRevision(store, rev), expected)
 		}
 		return result
 	}
@@ -395,7 +399,7 @@ func (e *ChatGPTWebExecutor) BackgroundReloginSnapshot() chatgptwebauth.Backgrou
 	return e.backgroundQueue.snapshot()
 }
 
-func (e *ChatGPTWebExecutor) markBackgroundReloginBackpressure(expected *cliproxyauth.Auth) {
+func (e *ChatGPTWebExecutor) markBackgroundReloginBackpressure(ctx context.Context, expected *cliproxyauth.Auth) {
 	if e == nil || e.manager == nil || expected == nil {
 		return
 	}
@@ -407,7 +411,7 @@ func (e *ChatGPTWebExecutor) markBackgroundReloginBackpressure(expected *cliprox
 		return
 	}
 	updatedAt := e.currentTime().UTC().Format(time.RFC3339)
-	if _, _, errUpdate := e.manager.MutateRuntimeMetadataIfCurrent(context.Background(), current, func(auth *cliproxyauth.Auth) {
+	if _, _, errUpdate := e.manager.MutateRuntimeMetadataIfCurrent(ctx, current, func(auth *cliproxyauth.Auth) {
 		if auth.Metadata == nil {
 			auth.Metadata = make(map[string]any)
 		}
@@ -449,5 +453,5 @@ func (e *ChatGPTWebExecutor) syncUnauthorizedRecovery(ctx context.Context, expec
 	if !current || installed == nil {
 		return chatGPTWebReloginEnqueueRejected
 	}
-	return e.triggerBackgroundRelogin(installed)
+	return e.triggerBackgroundRelogin(ctx, installed)
 }

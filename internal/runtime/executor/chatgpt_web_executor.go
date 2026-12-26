@@ -39,8 +39,6 @@ const (
 // fixed process limit. This channel is never resized by service settings.
 var chatGPTWebBackgroundReloginSlots = make(chan struct{}, chatGPTWebBackgroundReloginConcurrency)
 
-type chatGPTWebReloginQueueWorkerContextKey struct{}
-
 var (
 	errChatGPTWebReloginOwnershipChanged = errors.New("chatgpt web re-login ownership changed")
 	errChatGPTWebReloginAcquisitionLimit = errors.New("chatgpt web re-login acquisition deadline exceeded")
@@ -71,11 +69,8 @@ type ChatGPTWebExecutor struct {
 	remoteImageFetcher        chatGPTWebRemoteImageFetchFunc
 	now                       func() time.Time
 	reloginBackoff            func(int) time.Duration
-	reloginSlotAcquired       func()
-	reloginSlots              chan struct{}
 	work                      chatGPTWebWork
-	reloginMu                 sync.Mutex
-	reloginFlights            map[string]*chatGPTWebReloginFlight
+	relogins                  chatGPTWebReloginFlights
 	sentinelRuntime           helps.ChatGPTWebSentinelRuntime
 	sentinelCompute           *sentinelcore.ComputePool
 	browserRegion             *chatgptwebauth.BrowserRegionResolver
@@ -95,7 +90,9 @@ func NewChatGPTWebExecutor(cfg *config.Config, manager *cliproxyauth.Manager) *C
 // NewChatGPTWebExecutorWithLoginCoordinator creates an executor that shares
 // account login serialization with other executor generations.
 func NewChatGPTWebExecutorWithLoginCoordinator(cfg *config.Config, manager *cliproxyauth.Manager, coordinator *ChatGPTWebLoginCoordinator) *ChatGPTWebExecutor {
+	queueOrigin := reloginQueued
 	if coordinator == nil {
+		queueOrigin = reloginDirect
 		coordinator = NewChatGPTWebLoginCoordinator()
 		coordinator.direct = chatGPTWebBackgroundReloginSlots
 	}
@@ -129,8 +126,7 @@ func NewChatGPTWebExecutorWithLoginCoordinator(cfg *config.Config, manager *clip
 		accountInfoTimeout: chatgptwebauth.DefaultAcquisitionTimeout,
 		now:                time.Now,
 		reloginBackoff:     chatGPTWebBackgroundReloginBackoff,
-		reloginSlots:       slots,
-		reloginFlights:     make(map[string]*chatGPTWebReloginFlight),
+		relogins:           chatGPTWebReloginFlights{direct: slots, queueOrigin: queueOrigin},
 		work:               chatGPTWebWork{ctx: lifecycleCtx, cancel: lifecycleCancel, coordinator: coordinator},
 		sentinelRuntime:    helps.NewChatGPTWebSentinelRuntime(chatGPTWebSentinelRuntimeConfig(cfg)),
 		sentinelCompute:    sentinelcore.NewComputePool(),

@@ -1645,8 +1645,8 @@ func TestChatGPTWebExecutorReloginAcquisitionTimeoutStartsAfterQueue(t *testing.
 	}
 	executor := NewChatGPTWebExecutor(&config.Config{ChatGPTWeb: config.ChatGPTWebConfig{AutoRelogin: true}}, manager)
 	executor.authService = fake
-	executor.reloginSlots = make(chan struct{}, 1)
-	executor.reloginSlots <- struct{}{}
+	executor.relogins.direct = make(chan struct{}, 1)
+	executor.relogins.direct <- struct{}{}
 	t.Cleanup(func() { _ = executor.Close() })
 
 	type reloginResult struct {
@@ -1656,7 +1656,7 @@ func TestChatGPTWebExecutorReloginAcquisitionTimeoutStartsAfterQueue(t *testing.
 	}
 	done := make(chan reloginResult, 1)
 	go func() {
-		updated, current, errRelogin := executor.reloginCurrentWithMode(t.Context(), expected, true)
+		updated, current, errRelogin := executor.reloginCurrentWithMode(t.Context(), expected, reloginDirect)
 		done <- reloginResult{auth: updated, current: current, err: errRelogin}
 	}()
 	waitForChatGPTWebReloginWaiters(t, executor, expected, 1)
@@ -1670,7 +1670,7 @@ func TestChatGPTWebExecutorReloginAcquisitionTimeoutStartsAfterQueue(t *testing.
 	default:
 	}
 
-	<-executor.reloginSlots
+	<-executor.relogins.direct
 	select {
 	case result := <-done:
 		if result.err != nil || !result.current || result.auth == nil {
@@ -1750,7 +1750,7 @@ func TestChatGPTWebExecutorReloginPersistsClassifiedTerminalErrorAtDeadline(t *t
 	executor.authService = fake
 	t.Cleanup(func() { _ = executor.Close() })
 
-	updated, current, errRelogin := executor.reloginCurrentWithMode(t.Context(), expected, true)
+	updated, current, errRelogin := executor.reloginCurrentWithMode(t.Context(), expected, reloginDirect)
 	if errRelogin == nil || chatGPTWebErrorCode(errRelogin) != "invalid_grant" {
 		t.Fatalf("re-login error = %v, want classified invalid_grant", errRelogin)
 	}
@@ -1781,7 +1781,7 @@ func TestChatGPTWebExecutorReloginPersistsSuccessAtAcquisitionDeadline(t *testin
 	executor.authService = fake
 	t.Cleanup(func() { _ = executor.Close() })
 
-	updated, current, errRelogin := executor.reloginCurrentWithMode(t.Context(), expected, true)
+	updated, current, errRelogin := executor.reloginCurrentWithMode(t.Context(), expected, reloginDirect)
 	if errRelogin != nil || !current || updated == nil || updated.LifecycleState() != cliproxyauth.LifecycleStateActive {
 		t.Fatalf("re-login result = (%#v, %v, %v), want current active", updated, current, errRelogin)
 	}
@@ -1930,13 +1930,13 @@ func TestChatGPTWebExecutorManualPromotesQueuedBackgroundRelogin(t *testing.T) {
 	}
 	executor := NewChatGPTWebExecutor(&config.Config{ChatGPTWeb: config.ChatGPTWebConfig{AutoRelogin: true}}, manager)
 	executor.authService = fake
-	executor.reloginSlots = make(chan struct{}, 1)
-	executor.reloginSlots <- struct{}{}
+	executor.relogins.direct = make(chan struct{}, 1)
+	executor.relogins.direct <- struct{}{}
 	t.Cleanup(func() { _ = executor.Close() })
 
 	backgroundDone := make(chan error, 1)
 	go func() {
-		_, _, errRelogin := executor.reloginCurrentWithMode(t.Context(), expected, true)
+		_, _, errRelogin := executor.reloginCurrentWithMode(t.Context(), expected, reloginDirect)
 		backgroundDone <- errRelogin
 	}()
 	waitForChatGPTWebReloginWaiters(t, executor, expected, 1)
@@ -1958,7 +1958,7 @@ func TestChatGPTWebExecutorManualPromotesQueuedBackgroundRelogin(t *testing.T) {
 	if errRelogin := <-backgroundDone; errRelogin != nil {
 		t.Fatalf("background re-login error: %v", errRelogin)
 	}
-	if got := len(executor.reloginSlots); got != 1 {
+	if got := len(executor.relogins.direct); got != 1 {
 		t.Fatalf("background slot occupancy = %d, want original blocker only", got)
 	}
 }
@@ -2192,8 +2192,8 @@ func TestChatGPTWebExecutorCanceledManualReloginRestartsBackgroundWithinLimit(t 
 	executor := NewChatGPTWebExecutor(&config.Config{ChatGPTWeb: config.ChatGPTWebConfig{AutoRelogin: true}}, manager)
 	executor.authService = fake
 	executor.reloginBackoff = func(int) time.Duration { return 0 }
-	executor.reloginSlots = make(chan struct{}, 1)
-	executor.reloginSlots <- struct{}{}
+	executor.relogins.direct = make(chan struct{}, 1)
+	executor.relogins.direct <- struct{}{}
 	defer func() {
 		if errClose := executor.Close(); errClose != nil {
 			t.Errorf("Close() error = %v", errClose)
@@ -2229,7 +2229,7 @@ func TestChatGPTWebExecutorCanceledManualReloginRestartsBackgroundWithinLimit(t 
 		t.Fatal("background retry bypassed the full background slot limit")
 	case <-time.After(50 * time.Millisecond):
 	}
-	<-executor.reloginSlots
+	<-executor.relogins.direct
 	select {
 	case <-secondStarted:
 	case <-time.After(time.Second):
@@ -2788,7 +2788,7 @@ func TestChatGPTWebExecutorBackgroundReloginReleasesSlotWhenPendingChangesAfterA
 	executor := NewChatGPTWebExecutor(&config.Config{ChatGPTWeb: config.ChatGPTWebConfig{AutoRelogin: true}}, manager)
 	executor.authService = fake
 	initialSlots := len(chatGPTWebBackgroundReloginSlots)
-	executor.reloginSlotAcquired = func() {
+	executor.relogins.onSlotAcquired = func() {
 		current, ok := manager.GetByID(expected.ID)
 		if !ok {
 			t.Fatalf("auth %q not found", expected.ID)
@@ -2985,7 +2985,7 @@ func TestChatGPTWebExecutorBackgroundReloginRechecksGenerationAfterAccountGate(t
 		t.Fatal(errGate)
 	}
 	slotAcquired := make(chan struct{}, 1)
-	executor.reloginSlotAcquired = func() { slotAcquired <- struct{}{} }
+	executor.relogins.onSlotAcquired = func() { slotAcquired <- struct{}{} }
 	type reloginResult struct {
 		auth    *cliproxyauth.Auth
 		current bool
@@ -2993,7 +2993,7 @@ func TestChatGPTWebExecutorBackgroundReloginRechecksGenerationAfterAccountGate(t
 	}
 	done := make(chan reloginResult, 1)
 	go func() {
-		updated, current, errRelogin := executor.reloginCurrentWithMode(t.Context(), expected, true)
+		updated, current, errRelogin := executor.reloginCurrentWithMode(t.Context(), expected, reloginDirect)
 		done <- reloginResult{auth: updated, current: current, err: errRelogin}
 	}()
 	waitForChatGPTWebCondition(t, time.Second, func() bool {
@@ -3327,11 +3327,12 @@ func registerChatGPTWebPendingAuth(t *testing.T, manager *cliproxyauth.Manager, 
 
 func waitForChatGPTWebReloginWaiters(t *testing.T, executor *ChatGPTWebExecutor, auth *cliproxyauth.Auth, want int) {
 	t.Helper()
-	key := chatGPTWebReloginGenerationKey(auth)
+	_, rev := executor.manager.CredentialStoreLifetime()
+	key := reloginKey{generation: chatGPTWebReloginGenerationKey(auth), store: rev}
 	waitForChatGPTWebCondition(t, time.Second, func() bool {
-		executor.reloginMu.Lock()
-		defer executor.reloginMu.Unlock()
-		flight := executor.reloginFlights[key]
+		executor.relogins.mu.Lock()
+		defer executor.relogins.mu.Unlock()
+		flight := executor.relogins.active[key]
 		return flight != nil && flight.waiters == want
 	})
 }

@@ -26,7 +26,7 @@ func TestLoginCapacityFollowsService(t *testing.T) {
 	owner := NewChatGPTWebLoginCoordinator()
 	first, m := webQueueFixture(t, owner, 2)
 	second, _ := webQueueFixture(t, NewChatGPTWebLoginCoordinator(), 1)
-	if first.reloginSlots == second.reloginSlots {
+	if first.relogins.direct == second.relogins.direct {
 		t.Error("direct background slots shared by different owners")
 	}
 	entered := make(chan struct{}, 2)
@@ -111,7 +111,7 @@ func TestLoginCapacitySharedOnlyWithinCoordinator(t *testing.T) {
 	coordinator := NewChatGPTWebLoginCoordinator()
 	previous, _ := webQueueFixture(t, coordinator, 1)
 	current, _ := webQueueFixture(t, coordinator, 2)
-	if previous.reloginSlots != current.reloginSlots || previous.backgroundQueue.capacity != current.backgroundQueue.capacity {
+	if previous.relogins.direct != current.relogins.direct || previous.backgroundQueue.capacity != current.backgroundQueue.capacity {
 		t.Fatal("replacement did not share service capacity")
 	}
 	if err := previous.Close(); err != nil {

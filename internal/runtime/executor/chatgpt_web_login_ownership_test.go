@@ -34,7 +34,7 @@ func TestChatGPTWebComputeFailureCannotPublishRelogin(t *testing.T) {
 			executor.reloginBackoff = func(int) time.Duration { return 0 }
 			t.Cleanup(func() { _ = executor.Close() })
 			if name == "manual" {
-				updated, current, err := executor.reloginCurrentWithMode(t.Context(), expected, false)
+				updated, current, err := executor.reloginCurrentWithMode(t.Context(), expected, reloginManual)
 				if updated != nil || current || !errors.Is(err, cause) {
 					t.Errorf("unexpected result, installed=%v, current=%v, original cause=%v", updated != nil, current, errors.Is(err, cause))
 				}

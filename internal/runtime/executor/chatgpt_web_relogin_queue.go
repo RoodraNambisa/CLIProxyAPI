@@ -15,6 +15,7 @@ import (
 
 type chatGPTWebReloginQueueTask struct {
 	authID        string
+	storeRevision uint64
 	instanceID    string
 	generationKey string
 	attempt       int
@@ -166,17 +167,19 @@ type chatGPTWebReloginQueue struct {
 	work     chan *chatGPTWebReloginQueueTask
 	changed  chan struct{}
 
-	mu          sync.Mutex
-	enabled     bool
-	closed      bool
-	workerLimit int
-	workerCount int
-	queueLimit  int
-	sequence    uint64
-	tasks       map[string]*chatGPTWebReloginQueueTask
-	active      map[string]*chatGPTWebReloginQueueActive
-	byAuthID    map[string]map[string]struct{}
-	delayed     chatGPTWebReloginTaskHeap
+	mu            sync.Mutex
+	enabled       bool
+	closed        bool
+	workerLimit   int
+	workerCount   int
+	queueLimit    int
+	sequence      uint64
+	storeRevision uint64
+	stopStore     func() bool
+	tasks         map[string]*chatGPTWebReloginQueueTask
+	active        map[string]*chatGPTWebReloginQueueActive
+	byAuthID      map[string]map[string]struct{}
+	delayed       chatGPTWebReloginTaskHeap
 
 	promoted                  atomic.Uint64
 	deduplicated              atomic.Uint64
@@ -235,6 +238,10 @@ func (q *chatGPTWebReloginQueue) close() {
 	q.mu.Lock()
 	if !q.closed {
 		q.closed = true
+		if q.stopStore != nil {
+			q.stopStore()
+			q.stopStore = nil
+		}
 		q.enabled = false
 		q.clearLocked(true)
 		close(q.changed)
@@ -293,12 +300,43 @@ func (q *chatGPTWebReloginQueue) setConfig(enabled bool, workers, queueLimit int
 	}
 }
 
-func (q *chatGPTWebReloginQueue) enqueueAuth(auth *cliproxyauth.Auth) chatGPTWebReloginEnqueueResult {
+// One cancellation hook per storage generation, including delayed retries.
+// A callback scheduled before a new store was bound cannot clear its queue.
+func (q *chatGPTWebReloginQueue) bindStoreLocked(lifetime context.Context, revision uint64) bool {
+	if lifetime.Err() != nil || revision < q.storeRevision {
+		return false
+	}
+	if q.stopStore != nil {
+		if q.storeRevision == revision {
+			return true
+		}
+		q.stopStore()
+		q.clearLocked(true)
+		q.reconcileNeeded.Store(false)
+	}
+	q.storeRevision = revision
+	q.stopStore = context.AfterFunc(lifetime, func() {
+		q.mu.Lock()
+		if q.closed || q.storeRevision != revision {
+			q.mu.Unlock()
+			return
+		}
+		q.stopStore = nil
+		q.clearLocked(true)
+		q.reconcileNeeded.Store(false)
+		q.mu.Unlock()
+		q.notify()
+	})
+	return true
+}
+
+func (q *chatGPTWebReloginQueue) enqueueAuth(auth *cliproxyauth.Auth, store context.Context, revision uint64) chatGPTWebReloginEnqueueResult {
 	if q == nil || auth == nil {
 		return chatGPTWebReloginEnqueueRejected
 	}
 	task := &chatGPTWebReloginQueueTask{
 		authID:        strings.TrimSpace(auth.ID),
+		storeRevision: revision,
 		instanceID:    strings.TrimSpace(auth.RuntimeInstanceID()),
 		generationKey: chatGPTWebReloginGenerationKey(auth),
 		attempt:       1,
@@ -309,7 +347,7 @@ func (q *chatGPTWebReloginQueue) enqueueAuth(auth *cliproxyauth.Auth) chatGPTWeb
 		return chatGPTWebReloginEnqueueRejected
 	}
 	q.mu.Lock()
-	if q.closed || !q.enabled {
+	if q.closed || !q.enabled || !q.bindStoreLocked(store, revision) {
 		q.mu.Unlock()
 		return chatGPTWebReloginEnqueueRejected
 	}
@@ -339,13 +377,17 @@ func (q *chatGPTWebReloginQueue) enqueueAuth(auth *cliproxyauth.Auth) chatGPTWeb
 	return chatGPTWebReloginEnqueueAccepted
 }
 
-func (q *chatGPTWebReloginQueue) promote(auth *cliproxyauth.Auth) *chatGPTWebReloginQueueTask {
+func (q *chatGPTWebReloginQueue) promote(auth *cliproxyauth.Auth, revision uint64) *chatGPTWebReloginQueueTask {
 	if q == nil || auth == nil {
 		return nil
 	}
 	key := chatGPTWebReloginGenerationKey(auth)
 	q.mu.Lock()
 	task := q.tasks[key]
+	if task != nil && task.storeRevision != revision {
+		q.mu.Unlock()
+		return nil
+	}
 	if task != nil {
 		delete(q.tasks, key)
 		if task.heapIndex >= 0 {
@@ -369,7 +411,7 @@ func (q *chatGPTWebReloginQueue) restore(task *chatGPTWebReloginQueueTask) {
 	task.dueAt = q.target.currentTime()
 	task.heapIndex = -1
 	q.mu.Lock()
-	if q.closed || !q.enabled || q.tasks[task.generationKey] != nil || q.active[task.generationKey] != nil {
+	if q.closed || !q.enabled || q.stopStore == nil || q.storeRevision != task.storeRevision || q.tasks[task.generationKey] != nil || q.active[task.generationKey] != nil {
 		q.mu.Unlock()
 		return
 	}
@@ -530,9 +572,9 @@ func (q *chatGPTWebReloginQueue) schedule() {
 			return
 		case <-q.wake:
 			q.mu.Lock()
-			_, active := q.active[task.generationKey]
+			active := q.active[task.generationKey]
 			q.mu.Unlock()
-			if !active {
+			if active == nil || active.task != task {
 				continue
 			}
 			select {
@@ -583,7 +625,7 @@ func (q *chatGPTWebReloginQueue) worker() {
 			if task == nil {
 				continue
 			}
-			ctx, cancel := context.WithCancel(context.WithValue(q.ctx, chatGPTWebReloginQueueWorkerContextKey{}, true))
+			ctx, cancel := context.WithCancel(q.ctx)
 			q.mu.Lock()
 			active := q.active[task.generationKey]
 			if active != nil && active.task == task && q.enabled && !q.closed {

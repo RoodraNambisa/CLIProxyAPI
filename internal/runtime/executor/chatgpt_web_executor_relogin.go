@@ -30,26 +30,22 @@ func (e *ChatGPTWebExecutor) reloginCurrent(ctx context.Context, expected *clipr
 	}
 	defer releaseOperation()
 	ctx = operationCtx
-	latest, ok := e.manager.GetByID(expected.ID)
-	if !ok || chatGPTWebReloginGenerationKey(latest) != chatGPTWebReloginGenerationKey(expected) {
+	commit := webReloginCommit{directory: e.manager, expected: expected, key: flight.key}
+	if latest, ok := commit.current(); !ok {
 		return cloneChatGPTWebAuth(latest), false, chatgptwebauth.ErrCredentialSuperseded
 	}
-	background, releaseSlot, ready := e.acquireReloginExecution(ctx, expected, flight)
+	background, releaseSlot, ready := e.relogins.acquire(ctx, flight, func() bool { return e.backgroundReloginPending(expected) })
 	if !ready {
 		if errContext := ctx.Err(); errContext != nil {
 			return nil, false, errContext
 		}
-		latest, _ = e.manager.GetByID(expected.ID)
-		return cloneChatGPTWebAuth(latest), false, chatgptwebauth.ErrCredentialSuperseded
+		return commit.superseded()
 	}
 	if releaseSlot != nil {
 		defer releaseSlot()
 	}
-	if background {
-		if !e.backgroundReloginPending(expected) {
-			latest, _ = e.manager.GetByID(expected.ID)
-			return cloneChatGPTWebAuth(latest), false, chatgptwebauth.ErrCredentialSuperseded
-		}
+	if background && !e.backgroundReloginPending(expected) {
+		return commit.superseded()
 	}
 	runtimeCfg := e.configSnapshot()
 	loginProxy := chatGPTWebLoginProxySnapshot(runtimeCfg)
@@ -84,22 +80,17 @@ func (e *ChatGPTWebExecutor) reloginCurrent(ctx context.Context, expected *clipr
 		runtimeCfg = &copyCfg
 	}
 	result, errLogin := e.loginWithRuntimeSnapshot(ctx, chatgptwebauth.LoginInput{
-		Credential:                  credential,
-		ProxyURL:                    chatGPTWebProxyURLForTarget(resolved, chatgptwebauth.AuthBaseURL, runtimeCfg),
-		LoginProxy:                  loginProxy,
-		LoginProxyResolved:          true,
-		Relogin:                     true,
-		RetryInvalidPasskeyResponse: chatGPTWebInvalidPasskeyResponseAsDeadEnabled(runtimeCfg),
-		PersistWebAuthn: func(persistCtx context.Context, updated chatgptwebauth.WebAuthnCredential) (chatgptwebauth.WebAuthnCredential, error) {
-			return e.persistWebAuthnReloginState(persistCtx, expected, updated)
-		},
-		PersistAdvancedAccountSecurity: func(persistCtx context.Context, updated chatgptwebauth.AdvancedAccountSecurityCredential) (chatgptwebauth.AdvancedAccountSecurityCredential, error) {
-			return e.persistAdvancedAccountSecurityReloginState(persistCtx, expected, updated)
-		},
+		Credential:                     credential,
+		ProxyURL:                       chatGPTWebProxyURLForTarget(resolved, chatgptwebauth.AuthBaseURL, runtimeCfg),
+		LoginProxy:                     loginProxy,
+		LoginProxyResolved:             true,
+		Relogin:                        true,
+		RetryInvalidPasskeyResponse:    chatGPTWebInvalidPasskeyResponseAsDeadEnabled(runtimeCfg),
+		PersistWebAuthn:                commit.persistWebAuthn,
+		PersistAdvancedAccountSecurity: commit.persistAdvancedAccountSecurity,
 	}, runtimeCfg)
 	if errContext := ctx.Err(); errContext != nil {
-		if latest, ok := e.manager.GetByID(expected.ID); ok &&
-			chatGPTWebReloginGenerationKey(latest) != chatGPTWebReloginGenerationKey(expected) {
+		if latest, ok := commit.current(); latest != nil && !ok {
 			return cloneChatGPTWebAuth(latest), false, chatgptwebauth.ErrCredentialSuperseded
 		}
 		if !errors.Is(context.Cause(ctx), errChatGPTWebReloginAcquisitionLimit) {
@@ -121,8 +112,7 @@ func (e *ChatGPTWebExecutor) reloginCurrent(ctx context.Context, expected *clipr
 		}
 	}
 	if errors.Is(errLogin, chatgptwebauth.ErrCredentialSuperseded) {
-		latest, _ = e.manager.GetByID(expected.ID)
-		return cloneChatGPTWebAuth(latest), false, chatgptwebauth.ErrCredentialSuperseded
+		return commit.superseded()
 	}
 	if chatgptwebauth.IsLoginInfrastructureError(errLogin) {
 		return nil, false, errLogin
@@ -149,41 +139,7 @@ func (e *ChatGPTWebExecutor) reloginCurrent(ctx context.Context, expected *clipr
 			e.currentTime(),
 		)
 	}
-	result.RecordLifecycleFailure(errLogin)
-	updated := applyChatGPTWebCredential(expected, result)
-	updateCtx := ctx
-	if result.LifecycleState == chatgptwebauth.LifecycleDead &&
-		strings.EqualFold(strings.TrimSpace(result.LifecycleReason), "invalid_passkey_response") {
-		clearChatGPTWebUnauthorizedCooldown(updated, e.currentTime())
-		// The dead lifecycle supersedes stale unauthorized cooldowns. Preserve
-		// the explicitly cleared runtime state instead of carrying it forward
-		// again from the currently installed credential during the update.
-		updateCtx = cliproxyauth.WithSkipStateCarryForward(updateCtx)
-	}
-	if errLogin != nil {
-		updated.LastError = cliproxyauth.NewProviderError(updated, errLogin)
-	} else {
-		updated.LastError = nil
-	}
-	installed, current, errUpdate := e.manager.UpdateChatGPTWebReloginIfCurrent(
-		updateCtx,
-		expected,
-		updated,
-	)
-	if errUpdate != nil {
-		if latest, ok := e.manager.GetByID(expected.ID); ok && chatGPTWebReloginGenerationKey(latest) != chatGPTWebReloginGenerationKey(expected) {
-			return cloneChatGPTWebAuth(latest), false, chatgptwebauth.ErrCredentialSuperseded
-		}
-		return nil, false, errUpdate
-	}
-	if !current {
-		latest, _ := e.manager.GetByID(expected.ID)
-		return cloneChatGPTWebAuth(latest), false, chatgptwebauth.ErrCredentialSuperseded
-	}
-	if errLogin != nil {
-		return cloneChatGPTWebAuth(installed), true, errLogin
-	}
-	return cloneChatGPTWebAuth(installed), true, nil
+	return commit.install(ctx, result, errLogin, e.currentTime())
 }
 
 func promoteExhaustedInvalidPasskeyResponse(
@@ -317,129 +273,4 @@ func clearChatGPTWebUnauthorizedCooldown(auth *cliproxyauth.Auth, now time.Time)
 		state.LastError = nil
 		state.UpdatedAt = now
 	}
-}
-
-func (e *ChatGPTWebExecutor) persistWebAuthnReloginState(
-	ctx context.Context,
-	expected *cliproxyauth.Auth,
-	updated chatgptwebauth.WebAuthnCredential,
-) (chatgptwebauth.WebAuthnCredential, error) {
-	if e == nil || e.manager == nil || expected == nil {
-		return chatgptwebauth.WebAuthnCredential{}, chatgptwebauth.ErrCredentialSuperseded
-	}
-	if errValidate := chatgptwebauth.ValidateWebAuthnCredential(&updated); errValidate != nil {
-		return chatgptwebauth.WebAuthnCredential{}, errValidate
-	}
-	var mutationErr error
-	installed, current, errMutate := e.manager.MutateRuntimeMetadataIfCurrent(ctx, expected, func(candidate *cliproxyauth.Auth) {
-		if mutationErr != nil || candidate == nil {
-			return
-		}
-		credential, errParse := chatgptwebauth.ParseCredential(candidate.Metadata)
-		if errParse != nil || credential.WebAuthn == nil ||
-			!chatgptwebauth.WebAuthnAuthenticatorMatches(credential.WebAuthn, &updated) {
-			mutationErr = chatgptwebauth.ErrCredentialSuperseded
-			return
-		}
-		currentCount := credential.WebAuthn.SignCount
-		if updated.SignCount < currentCount || updated.SignCount-currentCount > 1 {
-			mutationErr = errors.New("chatgpt web Passkey signature counter is not monotonic")
-			return
-		}
-		if chatgptwebauth.CompareWebAuthnLastUsedAt(updated.LastUsedAt, credential.WebAuthn.LastUsedAt) < 0 {
-			mutationErr = errors.New("chatgpt web Passkey last-used timestamp moved backwards")
-			return
-		}
-		webAuthn := updated
-		webAuthn.Transports = append([]string(nil), updated.Transports...)
-		credential.WebAuthn = &webAuthn
-		credential.ApplyToMetadata(candidate.Metadata)
-	})
-	if errMutate != nil {
-		return chatgptwebauth.WebAuthnCredential{}, errMutate
-	}
-	if !current || mutationErr != nil {
-		if mutationErr != nil {
-			return chatgptwebauth.WebAuthnCredential{}, mutationErr
-		}
-		return chatgptwebauth.WebAuthnCredential{}, chatgptwebauth.ErrCredentialSuperseded
-	}
-	persisted, errParse := chatgptwebauth.ParseCredential(installed.Metadata)
-	if errParse != nil || persisted.WebAuthn == nil ||
-		!chatgptwebauth.WebAuthnAuthenticatorMatches(persisted.WebAuthn, &updated) ||
-		persisted.WebAuthn.SignCount != updated.SignCount {
-		return chatgptwebauth.WebAuthnCredential{}, errors.New("persisted chatgpt web Passkey state is invalid")
-	}
-	result := *persisted.WebAuthn
-	result.Transports = append([]string(nil), persisted.WebAuthn.Transports...)
-	return result, nil
-}
-
-func (e *ChatGPTWebExecutor) persistAdvancedAccountSecurityReloginState(
-	ctx context.Context,
-	expected *cliproxyauth.Auth,
-	updated chatgptwebauth.AdvancedAccountSecurityCredential,
-) (chatgptwebauth.AdvancedAccountSecurityCredential, error) {
-	if e == nil || e.manager == nil || expected == nil {
-		return chatgptwebauth.AdvancedAccountSecurityCredential{}, chatgptwebauth.ErrCredentialSuperseded
-	}
-	if errValidate := chatgptwebauth.ValidateAdvancedAccountSecurityCredential(&updated); errValidate != nil {
-		return chatgptwebauth.AdvancedAccountSecurityCredential{}, errValidate
-	}
-	var mutationErr error
-	installed, current, errMutate := e.manager.MutateRuntimeMetadataIfCurrent(ctx, expected, func(candidate *cliproxyauth.Auth) {
-		if mutationErr != nil || candidate == nil {
-			return
-		}
-		credential, errParse := chatgptwebauth.ParseCredential(candidate.Metadata)
-		if errParse != nil || credential.AdvancedAccountSecurity == nil ||
-			!chatgptwebauth.AdvancedAccountSecurityMaterialMatches(credential.AdvancedAccountSecurity, &updated) {
-			mutationErr = chatgptwebauth.ErrCredentialSuperseded
-			return
-		}
-
-		var incremented uint64
-		for index := range updated.Passkeys {
-			currentKey := &credential.AdvancedAccountSecurity.Passkeys[index].Credential
-			updatedKey := &updated.Passkeys[index].Credential
-			if updatedKey.SignCount < currentKey.SignCount || updatedKey.SignCount-currentKey.SignCount > 1 {
-				mutationErr = errors.New("chatgpt web advanced security Passkey signature counter is not monotonic")
-				return
-			}
-			incremented += uint64(updatedKey.SignCount - currentKey.SignCount)
-			if chatgptwebauth.CompareWebAuthnLastUsedAt(updatedKey.LastUsedAt, currentKey.LastUsedAt) < 0 {
-				mutationErr = errors.New("chatgpt web advanced security Passkey last-used timestamp moved backwards")
-				return
-			}
-		}
-		if incremented > 1 {
-			mutationErr = errors.New("chatgpt web advanced security updated multiple Passkey counters")
-			return
-		}
-
-		credential.AdvancedAccountSecurity = chatgptwebauth.CloneAdvancedAccountSecurityCredential(&updated)
-		credential.ApplyToMetadata(candidate.Metadata)
-	})
-	if errMutate != nil {
-		return chatgptwebauth.AdvancedAccountSecurityCredential{}, errMutate
-	}
-	if !current || mutationErr != nil {
-		if mutationErr != nil {
-			return chatgptwebauth.AdvancedAccountSecurityCredential{}, mutationErr
-		}
-		return chatgptwebauth.AdvancedAccountSecurityCredential{}, chatgptwebauth.ErrCredentialSuperseded
-	}
-	persisted, errParse := chatgptwebauth.ParseCredential(installed.Metadata)
-	if errParse != nil || persisted.AdvancedAccountSecurity == nil ||
-		!chatgptwebauth.AdvancedAccountSecurityMaterialMatches(persisted.AdvancedAccountSecurity, &updated) {
-		return chatgptwebauth.AdvancedAccountSecurityCredential{}, errors.New("persisted chatgpt web advanced security state is invalid")
-	}
-	for index := range updated.Passkeys {
-		persistedKey := &persisted.AdvancedAccountSecurity.Passkeys[index].Credential
-		updatedKey := &updated.Passkeys[index].Credential
-		if persistedKey.SignCount != updatedKey.SignCount || persistedKey.LastUsedAt != updatedKey.LastUsedAt {
-			return chatgptwebauth.AdvancedAccountSecurityCredential{}, errors.New("persisted chatgpt web advanced security authenticator state is invalid")
-		}
-	}
-	return *chatgptwebauth.CloneAdvancedAccountSecurityCredential(persisted.AdvancedAccountSecurity), nil
 }

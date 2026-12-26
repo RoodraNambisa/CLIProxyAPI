@@ -24,8 +24,8 @@ func TestChatGPTWebExecutorPersistsPasskeyReloginStateForCurrentInstance(t *test
 	if errRegister != nil {
 		t.Fatal(errRegister)
 	}
-	executor := NewChatGPTWebExecutor(&config.Config{}, manager)
-	t.Cleanup(func() { _ = executor.Close() })
+	_, rev := manager.CredentialStoreLifetime()
+	commit := webReloginCommit{directory: manager, expected: registered, key: reloginKey{generation: chatGPTWebReloginGenerationKey(registered), store: rev}}
 
 	credential, errCredential := chatgptwebauth.ParseCredential(registered.Metadata)
 	if errCredential != nil {
@@ -33,7 +33,7 @@ func TestChatGPTWebExecutorPersistsPasskeyReloginStateForCurrentInstance(t *test
 	}
 	updated := clonePasskeyTestCredential(credential.WebAuthn)
 	updated.SignCount++
-	persisted, errPersist := executor.persistWebAuthnReloginState(t.Context(), registered, updated)
+	persisted, errPersist := commit.persistWebAuthn(t.Context(), updated)
 	if errPersist != nil {
 		t.Fatal(errPersist)
 	}
@@ -43,7 +43,7 @@ func TestChatGPTWebExecutorPersistsPasskeyReloginStateForCurrentInstance(t *test
 
 	updated = clonePasskeyTestCredential(&persisted)
 	updated.LastUsedAt = "2026-08-05T02:00:00Z"
-	persisted, errPersist = executor.persistWebAuthnReloginState(t.Context(), registered, updated)
+	persisted, errPersist = commit.persistWebAuthn(t.Context(), updated)
 	if errPersist != nil {
 		t.Fatal(errPersist)
 	}
@@ -66,8 +66,8 @@ func TestChatGPTWebExecutorPersistsPasskeyReloginStateForCurrentInstance(t *test
 	regressed := clonePasskeyTestCredential(latestCredential.WebAuthn)
 	regressed.SignCount++
 	regressed.LastUsedAt = "2026-08-05T01:00:00Z"
-	if _, errPersist = executor.persistWebAuthnReloginState(t.Context(), registered, regressed); errPersist == nil {
-		t.Fatal("persistWebAuthnReloginState() accepted a regressed last-used timestamp")
+	if _, errPersist = commit.persistWebAuthn(t.Context(), regressed); errPersist == nil {
+		t.Fatal("persistWebAuthn() accepted a regressed last-used timestamp")
 	}
 }
 
@@ -78,8 +78,8 @@ func TestChatGPTWebExecutorRejectsPasskeyStateFromReplacedInstance(t *testing.T)
 	if errRegister != nil {
 		t.Fatal(errRegister)
 	}
-	executor := NewChatGPTWebExecutor(&config.Config{}, manager)
-	t.Cleanup(func() { _ = executor.Close() })
+	_, rev := manager.CredentialStoreLifetime()
+	commit := webReloginCommit{directory: manager, expected: registered, key: reloginKey{generation: chatGPTWebReloginGenerationKey(registered), store: rev}}
 
 	replacement := registered.Clone()
 	replacement.Metadata["password"] = "management-replacement"
@@ -92,8 +92,8 @@ func TestChatGPTWebExecutorRejectsPasskeyStateFromReplacedInstance(t *testing.T)
 	}
 	updated := clonePasskeyTestCredential(credential.WebAuthn)
 	updated.SignCount++
-	if _, errPersist := executor.persistWebAuthnReloginState(t.Context(), registered, updated); !errors.Is(errPersist, chatgptwebauth.ErrCredentialSuperseded) {
-		t.Fatalf("persistWebAuthnReloginState() error = %v, want superseded", errPersist)
+	if _, errPersist := commit.persistWebAuthn(t.Context(), updated); !errors.Is(errPersist, chatgptwebauth.ErrCredentialSuperseded) {
+		t.Fatalf("persistWebAuthn() error = %v, want superseded", errPersist)
 	}
 }
 
@@ -159,8 +159,8 @@ func TestChatGPTWebExecutorPersistsAdvancedSecurityReloginStateForCurrentInstanc
 	if errRegister != nil {
 		t.Fatal(errRegister)
 	}
-	executor := NewChatGPTWebExecutor(&config.Config{}, manager)
-	t.Cleanup(func() { _ = executor.Close() })
+	_, rev := manager.CredentialStoreLifetime()
+	commit := webReloginCommit{directory: manager, expected: registered, key: reloginKey{generation: chatGPTWebReloginGenerationKey(registered), store: rev}}
 
 	credential, errCredential := chatgptwebauth.ParseCredential(registered.Metadata)
 	if errCredential != nil {
@@ -168,7 +168,7 @@ func TestChatGPTWebExecutorPersistsAdvancedSecurityReloginStateForCurrentInstanc
 	}
 	updated := chatgptwebauth.CloneAdvancedAccountSecurityCredential(credential.AdvancedAccountSecurity)
 	updated.Passkeys[1].Credential.SignCount++
-	persisted, errPersist := executor.persistAdvancedAccountSecurityReloginState(t.Context(), registered, *updated)
+	persisted, errPersist := commit.persistAdvancedAccountSecurity(t.Context(), *updated)
 	if errPersist != nil {
 		t.Fatal(errPersist)
 	}
@@ -179,7 +179,7 @@ func TestChatGPTWebExecutorPersistsAdvancedSecurityReloginStateForCurrentInstanc
 	const lastUsedAt = "2026-08-05T04:00:00Z"
 	updated = chatgptwebauth.CloneAdvancedAccountSecurityCredential(&persisted)
 	updated.Passkeys[1].Credential.LastUsedAt = lastUsedAt
-	persisted, errPersist = executor.persistAdvancedAccountSecurityReloginState(t.Context(), registered, *updated)
+	persisted, errPersist = commit.persistAdvancedAccountSecurity(t.Context(), *updated)
 	if errPersist != nil {
 		t.Fatal(errPersist)
 	}
@@ -190,7 +190,7 @@ func TestChatGPTWebExecutorPersistsAdvancedSecurityReloginStateForCurrentInstanc
 
 	tampered := chatgptwebauth.CloneAdvancedAccountSecurityCredential(&persisted)
 	tampered.RecoveryKeys[0].RecoveryKey = "replacement-recovery-key"
-	if _, errPersist = executor.persistAdvancedAccountSecurityReloginState(t.Context(), registered, *tampered); !errors.Is(errPersist, chatgptwebauth.ErrCredentialSuperseded) {
+	if _, errPersist = commit.persistAdvancedAccountSecurity(t.Context(), *tampered); !errors.Is(errPersist, chatgptwebauth.ErrCredentialSuperseded) {
 		t.Fatalf("tampered advanced security state error = %v, want superseded", errPersist)
 	}
 }
@@ -202,8 +202,8 @@ func TestChatGPTWebExecutorRejectsAdvancedSecurityStateFromReplacedInstance(t *t
 	if errRegister != nil {
 		t.Fatal(errRegister)
 	}
-	executor := NewChatGPTWebExecutor(&config.Config{}, manager)
-	t.Cleanup(func() { _ = executor.Close() })
+	_, rev := manager.CredentialStoreLifetime()
+	commit := webReloginCommit{directory: manager, expected: registered, key: reloginKey{generation: chatGPTWebReloginGenerationKey(registered), store: rev}}
 
 	replacement := registered.Clone()
 	replacement.Metadata["password"] = "management-replacement"
@@ -216,8 +216,8 @@ func TestChatGPTWebExecutorRejectsAdvancedSecurityStateFromReplacedInstance(t *t
 	}
 	updated := chatgptwebauth.CloneAdvancedAccountSecurityCredential(credential.AdvancedAccountSecurity)
 	updated.Passkeys[0].Credential.SignCount++
-	if _, errPersist := executor.persistAdvancedAccountSecurityReloginState(t.Context(), registered, *updated); !errors.Is(errPersist, chatgptwebauth.ErrCredentialSuperseded) {
-		t.Fatalf("persistAdvancedAccountSecurityReloginState() error = %v, want superseded", errPersist)
+	if _, errPersist := commit.persistAdvancedAccountSecurity(t.Context(), *updated); !errors.Is(errPersist, chatgptwebauth.ErrCredentialSuperseded) {
+		t.Fatalf("persistAdvancedAccountSecurity() error = %v, want superseded", errPersist)
 	}
 }
 

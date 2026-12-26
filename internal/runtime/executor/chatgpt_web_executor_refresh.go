@@ -265,34 +265,6 @@ func (e *chatGPTWebRefreshModeError) ChatGPTWebErrorCode() string {
 	return e.code
 }
 
-type chatGPTWebReloginResult struct {
-	auth    *cliproxyauth.Auth
-	current bool
-	err     error
-}
-
-type chatGPTWebReloginFlight struct {
-	key               string
-	done              chan struct{}
-	cancel            context.CancelFunc
-	modeChanged       chan struct{}
-	waiters           int
-	manualWaiters     int
-	mode              chatGPTWebReloginMode
-	restartBackground bool
-	completed         bool
-	canceling         bool
-	result            chatGPTWebReloginResult
-}
-
-type chatGPTWebReloginMode uint8
-
-const (
-	chatGPTWebReloginModePending chatGPTWebReloginMode = iota
-	chatGPTWebReloginModeManual
-	chatGPTWebReloginModeBackground
-)
-
 func cloneChatGPTWebAuth(auth *cliproxyauth.Auth) *cliproxyauth.Auth {
 	clone := auth.Clone()
 	if clone == nil || auth.Metadata == nil {
