@@ -134,6 +134,10 @@ For pending operations that can outlive a store change, capture `store, revision
 
 For a long-running query, use `lifetime, revision := manager.CredentialStoreLifetime()`. Derive a cancellable context from the caller and register its cancel function with `context.AfterFunc(lifetime, cancel)`. Stop that registration when the query finishes. Calling `SetStore` cancels the previous lifetime, even when reinstalling the same backend. Check `manager.OwnsManagementSelection(selected)` before returning delayed results. When writing, still pass the captured revision to `manager.WithCredentialStoreRevision(ctx, revision)`.
 
+Before handing a request to an independent worker, call `lifetime, revision, err := manager.CredentialStoreLifetimeFor(ctx)` to verify the caller's store condition. A different manager or revision returns `ErrCredentialStoreChanged`. Tie the worker to the service and store lifetimes so that a caller can stop waiting independently. Include the original revision on writes even when a callback supplies a fresh context.
+
+Use `manager.LibraryCleanup()` to access the manager's cleanup gate. Keep the `InstanceID` of each runtime target returned by `SnapshotMaintenanceTargets`. For manual jobs tied to a management binding, pass its lifetime to `StartForBinding` and keep the returned completion channel. Observers only read snapshots. The manager stops shared jobs during shutdown.
+
 For multiple services, create a separate store and core manager for each service. Configure the file store's base directory to match that service's `auth-dir` before injection. Management saves and deletions use the manager's store when available. Standalone handlers and managers without storage retain the handler's compatibility store. A policy reload does not change the process-wide credential directory. For separate statistics, see [per-service usage](sdk-usage.md#per-service-usage).
 
 ### Deleting a credential

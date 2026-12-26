@@ -27,6 +27,21 @@
 - 依赖方向变化时，优先把所需的只读能力传给消费方。只有存在独立生命周期、需要隔离的可变状态或多种实现时，才引入专门的边界。重要取舍和回归用例与实现一起更新。
 - 需要保存新状态时，明确归属到进程、服务、凭证安装、会话或单次请求。共享只读定义和宿主注册的扩展可以放在进程范围。会话数据、可写索引、网络连接和并发配额由使用它们的实例管理。若为旧 SDK 保留默认实现，要验证显式注入优先，并说明关停时谁释放资源。
 
+### 凭证维护和 Web 后台任务
+
+| 修改点 | 维护入口 | 需要同时成立的条件 |
+| --- | --- | --- |
+| 选择与受理 | [管理接口](../internal/api/handlers/management/chatgpt_web_library_tasks.go)与[任务范围](../internal/api/handlers/management/credential_task_scope.go) | 读取请求体前固定管理器、目录与存储。用列表提供的版本确认原选择。HTTP 请求结束后，已受理的任务仍由原绑定负责 |
+| 凭证与调度 | [维护预约](../sdk/cliproxy/auth/maintenance.go)与[执行器登记](../sdk/cliproxy/auth/executor_maintenance.go) | 在同一把凭证锁内更新目录和调度资格。等待在途请求、解析代理、调用提供商和等待退出都在锁外执行。替换执行器时先撤销原调用，再释放旧资源 |
+| 清理进度 | [共享入口](../sdk/cliproxy/auth/library_cleanup.go)与[单次任务](../sdk/cliproxy/auth/library_cleanup_job.go) | 每个管理器只受理一个清理任务。各任务持有自己的结果和完成通道。读取快照不会取得关停权。终态后的进度回调无效 |
+| 自动重登录 | [调度队列](../internal/runtime/executor/chatgpt_web_relogin_queue.go)、[合并等待](../internal/runtime/executor/chatgpt_web_relogin_flights.go)与[条件提交](../internal/runtime/executor/chatgpt_web_relogin_commit.go) | 同一服务跨执行器共用并发额度。已取得名额的队列任务在提供商退出时归还一次。只有同一存储版本和凭证安装能共用登录结果，所有写回沿用最初的存储版本 |
+
+初始化只建立[首份配置快照](../internal/api/handlers/management/config_publication.go)。切换凭证目录时才撤销旧目录的工作。代理池替换与配置重载按顺序进行，新池校验失败时保留已有绑定。
+
+服务通过 `NewChatGPTWebExecutorWithLoginCoordinator` 显式注入协调器。旧式独立构造器保留进程内固定的后台并发上限。新增服务入口应复用自身的协调器。手动重登录的存储冲突与[令牌轮换后的持久化恢复](../sdk/cliproxy/auth/conductor_refresh_commit.go)有不同的处理规则。
+
+修改这些路径时，先跑[管理实例切换](../internal/api/handlers/management/library_ownership_test.go)、[维护与快照](../sdk/cliproxy/auth/library_cleanup_ownership_test.go)、[队列容量](../internal/runtime/executor/chatgpt_web_relogin_capacity_test.go)和[跨存储写回](../internal/runtime/executor/chatgpt_web_relogin_store_test.go)中相关的用例。[结构检查](../tools/structure/ownership.go)约束显式依赖，取消顺序、回调捕获和关停等待仍需行为测试。
+
 ## 修改入口
 
 | 要改变的行为 | 负责的位置 | 评审时验证 |

@@ -134,6 +134,10 @@ func RegisterModels(manager *core.Manager, authID string) func() {
 
 耗时查询可用 `lifetime, revision := manager.CredentialStoreLifetime()` 取得存储的生命周期和版本。从调用方上下文派生可取消的上下文，用 `context.AfterFunc(lifetime, cancel)` 注册取消函数，查询结束时解除注册。`SetStore` 会取消上一个生命周期，即使重新安装同一存储也会生效。返回延迟到达的结果前，通过 `manager.OwnsManagementSelection(selected)` 核对所选凭证。写入时仍要用 `manager.WithCredentialStoreRevision(ctx, revision)` 传入原版本。
 
+独立工作线程接手已有请求时，先用 `lifetime, revision, err := manager.CredentialStoreLifetimeFor(ctx)` 核对调用方携带的存储条件。版本或管理器不符时会返回 `ErrCredentialStoreChanged`。让线程受服务与存储生命周期约束，调用方可以单独停止等待。即使回调提供了新的上下文，写入时也要带上原版本。
+
+使用 `manager.LibraryCleanup()` 取得当前管理器的清理入口。通过 `SnapshotMaintenanceTargets` 取得运行实例，提交前保留目标的 `InstanceID`。需要随管理端绑定退出的手动任务使用 `StartForBinding`，传入绑定的生命周期并保存返回的完成通道。查看进度的客户端只读取快照。管理器关闭时负责停止共享任务。
+
 多个服务共用进程时，各自使用独立的存储和核心管理器。注入文件存储前，将根目录设为该服务的 `auth-dir`。管理端保存和删除凭证时优先使用管理器绑定的存储。独立处理器和未绑定存储的管理器仍使用处理器的兼容存储。重载策略不会改变进程级凭证目录。统计隔离见[按服务隔离使用统计](sdk-usage_CN.md#按服务隔离使用统计)。
 
 ### 删除凭证
